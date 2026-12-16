@@ -524,7 +524,7 @@ func (a *App) bubaoReplyLLMConfig(availability string) (corelib.MaclawLLMConfig,
 	if strings.TrimSpace(resolved.URL) == "" || strings.TrimSpace(resolved.Model) == "" {
 		return corelib.MaclawLLMConfig{}, false
 	}
-	return attachLightweightHubHint(resolved, llm.TaskFast), true
+	return attachLightweightHubHint(resolved, llm.TaskFast).WithOwnerModelRoute(), true
 }
 
 // bubaoReplySystemPrompt tells the model who it is and what it may not do.

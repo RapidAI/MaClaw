@@ -2749,6 +2749,206 @@ func TestLLMV1ChatCompletionsHandlerSynthesizesStreamWhenUpstreamReturnsJSON(t *
 	}
 }
 
+func TestLLMV1ChatCompletionsHandlerSynthesizesStreamForAnthropicProvider(t *testing.T) {
+	globalProviderResilience.reset()
+	defer globalProviderResilience.reset()
+	identity, _, _ := newHTTPAPITestServices(t)
+	viewerToken, _ := issueViewerToken(t, identity, "anthropic-stream@example.com")
+	ctx := context.Background()
+	system := newTestLLMServiceSystemSettings()
+	if err := llmservice.SaveRegistry(ctx, system, &llmservice.Registry{
+		ModelServiceGroups: []llmservice.ModelServiceGroup{{
+			ID:           "coding-basic",
+			Name:         "Coding Basic",
+			AccessPolicy: llmservice.AccessPolicyFree,
+			Models: []llmservice.ModelServiceModel{{
+				Name:        "auto",
+				ProviderIDs: []string{"bedrock-anthropic"},
+			}},
+		}},
+		UserBindings: []llmservice.UserBinding{{
+			Email:           "anthropic-stream@example.com",
+			ServiceGroupIDs: []string{"coding-basic"},
+		}},
+	}); err != nil {
+		t.Fatalf("save service registry: %v", err)
+	}
+
+	var upstreamHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		if r.URL.Path != "/anthropic/v1/messages" {
+			t.Errorf("upstream path = %q, want /anthropic/v1/messages", r.URL.Path)
+			http.Error(w, "bad upstream path", http.StatusBadRequest)
+			return
+		}
+		var upstreamBody map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&upstreamBody); err != nil {
+			t.Errorf("decode upstream body: %v", err)
+			http.Error(w, "bad upstream body", http.StatusBadRequest)
+			return
+		}
+		if _, ok := upstreamBody["stream"]; ok {
+			t.Errorf("anthropic upstream request must not carry stream: %#v", upstreamBody)
+			http.Error(w, "unexpected stream field", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":            "msg_1",
+			"type":          "message",
+			"role":          "assistant",
+			"model":         "claude-test",
+			"content":       []any{map[string]any{"type": "text", "text": "pong from bedrock"}},
+			"stop_reason":   "end_turn",
+			"stop_sequence": nil,
+			"usage":         map[string]any{"input_tokens": 5, "output_tokens": 2},
+		})
+	}))
+	defer server.Close()
+
+	if err := im.SaveLLMProviderRegistry(ctx, system, &im.LLMProviderRegistry{Providers: []im.LLMProvider{{
+		ID:       "bedrock-anthropic",
+		APIURL:   server.URL + "/anthropic/v1/messages",
+		APIKey:   "bedrock-key",
+		Model:    "claude-test",
+		Protocol: "anthropic",
+		WireAPI:  "chat",
+	}}}); err != nil {
+		t.Fatalf("save provider registry: %v", err)
+	}
+	invalidateLLMRuntimeCaches(system)
+
+	globalLLMUsageAccumulator.mu.Lock()
+	savedPending := globalLLMUsageAccumulator.pending
+	globalLLMUsageAccumulator.pending = map[store.SystemSettingsRepository]*pendingSystemUsage{}
+	globalLLMUsageAccumulator.mu.Unlock()
+	defer func() {
+		globalLLMUsageAccumulator.mu.Lock()
+		globalLLMUsageAccumulator.pending = savedPending
+		globalLLMUsageAccumulator.mu.Unlock()
+	}()
+
+	bodyBytes, err := json.Marshal(map[string]any{"model": "auto", "messages": []any{map[string]any{"role": "user", "content": "ping"}}, "stream": true})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/llm/v1/chat/completions", bytes.NewReader(bodyBytes))
+	req.Header.Set("Authorization", "Bearer "+viewerToken)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+
+	LLMV1ChatCompletionsHandler(identity, system, nil).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if upstreamHits.Load() != 1 {
+		t.Fatalf("expected upstream to be called once, hits = %d", upstreamHits.Load())
+	}
+	if !strings.Contains(rr.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("content-type = %q, want text/event-stream", rr.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(rr.Body.String(), "pong from bedrock") || !strings.Contains(rr.Body.String(), `"model":"auto"`) || !strings.Contains(rr.Body.String(), `"finish_reason":"stop"`) || !strings.Contains(rr.Body.String(), "data: [DONE]") {
+		t.Fatalf("unexpected synthesized anthropic stream body: %s", rr.Body.String())
+	}
+
+	globalLLMUsageAccumulator.flush(ctx)
+	providerReg, err := im.LoadLLMProviderRegistry(ctx, system)
+	if err != nil {
+		t.Fatalf("load provider registry: %v", err)
+	}
+	stat := providerReg.TokenUsage["bedrock-anthropic"]
+	if stat == nil || stat.InputTokens != 5 || stat.OutputTokens != 2 || stat.TotalTokens != 7 || stat.Requests != 1 {
+		t.Fatalf("unexpected synthesized anthropic stream usage: %#v", stat)
+	}
+}
+
+func TestLLMV1ResponsesHandlerSynthesizesStreamForAnthropicProvider(t *testing.T) {
+	globalProviderResilience.reset()
+	defer globalProviderResilience.reset()
+	identity, _, _ := newHTTPAPITestServices(t)
+	viewerToken, _ := issueViewerToken(t, identity, "anthropic-responses-stream@example.com")
+	ctx := context.Background()
+	system := newTestLLMServiceSystemSettings()
+	if err := llmservice.SaveRegistry(ctx, system, &llmservice.Registry{
+		ModelServiceGroups: []llmservice.ModelServiceGroup{{
+			ID:           "coding-basic",
+			Name:         "Coding Basic",
+			AccessPolicy: llmservice.AccessPolicyFree,
+			Models: []llmservice.ModelServiceModel{{
+				Name:        "auto",
+				ProviderIDs: []string{"bedrock-anthropic-responses"},
+			}},
+		}},
+		UserBindings: []llmservice.UserBinding{{
+			Email:           "anthropic-responses-stream@example.com",
+			ServiceGroupIDs: []string{"coding-basic"},
+		}},
+	}); err != nil {
+		t.Fatalf("save service registry: %v", err)
+	}
+
+	var upstreamHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		if r.URL.Path != "/anthropic/v1/messages" {
+			t.Errorf("upstream path = %q, want /anthropic/v1/messages", r.URL.Path)
+			http.Error(w, "bad upstream path", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		writeJSON(w, http.StatusOK, map[string]any{
+			"id":            "msg_1",
+			"type":          "message",
+			"role":          "assistant",
+			"model":         "claude-test",
+			"content":       []any{map[string]any{"type": "text", "text": "pong from bedrock"}},
+			"stop_reason":   "end_turn",
+			"stop_sequence": nil,
+			"usage":         map[string]any{"input_tokens": 5, "output_tokens": 2},
+		})
+	}))
+	defer server.Close()
+
+	if err := im.SaveLLMProviderRegistry(ctx, system, &im.LLMProviderRegistry{Providers: []im.LLMProvider{{
+		ID:       "bedrock-anthropic-responses",
+		APIURL:   server.URL + "/anthropic/v1/messages",
+		APIKey:   "bedrock-key",
+		Model:    "claude-test",
+		Protocol: "anthropic",
+		WireAPI:  "chat",
+	}}}); err != nil {
+		t.Fatalf("save provider registry: %v", err)
+	}
+	invalidateLLMRuntimeCaches(system)
+
+	bodyBytes, err := json.Marshal(map[string]any{"model": "auto", "input": "ping", "stream": true})
+	if err != nil {
+		t.Fatalf("marshal body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/llm/v1/responses", bytes.NewReader(bodyBytes))
+	req.Header.Set("Authorization", "Bearer "+viewerToken)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+
+	LLMV1ResponsesHandler(identity, system, nil).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if upstreamHits.Load() != 1 {
+		t.Fatalf("expected upstream to be called once, hits = %d", upstreamHits.Load())
+	}
+	if !strings.Contains(rr.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("content-type = %q, want text/event-stream", rr.Header().Get("Content-Type"))
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "response.output_text.delta") || !strings.Contains(body, "pong from bedrock") || !strings.Contains(body, "response.completed") {
+		t.Fatalf("unexpected synthesized anthropic responses stream body: %s", body)
+	}
+}
+
 func TestSynthesizeOpenAIStreamChunkAcceptsGoStyleReasoningContent(t *testing.T) {
 	chunk, _, err := synthesizeOpenAIStreamChunk([]byte(`{
 		"id":"json-upstream",

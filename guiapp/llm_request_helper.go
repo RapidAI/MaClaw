@@ -203,6 +203,15 @@ func detachedSimpleLLMReadKey(cfg corelib.MaclawLLMConfig, messages []interface{
 	if structured {
 		_, _ = h.Write([]byte("|structured"))
 	}
+	// Request-level route selectors change which provider answers, so two
+	// otherwise identical payloads must never adopt each other's in-flight
+	// read across a route boundary.
+	if cfg.OwnerModelRoute {
+		_, _ = h.Write([]byte("|owner-route"))
+	}
+	if group := strings.TrimSpace(cfg.ServiceGroupID); group != "" {
+		_, _ = h.Write([]byte("|group=" + group))
+	}
 	_, _ = h.Write([]byte("|"))
 	_, _ = h.Write([]byte(fmt.Sprintf("%#v", messages)))
 	return fmt.Sprintf("%x", h.Sum64())

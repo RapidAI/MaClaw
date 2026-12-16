@@ -75,6 +75,12 @@ type LLMClassifyRequest struct {
 	// picked (desktopBotFastAckConfig), so a slow chosen model cannot hold the
 	// bot's first line.
 	Override *corelib.MaclawLLMConfig
+
+	// OwnerModelRoute opts this helper call into Hub's owner-model route: when
+	// every role the owner configured runs on their own model, Hub answers
+	// with that model instead of the official service. Only product features
+	// that are not the Agent turn set it (desktop-bot readings and acks).
+	OwnerModelRoute bool
 }
 
 // LLMClassifyResult holds the response from a lightweight LLM call.
@@ -160,6 +166,9 @@ func (h *IMMessageHandler) LLMClassify(ctx context.Context, req LLMClassifyReque
 		cfg = readingLLMConfig(cfg, req.MaxOutputTokens)
 	}
 	cfg = attachLightweightHubHint(cfg, llm.TaskIntent)
+	if req.OwnerModelRoute {
+		cfg = cfg.WithOwnerModelRoute()
+	}
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return nil, fmt.Errorf("LLM not configured")
 	}

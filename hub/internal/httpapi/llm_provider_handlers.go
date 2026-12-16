@@ -1551,11 +1551,11 @@ func LLMV1ChatCompletionsHandler(identity *auth.IdentityService, system store.Sy
 			return
 		}
 		logRequestedModel = llmEndpointRequestedModel(body)
-		// An owner whose every role runs on a model of their own has no
-		// official service in their configuration: the requests their
-		// machines make run on that model, and the official service never
-		// sees them.
-		if decision := ownerRouteDecisionFor(ctx, principal); decision != nil {
+		// Only an auxiliary call that explicitly opted in (布宝 replies,
+		// desktop-bot readings) runs on the owner's own model when every role
+		// is configured on one. A request without the opt-in keeps the service
+		// route it selected, so "MaClaw 官方" is never rerouted.
+		if decision := ownerRouteDecisionFor(ctx, r, principal); decision != nil {
 			if decision.Unavailable {
 				logProviderID = decision.ProviderID
 				writeLoggedError(http.StatusForbidden, "LLM_OWNER_MODEL_UNAVAILABLE", "the model you configured for this role has no readable credential")
@@ -1980,11 +1980,11 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 			return
 		}
 		logRequestedModel = llmEndpointRequestedModel(body)
-		// An owner whose every role runs on a model of their own has no
-		// official service in their configuration: the requests their
-		// machines make run on that model, and the official service never
-		// sees them.
-		if decision := ownerRouteDecisionFor(ctx, principal); decision != nil {
+		// Only an auxiliary call that explicitly opted in (布宝 replies,
+		// desktop-bot readings) runs on the owner's own model when every role
+		// is configured on one. A request without the opt-in keeps the service
+		// route it selected, so "MaClaw 官方" is never rerouted.
+		if decision := ownerRouteDecisionFor(ctx, r, principal); decision != nil {
 			if decision.Unavailable {
 				logProviderID = decision.ProviderID
 				writeLoggedError(http.StatusForbidden, "LLM_OWNER_MODEL_UNAVAILABLE", "the model you configured for this role has no readable credential")
@@ -2473,12 +2473,20 @@ func streamAuthorizedResponsesRequest(w http.ResponseWriter, r *http.Request, re
 		var resp *http.Response
 		var release func()
 		var err error
-		rawResponses := normalizeProviderProtocol(provider.Protocol) == "openai" && normalizeProviderWireAPI(provider.WireAPI) == "responses"
+		protocol := normalizeProviderProtocol(provider.Protocol)
+		wire := normalizeProviderWireAPI(provider.WireAPI)
+		rawResponses := protocol == "openai" && wire == "responses"
 		switch {
 		case rawResponses:
 			resp, release, err = openLLMRawResponsesStreamRequest(request, provider, responsesBody)
-		case normalizeProviderWireAPI(provider.WireAPI) == "chat" && normalizeProviderProtocol(provider.Protocol) == "openai":
+		case wire == "chat" && protocol == "openai":
 			resp, release, err = openLLMStreamRequest(request, provider, chatBody)
+		case wire == "chat" && protocol == "anthropic":
+			// Anthropic upstreams are not streamed passthrough by the hub;
+			// forward the non-stream request and synthesize the Responses SSE
+			// stream locally (writeOpenAIChatAsResponsesStreamResponse does
+			// this when the upstream body is JSON).
+			resp, release, err = openLLMNonStreamSynthesizedResponse(request, provider, chatBody, externalModel)
 		default:
 			lastErr = fmt.Errorf("provider %q does not support responses streaming passthrough", provider.ID)
 			lastProviderID = provider.ID
@@ -2698,7 +2706,11 @@ func streamAuthorizedModelRequest(w http.ResponseWriter, r *http.Request, reg *i
 			lastErr = fmt.Errorf("provider %q not configured", providerID)
 			continue
 		}
-		if normalizeProviderWireAPI(provider.WireAPI) != "chat" || normalizeProviderProtocol(provider.Protocol) != "openai" {
+		protocol := normalizeProviderProtocol(provider.Protocol)
+		wire := normalizeProviderWireAPI(provider.WireAPI)
+		nativeStream := wire == "chat" && protocol == "openai"
+		synthesizedStream := wire == "chat" && protocol == "anthropic"
+		if !nativeStream && !synthesizedStream {
 			lastErr = fmt.Errorf("provider %q does not support streaming passthrough", provider.ID)
 			lastProviderID = provider.ID
 			continue
@@ -2710,14 +2722,21 @@ func streamAuthorizedModelRequest(w http.ResponseWriter, r *http.Request, reg *i
 		}
 		noteOfficialDispatchObserved(r.Context())
 		allProviderDispatchesProvenAbsent = false
-		attemptReq, guard := newStreamFirstTokenGuard(request, i < len(orderedProviders)-1)
-		defer guard.cancel()
-		resp, release, err := openLLMStreamRequest(attemptReq, provider, body)
-		if err == nil {
-			if waitErr := guard.awaitFirstData(resp, provider.ID); waitErr != nil {
-				release()
-				resp, err = nil, waitErr
+		var resp *http.Response
+		var release func()
+		var err error
+		if nativeStream {
+			attemptReq, guard := newStreamFirstTokenGuard(request, i < len(orderedProviders)-1)
+			defer guard.cancel()
+			resp, release, err = openLLMStreamRequest(attemptReq, provider, body)
+			if err == nil {
+				if waitErr := guard.awaitFirstData(resp, provider.ID); waitErr != nil {
+					release()
+					resp, err = nil, waitErr
+				}
 			}
+		} else {
+			resp, release, err = openLLMNonStreamSynthesizedResponse(request, provider, body, externalModel)
 		}
 		if err != nil {
 			globalProviderResilience.recordFailure(provider)
@@ -2872,6 +2891,27 @@ func maclawOfficialStreamProvider() *im.LLMProvider {
 		Protocol: "openai",
 		WireAPI:  "chat",
 	}
+}
+
+// openLLMNonStreamSynthesizedResponse forwards a non-stream request to a
+// provider the hub cannot stream passthrough (for example protocol=anthropic)
+// and wraps the completed JSON answer in an *http.Response so the existing
+// writeOpenAIStreamResponse / writeOpenAIChatAsResponsesStreamResponse paths
+// can synthesize the SSE stream expected by the caller.
+func openLLMNonStreamSynthesizedResponse(r *http.Request, p *im.LLMProvider, body map[string]any, externalModel string) (*http.Response, func(), error) {
+	if p == nil {
+		return nil, func() {}, fmt.Errorf("provider is required")
+	}
+	respBody, statusCode, err := forwardLLMRequest(r, p, body, externalModel)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return &http.Response{
+		StatusCode: statusCode,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(bytes.NewReader(respBody)),
+		Request:    r,
+	}, func() {}, nil
 }
 
 func openLLMStreamRequest(r *http.Request, p *im.LLMProvider, body map[string]any) (*http.Response, func(), error) {
@@ -5204,15 +5244,27 @@ func hubStreamDispatchMetas(reg *im.LLMProviderRegistry, accept func(*im.LLMProv
 }
 
 func hubProviderSupportsChatStream(provider *im.LLMProvider) bool {
-	return provider != nil && normalizeProviderProtocol(provider.Protocol) == "openai" && normalizeProviderWireAPI(provider.WireAPI) == "chat"
+	if provider == nil || normalizeProviderWireAPI(provider.WireAPI) != "chat" {
+		return false
+	}
+	protocol := normalizeProviderProtocol(provider.Protocol)
+	return protocol == "openai" || protocol == "anthropic"
 }
 
 func hubProviderSupportsResponsesStream(provider *im.LLMProvider) bool {
-	if provider == nil || normalizeProviderProtocol(provider.Protocol) != "openai" {
+	if provider == nil {
 		return false
 	}
+	protocol := normalizeProviderProtocol(provider.Protocol)
 	wire := normalizeProviderWireAPI(provider.WireAPI)
-	return wire == "chat" || wire == "responses"
+	switch protocol {
+	case "openai":
+		return wire == "chat" || wire == "responses"
+	case "anthropic":
+		return wire == "chat"
+	default:
+		return false
+	}
 }
 
 func hubProviderAtCapacity(provider *im.LLMProvider) bool {

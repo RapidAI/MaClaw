@@ -10,12 +10,17 @@ import (
 
 // WorkloadHintHeaderValues returns the L1 hint headers that may leave this
 // client. Direct third-party URLs yield an empty map even if leftover fields
-// remain on the config snapshot.
+// remain on the config snapshot. The owner-model-route opt-in rides along
+// because it is a request-level routing hint for Hub, not a third-party
+// credential; it needs its own URL check so a Hub official provider row with
+// a concrete model still opts in.
 func WorkloadHintHeaderValues(cfg corelib.MaclawLLMConfig) map[string]string {
-	if !cfg.ShouldSendWorkloadHints() {
+	sendHints := cfg.ShouldSendWorkloadHints()
+	sendOwnerRoute := cfg.OwnerModelRoute && corelib.IsHubLLMEndpointURL(cfg.URL)
+	if !sendHints && !sendOwnerRoute {
 		return nil
 	}
-	out := make(map[string]string, 5)
+	out := make(map[string]string, 6)
 	setHint := func(key, value string) {
 		value = strings.TrimSpace(value)
 		if value == "" {
@@ -23,13 +28,18 @@ func WorkloadHintHeaderValues(cfg corelib.MaclawLLMConfig) map[string]string {
 		}
 		out[key] = value
 	}
-	setHint(llmpool.WorkloadClassHeader, cfg.WorkloadClassHint)
-	setHint(llmpool.WorkflowTypeHeader, cfg.WorkflowTypeHint)
-	setHint(llmpool.PhaseKindHeader, cfg.PhaseKindHint)
-	setHint(llmpool.TaskTypeHeader, cfg.TaskTypeHint)
-	// Service group is optional. Empty leaves Hub on the viewer's entitlements,
-	// which is how the GUI bills. A set value is a pin to that one group.
-	setHint(llmpool.ServiceGroupIDHeader, cfg.ServiceGroupID)
+	if sendHints {
+		setHint(llmpool.WorkloadClassHeader, cfg.WorkloadClassHint)
+		setHint(llmpool.WorkflowTypeHeader, cfg.WorkflowTypeHint)
+		setHint(llmpool.PhaseKindHeader, cfg.PhaseKindHint)
+		setHint(llmpool.TaskTypeHeader, cfg.TaskTypeHint)
+		// Service group is optional. Empty leaves Hub on the viewer's entitlements,
+		// which is how the GUI bills. A set value is a pin to that one group.
+		setHint(llmpool.ServiceGroupIDHeader, cfg.ServiceGroupID)
+	}
+	if sendOwnerRoute {
+		out[llmpool.OwnerModelRouteHeader] = "1"
+	}
 	if len(out) == 0 {
 		return nil
 	}

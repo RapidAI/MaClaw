@@ -85,6 +85,16 @@ func TestDetachedReadKeyDifferentiatesPayloads(t *testing.T) {
 	if k := detachedSimpleLLMReadKey(otherModel, msgsA, false); k == keyA {
 		t.Fatalf("different models share one detached-read key %q", keyA)
 	}
+
+	ownerRoute := cfg.WithOwnerModelRoute()
+	if k := detachedSimpleLLMReadKey(ownerRoute, msgsA, false); k == keyA {
+		t.Fatalf("owner-route opt-in shares one detached-read key %q", keyA)
+	}
+	otherGroup := cfg
+	otherGroup.ServiceGroupID = "system-free"
+	if k := detachedSimpleLLMReadKey(otherGroup, msgsA, false); k == keyA {
+		t.Fatalf("different service groups share one detached-read key %q", keyA)
+	}
 }
 
 // TestDetachedReadAdoptedWithinGrace models the 30s-budget / >35s-latency

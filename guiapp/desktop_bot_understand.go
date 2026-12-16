@@ -268,6 +268,13 @@ func desktopBotUnderstandClassifyRequest(req desktopBotUnderstandRequest) LLMCla
 		PreferLightweight: false,
 		NoThinking:        true,
 		MaxOutputTokens:   desktopBotUnderstandMaxOutputTokens,
+		// A desktop-bot reading/ack is a product feature, not the Agent turn:
+		// when the owner's roles all run on own models, Hub runs it on the
+		// owner's model instead of spending official quota. The explicit
+		// Hub-shared-model last resort (req.hub) is not part of this: it runs
+		// only after the person's own model failed, so opting it into the owner
+		// route again would send it back to the model that just failed.
+		OwnerModelRoute: !req.hub,
 	}
 	if req.tag != "" {
 		out.Tag = req.tag

@@ -1255,6 +1255,12 @@ type MaclawLLMConfig struct {
 	// ServiceGroupID is a request-only pin for Hub's X-MaClaw-Service-Group-ID.
 	// Empty leaves group selection to the caller's entitlements.
 	ServiceGroupID string `json:"-"`
+	// OwnerModelRoute opts a first-party auxiliary call (布宝 replies,
+	// desktop-bot readings) into the owner's own model route at Hub. It is
+	// request-only, never persisted, and sent only to a first-party Hub LLM
+	// endpoint. A GUI Agent "MaClaw 官方" turn leaves it false so the explicit
+	// official selection is never replaced by the account's model.
+	OwnerModelRoute bool `json:"-"`
 
 	// SessionID is a request-only conversation affinity id. OpenCode Go
 	// requires x-opencode-session on every inference request; when set it is
@@ -1443,9 +1449,23 @@ func (c MaclawLLMConfig) WithHubWorkloadHints(taskType, workflowType, phaseKind 
 	return c
 }
 
+// WithOwnerModelRoute opts this snapshot into Hub's owner-model route: when
+// every role the owner configured runs on their own model, Hub answers with
+// that model instead of the official service. Product features that are not
+// the Agent turn set it; an explicit official selection never does.
+func (c MaclawLLMConfig) WithOwnerModelRoute() MaclawLLMConfig {
+	c.OwnerModelRoute = true
+	return c
+}
+
 // ShouldSendWorkloadHints reports whether L1 hint headers may leave this client.
 func (c MaclawLLMConfig) ShouldSendWorkloadHints() bool {
 	return c.IsFirstPartyHubLLM()
+}
+
+// IsHubLLMEndpointURL reports a URL served by a Hub or HubCenter LLM endpoint.
+func IsHubLLMEndpointURL(rawURL string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(rawURL)), "/api/llm/v1")
 }
 
 // IsHubManagedLLMEndpoint reports desktop/TUI configs that must not apply

@@ -328,6 +328,11 @@ const (
 	PhaseKindHeader                 = "X-MaClaw-Phase-Kind"
 	TaskTypeHeader                  = "X-MaClaw-Task-Type"
 	ServiceGroupIDHeader            = "X-MaClaw-Service-Group-ID"
+	// OwnerModelRouteHeader opts a first-party auxiliary call (布宝 replies,
+	// desktop-bot readings) into the owner's own model route at Hub. Requests
+	// without it keep the service route they selected; a GUI Agent "MaClaw
+	// 官方" turn never sends it.
+	OwnerModelRouteHeader = "X-MaClaw-Owner-Model-Route"
 )
 
 // CacheEntry represents a cached LLM response. This is the shared type used
