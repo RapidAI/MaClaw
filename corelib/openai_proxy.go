@@ -1090,10 +1090,112 @@ func convertOpenAIToAnthropicMessages(messages []interface{}, passBackThinking, 
 			}
 			result.Messages = append(result.Messages, map[string]interface{}{"role": "user", "content": []interface{}{block}})
 		default:
+			if blocks, ok := convertOpenAIUserContentToAnthropicBlocks(mm["content"]); ok {
+				result.Messages = append(result.Messages, map[string]interface{}{"role": role, "content": blocks})
+				continue
+			}
 			result.Messages = append(result.Messages, map[string]interface{}{"role": role, "content": mm["content"]})
 		}
 	}
 	return result
+}
+
+// convertOpenAIUserContentToAnthropicBlocks converts an OpenAI-style user
+// content array containing images into Anthropic content blocks. Anthropic
+// rejects OpenAI's image_url block shape, so images must become
+// {"type":"image","source":...} before the upstream request is sent.
+func convertOpenAIUserContentToAnthropicBlocks(raw interface{}) ([]interface{}, bool) {
+	items := openAICompatForwardSlice(raw)
+	if len(items) == 0 {
+		return nil, false
+	}
+	hasImage := false
+	out := make([]interface{}, 0, len(items))
+	for _, item := range items {
+		block := mapFromAny(item)
+		if block == nil {
+			return nil, false
+		}
+		switch strings.ToLower(strings.TrimSpace(fmt.Sprint(block["type"]))) {
+		case "text", "input_text", "output_text":
+			text, _ := block["text"].(string)
+			if text == "" {
+				if alt, ok := block["content"].(string); ok {
+					text = alt
+				}
+			}
+			if strings.TrimSpace(text) == "" {
+				continue
+			}
+			clean := map[string]interface{}{"type": "text", "text": text}
+			if cc, ok := block["cache_control"]; ok {
+				clean["cache_control"] = cc
+			}
+			out = append(out, clean)
+		case "image":
+			source := mapFromAny(block["source"])
+			if source == nil {
+				return nil, false
+			}
+			hasImage = true
+			clean := map[string]interface{}{"type": "image", "source": source}
+			if cc, ok := block["cache_control"]; ok {
+				clean["cache_control"] = cc
+			}
+			out = append(out, clean)
+		case "image_url":
+			source := openAIProxyImageURLToAnthropicSource(block)
+			if source == nil {
+				return nil, false
+			}
+			hasImage = true
+			out = append(out, map[string]interface{}{"type": "image", "source": source})
+		default:
+			return nil, false
+		}
+	}
+	if !hasImage || len(out) == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func openAIProxyImageURLToAnthropicSource(block map[string]interface{}) map[string]interface{} {
+	u := stringFromMap(block, "url")
+	switch iu := block["image_url"].(type) {
+	case string:
+		u = iu
+	default:
+		if m := mapFromAny(iu); m != nil {
+			if nested := stringFromMap(m, "url"); nested != "" {
+				u = nested
+			}
+		}
+	}
+	u = strings.TrimSpace(u)
+	if u == "" {
+		return nil
+	}
+	if strings.HasPrefix(strings.ToLower(u), "data:") {
+		rest := u[len("data:"):]
+		idx := strings.Index(rest, ",")
+		if idx < 0 {
+			return nil
+		}
+		meta, data := rest[:idx], rest[idx+1:]
+		if !strings.HasSuffix(strings.ToLower(meta), ";base64") {
+			return nil
+		}
+		mime := strings.TrimSpace(meta[:len(meta)-len(";base64")])
+		if mime == "" {
+			mime = "image/png"
+		}
+		if data == "" {
+			return nil
+		}
+		return map[string]interface{}{"type": "base64", "media_type": mime, "data": data}
+	}
+	return map[string]interface{}{"type": "url", "url": u}
 }
 
 // openAIAssistantToAnthropicBlocks builds one assistant content array.

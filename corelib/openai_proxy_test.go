@@ -2559,6 +2559,47 @@ func TestOpenAIToAnthropicNormalizesMissingToolCallLinkage(t *testing.T) {
 	}
 }
 
+func TestOpenAIToAnthropicConvertsImageBlocks(t *testing.T) {
+	req := openaiToAnthropic(map[string]interface{}{
+		"messages": []interface{}{
+			map[string]interface{}{
+				"role": "user",
+				"content": []interface{}{
+					map[string]interface{}{"type": "text", "text": "look"},
+					map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": "data:image/png;base64,aGVsbG8="}},
+					map[string]interface{}{"type": "image_url", "image_url": "data:image/jpeg;base64,d29ybGQ="},
+				},
+			},
+		},
+	}, "claude-compat")
+
+	messages := req["messages"].([]interface{})
+	if len(messages) != 1 {
+		t.Fatalf("messages len = %d, want 1", len(messages))
+	}
+	blocks, ok := messages[0].(map[string]interface{})["content"].([]interface{})
+	if !ok || len(blocks) != 3 {
+		t.Fatalf("content blocks = %#v, want text plus two images", messages[0])
+	}
+	textBlock := blocks[0].(map[string]interface{})
+	if textBlock["type"] != "text" || textBlock["text"] != "look" {
+		t.Fatalf("text block = %#v", textBlock)
+	}
+	for i, want := range []struct{ mime, data string }{{"image/png", "aGVsbG8="}, {"image/jpeg", "d29ybGQ="}} {
+		image := blocks[i+1].(map[string]interface{})
+		if image["type"] != "image" {
+			t.Fatalf("image block %d = %#v, want Anthropic image block", i, image)
+		}
+		if _, leaked := image["image_url"]; leaked {
+			t.Fatalf("image block %d leaked OpenAI image_url: %#v", i, image)
+		}
+		source := image["source"].(map[string]interface{})
+		if source["type"] != "base64" || source["media_type"] != want.mime || source["data"] != want.data {
+			t.Fatalf("image source %d = %#v", i, source)
+		}
+	}
+}
+
 func TestOpenAIToAnthropicUsesToolBudgetWhenMaxTokensMissing(t *testing.T) {
 	req := openaiToAnthropic(map[string]interface{}{
 		"messages": []interface{}{map[string]interface{}{"role": "user", "content": "hi"}},

@@ -945,6 +945,10 @@ func sanitizeOpenAICompatForwardMessageContentMode(raw interface{}, allowBlocks,
 				if len(clean) > 0 {
 					out = append(out, map[string]interface{}{"type": "image_url", "image_url": clean})
 				}
+			} else if rawURL, ok := m["image_url"].(string); ok {
+				if url := strings.TrimSpace(rawURL); url != "" && url != "<nil>" {
+					out = append(out, map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": url}})
+				}
 			}
 		case "input_audio":
 			if audio := mapFromAny(m["input_audio"]); audio != nil {
