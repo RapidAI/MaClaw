@@ -38,9 +38,10 @@ const (
 // 这个名额。
 const bubaoProfileModelCallCap = 3
 
-// bubaoProfileMachineTotalPatternZh 认「这台机器上有 N 个」。
-// 「这台机器上只有」不是这句：单项目那句不该被截断守门误杀。
-var bubaoProfileMachineTotalPatternZh = regexp.MustCompile(`这台机器上有\s*\d+\s*个`)
+// bubaoProfileMachineTotalPatternZh 认「这台机器上有 N 个」（繁体同形认：
+// zh-Hant 的开场白是繁体的，守门认不出它的词形就拦不住整机总数的说法）。
+// 「这台机器上只有」不是这句：单项目那句不该被截断守门误杀（上=只 ≠ 上有）。
+var bubaoProfileMachineTotalPatternZh = regexp.MustCompile(`[这這]台[机機]器上有\s*\d+\s*[个個]`)
 
 // bubaoProfileMachineTotalPatternEn 是同一句在英文开场白里的词形
 // （"this machine has N projects"）。校验跟开场白的语言走。

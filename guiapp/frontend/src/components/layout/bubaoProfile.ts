@@ -442,7 +442,7 @@ export function bubaoProfileSummary(briefing: BubaoProfileBriefing, lang?: strin
         parts.push(
             localizeText(
                 lang,
-                `${count} projects`,
+                count === 1 ? "1 project" : `${count} projects`,
                 `${count} 个项目`,
                 `${count} 個專案`,
             ),

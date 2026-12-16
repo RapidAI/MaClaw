@@ -213,6 +213,49 @@ func TestBubaoProfileFallbackCardIsRemadeWhenTheLanguageChanges(t *testing.T) {
 	}
 }
 
+// 会话中切语言，手上的那张卡要当场重做（refreshBubaoProfileBriefingAsync
+// 的状态重置就是钩子的效果；ctx 为空时它只重置、不起 goroutine，正好
+// 能确定性地断言）。首次应用（previous 为空）与同语言重设不重置。
+func TestSetLanguageRefreshesTheProfileCardOnlyWhenTheLanguageChanges(t *testing.T) {
+	resetBubaoProfileBriefingForTests()
+	t.Cleanup(resetBubaoProfileBriefingForTests)
+
+	app := &App{testHomeDir: t.TempDir()}
+	seed := func() {
+		briefing := BubaoProfileBriefing{Key: "profile-2026-12-16-seed", Fallback: true}
+		bubaoProfileState.Lock()
+		bubaoProfileState.briefing = &briefing
+		bubaoProfileState.Unlock()
+	}
+	hasCard := func() bool {
+		bubaoProfileState.Lock()
+		defer bubaoProfileState.Unlock()
+		return bubaoProfileState.briefing != nil
+	}
+
+	// 首次应用：previous 为空，不算「换语言」—— 启动路径自己会建卡，
+	// 这里抢跑会趁项目索引没加载好把兜底卡落盘。
+	seed()
+	app.SetLanguage("zh-Hans")
+	if !hasCard() {
+		t.Fatal("first language application must not reset the card (startup path owns it)")
+	}
+
+	// 真的换了语言：卡重做 —— 手上那张旧语言的卡被撤下。
+	seed()
+	app.SetLanguage("en")
+	if hasCard() {
+		t.Fatal("a real language change must reset the card for a remake")
+	}
+
+	// 同一个语言再设一遍：卡照旧（刷新是零模型调用的缓存命中，不该重置）。
+	seed()
+	app.SetLanguage("en")
+	if !hasCard() {
+		t.Fatal("setting the same language must not reset the card")
+	}
+}
+
 func TestBubaoProfileScheduleSentenceFollowsTheUILanguage(t *testing.T) {
 	hour, minute := bubaoProfileScheduleClock()
 	en := bubaoProfileScheduleSentence(nil, "en")

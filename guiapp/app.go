@@ -4931,6 +4931,12 @@ func (a *App) currentUILanguageSeq() uint64 {
 // sidecar are applied under uiLanguageSideMu, and only while this commit is
 // still the latest. UpdateTrayMenu can block; a newer switch waits, then
 // paints after the older call, instead of letting the older menu win.
+//
+// 语言真的变了（从一句已提交的语言换成另一句）时重做画像卡：卡上的推荐
+// 文案按界面语言生成，key 里也带了语言 —— 不刷新的话，切完语言那张卡要
+// 等下次启动才换。启动首次应用（previous 为空）不触发：那一拍项目索引
+// 还没加载好，抢跑会把「没有项目」的兜底卡落盘 —— 启动路径自己有 2s
+// 延迟和空读重试。
 func (a *App) commitLanguage(lang string, publish bool, seen uint64, mustMatch bool) {
 	if a == nil {
 		return
@@ -4941,10 +4947,13 @@ func (a *App) commitLanguage(lang string, publish bool, seen uint64, mustMatch b
 		a.uiLanguageStateMu.Unlock()
 		return
 	}
+	previous := a.CurrentLanguage
 	a.uiLanguageSeq++
 	seq := a.uiLanguageSeq
 	a.CurrentLanguage = normalized
 	a.uiLanguageStateMu.Unlock()
+
+	changed := previous != "" && previous != normalized
 
 	a.uiLanguageSideMu.Lock()
 	defer a.uiLanguageSideMu.Unlock()
@@ -4955,11 +4964,17 @@ func (a *App) commitLanguage(lang string, publish bool, seen uint64, mustMatch b
 	if UpdateTrayMenu != nil {
 		UpdateTrayMenu(normalized)
 	}
-	if !publish || a.currentUILanguageSeq() != seq {
+	if !publish {
+		if changed {
+			a.refreshBubaoProfileBriefingAsync()
+		}
 		return
 	}
 	logUILanguageWrite(a.publishUILanguageIfCurrent(normalized))
 	a.deliverCompanionLanguage(normalized)
+	if changed {
+		a.refreshBubaoProfileBriefingAsync()
+	}
 }
 
 // Greet returns a greeting for the given name

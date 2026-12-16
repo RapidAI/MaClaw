@@ -843,8 +843,10 @@ func bubaoProfileFactLines(profile BubaoUserProfile) []string {
 }
 
 // bubaoProfileProjectCountPatternZh finds the project count a greeting claims
-// in Chinese（「N 个项目」）。
-var bubaoProfileProjectCountPatternZh = regexp.MustCompile(`(\d+)\s*个项目`)
+// in Chinese（「N 个项目」）。繁体同形认（個/專案）：zh-Hant 卡的开场白是
+// 繁体的，校验认不出它的词形，capped 模式下模型的开场白会被整句换成宿主
+// 那句 —— 那句也是繁体（同一条链），只是白问一次模型。
+var bubaoProfileProjectCountPatternZh = regexp.MustCompile(`(\d+)\s*[个個]\s*(?:项目|專案)`)
 
 // bubaoProfileProjectCountPatternEn finds the same claim in English（"N
 // projects"）。校验跟开场白的语言走：数字校验认的词形和模型被要求写的
