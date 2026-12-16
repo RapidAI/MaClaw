@@ -792,6 +792,15 @@ func desktopQueuedAck(lang, content string) string {
 		}
 		return "Queued \"" + c + "\" — I'll take it when the current work finishes."
 	}
+	if desktopbot.NormalizeHostLang(lang) == "zh-Hant" {
+		if c == "" {
+			return "收到，這條先排著，忙完就接著做。"
+		}
+		if c != trimmed {
+			c += "…"
+		}
+		return "收到「" + c + "」，先排著，忙完就接著做。"
+	}
 	if c == "" {
 		return "收到，这条先排着，忙完就接着做。"
 	}

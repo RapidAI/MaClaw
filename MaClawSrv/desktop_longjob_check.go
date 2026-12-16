@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 // longJobCheck: the estimated check of a job whose own log states nothing
@@ -120,10 +122,22 @@ func desktopLongJobInnerFailures(tail string) []string {
 // desktopLongJobDoneHead: the honest finish phrase for a job whose wrapper
 // exited 0.
 func desktopLongJobDoneHead(j *desktopLongJob) string {
+	return desktopLongJobDoneHeadFor(j, "")
+}
+
+// desktopLongJobDoneHeadFor wordings the same head in the operator's
+// language; the plain form keeps the log/task-list Chinese.
+func desktopLongJobDoneHeadFor(j *desktopLongJob, lang string) string {
 	if f := desktopLongJobInnerFailures(j.LastTail); len(f) > 0 {
-		return "后台命令已结束（退出码 0），但输出显示有步骤没成功：" + strings.Join(f, "，")
+		return desktopbot.HostPick(lang,
+			"后台命令已结束（退出码 0），但输出显示有步骤没成功：",
+			"後台命令已結束（退出碼 0），但輸出顯示有步驟沒成功：",
+			"The background command exited 0 but its output shows failed steps: ") + strings.Join(f, "，")
 	}
-	return "后台任务已结束（退出码 0）"
+	return desktopbot.HostPick(lang,
+		"后台任务已结束（退出码 0）",
+		"後台任務已結束（退出碼 0）",
+		"The background job finished (exit code 0)")
 }
 
 // desktopLongJobLimitLine names the command's own time limit for the bot.

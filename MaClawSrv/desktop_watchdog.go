@@ -455,6 +455,47 @@ var desktopWatchdogWhy = map[string]string{
 	"user":    "任务被取消",
 }
 
+// The same stop reasons worded for receipts in the operator's language.
+// desktopWatchdogWhy itself stays the log wording ("stopped: …").
+var desktopWatchdogWhyHant = map[string]string{
+	"loop":    "同一步反覆執行沒有進展",
+	"errors":  "接連幾步失敗",
+	"refused": "接連幾步被拒絕",
+	"stalled": "很久沒有可測的進展",
+	"steps":   "到了單次任務的步數安全上限",
+	"wall":    "到了單次任務的安全時間上限",
+	"user":    "任務被取消",
+}
+
+var desktopWatchdogWhyEn = map[string]string{
+	"loop":    "the same step repeated without progress",
+	"errors":  "several steps failed in a row",
+	"refused": "several steps were refused in a row",
+	"stalled": "no measurable progress for a long time",
+	"steps":   "the per-run step limit was reached",
+	"wall":    "the per-run time limit was reached",
+	"user":    "the task was cancelled",
+}
+
+// desktopWatchdogWhyText is the receipt wording of one stop reason.
+func desktopWatchdogWhyText(stop, lang string) string {
+	hans := desktopWatchdogWhy[stop]
+	en := desktopWatchdogWhyEn[stop]
+	if en == "" {
+		en = hans
+	}
+	return desktopbot.HostPick(lang, hans, desktopWatchdogWhyHant[stop], en)
+}
+
+// desktopRunLang is the operator's interface tag the hub stamped on the run
+// ("bot_lang"); an absent tag keeps the Chinese host lines.
+func desktopRunLang(run *agentservice.Run) string {
+	if run == nil {
+		return ""
+	}
+	return desktopbot.NormalizeHostLang(run.Metadata["bot_lang"])
+}
+
 // desktopWatchdogReplyFor is the stop reply with what the run concretely
 // left behind (steps, time, files) and that the rest is not done.
 //
@@ -503,7 +544,7 @@ func desktopWatchdogDelivered(w *watchdogRun) string {
 	if w == nil {
 		return ""
 	}
-	text := desktopDeliveredArtifacts(w.scope.RunID, w.wrote)
+	text := desktopDeliveredArtifacts(w.scope.RunID, w.wrote, "")
 	if text == "" {
 		return ""
 	}
@@ -513,17 +554,30 @@ func desktopWatchdogDelivered(w *watchdogRun) string {
 // desktopDeliveredArtifacts names what a run delivered: the files it wrote
 // and the background job it left running. A run that delivered nothing has
 // nothing to name, so it returns an empty string.
-func desktopDeliveredArtifacts(runID string, wrote []string) string {
+func desktopDeliveredArtifacts(runID string, wrote []string, lang string) string {
 	var b strings.Builder
+	say := func(hans, hant, en string) string {
+		return desktopbot.HostPick(lang, hans, hant, en)
+	}
 	if len(wrote) > 0 {
 		files := wrote
 		if len(files) > 8 {
 			files = files[len(files)-8:]
 		}
-		b.WriteString("已写出的文件：" + strings.Join(files, "、") + "。")
+		b.WriteString(say(
+			"已写出的文件：",
+			"已寫出的文件：",
+			"Files written: ") + strings.Join(files, "、") + "。")
 	}
 	if j := desktopLongJobForRun(runID); j != nil && (j.Status == "running" || j.Status == "stalled") {
-		b.WriteString("后台任务没有被停掉，还在跑：" + desktopLongJobLabel(j.Command) + "（任务 " + desktopLongJobShortID(j.ID) + "），有进展、结束或失败时我会告诉你。")
+		b.WriteString(say(
+			"后台任务没有被停掉，还在跑：",
+			"後台任務沒有被停掉，還在跑：",
+			"The background job is still running: ") + desktopLongJobLabel(j.Command) + say(
+			"（任务 ", "（任務 ", " (job ") + desktopLongJobShortID(j.ID) + say(
+			"），有进展、结束或失败时我会告诉你。",
+			"），有進展、結束或失敗時我會告訴你。",
+			"); I'll tell you when it progresses, finishes or fails."))
 	}
 	return b.String()
 }
@@ -864,6 +918,10 @@ func desktopPublishTaskComplete(run *agentservice.Run, key string) bool {
 // failure read as two different failures (run_9c232bcd: the game was built
 // and running, and the person was told it failed twice).
 func desktopFailedRunReceipt(run *agentservice.Run, partial string, runErr error, confirmed string, key string) string {
+	lang := desktopRunLang(run)
+	say := func(hans, hant, en string) string {
+		return desktopbot.HostPick(lang, hans, hant, en)
+	}
 	if confirmed != "" {
 		if desktopPublishTaskComplete(run, key) {
 			// Everything the task asked for is out. Saying that the rest is
@@ -873,26 +931,29 @@ func desktopFailedRunReceipt(run *agentservice.Run, partial string, runErr error
 		// The task's result is out. Only what the broken turn left undone is
 		// still open, and the receipt says that without denying the
 		// delivery.
-		return confirmed + "\n这一轮后面没能继续做完，剩下的部分还没完成，要继续的话跟我说一声，我从这里接着做。"
+		return confirmed + say(
+			"\n这一轮后面没能继续做完，剩下的部分还没完成，要继续的话跟我说一声，我从这里接着做。",
+			"\n這一輪後面沒能繼續做完，剩下的部分還沒完成，要繼續的話跟我說一聲，我從這裡接著做。",
+			"\nThe rest of this round could not be finished. Say the word and I'll pick it up from here.")
 	}
 	reason := ""
 	if stop, ok := desktopWatchdogStopped(run.ID); ok {
-		reason = desktopWatchdogWhy[stop]
+		reason = desktopWatchdogWhyText(stop, lang)
 	}
 	if reason == "" && runErr != nil {
 		reason = desktopbot.FailReceiptWhy(runErr.Error())
 	}
 	if reason == "" {
-		reason = "中途出了问题"
+		reason = say("中途出了问题", "中途出了問題", "something went wrong midway")
 	}
-	text := "这件我没做完：" + reason + "。"
+	text := say("这件我没做完：", "這件我沒做完：", "I didn't finish this: ") + reason + "。"
 	// A refused model request is why the run stopped, and the receipt is
 	// the only thing the person reads afterwards. Without this the person
 	// hears "很久没有可测的进展" and never learns that the model was
 	// refusing the work (hub3 run_5df6aa03: HTTP 429 for 20 minutes, then
 	// the watchdog ended the run).
 	if limit := desktopLimitReasonText(run, runErr); limit != "" && !strings.Contains(reason, limit) {
-		text += "最后一次模型调用失败：" + limit + "。"
+		text += say("最后一次模型调用失败：", "最後一次模型呼叫失敗：", " The last model call failed: ") + limit + "。"
 	}
 	wrote := []string(nil)
 	steps, good := 0, 0
@@ -904,17 +965,23 @@ func desktopFailedRunReceipt(run *agentservice.Run, partial string, runErr error
 			// wrote, the metric that moved or the step that changed
 			// something, so the person sees where the run really got to
 			// instead of only that it stopped.
-			text += "最后一次可测的进展在 " + snap.lastProgress.Format("15:04") + "：" + snap.progressWhy + "。"
+			text += say("最后一次可测的进展在 ", "最後一次可測的進展在 ", " Last measurable progress at ") + snap.lastProgress.Format("15:04") + "：" + snap.progressWhy + "。"
 		}
 	}
 	if steps > 0 {
-		text += "已做 " + itoa(steps) + " 步（成功 " + itoa(good) + " 步）。"
+		text += say(
+			"已做 "+itoa(steps)+" 步（成功 "+itoa(good)+" 步）。",
+			"已做 "+itoa(steps)+" 步（成功 "+itoa(good)+" 步）。",
+			itoa(steps)+" steps done ("+itoa(good)+" succeeded). ")
 	}
-	text += desktopDeliveredArtifacts(run.ID, wrote)
+	text += desktopDeliveredArtifacts(run.ID, wrote, lang)
 	if body := desktopFailureKeepText(partial); body != "" {
 		text += body + "\n"
 	}
-	return text + "剩下的部分还没做，要继续的话跟我说一声，我从这里接着做。"
+	return text + say(
+		"剩下的部分还没做，要继续的话跟我说一声，我从这里接着做。",
+		"剩下的部分還沒做，要繼續的話跟我說一聲，我從這裡接著做。",
+		"The rest is not done yet — say the word and I'll continue from here.")
 }
 
 // desktopLimitReasonText names the rate limit or empty quota behind a

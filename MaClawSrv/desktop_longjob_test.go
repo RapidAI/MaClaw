@@ -624,7 +624,7 @@ func TestD111InnerStepFailureIsNotDone(t *testing.T) {
 	if got := desktopLongJobNoticeText(j, longJobResume); !strings.Contains(got, "没成功") {
 		t.Fatalf("notice %q", got)
 	}
-	if got := desktopLongJobStatusPhrase(j, time.Now()); !strings.Contains(got, "train_rc=1") {
+	if got := desktopLongJobStatusPhrase(j, time.Now(), ""); !strings.Contains(got, "train_rc=1") {
 		t.Fatalf("status %q", got)
 	}
 	ok := &desktopLongJob{Status: "done", LastTail: "train_rc=0\nPIPELINE_DONE"}

@@ -166,7 +166,7 @@ func desktopRunAPIBody(dataRoot string, run *agentservice.Run, stored *agentserv
 	where, next, open, path, hasProgress := desktopProgressFields(run, result.Message)
 	status := ""
 	if !ok && run.Status == agentservice.RunStatusRunning {
-		status = desktopRunStatusLine(run.ID)
+		status = desktopRunStatusLine(run.ID, desktopRunLang(run))
 		if queue != "" {
 			if status != "" {
 				status += " · " + queue

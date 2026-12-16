@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 // A message the person sends while a run is going is folded into that run
@@ -57,22 +58,26 @@ func noteDesktopSupplementApplied(_ string, runID string, applied []agentservice
 }
 
 // desktopSupplementStatusPhrase is the status-line part for a run that took
-// in a supplement recently, or "".
-func desktopSupplementStatusPhrase(runID string) string {
+// in a supplement recently, or "". lang words the frame in the operator's
+// language; the folded-in text stays the person's own words.
+func desktopSupplementStatusPhrase(runID string, lang string) string {
 	desktopSupplementMu.Lock()
 	note, ok := desktopSupplementNotes[strings.TrimSpace(runID)]
 	desktopSupplementMu.Unlock()
 	if !ok || desktopSupplementNow().Sub(note.at) > desktopSupplementShownFor {
 		return ""
 	}
+	say := func(hans, hant, en string) string {
+		return desktopbot.HostPick(lang, hans, hant, en)
+	}
 	text := strings.TrimPrefix(note.text, "【改变做法】")
 	text = strings.Join(strings.Fields(text), " ")
-	head := "已按你的补充调整"
+	head := say("已按你的补充调整", "已按你的補充調整", "folded in your supplement")
 	if strings.HasPrefix(note.text, "【改变做法】") {
-		head = "已按你的新要求改做法"
+		head = say("已按你的新要求改做法", "已按你的新要求改做法", "reworked to your new instruction")
 	}
 	if note.count > 1 {
-		head += "（共 " + strconv.Itoa(note.count) + " 条）"
+		head += say("（共 "+strconv.Itoa(note.count)+" 条）", "（共 "+strconv.Itoa(note.count)+" 條）", " ("+strconv.Itoa(note.count)+" total)")
 	}
 	return note.at.Format("15:04") + " " + head + "：" + desktopRuneHead(text, 30)
 }

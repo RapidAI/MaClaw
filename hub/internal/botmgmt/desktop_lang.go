@@ -43,3 +43,13 @@ func desktopSteerLang(lang, content string) string {
 	}
 	return detectDesktopMessageLang(content)
 }
+
+// desktopIntakeLang is the lang hint the hub sends on the srv intake call:
+// the operator's interface tag wins over the script hint, which caps at
+// zh-Hans and can never express an English or Traditional interface.
+func desktopIntakeLang(in desktopSteerRequest) string {
+	if trimmed := strings.TrimSpace(in.Lang); trimmed != "" {
+		return trimmed
+	}
+	return detectDesktopIntakeLangHint(in.Content)
+}

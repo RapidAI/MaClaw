@@ -940,7 +940,7 @@ func (a *App) DesktopBotAccess() (*DesktopBotAccess, error) {
 	}
 	access := &DesktopBotAccess{Enabled: out.Enabled, Message: out.Message}
 	if !access.Enabled && access.Message == "" {
-		access.Message = desktopBotDisabledMessage
+		access.Message = desktopBotDisabledMessageFor(a.GetCurrentLanguage())
 	}
 	return access, nil
 }
@@ -2210,18 +2210,19 @@ func (a *App) AppendDesktopBotSupplement(botID, runID, supplement string) (*Desk
 	if botID == "" || supplement == "" {
 		return nil, fmt.Errorf("bot id and supplement are required")
 	}
+	lang := a.GetCurrentLanguage()
 	// Defense in depth for the §3.1f kill switch: the classifier already
 	// short-circuits, so a direct call here means someone bypassed it. Saying
 	// the channel is closed keeps the caller from learning a run id from this
 	// path while the feature is off.
 	if desktopSupplementDisabled() {
 		botlog.Write(botID, "gui.supplement_classified", nil, "stage", desktopBotSupplementNoActiveRun, "disabled", "true")
-		return &DesktopBotSupplementReceipt{Stage: desktopBotSupplementNoActiveRun, Message: "补充通道已关闭，这条会作为新任务发送。"}, nil
+		return &DesktopBotSupplementReceipt{Stage: desktopBotSupplementNoActiveRun, Message: desktopSupplementClosedMessage(lang)}, nil
 	}
 	runs := a.GetActiveDesktopRuns(botID)
 	if len(runs) == 0 {
 		botlog.Write(botID, "gui.supplement_classified", nil, "stage", desktopBotSupplementNoActiveRun)
-		return &DesktopBotSupplementReceipt{Stage: desktopBotSupplementNoActiveRun, Message: "当前没有正在执行的任务，这条会作为新任务发送。"}, nil
+		return &DesktopBotSupplementReceipt{Stage: desktopBotSupplementNoActiveRun, Message: desktopSupplementNoRunMessage(lang)}, nil
 	}
 	var target *ActiveDesktopRun
 	if runID != "" {
@@ -2239,17 +2240,17 @@ func (a *App) AppendDesktopBotSupplement(botID, runID, supplement string) (*Desk
 			candidates = append(candidates, run.RunID)
 		}
 		botlog.Write(botID, "gui.supplement_classified", nil, "stage", desktopBotSupplementAmbiguous, "candidates", strconv.Itoa(len(candidates)))
-		return &DesktopBotSupplementReceipt{Stage: desktopBotSupplementAmbiguous, Candidates: candidates, Message: "我手上有好几件在做，这句是说哪一件的？"}, nil
+		return &DesktopBotSupplementReceipt{Stage: desktopBotSupplementAmbiguous, Candidates: candidates, Message: desktopSupplementAmbiguousMessage(lang)}, nil
 	}
 	if target == nil {
-		return &DesktopBotSupplementReceipt{Stage: desktopBotSupplementNoActiveRun, Message: "那件已经做完了，这句我当新的事来做。"}, nil
+		return &DesktopBotSupplementReceipt{Stage: desktopBotSupplementNoActiveRun, Message: desktopSupplementFinishedMessage(lang)}, nil
 	}
 	// A run that stopped to ask a question is finished, not paused. Its answer
 	// must travel as the next ordinary turn, which already knows how to rebuild
 	// the question from session state; routing it here would drop it.
 	if target.WaitingForUser {
 		botlog.Write(botID, "gui.supplement_classified", nil, "stage", desktopBotSupplementWaitingForUser, "run", target.RunID)
-		return &DesktopBotSupplementReceipt{Stage: desktopBotSupplementWaitingForUser, RunID: target.RunID, Message: "好，我按你这句接着做。"}, nil
+		return &DesktopBotSupplementReceipt{Stage: desktopBotSupplementWaitingForUser, RunID: target.RunID, Message: desktopSupplementWaitingMessage(lang)}, nil
 	}
 	sent, err := a.postDesktopBotSupplement(botID, target.RunID, supplement)
 	if err != nil {
@@ -3030,7 +3031,7 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 				// reconnected (a Hub redeploy takes ~20 s).
 				if !reconnecting {
 					reconnecting = true
-					a.publishDesktopBotStatus(botID, "", desktopBotReconnectingLine)
+					a.publishDesktopBotStatus(botID, "", desktopBotReconnectingLineFor(a.GetCurrentLanguage()))
 				}
 				botlog.Write(botID, "gui.admit_wait_hub", err,
 					"http", strconv.Itoa(status),
@@ -3195,6 +3196,55 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 // desktopBotReconnectingLine is the status while Hub cannot be reached and
 // the same turn waits to be sent again.
 const desktopBotReconnectingLine = "服务器暂时连不上，正在重新连接；连上后这条会自动发出"
+
+// The operator-facing wordings of the GUI edge lines. The plain consts stay
+// the zh-Hans copy so existing sentinels and tests keep matching; the For
+// forms follow the interface language.
+func desktopBotDisabledMessageFor(lang string) string {
+	return pickUI(lang, "MBot is not enabled on this Hub", desktopBotDisabledMessage, "伺服器沒有開通 MBot 功能")
+}
+
+func desktopBotReconnectingLineFor(lang string) string {
+	return pickUI(lang,
+		"The server is unreachable — reconnecting; this message sends automatically once it is back.",
+		desktopBotReconnectingLine,
+		"伺服器暫時連不上，正在重新連線；連上後這條會自動發出")
+}
+
+func desktopSupplementClosedMessage(lang string) string {
+	return pickUI(lang,
+		"The supplement channel is closed — this message will go out as a new task.",
+		"补充通道已关闭，这条会作为新任务发送。",
+		"補充通道已關閉，這條會作為新任務發送。")
+}
+
+func desktopSupplementNoRunMessage(lang string) string {
+	return pickUI(lang,
+		"Nothing is running right now — this message will go out as a new task.",
+		"当前没有正在执行的任务，这条会作为新任务发送。",
+		"當前沒有正在執行的任務，這條會作為新任務發送。")
+}
+
+func desktopSupplementAmbiguousMessage(lang string) string {
+	return pickUI(lang,
+		"Several tasks are running — which one is this message for?",
+		"我手上有好几件在做，这句是说哪一件的？",
+		"我手上有好幾件在做，這句是說哪一件的？")
+}
+
+func desktopSupplementFinishedMessage(lang string) string {
+	return pickUI(lang,
+		"That task already finished — I'll take this message as a new one.",
+		"那件已经做完了，这句我当新的事来做。",
+		"那件已經做完了，這句我當新的事來做。")
+}
+
+func desktopSupplementWaitingMessage(lang string) string {
+	return pickUI(lang,
+		"Got it — continuing with your line.",
+		"好，我按你这句接着做。",
+		"好，我按你這句接著做。")
+}
 
 // desktopBotAdmitAttempts is how many times one admission is tried. The
 // first answer that is lost — a 502 from the proxy in front of Hub, a

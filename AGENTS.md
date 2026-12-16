@@ -10175,3 +10175,43 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   托盘测试不会在开发机上叫；要观察调用就替换这个变量。
 - 测试：`guiapp/bot_notify_sound_test.go`（接管响、任务异常响、非 MBot 轮次不响、开关关掉不响、
   用配置的音色、未知音色回落）、`guiapp/frontend/src/components/bots/BotNotificationSettingsDialog.test.tsx`。
+
+## MBot 宿主句的多语言（desktopbot lang 契约）
+
+- `corelib/desktopbot/lang.go` 是全仓共享的宿主句语言选择器：
+  `NormalizeHostLang`（en / zh-Hans / zh-Hant；mn 与未知 → en；空串保持空）、
+  `HostPick(lang, hans, hant, en)`（**空 lang 保留中文** = 既有行为的契约；
+  zh-Hant 缺译文回落 Hans）、`HostLangPrefersChinese`（显式 zh* 前缀优先，
+  否则按消息文字判：kana 永远不是中文，纯标点按中文算）。guiapp 的
+  `pickUI`/`normalizeAppLanguageKind` 是同一契约的 guiapp 侧实现；corelib
+  import 不到 guiapp，两边要手动保持一致。
+- 语言信号一路是：GUI `relayDesktopBot` 请求体带 `lang`
+  （`GetCurrentLanguage`）→ hub `PostBotMessageHandler` `WithDesktopLang(ctx)`
+  → `desktopSteerRequest.Lang` → ① `/bot-intake` 的 `body["lang"]`
+  （`desktopIntakeLang`：显式标签胜过 `detectDesktopIntakeLangHint` 的文字
+  检测——那个检测封顶 zh-Hans，永远送不出 en/zh-Hant）→ `BotIntakeInput.Lang`
+  进全部 `*ForLang` 选择器；② hub canned 兜底句全部 `(lang, content)` 化
+  （desktop_steer.go / access.go 的 desktopQueuedAck / desktopHeldReply，
+  队列项带 `Lang` 字段供 replay）；③ `messageMeta["bot_lang"]` →
+  `stampBotRunIdentity` 抄进 `Run.Metadata["bot_lang"]` → srv 收据、
+  `desktopRunStatusLine(runID, lang)`、`desktopSupplementStatusPhrase(runID, lang)`
+  按 run 语言措辞。空标签一路回落旧的文字检测/中文——老 GUI（不带 lang 字段）
+  在升级后的 hub/srv 上行为不变。
+- **双用途词表不要翻译**：各 `Detect*` 检测表、visible.go 的 activity 正则与
+  `activityBlocked`、`FailReceiptWhy` 原因词表（本轮只本地化了收据的「框」，
+  原因子句保留原语言，完整三语化是后续）、`desktopWatchdogWhy`（保持日志用语
+  「stopped: …」，收据用 `desktopWatchdogWhyText`）、`desktopBotBusyMessage`
+  （hub `ErrDesktopBusy` 的文字哨兵，guiapp 用 `strings.Contains` 认它——
+  本地化它之前要先把哨兵改成结构化错误码）。
+- **前端按 wire 文本匹配**：`visibleDesktopTurn.ts` 的 `ACTIVITY_BLOCKED`、
+  `desktopBots.ts` 的「正在一点点推进」字面量按中文 closed set 匹配 activity。
+  activity phrase 在 wire 上保持中文原样；展示层本地化（guiapp publish 边缘
+  或前端渲染层）是后续——**不能先改 srv 侧 activity 的措辞**。
+- 还没本地化的宿主句（后续）：service_commitments 的等待提醒
+  （`Commitment` 无 Lang 字段）、`desktopRunFinishSentence`（做成了。）、
+  watchdog 停止收据（这件我停住了…）、schedule outcome 文本、hub
+  `ErrDesktopBusy`、activity phrase 展示层、`FailReceiptWhy` 原因子句。
+- 测试矩阵约定：en 语义断言、zh-Hant 精确繁体、`""`+`"zh-Hans"` 逐字保持
+  今日中文——`corelib/desktopbot/lang_test.go` + `chat_reply_lang_test.go`、
+  `hub/internal/botmgmt/desktop_lang_test.go`、
+  `MaClawSrv/desktop_host_lang_test.go`。

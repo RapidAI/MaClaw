@@ -249,8 +249,8 @@ func TestStatusLineKeepsRuntimeNoticeOnItsRun(t *testing.T) {
 	})
 	agentservice.SetRunRuntimeStatus("run_notice_a", "已从「Primary/old」改用「Backup/new」，正在重新请求（第 1 次）。")
 	agentservice.SetRunRuntimeStatus("run_notice_b", "重试 1/5：API 暂时不可用，2 秒后重试")
-	lineA := desktopRunStatusLine("run_notice_a")
-	lineB := desktopRunStatusLine("run_notice_b")
+	lineA := desktopRunStatusLine("run_notice_a", "")
+	lineB := desktopRunStatusLine("run_notice_b", "")
 	if !strings.Contains(lineA, "Backup/new") || strings.Contains(lineA, "重试 1/5") {
 		t.Fatalf("A=%q", lineA)
 	}
@@ -258,10 +258,10 @@ func TestStatusLineKeepsRuntimeNoticeOnItsRun(t *testing.T) {
 		t.Fatalf("B=%q", lineB)
 	}
 	agentservice.ClearRunRuntimeStatus("run_notice_a")
-	if strings.Contains(desktopRunStatusLine("run_notice_a"), "改用") {
+	if strings.Contains(desktopRunStatusLine("run_notice_a", ""), "改用") {
 		t.Fatal("cleared notice stayed on A")
 	}
-	if !strings.Contains(desktopRunStatusLine("run_notice_b"), "重试 1/5") {
+	if !strings.Contains(desktopRunStatusLine("run_notice_b", ""), "重试 1/5") {
 		t.Fatal("clearing A dropped B")
 	}
 }

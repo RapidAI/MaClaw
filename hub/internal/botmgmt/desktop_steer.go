@@ -894,13 +894,7 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 	if earlier := s.earlierDesktopLines(ctx, in.TenantID, in.UserID, in.BotID, in.Content); len(earlier) > 0 {
 		body["earlier"] = earlier
 	}
-	if lang := strings.TrimSpace(in.Lang); lang != "" {
-		// The operator's interface tag wins over the script hint: an
-		// English interface with a Chinese 继续 in the composer still
-		// speaks English, and a Traditional interface gets zh-Hant instead
-		// of the script hint's zh-Hans cap.
-		body["lang"] = lang
-	} else if lang := detectDesktopIntakeLangHint(in.Content); lang != "" {
+	if lang := desktopIntakeLang(in); lang != "" {
 		body["lang"] = lang
 	}
 	personaRec := in.Rec

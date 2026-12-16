@@ -17,19 +17,19 @@ func TestDesktopSupplementAppliedShowsInStatusLine(t *testing.T) {
 	t.Cleanup(func() { desktopSupplementNow = prev })
 
 	noteDesktopSupplementApplied("bot", "run_sup1", []agentservice.RunSupplement{{ID: "sup_a", Content: "只要前5条"}})
-	line := desktopRunStatusLine("run_sup1")
+	line := desktopRunStatusLine("run_sup1", "")
 	if !strings.Contains(line, "08:00 已按你的补充调整：只要前5条") {
 		t.Fatalf("status line does not show the applied supplement: %q", line)
 	}
 	noteDesktopSupplementApplied("bot", "run_sup1", []agentservice.RunSupplement{{ID: "sup_b", Content: "【改变做法】改发CSDN"}})
-	if got := desktopSupplementStatusPhrase("run_sup1"); !strings.Contains(got, "已按你的新要求改做法（共 2 条）：改发CSDN") {
+	if got := desktopSupplementStatusPhrase("run_sup1", ""); !strings.Contains(got, "已按你的新要求改做法（共 2 条）：改发CSDN") {
 		t.Fatalf("change of direction not named: %q", got)
 	}
-	if got := desktopSupplementStatusPhrase("run_other"); got != "" {
+	if got := desktopSupplementStatusPhrase("run_other", ""); got != "" {
 		t.Fatalf("another run shows this run's supplement: %q", got)
 	}
 	now = now.Add(desktopSupplementShownFor + time.Minute)
-	if got := desktopSupplementStatusPhrase("run_sup1"); got != "" {
+	if got := desktopSupplementStatusPhrase("run_sup1", ""); got != "" {
 		t.Fatalf("note did not fade: %q", got)
 	}
 }

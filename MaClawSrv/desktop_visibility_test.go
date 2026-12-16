@@ -53,8 +53,8 @@ func TestSayDuringARunIsProcess(t *testing.T) {
 	if len(lines) != 1 || !strings.Contains(lines[0], "正在打开编辑器") {
 		t.Fatalf("record %v", lines)
 	}
-	if !strings.Contains(desktopRunStatusLine(run), "正在打开编辑器") {
-		t.Fatalf("status %q", desktopRunStatusLine(run))
+	if !strings.Contains(desktopRunStatusLine(run, ""), "正在打开编辑器") {
+		t.Fatalf("status %q", desktopRunStatusLine(run, ""))
 	}
 	asked, err := desktopSay(t.Context(), agentruntime.TurnRequest{Scope: agentruntime.Scope{RunID: run, InstanceID: "missing"}}, map[string]any{"kind": desktopMsgNeedsUser, "message": "需要你登录"})
 	if err == nil || strings.Contains(asked, "NOT SENT process") {

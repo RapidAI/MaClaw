@@ -408,7 +408,7 @@ func TestD103StatusLineCarriesRunJobAndNextCheck(t *testing.T) {
 	desktopWatchdogBefore(scope, "bash", args)
 	desktopWatchdogResult(scope, "bash", args, "epoch 2/10 acc=0.91", nil)
 	_ = desktopLongJobSave(&desktopLongJob{ID: "job_s1", SourceRun: scope.RunID, Status: "running", Alive: true, Started: now.Add(-25 * time.Minute), NextCheck: now.Add(10 * time.Minute), CheckReason: "每个 epoch 约 12 分钟"})
-	line := desktopRunStatusLine(scope.RunID)
+	line := desktopRunStatusLine(scope.RunID, "")
 	for _, want := range []string{"单号 run_51717e07", "第 1 步", "指标推进", "后台任务运行中（已 25 分钟）", "下次查看 21:10", "每个 epoch 约 12 分钟"} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("status line misses %q: %s", want, line)
