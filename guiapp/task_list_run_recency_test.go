@@ -211,3 +211,48 @@ func TestSearchTasksKeepsTheLiveTaskPastSmallLimits(t *testing.T) {
 		t.Fatalf("live row time = %s (age %s), want the current pass", results[0].LastActivity, age)
 	}
 }
+
+// 重启恢复：应用退出把运行中的轮次记成未完成槽（durable）。重启后行时间
+// 跟随槽的保存时刻，而不是索引上停住的旧 stamp —— 重启缺口由已有的
+// durable 事实（未完成槽 / ledger / workbench outcome）覆盖，不需要为
+// 「最后一次运行时间」另建持久化面。
+func TestTaskListRowTimeFollowsTheRecoverySlot(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	app.ensureMemoryStore()
+	memory := agent.NewConversationMemory()
+	defer memory.Stop()
+	app.aiConversationMemory = memory
+
+	const projectPath = "D:/work/deploy-deepseek"
+	owner := projectSessionOwnerID(projectPath)
+	memory.UpsertUnfinishedSlot(owner, &agent.UnfinishedTaskSlot{
+		SlotID:   "slot-restart",
+		UserID:   owner,
+		Status:   agent.UnfinishedTaskSlotStatusInterrupted,
+		Source:   agent.UnfinishedTaskSlotSourceAppExit,
+		LastTask: "继续上次未完成的修改",
+	})
+
+	created := time.Now().Add(-22 * time.Hour)
+	result := &ProjectSearchResult{
+		ProjectPath:  projectPath,
+		CreatedAt:    created.Format(time.RFC3339),
+		LastActivity: created.Format(time.RFC3339),
+	}
+	source := taskListStatusSource{now: time.Now()}
+	app.applyTaskListStatusSource(result, projectPath, source)
+
+	if result.ActiveWorkflow == nil || result.ActiveWorkflow.Status != "interrupted" {
+		t.Fatalf("recovery row status = %#v, want interrupted", result.ActiveWorkflow)
+	}
+	rowTime, err := time.Parse(time.RFC3339, result.LastActivity)
+	if err != nil {
+		t.Fatalf("row time %q is not RFC3339: %v", result.LastActivity, err)
+	}
+	if age := time.Since(rowTime); age > time.Minute {
+		t.Fatalf("recovery row time = %s (age %s), want the slot save time", result.LastActivity, age)
+	}
+	if !rowTime.After(created) {
+		t.Fatalf("recovery row time %s did not move past the creation stamp %s", result.LastActivity, created)
+	}
+}
