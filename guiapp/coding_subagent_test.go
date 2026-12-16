@@ -464,6 +464,9 @@ func TestCodingSubAgentCommandSurfacesPairBashWithBuiltinSSH(t *testing.T) {
 	if readCmd.Outcome == codingToolOutcomeBlocked || !strings.Contains(readCmd.Text, "host handler missing") {
 		t.Fatalf("inquiry ssh read-only command must reach the host client: %#v", readCmd)
 	}
+	if gated := inquiry.ExecuteToolStructured("ssh", `{"action":"exec","session_id":"s","command":"uname -m"}`); strings.Contains(gated.Result, "unavailable for a read-only repository inquiry") {
+		t.Fatalf("inquiry execution gate must admit the builtin ssh tool: %#v", gated)
+	}
 
 	opWithSSH := buildCodingSubAgentSystemPrompt(&TaskItem{Index: 1, Title: "run", RequestKind: codingRequestOperational}, t.TempDir(), "", "", nil, codingSystemPromptOptions{hostSSH: true})
 	if !strings.Contains(opWithSSH, "内置 ssh 工具") {
@@ -472,6 +475,75 @@ func TestCodingSubAgentCommandSurfacesPairBashWithBuiltinSSH(t *testing.T) {
 	opLean := buildCodingSubAgentSystemPrompt(&TaskItem{Index: 1, Title: "run", RequestKind: codingRequestOperational}, t.TempDir(), "", "", nil)
 	if strings.Contains(opLean, "内置 ssh 工具") {
 		t.Fatalf("operational prompt without host ssh must not name an uncallable tool")
+	}
+}
+
+func TestCodingHostSSHClientMatchesRenderedSurfaceAndGuards(t *testing.T) {
+	// The real correlated request surface (not just BuildTools) must carry
+	// the builtin ssh tool on operational and inquiry postures.
+	for _, kind := range []codingRequestKind{codingRequestOperational, codingRequestInquiry} {
+		cb := correlatedLocalCodingCallbacksForTest(t, true)
+		cb.task.RequestKind = kind
+		names := codingSubAgentToolDefinitionNamesForTest(cb.BuildToolsForModelRequest("work", 0))
+		if !containsStringForTest(names, "bash") || !containsStringForTest(names, "ssh") {
+			t.Fatalf("model request surface kind=%s must pair bash with builtin ssh; got %#v", kind, names)
+		}
+		if kind == codingRequestOperational {
+			prompt := cb.BuildSystemPrompt("run on remote hosts", true)
+			if !strings.Contains(prompt, "内置 ssh 工具") {
+				t.Fatalf("operational correlated prompt must mention the builtin ssh tool: %.400q", prompt)
+			}
+		}
+	}
+
+	// A surface without the builtin ssh tool must not redirect raw ssh to it.
+	lean := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: t.TempDir()},
+		task:     &TaskItem{Index: 1, Title: "fix", Description: "lean", RequestKind: codingRequestImplementation},
+	}
+	if lean.hostSSHClientOffered() {
+		t.Fatal("lean coding surface must not claim the builtin ssh tool is offered")
+	}
+	if msg := lean.guardCodingShellCommand("ssh root@example.com uptime", "."); msg == "" || strings.Contains(msg, "Use the builtin ssh tool directly") {
+		t.Fatalf("lean surface raw ssh rejection must not advertise an absent tool: %q", msg)
+	}
+	reviewer := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: t.TempDir(), fullEnvironment: true, nestDepth: 1, role: codingRoleReviewer},
+		task:     &TaskItem{Index: 1, Title: "review", Description: "review"},
+	}
+	reviewerNames := codingSubAgentToolDefinitionNamesForTest(reviewer.BuildTools("review"))
+	if !containsStringForTest(reviewerNames, "bash") || containsStringForTest(reviewerNames, "ssh") {
+		t.Fatalf("reviewer surface must keep bash and omit ssh; got %#v", reviewerNames)
+	}
+	if msg := reviewer.guardCodingShellCommand("ssh root@example.com uptime", "."); msg == "" || strings.Contains(msg, "Use the builtin ssh tool directly") {
+		t.Fatalf("reviewer raw ssh rejection must not advertise an absent tool: %q", msg)
+	}
+
+	// Operational turns keep the run/build contract on ssh: ordinary remote
+	// commands pass, source/workspace mutations stay blocked without an
+	// approval channel, and download cannot silently write into the project.
+	operational := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: t.TempDir(), fullEnvironment: true},
+		task:     &TaskItem{Index: 1, Title: "run on remote", Description: "run the sdk on each platform", RequestKind: codingRequestOperational},
+	}
+	run := operational.executeToolWithOutcome("ssh", `{"action":"exec","session_id":"s","command":"uname -m"}`)
+	if run.Outcome == codingToolOutcomeBlocked || !strings.Contains(run.Text, "host handler missing") {
+		t.Fatalf("operational ssh ordinary command must reach the host client: %#v", run)
+	}
+	if gated := operational.ExecuteToolStructured("ssh", `{"action":"exec","session_id":"s","command":"uname -m"}`); strings.Contains(gated.Result, "unavailable for a run/build/demo request") {
+		t.Fatalf("operational execution gate must admit the builtin ssh tool: %#v", gated)
+	}
+	probe := operational.executeToolWithOutcome("ssh", `{"action":"exec","session_id":"s","command":"gcc --version | head -1"}`)
+	if probe.Outcome == codingToolOutcomeBlocked || !strings.Contains(probe.Text, "host handler missing") {
+		t.Fatalf("operational ssh build probe must reach the host client: %#v", probe)
+	}
+	mutate := operational.executeToolWithOutcome("ssh", `{"action":"exec","session_id":"s","command":"rm -rf /tmp/x"}`)
+	if mutate.Outcome != codingToolOutcomeBlocked {
+		t.Fatalf("operational ssh mutating command must be blocked without approval: %#v", mutate)
+	}
+	download := operational.executeToolWithOutcome("ssh", `{"action":"download","session_id":"s","local_path":"inside.txt","remote_path":"/tmp/out.txt"}`)
+	if download.Outcome != codingToolOutcomeBlocked {
+		t.Fatalf("operational ssh download into the project must require approval: %#v", download)
 	}
 }
 

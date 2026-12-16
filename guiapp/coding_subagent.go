@@ -1968,7 +1968,7 @@ func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn
 	}
 	fullEnv := c != nil && c.subagent != nil && c.subagent.isFullEnvironment()
 	operational := c != nil && codingTaskLooksOperational(c.task)
-	prompt := buildCodingSubAgentSystemPrompt(c.task, c.subagent.projectPath, c.reqCtx, c.designCtx, c.prevOutputs, codingSystemPromptOptions{advisorEnabled: c.codingAdvisorSurfaceOffers(), hostSSH: fullEnv})
+	prompt := buildCodingSubAgentSystemPrompt(c.task, c.subagent.projectPath, c.reqCtx, c.designCtx, c.prevOutputs, codingSystemPromptOptions{advisorEnabled: c.codingAdvisorSurfaceOffers(), hostSSH: c.hostSSHClientOffered()})
 	inspectionRole := c != nil && c.subagent != nil && c.subagent.nestDepth > 0 &&
 		(c.subagent.role == codingRoleExplorer || c.subagent.role == codingRoleReviewer)
 	if c != nil && c.subagent != nil && c.subagent.nestDepth > 0 {
@@ -2307,10 +2307,10 @@ func (c *codingSubAgentCallbacks) BuildTools(userText string) []map[string]inter
 	// The host SSH client is decided before posture filters, together with
 	// bash: every full-environment posture that may run a local command lists
 	// ssh as well, because the bash guard rejects raw ssh/scp and redirects
-	// to this tool. A posture or role that does not allow command execution
-	// (goal plan, read-only inspection roles) drops it through its own
-	// allow-list below instead of the surface contradicting the guard.
-	if c.subagent != nil && c.subagent.isFullEnvironment() {
+	// to this tool. hostSSHClientOffered is the same decision the guard reads,
+	// so a posture or role without it never receives a redirect to an absent
+	// tool.
+	if c.hostSSHClientOffered() {
 		tools = append(tools, buildCodingLocalSSHToolDefinition())
 	}
 	if c.task != nil && taskIsGoalPlanPhase(c.task, c.reqCtx) {
@@ -6461,6 +6461,9 @@ func (c *codingSubAgentCallbacks) guardCodingShellCommand(command, workingDir st
 	// machine's key config instead (the server only has a stored password),
 	// so this is a hard block rather than something the user can approve.
 	if rejection, rejected := tool.RejectRawSSHCommand(command); rejected {
+		if !c.hostSSHClientOffered() {
+			return "[system rejected] raw ssh/scp/sftp/remote-rsync command execution is disabled and the builtin ssh tool is not offered on this request surface."
+		}
 		return rejection
 	}
 	// A repository inquiry stays a hard block. Its run report states
@@ -6515,13 +6518,22 @@ func (c *codingSubAgentCallbacks) guardCodingShellCommand(command, workingDir st
 // original rejection otherwise, so a missing approval channel keeps the
 // guardrail intact.
 func (c *codingSubAgentCallbacks) approveGuardedShellCommand(command, workingDir, rejection string) string {
+	return c.approveGuardedToolCommand("bash", command, workingDir, rejection)
+}
+
+// approveGuardedToolCommand is the tool-neutral form of the task-mode guard
+// approval, used by both local bash and the builtin ssh channel.
+func (c *codingSubAgentCallbacks) approveGuardedToolCommand(toolName, command, workingDir, rejection string) string {
 	if rejection == "" {
 		return ""
 	}
 	if c == nil || c.subagent == nil || c.subagent.scopeApproval == nil {
 		return rejection
 	}
-	return c.subagent.scopeApproval.checkTaskModeGuard("bash", command, c.projectPath(), workingDir, rejection)
+	if strings.TrimSpace(toolName) == "" {
+		toolName = "bash"
+	}
+	return c.subagent.scopeApproval.checkTaskModeGuard(toolName, command, c.projectPath(), workingDir, rejection)
 }
 
 func (c *codingSubAgentCallbacks) rejectToolCall(toolName string, args map[string]interface{}, result string) string {
@@ -20397,6 +20409,26 @@ func buildCodingFullEnvExtraToolDefinitions() []map[string]interface{} {
 	}
 }
 
+// hostSSHClientOffered reports whether the builtin ssh tool is on this
+// callback's rendered surface. It mirrors BuildTools' assembly and the
+// posture/role filters so the bash raw-ssh guard only redirects to a tool the
+// model can actually call.
+func (c *codingSubAgentCallbacks) hostSSHClientOffered() bool {
+	if c == nil || c.subagent == nil {
+		return false
+	}
+	if c.subagent.horizonPosture {
+		return longhorizon.ToolAllowed(c.subagent.horizonToolSurface, "ssh")
+	}
+	if !c.subagent.isFullEnvironment() {
+		return false
+	}
+	if c.task != nil && taskIsGoalPlanPhase(c.task, c.reqCtx) {
+		return false
+	}
+	return c.subagent.toolAllowedForRole("ssh")
+}
+
 // buildCodingLocalSSHToolDefinition is the host SSH client injected into the
 // local programming agent. Local files stay on read_file/edit_file/bash.
 func buildCodingLocalSSHToolDefinition() map[string]interface{} {
@@ -20456,15 +20488,50 @@ func (c *codingSubAgentCallbacks) guardCodingSSHArgs(args map[string]interface{}
 			}
 		}
 	}
+	// A run/build/demo turn uses the same task-mode contract on the builtin
+	// ssh channel as on local bash and the remote-workbench ssh_bash tool:
+	// the remote command may run without asking, or surface a wider command
+	// for the user's approval. download writes a local file, so it needs the
+	// same approval rather than silently mutating the project.
+	remoteCommand := strings.TrimSpace(sshStringArg(args, "command"))
+	initialCommand := strings.TrimSpace(sshStringArg(args, "initial_command"))
+	if c.task != nil && codingTaskLooksOperational(c.task) {
+		guardOperational := func(command string) codingScopeReply {
+			if command == "" {
+				return codingScopeReply{}
+			}
+			guarded := rejectCodingOperationalShellCommand(command)
+			if guarded == "" {
+				return codingScopeReply{}
+			}
+			return codingScopeReply{text: c.approveGuardedToolCommand("ssh", command, "", guarded)}
+		}
+		switch action {
+		case sshToolActionConnect:
+			if reply := guardOperational(initialCommand); reply.rejected() {
+				return reply
+			}
+		case sshToolActionExec, sshToolActionExecBackground:
+			if reply := guardOperational(remoteCommand); reply.rejected() {
+				return reply
+			}
+		case sshToolActionDownload:
+			rejection := "ssh download writes a local file and is unavailable for a run/build/demo request without approval"
+			summary := fmt.Sprintf("ssh download %s -> %s", strings.TrimSpace(sshStringArg(args, "remote_path")), strings.TrimSpace(sshStringArg(args, "local_path")))
+			if msg := c.approveGuardedToolCommand("ssh", summary, "", rejection); msg != "" {
+				return codingScopeReply{text: msg}
+			}
+		}
+	}
 	switch action {
 	case sshToolActionConnect:
-		if command := strings.TrimSpace(sshStringArg(args, "initial_command")); command != "" {
-			if msg := c.guardCodingRemoteShellCommand(command); msg != "" {
+		if initialCommand != "" {
+			if msg := c.guardCodingRemoteShellCommand(initialCommand); msg != "" {
 				return codingScopeReply{text: msg}
 			}
 		}
 	case sshToolActionExec, sshToolActionExecBackground:
-		if msg := c.guardCodingRemoteShellCommand(sshStringArg(args, "command")); msg != "" {
+		if msg := c.guardCodingRemoteShellCommand(remoteCommand); msg != "" {
 			return codingScopeReply{text: msg}
 		}
 	case sshToolActionUpload, sshToolActionDownload:
