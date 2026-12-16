@@ -2568,6 +2568,7 @@ func TestOpenAIToAnthropicConvertsImageBlocks(t *testing.T) {
 					map[string]interface{}{"type": "text", "text": "look"},
 					map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": "data:image/png;base64,aGVsbG8="}},
 					map[string]interface{}{"type": "image_url", "image_url": "data:image/jpeg;base64,d29ybGQ="},
+					map[string]interface{}{"type": "input_audio", "input_audio": map[string]interface{}{"data": "AA==", "format": "wav"}},
 				},
 			},
 		},

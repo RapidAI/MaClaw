@@ -1004,7 +1004,9 @@ func openaiToAnthropic(body map[string]interface{}, model string) map[string]int
 	}
 	anthropicReq["messages"] = converted.Messages
 	if tools := openAICompatForwardSlice(body["tools"]); len(tools) > 0 {
-		anthropicReq["tools"] = convertAnthropicToolsAny(tools)
+		if convertedTools := convertAnthropicToolsAny(tools); len(convertedTools) > 0 {
+			anthropicReq["tools"] = convertedTools
+		}
 	}
 	if thinking := mapFromAny(body["thinking"]); thinking != nil && strings.EqualFold(strings.TrimSpace(fmt.Sprint(thinking["type"])), "enabled") {
 		// Forwarded requests that select the Anthropic protocol need the native
@@ -1100,21 +1102,21 @@ func convertOpenAIToAnthropicMessages(messages []interface{}, passBackThinking, 
 	return result
 }
 
-// convertOpenAIUserContentToAnthropicBlocks converts an OpenAI-style user
-// content array containing images into Anthropic content blocks. Anthropic
-// rejects OpenAI's image_url block shape, so images must become
-// {"type":"image","source":...} before the upstream request is sent.
+// convertOpenAIUserContentToAnthropicBlocks rebuilds an OpenAI-style content
+// array as Anthropic content blocks. Anthropic rejects OpenAI-only block
+// shapes (image_url, input_audio, file), so images become
+// {"type":"image","source":...} and unsupported blocks are dropped instead of
+// being forwarded verbatim.
 func convertOpenAIUserContentToAnthropicBlocks(raw interface{}) ([]interface{}, bool) {
 	items := openAICompatForwardSlice(raw)
 	if len(items) == 0 {
 		return nil, false
 	}
-	hasImage := false
 	out := make([]interface{}, 0, len(items))
 	for _, item := range items {
 		block := mapFromAny(item)
 		if block == nil {
-			return nil, false
+			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(fmt.Sprint(block["type"]))) {
 		case "text", "input_text", "output_text":
@@ -1135,9 +1137,8 @@ func convertOpenAIUserContentToAnthropicBlocks(raw interface{}) ([]interface{}, 
 		case "image":
 			source := mapFromAny(block["source"])
 			if source == nil {
-				return nil, false
+				continue
 			}
-			hasImage = true
 			clean := map[string]interface{}{"type": "image", "source": source}
 			if cc, ok := block["cache_control"]; ok {
 				clean["cache_control"] = cc
@@ -1146,19 +1147,16 @@ func convertOpenAIUserContentToAnthropicBlocks(raw interface{}) ([]interface{}, 
 		case "image_url":
 			source := openAIProxyImageURLToAnthropicSource(block)
 			if source == nil {
-				return nil, false
+				continue
 			}
-			hasImage = true
 			clean := map[string]interface{}{"type": "image", "source": source}
 			if cc, ok := block["cache_control"]; ok {
 				clean["cache_control"] = cc
 			}
 			out = append(out, clean)
-		default:
-			return nil, false
 		}
 	}
-	if !hasImage || len(out) == 0 {
+	if len(out) == 0 {
 		return nil, false
 	}
 	return out, true
