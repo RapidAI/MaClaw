@@ -132,7 +132,7 @@ func assistantAnthropicContentBlocks(mm map[string]interface{}, passBackThinking
 	for _, tc := range extractToolCalls(mm) {
 		var inputObj interface{}
 		_ = json.Unmarshal([]byte(tc.Function.Arguments), &inputObj)
-		if inputObj == nil {
+		if _, ok := inputObj.(map[string]interface{}); !ok {
 			inputObj = map[string]interface{}{}
 		}
 		blocks = append(blocks, map[string]interface{}{
@@ -247,7 +247,11 @@ func convertUserContentToAnthropicBlocks(raw interface{}) ([]interface{}, bool) 
 				return nil, false
 			}
 			hasImage = true
-			out = append(out, map[string]interface{}{"type": "image", "source": source})
+			clean := map[string]interface{}{"type": "image", "source": source}
+			if cc, ok := block["cache_control"]; ok {
+				clean["cache_control"] = cc
+			}
+			out = append(out, clean)
 		default:
 			return nil, false
 		}
@@ -329,8 +333,12 @@ func ConvertToAnthropicTools(tools []map[string]interface{}) []map[string]interf
 		if desc, ok := fn["description"]; ok {
 			at["description"] = desc
 		}
-		if params, ok := fn["parameters"]; ok {
+		if params, ok := fn["parameters"]; ok && params != nil {
 			at["input_schema"] = cloneToolDefinitionValue(params)
+		} else if schema, ok := fn["input_schema"]; ok && schema != nil {
+			at["input_schema"] = cloneToolDefinitionValue(schema)
+		} else {
+			at["input_schema"] = map[string]interface{}{"type": "object", "properties": map[string]interface{}{}}
 		}
 		anthropicTools = append(anthropicTools, at)
 	}

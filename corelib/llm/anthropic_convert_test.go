@@ -312,6 +312,42 @@ func TestConvertToAnthropicMessages_InputTextNormalized(t *testing.T) {
 	}
 }
 
+func TestConvertToAnthropicMessages_NormalizesNonObjectToolInput(t *testing.T) {
+	converted := ConvertToAnthropicMessages([]interface{}{
+		map[string]interface{}{
+			"role": "assistant",
+			"tool_calls": []interface{}{map[string]interface{}{
+				"id":   "call_1",
+				"type": "function",
+				"function": map[string]interface{}{
+					"name":      "search",
+					"arguments": `[1,2]`,
+				},
+			}},
+		},
+	})
+	blocks := converted.Messages[0].(map[string]interface{})["content"].([]interface{})
+	toolUse := blocks[0].(map[string]interface{})
+	input, ok := toolUse["input"].(map[string]interface{})
+	if !ok || len(input) != 0 {
+		t.Fatalf("tool_use input = %#v, want empty object", toolUse["input"])
+	}
+}
+
+func TestConvertToAnthropicTools_DefaultsInputSchema(t *testing.T) {
+	converted := ConvertToAnthropicTools([]map[string]interface{}{{
+		"type":     "function",
+		"function": map[string]interface{}{"name": "ping"},
+	}})
+	if len(converted) != 1 {
+		t.Fatalf("converted = %#v, want one tool", converted)
+	}
+	schema, ok := converted[0]["input_schema"].(map[string]interface{})
+	if !ok || schema["type"] != "object" {
+		t.Fatalf("input_schema = %#v, want object schema", converted[0]["input_schema"])
+	}
+}
+
 func TestConvertToAnthropicTools_ClonesNestedParameters(t *testing.T) {
 	parameters := map[string]interface{}{
 		"type": "object",

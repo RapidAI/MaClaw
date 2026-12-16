@@ -1149,7 +1149,11 @@ func convertOpenAIUserContentToAnthropicBlocks(raw interface{}) ([]interface{}, 
 				return nil, false
 			}
 			hasImage = true
-			out = append(out, map[string]interface{}{"type": "image", "source": source})
+			clean := map[string]interface{}{"type": "image", "source": source}
+			if cc, ok := block["cache_control"]; ok {
+				clean["cache_control"] = cc
+			}
+			out = append(out, clean)
 		default:
 			return nil, false
 		}
@@ -1232,7 +1236,7 @@ func openAIAssistantToAnthropicBlocks(mm map[string]interface{}, passBackThinkin
 	for _, tc := range extractOpenAIToolCalls(mm) {
 		var input interface{}
 		_ = json.Unmarshal([]byte(tc.Arguments), &input)
-		if input == nil {
+		if _, ok := input.(map[string]interface{}); !ok {
 			input = map[string]interface{}{}
 		}
 		blocks = append(blocks, map[string]interface{}{"type": "tool_use", "id": tc.ID, "name": tc.Name, "input": input})
@@ -1270,8 +1274,12 @@ func convertAnthropicTools(tools []map[string]interface{}) []map[string]interfac
 		if desc, ok := fn["description"]; ok {
 			tool["description"] = desc
 		}
-		if params, ok := fn["parameters"]; ok {
+		if params, ok := fn["parameters"]; ok && params != nil {
 			tool["input_schema"] = params
+		} else if schema, ok := fn["input_schema"]; ok && schema != nil {
+			tool["input_schema"] = schema
+		} else {
+			tool["input_schema"] = map[string]interface{}{"type": "object", "properties": map[string]interface{}{}}
 		}
 		out = append(out, tool)
 	}

@@ -2650,6 +2650,45 @@ func TestOpenAIToAnthropicUsesToolBudgetWhenMaxTokensMissing(t *testing.T) {
 	}
 }
 
+func TestOpenAIToAnthropicNormalizesToolInputAndSchema(t *testing.T) {
+	req := openaiToAnthropic(map[string]interface{}{
+		"messages": []interface{}{
+			map[string]interface{}{
+				"role": "assistant",
+				"tool_calls": []interface{}{map[string]interface{}{
+					"id":   "call_1",
+					"type": "function",
+					"function": map[string]interface{}{
+						"name":      "run_command",
+						"arguments": `[1,2]`,
+					},
+				}},
+			},
+			map[string]interface{}{"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+		},
+		"tools": []interface{}{map[string]interface{}{
+			"type":     "function",
+			"function": map[string]interface{}{"name": "no_args"},
+		}},
+	}, "claude-compat")
+
+	messages := req["messages"].([]interface{})
+	blocks := messages[0].(map[string]interface{})["content"].([]interface{})
+	toolUse := blocks[0].(map[string]interface{})
+	input, ok := toolUse["input"].(map[string]interface{})
+	if !ok || len(input) != 0 {
+		t.Fatalf("tool_use input = %#v, want empty object", toolUse["input"])
+	}
+	tools := req["tools"].([]map[string]interface{})
+	if len(tools) != 1 {
+		t.Fatalf("tools = %#v, want one tool", tools)
+	}
+	schema, ok := tools[0]["input_schema"].(map[string]interface{})
+	if !ok || schema["type"] != "object" {
+		t.Fatalf("default input_schema = %#v, want object schema", tools[0]["input_schema"])
+	}
+}
+
 func TestOpenAIToAnthropicPassesDeepSeekThinkingBack(t *testing.T) {
 	req := openaiToAnthropic(map[string]interface{}{
 		"model": "deepseek-v4-flash",
