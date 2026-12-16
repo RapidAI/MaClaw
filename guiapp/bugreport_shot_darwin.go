@@ -58,7 +58,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
+	wruntime "github.com/RapidAI/CodeClaw/guiapp/wruntime"
 )
 
 // captureBugReportWindowPNG photographs the active MaClaw window before the

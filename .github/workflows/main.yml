@@ -1861,6 +1861,16 @@ jobs:
           # legacy `gtk3` build tag selects GTK3 + WebKit2GTK 4.1. Keep the
           # build tags, pkg-config deps and the AppImage metadata in lockstep so
           # the packaged helper processes match the linked WebKit soname.
+          # libgtk-3-dev is required on every runner regardless of that choice:
+          # guiapp/floating_linux.go is `linux && cgo` and its cgo directive
+          # asks pkg-config for gtk+-3.0 gdk-3.0 cairo. It pulls ~200MB, so it
+          # gets its own retry budget rather than sharing the WebKit backend's.
+          gtk3_ok=
+          for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-3-dev && gtk3_ok=1 && break || sleep 10; done
+          if [ -z "$gtk3_ok" ]; then
+            echo "::error::failed to install libgtk-3-dev (required by guiapp/floating_linux.go)" >&2
+            exit 1
+          fi
           if apt-cache show libwebkitgtk-6.0-dev >/dev/null 2>&1; then
             for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev && break || sleep 10; done
             TAGS="desktop,production"
@@ -1868,7 +1878,7 @@ jobs:
             echo "WEBKIT_SONAME=libwebkitgtk-6.0.so.4" >> $GITHUB_ENV
             echo "WEBKIT_PKG=libwebkitgtk-6.0-4" >> $GITHUB_ENV
           elif apt-cache show libwebkit2gtk-4.1-dev >/dev/null 2>&1; then
-            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev && break || sleep 10; done
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libwebkit2gtk-4.1-dev && break || sleep 10; done
             TAGS="desktop,production,gtk3"
             echo "WEBKIT_API=4.1" >> $GITHUB_ENV
             echo "WEBKIT_SONAME=libwebkit2gtk-4.1.so.0" >> $GITHUB_ENV
@@ -2128,6 +2138,9 @@ jobs:
           # legacy `gtk3` build tag selects GTK3 + WebKit2GTK 4.1. Keep the
           # build tags, pkg-config deps and the AppImage metadata in lockstep so
           # the packaged helper processes match the linked WebKit soname.
+          # See build-linux: guiapp/floating_linux.go (`linux && cgo`) needs
+          # pkg-config's gtk+-3.0 gdk-3.0 cairo on every runner.
+          sudo timeout 900 apt-get install -y libgtk-3-dev
           if apt-cache show libwebkitgtk-6.0-dev >/dev/null 2>&1; then
             sudo timeout 900 apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
             TAGS="desktop,production"
@@ -2135,7 +2148,7 @@ jobs:
             echo "WEBKIT_PKG=libwebkitgtk-6.0-4" >> $GITHUB_ENV
             echo "WEBKIT_API=6.0" >> $GITHUB_ENV
           elif apt-cache show libwebkit2gtk-4.1-dev >/dev/null 2>&1; then
-            sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+            sudo timeout 900 apt-get install -y libwebkit2gtk-4.1-dev
             TAGS="desktop,production,gtk3"
             echo "WEBKIT_SONAME=libwebkit2gtk-4.1.so.0" >> $GITHUB_ENV
             echo "WEBKIT_PKG=libwebkit2gtk-4.1-0" >> $GITHUB_ENV
