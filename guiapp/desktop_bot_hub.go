@@ -2946,6 +2946,10 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 		RoutedTitle     string                  `json:"routed_title"`
 		Kind            string                  `json:"kind"`
 		Ack             string                  `json:"ack"`
+		Pace            string                  `json:"pace"`
+		Phase           string                  `json:"phase"`
+		Spec            bool                    `json:"spec"`
+		Undecided       bool                    `json:"undecided"`
 		Queued          bool                    `json:"queued"`
 		Held            bool                    `json:"held"`
 		Position        int                     `json:"position"`
@@ -3077,13 +3081,17 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 	}
 	if !out.Joined {
 		a.guiIntakeShadowComplete(shadowSnap, guiIntakeShadowOutcome{
-			at:       time.Now(),
-			kind:     out.Kind,
-			runID:    out.RunID,
-			status:   out.Status,
-			accepted: out.Accepted,
-			queued:   out.Queued,
-			held:     out.Held,
+			at:        time.Now(),
+			kind:      out.Kind,
+			runID:     out.RunID,
+			pace:      out.Pace,
+			phase:     out.Phase,
+			spec:      out.Spec,
+			undecided: out.Undecided,
+			status:    out.Status,
+			accepted:  out.Accepted,
+			queued:    out.Queued,
+			held:      out.Held,
 		})
 	}
 	// Only emit a separate intake ack event when the turn is actually deferred

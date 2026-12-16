@@ -698,12 +698,15 @@ type BotAdmission struct {
 	// Ack is the first sentence, when one was ready inside the budget.
 	// Queued means Hub is holding the message until a slot or the keyboard
 	// is free. Held means the person still has the keyboard.
-	Kind     string
-	Ack      string
-	Phase    string
-	Queued   bool
-	Held     bool
-	Position int
+	Kind      string
+	Ack       string
+	Pace      string
+	Phase     string
+	Spec      bool
+	Undecided bool
+	Queued    bool
+	Held      bool
+	Position  int
 	// Instruction is the work order Intake wrote. The GUI stores it on the
 	// timer it shows, so a follow-up is not saved as the raw sentence alone.
 	Instruction string
@@ -943,7 +946,8 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	var token string
 	haveToken := false
 	action = strings.ToLower(strings.TrimSpace(action))
-	var intakeAck, intakeKind, intakePhase string
+	var intakeAck, intakeKind, intakePace, intakePhase string
+	var intakeSpec, intakeUndecided bool
 	intakeCommitmentID := desktopCommitmentIDFrom(ctx)
 	button := strings.TrimSpace(phase) == "execute"
 	if !desktopReplay(ctx) {
@@ -984,7 +988,8 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		}
 		content = next
 		intakeAck, intakeKind = steered.Ack, steered.Kind
-		intakePhase = steered.Phase
+		intakePace, intakePhase = steered.Pace, steered.Phase
+		intakeSpec, intakeUndecided = steered.Spec, steered.Undecided
 		if strings.TrimSpace(steered.CommitmentID) != "" {
 			intakeCommitmentID = strings.TrimSpace(steered.CommitmentID)
 		}
@@ -1073,7 +1078,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 				Continuation:    continues,
 			})
 			if qerr == nil {
-				return BotAdmission{Accepted: true, Queued: true, Position: pos, Ack: desktopMemoryLine, Kind: "new", ClientMessageID: clientMessageID}, nil
+				return BotAdmission{Accepted: true, Queued: true, Position: pos, Ack: desktopMemoryLine, Kind: "new", Pace: intakePace, Phase: intakePhase, Spec: intakeSpec, Undecided: intakeUndecided, ClientMessageID: clientMessageID}, nil
 			}
 		}
 	}
@@ -1101,7 +1106,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			// dispatch's finishQueued("running") path) — tell the drain to
 			// re-park the same item.
 			if desktopReplay(ctx) {
-				return BotAdmission{Accepted: true, Queued: true, Ack: queuedAck, Kind: "new", ClientMessageID: clientMessageID}, nil
+				return BotAdmission{Accepted: true, Queued: true, Ack: queuedAck, Kind: "new", Pace: intakePace, Phase: intakePhase, Spec: intakeSpec, Undecided: intakeUndecided, ClientMessageID: clientMessageID}, nil
 			}
 			pos, qerr := s.enqueueDesktopMessage(tenantID, userID, botID, desktopQueueItem{
 				ClientMessageID: clientMessageID,
@@ -1120,7 +1125,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 				Continuation: continues,
 			})
 			if qerr == nil {
-				return BotAdmission{Accepted: true, Queued: true, Position: pos, Ack: queuedAck, Kind: "new", ClientMessageID: clientMessageID}, nil
+				return BotAdmission{Accepted: true, Queued: true, Position: pos, Ack: queuedAck, Kind: "new", Pace: intakePace, Phase: intakePhase, Spec: intakeSpec, Undecided: intakeUndecided, ClientMessageID: clientMessageID}, nil
 			}
 		}
 		return BotAdmission{}, busyErr
@@ -1444,7 +1449,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			ack = desktopStartedAck(desktopAckContent(content, continues))
 		}
 		if admit {
-			return BotAdmission{Accepted: true, RunID: payload.Run.ID, ClientMessageID: clientMessageID, Session: claim.session, RoutedVia: via, RoutedTitle: title, Kind: intakeKind, Ack: ack}, nil
+			return BotAdmission{Accepted: true, RunID: payload.Run.ID, ClientMessageID: clientMessageID, Session: claim.session, RoutedVia: via, RoutedTitle: title, Kind: intakeKind, Ack: ack, Pace: intakePace, Phase: intakePhase, Spec: intakeSpec, Undecided: intakeUndecided}, nil
 		}
 		// This caller asked for the answer on this call, so it waits for the
 		// run and answers with what it said. The run belongs to the watcher
@@ -1454,7 +1459,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		if waitErr != nil {
 			return BotAdmission{}, waitErr
 		}
-		return BotAdmission{Accepted: true, RunID: payload.Run.ID, ClientMessageID: clientMessageID, Session: claim.session, RoutedVia: via, RoutedTitle: title, Kind: intakeKind, Ack: ack, Reply: reply}, nil
+		return BotAdmission{Accepted: true, RunID: payload.Run.ID, ClientMessageID: clientMessageID, Session: claim.session, RoutedVia: via, RoutedTitle: title, Kind: intakeKind, Ack: ack, Pace: intakePace, Phase: intakePhase, Spec: intakeSpec, Undecided: intakeUndecided, Reply: reply}, nil
 	}
 	if !isolated && payload.DesktopHandoff && !opened && strings.TrimSpace(novnc) == "" {
 		// The worker asked this person to look. That open is the handoff,
@@ -1489,7 +1494,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		"dur_ms", traceMS(time.Since(pipelineStarted)),
 	)
 	via, title := routedFor(route, botID, claim.session)
-	return BotAdmission{Settled: true, Reply: reply, ClientMessageID: clientMessageID, Session: claim.session, RoutedVia: via, RoutedTitle: title, Kind: intakeKind, Ack: intakeAck}, nil
+	return BotAdmission{Settled: true, Reply: reply, ClientMessageID: clientMessageID, Session: claim.session, RoutedVia: via, RoutedTitle: title, Kind: intakeKind, Ack: intakeAck, Pace: intakePace, Phase: intakePhase, Spec: intakeSpec, Undecided: intakeUndecided}, nil
 }
 
 // SettleFinishedRun is the settle a finished MaClawSrv run goes through:

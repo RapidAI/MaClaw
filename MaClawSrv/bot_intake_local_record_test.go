@@ -82,6 +82,16 @@ func TestSrvIntakeShadowLogRecordsStateAndRemoteOutcome(t *testing.T) {
 	}
 }
 
+func TestSrvIntakeShadowLogCreatesParentDir(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "logs", "intake_shadow.jsonl")
+	t.Setenv("MACLAW_INTAKE_LOCAL_LOG", path)
+	defer srvCloseIntakeShadowLog()
+	srvRecordIntakeRemote(agentservice.Principal{}, "inst", agentservice.BotIntakeInput{BotID: "bot_a", Content: "你好"}, agentservice.BotIntake{Kind: "reply"})
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("shadow log not created under missing parent dir: %v", err)
+	}
+}
+
 func TestSrvIntakeShadowLogNoopsWithoutPath(t *testing.T) {
 	t.Setenv("MACLAW_INTAKE_LOCAL_LOG", "")
 	srvCloseIntakeShadowLog()

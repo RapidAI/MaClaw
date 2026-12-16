@@ -296,6 +296,9 @@ func srvAppendIntakeShadowRecord(rec map[string]any) {
 			_ = srvIntakeShadowLog.file.Close()
 			srvIntakeShadowLog.file = nil
 		}
+		if dir := filepath.Dir(path); dir != "" && dir != "." {
+			_ = os.MkdirAll(dir, 0o700)
+		}
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return

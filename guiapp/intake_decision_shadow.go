@@ -116,13 +116,17 @@ func guiIntakeShadowMode() string {
 }
 
 type guiIntakeShadowOutcome struct {
-	at       time.Time
-	kind     string
-	runID    string
-	status   string
-	accepted bool
-	queued   bool
-	held     bool
+	at        time.Time
+	kind      string
+	runID     string
+	pace      string
+	phase     string
+	spec      bool
+	undecided bool
+	status    string
+	accepted  bool
+	queued    bool
+	held      bool
 }
 
 type guiIntakeShadowSnap struct {
@@ -316,11 +320,11 @@ type guiIntakeShadowTranscriptMessage struct {
 func (a *App) guiIntakeShadowTranscriptMessages(botID string) ([]guiIntakeShadowTranscriptMessage, error) {
 	desktopBotLocalStoreMu.Lock()
 	defer desktopBotLocalStoreMu.Unlock()
-	db, err := openDesktopBotLocalStoreDB(a.desktopBotLocalStoreDBPath())
+	db, releaseDB, err := acquireDesktopBotLocalStoreDBLocked(a.desktopBotLocalStoreDBPath())
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer releaseDB()
 	var raw string
 	if err := db.QueryRow("SELECT messages FROM bot_transcript WHERE bot_id = ? ORDER BY updated_at DESC LIMIT 1", strings.TrimSpace(botID)).Scan(&raw); err != nil {
 		return nil, err
@@ -539,10 +543,10 @@ func (s *guiIntakeShadowState) process(job guiIntakeShadowJob) {
 		"content_len":  len(snap.text),
 		"kind":         strings.TrimSpace(job.out.kind),
 		"run_id":       strings.TrimSpace(job.out.runID),
-		"pace":         "",
-		"phase":        "",
-		"spec":         false,
-		"undecided":    false,
+		"pace":         strings.TrimSpace(job.out.pace),
+		"phase":        strings.TrimSpace(job.out.phase),
+		"spec":         job.out.spec,
+		"undecided":    job.out.undecided,
 		"accepted":     job.out.accepted,
 		"queued":       job.out.queued,
 		"held":         job.out.held,

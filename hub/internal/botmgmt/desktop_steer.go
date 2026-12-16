@@ -72,6 +72,8 @@ type desktopIntake struct {
 	Schedule     *DesktopSchedule `json:"schedule"`
 	Reason       string           `json:"reason"`
 	Phase        string           `json:"phase"`
+	Spec         bool             `json:"spec"`
+	Undecided    bool             `json:"undecided"`
 }
 
 type desktopRunBrief struct {
@@ -192,7 +194,10 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	base := BotAdmission{
 		Kind:            decision.Kind,
 		Ack:             decision.Ack,
+		Pace:            decision.Pace,
 		Phase:           decision.Phase,
+		Spec:            decision.Spec,
+		Undecided:       decision.Undecided,
 		RunID:           decision.RunID,
 		CommitmentID:    decision.CommitmentID,
 		ClientMessageID: in.ClientMessageID,
@@ -797,7 +802,7 @@ func desktopFallbackIntakeWithPending(in desktopSteerRequest, running []desktopR
 	// never launches an unverified desktop task out of chat or a status query
 	// in any language.
 	line := desktopUndecidedReply(in.Content)
-	return desktopIntake{Kind: "discuss", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
+	return desktopIntake{Kind: "discuss", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason, Undecided: true}
 }
 
 func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest, running []desktopRunBrief) (desktopIntake, error) {

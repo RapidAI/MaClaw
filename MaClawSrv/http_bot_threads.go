@@ -92,7 +92,6 @@ func (s *HTTPServer) handleBotIntake(w http.ResponseWriter, r *http.Request, p a
 		writeRedactedError(w, err, s.svc.DataRoot())
 		return
 	}
-	srvRecordIntakeRemote(p, r.PathValue("instanceId"), in, out)
 	if schedErr := persistDesktopBotSchedule(p, r.PathValue("instanceId"), in, out); schedErr != nil {
 		msg := "Schedule could not be saved: " + schedErr.Error()
 		if scheduleErrorPrefersChinese(in.Lang, in.Content) {
@@ -105,6 +104,9 @@ func (s *HTTPServer) handleBotIntake(w http.ResponseWriter, r *http.Request, p a
 		out.Schedule = nil
 		out.Reason = "schedule failed"
 	}
+	// Record the outcome after the schedule failure rewrite: the shadow
+	// remote line must carry the outcome the caller actually receives.
+	srvRecordIntakeRemote(p, r.PathValue("instanceId"), in, out)
 	if out.Spec && out.Phase == "plan" && !out.Undecided {
 		gen, draft := agentservice.SpecDraftForRefine(p.TenantID, p.UserID, in.BotID, out.Instruction)
 		noDesktop := in.NoDesktop || scheduleTurnHasNoDesktop(r.Context(), s.svc, p, r.PathValue("instanceId"))

@@ -102,3 +102,20 @@ func TestBotAdmissionWireResponseStatusMatchesSettlementState(t *testing.T) {
 	}
 }
 
+func TestBotAdmissionWireResponseCarriesIntakeShadowFields(t *testing.T) {
+	status, body := botAdmissionWireResponse(botmgmt.BotAdmission{
+		Settled:   true,
+		Kind:      "ask",
+		Pace:      "ask",
+		Phase:     "plan",
+		Spec:      true,
+		Undecided: true,
+		Ack:       "发给谁？",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("settled ask status = %d, want 200", status)
+	}
+	if body["pace"] != "ask" || body["phase"] != "plan" || body["spec"] != true || body["undecided"] != true {
+		t.Fatalf("shadow fields missing from wire body: %v", body)
+	}
+}

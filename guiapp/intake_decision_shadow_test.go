@@ -198,11 +198,15 @@ func TestGUIIntakeShadowProcessWritesPairedRecords(t *testing.T) {
 			embedder:  guiIntakeShadowFakeEmbedder{dim: head.Dim},
 		},
 		out: guiIntakeShadowOutcome{
-			at:       time.Now(),
-			kind:     "supplement",
-			runID:    "run_1",
-			status:   "settled",
-			accepted: true,
+			at:        time.Now(),
+			kind:      "supplement",
+			runID:     "run_1",
+			pace:      "direct",
+			phase:     "execute",
+			spec:      true,
+			undecided: true,
+			status:    "settled",
+			accepted:  true,
 		},
 	}
 	st.process(job)
@@ -249,6 +253,9 @@ func TestGUIIntakeShadowProcessWritesPairedRecords(t *testing.T) {
 	}
 	if remote["kind"] != "supplement" || remote["run_id"] != "run_1" {
 		t.Fatalf("remote outcome mismatch: %+v", remote)
+	}
+	if remote["pace"] != "direct" || remote["phase"] != "execute" || remote["spec"] != true || remote["undecided"] != true {
+		t.Fatalf("remote intake fields mismatch: %+v", remote)
 	}
 	if remote["accepted"] != true || remote["status"] != "settled" {
 		t.Fatalf("remote flags mismatch: %+v", remote)
