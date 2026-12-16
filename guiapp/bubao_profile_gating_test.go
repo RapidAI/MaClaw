@@ -17,7 +17,7 @@ import (
 // 事实，走的是已经交付的函数。
 
 func TestBubaoProfileGatingOneSuggestionOfTheWinningClass(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	if bubaoProfileClassOf(profile) != bubaoProfileClassSchedule {
 		t.Fatalf("class = %q, want schedule", bubaoProfileClassOf(profile))
 	}
@@ -40,7 +40,7 @@ func TestBubaoProfileGatingOneSuggestionOfTheWinningClass(t *testing.T) {
 }
 
 func TestBubaoProfileGatingOtherClassRowsDropAndEmptyFilterUsesRules(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	raw := `{
 		"greeting": "你手上有 3 个项目。",
 		"suggestions": [
@@ -70,12 +70,12 @@ func TestBubaoProfileGatingOtherClassRowsDropAndEmptyFilterUsesRules(t *testing.
 }
 
 func TestBubaoProfileGatingEmptyClassLeavesNoCard(t *testing.T) {
-	if len(bubaoProfileSuggestionsFromRules(bubaoProfileBuild(nil))) != 0 {
+	if len(bubaoProfileSuggestionsFromRules(bubaoProfileBuild(nil, ""))) != 0 {
 		t.Fatal("an empty profile must not produce a suggestion")
 	}
 	profile := bubaoProfileBuild([]BubaoProfileProject{{
 		Name: "甲", Path: "D:/a", HasOutput: true, Artifacts: []string{"a.pdf"},
-	}})
+	}}, "")
 	// 画像说有冷掉的项目，可项目自己并没有冷：这一类没有合格项目，不许改落到别的类。
 	profile.Stalled = []string{"甲"}
 	if bubaoProfileClassOf(profile) != bubaoProfileClassCloseout {
@@ -87,7 +87,7 @@ func TestBubaoProfileGatingEmptyClassLeavesNoCard(t *testing.T) {
 }
 
 func TestBubaoProfileGatingDocumentExtUsesADocumentVerb(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	// The verb assertion reads the zh-Hans copy; the no-lang convenience
 	// wrapper renders the English fallback.
 	suggestions := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{}, string(appLanguageZhHans))
@@ -103,7 +103,7 @@ func TestBubaoProfileGatingDocumentExtUsesADocumentVerb(t *testing.T) {
 	code := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "甲", Path: "D:/a", Tags: []string{"go"}, Artifacts: []string{"main.go"}, LastActivity: "2026-12-09T00:00:00Z"},
 		{Name: "乙", Path: "D:/b", Tags: []string{"go"}, Artifacts: []string{"main.go"}, LastActivity: "2026-12-08T00:00:00Z"},
-	})
+	}, "")
 	codeSuggestions := bubaoProfileSuggestionsFromRulesWith(code, bubaoProfileHumanTone{}, string(appLanguageZhHans))
 	if len(codeSuggestions) != 1 || !strings.Contains(codeSuggestions[0].Prompt, "跑通一次") {
 		t.Fatalf("engineering prompt = %+v, want 跑通一次", codeSuggestions)
@@ -149,7 +149,7 @@ func TestBubaoProfileGatingScheduleClockMatchesTheStewardFile(t *testing.T) {
 	if sentence != want {
 		t.Fatalf("sentence = %q, want %q", sentence, want)
 	}
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	suggestions := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{}, string(appLanguageZhHans))
 	if len(suggestions) != 1 || !strings.Contains(suggestions[0].Prompt, sentence) {
 		t.Fatalf("the schedule prompt must carry the steward sentence: %+v", suggestions)
@@ -159,7 +159,7 @@ func TestBubaoProfileGatingScheduleClockMatchesTheStewardFile(t *testing.T) {
 func TestBubaoProfileGatingFactSheetOmitsTheRawWorkflowType(t *testing.T) {
 	profile := bubaoProfileBuild([]BubaoProfileProject{{
 		Name: "天气看板", Path: "D:/work/weather", Kind: "coding_dev",
-	}})
+	}}, "")
 	facts := strings.Join(profile.Facts, "\n")
 	if strings.Contains(facts, "coding_dev") {
 		t.Fatalf("fact sheet still names the raw kind:\n%s", facts)
@@ -173,13 +173,13 @@ func TestBubaoProfileGatingRecencyBreaksALabelTie(t *testing.T) {
 	tied := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "旧", Path: "D:/old", Tags: []string{"alpha"}, LastActivity: "2026-12-01T00:00:00Z"},
 		{Name: "新", Path: "D:/new", Tags: []string{"beta"}, LastActivity: "2026-12-09T00:00:00Z"},
-	})
+	}, "")
 	if tied.Focus != "beta" {
 		t.Fatalf("focus = %q, want the more recently active label beta", tied.Focus)
 	}
 	sameProject := bubaoProfileBuild([]BubaoProfileProject{{
 		Name: "一", Path: "D:/a", Tags: []string{"zeta", "alpha"}, LastActivity: "2026-12-09T00:00:00Z",
-	}})
+	}}, "")
 	if sameProject.Focus != "alpha" {
 		t.Fatalf("focus = %q, want lexicographic alpha when both labels live on the same activity", sameProject.Focus)
 	}
@@ -369,7 +369,7 @@ func TestBubaoProfileGatingGreetingTruncation(t *testing.T) {
 	if fullWindow.Truncation != bubaoProfileTruncationPageFull {
 		t.Fatalf("truncation = %q, want page_full", fullWindow.Truncation)
 	}
-	fullProfile := bubaoProfileFinish(fullWindow.Projects, fullWindow.Truncation)
+	fullProfile := bubaoProfileFinish(fullWindow.Projects, fullWindow.Truncation, "")
 	fullGreeting := bubaoProfileGreeting(fullProfile, string(appLanguageZhHans))
 	if !strings.Contains(fullGreeting, "最近这些") || strings.Contains(fullGreeting, "这台机器上有") || strings.Contains(fullGreeting, "最近看的") {
 		t.Fatalf("page-full greeting = %q", fullGreeting)
@@ -392,7 +392,7 @@ func TestBubaoProfileGatingGreetingTruncation(t *testing.T) {
 	if cappedWindow.Truncation != bubaoProfileTruncationCapped || len(cappedWindow.Projects) != bubaoProfileMaxProjects {
 		t.Fatalf("capped window = %q len %d", cappedWindow.Truncation, len(cappedWindow.Projects))
 	}
-	cappedProfile := bubaoProfileFinish(cappedWindow.Projects, cappedWindow.Truncation)
+	cappedProfile := bubaoProfileFinish(cappedWindow.Projects, cappedWindow.Truncation, "")
 	cappedGreeting := bubaoProfileGreeting(cappedProfile, string(appLanguageZhHans))
 	wantCount := fmt.Sprintf("最近看的 %d 个", bubaoProfileMaxProjects)
 	if !strings.Contains(cappedGreeting, wantCount) || strings.Contains(cappedGreeting, "这台机器上有") {
@@ -417,7 +417,7 @@ func TestBubaoProfileGatingGreetingTruncation(t *testing.T) {
 	if openWindow.Truncation != bubaoProfileTruncationNone {
 		t.Fatalf("truncation = %q, want none", openWindow.Truncation)
 	}
-	openProfile := bubaoProfileFinish(openWindow.Projects, openWindow.Truncation)
+	openProfile := bubaoProfileFinish(openWindow.Projects, openWindow.Truncation, "")
 	openGreeting := bubaoProfileGreeting(openProfile, string(appLanguageZhHans))
 	if !strings.Contains(openGreeting, "这台机器上有 3 个") || !strings.Contains(openGreeting, "乙") {
 		t.Fatalf("open greeting = %q, want the machine count and the newest project", openGreeting)
@@ -428,11 +428,11 @@ func TestBubaoProfileGatingGreetingTruncation(t *testing.T) {
 	if bubaoProfileGreetingCountMatches("这台机器上有 3 个项目，其实是 4 个项目。", openProfile, string(appLanguageZhHans)) {
 		t.Fatal("a mismatched count anywhere in the greeting must fail")
 	}
-	one := bubaoProfileFinish([]BubaoProfileProject{{Name: "仅此", Path: "D:/only"}}, bubaoProfileTruncationNone)
+	one := bubaoProfileFinish([]BubaoProfileProject{{Name: "仅此", Path: "D:/only"}}, bubaoProfileTruncationNone, "")
 	if !strings.Contains(bubaoProfileGreeting(one, string(appLanguageZhHans)), "这台机器上只有") {
 		t.Fatalf("single greeting = %q", bubaoProfileGreeting(one, string(appLanguageZhHans)))
 	}
-	oneCut := bubaoProfileFinish([]BubaoProfileProject{{Name: "仅此", Path: "D:/only"}}, bubaoProfileTruncationPageFull)
+	oneCut := bubaoProfileFinish([]BubaoProfileProject{{Name: "仅此", Path: "D:/only"}}, bubaoProfileTruncationPageFull, "")
 	if strings.Contains(bubaoProfileGreeting(oneCut, string(appLanguageZhHans)), "这台机器上只有") {
 		t.Fatalf("a truncated single project must not claim it is the only one: %q", bubaoProfileGreeting(oneCut, string(appLanguageZhHans)))
 	}
@@ -442,7 +442,7 @@ func TestBubaoProfileGatingUserTagBeatsBookkeeping(t *testing.T) {
 	profile := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "甲", Path: "D:/a", Tags: []string{"周报", "manual_task"}},
 		{Name: "乙", Path: "D:/b", Tags: []string{"周报", "manual_task"}},
-	})
+	}, "")
 	if profile.Focus != "周报" {
 		t.Fatalf("focus = %q, want the operator's own tag 周报", profile.Focus)
 	}
@@ -455,7 +455,7 @@ func TestBubaoProfileGatingInternalUserTagFallsThroughToBookkeeping(t *testing.T
 	profile := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "甲", Path: "D:/a", Tags: []string{"coding_dev", "manual_task"}},
 		{Name: "乙", Path: "D:/b", Tags: []string{"coding_dev"}},
-	})
+	}, "")
 	if profile.Focus != "写代码的活儿" {
 		t.Fatalf("focus = %q, want the bookkeeping phrase for coding_dev", profile.Focus)
 	}
@@ -468,7 +468,7 @@ func TestBubaoProfileGatingExtensionsDoNotEnterThreads(t *testing.T) {
 	profile := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "周报甲", Path: "D:/a", Tags: []string{"go"}, Artifacts: []string{"a.pdf"}},
 		{Name: "周报乙", Path: "D:/b", Tags: []string{"go"}, Artifacts: []string{"b.pdf"}},
-	})
+	}, "")
 	for _, thread := range profile.Threads {
 		if thread == "pdf" || thread == "周报" || strings.Contains(thread, "周报") {
 			t.Fatalf("threads = %v, shared names and extensions must stay out", profile.Threads)

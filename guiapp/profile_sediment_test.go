@@ -30,7 +30,7 @@ func sedimentTestProfile() BubaoUserProfile {
 			Artifacts: []string{"c.md"},
 			HasOutput: true,
 		},
-	})
+	}, "")
 }
 
 // M8 算出的产出形态要成为人层交付偏好的一条证据（§9.6 验收第一条）。

@@ -18,11 +18,11 @@ func TestProfileWorkPatternFlipsTheHandVerb(t *testing.T) {
 	doc := bubaoProfileBuild([]BubaoProfileProject{{
 		Name: "报表", Path: "D:/work/report", HasOutput: true,
 		Artifacts: []string{"report.pdf"}, LastActivity: "2026-12-09T00:00:00Z",
-	}})
+	}}, "")
 	code := bubaoProfileBuild([]BubaoProfileProject{{
 		Name: "服务", Path: "D:/work/svc", HasOutput: true,
 		Artifacts: []string{"main.go"}, LastActivity: "2026-12-09T00:00:00Z",
-	}})
+	}}, "")
 
 	// 老规矩：文档类用「整理手头的材料」，其余「跑通一次」。
 	if got := bubaoProfileSuggestionsFromRules(doc); len(got) != 1 || !strings.Contains(got[0].Prompt, "整理手头的材料") {

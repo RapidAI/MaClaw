@@ -43,7 +43,7 @@ func TestBubaoProfileScenarioRegistryAndPromptWhitelist(t *testing.T) {
 	if bubaoProfileScenarioValid("nonsense") {
 		t.Fatal("unknown scenario id must not be valid")
 	}
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	for name, prompt := range map[string]string{
 		"system": bubaoProfileSystemPrompt(profile, ""),
 		"pool":   bubaoProfilePoolSystemPrompt(profile, []bubaoProfileCandidate{{Class: bubaoProfileClassSchedule}}, ""),
@@ -57,7 +57,7 @@ func TestBubaoProfileScenarioRegistryAndPromptWhitelist(t *testing.T) {
 }
 
 func TestBubaoProfilePreferredClassSelectsAndNeverFallsThrough(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	if bubaoProfileClassOf(profile) != bubaoProfileClassSchedule {
 		t.Fatalf("default class = %q, want schedule", bubaoProfileClassOf(profile))
 	}
@@ -88,7 +88,7 @@ func TestBubaoProfilePreferredClassSelectsAndNeverFallsThrough(t *testing.T) {
 		t.Fatalf("news suggestion title = %q, want the profile topic go", news.Title)
 	}
 
-	single := bubaoProfileBuild([]BubaoProfileProject{{Name: "甲", Path: "D:/a", HasOutput: true}})
+	single := bubaoProfileBuild([]BubaoProfileProject{{Name: "甲", Path: "D:/a", HasOutput: true}}, "")
 	if bubaoProfileClassOf(single) != bubaoProfileClassVisibleResult {
 		t.Fatalf("single-project class = %q, want visible-result", bubaoProfileClassOf(single))
 	}
@@ -107,7 +107,7 @@ func TestBubaoProfilePreferredClassSelectsAndNeverFallsThrough(t *testing.T) {
 }
 
 func TestBubaoProfileApplicableScenariosPreScreen(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	got := bubaoProfileApplicableScenarios(profile)
 	for _, want := range []string{
 		bubaoProfileClassSchedule,
@@ -129,7 +129,7 @@ func TestBubaoProfileApplicableScenariosPreScreen(t *testing.T) {
 		{Name: "北京天气，生成pdf", Path: "D:/t/2", HasOutput: true},
 		{Name: "北京天气，生成pdf", Path: "D:/t/3", HasOutput: true},
 	}
-	repeated := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	repeated := bubaoProfileFinish(projects, bubaoProfileTruncationNone, "")
 	if !testProfileHasString(bubaoProfileApplicableScenarios(repeated), bubaoProfileClassSchedule) {
 		t.Fatal("uncovered repeat should offer the schedule scenario")
 	}
@@ -198,7 +198,7 @@ func testSwitchApp(t *testing.T) (*App, BubaoProfileBriefing) {
 	app := &App{}
 	app.testHomeDir = t.TempDir()
 	projects := testProfileProjects()
-	profile := bubaoProfileWithScheduled(bubaoProfileBuild(projects), nil)
+	profile := bubaoProfileWithScheduled(bubaoProfileBuild(projects, ""), nil)
 	active := bubaoProfileRuleSuggestion(bubaoProfileClassSchedule, projects[0], profile, bubaoProfileHumanTone{}, "")
 	briefing := BubaoProfileBriefing{
 		Key:          "profile-2026-12-10-switch",
@@ -272,7 +272,7 @@ func TestBubaoProfileSwitchClassNoEligibleClassStaysEmpty(t *testing.T) {
 	app := &App{}
 	app.testHomeDir = t.TempDir()
 	projects := []BubaoProfileProject{{Name: "甲", Path: "D:/a", HasOutput: true}}
-	profile := bubaoProfileBuild(projects)
+	profile := bubaoProfileBuild(projects, "")
 	current := bubaoProfileRuleSuggestion(bubaoProfileClassVisibleResult, projects[0], profile, bubaoProfileHumanTone{}, "")
 	briefing := BubaoProfileBriefing{
 		Key:          "profile-2026-12-10-empty",
@@ -312,7 +312,7 @@ func TestBubaoProfileSwitchClassDedupesAlreadyPicked(t *testing.T) {
 	projects := []BubaoProfileProject{{
 		Name: "甲", Path: "D:/a", HasOutput: true, Tags: []string{"go"}, LastActivity: "2026-12-09T10:00:00Z",
 	}}
-	profile := bubaoProfileBuild(projects)
+	profile := bubaoProfileBuild(projects, "")
 	current := bubaoProfileRuleSuggestion(bubaoProfileClassVisibleResult, projects[0], profile, bubaoProfileHumanTone{}, "")
 	briefing := BubaoProfileBriefing{
 		Key:          "profile-2026-12-10-dedupe",

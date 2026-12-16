@@ -143,6 +143,9 @@ type TaskItem struct {
 	ExecMode              TaskExecMode                // resolved per-task at execution time
 	RequestKind           codingRequestKind           // set by the workbench intent classifier for direct coding turns
 	OperationalAcceptance codingOperationalAcceptance // operational evidence contract; empty means project launch
+	// Kind is the step contract: "explore" | "implement" | "verify" | "review".
+	// Empty means legacy/unknown and is treated as implement by the host.
+	Kind string
 }
 
 type TaskRunHandle struct {

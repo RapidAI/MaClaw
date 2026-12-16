@@ -141,7 +141,7 @@ func TestDesktopContinuationAckStaysGeneric(t *testing.T) {
 	if got := desktopStartedAck(desktopAckContent(control, true)); got != "收到，这就开始做。" {
 		t.Fatalf("started ack = %q", got)
 	}
-	if got := desktopQueuedAck(desktopAckContent(control, true)); got != "收到，这条先排着，忙完就接着做。" {
+	if got := desktopQueuedAck("", desktopAckContent(control, true)); got != "收到，这条先排着，忙完就接着做。" {
 		t.Fatalf("queued ack = %q", got)
 	}
 	if got := desktopStartedAck(desktopAckContent("发小红书", false)); got != "收到「发小红书」，这就开始做。" {

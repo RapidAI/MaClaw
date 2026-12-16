@@ -33,6 +33,42 @@ func (a *App) resolveCodingRoleConfig(role string, layers []CodingModelLayer) co
 	return corelib.MaclawLLMConfig{}
 }
 
+// codingConfigSameModel compares materialized pairs by endpoint and model,
+// the facts that decide whether a review is independent.
+func codingConfigSameModel(a, b corelib.MaclawLLMConfig) bool {
+	au, bu := strings.TrimSpace(a.URL), strings.TrimSpace(b.URL)
+	am, bm := strings.TrimSpace(a.Model), strings.TrimSpace(b.Model)
+	if au == "" || bu == "" || am == "" || bm == "" {
+		return false
+	}
+	return strings.EqualFold(au, bu) && strings.EqualFold(am, bm)
+}
+
+// codingRoleLayer names the pin layer that supplied the role model.
+func (h *IMMessageHandler) codingRoleLayer(userID, role string) string {
+	if h == nil || h.app == nil {
+		return ""
+	}
+	choice := ResolveCodingModel(role, h.app.codingSessionLayers(strings.TrimSpace(userID), false)...)
+	return strings.TrimSpace(choice.Layer)
+}
+
+// codingRolesDistinct is the runtime fact: true only when both roles
+// materialize and differ on endpoint or model. Same pair, follow, missing
+// endpoint or missing model all report false (not independent).
+func (h *IMMessageHandler) codingRolesDistinct(userID string) bool {
+	if h == nil {
+		return false
+	}
+	review := h.resolveCodingSessionRole(userID, codingModelRoleReview, false)
+	coding := h.resolveCodingSessionRole(userID, codingModelRoleCoding, false)
+	if strings.TrimSpace(review.URL) == "" || strings.TrimSpace(review.Model) == "" ||
+		strings.TrimSpace(coding.URL) == "" || strings.TrimSpace(coding.Model) == "" {
+		return false
+	}
+	return !codingConfigSameModel(review, coding)
+}
+
 func codingLayersEqual(a, b []CodingModelLayer) bool {
 	if len(a) != len(b) {
 		return false

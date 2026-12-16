@@ -21,6 +21,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/user"
+	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
 // 布宝的用户画像与开局建议。
@@ -69,7 +70,10 @@ const (
 	// v9：卡上的推荐文案开始跟界面语言走（兜底模板、规则兜底、模型语言
 	// 指令）—— 落盘的旧中文卡在新的版本号下重做；key 里也带了语言，
 	// 切语言当天就换卡。
-	bubaoProfileTextVersion = "v9"
+	// v10：画像正文（类型标签、工作线、习惯行、倾向句、事实表）也跟界面
+	// 语言走 —— v9 的英文卡上还摆着中文习惯与倾向（2026-12-17 的截图），
+	// 落盘的旧卡在新的版本号下重做。
+	bubaoProfileTextVersion = "v10"
 )
 
 // BubaoProfileProject is one project as the profile reads it.
@@ -128,6 +132,12 @@ type BubaoUserProfile struct {
 	// instruction). A project they already cover is not proposed for
 	// scheduling again (bubao_profile_schedule.go).
 	Scheduled []string `json:"scheduled,omitempty"`
+	// Lang is the interface language the profile copy was written in
+	// (bubaoProfileCardLang tag). Focus, Threads, Habits, Tendency and Facts
+	// follow it, so the grounding checks that compare model output against
+	// those lines read the same language from here. Empty means the legacy
+	// zh-Hans copy.
+	Lang string `json:"lang,omitempty"`
 
 	// scheduledTasks is the coverage view of Scheduled: name and action stay
 	// separate so short Chinese labels are matched against the task name only.
@@ -356,22 +366,27 @@ func bubaoProfileArtifacts(items []ProjectSearchArtifact) []string {
 // bubaoProfileBuild turns the projects into the profile: the main line, the
 // subjects that keep coming back, the projects that went quiet, and the
 // fact lines the suggestion model gets to look at.
-func bubaoProfileBuild(projects []BubaoProfileProject) BubaoUserProfile {
+//
+// lang 是操作者的界面语言（空 = 维持今天的中文）：画像里的每一段文案
+// （主线、工作线、习惯、倾向、事实表）都写在这种语言里，Lang 一并记在
+// 画像上 —— 之后重算（人层合卡、截断重写事实表）与接地比对都认它。
+func bubaoProfileBuild(projects []BubaoProfileProject, lang string) BubaoUserProfile {
 	profile := BubaoUserProfile{
 		ProjectCount: len(projects),
 		Projects:     projects,
+		Lang:         bubaoProfileCardLang(lang),
 	}
 	if len(projects) == 0 {
 		return profile
 	}
-	profile.Focus = bubaoProfileFocus(projects)
-	profile.Threads = bubaoProfileThreads(projects)
+	profile.Focus = bubaoProfileFocus(projects, lang)
+	profile.Threads = bubaoProfileThreads(projects, lang)
 	for _, project := range projects {
 		if project.Stale {
 			profile.Stalled = append(profile.Stalled, project.Name)
 		}
 	}
-	profile.Habits = bubaoProfileHabits(projects)
+	profile.Habits = bubaoProfileHabits(projects, lang)
 	profile.Tendency = bubaoProfileTendency(profile)
 	profile.Facts = bubaoProfileFactLines(profile)
 	return profile
@@ -383,8 +398,8 @@ func bubaoProfileBuild(projects []BubaoProfileProject) BubaoUserProfile {
 // bubaoProfileFocus is the main line of work: the kind most of the
 // projects share. It names the shape of the work, not the machine's
 // bookkeeping.
-func bubaoProfileFocus(projects []BubaoProfileProject) string {
-	types := bubaoProfileWorkTypes(projects)
+func bubaoProfileFocus(projects []BubaoProfileProject, lang string) string {
+	types := bubaoProfileWorkTypes(projects, lang)
 	counts := map[string]int{}
 	for _, workType := range types {
 		if workType.label == "" {
@@ -425,20 +440,71 @@ var bubaoProfileInternalTags = []string{
 	"remote_coding_dev",
 }
 
+// bubaoProfileInternalWorkType 是一条簿记标签在三种界面语言下的写法。
+type bubaoProfileInternalWorkType struct {
+	tag  string
+	zh   bubaoProfileWorkType
+	hant bubaoProfileWorkType
+	en   bubaoProfileWorkType
+}
+
 // bubaoProfileInternalWorkTypes maps the internal markers to a phrase the
 // operator can read. The order matters: the first hit wins, so the specific
 // kind of work (写代码) beats the generic bookkeeping one (手动发起).
-var bubaoProfileInternalWorkTypes = []struct {
-	tag   string
-	key   string
-	label string
-}{
-	{tag: "remote_coding_dev", key: "远端写代码", label: "远端写代码的活儿"},
-	{tag: "coding_dev", key: "写代码", label: "写代码的活儿"},
-	{tag: "task_user_saved", key: "自己存下", label: "自己存下的活儿"},
-	{tag: "task_user_created", key: "手动发起", label: "自己手动发起的小活儿"},
-	{tag: "manual_task", key: "手动发起", label: "自己手动发起的小活儿"},
-	{tag: "task_management", key: "任务管理", label: "任务管理"},
+//
+// 每条带三种界面语言的写法（zh / zh-Hant / en）：卡上的「这类活」跟界面语言
+// 走（2026-12-16 的截图事故：英文界面读到的是中文标签）。key 是接地用的
+// 短核心词，跟着语言一起换。
+var bubaoProfileInternalWorkTypes = []bubaoProfileInternalWorkType{
+	{
+		tag:  "remote_coding_dev",
+		zh:   bubaoProfileWorkType{key: "远端写代码", label: "远端写代码的活儿"},
+		hant: bubaoProfileWorkType{key: "遠端寫代碼", label: "遠端寫代碼的活兒"},
+		en:   bubaoProfileWorkType{key: "remote coding", label: "remote coding work"},
+	},
+	{
+		tag:  "coding_dev",
+		zh:   bubaoProfileWorkType{key: "写代码", label: "写代码的活儿"},
+		hant: bubaoProfileWorkType{key: "寫代碼", label: "寫代碼的活兒"},
+		en:   bubaoProfileWorkType{key: "coding", label: "coding work"},
+	},
+	{
+		tag:  "task_user_saved",
+		zh:   bubaoProfileWorkType{key: "自己存下", label: "自己存下的活儿"},
+		hant: bubaoProfileWorkType{key: "自己存下", label: "自己存下的活兒"},
+		en:   bubaoProfileWorkType{key: "saved", label: "work you saved"},
+	},
+	{
+		tag:  "task_user_created",
+		zh:   bubaoProfileWorkType{key: "手动发起", label: "自己手动发起的小活儿"},
+		hant: bubaoProfileWorkType{key: "手動發起", label: "自己手動發起的小活兒"},
+		en:   bubaoProfileWorkType{key: "started by hand", label: "small tasks you started by hand"},
+	},
+	{
+		tag:  "manual_task",
+		zh:   bubaoProfileWorkType{key: "手动发起", label: "自己手动发起的小活儿"},
+		hant: bubaoProfileWorkType{key: "手動發起", label: "自己手動發起的小活兒"},
+		en:   bubaoProfileWorkType{key: "started by hand", label: "small tasks you started by hand"},
+	},
+	{
+		tag:  "task_management",
+		zh:   bubaoProfileWorkType{key: "任务管理", label: "任务管理"},
+		hant: bubaoProfileWorkType{key: "任務管理", label: "任務管理"},
+		en:   bubaoProfileWorkType{key: "task management", label: "task management"},
+	},
+}
+
+// bubaoProfileWorkTypeForLang 按界面语言取这条簿记人话的写法。
+// 蒙文界面跟英文走（同 bubaoProfileCardUI 的词典边界）。
+func bubaoProfileWorkTypeForLang(item bubaoProfileInternalWorkType, lang string) bubaoProfileWorkType {
+	switch normalizeAppLanguageKind(bubaoProfileCardLang(lang)) {
+	case appLanguageZhHant:
+		return item.hant
+	case appLanguageEnglish, appLanguageMongolian:
+		return item.en
+	default:
+		return item.zh
+	}
 }
 
 // bubaoProfileIsInternalTag says whether the tag is the machine's own.
@@ -455,24 +521,190 @@ func bubaoProfileIsInternalTag(tag string) bool {
 // bubaoProfileWorkflowTypeLabel says the kind of work from the workflow
 // type. An unknown type is left out: a machine word the operator never
 // wrote is not a kind of work.
-func bubaoProfileWorkflowTypeLabel(project BubaoProfileProject) string {
+//
+// lang 是操作者的界面语言（空 = 维持今天的中文）：工作流名跟卡上其它文案
+// 同一种语言。
+func bubaoProfileWorkflowTypeLabel(project BubaoProfileProject, lang string) string {
 	kind := strings.TrimSpace(project.Kind)
 	if kind == "" {
 		return ""
 	}
-	label := workflowTypeLabel(kind)
+	label := bubaoProfileWorkflowTypeName(kind, lang)
 	if label == "" || label == kind {
 		return ""
 	}
-	return label + "这类活"
+	return label + bubaoProfileWorkKindSuffix(lang)
+}
+
+// bubaoProfileWorkKindSuffix 是「这类活」的说法在各个界面语言里的收尾。
+func bubaoProfileWorkKindSuffix(lang string) string {
+	return bubaoProfileCardUI(lang, " work", "这类活", "這類活")
+}
+
+// bubaoProfileWorkflowTypeName 是工作流类型在画像里的说法（跟界面语言）。
+// zh-Hans 沿用任务命名那张表（workflowTypeLabel）；en / zh-Hant 各有一份。
+func bubaoProfileWorkflowTypeName(kind string, lang string) string {
+	switch normalizeAppLanguageKind(bubaoProfileCardLang(lang)) {
+	case appLanguageEnglish, appLanguageMongolian:
+		return bubaoProfileWorkflowTypeNameEn(kind)
+	case appLanguageZhHant:
+		return bubaoProfileWorkflowTypeNameHant(kind)
+	default:
+		return workflowTypeLabel(kind)
+	}
+}
+
+// bubaoProfileWorkflowTypeNameEn 是工作流类型的英文名（与
+// workflowTypeLabel 的 zh-Hans 表一一对应）。
+func bubaoProfileWorkflowTypeNameEn(kind string) string {
+	switch normalizeWorkflowType(kind) {
+	case v2.WorkflowCoding:
+		return "coding"
+	case v2.WorkflowProductDesign:
+		return "product design"
+	case v2.WorkflowPresentationDesign:
+		return "presentation design"
+	case v2.WorkflowInnovation:
+		return "innovation"
+	case v2.WorkflowBusinessPlan:
+		return "business planning"
+	case v2.WorkflowTesting:
+		return "testing"
+	case v2.WorkflowLiteratureReview:
+		return "literature review"
+	case v2.WorkflowResearchReport:
+		return "research reports"
+	case v2.WorkflowExperimentDesign:
+		return "experiment design"
+	case v2.WorkflowGrantProposal:
+		return "grant proposals"
+	case v2.WorkflowPaperWriting:
+		return "paper writing"
+	case v2.WorkflowProjectProposal:
+		return "project proposals"
+	case v2.WorkflowEventPlanning:
+		return "event planning"
+	case v2.WorkflowCompetitiveAnalysis:
+		return "competitive analysis"
+	case v2.WorkflowBidResponse:
+		return "bid responses"
+	case v2.WorkflowBidReview:
+		return "bid review"
+	case v2.WorkflowContractReview:
+		return "contract review"
+	case v2.WorkflowDueDiligence:
+		return "due diligence"
+	case v2.WorkflowComplianceAudit:
+		return "compliance audits"
+	case v2.WorkflowPatentAnalysis:
+		return "patent analysis"
+	case v2.WorkflowPatentApplication:
+		return "Chinese patent applications"
+	case v2.WorkflowUSPatentApplication:
+		return "US patent applications"
+	case v2.WorkflowGaokaoApplication:
+		return "college application advisory"
+	case v2.WorkflowPaperReproduction:
+		return "paper reproduction"
+	case v2.WorkflowMaintenance:
+		return "ops and maintenance"
+	case v2.WorkflowChangjiangScholar:
+		return "Changjiang Scholar applications"
+	case v2.WorkflowChangjiangScholarReview:
+		return "Changjiang Scholar review"
+	case v2.WorkflowNSFCDistinguishedYouth:
+		return "NSFC Distinguished Youth"
+	case v2.WorkflowNSFCExcellentYouth:
+		return "NSFC Excellent Youth"
+	case v2.WorkflowNSFCYouth:
+		return "NSFC Young Scientists Fund"
+	case v2.WorkflowNSFCGeneral:
+		return "NSFC General Program"
+	case v2.WorkflowNSFCKey:
+		return "NSFC Key Program"
+	default:
+		return kind
+	}
+}
+
+// bubaoProfileWorkflowTypeNameHant 是工作流类型的繁体名。
+func bubaoProfileWorkflowTypeNameHant(kind string) string {
+	switch normalizeWorkflowType(kind) {
+	case v2.WorkflowCoding:
+		return "編碼"
+	case v2.WorkflowProductDesign:
+		return "產品設計"
+	case v2.WorkflowPresentationDesign:
+		return "PPT 設計"
+	case v2.WorkflowInnovation:
+		return "創新"
+	case v2.WorkflowBusinessPlan:
+		return "商業計劃"
+	case v2.WorkflowTesting:
+		return "測試"
+	case v2.WorkflowLiteratureReview:
+		return "文獻綜述"
+	case v2.WorkflowResearchReport:
+		return "研究報告"
+	case v2.WorkflowExperimentDesign:
+		return "實驗設計"
+	case v2.WorkflowGrantProposal:
+		return "基金申請"
+	case v2.WorkflowPaperWriting:
+		return "論文寫作"
+	case v2.WorkflowProjectProposal:
+		return "專案提案"
+	case v2.WorkflowEventPlanning:
+		return "活動策劃"
+	case v2.WorkflowCompetitiveAnalysis:
+		return "競品分析"
+	case v2.WorkflowBidResponse:
+		return "招投標"
+	case v2.WorkflowBidReview:
+		return "標書檢查"
+	case v2.WorkflowContractReview:
+		return "合同審查"
+	case v2.WorkflowDueDiligence:
+		return "盡職調查"
+	case v2.WorkflowComplianceAudit:
+		return "合規審計"
+	case v2.WorkflowPatentAnalysis:
+		return "專利分析"
+	case v2.WorkflowPatentApplication:
+		return "中國專利申請"
+	case v2.WorkflowUSPatentApplication:
+		return "美國專利申請"
+	case v2.WorkflowGaokaoApplication:
+		return "高考志願填報"
+	case v2.WorkflowPaperReproduction:
+		return "論文復現"
+	case v2.WorkflowMaintenance:
+		return "運維"
+	case v2.WorkflowChangjiangScholar:
+		return "長江學者申請"
+	case v2.WorkflowChangjiangScholarReview:
+		return "長江學者評審"
+	case v2.WorkflowNSFCDistinguishedYouth:
+		return "傑青"
+	case v2.WorkflowNSFCExcellentYouth:
+		return "優青"
+	case v2.WorkflowNSFCYouth:
+		return "青基"
+	case v2.WorkflowNSFCGeneral:
+		return "面上"
+	case v2.WorkflowNSFCKey:
+		return "重點"
+	default:
+		return kind
+	}
 }
 
 // bubaoProfileInternalWorkTypeOf says what kind of work the project is, by
 // its internal markers.
-func bubaoProfileInternalWorkTypeOf(project BubaoProfileProject) (bubaoProfileWorkType, bool) {
+func bubaoProfileInternalWorkTypeOf(project BubaoProfileProject, lang string) (bubaoProfileWorkType, bool) {
 	for _, item := range bubaoProfileInternalWorkTypes {
 		if bubaoProfileProjectHasTag(project, item.tag) {
-			return bubaoProfileWorkType{key: item.key, label: item.label}, true
+			return bubaoProfileWorkTypeForLang(item, lang), true
 		}
 	}
 	return bubaoProfileWorkType{}, false
@@ -483,11 +715,11 @@ func bubaoProfileInternalWorkTypeOf(project BubaoProfileProject) (bubaoProfileWo
 //
 // 活儿类型也是同一套标记：任务模式 coding_dev 与标签 coding_dev 说的是同一件
 // 事 —— 归成两类，画像里就会多出一条假的主题。
-func bubaoProfileKindWorkType(project BubaoProfileProject) (bubaoProfileWorkType, bool) {
+func bubaoProfileKindWorkType(project BubaoProfileProject, lang string) (bubaoProfileWorkType, bool) {
 	kind := strings.TrimSpace(project.Kind)
 	for _, item := range bubaoProfileInternalWorkTypes {
 		if kind == item.tag {
-			return bubaoProfileWorkType{key: item.key, label: item.label}, true
+			return bubaoProfileWorkTypeForLang(item, lang), true
 		}
 	}
 	return bubaoProfileWorkType{}, false
@@ -502,7 +734,10 @@ func bubaoProfileKindWorkType(project BubaoProfileProject) (bubaoProfileWorkType
 //
 // 归类的顺序：先用用户自己写的、又不是机器标记的标签；没有才把簿记标签
 // 翻成人话；再没有才看活儿类型，最后才是工作流名。一个项目只归一类。
-func bubaoProfileWorkTypes(projects []BubaoProfileProject) []bubaoProfileWorkType {
+//
+// lang 是操作者的界面语言（空 = 维持今天的中文）：簿记人话和工作流名跟
+// 界面语言走。
+func bubaoProfileWorkTypes(projects []BubaoProfileProject, lang string) []bubaoProfileWorkType {
 	out := make([]bubaoProfileWorkType, len(projects))
 	for i, project := range projects {
 		// 1. 用户自己写的标签。机器标记即使写在标签位上也不当展示词，
@@ -512,17 +747,17 @@ func bubaoProfileWorkTypes(projects []BubaoProfileProject) []bubaoProfileWorkTyp
 			continue
 		}
 		// 2. 簿记标签翻成人话。表内先命中先算：写代码仍先于手动发起。
-		if workType, ok := bubaoProfileInternalWorkTypeOf(project); ok {
+		if workType, ok := bubaoProfileInternalWorkTypeOf(project, lang); ok {
 			out[i] = workType
 			continue
 		}
 		// 3. 活儿类型（任务模式）走同一张表。
-		if workType, ok := bubaoProfileKindWorkType(project); ok {
+		if workType, ok := bubaoProfileKindWorkType(project, lang); ok {
 			out[i] = workType
 			continue
 		}
-		// 4. 工作流名：认得的中文名才算数。
-		if label := bubaoProfileWorkflowTypeLabel(project); label != "" {
+		// 4. 工作流名：认得的类型才算数。
+		if label := bubaoProfileWorkflowTypeLabel(project, lang); label != "" {
 			out[i] = bubaoProfileWorkType{key: label, label: label}
 		}
 	}
@@ -572,9 +807,10 @@ func bubaoProfileUserTag(project BubaoProfileProject, projects []BubaoProfilePro
 }
 
 // bubaoProfileTypeFor says which kind of work this project is, within the
-// profile it belongs to.
+// profile it belongs to. 标签语言跟画像自己的 Lang 走：接地时两边必须是
+// 同一种语言的同一句话。
 func bubaoProfileTypeFor(project BubaoProfileProject, profile BubaoUserProfile) (bubaoProfileWorkType, bool) {
-	types := bubaoProfileWorkTypes(profile.Projects)
+	types := bubaoProfileWorkTypes(profile.Projects, profile.Lang)
 	for i, item := range profile.Projects {
 		if item.Path != project.Path || item.Name != project.Name {
 			continue
@@ -600,8 +836,8 @@ type bubaoProfileThread struct {
 // 一个项目只算一次：同一个项目身上好几个簿记标签（manual_task、
 // recent_task、task_management）说的是同一件事 —— 数成三条，用户读到的
 // 就是同一句话说三遍。
-func bubaoProfileThreadsCounted(projects []BubaoProfileProject, limit int) []bubaoProfileThread {
-	types := bubaoProfileWorkTypes(projects)
+func bubaoProfileThreadsCounted(projects []BubaoProfileProject, limit int, lang string) []bubaoProfileThread {
+	types := bubaoProfileWorkTypes(projects, lang)
 	counts := map[string]int{}
 	for _, item := range types {
 		if item.label == "" {
@@ -643,8 +879,8 @@ func bubaoProfileThreadsCounted(projects []BubaoProfileProject, limit int) []bub
 
 // bubaoProfileThreads are the kinds of work that show up in more than one
 // project.
-func bubaoProfileThreads(projects []BubaoProfileProject) []string {
-	threads := bubaoProfileThreadsCounted(projects, 4)
+func bubaoProfileThreads(projects []BubaoProfileProject, lang string) []string {
+	threads := bubaoProfileThreadsCounted(projects, 4, lang)
 	out := make([]string, 0, len(threads))
 	for _, thread := range threads {
 		out = append(out, thread.label)
@@ -655,15 +891,18 @@ func bubaoProfileThreads(projects []BubaoProfileProject) []string {
 // bubaoProfileRepeatedWorkLines 把真在重复的活写成「名字（N 个项目都有）」。
 //
 // 只列同名组与用户自己写的共享标签；簿记/工作流标签不是「反复做的活」，
-// 不在这里说。
-func bubaoProfileRepeatedWorkLines(projects []BubaoProfileProject) []string {
-	repeats := bubaoProfileRealRepeats(projects)
+// 不在这里说。lang 是操作者的界面语言（空 = 维持今天的中文）。
+func bubaoProfileRepeatedWorkLines(projects []BubaoProfileProject, lang string) []string {
+	repeats := bubaoProfileRealRepeats(projects, lang)
 	if len(repeats) == 0 {
 		return nil
 	}
 	out := make([]string, 0, len(repeats))
 	for _, repeat := range repeats {
-		out = append(out, fmt.Sprintf("%s（%d 个项目都有）", repeat.Label, repeat.Count))
+		out = append(out, bubaoProfileCardUI(lang,
+			fmt.Sprintf("%s (in %d projects)", repeat.Label, repeat.Count),
+			fmt.Sprintf("%s（%d 个项目都有）", repeat.Label, repeat.Count),
+			fmt.Sprintf("%s（%d 個專案都有）", repeat.Label, repeat.Count)))
 	}
 	return out
 }
@@ -722,27 +961,44 @@ func bubaoProfileArtifactShape(projects []BubaoProfileProject) (docs int, code i
 // 出来，建议才有着落。
 //
 // 每一条都是事实，不带判断：判断留给「倾向」那一段。
-func bubaoProfileHabits(projects []BubaoProfileProject) []string {
+//
+// lang 是操作者的界面语言（空 = 维持今天的中文）：习惯行是卡上「你的工作
+// 习惯」那一段，跟着界面语言走。人层顶行（bubao_profile_human_card.go）
+// 靠这几句的**开头**认机层那一条 —— 各语言的开头必须与那边的 prefix 表
+// 一字不差。
+func bubaoProfileHabits(projects []BubaoProfileProject, lang string) []string {
 	if len(projects) == 0 {
 		return nil
 	}
 	var habits []string
 	// 1. 同一类活反复出现 —— 最值钱的一条：重复的部分本来就不用人天天做。
 	// 只认真重复（同名组 / 用户共享标签），簿记标签只是工作类型。
-	if repeated := bubaoProfileRepeatedWorkLines(projects); len(repeated) > 0 {
-		habits = append(habits, "你反复在做同一类活："+strings.Join(repeated, "、"))
+	if repeated := bubaoProfileRepeatedWorkLines(projects, lang); len(repeated) > 0 {
+		habits = append(habits, bubaoProfileCardUI(lang,
+			"You keep repeating the same kind of work: "+strings.Join(repeated, ", "),
+			"你反复在做同一类活："+strings.Join(repeated, "、"),
+			"你反覆在做同一類活："+strings.Join(repeated, "、")))
 	}
 	// 2. 开工比收尾多。
 	started, shipped := bubaoProfileShippedCounts(projects)
 	if started > 0 && started > shipped {
-		habits = append(habits, fmt.Sprintf("这几个项目里只有 %d 个做出了东西（开了 %d 个）", shipped, len(projects)))
+		habits = append(habits, bubaoProfileCardUI(lang,
+			fmt.Sprintf("Only %d of the %d projects you opened produced anything", shipped, len(projects)),
+			fmt.Sprintf("这几个项目里只有 %d 个做出了东西（开了 %d 个）", shipped, len(projects)),
+			fmt.Sprintf("這幾個專案裡只有 %d 個做出了東西（開了 %d 個）", shipped, len(projects))))
 	}
 	// 3. 产出是什么形状：文档还是工程件。
 	docs, code, kinds := bubaoProfileArtifactShape(projects)
 	if docs > 0 && code == 0 {
-		habits = append(habits, fmt.Sprintf("你的产出清一色是文档（%s）", strings.Join(kinds, "、")))
+		habits = append(habits, bubaoProfileCardUI(lang,
+			fmt.Sprintf("Your output is all documents (%s)", strings.Join(kinds, ", ")),
+			fmt.Sprintf("你的产出清一色是文档（%s）", strings.Join(kinds, "、")),
+			fmt.Sprintf("你的產出清一色是文件（%s）", strings.Join(kinds, "、"))))
 	} else if code > 0 && docs == 0 && len(projects) > 1 {
-		habits = append(habits, fmt.Sprintf("你的产出都是工程件（%s），文档类的产出一个都没有", strings.Join(kinds, "、")))
+		habits = append(habits, bubaoProfileCardUI(lang,
+			fmt.Sprintf("Your output is all engineering files (%s) — not a single document among them", strings.Join(kinds, ", ")),
+			fmt.Sprintf("你的产出都是工程件（%s），文档类的产出一个都没有", strings.Join(kinds, "、")),
+			fmt.Sprintf("你的產出都是工程件（%s），文件類的產出一個都沒有", strings.Join(kinds, "、"))))
 	}
 	// 4. 冷掉的项目没人接着管。
 	var stalled []string
@@ -752,11 +1008,17 @@ func bubaoProfileHabits(projects []BubaoProfileProject) []string {
 		}
 	}
 	if len(stalled) > 0 {
-		habits = append(habits, fmt.Sprintf("「%s」冷了很久，一直没人接着管", strings.Join(stalled, "、")))
+		habits = append(habits, bubaoProfileCardUI(lang,
+			fmt.Sprintf("\"%s\" has been cold for a long time and nothing has picked it back up", strings.Join(stalled, ", ")),
+			fmt.Sprintf("「%s」冷了很久，一直没人接着管", strings.Join(stalled, "、")),
+			fmt.Sprintf("「%s」冷了很久，一直沒人接著管", strings.Join(stalled, "、"))))
 	}
 	// 5. 只有一个项目：活儿全压在这儿。
 	if len(projects) == 1 {
-		habits = append(habits, fmt.Sprintf("这台机器上只有「%s」一个项目，你的活儿都压在这儿", projects[0].Name))
+		habits = append(habits, bubaoProfileCardUI(lang,
+			fmt.Sprintf("This machine has just one project, \"%s\" — your work all sits here", projects[0].Name),
+			fmt.Sprintf("这台机器上只有「%s」一个项目，你的活儿都压在这儿", projects[0].Name),
+			fmt.Sprintf("這台機器上只有「%s」一個專案，你的活兒都壓在這裡", projects[0].Name)))
 	}
 	return habits
 }
@@ -765,19 +1027,35 @@ func bubaoProfileHabits(projects []BubaoProfileProject) []string {
 //
 // 这是**推断**：所以它只说倾向，不下结论，也不点名项目。真正的落点留给
 // 建议 —— 每一条建议都要落在画像里的某个项目上。
+//
+// 语言跟画像自己的 Lang 走：倾向是卡上的一行，也是守门层「依据母题」的
+// 来处，模型写的依据要能跟它接上。
 func bubaoProfileTendency(profile BubaoUserProfile) string {
+	lang := profile.Lang
 	switch bubaoProfileClassOf(profile) {
 	case bubaoProfileClassSchedule:
 		repeat, _ := bubaoProfileScheduleRepeat(profile)
-		return bubaoProfileScheduleTendency(repeat)
+		return bubaoProfileScheduleTendency(repeat, lang)
 	case bubaoProfileClassFinish:
-		return "你眼下更缺的是把手上这些收尾，不是再开新的 —— 先挑一件做完，比再开一件更省时间。"
+		return bubaoProfileCardUI(lang,
+			"What you are short of right now is finishing what you already opened, not opening more — pick one and finish it; that saves more time than starting another.",
+			"你眼下更缺的是把手上这些收尾，不是再开新的 —— 先挑一件做完，比再开一件更省时间。",
+			"你眼下更缺的是把手上這些收尾，不是再開新的 —— 先挑一件做完，比再開一件更省時間。")
 	case bubaoProfileClassCloseout:
-		return "你的活儿会做完但会搁置 —— 眼下适合定一条收尾的排期，别让它继续冷下去。"
+		return bubaoProfileCardUI(lang,
+			"Your work gets finished but then sits — set a wrap-up schedule so it stops going cold.",
+			"你的活儿会做完但会搁置 —— 眼下适合定一条收尾的排期，别让它继续冷下去。",
+			"你的活兒會做完但會擱置 —— 眼下適合定一條收尾的排程，別讓它繼續冷下去。")
 	case bubaoProfileClassVisibleResult:
-		return "你的活儿集中在一个项目上 —— 眼下适合把它做出一个能看的结果。"
+		return bubaoProfileCardUI(lang,
+			"Your work is concentrated in one project — the useful next step is to turn it into a result you can actually look at.",
+			"你的活儿集中在一个项目上 —— 眼下适合把它做出一个能看的结果。",
+			"你的活兒集中在一個專案上 —— 眼下適合把它做出一個能看的結果。")
 	case bubaoProfileClassRecentVisible:
-		return "你的项目分散、没有明显重复 —— 眼下适合先把最近这一个做出能看的结果。"
+		return bubaoProfileCardUI(lang,
+			"Your projects are scattered with no obvious repeat — start by turning the most recent one into a result you can actually look at.",
+			"你的项目分散、没有明显重复 —— 眼下适合先把最近这一个做出能看的结果。",
+			"你的專案分散、沒有明顯重複 —— 眼下適合先把最近這一個做出能看的結果。")
 	default:
 		return ""
 	}
@@ -785,49 +1063,81 @@ func bubaoProfileTendency(profile BubaoUserProfile) string {
 
 // bubaoProfileFactLines are the lines the suggestion model reads. Every
 // suggestion has to grow out of one of them.
+//
+// 语言跟画像自己的 Lang 走：模型被要求按界面语言写卡（语言契约），事实表
+// 里的「类型」「习惯」等说法跟着同一种语言，模型的 why 才能把依据接回到
+// 这几行上（接地是逐字比对）。
 func bubaoProfileFactLines(profile BubaoUserProfile) []string {
+	lang := profile.Lang
 	var facts []string
-	workTypes := bubaoProfileWorkTypes(profile.Projects)
+	workTypes := bubaoProfileWorkTypes(profile.Projects, lang)
 	for index, project := range profile.Projects {
 		var parts []string
 		// 只摆人话：机器词（coding_dev 这种任务模式名）进了事实表，模型就
 		// 会照抄 —— 照抄的那句会被守门丢掉，好建议白白没了。
 		if index < len(workTypes) && workTypes[index].label != "" {
-			parts = append(parts, "类型 "+workTypes[index].label)
+			parts = append(parts, bubaoProfileCardUI(lang, "type "+workTypes[index].label, "类型 "+workTypes[index].label, "類型 "+workTypes[index].label))
 		}
 		if len(project.Artifacts) > 0 {
-			parts = append(parts, "产出 "+strings.Join(project.Artifacts, "、"))
+			parts = append(parts, bubaoProfileCardUI(lang,
+				"output "+strings.Join(project.Artifacts, ", "),
+				"产出 "+strings.Join(project.Artifacts, "、"),
+				"產出 "+strings.Join(project.Artifacts, "、")))
 		}
 		if project.LastActivity != "" {
-			parts = append(parts, "最近活动 "+project.LastActivity)
+			parts = append(parts, bubaoProfileCardUI(lang,
+				"last activity "+project.LastActivity,
+				"最近活动 "+project.LastActivity,
+				"最近活動 "+project.LastActivity))
 		}
 		if project.EntryCount > 0 {
-			parts = append(parts, "记录 "+fmt.Sprintf("%d", project.EntryCount)+" 条")
+			parts = append(parts, bubaoProfileCardUI(lang,
+				fmt.Sprintf("%d entries", project.EntryCount),
+				fmt.Sprintf("记录 %d 条", project.EntryCount),
+				fmt.Sprintf("記錄 %d 條", project.EntryCount)))
 		}
-		line := fmt.Sprintf("项目「%s」（目录 %s）", project.Name, project.Path)
+		line := bubaoProfileCardUI(lang,
+			fmt.Sprintf("project \"%s\" (dir %s)", project.Name, project.Path),
+			fmt.Sprintf("项目「%s」（目录 %s）", project.Name, project.Path),
+			fmt.Sprintf("專案「%s」（目錄 %s）", project.Name, project.Path))
 		if len(parts) > 0 {
-			line += "：" + strings.Join(parts, "；")
+			line += bubaoProfileCardUI(lang, ": ", "：", "：") + strings.Join(parts, bubaoProfileCardUI(lang, "; ", "；", "；"))
 		}
 		facts = append(facts, clipBubaoRunes(line, bubaoProfileFactMaxRunes))
 	}
-	if repeats := bubaoProfileRealRepeats(profile.Projects); len(repeats) > 0 {
+	if repeats := bubaoProfileRealRepeats(profile.Projects, lang); len(repeats) > 0 {
 		labels := make([]string, 0, len(repeats))
 		for _, repeat := range repeats {
 			labels = append(labels, repeat.Label)
 		}
-		facts = append(facts, "反复做的是："+strings.Join(labels, "、"))
+		facts = append(facts, bubaoProfileCardUI(lang,
+			"repeated work: "+strings.Join(labels, ", "),
+			"反复做的是："+strings.Join(labels, "、"),
+			"反覆做的是："+strings.Join(labels, "、")))
 	}
 	if profile.Focus != "" {
-		facts = append(facts, "多数项目都是 "+profile.Focus)
+		facts = append(facts, bubaoProfileCardUI(lang,
+			"most projects are "+profile.Focus,
+			"多数项目都是 "+profile.Focus,
+			"多數專案都是 "+profile.Focus))
 	}
 	if len(profile.Stalled) > 0 {
-		facts = append(facts, "很久没动的项目："+strings.Join(profile.Stalled, "、"))
+		facts = append(facts, bubaoProfileCardUI(lang,
+			"projects quiet for a long time: "+strings.Join(profile.Stalled, ", "),
+			"很久没动的项目："+strings.Join(profile.Stalled, "、"),
+			"很久沒動的專案："+strings.Join(profile.Stalled, "、")))
 	}
 	if len(profile.Habits) > 0 {
-		facts = append(facts, "用户的工作习惯："+strings.Join(profile.Habits, "；"))
+		facts = append(facts, bubaoProfileCardUI(lang,
+			"the user's work habits: "+strings.Join(profile.Habits, "; "),
+			"用户的工作习惯："+strings.Join(profile.Habits, "；"),
+			"用戶的工作習慣："+strings.Join(profile.Habits, "；")))
 	}
 	if profile.Tendency != "" {
-		facts = append(facts, "从这些习惯看出的倾向："+profile.Tendency)
+		facts = append(facts, bubaoProfileCardUI(lang,
+			"what these habits suggest to do next: "+profile.Tendency,
+			"从这些习惯看出的倾向："+profile.Tendency,
+			"從這些習慣看出的傾向："+profile.Tendency))
 	}
 	if len(profile.Scheduled) > 0 {
 		var names []string
@@ -837,7 +1147,10 @@ func bubaoProfileFactLines(profile BubaoUserProfile) []string {
 				break
 			}
 		}
-		facts = append(facts, "已经排了定时任务的活（不要再建议把它们排成定时任务）："+strings.Join(names, "；"))
+		facts = append(facts, bubaoProfileCardUI(lang,
+			"already scheduled as timed tasks (do not suggest scheduling them again): "+strings.Join(names, "; "),
+			"已经排了定时任务的活（不要再建议把它们排成定时任务）："+strings.Join(names, "；"),
+			"已經排了定時任務的活（不要再建議把它們排成定時任務）："+strings.Join(names, "；")))
 	}
 	return facts
 }
@@ -1029,11 +1342,21 @@ func bubaoProfileSuggestionGrounded(suggestion BubaoProfileSuggestion, profile B
 // the profile said is the model's own guess.
 //
 // 每个词都来自画像自己的句子（习惯与倾向那两段），所以这条守门不会凭空
-// 造出一个画像里没有的「依据」。
+// 造出一个画像里没有的「依据」。画像跟着界面语言走，母题表也就三种语言的
+// 词形都收 —— 前置条件（母题先出现在画像自己的话里）保证多收的词形不会
+// 误放：画像没说过的语言里，那个词形两头都凑不齐。
 var bubaoProfileBasisMotifs = []string{
+	// zh-Hans
 	"反复", "同一类", "重复", "做出", "做完", "开了", "产出", "文档",
 	"工程件", "冷了", "冷下", "没人接着管", "一个项目", "收尾", "排期",
 	"定时任务",
+	// zh-Hant 词形（繁体卡的两段是繁体的）
+	"反覆", "重複", "做出", "做完", "開了", "產出", "文件", "工程件",
+	"冷了", "沒人接著管", "一個專案", "收尾", "排程", "定時任務",
+	// English word shapes
+	"repeat", "the same kind", "produced", "finished", "finishing", "opened",
+	"output", "documents", "engineering files", "cold", "picked it back up",
+	"one project", "wrap-up", "scheduled",
 }
 
 // bubaoProfileWhyGrounded says whether the "why" line points at the project
@@ -1069,15 +1392,17 @@ func bubaoProfileWhyGrounded(why string, project BubaoProfileProject, profile Bu
 	if mentionsResolved {
 		return true
 	}
-	// 这件活是哪一类：依据点了这一类，接得上。
+	// 这件活是哪一类：依据点了这一类，接得上。类名是宿主写的卡上文案，
+	// 模型转述时英文会带大小写变化 —— 这两处按小写比（中文不受影响）。
+	lowered := strings.ToLower(trimmed)
 	if workType, ok := bubaoProfileTypeFor(project, profile); ok {
-		if strings.Contains(trimmed, workType.label) || strings.Contains(trimmed, workType.key) {
+		if strings.Contains(lowered, strings.ToLower(workType.label)) || strings.Contains(lowered, strings.ToLower(workType.key)) {
 			return true
 		}
 	}
 	// 反复出现的那一类活：前提是这个项目确实是这一类。
 	for _, thread := range profile.Threads {
-		if thread == "" || !strings.Contains(trimmed, thread) {
+		if thread == "" || !strings.Contains(lowered, strings.ToLower(thread)) {
 			continue
 		}
 		if bubaoProfileProjectIsType(project, profile, thread) {
@@ -1085,12 +1410,15 @@ func bubaoProfileWhyGrounded(why string, project BubaoProfileProject, profile Bu
 		}
 	}
 	// 画像自己说过的模式词：那是整个画像的规律，跟具体哪个项目无关。
+	// 母题两头（画像的话、模型的依据）都按小写比。
 	basis := profile.Tendency
 	for _, habit := range profile.Habits {
 		basis += "\n" + habit
 	}
+	basisLower := strings.ToLower(basis)
 	for _, motif := range bubaoProfileBasisMotifs {
-		if strings.Contains(basis, motif) && strings.Contains(trimmed, motif) {
+		motifLower := strings.ToLower(motif)
+		if strings.Contains(basisLower, motifLower) && strings.Contains(lowered, motifLower) {
 			return true
 		}
 	}
@@ -2143,7 +2471,7 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	key := bubaoProfileKey(projects, a.GetCurrentLanguage())
 	// 定时任务也是事实：用户刚排上一件，早上那条「排成定时任务」就该换掉。
 	scheduled := bubaoProfileScheduledSource(a)
-	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation), scheduled)
+	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation, a.GetCurrentLanguage()), scheduled)
 	// M8 算完机层 → 往上沉淀进人层（§9.3 路径一）。
 	//
 	// 这一步跟模型无关：卡片出不出来，沉淀都要发生 —— 模型超时不该少一层

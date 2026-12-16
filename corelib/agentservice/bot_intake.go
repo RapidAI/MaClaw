@@ -686,27 +686,7 @@ func intakeLangIsChinese(lang string) bool {
 // example, Latin-script languages where Hub avoids guessing "en" for the LLM),
 // non-Han scripts default to English instead of Chinese.
 func intakePrefersChinese(lang, content string) bool {
-	if trimmed := strings.ToLower(strings.TrimSpace(lang)); trimmed != "" {
-		return strings.HasPrefix(trimmed, "zh")
-	}
-	var han, kana, otherLetter int
-	for _, r := range content {
-		switch {
-		case (r >= 0x3040 && r <= 0x30ff) || (r >= 0x31f0 && r <= 0x31ff):
-			kana++
-		case r >= 0x4e00 && r <= 0x9fff:
-			han++
-		case unicode.IsLetter(r):
-			otherLetter++
-		}
-	}
-	if kana > 0 {
-		return false
-	}
-	if han > 0 {
-		return true
-	}
-	return otherLetter == 0
+	return desktopbot.HostLangPrefersChinese(lang, content)
 }
 
 func answerFallbackForLang(lang string) string {
@@ -714,44 +694,33 @@ func answerFallbackForLang(lang string) string {
 }
 
 func answerFallbackForContent(lang, content string) string {
-	if intakePrefersChinese(lang, content) {
-		return "收到，按你说的继续。"
-	}
-	return "Got it, continuing with your answer."
+	return desktopbot.HostPickForContent(lang, content,
+		"收到，按你说的继续。",
+		"收到，按你說的繼續。",
+		"Got it, continuing with your answer.")
 }
 
 func undecidedOrderReplyForLang(lang, content string) string {
-	if intakePrefersChinese(lang, content) {
-		return desktopbot.UndecidedOrderReply()
-	}
-	return `I noted your message without starting a task yet. Say "go ahead" if you'd like me to run it.`
+	return desktopbot.UndecidedOrderReplyForLang(lang, content)
 }
 
 func smallTalkFallbackForLang(lang, content string, reaction bool) string {
-	if intakePrefersChinese(lang, content) {
-		if reaction {
-			return desktopbot.SmallTalkReply(desktopbot.SmallTalkReaction)
-		}
-		return desktopbot.SmallTalkReply("")
-	}
+	category := ""
 	if reaction {
-		return "Got it — let me know if you need anything."
+		category = desktopbot.SmallTalkReaction
 	}
-	return "I'm here — tell me what you'd like to do."
+	return desktopbot.SmallTalkReplyForLang(lang, content, category)
 }
 
 func askFallbackForLang(lang, content string) string {
-	if intakePrefersChinese(lang, content) {
-		return desktopbot.AskFallbackReply()
-	}
-	return "Could you clarify what you'd like me to do?"
+	return desktopbot.AskFallbackReplyForLang(lang, content)
 }
 
 func commitmentNotDurableForLang(lang, content string) string {
-	if intakePrefersChinese(lang, content) {
-		return "这条补充没有保存成功，请重试。"
-	}
-	return "Could not save that update — please try again."
+	return desktopbot.HostPickForContent(lang, content,
+		"这条补充没有保存成功，请重试。",
+		"這條補充沒有保存成功，請重試。",
+		"Could not save that update — please try again.")
 }
 
 // intakeFallbackDecision is the decision when the model never answered.
@@ -803,7 +772,7 @@ func intakeFallbackDecisionForLang(content, lang, reason, _ string, _ string, _ 
 	// Fail safe: never start an unverified desktop task when the classifier
 	// could not be reached. Mark Undecided so keepUndecidedOrder can hold the
 	// words safely without launching a bogus task.
-	line := desktopbot.UndecidedChatReply()
+	line := desktopbot.UndecidedChatReplyForLang(lang, content)
 	return BotIntake{Kind: "reply", Instruction: "", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason, Undecided: true}
 }
 
@@ -2131,17 +2100,17 @@ func SpecDraftForRefine(tenant, user, bot, fallback string) (uint64, string) {
 // fact carried by an order that no longer has 还缺 settles it, and that card
 // is what runs. A stored card that is already written wins over this turn.
 func specStartFallbackForLang(lang, content string) string {
-	if intakePrefersChinese(lang, content) {
-		return "我按这个做。"
-	}
-	return "Got it, I'll proceed with that."
+	return desktopbot.HostPickForContent(lang, content,
+		"我按这个做。",
+		"我按這個做。",
+		"Got it, I'll proceed with that.")
 }
 
 func specPendingDetailFallbackForLang(lang, content string) string {
-	if intakePrefersChinese(lang, content) {
-		return "还差一处要你定。"
-	}
-	return "One detail still needs your confirmation."
+	return desktopbot.HostPickForContent(lang, content,
+		"还差一处要你定。",
+		"還差一處要你定。",
+		"One detail still needs your confirmation.")
 }
 
 func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotIntake {

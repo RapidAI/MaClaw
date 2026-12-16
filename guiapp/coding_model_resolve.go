@@ -28,6 +28,10 @@ type CodingModelChoice struct {
 	Layer    string
 	Follows  bool
 	ByName   bool
+	// Distinct is true only when both roles resolve to set, different pairs.
+	// A follow choice, a missing slot, or an identical pair stays false so a
+	// review entry can never claim independence it does not have.
+	Distinct bool
 }
 
 const (
@@ -58,7 +62,18 @@ func codingModelSlot(provider, model string, byName bool) CodingModelSlot {
 // set, so callers can tell "following, but nothing is configured" apart from
 // an explicit pair.
 func ResolveCodingModel(role string, layers ...CodingModelLayer) CodingModelChoice {
-	if strings.EqualFold(strings.TrimSpace(role), codingModelRoleCoding) {
+	wantCoding := strings.EqualFold(strings.TrimSpace(role), codingModelRoleCoding)
+	choice := resolveCodingModelSlot(wantCoding, layers)
+	if choice.Follows {
+		return choice
+	}
+	other := resolveCodingModelSlot(!wantCoding, layers)
+	choice.Distinct = codingModelChoicesDistinct(choice, other)
+	return choice
+}
+
+func resolveCodingModelSlot(wantCoding bool, layers []CodingModelLayer) CodingModelChoice {
+	if wantCoding {
 		for _, layer := range layers {
 			if layer.Coding.Set {
 				return CodingModelChoice{
@@ -91,6 +106,25 @@ func ResolveCodingModel(role string, layers ...CodingModelLayer) CodingModelChoi
 		}
 	}
 	return CodingModelChoice{}
+}
+
+// codingModelChoicesDistinct reports whether two resolved choices name two
+// different models. Empty or matching pairs are not distinct: treating an
+// unknown pair as distinct would let a same-model review claim independence.
+func codingModelChoicesDistinct(a, b CodingModelChoice) bool {
+	if !a.DistinctCandidate() || !b.DistinctCandidate() {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(a.Provider), strings.TrimSpace(b.Provider)) &&
+		strings.EqualFold(strings.TrimSpace(a.Model), strings.TrimSpace(b.Model)) {
+		return false
+	}
+	return true
+}
+
+// DistinctCandidate reports whether the choice names a concrete pair.
+func (c CodingModelChoice) DistinctCandidate() bool {
+	return strings.TrimSpace(c.Provider) != "" && strings.TrimSpace(c.Model) != ""
 }
 
 // dropCodingModelChoice removes the slot that just failed to materialize.

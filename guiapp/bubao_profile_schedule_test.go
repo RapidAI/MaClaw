@@ -21,7 +21,7 @@ func TestBubaoProfileScheduleIgnoresBookkeepingRepeats(t *testing.T) {
 		{Name: "北京天气，生成pdf", Path: "D:/t/b", Tags: bookkeeping, HasOutput: true},
 		{Name: "部署DeepSeek 4.1 Flash", Path: "D:/t/c", Tags: bookkeeping, HasOutput: true},
 	}
-	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone, "")
 	if len(profile.Threads) == 0 {
 		t.Fatal("setup: bookkeeping labels should still show up as display threads")
 	}
@@ -54,7 +54,7 @@ func TestBubaoProfileScheduleSkipsProjectsAlreadyCovered(t *testing.T) {
 		{Name: "北京天气，生成pdf", Path: "D:/t/2", HasOutput: true},
 		{Name: "北京天气，生成pdf", Path: "D:/t/3", HasOutput: true},
 	}
-	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone, "")
 	if !bubaoProfileHasScheduleRepeat(profile) {
 		t.Fatal("same-name repeats with nothing scheduled should still be proposed for scheduling")
 	}
@@ -84,7 +84,7 @@ func TestBubaoProfileScheduleKeepsUserTagRepeatsAndDropsCoveredOnes(t *testing.T
 		{Name: "市场周报", Path: "D:/t/weekly", Tags: []string{"周报"}},
 		{Name: "销售周报", Path: "D:/t/sales", Tags: []string{"周报"}},
 	}
-	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone, "")
 	if !bubaoProfileHasScheduleRepeat(profile) {
 		t.Fatalf("a user-authored tag shared by two projects is a real repeat: threads=%v", profile.Threads)
 	}
@@ -111,7 +111,7 @@ func TestBubaoProfileScheduleRecallPoolHasNoScheduleWithoutRealRepeats(t *testin
 		{Name: "北京天气，生成pdf", Path: "D:/t/b", Tags: bookkeeping, HasOutput: true},
 		{Name: "部署DeepSeek 4.1 Flash", Path: "D:/t/c", Tags: bookkeeping, HasOutput: true},
 	}
-	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone, "")
 	for _, project := range profile.Projects {
 		if got := bubaoProfileClassForProject(project, profile); got == bubaoProfileClassSchedule {
 			t.Fatalf("project %q classed schedule from bookkeeping labels", project.Name)
@@ -132,7 +132,7 @@ func TestBubaoProfileScheduleCoveredProjectsLeaveNoCandidateInRecallPool(t *test
 		{Name: "北京天气，生成pdf", Path: "D:/t/3", HasOutput: true},
 	}
 	scheduled := []bubaoProfileScheduledTask{{Name: "北京天气PDF", Action: "每天早上 7:00 生成一份北京天气 PDF 报告，保存到 北京天气-生成pdf 目录"}}
-	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, bubaoProfileTruncationNone), scheduled)
+	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, bubaoProfileTruncationNone, ""), scheduled)
 	for _, cand := range bubaoProfileRecallCandidates(profile, bubaoProfileHumanFacts{}, "") {
 		if cand.Class == bubaoProfileClassSchedule {
 			t.Fatalf("covered projects still produce a schedule candidate: %+v", cand)
@@ -147,7 +147,7 @@ func TestBubaoProfileScheduleWordingDroppedWhenScheduleClassDoesNotApply(t *test
 		{Name: "北京天气，生成pdf", Path: "D:/t/b", HasOutput: true},
 		{Name: "其他活", Path: "D:/t/c", HasOutput: true},
 	}
-	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone, "")
 	if bubaoProfileClassOf(profile) == bubaoProfileClassSchedule {
 		t.Fatal("setup: this profile has no real repeat")
 	}
@@ -204,7 +204,7 @@ func TestBubaoProfileScheduleTaskCardsDoNotProposeCoveredSchedule(t *testing.T) 
 		{Name: "北京天气，生成pdf", Path: "D:/t/2", HasOutput: true},
 	}
 	scheduled := []bubaoProfileScheduledTask{{Name: "北京天气PDF", Action: "每天早上7点查北京天气，生成PDF报告"}}
-	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, bubaoProfileTruncationNone), scheduled)
+	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, bubaoProfileTruncationNone, ""), scheduled)
 	cards := bubaoProfileTaskCards(profile, []string{"北京天气"}, "workflow", nil, nil, bubaoProfileHumanTone{}, "")
 	if len(cards) == 0 {
 		t.Fatal("setup: matching projects should produce welcome cards")
@@ -214,7 +214,7 @@ func TestBubaoProfileScheduleTaskCardsDoNotProposeCoveredSchedule(t *testing.T) 
 			t.Fatalf("welcome card still proposes scheduling: %+v", card)
 		}
 	}
-	open := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	open := bubaoProfileFinish(projects, bubaoProfileTruncationNone, "")
 	openCards := bubaoProfileTaskCards(open, []string{"北京天气"}, "workflow", nil, nil, bubaoProfileHumanTone{}, "")
 	if len(openCards) == 0 || openCards[0].Class != bubaoProfileClassSchedule {
 		t.Fatalf("setup: without a scheduled task the repeat should still be a schedule card: %+v", openCards)
@@ -262,7 +262,7 @@ func TestBubaoProfileScheduleNameKeyKeepsAsciiSymbolsDistinct(t *testing.T) {
 		{Name: "C++ 学习", Path: "D:/t/cpp", HasOutput: true},
 		{Name: "C# 学习", Path: "D:/t/csharp", HasOutput: true},
 	}
-	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone, "")
 	if bubaoProfileHasScheduleRepeat(profile) {
 		t.Fatalf("C++ 学习 and C# 学习 were treated as the same repeated task: %+v", bubaoProfileRepeats(profile))
 	}
@@ -275,7 +275,7 @@ func TestBubaoProfileScheduleGuardCatchesVariantsAndSparesProjectNames(t *testin
 		{Name: "北京天气，生成pdf", Path: "D:/t/b", HasOutput: true},
 		{Name: "其他活", Path: "D:/t/c", HasOutput: true},
 	}
-	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone, "")
 	raw := `{
 		"greeting": "你手上有 2 个项目。",
 		"suggestions": [
@@ -290,7 +290,7 @@ func TestBubaoProfileScheduleGuardCatchesVariantsAndSparesProjectNames(t *testin
 	named := bubaoProfileFinish([]BubaoProfileProject{
 		{Name: "定时任务管理器", Path: "D:/t/sched", HasOutput: true},
 		{Name: "其他活", Path: "D:/t/other", HasOutput: true},
-	}, bubaoProfileTruncationNone)
+	}, bubaoProfileTruncationNone, "")
 	okRaw := `{
 		"greeting": "你手上有 2 个项目。",
 		"suggestions": [
@@ -310,7 +310,7 @@ func TestBubaoProfileScheduleSedimentIgnoresBookkeepingThreads(t *testing.T) {
 	profile := bubaoProfileFinish([]BubaoProfileProject{
 		{Name: "甲任务", Path: "D:/t/a", Tags: bookkeeping, HasOutput: true},
 		{Name: "乙任务", Path: "D:/t/b", Tags: bookkeeping, HasOutput: true},
-	}, bubaoProfileTruncationNone)
+	}, bubaoProfileTruncationNone, "")
 	for _, item := range bubaoProfileSedimentValues(profile) {
 		if item.dimension == user.DimensionWorkPatterns && strings.Contains(item.value, "反复") {
 			t.Fatalf("bookkeeping labels were sedimented as repeated work: %+v", item)
@@ -319,7 +319,7 @@ func TestBubaoProfileScheduleSedimentIgnoresBookkeepingThreads(t *testing.T) {
 	repeated := bubaoProfileFinish([]BubaoProfileProject{
 		{Name: "市场周报", Path: "D:/t/weekly", Tags: []string{"周报"}},
 		{Name: "销售周报", Path: "D:/t/sales", Tags: []string{"周报"}},
-	}, bubaoProfileTruncationNone)
+	}, bubaoProfileTruncationNone, "")
 	found := false
 	for _, item := range bubaoProfileSedimentValues(repeated) {
 		if item.dimension == user.DimensionWorkPatterns && item.value == "反复做的同类活适合交出去" {
@@ -383,7 +383,7 @@ func TestBubaoProfileScheduleKeepsSharedTagsBeyondPrimaryType(t *testing.T) {
 		{Name: "报销单", Path: "D:/t/reimb", Tags: []string{"周报", "发票"}},
 		{Name: "开票记录", Path: "D:/t/invoice", Tags: []string{"发票"}},
 	}
-	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone, "")
 	found := false
 	for _, repeat := range bubaoProfileRepeats(profile) {
 		if repeat.Label == "周报" {
@@ -441,7 +441,7 @@ func TestBubaoProfileScheduleSedimentCountsCoveredRepeats(t *testing.T) {
 		{Name: "北京天气，生成pdf", Path: "D:/t/3", HasOutput: true},
 	}
 	profile := bubaoProfileWithScheduled(
-		bubaoProfileFinish(projects, bubaoProfileTruncationNone),
+		bubaoProfileFinish(projects, bubaoProfileTruncationNone, ""),
 		[]bubaoProfileScheduledTask{{Name: "北京天气PDF", Action: "每天早上7点查北京天气，生成PDF报告"}},
 	)
 	if len(bubaoProfileRepeats(profile)) != 0 {
@@ -498,7 +498,7 @@ func TestBubaoProfileScheduleDropsStaleRepeatWorkPattern(t *testing.T) {
 		{Name: "甲活", Path: "D:/t/a", HasOutput: true},
 		{Name: "乙活", Path: "D:/t/b", HasOutput: true},
 	}
-	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone, "")
 	app.bubaoProfileApplyHumanCard(&profile)
 	if profileHumanCardHas(profile.Habits, "反复做的同类活适合交出去") {
 		t.Fatalf("stale repeat work pattern reached the card: %v", profile.Habits)
@@ -514,7 +514,7 @@ func TestBubaoProfileScheduleCoverageParsesLegacyScheduledDisplay(t *testing.T) 
 	billing := bubaoProfileFinish([]BubaoProfileProject{
 		{Name: "月度账单", Path: "D:/t/month", Tags: []string{"报告"}},
 		{Name: "季度账单", Path: "D:/t/quarter", Tags: []string{"报告"}},
-	}, bubaoProfileTruncationNone)
+	}, bubaoProfileTruncationNone, "")
 	billing.Scheduled = []string{"周报 每天生成报告"}
 	billing.scheduledTasks = nil
 	found := false
@@ -530,7 +530,7 @@ func TestBubaoProfileScheduleCoverageParsesLegacyScheduledDisplay(t *testing.T) 
 	template := bubaoProfileFinish([]BubaoProfileProject{
 		{Name: "周报模板", Path: "D:/t/a"},
 		{Name: "周报模板", Path: "D:/t/b"},
-	}, bubaoProfileTruncationNone)
+	}, bubaoProfileTruncationNone, "")
 	template.Scheduled = []string{"周报 每周一汇总"}
 	template.scheduledTasks = nil
 	if repeats := bubaoProfileRepeats(template); len(repeats) != 0 {

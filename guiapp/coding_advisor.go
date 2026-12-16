@@ -441,6 +441,10 @@ func (c *codingSubAgentCallbacks) codingAdvisorRequestTrace() llm.RequestTrace {
 	if strings.TrimSpace(trace.OwnerID) == "" {
 		trace.OwnerID = c.codingAdvisorOwnerID()
 	}
+	trace.Role = codingModelRoleReview
+	if c != nil && c.subagent != nil && c.subagent.handler != nil {
+		trace.Layer = c.subagent.handler.codingRoleLayer(c.codingAdvisorOwnerID(), codingModelRoleReview)
+	}
 	return trace
 }
 

@@ -158,6 +158,11 @@ func focusWindow(titleSubstring string) error {
 	if titleSubstring == "" {
 		return fmt.Errorf("window title required")
 	}
+	// AttachThreadInput and SetForegroundWindow only take effect on the thread
+	// that attached the input queues. Go may move the goroutine to another OS
+	// thread between those calls and silently drop the transfer, so pin it.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	picked, ok := pickBestVisible(titleSubstring)
 	if !ok {
 		if err := launchDesktopApp(titleSubstring); err != nil {
@@ -212,7 +217,18 @@ func focusWindow(titleSubstring string) error {
 		log.Printf("[computer-use] focus %q raised without moving", titleSubstring)
 		return nil
 	}
-	return fmt.Errorf("window stayed in the background")
+	return backgroundForegroundError()
+}
+
+// backgroundForegroundError classifies a foreground transfer that did not
+// stick. A session with no foreground window at all cannot accept input
+// (locked workstation, or a remote session that is not displayed); that is
+// distinct from another process holding the foreground.
+func backgroundForegroundError() error {
+	if live, _, _ := procGetForegroundWindow.Call(); live == 0 {
+		return fmt.Errorf("window stayed in the background: %w", ErrDesktopNotInteractive)
+	}
+	return errors.New("window stayed in the background")
 }
 
 // activateWindow is the same foreground transfer as focusWindow, aimed at
@@ -224,6 +240,10 @@ func activateWindow(id uint64) error {
 	if found == 0 {
 		return errors.New("window id required")
 	}
+	// Keep the attach and the foreground call on one OS thread; a goroutine
+	// that migrates between them loses the input-queue attachment.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if foregroundIs(found) {
 		return nil
 	}
@@ -242,7 +262,7 @@ func activateWindow(id uint64) error {
 	if waitUntilForeground(found) {
 		return nil
 	}
-	return errors.New("window stayed in the background")
+	return backgroundForegroundError()
 }
 
 func hiddenFrameNeedsAppActivation(hint string, visible, iconic bool) bool {

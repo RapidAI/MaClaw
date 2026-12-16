@@ -75,7 +75,7 @@ func TestBubaoProfileHumanCardReplacesBothWorkPatternHabits(t *testing.T) {
 			"开工多于收尾，先把手头开了的收掉",
 		},
 	}
-	got := bubaoProfileHumanCardHabits(facts, machine)
+	got := bubaoProfileHumanCardHabits(facts, machine, "")
 	if !profileHumanCardHas(got, "反复做的同类活适合交出去") {
 		t.Fatalf("missing first work-pattern conclusion: %v", got)
 	}

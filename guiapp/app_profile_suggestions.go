@@ -124,7 +124,7 @@ func (a *App) ProfileTaskSuggestions() (ProfileTaskSuggestionsResult, error) {
 	a.syncProfileState(desktopUserID)
 	facts := bubaoProfileHumanFactsFromModel(a.userModelForOwner(desktopUserID))
 	projects, truncation := bubaoProfileProjectsSource(a)
-	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation), bubaoProfileScheduledSource(a))
+	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation, a.GetCurrentLanguage()), bubaoProfileScheduledSource(a))
 	if !facts.empty() {
 		// 层 1 · 画像驱动。
 		result.Source = "profile"
@@ -497,7 +497,8 @@ func (a *App) bubaoProfileRecordShadowTaskSuggestions() {
 		return
 	}
 	projects, truncation := bubaoProfileProjectsSource(a)
-	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation), bubaoProfileScheduledSource(a))
+	// 对照日志是内部诊断：画像文案维持中文（lang 空 = zh-Hans），不跟界面语言走。
+	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation, ""), bubaoProfileScheduledSource(a))
 	values := bubaoProfileTaskMatchValues(facts)
 	scores := bubaoProfileCategoryScores(bubaoProfileTaskCategoryValues(facts))
 	order := bubaoProfileTaskCategoryOrder(scores)

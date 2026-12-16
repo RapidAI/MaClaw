@@ -1434,6 +1434,14 @@ type codingSubAgentCallbacks struct {
 	// whole iteration: a tool that spends a model slot (the review-slot
 	// advisor) can then report itself under the round that asked for it.
 	llmRoundTrace llm.RequestTrace
+	// Role facts for trace/observability. Resolved once per task callback:
+	// role (coding|review), pin layer, and whether the two role models are
+	// materially distinct (endpoint + model). same_model = !distinct.
+	llmRoleMu       sync.Mutex
+	llmRoleKnown    bool
+	llmRole         string
+	llmRoleLayer    string
+	llmRoleDistinct bool
 	// llmReplanRevision is the host-owned revision of the newest steering that
 	// TransformConversation has already incorporated. RunLoop uses it to cancel
 	// a stale request and emit the unique steered disposition for its surface.
@@ -1630,11 +1638,30 @@ func (c *codingSubAgentCallbacks) LLMRequestContext(iteration int) (context.Cont
 		loopCtx = c.subagent.loopCtx
 		executionCtx = c.subagent.executionCtx
 	}
-	ctx, finish, err := codingLoopLLMRequestContext(executionCtx, loopCtx, "coding-subagent", iteration)
+	role, layer, distinct := "", "", false
+	if c != nil {
+		role, layer, distinct = c.codingRoleSnapshot()
+	}
+	ctx, finish, err := codingLoopLLMRequestContextWithRole(executionCtx, loopCtx, "coding-subagent", role, layer, iteration)
 	if err != nil {
 		return nil, nil, err
 	}
 	if c != nil {
+		model := ""
+		if c.subagent != nil {
+			model = strings.TrimSpace(c.subagent.cfg.Model)
+		}
+		taskLabel, kind := "-", "implement"
+		if c.task != nil {
+			if n := taskDisplayNumber(c.task); n > 0 {
+				taskLabel = fmt.Sprintf("T%d", n)
+			}
+			if k := strings.TrimSpace(c.task.Kind); k != "" {
+				kind = k
+			}
+		}
+		log.Printf("[coding-role] task=%s kind=%s role=%s layer=%s model=%s same_model=%t caller=%q result=ok",
+			taskLabel, kind, role, layer, model, !distinct, "coding-subagent")
 		c.llmLeaseSlot = codingLLMLeaseSlotFrom(ctx)
 		// The round identity outlives the request: the tools of this
 		// iteration run after the request finished and its lease slot is
@@ -1734,12 +1761,60 @@ func (s *codingLLMLeaseSlot) resume(ctx context.Context) error {
 	return nil
 }
 
+// codingRoleSnapshot resolves and caches the role facts of this task callback.
+// A task keeps one model pair for its lifetime; only the trace/reporting
+// fields depend on it.
+func (c *codingSubAgentCallbacks) codingRoleSnapshot() (role, layer string, distinct bool) {
+	if c == nil {
+		return codingModelRoleCoding, "", false
+	}
+	c.llmRoleMu.Lock()
+	if c.llmRoleKnown {
+		role, layer, distinct = c.llmRole, c.llmRoleLayer, c.llmRoleDistinct
+		c.llmRoleMu.Unlock()
+		return
+	}
+	c.llmRoleMu.Unlock()
+
+	role = codingModelRoleCoding
+	ownerID := ""
+	if c.subagent != nil {
+		if c.subagent.cfg.RouteSource == codingReviewModelRoute || c.subagent.reviewModelLocked ||
+			c.subagent.role == codingRoleExplorer || c.subagent.role == codingRoleReviewer {
+			role = codingModelRoleReview
+		}
+		if c.subagent.permissionOwnerID != "" {
+			ownerID = strings.TrimSpace(c.subagent.permissionOwnerID)
+		}
+		if ownerID == "" && c.subagent.loopCtx != nil {
+			ownerID = strings.TrimSpace(c.subagent.loopCtx.Runtime.PolicyOwnerID)
+			if ownerID == "" {
+				ownerID = strings.TrimSpace(c.subagent.loopCtx.UserID)
+			}
+		}
+		if h := c.subagent.handler; h != nil {
+			layer = h.codingRoleLayer(ownerID, role)
+			distinct = h.codingRolesDistinct(ownerID)
+		}
+	}
+
+	c.llmRoleMu.Lock()
+	c.llmRoleKnown = true
+	c.llmRole, c.llmRoleLayer, c.llmRoleDistinct = role, layer, distinct
+	c.llmRoleMu.Unlock()
+	return role, layer, distinct
+}
+
 // codingLoopLLMRequestContext builds a per-round LLM context with cancel linkage,
 // request tracing, and scheduler lease — shared by local and remote coding SubAgents.
 func codingLoopLLMRequestContext(executionCtx context.Context, loopCtx *LoopContext, caller string, iteration int) (context.Context, func(error), error) {
+	return codingLoopLLMRequestContextWithRole(executionCtx, loopCtx, caller, "", "", iteration)
+}
+
+func codingLoopLLMRequestContextWithRole(executionCtx context.Context, loopCtx *LoopContext, caller, role, layer string, iteration int) (context.Context, func(error), error) {
 	baseCtx := executionCtx
 	baseCancel := func() {}
-	trace := llm.RequestTrace{Caller: caller, Iteration: iteration}
+	trace := llm.RequestTrace{Caller: caller, Iteration: iteration, Role: role, Layer: layer}
 	endReplannableOperation := func() {}
 	if loopCtx != nil {
 		if loopCtx.IsCancelled() || (baseCtx != nil && baseCtx.Err() != nil) {
@@ -18719,7 +18794,7 @@ func codingTaskLooksInquiry(task *TaskItem) bool {
 // Inquiry and host plan-phase steps are read-only by contract; implementation
 // and operational steps require the exact writable execution surface.
 func codingTaskRequiresWritableSurface(task *TaskItem, reqCtx string) bool {
-	return !codingTaskLooksInquiry(task) && !taskIsGoalPlanPhase(task, reqCtx)
+	return !codingTaskLooksInquiry(task) && !codingTaskIsReadOnlyKind(task) && !taskIsGoalPlanPhase(task, reqCtx)
 }
 
 // codingTaskShouldEnableSourcePreview keeps the source/diff affordance scoped
@@ -21129,7 +21204,7 @@ func defaultGUICodingRuntimeOptions(task *TaskItem, projectPath string) *guiCodi
 	// used to be admitted as a gated writer, so git status of the working
 	// directory ran before the model and a failure skipped the turn. The
 	// coding panel then stayed on the truncated phase contract.
-	if codingTaskLooksInquiry(task) || taskIsGoalPlanPhase(task, "") {
+	if codingTaskLooksInquiry(task) || codingTaskIsReadOnlyKind(task) || taskIsGoalPlanPhase(task, "") {
 		options.ReadOnly = true
 		return options
 	}
@@ -21204,7 +21279,48 @@ func runTaskWithSubAgentRuntimeOptions(
 	if handler != nil {
 		cfg = handler.applyCodingRoutePreference(userID, cfg, hasImages)
 	}
+	// Kind contract routing: an explore/review step is a host-dispatched
+	// read-only child on the review slot (clean context). If the review pair
+	// is unusable the coding model fallback is marked, never silent.
+	taskKind := codingTaskKind(task)
+	reviewSlotChild := taskKind == v2.TaskKindExplore || taskKind == v2.TaskKindReview
+	reviewRole := codingRoleExplorer
+	if taskKind == v2.TaskKindReview {
+		reviewRole = codingRoleReviewer
+	}
+	if reviewSlotChild {
+		runtimeOptions.ReadOnly = true
+		runtimeOptions.DeclaredWrites = nil
+		runtimeOptions.RequireFinalWorkspaceGate = false
+	}
 	sa := NewCodingSubAgent(handler, cfg, httpClient, projectPath, loopCtx)
+	if reviewSlotChild {
+		reviewLocked := false
+		if handler != nil {
+			if routed, locked := codingNestedChildLLMConfigFrom(handler, userID, cfg, reviewRole); locked {
+				cfg, reviewLocked = routed, true
+				sa.cfg = cfg
+			}
+		}
+		sa.role = reviewRole
+		sa.nestDepth = 1
+		sa.reviewModelLocked = reviewLocked
+		if handler != nil {
+			layer := handler.codingRoleLayer(userID, codingModelRoleReview)
+			sameModel := !handler.codingRolesDistinct(userID)
+			taskLabel := "-"
+			if task != nil && taskDisplayNumber(task) > 0 {
+				taskLabel = fmt.Sprintf("T%d", taskDisplayNumber(task))
+			}
+			if reviewLocked {
+				log.Printf("[coding-role] task=%s kind=%s role=review layer=%s model=%s same_model=%t source=host_dispatch result=ok",
+					taskLabel, taskKind, layer, strings.TrimSpace(cfg.Model), sameModel)
+			} else {
+				log.Printf("[coding-role] task=%s kind=%s role=review layer=%s model=%s same_model=%t fallback_from=%q fallback_to=%q source=host_dispatch result=fallback",
+					taskLabel, taskKind, layer, strings.TrimSpace(cfg.Model), sameModel, "review", "coding")
+			}
+		}
+	}
 	applyCodingChildResultReview(sa, runtimeOptions.ParentContinuationAttemptID)
 	if taskCarriesGoalContinuation(task, reqCtx) {
 		sa.exposeGoalTool = true

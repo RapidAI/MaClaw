@@ -583,6 +583,11 @@ func PostBotMessageHandler(svc *botmgmt.Service, identity botAuthenticator) http
 			AskRun           string `json:"ask_run"`
 			SecretName       string `json:"secret_name"`
 			SecretValue      string `json:"secret_value"`
+			// Lang is the sender's interface language tag ("en" /
+			// "zh-Hans" / "zh-Hant" / "mn"). It steers every canned host
+			// line and the srv intake; absent keeps the message-script
+			// detection older clients rely on.
+			Lang string `json:"lang,omitempty"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, botMessageBodyLimit)).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
@@ -611,6 +616,7 @@ func PostBotMessageHandler(svc *botmgmt.Service, identity botAuthenticator) http
 		// needs that machine id to reach the person's own knowledge base
 		// through the relay instead of another computer of the same account.
 		callCtx = botmgmt.WithDesktopSenderMachine(callCtx, principal.MachineID)
+		callCtx = botmgmt.WithDesktopLang(callCtx, in.Lang)
 		if name := strings.TrimSpace(in.SecretName); name != "" && strings.TrimSpace(in.SecretValue) != "" {
 			callCtx = botmgmt.WithDesktopSecret(callCtx, name, in.SecretValue)
 		}

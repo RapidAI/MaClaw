@@ -174,22 +174,22 @@ func TestDetectDesktopIntakeLangHintAvoidsFalseEnglishForOtherLatinLanguages(t *
 }
 
 func TestDesktopSteerFallbackRepliesLocalizedAndNonEmpty(t *testing.T) {
-	if got := desktopSupplementReply("顺便把昨天的数据也加上"); !strings.Contains(got, "更新") {
+	if got := desktopSupplementReply("", "顺便把昨天的数据也加上"); !strings.Contains(got, "更新") {
 		t.Fatalf("zh supplement fallback = %q", got)
 	}
-	if got := desktopSupplementReply("Also include yesterday's data"); !strings.Contains(got, "updated") {
+	if got := desktopSupplementReply("", "Also include yesterday's data"); !strings.Contains(got, "updated") {
 		t.Fatalf("en supplement fallback = %q", got)
 	}
-	if got := desktopHeldReply("打开浏览器看看"); got != desktopHeldAck {
+	if got := desktopHeldReply("", "打开浏览器看看"); got != desktopHeldAck {
 		t.Fatalf("zh held fallback = %q, want %q", got, desktopHeldAck)
 	}
-	if got := desktopHeldReply("Open the browser and check"); strings.Contains(got, "鼠标") || strings.TrimSpace(got) == "" {
+	if got := desktopHeldReply("", "Open the browser and check"); strings.Contains(got, "鼠标") || strings.TrimSpace(got) == "" {
 		t.Fatalf("en held fallback = %q, want English non-empty notice", got)
 	}
-	if got := desktopSmallTalkFallbackReply("Bonjour"); strings.Contains(got, "在") || strings.TrimSpace(got) == "" {
+	if got := desktopSmallTalkFallbackReply("", "Bonjour"); strings.Contains(got, "在") || strings.TrimSpace(got) == "" {
 		t.Fatalf("non-zh smalltalk fallback = %q", got)
 	}
-	if got := desktopAskFallbackReply("What should I do?"); strings.Contains(got, "什么") || strings.TrimSpace(got) == "" {
+	if got := desktopAskFallbackReply("", "What should I do?"); strings.Contains(got, "什么") || strings.TrimSpace(got) == "" {
 		t.Fatalf("non-zh ask fallback = %q", got)
 	}
 }

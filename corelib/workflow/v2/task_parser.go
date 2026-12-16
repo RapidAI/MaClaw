@@ -13,6 +13,8 @@ type TaskItem struct {
 	Description string   `json:"description"`
 	Files       []string `json:"files,omitempty"`
 	DependsOn   []int    `json:"depends_on,omitempty"`
+	// Kind is the step role contract: "explore" | "implement" | "verify" | "review".
+	Kind string `json:"kind,omitempty"`
 }
 
 // taskHeadingPatterns matches various task heading formats:
@@ -38,7 +40,7 @@ func ParseTaskList(text string) []*TaskItem {
 
 	flush := func() {
 		if current != nil {
-			current.Description, current.Files, current.DependsOn = parseTaskBody(bodyLines)
+			current.Description, current.Files, current.DependsOn, current.Kind = parseTaskBody(bodyLines)
 			tasks = append(tasks, current)
 		}
 	}
@@ -75,12 +77,14 @@ func matchTaskHeading(line string) (int, string, bool) {
 	return 0, "", false
 }
 
-func parseTaskBody(lines []string) (description string, files []string, dependsOn []int) {
+func parseTaskBody(lines []string) (description string, files []string, dependsOn []int, kind string) {
 	for _, raw := range lines {
 		line := strings.TrimSpace(strings.TrimLeft(raw, "-* "))
 		lower := strings.ToLower(strings.ReplaceAll(line, "*", ""))
 
-		if fieldValue := extractFieldValue(lower, line, "描述", "description"); fieldValue != "" {
+		if fieldValue := extractFieldValue(lower, line, "步骤类型", "类型", "kind"); fieldValue != "" {
+			kind = NormalizeTaskKind(fieldValue)
+		} else if fieldValue := extractFieldValue(lower, line, "描述", "description"); fieldValue != "" {
 			description = fieldValue
 		} else if fieldValue := extractFieldValue(lower, line, "涉及文件", "文件", "files", "file"); fieldValue != "" {
 			files = splitFiles(fieldValue)
@@ -89,6 +93,32 @@ func parseTaskBody(lines []string) (description string, files []string, dependsO
 		}
 	}
 	return
+}
+
+const (
+	TaskKindExplore   = "explore"
+	TaskKindImplement = "implement"
+	TaskKindVerify    = "verify"
+	TaskKindReview    = "review"
+)
+
+// NormalizeTaskKind maps the step-role names and their common aliases to the
+// four canonical contracts. Unknown input returns "" (caller falls back to
+// the legacy heuristic and writes the result back).
+func NormalizeTaskKind(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.Trim(s, "\x60\"'[]()（）")
+	switch s {
+	case "explore", "exploration", "explorer", "探索", "探查", "调研", "只读", "只读勘察", "勘察", "readonly", "read-only", "inspect":
+		return TaskKindExplore
+	case "implement", "implementation", "code", "coding", "edit", "实现", "编码", "开发", "修改", "改动":
+		return TaskKindImplement
+	case "verify", "verification", "test", "testing", "check", "验证", "测试", "校验", "验收", "构建", "编译":
+		return TaskKindVerify
+	case "review", "reviewer", "audit", "审查", "评审", "复核":
+		return TaskKindReview
+	}
+	return ""
 }
 
 func extractFieldValue(lower, original string, markers ...string) string {

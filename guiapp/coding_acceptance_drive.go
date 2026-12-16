@@ -364,6 +364,13 @@ func runDesktopAcceptance(ctx context.Context, sess desktopAcceptanceSession, ex
 				result.Detail, acc.Reason = acceptanceDesktopDriveError(err, "click_failed")
 				acc.Checks = append(acc.Checks, result)
 				passed = false
+				if result.Detail == acceptanceDetailDesktopNotInteractive {
+					// The desktop has no interactive foreground slot; the
+					// built program was never clickable. This is a platform
+					// block, not a failed build.
+					acc.Status = acceptanceStatusPlatformBlocked
+					return acc
+				}
 				break
 			}
 			if detail, why := acceptanceDesktopAfterAction(ctx, sess, pid, exe, key); detail != "" {
@@ -399,6 +406,13 @@ func runDesktopAcceptance(ctx context.Context, sess desktopAcceptanceSession, ex
 			result.Detail, acc.Reason = acceptanceDesktopDriveError(err, "key_failed")
 			acc.Checks = append(acc.Checks, result)
 			passed = false
+			if result.Detail == acceptanceDetailDesktopNotInteractive {
+				// The desktop has no interactive foreground slot; no key was
+				// sent. Report a platform block so the step is not failed on
+				// a round that never ran.
+				acc.Status = acceptanceStatusPlatformBlocked
+				return acc
+			}
 			break
 		}
 		if detail, why := acceptanceDesktopAfterAction(ctx, sess, pid, exe, key); detail != "" {

@@ -1,7 +1,7 @@
 # MaClaw 编程 agent 的模型分工计划：审查模型 vs 普通模型
 
-> 状态：计划稿（未动代码）
-> 日期：2026-12-06
+> 状态：部分实现（§13 顾问已落地、默认关；§14 v2 已落地角色契约/自审 verdict/步骤 Kind 与 explore 派发/Review Ledger/默认关的产出复核灰度；需求覆盖核对、跨槽兜底与超时/熔断、UI 尚未完成；见 §14.12）
+> 日期：2026-12-06（2026-12-17 评审更新）
 > 依据：MCode「缺省模型 + 顾问模型」机制调查结论，与 MaClaw 仓库现有实现的逐条比对
 > 涉及代码：guiapp/coding_model_*.go、guiapp/coding_subagent_spawn.go、guiapp/im_app_accessors.go、corelib/codingagent/、guiapp/mcp_protocol.go
 
@@ -734,6 +734,153 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 - 用例：`TestBuildAdvisorUserPromptCarriesTheHostContextInItsOwnSection`、`TestAdvisorSystemPromptSeparatesTheRequirementFromTheHostContext`（共享契约）、`TestCodingAdvisorSendsTheHostContextSeparatelyFromTheRequirement`、`TestCodingAdvisorGoalContinuationKeepsTheObjectiveAsTheRequirement`、`TestCodingAdvisorHostContextDoesNotRepeatTheContract`（契约同时出现在任务描述与上下文通道时不重复）、`TestCodingAdvisorWithoutARequirementStillAnswers`（契约没有目标时载荷写明「宿主未提供原始需求」，咨询照常进行）。
 
 
+---
+
+## 14. 设计评审与 v2 改进（2026-12-17）
+
+> 依据：2026-12-17 对 `~/.maclaw` 运行日志（2026-12-16 04:13 ～ 12-17 04:35）与 21 条 `coding-subagent` 轨迹的调查。
+> 性质：评审 + 设计修订；2026-12-17 已按本节的第 1/2/4 步与部分第 3/6 步落地（见 §14.12）。
+
+### 14.1 评审结论
+
+机制骨架成立：两槽（review/coding）+ 三层钉选 + review 路由锁 + 只读子代理角色硬门 + 顾问的只读/不授权/次数上限/载荷预算。
+问题出在设计定位：**「审查」被实现为模型自愿启用的旁路能力，而不是宿主驱动的阶段职责**。实测证据：
+
+| 观测量 | 实测（12-16 04:13 ～ 12-17 04:35） |
+|---|---|
+| 两槽模型 | 同款：`coding` 与 `coding_implement` 均为 `self-qwen4 / qwen4-35b-a3b-custom-heretic-q4-k-xl` |
+| `spawn_coding_agent` 实际调用 | 21 条 coding 轨迹中 **0 次**（只在系统提示词出现） |
+| `consult_advisor` 实际调用 | **0 次**；`coding_advisor_enabled` 未配置（默认关） |
+| 计划自审 | 仅 1 次记录：`rounds=2 steps=6 passed=false`，4 秒后仍 `approved plan frozen`，无界面提示 |
+| 角色归属 | 全部编码调用 `caller=coding-subagent`；规划/轻量调用 `owner=""`，全日志 91 次 `trace_gap` |
+| 运行期故障 | 403 零迭代直接失败（12-16 21:23）；端点拒绝 8 次同错重试（05:02–05:15）；单次流式调用 14m23s（04:00–04:32）；任务 498 轮 / 2156 万 input tokens 后靠 SSE 断连才失败（14:44） |
+| 正面 | 12-17 04:18–04:22「打地鼠」T1–T5 顺序执行，5 步通过，T5 编译验证通过，约 4 分钟 |
+
+### 14.2 设计缺陷清单
+
+| # | 缺陷 | 位置 | 级别 |
+|---|---|---|---|
+| D1 | 关键复核全靠模型自觉（顾问四时机、只读子代理「默认委派」），弱主模型不会自问 | `guiapp/coding_subagent.go:19719`、`guiapp/coding_advisor.go:132` | P0 |
+| D2 | 计划自审是软结果：`reviewed, _ :=` 丢弃 note；`passed=false` 仍放行；`passed` 只在 `rounds>1` 时打日志 | `guiapp/coding_workbench_plan.go:3388`、`guiapp/coding_plan_dialogue.go:478` | P0 |
+| D3 | 「两槽不同」不是不变量：follow 语义天然同款；同款只在菜单提示，运行期无标记、无降级策略 | `guiapp/coding_model_resolve.go:60`、`guiapp/coding_advisor.go:343` | P0 |
+| D4 | 角色不在任务数据里：`v2.TaskItem` 无 kind，步骤类型靠标题关键词运行时猜，只读步骤被编码模型整权限执行（12-16 04:34 T1「检查项目目录现状」） | `corelib/workflow/v2/task_parser.go:10`、`guiapp/coding_subagent.go:18541` | P1 |
+| D5 | 无运行期故障状态机：只有物化失败丢槽重解析；403/断连/超时直接任务失败；无退避、无跨槽兜底、无流式空闲超时、无步级熔断、300 轮自动续 wave | `guiapp/coding_model_session.go:17` | P0 |
+| D6 | 角色不可观测：trace 无 role；无按角色计费；无 review 账本；§7 指标无数据来源 | — | P1 |
+| D7 | 审查入口/预算/账本分散（顾问 3 次/2min、子代理深度 1/并发 3、自审 3 轮无超时） | `guiapp/coding_advisor.go:44-55`、`guiapp/coding_subagent_spawn.go:26` | P2 |
+| D8 | 两类审查者能力不对齐：顾问看不到 diff/文件；能看证据的 reviewer 子代理没人派 | `corelib/codingagent/advisor.go:163` | P1 |
+| D9 | 审查结论不结构化、不可跟进：三段式仅文本，无 verdict/issue id/disposition | `corelib/codingagent/advisor.go:100` | P1 |
+| D10 | 文档状态失真：头部写「未动代码」，实际 §13 已实现 | 本文件头部 | P2 |
+
+### 14.3 v2 设计原则（六条）
+
+1. **确定性优先于自觉**：关键节点（计划批准前、回合完成前、只读勘察步骤）由宿主触发；顾问（模型发起）保留为补充视角。
+2. **独立必须可验证**：`same_model` 是运行期事实（物化后的端点+模型比较）；同款时所有复核 verdict 只能为 `self_check`，不计「已复核/通过率」，界面与日志强制标注。
+3. **分工写在任务契约里**：步骤带 `Kind`（`explore|implement|verify|review`），宿主按 Kind 路由；旧的/手写计划回退到现有启发式并把结果写回 Kind。
+4. **审查结论进入统一账本，父回合必须逐条处置**（采纳/修复/拒绝+理由）。
+5. **失败是一等状态**：分类、超时、退避、跨槽降级、步级熔断、统一预算；不静默、不阻塞、不无限重试。
+6. **角色调用全部可归因**：`Role`/`Layer`/`ResolverReason` 进请求 trace；指标从账本/日志直接计算。
+
+### 14.4 角色契约（数据模型与不变量）
+
+- `llm.RequestTrace.Role`：`coding` | `review`；日志 `[coding-role]` 一行一角色一调用。
+- `CodingModelChoice.Distinct bool`：review/coding 物化后（端点 + 模型）是否不同；`follow` 路径为 `false`。
+- `v2.TaskItem.Kind`：计划生成时由计划模型标注（schema 约束），`finalizeCodingWorkbenchTasks` 校验并写回。
+- 不变量：
+  1. `Distinct=false` 时，任何复核入口不得产出「通过」；只能 `self_check`，且任务/账本带 `same_model=true`。
+  2. 审查侧 `RouteSource=coding-review`（沿用现有锁），不被 Hub 提示/推理路由替换。
+  3. 审查结论永远不携带授权，不替代 verifier 事实（沿用 §5 红线）。
+
+### 14.5 阶段路由表（宿主确定性执行）
+
+| 阶段 | 触发 | 角色/模型 | 产物 | 失败/降级 |
+|---|---|---|---|---|
+| 需求分类/复述/轻量 | 每轮 | review 槽轻量衍生（现状） | — | 回落 review |
+| 计划撰写 | 宿主 | review 槽 | plan draft | 不开工 |
+| 计划自审 | 宿主，计划成形后 | review 槽 | 账本：verdict/issues（每次记录，不只 rounds>1） | 3 轮不过 → approve 卡显示「自审未通过」，用户采用或退回，不静默放行 |
+| 需求覆盖核对（前移，新） | 宿主，批准前 | 编码模型核对 review 模型写的计划（distinct 时独立；同款仅 lint 不计 review） | coverage 表（每条用户要求→步骤/缺口） | 缺项 → 计划模型重写 1 次；失败 → `coverage_unchecked` 不阻塞 |
+| 步骤 `explore` | 宿主按 Kind | **review 槽**，只读 explorer 子代理（clean context） | 摘要回灌父回合 | review 不可用 → 编码模型兜底，标 fallback |
+| 步骤 `implement` | 宿主按 Kind | 编码槽 | diff 摘要、文件增删行数 | 见 14.7 |
+| 步骤 `verify` | 宿主按 Kind | 宿主执行真实命令（不带模型） | `FinalAnswerVerificationFact` | 验证失败不放行 |
+| 产出复核（新，默认关灰度） | 宿主，回合完成且改过文件（触发策略可配：多文件/BUG 修复） | **review 槽**，只读 reviewer 子代理（可读 git_diff、只读 shell） | 账本：需求核对/风险与验证/上次跟进 | 超时 5min 或不可用 → `unreviewed`，不阻塞交付 |
+| 顾问（保留，默认关） | 模型发起四时机 | review 槽 | 同一账本（trigger=advisor） | 沿用「未复核」降级 |
+
+### 14.6 统一审查账本（Review Ledger）
+
+每条记录：`task_id, turn_id, trigger, reviewer_role, reviewer_model, same_model, duration_ms, materials_digest, verdict, issues[{id,op,target,change,evidence}], disposition[{issue_id,action,reason,by_turn}]`。
+
+- 结论回灌沿用 `codingChildReviewContextHeader` 审阅轮通道（独立上下文、有界、一次性消费）；父回合对每条 issue 给出 disposition 入账；未处置的 issue 在界面标「未处理」。
+- UI：复核卡片显示触发原因、复核模型/「同款自审」徽标、耗时、结论；成本面板按角色分列 input/output/费用。
+- 审查是建议不是授权（红线不变）。
+
+### 14.7 失败与预算策略（落在模型调用层，不在解析层）
+
+- 错误分类：`auth/quota/permission`（不重试）；`rate_limit/server_busy` 退避重试 ≤2（1s/4s）；`network/stream_idle/stream_timeout` 重试 1；`cancelled` 不重试。
+- 超时：首字 60s、流空闲 60s、总超时取 provider 配置（建议编码 300s 软 / 600s 硬）；超时取消请求并标 `llm_timeout`。
+- 跨槽兜底：仍失败 → 尝试另一槽 1 次，标 `fallback_from/to`；同款时改为换 provider 重试或停下。
+- 步级熔断：同一步累计失败 2 次（`plan_resume` 累计 3 次）→ 暂停计划并通知用户；迭代 wave ≤2，单步 token/时长预算（如 5M input / 30min）达到即停。
+- 审查侧失败隔离：沿用 `SkipRejectedDynamicToolRecord`，账本记 `unreviewed`，不改任务状态。
+- 统一 review 预算：每任务共享（产出复核 1 + 覆盖核对 1 + 顾问 ≤3，可配）。
+
+### 14.8 可观测
+
+- `[coding-role] task=T3 kind=implement role=coding layer=task model=… same_model=false result=ok`
+- `[coding-review] task=T3 trigger=plan_self_review role=review model=… verdict=issues duration=… issues=2`
+- 计划/自审/轻量调用注入 owner/request_id/loop/iteration，目标 `trace_gap=0`。
+- 指标：同款率、review 触发覆盖率、各触发点耗时、发现问题率、issue 采纳率、一次通过率（按失败原因拆分）、跨槽 fallback 率、按角色 token/成本。
+
+### 14.9 配置与灰度
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| distinct 标记 / 角色日志 / 同款徽标 | 始终开（纯观测） | 不改模型选择 |
+| 计划自审 verdict 透出与账本 | 开 | 只把已发生事实显示出来 |
+| 步骤 Kind + explore 宿主派发 | 先 dry-run 观测，灰度后启用 | 不破坏现有执行 |
+| 需求覆盖核对（前移） | 灰度 | 1 次轻量调用；同款仅 lint |
+| 产出复核 `coding_final_review_enabled` | 默认关，灰度 | 同款仅 `self_check` |
+| `coding_advisor_enabled` / `coding_quality_gate_enabled` | 维持关 | 不改现有默认 |
+
+### 14.10 落地顺序与验收
+
+| 序 | 动作 | 验收 |
+|---|---|---|
+| 1 | 拆槽（review 换非 qwen 模型）+ distinct 运行期标记 + 同款徽标 | 日志 `same_model=false`；同款任务 verdict 只有 `self_check` |
+| 2 | 角色日志 + trace 归属 + 自审 verdict 透出 | `trace_gap` 归零；按角色汇总 token；自审每次有 `passed` |
+| 3 | 模型调用层失败状态机（分类/超时/退避/跨槽兜底/熔断/wave 上限） | 403/断连不再 0 迭代直接失败；无 14 分钟挂起；同一步重试 ≤2 |
+| 4 | TaskKind + explore 宿主派发 | 只读步骤 100% 由 review 槽执行 |
+| 5 | Review Ledger + 需求覆盖核对前移 | approve 卡可见 coverage 表；账本有 verdict/issues |
+| 6 | 产出复核灰度 + 顾问开启建议 + 复核卡片/成本分列 | 多文件/BUG 轮次有 `final_review`；发现问题率/采纳率可算 |
+
+验证门槛：第 1、2 步先拿基线（同款率、按角色成本、按失败原因拆分的一次通过率）；第 5、6 步只在 distinct 率 > 0 时评估收益，否则先解决同款，避免假复核。
+
+### 14.11 v2 不做什么（红线沿用 §5）
+
+- 不新增第三模型槽（复用 review 槽）。
+- 不让复核阻塞交付，不让复核意见解锁权限，不用复核意见替代 verifier 事实。
+- 不再在提示词里堆「默认委派」类软约束并指望生效（实测 0/21）。
+- 同款时不得把复核记成「通过」（制造受审假象）。
+- 不对 auth/quota 错误盲目重试，不让 300 轮 wave 无限续命。
 
 
 
+
+
+
+
+
+### 14.12 本轮落地情况（2026-12-17）
+
+已落地：
+
+- 角色契约：`llm.RequestTrace` 增加 `Role`/`Layer` 并在请求日志输出；`CodingModelChoice.Distinct` 按双角色解析结果计算；运行期 `codingRolesDistinct` 按物化端点+模型比较；同款时自审/计划 verdict 强制降级为 `self_check`。
+- 可观测：编码子代理、计划撰写/修订、计划自审、产出复核各调用带 `[coding-role]` 一行；自审每次（不只 rounds>1）记录 `[coding-plan]` 与 `[coding-review]`；计划/自审调用注入 owner/request_id/loop/iteration（`trace_gap` 归零路径）；计划自审 verdict 写入 sticky memory 并在 approve 卡显示「自审未通过」/「同款自审」横幅。
+- 步骤契约：`v2.TaskItem.Kind` / guiapp `TaskItem.Kind`，计划 JSON schema 与 Markdown 均支持 `kind`；解析、finalize、soften、clone、v2→v1 转换全链路保留；旧计划缺失时按原启发式推断并写回 `explore|implement`。`explore`/`review` 步骤由宿主路由到 review 槽只读 explorer/reviewer 子代理（`ReadOnly` 准入 + 角色工具面），review 不可用回落编码槽并记录 `fallback_from=review fallback_to=coding`。
+- 统一 Review Ledger：`corelib/codingagent.ReviewLedgerEntry` 包含 `task_id, turn_id, trigger, reviewer_role, reviewer_model, same_model, duration_ms, materials_digest, verdict, issues, disposition`；`guiapp` 按会话持久化最近 100 条并统一打 `[coding-review]`；计划自审已入账。
+- 产出复核灰度：新增 `coding_final_review_enabled`（默认关，仅读 `PeekConfig`）；回合通过且有文件改动时用 review 槽做有界复核（任务/文件/摘要/diff/验证，120s 上限），结果入账且永不改任务状态，失败记 `unreviewed`。
+- 失败分类：`corelib/llm` 新增 `ClassifyLLMError` / `LLMErrorAttemptLimit` / `LLMErrorBackoff`（auth/quota/permission/cancelled 不重试；rate_limit/server_busy 1s/4s ≤2 次；network/stream_idle/stream_timeout 重试 1 次）；轻量/计划调用接入分类重试。
+
+尚未落地（明确留待下一步）：
+
+- 需求覆盖核对前移（approve 前 coverage 表与计划模型重写 1 次）。
+- 跨槽兜底（编码槽失败尝试 review 槽 1 次）、首字 60s/流空闲 60s/总超时 300s 软 600s 硬、步级熔断（累计 2/3 次暂停）与迭代 wave ≤2 硬上限。
+- 顾问调用入统一账本、父回合逐条 disposition 交互、复核卡片与按角色 token/成本 UI、review 覆盖率/采纳率指标计算。
+- 审查侧失败隔离之外的编排器行为调整仍沿用现有 transient/interrupted 路径。

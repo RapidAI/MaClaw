@@ -206,20 +206,60 @@ func trimSmallTalkParticles(core string) string {
 // short, warm and open no work, because the message they answer asked
 // for none.
 func SmallTalkReply(category string) string {
-	switch category {
-	case SmallTalkThanks:
-		return "不客气，随时吩咐。"
-	case SmallTalkIdentity:
-		return "我是这个群里的助手，你把要做的事直接说给我就行。"
-	case SmallTalkMood:
-		return "我这边一直都在，你把要做的事说给我就行。"
-	case SmallTalkReaction:
-		return "我在，说吧。"
-	case SmallTalkGreeting:
-		return "你好呀，我在的。有什么要我做的？"
-	default:
-		// No category: a reply that is not a greeting. It still has to
-		// sound like a person waiting for work, not like a form letter.
-		return "我在，有什么要我做的？"
+	return smallTalkReplyLine(category, smallTalkReplyTableHans)
+}
+
+// SmallTalkReplyForLang picks the same table by the operator's language,
+// falling back to the message script when no tag is offered.
+func SmallTalkReplyForLang(lang, content, category string) string {
+	if !HostLangPrefersChinese(lang, content) {
+		return smallTalkReplyLine(category, smallTalkReplyTableEn)
 	}
+	return smallTalkReplyLine(category, smallTalkReplyLineForLang(lang))
+}
+
+func smallTalkReplyLine(category string, table map[string]string) string {
+	// No category: a reply that is not a greeting. It still has to
+	// sound like a person waiting for work, not like a form letter.
+	if line, ok := table[category]; ok && line != "" {
+		return line
+	}
+	return table[""]
+}
+
+func smallTalkReplyLineForLang(lang string) map[string]string {
+	if NormalizeHostLang(lang) == LangZhHant {
+		return smallTalkReplyTableHant
+	}
+	return smallTalkReplyTableHans
+}
+
+var smallTalkReplyTableHans = map[string]string{
+	SmallTalkThanks:   "不客气，随时吩咐。",
+	SmallTalkIdentity: "我是这个群里的助手，你把要做的事直接说给我就行。",
+	SmallTalkMood:     "我这边一直都在，你把要做的事说给我就行。",
+	SmallTalkReaction: "我在，说吧。",
+	SmallTalkGreeting: "你好呀，我在的。有什么要我做的？",
+	"":                "我在，有什么要我做的？",
+}
+
+var smallTalkReplyTableHant = map[string]string{
+	SmallTalkThanks:   "不客氣，隨時吩咐。",
+	SmallTalkIdentity: "我是這個群裡的助手，你把要做的事直接說給我就行。",
+	SmallTalkMood:     "我這邊一直都在，你把要做的事說給我就行。",
+	SmallTalkReaction: "我在，說吧。",
+	SmallTalkGreeting: "你好呀，我在的。有什麼要我做的？",
+	"":                "我在，有什麼要我做的？",
+}
+
+var smallTalkReplyTableEn = map[string]string{
+	// The English fallback never branched per category before the
+	// localization pass: every non-reaction message got one line, and a
+	// bare reaction got the other. Keep those exact wordings.
+	SmallTalkThanks:   "I'm here — tell me what you'd like to do.",
+	SmallTalkIdentity: "I'm here — tell me what you'd like to do.",
+	SmallTalkMood:     "I'm here — tell me what you'd like to do.",
+	SmallTalkGreeting: "I'm here — tell me what you'd like to do.",
+	SmallTalkReaction: "Got it — let me know if you need anything.",
+	"":                "I'm here — tell me what you'd like to do.",
 }

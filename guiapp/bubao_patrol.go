@@ -875,7 +875,7 @@ func (a *App) bubaoPatrolCollect(ctx context.Context, cfg corelib.BubaoPatrolCon
 				survey.ProjectByName[pathKey] = project
 			}
 		}
-		profile := bubaoProfileBuild(survey.Projects)
+		profile := bubaoProfileBuild(survey.Projects, a.GetCurrentLanguage())
 		survey.ProjectLines = bubaoProfileFactLines(profile)
 	}
 

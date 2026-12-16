@@ -29,7 +29,7 @@ func TestQueuedAdmitLeadsWithQueueLineAndKeepsTaskAck(t *testing.T) {
 	if err != nil || !second.Queued {
 		t.Fatalf("second = %+v %v", second, err)
 	}
-	wantPrefix := desktopQueuedAck(content)
+	wantPrefix := desktopQueuedAck("", content)
 	if !strings.HasPrefix(second.Ack, wantPrefix) {
 		t.Fatalf("queued ack %q does not lead with the queue line %q", second.Ack, wantPrefix)
 	}

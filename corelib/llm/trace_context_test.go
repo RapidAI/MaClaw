@@ -23,6 +23,25 @@ func TestRequestTraceLogFieldsIncludesOwnerAndRequest(t *testing.T) {
 	}
 }
 
+func TestRequestTraceLogFieldsIncludesRoleAndLayer(t *testing.T) {
+	ctx := WithRequestTrace(context.Background(), RequestTrace{
+		Caller:  "coding-subagent",
+		OwnerID: "owner-1",
+		Role:    "review",
+		Layer:   "task",
+	})
+	fields := RequestTraceLogFields(ctx)
+	for _, want := range []string{`role="review"`, `layer="task"`} {
+		if !strings.Contains(fields, want) {
+			t.Fatalf("RequestTraceLogFields() = %q, missing %s", fields, want)
+		}
+	}
+	plain := RequestTraceLogFields(WithRequestTrace(context.Background(), RequestTrace{Caller: "x"}))
+	if strings.Contains(plain, "role=") || strings.Contains(plain, "layer=") {
+		t.Fatalf("empty role/layer must not add fields: %q", plain)
+	}
+}
+
 func TestWithRequestTraceIfMissingFillsFallbackCaller(t *testing.T) {
 	ctx := WithRequestTraceIfMissing(context.Background(), "background_memory")
 	fields := RequestTraceLogFields(ctx)

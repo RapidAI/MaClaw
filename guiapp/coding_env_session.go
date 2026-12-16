@@ -118,6 +118,27 @@ type stickyCodingWorkbenchMemory struct {
 	PlanReviewSeq int64 `json:"plan_review_seq,omitempty"`
 	// PlanReviewRunning is true while a background review has not published.
 	PlanReviewRunning bool `json:"plan_review_running,omitempty"`
+	// PlanSelfReview* is the last plan self-review outcome: verdict
+	// (pass | self_check | issues | not_passed | unreviewed | skipped),
+	// rounds, total issues raised, model, whether it was the same model as
+	// coding, duration and timestamp. Always recorded (not only rounds>1).
+	PlanSelfReviewVerdict    string `json:"plan_self_review_verdict,omitempty"`
+	PlanSelfReviewRounds     int    `json:"plan_self_review_rounds,omitempty"`
+	PlanSelfReviewIssues     int    `json:"plan_self_review_issues,omitempty"`
+	PlanSelfReviewModel      string `json:"plan_self_review_model,omitempty"`
+	PlanSelfReviewSameModel  bool   `json:"plan_self_review_same_model,omitempty"`
+	PlanSelfReviewDurationMS int64  `json:"plan_self_review_duration_ms,omitempty"`
+	PlanSelfReviewAtUnix     int64  `json:"plan_self_review_at_unix,omitempty"`
+	// PlanSelfReviewNote is the user-facing note prepended to the plan reply.
+	PlanSelfReviewNote string `json:"plan_self_review_note,omitempty"`
+	// PlanCoverageUnchecked marks a plan whose requirement coverage was not
+	// checked (feature gray/off or failed). Informational only.
+	PlanCoverageUnchecked bool `json:"plan_coverage_unchecked,omitempty"`
+	// PlanCoverageJSON is the latest requirement coverage table (JSON).
+	PlanCoverageJSON string `json:"plan_coverage_json,omitempty"`
+	// ReviewLedgerJSON is the per-task review ledger (JSON array).
+	ReviewLedgerJSON string `json:"review_ledger_json,omitempty"`
+	// ReviewLedger entries might also be surfaced in-memory via helper.
 	// StepStatuses is live Todo status for the active multi-step plan.
 	StepStatuses []codingWorkbenchStepStatus `json:"step_statuses,omitempty"`
 	// RuntimeTaskID is the opaque durable ledger task whose read-only children

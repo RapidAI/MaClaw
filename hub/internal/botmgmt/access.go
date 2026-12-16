@@ -774,13 +774,24 @@ func desktopAckContent(content string, continuation bool) string {
 // that sounds like the task already started.
 const desktopHeldAck = "这条先排着：桌面还在等你完成上一步（登录、验证或支付确认）。你在桌面上做完并点「交还给 bot」后，我马上开始做；如果那一步已经不做了，等它过期后我也会自动开始。"
 
+const desktopHeldAckHant = "這條先排著：桌面還在等你完成上一步（登入、驗證或支付確認）。你在桌面上做完並點「交還給 bot」後，我馬上開始做；如果那一步已經不做了，等它過期後我也會自動開始。"
+
 // desktopQueuedAck returns the first sentence a queued message shows when the
 // intake LLM produced no ack of its own (timeout or fallback). It names the
 // person's own command — clipped to a short lead — so the reply reads like
 // an understanding of their task, not a canned line.
-func desktopQueuedAck(content string) string {
+func desktopQueuedAck(lang, content string) string {
 	trimmed := strings.TrimSpace(content)
 	c := clipDesktopRunes(trimmed, 24)
+	if !desktopbot.HostLangPrefersChinese(lang, trimmed) {
+		if c == "" {
+			return "Queued — I'll take it when the current work finishes."
+		}
+		if c != trimmed {
+			c += "…"
+		}
+		return "Queued \"" + c + "\" — I'll take it when the current work finishes."
+	}
 	if c == "" {
 		return "收到，这条先排着，忙完就接着做。"
 	}
@@ -1065,6 +1076,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			pos, qerr := s.enqueueDesktopMessage(tenantID, userID, botID, desktopQueueItem{
 				ClientMessageID: clientMessageID,
 				Content:         content,
+				Lang:            desktopLangOf(ctx),
 				Phase:           phase,
 				ContinueSession: continueSession,
 				Kind:            "new",
@@ -1096,7 +1108,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			// showing only intake's "I am doing X now" sentence, which would
 			// read as already under way while the old run keeps working (and
 			// can still hand the desktop over for its own step).
-			queuedAck := desktopQueuedAck(desktopAckContent(content, continues))
+			queuedAck := desktopQueuedAck(desktopLangOf(ctx), desktopAckContent(content, continues))
 			taskAck := strings.TrimSpace(intakeAck)
 			if taskAck != "" {
 				queuedAck = queuedAck + "\n" + taskAck
@@ -1111,6 +1123,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			pos, qerr := s.enqueueDesktopMessage(tenantID, userID, botID, desktopQueueItem{
 				ClientMessageID: clientMessageID,
 				Content:         content,
+				Lang:            desktopLangOf(ctx),
 				Phase:           phase,
 				ContinueSession: continueSession,
 				Kind:            "new",
@@ -1282,6 +1295,12 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	}
 	path := instancePath + "/messages"
 	messageMeta := map[string]string{"bot_id": rec.Bots[index].ID}
+	// The operator's interface tag. MaClawSrv stamps it onto the run, and
+	// every later host line — receipts, status rows, finish sentences — is
+	// worded in it instead of fixed Chinese.
+	if lang := desktopLangOf(ctx); lang != "" {
+		messageMeta["bot_lang"] = lang
+	}
 	// The computer the person typed this on. MaClawSrv pins the relay to it,
 	// so a bot that reads the person's knowledge reads the computer the
 	// person is in front of, not whichever of their computers linked last.

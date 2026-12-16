@@ -2959,6 +2959,13 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 		Discuss         *desktopBotDiscuss      `json:"discuss"`
 	}
 	body := map[string]any{"content": text, "client_message_id": requestID}
+	// The operator's interface tag steers every canned host line and the
+	// srv intake (「这件我没做完…」-class receipts included). An older Hub
+	// ignores the extra field, which keeps the old script-detection
+	// behavior.
+	if lang := strings.TrimSpace(a.GetCurrentLanguage()); lang != "" {
+		body["lang"] = lang
+	}
 	action := takeDesktopBotAction(requestID)
 	if action != "" {
 		body["action"] = action

@@ -98,6 +98,9 @@ func bubaoProfileNormalizedContainsWord(text, word string) bool {
 
 // bubaoProfileIsInternalWorkLabel 说这条说法是不是机器簿记翻出来的人话
 // （「自己手动发起的小活儿」「写代码的活儿」……），或机器标签本身。
+//
+// 簿记人话跟着界面语言走，三种语言的写法都算机器话 —— 这张表认的是
+// 「宿主写的展示词」，不是某种语言的句子。
 func bubaoProfileIsInternalWorkLabel(label string) bool {
 	label = strings.TrimSpace(label)
 	if label == "" {
@@ -107,7 +110,7 @@ func bubaoProfileIsInternalWorkLabel(label string) bool {
 		return true
 	}
 	for _, item := range bubaoProfileInternalWorkTypes {
-		if label == item.label {
+		if label == item.zh.label || label == item.hant.label || label == item.en.label {
 			return true
 		}
 	}
@@ -456,13 +459,13 @@ func bubaoProfileRepeats(profile BubaoUserProfile) []bubaoProfileRepeat {
 //
 // 习惯行与事实表用它来回答「有没有反复做的活」；簿记标签只是工作类型，
 // 不能被说成「你反复在做同一类活」。
-func bubaoProfileRealRepeats(projects []BubaoProfileProject) []bubaoProfileRepeat {
+func bubaoProfileRealRepeats(projects []BubaoProfileProject, lang string) []bubaoProfileRepeat {
 	if len(projects) < 2 {
 		return nil
 	}
 	return bubaoProfileRepeats(BubaoUserProfile{
 		Projects: projects,
-		Threads:  bubaoProfileThreads(projects),
+		Threads:  bubaoProfileThreads(projects, lang),
 	})
 }
 
@@ -528,11 +531,20 @@ func bubaoProfileScheduleWhy(repeat bubaoProfileRepeat, project BubaoProfileProj
 }
 
 // bubaoProfileScheduleTendency 是排期那一类的倾向句。倾向不点名项目。
-func bubaoProfileScheduleTendency(repeat bubaoProfileRepeat) string {
+//
+// lang 是操作者的界面语言（空 = 维持今天的中文）：倾向是卡上的一行，
+// 也是守门层「依据母题」的来处，跟卡上其它文案同一种语言。
+func bubaoProfileScheduleTendency(repeat bubaoProfileRepeat, lang string) string {
 	if repeat.SameName {
-		return fmt.Sprintf("有的活你在原样重复（同一件事手动做了 %d 次），重复的那部分本来就不用你天天做 —— 眼下适合把它交给定时任务，而不是再手动做一遍。", repeat.Count)
+		return bubaoProfileCardUI(lang,
+			fmt.Sprintf("Some of your work is the same task repeated by hand (%d manual runs) — the repeated part does not need to be your daily job; hand it to a scheduled task instead of doing it again.", repeat.Count),
+			fmt.Sprintf("有的活你在原样重复（同一件事手动做了 %d 次），重复的那部分本来就不用你天天做 —— 眼下适合把它交给定时任务，而不是再手动做一遍。", repeat.Count),
+			fmt.Sprintf("有的活你在原樣重複（同一件事手動做了 %d 次），重複的那部分本來就不用你天天做 —— 眼下適合把它交給定時任務，而不是再手動做一遍。", repeat.Count))
 	}
-	return fmt.Sprintf("你做的是同一类活的反复（%s），重复的那部分本来就不用你天天做 —— 眼下适合把它交给定时任务，而不是再手动做一遍。", repeat.Label)
+	return bubaoProfileCardUI(lang,
+		fmt.Sprintf("You repeat the same kind of work (%s) — the repeated part does not need to be your daily job; hand it to a scheduled task instead of doing it again.", repeat.Label),
+		fmt.Sprintf("你做的是同一类活的反复（%s），重复的那部分本来就不用你天天做 —— 眼下适合把它交给定时任务，而不是再手动做一遍。", repeat.Label),
+		fmt.Sprintf("你做的是同一類活的反覆（%s），重複的那部分本來就不用你天天做 —— 眼下適合把它交給定時任務，而不是再手動做一遍。", repeat.Label))
 }
 
 // bubaoProfileScheduledSource 读本机已有的定时任务（名字 + 交待）。

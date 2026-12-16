@@ -23,7 +23,10 @@ func stampBotRunIdentity(run *Run, meta map[string]string, content string) {
 	// still starting, and the task list merges the two rows by this key: one
 	// piece of work, one card. Without it the same work showed twice — a
 	// 「排队中」 row without a run id beside the 「进行中」 row that had one.
-	for _, key := range []string{"bot_id", "bot_phase", "bot_origin", "bot_desktop", "schedule_task", "long_job_id", "long_job_outcome", "long_job_watch", "source_run_id", "commitment_id", "control_input", "client_message_id"} {
+	// bot_lang is the operator's interface tag from the hub request. The
+	// run's later host sentences (watchdog receipts, status lines, finish
+	// sentences) are worded in it; an absent tag keeps the Chinese lines.
+	for _, key := range []string{"bot_id", "bot_lang", "bot_phase", "bot_origin", "bot_desktop", "schedule_task", "long_job_id", "long_job_outcome", "long_job_watch", "source_run_id", "commitment_id", "control_input", "client_message_id"} {
 		if strings.TrimSpace(run.Metadata[key]) != "" {
 			continue
 		}

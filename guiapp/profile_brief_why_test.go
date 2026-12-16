@@ -63,7 +63,7 @@ func TestProfileBriefWhyShortensTheRuleFallback(t *testing.T) {
 	defer stopProfileTestMemoryStore(app)
 
 	t.Setenv(user.ProfileModeEnvVar, "on")
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 
 	_, plain, source, _ := app.bubaoProfileSuggest(context.Background(), profile)
 	if source != "rules" {

@@ -312,6 +312,7 @@ func cloneCodingWorkbenchTasks(tasks []*v2.TaskItem) []*v2.TaskItem {
 			Index:       t.Index,
 			Title:       t.Title,
 			Description: t.Description,
+			Kind:        t.Kind,
 			Files:       append([]string(nil), t.Files...),
 			DependsOn:   append([]int(nil), t.DependsOn...),
 		})

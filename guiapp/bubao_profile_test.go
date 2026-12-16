@@ -46,7 +46,7 @@ func testProfileProjects() []BubaoProfileProject {
 
 // 画像读的是用户自己的项目：名字、类型、标签、产出、活跃度都在事实里。
 func TestBubaoProfileFactsReadTheOperatorsOwnProjects(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	if profile.ProjectCount != 3 {
 		t.Fatalf("project count = %d, want 3", profile.ProjectCount)
 	}
@@ -105,7 +105,7 @@ func TestBubaoProfileStaleNeedsBothOutputAndTime(t *testing.T) {
 
 // 建议必须点名画像里的项目：点不到名的那条不算数，直接丢掉。
 func TestBubaoProfileSuggestionsMustNameAProjectOfTheProfile(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	raw := `{
 		"greeting": "你这三个项目我都看了。",
 		"suggestions": [
@@ -130,7 +130,7 @@ func TestBubaoProfileSuggestionsMustNameAProjectOfTheProfile(t *testing.T) {
 
 // 模型编的目录不能算数：路径对不上就按名字找，找不到就丢掉这条。
 func TestBubaoProfileSuggestionPathMustBelongToTheProfile(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	raw := `{"greeting": "看看你的项目。", "suggestions": [
 		{"title": "给「天气看板」补个 README", "why": "「天气看板」已经有产出，但还没有说明", "prompt": "在「天气看板」里整理一份 README。", "project_path": "D:/nowhere"}
 	]}`
@@ -145,7 +145,7 @@ func TestBubaoProfileSuggestionPathMustBelongToTheProfile(t *testing.T) {
 
 // 套话不算建议：写的是用户的项目，不是「根据您的项目情况」。
 func TestBubaoProfileStockPhrasesAreDropped(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	raw := `{"greeting": "根据您的项目情况，我有一些建议。", "suggestions": [
 		{"title": "根据您的项目情况优化建议", "why": "根据您的项目", "prompt": "在「天气看板」里进一步探索。"}
 	]}`
@@ -163,7 +163,7 @@ func TestBubaoProfileStockPhrasesAreDropped(t *testing.T) {
 
 // 建议是交待，不是问句：问句会被读成「问进度」。
 func TestBubaoProfileQuestionShapedPromptsAreDropped(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	raw := `{"greeting": "我看了你的项目。", "suggestions": [
 		{"title": "看看「天气看板」", "why": "最近在动", "prompt": "「天气看板」现在怎么样了？"}
 	]}`
@@ -175,7 +175,7 @@ func TestBubaoProfileQuestionShapedPromptsAreDropped(t *testing.T) {
 
 // 工作习惯是画像的内核：画像要说出模式，倾向要说出方向。
 func TestBubaoProfileHabitsReadThePatterns(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	habits := strings.Join(profile.Habits, " | ")
 	// 同一类活反复出现。
 	if !strings.Contains(habits, "反复在做同一类活") {
@@ -186,7 +186,7 @@ func TestBubaoProfileHabitsReadThePatterns(t *testing.T) {
 		{Name: "甲", Path: "D:/a", Kind: "coding_dev", Tags: []string{"go"}},
 		{Name: "乙", Path: "D:/b", Kind: "coding_dev", Tags: []string{"go"}},
 		{Name: "丙", Path: "D:/c", Kind: "coding_dev", Tags: []string{"go"}},
-	})
+	}, "")
 	unfinishedHabits := strings.Join(unfinished.Habits, " | ")
 	if !strings.Contains(unfinishedHabits, "只有 0 个做出了东西") {
 		t.Fatalf("habits are missing the started-vs-shipped pattern: %s", unfinishedHabits)
@@ -211,7 +211,7 @@ func TestBubaoProfileHabitsReadThePatterns(t *testing.T) {
 
 // 提效待办：每一条都要是能省下以后时间的活，而且点名项目。
 func TestBubaoProfileRulesProposeWorkSavingTodos(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	suggestions := bubaoProfileSuggestionsFromRules(profile)
 	if len(suggestions) == 0 {
 		t.Fatal("the rules must propose at least one thing")
@@ -241,7 +241,7 @@ func TestBubaoProfileRulesProposeWorkSavingTodos(t *testing.T) {
 
 // 空壳提效不算建议：听着像建议，其实没有对象。
 func TestBubaoProfileEmptyEfficiencyShellsAreDropped(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	raw := `{"greeting": "我看了你的项目。", "suggestions": [
 		{"title": "优化代码", "why": "提升效率", "prompt": "在「天气看板」里持续优化一下代码。"}
 	]}`
@@ -253,7 +253,7 @@ func TestBubaoProfileEmptyEfficiencyShellsAreDropped(t *testing.T) {
 
 // 没有模型也要有建议：规则兜底照样点名画像里的项目。
 func TestBubaoProfileRulesFallbackStillNamesProjects(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	suggestions := bubaoProfileSuggestionsFromRules(profile)
 	if len(suggestions) == 0 {
 		t.Fatal("the rules must produce at least one suggestion")
@@ -278,7 +278,7 @@ func TestBubaoProfileHidesInternalTagsFromTheOperator(t *testing.T) {
 		{Name: "北京天气，生成pdf", Path: "D:/work/weather-pdf", Tags: []string{"manual_task", "recent_task", "task_management", "task_user_created"}},
 		{Name: "中文打砖块 MCP 测试", Path: "D:/work/breakout", Tags: []string{"manual_task", "recent_task", "task_management", "task_user_created", "coding_dev"}},
 	}
-	profile := bubaoProfileBuild(projects)
+	profile := bubaoProfileBuild(projects, "")
 	card := strings.Join(profile.Habits, "\n") + "\n" + strings.Join(profile.Facts, "\n") + "\n" + profile.Tendency
 	for _, marker := range bubaoProfileInternalTags {
 		if strings.Contains(card, marker) {
@@ -300,7 +300,7 @@ func TestBubaoProfileWhyGroundsOnTheHumanKindOfWork(t *testing.T) {
 		{Name: "北京天气", Path: "D:/work/weather", Tags: []string{"manual_task", "task_management"}},
 		{Name: "北京天气，生成pdf", Path: "D:/work/weather-pdf", Tags: []string{"manual_task", "task_management"}},
 	}
-	profile := bubaoProfileBuild(projects)
+	profile := bubaoProfileBuild(projects, "")
 	weather := profile.Projects[0]
 	if !bubaoProfileWhyGrounded("你反复在手动发起这样的小活儿，同一件事建了好几遍", weather, profile) {
 		t.Fatal("a why that names this kind of work is a basis")
@@ -309,7 +309,7 @@ func TestBubaoProfileWhyGroundsOnTheHumanKindOfWork(t *testing.T) {
 
 // 建议里漏出机器词 = 那句话是从事实表里抄的，不摆给用户。
 func TestBubaoProfileSuggestionLeakingInternalMarkersIsDropped(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	raw := `{"greeting": "我看了你的项目。", "suggestions": [
 		{"title": "把「天气看板」排成定时任务", "why": "这些项目都是 manual_task，重复的那部分不用你天天做", "prompt": "在「天气看板」里把每次都要重做的那部分排成定时任务。", "project_path": "D:/work/weather"}
 	]}`
@@ -335,7 +335,7 @@ func TestBubaoProfileBriefingIsRemadeWhenTheWordingChanges(t *testing.T) {
 
 // 开场白里的项目数得数对：卡上不能自相矛盾（开场白说 11 个、摘要说 12 个）。
 func TestBubaoProfileGreetingMustCountTheProjectsRight(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	raw := `{"greeting": "你手上有 5 个项目。", "suggestions": [
 		{"title": "把「天气看板」的部署说明补齐", "why": "「天气看板」最近在动", "prompt": "在「天气看板」里补一份部署说明。", "project_path": "D:/work/weather"}
 	]}`
@@ -355,7 +355,7 @@ func TestBubaoProfileGreetingNamesTheMostRecentProject(t *testing.T) {
 	profile := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "冷掉的", Path: "D:/cold", LastActivity: "2026-11-18T06:43:26Z", Stale: true},
 		{Name: "刚动过", Path: "D:/fresh", LastActivity: "2026-12-09T20:28:00Z"},
-	})
+	}, "")
 	greeting := bubaoProfileGreeting(profile, "")
 	if !strings.Contains(greeting, "刚动过") {
 		t.Fatalf("greeting = %q, want the most recently touched project", greeting)
@@ -366,7 +366,7 @@ func TestBubaoProfileGreetingNamesTheMostRecentProject(t *testing.T) {
 func TestBubaoProfileFactsCarryNoMachineWords(t *testing.T) {
 	profile := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "天气看板", Path: "D:/work/weather", Kind: "coding_dev"},
-	})
+	}, "")
 	facts := strings.Join(profile.Facts, "\n")
 	if strings.Contains(facts, "coding_dev") {
 		t.Fatalf("the fact sheet hands the model a machine word:\n%s", facts)
@@ -381,7 +381,7 @@ func TestBubaoProfileKindAndTagCountAsOneKindOfWork(t *testing.T) {
 	profile := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "甲", Path: "D:/a", Kind: "coding_dev"},
 		{Name: "乙", Path: "D:/b", Tags: []string{"coding_dev"}},
-	})
+	}, "")
 	if len(profile.Threads) != 1 || profile.Threads[0] != "写代码的活儿" {
 		t.Fatalf("threads = %v, want one human label for both projects", profile.Threads)
 	}
@@ -402,7 +402,7 @@ func TestBubaoProfileGreetingClaimsNoRecencyWithoutData(t *testing.T) {
 	profile := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "甲", Path: "D:/a"},
 		{Name: "乙", Path: "D:/b"},
-	})
+	}, "")
 	if strings.Contains(bubaoProfileGreeting(profile, ""), "最近在动") {
 		t.Fatalf("greeting = %q, want no recency claim without activity data", bubaoProfileGreeting(profile, ""))
 	}
@@ -410,7 +410,7 @@ func TestBubaoProfileGreetingClaimsNoRecencyWithoutData(t *testing.T) {
 
 // 画像没有项目时就没有建议：宁可不说，也不编。
 func TestBubaoProfileWithoutProjectsHasNoSuggestions(t *testing.T) {
-	profile := bubaoProfileBuild(nil)
+	profile := bubaoProfileBuild(nil, "")
 	if len(bubaoProfileSuggestionsFromRules(profile)) != 0 {
 		t.Fatal("an empty profile must not produce suggestions")
 	}
@@ -488,7 +488,7 @@ func TestBubaoProfileBriefingIsEmptyBeforeItIsMade(t *testing.T) {
 
 // 依据必须指着画像里真有的东西：卡上写给用户看的是「为什么是现在」。
 func TestBubaoProfileWhyMustPointIntoTheProfile(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	weather := profile.Projects[0]
 	if bubaoProfileWhyGrounded("", weather, profile) {
 		t.Fatal("a missing why is not a basis")
@@ -510,7 +510,7 @@ func TestBubaoProfileWhyMustPointIntoTheProfile(t *testing.T) {
 // 依据说的是别的项目 = 理由跟活儿对不上：用户点下去会发现「因为 A」却在
 // B 里干活。那条丢掉。
 func TestBubaoProfileWhyMustPointAtTheSameProject(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	weather := profile.Projects[0]
 	if bubaoProfileWhyGrounded("「报表工具」最近在动", weather, profile) {
 		t.Fatal("a why about another project is not a basis for this one")
@@ -526,7 +526,7 @@ func TestBubaoProfileWhyMustPointAtTheSameProject(t *testing.T) {
 
 // 依据顺带比了另一个项目不算跑偏：它得先说清这件活所在的那个项目。
 func TestBubaoProfileWhyMayCompareWithAnotherProject(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	weather := profile.Projects[0]
 	if !bubaoProfileWhyGrounded("和「报表工具」一样，「天气看板」也还没写说明", weather, profile) {
 		t.Fatal("a why that names this project and compares is still a basis")
@@ -538,7 +538,7 @@ func TestBubaoProfileSuggestionPicksTheLongestMatchingProject(t *testing.T) {
 	profile := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "报表", Path: "D:/work/report", Kind: "coding_dev"},
 		{Name: "报表工具", Path: "D:/work/report-tool", Kind: "coding_dev"},
-	})
+	}, "")
 	raw := `{"greeting": "我看了你的项目。", "suggestions": [
 		{"title": "给「报表工具」补个 README", "why": "「报表工具」已经做出东西了", "prompt": "在「报表工具」里整理一份 README。"}
 	]}`
@@ -553,7 +553,7 @@ func TestBubaoProfileSuggestionPicksTheLongestMatchingProject(t *testing.T) {
 
 // 模型给的依据接不上画像：那条丢掉，宁可少一条也不摆一句编出来的理由。
 func TestBubaoProfileSuggestionsWithoutAGroundedWhyAreDropped(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	raw := `{"greeting": "我看了你的项目。", "suggestions": [
 		{"title": "给「天气看板」补个 README", "why": "因为你换了新电脑", "prompt": "在「天气看板」里整理一份 README。", "project_path": "D:/work/weather"},
 		{"title": "给「报表工具」补个 README", "why": "", "prompt": "在「报表工具」里整理一份 README。", "project_path": "D:/work/report"}

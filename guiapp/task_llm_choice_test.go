@@ -311,3 +311,67 @@ func TestMCPCloudDirectoryCreateMapsProviderNameToID(t *testing.T) {
 		t.Fatalf("stored pin = %q %q", id, model)
 	}
 }
+
+// TestCodingQuickSwitchLatchFeedsTheTaskChip pins the composer contract of
+// the coding quick switch's review latch: after the switch, a pin-free coding
+// task's chip reads the review row on the outgoing coding pair and the coding
+// row on the new model, so the advisor (which runs on the review slot) no
+// longer answers with the model the turn already runs.
+func TestCodingQuickSwitchLatchFeedsTheTaskChip(t *testing.T) {
+	// newProjectSearchTestApp, not newTaskLLMTestApp: the assignment probe
+	// live-pings providers with ConnectionTestPassed, and this test's
+	// endpoints are fake hostnames. The providers here stay probe-exempt.
+	app := newProjectSearchTestApp(t)
+	if err := app.SaveConfig(corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{
+			{ID: "assistant", Name: "Assistant", URL: "https://assistant.example.test/v1", Key: "assistant-key", Model: "assistant-a"},
+			{ID: "coding", Name: "Coding", URL: "https://coding.example.test/v1", Key: "coding-key", Model: "coding-a"},
+		},
+		MaclawLLMCurrentProvider: "Assistant",
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:         maclawLLMProfilesVersion,
+			Assistant:       corelib.MaclawLLMProfile{ProviderID: "assistant", Model: "assistant-a"},
+			Coding:          corelib.MaclawLLMProfile{InheritAssistant: true},
+			CodingImplement: corelib.MaclawLLMProfile{ProviderID: "coding", Model: "coding-a"},
+		},
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	app.ensureMemoryStore()
+	if app.memoryStore == nil || app.memoryStore.ProjectIndex() == nil {
+		t.Fatal("memory store was not initialized")
+	}
+	created, err := app.CreateTaskUnified(TaskCreateOptions{Name: "编程", Mode: "coding_dev", WorkingDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := created.ProjectPath
+
+	before, err := app.GetTaskLLMChoice(path)
+	if err != nil || before.Model != "coding-a" || before.CodingModel != "coding-a" {
+		t.Fatalf("before the switch = %+v err %v", before, err)
+	}
+
+	state, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
+	}
+	next, err := app.QuickSaveMaclawLLMProfile(maclawLLMProfileCoding, "coding", "coding-b", state.Revision)
+	if err != nil {
+		t.Fatalf("QuickSaveMaclawLLMProfile(coding): %v", err)
+	}
+	if next.Profiles.Coding.ProviderID != "coding" || next.Profiles.Coding.Model != "coding-a" || next.Profiles.Coding.InheritAssistant {
+		t.Fatalf("latched review row = %#v, want (coding, coding-a) pinned", next.Profiles.Coding)
+	}
+
+	after, err := app.GetTaskLLMChoice(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.FollowsAssignment || after.Model != "coding-a" {
+		t.Fatalf("review row after the switch = %+v, want coding-a", after)
+	}
+	if after.CodingFollows || after.CodingModel != "coding-b" {
+		t.Fatalf("coding row after the switch = %+v, want coding-b explicit", after)
+	}
+}

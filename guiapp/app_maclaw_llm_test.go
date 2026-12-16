@@ -1019,6 +1019,15 @@ func TestQuickSaveMaclawLLMProfileScopesWritesAndRejectsFollowingCoding(t *testi
 	if got := app.GetMaclawLLMConfig().Model; got != "assistant-a" {
 		t.Fatalf("coding quick save changed assistant projection: %q", got)
 	}
+	// The coding switch latched the following review row onto the outgoing
+	// coding pair: the review model keeps answering as before instead of
+	// moving to the new coding model with the switch.
+	if next.Profiles.Coding.ProviderID != "coding" || next.Profiles.Coding.Model != "coding-a" || next.Profiles.Coding.InheritAssistant {
+		t.Fatalf("coding quick save did not latch the following review row: %#v", next.Profiles.Coding)
+	}
+	if layer, ok := app.codingAssignmentLayer(); !ok || !layer.Review.Set || layer.Review.Provider != "coding" || layer.Review.Model != "coding-a" {
+		t.Fatalf("assignment review slot after the latch = %#v (ok=%v), want the outgoing coding pair", layer.Review, ok)
+	}
 
 	profiles := next.Profiles
 	profiles.CodingImplement = corelib.MaclawLLMProfile{}
@@ -1031,6 +1040,58 @@ func TestQuickSaveMaclawLLMProfileScopesWritesAndRejectsFollowingCoding(t *testi
 	}
 	if _, err := app.QuickSaveMaclawLLMProfile(maclawLLMProfileCoding, "coding", "coding-c", following.Revision); err == nil || !strings.Contains(err.Error(), "follows assistant") {
 		t.Fatalf("following coding quick save error = %v, want follows-assistant rejection", err)
+	}
+}
+
+// TestQuickSaveCodingSwitchKeepsAPinnedReviewRow pins the latch boundary: a
+// review row the operator pinned explicitly never moves on a coding quick
+// switch, and once the latch has pinned it, later coding switches leave it
+// alone.
+func TestQuickSaveCodingSwitchKeepsAPinnedReviewRow(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+	app := &App{testHomeDir: tmpHome}
+	if err := app.SaveConfig(corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{
+			{ID: "assistant", Name: "Assistant", URL: "https://assistant.example.test/v1", Key: "assistant-key", Model: "assistant-a"},
+			{ID: "review", Name: "Review", URL: "https://review.example.test/v1", Key: "review-key", Model: "review-a"},
+			{ID: "coding", Name: "Coding", URL: "https://coding.example.test/v1", Key: "coding-key", Model: "coding-a"},
+		},
+		MaclawLLMCurrentProvider: "Assistant",
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:         maclawLLMProfilesVersion,
+			Assistant:       corelib.MaclawLLMProfile{ProviderID: "assistant", Model: "assistant-a"},
+			Coding:          corelib.MaclawLLMProfile{ProviderID: "review", Model: "review-a"},
+			CodingImplement: corelib.MaclawLLMProfile{ProviderID: "coding", Model: "coding-a"},
+		},
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	state, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
+	}
+	next, err := app.QuickSaveMaclawLLMProfile(maclawLLMProfileCoding, "coding", "coding-b", state.Revision)
+	if err != nil {
+		t.Fatalf("QuickSaveMaclawLLMProfile(coding): %v", err)
+	}
+	if next.Profiles.Coding.ProviderID != "review" || next.Profiles.Coding.Model != "review-a" || next.Profiles.Coding.InheritAssistant {
+		t.Fatalf("pinned review row moved on a coding quick switch: %#v", next.Profiles.Coding)
+	}
+	if next.Profiles.CodingImplement.Model != "coding-b" {
+		t.Fatalf("coding implement = %#v, want coding-b", next.Profiles.CodingImplement)
+	}
+	state, err = app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("GetMaclawLLMProfilePanelState(second): %v", err)
+	}
+	next, err = app.QuickSaveMaclawLLMProfile(maclawLLMProfileCoding, "coding", "coding-c", state.Revision)
+	if err != nil {
+		t.Fatalf("QuickSaveMaclawLLMProfile(coding) second: %v", err)
+	}
+	if next.Profiles.Coding.Model != "review-a" || next.Profiles.CodingImplement.Model != "coding-c" {
+		t.Fatalf("second coding switch moved review or lost coding: review=%#v implement=%#v", next.Profiles.Coding, next.Profiles.CodingImplement)
 	}
 }
 

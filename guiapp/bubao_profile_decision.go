@@ -539,13 +539,20 @@ func bubaoProfileNormalizeTruncation(truncation string) string {
 
 // bubaoProfileDropMachineTotalHabit 拿掉「这台机器上只有这一个项目」。
 // 窗口被截断时这句话是假的：画像没看见整台机器。
+//
+// 习惯行跟着界面语言走，三种语言的词形都认 —— 这句话是**假的话**，
+// 不是某种语言的句子，语言换了它照样得拿掉。
 func bubaoProfileDropMachineTotalHabit(habits []string) []string {
 	if len(habits) == 0 {
 		return nil
 	}
 	out := make([]string, 0, len(habits))
 	for _, habit := range habits {
-		if strings.Contains(habit, "这台机器上只有") && strings.Contains(habit, "一个项目") {
+		lowered := strings.ToLower(habit)
+		zhTotal := strings.Contains(habit, "这台机器上只有") && strings.Contains(habit, "一个项目")
+		hantTotal := strings.Contains(habit, "這台機器上只有") && strings.Contains(habit, "一個專案")
+		enTotal := strings.Contains(lowered, "this machine has just one project")
+		if zhTotal || hantTotal || enTotal {
 			continue
 		}
 		out = append(out, habit)
@@ -558,8 +565,10 @@ func bubaoProfileDropMachineTotalHabit(habits []string) []string {
 
 // bubaoProfileFinish 在建完画像之后补上截断原因。被截断时拿掉整机那句习惯，
 // 再重写事实表，模型才不会照着那句假总数说。
-func bubaoProfileFinish(projects []BubaoProfileProject, truncation string) BubaoUserProfile {
-	profile := bubaoProfileBuild(projects)
+//
+// lang 是操作者的界面语言（空 = 维持今天的中文）。
+func bubaoProfileFinish(projects []BubaoProfileProject, truncation string, lang string) BubaoUserProfile {
+	profile := bubaoProfileBuild(projects, lang)
 	truncation = bubaoProfileNormalizeTruncation(truncation)
 	profile.Truncation = truncation
 	if truncation != bubaoProfileTruncationNone {

@@ -21,7 +21,7 @@ import (
 // 取第一条）。用例挑的是**赢的那一类**里的项目 —— 不挑的话旧守门会因为
 // 「类别不对」把它丢掉，钉子就证明不了是雷区拦的。
 func TestProfileTabooDropsTheSuggestionAtTheGate(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	if got := bubaoProfileClassOf(profile); got != bubaoProfileClassSchedule {
 		t.Fatalf("class = %q, want schedule", got)
 	}
@@ -56,7 +56,7 @@ func TestProfileTabooDropsTheSuggestionAtTheGate(t *testing.T) {
 // 规则兜底那条路也要拦：模型没答上来时退回规则建议，而规则建议挑的正是
 // 「赢的那一类里最近还在动的那个项目」—— 那正是用户说过「别再碰」的那个。
 func TestProfileTabooDropsTheRulesFallback(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	rules := bubaoProfileSuggestionsFromRules(profile)
 	if len(rules) != 1 {
 		t.Fatalf("rules = %+v, want one", rules)
@@ -102,7 +102,7 @@ func TestProfileGuardsStayEmptyInShadowMode(t *testing.T) {
 //
 // 剪短**不许剪掉依据**：剪完要重新过一次接地检查，剪没了就保持原样。
 func TestProfileBriefCommunicationShortensTheWhy(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	long := "「天气看板」是最近还在动的那一个，这个季度还要把它的口径统一一遍，还要把指标看板补齐，还要把下个季度的计划写出来，还要把上线流程也理一遍"
 	raw := `{
 		"greeting": "你手上有 3 个项目。",

@@ -2108,6 +2108,7 @@ func (h *IMMessageHandler) handleWorkflowV2LocalExecutionPhaseWithProgress(userI
 			Index:       task.Index,
 			Title:       task.Title,
 			Description: task.Description,
+			Kind:        task.Kind,
 			Files:       task.Files,
 			DependsOn:   task.DependsOn,
 		}
@@ -3358,7 +3359,7 @@ func (h *IMMessageHandler) runCodingExecChildReviewTargetsLocal(userID string, s
 			progressCB(fmt.Sprintf(codingExecText("Review local child results %d/%d: %s", "审阅本机子任务结果 %d/%d：%s", "審閱本機子任務結果 %d/%d：%s"), task.Index, total, task.Title))
 		}
 		continuation := continuations[task.Index]
-		v1Task := &TaskItem{Index: task.Index, Title: task.Title, Description: task.Description, Files: append([]string(nil), task.Files...), DependsOn: append([]int(nil), task.DependsOn...)}
+		v1Task := &TaskItem{Index: task.Index, Title: task.Title, Description: task.Description, Kind: task.Kind, Files: append([]string(nil), task.Files...), DependsOn: append([]int(nil), task.DependsOn...)}
 		// A child-result review starts a fresh parent writer Attempt. Carry the
 		// same task-scoped declaration and final workspace gate as an ordinary
 		// production turn; continuation identity alone must never reopen the
@@ -3474,7 +3475,7 @@ func (h *IMMessageHandler) runCodingExecTargetsLocal(userID string, state *v2.Wo
 		if progressCB != nil {
 			progressCB(fmt.Sprintf(codingExecText("Local retry %d/%d: %s", "本机重试 %d/%d：%s", "本機重試 %d/%d：%s"), task.Index, total, task.Title))
 		}
-		v1Task := &TaskItem{Index: task.Index, Title: task.Title, Description: task.Description, Files: task.Files, DependsOn: task.DependsOn}
+		v1Task := &TaskItem{Index: task.Index, Title: task.Title, Description: task.Description, Kind: task.Kind, Files: task.Files, DependsOn: task.DependsOn}
 		fn := RunTaskWithSubAgent
 		if runTaskWithSubAgent != nil {
 			fn = runTaskWithSubAgent
@@ -4613,6 +4614,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 			Index:                 t.Index,
 			Title:                 t.Title,
 			Description:           t.Description,
+			Kind:                  t.Kind,
 			Files:                 t.Files,
 			DependsOn:             t.DependsOn,
 			RequestKind:           requestKind,
@@ -6112,10 +6114,18 @@ func (h *IMMessageHandler) callLightweightLLM(cfg corelib.MaclawLLMConfig, syste
 // classifier safely falls back to the conservative implementation posture, so
 // retrying it only makes simple turns feel mechanically slow.
 func (h *IMMessageHandler) callLightweightLLMOnce(cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec int) string {
-	return h.callLightweightLLMWithAttempts(cfg, systemPrompt, userText, timeoutSec, 1)
+	return h.callLightweightLLMWithAttemptsCtx(context.Background(), cfg, systemPrompt, userText, timeoutSec, 1)
+}
+
+func (h *IMMessageHandler) callLightweightLLMOnceWithContext(baseCtx context.Context, cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec int) string {
+	return h.callLightweightLLMWithAttemptsCtx(baseCtx, cfg, systemPrompt, userText, timeoutSec, 1)
 }
 
 func (h *IMMessageHandler) callLightweightLLMWithAttempts(cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec, maxAttempts int) string {
+	return h.callLightweightLLMWithAttemptsCtx(context.Background(), cfg, systemPrompt, userText, timeoutSec, maxAttempts)
+}
+
+func (h *IMMessageHandler) callLightweightLLMWithAttemptsCtx(baseCtx context.Context, cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec, maxAttempts int) string {
 	if h == nil || h.client == nil {
 		return ""
 	}
@@ -6128,12 +6138,23 @@ func (h *IMMessageHandler) callLightweightLLMWithAttempts(cfg corelib.MaclawLLMC
 		maxAttempts = 1
 	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
-		ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{Caller: "workflow-v2-lightweight"})
+		ctx := baseCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if _, ok := llm.RequestTraceFromContext(ctx); !ok {
+			ctx = llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "workflow-v2-lightweight"})
+		}
 		resp, err := doSimpleLLMRequest(ctx, cfg, messages, h.client, time.Duration(timeoutSec)*time.Second)
 		if err != nil {
-			log.Printf("[workflow-v2] callLightweightLLM: attempt %d/%d failed: %v", attempt, maxAttempts, err)
-			if attempt < maxAttempts {
-				time.Sleep(2 * time.Second)
+			class := llm.ClassifyLLMError(err)
+			limit := llm.LLMErrorAttemptLimit(class)
+			if limit > maxAttempts {
+				limit = maxAttempts
+			}
+			log.Printf("[workflow-v2] callLightweightLLM: attempt %d/%d class=%s failed: %v", attempt, limit, class, err)
+			if attempt < limit {
+				time.Sleep(llm.LLMErrorBackoff(class, attempt))
 				continue
 			}
 			return ""

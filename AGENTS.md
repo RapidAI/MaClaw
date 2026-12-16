@@ -5351,6 +5351,53 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   `deliverIMTextForBot` — desktop scopes and unmapped channels skip silently.
 
 
+## Coding model assignment: a coding quick switch latches the review row (guiapp)
+
+- The assignment layer's chain is 会话(Assistant) → 编码(`CodingImplement`)
+  → 审查(`Coding`): while the review row `InheritAssistant`-follows coding,
+  `codingAssignmentLayer` fills its slot with the coding pair
+  (`coding_model_session.go`), so every coding switch moved the effective
+  审查 with it and the task chip showed both rows as the same model (the
+  advisor red hint「与审查模型相同」). 2026-12-17 the operator had this bite
+  repeatedly; the fix is a LATCH, not a follow removal:
+  `QuickSaveMaclawLLMProfile("coding")` pins a FOLLOWING review row at the
+  outgoing coding pair before overwriting `CodingImplement` — a coding
+  switch never moves the review model. An already-pinned review row is
+  untouched; the assignment panel's follow checkbox re-enables following.
+  Do NOT "simplify" the latch away: without it, switching coding drags 审查
+  back to the same model and the advisor self-talk warning returns.
+- `validateMaclawLLMProfileAssignments` treats the just-latched review row as
+  provider-unchanged (previousCodingID falls back to
+  `previous.CodingImplement.ProviderID` when the new review pair equals the
+  previous coding pair) — otherwise the latch would demand a fresh
+  connection test for a provider the coding row had already tested.
+- `SaveMaclawLLMProfiles` (the assignment panel) does NOT latch: that
+  surface has the explicit follow checkbox with a live follow-row preview.
+  The latch is only on the quick-switch path, where nothing shows the
+  follow state.
+- The quick-switch toast (App.tsx `commitQuickProfileSelection`) names the
+  latch when it fires (pre-save panel state `coding.inherit_assistant ==
+  true`, post-save false):「审查模型保持在「X」，不再跟随编码」.
+- The v2 migration `migrateCodingFirstFollowChain` absorbed a legacy
+  review-first pin into `CodingImplement` and reset review to follow (and
+  the next save persisted that). The latch self-heals those configs: the
+  first coding quick switch after the upgrade re-pins review at the original
+  review pair. `SaveConfig` keeps on-disk profiles (stale-config
+  protection) — tests must go through `SaveMaclawLLMProfiles`/
+  `QuickSaveMaclawLLMProfile` to set assignment rows; a bare `SaveConfig`
+  with `MaclawLLMProfiles` silently keeps the old struct.
+- Task-level pins are separate fields and stay role-separated
+  (`SetTaskLLMChoice` review / `SetTaskCodingLLMChoice` coding). The task
+  chip's own follow rule (编码 follows a pinned 审查, within-layer, stops a
+  lower pin from showing through) is unchanged — switching a task's top
+  level still moves the whole task on purpose.
+- Tests: `TestQuickSaveMaclawLLMProfileScopesWritesAndRejectsFollowingCoding`
+  (latch assertions + assignment-layer review slot),
+  `TestQuickSaveCodingSwitchKeepsAPinnedReviewRow`,
+  `TestCodingQuickSwitchLatchFeedsTheTaskChip` (GetTaskLLMChoice shows
+  review=outgoing pair, coding=new pair).
+
+
 ## WebView renderer OOM (frontend stream hot path)
 
 - 2026-… incident: WebView2 renderer grew 773MB→3.5GB over ~15min of a coding

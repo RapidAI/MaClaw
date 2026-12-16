@@ -5141,11 +5141,29 @@ function App() {
             const nextRevision = String(next?.revision ?? next?.Revision ?? '').trim();
             const followUp = queued && nextRevision && (queued.providerID !== providerID || queued.model !== model);
             if (!followUp) {
-                showToastMessage?.(localizeText(
-                    `Switched to "${model}". The next session will use it.`,
-                    `已切换为「${model}」，下次会话将使用该模型。`,
-                    `已切換為「${model}」，下次會話將使用該模型。`,
-                ));
+                // A coding quick switch latches a following review row on the
+                // backend: the review model stays on the outgoing coding pair
+                // and stops following. Say so — otherwise the review row's new
+                // pin reads as a silent change. llmProfilePanelState here is
+                // the pre-save snapshot (the callback keys on its revision).
+                const reviewWasFollowing = profile === 'coding'
+                    && llmProfilePanelState?.profiles?.coding?.inherit_assistant === true;
+                const latchedReviewModel = reviewWasFollowing && next?.profiles?.coding?.inherit_assistant !== true
+                    ? String(next?.profiles?.coding?.model || '').trim()
+                    : '';
+                if (latchedReviewModel) {
+                    showToastMessage?.(localizeText(
+                        `Switched to "${model}". The review model stays on "${latchedReviewModel}" and no longer follows the coding model; re-enable following in model assignments.`,
+                        `已切换为「${model}」。审查模型保持在「${latchedReviewModel}」，不再跟随编码；在「模型分配」里可重新开启跟随。`,
+                        `已切換為「${model}」。審查模型保持在「${latchedReviewModel}」，不再跟隨編碼；在「模型分配」裡可重新開啟跟隨。`,
+                    ));
+                } else {
+                    showToastMessage?.(localizeText(
+                        `Switched to "${model}". The next session will use it.`,
+                        `已切换为「${model}」，下次会话将使用该模型。`,
+                        `已切換為「${model}」，下次會話將使用該模型。`,
+                    ));
+                }
             }
             if (followUp && queued) {
                 queueMicrotask(() => commitQuickProfileSelectionRef.current(queued.profile, queued.providerID, queued.model, nextRevision));

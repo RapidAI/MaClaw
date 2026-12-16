@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"strconv"
@@ -10,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/codingagent"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -463,22 +466,123 @@ func (h *IMMessageHandler) codingPlanSelfReviewConfigured(userID string) bool {
 	return strings.TrimSpace(cfg.URL) != "" && strings.TrimSpace(cfg.Model) != ""
 }
 
+const (
+	codingReviewVerdictPass       = "pass"
+	codingReviewVerdictSelfCheck  = "self_check"
+	codingReviewVerdictIssues     = "issues"
+	codingReviewVerdictNotPassed  = "not_passed"
+	codingReviewVerdictUnreviewed = "unreviewed"
+	codingReviewVerdictSkipped    = "skipped"
+)
+
+// codingPlanSelfReviewOutcome is one plan self-review's recorded verdict.
+// Verdict is "pass" only when the review model is materially distinct from
+// the coding model; a same-model pass is "self_check" and never counts as an
+// independent review.
+type codingPlanSelfReviewOutcome struct {
+	Verdict    string
+	Rounds     int
+	Issues     int
+	Model      string
+	SameModel  bool
+	DurationMS int64
+}
+
+func (o codingPlanSelfReviewOutcome) independentPass() bool {
+	return o.Verdict == codingReviewVerdictPass
+}
+
+// notPassed reports a review that ran and did not pass. Unreviewed/skipped
+// are not failures, they simply have no verdict to show.
+func (o codingPlanSelfReviewOutcome) notPassed() bool {
+	return o.Verdict == codingReviewVerdictIssues || o.Verdict == codingReviewVerdictNotPassed
+}
+
 func (h *IMMessageHandler) selfReviewCodingPlan(userID, goal, projectPath string, tasks []*v2.TaskItem, reviewSeq int64) ([]*v2.TaskItem, string) {
-	if !h.codingPlanSelfReviewConfigured(userID) {
-		return tasks, ""
+	reviewed, note, _ := h.selfReviewCodingPlanDetailed(userID, goal, projectPath, tasks, reviewSeq)
+	return reviewed, note
+}
+
+func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPath string, tasks []*v2.TaskItem, reviewSeq int64) ([]*v2.TaskItem, string, codingPlanSelfReviewOutcome) {
+	outcome := codingPlanSelfReviewOutcome{Verdict: codingReviewVerdictSkipped}
+	if h == nil || !h.codingPlanSelfReviewConfigured(userID) {
+		return tasks, "", outcome
 	}
+	cfg := h.codingPlanLLMConfigForSession(userID)
+	outcome.Model = strings.TrimSpace(cfg.Model)
+	outcome.SameModel = !h.codingRolesDistinct(userID)
+	started := time.Now()
 	rounds := 0
+	issues := 0
+	var issueItems []codingagent.ReviewIssue
+	lastParsed := false
+	lastClean := false
 	reviewed, note, passed := reviewCodingPlanUntilClean(goal, tasks, codingPlanSelfReviewMaxRounds, func(current []*v2.TaskItem) (string, bool) {
 		if reviewSeq != 0 && h.getStickyCodingWorkbenchMemory(userID).PlanReviewSeq != reviewSeq {
 			return "", false
 		}
 		rounds++
-		return h.callCodingPlanSelfReview(userID, goal, projectPath, current), true
+		raw := h.callCodingPlanSelfReview(userID, goal, projectPath, current)
+		if okReview, roundIssues, parsed := parseCodingPlanSelfReview(raw); parsed {
+			lastParsed = true
+			lastClean = okReview && len(roundIssues) == 0
+			issues += len(roundIssues)
+			for _, issue := range roundIssues {
+				issueItems = append(issueItems, codingagent.ReviewIssue{
+					Op:     issue.Op,
+					Target: issue.Target,
+					Change: issue.Change,
+				})
+			}
+		} else {
+			lastParsed, lastClean = false, false
+		}
+		return raw, true
 	})
-	if rounds > 1 {
-		log.Printf("[coding-plan] self-review rounds=%d steps=%d passed=%t", rounds, len(reviewed), passed)
+	outcome.Rounds = rounds
+	outcome.Issues = issues
+	outcome.DurationMS = time.Since(started).Milliseconds()
+	switch {
+	case rounds == 0:
+		outcome.Verdict = codingReviewVerdictUnreviewed
+	case passed && outcome.SameModel:
+		// Invariant: same model can never claim an independent pass.
+		outcome.Verdict = codingReviewVerdictSelfCheck
+	case passed:
+		outcome.Verdict = codingReviewVerdictPass
+	case lastParsed && !lastClean:
+		outcome.Verdict = codingReviewVerdictIssues
+	default:
+		outcome.Verdict = codingReviewVerdictNotPassed
 	}
-	return reviewed, note
+	if strings.TrimSpace(userID) != "" {
+		h.updateIfCodingPlanReview(userID, reviewSeq, func(m *stickyCodingWorkbenchMemory) {
+			m.PlanSelfReviewVerdict = outcome.Verdict
+			m.PlanSelfReviewRounds = outcome.Rounds
+			m.PlanSelfReviewIssues = outcome.Issues
+			m.PlanSelfReviewModel = outcome.Model
+			m.PlanSelfReviewSameModel = outcome.SameModel
+			m.PlanSelfReviewDurationMS = outcome.DurationMS
+			m.PlanSelfReviewAtUnix = time.Now().Unix()
+			m.PlanSelfReviewNote = note
+		})
+	}
+	if rounds > 0 {
+		log.Printf("[coding-plan] self-review rounds=%d steps=%d passed=%t verdict=%s same_model=%t",
+			rounds, len(reviewed), passed, outcome.Verdict, outcome.SameModel)
+	}
+	h.appendCodingReviewLedger(userID, codingagent.ReviewLedgerEntry{
+		TaskID:          "coding-plan",
+		Trigger:         codingagent.ReviewTriggerPlanSelfReview,
+		ReviewerRole:    codingModelRoleReview,
+		ReviewerModel:   outcome.Model,
+		SameModel:       outcome.SameModel,
+		DurationMS:      outcome.DurationMS,
+		MaterialsDigest: codingagent.ReviewMaterialsDigest(goal, formatCodingPlanStepsMarkdown(reviewed)),
+		Verdict:         codingagent.ReviewVerdict(outcome.Verdict),
+		Issues:          issueItems,
+	})
+	return reviewed, note, outcome
 }
 
 // reviewCodingPlanUntilClean reviews a plan, applies concrete issues, and
@@ -599,7 +703,17 @@ func (h *IMMessageHandler) callCodingPlanSelfReview(userID, goal, projectPath st
 		b.WriteString("\n\nProject path: ")
 		b.WriteString(p)
 	}
-	return h.callLightweightLLMOnce(cfg, codingPlanSelfReviewSystemPrompt, b.String(), 20)
+	layer := h.codingRoleLayer(userID, codingModelRoleReview)
+	sameModel := !h.codingRolesDistinct(userID)
+	log.Printf("[coding-role] task=- kind=plan role=review layer=%s model=%s same_model=%t caller=%q result=ok",
+		layer, strings.TrimSpace(cfg.Model), sameModel, "coding-plan-self-review")
+	ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{
+		Caller:  "coding-plan-self-review",
+		OwnerID: strings.TrimSpace(userID),
+		Role:    codingModelRoleReview,
+		Layer:   layer,
+	})
+	return h.callLightweightLLMWithAttemptsCtx(ctx, cfg, codingPlanSelfReviewSystemPrompt, b.String(), 20, 3)
 }
 
 func codingPlanHasTitle(tasks []*v2.TaskItem, title string) bool {
@@ -1231,12 +1345,12 @@ func codingPlanJoinGoalAndNotes(goal, notes string) string {
 
 const codingPlanRevisionSystemPrompt = `You edit one existing coding plan. The user is changing that plan before any file is written. Return JSON only.
 
-Prefer a patch: {"action":"patch","op":"insert|update|delete","index":1,"title":"...","description":"...","reply":"..."}
+Prefer a patch: {"action":"patch","op":"insert|update|delete","index":1,"title":"...","description":"...","kind":"explore|implement|verify|review","reply":"..."}
 index is 1-based. Use 0 when the host should pick the position.
 insert adds one step. update rewrites that step. delete removes that step.
 Do not renumber the other steps and do not drop a step the user did not reject.
 
-A full replacement is allowed only when every current step title remains: {"action":"propose","reply":"...","steps":[{"title":"...","description":"...","files":["relative/path"]}]}
+A full replacement is allowed only when every current step title remains: {"action":"propose","reply":"...","steps":[{"title":"...","description":"...","kind":"explore|implement|verify|review","files":["relative/path"]}]}
 reply names what changed, in the reply language fixed by the system prompt. Do not claim files were changed.`
 
 // reviseStickyPendingCodingPlan folds a follow-up into the plan that is
@@ -1613,6 +1727,9 @@ func applyCodingPlanOp(tasks []*v2.TaskItem, op string, index int, patch *v2.Tas
 		if len(patch.Files) > 0 {
 			cloned[idx].Files = append([]string(nil), patch.Files...)
 		}
+		if kind := v2.NormalizeTaskKind(patch.Kind); kind != "" {
+			cloned[idx].Kind = kind
+		}
 		reindexCodingPlan(cloned)
 		return cloned, "已更新「" + strings.TrimSpace(cloned[idx].Title) + "」。", true
 	case "insert":
@@ -1634,6 +1751,7 @@ func applyCodingPlanOp(tasks []*v2.TaskItem, op string, index int, patch *v2.Tas
 		cloned[idx] = &v2.TaskItem{
 			Title:       strings.TrimSpace(patch.Title),
 			Description: strings.TrimSpace(patch.Description),
+			Kind:        v2.NormalizeTaskKind(patch.Kind),
 			Files:       append([]string(nil), patch.Files...),
 		}
 		reindexCodingPlan(cloned)
@@ -1989,7 +2107,16 @@ func (h *IMMessageHandler) callCodingPlanRevisionModel(userID, brief, latest, pr
 		b.WriteString(p)
 	}
 	systemPrompt := agent.AppendResponseLanguageRules(codingPlanRevisionSystemPrompt, h.promptResponseLanguage(nil))
-	return h.callLightweightLLM(cfg, systemPrompt, b.String(), 45)
+	layer := h.codingRoleLayer(userID, codingModelRoleReview)
+	log.Printf("[coding-role] task=- kind=plan role=review layer=%s model=%s same_model=%t caller=%q result=ok",
+		layer, strings.TrimSpace(cfg.Model), !h.codingRolesDistinct(userID), "coding-plan-revision")
+	revisionCtx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{
+		Caller:  "coding-plan-revision",
+		OwnerID: strings.TrimSpace(userID),
+		Role:    codingModelRoleReview,
+		Layer:   layer,
+	})
+	return h.callLightweightLLMWithAttemptsCtx(revisionCtx, cfg, systemPrompt, b.String(), 45, 2)
 }
 
 func (h *IMMessageHandler) draftCodingPlanDialogue(userID, brief, latest, projectPath string) ([]*v2.TaskItem, string, bool) {
@@ -2051,6 +2178,7 @@ func parseCodingPlanPatch(raw string) (op string, index int, patch *v2.TaskItem,
 		Index       int      `json:"index"`
 		Title       string   `json:"title"`
 		Description string   `json:"description"`
+		Kind        string   `json:"kind"`
 		Reply       string   `json:"reply"`
 		Files       []string `json:"files"`
 	}
@@ -2070,6 +2198,7 @@ func parseCodingPlanPatch(raw string) (op string, index int, patch *v2.TaskItem,
 	return op, payload.Index, &v2.TaskItem{
 		Title:       strings.TrimSpace(payload.Title),
 		Description: strings.TrimSpace(payload.Description),
+		Kind:        v2.NormalizeTaskKind(payload.Kind),
 		Files:       payload.Files,
 	}, strings.TrimSpace(payload.Reply), true
 }

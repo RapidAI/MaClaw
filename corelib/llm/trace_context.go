@@ -18,6 +18,12 @@ type RequestTrace struct {
 	RequestID string
 	LoopID    string
 	Iteration int
+	// Role is the coding role that owns the call: "coding" or "review".
+	// Empty means the call is not a coding-role call.
+	Role string
+	// Layer is the pin layer that supplied the role model ("round",
+	// "task", "assignment", or empty when it was inherited).
+	Layer string
 }
 
 func WithRequestTrace(ctx context.Context, trace RequestTrace) context.Context {
@@ -28,6 +34,8 @@ func WithRequestTrace(ctx context.Context, trace RequestTrace) context.Context {
 	trace.OwnerID = strings.TrimSpace(trace.OwnerID)
 	trace.RequestID = strings.TrimSpace(trace.RequestID)
 	trace.LoopID = strings.TrimSpace(trace.LoopID)
+	trace.Role = strings.TrimSpace(trace.Role)
+	trace.Layer = strings.TrimSpace(trace.Layer)
 	return context.WithValue(ctx, requestTraceContextKey{}, trace)
 }
 
@@ -81,5 +89,12 @@ func RequestTraceLogFields(ctx context.Context) string {
 	if trace.Caller == "" {
 		trace.Caller = "unknown"
 	}
-	return fmt.Sprintf("caller=%q owner=%q request_id=%q loop=%q iteration=%d", trace.Caller, trace.OwnerID, trace.RequestID, trace.LoopID, trace.Iteration)
+	fields := fmt.Sprintf("caller=%q owner=%q request_id=%q loop=%q iteration=%d", trace.Caller, trace.OwnerID, trace.RequestID, trace.LoopID, trace.Iteration)
+	if trace.Role != "" {
+		fields += fmt.Sprintf(" role=%q", trace.Role)
+	}
+	if trace.Layer != "" {
+		fields += fmt.Sprintf(" layer=%q", trace.Layer)
+	}
+	return fields
 }

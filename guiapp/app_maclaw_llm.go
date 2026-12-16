@@ -2613,6 +2613,14 @@ func validateMaclawLLMProfileAssignments(profiles, previous corelib.MaclawLLMPro
 		previousCodingID := previous.Coding.ProviderID
 		if previous.Coding.InheritAssistant {
 			previousCodingID = previous.Assistant.ProviderID
+			// The quick coding switch latches a following review row onto the
+			// outgoing coding pair. That provider was already eligible as the
+			// coding row's assignment, so it must not be re-tested through the
+			// assistant fallback.
+			if maclawLLMProfileAssigned(previous.CodingImplement) &&
+				sameMaclawLLMProfileProviderID(previous.CodingImplement.ProviderID, profiles.Coding.ProviderID, providers) {
+				previousCodingID = previous.CodingImplement.ProviderID
+			}
 		}
 		if err := requireTested("coding", profiles.Coding.ProviderID, previousCodingID); err != nil {
 			return err
@@ -3627,6 +3635,22 @@ func (a *App) QuickSaveMaclawLLMProfile(profile, providerID, model, revision str
 	case maclawLLMProfileCoding:
 		if !maclawLLMProfileAssigned(profiles.CodingImplement) {
 			return MaclawLLMProfilePanelState{}, fmt.Errorf("coding profile follows assistant; change it in LLM settings")
+		}
+		// A quick coding switch latches a following review row: the review
+		// model is pinned at the pair it was already resolving to (the
+		// outgoing coding pair), so switching the coding model never moves
+		// the review model with it. The assignment panel's follow checkbox
+		// re-enables the follow. A review row that is already pinned stays
+		// untouched. The latch needs a complete outgoing pair — every stored
+		// state already guarantees one, but maclawLLMProfileAssigned is an
+		// either-side check, so spell both sides out.
+		if profiles.Coding.InheritAssistant &&
+			strings.TrimSpace(profiles.CodingImplement.ProviderID) != "" &&
+			strings.TrimSpace(profiles.CodingImplement.Model) != "" {
+			profiles.Coding = corelib.MaclawLLMProfile{
+				ProviderID: profiles.CodingImplement.ProviderID,
+				Model:      profiles.CodingImplement.Model,
+			}
 		}
 		profiles.CodingImplement.ProviderID = providerID
 		profiles.CodingImplement.Model = model

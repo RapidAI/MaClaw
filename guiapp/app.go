@@ -9866,6 +9866,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.SetCodingAdvisorEnabled(v)
+		case "coding_final_review_enabled":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.SetCodingFinalReviewEnabled(v)
 		case "acp_host_enabled":
 			v, err := boolField(key, value)
 			if err != nil {

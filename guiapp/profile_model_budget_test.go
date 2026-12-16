@@ -47,7 +47,7 @@ func TestProfileModelCallSitesClaimTheDailyBudgetFirst(t *testing.T) {
 	if _, err := app.bubaoProfileRankCandidates(context.Background(), corelib.MaclawLLMConfig{}, candidates, bubaoProfileHumanFacts{}); err == nil {
 		t.Fatal("the ranking called the model without asking for the daily budget")
 	}
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	if _, _, err := app.bubaoProfileAskWithPool(context.Background(), corelib.MaclawLLMConfig{}, profile, nil, nil, bubaoProfileHumanGuards{}); err == nil {
 		t.Fatal("the suggestion called the model without asking for the daily budget")
 	}
@@ -143,7 +143,7 @@ func TestProfileRankingRefusedByTheBudgetKeepsTheSuggestions(t *testing.T) {
 	t.Setenv(user.ProfileModeEnvVar, "on")
 	withProfileModelCallGate(t, false)
 
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	pool, order, calls := app.bubaoProfileCandidatePool(context.Background(), corelib.MaclawLLMConfig{}, profile)
 	if len(pool) == 0 {
 		t.Fatal("no candidates: the profile-driven layer lost its pool")

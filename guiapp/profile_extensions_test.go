@@ -305,7 +305,7 @@ func TestBubaoProfileSedimentRespectsUserClearedDimensionAndValueTombstone(t *te
 	staleProfile := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "报表工具", Path: "d:/work/报表工具", Kind: "coding_dev", Artifacts: []string{"a.pdf"}, HasOutput: true, LastActivity: now.Add(-10 * time.Minute).Format(time.RFC3339)},
 		{Name: "论文初稿", Path: "d:/work/论文初稿", Kind: "coding_dev", Artifacts: []string{"b.md"}, HasOutput: true, LastActivity: now.Add(-5 * time.Minute).Format(time.RFC3339)},
-	})
+	}, "")
 	if written := app.bubaoProfileSedimentHumanLayer(staleProfile); written == 0 {
 		t.Fatal("initial sedimentation should write delivery_preferences")
 	}
@@ -331,7 +331,7 @@ func TestBubaoProfileSedimentRespectsUserClearedDimensionAndValueTombstone(t *te
 	newerProfile := bubaoProfileBuild([]BubaoProfileProject{
 		{Name: "新报表", Path: "d:/work/新报表", Kind: "coding_dev", Artifacts: []string{"c.pdf"}, HasOutput: true, LastActivity: now.Add(10 * time.Minute).Format(time.RFC3339)},
 		{Name: "新论文", Path: "d:/work/新论文", Kind: "coding_dev", Artifacts: []string{"d.md"}, HasOutput: true, LastActivity: now.Add(12 * time.Minute).Format(time.RFC3339)},
-	})
+	}, "")
 	if written := app.bubaoProfileSedimentHumanLayer(newerProfile); written == 0 {
 		t.Fatal("newer project activity after clear should be allowed to sediment")
 	}

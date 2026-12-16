@@ -3723,7 +3723,11 @@ func (c *remoteCodingCallbacks) LLMRequestContext(iteration int) (context.Contex
 		loopCtx = c.agent.loopCtx
 		executionCtx = c.agent.executionCtx
 	}
-	ctx, finish, err := codingLoopLLMRequestContext(executionCtx, loopCtx, "remote-coding-subagent", iteration)
+	role := codingModelRoleCoding
+	if c != nil && c.agent != nil && (c.agent.cfg.RouteSource == codingReviewModelRoute || c.agent.reviewModelLocked) {
+		role = codingModelRoleReview
+	}
+	ctx, finish, err := codingLoopLLMRequestContextWithRole(executionCtx, loopCtx, "remote-coding-subagent", role, "", iteration)
 	if err != nil {
 		return nil, nil, err
 	}

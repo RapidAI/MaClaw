@@ -50,6 +50,9 @@ var ErrDesktopQueueFull = errors.New("这个 MBot 排队的事已经满了。")
 type desktopQueueItem struct {
 	ClientMessageID string `json:"client_message_id"`
 	Content         string `json:"content"`
+	// Lang is the operator's interface tag the original request carried, so
+	// a replayed item answers in the same language it was parked in.
+	Lang            string `json:"lang,omitempty"`
 	Phase           string `json:"phase,omitempty"`
 	ContinueSession string `json:"continue_session,omitempty"`
 	Kind            string `json:"kind,omitempty"`
@@ -836,6 +839,7 @@ func (s *Service) parkOfflineNodeMessage(ctx context.Context, admit bool, tenant
 	pos, err := s.enqueueDesktopMessage(tenantID, userID, botID, desktopQueueItem{
 		ClientMessageID: clientMessageID,
 		Content:         content,
+		Lang:            desktopLangOf(ctx),
 		Phase:           phase,
 		ContinueSession: continueSession,
 		Kind:            "new",
@@ -1113,7 +1117,7 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 	// parks behind a held keyboard). Without this gate a "new" item would
 	// start a parallel run on the same display the person still holds.
 	if (kind == "" || kind == "new") && s.personHasBotKeyboard(tenantID, userID, botID) {
-		heldAck := desktopHeldReply(item.Content)
+		heldAck := desktopHeldReply(item.Lang, item.Content)
 		if strings.TrimSpace(item.Ack) != "" {
 			heldAck = heldAck + "\n" + strings.TrimSpace(item.Ack)
 		}

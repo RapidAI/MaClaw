@@ -32,7 +32,7 @@ func TestProfileHumanCardReplacesTheMachineLine(t *testing.T) {
 		WorkPatterns: []string{"反复做的同类活适合交出去"},
 		Delivery:     []string{"产出清一色是文档"},
 	}
-	got := bubaoProfileHumanCardHabits(facts, machine)
+	got := bubaoProfileHumanCardHabits(facts, machine, "")
 	if !profileHumanCardHas(got, "反复做的同类活适合交出去") {
 		t.Fatalf("人层的结论没上卡：%v", got)
 	}
@@ -63,7 +63,7 @@ func TestProfileHumanCardReplacesTheMachineLine(t *testing.T) {
 func TestProfileHumanCardAddsTheCrossDeviceConclusion(t *testing.T) {
 	machine := []string{"你反复在做同一类活：写代码的活儿"}
 	facts := bubaoProfileHumanFacts{Delivery: []string{"产出清一色是文档"}}
-	got := bubaoProfileHumanCardHabits(facts, machine)
+	got := bubaoProfileHumanCardHabits(facts, machine, "")
 	if !profileHumanCardHas(got, "你的产出清一色是文档") {
 		t.Fatalf("跨端结论没补上：%v", got)
 	}
@@ -77,7 +77,7 @@ func TestProfileHumanCardAddsTheCrossDeviceConclusion(t *testing.T) {
 func TestProfileHumanCardKeepsTheMachineLineOnConflict(t *testing.T) {
 	machine := []string{"你的产出清一色是文档（docx）"}
 	facts := bubaoProfileHumanFacts{Delivery: []string{"产出以工程件为主"}}
-	got := bubaoProfileHumanCardHabits(facts, machine)
+	got := bubaoProfileHumanCardHabits(facts, machine, "")
 	if !profileHumanCardHas(got, "你的产出清一色是文档（docx）") {
 		t.Fatalf("两边说的不是一回事时该留机层那句：%v", got)
 	}
@@ -93,7 +93,7 @@ func TestProfileHumanCardKeepsTheMachineLineOnConflict(t *testing.T) {
 func TestProfileHumanCardSkipsAmbiguousHumanValues(t *testing.T) {
 	machine := []string{"你反复在做同一类活：写代码的活儿"}
 	facts := bubaoProfileHumanFacts{Delivery: []string{"产出清一色是文档", "产出以工程件为主"}}
-	got := bubaoProfileHumanCardHabits(facts, machine)
+	got := bubaoProfileHumanCardHabits(facts, machine, "")
 	if len(got) != len(machine) {
 		t.Fatalf("人层自相矛盾时不该渲染：%v", got)
 	}
@@ -106,7 +106,7 @@ func TestProfileHumanCardIgnoresUserWrittenValues(t *testing.T) {
 		WorkPatterns: []string{"先跑通"},
 		Delivery:     []string{"PDF", "Excel", "我的产出清一色是文档"},
 	}
-	got := bubaoProfileHumanCardHabits(facts, machine)
+	got := bubaoProfileHumanCardHabits(facts, machine, "")
 	if len(got) != len(machine) {
 		t.Fatalf("用户自己写的话不该改卡：%v", got)
 	}
@@ -139,7 +139,7 @@ func TestProfileHumanCardStaysEmptyInShadowMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	before := append([]string(nil), profile.Habits...)
 	app.bubaoProfileApplyHumanCard(&profile)
 	if len(profile.Habits) != len(before) {
@@ -167,7 +167,7 @@ func TestProfileHumanCardReachesTheCardInOnMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	app.bubaoProfileApplyHumanCard(&profile)
 	if !profileHumanCardHas(profile.Habits, "你的产出清一色是文档") {
 		t.Fatalf("人层渲染没上卡：%v", profile.Habits)
@@ -215,12 +215,12 @@ func TestBubaoProfileCardRendersTheHumanLayer(t *testing.T) {
 
 // 守门一条都没放松：人层渲染之后，规则建议的依据仍然接得上。
 func TestProfileHumanCardKeepsTheGroundingGuard(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	facts := bubaoProfileHumanFacts{
 		WorkPatterns: []string{"反复做的同类活适合交出去"},
 		Delivery:     []string{"产出清一色是文档"},
 	}
-	profile.Habits = bubaoProfileHumanCardHabits(facts, profile.Habits)
+	profile.Habits = bubaoProfileHumanCardHabits(facts, profile.Habits, "")
 	profile.Facts = bubaoProfileFactLines(profile)
 	for _, suggestion := range bubaoProfileSuggestionsFromRules(profile) {
 		project, ok := bubaoProfileProjectFor(suggestion, profile)

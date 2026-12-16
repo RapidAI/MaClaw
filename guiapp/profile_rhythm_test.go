@@ -72,7 +72,7 @@ func TestProfileRhythmSlotPicksTheMostSpecific(t *testing.T) {
 
 // 协作节奏只改措辞：推荐哪一类活、哪个项目、标题与依据一个字都不变。
 func TestProfileRhythmOnlyChangesTheWording(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	plain := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{}, "")
 	night := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{Rhythm: []string{"晚上"}}, "")
 	if len(plain) != 1 || len(night) != 1 {
@@ -95,7 +95,7 @@ func TestProfileRhythmOnlyChangesTheWording(t *testing.T) {
 
 // 协作节奏**不放松任何一道守门**：改完的句子仍不是空壳、仍不漏机器词。
 func TestProfileRhythmKeepsTheGuards(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	night := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{Rhythm: []string{"晚上"}}, "")
 	if len(night) != 1 {
 		t.Fatalf("规则兜底没有出建议：%+v", night)
@@ -115,14 +115,14 @@ func TestProfileRhythmAloneDoesNotEnableTheProfileLayer(t *testing.T) {
 	if !facts.empty() {
 		t.Fatal("只有协作节奏时不该算画像有内容")
 	}
-	if candidates := bubaoProfileProfileCandidates(bubaoProfileBuild(testProfileProjects()), facts, ""); len(candidates) != 0 {
+	if candidates := bubaoProfileProfileCandidates(bubaoProfileBuild(testProfileProjects(), ""), facts, ""); len(candidates) != 0 {
 		t.Fatalf("只有协作节奏时不该出人层候选：%+v", candidates)
 	}
 }
 
 // 欢迎页那张卡走的是同一套措辞（§9.3 路径二：不许只改一处）。
 func TestProfileRhythmReachesTheWelcomeCard(t *testing.T) {
-	profile := bubaoProfileBuild(testProfileProjects())
+	profile := bubaoProfileBuild(testProfileProjects(), "")
 	plain := bubaoProfileTaskCardsForProjects(profile, profile.Projects, "自动化流程", nil, bubaoProfileHumanTone{}, "")
 	// 先确认这条用例本身成立：欢迎页确实有排期那一类的卡片。
 	scheduled := 0

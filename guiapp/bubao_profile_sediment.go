@@ -77,7 +77,7 @@ func bubaoProfileSedimentValues(profile BubaoUserProfile) []bubaoProfileSediment
 	// 没有它再看开工比收尾多不多。
 	// 沉淀的是「这个人是否在重复做同类活」，与那件活是否已经排了定时
 	// 任务无关，所以用不过滤 Scheduled 的真重复判据。
-	if len(bubaoProfileRealRepeats(profile.Projects)) > 0 {
+	if len(bubaoProfileRealRepeats(profile.Projects, profile.Lang)) > 0 {
 		out = append(out, bubaoProfileSedimentValue{
 			dimension: user.DimensionWorkPatterns,
 			value:     "反复做的同类活适合交出去",

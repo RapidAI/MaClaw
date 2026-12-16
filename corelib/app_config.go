@@ -671,6 +671,10 @@ type AppConfig struct {
 	// Nil or false means off: the advisor spends the review slot on a second
 	// model call, so it stays an explicit operator choice.
 	CodingAdvisorEnabled *bool `json:"coding_advisor_enabled,omitempty"`
+	// CodingFinalReviewEnabled turns on the host-triggered post-turn review on
+	// the review slot. Nil or false means off (gray rollout default). A review
+	// is advisory only: it never blocks delivery or grants permission.
+	CodingFinalReviewEnabled *bool `json:"coding_final_review_enabled,omitempty"`
 	// ACP Mode B: GUI hosts industry ACP so VS Code programming agents use the
 	// desktop AI assistant. Nil means default enabled. Port 0 = ephemeral bind.
 	AcpHostEnabled *bool `json:"acp_host_enabled,omitempty"`
@@ -2728,6 +2732,20 @@ func (c *AppConfig) IsCodingAdvisorEnabled() bool {
 // SetCodingAdvisorEnabled sets the CodingAdvisorEnabled pointer field.
 func (c *AppConfig) SetCodingAdvisorEnabled(v bool) {
 	c.CodingAdvisorEnabled = &v
+}
+
+// IsCodingFinalReviewEnabled reports whether finished coding turns may run a
+// host-triggered review on the review slot. The product default is off.
+func (c *AppConfig) IsCodingFinalReviewEnabled() bool {
+	if c == nil || c.CodingFinalReviewEnabled == nil {
+		return false
+	}
+	return *c.CodingFinalReviewEnabled
+}
+
+// SetCodingFinalReviewEnabled sets the CodingFinalReviewEnabled pointer field.
+func (c *AppConfig) SetCodingFinalReviewEnabled(v bool) {
+	c.CodingFinalReviewEnabled = &v
 }
 
 // IsAcpHostEnabled returns whether Mode B ACP host should run.

@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -3381,11 +3383,13 @@ func (h *IMMessageHandler) resolveCodingWorkbenchTasksWithDecision(
 	// User-written steps and the host's own fallback stay as they are: the
 	// fallback exists to avoid another model wait. Each fix is reviewed on
 	// the next round, so the copy shown to the user is one a review judged.
+	selfReview := codingPlanSelfReviewOutcome{Verdict: codingReviewVerdictSkipped}
 	if modelPlan && h.codingPlanSelfReviewConfigured(userID) && (planMode == codingPlanModeAuto || planMode == codingPlanModeApprove) {
 		if onProgress != nil {
 			onProgress("正在复审规划，通过后再交给你确认")
 		}
-		reviewed, _ := h.selfReviewCodingPlan(userID, goalText, projectPath, tasks, 0)
+		reviewed, _, outcome := h.selfReviewCodingPlanDetailed(userID, goalText, projectPath, tasks, 0)
+		selfReview = outcome
 		reviewed = finalizeCodingWorkbenchTasks(reviewed, goalText)
 		reviewed = softenExploreOnlyPlanDeps(reviewed)
 		if len(reviewed) > codingWorkbenchPlanMaxTasks {
@@ -3397,6 +3401,9 @@ func (h *IMMessageHandler) resolveCodingWorkbenchTasksWithDecision(
 	}
 	// Always rebuild markdown after finalize so indices/deps match execution.
 	planMarkdown = formatCodingWorkbenchPlanMarkdown(goalText, tasks)
+	if banner := codingPlanSelfReviewBanner(selfReview); banner != "" {
+		planMarkdown = banner + "\n\n" + planMarkdown
+	}
 	// Single sticky write: execution plan + seed session goal when empty.
 	if userID != "" {
 		sessionSeed := ""
@@ -3437,6 +3444,49 @@ func (h *IMMessageHandler) resolveCodingWorkbenchTasksWithDecision(
 	}
 	log.Printf("[coding-plan] multi-step plan user=%s steps=%d", userID, len(tasks))
 	return tasks, planMarkdown, true
+}
+
+// codingTaskKind normalizes a task contract; an empty or unknown kind is the
+// legacy implement posture.
+func codingTaskKind(task *TaskItem) string {
+	if task == nil {
+		return v2.TaskKindImplement
+	}
+	if kind := v2.NormalizeTaskKind(task.Kind); kind != "" {
+		return kind
+	}
+	return v2.TaskKindImplement
+}
+
+// codingTaskIsReadOnlyKind reports the steps the host must run read-only.
+func codingTaskIsReadOnlyKind(task *TaskItem) bool {
+	if task == nil || strings.TrimSpace(task.Kind) == "" {
+		return false
+	}
+	kind := v2.NormalizeTaskKind(task.Kind)
+	return kind == v2.TaskKindExplore || kind == v2.TaskKindReview
+}
+
+// codingPlanSelfReviewBanner is the approve-card notice for the self-review
+// verdict. A same-model pass is only a self check; a review that did not pass
+// is shown instead of silently releasing the plan as if it had passed.
+func codingPlanSelfReviewBanner(out codingPlanSelfReviewOutcome) string {
+	if out.SameModel && out.Verdict == codingReviewVerdictSelfCheck {
+		model := strings.TrimSpace(out.Model)
+		if model == "" {
+			model = "review 模型"
+		}
+		return "> 同款自审：审查模型与编码模型相同（" + model + "），结果仅作自检，不计独立复核。"
+	}
+	if out.notPassed() {
+		model := strings.TrimSpace(out.Model)
+		if model == "" {
+			model = "review 模型"
+		}
+		return fmt.Sprintf("> ⚠ 自审未通过：%s 在 %d 轮内未通过审查（问题 %d 条）。请检查步骤后再采用或退回修改。",
+			model, out.Rounds, out.Issues)
+	}
+	return ""
 }
 
 // extractUserProvidedCodingPlan parses an explicit multi-step list from the user
@@ -3505,23 +3555,39 @@ Rules:
 - If the request is already a single trivial change, return exactly one step.
 
 Preferred JSON schema:
-{"steps":[{"title":"...","description":"...","files":["relative/path.go"],"depends_on":[1]}]}
+{"steps":[{"title":"...","description":"...","kind":"explore|implement|verify|review","files":["relative/path.go"],"depends_on":[1]}]}
+kind is the step role contract and is REQUIRED for every step:
+- "explore": read-only reconnaissance (read/search/list only, no edits, no writes)
+- "implement": write code or files (default when omitted)
+- "verify": run commands/tests/builds to verify behavior (no source edits)
+- "review": read-only review of changes against the request
 depends_on uses 1-based step indices and is optional.
-files is mandatory for a write-capable step. It must list every intended
+files is mandatory for an implement/verify step. It must list every intended
 project-relative file; use a trailing slash only for an explicit directory
-claim. Omit files for read-only exploration. Do not use absolute paths,
+claim. Omit files for explore/review. Do not use absolute paths,
 wildcards, or vague placeholders.
 
 Alternatively Markdown:
 ### T1: title
+类型: explore
 描述: ...
 ### T2: title
+类型: implement
 描述: ...
 依赖: T1
 ...`
 
 	system = agent.AppendResponseLanguageRules(system, h.promptResponseLanguage(nil))
-	raw := h.callLightweightLLM(cfg, system, ctxBuilder.String(), 45)
+	layer := h.codingRoleLayer(userID, codingModelRoleReview)
+	log.Printf("[coding-role] task=- kind=plan role=review layer=%s model=%s same_model=%t caller=%q result=ok",
+		layer, strings.TrimSpace(cfg.Model), !h.codingRolesDistinct(userID), "coding-plan")
+	planCtx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{
+		Caller:  "coding-plan",
+		OwnerID: strings.TrimSpace(userID),
+		Role:    codingModelRoleReview,
+		Layer:   layer,
+	})
+	raw := h.callLightweightLLMWithAttemptsCtx(planCtx, cfg, system, ctxBuilder.String(), 45, 2)
 	if strings.TrimSpace(raw) == "" {
 		return "", nil
 	}
@@ -3540,6 +3606,7 @@ type codingWorkbenchPlanJSON struct {
 type codingWorkbenchPlanStepJSON struct {
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
+	Kind        string   `json:"kind"`
 	Files       []string `json:"files"`
 	DependsOn   []int    `json:"depends_on"`
 }
@@ -3632,6 +3699,7 @@ func stepsJSONToTasks(steps []codingWorkbenchPlanStepJSON) []*v2.TaskItem {
 			Index:       len(out) + 1,
 			Title:       title,
 			Description: desc,
+			Kind:        v2.NormalizeTaskKind(s.Kind),
 			Files:       append([]string(nil), s.Files...),
 			DependsOn:   deps,
 		})
@@ -3661,6 +3729,7 @@ func sanitizeParsedCodingTasks(tasks []*v2.TaskItem) []*v2.TaskItem {
 			Index:       len(out) + 1,
 			Title:       title,
 			Description: desc,
+			Kind:        v2.NormalizeTaskKind(t.Kind),
 			Files:       t.Files,
 			DependsOn:   append([]int(nil), t.DependsOn...),
 		})
@@ -3697,6 +3766,7 @@ func finalizeCodingWorkbenchTasks(tasks []*v2.TaskItem, userText string) []*v2.T
 			Index:       len(out) + 1,
 			Title:       title,
 			Description: desc,
+			Kind:        v2.NormalizeTaskKind(t.Kind),
 			Files:       append([]string(nil), t.Files...),
 			DependsOn:   append([]int(nil), t.DependsOn...),
 		})
@@ -3749,40 +3819,64 @@ func finalizeCodingWorkbenchTasks(tasks []*v2.TaskItem, userText string) []*v2.T
 // softenExploreOnlyPlanDeps removes sequential chain deps between consecutive
 // explore/read-only steps so TaskRunner can schedule them in a parallel wave.
 // Implement/verify steps keep their depends_on chain.
+// codingTaskInferExplore is the legacy title/description heuristic used when
+// a plan has no explicit kind. Its result is written back to TaskItem.Kind.
+func codingTaskInferExplore(t *v2.TaskItem) bool {
+	if t == nil {
+		return false
+	}
+	// Prefer title only: Description often includes "## Overall request" with
+	// implement/build words from the user goal that would false-negative.
+	title := strings.ToLower(strings.TrimSpace(t.Title))
+	desc := strings.ToLower(strings.TrimSpace(t.Description))
+	if i := strings.Index(desc, "\n\n## overall request"); i >= 0 {
+		desc = strings.TrimSpace(desc[:i])
+	}
+	blob := title + " " + desc
+	// Exclude implement/verify keywords first.
+	for _, kw := range []string{
+		"implement", "实现", "编码", "fix", "修复", "write", "edit",
+		"verify", "test", "build", "验证", "测试", "构建", "编译", "验收",
+	} {
+		if strings.Contains(blob, kw) {
+			return false
+		}
+	}
+	for _, kw := range []string{
+		"explor", "探查", "定位", "map ", "read", "阅读", "survey", "定位代码",
+		"了解", "分析现状", "inspect", "locate",
+	} {
+		if strings.Contains(blob, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// softenExploreOnlyPlanDeps normalizes every step kind (validating the
+// contract, writing the inferred kind back when missing), then removes
+// sequential chain deps between consecutive explore steps so TaskRunner can
+// schedule them in a parallel wave. Implement/verify steps keep their chain.
 func softenExploreOnlyPlanDeps(tasks []*v2.TaskItem) []*v2.TaskItem {
+	for _, t := range tasks {
+		if t == nil {
+			continue
+		}
+		kind := v2.NormalizeTaskKind(t.Kind)
+		if kind == "" {
+			if codingTaskInferExplore(t) {
+				kind = v2.TaskKindExplore
+			} else {
+				kind = v2.TaskKindImplement
+			}
+		}
+		t.Kind = kind
+	}
 	if len(tasks) < 2 {
 		return tasks
 	}
 	isExplore := func(t *v2.TaskItem) bool {
-		if t == nil {
-			return false
-		}
-		// Prefer title only: Description often includes "## Overall request" with
-		// implement/build words from the user goal that would false-negative.
-		title := strings.ToLower(strings.TrimSpace(t.Title))
-		desc := strings.ToLower(strings.TrimSpace(t.Description))
-		if i := strings.Index(desc, "\n\n## overall request"); i >= 0 {
-			desc = strings.TrimSpace(desc[:i])
-		}
-		blob := title + " " + desc
-		// Exclude implement/verify keywords first.
-		for _, kw := range []string{
-			"implement", "实现", "编码", "fix", "修复", "write", "edit",
-			"verify", "test", "build", "验证", "测试", "构建", "编译", "验收",
-		} {
-			if strings.Contains(blob, kw) {
-				return false
-			}
-		}
-		for _, kw := range []string{
-			"explor", "探查", "定位", "map ", "read", "阅读", "survey", "定位代码",
-			"了解", "分析现状", "inspect", "locate",
-		} {
-			if strings.Contains(blob, kw) {
-				return true
-			}
-		}
-		return false
+		return t != nil && v2.NormalizeTaskKind(t.Kind) == v2.TaskKindExplore
 	}
 	for i := 1; i < len(tasks); i++ {
 		if tasks[i] == nil || tasks[i-1] == nil {
@@ -3853,6 +3947,11 @@ func formatCodingPlanStepsMarkdown(tasks []*v2.TaskItem) string {
 		}
 		title := strings.TrimSpace(t.Title)
 		b.WriteString(fmt.Sprintf("### T%d: %s\n", t.Index, title))
+		if kind := v2.NormalizeTaskKind(t.Kind); kind != "" {
+			b.WriteString("类型: ")
+			b.WriteString(kind)
+			b.WriteString("\n")
+		}
 		if d := planStepDescriptionForDisplay(t.Description, title); d != "" {
 			b.WriteString("描述: ")
 			b.WriteString(d)

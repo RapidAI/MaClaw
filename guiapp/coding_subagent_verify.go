@@ -2618,11 +2618,19 @@ func selectCMakeVerifyCommand(projectPath string, tools hostBuildTools) string {
 		return ""
 	}
 	cmakePath, makeProgram := readCMakeCacheTools(buildDir)
+	// A multi-config generator (Visual Studio, Xcode, Ninja Multi-Config) has
+	// no single build type and defaults to Debug. A tree configured with only
+	// some configurations (CMAKE_CONFIGURATION_TYPES=Release) fails with
+	// MSB8013 when --config is omitted, even though the agent just built it.
+	configArg := ""
+	if config := cmakeMultiConfigType(buildDir); config != "" {
+		configArg = " --config " + shellQuoteVerifyToken(config)
+	}
 	if cmakePath != "" {
-		return quoteVerifyExecutable(cmakePath) + " --build build"
+		return quoteVerifyExecutable(cmakePath) + " --build build" + configArg
 	}
 	if cmake := existingExecutable(tools.cmake); cmake != "" {
-		return quoteVerifyExecutable(cmake) + " --build build"
+		return quoteVerifyExecutable(cmake) + " --build build" + configArg
 	}
 	if cmd := commandForCacheBuildTool(buildDir, makeProgram); cmd != "" {
 		return cmd
@@ -2702,6 +2710,53 @@ func existingExecutable(path string) string {
 		return ""
 	}
 	return path
+}
+
+// cmakeMultiConfigType returns the configuration to pass to
+// `cmake --build --config` for a multi-config build tree, or "" for a
+// single-config tree (Makefiles, Ninja) which has no configuration choice.
+// CMAKE_CONFIGURATION_TYPES is written to the cache only by multi-config
+// generators. Release is preferred when the tree lists several, matching
+// the configuration installers ship and coding agents usually build.
+func cmakeMultiConfigType(buildDir string) string {
+	data, err := os.ReadFile(filepath.Join(buildDir, "CMakeCache.txt"))
+	if err != nil {
+		return ""
+	}
+	raw := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		name, _, _ := strings.Cut(key, ":")
+		if name == "CMAKE_CONFIGURATION_TYPES" {
+			raw = value
+			break
+		}
+	}
+	var types []string
+	for _, item := range strings.Split(raw, ";") {
+		item = strings.Trim(strings.TrimSpace(item), `"'`)
+		if item != "" {
+			types = append(types, item)
+		}
+	}
+	if len(types) == 0 {
+		return ""
+	}
+	for _, want := range []string{"Release", "RelWithDebInfo", "MinSizeRel", "Debug"} {
+		for _, got := range types {
+			if strings.EqualFold(got, want) {
+				return got
+			}
+		}
+	}
+	return types[0]
 }
 
 func readCMakeCacheTools(buildDir string) (cmakePath, makeProgram string) {

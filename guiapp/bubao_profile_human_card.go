@@ -40,29 +40,43 @@ const (
 //
 // 两句都是现成的：人层那句是 §19.35 沉淀的固定措辞，卡上那句是机层算出来
 // 的那一句 —— 同一件事，两种声音。
+//
+// value 是人层里的原话（沉淀值，跨端的**数据键**，恒为中文）；prefix 是
+// 机层那一句在**各界面语言**下的开头 —— 顶掉的是它；text 是渲染到卡上的
+// 那句话（跟界面语言）。
 var bubaoProfileHumanShapeLines = []struct {
-	// value 是人层里的原话。
 	value string
-	// shape 是它说的是哪一种形状。
 	shape string
-	// text 是渲染到卡上的那句话。
-	text string
+	zh    string
+	hant  string
+	en    string
 }{
-	{value: "产出清一色是文档", shape: bubaoProfileShapeDocs, text: "你的产出清一色是文档"},
-	{value: "产出以工程件为主", shape: bubaoProfileShapeCode, text: "你的产出以工程件为主"},
+	{value: "产出清一色是文档", shape: bubaoProfileShapeDocs,
+		zh: "你的产出清一色是文档", hant: "你的產出清一色是文件", en: "Your output is all documents"},
+	{value: "产出以工程件为主", shape: bubaoProfileShapeCode,
+		zh: "你的产出以工程件为主", hant: "你的產出以工程件為主", en: "Your output is mostly engineering files"},
 }
 
 // bubaoProfileHumanWorkLines 是人层「办事偏好」里能渲染成卡上那一行的结论。
 //
 // 每一句都是**模式级**的（脱名的）：说的是「这个人怎么干活」，跨端可用。
-// prefix 是机层那一句的开头 —— 顶掉的是它。
+// prefix 是机层那一句在**各界面语言**下的开头 —— 顶掉的是它，必须与
+// bubaoProfileHabits 在该语言下的句首一字不差。
 var bubaoProfileHumanWorkLines = []struct {
-	value  string
-	prefix string
-	text   string
+	value      string
+	zhPrefix   string
+	hantPrefix string
+	enPrefix   string
+	zhText     string
+	hantText   string
+	enText     string
 }{
-	{value: "反复做的同类活适合交出去", prefix: "你反复在做同一类活", text: "反复做的同类活适合交出去"},
-	{value: "开工多于收尾，先把手头开了的收掉", prefix: "这几个项目里只有", text: "开工多于收尾，先把手头开了的收掉"},
+	{value: "反复做的同类活适合交出去",
+		zhPrefix: "你反复在做同一类活", hantPrefix: "你反覆在做同一類活", enPrefix: "You keep repeating the same kind of work",
+		zhText: "反复做的同类活适合交出去", hantText: "反覆做的同類活適合交出去", enText: "The same kind of work keeps repeating — that part is worth handing off"},
+	{value: "开工多于收尾，先把手头开了的收掉",
+		zhPrefix: "这几个项目里只有", hantPrefix: "這幾個專案裡只有", enPrefix: "Only ",
+		zhText: "开工多于收尾，先把手头开了的收掉", hantText: "開工多於收尾，先把手頭開了的收掉", enText: "More opened than finished — close what you already opened first"},
 }
 
 // bubaoProfileDropStaleRepeatWorkPatterns 去掉旧沉淀留下来的「反复做的同类活」结论。
@@ -134,9 +148,13 @@ func bubaoProfileHumanValuePresent(values []string, want string) bool {
 //
 // 人层维度是唯一真相源（§9.3 路径三）：人层有对应结论时，卡上那一条说人层
 // 的话 —— 同一件事卡上不能说两遍，所以是**顶掉**机层那一行。
-func bubaoProfileHumanCardHabits(facts bubaoProfileHumanFacts, habits []string) []string {
-	out := bubaoProfileHumanShapeHabit(facts, habits)
-	return bubaoProfileHumanWorkHabit(facts, out)
+//
+// lang 是操作者的界面语言（空 = 维持今天的中文）：机层那一句的认法（prefix）
+// 与人层那一句的写法（text）都跟卡上其它文案同一种语言；沉淀值（value）
+// 恒为中文，是数据键，不参与语言。
+func bubaoProfileHumanCardHabits(facts bubaoProfileHumanFacts, habits []string, lang string) []string {
+	out := bubaoProfileHumanShapeHabit(facts, habits, lang)
+	return bubaoProfileHumanWorkHabit(facts, out, lang)
 }
 
 // bubaoProfileHumanShapeHabit 渲染人层「交付偏好」里的产出形态结论。
@@ -147,7 +165,7 @@ func bubaoProfileHumanCardHabits(facts bubaoProfileHumanFacts, habits []string) 
 //
 // 机层没有那一条（产出是混的）时，人层那条**补进去**：换个机器，本机还没
 // 攒够证据，人层那条跨端结论照样该在卡上。
-func bubaoProfileHumanShapeHabit(facts bubaoProfileHumanFacts, habits []string) []string {
+func bubaoProfileHumanShapeHabit(facts bubaoProfileHumanFacts, habits []string, lang string) []string {
 	humanShape := ""
 	humanText := ""
 	for _, line := range bubaoProfileHumanShapeLines {
@@ -159,7 +177,7 @@ func bubaoProfileHumanShapeHabit(facts bubaoProfileHumanFacts, habits []string) 
 			return habits
 		}
 		humanShape = line.shape
-		humanText = line.text
+		humanText = bubaoProfileHumanLineForLang(line.zh, line.hant, line.en, lang)
 	}
 	if humanShape == "" {
 		return habits
@@ -167,9 +185,9 @@ func bubaoProfileHumanShapeHabit(facts bubaoProfileHumanFacts, habits []string) 
 	machineShape := ""
 	for _, habit := range habits {
 		switch {
-		case strings.HasPrefix(habit, "你的产出清一色是文档"):
+		case bubaoProfileHabitStartsWith(habit, lang, "你的产出清一色是文档", "你的產出清一色是文件", "Your output is all documents"):
 			machineShape = bubaoProfileShapeDocs
-		case strings.HasPrefix(habit, "你的产出都是工程件"):
+		case bubaoProfileHabitStartsWith(habit, lang, "你的产出都是工程件", "你的產出都是工程件", "Your output is all engineering files"):
 			machineShape = bubaoProfileShapeCode
 		}
 	}
@@ -178,8 +196,8 @@ func bubaoProfileHumanShapeHabit(facts bubaoProfileHumanFacts, habits []string) 
 		return habits
 	}
 	return bubaoProfileReplaceHabit(habits, humanText, []string{
-		"你的产出清一色是文档",
-		"你的产出都是工程件",
+		bubaoProfileHumanLineForLang("你的产出清一色是文档", "你的產出清一色是文件", "Your output is all documents", lang),
+		bubaoProfileHumanLineForLang("你的产出都是工程件", "你的產出都是工程件", "Your output is all engineering files", lang),
 	})
 }
 
@@ -191,13 +209,15 @@ func bubaoProfileHumanShapeHabit(facts bubaoProfileHumanFacts, habits []string) 
 // 人层「办事偏好」里那几句**回流措辞**（「先把手上这些收尾」等）不进这里：
 // 那是「该干什么」，机层那句倾向说的就是这件事 —— 换掉它等于把倾向行拆了
 // （守门层的依据母题从倾向行来）。
-func bubaoProfileHumanWorkHabit(facts bubaoProfileHumanFacts, habits []string) []string {
+func bubaoProfileHumanWorkHabit(facts bubaoProfileHumanFacts, habits []string, lang string) []string {
 	out := habits
 	for _, line := range bubaoProfileHumanWorkLines {
 		if !bubaoProfileHumanValuePresent(facts.WorkPatterns, line.value) {
 			continue
 		}
-		out = bubaoProfileReplaceHabit(out, line.text, []string{line.prefix})
+		out = bubaoProfileReplaceHabit(out, bubaoProfileHumanLineForLang(line.zhText, line.hantText, line.enText, lang), []string{
+			line.zhPrefix, line.hantPrefix, line.enPrefix,
+		})
 	}
 	return out
 }
@@ -232,6 +252,24 @@ func bubaoProfileReplaceHabit(habits []string, text string, prefixes []string) [
 	return out
 }
 
+// bubaoProfileHumanLineForLang 按界面语言取这条卡上文案的写法
+// （蒙文跟英文走，同 bubaoProfileCardUI 的词典边界）。
+func bubaoProfileHumanLineForLang(zh, hant, en, lang string) string {
+	switch normalizeAppLanguageKind(bubaoProfileCardLang(lang)) {
+	case appLanguageZhHant:
+		return hant
+	case appLanguageEnglish, appLanguageMongolian:
+		return en
+	default:
+		return zh
+	}
+}
+
+// bubaoProfileHabitStartsWith 说机层这条习惯行是不是当前界面语言下这个开头。
+func bubaoProfileHabitStartsWith(habit, lang, zh, hant, en string) bool {
+	return strings.HasPrefix(habit, bubaoProfileHumanLineForLang(zh, hant, en, lang))
+}
+
 // bubaoProfileApplyHumanCard 把人层渲染合进那张卡（§9.3 路径三）。
 //
 // 总开关（§18.1）：shadow / off 下画像**不影响推荐** —— 那时一个字都不改，
@@ -243,12 +281,12 @@ func (a *App) bubaoProfileApplyHumanCard(profile *BubaoUserProfile) {
 		return
 	}
 	facts := a.bubaoProfileHumanFacts()
-	if len(bubaoProfileRealRepeats(profile.Projects)) == 0 {
+	if len(bubaoProfileRealRepeats(profile.Projects, profile.Lang)) == 0 {
 		// 旧版本可能把簿记标签当成「反复做的同类活」沉淀进了人层；本机现在
 		// 没有真重复时不让这条旧结论继续顶到卡上、喂给模型。
 		facts.WorkPatterns = bubaoProfileDropStaleRepeatWorkPatterns(facts.WorkPatterns)
 	}
-	habits := bubaoProfileHumanCardHabits(facts, profile.Habits)
+	habits := bubaoProfileHumanCardHabits(facts, profile.Habits, profile.Lang)
 	if bubaoProfileSameHabits(habits, profile.Habits) {
 		return
 	}
