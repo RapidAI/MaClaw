@@ -163,8 +163,12 @@ func TestBuildAnthropicMessagesRequestBodyPassesDeepSeekThinkingBack(t *testing.
 	}
 	result := messages[2].(map[string]interface{})
 	resultBlocks := result["content"].([]interface{})
-	if result["role"] != "user" || resultBlocks[0].(map[string]interface{})["type"] != "tool_result" {
+	toolResultBlock := resultBlocks[0].(map[string]interface{})
+	if result["role"] != "user" || toolResultBlock["type"] != "tool_result" {
 		t.Fatalf("tool result = %#v", result)
+	}
+	if _, hasID := toolResultBlock["id"]; hasID {
+		t.Fatalf("tool_result must not carry non-schema id field: %#v", toolResultBlock)
 	}
 }
 

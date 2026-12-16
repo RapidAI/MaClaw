@@ -59,7 +59,7 @@ func convertToAnthropicMessages(messages []interface{}, passBackThinking bool) A
 			toolCallID, _ := mm["tool_call_id"].(string)
 			content := stringifyOpenAIToolContent(mm["content"])
 			toolResultBlock := map[string]interface{}{
-				"type": "tool_result", "id": "toolrslt_" + toolCallID, "tool_use_id": toolCallID, "content": content,
+				"type": "tool_result", "tool_use_id": toolCallID, "content": content,
 			}
 			merged := false
 			if len(result.Messages) > 0 {

@@ -1076,9 +1076,6 @@ func convertOpenAIToAnthropicMessages(messages []interface{}, passBackThinking, 
 			callID, _ := mm["tool_call_id"].(string)
 			content := stringifyOpenAICompatForwardToolOutput(mm["content"])
 			block := map[string]interface{}{"type": "tool_result", "tool_use_id": callID, "content": content}
-			if callID != "" {
-				block["id"] = "toolrslt_" + callID
-			}
 			if len(result.Messages) > 0 {
 				if last, ok := result.Messages[len(result.Messages)-1].(map[string]interface{}); ok {
 					if role, _ := last["role"].(string); role == "user" {

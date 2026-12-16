@@ -2551,6 +2551,9 @@ func TestOpenAIToAnthropicNormalizesMissingToolCallLinkage(t *testing.T) {
 	if toolResult["tool_use_id"] != callID {
 		t.Fatalf("tool_result tool_use_id = %#v, want %q", toolResult["tool_use_id"], callID)
 	}
+	if _, hasID := toolResult["id"]; hasID {
+		t.Fatalf("tool_result must not carry non-schema id field: %#v", toolResult)
+	}
 	if toolResult["content"] != `{"ok":true}` {
 		t.Fatalf("tool_result content = %#v", toolResult["content"])
 	}

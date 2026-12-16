@@ -1982,6 +1982,9 @@ func TestForwardOpenAICompatRequestAnthropicPreservesToolProtocol(t *testing.T) 
 		if toolResult["type"] != "tool_result" || toolResult["tool_use_id"] != "call_1" {
 			t.Fatalf("unexpected anthropic tool_result block: %#v", toolResult)
 		}
+		if _, hasID := toolResult["id"]; hasID {
+			t.Fatalf("tool_result must not carry non-schema id field: %#v", toolResult)
+		}
 		if tools, ok := body["tools"].([]any); !ok || len(tools) != 1 {
 			t.Fatalf("tools not converted: %#v", body["tools"])
 		}
