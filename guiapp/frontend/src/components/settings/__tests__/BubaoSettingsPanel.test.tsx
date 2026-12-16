@@ -214,6 +214,17 @@ describe('BubaoSettingsPanel', () => {
         expect(saveRemoteConfigField).toHaveBeenLastCalledWith({ bubao_max_concurrent_tasks: 1 });
     });
 
+    it('labels the cadence inputs and spans long list fields across the row', () => {
+        renderPanel({ bubao_patrol_config: { enabled: true } });
+        expect(patrolDailyTime().getAttribute('aria-label')).toBe('Daily patrol time');
+        fireEvent.change(patrolCadenceKind(), { target: { value: 'every' } });
+        expect(patrolEveryHours().getAttribute('aria-label')).toBe('Patrol interval in hours (1-24)');
+        fireEvent.change(patrolScope(), { target: { value: 'projects' } });
+        expect(screen.getByTestId('bubao-patrol-projects').closest('.bubao-setting-row--wide')).not.toBeNull();
+        fireEvent.change(patrolScope(), { target: { value: 'lines' } });
+        expect(screen.getByTestId('bubao-patrol-lines').closest('.bubao-setting-row--wide')).not.toBeNull();
+    });
+
     it('keeps queued tasks only when the restore switch is on, and says so', () => {
         const { saveRemoteConfigField } = renderPanel({}, 'zh');
         expect(queueRestoreSwitch().checked).toBe(false);

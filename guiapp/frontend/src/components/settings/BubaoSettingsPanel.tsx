@@ -172,17 +172,19 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
                         <h5><label htmlFor="bubao-title-pet-animated">{localizeText(lang, 'Pet Animation', '宠物动画', '寵物動畫')}</label></h5>
                         <p>{localizeText(lang, 'When on, the title-bar pet walks along the bar; when off it stays a still portrait.', '开启时，标题栏的宠物会在标题栏里走动；关闭后只显示一个静止的宠物形象。', '開啟時，標題欄的寵物會在標題欄裡走動；關閉後只顯示一個靜止的寵物形象。')}</p>
                     </div>
-                    <label className="proxy-settings-switch">
-                        <input
-                            id="bubao-title-pet-animated"
-                            type="checkbox"
-                            role="switch"
-                            data-testid="bubao-title-pet-animated"
-                            checked={titlePetAnimated}
-                            onChange={(event) => saveRemoteConfigField({ bubao_title_pet_animated: event.target.checked })}
-                        />
-                        <span aria-hidden="true" />
-                    </label>
+                    <div className="bubao-setting-control bubao-setting-control--switch">
+                        <label className="proxy-settings-switch">
+                            <input
+                                id="bubao-title-pet-animated"
+                                type="checkbox"
+                                role="switch"
+                                data-testid="bubao-title-pet-animated"
+                                checked={titlePetAnimated}
+                                onChange={(event) => saveRemoteConfigField({ bubao_title_pet_animated: event.target.checked })}
+                            />
+                            <span aria-hidden="true" />
+                        </label>
+                    </div>
                 </div>
                 <div className="bubao-settings-help-row">
                     <span>
@@ -206,24 +208,26 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
                         <h5><label htmlFor="bubao-retry-limit">{localizeText(lang, 'Automatic Retries', '自动重试次数', '自動重試次數')}</label></h5>
                         <p>{localizeText(lang, 'Each retry is a real run of the task; 0 turns the automatic retry off.', '每一轮重试都是任务真跑一遍；0 表示不自动重试。', '每一輪重試都是任務真跑一遍；0 表示不自動重試。')}</p>
                     </div>
-                    <input
-                        id="bubao-retry-limit"
-                        className="form-input bubao-settings-number"
-                        data-testid="bubao-retry-limit"
-                        type="number"
-                        min={0}
-                        max={MAX_RETRY_LIMIT}
-                        step={1}
-                        value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
-                        onBlur={(e) => commit(e.target.value)}
-                        title={localizeText(
-                            lang,
-                            'How many times Bubao retries a task that failed or stalled. 0 turns the automatic retry off: the failure is reported straight away.',
-                            '任务失败或停滞后，布宝自动重试几次。设为 0 表示不自动重试，失败直接报告。',
-                            '任務失敗或停滯後，布寶自動重試幾次。設為 0 表示不自動重試，失敗直接報告。',
-                        )}
-                    />
+                    <div className="bubao-setting-control">
+                        <input
+                            id="bubao-retry-limit"
+                            className="form-input bubao-settings-number"
+                            data-testid="bubao-retry-limit"
+                            type="number"
+                            min={0}
+                            max={MAX_RETRY_LIMIT}
+                            step={1}
+                            value={draft}
+                            onChange={(e) => setDraft(e.target.value)}
+                            onBlur={(e) => commit(e.target.value)}
+                            title={localizeText(
+                                lang,
+                                'How many times Bubao retries a task that failed or stalled. 0 turns the automatic retry off: the failure is reported straight away.',
+                                '任务失败或停滞后，布宝自动重试几次。设为 0 表示不自动重试，失败直接报告。',
+                                '任務失敗或停滯後，布寶自動重試幾次。設為 0 表示不自動重試，失敗直接報告。',
+                            )}
+                        />
+                    </div>
                 </div>
                 <div className="bubao-settings-help-row">
                     <span>
@@ -247,35 +251,39 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
                         <h5><label htmlFor="bubao-max-concurrent-tasks">{localizeText(lang, 'Max Concurrent Tasks', '同时执行上限', '同時執行上限')}</label></h5>
                         <p>{localizeText(lang, 'Range 1–16, default 4.', '范围 1–16，默认 4。', '範圍 1–16，預設 4。')}</p>
                     </div>
-                    <input
-                        id="bubao-max-concurrent-tasks"
-                        className="form-input bubao-settings-number"
-                        data-testid="bubao-max-concurrent-tasks"
-                        type="number"
-                        min={MIN_MAX_CONCURRENT}
-                        max={MAX_MAX_CONCURRENT}
-                        step={1}
-                        value={concurrentDraft}
-                        onChange={(e) => setConcurrentDraft(e.target.value)}
-                        onBlur={(e) => commitConcurrent(e.target.value)}
-                    />
+                    <div className="bubao-setting-control">
+                        <input
+                            id="bubao-max-concurrent-tasks"
+                            className="form-input bubao-settings-number"
+                            data-testid="bubao-max-concurrent-tasks"
+                            type="number"
+                            min={MIN_MAX_CONCURRENT}
+                            max={MAX_MAX_CONCURRENT}
+                            step={1}
+                            value={concurrentDraft}
+                            onChange={(e) => setConcurrentDraft(e.target.value)}
+                            onBlur={(e) => commitConcurrent(e.target.value)}
+                        />
+                    </div>
                 </div>
                 <div className="bubao-setting-row">
                     <div className="bubao-setting-copy">
                         <h5><label htmlFor="bubao-queue-restore">{localizeText(lang, 'Restore queued tasks after restart', '重启后恢复排队任务', '重啟後恢復排隊任務')}</label></h5>
                         <p>{localizeText(lang, 'Off by default: queued tasks that never started are not kept after a restart. When on, they are restored from the local queue file.', '默认关闭：重启后未开始的排队任务不保留。打开后会从本地队列文件恢复未开始的排队任务。', '預設關閉：重啟後未開始的排隊任務不保留。打開後會從本地佇列檔案恢復未開始的排隊任務。')}</p>
                     </div>
-                    <label className="proxy-settings-switch">
-                        <input
-                            id="bubao-queue-restore"
-                            type="checkbox"
-                            role="switch"
-                            data-testid="bubao-queue-restore"
-                            checked={queueRestoreOnRestart}
-                            onChange={(event) => saveRemoteConfigField({ bubao_queue_restore_on_restart: event.target.checked })}
-                        />
-                        <span aria-hidden="true" />
-                    </label>
+                    <div className="bubao-setting-control bubao-setting-control--switch">
+                        <label className="proxy-settings-switch">
+                            <input
+                                id="bubao-queue-restore"
+                                type="checkbox"
+                                role="switch"
+                                data-testid="bubao-queue-restore"
+                                checked={queueRestoreOnRestart}
+                                onChange={(event) => saveRemoteConfigField({ bubao_queue_restore_on_restart: event.target.checked })}
+                            />
+                            <span aria-hidden="true" />
+                        </label>
+                    </div>
                 </div>
                 <div className="bubao-settings-help-row">
                     <span>
@@ -299,41 +307,45 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
                         <h5><label htmlFor="bubao-patrol-enabled">{localizeText(lang, 'Enable Patrol', '开启定时巡场', '開啟定時巡場')}</label></h5>
                         <p>{localizeText(lang, 'Needs the computer awake and the app running. Missed slots are skipped by default; turn on catch-up to run once on the next start.', '需要电脑保持唤醒且客户端在运行。错过时段默认不补跑，打开「启动补跑一次」后才补。', '需要電腦保持喚醒且用戶端在執行。錯過時段預設不補跑，打開「啟動補跑一次」後才補。')}</p>
                     </div>
-                    <label className="proxy-settings-switch">
-                        <input
-                            id="bubao-patrol-enabled"
-                            type="checkbox"
-                            role="switch"
-                            data-testid="bubao-patrol-enabled"
-                            checked={patrol.enabled}
-                            onChange={(event) => commitPatrol({ enabled: event.target.checked })}
-                        />
-                        <span aria-hidden="true" />
-                    </label>
+                    <div className="bubao-setting-control bubao-setting-control--switch">
+                        <label className="proxy-settings-switch">
+                            <input
+                                id="bubao-patrol-enabled"
+                                type="checkbox"
+                                role="switch"
+                                data-testid="bubao-patrol-enabled"
+                                checked={patrol.enabled}
+                                onChange={(event) => commitPatrol({ enabled: event.target.checked })}
+                            />
+                            <span aria-hidden="true" />
+                        </label>
+                    </div>
                 </div>
                 <div className="bubao-setting-row">
                     <div className="bubao-setting-copy">
                         <h5><label htmlFor="bubao-patrol-mode">{localizeText(lang, 'Mode', '巡场模式', '巡場模式')}</label></h5>
                         <p>{localizeText(lang, 'Observe stays silent; Summary + suggestions reports in chat; Summary + suggestion cards also shows cards you confirm one by one before anything is dispatched.', '静默只记录；摘要 + 建议在对话里报告；摘要 + 建议卡还会摆出可逐条确认的建议卡，确认后才会派活。', '靜默只記錄；摘要 + 建議在對話裡報告；摘要 + 建議卡還會擺出可逐條確認的建議卡，確認後才會派活。')}</p>
                     </div>
-                    <select
-                        id="bubao-patrol-mode"
-                        className="form-input"
-                        data-testid="bubao-patrol-mode"
-                        value={patrol.mode}
-                        onChange={(event) => commitPatrol({ mode: event.target.value })}
-                    >
-                        <option value="observe">{localizeText(lang, 'Observe (silent)', '静默', '靜默')}</option>
-                        <option value="suggest">{localizeText(lang, 'Summary + suggestions', '摘要 + 建议', '摘要 + 建議')}</option>
-                        <option value="confirm_dispatch">{localizeText(lang, 'Summary + suggestion cards', '摘要 + 建议卡', '摘要 + 建議卡')}</option>
-                    </select>
+                    <div className="bubao-setting-control">
+                        <select
+                            id="bubao-patrol-mode"
+                            className="form-input"
+                            data-testid="bubao-patrol-mode"
+                            value={patrol.mode}
+                            onChange={(event) => commitPatrol({ mode: event.target.value })}
+                        >
+                            <option value="observe">{localizeText(lang, 'Observe (silent)', '静默', '靜默')}</option>
+                            <option value="suggest">{localizeText(lang, 'Summary + suggestions', '摘要 + 建议', '摘要 + 建議')}</option>
+                            <option value="confirm_dispatch">{localizeText(lang, 'Summary + suggestion cards', '摘要 + 建议卡', '摘要 + 建議卡')}</option>
+                        </select>
+                    </div>
                 </div>
                 <div className="bubao-setting-row">
                     <div className="bubao-setting-copy">
                         <h5><label htmlFor="bubao-patrol-cadence-kind">{localizeText(lang, 'When', '巡场时间', '巡場時間')}</label></h5>
                         <p>{localizeText(lang, 'A local time every day, or every N hours (1–24).', '按本机时区每天固定时刻，或每隔 N 小时（1–24）。', '按本機時區每天固定時刻，或每隔 N 小時（1–24）。')}</p>
                     </div>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <div className="bubao-setting-control bubao-setting-control--cadence">
                         <select
                             id="bubao-patrol-cadence-kind"
                             className="form-input"
@@ -350,6 +362,7 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
                                 className="form-input bubao-settings-number"
                                 data-testid="bubao-patrol-daily-time"
                                 type="time"
+                                aria-label={localizeText(lang, 'Daily patrol time', '每天巡场时刻', '每天巡場時刻')}
                                 value={patrol.dailyTime}
                                 onChange={(event) => commitPatrol({ dailyTime: event.target.value })}
                             />
@@ -362,6 +375,7 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
                                 min={1}
                                 max={24}
                                 step={1}
+                                aria-label={localizeText(lang, 'Patrol interval in hours (1-24)', '巡场间隔小时数（1–24）', '巡場間隔小時數（1–24）')}
                                 value={patrol.everyHours}
                                 onChange={(event) => commitPatrol({ everyHours: event.target.value })}
                             />
@@ -373,48 +387,54 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
                         <h5><label htmlFor="bubao-patrol-scope">{localizeText(lang, 'Scope', '巡场范围', '巡場範圍')}</label></h5>
                         <p>{localizeText(lang, 'All tasks, only the chosen projects, or only the chosen lines.', '全部任务、只看选定的项目，或只看选定的工作线。', '全部任務、只看選定的專案，或只看選定的工作線。')}</p>
                     </div>
-                    <select
-                        id="bubao-patrol-scope"
-                        className="form-input"
-                        data-testid="bubao-patrol-scope"
-                        value={patrol.scope}
-                        onChange={(event) => commitPatrol({ scope: event.target.value })}
-                    >
-                        <option value="all">{localizeText(lang, 'All', '全部', '全部')}</option>
-                        <option value="projects">{localizeText(lang, 'Chosen projects', '指定项目', '指定專案')}</option>
-                        <option value="lines">{localizeText(lang, 'Chosen lines', '指定工作线', '指定工作線')}</option>
-                    </select>
+                    <div className="bubao-setting-control">
+                        <select
+                            id="bubao-patrol-scope"
+                            className="form-input"
+                            data-testid="bubao-patrol-scope"
+                            value={patrol.scope}
+                            onChange={(event) => commitPatrol({ scope: event.target.value })}
+                        >
+                            <option value="all">{localizeText(lang, 'All', '全部', '全部')}</option>
+                            <option value="projects">{localizeText(lang, 'Chosen projects', '指定项目', '指定專案')}</option>
+                            <option value="lines">{localizeText(lang, 'Chosen lines', '指定工作线', '指定工作線')}</option>
+                        </select>
+                    </div>
                 </div>
                 {patrol.scope === 'projects' ? (
-                    <div className="bubao-setting-row">
+                    <div className="bubao-setting-row bubao-setting-row--wide">
                         <div className="bubao-setting-copy">
                             <h5><label htmlFor="bubao-patrol-projects">{localizeText(lang, 'Projects', '项目名或目录', '專案名稱或目錄')}</label></h5>
                             <p>{localizeText(lang, 'Separate several with commas.', '多个用逗号分隔。', '多個用逗號分隔。')}</p>
                         </div>
-                        <input
-                            id="bubao-patrol-projects"
-                            className="form-input"
-                            data-testid="bubao-patrol-projects"
-                            type="text"
-                            value={patrol.projects}
-                            onChange={(event) => commitPatrol({ projects: event.target.value })}
-                        />
+                        <div className="bubao-setting-control">
+                            <input
+                                id="bubao-patrol-projects"
+                                className="form-input"
+                                data-testid="bubao-patrol-projects"
+                                type="text"
+                                value={patrol.projects}
+                                onChange={(event) => commitPatrol({ projects: event.target.value })}
+                            />
+                        </div>
                     </div>
                 ) : null}
                 {patrol.scope === 'lines' ? (
-                    <div className="bubao-setting-row">
+                    <div className="bubao-setting-row bubao-setting-row--wide">
                         <div className="bubao-setting-copy">
                             <h5><label htmlFor="bubao-patrol-lines">{localizeText(lang, 'Lines', '工作线', '工作線')}</label></h5>
                             <p>{localizeText(lang, 'Separate several with commas.', '多个用逗号分隔。', '多個用逗號分隔。')}</p>
                         </div>
-                        <input
-                            id="bubao-patrol-lines"
-                            className="form-input"
-                            data-testid="bubao-patrol-lines"
-                            type="text"
-                            value={patrol.lines}
-                            onChange={(event) => commitPatrol({ lines: event.target.value })}
-                        />
+                        <div className="bubao-setting-control">
+                            <input
+                                id="bubao-patrol-lines"
+                                className="form-input"
+                                data-testid="bubao-patrol-lines"
+                                type="text"
+                                value={patrol.lines}
+                                onChange={(event) => commitPatrol({ lines: event.target.value })}
+                            />
+                        </div>
                     </div>
                 ) : null}
                 <div className="bubao-setting-row">
@@ -422,17 +442,19 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
                         <h5><label htmlFor="bubao-patrol-catch-up">{localizeText(lang, 'Catch up once on startup', '启动补跑一次', '啟動補跑一次')}</label></h5>
                         <p>{localizeText(lang, 'When on, a slot missed while the app was closed runs once after the next start. Off by default.', '打开后，应用没开着而错过的时段在下次启动后补跑一次。默认关闭。', '打開後，應用沒開著而錯過的時段在下次啟動後補跑一次。預設關閉。')}</p>
                     </div>
-                    <label className="proxy-settings-switch">
-                        <input
-                            id="bubao-patrol-catch-up"
-                            type="checkbox"
-                            role="switch"
-                            data-testid="bubao-patrol-catch-up"
-                            checked={patrol.catchUpOnStartup}
-                            onChange={(event) => commitPatrol({ catchUpOnStartup: event.target.checked })}
-                        />
-                        <span aria-hidden="true" />
-                    </label>
+                    <div className="bubao-setting-control bubao-setting-control--switch">
+                        <label className="proxy-settings-switch">
+                            <input
+                                id="bubao-patrol-catch-up"
+                                type="checkbox"
+                                role="switch"
+                                data-testid="bubao-patrol-catch-up"
+                                checked={patrol.catchUpOnStartup}
+                                onChange={(event) => commitPatrol({ catchUpOnStartup: event.target.checked })}
+                            />
+                            <span aria-hidden="true" />
+                        </label>
+                    </div>
                 </div>
                 <div className="bubao-settings-help-row">
                     <span>

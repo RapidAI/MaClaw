@@ -685,50 +685,92 @@
    的轨道/滑块样式，本块只负责卡片与行布局（全部走主题 token）。 */
 .bubao-settings-panel {
     display: grid;
-    gap: 14px;
+    gap: 16px;
+    container-type: inline-size;
+    container-name: bubao-settings;
 }
 
 .bubao-settings-card {
     display: grid;
-    gap: 12px;
-    padding: 16px;
+    padding: 18px 20px;
     border: 1px solid var(--theme-border-subtle);
-    border-radius: var(--radius-md);
+    border-radius: calc(var(--radius-md) + 2px);
     background: var(--theme-surface);
     box-shadow: var(--shadow-sm);
 }
 
 .bubao-settings-card-head {
     display: grid;
-    gap: 3px;
+    gap: 4px;
+    padding-bottom: 10px;
 }
 
 .bubao-settings-card-head h4 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     margin: 0;
     color: var(--theme-primary-strong);
-    font-size: 0.82rem;
+    font-size: 0.86rem;
     font-weight: 700;
+    line-height: 1.35;
+}
+
+.bubao-settings-card-head h4::before {
+    content: '';
+    flex: none;
+    width: 3px;
+    height: 0.95em;
+    border-radius: 999px;
+    background: var(--theme-primary);
 }
 
 .bubao-settings-card-head p {
     margin: 0;
+    max-width: 84ch;
     color: var(--theme-text-secondary);
-    font-size: 0.74rem;
-    line-height: 1.5;
+    font-size: 0.75rem;
+    line-height: 1.55;
 }
 
+/* 行是「文案 | 控件」两列网格：控件列有固定宽度，下拉框/输入框不会把
+   左侧标题挤成一列竖排文字（旧 flex 布局下 .form-input 的 width:100%
+   会把 .bubao-setting-copy 压到 min-width:0 的极限）。 */
 .bubao-setting-row {
-    display: flex;
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(180px, 280px);
     align-items: center;
-    gap: 16px;
-    padding: 12px 14px;
-    border: 1px solid var(--theme-border-subtle);
-    border-radius: var(--radius-md);
+    gap: 10px 20px;
+    margin: 0 -10px;
+    padding: 11px 10px;
+    border-radius: var(--radius-sm);
+    transition: background-color var(--transition-fast, .16s ease);
+}
+
+/* 分割线单独画，避免 border-top 在圆角行上两端弯下去。 */
+.bubao-setting-row::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 10px;
+    right: 10px;
+    height: 1px;
+    background: var(--theme-border-subtle);
+    pointer-events: none;
+}
+
+.bubao-setting-row:focus-within {
     background: var(--theme-surface-muted);
 }
 
+@media (hover: hover) {
+    .bubao-setting-row:hover {
+        background: var(--theme-surface-muted);
+    }
+}
+
 .bubao-setting-copy {
-    flex: 1;
     min-width: 0;
     display: grid;
     gap: 3px;
@@ -739,7 +781,7 @@
     color: var(--theme-text-primary);
     font-size: 0.82rem;
     font-weight: 600;
-    line-height: 1.35;
+    line-height: 1.4;
 }
 
 /* 行标题就是控件的可点击名：开关行点标题切换，数字行点标题聚焦。 */
@@ -751,27 +793,83 @@
     margin: 0;
     color: var(--theme-text-secondary);
     font-size: 0.74rem;
-    line-height: 1.5;
+    line-height: 1.55;
 }
 
-.bubao-settings-number {
-    flex-shrink: 0;
-    width: 110px;
+/* 控件统一右对齐到同一条边线；内部输入框吃满控件列，数字/时间框保持窄宽。 */
+.bubao-setting-control {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
+}
+
+.bubao-setting-control .form-input {
+    min-width: 0;
+    width: 100%;
+}
+
+.bubao-setting-control select.form-input {
+    text-overflow: ellipsis;
+}
+
+.bubao-setting-control--cadence {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 112px;
+}
+
+.bubao-setting-control .bubao-settings-number {
+    flex: 0 0 112px;
+    width: 112px;
     font-variant-numeric: tabular-nums;
 }
 
-.bubao-settings-help-row {
-    color: var(--theme-text-secondary);
-    font-size: 0.72rem;
-    line-height: 1.5;
+.bubao-setting-control--cadence .bubao-settings-number {
+    flex: none;
+    width: 100%;
 }
 
-@media (max-width: 640px) {
+.bubao-setting-control--switch {
+    flex: none;
+    width: auto;
+    justify-self: end;
+}
+
+/* 逗号分隔的长文本清单（项目/工作线）独占一列，不挤在窄控件列里。 */
+.bubao-setting-row--wide {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+}
+
+.bubao-setting-row--wide .bubao-setting-control {
+    justify-content: flex-start;
+}
+
+.bubao-settings-help-row {
+    margin-top: 4px;
+    padding: 9px 12px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-secondary);
+    font-size: 0.72rem;
+    line-height: 1.55;
+}
+
+@container bubao-settings (max-width: 720px) {
     .bubao-setting-row {
-        flex-wrap: wrap;
+        grid-template-columns: minmax(0, 1fr);
     }
-    .bubao-settings-number {
-        width: 100%;
+    .bubao-setting-control {
+        justify-content: flex-start;
+    }
+    .bubao-setting-control--switch {
+        justify-self: start;
+    }
+    .bubao-settings-card {
+        padding: 16px;
     }
 }
 
