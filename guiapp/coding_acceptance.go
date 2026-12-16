@@ -76,15 +76,10 @@ const (
 	acceptanceReasonTestNoBrowser  = "测试环境没有安装浏览器驱动，没有启动 Chrome。"
 	acceptanceReasonComputerUseOff = "Computer Use 已关闭（computer_use_enabled=false）"
 	acceptanceReasonNotForeground  = "刚构建的窗口没有成为前台，没有发送键鼠。"
-	// The desktop itself has no interactive foreground slot (locked session,
-	// or a remote desktop that is not displayed). No window can be activated
-	// in that state, so the round is blocked rather than failed.
-	acceptanceDetailDesktopNotInteractive = "desktop_not_interactive"
-	acceptanceReasonDesktopNotInteractive = "桌面当前没有可交互的前台窗口（会话已锁定，或远程桌面未显示），没有发送键鼠。解锁并回到桌面后可重新运行交互验证。"
-	acceptanceReasonCancelled             = "交互验证已取消"
-	acceptanceReasonPriorPass             = "交互验证沿用上次通过的记录"
-	acceptanceReasonRemoteSentence        = "交互验证未做，因为远端会话没有本机可驱动的显示；不会把本机的控制台输入或键鼠指向另一台机器。"
-	acceptanceDesktopMaxSteps             = 40
+	acceptanceReasonCancelled      = "交互验证已取消"
+	acceptanceReasonPriorPass      = "交互验证沿用上次通过的记录"
+	acceptanceReasonRemoteSentence = "交互验证未做，因为远端会话没有本机可驱动的显示；不会把本机的控制台输入或键鼠指向另一台机器。"
+	acceptanceDesktopMaxSteps      = 40
 )
 
 // acceptanceAttachWindow is how long to wait for a console that is not ready

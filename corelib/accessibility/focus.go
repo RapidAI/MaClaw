@@ -13,11 +13,6 @@ func FocusWindow(titleSubstring string) error {
 	return focusWindow(titleSubstring)
 }
 
-// ErrDesktopNotInteractive reports a session that has no usable foreground
-// window to hand input to: a locked workstation, or a remote session whose
-// desktop is not displayed. No process can activate a window in that state.
-var ErrDesktopNotInteractive = errors.New("desktop not interactive")
-
 // ActivateWindow brings a known top-level window to the foreground.
 // id is the platform window id (an HWND on Windows). The caller already
 // knows which window it owns, so this does not search by title.

@@ -27,6 +27,8 @@ var (
 	procGetForegroundWindow      = user32Enum.NewProc("GetForegroundWindow")
 	procKeybdEvent               = user32Enum.NewProc("keybd_event")
 	procIsIconic                 = user32Enum.NewProc("IsIconic")
+	procIsZoomed                 = user32Enum.NewProc("IsZoomed")
+	procPeekMessage              = user32Enum.NewProc("PeekMessageW")
 	procIsHungAppWindow          = user32Enum.NewProc("IsHungAppWindow")
 	procGetWindowPlacement       = user32Enum.NewProc("GetWindowPlacement")
 	procSetWindowPos             = user32Enum.NewProc("SetWindowPos")
@@ -49,8 +51,11 @@ const (
 	swMaximize = 3
 	// swShow activates a visible window and keeps its current size.
 	// swRestore on a maximized window turns it into a normal rectangle.
-	swShow    = 5
-	swRestore = 9
+	swShow     = 5
+	swMinimize = 6
+	swRestore  = 9
+	// pmNoRemove leaves the message queue open without taking a message.
+	pmNoRemove = 0x0000
 	// wpfRestoreToMaximized is WINDOWPLACEMENT.Flags, not a ShowWindow command.
 	wpfRestoreToMaximized = 0x0002
 	swpNoMove             = 0x0002
@@ -203,30 +208,8 @@ func focusWindow(titleSubstring string) error {
 			return nil
 		}
 	}
-	// SetForegroundWindow can return success while the previous window stays
-	// in front, so each attempt is checked against GetForegroundWindow.
-	// Z-order uses HWND_TOP with SWP_NOMOVE|SWP_NOSIZE. A TOPMOST toggle can
-	// leave the window always on top, and SWP_SHOWWINDOW restores a minimized
-	// window to its normal rectangle.
-	requestForeground(found, false)
-	if waitUntilForeground(found) {
+	if bringToForeground(found) {
 		return nil
-	}
-	requestForeground(found, true)
-	if waitUntilForeground(found) {
-		log.Printf("[computer-use] focus %q raised without moving", titleSubstring)
-		return nil
-	}
-	return backgroundForegroundError()
-}
-
-// backgroundForegroundError classifies a foreground transfer that did not
-// stick. A session with no foreground window at all cannot accept input
-// (locked workstation, or a remote session that is not displayed); that is
-// distinct from another process holding the foreground.
-func backgroundForegroundError() error {
-	if live, _, _ := procGetForegroundWindow.Call(); live == 0 {
-		return fmt.Errorf("window stayed in the background: %w", ErrDesktopNotInteractive)
 	}
 	return errors.New("window stayed in the background")
 }
@@ -254,15 +237,68 @@ func activateWindow(id uint64) error {
 			return nil
 		}
 	}
+	if bringToForeground(found) {
+		return nil
+	}
+	return errors.New("window stayed in the background")
+}
+
+// bringToForeground transfers the foreground to found. SetForegroundWindow
+// can return success while the previous window stays in front, so every
+// attempt is checked against GetForegroundWindow. The attempts escalate:
+// first the attached input queues, then an Alt tap that makes this process
+// the last input source, and finally the shell's restore activation, which
+// still works when Windows refuses to attach to a foreground window of a
+// higher integrity level (AttachThreadInput returns access denied and the
+// injected Alt key is dropped by UIPI).
+func bringToForeground(found uintptr) bool {
 	requestForeground(found, false)
 	if waitUntilForeground(found) {
-		return nil
+		return true
 	}
 	requestForeground(found, true)
 	if waitUntilForeground(found) {
-		return nil
+		log.Printf("[computer-use] focus raised without moving")
+		return true
 	}
-	return backgroundForegroundError()
+	return restoreForegroundActivation(found)
+}
+
+// restoreForegroundActivation minimizes and restores the window. Activating
+// a window restored from the minimized state is handled by the shell and is
+// not gated on the calling process's foreground permission, so it reaches a
+// window a background process otherwise cannot activate. A maximized window
+// comes back maximized; a normal window keeps its size.
+func restoreForegroundActivation(found uintptr) bool {
+	if found == 0 {
+		return false
+	}
+	zoomed, _, _ := procIsZoomed.Call(found)
+	if !windowIconic(found) {
+		procShowWindow.Call(found, swMinimize)
+		waitUntilIconic(found)
+	}
+	procShowWindow.Call(found, restoreShowCommand(zoomed != 0, windowRestoreToMaximized(found)))
+	return waitUntilForeground(found)
+}
+
+// restoreShowCommand keeps a maximized window maximized when the shell
+// restore path brings it back from SW_MINIMIZE.
+func restoreShowCommand(zoomed, restoreToMaximized bool) uintptr {
+	if zoomed || restoreToMaximized {
+		return swMaximize
+	}
+	return swRestore
+}
+
+func waitUntilIconic(hwnd uintptr) bool {
+	for i := 0; i < 10; i++ {
+		if windowIconic(hwnd) {
+			return true
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
 }
 
 func hiddenFrameNeedsAppActivation(hint string, visible, iconic bool) bool {
@@ -348,13 +384,32 @@ func waitUntilForeground(hwnd uintptr) bool {
 	if foregroundIs(hwnd) {
 		return true
 	}
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 5; i++ {
 		time.Sleep(20 * time.Millisecond)
 		if foregroundIs(hwnd) {
 			return true
 		}
 	}
 	return false
+}
+
+// winMessage is MSG. PeekMessage only needs a valid buffer; the queue it
+// creates is what AttachThreadInput requires.
+type winMessage struct {
+	Hwnd    uintptr
+	Message uint32
+	WParam  uintptr
+	LParam  uintptr
+	Time    uint32
+	Pt      focusPoint
+}
+
+// ensureInputQueue gives the calling thread a message queue before it
+// attaches to another thread's input queue. AttachThreadInput refuses a
+// calling thread that has no message queue.
+func ensureInputQueue() {
+	var msg winMessage
+	procPeekMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, pmNoRemove)
 }
 
 func requestForeground(found uintptr, tapAlt bool) {
@@ -365,13 +420,20 @@ func requestForeground(found uintptr, tapAlt bool) {
 	}
 	targetTID, _, _ = procGetWindowThreadProcessId.Call(found, 0)
 	curTID, _, _ := procGetCurrentThreadId.Call()
+	ensureInputQueue()
 	if fgTID != 0 && fgTID != curTID {
-		procAttachThreadInput.Call(curTID, fgTID, 1)
-		defer procAttachThreadInput.Call(curTID, fgTID, 0)
+		// An attach refused by UIPI is not an error condition here: the
+		// foreground window can belong to a higher-integrity process, and
+		// the caller still gets its SetForegroundWindow attempt (which
+		// succeeds when the foreground lock is not held).
+		if r, _, _ := procAttachThreadInput.Call(curTID, fgTID, 1); r != 0 {
+			defer procAttachThreadInput.Call(curTID, fgTID, 0)
+		}
 	}
 	if targetTID != 0 && targetTID != curTID && targetTID != fgTID {
-		procAttachThreadInput.Call(curTID, targetTID, 1)
-		defer procAttachThreadInput.Call(curTID, targetTID, 0)
+		if r, _, _ := procAttachThreadInput.Call(curTID, targetTID, 1); r != 0 {
+			defer procAttachThreadInput.Call(curTID, targetTID, 0)
+		}
 	}
 	procAllowSetForegroundWindow.Call(^uintptr(0))
 	if tapAlt {

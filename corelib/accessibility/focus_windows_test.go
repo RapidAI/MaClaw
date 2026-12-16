@@ -59,6 +59,18 @@ func TestHiddenFrameNeedsAppActivation(t *testing.T) {
 	}
 }
 
+func TestRestoreShowCommandKeepsMaximizedState(t *testing.T) {
+	if got := restoreShowCommand(true, false); got != swMaximize {
+		t.Fatalf("zoomed restore command = %d, want SW_MAXIMIZE", got)
+	}
+	if got := restoreShowCommand(false, true); got != swMaximize {
+		t.Fatalf("restore-to-maximized command = %d, want SW_MAXIMIZE", got)
+	}
+	if got := restoreShowCommand(false, false); got != swRestore {
+		t.Fatalf("normal restore command = %d, want SW_RESTORE", got)
+	}
+}
+
 func TestPickFrameUsesAHiddenFrame(t *testing.T) {
 	hits := []visibleWindow{
 		{title: "Program Manager", visible: true},

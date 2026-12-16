@@ -349,12 +349,6 @@ func acceptanceClaimProcessWindow(pid int) (uintptr, error) {
 	}
 	if err := accessibility.ActivateWindow(uint64(hwnd)); err != nil {
 		log.Printf("[coding-acceptance] desktop pid=%d focus: %v", pid, err)
-		if errors.Is(err, accessibility.ErrDesktopNotInteractive) {
-			return 0, &acceptanceDesktopDriveFault{
-				detail: acceptanceDetailDesktopNotInteractive,
-				reason: acceptanceReasonDesktopNotInteractive,
-			}
-		}
 		return 0, &acceptanceDesktopDriveFault{
 			detail: "focus_failed",
 			reason: acceptanceReasonNotForeground,
