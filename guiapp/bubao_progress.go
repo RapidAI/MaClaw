@@ -846,9 +846,11 @@ func bubaoProgressLastActivity(a *App, projectPath string, snap *bubaoProgressSn
 	if target == "" {
 		return time.Time{}
 	}
-	rows := bubaoProgressListTasksFn(a, 500)
+	var rows []ProjectSearchResult
 	if snap != nil {
 		rows = snap.tasks
+	} else {
+		rows = bubaoProgressListTasksFn(a, 500)
 	}
 	for _, row := range rows {
 		key := normalizeProjectSessionPath(row.ProjectPath)
@@ -879,9 +881,11 @@ func (a *App) bubaoProgressOpenIncidents(projectPath, taskID string, snap *bubao
 	if len(keys) == 0 {
 		return nil
 	}
-	items := a.bubaoIncidentList("open", 0)
+	var items []BubaoIncident
 	if snap != nil {
 		items = snap.incidents
+	} else {
+		items = a.bubaoIncidentList("open", 0)
 	}
 	out := make([]BubaoIncident, 0, len(items))
 	for _, item := range items {
@@ -933,9 +937,11 @@ func (a *App) bubaoProgressNameCandidatesFor(name string, snap *bubaoProgressSna
 			loose = append(loose, item)
 		}
 	}
-	rows := bubaoProgressListTasksFn(a, 500)
+	var rows []ProjectSearchResult
 	if snap != nil {
 		rows = snap.tasks
+	} else {
+		rows = bubaoProgressListTasksFn(a, 500)
 	}
 	for _, r := range rows {
 		add(r.ProjectPath, bubaoProgressFirstNonEmpty(r.Name, r.ProjectPath), "")

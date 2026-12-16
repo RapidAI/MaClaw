@@ -402,6 +402,40 @@ func TestBubaoTaskProgressBatchSharesTaskListSnapshot(t *testing.T) {
 	}
 }
 
+func TestBubaoTaskProgressBatchAttachesOpenIncidentsFromSnapshot(t *testing.T) {
+	a := newBubaoOpsTestApp(t)
+	path := "D:/work/tasks/chart"
+	if inc := a.bubaoIncidentRecord("task_failed", path, "任务反复失败", "两次失败"); inc == nil {
+		t.Fatal("incident record failed")
+	}
+	withProgressTaskStub(t, func(a *App, ctx context.Context, projectPath string) (mcpTaskView, error) {
+		return mcpTaskView{
+			ProjectPath: projectPath,
+			Name:        "生成图表",
+			Status:      mcpStatusFailed,
+			Error:       "编译失败",
+		}, nil
+	})
+	res, err := a.BubaoTaskProgressBatch(BubaoTaskProgressBatchRequest{
+		Targets: []string{path, "D:/work/tasks/other"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Items) != 2 {
+		t.Fatalf("items = %+v", res.Items)
+	}
+	if len(res.Items[0].View.Incidents) != 1 || res.Items[0].View.Incidents[0].Title != "任务反复失败" {
+		t.Fatalf("chart incidents = %+v", res.Items[0].View.Incidents)
+	}
+	if len(res.Items[1].View.Incidents) != 0 {
+		t.Fatalf("other incidents leaked = %+v", res.Items[1].View.Incidents)
+	}
+	if res.Items[0].View.Current.Kind != "failed" || !strings.Contains(res.Items[0].View.Current.Text, "任务反复失败") {
+		t.Fatalf("chart current = %+v", res.Items[0].View.Current)
+	}
+}
+
 func TestBubaoTaskProgressCachePrunesExpiredEntries(t *testing.T) {
 	a := newBubaoOpsTestApp(t)
 	withProgressTaskStub(t, func(a *App, ctx context.Context, projectPath string) (mcpTaskView, error) {
