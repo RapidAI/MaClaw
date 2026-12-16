@@ -1210,47 +1210,52 @@ export const ThirdPartyAccessSettings = ({
 
     return <section className="im-settings-card im-settings-channel">
         {!hardwareOnly && <>
-        <p className="im-settings-description">
-            {tailText(lang, 'Expose a local HTTP message gateway. Third-party software connects to MaClaw without a callback URL.', '开放本机 HTTP 消息接入端口，第三方软件主动连接 MaClaw，无需提供回调地址。')}
-        </p>
+        <header className="im-settings-head">
+            <span className="im-settings-head__badge" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"><path d="M6.5 9.5 9.5 6.5" /><path d="M7.75 4.25 9 3a2.65 2.65 0 0 1 3.75 3.75l-1.25 1.25" /><path d="M8.25 11.75 7 13a2.65 2.65 0 0 1-3.75-3.75l1.25-1.25" /></svg>
+            </span>
+            <div className="im-settings-head__text">
+                <strong>{tailText(lang, 'Third-party access', '第三方软件接入', '第三方軟體接入')}</strong>
+                <p className="im-settings-description">
+                    {tailText(lang, 'Expose a local HTTP message gateway. Third-party software connects to MaClaw without a callback URL.', '开放本机 HTTP 消息接入端口，第三方软件主动连接 MaClaw，无需提供回调地址。')}
+                </p>
+            </div>
+            <HardwareSwitch
+                ariaLabel={tailText(lang, 'Enable third-party access', '开启第三方软件接入', '開啟第三方軟體接入')}
+                label={tailText(lang, 'Enable third-party access', '开启第三方软件接入', '開啟第三方軟體接入')}
+                disabled={settingsBusy}
+                checked={imGatewayEnabled}
+                onChange={(next) => void changeGatewayEnabled(next)}
+            />
+        </header>
         <div className="im-settings-toolbar">
-            <label className="im-settings-toggle">
-                <input
-                    type="checkbox"
-                    disabled={settingsBusy}
-                    aria-label={tailText(lang, 'Enable third-party access', '开启第三方软件接入', '開啟第三方軟體接入')}
-                    checked={imGatewayEnabled}
-                    onChange={(e) => void changeGatewayEnabled(e.target.checked)}
-                />
-                <span>{tailText(lang, 'Enable third-party access', '开启第三方软件接入', '開啟第三方軟體接入')}</span>
-            </label>
             <span className="im-settings-status" data-status={thirdPartyGatewayStatus} aria-live="polite">
                 {gatewayStatusLabel(thirdPartyGatewayStatus, lang)}
             </span>
+            <div className="im-settings-mode-row">
+                <span>{channelModeLabel(lang)}</span>
+                <div className="im-settings-segmented">
+                    {[
+                        { value: true, label: tailText(lang, 'Local', '单机'), desc: tailText(lang, 'Handle with local Agent', '本机 Agent 直接处理') },
+                        { value: false, label: tailText(lang, 'Hub', '多机'), desc: tailText(lang, 'Forward through Hub', '通过 Hub 转发到在线设备') },
+                    ].map((option) => <button
+                        key={String(option.value)}
+                        type="button"
+                        aria-label={option.desc}
+                        title={option.desc}
+                        disabled={settingsBusy}
+                        data-active={thirdPartyGatewayLocalMode === option.value}
+                        onClick={() => void changeGatewayMode(option.value)}
+                    >{option.label}</button>)}
+                </div>
+            </div>
+            <span className="im-settings-toolbar__spacer" aria-hidden="true" />
             <button type="button" className="im-settings-button" disabled={!imGatewayEnabled || settingsBusy} onClick={() => void restartGateway()}>
                 {gatewayBusy ? (tailText(lang, 'Working…', '处理中…')) : tailText(lang, 'Restart', '重启接口', '重啟介面')}
             </button>
             <button type="button" className="im-settings-button im-settings-button--audit" onClick={() => setIMAuditPlatform('thirdparty')}>
                 {watchLabel(lang)}
             </button>
-        </div>
-
-        <div className="im-settings-mode-row">
-            <span>{channelModeLabel(lang)}</span>
-            <div className="im-settings-segmented">
-                {[
-                    { value: true, label: tailText(lang, 'Local', '单机'), desc: tailText(lang, 'Handle with local Agent', '本机 Agent 直接处理') },
-                    { value: false, label: tailText(lang, 'Hub', '多机'), desc: tailText(lang, 'Forward through Hub', '通过 Hub 转发到在线设备') },
-                ].map((option) => <button
-                    key={String(option.value)}
-                    type="button"
-                    aria-label={option.desc}
-                    title={option.desc}
-                    disabled={settingsBusy}
-                    data-active={thirdPartyGatewayLocalMode === option.value}
-                    onClick={() => void changeGatewayMode(option.value)}
-                >{option.label}</button>)}
-            </div>
         </div>
 
         <div className="im-settings-grid im-settings-grid--gateway">

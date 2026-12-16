@@ -21762,61 +21762,78 @@ button.tbk-pill {
 
 .im-settings-panel {
     display: grid;
-    gap: 14px;
+    gap: 12px;
 }
 
 .im-settings-panel[hidden] {
     display: none;
 }
 
+/* Channel switcher: an underline tab strip. The tab row only takes the width
+   it needs, wraps on narrow frames, and marks the active channel with a 2px
+   accent bar sitting on the shared baseline. */
 .im-settings-subtabs {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
-    gap: 8px;
-    margin-bottom: 14px;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--theme-border-subtle);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--theme-border);
 }
 
 .im-settings-subtabs button {
-    min-height: 46px;
-    padding: 8px 10px;
-    border: 1px solid var(--theme-border);
-    border-radius: var(--radius-md);
-    background: var(--theme-surface);
+    position: relative;
+    min-height: 36px;
+    margin-bottom: -1px;
+    padding: 7px 12px;
+    border: 0;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+    background: transparent;
     color: var(--theme-text-secondary);
     cursor: pointer;
     font-size: 0.78rem;
     font-weight: 600;
     text-align: left;
-    transition: background-color var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast), color var(--transition-fast);
+    transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
-.im-settings-subtabs button:hover,
+.im-settings-subtabs button:hover {
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-primary);
+}
+
+/* Keyboard focus keeps a visible ring even before the tab is active. */
 .im-settings-subtabs button:focus-visible {
-    border-color: var(--theme-primary-soft);
-    background: var(--theme-info-bg);
-    color: var(--theme-primary-strong);
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-primary);
     outline: none;
-    box-shadow: 0 0 0 2px var(--theme-primary-soft);
+    box-shadow: inset 0 0 0 2px var(--theme-primary-soft);
 }
 
 .im-settings-subtabs button[data-active="true"] {
-    border-color: color-mix(in srgb, var(--theme-primary) 55%, var(--theme-border));
-    background: color-mix(in srgb, var(--theme-info-bg) 72%, var(--theme-surface));
+    background: color-mix(in srgb, var(--theme-primary) 7%, transparent);
     color: var(--theme-primary-strong);
-    box-shadow: none;
+}
+
+.im-settings-subtabs button[data-active="true"]::after {
+    content: "";
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 2px 2px 0 0;
+    background: var(--theme-primary);
 }
 
 /* Restore the keyboard focus ring on the active IM subtab. */
 .im-settings-subtabs button[data-active="true"]:focus-visible {
-    box-shadow: 0 0 0 2px var(--theme-primary-soft);
+    box-shadow: inset 0 0 0 2px var(--theme-primary-soft);
 }
 
 .im-settings-card {
     display: grid;
     gap: 14px;
-    padding: 16px;
+    padding: 18px 20px;
     border: 1px solid var(--theme-border);
     border-radius: var(--radius-lg);
     background: var(--theme-surface);
@@ -21825,9 +21842,54 @@ button.tbk-pill {
 
 .im-settings-description {
     margin: 0;
+    max-width: 76ch;
     color: var(--theme-text-muted);
-    font-size: 0.76rem;
+    font-size: 0.78rem;
     line-height: 1.55;
+}
+
+/* Section head: icon chip + title/lead + trailing switch, the same anatomy
+   the hardware section uses, so every IM card reads as one system. */
+.im-settings-head {
+    display: flex;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.im-settings-head__badge {
+    flex: 0 0 auto;
+    display: grid;
+    width: 34px;
+    height: 34px;
+    place-items: center;
+    border: 1px solid color-mix(in srgb, var(--theme-primary) 24%, var(--theme-border-subtle));
+    border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--theme-primary) 10%, var(--theme-surface));
+    color: var(--theme-primary-strong);
+}
+
+.im-settings-head__text {
+    display: grid;
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 2px;
+}
+
+.im-settings-head__text strong {
+    color: var(--theme-text-primary);
+    font-size: 0.92rem;
+    letter-spacing: -0.01em;
+}
+
+.im-settings-head__text .im-settings-description {
+    font-size: 0.76rem;
+}
+
+.im-settings-head .im-settings-toggle,
+.im-settings-head .im-settings-hardware__switch {
+    flex: 0 0 auto;
+    margin-top: 2px;
 }
 
 .im-settings-toolbar,
@@ -21835,19 +21897,25 @@ button.tbk-pill {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 8px 10px;
+}
+
+/* Trailing action group inside a toolbar: push buttons to the far edge while
+   the status pill stays with the leading controls. */
+.im-settings-toolbar__spacer {
+    flex: 1 1 0;
+    min-width: 0;
 }
 
 .im-settings-toggle {
-    min-height: 38px;
+    min-height: 34px;
     display: inline-flex;
     align-items: center;
     justify-content: flex-start;
     gap: 8px;
-    padding: 7px 10px;
-    border: 1px solid var(--theme-border-subtle);
-    border-radius: var(--radius-md);
-    background: var(--theme-surface-muted);
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
     color: var(--theme-text-primary);
     cursor: pointer;
     font-size: 0.8rem;
@@ -21856,8 +21924,28 @@ button.tbk-pill {
 }
 
 .im-settings-toggle input {
+    width: 15px;
+    height: 15px;
     margin: 0;
     accent-color: var(--theme-primary);
+    cursor: pointer;
+}
+
+.im-settings-toggle input:disabled {
+    cursor: not-allowed;
+}
+
+.im-settings-toggle strong {
+    color: var(--theme-text-primary);
+    font-size: 0.85rem;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+}
+
+/* Compact preference card: one checkbox row + its lead text. */
+.im-settings-card--pref {
+    gap: 6px;
+    padding: 14px 20px;
 }
 
 .im-settings-button {
@@ -21870,6 +21958,7 @@ button.tbk-pill {
     cursor: pointer;
     font-size: 0.8rem;
     font-weight: 600;
+    transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .im-settings-button:hover,
@@ -21903,7 +21992,7 @@ button.tbk-pill {
 .im-settings-button--audit {
     min-height: 32px;
     padding: 4px 10px;
-    border-color: var(--theme-primary);
+    border-color: color-mix(in srgb, var(--theme-primary) 45%, var(--theme-border));
     background: transparent;
     color: var(--theme-primary-strong);
     white-space: nowrap;
@@ -22660,13 +22749,25 @@ button.tbk-pill {
 .im-settings-status {
     display: inline-flex;
     align-items: center;
-    min-height: 30px;
-    padding: 4px 10px;
+    gap: 7px;
+    min-height: 28px;
+    padding: 3px 11px;
     border-radius: var(--radius-pill);
     background: var(--theme-surface-muted);
     color: var(--theme-text-secondary);
-    font-size: 0.72rem;
-    font-weight: 900;
+    font-size: 0.73rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.im-settings-status::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    flex: 0 0 auto;
+    border-radius: var(--radius-pill);
+    background: currentColor;
+    opacity: 0.85;
 }
 
 .im-settings-status[data-status="connected"] {
@@ -22697,37 +22798,38 @@ button.tbk-pill {
 .im-settings-mode-row > span {
     color: var(--theme-text-secondary);
     font-size: 0.76rem;
-    font-weight: 900;
+    font-weight: 700;
 }
 
 .im-settings-segmented {
     display: inline-flex;
     gap: 3px;
     padding: 3px;
-    border: 1px solid var(--theme-border);
-    border-radius: var(--radius-pill);
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-md);
     background: var(--theme-surface-muted);
 }
 
 .im-settings-segmented button {
-    min-height: 32px;
-    padding: 4px 12px;
+    min-height: 28px;
+    padding: 3px 14px;
     border: 0;
-    border-radius: var(--radius-pill);
+    border-radius: calc(var(--radius-md) - 2px);
     background: transparent;
-    color: var(--theme-text-primary);
+    color: var(--theme-text-secondary);
     cursor: pointer;
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     font-weight: 600;
+    transition: background-color var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .im-settings-segmented button[data-active="true"],
 .settings-content.settings-panel .im-settings-segmented button[data-active="true"] {
     border: 0;
-    background: color-mix(in srgb, var(--theme-primary) 16%, var(--theme-surface));
-    color: var(--theme-text-primary);
+    background: var(--theme-surface);
+    color: var(--theme-primary-strong);
     font-weight: 700;
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--theme-primary) 40%, var(--theme-border));
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--theme-text-primary) 12%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--theme-primary) 35%, var(--theme-border));
 }
 
 .im-settings-grid {
@@ -22769,7 +22871,7 @@ button.tbk-pill {
 .im-settings-field {
     min-width: 0;
     display: grid;
-    gap: 7px;
+    gap: 6px;
     margin: 0;
     color: var(--theme-text-secondary);
     font-size: 0.76rem;
@@ -22780,13 +22882,14 @@ button.tbk-pill {
 .im-settings-field select,
 .im-settings-field textarea {
     width: 100%;
-    min-height: 40px;
-    padding: 7px 10px;
+    min-height: 38px;
+    padding: 7px 11px;
     border: 1px solid var(--theme-border);
     border-radius: var(--radius-md);
     background: var(--theme-surface);
     color: var(--theme-text-primary);
     font-size: 0.84rem;
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .im-settings-field input:focus,
@@ -22794,10 +22897,10 @@ button.tbk-pill {
 .im-settings-field textarea:focus {
     border-color: var(--theme-primary);
     outline: none;
-    box-shadow: 0 0 0 2px var(--theme-primary-soft);
+    box-shadow: 0 0 0 3px var(--theme-primary-soft);
 }
 .im-settings-grid--gateway {
-    grid-template-columns: minmax(180px, 1fr) minmax(90px, 120px);
+    grid-template-columns: minmax(180px, 1fr) minmax(100px, 130px);
     max-width: 760px;
 }
 
@@ -22812,6 +22915,17 @@ button.tbk-pill {
     flex-wrap: wrap;
     gap: 8px;
     min-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .im-settings-subtabs button,
+    .im-settings-button,
+    .im-settings-segmented button,
+    .im-settings-field input,
+    .im-settings-field select,
+    .im-settings-field textarea {
+        transition: none;
+    }
 }
 
 .email-settings-panel {
@@ -24650,17 +24764,19 @@ button.tbk-pill {
 
 .im-settings-endpoint-row {
     color: var(--theme-text-secondary);
-    font-size: 0.72rem;
+    font-size: 0.73rem;
 }
 
 .im-settings-endpoint-row code {
+    flex: 1 1 260px;
     min-width: 0;
-    max-width: 100%;
-    padding: 5px 8px;
+    padding: 6px 10px;
     border: 1px solid var(--theme-border-subtle);
     border-radius: var(--radius-md);
     background: var(--theme-surface-muted);
     color: var(--theme-text-primary);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 0.72rem;
     overflow-wrap: anywhere;
 }
 
@@ -25264,6 +25380,12 @@ button.tbk-pill {
     .im-settings-endpoint-row {
         align-items: stretch;
         flex-direction: column;
+    }
+
+    /* Column flex turns the row-layout flex-basis into a HEIGHT basis. */
+    .im-settings-endpoint-row code,
+    .im-settings-token-row input {
+        flex: 0 0 auto;
     }
 
     .im-settings-token-row .im-settings-button,
