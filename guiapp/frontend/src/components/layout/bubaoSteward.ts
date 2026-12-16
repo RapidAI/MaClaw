@@ -1859,12 +1859,15 @@ const PROGRESS_ASK_TAILS: readonly RegExp[] = [
     /结果(?:出来|出來)?(?:了)?[吗嘛么呢]$/,
     // 「任务什么进度」问的是那件活的进度，不是又一件新活。
     /什么(进展|进度|情况|状态)$/,
+    // 「到哪了 / 到哪一步了」「进度呢」：同样是在问那件活干到哪儿了。
+    // 少了这几句，「deepseek部署进度呢？」「部署到哪了？」会被 /部署/ 抢成命令。
+    /到哪(?:一)?步?了$/, /(?:进展|进度|情况|状态|结果)呢$/,
     /在干[什什]么$/, /在做什么$/,
     /还在[跑做干写]$/,
     /(还没|尚未)(做?完|好|成?功)$/,
 ];
 
-const EN_PROGRESS_ASK = /^how\s+(is|are|was|were|did)\b.*\b(going|done|finished)\b|^how'?s\s+(it|the\s+\w+)\s+(going|done|finished)\b|^(what'?s|what\s+is)\s+the\s+(status|progress)\s+of\b|^is\s+it\s+(done|finished|still\s+running)\b|^has\s+(it|the\s+\w+)\s+(finished|been\s+done)\b|^any\s+update\s+(on|about)\b|^how\s+did\s+it\s+go\b/i;
+const EN_PROGRESS_ASK = /^how\s+(is|are|was|were|did)\b.*\b(going|done|finished)\b|^how'?s\s+(it|the\s+\w+)\s+(going|done|finished)\b|^(what'?s|what\s+is)\s+the\s+(status|progress)\s+of\b|^is\s+it\s+(done|finished|still\s+running)\b|^has\s+(it|the\s+\w+)\s+(finished|been\s+done)\b|^any\s+update\s+(on|about)\b|^how\s+did\s+it\s+go\b|^how\s+far\s+along\s+(is|are|was|were)\b/i;
 
 /** 「帮我把报告写完了吗」是要活，不是问状态。句尾那个「吗」不算数 ——
  * 前面那句才是它真正的身份。
@@ -1874,12 +1877,34 @@ const EN_PROGRESS_ASK = /^how\s+(is|are|was|were|did)\b.*\b(going|done|finished)
 const REQUEST_PREFIX_PATTERN = /(帮我|替我|给我|麻烦|请)\s*(?:把|将)\s*[^，。？！]{0,12}?(写|做|跑|改|整理|生成|编译|测试|部署|搞定|完成|做完|建|创建|画|处理)|(帮我|替我|给我|麻烦|请)\s*(写完|做完|搞完|弄好|整理完|生成完|改完|写好|处理好)/;
 
 /** Cues that make the sentence a handout even though a status word rode
- * along. 「做个任务查天气」 is new work; 「取消那个任务」 acts on it. */
+ * along. 「做个任务查天气」 is new work; 「取消那个任务」 acts on it.
+ *
+ * 这些词只在句子不是在问进度/问已知那件活的状态时才否决 —— 「deepseek部署
+ * 怎样了？」里的「部署」是被问那件事的名字，不是命令（见 isStatusQueryUtterance）。 */
 const NOT_STATUS_PATTERN = /建[个一]|创建|新建|开[个一]|来[个一]|写[个一]|做[个一]|跑[个一]|排[个一]|再试|再跑|再做|再写|再来|重做|重跑|重来|重新|删除|取消|暂停|停止|先停|别做|别跑|命令|密钥|部署|花钱|支付|定时|每天|每晚|每周|每月|每隔|发[我给到]|导出|分享/i;
+
+/** 明说要新开一件任务（「帮我做个任务查一下部署状态」「建个任务盯着部署进度」）：
+ * 这是派活，不是状态问句；句子里提到的「部署/删除/进度」不能把它抢成动作意图。 */
+const NEW_TASK_PATTERN =
+    /^(?:请|麻烦|帮我|给我|替我|帮忙)?\s*(?:建|创建|新建|开|做|写|跑|排|来)\s*(?:[0-9０-９]+|[一二三四五六七八九十两几])?\s*[个一件项]\s*(?:任务|工作项|活儿)/;
 
 /** The sentence points at work that already exists: the word 任务 itself, a
  * 「刚才/上次」 referent, or an existing board row's name in the sentence. */
 const STATUS_REFERENT_PATTERN = /任务|task\b|刚才|刚刚|上次|上一次|之前|那个/i;
+
+/** 布宝管的对象本身（本机助手 / 云端 Agent / MBot）。问它们在做什么归 manage_*
+ * 分支（「本机助手现在在做什么」），不是板面任务的状态问句。 */
+const MANAGED_ASSISTANT_PATTERN = /本机|本地助手|本機|local agent|\bmbot\b|云端|雲端|\bcloud\b/i;
+
+/** 动作词是话题的修饰（「部署的任务」「部署相关的事」）：它说明在问哪一类
+ * 任务，不是在交待动作。判动作意图与「交待活儿」护栏前先摘掉这种修饰，
+ * 否则「部署的任务有哪些」会被 /部署/ 抢成 deploy 命令。 */
+const ACTION_TOPIC_MODIFIER_PATTERN =
+    /(?:删除|刪除|删掉|删了|密钥|密鑰|部署|花钱|花錢|支付|购买|購買|付款|定时|定時|排期|暂停|暫停|恢复|改进|改進|配置|设置|設定|创建|新建|新增|安排|布置|派发|整理|归档|歸檔|分类|分類|归拢|翻译|分析|总结|编译|测试|修复|调试|修改|发送|导出|分享|重启|重跑|重来|再来|重新|清空|清理|重置)(?=\s*(?:的|相关|相關|有关|有關|方面|类|類))/g;
+
+function stripTopicActionModifiers(text: string): string {
+    return (text || '').replace(ACTION_TOPIC_MODIFIER_PATTERN, '');
+}
 /**
  * 指名道姓指的那几件活（「刚才那几个任务怎么样了」「那些任务做完了没」）。
  *
@@ -2010,7 +2035,31 @@ function statusTopicHit(topic: string, name: string, goal: string): number {
 export function isStatusQueryUtterance(text: string, rows: readonly StewardTask[] = tasks): boolean {
     const trimmed = text.trim();
     if (!trimmed) return false;
-    if (NOT_STATUS_PATTERN.test(trimmed)) return false;
+    const clauses = trimmed.split(/[,，。;；！!？?\n]/).filter((clause) => clause.trim() !== '');
+    const head = clauses[0] || trimmed;
+    const progress = isProgressAsk(head);
+    // 「帮我做个任务查包裹到哪了」是在派活，句尾的问法不把它变成状态问句。
+    if (NEW_TASK_PATTERN.test(trimmed)) return false;
+    // 「部署/删除/暂停/密钥/定时/花钱…」这些动作词默认说明这句话是在交待动作
+    // （「暂停这个任务」「部署到生产环境」）。但两件事例外 —— 动作词在那儿
+    // 只是被问那件事的名字或内容，不是在命令布宝：
+    //   - 句尾在问进度/是否完成（「deepseek部署怎样了？」「部署任务进度如何」）；
+    //   - 问的是板上或任务列表里真实存在的那件活（「部署的任务怎么样」）。
+    // 前者靠问进度句尾认，后者交给下面的话题匹配；动作词不再一票否决。
+    let knownTopic: StewardTask | null | undefined;
+    const topicTarget = (): StewardTask | null => {
+        if (knownTopic === undefined) {
+            knownTopic = stewardStatusTopicTarget(text, rows) || stewardCatalogTopicTarget(text);
+        }
+        return knownTopic;
+    };
+    if (NOT_STATUS_PATTERN.test(trimmed) && !progress) {
+        if (!GENERIC_ASK_PATTERN.test(head)) return false;
+        if (!topicTarget()) return false;
+    }
+    // 「本机助手现在在做什么」问的是那个对象本身，不是板面任务；只有句子里
+    // 真提到任务（「云端任务完成了吗」）才算状态问句。
+    if (MANAGED_ASSISTANT_PATTERN.test(trimmed) && !/任务|task\b/i.test(trimmed)) return false;
     // 指代问句（「这个事呢？」）：问的是「刚才那件事」—— 它没有名字，答的
     // 是那件事的状态：上下文指代得到就查那件，指代不到就追问用户。
     if (isStewardDeicticStatusAsk(trimmed)) return true;
@@ -2020,7 +2069,6 @@ export function isStatusQueryUtterance(text: string, rows: readonly StewardTask[
     // A compound sentence whose later clause asks for new work (「北京天气
     // 任务怎么样了，顺便把上海也查了」) stays a handout: the status question
     // is riding along with a request.
-    const clauses = trimmed.split(/[,，。;；！!？?\n]/).filter((clause) => clause.trim() !== '');
     if (clauses.length > 1 && /查|搜|写|做|跑|整理|翻译|分析|总结|看看|也/.test(clauses.slice(1).join(''))) return false;
     // 「为什么这个任务失败了」问的是那件活出了什么事，不是要新活：布宝去查
     // 那件活，把它的报错说给用户听。后半句在交待新活的整句（「为什么任务
@@ -2030,8 +2078,6 @@ export function isStatusQueryUtterance(text: string, rows: readonly StewardTask[
         && !/建[个一]|创建|新建|安排|派发|重新做/.test(trimmed)) {
         return true;
     }
-    const head = clauses[0] || trimmed;
-    const progress = isProgressAsk(head);
     if (!progress && !GENERIC_ASK_PATTERN.test(head)) return false;
     // 数量词问的是件数（「有几个任务还没做完」「几个任务完成了」），不是那一件
     // 活干到哪了 —— 数字得从板面上数，拿一件活的进度去答就是把话说歪。
@@ -2042,7 +2088,7 @@ export function isStatusQueryUtterance(text: string, rows: readonly StewardTask[
     // 问进度：问的就是已经在跑的活，哪怕布宝一时还没对上名字。
     if (progress) return true;
     // 问质量：只有布宝手上真有这件事，它才是问这件事。
-    return stewardStatusTopicTarget(text, rows) !== null || stewardCatalogTopicTarget(text) !== null;
+    return topicTarget() !== null;
 }
 
 /** The task name the question asks about, peeled out of 「刚才的北京天气
@@ -3787,7 +3833,7 @@ export function isStewardCensusUtterance(text: string): boolean {
     if (!CENSUS_TASK_PATTERN.test(trimmed)) return false;
     if (CENSUS_HANDOUT_ADJACENT_PATTERN.test(trimmed)) return false;
     if (CENSUS_HANDOUT_IMPERATIVE_PATTERN.test(trimmed)) return false;
-    if (CENSUS_HANDOUT_ANYWHERE_PATTERN.test(trimmed)) return false;
+    if (CENSUS_HANDOUT_ANYWHERE_PATTERN.test(stripTopicActionModifiers(trimmed))) return false;
     const clauses = trimmed.split(/[,，。;；！!？?\n]/).filter((clause) => clause.trim() !== '');
     if (clauses.length > 1 && /查|搜|写|做|跑|整理|翻译|分析|总结|看看|也/.test(clauses.slice(1).join(''))) return false;
     return true;
@@ -3851,7 +3897,7 @@ export function isStewardListUtterance(text: string): boolean {
     if (/为什么/.test(trimmed)) return false;
     const clauses = trimmed.split(/[,，。;；！!？?\n]/).filter((clause) => clause.trim() !== '');
     if (clauses.length > 1 && /查|搜|写|做|跑|整理|翻译|分析|总结|看看|也/.test(clauses.slice(1).join(''))) return false;
-    if (CENSUS_HANDOUT_ANYWHERE_PATTERN.test(trimmed)) return false;
+    if (CENSUS_HANDOUT_ANYWHERE_PATTERN.test(stripTopicActionModifiers(trimmed))) return false;
     if (CENSUS_HANDOUT_IMPERATIVE_PATTERN.test(trimmed)) return false;
     if (CENSUS_HANDOUT_ADJACENT_PATTERN.test(trimmed)) return false;
     return true;
@@ -4001,32 +4047,43 @@ export function isCensusCountQuestion(text: string): boolean {
 }
 
 function classify(text: string, rows: readonly StewardTask[]): StewardKind {
+    // 明说要新开一件任务（「帮我做个任务查部署状态」「建个任务盯着部署进度」）
+    // 就是派活：句子里提到的「部署/删除/进度」不能把它抢成确认门或动作意图。
+    if (NEW_TASK_PATTERN.test(text)) return 'create_task';
     // 问件数的句子就是问件数的：句首就是「有几个任务」时，后面的动作词
     // （「没暂停」「要删除」「定时」）不能把问句抢成命令。
     if (isCensusCountQuestion(text)) return 'status_census';
-    if (/删除|刪除|删掉|删了|\bdelete\b|\bremove\b/i.test(text)) return 'delete';
-    if (/密钥|密鑰|API key|api key|apikey|api_key|\btoken\b/i.test(text)) return 'secret';
-    if (/部署|\bdeploy\b/i.test(text)) return 'deploy';
-    if (/花钱|花錢|支付|购买|購買|付款|\bspend\b|\bpay\b/i.test(text)) return 'spend';
-    // 排期不止钟点：每N分钟/每小时这类间隔式定时也是排期（见 parseIntervalMinutes）。
-    if (/定时|定時|排期|每天|每晚|每周|每週|每月|每\s*\d+\s*(?:秒|分钟|分鐘|小时|小時|天)|每隔|每小时|每小時|每半小时|每半小時|\bschedule\b|\bcron\b|\bdaily\b|\bweekly\b|\bmonthly\b|\bhourly\b|\bevery day\b|\bevery (?:\d+|hour|half an hour|other day)\b|\bremind me\b/i.test(text)) return 'schedule';
-    if (/\bmbot\b/i.test(text)) return 'manage_mbot';
-    if (/云端|雲端|\bcloud\b/i.test(text)) return 'manage_cloud';
-    if (/本机|本地助手|本機|local agent/i.test(text)) return 'manage_local';
-    if (/配置|设置|設定|\bsettings?\b|\bconfigure\b/i.test(text)) return 'config';
-    if (isImproveUtterance(text)) return 'improve';
-    if (/暂停|暫停|\bpause\b/i.test(text)) return 'pause';
-    if (isCommandUtterance(text)) return 'command';
-    if (resumeUtterance(text)) return 'resume';
+    // 状态问句先于动作关键词：问的是已有的那件活时，句子里的动作词（「部署」
+    // 「删除」「暂停」…）只是那件活的名字或内容，不是在命令布宝。
+    // 「deepseek部署怎样了？」问的是已有的部署任务，不该触发部署确认门再开
+    // 一个新任务。命令句（「把xx部署上去」「暂停这个任务」）没有问进度/问状态
+    // 的话形，isStatusQueryUtterance 不会认，照旧落到下面的动作分支。
     if (isStatusQueryUtterance(text, rows)) return 'status_query';
+    // 只有真正的清单/件数问句才把动作修饰词当话题摘掉（「部署的任务有哪些」
+    // 里的「部署」修饰的是被问的那一类任务）—— 命令句「把部署的任务完成一下」
+    // 不能因为「部署的」被摘掉就绕过部署确认门。
+    const listQuestion = isStewardPendingAsk(text) || isStewardListUtterance(text);
+    const censusQuestion = isStewardCensusUtterance(text);
+    const actionText = listQuestion || censusQuestion ? stripTopicActionModifiers(text) : text;
+    if (/删除|刪除|删掉|删了|\bdelete\b|\bremove\b/i.test(actionText)) return 'delete';
+    if (/密钥|密鑰|API key|api key|apikey|api_key|\btoken\b/i.test(actionText)) return 'secret';
+    if (/部署|\bdeploy\b/i.test(actionText)) return 'deploy';
+    if (/花钱|花錢|支付|购买|購買|付款|\bspend\b|\bpay\b/i.test(actionText)) return 'spend';
+    // 排期不止钟点：每N分钟/每小时这类间隔式定时也是排期（见 parseIntervalMinutes）。
+    if (/定时|定時|排期|每天|每晚|每周|每週|每月|每\s*\d+\s*(?:秒|分钟|分鐘|小时|小時|天)|每隔|每小时|每小時|每半小时|每半小時|\bschedule\b|\bcron\b|\bdaily\b|\bweekly\b|\bmonthly\b|\bhourly\b|\bevery day\b|\bevery (?:\d+|hour|half an hour|other day)\b|\bremind me\b/i.test(actionText)) return 'schedule';
+    if (/\bmbot\b/i.test(actionText)) return 'manage_mbot';
+    if (/云端|雲端|\bcloud\b/i.test(actionText)) return 'manage_cloud';
+    if (/本机|本地助手|本機|local agent/i.test(actionText)) return 'manage_local';
+    if (/配置|设置|設定|\bsettings?\b|\bconfigure\b/i.test(actionText)) return 'config';
+    if (isImproveUtterance(actionText)) return 'improve';
+    if (/暂停|暫停|\bpause\b/i.test(actionText)) return 'pause';
+    if (isCommandUtterance(actionText)) return 'command';
+    if (resumeUtterance(actionText)) return 'resume';
     // 管理类问句：布宝自己数板面回答，不建任务。
-    if (isStewardCensusUtterance(text)) return 'status_census';
-    // 「跟我说要安排的事」：问的是板面上还没了结的那几件（待办 + 排期），
-    // 不是要新活 —— 它得先于「安排」这个动词被认出来。
-    if (isStewardPendingAsk(text)) return 'status_list';
-    // 清单问句（「龙芯开发相关的任务有哪些？」）：布宝自己翻任务清单，
-    // 把对得上的名字念出来，不建任务。
-    if (isStewardListUtterance(text)) return 'status_list';
+    if (censusQuestion) return 'status_census';
+    // 「跟我说要安排的事」与清单问句（「龙芯开发相关的任务有哪些？」）：
+    // 布宝自己翻任务清单，把对得上的名字念出来，不建任务。
+    if (listQuestion) return 'status_list';
     return 'create_task';
 }
 

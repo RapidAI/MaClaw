@@ -418,3 +418,94 @@ describe('任务进度答复（P0-4）', () => {
         expect(reply).toContain('任务反复失败（出现 3 次）');
     });
 });
+
+// 「deepseek部署怎样了？」—— 2026-12-16 的事故。
+//
+// 问的是已有的部署任务的状态，句子里带「部署」二字。老逻辑先按动作关键词把它
+// 判成 deploy 命令：弹确认门，一点确认就按 create_task 把问句本身开成一个新
+// 任务。动作词在问句里只是被问那件事的名字，不是命令；命令句（「把xx部署
+// 上去」）没有问进度的话形，仍然要过确认门。
+describe('布宝：问句里的动作词不是命令', () => {
+    beforeEach(() => {
+        resetStewardForTests();
+    });
+
+    it('「deepseek部署怎样了？」是状态问句，不是部署指令', () => {
+        noteStewardCatalog([
+            { name: '部署DeepSeek 4.1 Flash', project_path: 'D:/tasks/deploy-deepseek', status: 'completed', last_activity: '2026-12-16T06:00:00+08:00' },
+        ]);
+        const turn = planStewardTurn('deepseek部署怎样了？', [], [], 'zh');
+        expect(turn.kind).toBe('status_query');
+        expect(turn.needsConfirm).toBe(false);
+        expect(turn.reply).toContain('部署DeepSeek 4.1 Flash');
+        expect(turn.reply).toContain('已经完成');
+        const committed = commitStewardPlan(turn, { confirmed: true });
+        expect(committed.effects).toEqual([]);
+        expect(committed.task).toBeNull();
+        expect(getStewardTasks()).toHaveLength(0);
+    });
+
+    it('没有同名部署任务时也只回答「我这边没有」，不开垃圾任务', () => {
+        const turn = planStewardTurn('deepseek部署怎样了？', [], [], 'zh');
+        expect(turn.kind).toBe('status_query');
+        expect(turn.reply).toContain('我这边没有');
+        const committed = commitStewardPlan(turn, { confirmed: true });
+        expect(committed.effects).toEqual([]);
+        expect(committed.task).toBeNull();
+    });
+
+    it('真正的部署命令仍然是 deploy，且保留确认门', () => {
+        for (const text of ['部署到生产环境', '把服务部署到生产环境', '帮我把报告部署上去', '把部署的任务完成一下']) {
+            const plan = planStewardTurn(text, [], [], 'zh');
+            expect(plan.kind).toBe('deploy');
+            expect(plan.needsConfirm).toBe(true);
+            const unconfirmed = commitStewardPlan(plan, { confirmed: false });
+            expect(unconfirmed.task).toBeNull();
+        }
+    });
+
+    it('其它动作词被问进度时也归状态问句，命令句照旧', () => {
+        expect(planStewardTurn('删除的任务完成了吗？').kind).toBe('status_query');
+        expect(planStewardTurn('暂停的任务进度如何').kind).toBe('status_query');
+        expect(planStewardTurn('那个花钱的任务做完了吗').kind).toBe('status_query');
+        expect(planStewardTurn('部署任务进度如何').kind).toBe('status_query');
+        // 「到哪了」「进度呢」同样是问进度，不能被 /部署/ 抢成命令。
+        expect(planStewardTurn('deepseek部署进度呢？').kind).toBe('status_query');
+        expect(planStewardTurn('deepseek部署到哪了？').kind).toBe('status_query');
+        expect(planStewardTurn('deepseek部署做到哪一步了').kind).toBe('status_query');
+        expect(planStewardTurn('how far along is the deploy').kind).toBe('status_query');
+        expect(planStewardTurn('暂停这个任务').kind).toBe('pause');
+        expect(planStewardTurn('删掉那个任务').kind).toBe('delete');
+        expect(planStewardTurn('每天整理周报').kind).toBe('schedule');
+        expect(planStewardTurn('花钱买一杯咖啡').kind).toBe('spend');
+    });
+
+    it('明说新建任务的派活句不被「部署/进度」抢走', () => {
+        expect(planStewardTurn('帮我做个任务查一下部署状态').kind).toBe('create_task');
+        expect(planStewardTurn('建个任务盯着 deepseek 部署进度').kind).toBe('create_task');
+        expect(planStewardTurn('帮我做个任务查包裹到哪了').kind).toBe('create_task');
+        // 陈述「我建了任务，完成了吗」问的还是那几件活的进度。
+        expect(planStewardTurn('我建了两个任务完成了吗').kind).toBe('status_query');
+    });
+
+    it('动作词作话题修饰时问的是那一类任务（清单/件数），不是动作', () => {
+        expect(planStewardTurn('部署的任务有哪些？').kind).toBe('status_list');
+        expect(planStewardTurn('删除的任务有哪些？').kind).toBe('status_list');
+        expect(planStewardTurn('暂停的任务有哪些').kind).toBe('status_list');
+        expect(planStewardTurn('部署的任务有几个？').kind).toBe('status_census');
+        // 真正的命令句照旧按动作走。
+        expect(planStewardTurn('把几个任务删掉').kind).toBe('delete');
+        expect(planStewardTurn('把几个任务暂停一下').kind).toBe('pause');
+        expect(planStewardTurn('把服务部署到生产环境').kind).toBe('deploy');
+    });
+
+    it('问句指向已知那件部署活时按话题命中（不带进度句尾也算）', () => {
+        noteStewardCatalog([
+            { name: '部署DeepSeek 4.1 Flash', project_path: 'D:/tasks/deploy-deepseek', status: 'running' },
+        ]);
+        const turn = planStewardTurn('部署的任务怎么样', [], [], 'zh');
+        expect(turn.kind).toBe('status_query');
+        expect(turn.reply).toContain('部署DeepSeek 4.1 Flash');
+        expect(turn.reply).toContain('还在做');
+    });
+});
