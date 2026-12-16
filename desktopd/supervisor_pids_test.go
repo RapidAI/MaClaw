@@ -363,10 +363,10 @@ print(sup.app_menu_command(rows)[-1] == "apps", sup.dock_app_grid.__name__ == "d
 print("start_menu_show" in sup.dock_start_menu.__code__.co_names, "app_grid_show" not in sup.dock_start_menu.__code__.co_names)
 print("app_grid_show" not in sup.dock_app_grid.__code__.co_names)
 icons = sup.menu_category_icon_text(tmp / "caticons")
-print(all(label in icons for label in ("互联网", "图形", "办公", "影音", "开发", "系统", "附件", "其他")))
+print(all(label in icons for label in ("常用", "互联网", "图形", "办公", "影音", "开发", "系统", "附件", "其他")))
 paths = [line.split("\x1f")[1] for line in icons.splitlines() if "\x1f" in line]
-print(len(paths) == 8, all(os.path.isfile(path) and os.path.getsize(path) > 32 and open(path, "rb").read(8) == b"\x89PNG\r\n\x1a\n" for path in paths))
-print(len({open(path, "rb").read() for path in paths}) == 8)
+print(len(paths) == 9, all(os.path.isfile(path) and os.path.getsize(path) > 32 and open(path, "rb").read(8) == b"\x89PNG\r\n\x1a\n" for path in paths))
+print(len({open(path, "rb").read() for path in paths}) == 9)
 theme = tmp / "icons"
 (theme / "ePapirus/48x48/apps").mkdir(parents=True)
 (theme / "Papirus/48x48/apps").mkdir(parents=True)
@@ -494,8 +494,11 @@ func TestDefaultWallpaperIsLightGrayBlueDiagonal(t *testing.T) {
 				t.Fatalf("image wallpaper still rotates, crops, or embeds a multiline python string: %s", path)
 			}
 		case "image/theme/maclaw-theme-variant.sh":
-			if !strings.Contains(string(body), "soft25) gtk=Arc; wm=Arc; icons=Papirus; wall=$W/gray-gradient.png;") {
-				t.Fatalf("default theme does not use the gray-blue wallpaper: %s", path)
+			if !strings.Contains(string(body), "soft25) gtk=Arc; wm=MaClaw-Frost; icons=Papirus; wall=$W/maclaw-soft-25.jpg;") {
+				t.Fatalf("default theme does not use the soft color wallpaper: %s", path)
+			}
+			if !strings.Contains(string(body), "wm=Arc-Dark") {
+				t.Fatalf("dark variant lost Arc-Dark: %s", path)
 			}
 		case "image/theme/xfce4-session.xml":
 			if strings.Contains(string(body), "xfdesktop") && !strings.Contains(string(body), "no xfdesktop") {

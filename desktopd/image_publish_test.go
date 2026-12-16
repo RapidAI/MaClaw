@@ -28,6 +28,21 @@ func TestDesktopImageWorkflowPublishesCurrentImage(t *testing.T) {
 		"type=raw,value=latest",
 		"aquasecurity/trivy-action",
 		"scanners: secret",
+		`command -v atril >/dev/null && command -v galculator >/dev/null && command -v zip >/dev/null && command -v 7z >/dev/null`,
+		`grep -qx "application/pdf=atril.desktop" /etc/xdg/mimeapps.list`,
+		`grep -qx "application/pdf=atril.desktop" /etc/skel/.config/mimeapps.list`,
+		`grep -qx "application/pdf=atril.desktop" /home/desktop/.config/mimeapps.list`,
+		`test -f /usr/share/themes/MaClaw-Frost/xfwm4/themerc`,
+		`grep -qx "active_text_color=#1d1d1f" /usr/share/themes/MaClaw-Frost/xfwm4/themerc`,
+		`grep -q "\"HideRestoreDialogEnabled\": true" /etc/chromium/policies/managed/maclaw-agent.json`,
+		"command -v xfce4-screenshooter >/dev/null && command -v mpv >/dev/null && command -v pdftotext >/dev/null && command -v pdfinfo >/dev/null",
+		"command -v unrar >/dev/null || command -v unrar-free >/dev/null",
+		`grep -q "AudioVideo" /usr/share/applications/mpv.desktop`,
+		"APP_MENU_FREQUENT_IDS",
+		`grep -q "wall=[$]W/maclaw-soft-25[.]jpg" /usr/bin/maclaw-theme-variant`,
+		"maclaw-soft-25.jpg",
+		".convert(chr(82)+chr(71)+chr(66))",
+		"first == chr(24120)+chr(29992)",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("desktop-image.yml missing %q", want)
@@ -75,6 +90,85 @@ func dockerfileSplitInstruction(text string) string {
 		}
 	}
 	return ""
+}
+
+func TestFrostWindowThemeIsGeneratedFromArc(t *testing.T) {
+	xml, err := os.ReadFile("image/theme/xfwm4.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(xml), `value="MaClaw-Frost"`) || strings.Contains(string(xml), `value="Arc"`) {
+		t.Fatal("xfwm4.xml theme is not MaClaw-Frost")
+	}
+	variant, err := os.ReadFile("image/theme/maclaw-theme-variant.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(variant)
+	if strings.Count(text, "wm=MaClaw-Frost") != 6 || !strings.Contains(text, "wm=Arc-Dark") {
+		t.Fatalf("light variants must use MaClaw-Frost and dark must stay Arc-Dark: %s", text)
+	}
+	docker, err := os.ReadFile("image/Dockerfile.v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(docker), "COPY theme/write_xfwm4_frost.py /usr/lib/maclaw/write_xfwm4_frost.py") {
+		t.Fatal("Dockerfile.v2 does not generate MaClaw-Frost from the build context")
+	}
+	script, err := os.ReadFile("image/theme/write_xfwm4_frost.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(script)
+	for _, want := range []string{"/usr/share/themes/Arc/xfwm4", "/usr/share/themes/MaClaw-Frost/xfwm4", `ACTIVE_TEXT = "#1d1d1f"`, "close-active.png", "(10, 132, 255)"} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("frost generator lost %q", want)
+		}
+	}
+	dir := t.TempDir()
+	arc := filepath.Join(dir, "Arc", "xfwm4")
+	if err := os.MkdirAll(arc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	themerc := "button_offset=2\nactive_text_color=#70788d\ninactive_text_color=#979dac\nactive_text_shadow_color=#e7e8eb\nframe_border_top=4\n"
+	if err := os.WriteFile(filepath.Join(arc, "themerc"), []byte(themerc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Arc title fill #e7e8eb plus the red close glyph. A hand-built PNG would
+	// need a valid CRC, so the fixture is written by the same stdlib the image has.
+	fixture := exec.Command("python", "-c", `
+import struct, sys, zlib
+def chunk(tag, payload):
+    return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xffffffff)
+row = b"\x00" + bytes((231, 232, 235, 255, 244, 96, 103, 255))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(row)) + chunk(b"IEND", b"")
+open(sys.argv[1], "wb").write(png)
+open(sys.argv[2], "wb").write(png)
+`, filepath.Join(arc, "title-1-active.png"), filepath.Join(arc, "close-active.png"))
+	if raw, err := fixture.CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v\n%s", err, raw)
+	}
+	dest := filepath.Join(dir, "MaClaw-Frost", "xfwm4")
+	cmd := exec.Command("python", "image/theme/write_xfwm4_frost.py", arc, dest)
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("generator failed: %v\n%s", err, raw)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "themerc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "active_text_color=#1d1d1f") || !strings.Contains(string(got), "button_offset=2") || strings.Contains(string(got), "#70788d") {
+		t.Fatalf("themerc was not recolored: %s", got)
+	}
+	painted, err := os.ReadFile(filepath.Join(dest, "title-1-active.png"))
+	if err != nil || len(painted) < 8 || string(painted[:8]) != "\x89PNG\r\n\x1a\n" {
+		t.Fatalf("title bar was not rewritten as a PNG")
+	}
+	again := exec.Command("python", "image/theme/write_xfwm4_frost.py", arc, dest)
+	if raw, err = again.CombinedOutput(); err != nil {
+		t.Fatalf("generator is not repeatable: %v\n%s", err, raw)
+	}
 }
 
 func TestDockerfileWallpaperScriptParsesOnLegacyAndBuildx(t *testing.T) {

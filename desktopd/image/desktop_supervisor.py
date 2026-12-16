@@ -3760,6 +3760,7 @@ AGENT_BROWSER_POLICY = json.dumps({
     "NewTabPageLocation": "about:blank",
     "HomepageLocation": "about:blank",
     "HomepageIsNewTabPage": False,
+    "HideRestoreDialogEnabled": True,
 }, indent=2, sort_keys=True) + "\n"
 
 # xfce4-notifyd draws popups over the screen the agent reads. It is not
@@ -4186,6 +4187,15 @@ def install_browser_integration(root=Path("/")):
             set_ini_value(mimeapps, "Default Applications", mime, "chromium.desktop")
         for scheme in BROWSER_EXCLUDED_SCHEMES:
             set_ini_value(mimeapps, "Default Applications", "x-scheme-handler/%s" % scheme, NOOP_PROTOCOL_DESKTOP_NAME)
+    # Atril is the desktop PDF reader. System, new-user, and the live desktop
+    # user all need the same default, or xdg-open still offers Chromium.
+    if (root / "usr/share/applications/atril.desktop").exists():
+        for mimeapps in (
+            root / "etc/xdg/mimeapps.list",
+            root / "etc/skel/.config/mimeapps.list",
+            root / "home/desktop/.config/mimeapps.list",
+        ):
+            set_ini_value(mimeapps, "Default Applications", "application/pdf", "atril.desktop")
 
 
 def shared_browser_key(env=None):
@@ -7289,9 +7299,9 @@ BOT_PANEL_SIZE = 34
 DOCK_RESERVE_PX = 56
 BOT_PANEL_RETRY_SECONDS = 60
 BOT_WALLPAPERS = {
-    "soft25": "gray-gradient.png", "soft40": "maclaw-soft-40.jpg", "soft55": "maclaw-soft-55.jpg",
+    "soft25": "maclaw-soft-25.jpg", "soft40": "maclaw-soft-40.jpg", "soft55": "maclaw-soft-55.jpg",
     "soft-topbar": "maclaw-soft-40.jpg", "dark": "maclaw-dark.jpg", "colorful": "maclaw-colorful.jpg",
-    "topbar": "maclaw-colorful.jpg", "clean": "gray-gradient.png",
+    "topbar": "maclaw-colorful.jpg", "clean": "maclaw-soft-25.jpg",
 }
 # The taskbar every display shows, like a normal XFCE desktop: application
 # menu, launchers, window list, tray and clock along the bottom. Launchers
@@ -9890,6 +9900,7 @@ APP_GRID_HEIGHT = 4 * APP_GRID_CELL
 # freedesktop category; later tokens are more specific and win over a generic
 # neighbour such as Utility or System.
 APP_MENU_CATEGORIES = (
+    ("常用", (), ()),
     ("办公", ("Office",), ("WordProcessor", "Spreadsheet", "Presentation", "Chart", "FlowChart", "ContactManagement")),
     ("图形", ("Graphics",), ("Photography", "RasterGraphics", "VectorGraphics", "2DGraphics", "3DGraphics", "Viewer")),
     ("互联网", ("Network",), ("WebBrowser", "Email", "InstantMessaging", "IRCClient", "FileTransfer", "News", "P2P", "RemoteAccess")),
@@ -9902,6 +9913,7 @@ APP_MENU_CATEGORIES = (
 # Colorful category glyphs. ePapirus is the modern set; the drawn fallback
 # is only used when that SVG cannot be rasterized.
 APP_MENU_CATEGORY_ICONS = (
+    ("常用", "emblem-favorite"),
     ("互联网", "applications-internet"),
     ("图形", "applications-graphics"),
     ("办公", "applications-office"),
@@ -9938,14 +9950,45 @@ def app_menu_category(categories):
     return APP_MENU_CATEGORIES[best[0]][0]
 
 
+# 常用: the applications a person reaches for most, listed first in the start
+# menu. Each stays in its own category too. Only the ones installed are shown,
+# in this order. The first desktop id found wins for each entry.
+APP_MENU_FREQUENT_IDS = (
+    ("maclaw-browser.desktop", "chromium.desktop"),
+    ("maclaw-files.desktop", "thunar.desktop"),
+    ("maclaw-terminal.desktop", "xfce4-terminal.desktop"),
+    ("libreoffice-writer.desktop",),
+    ("libreoffice-calc.desktop",),
+    ("atril.desktop",),
+    ("galculator.desktop",),
+    ("xfce4-screenshooter.desktop",),
+    ("mpv.desktop",),
+    ("xarchiver.desktop",),
+    ("mousepad.desktop",),
+)
+
+
+def app_menu_frequent(rows):
+    """Rows of the installed frequent applications, in APP_MENU_FREQUENT_IDS order."""
+    by_id = {item[2]: item for item in rows or ()}
+    picked = []
+    for ids in APP_MENU_FREQUENT_IDS:
+        for desktop_id in ids:
+            if desktop_id in by_id:
+                picked.append(by_id[desktop_id])
+                break
+    return picked
+
+
 def app_menu_groups(rows):
     """Categories that have at least one application, in column order.
 
     Each group is (label, rows). A row is (name, icon, desktop id, exec,
     category). The category is the last field so older four-field rows still
-    group under 其他.
+    group under 其他. 常用 lists the installed frequent applications first.
     """
     buckets = {label: [] for label, _main, _extra in APP_MENU_CATEGORIES}
+    buckets["常用"] = app_menu_frequent(rows)
     for item in rows or ():
         label = item[4] if len(item) > 4 else "其他"
         if label not in buckets:
@@ -11135,6 +11178,7 @@ def category_glyph_png(label, size=MENU_ICON_SIZE):
         "系统": (100, 116, 139),
         "附件": (20, 184, 166),
         "其他": (234, 179, 8),
+        "常用": (250, 176, 5),
     }
     ink = palette.get(label, palette["其他"]) + (255,)
     if label == "互联网":
@@ -11170,6 +11214,25 @@ def category_glyph_png(label, size=MENU_ICON_SIZE):
         for step in range(8):
             angle = math.radians(step * 45)
             _fill(canvas, ink, _disc(cx + math.cos(angle) * size * 0.32, cx + math.sin(angle) * size * 0.32, size * 0.07))
+    elif label == "常用":
+        # Five-point star.
+        star = []
+        for step in range(10):
+            radius = size * (0.46 if step % 2 == 0 else 0.19)
+            angle = math.radians(-90 + step * 36)
+            star.append((cx + math.cos(angle) * radius, cx + math.sin(angle) * radius))
+        for y in range(size):
+            for x in range(size):
+                inside = False
+                j = len(star) - 1
+                for i in range(len(star)):
+                    xi, yi = star[i]
+                    xj, yj = star[j]
+                    if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+                        inside = not inside
+                    j = i
+                if inside:
+                    canvas[y][x] = ink
     elif label == "附件":
         _fill(canvas, ink, lambda x, y: _in_round_rect(x, y, size * 0.30, size * 0.06, size * 0.28, size * 0.58, size * 0.10))
         _fill(canvas, ink, lambda x, y: _in_round_rect(x, y, size * 0.16, size * 0.52, size * 0.68, size * 0.18, size * 0.06))
@@ -11366,6 +11429,14 @@ def start_menu_rows_text(rows):
         if category not in {label for label, _main, _extra in APP_MENU_CATEGORIES}:
             category = "其他"
         lines.append("%s\x1f%s\x1f%s\x1f%s" % (safe_name, shown, desktop_id, category))
+    # The menu groups rows in the order they first appear, so the 常用 copies
+    # come first and 常用 is the first category in the column.
+    frequent = []
+    for item in app_menu_frequent(rows):
+        line = next((l for l in lines if l.split("\x1f")[2] == item[2]), None)
+        if line is not None:
+            frequent.append("\x1f".join(line.split("\x1f")[:3] + ["常用"]))
+    lines = frequent + lines
     return "\n".join(lines) + "\n"
 
 

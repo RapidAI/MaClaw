@@ -101,6 +101,23 @@ jobs:
             test -x /usr/bin/maclaw-browser && grep -q "desktop_supervisor.py browser" /usr/bin/maclaw-browser
             grep -q "exec /usr/bin/maclaw-browser" /etc/chromium.d/zz-maclaw-shared-browser
             grep -qx "WebBrowser=chromium" /etc/xdg/xfce4/helpers.rc
+            test -f /usr/share/themes/MaClaw-Frost/xfwm4/themerc
+            grep -qx "active_text_color=#1d1d1f" /usr/share/themes/MaClaw-Frost/xfwm4/themerc
+            grep -q "value=\"MaClaw-Frost\"" /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
+            command -v atril >/dev/null && command -v galculator >/dev/null && command -v zip >/dev/null && command -v 7z >/dev/null
+            grep -qx "application/pdf=atril.desktop" /etc/xdg/mimeapps.list
+            grep -qx "application/pdf=atril.desktop" /etc/skel/.config/mimeapps.list
+            grep -qx "application/pdf=atril.desktop" /home/desktop/.config/mimeapps.list
+            grep -q "\"HideRestoreDialogEnabled\": true" /etc/chromium/policies/managed/maclaw-agent.json
+            command -v xfce4-screenshooter >/dev/null && command -v mpv >/dev/null && command -v pdftotext >/dev/null && command -v pdfinfo >/dev/null
+            command -v unrar >/dev/null || command -v unrar-free >/dev/null
+            grep -q "AudioVideo" /usr/share/applications/mpv.desktop
+            test -f /usr/share/applications/xfce4-screenshooter.desktop
+            grep -q "APP_MENU_FREQUENT_IDS" /desktop_supervisor.py
+            python3 -c "import sys; sys.path.insert(0, chr(47)); import desktop_supervisor as s; rows = s.app_menu_rows(); text = s.start_menu_rows_text(rows); first = text.splitlines()[0].split(chr(31))[3]; groups = [g[0] for g in s.app_menu_groups(rows)]; ids = [r[2] for r in rows]; sys.exit(0 if first == chr(24120)+chr(29992) and groups[0] == chr(24120)+chr(29992) and chr(109)+chr(112)+chr(118)+chr(46)+chr(100)+chr(101)+chr(115)+chr(107)+chr(116)+chr(111)+chr(112) in ids and s.app_menu_category(chr(65)+chr(117)+chr(100)+chr(105)+chr(111)+chr(86)+chr(105)+chr(100)+chr(101)+chr(111)+chr(59)+chr(65)+chr(117)+chr(100)+chr(105)+chr(111)+chr(59)+chr(86)+chr(105)+chr(100)+chr(101)+chr(111)+chr(59)+chr(80)+chr(108)+chr(97)+chr(121)+chr(101)+chr(114)+chr(59)) == chr(24433)+chr(38899) else 1)"
+            grep -q "wall=[$]W/maclaw-soft-25[.]jpg" /usr/bin/maclaw-theme-variant
+            test -f /usr/share/backgrounds/maclaw/maclaw-soft-25.jpg
+            python3 -c "from PIL import Image; im = Image.open(chr(47)+chr(117)+chr(115)+chr(114)+chr(47)+chr(115)+chr(104)+chr(97)+chr(114)+chr(101)+chr(47)+chr(98)+chr(97)+chr(99)+chr(107)+chr(103)+chr(114)+chr(111)+chr(117)+chr(110)+chr(100)+chr(115)+chr(47)+chr(109)+chr(97)+chr(99)+chr(108)+chr(97)+chr(119)+chr(47)+chr(109)+chr(97)+chr(99)+chr(108)+chr(97)+chr(119)+chr(45)+chr(115)+chr(111)+chr(102)+chr(116)+chr(45)+chr(50)+chr(53)+chr(46)+chr(106)+chr(112)+chr(103)).convert(chr(82)+chr(71)+chr(66)); w, h = im.size; px = [im.getpixel(p) for p in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1))]; sys_ok = all(min(c) < 245 for c in px); small = im.resize((32, 20)); colors = len(set(small.getdata())); print(px, colors); raise SystemExit(0 if sys_ok and colors > 200 else 1)"
             test -f /usr/share/backgrounds/maclaw/gray-gradient.png
             python3 /usr/lib/maclaw/write_gray_gradient.py /tmp/maclaw-gray-check.png
             python3 -c "import pathlib,sys; a,b=[pathlib.Path(p).read_bytes() for p in sys.argv[1:]]; sys.exit(0 if a==b and len(a)>1000 else 1)" /tmp/maclaw-gray-check.png /usr/share/backgrounds/maclaw/gray-gradient.png
