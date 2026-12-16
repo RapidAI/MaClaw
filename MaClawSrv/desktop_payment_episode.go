@@ -741,15 +741,26 @@ func desktopObservePaymentPageFlags(scope agentruntime.Scope, flags browser.Brow
 // told the payment could not be mechanically verified, rather than being
 // handed the same payment page again.
 func desktopPaymentEpisodeSettleRun(runID string) (desktopPaymentEpisode, bool) {
+	runID = strings.TrimSpace(runID)
 	desktopPaymentEpisodeMu.Lock()
-	defer desktopPaymentEpisodeMu.Unlock()
 	episode, key, ok := desktopPaymentEpisodeForRun(runID)
-	if !ok || episode.State != desktopPaymentVerifying || episode.ContinuationRun != strings.TrimSpace(runID) {
+	if !ok || episode.State != desktopPaymentVerifying || episode.ContinuationRun != runID {
+		desktopPaymentEpisodeMu.Unlock()
 		return episode, false
 	}
 	episode.State = desktopPaymentUnverified
 	episode.Evidence = "verification run ended without order/payment evidence"
 	desktopStorePaymentEpisodeForKey(key, runID, episode)
+	desktopPaymentEpisodeMu.Unlock()
+	// The episode is terminal, so the handoff scene that exists for it must
+	// end here too, exactly as desktopClosePaymentEpisode does on mechanical
+	// evidence. Without this the payment_confirm takeover outlives the
+	// unverified settlement and blocks the next turn's first step (JD bot2
+	// run_138 settled 07:37:51, run_e93 opened 07:41:41 only to bounce off
+	// the stale takeover into a timeout loop).
+	if scope, ok := desktopRunScopeForID(runID); ok {
+		desktopReleasePaymentHandoffScene(scope)
+	}
 	return episode, true
 }
 

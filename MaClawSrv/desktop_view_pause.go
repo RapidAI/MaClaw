@@ -69,8 +69,13 @@ func desktopWaitForPerson(ctx context.Context, scope agentruntime.Scope) (string
 	}
 	present, why := desktopPersonPresent(ctx, scope)
 	if !present {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		return "", nil
 	}
+	waitState := desktopPersonWaitFrom(ctx)
+	waitState.begin(why)
 	started := time.Now()
 	log.Printf("[desktop] pause for person reason=%s run=%s", why, scope.RunID)
 	desktopEmitNote(scope, "takeover_pause", "bot", "你在用桌面，我先停一下，等你弄完")
@@ -80,18 +85,29 @@ func desktopWaitForPerson(ctx context.Context, scope agentruntime.Scope) (string
 			wait = desktopPauseIntervals[i]
 		}
 		if time.Since(started)+wait > desktopPauseMax {
+			waitState.release()
 			return fmt.Sprintf(desktopStillHeldNote, int(time.Since(started).Seconds())), nil
 		}
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			// The wait state stays latched so the step timeout reports a
+			// person hold instead of a hung/slow page.
 			return "", ctx.Err()
 		case <-timer.C:
 		}
-		if present, _ = desktopPersonPresent(ctx, scope); !present {
+		present, _ = desktopPersonPresent(ctx, scope)
+		if err := ctx.Err(); err != nil {
+			// A probe interrupted by the step context is not the person
+			// leaving; reading it as "resume" skipped the action and told
+			// the model to continue on a page it never touched.
+			return "", err
+		}
+		if !present {
 			log.Printf("[desktop] resume after %s run=%s", time.Since(started).Round(time.Second), scope.RunID)
 			desktopEmitNote(scope, "takeover_resume", "bot", "你弄完了，我看一眼现在的页面接着做")
+			waitState.release()
 			return desktopResumeNote, nil
 		}
 	}

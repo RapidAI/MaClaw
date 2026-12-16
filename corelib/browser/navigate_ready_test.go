@@ -7,12 +7,18 @@ import (
 )
 
 func TestLoginWallURL(t *testing.T) {
-	for _, u := range []string{"https://www.zhihu.com/signin?next=%2Fwrite", "https://www.amazon.com/ap/signin", "https://passport.example.com/x", "https://a.com/account/unhuman?type=captcha"} {
+	for _, u := range []string{"https://www.zhihu.com/signin?next=%2Fwrite", "https://www.amazon.com/ap/signin", "https://passport.example.com/x", "https://a.com/account/unhuman?type=captcha", "https://a.com/verify?next=1", "https://login.taobao.com/"} {
 		if loginWallURL(u) == "" {
 			t.Fatalf("%s should be a wall", u)
 		}
 	}
-	for _, u := range []string{"https://zhuanlan.zhihu.com/write", "https://www.zhihu.com/"} {
+	for _, u := range []string{
+		"https://zhuanlan.zhihu.com/write",
+		"https://www.zhihu.com/",
+		// The query names where the site bounced from, not this page.
+		"https://www.jd.com/?returnurl=https%3A%2F%2Fpassport.jd.com%2Fnew%2Flogin.aspx",
+		"https://search.jd.com/Search?keyword=login",
+	} {
 		if loginWallURL(u) != "" {
 			t.Fatalf("%s is not a wall", u)
 		}

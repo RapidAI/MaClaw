@@ -43,6 +43,29 @@ func TestWaitPageReadyClassifiesRiskGate(t *testing.T) {
 	}
 }
 
+// JD's gate carries the page it bounced from in returnurl. That URL names a
+// sign-in host, but the page the browser is actually on is the gate; reading
+// the query as the page opened a six-hour login takeover (run_0632,
+// 2026-12-15).
+func TestRiskGateWithLoginReturnURLStaysAGate(t *testing.T) {
+	gate := "https://cfe.m.jd.com/privatedomain/risk_handler/03101900/?returnurl=https%3A%2F%2Fpassport.jd.com%2Fnew%2Flogin.aspx"
+	if got := loginWallURL(gate); got != "" {
+		t.Fatalf("%s read as a sign-in page (%q)", gate, got)
+	}
+	if riskGateURL(gate) == "" {
+		t.Fatalf("%s not a gate", gate)
+	}
+	useShortChallengeTimers(t, 4*time.Millisecond, time.Second)
+	session, _ := newChallengeCDP(t, PageReadyState{ReadyState: "complete", URL: gate, TextLen: 120})
+	report, ok := session.waitPageReady()
+	if !ok || report.Wall != RiskGateWall {
+		t.Fatalf("report=%#v ok=%t", report, ok)
+	}
+	if strings.Contains(report.Note(), LoginWallMarker) || strings.Contains(report.Note(), "submit_secret") {
+		t.Fatalf("gate note asks for a sign-in: %q", report.Note())
+	}
+}
+
 func TestRiskGateNoteStopsTheStepWithoutAskingToSignIn(t *testing.T) {
 	report := NavReadyReport{State: PageReadyState{URL: jdRiskGateURL, ReadyState: "complete", Interactive: 0}, Wall: RiskGateWall}
 	note := report.Note()

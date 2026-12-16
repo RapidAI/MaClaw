@@ -84,7 +84,16 @@ func desktopBatchDefaultCheck(ctx context.Context, scope agentruntime.Scope, act
 	return nil
 }
 
-func desktopRecordBatchDefault(scope agentruntime.Scope, action string, err error) {
+// desktopStepDidNotRun reports a step the person's takeover skipped before
+// it could execute ("上一个动作没有执行"). It changed nothing on the page, so
+// it must not spend the page's single-mutation budget: counting
+// desktopResumeNote as a successful type blocked the next real type in
+// run_e93 (2026-12-15).
+func desktopStepDidNotRun(out string) bool {
+	return strings.Contains(out, "上一个动作没有执行")
+}
+
+func desktopRecordBatchDefault(scope agentruntime.Scope, action, out string, err error) {
 	st := desktopRunFor(scope)
 	if st == nil {
 		return
@@ -93,6 +102,9 @@ func desktopRecordBatchDefault(scope agentruntime.Scope, action string, err erro
 	defer st.mu.Unlock()
 	if st.progress == nil {
 		st.progress = &desktopProgress{lastBody: -1}
+	}
+	if desktopStepDidNotRun(out) {
+		return
 	}
 	p := st.progress
 	if action == "probe" && err == nil {

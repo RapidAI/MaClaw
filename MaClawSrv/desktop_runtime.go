@@ -735,7 +735,7 @@ func (desktopRuntimeModule) invokeDesktopTool(ctx context.Context, request agent
 	failWarn := desktopFailClassRecord(desktopOwner(scope), strings.ToLower(strings.TrimSpace(desktopArg(args, "action"))), args, out, err)
 	desktopNotePublishAttempt(desktopOwner(scope), actionName, args)
 	desktopNoteMedia(scope, actionName, args, out, err)
-	desktopRecordBatchDefault(desktopOwner(scope), actionName, err)
+	desktopRecordBatchDefault(desktopOwner(scope), actionName, out, err)
 	desktopRecipeObserve(desktopOwner(scope), actionName, args, out, err)
 	if err == nil && (actionName == "deliver" || strings.Contains(out, desktopAppliedMarker)) {
 		// Generic verified outcome: a delivered file, or any write that a

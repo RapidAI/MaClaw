@@ -292,6 +292,25 @@ func desktopPostCorrection(runID, content string) string {
 	return strings.Join(lines, "\n") + "\n（下面说没有发布的部分不对：站点的发布成功页已经确认了这篇。）"
 }
 
+// desktopRunScopeForID recovers the desktop scope a finished run was using
+// (normalized and person-pinned scope stored in its run state). Run completion
+// paths only carry the run id; releasing the handoff scene needs the identity
+// the scene was raised under.
+func desktopRunScopeForID(runID string) (agentruntime.Scope, bool) {
+	st := desktopRunForID(runID)
+	if st == nil {
+		return agentruntime.Scope{}, false
+	}
+	st.mu.Lock()
+	scope := st.scope
+	st.mu.Unlock()
+	if strings.TrimSpace(scope.UserID) == "" {
+		return agentruntime.Scope{}, false
+	}
+	scope.RunID = strings.TrimSpace(runID)
+	return scope, true
+}
+
 // desktopRunForID finds a run's state by its id alone (nil when none).
 func desktopRunForID(runID string) *desktopRunState {
 	runID = strings.TrimSpace(runID)

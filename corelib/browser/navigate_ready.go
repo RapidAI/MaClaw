@@ -271,16 +271,50 @@ func (s *BrowserAgentSession) LocationQuick() string {
 // browser package use it when a step times out on the current page.
 func LoginWallURL(raw string) string { return loginWallURL(raw) }
 
-// loginWallURL reports a sign-in / passport / risk URL.
+// loginWallURL reports a sign-in / passport / risk URL. Only the host and
+// path are inspected, never the query string: a site's risk gate carries the
+// page it bounced from in a parameter (`?returnurl=https://passport.jd.com/`),
+// and reading the whole URL as one string classed JD's
+// cfe.m.jd.com/privatedomain/risk_handler/... page as a login page
+// (run_0632, bot_700d1dbe78dda207 2026-12-15). MaClawSrv turned that into a
+// login_wall handoff and opened a six-hour takeover on a page nobody could
+// sign in on.
 func loginWallURL(raw string) string {
-	u := strings.ToLower(raw)
-	if i := strings.Index(u, "://"); i >= 0 {
-		u = u[i+3:]
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
 	}
-	for _, k := range []string{"/signin", "/signup", "/login", "/passport", "passport.", "/account/unhuman", "/unhuman", "captcha", "/verify?", "/security"} {
-		if strings.Contains(u, k) {
+	var host, p string
+	if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" {
+		host = strings.ToLower(parsed.Hostname())
+		p = strings.ToLower(parsed.EscapedPath())
+		if decoded, err := url.PathUnescape(p); err == nil {
+			p = strings.ToLower(decoded)
+		}
+	} else {
+		u := strings.ToLower(raw)
+		if i := strings.Index(u, "://"); i >= 0 {
+			u = u[i+3:]
+		}
+		if i := strings.IndexAny(u, "?#"); i >= 0 {
+			u = u[:i]
+		}
+		if i := strings.IndexByte(u, '/'); i >= 0 {
+			host, p = u[:i], u[i:]
+		} else {
+			host = u
+		}
+	}
+	if strings.Contains(host, "passport.") || strings.HasPrefix(host, "login.") || strings.HasPrefix(host, "signin.") {
+		return "passport."
+	}
+	for _, k := range []string{"/signin", "/signup", "/login", "/passport", "/account/unhuman", "/unhuman", "captcha", "/security"} {
+		if strings.Contains(p, k) {
 			return k
 		}
+	}
+	if p == "/verify" || strings.HasPrefix(p, "/verify/") {
+		return "/verify"
 	}
 	return ""
 }
@@ -445,10 +479,13 @@ func (s *Session) waitPageReady() (NavReadyReport, bool) {
 		switch {
 		case rep.State.Wall != "":
 			rep.Wall = rep.State.Wall
+		case riskGateURL(rep.State.URL) != "" && rep.State.Interactive == 0:
+			// A gate with nothing to interact with is the site refusing this
+			// browser, not a sign-in page. It must win over any login-looking
+			// token left in the redirect URL.
+			rep.Wall = RiskGateWall
 		case loginWallURL(rep.State.URL) != "":
 			rep.Wall = "login_url"
-		case riskGateURL(rep.State.URL) != "" && rep.State.Interactive == 0:
-			rep.Wall = RiskGateWall
 		case rep.State.Interactive == 0 && rep.State.TextLen < 20 && rep.Waited >= min(timeout, blankWall) && !localPageURL(rep.State.URL) && !rep.State.rawResource():
 			rep.Wall = "blank"
 		}

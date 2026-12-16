@@ -71,6 +71,67 @@ type desktopStepOutcome struct {
 	err error
 }
 
+// desktopPersonWait records that a step is paused because the person is
+// using the bot's display. The hard step timeout reads it so that the wait is
+// reported as a person hold, never as a hung or slow page: no unstick, no
+// timeout failure class, and no learned "avoid" lesson for a method that was
+// never allowed to run.
+type desktopPersonWait struct {
+	mu    sync.Mutex
+	held  bool
+	why   string
+	since time.Time
+}
+
+type desktopPersonWaitKey struct{}
+
+func withDesktopPersonWait(ctx context.Context) (context.Context, *desktopPersonWait) {
+	st := &desktopPersonWait{}
+	return context.WithValue(ctx, desktopPersonWaitKey{}, st), st
+}
+
+func desktopPersonWaitFrom(ctx context.Context) *desktopPersonWait {
+	if ctx == nil {
+		return nil
+	}
+	st, _ := ctx.Value(desktopPersonWaitKey{}).(*desktopPersonWait)
+	return st
+}
+
+func (p *desktopPersonWait) begin(why string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.held {
+		p.held = true
+		p.why = why
+		p.since = time.Now()
+	}
+}
+
+func (p *desktopPersonWait) release() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.held = false
+	p.mu.Unlock()
+}
+
+func (p *desktopPersonWait) snapshot() (bool, string, time.Duration) {
+	if p == nil {
+		return false, "", 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.held {
+		return false, "", 0
+	}
+	return true, p.why, time.Since(p.since)
+}
+
 func operateDesktopWithTimeout(ctx context.Context, scope agentruntime.Scope, args map[string]any) (string, error) {
 	action := strings.ToLower(strings.TrimSpace(desktopArg(args, "action")))
 	limit := desktopStepTimeout(action)
@@ -84,6 +145,7 @@ func operateDesktopWithTimeout(ctx context.Context, scope agentruntime.Scope, ar
 		return operateDesktopFunc(ctx, scope, args)
 	}
 	stepCtx, cancel := context.WithTimeout(ctx, limit)
+	stepCtx, personWait := withDesktopPersonWait(stepCtx)
 	defer cancel()
 	done := make(chan desktopStepOutcome, 1)
 	go func() {
@@ -98,6 +160,14 @@ func operateDesktopWithTimeout(ctx context.Context, scope agentruntime.Scope, ar
 	}()
 	select {
 	case r := <-done:
+		// The wait goroutine may return the step context's own deadline error
+		// just before this select sees stepCtx.Done(): either way the step
+		// ended while paused for the person, not on a hung page.
+		if r.err != nil && stepCtx.Err() != nil && ctx.Err() == nil {
+			if note, ok := desktopPersonHoldNote(action, scope, personWait); ok {
+				return note, nil
+			}
+		}
 		if desktopPageHung(r.out, r.err) && desktopUnstickDue(scope) {
 			if note := desktopUnstickAfterTimeout(scope, action, args); note != "" {
 				if r.err != nil {
@@ -123,6 +193,9 @@ func operateDesktopWithTimeout(ctx context.Context, scope agentruntime.Scope, ar
 			<-ctx.Done()
 			return "", ctx.Err()
 		}
+		if note, ok := desktopPersonHoldNote(action, scope, personWait); ok {
+			return note, nil
+		}
 		log.Printf("[desktop-step] action=%s timed out after %s (hard step timeout)", action, limit)
 		desktopDropStuckBinding(scope)
 		if note := desktopUnstickAfterTimeout(scope, action, args); note != "" {
@@ -130,6 +203,26 @@ func operateDesktopWithTimeout(ctx context.Context, scope agentruntime.Scope, ar
 		}
 		return "", fmt.Errorf("desktop %s timed out after %ds (hard step timeout); take a screenshot to see the real state, use a different action, or call request_takeover", action, int(limit.Seconds()))
 	}
+}
+
+// desktopPersonHoldNote reports a step that ended while desktopWaitForPerson
+// was waiting for the person to leave the bot's display. The step did not
+// hang: unstick would reload a page nobody is working on, and the timeout
+// failure class would block the method for the rest of the run (run_e93,
+// 2026-12-15: three person holds reported as "desktop is slow", script
+// blocked and the run finished blocked).
+func desktopPersonHoldNote(action string, scope agentruntime.Scope, pw *desktopPersonWait) (string, bool) {
+	held, why, waited := pw.snapshot()
+	if !held {
+		return "", false
+	}
+	log.Printf("[desktop-step] action=%s paused while the person holds the desktop (reason=%s, waited %s); not a page timeout", action, why, waited.Round(time.Second))
+	code := desktopReasonPersonBusy
+	if why == "takeover" {
+		code = desktopReasonTakeoverPending
+	}
+	desktopNoteReasonCode(scope.RunID, code, "the person has the bot's display")
+	return fmt.Sprintf(desktopStillHeldNote, int(waited.Seconds())), true
 }
 
 // desktopEmitStepStart writes a step_start event before the call runs, so a
