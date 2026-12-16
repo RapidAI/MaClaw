@@ -287,6 +287,80 @@ func TestLocalRelayGrantSocksStaysOnOneComputer(t *testing.T) {
 	}
 }
 
+func TestLocalRelayReachCheckAndTextOps(t *testing.T) {
+	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "relay-test-token")
+	old := localRelay
+	localRelay = &localrelay.Broker{}
+	defer func() { localRelay = old }()
+	h := PostLocalRelayHandler(nil)
+
+	home := t.TempDir()
+	docs := filepath.Join(home, "Downloads")
+	if err := os.MkdirAll(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(docs, "note.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	asked := make(chan localrelay.Prompt, 4)
+	agent := &localrelay.Agent{
+		Home: home,
+		Load: func() localrelay.Settings { return localrelay.DefaultSettings(home) },
+		Ask: func(_ context.Context, p localrelay.Prompt) localrelay.Answer {
+			asked <- p
+			return localrelay.AnswerOnce
+		},
+		Dial: func(ctx context.Context, addr string) (net.Conn, error) {
+			a, b := net.Pipe()
+			_ = b.Close()
+			return a, nil
+		},
+	}
+	hubSide, guiSide := net.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go agent.ServeGUI(ctx, guiSide)
+	go localRelay.Attach(ctx, localRelayKey("t1", "u1"), "m1", hubSide)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if on, _, _ := localRelay.Online(localRelayKey("t1", "u1")); on {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("link did not come up")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	out := postRelay(t, h, map[string]any{
+		"tenant_id": "t1", "user_id": "u1", "instance_id": "bot-a", "op": "reach_check",
+		"host": "192.0.2.9", "port": 22,
+	})
+	if out["ok"] != true || out["addr"] != "192.0.2.9:22" {
+		t.Fatalf("reach_check: %v", out)
+	}
+	if len(asked) != 0 {
+		t.Fatalf("reach_check asked the person: %v", <-asked)
+	}
+
+	out = postRelay(t, h, map[string]any{
+		"tenant_id": "t1", "user_id": "u1", "instance_id": "bot-a", "op": "read_text",
+		"path": filepath.Join(docs, "note.txt"),
+	})
+	if out["ok"] != true || out["text"] != "hello" {
+		t.Fatalf("read_text: %v", out)
+	}
+	out = postRelay(t, h, map[string]any{
+		"tenant_id": "t1", "user_id": "u1", "instance_id": "bot-a", "op": "write_text",
+		"path": "", "name": "saved.txt", "text": "saved",
+	})
+	if out["ok"] != true || out["name"] != "saved.txt" || out["size"].(float64) != 5 {
+		t.Fatalf("write_text: %v", out)
+	}
+	if len(asked) != 0 {
+		t.Fatalf("text ops on allowed folders asked the person: %v", <-asked)
+	}
+}
 func TestLocalRelayHandlerRoutesLanCopy(t *testing.T) {
 	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "relay-test-token")
 	old := localRelay

@@ -153,7 +153,7 @@ func localRelayAvailable(request agentruntime.TurnRequest) bool {
 // localRelayTestEnabled offers the tool without Hub (tests).
 var localRelayTestEnabled bool
 
-var localRelayActions = []string{"status", "find_host", "list", "upload", "download", "lan_copy", "transfer_status", "tunnel_open", "socks_open", "tunnel_close", "tunnel_list"}
+var localRelayActions = []string{"status", "find_host", "list", "read_text", "write_text", "upload", "download", "lan_copy", "transfer_status", "tunnel_open", "socks_open", "tunnel_close", "tunnel_list"}
 
 func (localRelayModule) Tools(_ context.Context, request agentruntime.TurnRequest) ([]agentruntime.ToolDefinition, error) {
 	var tools []agentruntime.ToolDefinition
@@ -181,7 +181,8 @@ func localComputerTool() agentruntime.ToolDefinition {
 			"action=list path= lists a folder (empty path lists the allowed folders). " +
 			"action=upload local_path= copies one file from their computer into this cloud desktop (remote_path= optional; default is this run's project folder). " +
 			"action=download remote_path= copies one file from this cloud desktop to their computer (local_folder= optional, default their MaClaw/<bot> folder; an existing file is never overwritten, a new name is chosen). Folders: zip/tar them first. " +
-			"action=lan_copy host= user= remote_path= copies one file directly from a machine on the person's own network to their computer (port= default 22, password= or private_key=, local_folder= optional). The bytes never enter this cloud desktop or Hub, so when both the source machine and the destination are on that computer's LAN — for example copying from a home Mac/Linux machine to the person's Windows computer — prefer lan_copy over tunnel+download or cloud upload/download. Use tunnel+download only as fallback when lan_copy fails. " +
+			"action=read_text path= returns one small UTF-8 text file (up to 256 KB) in the result. action=write_text path= name= text= saves one small UTF-8 text file on their computer under a new name and never overwrites an existing file (path empty = their MaClaw/<bot> folder). Use read_text/write_text for small text edits and upload/download for larger or binary files. " +
+			"action=lan_copy host= user= remote_path= copies one file directly from a machine on the person's own network to their computer (port= default 22, password= or private_key=, or credential= naming an SSH login saved on their computer so the secret does not cross Hub; local_folder= optional; do not mix credential with password/private_key). The bytes never enter this cloud desktop or Hub, so when both the source machine and the destination are on that computer's LAN — for example copying from a home Mac/Linux machine to the person's Windows computer — prefer lan_copy over tunnel+download or cloud upload/download. Use tunnel+download only as fallback when lan_copy fails. " +
 			"action=tunnel_open host= port= makes 127.0.0.1:<port> in this desktop reach that host on their network, so ssh/scp/rsync/curl work normally (e.g. ssh -p <port> user@127.0.0.1). action=socks_open starts a SOCKS5 proxy for many hosts. action=tunnel_list, tunnel_close id=. " +
 			"With Ask (the default) the person approves new folders and hosts on their computer, so a call may wait; with Full access it does not wait and you can write files and reach local resources directly. A refusal or timeout is final for that request: tell them, do not retry silently. " +
 			"Report exactly what the result says (saved path, size). A file placed on another machine is not a chat artifact: do not deliver that same file back. If the app is offline, say so and continue what you can without it.",
@@ -199,7 +200,9 @@ func localComputerTool() agentruntime.ToolDefinition {
 				"user":                 map[string]any{"type": "string", "description": "lan_copy: SSH user on the source machine."},
 				"password":             map[string]any{"type": "string", "description": "lan_copy: SSH password, passed only through the relay call and never persisted."},
 				"private_key":          map[string]any{"type": "string", "description": "lan_copy: PEM private key instead of password, passed only through the relay call and never persisted."},
+				"credential":           map[string]any{"type": "string", "description": "lan_copy: name of an SSH login saved on the person's computer instead of user+password/private_key; only the name crosses Hub."},
 				"key_passphrase":       map[string]any{"type": "string", "description": "lan_copy: optional passphrase for private_key."},
+				"text":                 map[string]any{"type": "string", "description": "write_text: UTF-8 text content to save (up to 256 KB)."},
 				"host_key_fingerprint": map[string]any{"type": "string", "description": "lan_copy: optional SHA256 host-key fingerprint to pin the SSH server."},
 				"local_port":           map[string]any{"type": "integer", "description": "tunnel_open/socks_open: port to listen on in this desktop (default: a free one)."},
 				"machine":              map[string]any{"type": "string", "description": "which of the person's computers to use; empty = the computer the person is talking from. action=status lists the computers that are online."},
@@ -373,6 +376,16 @@ func localRelayCall(ctx context.Context, scope agentruntime.Scope, op string, ex
 		if msg == "" {
 			msg = "the person's computer refused the request"
 		}
+		if reply.Code == localrelay.CodeExpired {
+			// Hub keeps grants and tunnels in memory, so a Hub restart ends
+			// them. A tunnel-creating call reopens through its own action; any
+			// other call just retries and the desktop requests a fresh grant.
+			if op == "grant_forward" || op == "grant_socks" {
+				msg += " (the relay grant has expired, for example after a Hub restart; re-open it with action=tunnel_open or action=socks_open and try again)"
+			} else {
+				msg += " (the relay grant has expired, for example after a Hub restart; retry the action)"
+			}
+		}
 		err := &localrelay.Err{Code: reply.Code, Message: msg}
 		// The person's own computer is the one that is not there. The duty
 		// waits for that machine, not for the person's words, so the
@@ -478,6 +491,10 @@ func localRelayRun(ctx context.Context, scope agentruntime.Scope, action string,
 		return localRelayUpload(ctx, scope, desktopArg(args, "local_path"), desktopArg(args, "remote_path"))
 	case "download":
 		return localRelayDownload(ctx, scope, desktopArg(args, "remote_path"), desktopArg(args, "local_folder"), desktopArg(args, "name"))
+	case "read_text":
+		return localRelayReadText(ctx, scope, desktopArg(args, "path"))
+	case "write_text":
+		return localRelayWriteText(ctx, scope, desktopArg(args, "path"), desktopArg(args, "name"), desktopArg(args, "text"))
 	case "lan_copy":
 		return localRelayLANCopy(ctx, scope, args)
 	case "transfer_status":
@@ -999,13 +1016,47 @@ func localRelayDownload(ctx context.Context, scope agentruntime.Scope, remote, f
 	return fmt.Sprintf("Saved %s (%s) on the person's computer at %s.", path.Base(src), desktopHumanSize(int(size)), f.Path), nil
 }
 
+// localRelayReadText returns one small UTF-8 text file from the person's
+// computer. The folder policy and consent are enforced by the computer.
+func localRelayReadText(ctx context.Context, scope agentruntime.Scope, p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", fmt.Errorf("path is required: the text file on the person's computer")
+	}
+	r, err := localRelayCall(ctx, scope, "read_text", map[string]any{"path": p})
+	if err != nil {
+		return "", err
+	}
+	name := firstDesktopText(r.Path, r.Name, p)
+	return fmt.Sprintf("%s (%s):\n%s", name, localrelay.HumanSize(r.Size), r.Text), nil
+}
+
+// localRelayWriteText saves one small UTF-8 text file on the person's
+// computer under a new name; an existing file is never overwritten.
+func localRelayWriteText(ctx context.Context, scope agentruntime.Scope, p, name, text string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("name is required for write_text")
+	}
+	r, err := localRelayCall(ctx, scope, "write_text", map[string]any{
+		"path": strings.TrimSpace(p), "name": name, "text": text,
+	})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Saved %s (%s) on the person's computer at %s.", firstDesktopText(r.Name, name), localrelay.HumanSize(r.Size), r.Path), nil
+}
+
 // localRelayLANCopy pulls one file straight from a LAN SSH host onto the
 // person's computer. The cloud desktop never sees the bytes; this call only
-// brokers the small control request. Credentials are forwarded inside that
-// request and deliberately never copied into the result text.
+// brokers the small control request. A credential= names an SSH login saved
+// on the person's computer, so no secret crosses Hub; plaintext password or
+// private_key stays supported for older callers and is never copied into
+// the result text.
 func localRelayLANCopy(ctx context.Context, scope agentruntime.Scope, args map[string]any) (string, error) {
 	host := strings.TrimSpace(desktopArg(args, "host"))
 	user := strings.TrimSpace(desktopArg(args, "user"))
+	credential := strings.TrimSpace(desktopArg(args, "credential"))
 	remote := strings.TrimSpace(desktopArg(args, "remote_path"))
 	folder := strings.TrimSpace(desktopArg(args, "local_folder"))
 	name := strings.TrimSpace(desktopArg(args, "name"))
@@ -1013,8 +1064,8 @@ func localRelayLANCopy(ctx context.Context, scope agentruntime.Scope, args map[s
 	if port <= 0 {
 		port = 22
 	}
-	if host == "" || user == "" || remote == "" {
-		return "", fmt.Errorf("host, user and remote_path are required: the SSH source machine on the person's network")
+	if host == "" || remote == "" {
+		return "", fmt.Errorf("host and remote_path are required: the SSH source machine on the person's network")
 	}
 	if port > 65535 {
 		return "", fmt.Errorf("port is out of range")
@@ -1024,23 +1075,41 @@ func localRelayLANCopy(ctx context.Context, scope agentruntime.Scope, args map[s
 	}
 	password := desktopArg(args, "password")
 	privateKey := desktopArg(args, "private_key")
-	if password == "" && strings.TrimSpace(privateKey) == "" {
-		return "", fmt.Errorf("password or private_key is required for lan_copy; ask the person for the SSH login instead of guessing")
+	if credential == "" {
+		if user == "" {
+			return "", fmt.Errorf("user is required for lan_copy unless credential names an SSH login saved on the person's computer")
+		}
+		if password == "" && strings.TrimSpace(privateKey) == "" {
+			return "", fmt.Errorf("credential, password or private_key is required for lan_copy; ask the person for the SSH login instead of guessing")
+		}
+	} else if password != "" || strings.TrimSpace(privateKey) != "" {
+		return "", fmt.Errorf("use credential= or password=/private_key= for lan_copy, not both")
 	}
-	r, err := localRelayCall(ctx, scope, "lan_copy", map[string]any{
+	payload := map[string]any{
 		"path": folder, "name": name,
 		"host": host, "port": port, "user": user,
-		"password": password, "private_key": privateKey, "key_passphrase": desktopArg(args, "key_passphrase"),
 		"remote_path": remote, "host_key_fingerprint": desktopArg(args, "host_key_fingerprint"),
-	})
+	}
+	if credential != "" {
+		payload["credential"] = credential
+	} else {
+		payload["password"] = password
+		payload["private_key"] = privateKey
+		payload["key_passphrase"] = desktopArg(args, "key_passphrase")
+	}
+	r, err := localRelayCall(ctx, scope, "lan_copy", payload)
 	if err != nil {
 		return "", err
 	}
 	shownName := firstDesktopText(r.Name, path.Base(remote))
-	if r.State == "running" {
-		return fmt.Sprintf("%s is copying directly from %s@%s:%d to the person's computer at %s. The bytes do not pass through the cloud. The computer shows the transfer progress; use action=list path=<local_folder> later if you need to confirm completion.", shownName, user, host, port, r.Path), nil
+	from := fmt.Sprintf("%s@%s:%d", user, host, port)
+	if credential != "" {
+		from = fmt.Sprintf("%s (saved credential %s)@%s:%d", firstDesktopText(user, "saved login"), credential, host, port)
 	}
-	return fmt.Sprintf("Saved %s (%s) on the person's computer at %s; copied directly over the LAN from %s@%s:%d, not through the cloud.", shownName, localrelay.HumanSize(r.Size), r.Path, user, host, port), nil
+	if r.State == "running" {
+		return fmt.Sprintf("%s is copying directly from %s to the person's computer at %s. The bytes do not pass through the cloud. The computer shows the transfer progress; use action=list path=<local_folder> later if you need to confirm completion.", shownName, from, r.Path), nil
+	}
+	return fmt.Sprintf("Saved %s (%s) on the person's computer at %s; copied directly over the LAN from %s, not through the cloud.", shownName, localrelay.HumanSize(r.Size), r.Path, from), nil
 }
 
 func localRelayTransferText(id, kind, from string, st localRelayState) (string, error) {

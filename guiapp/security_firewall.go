@@ -47,6 +47,15 @@ func (f *SecurityFirewall) Check(toolName string, args map[string]interface{}, c
 		return false, "autonomous tools paused after consecutive security denials"
 	}
 
+	// 0.5 必确认硬拦截（P0-3 3B）：删除 / 项目外改动 / 合并 / 推送 /
+	// 公开部署 / 对外发送在任何授权档位、developer/relaxed 模式、会话缓存、
+	// 全权跳过与 unattended 自动确认之前都要本人确认；登录 / 验证码 / 密码 /
+	// 密钥 / 付款必须本人操作，AI 不代做。放在 analyzer == nil 之前，分析器
+	// 缺失时也必须拦截。
+	if decision := securityCallRequiresMandatoryConfirm(toolName, args, ctx); decision.Required {
+		return f.checkMandatoryConfirm(toolName, args, decision, ctx)
+	}
+
 	if f.analyzer == nil {
 		return true, ""
 	}
@@ -129,6 +138,48 @@ func (f *SecurityFirewall) Check(toolName string, args map[string]interface{}, c
 	}
 }
 
+// checkMandatoryConfirm 是必确认/本人操作的独立强制支：不看授权档位，
+// 不看策略模式，不写会话批准缓存，没有确认通道时不自动放行。
+func (f *SecurityFirewall) checkMandatoryConfirm(toolName string, args map[string]interface{}, decision mandatoryConfirmDecision, ctx *SecurityCallContext) (bool, string) {
+	sessionID := sessionIDFromSecurityContext(ctx)
+	userID := userIDFromSecurityContext(ctx)
+	risk := security.RiskAssessment{Level: security.RiskHigh, Reason: decision.Reason}
+	if f.analyzer != nil {
+		assessed := f.analyzer.Assess(toolName, args, ctx)
+		risk = assessed
+		if strings.TrimSpace(risk.Reason) == "" {
+			risk.Reason = decision.Reason
+		}
+	}
+	if decision.Category == mandatoryConfirmCategoryPersonOnly {
+		f.recordAudit(toolName, args, risk, security.PolicyDeny, "mandatory_person_only", sessionID, userID)
+		return f.denyWithLedger(toolName, "这项操作必须你本人完成，AI 不代做："+decision.Reason)
+	}
+	// 先保留 PolicyDeny 的硬拒绝（严格模式等），其余一律跳过策略放行分支。
+	mode := "standard"
+	if f.policy != nil {
+		mode = f.policy.Mode()
+		if action := f.policy.Evaluate(toolName, args, risk.Level); action == security.PolicyDeny && securityActionIsHardDeny(action, mode) {
+			f.recordAudit(toolName, args, risk, security.PolicyDeny, "mandatory_confirm_required", sessionID, userID)
+			return f.denyWithLedger(toolName, fmt.Sprintf("security policy deny: %s (risk: %s, reason: %s)", toolName, risk.Level, risk.Reason))
+		}
+	}
+	f.recordAudit(toolName, args, risk, security.PolicyAsk, "mandatory_confirm_required", sessionID, userID)
+	if f.onAsk == nil {
+		return f.denyWithLedger(toolName, "这个操作必须先经你确认，但当前没有确认通道："+decision.Reason)
+	}
+	approved, err := f.onAsk(toolName, risk)
+	if err != nil {
+		return f.denyWithLedger(toolName, fmt.Sprintf("user confirmation failed: %v", err))
+	}
+	if !approved {
+		return f.denyWithLedger(toolName, fmt.Sprintf("user denied execution: %s", toolName))
+	}
+	// 不写 approveForSession：同会话第二次同样要确认。
+	security.ProcessDenialLedger().RecordAllow()
+	return true, ""
+}
+
 func (f *SecurityFirewall) denyWithLedger(toolName, reason string) (bool, string) {
 	if security.ProcessDenialLedger().RecordDeny(toolName, reason) {
 		if pause := security.ProcessDenialLedger().PauseBlockMessage(); pause != "" {
@@ -209,6 +260,14 @@ func (h *IMMessageHandler) stampFullControl(ctx *SecurityCallContext) {
 		if h.isPureCodingWorkbenchSession(userID) {
 			ctx.FullControl = h.stickyCodingEffectiveFullAccess(userID, global)
 			return
+		}
+		// 任务侧快照（P0-3 3B）优先：派发那一刻定死的档位随任务持久，
+		// 解除与黏性权限记录 / 30 天过期的耦合。旧任务缺字段再回落黏性记录。
+		if h.app != nil {
+			if snap := h.app.bubaoTaskPermissionSnapshotForOwner(userID); snap != nil {
+				ctx.FullControl = bubaoPermissionSnapshotFullAccess(snap, global)
+				return
+			}
 		}
 		if h.stickyCodingMemoryForPermission(userID).TaskPermissionPinned {
 			ctx.FullControl = h.pinnedTaskFullAccess(userID, global)

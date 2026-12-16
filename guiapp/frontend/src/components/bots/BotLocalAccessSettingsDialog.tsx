@@ -2,8 +2,20 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { localizeText } from '../../i18n';
-import { GetBotLocalAccess, PickBotLocalAccessFolder, SaveBotLocalAccess } from '../../../wailsjs/go/main/App';
-import { localPermission, type BotLocalAccessSettings, type BotLocalAccessState, type BotLocalPermission } from './botLocalAccess';
+import {
+    DeleteBotLocalAccessCredential,
+    GetBotLocalAccess,
+    PickBotLocalAccessFolder,
+    SaveBotLocalAccess,
+    SaveBotLocalAccessCredential,
+} from '../../../wailsjs/go/main/App';
+import {
+    localAccessMode,
+    localPermission,
+    type BotLocalAccessMode,
+    type BotLocalAccessSettings,
+    type BotLocalAccessState,
+} from './botLocalAccess';
 
 function words(lang: string) {
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
@@ -14,6 +26,8 @@ function words(lang: string) {
             'MBot 在云端运行。经由本机 MaClaw 中转，它们可以读写这台电脑上的文件，也可以访问这台电脑所在网络里的机器（例如内网 GPU 服务器）。下面的权限决定要不要先询问。已有文件不会被覆盖。',
             'MBot 在雲端執行。經由本機 MaClaw 中轉，它們可以讀寫這台電腦上的檔案，也可以存取這台電腦所在網路裡的機器（例如內網 GPU 伺服器）。下面的權限決定要不要先詢問。已有檔案不會被覆蓋。'),
         permission: L('Permission', '权限', '權限'),
+        filesMode: L('MBot file access', 'MBot 文件访问', 'MBot 檔案存取'),
+        networkMode: L('MBot network access', 'MBot 网络访问', 'MBot 網路存取'),
         ask: L('Ask', '询问', '詢問'),
         askHint: L(
             'Ask before an MBot writes a file here or reaches a new folder or host. This is the default.',
@@ -25,6 +39,12 @@ function words(lang: string) {
             'Do not ask. MBots can write files on this computer and reach its files and network directly. The size limit still applies, and existing files are still never overwritten.',
             '不再询问。MBot 可以直接写入本地文件，并访问这台电脑上的文件和网络。单个文件上限仍然有效，已有文件仍不会被覆盖。',
             '不再詢問。MBot 可以直接寫入本機檔案，並存取這台電腦上的檔案和網路。單一檔案上限仍然有效，已有檔案仍不會被覆蓋。',
+        ),
+        denied: L('Denied', '禁止', '禁止'),
+        deniedHint: L(
+            'Refuse every MBot request of this kind on this computer. Turning it back on here is the only way to reopen it.',
+            '直接拒绝 MBot 在这台电脑上的此类请求；只有在这里重新打开才会恢复。',
+            '直接拒絕 MBot 在這台電腦上的此類請求；只有在這裡重新開啟才會恢復。',
         ),
         linkOn: L('Connected: MBots can reach this computer now.', '已连接：MBot 现在可以经由本机中转。', '已連線：MBot 現在可以經由本機中轉。'),
         linkOff: L('Not connected to the server yet.', '尚未连上服务器。', '尚未連上伺服器。'),
@@ -40,7 +60,18 @@ function words(lang: string) {
         netHint: L('e.g. 192.168.1.0/24, 10.0.0.5:22, gpu.lab:22,8888. Ask confirms a host that is not listed. Full access connects without asking.', '例如 192.168.1.0/24、10.0.0.5:22、gpu.lab:22,8888。询问时，未列出的主机会先问你；完全权限则直接连接。', '例如 192.168.1.0/24、10.0.0.5:22、gpu.lab:22,8888。詢問時，未列出的主機會先問你；完全權限則直接連線。'),
         idle: L('Close idle tunnels after (minutes)', '隧道空闲多久后关闭（分钟）', '通道閒置多久後關閉（分鐘）'),
         confirm: L('Wait for my answer (seconds)', '询问等待时间（秒）', '詢問等待時間（秒）'),
-        approved: (n: number) => L(`${n} remembered “always allow” answers`, `已记住 ${n} 条「始终允许」`, `已記住 ${n} 條「始終允許」`),
+        mcpAllow: L('Allowed MCP servers', '已允许的 MCP 服务', '已允許的 MCP 服務'),
+        mcpAllowHint: L('Third-party MCP servers allowed for every caller on this computer.', '已记住「始终允许」的第三方 MCP 服务，所有调用方共享。', '已記住「始終允許」的第三方 MCP 服務，所有呼叫方共用。'),
+        credentials: L('Saved SSH logins', '已保存的 SSH 登录', '已儲存的 SSH 登入'),
+        credentialsHint: L('lan_copy can reference these names so passwords and private keys never cross Hub. Secrets stay on this computer.', 'lan_copy 可以按名称引用这里的登录，密码和私钥就不会经过 Hub；密钥只保存在本机。', 'lan_copy 可以按名稱參照這裡的登入，密碼和私鑰就不會經過 Hub；金鑰只儲存在本機。'),
+        credName: L('Name', '名称', '名稱'),
+        credUser: L('SSH user', 'SSH 用户', 'SSH 使用者'),
+        credPassword: L('SSH password', 'SSH 密码', 'SSH 密碼'),
+        credPrivateKey: L('SSH private key (optional)', 'SSH 私钥（可选）', 'SSH 私鑰（可選）'),
+        credPassphrase: L('Key passphrase (optional)', '私钥口令（可选）', '私鑰口令（可選）'),
+        credSave: L('Save login', '保存登录', '儲存登入'),
+        audit: L('Recent local access activity', '最近本地访问记录', '最近本機存取記錄'),
+        approved: (n: number) => L(n + ' remembered “always allow” answers', '已记住 ' + n + ' 条「始终允许」', '已記住 ' + n + ' 條「始終允許」'),
         clear: L('Forget them', '全部清除', '全部清除'),
         save: L('Save', '保存', '儲存'),
         cancel: L('Cancel', '取消', '取消'),
@@ -63,6 +94,11 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
     const [state, setState] = useState<BotLocalAccessState | null>(null);
     const [draft, setDraft] = useState<BotLocalAccessSettings | null>(null);
     const [netText, setNetText] = useState('');
+    const [credName, setCredName] = useState('');
+    const [credUser, setCredUser] = useState('');
+    const [credPassword, setCredPassword] = useState('');
+    const [credPrivateKey, setCredPrivateKey] = useState('');
+    const [credPassphrase, setCredPassphrase] = useState('');
     const [saving, setSaving] = useState(false);
     const [notice, setNotice] = useState('');
     const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -82,8 +118,28 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
 
     const patch = (p: Partial<BotLocalAccessSettings>) => setDraft(d => (d ? { ...d, ...p } : d));
     const roots = draft?.roots || [];
-    const permission = localPermission(draft?.permission);
-    const choosePermission = (next: BotLocalPermission) => patch({ permission: next });
+    const legacyMode = localPermission(draft?.permission);
+    const mbotAccess = (draft?.callers || {}).mbot || {};
+    const filesMode = localAccessMode(mbotAccess.files, legacyMode);
+    const networkMode = localAccessMode(mbotAccess.network, legacyMode);
+    const credentials = state?.credentials || [];
+    const audit = state?.audit || [];
+    const mcpAllow = draft?.mcp_allow || [];
+
+    const updateMode = (kind: 'files' | 'network', value: BotLocalAccessMode) => {
+        setDraft(d => {
+            if (!d) return d;
+            const legacy = localPermission(d.permission);
+            const current = (d.callers && d.callers.mbot) || {};
+            const nextMbot = {
+                files: localAccessMode(current.files, legacy),
+                network: localAccessMode(current.network, legacy),
+            };
+            if (kind === 'files') nextMbot.files = value;
+            else nextMbot.network = value;
+            return { ...d, callers: { ...(d.callers || {}), mbot: nextMbot } };
+        });
+    };
 
     const addFolder = async () => {
         try {
@@ -99,7 +155,17 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
         setSaving(true);
         setNotice('');
         try {
-            const next = { ...draft, permission, net_allow: netText.split('\n').map(s => s.trim()).filter(Boolean) };
+            const legacy = localPermission(draft.permission);
+            const current = (draft.callers || {}).mbot || {};
+            const files = localAccessMode(current.files, legacy);
+            const network = localAccessMode(current.network, legacy);
+            const next: BotLocalAccessSettings = {
+                ...draft,
+                callers: { ...(draft.callers || {}), mbot: { files, network } },
+                permission: files === 'full' ? 'full' : 'ask',
+                net_allow: netText.split('\n').map(s => s.trim()).filter(Boolean),
+            };
+            if (draft.mcp_allow !== undefined && draft.mcp_allow !== null) next.mcp_allow = draft.mcp_allow;
             const saved: BotLocalAccessState = await SaveBotLocalAccess(next);
             setState(saved);
             onClose();
@@ -109,6 +175,68 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
             setSaving(false);
         }
     };
+
+    const addCredential = async () => {
+        if (saving) return;
+        setSaving(true);
+        setNotice('');
+        try {
+            const saved: BotLocalAccessState = await SaveBotLocalAccessCredential(
+                credName.trim(), credUser.trim(), credPassword, credPrivateKey, credPassphrase,
+            );
+            setState(saved);
+            setCredName('');
+            setCredUser('');
+            setCredPassword('');
+            setCredPrivateKey('');
+            setCredPassphrase('');
+        } catch (error) {
+            setNotice(error instanceof Error ? error.message : String(error));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const removeCredential = async (name: string) => {
+        if (saving) return;
+        setSaving(true);
+        setNotice('');
+        try {
+            const saved: BotLocalAccessState = await DeleteBotLocalAccessCredential(name);
+            setState(saved);
+        } catch (error) {
+            setNotice(error instanceof Error ? error.message : String(error));
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const renderModes = (kind: 'files' | 'network', label: string, value: BotLocalAccessMode) => (
+        <div className="bot-local-dialog__permission" role="radiogroup" aria-label={label} data-testid={'bot-local-' + kind + '-mode'}>
+            <p className="bot-llm-dialog__label">{label}</p>
+            {(['ask', 'full', 'denied'] as const).map(mode => (
+                <div
+                    className={'bot-llm-dialog__option' + (value === mode ? ' is-selected' : '') + (saving ? ' is-disabled' : '')}
+                    key={mode}
+                    onClick={() => { if (!saving) updateMode(kind, mode); }}
+                >
+                    <label className="bot-llm-dialog__radio">
+                        <input
+                            type="radio"
+                            name={'bot-local-' + kind + '-mode'}
+                            value={mode}
+                            checked={value === mode}
+                            disabled={saving}
+                            data-testid={'bot-local-' + kind + '-mode-' + mode}
+                            onChange={() => updateMode(kind, mode)}
+                        />
+                        <span>{mode === 'ask' ? w.ask : mode === 'full' ? w.full : w.denied}</span>
+                    </label>
+                    <p className="bot-llm-dialog__subhint">{mode === 'ask' ? w.askHint : mode === 'full' ? w.fullHint : w.deniedHint}</p>
+                </div>
+            ))}
+        </div>
+    );
 
     return (
         <div className="modal-backdrop custom-dialog-backdrop bot-llm-dialog-backdrop" {...backdropProps} onKeyDown={onKeyDown}>
@@ -127,33 +255,10 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
                 <div className="modal-body custom-dialog__body">
                     <h4 className="bot-llm-dialog__section">{w.title}</h4>
                     <p className="bot-llm-dialog__hint">{w.hint}</p>
-                    {state ? <p className="bot-llm-dialog__status" data-testid="bot-local-link">{state.connected ? w.linkOn : `${w.linkOff}${state.link_error ? ` (${state.link_error})` : ''}`}</p> : null}
+                    {state ? <p className="bot-llm-dialog__status" data-testid="bot-local-link">{state.connected ? w.linkOn : (w.linkOff + (state.link_error ? ' (' + state.link_error + ')' : ''))}</p> : null}
                     {!draft ? <p className="bot-llm-dialog__subhint">{w.loading}</p> : (
                         <>
-                            <div className="bot-local-dialog__permission" role="radiogroup" aria-labelledby={`${titleId}-permission`} data-testid="bot-local-permission">
-                                <p className="bot-llm-dialog__label" id={`${titleId}-permission`}>{w.permission}</p>
-                                {(['ask', 'full'] as const).map(value => (
-                                    <div
-                                        className={`bot-llm-dialog__option${permission === value ? ' is-selected' : ''}${saving ? ' is-disabled' : ''}`}
-                                        key={value}
-                                        onClick={() => { if (!saving) choosePermission(value); }}
-                                    >
-                                        <label className="bot-llm-dialog__radio">
-                                            <input
-                                                type="radio"
-                                                name="bot-local-permission"
-                                                value={value}
-                                                checked={permission === value}
-                                                disabled={saving}
-                                                data-testid={`bot-local-permission-${value}`}
-                                                onChange={() => choosePermission(value)}
-                                            />
-                                            <span>{value === 'ask' ? w.ask : w.full}</span>
-                                        </label>
-                                        <p className="bot-llm-dialog__subhint">{value === 'ask' ? w.askHint : w.fullHint}</p>
-                                    </div>
-                                ))}
-                            </div>
+                            {renderModes('files', w.filesMode, filesMode)}
                             <div className="bot-setting-row">
                                 <div className="bot-setting-row__text">
                                     <span className="bot-setting-row__title">{w.files}</span>
@@ -163,7 +268,7 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
                                     <span className="bot-switch__track" aria-hidden="true" />
                                 </label>
                             </div>
-                            <div className={`bot-local-dialog__group${draft.files_enabled ? '' : ' is-disabled'}`}>
+                            <div className={'bot-local-dialog__group' + (draft.files_enabled ? '' : ' is-disabled')}>
                                 <p className="bot-llm-dialog__label">{w.folders}</p>
                                 <p className="bot-llm-dialog__subhint">{w.foldersHint}</p>
                                 <ul className="bot-local-dialog__roots" data-testid="bot-local-roots">
@@ -184,6 +289,7 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
                                     <input type="number" className="form-input" min={1} max={4096} value={draft.max_transfer_mb} disabled={saving || !draft.files_enabled} onChange={e => patch({ max_transfer_mb: Number(e.target.value) || 0 })} />
                                 </label>
                             </div>
+                            {renderModes('network', w.networkMode, networkMode)}
                             <div className="bot-setting-row">
                                 <div className="bot-setting-row__text">
                                     <span className="bot-setting-row__title">{w.network}</span>
@@ -193,7 +299,7 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
                                     <span className="bot-switch__track" aria-hidden="true" />
                                 </label>
                             </div>
-                            <div className={`bot-local-dialog__group${draft.network_enabled ? '' : ' is-disabled'}`}>
+                            <div className={'bot-local-dialog__group' + (draft.network_enabled ? '' : ' is-disabled')}>
                                 <label className="bot-local-dialog__field bot-local-dialog__field--block">
                                     <span>{w.netAllow}</span>
                                     <textarea className="form-input" rows={3} value={netText} disabled={saving || !draft.network_enabled} data-testid="bot-local-net-allow" onChange={e => setNetText(e.target.value)} />
@@ -204,17 +310,83 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
                                     <input type="number" className="form-input" min={1} value={draft.tunnel_idle_minutes} disabled={saving || !draft.network_enabled} onChange={e => patch({ tunnel_idle_minutes: Number(e.target.value) || 0 })} />
                                 </label>
                             </div>
-                            {permission === 'ask' ? (
+                            {filesMode === 'ask' || networkMode === 'ask' ? (
                                 <label className="bot-local-dialog__field">
                                     <span>{w.confirm}</span>
                                     <input type="number" className="form-input" min={10} max={600} value={draft.confirm_seconds} disabled={saving} data-testid="bot-local-confirm" onChange={e => patch({ confirm_seconds: Number(e.target.value) || 0 })} />
                                 </label>
                             ) : null}
+                            {mcpAllow.length > 0 ? (
+                                <div className="bot-local-dialog__group" data-testid="bot-local-mcp-allow">
+                                    <p className="bot-llm-dialog__label">{w.mcpAllow}</p>
+                                    <p className="bot-llm-dialog__subhint">{w.mcpAllowHint}</p>
+                                    <ul className="bot-local-dialog__roots">
+                                        {mcpAllow.map(name => (
+                                            <li key={name} className="bot-local-dialog__root">
+                                                <span className="bot-local-dialog__path">{name}</span>
+                                                <button
+                                                    type="button"
+                                                    className="btn-secondary bot-local-dialog__remove"
+                                                    disabled={saving}
+                                                    data-testid={'bot-local-mcp-remove-' + name}
+                                                    onClick={() => patch({ mcp_allow: mcpAllow.filter(x => x !== name) })}
+                                                >{w.remove}</button>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            ) : null}
                             {(draft.approved || []).length > 0 ? (
                                 <p className="bot-llm-dialog__subhint">
                                     {w.approved((draft.approved || []).length)}{' '}
-                                    <button type="button" className="btn-link" data-testid="bot-local-clear" disabled={saving} onClick={() => patch({ approved: [] })}>{w.clear}</button>
+                                    <button type="button" className="btn-link" data-testid="bot-local-clear" disabled={saving} onClick={() => patch({ approved: [], mcp_allow: [] })}>{w.clear}</button>
                                 </p>
+                            ) : null}
+                            <div className="bot-local-dialog__group" data-testid="bot-local-credentials">
+                                <p className="bot-llm-dialog__label">{w.credentials}</p>
+                                <p className="bot-llm-dialog__subhint">{w.credentialsHint}</p>
+                                <ul className="bot-local-dialog__roots">
+                                    {credentials.map(c => (
+                                        <li key={c.name} className="bot-local-dialog__root">
+                                            <span className="bot-local-dialog__path">{c.name} ({c.user})</span>
+                                            <button
+                                                type="button"
+                                                className="btn-secondary bot-local-dialog__remove"
+                                                disabled={saving}
+                                                data-testid={'bot-local-credential-delete-' + c.name}
+                                                onClick={() => { void removeCredential(c.name); }}
+                                            >{w.remove}</button>
+                                        </li>
+                                    ))}
+                                </ul>
+                                <div className="bot-local-dialog__credential-form">
+                                    <input className="form-input" placeholder={w.credName} value={credName} disabled={saving} data-testid="bot-local-credential-name" onChange={e => setCredName(e.target.value)} />
+                                    <input className="form-input" placeholder={w.credUser} value={credUser} disabled={saving} data-testid="bot-local-credential-user" onChange={e => setCredUser(e.target.value)} />
+                                    <input className="form-input" type="password" placeholder={w.credPassword} value={credPassword} disabled={saving} data-testid="bot-local-credential-password" onChange={e => setCredPassword(e.target.value)} />
+                                    <textarea className="form-input" rows={2} placeholder={w.credPrivateKey} value={credPrivateKey} disabled={saving} data-testid="bot-local-credential-private-key" onChange={e => setCredPrivateKey(e.target.value)} />
+                                    <input className="form-input" type="password" placeholder={w.credPassphrase} value={credPassphrase} disabled={saving} data-testid="bot-local-credential-passphrase" onChange={e => setCredPassphrase(e.target.value)} />
+                                    <button
+                                        type="button"
+                                        className="btn-secondary"
+                                        disabled={saving || !credName.trim() || !credUser.trim() || (!credPassword && !credPrivateKey.trim())}
+                                        data-testid="bot-local-credential-add"
+                                        onClick={() => { void addCredential(); }}
+                                    >{w.credSave}</button>
+                                </div>
+                            </div>
+                            {audit.length > 0 ? (
+                                <div className="bot-local-dialog__group" data-testid="bot-local-audit">
+                                    <p className="bot-llm-dialog__label">{w.audit}</p>
+                                    <ul className="bot-local-dialog__roots">
+                                        {audit.slice(0, 8).map((entry, i) => (
+                                            <li key={entry.at + ':' + entry.op + ':' + i} className="bot-local-dialog__root">
+                                                <span className="bot-local-dialog__path">
+                                                    {entry.at} · {entry.op} · {entry.result}{entry.path ? ' · ' + entry.path : ''}{entry.host ? ' · ' + entry.host + (entry.port ? ':' + entry.port : '') : ''}
+                                                </span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
                             ) : null}
                         </>
                     )}

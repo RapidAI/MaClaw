@@ -14,6 +14,7 @@ import {
     stewardClarifyTargetReply,
     stewardReplyIsComposable,
     stewardStatusReplyFromView,
+    stewardProgressReplyFromView,
 } from '../bubaoSteward';
 
 // 布宝的状态问句。
@@ -304,5 +305,116 @@ describe('布宝认领「得怎么样了」这类问句', () => {
         expect(reply).toContain('还在跑');
         expect(reply).toContain('正在改编译错误');
         expect(reply).toContain('云端');
+    });
+});
+
+describe('任务进度答复（P0-4）', () => {
+    it('跑到第 2/4 步：说步骤、已运行多久、最近活动', () => {
+        const reply = stewardProgressReplyFromView({
+            project_path: 'D:/tasks/chart',
+            name: '生成图表',
+            status: 'running',
+            elapsed_seconds: 300,
+            last_activity_age_seconds: 20,
+            step_counts: { total: 4, done: 1, running: 1, pending: 2 },
+            current: { kind: 'step_running', text: '第 2/4 步：生成图表' },
+        }, '生成图表', 'zh', '生成图表做到哪了');
+        expect(reply).toContain('第 2/4 步 · 生成图表');
+        expect(reply).toContain('已运行 5 分钟');
+        expect(reply).toContain('最近活动');
+    });
+
+    it('停在确认门：说明停在什么确认、需要用户做什么', () => {
+        const reply = stewardProgressReplyFromView({
+            name: '装依赖',
+            status: 'waiting',
+            waiting: { confirmation_kind: 'scope', confirmation_id: 'cf-1', commands_summary: 'npm install' },
+            current: { kind: 'waiting_confirmation', text: '停在确认：scope，需要你点确认' },
+        }, '装依赖', 'zh');
+        expect(reply).toContain('确认');
+        expect(reply).toContain('scope');
+        expect(reply).toContain('点个确认');
+    });
+
+    it('15 分钟没新活动：明说没有新活动，不说正在做', () => {
+        const reply = stewardProgressReplyFromView({
+            name: '生成图表',
+            status: 'running',
+            elapsed_seconds: 1200,
+            last_activity_age_seconds: 900,
+            current: { kind: 'stalled', text: '约 15 分钟没有新活动' },
+        }, '生成图表', 'zh');
+        expect(reply).toContain('约 15 分钟没有新活动');
+        expect(reply).not.toContain('正在做');
+        expect(reply).not.toContain('顺利推进');
+    });
+
+    it('没有 steps：只报已运行时长与最后输出，并标明不是当前步骤', () => {
+        const reply = stewardProgressReplyFromView({
+            name: '写报告',
+            status: 'running',
+            elapsed_seconds: 180,
+            current: { kind: 'last_output', text: '最后一段输出：开始写了第一段（这不是当前步骤；已运行 3 分钟）' },
+        }, '写报告', 'zh');
+        expect(reply).toContain('最后一段输出');
+        expect(reply).toContain('不是当前步骤');
+        expect(reply).toContain('已运行 3 分钟');
+        expect(reply).not.toContain('%');
+    });
+
+    it('同名两件先列候选；已删除如实说读不到', () => {
+        const ambiguous = stewardProgressReplyFromView({
+            name: '同名任务',
+            status: 'unknown',
+            current: { kind: 'ambiguous', text: '有多件同名任务' },
+            candidates: [
+                { project_path: 'D:/tasks/a', name: '同名任务' },
+                { project_path: 'D:/tasks/b', name: '同名任务' },
+            ],
+        }, '同名任务', 'zh');
+        expect(ambiguous).toContain('2 件');
+        expect(ambiguous).toContain('D:/tasks/a');
+        expect(ambiguous).toContain('哪一件');
+
+        const missing = stewardProgressReplyFromView({
+            status: 'unknown',
+            current: { kind: 'unknown', text: '读不到这个任务的状态' },
+        }, '已删除的任务', 'zh');
+        expect(missing).toContain('读不到');
+    });
+
+    it('问「还要多久」：不给 ETA，只报已用时与步骤进度', () => {
+        const reply = stewardProgressReplyFromView({
+            name: '生成图表',
+            status: 'running',
+            elapsed_seconds: 300,
+            current: { kind: 'step_running', text: '第 2/4 步：生成图表' },
+        }, '生成图表', 'zh', '还要多久才能做完？');
+        expect(reply).toContain('没法估算');
+        expect(reply).toContain('已运行 5 分钟');
+        expect(reply).toContain('第 2/4 步 · 生成图表');
+    });
+
+    it('blocked_unknown：说出后端原词，不猜卡在哪', () => {
+        const reply = stewardProgressReplyFromView({
+            name: '同步',
+            status: 'unknown',
+            status_raw: 'mystery',
+            current: { kind: 'blocked_unknown', text: '状态不明：后端报的是 mystery' },
+        }, '同步', 'zh');
+        expect(reply).toContain('mystery');
+        expect(reply).toContain('状态不明');
+    });
+
+    it('未结异常带标题与次数', () => {
+        const reply = stewardProgressReplyFromView({
+            name: '生成图表',
+            status: 'failed',
+            error: '编译失败',
+            incidents: [{ kind: 'task_failed', title: '任务反复失败', attempts: 3 }],
+            current: { kind: 'failed', text: '失败：编译失败' },
+        }, '生成图表', 'zh');
+        expect(reply).toContain('编译失败');
+        expect(reply).toContain('任务反复失败（出现 3 次）');
     });
 });

@@ -19,57 +19,58 @@ import (
 // mcpRunSnapshot is the durable copy of one round. Cancel funcs and SSH
 // passwords are not fields on the run, and they are not written here.
 type mcpRunSnapshot struct {
-	ProjectPath             string         `json:"project_path"`
-	Name                    string         `json:"name,omitempty"`
-	Mode                    string         `json:"mode,omitempty"`
-	Status                  string         `json:"status,omitempty"`
-	Text                    string         `json:"text,omitempty"`
-	Error                   string         `json:"error,omitempty"`
-	Provider                string         `json:"provider,omitempty"`
-	Model                   string         `json:"model,omitempty"`
-	RequestID               string         `json:"request_id,omitempty"`
-	ConfirmationKind        string         `json:"confirmation_kind,omitempty"`
-	Commands                []string       `json:"commands,omitempty"`
-	Workspace               string         `json:"workspace,omitempty"`
-	Round                   int            `json:"round,omitempty"`
-	StartedAt               time.Time      `json:"started_at,omitempty"`
-	FinishedAt              time.Time      `json:"finished_at,omitempty"`
-	EndReason               string         `json:"end_reason,omitempty"`
-	EndDetail               string         `json:"end_detail,omitempty"`
-	ConfirmationID          string         `json:"confirmation_id,omitempty"`
-	ConfirmFingerprint      string         `json:"confirmation_fingerprint,omitempty"`
-	LogSeq                  int            `json:"log_seq,omitempty"`
-	Logs                    []mcpLogEvent  `json:"logs,omitempty"`
-	HistoryCount            int            `json:"history_count,omitempty"`
-	HistorySeal             string         `json:"history_seal,omitempty"`
-	RemoteHost              string         `json:"ssh_host,omitempty"`
-	RemoteUser              string         `json:"ssh_user,omitempty"`
-	RemotePort              int            `json:"ssh_port,omitempty"`
-	RemoteWorkDir           string         `json:"remote_work_dir,omitempty"`
-	Location                string         `json:"location,omitempty"`
-	CloudWorkspaceID        string         `json:"cloud_workspace_id,omitempty"`
-	GrantID                 string         `json:"grant_id,omitempty"`
-	Steps                   []mcpStepView  `json:"steps,omitempty"`
-	Checks                  []mcpCheckView `json:"checks,omitempty"`
-	RunID                   string         `json:"run_id,omitempty"`
-	StatusVersion           int            `json:"status_version,omitempty"`
-	ParentTaskID            string         `json:"parent_task_id,omitempty"`
-	ChildTaskID             string         `json:"child_task_id,omitempty"`
-	Children                []mcpChildView `json:"children,omitempty"`
-	Stop                    *mcpStopView   `json:"stop,omitempty"`
-	PlanID                  string         `json:"plan_id,omitempty"`
-	PlanVersion             int            `json:"plan_version,omitempty"`
-	ProviderRequested       string         `json:"provider_requested,omitempty"`
-	ModelRequested          string         `json:"model_requested,omitempty"`
-	ProviderEffective       string         `json:"provider_effective,omitempty"`
-	ModelEffective          string         `json:"model_effective,omitempty"`
-	CodingProvider          string         `json:"coding_provider,omitempty"`
-	CodingModel             string         `json:"coding_model,omitempty"`
-	CodingProviderEffective string         `json:"coding_provider_effective,omitempty"`
-	CodingModelEffective    string         `json:"coding_model_effective,omitempty"`
-	WorkDirRequested        string         `json:"working_dir_requested,omitempty"`
-	SessionPath             string         `json:"session_path,omitempty"`
-	ProgressAt              time.Time      `json:"progress_at,omitempty"`
+	ProjectPath             string                       `json:"project_path"`
+	Name                    string                       `json:"name,omitempty"`
+	Mode                    string                       `json:"mode,omitempty"`
+	Status                  string                       `json:"status,omitempty"`
+	Text                    string                       `json:"text,omitempty"`
+	Error                   string                       `json:"error,omitempty"`
+	Provider                string                       `json:"provider,omitempty"`
+	Model                   string                       `json:"model,omitempty"`
+	RequestID               string                       `json:"request_id,omitempty"`
+	ConfirmationKind        string                       `json:"confirmation_kind,omitempty"`
+	Commands                []string                     `json:"commands,omitempty"`
+	Workspace               string                       `json:"workspace,omitempty"`
+	Round                   int                          `json:"round,omitempty"`
+	StartedAt               time.Time                    `json:"started_at,omitempty"`
+	FinishedAt              time.Time                    `json:"finished_at,omitempty"`
+	EndReason               string                       `json:"end_reason,omitempty"`
+	EndDetail               string                       `json:"end_detail,omitempty"`
+	ConfirmationID          string                       `json:"confirmation_id,omitempty"`
+	ConfirmFingerprint      string                       `json:"confirmation_fingerprint,omitempty"`
+	LogSeq                  int                          `json:"log_seq,omitempty"`
+	Logs                    []mcpLogEvent                `json:"logs,omitempty"`
+	HistoryCount            int                          `json:"history_count,omitempty"`
+	HistorySeal             string                       `json:"history_seal,omitempty"`
+	RemoteHost              string                       `json:"ssh_host,omitempty"`
+	RemoteUser              string                       `json:"ssh_user,omitempty"`
+	RemotePort              int                          `json:"ssh_port,omitempty"`
+	RemoteWorkDir           string                       `json:"remote_work_dir,omitempty"`
+	Location                string                       `json:"location,omitempty"`
+	CloudWorkspaceID        string                       `json:"cloud_workspace_id,omitempty"`
+	GrantID                 string                       `json:"grant_id,omitempty"`
+	Steps                   []mcpStepView                `json:"steps,omitempty"`
+	Checks                  []mcpCheckView               `json:"checks,omitempty"`
+	RunID                   string                       `json:"run_id,omitempty"`
+	StatusVersion           int                          `json:"status_version,omitempty"`
+	ParentTaskID            string                       `json:"parent_task_id,omitempty"`
+	ChildTaskID             string                       `json:"child_task_id,omitempty"`
+	Children                []mcpChildView               `json:"children,omitempty"`
+	Stop                    *mcpStopView                 `json:"stop,omitempty"`
+	PlanID                  string                       `json:"plan_id,omitempty"`
+	PlanVersion             int                          `json:"plan_version,omitempty"`
+	ProviderRequested       string                       `json:"provider_requested,omitempty"`
+	ModelRequested          string                       `json:"model_requested,omitempty"`
+	ProviderEffective       string                       `json:"provider_effective,omitempty"`
+	ModelEffective          string                       `json:"model_effective,omitempty"`
+	CodingProvider          string                       `json:"coding_provider,omitempty"`
+	CodingModel             string                       `json:"coding_model,omitempty"`
+	CodingProviderEffective string                       `json:"coding_provider_effective,omitempty"`
+	CodingModelEffective    string                       `json:"coding_model_effective,omitempty"`
+	WorkDirRequested        string                       `json:"working_dir_requested,omitempty"`
+	SessionPath             string                       `json:"session_path,omitempty"`
+	ProgressAt              time.Time                    `json:"progress_at,omitempty"`
+	Permission              *BubaoTaskPermissionSnapshot `json:"permission,omitempty"`
 }
 
 type mcpDurableBundle struct {
@@ -754,6 +755,7 @@ func mcpSnapshotFromRun(rec *mcpRunRecord) *mcpRunSnapshot {
 		WorkDirRequested:        clone.WorkDirRequested,
 		SessionPath:             clone.SessionPath,
 		ProgressAt:              clone.progressAt,
+		Permission:              clone.Permission.Clone(),
 	}
 }
 
@@ -813,6 +815,7 @@ func mcpRunFromSnapshot(snap *mcpRunSnapshot) *mcpRunRecord {
 		WorkDirRequested:        snap.WorkDirRequested,
 		SessionPath:             snap.SessionPath,
 		progressAt:              snap.ProgressAt,
+		Permission:              snap.Permission.Clone(),
 	}
 }
 

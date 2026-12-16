@@ -598,12 +598,12 @@ func TestLocalRelayLANCopySchemaAndPrompt(t *testing.T) {
 		t.Fatal("lan_copy missing from actions")
 	}
 	props, _ := tool.Parameters["properties"].(map[string]any)
-	for _, key := range []string{"host", "port", "user", "password", "private_key", "remote_path", "local_folder"} {
+	for _, key := range []string{"host", "port", "user", "password", "private_key", "credential", "remote_path", "local_folder", "text"} {
 		if props[key] == nil {
 			t.Fatalf("schema missing %s", key)
 		}
 	}
-	if !strings.Contains(tool.Description, "prefer lan_copy") || !strings.Contains(tool.Description, "bytes never enter") || !strings.Contains(tool.Description, "not a chat artifact") {
+	if !strings.Contains(tool.Description, "prefer lan_copy") || !strings.Contains(tool.Description, "bytes never enter") || !strings.Contains(tool.Description, "not a chat artifact") || !strings.Contains(tool.Description, "read_text") || !strings.Contains(tool.Description, "write_text") {
 		t.Fatalf("prompt does not teach the LAN-first rule:\n%s", tool.Description)
 	}
 }
@@ -635,6 +635,86 @@ func TestLocalRelayLANCopyPostsConstrainedRequest(t *testing.T) {
 	}
 }
 
+func TestLocalRelayReadWriteTextRoutes(t *testing.T) {
+	prev := localRelayPost
+	t.Cleanup(func() { localRelayPost = prev })
+	var got map[string]any
+	localRelayPost = func(_ context.Context, body map[string]any) (localRelayReply, error) {
+		got = body
+		if body["op"] == "read_text" {
+			return localRelayReply{OK: true, Path: `C:\Docs\note.txt`, Name: "note.txt", Size: 5, Text: "hello"}, nil
+		}
+		return localRelayReply{OK: true, Path: `C:\Docs\saved.txt`, Name: "saved.txt", Size: 5}, nil
+	}
+	scope := agentruntime.Scope{TenantID: "t1", UserID: "u1", InstanceID: "inst", RunID: "run-text"}
+	out, err := localRelayRun(context.Background(), scope, "read_text", map[string]any{"path": `C:\Docs\note.txt`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["op"] != "read_text" || got["path"] != `C:\Docs\note.txt` || !strings.Contains(out, "hello") {
+		t.Fatalf("read_text body=%v out=%q", got, out)
+	}
+	out, err = localRelayRun(context.Background(), scope, "write_text", map[string]any{"path": "", "name": "saved.txt", "text": "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["op"] != "write_text" || got["name"] != "saved.txt" || got["text"] != "hello" || !strings.Contains(out, "Saved saved.txt") {
+		t.Fatalf("write_text body=%v out=%q", got, out)
+	}
+}
+
+func TestLocalRelayLANCopyUsesSavedCredentialName(t *testing.T) {
+	prev := localRelayPost
+	t.Cleanup(func() { localRelayPost = prev })
+	var got map[string]any
+	localRelayPost = func(_ context.Context, body map[string]any) (localRelayReply, error) {
+		got = body
+		return localRelayReply{OK: true, State: "done", Path: `C:\MaClaw\Bot 4\report.txt`, Name: "report.txt", Size: 10}, nil
+	}
+	scope := agentruntime.Scope{TenantID: "t1", UserID: "u1", InstanceID: "inst", RunID: "run-lan"}
+	out, err := localRelayRun(context.Background(), scope, "lan_copy", map[string]any{
+		"host": "192.168.1.20", "credential": "lan-login", "remote_path": "/home/tester/report.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["op"] != "lan_copy" || got["credential"] != "lan-login" {
+		t.Fatalf("body=%v", got)
+	}
+	if _, ok := got["password"]; ok {
+		t.Fatalf("credential call carried password key: %v", got)
+	}
+	if _, ok := got["private_key"]; ok {
+		t.Fatalf("credential call carried private_key key: %v", got)
+	}
+	if !strings.Contains(out, "lan-login") || !strings.Contains(out, "not through the cloud") {
+		t.Fatalf("out=%q", out)
+	}
+	// A credential cannot be mixed with a plaintext password.
+	if _, err := localRelayRun(context.Background(), scope, "lan_copy", map[string]any{
+		"host": "192.168.1.20", "credential": "lan-login", "password": "secret", "remote_path": "/home/tester/report.txt",
+	}); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("mixed credential error=%v", err)
+	}
+}
+
+func TestLocalRelayExpiredGrantTellsToReopen(t *testing.T) {
+	prev := localRelayPost
+	t.Cleanup(func() { localRelayPost = prev })
+	localRelayPost = func(context.Context, map[string]any) (localRelayReply, error) {
+		return localRelayReply{OK: false, Code: localrelay.CodeExpired, Error: "the relay grant is gone"}, nil
+	}
+	scope := agentruntime.Scope{TenantID: "t1", UserID: "u1", InstanceID: "inst", RunID: "run-tun"}
+	_, err := localRelayTunnel(context.Background(), scope, localrelay.KindForward, "10.0.0.5", 22, 0)
+	if err == nil || !strings.Contains(err.Error(), "tunnel_open") || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expired grant error=%v", err)
+	}
+	// A non-tunnel op just retries; it must not be told to open a tunnel.
+	_, err = localRelayCall(context.Background(), scope, "read_text", map[string]any{"path": "/tmp/a.txt"})
+	if err == nil || !strings.Contains(err.Error(), "retry the action") || strings.Contains(err.Error(), "tunnel_open") {
+		t.Fatalf("non-tunnel expired grant error=%v", err)
+	}
+}
 func TestLocalRelayLANCopyRefusesCredentialFiles(t *testing.T) {
 	scope := agentruntime.Scope{TenantID: "t1", UserID: "u1", InstanceID: "inst", RunID: "run-lan"}
 	_, err := localRelayRun(context.Background(), scope, "lan_copy", map[string]any{

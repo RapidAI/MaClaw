@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
@@ -42,5 +43,23 @@ func TestStopTenantConnectionsInvokesStopper(t *testing.T) {
 	stopTenantConnections(context.Background(), "tenant-a", []any{stopper})
 	if stopper.tenantID != "tenant-a" {
 		t.Fatalf("stopper tenant = %q, want tenant-a", stopper.tenantID)
+	}
+}
+
+// Relay links and grants are keyed by localRelayKey, which normalizes an
+// empty tenant to the default one. Stopping the default tenant must close
+// those grants too instead of matching only the empty prefix.
+func TestStopTenantConnectionsClosesTheDefaultTenantsRelayGrants(t *testing.T) {
+	old := localRelay
+	localRelay = &localrelay.Broker{}
+	defer func() { localRelay = old }()
+	key := localRelayKey("", "u1")
+	localRelay.Mint(localrelay.Grant{Key: key, BotID: "bot-a", Kind: localrelay.KindForward, Host: "10.0.0.5", Port: 22})
+	if len(localRelay.List(key, "bot-a")) != 1 {
+		t.Fatal("grant was not minted")
+	}
+	(&tenantConnectionStopper{}).StopTenantConnections(context.Background(), "")
+	if len(localRelay.List(key, "bot-a")) != 0 {
+		t.Fatal("stopping the default tenant did not revoke its relay grant")
 	}
 }

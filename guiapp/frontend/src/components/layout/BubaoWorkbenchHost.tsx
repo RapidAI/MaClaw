@@ -83,6 +83,9 @@ export function BubaoWorkbenchHost({
     onOpenTask,
 }: Props) {
     const [open, setOpen] = useState(defaultOpen);
+    // 任务状态事件来一次，工作台的待处理条就跟着刷新一次。事件统一在宿主订
+    // 阅，这里只把次数传下去，避免同一事件在两个组件各挂一份监听。
+    const [pendingTick, setPendingTick] = useState(0);
     // 盖子的来路：启动默认（defaultOpen 那一顶）还是用户手势打开的。
     //
     // 启动那一顶底下压着面板自己的「恢复上次任务」：面板一挂载就把上次
@@ -211,6 +214,7 @@ export function BubaoWorkbenchHost({
     }, []);
     useEffect(() => {
         const off = EventsOn(EVENT_BUBAO_TASK_STATUS, (payload: unknown) => {
+            setPendingTick((n) => n + 1);
             const report = parseStewardReport(payload);
             if (!report) return;
             // 收下这条汇报，顺便问清楚它是不是新来的（同一轮同一原因只算一条）。
@@ -273,6 +277,7 @@ export function BubaoWorkbenchHost({
             if (!task) return;
             if (!acceptBubaoMbotReport(report)) return;
             applyStewardTaskStatus(task.id, bubaoMbotReportStatus(report));
+            setPendingTick((n) => n + 1);
             const sentence = bubaoMbotReportSentence(report, task.mbotBotName || "", langRef.current);
             upsertBubaoChatReport({
                 reason: report.reason,
@@ -322,6 +327,7 @@ export function BubaoWorkbenchHost({
             onHideWindow={onHideWindow}
             onToggleMaximize={onToggleMaximize}
             maximized={maximized}
+            pendingTick={pendingTick}
             onOpenTask={onOpenTask}
             onClose={() => {
                 // 同步翻镜像：盖子一关，这条路来的汇报就该算未读了。

@@ -1,0 +1,210 @@
+// 布宝工作台的「上一场」历史场次对话框（P0-2）。
+//
+// 只读浏览历史场次；「接着这场聊」把该场复制为当前场次（id 从当前
+// lastSeq 续增，旧场不可变），之后照常追加并落新存档。
+
+import { useEffect, useRef, useState } from "react";
+import { MessageContentRenderer } from "../ai/MessageContentRenderer";
+import { useAssistantTheme } from "../ai/useAssistantTheme";
+import type { Theme } from "../ai/aiAssistantPanelTheme";
+import { localizeText } from "../../i18n";
+import {
+    getBubaoChatMessages,
+    listBubaoChatSessions,
+    loadBubaoChatSession,
+    resumeBubaoChatSession,
+    snapshotBubaoChatSession,
+    type BubaoChatSessionMeta,
+    type BubaoChatSessionView,
+} from "./bubaoChat";
+
+function sessionTimeLabel(meta: BubaoChatSessionMeta): string {
+    const raw = (meta.ended_at || meta.started_at || "").trim();
+    if (!raw) return "";
+    const date = new Date(raw);
+    if (Number.isNaN(date.getTime())) return raw;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function BubaoSessionsDialog({ lang, theme: themeProp, onClose, onResumed }: {
+    lang?: string;
+    theme?: Theme;
+    onClose: () => void;
+    onResumed?: () => void;
+}) {
+    const storedTheme = useAssistantTheme();
+    const theme = themeProp ?? storedTheme;
+    const [sessions, setSessions] = useState<BubaoChatSessionMeta[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [view, setView] = useState<BubaoChatSessionView | null>(null);
+    const [viewLoading, setViewLoading] = useState(false);
+    const [resuming, setResuming] = useState(false);
+    const dialogRef = useRef<HTMLDivElement>(null);
+    const returnFocusRef = useRef<HTMLElement | null>(null);
+
+    useEffect(() => {
+        const active = document.activeElement;
+        const dialog = dialogRef.current;
+        if (active instanceof HTMLElement && !dialog?.contains(active)) {
+            returnFocusRef.current = active;
+        }
+        dialog?.focus({ preventScroll: true });
+        const onKey = (event: globalThis.KeyboardEvent) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            onClose();
+        };
+        window.addEventListener("keydown", onKey);
+        return () => {
+            window.removeEventListener("keydown", onKey);
+            const back = returnFocusRef.current;
+            returnFocusRef.current = null;
+            if (back?.isConnected) back.focus();
+        };
+    }, [onClose]);
+
+    useEffect(() => {
+        let cancelled = false;
+        void (async () => {
+            const rows = await listBubaoChatSessions();
+            if (cancelled) return;
+            setSessions(rows);
+            setLoading(false);
+        })();
+        return () => { cancelled = true; };
+    }, []);
+
+    async function openSession(sessionId: string) {
+        setViewLoading(true);
+        const loaded = await loadBubaoChatSession(sessionId);
+        setViewLoading(false);
+        setView(loaded);
+    }
+
+    async function resume() {
+        if (!view || resuming) return;
+        setResuming(true);
+        try {
+            // 当前场还有真实内容：先留档，再切过去，别把正在聊的这场弄丢。
+            if (getBubaoChatMessages().length > 0) {
+                await snapshotBubaoChatSession("new");
+            }
+            resumeBubaoChatSession(view);
+            onResumed?.();
+            onClose();
+        } finally {
+            setResuming(false);
+        }
+    }
+
+    const title = localizeText(lang, "Previous sessions", "上一场", "上一場");
+    return (
+        <div
+            ref={dialogRef}
+            className="bubao-history bubao-sessions"
+            role="dialog"
+            aria-modal="true"
+            tabIndex={-1}
+            data-testid="bubao-sessions-dialog"
+            aria-label={title}
+        >
+            <div className="bubao-history__bar">
+                <span>{title}</span>
+                <button
+                    type="button"
+                    className="bubao-history__close"
+                    data-testid="bubao-sessions-close"
+                    aria-label={localizeText(lang, "Close", "关闭", "關閉")}
+                    title={localizeText(lang, "Close", "关闭", "關閉")}
+                    onClick={onClose}
+                >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                </button>
+            </div>
+            <div className="bubao-history__scroll" data-testid="bubao-sessions-scroll">
+                {loading ? (
+                    <div className="bubao-history__empty" data-testid="bubao-sessions-loading">
+                        {localizeText(lang, "Loading...", "加载中…", "載入中…")}
+                    </div>
+                ) : sessions.length === 0 ? (
+                    <div className="bubao-history__empty" data-testid="bubao-sessions-empty">
+                        {localizeText(lang, "No previous sessions", "还没有上一场", "還沒有上一場")}
+                    </div>
+                ) : view ? (
+                    <div className="bubao-sessions__view" data-testid="bubao-session-view">
+                        <div className="bubao-sessions__viewbar">
+                            <button
+                                type="button"
+                                className="bubao-history__more"
+                                data-testid="bubao-session-back"
+                                onClick={() => setView(null)}
+                            >
+                                {localizeText(lang, "Back", "返回列表", "返回列表")}
+                            </button>
+                            <button
+                                type="button"
+                                className="bubao-history__more"
+                                data-testid="bubao-session-resume"
+                                disabled={resuming}
+                                onClick={() => { void resume(); }}
+                            >
+                                {localizeText(lang, "Continue this chat", "接着这场聊", "接著這場聊")}
+                            </button>
+                        </div>
+                        {viewLoading ? (
+                            <div className="bubao-history__empty">
+                                {localizeText(lang, "Loading...", "加载中…", "載入中…")}
+                            </div>
+                        ) : (
+                            (view.messages || []).map((message, index) => (
+                                <div
+                                    key={`${message.id}-${index}`}
+                                    className="bubao-history__row"
+                                    data-testid="bubao-session-message"
+                                    data-role={message.role}
+                                >
+                                    <div className="bubao-history__who">
+                                        {message.role === "user"
+                                            ? localizeText(lang, "You", "你", "你")
+                                            : localizeText(lang, "Bubao", "布宝", "布寶")}
+                                    </div>
+                                    <div className="bubao-history__body" data-role={message.role}>
+                                        {message.role === "assistant" && message.text?.trim() ? (
+                                            <MessageContentRenderer content={message.text} theme={theme} messageId={`bubao-session-${message.id}-${index}`} />
+                                        ) : (
+                                            message.text || (message.report?.text || "")
+                                        )}
+                                    </div>
+                                </div>
+                            ))
+                        )}
+                    </div>
+                ) : (
+                    sessions.map((session) => (
+                        <button
+                            key={session.session_id}
+                            type="button"
+                            className="bubao-history__row bubao-sessions__row"
+                            data-testid="bubao-session-row"
+                            data-session-id={session.session_id}
+                            onClick={() => { void openSession(session.session_id); }}
+                        >
+                            <span className="bubao-history__who">{sessionTimeLabel(session)}</span>
+                            <span className="bubao-history__body">
+                                {session.summary
+                                    ? session.summary
+                                    : localizeText(
+                                        lang,
+                                        `${Number(session.message_count || 0)} messages`,
+                                        `${Number(session.message_count || 0)} 条对话`,
+                                        `${Number(session.message_count || 0)} 條對話`,
+                                    )}
+                            </span>
+                        </button>
+                    ))
+                )}
+            </div>
+        </div>
+    );
+}

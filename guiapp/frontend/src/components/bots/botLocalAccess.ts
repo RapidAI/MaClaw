@@ -4,6 +4,12 @@ import { localizeText } from '../../i18n';
 export type BotLocalAccessRoot = { path: string; write: boolean };
 
 export type BotLocalPermission = 'ask' | 'full';
+export type BotLocalAccessMode = 'ask' | 'full' | 'denied';
+
+export type BotLocalCallerAccess = {
+    files?: BotLocalAccessMode | string;
+    network?: BotLocalAccessMode | string;
+};
 
 export type BotLocalAccessSettings = {
     files_enabled: boolean;
@@ -16,10 +22,27 @@ export type BotLocalAccessSettings = {
     /** ask confirms each new folder or host; full writes and reaches local resources without asking. */
     permission?: BotLocalPermission | string;
     approved: string[] | null;
+    /** Third-party MCP servers allowed for every caller ("always allow"). */
+    mcp_allow?: string[] | null;
+    /** Per-caller three-state access; callers.mbot is the MBot files/network answer. */
+    callers?: Record<string, BotLocalCallerAccess | undefined> | null;
 };
 
 export function localPermission(value: string | undefined | null): BotLocalPermission {
     return value?.trim().toLowerCase() === 'full' ? 'full' : 'ask';
+}
+
+export function localAccessMode(value: string | undefined | null, fallback: BotLocalAccessMode = 'ask'): BotLocalAccessMode {
+    switch (value?.trim().toLowerCase()) {
+        case 'ask':
+            return 'ask';
+        case 'full':
+            return 'full';
+        case 'denied':
+            return 'denied';
+        default:
+            return fallback;
+    }
 }
 
 /**
@@ -40,11 +63,38 @@ export function promptCallerName(prompt: { bot_name?: string; caller?: string } 
     return name || 'MBot';
 }
 
+export type BotLocalAccessAuditEntry = {
+    at: string;
+    op: string;
+    caller?: string;
+    bot_id?: string;
+    bot_name?: string;
+    run_id?: string;
+    path?: string;
+    host?: string;
+    port?: number;
+    server?: string;
+    tool?: string;
+    result: string;
+    error?: string;
+    duration_ms?: number;
+};
+
+export type BotLocalAccessCredential = {
+    name: string;
+    user: string;
+    has_password?: boolean;
+    has_private_key?: boolean;
+    updated_at?: string;
+};
+
 export type BotLocalAccessState = {
     settings: BotLocalAccessSettings;
     connected: boolean;
     home: string;
     link_error?: string;
+    audit?: BotLocalAccessAuditEntry[] | null;
+    credentials?: BotLocalAccessCredential[] | null;
 };
 
 export type BotLocalAccessPrompt = {

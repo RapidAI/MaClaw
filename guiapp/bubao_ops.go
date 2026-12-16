@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -91,6 +92,7 @@ type BubaoOpsStep struct {
 	Entry       map[string]interface{} `json:"entry,omitempty"`
 	Kind        string                 `json:"kind,omitempty"`
 	Limit       int                    `json:"limit,omitempty"`
+	Detail      string                 `json:"detail,omitempty"`
 	Confirm     bool                   `json:"confirm,omitempty"`
 }
 
@@ -347,7 +349,7 @@ func bubaoOpsSystemPrompt() string {
 	b.WriteString("- 格式：{\"handled\": true, \"reply\": \"给用户的一句话\", \"actions\": [动作, ...]}。\n")
 	b.WriteString("- handled 表示这件事该你管：该你管就 true；不该你管（例如要派一个新任务去做）就 false，actions 留空。\n")
 	b.WriteString("- 每轮只给这一步要做的动作；动作执行结果会在下一轮告诉你。没有下一步时 actions 留空数组，reply 写最终一句。\n")
-	b.WriteString("- 动作字段：action（必填）, id, query, limit, name, description, working_dir, provider, model, ssh_host, ssh_user, ssh_port, ssh_work_dir, content, tags, category, fields, entry, kind。\n")
+	b.WriteString("- 动作字段：action（必填）, id, query, limit, detail, name, description, working_dir, provider, model, ssh_host, ssh_user, ssh_port, ssh_work_dir, content, tags, category, fields, entry, kind。\n")
 	b.WriteString("- 改配置用 config.patch，fields 里是「配置键: 值」；键必须是 config.schema 里 patchable 为 true 的。不确定当前值就先 config.read（可用 query 过滤键）。\n")
 	b.WriteString("- config.read 里密钥显示为 ***，不要试图改密钥；确实要改密钥类字段时把动作交出来，宿主会停下来问用户。\n")
 	b.WriteString("- 删除、断开、改密钥这类动作要用户点头：你只管把动作交出来，不要自己写 confirm，也不要假装已经做了。\n")
@@ -477,6 +479,7 @@ func bubaoOpsStepToReadRequest(step BubaoOpsStep) BubaoDataReadRequest {
 		Query:    step.Query,
 		Category: step.Category,
 		Limit:    step.Limit,
+		Detail:   step.Detail,
 	}
 }
 
@@ -653,6 +656,49 @@ func bubaoOpsTakePending(token string) (bubaoOpsPendingProposal, bool) {
 		return bubaoOpsPendingProposal{}, false
 	}
 	return *item, true
+}
+
+// bubaoOpsPendingSnapshot 是待确认提案的只读副本（动作已脱敏）。
+//
+// 列举不消费提案：只有 BubaoOpsConfirm 经 bubaoOpsTakePending 才会删条目。
+type bubaoOpsPendingSnapshot struct {
+	token     string
+	actions   []BubaoOpsStep
+	reply     string
+	createdAt time.Time
+	expiresAt time.Time
+}
+
+// bubaoOpsListPending 列出未过期的待确认提案。过期项顺手清掉，有效项保留。
+func bubaoOpsListPending() []bubaoOpsPendingSnapshot {
+	now := time.Now()
+	bubaoOpsPendingStore.Lock()
+	defer bubaoOpsPendingStore.Unlock()
+	out := make([]bubaoOpsPendingSnapshot, 0, len(bubaoOpsPendingStore.items))
+	for token, item := range bubaoOpsPendingStore.items {
+		if item == nil {
+			delete(bubaoOpsPendingStore.items, token)
+			continue
+		}
+		if now.Sub(item.createdAt) > bubaoOpsPendingTTL {
+			delete(bubaoOpsPendingStore.items, token)
+			continue
+		}
+		out = append(out, bubaoOpsPendingSnapshot{
+			token:     token,
+			actions:   bubaoOpsRedactSteps(item.actions),
+			reply:     item.reply,
+			createdAt: item.createdAt,
+			expiresAt: item.createdAt.Add(bubaoOpsPendingTTL),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].createdAt.Equal(out[j].createdAt) {
+			return out[i].token < out[j].token
+		}
+		return out[i].createdAt.Before(out[j].createdAt)
+	})
+	return out
 }
 
 func bubaoOpsNewToken() string {

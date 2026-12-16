@@ -480,3 +480,137 @@ func execSQLiteForTest(path string, script string) error {
 	}
 	return nil
 }
+
+// P0-2：场次快照、幂等、保留上限与只读删除。
+func TestBubaoChatRotateSessionArchivesAndPrunes(t *testing.T) {
+	home := t.TempDir()
+	app := &App{testHomeDir: home}
+	state := BubaoChatState{
+		Messages: []BubaoChatMessageRow{
+			{ID: 1, Role: "user", Text: "帮我建个贪吃蛇"},
+			{ID: 2, Role: "assistant", Text: "好，交给任务去做了。", Report: &BubaoChatReportRow{Reason: "completed", Key: "run1|completed", Name: "贪吃蛇"}},
+			{ID: 3, Role: "assistant", Briefing: &BubaoProfileBriefing{Key: "brief-1", Greeting: "早上好"}},
+			{ID: 4, Role: "assistant", Text: "   "},
+		},
+		SpokenKeys: []string{"run1|completed"},
+		LastSeq:    4,
+	}
+	if err := app.SaveBubaoChatState(state); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	first, err := app.BubaoChatRotateSession(BubaoChatRotateRequest{Reason: "startup"})
+	if err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	if !first.Archived || first.SessionID == "" {
+		t.Fatalf("rotate result = %+v", first)
+	}
+	// 幂等：同一场再快照一次不重复计。
+	again, err := app.BubaoChatRotateSession(BubaoChatRotateRequest{Reason: "new"})
+	if err != nil {
+		t.Fatalf("rotate again: %v", err)
+	}
+	if again.Archived || again.SessionID != first.SessionID {
+		t.Fatalf("second rotate = %+v, want idempotent %q", again, first.SessionID)
+	}
+	list := app.BubaoChatListSessions()
+	if len(list) != 1 || list[0].SessionID != first.SessionID || list[0].MessageCount != 2 {
+		t.Fatalf("sessions = %+v", list)
+	}
+	view, err := app.BubaoChatLoadSession(first.SessionID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(view.Messages) != 2 {
+		t.Fatalf("snapshot messages = %+v (briefing/empty must be filtered)", view.Messages)
+	}
+	if view.Messages[0].Text != "帮我建个贪吃蛇" || view.Messages[1].Report == nil || view.Messages[1].Report.Key != "run1|completed" {
+		t.Fatalf("snapshot rows = %+v", view.Messages)
+	}
+	if len(view.SpokenKeys) == 0 || view.SpokenKeys[0] != "run1|completed" {
+		t.Fatalf("spoken keys = %+v", view.SpokenKeys)
+	}
+	// 当前 meta 不被快照改写。
+	current, err := app.LoadBubaoChatState()
+	if err != nil {
+		t.Fatalf("load state: %v", err)
+	}
+	if len(current.Messages) != 4 || current.LastSeq != 4 {
+		t.Fatalf("snapshot mutated current state: %+v", current)
+	}
+
+	// 保留最近 10 场：再造 11 场，最旧的被淘汰。
+	for i := 0; i < 11; i++ {
+		next := BubaoChatState{Messages: []BubaoChatMessageRow{{ID: int64(100 + i), Role: "user", Text: fmt.Sprintf("第 %d 场", i)}}, LastSeq: int64(100 + i)}
+		if err := app.SaveBubaoChatState(next); err != nil {
+			t.Fatalf("save %d: %v", i, err)
+		}
+		if _, err := app.BubaoChatRotateSession(BubaoChatRotateRequest{Reason: "new"}); err != nil {
+			t.Fatalf("rotate %d: %v", i, err)
+		}
+	}
+	kept := app.BubaoChatListSessions()
+	if len(kept) != bubaoChatSessionKeep {
+		t.Fatalf("kept sessions = %d, want %d", len(kept), bubaoChatSessionKeep)
+	}
+	foundOld := false
+	for _, item := range kept {
+		if item.SessionID == first.SessionID {
+			foundOld = true
+		}
+	}
+	if foundOld {
+		t.Fatal("oldest session was not pruned")
+	}
+	if err := app.BubaoChatDeleteSession(kept[0].SessionID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if got := len(app.BubaoChatListSessions()); got != bubaoChatSessionKeep-1 {
+		t.Fatalf("sessions after delete = %d", got)
+	}
+	if err := app.BubaoChatDeleteSession("no-such-session"); err == nil {
+		t.Fatal("deleting an unknown session must fail")
+	}
+}
+
+// 空场（只有画像卡/空气泡）不快照；老库打开后历史表自动建好。
+func TestBubaoChatRotateSkipsEmptyAndMigratesOldDatabase(t *testing.T) {
+	home := t.TempDir()
+	app := &App{testHomeDir: home}
+	dbPath := filepath.Join(home, ".maclaw", "data", "bubao_chat_state.db")
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = legacy.Exec(`
+		CREATE TABLE bubao_chat_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
+		CREATE TABLE bubao_chat_messages (location INTEGER NOT NULL, position INTEGER NOT NULL, message_id INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL DEFAULT '', report_json TEXT, PRIMARY KEY(location, position));
+		INSERT INTO bubao_chat_messages(location, position, message_id, role, content) VALUES(0, 0, 7, 'user', '老库里的话');
+	`)
+	if err != nil {
+		_ = legacy.Close()
+		t.Fatal(err)
+	}
+	_ = legacy.Close()
+	r2, err := app.BubaoChatRotateSession(BubaoChatRotateRequest{Reason: "startup"})
+	if err != nil {
+		t.Fatalf("rotate on old database: %v", err)
+	}
+	if !r2.Archived || r2.SessionID == "" {
+		t.Fatalf("old database rotate = %+v", r2)
+	}
+	// 只有画像卡的当前场不快照。
+	if err := app.SaveBubaoChatState(BubaoChatState{Messages: []BubaoChatMessageRow{{ID: 8, Role: "assistant", Briefing: &BubaoProfileBriefing{Key: "brief"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	empty, err := app.BubaoChatRotateSession(BubaoChatRotateRequest{Reason: "new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty.Archived || empty.SessionID != "" {
+		t.Fatalf("briefing-only session archived: %+v", empty)
+	}
+}

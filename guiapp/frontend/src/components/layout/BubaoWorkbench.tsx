@@ -1,9 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { clampDropdownLeft, computeProviderDropdownPos, providerDropdownPosEqual, type ProviderDropdownPos } from "./sidebarProviderDropdownPos";
-import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoDispatchPlan, BubaoDispatchTrigger, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoDispatchPlan, BubaoDispatchTrigger, BubaoImproveTask, BubaoInspectFiles, BubaoPendingActions, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskProgress, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { bubaoOpsBindingAvailable, bubaoOpsConfirm, bubaoOpsDisplayReply, bubaoOpsTurn } from "./bubaoOps";
 import { BubaoPermissionModeMenu } from "./BubaoPermissionModeMenu";
+import { BubaoPendingBar, type BubaoPendingItem } from "./BubaoPendingBar";
 import { bubaoEffectivePermission, getBubaoPermissionChoice, setBubaoPermissionChoice, subscribeBubaoPermission } from "./bubaoPermission";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { BugReportButton } from "../ai/BugReportButton";
@@ -82,6 +83,7 @@ import {
     stewardReportBoardStatus,
     stewardReplyIsComposable,
     stewardBoardStatusForState,
+    stewardProgressReplyFromView,
     stewardStatusReplyFromView,
     stewardStatusSentence,
     stewardClarifyTargetReply,
@@ -140,7 +142,7 @@ import type { CloudAgentListItem } from "./taskPlace";
 import { dismissNewTaskCover } from "../ai/task-config/newTaskCoverHold";
 import {
     appendBubaoChatMessage,
-    clearBubaoChat,
+    newBubaoChatSession,
     getBubaoArchivedCount,
     getBubaoChatCleared,
     getBubaoChatMessages,
@@ -161,6 +163,7 @@ import { bubaoProfileUseDecision, type BubaoProfileBriefing, type BubaoProfileSu
 import { profileBriefingClass, profileSuggestionClass, reportProfileSuggestionFeedback } from "./bubaoProfileFeedback";
 import { BubaoReportCard } from "./BubaoReportCard";
 import { BubaoHistoryDialog } from "./BubaoHistoryDialog";
+import { BubaoSessionsDialog } from "./BubaoSessionsDialog";
 import {
     getBubaoInputEntries,
     historyAttachmentsToStewardFiles,
@@ -334,6 +337,9 @@ interface Props {
     onToggleMaximize?: () => void;
     /** 当前是否处于最大化：决定 □/还原图标与 pressed 态。 */
     maximized?: boolean;
+    /** 宿主收到任务状态事件时递增；工作台据此节流刷新待处理条。
+     * 事件由宿主统一订阅，工作台不再重复挂同一个事件监听。 */
+    pendingTick?: number;
 }
 
 /** A stable empty catalog: a fresh [] on every render would break the board's memo. */
@@ -381,6 +387,7 @@ export function BubaoWorkbench({
     onHideWindow,
     onToggleMaximize,
     maximized = false,
+    pendingTick = 0,
 }: Props) {
     // 气泡与汇报卡片里的 Markdown 需要一份 Theme。产品里 App 把当前方案的
     // Theme 传下来（明暗切换即时生效）；预览/测试没传就按存储的设置解析。
@@ -398,6 +405,8 @@ export function BubaoWorkbench({
     const archivedCount = useSyncExternalStore(subscribeBubaoChat, getBubaoArchivedCount, getBubaoArchivedCount);
     const chatCleared = useSyncExternalStore(subscribeBubaoChat, getBubaoChatCleared, getBubaoChatCleared);
     const [historyOpen, setHistoryOpen] = useState(false);
+    /** 上一场（历史场次）只读对话框（P0-2）。 */
+    const [sessionsOpen, setSessionsOpen] = useState(false);
     const [draft, setDraft] = useState("");
     const [attached, setAttached] = useState<StewardFile[]>([]);
     const [pending, setPending] = useState<StewardPlan | null>(null);
@@ -444,6 +453,41 @@ export function BubaoWorkbench({
     const inspectPromisesRef = useRef<Map<string, Promise<void>>>(new Map());
     /** Invalidates a late route result after cancel/close. */
     const turnSeqRef = useRef(0);
+    /** 输入区上方的待处理状态条（P0-1）：只认宿主聚合接口。 */
+    const [pendingItems, setPendingItems] = useState<BubaoPendingItem[]>([]);
+    const pendingRefreshAtRef = useRef(0);
+    const pendingRefreshInFlightRef = useRef(false);
+    const refreshPendingActions = useCallback((force = false) => {
+        if (typeof BubaoPendingActions !== "function") return;
+        const now = Date.now();
+        if (!force && now - pendingRefreshAtRef.current < 1500) return;
+        if (pendingRefreshInFlightRef.current) return;
+        pendingRefreshAtRef.current = now;
+        pendingRefreshInFlightRef.current = true;
+        void (async () => {
+            try {
+                const rows = await BubaoPendingActions();
+                setPendingItems(Array.isArray(rows) ? rows : []);
+            } catch {
+                // 读不到待处理不打扰用户；下一次任务事件或焦点回来再拉。
+            } finally {
+                pendingRefreshInFlightRef.current = false;
+            }
+        })();
+    }, []);
+    useEffect(() => {
+        refreshPendingActions(true);
+        const onFocus = () => refreshPendingActions(true);
+        window.addEventListener("focus", onFocus);
+        return () => window.removeEventListener("focus", onFocus);
+    }, [refreshPendingActions]);
+    // 任务状态事件由宿主统一订阅（BubaoWorkbenchHost 已在听），工作台只跟着
+    // 宿主递增的 tick 节流刷新 —— 同一事件挂两个监听会让"最后一个 handler"
+    // 的测试捕获和真实派发都变得依赖注册顺序。
+    useEffect(() => {
+        if (pendingTick <= 0) return;
+        refreshPendingActions();
+    }, [pendingTick, refreshPendingActions]);
     const workingRef = useRef(false);
     const busyRef = useRef(false);
     /** 一轮里读一次任务清单：范围那条路和调度那条路都要看家里，读两遍是
@@ -1065,8 +1109,8 @@ export function BubaoWorkbench({
     // keeps one Escape from closing both.
     const historyOpenRef = useRef(false);
     useEffect(() => {
-        historyOpenRef.current = historyOpen;
-    }, [historyOpen]);
+        historyOpenRef.current = historyOpen || sessionsOpen;
+    }, [historyOpen, sessionsOpen]);
     // 输入区召回的 Esc 已在 textarea 的 onKeyDown 里处理掉（退出历史行走）：
     // 那里置位，这里的 document 监听看到就让路 —— 与 historyOpenRef 同一个
     // 让位模式，否则退出历史会连盖子一起收掉（preventDefault 拦不住
@@ -2435,8 +2479,8 @@ export function BubaoWorkbench({
                 updateBubaoChatMessage(replyId, "", { composing: false, thinking: false });
                 return;
             }
-            const view = await BubaoTaskStatus(target.projectPath);
-            const reply = stewardStatusReplyFromView(view, target.label || target.name, lang);
+            const view = await BubaoTaskProgress({ project_path: target.projectPath, detail: "summary" });
+            const reply = stewardProgressReplyFromView(view, target.label || target.name, lang, text);
             logBubaoWorkbench("status-view", {
                 tier: target.tier,
                 state: String(view?.status || ""),
@@ -2908,6 +2952,7 @@ export function BubaoWorkbench({
                         pendingFilesRef.current = files;
                         setPending(gatePlan);
                         setEffects([]);
+                        void refreshPendingActions(true);
                         return;
                     }
                     markIdle();
@@ -3036,6 +3081,7 @@ export function BubaoWorkbench({
                 const result = await bubaoOpsConfirm(plan.opsToken);
                 const reply = (result?.reply || "").trim();
                 if (reply) appendBubaoChatMessage("assistant", reply);
+                void refreshPendingActions(true);
                 return;
             }
             await finish(plan, files);
@@ -3062,11 +3108,12 @@ export function BubaoWorkbench({
         onClose();
     }
 
-    // 仅清屏：聊天与归档清掉，任务板（stewardTasks）、未确认的计划和
-    // 进行中的轮次都不动；清屏之后照常能继续发消息。
-    function clearChatLog() {
-        clearBubaoChat();
+    // 显式「新开一场」：当前场有内容先快照进历史表，再清当前对话；
+    // 任务、任务记录、资料与磁盘文件不动，清屏之后照常继续发消息。
+    function newChatSession() {
+        void newBubaoChatSession();
         setHistoryOpen(false);
+        setSessionsOpen(false);
     }
 
     const closeHistory = useCallback(() => setHistoryOpen(false), []);
@@ -3439,12 +3486,28 @@ export function BubaoWorkbench({
                     <button
                         type="button"
                         className="bubao-chat__clear"
+                        data-testid="bubao-sessions"
+                        {...windowNoDragRegionProps()}
+                        onDoubleClick={stopWindowControlEvent}
+                        aria-label={localizeText(lang, "Previous sessions", "上一场", "上一場")}
+                        title={localizeText(lang, "View previous sessions; read-only", "上一场（查看历史场次，只读）", "上一場（查看歷史場次，只讀）")}
+                        onClick={() => setSessionsOpen(true)}
+                    >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                            <path d="M3 12a9 9 0 1 0 3-6.7" />
+                            <path d="M3 4v5h5" />
+                            <path d="M12 7v5l3 2" />
+                        </svg>
+                    </button>
+                    <button
+                        type="button"
+                        className="bubao-chat__clear"
                         data-testid="bubao-clear"
                         {...windowNoDragRegionProps()}
                         onDoubleClick={stopWindowControlEvent}
-                        aria-label={localizeText(lang, "Clear chat", "清屏", "清屏")}
-                        title={localizeText(lang, "Clear the chat; task status stays", "清屏（不影响任务状态）", "清屏（不影響任務狀態）")}
-                        onClick={clearChatLog}
+                        aria-label={localizeText(lang, "Start a new session", "新开一场", "新開一場")}
+                        title={localizeText(lang, "Start a new session; tasks and files stay", "新开一场（当前对话先留档，任务与文件不动）", "新開一場（當前對話先留檔，任務與檔案不動）")}
+                        onClick={newChatSession}
                     >
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
                             <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
@@ -3614,6 +3677,33 @@ export function BubaoWorkbench({
                             </button>
                         ) : null}
                     </div>
+                    <BubaoPendingBar
+                        lang={lang}
+                        items={pendingItems}
+                        onOpenTask={(item) => {
+                            const path = (item.path || "").trim();
+                            if (path) openReportTask(path);
+                        }}
+                        onSteer={(item) => {
+                            const path = (item.path || "").trim();
+                            if (!path) return;
+                            void supplementTask({
+                                id: path,
+                                name: (item.name || path).trim(),
+                                goal: (item.name || "").trim(),
+                                status: "running",
+                                recency: 0,
+                                hostAuthored: false,
+                                referenceFiles: [],
+                                projectPath: path,
+                            });
+                        }}
+                        onFocusOps={() => {
+                            const button = document.querySelector<HTMLElement>('[data-testid="bubao-confirm"]');
+                            button?.focus();
+                            logRef.current?.scrollTo?.({ top: logRef.current.scrollHeight });
+                        }}
+                    />
                     <div className="bubao-composer">
                         {attached.length > 0 && (
                             <ul className="bubao-files">
@@ -4034,6 +4124,7 @@ export function BubaoWorkbench({
                 </div>
             )}
             {historyOpen ? <BubaoHistoryDialog lang={lang} theme={theme} onClose={closeHistory} /> : null}
+            {sessionsOpen ? <BubaoSessionsDialog lang={lang} theme={theme} onClose={() => setSessionsOpen(false)} /> : null}
         </div>
     );
 }

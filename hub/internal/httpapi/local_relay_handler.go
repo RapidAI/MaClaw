@@ -130,13 +130,17 @@ type localRelayRequest struct {
 	Ref string `json:"ref"`
 	// User, Password, PrivateKey and RemotePath are one constrained LAN SSH
 	// pull (op lan_copy). Hub forwards them inside this request only; they are
-	// not logged or stored.
+	// not logged or stored. Credential names a login saved on the person's
+	// computer instead of sending the secret across Hub.
 	User               string `json:"user"`
 	Password           string `json:"password"`
 	PrivateKey         string `json:"private_key"`
 	KeyPassphrase      string `json:"key_passphrase"`
 	RemotePath         string `json:"remote_path"`
 	HostKeyFingerprint string `json:"host_key_fingerprint"`
+	Credential         string `json:"credential"`
+	// Text is the body of read_text/write_text (op).
+	Text string `json:"text"`
 	// Server, Tool and Args are one stdio MCP call (op mcp_call).
 	Server string `json:"server"`
 	Tool   string `json:"tool"`
@@ -175,8 +179,36 @@ func relayMachineField(out map[string]any, machine string) map[string]any {
 // the cloud-agent entry share it, so both sides behave the same: the only
 // differences between them are the caller recorded on the request and the
 // SOCKS capability bit.
-func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request, in localRelayRequest) (map[string]any, error) {
+func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request, in localRelayRequest) (opOut map[string]any, opErr error) {
 	botID, botName := base.BotID, base.BotName
+	started := time.Now()
+	defer func() {
+		code := "ok"
+		if opErr != nil {
+			code = localrelay.CodeOf(opErr)
+		} else if opOut != nil {
+			if ok, _ := opOut["ok"].(bool); !ok {
+				code, _ = opOut["code"].(string)
+				if strings.TrimSpace(code) == "" {
+					code = "denied"
+				}
+			}
+		}
+		machine := ""
+		if opOut != nil {
+			machine, _ = opOut["machine"].(string)
+		}
+		// One audit line per relay op. Request bodies and credentials are
+		// deliberately absent: only who asked, what, where, and the result.
+		path := strings.TrimSpace(in.Path)
+		if path == "" {
+			path = strings.TrimSpace(in.RemotePath)
+		}
+		log.Printf("[local-relay-audit] op=%s caller=%s bot=%s machine=%s path=%q host=%q port=%d server=%q tool=%q code=%s ms=%d",
+			strings.TrimSpace(in.Op), base.Caller, botID, strings.TrimSpace(machine),
+			path, strings.TrimSpace(in.Host), in.Port, strings.TrimSpace(in.Server), strings.TrimSpace(in.Tool),
+			code, time.Since(started).Milliseconds())
+	}()
 	owner, _ := desktop.SplitDesktopUser(strings.TrimSpace(in.UserID))
 	ping := func() (*localrelay.Summary, string, error) {
 		req := base
@@ -194,6 +226,22 @@ func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request,
 		return sum, resp.Machine, nil
 	}
 	switch strings.TrimSpace(in.Op) {
+	case "read_text":
+		req := base
+		req.Op, req.Path = localrelay.OpReadText, in.Path
+		resp, err := localRelay.Call(ctx, key, req)
+		if err != nil {
+			return nil, err
+		}
+		return relayMachineField(map[string]any{"ok": true, "path": resp.Path, "name": resp.Name, "size": resp.Size, "text": resp.Text}, resp.Machine), nil
+	case "write_text":
+		req := base
+		req.Op, req.Path, req.Name, req.Text = localrelay.OpWriteText, in.Path, in.Name, in.Text
+		resp, err := localRelay.Call(ctx, key, req)
+		if err != nil {
+			return nil, err
+		}
+		return relayMachineField(map[string]any{"ok": true, "path": resp.Path, "name": resp.Name, "size": resp.Size}, resp.Machine), nil
 	case "status":
 		online, machine, since := localRelay.Online(key)
 		out := map[string]any{"ok": true, "online": online, "bot_id": botID, "bot_name": botName}
@@ -325,6 +373,7 @@ func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request,
 		req.User, req.Password = strings.TrimSpace(in.User), in.Password
 		req.PrivateKey, req.KeyPassphrase = in.PrivateKey, in.KeyPassphrase
 		req.RemotePath, req.HostKeyFingerprint = strings.TrimSpace(in.RemotePath), strings.TrimSpace(in.HostKeyFingerprint)
+		req.Credential = strings.TrimSpace(in.Credential)
 		resp, err := localRelay.LanCopy(ctx, key, req, 9*time.Minute)
 		if err != nil {
 			return nil, err
@@ -338,8 +387,15 @@ func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request,
 		// computer is named in the request: a named computer answers or
 		// nobody does, so the answer never lands on another one.
 		req := base
-		req.Op, req.Host, req.Port = localrelay.OpDial, strings.TrimSpace(in.Host), in.Port
+		req.Op, req.Host, req.Port = localrelay.OpReachCheck, strings.TrimSpace(in.Host), in.Port
 		resp, err := localRelay.Call(ctx, key, req)
+		if err != nil && localrelay.CodeOf(err) == localrelay.CodeInvalid &&
+			strings.Contains(strings.ToLower(err.Error()), "unknown request") {
+			// An older GUI does not know reach_check; fall back to the
+			// old check-and-dial probe so it keeps answering.
+			req.Op = localrelay.OpDial
+			resp, err = localRelay.Call(ctx, key, req)
+		}
 		if err != nil {
 			// The computer is named when it answered and refused: the
 			// broker fills the machine in before it reads the refusal.
@@ -401,7 +457,7 @@ func PostLocalRelayHandler(bots *botmgmt.Service) http.HandlerFunc {
 			return
 		}
 		var in localRelayRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&in); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid relay request")
 			return
 		}
@@ -479,7 +535,7 @@ func CloudAgentRelayHandler(svc *cloudagent.Service) http.HandlerFunc {
 			return
 		}
 		var in localRelayRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&in); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid relay request")
 			return
 		}

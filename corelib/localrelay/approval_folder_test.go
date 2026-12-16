@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -197,5 +198,65 @@ func TestPipeCountsBothDirections(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Pipe never returned")
+	}
+}
+
+// "Always allow" on a third-party MCP server lands in the shared MCP list:
+// another caller uses that server without a question of its own, while a
+// caller that is turned off stays refused.
+func TestAlwaysAllowThirdPartyMCPJoinsTheSharedWhitelist(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, Settings{}, func(context.Context, Prompt) Answer { return AnswerAlways })
+	settings := Settings{
+		FilesEnabled: true,
+		Callers: map[string]CallerAccess{
+			string(CallerMBot):       {Files: AccessModeAsk, Network: AccessModeAsk},
+			string(CallerCloudAgent): {Files: AccessModeAsk, Network: AccessModeAsk},
+		},
+	}
+	r.agent.Load = func() Settings { return settings }
+	r.agent.Remember = func(k string, wl WhitelistEntry) error {
+		settings.Approved = append(settings.Approved, k)
+		if wl.MCP != "" {
+			settings.MCPAllow = append(settings.MCPAllow, wl.MCP)
+		}
+		r.remembered = append(r.remembered, wl)
+		return nil
+	}
+	r.agent.MCP = func(context.Context, string, string, string) (string, error) { return "ok", nil }
+
+	if _, err := r.broker.Call(ctx, r.key, Request{Op: OpMCP, BotID: "b1", BotName: "Bot 1", Server: "Files", Tool: "list"}); err != nil {
+		t.Fatal(err)
+	}
+	if r.prompts.Load() != 1 {
+		t.Fatalf("prompts = %d, want 1", r.prompts.Load())
+	}
+	if len(r.remembered) != 1 || !strings.EqualFold(r.remembered[0].MCP, "files") {
+		t.Fatalf("remembered = %+v, want MCP files", r.remembered)
+	}
+	settings = settings.Normalize()
+	if !settings.MCPAllowed("files") {
+		t.Fatalf("the server is not on the shared MCP list: %+v", settings)
+	}
+	// Another caller shares the answer without a question of its own.
+	if _, err := r.broker.Call(ctx, r.key, Request{Op: OpMCP, Caller: string(CallerCloudAgent), BotID: "a1", BotName: "Agent", Server: "files", Tool: "read"}); err != nil {
+		t.Fatal(err)
+	}
+	if r.prompts.Load() != 1 {
+		t.Fatalf("the shared MCP list asked another caller: prompts = %d", r.prompts.Load())
+	}
+	// A caller that is turned off is refused before the shared list is read.
+	settings.Callers[string(CallerCloudAgent)] = CallerAccess{Files: AccessModeDenied, Network: AccessModeAsk}
+	_, err := r.broker.Call(ctx, r.key, Request{Op: OpMCP, Caller: string(CallerCloudAgent), BotID: "a1", Server: "files", Tool: "read"})
+	if CodeOf(err) != CodeDenied {
+		t.Fatalf("denied caller used the shared MCP list: %v", err)
+	}
+	if r.prompts.Load() != 1 {
+		t.Fatalf("a denied caller asked: prompts = %d", r.prompts.Load())
+	}
+	// The list is normalized case-insensitively.
+	dup := Settings{FilesEnabled: true, MCPAllow: []string{"Files", "files", " files ", ""}}.Normalize()
+	if len(dup.MCPAllow) != 1 {
+		t.Fatalf("MCPAllow dedup = %v", dup.MCPAllow)
 	}
 }

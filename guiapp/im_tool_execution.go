@@ -1190,7 +1190,7 @@ func (h *IMMessageHandler) executeToolDetailedWithRuntimeContextAndContextTokens
 				}
 			}
 			auditPrincipal := trustedAuditPrincipalFromContext(execCtx, policyUserID)
-			securityCtx := &SecurityCallContext{SessionID: securityApprovalSessionID(localSessionIDFromToolArgs(args), auditPrincipal), UserID: auditPrincipal}
+			securityCtx := &SecurityCallContext{SessionID: securityApprovalSessionID(localSessionIDFromToolArgs(args), auditPrincipal), UserID: auditPrincipal, WorkingDir: h.securityWorkingDirForOwner(auditPrincipal)}
 			h.stampFullControl(securityCtx)
 			if h.emitArchiveExternalApprovalIfNeeded(args, securityCtx, policyUserID) {
 				return toolExecutionResult{Text: "External archive extraction needs approval. An approval panel has been opened on the right.", Outcome: toolOutcomeUncertain, FailureKind: toolFailureApprovalRequired}

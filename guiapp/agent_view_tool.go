@@ -413,7 +413,7 @@ func (h *IMMessageHandler) handleRegisteredToolAgentViewSubmit(toolName string, 
 	if h.emitArchiveExternalApprovalIfNeeded(args, &SecurityCallContext{SessionID: approvalSessionID, UserID: policyOwnerID}, policyOwnerID) {
 		return &IMAgentResponse{Text: "External archive extraction needs approval. An approval panel has been opened on the right.", ResponseSource: imResponseSourceAgentViewSubmit.String()}
 	}
-	securityCtx := &SecurityCallContext{SessionID: approvalSessionID, UserID: policyOwnerID}
+	securityCtx := &SecurityCallContext{SessionID: approvalSessionID, UserID: policyOwnerID, WorkingDir: h.securityWorkingDirForOwner(policyOwnerID)}
 	h.stampFullControl(securityCtx)
 	execCtx := withTrustedAuditPrincipal(context.Background(), policyOwnerID)
 	if toolName == "database" || toolName == "database_query" {

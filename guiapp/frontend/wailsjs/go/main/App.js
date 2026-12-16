@@ -6130,6 +6130,11 @@ export function BubaoTaskStatus(arg1) {
   return window['go']['main']['App']['BubaoTaskStatus'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_progress.go BubaoTaskProgress.
+export function BubaoTaskProgress(arg1) {
+  return window['go']['main']['App']['BubaoTaskProgress'](arg1);
+}
+
 export function BubaoStopTask(arg1) {
   return window['go']['main']['App']['BubaoStopTask'](arg1);
 }
@@ -7492,6 +7497,14 @@ export function SaveBotLocalAccess(arg1) {
   return window['go']['main']['App']['SaveBotLocalAccess'](arg1);
 }
 
+export function SaveBotLocalAccessCredential(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['SaveBotLocalAccessCredential'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function DeleteBotLocalAccessCredential(arg1) {
+  return window['go']['main']['App']['DeleteBotLocalAccessCredential'](arg1);
+}
+
 export function PickBotLocalAccessFolder() {
   return window['go']['main']['App']['PickBotLocalAccessFolder']();
 }
@@ -7628,6 +7641,26 @@ export function LoadBubaoChatState() {
 // MANUAL SYNC: mirrors guiapp/bubao_chat_state.go SaveBubaoChatState.
 export function SaveBubaoChatState(arg1) {
   return window['go']['main']['App']['SaveBubaoChatState'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_sessions.go BubaoChatRotateSession.
+export function BubaoChatRotateSession(arg1) {
+  return window['go']['main']['App']['BubaoChatRotateSession'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_sessions.go BubaoChatListSessions.
+export function BubaoChatListSessions() {
+  return window['go']['main']['App']['BubaoChatListSessions']();
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_sessions.go BubaoChatLoadSession.
+export function BubaoChatLoadSession(arg1) {
+  return window['go']['main']['App']['BubaoChatLoadSession'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_sessions.go BubaoChatDeleteSession.
+export function BubaoChatDeleteSession(arg1) {
+  return window['go']['main']['App']['BubaoChatDeleteSession'](arg1);
 }
 
 // MANUAL SYNC: mirrors guiapp/bubao_connectors.go BubaoConnectors.

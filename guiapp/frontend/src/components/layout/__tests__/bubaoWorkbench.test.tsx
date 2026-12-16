@@ -60,6 +60,9 @@ const {
     bubaoOpsTurnMock,
     bubaoOpsConfirmMock,
     bubaoTaskStatusMock,
+    bubaoChatRotateSessionMock,
+    bubaoChatListSessionsMock,
+    bubaoChatLoadSessionMock,
     listTasksMock,
     bubaoComposeReplyMock,
     setBubaoPetWorkingMock,
@@ -115,6 +118,9 @@ const {
     bubaoOpsTurnMock: vi.fn(),
     bubaoOpsConfirmMock: vi.fn(),
     bubaoTaskStatusMock: vi.fn(),
+    bubaoChatRotateSessionMock: vi.fn(),
+    bubaoChatListSessionsMock: vi.fn(),
+    bubaoChatLoadSessionMock: vi.fn(),
     listTasksMock: vi.fn(),
     bubaoComposeReplyMock: vi.fn(),
     setBubaoPetWorkingMock: vi.fn(),
@@ -235,6 +241,12 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     BubaoSteerTask: (...args: unknown[]) => bubaoSteerTaskMock(...args),
     BubaoImproveTask: (...args: unknown[]) => bubaoImproveTaskMock(...args),
     BubaoTaskStatus: (...args: unknown[]) => bubaoTaskStatusMock(...args),
+    BubaoTaskProgress: (...args: unknown[]) => bubaoTaskStatusMock(...args),
+    BubaoChatRotateSession: (...args: unknown[]) => bubaoChatRotateSessionMock(...args),
+    BubaoChatListSessions: (...args: unknown[]) => bubaoChatListSessionsMock(...args),
+    BubaoChatLoadSession: (...args: unknown[]) => bubaoChatLoadSessionMock(...args),
+    BubaoChatDeleteSession: vi.fn().mockResolvedValue(undefined),
+    BubaoPendingActions: vi.fn().mockResolvedValue([]),
     ListTasks: (...args: unknown[]) => listTasksMock(...args),
     BubaoComposeReply: (...args: unknown[]) => bubaoComposeReplyMock(...args),
     SpeakBubaoMessage: (...args: unknown[]) => speakBubaoMessageMock(...args),
@@ -507,6 +519,12 @@ describe('布宝工作台', () => {
         bubaoCreateTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
         bubaoTaskStatusMock.mockReset();
         bubaoTaskStatusMock.mockRejectedValue(new Error('no task'));
+        bubaoChatRotateSessionMock.mockReset();
+        bubaoChatRotateSessionMock.mockResolvedValue({ session_id: '', archived: false });
+        bubaoChatListSessionsMock.mockReset();
+        bubaoChatListSessionsMock.mockResolvedValue([]);
+        bubaoChatLoadSessionMock.mockReset();
+        bubaoChatLoadSessionMock.mockResolvedValue(null);
         // 任务清单：布宝数板面时现读这一份。
         listTasksMock.mockReset();
         listTasksMock.mockResolvedValue([]);
@@ -1613,7 +1631,7 @@ describe('布宝工作台', () => {
             location: 'cloud',
         });
         sendDraft('游戏开发得怎么样了？');
-        await waitFor(() => expect(bubaoTaskStatusMock).toHaveBeenCalledWith('D:/work/tasks/made'));
+        await waitFor(() => expect(bubaoTaskStatusMock).toHaveBeenCalledWith(expect.objectContaining({ project_path: 'D:/work/tasks/made' })));
         await waitFor(() => expect(replyText()).toContain('正在改编译错误'));
         expect(replyText()).toContain('还在跑');
         // 状态问句不另开一个任务。
@@ -1650,7 +1668,7 @@ describe('布宝工作台', () => {
         bubaoTaskStatusMock.mockResolvedValue({ status: 'running', text: '正在改编译错误', round: 2 });
         // 指代问句：指的是刚交待出去的那件事。
         sendDraft('这个事呢?');
-        await waitFor(() => expect(bubaoTaskStatusMock).toHaveBeenCalledWith('D:/work/tasks/made'));
+        await waitFor(() => expect(bubaoTaskStatusMock).toHaveBeenCalledWith(expect.objectContaining({ project_path: 'D:/work/tasks/made' })));
         await waitFor(() => expect(replyText()).toContain('正在改编译错误'));
         // 不另开一个任务。
         expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1);
@@ -3590,6 +3608,36 @@ describe('布宝工作台', () => {
         // 任务板不受影响：行还在，状态没被清屏动过。
         const row = await taskByGoal('安排周报');
         expect(row.getAttribute('data-status')).toBe('进行中');
+    });
+
+    it('上一场入口只读查看历史场次，接着这场聊把消息接进当前对话', async () => {
+        bubaoChatListSessionsMock.mockResolvedValue([
+            { session_id: 'chat-old', message_count: 2, ended_at: '2026-12-15T10:00:00Z' },
+        ]);
+        bubaoChatLoadSessionMock.mockResolvedValue({
+            session_id: 'chat-old',
+            message_count: 2,
+            messages: [
+                { id: 1, role: 'user', text: '上一场的问题' },
+                { id: 2, role: 'assistant', text: '上一场的回答' },
+            ],
+            spoken_keys: [],
+        });
+        renderDesk();
+        await openWorkbench();
+        fireEvent.click(screen.getByTestId('bubao-sessions'));
+        const dialog = await screen.findByTestId('bubao-sessions-dialog');
+        expect(bubaoChatListSessionsMock).toHaveBeenCalled();
+        const row = await within(dialog).findByTestId('bubao-session-row');
+        fireEvent.click(row);
+        await waitFor(() => expect(within(dialog).getAllByTestId('bubao-session-message').length).toBe(2));
+        // 只读查看阶段：没有把旧消息塞进当前对话。
+        expect(screen.queryByTestId('bubao-user')).toBeNull();
+        expect(screen.queryByTestId('bubao-reply')).toBeNull();
+        fireEvent.click(within(dialog).getByTestId('bubao-session-resume'));
+        await waitFor(() => expect(screen.queryByTestId('bubao-sessions-dialog')).toBeNull());
+        expect(await screen.findByText('上一场的问题')).toBeTruthy();
+        expect(screen.getByText('上一场的回答')).toBeTruthy();
     });
 
     it('切走任务再切回来，聊天内容还在', async () => {

@@ -20,12 +20,14 @@ import (
 )
 
 type fakeLANSSH struct {
-	addr     string
-	password string
-	data     []byte
-	name     string
-	catOnly  bool
-	close    func()
+	addr        string
+	password    string
+	data        []byte
+	name        string
+	catOnly     bool
+	probeStderr string
+	probeExit   uint32
+	close       func()
 
 	mu       sync.Mutex
 	commands []string
@@ -114,6 +116,16 @@ func (f *fakeLANSSH) serveSession(ch ssh.Channel, requests <-chan *ssh.Request) 
 			f.serveSCP(ch)
 		} else if strings.HasPrefix(cmd, "cat < ") {
 			_, _ = ch.Write(f.data)
+			f.exit(ch, 0)
+		} else if strings.HasPrefix(cmd, "wc -c < ") {
+			if f.probeStderr != "" {
+				_, _ = ch.Stderr().Write([]byte(f.probeStderr))
+			}
+			if f.probeExit != 0 {
+				f.exit(ch, f.probeExit)
+				return
+			}
+			_, _ = fmt.Fprintf(ch, "%d\n", len(f.data))
 			f.exit(ch, 0)
 		} else {
 			f.exit(ch, 127)
@@ -215,8 +227,13 @@ func TestLanCopyThroughGUI(t *testing.T) {
 	fake.mu.Lock()
 	commands := append([]string(nil), fake.commands...)
 	fake.mu.Unlock()
-	if len(commands) != 1 || !strings.HasPrefix(commands[0], "scp -f -- ") || strings.Contains(commands[0], ";") {
+	if len(commands) != 2 || !strings.HasPrefix(commands[0], "wc -c < ") || !strings.HasPrefix(commands[1], "scp -f -- ") {
 		t.Fatalf("remote commands %#v", commands)
+	}
+	for _, c := range commands {
+		if strings.Contains(c, ";") {
+			t.Fatalf("remote command escaped its fixed form: %q", c)
+		}
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -246,7 +263,7 @@ func TestLanCopyCatFallback(t *testing.T) {
 	fake.mu.Lock()
 	commands := append([]string(nil), fake.commands...)
 	fake.mu.Unlock()
-	if len(commands) != 2 || !strings.HasPrefix(commands[0], "scp -f -- ") || !strings.HasPrefix(commands[1], "cat < ") {
+	if len(commands) != 3 || !strings.HasPrefix(commands[0], "wc -c < ") || !strings.HasPrefix(commands[1], "scp -f -- ") || !strings.HasPrefix(commands[2], "cat < ") {
 		t.Fatalf("fallback commands %#v", commands)
 	}
 }
@@ -273,6 +290,118 @@ func TestLanCopySizeCapBeforeWriteApproval(t *testing.T) {
 	}
 }
 
+func TestLanCopyWriteRefusalNeverStartsTheTransferCommand(t *testing.T) {
+	data := []byte("lan-copy-bytes")
+	fake := startFakeLANSSH(t, data)
+	r := newRig(t, Settings{}, func(_ context.Context, p Prompt) Answer {
+		if p.Kind == "write" {
+			return AnswerDeny
+		}
+		return AnswerOnce
+	})
+	r.agent.Load = func() Settings {
+		s := DefaultSettings(r.home)
+		s.NetAllow = []string{"127.0.0.1"}
+		return s
+	}
+	outer := t.TempDir()
+	req := lanCopyTestRequest(t, fake)
+	req.Path = outer
+	_, err := r.broker.LanCopy(context.Background(), r.key, req, 20*time.Second)
+	if CodeOf(err) != CodeDenied {
+		t.Fatalf("err %v, want denied", err)
+	}
+	fake.mu.Lock()
+	commands := append([]string(nil), fake.commands...)
+	fake.mu.Unlock()
+	if len(commands) != 1 || !strings.HasPrefix(commands[0], "wc -c < ") {
+		t.Fatalf("refusal still started a transfer command: %#v", commands)
+	}
+	entries, _ := os.ReadDir(outer)
+	if len(entries) != 0 {
+		t.Fatalf("refused copy wrote files: %v", entries)
+	}
+}
+
+func TestCredentialReferenceClearsStalePlaintextSecrets(t *testing.T) {
+	agent := &Agent{Credential: func(name string) (SSHCredential, error) {
+		if name != "key-only" {
+			return SSHCredential{}, &Err{Code: CodeNotFound, Message: "no such saved credential"}
+		}
+		return SSHCredential{User: "tester", PrivateKey: "saved-key"}, nil
+	}}
+	req := Request{Credential: "key-only", User: "someone", Password: "stale-password", PrivateKey: "stale-key", KeyPassphrase: "stale-passphrase"}
+	if err := agent.credentialFor(&req); err != nil {
+		t.Fatal(err)
+	}
+	if req.User != "someone" {
+		t.Fatalf("explicit user was overwritten: %q", req.User)
+	}
+	if req.Password != "" || req.PrivateKey != "saved-key" || req.KeyPassphrase != "" {
+		t.Fatalf("saved credential did not fully replace plaintext secrets: %+v", req)
+	}
+}
+
+func TestLanCopyProbeKeepsStderrOutOfTheSize(t *testing.T) {
+	data := []byte("stderr must not break the size probe")
+	fake := startFakeLANSSH(t, data)
+	fake.probeStderr = "warning: login banner\n"
+	r := newRig(t, Settings{}, nil)
+	r.agent.Load = func() Settings { return DefaultSettings(r.home) }
+	resp, err := r.broker.LanCopy(context.Background(), r.key, lanCopyTestRequest(t, fake), 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Size != int64(len(data)) {
+		t.Fatalf("size=%d want %d", resp.Size, len(data))
+	}
+	got, _ := os.ReadFile(resp.Path)
+	if string(got) != string(data) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestLanCopyProbeReportsADirectoryAsInvalid(t *testing.T) {
+	fake := startFakeLANSSH(t, []byte("x"))
+	fake.probeStderr = "wc: /home/tester/report.txt: Is a directory\n"
+	fake.probeExit = 1
+	r := newRig(t, Settings{}, nil)
+	r.agent.Load = func() Settings { return DefaultSettings(r.home) }
+	_, err := r.broker.LanCopy(context.Background(), r.key, lanCopyTestRequest(t, fake), 20*time.Second)
+	if CodeOf(err) != CodeInvalid {
+		t.Fatalf("err=%v, want invalid", err)
+	}
+	fake.mu.Lock()
+	commands := append([]string(nil), fake.commands...)
+	fake.mu.Unlock()
+	if len(commands) != 1 || !strings.HasPrefix(commands[0], "wc -c < ") {
+		t.Fatalf("directory probe started a transfer: %#v", commands)
+	}
+}
+
+func TestLanCopyUsesASavedCredentialReference(t *testing.T) {
+	data := []byte("credential copy")
+	fake := startFakeLANSSH(t, data)
+	r := newRig(t, Settings{}, nil)
+	r.agent.Load = func() Settings { return DefaultSettings(r.home) }
+	r.agent.Credential = func(name string) (SSHCredential, error) {
+		if name != "lan-login" {
+			return SSHCredential{}, &Err{Code: CodeNotFound, Message: "no such saved credential"}
+		}
+		return SSHCredential{User: "tester", Password: fake.password}, nil
+	}
+	req := lanCopyTestRequest(t, fake)
+	req.User, req.Password = "", ""
+	req.Credential = "lan-login"
+	resp, err := r.broker.LanCopy(context.Background(), r.key, req, 20*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(resp.Path)
+	if string(got) != string(data) {
+		t.Fatalf("got %q", got)
+	}
+}
 func TestLanRemoteOperandKeepsShellMetacharactersInsideOnePath(t *testing.T) {
 	stripSingleQuoted := func(text string) string {
 		var out strings.Builder

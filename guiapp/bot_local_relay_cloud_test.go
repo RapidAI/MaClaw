@@ -215,3 +215,41 @@ func TestLocalRelayRetryWaitSitsAtTheCapWhenHubIsNotConfigured(t *testing.T) {
 		t.Fatalf("dial wait=%s failures=%d", wait, failures)
 	}
 }
+
+// "Always allow" on a third-party MCP server lands in the shared MCP list,
+// so the next caller that uses the same server is not asked again.
+func TestRememberLocalRelayApprovalSharesAnAllowedMCPServer(t *testing.T) {
+	withLocalRelayDataDir(t)
+	if err := rememberLocalRelayApproval("mbot|b1|mcp:files", localrelay.WhitelistEntry{MCP: "files"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rememberLocalRelayApproval("mbot|b2|mcp:Files", localrelay.WhitelistEntry{MCP: "Files"}); err != nil {
+		t.Fatal(err)
+	}
+	s := loadLocalRelaySettings()
+	if !s.MCPAllowed("files") {
+		t.Fatalf("the MCP server is not on the shared list: %+v", s)
+	}
+	if len(s.MCPAllow) != 1 {
+		t.Fatalf("MCPAllow = %v, want one entry", s.MCPAllow)
+	}
+}
+
+// A save from an older dialog does not carry mcp_allow and must keep the
+// list; "Forget them" clears the remembered answers and the MCP list with
+// them; an explicit mcp_allow from the payload wins.
+func TestSaveKeepsTheSharedMCPListUnlessThePersonForgetsIt(t *testing.T) {
+	cur := localrelay.Settings{FilesEnabled: true, MCPAllow: []string{"files"}, Approved: []string{"mbot|b1|mcp:files"}}
+	kept := foldMCPAllowForSave(cur, localrelay.Settings{FilesEnabled: true, Approved: []string{"mbot|b1|mcp:files"}})
+	if len(kept.MCPAllow) != 1 || kept.MCPAllow[0] != "files" {
+		t.Fatalf("an unrelated save dropped the MCP list: %+v", kept)
+	}
+	cleared := foldMCPAllowForSave(cur, localrelay.Settings{FilesEnabled: true, Approved: []string{}})
+	if len(cleared.MCPAllow) != 0 {
+		t.Fatalf("forgetting approvals kept the MCP list: %+v", cleared)
+	}
+	explicit := foldMCPAllowForSave(cur, localrelay.Settings{FilesEnabled: true, Approved: []string{"kept"}, MCPAllow: []string{"other"}})
+	if len(explicit.MCPAllow) != 1 || explicit.MCPAllow[0] != "other" {
+		t.Fatalf("explicit mcp_allow was overwritten: %+v", explicit)
+	}
+}

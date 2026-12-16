@@ -285,7 +285,8 @@ class Tunnel:
             self.error = str(e)
             self.status('listening')
             if e.code == 'expired':
-                save(self.a.state, state='closed', port=self.port, error=str(e))
+                msg = '%s — the relay grant expired (for example after a Hub restart); open a new tunnel with action=tunnel_open or action=socks_open and try again' % e
+                save(self.a.state, state='closed', code='expired', port=self.port, error=msg)
                 os._exit(0)
             raise
 

@@ -3057,6 +3057,221 @@ export function stewardStatusReplyFromView(view: StewardTaskStatusView, label: s
     }
 }
 
+
+/** 后端 BubaoTaskProgress 返回的结构化进度快照（P0-4）。 */
+export interface StewardTaskProgressView {
+    project_path?: string;
+    task_id?: string;
+    run_id?: string;
+    name?: string;
+    mode?: string;
+    location?: string;
+    provider_effective?: string;
+    model_effective?: string;
+    permission?: string;
+    status?: string;
+    status_raw?: string;
+    outcome?: string;
+    waiting?: { confirmation_kind?: string; confirmation_id?: string; commands_summary?: string };
+    error?: string;
+    end_reason?: string;
+    end_detail?: string;
+    stop?: { class?: string; source?: string; reason?: string; at?: string; step_id?: string; deadline?: string };
+    started_at?: string;
+    finished_at?: string;
+    elapsed_seconds?: number;
+    last_activity_at?: string;
+    last_activity_age_seconds?: number;
+    steps?: Array<Record<string, unknown>>;
+    step_counts?: { total?: number; done?: number; running?: number; failed?: number; pending?: number; blocked?: number };
+    check_counts?: { total?: number; ok?: number; failed?: number; stale?: number };
+    children?: Array<{ name?: string; status?: string; progress?: string; review_pending?: boolean }>;
+    current?: { kind?: string; text?: string };
+    incidents?: Array<{ kind?: string; title?: string; attempts?: number; last_at?: string }>;
+    candidates?: Array<{ project_path?: string; name?: string; status?: string }>;
+    text?: string;
+    round?: number;
+}
+
+/** 把秒数说成一句人话（不估算，只报已用时长）。 */
+function stewardDurationSecondsText(seconds: number, lang?: string): string {
+    const total = Math.max(0, Math.floor(seconds));
+    if (total < 60) {
+        return localizeText(lang, `${total}s`, `${total} 秒`, `${total} 秒`);
+    }
+    const minutes = Math.floor(total / 60);
+    if (minutes < 60) {
+        return localizeText(lang, `${minutes} min`, `${minutes} 分钟`, `${minutes} 分鐘`);
+    }
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    if (rest === 0) {
+        return localizeText(lang, `${hours} h`, `${hours} 小时`, `${hours} 小時`);
+    }
+    return localizeText(lang, `${hours} h ${rest} min`, `${hours} 小时 ${rest} 分钟`, `${hours} 小時 ${rest} 分鐘`);
+}
+
+/** 这句问句是不是在问「还要多久」。ETA 不许估算，只报已用时与步骤进度。 */
+export function stewardAskWantsEta(text: string): boolean {
+    const trimmed = (text || "").trim();
+    if (!trimmed) return false;
+    return /还要多久|还要多长时间|多久能|多久才|什么时候能好|什么时候好|得多长时间|要多久|how\s+long|when\s+will\b.*\b(done|finish|finished)/i.test(trimmed);
+}
+
+/** 结构化进度视图的答复（P0-4）。
+ *
+ * 所有事实都来自宿主：步骤序号、当前在做什么、停在哪、多久没新活动、
+ * 未结异常。不估算还要多久，不把「最后输出」说成当前步骤，读不到就说
+ * 读不到。 */
+export function stewardProgressReplyFromView(
+    view: StewardTaskProgressView | null | undefined,
+    label: string,
+    lang?: string,
+    question?: string,
+): string {
+    if (!view) return "";
+    const name = (label || view.name || "").trim();
+    const quoted = name
+        ? localizeText(lang, `"${name}"`, `「${name}」`, `「${name}」`)
+        : localizeText(lang, "The task", "这项任务", "這項任務");
+    const candidates = Array.isArray(view.candidates) ? view.candidates.filter((item) => item && (item.name || item.project_path)) : [];
+    if (candidates.length > 0) {
+        const shown = candidates.slice(0, 5).map((item) => {
+            const itemName = (item.name || item.project_path || "").trim();
+            const path = (item.project_path || "").trim();
+            return path && itemName !== path ? `${itemName}（${path}）` : itemName;
+        }).join("、");
+        return localizeText(
+            lang,
+            `"${name}" matches ${candidates.length} tasks: ${shown}. Which one do you mean?`,
+            `跟「${name}」对得上的任务有 ${candidates.length} 件：${shown}。你想看哪一件？`,
+            `跟「${name}」對得上的任務有 ${candidates.length} 件：${shown}。你想看哪一件？`,
+        );
+    }
+    const status = (view.status || "").toLowerCase();
+    const statusRaw = (view.status_raw || "").toLowerCase();
+    const current = view.current || { kind: "", text: "" };
+    const currentKind = (current.kind || "").toLowerCase();
+    const currentText = (current.text || "").trim();
+    const where = stewardPlaceSuffix(
+        view.location === "cloud" ? "cloud" : view.location === "remote_device" ? "remote" : undefined,
+        lang,
+    );
+    // 读不到：宿主明确说读不到，不编。
+    if (currentKind === "unknown" && (status === "unknown" || !status)) {
+        return currentText || localizeText(lang, `I cannot read the state of ${quoted}.`, `读不到${quoted}的状态。`, `讀不到${quoted}的狀態。`);
+    }
+    const facts: string[] = [];
+    const elapsed = Number(view.elapsed_seconds || 0);
+    const elapsedText = elapsed > 0
+        ? localizeText(lang, `elapsed ${stewardDurationSecondsText(elapsed, lang)}`, `已运行 ${stewardDurationSecondsText(elapsed, lang)}`, `已運行 ${stewardDurationSecondsText(elapsed, lang)}`)
+        : "";
+    const activityAge = Number(view.last_activity_age_seconds || 0);
+    const activityText = activityAge > 0
+        ? localizeText(lang, `last activity ${stewardDurationSecondsText(activityAge, lang)} ago`, `最近活动在 ${stewardDurationSecondsText(activityAge, lang)}前`, `最近活動在 ${stewardDurationSecondsText(activityAge, lang)}前`)
+        : "";
+    if (elapsedText) facts.push(elapsedText);
+    if (activityText) facts.push(activityText);
+    const durationSuffix = facts.length > 0 ? localizeText(lang, ` (${facts.join(", ")})`, `（${facts.join("，")}）`, `（${facts.join("，")}）`) : "";
+    const incidentNote = (() => {
+        const list = Array.isArray(view.incidents) ? view.incidents.filter((item) => item && (item.title || item.kind)) : [];
+        if (list.length === 0) return "";
+        const parts = list.slice(0, 3).map((item) => {
+            const title = (item.title || item.kind || "").trim();
+            const attempts = Math.max(1, Number(item.attempts || 1));
+            return localizeText(lang, `${title} (x${attempts})`, `${title}（出现 ${attempts} 次）`, `${title}（出現 ${attempts} 次）`);
+        });
+        const already = parts.some((part) => currentText.includes(part.split("（")[0].split(" (")[0]));
+        if (already) return "";
+        return localizeText(lang, ` Open incidents: ${parts.join("; ")}.`, `未结异常：${parts.join("、")}。`, `未結異常：${parts.join("、")}。`);
+    })();
+    const stepLine = (() => {
+        if (currentKind === "step_running" && currentText) {
+            return currentText.replace("步：", "步 · ");
+        }
+        return "";
+    })();
+    const wantsEta = stewardAskWantsEta(question || "");
+    const etaPrefix = wantsEta
+        ? localizeText(lang, "I cannot estimate how long it will take. ", "没法估算还要多久；", "沒法估算還要多久；")
+        : "";
+    // 正在跑。
+    if (status === "running") {
+        if (currentKind === "stalled") {
+            return `${etaPrefix}${quoted}${localizeText(lang, " is still running ", "还在跑", "還在跑")}${where}${durationSuffix}。${currentText}${incidentNote}`;
+        }
+        if (currentKind === "waiting_confirmation") {
+            return `${etaPrefix}${quoted}${localizeText(lang, " is stopped at a confirmation gate", "停在一个确认门上")}${where}${durationSuffix}。${currentText}${incidentNote}`;
+        }
+        if (currentKind === "step_running" && stepLine) {
+            const tail = localizeText(lang, ". ", "。", "。");
+            return `${etaPrefix}${quoted}${localizeText(lang, " is at ", "在跑", "在跑")}${stepLine}${durationSuffix}${tail}${incidentNote}`;
+        }
+        if (currentKind === "step_blocked" && currentText) {
+            return `${etaPrefix}${quoted}${localizeText(lang, " is stuck: ", "卡住了：", "卡住了：")}${currentText}${durationSuffix}${incidentNote}`;
+        }
+        if (currentKind === "children" && currentText) {
+            return `${etaPrefix}${quoted}${localizeText(lang, " is running sub-tasks: ", "正在跑子任务：", "正在跑子任務：")}${currentText}${durationSuffix}${incidentNote}`;
+        }
+        if (currentKind === "last_output" && currentText) {
+            return `${etaPrefix}${quoted}${localizeText(lang, " is still running", "还在跑")}${where}${durationSuffix}。${currentText}${incidentNote}`;
+        }
+        const said = clipRunes((view.text || "").trim(), 300);
+        if (said) {
+            return `${etaPrefix}${quoted}${localizeText(lang, " is still running", "还在跑")}${where}${durationSuffix}${localizeText(lang, ". It just said: ", "。它刚说：", "。它剛說：")}${stewardSpokenLine(said, lang)}${localizeText(lang, " I am watching it and will report the moment it lands.", "我盯着它，一有结果马上告诉你。", "我盯著它，一有結果馬上告訴你。")}${incidentNote}`;
+        }
+        return `${etaPrefix}${quoted}${localizeText(lang, " is still running", "还在跑")}${where}${durationSuffix}。${incidentNote}`;
+    }
+    // 等确认 / 待审阅。
+    if (status === "waiting" || status === "needs_confirmation") {
+        if (statusRaw === "waiting_review") {
+            const summary = currentText || clipRunes((view.text || "").trim(), 160);
+            return `${quoted}${localizeText(lang, " has a sub-task result waiting for your review", "有子任务结果待你审阅")}${where}${durationSuffix}${localizeText(lang, ". ", "：", "：")}${summary}`;
+        }
+        const waitingFact = view.waiting;
+        const subject = currentText
+            || (waitingFact?.commands_summary ? localizeText(lang, `confirmation ${waitingFact.commands_summary}`, `确认 ${waitingFact.commands_summary}`, `確認 ${waitingFact.commands_summary}`) : "")
+            || localizeText(lang, "a confirmation gate", "确认门", "確認門");
+        return `${quoted}${localizeText(lang, " is stopped at a confirmation gate", "停在一个确认门上")}${where}${durationSuffix}${localizeText(lang, ": ", "：", "：")}${subject}${localizeText(lang, " — it needs your nod.", "，需要你点个确认。", "，需要你點個確認。")}${incidentNote}`;
+    }
+    // 状态不明（blocked_unknown）。
+    if (status === "unknown" && statusRaw && statusRaw !== "unknown") {
+        return `${quoted}${localizeText(lang, " has an unknown state: the backend reported ", "状态不明：后端报的是 ", "狀態不明：後端報的是 ")}${statusRaw}。${currentText}${durationSuffix}`;
+    }
+    // 等待审阅但状态词不是 waiting 时也认原词。
+    if (statusRaw === "waiting_review") {
+        const summary = currentText || clipRunes((view.text || "").trim(), 160);
+        return `${quoted}${localizeText(lang, " has a sub-task result waiting for your review: ", "有子任务结果待你审阅：", "有子任務結果待你審閱：")}${summary}`;
+    }
+    // 已停止 / 已结束 / 失败 / 取消。
+    if (currentKind === "stopped" && currentText) {
+        return `${quoted}${localizeText(lang, " stopped: ", "这一步停下了：", "這一步停下了：")}${currentText}${durationSuffix}${incidentNote}`;
+    }
+    if (status === "completed") {
+        const result = clipRunes((view.text || currentText || "").trim(), 300);
+        if (result) {
+            return `${quoted}${localizeText(lang, " is done", "跑完了", "跑完了")}${where}${durationSuffix}${localizeText(lang, ". Result: ", "。结果：", "。結果：")}${stewardSpokenLine(result, lang)}${incidentNote}`;
+        }
+        return `${quoted}${localizeText(lang, " is done", "跑完了", "跑完了")}${where}${durationSuffix}。${incidentNote}`;
+    }
+    if (status === "failed") {
+        const failure = clipRunes((view.error || view.end_detail || currentText || view.text || "").trim(), 220);
+        if (failure) {
+            return `${quoted}${localizeText(lang, " did not make it", "这一轮没跑成", "這一輪沒跑成")}${where}${durationSuffix}：${stewardSpokenLine(failure, lang)}${incidentNote}`;
+        }
+        return `${quoted}${localizeText(lang, " did not make it", "这一轮没跑成", "這一輪沒跑成")}${where}${durationSuffix}。${incidentNote}`;
+    }
+    if (status === "cancelled") {
+        return `${quoted}${localizeText(lang, " was cancelled", "已经取消了", "已經取消了")}${durationSuffix}。${incidentNote}`;
+    }
+    if (status === "idle") {
+        return `${quoted}${localizeText(lang, " is not running right now", "现在没有在跑", "現在沒有在跑")}${where}。${incidentNote}`;
+    }
+    if (currentText) {
+        return `${quoted}：${currentText}${durationSuffix}${incidentNote}`;
+    }
+    return "";
+}
 /** Where the status answer comes from, for diagnostics: the live board, the
  * persisted task list, or nowhere. The workbench logs it on every status
  * turn so a wrong-tier answer shows up in the log instead of a guess. */

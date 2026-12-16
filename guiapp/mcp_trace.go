@@ -814,6 +814,7 @@ func mcpCloneRun(rec *mcpRunRecord) *mcpRunRecord {
 	clone.Checks = mcpCloneChecks(rec.Checks)
 	clone.Children = mcpCloneChildren(rec.Children)
 	clone.Stop = mcpCloneStop(rec.Stop)
+	clone.Permission = rec.Permission.Clone()
 	return &clone
 }
 

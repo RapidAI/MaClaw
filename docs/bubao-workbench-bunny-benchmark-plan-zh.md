@@ -32,6 +32,18 @@
 > P0-2 落点对齐 `bubao_chat_state_sqlite.go` 的 `bubao_chat_meta` / `bubao_chat_messages` 表与原子快照时机；
 > P0-4 补 MCP 状态词映射缺口、步骤/检查字段（`retryable` / `block_reason` / `stale` / `Stop`）与目录/测试接线；
 > P1-4 不重载 `TaskType`（只接受 reminder/process）改用独立 `Kind`；P1-5 不并行引入 `scene`，统一扩展现有 `class`。
+> 修订：v6（2026-12-16）——第三轮对照代码修正设计落点与行号：P0-1 直接复用 `bubaoPlanApproveOffer` / `bubaoPlanKindStaysWithPerson`
+> 判「哪些确认要人等」并补 `waiting_review` 项；P0-3 必确认硬拦截改在 `security_firewall.go` 的 `PolicyAsk→PolicyAudit`
+> 与 unattended 重写之前（同时绕开会话批准缓存与无确认通道自动放行），补全 `confirmation_kind` 实际枚举；
+> P0-4 按代码纠正 `blocked_unknown`（未知状态词）与 `waiting_review`（待审阅）语义并把 `Stop` 扩为真实字段；
+> P1-3 摘要表落 `bubao_chat_state.db`、与 P0-2 同锁原子快照；P2-1 补队列与 watcher 槽位/配置归一/重启恢复约束；
+> 刷新 `BubaoWorkbench.tsx:3698`、`:410` 与 `bubao_tasks.go:193` 等行号。
+> 修订：v7（2026-12-16）——第四轮对照代码修正设计前提：P0-3 3B-1 区分「本机执行」与「远端执行」——
+> 云工作区（agent 留在本机）与远程编程（本机任务记录）可钉定，云端 agent / 远程设备由对方执行、本机
+> `stampFullControl` 不参与，不能伪造本地快照，须在视图标明「由远端决定」；必确认硬拦截改在 `Check` 最前独立成支
+> （不能只钉 `PolicyAsk`：relaxed/developer 模式与 `analyzer == nil` 会直接放行）；P0-1 补观察名单快照来源与事件/绑定行号；
+> P0-4 补 `BubaoOpsStep` 与运维提示词也要加 `detail`；P1-1 去掉链路上不存在的 `effort` 字段；
+> P1-5 明确 `bubaoProfileKey` 不能把 class 编进 key，改按 `(key, class)` 缓存并新增切换绑定。
 
 ---
 
@@ -52,7 +64,7 @@
 | 3 | 模型搭配：助手模型 × 任务模型，四档预设（快速/均衡/极致/自定义），改设置只影响新任务 | 有布宝助手模型 pin（`guiapp/bubao_model.go:95`，设置面板 `BubaoModelAssignment.tsx:47`）；任务模型只有输入区「下一件活」临时选择（`BubaoWorkbench.tsx:410`、`:3724`），无持久预设、无全局默认任务模型，未选时回落到当前服务商默认（`guiapp/bubao_tasks.go:193`） | **部分缺口（P1）** |
 | 4 | 事项：有名称、目标、关联项目、`context.md` 简报与持久资料，跨任务存活；自动聚合，手动设置优先 | 产品已退役「事项」一词（`guiapp/bubao_reply.go:684`，`guiapp/bubao_report.go:494` 会替换）；板面行是内存态，启动即空（AGENTS.md 启动清史）；任务记录段每次从真实任务清单现读（`BubaoBoardPanel.tsx:1188`） | **缺口，但形态需改造（P1）** |
 | 5 | 最多 20 项独立任务同时运行，超了排队并提示「排队中」 | watcher 同时观察上限 64、单轮检查并发 8（`guiapp/bubao_watch.go:57`）；工作台层未见执行并发上限与明确排队态 | **待核实（P2）** |
-| 6 | 四档授权模式（含「始终授权」）统一作用于主对话与派发任务；常规工具可免确认；三类必确认；账号敏感本人操作 | 第一阶段已落地：工作台输入区四档选择框（`BubaoPermissionModeMenu.tsx`、`BubaoWorkbench.tsx:3695`，只复用 `AssistantPermissionModeMenu.tsx` 的 `FullControlConfirmDialog`）+ 风险确认、会话级选择（重启复位）、`permission_mode` 经 `BubaoCreateRoutedTask` 透传（`BubaoCreateTaskOptions.PermissionMode` / `mcpCreateArgs.PermissionMode`）并在本地任务创建时钉到任务 owner（`guiapp/bubao_permission.go`、`mcp_tasks.go:547`、`coding_env_session.go:1125`）、`stampFullControl` 按钉定档位裁决（`security_firewall.go:200`）；仍缺云端/远程与自动流程快照、必确认两类硬拦截、板面档位标签与审计（P0-3 3B） | **第一阶段已落地，红线未闭环（P0-3）** |
+| 6 | 四档授权模式（含「始终授权」）统一作用于主对话与派发任务；常规工具可免确认；三类必确认；账号敏感本人操作 | 第一阶段已落地：工作台输入区四档选择框（`BubaoPermissionModeMenu.tsx`、`BubaoWorkbench.tsx:3698`，只复用 `AssistantPermissionModeMenu.tsx` 的 `FullControlConfirmDialog`）+ 风险确认、会话级选择（重启复位）、`permission_mode` 经 `BubaoCreateRoutedTask` 透传（`BubaoCreateTaskOptions.PermissionMode` / `mcpCreateArgs.PermissionMode`）并在本地任务创建时钉到任务 owner（`guiapp/bubao_permission.go`、`mcp_tasks.go:547`、`coding_env_session.go:1125`）、`stampFullControl` 按钉定档位裁决（`security_firewall.go:200`）；仍缺其余本地派发路径与自动流程快照、远端执行边界（云代理/远程设备本机无法强制）、必确认两类硬拦截、板面档位标签与审计（P0-3 3B） | **第一阶段已落地，红线未闭环（P0-3）** |
 | 7 | 先检查结果再汇报、整理产物、关键操作等人 | 已有 watcher + 自我改进循环（`guiapp/bubao_improve.go:211`，上限 2 轮）+ 富汇报；计划确认门由布宝自动批 | **已有，不重做** |
 | 8 | 主对话交代即拆解、运行中补充、IM 远程回传、定时任务、电脑操控 | 已有：拆解门（`bubao_breakdown.go:160`）、插需求（`bubao_steer.go:48`）、跨任务调度（`bubao_dispatch.go:268/319`）、连接器、每日汇总、手机只读、远程 | **已有，不重做** |
 | 9 | 长对话逐轮总结：每轮整理较早聊天记录，不丢进展、习惯与文件 | 无滚动摘要；协调者只取最近几条聊天文本（`BubaoWorkbench.tsx:2394`）；活窗口 40 条、归档 200 条且启动清史 | **借鉴（P1-3）** |
@@ -133,8 +145,8 @@
 #### C. 模型搭配是「点状的」，不是「档位化的」
 
 - 助手模型：全局 pin（`ResolveBubaoAssistantModel`），设置入口在 LLM 配置面板的 `BubaoModelAssignment`。
-- 任务模型：只有输入区一次性选择（`modelPick`，`BubaoWorkbench.tsx:408`），随 `BubaoCreateTaskOptions.Provider/Model`
-  传给新建任务；未选时任务走「当前服务商 + 默认模型」（`bubaoDefaultTaskModelFrom`，`bubao_tasks.go:189`）。
+- 任务模型：只有输入区一次性选择（`modelPick`，`BubaoWorkbench.tsx:410`），随 `BubaoCreateTaskOptions.Provider/Model`
+  传给新建任务；未选时任务走「当前服务商 + 默认模型」（`bubaoDefaultTaskModelFrom`，`bubao_tasks.go:193`）。
 - 缺的是：一个保存下来的任务模型默认值，以及「助手模型 × 任务模型」成组的档位；用户每次都要重新挑，
   也无法把「日常用便宜快模型、复杂活用强模型」变成一次设置。
 
@@ -161,12 +173,15 @@
   （`guiapp/coding_env_session.go:1331`）与全局 `SubAgentFullAccess`
   （`guiapp/coding_subagent_scope_approval.go:1025` 的 `isSubAgentFullAccessGranted`）裁决。
 - P0-3 第一阶段已落地：工作台输入区左侧新增四档选择框（`BubaoPermissionModeMenu.tsx`，位置在
-  `BubaoWorkbench.tsx:3695`），选择存模块内存（`bubaoPermission.ts`），重启回「跟随全局」；显式档位经
+  `BubaoWorkbench.tsx:3698`），选择存模块内存（`bubaoPermission.ts`），重启回「跟随全局」；显式档位经
   `BubaoCreateRoutedTask` 的 `permission_mode` 透传（`guiapp/mcp_protocol.go:44` 的 `mcpCreateArgs` 已加字段），
   在本地任务创建时钉进任务 owner 的黏性记录（`TaskPermissionPinned`），`stampFullControl`
   （`guiapp/security_firewall.go:200`）按钉定档位裁决，不写全局开关。
-- 仍未闭环：云端 / 远程设备 / 云工作区 / 远程编程分支在 `mcpCreateTaskBody`（`mcp_tasks.go:478`）提前返回，
-  尚未钉定档位；自动流程（改进、重试、拆解、调度、定时、巡场、IM/远控）尚未统一取派发快照；必确认两类仍只有
+- 仍未闭环：`mcpCreateTaskBody`（`mcp_tasks.go:478`）里有四条提前返回的创建分支（云工作区 / 远程编程 /
+  远程设备 / 云端 agent），都没钉档位——其中云工作区与远程编程的执行仍在本机、`stampFullControl` 会生效，钉定可落地；
+  云端 agent（`mcpCreateCloudAgentTask`，`mcp_tasks.go:899`）与远程设备（`mcpCreateRemoteDeviceTask`，`:715`）
+  由对方机器/云端跑回合（本地记录标记为委派），本机 `stampFullControl` 根本不参与，不能假装钉定生效；
+  自动流程（改进、重试、拆解、调度、定时、巡场、IM/远控）尚未统一取派发快照；必确认两类仍只有
   既有 PolicyEngine 的硬拒绝兜底，没有按「合并/推送/对外发送/公开部署/删除/项目外改动」逐项映射成任何档位都
   必确认的强制拦截；板面任务行没有档位标签，钉定也没有审计；任务快照暂借纯编程页签的黏性记录存储
   （30 天过期、与纯编程输入框共用 owner 记录），存在耦合。详见 P0-3「3B 待做」。
@@ -201,7 +216,7 @@
 | 两层确认门分开 | 任务内确认门（派发出去的任务执行时的确认节奏，由 P0-3 授权档位裁决）与宿主动作确认门（布宝自己改配置 / 删数据 / 动密钥，`RequiresConfirm` 或密钥字段触发 `pending_token`）分开；后者属必确认 / 本人操作，任何授权档位都不能跳过 |
 | 一个状态词表 | 板面、待处理条、巡场、汇报、watcher 共用同一套（进行中 / 待处理 / 需要处理 / 已结束 / 排队中）；「需要处理」以任务视图的 confirmation 现状为准 |
 | 档位快照 | 授权档位（P0-3）在**派发那一刻**解析并钉在任务上；改档位只影响之后派发的任务；用户手势新派发取工作台当前档位，自动续跑（改进/重试/巡场/定时/拆解/调度）沿用任务快照、不得升档；过渡实现存任务 owner 黏性记录 + `TaskPermissionPinned`，目标态收敛到任务元数据单字段 |
-| 可追溯与兼容 | 新持久对象带 schema/文案版本号与幂等迁移；旧库缺列走幂等补列（库表）或缺失即默认（配置），旧存档必须仍能打开 |
+| 可追溯与兼容 | 新持久对象带 schema/文案版本号与幂等迁移；旧库缺列走幂等补列（库表，先例 `bubao_chat_state_sqlite.go:88`）或缺失即默认（配置），旧存档必须仍能打开；同库新表复用既有互斥锁（如 `bubaoChatStateMu`），锁内 helper 用 `...Locked` 后缀避免重复加锁死锁 |
 | 后台判断的形状 | 新增的摘要、巡场、场景推荐都不阻塞用户当前轮：有超时、失败保留上一版、按版本号丢弃过期结果、有每日/每次调用上限 |
 | 事件双侧同步 | 任何新事件必须同时在 `guiapp/events.go` 与 `frontend/src/constants/events.ts` 登记；后端可拉取兜底（像画像卡的 catch-up），不只靠推送 |
 | 每项的最小闭环 | 先做「创建/读取/写入 + 一条可验证用例」，批量、自动扩权、跨端交互后置 |
@@ -216,14 +231,32 @@
 **做法**
 
 1. **数据源是宿主聚合接口，不读聊天气泡**：新增只读绑定 `BubaoPendingActions()`，由后端汇总两类来源：
-   - 任务类：遍历观察名单与相关任务视图（`mcpGetTask`），筛出「停在等人确认/回答」的任务（排除已由布宝自动批准的 `plan` 确认门），
-     返回 `{ kind: "task", path, runId, name, confirmationKind, confirmationId, version, reasonText, canSteer, updatedAt }`；
-   - 运维类：枚举 `bubaoOpsPendingStore`（`guiapp/bubao_ops.go:146`）里未过期的 `needs_confirm` 提案，返回
-     `{ kind: "ops", token, title, actionsSummary, expiresAt, createdAt }`。现在只有存入与取出（`guiapp/bubao_ops.go:621-640`），
-     需补一个只读列举函数，并复用 `bubaoOpsRedactSteps`（`:507`）输出脱敏副本——进程内原始提案可能出现未脱敏的密钥字段，
-     绝不能直接发给前端。TTL 沿用 10 分钟（`bubaoOpsPendingTTL`），过期项在列举时顺手清掉；进程重启后提案消失（见 §5 #10）。
+   - 任务类：遍历观察名单与相关任务视图（`mcpGetTask`），筛出「停在等人确认/回答/审阅」的任务，返回
+     `{ kind: "task", path, runId, name, confirmationKind, confirmationId, version, reasonText, canSteer, updatedAt }`。
+     **「要不要人等」不另写一份判断**：直接复用 watcher 已有的 `bubaoPlanApproveOffer`（`guiapp/bubao_watch.go:665`）与
+     `bubaoPlanKindStaysWithPerson`（`:692`）——`bubaoPlanApproveOffer` 认得出的计划卡（本地 `plan`，以及云端
+     命令含「按计划开始」或确认编号带 `plan-approval;` 前缀的 `ask`）已被布宝自动批，不进状态条；
+     `plan_review` / `plan_dialogue` / `commit` / `confirm` / `recovery` / `scope` / `critical` / `desktop` /
+     `unfinished` / `session` 都留在人这边，要进。`status = waiting_review`（子任务结果待审阅，没有确认卡）单独作为
+     「待你审阅」项，`confirmationKind = ""`、原因取视图 text 摘要、动作是打开任务看结果；
+     `blocked_unknown` 不算「等人」（它只是后端状态词不认识，见 P0-4），不放进状态条。
+     **任务来源不要去猜**：watcher 的 `bubaoWatchEntry`（`guiapp/bubao_watch.go:93`）已经缓存每件被观察任务的
+     `lastView`（`mcpTaskView`，`:144-145`），并已有 `bubaoWatchPaths()`（`:170`）；宿主聚合接口在
+     `bubaoWatch.Lock` 下取一份 `lastView` 快照（新增只读 helper，不改 watcher 状态），再和 `a.ListTasks`
+     （`guiapp/app_project_search.go:516`）里不在观察名单的待确认/待审阅任务合并去重；只有当 `lastView` 过期
+     （例如 `seenAt` 超过一个轮询周期）或点击「去处理」前校验 `version` 时才逐件 `mcpGetTask`，
+     不要每次刷新对 64 件观察任务各发一次 MCP 查询。
+   - 运维类：枚举 `bubaoOpsPendingStore`（`guiapp/bubao_ops.go:146`）里未过期的 `needs_confirm` 提案（原始结构只有
+     `token / actions / reply / createdAt`，`:138-143`，`actions` 可能含未脱敏密钥字段），返回
+     `{ kind: "ops", token, title, actions, reply, expiresAt, createdAt }`；其中 `actions` 必须复用
+     `bubaoOpsRedactSteps`（`:507`，`BubaoOpsTurnResult.PendingActions` 在 `:258` 就是用它生成）产出与
+     `PendingActions` 同形状的脱敏 `BubaoOpsStep[]`，绝不把原始 `Fields` / `Entry` 发给前端。现在只有存入与取出
+     （`guiapp/bubao_ops.go:621-640`），需补一个非消费的只读列举函数 `bubaoOpsListPending()`：返回脱敏副本、清掉过期项，
+     不删有效提案、不改变单次使用语义（仍只有 `BubaoOpsConfirm` 经 `bubaoOpsTakePending` 消费）。TTL 沿用 10 分钟
+     （`guiapp/bubao_ops.go:46-47`），过期项在列举时顺手清掉；进程重启后提案消失（见 §5 #10）。
    前端不从 `bubao:task-status` 汇报气泡或内存板面行拼待处理。两类项合计最多显示 3 项，其余折叠。
-2. **刷新与过期校验**：挂载时拉一次；收到 `bubao:task-status` 时重拉（节流 1–2s）；窗口获得焦点时重拉；
+2. **刷新与过期校验**：挂载时拉一次；收到 `bubao:task-status`（`guiapp/events.go:137`，前端
+   `guiapp/frontend/src/constants/events.ts:213`）时重拉（节流 1–2s）；窗口获得焦点时重拉；
    运维回合返回 `needs_confirm`（`BubaoOpsTurnResult.PendingToken` 已有值，前端落在 `StewardPlan.opsToken`）、
    或用户在聊天确认卡点了确认（`BubaoWorkbench.tsx:3014` 调 `bubaoOpsConfirm`）之后也重拉。
    点击「去处理」前带 `version` 再校验一次，任务已继续/结束就不打开过期确认，直接从列表移除；
@@ -232,7 +265,7 @@
    每项 = 任务名 + 一句原因（如「等你确认是否删除 3 个文件」）+ 动作：
    - 「去处理」：任务项打开该任务并定位到确认位置（沿用现有打开任务/归家契约）；
      运维项把焦点带到聊天里那张确认卡（由 `StewardPlan.opsToken` 驱动、点确认才调 `bubaoOpsConfirm`），状态条本身不替用户点确认；
-   - `canSteer` 的运行中任务给「补充需求」（复用 `bubaoSteerTask` 入口）。
+   - `canSteer` 的运行中任务给「补充需求」（复用既有绑定 `BubaoSteerTask`，`guiapp/frontend/wailsjs/go/main/App.d.ts:3079-3080`，Go 侧 `guiapp/bubao_steer.go`）。
 4. 与现有通道分工：板面「待处理」段保留；盖子关闭时的未读角标与 toast 保留；状态条不新增推送。
 5. 重启后经聚合接口重建，不依赖内存板面行；空列表不渲染占位条。
 
@@ -268,7 +301,7 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 
 1. **场次与快照时机**：一次「场次」= 启动清史后到下一次启动或手动「新开一场」之间的对话。
    现有 `bubao_chat_state.db` 已是 sqlite 行表（`bubao_chat_meta` + `bubao_chat_messages`，location 0 热窗口 / 1 归档，
-   `guiapp/bubao_chat_state_sqlite.go:29-42`），同库新增历史表 `bubao_chat_sessions` 与 `bubao_chat_session_messages`
+   `guiapp/bubao_chat_state_sqlite.go:27-43`；老库补列先例见 `:88` 的 `task_key` 迁移），同库新增历史表 `bubao_chat_sessions` 与 `bubao_chat_session_messages`
    （`CREATE TABLE IF NOT EXISTS` 幂等迁移，随数据目录迁移），不要另开第二个数据库；当前活跃存档仍由前端唯一写入。
    快照在**后端同一把 `bubaoChatStateMu` 锁内原子完成**：新增绑定 `BubaoChatRotateSession({ reason: "startup" | "new" })`
    或 `BubaoChatSnapshotSession`，在启动清史（`hydrateBubaoChatFromBackend` 清当前场之前）与手动「新开一场」前调用；
@@ -344,7 +377,7 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
      （避免把「完全控制全局持久」语义带进布宝）；只复用其导出的 `FullControlConfirmDialog`、图标与 `apmm-*` 样式，
      确认框新增可选 `persistenceNote` 把持久化说明改为「仅工作台会话级、重启复位、删除/发布/密钥仍确认、登录/付款本人操作」。
    - 选择存 `bubaoPermission.ts` 模块内存（`useSyncExternalStore`），**重启回「跟随全局」**，不落盘、不写
-     `cfg.SubAgentFullAccess`；选择框放在动作条左侧语音键之后（`BubaoWorkbench.tsx:3695`），菜单/确认框 Esc 与关闭
+     `cfg.SubAgentFullAccess`；选择框放在动作条左侧语音键之后（`BubaoWorkbench.tsx:3698`），菜单/确认框 Esc 与关闭
      经 `permissionMenuOpenRef` 让位，不误收工作台盖子。
    - 「跟随全局」在前端读 `subagent_full_access`：开 = `full`，关 = `request`（与 agent 非编程页签同一口径）；
      显式选 `request` / `workspace` / `full` 不走全局换算。未选档位（`global`）且未挑模型/路由时保持
@@ -361,22 +394,48 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
      `mcpCreateArgs.PermissionMode`（非 MCP schema，仅布宝 routed create 设置）已加；本地 routed create 的普通路径与
      附件路径都透传；`mcpCreateTaskBody` 的本地任务在 `CreateTaskWithMode` 之后、`recordMCPAccess` 之前经 seam
      `bubaoPinTaskPermissionFn(a, created.ProjectPath, args.PermissionMode)` 钉定（空/未知/`global` 归一为空，静默不钉）。
-   - **2B 待做（全路径 + 不可升档）**：云端 / 远程设备 / 云工作区 / 远程编程分支在 `mcpCreateTaskBody` 提前返回，
-     尚未钉定；拆解、跨任务调度、定时、巡场、IM/远控、改进/重试/插需求尚未统一取快照。需加单一入口
+   - **2B 待做（全路径 + 不可升档）**：`mcpCreateTaskBody` 的四条提前返回分支要按执行位置分开处理：
+     - **本机执行，可钉定**：云工作区 `mcpCreateCloudDirectoryTask`（`mcp_tasks.go:649`，注释写明 agent 留在这台电脑）、
+       远程编程 `mcpCreateRemoteTask`（`:576`，用 `CreateTaskUnified` 建本机任务记录，走本地 `mcpStartPrompt`）——
+       在拿到 `created.ProjectPath` 后、`mcpStartPrompt` / `mcpRecordAccess` 附近补 `bubaoPinTaskPermissionFn(a, created.ProjectPath, args.PermissionMode)`，
+       与本地任务同一落点（owner 用 `projectSessionOwnerID(projectPath)`，`guiapp/app_project_search.go:196`）；
+     - **远端执行，本机无法强制**：云端 agent `mcpCreateCloudAgentTask`（`mcp_tasks.go:899`，payload 只有 `title/text`，
+       任务在云端 agent 上跑）与远程设备 `mcpCreateRemoteDeviceTask`（`:715`，`RemoteControlOp` 发 `create_task`/`send_message`，
+       本地记录 `mcpStoreDelegated`，对方设备跑回合）——本机 `stampFullControl`（`security_firewall.go:195` 起）只在
+       本机工具执行时调用，钉在本地 owner 黏性记录上对远端无任何作用。3B 对这两条的做法是：任务快照里标
+       `enforced: false / source: "remote"`，板面与进度视图显示「由远端决定」，**不把本地 full 档当作远端免确认承诺**；
+       若未来远端协议增加权限字段，再单独评审接入（现有云端/远控 payload 都没有权限字段）。
+     拆解、跨任务调度、定时、巡场、IM/远控、改进/重试/插需求尚未统一取快照。需加单一入口
      `bubaoPermissionSnapshotForDispatch(origin, task)`：
      - **用户手势新派发**（主对话、拆解确认后、调度确认后、巡场建议确认后、确认后的定时项）：取工作台当前档位；
      - **自动续跑**（watcher 改进/重试、已有任务插需求、同一任务的后续命令）：沿用该任务已钉快照，不重新取工作台档位，
        更不得升档；任务无快照时按「跟随全局」或 `request` 安全回落；
      - 快照随任务持久，任务视图/板面/审计/确认门读同一字段。
-3. **确认分类表（3B 待做，实现契约，Go 侧一份、前后端共用）**：当前 `full` 档只把 `PolicyAsk` 变 `PolicyAudit`
-   （硬拒绝 `PolicyDeny` 与宿主动作确认门保留），尚未把「必确认两类」逐项映射成任何档位都必确认的强制拦截。
-   需把现有 `confirmation_kind`（plan / plan_review / plan_dialogue / ask / scope / critical / commit…）与
-   `PolicyEngine` 工具分类逐项归到三类；**归不进任何一类的按必确认处理**；分类表先评审再改代码：
+3. **确认分类表（3B 待做，实现契约，Go 侧一份、前后端共用）**：当前 `full` 档的绕过发生在
+   `SecurityFirewall` 判定里：`PolicyAsk` 在 `security_firewall.go:80` 被 `securityCallHasFullControl(ctx)` 改写成
+   `PolicyAudit`（记 `full_control_auto_allow`），`:84` 的 unattended 确认也会把 `PolicyAsk` 改写成 `PolicyAudit`
+   （`unattended_auto_confirm`）；硬拒绝 `PolicyDeny` 与宿主动作确认门保留。尚未把「必确认两类」逐项映射成
+   任何档位都必确认的强制拦截。现有 `confirmation_kind` 实际枚举（`mcp_tasks.go:33-35` 与 `bubao_watch.go:692-696`）是
+   `plan / plan_review / plan_dialogue / ask / commit / confirm / recovery / scope / critical / desktop / unfinished / session`
+   加上流式覆盖的 `plan_review`，需与 `PolicyEngine` 工具分类逐项归到三类；**归不进任何一类的按必确认处理**；分类表先评审再改代码：
    - 可跳过（始终授权跳过；智能授权在工作目录内跳过）：文件读写、终端命令、联网访问、已启用连接器的常规调用；
    - 必确认（任何档位都弹）：代码合并、推送分支、对外发消息/邮件/IM、公开部署、删除文件/数据、改动当前项目目录以外的内容；
    - 本人操作（任何档位都不由 AI 执行）：登录账号、验证码、密码、密钥、付款。
-   实现上必须在 `stampFullControl` 放行之前增加「必确认」硬拦截（先于全权跳过，且优先级高于任何档位），
-   并为删除/推送/部署/对外发送/项目外改动各补一条 `full` 档回归用例。
+   实现位置不是 `stampFullControl`（它只把档位写进 ctx 标志），而是 `SecurityFirewall.Check` 的最前面：
+   **只在判定路径里把 `PolicyAsk` 钉死是不够的**，因为 `Check` 有多个直接放行的出口：
+   ① `f.analyzer == nil`（`security_firewall.go:50`）直接返回允许；
+   ② `mode == "developer"`（`:60-63`）在策略评估前就直接审计放行；
+   ③ 策略模式里的 `relaxed`（也是 `NewPolicyEngine()` 的默认模式）与 `developer` 会在 `PolicyDeny`/`PolicyAsk`
+   分支（`:101`、`:116`）直接允许，就算把动作改成 `PolicyAsk` 也不会弹确认；
+   ④ 会话批准捷径（`:73`）、全权跳过（`:80`）、unattended 自动确认（`:84`）；
+   ⑤ `confirmOrAllowWithoutChannel` 在 `onAsk == nil`（无人在场/无确认通道）时直接返回允许，批准后还会写
+   `approveForSession`（`:149`）缓存该工具。
+   所以要做成 `Check` 顶部的**独立强制支**：在 denial-ledger 检查之后、`analyzer == nil` 与任何模式/策略判断之前，
+   调用 `securityCallRequiresMandatoryConfirm(toolName, args, ctx)`（Go 侧一份分类：按工具名 + 参数 + 工作目录归属），
+   命中时：先保留 `PolicyDeny` 的硬拒绝，其余一律跳过 `Evaluate`、developer/relaxed 分支、会话缓存、全权与
+   unattended 重写，直接走本人确认路径（`onAsk == nil` 时拒绝/挂起，不自动放行）、不写 `approveForSession`，
+   审计结果记 `mandatory_confirm_required`。为删除/推送/部署/对外发送/项目外改动各补一条 `full` 档回归用例，
+   并补「relaxed/developer 模式下仍弹」「同一会话第二次仍要确认」「无确认通道不放行」「analyzer 为 nil 时仍拦截」四条。
 4. **切到「始终授权」前必须过确认框（已落地）**：复用 `FullControlConfirmDialog`，展示风险项（文件操作、终端命令、
    访问互联网），默认焦点在取消、未勾选「已了解风险」前允许按钮禁用；文案写明只在布宝工作台生效、重启复位。
 5. **可见性与审计（3B 待做）**：输入区已显示当前选择（胶囊 + `data-permission-mode`）；板面任务行与进度视图还要显示
@@ -384,10 +443,12 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
    （沿用 `recordSubAgentPermissionModeAudit`（`coding_subagent_scope_approval.go:825`）与安全防火墙已有
    `full_control_auto_allow` 记录）；`BubaoTaskProgressView` / `BubaoTaskStatusView` 带出任务档位快照。
 6. **3B 待做汇总与顺序**：
-   - 3B-1 全派发路径快照（2B）：云端 / 远程 / 云工作区 / 远程编程钉定；自动流程继承任务快照、禁止升档；
-   - 3B-2 任务侧存储收敛：把 `{mode, source, dispatchAt}` 存进任务元数据 / run record 单一字段，确认门、进度视图、
+   - 3B-1 全派发路径快照（2B）：云工作区 / 远程编程补钉定；云端 agent / 远程设备标 `enforced: false` 并显示「由远端决定」
+     （不伪造本机生效）；自动流程继承任务快照、禁止升档；
+   - 3B-2 任务侧存储收敛：把 `{mode, source, dispatchAt, enforced}` 存进任务元数据 / run record 单一字段，确认门、进度视图、
      板面与审计共读；迁移时旧记录缺字段回落全局，解除与纯编程黏性记录 / 30 天过期的耦合；
-   - 3B-3 必确认两类硬拦截（3）：分类表评审后落在 `stampFullControl` 之前；
+   - 3B-3 必确认两类硬拦截（3）：分类表评审后在 `SecurityFirewall.Check` 顶部独立成支（早于 `analyzer == nil`、
+     developer/relaxed 放行分支、会话缓存、全权启动与 unattended 重写，`onAsk == nil` 时不得自动放行）；
    - 3B-4 可见性与审计（5）：板面行 / 进度视图档位、钉定与跳过审计；
    - 3B-5 智能授权对聊天任务：纯编程子代理已有路径/高危信任叠加（`applyStickyCodingPermissions`），
      聊天任务钉 `workspace` 当前实际按逐次确认（安全降级，符合「无工作目录等价主动询问」）；
@@ -431,7 +492,9 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 - 在「始终授权」下让布宝经运维循环删任务或改密钥类配置：仍停在宿主动作确认门等用户点头，不能由模型自带 confirm 绕过。
 
 【3B 待验收】
-- 云端 / 远程设备 / 云工作区 / 远程编程任务也携带并尊重派发快照；改工作台档位不影响已派发任务。
+- 云工作区（本机执行）与远程编程（本机任务记录）任务也携带并尊重派发快照；改工作台档位不影响已派发任务。
+- 云端 agent / 远程设备任务：视图与板面明确标「由远端决定」（`enforced: false`），不显示一个本机根本无法生效的档位，
+  也不把本地「始终授权」当成远端免确认；未来远端协议支持权限字段再单独接入。
 - IM/定时/拆解/巡场/改进/重试按各自派发时刻取快照且不升档；自动流程默认沿用任务快照。
 - 同一任务里在 `full` 档触发删除文件、改项目外目录、合并/推送、公开部署、对外发送：仍然停下来要求确认。
 - 涉及登录、验证码、密码、密钥、付款：任何档位都不会由 AI 执行。
@@ -444,8 +507,9 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
   `bubaoWorkbench.test.tsx`（四档菜单与派发 `permission_mode`、始终授权确认框取消/勾选生效、
   Esc 只收授权菜单不收盖）；`TestStampFullControlFollowsStickySessionTier`、
   `TestSetStickyCodingSessionPermissionMode` 回归通过。
-- **待补（3B）**：云端/远程/云工作区/远程编程钉定；自动流程（改进/重试/插需求/调度/定时/巡场/IM）不升档；
-  `full` 档下删除/推送/部署/对外发送/项目外改动强制确认；任务快照存储迁移；板面/进度视图档位与审计；
+- **待补（3B）**：云工作区 / 远程编程钉定；云端 agent / 远程设备 `enforced: false` 与显示；自动流程（改进/重试/插需求/调度/定时/巡场/IM）不升档；
+  `full` 档下删除/推送/部署/对外发送/项目外改动强制确认（含 relaxed/developer 模式仍弹、同一会话二次仍确认、无确认通道不放行、analyzer 为 nil 仍拦截）；
+  任务快照存储迁移；板面/进度视图档位与审计；
   `bubao_watch_test.go` 自动改进命令不升档回归。
 
 ---
@@ -461,8 +525,17 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 - `BubaoTaskStatus(projectPath)`（`guiapp/bubao_status.go:53`）已经走 `mcpGetTask`，但 `BubaoTaskStatusView`
   只取 `status / text / error / round / location / started_at / finished_at`；
 - `mcpTaskView`（`guiapp/mcp_tasks.go:88`）与 `mcpStepView`（`guiapp/mcp_steps.go:43`）里已经有
-  `steps`（含标题、状态、错误、blocked_by、关联文件、子任务）、`checks`（含时间、是否通过）、`children`、
-  `confirmation_kind / confirmation_id / commands`、`run_id / status_version` 等事实，进度查询目前一个都没用上；
+  `steps`（含标题、状态、错误、`retryable`、`blocked_by`、`block_reason`、`child_task_id`、`children`、`files`、`checks`）、
+  `checks`（含 `action` / `step_id` / `at` / `ok` / `detail` / `files` / `screenshot_sha256` / `stale`）、`children`、
+  `confirmation_kind / confirmation_id / commands`、`stop`（手动停止信息）、`status_raw`、`outcome`、`resume_ok`、
+  `conflicts`、`dirty_note`、`run_id / status_version` 等事实，进度查询目前一个都没用上；
+- 状态词映射有缺口：`bubaoTaskStateWord`（`guiapp/bubao_status.go:87`）只映射 running / completed / failed / cancelled /
+  needs_confirmation→waiting / idle 六种，`waiting_review`（`guiapp/mcp_trace.go:16`）与 `blocked_unknown`
+  （`guiapp/mcp_contract.go:17`）会落到 default 直接把后端英文原词透传给前端。两者语义要用准：
+  `waiting_review` 是**子任务结果待审阅**、没有确认卡（`mcpCommandOutcome` 在 `mcp_contract.go:240` 吐「子任务结果待审阅」与继续提示；
+  前端 `assistantTaskExecutionChrome.ts:167` 已把它归「待处理」），进度视图映射到布宝词表 `waiting`，`statusRaw` 保留原词以便细说「待审阅」；
+  `blocked_unknown` 是 `mcpGuardCompletion`（`mcp_contract.go:553-558`）对**不认识的原始 status** 的兜底（原词存进 `statusRaw`），
+  它表示「状态不明」而**不是**「阻塞/卡住」；布宝词表新增 `unknown` 并同步前端本地化，回话时说出 `statusRaw` 原词，不猜「卡在哪」。
 - 前端只有 `refreshStatusReply` 在识别到状态问句时查一次（`BubaoWorkbench.tsx:2437`），没有统一的问题：
   「进展如何 / 现在在干嘛 / 卡在哪 / 跑了多久」都拿不到结构化答案，「当前在做什么」只能靠最后一段输出猜。
 - 数据面 `task.read`（`guiapp/bubao_data_manage.go:436`）只回基础字段，不含 steps / checks 与推导后的当前步骤；
@@ -477,27 +550,44 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
    | 分组 | 字段 |
    | --- | --- |
    | 身份 | `projectPath / taskId / runId / name / mode / location / providerEffective / modelEffective / permission`（P0-3 任务档位快照，3B 提供；缺省留空） |
-   | 状态 | `status`（布宝词表）、`waiting: { confirmationKind, confirmationId, commandsSummary }`、`error / endReason / endDetail` |
+   | 状态 | `status`（布宝词表，补齐 waiting_review / blocked_unknown 映射）、`statusRaw`、`outcome`、`waiting: { confirmationKind, confirmationId, commandsSummary }`、`error / endReason / endDetail`、`stop?: { class, source, reason, at, stepId?, deadline? }`（取自 `mcpTaskView.Stop` / `mcpStopView`，`mcp_trace.go:48-55`；说清谁停的、为什么停、停在哪步，没有就留空） |
    | 时间 | `startedAt / finishedAt / elapsedSeconds`、`lastActivityAt / lastActivityAgeSeconds`（有可信来源才填，否则留空） |
-   | 进度 | `steps[]: { id, title, status, error?, blockedBy?, childTaskId?, filesCount?, checksDone? }` 与计数 `{ total, done, running, failed, pending }`；`checks[]` 汇总 `{ total, ok, failed }`；`children[]` 只给名称 + 状态 + 一行进展 |
+   | 进度 | `steps[]: { id, title, status, error?, retryable?, blockedBy?, blockReason?, childTaskId?, children?, files?, checks? }`（字段与 `mcpStepView` 一一对应）与计数 `{ total, done, running, failed, pending, blocked }`；`checks[]` 汇总 `{ total, ok, failed, stale }` 并标记 `stale` 检查不能当作当前产物的有效证据；`children[]` 只给名称 + 状态 + 一行进展 |
    | 当前 | `current: { kind, text }` —— 宿主按下面优先级表推导出来的一句「现在在做什么」 |
    | 输出 | `text`（最后一段输出，按 `detail` 截断；summary ≤ 400 字） |
 
    - **异常事实**：`incidents?: [{ kind, title, attempts, lastAt }]` —— 取自异常台账里 `status = open` 且 target 匹配该任务目录的条目
      （`bubaoIncidentList("open")`），用来如实回答「为什么停在这 / 是不是反复失败」；查不到就留空，不造。
    - **一份映射、两种入口**：底层新增 `bubaoTaskProgressView(mcpTaskView)`，`BubaoTaskProgress` 绑定与数据目录读动作
-     `task.progress`（task 域，加入 `bubaoDataActionIsRead`、`BubaoDataRead` 分派）共用它；既有 `BubaoTaskStatus` 保持返回形状不变，
-     但字段从同一映射截取，避免两套口径。这样运维循环（`BubaoOpsTurn` 里模型选 `task.progress`）、巡场、调度调查都能读同一份事实。
+     `task.progress` 共用它；既有 `BubaoTaskStatus` 保持返回形状不变，但字段从同一映射截取（`bubaoTaskStateWord` 补映射后两处自动一致），
+     避免两套口径。这样运维循环（`BubaoOpsTurn` 里模型选 `task.progress`）、巡场、调度调查都能读同一份事实。
+     `task.progress` 接线必须一次改齐四处，漏一处会有测试或运行期缺口：
+     ① 目录 `BubaoDataCatalog()` 的 task 域（`guiapp/bubao_data_manage.go:69`，写 `domain: "task"`、不标 `RequiresConfirm`）；
+     ② 读动作判定 `bubaoDataActionIsRead`（`guiapp/bubao_data_manage_ext.go:47`）；
+     ③ `BubaoDataRead` 的 `switch action.ID`（`guiapp/bubao_data_manage.go:266`，紧邻 `task.read` 的 `:274`）；
+     ④ `TestBubaoDataCatalogActionsAreAllReachable` 里显式读动作清单（`guiapp/bubao_data_manage_test.go:158`，清单在 `:162`），
+     否则该守卫测试直接失败。`BubaoDataReadRequest`（`guiapp/bubao_data_manage.go:199`）目前只有 `Action/ID/Query/Category/Limit`，
+     需要新增 `Detail` 字段（JSON 名 `detail`，取值同 `BubaoTaskProgress` 的 `detail`；不要拿 `Query` 这个搜索字段来传），
+     同时 `BubaoTaskProgress` / 新请求结构要手工同步到 `guiapp/frontend/wailsjs/go/main/App.d.ts` 并跑
+     `go run scripts/check_wails_bindings.go` 校验。
+     `detail` 还要贯通运维循环：`BubaoOpsStep`（`guiapp/bubao_ops.go:73-95`）加 `Detail string`，`bubaoOpsStepToReadRequest`
+     （`:473-478`，现在只复制 Action/ID/Query）透传，运维系统提示词的动作字段清单（`:350`）补上 `detail`；
+     否则模型经 `task.progress` 永远只能拿 summary，看不到步骤里的 check 与子任务。
    - **不造百分比**：有 steps 就给「第 k/N 步」，没有 steps 就不给进度比例；`elapsedSeconds` 没有 startedAt 就留空。
 2. **「当前在做什么」的推导规则（宿主，固定优先级，不让模型猜）**：
-   1. 状态是等待确认/提问 → 「停在确认：{kind 或命令摘要}，需要你{点确认/回答}」；
-   2. 运行中且 `steps` 里有 running/进行中的步骤 → 「第 k/N 步：{title}」（detail 模式再带该步最近 check / 子任务）；
-   3. 运行中暂无 running 步骤但存在子任务 → 「子系统：{子任务名} {状态}」，多子任务取最近活动的那个；
-   4. 运行中有最近一条进度日志/产物变化（来自任务记录里已有的 progress 日志或最近文件指纹）→ 「最近动作：{摘要}」；
-   5. 运行中只有输出文本 → 「最后一段输出：{截断文本}」+ 已运行时长（标明它只是最后输出，不等于当前步骤）；
-   6. 运行中但最近活动超过阈值（建议 10 分钟）无变化 → 「约 X 分钟没有新活动」，**不说「正在做」**；
-   7. 已结束/失败/取消 → 结论摘要 / `error` / `endReason`，有未结异常时补一句异常标题与出现次数；
-   8. 读不到对应字段 → `current.kind = "unknown"`，回话如实说「读不到当前步骤」，不编造。
+   1. 等待确认/提问（`needs_confirmation`，各种确认门）→ 「停在确认：{kind 或命令摘要}，需要你{点确认/回答}」；
+   2. `waiting_review`（没有确认卡）→ 「待你审阅：{text 摘要}」，动作是看结果/继续，不说「卡在确认」；
+   3. `blocked_unknown` → 「状态不明：后端报的是 {statusRaw}」，不推断卡在哪一步；
+   4. `stop` 有值且已停止 → 「已停止：{stop.reason}（{stop.source}）」，有 `stepId` 时报到步骤，有 `deadline` 时说明是否超时；
+   5. 运行中且 `steps` 里有 running/进行中的步骤 → 「第 k/N 步：{title}」（detail 模式再带该步最近 check / 子任务）；
+   6. 运行中 `steps` 无 running 但有 blocked 步骤 → 「卡在第 k/N 步：{title}（{blockReason}）」，有未结异常时补异常标题与次数；
+   7. 运行中暂无 running 步骤但存在子任务 → 「子系统：{子任务名} {状态}」，多子任务取最近活动的那个（`mcpChildView` 带 `progress` / `review_pending` 时一并带上）；
+   8. 运行中但最近活动超过阈值（建议 10 分钟）无变化 → 「约 X 分钟没有新活动」，**不说「正在做」**。这一条必须排在「最近动作 / 最后输出」之前，
+      否则有输出文本的任务永远命中「最后输出」，永远说不出「没有新活动」；
+   9. 运行中有最近一条进度日志/产物变化（来自任务记录里已有的 progress 日志或最近文件指纹）→ 「最近动作：{摘要}」；
+   10. 运行中只有输出文本 → 「最后一段输出：{截断文本}」+ 已运行时长（标明它只是最后输出，不等于当前步骤）；
+   11. 已结束/失败/取消 → 结论摘要 / `error` / `endReason`，有未结异常时补一句异常标题与出现次数；
+   12. 读不到对应字段 → `current.kind = "unknown"`，回话如实说「读不到当前步骤」，不编造。
 3. **指定目标解析（不猜）**：
    - 优先用 `projectPath/taskId` 精确查；用户给名称或指代时，宿主在观察名单 + 任务记录 + 板面现行里查；
    - 唯一命中才查；**同名多件就把候选列出来让布宝追问**；任务已被删除/目录不存在就返回「读不到」并说明；
@@ -534,7 +624,7 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 - 调度调查/巡场/待处理条与状态问句读到同一份状态（同一映射测试断言）；任务有未结异常时答案带异常标题与次数。
 - 数据目录 `task.progress` 可读且被 `bubaoDataActionIsRead` 判为读动作；`BubaoDataRead` 不因它产生任何写入。
 
-**测试落点**：新增 `guiapp/bubao_progress_test.go`（`current` 八级优先级映射、steps/checks/children 计数、未结异常挂载、
+**测试落点**：新增 `guiapp/bubao_progress_test.go`（状态词映射含 waiting_review / blocked_unknown、`current` 优先级映射、steps/checks/children 计数与 stale 检查、未结异常挂载、
 `task.progress` 目录登记与读集合、同名与不存在解析、只读、不知道不编）；扩展 `guiapp/bubao_status_test.go`；
 前端 `bubaoStatusQuery.test.ts` 与 `bubaoWorkbench.test.tsx` 增加「进展 / 现在在做什么 / 还要多久」用例；
 调度调查与巡场的既有用例改为断言共用同一视图。
@@ -549,20 +639,27 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 **做法**
 
 1. **配置形状（新增字段，缺失 = 保持今天的行为）**：
-   - `bubao_model_pairing`：`{ preset: quick | balanced | max | custom, assistant: { provider, model, effort? }, task: { provider, model, effort? } }`；
-   - 三档是**用户选定的组合**而不是按名字猜型号：保存时从已配置且可用的服务商/模型/推理强度里选，档位卡上直接显示解析到的实际组合；
+   - `bubao_model_pairing`：`{ preset: quick | balanced | max | custom, assistant: { provider, model }, task: { provider, model } }`；
+   - **暂不含推理强度（effort）**：现有模型链路没有这个字段——助手侧 `BubaoModelChoice`（`guiapp/bubao_model.go:13-19`）只有
+     provider/model/official/fellBack，任务侧 `BubaoCreateTaskOptions`（`guiapp/bubao_tasks.go:82-102`）只有
+     Provider/Model/PermissionMode，`mcpCreateArgs` 也没有 effort；先只存下游认得的 `{provider, model}`，
+     不做「存了但没人读」的字段。以后若要按任务配置推理强度，先在模型调用与任务创建链路补齐并单独评审；
+   - 三档是**用户选定的组合**而不是按名字猜型号：保存时从已配置且可用的服务商/模型里选，档位卡上直接显示解析到的实际组合；
    - 新配置字段按最新 Schema 规则落：字段加在 `corelib.Config`（`AppConfig`）并在反射 Schema（`AppConfigFieldMap`）里带齐
      类型 / 标题 / 说明 / mutable / secret / restart_required / 面板归属；标量字段即自动可被 `PatchConfigFields` 默认分支
      `applySchemaConfigField`（`guiapp/app.go:11001`）写入并出现在 `config.schema` 里。`bubao_model_pairing` 是对象结构，
-     通用分支默认 fail closed：必须写显式 `case` 做枚举 / 校验并登记进 `schemaConfigStructuredSwitchKeys`
-     （`guiapp/config_schema_patch.go:67`）；同时 `scripts/check-main-ui-guards.mjs` 仍从显式 `case` 推导白名单，
+     通用分支默认 fail closed：必须**同时**做两件事 —— 写显式 `case` 做枚举 / 校验，并登记进
+     `schemaConfigStructuredSwitchKeys`（`guiapp/config_schema_patch.go:67`）。这两件事不能只做一半：
+     只登记、不写显式 `case`，`bubaoConfigFieldPatchable`（`guiapp/config_schema_patch.go:92-104`）会把该键判成可 patch，
+     请求落进通用 `applySchemaConfigField`（`:136`）整块 JSON 反序列化覆盖，跳过枚举校验与副作用；只写 `case` 不登记，
+     `config.schema` 的 `patchable` 会误报 false。同时 `scripts/check-main-ui-guards.mjs` 仍从显式 `case` 推导白名单，
      前端设置面板若以字面量键调 `PatchConfigFields({ bubao_model_pairing: ... })` 也得有这条 `case` 才过守卫。
 2. **解析优先级（每次主对话调用 / 建任务时）**：
    - 助手模型：`pairing.assistant`（若有）→ 现有 `cfg.MaclawLLMProfiles.Bubao` pin → 官方 auto（沿用 `ResolveBubaoAssistantModel` 与回落标记）；
    - 任务模型：输入区临时选择（只对下一件活）→ `pairing.task`（若有）→ 应用当前服务商默认（`bubaoDefaultTaskModelFrom`）；
    - 解析出的实际 pair 在派发时钉在任务上；继续显式区分 `*_requested` 与 `*_effective`，不可用时回落并标 `model_fell_back`，不静默。
 3. **设置面板**：在 `BubaoModelAssignment` 所在处加「模型搭配」区：三档预设卡 + 自定义，每张卡显示实际解析到的
-   provider / model / 推理强度；选择预设时同时保存助手与任务两半（一次保存、原子生效）。说明文字讲清消耗主要在任务模型。
+   provider / model；选择预设时同时保存助手与任务两半（一次保存、原子生效）。说明文字讲清消耗主要在任务模型。
 4. **生效边界**：改 preset 只影响之后新派发的任务与之后的主对话调用；运行中/已排队任务沿用派发时钉住的 pair；
    插需求不改模型；只作用于布宝，不改全局默认模型。不照抄 Bunny 的具体模型名。
 
@@ -578,8 +675,9 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 - 把该服务商置为不可用：设置卡显示该档失效；新任务回落并标「已回落」，不静默。
 - 输入区临时改模型只影响下一件活，不动全局默认与预设。
 
-**测试落点**：`guiapp/bubao_model_task_test.go`、新增配置读写用例（含 `config.schema` 的 `patchable` 断言与
-`PatchConfigFields` 守卫预检）、
+**测试落点**：`guiapp/bubao_model_task_test.go`、新增配置读写用例（含 `config.schema` 的 `patchable` 断言、
+`PatchConfigFields` 守卫预检、以及「非法枚举值走显式分支被拒、而不是被通用分支整块覆盖」的回归用例；
+同时断言 `bubaoConfigFieldPatchable("bubao_model_pairing")` 与 `PatchConfigFields` 显式 `case` 两处成对存在）、
 前端设置组件测试与 `bubaoWorkbench.test.tsx`。
 
 ---
@@ -639,8 +737,15 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 
 1. **数据模型与单一写者**：新增 `BubaoChatDigest`（按会话存，覆盖完整主对话流；线程过滤只是显示层）：
    `{ session_id, from_id, to_id, rev, sections: { decisions[], preferences[], open_questions[], files[], task_names[] }, prompt_version, updated_at }`；
-   - **宿主是唯一写者**：新增绑定 `BubaoChatDigestUpdate({ sessionId, expectedRev, messages })`，后端按 session 加锁串行更新、
-     递增 `rev` 并落盘；前端只传新增对话片段、不直接写摘要，避免并发覆盖。
+   - **落库位置**：建在既有 `bubao_chat_state.db` 里（新增表 `bubao_chat_digest`，`session_id` 主键 + `payload_json`），
+     在 `bubao_chat_state_sqlite.go:27-43` 的 schema 与 `:88` 同款幂等补列/建表迁移里一起处理，不另开数据库；
+     与既有 `SaveBubaoChatState` / `LoadBubaoChatState`（`bubao_chat_state.go:108-126`）共用 `bubaoChatStateMu`（`:9`），
+     锁内 helper 沿用 `...Locked` 命名（如 `saveBubaoChatStateLocked`、`closeBubaoChatStateDBLocked`），
+     避免在已持锁调用链上重复 Lock 造成自死锁。`bubao_chat_meta` / `bubao_chat_messages` 仍由前端唯一写，
+     摘要表只由后端写，两边只在同一把锁上串行、不互相覆盖。
+   - **宿主是唯一写者**：新增绑定 `BubaoChatDigestUpdate({ sessionId, expectedRev, messages })` 与只读绑定
+     `BubaoChatDigestGet(sessionId)`，后端在 `bubaoChatStateMu` 内按 session 串行更新、递增 `rev` 并落盘；
+     前端只传新增对话片段、不直接写摘要，避免并发覆盖。
 2. **逐轮触发与并发**：
    - 每轮回复收口（用户消息 + 助手答复/汇报气泡定稿）后触发；同一轮连续气泡防抖合并；`thinking` 空气泡、纯系统事件不触发；
    - 同一会话同时只有一次摘要调用在飞；期间又完成新一轮就标 dirty，等本次返回后再用「最新 rev」合并跑一次；
@@ -657,7 +762,9 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
    - 用户当前这句话永远优先于摘要。
 5. **与现有机制衔接**：
    - 活窗口 40 条、归档 200 条保持现状；「查看历史消息」顶部只读展示当前摘要；
-   - P0-2 的快照带上该场摘要；「接着聊」复制消息与摘要作为新场次的初始摘要；「新开一场」摘要从空开始。
+   - P0-2 的快照带上该场摘要；且摘要的复制/清空必须在后端 `bubaoChatStateMu` 的同一临界区里完成（不能前端读摘要再写）：
+     `BubaoChatRotateSession` / 快照函数在锁内把当前场摘要一并归档进历史场次；「接着聊」由后端绑定把旧场摘要复制为新场次的初始摘要；
+     「新开一场」由后端清掉新场次的摘要（旧场摘要随快照保留）。加一条「快照与摘要一致」的往返测试（含旧库无摘要表迁移）。
 6. **成本与长度控制**：正文 ≤ 400 字；输入只取「上一版摘要 + 新增片段」，不重扫全部历史；每轮至多一次调用。
 
 **边界与红线**
@@ -690,11 +797,24 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 
 **做法**
 
-1. **巡场是独立类型的定时项，不是往主对话塞一条提示词**：在布宝设置或主对话中配置
+1. **巡场是带独立 `Kind` 的定时项，不是往主对话塞一条提示词**：在布宝设置或主对话中配置
    `bubao_patrol_config`：`{ enabled, mode: observe | suggest | confirm_dispatch, cadence: daily@HH:mm 或 every N 小时, scope: all | projects[] | lines[], lastRunAt, lastFactKey }`；
-   默认不开启。调度层新增类型 `bubao_patrol`（不是普通任务，不走意图分类，不会因为巡场文本被开成垃圾任务），
-   在定时任务列表可查看/暂停/删除；触发前提同 Bunny：电脑保持唤醒且客户端运行。
-   `bubao_patrol_config` 是结构化对象：走显式 `case` 校验并登记 `schemaConfigStructuredSwitchKeys`（与 P1-1 同一规则），通用 Schema 分支不放行。
+   默认不开启。**不要重载 `ScheduledTask.TaskType`**：`corelib/scheduler/task.go:20-21` 只有 `reminder` / `process`，
+   它决定错过时段要不要补跑（`:1328`），校验点 `corelib/scheduler/task.go:667`、`:985` 与
+   `guiapp/app_maclaw_app_automation.go:119-123` 都会拒绝其他值；往里塞 `bubao_patrol` 要么过不了校验，要么会把「补跑策略」和
+   「任务种类」搅成同一字段。改为在 `ScheduledTask`（`corelib/scheduler/task.go:37`）新增独立 `Kind string`（JSON `kind`，
+   空 = 普通定时任务，巡场写 `"bubao_patrol"`）：
+   - 持久化：`scheduled_tasks` 表（`corelib/scheduler/task_rows.go:13`）加 `kind` 列、读写列清单（`:285`、`:487`）与
+     `EnsureScheduledTaskSchema` 对旧库补 `ALTER TABLE` 迁移；
+   - 路由：本地执行器 `buildLocalScheduledTaskExecutor`（`guiapp/app_scheduled_task_executor.go:85`）与 Hub 执行器
+     （`:164`）在 `delegate_task` / 普通动作之前先按 `task.Kind` 分流，巡场直接走宿主 `bubaoRunPatrol` 流水线，
+     不拼 `[自动执行定时任务]` 提示词、不走意图分类，也就不会因为巡场文本被开成垃圾任务；
+   - `TaskType` 留给补跑策略：巡场默认 `reminder`（错过不补跑，与下文一致），打开「启动补跑一次」时设为 `process`，
+     执行器仍按 `Kind` 路由；
+   - 创建/更新由 `bubao_patrol_config` 保存路径在宿主侧维护这条定时项（建/暂停/删），不改通用
+     `CreateScheduledTask` 的 10 参绑定签名（`guiapp/app_wails_bindings.go:2168`）；定时任务列表照旧可查看/暂停/删除。
+   触发前提同 Bunny：电脑保持唤醒且客户端运行。`bubao_patrol_config` 是结构化对象：走显式 `case` 校验并登记
+   `schemaConfigStructuredSwitchKeys`（与 P1-1 同一规则），通用 Schema 分支不放行。
 2. **时间与错过策略**：按本机时区解释时刻；到点时若上一次巡场还在跑就跳过本次（单飞锁）；
    应用没开而错过的时段默认**不补跑**，只记录下次时间（可配置为下次启动补跑一次，默认关）。
 3. **执行流水线（宿主驱动，单次超时预算）**：
@@ -736,8 +856,10 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 - 巡场报告与建议不出现模板句、不出现未调查过的项目名。
 - 某任务反复失败已进异常台账：巡场报告点名该任务与出现次数，并给出「重试 / 改配置 / 接管」建议卡，不自动静默重跑或替用户结案。
 
-**测试落点**：新增 `guiapp/bubao_patrol_test.go`（事实采集含进度视图与未结异常、去重键、白名单、无变化不调模型、确认前不写、结构化配置登记）、
-定时项与配置读写用例；前端设置面板与建议卡组件测试、`bubaoWorkbench.test.tsx` 回归报告通道；
+**测试落点**：新增 `guiapp/bubao_patrol_test.go`（事实采集含进度视图与未结异常、去重键、白名单、无变化不调模型、确认前不写、结构化配置登记、
+`Kind = "bubao_patrol"` 经执行器路由到巡场而不进入 `delegate_task`）、
+`corelib/scheduler` 的 `Kind` 列持久化与旧库迁移往返用例、定时项与配置读写用例；
+前端设置面板与建议卡组件测试、`bubaoWorkbench.test.tsx` 回归报告通道；
 真实模型路径可沿用 `bubao_board_intent_http_test.go` 的 httptest 形状。
 
 ---
@@ -752,31 +874,48 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 - 已有 `BubaoProfileBriefing` + `BubaoProfileSuggestion`（title / why / prompt / project_path / project_name / mode / class），
   五类建议 class（schedule / finish / closeout / visible-result / recent-visible），必须点名画像里的项目并带「为什么是现在」，
   「一天一张卡」、已接下/跳过状态都已有（`guiapp/bubao_profile.go:136/157`、`bubaoProfile.ts:31/69`、`BubaoProfileCard.tsx`）。
+  现在一张卡只允许一类：`bubaoProfileClassOf`（`bubao_profile.go:749/1075/1165`）选出唯一类，提示词要求
+  `class` 必须等于该类，门禁测试 `bubao_profile_gating_test.go:19-85` 断言 class 相等、别的类会被丢弃、
+  该类没有合格项目时不回退到别类。
 - 还没有 Bunny 式开场模板卡；空聊天只有欢迎气泡（`bubaoChat.ts`）。
 - 结论：现有建议 class 本质上就是「模板」的雏形。统一方式不是再加一组静态卡片，而是把模板做成**画像驱动的场景**。
 
 **做法**：
 
-1. **一个推荐面，两层来源（字段名避开现有 `briefing.source`）**：
-   - 现有 `BubaoProfileBriefing.Source` 已表示 model/rules，**不要**在同一结构里再放同名 `source`；
-     建议项新增 `scene`（场景 id，如 schedule / finish / closeout / visible-result / content-piece / news-brief）×
-     `origin: "profile" | "fallback"`（兜底模板卡在 briefing 上标 `fallback: true`）。
-   - 画像建议（主）：现有画像卡照旧产出建议，只是每条带上场景来源；
+1. **一个推荐面、一个类别字段 `class`，两层来源（不新增 `scene`）**：
+   - 现有 `BubaoProfileSuggestion.Class`（`guiapp/bubao_profile.go:136-152`，注释已写明「这一类建议」）和前端
+     `bubaoProfile.ts:31/69`、`BubaoProfileCard.tsx` 都已在用 `class`；**不要再并行加一个语义重叠的 `scene`**，
+     两个枚举只会各自漂移。把 `class` 直接扩成场景注册表的 id（现有五类
+     schedule / finish / closeout / visible-result / recent-visible 保留，新增 content-piece / news-brief）；
+   - `BubaoProfileBriefing.Source` 已表示 model/rules，**不要**在同一结构里再放同名 `source`；建议项只新增
+     `origin: "profile" | "fallback"`（兜底模板卡在 briefing 上标 `fallback: true`）区分来源；
+   - 画像建议（主）：现有画像卡照旧产出建议，每条带 `class` 场景与 `origin: "profile"`；
    - 通用模板兜底（次）：仅当画像项目数为 0、画像失败、或全部建议都不接地时显示 2–4 条通用开场模板
-     （内容创作、新闻简报、每日汇总等），点选只把话填入草稿等待用户补充，**不伪造项目、不伪造 why**。
-2. **场景注册表（Go 侧一份，与 P1-4 共用）**：每个场景定义
+     （内容创作、新闻简报、每日汇总等，`origin: "fallback"`），点选只把话填入草稿等待用户补充，**不伪造项目、不伪造 why**。
+2. **场景注册表（Go 侧一份，id 即 `class`）**：每个场景定义
    `{ id, title, requiredSlots, promptSkeleton, defaultMode, suggestSchedule, grounding }` 并带版本号；
-   文本版本变化时沿用现有 `bubaoProfileTextVersion` 触发重做卡。
+   类别枚举与提示词里的 class 白名单（`bubaoProfileSystemPrompt` / `bubaoProfilePoolSystemPrompt`）都从注册表生成，
+   不在多处硬编码。`bubaoProfileTextVersion` 当前是 `"v7"`（`guiapp/bubao_profile.go:69`），新增类与切换语义必须升版
+   触发旧卡重做；`bubao_profile_gating_test.go` 的 `class = schedule` 等断言同步更新。
    宿主先按画像事实预筛适用场景（已排期覆盖的项目不再提排期，沿用 `bubao_profile_schedule.go`），
-   模型只在候选场景内写文案并补全 prompt，不能自创场景或槽位。
+   用户切换场景时把目标 class 作为「首选类」传给 `bubaoProfileClassOf` 选类/候选池；
+   模型只在指定类内写文案并补全 prompt，不能自创场景或槽位；**首选类没有合格项目时按现有规则给空数组/提示
+   「这一类眼下没有合格项目」，不静默落到别的 class**（`bubao_profile_gating_test.go:72-85` 已钉住不回退语义）。
 3. **画像 × 模板联动示例**：
    - 模板「定期汇总」+ 画像里反复手动做周报的项目 → 「把『XX』的周报排成每周五 17:00 的定时任务」（预填项目与频次）；
    - 模板「内容创作」+ 项目产出/主题 → 「用『XX』项目的素材出一版对外发布稿」；
    - 模板「新闻简报」+ 画像主题 → 带主题与来源范围的简报任务；无本地项目时落 chat 模式，不强行绑目录，
      此时接地锚点只能是画像的 `threads` / `facts`，没有锚点就丢弃该条。
-4. **交互与缓存**：同一张画像卡内提供场景切换（如「换个方向：定时 · 收尾 · 看产出 · 内容创作」），
-   不新增第二张卡或第二个入口；场景建议按 `(day, key, scene)` 缓存，当天内切回同一场景不重复调模型；
-   仍沿用一天一张卡、同键复用、已接下/跳过/目录锁定的既有状态机，已接下的建议不会换个模板名再次出现。
+4. **交互与缓存（不能把 class 编进 key）**：同一张画像卡内提供场景切换（如「换个方向：定时 · 收尾 · 看产出 · 内容创作」），
+   不新增第二张卡或第二个入口。现有 `bubaoProfileKey`（`guiapp/bubao_profile.go:910`）只按「日期 + 项目清单」算 key，
+   `Picked` / `PickedPaths` / `Skipped`（`:183-193`）都挂在同一张卡上；**不要把 class 拼进 `bubaoProfileKey`**，否则每切一次场景
+   就换 key、重置已接下/跳过状态、还可能再弹一张卡。改为在 briefing 文件与 `bubaoProfileState` 里按 `(key, class)` 缓存候选：
+   新增 `alternatives: map[class][]BubaoProfileSuggestion`（及当前选中的 `active_class`），切场景只换 `suggestions`，
+   `Key / Day / Picked / PickedPaths / Skipped` 原样保留。现有 `BubaoProfileBriefing()`（`:1842`）只读模块缓存并靠异步
+   `startBubaoProfileBriefing` 生成一次，需新增绑定 `BubaoProfileSwitchClass(class)`（同步 `App.d.ts` 并跑
+   `check_wails_bindings.go`）：在 `bubaoProfileState` 锁内先取 `alternatives[class]`，没有才用 `bubaoProfilePoolSystemPrompt`
+   生成一条并用现有的 in-flight/recheck 方式防重入；前端 `normalizeBubaoProfileBriefing`（`bubaoProfile.ts:190-201`）
+   要补解析新字段。已接下的建议跨 class 也按标题/提示词去重，不会换个模板名再次出现。
 5. **兜底模板点选语义**：只把模板文本填进输入草稿（用户可改再发送），不直接建任务；
    兜底卡同样记账，避免同一天反复自动弹出同一模板。
 
@@ -820,10 +959,18 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 2. **若需新增，队列放在布宝派发层（单一 dispatcher，加锁）**：
    - 状态词 `queued`（界面「排队中」）与既有状态并列，不改已有状态名；
    - 默认 FIFO，不插队；确认/插需求作用在已运行任务上，不进入队列；
-   - 上限为可配置标量项：加进 `AppConfig` 与反射 Schema 即自动可 patch（走 `applySchemaConfigField` 默认分支）；
-     前端面板若以字面量键调 `PatchConfigFields`，仍按守卫要求补显式 `case`；默认值待实测模型配额后定，**不照抄 20**；
+   - 上限为可配置标量项：加进 `AppConfig` 与反射 Schema 即自动可 patch（走 `applySchemaConfigField` 默认分支），
+     但**不是加字段就完**：要像 `SubAgentConcurrency` 一样在加载 / 保存 / 补丁时归一与夹紧
+     （`corelib.NormalizeSubAgentConcurrency`，调用点 `guiapp/app.go:7906`、`:10791`，现有读写绑定在
+     `guiapp/app_maclaw_llm.go:5409` / `:5417`）；若需要枚举/复杂校验则改走 `PatchConfigFields` 显式 `case` 并登记
+     `schemaConfigStructuredSwitchKeys`（同 P1-1 规则）。前端面板若以字面量键调 `PatchConfigFields`，仍按守卫要求补显式 `case`；
+     默认值待实测模型配额后定，**不照抄 20**；
    - 取消排队任务直接移除，不产生产物；重启后未开始的排队任务按配置决定恢复或显式取消，不静默丢；
    - watcher 不把排队中当进行中，不在安静期/汇报里说「在等你」，只展示排队中；轮到后自动转进行中并登记观察。
+     排队项**不占观察名单槽位**：`bubaoWatchMaxTasks = 64`（`guiapp/bubao_watch.go:57`，满了在 `:343` 拒绝登记）是观察上限，
+     队列只在真正开始执行时登记观察；若 64 满则继续留在队列里并如实回报「排队中」；
+   - 重启恢复要显式定策略：要么把队列落成小持久文件（未开始项恢复），要么重启即取消未开始项并在 UI 写明「重启后未开始的排队任务不保留」，
+     不能静默丢；验收用例两种策略都覆盖。
 3. 状态词在板面、待处理条、巡场、汇报共用同一份（见 §2.0）。
 
 **边界**：不把观察名单上限 64 当成执行并发；不改变已有任务内部行为；排队不等于失败，不触发重试/改进循环。
@@ -856,14 +1003,14 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 | --- | --- | --- | --- | --- |
 | 1 | P0-1 待处理状态条 | 前端组件 + 现有任务视图读取 + 运维待确认枚举（只读、脱敏） | 低 | 无；ops 部分建在 `bubaoOpsPendingStore` 上 |
 | 2 | P0-2 上一场可找回 + 新开一场 | `bubaoChat.ts` + 存档 Go 侧 + 少量 UI | 中（涉及存档模型与迁移） | 无 |
-| 3 | P0-3 工作台授权模式（含始终授权） | **3A 已落地**：四档选择框 + 风险确认 + `permission_mode` 透传 + 本地任务 owner 钉定与 `stampFullControl` 裁决；**3B 待做**：全派发路径快照、必确认分类硬拦截、任务侧快照存储、可见性与审计（不碰数据面/运维确认门） | 高（安全边界 3B 完成前未闭环） | 3B 先评审必确认分类并补 `full` 档拦截回归；同步更新 AGENTS.md 安全门段落；与 `bubaoOpsStepRequiresConfirm` 按「两层确认门」隔离；先落 3B-1/3B-3 再宣称红线闭环 |
-| 4 | P0-4 任务进度查询 | 新增只读进度绑定 + 数据目录读动作 `task.progress` + 视图结构（含未结异常）+ 「当前在做啥」宿主推导 + 目标解析 + 四处共用 | 中（改多处读同一视图，需防状态词分叉） | 依赖 `mcpGetTask` 已有 steps/checks/children 与 `bubao_incident.go` 台账；`BubaoTaskStatus` 返回形状不改；先定映射表与未知态文案 |
-| 5 | P1-1 模型搭配预设 | config 字段（Schema 元数据 + 结构化显式 case 登记）+ 设置面板 + 建任务默认值 | 低-中 | `config.schema` 显示 patchable；前端字面量键过 `check-main-ui-guards.mjs` |
+| 3 | P0-3 工作台授权模式（含始终授权） | **3A 已落地**：四档选择框 + 风险确认 + `permission_mode` 透传 + 本地任务 owner 钉定与 `stampFullControl` 裁决；**3B 待做**：本地其余派发路径（云工作区/远程编程）快照、远端执行边界（云代理/远程设备标 `enforced:false`）、必确认分类硬拦截（`SecurityFirewall.Check` 顶部独立支）、任务侧快照存储、可见性与审计（不碰数据面/运维确认门） | 高（安全边界 3B 完成前未闭环） | 3B 先评审必确认分类并补 `full` 档拦截回归；同步更新 AGENTS.md 安全门段落；与 `bubaoOpsStepRequiresConfirm` 按「两层确认门」隔离；先落 3B-1/3B-3 再宣称红线闭环 |
+| 4 | P0-4 任务进度查询 | 新增只读进度绑定 + 数据目录读动作 `task.progress`（目录/读判定/`BubaoDataRead`/守卫测试四处接线）+ 视图结构（含未结异常、`retryable`/`block_reason`/`stale`/`Stop`）+ 「当前在做啥」宿主推导 + 目标解析 + 四处共用 | 中（改多处读同一视图，需防状态词分叉） | 依赖 `mcpGetTask` 已有 steps/checks/children 与 `bubao_incident.go` 台账；`BubaoTaskStatus` 返回形状不改；先补 `waiting_review` / `blocked_unknown` 状态词映射与未知态文案；`App.d.ts` 手工同步 |
+| 5 | P1-1 模型搭配预设 | config 字段（Schema 元数据 + 结构化显式 case 与 `schemaConfigStructuredSwitchKeys` 成对登记，只含 provider/model）+ 设置面板 + 建任务默认值 | 低-中 | `config.schema` 显示 patchable；显式 case 与登记必须同时存在（只登记会被通用分支整块覆盖）；前端字面量键过 `check-main-ui-guards.mjs` |
 | 6 | P1-2 持续工作线 | 新持久对象 + 板面分层 + 派发注入 | 高（涉及面广） | 命名拍板；建议 P0 稳定后再做 |
-| 7 | P1-3 逐轮长对话摘要 | 摘要存储 + 逐轮更新调用 + 上下文注入 + 历史展示 | 中（涉及模型调用与存档） | 与 P0-2 同一会话记录生命周期；先定接地守门与长度上限 |
-| 8 | P1-4 主动定时巡场 | 定时配置（结构化显式 case 登记）+ 事实采集（含未结异常）+ 模型判断 + 建议/确认卡 | 中-高（主动触发，需守确认门与去重） | 依赖定时任务通道；复用 P0-4 进度视图、异常台账与画像事实；确认门与 P0-3 授权联动；不自动 `incident.resolve` |
-| 9 | P1-5 开机推荐统一（画像驱动模板） | 画像建议结构 + 场景定义 + 空态兜底卡 + 卡片交互 | 中（涉及现有画像守门与每日一卡状态机） | 基于现有画像卡；与 P1-4 共用场景定义 |
-| 10 | P2-1 并发上限与排队态 | 已核实 MCP 任务层无队列 / 无 `queued` 状态；如立项在布宝派发层加 `queued` 队列，上限走配置 Schema 标量 | 中（涉及调度语义） | 无；先按实际模型配额压测再定默认值 |
+| 7 | P1-3 逐轮长对话摘要 | 摘要存储（`bubao_chat_state.db` 新表、`bubaoChatStateMu` 内写）+ 逐轮更新调用 + 上下文注入 + 历史展示 | 中（涉及模型调用与存档） | 与 P0-2 同一会话记录生命周期与同一临界区快照；先定接地守门与长度上限 |
+| 8 | P1-4 主动定时巡场 | 定时配置（结构化显式 case 登记）+ `ScheduledTask.Kind` 独立路由（含表列迁移与两个执行器分流）+ 事实采集（含未结异常）+ 模型判断 + 建议/确认卡 | 中-高（主动触发，需守确认门与去重） | 依赖定时任务通道（不重载 `TaskType`）；复用 P0-4 进度视图、异常台账与画像事实；确认门与 P0-3 授权联动；不自动 `incident.resolve` |
+| 9 | P1-5 开机推荐统一（画像驱动模板） | 画像建议结构（扩展现有 `class` + `origin`，不新增 `scene`）+ 场景注册表 + 空态兜底卡 + 卡片交互 + 按 `(key,class)` 缓存与 `BubaoProfileSwitchClass` 绑定 + 升版 `bubaoProfileTextVersion` | 中（涉及现有画像守门与每日一卡状态机） | 基于现有画像卡；场景 id 即 `class`，key 不变，提示词白名单由注册表生成；门禁测试与 v7 文本版本同步 |
+| 10 | P2-1 并发上限与排队态 | 已核实 MCP 任务层无队列 / 无 `queued` 状态；如立项在布宝派发层加 `queued` 队列（不占 watcher 64 槽），上限走配置 Schema 标量并归一夹紧 | 中（涉及调度语义） | 无；先按实际模型配额压测再定默认值；重启恢复策略需显式拍板 |
 
 每一步落地时都按仓库惯例：先写/补测试，再跑对应 Go 包与 `guiapp/frontend` vitest；
 视觉改动走 `bubao-workbench-preview.html` 自检；涉及回话文案的遵守 AGENTS.md「布宝的回话：不能是模板」。
@@ -884,7 +1031,8 @@ Go 侧沿用 `bubao_watch_test.go` / `bubao_status_test.go` 的视图用例，�
 | 8 | 进度问句能否给预计完成时间 | 不估算 ETA；只报已用时、步骤进度与最近活动时间，并说明无估算依据 | P0-4 |
 | 9 | 「无新活动」阈值 | 10 分钟无新活动即标停滞迹象，说「约 X 分钟没有新活动」 | P0-4 |
 | 10 | 运维待确认提案是否跨重启保留 | 不保留：维持进程内单次使用与 10 分钟 TTL；重启后不显示已失效提案，用户重说一次即可 | P0-1 / P0-3 |
-| 11 | 结构化配置（模型搭配、巡场配置）怎么改 | 显式 `case` 校验 + 登记 `schemaConfigStructuredSwitchKeys`，让设置面板、`config.schema` 与布宝 `config.patch` 共用同一条写路径；仅在需要独立保存接口时另开 | P1-1 / P1-4 |
+| 11 | 结构化配置（模型搭配、巡场配置）怎么改 | 显式 `case` 校验 + 登记 `schemaConfigStructuredSwitchKeys` 必须成对存在：只登记不写 `case` 会让通用分支整块 JSON 反序列化覆盖、跳过校验；两者齐备后设置面板、`config.schema` 与布宝 `config.patch` 共用同一条写路径；仅在需要独立保存接口时另开 | P1-1 / P1-4 |
 | 12 | 任务授权快照存在哪里 | 过渡期沿用任务 owner 黏性记录 + `TaskPermissionPinned`；目标态收敛为任务元数据单字段，解除与纯编程页签共享记录 / 30 天过期的耦合 | P0-3 3B |
 | 13 | 自动流程（改进/重试/插需求/定时/巡场/IM）取什么档位 | 沿用该任务已钉快照，不重新取工作台档位、不升档；只有用户手势新派发才取工作台当前档位 | P0-3 3B |
 | 14 | 聊天任务选「智能授权」怎么办 | 当前安全降级为逐次确认（不承诺目录内免确认）；是否给聊天任务接项目内路径信任需工具层白名单单独评审 | P0-3 3B |
+| 15 | 云端 agent / 远程设备任务的授权档位怎么显示 | 本机不参与其工具执行，快照标 `enforced: false`，展示「由远端决定」，不把本地档位当成远端承诺；待远端协议支持权限字段再单独接入 | P0-3 3B |

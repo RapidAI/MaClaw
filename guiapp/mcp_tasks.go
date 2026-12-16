@@ -165,6 +165,9 @@ type mcpTaskView struct {
 	// from history, so it is not the identity of the turn.
 	historyCount int    `json:"-"`
 	historySeal  string `json:"-"`
+	// Permission is the workload authorization snapshot fixed at dispatch
+	// (P0-3 3B). Nil = old record / follow the global switch.
+	Permission *BubaoTaskPermissionSnapshot `json:"permission,omitempty"`
 }
 
 type mcpRunRecord struct {
@@ -232,6 +235,9 @@ type mcpRunRecord struct {
 	// produced no host-visible activity for mcpRunStallWindow. A user stop
 	// does not set it.
 	stalled bool
+	// Permission is the task-level authorization snapshot fixed at dispatch
+	// (P0-3 3B). Persisted with the run bundle and inherited by later rounds.
+	Permission *BubaoTaskPermissionSnapshot
 }
 
 type mcpModelPin struct {
@@ -297,6 +303,7 @@ func (rec *mcpRunRecord) view() mcpTaskView {
 		workspace:           rec.Workspace,
 		historyCount:        rec.historyCount,
 		historySeal:         rec.historySeal,
+		Permission:          rec.Permission.Clone(),
 	}
 }
 
@@ -557,6 +564,7 @@ func (a *App) mcpCreateTaskBody(ctx context.Context, args mcpCreateArgs, prompt 
 		Location:    mcpLocationLocal,
 		Status:      mcpStatusIdle,
 		workspace:   workDir,
+		Permission:  bubaoExplicitTaskPermissionSnapshot(args.PermissionMode),
 	}
 	view = mcpStampResolvedModels(view, providerName, model, codingName, codingModel)
 	a.mcpRememberResolvedModels(created.ProjectPath, providerName, model, codingName, codingModel)
@@ -589,12 +597,17 @@ func (a *App) mcpCreateRemoteTask(ctx context.Context, args mcpCreateArgs, promp
 	if strings.TrimSpace(created.ProjectPath) == "" {
 		return mcpTaskView{}, errors.New("没有创建任务")
 	}
+	// 远程编程用本机任务记录并走本机 mcpStartPrompt：权限档位同样在这里钉定。
+	if strings.TrimSpace(args.PermissionMode) != "" {
+		bubaoPinTaskPermissionFn(a, created.ProjectPath, args.PermissionMode)
+	}
 	view := mcpTaskView{
 		ProjectPath:   created.ProjectPath,
 		Name:          firstNonEmpty(name, created.ProjectPath),
 		Mode:          mode,
 		Location:      mcpLocationLocal,
 		Status:        mcpStatusIdle,
+		Permission:    bubaoExplicitTaskPermissionSnapshot(args.PermissionMode),
 		RemoteHost:    remote.Host,
 		RemoteUser:    remote.User,
 		RemotePort:    remote.Port,
@@ -667,6 +680,10 @@ func (a *App) mcpCreateCloudDirectoryTask(ctx context.Context, args mcpCreateArg
 	if strings.TrimSpace(created.ProjectPath) == "" {
 		return mcpTaskView{}, errors.New("没有创建任务")
 	}
+	// 云工作区任务在本机执行：权限档位在这里钉定，与本地任务同一落点。
+	if strings.TrimSpace(args.PermissionMode) != "" {
+		bubaoPinTaskPermissionFn(a, created.ProjectPath, args.PermissionMode)
+	}
 	snap := a.remoteControlTaskSnapshot(created.ProjectPath)
 	workDir := strings.TrimSpace(firstNonEmpty(snap.WorkingDir, snap.ExecutionDir))
 	view := mcpTaskView{
@@ -678,6 +695,7 @@ func (a *App) mcpCreateCloudDirectoryTask(ctx context.Context, args mcpCreateArg
 		Status:           mcpStatusIdle,
 		WorkingDir:       workDir,
 		workspace:        workDir,
+		Permission:       bubaoExplicitTaskPermissionSnapshot(args.PermissionMode),
 	}
 	view = mcpStampResolvedModels(view, providerName, model, "", "")
 	if warning := strings.TrimSpace(created.Warning); warning != "" {
@@ -739,6 +757,7 @@ func (a *App) mcpCreateRemoteDeviceTask(ctx context.Context, args mcpCreateArgs,
 		Status:      mcpStatusIdle,
 		WorkingDir:  workDir,
 		workspace:   workDir,
+		Permission:  bubaoRemoteTaskPermissionSnapshot(),
 	}
 	if prompt != "" {
 		message, marshalErr := json.Marshal(map[string]string{"project_path": path, "text": prompt})
@@ -962,6 +981,7 @@ func (a *App) mcpCreateCloudAgentTask(ctx context.Context, args mcpCreateArgs, p
 		Location:    mcpLocationCloud,
 		GrantID:     grantID,
 		Status:      mcpStatusIdle,
+		Permission:  bubaoRemoteTaskPermissionSnapshot(),
 	}
 	if prompt != "" {
 		message, marshalErr := json.Marshal(map[string]string{
@@ -1535,6 +1555,7 @@ func mcpRunRecordFromView(view mcpTaskView) *mcpRunRecord {
 		RunID:                   strings.TrimSpace(view.RunID),
 		historyCount:            view.historyCount,
 		historySeal:             view.historySeal,
+		Permission:              view.Permission.Clone(),
 	}
 }
 
@@ -2273,6 +2294,7 @@ func (a *App) mcpStartPrompt(parent context.Context, view mcpTaskView, prompt st
 		SessionPath:             strings.TrimSpace(view.SessionPath),
 		historyCount:            mark.count,
 		historySeal:             mark.text,
+		Permission:              view.Permission.Clone(),
 		cancel:                  cancel,
 		progressAt:              time.Now(),
 	}
@@ -2534,6 +2556,10 @@ func (a *App) mcpCommitRun(rec *mcpRunRecord, token uint64, replaceRunning bool,
 	prev := a.mcpRuns[path]
 	if prev != nil && prev.Status == mcpStatusRunning && !replaceRunning {
 		return nil, false, errMCPTaskRunning
+	}
+	// 后续轮次沿用任务派发时定死的授权快照，不因工作台改档位而变。
+	if rec.Permission == nil && prev != nil && prev.Permission != nil {
+		rec.Permission = prev.Permission.Clone()
 	}
 	if opts.HasExpected {
 		current := mcpTaskView{}

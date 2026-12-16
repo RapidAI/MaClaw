@@ -3,11 +3,13 @@ package guiapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
 
 func TestLocalRelayMCPHostStaysOffUntilTheServiceIsEnabled(t *testing.T) {
+	withLocalRelayDataDir(t)
 	prev := mcpHostEnabledForRelay
 	mcpHostEnabledForRelay = func(*App) bool { return false }
 	t.Cleanup(func() { mcpHostEnabledForRelay = prev })
@@ -103,6 +105,7 @@ func TestMCPCallHostToolSearchesLocalKnowledge(t *testing.T) {
 }
 
 func TestLocalKnowledgeSearchBypassesTheMCPServiceSwitch(t *testing.T) {
+	withLocalRelayDataDir(t)
 	prev := mcpHostEnabledForRelay
 	mcpHostEnabledForRelay = func(*App) bool { return false }
 	t.Cleanup(func() { mcpHostEnabledForRelay = prev })
@@ -112,13 +115,10 @@ func TestLocalKnowledgeSearchBypassesTheMCPServiceSwitch(t *testing.T) {
 	}
 	// The read-only knowledge search does not: it is data access under the
 	// local-access consent envelope, not the power to drive this computer.
-	// An empty App has no knowledge store, so the call must fail for that
-	// reason — anything except the MCP-off refusal proves the gate opened.
+	// Whether the empty App has a store or returns an empty result is not
+	// the point; the call must not be refused by the MCP service switch.
 	_, err := (&App{}).localRelayMCP(context.Background(), "maclaw", "knowledge_search", `{"query":"x"}`)
-	if err == nil {
-		t.Fatal("empty App answered a knowledge search")
-	}
-	if strings.Contains(err.Error(), "turned off") {
+	if errors.Is(err, errMCPHostRelayOff) || errors.Is(err, errLocalRelayKnowledgeReadOff) || (err != nil && strings.Contains(err.Error(), "turned off")) {
 		t.Fatalf("knowledge_search was gated by the MCP switch: %v", err)
 	}
 }
@@ -143,5 +143,47 @@ func TestLocalRelayMCPKeepsOtherServersClosedWithoutFileAccess(t *testing.T) {
 	_, err := (&App{imHandler: &IMMessageHandler{}}).localRelayMCP(context.Background(), "files", "list", "")
 	if err == nil || !strings.Contains(err.Error(), "maclaw") {
 		t.Fatalf("stdio: %v", err)
+	}
+}
+
+// The read-only knowledge tools ride the file-access consent envelope. With
+// the MCP task service off as well, turning file access off must close them;
+// task creation stays behind the MCP service switch.
+func TestLocalKnowledgeReadClosesWithFileAccess(t *testing.T) {
+	withLocalRelayDataDir(t)
+	prev := mcpHostEnabledForRelay
+	mcpHostEnabledForRelay = func(*App) bool { return false }
+	t.Cleanup(func() { mcpHostEnabledForRelay = prev })
+
+	localRelaySettingsMu.Lock()
+	s := loadLocalRelaySettingsLocked()
+	s.FilesEnabled = false
+	if err := saveLocalRelaySettingsLocked(s); err != nil {
+		localRelaySettingsMu.Unlock()
+		t.Fatal(err)
+	}
+	localRelaySettingsMu.Unlock()
+
+	_, err := (&App{}).localRelayMCP(context.Background(), "maclaw", "knowledge_search", `{"query":"x"}`)
+	if !errors.Is(err, errLocalRelayKnowledgeReadOff) {
+		t.Fatalf("knowledge read with file access off: %v", err)
+	}
+	_, err = (&App{}).localRelayMCP(context.Background(), "maclaw", "create_task", "{}")
+	if !errors.Is(err, errMCPHostRelayOff) {
+		t.Fatalf("create_task with the MCP service off: %v", err)
+	}
+
+	localRelaySettingsMu.Lock()
+	s = loadLocalRelaySettingsLocked()
+	s.FilesEnabled = true
+	if err := saveLocalRelaySettingsLocked(s); err != nil {
+		localRelaySettingsMu.Unlock()
+		t.Fatal(err)
+	}
+	localRelaySettingsMu.Unlock()
+
+	_, err = (&App{}).localRelayMCP(context.Background(), "maclaw", "knowledge_search", `{"query":"x"}`)
+	if errors.Is(err, errLocalRelayKnowledgeReadOff) || errors.Is(err, errMCPHostRelayOff) {
+		t.Fatalf("knowledge read stayed gated with file access on: %v", err)
 	}
 }

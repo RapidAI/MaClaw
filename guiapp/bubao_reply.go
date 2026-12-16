@@ -357,6 +357,9 @@ type BubaoComposeReplyRequest struct {
 	Target string `json:"target,omitempty"`
 	// Required are the fact strings the composed reply must carry verbatim.
 	Required []string `json:"required"`
+	// Progress is the host-derived progress facts for a status answer
+	// (name, step, current activity, elapsed, incidents).
+	Progress string `json:"progress,omitempty"`
 	// Confirm marks a turn that waits for the operator's confirmation.
 	Confirm bool `json:"confirm"`
 }
@@ -586,6 +589,9 @@ func bubaoReplyFactSheet(req BubaoComposeReplyRequest, goal string) string {
 	}
 	if target := strings.TrimSpace(req.Target); target != "" {
 		lines = append(lines, "交给："+target)
+	}
+	if progress := strings.TrimSpace(req.Progress); progress != "" {
+		lines = append(lines, "任务进度事实："+clipBubaoRunes(progress, 600))
 	}
 	return strings.Join(lines, "\n")
 }

@@ -31,6 +31,11 @@ type Settings struct {
 	// "10.0.0.5:22", "gpu.lab:22,8888", "*.lan". With ask permission,
 	// anything else asks first. Full access does not ask.
 	NetAllow []string `json:"net_allow"`
+	// MCPAllow are stdio MCP servers the person allowed for every caller:
+	// an "always allow" answer to a server's question. Server names are
+	// compared case-insensitively. The app's own task service ("maclaw")
+	// is not listed here; it has its own switch.
+	MCPAllow []string `json:"mcp_allow,omitempty"`
 	// TunnelIdleMinutes closes a tunnel nobody used for this long.
 	TunnelIdleMinutes int `json:"tunnel_idle_minutes"`
 	// ConfirmSeconds is how long a question waits for the person.
@@ -47,7 +52,7 @@ type Settings struct {
 	// resources the person opened, and every caller shares it. The
 	// isolation between callers is the denied bucket.
 	Callers map[string]CallerAccess `json:"callers,omitempty"`
-	// Approved are "always allow" answers: "<bot id>|<class>".
+	// Approved are "always allow" answers: "<caller>|<bot id>|<class>".
 	Approved []string `json:"approved"`
 }
 
@@ -101,6 +106,8 @@ type WhitelistEntry struct {
 	Write bool
 	// Host is a "host:port" target to add to the allowed network targets.
 	Host string
+	// MCP is a stdio MCP server name to add to the shared allowed list.
+	MCP string
 }
 
 const (
@@ -181,8 +188,24 @@ func (s Settings) Normalize() Settings {
 	}
 	s.Roots = roots
 	s.NetAllow = cleanList(s.NetAllow)
+	s.MCPAllow = cleanList(s.MCPAllow)
 	s.Approved = cleanList(s.Approved)
 	return s
+}
+
+// MCPAllowed reports whether a stdio MCP server was allowed for every
+// caller on this computer ("always allow" on its question).
+func (s Settings) MCPAllowed(server string) bool {
+	server = strings.ToLower(strings.TrimSpace(server))
+	if server == "" {
+		return false
+	}
+	for _, v := range s.MCPAllow {
+		if strings.ToLower(strings.TrimSpace(v)) == server {
+			return true
+		}
+	}
+	return false
 }
 
 func cleanList(in []string) []string {

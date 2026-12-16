@@ -2,10 +2,29 @@ package localrelay
 
 import (
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 	"unicode/utf8"
 )
+
+func TestWorstCaseJSONEscapingFitsTheRelayLine(t *testing.T) {
+	// A control byte becomes a six-byte \\u00XX escape. MaxTextBytes of them
+	// is the worst case a 256 KiB text exchange can put on one line.
+	text := strings.Repeat("\x01", MaxTextBytes)
+	for _, v := range []any{
+		Response{OK: true, Text: text},
+		Request{Op: OpWriteText, Text: text},
+	} {
+		if err := WriteLine(io.Discard, v); err != nil {
+			t.Fatalf("%T worst-case line rejected: %v", v, err)
+		}
+	}
+	raw, err := json.Marshal(Response{OK: true, Text: text})
+	if err != nil || len(raw)+1 > MaxLine {
+		t.Fatalf("line=%d max=%d err=%v", len(raw)+1, MaxLine, err)
+	}
+}
 
 func TestRedactSecretCoversTheJSONEncoding(t *testing.T) {
 	secret := "p&ass<word!!"
@@ -35,11 +54,17 @@ func TestFitMCPTextStaysInsideTheRelayLine(t *testing.T) {
 	if !utf8.ValidString(got) || !strings.HasSuffix(got, "\n…truncated") || strings.Contains(got, "你") {
 		t.Fatalf("rune cut len=%d suffix=%q", len(got), tail(got))
 	}
-	huge := strings.Repeat("<", 200000)
+	huge := strings.Repeat("<", 200001)
 	got = fitMCPText(huge)
 	raw, err := json.Marshal(Response{OK: true, Text: got})
 	if err != nil || len(raw)+1 > MaxLine || !strings.HasSuffix(got, "\n…truncated") || !strings.Contains(got, "<") {
 		t.Fatalf("line=%d err=%v suffix=%q", len(raw)+1, err, tail(got))
+	}
+	// A result of exactly the prefer cap is not longer than it, and now
+	// fits the 2 MB line even with six-byte escapes.
+	exact := strings.Repeat("<", 200000)
+	if got := fitMCPText(exact); got != exact {
+		t.Fatalf("200000-byte result was cut: len=%d", len(got))
 	}
 	dirty := strings.Repeat("a", 1000) + "\xff" + strings.Repeat("b", 200000)
 	got = fitMCPText(dirty)

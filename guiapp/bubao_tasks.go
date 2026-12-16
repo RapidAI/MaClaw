@@ -72,6 +72,8 @@ func bubaoTaskMap(view mcpTaskView) map[string]any {
 		"model":              view.ModelEffective,
 		"provider_requested": view.ProviderRequested,
 		"model_requested":    view.ModelRequested,
+		// 任务派发时的授权档位快照：板面显示该任务实际生效的档位小标。
+		"permission": view.Permission.Clone(),
 	}
 }
 

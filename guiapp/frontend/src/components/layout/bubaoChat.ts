@@ -22,7 +22,7 @@
 // 水合开始后到落定前落进来的消息（事件比装载快的那一小段）在水合完成时
 // 按原顺序补回来，谁都不丢。
 
-import { LoadBubaoChatState, SaveBubaoChatState } from "../../../wailsjs/go/main/App";
+import { BubaoChatDeleteSession, BubaoChatListSessions, BubaoChatLoadSession, BubaoChatRotateSession, LoadBubaoChatState, SaveBubaoChatState } from "../../../wailsjs/go/main/App";
 import { PROMPT_HISTORY_LIMIT } from "../ai/promptHistory";
 import type { StewardAttachment } from "./bubaoSteward";
 import {
@@ -143,15 +143,39 @@ export interface BubaoChatPersistedState {
 /** 可替换的存取通道：生产走 wails 绑定，测试注入假通道验证行为。
  * 绑定缺失（预览页、旧 webview）时调用会抛错，这里接住：读不到存档不是
  * 错误，聊天照旧在内存里活着。 */
+/** 历史场次的一张摘要（P0-2）。 */
+export interface BubaoChatSessionMeta {
+    session_id: string;
+    started_at?: string;
+    ended_at?: string;
+    message_count?: number;
+    summary?: string;
+}
+
+/** 一场历史场次的只读内容（P0-2）。 */
+export interface BubaoChatSessionView extends BubaoChatSessionMeta {
+    messages: BubaoChatMessage[];
+    spoken_keys?: string[];
+}
+
 export interface BubaoChatPersistBridge {
     load(): Promise<BubaoChatPersistedState>;
     save(state: BubaoChatPersistedState): Promise<void>;
+    /** 把当前场快照进历史表（幂等）。旧假通道没有这个方法时跳过。 */
+    rotate?(reason: "startup" | "new"): Promise<{ session_id?: string; archived?: boolean } | null>;
+    listSessions?(): Promise<BubaoChatSessionMeta[]>;
+    loadSession?(sessionId: string): Promise<BubaoChatSessionView | null>;
+    deleteSession?(sessionId: string): Promise<void>;
 }
 
 function defaultBubaoChatPersistBridge(): BubaoChatPersistBridge {
     return {
         load: () => LoadBubaoChatState() as unknown as Promise<BubaoChatPersistedState>,
         save: (state) => SaveBubaoChatState(state as never) as unknown as Promise<void>,
+        rotate: (reason) => BubaoChatRotateSession({ reason }) as unknown as Promise<{ session_id?: string; archived?: boolean } | null>,
+        listSessions: () => BubaoChatListSessions() as unknown as Promise<BubaoChatSessionMeta[]>,
+        loadSession: (sessionId) => BubaoChatLoadSession(sessionId) as unknown as Promise<BubaoChatSessionView | null>,
+        deleteSession: (sessionId) => BubaoChatDeleteSession(sessionId) as unknown as Promise<void>,
     };
 }
 
@@ -187,6 +211,13 @@ let lastPersistedFingerprint = "";
 export function hydrateBubaoChatFromBackend(): void {
     if (hydrated || hydrating) return;
     hydrating = true;
+    // 启动清史前先把上一场快照进历史表：后端读的是当前库里的那一份，
+    // 这一步只读拷贝，不改当前存档（旧存档仍是后端读画像卡状态的来源）。
+    try {
+        void persistBridge.rotate?.("startup")?.catch(() => {});
+    } catch {
+        // 旧通道/预览页没有 rotate：不影响启动。
+    }
     let pending: Promise<BubaoChatPersistedState>;
     try {
         pending = persistBridge.load();
@@ -916,6 +947,127 @@ export function clearBubaoChat(): void {
  * 等不到别的信号，只能等这个。 */
 export function bubaoChatHydrationSettledForTests(): boolean {
     return hydrated && !hydrating;
+}
+
+/** 列出历史场次（新的在前）。读不到就当没有历史：不打扰用户。 */
+export async function listBubaoChatSessions(): Promise<BubaoChatSessionMeta[]> {
+    try {
+        const rows = await persistBridge.listSessions?.();
+        return Array.isArray(rows) ? rows : [];
+    } catch {
+        return [];
+    }
+}
+
+/** 读一场历史场次的全文（只读）。 */
+export async function loadBubaoChatSession(sessionId: string): Promise<BubaoChatSessionView | null> {
+    const id = (sessionId || "").trim();
+    if (!id) return null;
+    try {
+        const view = await persistBridge.loadSession?.(id);
+        return view || null;
+    } catch {
+        return null;
+    }
+}
+
+/** 删掉一场历史场次的存档。 */
+export async function deleteBubaoChatSession(sessionId: string): Promise<boolean> {
+    const id = (sessionId || "").trim();
+    if (!id) return false;
+    try {
+        await persistBridge.deleteSession?.(id);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** 把当前场快照进历史表（"startup" | "new"）。返回 session_id，空表示没归档。 */
+export async function snapshotBubaoChatSession(reason: "startup" | "new"): Promise<string> {
+    try {
+        const result = await persistBridge.rotate?.(reason);
+        return String(result?.session_id || "").trim();
+    } catch {
+        return "";
+    }
+}
+
+/** 显式「新开一场」：先把当前场快照进历史表，再清当前对话并落新存档。
+ *
+ * 界面清空是同步的（按钮点下就对），后端的快照读的是清屏落盘之前库里
+ * 的当前场 —— 所以先取消防抖落盘，等 rotate 回来再写这份空状态。
+ * 任务板、任务记录、资料与磁盘文件都不动。 */
+export function newBubaoChatSession(): Promise<void> {
+    if (messages.length === 0 && archived.length === 0 && cleared) {
+        return Promise.resolve();
+    }
+    if (saveTimer != null) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+    }
+    const hadContent = messages.length > 0 || archived.length > 0;
+    messages = [];
+    archived = [];
+    cleared = true;
+    if (hydrating) clearedDuringHydration = true;
+    notify();
+    return (async () => {
+        if (hadContent) {
+            await snapshotBubaoChatSession("new");
+        }
+        if (hydrated) {
+            try {
+                await persistBubaoChatNow();
+            } catch {
+                // 清屏已经生效，落盘失败下次有内容再写。
+            }
+        }
+    })();
+}
+
+/** 「接着这场聊」：把历史场次复制为当前场次（新 id 从当前 lastSeq 续增）。
+ *
+ * 旧场不可变；不复制旧画像卡（避免同一张卡再次被消费）；该场汇报去重
+ * 键导入 spoken 名册，已清屏的旧汇报不会重新计为未读或再次播报。 */
+export function resumeBubaoChatSession(session: BubaoChatSessionView | null | undefined): boolean {
+    if (!session) return false;
+    const source = Array.isArray(session.messages) ? session.messages : [];
+    const rows = source.filter((row) => {
+        if (!row || (row.role !== "user" && row.role !== "assistant")) return false;
+        if (row.briefing) return false;
+        return (row.text || "").trim() !== "" || !!row.report;
+    });
+    if (rows.length === 0) return false;
+    for (const key of session.spoken_keys || []) {
+        if (typeof key === "string" && key) rememberSpokenReportKey(key);
+    }
+    let nextSeq = Math.max(seq, 0);
+    const copied: BubaoChatMessage[] = rows.map((row) => {
+        nextSeq += 1;
+        const item: BubaoChatMessage = { role: row.role, text: row.text || "", id: nextSeq };
+        if (row.report) {
+            item.report = JSON.parse(JSON.stringify(row.report));
+            const key = (item.report?.key || "").trim();
+            if (key) rememberSpokenReportKey(key);
+        }
+        if (row.taskKey) item.taskKey = row.taskKey;
+        return item;
+    });
+    seq = nextSeq;
+    if (copied.length > BUBAO_CHAT_HOT_MESSAGES) {
+        const cut = copied.length - BUBAO_CHAT_HOT_MESSAGES;
+        archived = copied.slice(0, cut).slice(-BUBAO_CHAT_ARCHIVED_CAP);
+        messages = copied.slice(cut);
+    } else {
+        messages = copied;
+        archived = [];
+    }
+    cleared = false;
+    lastPersistedFingerprint = "";
+    persistBubaoChatSoon();
+    notify();
+    return true;
 }
 
 export function resetBubaoChatForTests(): void {

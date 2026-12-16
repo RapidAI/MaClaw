@@ -75,6 +75,7 @@ func BubaoDataCatalog() []BubaoDataDomain {
 			Actions: []BubaoDataAction{
 				{ID: "task.list", Domain: "task", Title: "列出任务", Summary: "读一遍任务清单。"},
 				{ID: "task.read", Domain: "task", Title: "读任务", Summary: "读一件活的详情：状态、说明、跑的地点。"},
+				{ID: "task.progress", Domain: "task", Title: "查任务进度", Summary: "读一件活做到哪一步了：每步状态、当前在做什么、停在哪、多久没新活动、未结异常。"},
 				{ID: "task.rename", Domain: "task", Title: "给任务改名", Summary: "换一个显示名；给空名就是恢复自动名。"},
 				{ID: "task.edit", Domain: "task", Title: "改任务信息", Summary: "改这件活的说明、工作目录、模型、远端目标。"},
 				{ID: "task.retry", Domain: "task", Title: "重试任务", Summary: "任务失败或停下时，让它按上一轮的原因再跑一遍。"},
@@ -135,6 +136,9 @@ func BubaoDataCatalog() []BubaoDataDomain {
 				{ID: "session.read", Domain: "session", Title: "读会话", Summary: "读一场会话的全文。"},
 				{ID: "session.search", Domain: "session", Title: "搜会话", Summary: "在存下来的会话里搜。"},
 				{ID: "session.delete", Domain: "session", Title: "删除会话", Summary: "删掉一场会话的存档。", RequiresConfirm: true, Destructive: true},
+				{ID: "session.history.list", Domain: "session", Title: "列出历史场次", Summary: "读一遍布宝工作台的对话历史场次。"},
+				{ID: "session.history.read", Domain: "session", Title: "读历史场次", Summary: "读一场历史场次的全文。"},
+				{ID: "session.history.delete", Domain: "session", Title: "删除历史场次", Summary: "删掉一场历史场次的存档。", RequiresConfirm: true, Destructive: true},
 			},
 		},
 		{
@@ -207,6 +211,8 @@ type BubaoDataReadRequest struct {
 	Category string `json:"category,omitempty"`
 	// Limit 是读多少条。
 	Limit int `json:"limit,omitempty"`
+	// Detail 是读多细（task.progress 用）：summary 或 detail。
+	Detail string `json:"detail,omitempty"`
 }
 
 // BubaoDataWriteRequest 是改哪一件东西。
@@ -273,6 +279,8 @@ func (a *App) BubaoDataRead(req BubaoDataReadRequest) (map[string]interface{}, e
 		return a.bubaoDataReadTaskList(req.Limit)
 	case "task.read":
 		return a.bubaoDataReadTask(req.ID)
+	case "task.progress":
+		return a.bubaoDataReadTaskProgress(req.ID, req.Detail)
 	case "schedule.list":
 		return a.bubaoDataReadScheduleList()
 	case "config.read":
@@ -293,6 +301,10 @@ func (a *App) BubaoDataRead(req BubaoDataReadRequest) (map[string]interface{}, e
 		return a.bubaoDataReadSession(req.ID)
 	case "session.search":
 		return a.bubaoDataReadSessionSearch(req.Query, req.Limit)
+	case "session.history.list":
+		return a.bubaoDataReadChatSessionList(req.Limit)
+	case "session.history.read":
+		return a.bubaoDataReadChatSession(req.ID)
 	case "memory.list":
 		return a.bubaoDataReadMemory(req.Category, req.Query, req.Limit)
 	case "knowledge.list":
@@ -376,6 +388,8 @@ func (a *App) bubaoDataApply(action BubaoDataAction, req BubaoDataWriteRequest) 
 		return a.bubaoDataApplyMCPUnregister(req)
 	case "session.delete":
 		return a.bubaoDataApplySessionDelete(req)
+	case "session.history.delete":
+		return a.bubaoDataApplyChatSessionDelete(req)
 	case "memory.save":
 		return a.bubaoDataApplyMemorySave(req)
 	case "memory.update":

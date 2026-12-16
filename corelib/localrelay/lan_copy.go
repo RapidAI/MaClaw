@@ -456,6 +456,71 @@ func remoteBaseName(remote string) string {
 	return path.Base(remote)
 }
 
+// credentialFor replaces a named saved SSH login into the request before it
+// reaches the network. Only the name came across Hub; the secret is read on
+// this computer. Plaintext fields stay supported for older callers.
+func (a *Agent) credentialFor(req *Request) error {
+	name := strings.TrimSpace(req.Credential)
+	if name == "" {
+		return nil
+	}
+	if a == nil || a.Credential == nil {
+		return &Err{Code: CodeInvalid, Message: "no SSH credential named " + name + " is saved on this computer"}
+	}
+	cred, err := a.Credential(name)
+	if err != nil {
+		var e *Err
+		if errors.As(err, &e) {
+			return e
+		}
+		return &Err{Code: CodeInvalid, Message: "the saved SSH credential " + name + " could not be used: " + err.Error()}
+	}
+	if strings.TrimSpace(req.User) == "" {
+		req.User = strings.TrimSpace(cred.User)
+	}
+	// The named login wins over anything plaintext in the request: a stale
+	// password or passphrase must not survive next to a saved credential.
+	req.Password = cred.Password
+	req.PrivateKey = cred.PrivateKey
+	req.KeyPassphrase = cred.KeyPassphrase
+	return nil
+}
+
+// probeLanFileSize asks the remote host how many bytes one file has. It runs
+// one fixed command (wc -c < path) so the write approval can show the real
+// size and refuse an oversized file before any file transfer starts.
+func probeLanFileSize(client *ssh.Client, remote string) (int64, error) {
+	session, err := client.NewSession()
+	if err != nil {
+		return 0, &Err{Code: CodeFailed, Message: "the remote file size could not be checked: " + err.Error()}
+	}
+	defer session.Close()
+	// Keep stdout and stderr apart: a login banner or a warning on stderr
+	// must not turn the byte count on stdout into a parse failure.
+	var stdout, stderr strings.Builder
+	session.Stdout = &stdout
+	session.Stderr = &stderr
+	err = session.Run("wc -c < " + lanRemoteOperand(remote))
+	out := strings.TrimSpace(stdout.String())
+	errText := strings.TrimSpace(stderr.String())
+	if err != nil {
+		lower := strings.ToLower(errText + " " + out + " " + err.Error())
+		if strings.Contains(lower, "is a directory") {
+			return 0, &Err{Code: CodeInvalid, Message: "the remote path is a folder, not a file: " + firstNonEmpty(errText, out, err.Error())}
+		}
+		if strings.Contains(lower, "no such file") || strings.Contains(lower, "not found") ||
+			strings.Contains(lower, "cannot open") || strings.Contains(lower, "cannot stat") {
+			return 0, &Err{Code: CodeNotFound, Message: "the remote file was not found: " + firstNonEmpty(errText, err.Error())}
+		}
+		return 0, &Err{Code: CodeFailed, Message: "the remote file size could not be checked: " + firstNonEmpty(errText, err.Error())}
+	}
+	size, perr := strconv.ParseInt(out, 10, 64)
+	if perr != nil || size < 0 {
+		return 0, &Err{Code: CodeFailed, Message: "the remote file size could not be read: " + firstNonEmpty(out, "unexpected answer")}
+	}
+	return size, nil
+}
+
 // lanCopy answers OpLanCopy. Bytes travel only between the SSH host and this
 // computer; Hub carries only the small request/response headers.
 func (a *Agent) lanCopy(ctx context.Context, stream net.Conn, s Settings, req Request) error {
@@ -465,6 +530,9 @@ func (a *Agent) lanCopy(ctx context.Context, stream net.Conn, s Settings, req Re
 	}
 	if req.Port <= 0 {
 		req.Port = 22
+	}
+	if err := a.credentialFor(&req); err != nil {
+		return err
 	}
 	// Resolve the local destination before touching the network: a folder
 	// that does not exist or is not a folder refuses the copy without
@@ -490,26 +558,41 @@ func (a *Agent) lanCopy(ctx context.Context, stream net.Conn, s Settings, req Re
 			return err
 		}
 	}
+	// Probe the size before asking about the write: an oversized file is
+	// refused without a write prompt, and the prompt shows the real size.
+	// The pull command itself starts only after the write is approved.
+	probeClient, probeStop, err := a.dialLANSSH(ctx, nd.Addr, req)
+	if err != nil {
+		return err
+	}
+	probedSize, err := probeLanFileSize(probeClient, remote)
+	probeStop()
+	_ = probeClient.Close()
+	if err != nil {
+		return err
+	}
+	if probedSize > s.MaxBytes() {
+		return &Err{Code: CodeTooLarge, Message: fmt.Sprintf("the remote file is %s, above the %d MB limit set on this computer", HumanSize(probedSize), s.MaxTransferMB)}
+	}
+	name := SafeName(firstNonEmpty(req.Name, remoteBaseName(remote)))
+	if name == "" {
+		return &Err{Code: CodeInvalid, Message: "the remote file name is empty or invalid"}
+	}
+	shownSize := probedSize
+	remoteShown := target + ":" + remote
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Folder: d.Resolved, Remote: remoteShown, Outside: d.Outside, Size: shownSize}); err != nil {
+		return err
+	}
 	pull, err := a.startLanPull(ctx, nd, req)
 	if err != nil {
 		return err
 	}
 	defer pull.close()
-
-	name := SafeName(firstNonEmpty(req.Name, pull.name, remoteBaseName(remote)))
-	if name == "" {
-		return &Err{Code: CodeInvalid, Message: "the remote file name is empty or invalid"}
-	}
 	if pull.size >= 0 && pull.size > s.MaxBytes() {
-		return &Err{Code: CodeTooLarge, Message: fmt.Sprintf("the remote file is %s, above the %d MB limit set on this computer", HumanSize(pull.size), s.MaxTransferMB)}
+		return &Err{Code: CodeTooLarge, Message: fmt.Sprintf("the remote file changed to %s, above the %d MB limit set on this computer", HumanSize(pull.size), s.MaxTransferMB)}
 	}
-	shownSize := pull.size
-	if shownSize < 0 {
-		shownSize = 0
-	}
-	remoteShown := target + ":" + remote
-	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Folder: d.Resolved, Remote: remoteShown, Outside: d.Outside, Size: shownSize}); err != nil {
-		return err
+	if pull.size >= 0 {
+		shownSize = pull.size
 	}
 	if err := WriteLine(stream, Response{OK: true, Path: d.Resolved, Name: name, Size: shownSize, State: "running"}); err != nil {
 		return nil

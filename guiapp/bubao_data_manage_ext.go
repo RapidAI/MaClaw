@@ -46,8 +46,9 @@ var bubaoConfigPatchMu sync.Mutex
 // 一个动作该走读还是走写，而不是信模型声明的 mode。
 func bubaoDataActionIsRead(id string) bool {
 	switch strings.TrimSpace(id) {
-	case "task.list", "task.read", "schedule.list", "config.read", "config.schema",
+	case "task.list", "task.read", "task.progress", "schedule.list", "config.read", "config.schema",
 		"skill.list", "mcp.list", "session.list", "session.read", "session.search",
+		"session.history.list", "session.history.read",
 		"memory.list", "knowledge.list", "incident.list", "incident.read":
 		return true
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/botlog"
 	"github.com/hashicorp/yamux"
@@ -77,6 +79,35 @@ type TransferEvent struct {
 	Error     string `json:"error,omitempty"`
 }
 
+// SSHCredential is one saved SSH login used by OpLanCopy. It is resolved
+// on the person's computer by name; only the name travels with the request.
+type SSHCredential struct {
+	User          string
+	Password      string
+	PrivateKey    string
+	KeyPassphrase string
+}
+
+// AuditEvent is one finished relay request for the local audit log. It
+// carries the operation, caller, target, and result, never request secrets
+// (Password, PrivateKey, Args, or Text).
+type AuditEvent struct {
+	At         time.Time `json:"at"`
+	Op         string    `json:"op"`
+	Caller     string    `json:"caller,omitempty"`
+	BotID      string    `json:"bot_id,omitempty"`
+	BotName    string    `json:"bot_name,omitempty"`
+	RunID      string    `json:"run_id,omitempty"`
+	Path       string    `json:"path,omitempty"`
+	Host       string    `json:"host,omitempty"`
+	Port       int       `json:"port,omitempty"`
+	Server     string    `json:"server,omitempty"`
+	Tool       string    `json:"tool,omitempty"`
+	Result     string    `json:"result"`
+	Error      string    `json:"error,omitempty"`
+	DurationMs int64     `json:"duration_ms,omitempty"`
+}
+
 // Agent answers Hub's streams on the person's computer.
 type Agent struct {
 	Home string
@@ -108,6 +139,14 @@ type Agent struct {
 	// use on the person's computer). Nil keeps the old behaviour of not
 	// verifying the host key.
 	HostKey func(host string, key ssh.PublicKey) error
+	// Credential resolves a saved SSH login on this computer by name for
+	// lan_copy. The secret stays here; only the name crosses Hub. Nil
+	// refuses requests that name a credential.
+	Credential func(name string) (SSHCredential, error)
+	// Audit receives one event per finished relay request for local
+	// auditing (who, what, where, result). Nil disables the hook. Secrets
+	// (passwords, private keys, MCP args, text bodies) are never included.
+	Audit func(AuditEvent)
 
 	mu     sync.Mutex
 	grants map[string]time.Time
@@ -171,11 +210,11 @@ func (a *Agent) approve(ctx context.Context, s Settings, caller Caller, kind, bo
 		return nil
 	}
 	// A target on the shared whitelist does not ask: the person opened
-	// this folder (or this host) for every caller on this computer, so
-	// another caller may use it without a question of its own. This is
-	// what makes "always allow" worth anything: the answer lands in the
-	// shared list and nobody asks again.
-	if whitelistHit(class) {
+	// this folder (or this host, or this MCP server) for every caller on
+	// this computer, so another caller may use it without a question of
+	// its own. This is what makes "always allow" worth anything: the
+	// answer lands in the shared list and nobody asks again.
+	if whitelistHit(class, s) {
 		return nil
 	}
 	key := approvalKey(caller, botID, class)
@@ -190,7 +229,7 @@ func (a *Agent) approve(ctx context.Context, s Settings, caller Caller, kind, bo
 	if a.accessFor(fresh, caller, kind) == AccessModeDenied {
 		return errCallerDeniedForKind(caller, kind)
 	}
-	if a.accessFor(fresh, caller, kind) == AccessModeFull || a.granted(key, fresh) || (caller == CallerMBot && a.granted(legacyKey, fresh)) {
+	if a.accessFor(fresh, caller, kind) == AccessModeFull || whitelistHit(class, fresh) || a.granted(key, fresh) || (caller == CallerMBot && a.granted(legacyKey, fresh)) {
 		return nil
 	}
 	if a.Ask == nil {
@@ -290,8 +329,78 @@ func (a *Agent) ServeStream(ctx context.Context, stream net.Conn) {
 	if req.Op != OpPing {
 		botlog.Write(firstNonEmpty(req.BotID, "localrelay"), "localrelay."+req.Op, err, fields...)
 	}
+	if a.Audit != nil && req.Op != OpPing {
+		result := "ok"
+		if err != nil {
+			result = CodeOf(err)
+		}
+		a.Audit(AuditEvent{
+			At: time.Now().UTC(), Op: req.Op, Caller: string(CallerOf(req.Caller)),
+			BotID: req.BotID, BotName: req.BotName, RunID: req.RunID,
+			Path: req.Path, Host: req.Host, Port: req.Port,
+			Server: req.Server, Tool: req.Tool,
+			Result: result, Error: auditErrorText(req, err),
+			DurationMs: time.Since(started).Milliseconds(),
+		})
+	}
 	if err != nil {
 		respondErr(stream, err)
+	}
+}
+
+// auditErrorText keeps an audit error on one line and bounded. Secrets a
+// request can carry are redacted first: an MCP tool that echoes its
+// arguments in an error must not write an SSH password into the audit log.
+func auditErrorText(req Request, err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	for _, secret := range auditSecrets(req) {
+		msg = RedactSecret(msg, secret)
+	}
+	msg = strings.Join(strings.Fields(msg), " ")
+	if runes := []rune(msg); len(runes) > 240 {
+		msg = string(runes[:240]) + "..."
+	}
+	return msg
+}
+
+// auditSecrets collects every secret a request can carry. Credential names
+// are not secrets: the saved login stays on the computer.
+func auditSecrets(req Request) []string {
+	out := make([]string, 0, 8)
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	add(req.Password)
+	add(req.PrivateKey)
+	add(req.KeyPassphrase)
+	if args := strings.TrimSpace(req.Args); args != "" {
+		var v any
+		if json.Unmarshal([]byte(args), &v) == nil {
+			collectAuditStrings(v, add)
+		} else {
+			add(args)
+		}
+	}
+	return out
+}
+
+func collectAuditStrings(v any, add func(string)) {
+	switch x := v.(type) {
+	case string:
+		add(x)
+	case []any:
+		for _, item := range x {
+			collectAuditStrings(item, add)
+		}
+	case map[string]any:
+		for _, item := range x {
+			collectAuditStrings(item, add)
+		}
 	}
 }
 
@@ -346,11 +455,18 @@ func callerSettingsPath(caller Caller) string {
 }
 
 // whitelistHit reports whether the class names a target the person
-// already allowed for every caller: a folder inside the shared roots, or
-// a host that matched a shared rule. The class prefix is what CheckPath
-// and CheckNet computed, so the answer follows the same decision.
-func whitelistHit(class string) bool {
-	return strings.HasPrefix(class, "root:") || strings.HasPrefix(class, "netrule:")
+// already allowed for every caller: a folder inside the shared roots, a
+// host that matched a shared rule, or a third-party MCP server on the
+// shared MCP list. The class prefix is what CheckPath, CheckNet and mcp()
+// computed, so the answer follows the same decision.
+func whitelistHit(class string, s Settings) bool {
+	if strings.HasPrefix(class, "root:") || strings.HasPrefix(class, "netrule:") {
+		return true
+	}
+	if strings.HasPrefix(class, "mcp:") {
+		return s.MCPAllowed(strings.TrimPrefix(class, "mcp:"))
+	}
+	return false
 }
 
 // accessFor returns the caller's access for one kind of resource.
@@ -363,10 +479,13 @@ func (a *Agent) accessFor(s Settings, caller Caller, kind string) AccessMode {
 
 // whitelistFor turns an "always allow" answer into the shared-whitelist
 // entry it implies. A folder outside the allowed roots becomes a root; a
-// network target becomes an allowed host. A target that is already a root
-// or a rule needs no entry.
+// network target becomes an allowed host; a third-party MCP server
+// becomes an allowed server. A target that is already a root, a rule or
+// an allowed server needs no entry.
 func whitelistFor(class string, p Prompt) WhitelistEntry {
 	switch {
+	case strings.HasPrefix(class, "mcp:"):
+		return WhitelistEntry{MCP: strings.TrimSpace(strings.TrimPrefix(class, "mcp:"))}
 	case strings.HasPrefix(class, "path:"):
 		// The entry is the FOLDER, not the file: a root that points at a
 		// file is not a folder, and the next file in that folder would
@@ -389,11 +508,11 @@ func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error 
 	// refused whatever the shared whitelist says. The whitelist says which
 	// resources the person opened; the caller bucket says who may use them.
 	switch req.Op {
-	case OpList, OpCheckRead, OpRead, OpCheckWrite, OpWrite, OpFetch, OpMCP:
+	case OpList, OpCheckRead, OpRead, OpReadText, OpCheckWrite, OpWrite, OpWriteText, OpFetch, OpMCP:
 		if s.FileAccess(string(caller)) == AccessModeDenied {
 			return errCallerDenied(caller, "files")
 		}
-	case OpCheckDial, OpDial:
+	case OpCheckDial, OpDial, OpReachCheck:
 		if s.NetworkAccess(string(caller)) == AccessModeDenied {
 			return errCallerDenied(caller, "local resources")
 		}
@@ -426,11 +545,21 @@ func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error 
 			return errFilesOff
 		}
 		return a.read(ctx, stream, s, req)
+	case OpReadText:
+		if !s.FilesEnabled {
+			return errFilesOff
+		}
+		return a.readText(ctx, stream, s, req)
 	case OpCheckWrite, OpWrite:
 		if !s.FilesEnabled {
 			return errFilesOff
 		}
 		return a.write(ctx, stream, s, req)
+	case OpWriteText:
+		if !s.FilesEnabled {
+			return errFilesOff
+		}
+		return a.writeText(ctx, stream, s, req)
 	case OpFetch:
 		if !s.FilesEnabled {
 			return errFilesOff
@@ -449,6 +578,11 @@ func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error 
 			return errNetOff
 		}
 		return a.dial(ctx, stream, s, req)
+	case OpReachCheck:
+		if !s.NetworkEnabled {
+			return errNetOff
+		}
+		return a.reachCheck(ctx, stream, s, req)
 	case OpMCP:
 		return a.mcp(ctx, stream, s, req)
 	case OpCheckACP, OpACP:
@@ -641,6 +775,94 @@ func (a *Agent) read(ctx context.Context, stream net.Conn, s Settings, req Reque
 	return nil
 }
 
+// readText returns one small UTF-8 text file in the response line. It uses
+// the same folder policy and consent as read; larger or binary files use
+// the streaming read path instead.
+func (a *Agent) readText(ctx context.Context, stream net.Conn, s Settings, req Request) error {
+	d, err := s.CheckPath(req.Path, a.Home, AccessRead)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(d.Resolved)
+	if err != nil {
+		return &Err{Code: CodeNotFound, Message: err.Error()}
+	}
+	if !info.Mode().IsRegular() {
+		return &Err{Code: CodeInvalid, Message: d.Resolved + " is not a regular file (a folder is listed with action=local_list)"}
+	}
+	if info.Size() > MaxTextBytes {
+		return &Err{Code: CodeTooLarge, Message: fmt.Sprintf("%s is %s, above the %d KB small-text limit; use download for larger files", d.Resolved, HumanSize(info.Size()), MaxTextBytes>>10)}
+	}
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "read", Target: d.Resolved, Folder: filepath.Dir(d.Resolved), Remote: req.Remote, Outside: d.Outside, Size: info.Size()}); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(d.Resolved)
+	if err != nil {
+		return &Err{Code: CodeFailed, Message: err.Error()}
+	}
+	if len(raw) > MaxTextBytes {
+		return &Err{Code: CodeTooLarge, Message: fmt.Sprintf("%s grew above the %d KB small-text limit; use download for larger files", d.Resolved, MaxTextBytes>>10)}
+	}
+	if !utf8.Valid(raw) {
+		return &Err{Code: CodeInvalid, Message: d.Resolved + " is not UTF-8 text; use download to copy it as bytes"}
+	}
+	return WriteLine(stream, Response{OK: true, Path: d.Resolved, Name: filepath.Base(d.Resolved), Size: int64(len(raw)), Text: string(raw)})
+}
+
+// writeText saves one small UTF-8 text file under a new name, never
+// overwriting an existing file, with the same folder policy and consent as
+// write.
+func (a *Agent) writeText(ctx context.Context, stream net.Conn, s Settings, req Request) error {
+	folder, err := a.writeFolder(s, req)
+	if err != nil {
+		return err
+	}
+	d, err := s.CheckPath(folder, a.Home, AccessWrite)
+	if err != nil {
+		return err
+	}
+	if info, err := os.Stat(d.Resolved); err != nil || !info.IsDir() {
+		return &Err{Code: CodeInvalid, Message: d.Resolved + " is not a folder"}
+	}
+	name := SafeName(req.Name)
+	if name == "" {
+		return &Err{Code: CodeInvalid, Message: "the file name is empty or invalid"}
+	}
+	if len(req.Text) > MaxTextBytes {
+		return &Err{Code: CodeTooLarge, Message: fmt.Sprintf("the text is %s, above the %d KB limit; use upload for larger files", HumanSize(int64(len(req.Text))), MaxTextBytes>>10)}
+	}
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Folder: d.Resolved, Remote: req.Remote, Outside: d.Outside, Size: int64(len(req.Text))}); err != nil {
+		return err
+	}
+	f, full, err := CreateUnique(d.Resolved, name)
+	if err != nil {
+		return &Err{Code: CodeFailed, Message: err.Error()}
+	}
+	ev := TransferEvent{ID: newID(), BotID: req.BotID, BotName: req.BotName, RunID: req.RunID, Direction: "to_local", Name: filepath.Base(full), LocalPath: full, Remote: req.Remote, Size: int64(len(req.Text)), State: "running"}
+	a.notify(ev)
+	n, werr := io.WriteString(f, req.Text)
+	if serr := f.Sync(); werr == nil {
+		werr = serr
+	}
+	if clerr := f.Close(); werr == nil {
+		werr = clerr
+	}
+	ev.Done = int64(n)
+	if werr != nil || n != len(req.Text) {
+		_ = os.Remove(full)
+		msg := fmt.Sprintf("wrote %s of %s; the partial file was removed", HumanSize(int64(n)), HumanSize(int64(len(req.Text))))
+		if werr != nil {
+			msg += ": " + werr.Error()
+		}
+		ev.State, ev.Error = "failed", msg
+		a.notify(ev)
+		return &Err{Code: CodeFailed, Message: msg}
+	}
+	ev.State = "done"
+	a.notify(ev)
+	return WriteLine(stream, Response{OK: true, Path: full, Name: filepath.Base(full), Size: int64(n)})
+}
+
 func (a *Agent) writeFolder(s Settings, req Request) (string, error) {
 	folder := strings.TrimSpace(req.Path)
 	botFolder := s.BotFolder(req.BotName, req.BotID)
@@ -804,6 +1026,34 @@ func (a *Agent) dial(ctx context.Context, stream net.Conn, s Settings, req Reque
 	ev.State = "closed"
 	a.notify(ev)
 	return nil
+}
+
+// reachCheck answers whether this computer can open a TCP connection to a
+// target. It is a reachability probe for choosing which computer owns an
+// address, not a tunnel: no approval question is asked, but a caller denied
+// network access is refused in handle before it gets here. The connection is
+// closed immediately after a successful connect.
+func (a *Agent) reachCheck(ctx context.Context, stream net.Conn, s Settings, req Request) error {
+	d, err := s.CheckNet(req.Host, req.Port, a.Lookup)
+	if err != nil {
+		return err
+	}
+	dial := a.Dial
+	if dial == nil {
+		dial = func(ctx context.Context, addr string) (net.Conn, error) {
+			var dd net.Dialer
+			return dd.DialContext(ctx, "tcp", addr)
+		}
+	}
+	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	conn, err := dial(dctx, d.Addr)
+	cancel()
+	if err != nil {
+		target := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
+		return &Err{Code: CodeFailed, Message: fmt.Sprintf("this computer could not connect to %s (%s): %v", target, d.Addr, err)}
+	}
+	_ = conn.Close()
+	return WriteLine(stream, Response{OK: true, Addr: d.Addr})
 }
 
 func (a *Agent) notify(ev TransferEvent) {

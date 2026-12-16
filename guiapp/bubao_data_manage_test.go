@@ -159,9 +159,10 @@ func TestBubaoDataCatalogActionsAreAllReachable(t *testing.T) {
 	for _, domain := range BubaoDataCatalog() {
 		for _, action := range domain.Actions {
 			switch action.ID {
-			case "task.list", "task.read", "schedule.list", "config.read", "config.schema",
+			case "task.list", "task.read", "task.progress", "schedule.list", "config.read", "config.schema",
 				"skill.list", "mcp.list", "session.list", "session.read",
-				"session.search", "memory.list", "knowledge.list",
+				"session.search", "session.history.list", "session.history.read",
+				"memory.list", "knowledge.list",
 				"incident.list", "incident.read":
 				continue
 			}

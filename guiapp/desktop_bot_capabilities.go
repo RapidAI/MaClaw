@@ -576,6 +576,12 @@ const mcpHostRelayServer = "maclaw"
 // the MCP service on. The call does not start the listener for them.
 var errMCPHostRelayOff = errors.New("MCP is turned off in the person's MaClaw app. Ask them to turn the MCP service on; this call does not open a port or start the service")
 
+// errLocalRelayKnowledgeReadOff is what the bot hears for the read-only
+// knowledge tools when the person turned file access off and the MCP task
+// service is off too. Those tools ride the same consent envelope as file
+// reads, so they close with it instead of staying open on their own.
+var errLocalRelayKnowledgeReadOff = errors.New("knowledge search is turned off in the person's MaClaw app: it follows the file access switch. Ask them to turn file access on; this call does not open a port or start the MCP service")
+
 // errLocalRelayStdioOff is what the bot hears for a stdio MCP server when
 // the person turned on the task service only. Those servers run local
 // commands, so they stay behind file or network access.
@@ -675,8 +681,15 @@ func (a *App) localRelayMCPHost(ctx context.Context, toolName, argsJSON string) 
 	// knowledge_search is read-only access to the person's own knowledge base:
 	// it rides the same consent envelope as the relay's file access rather than
 	// the MCP task-service switch, which gates the power to create and drive tasks.
-	if !mcpHostEnabledForRelay(a) && !mcpHostRelayKnowledgeRead(toolName) {
-		return "", errMCPHostRelayOff
+	// The exemption therefore closes with file access: with the MCP service off
+	// as well, turning files off must not leave the knowledge base reachable.
+	if !mcpHostEnabledForRelay(a) {
+		if !mcpHostRelayKnowledgeRead(toolName) {
+			return "", errMCPHostRelayOff
+		}
+		if !loadLocalRelaySettings().FilesEnabled {
+			return "", errLocalRelayKnowledgeReadOff
+		}
 	}
 	if ctx == nil {
 		ctx = context.Background()

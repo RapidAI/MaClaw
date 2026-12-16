@@ -40,6 +40,25 @@ CREATE TABLE IF NOT EXISTS bubao_chat_messages (
     briefing_json TEXT,
     PRIMARY KEY(location, position)
 );
+CREATE TABLE IF NOT EXISTS bubao_chat_sessions (
+    session_id TEXT PRIMARY KEY,
+    started_at TEXT NOT NULL DEFAULT '',
+    ended_at TEXT NOT NULL DEFAULT '',
+    message_count INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL DEFAULT '',
+    spoken_keys_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS bubao_chat_session_messages (
+    session_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    report_json TEXT,
+    task_key TEXT NOT NULL DEFAULT '',
+    briefing_json TEXT,
+    PRIMARY KEY(session_id, position)
+);
 `
 
 type bubaoChatStateDatabase struct {

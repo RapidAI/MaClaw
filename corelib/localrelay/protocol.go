@@ -42,6 +42,16 @@ const (
 	OpCheckDial = "check_dial"
 	// OpDial connects to Host:Port; the stream then carries the connection.
 	OpDial = "dial"
+	// OpReachCheck probes whether Host:Port is reachable from this computer
+	// without asking the person: it is a reachability answer for choosing
+	// which computer owns an address, not a tunnel. A caller that is denied
+	// network access is still refused before any connect.
+	OpReachCheck = "reach_check"
+	// OpReadText returns one small text file's contents in Response.Text.
+	OpReadText = "read_text"
+	// OpWriteText saves Request.Text as a new small text file, never
+	// overwriting an existing one.
+	OpWriteText = "write_text"
 	// OpFetch: the computer downloads a file from Hub's file store (URL)
 	// into a folder, with resume. One answer after approval, one when done.
 	OpFetch = "fetch"
@@ -73,11 +83,17 @@ const (
 	CodeExpired  = "expired"
 )
 
-// MaxLine bounds one JSON header line on a stream.
-const MaxLine = 1 << 20
+// MaxLine bounds one JSON header line on a stream. It must hold the
+// worst-case JSON encoding of MaxTextBytes: a control byte becomes a
+// six-byte \\u00XX escape, so a 256 KiB text body can reach about 1.6 MB
+// on the wire before the wrapper fields are added.
+const MaxLine = 2 << 20
 
 // MaxListEntries bounds one folder listing.
 const MaxListEntries = 500
+
+// MaxTextBytes bounds one small text file exchange (read_text/write_text).
+const MaxTextBytes = 256 << 10
 
 // Request is the first line Hub writes on a stream.
 type Request struct {
@@ -118,6 +134,11 @@ type Request struct {
 	KeyPassphrase      string `json:"key_passphrase,omitempty"`
 	RemotePath         string `json:"remote_path,omitempty"`
 	HostKeyFingerprint string `json:"host_key_fingerprint,omitempty"`
+	// Text is the content of a small text file (OpWriteText).
+	Text string `json:"text,omitempty"`
+	// Credential names an SSH login saved on the person's computer (OpLanCopy).
+	// Only the name crosses Hub; the secret stays on the computer.
+	Credential string `json:"credential,omitempty"`
 	// Server, Tool and Args are one stdio MCP call (OpMCP). Args is a JSON object.
 	Server string `json:"server,omitempty"`
 	Tool   string `json:"tool,omitempty"`
@@ -296,7 +317,7 @@ const mcpTextAlwaysFits = (MaxLine - 80) / 6
 func fitMCPText(text string) string {
 	const marker = "\n…truncated"
 	const prefer = 200000
-	if len(text) <= mcpTextAlwaysFits {
+	if len(text) <= prefer && (len(text) <= mcpTextAlwaysFits || mcpTextLineFits(text)) {
 		return text
 	}
 	limit := len(text)

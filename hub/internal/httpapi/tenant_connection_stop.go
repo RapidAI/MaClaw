@@ -5,6 +5,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/hub/internal/chat"
 	"github.com/RapidAI/CodeClaw/hub/internal/device"
+	"github.com/RapidAI/CodeClaw/hub/internal/store"
 	"github.com/RapidAI/CodeClaw/hub/internal/ws"
 )
 
@@ -43,7 +44,10 @@ func (s *tenantConnectionStopper) StopTenantConnections(_ context.Context, tenan
 	if s.notifier != nil {
 		s.notifier.CloseTenant(tenantID)
 	}
-	localRelay.CloseTenant(tenantID)
+	// Relay links are keyed by localRelayKey, which normalizes an empty
+	// tenant to the default one; normalize here too so stopping the
+	// default tenant actually closes its links and grants.
+	localRelay.CloseTenant(store.NormalizeTenantID(tenantID))
 	mobileRealtimeCloseTenant(tenantID)
 }
 

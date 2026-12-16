@@ -12,7 +12,7 @@
 
 链路是完整的：MaClaw GUI 主动向 Hub 建出站 WebSocket → Hub 用 yamux 多路复用 → 请求落到本机 GUI 执行并做权限判断。权限模型分三层：总开关 `FilesEnabled`/`NetworkEnabled` → 调用方三态（`ask`/`full`/`denied`，按 `files`/`network` 分桶）→ 共享白名单（目录 `Roots`、主机 `NetAllow`）。默认 `ask` + 默认根目录只读、`~/MaClaw/<bot>` 可写，方向正确。
 
-三轮 Review 共确认并修复 14 个可复现问题（3.1–3.14），其余风险按优先级列入第 4、5 节。
+六轮 Review 共确认并修复 32 个可复现问题（3.1–3.32），原第 4 节待改进项已在第五轮全部落地。
 
 ## 3. 已实现
 
@@ -103,25 +103,135 @@
 - 修复：把 `writeFolder`、`CheckPath(AccessWrite)` 与目录校验前移到 `CheckNet` 与网络审批之前；保留「先取得远端文件大小、超限不询问写入」的既有顺序与测试契约。
 - 测试：`TestLanCopyRefusesABadLocalDestinationBeforeAskingOrDialing`。
 
-## 4. 待改进项（尚未改代码）
+### 3.15 第三方 MCP「始终允许」未进入共享白名单（授权/白名单，P2）
 
-| 优先级 | 问题 | 位置 | 建议方案 |
-| --- | --- | --- | --- |
-| P1 | `lan_copy` 本地目标校验已前移（3.14），但写入批准仍在远程 `scp -f` 启动之后：用户拒绝写入时远端探测命令已执行；受“先探大小、超限不询问写入”的既有测试契约约束。 | `corelib/localrelay/lan_copy.go` | 若保留大小前置，可在 network 批准后先用 `scp` 头探大小但不创建本地文件，再弹写入批准；或对超限场景改用本地大小上限预告知，并同步调整 `TestLanCopySizeCapBeforeWriteApproval`。 |
-| P2 | `find_host` 复用真实 `OpDial` 探测：ask 档会对每台在线电脑弹授权并真实建立 TCP 连接，多机并发提示且无可取消入口。 | `hub/internal/httpapi/local_relay_handler.go`（reach_check）、`MaClawSrv/desktop_local_relay.go`（localRelayFindHost） | 新增独立 `reach_check` op：只做 TCP 拨号与三态判定，不弹写入/主机会话授权（或聚合成单次确认），保持旧 GUI 向后兼容。 |
-| P2 | 设置界面不统一：MBot「本地访问」仍是 legacy 单权限（ask/full，无 denied，文件与网络共用一档），cloud-agent 已是三态分资源。 | `BotLocalAccessSettingsDialog.tsx`、`guiapp/bot_local_relay.go`（applyLegacyPermission） | 前端提供 files/network 两套三态控制（含 denied），继续双写 `permission` 兼容旧 GUI；补组件测试与 `applyLegacyPermission` 的“未变更桶不覆盖”测试。 |
-| P2 | 设置缓存只用 size+mtime 判定外部改写，同尺寸同时间戳可能漏读。 | `guiapp/bot_local_relay.go`（loadLocalRelaySettingsLocked） | 引入内容哈希或 fsnotify/版本号；在锁内比对。 |
-| P2 | MCP 服务器批准的「始终允许」仅按调用方+bot 记忆，不进入共享白名单；其他调用方需各自确认一次。 | `corelib/localrelay/agent.go`、`guiapp/bot_local_relay.go` | 扩展 `Settings`/`WhitelistEntry` 增加 MCP 服务器白名单并纳入共享列表与设置页展示。 |
-| P3 | Hub 重启会丢失内存中的 grants 与隧道；`ConnDialer` 已自动重铸，但 MBot 的 Python helper 隧道自愈未在单测中覆盖。 | `corelib/localrelay/broker.go`、`MaClawSrv/localrelay_helper/maclaw_relay.py` | 补 helper 断线重铸集成测试；工具结果明确提示隧道已失效需重开。 |
-| P3 | 可观测性不足：缺统一的本地访问审计（谁、何时、哪个目录/主机、结果/拒绝/超时），只有 bot log、`bot_relay_files.json` 与 `Approved`。 | `guiapp/bot_relay_files`、Hub 中继 | 在 Hub/本机增加审计事件并在 owner 面板展示。 |
-| P3 | `lan_copy` 的 SSH 密码/私钥随请求体经 Hub 转发（不落盘不记日志）。 | `hub/internal/httpapi/local_relay_handler.go`、`guiapp` | 改为引用本机保存的凭据或一次性密钥代理，避免明文跨 Hub。 |
-| P3 | 文件能力只有 list/upload/download（整文件传输），没有受控的小文本 read/write/edit；小文件交互成本高。 | `MaClawSrv/desktop_local_relay.go`、`corelib/localrelay/agent.go` | 增加大小上限的 `read_text`/`write_text`（沿用同一权限/审批/不覆盖策略），在工具描述中区分用途。 |
+- 问题：3.5 引入的第三方 MCP 审批把「始终允许」只按 `caller|bot|class` 记入 `Approved`；同机其他调用方（另一个 MBot 或云端 Agent）使用同一 MCP 服务器仍要各自确认，与目录/主机「一次允许、共享生效」的模型不一致。
+- 修复：`corelib/localrelay/policy.go` 的 `Settings` 新增 `MCPAllow []string`（`mcp_allow`，`Normalize` 去重、大小写不敏感比较）与 `WhitelistEntry.MCP`，新增 `Settings.MCPAllowed(server)`；`agent.go` 的 `whitelistFor` 为 `mcp:<server>` 产出 `MCP` 条目，`whitelistHit(class, s)` 命中共享 MCP 列表时不再询问（锁内 fresh 复查同样生效）；caller 为 denied 仍在 `handle` 先被拒绝。`guiapp/bot_local_relay.go` 的 `rememberLocalRelayApproval` 持久化 `MCPAllow`，`cloneLocalRelaySettings` 克隆该字段；新增 `foldMCPAllowForSave`：旧版设置负载不带 `mcp_allow` 时保留现有列表，设置页「全部清除」（`approved` 为空）时一并清空 MCP 允许列表，显式传入 `mcp_allow` 仍以负载为准。前端 `botLocalAccess.ts` 补充可选字段类型。
+- 测试：`TestAlwaysAllowThirdPartyMCPJoinsTheSharedWhitelist`（`corelib/localrelay/approval_folder_test.go`）、`TestRememberLocalRelayApprovalSharesAnAllowedMCPServer`、`TestSaveKeepsTheSharedMCPListUnlessThePersonForgetsIt`（`guiapp/bot_local_relay_cloud_test.go`）。
+
+### 3.16 知识库只读豁免未受文件访问总开关约束（授权，P2）
+
+- 问题：`localRelayMCPHost` 在 MCP 任务服务关闭时对 `knowledge_search` / `data_ontology_*` 放行（只读、沿用文件访问的同意信封），但只判断了工具名，没有检查 `FilesEnabled`；用户关掉「本机文件」且 MCP 服务也关闭时，知识库仍对云端可达。
+- 修复：`guiapp/desktop_bot_capabilities.go` 在 MCP 服务关闭分支中要求 `loadLocalRelaySettings().FilesEnabled`，否则返回新错误 `errLocalRelayKnowledgeReadOff`（提示知识库搜索随文件访问开关关闭，不会自动开端口或启动 MCP 服务）；MCP 服务开启时的行为不变，任务类工具仍由 MCP 服务开关控制。
+- 测试：`TestLocalKnowledgeReadClosesWithFileAccess`（`guiapp/desktop_bot_local_mcp_test.go`）；并把两个已有用例改为使用 `withLocalRelayDataDir` 隔离设置文件、将旧断言收窄为“未被 MCP/文件开关拒绝”。
+
+### 3.17 Hub 关闭租户时未归一化默认租户（一致性，P3）
+
+- 问题：中继链接/授权键由 `localRelayKey` 用 `store.NormalizeTenantID`（空租户归一为 `default`），但 `StopTenantConnections` 直接调用 `localRelay.CloseTenant(tenantID)`，用原始空串前缀匹配不到默认租户的链接与 grant。
+- 修复：`hub/internal/httpapi/tenant_connection_stop.go` 关闭中继时改传 `store.NormalizeTenantID(tenantID)`。
+- 测试：`TestStopTenantConnectionsClosesTheDefaultTenantsRelayGrants`（`hub/internal/httpapi/tenant_connection_stop_test.go`）。
+### 3.18 lan_copy 先探测大小并先取得写入批准，再启动远端传输（安全/体验，P1）
+
+- 问题：3.14 把本地目标校验前移，但写入批准仍在 `scp -f` 启动之后：用户拒绝写入时远端传输命令已经执行。
+- 修复：`corelib/localrelay/lan_copy.go` 新增 `probeLanFileSize`（独立 SSH 会话执行固定命令 `wc -c < <quoted path>`）。顺序改为：本地目标校验 → `CheckNet` + 网络批准 → 预探测大小（超 `MaxBytes` 直接返回 `too_large`，不弹写入批准）→ 写入批准（提示真实大小）→ `startLanPull`（scp，cat 回退）→ 再检查大小防变更 → 创建文件并复制。远端传输命令只在写入批准后启动。
+- 测试：更新 `TestLanCopyThroughGUI`、`TestLanCopyCatFallback` 的命令序列断言；新增 `TestLanCopyWriteRefusalNeverStartsTheTransferCommand`（拒绝写入时仅有 `wc -c <`，无 scp/cat，无本地文件）；`TestLanCopySizeCapBeforeWriteApproval` 保持仅 1 次网络提示且不询问写入。
+
+### 3.19 独立 reach_check 探测不触发授权弹窗（授权/体验，P2）
+
+- 问题：`find_host` 复用真实 `OpDial`，ask 档会为每台在线电脑弹授权并建立主机会话连接。
+- 修复：`protocol.go` 新增 `OpReachCheck`；`agent.go` 的 `reachCheck` 只做 `CheckNet` + TCP 拨号（成功即关闭）并返回 `addr`，不调用 `approve`；caller 为 denied 或 `NetworkEnabled=false` 仍在 `handle` 拒绝。Hub `reach_check` 改用 `OpReachCheck`，遇到旧 GUI 返回 `invalid/unknown request` 时回退 `OpDial` 保持兼容。
+- 测试：`TestReachCheckDoesNotAskThePerson`（corelib，含 denied、网络关闭、拨号失败）；`TestLocalRelayReachCheckAndTextOps`（Hub，验证无弹窗及三态路径）。
+
+### 3.20 本地访问设置页 MBot 三态（files/network，含 denied）（授权/一致性，P2）
+
+- 问题：MBot 设置页仍是 legacy 单权限 ask/full，无 denied，文件与网络共用一档；保存合并逻辑在未改动时也可能覆盖三态桶。
+- 修复：`guiapp/bot_local_relay.go` 重写 `foldLegacyPermissionForSave`：负载中的 `callers.mbot` 与当前值不同时视为显式三态编辑并优先；否则仅当 legacy `permission` 相对当前值真实变化时应用（旧对话框 full↔ask 仍可用）；否则保留当前 MBot 桶（含 denied），其他调用方桶保持不变；`permission` 继续双写兼容旧 GUI。前端设置对话框改为 files 与 network 两套 ask/full/denied 单选组，保存时写入 `callers.mbot` 与派生的 `permission`。
+- 测试：`TestMBotThreeStateBucketEditAndLegacyFold`（guiapp）；`BotLocalAccessSettingsDialog.test.tsx` 重写为 6 个用例覆盖默认 ask、双 full、denied+其他调用方保留、MCP 移除、清空与凭据。
+
+### 3.21 设置缓存改为内容哈希（可靠性，P2）
+
+- 问题：`loadLocalRelaySettingsLocked` 只用 size+mtime 判定外部改写，同尺寸同时间戳写入会漏读。
+- 修复：`guiapp/bot_local_relay.go` 改为每次读取文件后以 SHA-256 内容哈希比对缓存，变化才重新解析并缓存；`saveLocalRelaySettingsLocked` 写后以写入字节哈希更新缓存，缺失文件缓存保留。
+- 测试：`TestLocalRelaySettingsCacheSeesSameSizeSameMtimeRewrite`；既有 `TestLocalRelaySettingsCacheIgnoresCallerEditsAndSeesAnExternalRewrite` 继续通过。
+
+### 3.22 MCP 允许列表设置页展示与逐项移除（功能，P3）
+
+- 问题：`mcp_allow` 已进入共享白名单，但设置页只能在「全部清除」时一起清空。
+- 修复：`BotLocalAccessSettingsDialog.tsx` 展示已允许的 MCP 服务器（chip 列表）与逐项移除按钮，保存时携带 `mcp_allow`；「全部清除」同时清空 `approved` 与 `mcp_allow`。
+- 测试：`BotLocalAccessSettingsDialog.test.tsx` 的移除单服务器与全部清除用例。
+
+### 3.23 Hub 重启后授权/隧道失效提示（体验，P3）
+
+- 问题：Hub 内存 grants 在重启后丢失；`ConnDialer` 已有自动重铸，但工具结果未明确提示重新打开隧道。
+- 修复：`ConnDialer` 的自动重铸由既有 `TestConnDialerRemintsAnExpiredGrantAndConnectsAgain`、`TestTheProxyRemintsAnExpiredGrant` 覆盖；`MaClawSrv/desktop_local_relay.go` 对 `CodeExpired` 追加“re-open it with action=tunnel_open or action=socks_open”提示；`maclaw_relay.py` 在授权过期时写入 `code=expired` 与重开说明。
+- 测试：`TestLocalRelayExpiredGrantTellsToReopen`（MaClawSrv）。说明：Python helper 的 POSIX 集成 rig 在 Windows 下按既有原因跳过，未在本机运行。
+
+### 3.24 统一本地访问审计（可观测性，P3）
+
+- 问题：缺统一的本机/Hub 本地访问审计。
+- 修复：`corelib/localrelay/agent.go` 新增 `AuditEvent` 与 `Agent.Audit` 钩子，`ServeStream` 在请求结束后上报操作、调用方、bot、目标路径/主机、结果码、耗时与截断错误，不含 Password/PrivateKey/Args/Text。`guiapp/bot_local_access_audit.go` 写本机 JSONL（0600、原子写、保留最近 500 条）；`BotLocalAccessState` 增加 `audit`（最近 50 条）并在设置对话框展示；Hub `serveLocalRelayOp` 输出 `[local-relay-audit]` 日志行（不含请求体与凭据）。
+- 测试：`TestAuditEventRecordsRequestWithoutSecrets`（corelib）、`TestLocalRelayAuditRecordsAndTrims`（guiapp）、前端审计展示用例。
+
+### 3.25 lan_copy 使用本机保存的 SSH 凭据引用（安全，P3）
+
+- 问题：`lan_copy` 的密码/私钥原先随请求体经 Hub 转发。
+- 修复：`protocol.go` 增加 `Request.Credential`；`agent.go` 增加 `Agent.Credential` 钩子与 `SSHCredential`，`lanCopy` 按名称解析本机保存的登录（明文 password/private_key 兼容保留）。`guiapp/bot_local_access_credentials.go` 以 0600 原子写保存本机 `bot_local_access_credentials.json`，提供保存/删除/按名解析与只含名称/用户的视图；`startLocalRelay` 注入解析钩子；新增 Wails 方法 `SaveBotLocalAccessCredential`/`DeleteBotLocalAccessCredential` 与设置页凭据增删 UI。Hub 转发 `credential` 字段；MaClawSrv `local_computer` 工具新增 `credential` 参数（与 password/private_key 互斥），仅发送凭据名称。
+- 测试：`TestLanCopyUsesASavedCredentialReference`（corelib）、`TestLocalRelayCredentialsStayOnComputerAndResolveByName`（guiapp）、`TestLocalRelayLANCopyUsesSavedCredentialName`（MaClawSrv）、前端凭据增删用例。
+
+### 3.26 受控小文本 read_text / write_text（功能，P3）
+
+- 问题：文件能力只有整文件 upload/download，小文本读写交互成本高。
+- 修复：`protocol.go` 新增 `OpReadText`/`OpWriteText`、`MaxTextBytes=256KB`、`Request.Text`；`agent.go` 实现 `readText`（CheckPath 读权限、regular file、UTF-8 校验、大小上限、沿用 read 审批）与 `writeText`（writeFolder/CheckPath 写权限、`SafeName`、大小上限、沿用 write 审批、`CreateUnique` 不覆盖、失败删除半成品）。Hub 新增 `read_text`/`write_text` 路由并将请求体上限提高到 2 MB 以容纳 JSON 转义；MaClawSrv 新增两个 action、schema `text` 参数与工具说明（大文件仍用 upload/download）。
+- 测试：`TestReadTextAndWriteTextUseTheFilePolicy`（corelib）、`TestLocalRelayReachCheckAndTextOps`（Hub）、`TestLocalRelayReadWriteTextRoutes` 与 schema 用例（MaClawSrv）。
+
+### 3.27 256 KB 文本最坏 JSON 转义超出 1 MB 行上限（协议，P1）
+
+- 问题：`MaxLine = 1 MB` 而 `MaxTextBytes = 256 KB`；控制字符按 JSON 转义为 6 字节 `\u00XX`，256 KB 最坏约 1.57 MB，`WriteLine` 会报 `header line is too long`，`read_text`/`write_text` 在最坏内容下无法完成。
+- 修复：`corelib/localrelay/protocol.go` 将 `MaxLine` 提高到 `2 << 20`；同时修正 `fitMCPText`：`mcpTextAlwaysFits` 随 `MaxLine` 增大后会越过 200000 字节的优先截断阈值，改为只在 `len(text) <= prefer` 时才走“总能放下”的快速放行，避免超过 200 KB 的 MCP 结果不再截断。
+- 测试：`TestWorstCaseJSONEscapingFitsTheRelayLine`（Response/Request 塞满 256 KB 控制字符仍可写行）、更新 `TestFitMCPTextStaysInsideTheRelayLine`。
+
+### 3.28 审计错误字段未脱敏（安全，P1）
+
+- 问题：`ServeStream` 把 `err.Error()` 截断后直接写审计；MCP 工具错误可能回显 `req.Args`（例如 SSH 密码），请求级 Password/PrivateKey/KeyPassphrase 也可能随错误进入本机 JSONL 与设置页。
+- 修复：`corelib/localrelay/agent.go` 的 `auditErrorText(req, err)` 先用 `RedactSecret` 对 Password/PrivateKey/KeyPassphrase 与 `Args` 内所有字符串值（递归数组/对象；非 JSON 则整体）脱敏，再折叠空白并截断 240 字符；新增 `collectAuditStrings` 递归收集。
+- 测试：`TestAuditErrorRedactsSecretsEchoedByATool`（嵌套 Args 回显、请求级密钥、含 JSON 转义字符的密文）。
+
+### 3.29 Hub 审计日志缺少操作目标（可观测性，P3）
+
+- 问题：`[local-relay-audit]` 只有 op/caller/bot/machine/code/ms，无法看出访问了哪个路径、主机或工具。
+- 修复：`hub/internal/httpapi/local_relay_handler.go` 的 `serveLocalRelayOp` defer 增加 `path=%q host=%q port=%d server=%q tool=%q`（`path` 为空时回退 `remote_path`）；仍不记录请求体、凭据、password、args、text。
+- 测试：由既有 Hub `TestLocalRelay*` 用例覆盖该 defer 路径（未新增日志捕获测试）。
+
+### 3.30 过期提示对所有 op 都建议重开隧道（体验，P3）
+
+- 问题：`localRelayCall` 对任何 `CodeExpired` 都提示 `action=tunnel_open/socks_open`，但文件/文本等 op 不涉及隧道，提示会误导模型。
+- 修复：`MaClawSrv/desktop_local_relay.go` 仅对 `grant_forward`/`grant_socks` 保留重开隧道提示，其余 op 改为 `retry the action`。
+- 测试：扩展 `TestLocalRelayExpiredGrantTellsToReopen`，断言非隧道 op 提示重试且不含 `tunnel_open`。
+
+### 3.31 凭据引用未清空请求中的旧明文密钥（安全，P2）
+
+- 问题：`credentialFor` 只在保存的凭据字段非空时覆盖；若请求同时携带旧的明文 password/private_key/key_passphrase，而保存凭据对应字段为空（例如仅密钥登录），旧明文会残留到 SSH 拨号。
+- 修复：`corelib/localrelay/lan_copy.go` 解析命名凭据后无条件用保存值覆盖 `Password`/`PrivateKey`/`KeyPassphrase`，`User` 仍只在请求为空时填充。
+- 测试：`TestCredentialReferenceClearsStalePlaintextSecrets`。
+
+### 3.32 lan_copy 大小预探测混入 stderr 与目录识别（可靠性，P2）
+
+- 问题：`probeLanFileSize` 使用 `CombinedOutput`，stderr 的警告/登录横幅会混入 `wc -c` 输出导致解析失败；远端路径是目录时只返回通用失败。
+- 修复：`corelib/localrelay/lan_copy.go` 改用 `session.Stdout`/`session.Stderr` 分离捕获，仅解析 stdout；识别 stderr 中的 `is a directory` 返回 `CodeInvalid`（`folder, not a file`），其余保持 not_found/failed 分类。
+- 测试：`TestLanCopyProbeKeepsStderrOutOfTheSize`、`TestLanCopyProbeReportsADirectoryAsInvalid`。
+
+## 4. 原待改进项（已全部落地）
+
+第五轮把原 9 项（1 个 P1、3 个 P2、5 个 P3）全部实现并补测试：
+
+| 优先级 | 原问题 | 落地条目 |
+| --- | --- | --- |
+| P1 | `lan_copy` 写入批准晚于远端 `scp -f` 启动 | 3.18：先 `wc -c` 预探测并拒绝超限，再写入批准，后启动传输命令 |
+| P2 | `find_host` 复用 `OpDial` 会弹授权 | 3.19：独立 `reach_check` op，不弹授权；旧 GUI 回退 `OpDial` |
+| P2 | MBot 设置页缺少 files/network 三态与 denied | 3.20：前端双三态控件 + 后端 `foldLegacyPermissionForSave` 合并规则 |
+| P2 | 设置缓存只看 size+mtime | 3.21：SHA-256 内容哈希缓存 |
+| P3 | MCP 允许列表无展示/移除入口 | 3.22：设置页 chip 列表 + 逐项移除，清除时一并清空 |
+| P3 | Hub 重启后隧道失效提示/helper 说明不足 | 3.23：工具与 helper 明确提示 `tunnel_open`/`socks_open` 重开；ConnDialer 重铸已有测试 |
+| P3 | 缺统一本地访问审计 | 3.24：`Agent.Audit` + 本机 JSONL/设置页列表 + Hub `[local-relay-audit]` 日志 |
+| P3 | `lan_copy` SSH 密钥明文跨 Hub | 3.25：本机凭据库按名称引用 + 设置页凭据管理 + Hub/MaClawSrv `credential` 参数 |
+| P3 | 缺受控小文本读写 | 3.26：`read_text`/`write_text`（256 KB、UTF-8、不覆盖、沿用审批） |
 
 ## 5. 分阶段实施计划
 
-1. **已完成（三轮，3.1–3.14）**：中继目标校验、close 作用域、只读根写升级、弹窗释放按调用方隔离、caller 化授权键、MCP 服务器授权、`lan_copy` 主机密钥 TOFU、`writeFolder` 链接越界、denied summary 裁剪与 full 提示；以及写审批目录白名单、Pipe 原子计数、status denied 判定、旧对话框不降级 denied、`lan_copy` 目标预校验。
-2. **下一阶段（P1/P2）**：继续评估 `lan_copy` 写入批准与远端探测顺序；若确认需要，落独立 `reach_check` op；统一本地访问设置 UI（三态、文件/网络分离、denied）；设置缓存加固；MCP 共享白名单。验收：前端 vitest 组件测试 + Go 单测 + 手工走一遍 MBot 与 cloud-agent 的 ask/full/denied 场景。
-3. **阶段三（P3）**：隧道自愈集成测试与提示、统一审计视图、LAN SSH 凭据引用化、受控小文本文件动作。
+1. **已完成（前四轮，3.1–3.17）**：中继目标校验、close 作用域、只读根写升级、弹窗释放按调用方隔离、caller 化授权键、MCP 服务器授权、`lan_copy` 主机密钥 TOFU、`writeFolder` 链接越界、denied summary 裁剪与 full 提示；写审批目录白名单、Pipe 原子计数、status denied 判定、旧对话框不降级 denied、`lan_copy` 目标预校验；MCP 共享白名单、知识库只读随文件总开关关闭、Hub 关闭租户键归一化。
+2. **已完成（第五轮，3.18–3.26）**：`lan_copy` 预探测与写审批顺序、独立 `reach_check`、MBot 三态设置 UI 与保存合并、内容哈希缓存、MCP 允许列表设置页、Hub 重启失效提示、统一审计、SSH 凭据本机引用、受控 `read_text`/`write_text`。
+3. **已完成（第六轮，3.27–3.32）**：2 MB 协议行上限与 MCP 截断阈值、审计错误脱敏、Hub 审计目标字段、过期提示按 op 区分、凭据引用清空旧明文密钥、`lan_copy` 预探测 stderr 分离与目录识别。
+4. **后续可选观察点**：Python helper 的 POSIX 集成 rig 在 Windows 单测中按既有原因跳过，建议在 Linux 容器环境补一次真实 Hub 重启后的 helper 过期重开演练；其余原计划项全部完成。
 
 ## 6. 验证记录
 
@@ -130,4 +240,7 @@
 - `go test ./MaClawSrv -run "TestLocalRelay" -count=1`：通过（含本轮新增 2 个 status 用例）
 - `go test ./guiapp/ -run "TestLegacySaveKeepsTheMBotDeniedBucket|TestRememberLocalRelayHostKey|TestSettleLocalRelayPrompts|TestRememberLocalRelayApproval|TestSaveLocalRelaySettingsKeepsTheLegacyPermission|TestTheLegacyDialogCanGoBackToAsk|TestLocalRelaySettingsCache|TestLocalRelayRetryWait" -count=1`：通过（第一轮 10 个用例 + 本轮 1 个用例）
 - `guiapp/frontend` 下 `node node_modules/vitest/vitest.mjs --run components/bots/BotLocalAccessPrompt.test.tsx`：3 个用例通过
-- 未运行：`guiapp` 全量、Hub 全量、前端全量 vitest；工作区同时存在其他未提交改动，全量结果不具代表性。
+- 第 4 轮：`go test ./corelib/localrelay/ -count=1` 通过（含 `TestAlwaysAllowThirdPartyMCPJoinsTheSharedWhitelist`）；`go test ./hub/internal/httpapi/ -run "TestStopTenantConnections|TestMobileRealtime|TestLocalRelay" -count=1` 通过（含 `TestStopTenantConnectionsClosesTheDefaultTenantsRelayGrants`）；`go test ./MaClawSrv -run "TestLocalRelay" -count=1` 通过；`go test ./guiapp -run "TestLocalKnowledgeReadClosesWithFileAccess|TestLocalKnowledgeSearchBypassesTheMCPServiceSwitch|TestLocalRelayMCPHostStaysOffUntilTheServiceIsEnabled|TestLocalRelayMCPKeepsOtherServersClosedWithoutFileAccess|TestRememberLocalRelayApprovalSharesAnAllowedMCPServer|TestSaveKeepsTheSharedMCPListUnlessThePersonForgetsIt|TestRememberLocalRelayApproval|TestLegacySaveKeepsTheMBotDeniedBucket" -count=1` 通过；`TestOntologySurfaceManagedTurnListsCheckAndAskOnly` 通过；`guiapp/frontend` 下 `node node_modules/vitest/vitest.mjs --run components/bots/BotLocalAccessPrompt.test.tsx` 3 个用例通过。
+- 第 5 轮：`go test ./corelib/localrelay/ -count=1` 通过（含 `TestReachCheckDoesNotAskThePerson`、`TestReadTextAndWriteTextUseTheFilePolicy`、`TestAuditEventRecordsRequestWithoutSecrets`、`TestLanCopyWriteRefusalNeverStartsTheTransferCommand`、`TestLanCopyUsesASavedCredentialReference`）；`go test ./hub/internal/httpapi/ -run "TestLocalRelay|TestWireLocalRelay|TestStopTenantConnections" -count=1` 通过（含 `TestLocalRelayReachCheckAndTextOps`）；`go test ./MaClawSrv -run "TestLocalRelay" -count=1` 通过（含文本读写、凭据引用与过期重开提示用例）；`go test ./guiapp -run "TestMBotThreeStateBucketEditAndLegacyFold|TestLocalRelaySettingsCacheSeesSameSizeSameMtimeRewrite|TestLocalRelayAuditRecordsAndTrims|TestLocalRelayCredentialsStayOnComputerAndResolveByName|TestLegacySaveKeepsTheMBotDeniedBucket|TestTheLegacyDialogCanGoBackToAsk|TestLocalRelaySettingsCacheIgnoresCallerEditsAndSeesAnExternalRewrite|TestRememberLocalRelayApprovalSharesAnAllowedMCPServer|TestSaveKeepsTheSharedMCPListUnlessThePersonForgetsIt" -count=1` 通过；`guiapp/frontend` 下 `node node_modules/vitest/vitest.mjs --run components/bots/BotLocalAccessSettingsDialog.test.tsx` 6 个用例通过。
+- 第 6 轮：`go test ./corelib/localrelay/ -count=1` 通过（含 `TestWorstCaseJSONEscapingFitsTheRelayLine`、`TestAuditErrorRedactsSecretsEchoedByATool`、`TestCredentialReferenceClearsStalePlaintextSecrets`、`TestLanCopyProbeKeepsStderrOutOfTheSize`、`TestLanCopyProbeReportsADirectoryAsInvalid`、更新后的 `TestFitMCPTextStaysInsideTheRelayLine`）；`go test ./hub/internal/httpapi/ -run "TestLocalRelay|TestWireLocalRelay|TestStopTenantConnections" -count=1` 通过；`go test ./MaClawSrv -run "TestLocalRelay" -count=1` 通过（含过期提示分 op 断言）。`go test ./guiapp -run "TestMBotThreeStateBucketEditAndLegacyFold|TestLocalRelaySettingsCacheSeesSameSizeSameMtimeRewrite|TestLocalRelayAuditRecordsAndTrims|TestLocalRelayCredentialsStayOnComputerAndResolveByName" -count=1` 通过（首次尝试被工作区其他未提交改动 `guiapp/security_firewall.go:143` 的 `mandatoryConfirmDecision` 未定义短暂阻断，并发修复后已通过，未修改他人文件）。
+- 未运行：`guiapp` 全量、Hub 全量、前端全量 vitest；工作区同时存在其他未提交改动，全量结果不具代表性；Python helper 的 POSIX 集成 rig 在 Windows 下跳过。

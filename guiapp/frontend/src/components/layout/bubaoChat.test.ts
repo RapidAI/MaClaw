@@ -5,13 +5,18 @@ import {
     bubaoChatHydrationSettledForTests,
     bubaoChatSignature,
     clearBubaoChat,
+    deleteBubaoChatSession,
     getBubaoArchivedCount,
     getBubaoArchivedMessages,
     getBubaoChatCleared,
     getBubaoChatMessages,
     getBubaoUserPromptRows,
     hydrateBubaoChatFromBackend,
+    listBubaoChatSessions,
+    loadBubaoChatSession,
+    newBubaoChatSession,
     resetBubaoChatForTests,
+    resumeBubaoChatSession,
     setBubaoChatPersistBridgeForTests,
     updateBubaoChatMessage,
     upsertBubaoChatReport,
@@ -387,5 +392,92 @@ describe('bubaoChat 用户原话行（输入区召回源）', () => {
         expect(second.map((row) => row.text)).toEqual(['a', 'b']);
         clearBubaoChat();
         expect(getBubaoUserPromptRows()).toEqual([]);
+    });
+});
+
+
+describe('bubaoChat 历史场次（P0-2）', () => {
+    const blank: BubaoChatPersistedState = { messages: [], archived: [], spokenKeys: [], cleared: false, lastSeq: 0 };
+
+    beforeEach(() => {
+        resetBubaoChatForTests();
+    });
+
+    it('启动水合前先把上一场快照进历史表', async () => {
+        const rotate = vi.fn(async () => ({ session_id: 'chat-old', archived: true }));
+        setBubaoChatPersistBridgeForTests({ load: async () => blank, save: async () => {}, rotate });
+        hydrateBubaoChatFromBackend();
+        await vi.waitFor(() => expect(rotate).toHaveBeenCalledWith('startup'));
+    });
+
+    it('新开一场：当前场先留档，再清屏落新存档；任务板不在这个 store 里', async () => {
+        const calls: string[] = [];
+        const saved: BubaoChatPersistedState[] = [];
+        const rotate = vi.fn(async (reason: string) => {
+            calls.push(`rotate:${reason}`);
+            return { session_id: 'chat-current', archived: true };
+        });
+        setBubaoChatPersistBridgeForTests({
+            load: async () => blank,
+            save: async (state) => { calls.push('save'); saved.push(state); },
+            rotate,
+        });
+        hydrateBubaoChatFromBackend();
+        await vi.waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+        appendBubaoChatMessage('user', '正在聊的这一场');
+        const pending = newBubaoChatSession();
+        // 界面清空是同步的。
+        expect(getBubaoChatMessages()).toEqual([]);
+        await pending;
+        await vi.waitFor(() => expect(rotate).toHaveBeenCalledWith('new'));
+        expect(calls.indexOf('rotate:new')).toBeGreaterThanOrEqual(0);
+        await vi.waitFor(() => expect(saved.length).toBeGreaterThan(0));
+        const last = saved[saved.length - 1];
+        expect(last?.messages).toEqual([]);
+        expect(last?.cleared).toBe(true);
+    });
+
+    it('接着这场聊：复制为新场次（新 id 续增）、跳过画像卡、导入去重键', async () => {
+        const saved: BubaoChatPersistedState[] = [];
+        setBubaoChatPersistBridgeForTests({
+            load: async () => blank,
+            save: async (state) => { saved.push(state); },
+        });
+        hydrateBubaoChatFromBackend();
+        await vi.waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+        appendBubaoChatMessage('user', '上一场的问题');
+        const lastId = getBubaoChatMessages().slice(-1)[0]!.id;
+
+        const resumed = resumeBubaoChatSession({
+            session_id: 'chat-old',
+            messages: [
+                { id: 1, role: 'user', text: '上一场的问题' },
+                { id: 2, role: 'assistant', text: '上一场的回答', report: { reason: 'completed', key: 'run-old|completed', projectPath: 'D:/tasks/x', name: '旧任务' } },
+                { id: 3, role: 'assistant', text: '早上好', briefing: { key: 'brief', greeting: '早上好', suggestions: [] } as never },
+            ],
+            spoken_keys: ['run-old|completed', 'run-other|failed'],
+        });
+        expect(resumed).toBe(true);
+        const live = getBubaoChatMessages();
+        expect(live.length).toBe(2);
+        expect(live[0]?.text).toBe('上一场的问题');
+        expect(live[0]?.id).toBeGreaterThan(lastId);
+        expect(live[1]?.id).toBe(live[0]!.id + 1);
+        expect(live.some((row) => row.briefing)).toBe(false);
+        // 已说过的汇报补发不复活：去重键已经进了名册。
+        expect(upsertBubaoChatReport({ reason: 'completed', key: 'run-other|failed', projectPath: 'D:/tasks/y', name: '别的' }, '旧汇报')).toBe(-1);
+        await vi.waitFor(() => expect(saved.length).toBeGreaterThan(0));
+    });
+
+    it('历史列表/全文/删除走桥接；空列表不报错', async () => {
+        const listSessions = vi.fn(async () => [{ session_id: 'chat-1', message_count: 2, ended_at: '2026-12-15T10:00:00Z' }]);
+        const loadSession = vi.fn(async (id: string) => ({ session_id: id, messages: [{ id: 1, role: 'user' as const, text: 'hi' }] }));
+        const deleteSession = vi.fn(async () => {});
+        setBubaoChatPersistBridgeForTests({ load: async () => blank, save: async () => {}, listSessions, loadSession, deleteSession });
+        expect(await listBubaoChatSessions()).toHaveLength(1);
+        expect((await loadBubaoChatSession('chat-1'))?.messages[0]?.text).toBe('hi');
+        expect(await deleteBubaoChatSession('chat-1')).toBe(true);
+        expect(deleteSession).toHaveBeenCalledWith('chat-1');
+        expect(await loadBubaoChatSession('')).toBeNull();
     });
 });

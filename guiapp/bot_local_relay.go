@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,10 +34,12 @@ const (
 
 // BotLocalAccessState is what the settings tab shows.
 type BotLocalAccessState struct {
-	Settings  localrelay.Settings `json:"settings"`
-	Connected bool                `json:"connected"`
-	Home      string              `json:"home"`
-	LinkError string              `json:"link_error,omitempty"`
+	Settings    localrelay.Settings        `json:"settings"`
+	Connected   bool                       `json:"connected"`
+	Home        string                     `json:"home"`
+	LinkError   string                     `json:"link_error,omitempty"`
+	Audit       []LocalRelayAuditEntry     `json:"audit,omitempty"`
+	Credentials []LocalRelayCredentialView `json:"credentials,omitempty"`
 }
 
 type localRelayRuntime struct {
@@ -59,15 +62,16 @@ var localRelayState localRelayRuntime
 // localRelaySettingsMu guards the settings file and its parsed cache.
 var localRelaySettingsMu sync.Mutex
 
-// localRelaySettingsCache is the last policy whose path, size, and
-// modification time still match. The relay loop reads this every tick.
-// Callers receive a copy, so an approval can append without growing the cache.
+// localRelaySettingsCache is the last policy whose path and content hash
+// still match. The relay loop reads this every tick, so the file is read
+// and hashed on every load; a same-size, same-mtime rewrite cannot hide a
+// changed file. Callers receive a copy, so an approval can append without
+// growing the cache.
 var localRelaySettingsCache struct {
 	valid   bool
 	missing bool
 	path    string
-	modTime time.Time
-	size    int64
+	sum     [32]byte
 	value   localrelay.Settings
 }
 
@@ -89,9 +93,9 @@ func loadLocalRelaySettings() localrelay.Settings {
 
 func loadLocalRelaySettingsLocked() localrelay.Settings {
 	p := localRelaySettingsPath()
-	info, statErr := os.Stat(p)
-	if statErr != nil {
-		if os.IsNotExist(statErr) {
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
 			if localRelaySettingsCache.valid && localRelaySettingsCache.missing && localRelaySettingsCache.path == p {
 				return cloneLocalRelaySettings(localRelaySettingsCache.value)
 			}
@@ -99,21 +103,17 @@ func loadLocalRelaySettingsLocked() localrelay.Settings {
 			localRelaySettingsCache.valid = true
 			localRelaySettingsCache.missing = true
 			localRelaySettingsCache.path = p
-			localRelaySettingsCache.modTime = time.Time{}
-			localRelaySettingsCache.size = 0
+			localRelaySettingsCache.sum = [32]byte{}
 			localRelaySettingsCache.value = cloneLocalRelaySettings(s)
 			return cloneLocalRelaySettings(s)
 		}
-		return localrelay.DefaultSettings(localRelayHome()).Normalize()
-	}
-	if localRelaySettingsCache.valid && !localRelaySettingsCache.missing && localRelaySettingsCache.path == p &&
-		localRelaySettingsCache.size == info.Size() && localRelaySettingsCache.modTime.Equal(info.ModTime()) {
-		return cloneLocalRelaySettings(localRelaySettingsCache.value)
-	}
-	raw, err := os.ReadFile(p)
-	if err != nil {
 		localRelaySettingsCache.valid = false
 		return localrelay.DefaultSettings(localRelayHome()).Normalize()
+	}
+	sum := sha256.Sum256(raw)
+	if localRelaySettingsCache.valid && !localRelaySettingsCache.missing && localRelaySettingsCache.path == p &&
+		localRelaySettingsCache.sum == sum {
+		return cloneLocalRelaySettings(localRelaySettingsCache.value)
 	}
 	var s localrelay.Settings
 	if json.Unmarshal(raw, &s) != nil {
@@ -122,16 +122,11 @@ func loadLocalRelaySettingsLocked() localrelay.Settings {
 	} else {
 		s = s.Normalize()
 	}
-	if again, againErr := os.Stat(p); againErr == nil && again.Size() == info.Size() && again.ModTime().Equal(info.ModTime()) {
-		localRelaySettingsCache.valid = true
-		localRelaySettingsCache.missing = false
-		localRelaySettingsCache.path = p
-		localRelaySettingsCache.modTime = again.ModTime()
-		localRelaySettingsCache.size = again.Size()
-		localRelaySettingsCache.value = cloneLocalRelaySettings(s)
-	} else {
-		localRelaySettingsCache.valid = false
-	}
+	localRelaySettingsCache.valid = true
+	localRelaySettingsCache.missing = false
+	localRelaySettingsCache.path = p
+	localRelaySettingsCache.sum = sum
+	localRelaySettingsCache.value = cloneLocalRelaySettings(s)
 	return cloneLocalRelaySettings(s)
 }
 
@@ -142,6 +137,9 @@ func cloneLocalRelaySettings(s localrelay.Settings) localrelay.Settings {
 	}
 	if s.NetAllow != nil {
 		out.NetAllow = append([]string(nil), s.NetAllow...)
+	}
+	if s.MCPAllow != nil {
+		out.MCPAllow = append([]string(nil), s.MCPAllow...)
 	}
 	if s.Approved != nil {
 		out.Approved = append([]string(nil), s.Approved...)
@@ -181,16 +179,11 @@ func saveLocalRelaySettingsLocked(s localrelay.Settings) error {
 	if err := os.Rename(tmp, p); err != nil {
 		return err
 	}
-	if info, err := os.Stat(p); err == nil {
-		localRelaySettingsCache.valid = true
-		localRelaySettingsCache.missing = false
-		localRelaySettingsCache.path = p
-		localRelaySettingsCache.modTime = info.ModTime()
-		localRelaySettingsCache.size = info.Size()
-		localRelaySettingsCache.value = cloneLocalRelaySettings(s)
-	} else {
-		localRelaySettingsCache.valid = false
-	}
+	localRelaySettingsCache.valid = true
+	localRelaySettingsCache.missing = false
+	localRelaySettingsCache.path = p
+	localRelaySettingsCache.sum = sha256.Sum256(raw)
+	localRelaySettingsCache.value = cloneLocalRelaySettings(s)
 	return nil
 }
 
@@ -217,40 +210,103 @@ func applyLegacyPermission(s localrelay.Settings) localrelay.Settings {
 	return s
 }
 
-// foldLegacyPermissionForSave folds the legacy Permission field a settings
-// dialog sends into the MBot caller's bucket, without widening a caller the
-// person turned off.
-//
-// The legacy field only knows ask and full, so a policy whose MBot bucket is
-// denied is stored with permission "ask". A dialog that loads that policy
-// and saves it back (changing roots, the size limit or nothing at all) sends
-// "ask"; applying that blindly would silently turn denied into ask. The
-// legacy answer is therefore only applied when it differs from the stored
-// legacy answer. A real change still wins: full -> ask keeps working.
-func foldLegacyPermissionForSave(cur, in localrelay.Settings) localrelay.Settings {
-	perm := strings.TrimSpace(in.Permission)
-	if perm == "" {
+// foldMCPAllowForSave keeps the shared MCP server list when a settings
+// payload does not carry mcp_allow (an older dialog), and clears it when
+// the person forgot every remembered "always allow" answer: the allowed
+// servers are part of those answers.
+func foldMCPAllowForSave(cur, in localrelay.Settings) localrelay.Settings {
+	if in.MCPAllow != nil {
 		return in
 	}
-	curPerm := strings.TrimSpace(cur.Permission)
-	if curPerm == "" {
-		curPerm = localrelay.PermissionAsk
+	if len(in.Approved) == 0 {
+		in.MCPAllow = nil
+		return in
 	}
-	if strings.EqualFold(perm, curPerm) &&
-		cur.FileAccess(string(localrelay.CallerMBot)) == localrelay.AccessModeDenied {
-		out := in
-		out.Callers = make(map[string]localrelay.CallerAccess, len(in.Callers)+1)
-		for k, v := range in.Callers {
-			out.Callers[k] = v
-		}
-		out.Callers[string(localrelay.CallerMBot)] = localrelay.CallerAccess{
-			Files:   cur.FileAccess(string(localrelay.CallerMBot)),
-			Network: cur.NetworkAccess(string(localrelay.CallerMBot)),
-		}
-		out.Permission = cur.Permission
-		return out
+	in.MCPAllow = cur.MCPAllow
+	return in
+}
+
+// localRelayAccessMode normalizes one stored access mode.
+func localRelayAccessMode(mode localrelay.AccessMode) localrelay.AccessMode {
+	switch strings.ToLower(strings.TrimSpace(string(mode))) {
+	case string(localrelay.AccessModeFull):
+		return localrelay.AccessModeFull
+	case string(localrelay.AccessModeDenied):
+		return localrelay.AccessModeDenied
+	default:
+		return localrelay.AccessModeAsk
 	}
-	return applyLegacyPermission(in)
+}
+
+// localRelayLegacyPermission normalizes the legacy ask/full field.
+func localRelayLegacyPermission(perm string) string {
+	if strings.EqualFold(strings.TrimSpace(perm), localrelay.PermissionFull) {
+		return localrelay.PermissionFull
+	}
+	return localrelay.PermissionAsk
+}
+
+// foldLegacyPermissionForSave folds the legacy Permission field a settings
+// dialog sends into the MBot caller's bucket, without widening a caller the
+// person turned off or overwriting an explicit three-state edit.
+//
+// The new dialog edits Callers["mbot"] (files and network, ask/full/denied)
+// and also sends the legacy field derived from it. An older dialog only
+// knows the legacy field, which stores a denied bucket as "ask". The rules:
+//   - an MBot bucket in the payload that differs from the stored one is an
+//     explicit three-state edit and wins;
+//   - otherwise, a changed legacy field is a real old-dialog change (full ->
+//     ask and ask -> full keep working) and applies to both halves;
+//   - otherwise the stored MBot bucket is preserved, so saving an unchanged
+//     old dialog (or editing roots/size) never widens denied.
+//
+// Other callers' buckets are kept from the stored settings: this dialog
+// does not edit them.
+func foldLegacyPermissionForSave(cur, in localrelay.Settings) localrelay.Settings {
+	curMBot := localrelay.CallerAccess{
+		Files:   cur.FileAccess(string(localrelay.CallerMBot)),
+		Network: cur.NetworkAccess(string(localrelay.CallerMBot)),
+	}
+	chosen := curMBot
+	inMBot, hasInMBot := localrelay.CallerAccess{}, false
+	for k, v := range in.Callers {
+		if strings.EqualFold(strings.TrimSpace(k), string(localrelay.CallerMBot)) {
+			inMBot = localrelay.CallerAccess{
+				Files:   localRelayAccessMode(v.Files),
+				Network: localRelayAccessMode(v.Network),
+			}
+			hasInMBot = true
+			break
+		}
+	}
+	if hasInMBot && inMBot != curMBot {
+		chosen = inMBot
+	} else {
+		inPerm := localRelayLegacyPermission(in.Permission)
+		curPerm := localRelayLegacyPermission(cur.Permission)
+		if strings.TrimSpace(in.Permission) != "" && inPerm != curPerm {
+			mode := localrelay.AccessModeAsk
+			if inPerm == localrelay.PermissionFull {
+				mode = localrelay.AccessModeFull
+			}
+			chosen = localrelay.CallerAccess{Files: mode, Network: mode}
+		}
+	}
+	out := in
+	out.Callers = make(map[string]localrelay.CallerAccess, len(cur.Callers)+1)
+	for k, v := range cur.Callers {
+		if strings.EqualFold(strings.TrimSpace(k), string(localrelay.CallerMBot)) {
+			continue
+		}
+		out.Callers[k] = v
+	}
+	out.Callers[string(localrelay.CallerMBot)] = chosen
+	if chosen.Files == localrelay.AccessModeFull {
+		out.Permission = localrelay.PermissionFull
+	} else {
+		out.Permission = localrelay.PermissionAsk
+	}
+	return out
 }
 
 // rememberLocalRelayApproval stores one "always allow" answer.
@@ -287,6 +343,9 @@ func rememberLocalRelayApproval(key string, whitelist localrelay.WhitelistEntry)
 	}
 	if h := strings.TrimSpace(whitelist.Host); h != "" && !localRelayHostListed(s.NetAllow, h) {
 		s.NetAllow = append(s.NetAllow, h)
+	}
+	if srv := strings.TrimSpace(whitelist.MCP); srv != "" && !localRelayHostListed(s.MCPAllow, srv) {
+		s.MCPAllow = append(s.MCPAllow, strings.ToLower(srv))
 	}
 	return saveLocalRelaySettingsLocked(s)
 }
@@ -345,6 +404,11 @@ func (a *App) startLocalRelay() {
 		// lan_copy pins the first SSH host key of each host on this computer
 		// and refuses a changed key.
 		HostKey: rememberLocalRelayHostKey,
+		// lan_copy may name one SSH login saved on this computer instead of
+		// receiving the secret through Hub.
+		Credential: resolveLocalRelayCredential,
+		// One audit record per relay request, shown in the settings dialog.
+		Audit: recordLocalRelayAudit,
 	}
 	agent := localRelayState.agent
 	localRelayState.mu.Unlock()
@@ -610,9 +674,14 @@ func (a *App) GetPendingBotLocalAccessPrompts() []localrelay.Prompt {
 }
 
 func localRelaySnapshot(s localrelay.Settings) *BotLocalAccessState {
+	audit := listLocalRelayAudit(50)
+	credentials := listLocalRelayCredentialViews()
 	localRelayState.mu.Lock()
 	defer localRelayState.mu.Unlock()
-	return &BotLocalAccessState{Settings: s, Connected: localRelayState.connected, Home: localRelayHome(), LinkError: localRelayState.linkError}
+	return &BotLocalAccessState{
+		Settings: s, Connected: localRelayState.connected, Home: localRelayHome(), LinkError: localRelayState.linkError,
+		Audit: audit, Credentials: credentials,
+	}
 }
 
 // GetBotLocalAccess returns the policy and the link state for the settings tab.
@@ -633,7 +702,9 @@ func (a *App) SaveBotLocalAccess(in localrelay.Settings) (*BotLocalAccessState, 
 		in.Roots[i].Path = localrelay.ExpandHome(in.Roots[i].Path, localRelayHome())
 	}
 	localRelaySettingsMu.Lock()
-	in = foldLegacyPermissionForSave(loadLocalRelaySettingsLocked(), in)
+	cur := loadLocalRelaySettingsLocked()
+	in = foldMCPAllowForSave(cur, in)
+	in = foldLegacyPermissionForSave(cur, in)
 	err := saveLocalRelaySettingsLocked(in)
 	s := loadLocalRelaySettingsLocked()
 	localRelaySettingsMu.Unlock()

@@ -44,6 +44,8 @@ type BubaoTaskStatusView struct {
 	Mode       string `json:"mode,omitempty"`
 	StartedAt  string `json:"started_at,omitempty"`
 	FinishedAt string `json:"finished_at,omitempty"`
+	// Permission 是任务派发时的授权档位快照（P0-3 3B）；缺省留空回落全局。
+	Permission *BubaoTaskPermissionSnapshot `json:"permission,omitempty"`
 }
 
 // BubaoTaskStatus reads one task's authoritative state.
@@ -79,6 +81,7 @@ func bubaoTaskStatusView(view mcpTaskView) BubaoTaskStatusView {
 		Mode:        strings.TrimSpace(view.Mode),
 		StartedAt:   strings.TrimSpace(view.StartedAt),
 		FinishedAt:  strings.TrimSpace(view.FinishedAt),
+		Permission:  view.Permission.Clone(),
 	}
 }
 
@@ -96,6 +99,12 @@ func bubaoTaskStateWord(status string) string {
 		return "cancelled"
 	case mcpStatusNeedsConfirmation:
 		return "waiting"
+	case mcpStatusWaitingReview:
+		// 子任务结果待审阅：没有确认卡，布宝词表归到 waiting；原词留在 statusRaw。
+		return "waiting"
+	case mcpStatusBlockedUnknown:
+		// 状态不明，不是阻塞/卡住；布宝词表新增 unknown。
+		return "unknown"
 	case mcpStatusIdle:
 		return "idle"
 	default:

@@ -15,6 +15,10 @@ type SecurityCallContext struct {
 	SessionID       string
 	UserID          string
 	RecentApprovals []string
+	// WorkingDir is the directory tools execute in for this call. It decides
+	// whether a write/edit touches the current project or escapes outside it
+	// (P0-3 3B mandatory confirm). Empty means unknown, never inferred.
+	WorkingDir string
 	// FullControl is the input-box 「完全控制」 grant. It skips interactive
 	// PolicyAsk prompts. Hard PolicyDeny is unchanged.
 	FullControl bool
