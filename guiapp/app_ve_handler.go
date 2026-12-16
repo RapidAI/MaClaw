@@ -919,6 +919,19 @@ func (c *veAgentCallbacks) veKnowledgeAvailable() bool {
 	c.hasKnowledge = veHasKnowledgeSources(c.app)
 	return c.hasKnowledge
 }
+
+// veResponseLanguage is the interface language used for the virtual
+// employee's reply-language contract. The VE prompt is English when the host
+// has no language setting yet.
+func (c *veAgentCallbacks) veResponseLanguage() string {
+	if c != nil && c.app != nil {
+		if lang := strings.TrimSpace(c.app.CurrentLanguage); lang != "" {
+			return lang
+		}
+	}
+	return "en"
+}
+
 func (c *veAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) string {
 	var veName, veSkill string
 	if c.app != nil {
@@ -942,7 +955,7 @@ func (c *veAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) 
 	}
 
 	sb.WriteString("\n\nCore rules:\n")
-	sb.WriteString("- Reply in the user's language by default.\n")
+	sb.WriteString(agent.ResponseLanguageRules(c.veResponseLanguage()))
 	sb.WriteString("- Be concise, professional, and accurate; state uncertainty clearly.\n")
 	sb.WriteString("- Provide complete runnable code examples when code is needed.\n")
 

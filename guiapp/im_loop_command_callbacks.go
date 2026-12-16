@@ -188,7 +188,11 @@ func (c *loopCycleCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool
 	sb.WriteString("- If you need to understand the codebase first, read relevant files before editing\n")
 	sb.WriteString("- When done, return a brief summary of what you changed and why\n")
 
-	return sb.String()
+	lang := ""
+	if c != nil && c.parent != nil && c.parent.handler != nil {
+		lang = c.parent.handler.promptResponseLanguage(nil)
+	}
+	return agent.AppendResponseLanguageRules(sb.String(), lang)
 }
 
 func (c *loopCycleCallbacks) BuildTools(userText string) []map[string]interface{} {

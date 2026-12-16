@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -1236,7 +1237,7 @@ insert adds one step. update rewrites that step. delete removes that step.
 Do not renumber the other steps and do not drop a step the user did not reject.
 
 A full replacement is allowed only when every current step title remains: {"action":"propose","reply":"...","steps":[{"title":"...","description":"...","files":["relative/path"]}]}
-reply names what changed, in the user's language. Do not claim files were changed.`
+reply names what changed, in the reply language fixed by the system prompt. Do not claim files were changed.`
 
 // reviseStickyPendingCodingPlan folds a follow-up into the plan that is
 // already waiting for confirmation. The original goal stays the goal.
@@ -1987,7 +1988,8 @@ func (h *IMMessageHandler) callCodingPlanRevisionModel(userID, brief, latest, pr
 		b.WriteString("\n\nProject path: ")
 		b.WriteString(p)
 	}
-	return h.callLightweightLLM(cfg, codingPlanRevisionSystemPrompt, b.String(), 45)
+	systemPrompt := agent.AppendResponseLanguageRules(codingPlanRevisionSystemPrompt, h.promptResponseLanguage(nil))
+	return h.callLightweightLLM(cfg, systemPrompt, b.String(), 45)
 }
 
 func (h *IMMessageHandler) draftCodingPlanDialogue(userID, brief, latest, projectPath string) ([]*v2.TaskItem, string, bool) {

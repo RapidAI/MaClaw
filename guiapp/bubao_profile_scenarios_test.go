@@ -45,8 +45,8 @@ func TestBubaoProfileScenarioRegistryAndPromptWhitelist(t *testing.T) {
 	}
 	profile := bubaoProfileBuild(testProfileProjects())
 	for name, prompt := range map[string]string{
-		"system": bubaoProfileSystemPrompt(profile),
-		"pool":   bubaoProfilePoolSystemPrompt(profile, []bubaoProfileCandidate{{Class: bubaoProfileClassSchedule}}),
+		"system": bubaoProfileSystemPrompt(profile, ""),
+		"pool":   bubaoProfilePoolSystemPrompt(profile, []bubaoProfileCandidate{{Class: bubaoProfileClassSchedule}}, ""),
 	} {
 		for _, id := range want {
 			if !strings.Contains(prompt, id) {
@@ -69,7 +69,7 @@ func TestBubaoProfilePreferredClassSelectsAndNeverFallsThrough(t *testing.T) {
 	if !ok || contentProj.Name != "天气看板" {
 		t.Fatalf("content-piece project = %+v ok=%v, want 天气看板", contentProj, ok)
 	}
-	content := bubaoProfileRuleSuggestion(bubaoProfileClassContentPiece, contentProj, profile, bubaoProfileHumanTone{})
+	content := bubaoProfileRuleSuggestion(bubaoProfileClassContentPiece, contentProj, profile, bubaoProfileHumanTone{}, "")
 	if content.Class != bubaoProfileClassContentPiece || content.Origin != "profile" {
 		t.Fatalf("content suggestion = %+v, want class content-piece with profile origin", content)
 	}
@@ -80,7 +80,7 @@ func TestBubaoProfilePreferredClassSelectsAndNeverFallsThrough(t *testing.T) {
 	if !ok {
 		t.Fatal("news-brief must have an eligible project when projects exist")
 	}
-	news := bubaoProfileRuleSuggestion(bubaoProfileClassNewsBrief, newsProj, profile, bubaoProfileHumanTone{})
+	news := bubaoProfileRuleSuggestion(bubaoProfileClassNewsBrief, newsProj, profile, bubaoProfileHumanTone{}, "")
 	if news.Class != bubaoProfileClassNewsBrief || news.Mode != "chat" || news.Origin != "profile" {
 		t.Fatalf("news suggestion = %+v, want chat mode and profile origin", news)
 	}
@@ -199,7 +199,7 @@ func testSwitchApp(t *testing.T) (*App, BubaoProfileBriefing) {
 	app.testHomeDir = t.TempDir()
 	projects := testProfileProjects()
 	profile := bubaoProfileWithScheduled(bubaoProfileBuild(projects), nil)
-	active := bubaoProfileRuleSuggestion(bubaoProfileClassSchedule, projects[0], profile, bubaoProfileHumanTone{})
+	active := bubaoProfileRuleSuggestion(bubaoProfileClassSchedule, projects[0], profile, bubaoProfileHumanTone{}, "")
 	briefing := BubaoProfileBriefing{
 		Key:          "profile-2026-12-10-switch",
 		TextVersion:  bubaoProfileTextVersion,
@@ -273,7 +273,7 @@ func TestBubaoProfileSwitchClassNoEligibleClassStaysEmpty(t *testing.T) {
 	app.testHomeDir = t.TempDir()
 	projects := []BubaoProfileProject{{Name: "甲", Path: "D:/a", HasOutput: true}}
 	profile := bubaoProfileBuild(projects)
-	current := bubaoProfileRuleSuggestion(bubaoProfileClassVisibleResult, projects[0], profile, bubaoProfileHumanTone{})
+	current := bubaoProfileRuleSuggestion(bubaoProfileClassVisibleResult, projects[0], profile, bubaoProfileHumanTone{}, "")
 	briefing := BubaoProfileBriefing{
 		Key:          "profile-2026-12-10-empty",
 		TextVersion:  bubaoProfileTextVersion,
@@ -313,7 +313,7 @@ func TestBubaoProfileSwitchClassDedupesAlreadyPicked(t *testing.T) {
 		Name: "甲", Path: "D:/a", HasOutput: true, Tags: []string{"go"}, LastActivity: "2026-12-09T10:00:00Z",
 	}}
 	profile := bubaoProfileBuild(projects)
-	current := bubaoProfileRuleSuggestion(bubaoProfileClassVisibleResult, projects[0], profile, bubaoProfileHumanTone{})
+	current := bubaoProfileRuleSuggestion(bubaoProfileClassVisibleResult, projects[0], profile, bubaoProfileHumanTone{}, "")
 	briefing := BubaoProfileBriefing{
 		Key:          "profile-2026-12-10-dedupe",
 		TextVersion:  bubaoProfileTextVersion,

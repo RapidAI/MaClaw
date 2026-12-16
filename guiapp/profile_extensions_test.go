@@ -178,7 +178,7 @@ func TestSettingsMutationDoesNotCreatePhantomStoreOnEmptyMachine(t *testing.T) {
 
 func TestProfileTaskCardCarriesCanonicalClassForFeedback(t *testing.T) {
 	proj := BubaoProfileProject{Name: "QmStampRegV26", Path: "/work/QmStampRegV26"}
-	card := bubaoProfileTaskCard(BubaoUserProfile{Projects: []BubaoProfileProject{proj}}, proj, "dev", "Go", bubaoProfileHumanTone{})
+	card := bubaoProfileTaskCard(BubaoUserProfile{Projects: []BubaoProfileProject{proj}}, proj, "dev", "Go", bubaoProfileHumanTone{}, "")
 	if card.Class == "" {
 		t.Fatalf("expected non-empty card.Class for suggestion_accepted feedback, got %+v", card)
 	}
@@ -268,7 +268,7 @@ func TestProfileTaskSuggestionsSkipsExcludedCategoryAndUsesVisibleFallback(t *te
 	}
 
 	// "市场" maps to excluded "business" (must be skipped); "GoTool" falls back to visible "ops".
-	cards := bubaoProfileTaskCards(profile, []string{"市场", "GoTool"}, fallback, excluded, []string{"竞品分析"}, bubaoProfileHumanTone{})
+	cards := bubaoProfileTaskCards(profile, []string{"市场", "GoTool"}, fallback, excluded, []string{"竞品分析"}, bubaoProfileHumanTone{}, "")
 	if len(cards) != 1 {
 		t.Fatalf("expected 1 visible card (skipping excluded business), got %+v", cards)
 	}

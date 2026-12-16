@@ -8,6 +8,7 @@ import { EventsOn } from "../../../wailsjs/runtime";
 import { hubOfficialModelAliases } from "../../utils/capabilityModelLabel";
 import type { SidebarLLMProviderSummary } from "../../types/appShell";
 import { localizeText } from "./aiAssistantI18n";
+import { presetProviderDisplayName } from "../remote/presetProviderLabel";
 import { normalizeProjectSessionPath } from "./assistantSessionPath";
 import { defaultModelForQuickProvider } from "./assistantQuickModelMenu";
 import { codingChipSuffix, listedModelsWithCurrent, taskModelPairEqual, taskModelSamePair } from "./task-config/taskModelChoice";
@@ -579,7 +580,7 @@ export function useOpenTaskModelChoice(args: {
 
     if (!path) return null;
 
-    const providerName = currentProvider?.name || choice?.providerName || "";
+    const providerName = presetProviderDisplayName(lang, currentProvider?.name || choice?.providerName || "");
     const pair = [providerName, model].filter(Boolean).join(" · ");
     const reviewLabel = !choice && !override
         ? localizeText(lang, "Model assignment", "模型分配", "模型分配")
@@ -603,7 +604,7 @@ export function useOpenTaskModelChoice(args: {
         || taskModelSamePair(codingProvider?.url, codingProviderId, codingModel, currentProvider?.url, providerId, model);
     const codingSuffix = codingChipSuffix(
         codingProviderId,
-        codingProvider?.name || choice?.codingProviderName || "",
+        presetProviderDisplayName(lang, codingProvider?.name || choice?.codingProviderName || ""),
         codingModel,
         providerId,
     );
@@ -612,7 +613,7 @@ export function useOpenTaskModelChoice(args: {
         follows: codingFollows,
         sameAsReview: codingSameAsReview,
         providerId: codingProviderId,
-        providerName: codingProvider?.name || choice?.codingProviderName || "",
+        providerName: presetProviderDisplayName(lang, codingProvider?.name || choice?.codingProviderName || ""),
         model: codingModel,
         modelOptions: codingModelOptions,
         modelsLoading: !!codingProviderId && codingLoadingId === codingProviderId,

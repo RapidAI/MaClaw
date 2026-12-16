@@ -17,7 +17,7 @@ import (
 func TestProfileRecallCandidateKeysAreUnique(t *testing.T) {
 	profile := stage4Profile()
 	facts := bubaoProfileHumanFacts{Goals: []string{"报表工具"}}
-	pool := bubaoProfileRecallCandidates(profile, facts)
+	pool := bubaoProfileRecallCandidates(profile, facts, "")
 	if len(pool) == 0 {
 		t.Fatal("empty pool")
 	}
@@ -34,7 +34,7 @@ func TestProfileRecallCandidateKeysAreUnique(t *testing.T) {
 func TestProfileCandidateSummariesHaveUniqueNames(t *testing.T) {
 	profile := stage4Profile()
 	facts := bubaoProfileHumanFacts{Goals: []string{"报表工具"}}
-	pool := bubaoProfileRecallCandidates(profile, facts)
+	pool := bubaoProfileRecallCandidates(profile, facts, "")
 	summaries := bubaoProfileCandidateSummaries(pool)
 	seen := map[string]bool{}
 	for _, summary := range summaries {
@@ -64,7 +64,7 @@ func TestProfileRecallKeepsTheWinningClassFirstWithProfile(t *testing.T) {
 	profile := stage4Profile()
 	winner := bubaoProfileClassOf(profile)
 	facts := bubaoProfileHumanFacts{Goals: []string{"报表工具"}}
-	pool := bubaoProfileRecallCandidates(profile, facts)
+	pool := bubaoProfileRecallCandidates(profile, facts, "")
 	if len(pool) == 0 {
 		t.Fatal("empty pool")
 	}

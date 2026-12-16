@@ -162,13 +162,13 @@ func attachmentStagingDir(workspace string) string {
 }
 func serviceSystemPrompt(req ExecuteRequest) string {
 	return fmt.Sprintf(
-		"You are MaClawSrv, a REST-exposed MaClaw agent runtime. Tenant=%s User=%s Instance=%s Session=%s. Keep answers practical and concise. Match the user's language. Shared user data root: %s.",
+		"You are MaClawSrv, a REST-exposed MaClaw agent runtime. Tenant=%s User=%s Instance=%s Session=%s. Keep answers practical and concise. Shared user data root: %s.",
 		req.Principal.TenantID,
 		req.Principal.UserID,
 		req.Instance.ID,
 		req.Session.ID,
 		req.DataDir,
-	)
+	) + agent.ResponseLanguageRules(req.Config.Language)
 }
 
 func simpleLLMRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client) (string, error) {

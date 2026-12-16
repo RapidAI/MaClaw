@@ -38,9 +38,23 @@ const (
 // 这个名额。
 const bubaoProfileModelCallCap = 3
 
-// bubaoProfileMachineTotalPattern 认「这台机器上有 N 个」。
+// bubaoProfileMachineTotalPatternZh 认「这台机器上有 N 个」。
 // 「这台机器上只有」不是这句：单项目那句不该被截断守门误杀。
-var bubaoProfileMachineTotalPattern = regexp.MustCompile(`这台机器上有\s*\d+\s*个`)
+var bubaoProfileMachineTotalPatternZh = regexp.MustCompile(`这台机器上有\s*\d+\s*个`)
+
+// bubaoProfileMachineTotalPatternEn 是同一句在英文开场白里的词形
+// （"this machine has N projects"）。校验跟开场白的语言走。
+var bubaoProfileMachineTotalPatternEn = regexp.MustCompile(`(?i)this machine has\s*\d+`)
+
+// bubaoProfileMachineTotalPatternFor 按界面语言取整机总数的词形。
+func bubaoProfileMachineTotalPatternFor(lang string) *regexp.Regexp {
+	switch normalizeAppLanguageKind(bubaoProfileCardLang(lang)) {
+	case appLanguageEnglish, appLanguageMongolian:
+		return bubaoProfileMachineTotalPatternEn
+	default:
+		return bubaoProfileMachineTotalPatternZh
+	}
+}
 
 // bubaoProfileScheduleClockPattern 读前端每日汇总的默认钟点。
 var bubaoProfileScheduleClockPattern = regexp.MustCompile(`STEWARD_DIGEST_DEFAULT_(HOUR|MINUTE)\s*=\s*(\d+)`)
@@ -221,18 +235,21 @@ func bubaoProfileProjectIsDocumentWork(project BubaoProfileProject) bool {
 //
 // 人层「办事偏好」能反过来（§10.5）：偏好「先跑通」时，**文档类项目**的建议
 // 也改成「跑通一次」；偏好「先写清楚」时反过来。两句话都是现成的，不新造文案。
-func bubaoProfileHandVerb(project BubaoProfileProject, workPatterns []string) string {
+//
+// lang 是操作者的界面语言（空 = 中文）：这句嵌进建议的 prompt 里，跟
+// 卡片文案同一语言。
+func bubaoProfileHandVerb(project BubaoProfileProject, workPatterns []string, lang string) string {
 	// 先认「先跑通」这档：「先跑再补文档」里也有「文档」，认错档就反了。
 	if bubaoProfilePrefersRunFirst(workPatterns) {
-		return "跑通一次"
+		return bubaoProfileCardUI(lang, "get it running once end-to-end", "跑通一次", "跑通一次")
 	}
 	if bubaoProfilePrefersWriteFirst(workPatterns) {
-		return "整理手头的材料，补上缺的说明"
+		return bubaoProfileCardUI(lang, "organize the material on hand and fill in the missing docs", "整理手头的材料，补上缺的说明", "整理手頭的材料，補上缺的說明")
 	}
 	if bubaoProfileProjectIsDocumentWork(project) {
-		return "整理手头的材料，补上缺的说明"
+		return bubaoProfileCardUI(lang, "organize the material on hand and fill in the missing docs", "整理手头的材料，补上缺的说明", "整理手頭的材料，補上缺的說明")
 	}
-	return "跑通一次"
+	return bubaoProfileCardUI(lang, "get it running once end-to-end", "跑通一次", "跑通一次")
 }
 
 // bubaoProfilePrefersRunFirst 说「办事偏好」是不是偏向「先跑通」。
@@ -305,17 +322,63 @@ func bubaoProfileScheduleClock() (hour int, minute int) {
 // 人层「协作节奏」说清了他在什么时段接活时，钟点落进那个时段（§9.3 路径二）：
 // 写死的「每天早上 8:30」会排在他根本不在的时候 —— 排期这件事最忌讳
 // 排在人不在的钟点上。
-func bubaoProfileScheduleSentence(rhythm []string) string {
+//
+// lang 是操作者的界面语言（空 = 中文）：时段说法跟卡片文案同一语言。
+func bubaoProfileScheduleSentence(rhythm []string, lang string) string {
 	hour, minute := bubaoProfileScheduleClock()
-	prefix := "每天早上"
-	if slot, ok := bubaoProfileRhythmSlotOf(rhythm); ok {
-		prefix = slot.prefix
+	slot, hasSlot := bubaoProfileRhythmSlotOf(rhythm)
+	prefix := ""
+	if hasSlot {
 		hour = (hour + slot.hourShift) % 24
 		if hour < 0 {
 			hour += 24
 		}
 	}
-	return fmt.Sprintf("%s %d:%02d，把我交待过的活汇总一次。", prefix, hour, minute)
+	switch normalizeAppLanguageKind(bubaoProfileCardLang(lang)) {
+	case appLanguageEnglish, appLanguageMongolian:
+		prefix = "Every morning"
+		if hasSlot {
+			prefix = bubaoProfileRhythmSlotPrefixEn(slot)
+		}
+		return fmt.Sprintf("%s at %d:%02d, summarize the work I have handed over.", prefix, hour, minute)
+	case appLanguageZhHant:
+		prefix = "每天早上"
+		if hasSlot {
+			prefix = bubaoProfileRhythmSlotPrefixHant(slot)
+		}
+		return fmt.Sprintf("%s %d:%02d，把我交待過的活匯總一次。", prefix, hour, minute)
+	default:
+		prefix = "每天早上"
+		if hasSlot {
+			prefix = slot.prefix
+		}
+		return fmt.Sprintf("%s %d:%02d，把我交待过的活汇总一次。", prefix, hour, minute)
+	}
+}
+
+// bubaoProfileRhythmSlotPrefixEn 是节奏档的英文时段说法（按档位自带的
+// 中文时段词对应，不按钟点挪移数 —— 那是排期钟点的事，不是档位的身份）。
+func bubaoProfileRhythmSlotPrefixEn(slot bubaoProfileRhythmSlot) string {
+	switch slot.prefix {
+	case "每个周末":
+		return "Every weekend"
+	case "每天晚上":
+		return "Every evening"
+	case "每天下午":
+		return "Every afternoon"
+	default:
+		return "Every morning"
+	}
+}
+
+// bubaoProfileRhythmSlotPrefixHant 是节奏档的繁体时段说法。
+func bubaoProfileRhythmSlotPrefixHant(slot bubaoProfileRhythmSlot) string {
+	switch slot.prefix {
+	case "每个周末":
+		return "每個週末"
+	default:
+		return slot.prefix
+	}
 }
 
 // bubaoProfileRhythmSlot 是「协作节奏」对应的那一档钟点。
@@ -747,13 +810,13 @@ func bubaoProfileDropTabooSuggestions(suggestions []BubaoProfileSuggestion, prof
 //
 // 只换依据那句话：标题、prompt 与点名的那件活一律不动 —— 守门那几道
 // 一道都不许松。
-func bubaoProfileApplyBriefWhy(suggestions []BubaoProfileSuggestion, brief bool) []BubaoProfileSuggestion {
+func bubaoProfileApplyBriefWhy(suggestions []BubaoProfileSuggestion, brief bool, lang string) []BubaoProfileSuggestion {
 	if !brief || len(suggestions) == 0 {
 		return suggestions
 	}
 	out := make([]BubaoProfileSuggestion, 0, len(suggestions))
 	for _, suggestion := range suggestions {
-		if short := bubaoProfileBriefRuleWhy(suggestion); short != "" {
+		if short := bubaoProfileBriefRuleWhy(suggestion, lang); short != "" {
 			suggestion.Why = short
 		}
 		out = append(out, suggestion)
@@ -764,24 +827,43 @@ func bubaoProfileApplyBriefWhy(suggestions []BubaoProfileSuggestion, brief bool)
 // bubaoProfileBriefRuleWhy 是「说得短一点」时规则兜底那句短依据。
 //
 // 每句都点名项目 —— 依据不能没有（§17.1 的第四道守门）。
-func bubaoProfileBriefRuleWhy(suggestion BubaoProfileSuggestion) string {
+// lang 是操作者的界面语言（空 = 维持今天的中文）。
+func bubaoProfileBriefRuleWhy(suggestion BubaoProfileSuggestion, lang string) string {
 	name := strings.TrimSpace(suggestion.ProjectName)
 	if name == "" {
 		return ""
 	}
 	switch suggestion.Class {
 	case bubaoProfileClassSchedule:
-		return fmt.Sprintf("「%s」这类活还在做", name)
+		return bubaoProfileCardUI(lang,
+			fmt.Sprintf("\"%s\" is still an ongoing kind of work", name),
+			fmt.Sprintf("「%s」这类活还在做", name),
+			fmt.Sprintf("「%s」這類活還在做", name))
 	case bubaoProfileClassFinish:
-		return fmt.Sprintf("「%s」还没收尾", name)
+		return bubaoProfileCardUI(lang,
+			fmt.Sprintf("\"%s\" has not been wrapped up yet", name),
+			fmt.Sprintf("「%s」还没收尾", name),
+			fmt.Sprintf("「%s」還沒收尾", name))
 	case bubaoProfileClassCloseout:
-		return fmt.Sprintf("「%s」很久没人动了", name)
+		return bubaoProfileCardUI(lang,
+			fmt.Sprintf("\"%s\" has not been touched in a long while", name),
+			fmt.Sprintf("「%s」很久没人动了", name),
+			fmt.Sprintf("「%s」很久沒人動了", name))
 	case bubaoProfileClassContentPiece:
-		return fmt.Sprintf("「%s」已经有素材了", name)
+		return bubaoProfileCardUI(lang,
+			fmt.Sprintf("\"%s\" already has material to work from", name),
+			fmt.Sprintf("「%s」已经有素材了", name),
+			fmt.Sprintf("「%s」已經有素材了", name))
 	case bubaoProfileClassNewsBrief:
-		return fmt.Sprintf("「%s」一直在做", name)
+		return bubaoProfileCardUI(lang,
+			fmt.Sprintf("\"%s\" is an ongoing line of work", name),
+			fmt.Sprintf("「%s」一直在做", name),
+			fmt.Sprintf("「%s」一直在做", name))
 	default:
-		return fmt.Sprintf("「%s」还在动", name)
+		return bubaoProfileCardUI(lang,
+			fmt.Sprintf("\"%s\" is still moving", name),
+			fmt.Sprintf("「%s」还在动", name),
+			fmt.Sprintf("「%s」還在動", name))
 	}
 }
 
@@ -945,8 +1027,11 @@ func bubaoProfileFilterSuggestionsForClass(suggestions []BubaoProfileSuggestion,
 // bubaoProfileRuleSuggestion 是这一类的那一条规则建议。
 //
 // tone 是人层影响措辞的那两样（办事偏好换动词、协作节奏换钟点）。
-func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profile BubaoUserProfile, tone bubaoProfileHumanTone) BubaoProfileSuggestion {
-	verb := bubaoProfileHandVerb(project, tone.WorkPatterns)
+// lang 是操作者的界面语言（空 = 维持今天的中文）：这条建议的文案是卡片
+// 文案，也出现在模型不可用时的兜底卡上 —— 生成时按界面语言出，别把
+// 中文原文交给英文界面去展示。
+func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profile BubaoUserProfile, tone bubaoProfileHumanTone, lang string) BubaoProfileSuggestion {
+	verb := bubaoProfileHandVerb(project, tone.WorkPatterns, lang)
 	mode := "coding_dev"
 	if scenario, ok := bubaoProfileScenarioFor(class); ok && scenario.DefaultMode != "" {
 		mode = scenario.DefaultMode
@@ -961,21 +1046,57 @@ func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profi
 	switch class {
 	case bubaoProfileClassSchedule:
 		repeat, _ := bubaoProfileScheduleRepeat(profile)
-		suggestion.Title = fmt.Sprintf("把「%s」这类重复的活排成定时任务", project.Name)
-		suggestion.Why = bubaoProfileScheduleWhy(repeat, project)
-		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s。%s", project.Name, verb, bubaoProfileScheduleSentence(tone.Rhythm))
+		suggestion.Title = bubaoProfileCardUI(lang,
+			fmt.Sprintf("Schedule the repeated work in \"%s\" as a scheduled task", project.Name),
+			fmt.Sprintf("把「%s」这类重复的活排成定时任务", project.Name),
+			fmt.Sprintf("把「%s」這類重複的活排成定時任務", project.Name))
+		suggestion.Why = bubaoProfileScheduleWhy(repeat, project, lang)
+		// 前半段的分隔符跟着语言走（en 逗号后带空格，zh 不带），维持
+		// zh-Hans 的逐字原状：在「X」这个项目里，跑通一次。每天早上 …
+		suggestion.Prompt = bubaoProfileCardUI(lang,
+			fmt.Sprintf("In the \"%s\" project, ", project.Name),
+			fmt.Sprintf("在「%s」这个项目里，", project.Name),
+			fmt.Sprintf("在「%s」這個專案裡，", project.Name)) +
+			verb + bubaoProfileCardUI(lang, ".", "。", "。") + bubaoProfileScheduleSentence(tone.Rhythm, lang)
 	case bubaoProfileClassFinish:
-		suggestion.Title = fmt.Sprintf("把「%s」收尾：跑通一次，把结果交出来", project.Name)
-		suggestion.Why = "这几个项目里只有一部分做出了东西 —— 收尾比再开一件省时间"
-		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s。", project.Name, verb)
+		suggestion.Title = bubaoProfileCardUI(lang,
+			fmt.Sprintf("Wrap up \"%s\": get it running once and hand over the result", project.Name),
+			fmt.Sprintf("把「%s」收尾：跑通一次，把结果交出来", project.Name),
+			fmt.Sprintf("把「%s」收尾：跑通一次，把結果交出來", project.Name))
+		suggestion.Why = bubaoProfileCardUI(lang,
+			"Only part of these projects have shipped anything — finishing one beats opening another",
+			"这几个项目里只有一部分做出了东西 —— 收尾比再开一件省时间",
+			"這幾個專案裡只有一部分做出了東西 —— 收尾比再開一件省時間")
+		suggestion.Prompt = fmt.Sprintf("%s%s", bubaoProfileCardUI(lang,
+			fmt.Sprintf("In the \"%s\" project, ", project.Name),
+			fmt.Sprintf("在「%s」这个项目里，", project.Name),
+			fmt.Sprintf("在「%s」這個專案裡，", project.Name)), verb) + bubaoProfileCardUI(lang, ".", "。", "。")
 	case bubaoProfileClassCloseout:
-		suggestion.Title = fmt.Sprintf("把「%s」交接掉：它冷了太久了", project.Name)
-		suggestion.Why = fmt.Sprintf("「%s」很久没人动了，再不收就得从头看", project.Name)
-		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s，并把现在的状态写成一份交接说明。", project.Name, verb)
+		suggestion.Title = bubaoProfileCardUI(lang,
+			fmt.Sprintf("Hand off \"%s\": it has gone cold", project.Name),
+			fmt.Sprintf("把「%s」交接掉：它冷了太久了", project.Name),
+			fmt.Sprintf("把「%s」交接掉：它冷了太久了", project.Name))
+		suggestion.Why = bubaoProfileCardUI(lang,
+			fmt.Sprintf("\"%s\" has not been touched in a long while — leave it any longer and you will start over from scratch", project.Name),
+			fmt.Sprintf("「%s」很久没人动了，再不收就得从头看", project.Name),
+			fmt.Sprintf("「%s」很久沒人動了，再不收就得從頭看", project.Name))
+		suggestion.Prompt = fmt.Sprintf("%s%s%s", bubaoProfileCardUI(lang,
+			fmt.Sprintf("In the \"%s\" project, ", project.Name),
+			fmt.Sprintf("在「%s」这个项目里，", project.Name),
+			fmt.Sprintf("在「%s」這個專案裡，", project.Name)), verb, bubaoProfileCardUI(lang, ", and write the current state up as a handoff note.", "，并把现在的状态写成一份交接说明。", "，並把現在的狀態寫成一份交接說明。"))
 	case bubaoProfileClassContentPiece:
-		suggestion.Title = fmt.Sprintf("用「%s」的素材出一版对外发布稿", project.Name)
-		suggestion.Why = fmt.Sprintf("「%s」已经有产出和素材了，整理成能直接发出去的一版最省事", project.Name)
-		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，把现有素材整理成一篇对外发布稿，先列提纲给我看。", project.Name)
+		suggestion.Title = bubaoProfileCardUI(lang,
+			fmt.Sprintf("Draft an external announcement from \"%s\"", project.Name),
+			fmt.Sprintf("用「%s」的素材出一版对外发布稿", project.Name),
+			fmt.Sprintf("用「%s」的素材出一版對外發布稿", project.Name))
+		suggestion.Why = bubaoProfileCardUI(lang,
+			fmt.Sprintf("\"%s\" already has output and material — packaging one publishable version is the least work", project.Name),
+			fmt.Sprintf("「%s」已经有产出和素材了，整理成能直接发出去的一版最省事", project.Name),
+			fmt.Sprintf("「%s」已經有產出和素材了，整理成能直接發出去的一版最省事", project.Name))
+		suggestion.Prompt = bubaoProfileCardUI(lang,
+			fmt.Sprintf("In the \"%s\" project, organize the existing material into an external announcement and show me the outline first.", project.Name),
+			fmt.Sprintf("在「%s」这个项目里，把现有素材整理成一篇对外发布稿，先列提纲给我看。", project.Name),
+			fmt.Sprintf("在「%s」這個專案裡，把現有素材整理成一篇對外發布稿，先列提綱給我看。", project.Name))
 	case bubaoProfileClassNewsBrief:
 		topic := strings.TrimSpace(project.Name)
 		if len(profile.Threads) > 0 && strings.TrimSpace(profile.Threads[0]) != "" {
@@ -983,13 +1104,31 @@ func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profi
 		} else if profile.Focus != "" {
 			topic = profile.Focus
 		}
-		suggestion.Title = fmt.Sprintf("围绕「%s」整理一份今天的新闻简报", topic)
-		suggestion.Why = fmt.Sprintf("「%s」这一摊一直在做，顺手把「%s」相关的新闻过一遍", project.Name, topic)
-		suggestion.Prompt = fmt.Sprintf("围绕「%s」整理一份今天的新闻简报，附上来源；在「%s」这个项目里把摘录归档。", topic, project.Name)
+		suggestion.Title = bubaoProfileCardUI(lang,
+			fmt.Sprintf("Compile today's news brief on \"%s\"", topic),
+			fmt.Sprintf("围绕「%s」整理一份今天的新闻简报", topic),
+			fmt.Sprintf("圍繞「%s」整理一份今天的新聞簡報", topic))
+		suggestion.Why = bubaoProfileCardUI(lang,
+			fmt.Sprintf("\"%s\" is an ongoing line of work — a quick pass over the \"%s\" news fits right in", project.Name, topic),
+			fmt.Sprintf("「%s」这一摊一直在做，顺手把「%s」相关的新闻过一遍", project.Name, topic),
+			fmt.Sprintf("「%s」這一攤一直在做，順手把「%s」相關的新聞過一遍", project.Name, topic))
+		suggestion.Prompt = bubaoProfileCardUI(lang,
+			fmt.Sprintf("Compile today's news brief on \"%s\" with sources attached; archive the excerpts in the \"%s\" project.", topic, project.Name),
+			fmt.Sprintf("围绕「%s」整理一份今天的新闻简报，附上来源；在「%s」这个项目里把摘录归档。", topic, project.Name),
+			fmt.Sprintf("圍繞「%s」整理一份今天的新聞簡報，附上來源；在「%s」這個專案裡把摘錄歸檔。", topic, project.Name))
 	default:
-		suggestion.Title = fmt.Sprintf("把「%s」做出一个能看的结果", project.Name)
-		suggestion.Why = fmt.Sprintf("「%s」是最近还在动的那一个，先把它做出能看的结果", project.Name)
-		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s。", project.Name, verb)
+		suggestion.Title = bubaoProfileCardUI(lang,
+			fmt.Sprintf("Make \"%s\" produce a visible result", project.Name),
+			fmt.Sprintf("把「%s」做出一个能看的结果", project.Name),
+			fmt.Sprintf("把「%s」做出一個能看的結果", project.Name))
+		suggestion.Why = bubaoProfileCardUI(lang,
+			fmt.Sprintf("\"%s\" is the one still moving — give it a visible result first", project.Name),
+			fmt.Sprintf("「%s」是最近还在动的那一个，先把它做出能看的结果", project.Name),
+			fmt.Sprintf("「%s」是最近還在動的那一個，先把它做出能看的結果", project.Name))
+		suggestion.Prompt = fmt.Sprintf("%s%s", bubaoProfileCardUI(lang,
+			fmt.Sprintf("In the \"%s\" project, ", project.Name),
+			fmt.Sprintf("在「%s」这个项目里，", project.Name),
+			fmt.Sprintf("在「%s」這個專案裡，", project.Name)), verb) + bubaoProfileCardUI(lang, ".", "。", "。")
 	}
 	return suggestion
 }

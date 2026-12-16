@@ -173,7 +173,6 @@ func TestBubaoProfileQuestionShapedPromptsAreDropped(t *testing.T) {
 	}
 }
 
-
 // 工作习惯是画像的内核：画像要说出模式，倾向要说出方向。
 func TestBubaoProfileHabitsReadThePatterns(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects())
@@ -251,6 +250,7 @@ func TestBubaoProfileEmptyEfficiencyShellsAreDropped(t *testing.T) {
 		t.Fatalf("suggestions = %d, want 0 (an empty shell is not a suggestion)", len(suggestions))
 	}
 }
+
 // 没有模型也要有建议：规则兜底照样点名画像里的项目。
 func TestBubaoProfileRulesFallbackStillNamesProjects(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects())
@@ -356,7 +356,7 @@ func TestBubaoProfileGreetingNamesTheMostRecentProject(t *testing.T) {
 		{Name: "冷掉的", Path: "D:/cold", LastActivity: "2026-11-18T06:43:26Z", Stale: true},
 		{Name: "刚动过", Path: "D:/fresh", LastActivity: "2026-12-09T20:28:00Z"},
 	})
-	greeting := bubaoProfileGreeting(profile)
+	greeting := bubaoProfileGreeting(profile, "")
 	if !strings.Contains(greeting, "刚动过") {
 		t.Fatalf("greeting = %q, want the most recently touched project", greeting)
 	}
@@ -403,8 +403,8 @@ func TestBubaoProfileGreetingClaimsNoRecencyWithoutData(t *testing.T) {
 		{Name: "甲", Path: "D:/a"},
 		{Name: "乙", Path: "D:/b"},
 	})
-	if strings.Contains(bubaoProfileGreeting(profile), "最近在动") {
-		t.Fatalf("greeting = %q, want no recency claim without activity data", bubaoProfileGreeting(profile))
+	if strings.Contains(bubaoProfileGreeting(profile, ""), "最近在动") {
+		t.Fatalf("greeting = %q, want no recency claim without activity data", bubaoProfileGreeting(profile, ""))
 	}
 }
 
@@ -414,7 +414,7 @@ func TestBubaoProfileWithoutProjectsHasNoSuggestions(t *testing.T) {
 	if len(bubaoProfileSuggestionsFromRules(profile)) != 0 {
 		t.Fatal("an empty profile must not produce suggestions")
 	}
-	if bubaoProfileGreeting(profile) != "" {
+	if bubaoProfileGreeting(profile, "") != "" {
 		t.Fatal("an empty profile has no greeting to say")
 	}
 }
@@ -422,14 +422,14 @@ func TestBubaoProfileWithoutProjectsHasNoSuggestions(t *testing.T) {
 // 同一天、同一批项目 = 同一张卡：一天里不该给用户换一套建议。
 func TestBubaoProfileKeyIsStableForTheSameProjects(t *testing.T) {
 	projects := testProfileProjects()
-	first := bubaoProfileKey(projects)
-	second := bubaoProfileKey(testProfileProjects())
+	first := bubaoProfileKey(projects, "")
+	second := bubaoProfileKey(testProfileProjects(), "")
 	if first != second {
 		t.Fatalf("key changed for the same projects: %q vs %q", first, second)
 	}
 	changed := testProfileProjects()
 	changed = append(changed, BubaoProfileProject{Name: "新项目", Path: "D:/work/new"})
-	if bubaoProfileKey(changed) == first {
+	if bubaoProfileKey(changed, "") == first {
 		t.Fatal("a new project must change the key")
 	}
 }

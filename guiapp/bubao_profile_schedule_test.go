@@ -117,7 +117,7 @@ func TestBubaoProfileScheduleRecallPoolHasNoScheduleWithoutRealRepeats(t *testin
 			t.Fatalf("project %q classed schedule from bookkeeping labels", project.Name)
 		}
 	}
-	for _, cand := range bubaoProfileRecallCandidates(profile, bubaoProfileHumanFacts{}) {
+	for _, cand := range bubaoProfileRecallCandidates(profile, bubaoProfileHumanFacts{}, "") {
 		if cand.Class == bubaoProfileClassSchedule {
 			t.Fatalf("recall pool still offers a schedule candidate: %+v", cand)
 		}
@@ -133,7 +133,7 @@ func TestBubaoProfileScheduleCoveredProjectsLeaveNoCandidateInRecallPool(t *test
 	}
 	scheduled := []bubaoProfileScheduledTask{{Name: "北京天气PDF", Action: "每天早上 7:00 生成一份北京天气 PDF 报告，保存到 北京天气-生成pdf 目录"}}
 	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, bubaoProfileTruncationNone), scheduled)
-	for _, cand := range bubaoProfileRecallCandidates(profile, bubaoProfileHumanFacts{}) {
+	for _, cand := range bubaoProfileRecallCandidates(profile, bubaoProfileHumanFacts{}, "") {
 		if cand.Class == bubaoProfileClassSchedule {
 			t.Fatalf("covered projects still produce a schedule candidate: %+v", cand)
 		}
@@ -205,7 +205,7 @@ func TestBubaoProfileScheduleTaskCardsDoNotProposeCoveredSchedule(t *testing.T) 
 	}
 	scheduled := []bubaoProfileScheduledTask{{Name: "北京天气PDF", Action: "每天早上7点查北京天气，生成PDF报告"}}
 	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, bubaoProfileTruncationNone), scheduled)
-	cards := bubaoProfileTaskCards(profile, []string{"北京天气"}, "workflow", nil, nil, bubaoProfileHumanTone{})
+	cards := bubaoProfileTaskCards(profile, []string{"北京天气"}, "workflow", nil, nil, bubaoProfileHumanTone{}, "")
 	if len(cards) == 0 {
 		t.Fatal("setup: matching projects should produce welcome cards")
 	}
@@ -215,7 +215,7 @@ func TestBubaoProfileScheduleTaskCardsDoNotProposeCoveredSchedule(t *testing.T) 
 		}
 	}
 	open := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
-	openCards := bubaoProfileTaskCards(open, []string{"北京天气"}, "workflow", nil, nil, bubaoProfileHumanTone{})
+	openCards := bubaoProfileTaskCards(open, []string{"北京天气"}, "workflow", nil, nil, bubaoProfileHumanTone{}, "")
 	if len(openCards) == 0 || openCards[0].Class != bubaoProfileClassSchedule {
 		t.Fatalf("setup: without a scheduled task the repeat should still be a schedule card: %+v", openCards)
 	}

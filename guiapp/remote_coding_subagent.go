@@ -2792,6 +2792,26 @@ func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 }
 
 func (c *remoteCodingCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) string {
+	prompt := c.buildSystemPromptBody(userText, isFirstTurn)
+	return agent.AppendResponseLanguageRules(prompt, c.remoteResponseLanguage())
+}
+
+// remoteResponseLanguage resolves the interface language for the remote coding
+// subagent's user-facing summary.
+func (c *remoteCodingCallbacks) remoteResponseLanguage() string {
+	if c == nil || c.agent == nil {
+		return ""
+	}
+	if c.agent.loopCtx != nil && strings.TrimSpace(c.agent.loopCtx.Lang) != "" {
+		return strings.TrimSpace(c.agent.loopCtx.Lang)
+	}
+	if c.agent.handler != nil {
+		return c.agent.handler.promptResponseLanguage(c.agent.loopCtx)
+	}
+	return ""
+}
+
+func (c *remoteCodingCallbacks) buildSystemPromptBody(userText string, isFirstTurn bool) string {
 	// See the local callback: remote HTTP/SSE has the same missing
 	// transport-owned correlation, so the model must see a prompt that exactly
 	// matches the filtered request surface rather than the richer direct-host

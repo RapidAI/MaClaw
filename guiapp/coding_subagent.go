@@ -1897,6 +1897,21 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 	return extra
 }
 
+// codingResponseLanguage resolves the interface language for the coding
+// subagent's user-facing final summary.
+func (c *codingSubAgentCallbacks) codingResponseLanguage() string {
+	if c == nil || c.subagent == nil {
+		return ""
+	}
+	if c.subagent.loopCtx != nil && strings.TrimSpace(c.subagent.loopCtx.Lang) != "" {
+		return strings.TrimSpace(c.subagent.loopCtx.Lang)
+	}
+	if c.subagent.handler != nil {
+		return c.subagent.handler.promptResponseLanguage(c.subagent.loopCtx)
+	}
+	return ""
+}
+
 func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) string {
 	// The advisor section lives in the prompt, so the cache is scoped to the
 	// advisor state. Replaying a prompt whose advisor state no longer holds
@@ -17104,7 +17119,7 @@ func codingToolResultLineWindowMarker(result, prefix, separator string) (int, in
 		// is a range, and the range IS the window the tool really showed.
 		if dash := strings.Index(tail[:cut], "-"); dash > 0 {
 			headStart, headStartOK := codingToolEventLineNumber(tail[:dash])
-			headEnd, headEndOK := codingToolEventLineNumber(tail[dash+1:cut])
+			headEnd, headEndOK := codingToolEventLineNumber(tail[dash+1 : cut])
 			if headStartOK && headEndOK && headEnd >= headStart {
 				return headStart, headEnd, true
 			}

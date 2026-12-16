@@ -230,6 +230,9 @@ func buildBtwSystemPrompt(h *IMMessageHandler, userID string) string {
 		fmt.Fprintf(&b, "你是 %s，%s。\n", roleName, roleDesc)
 	}
 
+	// --- Reply language (interface setting, not inferred from tool text) ---
+	b.WriteString(agent.ResponseLanguageRules(h.imUILang()))
+
 	// --- /btw mode declaration ---
 	b.WriteString(btwSuffix)
 

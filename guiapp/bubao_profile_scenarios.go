@@ -210,25 +210,29 @@ func bubaoProfileProjectHasMaterial(project BubaoProfileProject) bool {
 //
 // 它们不点名任何项目、不写「为什么是现在」—— 不假装了解用户。点选只把
 // 文本填进草稿，用户改完再发，不直接建任务。
-func bubaoProfileFallbackTemplates() []BubaoProfileSuggestion {
+//
+// lang 是操作者的界面语言（空 = 维持今天的中文）：兜底卡是唯一必然没有
+// 画像事实的卡，模板是唯一能逐字备好各语言的推荐文案 —— 在生成时按
+// 界面语言出，别把中文原文交给英文界面去展示。
+func bubaoProfileFallbackTemplates(lang string) []BubaoProfileSuggestion {
 	return []BubaoProfileSuggestion{
 		{
-			Title:  "写一篇对外发布稿",
-			Prompt: "用我手头的素材写一篇对外发布稿，先列提纲给我看。",
+			Title:  bubaoProfileCardUI(lang, "Write an announcement for external release", "写一篇对外发布稿", "寫一篇對外發布稿"),
+			Prompt: bubaoProfileCardUI(lang, "Draft an external announcement from the material I have, and show me an outline first.", "用我手头的素材写一篇对外发布稿，先列提纲给我看。", "用我手頭的素材寫一篇對外發布稿，先列提綱給我看。"),
 			Mode:   "chat",
 			Class:  bubaoProfileClassContentPiece,
 			Origin: "fallback",
 		},
 		{
-			Title:  "整理一份今日新闻简报",
-			Prompt: "把我关心的主题整理成一份今天的新闻简报，附上来源。",
+			Title:  bubaoProfileCardUI(lang, "Compile today's news brief", "整理一份今日新闻简报", "整理一份今日新聞簡報"),
+			Prompt: bubaoProfileCardUI(lang, "Turn the topics I care about into today's news brief, with sources attached.", "把我关心的主题整理成一份今天的新闻简报，附上来源。", "把我關心的主題整理成一份今天的新聞簡報，附上來源。"),
 			Mode:   "chat",
 			Class:  bubaoProfileClassNewsBrief,
 			Origin: "fallback",
 		},
 		{
-			Title:  "把一件重复的活排成定时任务",
-			Prompt: "把一件我经常重复做的事排成定时任务，先告诉我要排什么、多久一次。",
+			Title:  bubaoProfileCardUI(lang, "Turn a repeated chore into a scheduled task", "把一件重复的活排成定时任务", "把一件重複的活排成定時任務"),
+			Prompt: bubaoProfileCardUI(lang, "Take something I do over and over and schedule it — first tell me what to schedule and how often.", "把一件我经常重复做的事排成定时任务，先告诉我要排什么、多久一次。", "把一件我經常重複做的事排成定時任務，先告訴我要排什麼、多久一次。"),
 			Mode:   "chat",
 			Class:  bubaoProfileClassSchedule,
 			Origin: "fallback",
@@ -237,16 +241,18 @@ func bubaoProfileFallbackTemplates() []BubaoProfileSuggestion {
 }
 
 // bubaoProfileFallbackSuggestions 返回兜底模板的副本。
-func bubaoProfileFallbackSuggestions() []BubaoProfileSuggestion {
-	templates := bubaoProfileFallbackTemplates()
+func bubaoProfileFallbackSuggestions(lang string) []BubaoProfileSuggestion {
+	templates := bubaoProfileFallbackTemplates(lang)
 	out := make([]BubaoProfileSuggestion, len(templates))
 	copy(out, templates)
 	return out
 }
 
-// bubaoProfileFallbackNow 读/建兜底卡。同一天只有一张，落了盘下次复用。
+// bubaoProfileFallbackNow 读/建兜底卡。同一天同一界面语言只有一张，落了盘
+// 下次复用（key 带语言：换语言当天重做，不把旧语言的卡再摆出来）。
 func (a *App) bubaoProfileFallbackNow() (*BubaoProfileBriefing, error) {
-	key := bubaoProfileKey(nil)
+	lang := a.GetCurrentLanguage()
+	key := bubaoProfileKey(nil, lang)
 	if a != nil {
 		if existing, err := a.loadBubaoProfileBriefingFile(); err == nil && existing != nil &&
 			existing.Key == key && existing.Briefing.TextVersion == bubaoProfileTextVersion &&
@@ -268,7 +274,7 @@ func (a *App) bubaoProfileFallbackNow() (*BubaoProfileBriefing, error) {
 		TextVersion: bubaoProfileTextVersion,
 		Day:         bubaoProfileToday(),
 		Greeting:    "",
-		Suggestions: bubaoProfileFallbackSuggestions(),
+		Suggestions: bubaoProfileFallbackSuggestions(lang),
 		Source:      "template",
 		Fallback:    true,
 		GeneratedAt: time.Now().Format(time.RFC3339),

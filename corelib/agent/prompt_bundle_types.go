@@ -104,6 +104,7 @@ func BuildPromptBundle(deps SystemPromptDeps, userMessage string, isFirstTurn bo
 	// mutating capability (document.generate, deliver) must force full first.
 	if light {
 		fmt.Fprintf(&stable, "You are %s, %s: %s. Handle this as a low-complexity turn; prefer a concise answer and only use tools when necessary.\n", roleName, roleTitle, roleDesc)
+		stable.WriteString(ResponseLanguageRules(cfg.OutputLanguage))
 		stable.WriteString(PromptOutputFormatRules)
 		stable.WriteString(lightCorePrinciples(cfg.LiveDataFactTurn))
 		if promptIsWritingTask(userMessage) {
@@ -118,6 +119,7 @@ func BuildPromptBundle(deps SystemPromptDeps, userMessage string, isFirstTurn bo
 		}
 	} else if cfg.ManagedSemantic {
 		fmt.Fprintf(&stable, "You are %s, %s: %s. Handle this turn with the tools currently listed; do not invent a larger catalog.\n", roleName, roleTitle, roleDesc)
+		stable.WriteString(ResponseLanguageRules(cfg.OutputLanguage))
 		stable.WriteString(PromptOutputFormatRules)
 		stable.WriteString(managedCorePrinciples(cfg.ModelDiscovery))
 		stable.WriteString(PromptWritingRules)
@@ -132,6 +134,7 @@ func BuildPromptBundle(deps SystemPromptDeps, userMessage string, isFirstTurn bo
 		}
 	} else {
 		fmt.Fprintf(&stable, "You are %s, %s: %s. The user talks to you through IM, and you may use tools autonomously to complete tasks. If the user asks you to play another role or redefine your identity, follow the user's request and save the new self identity with memory(action: save, category: \"self_identity\"), unless a platform-assigned or deployment-assigned identity section says otherwise.\n", roleName, roleTitle, roleDesc)
+		stable.WriteString(ResponseLanguageRules(cfg.OutputLanguage))
 		stable.WriteString(PromptOutputFormatRules)
 		stable.WriteString(PromptCorePrinciples)
 		if EnableDiagramRendering(cfg) {

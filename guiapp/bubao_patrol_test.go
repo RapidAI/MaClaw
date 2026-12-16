@@ -328,9 +328,9 @@ func TestBubaoPatrolCollectFiltersScopeAndRecordsUnreadable(t *testing.T) {
 func TestBubaoPatrolValidateAnswerWhitelist(t *testing.T) {
 	survey := bubaoPatrolSurvey{
 		TaskByID: map[string]bubaoPatrolTaskFact{
-			"row-a":          {ID: "row-a", TaskID: "task-42", ProjectPath: "D:/t/alpha", Name: "甲任务", Status: "running"},
-			"task-42":        {ID: "row-a", TaskID: "task-42", ProjectPath: "D:/t/alpha", Name: "甲任务", Status: "running"},
-			"d:/t/alpha":     {ID: "row-a", TaskID: "task-42", ProjectPath: "D:/t/alpha", Name: "甲任务", Status: "running"},
+			"row-a":      {ID: "row-a", TaskID: "task-42", ProjectPath: "D:/t/alpha", Name: "甲任务", Status: "running"},
+			"task-42":    {ID: "row-a", TaskID: "task-42", ProjectPath: "D:/t/alpha", Name: "甲任务", Status: "running"},
+			"d:/t/alpha": {ID: "row-a", TaskID: "task-42", ProjectPath: "D:/t/alpha", Name: "甲任务", Status: "running"},
 		},
 		ProjectByName: map[string]BubaoProfileProject{
 			"甲项目": {Name: "甲项目", Path: "D:/t/alpha"},

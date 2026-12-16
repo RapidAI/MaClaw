@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	corelib "github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -2421,7 +2422,12 @@ func codingRequestUnderstandingKeepsHostFallback(userText string, mem stickyCodi
 // understanding. Nil uses one lightweight attempt. A test sets it and restores nil.
 var codingUnderstandingLLM func(cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec int) string
 
+func (h *IMMessageHandler) codingUnderstandingSystemPrompt(systemPrompt string) string {
+	return agent.AppendResponseLanguageRules(systemPrompt, h.promptResponseLanguage(nil))
+}
+
 func (h *IMMessageHandler) callCodingUnderstandingLLM(cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec int) string {
+	systemPrompt = h.codingUnderstandingSystemPrompt(systemPrompt)
 	if codingUnderstandingLLM != nil {
 		return codingUnderstandingLLM(cfg, systemPrompt, userText, timeoutSec)
 	}
@@ -2875,7 +2881,8 @@ func (h *IMMessageHandler) llmCodingOpeningTaskAnalysis(userID, userText string,
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return ""
 	}
-	got := parseCodingRequestRestatement(h.callLightweightLLM(cfg, codingOpeningTaskUnderstandingSystemPrompt, codingOpeningAnalysisUserPrompt(userText, mem), 20))
+	systemPrompt := h.codingUnderstandingSystemPrompt(codingOpeningTaskUnderstandingSystemPrompt)
+	got := parseCodingRequestRestatement(h.callLightweightLLM(cfg, systemPrompt, codingOpeningAnalysisUserPrompt(userText, mem), 20))
 	if !codingOpeningAnalysisUsable(got, userText) {
 		return ""
 	}

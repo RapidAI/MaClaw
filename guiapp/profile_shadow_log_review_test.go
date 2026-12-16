@@ -132,7 +132,7 @@ func TestProfileShadowSuggestionIncludesMergedCandidates(t *testing.T) {
 
 	profile := stage4Profile()
 	facts := bubaoProfileHumanFacts{Goals: []string{"报表工具"}}
-	pool := bubaoProfileRecallCandidates(profile, facts)
+	pool := bubaoProfileRecallCandidates(profile, facts, "")
 	app.bubaoProfileRecordShadowSuggestion(pool)
 
 	event, ok := user.LastShadowEvent(user.ShadowKindSuggestion)

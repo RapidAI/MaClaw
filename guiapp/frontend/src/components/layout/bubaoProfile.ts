@@ -428,17 +428,36 @@ export function bubaoProfileUnionPaths(left?: string[], right?: string[]): strin
 /**
  * 画像的一句话摘要：卡上要让用户看见建议是从哪儿来的。
  *
- * 「12 个项目 · 多数是自己手动发起的小活儿」
+ * 「12 projects · mostly side quests」
  *
  * 摘要只说主线：习惯那栏已经把「反复做哪一类活」摆开了，摘要再说一遍
- * 就是同一句话说两遍。
+ * 就是同一句话说两遍。lang 是界面语言 —— 后端画像的 focus 是模型按事实
+ * 语言写的，粘到摘要里时这几句框架话得跟界面走。
  */
-export function bubaoProfileSummary(briefing: BubaoProfileBriefing): string {
+export function bubaoProfileSummary(briefing: BubaoProfileBriefing, lang?: string): string {
     const profile = briefing.profile || {};
     const parts: string[] = [];
     const count = Number(profile.project_count || profile.projects?.length || 0);
-    if (count > 0) parts.push(`${count} 个项目`);
-    if (profile.focus) parts.push(`多数是${profile.focus}`);
+    if (count > 0) {
+        parts.push(
+            localizeText(
+                lang,
+                `${count} projects`,
+                `${count} 个项目`,
+                `${count} 個專案`,
+            ),
+        );
+    }
+    if (profile.focus) {
+        parts.push(
+            localizeText(
+                lang,
+                `mostly ${profile.focus}`,
+                `多数是${profile.focus}`,
+                `多數是${profile.focus}`,
+            ),
+        );
+    }
     return parts.join(" · ");
 }
 

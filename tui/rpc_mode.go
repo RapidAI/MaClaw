@@ -394,7 +394,11 @@ func (c *rpcCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) stri
 			}
 		}
 	}
-	return sb.String()
+	lang := ""
+	if c != nil && c.app != nil {
+		lang = tuiConfigLang(c.app.appConfig)
+	}
+	return agent.AppendResponseLanguageRules(sb.String(), lang)
 }
 
 func (c *rpcCallbacks) BuildTools(userText string) []map[string]interface{} {

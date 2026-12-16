@@ -44,6 +44,13 @@ type SystemPromptConfig struct {
 	// reads the result page when the snippet does not state the fact.
 	LiveDataFactTurn bool
 
+	// OutputLanguage is the active interface language tag (for example
+	// "en", "zh-Hans", "zh-Hant", "mn"). BuildPromptBundle renders the
+	// reply-language contract from it so the model never infers the answer
+	// language from this mostly-Chinese prompt or from Chinese tool results.
+	// Empty keeps a neutral same-as-user-message rule.
+	OutputLanguage string
+
 	// DiagramRenderingSupported marks reply surfaces that actually draw
 	// ```mermaid fences as diagrams (the GUI markdown pipeline renders them
 	// via AssistantMermaidDiagram). Default false, deliberately: hosts whose

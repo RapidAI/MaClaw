@@ -75,11 +75,16 @@ describe("布宝的画像卡", () => {
 
     it("摘要说的是这份画像本身：几个项目、什么主线", () => {
         const briefing = normalizeBubaoProfileBriefing(wire);
-        const summary = bubaoProfileSummary(briefing!);
+        // 组件把界面语言带进来：中文界面读到「N 个项目」。
+        const summary = bubaoProfileSummary(briefing!, "zh-Hans");
         expect(summary).toContain("2 个项目");
         expect(summary).toContain("自己手动发起的小活儿");
         // 摘要不再摆一遍习惯：同一句话说两遍就是噪声。
         expect(summary).not.toContain("反复出现");
+        // 英文界面读到的不是「N 个项目」；focus 是画像自己的取值，保留原文。
+        const english = bubaoProfileSummary(briefing!, "en");
+        expect(english).toContain("2 projects");
+        expect(english).toContain("自己手动发起的小活儿");
     });
 
     it("卡用过了就是用过了：接下了哪一条、或者跳过了", () => {

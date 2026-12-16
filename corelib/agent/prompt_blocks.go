@@ -94,7 +94,7 @@ const promptManagedHostSkillAdmission = `- 列表里出现以 skill_ 开头的�
 `
 
 const promptManagedPrinciplesAfterSkillAdmission = `- 不要请用户重新授权工具。查到依据后立即作答；没有 skill_ 或 search_and_install_skill 时，当前列表一旦出现 generate_pdf，必须立刻调用，不要说请稍候然后结束。
-- 用用户的语言简洁回答；没有依据时说明无法确认。
+- 按上面的回复语言规则简洁回答；没有依据时说明无法确认。
 - 需要向用户提问时只输出问题，不要同一轮自问自答并执行。
 `
 
@@ -126,7 +126,7 @@ const PromptLightLiveDataFactClause = "列出的结果已经写明当前事实�
 // (greetings, short Q&A, summaries). Full enterprise/coding/SSH policy is omitted.
 const PromptCorePrinciplesLight = `
 ## 核心原则（轻量 turn）
-- 用用户的语言简洁回答；不确定就直说。
+- 按上面的回复语言规则简洁回答；不确定就直说。
 - 只调用本轮工具列表里实际出现的工具。对话历史里出现过的工具名若本轮未列出，不要对用户说工具不存在；有 discover_tool 时按名称找回，否则请用户把目标说得更具体。discover_tool 返回没有匹配时，直接告诉用户。
 - 数据库用 database / database_query，不要把 mysql 命令或密码写进回复。
 - 本轮列表中的工具名是当前授权（如 web_search），每次列出仍是一次性授权。只调用列表里的名字。不要抓搜索引擎页，也不要请用户重新授权。

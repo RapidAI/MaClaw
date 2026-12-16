@@ -14,7 +14,7 @@ import "testing"
 func TestProfileRecallPutsEachProjectInThePoolOnce(t *testing.T) {
 	profile := stage4Profile()
 	facts := bubaoProfileHumanFacts{Goals: []string{"报表工具"}}
-	pool := bubaoProfileRecallCandidates(profile, facts)
+	pool := bubaoProfileRecallCandidates(profile, facts, "")
 	if len(pool) == 0 {
 		t.Fatal("empty pool")
 	}
@@ -34,7 +34,7 @@ func TestProfileRecallPutsEachProjectInThePoolOnce(t *testing.T) {
 func TestProfileRecallPoolHasOneIdPerProject(t *testing.T) {
 	profile := stage4Profile()
 	facts := bubaoProfileHumanFacts{Goals: []string{"报表工具"}}
-	pool := bubaoProfileRecallCandidates(profile, facts)
+	pool := bubaoProfileRecallCandidates(profile, facts, "")
 	projects := map[string]bool{}
 	for _, candidate := range pool {
 		projects[candidate.ProjectPath] = true
@@ -49,7 +49,7 @@ func TestProfileRecallPoolHasOneIdPerProject(t *testing.T) {
 func TestProfileRecallClassifiesProjectsLikeTheHumanLayer(t *testing.T) {
 	profile := stage4Profile()
 	facts := bubaoProfileHumanFacts{Goals: []string{"报表工具"}}
-	pool := bubaoProfileRecallCandidates(profile, facts)
+	pool := bubaoProfileRecallCandidates(profile, facts, "")
 	for _, candidate := range pool {
 		var project BubaoProfileProject
 		found := false

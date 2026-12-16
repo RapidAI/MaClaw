@@ -29,7 +29,7 @@ func TestProfileCardSedimentsEvenWhenTheCardIsReused(t *testing.T) {
 
 	// 先摆一张「今天、这批项目、事实摘要没变、卡上还有建议」的卡 →
 	// 这一次打开就是复用（当天第二次打开程序就是这个情形）。
-	key := bubaoProfileKey(projects)
+	key := bubaoProfileKey(projects, "")
 	digest := bubaoProfileFactDigest(projects)
 	stamp := time.Now().Format(time.RFC3339)
 	if err := app.saveBubaoProfileBriefingFile(&bubaoProfileBriefingFile{

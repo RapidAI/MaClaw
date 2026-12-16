@@ -42,7 +42,7 @@ func stage4Profile() BubaoUserProfile {
 // 召回：五类都出候选，不再只出赢家那一类（§11.4）。
 func TestProfileRecallCoversMoreThanTheWinningClass(t *testing.T) {
 	profile := stage4Profile()
-	pool := bubaoProfileRecallCandidates(profile, bubaoProfileHumanFacts{})
+	pool := bubaoProfileRecallCandidates(profile, bubaoProfileHumanFacts{}, "")
 	if len(pool) < 2 {
 		t.Fatalf("pool = %d candidates", len(pool))
 	}
@@ -59,7 +59,7 @@ func TestProfileRecallCoversMoreThanTheWinningClass(t *testing.T) {
 func TestProfileRecallDropsTabooCandidates(t *testing.T) {
 	profile := stage4Profile()
 	facts := bubaoProfileHumanFacts{Taboos: []string{"报表工具"}}
-	pool := bubaoProfileRecallCandidates(profile, facts)
+	pool := bubaoProfileRecallCandidates(profile, facts, "")
 	for _, candidate := range pool {
 		if strings.Contains(candidate.ProjectName, "报表工具") {
 			t.Fatalf("taboo candidate stayed in the pool: %+v", candidate)

@@ -156,7 +156,7 @@ func TestProfileRecallPoolStartsWithTheWinningClass(t *testing.T) {
 		},
 	}
 	winner := bubaoProfileClassOf(profile)
-	pool := bubaoProfileRecallCandidates(profile, bubaoProfileHumanFacts{})
+	pool := bubaoProfileRecallCandidates(profile, bubaoProfileHumanFacts{}, "")
 	if len(pool) == 0 {
 		t.Fatal("no candidates")
 	}

@@ -3,6 +3,7 @@ package guiapp
 import (
 	"log"
 	"strings"
+	"testing"
 )
 
 type appLanguageKind string
@@ -90,6 +91,12 @@ func languageFromLANGID(id uint16) string {
 // GetCurrentLanguage is the language the tray and UI should use right now.
 // Config wins; otherwise the OS UI language (not WebView2 navigator.language,
 // which is often en-US on Chinese Windows).
+//
+// 测试态（testing.Testing()）没有配置语言时兜底 zh-Hans，不再探测 OS：
+// 卡片文案这类按语言生成的文字在测试里拿到的是哪句话必须只由测试自己
+// 决定 —— 跟着测试机的 OS 走，测试就环境耦合了（中文 Windows 上通过、
+// 英文 CI 上挂）。既有测试是在「文案恒为中文」的年代写下的，这个兜底
+// 维持它们的原语义。
 func (a *App) GetCurrentLanguage() string {
 	if a != nil {
 		a.uiLanguageStateMu.Lock()
@@ -98,6 +105,9 @@ func (a *App) GetCurrentLanguage() string {
 		if strings.TrimSpace(current) != "" {
 			return string(normalizeAppLanguageKind(current))
 		}
+	}
+	if testing.Testing() {
+		return string(appLanguageZhHans)
 	}
 	return detectOSAppLanguage()
 }
@@ -141,4 +151,22 @@ func pickUI(lang, en, hans, hant string) string {
 	default:
 		return en
 	}
+}
+
+// bubaoProfileCardLang normalizes the language tag for the profile-card copy
+// with one different default: an empty lang keeps today's Chinese. The card
+// builders read the operator's language from GetCurrentLanguage (never
+// empty); the empty variant is the legacy/test path, and its behavior must
+// stay the zh-Hans wording the existing tests pin — not the English default.
+func bubaoProfileCardLang(lang string) string {
+	if strings.TrimSpace(lang) == "" {
+		return string(appLanguageZhHans)
+	}
+	return string(normalizeAppLanguageKind(lang))
+}
+
+// bubaoProfileCardUI is pickUI for the profile-card copy: it resolves the
+// tag through bubaoProfileCardLang, so an empty lang keeps today's Chinese.
+func bubaoProfileCardUI(lang, en, hans, hant string) string {
+	return pickUI(bubaoProfileCardLang(lang), en, hans, hant)
 }

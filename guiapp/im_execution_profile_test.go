@@ -956,8 +956,14 @@ func TestBuildLightIMSystemPromptStaysSmall(t *testing.T) {
 	// covers the cue plus drift; the full-agent section blacklist below is the
 	// real guard against creeping bulk, so this number stays a tripwire rather
 	// than a precision target.
-	if len(prompt) > 3700 {
-		t.Fatalf("light prompt len = %d, want <= 3700", len(prompt))
+	//
+	// 2026-12-16: the shared reply-language contract (agent.ResponseLanguageRules)
+	// is now part of every profile so the model cannot infer the answer language
+	// from the mostly-Chinese rules. It adds ~0.2KB (neutral) to ~0.4KB
+	// (explicit English); the baseline drifted to ~3.66KB, so the tripwire
+	// moves to 4100 to cover it without opening room for full-agent sections.
+	if len(prompt) > 4100 {
+		t.Fatalf("light prompt len = %d, want <= 4100", len(prompt))
 	}
 	for _, blocked := range []string{"Group Discussion", "CodingSubAgent", "compress_context"} {
 		if containsText(prompt, blocked) {

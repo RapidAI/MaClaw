@@ -121,7 +121,7 @@ func (a *App) SendFileCompanionMessage(req FileCompanionTurnRequest) error {
 		UserID:                 userID,
 		Platform:               desktopLaunchFileCompanion,
 		Text:                   turn,
-		Lang:                   strings.TrimSpace(req.Lang),
+		Lang:                   firstNonEmpty(strings.TrimSpace(req.Lang), strings.TrimSpace(a.CurrentLanguage)),
 		NoWorkflowInterception: true,
 		AssistantBinding: &agent.AssistantBinding{
 			Mode:          "file-companion",

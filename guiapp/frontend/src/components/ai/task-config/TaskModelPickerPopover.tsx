@@ -2,6 +2,7 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { FetchMaclawLLMProfileModels } from "../../../../wailsjs/go/main/App";
 import { hubOfficialModelAliases } from "../../../utils/capabilityModelLabel";
 import { tailText } from "../../../i18n/mnTail";
+import { presetProviderDisplayName } from "../../remote/presetProviderLabel";
 import type { Theme } from "../aiAssistantPanelTheme";
 import { popoverItemKeyDown, TaskConfigPopoverShell } from "./TaskConfigPopoverShell";
 import { popoverItemStyle, popoverListStyle, popoverSepStyle } from "./taskConfigPopoverStyles";
@@ -149,8 +150,8 @@ export function TaskModelPickerPopover({
         onClose();
     };
     const reviewFollowName = pinned
-        ? (providers.find((item) => item.id === providerId)?.name || "")
-        : (assignment?.providerName || "");
+        ? presetProviderDisplayName(lang, providers.find((item) => item.id === providerId)?.name)
+        : presetProviderDisplayName(lang, assignment?.providerName);
     const reviewFollowModel = pinned ? model : (assignment?.model || "");
     const reviewFollowText = [reviewFollowName, reviewFollowModel].filter(Boolean).join(" · ");
     // Section head: tag pill + hairline, so 审查/编码 read as two separate panels
@@ -223,7 +224,7 @@ export function TaskModelPickerPopover({
                             onKeyDown={popoverItemKeyDown(() => setBrowseId(provider.id))}
                             style={visual.item}
                         >
-                            <span style={visual.meta}>{provider.name}</span>
+                            <span style={visual.meta}>{presetProviderDisplayName(lang, provider.name)}</span>
                             {selected && <span aria-hidden="true" style={browseMarkStyle}>›</span>}
                         </div>
                     );
@@ -295,7 +296,7 @@ export function TaskModelPickerPopover({
                                     onKeyDown={popoverItemKeyDown(() => setCodingBrowseId(provider.id))}
                                     style={visual.item}
                                 >
-                                    <span style={visual.meta}>{provider.name}</span>
+                                    <span style={visual.meta}>{presetProviderDisplayName(lang, provider.name)}</span>
                                     {selected && <span aria-hidden="true" style={browseMarkStyle}>›</span>}
                                 </div>
                             );

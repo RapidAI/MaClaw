@@ -136,7 +136,7 @@ func (a *App) ProfileTaskSuggestions() (ProfileTaskSuggestionsResult, error) {
 		result.Highlights = bubaoProfileCategoryHighlights(bubaoProfileTaskCategoryValues(facts))
 		fallbackCategory := bubaoProfileFirstVisibleCategory(result.Categories, result.Excluded)
 		matchValues := bubaoProfileTaskMatchValues(facts)
-		result.Suggestions = bubaoProfileTaskCards(profile, matchValues, fallbackCategory, result.Excluded, facts.Taboos, facts.tone())
+		result.Suggestions = bubaoProfileTaskCards(profile, matchValues, fallbackCategory, result.Excluded, facts.Taboos, facts.tone(), a.GetCurrentLanguage())
 		// 若画像已有明确的项目/领域/主线/工具匹配词（matchValues 非空），则
 		// 保持在层 1（已给出按画像排好的类别与高亮），不再跌落到层 2 把毫不
 		// 相干的本机项目硬塞进当前第一类（例如把游戏项目塞进「科研申报」）。
@@ -151,7 +151,7 @@ func (a *App) ProfileTaskSuggestions() (ProfileTaskSuggestionsResult, error) {
 		// 雷区照旧是硬过滤：画像读得到雷区时，命中雷区的项目一样不出卡片。
 		fallbackCategory := bubaoProfileFirstVisibleCategory(result.Categories, result.Excluded)
 		if fallbackCategory != "" {
-			cards := bubaoProfileTaskCardsForProjects(profile, profile.Projects, fallbackCategory, facts.Taboos, facts.tone())
+			cards := bubaoProfileTaskCardsForProjects(profile, profile.Projects, fallbackCategory, facts.Taboos, facts.tone(), a.GetCurrentLanguage())
 			if len(cards) > 0 {
 				result.Source = "project"
 				result.Suggestions = cards
@@ -371,7 +371,10 @@ func bubaoProfileFirstVisibleCategory(categories []string, excluded []string) st
 //
 // 顺序即画像的证据强度：当前主线在最前，其次是领域与工具。
 // 命中已排除分类（excluded）的卡片整类不发（§14.4），也不会把卡片落到前端已隐藏的分类页签里。
-func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, fallbackCategory string, excluded []string, taboos []string, tone bubaoProfileHumanTone) []ProfileTaskSuggestion {
+//
+// lang 是操作者的界面语言（空 = 中文）：卡片文案是给用户看的推荐文案。
+// shadow 对照记录那条路传 "" —— 日志是内部诊断，维持中文稳定。
+func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, fallbackCategory string, excluded []string, taboos []string, tone bubaoProfileHumanTone, lang string) []ProfileTaskSuggestion {
 	excludedSet := make(map[string]bool, len(excluded))
 	for _, id := range excluded {
 		excludedSet[id] = true
@@ -392,7 +395,7 @@ func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, fallbackCa
 			if bubaoProfileTaskProjectBlocked(project, taboos) {
 				continue
 			}
-			out = append(out, bubaoProfileTaskCard(profile, project, targetCategory, value, tone))
+			out = append(out, bubaoProfileTaskCard(profile, project, targetCategory, value, tone, lang))
 			if len(out) >= 3 {
 				return out
 			}
@@ -404,7 +407,7 @@ func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, fallbackCa
 // bubaoProfileTaskCardsForProjects 把本机项目变成卡片（层 2）。
 //
 // 命中雷区的项目不出卡片：雷区是硬过滤（§11.5）。
-func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []BubaoProfileProject, category string, taboos []string, tone bubaoProfileHumanTone) []ProfileTaskSuggestion {
+func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []BubaoProfileProject, category string, taboos []string, tone bubaoProfileHumanTone, lang string) []ProfileTaskSuggestion {
 	var out []ProfileTaskSuggestion
 	seen := map[string]bool{}
 	for _, project := range projects {
@@ -416,7 +419,7 @@ func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []Bubao
 		if bubaoProfileTaskProjectBlocked(project, taboos) {
 			continue
 		}
-		card := bubaoProfileTaskCard(profile, project, category, "", tone)
+		card := bubaoProfileTaskCard(profile, project, category, "", tone, lang)
 		card.Source = "project"
 		out = append(out, card)
 		if len(out) >= 3 {
@@ -429,10 +432,11 @@ func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []Bubao
 // bubaoProfileTaskCard 把一个项目变成一张卡片。
 //
 // 文案照规则那一套：每张卡片都点名项目，用户点下去才知道是在哪件事上。
-func bubaoProfileTaskCard(profile BubaoUserProfile, project BubaoProfileProject, category string, match string, tone bubaoProfileHumanTone) ProfileTaskSuggestion {
+// lang 是操作者的界面语言（空 = 中文）。
+func bubaoProfileTaskCard(profile BubaoUserProfile, project BubaoProfileProject, category string, match string, tone bubaoProfileHumanTone, lang string) ProfileTaskSuggestion {
 	class := bubaoProfileClassForProject(project, profile)
-	suggestion := bubaoProfileRuleSuggestion(class, project, profile, tone)
-	detail := bubaoProfileClassLabel(class)
+	suggestion := bubaoProfileRuleSuggestion(class, project, profile, tone, lang)
+	detail := bubaoProfileClassLabel(class, lang)
 	if match != "" {
 		detail = fmt.Sprintf("%s · %s", detail, match)
 	}
@@ -465,18 +469,19 @@ func bubaoProfileTaskProjectBlocked(project BubaoProfileProject, taboos []string
 }
 
 // bubaoProfileClassLabel 是那一类的短标签（欢迎页卡片上的一句话）。
-func bubaoProfileClassLabel(class string) string {
+// lang 是操作者的界面语言（空 = 中文）。
+func bubaoProfileClassLabel(class string, lang string) string {
 	switch class {
 	case bubaoProfileClassSchedule:
-		return "反复做的那一类，排成定时任务更省事"
+		return bubaoProfileCardUI(lang, "The repeated kind — scheduling it saves the daily chore", "反复做的那一类，排成定时任务更省事", "反覆做的那一類，排成定時任務更省事")
 	case bubaoProfileClassFinish:
-		return "开了还没收尾，收尾比再开一件省时间"
+		return bubaoProfileCardUI(lang, "Opened but not finished — wrapping up beats opening another", "开了还没收尾，收尾比再开一件省时间", "開了還沒收尾，收尾比再開一件省時間")
 	case bubaoProfileClassCloseout:
-		return "冷掉太久了，该交接掉"
+		return bubaoProfileCardUI(lang, "Cold for too long — hand it off", "冷掉太久了，该交接掉", "冷掉太久了，該交接掉")
 	case bubaoProfileClassVisibleResult:
-		return "就这一个项目，先做出能看的结果"
+		return bubaoProfileCardUI(lang, "Just this one project — give it a visible result first", "就这一个项目，先做出能看的结果", "就這一個專案，先做出能看的結果")
 	case bubaoProfileClassRecentVisible:
-		return "最近还在动的那个，先做出能看的结果"
+		return bubaoProfileCardUI(lang, "The one still moving — give it a visible result first", "最近还在动的那个，先做出能看的结果", "最近還在動的那個，先做出能看的結果")
 	default:
 		return ""
 	}
@@ -508,7 +513,8 @@ func (a *App) bubaoProfileRecordShadowTaskSuggestions() {
 	}
 	excluded := bubaoProfileExcludedCategories(facts.Taboos)
 	fallbackCategory := bubaoProfileFirstVisibleCategory(order, excluded)
-	for _, card := range bubaoProfileTaskCards(profile, values, fallbackCategory, excluded, facts.Taboos, facts.tone()) {
+	// 对照日志是内部诊断：卡片文案维持中文，不跟界面语言走。
+	for _, card := range bubaoProfileTaskCards(profile, values, fallbackCategory, excluded, facts.Taboos, facts.tone(), "") {
 		parts = append(parts, card.Title)
 	}
 	if len(excluded) > 0 {

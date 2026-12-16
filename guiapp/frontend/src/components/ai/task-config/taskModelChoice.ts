@@ -4,6 +4,7 @@
  * still reaches this task.
  */
 import { capabilityBandName } from "../../../utils/capabilityModelLabel";
+import { presetProviderDisplayName } from "../../remote/presetProviderLabel";
 import type { TaskDraft, TaskType } from "./taskDraft";
 import { taskCodingModelPinned, taskModelPinned, withTaskCodingModel } from "./taskDraft";
 
@@ -192,13 +193,14 @@ function reviewChipText(
     draft: TaskDraft,
     providers: TaskModelProvider[] | undefined,
     assignment: TaskModelAssignment | null | undefined,
+    lang?: string,
 ): string {
     if (taskModelPinned(draft)) {
-        const name = providerNameFor(providers, draft.llmProviderId) || String(draft.llmProviderId || "").trim();
+        const name = presetProviderDisplayName(lang, providerNameFor(providers, draft.llmProviderId)) || String(draft.llmProviderId || "").trim();
         const model = String(draft.llmModel || "").trim();
         return [name, model].filter(Boolean).join(" · ");
     }
-    const name = String(assignment?.providerName || "").trim();
+    const name = presetProviderDisplayName(lang, assignment?.providerName);
     const model = String(assignment?.model || "").trim();
     return [name, model].filter(Boolean).join(" · ");
 }
@@ -229,9 +231,10 @@ export function newTaskModelChipValue(
     providers: TaskModelProvider[] | undefined,
     assignment: TaskModelAssignment | null | undefined,
     codingAssignment?: TaskModelAssignment | null,
+    lang?: string,
 ): { text: string; pinned: boolean; remote: boolean } {
     if (draft.machine) return { text: "", pinned: false, remote: true };
-    const base = reviewChipText(draft, providers, assignment);
+    const base = reviewChipText(draft, providers, assignment, lang);
     if (draft.taskType === "coding") {
         const reviewId = taskModelPinned(draft) ? draft.llmProviderId : assignment?.providerId;
         const reviewModel = taskModelPinned(draft) ? draft.llmModel : assignment?.model;
@@ -239,8 +242,8 @@ export function newTaskModelChipValue(
         const codingId = codingPinned ? draft.llmCodingProviderId : codingAssignment?.providerId;
         const codingModel = codingPinned ? draft.llmCodingModel : codingAssignment?.model;
         const codingName = codingPinned
-            ? (providerNameFor(providers, codingId) || String(codingId || "").trim())
-            : (String(codingAssignment?.providerName || "").trim() || providerNameFor(providers, codingId));
+            ? (presetProviderDisplayName(lang, providerNameFor(providers, codingId)) || String(codingId || "").trim())
+            : (presetProviderDisplayName(lang, codingAssignment?.providerName) || providerNameFor(providers, codingId));
         const codingText = codingChipSuffix(codingId, codingName, codingModel, reviewId);
         const same = !codingText || taskModelPairEqual(codingId, codingModel, reviewId, reviewModel);
         const pinned = taskModelPinned(draft) || codingPinned;

@@ -90,9 +90,10 @@ func (a *App) bubaoProfileGenerateForClass(briefing *BubaoProfileBriefing, class
 	}
 	tone := a.bubaoProfileHumanTone()
 	guards := a.bubaoProfileHumanGuards()
-	rules := []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile, tone)}
+	lang := a.GetCurrentLanguage()
+	rules := []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile, tone, lang)}
 	rules = bubaoProfileDropTabooSuggestions(rules, profile, guards.Taboos)
-	rules = bubaoProfileApplyBriefWhy(rules, guards.BriefWhy)
+	rules = bubaoProfileApplyBriefWhy(rules, guards.BriefWhy, lang)
 	if len(rules) == 0 {
 		return nil, ""
 	}
@@ -101,7 +102,7 @@ func (a *App) bubaoProfileGenerateForClass(briefing *BubaoProfileBriefing, class
 		return rules, "rules"
 	}
 	facts := a.bubaoProfileHumanFacts()
-	pool := bubaoProfileCandidatesForClass(profile, facts, class, rules[0])
+	pool := bubaoProfileCandidatesForClass(profile, facts, class, rules[0], lang)
 	if len(pool) == 0 {
 		return rules, "rules"
 	}
@@ -124,9 +125,11 @@ func (a *App) bubaoProfileGenerateForClass(briefing *BubaoProfileBriefing, class
 
 // bubaoProfileCandidatesForClass 只留下指定场景的候选；召回池里没有时用规则
 // 兜底那条造一个候选，保证模型有可照抄的 class 与项目目录。
-func bubaoProfileCandidatesForClass(profile BubaoUserProfile, facts bubaoProfileHumanFacts, class string, fallback BubaoProfileSuggestion) []bubaoProfileCandidate {
+//
+// lang 是操作者的界面语言（空 = 中文），透传给召回。
+func bubaoProfileCandidatesForClass(profile BubaoUserProfile, facts bubaoProfileHumanFacts, class string, fallback BubaoProfileSuggestion, lang string) []bubaoProfileCandidate {
 	var pool []bubaoProfileCandidate
-	for _, candidate := range bubaoProfileRecallCandidates(profile, facts) {
+	for _, candidate := range bubaoProfileRecallCandidates(profile, facts, lang) {
 		if candidate.Class == class {
 			pool = append(pool, candidate)
 		}

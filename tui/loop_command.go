@@ -282,7 +282,11 @@ func (c *tuiLoopCycleCallbacks) BuildSystemPrompt(userText string, isFirstTurn b
 	sb.WriteString("- Do NOT run the verification command yourself\n")
 	sb.WriteString("- Make focused, minimal changes\n")
 	sb.WriteString("- When done, return a brief summary of what you changed\n")
-	return sb.String()
+	lang := ""
+	if c != nil && c.parent != nil && c.parent.app != nil {
+		lang = tuiConfigLang(c.parent.app.appConfig)
+	}
+	return agent.AppendResponseLanguageRules(sb.String(), lang)
 }
 
 // loopCycleToolNames is the historical /loop modify-cycle surface. Phase 0

@@ -3,6 +3,7 @@ package guiapp
 import (
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/plugin/spec"
 )
 
@@ -22,6 +23,7 @@ func (c *codingSubAgentCallbacks) sealCodingSystemPrompt(prompt string) string {
 		}
 	}
 	prompt = appendPluginPromptGrantsForCoding(prompt, key)
+	prompt = agent.AppendResponseLanguageRules(prompt, c.codingResponseLanguage())
 	if c != nil {
 		c.cachedSystemPrompt = prompt
 		c.cachedAdvisorState = c.codingAdvisorSurfaceOffers()

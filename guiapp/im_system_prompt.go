@@ -49,6 +49,15 @@ func (h *IMMessageHandler) buildIMEntrySystemPrompt(msg IMUserMessage, history [
 	}
 	if loopCtx != nil {
 		syncComputerUseTurn(h, loopCtx, msg.UserID, msg.Text)
+		// The reply language follows the turn's interface language. prepareIMLoopContext
+		// already copies msg.Lang; fill it here for callers that hand in a bare context.
+		if strings.TrimSpace(loopCtx.Lang) == "" && strings.TrimSpace(msg.Lang) != "" {
+			loopCtx.Lang = msg.Lang
+		}
+	}
+	responseLanguage := strings.TrimSpace(msg.Lang)
+	if responseLanguage == "" {
+		responseLanguage = h.promptResponseLanguage(loopCtx)
 	}
 	intentText := semanticUserIntentText(msg.Text)
 	promptMessage := agent.CompactQueryForEmbedding(intentText)
@@ -71,6 +80,7 @@ func (h *IMMessageHandler) buildIMEntrySystemPrompt(msg IMUserMessage, history [
 		h.recordProfileSkippedForLightTurn(h.promptRuntimeUserID(loopCtx))
 		promptMsg := msg
 		promptMsg.Text = promptMessage
+		promptMsg.Lang = responseLanguage
 		var carried []string
 		var primary intent.IntentLabel
 		if loopCtx != nil && loopCtx.Runtime.SemanticIntent != nil {
@@ -81,9 +91,9 @@ func (h *IMMessageHandler) buildIMEntrySystemPrompt(msg IMUserMessage, history [
 		}
 		systemPrompt = buildLightIMSystemPrompt(promptMsg, profile, carried, primary)
 	} else if h.currentMemoryStore() != nil {
-		systemPrompt = h.buildSystemPromptWithMemory(promptMessage, len(history) == 0, loopCtx)
+		systemPrompt = h.buildSystemPromptWithMemoryLang(responseLanguage, promptMessage, len(history) == 0, loopCtx)
 	} else {
-		systemPrompt = h.buildSystemPromptBaseWithExperienceContext(false, lifecycle.EventContext{}, loopCtx, promptMessage)
+		systemPrompt = h.buildSystemPromptBaseWithExperienceContextLang(responseLanguage, false, lifecycle.EventContext{}, loopCtx, promptMessage)
 	}
 	if loopContextTurnAnswerOnly(loopCtx) {
 		systemPrompt += "\n\n" + sessionTurnAnswerOnlyMessage()
@@ -211,6 +221,7 @@ func buildLightIMSystemPrompt(msg IMUserMessage, profile ExecutionProfile, carri
 		ClientCapabilities:  msg.ClientCapabilities,
 		ClientTools:         msg.ClientTools,
 		AssistantBinding:    msg.AssistantBinding,
+		OutputLanguage:      msg.Lang,
 		// Same surface rule as the full-profile deps above: only turns whose
 		// reply lands in the desktop markdown pipeline can draw the fence.
 		// Keywords strengthen the rule; they do not gate it.
@@ -264,11 +275,36 @@ func buildClientToolPrompt(clientTools []agent.ClientToolDefinition, loopCtx *Lo
 	return agentruntime.BuildClientToolPrompt(agentruntime.ClientToolPromptRequest{ToolNames: names, ClientID: clientID})
 }
 
+// promptResponseLanguage resolves the interface language used for the model's
+// reply-language contract: the turn's Lang first, then the app UI setting.
+func (h *IMMessageHandler) promptResponseLanguage(loopCtx *LoopContext) string {
+	if loopCtx != nil && strings.TrimSpace(loopCtx.Lang) != "" {
+		return strings.TrimSpace(loopCtx.Lang)
+	}
+	if h != nil {
+		if h.app != nil && strings.TrimSpace(h.app.CurrentLanguage) != "" {
+			return strings.TrimSpace(h.app.CurrentLanguage)
+		}
+		return strings.TrimSpace(h.imUILang())
+	}
+	return ""
+}
+
 func (h *IMMessageHandler) buildSystemPromptBase(includeMemoryGuide bool, userMessage ...string) string {
 	return h.buildSystemPromptBaseWithExperienceContext(includeMemoryGuide, lifecycle.EventContext{}, nil, userMessage...)
 }
 
 func (h *IMMessageHandler) buildSystemPromptBaseWithExperienceContext(includeMemoryGuide bool, eventContext lifecycle.EventContext, loopCtx *LoopContext, userMessage ...string) string {
+	return h.buildSystemPromptBaseWithExperienceContextLang("", includeMemoryGuide, eventContext, loopCtx, userMessage...)
+}
+
+// buildSystemPromptBaseWithExperienceContextLang is the explicit-language form
+// used by the entry prompt: the turn's msg.Lang wins even when loopCtx is nil
+// or the app language setting is empty. Empty falls back to the turn/app rule.
+func (h *IMMessageHandler) buildSystemPromptBaseWithExperienceContextLang(responseLanguage string, includeMemoryGuide bool, eventContext lifecycle.EventContext, loopCtx *LoopContext, userMessage ...string) string {
+	if strings.TrimSpace(responseLanguage) == "" {
+		responseLanguage = h.promptResponseLanguage(loopCtx)
+	}
 	// Load config once for all decisions.
 	roleName := "MaClaw"
 	roleDesc := corelib.DefaultMaclawRoleDescription
@@ -387,6 +423,7 @@ func (h *IMMessageHandler) buildSystemPromptBaseWithExperienceContext(includeMem
 			TrialReflect:            trialReflectEnabled,
 			SuppressCodingGateRules: suppressV2CodingRules,
 			PromptProfile:           promptProfile,
+			OutputLanguage:          responseLanguage,
 			ManagedSemantic:         loopContextIsSemanticManaged(loopCtx),
 			ModelDiscovery:          loopCtx != nil && loopCtx.Runtime.SemanticIntent != nil && intent.ClassificationIsModelDiscovery(*loopCtx.Runtime.SemanticIntent),
 			// Only turns whose reply lands in the desktop markdown pipeline
@@ -737,8 +774,14 @@ func appendCodingWorkflowContract(b *strings.Builder) {
 // memory section (user_fact summary + proactive recall + dynamic recall hint).
 // The isFirstTurn flag controls whether the full memory management guide is included.
 func (h *IMMessageHandler) buildSystemPromptWithMemory(userMessage string, isFirstTurn bool, loopCtx ...*LoopContext) string {
+	return h.buildSystemPromptWithMemoryLang("", userMessage, isFirstTurn, loopCtx...)
+}
+
+// buildSystemPromptWithMemoryLang threads an explicit reply language into the
+// base prompt while keeping the memory epilogue behavior unchanged.
+func (h *IMMessageHandler) buildSystemPromptWithMemoryLang(responseLanguage, userMessage string, isFirstTurn bool, loopCtx ...*LoopContext) string {
 	start := time.Now()
-	base := h.buildSystemPromptBaseWithExperienceContext(isFirstTurn, experienceContextFromLoop(loopCtx...), firstLoopContext(loopCtx...), userMessage)
+	base := h.buildSystemPromptBaseWithExperienceContextLang(responseLanguage, isFirstTurn, experienceContextFromLoop(loopCtx...), firstLoopContext(loopCtx...), userMessage)
 	baseElapsed := time.Since(start)
 	if !isFirstTurn {
 		if baseElapsed > 200*time.Millisecond {

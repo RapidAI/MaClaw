@@ -66,7 +66,10 @@ const (
 	// bubaoProfileTextVersion marks the wording of the card. Bump it
 	// when the words the operator reads change: the card is then made
 	// again, and the old one is replaced in place instead of piling up.
-	bubaoProfileTextVersion = "v8"
+	// v9：卡上的推荐文案开始跟界面语言走（兜底模板、规则兜底、模型语言
+	// 指令）—— 落盘的旧中文卡在新的版本号下重做；key 里也带了语言，
+	// 切语言当天就换卡。
+	bubaoProfileTextVersion = "v9"
 )
 
 // BubaoProfileProject is one project as the profile reads it.
@@ -839,18 +842,35 @@ func bubaoProfileFactLines(profile BubaoUserProfile) []string {
 	return facts
 }
 
-// bubaoProfileProjectCountPattern finds the project count a greeting claims.
-var bubaoProfileProjectCountPattern = regexp.MustCompile(`(\d+)\s*个项目`)
+// bubaoProfileProjectCountPatternZh finds the project count a greeting claims
+// in Chinese（「N 个项目」）。
+var bubaoProfileProjectCountPatternZh = regexp.MustCompile(`(\d+)\s*个项目`)
+
+// bubaoProfileProjectCountPatternEn finds the same claim in English（"N
+// projects"）。校验跟开场白的语言走：数字校验认的词形和模型被要求写的
+// 语言不是同一种的话，英文开场白的数字永远匹配不上，模型的话会被整句
+// 换成宿主那句 —— 那句也是英文（同一条链），只是白问一次模型。
+var bubaoProfileProjectCountPatternEn = regexp.MustCompile(`(\d+)\s*projects?\b`)
+
+// bubaoProfileProjectCountPatternFor 按界面语言取数字校验的词形。
+func bubaoProfileProjectCountPatternFor(lang string) *regexp.Regexp {
+	switch normalizeAppLanguageKind(bubaoProfileCardLang(lang)) {
+	case appLanguageEnglish, appLanguageMongolian:
+		return bubaoProfileProjectCountPatternEn
+	default:
+		return bubaoProfileProjectCountPatternZh
+	}
+}
 
 // bubaoProfileGreetingCountMatches says whether the greeting counts the
 // projects right.
 //
 // 开场白里写错项目数，用户一眼就看见卡上自相矛盾（开场白说 11 个，紧挨着
 // 的摘要说 12 个）。数不对就用宿主那句 —— 它数得准。
-func bubaoProfileGreetingCountMatches(greeting string, profile BubaoUserProfile) bool {
+func bubaoProfileGreetingCountMatches(greeting string, profile BubaoUserProfile, lang string) bool {
 	truncation := bubaoProfileNormalizeTruncation(profile.Truncation)
-	matches := bubaoProfileProjectCountPattern.FindAllStringSubmatch(greeting, -1)
-	machine := bubaoProfileMachineTotalPattern.MatchString(greeting)
+	matches := bubaoProfileProjectCountPatternFor(lang).FindAllStringSubmatch(greeting, -1)
+	machine := bubaoProfileMachineTotalPatternFor(lang).MatchString(greeting)
 	switch truncation {
 	case bubaoProfileTruncationPageFull:
 		// 「最近这些」不带数字才过。整机总数、以及任何「N 个项目」，都不过。
@@ -883,7 +903,10 @@ func bubaoProfileGreetingCountMatches(greeting string, profile BubaoUserProfile)
 // bubaoProfileGreeting is 布宝's own line for the card. It names the
 // projects: a greeting that says nothing about the user's own work is a
 // template, and templates are what AGENTS.md keeps banning.
-func bubaoProfileGreeting(profile BubaoUserProfile) string {
+//
+// lang 是操作者的界面语言（空 = 维持今天的中文）：开场白是卡片文案，
+// 跟界面语言走，不跟事实表的语言走。
+func bubaoProfileGreeting(profile BubaoUserProfile, lang string) string {
 	if len(profile.Projects) == 0 {
 		return ""
 	}
@@ -894,44 +917,66 @@ func bubaoProfileGreeting(profile BubaoUserProfile) string {
 	}
 	recency := ""
 	if strings.TrimSpace(newest.LastActivity) != "" {
-		recency = fmt.Sprintf("，最近在动「%s」", newest.Name)
+		recency = bubaoProfileCardUI(lang, fmt.Sprintf(", most recently in \"%s\"", newest.Name), fmt.Sprintf("，最近在动「%s」", newest.Name), fmt.Sprintf("，最近在動「%s」", newest.Name))
 	}
 	switch bubaoProfileNormalizeTruncation(profile.Truncation) {
 	case bubaoProfileTruncationPageFull:
 		// 搜索满了一页：不说整机总数，也不说「最近看的 12 个」。
 		if recency == "" {
-			return "最近这些项目里，我挑了几件能接着做的事。"
+			return bubaoProfileCardUI(lang, "Among these recent projects, I picked a few things worth continuing.", "最近这些项目里，我挑了几件能接着做的事。", "最近這些專案裡，我挑了幾件能接著做的事。")
 		}
-		return fmt.Sprintf("最近这些项目里%s。我从里面挑了几件能接着做的事。", recency)
+		return bubaoProfileCardUI(lang,
+			fmt.Sprintf("Among these recent projects%s — I picked a few things worth continuing.", recency),
+			fmt.Sprintf("最近这些项目里%s。我从里面挑了几件能接着做的事。", recency),
+			fmt.Sprintf("最近這些專案裡%s。我從裡面挑了幾件能接著做的事。", recency))
 	case bubaoProfileTruncationCapped:
 		count := len(profile.Projects)
 		if recency == "" {
-			return fmt.Sprintf("最近看的 %d 个项目。我从里面挑了几件能接着做的事。", count)
+			return bubaoProfileCardUI(lang,
+				fmt.Sprintf("The %d projects I looked at recently — I picked a few things worth continuing from them.", count),
+				fmt.Sprintf("最近看的 %d 个项目。我从里面挑了几件能接着做的事。", count),
+				fmt.Sprintf("最近看的 %d 個專案。我從裡面挑了幾件能接著做的事。", count))
 		}
-		return fmt.Sprintf("最近看的 %d 个项目%s。我从里面挑了几件能接着做的事。", count, recency)
+		return bubaoProfileCardUI(lang,
+			fmt.Sprintf("The %d projects I looked at recently%s — I picked a few things worth continuing from them.", count, recency),
+			fmt.Sprintf("最近看的 %d 个项目%s。我从里面挑了几件能接着做的事。", count, recency),
+			fmt.Sprintf("最近看的 %d 個專案%s。我從裡面挑了幾件能接著做的事。", count, recency))
 	default:
 		// 只有窗口没被截断、而且真的只有一个项目时，才说「这台机器上只有」。
 		if len(profile.Projects) == 1 {
-			return fmt.Sprintf("这台机器上只有「%s」一个项目，我先看了看它现在的样子。", newest.Name)
+			return bubaoProfileCardUI(lang,
+				fmt.Sprintf("This machine has just one project, \"%s\" — I took a look at where it stands.", newest.Name),
+				fmt.Sprintf("这台机器上只有「%s」一个项目，我先看了看它现在的样子。", newest.Name),
+				fmt.Sprintf("這台機器上只有「%s」一個專案，我先看了看它現在的樣子。", newest.Name))
 		}
 		if recency == "" {
-			return fmt.Sprintf("这台机器上有 %d 个项目。我从里面挑了几件能接着做的事。", len(profile.Projects))
+			return bubaoProfileCardUI(lang,
+				fmt.Sprintf("This machine has %d projects. I picked a few things worth continuing from them.", len(profile.Projects)),
+				fmt.Sprintf("这台机器上有 %d 个项目。我从里面挑了几件能接着做的事。", len(profile.Projects)),
+				fmt.Sprintf("這台機器上有 %d 個專案。我從裡面挑了幾件能接著做的事。", len(profile.Projects)))
 		}
-		return fmt.Sprintf("这台机器上有 %d 个项目%s。我从里面挑了几件能接着做的事。", len(profile.Projects), recency)
+		return bubaoProfileCardUI(lang,
+			fmt.Sprintf("This machine has %d projects%s — I picked a few things worth continuing from them.", len(profile.Projects), recency),
+			fmt.Sprintf("这台机器上有 %d 个项目%s。我从里面挑了几件能接着做的事。", len(profile.Projects), recency),
+			fmt.Sprintf("這台機器上有 %d 個專案%s。我從裡面挑了幾件能接著做的事。", len(profile.Projects), recency))
 	}
 }
 
 // bubaoProfileKey identifies a briefing: the same day and the same projects
 // mean the same card. The operator should not get the same card twice a day,
 // and a new project means a new card.
-func bubaoProfileKey(projects []BubaoProfileProject) string {
+//
+// lang 也进 key：卡上的文案是按界面语言生成的，换语言就该重做这张卡，
+// 而不是把早上那句另一种语言的卡再摆出来。日期解析（bubaoProfileKeyDay）
+// 只看「profile-」前缀与头 10 个字符，后面多一段不破坏它。
+func bubaoProfileKey(projects []BubaoProfileProject, lang string) string {
 	paths := make([]string, 0, len(projects))
 	for _, project := range projects {
 		paths = append(paths, project.Path+"|"+project.Name)
 	}
 	sort.Strings(paths)
 	sum := sha256.Sum256([]byte(strings.Join(paths, "\n")))
-	return "profile-" + bubaoProfileToday() + "-" + hex.EncodeToString(sum[:6])
+	return "profile-" + bubaoProfileToday() + "-" + bubaoProfileCardLang(lang) + "-" + hex.EncodeToString(sum[:6])
 }
 
 // bubaoProfileToday is the day the card of the day belongs to.
@@ -941,8 +986,8 @@ func bubaoProfileToday() string {
 
 // bubaoProfileKeyDay says which day a card key belongs to.
 //
-// key 的形状是 profile-<日期>-<哈希>：日期从 key 里读出来 —— 老卡（还没有
-// day 字段的那些）也认得。
+// key 的形状是 profile-<日期>-<语言>-<哈希>（语言段是 v9 之后才有的，旧卡
+// 没有这段）：日期从 key 里读出来 —— 老卡（还没有 day 字段的那些）也认得。
 func bubaoProfileKeyDay(key string) string {
 	trimmed := strings.TrimSpace(key)
 	if !strings.HasPrefix(trimmed, "profile-") {
@@ -1081,14 +1126,16 @@ func bubaoProfileSuggestionIsQuestion(prompt string) bool {
 // 每一条都是**一件能省下以后时间的活**：把重复的交给排期、把冷掉的交接
 // 掉、把开了没收尾的做完、把没说明的补上。规则也读画像，只是没有模型。
 func bubaoProfileSuggestionsFromRules(profile BubaoUserProfile) []BubaoProfileSuggestion {
-	return bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{})
+	return bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{}, "")
 }
 
 // bubaoProfileSuggestionsFromRulesWith 是规则兜底，带上人层影响措辞的那两样。
 //
 // tone 为空时与 bubaoProfileSuggestionsFromRules 逐字一致 —— shadow /
 // off 下画像**不影响推荐**（§18.1），那时候它给的就是空的。
-func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, tone bubaoProfileHumanTone) []BubaoProfileSuggestion {
+//
+// lang 是操作者的界面语言（空 = 中文）。
+func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, tone bubaoProfileHumanTone, lang string) []BubaoProfileSuggestion {
 	class := bubaoProfileClassOf(profile)
 	if class == "" {
 		return nil
@@ -1098,7 +1145,7 @@ func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, tone bubaoPr
 	if !ok {
 		return nil
 	}
-	return []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile, tone)}
+	return []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile, tone, lang)}
 }
 
 // bubaoProfileProjectHasTag says whether a project carries one tag.
@@ -1178,7 +1225,30 @@ func bubaoProfileGreetingGuide(profile BubaoUserProfile) string {
 	}
 }
 
-func bubaoProfileSystemPrompt(profile BubaoUserProfile) string {
+// bubaoProfileOutputLanguageGuide tells the model which language the card is
+// written in.
+//
+// 卡上的建议是写给操作者看的，语言跟操作者的界面语言走，不跟事实表走
+// —— 事实表是宿主用中文拼的，跟着它写，英文界面就会收到一张中文卡
+// （2026-12-16 的截图事故）。中文（简体）维持「跟事实语言」那句：事实
+// 本来就是中文的，模型照着写最稳。蒙文界面的词典只覆盖界面框架文案，
+// 模型的自由文本没有词典可查，跟英文走同一条路。专名（项目名、目录、
+// 路径）任何语言下都保留原文 —— prompt 要能直接落到那个项目上，守门也
+// 靠项目名认这条建议是不是接地。
+func bubaoProfileOutputLanguageGuide(lang string) string {
+	switch normalizeAppLanguageKind(bubaoProfileCardLang(lang)) {
+	case appLanguageEnglish, appLanguageMongolian:
+		return "- 建议和 greeting 都用 English 写（这是操作者的界面语言）。项目名、目录、\n" +
+			"  路径这类专有名词保留原文，不要翻译。why 一句话点名它依据的项目。\n"
+	case appLanguageZhHant:
+		return "- 建议和 greeting 都用繁体中文写（这是操作者的界面语言）。项目名、目录、\n" +
+			"  路径这类专有名词保留原文。why 一句话点名它依据的项目。\n"
+	default:
+		return "- 每一条建议用和事实一样的语言写（事实是中文就写中文）。\n"
+	}
+}
+
+func bubaoProfileSystemPrompt(profile BubaoUserProfile, lang string) string {
 	class := bubaoProfileClassOf(profile)
 	return "你是布宝，用户在这台机器上的管家。程序刚打开，你读了用户手头的项目，\n" +
 		"读出了他的工作习惯，要给他一件能提效的待办。\n\n" +
@@ -1201,7 +1271,7 @@ func bubaoProfileSystemPrompt(profile BubaoUserProfile) string {
 		"  能直接执行。\n" +
 		"- greeting 一句话，像管家跟用户打招呼：" + bubaoProfileGreetingGuide(profile) +
 		" 再说他的活儿眼下是什么倾向。不要客套。\n" +
-		"- 每一条建议用和事实一样的语言写（事实是中文就写中文）。\n" +
+		bubaoProfileOutputLanguageGuide(lang) +
 		"- 只输出一个 JSON 对象，不要解释，不要加代码块标记。\n\n" +
 		"输出格式：{\"greeting\": \"...\", \"suggestions\": [{\"title\": \"...\", \"why\": \"...\", \"prompt\": \"...\", \"project_path\": \"...\", \"project_name\": \"...\", \"class\": \"" + class + "\"}]}\n" +
 		"- suggestions 最多 1 条。\n" +
@@ -1222,7 +1292,7 @@ func bubaoProfileFactSheet(profile BubaoUserProfile) string {
 //
 // 与旧提示词的差别只有两处：写哪一条由候选单的顺序决定，class 与目录照抄
 // 候选单。守门（空壳、机器词、点名项目、依据接地）一个字没放松。
-func bubaoProfilePoolSystemPrompt(profile BubaoUserProfile, pool []bubaoProfileCandidate) string {
+func bubaoProfilePoolSystemPrompt(profile BubaoUserProfile, pool []bubaoProfileCandidate, lang string) string {
 	class := ""
 	if len(pool) > 0 {
 		class = pool[0].Class
@@ -1250,7 +1320,7 @@ func bubaoProfilePoolSystemPrompt(profile BubaoUserProfile, pool []bubaoProfileC
 		"  能直接执行。\n" +
 		"- greeting 一句话，像管家跟用户打招呼：" + bubaoProfileGreetingGuide(profile) +
 		"  再说他的活儿眼下是什么倾向。不要客套。\n" +
-		"- 每一条建议用和事实一样的语言写（事实是中文就写中文）。\n" +
+		bubaoProfileOutputLanguageGuide(lang) +
 		"- 只输出一个 JSON 对象，不要解释，不要加代码块标记。\n\n" +
 		"输出格式：{\"greeting\": \"...\", \"suggestions\": [{\"title\": \"...\", \"why\": \"...\", \"prompt\": \"...\", \"project_path\": \"...\", \"project_name\": \"...\", \"class\": \"" + class + "\"}]}\n" +
 		"- suggestions 最多 1 条。\n" +
@@ -1302,14 +1372,17 @@ func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []Bu
 //
 // order 为空时逐字沿用旧逻辑：今天的行为一条不变。
 func parseBubaoProfileAnswerWithOrder(raw string, profile BubaoUserProfile, order []string, guards bubaoProfileHumanGuards) (string, []BubaoProfileSuggestion) {
-	return parseBubaoProfileAnswerWithClass(raw, profile, "", order, guards)
+	return parseBubaoProfileAnswerWithClass(raw, profile, "", order, guards, "")
 }
 
 // parseBubaoProfileAnswerWithClass is the same gate with an optional preferred
 // scenario. When preferredClass is set (the operator switched the scenario),
 // only rows for that class are kept; an empty result stays empty instead of
 // falling through to another class.
-func parseBubaoProfileAnswerWithClass(raw string, profile BubaoUserProfile, preferredClass string, order []string, guards bubaoProfileHumanGuards) (string, []BubaoProfileSuggestion) {
+//
+// lang 是操作者的界面语言：开场白的模型话不过守门时，兜底那句开场白按
+// 界面语言出，别在英文界面摆一句中文开场白。
+func parseBubaoProfileAnswerWithClass(raw string, profile BubaoUserProfile, preferredClass string, order []string, guards bubaoProfileHumanGuards, lang string) (string, []BubaoProfileSuggestion) {
 	text := extractJSONObject(raw)
 	if text == "" {
 		return "", nil
@@ -1320,8 +1393,8 @@ func parseBubaoProfileAnswerWithClass(raw string, profile BubaoUserProfile, pref
 	}
 	greeting := clipBubaoRunes(strings.TrimSpace(answer.Greeting), bubaoProfileGreetingMaxRunes)
 	if greeting == "" || bubaoProfileSuggestionStock(greeting) || bubaoProfileLeaksInternals(greeting) ||
-		!bubaoProfileGreetingCountMatches(greeting, profile) {
-		greeting = bubaoProfileGreeting(profile)
+		!bubaoProfileGreetingCountMatches(greeting, profile, lang) {
+		greeting = bubaoProfileGreeting(profile, lang)
 	}
 	out := make([]BubaoProfileSuggestion, 0, len(answer.Suggestions))
 	for _, raw := range answer.Suggestions {
@@ -1435,11 +1508,12 @@ func bubaoProfileProjectByName(haystack string, profile BubaoUserProfile) (Bubao
 // just read it without a model. Either way the operator only sees
 // suggestions that name a project of their own.
 func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile) (string, []BubaoProfileSuggestion, string, int) {
+	lang := a.GetCurrentLanguage()
 	// 人层能改这句交待怎么说（§10.5 / §9.3 路径二）：「办事偏好」换动词
 	// （偏好「先跑通」时文档类项目也改成「跑通一次」，偏好「先写清楚」时反过来），
-	// 「协作节奏」换排期句的钟点。shadow / off 下给的是空的 —— 那时今天的建议
+	// 「协作节奏」换排期句的钟点。shadow / off 下给的是空的 —— 那时候今天的建议
 	// 一条都不许变（§18.1）。
-	rules := bubaoProfileSuggestionsFromRulesWith(profile, a.bubaoProfileHumanTone())
+	rules := bubaoProfileSuggestionsFromRulesWith(profile, a.bubaoProfileHumanTone(), lang)
 	// 人层对守门层的影响（on 模式才有）：雷区是硬过滤，规则兜底也不能建议
 	// 用户说过「别再碰」的那件事（§11.5）。
 	guards := a.bubaoProfileHumanGuards()
@@ -1449,7 +1523,7 @@ func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile)
 	// 模型那条路上 Why 是模型写的，剪到 60 字；规则兜底这条路上 Why 是模板，
 	// 截断截不出短句来 —— 换一句短的才是「变短」。模型不可用、额度用尽、
 	// 模型没写出接地建议时走的就是这条路（§18.3 的降级）。
-	rules = bubaoProfileApplyBriefWhy(rules, guards.BriefWhy)
+	rules = bubaoProfileApplyBriefWhy(rules, guards.BriefWhy, lang)
 	// shadow：把「本该改哪一条建议」记进对照日志 —— **在「有没有模型」这道
 	// 门之前**。
 	//
@@ -1462,11 +1536,13 @@ func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile)
 	// 的三种 kind 少了一种，§19.79）。
 	if user.ResolveProfileMode() == user.ProfileModeShadow {
 		facts := a.bubaoProfileHumanFacts()
-		a.bubaoProfileRecordShadowSuggestion(bubaoProfileRecallCandidates(profile, facts))
+		// 对照日志是内部诊断：文案维持中文，不跟界面语言走 —— 换语言不该
+		// 把对照记录的历史说乱。
+		a.bubaoProfileRecordShadowSuggestion(bubaoProfileRecallCandidates(profile, facts, ""))
 	}
 	cfg, ok := a.bubaoReplyLLMConfig("")
 	if !ok {
-		return bubaoProfileGreeting(profile), rules, "rules", 0
+		return bubaoProfileGreeting(profile, lang), rules, "rules", 0
 	}
 	// 阶段四：召回 → 排序 → 生成文案 → 守门（§11.4）。
 	pool, order, rankingCalls := a.bubaoProfileCandidatePool(ctx, cfg, profile)
@@ -1484,11 +1560,11 @@ func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile)
 	}
 	if err != nil {
 		log.Printf("[bubao] profile briefing: %v", err)
-		return bubaoProfileGreeting(profile), rules, "rules", rankingCalls
+		return bubaoProfileGreeting(profile, lang), rules, "rules", rankingCalls
 	}
 	if len(suggestions) == 0 {
 		// 模型没给出接地的建议：退回规则兜底（召回池的第一条）。
-		return bubaoProfileGreeting(profile), bubaoProfileRulesFromPool(pool, rules), "rules", rankingCalls
+		return bubaoProfileGreeting(profile, lang), bubaoProfileRulesFromPool(pool, rules), "rules", rankingCalls
 	}
 	return greeting, suggestions, "model", rankingCalls
 }
@@ -1522,7 +1598,7 @@ func (a *App) bubaoProfileCandidatePool(ctx context.Context, cfg corelib.MaclawL
 		return nil, nil, 0
 	}
 	facts := a.bubaoProfileHumanFacts()
-	pool := bubaoProfileRecallCandidates(profile, facts)
+	pool := bubaoProfileRecallCandidates(profile, facts, a.GetCurrentLanguage())
 	if len(pool) < 2 {
 		return pool, nil, 0
 	}
@@ -1768,11 +1844,12 @@ func (a *App) bubaoProfileAskWithPool(ctx context.Context, cfg corelib.MaclawLLM
 // bubaoProfileAskWithClassPool is bubaoProfileAskWithPool with an optional
 // preferred scenario (used when the operator switches scenario on the card).
 func (a *App) bubaoProfileAskWithClassPool(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile, preferredClass string, pool []bubaoProfileCandidate, order []string, guards bubaoProfileHumanGuards) (string, []BubaoProfileSuggestion, error) {
+	lang := a.GetCurrentLanguage()
 	facts := bubaoProfileFactSheet(profile)
-	system := bubaoProfileSystemPrompt(profile)
+	system := bubaoProfileSystemPrompt(profile, lang)
 	if len(pool) > 0 {
 		facts = bubaoProfilePoolFactSheet(profile, pool)
-		system = bubaoProfilePoolSystemPrompt(profile, pool)
+		system = bubaoProfilePoolSystemPrompt(profile, pool, lang)
 	}
 	if facts == "" {
 		return "", nil, errors.New("bubao profile: 没有可读的项目事实")
@@ -1795,7 +1872,7 @@ func (a *App) bubaoProfileAskWithClassPool(ctx context.Context, cfg corelib.Macl
 	if resp == nil {
 		return "", nil, errors.New("bubao profile: empty response")
 	}
-	greeting, suggestions := parseBubaoProfileAnswerWithClass(resp.Content, profile, preferredClass, order, guards)
+	greeting, suggestions := parseBubaoProfileAnswerWithClass(resp.Content, profile, preferredClass, order, guards, lang)
 	return greeting, suggestions, nil
 }
 
@@ -2061,7 +2138,7 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		// 新用户 / 没有项目：摆通用开场模板卡（兜底，不假装了解用户）。
 		return a.bubaoProfileFallbackNow()
 	}
-	key := bubaoProfileKey(projects)
+	key := bubaoProfileKey(projects, a.GetCurrentLanguage())
 	// 定时任务也是事实：用户刚排上一件，早上那条「排成定时任务」就该换掉。
 	scheduled := bubaoProfileScheduledSource(a)
 	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation), scheduled)

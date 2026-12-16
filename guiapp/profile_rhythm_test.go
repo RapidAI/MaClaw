@@ -38,7 +38,7 @@ func TestProfileRhythmMovesTheScheduleClock(t *testing.T) {
 	}
 	for _, tc := range cases {
 		want := fmt.Sprintf("%s %d:%02d，把我交待过的活汇总一次。", tc.prefix, (hour+tc.shift)%24, minute)
-		if got := bubaoProfileScheduleSentence(tc.rhythm); got != want {
+		if got := bubaoProfileScheduleSentence(tc.rhythm, ""); got != want {
 			t.Fatalf("%s：排期句 = %q，want %q", tc.name, got, want)
 		}
 	}
@@ -63,7 +63,7 @@ func TestProfileRhythmSlotPicksTheMostSpecific(t *testing.T) {
 	}
 	for _, tc := range cases {
 		want := fmt.Sprintf("%d:%02d", (hour+tc.shift)%24, minute)
-		got := bubaoProfileScheduleSentence(tc.rhythm)
+		got := bubaoProfileScheduleSentence(tc.rhythm, "")
 		if !strings.Contains(got, want+"，") {
 			t.Fatalf("%s：排期句 = %q，里面没有 %q", tc.name, got, want)
 		}
@@ -73,8 +73,8 @@ func TestProfileRhythmSlotPicksTheMostSpecific(t *testing.T) {
 // 协作节奏只改措辞：推荐哪一类活、哪个项目、标题与依据一个字都不变。
 func TestProfileRhythmOnlyChangesTheWording(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects())
-	plain := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{})
-	night := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{Rhythm: []string{"晚上"}})
+	plain := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{}, "")
+	night := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{Rhythm: []string{"晚上"}}, "")
 	if len(plain) != 1 || len(night) != 1 {
 		t.Fatalf("规则兜底各出一条：plain=%d night=%d", len(plain), len(night))
 	}
@@ -96,7 +96,7 @@ func TestProfileRhythmOnlyChangesTheWording(t *testing.T) {
 // 协作节奏**不放松任何一道守门**：改完的句子仍不是空壳、仍不漏机器词。
 func TestProfileRhythmKeepsTheGuards(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects())
-	night := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{Rhythm: []string{"晚上"}})
+	night := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{Rhythm: []string{"晚上"}}, "")
 	if len(night) != 1 {
 		t.Fatalf("规则兜底没有出建议：%+v", night)
 	}
@@ -115,7 +115,7 @@ func TestProfileRhythmAloneDoesNotEnableTheProfileLayer(t *testing.T) {
 	if !facts.empty() {
 		t.Fatal("只有协作节奏时不该算画像有内容")
 	}
-	if candidates := bubaoProfileProfileCandidates(bubaoProfileBuild(testProfileProjects()), facts); len(candidates) != 0 {
+	if candidates := bubaoProfileProfileCandidates(bubaoProfileBuild(testProfileProjects()), facts, ""); len(candidates) != 0 {
 		t.Fatalf("只有协作节奏时不该出人层候选：%+v", candidates)
 	}
 }
@@ -123,11 +123,11 @@ func TestProfileRhythmAloneDoesNotEnableTheProfileLayer(t *testing.T) {
 // 欢迎页那张卡走的是同一套措辞（§9.3 路径二：不许只改一处）。
 func TestProfileRhythmReachesTheWelcomeCard(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects())
-	plain := bubaoProfileTaskCardsForProjects(profile, profile.Projects, "自动化流程", nil, bubaoProfileHumanTone{})
+	plain := bubaoProfileTaskCardsForProjects(profile, profile.Projects, "自动化流程", nil, bubaoProfileHumanTone{}, "")
 	// 先确认这条用例本身成立：欢迎页确实有排期那一类的卡片。
 	scheduled := 0
 	for _, card := range plain {
-		if strings.Contains(card.Prompt, bubaoProfileScheduleSentence(nil)) {
+		if strings.Contains(card.Prompt, bubaoProfileScheduleSentence(nil, "")) {
 			scheduled++
 		}
 	}
@@ -135,8 +135,8 @@ func TestProfileRhythmReachesTheWelcomeCard(t *testing.T) {
 		t.Fatalf("这条用例不成立：欢迎页没有排期那一类的卡片：%+v", plain)
 	}
 
-	cards := bubaoProfileTaskCardsForProjects(profile, profile.Projects, "自动化流程", nil, bubaoProfileHumanTone{Rhythm: []string{"晚上"}})
-	night := bubaoProfileScheduleSentence([]string{"晚上"})
+	cards := bubaoProfileTaskCardsForProjects(profile, profile.Projects, "自动化流程", nil, bubaoProfileHumanTone{Rhythm: []string{"晚上"}}, "")
+	night := bubaoProfileScheduleSentence([]string{"晚上"}, "")
 	scheduled = 0
 	for _, card := range cards {
 		if !strings.Contains(card.Prompt, night) {
@@ -184,7 +184,7 @@ func TestProfileRhythmReachesTheWelcomeSuggestions(t *testing.T) {
 	if len(result.Suggestions) == 0 {
 		t.Fatalf("欢迎页没有出卡片：%+v", result)
 	}
-	night := bubaoProfileScheduleSentence([]string{"晚上"})
+	night := bubaoProfileScheduleSentence([]string{"晚上"}, "")
 	found := false
 	for _, card := range result.Suggestions {
 		if strings.Contains(card.Prompt, night) {
@@ -224,7 +224,7 @@ func TestProfileRhythmReachesTheWelcomeProjectLayer(t *testing.T) {
 	if result.Source != "project" {
 		t.Fatalf("欢迎页没走到层 2：%+v", result)
 	}
-	night := bubaoProfileScheduleSentence([]string{"晚上"})
+	night := bubaoProfileScheduleSentence([]string{"晚上"}, "")
 	found := false
 	for _, card := range result.Suggestions {
 		if strings.Contains(card.Prompt, night) {

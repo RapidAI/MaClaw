@@ -2015,6 +2015,7 @@ func (c *coreAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool
 			IsProMode:       false,
 			PromptProfile:   promptProfile,
 			ManagedSemantic: managedSemantic,
+			OutputLanguage:  strings.TrimSpace(c.appCfg.Language),
 		},
 		MemoryStore:       c.memory,
 		MemoryOwnerID:     c.memoryOwner(),

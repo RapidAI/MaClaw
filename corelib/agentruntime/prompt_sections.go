@@ -26,6 +26,11 @@ type LightPromptRequest struct {
 	ClientID            string
 	AssistantBinding    *agent.AssistantBinding
 
+	// OutputLanguage is the host's active interface language tag. It is
+	// forwarded to agent.SystemPromptConfig.OutputLanguage so the shared
+	// light bundle carries the same reply-language contract as the full one.
+	OutputLanguage string
+
 	// DiagramRenderingSupported mirrors agent.SystemPromptConfig's flag: true
 	// only when this host's reply surface renders ```mermaid fences as
 	// diagrams. Default false keeps the visualization cue out of light prompts
@@ -50,6 +55,7 @@ func BuildLightPrompt(request LightPromptRequest) string {
 			RoleName:                  roleName,
 			RoleDescription:           roleDescription,
 			PromptProfile:             agent.PromptProfileLight,
+			OutputLanguage:            request.OutputLanguage,
 			LiveDataFactTurn:          strings.TrimSpace(request.ExecutionTask) == "live_data",
 			DiagramRenderingSupported: request.DiagramRenderingSupported,
 		},

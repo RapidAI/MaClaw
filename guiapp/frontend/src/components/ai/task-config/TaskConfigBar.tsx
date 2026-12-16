@@ -408,7 +408,7 @@ export function TaskConfigBar({
 
     const modelAssignment = assignmentForTaskType(modelCatalog, draft.taskType);
     const codingAssignment = draft.taskType === "coding" ? effectiveCodingAssignment(draft, modelCatalog) : null;
-    const modelChip = newTaskModelChipValue(draft, modelCatalog?.providers, modelAssignment, codingAssignment);
+    const modelChip = newTaskModelChipValue(draft, modelCatalog?.providers, modelAssignment, codingAssignment, lang);
     const modelChipText = modelChip.remote
         ? tailText(lang ?? "", "That computer", "对方电脑")
         : modelChip.pinned

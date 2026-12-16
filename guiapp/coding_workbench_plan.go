@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
@@ -3519,6 +3520,7 @@ Alternatively Markdown:
 依赖: T1
 ...`
 
+	system = agent.AppendResponseLanguageRules(system, h.promptResponseLanguage(nil))
 	raw := h.callLightweightLLM(cfg, system, ctxBuilder.String(), 45)
 	if strings.TrimSpace(raw) == "" {
 		return "", nil

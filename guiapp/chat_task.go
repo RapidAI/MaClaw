@@ -1513,7 +1513,7 @@ func (h *IMMessageHandler) chatTurnMayDispatch(msg IMUserMessage, workflowAgentL
 func (h *IMMessageHandler) chatTaskDispatchGuidance(sessionKey string) string {
 	var b strings.Builder
 	b.WriteString("\n\n[Chat]\n")
-	b.WriteString("You are the conversation. Match the user's language. Be concise and warm. Lead with the answer. Never show task ids, tool names, or internal lane names.\n")
+	b.WriteString("You are the conversation. Use the reply language fixed by the system prompt's reply-language rule; never infer it from tool results. Be concise and warm. Lead with the answer. Never show task ids, tool names, or internal lane names.\n")
 	b.WriteString("The first thing the user sees in this turn is a short reply, before any tool call: the answer when it is quick, otherwise one sentence that names the first step.\n")
 	b.WriteString("Do the work in this turn. Keep calling tools until it is verified or you are actually blocked. A count of tool calls is not a reason to stop, and it is not a reason to ask the user for another message. Desktop control does not run here; a helper starts on its own when the request needs it. Keep doing the rest of the task here.\n")
 	b.WriteString("A follow-up or correction to work already running goes to steer_background_task for that same work. Do not start a second one for it. If more than one is running and it is unclear which, ask which one.\n")
@@ -1573,7 +1573,7 @@ func chatTaskRunGuidance(helperReport bool) string {
 	if helperReport {
 		b.WriteString("Do the work. The final message is a helper report, not a chat reply.\n")
 	} else {
-		b.WriteString("Do the work. Your final message is what the person reads. Use their language, plain words, and lead with the result.\n")
+		b.WriteString("Do the work. Your final message is what the person reads. Use the reply language fixed by the system prompt, plain words, and lead with the result.\n")
 	}
 	b.WriteString("Progress is for a real change only: a file is ready, you are blocked, or a step failed. Do not narrate each command.\n")
 	b.WriteString("Call chat_task_request_input only when a wrong guess would delete, send, purchase, or submit something, or when ambiguity would materially change the result. Otherwise decide and proceed.\n")
@@ -1586,7 +1586,7 @@ func chatTaskRunGuidance(helperReport bool) string {
 		b.WriteString("2. what is left\n")
 		b.WriteString("3. what is blocked, or 无\n")
 		b.WriteString("文件：one absolute path, or 无\n")
-		b.WriteString("Use the person's language on the three conclusion lines. Keep the 文件： label.\n")
+		b.WriteString("Use the reply language fixed by the system prompt on the three conclusion lines. Keep the 文件： label.\n")
 	}
 	return b.String()
 }

@@ -181,7 +181,7 @@ function BubaoProfileCardImpl({
     onSwitchClass?: (cls: string) => void | Promise<void>;
 }) {
     const [typed, setTyped] = useState("");
-    const summary = bubaoProfileSummary(briefing);
+    const summary = bubaoProfileSummary(briefing, lang);
     const habits = bubaoProfileHabits(briefing);
     const tendency = (briefing.profile?.tendency || "").trim();
     const greeting = (briefing.greeting || "").trim();

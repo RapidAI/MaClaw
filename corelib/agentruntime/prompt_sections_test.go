@@ -34,6 +34,24 @@ func TestBuildLightPrompt_DiagramCueFollowsSurfaceFlag(t *testing.T) {
 	}
 }
 
+func TestBuildLightPrompt_ReplyLanguageFollowsRequest(t *testing.T) {
+	en := BuildLightPrompt(LightPromptRequest{RoleName: "MaClaw", UserText: "weather info", OutputLanguage: "en"})
+	if !containsString(en, "Interface language: English (en)") || !containsString(en, "Write every user-facing sentence") {
+		t.Fatalf("light prompt missing English reply-language contract: %s", en)
+	}
+	if containsString(en, "Chinese users get Chinese") {
+		t.Fatalf("light prompt kept the vague language-inference line: %s", en)
+	}
+	zh := BuildLightPrompt(LightPromptRequest{RoleName: "MaClaw", UserText: "天气", OutputLanguage: "zh-Hans"})
+	if !containsString(zh, "界面语言：简体中文（zh-Hans）") {
+		t.Fatalf("light prompt missing zh-Hans reply-language contract: %s", zh)
+	}
+}
+
+func containsString(text, want string) bool {
+	return strings.Contains(text, want)
+}
+
 func TestBuildLightPromptLiveDataAnswersFromAStatedFact(t *testing.T) {
 	prompt := BuildLightPrompt(LightPromptRequest{
 		RoleName:      "MaClaw",

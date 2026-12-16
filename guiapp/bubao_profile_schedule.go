@@ -512,11 +512,19 @@ func bubaoProfileProjectInRepeat(project BubaoProfileProject, repeat bubaoProfil
 }
 
 // bubaoProfileScheduleWhy 是排期那一条的依据。
-func bubaoProfileScheduleWhy(repeat bubaoProfileRepeat, project BubaoProfileProject) string {
+//
+// lang 是操作者的界面语言（空 = 维持今天的中文）。
+func bubaoProfileScheduleWhy(repeat bubaoProfileRepeat, project BubaoProfileProject, lang string) string {
 	if repeat.SameName {
-		return fmt.Sprintf("「%s」你已经手动做了 %d 次 —— 重复的那部分不用你天天做", project.Name, repeat.Count)
+		return bubaoProfileCardUI(lang,
+			fmt.Sprintf("You have done \"%s\" by hand %d times already — the repeated part should not be your daily job", project.Name, repeat.Count),
+			fmt.Sprintf("「%s」你已经手动做了 %d 次 —— 重复的那部分不用你天天做", project.Name, repeat.Count),
+			fmt.Sprintf("「%s」你已經手動做了 %d 次 —— 重複的那部分不用你天天做", project.Name, repeat.Count))
 	}
-	return fmt.Sprintf("好几个项目里都在做%s —— 「%s」就是其中一件，重复的那部分不用你天天做", repeat.Label, project.Name)
+	return bubaoProfileCardUI(lang,
+		fmt.Sprintf("Several projects keep repeating %s — \"%s\" is one of them; the repeated part should not be your daily job", repeat.Label, project.Name),
+		fmt.Sprintf("好几个项目里都在做%s —— 「%s」就是其中一件，重复的那部分不用你天天做", repeat.Label, project.Name),
+		fmt.Sprintf("好幾個專案裡都在做%s —— 「%s」就是其中一件，重複的那部分不用你天天做", repeat.Label, project.Name))
 }
 
 // bubaoProfileScheduleTendency 是排期那一类的倾向句。倾向不点名项目。

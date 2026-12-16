@@ -88,7 +88,9 @@ func TestBubaoProfileGatingEmptyClassLeavesNoCard(t *testing.T) {
 
 func TestBubaoProfileGatingDocumentExtUsesADocumentVerb(t *testing.T) {
 	profile := bubaoProfileBuild(testProfileProjects())
-	suggestions := bubaoProfileSuggestionsFromRules(profile)
+	// The verb assertion reads the zh-Hans copy; the no-lang convenience
+	// wrapper renders the English fallback.
+	suggestions := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{}, string(appLanguageZhHans))
 	if len(suggestions) != 1 {
 		t.Fatalf("suggestions = %+v, want one", suggestions)
 	}
@@ -102,7 +104,7 @@ func TestBubaoProfileGatingDocumentExtUsesADocumentVerb(t *testing.T) {
 		{Name: "甲", Path: "D:/a", Tags: []string{"go"}, Artifacts: []string{"main.go"}, LastActivity: "2026-12-09T00:00:00Z"},
 		{Name: "乙", Path: "D:/b", Tags: []string{"go"}, Artifacts: []string{"main.go"}, LastActivity: "2026-12-08T00:00:00Z"},
 	})
-	codeSuggestions := bubaoProfileSuggestionsFromRules(code)
+	codeSuggestions := bubaoProfileSuggestionsFromRulesWith(code, bubaoProfileHumanTone{}, string(appLanguageZhHans))
 	if len(codeSuggestions) != 1 || !strings.Contains(codeSuggestions[0].Prompt, "跑通一次") {
 		t.Fatalf("engineering prompt = %+v, want 跑通一次", codeSuggestions)
 	}
@@ -142,13 +144,13 @@ func TestBubaoProfileGatingScheduleClockMatchesTheStewardFile(t *testing.T) {
 	if gotHour != hour || gotMinute != minute {
 		t.Fatalf("schedule clock = %d:%02d, file says %d:%02d", gotHour, gotMinute, hour, minute)
 	}
-	sentence := bubaoProfileScheduleSentence(nil)
+	sentence := bubaoProfileScheduleSentence(nil, string(appLanguageZhHans))
 	want := fmt.Sprintf("每天早上 %d:%02d，把我交待过的活汇总一次。", hour, minute)
 	if sentence != want {
 		t.Fatalf("sentence = %q, want %q", sentence, want)
 	}
 	profile := bubaoProfileBuild(testProfileProjects())
-	suggestions := bubaoProfileSuggestionsFromRules(profile)
+	suggestions := bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{}, string(appLanguageZhHans))
 	if len(suggestions) != 1 || !strings.Contains(suggestions[0].Prompt, sentence) {
 		t.Fatalf("the schedule prompt must carry the steward sentence: %+v", suggestions)
 	}
@@ -207,7 +209,7 @@ func TestBubaoProfileGatingRelativeStale(t *testing.T) {
 
 func TestBubaoProfileGatingUnchangedDigestDoesNotCallTheModel(t *testing.T) {
 	projects := testProfileProjects()
-	key := bubaoProfileKey(projects)
+	key := bubaoProfileKey(projects, "")
 	digest := bubaoProfileFactDigest(projects)
 	later := append([]BubaoProfileProject(nil), projects...)
 	later[0].LastActivity = "2026-12-09T10:00:04Z"
@@ -368,14 +370,14 @@ func TestBubaoProfileGatingGreetingTruncation(t *testing.T) {
 		t.Fatalf("truncation = %q, want page_full", fullWindow.Truncation)
 	}
 	fullProfile := bubaoProfileFinish(fullWindow.Projects, fullWindow.Truncation)
-	fullGreeting := bubaoProfileGreeting(fullProfile)
+	fullGreeting := bubaoProfileGreeting(fullProfile, string(appLanguageZhHans))
 	if !strings.Contains(fullGreeting, "最近这些") || strings.Contains(fullGreeting, "这台机器上有") || strings.Contains(fullGreeting, "最近看的") {
 		t.Fatalf("page-full greeting = %q", fullGreeting)
 	}
-	if bubaoProfileGreetingCountMatches("这台机器上有 12 个项目", fullProfile) {
+	if bubaoProfileGreetingCountMatches("这台机器上有 12 个项目", fullProfile, string(appLanguageZhHans)) {
 		t.Fatal("a machine total must not pass a truncated greeting")
 	}
-	if !bubaoProfileGreetingCountMatches("最近这些项目我都看了。", fullProfile) {
+	if !bubaoProfileGreetingCountMatches("最近这些项目我都看了。", fullProfile, string(appLanguageZhHans)) {
 		t.Fatal("「最近这些」with no number must pass")
 	}
 
@@ -391,18 +393,18 @@ func TestBubaoProfileGatingGreetingTruncation(t *testing.T) {
 		t.Fatalf("capped window = %q len %d", cappedWindow.Truncation, len(cappedWindow.Projects))
 	}
 	cappedProfile := bubaoProfileFinish(cappedWindow.Projects, cappedWindow.Truncation)
-	cappedGreeting := bubaoProfileGreeting(cappedProfile)
+	cappedGreeting := bubaoProfileGreeting(cappedProfile, string(appLanguageZhHans))
 	wantCount := fmt.Sprintf("最近看的 %d 个", bubaoProfileMaxProjects)
 	if !strings.Contains(cappedGreeting, wantCount) || strings.Contains(cappedGreeting, "这台机器上有") {
 		t.Fatalf("capped greeting = %q", cappedGreeting)
 	}
-	if bubaoProfileGreetingCountMatches(fmt.Sprintf("这台机器上有 %d 个项目", bubaoProfileMaxProjects+1), cappedProfile) {
+	if bubaoProfileGreetingCountMatches(fmt.Sprintf("这台机器上有 %d 个项目", bubaoProfileMaxProjects+1), cappedProfile, string(appLanguageZhHans)) {
 		t.Fatal("capped greeting must reject a machine total")
 	}
-	if !bubaoProfileGreetingCountMatches(fmt.Sprintf("最近看的 %d 个项目。", bubaoProfileMaxProjects), cappedProfile) {
+	if !bubaoProfileGreetingCountMatches(fmt.Sprintf("最近看的 %d 个项目。", bubaoProfileMaxProjects), cappedProfile, string(appLanguageZhHans)) {
 		t.Fatal("capped greeting must accept the window length")
 	}
-	if bubaoProfileGreetingCountMatches(fmt.Sprintf("最近看的 %d 个项目。", bubaoProfileMaxProjects-1), cappedProfile) {
+	if bubaoProfileGreetingCountMatches(fmt.Sprintf("最近看的 %d 个项目。", bubaoProfileMaxProjects-1), cappedProfile, string(appLanguageZhHans)) {
 		t.Fatal("capped greeting must reject a different count")
 	}
 
@@ -416,23 +418,23 @@ func TestBubaoProfileGatingGreetingTruncation(t *testing.T) {
 		t.Fatalf("truncation = %q, want none", openWindow.Truncation)
 	}
 	openProfile := bubaoProfileFinish(openWindow.Projects, openWindow.Truncation)
-	openGreeting := bubaoProfileGreeting(openProfile)
+	openGreeting := bubaoProfileGreeting(openProfile, string(appLanguageZhHans))
 	if !strings.Contains(openGreeting, "这台机器上有 3 个") || !strings.Contains(openGreeting, "乙") {
 		t.Fatalf("open greeting = %q, want the machine count and the newest project", openGreeting)
 	}
-	if !bubaoProfileGreetingCountMatches("这台机器上有 3 个项目，外加 3 个项目的说明。", openProfile) {
+	if !bubaoProfileGreetingCountMatches("这台机器上有 3 个项目，外加 3 个项目的说明。", openProfile, string(appLanguageZhHans)) {
 		t.Fatal("every project count must match when nothing was truncated")
 	}
-	if bubaoProfileGreetingCountMatches("这台机器上有 3 个项目，其实是 4 个项目。", openProfile) {
+	if bubaoProfileGreetingCountMatches("这台机器上有 3 个项目，其实是 4 个项目。", openProfile, string(appLanguageZhHans)) {
 		t.Fatal("a mismatched count anywhere in the greeting must fail")
 	}
 	one := bubaoProfileFinish([]BubaoProfileProject{{Name: "仅此", Path: "D:/only"}}, bubaoProfileTruncationNone)
-	if !strings.Contains(bubaoProfileGreeting(one), "这台机器上只有") {
-		t.Fatalf("single greeting = %q", bubaoProfileGreeting(one))
+	if !strings.Contains(bubaoProfileGreeting(one, string(appLanguageZhHans)), "这台机器上只有") {
+		t.Fatalf("single greeting = %q", bubaoProfileGreeting(one, string(appLanguageZhHans)))
 	}
 	oneCut := bubaoProfileFinish([]BubaoProfileProject{{Name: "仅此", Path: "D:/only"}}, bubaoProfileTruncationPageFull)
-	if strings.Contains(bubaoProfileGreeting(oneCut), "这台机器上只有") {
-		t.Fatalf("a truncated single project must not claim it is the only one: %q", bubaoProfileGreeting(oneCut))
+	if strings.Contains(bubaoProfileGreeting(oneCut, string(appLanguageZhHans)), "这台机器上只有") {
+		t.Fatalf("a truncated single project must not claim it is the only one: %q", bubaoProfileGreeting(oneCut, string(appLanguageZhHans)))
 	}
 }
 

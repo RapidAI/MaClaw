@@ -25,11 +25,11 @@ import "testing"
 // 折出来的关键词要是**那件事本身**，不是绕着它的一圈修饰词。
 func TestProfileTabooKeywordReachesTheBannedThing(t *testing.T) {
 	cases := map[string]string{
-		"给我弄那种周报": "周报",
-		"那种周报":        "周报",
-		"用 Python 写":    "Python",
-		"改用 Python":     "Python",
-		"给我搞竞品分析":   "竞品分析",
+		"给我弄那种周报":    "周报",
+		"那种周报":       "周报",
+		"用 Python 写": "Python",
+		"改用 Python":  "Python",
+		"给我搞竞品分析":    "竞品分析",
 	}
 	for in, want := range cases {
 		if got := bubaoProfileTabooKeyword(in); got != want {
@@ -68,12 +68,12 @@ func TestProfileTabooDropsTheCandidatesAboutTheBannedThing(t *testing.T) {
 // 改动」、「提」+「交需求」—— 剥第二个动作词就会把它们切坏。
 func TestProfileTabooKeywordKeepsTheWordItself(t *testing.T) {
 	cases := map[string]string{
-		"发说明书":       "说明书",
-		"整理文档":       "文档",
-		"提问题":         "问题",
-		"发用户中心的改动":   "用户中心的改动",
-		"报告撰写":       "报告撰写",
-		"搞写作":         "写作",
+		"发说明书":     "说明书",
+		"整理文档":     "文档",
+		"提问题":      "问题",
+		"发用户中心的改动": "用户中心的改动",
+		"报告撰写":     "报告撰写",
+		"搞写作":      "写作",
 	}
 	for in, want := range cases {
 		if got := bubaoProfileTabooKeyword(in); got != want {

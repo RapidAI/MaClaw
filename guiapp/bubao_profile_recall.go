@@ -214,9 +214,12 @@ func bubaoProfileCandidateKeyParts(key string) (string, string) {
 //
 // 顺序即召回顺序：机层在前（按五类的既有优先级），人层在后。排序器拿到的
 // 就是这个顺序，它的有界加分只能把它挪动有限的几位（§11.5）。
-func bubaoProfileRecallCandidates(profile BubaoUserProfile, facts bubaoProfileHumanFacts) []bubaoProfileCandidate {
-	candidates := bubaoProfileMachineCandidates(profile, facts.tone())
-	candidates = append(candidates, bubaoProfileProfileCandidates(profile, facts)...)
+//
+// lang 是操作者的界面语言（空 = 中文）：候选单的文案在模型不可用时会
+// 原样摆上兜底卡，生成时按界面语言出。
+func bubaoProfileRecallCandidates(profile BubaoUserProfile, facts bubaoProfileHumanFacts, lang string) []bubaoProfileCandidate {
+	candidates := bubaoProfileMachineCandidates(profile, facts.tone(), lang)
+	candidates = append(candidates, bubaoProfileProfileCandidates(profile, facts, lang)...)
 	// 同一个 key 只能有一条：排序器的输入就是候选 id（§11.4）。
 	candidates = bubaoProfileMergeDuplicateCandidates(candidates)
 	// 雷区硬过滤：命中的候选根本不进池子，不是排在后面。
@@ -283,7 +286,7 @@ func bubaoProfileMergeDuplicateCandidates(candidates []bubaoProfileCandidate) []
 //
 // 五类的顺序照 bubaoProfileClassOf 的既有优先级 —— 那一类判定出来的
 // （机层赢的那一类）召回分最高。
-func bubaoProfileMachineCandidates(profile BubaoUserProfile, tone bubaoProfileHumanTone) []bubaoProfileCandidate {
+func bubaoProfileMachineCandidates(profile BubaoUserProfile, tone bubaoProfileHumanTone, lang string) []bubaoProfileCandidate {
 	winner := bubaoProfileClassOf(profile)
 	classes := []string{
 		bubaoProfileClassSchedule,
@@ -300,7 +303,7 @@ func bubaoProfileMachineCandidates(profile BubaoUserProfile, tone bubaoProfileHu
 			projects = projects[:bubaoProfileMachinePerClass]
 		}
 		for _, project := range projects {
-			suggestion := bubaoProfileRuleSuggestion(class, project, profile, tone)
+			suggestion := bubaoProfileRuleSuggestion(class, project, profile, tone, lang)
 			score := bubaoProfileScoreMachine
 			if class == winner {
 				score = bubaoProfileScoreMachineWinner
@@ -359,7 +362,7 @@ func bubaoProfileGroupProjectsByClass(profile BubaoUserProfile) map[string][]Bub
 //
 // 当前主线最强 —— 用户自己说过这阵子在忙什么；领域与工具次之 —— 那是
 // 「擅长什么」，不一定是眼下在忙什么。
-func bubaoProfileProfileCandidates(profile BubaoUserProfile, facts bubaoProfileHumanFacts) []bubaoProfileCandidate {
+func bubaoProfileProfileCandidates(profile BubaoUserProfile, facts bubaoProfileHumanFacts, lang string) []bubaoProfileCandidate {
 	if facts.empty() {
 		return nil
 	}
@@ -375,7 +378,7 @@ func bubaoProfileProfileCandidates(profile BubaoUserProfile, facts bubaoProfileH
 	}
 	for _, goal := range facts.Goals {
 		for _, project := range bubaoProfileProjectsMatching(profile, goal) {
-			candidate, ok := bubaoProfileProfileCandidate(profile, project, goal, true, facts.tone())
+			candidate, ok := bubaoProfileProfileCandidate(profile, project, goal, true, facts.tone(), lang)
 			if !ok {
 				continue
 			}
@@ -387,7 +390,7 @@ func bubaoProfileProfileCandidates(profile BubaoUserProfile, facts bubaoProfileH
 	values := append(append([]string{}, facts.Domain...), facts.Tools...)
 	for _, value := range values {
 		for _, project := range bubaoProfileProjectsMatching(profile, value) {
-			candidate, ok := bubaoProfileProfileCandidate(profile, project, value, false, facts.tone())
+			candidate, ok := bubaoProfileProfileCandidate(profile, project, value, false, facts.tone(), lang)
 			if !ok {
 				continue
 			}
@@ -402,19 +405,27 @@ func bubaoProfileProfileCandidates(profile BubaoUserProfile, facts bubaoProfileH
 // bubaoProfileProfileCandidate 把一条画像命中变成候选。
 //
 // 候选必须点名项目：M8 的守门要求每条建议都能落到用户自己的项目上。
-func bubaoProfileProfileCandidate(profile BubaoUserProfile, project BubaoProfileProject, match string, focus bool, tone bubaoProfileHumanTone) (bubaoProfileCandidate, bool) {
+func bubaoProfileProfileCandidate(profile BubaoUserProfile, project BubaoProfileProject, match string, focus bool, tone bubaoProfileHumanTone, lang string) (bubaoProfileCandidate, bool) {
 	class := bubaoProfileClassForProject(project, profile)
 	if class == "" {
 		return bubaoProfileCandidate{}, false
 	}
-	suggestion := bubaoProfileRuleSuggestion(class, project, profile, tone)
+	suggestion := bubaoProfileRuleSuggestion(class, project, profile, tone, lang)
 	score := bubaoProfileScoreProfileDomain
 	if focus {
 		score = bubaoProfileScoreProfileFocus
 	}
-	why := fmt.Sprintf("你擅长%s —— 「%s」正好用得上", match, project.Name)
+	// lang 是操作者的界面语言（空 = 中文）：候选单的 why 在模型不可用时
+	// 会原样摆上卡（规则兜底），生成时就按界面语言写。
+	why := bubaoProfileCardUI(lang,
+		fmt.Sprintf("You are good at %s — \"%s\" is where that applies", match, project.Name),
+		fmt.Sprintf("你擅长%s —— 「%s」正好用得上", match, project.Name),
+		fmt.Sprintf("你擅長%s —— 「%s」正好用得上", match, project.Name))
 	if focus {
-		why = fmt.Sprintf("这阵子在忙%s —— 「%s」正是这件", match, project.Name)
+		why = bubaoProfileCardUI(lang,
+			fmt.Sprintf("You have been busy with %s lately — \"%s\" is exactly that", match, project.Name),
+			fmt.Sprintf("这阵子在忙%s —— 「%s」正是这件", match, project.Name),
+			fmt.Sprintf("這陣子在忙%s —— 「%s」正是這件", match, project.Name))
 	}
 	return bubaoProfileCandidate{
 		Key:         bubaoProfileCandidateKey(class, project),

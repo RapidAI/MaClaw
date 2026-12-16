@@ -615,6 +615,7 @@ func (app *TUIApp) buildSystemPromptDeps() agent.SystemPromptDeps {
 			IsProMode:         true,
 			Nickname:          cfg.RemoteNickname,
 			HasCodingSessions: false,
+			OutputLanguage:    tuiConfigLang(cfg),
 		},
 		MemoryStore:      app.memoryStore,
 		MemoryOwnerID:    tuiDesktopMemoryOwner,
@@ -3948,6 +3949,9 @@ func buildTuiBtwSystemPrompt(app *TUIApp, _ string) string {
 			fmt.Fprintf(&b, "You are %s, %s.\n", roleName, roleDesc)
 		}
 	}
+
+	// Reply language follows the TUI interface language, not tool text.
+	b.WriteString(agent.ResponseLanguageRules(lang))
 
 	// /btw mode.
 	b.WriteString(tuiBtwSuffixForLang(lang))
