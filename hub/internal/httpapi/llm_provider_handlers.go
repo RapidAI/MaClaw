@@ -404,7 +404,13 @@ func TestLLMProviderHandler(system store.SystemSettingsRepository) http.HandlerF
 		resp, err := agent.DoSimpleLLMRequest(cfg, messages, http.DefaultClient, 12*time.Second)
 		elapsed := time.Since(start)
 		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": err.Error(), "latency_ms": elapsed.Milliseconds()})
+			// Prefer the structured upstream reason (e.g. Bedrock's 400 message)
+			// over the opaque "HTTP 400: body_len=N" error string.
+			msg := corellm.UserFacingError(err)
+			if strings.TrimSpace(msg) == "" {
+				msg = err.Error()
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"success": false, "error": msg, "latency_ms": elapsed.Milliseconds()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"success": true, "reply": resp.Content, "latency_ms": elapsed.Milliseconds()})

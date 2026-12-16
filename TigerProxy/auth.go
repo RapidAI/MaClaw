@@ -825,8 +825,7 @@ func fetchAnthropicModels(baseURL, apiKey, agentType string) ([]ModelOption, err
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("x-api-key", apiKey)
-	req.Header.Set("Authorization", "Bearer "+apiKey)
+	corelib.SetAnthropicAuthHeaders(req, apiKey)
 	req.Header.Set("anthropic-version", "2023-06-01")
 	if ua := strings.TrimSpace(agentType); ua != "" {
 		req.Header.Set("User-Agent", ua)

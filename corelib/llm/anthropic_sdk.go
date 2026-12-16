@@ -258,10 +258,15 @@ func anthropicSDKOptions(ctx context.Context, cfg corelib.MaclawLLMConfig, clien
 	opts := []anthropicopt.RequestOption{
 		anthropicopt.WithBaseURL(anthropicSDKBaseURL(cfg.URL)),
 		anthropicopt.WithAPIKey(cfg.Key),
-		anthropicopt.WithAuthToken(cfg.Key),
 		anthropicopt.WithHTTPClient(client),
 		anthropicopt.WithHeader("User-Agent", corelib.OpenCodeWireUserAgent(cfg.URL, cfg.UserAgent())),
 		anthropicopt.WithMaxRetries(0),
+	}
+	// AWS Bedrock's /anthropic route rejects a request that carries both
+	// x-api-key and Authorization: Bearer (HTTP 400). Keep x-api-key and skip
+	// the Bearer header there; other gateways still need both for compatibility.
+	if !corelib.IsAWSBedrockAnthropicURL(cfg.URL) {
+		opts = append(opts, anthropicopt.WithAuthToken(cfg.Key))
 	}
 	if corelib.IsCodeGenURL(cfg.URL) {
 		opts = append(opts, anthropicopt.WithHeader(corelib.CodeGenClientNameHeader, corelib.NormalizeCodeGenClientName(cfg.UserAgent())))

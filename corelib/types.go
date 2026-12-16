@@ -1516,14 +1516,41 @@ func AnthropicBaseURL(raw string) string {
 	return base
 }
 
-// SetAnthropicAuthHeaders sets both x-api-key and Authorization Bearer headers
-// on the request for Anthropic-protocol compatibility. Standard Anthropic uses
-// x-api-key; CodeGen and other gateways use Authorization Bearer.
+// IsAWSBedrockAnthropicURL reports whether raw points at an AWS Bedrock
+// Anthropic Messages endpoint (bedrock-runtime or bedrock-mantle). Bedrock
+// rejects a request that carries both x-api-key and Authorization: Bearer
+// (HTTP 400), so callers must send at most one auth header.
+func IsAWSBedrockAnthropicURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if !strings.HasPrefix(host, "bedrock-runtime.") &&
+		!strings.HasPrefix(host, "bedrock-runtime-fips.") &&
+		!strings.HasPrefix(host, "bedrock-mantle.") {
+		return false
+	}
+	return strings.HasSuffix(host, ".amazonaws.com") ||
+		strings.HasSuffix(host, ".amazonaws.com.cn") ||
+		strings.HasSuffix(host, ".api.aws")
+}
+
+// SetAnthropicAuthHeaders sets the Anthropic-compatible auth headers on the
+// request. Standard Anthropic uses x-api-key; CodeGen and other gateways use
+// Authorization Bearer, so non-Bedrock endpoints get both. AWS Bedrock rejects
+// requests carrying both headers, so it gets x-api-key only.
 func SetAnthropicAuthHeaders(req *http.Request, key string) {
-	if key == "" {
+	if req == nil || key == "" {
 		return
 	}
 	req.Header.Set("x-api-key", key)
+	if req.URL != nil && IsAWSBedrockAnthropicURL(req.URL.String()) {
+		// Bedrock rejects the pair with HTTP 400; drop any Bearer a caller
+		// attached earlier so the request leaves with x-api-key only.
+		req.Header.Del("Authorization")
+		return
+	}
 	req.Header.Set("Authorization", "Bearer "+key)
 }
 

@@ -149,6 +149,56 @@ func TestAnthropicSDKOptionsOmitsRequestTimeoutOnLiveStream(t *testing.T) {
 	}
 }
 
+func TestAnthropicSDKOmitsBearerHeaderForAWSBedrock(t *testing.T) {
+	client := &http.Client{Transport: anthropicSDKHeaderRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if got := req.Header.Get("x-api-key"); got != "bedrock-key" {
+			t.Fatalf("x-api-key = %q, want bedrock-key", got)
+		}
+		if got := req.Header.Get("Authorization"); got != "" {
+			t.Fatalf("Bedrock must not receive Authorization alongside x-api-key, got %q", got)
+		}
+		if got := req.Header.Get("anthropic-version"); got != "2023-06-01" {
+			t.Fatalf("anthropic-version = %q, want 2023-06-01", got)
+		}
+		if req.URL.Path != "/anthropic/v1/messages" {
+			t.Fatalf("path = %q, want /anthropic/v1/messages", req.URL.Path)
+		}
+		return anthropicSDKHeaderErrorResponse(req), nil
+	})}
+
+	_, err := DoAnthropicRequest(context.Background(), corelib.MaclawLLMConfig{
+		URL:      "https://bedrock-runtime.ap-southeast-1.amazonaws.com/anthropic",
+		Key:      "bedrock-key",
+		Model:    "arn:aws:bedrock:ap-southeast-1:039324592030:application-inference-profile/wjs2wtx12x9m",
+		Protocol: "anthropic",
+	}, []interface{}{map[string]interface{}{"role": "user", "content": "say ok"}}, nil, client)
+	if err == nil {
+		t.Fatal("DoAnthropicRequest() error = nil, want upstream error")
+	}
+}
+
+func TestAnthropicSDKKeepsBothAuthHeadersForNonBedrock(t *testing.T) {
+	client := &http.Client{Transport: anthropicSDKHeaderRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if got := req.Header.Get("x-api-key"); got != "gateway-key" {
+			t.Fatalf("x-api-key = %q, want gateway-key", got)
+		}
+		if got := req.Header.Get("Authorization"); got != "Bearer gateway-key" {
+			t.Fatalf("Authorization = %q, want Bearer gateway-key", got)
+		}
+		return anthropicSDKHeaderErrorResponse(req), nil
+	})}
+
+	_, err := DoAnthropicRequest(context.Background(), corelib.MaclawLLMConfig{
+		URL:      "https://open.bigmodel.cn/api/anthropic",
+		Key:      "gateway-key",
+		Model:    "glm-5.1",
+		Protocol: "anthropic",
+	}, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, nil, client)
+	if err == nil {
+		t.Fatal("DoAnthropicRequest() error = nil, want upstream error")
+	}
+}
+
 func anthropicSDKHeaderErrorResponse(req *http.Request) *http.Response {
 	return &http.Response{
 		StatusCode: http.StatusBadRequest,

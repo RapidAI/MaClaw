@@ -55,10 +55,15 @@ func anthropicSDKForwardOptions(cfg MaclawLLMConfig, client *http.Client) []anth
 	opts := []anthropicopt.RequestOption{
 		anthropicopt.WithBaseURL(anthropicSDKForwardBaseURL(cfg.URL)),
 		anthropicopt.WithAPIKey(cfg.Key),
-		anthropicopt.WithAuthToken(cfg.Key),
 		anthropicopt.WithHTTPClient(client),
 		anthropicopt.WithHeader("User-Agent", OpenCodeWireUserAgent(cfg.URL, cfg.UserAgent())),
 		anthropicopt.WithMaxRetries(0),
+	}
+	// AWS Bedrock's /anthropic route rejects a request that carries both
+	// x-api-key and Authorization: Bearer (HTTP 400). Keep x-api-key and skip
+	// the Bearer header there; other gateways still need both for compatibility.
+	if !IsAWSBedrockAnthropicURL(cfg.URL) {
+		opts = append(opts, anthropicopt.WithAuthToken(cfg.Key))
 	}
 	if IsCodeGenURL(cfg.URL) {
 		opts = append(opts, anthropicopt.WithHeader(CodeGenClientNameHeader, NormalizeCodeGenClientName(cfg.UserAgent())))
