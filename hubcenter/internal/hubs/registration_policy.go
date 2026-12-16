@@ -265,7 +265,7 @@ func (s *Service) persistHubRegistrationPolicyFields(ctx context.Context, hub *s
 	hub.DefaultSignupScope = cfg.DefaultSignupScope
 	hub.RegistrationPolicyJSON = string(data)
 	hub.UpdatedAt = time.Now()
-	return s.hubs.UpdateRegistration(ctx, hub)
+	return s.updateHubRegistration(ctx, hub)
 }
 
 func (req UpdateTenantRegistrationPolicyRequest) hasUpdate() bool {

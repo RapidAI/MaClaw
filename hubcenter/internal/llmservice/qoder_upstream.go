@@ -250,7 +250,7 @@ func (s *Service) saveQoderCredential(ctx context.Context, id string, cred qoder
 		return nil
 	}
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}

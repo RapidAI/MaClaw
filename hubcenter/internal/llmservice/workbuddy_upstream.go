@@ -206,7 +206,7 @@ func (s *Service) saveWorkBuddyCredential(ctx context.Context, id string, cred w
 		return nil
 	}
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}

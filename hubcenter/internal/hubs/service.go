@@ -381,6 +381,10 @@ type Service struct {
 	// routesDirty signals that hub routing data has changed and the in-memory
 	// route table should be rebuilt. When false, refreshRoutes is a no-op.
 	routesDirty atomic.Bool
+
+	// authCache caches hub secret digests and disabled flags for VerifyHubSecret.
+	// Writes and HA-applied hub changes invalidate entries via InvalidateHubAuth.
+	authCache hubAuthCache
 }
 
 func NewService(hubs store.HubRepository, links store.HubUserLinkRepository, routes store.HubDomainRouteRepository, blockedEmails BlockedEmailRepository, blockedIPs BlockedIPRepository, settings store.SystemSettingsRepository, mailer mail.Mailer, publicBaseURL string) *Service {
@@ -418,18 +422,31 @@ func (s *Service) SetInvitationCodeRoutes(repo store.InvitationCodeRouteReposito
 	s.invitationCodeRoutes = repo
 }
 
+// updateHubRegistration persists a hub row and invalidates the cached
+// credential. Any UpdateRegistration can rotate HubSecretHash or alter
+// status/disabled, so the auth cache must not outlive it.
+func (s *Service) updateHubRegistration(ctx context.Context, hub *store.HubInstance) error {
+	if err := s.hubs.UpdateRegistration(ctx, hub); err != nil {
+		return err
+	}
+	if hub != nil {
+		s.InvalidateHubAuth(hub.ID)
+	}
+	return nil
+}
+
 // verifyHubSecret validates that the hub exists, is active, and the secret matches.
+// The credential lookup goes through authCache (TTL 30s, invalidated on hub
+// writes and HA-applied changes) so the per-request Hub-facing LLM calls do
+// not each pay a SQLite GetByID.
 func (s *Service) verifyHubSecret(ctx context.Context, hubID, rawSecret string) error {
 	hubID = strings.TrimSpace(hubID)
 	if hubID == "" || rawSecret == "" {
 		return ErrHubUnauthorized
 	}
-	hub, err := s.hubs.GetByID(ctx, hubID)
+	entry, err := s.verifyHubSecretCached(ctx, hubID)
 	if err != nil {
 		return err
-	}
-	if hub == nil {
-		return ErrHubUnauthorized
 	}
 	// P0 (2026-09-09 review): an empty secret must never satisfy the check.
 	// The previous `hub.HubSecretHash != hashToken(rawSecret)` alone also
@@ -437,12 +454,12 @@ func (s *Service) verifyHubSecret(ctx context.Context, hubID, rawSecret string) 
 	// hash; making the empty case explicit keeps the guard correct even if a
 	// record is ever created without a secret. Compare the digests in
 	// constant time so a mismatched prefix cannot be timed from the response.
-	storedHash := strings.TrimSpace(hub.HubSecretHash)
+	storedHash := entry.secretHash
 	providedHash := hashToken(rawSecret)
 	if rawSecret == "" || len(storedHash) != len(providedHash) || subtle.ConstantTimeCompare([]byte(storedHash), []byte(providedHash)) != 1 {
 		return ErrHubUnauthorized
 	}
-	if hub.IsDisabled || hub.Status == "disabled" {
+	if entry.disabled {
 		return ErrHubUnauthorized
 	}
 	return nil
@@ -898,7 +915,7 @@ func (s *Service) updateRegisteredHub(ctx context.Context, existing *store.HubIn
 		existing.Status = "pending_confirmation"
 	}
 
-	if err := s.hubs.UpdateRegistration(ctx, existing); err != nil {
+	if err := s.updateHubRegistration(ctx, existing); err != nil {
 		return nil, err
 	}
 	s.recordHubInstance(ctx, existing)
@@ -1110,7 +1127,7 @@ func (s *Service) registerHeartbeatHub(ctx context.Context, hubID, rawSecret str
 		} else {
 			hub.Status = "online"
 		}
-		if err := s.hubs.UpdateRegistration(ctx, hub); err != nil {
+		if err := s.updateHubRegistration(ctx, hub); err != nil {
 			return nil, err
 		}
 		s.recordHubInstance(ctx, hub)
@@ -1222,7 +1239,7 @@ func (s *Service) confirmHubRegistration(ctx context.Context, hub *store.HubInst
 		hub.Status = "online"
 	}
 	hub.UpdatedAt = time.Now()
-	if err := s.hubs.UpdateRegistration(ctx, hub); err != nil {
+	if err := s.updateHubRegistration(ctx, hub); err != nil {
 		return err
 	}
 	s.recordHubInstance(ctx, hub)
@@ -2354,7 +2371,7 @@ func (s *Service) updateHubUserEmailCapabilities(ctx context.Context, hub *store
 	copy := *hub
 	copy.CapabilitiesJSON = string(data)
 	copy.UpdatedAt = now
-	if err := s.hubs.UpdateRegistration(ctx, &copy); err != nil {
+	if err := s.updateHubRegistration(ctx, &copy); err != nil {
 		return err
 	}
 	s.recordHubInstance(ctx, &copy)
@@ -2408,7 +2425,7 @@ func (s *Service) updateHubTenantUserEmailCapability(ctx context.Context, hub *s
 	copy := *hub
 	copy.CapabilitiesJSON = string(data)
 	copy.UpdatedAt = now
-	if err := s.hubs.UpdateRegistration(ctx, &copy); err != nil {
+	if err := s.updateHubRegistration(ctx, &copy); err != nil {
 		return err
 	}
 	s.recordHubInstance(ctx, &copy)
@@ -3147,6 +3164,7 @@ func (s *Service) DisableHub(ctx context.Context, hubID, reason string) error {
 	if err := s.hubs.SetDisabled(ctx, hubID, true, strings.TrimSpace(reason), time.Now()); err != nil {
 		return err
 	}
+	s.InvalidateHubAuth(hubID)
 	if err := s.recordHubByID(ctx, hubID); err != nil {
 		return err
 	}
@@ -3158,6 +3176,7 @@ func (s *Service) EnableHub(ctx context.Context, hubID string) error {
 	if err := s.hubs.SetDisabled(ctx, hubID, false, "", time.Now()); err != nil {
 		return err
 	}
+	s.InvalidateHubAuth(hubID)
 	if err := s.recordHubByID(ctx, hubID); err != nil {
 		return err
 	}
@@ -3198,6 +3217,7 @@ func (s *Service) DeleteHub(ctx context.Context, hubID string) error {
 	if err := s.hubs.DeleteByID(ctx, hubID); err != nil {
 		return err
 	}
+	s.InvalidateHubAuth(hubID)
 	// Clean up invitation code routes associated with this hub.
 	var invitationRoutes []*store.InvitationCodeRoute
 	if s.invitationCodeRoutes != nil {
@@ -3636,7 +3656,7 @@ func (s *Service) SyncHubTenantAdminLink(ctx context.Context, hubID, rawSecret, 
 		updatedHub := *hub
 		updatedHub.CapabilitiesJSON = string(data)
 		updatedHub.UpdatedAt = time.Now()
-		if err := s.hubs.UpdateRegistration(ctx, &updatedHub); err != nil {
+		if err := s.updateHubRegistration(ctx, &updatedHub); err != nil {
 			return err
 		}
 		hub = &updatedHub

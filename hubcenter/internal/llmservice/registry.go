@@ -10,7 +10,10 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/RapidAI/CodeClaw/corelib/llmpool"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
@@ -64,13 +67,24 @@ type Registry struct {
 	UpdatedAt             time.Time                `json:"updated_at,omitempty"`
 }
 
+// registrySnapshot is an immutable view of the persisted registry. Readers
+// take the pointer with a single atomic load and never hold a lock; a
+// refresh builds a new snapshot and replaces the pointer.
+type registrySnapshot struct {
+	reg        *Registry
+	loadedAt   time.Time
+	generation uint64
+}
+
 // Service manages the HubCenter LLM configuration and dispatching.
 type Service struct {
 	system          store.SystemSettingsRepository
-	mu              sync.RWMutex
 	writeMu         sync.Mutex
-	cached          *Registry
-	cachedAt        time.Time
+	snapshot        atomic.Pointer[registrySnapshot]
+	generation      atomic.Uint64
+	mutationSeq     atomic.Uint64
+	publishMu       sync.Mutex
+	refreshGroup    singleflight.Group
 	headLocal       string
 	headPeers       []string
 	adminKeyMu      sync.Mutex
@@ -84,7 +98,15 @@ type Service struct {
 	lobsterAILogins map[string]*lobsterAILogin
 }
 
-const registryCacheTTL = 30 * time.Second
+const (
+	registryCacheTTL = 30 * time.Second
+	// registryStaleWindow is how long an expired snapshot may still be served
+	// while a background refresh runs. Past this age a caller waits for a
+	// real load so a successful invalidation or expiry cannot pin an old
+	// registry indefinitely when storage writes are failing.
+	registryStaleWindow = 2 * registryCacheTTL
+	registryLoadTimeout = 10 * time.Second
+)
 
 func (s *Service) lockRegistryWrite() func() {
 	if s == nil {
@@ -103,35 +125,128 @@ func NewService(system store.SystemSettingsRepository) *Service {
 }
 
 // LoadRegistry retrieves the current registry from the system settings store.
+// The hot path is one atomic pointer load. An expired snapshot is still
+// served for up to registryStaleWindow while a singleflight refresh runs in
+// the background; only a cold cache or a snapshot older than that window
+// blocks on storage. Mutating call sites use loadRegistryForWrite instead.
 func (s *Service) LoadRegistry(ctx context.Context) (*Registry, error) {
-	s.mu.RLock()
-	if s.cached != nil && time.Since(s.cachedAt) < registryCacheTTL {
-		defer s.mu.RUnlock()
-		return s.cached, nil
-	}
-	s.mu.RUnlock()
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	// Double-check after acquiring write lock
-	if s.cached != nil && time.Since(s.cachedAt) < registryCacheTTL {
-		return s.cached, nil
-	}
-
-	raw, err := s.system.Get(ctx, RegistrySettingKey)
-	if err != nil {
-		return nil, fmt.Errorf("load llm registry: %w", err)
-	}
-	reg := &Registry{}
-	if raw != "" {
-		if err := json.Unmarshal([]byte(raw), reg); err != nil {
-			return nil, fmt.Errorf("parse llm registry: %w", err)
+	snap := s.snapshot.Load()
+	if snap != nil {
+		age := time.Since(snap.loadedAt)
+		if age < registryCacheTTL {
+			return snap.reg, nil
+		}
+		if age < registryStaleWindow {
+			s.triggerRegistryRefresh()
+			return snap.reg, nil
 		}
 	}
-	normalizeRegistry(reg)
-	s.cached = reg
-	s.cachedAt = time.Now()
-	return reg, nil
+	return s.refreshRegistry(ctx, snap)
+}
+
+// loadRegistryForWrite backs the mutating call sites. It never serves the
+// stale-while-revalidate window: a writer must clone a registry as of a
+// completed refresh, otherwise a background refresh could publish newer
+// state between this writer's stale read and its persist, and that persist
+// would clobber the newer changes.
+func (s *Service) loadRegistryForWrite(ctx context.Context) (*Registry, error) {
+	if snap := s.snapshot.Load(); snap != nil && time.Since(snap.loadedAt) < registryCacheTTL {
+		return snap.reg, nil
+	}
+	loaded, err := s.refreshRegistrySnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return loaded.reg, nil
+}
+
+func (s *Service) triggerRegistryRefresh() {
+	s.refreshGroup.DoChan("registry", func() (any, error) {
+		loadCtx, cancel := context.WithTimeout(context.Background(), registryLoadTimeout)
+		defer cancel()
+		return s.loadRegistryFromStore(loadCtx)
+	})
+}
+
+func (s *Service) refreshRegistry(ctx context.Context, stale *registrySnapshot) (*Registry, error) {
+	loaded, err := s.refreshRegistrySnapshot(ctx)
+	if err == nil {
+		return loaded.reg, nil
+	}
+	if stale != nil && time.Since(stale.loadedAt) < registryStaleWindow {
+		return stale.reg, nil
+	}
+	return nil, err
+}
+
+// refreshRegistrySnapshot loads through the singleflight group, returning a
+// snapshot another waiter already published if it is fresher than what the
+// caller saw.
+func (s *Service) refreshRegistrySnapshot(ctx context.Context) (*registrySnapshot, error) {
+	v, err, _ := s.refreshGroup.Do("registry", func() (any, error) {
+		if cur := s.snapshot.Load(); cur != nil && time.Since(cur.loadedAt) < registryCacheTTL {
+			return cur, nil
+		}
+		// Detach from the first caller's cancellation: every other coalesced
+		// waiter shares this load and must not inherit its abort. Values
+		// (tenant identity) are preserved, and the timeout bounds the load.
+		base := context.Background()
+		if ctx != nil {
+			base = context.WithoutCancel(ctx)
+		}
+		loadCtx, cancel := context.WithTimeout(base, registryLoadTimeout)
+		defer cancel()
+		return s.loadRegistryFromStore(loadCtx)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*registrySnapshot), nil
+}
+
+func (s *Service) loadRegistryFromStore(ctx context.Context) (*registrySnapshot, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		seq := s.mutationSeq.Load()
+		raw, err := s.system.Get(ctx, RegistrySettingKey)
+		if err != nil {
+			return nil, fmt.Errorf("load llm registry: %w", err)
+		}
+		reg := &Registry{}
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), reg); err != nil {
+				return nil, fmt.Errorf("parse llm registry: %w", err)
+			}
+		}
+		normalizeRegistry(reg)
+
+		// Publishing under publishMu closes the race between a concurrent
+		// InvalidateCache/SaveRegistry and this load: if the store changed
+		// while we were reading, our snapshot is stale and must not overwrite
+		// the newer state.
+		s.publishMu.Lock()
+		if s.mutationSeq.Load() != seq {
+			current := s.snapshot.Load()
+			s.publishMu.Unlock()
+			if current != nil {
+				return current, nil
+			}
+			lastErr = fmt.Errorf("registry changed while loading")
+			continue
+		}
+		snap := &registrySnapshot{
+			reg:        reg,
+			loadedAt:   time.Now(),
+			generation: s.generation.Add(1),
+		}
+		s.snapshot.Store(snap)
+		s.publishMu.Unlock()
+		return snap, nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("registry changed while loading")
+	}
+	return nil, fmt.Errorf("load llm registry: %w", lastErr)
 }
 
 // SaveRegistry persists the registry to the system settings store.
@@ -161,11 +276,22 @@ func (s *Service) persistRegistry(ctx context.Context, reg *Registry) error {
 	if err := s.system.Set(ctx, RegistrySettingKey, string(data)); err != nil {
 		return fmt.Errorf("save llm registry: %w", err)
 	}
-	s.mu.Lock()
-	s.cached = toSave
-	s.cachedAt = time.Now()
-	s.mu.Unlock()
+	s.publishRegistrySnapshot(toSave)
 	return nil
+}
+
+// publishRegistrySnapshot replaces the live snapshot after a successful save.
+// mutationSeq increments first so an in-flight load that read the previous
+// value discards its result instead of publishing it over this one.
+func (s *Service) publishRegistrySnapshot(reg *Registry) {
+	s.publishMu.Lock()
+	s.mutationSeq.Add(1)
+	s.snapshot.Store(&registrySnapshot{
+		reg:        reg,
+		loadedAt:   time.Now(),
+		generation: s.generation.Add(1),
+	})
+	s.publishMu.Unlock()
 }
 
 // fillProviderSecretFromStore copies the stored API key onto provider when the
@@ -250,7 +376,7 @@ func (s *Service) MutateRegistry(ctx context.Context, fn func(*Registry) (bool, 
 		return fmt.Errorf("registry mutator is required")
 	}
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -376,6 +502,10 @@ func cloneModelProviderConfigs(in []llmpool.ModelProviderConfig) []llmpool.Model
 	for i, pc := range in {
 		out[i] = pc
 		out[i].CapabilityTags = append([]string(nil), pc.CapabilityTags...)
+		// TokenPricing holds presence-aware pointers and a schedule slice; a
+		// shallow copy would alias price memory between a write clone and the
+		// shared snapshot served to concurrent readers.
+		out[i].TokenPricing = pc.TokenPricing.Clone()
 	}
 	return out
 }
@@ -882,7 +1012,7 @@ func (s *Service) ListAgents(ctx context.Context) ([]ComputeAgent, error) {
 // AddAgent adds a compute agent.
 func (s *Service) AddAgent(ctx context.Context, agent ComputeAgent) error {
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -906,7 +1036,7 @@ func (s *Service) AddAgent(ctx context.Context, agent ComputeAgent) error {
 // UpdateAgent updates a compute agent.
 func (s *Service) UpdateAgent(ctx context.Context, agent ComputeAgent) error {
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -935,7 +1065,7 @@ func (s *Service) DeleteAgent(ctx context.Context, id string) error {
 	if id == DefaultComputeAgentID {
 		return fmt.Errorf("default agent cannot be deleted")
 	}
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -960,9 +1090,10 @@ func (s *Service) DeleteAgent(ctx context.Context, id string) error {
 
 // InvalidateCache forces the next LoadRegistry to re-read from storage.
 func (s *Service) InvalidateCache() {
-	s.mu.Lock()
-	s.cached = nil
-	s.mu.Unlock()
+	s.publishMu.Lock()
+	s.mutationSeq.Add(1)
+	s.snapshot.Store(nil)
+	s.publishMu.Unlock()
 }
 
 // GetSystemSetting reads a raw value from system settings (for payment config etc).
@@ -999,7 +1130,7 @@ func (s *Service) AddProvider(ctx context.Context, provider llmpool.ProviderConf
 	if err := validateProviderDefaultBilling(provider); err != nil {
 		return err
 	}
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -1151,7 +1282,7 @@ func (s *Service) UpdateProvider(ctx context.Context, provider llmpool.ProviderC
 	if err := validateProviderDefaultBilling(provider); err != nil {
 		return err
 	}
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -1189,7 +1320,7 @@ func (s *Service) SetProviderPaused(ctx context.Context, id string, paused bool)
 		return fmt.Errorf("provider id required")
 	}
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -1262,7 +1393,7 @@ func (s *Service) ListProviderBilling(ctx context.Context) []llmpool.ProviderBil
 // left without any provider are kept intact for the admin to fix.
 func (s *Service) DeleteProvider(ctx context.Context, id string, prune bool) ([]string, error) {
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1509,7 +1640,7 @@ func (s *Service) AddServiceGroup(ctx context.Context, group llmpool.ServiceGrou
 	if group.ID == ExternalComputePermissionServiceGroupID {
 		return fmt.Errorf("service group id %s is reserved", group.ID)
 	}
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -1544,7 +1675,7 @@ func (s *Service) UpdateServiceGroup(ctx context.Context, group llmpool.ServiceG
 	if group.ID == ExternalComputePermissionServiceGroupID {
 		return fmt.Errorf("service group id %s is reserved", group.ID)
 	}
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -1584,7 +1715,7 @@ func (s *Service) DeleteServiceGroup(ctx context.Context, id string) error {
 		return fmt.Errorf("MaClaw official group %s is system-generated and cannot be deleted", llmpool.OfficialGroupID)
 	}
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}

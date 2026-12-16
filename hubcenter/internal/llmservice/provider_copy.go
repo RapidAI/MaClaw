@@ -30,7 +30,7 @@ func (s *Service) CopyProvider(ctx context.Context, id string) (*llmpool.Provide
 		return nil, fmt.Errorf("provider id required")
 	}
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return nil, err
 	}

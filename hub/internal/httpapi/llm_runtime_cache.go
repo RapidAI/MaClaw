@@ -3,8 +3,8 @@ package httpapi
 import (
 	"context"
 	"fmt"
-	"log"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -190,27 +190,14 @@ func lookupCachedLLMServiceRegistry(system store.SystemSettingsRepository) (*llm
 }
 
 func loadLLMServiceRegistryOnce(ctx context.Context, system store.SystemSettingsRepository, key string) (loadedLLMServiceRegistryResult, error) {
-	reg, err := llmservice.LoadRegistry(context.WithoutCancel(ctx), system)
-	if err == nil && reg != nil {
-		ledgerBefore := len(reg.BillingLedger)
-		llmservice.TrimBillingLedgerForRegistry(reg)
-		// Persist the shrink so the multi-MB registry row converges instead of
-		// re-parsing the full append-only ledger on every reload.
-		if len(reg.BillingLedger) != ledgerBefore {
-			if saveErr := llmservice.SaveRegistry(context.WithoutCancel(ctx), system, reg); saveErr != nil {
-				log.Printf("[llm-runtime-cache] trim billing ledger persist failed: %v", saveErr)
-			}
-		}
-		// One-shot repair for historical metered grants that were queued behind
-		// an active grant under the old redeem policy. After promote+save, later
-		// loads see StartsAt <= now and skip this path.
-		if n := llmservice.PromoteQueuedMeteredGrants(reg, time.Now().UTC()); n > 0 {
-			if saveErr := llmservice.SaveRegistry(context.WithoutCancel(ctx), system, reg); saveErr != nil {
-				// Keep the in-memory promotion for this response even if persist fails.
-				_ = saveErr
-			}
-		}
-	}
+	// Load the configuration plus grants/reservations without the settlement
+	// ledger. The ledger is the largest part of the registry and only the
+	// settlement path needs it; idempotency checks resolve entries through the
+	// registry's ledger lookup instead of carrying the window in memory.
+	// Ledger trimming is enforced by the SQL append path's retention window,
+	// and queued-grant promotion runs in the background maintenance loop,
+	// never on the request path.
+	reg, err := llmservice.LoadServiceRegistry(context.WithoutCancel(ctx), system)
 	globalLLMRuntimeCache.mu.Lock()
 	globalLLMRuntimeCache.services[key] = cachedLLMServiceRegistry{loadedAt: time.Now(), value: cloneLLMServiceRegistry(reg), err: err}
 	globalLLMRuntimeCache.mu.Unlock()
@@ -278,20 +265,40 @@ func llmRuntimeCacheKey(system store.SystemSettingsRepository) string {
 				tenantID = v.tenantID
 			}
 			root = v.base
+			continue
 		case *tenantScopedSystemSettings:
 			if tenantID == "" {
 				tenantID = v.tenantID
 			}
 			root = v.base
+			continue
 		case userReferralMetricSystemSettings:
 			root = v.SystemSettingsRepository
+			continue
 		case *userReferralMetricSystemSettings:
 			root = v.SystemSettingsRepository
-		default:
-			goto unwrapped
+			continue
 		}
+		// Other packages wrap the root settings too (the app package's
+		// background tenant scope, for example). Unwrap through the shared
+		// GlobalSystemSettings/TenantID contract so those callers share the
+		// request path's cache entries; otherwise every tenant of a foreign
+		// wrapper type collides on one key.
+		if wrapped, ok := root.(interface {
+			GlobalSystemSettings() store.SystemSettingsRepository
+		}); ok {
+			if tenantID == "" {
+				if scoped, ok := root.(interface{ TenantID() string }); ok {
+					tenantID = strings.TrimSpace(scoped.TenantID())
+				}
+			}
+			if next := wrapped.GlobalSystemSettings(); next != nil && next != root {
+				root = next
+				continue
+			}
+		}
+		break
 	}
-unwrapped:
 	if root == nil {
 		if tenantID == "" {
 			return "<nil>"
@@ -312,15 +319,67 @@ func cloneLLMProviderRegistry(reg *im.LLMProviderRegistry) *im.LLMProviderRegist
 		return nil
 	}
 	clone := *reg
-	clone.Providers = append([]im.LLMProvider(nil), reg.Providers...)
-	// Deep-copy each provider's pricing (presence-aware cache prices and any
-	// time-window overrides) so a configuration reload can never rewrite
-	// memory a frozen quote still references.
-	for i := range clone.Providers {
-		clone.Providers[i].TokenPricing = clone.Providers[i].TokenPricing.Clone()
+	clone.Providers = make([]im.LLMProvider, len(reg.Providers))
+	// Deep-copy each provider's mutable fields (presence-aware pricing,
+	// schedule windows, extra body and drop list) so saving a normalized clone
+	// can never rewrite slices/maps the cached registry still serves.
+	for i, provider := range reg.Providers {
+		clone.Providers[i] = provider
+		clone.Providers[i].TokenPricing = provider.TokenPricing.Clone()
+		clone.Providers[i].CreditMultiplierSchedule = cloneLLMCreditMultiplierWindows(provider.CreditMultiplierSchedule)
+		clone.Providers[i].ExtraBody = cloneLLMExtraBody(provider.ExtraBody)
+		clone.Providers[i].DropFields = append([]string(nil), provider.DropFields...)
 	}
 	clone.TokenUsage = corelib.FilterRemoteCodingToolTokenUsage(reg.TokenUsage)
 	return &clone
+}
+
+func cloneLLMCreditMultiplierWindows(in []llmpool.CreditMultiplierWindow) []llmpool.CreditMultiplierWindow {
+	if in == nil {
+		return nil
+	}
+	out := make([]llmpool.CreditMultiplierWindow, len(in))
+	for i, window := range in {
+		out[i] = window
+		out[i].Days = append([]int(nil), window.Days...)
+	}
+	return out
+}
+
+func cloneLLMExtraBody(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for key, value := range in {
+		out[key] = cloneLLMExtraBodyValue(value)
+	}
+	return out
+}
+
+func cloneLLMExtraBodyValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		if typed == nil {
+			return typed
+		}
+		out := make(map[string]any, len(typed))
+		for key, nested := range typed {
+			out[key] = cloneLLMExtraBodyValue(nested)
+		}
+		return out
+	case []any:
+		if typed == nil {
+			return typed
+		}
+		out := make([]any, len(typed))
+		for i, nested := range typed {
+			out[i] = cloneLLMExtraBodyValue(nested)
+		}
+		return out
+	default:
+		return value
+	}
 }
 
 func cloneLLMServiceRegistry(reg *llmservice.Registry) *llmservice.Registry {
@@ -342,6 +401,10 @@ func cloneLLMServiceRegistry(reg *llmservice.Registry) *llmservice.Registry {
 			for k, cfg := range model.ProviderConfigs {
 				clone.ModelServiceGroups[i].Models[j].ProviderConfigs[k] = cfg
 				clone.ModelServiceGroups[i].Models[j].ProviderConfigs[k].CapabilityTags = append([]string(nil), cfg.CapabilityTags...)
+				// Token pricing carries presence-aware pointers and a schedule
+				// slice; a shallow copy would let an admin edit on a clone
+				// rewrite price state the cached snapshot still serves.
+				clone.ModelServiceGroups[i].Models[j].ProviderConfigs[k].TokenPricing = cfg.TokenPricing.Clone()
 			}
 		}
 	}
@@ -357,16 +420,57 @@ func cloneLLMServiceRegistry(reg *llmservice.Registry) *llmservice.Registry {
 		clone.UserBindings[i].ServiceGroupIDs = append([]string(nil), binding.ServiceGroupIDs...)
 	}
 	clone.Cards = append([]llmservice.RechargeCard(nil), reg.Cards...)
+	for i := range clone.Cards {
+		clone.Cards[i].ServiceGroupIDs = append([]string(nil), reg.Cards[i].ServiceGroupIDs...)
+		if reg.Cards[i].RedeemedAt != nil {
+			redeemed := *reg.Cards[i].RedeemedAt
+			clone.Cards[i].RedeemedAt = &redeemed
+		}
+	}
 	clone.Grants = append([]llmservice.Grant(nil), reg.Grants...)
+	for i := range clone.Grants {
+		if reg.Grants[i].UsageEvents != nil {
+			clone.Grants[i].UsageEvents = append([]llmservice.CreditUsageEvent(nil), reg.Grants[i].UsageEvents...)
+		}
+	}
 	// Reset vouchers and billing reservations are small and are normalized
 	// in place, so the clone must own them: a shared element would let two
 	// concurrent requests write the same timestamp at the same time.
 	clone.ResetVouchers = append([]llmservice.ResetVoucher(nil), reg.ResetVouchers...)
+	for i := range clone.ResetVouchers {
+		if reg.ResetVouchers[i].RedeemedAt != nil {
+			redeemed := *reg.ResetVouchers[i].RedeemedAt
+			clone.ResetVouchers[i].RedeemedAt = &redeemed
+		}
+	}
 	clone.BillingReservations = make([]llmservice.BillingReservation, len(reg.BillingReservations))
 	for i, reservation := range reg.BillingReservations {
 		clone.BillingReservations[i] = reservation
 		clone.BillingReservations[i].ServiceGroupIDs = append([]string(nil), reservation.ServiceGroupIDs...)
 	}
+	if len(reg.BillingLedger) > 0 {
+		clone.BillingLedger = make([]llmservice.BillingLedgerEntry, len(reg.BillingLedger))
+		for i, entry := range reg.BillingLedger {
+			clone.BillingLedger[i] = entry
+			clone.BillingLedger[i].ServiceGroupIDs = append([]string(nil), entry.ServiceGroupIDs...)
+			if entry.Pricing != nil {
+				pricing := *entry.Pricing
+				pricing.TokenPricing = entry.Pricing.TokenPricing.Clone()
+				clone.BillingLedger[i].Pricing = &pricing
+			}
+		}
+	} else {
+		clone.BillingLedger = nil
+	}
+	if len(reg.UserBillingTimezones) > 0 {
+		clone.UserBillingTimezones = make(map[string]string, len(reg.UserBillingTimezones))
+		for email, timezone := range reg.UserBillingTimezones {
+			clone.UserBillingTimezones[email] = timezone
+		}
+	} else {
+		clone.UserBillingTimezones = nil
+	}
+	clone.DefaultNewUserLimitCard.ServiceGroupIDs = append([]string(nil), reg.DefaultNewUserLimitCard.ServiceGroupIDs...)
 	clone.DefaultNewUserServiceGroups = append([]string(nil), reg.DefaultNewUserServiceGroups...)
 	return &clone
 }

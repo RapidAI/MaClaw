@@ -937,10 +937,18 @@ func NewProxyBillingAttemptRepo(p *Provider) *llmProxyBillingAttemptRepo {
 	return &llmProxyBillingAttemptRepo{write: p.Write, read: p.Read}
 }
 
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 func (r *llmProxyBillingAttemptRepo) RecordProxyBillingAttempt(ctx context.Context, attempt llmservice.ProxyBillingAttempt) (bool, error) {
 	if r == nil || r.write == nil {
 		return false, fmt.Errorf("proxy billing attempt repository is not configured")
 	}
+	return insertProxyBillingAttempt(ctx, r.write, attempt)
+}
+
+func insertProxyBillingAttempt(ctx context.Context, execer sqlExecer, attempt llmservice.ProxyBillingAttempt) (bool, error) {
 	completedAt := attempt.CompletedAt.UTC()
 	if completedAt.IsZero() {
 		return false, fmt.Errorf("proxy billing attempt completed_at is required")
@@ -949,7 +957,7 @@ func (r *llmProxyBillingAttemptRepo) RecordProxyBillingAttempt(ctx context.Conte
 	if err != nil {
 		return false, fmt.Errorf("encode proxy billing pricing snapshot: %w", err)
 	}
-	result, err := r.write.ExecContext(ctx, `
+	result, err := execer.ExecContext(ctx, `
 		INSERT OR IGNORE INTO llm_proxy_billing_attempts
 			(hub_id, tenant_id, request_id, status_code, provider_id, pricing_snapshot_json, completed_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -1009,6 +1017,10 @@ func (r *llmUsageRepo) InsertLocal(ctx context.Context, record *llmservice.Tenan
 }
 
 func (r *llmUsageRepo) insert(ctx context.Context, record *llmservice.TenantUsageRecord, originNodeID string) error {
+	return insertUsageRecord(ctx, r.write, record, originNodeID)
+}
+
+func insertUsageRecord(ctx context.Context, execer sqlExecer, record *llmservice.TenantUsageRecord, originNodeID string) error {
 	if record == nil {
 		return nil
 	}
@@ -1016,7 +1028,7 @@ func (r *llmUsageRepo) insert(ctx context.Context, record *llmservice.TenantUsag
 	if createdAt.IsZero() {
 		createdAt = time.Now()
 	}
-	_, err := r.write.ExecContext(ctx,
+	_, err := execer.ExecContext(ctx,
 		`INSERT INTO llm_usage_records (hub_id, tenant_id, request_id, model, provider_id, service_group_id, workload_class, class_source, request_preview, input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, cache_usage_source, usage_anomaly, pricing_source, credits_deducted, cache_hit, auth_id, created_at, origin_node_id, sync_id)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		strings.TrimSpace(record.HubID), strings.TrimSpace(record.TenantID),

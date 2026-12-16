@@ -27,6 +27,25 @@ type userReferralMetricSystemSettings struct {
 	reports store.LLMUsageReportRepository
 }
 
+// WrapSystemSettingsWithLLMRepositories attaches the SQL usage, billing-ledger
+// and usage-report repositories to a settings repository. The HTTP router
+// wraps request-scoped settings with the same repositories; background workers
+// that bypass the router (official billing reconciliation, registry
+// maintenance) must reuse this wrapper or the durable settlement mirror,
+// usage-record and outbox writes silently degrade to no-ops.
+func WrapSystemSettingsWithLLMRepositories(system store.SystemSettingsRepository, referrals store.UserReferralRepository, usage store.LLMUsageRepository, billing store.LLMBillingLedgerRepository, reports store.LLMUsageReportRepository) store.SystemSettingsRepository {
+	if system == nil {
+		return nil
+	}
+	return userReferralMetricSystemSettings{
+		SystemSettingsRepository: system,
+		repo:                     referrals,
+		usage:                    usage,
+		billing:                  billing,
+		reports:                  reports,
+	}
+}
+
 func (s userReferralMetricSystemSettings) UserReferralMetricRepository() store.UserReferralRepository {
 	return s.repo
 }

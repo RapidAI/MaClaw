@@ -6,9 +6,43 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/llmpool"
 	"github.com/RapidAI/CodeClaw/hub/internal/im"
 	"github.com/RapidAI/CodeClaw/hub/internal/llmservice"
+	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
+
+// foreignTenantScopedSettings mimics the app package's background tenant
+// wrapper: a separate type implementing the shared TenantID and
+// GlobalSystemSettings contract.
+type foreignTenantScopedSettings struct {
+	store.SystemSettingsRepository
+	root     store.SystemSettingsRepository
+	tenantID string
+}
+
+func (s foreignTenantScopedSettings) TenantID() string { return s.tenantID }
+
+func (s foreignTenantScopedSettings) GlobalSystemSettings() store.SystemSettingsRepository {
+	return s.root
+}
+
+func TestLLMRuntimeCacheKeyUnwrapsForeignTenantScope(t *testing.T) {
+	root := newTestLLMServiceSystemSettings()
+	localA := tenantScopedSystemSettings{tenantID: "tenant_a", base: root}
+	localB := tenantScopedSystemSettings{tenantID: "tenant_b", base: root}
+	foreignA := foreignTenantScopedSettings{SystemSettingsRepository: root, root: root, tenantID: "tenant_a"}
+	foreignB := foreignTenantScopedSettings{SystemSettingsRepository: root, root: root, tenantID: "tenant_b"}
+	if got, want := llmRuntimeCacheKey(foreignA), llmRuntimeCacheKey(localA); got != want {
+		t.Fatalf("foreign tenant key = %q, want request-path key %q", got, want)
+	}
+	if llmRuntimeCacheKey(foreignA) == llmRuntimeCacheKey(foreignB) {
+		t.Fatalf("different tenants of a foreign wrapper collided on %q", llmRuntimeCacheKey(foreignA))
+	}
+	if llmRuntimeCacheKey(localA) == llmRuntimeCacheKey(localB) {
+		t.Fatalf("different local tenants collided on %q", llmRuntimeCacheKey(localA))
+	}
+}
 
 func TestLLMRuntimeCacheAvoidsRepeatedSettingsReads(t *testing.T) {
 	ctx := context.Background()
@@ -204,6 +238,143 @@ func TestTokenBankGrantInvalidatesServiceRegistryCache(t *testing.T) {
 // reservation slices with the cached copy. Both are normalized in place, so
 // two concurrent requests wrote the same timestamp at the same time. The
 // clone must own them.
+func TestCloneLLMProviderRegistryOwnsNestedMutableFields(t *testing.T) {
+	price := func(v float64) *float64 { return &v }
+	source := &im.LLMProviderRegistry{
+		Providers: []im.LLMProvider{{
+			ID:   "p1",
+			Name: "Provider 1",
+			TokenPricing: llmpool.TokenPricing{
+				CacheReadCreditsPer10K: price(2),
+				PriceSchedule:          []llmpool.TokenPriceWindow{{ID: "w1", Days: []int{1, 2}}},
+			},
+			CreditMultiplierSchedule: []llmpool.CreditMultiplierWindow{{Days: []int{3}, Start: "22:00", End: "08:00", Multiplier: 0.5}},
+			ExtraBody: map[string]any{
+				"reasoning_effort": "none",
+				"nested":           map[string]any{"keep": []any{"a", map[string]any{"b": "c"}}},
+			},
+			DropFields: []string{"thinking"},
+		}},
+	}
+	clone := cloneLLMProviderRegistry(source)
+	clone.Providers[0].Name = "Clone"
+	*clone.Providers[0].TokenPricing.CacheReadCreditsPer10K = 99
+	clone.Providers[0].TokenPricing.PriceSchedule[0].Days[0] = 99
+	clone.Providers[0].CreditMultiplierSchedule[0].Days[0] = 99
+	clone.Providers[0].ExtraBody["reasoning_effort"] = "high"
+	clone.Providers[0].ExtraBody["nested"].(map[string]any)["keep"].([]any)[1].(map[string]any)["b"] = "mutated"
+	clone.Providers[0].DropFields[0] = "mutated"
+
+	orig := source.Providers[0]
+	if orig.Name != "Provider 1" {
+		t.Fatalf("source name changed: %q", orig.Name)
+	}
+	if got := *orig.TokenPricing.CacheReadCreditsPer10K; got != 2 {
+		t.Fatalf("token pricing cache read = %v, want 2", got)
+	}
+	if got := orig.TokenPricing.PriceSchedule[0].Days[0]; got != 1 {
+		t.Fatalf("token pricing schedule day = %d, want 1", got)
+	}
+	if got := orig.CreditMultiplierSchedule[0].Days[0]; got != 3 {
+		t.Fatalf("credit multiplier schedule day = %d, want 3", got)
+	}
+	if got := orig.ExtraBody["reasoning_effort"]; got != "none" {
+		t.Fatalf("extra body reasoning_effort = %v, want none", got)
+	}
+	if got := orig.ExtraBody["nested"].(map[string]any)["keep"].([]any)[1].(map[string]any)["b"]; got != "c" {
+		t.Fatalf("nested extra body value = %v, want c", got)
+	}
+	if got := orig.DropFields[0]; got != "thinking" {
+		t.Fatalf("drop fields = %v, want thinking", got)
+	}
+}
+
+func TestCloneLLMServiceRegistryOwnsNestedMutableFields(t *testing.T) {
+	now := time.Now().UTC()
+	price := func(v float64) *float64 { return &v }
+	source := &llmservice.Registry{
+		Cards: []llmservice.RechargeCard{{
+			ID:              "c1",
+			ServiceGroupIDs: []string{"group-a"},
+			RedeemedAt:      &now,
+		}},
+		Grants: []llmservice.Grant{{
+			ID:          "g1",
+			UsageEvents: []llmservice.CreditUsageEvent{{OccurredAt: now, CreditsUsed: 1}},
+		}},
+		ResetVouchers: []llmservice.ResetVoucher{{ID: "v1", IssuedAt: now, RedeemedAt: &now}},
+		UserBillingTimezones: map[string]string{
+			"a@example.com": "Asia/Shanghai",
+		},
+		DefaultNewUserLimitCard: llmservice.NewUserLimitCard{ServiceGroupIDs: []string{"group-a"}},
+		BillingLedger: []llmservice.BillingLedgerEntry{{
+			RequestID:       "req-1",
+			ServiceGroupIDs: []string{"group-a"},
+			Pricing: &llmpool.ResolvedTokenPricing{
+				TokenPricing: llmpool.TokenPricing{CacheReadCreditsPer10K: price(2), PriceSchedule: []llmpool.TokenPriceWindow{{ID: "w1", Days: []int{1}}}},
+			},
+		}},
+		ModelServiceGroups: []llmservice.ModelServiceGroup{{
+			ID: "group-a",
+			Models: []llmservice.ModelServiceModel{{
+				Name: "auto",
+				ProviderConfigs: []llmservice.ModelServiceProviderConfig{{
+					ProviderID:     "p1",
+					CapabilityTags: []string{"chat"},
+					TokenPricing:   llmpool.TokenPricing{CacheReadCreditsPer10K: price(3), PriceSchedule: []llmpool.TokenPriceWindow{{ID: "w2", Days: []int{2}}}},
+				}},
+			}},
+		}},
+	}
+
+	clone := cloneLLMServiceRegistry(source)
+	clone.Cards[0].ServiceGroupIDs[0] = "mutated-card-group"
+	*clone.Cards[0].RedeemedAt = now.Add(time.Hour)
+	clone.Grants[0].UsageEvents[0].CreditsUsed = 99
+	*clone.ResetVouchers[0].RedeemedAt = now.Add(2 * time.Hour)
+	clone.UserBillingTimezones["a@example.com"] = "UTC"
+	clone.DefaultNewUserLimitCard.ServiceGroupIDs[0] = "mutated-limit-group"
+	clone.BillingLedger[0].ServiceGroupIDs[0] = "mutated-ledger-group"
+	*clone.BillingLedger[0].Pricing.CacheReadCreditsPer10K = 99
+	clone.BillingLedger[0].Pricing.PriceSchedule[0].Days[0] = 99
+	*clone.ModelServiceGroups[0].Models[0].ProviderConfigs[0].TokenPricing.CacheReadCreditsPer10K = 99
+	clone.ModelServiceGroups[0].Models[0].ProviderConfigs[0].TokenPricing.PriceSchedule[0].Days[0] = 99
+
+	if got := source.Cards[0].ServiceGroupIDs[0]; got != "group-a" {
+		t.Fatalf("card service group = %q, want group-a", got)
+	}
+	if !source.Cards[0].RedeemedAt.Equal(now) {
+		t.Fatalf("card redeemed_at = %v, want %v", source.Cards[0].RedeemedAt, now)
+	}
+	if got := source.Grants[0].UsageEvents[0].CreditsUsed; got != 1 {
+		t.Fatalf("grant usage event credits = %v, want 1", got)
+	}
+	if !source.ResetVouchers[0].RedeemedAt.Equal(now) {
+		t.Fatalf("voucher redeemed_at = %v, want %v", source.ResetVouchers[0].RedeemedAt, now)
+	}
+	if got := source.UserBillingTimezones["a@example.com"]; got != "Asia/Shanghai" {
+		t.Fatalf("timezone = %q, want Asia/Shanghai", got)
+	}
+	if got := source.DefaultNewUserLimitCard.ServiceGroupIDs[0]; got != "group-a" {
+		t.Fatalf("limit card group = %q, want group-a", got)
+	}
+	if got := source.BillingLedger[0].ServiceGroupIDs[0]; got != "group-a" {
+		t.Fatalf("ledger service group = %q, want group-a", got)
+	}
+	if got := *source.BillingLedger[0].Pricing.CacheReadCreditsPer10K; got != 2 {
+		t.Fatalf("ledger pricing cache read = %v, want 2", got)
+	}
+	if got := source.BillingLedger[0].Pricing.PriceSchedule[0].Days[0]; got != 1 {
+		t.Fatalf("ledger pricing schedule day = %d, want 1", got)
+	}
+	if got := *source.ModelServiceGroups[0].Models[0].ProviderConfigs[0].TokenPricing.CacheReadCreditsPer10K; got != 3 {
+		t.Fatalf("provider token pricing cache read = %v, want 3", got)
+	}
+	if got := source.ModelServiceGroups[0].Models[0].ProviderConfigs[0].TokenPricing.PriceSchedule[0].Days[0]; got != 2 {
+		t.Fatalf("provider token pricing schedule day = %d, want 2", got)
+	}
+}
+
 func TestCloneLLMServiceRegistryOwnsVoucherAndReservationSlices(t *testing.T) {
 	now := time.Now().UTC()
 	source := &llmservice.Registry{

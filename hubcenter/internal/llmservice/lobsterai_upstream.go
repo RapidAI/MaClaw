@@ -163,7 +163,7 @@ func (s *Service) saveLobsterAICredential(ctx context.Context, id string, cred l
 		return nil
 	}
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}

@@ -140,6 +140,7 @@ type Service struct {
 	expertMarketMetricsApplier    func(context.Context, json.RawMessage) error
 	expertMarketCategoriesApplier func(context.Context, string, json.RawMessage) error
 	llmRegistryCacheInvalidator   func()
+	hubAuthCacheInvalidator       func(string)
 	officialClassHeadAck          func(string)
 	cardTypes                     cardstore.CardTypeRepository
 	cardOrders                    cardstore.PurchaseOrderRepository
@@ -458,6 +459,23 @@ func (s *Service) SetLLMRegistryCacheInvalidator(fn func()) {
 		return
 	}
 	s.llmRegistryCacheInvalidator = fn
+}
+
+// SetHubAuthCacheInvalidator drops a hub credential cached by hubs.Service
+// after a replica applies a hub upsert/delete, so a disabled hub or rotated
+// secret takes effect on this node immediately rather than after the 30s TTL.
+func (s *Service) SetHubAuthCacheInvalidator(fn func(string)) {
+	if s == nil {
+		return
+	}
+	s.hubAuthCacheInvalidator = fn
+}
+
+func (s *Service) invalidateHubAuth(hubID string) {
+	if s == nil || s.hubAuthCacheInvalidator == nil || strings.TrimSpace(hubID) == "" {
+		return
+	}
+	s.hubAuthCacheInvalidator(hubID)
 }
 
 func (s *Service) SetOfficialClassHeadRemoteAck(fn func(string)) {
@@ -2688,7 +2706,11 @@ func (s *Service) applyHubInstanceOp(ctx context.Context, op *store.HASyncOp) er
 			return err
 		}
 		if replacer, ok := s.hubs.(hubInstanceConflictReplacer); ok {
-			return replacer.ReplaceConflictingHubInstance(ctx, &item)
+			if err := replacer.ReplaceConflictingHubInstance(ctx, &item); err != nil {
+				return err
+			}
+			s.invalidateHubAuth(item.ID)
+			return nil
 		}
 		var existing *store.HubInstance
 		var err error
@@ -2711,10 +2733,18 @@ func (s *Service) applyHubInstanceOp(ctx context.Context, op *store.HASyncOp) er
 			}
 		}
 		if existing == nil {
-			return s.hubs.Create(ctx, &item)
+			if err := s.hubs.Create(ctx, &item); err != nil {
+				return err
+			}
+			s.invalidateHubAuth(item.ID)
+			return nil
 		}
 		item.ID = existing.ID
-		return s.hubs.UpdateRegistration(ctx, &item)
+		if err := s.hubs.UpdateRegistration(ctx, &item); err != nil {
+			return err
+		}
+		s.invalidateHubAuth(item.ID)
+		return nil
 	case OpDelete:
 		var payload struct {
 			ID string `json:"id"`
@@ -2727,7 +2757,11 @@ func (s *Service) applyHubInstanceOp(ctx context.Context, op *store.HASyncOp) er
 		} else if strings.TrimSpace(payload.ID) != strings.TrimSpace(op.EntityID) {
 			return InvalidRemoteOpError{Reason: "hub payload id does not match op entity id"}
 		}
-		return s.hubs.DeleteByID(ctx, payload.ID)
+		if err := s.hubs.DeleteByID(ctx, payload.ID); err != nil {
+			return err
+		}
+		s.invalidateHubAuth(payload.ID)
+		return nil
 	default:
 		return fmt.Errorf("unsupported hub instance op: %s", op.OpType)
 	}

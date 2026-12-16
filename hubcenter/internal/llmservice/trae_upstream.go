@@ -187,7 +187,7 @@ func (s *Service) saveTraeCredential(ctx context.Context, id string, cred traeCr
 		return nil
 	}
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return err
 	}

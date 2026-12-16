@@ -63,7 +63,7 @@ func (s *Service) importProviderArrays(ctx context.Context, batch []ProviderArra
 		return nil, fmt.Errorf("at most %d arrays per request", maxProviderArrayImportArrays)
 	}
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return nil, err
 	}

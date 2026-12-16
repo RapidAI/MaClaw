@@ -136,6 +136,7 @@ type ProxyBillingAttemptStore struct {
 	mu         sync.Mutex
 	items      map[string]ProxyBillingAttempt
 	repository ProxyBillingAttemptRepository
+	batcher    *BillingWriteBatcher
 	lastSweep  time.Time
 }
 
@@ -145,6 +146,15 @@ func NewProxyBillingAttemptStore(repository ...ProxyBillingAttemptRepository) *P
 		durable = repository[0]
 	}
 	return &ProxyBillingAttemptStore{items: make(map[string]ProxyBillingAttempt), repository: durable}
+}
+
+// SetBillingWriteBatcher routes attempt inserts through the shared batcher so
+// they commit in the same transaction as concurrent usage records.
+func (s *ProxyBillingAttemptStore) SetBillingWriteBatcher(batcher *BillingWriteBatcher) {
+	if s == nil {
+		return
+	}
+	s.batcher = batcher
 }
 
 func proxyBillingAttemptKey(hubID, tenantID, requestID string) string {
@@ -164,12 +174,20 @@ func (s *ProxyBillingAttemptStore) RecordContext(ctx context.Context, attempt Pr
 	if s == nil || strings.TrimSpace(attempt.HubID) == "" || strings.TrimSpace(attempt.TenantID) == "" || strings.TrimSpace(attempt.RequestID) == "" || strings.TrimSpace(attempt.ProviderID) == "" || attempt.CompletedAt.IsZero() {
 		return nil
 	}
-	if s.repository != nil {
-		inserted, err := s.repository.RecordProxyBillingAttempt(ctx, attempt)
+	if s.repository != nil || s.batcher != nil {
+		var (
+			inserted bool
+			err      error
+		)
+		if s.batcher != nil {
+			inserted, err = s.batcher.writeAttempt(attempt)
+		} else {
+			inserted, err = s.repository.RecordProxyBillingAttempt(ctx, attempt)
+		}
 		if err != nil {
 			return err
 		}
-		if !inserted {
+		if !inserted && s.repository != nil {
 			// A prior process (or a duplicate request) already owns the immutable
 			// fact. Cache that canonical value rather than the new candidate.
 			stored, ok, err := s.repository.GetProxyBillingAttempt(ctx, attempt.HubID, attempt.TenantID, attempt.RequestID)
@@ -2013,26 +2031,34 @@ type proxyStreamingClientKey struct {
 var proxyStreamingClientCache sync.Map
 
 func proxyStreamingHTTPClient(base *http.Client, cfg corelib.MaclawLLMConfig) *http.Client {
-	if base == nil {
-		base = corelib.NewLLMEndpointHTTPClient(cfg)
-	}
 	headerTimeout := time.Duration(cfg.EffectiveTimeoutSec()) * time.Second
 	if headerTimeout <= 0 {
 		headerTimeout = time.Duration(corelib.DefaultLLMTimeoutSec) * time.Second
 	}
+	// Key on the caller's base pointer before substituting a fallback: a
+	// freshly allocated fallback would otherwise miss the cache on every call
+	// and leak one entry (and one connection pool) per request.
 	key := proxyStreamingClientKey{base: base, timeout: headerTimeout}
 	if cached, ok := proxyStreamingClientCache.Load(key); ok {
 		return cached.(*http.Client)
 	}
-	streamClient := *base
+	resolvedBase := base
+	if resolvedBase == nil {
+		resolvedBase = corelib.NewLLMEndpointHTTPClient(cfg)
+	}
+	streamClient := *resolvedBase
 	streamClient.Timeout = 0
-	if transport, ok := base.Transport.(*http.Transport); ok && transport != nil {
+	if transport, ok := resolvedBase.Transport.(*http.Transport); ok && transport != nil {
 		clone := transport.Clone()
-		if clone.ResponseHeaderTimeout <= 0 || clone.ResponseHeaderTimeout > headerTimeout {
-			clone.ResponseHeaderTimeout = headerTimeout
-		}
+		// The base transport's header timeout is tuned for non-streaming
+		// calls; a streaming provider may legitimately take longer to emit
+		// its first response header, so apply the provider's timeout.
+		clone.ResponseHeaderTimeout = headerTimeout
+		// Streaming responses must not be held back by transparent gzip
+		// buffering; request SSE verbatim.
+		clone.DisableCompression = true
 		streamClient.Transport = clone
-	} else if base.Transport == nil {
+	} else if resolvedBase.Transport == nil {
 		if transport, ok := http.DefaultTransport.(*http.Transport); ok && transport != nil {
 			clone := transport.Clone()
 			clone.ResponseHeaderTimeout = headerTimeout

@@ -418,6 +418,16 @@ func RunMigrations(db *sql.DB) error {
 	status TEXT NOT NULL DEFAULT ''
 );`,
 		`CREATE INDEX IF NOT EXISTS idx_llm_service_billing_reservations_tenant ON llm_service_billing_reservations(tenant_id, seq);`,
+		// Hot-path lookups by request id, user, and sent-but-unsettled scans.
+		// The request index is intentionally not UNIQUE: legacy databases may
+		// carry duplicate active holds, and a failing migration must not block
+		// startup; uniqueness is enforced by the narrow repository transaction
+		// once llm_billing_row_mode is enabled.
+		`CREATE INDEX IF NOT EXISTS idx_llm_service_billing_reservations_request_lower ON llm_service_billing_reservations(tenant_id, lower(request_id));`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_service_billing_reservations_user ON llm_service_billing_reservations(tenant_id, email, status, expires_at);`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_service_billing_reservations_sent ON llm_service_billing_reservations(tenant_id, sent_at, status) WHERE sent_at <> '' AND status = '';`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_service_grants_tenant_email ON llm_service_grants(tenant_id, email);`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_service_grants_tenant_user ON llm_service_grants(tenant_id, user_id);`,
 		`CREATE TABLE IF NOT EXISTS llm_service_billing_ledger (
 	seq INTEGER PRIMARY KEY,
 	tenant_id TEXT NOT NULL,

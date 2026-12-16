@@ -1630,6 +1630,11 @@ func reconcileOfficialBillingReservations(ctx context.Context, system store.Syst
 		return result
 	}
 	now := time.Now().UTC()
+	// Load the registry once for the scan instead of cloning it per
+	// reservation. A request settled concurrently may still slip past this
+	// check, but flushCreditChargesDetailed is the authoritative idempotency
+	// guard and the registry's ledger lookup reads the durable table directly.
+	reg, regErr := loadCachedLLMServiceRegistry(ctx, system)
 	for _, reservation := range reservations {
 		if !IsMaClawProviderRequest(reservation.ProviderID) {
 			continue
@@ -1637,7 +1642,7 @@ func reconcileOfficialBillingReservations(ctx context.Context, system store.Syst
 		// A completed request may already have been settled by the online path
 		// after this scan loaded its snapshot. Avoid an unnecessary HubCenter
 		// lookup; flushCreditChargesDetailed remains the final idempotency guard.
-		if reg, err := loadCachedLLMServiceRegistry(ctx, system); err == nil && llmservice.HasBillingRequest(reg, reservation.RequestID) {
+		if regErr == nil && reg != nil && llmservice.HasBillingRequest(reg, reservation.RequestID) {
 			result.Settled++
 			continue
 		}
@@ -1751,22 +1756,6 @@ func validOfficialTokenPricingSnapshot(snapshot llmpool.TokenPricingSnapshot) bo
 		return false
 	}
 	return llmpool.ValidateResolvedTokenPricing(snapshot.Pricing)
-}
-
-// reconcilePendingOfficialBillingReservations is the request-path form of
-// recovery. It scopes the scan to the current user to avoid unnecessary
-// HubCenter calls on every LLM request.
-func reconcilePendingOfficialBillingReservations(ctx context.Context, system store.SystemSettingsRepository, userID, email string) {
-	if system == nil {
-		return
-	}
-	// Older HubCenter versions do not expose reconciliation. Avoid probing on
-	// every request unless a prior sent official reservation actually exists.
-	reg, err := loadCachedLLMServiceRegistry(ctx, system)
-	if err != nil {
-		return
-	}
-	_ = reconcileOfficialBillingReservations(ctx, system, llmservice.SentBillingReservationsForUserID(reg, userID, email))
 }
 
 // ReconcileSentOfficialBillingReservations performs tenant-scoped background

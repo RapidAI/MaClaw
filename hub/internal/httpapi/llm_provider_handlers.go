@@ -1586,9 +1586,9 @@ func LLMV1ChatCompletionsHandler(identity *auth.IdentityService, system store.Sy
 			_, _ = w.Write(respBody)
 			return
 		}
-		// Reconcile any earlier official request that was sent but lost its final
-		// response before evaluating this user's new balance.
-		reconcilePendingOfficialBillingReservations(ctx, system, principal.UserID, principal.Email)
+		// Lost-response reconciliation runs in the background loop
+		// (runOfficialBillingReconciliationLoop); it must not sit on the
+		// admission path of a new request.
 		var (
 			models     []llmservice.AuthorizedModel
 			serviceReg *llmservice.Registry
@@ -2020,9 +2020,9 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 			writeLoggedError(http.StatusBadRequest, "INVALID_RESPONSES_REQUEST", err.Error())
 			return
 		}
-		// Do this before entitlement filtering so a recovered prior debit is
-		// reflected in the current request's admission decision.
-		reconcilePendingOfficialBillingReservations(ctx, system, principal.UserID, principal.Email)
+		// Lost-response reconciliation runs in the background loop
+		// (runOfficialBillingReconciliationLoop); it must not sit on the
+		// admission path of a new request.
 		var (
 			models     []llmservice.AuthorizedModel
 			serviceReg *llmservice.Registry

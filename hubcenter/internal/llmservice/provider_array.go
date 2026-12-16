@@ -762,7 +762,7 @@ func groupReferencesAnyFold(g llmpool.ServiceGroup, ids []string) bool {
 // blocks the delete. The array stays intact until those routes are removed.
 func (s *Service) DeleteProviderArray(ctx context.Context, id string) ([]string, error) {
 	defer s.lockRegistryWrite()()
-	reg, err := s.LoadRegistry(ctx)
+	reg, err := s.loadRegistryForWrite(ctx)
 	if err != nil {
 		return nil, err
 	}

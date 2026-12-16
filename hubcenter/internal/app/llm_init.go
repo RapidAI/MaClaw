@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -107,6 +108,16 @@ func InitLLMModule(provider *sqlite.Provider, system store.SystemSettingsReposit
 		recorderRepo = &localOriginUsageRepo{UsageRepository: usageRepo, local: usageRepo, nodeID: nodeID}
 	}
 	usageRecorder := llmservice.NewUsageRecorder(recorderRepo)
+	attemptStore := llmservice.NewProxyBillingAttemptStore(attemptRepo)
+	// Batching shares one write transaction across concurrent request tails.
+	// Usage rows still carry origin_node_id for the HA seed pass when HA is on.
+	originNodeID := ""
+	if haSvc != nil {
+		originNodeID = nodeID
+	}
+	billingBatcher := llmservice.NewBillingWriteBatcher(sqlite.NewLLMBillingBatchRepo(provider, originNodeID))
+	usageRecorder.SetBillingWriteBatcher(billingBatcher)
+	attemptStore.SetBillingWriteBatcher(billingBatcher)
 	if haSvc != nil && strings.TrimSpace(nodeID) == "" {
 		log.Printf("[llm-init] HA enabled but node ID is empty: llm usage replication disabled on this node")
 	} else if haSvc != nil {
@@ -196,7 +207,7 @@ func InitLLMModule(provider *sqlite.Provider, system store.SystemSettingsReposit
 		Resilience:  llmpool.NewResilienceController(),
 		Usage:       usageRecorder,
 		Quotes:      llmservice.NewProxyQuoteStore(),
-		Attempts:    llmservice.NewProxyBillingAttemptStore(attemptRepo),
+		Attempts:    attemptStore,
 		// P0 (2026-09-09 review): this client carried InsecureSkipVerify:true
 		// unconditionally, so every request to an LLM provider — prompts,
 		// completions and the provider API key in the Authorization header —
@@ -208,10 +219,12 @@ func InitLLMModule(provider *sqlite.Provider, system store.SystemSettingsReposit
 		// HUBCENTER_LLM_TLS_SKIP_VERIFY=true to restore the old behaviour
 		// (logged once at startup).
 		HTTPClient: &http.Client{
-			Timeout: 180 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: llmTLSSkipVerify()},
-			},
+			// Non-streaming requests keep an overall 180s budget. Streaming
+			// requests swap to proxyStreamingHTTPClient, which clears this
+			// total timeout and relies on the transport's header timeout plus
+			// the per-provider idle watchdog instead.
+			Timeout:   180 * time.Second,
+			Transport: newUpstreamHTTPTransport(llmTLSSkipVerify()),
 		},
 		NodeID: nodeID,
 		CheckBinding: func(ctx context.Context, hubID, tenantID string) (bool, string) {
@@ -624,6 +637,29 @@ func normalizeCardStoreTenantID(tenantID string) string {
 // providers fronted by a private CA that cannot be installed system-wide, and
 // its use is logged because it exposes prompts and provider API keys to any
 // network observer. P0 of the 2026-09-09 review.
+// newUpstreamHTTPTransport builds the shared HubCenter -> provider transport.
+// The zero-value http.Transport only keeps 2 idle connections per host, which
+// forces repeated TCP/TLS handshakes under concurrent streaming load. The
+// header timeout bounds a silent upstream before headers arrive without
+// capping how long a healthy stream may run.
+func newUpstreamHTTPTransport(skipVerify bool) *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          512,
+		MaxIdleConnsPerHost:   128,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		ResponseHeaderTimeout: 120 * time.Second,
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: skipVerify},
+	}
+}
+
 func llmTLSSkipVerify() bool {
 	raw := strings.TrimSpace(os.Getenv("HUBCENTER_LLM_TLS_SKIP_VERIFY"))
 	if raw == "" {

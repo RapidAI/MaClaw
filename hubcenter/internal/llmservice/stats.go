@@ -160,8 +160,9 @@ type UsageRecorderImpl struct {
 	repo  UsageRepository
 	hubID string // can be set per-request via context, or default
 
-	sinkMu sync.RWMutex
-	sink   func(*TenantUsageRecord)
+	sinkMu  sync.RWMutex
+	sink    func(*TenantUsageRecord)
+	batcher *BillingWriteBatcher
 }
 
 // NewUsageRecorder creates a usage recorder backed by the given repository.
@@ -175,6 +176,13 @@ func (u *UsageRecorderImpl) SetSyncSink(sink func(*TenantUsageRecord)) {
 	u.sinkMu.Lock()
 	defer u.sinkMu.Unlock()
 	u.sink = sink
+}
+
+// SetBillingWriteBatcher routes usage inserts through the shared batcher so
+// usage and billing-attempt rows from concurrent requests commit together.
+// Without a batcher RecordUsage keeps its synchronous per-row insert.
+func (u *UsageRecorderImpl) SetBillingWriteBatcher(batcher *BillingWriteBatcher) {
+	u.batcher = batcher
 }
 
 // RecordUsage implements llmpool.UsageRecorder.
@@ -218,7 +226,11 @@ func (u *UsageRecorderImpl) RecordUsage(ctx context.Context, record *llmpool.Usa
 	if stored.SyncID == "" {
 		stored.SyncID = newUsageSyncID()
 	}
-	if err := u.repo.Insert(ctx, stored); err != nil {
+	if u.batcher != nil {
+		if err := u.batcher.writeUsage(stored); err != nil {
+			return err
+		}
+	} else if err := u.repo.Insert(ctx, stored); err != nil {
 		return err
 	}
 	u.sinkMu.RLock()

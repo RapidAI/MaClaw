@@ -228,13 +228,13 @@ func TestCopyProviderKeepsKeyWhenCacheLostIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("add source: %v", err)
 	}
-	svc.mu.Lock()
-	for i := range svc.cached.Providers {
-		if svc.cached.Providers[i].ID == "OpenCode-1" {
-			svc.cached.Providers[i].APIKey = ""
+	if snap := svc.snapshot.Load(); snap != nil {
+		for i := range snap.reg.Providers {
+			if snap.reg.Providers[i].ID == "OpenCode-1" {
+				snap.reg.Providers[i].APIKey = ""
+			}
 		}
 	}
-	svc.mu.Unlock()
 
 	copied, err := svc.CopyProvider(ctx, "OpenCode-1")
 	if err != nil {

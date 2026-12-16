@@ -4056,6 +4056,33 @@ func TestProxyStreamingHTTPClientClearsTotalTimeout(t *testing.T) {
 	}
 }
 
+func TestProxyStreamingHTTPClientCachesNilBaseClient(t *testing.T) {
+	cfg := corelib.MaclawLLMConfig{TimeoutSec: 601}
+	first := proxyStreamingHTTPClient(nil, cfg)
+	second := proxyStreamingHTTPClient(nil, cfg)
+	if first != second {
+		t.Fatal("nil-base streaming client was not reused; each call would leak a connection pool")
+	}
+}
+
+func TestProxyStreamingHTTPClientUsesProviderTimeoutWhenLongerThanBase(t *testing.T) {
+	base := &http.Client{
+		Timeout: 180 * time.Second,
+		Transport: &http.Transport{
+			ResponseHeaderTimeout: 120 * time.Second,
+		},
+	}
+	cfg := corelib.MaclawLLMConfig{TimeoutSec: 600}
+	client := proxyStreamingHTTPClient(base, cfg)
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok || transport == nil {
+		t.Fatalf("Transport = %T, want *http.Transport", client.Transport)
+	}
+	if got, want := transport.ResponseHeaderTimeout, time.Duration(cfg.EffectiveTimeoutSec())*time.Second; got != want {
+		t.Fatalf("ResponseHeaderTimeout = %s, want provider timeout %s", got, want)
+	}
+}
+
 func TestProxyStreamingHTTPClientAddsHeaderTimeoutWhenBaseUsesDefaultTransport(t *testing.T) {
 	base := &http.Client{Timeout: 180 * time.Second}
 	cfg := corelib.MaclawLLMConfig{TimeoutSec: 90}

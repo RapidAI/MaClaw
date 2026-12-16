@@ -341,6 +341,9 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 				scheduleUsageSpikeResume(app.ctx, bank, svc)
 			})
 		}
+		if haSvc != nil && hubService != nil {
+			haSvc.SetHubAuthCacheInvalidator(hubService.InvalidateHubAuth)
+		}
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		resumeSharesPausedForUsageSpike(releaseCtx, bank, svc)
 		releaseCancel()

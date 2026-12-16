@@ -75,6 +75,10 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	log.Printf("[hub] sqlite migrations complete for %s", cfg.Database.DSN)
 
 	st := sqlite.NewStore(provider)
+	// Background LLM workers bypass the HTTP router, so attach the SQL
+	// repositories the settlement mirror, usage records and outbox require.
+	// Without them those durable mirrors silently degrade to no-ops.
+	backgroundSystem := httpapi.WrapSystemSettingsWithLLMRepositories(st.System, st.UserReferrals, st.LLMUsage, st.LLMBillingLedger, st.LLMUsageReports)
 	promptCacheCfg := httpapi.LoadHubLLMPromptCacheConfig(context.Background(), st.System)
 	promptCache := llmcache.New(st.LLMPromptCache, llmcache.Config{MemoryMaxEntries: promptCacheCfg.MemoryMaxEntries, MemoryMaxBytes: promptCacheCfg.MemoryMaxBytes})
 	adminService := auth.NewAdminService(st.Admins, st.System, st.AdminAudit)
@@ -666,7 +670,7 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		// is lost. Reconcile those sent holds independently of future user traffic,
 		// so users who do not make another request are still settled from
 		// HubCenter's authenticated, final usage snapshot.
-		go runOfficialBillingReconciliationLoop(st.System, st.Tenants)
+		go runOfficialBillingReconciliationLoop(backgroundSystem, st.Tenants)
 	}
 	ensureLLMRegistryBuiltinsForAllTenants(context.Background(), st.System, st.Tenants)
 	// The usage reports move from one JSON document per tenant into
@@ -677,6 +681,11 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	// relational rows. The import must run before the first request, because
 	// it rewrites the document without the rows.
 	httpapi.MigrateLLMServiceRegistriesToTables(context.Background(), st.System, st.Tenants)
+	// One-shot queued-grant promotion and other registry maintenance used to
+	// run inside every cache miss on the request path (and persisted a registry
+	// save from there). Run it periodically in the background instead, after
+	// the registry migration so the first pass sees the imported rows.
+	go runLLMServiceRegistryMaintenanceLoop(backgroundSystem, st.Tenants)
 	// The LLM endpoint access log moves from one JSON document per tenant
 	// into relational rows. The repository is registered once: the settings
 	// scope carries it into every tenant scope, so a flush only writes the
@@ -1060,6 +1069,72 @@ func runOfficialBillingReconciliationLoop(system store.SystemSettingsRepository,
 	}
 }
 
+func runLLMServiceRegistryMaintenanceLoop(system store.SystemSettingsRepository, tenants store.TenantRepository) {
+	runOnce := func() {
+		tenantIDs := []string{store.DefaultTenantID}
+		if tenants != nil {
+			items, err := tenants.List(context.Background())
+			if err != nil {
+				log.Printf("[llm-registry] maintenance tenant list failed: %v", err)
+				return
+			}
+			for _, tenant := range items {
+				if tenant == nil || tenant.DeletedAt != nil || !strings.EqualFold(strings.TrimSpace(tenant.Status), "active") {
+					continue
+				}
+				tenantID := strings.TrimSpace(tenant.ID)
+				if tenantID == "" || tenantID == store.DefaultTenantID {
+					continue
+				}
+				tenantIDs = append(tenantIDs, tenantID)
+			}
+		}
+		for _, tenantID := range tenantIDs {
+			scoped := scopedSystemSettingsForTenant(tenantID, system)
+			// Unlocked probe first: promotion is a one-shot repair, and taking
+			// the registry mutation lock for every tenant every 5 minutes
+			// would stall request-path billing even when nothing qualifies.
+			probeCtx, probeCancel := context.WithTimeout(store.WithTenant(context.Background(), tenantID), 15*time.Second)
+			probe, probeErr := llmservice.LoadServiceRegistry(probeCtx, scoped)
+			probeCancel()
+			if probeErr != nil {
+				log.Printf("[llm-registry] maintenance probe failed: tenant=%s err=%v", tenantID, probeErr)
+				continue
+			}
+			if probe == nil || llmservice.PromoteQueuedMeteredGrants(probe, time.Now().UTC()) == 0 {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(store.WithTenant(context.Background(), tenantID), 30*time.Second)
+			// Re-read and save under the registry mutation lock: reading
+			// outside it and saving later would clobber a concurrent billing
+			// flush that landed between the load and the save.
+			err := llmservice.WithServiceRegistryMutation(func() error {
+				reg, err := llmservice.LoadServiceRegistry(ctx, scoped)
+				if err != nil {
+					return fmt.Errorf("load: %w", err)
+				}
+				if reg == nil || llmservice.PromoteQueuedMeteredGrants(reg, time.Now().UTC()) == 0 {
+					return nil
+				}
+				if err := llmservice.SaveRegistry(ctx, scoped, reg); err != nil {
+					return fmt.Errorf("promote queued metered grants: %w", err)
+				}
+				return nil
+			})
+			cancel()
+			if err != nil {
+				log.Printf("[llm-registry] maintenance failed: tenant=%s err=%v", tenantID, err)
+			}
+		}
+	}
+	runOnce()
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		runOnce()
+	}
+}
+
 func (s tenantScopedSystemSettings) Set(ctx context.Context, key, valueJSON string) error {
 	return s.base.Set(ctx, s.key(key), valueJSON)
 }
@@ -1078,6 +1153,80 @@ func (s tenantScopedSystemSettings) TenantID() string {
 // repository when sending.
 func (s tenantScopedSystemSettings) GlobalSystemSettings() store.SystemSettingsRepository {
 	return s.base
+}
+
+// Repository accessors mirror the HTTP router's tenant-scoped wrapper so
+// background jobs that hold this scope reach the same tables as requests.
+func (s tenantScopedSystemSettings) LLMServiceRegistryRepository() store.LLMServiceRegistryRepository {
+	if provider, ok := s.base.(interface {
+		LLMServiceRegistryRepository() store.LLMServiceRegistryRepository
+	}); ok {
+		return provider.LLMServiceRegistryRepository()
+	}
+	return nil
+}
+
+func (s tenantScopedSystemSettings) LLMUsageReportRepository() store.LLMUsageReportRepository {
+	if provider, ok := s.base.(interface {
+		LLMUsageReportRepository() store.LLMUsageReportRepository
+	}); ok {
+		return provider.LLMUsageReportRepository()
+	}
+	return nil
+}
+
+func (s tenantScopedSystemSettings) LLMEndpointAccessLogRepository() store.LLMEndpointAccessLogRepository {
+	if provider, ok := s.base.(interface {
+		LLMEndpointAccessLogRepository() store.LLMEndpointAccessLogRepository
+	}); ok {
+		return provider.LLMEndpointAccessLogRepository()
+	}
+	return nil
+}
+
+func (s tenantScopedSystemSettings) CardStoreOrderRepository() store.CardStoreOrderRepository {
+	if provider, ok := s.base.(interface {
+		CardStoreOrderRepository() store.CardStoreOrderRepository
+	}); ok {
+		return provider.CardStoreOrderRepository()
+	}
+	return nil
+}
+
+func (s tenantScopedSystemSettings) PlatformRegistryRepository() store.PlatformRegistryRepository {
+	if provider, ok := s.base.(interface {
+		PlatformRegistryRepository() store.PlatformRegistryRepository
+	}); ok {
+		return provider.PlatformRegistryRepository()
+	}
+	return nil
+}
+
+func (s tenantScopedSystemSettings) LLMUsageRepository() store.LLMUsageRepository {
+	if provider, ok := s.base.(interface {
+		LLMUsageRepository() store.LLMUsageRepository
+	}); ok {
+		return provider.LLMUsageRepository()
+	}
+	return nil
+}
+
+func (s tenantScopedSystemSettings) LLMBillingLedgerRepository() store.LLMBillingLedgerRepository {
+	if provider, ok := s.base.(interface {
+		LLMBillingLedgerRepository() store.LLMBillingLedgerRepository
+	}); ok {
+		return provider.LLMBillingLedgerRepository()
+	}
+	return nil
+}
+
+func (s tenantScopedSystemSettings) UserReferralMetricRepository() store.UserReferralRepository {
+	if provider, ok := s.base.(interface {
+		UserReferralMetricRepository() store.UserReferralRepository
+	}); ok {
+		return provider.UserReferralMetricRepository()
+	}
+	return nil
 }
 
 func (s tenantScopedSystemSettings) key(key string) string {
