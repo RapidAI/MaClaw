@@ -129,6 +129,7 @@ import {
     type StewardTask,
 } from "./bubaoSteward";
 import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoTaskEntriesFromBackend, bubaoTaskRecords, bubaoTaskRecordsFromBackend, type BubaoTaskRecord } from "./bubaoTaskCensus";
+import { bubaoIntakeShadowPrevText, bubaoIntakeShadowRunningTasks, recordBubaoIntakeShadow } from "./bubaoIntakeShadow";
 import { bubaoDispatchCandidates, bubaoDispatchPointsAtExistingWork, type BubaoDispatchRow, type BubaoSurveyRow } from "./bubaoDispatch";
 import { bubaoScope, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScopeRow } from "./bubaoScope";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
@@ -2733,6 +2734,14 @@ export function BubaoWorkbench({
                 updateBubaoChatMessage(bubbleId, "", { taskKey: bubaoTaskKeyForPath(target.projectPath) });
             }
             forceFollowRef.current = true;
+            // 补充条也是一次真实输入：按现有路径实际产出的种类记一份 shadow 样本。
+            recordBubaoIntakeShadow({
+                text,
+                prev: bubaoIntakeShadowPrevText(getBubaoChatMessages(), text),
+                kind: "command",
+                targetId: (target.id || "").trim(),
+                tasks: bubaoIntakeShadowRunningTasks(getStewardTasks(), livePaths),
+            });
             await sendTaskInstruction(target, text);
             resetHistoryBrowsing();
             return;
@@ -2747,6 +2756,12 @@ export function BubaoWorkbench({
             ? unfinishedResumeTargets(getStewardTasks(), catalog, resumeLimit(text), livePaths ?? LIVE_PATHS_EMPTY)
             : [];
         const plan = planStewardTurn(text, files, resumeTargets, lang, opts?.kind);
+        // Shadow-only intake observation: snapshot what the person saw before
+        // this turn changes anything. The steward plan kind is the outcome
+        // this path produces; the head runs in the backend and never alters
+        // the plan or reply.
+        const intakeShadowPrev = bubaoIntakeShadowPrevText(getBubaoChatMessages(), text);
+        const intakeShadowTasks = bubaoIntakeShadowRunningTasks(getStewardTasks(), livePaths);
         // 跨任务调度：不花钱的那道门（宿主）先过一遍 —— 这句话指着家里已有的
         // 那几件吗？指着才去问模型那是不是调度回合（问的是模型，不是词表）。
         // 这道门是同步的：宿主那句照旧先落屏，不因为多问一句就晚一步。
@@ -2829,6 +2844,13 @@ export function BubaoWorkbench({
                 updateBubaoChatMessage(replyId, plan.reply, { composing: initialComposing, thinking: thinkingReply });
             }
         }
+        recordBubaoIntakeShadow({
+            text,
+            prev: intakeShadowPrev,
+            kind: dispatchOutcome.kind !== "none" ? "dispatch" : plan.kind,
+            plan,
+            tasks: intakeShadowTasks,
+        });
         if (composableNow) {
             armVoiceDeadline(replyId, plan.reply);
             void composeReply(replyId, plan, text);

@@ -3045,6 +3045,9 @@ export function BubaoInspectFiles(arg1:{ files?: Array<{ name?: string; path?: s
 // MANUAL SYNC: mirrors guiapp/bubao_route.go BubaoAnalyzeIntent.
 export function BubaoAnalyzeIntent(arg1:{ text?: string; lang?: string; files?: Array<{ name?: string; path?: string; kind?: string; text?: string }>; host_kind?: string; host_mode?: string }):Promise<{ mode?: string; place: string; cloud_agent_id?: string; cloud_agent_name?: string; remote_grant_id?: string; remote_machine?: string; remote_candidates?: Array<{ grant_id: string; name: string; online?: boolean }>; mbot_action?: string; mbot_id?: string; mbot_name?: string; mbot_candidates?: Array<{ id: string; name: string; description?: string }>; mbot_total?: number; question?: string; confidence?: number; reason?: string; source?: string }>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_intake_shadow.go BubaoRecordIntakeShadow.
+export function BubaoRecordIntakeShadow(arg1:{ request_id?: string; text?: string; prev?: string; kind?: string; phase?: string; target_id?: string; tasks?: Array<{ id: string; text: string }> }):Promise<void>;
+
 // MANUAL SYNC: mirrors guiapp/bubao_breakdown.go BubaoBreakdown.
 export function BubaoBreakdown(arg1:{ user_text?: string; goal?: string; name?: string; lang?: string; files?: Array<string>; intent?: string; parts?: number }):Promise<{ subtasks?: Array<{ name?: string; goal?: string; deliverable?: string; parallel?: boolean }>; source?: string }>;
 

@@ -36,6 +36,7 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -116,21 +117,23 @@ func guiIntakeShadowMode() string {
 }
 
 type guiIntakeShadowOutcome struct {
-	at        time.Time
-	kind      string
-	runID     string
-	pace      string
-	phase     string
-	spec      bool
-	undecided bool
-	status    string
-	accepted  bool
-	queued    bool
-	held      bool
+	at           time.Time
+	kind         string
+	externalKind string
+	runID        string
+	pace         string
+	phase        string
+	spec         bool
+	undecided    bool
+	status       string
+	accepted     bool
+	queued       bool
+	held         bool
 }
 
 type guiIntakeShadowSnap struct {
 	at        time.Time
+	source    string
 	botID     string
 	requestID string
 	text      string
@@ -251,6 +254,7 @@ func (a *App) guiIntakeShadowCapture(botID, requestID, text, phase, action, cont
 	prev := guiIntakeShadowPrevText(a, botID, text)
 	return &guiIntakeShadowSnap{
 		at:        time.Now(),
+		source:    guiIntakeShadowSource,
 		botID:     botID,
 		requestID: strings.TrimSpace(requestID),
 		text:      text,
@@ -384,6 +388,101 @@ func (a *App) guiIntakeShadowComplete(snap *guiIntakeShadowSnap, out guiIntakeSh
 	guiIntakeShadow.enqueue(guiIntakeShadowJob{snap: *snap, out: out})
 }
 
+// guiIntakeShadowExternal is one turn from a GUI surface that is not the
+// desktop-bot relay (the Bubao workbench and the AI assistant input area).
+// The surface supplies the state the person saw (running tasks + previous
+// line) and the outcome its existing path produced; the head only observes.
+type guiIntakeShadowExternal struct {
+	source       string
+	botID        string
+	requestID    string
+	text         string
+	prev         string
+	phase        string
+	running      []decision.Task
+	outcomeKind  string
+	externalKind string
+	runID        string
+	accepted     bool
+	queued       bool
+	held         bool
+}
+
+// guiIntakeShadowRecordExternal enqueues one local+outcome pair for a GUI
+// surface. It never blocks or fails the caller: the head runs on the same
+// bounded background worker as the desktop-bot shadow, and every failure is
+// swallowed. source distinguishes surfaces in the log and in pairing
+// (gui-bubao / gui-agent); the remaining fields keep the schema shared with
+// MaClawSrv/bot_intake_local.go so the analysis scripts parse them unchanged.
+func (a *App) guiIntakeShadowRecordExternal(in guiIntakeShadowExternal) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[intake-shadow] external record failed: panic %v", r)
+		}
+	}()
+	if a == nil || guiIntakeShadowMode() == "off" {
+		return
+	}
+	text := strings.TrimSpace(in.text)
+	if text == "" {
+		return
+	}
+	model, emb := a.guiIntakeShadowPrepare()
+	if model == nil || emb == nil {
+		return
+	}
+	logPath := strings.TrimSpace(guiIntakeShadowLogPath(a))
+	if logPath == "" {
+		return
+	}
+	source := strings.TrimSpace(in.source)
+	if source == "" {
+		source = guiIntakeShadowSource
+	}
+	botID := strings.TrimSpace(in.botID)
+	if botID == "" {
+		botID = source
+	}
+	requestID := strings.TrimSpace(in.requestID)
+	if requestID == "" {
+		requestID = fmt.Sprintf("%s-%d", botID, time.Now().UnixNano())
+	}
+	running := make([]decision.Task, 0, len(in.running))
+	for _, t := range in.running {
+		id := strings.TrimSpace(t.ID)
+		txt := strings.TrimSpace(t.Text)
+		if id == "" || txt == "" {
+			continue
+		}
+		running = append(running, decision.Task{ID: id, Text: txt})
+	}
+	now := time.Now()
+	snap := &guiIntakeShadowSnap{
+		at:        now,
+		source:    source,
+		botID:     botID,
+		requestID: requestID,
+		text:      text,
+		phase:     strings.TrimSpace(in.phase),
+		prev:      strings.TrimSpace(in.prev),
+		running:   running,
+		logPath:   logPath,
+		model:     model,
+		embedder:  emb,
+	}
+	out := guiIntakeShadowOutcome{
+		at:           now,
+		kind:         strings.TrimSpace(in.outcomeKind),
+		externalKind: strings.TrimSpace(in.externalKind),
+		runID:        strings.TrimSpace(in.runID),
+		phase:        strings.TrimSpace(in.phase),
+		accepted:     in.accepted,
+		queued:       in.queued,
+		held:         in.held,
+	}
+	a.guiIntakeShadowComplete(snap, out)
+}
+
 func (s *guiIntakeShadowState) enqueue(job guiIntakeShadowJob) {
 	s.ensureWorker()
 	select {
@@ -507,10 +606,14 @@ func (s *guiIntakeShadowState) process(job guiIntakeShadowJob) {
 		running = append(running, map[string]string{"run_id": strings.TrimSpace(t.ID), "task": strings.TrimSpace(t.Text)})
 	}
 	contentHash := guiIntakeContentHash(snap.text)
+	source := strings.TrimSpace(snap.source)
+	if source == "" {
+		source = guiIntakeShadowSource
+	}
 	local := map[string]any{
 		"ts":           snap.at.Format(time.RFC3339Nano),
 		"type":         "local",
-		"source":       guiIntakeShadowSource,
+		"source":       source,
 		"tenant":       "",
 		"user":         "",
 		"bot_id":       snap.botID,
@@ -534,7 +637,7 @@ func (s *guiIntakeShadowState) process(job guiIntakeShadowJob) {
 	remote := map[string]any{
 		"ts":           job.out.at.Format(time.RFC3339Nano),
 		"type":         "remote",
-		"source":       guiIntakeShadowSource,
+		"source":       source,
 		"tenant":       "",
 		"user":         "",
 		"bot_id":       snap.botID,
@@ -551,6 +654,9 @@ func (s *guiIntakeShadowState) process(job guiIntakeShadowJob) {
 		"queued":       job.out.queued,
 		"held":         job.out.held,
 		"status":       strings.TrimSpace(job.out.status),
+	}
+	if ext := strings.TrimSpace(job.out.externalKind); ext != "" {
+		remote["external_kind"] = ext
 	}
 	s.appendRecords(snap.logPath, local, remote)
 }

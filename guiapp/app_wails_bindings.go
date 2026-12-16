@@ -3558,7 +3558,12 @@ func (a *App) runAIAssistantMessageAsyncForUser(req AIAssistantSendRequest, hubC
 	}
 	status(i18n.MsgStatusAnalyzing)
 	agentLoopStartedAt := time.Now()
+	// Shadow-only intake observation: snapshot the pre-turn state now and
+	// record the outcome the existing path produced once the turn returns.
+	// It never changes the request, routing, or reply.
+	shadowAttempt := a.agentIntakeShadowBegin(handler, req, msg, requestID, text, msg.UserID, projectPath, codingWorkbench)
 	resp := handler.HandleIMMessageWithProgressAndStream(msg, onProgress, onToken, onNewRound, onStreamDone)
+	a.agentIntakeShadowComplete(shadowAttempt, handler, resp)
 	agentLoopElapsed = time.Since(agentLoopStartedAt)
 	a.notifyStartMenuTaskCompletion(hubClient, req, resp)
 	if !streamDoneAt.IsZero() {

@@ -6080,6 +6080,11 @@ export function BubaoAnalyzeIntent(arg1) {
   return window['go']['main']['App']['BubaoAnalyzeIntent'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_intake_shadow.go BubaoRecordIntakeShadow.
+export function BubaoRecordIntakeShadow(arg1) {
+  return window['go']['main']['App']['BubaoRecordIntakeShadow'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_breakdown.go BubaoBreakdown.
 export function BubaoBreakdown(arg1) {
   return window['go']['main']['App']['BubaoBreakdown'](arg1);
