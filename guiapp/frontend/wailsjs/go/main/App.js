@@ -6126,6 +6126,16 @@ export function BubaoTaskStatus(arg1) {
   return window['go']['main']['App']['BubaoTaskStatus'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_tasks.go GetBubaoMaxConcurrentTasks (P2-1).
+export function GetBubaoMaxConcurrentTasks() {
+  return window['go']['main']['App']['GetBubaoMaxConcurrentTasks']();
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_tasks.go SetBubaoMaxConcurrentTasks (P2-1).
+export function SetBubaoMaxConcurrentTasks(arg1) {
+  return window['go']['main']['App']['SetBubaoMaxConcurrentTasks'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_progress.go BubaoTaskProgress.
 export function BubaoTaskProgress(arg1) {
   return window['go']['main']['App']['BubaoTaskProgress'](arg1);

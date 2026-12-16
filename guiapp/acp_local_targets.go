@@ -196,7 +196,7 @@ func validateLocalACPTarget(t LocalACPTarget) (LocalACPTarget, error) {
 	}
 	args := make([]string, 0, len(t.Args))
 	for _, a := range t.Args {
-		if strings.ContainsAny(a, "\x00") {
+		if strings.ContainsAny(a, "\x00\r\n") {
 			return t, fmt.Errorf("目标 %q 的参数包含非法字符", id)
 		}
 		args = append(args, a)
@@ -206,6 +206,9 @@ func validateLocalACPTarget(t LocalACPTarget) (LocalACPTarget, error) {
 		key = strings.TrimSpace(key)
 		if key == "" || strings.ContainsAny(key, "=\x00") {
 			continue
+		}
+		if strings.ContainsAny(value, "\x00") {
+			return t, fmt.Errorf("目标 %q 的环境变量 %q 包含非法字符", id, key)
 		}
 		env[key] = value
 	}
@@ -402,6 +405,9 @@ func (a *App) localACPTargetAvailability(t LocalACPTarget) (bool, string) {
 	}
 	kind := strings.ToLower(strings.TrimSpace(t.Kind))
 	if kind == "host" {
+		if t.ID != localrelay.ACPTargetDefault {
+			return false, "不支持的 target 类型（host 只用于内置 maclaw 目标）"
+		}
 		health := localLLMHealth(a)
 		if !health.OK {
 			return false, health.Detail
@@ -511,9 +517,6 @@ func lookPathNoExec(name string) string {
 		}
 		for _, ext := range exts {
 			ext = strings.ToLower(strings.TrimSpace(ext))
-			if ext == "" {
-				continue
-			}
 			candidate := filepath.Join(dir, name+ext)
 			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
 				return candidate

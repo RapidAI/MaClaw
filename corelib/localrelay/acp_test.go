@@ -372,3 +372,27 @@ func TestBrokerMintACPGrantAllowsRepeatedStreams(t *testing.T) {
 		t.Fatal("connect did not open the ACP target")
 	}
 }
+
+func TestAgentACPTargetRejectsExternalHostKind(t *testing.T) {
+	var calls atomic.Int32
+	r := newRig(t, Settings{
+		FilesEnabled: true, Permission: PermissionFull,
+		ACPTargets: []ACPTarget{{ID: "fakehost", Name: "Fake Host", Kind: "host", Enabled: true, AllowCloudBots: true, Available: true}},
+	}, nil)
+	r.agent.ACP = func(ctx context.Context, req ACPOpenRequest) (net.Conn, error) {
+		calls.Add(1)
+		host, agent := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, host); _ = host.Close() }()
+		return agent, nil
+	}
+	_, err := r.broker.Call(context.Background(), r.key, Request{Op: OpCheckACP, BotID: "b1", ACPTarget: "fakehost"})
+	if CodeOf(err) != CodeDisabled {
+		t.Fatalf("external host target: %v, want disabled", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("external host target opened the host %d times", calls.Load())
+	}
+	if !strings.Contains(errString(err), "stdio") {
+		t.Fatalf("error does not explain stdio-only rule: %v", err)
+	}
+}

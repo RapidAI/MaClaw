@@ -58,6 +58,14 @@ var appConfigFieldOverrides = map[string]appConfigFieldOverride{
 		Title:       "布宝定时巡场",
 		Description: "布宝在设定的时间自动巡场：读任务板、任务进度与未结异常后给出报告与建议。默认关闭；派活仍须用户确认，不会自动建任务或改任务。",
 	},
+	"bubao_max_concurrent_tasks": {
+		Title:       "布宝并发上限",
+		Description: "布宝同时执行的任务上限（1–16，默认 4）。超出上限的新任务显示「排队中」，前面的任务结束后按派发顺序自动开始；重启后未开始的排队任务默认不保留。",
+	},
+	"bubao_queue_restore_on_restart": {
+		Title:       "重启后恢复排队任务",
+		Description: "关闭（默认）时，重启后未开始的排队任务不保留；开启时，未开始的排队任务会从本地队列文件恢复。",
+	},
 }
 
 // AppConfigSchema returns a deterministic, reflection-backed schema for all
@@ -351,6 +359,9 @@ var maclawSrvHiddenConfigKeys = map[string]struct{}{
 	"bubao_model_pairing": {},
 	// 布宝 scheduled patrol is a desktop workbench setting.
 	"bubao_patrol_config": {},
+	// 布宝 execution concurrency and queue restart policy are desktop settings.
+	"bubao_max_concurrent_tasks":     {},
+	"bubao_queue_restore_on_restart": {},
 }
 
 var userWebComplexConfigKeys = map[string]struct{}{
@@ -393,4 +404,7 @@ var userWebHiddenConfigKeys = map[string]struct{}{
 	"bubao_model_pairing": {},
 	// 布宝 scheduled patrol is a desktop workbench setting.
 	"bubao_patrol_config": {},
+	// 布宝 execution concurrency and queue restart policy are desktop settings.
+	"bubao_max_concurrent_tasks":     {},
+	"bubao_queue_restore_on_restart": {},
 }

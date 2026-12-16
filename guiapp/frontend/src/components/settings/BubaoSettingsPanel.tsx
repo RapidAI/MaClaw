@@ -12,6 +12,10 @@ type BubaoSettingsPanelProps = {
 const DEFAULT_RETRY_LIMIT = 2;
 /** 上限：每一轮都是任务真跑一遍，次数得小。 */
 const MAX_RETRY_LIMIT = 10;
+/** 布宝同时执行的任务上限（P2-1）：默认 4 是保守占位，范围 1–16。 */
+const DEFAULT_MAX_CONCURRENT = 4;
+const MIN_MAX_CONCURRENT = 1;
+const MAX_MAX_CONCURRENT = 16;
 
 type PatrolCadenceKind = "daily" | "every";
 
@@ -76,6 +80,17 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
         setDraft(String(limit));
     }, [limit]);
 
+    // 并发与排队（P2-1）。
+    const storedConcurrent = (config as any)?.bubao_max_concurrent_tasks;
+    const maxConcurrent = typeof storedConcurrent === 'number' && Number.isFinite(storedConcurrent)
+        ? Math.max(MIN_MAX_CONCURRENT, Math.min(MAX_MAX_CONCURRENT, Math.round(storedConcurrent)))
+        : DEFAULT_MAX_CONCURRENT;
+    const [concurrentDraft, setConcurrentDraft] = useState<string>(String(maxConcurrent));
+    useEffect(() => {
+        setConcurrentDraft(String(maxConcurrent));
+    }, [maxConcurrent]);
+    const queueRestoreOnRestart = (config as any)?.bubao_queue_restore_on_restart === true;
+
     // 标题栏宠物动画：null（没设置）与 true 都是动，显式 false 才是静止。
     const titlePetAnimated = (config as any)?.bubao_title_pet_animated !== false;
 
@@ -121,6 +136,15 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
             : DEFAULT_RETRY_LIMIT;
         setDraft(String(next));
         saveRemoteConfigField({ bubao_retry_limit: next });
+    };
+
+    const commitConcurrent = (raw: string) => {
+        const parsed = Number(raw);
+        const next = Number.isFinite(parsed)
+            ? Math.max(MIN_MAX_CONCURRENT, Math.min(MAX_MAX_CONCURRENT, Math.round(parsed)))
+            : DEFAULT_MAX_CONCURRENT;
+        setConcurrentDraft(String(next));
+        saveRemoteConfigField({ bubao_max_concurrent_tasks: next });
     };
 
     return (
@@ -208,6 +232,58 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
                             'Bubao watches the tasks it handed out. When one fails or stalls it retries on its own; once the retries are used up it reports the problem and asks you to take over the task yourself. The intermediate retries are not reported.',
                             '布宝会盯着自己交待出去的任务。任务失败或停滞时它自己重试；次数用完后，它会报告问题并请你亲自接管这个任务。中间的重试不会打扰你。',
                             '布寶會盯著自己交待出去的任務。任務失敗或停滯時它自己重試；次數用完後，它會報告問題並請你親自接管這個任務。中間的重試不會打擾你。',
+                        )}
+                    </span>
+                </div>
+            </section>
+
+            <section className="bubao-settings-card">
+                <header className="bubao-settings-card-head">
+                    <h4>{localizeText(lang, 'Concurrency & Queue', '并发与排队', '並發與排隊')}</h4>
+                    <p>{localizeText(lang, 'How many tasks Bubao runs at once. Extra tasks wait in line as Queued and start in dispatch order when the tasks ahead finish.', '布宝同时执行的任务数；超出上限的新任务显示「排队中」，前面的任务结束后按派发顺序自动开始。', '布寶同時執行的任務數；超出上限的新任務顯示「排隊中」，前面的任務結束後按派發順序自動開始。')}</p>
+                </header>
+                <div className="bubao-setting-row">
+                    <div className="bubao-setting-copy">
+                        <h5><label htmlFor="bubao-max-concurrent-tasks">{localizeText(lang, 'Max Concurrent Tasks', '同时执行上限', '同時執行上限')}</label></h5>
+                        <p>{localizeText(lang, 'Range 1–16, default 4.', '范围 1–16，默认 4。', '範圍 1–16，預設 4。')}</p>
+                    </div>
+                    <input
+                        id="bubao-max-concurrent-tasks"
+                        className="form-input bubao-settings-number"
+                        data-testid="bubao-max-concurrent-tasks"
+                        type="number"
+                        min={MIN_MAX_CONCURRENT}
+                        max={MAX_MAX_CONCURRENT}
+                        step={1}
+                        value={concurrentDraft}
+                        onChange={(e) => setConcurrentDraft(e.target.value)}
+                        onBlur={(e) => commitConcurrent(e.target.value)}
+                    />
+                </div>
+                <div className="bubao-setting-row">
+                    <div className="bubao-setting-copy">
+                        <h5><label htmlFor="bubao-queue-restore">{localizeText(lang, 'Restore queued tasks after restart', '重启后恢复排队任务', '重啟後恢復排隊任務')}</label></h5>
+                        <p>{localizeText(lang, 'Off by default: queued tasks that never started are not kept after a restart. When on, they are restored from the local queue file.', '默认关闭：重启后未开始的排队任务不保留。打开后会从本地队列文件恢复未开始的排队任务。', '預設關閉：重啟後未開始的排隊任務不保留。打開後會從本地佇列檔案恢復未開始的排隊任務。')}</p>
+                    </div>
+                    <label className="proxy-settings-switch">
+                        <input
+                            id="bubao-queue-restore"
+                            type="checkbox"
+                            role="switch"
+                            data-testid="bubao-queue-restore"
+                            checked={queueRestoreOnRestart}
+                            onChange={(event) => saveRemoteConfigField({ bubao_queue_restore_on_restart: event.target.checked })}
+                        />
+                        <span aria-hidden="true" />
+                    </label>
+                </div>
+                <div className="bubao-settings-help-row">
+                    <span>
+                        {localizeText(
+                            lang,
+                            'Queued tasks are not running yet: they show as Queued, are not watched as running or waiting for you, and cancelling one removes it without creating any task files. By default, queued tasks that had not started are not kept after a restart.',
+                            '排队中的任务还没有开始执行：只显示「排队中」，不会被当成进行中或在等你，取消排队直接移除、不留下空目录。默认重启后未开始的排队任务不保留。',
+                            '排隊中的任務還沒有開始執行：只顯示「排隊中」，不會被當成進行中或在等你，取消排隊直接移除、不留下空目錄。預設重啟後未開始的排隊任務不保留。',
                         )}
                     </span>
                 </div>

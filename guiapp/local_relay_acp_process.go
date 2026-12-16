@@ -79,6 +79,19 @@ func startLocalACPAgentProcess(command string, args []string, cwd string, env ma
 	if info.IsDir() || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("启动命令不是文件：%s", filepath.Base(command))
 	}
+	for _, arg := range args {
+		if strings.ContainsAny(arg, "\x00\r\n") {
+			return nil, fmt.Errorf("启动参数包含非法字符")
+		}
+	}
+	for key, value := range env {
+		if strings.ContainsAny(key, "=\x00") {
+			return nil, fmt.Errorf("环境变量名包含非法字符")
+		}
+		if strings.ContainsAny(value, "\x00") {
+			return nil, fmt.Errorf("环境变量 %q 的值包含非法字符", key)
+		}
+	}
 	if strings.TrimSpace(cwd) != "" {
 		cwd = strings.TrimSpace(cwd)
 		if !filepath.IsAbs(cwd) {
@@ -132,6 +145,12 @@ func mergeLocalACPEnv(base []string, extra map[string]string) []string {
 	if len(extra) == 0 {
 		return base
 	}
+	normalizeKey := func(key string) string {
+		if runtime.GOOS == "windows" {
+			return strings.ToUpper(key)
+		}
+		return key
+	}
 	values := make(map[string]string, len(base)+len(extra))
 	order := make([]string, 0, len(base)+len(extra))
 	for _, item := range base {
@@ -140,22 +159,22 @@ func mergeLocalACPEnv(base []string, extra map[string]string) []string {
 			continue
 		}
 		key := item[:idx]
-		upper := strings.ToUpper(key)
-		if _, exists := values[upper]; !exists {
-			order = append(order, upper)
+		norm := normalizeKey(key)
+		if _, exists := values[norm]; !exists {
+			order = append(order, norm)
 		}
-		values[upper] = key + "=" + item[idx+1:]
+		values[norm] = key + "=" + item[idx+1:]
 	}
 	for key, value := range extra {
 		key = strings.TrimSpace(key)
 		if key == "" || strings.ContainsAny(key, "=\x00") {
 			continue
 		}
-		upper := strings.ToUpper(key)
-		if _, exists := values[upper]; !exists {
-			order = append(order, upper)
+		norm := normalizeKey(key)
+		if _, exists := values[norm]; !exists {
+			order = append(order, norm)
 		}
-		values[upper] = key + "=" + value
+		values[norm] = key + "=" + value
 	}
 	out := make([]string, 0, len(values))
 	for _, key := range order {

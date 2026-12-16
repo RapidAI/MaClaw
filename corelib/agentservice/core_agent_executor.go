@@ -537,12 +537,12 @@ type coreAgentCallbacks struct {
 	onToolResult                     func(name, result string)
 	// toolArgsMu guards the ACP target note shared between OnToolArguments
 	// and OnToolCall/OnToolResult.
-	toolArgsMu       sync.Mutex
-	toolStartFields  map[string][]string
-	lastToolTarget   string
-	lastToolWasACP   bool
-	promptStats                      agent.PromptBundleTokenStats
-	promptStableCacheKey             string
+	toolArgsMu           sync.Mutex
+	toolStartFields      map[string][]string
+	lastToolTarget       string
+	lastToolWasACP       bool
+	promptStats          agent.PromptBundleTokenStats
+	promptStableCacheKey string
 	// lastPromptProfile is set in BuildSystemPrompt so BuildTools can align the
 	// tool surface with light system prompts (same as TUI).
 	lastPromptProfile agent.PromptProfile
@@ -4197,6 +4197,7 @@ func (c *coreAgentCallbacks) OnProgress(text string) {
 	}
 	botlog.Write(c.botID, "srv.progress", nil, "text", text)
 }
+
 // OnToolArguments remembers per-call facts (currently the ACP target) so
 // OnToolCall / OnToolResult can include them in the bot trace log.
 func (c *coreAgentCallbacks) OnToolArguments(name, argsJSON string) {
@@ -4223,38 +4224,39 @@ func (c *coreAgentCallbacks) OnToolArguments(name, argsJSON string) {
 }
 
 func (c *coreAgentCallbacks) OnToolCall(name string) {
-	if c != nil {
-		ClearRunRuntimeStatus(c.runID)
+	if c == nil {
+		return
 	}
+	ClearRunRuntimeStatus(c.runID)
 	fields := []string{"tool", name, "loop", c.loopID}
-	if c != nil {
-		c.toolArgsMu.Lock()
-		if extra := c.toolStartFields[name]; len(extra) > 0 {
-			fields = append(fields, extra...)
-			delete(c.toolStartFields, name)
-		}
-		c.toolArgsMu.Unlock()
+	c.toolArgsMu.Lock()
+	if extra := c.toolStartFields[name]; len(extra) > 0 {
+		fields = append(fields, extra...)
+		delete(c.toolStartFields, name)
 	}
+	c.toolArgsMu.Unlock()
 	log.Printf("[tool-call] start name=%q loop=%s owner=%s", name, c.loopID, c.principal.UserID)
-	if c != nil && c.botID != "" {
+	if c.botID != "" {
 		botlog.Write(c.botID, "srv.tool_start", nil, fields...)
 	}
 	if c.onToolCall != nil {
 		c.onToolCall(name)
 	}
 }
+
 func (c *coreAgentCallbacks) OnToolResult(name string) {
-	fields := []string{"tool", name, "loop", c.loopID}
-	if c != nil {
-		c.toolArgsMu.Lock()
-		if strings.TrimSpace(name) == agent.ACPAgentToolName && c.lastToolWasACP {
-			fields = append(fields, "target", c.lastToolTarget)
-			c.lastToolWasACP = false
-		}
-		c.toolArgsMu.Unlock()
+	if c == nil {
+		return
 	}
+	fields := []string{"tool", name, "loop", c.loopID}
+	c.toolArgsMu.Lock()
+	if strings.TrimSpace(name) == agent.ACPAgentToolName && c.lastToolWasACP {
+		fields = append(fields, "target", c.lastToolTarget)
+		c.lastToolWasACP = false
+	}
+	c.toolArgsMu.Unlock()
 	log.Printf("[tool-call] done name=%q loop=%s owner=%s", name, c.loopID, c.principal.UserID)
-	if c != nil && c.botID != "" {
+	if c.botID != "" {
 		botlog.Write(c.botID, "srv.tool_done", nil, fields...)
 	}
 	if c.onToolResult != nil {

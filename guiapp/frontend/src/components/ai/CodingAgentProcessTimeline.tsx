@@ -612,6 +612,12 @@ function CodingAgentProcessTimelineImpl({
                     if (merged.thinking) {
                         const block = blockByIndex.get(merged.index);
                         if (!block || paintedBlocks.has(block.id)) continue;
+                        // A settled thought whose content is blank paints a
+                        // bare 思考过程 header with no body — stranded noise
+                        // after a compression wiped its text. The item
+                        // component drops it too; skipping here keeps the
+                        // chronological sequence from reserving its slot.
+                        if (!block.live && codingThoughtTextIsBlank(block.item.content)) continue;
                         paintedBlocks.add(block.id);
                         processNodes.push(
                             <CodingAgentThinkingTimelineItem

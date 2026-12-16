@@ -17,14 +17,23 @@ import (
 //
 // The call carries 布宝's origin marker: the task runs in the background, so
 // the GUI must not open its tab and pull the user out of the workbench.
-var bubaoCreateTaskFn = func(a *App, args mcpCreateArgs) (mcpTaskView, error) {
-	return a.mcpCreateTask(mcpContextWithBubao(context.Background()), args)
-}
+var bubaoCreateTaskFn func(a *App, args mcpCreateArgs) (mcpTaskView, error)
 
 // bubaoSendCommandFn starts the first turn after an attachment upload. It is
 // separate from mcpSendCommand so the two-step flow can be tested offline.
-var bubaoSendCommandFn = func(a *App, projectPath, command string) (mcpTaskView, error) {
-	return a.mcpSendCommand(mcpContextWithBubao(context.Background()), projectPath, command, "", "", false)
+var bubaoSendCommandFn func(a *App, projectPath, command string) (mcpTaskView, error)
+
+// The two seams are assigned in init rather than var initializers: the
+// dispatch queue makes MCP create/send reach back into this file's
+// package-level seams, and a var-initializer closure would close a Go
+// package initialization cycle.
+func init() {
+	bubaoCreateTaskFn = func(a *App, args mcpCreateArgs) (mcpTaskView, error) {
+		return a.mcpCreateTask(mcpContextWithBubao(context.Background()), args)
+	}
+	bubaoSendCommandFn = func(a *App, projectPath, command string) (mcpTaskView, error) {
+		return a.mcpSendCommand(mcpContextWithBubao(context.Background()), projectPath, command, "", "", false)
+	}
 }
 
 // MBot seams. They keep the routing tests offline and let a unit test prove
@@ -58,7 +67,7 @@ var (
 )
 
 func bubaoTaskMap(view mcpTaskView) map[string]any {
-	return map[string]any{
+	result := map[string]any{
 		"project_path": view.ProjectPath,
 		"status":       view.Status,
 		"name":         view.Name,
@@ -75,6 +84,14 @@ func bubaoTaskMap(view mcpTaskView) map[string]any {
 		// 任务派发时的授权档位快照：板面显示该任务实际生效的档位小标。
 		"permission": view.Permission.Clone(),
 	}
+	// 排队中（P2-1）：前端按 queued 显示「排队中」，位置/上限用于告诉
+	// 用户前面还有几件；重启策略写进提示，不让排队项被静默丢掉。
+	if strings.TrimSpace(view.Status) == mcpStatusQueued {
+		result["queue_position"] = view.QueuePosition
+		result["queue_limit"] = view.QueueLimit
+		result["queue_notice"] = bubaoQueueRestartNotice
+	}
+	return result
 }
 
 // BubaoCreateTaskOptions is the routed create entry point. Location is
@@ -102,30 +119,6 @@ type BubaoCreateTaskOptions struct {
 	// request | workspace | full. Empty follows the global setting / today's
 	// behavior.
 	PermissionMode string `json:"permission_mode,omitempty"`
-}
-
-// BubaoCreateTask creates a task through the same function the MCP host
-// tool uses. It does not speak JSON-RPC, and it does not set dry-run.
-//
-// The created task goes on the watch list: 布宝 told the user it would
-// arrange the work, so it also has to say when that work finished. The
-// watcher is independent of the workbench window.
-func (a *App) BubaoCreateTask(name, prompt, mode, workingDir, location string) (map[string]any, error) {
-	// 工作线：派发前自动归入并注入简报（失败不阻断派发）。
-	linePlan := a.bubaoLinePlanDispatch(name, prompt, workingDir)
-	view, err := a.bubaoCreateTaskWithGoal(mcpCreateArgs{
-		Name:       strings.TrimSpace(name),
-		Prompt:     linePlan.Prompt,
-		Mode:       mode,
-		WorkingDir: workingDir,
-		Location:   location,
-	}, prompt)
-	if err != nil {
-		return nil, err
-	}
-	result := bubaoTaskMap(view)
-	a.bubaoLineFinishDispatch(linePlan, view.ProjectPath, result)
-	return result, nil
 }
 
 // bubaoProviderCatalogFunc returns the provider catalog a task may run
@@ -235,64 +228,12 @@ func bubaoStampTaskModel(result map[string]any, pick bubaoTaskModelPick) {
 	}
 }
 
-// BubaoCreateRoutedTask creates a task on the chosen target. It shares the
-// old path's watch registration, so cloud and remote tasks are reported the
-// same way local ones are.
-func (a *App) BubaoCreateRoutedTask(opts BubaoCreateTaskOptions) (map[string]any, error) {
-	location := strings.ToLower(strings.TrimSpace(opts.Location))
-	if normalized, normalizeErr := mcpNormalizeLocation(mcpCreateArgs{
-		Location: opts.Location,
-		GrantID:  opts.GrantID,
-	}); normalizeErr == nil {
-		location = normalized
-	}
-	var transferWarnings []string
-	if location == mcpLocationCloud || location == mcpLocationRemoteDevice {
-		if len(opts.Attachments) > 0 {
-			files, warnings := bubaoCleanAttachmentPaths(opts.Attachments)
-			transferWarnings = warnings
-			return a.bubaoCreateRoutedTaskWithAttachments(opts, files, transferWarnings)
-		}
-	}
-	// 这件活自己挑的模型（只对下一件活）；没挑时用设置里保存的模型搭配
-	// 任务半。挑不动就回落，并把回落写进结果里 —— 板面要能说清「你选的
-	// 那个没赶上，它跑的是哪个」。
-	pick := a.bubaoResolveDispatchTaskModel(opts.Provider, opts.Model)
-	// 工作线：派发前自动归入并注入简报（失败不阻断派发）。
-	linePlan := a.bubaoLinePlanDispatch(opts.Name, opts.Prompt, strings.TrimSpace(opts.WorkingDir))
-	view, err := a.bubaoCreateTaskWithGoal(mcpCreateArgs{
-		Name:           strings.TrimSpace(opts.Name),
-		Prompt:         linePlan.Prompt,
-		Mode:           opts.Mode,
-		WorkingDir:     strings.TrimSpace(opts.WorkingDir),
-		Location:       strings.TrimSpace(opts.Location),
-		GrantID:        strings.TrimSpace(opts.GrantID),
-		CloudAgentID:   strings.TrimSpace(opts.CloudAgentID),
-		Provider:       pick.Provider,
-		Model:          pick.Model,
-		PermissionMode: strings.TrimSpace(opts.PermissionMode),
-	}, opts.Prompt)
-	if err != nil {
-		return nil, err
-	}
-	result := bubaoTaskMap(view)
-	a.bubaoLineFinishDispatch(linePlan, view.ProjectPath, result)
-	bubaoStampTaskModel(result, pick)
-	if id := strings.TrimSpace(opts.CloudAgentID); id != "" {
-		result["cloud_agent_id"] = id
-	}
-	if warning := bubaoAttachmentWarnings(transferWarnings); warning != "" {
-		result["warning"] = warning
-	}
-	return result, nil
-}
-
 // bubaoCreateRoutedTaskWithAttachments creates the task first, uploads the
 // originals into the target's reachable space, then sends the first turn with
 // the local paths rewritten to the uploaded ones. An upload failure does not
 // kill the task: the prompt keeps the OCR excerpt and the warning reaches the
 // operator.
-func (a *App) bubaoCreateRoutedTaskWithAttachments(opts BubaoCreateTaskOptions, files, warnings []string) (map[string]any, error) {
+func (a *App) bubaoCreateRoutedTaskWithAttachments(opts BubaoCreateTaskOptions, pick bubaoTaskModelPick, files, warnings []string) (map[string]any, error) {
 	location := strings.ToLower(strings.TrimSpace(opts.Location))
 	if normalized, normalizeErr := mcpNormalizeLocation(mcpCreateArgs{
 		Location: opts.Location,
@@ -300,9 +241,8 @@ func (a *App) bubaoCreateRoutedTaskWithAttachments(opts BubaoCreateTaskOptions, 
 	}); normalizeErr == nil {
 		location = normalized
 	}
-	// 附件那一路也带着挑好的模型：先建再送，首条指令跑的还是它。
-	// 没挑时同样沿用保存的模型搭配任务半。
-	pick := a.bubaoResolveDispatchTaskModel(opts.Provider, opts.Model)
+	// 附件那一路也带着挑好的模型（派发那一刻已定死）：先建再送，首条
+	// 指令跑的还是它。没挑时同样沿用保存的模型搭配任务半。
 	// 工作线：派发前自动归入；简报在附件路径替换之后再拼进首条指令。
 	linePlan := a.bubaoLinePlanDispatch(opts.Name, opts.Prompt, strings.TrimSpace(opts.WorkingDir))
 	view, err := a.bubaoCreateTaskWithGoal(mcpCreateArgs{
@@ -508,6 +448,9 @@ func (a *App) BubaoStopTask(projectPath string) (map[string]any, error) {
 		return nil, err
 	}
 	bubaoWatchForget(view.ProjectPath)
+	// 取消排队项不占并发槽，但停掉一个已运行任务会释放槽位/观察名额，
+	// 让队列里等着的任务立刻有机会开始。
+	a.bubaoQueuePump()
 	return bubaoTaskMap(view), nil
 }
 
@@ -526,6 +469,27 @@ func (a *App) BubaoSendTaskCommand(projectPath, command string) (map[string]any,
 	}
 	bubaoWatchTask(view.ProjectPath, view.Name)
 	return bubaoTaskMap(view), nil
+}
+
+// GetBubaoMaxConcurrentTasks returns 布宝's configured execution cap,
+// normalized to [MinBubaoMaxConcurrentTasks, MaxBubaoMaxConcurrentTasks].
+func (a *App) GetBubaoMaxConcurrentTasks() int {
+	cfg, ok := bubaoPeekConfigForQueue(a)
+	if !ok {
+		return corelib.DefaultBubaoMaxConcurrentTasks
+	}
+	return corelib.BubaoMaxConcurrentTasksValue(cfg)
+}
+
+// SetBubaoMaxConcurrentTasks persists the execution cap. Values are clamped
+// through PatchConfigFields, and the queue is pumped so a raised cap takes
+// effect at once.
+func (a *App) SetBubaoMaxConcurrentTasks(n int) error {
+	_, err := a.PatchConfigFields(map[string]interface{}{"bubao_max_concurrent_tasks": n})
+	if err == nil && a != nil {
+		a.bubaoQueuePump()
+	}
+	return err
 }
 
 // SetBubaoPetWorking forces the on-screen pet to 布偶娘 while 布宝 is

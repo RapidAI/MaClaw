@@ -19,6 +19,7 @@ import (
 
 const (
 	mcpStatusRunning           = "running"
+	mcpStatusQueued            = "queued"
 	mcpStatusCompleted         = "completed"
 	mcpStatusFailed            = "failed"
 	mcpStatusCancelled         = "cancelled"
@@ -168,6 +169,10 @@ type mcpTaskView struct {
 	// Permission is the workload authorization snapshot fixed at dispatch
 	// (P0-3 3B). Nil = old record / follow the global switch.
 	Permission *BubaoTaskPermissionSnapshot `json:"permission,omitempty"`
+	// QueuePosition / QueueLimit describe where a queued task (P2-1) waits:
+	// 1-based position in the FIFO queue and the current execution cap.
+	QueuePosition int `json:"queue_position,omitempty"`
+	QueueLimit    int `json:"queue_limit,omitempty"`
 }
 
 type mcpRunRecord struct {
@@ -1608,6 +1613,9 @@ func (a *App) mcpSendCommand(ctx context.Context, projectPath, command, confirma
 	// would start a prompt on this computer.
 	a.mcpLoadDurable()
 	registryPath := normalizeProjectSessionPath(projectPath)
+	if reg, ok := a.mcpViewFromRegistry(registryPath); ok && reg.Status == mcpStatusQueued {
+		return mcpTaskView{}, errMCPTaskQueued
+	}
 	opts := mcpCallOptsFrom(ctx)
 	// A scope or critical command continues the live round. A model change
 	// would start a different round, so it is rejected before the confirmation
@@ -1954,6 +1962,9 @@ func (a *App) mcpGetTask(ctx context.Context, projectPath, runID string) (mcpTas
 	if view, ok := a.mcpViewFromRegistry(path); ok && view.Status == mcpStatusRunning {
 		return a.mcpReturnTask(view), nil
 	}
+	if view, ok := a.mcpViewFromRegistry(path); ok && view.Status == mcpStatusQueued {
+		return a.mcpReturnTask(view), nil
+	}
 	reg, hasReg := a.mcpViewFromRegistry(path)
 	if a.memoryStore != nil {
 		known, err := a.remoteControlKnownTask(path)
@@ -1993,6 +2004,11 @@ func (a *App) mcpStopTask(ctx context.Context, projectPath string) (mcpTaskView,
 	a.mcpLoadDurable()
 	opts := mcpCallOptsFrom(ctx)
 	log.Printf("[mcp-host] stop_task requested project=%q dry_run=%v", projectPath, opts.DryRun)
+	if !opts.DryRun {
+		if view, ok := a.bubaoQueueCancelQueuedView(registryPath); ok {
+			return a.mcpPublishTaskView(view), nil
+		}
+	}
 	if opts.DryRun {
 		// Same existence-then-version order as send. A preview must not
 		// cancel a cloud agent, a remote device, or a local round.
@@ -2025,7 +2041,9 @@ func (a *App) mcpStopTask(ctx context.Context, projectPath string) (mcpTaskView,
 		if stopErr != nil {
 			return mcpTaskView{}, stopErr
 		}
-		return a.mcpPublishTaskView(stopped), nil
+		published := a.mcpPublishTaskView(stopped)
+		a.bubaoDispatchObserve(published)
+		return published, nil
 	}
 	if opts.HasExpected {
 		a.mcpLoadDurable()
@@ -3785,6 +3803,10 @@ func (a *App) mcpCancelRun(path string) {
 	if cancel != nil {
 		cancel()
 	}
+	if changed {
+		// 任务取消了：它不再占执行并发槽，队列里等着的任务可以开始。
+		a.bubaoDispatchRelease(path)
+	}
 }
 
 // mcpProgressExtendsRun reports host-visible activity. A blank line and the
@@ -4048,7 +4070,16 @@ func (a *App) mcpFinishRunCause(path, requestID, status, text, errText string, k
 	}
 	path = normalizeProjectSessionPath(path)
 	persist := false
+	releaseSlot := false
 	a.mcpRunsMu.Lock()
+	// Registered first so it runs last, after unlock and persist: releasing a
+	// slot may pump the queue, which starts new tasks and must never run
+	// while mcpRunsMu is held.
+	defer func() {
+		if releaseSlot {
+			a.bubaoDispatchRelease(path)
+		}
+	}()
 	defer func() {
 		if persist {
 			a.mcpPersistRun(path)
@@ -4104,6 +4135,7 @@ func (a *App) mcpFinishRunCause(path, requestID, status, text, errText string, k
 	rec.confirmFingerprint = ""
 	rec.cancel = nil
 	persist = true
+	releaseSlot = bubaoDispatchTerminalStatus(status)
 }
 
 // mcpStoredRunDelta is the piece that belongs in the polled run transcript.
@@ -4864,7 +4896,7 @@ func mcpNormalizeTaskMode(mode, workingDir string) (string, error) {
 
 func mcpDisplayStatus(registryStatus, workflowStatus, lastAssistant string) string {
 	switch strings.TrimSpace(registryStatus) {
-	case mcpStatusRunning, mcpStatusCancelled, mcpStatusFailed, mcpStatusCompleted, mcpStatusNeedsConfirmation, mcpStatusWaitingReview, mcpStatusIdle, mcpStatusBlockedUnknown:
+	case mcpStatusRunning, mcpStatusQueued, mcpStatusCancelled, mcpStatusFailed, mcpStatusCompleted, mcpStatusNeedsConfirmation, mcpStatusWaitingReview, mcpStatusIdle, mcpStatusBlockedUnknown:
 		return strings.TrimSpace(registryStatus)
 	}
 	if strings.TrimSpace(registryStatus) != "" {

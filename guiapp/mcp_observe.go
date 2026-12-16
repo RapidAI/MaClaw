@@ -400,7 +400,12 @@ func (a *App) mcpReturnTask(view mcpTaskView) mcpTaskView {
 			view = mcpOfferReviewContinuation(view)
 		}
 	}
-	return a.mcpPublishTaskView(view)
+	view = a.bubaoQueueOverlay(view)
+	view = a.mcpPublishTaskView(view)
+	// 观察到任务进入终态时释放它的执行并发槽（P2-1）。排队态的合成视图
+	// 与运行/停靠中的任务都由 observe 自行跳过。
+	a.bubaoDispatchObserve(view)
+	return view
 }
 
 // mcpOfferReviewContinuation tells the caller how a child-review handoff is

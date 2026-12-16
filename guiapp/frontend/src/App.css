@@ -34930,6 +34930,11 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 @media (prefers-reduced-motion: reduce) {
     .bubao-task__status[data-tone="running"]::before { animation: none; }
 }
+/* 排队中（P2-1）：还没开始执行，和运行中的活气区分开 —— 中性底色、不呼吸。 */
+.bubao-task__status[data-tone="queued"] {
+    background: color-mix(in srgb, var(--theme-text-muted, #94a3b8) 14%, transparent);
+    color: var(--theme-text-muted, #64748b);
+}
 .bubao-task__status[data-tone="paused"] {
     /* Inset ring, not a border: the dashed outline must not make the paused
        pill 2px taller than its siblings in the same row. */

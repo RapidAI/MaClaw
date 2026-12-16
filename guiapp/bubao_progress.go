@@ -508,6 +508,13 @@ func bubaoProgressCurrent(out BubaoTaskProgressView, view mcpTaskView, detail st
 		}
 		return BubaoTaskProgressCurrent{Kind: "blocked_unknown", Text: "状态不明：后端报的是 " + raw}
 	}
+	// 3.5 排队中（P2-1）：还没开始执行，不伪装成进行中，也不是失败或等人处理。
+	if status == mcpStatusQueued {
+		if view.QueuePosition > 1 {
+			return BubaoTaskProgressCurrent{Kind: "queued", Text: fmt.Sprintf("排队中，前面还有 %d 件", view.QueuePosition-1)}
+		}
+		return BubaoTaskProgressCurrent{Kind: "queued", Text: "排队中"}
+	}
 	// 4. 已停止。
 	if view.Stop != nil && status != mcpStatusRunning {
 		text := "已停止：" + strings.TrimSpace(view.Stop.Reason)

@@ -25,6 +25,46 @@ const (
 	MaxBubaoRetryLimit = 10
 )
 
+const (
+	// DefaultBubaoMaxConcurrentTasks is 布宝's default cap on how many
+	// dispatched tasks execute at the same time (P2-1). It is a conservative
+	// placeholder until the operator measures the real model quota: it is
+	// deliberately not copied from another product's "20".
+	DefaultBubaoMaxConcurrentTasks = 4
+	MinBubaoMaxConcurrentTasks     = 1
+	MaxBubaoMaxConcurrentTasks     = 16
+)
+
+// NormalizeBubaoMaxConcurrentTasks clamps the configured execution cap the
+// same way NormalizeSubAgentConcurrency does: unset (<=0) means the default,
+// and every other value is clamped into [Min, Max].
+func NormalizeBubaoMaxConcurrentTasks(n int) int {
+	if n <= 0 {
+		return DefaultBubaoMaxConcurrentTasks
+	}
+	if n < MinBubaoMaxConcurrentTasks {
+		return MinBubaoMaxConcurrentTasks
+	}
+	if n > MaxBubaoMaxConcurrentTasks {
+		return MaxBubaoMaxConcurrentTasks
+	}
+	return n
+}
+
+// BubaoMaxConcurrentTasksValue returns the effective cap for 布宝: the
+// configured number normalized, or the default when unset.
+func BubaoMaxConcurrentTasksValue(cfg AppConfig) int {
+	return NormalizeBubaoMaxConcurrentTasks(cfg.BubaoMaxConcurrentTasks)
+}
+
+// BubaoQueueRestoreOnRestartValue reports whether 布宝 restores not-yet-started
+// queued tasks after a restart. Nil/false keeps the explicit cancel policy:
+// unfinished queued tasks are dropped, and the UI states that they are not
+// kept.
+func BubaoQueueRestoreOnRestartValue(cfg AppConfig) bool {
+	return cfg.BubaoQueueRestoreOnRestart != nil && *cfg.BubaoQueueRestoreOnRestart
+}
+
 // BubaoRetryLimitValue returns the effective retry limit for 布宝: the
 // configured number when it is set (an explicit 0 included), the default
 // otherwise.
@@ -71,7 +111,7 @@ func (e BubaoModelPairingEntry) Assigned() bool {
 // provider default. Effort is deliberately absent: neither the assistant nor
 // the task creation chain carries an effort field.
 type BubaoModelPairingConfig struct {
-	Preset    string                `json:"preset,omitempty"`
+	Preset    string                 `json:"preset,omitempty"`
 	Assistant BubaoModelPairingEntry `json:"assistant,omitempty"`
 	Task      BubaoModelPairingEntry `json:"task,omitempty"`
 }
@@ -88,7 +128,7 @@ func (p BubaoModelPairingConfig) Assigned() bool {
 // report nor re-asks the model when nothing changed.
 type BubaoPatrolConfig struct {
 	Enabled          bool     `json:"enabled,omitempty"`
-	Mode             string   `json:"mode,omitempty"`   // observe | suggest | confirm_dispatch
+	Mode             string   `json:"mode,omitempty"`    // observe | suggest | confirm_dispatch
 	Cadence          string   `json:"cadence,omitempty"` // daily@HH:MM | every N h
 	Scope            string   `json:"scope,omitempty"`   // all | projects | lines
 	Projects         []string `json:"projects,omitempty"`
@@ -442,32 +482,39 @@ type AppConfig struct {
 	// BubaoTitlePetAnimated gates the walking mascot on the 布宝 workbench
 	// title bar. Nil means animated (backward compatible); an explicit false
 	// keeps a single still portrait there.
-	BubaoTitlePetAnimated *bool  `json:"bubao_title_pet_animated,omitempty"`
+	BubaoTitlePetAnimated *bool `json:"bubao_title_pet_animated,omitempty"`
 	// BubaoModelPairing saves 布宝's assistant × task model pairing preset.
 	// Zero value keeps the pre-pairing behavior. It only affects 布宝's own
 	// calls and dispatched tasks, never the global default model.
-	BubaoModelPairing  BubaoModelPairingConfig `json:"bubao_model_pairing,omitempty"`
+	BubaoModelPairing BubaoModelPairingConfig `json:"bubao_model_pairing,omitempty"`
 	// BubaoPatrolConfig is 布宝's scheduled patrol settings (P1-4). Off by
 	// default: no schedule exists until the operator turns it on.
-	BubaoPatrolConfig  BubaoPatrolConfig `json:"bubao_patrol_config,omitempty"`
-	ShowAssistantEntry bool                    `json:"show_assistant_entry"`
-	ShowHubRanking        *bool  `json:"show_hub_ranking,omitempty"`
-	PetEnabled            bool   `json:"pet_enabled,omitempty"`
-	PetSkin               string `json:"pet_skin,omitempty"`
-	PetSize               int    `json:"pet_size,omitempty"`
-	PetMotionEnabled      *bool  `json:"pet_motion_enabled,omitempty"`
-	PetMotionSound        *bool  `json:"pet_motion_sound_enabled,omitempty"`
-	PetMotionSoundPreset  string `json:"pet_motion_sound_preset,omitempty"`
-	PetTextInteraction    *bool  `json:"pet_text_interaction_enabled,omitempty"`
-	PetVoiceInput         bool   `json:"pet_voice_input_enabled,omitempty"`
-	PetVoiceReadback      bool   `json:"pet_voice_readback_enabled,omitempty"`
-	PetFileDropEnabled    *bool  `json:"pet_file_drop_enabled,omitempty"`
-	PetInteractionMode    string `json:"pet_interaction_mode,omitempty"`
-	PetConversationMode   string `json:"pet_conversation_mode,omitempty"`
-	PetReadbackMode       string `json:"pet_readback_mode,omitempty"`
-	PetAutoRetryOnNoHear  bool   `json:"pet_auto_retry_on_no_hear,omitempty"`
-	PetContinuousTimeout  int    `json:"pet_continuous_timeout_sec,omitempty"`
-	PetQuietMode          bool   `json:"pet_quiet_mode,omitempty"`
+	BubaoPatrolConfig BubaoPatrolConfig `json:"bubao_patrol_config,omitempty"`
+	// BubaoMaxConcurrentTasks caps how many 布宝-dispatched tasks execute at
+	// once (P2-1). Unset/0 means the default (4); values are clamped 1..16.
+	BubaoMaxConcurrentTasks int `json:"bubao_max_concurrent_tasks,omitempty"`
+	// BubaoQueueRestoreOnRestart chooses the restart policy for queued,
+	// not-yet-started tasks. Nil/false cancels them explicitly (the UI says
+	// they are not kept); true restores them from the local queue file.
+	BubaoQueueRestoreOnRestart *bool  `json:"bubao_queue_restore_on_restart,omitempty"`
+	ShowAssistantEntry         bool   `json:"show_assistant_entry"`
+	ShowHubRanking             *bool  `json:"show_hub_ranking,omitempty"`
+	PetEnabled                 bool   `json:"pet_enabled,omitempty"`
+	PetSkin                    string `json:"pet_skin,omitempty"`
+	PetSize                    int    `json:"pet_size,omitempty"`
+	PetMotionEnabled           *bool  `json:"pet_motion_enabled,omitempty"`
+	PetMotionSound             *bool  `json:"pet_motion_sound_enabled,omitempty"`
+	PetMotionSoundPreset       string `json:"pet_motion_sound_preset,omitempty"`
+	PetTextInteraction         *bool  `json:"pet_text_interaction_enabled,omitempty"`
+	PetVoiceInput              bool   `json:"pet_voice_input_enabled,omitempty"`
+	PetVoiceReadback           bool   `json:"pet_voice_readback_enabled,omitempty"`
+	PetFileDropEnabled         *bool  `json:"pet_file_drop_enabled,omitempty"`
+	PetInteractionMode         string `json:"pet_interaction_mode,omitempty"`
+	PetConversationMode        string `json:"pet_conversation_mode,omitempty"`
+	PetReadbackMode            string `json:"pet_readback_mode,omitempty"`
+	PetAutoRetryOnNoHear       bool   `json:"pet_auto_retry_on_no_hear,omitempty"`
+	PetContinuousTimeout       int    `json:"pet_continuous_timeout_sec,omitempty"`
+	PetQuietMode               bool   `json:"pet_quiet_mode,omitempty"`
 	// PetVariant is retained for backward-compatible config decoding. Runtime always
 	// uses the selected pack's default presentation.
 	PetVariant string `json:"pet_variant,omitempty"`
@@ -2040,6 +2087,7 @@ func (c *AppConfig) UnmarshalJSON(data []byte) error {
 
 	// Post-unmarshal normalization (not default-value logic, just clamping/validation).
 	c.SubAgentConcurrency = NormalizeSubAgentConcurrency(c.SubAgentConcurrency)
+	c.BubaoMaxConcurrentTasks = NormalizeBubaoMaxConcurrentTasks(c.BubaoMaxConcurrentTasks)
 	c.ensureDefaultProject()
 	c.applyGroupDiscussionFieldDefaults()
 	c.LLMPromptCache = c.LLMPromptCache.WithDefaults()

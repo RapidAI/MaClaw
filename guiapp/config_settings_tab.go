@@ -267,6 +267,9 @@ var settingsTabFieldKeys = map[string][]string{
 		// Title-bar mascot motion: the workbench shows a still portrait
 		// when the user turns this off.
 		"bubao_title_pet_animated",
+		// P2-1 execution concurrency and queue restart policy.
+		"bubao_max_concurrent_tasks",
+		"bubao_queue_restore_on_restart",
 	},
 }
 

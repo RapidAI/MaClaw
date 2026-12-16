@@ -100,12 +100,12 @@ type BubaoPatrolConfirmResult struct {
 }
 
 type bubaoPatrolState struct {
-	Observations []string                 `json:"observations,omitempty"`
-	Suggestions  []BubaoPatrolSuggestion  `json:"suggestions,omitempty"`
-	LastSlot     string                   `json:"last_slot,omitempty"`
-	Day          string                   `json:"day,omitempty"`
-	ModelCalls   int                      `json:"model_calls,omitempty"`
-	LastAskedAt  string                   `json:"last_asked_at,omitempty"`
+	Observations []string                `json:"observations,omitempty"`
+	Suggestions  []BubaoPatrolSuggestion `json:"suggestions,omitempty"`
+	LastSlot     string                  `json:"last_slot,omitempty"`
+	Day          string                  `json:"day,omitempty"`
+	ModelCalls   int                     `json:"model_calls,omitempty"`
+	LastAskedAt  string                  `json:"last_asked_at,omitempty"`
 }
 
 var bubaoPatrolStateMu sync.Mutex
@@ -986,6 +986,44 @@ func (a *App) bubaoPatrolCollect(ctx context.Context, cfg corelib.BubaoPatrolCon
 		}
 	}
 
+	// 排队中（P2-1）：巡场把队列里的任务如实列为「排队中」，不当成进行中
+	// 或等人处理，也不给它编造产物/异常。
+	for _, queued := range a.bubaoQueueSnapshot() {
+		if len(survey.Tasks) >= bubaoPatrolMaxSurveyTasks {
+			survey.Notes = append(survey.Notes, fmt.Sprintf("范围里任务太多，本次只读了前 %d 件", bubaoPatrolMaxSurveyTasks))
+			break
+		}
+		switch cfg.Scope {
+		case bubaoPatrolScopeProjects:
+			if !bubaoPatrolMatchAny(queued.WorkingDir, cfg.Projects) && !bubaoPatrolMatchAny(queued.Name, cfg.Projects) {
+				continue
+			}
+		case bubaoPatrolScopeLines:
+			// 排队中的任务要等真正开始时才归入工作线，lines 范围里不列它。
+			continue
+		}
+		current := "排队中"
+		if queued.Position > 1 {
+			current = fmt.Sprintf("排队中，前面还有 %d 件", queued.Position-1)
+		}
+		fact := bubaoPatrolTaskFact{
+			ID:            queued.ID,
+			TaskID:        queued.ID,
+			ProjectPath:   queued.ID,
+			Name:          queued.Name,
+			Status:        mcpStatusQueued,
+			Current:       current,
+			ProgressBrief: current,
+			LastActivity:  queued.CreatedAt.Format(time.RFC3339),
+		}
+		survey.Tasks = append(survey.Tasks, fact)
+		for _, key := range bubaoPatrolTaskKeyAliases(fact) {
+			if _, exists := survey.TaskByID[key]; !exists {
+				survey.TaskByID[key] = fact
+			}
+		}
+	}
+
 	// Scope filter incidents once the in-scope paths are known.
 	if cfg.Scope != bubaoPatrolScopeAll {
 		allowed := map[string]bool{}
@@ -1239,22 +1277,22 @@ const bubaoPatrolSystemPrompt = `你是布宝的定时巡场助手。你只看�
 - 如果确实没有值得说的事，observations 和 suggestions 都可以为空数组，不要硬凑。`
 
 type bubaoPatrolObservationWire struct {
-	Text        string `json:"text"`
-	TaskID      string `json:"taskId"`
-	TaskIDSnake string `json:"task_id"`
-	ProjectName string `json:"projectName"`
+	Text         string `json:"text"`
+	TaskID       string `json:"taskId"`
+	TaskIDSnake  string `json:"task_id"`
+	ProjectName  string `json:"projectName"`
 	ProjectSnake string `json:"project_name"`
 }
 
 type bubaoPatrolSuggestionWire struct {
-	Kind            string `json:"kind"`
-	Name            string `json:"name"`
-	Goal            string `json:"goal"`
-	ProjectName     string `json:"projectName"`
-	ProjectSnake    string `json:"project_name"`
-	TaskID          string `json:"taskId"`
-	TaskIDSnake     string `json:"task_id"`
-	Command         string `json:"command"`
+	Kind         string `json:"kind"`
+	Name         string `json:"name"`
+	Goal         string `json:"goal"`
+	ProjectName  string `json:"projectName"`
+	ProjectSnake string `json:"project_name"`
+	TaskID       string `json:"taskId"`
+	TaskIDSnake  string `json:"task_id"`
+	Command      string `json:"command"`
 }
 
 type bubaoPatrolAnswerWire struct {

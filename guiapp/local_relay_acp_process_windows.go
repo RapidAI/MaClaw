@@ -34,11 +34,15 @@ func newLocalACPBatCommand(command string, args []string) *exec.Cmd {
 	return cmd
 }
 
+// windowsCmdMetaChars are characters cmd.exe parses even when they would
+// otherwise look like plain text. Args containing any of them are quoted.
+const windowsCmdMetaChars = " \t\n\v\"&|<>^()%!;,="
+
 func quoteWindowsCmdArg(arg string) string {
 	if arg == "" {
 		return "\"\""
 	}
-	if !strings.ContainsAny(arg, " \t\n\v\"") {
+	if !strings.ContainsAny(arg, windowsCmdMetaChars) {
 		return arg
 	}
 	var b strings.Builder

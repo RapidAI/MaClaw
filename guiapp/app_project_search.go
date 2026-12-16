@@ -7741,6 +7741,14 @@ func (a *App) DeleteTask(projectPath string) error {
 	if projectPath == "" {
 		return fmt.Errorf("project path is required")
 	}
+	// 排队中的合成路径没有落盘目录（P2-1）：删除它只会取消排队，绝不能
+	// 把相对路径当真实项目目录去清理。
+	if bubaoQueuePathIsQueued(projectPath) {
+		if a != nil {
+			a.bubaoQueueCancelQueuedView(projectPath)
+		}
+		return nil
+	}
 	log.Printf("[project_search] DeleteTask requested path=%q", projectPath)
 	// A copy of an unconfigured task executes in the source workspace/, which
 	// lives outside the copy's own task directory. Remember it so the last

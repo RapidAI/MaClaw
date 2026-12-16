@@ -2318,7 +2318,10 @@ export function BubaoWorkbench({
                 // 板面显示任务派发时的授权档位快照（P0-3 3B）：远端任务标
                 // 「由远端决定」，不显示本机根本无法生效的档位。
                 attachStewardTaskPermission(task.id, view?.permission);
-                if (view?.failed) {
+                const queued = String(view?.status || "").trim().toLowerCase() === "queued";
+                if (queued) {
+                    applyStewardTaskStatus(task.id, "排队中");
+                } else if (view?.failed) {
                     applyStewardTaskStatus(task.id, "需要处理");
                 } else if (catalogTaskLooksFinished({ status: String(view?.status || "") })) {
                     applyStewardTaskStatus(task.id, "已完成");
@@ -2329,7 +2332,8 @@ export function BubaoWorkbench({
                     has_path: path !== "",
                     failed: view?.failed === true,
                     board_status: view?.failed ? "需要处理"
-                        : catalogTaskLooksFinished({ status: String(view?.status || "") }) ? "已完成" : "进行中",
+                        : queued ? "排队中"
+                            : catalogTaskLooksFinished({ status: String(view?.status || "") }) ? "已完成" : "进行中",
                     has_warning: String(view?.warning || "").trim() !== "",
                 });
                 const warning = String(view?.warning || "").trim();
@@ -2348,6 +2352,24 @@ export function BubaoWorkbench({
                             `任务已经建好，但有附件没有送过去：${clipUiText(warning, 300)}`,
                             `任務已經建好，但有附件沒有送過去：${clipUiText(warning, 300)}`,
                         ));
+                } else if (queued) {
+                    const position = Number(view?.queue_position || 0);
+                    const limit = Number(view?.queue_limit || 0);
+                    const notice = String(view?.queue_notice || "重启后未开始的排队任务不保留").trim();
+                    const positionText = position > 0
+                        ? localizeText(
+                            lang,
+                            ` (position ${position}${limit > 0 ? `, up to ${limit} run at once` : ""})`,
+                            `（排第 ${position} 位${limit > 0 ? `，同时最多跑 ${limit} 件` : ""}）`,
+                            `（排第 ${position} 位${limit > 0 ? `，同時最多跑 ${limit} 件` : ""}）`,
+                        )
+                        : "";
+                    appendBubaoChatMessage("assistant", localizeText(
+                        lang,
+                        `It is queued${positionText}. It will start by itself when the tasks ahead finish. ${notice}.`,
+                        `已经排上队了${positionText}，前面的任务结束后会自动开始。${notice}。`,
+                        `已經排上隊了${positionText}，前面的任務結束後會自動開始。${notice}。`,
+                    ));
                 } else if (plan.needsConfirm && plan.place !== "local" && !view?.failed) {
                     appendBubaoChatMessage("assistant", stewardStartedSentence(plan));
                 }

@@ -292,6 +292,14 @@ func bubaoWatchSnapshot() []bubaoWatchRow {
 	return out
 }
 
+// bubaoWatchHasRoom reports whether the watcher roster has a free slot.
+// 排队项不占观察名单槽位：名单满了时队列停在「排队中」，不挤掉旧观察项。
+func bubaoWatchHasRoom() bool {
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	return len(bubaoWatch.state.tasks) < bubaoWatchMaxTasks
+}
+
 // bubaoWatchNoteView 记下刚刚看到的一项活的样子。
 func bubaoWatchNoteView(path string, view mcpTaskView) {
 	key := normalizeProjectSessionPath(path)
@@ -518,6 +526,10 @@ func (a *App) startBubaoWatch() {
 	bubaoWatch.Unlock()
 
 	go func() {
+		// 重启策略在这里落地（P2-1）：默认显式取消未开始的排队项；开启
+		// 恢复时从本地队列文件读回，再尝试推进队列。
+		a.bubaoQueueRestorePending()
+		a.bubaoQueuePump()
 		ticker := time.NewTicker(bubaoWatchInterval)
 		defer ticker.Stop()
 		for {
@@ -554,6 +566,8 @@ func (a *App) bubaoWatchPoll() {
 	if a == nil {
 		return
 	}
+	// 观察名单腾出空位（或被用户停掉任务）后，队列里等着的任务在这里继续。
+	a.bubaoQueuePump()
 	paths := bubaoWatchPollDuePaths(time.Now())
 	if len(paths) == 0 {
 		// 没有需要本轮拉取的活时仍走一次摘要检查（内部会在无活跃任务且无变化时 O(1) 跳过），
@@ -602,6 +616,11 @@ func (a *App) bubaoWatchCheck(path string) {
 	if err != nil || strings.TrimSpace(view.Status) == "" {
 		// 读不到不是失败：任务可能刚被删掉，或者轮次还没落盘。这一轮跳过，
 		// 下一轮再看。不给用户报任何东西。
+		return
+	}
+	// 排队中的任务还没开始执行：watcher 不把它当进行中，也不在汇报里
+	// 说「在等你」，只让它保持「排队中」。
+	if strings.TrimSpace(view.Status) == mcpStatusQueued {
 		return
 	}
 	// 手机端那份摘要用的就是这次看到的样子：记下来，省得为了看一眼进度
@@ -1038,8 +1057,8 @@ func bubaoImproveDetail(path string, attempts int, reason string, verdict bubaoI
 // bubaoWatchReason 把 MCP 状态翻译成布宝的汇报原因。
 func bubaoWatchReason(view mcpTaskView) string {
 	switch strings.TrimSpace(view.Status) {
-	case mcpStatusRunning:
-		// 还在跑不是结局。板面本来就写着"进行中"，没什么要汇报的。
+	case mcpStatusRunning, mcpStatusQueued:
+		// 还在跑/还在排队都不是结局：不汇报状态、不进重试/改进循环。
 		return ""
 	case mcpStatusCompleted:
 		return bubaoReasonCompleted

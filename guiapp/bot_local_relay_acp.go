@@ -119,6 +119,12 @@ func (a *App) localRelayACPTarget(ctx context.Context, req localrelay.ACPOpenReq
 	}
 	switch kind {
 	case "host":
+		if target.ID != localrelay.ACPTargetDefault {
+			return nil, &localrelay.Err{
+				Code:    localrelay.CodeDisabled,
+				Message: fmt.Sprintf("本机的 ACP 目标 %q 类型 %q 不受支持（v1 只支持 stdio，host 只用于内置 maclaw）", targetID, kind),
+			}
+		}
 		if err := localACPHealthErr(a); err != nil {
 			return nil, err
 		}

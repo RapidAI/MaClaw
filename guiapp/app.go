@@ -602,6 +602,14 @@ type App struct {
 	mcpHostSyncMu      sync.Mutex
 	mcpRunsMu          sync.Mutex
 	mcpRuns            map[string]*mcpRunRecord
+	// 布宝派发队列（P2-1）：执行并发上限下的 FIFO 排队项与占用槽位的任务。
+	bubaoQueueMu        sync.Mutex
+	bubaoQueueEntries   []*bubaoDispatchEntry
+	bubaoQueueActive    map[string]bool
+	bubaoQueueInFlight  int
+	bubaoQueueSeq       int64
+	bubaoQueuePumping   bool
+	bubaoQueuePumpAgain bool
 	// mcpRunArchive keeps replaced rounds so get_task and read_log can ask
 	// for one run_id. The live map only holds the current round.
 	mcpRunArchive map[string][]*mcpRunRecord
@@ -6862,6 +6870,7 @@ func (a *App) loadConfigLocked() (corelib.AppConfig, error) {
 					config.RemoteHubCenterURL = defaultRemoteHubCenterURL
 					config.RemoteHeartbeatSec = corelib.DefaultRemoteHeartbeatSec
 					config.SubAgentConcurrency = corelib.DefaultSubAgentConcurrency
+					config.BubaoMaxConcurrentTasks = corelib.DefaultBubaoMaxConcurrentTasks
 					// New-format install path (legacy file migration): figurative pet.
 					corelib.ApplyNewInstallPetDefaults(&config)
 					corelib.ApplyNewInstallDiagnosticDefaults(&config)
@@ -6909,6 +6918,7 @@ func (a *App) loadConfigLocked() (corelib.AppConfig, error) {
 		defaultConfig.RemoteHeartbeatSec = corelib.DefaultRemoteHeartbeatSec
 		defaultConfig.ScreenDimTimeoutMin = 3
 		defaultConfig.SubAgentConcurrency = corelib.DefaultSubAgentConcurrency
+		defaultConfig.BubaoMaxConcurrentTasks = corelib.DefaultBubaoMaxConcurrentTasks
 		defaultConfig.NetworkLevel = "full"
 		defaultConfig.SandboxMode = "none"
 		if _, err := a.ensureDefaultHardwareWelcome(&defaultConfig); err != nil {
@@ -7911,6 +7921,7 @@ func (a *App) SaveConfig(config corelib.AppConfig) error {
 	removeDisallowedCodingToolProviders(&config)
 	sanitizeCodingToolSelection(&config)
 	config.SubAgentConcurrency = corelib.NormalizeSubAgentConcurrency(config.SubAgentConcurrency)
+	config.BubaoMaxConcurrentTasks = corelib.NormalizeBubaoMaxConcurrentTasks(config.BubaoMaxConcurrentTasks)
 	config.RemoteHeartbeatSec = corelib.NormalizeRemoteHeartbeatIntervalSec(config.RemoteHeartbeatSec)
 	normalizeConfigTimeouts(&config)
 	sanitizePetConfig(&config)
@@ -10132,6 +10143,19 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.BubaoTitlePetAnimated = &v
+		case "bubao_max_concurrent_tasks":
+			// 布宝执行并发上限（P2-1）：加载/保存/补丁统一归一夹紧。
+			v, err := intField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.BubaoMaxConcurrentTasks = corelib.NormalizeBubaoMaxConcurrentTasks(v)
+		case "bubao_queue_restore_on_restart":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.BubaoQueueRestoreOnRestart = &v
 		case "bubao_model_pairing":
 			// 结构化字段：显式校验枚举与两半的 provider/model，不走通用
 			// Schema 整块反序列化（那条路径会跳过校验）。
@@ -11246,6 +11270,10 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 	}
 	if _, ok := patch["bubao_patrol_config"]; ok && bubaoPatrolConfigSavedHook != nil {
 		bubaoPatrolConfigSavedHook(a, &cfg)
+	}
+	if _, ok := patch["bubao_max_concurrent_tasks"]; ok && a != nil && bubaoQueueConfigPumpHook != nil {
+		// 并发上限调大后立刻让队列里等着的任务有机会开始。
+		bubaoQueueConfigPumpHook(a)
 	}
 	log.Printf("[config] PatchConfigFields:done fields=%d keys=%v", len(patch), configPatchKeys(patch))
 	return cfg, nil

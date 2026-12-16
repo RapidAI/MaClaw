@@ -213,6 +213,13 @@ export const EVENT_OPEN_BUBAO_WORKBENCH = "maclaw:open-bubao-workbench";
 export const EVENT_BUBAO_TASK_STATUS = "bubao:task-status";
 
 /**
+ * 布宝排队中的任务（P2-1）轮到执行或取消/失败时推来的更新。
+ * Payload: {queue_id, project_path, name, status, failed?, error?, ...}.
+ * The row moves from the synthetic queue path to the real task path.
+ */
+export const EVENT_BUBAO_QUEUE_UPDATE = "bubao:queue-update";
+
+/**
  * 布宝开机时给的那张卡：用户画像 + 从画像里挑出来的几件可做的事。
  * Payload: a BubaoProfileBriefing (key, profile, greeting, suggestions).
  * The backend posts it whether or not the workbench is open, so a card that

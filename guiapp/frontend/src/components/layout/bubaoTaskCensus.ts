@@ -55,6 +55,8 @@ export type CensusBucket = 'running' | 'waiting' | 'paused' | 'done' | 'flagged'
 function boardBucket(status: string): CensusBucket {
     switch ((status || '').trim()) {
         case '进行中': return 'running';
+        // 排队中的任务归在还没跑起来的那一面；状态词本身仍是「排队中」。
+        case '排队中': return 'waiting';
         case '待处理': return 'waiting';
         case '已暂停': return 'paused';
         case '已完成': return 'done';

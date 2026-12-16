@@ -189,7 +189,7 @@ func mcpCallOptsFrom(ctx context.Context) mcpCallOpts {
 
 func mcpKnownTaskStatus(status string) bool {
 	switch strings.TrimSpace(status) {
-	case mcpStatusRunning, mcpStatusCancelled, mcpStatusFailed, mcpStatusCompleted,
+	case mcpStatusRunning, mcpStatusQueued, mcpStatusCancelled, mcpStatusFailed, mcpStatusCompleted,
 		mcpStatusNeedsConfirmation, mcpStatusWaitingReview, mcpStatusIdle, mcpStatusBlockedUnknown:
 		return true
 	default:
@@ -208,6 +208,8 @@ func mcpTextAsksConfirmation(text string) bool {
 func mcpCommandOutcome(view mcpTaskView) string {
 	id := strings.TrimSpace(firstNonEmpty(view.RunID, view.CurrentRunID))
 	switch view.Status {
+	case mcpStatusQueued:
+		return "任务还在排队中，前面的任务结束后会自动开始。可以用 stop_task 取消排队。"
 	case mcpStatusRunning:
 		if view.ConfirmationKind == "scope" || view.ConfirmationKind == "critical" {
 			// The gate reason stays in text. outcome only points at it.

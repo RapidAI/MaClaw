@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BubaoConnectors, BubaoProfileBriefing, GetMaclawLLMProviders } from "../../../wailsjs/go/main/App";
 import { EventsOn } from "../../../wailsjs/runtime";
-import { EVENT_BUBAO_PROFILE_BRIEFING, EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH } from "../../constants/events";
+import { EVENT_BUBAO_PROFILE_BRIEFING, EVENT_BUBAO_QUEUE_UPDATE, EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH } from "../../constants/events";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
 import { useOptionalToast } from "../Toast";
 import { BubaoWorkbench, type BubaoCatalogTask, type BubaoSavedPet } from "./BubaoWorkbench";
 import {
     acceptStewardReport,
+    applyStewardQueueUpdate,
     applyStewardTaskStatus,
     parseStewardReport,
     stewardReportNeedsToast,
@@ -230,6 +231,17 @@ export function BubaoWorkbenchHost({
                 stewardReportToastText(report, langRef.current),
                 stewardReportToastType(report.reason),
             );
+        });
+        return () => { off?.(); };
+    }, []);
+
+    // 排队中的任务轮到执行、取消或失败（P2-1）：把板面行从合成排队路径
+    // 切到真实任务路径并翻状态，排队中不再停留在列表里。
+    useEffect(() => {
+        const off = EventsOn(EVENT_BUBAO_QUEUE_UPDATE, (payload: unknown) => {
+            if (applyStewardQueueUpdate(payload)) {
+                setPendingTick((n) => n + 1);
+            }
         });
         return () => { off?.(); };
     }, []);

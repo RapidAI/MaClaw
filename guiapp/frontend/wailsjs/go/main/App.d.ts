@@ -3086,7 +3086,13 @@ export function BubaoLineUpdate(arg1:{ id?: string; name?: string; goal?: string
 export function BubaoLineAssignTask(arg1:{ line_id?: string; task_path?: string }):Promise<{ task_path?: string; line_id?: string; source?: string }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_status.go BubaoTaskStatus.
-export function BubaoTaskStatus(arg1:string):Promise<{ project_path?: string; name?: string; status?: string; text?: string; error?: string; end_reason?: string; end_detail?: string; round?: number; location?: string; mode?: string; started_at?: string; finished_at?: string; permission?: { mode?: string; source?: string; dispatch_at?: string; enforced?: boolean } }>;
+export function BubaoTaskStatus(arg1:string):Promise<{ project_path?: string; name?: string; status?: string; text?: string; error?: string; end_reason?: string; end_detail?: string; round?: number; location?: string; mode?: string; started_at?: string; finished_at?: string; permission?: { mode?: string; source?: string; dispatch_at?: string; enforced?: boolean }; queue_position?: number; queue_limit?: number }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_tasks.go GetBubaoMaxConcurrentTasks (P2-1).
+export function GetBubaoMaxConcurrentTasks():Promise<number>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_tasks.go SetBubaoMaxConcurrentTasks (P2-1).
+export function SetBubaoMaxConcurrentTasks(arg1:number):Promise<void>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_progress.go BubaoTaskProgress.
 export function BubaoTaskProgress(arg1:{ project_path?: string; task_id?: string; name?: string; detail?: string }):Promise<{ project_path?: string; task_id?: string; run_id?: string; name?: string; mode?: string; location?: string; provider_effective?: string; model_effective?: string; permission?: { mode?: string; source?: string; dispatch_at?: string; enforced?: boolean }; status?: string; status_raw?: string; outcome?: string; waiting?: { confirmation_kind?: string; confirmation_id?: string; commands_summary?: string }; error?: string; end_reason?: string; end_detail?: string; stop?: { class?: string; source?: string; reason?: string; at?: string; step_id?: string; deadline?: string }; started_at?: string; finished_at?: string; elapsed_seconds?: number; last_activity_at?: string; last_activity_age_seconds?: number; steps?: Array<Record<string, any>>; step_counts?: { total?: number; done?: number; running?: number; failed?: number; pending?: number; blocked?: number }; check_counts?: { total?: number; ok?: number; failed?: number; stale?: number }; children?: Array<{ name?: string; status?: string; progress?: string; review_pending?: boolean }>; current?: { kind?: string; text?: string }; incidents?: Array<{ kind?: string; title?: string; attempts?: number; last_at?: string }>; candidates?: Array<{ project_path?: string; name?: string; status?: string }>; text?: string }>;

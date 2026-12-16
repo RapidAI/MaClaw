@@ -2398,6 +2398,8 @@ export namespace corelib {
 	    recent_task_count?: number;
 	    bubao_retry_limit?: number;
     bubao_title_pet_animated?: boolean;
+    bubao_max_concurrent_tasks?: number;
+    bubao_queue_restore_on_restart?: boolean;
 	    bubao_model_pairing?: Record<string, any>;
 	    bubao_patrol_config?: Record<string, any>;
 	    show_assistant_entry: boolean;
@@ -2735,6 +2737,8 @@ export namespace corelib {
 	        this.recent_task_count = source["recent_task_count"];
 	        this.bubao_retry_limit = source["bubao_retry_limit"];
         this.bubao_title_pet_animated = source["bubao_title_pet_animated"];
+        this.bubao_max_concurrent_tasks = source["bubao_max_concurrent_tasks"];
+        this.bubao_queue_restore_on_restart = source["bubao_queue_restore_on_restart"];
 	        this.bubao_model_pairing = source["bubao_model_pairing"];
 	        this.bubao_patrol_config = source["bubao_patrol_config"];
 	        this.show_assistant_entry = source["show_assistant_entry"];

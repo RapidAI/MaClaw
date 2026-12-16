@@ -9,12 +9,12 @@ afterEach(() => {
     vi.clearAllMocks();
 });
 
-function renderPanel(configPatch: Record<string, unknown> = {}) {
+function renderPanel(configPatch: Record<string, unknown> = {}, lang = 'en') {
     const saveRemoteConfigField = vi.fn();
     render(
         <BubaoSettingsPanel
             config={new corelib.AppConfig(configPatch as any)}
-            lang="en"
+            lang={lang}
             saveRemoteConfigField={saveRemoteConfigField}
         />
     );
@@ -30,6 +30,8 @@ const patrolDailyTime = () => screen.getByTestId('bubao-patrol-daily-time') as H
 const patrolEveryHours = () => screen.getByTestId('bubao-patrol-every-hours') as HTMLInputElement;
 const patrolScope = () => screen.getByTestId('bubao-patrol-scope') as HTMLSelectElement;
 const patrolCatchUp = () => screen.getByTestId('bubao-patrol-catch-up') as HTMLInputElement;
+const concurrentInput = () => screen.getByTestId('bubao-max-concurrent-tasks') as HTMLInputElement;
+const queueRestoreSwitch = () => screen.getByTestId('bubao-queue-restore') as HTMLInputElement;
 
 describe('BubaoSettingsPanel', () => {
     it('falls back to two retries when the limit was never set', () => {
@@ -192,5 +194,35 @@ describe('BubaoSettingsPanel', () => {
                 catch_up_on_startup: false,
             }),
         });
+    });
+
+    it('falls back to four concurrent tasks when the cap was never set', () => {
+        renderPanel();
+        expect(concurrentInput().value).toBe('4');
+    });
+
+    it('saves an edited concurrency cap and clamps it to 1-16', () => {
+        const { saveRemoteConfigField } = renderPanel();
+        fireEvent.change(concurrentInput(), { target: { value: '6' } });
+        fireEvent.blur(concurrentInput(), { target: { value: '6' } });
+        expect(saveRemoteConfigField).toHaveBeenLastCalledWith({ bubao_max_concurrent_tasks: 6 });
+        fireEvent.change(concurrentInput(), { target: { value: '99' } });
+        fireEvent.blur(concurrentInput(), { target: { value: '99' } });
+        expect(saveRemoteConfigField).toHaveBeenLastCalledWith({ bubao_max_concurrent_tasks: 16 });
+        fireEvent.change(concurrentInput(), { target: { value: '0' } });
+        fireEvent.blur(concurrentInput(), { target: { value: '0' } });
+        expect(saveRemoteConfigField).toHaveBeenLastCalledWith({ bubao_max_concurrent_tasks: 1 });
+    });
+
+    it('keeps queued tasks only when the restore switch is on, and says so', () => {
+        const { saveRemoteConfigField } = renderPanel({}, 'zh');
+        expect(queueRestoreSwitch().checked).toBe(false);
+        expect(screen.getByTestId('bubao-max-concurrent-tasks').closest('.bubao-settings-card')?.textContent)
+            .toContain('重启后未开始的排队任务不保留');
+        fireEvent.click(queueRestoreSwitch());
+        expect(saveRemoteConfigField).toHaveBeenCalledWith({ bubao_queue_restore_on_restart: true });
+        cleanup();
+        renderPanel({ bubao_queue_restore_on_restart: true });
+        expect(queueRestoreSwitch().checked).toBe(true);
     });
 });

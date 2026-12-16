@@ -690,8 +690,8 @@ func (a *Agent) resolveACPTarget(s Settings, targetID string) (ACPTarget, error)
 	if kind == "" {
 		kind = "stdio"
 	}
-	if kind != "stdio" && kind != "host" {
-		return ACPTarget{}, &Err{Code: CodeDisabled, Message: fmt.Sprintf("本机的 ACP 目标 %q 类型 %q 不受支持（v1 只支持 stdio）", targetID, kind)}
+	if kind != "stdio" {
+		return ACPTarget{}, &Err{Code: CodeDisabled, Message: fmt.Sprintf("本机的 ACP 目标 %q 类型 %q 不受支持（v1 只支持 stdio，host 只用于内置 maclaw）", targetID, kind)}
 	}
 	if !target.Available {
 		detail := strings.TrimSpace(target.Detail)

@@ -46,6 +46,9 @@ type BubaoTaskStatusView struct {
 	FinishedAt string `json:"finished_at,omitempty"`
 	// Permission 是任务派发时的授权档位快照（P0-3 3B）；缺省留空回落全局。
 	Permission *BubaoTaskPermissionSnapshot `json:"permission,omitempty"`
+	// QueuePosition / QueueLimit 是排队中任务的 1-based 位置与当前并发上限。
+	QueuePosition int `json:"queue_position,omitempty"`
+	QueueLimit    int `json:"queue_limit,omitempty"`
 }
 
 // BubaoTaskStatus reads one task's authoritative state.
@@ -69,19 +72,21 @@ func (a *App) BubaoTaskStatus(projectPath string) (BubaoTaskStatusView, error) {
 // bubaoTaskStatusView turns the MCP view into 布宝's own vocabulary.
 func bubaoTaskStatusView(view mcpTaskView) BubaoTaskStatusView {
 	return BubaoTaskStatusView{
-		ProjectPath: strings.TrimSpace(view.ProjectPath),
-		Name:        strings.TrimSpace(view.Name),
-		Status:      bubaoTaskStateWord(view.Status),
-		Text:        clipBubaoRunes(strings.TrimSpace(view.Text), 1200),
-		Error:       clipBubaoRunes(strings.TrimSpace(view.Error), 600),
-		EndReason:   strings.TrimSpace(view.EndReason),
-		EndDetail:   clipBubaoRunes(strings.TrimSpace(view.EndDetail), 600),
-		Round:       view.Round,
-		Location:    strings.TrimSpace(view.Location),
-		Mode:        strings.TrimSpace(view.Mode),
-		StartedAt:   strings.TrimSpace(view.StartedAt),
-		FinishedAt:  strings.TrimSpace(view.FinishedAt),
-		Permission:  view.Permission.Clone(),
+		ProjectPath:   strings.TrimSpace(view.ProjectPath),
+		Name:          strings.TrimSpace(view.Name),
+		Status:        bubaoTaskStateWord(view.Status),
+		Text:          clipBubaoRunes(strings.TrimSpace(view.Text), 1200),
+		Error:         clipBubaoRunes(strings.TrimSpace(view.Error), 600),
+		EndReason:     strings.TrimSpace(view.EndReason),
+		EndDetail:     clipBubaoRunes(strings.TrimSpace(view.EndDetail), 600),
+		Round:         view.Round,
+		Location:      strings.TrimSpace(view.Location),
+		Mode:          strings.TrimSpace(view.Mode),
+		StartedAt:     strings.TrimSpace(view.StartedAt),
+		FinishedAt:    strings.TrimSpace(view.FinishedAt),
+		Permission:    view.Permission.Clone(),
+		QueuePosition: view.QueuePosition,
+		QueueLimit:    view.QueueLimit,
 	}
 }
 
@@ -91,6 +96,8 @@ func bubaoTaskStateWord(status string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case mcpStatusRunning:
 		return "running"
+	case mcpStatusQueued:
+		return "queued"
 	case mcpStatusCompleted:
 		return "completed"
 	case mcpStatusFailed:

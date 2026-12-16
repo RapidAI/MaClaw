@@ -996,6 +996,68 @@ export function attachStewardTaskModel(
     )));
 }
 
+/** 排队中的任务（P2-1）轮到执行、取消或失败时，后端推来的更新。
+ * 前端按 queue_id 找到合成路径那一行，把它切到真实任务路径并翻状态。 */
+export interface StewardQueueUpdate {
+    queue_id?: string;
+    project_path?: string;
+    name?: string;
+    status?: string;
+    failed?: boolean;
+    error?: string;
+    warning?: string;
+    provider?: string;
+    model?: string;
+    provider_requested?: string;
+    model_requested?: string;
+    model_fell_back?: boolean;
+    model_fell_back_reason?: string;
+    permission?: StewardTaskPermission;
+    queue_position?: number;
+    queue_limit?: number;
+    cancelled?: boolean;
+}
+
+export function applyStewardQueueUpdate(raw: unknown): boolean {
+    if (!raw || typeof raw !== "object") return false;
+    const update = raw as StewardQueueUpdate;
+    const queueId = String(update.queue_id || "").trim();
+    const incomingPath = String(update.project_path || "").trim();
+    if (!queueId && !incomingPath) return false;
+    const realPath = incomingPath && !/^bubao-queue-/i.test(incomingPath) ? incomingPath : "";
+    let changed = false;
+    const next = tasks.map((task) => {
+        const matches = queueId
+            ? sameStewardPath(task.projectPath, queueId)
+            : sameStewardPath(task.projectPath, incomingPath);
+        if (!matches) return task;
+        changed = true;
+        const updated: StewardTask = { ...task };
+        if (realPath) updated.projectPath = realPath;
+        if (update.name && !updated.name) updated.name = String(update.name).trim();
+        const status = String(update.status || "").trim().toLowerCase();
+        if (status === "running") updated.status = "进行中";
+        else if (status === "failed" || update.failed === true) updated.status = "需要处理";
+        else if (status === "cancelled" || update.cancelled === true) updated.status = "已取消";
+        else if (status === "completed") updated.status = "已完成";
+        else if (status === "queued") updated.status = "排队中";
+        if (update.provider || update.model || update.model_fell_back === true) {
+            updated.provider = update.provider || undefined;
+            updated.model = update.model || undefined;
+            updated.providerRequested = update.provider_requested || undefined;
+            updated.modelRequested = update.model_requested || undefined;
+            updated.modelFellBack = update.model_fell_back === true ? true : undefined;
+            updated.modelFellBackReason = update.model_fell_back_reason || undefined;
+        }
+        if (update.permission && typeof update.permission === "object") {
+            updated.permission = { ...update.permission };
+        }
+        return updated;
+    });
+    if (changed) replaceTasks(next);
+    return changed;
+}
+
 /** 记下任务实际生效的授权档位快照，板面据此显示档位小标。 */
 export function attachStewardTaskPermission(id: string, permission?: StewardTaskPermission | null) {
     if (!permission || typeof permission !== "object") return;
@@ -1219,6 +1281,8 @@ function stewardDispatchStatusWord(status: string, lang?: string): string {
     switch ((status || "").trim()) {
         case "running":
             return localizeText(lang, "running", "进行中", "進行中");
+        case "queued":
+            return localizeText(lang, "queued", "排队中", "排隊中");
         case "waiting":
             return localizeText(lang, "waiting", "待确认", "待確認");
         case "paused":
@@ -1517,7 +1581,7 @@ const MACHINE_STANDING = new Set([
     'running', 'pending', 'paused', 'pause', 'execute', 'plan', 'active',
     'processing', 'implementation', 'review', 'completed', 'complete',
     'finished', 'failed', 'failure', 'idle', 'cancelled', 'canceled',
-    'success', 'done', 'coding', 'chat', 'error', 'blocked',
+    'success', 'done', 'coding', 'chat', 'error', 'blocked', 'queued',
 ]);
 
 /** A catalog phase is a place-name only when a person could read it as one.
@@ -1527,7 +1591,7 @@ export function stewardStanding(phase?: string): string {
     if (!value || /[\\/]/.test(value)) return '';
     if (Array.from(value).length > 16) return '';
     if (!/[\u4e00-\u9fff]/.test(value)) return '';
-    if (/^(进行中|已暂停|待处理|需要处理|已完成|已取消|暫停)$/.test(value)) return '';
+    if (/^(进行中|排队中|已暂停|待处理|需要处理|已完成|已取消|排隊中|暫停)$/.test(value)) return '';
     const folded = value.replace(/[\s_-]+/g, '').toLowerCase();
     if (MACHINE_STANDING.has(folded)) return '';
     return value;
@@ -2902,6 +2966,7 @@ export function stewardCensusUnavailableReply(lang?: string): string {
 /** 板面状态词：协议词，测试和目录匹配认它；界面显示的是人话。 */
 const BUBAO_STATUS_LABELS: Record<string, [string, string, string]> = {
     '进行中': ['Running', '进行中', '進行中'],
+    '排队中': ['Queued', '排队中', '排隊中'],
     '待处理': ['Waiting', '待处理', '待處理'],
     '已暂停': ['Paused', '已暂停', '已暫停'],
     '已取消': ['Cancelled', '已取消', '已取消'],
@@ -3065,6 +3130,8 @@ export interface StewardTaskStatusView {
     location?: string;
     mode?: string;
     finished_at?: string;
+    queue_position?: number;
+    queue_limit?: number;
 }
 
 /** 任务自己那一段话后面接布宝的话：没有句号就补一个。 */
@@ -3084,6 +3151,7 @@ export function stewardBoardStatusForState(state: string): string {
         case 'completed': return '已完成';
         case 'failed': return '需要处理';
         case 'cancelled': return '已取消';
+        case 'queued': return '排队中';
         default: return '';
     }
 }
@@ -3150,6 +3218,18 @@ export function stewardStatusReplyFromView(view: StewardTaskStatusView, label: s
                     `${quoted}这一轮没跑成${where}${roundText}。你说一声我就让它再试一次。`,
                     `${quoted}這一輪沒跑成${where}${roundText}。你說一聲我就讓它再試一次。`,
                 );
+        case 'queued': {
+            const position = Number(view.queue_position || 0);
+            const positionText = position > 1
+                ? localizeText(lang, ` (position ${position})`, `（排第 ${position} 位）`, `（排第 ${position} 位）`)
+                : '';
+            return localizeText(
+                lang,
+                `${quoted} is queued${positionText}. It will start by itself when the tasks ahead finish.`,
+                `${quoted}正在排队${positionText}，前面的任务结束后会自动开始。`,
+                `${quoted}正在排隊${positionText}，前面的任務結束後會自動開始。`,
+            );
+        }
         case 'cancelled':
             return localizeText(
                 lang,
@@ -3279,6 +3359,16 @@ export function stewardProgressReplyFromView(
     // 读不到：宿主明确说读不到，不编。
     if (currentKind === "unknown" && (status === "unknown" || !status)) {
         return currentText || localizeText(lang, `I cannot read the state of ${quoted}.`, `读不到${quoted}的状态。`, `讀不到${quoted}的狀態。`);
+    }
+    // 排队中（P2-1）：如实说在排队，不冒充进行中，也不说在等人确认。
+    if (status === "queued" || currentKind === "queued") {
+        const queuedText = currentText || localizeText(lang, "queued", "排队中", "排隊中");
+        return localizeText(
+            lang,
+            `${quoted}: ${queuedText}. It will start by itself when the tasks ahead finish.`,
+            `${quoted}：${queuedText}。前面的任务结束后会自动开始。`,
+            `${quoted}：${queuedText}。前面的任務結束後會自動開始。`,
+        );
     }
     const facts: string[] = [];
     const elapsed = Number(view.elapsed_seconds || 0);

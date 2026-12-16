@@ -1045,6 +1045,12 @@ func TestLocalRelayACPTargetOpensStdioBehindPermissionGate(t *testing.T) {
 	if pending[0].TargetID != "helper" || pending[0].TargetName != "Helper Agent" || pending[0].BotName != "MBot" {
 		t.Fatalf("pending permission = %+v", pending[0])
 	}
+	if err := app.AnswerLocalACPPermission(pending[0].ID, "not-offered", false); err == nil {
+		t.Fatal("AnswerLocalACPPermission accepted an option the agent did not offer")
+	}
+	if len(app.GetPendingLocalACPPermissions()) != 1 {
+		t.Fatal("rejected invalid answer removed the pending permission question")
+	}
 	if err := app.AnswerLocalACPPermission(pending[0].ID, "allow_once", false); err != nil {
 		t.Fatalf("AnswerLocalACPPermission: %v", err)
 	}
@@ -1088,5 +1094,86 @@ func TestLocalRelayACPTargetOpensStdioBehindPermissionGate(t *testing.T) {
 	}
 	if !sawOpen || !sawPermission {
 		t.Fatalf("local audit missing acp_open/acp_permission: %+v", audit)
+	}
+}
+
+func TestLocalRelayACPPermissionGateInvalidOptionFallsBackToReject(t *testing.T) {
+	exe := localACPHelperExe(t)
+	proc, err := startLocalACPAgentProcess(exe, localACPHelperArgs, t.TempDir(), localACPHelperEnv(nil))
+	if err != nil {
+		t.Fatalf("start helper: %v", err)
+	}
+	queue := newTestACPAskQueue()
+	audit := &testACPAuditLog{}
+	conn := newLocalACPProcessConn(proc, localACPPermissionConfig{
+		TargetID: "invalid-option-target", TargetName: "Invalid",
+		Timeout: 2 * time.Second, Ask: queue.ask, Audit: audit.add,
+	}, nil)
+	defer conn.Close()
+	lr := newACPLineReader(conn)
+	writeACPConnLine(t, conn, map[string]any{
+		"jsonrpc": "2.0", "id": 70, "method": "test/ask_permission",
+		"params": map[string]any{"test_id": "bad-option", "option_kinds": []string{"allow_once", "reject_once"}},
+	})
+	_ = queue.nextPrompt(t, 3*time.Second)
+	queue.answers <- LocalACPPermissionDecision{OptionID: "made-up-option", Reason: "user"}
+	res := waitACPPermissionResult(t, lr, "bad-option")
+	if res["outcome"] != "selected" || res["option_id"] != "reject_once" {
+		t.Fatalf("invalid option result = %+v, want reject_once", res)
+	}
+	if audit.has("acp_permission", "allow") {
+		t.Fatalf("invalid option was audited as allow: %+v", audit.events)
+	}
+	if !audit.has("acp_permission", "deny") {
+		t.Fatalf("audit missing deny for invalid option: %+v", audit.events)
+	}
+}
+
+func TestLocalRelayACPSessionNewMissingParamsUsesTargetCwd(t *testing.T) {
+	root := t.TempDir()
+	conn := &localACPProcessConn{cfg: localACPPermissionConfig{
+		AllowedRoots: []string{root}, TargetCwd: root,
+	}}
+	msg := map[string]json.RawMessage{
+		"id":     json.RawMessage("1"),
+		"method": json.RawMessage("\"session/new\""),
+	}
+	rewritten, err := conn.checkSessionNew(msg, []byte("{\"id\":1,\"method\":\"session/new\"}\n"))
+	if err != nil {
+		t.Fatalf("checkSessionNew: %v", err)
+	}
+	if rewritten == nil {
+		t.Fatal("checkSessionNew dropped session/new with missing params")
+	}
+	var out struct {
+		Params struct {
+			Cwd string `json:"cwd"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(rewritten, &out); err != nil {
+		t.Fatalf("rewritten session/new is not JSON: %v", err)
+	}
+	if out.Params.Cwd != root {
+		t.Fatalf("rewritten cwd = %q, want %q", out.Params.Cwd, root)
+	}
+}
+
+func TestLocalRelayCwdAllowedResolvesSymlinkedAncestor(t *testing.T) {
+	root := t.TempDir()
+	resolvedRoot := resolveLocalPathSymlinks(root)
+	missing := filepath.Join(root, "proj", "new-dir")
+	if got, want := resolveLocalPathSymlinks(missing), filepath.Join(resolvedRoot, "proj", "new-dir"); got != want {
+		t.Fatalf("resolveLocalPathSymlinks(%q) = %q, want %q", missing, got, want)
+	}
+	outside := t.TempDir()
+	link := filepath.Join(root, "escape")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink unavailable on this platform: %v", err)
+	}
+	if localRelayCwdAllowed(filepath.Join(link, "not-yet-created"), []string{root}) {
+		t.Fatal("path through a symlinked ancestor escaping allowed_roots was allowed")
+	}
+	if !localRelayCwdAllowed(filepath.Join(root, "proj", "new-dir"), []string{root}) {
+		t.Fatal("path inside allowed_roots was rejected")
 	}
 }

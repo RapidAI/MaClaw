@@ -39,6 +39,7 @@ export type BubaoFileFilter = "all" | "image" | "document";
  * anything unrecognized stays the neutral settle. */
 export function bubaoStatusTone(status: string): string {
     if (status === "进行中") return "running";
+    if (status === "排队中") return "queued";
     if (status === "待处理") return "pending";
     if (status === "已暂停") return "paused";
     if (status === "已取消") return "cancelled";
@@ -70,7 +71,8 @@ export function stewardRowIsSettled(status: string): boolean {
 /** Which section a row belongs to. 进行中 is live; a settled row joins the
  * 已结束 group; everything else waits on the operator. */
 export function stewardBoardSection(status: string): BubaoBoardSection {
-    if (status === "进行中") return "running";
+    // 排队中归在活跃组里，但状态词明确是「排队中」，不计入进行中数量。
+    if (status === "进行中" || status === "排队中") return "running";
     if (stewardRowIsSettled(status)) return "settled";
     return "waiting";
 }

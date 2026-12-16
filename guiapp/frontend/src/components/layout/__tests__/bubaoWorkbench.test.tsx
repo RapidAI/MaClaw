@@ -6,7 +6,7 @@ import { useState, type ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { DialogProvider } from '../../CustomDialog';
 import { ToastProvider } from '../../Toast';
-import { EVENT_BUBAO_PROFILE_BRIEFING, EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from '../../../constants/events';
+import { EVENT_BUBAO_PROFILE_BRIEFING, EVENT_BUBAO_QUEUE_UPDATE, EVENT_BUBAO_TASK_STATUS, EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_ACTIVATE } from '../../../constants/events';
 import { LEGACY_TASK_LIST_ORDER_STORAGE_KEY } from '../SidebarTaskManagement';
 import { resetCloudAssistantForTests } from '../cloudAgentAssistant';
 import { resetAttachmentFileTypeIconCacheForTests } from '../../ai/attachmentFileTypeIcon';
@@ -1683,6 +1683,66 @@ describe('布宝工作台', () => {
         sendDraft('游戏开发得怎么样了？');
         await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-status', '已完成'));
         expect(replyText()).toContain('跑完了');
+    });
+
+    it('超出并发上限的新任务显示排队中，并如实说明位置和重启不保留', async () => {
+        bubaoCreateTaskMock.mockResolvedValue({
+            project_path: 'bubao-queue-3',
+            status: 'queued',
+            name: '安排周报',
+            queue_position: 2,
+            queue_limit: 4,
+            queue_notice: '重启后未开始的排队任务不保留',
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        const row = await taskByGoal('安排周报');
+        expect(row).toHaveAttribute('data-status', '排队中');
+        expect(row).toHaveAttribute('data-project-path', 'bubao-queue-3');
+        await waitFor(() => expect(replyText()).toContain('已经排上队了'));
+        expect(replyText()).toContain('排第 2 位');
+        expect(replyText()).toContain('同时最多跑 4 件');
+        expect(replyText()).toContain('重启后未开始的排队任务不保留');
+    });
+
+    it('排队中的任务轮到执行时，板面那一行切到真实路径并变成进行中', async () => {
+        bubaoCreateTaskMock.mockResolvedValue({
+            project_path: 'bubao-queue-7',
+            status: 'queued',
+            name: '安排周报',
+            queue_position: 1,
+            queue_limit: 1,
+        });
+        const captured: Record<string, (...args: unknown[]) => void> = {};
+        eventsOnMock.mockImplementation((...args: unknown[]) => {
+            const [name, cb] = args;
+            if (typeof name === 'string' && typeof cb === 'function') {
+                captured[name] = cb as (...args: unknown[]) => void;
+            }
+            return vi.fn();
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('安排周报');
+        const row = await taskByGoal('安排周报');
+        expect(row).toHaveAttribute('data-status', '排队中');
+        expect(captured[EVENT_BUBAO_QUEUE_UPDATE]).toBeTruthy();
+        act(() => {
+            captured[EVENT_BUBAO_QUEUE_UPDATE]?.({
+                queue_id: 'bubao-queue-7',
+                project_path: 'D:/work/tasks/made',
+                name: '安排周报',
+                status: 'running',
+                provider: 'MaClaw官方',
+                model: 'test-model',
+            });
+        });
+        await waitFor(() => {
+            const updated = screen.getAllByTestId('bubao-task').find((item) => item.getAttribute('data-goal') === '安排周报');
+            expect(updated).toHaveAttribute('data-status', '进行中');
+            expect(updated).toHaveAttribute('data-project-path', 'D:/work/tasks/made');
+        });
     });
 
     it('查不到任务状态时，宿主那句留在屏幕上', async () => {

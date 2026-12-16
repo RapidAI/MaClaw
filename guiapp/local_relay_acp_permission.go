@@ -31,6 +31,11 @@ const (
 // refused (never as allowed).
 var localACPPermissionTimeout = 120 * time.Second
 
+// localACPMaxPendingPermissions bounds how many permission dialogs one agent
+// connection can have open at once, so a misbehaving agent cannot flood the
+// person with popups.
+const localACPMaxPendingPermissions = 8
+
 // LocalACPPermissionOption is one selectable answer the agent offered.
 type LocalACPPermissionOption struct {
 	OptionID string `json:"option_id"`
@@ -167,8 +172,21 @@ func (a *App) AnswerLocalACPPermission(id, optionID string, cancelled bool) erro
 		return fmt.Errorf("这个权限请求已经结束（超时或已回答）")
 	}
 	decision := LocalACPPermissionDecision{OptionID: strings.TrimSpace(optionID), Cancelled: cancelled, Reason: "user"}
-	if decision.OptionID == "" && !decision.Cancelled {
-		decision.Cancelled = true
+	if !decision.Cancelled {
+		if decision.OptionID == "" {
+			decision.Cancelled = true
+		} else {
+			valid := false
+			for _, opt := range pending.prompt.Options {
+				if opt.OptionID == decision.OptionID {
+					valid = true
+					break
+				}
+			}
+			if !valid {
+				return fmt.Errorf("选项 %q 不在这个权限请求提供的选项里", decision.OptionID)
+			}
+		}
 	}
 	if decision.Cancelled {
 		decision.OptionID = ""
@@ -313,16 +331,18 @@ func (c *localACPProcessConn) writeAgentJSON(v any) error {
 
 func (c *localACPProcessConn) pumpRead() {
 	reader := bufio.NewReaderSize(c.proc.stdout, 32*1024)
+	defer func() {
+		_ = c.outW.CloseWithError(io.EOF)
+		go c.Close()
+	}()
 	for {
 		line, err := readLocalACPLine(reader, localrelay.MaxLine)
 		if len(line) > 0 {
 			if !c.handleAgentLine(line) {
-				_ = c.outW.CloseWithError(io.EOF)
 				return
 			}
 		}
 		if err != nil {
-			_ = c.outW.CloseWithError(io.EOF)
 			return
 		}
 	}
@@ -366,8 +386,7 @@ func (c *localACPProcessConn) handleAgentLine(line []byte) bool {
 		_ = json.Unmarshal(raw, &method)
 	}
 	if method == "session/request_permission" {
-		c.handlePermissionRequest(msg)
-		return true
+		return c.handlePermissionRequest(msg)
 	}
 	if err := c.writeCloudLine(line); err != nil {
 		return false
@@ -384,20 +403,20 @@ func (c *localACPProcessConn) failClosed(cause error) {
 	}()
 }
 
-func (c *localACPProcessConn) handlePermissionRequest(msg map[string]json.RawMessage) {
+func (c *localACPProcessConn) handlePermissionRequest(msg map[string]json.RawMessage) bool {
 	rawID, hasID := msg["id"]
 	rawID = bytes.TrimSpace(rawID)
 	if !hasID || len(rawID) == 0 || bytes.Equal(rawID, []byte("null")) {
 		c.audit("acp_permission", "session/request_permission", "denied", "权限请求缺少 JSON-RPC id")
 		c.failClosed(errors.New("本地 ACP 目标发送了没有 id 的权限请求"))
-		return
+		return false
 	}
 	var params map[string]any
 	if raw, ok := msg["params"]; ok && len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, &params); err != nil {
 			c.audit("acp_permission", "session/request_permission", "denied", "权限请求参数无法解析")
 			c.failClosed(errors.New("本地 ACP 目标的权限请求参数无法解析"))
-			return
+			return false
 		}
 	}
 	sessionID := localACPAnyString(params["sessionId"])
@@ -443,8 +462,9 @@ func (c *localACPProcessConn) handlePermissionRequest(msg map[string]json.RawMes
 		c.audit("acp_permission", toolName, "denied", "权限请求没有提供可选项")
 		if err := c.writeAgentJSON(localACPPermissionResultMessage(rawID, "", true)); err != nil {
 			c.failClosed(err)
+			return false
 		}
-		return
+		return true
 	}
 
 	// Duplicate (sessionId, toolCallId) requests while one question is open
@@ -459,7 +479,16 @@ func (c *localACPProcessConn) handlePermissionRequest(msg map[string]json.RawMes
 	if existing, ok := c.pending[key]; ok {
 		existing.ids = append(existing.ids, append(json.RawMessage(nil), rawID...))
 		c.permMu.Unlock()
-		return
+		return true
+	}
+	if len(c.pending) >= localACPMaxPendingPermissions {
+		c.permMu.Unlock()
+		c.audit("acp_permission", toolName, "denied", "同时等待的权限请求过多")
+		if err := c.writeAgentJSON(localACPPermissionResultMessage(rawID, "", true)); err != nil {
+			c.failClosed(err)
+			return false
+		}
+		return true
 	}
 	c.permMu.Unlock()
 
@@ -474,8 +503,9 @@ func (c *localACPProcessConn) handlePermissionRequest(msg map[string]json.RawMes
 		c.audit("acp_permission", toolName, result, errText)
 		if err := c.writeAgentJSON(localACPPermissionResultMessage(rawID, optionID, optionID == "")); err != nil {
 			c.failClosed(err)
+			return false
 		}
-		return
+		return true
 	}
 
 	prompt := LocalACPPermissionPrompt{
@@ -517,6 +547,7 @@ func (c *localACPProcessConn) handlePermissionRequest(msg map[string]json.RawMes
 		decision := ask(ctx, prompt)
 		c.resolvePermission(key, decision)
 	}()
+	return true
 }
 
 func (c *localACPProcessConn) resolvePermission(key string, decision LocalACPPermissionDecision) {
@@ -530,26 +561,27 @@ func (c *localACPProcessConn) resolvePermission(key string, decision LocalACPPer
 		return
 	}
 	optionID := ""
-	selectedKind := ""
 	allow := false
 	if !decision.Cancelled && decision.OptionID != "" {
 		for _, opt := range entry.prompt.Options {
-			if opt.OptionID == decision.OptionID {
-				optionID = opt.OptionID
-				selectedKind = strings.ToLower(opt.Kind)
-				break
+			if opt.OptionID != decision.OptionID {
+				continue
 			}
+			kind := strings.ToLower(strings.TrimSpace(opt.Kind))
+			switch {
+			case kind == acpagent.PermissionAllowOnce || kind == acpagent.PermissionAllowAlways || strings.HasPrefix(kind, "allow"):
+				optionID = opt.OptionID
+				allow = true
+			case strings.HasPrefix(kind, "reject"):
+				optionID = opt.OptionID
+			}
+			break
 		}
 	}
 	if optionID == "" {
 		if reject := localACPChooseRejectOption(entry.prompt.Options); reject != "" {
 			optionID = reject
 		}
-	}
-	if !decision.Cancelled && optionID != "" && !strings.HasPrefix(selectedKind, "reject") && selectedKind != "" {
-		allow = true
-	} else if !decision.Cancelled && optionID != "" && selectedKind == "" {
-		allow = true
 	}
 	result := "deny"
 	if allow {
@@ -562,6 +594,7 @@ func (c *localACPProcessConn) resolvePermission(key string, decision LocalACPPer
 	}
 	for _, id := range entry.ids {
 		if err := c.writeAgentJSON(localACPPermissionResultMessage(id, optionID, optionID == "")); err != nil {
+			c.failClosed(err)
 			break
 		}
 	}
@@ -729,9 +762,14 @@ func (c *localACPProcessConn) handleCloudLine(line []byte) error {
 
 func (c *localACPProcessConn) checkSessionNew(msg map[string]json.RawMessage, line []byte) ([]byte, error) {
 	rawID := bytes.TrimSpace(msg["id"])
-	var params map[string]json.RawMessage
+	params := map[string]json.RawMessage{}
 	if raw, ok := msg["params"]; ok && len(bytes.TrimSpace(raw)) > 0 {
-		_ = json.Unmarshal(raw, &params)
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, fmt.Errorf("无法解析 session/new 参数：%w", err)
+		}
+	}
+	if params == nil {
+		params = map[string]json.RawMessage{}
 	}
 	var cwd string
 	if raw, ok := params["cwd"]; ok {
@@ -779,24 +817,43 @@ func localRelayCwdAllowed(cwd string, roots []string) bool {
 	if cwd == "" || !filepath.IsAbs(cwd) {
 		return false
 	}
-	clean := filepath.Clean(cwd)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		clean = resolved
-	}
+	clean := resolveLocalPathSymlinks(filepath.Clean(cwd))
 	for _, root := range roots {
 		root = strings.TrimSpace(root)
 		if root == "" || !filepath.IsAbs(root) {
 			continue
 		}
-		rootClean := filepath.Clean(root)
-		if resolved, err := filepath.EvalSymlinks(rootClean); err == nil {
-			rootClean = resolved
-		}
+		rootClean := resolveLocalPathSymlinks(filepath.Clean(root))
 		if localPathWithinRoot(clean, rootClean) {
 			return true
 		}
 	}
 	return false
+}
+
+// resolveLocalPathSymlinks resolves symlinks/junctions as far as the path
+// exists, then rejoins the not-yet-existing tail. Resolving only the full
+// path would keep a lexical path whose parent is a symlink escaping a root.
+func resolveLocalPathSymlinks(p string) string {
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(resolved)
+	}
+	tail := []string{}
+	cur := p
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err != nil {
+			continue
+		}
+		parts := append([]string{resolved}, tail...)
+		return filepath.Clean(filepath.Join(parts...))
+	}
 }
 
 func localPathWithinRoot(candidate, root string) bool {
@@ -827,18 +884,20 @@ func (c *localACPProcessConn) Close() error {
 	c.closing.Do(func() {
 		close(c.closed)
 		c.cancel()
+		// Close the pipe writer before taking outMu: a writer blocked on
+		// outW.Write holds outMu, and closing the writer unblocks it.
+		_ = c.outW.CloseWithError(io.EOF)
 		c.outMu.Lock()
 		c.rawOut = true
-		_ = c.outW.CloseWithError(io.EOF)
 		c.outMu.Unlock()
 		_ = c.outR.Close()
 		c.permMu.Lock()
 		c.pending = map[string]*localACPPendingPermission{}
 		c.permMu.Unlock()
+		_ = c.proc.Close()
 		if c.release != nil {
 			c.release()
 		}
-		_ = c.proc.Close()
 	})
 	return nil
 }

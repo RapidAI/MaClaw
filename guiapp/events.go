@@ -136,6 +136,11 @@ const (
 	// a task that finishes while the workbench is closed is still reported.
 	EventBubaoTaskStatus = "bubao:task-status"
 
+	// EventBubaoQueueUpdate reports a queued task (P2-1) being promoted to a
+	// real task (synthetic path -> real path) or cancelled/failed while it
+	// waits. Payload: {queue_id, project_path, name, status, ...}.
+	EventBubaoQueueUpdate = "bubao:queue-update"
+
 	// EventBubaoProfileBriefing carries the card 布宝 made at startup: the
 	// read of the operator's projects and the things it proposes out of it.
 	// The backend posts it whether or not the workbench is open, so a card
