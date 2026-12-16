@@ -428,6 +428,14 @@ func (a *App) localACPTargetAvailability(t LocalACPTarget) (bool, string) {
 	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
 		return false, "目标程序不存在"
 	}
+	if cwd := strings.TrimSpace(t.Cwd); cwd != "" {
+		if !filepath.IsAbs(cwd) {
+			return false, "工作目录必须是绝对路径"
+		}
+		if dirInfo, statErr := os.Stat(cwd); statErr != nil || !dirInfo.IsDir() {
+			return false, "工作目录不存在"
+		}
+	}
 	return true, ""
 }
 
@@ -576,41 +584,107 @@ func probeLocalACPTarget(ctx context.Context, command string, args []string, cwd
 		line []byte
 		err  error
 	}
-	ch := make(chan readResult, 1)
+	ch := make(chan readResult, 16)
+	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		line, rerr := bufio.NewReader(proc.stdout).ReadBytes('\n')
-		ch <- readResult{line: line, err: rerr}
-	}()
-	select {
-	case <-probeCtx.Done():
-		return nil, errors.New("握手测试超时（60s）：目标没有响应 initialize")
-	case res := <-ch:
-		if res.err != nil && len(res.line) == 0 {
-			detail := strings.TrimSpace(proc.stderrText())
-			if detail != "" {
-				return nil, fmt.Errorf("握手失败：目标已退出（%v）：%s", res.err, clipLocalRelayText(detail, 400))
+		reader := bufio.NewReaderSize(proc.stdout, 32*1024)
+		for {
+			line, rerr := readLocalACPLine(reader, localrelay.MaxLine)
+			select {
+			case ch <- readResult{line: line, err: rerr}:
+			case <-done:
+				return
 			}
-			return nil, fmt.Errorf("握手失败：目标已退出（%v）", res.err)
+			if rerr != nil {
+				return
+			}
 		}
-		var msg map[string]json.RawMessage
-		if err := json.Unmarshal(res.line, &msg); err != nil {
-			return nil, fmt.Errorf("握手失败：目标输出不是 JSON：%s", clipLocalRelayText(string(res.line), 200))
+	}()
+	noise := ""
+	noiseDetail := func() string {
+		parts := []string{}
+		if strings.TrimSpace(noise) != "" {
+			parts = append(parts, "目标输出不是 JSON："+clipLocalRelayText(noise, 200))
 		}
-		if errRaw, ok := msg["error"]; ok && len(bytesTrimSpace(errRaw)) > 0 && string(bytesTrimSpace(errRaw)) != "null" {
-			return nil, fmt.Errorf("握手失败：目标返回错误：%s", clipLocalRelayText(string(errRaw), 300))
+		if detail := strings.TrimSpace(proc.stderrText()); detail != "" {
+			parts = append(parts, "目标错误输出："+clipLocalRelayText(detail, 400))
 		}
-		var result map[string]any
-		if raw, ok := msg["result"]; !ok || json.Unmarshal(raw, &result) != nil {
-			return nil, fmt.Errorf("握手失败：响应缺少 result：%s", clipLocalRelayText(string(res.line), 200))
+		return strings.Join(parts, "；")
+	}
+	for {
+		select {
+		case <-probeCtx.Done():
+			msg := "握手测试超时（60s）：目标没有响应 initialize"
+			if detail := noiseDetail(); detail != "" {
+				msg += "（" + detail + "）"
+			}
+			return nil, errors.New(msg)
+		case res := <-ch:
+			trimmed := bytesTrimSpace(res.line)
+			if len(trimmed) == 0 {
+				if res.err != nil {
+					detail := noiseDetail()
+					if detail != "" {
+						return nil, fmt.Errorf("握手失败：目标已退出（%v）：%s", res.err, detail)
+					}
+					return nil, fmt.Errorf("握手失败：目标已退出（%v）", res.err)
+				}
+				continue
+			}
+			var msg map[string]json.RawMessage
+			if err := json.Unmarshal(trimmed, &msg); err != nil {
+				// Some agents print warnings on stdout before the protocol
+				// answer. Keep the last line for diagnostics and keep reading.
+				noise = string(trimmed)
+				if res.err != nil {
+					detail := noiseDetail()
+					if detail != "" {
+						return nil, fmt.Errorf("握手失败：目标已退出（%v）：%s", res.err, detail)
+					}
+					return nil, fmt.Errorf("握手失败：目标已退出（%v）", res.err)
+				}
+				continue
+			}
+			if _, isMethod := msg["method"]; isMethod {
+				// A notification (or a reverse request) from the agent, not
+				// the response to our initialize request.
+				if res.err != nil {
+					detail := noiseDetail()
+					if detail != "" {
+						return nil, fmt.Errorf("握手失败：目标已退出（%v）：%s", res.err, detail)
+					}
+					return nil, fmt.Errorf("握手失败：目标已退出（%v）", res.err)
+				}
+				continue
+			}
+			if idRaw, ok := msg["id"]; !ok || strings.TrimSpace(string(idRaw)) != "1" {
+				// A response to something else: not our answer.
+				if res.err != nil {
+					detail := noiseDetail()
+					if detail != "" {
+						return nil, fmt.Errorf("握手失败：目标已退出（%v）：%s", res.err, detail)
+					}
+					return nil, fmt.Errorf("握手失败：目标已退出（%v）", res.err)
+				}
+				continue
+			}
+			if errRaw, ok := msg["error"]; ok && len(bytesTrimSpace(errRaw)) > 0 && string(bytesTrimSpace(errRaw)) != "null" {
+				return nil, fmt.Errorf("握手失败：目标返回错误：%s", clipLocalRelayText(string(errRaw), 300))
+			}
+			var result map[string]any
+			if raw, ok := msg["result"]; !ok || json.Unmarshal(raw, &result) != nil {
+				return nil, fmt.Errorf("握手失败：响应缺少 result：%s", clipLocalRelayText(string(trimmed), 200))
+			}
+			out := map[string]any{"ok": true}
+			if pv, ok := result["protocolVersion"]; ok {
+				out["protocol_version"] = pv
+			}
+			if caps, ok := result["agentCapabilities"]; ok {
+				out["agent_capabilities"] = caps
+			}
+			return out, nil
 		}
-		out := map[string]any{"ok": true}
-		if pv, ok := result["protocolVersion"]; ok {
-			out["protocol_version"] = pv
-		}
-		if caps, ok := result["agentCapabilities"]; ok {
-			out["agent_capabilities"] = caps
-		}
-		return out, nil
 	}
 }
 

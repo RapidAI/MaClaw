@@ -102,6 +102,9 @@ func TestLocalACPAgentHelperProcess(t *testing.T) {
 		os.Exit(0)
 	}
 
+	if prelude := os.Getenv("LOCAL_ACP_HELPER_PRELUDE"); prelude != "" {
+		fmt.Fprint(os.Stdout, prelude)
+	}
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	pendingPerm := map[string]string{}
@@ -589,6 +592,41 @@ func TestProbeLocalACPTargetHandshake(t *testing.T) {
 	}
 	if pv, ok := res["protocol_version"]; !ok || fmt.Sprint(pv) != "1" {
 		t.Fatalf("probe protocol_version = %v", res["protocol_version"])
+	}
+}
+
+func TestProbeLocalACPTargetToleratesNonJSONPrelude(t *testing.T) {
+	exe := localACPHelperExe(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	env := localACPHelperEnv(map[string]string{"LOCAL_ACP_HELPER_PRELUDE": "warning: not json\n{\"jsonrpc\":\"2.0\",\"method\":\"agent/notice\",\"params\":{}}\n"})
+	res, err := probeLocalACPTarget(ctx, exe, localACPHelperArgs, t.TempDir(), env)
+	if err != nil {
+		t.Fatalf("probeLocalACPTarget with non-JSON prelude: %v", err)
+	}
+	if res["ok"] != true {
+		t.Fatalf("probe result = %+v", res)
+	}
+}
+
+func TestLocalACPTargetAvailabilityChecksCwd(t *testing.T) {
+	exe := filepath.Join(t.TempDir(), "fake-agent.exe")
+	if err := os.WriteFile(exe, []byte("stub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{}
+	ok, detail := app.localACPTargetAvailability(LocalACPTarget{
+		ID: "agent", Kind: "stdio", Enabled: true, Command: exe,
+		Cwd: filepath.Join(t.TempDir(), "missing-cwd"),
+	})
+	if ok || !strings.Contains(detail, "工作目录") {
+		t.Fatalf("missing cwd availability = %v %q, want unavailable naming the working directory", ok, detail)
+	}
+	ok, detail = app.localACPTargetAvailability(LocalACPTarget{
+		ID: "agent", Kind: "stdio", Enabled: true, Command: exe, Cwd: t.TempDir(),
+	})
+	if !ok {
+		t.Fatalf("valid cwd availability = false: %s", detail)
 	}
 }
 

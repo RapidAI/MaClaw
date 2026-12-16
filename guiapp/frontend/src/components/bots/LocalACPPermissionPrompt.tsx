@@ -44,7 +44,10 @@ export function LocalACPPermissionPrompt({ lang }: { lang: string }) {
         };
         GetPendingLocalACPPermissions().then((list: any) => (list || []).forEach(add)).catch(() => {});
         const offAsk = EventsOn('local-acp-permission-prompt', add);
-        const offDone = EventsOn('local-acp-permission-prompt-done', (id: string) => setQueue((q) => q.filter((x) => x.id !== id)));
+        const offDone = EventsOn('local-acp-permission-prompt-done', (id: string) => {
+            seen.delete(id);
+            setQueue((q) => q.filter((x) => x.id !== id));
+        });
         return () => { offAsk(); offDone(); };
     }, [seen]);
 
@@ -61,8 +64,12 @@ export function LocalACPPermissionPrompt({ lang }: { lang: string }) {
     const target = (p.target_name || p.target_id || 'ACP').trim();
     const who = (p.bot_name || '').trim() || 'MBot';
     const tool = (p.tool_name || '').trim();
-    const left = Math.max(0, Math.ceil(((seen.get(p.id) || now) + (p.seconds || 120) * 1000 - now) / 1000));
+    const seconds = p.seconds || 120;
+    const createdMs = p.created_at ? Date.parse(p.created_at) : NaN;
+    const deadline = (Number.isFinite(createdMs) ? createdMs : (seen.get(p.id) || now)) + seconds * 1000;
+    const left = Math.max(0, Math.ceil((deadline - now) / 1000));
     const answer = (optionID: string, cancelled: boolean) => {
+        seen.delete(p.id);
         setQueue((q) => q.filter((x) => x.id !== p.id));
         void AnswerLocalACPPermission(p.id, optionID, cancelled).catch(() => {});
     };

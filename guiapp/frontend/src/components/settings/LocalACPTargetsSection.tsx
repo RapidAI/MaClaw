@@ -239,7 +239,7 @@ export function LocalACPTargetsSection({ lang }: Props) {
             {error ? <div className="settings-error" role="alert">{error}</div> : null}
             {notice ? <div className="settings-help-text" role="status">{notice}</div> : null}
             {targets.map((d, index) => {
-                const key = (d.id || ('row-' + index)) + '-' + index;
+                const key = 'local-acp-row-' + index;
                 return (
                     <div className="prog-tools__card" key={key} data-testid={'local-acp-target-' + (d.id || index)}>
                         <div className="prog-tools__field">

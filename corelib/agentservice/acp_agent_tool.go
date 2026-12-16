@@ -125,6 +125,9 @@ func (c *coreAgentCallbacks) executeACPAgent(args map[string]interface{}) string
 	result, err := acpagent.RunTask(runCtx, runnerCfg, task)
 	if err != nil {
 		msg := "[acp] 外部 agent 调用失败：" + err.Error()
+		if runCtx.Err() == context.DeadlineExceeded {
+			msg += fmt.Sprintf("（本次委派达到 %d 秒超时上限，任务可能尚未完成；可以让 agent 分段处理，或调整 timeout 后重试）", int(acpAgentTimeout(args).Seconds()))
+		}
 		logACPAgentResult(c, target, err, msg)
 		return msg
 	}

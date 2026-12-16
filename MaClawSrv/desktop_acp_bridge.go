@@ -77,7 +77,11 @@ func desktopACPBridgeDial(ctx context.Context, req agentservice.ACPBridgeRequest
 					msg = "the person's computer refused the local ACP request"
 				}
 			}
-			return reply, &localrelay.Err{Code: reply.Code, Message: msg}
+			code := strings.TrimSpace(reply.Code)
+			if code == "" {
+				code = localrelay.CodeFailed
+			}
+			return reply, &localrelay.Err{Code: code, Message: msg}
 		}
 		if strings.TrimSpace(reply.Token) == "" {
 			return reply, &localrelay.Err{Code: localrelay.CodeFailed, Message: "Hub did not return a local ACP relay grant"}
