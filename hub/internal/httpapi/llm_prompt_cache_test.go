@@ -439,3 +439,22 @@ func TestForwardAuthorizedModelRequestWithCacheCoalescesConcurrentMisses(t *test
 		t.Fatalf("expected no extra upstream calls after cache warmup, hits=%d", upstreamHits.Load())
 	}
 }
+
+func TestPlanHubPromptCacheDegradesKeyErrorToSkip(t *testing.T) {
+	cache := llmcache.New(nil, llmcache.Config{MemoryMaxEntries: 8, MemoryMaxBytes: 1 << 20})
+	body := map[string]any{"messages": []any{map[string]any{"role": "user", "content": "hello"}}}
+	model := &llmservice.AuthorizedModel{Name: "   ", ProviderIDs: []string{"provider-a"}}
+	plan, err := planHubPromptCache(context.Background(), cache, model, body, "auto", defaultHubLLMPromptCacheConfig(), true)
+	if err != nil {
+		t.Fatalf("planHubPromptCache() error = %v, want best-effort degradation", err)
+	}
+	if plan.cacheable || plan.cacheKey != "" || !strings.HasPrefix(plan.reason, "key_error") {
+		t.Fatalf("plan = %#v, want uncacheable key_error plan", plan)
+	}
+	if resp, _, _, _, _, ok, err := getCachedAuthorizedModelResponse(context.Background(), cache, model, body, "auto", defaultHubLLMPromptCacheConfig()); err != nil || ok || len(resp) != 0 {
+		t.Fatalf("getCachedAuthorizedModelResponse = ok:%v err:%v resp:%q, want clean miss", ok, err, resp)
+	}
+	if err := putCachedAuthorizedModelResponse(context.Background(), cache, model, body, "auto", []byte(`{"choices":[]}`), http.StatusOK, "provider-a", nil, corelib.TokenUsageStat{}, defaultHubLLMPromptCacheConfig()); err != nil {
+		t.Fatalf("putCachedAuthorizedModelResponse() error = %v", err)
+	}
+}

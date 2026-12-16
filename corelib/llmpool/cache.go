@@ -173,11 +173,15 @@ func (c *Cache) Purge(ctx context.Context) (int64, error) {
 
 // DeleteExpired removes expired entries from both layers.
 func (c *Cache) DeleteExpired(ctx context.Context, now time.Time) (int64, error) {
-	c.deleteExpiredMemory(now)
+	memoryCount := c.deleteExpiredMemory(now)
 	if c.repo == nil {
-		return 0, nil
+		return memoryCount, nil
 	}
-	return c.repo.DeleteExpired(ctx, now)
+	diskCount, err := c.repo.DeleteExpired(ctx, now)
+	if err != nil {
+		return memoryCount, err
+	}
+	return memoryCount + diskCount, nil
 }
 
 // TrimDiskToBytes trims the persistent layer to maxBytes.
@@ -302,17 +306,20 @@ func (c *Cache) deleteMemory(cacheKey string) {
 	}
 }
 
-func (c *Cache) deleteExpiredMemory(now time.Time) {
+func (c *Cache) deleteExpiredMemory(now time.Time) int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	var removed int64
 	for elem := c.ll.Back(); elem != nil; {
 		prev := elem.Prev()
 		item := elem.Value.(*memoryCacheEntry)
 		if cacheEntryExpired(item.entry, now) {
 			c.removeElement(elem)
+			removed++
 		}
 		elem = prev
 	}
+	return removed
 }
 
 func (c *Cache) removeElement(elem *list.Element) {

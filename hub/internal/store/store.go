@@ -1002,6 +1002,8 @@ type LLMPromptCacheRepository interface {
 	Purge(ctx context.Context) (int64, error)
 	DeleteExpired(ctx context.Context, now time.Time) (int64, error)
 	TrimToBytes(ctx context.Context, maxBytes int64) (int64, error)
+	// ListRecent returns entry metadata only; Payload is left nil so list
+	// endpoints do not read response bodies. Callers that need the payload use Get.
 	ListRecent(ctx context.Context, limit int) ([]*LLMPromptCacheEntry, error)
 	Stats(ctx context.Context, now time.Time) (*LLMPromptCacheStats, error)
 }

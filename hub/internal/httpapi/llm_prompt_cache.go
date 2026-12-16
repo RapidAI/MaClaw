@@ -321,10 +321,13 @@ func planHubPromptCache(ctx context.Context, cache llmPromptCacheStore, model *l
 	}
 	reason, cacheable := llmPromptCacheDecision(body, cfg)
 	plan := hubPromptCachePlan{cacheable: cacheable, reason: reason}
-	if recordMetrics {
-		recordLLMPromptCacheDecisionForTenant(ctx, reason, cacheable)
+	recordDecision := func(decisionReason string, decisionCacheable bool) {
+		if recordMetrics {
+			recordLLMPromptCacheDecisionForTenant(ctx, decisionReason, decisionCacheable)
+		}
 	}
 	if !cacheable {
+		recordDecision(reason, false)
 		return plan, nil
 	}
 	if model == nil {
@@ -334,11 +337,17 @@ func planHubPromptCache(ctx context.Context, cache llmPromptCacheStore, model *l
 	normalizedBody := corelib.NormalizeLLMPromptCacheBody(body, opts)
 	cacheKey, inputHash, err := corelib.LLMPromptCacheKeyFromNormalized(model.Name, externalModel, normalizedBody, opts)
 	if err != nil {
-		return plan, err
+		// Cache planning is best-effort: a key derivation failure degrades to
+		// an uncacheable plan instead of failing the upstream LLM request.
+		plan.cacheable = false
+		plan.reason = "key_error:" + err.Error()
+		recordDecision(plan.reason, false)
+		return plan, nil
 	}
 	plan.cacheKey = tenantScopedLLMPromptCacheKey(ctx, cacheKey)
 	plan.inputHash = inputHash
 	plan.normalizedBody = normalizedBody
+	recordDecision(reason, true)
 	return plan, nil
 }
 

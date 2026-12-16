@@ -1326,6 +1326,9 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 	// response straight to the streaming adapter, bypassing the compact retry
 	// already used by chat and Anthropic routes. Retry once with a tool-less,
 	// compact history before we begin writing an SSE response.
+	// A compact retry changes the request body; its response must not be stored
+	// under the cache key derived from the original request.
+	retried := false
 	if upResp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(io.LimitReader(upResp.Body, 256*1024))
 		if compactBody, ok := prepareCodeGenCompactChatRetryBody(upURL, normalizedModel, chatBody, upResp.StatusCode, retrySemantics); ok {
@@ -1338,6 +1341,7 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 				upResp = retryResp
 				defer upResp.Body.Close()
 				chatBody = compactBody
+				retried = true
 				if upResp.StatusCode == http.StatusOK {
 					log.Printf("[codegenproxy] openai responses compact retry succeeded id=%s model=%q status=%d content_type=%q",
 						reqID, normalizedModel, upResp.StatusCode, upResp.Header.Get("Content-Type"))
@@ -1353,7 +1357,7 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if stream {
-		s.handleOpenAIResponsesStream(w, upResp, clientModel, reqID, cacheKey, promptCache)
+		s.handleOpenAIResponsesStream(w, upResp, clientModel, reqID, cacheKey, promptCache, !retried)
 		return
 	}
 	respBody, _ := io.ReadAll(io.LimitReader(upResp.Body, 10*1024*1024))
@@ -1373,7 +1377,7 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 	if cacheKey != "" {
 		w.Header().Set("X-Cache", "MISS")
 	}
-	if cacheKey != "" && promptCache != nil {
+	if !retried && cacheKey != "" && promptCache != nil {
 		if stored, reason := s.storePromptCacheChatPayload(r.Context(), promptCache, cacheKey, normalizedModel, respBody, upResp.StatusCode); stored {
 			if cacheFlightLeader {
 				cacheFlightBody = append([]byte(nil), respBody...)
@@ -1400,7 +1404,7 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(responsesBody)
 }
 
-func (s *Server) handleOpenAIResponsesStream(w http.ResponseWriter, upResp *http.Response, model, reqID, cacheKey string, promptCache *llmpool.Cache) {
+func (s *Server) handleOpenAIResponsesStream(w http.ResponseWriter, upResp *http.Response, model, reqID, cacheKey string, promptCache *llmpool.Cache, allowCacheStore bool) {
 	if upResp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(io.LimitReader(upResp.Body, 256*1024))
 		log.Printf("[codegenproxy] openai responses stream upstream error id=%s model=%q status=%d content_type=%q response=%s",
@@ -1694,7 +1698,7 @@ func (s *Server) handleOpenAIResponsesStream(w http.ResponseWriter, upResp *http
 
 	// Store stream-aggregated chat.completion payload for future responses/chat hits.
 	// Tool-call responses are stored for exact-match retries (see storePromptCacheChatPayload).
-	if cacheKey != "" && promptCache != nil && streamErr == nil && payloadErr == nil {
+	if allowCacheStore && cacheKey != "" && promptCache != nil && streamErr == nil && payloadErr == nil {
 		chatPayload := buildChatCompletionFromResponsesStream(model, outputText, streamUsage, toolOrder, toolCalls)
 		if stored, reason := s.storePromptCacheChatPayload(context.Background(), promptCache, cacheKey, model, chatPayload, http.StatusOK); stored {
 			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "responses", Outcome: "store", Streaming: true})

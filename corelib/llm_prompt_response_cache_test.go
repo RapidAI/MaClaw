@@ -1,6 +1,7 @@
 package corelib
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -589,6 +590,24 @@ func TestLLMPromptResponseCacheEmptyDirIsMemoryOnly(t *testing.T) {
 	}
 	if _, ok := cache.Get(key, cfg); ok {
 		t.Fatalf("deleted key should be a miss")
+	}
+}
+
+func TestLLMPromptResponseCacheSetRejectsOversizedBody(t *testing.T) {
+	cfg := DefaultLLMPromptCacheConfig().WithDefaults()
+	cfg.MemoryMaxBytes = int64(DefaultLLMPromptCacheMaxResponseBytes) * 4
+	cfg.DiskMaxBytes = int64(DefaultLLMPromptCacheMaxResponseBytes) * 4
+	cache := NewLLMPromptResponseCache(t.TempDir())
+	oversized := bytes.Repeat([]byte("x"), DefaultLLMPromptCacheMaxResponseBytes+1)
+	if cache.Set("llm_resp_oversized", oversized, cfg) {
+		t.Fatal("Set accepted a body over DefaultLLMPromptCacheMaxResponseBytes")
+	}
+	if _, ok := cache.Get("llm_resp_oversized", cfg); ok {
+		t.Fatal("oversized body became readable after rejected Set")
+	}
+	atLimit := bytes.Repeat([]byte("y"), DefaultLLMPromptCacheMaxResponseBytes)
+	if !cache.Set("llm_resp_at_limit", atLimit, cfg) {
+		t.Fatal("Set rejected a body at DefaultLLMPromptCacheMaxResponseBytes")
 	}
 }
 

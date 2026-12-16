@@ -12,6 +12,7 @@ type fakeCacheRepo struct {
 	deleted  []string
 	trimmed  int64
 	putCalls int
+	expired  int64
 }
 
 func (f *fakeCacheRepo) Get(_ context.Context, cacheKey string) (*CacheEntry, error) {
@@ -45,7 +46,7 @@ func (f *fakeCacheRepo) Purge(context.Context) (int64, error) {
 }
 
 func (f *fakeCacheRepo) DeleteExpired(context.Context, time.Time) (int64, error) {
-	return 0, nil
+	return f.expired, nil
 }
 
 func (f *fakeCacheRepo) TrimToBytes(_ context.Context, maxBytes int64) (int64, error) {
@@ -120,5 +121,33 @@ func TestCachePurgeMatchingAndTrimDiskToBytes(t *testing.T) {
 	}
 	if repo.trimmed != 4096 {
 		t.Fatalf("trimmed = %d, want 4096", repo.trimmed)
+	}
+}
+
+func TestCacheDeleteExpiredCountsBothLayers(t *testing.T) {
+	now := time.Now().UTC()
+	expires := now.Add(time.Second)
+	repo := &fakeCacheRepo{items: map[string]*CacheEntry{}, expired: 3}
+	cache := NewCache(repo, CacheConfig{MemoryMaxEntries: 8, MemoryMaxBytes: 1024})
+	for _, key := range []string{"a", "b"} {
+		if err := cache.Put(context.Background(), &CacheEntry{CacheKey: key, Payload: []byte("x"), ExpiresAt: &expires}); err != nil {
+			t.Fatalf("Put(%s): %v", key, err)
+		}
+	}
+	deleted, err := cache.DeleteExpired(context.Background(), now.Add(2*time.Second))
+	if err != nil {
+		t.Fatalf("DeleteExpired: %v", err)
+	}
+	if deleted != 5 {
+		t.Fatalf("DeleteExpired = %d, want 5 (2 memory + 3 disk)", deleted)
+	}
+
+	memoryOnly := NewCache(nil, CacheConfig{MemoryMaxEntries: 8, MemoryMaxBytes: 1024})
+	if err := memoryOnly.Put(context.Background(), &CacheEntry{CacheKey: "m", Payload: []byte("x"), ExpiresAt: &expires}); err != nil {
+		t.Fatalf("Put(m): %v", err)
+	}
+	deleted, err = memoryOnly.DeleteExpired(context.Background(), now.Add(2*time.Second))
+	if err != nil || deleted != 1 {
+		t.Fatalf("memory-only DeleteExpired = %d/%v, want 1/nil", deleted, err)
 	}
 }

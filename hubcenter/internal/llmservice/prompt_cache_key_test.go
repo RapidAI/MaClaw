@@ -189,3 +189,18 @@ func TestHandleProxyRequestDropsInvalidCachedPayload(t *testing.T) {
 		t.Fatalf("upstream hits = %d, want 2", got)
 	}
 }
+
+func TestProxyRequestStreamingSurvivesStreamFieldRemoval(t *testing.T) {
+	req := &ProxyRequest{Body: map[string]any{"stream": true}}
+	if !proxyRequestStreaming(req) {
+		t.Fatal("proxyRequestStreaming() = false before strip")
+	}
+	req.requestedStream = req.Body["stream"].(bool)
+	delete(req.Body, "stream")
+	if !proxyRequestStreaming(req) {
+		t.Fatal("proxyRequestStreaming() = false after HandleProxyRequest strips stream")
+	}
+	if proxyRequestStreaming(&ProxyRequest{Body: map[string]any{}}) {
+		t.Fatal("proxyRequestStreaming() = true without a stream flag")
+	}
+}

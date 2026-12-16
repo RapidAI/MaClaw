@@ -186,6 +186,75 @@ request="..." key=... stream=... bytes=... reason=...
 6. **租户缓存键日志**：`tenant:<id>:llm_resp_<hash>` 形式的键保留前缀与尾部哈希，
    避免此前截断到 16 字节后无法区分不同条目。
 
+### 5.3 第三轮复审（重试缓存与列表查询）
+
+1. **CodegenProxy `/responses` 压缩重试不缓存**：`handleOpenAIResponses` 在压缩重试
+   替换请求体后置 `retried = true`，非流式写缓存条件增加 `!retried`，流式通过
+   `allowCacheStore=false` 禁止把重试结果写入原始请求键。此前重试成功后会把压缩
+   请求的响应存到原始请求的 `cacheKey` 下，后续相同原始请求会命中错误回答。
+2. **Hub 缓存列表不再读取 payload**：`llmPromptCacheRepo.ListRecent` 的 SELECT 去掉
+   `payload` 列，`ListRecent` 只返回元数据（`Payload` 为 nil）；管理端 entries 列表
+   仍只需元数据，完整响应通过 `Get` 获取，避免单次列表读取最多 100×2MB 的 BLOB。
+
+本轮新增测试：
+
+- `corelib/codegenproxy/responses_retry_cache_test.go`：
+  `TestOpenAIResponsesCompactRetryDoesNotStorePromptCache`（覆盖非流式与流式，
+  重复请求均 MISS 且每次触发一次压缩重试）
+- `hub/internal/store/sqlite/llm_prompt_cache_list_test.go`：
+  `TestLLMPromptCacheRepositoryListRecentOmitsPayload`
+
+本轮验证（全部通过）：
+
+- `go test ./corelib/codegenproxy -count=1 -timeout 10m`
+- `go test ./hub/internal/store/sqlite -count=1 -timeout 10m`
+- `go test ./hub/internal/llmcache -count=1 -timeout 5m`
+- `go test ./hub/internal/httpapi -run 'TestLLMPromptCache|TestPromptCache|TestHubLLMPromptCache|TestGetHubLLMPromptCache' -count=1 -timeout 15m`
+
+### 5.4 第四轮修复（管理端只读、计数、大小上限与降级）
+
+1. **Hub 管理端详情不再伪造命中**：新增可选的 `llmPromptCacheRepo.Peek`（读取条目但不更新
+   `hit_count` / `accessed_at`，仍会清理已过期条目），`GetHubLLMPromptCacheEntryHandler`
+   优先使用 `Peek`，兼容未实现该方法的仓库回退到 `Get`。
+2. **`llmpool.Cache.DeleteExpired` 返回两层合计删除数**：`deleteExpiredMemory` 返回内存层
+   删除数量，`DeleteExpired` 在接入仓库时返回内存数 + 磁盘数，未接入仓库时返回内存数，
+   与 `Purge` 语义一致。
+3. **本地响应缓存执行单条目 2MB 上限**：`LLMPromptResponseCache.Set` 拒绝超过
+   `DefaultLLMPromptCacheMaxResponseBytes` 的响应；本地非流式/流式路径在存储前也检查
+   大小并记录 `store_too_large` / `store_skipped`，避免 2MB 以上响应占用默认 8MB/64MB 配额。
+4. **Hub 缓存计划错误降级**：`planHubPromptCache` 在缓存键派生失败时返回
+   `cacheable=false`（`reason=key_error:...`）而不是向调用方返回错误，保证缓存故障不会
+   让上游 LLM 请求失败；指标按 bypass 计数。
+5. **HubCenter 缓存日志保留流式标记**：`ProxyRequest` 在剥离 `stream` 字段前记录
+   `requestedStream`，`logHubCenterPromptCacheEvent` 通过 `proxyRequestStreaming` 读取该
+   字段并兼容请求体标记，日志 `stream=` 不再恒为 false。
+6. **Hub 管理端租户列表避免饥饿**：`llmPromptCacheRepo.ListRecentForTenant` 在 SQL 中按
+   `tenant:<id>:` 前缀范围（默认租户用 `NOT LIKE 'tenant:%'`）查询最近条目，
+   `GetHubLLMPromptCacheEntriesHandler` 对租户管理员或有 `tenant_id` 筛选的全局管理员
+   优先调用该方法，避免繁忙租户占满固定 100 条窗口挤掉其他租户条目。
+
+本轮新增测试：
+
+- `corelib/llmpool/cache_test.go`：`TestCacheDeleteExpiredCountsBothLayers`
+- `corelib/llm_prompt_response_cache_test.go`：`TestLLMPromptResponseCacheSetRejectsOversizedBody`
+- `guiapp/local_llm_cache_test.go`：`TestLocalLLMCacheSkipsOversizedResponse`
+- `hub/internal/store/sqlite/llm_prompt_cache_repo_test.go`：
+  `TestLLMPromptCacheRepositoryPeekDoesNotMutateStats`、`TestLLMPromptCacheRepositoryListRecentForTenant`
+- `hub/internal/httpapi/hub_llm_handlers_test.go`：详情测试补充统计不变断言、
+  `TestGetHubLLMPromptCacheEntriesHandlerTenantListNotStarved`
+- `hub/internal/httpapi/llm_prompt_cache_test.go`：`TestPlanHubPromptCacheDegradesKeyErrorToSkip`
+- `hubcenter/internal/llmservice/prompt_cache_key_test.go`：`TestProxyRequestStreamingSurvivesStreamFieldRemoval`
+
+本轮验证（全部通过）：
+
+- `go test ./corelib/llmpool -run "TestCache" -count=1 -timeout 5m`
+- `go test ./corelib -run "TestLLMPromptCache|TestLLMPromptResponseCache" -count=1 -timeout 10m`
+- `go test ./hub/internal/store/sqlite -run "TestLLMPromptCacheRepository" -count=1 -timeout 10m`
+- `go test ./hubcenter/internal/llmservice -run "TestProxyRequestStreaming|TestHandleProxyRequest|TestBuildServiceGroupCacheKey" -count=1 -timeout 10m`
+- `go test ./hub/internal/httpapi -run "TestPlanHubPromptCache|TestGetHubLLMPromptCache|TestLLMPromptCache|TestPromptCache|TestHubLLMPromptCache" -count=1 -timeout 15m`
+- `go test ./guiapp -run "TestLocalLLMCache" -count=1 -timeout 20m`
+- `git diff --check` 无输出
+
 ## 6. 验证记录
 
 已执行并通过：

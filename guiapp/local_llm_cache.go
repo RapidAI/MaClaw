@@ -58,6 +58,9 @@ func (a *App) cachedOpenAIRequest(ctx context.Context, cfg corelib.MaclawLLMConf
 		}
 		body, marshalErr := marshalLocalLLMCacheResponse(parsed)
 		if marshalErr == nil {
+			if len(body) > corelib.DefaultLLMPromptCacheMaxResponseBytes {
+				return body, false, nil
+			}
 			return body, true, nil
 		}
 		body, marshalErr = json.Marshal(parsed)
@@ -123,6 +126,9 @@ func (a *App) cachedAnthropicRequest(ctx context.Context, cfg corelib.MaclawLLMC
 		}
 		body, marshalErr := marshalLocalLLMCacheResponse(parsed)
 		if marshalErr == nil {
+			if len(body) > corelib.DefaultLLMPromptCacheMaxResponseBytes {
+				return body, false, nil
+			}
 			return body, true, nil
 		}
 		body, marshalErr = json.Marshal(parsed)
@@ -244,6 +250,10 @@ func (a *App) storeStreamResponse(cfg corelib.MaclawLLMConfig, messages []interf
 	body, err := marshalLocalLLMCacheResponse(resp)
 	if err != nil {
 		logLocalLLMCacheSkip(cfg, "stream", "store_invalid_response:"+err.Error())
+		return
+	}
+	if len(body) > corelib.DefaultLLMPromptCacheMaxResponseBytes {
+		logLocalLLMCacheSkip(cfg, "stream", "store_too_large")
 		return
 	}
 	if a.ensureLocalLLMCache(cacheCfg).Set(key, body, cacheCfg) {

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -547,6 +548,13 @@ func TestGetHubLLMPromptCacheEntryHandlerReturnsStoredDetails(t *testing.T) {
 	if !ok || len(messages) != 1 {
 		t.Fatalf("normalized request messages = %#v", resp.NormalizedRequest["messages"])
 	}
+	items, err := st.LLMPromptCache.ListRecent(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("list recent: %v", err)
+	}
+	if len(items) != 1 || items[0].HitCount != 0 || !items[0].AccessedAt.Equal(items[0].CreatedAt) {
+		t.Fatalf("admin detail read mutated entry stats: %#v", items)
+	}
 }
 
 func TestHubLLMPromptCacheEntryHandlersScopeTenantAdmin(t *testing.T) {
@@ -685,6 +693,55 @@ func TestGetHubLLMPromptCacheEntriesHandlerFiltersTenantAdmin(t *testing.T) {
 	}
 	if len(body.Providers) != 1 || body.Providers[0] != "provider-a" || len(body.Models) != 1 || body.Models[0] != "auto" {
 		t.Fatalf("unexpected metadata: %#v", body)
+	}
+}
+
+func TestGetHubLLMPromptCacheEntriesHandlerTenantListNotStarved(t *testing.T) {
+	provider, err := sqlite.NewProvider(sqlite.Config{DSN: filepath.Join(t.TempDir(), "cache-entries-tenant-starve.db"), WAL: true, BusyTimeoutMS: 5000, MaxReadOpenConns: 2, MaxReadIdleConns: 1, MaxWriteOpenConns: 1, MaxWriteIdleConns: 1})
+	if err != nil {
+		t.Fatalf("new provider: %v", err)
+	}
+	defer provider.Close()
+	if err := sqlite.RunMigrations(provider.Write); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	st := sqlite.NewStore(provider)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := st.LLMPromptCache.Put(ctx, &store.LLMPromptCacheEntry{
+		CacheKey: "tenant:tenant_a:old-a", ProviderID: "provider-a", Model: "auto", Kind: "chat_completion_response",
+		InputHash: "a", Payload: []byte("{}"), PayloadBytes: 2, CreatedAt: now.Add(-2 * time.Hour), AccessedAt: now.Add(-2 * time.Hour),
+	}); err != nil {
+		t.Fatalf("put tenant_a: %v", err)
+	}
+	for i := 0; i < 105; i++ {
+		key := fmt.Sprintf("tenant:tenant_b:busy-%03d", i)
+		accessed := now.Add(time.Duration(i) * time.Second)
+		if err := st.LLMPromptCache.Put(ctx, &store.LLMPromptCacheEntry{
+			CacheKey: key, ProviderID: "provider-b", Model: "gpt-4.1", Kind: "chat_completion_response",
+			InputHash: key, Payload: []byte("{}"), PayloadBytes: 2, CreatedAt: accessed, AccessedAt: accessed,
+		}); err != nil {
+			t.Fatalf("put busy %d: %v", i, err)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/hub_llm_prompt_cache_entries?limit=10", nil)
+	req = req.WithContext(context.WithValue(req.Context(), adminUserContextKey, &store.AdminUser{ID: "adm-a", Scope: "tenant", TenantID: "tenant_a"}))
+	rr := httptest.NewRecorder()
+	GetHubLLMPromptCacheEntriesHandler(st.LLMPromptCache).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Entries []struct {
+			CacheKey string `json:"cache_key"`
+		} `json:"entries"`
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Total != 1 || len(body.Entries) != 1 || body.Entries[0].CacheKey != "tenant:tenant_a:old-a" {
+		t.Fatalf("tenant entries = %#v, want own older entry despite busier tenant", body)
 	}
 }
 

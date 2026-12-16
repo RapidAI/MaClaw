@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -620,5 +621,43 @@ func TestLocalLLMCacheEnabledByDefault(t *testing.T) {
 	}
 	if cacheCfg.TTLSeconds != 1800 || cacheCfg.MemoryMaxEntries != 256 {
 		t.Fatalf("defaults = %+v", cacheCfg)
+	}
+}
+
+func TestLocalLLMCacheSkipsOversizedResponse(t *testing.T) {
+	oversized := strings.Repeat("x", corelib.DefaultLLMPromptCacheMaxResponseBytes+1)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, oversized)
+	}))
+	defer server.Close()
+
+	app := &App{testHomeDir: t.TempDir()}
+	cfg := localLLMCacheTestConfig(t)
+	cfg.Enabled = true
+	if err := app.SaveConfig(corelib.AppConfig{LLMPromptCache: cfg}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	llmCfg := corelib.MaclawLLMConfig{URL: server.URL, Key: "test", Model: "test-model", Protocol: "openai", ProviderName: "local"}
+	messages := []interface{}{map[string]interface{}{"role": "user", "content": "hello"}}
+	for i := 0; i < 2; i++ {
+		resp, err := app.cachedOpenAIRequest(context.Background(), llmCfg, messages, nil, server.Client())
+		if err != nil {
+			t.Fatalf("request %d: %v", i+1, err)
+		}
+		if resp.LocalCacheHit {
+			t.Fatalf("request %d returned LocalCacheHit=true for oversized response", i+1)
+		}
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("upstream calls = %d, want 2 (oversized responses must not be cached)", got)
+	}
+
+	streamResp := &llm.Response{Choices: []llm.Choice{{Message: llm.Message{Role: "assistant", Content: oversized}, FinishReason: "stop"}}}
+	app.storeStreamResponse(llmCfg, messages, nil, streamResp)
+	if _, ok := app.cachedStreamHit(context.Background(), llmCfg, messages, nil, nil); ok {
+		t.Fatal("oversized stream response was cached")
 	}
 }

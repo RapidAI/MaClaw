@@ -11,6 +11,27 @@ import (
 )
 
 func (r *llmPromptCacheRepo) Get(ctx context.Context, cacheKey string) (*store.LLMPromptCacheEntry, error) {
+	entry, err := r.getLLMPromptCacheEntry(ctx, cacheKey)
+	if err != nil || entry == nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	entry.AccessedAt = now
+	entry.HitCount++
+	if err := execWrite(ctx, r.batch, r.db, `UPDATE llm_prompt_cache SET accessed_at = ?, hit_count = hit_count + 1 WHERE cache_key = ?`, now.Format(time.RFC3339), cacheKey); err != nil {
+		return nil, err
+	}
+	return entry, nil
+}
+
+// Peek returns an entry without counting a cache hit or changing its LRU
+// timestamp. Admin inspection paths use it so viewing an entry cannot distort
+// hit statistics or eviction order.
+func (r *llmPromptCacheRepo) Peek(ctx context.Context, cacheKey string) (*store.LLMPromptCacheEntry, error) {
+	return r.getLLMPromptCacheEntry(ctx, cacheKey)
+}
+
+func (r *llmPromptCacheRepo) getLLMPromptCacheEntry(ctx context.Context, cacheKey string) (*store.LLMPromptCacheEntry, error) {
 	row := r.readDB.QueryRowContext(ctx, `SELECT cache_key, provider_id, model, kind, input_hash, payload, payload_bytes, cached_input_tokens, cache_write_tokens, hit_count, created_at, accessed_at, expires_at FROM llm_prompt_cache WHERE cache_key = ?`, cacheKey)
 
 	var (
@@ -52,13 +73,6 @@ func (r *llmPromptCacheRepo) Get(ctx context.Context, cacheKey string) (*store.L
 			_ = r.Delete(ctx, cacheKey)
 			return nil, nil
 		}
-	}
-
-	now := time.Now().UTC()
-	entry.AccessedAt = now
-	entry.HitCount++
-	if err := execWrite(ctx, r.batch, r.db, `UPDATE llm_prompt_cache SET accessed_at = ?, hit_count = hit_count + 1 WHERE cache_key = ?`, now.Format(time.RFC3339), cacheKey); err != nil {
-		return nil, err
 	}
 	return &entry, nil
 }
@@ -255,20 +269,45 @@ func (r *llmPromptCacheRepo) TrimToBytes(ctx context.Context, maxBytes int64) (i
 	return trimmed, nil
 }
 
+const llmPromptCacheMetadataColumns = `cache_key, provider_id, model, kind, input_hash, payload_bytes, cached_input_tokens, cache_write_tokens, hit_count, created_at, accessed_at, expires_at`
+
+// ListRecent returns recent cache metadata without payload bytes; callers that
+// need the stored response body must use Get.
 func (r *llmPromptCacheRepo) ListRecent(ctx context.Context, limit int) ([]*store.LLMPromptCacheEntry, error) {
 	if limit <= 0 {
 		limit = 20
 	}
-	rows, err := r.readDB.QueryContext(ctx, `SELECT cache_key, provider_id, model, kind, input_hash, payload, payload_bytes, cached_input_tokens, cache_write_tokens, hit_count, created_at, accessed_at, expires_at FROM llm_prompt_cache ORDER BY accessed_at DESC, created_at DESC, cache_key DESC LIMIT ?`, limit)
+	return r.queryRecentPromptCacheEntries(ctx, `SELECT `+llmPromptCacheMetadataColumns+` FROM llm_prompt_cache ORDER BY accessed_at DESC, created_at DESC, cache_key DESC LIMIT ?`, limit)
+}
+
+// ListRecentForTenant returns recent metadata within one tenant's key space.
+// Filtering in SQL keeps a busy tenant from crowding another tenant's entries
+// out of the admin list's fixed recent window.
+func (r *llmPromptCacheRepo) ListRecentForTenant(ctx context.Context, tenantID string, limit int) ([]*store.LLMPromptCacheEntry, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" || tenantID == store.DefaultTenantID {
+		return r.queryRecentPromptCacheEntries(ctx, `SELECT `+llmPromptCacheMetadataColumns+` FROM llm_prompt_cache WHERE cache_key NOT LIKE 'tenant:%' ORDER BY accessed_at DESC, created_at DESC, cache_key DESC LIMIT ?`, limit)
+	}
+	prefix := "tenant:" + tenantID + ":"
+	if upper, ok := promptCachePrefixUpperBound(prefix); ok {
+		return r.queryRecentPromptCacheEntries(ctx, `SELECT `+llmPromptCacheMetadataColumns+` FROM llm_prompt_cache WHERE cache_key >= ? AND cache_key < ? ORDER BY accessed_at DESC, created_at DESC, cache_key DESC LIMIT ?`, prefix, upper, limit)
+	}
+	return r.queryRecentPromptCacheEntries(ctx, `SELECT `+llmPromptCacheMetadataColumns+` FROM llm_prompt_cache WHERE cache_key >= ? ORDER BY accessed_at DESC, created_at DESC, cache_key DESC LIMIT ?`, prefix, limit)
+}
+
+func (r *llmPromptCacheRepo) queryRecentPromptCacheEntries(ctx context.Context, query string, args ...any) ([]*store.LLMPromptCacheEntry, error) {
+	rows, err := r.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := make([]*store.LLMPromptCacheEntry, 0, limit)
+	items := make([]*store.LLMPromptCacheEntry, 0, 20)
 	for rows.Next() {
 		var (
 			entry                          store.LLMPromptCacheEntry
-			payload                        []byte
 			createdAt, accessedAt, expires sql.NullString
 		)
 		if err := rows.Scan(
@@ -277,7 +316,6 @@ func (r *llmPromptCacheRepo) ListRecent(ctx context.Context, limit int) ([]*stor
 			&entry.Model,
 			&entry.Kind,
 			&entry.InputHash,
-			&payload,
 			&entry.PayloadBytes,
 			&entry.CachedInputTokens,
 			&entry.CacheWriteTokens,
@@ -288,7 +326,6 @@ func (r *llmPromptCacheRepo) ListRecent(ctx context.Context, limit int) ([]*stor
 		); err != nil {
 			return nil, err
 		}
-		entry.Payload = append([]byte(nil), payload...)
 		if createdAt.Valid {
 			entry.CreatedAt = mustParseTime(createdAt.String)
 		}

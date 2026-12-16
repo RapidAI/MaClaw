@@ -226,7 +226,18 @@ func GetHubLLMPromptCacheEntryHandler(promptCacheSource any) http.HandlerFunc {
 			writeError(w, http.StatusNotFound, "HUB_LLM_PROMPT_CACHE_ENTRY_NOT_FOUND", "cache entry not found")
 			return
 		}
-		entry, err := repo.Get(r.Context(), scopedKey)
+		// Admin detail reads must not count as cache hits or change LRU order.
+		var (
+			entry *store.LLMPromptCacheEntry
+			err   error
+		)
+		if peeker, ok := repo.(interface {
+			Peek(context.Context, string) (*store.LLMPromptCacheEntry, error)
+		}); ok {
+			entry, err = peeker.Peek(r.Context(), scopedKey)
+		} else {
+			entry, err = repo.Get(r.Context(), scopedKey)
+		}
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "HUB_LLM_PROMPT_CACHE_ENTRY_FAILED", err.Error())
 			return
@@ -309,7 +320,25 @@ func GetHubLLMPromptCacheEntriesHandler(promptCacheSource any) http.HandlerFunc 
 				page = n
 			}
 		}
-		items, err := repo.ListRecent(r.Context(), 100)
+		var (
+			items []*store.LLMPromptCacheEntry
+			err   error
+		)
+		if promptCacheTenantScoped(r) {
+			tenantID := promptCacheTenantScope(r)
+			if tenantID == "" {
+				tenantID = store.DefaultTenantID
+			}
+			if lister, ok := repo.(interface {
+				ListRecentForTenant(context.Context, string, int) ([]*store.LLMPromptCacheEntry, error)
+			}); ok {
+				items, err = lister.ListRecentForTenant(r.Context(), tenantID, 100)
+			} else {
+				items, err = repo.ListRecent(r.Context(), 100)
+			}
+		} else {
+			items, err = repo.ListRecent(r.Context(), 100)
+		}
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "HUB_LLM_PROMPT_CACHE_ENTRIES_FAILED", err.Error())
 			return

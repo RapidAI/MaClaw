@@ -124,3 +124,90 @@ func TestLLMPromptCacheRepositoryDelete(t *testing.T) {
 		t.Fatalf("unexpected stats after delete: %#v", stats)
 	}
 }
+
+func TestLLMPromptCacheRepositoryPeekDoesNotMutateStats(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	accessedAt := now.Add(-time.Hour)
+	futureAt := now.Add(time.Hour)
+	entry := &store.LLMPromptCacheEntry{
+		CacheKey: "peek-key", ProviderID: "p", Model: "m", Kind: "metadata", InputHash: "h",
+		Payload: []byte("payload"), HitCount: 2, CreatedAt: accessedAt, AccessedAt: accessedAt, ExpiresAt: &futureAt,
+	}
+	peeker, ok := st.LLMPromptCache.(interface {
+		Peek(context.Context, string) (*store.LLMPromptCacheEntry, error)
+	})
+	if !ok {
+		t.Fatal("LLMPromptCacheRepository does not implement Peek")
+	}
+	if err := st.LLMPromptCache.Put(ctx, entry); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		got, err := peeker.Peek(ctx, entry.CacheKey)
+		if err != nil {
+			t.Fatalf("peek %d: %v", i+1, err)
+		}
+		if got == nil || got.HitCount != 2 || !got.AccessedAt.Equal(accessedAt) || string(got.Payload) != "payload" {
+			t.Fatalf("peek %d = %#v, want unchanged metadata", i+1, got)
+		}
+	}
+	stats, err := st.LLMPromptCache.Stats(ctx, now)
+	if err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	if stats.TotalHits != 2 {
+		t.Fatalf("TotalHits = %d after Peek, want 2", stats.TotalHits)
+	}
+	expiredAt := now.Add(-time.Minute)
+	if err := st.LLMPromptCache.Put(ctx, &store.LLMPromptCacheEntry{
+		CacheKey: "peek-expired", ProviderID: "p", Model: "m", Kind: "metadata", InputHash: "h2",
+		Payload: []byte("old"), ExpiresAt: &expiredAt,
+	}); err != nil {
+		t.Fatalf("put expired: %v", err)
+	}
+	if got, err := peeker.Peek(ctx, "peek-expired"); err != nil || got != nil {
+		t.Fatalf("peek expired = %#v/%v, want nil/nil", got, err)
+	}
+}
+
+func TestLLMPromptCacheRepositoryListRecentForTenant(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	makeEntry := func(key string, accessed time.Time) *store.LLMPromptCacheEntry {
+		return &store.LLMPromptCacheEntry{CacheKey: key, ProviderID: "p", Model: "m", Kind: "metadata", InputHash: key, Payload: []byte("{}"), CreatedAt: accessed, AccessedAt: accessed}
+	}
+	for _, entry := range []*store.LLMPromptCacheEntry{
+		makeEntry("tenant:tenant_a:a", now.Add(-time.Hour)),
+		makeEntry("tenant:tenant_b:b", now),
+		makeEntry("legacy-default", now.Add(-2*time.Hour)),
+	} {
+		if err := st.LLMPromptCache.Put(ctx, entry); err != nil {
+			t.Fatalf("put %s: %v", entry.CacheKey, err)
+		}
+	}
+
+	lister, ok := st.LLMPromptCache.(interface {
+		ListRecentForTenant(context.Context, string, int) ([]*store.LLMPromptCacheEntry, error)
+	})
+	if !ok {
+		t.Fatal("LLMPromptCacheRepository does not implement ListRecentForTenant")
+	}
+	items, err := lister.ListRecentForTenant(ctx, "tenant_a", 1)
+	if err != nil {
+		t.Fatalf("list tenant_a: %v", err)
+	}
+	if len(items) != 1 || items[0].CacheKey != "tenant:tenant_a:a" {
+		t.Fatalf("tenant_a items = %#v", items)
+	}
+
+	items, err = lister.ListRecentForTenant(ctx, store.DefaultTenantID, 10)
+	if err != nil {
+		t.Fatalf("list default: %v", err)
+	}
+	if len(items) != 1 || items[0].CacheKey != "legacy-default" {
+		t.Fatalf("default items = %#v", items)
+	}
+}

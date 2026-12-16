@@ -204,6 +204,11 @@ func (c *LLMPromptResponseCache) Set(key string, body []byte, cfg LLMPromptCache
 	if len(body) == 0 {
 		return false
 	}
+	// Keep one local entry within the shared single-response ceiling used by
+	// Hub/HubCenter/CodegenProxy. Larger responses are served but never cached.
+	if len(body) > DefaultLLMPromptCacheMaxResponseBytes {
+		return false
+	}
 	cfg = cfg.WithDefaults()
 	now := time.Now()
 	entry := &LLMPromptResponseCacheEntry{Key: key, Body: append([]byte(nil), body...), ExpiresAt: now.Add(time.Duration(cfg.TTLSeconds) * time.Second), LastUsed: now, Size: int64(len(body))}

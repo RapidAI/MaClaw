@@ -446,6 +446,9 @@ type ProxyRequest struct {
 	// Quote is populated after an opaque HubCenter quote token is verified. Its
 	// route and time-of-use price stay fixed for the entire upstream attempt.
 	Quote *ProxyQuote
+	// requestedStream captures the client's stream flag before the proxy strips
+	// it for the forced non-streaming upstream call, so cache logs keep it.
+	requestedStream bool
 }
 
 // ProxyResponse holds the result of a proxied LLM request.
@@ -495,6 +498,8 @@ func HandleProxyRequest(ctx context.Context, cfg *ProxyConfig, req *ProxyRequest
 		model = canon
 	}
 	requestedModel := model
+
+	req.requestedStream, _ = req.Body["stream"].(bool)
 
 	// Force non-streaming: HubCenter proxy returns complete responses.
 	// Hub-side handles client-facing SSE streaming independently.
@@ -4694,14 +4699,25 @@ func buildServiceGroupPromptCacheKey(serviceGroupID, model string, body map[stri
 	return "llm:" + model + ":" + h[:16], ""
 }
 
+func proxyRequestStreaming(req *ProxyRequest) bool {
+	if req == nil {
+		return false
+	}
+	if req.requestedStream {
+		return true
+	}
+	if req.Body != nil {
+		streaming, _ := req.Body["stream"].(bool)
+		return streaming
+	}
+	return false
+}
+
 func logHubCenterPromptCacheEvent(req *ProxyRequest, groupID, event string, hit bool, key, provider, model, reason string, size int) {
 	if req == nil {
 		return
 	}
-	streaming := false
-	if req.Body != nil {
-		streaming, _ = req.Body["stream"].(bool)
-	}
+	streaming := proxyRequestStreaming(req)
 	corelib.LogLLMPromptCacheEvent(corelib.LLMPromptCacheLogEvent{
 		Component:      "hubcenter",
 		Event:          event,
