@@ -45,6 +45,7 @@ const expectedScripts = [
   'admin-module-health.js',
   'overview-tenant-info.js',
   'overview-config-agent.js',
+  'builtin-group-names.js',
   'admin-bootstrap.js'
 ];
 const lazyAdminScripts = new Set(['security-tab.js', 'digital-assets-tab.js', 'llm-provider-tab.js', 'llm-service-tabs.js']);
@@ -1387,6 +1388,7 @@ function assertMaClawComputeProviderGate() {
     'noAvailableComputeAction',
     'AdminTabRegistry.onLanguageChange',
     'window.gatedAddProvider',
+    'window.installMaClawComputeGate',
     'renderOfficialProviderBilling',
     'credit_multiplier_schedule',
     'billingTimeOfUse',
@@ -1413,6 +1415,13 @@ function assertMaClawComputeProviderGate() {
   const providerTab = read('llm-provider-tab.js');
   if (!providerTab.includes('window.addLLMProvider = addLLMProvider')) {
     fail('llm-provider-tab.js must export addLLMProvider so compute gating can wrap inline add actions');
+  }
+  if (!providerTab.includes('window.installMaClawComputeGate')) {
+    fail('llm-provider-tab.js must install the MaClaw compute gate when the lazy provider module loads');
+  }
+  const lazyLoader = read('admin-lazy-module-loader.js');
+  if (!lazyLoader.includes("modelservices: ['llm-provider-tab.js', 'llm-service-tabs.js']")) {
+    fail('admin-lazy-module-loader.js must load llm-provider-tab.js with the Model Services tab');
   }
 }
 

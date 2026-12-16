@@ -8,7 +8,11 @@
     approvalroles: 'security-tab.js',
     'digital-assets': 'digital-assets-tab.js',
     llmproviders: 'llm-provider-tab.js',
-    modelservices: 'llm-service-tabs.js',
+    // Model Services renders the provider list (and the add-provider entry)
+    // from llm-provider-tab.js, and its tab handler calls
+    // window.loadLlmProviders(). Load the provider module as a dependency so a
+    // fresh reload straight into Model Services does not leave the list empty.
+    modelservices: ['llm-provider-tab.js', 'llm-service-tabs.js'],
     servicecards: 'llm-service-tabs.js',
     // The tenant System Settings page renders the New User Benefits panel
     // from this module too. Load it before opening the page so the panel is
@@ -52,6 +56,15 @@
     return entry.promise;
   }
 
+  function loadModules(entry) {
+    if (Array.isArray(entry)) {
+      return entry.reduce(function(chain, filename) {
+        return chain.then(function() { return loadModule(filename); });
+      }, Promise.resolve());
+    }
+    return loadModule(entry);
+  }
+
   global.loadAdminLazyModule = loadModule;
   global.isAdminLazyModuleLoaded = function(filename) {
     return !!(loads[filename] && loads[filename].loaded);
@@ -60,7 +73,7 @@
     var request = ++navigationRequest;
     var filename = modulesByTab[normalizeTabID(name)];
     if (!filename || typeof eagerOpenTab !== 'function') return eagerOpenTab(name);
-    return loadModule(filename).then(function() {
+    return loadModules(filename).then(function() {
       if (request === navigationRequest) eagerOpenTab(name);
     }).catch(function(err) {
       console.error(err);

@@ -658,56 +658,85 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  // Monkey-patch renderLLMProviders to inject the banner after each render
-  var _origRenderLLMProviders = window.renderLLMProviders;
-  if (typeof _origRenderLLMProviders === 'function') {
-    window.renderLLMProviders = function() {
-      _origRenderLLMProviders.apply(this, arguments);
-      injectMaClawBannerToProviderList();
-      updateExternalProviderEntryVisibility();
-    };
-  }
+  // The provider tab module (llm-provider-tab.js) is lazy-loaded, so its
+  // render/add/import globals may not exist yet when this script runs. Install
+  // each wrapper once it appears (llm-provider-tab.js calls
+  // window.installMaClawComputeGate on load) and hide the entry buttons until
+  // compute authorization is confirmed.
+  function installProviderGates() {
+    if (typeof window.renderLLMProviders === 'function' && !window.renderLLMProviders.__maclawComputeGateWrapped) {
+      var _origRenderLLMProviders = window.renderLLMProviders;
+      var wrappedRenderLLMProviders = function() {
+        _origRenderLLMProviders.apply(this, arguments);
+        injectMaClawBannerToProviderList();
+        updateExternalProviderEntryVisibility();
+      };
+      wrappedRenderLLMProviders.__maclawComputeGateWrapped = true;
+      window.renderLLMProviders = wrappedRenderLLMProviders;
+    }
 
-  var _origAddLLMProvider = window.addLLMProvider;
-  if (typeof _origAddLLMProvider === 'function') {
-    window.addLLMProvider = function() {
-      return window.gatedAddProvider(function() {
-        return _origAddLLMProvider.apply(this, arguments);
-      }.bind(this));
-    };
-  }
-
-  var _origTriggerLLMProvidersImport = window.triggerLLMProvidersImport;
-  if (typeof _origTriggerLLMProvidersImport === 'function') {
-    window.triggerLLMProvidersImport = function() {
-      return window.gatedAddProvider(function() {
-        return _origTriggerLLMProvidersImport.apply(this, arguments);
-      }.bind(this));
-    };
-  }
-
-  var _origImportLLMProvidersJSON = window.importLLMProvidersJSON;
-  if (typeof _origImportLLMProvidersJSON === 'function') {
-    window.importLLMProvidersJSON = function() {
-      return window.gatedAddProvider(function() {
-        return _origImportLLMProvidersJSON.apply(this, arguments);
-      }.bind(this));
-    };
-  }
-
-  // Also hook into "Add Provider" button to gate it
-  var _origOpenLLMProviderDialog = window.openLLMProviderDialog;
-  if (typeof _origOpenLLMProviderDialog === 'function') {
-    window.openLLMProviderDialog = function(mode) {
-      if (mode === 'create') {
-        window.gatedAddProvider(function() {
-          _origOpenLLMProviderDialog(mode);
+    if (typeof window.addLLMProvider === 'function' && !window.addLLMProvider.__maclawComputeGateWrapped) {
+      var _origAddLLMProvider = window.addLLMProvider;
+      var wrappedAddLLMProvider = function() {
+        var self = this;
+        var args = arguments;
+        return window.gatedAddProvider(function() {
+          return _origAddLLMProvider.apply(self, args);
         });
-        return;
-      }
-      _origOpenLLMProviderDialog(mode);
-    };
+      };
+      wrappedAddLLMProvider.__maclawComputeGateWrapped = true;
+      window.addLLMProvider = wrappedAddLLMProvider;
+    }
+
+    if (typeof window.triggerLLMProvidersImport === 'function' && !window.triggerLLMProvidersImport.__maclawComputeGateWrapped) {
+      var _origTriggerLLMProvidersImport = window.triggerLLMProvidersImport;
+      var wrappedTriggerLLMProvidersImport = function() {
+        var self = this;
+        var args = arguments;
+        return window.gatedAddProvider(function() {
+          return _origTriggerLLMProvidersImport.apply(self, args);
+        });
+      };
+      wrappedTriggerLLMProvidersImport.__maclawComputeGateWrapped = true;
+      window.triggerLLMProvidersImport = wrappedTriggerLLMProvidersImport;
+    }
+
+    if (typeof window.importLLMProvidersJSON === 'function' && !window.importLLMProvidersJSON.__maclawComputeGateWrapped) {
+      var _origImportLLMProvidersJSON = window.importLLMProvidersJSON;
+      var wrappedImportLLMProvidersJSON = function() {
+        var self = this;
+        var args = arguments;
+        return window.gatedAddProvider(function() {
+          return _origImportLLMProvidersJSON.apply(self, args);
+        });
+      };
+      wrappedImportLLMProvidersJSON.__maclawComputeGateWrapped = true;
+      window.importLLMProvidersJSON = wrappedImportLLMProvidersJSON;
+    }
+
+    if (typeof window.openLLMProviderDialog === 'function' && !window.openLLMProviderDialog.__maclawComputeGateWrapped) {
+      var _origOpenLLMProviderDialog = window.openLLMProviderDialog;
+      var wrappedOpenLLMProviderDialog = function(mode) {
+        if (mode === 'create') {
+          var self = this;
+          var args = arguments;
+          window.gatedAddProvider(function() {
+            _origOpenLLMProviderDialog.apply(self, args);
+          });
+          return;
+        }
+        return _origOpenLLMProviderDialog.apply(this, arguments);
+      };
+      wrappedOpenLLMProviderDialog.__maclawComputeGateWrapped = true;
+      window.openLLMProviderDialog = wrappedOpenLLMProviderDialog;
+    }
   }
+
+  window.installMaClawComputeGate = function() {
+    installProviderGates();
+    updateComputeUI();
+  };
+  installProviderGates();
 
   if (window.AdminTabRegistry && typeof window.AdminTabRegistry.onLanguageChange === 'function') {
     window.AdminTabRegistry.onLanguageChange(function() {

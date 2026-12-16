@@ -113,6 +113,26 @@ async function runTests() {
   }
 
   {
+    const modelRuntime = createRuntime();
+    vm.runInNewContext(source, modelRuntime.global, { filename: 'admin-lazy-module-loader.js' });
+    await modelRuntime.global.openTab('modelservices');
+    assertEqual(modelRuntime.scripts.length, 2, 'Model Services should load both the provider module and the service-group module');
+    assertEqual(modelRuntime.scripts[0].src, '/admin/llm-provider-tab.js', 'Model Services should load the provider module first so the add-provider entry renders');
+    assertEqual(modelRuntime.scripts[1].src, '/admin/llm-service-tabs.js', 'Model Services should load the service-group module');
+    assertEqual(modelRuntime.opened.length, 1, 'Model Services should open after its modules finish loading');
+  }
+
+  {
+    const providerRuntime = createRuntime();
+    vm.runInNewContext(source, providerRuntime.global, { filename: 'admin-lazy-module-loader.js' });
+    await providerRuntime.global.openTab('llmproviders');
+    assertEqual(providerRuntime.scripts.length, 1, 'LLM EndPoint should load only the provider module');
+    assertEqual(providerRuntime.scripts[0].src, '/admin/llm-provider-tab.js', 'LLM EndPoint should load the provider module');
+    assertEqual(providerRuntime.opened.length, 1, 'LLM EndPoint should open after the provider module loads');
+    assertEqual(providerRuntime.opened[0].name, 'llmproviders', 'LLM EndPoint should open its own tab');
+  }
+
+  {
     const pendingRuntime = createRuntime();
     pendingRuntime.deferScriptLoad();
     vm.runInNewContext(source, pendingRuntime.global, { filename: 'admin-lazy-module-loader.js' });
