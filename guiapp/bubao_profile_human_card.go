@@ -177,7 +177,7 @@ func bubaoProfileHumanShapeHabit(facts bubaoProfileHumanFacts, habits []string, 
 			return habits
 		}
 		humanShape = line.shape
-		humanText = bubaoProfileHumanLineForLang(line.zh, line.hant, line.en, lang)
+		humanText = bubaoProfileCardUI(lang, line.en, line.zh, line.hant)
 	}
 	if humanShape == "" {
 		return habits
@@ -185,9 +185,9 @@ func bubaoProfileHumanShapeHabit(facts bubaoProfileHumanFacts, habits []string, 
 	machineShape := ""
 	for _, habit := range habits {
 		switch {
-		case bubaoProfileHabitStartsWith(habit, lang, "你的产出清一色是文档", "你的產出清一色是文件", "Your output is all documents"):
+		case strings.HasPrefix(habit, bubaoProfileCardUI(lang, "Your output is all documents", "你的产出清一色是文档", "你的產出清一色是文件")):
 			machineShape = bubaoProfileShapeDocs
-		case bubaoProfileHabitStartsWith(habit, lang, "你的产出都是工程件", "你的產出都是工程件", "Your output is all engineering files"):
+		case strings.HasPrefix(habit, bubaoProfileCardUI(lang, "Your output is all engineering files", "你的产出都是工程件", "你的產出都是工程件")):
 			machineShape = bubaoProfileShapeCode
 		}
 	}
@@ -196,8 +196,8 @@ func bubaoProfileHumanShapeHabit(facts bubaoProfileHumanFacts, habits []string, 
 		return habits
 	}
 	return bubaoProfileReplaceHabit(habits, humanText, []string{
-		bubaoProfileHumanLineForLang("你的产出清一色是文档", "你的產出清一色是文件", "Your output is all documents", lang),
-		bubaoProfileHumanLineForLang("你的产出都是工程件", "你的產出都是工程件", "Your output is all engineering files", lang),
+		bubaoProfileCardUI(lang, "Your output is all documents", "你的产出清一色是文档", "你的產出清一色是文件"),
+		bubaoProfileCardUI(lang, "Your output is all engineering files", "你的产出都是工程件", "你的產出都是工程件"),
 	})
 }
 
@@ -215,7 +215,7 @@ func bubaoProfileHumanWorkHabit(facts bubaoProfileHumanFacts, habits []string, l
 		if !bubaoProfileHumanValuePresent(facts.WorkPatterns, line.value) {
 			continue
 		}
-		out = bubaoProfileReplaceHabit(out, bubaoProfileHumanLineForLang(line.zhText, line.hantText, line.enText, lang), []string{
+		out = bubaoProfileReplaceHabit(out, bubaoProfileCardUI(lang, line.enText, line.zhText, line.hantText), []string{
 			line.zhPrefix, line.hantPrefix, line.enPrefix,
 		})
 	}
@@ -250,24 +250,6 @@ func bubaoProfileReplaceHabit(habits []string, text string, prefixes []string) [
 		out = append(out, text)
 	}
 	return out
-}
-
-// bubaoProfileHumanLineForLang 按界面语言取这条卡上文案的写法
-// （蒙文跟英文走，同 bubaoProfileCardUI 的词典边界）。
-func bubaoProfileHumanLineForLang(zh, hant, en, lang string) string {
-	switch normalizeAppLanguageKind(bubaoProfileCardLang(lang)) {
-	case appLanguageZhHant:
-		return hant
-	case appLanguageEnglish, appLanguageMongolian:
-		return en
-	default:
-		return zh
-	}
-}
-
-// bubaoProfileHabitStartsWith 说机层这条习惯行是不是当前界面语言下这个开头。
-func bubaoProfileHabitStartsWith(habit, lang, zh, hant, en string) bool {
-	return strings.HasPrefix(habit, bubaoProfileHumanLineForLang(zh, hant, en, lang))
 }
 
 // bubaoProfileApplyHumanCard 把人层渲染合进那张卡（§9.3 路径三）。

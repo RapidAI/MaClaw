@@ -1346,13 +1346,13 @@ func bubaoProfileSuggestionGrounded(suggestion BubaoProfileSuggestion, profile B
 // 词形都收 —— 前置条件（母题先出现在画像自己的话里）保证多收的词形不会
 // 误放：画像没说过的语言里，那个词形两头都凑不齐。
 var bubaoProfileBasisMotifs = []string{
-	// zh-Hans
+	// zh-Hans（与 zh-Hant 同形的词放这一段，繁体段只收异形词）
 	"反复", "同一类", "重复", "做出", "做完", "开了", "产出", "文档",
 	"工程件", "冷了", "冷下", "没人接着管", "一个项目", "收尾", "排期",
 	"定时任务",
-	// zh-Hant 词形（繁体卡的两段是繁体的）
-	"反覆", "重複", "做出", "做完", "開了", "產出", "文件", "工程件",
-	"冷了", "沒人接著管", "一個專案", "收尾", "排程", "定時任務",
+	// zh-Hant 异形词形（繁体卡的两段是繁体的）
+	"反覆", "重複", "開了", "產出", "文件", "沒人接著管", "一個專案",
+	"排程", "定時任務",
 	// English word shapes
 	"repeat", "the same kind", "produced", "finished", "finishing", "opened",
 	"output", "documents", "engineering files", "cold", "picked it back up",
