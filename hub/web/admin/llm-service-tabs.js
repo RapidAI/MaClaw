@@ -226,6 +226,7 @@ const LLM_SERVICE_I18N = {
     groupIdImmutable: 'Service group id cannot be changed after creation. Create a new group when you need a new id.',
     builtInDefaultReadOnly: 'The built-in Default group is read-only.',
     builtInDefaultCannotRemove: 'The built-in Default group cannot be removed.',
+    systemFreeCannotRemove: 'The system-free group cannot be removed.',
     addNewGroup: 'Add New Group',
     modelsPlaceholder: 'auto=provider-a,provider-b; features=reasoning,tools; priority=50; resolution=1; multiplier=1\\ndoc=provider-c; features=document; priority=80; resolution=1; multiplier=1.2',
     systemGroupsPlaceholder: 'Select a service group',
@@ -550,6 +551,7 @@ const LLM_SERVICE_I18N = {
     groupIdImmutable: '\u670d\u52a1\u7ec4 ID \u521b\u5efa\u540e\u4e0d\u80fd\u4fee\u6539\uff0c\u9700\u8981\u65b0 ID \u65f6\u8bf7\u65b0\u5efa\u670d\u52a1\u7ec4\u3002',
     builtInDefaultReadOnly: '\u5185\u7f6e Default \u7ec4\u4e3a\u53ea\u8bfb\u3002',
     builtInDefaultCannotRemove: '\u5185\u7f6e Default \u7ec4\u4e0d\u80fd\u5220\u9664\u3002',
+    systemFreeCannotRemove: 'system-free \u7ec4\u4e0d\u80fd\u5220\u9664\u3002',
     addNewGroup: '\u65b0\u5efa\u670d\u52a1\u7ec4',
     modelsPlaceholder: 'auto=provider-a,provider-b; features=reasoning,tools; priority=50; resolution=1; multiplier=1\\ndoc=provider-c; features=document; priority=80; resolution=1; multiplier=1.2',
     systemGroupsPlaceholder: 'Select a service group',
@@ -672,6 +674,22 @@ const BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID = 'default';
 const SYSTEM_FREE_LLM_SERVICE_GROUP_ID = 'system-free';
 function isBuiltinLLMServiceGroup(id) { return String(id || '').trim().toLowerCase() === BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID; }
 function isSystemFreeLLMServiceGroup(id) { return String(id || '').trim().toLowerCase() === SYSTEM_FREE_LLM_SERVICE_GROUP_ID; }
+/* Built-in group names/descriptions are DB seed strings served verbatim by the
+   API; builtin-group-names.js translates them by group ID at render time. */
+function llsGroupName(group) {
+  if (typeof window.llmServiceGroupDisplayName === 'function') return window.llmServiceGroupDisplayName(group);
+  return String(group && group.name || '').trim() || String(group && group.id || '').trim();
+}
+function llsGroupDescription(group) {
+  if (typeof window.llmServiceGroupDisplayDescription === 'function') return window.llmServiceGroupDisplayDescription(group);
+  return String(group && group.description || '').trim();
+}
+function llsGroupOptionLabel(group) {
+  if (typeof window.llmServiceGroupOptionLabel === 'function') return window.llmServiceGroupOptionLabel(group);
+  var id = String(group && group.id || '').trim();
+  var name = String(group && group.name || '').trim();
+  return name && name !== id ? (id + ' - ' + name) : id;
+}
 function isProtectedLLMServiceGroup(id) {
   if (isSystemFreeLLMServiceGroup(id)) return true;
   if (typeof window.isMaClawOfficialServiceGroup === 'function' && window.isMaClawOfficialServiceGroup(id)) return true;
@@ -691,6 +709,15 @@ function normalizeLLMServiceProviderRef(value) {
   const key = raw.toLowerCase();
   const exactNameMatches = llmServiceProviderOptions.filter(function(provider) { return String(provider.name || '').trim().toLowerCase() === key; });
   if (exactNameMatches.length === 1) return String(exactNameMatches[0].id || '').trim();
+  // The builtin official provider's name is localized at display time, so the
+  // spelling an admin sees (and types) depends on the UI language. Accept the
+  // current display name as an alias for the seed name, which the exact-name
+  // match above already covers. A custom provider with the same name still
+  // wins via that match.
+  if (typeof window.llmServiceBuiltinOfficialProviderName === 'function') {
+    const officialName = String(window.llmServiceBuiltinOfficialProviderName() || '').trim().toLowerCase();
+    if (officialName && officialName === key) return 'maclaw_official';
+  }
   return raw;
 }
 function parseModelDefs(value) { return String(value || '').split(/\r?\n/).map(function(line) { return line.trim(); }).filter(Boolean).map(function(line) { const segments = line.split(';').map(function(part) { return part.trim(); }).filter(Boolean); const main = segments.shift() || ''; const parts = main.split('='); const name = (parts.shift() || '').trim(); const providers = parts.join('=').split(',').map(function(v) { return normalizeLLMServiceProviderRef(v); }).filter(Boolean); const item = { name: name, provider_ids: providers, capability_tags: [], priority: 0, resolution_tier: 0, credit_multiplier: 1 }; segments.forEach(function(segment) { const kv = segment.split('='); const key = (kv.shift() || '').trim().toLowerCase(); const raw = kv.join('=').trim(); if (!key || !raw) return; if (key === 'features' || key === 'capabilities') item.capability_tags = raw.split(',').map(function(v) { return v.trim(); }).filter(Boolean); else if (key === 'priority') item.priority = Number(raw) || 0; else if (key === 'resolution' || key === 'resolution_tier') item.resolution_tier = Number(raw) || 0; else if (key === 'multiplier' || key === 'credit_multiplier') item.credit_multiplier = Number(raw) || 1; }); return item; }).filter(function(item) { return item.name && item.provider_ids.length; }); }
@@ -705,7 +732,14 @@ function llmServiceModelSummary(model) {
 }
 function llmServiceProviderDisplay(provider) {
   const id = String(provider && provider.id || '').trim();
-  const name = String(provider && provider.name || '').trim();
+  let name = String(provider && provider.name || '').trim();
+  // The builtin official provider is seeded with the Chinese display name;
+  // localize it at display time so every admin language reads it natively.
+  // The option data keeps the seed spelling so name-based ref matching stays
+  // stable across language switches.
+  if (id === 'maclaw_official' && (!name || name === 'MaClaw \u5b98\u65b9') && typeof window.llmServiceBuiltinOfficialProviderName === 'function') {
+    name = window.llmServiceBuiltinOfficialProviderName();
+  }
   if (!id && !name) return '';
   if (!name || name === id) return id;
   return name + ' (' + id + ')';
@@ -1489,7 +1523,7 @@ function llmServiceRenderServiceGroupPicker(inputID) {
   if (!groups.length) return '<div class="hint">' + escapeHtml(lsx('noSelectableServiceGroups')) + '</div>';
   return '<div class="item-meta" style="margin-bottom:6px">' + escapeHtml(lsx('serviceGroupQuickPick')) + '</div>' + groups.map(function(group) {
     var id = String(group.id || '').trim();
-    var label = group.name && group.name !== id ? (id + ' - ' + group.name) : id;
+    var label = llsGroupOptionLabel(group);
     return '<button type="button" class="btn-ghost mono" style="height:24px;font-size:11px;padding:0 8px;margin:2px" onclick="event.stopPropagation();llmServiceAppendServiceGroup(\'' + llmServiceJSArg(inputID) + '\',\'' + llmServiceJSArg(id) + '\')">' + escapeHtml(label) + '</button>';
   }).join(' ');
 }
@@ -1503,10 +1537,10 @@ function renderLLMServiceSystemGroupOptions() {
     var id = String(group.id || '').trim();
     if (!id) return;
     if (id.toLowerCase() === BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID) hasBuiltin = true;
-    var label = group.name && group.name !== id ? (id + ' - ' + group.name) : id;
+    var label = llsGroupOptionLabel(group);
     options.push('<option value="' + llsEsc(id) + '">' + llsEsc(label) + '</option>');
   });
-  if (!hasBuiltin) options.unshift('<option value="' + llsEsc(BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID) + '">' + llsEsc(BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID + ' - Default (No Model Access)') + '</option>');
+  if (!hasBuiltin) options.unshift('<option value="' + llsEsc(BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID) + '">' + llsEsc(llsGroupOptionLabel({ id: BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID, name: '' })) + '</option>');
   select.innerHTML = options.join('');
 }
 function renderLLMServiceLimitCardGroupOptions() {
@@ -1520,7 +1554,7 @@ function renderLLMServiceLimitCardGroupOptions() {
   });
   select.innerHTML = groups.map(function(group) {
     var id = String(group.id || '').trim();
-    var label = group.name && group.name !== id ? (id + ' - ' + group.name) : id;
+    var label = llsGroupOptionLabel(group);
     return '<option value="' + llsEsc(id) + '">' + llsEsc(label) + '</option>';
   }).join('');
   var hint = document.getElementById('llmServiceLimitCardNoGroups');
@@ -1532,8 +1566,8 @@ function refreshLLMServiceGroupSelectors() {
   if (datalist) {
     datalist.innerHTML = groups.map(function(group) {
       var id = String(group.id || '').trim();
-      var label = group.name && group.name !== id ? String(group.name || '') : '';
-      return '<option value="' + llsEsc(id) + '"' + (label ? (' label="' + llsEsc(label) + '"') : '') + '></option>';
+      var label = id ? llsGroupName(group) : '';
+      return '<option value="' + llsEsc(id) + '"' + (label && label !== id ? (' label="' + llsEsc(label) + '"') : '') + '></option>';
     }).join('');
   }
   [
@@ -1906,12 +1940,12 @@ function renderLLMServiceAdmin() {
         const active = g.id === llmServiceSelectedGroupID;
         const escapedID = llmServiceJSArg(g.id || '');
         const modelList = (g.models || []).length ? (g.models || []).map(function(model) { return llmServiceModelSummary(model); }).join(' | ') : lsx('noAuthorizedModelDetails');
-        const desc = g.description ? ('<div class="item-meta" style="margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(g.description) + '</div>') : '';
+        const desc = g.description ? ('<div class="item-meta" style="margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(llsGroupDescription(g)) + '</div>') : '';
         const accessPolicy = llsNormalizeAccessPolicy(g && g.access_policy || '');
         const accessBadgeTone = accessPolicy === 'grant_required' ? 'warn' : 'ok';
         return '<div class="item" style="margin-bottom:6px;padding:0;overflow:hidden;border:' + (active ? '1px solid rgba(47,128,237,.36)' : '1px solid var(--line)') + ';box-shadow:' + (active ? '0 0 0 1px rgba(47,128,237,.08)' : 'none') + ';cursor:pointer" onclick="selectLLMServiceGroup(\'' + escapedID + '\')">'
           + '<div class="row" style="grid-template-columns:1.1fr .9fr 1.6fr auto;gap:10px;padding:10px 12px;border:none;background:' + (active ? '#f8fbff' : '#fff') + '">'
-          + '<div style="min-width:0"><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><div class="mono" style="font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(g.name || g.id) + '</div>' + ui.badge(lsx('modelsCount', { count: String((g.models || []).length) }), 'info') + ui.badge(llsAccessPolicyLabel(accessPolicy), accessBadgeTone) + '</div>' + desc + '</div>'
+          + '<div style="min-width:0"><div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><div class="mono" style="font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(llsGroupName(g)) + '</div>' + ui.badge(lsx('modelsCount', { count: String((g.models || []).length) }), 'info') + ui.badge(llsAccessPolicyLabel(accessPolicy), accessBadgeTone) + '</div>' + desc + '</div>'
           + '<div class="item-meta mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(g.id || '') + '</div>'
           + '<div class="item-meta mono" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(modelList) + '</div>'
           + '<div style="display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap">'
@@ -3193,7 +3227,14 @@ function llsJsArg(v) {
   return llsEsc(JSON.stringify(String(v || '')));
 }
 function llsIsOfficialGroup(id) {
-  return String(id || '').trim().toLowerCase() === 'maclaw-official';
+  // Both official spellings are live: 'maclaw_official_group' is Hub's
+  // undeletable official entry (llmpool.HubOfficialServiceGroupID) and
+  // 'maclaw-official' is the HubCenter official pool convention
+  // (llmpool.OfficialGroupID) — the facade pair (IsOfficialFacadeGroupID).
+  var clean = String(id || '').trim().toLowerCase();
+  if (clean === 'maclaw-official') return true;
+  if (typeof window.isMaClawOfficialServiceGroup === 'function') return !!window.isMaClawOfficialServiceGroup(clean);
+  return clean === 'maclaw_official_group';
 }
 function llsProviderName(id) {
   var n = normalizeLLMServiceProviderRef(id);
@@ -3799,7 +3840,7 @@ function llsSetProviderNum(i, providerID, k, v) { var m = llmServiceGroupDraft &
 function llsAddProvider(i) { var s = document.getElementById('llsProviderSel' + i); var id = normalizeLLMServiceProviderRef(s && s.value || ''); if (!id) { showToast(llsX('chooseProviderFirst'), 'info'); return; } var m = llmServiceGroupDraft && llmServiceGroupDraft.models && llmServiceGroupDraft.models[i]; if (!m) return; if ((m.provider_ids || []).indexOf(id) < 0) m.provider_ids.push(id); llsSyncModelProviderState(m); if (id === 'maclaw_official') { var cfg = llsProviderConfig(m, id); if (cfg && !cfg.model) cfg.model = 'official-mid'; } renderLLMServiceGroupDialog(); }
 function llsMoveProvider(i, id, delta) { var m = llmServiceGroupDraft && llmServiceGroupDraft.models && llmServiceGroupDraft.models[i]; if (!m) return; var list = m.provider_ids || []; var from = list.indexOf(id); if (from < 0) return; var to = from + Number(delta || 0); if (to < 0 || to >= list.length) return; var item = list.splice(from, 1)[0]; list.splice(to, 0, item); m.provider_ids = list; llsSyncModelProviderState(m); renderLLMServiceGroupDialog(); }
 function llsRemoveProvider(i, id) { var m = llmServiceGroupDraft && llmServiceGroupDraft.models && llmServiceGroupDraft.models[i]; if (!m) return; m.provider_ids = (m.provider_ids || []).filter(function(v) { return v !== id; }); m.provider_configs = (m.provider_configs || []).filter(function(cfg) { return normalizeLLMServiceProviderRef(cfg && cfg.provider_id || '') !== normalizeLLMServiceProviderRef(id); }); llsSyncModelProviderState(m); renderLLMServiceGroupDialog(); }
-async function llsRemoveGroupById(id) { if (!llmServiceAdminCache || !id) return; if (isProtectedLLMServiceGroup(id)) { showToast(isSystemFreeLLMServiceGroup(id) ? 'system-free cannot be removed' : lsx('builtInDefaultCannotRemove'), 'info'); return; } var key = llmServiceGroupIDKey(id); var keep = function(x) { return llmServiceGroupIDKey(x) !== key; }; var snapshot = JSON.parse(JSON.stringify(llmServiceAdminCache)); snapshot.model_service_groups = (snapshot.model_service_groups || []).filter(function(g) { return keep(g && g.id); }); snapshot.global_service_group_ids = (snapshot.global_service_group_ids || []).filter(keep); snapshot.default_new_user_service_groups = (snapshot.default_new_user_service_groups || []).filter(keep); if (!(snapshot.default_new_user_service_groups || []).length) snapshot.default_new_user_service_groups = [BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID]; snapshot.group_bindings = (snapshot.group_bindings || []).map(function(b) { b = Object.assign({}, b); b.service_group_ids = (b.service_group_ids || []).filter(keep); return b; }).filter(function(b) { return (b.service_group_ids || []).length; }); snapshot.user_bindings = (snapshot.user_bindings || []).map(function(b) { b = Object.assign({}, b); b.service_group_ids = (b.service_group_ids || []).filter(keep); return b; }).filter(llmServiceBindingKept); try { var data = await api('/api/admin/llm/services?include_cards=false', { method: 'PUT', body: JSON.stringify(llmServiceAdminSavePayload(snapshot)) }); llmServiceAdminCache = data || snapshot; if (llmServiceGroupIDKey(llmServiceSelectedGroupID) === key) llmServiceSelectedGroupID = ''; renderLLMServiceAdmin(); showToast(lsx('saveDone'), 'success'); } catch (err) { showToast(lsx('saveFailed', { error: err.message }), 'error'); } }
+async function llsRemoveGroupById(id) { if (!llmServiceAdminCache || !id) return; if (isProtectedLLMServiceGroup(id)) { showToast(lsx(isSystemFreeLLMServiceGroup(id) ? 'systemFreeCannotRemove' : 'builtInDefaultCannotRemove'), 'info'); return; } var key = llmServiceGroupIDKey(id); var keep = function(x) { return llmServiceGroupIDKey(x) !== key; }; var snapshot = JSON.parse(JSON.stringify(llmServiceAdminCache)); snapshot.model_service_groups = (snapshot.model_service_groups || []).filter(function(g) { return keep(g && g.id); }); snapshot.global_service_group_ids = (snapshot.global_service_group_ids || []).filter(keep); snapshot.default_new_user_service_groups = (snapshot.default_new_user_service_groups || []).filter(keep); if (!(snapshot.default_new_user_service_groups || []).length) snapshot.default_new_user_service_groups = [BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID]; snapshot.group_bindings = (snapshot.group_bindings || []).map(function(b) { b = Object.assign({}, b); b.service_group_ids = (b.service_group_ids || []).filter(keep); return b; }).filter(function(b) { return (b.service_group_ids || []).length; }); snapshot.user_bindings = (snapshot.user_bindings || []).map(function(b) { b = Object.assign({}, b); b.service_group_ids = (b.service_group_ids || []).filter(keep); return b; }).filter(llmServiceBindingKept); try { var data = await api('/api/admin/llm/services?include_cards=false', { method: 'PUT', body: JSON.stringify(llmServiceAdminSavePayload(snapshot)) }); llmServiceAdminCache = data || snapshot; if (llmServiceGroupIDKey(llmServiceSelectedGroupID) === key) llmServiceSelectedGroupID = ''; renderLLMServiceAdmin(); showToast(lsx('saveDone'), 'success'); } catch (err) { showToast(lsx('saveFailed', { error: err.message }), 'error'); } }
 function llsToggleProviderFeature(i, providerID, f, on) { var m = llmServiceGroupDraft && llmServiceGroupDraft.models && llmServiceGroupDraft.models[i]; if (!m) return; var cfg = llsProviderConfig(m, providerID); if (!cfg) return; var s = new Set(cfg.capability_tags || []); if (on) s.add(f); else s.delete(f); cfg.capability_tags = Array.from(s); llsSyncModelProviderState(m); }
 function llsSetProviderExtra(i, providerID, v) { var m = llmServiceGroupDraft && llmServiceGroupDraft.models && llmServiceGroupDraft.models[i]; if (!m) return; var cfg = llsProviderConfig(m, providerID); if (!cfg) return; var p = (cfg.capability_tags || []).filter(function(x) { return llmServiceCapabilityOptions.indexOf(x) >= 0; }); cfg.capability_tags = Array.from(new Set(p.concat(parseCSV(v).filter(function(x) { return llmServiceCapabilityOptions.indexOf(x) < 0; })))); llsSyncModelProviderState(m); }
 async function saveLLMServiceGroupDialog() {

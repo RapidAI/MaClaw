@@ -28,6 +28,11 @@ const (
 	MaClawOfficialProviderName     = "MaClaw 官方"
 	MaClawOfficialServiceGroupID   = llmpool.HubOfficialServiceGroupID
 	MaClawOfficialServiceGroupName = "MaClaw 官方服务组"
+	// MaClawOfficialServiceGroupDesc is the seed description AND the guard
+	// string in isDefaultMaClawOfficialServiceGroup — one literal, two uses.
+	// hub/web/admin/builtin-group-names.js localizes it at render time and its
+	// sync test pins the spelling against this constant.
+	MaClawOfficialServiceGroupDesc = "MaClaw 官方 LLM 服务，通过 HubCenter 提供算力"
 )
 
 // IsBuiltinProvider returns true for the MaClaw Official provider that routes
@@ -2379,7 +2384,7 @@ func EnsureBuiltinProvider(reg *Registry) bool {
 	reg.ModelServiceGroups = append([]ModelServiceGroup{{
 		ID:           MaClawOfficialServiceGroupID,
 		Name:         MaClawOfficialServiceGroupName,
-		Description:  "MaClaw 官方 LLM 服务，通过 HubCenter 提供算力",
+		Description:  MaClawOfficialServiceGroupDesc,
 		AccessPolicy: AccessPolicyGrantRequired,
 		Models: []ModelServiceModel{
 			{
@@ -2410,7 +2415,7 @@ func isDefaultMaClawOfficialServiceGroup(group ModelServiceGroup) bool {
 	if !strings.EqualFold(strings.TrimSpace(group.ID), MaClawOfficialServiceGroupID) {
 		return false
 	}
-	if strings.TrimSpace(group.Description) != "MaClaw 官方 LLM 服务，通过 HubCenter 提供算力" {
+	if strings.TrimSpace(group.Description) != MaClawOfficialServiceGroupDesc {
 		return false
 	}
 	if len(group.Models) != 1 {

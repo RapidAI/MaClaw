@@ -33,7 +33,7 @@
   function dateText(value) { if (!value) return '-'; const d = new Date(value); return Number.isNaN(d.getTime()) ? value : d.toLocaleString(); }
   function jsString(value) { return String(value == null ? '' : value).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/[\r\n]+/g, ' '); }
   function normalizeServiceGroups(data) { return (data && data.model_service_groups || []).filter(function(group) { return String(group && group.id || '').trim(); }); }
-  function serviceGroupLabel(group) { const id = String(group && group.id || '').trim(); const name = String(group && group.name || '').trim(); return name && name !== id ? id + ' - ' + name : id; }
+  function serviceGroupLabel(group) { if (typeof window.llmServiceGroupOptionLabel === 'function') return window.llmServiceGroupOptionLabel(group); const id = String(group && group.id || '').trim(); const name = String(group && group.name || '').trim(); return name && name !== id ? id + ' - ' + name : id; }
   function personalChannel(id) { const channels = currentConfig && currentConfig.personal_payment && currentConfig.personal_payment.channels || []; return channels.find(function(ch) { return String(ch.id || '') === id; }) || { id: id }; }
   function splitEmails(value) { return String(value || '').split(/[;,\s]+/).map(function(v) { return v.trim().toLowerCase(); }).filter(Boolean); }
   function setQRPreview(channel, url) { const prefix = channel === 'wechat' ? 'Wechat' : 'Alipay'; const img = document.getElementById('cardStore' + prefix + 'QRPreview'); if (!img) return; const value = String(url || '').trim(); img.style.display = value ? 'block' : 'none'; if (value) img.src = value; }

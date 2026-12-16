@@ -1424,6 +1424,17 @@ window.HUB_ADMIN_DICT_MN.LLM_SERVICE = {
   "extraFeaturesPlaceholder": "vision,audio",
   "exposedModelPlaceholder": "auto",
   "routeAutoHint": "Энэ виртуал загварын нэрийг дуудлагчид model болгон илгээнэ. Чадавхын шошгоор Hub хамгийн тохиромжтой үйлчилгээ үзүүлэгчийг сонгохын тулд auto-г хадгална уу.",
+  "systemFreeCannotRemove": "system-free бүлгийг хасах боломжгүй.",
+};
+
+window.HUB_ADMIN_DICT_MN.BUILTIN_GROUPS = {
+  "builtinOfficialGroupName": "MaClaw Official үйлчилгээний бүлэг",
+  "builtinOfficialGroupDesc": "Албан ёсны MaClaw LLM үйлчилгээ. Тооцооллыг HubCenter-ээр дамжуулан үзүүлнэ.",
+  "builtinSystemFreeGroupName": "Системийн үнэгүй бүлэг",
+  "builtinSystemFreeGroupDesc": "Hub / MaClawSrv сервер талын Agent-уудад зориулсан системийн үнэгүй LLM бүлэг. Холболтоор ашиглана; цэнэглэлт шаардлагагүй.",
+  "builtinDefaultGroupName": "Анхдагч (загварын эрхгүй)",
+  "builtinDefaultGroupDesc": "Загварын ямар ч эрхгүй дотоод нөөц бүлэг.",
+  "builtinOfficialProviderName": "MaClaw Official",
 };
 
 window.HUB_ADMIN_DICT_MN.LLS_DIALOG = {

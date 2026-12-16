@@ -67,7 +67,7 @@ async function populateInvCodeServiceGroupDropdown() {
     return String(group && group.id || "").trim();
   }).forEach(function(group) {
     const id = String(group.id).trim();
-    const name = String(group.name || "").trim();
+    const name = (typeof window.llmServiceGroupDisplayName === "function" && window.llmServiceGroupDisplayName(group)) || String(group.name || "").trim();
     const label = name && name !== id ? id + " - " + name : id;
     const option = document.createElement("option");
     option.value = id;

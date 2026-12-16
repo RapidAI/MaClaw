@@ -59,10 +59,24 @@ function createContext() {
     }
   };
   context.window = context;
+  // Eager shared scripts: the language pick (hubDict), the Mongolian overlay
+  // data, and the built-in group display names used by the render helpers.
+  ['admin-lang.js', 'mn-pack-rest.js', 'builtin-group-names.js'].forEach(function(name) {
+    var shared = fs.readFileSync(path.join(__dirname, name), 'utf8');
+    vm.runInContext(shared, vm.createContext(context), { filename: name });
+  });
   var code = fs.readFileSync(path.join(__dirname, 'llm-service-tabs.js'), 'utf8');
   code += '\nthis.__setLLMServiceCache = function(value) { llmServiceAdminCache = value; };\n';
   code += 'this.__getLLMServiceCache = function() { return llmServiceAdminCache; };\n';
   code += 'this.__visibleLLMUserBindings = function() { return llmServiceVisibleUserBindings(llmServiceAdminCache && llmServiceAdminCache.user_bindings); };\n';
+  code += 'this.__llsGroupOptionLabel = llsGroupOptionLabel;\n';
+  code += 'this.__llsGroupName = llsGroupName;\n';
+  code += 'this.__llsGroupDescription = llsGroupDescription;\n';
+  code += 'this.__llsProviderDisplay = llmServiceProviderDisplay;\n';
+  code += 'this.__llsIsOfficialGroup = llsIsOfficialGroup;\n';
+  code += 'this.__lsx = lsx;\n';
+  code += 'this.__llsNormalizeProviderRef = normalizeLLMServiceProviderRef;\n';
+  code += 'this.__setLLMProviderOptions = function(list) { setLLMServiceProviderOptions(list); };\n';
   vm.runInContext(code, vm.createContext(context), { filename: 'llm-service-tabs.js' });
   return context;
 }
@@ -156,6 +170,91 @@ async function runTests() {
     await ctx.removeLLMServiceUserBinding(2);
     cache = ctx.__getLLMServiceCache();
     assert(cache.user_bindings.some(function(binding) { return binding.email === 'carol@example.com'; }), 'failed remove should put a group-only user back');
+  }
+
+  {
+    console.log('  Test: builtin service group names localize by ID in every admin language');
+    var official = {
+      id: 'maclaw_official_group',
+      name: 'MaClaw 官方服务组',
+      description: 'MaClaw 官方 LLM 服务，通过 HubCenter 提供算力'
+    };
+    var ctx = createContext();
+    assertEqual(ctx.__llsGroupOptionLabel(official), 'maclaw_official_group - MaClaw Official Service Group', 'en picker label localizes the zh seed');
+    ctx.currentLang = 'zh';
+    assertEqual(ctx.__llsGroupOptionLabel(official), 'maclaw_official_group - MaClaw 官方服务组', 'zh picker label keeps the seed name');
+    ctx.currentLang = 'mn';
+    assertEqual(ctx.__llsGroupOptionLabel(official), 'maclaw_official_group - MaClaw Official үйлчилгээний бүлэг', 'mn picker label uses the overlay pack');
+  }
+
+  {
+    console.log('  Test: system-free and default localize too');
+    var ctx = createContext();
+    ctx.currentLang = 'zh';
+    assertEqual(ctx.__llsGroupOptionLabel({ id: 'system-free', name: 'System Free' }), 'system-free - 系统免费服务组', 'zh system-free option label');
+    assertEqual(ctx.__llsGroupOptionLabel({ id: 'default', name: 'Default (No Model Access)' }), 'default - 默认（无模型权限）', 'zh default option label');
+    ctx.currentLang = 'en';
+    assertEqual(ctx.__llsGroupOptionLabel({ id: 'default', name: '' }), 'default - Default (No Model Access)', 'missing builtin falls back to the localized seed label');
+  }
+
+  {
+    console.log('  Test: card name and description localize; renames and custom text pass through');
+    var ctx = createContext();
+    var official = { id: 'maclaw_official_group', name: 'MaClaw 官方服务组', description: 'MaClaw 官方 LLM 服务，通过 HubCenter 提供算力' };
+    assertEqual(ctx.__llsGroupName(official), 'MaClaw Official Service Group', 'en card name localizes');
+    assertEqual(ctx.__llsGroupDescription(official), 'Official MaClaw LLM service. Compute is served through HubCenter.', 'en card description localizes');
+    ctx.currentLang = 'zh';
+    assertEqual(ctx.__llsGroupName(official), 'MaClaw 官方服务组', 'zh card name unchanged');
+    var renamed = { id: 'maclaw_official_group', name: '我的官方组', description: '自定义说明' };
+    assertEqual(ctx.__llsGroupName(renamed), '我的官方组', 'renamed group shows the stored name');
+    assertEqual(ctx.__llsGroupDescription(renamed), '自定义说明', 'custom description passes through');
+    assertEqual(ctx.__llsGroupName({ id: 'coding', name: 'Coding' }), 'Coding', 'non-builtin group untouched');
+  }
+
+  {
+    console.log('  Test: the builtin official provider displays localized in every language');
+    var ctx = createContext();
+    assertEqual(ctx.__llsProviderDisplay({ id: 'maclaw_official', name: 'MaClaw 官方' }), 'MaClaw Official (maclaw_official)', 'en provider display');
+    ctx.currentLang = 'zh';
+    assertEqual(ctx.__llsProviderDisplay({ id: 'maclaw_official', name: 'MaClaw 官方' }), 'MaClaw 官方 (maclaw_official)', 'zh provider display');
+    ctx.currentLang = 'mn';
+    assertEqual(ctx.__llsProviderDisplay({ id: 'maclaw_official', name: 'MaClaw 官方' }), 'MaClaw Official (maclaw_official)', 'mn provider display');
+    ctx.currentLang = 'en';
+    assertEqual(ctx.__llsProviderDisplay({ id: 'coding', name: 'Coding' }), 'Coding (coding)', 'custom provider untouched');
+  }
+
+  {
+    console.log('  Test: llsIsOfficialGroup recognizes both official spellings');
+    var ctx = createContext();
+    assert(ctx.__llsIsOfficialGroup('maclaw_official_group'), 'hub official group id matches');
+    assert(ctx.__llsIsOfficialGroup('MaClaw_Official_Group'), 'matching is case-insensitive');
+    assert(ctx.__llsIsOfficialGroup('maclaw-official'), 'hubcenter official convention id matches');
+    assert(!ctx.__llsIsOfficialGroup('coding'), 'custom ids do not match');
+  }
+
+  {
+    console.log('  Test: the system-free remove toast is localized');
+    var ctx = createContext();
+    ctx.currentLang = 'zh';
+    assertEqual(ctx.__lsx('systemFreeCannotRemove'), 'system-free 组不能删除。', 'zh toast');
+    ctx.currentLang = 'mn';
+    assertEqual(ctx.__lsx('systemFreeCannotRemove'), 'system-free бүлгийг хасах боломжгүй.', 'mn toast');
+  }
+
+  {
+    console.log('  Test: typed provider refs resolve in every display language');
+    var ctx = createContext();
+    ctx.__setLLMProviderOptions([{ id: 'maclaw_official', name: 'MaClaw 官方' }, { id: 'coding', name: 'Coding' }]);
+    assertEqual(ctx.__llsNormalizeProviderRef('maclaw_official'), 'maclaw_official', 'exact id wins');
+    assertEqual(ctx.__llsNormalizeProviderRef('MaClaw 官方'), 'maclaw_official', 'seed zh name matches by name');
+    ctx.currentLang = 'en';
+    assertEqual(ctx.__llsNormalizeProviderRef('MaClaw Official'), 'maclaw_official', 'localized en display name resolves as an alias');
+    ctx.currentLang = 'mn';
+    assertEqual(ctx.__llsNormalizeProviderRef('MaClaw Official'), 'maclaw_official', 'localized mn display name resolves as an alias');
+    ctx.currentLang = 'en';
+    ctx.__setLLMProviderOptions([{ id: 'maclaw_official', name: 'MaClaw 官方' }, { id: 'custom', name: 'MaClaw Official' }]);
+    assertEqual(ctx.__llsNormalizeProviderRef('MaClaw Official'), 'custom', 'a custom provider with the same name wins over the alias');
+    assertEqual(ctx.__llsNormalizeProviderRef('unknown provider'), 'unknown provider', 'unknown refs pass through untouched');
   }
 }
 

@@ -20,6 +20,11 @@ const RegistryKey = "llm_service_registry"
 const (
 	DefaultModelServiceGroupID   = "default"
 	DefaultModelServiceGroupName = "Default (No Model Access)"
+	// DefaultModelServiceGroupDesc is rewritten on every Normalize (the group
+	// is read-only), so it is also the canonical stored value.
+	// hub/web/admin/builtin-group-names.js localizes it at render time and its
+	// sync test pins the spelling against this constant.
+	DefaultModelServiceGroupDesc = "Built-in fallback group with no model permissions."
 	DefaultTokensPerCredit       = 10000
 	DefaultNewUserCredits        = 1000
 	CardCodeLength               = 20
@@ -1464,7 +1469,7 @@ func (r *Registry) ensureBuiltinModelServiceGroups() {
 			if strings.TrimSpace(r.ModelServiceGroups[i].Name) == "" {
 				r.ModelServiceGroups[i].Name = DefaultModelServiceGroupName
 			}
-			r.ModelServiceGroups[i].Description = "Built-in fallback group with no model permissions."
+			r.ModelServiceGroups[i].Description = DefaultModelServiceGroupDesc
 			r.ModelServiceGroups[i].Models = nil
 			return
 		}
@@ -1472,7 +1477,7 @@ func (r *Registry) ensureBuiltinModelServiceGroups() {
 	r.ModelServiceGroups = append([]ModelServiceGroup{{
 		ID:          DefaultModelServiceGroupID,
 		Name:        DefaultModelServiceGroupName,
-		Description: "Built-in fallback group with no model permissions.",
+		Description: DefaultModelServiceGroupDesc,
 		Models:      nil,
 	}}, r.ModelServiceGroups...)
 }

@@ -103,7 +103,7 @@
   function groupLabel(group) {
     var id = String(group && group.id || '').trim();
     if (isSystemFree(id)) return zh('System free LLM (system-free)', '\u7cfb\u7edf\u514d\u8d39 LLM (system-free)');
-    var name = String(group && group.name || '').trim();
+    var name = (typeof window.llmServiceGroupDisplayName === 'function' && window.llmServiceGroupDisplayName(group)) || String(group && group.name || '').trim();
     return name && name !== id ? name + ' (' + id + ')' : id;
   }
 

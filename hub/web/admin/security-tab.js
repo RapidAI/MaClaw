@@ -1763,7 +1763,8 @@
     return (cache && cache.model_service_groups || []).map(function(group) {
       if (!group || !group.id) return '';
       var id = String(group.id || '');
-      return '<option value="' + escapeHtml(id) + '"' + (selectedMap[serviceGroupKey(id)] ? ' selected' : '') + '>' + escapeHtml((group.name || id) + ' (' + id + ')') + '</option>';
+      var name = (typeof window.llmServiceGroupDisplayName === 'function' && window.llmServiceGroupDisplayName(group)) || String(group.name || '').trim() || id;
+      return '<option value="' + escapeHtml(id) + '"' + (selectedMap[serviceGroupKey(id)] ? ' selected' : '') + '>' + escapeHtml(name + ' (' + id + ')') + '</option>';
     }).join('');
   }
 
