@@ -33,8 +33,8 @@ func TestReleaseAssetsTable(t *testing.T) {
 	for _, a := range as {
 		// guiapp/interrupt_relevance.go loads <models>/interrupt_heads/interrupt_relevance_qwen3go.json.
 		// corelib/intent.MNGuardHeadName, next to the intent head.
-		if a.Kind == "mn_guard_head" && (a.Subdir != "intent_heads" || a.Filename != "head_mlp_qwen3go_mn_guard.json") {
-			t.Fatalf("mn guard head install path %s/%s", a.Subdir, a.Filename)
+		if a.Kind == "mn_guard_head" && (a.Subdir != "intent_heads" || a.Filename != "head_mlp_qwen3go_mn_guard.json" || !a.Optional) {
+			t.Fatalf("mn guard head install path/optional %s/%s optional=%v", a.Subdir, a.Filename, a.Optional)
 		}
 		if a.Kind == "interrupt_head" && (a.Subdir != "interrupt_heads" || a.Filename != "interrupt_relevance_qwen3go.json") {
 			t.Fatalf("interrupt head install path %s/%s", a.Subdir, a.Filename)
@@ -45,6 +45,9 @@ func TestReleaseAssetsTable(t *testing.T) {
 	}
 	if !IsHeadKind("intent_head") || IsHeadKind("formula") || IsHeadKind("model") || IsHeadKind("layout") || IsHeadKind("table") {
 		t.Fatal("IsHeadKind")
+	}
+	if !IsOptionalReleaseAssetFilename("head_mlp_qwen3go_mn_guard.json") || IsOptionalReleaseAssetFilename("head_mlp_qwen3go_r13f1.json") || IsOptionalReleaseAssetFilename("missing.json") {
+		t.Fatal("IsOptionalReleaseAssetFilename")
 	}
 	s := Qwen3ModelSpec.WithHubFallback("https://hub.example/")
 	if len(s.URLs) != 2 || s.URLs[1] != "https://hub.example/api/v1/models/"+Qwen3ModelFilename {

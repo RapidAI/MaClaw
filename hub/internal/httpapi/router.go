@@ -1252,8 +1252,8 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("DELETE /api/admin/card-store/orders/{orderNo}", requireTenantAdmin(AdminDeleteCardStoreOrderHandler(system, adminAudit)))
 	mux.HandleFunc("POST /api/admin/card-store/orders/{orderNo}/approve", requireTenantAdmin(AdminApproveCardStorePersonalOrderHandler(system, mailer, identity, adminAudit)))
 	mux.HandleFunc("POST /api/admin/card-store/orders/{orderNo}/reject", requireTenantAdmin(AdminRejectCardStorePersonalOrderHandler(system, adminAudit)))
-	mux.HandleFunc("GET /api/admin/model_download/status", requireGlobalAdmin(GetAdminModelDownloadStatusHandler(configPath)))
-	mux.HandleFunc("POST /api/admin/model_download/trigger", requireGlobalAdmin(TriggerAdminModelDownloadHandler(configPath)))
+	mux.HandleFunc("GET /api/admin/model_download/status", requireGlobalAdmin(GetAdminModelDownloadStatusHandler(configPath, hubCfg)))
+	mux.HandleFunc("POST /api/admin/model_download/trigger", requireGlobalAdmin(TriggerAdminModelDownloadHandler(configPath, hubCfg)))
 	mux.HandleFunc("GET /api/llm/service/status", GetLLMServiceStatusHandler(identity, system, securitySvc))
 	mux.HandleFunc("GET /api/llm/service/account", GetLLMServiceAccountHandler(identity, system, securitySvc))
 	mux.HandleFunc("PUT /api/llm/service/timezone", SetLLMServiceBillingTimezoneHandler(identity, system))
@@ -1936,8 +1936,8 @@ func NewRouterWithReadDB(
 	}
 
 	// Model file download (embedding models etc.); public, no auth
-	mux.HandleFunc("GET /api/v1/models/{filename}", ModelDownloadHandler(configPath))
-	mux.HandleFunc("GET /api/public/model_download/status", PublicModelDownloadStatusHandler(configPath))
+	mux.HandleFunc("GET /api/v1/models/{filename}", ModelDownloadHandler(configPath, hubCfg))
+	mux.HandleFunc("GET /api/public/model_download/status", PublicModelDownloadStatusHandler(configPath, hubCfg))
 
 	// Public user ranking leaderboard (no auth, masked emails)
 	// Uses pre-computed ranking cache for instant response.

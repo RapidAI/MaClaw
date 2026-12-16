@@ -14,6 +14,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/device"
 	"github.com/RapidAI/CodeClaw/hub/internal/dingtalk"
 	"github.com/RapidAI/CodeClaw/hub/internal/feishu"
+	"github.com/RapidAI/CodeClaw/hub/internal/httpapi"
 	"github.com/RapidAI/CodeClaw/hub/internal/im"
 	"github.com/RapidAI/CodeClaw/hub/internal/mail"
 	"github.com/RapidAI/CodeClaw/hub/internal/qqbot"
@@ -59,6 +60,9 @@ func (a *App) StartBackgroundTasks() {
 	if a.CenterService != nil {
 		a.CenterService.StartBackgroundSync()
 	}
+	// Keep a hub from staying in the "missing" model-runtime state forever
+	// after a binary-only upgrade or an interrupted earlier prefetch.
+	go httpapi.EnsureModelDownload(a.Config, a.ConfigPath)
 	a.tenantAdminRouteReconciliationOnce.Do(func() {
 		startTenantAdminRouteReconciliationLoop(a.AdminService, a.CenterService)
 	})

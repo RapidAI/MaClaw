@@ -84,7 +84,8 @@
    "kind": "mn_guard_head",
    "subdir": "intent_heads",
    "size": 57454638,
-   "sha256": "732eee75488f3c28ccfadf122f7010c0c66c7a882cd717211a7431832ae23d6c"
+   "sha256": "732eee75488f3c28ccfadf122f7010c0c66c7a882cd717211a7431832ae23d6c",
+   "optional": true
   }
  ]
 }

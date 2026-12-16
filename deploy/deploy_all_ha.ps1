@@ -795,7 +795,7 @@ function Write-RemoteScript {
         ': "${DEPLOY_HUB:=0}"',
         ': "${ENSURE_HUB_MODELS:=0}"',
         ': "${HUB_MODEL_BASE_URL:=https://github.com/RapidAI/MaClaw/releases/download/Model_Release}"',
-        ': "${HUB_MODEL_FILES:=Qwen3-Embedding-0.6B-Q8_0.gguf head_mlp_qwen3go_r13f1.json tool_head_ovr_qwen3go_r5.json interrupt_relevance_qwen3go.json sensevoice-small-q8.gguf omniparser-v2.yolow kokoro-v1_0.koro kokoro_82m_selected_voices_koro_v2.zip formulanet-encoder.onnx formulanet-decoder.onnx formulanet-decoder-past.onnx formulanet-tokenizer.json PP-DocLayoutV3.onnx PP-DocLayoutV3.onnx.data unet.onnx}"',
+        ': "${HUB_MODEL_FILES:=Qwen3-Embedding-0.6B-Q8_0.gguf head_mlp_qwen3go_r13f1.json tool_head_ovr_qwen3go_r5.json interrupt_relevance_qwen3go.json sensevoice-small-q8.gguf campplus-cn-common.cmpg omniparser-v2.yolow kokoro-v1_0.koro kokoro_82m_selected_voices_koro_v2.zip ocr-models.zip formulanet-encoder.onnx formulanet-decoder.onnx formulanet-decoder-past.onnx formulanet-tokenizer.json PP-DocLayoutV3.onnx PP-DocLayoutV3.onnx.data unet.onnx}"',
         ': "${HUB_CONFIG_BASENAME:=}"',
         ': "${HUBCENTER_CONFIG_BASENAME:=hubcenter-config.yaml}"',
         ': "${HUB_BINARY_NAME:=maclaw-hub}"',
@@ -981,7 +981,7 @@ function Write-RemoteScript {
         'is_allowed_model_file() {',
         '  case "$1" in',
         '    ""|*/*|*\\*|*..*) return 1 ;;',
-        '    *.gguf|*.onnx|*.onnx.data|*.yolow|*.koro|*.zip|*.json) return 0 ;;',
+        '    *.gguf|*.cmpg|*.onnx|*.onnx.data|*.yolow|*.koro|*.zip|*.json) return 0 ;;',
         '    *) return 1 ;;',
         '  esac',
         '}',
@@ -994,7 +994,7 @@ function Write-RemoteScript {
         '      continue',
         '    fi',
         '    src="$HUB_MODELS_DIR/$name"',
-        '    if [ -f "$src" ] && [ ! -f "$HOME_MODELS_DIR/$name" ]; then',
+        '    if [ -s "$src" ] && [ ! -s "$HOME_MODELS_DIR/$name" ]; then',
         '      cp -f "$src" "$HOME_MODELS_DIR/$name"',
         '    fi',
         '  done',
@@ -1018,7 +1018,7 @@ function Write-RemoteScript {
         'is_allowed_model_file() {',
         '  case "$1" in',
         '    ""|*/*|*\\*|*..*) return 1 ;;',
-        '    *.gguf|*.onnx|*.onnx.data|*.yolow|*.koro|*.zip|*.json) return 0 ;;',
+        '    *.gguf|*.cmpg|*.onnx|*.onnx.data|*.yolow|*.koro|*.zip|*.json) return 0 ;;',
         '    *) return 1 ;;',
         '  esac',
         '}',
@@ -1027,7 +1027,7 @@ function Write-RemoteScript {
         '  url="$BASE_URL/$name"',
         '  target="$TARGET_DIR/$name"',
         '  tmp="$target.part"',
-        '  if [ -f "$target" ]; then',
+        '  if [ -s "$target" ]; then',
         '    cp -f "$target" "$HOME_DIR/$name"',
         '    return 0',
         '  fi',
@@ -1049,13 +1049,15 @@ function Write-RemoteScript {
         '  mv -f "$tmp" "$target"',
         '  cp -f "$target" "$HOME_DIR/$name"',
         '}',
+        'rc=0',
         'for file in "$@"; do',
         '  if ! is_allowed_model_file "$file"; then',
         '    echo "[WARN] Skip unsafe model filename: $file" >&2',
         '    continue',
         '  fi',
-        '  download_one "$file"',
+        '  download_one "$file" || rc=1',
         'done',
+        'if [ "$rc" -ne 0 ]; then exit 1; fi',
         'touch "$SENTINEL"',
         'MODELEOF',
         '  chmod +x "$MODEL_SCRIPT"',
@@ -1069,7 +1071,7 @@ function Write-RemoteScript {
         '      continue',
         '    fi',
         '    valid_model_count=$((valid_model_count + 1))',
-        '    if [ ! -f "$HUB_MODELS_DIR/$name" ]; then',
+        '    if [ ! -s "$HUB_MODELS_DIR/$name" ]; then',
         '      return 0',
         '    fi',
         '  done',
@@ -2159,7 +2161,7 @@ $tarExe = Require-Tool 'tar.exe'
 $sshUser = Get-EnvOrDefault 'REMOTE_USER' 'root'
 $sshPort = [int](Get-EnvOrDefault 'REMOTE_PORT' '22')
 $hubModelBaseUrl = Get-EnvOrDefault 'HUB_MODEL_BASE_URL' 'https://github.com/RapidAI/MaClaw/releases/download/Model_Release'
-$hubModelFiles = Get-EnvOrDefault 'HUB_MODEL_FILES' 'Qwen3-Embedding-0.6B-Q8_0.gguf head_mlp_qwen3go_r13f1.json tool_head_ovr_qwen3go_r5.json interrupt_relevance_qwen3go.json sensevoice-small-q8.gguf omniparser-v2.yolow kokoro-v1_0.koro kokoro_82m_selected_voices_koro_v2.zip formulanet-encoder.onnx formulanet-decoder.onnx formulanet-decoder-past.onnx formulanet-tokenizer.json PP-DocLayoutV3.onnx PP-DocLayoutV3.onnx.data unet.onnx'
+$hubModelFiles = Get-EnvOrDefault 'HUB_MODEL_FILES' 'Qwen3-Embedding-0.6B-Q8_0.gguf head_mlp_qwen3go_r13f1.json tool_head_ovr_qwen3go_r5.json interrupt_relevance_qwen3go.json sensevoice-small-q8.gguf campplus-cn-common.cmpg omniparser-v2.yolow kokoro-v1_0.koro kokoro_82m_selected_voices_koro_v2.zip ocr-models.zip formulanet-encoder.onnx formulanet-decoder.onnx formulanet-decoder-past.onnx formulanet-tokenizer.json PP-DocLayoutV3.onnx PP-DocLayoutV3.onnx.data unet.onnx'
 
 $brandKey = $Brand.ToLowerInvariant()
 $brandBuildTag = ''
@@ -2451,7 +2453,7 @@ try {
             # and forced a needless model re-seed (~770 MB) on every deploy.
             $modelStateScript = (
                 "missing=0; for name in $remoteModelFilesList; do " +
-                "[ -f '$remoteModelDir'/" + '"$name"' + " ] || missing=1; done; " +
+                "[ -s '$remoteModelDir'/" + '"$name"' + " ] || missing=1; done; " +
                 "if [ -f '$remoteModelLock' ]; then echo downloading; " +
                 "elif [ `$missing -eq 0 ]; then echo ready; else echo missing; fi"
             )

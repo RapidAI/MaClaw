@@ -4,8 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
-	"github.com/RapidAI/CodeClaw/corelib/embedding"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -13,11 +13,15 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/asr"
 	"github.com/RapidAI/CodeClaw/corelib/diarization"
+	"github.com/RapidAI/CodeClaw/corelib/embedding"
 	"github.com/RapidAI/CodeClaw/corelib/ocr"
+	"github.com/RapidAI/CodeClaw/hub/internal/config"
 )
 
 const defaultHubModelBaseURL = "https://github.com/RapidAI/MaClaw/releases/download/Model_Release"
@@ -56,7 +60,10 @@ var defaultHubModelFiles = strings.Join([]string{
 }, " ")
 
 const defaultHubModelLockTTL = 24 * time.Hour
-const modelDownloadScriptVersion = "maclaw-model-download-v5"
+const modelDownloadScriptVersion = "maclaw-model-download-v6"
+const hubModelAutoDownloadEnv = "HUB_MODEL_AUTO"
+
+var hubModelAutoDownloadStarted atomic.Bool
 
 type hubModelFileView struct {
 	Name        string `json:"name"`
@@ -112,15 +119,23 @@ func resolveHubDataDir(configPath string) string {
 	return candidates[0]
 }
 
-func resolveHubModelDirs(configPath string) (string, string, string, string) {
-	dataDir := resolveHubDataDir(configPath)
+func resolveHubModelDirs(configPath string, hubCfg ...*config.Config) (string, string, string, string) {
+	dataDir := ""
+	if len(hubCfg) > 0 && hubCfg[0] != nil {
+		dataDir = resolveHubRuntimeDataDir(hubCfg[0], configPath)
+	} else {
+		dataDir = resolveHubDataDir(configPath)
+	}
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		dataDir = abs
+	}
 	modelsDir := filepath.Join(dataDir, "models")
 	logPath := filepath.Join(dataDir, "logs", "model-download.log")
 	scriptPath := filepath.Join(dataDir, "download-models.sh")
 	return dataDir, modelsDir, logPath, scriptPath
 }
 
-func modelDownloadExpectedFiles() []string {
+func modelDownloadConfiguredFiles() []string {
 	raw := strings.TrimSpace(os.Getenv("HUB_MODEL_FILES"))
 	if raw == "" {
 		raw = defaultHubModelFiles
@@ -141,6 +156,32 @@ func modelDownloadExpectedFiles() []string {
 		}
 		seen[part] = struct{}{}
 		out = append(out, part)
+	}
+	return out
+}
+
+// modelDownloadExpectedFiles lists the required artifacts. Optional release
+// assets are reported separately so a missing optional file can never keep the
+// hub in a permanent partial/missing state.
+func modelDownloadExpectedFiles() []string {
+	configured := modelDownloadConfiguredFiles()
+	out := make([]string, 0, len(configured))
+	for _, name := range configured {
+		if embedding.IsOptionalReleaseAssetFilename(name) {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+func modelDownloadOptionalFiles() []string {
+	configured := modelDownloadConfiguredFiles()
+	out := make([]string, 0)
+	for _, name := range configured {
+		if embedding.IsOptionalReleaseAssetFilename(name) {
+			out = append(out, name)
+		}
 	}
 	return out
 }
@@ -180,6 +221,17 @@ func modelDownloadArgs(files []string) []string {
 	return out
 }
 
+// modelDownloadOptionalArgs passes optional artifacts to the download script
+// with the optional: marker so a failed fetch is logged as a warning instead
+// of failing the whole prefetch run.
+func modelDownloadOptionalArgs(files []string) []string {
+	out := modelDownloadArgs(files)
+	for i := range out {
+		out[i] = "optional:" + out[i]
+	}
+	return out
+}
+
 // isAllowedModelExtension checks if a filename has a permitted model file extension.
 // Allows model artifacts distributed through the hub public model endpoint.
 func isAllowedModelExtension(filename string) bool {
@@ -191,8 +243,8 @@ func isAllowedModelExtension(filename string) bool {
 // Files are primarily stored under data/models, with legacy fallback to data/.
 // Only allows downloading files with permitted extensions for safety.
 // GET /api/v1/models/{filename}
-func ModelDownloadHandler(configPath string) http.HandlerFunc {
-	legacyDataDir, modelsDir, _, _ := resolveHubModelDirs(configPath)
+func ModelDownloadHandler(configPath string, hubCfg ...*config.Config) http.HandlerFunc {
+	legacyDataDir, modelsDir, _, _ := resolveHubModelDirs(configPath, hubCfg...)
 	return func(w http.ResponseWriter, r *http.Request) {
 		filename := r.PathValue("filename")
 		if filename == "" {
@@ -203,14 +255,14 @@ func ModelDownloadHandler(configPath string) http.HandlerFunc {
 			http.Error(w, "invalid filename", http.StatusBadRequest)
 			return
 		}
-		if !isAllowedModelExtension(filename) {
+		if !isAllowedModelFilename(filename) {
 			http.Error(w, "unsupported model file extension", http.StatusForbidden)
 			return
 		}
 
 		filePath := resolveModelPublicPath(modelsDir, legacyDataDir, filename)
 		fi, err := os.Stat(filePath)
-		if err != nil || fi.IsDir() {
+		if err != nil || fi.IsDir() || fi.Size() <= 0 {
 			http.Error(w, "file not found", http.StatusNotFound)
 			return
 		}
@@ -222,8 +274,8 @@ func ModelDownloadHandler(configPath string) http.HandlerFunc {
 	}
 }
 
-func PublicModelDownloadStatusHandler(configPath string) http.HandlerFunc {
-	legacyDataDir, modelsDir, logPath, scriptPath := resolveHubModelDirs(configPath)
+func PublicModelDownloadStatusHandler(configPath string, hubCfg ...*config.Config) http.HandlerFunc {
+	legacyDataDir, modelsDir, logPath, scriptPath := resolveHubModelDirs(configPath, hubCfg...)
 	return func(w http.ResponseWriter, r *http.Request) {
 		status := collectHubModelRuntimeStatus(r, legacyDataDir, modelsDir, logPath, scriptPath)
 		status.ModelDir = ""
@@ -237,15 +289,15 @@ func PublicModelDownloadStatusHandler(configPath string) http.HandlerFunc {
 	}
 }
 
-func GetAdminModelDownloadStatusHandler(configPath string) http.HandlerFunc {
-	legacyDataDir, modelsDir, logPath, scriptPath := resolveHubModelDirs(configPath)
+func GetAdminModelDownloadStatusHandler(configPath string, hubCfg ...*config.Config) http.HandlerFunc {
+	legacyDataDir, modelsDir, logPath, scriptPath := resolveHubModelDirs(configPath, hubCfg...)
 	return func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, collectHubModelRuntimeStatus(r, legacyDataDir, modelsDir, logPath, scriptPath))
 	}
 }
 
-func TriggerAdminModelDownloadHandler(configPath string) http.HandlerFunc {
-	legacyDataDir, modelsDir, logPath, scriptPath := resolveHubModelDirs(configPath)
+func TriggerAdminModelDownloadHandler(configPath string, hubCfg ...*config.Config) http.HandlerFunc {
+	legacyDataDir, modelsDir, logPath, scriptPath := resolveHubModelDirs(configPath, hubCfg...)
 	return func(w http.ResponseWriter, r *http.Request) {
 		status := collectHubModelRuntimeStatus(r, legacyDataDir, modelsDir, logPath, scriptPath)
 		if status.Downloading {
@@ -266,55 +318,99 @@ func TriggerAdminModelDownloadHandler(configPath string) http.HandlerFunc {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no valid hub model files configured"})
 			return
 		}
-
-		lockPath := filepath.Join(modelsDir, ".models-downloading")
-		sentinelPath := filepath.Join(modelsDir, ".models-initialized")
-		args := append([]string{strings.TrimSpace(os.Getenv("HUB_MODEL_BASE_URL")), modelsDir, resolveUserModelDir(), sentinelPath, lockPath}, modelDownloadArgs(expectedFiles)...)
-		if strings.TrimSpace(args[0]) == "" {
-			args[0] = defaultHubModelBaseURL
-		}
-		if err := os.MkdirAll(modelsDir, 0755); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		if err := ensureModelDownloadScript(scriptPath); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		if isStaleModelDownloadLock(lockPath, time.Now()) {
-			_ = os.Remove(lockPath)
-		}
-		lockFile, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		started, message, err := launchHubModelDownload(modelsDir, logPath, scriptPath, expectedFiles, modelDownloadOptionalFiles())
 		if err != nil {
-			if os.IsExist(err) {
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok":      true,
-					"started": false,
-					"status":  collectHubModelRuntimeStatus(r, legacyDataDir, modelsDir, logPath, scriptPath),
-					"message": "model download is already running",
-				})
-				return
-			}
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
-		}
-		_, _ = lockFile.WriteString(time.Now().UTC().Format(time.RFC3339))
-		_ = lockFile.Close()
-		if err := startModelDownload(scriptPath, logPath, args...); err != nil {
-			_ = os.Remove(lockPath)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
-			"started": true,
+			"started": started,
 			"status":  collectHubModelRuntimeStatus(r, legacyDataDir, modelsDir, logPath, scriptPath),
-			"message": "model download started in background",
+			"message": message,
 		})
+	}
+}
+
+func launchHubModelDownload(modelsDir, logPath, scriptPath string, expectedFiles, optionalFiles []string) (bool, string, error) {
+	lockPath := filepath.Join(modelsDir, ".models-downloading")
+	sentinelPath := filepath.Join(modelsDir, ".models-initialized")
+	baseURL := strings.TrimSpace(os.Getenv("HUB_MODEL_BASE_URL"))
+	if baseURL == "" {
+		baseURL = defaultHubModelBaseURL
+	}
+	if err := os.MkdirAll(modelsDir, 0755); err != nil {
+		return false, "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
+		return false, "", err
+	}
+	if err := ensureModelDownloadScript(scriptPath); err != nil {
+		return false, "", err
+	}
+	if isStaleModelDownloadLock(lockPath, time.Now()) {
+		_ = os.Remove(lockPath)
+	}
+	lockFile, err := os.OpenFile(lockPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		if os.IsExist(err) {
+			return false, "model download is already running", nil
+		}
+		return false, "", err
+	}
+	_, _ = lockFile.WriteString(time.Now().UTC().Format(time.RFC3339))
+	_ = lockFile.Close()
+	args := []string{baseURL, modelsDir, resolveUserModelDir(), sentinelPath, lockPath}
+	args = append(args, modelDownloadArgs(expectedFiles)...)
+	args = append(args, modelDownloadOptionalArgs(optionalFiles)...)
+	if err := startModelDownload(scriptPath, logPath, args...); err != nil {
+		_ = os.Remove(lockPath)
+		return false, "", err
+	}
+	return true, "model download started in background", nil
+}
+
+func hubModelAutoDownloadEnabled() bool {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv(hubModelAutoDownloadEnv)))
+	if raw == "0" || raw == "false" || raw == "off" {
+		return false
+	}
+	if testing.Testing() {
+		return raw == "1" || raw == "true" || raw == "on"
+	}
+	return true
+}
+
+// EnsureModelDownload starts one background prefetch when required model files
+// are missing. Deploy scripts prefetch on deploy, but a binary-only upgrade or
+// an interrupted earlier fetch used to leave the hub reporting "missing"
+// forever; manual admin trigger still retries.
+func EnsureModelDownload(hubCfg *config.Config, configPath string) {
+	if !hubModelAutoDownloadEnabled() || runtime.GOOS == "windows" {
+		return
+	}
+	legacyDataDir, modelsDir, logPath, scriptPath := resolveHubModelDirs(configPath, hubCfg)
+	status := collectHubModelRuntimeStatus(nil, legacyDataDir, modelsDir, logPath, scriptPath)
+	if status.Ready || status.Downloading {
+		return
+	}
+	expectedFiles := modelDownloadExpectedFiles()
+	if len(expectedFiles) == 0 {
+		return
+	}
+	if !hubModelAutoDownloadStarted.CompareAndSwap(false, true) {
+		return
+	}
+	started, message, err := launchHubModelDownload(modelsDir, logPath, scriptPath, expectedFiles, modelDownloadOptionalFiles())
+	if err != nil {
+		hubModelAutoDownloadStarted.Store(false)
+		log.Printf("[hub-models] auto prefetch failed to start: %v", err)
+		return
+	}
+	if started {
+		log.Printf("[hub-models] auto prefetch started (%d required files, %d missing)", len(expectedFiles), len(status.MissingFiles))
+	} else {
+		log.Printf("[hub-models] auto prefetch skipped: %s", message)
 	}
 }
 
@@ -429,7 +525,7 @@ func ensureModelDownloadScript(scriptPath string) error {
 		return err
 	}
 	const script = `#!/bin/sh
-# maclaw-model-download-v5
+# maclaw-model-download-v6
 set -eu
 BASE_URL="$1"
 TARGET_DIR="$2"
@@ -498,6 +594,8 @@ download_one() {
 }
 rc=0
 for spec in "$@"; do
+  optional=0
+  case "$spec" in optional:*) optional=1; spec="${spec#optional:}" ;; esac
   file="${spec%%#*}"
   want=""
   case "$spec" in *#*) want="${spec#*#}" ;; esac
@@ -505,7 +603,13 @@ for spec in "$@"; do
     echo "[WARN] Skip unsafe model filename: $file" >&2
     continue
   fi
-  download_one "$file" "$want" || rc=1
+  if ! download_one "$file" "$want"; then
+    if [ "$optional" -eq 1 ]; then
+      echo "[WARN] Optional model file skipped: $file" >&2
+    else
+      rc=1
+    fi
+  fi
 done
 if [ "$rc" -ne 0 ]; then
   exit 1

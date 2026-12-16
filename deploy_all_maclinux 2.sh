@@ -167,7 +167,7 @@ fi
 REMOTE_USER="${REMOTE_USER:-root}"
 REMOTE_PORT="${REMOTE_PORT:-22}"
 HUB_MODEL_BASE_URL="${HUB_MODEL_BASE_URL:-https://github.com/RapidAI/MaClaw/releases/download/Model_Release}"
-HUB_MODEL_FILES="${HUB_MODEL_FILES:-Qwen3-Embedding-0.6B-Q8_0.gguf head_mlp_qwen3go_r13f1.json tool_head_ovr_qwen3go_r5.json interrupt_relevance_qwen3go.json sensevoice-small-q8.gguf omniparser-v2.yolow kokoro-v1_0.koro kokoro_82m_selected_voices_koro_v2.zip formulanet-encoder.onnx formulanet-decoder.onnx formulanet-decoder-past.onnx formulanet-tokenizer.json PP-DocLayoutV3.onnx PP-DocLayoutV3.onnx.data unet.onnx}"
+HUB_MODEL_FILES="${HUB_MODEL_FILES:-Qwen3-Embedding-0.6B-Q8_0.gguf head_mlp_qwen3go_r13f1.json tool_head_ovr_qwen3go_r5.json interrupt_relevance_qwen3go.json sensevoice-small-q8.gguf campplus-cn-common.cmpg omniparser-v2.yolow kokoro-v1_0.koro kokoro_82m_selected_voices_koro_v2.zip ocr-models.zip formulanet-encoder.onnx formulanet-decoder.onnx formulanet-decoder-past.onnx formulanet-tokenizer.json PP-DocLayoutV3.onnx PP-DocLayoutV3.onnx.data unet.onnx}"
 
 brand_build_tag=""
 hub_binary_name="maclaw-hub"
@@ -482,7 +482,7 @@ set -eu
 : "${DEPLOY_HUB:=0}"
 : "${ENSURE_HUB_MODELS:=0}"
 : "${HUB_MODEL_BASE_URL:=https://github.com/RapidAI/MaClaw/releases/download/Model_Release}"
-: "${HUB_MODEL_FILES:=Qwen3-Embedding-0.6B-Q8_0.gguf head_mlp_qwen3go_r13f1.json tool_head_ovr_qwen3go_r5.json interrupt_relevance_qwen3go.json sensevoice-small-q8.gguf omniparser-v2.yolow kokoro-v1_0.koro kokoro_82m_selected_voices_koro_v2.zip formulanet-encoder.onnx formulanet-decoder.onnx formulanet-decoder-past.onnx formulanet-tokenizer.json PP-DocLayoutV3.onnx PP-DocLayoutV3.onnx.data unet.onnx}"
+: "${HUB_MODEL_FILES:=Qwen3-Embedding-0.6B-Q8_0.gguf head_mlp_qwen3go_r13f1.json tool_head_ovr_qwen3go_r5.json interrupt_relevance_qwen3go.json sensevoice-small-q8.gguf campplus-cn-common.cmpg omniparser-v2.yolow kokoro-v1_0.koro kokoro_82m_selected_voices_koro_v2.zip ocr-models.zip formulanet-encoder.onnx formulanet-decoder.onnx formulanet-decoder-past.onnx formulanet-tokenizer.json PP-DocLayoutV3.onnx PP-DocLayoutV3.onnx.data unet.onnx}"
 : "${HUB_CONFIG_BASENAME:=}"
 : "${HUBCENTER_CONFIG_BASENAME:=hubcenter-config.yaml}"
 : "${HUB_BINARY_NAME:=maclaw-hub}"
@@ -563,7 +563,7 @@ clean_hubcenter_db_if_requested() {
 }
 
 is_allowed_model_file() {
-  case "$1" in ""|*/*|*\\*|*..*) return 1 ;; *.gguf|*.onnx|*.onnx.data|*.yolow|*.koro|*.zip|*.json) return 0 ;; *) return 1 ;; esac
+  case "$1" in ""|*/*|*\\*|*..*) return 1 ;; *.gguf|*.cmpg|*.onnx|*.onnx.data|*.yolow|*.koro|*.zip|*.json) return 0 ;; *) return 1 ;; esac
 }
 
 seed_home_models() {
@@ -585,7 +585,7 @@ cleanup() { rm -f "$LOCK_FILE"; }
 trap cleanup EXIT INT TERM
 download_one() {
   name="$1"; url="$BASE_URL/$name"; target="$TARGET_DIR/$name"; tmp="$target.part"
-  [ -f "$target" ] && { cp -f "$target" "$HOME_DIR/$name"; return 0; }
+  [ -s "$target" ] && { cp -f "$target" "$HOME_DIR/$name"; return 0; }
   rm -f "$tmp"
   if command -v curl >/dev/null 2>&1; then
     curl -L --fail --retry 3 --retry-delay 2 --connect-timeout 15 -o "$tmp" "$url"
@@ -596,10 +596,12 @@ download_one() {
   fi
   mv -f "$tmp" "$target"; cp -f "$target" "$HOME_DIR/$name"
 }
+rc=0
 for file in "$@"; do
   case "$file" in ""|*/*|*\\*|*..*) echo "[WARN] Skip unsafe model filename: $file" >&2; continue ;; esac
-  download_one "$file"
+  download_one "$file" || rc=1
 done
+if [ "$rc" -ne 0 ]; then exit 1; fi
 touch "$SENTINEL"
 MODELEOF
   chmod +x "$MODEL_SCRIPT"
@@ -610,7 +612,7 @@ hub_models_missing() {
   for name in $HUB_MODEL_FILES; do
     is_allowed_model_file "$name" || continue
     valid=$((valid + 1))
-    [ ! -f "$HUB_MODELS_DIR/$name" ] && return 0
+    [ ! -s "$HUB_MODELS_DIR/$name" ] && return 0
   done
   [ "$valid" -eq 0 ] && return 0
   return 1
@@ -806,7 +808,7 @@ for i in "${SELECTED[@]}"; do
   if [[ "${TARGET_DEPLOY_HUB[$i]}" == "1" ]]; then
     scp_upload "$host" "$rendered_dir/$hub_config" "$tmp/$hub_config"
     model_dir="${TARGET_HUB_DIRS[$i]}/data/models"
-    model_state_cmd="missing=0; for name in $HUB_MODEL_FILES; do [ -f '$model_dir/'\"\$name\" ] || missing=1; done; if [ -f '$model_dir/.models-downloading' ]; then echo downloading; elif [ \$missing -eq 0 ]; then echo ready; else echo missing; fi"
+    model_state_cmd="missing=0; for name in $HUB_MODEL_FILES; do [ -s '$model_dir/'\"\$name\" ] || missing=1; done; if [ -f '$model_dir/.models-downloading' ]; then echo downloading; elif [ \$missing -eq 0 ]; then echo ready; else echo missing; fi"
     model_state="$(ssh_cmd "$host" "$model_state_cmd" | tail -n 1 || true)"
     if [[ "$model_state" == "ready" ]]; then
       model_statuses+=("$host: existing models kept in ${TARGET_HUB_DIRS[$i]}/data/models")

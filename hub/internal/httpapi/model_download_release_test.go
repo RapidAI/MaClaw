@@ -18,12 +18,24 @@ import (
 func TestHubMirrorsReleaseAssets(t *testing.T) {
 	t.Setenv("HUB_MODEL_FILES", "")
 	files := modelDownloadExpectedFiles()
+	optional := modelDownloadOptionalFiles()
 	for _, a := range embedding.ReleaseAssets() {
 		found := false
 		for _, f := range files {
 			found = found || f == a.Filename
 		}
-		if !found {
+		if a.Optional {
+			if found {
+				t.Fatalf("optional release asset %s must not be required (expected files %v)", a.Filename, files)
+			}
+			inOptional := false
+			for _, f := range optional {
+				inOptional = inOptional || f == a.Filename
+			}
+			if !inOptional {
+				t.Fatalf("optional release asset %s not configured for best-effort mirror (optional files %v)", a.Filename, optional)
+			}
+		} else if !found {
 			t.Fatalf("hub does not mirror release asset %s (expected files %v)", a.Filename, files)
 		}
 		if !isAllowedModelFilename(a.Filename) {
@@ -32,6 +44,15 @@ func TestHubMirrorsReleaseAssets(t *testing.T) {
 		args := modelDownloadArgs([]string{a.Filename})
 		if args[0] != a.Filename+"#"+a.SHA256 {
 			t.Fatalf("pin %s", args[0])
+		}
+	}
+	optArgs := modelDownloadOptionalArgs(optional)
+	if len(optArgs) == 0 {
+		t.Fatalf("no optional download args: %v", optional)
+	}
+	for _, arg := range optArgs {
+		if !strings.HasPrefix(arg, "optional:") {
+			t.Fatalf("optional arg lacks marker: %q", arg)
 		}
 	}
 	if isAllowedModelFilename("secrets.json") || isAllowedModelFilename("../x.gguf") {

@@ -28,6 +28,9 @@ type ReleaseAsset struct {
 	Subdir   string `json:"subdir"` // install dir under the models dir ("" = models dir)
 	Size     int64  `json:"size"`
 	SHA256   string `json:"sha256"`
+	// Optional marks an artifact the hub may mirror best-effort but that must
+	// not block runtime readiness (clients degrade when it is absent).
+	Optional bool `json:"optional,omitempty"`
 }
 
 // ReleaseAssets returns the embedded asset table.
@@ -64,6 +67,18 @@ func IsReleaseAssetFilename(name string) bool {
 	for _, a := range ReleaseAssets() {
 		if a.Filename == name {
 			return true
+		}
+	}
+	return false
+}
+
+// IsOptionalReleaseAssetFilename reports whether name is a pinned asset that is
+// optional: absence is allowed and must not hold the hub runtime in a
+// permanently-not-ready state.
+func IsOptionalReleaseAssetFilename(name string) bool {
+	for _, a := range ReleaseAssets() {
+		if a.Filename == name {
+			return a.Optional
 		}
 	}
 	return false

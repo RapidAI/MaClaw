@@ -94,6 +94,30 @@ func TestModelDownloadHandlerServesCAMPlusArtifact(t *testing.T) {
 	}
 }
 
+func TestModelDownloadHandlerServesPinnedJSONHead(t *testing.T) {
+	root := t.TempDir()
+	configDir := filepath.Join(root, "configs")
+	modelsDir := filepath.Join(root, "data", "models")
+	if err := os.MkdirAll(configDir, 0755); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	if err := os.MkdirAll(modelsDir, 0755); err != nil {
+		t.Fatalf("mkdir models dir: %v", err)
+	}
+	const name = "head_mlp_qwen3go_r13f1.json"
+	if err := os.WriteFile(filepath.Join(modelsDir, name), []byte(`{"head":"ok"}`), 0644); err != nil {
+		t.Fatalf("write head: %v", err)
+	}
+	h := ModelDownloadHandler(filepath.Join(configDir, "config.yaml"))
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/models/"+name, nil)
+	req.SetPathValue("filename", name)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || rr.Body.String() != `{"head":"ok"}` {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestModelDownloadHandlerRejectsInvalidPathAndUnsupportedExtension(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "configs")
@@ -110,6 +134,7 @@ func TestModelDownloadHandlerRejectsInvalidPathAndUnsupportedExtension(t *testin
 		{name: "path traversal", filename: "../sensevoice-small-q8.gguf", wantCode: http.StatusBadRequest},
 		{name: "nested path", filename: "nested/sensevoice-small-q8.gguf", wantCode: http.StatusBadRequest},
 		{name: "unsupported extension", filename: "notes.txt", wantCode: http.StatusForbidden},
+		{name: "unpinned json", filename: "secrets.json", wantCode: http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/models/"+tc.filename, nil)
@@ -283,7 +308,7 @@ func TestEnsureModelDownloadScriptCreatesExecutableScript(t *testing.T) {
 		t.Fatalf("read script: %v", err)
 	}
 	text := string(content)
-	for _, want := range []string{modelDownloadScriptVersion, "*.onnx.data", "is_allowed_model_file()", "Skip unsafe model filename", "curl -L --fail", "--retry-delay 2", "wget --tries=3", "rm -f \"$tmp\"", "touch \"$SENTINEL\"", "cleanup() { rm -f \"$LOCK_FILE\"; }"} {
+	for _, want := range []string{modelDownloadScriptVersion, "*.cmpg", "*.onnx.data", "is_allowed_model_file()", "Skip unsafe model filename", "Optional model file skipped", "optional:*", "curl -L --fail", "--retry-delay 2", "wget --tries=3", "rm -f \"$tmp\"", "touch \"$SENTINEL\"", "cleanup() { rm -f \"$LOCK_FILE\"; }"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("script missing %q in:\n%s", want, text)
 		}
@@ -467,6 +492,29 @@ func TestCollectHubModelRuntimeStatusTreatsEmptyModelAsMissing(t *testing.T) {
 	}
 	if len(status.Files) != 1 || status.Files[0].Available {
 		t.Fatalf("files=%#v", status.Files)
+	}
+}
+
+func TestCollectHubModelRuntimeStatusIgnoresMissingOptionalAsset(t *testing.T) {
+	oldFiles := os.Getenv("HUB_MODEL_FILES")
+	defer func() { _ = os.Setenv("HUB_MODEL_FILES", oldFiles) }()
+	_ = os.Setenv("HUB_MODEL_FILES", "a.gguf head_mlp_qwen3go_mn_guard.json")
+
+	root := t.TempDir()
+	modelsDir := filepath.Join(root, "data", "models")
+	if err := os.MkdirAll(modelsDir, 0755); err != nil {
+		t.Fatalf("mkdir models dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(modelsDir, "a.gguf"), []byte("x"), 0644); err != nil {
+		t.Fatalf("write model: %v", err)
+	}
+
+	status := collectHubModelRuntimeStatus(nil, filepath.Join(root, "data"), modelsDir, filepath.Join(root, "data", "logs", "model-download.log"), filepath.Join(root, "data", "download-models.sh"))
+	if !status.Ready || status.Status != "ready" {
+		t.Fatalf("status=%q ready=%v missing=%v", status.Status, status.Ready, status.MissingFiles)
+	}
+	if len(status.MissingFiles) != 0 || len(status.ExpectedFiles) != 1 || status.ExpectedFiles[0] != "a.gguf" {
+		t.Fatalf("expected=%v missing=%v", status.ExpectedFiles, status.MissingFiles)
 	}
 }
 
