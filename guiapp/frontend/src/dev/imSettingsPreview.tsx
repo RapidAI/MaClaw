@@ -68,7 +68,7 @@ const Preview = () => {
                         imAuditPlatform={null}
                         setIMAuditPlatform={() => {}}
                         saveRemoteConfigField={(patch) => {
-                            setConfigState((current) => current ? { ...current, ...patch } : current)
+                            setConfigState((current) => current ? { ...current, ...patch } as corelib.AppConfig : current)
                             return Promise.resolve()
                         }}
                         showToastMessage={(message) => { window.alert(message) }}
