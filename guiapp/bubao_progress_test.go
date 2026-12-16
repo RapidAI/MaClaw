@@ -373,6 +373,35 @@ func TestBubaoTaskProgressBatchConcurrentLimitedAndFolded(t *testing.T) {
 	}
 }
 
+func TestBubaoTaskProgressBatchSharesTaskListSnapshot(t *testing.T) {
+	a := newBubaoOpsTestApp(t)
+	withProgressTaskStub(t, func(a *App, ctx context.Context, projectPath string) (mcpTaskView, error) {
+		return mcpTaskView{ProjectPath: projectPath, Name: projectPath, Status: mcpStatusRunning}, nil
+	})
+	var listCalls int32
+	bubaoProgressListTasksFn = func(a *App, limit int) []ProjectSearchResult {
+		atomic.AddInt32(&listCalls, 1)
+		return []ProjectSearchResult{
+			{ProjectPath: "D:/work/tasks/a", Name: "a", LastActivity: "2026-12-15T09:59:30Z"},
+			{ProjectPath: "D:/work/tasks/b", Name: "b", LastActivity: "2026-12-15T09:59:30Z"},
+		}
+	}
+	fixed := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	bubaoProgressNow = func() time.Time { return fixed }
+	res, err := a.BubaoTaskProgressBatch(BubaoTaskProgressBatchRequest{
+		Targets: []string{"D:/work/tasks/a", "D:/work/tasks/b"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := atomic.LoadInt32(&listCalls); got != 1 {
+		t.Fatalf("task list reads = %d, want 1 shared snapshot", got)
+	}
+	if len(res.Items) != 2 || res.Items[0].View.LastActivityAt == "" || res.Items[1].View.LastActivityAt == "" {
+		t.Fatalf("snapshot last activity not attached: %+v", res.Items)
+	}
+}
+
 func TestBubaoTaskProgressCachePrunesExpiredEntries(t *testing.T) {
 	a := newBubaoOpsTestApp(t)
 	withProgressTaskStub(t, func(a *App, ctx context.Context, projectPath string) (mcpTaskView, error) {

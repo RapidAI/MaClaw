@@ -50,6 +50,13 @@ var bubaoProgressCache struct {
 	items map[string]bubaoProgressCacheEntry
 }
 
+// bubaoProgressSnapshot 是一次批量查询共享的任务清单与未结异常快照，
+// 避免每个目标各读一遍清单和台账。
+type bubaoProgressSnapshot struct {
+	tasks     []ProjectSearchResult
+	incidents []BubaoIncident
+}
+
 // bubaoProgressClearCache 清掉短缓存（测试用）。
 func bubaoProgressClearCache() {
 	bubaoProgressCache.Lock()
@@ -173,6 +180,11 @@ type bubaoTaskProgressOptions struct {
 
 // BubaoTaskProgress 读一件任务的进度（只读绑定）。
 func (a *App) BubaoTaskProgress(req BubaoTaskProgressRequest) (BubaoTaskProgressView, error) {
+	return a.bubaoTaskProgress(req, nil)
+}
+
+// bubaoTaskProgress 是单件进度读取的实现；snap 非空时复用批量预取的共享快照。
+func (a *App) bubaoTaskProgress(req BubaoTaskProgressRequest, snap *bubaoProgressSnapshot) (BubaoTaskProgressView, error) {
 	path := strings.TrimSpace(req.ProjectPath)
 	if path == "" {
 		path = strings.TrimSpace(req.TaskID)
@@ -183,7 +195,7 @@ func (a *App) BubaoTaskProgress(req BubaoTaskProgressRequest) (BubaoTaskProgress
 		return BubaoTaskProgressView{}, errors.New("没有指定要查哪件任务")
 	}
 	if path == "" {
-		candidates := a.bubaoProgressNameCandidates(name)
+		candidates := a.bubaoProgressNameCandidatesFor(name, snap)
 		switch len(candidates) {
 		case 0:
 			return BubaoTaskProgressView{
@@ -235,8 +247,8 @@ func (a *App) BubaoTaskProgress(req BubaoTaskProgressRequest) (BubaoTaskProgress
 	progress := bubaoTaskProgressView(view, bubaoTaskProgressOptions{
 		Detail:       detail,
 		Now:          now,
-		LastActivity: bubaoProgressLastActivity(a, view.ProjectPath),
-		Incidents:    a.bubaoProgressOpenIncidents(view.ProjectPath, view.TaskID),
+		LastActivity: bubaoProgressLastActivity(a, view.ProjectPath, snap),
+		Incidents:    a.bubaoProgressOpenIncidents(view.ProjectPath, view.TaskID, snap),
 	})
 	if bubaoProgressCacheTTL > 0 {
 		bubaoProgressCache.Lock()
@@ -298,13 +310,20 @@ func (a *App) BubaoTaskProgressBatch(req BubaoTaskProgressBatchRequest) (BubaoTa
 		folded = len(targets) - bubaoProgressBatchLimit
 		targets = targets[:bubaoProgressBatchLimit]
 	}
+	var snap *bubaoProgressSnapshot
+	if a != nil {
+		snap = &bubaoProgressSnapshot{
+			tasks:     bubaoProgressListTasksFn(a, 500),
+			incidents: a.bubaoIncidentList("open", 0),
+		}
+	}
 	items := make([]BubaoTaskProgressBatchItem, len(targets))
 	var wg sync.WaitGroup
 	for i, target := range targets {
 		wg.Add(1)
 		go func(idx int, target string) {
 			defer wg.Done()
-			view, err := a.bubaoProgressReadBatchTarget(target, detail)
+			view, err := a.bubaoProgressReadBatchTarget(target, detail, snap)
 			item := BubaoTaskProgressBatchItem{Target: target, View: view}
 			if err != nil {
 				item.Error = err.Error()
@@ -323,14 +342,14 @@ func (a *App) BubaoTaskProgressBatch(req BubaoTaskProgressBatchRequest) (BubaoTa
 // bubaoProgressReadBatchTarget 读批量里的一个目标：先按任务目录/ID 精确读
 // （相对 ID 如 named-a 与云任务 cloud-agent/... 都走这里），读不到再按名称
 // 查候选（名称里带 / 或 : 也能命中）；绝对路径找不到时不再按名称误试。
-func (a *App) bubaoProgressReadBatchTarget(target, detail string) (BubaoTaskProgressView, error) {
+func (a *App) bubaoProgressReadBatchTarget(target, detail string, snap *bubaoProgressSnapshot) (BubaoTaskProgressView, error) {
 	pathReq := BubaoTaskProgressRequest{ProjectPath: target, Detail: detail}
-	view, err := a.BubaoTaskProgress(pathReq)
+	view, err := a.bubaoTaskProgress(pathReq, snap)
 	if err == nil || view.Current.Kind == "ambiguous" {
 		return view, err
 	}
-	if a != nil && !bubaoProgressLooksAbsolutePath(target) && len(a.bubaoProgressNameCandidates(target)) > 0 {
-		if nameView, nameErr := a.BubaoTaskProgress(BubaoTaskProgressRequest{Name: target, Detail: detail}); nameErr == nil || nameView.Current.Kind == "ambiguous" {
+	if a != nil && !bubaoProgressLooksAbsolutePath(target) && len(a.bubaoProgressNameCandidatesFor(target, snap)) > 0 {
+		if nameView, nameErr := a.bubaoTaskProgress(BubaoTaskProgressRequest{Name: target, Detail: detail}, snap); nameErr == nil || nameView.Current.Kind == "ambiguous" {
 			return nameView, nameErr
 		}
 	}
@@ -816,7 +835,7 @@ func bubaoProgressDurationText(seconds int) string {
 }
 
 // bubaoProgressLastActivity 从任务记录里读最近活动时间（有可信来源才填）。
-func bubaoProgressLastActivity(a *App, projectPath string) time.Time {
+func bubaoProgressLastActivity(a *App, projectPath string, snap *bubaoProgressSnapshot) time.Time {
 	if a == nil {
 		return time.Time{}
 	}
@@ -827,7 +846,11 @@ func bubaoProgressLastActivity(a *App, projectPath string) time.Time {
 	if target == "" {
 		return time.Time{}
 	}
-	for _, row := range bubaoProgressListTasksFn(a, 500) {
+	rows := bubaoProgressListTasksFn(a, 500)
+	if snap != nil {
+		rows = snap.tasks
+	}
+	for _, row := range rows {
 		key := normalizeProjectSessionPath(row.ProjectPath)
 		if key == "" {
 			continue
@@ -840,7 +863,7 @@ func bubaoProgressLastActivity(a *App, projectPath string) time.Time {
 }
 
 // bubaoProgressOpenIncidents 读挂在这件任务上的未结异常。
-func (a *App) bubaoProgressOpenIncidents(projectPath, taskID string) []BubaoIncident {
+func (a *App) bubaoProgressOpenIncidents(projectPath, taskID string, snap *bubaoProgressSnapshot) []BubaoIncident {
 	if a == nil {
 		return nil
 	}
@@ -857,6 +880,9 @@ func (a *App) bubaoProgressOpenIncidents(projectPath, taskID string) []BubaoInci
 		return nil
 	}
 	items := a.bubaoIncidentList("open", 0)
+	if snap != nil {
+		items = snap.incidents
+	}
 	out := make([]BubaoIncident, 0, len(items))
 	for _, item := range items {
 		target := normalizeProjectSessionPath(item.Target)
@@ -872,6 +898,10 @@ func (a *App) bubaoProgressOpenIncidents(projectPath, taskID string) []BubaoInci
 
 // bubaoProgressNameCandidates 按名称找候选：先精确同名，再包含匹配。
 func (a *App) bubaoProgressNameCandidates(name string) []BubaoTaskProgressCandidate {
+	return a.bubaoProgressNameCandidatesFor(name, nil)
+}
+
+func (a *App) bubaoProgressNameCandidatesFor(name string, snap *bubaoProgressSnapshot) []BubaoTaskProgressCandidate {
 	if a == nil {
 		return nil
 	}
@@ -903,7 +933,11 @@ func (a *App) bubaoProgressNameCandidates(name string) []BubaoTaskProgressCandid
 			loose = append(loose, item)
 		}
 	}
-	for _, r := range bubaoProgressListTasksFn(a, 500) {
+	rows := bubaoProgressListTasksFn(a, 500)
+	if snap != nil {
+		rows = snap.tasks
+	}
+	for _, r := range rows {
 		add(r.ProjectPath, bubaoProgressFirstNonEmpty(r.Name, r.ProjectPath), "")
 	}
 	bubaoWatch.Lock()
