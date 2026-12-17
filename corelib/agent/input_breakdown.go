@@ -2,8 +2,10 @@ package agent
 
 import (
 	"encoding/json"
+	"strconv"
 	"sync/atomic"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 	"github.com/RapidAI/CodeClaw/corelib/tooldef"
 )
@@ -48,11 +50,10 @@ func EstimateLoopInputBreakdown(conversation []interface{}, tools []map[string]i
 // is estimated alone, so the first return equals their sum.
 func EstimateToolsTokensByCategory(tools []map[string]interface{}) (total, builtin, mcp, skill int) {
 	for _, def := range tools {
-		data, err := json.Marshal(def)
-		if err != nil {
+		tokens := estimateJSONValueTokens(def)
+		if tokens <= 0 {
 			continue
 		}
-		tokens := EstimateBytesToTokens(data)
 		switch tool.ToolPromptNameCategory(tooldef.Name(def)) {
 		case tool.ToolCategoryMCP:
 			mcp += tokens
@@ -65,13 +66,146 @@ func EstimateToolsTokensByCategory(tools []map[string]interface{}) (total, built
 	return builtin + mcp + skill, builtin, mcp, skill
 }
 
+// jsonTokenCounter walks JSON-shaped tool definitions without allocating a
+// serialized copy just to count bytes. Tool schemas can be large and are
+// estimated on every model iteration for diagnostics.
+type jsonTokenCounter struct {
+	ascii int
+	cjk   int
+}
+
+func (c *jsonTokenCounter) addASCII(n int) {
+	if n > 0 {
+		c.ascii += n
+	}
+}
+
+func (c *jsonTokenCounter) addText(text string) {
+	for _, r := range text {
+		if corelib.IsCJKRune(r) {
+			c.cjk++
+			continue
+		}
+		c.ascii++
+	}
+}
+
+func (c *jsonTokenCounter) tokens() int {
+	return (c.ascii+3)/4 + (c.cjk*2+2)/3
+}
+
+func estimateJSONValueTokens(value interface{}) int {
+	var counter jsonTokenCounter
+	walkJSONValueTokens(&counter, value)
+	return counter.tokens()
+}
+
+func walkJSONValueTokens(counter *jsonTokenCounter, value interface{}) {
+	if counter == nil {
+		return
+	}
+	switch v := value.(type) {
+	case nil:
+		counter.addASCII(4)
+	case string:
+		counter.addASCII(2)
+		counter.addText(v)
+	case json.Number:
+		counter.addText(string(v))
+	case bool:
+		if v {
+			counter.addASCII(4)
+		} else {
+			counter.addASCII(5)
+		}
+	case int:
+		walkJSONIntTokens(counter, int64(v))
+	case int8:
+		walkJSONIntTokens(counter, int64(v))
+	case int16:
+		walkJSONIntTokens(counter, int64(v))
+	case int32:
+		walkJSONIntTokens(counter, int64(v))
+	case int64:
+		walkJSONIntTokens(counter, v)
+	case uint:
+		walkJSONUintTokens(counter, uint64(v))
+	case uint8:
+		walkJSONUintTokens(counter, uint64(v))
+	case uint16:
+		walkJSONUintTokens(counter, uint64(v))
+	case uint32:
+		walkJSONUintTokens(counter, uint64(v))
+	case uint64:
+		walkJSONUintTokens(counter, v)
+	case float32:
+		var buf [32]byte
+		counter.addASCII(len(strconv.AppendFloat(buf[:0], float64(v), 'g', -1, 32)))
+	case float64:
+		var buf [32]byte
+		counter.addASCII(len(strconv.AppendFloat(buf[:0], v, 'g', -1, 64)))
+	case map[string]interface{}:
+		counter.addASCII(2)
+		for key, nested := range v {
+			counter.addASCII(3)
+			counter.addText(key)
+			walkJSONValueTokens(counter, nested)
+			counter.addASCII(1)
+		}
+	case map[string]string:
+		counter.addASCII(2)
+		for key, nested := range v {
+			counter.addASCII(3)
+			counter.addText(key)
+			counter.addASCII(2)
+			counter.addText(nested)
+			counter.addASCII(1)
+		}
+	case []interface{}:
+		counter.addASCII(2)
+		for _, nested := range v {
+			walkJSONValueTokens(counter, nested)
+			counter.addASCII(1)
+		}
+	case []string:
+		counter.addASCII(2)
+		for _, nested := range v {
+			counter.addASCII(3)
+			counter.addText(nested)
+			counter.addASCII(1)
+		}
+	case []map[string]interface{}:
+		counter.addASCII(2)
+		for _, nested := range v {
+			walkJSONValueTokens(counter, nested)
+			counter.addASCII(1)
+		}
+	default:
+		data, err := json.Marshal(value)
+		if err != nil {
+			return
+		}
+		counter.addText(string(data))
+	}
+}
+
+func walkJSONIntTokens(counter *jsonTokenCounter, value int64) {
+	var buf [24]byte
+	counter.addASCII(len(strconv.AppendInt(buf[:0], value, 10)))
+}
+
+func walkJSONUintTokens(counter *jsonTokenCounter, value uint64) {
+	var buf [24]byte
+	counter.addASCII(len(strconv.AppendUint(buf[:0], value, 10)))
+}
+
 func classifyLoopInputMessage(out *LoopInputBreakdown, msg interface{}) {
 	if out == nil {
 		return
 	}
 	role := MsgRole(msg)
 	if role != "tool" {
-		tokens := EstimateConversationTokens([]interface{}{msg})
+		tokens := estimateLoopMessageTokens(msg)
 		if role == "system" {
 			out.SystemPromptTokens += tokens
 		} else {
@@ -82,10 +216,11 @@ func classifyLoopInputMessage(out *LoopInputBreakdown, msg interface{}) {
 
 	// A tool message contains protocol/history envelope plus the actual tool
 	// payload. Split them so the buckets remain mutually exclusive and their
-	// sum still equals the exact estimate of the original message.
-	whole := EstimateConversationTokens([]interface{}{msg})
+	// sum still equals the estimate of the original message. Estimate bodies by
+	// length instead of JSON-encoding every large tool result for diagnostics.
+	whole := estimateLoopMessageTokens(msg)
 	contentOnly := loopToolMessageContentOnly(msg)
-	contentTokens := EstimateConversationTokens([]interface{}{contentOnly})
+	contentTokens := estimateLoopMessageTokens(contentOnly)
 	if contentTokens > whole {
 		contentTokens = whole
 	}
@@ -93,6 +228,35 @@ func classifyLoopInputMessage(out *LoopInputBreakdown, msg interface{}) {
 	// the content bucket conservative while preserving exact additivity.
 	out.ToolResultTokens += contentTokens
 	out.HistoryTokens += whole - contentTokens
+}
+
+// estimateLoopMessageTokens reuses the allocation-free message estimator and
+// adds a small JSON-envelope allowance for braces, quotes, commas and keys, so
+// diagnostics stay close to the old json.Marshal-based estimate without
+// copying multi-megabyte tool results on every model iteration.
+func estimateLoopMessageTokens(msg interface{}) int {
+	n := EstimateMessageTokens(msg) + estimateLoopMessageEnvelopeTokens(msg)
+	return n
+}
+
+func estimateLoopMessageEnvelopeTokens(msg interface{}) int {
+	fields := 0
+	switch m := msg.(type) {
+	case map[string]string:
+		fields = len(m)
+	case map[string]interface{}:
+		fields = len(m)
+	default:
+		return 0
+	}
+	if fields <= 0 {
+		return 0
+	}
+	// EstimateTextTokens on ASCII counts four bytes per token; each key adds
+	// quotes/colon/comma plus its own bytes, approximated as 4 bytes per field
+	// plus the two outer braces.
+	asciiChars := fields*4 + 6
+	return (asciiChars + 3) / 4
 }
 
 func loopToolMessageContentOnly(msg interface{}) interface{} {

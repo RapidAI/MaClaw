@@ -170,11 +170,19 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
         }
         let alive = true;
         let lastSnapshotKey = "";
+        let refreshInFlight = false;
+        let refreshQueued = false;
         const refresh = async () => {
+            if (!alive) return;
+            if (refreshInFlight) {
+                refreshQueued = true;
+                return;
+            }
+            refreshInFlight = true;
             try {
                 const rows = await GetCodingSessionChildren(path);
-                const list = Array.isArray(rows) ? (rows as SubAgentRow[]) : [];
                 if (!alive) return;
+                const list = Array.isArray(rows) ? (rows as SubAgentRow[]) : [];
                 const snapshotKey = list.length === 0 ? "" : JSON.stringify(list);
                 if (snapshotKey !== lastSnapshotKey) {
                     lastSnapshotKey = snapshotKey;
@@ -188,6 +196,12 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
                 }
             } catch {
                 // Keep the last snapshot; the next poll retries.
+            } finally {
+                refreshInFlight = false;
+                if (alive && refreshQueued) {
+                    refreshQueued = false;
+                    void refresh();
+                }
             }
         };
         void refresh();

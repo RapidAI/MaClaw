@@ -3,6 +3,7 @@ package guiapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,108 +88,37 @@ func TestSharedWorkRootStaysWithTheEarlierLiveSession(t *testing.T) {
 	}
 
 	nested := h.resolveToolWorkDirForOwner(filepath.Join(repo, "missing", "child"), npuOwner)
-	if pathInsideWorkRoot(repo, nested) {
-		t.Fatalf("nested missing path joined the live tree: %q", nested)
+	if normalizeProjectSessionPath(nested) != normalizeProjectSessionPath(filepath.Join(repo, "missing", "child")) {
+		t.Fatalf("nested missing path = %q, want it under the shared tree", nested)
 	}
 	got := h.projectTabWorkDirForOwner(npuOwner)
-	assertPrivateCheckout(t, repo, got)
-	if normalizeProjectSessionPath(nested) != normalizeProjectSessionPath(filepath.Join(got, "missing", "child")) {
-		t.Fatalf("nested missing path = %q, want it under checkout %q", nested, got)
+	if normalizeProjectSessionPath(got) != repoKey {
+		t.Fatalf("later session exec = %q, want the shared tree %q", got, repoKey)
 	}
-	if again := h.projectTabWorkDirForOwner(npuOwner); again != got {
-		t.Fatalf("second resolve = %q, want cached %q", again, got)
+	if effective := app.EffectiveWorkingDirForOwner(npuOwner); normalizeProjectSessionPath(effective) != repoKey {
+		t.Fatalf("effective dir = %q, want the shared tree %q", effective, repoKey)
 	}
-	if effective := app.EffectiveWorkingDirForOwner(npuOwner); effective != got {
-		t.Fatalf("effective dir = %q, want the same checkout %q", effective, got)
-	}
-	if redirected := h.resolveToolWorkDirForOwner(repo, npuOwner); normalizeProjectSessionPath(redirected) == repoKey || pathInsideWorkRoot(repo, redirected) {
-		t.Fatalf("explicit working_dir joined the live tree: %q", redirected)
-	}
-	if tagged := normalizeProjectSessionPath(app.recentTaskWorkingDir(npu.ProjectPath)); tagged != repoKey {
-		t.Fatalf("working_dir tag = %q, want the claimed tree %q", tagged, repoKey)
-	}
-	listed, err := h.resolveFileToolPathForOwner(repo, npuOwner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if normalizeProjectSessionPath(listed) != normalizeProjectSessionPath(got) {
-		t.Fatalf("list_directory of the live tree = %q, want checkout %q", listed, got)
+	if redirected := h.resolveToolWorkDirForOwner(repo, npuOwner); normalizeProjectSessionPath(redirected) != repoKey {
+		t.Fatalf("explicit working_dir = %q, want the shared tree", redirected)
 	}
 	readPath, err := h.resolveFileToolPathForOwner(readme, npuOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pathInsideWorkRoot(repo, readPath) {
-		t.Fatalf("read_file joined the live tree: %q", readPath)
-	}
 	body, err := os.ReadFile(readPath)
-	if err != nil || !strings.Contains(string(body), "committed-head") || strings.Contains(string(body), "dirty-uncommitted") {
-		t.Fatalf("read of the live README path = %q err=%v, want the checkout copy", body, err)
-	}
-	primary, err := os.ReadFile(readme)
-	if err != nil || !strings.Contains(string(primary), "dirty-uncommitted") {
-		t.Fatalf("live tree README = %q err=%v, want the uncommitted edit left in place", primary, err)
+	if err != nil || !strings.Contains(string(body), "dirty-uncommitted") {
+		t.Fatalf("read of the live README path = %q err=%v, want the shared dirty tree", body, err)
 	}
 	if _, err := os.Stat(font); err != nil {
 		t.Fatalf("live tree lost font.c: %v", err)
 	}
-
-	endForegroundAgentOwner(buddyOwner)
-	releaseBuddy = false
-	if got := normalizeProjectSessionPath(h.projectTabWorkDirForOwner(npuOwner)); got != repoKey {
-		t.Fatalf("exec after the holder left = %q, want claimed tree %q", got, repoKey)
-	}
-
-	endForegroundAgentOwner(npuOwner)
-	releaseNPU = false
-	second := filepath.Join(repo, "SECOND")
-	if err := os.WriteFile(second, []byte("second-head\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	mustGit(t, repo, "-c", "core.autocrlf=false", "add", "SECOND")
-	mustGit(t, repo, "-c", "user.email=test@example.com", "-c", "user.name=test", "-c", "core.autocrlf=false", "commit", "-m", "second")
-
-	beginForegroundAgentOwner(buddyOwner)
-	releaseBuddy = true
-	time.Sleep(20 * time.Millisecond)
-	beginForegroundAgentOwner(npuOwner)
-	releaseNPU = true
-	// The previous checkout path must not answer this run. The holder has
-	// entered again, so the snapshot is the HEAD committed above.
-	refreshed := h.resolveToolWorkDirForOwner(got, npuOwner)
-	secondBody, err := os.ReadFile(filepath.Join(refreshed, "SECOND"))
-	if err != nil || !strings.Contains(string(secondBody), "second-head") {
-		t.Fatalf("old checkout path = %q body %q err=%v, want the HEAD of the new occupation", refreshed, secondBody, err)
-	}
-	fresh := h.projectTabWorkDirForOwner(npuOwner)
-	assertPrivateCheckout(t, repo, fresh)
-	body, err = os.ReadFile(filepath.Join(fresh, "SECOND"))
-	if err != nil || !strings.Contains(string(body), "second-head") {
-		t.Fatalf("checkout after a new occupation = %q err=%v, want the HEAD committed after the previous run", body, err)
-	}
-	third := filepath.Join(repo, "THIRD")
-	if err := os.WriteFile(third, []byte("moving-head\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	mustGit(t, repo, "-c", "core.autocrlf=false", "add", "THIRD")
-	mustGit(t, repo, "-c", "user.email=test@example.com", "-c", "user.name=test", "-c", "core.autocrlf=false", "commit", "-m", "third")
-	missing := h.resolveToolWorkDirForOwner(filepath.Join(repo, "not-created-yet"), npuOwner)
-	if !pathInsideWorkRoot(fresh, missing) {
-		t.Fatalf("missing subdir resolved to %q, want it to stay inside checkout %q", missing, fresh)
-	}
 	outside := h.resolveToolWorkDirForOwner(t.TempDir(), npuOwner)
-	if pathInsideWorkRoot(repo, outside) || pathInsideWorkRoot(fresh, outside) {
-		t.Fatalf("unrelated directory joined the occupied tree or replaced the checkout: %q", outside)
-	}
-	if again := h.projectTabWorkDirForOwner(npuOwner); again != fresh {
-		t.Fatalf("same occupation resolved %q, want cached %q", again, fresh)
-	}
-	if _, err := os.Stat(filepath.Join(fresh, "THIRD")); !os.IsNotExist(err) {
-		t.Fatalf("checkout followed a commit made during the same occupation, stat err=%v", err)
+	if pathInsideWorkRoot(repo, outside) {
+		t.Fatalf("unrelated directory joined the occupied tree: %q", outside)
 	}
 }
 
-func TestReopenedTaskContinuationRestoresHistoryAndIsolatesSharedWorkRoot(t *testing.T) {
+func TestReopenedTaskContinuationRestoresHistoryOnSharedWorkRoot(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -256,21 +186,24 @@ func TestReopenedTaskContinuationRestoresHistoryAndIsolatesSharedWorkRoot(t *tes
 		t.Fatalf("buddy exec = %q, want its live tree %q", got, repo)
 	}
 	npuRoot := h.projectTabWorkDirForOwner(npuOwner)
-	assertPrivateCheckout(t, repo, npuRoot)
+	if normalizeProjectSessionPath(npuRoot) != normalizeProjectSessionPath(repo) {
+		t.Fatalf("NPU exec = %q, want the shared tree", npuRoot)
+	}
 	readBuddy, err := h.resolveFileToolPathForOwner(buddyFile, npuOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.ReadFile(readBuddy); !os.IsNotExist(err) {
-		t.Fatalf("NPU read buddy's uncommitted file through %q, err=%v", readBuddy, err)
+	body, err := os.ReadFile(readBuddy)
+	if err != nil || string(body) != "buddy-live-uncommitted\n" {
+		t.Fatalf("NPU read of the shared file = %q err=%v", body, err)
 	}
 
 	npuOutput, err := h.resolveFileToolPathForOwner(filepath.Join(repo, "build", "npu_probe.py"), npuOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !pathInsideWorkRoot(npuRoot, npuOutput) || pathInsideWorkRoot(repo, npuOutput) {
-		t.Fatalf("NPU output path = %q, want private checkout %q", npuOutput, npuRoot)
+	if !pathInsideWorkRoot(repo, npuOutput) {
+		t.Fatalf("NPU output path = %q, want it on the shared tree", npuOutput)
 	}
 	if err := os.MkdirAll(filepath.Dir(npuOutput), 0o755); err != nil {
 		t.Fatal(err)
@@ -278,16 +211,13 @@ func TestReopenedTaskContinuationRestoresHistoryAndIsolatesSharedWorkRoot(t *tes
 	if err := os.WriteFile(npuOutput, []byte("npu-only\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(repo, "build", "npu_probe.py")); !os.IsNotExist(err) {
-		t.Fatalf("NPU output leaked into buddy's live tree, stat err=%v", err)
-	}
-	body, err := os.ReadFile(buddyFile)
-	if err != nil || string(body) != "buddy-live-uncommitted\n" {
-		t.Fatalf("buddy live file = %q err=%v, want its uncommitted content preserved", body, err)
+	landed, err := os.ReadFile(filepath.Join(repo, "build", "npu_probe.py"))
+	if err != nil || string(landed) != "npu-only\n" {
+		t.Fatalf("NPU output = %q err=%v, want it on the shared tree", landed, err)
 	}
 }
 
-func TestBackgroundTaskGetsPrivateWorkRoot(t *testing.T) {
+func TestBackgroundTaskSharesTheLiveTree(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -322,7 +252,9 @@ func TestBackgroundTaskGetsPrivateWorkRoot(t *testing.T) {
 	ctx.Runtime.RequestID = "req-bg-npu"
 	cleanup := h.beginAgentLoopRuntime(ctx, npuOwner, "继续", desktopPlatform)
 	npuRoot := h.projectTabWorkDirForOwner(npuOwner)
-	assertPrivateCheckout(t, repo, npuRoot)
+	if normalizeProjectSessionPath(npuRoot) != normalizeProjectSessionPath(repo) {
+		t.Fatalf("background exec = %q, want the shared tree", npuRoot)
+	}
 	if got := activeForegroundAgentWork(); got != foregroundBefore {
 		t.Fatalf("background work changed foreground count from %d to %d", foregroundBefore, got)
 	}
@@ -337,7 +269,7 @@ func TestBackgroundTaskGetsPrivateWorkRoot(t *testing.T) {
 	}
 }
 
-func TestLaterCodingSessionKeepsDetachedCheckout(t *testing.T) {
+func TestLaterCodingSessionSharesTheLiveTree(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -373,15 +305,19 @@ func TestLaterCodingSessionKeepsDetachedCheckout(t *testing.T) {
 
 	h := &IMMessageHandler{app: app}
 	got := h.projectTabWorkDirForOwner(npuOwner)
-	assertPrivateCheckout(t, repo, got)
-	if again := h.projectTabWorkDirForOwner(npuOwner); again != got {
-		t.Fatalf("second resolve = %q, want cached checkout %q", again, got)
+	repoKey := normalizeProjectSessionPath(repo)
+	if normalizeProjectSessionPath(got) != repoKey {
+		t.Fatalf("later session exec = %q, want the shared tree %q", got, repoKey)
 	}
-	if effective := app.EffectiveWorkingDirForOwner(npuOwner); effective != got {
-		t.Fatalf("effective dir = %q, want the checkout %q", effective, got)
+	body, err := os.ReadFile(filepath.Join(got, "README"))
+	if err != nil || !strings.Contains(string(body), "dirty-uncommitted") {
+		t.Fatalf("shared README = %q err=%v", body, err)
+	}
+	if effective := app.EffectiveWorkingDirForOwner(npuOwner); normalizeProjectSessionPath(effective) != repoKey {
+		t.Fatalf("effective dir = %q, want the shared tree", effective)
 	}
 	if pathInsideWorkRoot(npu.ProjectPath, got) {
-		t.Fatalf("coding checkout fell into the task folder %q via %q", npu.ProjectPath, got)
+		t.Fatalf("shared tree fell into the task folder %q via %q", npu.ProjectPath, got)
 	}
 }
 
@@ -422,7 +358,7 @@ func TestTaggedWorkRootUsedWhenNoOtherSessionIsLive(t *testing.T) {
 	}
 }
 
-func TestSharedPlainDirectoryDoesNotJoinTheLiveTree(t *testing.T) {
+func TestSharedPlainDirectoryJoinsTheLiveTree(t *testing.T) {
 	app := newProjectSearchTestApp(t)
 	shared := filepath.Join(t.TempDir(), "shared")
 	if err := os.MkdirAll(shared, 0o755); err != nil {
@@ -444,14 +380,15 @@ func TestSharedPlainDirectoryDoesNotJoinTheLiveTree(t *testing.T) {
 
 	h := &IMMessageHandler{app: app}
 	got := h.projectTabWorkDirForOwner(npuOwner)
-	if normalizeProjectSessionPath(got) == normalizeProjectSessionPath(shared) || pathInsideWorkRoot(shared, got) {
-		t.Fatalf("later session joined the live directory %q via %q", shared, got)
+	if normalizeProjectSessionPath(got) != normalizeProjectSessionPath(shared) {
+		t.Fatalf("later session exec = %q, want the shared directory %q", got, shared)
 	}
-	if _, err := os.Stat(filepath.Join(got, "secret.txt")); !os.IsNotExist(err) {
-		t.Fatalf("private exec contains the live file, stat err=%v", err)
+	secretBody, err := os.ReadFile(filepath.Join(got, "secret.txt"))
+	if err != nil || string(secretBody) != "live-only\n" {
+		t.Fatalf("shared file = %q err=%v", secretBody, err)
 	}
-	if again := h.projectTabWorkDirForOwner(npuOwner); again != got {
-		t.Fatalf("second resolve = %q, want the remembered sandbox %q", again, got)
+	if again := h.projectTabWorkDirForOwner(npuOwner); normalizeProjectSessionPath(again) != normalizeProjectSessionPath(shared) {
+		t.Fatalf("second resolve = %q, want the shared directory", again)
 	}
 	body, err := os.ReadFile(secret)
 	if err != nil || !strings.Contains(string(body), "live-only") {
@@ -553,7 +490,7 @@ func TestRemoveTimeoutDoesNotStartWorktreeAdd(t *testing.T) {
 	}
 }
 
-func TestExclusiveWorkRootTimeoutUsesPrivateWorkspace(t *testing.T) {
+func TestExclusiveWorkRootWithHolderStaysOnSharedTree(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -605,34 +542,130 @@ func TestExclusiveWorkRootTimeoutUsesPrivateWorkspace(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("exclusive resolve took %s", elapsed)
 	}
-	if normalizeProjectSessionPath(got) == normalizeProjectSessionPath(repo) || pathInsideWorkRoot(repo, got) {
-		t.Fatalf("later session joined the live tree %q via %q", repo, got)
+	if normalizeProjectSessionPath(got) != normalizeProjectSessionPath(repo) {
+		t.Fatalf("later session exec = %q, want the shared tree", got)
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("git calls after first resolve = %d, want 1", calls.Load())
+	if calls.Load() != 0 {
+		t.Fatalf("git calls after first resolve = %d, want 0", calls.Load())
 	}
-	if again := h.projectTabWorkDirForOwner(laterOwner); again != got {
-		t.Fatalf("second resolve = %q, want cached %q", again, got)
+	if again := h.projectTabWorkDirForOwner(laterOwner); normalizeProjectSessionPath(again) != normalizeProjectSessionPath(repo) {
+		t.Fatalf("second resolve = %q, want the shared tree", again)
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("git calls after cached resolve = %d, want 1", calls.Load())
+	if calls.Load() != 0 {
+		t.Fatalf("git calls after second resolve = %d, want 0", calls.Load())
 	}
 	if normalizeProjectSessionPath(h.projectTabWorkDirForOwner(holderOwner)) != normalizeProjectSessionPath(repo) {
 		t.Fatalf("holder exec = %q, want %q", h.projectTabWorkDirForOwner(holderOwner), repo)
 	}
 }
 
-func assertPrivateCheckout(t *testing.T, repo, got string) {
-	t.Helper()
-	if normalizeProjectSessionPath(got) == normalizeProjectSessionPath(repo) || pathInsideWorkRoot(repo, got) {
-		t.Fatalf("later session joined the live tree %q via %q", repo, got)
+func TestCheckoutTimeoutIsNotAStableSandbox(t *testing.T) {
+	if stableExclusiveFailure(fmt.Errorf("%w after 15s", errExclusiveGitTimeout)) {
+		t.Fatal("a killed checkout was treated as a permanent sandbox")
 	}
-	body, err := os.ReadFile(filepath.Join(got, "README"))
-	if err != nil || !strings.Contains(string(body), "committed-head") || strings.Contains(string(body), "dirty-uncommitted") {
-		t.Fatalf("checkout README = %q err=%v, want HEAD", body, err)
+	if !stableExclusiveFailure(errExclusiveNotGit) || !stableExclusiveFailure(errExclusiveNoCommits) {
+		t.Fatal("a directory that cannot be checked out was not a stable miss")
 	}
-	if _, err := os.Stat(filepath.Join(got, "font.c")); !os.IsNotExist(err) {
-		t.Fatalf("checkout contains the uncommitted file, stat err=%v", err)
+}
+
+func TestKilledExclusiveAddPrunesThePartialCheckout(t *testing.T) {
+	oldTimeout := exclusiveWorktreeGitTimeout
+	oldRun := runExclusiveGitContext
+	t.Cleanup(func() {
+		exclusiveWorktreeGitTimeout = oldTimeout
+		runExclusiveGitContext = oldRun
+	})
+	exclusiveWorktreeGitTimeout = 200 * time.Millisecond
+	app := newProjectSearchTestApp(t)
+	taskPath := filepath.Join(t.TempDir(), "task")
+	checkout := app.exclusiveCheckoutDir(taskPath)
+	var sawPrune atomic.Bool
+	runExclusiveGitContext = func(ctx context.Context, repo string, args ...string) error {
+		if len(args) >= 2 && args[0] == "worktree" && args[1] == "add" {
+			if err := os.MkdirAll(checkout, 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(checkout, "partial"), []byte("quarter"), 0o644); err != nil {
+				return err
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		if len(args) >= 2 && args[0] == "worktree" && args[1] == "prune" {
+			sawPrune.Store(true)
+			return nil
+		}
+		t.Errorf("git = %v", args)
+		return nil
+	}
+	_, _, err := app.ensureDetachedWorktree(taskPath, t.TempDir(), "holder", 1)
+	if !errors.Is(err, errExclusiveGitTimeout) {
+		t.Fatalf("err = %v, want timeout", err)
+	}
+	if !sawPrune.Load() {
+		t.Fatal("killed add left the checkout registered")
+	}
+	if _, statErr := os.Stat(checkout); !os.IsNotExist(statErr) {
+		t.Fatalf("partial checkout remains, stat err=%v", statErr)
+	}
+}
+
+func TestSharedTreeStaleWriteNamesTheOtherTask(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	app := newProjectSearchTestApp(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "init")
+	readme := filepath.Join(repo, "README")
+	if err := os.WriteFile(readme, []byte("committed-head\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "-c", "core.autocrlf=false", "add", "README")
+	mustGit(t, repo, "-c", "user.email=test@example.com", "-c", "user.name=test", "-c", "core.autocrlf=false", "commit", "-m", "init")
+
+	holderTask := app.createTaskRecordWithWorkingDir("holder", "", []string{taskManagementTag, taskUserCreatedTag}, repo, true)
+	later := app.createTaskRecordWithWorkingDir("later", "", []string{taskManagementTag, taskUserCreatedTag}, repo, true)
+	holderOwner := projectSessionOwnerID(holderTask.ProjectPath)
+	laterOwner := projectSessionOwnerID(later.ProjectPath)
+	t.Cleanup(func() {
+		endForegroundAgentOwner(holderOwner)
+		endForegroundAgentOwner(laterOwner)
+	})
+	beginForegroundAgentOwner(holderOwner)
+	time.Sleep(20 * time.Millisecond)
+	beginForegroundAgentOwner(laterOwner)
+
+	h := &IMMessageHandler{app: app}
+	read := h.toolReadFile(map[string]interface{}{"path": readme, "_runtime_policy_owner_id": laterOwner})
+	if !strings.Contains(read, "committed-head") {
+		t.Fatalf("read = %q", read)
+	}
+	if err := os.WriteFile(readme, []byte("holder-wrote\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rejected := h.toolWriteFile(map[string]interface{}{
+		"path": readme, "content": "later-wrote\n", "_runtime_policy_owner_id": laterOwner,
+	})
+	if !strings.Contains(rejected, "刚被另一个任务写过") || !strings.Contains(rejected, "holder-wrote") {
+		t.Fatalf("stale write = %q", rejected)
+	}
+	body, err := os.ReadFile(readme)
+	if err != nil || string(body) != "holder-wrote\n" {
+		t.Fatalf("file after reject = %q err=%v", body, err)
+	}
+	accepted := h.toolWriteFile(map[string]interface{}{
+		"path": readme, "content": "later-wrote\n", "_runtime_policy_owner_id": laterOwner,
+	})
+	if !strings.Contains(accepted, "已写入") {
+		t.Fatalf("second write = %q", accepted)
+	}
+	body, err = os.ReadFile(readme)
+	if err != nil || string(body) != "later-wrote\n" {
+		t.Fatalf("file after second write = %q err=%v", body, err)
 	}
 }
 

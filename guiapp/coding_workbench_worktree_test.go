@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -311,4 +312,59 @@ func TestStickyWorktreeMode(t *testing.T) {
 		t.Fatal(h.getStickyCodingWorktreeMode(userID))
 	}
 	h.clearStickyCodingWorkbenchMemory(userID)
+}
+
+func TestKilledWorkbenchAddDropsThePartialCheckout(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "init")
+	if err := os.WriteFile(filepath.Join(repo, "README"), []byte("head\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "-c", "core.autocrlf=false", "add", "README")
+	mustGit(t, repo, "-c", "user.email=test@example.com", "-c", "user.name=test", "-c", "core.autocrlf=false", "commit", "-m", "init")
+
+	previous := runCodingWorkbenchGit
+	t.Cleanup(func() { runCodingWorkbenchGit = previous })
+	var adds, prunes int
+	var partial string
+	runCodingWorkbenchGit = func(_ string, args ...string) error {
+		joined := strings.Join(args, " ")
+		if len(args) >= 2 && args[0] == "worktree" && args[1] == "add" {
+			adds++
+			partial = args[len(args)-2]
+			if err := os.MkdirAll(partial, 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(partial, "partial"), []byte("quarter"), 0o644); err != nil {
+				return err
+			}
+			return fmt.Errorf("git worktree add killed")
+		}
+		if joined == "worktree prune" {
+			prunes++
+		}
+		return nil
+	}
+	_, err := createCodingWorkbenchWorktree(repo, 3, "killed-add")
+	if err == nil {
+		t.Fatal("killed add was treated as a checkout")
+	}
+	if adds != 2 {
+		t.Fatalf("add attempts = %d, want 2", adds)
+	}
+	if prunes < 2 {
+		t.Fatalf("prune calls = %d, want the partial registration dropped", prunes)
+	}
+	if partial == "" {
+		t.Fatal("add did not name a checkout")
+	}
+	if _, statErr := os.Stat(partial); !os.IsNotExist(statErr) {
+		t.Fatalf("partial checkout remains at %s, stat err=%v", partial, statErr)
+	}
 }

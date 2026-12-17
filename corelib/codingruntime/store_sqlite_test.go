@@ -492,8 +492,8 @@ func TestSQLiteStoreWriterAdmissionSurvivesSeparateStoreHandles(t *testing.T) {
 	if _, err := first.StartAttempt(a.TaskID, "first", time.Minute, PolicySnapshot{}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := second.StartAttempt(b.TaskID, "second", time.Minute, PolicySnapshot{}, now); !errors.Is(err, ErrWriterConflict) {
-		t.Fatalf("err=%v, want writer conflict", err)
+	if _, err := second.StartAttempt(b.TaskID, "second", time.Minute, PolicySnapshot{}, now); err != nil {
+		t.Fatalf("err=%v, want the second local writer admitted", err)
 	}
 }
 
@@ -576,8 +576,8 @@ func TestSQLiteStoreSharedLocalRootClaimAdmitsFileClaimAcrossHandles(t *testing.
 	if len(reloaded.Policy.WriteSet.Claims) != 1 || !reloaded.Policy.WriteSet.Claims[0].Directory || reloaded.Policy.WriteSet.Claims[0].Path != "." {
 		t.Fatalf("stored root claim = %+v", reloaded.Policy.WriteSet.Claims)
 	}
-	if _, err := second.StartAttempt(b.TaskID, "two", time.Minute, fileClaim, now); !errors.Is(err, ErrWriterConflict) {
-		t.Fatalf("sqlite root claim err=%v, want a conflict with the file writer", err)
+	if _, err := second.StartAttempt(b.TaskID, "two", time.Minute, fileClaim, now); err != nil {
+		t.Fatalf("sqlite root claim err=%v, want the file writer admitted", err)
 	}
 }
 
@@ -1208,6 +1208,10 @@ func TestSQLiteExpiredRunningWriterDoesNotBlockWithoutLocalExecutor(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	third, err := store.CreateTask(Task{ProjectRef: root, Mode: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	policy := PolicySnapshot{ProjectRoot: root, Mode: "local"}
 	attempt, err := store.StartAttempt(first.TaskID, "holder", time.Minute, policy, now)
 	if err != nil {
@@ -1215,15 +1219,15 @@ func TestSQLiteExpiredRunningWriterDoesNotBlockWithoutLocalExecutor(t *testing.T
 	}
 	markLocalLiveWriter(attempt.AttemptID)
 	t.Cleanup(func() { unmarkLocalLiveWriter(attempt.AttemptID) })
-	if _, err := store.StartAttempt(second.TaskID, "waiter", time.Minute, policy, now.Add(2*time.Minute)); !errors.Is(err, ErrWriterConflict) {
-		t.Fatalf("local executor was admitted beside an expired lease: %v", err)
+	if _, err := store.StartAttempt(second.TaskID, "waiter", time.Minute, policy, now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("local writer was blocked on a shared tree: %v", err)
 	}
 	held, err := store.GetTask(first.TaskID)
 	if err != nil || held.Status != TaskRunning {
 		t.Fatalf("local executor was interrupted while still running: %+v %v", held, err)
 	}
 	unmarkLocalLiveWriter(attempt.AttemptID)
-	if _, err := store.StartAttempt(second.TaskID, "waiter", time.Minute, policy, now.Add(2*time.Minute)); err != nil {
+	if _, err := store.StartAttempt(third.TaskID, "next", time.Minute, policy, now.Add(2*time.Minute)); err != nil {
 		t.Fatalf("dead expired writer still locked the directory: %v", err)
 	}
 	leaseEnd := now.Add(time.Minute)
@@ -1774,5 +1778,46 @@ func TestSQLiteInterruptAbandonedRunsKeepsWaitingParentHandoff(t *testing.T) {
 	}
 	if got := listed[root]; got != string(TaskWaitingApproval) || stale {
 		t.Fatalf("status=%q stale=%v, want waiting_review projection and no stale flag", got, stale)
+	}
+}
+
+func TestSQLiteStoreListAttemptsByTaskLoadsMultipleTasks(t *testing.T) {
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "runtime.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Now().UTC()
+	firstTask, err := store.CreateTask(Task{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondTask, err := store.CreateTask(Task{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstAttempt, err := store.StartAttempt(firstTask.TaskID, "owner", time.Hour, PolicySnapshot{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.FinishAttempt(firstAttempt.AttemptID, "owner", FinishInput{Status: TaskInterrupted}, now); err != nil {
+		t.Fatal(err)
+	}
+	secondAttempt, err := store.StartAttempt(secondTask.TaskID, "owner", time.Hour, PolicySnapshot{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byTask, err := store.ListAttemptsByTask([]string{firstTask.TaskID, secondTask.TaskID, "missing-task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := byTask[firstTask.TaskID]; len(got) != 1 || got[0].AttemptID != firstAttempt.AttemptID {
+		t.Fatalf("first task attempts = %+v", got)
+	}
+	if got := byTask[secondTask.TaskID]; len(got) != 1 || got[0].AttemptID != secondAttempt.AttemptID {
+		t.Fatalf("second task attempts = %+v", got)
+	}
+	if got := byTask["missing-task"]; len(got) != 0 {
+		t.Fatalf("missing task attempts = %+v", got)
 	}
 }

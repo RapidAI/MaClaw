@@ -16,9 +16,9 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
-// codingParallelTurn is one later implementation task that must not write the
-// directory another live task already holds. A git repo gets a private
-// worktree and a content merge. Anything else waits, then uses the primary.
+// codingParallelTurn is a private checkout used by tests and by any caller
+// that already holds one. A later task in the same directory does not get
+// one of these: beginCodingParallelTurn leaves it on the primary tree.
 type codingParallelTurn struct {
 	handler              *IMMessageHandler
 	userID               string
@@ -2652,84 +2652,13 @@ func (a *App) codingTurnPrimaryDir(userID, presented string) string {
 // implementation turn. Tests replace it to simulate a git lock.
 var codingParallelWorktreeCreate = createCodingWorkbenchWorktree
 
-// beginCodingParallelTurn decides where this local coding turn executes.
-// Inquiry reads the primary tree. An operational turn waits when another
-// session already holds it. An implementation turn takes a worktree when it
-// can, and otherwise waits on the primary instead of writing beside the holder.
+// beginCodingParallelTurn leaves a later task on the primary tree. Another
+// live task in the same directory is not a wait and not a reason to create a
+// worktree. Inquiry, operational, and implementation turns all share that
+// tree. Intra-plan steps that already declared their files still isolate
+// through createCodingWorkbenchWorktree.
 func (h *IMMessageHandler) beginCodingParallelTurn(userID, presented string, kind codingRequestKind, onProgress func(string)) *codingParallelTurn {
-	if h == nil || h.app == nil {
-		return nil
-	}
-	taskPath := normalizeProjectSessionPath(projectPathFromSessionOwnerID(userID))
-	primary := h.app.codingTurnPrimaryDir(userID, presented)
-	if taskPath == "" || primary == "" {
-		return nil
-	}
-	holder, _ := h.app.earlierLiveWorkRootHolder(taskPath, primary)
-	if holder == "" {
-		return nil
-	}
-	turn := &codingParallelTurn{
-		handler:    h,
-		userID:     userID,
-		taskPath:   taskPath,
-		primary:    primary,
-		execDir:    primary,
-		onProgress: onProgress,
-	}
-	if kind == codingRequestInquiry {
-		turn.stayPut = true
-		codingParallelTurns.Store(codingParallelTurnKey(taskPath), turn)
-		return turn
-	}
-	if kind != codingRequestImplementation {
-		turn.stayPut = true
-		turn.waitPrimary = true
-		codingParallelTurns.Store(codingParallelTurnKey(taskPath), turn)
-		emitCodingParallelWriterWait(onProgress, "同一目录上另一个任务还在使用，本任务等它结束后再开始")
-		return turn
-	}
-	// Surface the possible wait before attempting an isolated checkout. The
-	// attempt may have to wait on the holder's git metadata lock; without an
-	// event the header keeps the previous "contacting the model" state while
-	// the turn is actually queued behind another writer.
-	emitCodingParallelWriterWait(onProgress, "同一目录上另一个任务还在写入，本任务正在尝试独立检出")
-	wt, err := codingParallelWorktreeCreate(primary, 0, "parallel-task")
-	if err != nil || wt == nil {
-		turn.stayPut = true
-		turn.waitPrimary = true
-		codingParallelTurns.Store(codingParallelTurnKey(taskPath), turn)
-		detail := "这个目录不是 git 仓库，本任务等另一个任务写完后再开始，避免互相覆盖"
-		if err != nil {
-			detail = "独立检出创建失败，本任务等另一个任务写完后再在主目录开始"
-		}
-		emitCodingParallelWriterWait(onProgress, detail)
-		return turn
-	}
-	base, baseErr := codingParallelGitText(wt.Path, "rev-parse", "HEAD")
-	if baseErr != nil || strings.TrimSpace(base) == "" {
-		wt.cleanup(false)
-		turn.stayPut = true
-		turn.waitPrimary = true
-		codingParallelTurns.Store(codingParallelTurnKey(taskPath), turn)
-		emitCodingParallelWriterWait(onProgress, "独立检出创建失败，本任务等另一个任务写完后再在主目录开始")
-		return turn
-	}
-	turn.wt = wt
-	turn.baseSHA = strings.TrimSpace(base)
-	turn.execDir = wt.ProjectPath
-	turn.deferred = true
-	codingParallelTurns.Store(codingParallelTurnKey(taskPath), turn)
-	codingParallelRememberExec(turn)
-	// The isolated checkout is ready, so the turn is no longer waiting on the
-	// holder. Move the header off waiting_writer before the runner emits its
-	// own starting/tool events; otherwise the deferred path looks like it is
-	// still queued behind the other task.
-	emitCodingParallelWriterReady(onProgress)
-	if onProgress != nil {
-		onProgress("本任务在独立检出中执行，结束后合并回主目录")
-	}
-	return turn
+	return nil
 }
 
 func (t *codingParallelTurn) bindRunCtx(ctx context.Context) {

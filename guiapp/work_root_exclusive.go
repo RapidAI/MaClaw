@@ -563,9 +563,12 @@ func workRootRelative(root, child string) (string, bool) {
 	return "", false
 }
 
-// exclusiveWorkRoot returns dir when this session may use it. When an earlier
-// live session already holds it, the result is a private checkout of that
-// tree's HEAD, or this task's own workspace if that checkout cannot be made.
+// exclusiveWorkRoot returns dir when this session may use it. Another live
+// task in the same directory does not take a checkout and does not move this
+// task onto a private sandbox: both tasks share the tree the person has open.
+// A same-file write that no longer matches the bytes this task read is
+// rejected by the file tool. The repo-maintenance ghost, and a path that is
+// already inside a checkout this task still holds, stay on those exceptions.
 // The original spelling is kept when the directory is not detached: callers
 // compare and log that string.
 func (a *App) exclusiveWorkRoot(taskPath, dir string) string {
@@ -603,52 +606,20 @@ func (a *App) exclusiveWorkRoot(taskPath, dir string) string {
 		}
 		return filepath.Join(fresh, filepath.FromSlash(rel))
 	}
-	holder, entered := a.earlierLiveWorkRootHolder(taskPath, dir)
+	holder, _ := a.earlierLiveWorkRootHolder(taskPath, dir)
 	if holder == "" {
 		return original
 	}
-	key := normalizeRecentTaskPathKey(taskPath)
-	unlock := lockExclusiveCheckout(key)
-	defer unlock()
-	if reused, ok := reusableExclusiveCheckout(key, dir, holder, entered); ok {
-		return reused
-	}
-	// A tool path outside the snapshot must not replace it. Rebuilding the
-	// checkout would take the holder's commits from after this occupation began.
-	if exclusiveCheckoutKeepsSnapshot(key, dir, holder, entered) {
-		fallback := a.privateFallbackWorkRoot(taskPath, dir)
-		logKey := taskPath + "\x00" + normalizeCodingRuntimeRef(dir) + "\x00" + holder + "\x00" + strconv.FormatInt(entered, 10)
-		if _, loaded := exclusiveFallbackLogged.LoadOrStore(logKey, true); !loaded {
-			log.Printf("[work-root] task %q keeps its checkout; %q is outside that snapshot, exec=%q", taskPath, dir, fallback)
-		}
-		return fallback
-	}
-	checkout, created, err := a.detachedWorkRoot(taskPath, dir, holder, entered)
-	if err != nil {
-		fallback := a.privateFallbackWorkRoot(taskPath, dir)
-		if stableExclusiveFailure(err) && !exclusiveCheckoutExists(key, holder, entered) {
-			exclusiveCheckouts.Store(key, exclusiveCheckout{
-				requested: normalizeCodingRuntimeRef(dir),
-				result:    fallback,
-				holder:    holder,
-				entered:   entered,
-				fallback:  true,
-			})
-		}
-		logKey := taskPath + "\x00" + normalizeCodingRuntimeRef(dir) + "\x00" + holder + "\x00" + strconv.FormatInt(entered, 10)
-		if _, loaded := exclusiveFallbackLogged.LoadOrStore(logKey, true); !loaded {
-			log.Printf("[work-root] task %q does not join %q held by %q (%v); exec=%q", taskPath, dir, holder, err, fallback)
-		}
-		return fallback
-	}
-	if created {
-		log.Printf("[work-root] task %q does not join %q held by %q; exec=%q", taskPath, dir, holder, checkout)
-	}
-	return checkout
+	// Share the directory. Do not create a worktree and do not remember a
+	// sandbox for this occupation.
+	return original
 }
 
 func stableExclusiveFailure(err error) bool {
-	return errors.Is(err, errExclusiveNotGit) || errors.Is(err, errExclusiveNoCommits) || errors.Is(err, errExclusiveGitContainsStore) || errors.Is(err, errExclusiveGitTimeout)
+	// A killed checkout is not a permanent sandbox. The next resolve shares
+	// the directory, or tries the checkout again, instead of staying on the
+	// empty workspace for the rest of the occupation.
+	return errors.Is(err, errExclusiveNotGit) || errors.Is(err, errExclusiveNoCommits) || errors.Is(err, errExclusiveGitContainsStore)
 }
 
 // exclusiveGitProcessResult keeps a finished git command. CombinedOutput can
@@ -915,10 +886,9 @@ func (a *App) ensureDetachedWorktree(taskPath, gitRoot, holder string, entered i
 	}
 	if err := runExclusiveGit(gitRoot, "worktree", "add", "--detach", checkout, "HEAD"); err != nil {
 		if errors.Is(err, errExclusiveGitTimeout) {
-			// The checkout directory is ours. The source repository may be
-			// locked by the live task; another git command there would wait
-			// out the same deadline.
-			_ = os.RemoveAll(checkout)
+			// The add was killed mid-checkout. Drop the partial directory and
+			// the git registration so a 25% tree is not left attached.
+			discardKilledExclusiveCheckout(gitRoot, checkout)
 			return "", false, err
 		}
 		if rmErr := removeWorktree(gitRoot, checkout); rmErr != nil {
@@ -926,12 +896,28 @@ func (a *App) ensureDetachedWorktree(taskPath, gitRoot, holder string, entered i
 		}
 		if err2 := runExclusiveGit(gitRoot, "worktree", "add", "--detach", checkout, "HEAD"); err2 != nil {
 			if errors.Is(err2, errExclusiveGitTimeout) {
-				_ = os.RemoveAll(checkout)
+				discardKilledExclusiveCheckout(gitRoot, checkout)
 			}
 			return "", false, err2
 		}
 	}
 	return checkout, true, nil
+}
+
+// discardKilledExclusiveCheckout removes a checkout whose git add was killed
+// before it finished. Prune is best-effort: a busy repository must not turn
+// the original timeout into a second wait that gets cached as a sandbox.
+func discardKilledExclusiveCheckout(gitRoot, checkout string) {
+	if strings.TrimSpace(checkout) == "" || pathInsideWorkRoot(gitRoot, checkout) {
+		return
+	}
+	_ = os.RemoveAll(checkout)
+	if strings.TrimSpace(gitRoot) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), exclusiveWorktreeGitTimeout)
+	defer cancel()
+	_ = runExclusiveGitContext(ctx, gitRoot, "worktree", "prune")
 }
 
 // removeWorktree returns errExclusiveGitTimeout when git did not finish.

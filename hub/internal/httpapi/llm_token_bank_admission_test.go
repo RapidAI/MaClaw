@@ -893,6 +893,49 @@ func TestPrepareAndReservePullsWhenTheFreshCardCannotCoverTheFloor(t *testing.T)
 	}
 }
 
+func TestPrepareAndReserveCommitsSentBoundaryAndPricingInOneRegistryWrite(t *testing.T) {
+	var quoted officialQuoteCapture
+	quoted.serve(t, func(call int, _ []byte, w http.ResponseWriter) {
+		writeOfficialTestQuote(w, "quote-sent-boundary", 2)
+	})
+	ctx, system, handler, model, body := admissionReserveFixture(t, "req-sent-boundary", 10_000, 10_000)
+	_, denial, err := prepareAndReserveLLMPricing(ctx, system, &im.LLMProviderRegistry{}, handler, model, body, "u1", "user@example.com", nil)
+	if err != nil || denial.Code != "" {
+		t.Fatalf("reserve: code=%s err=%v", denial.Code, err)
+	}
+	stored, err := llmservice.LoadRegistry(ctx, system)
+	if err != nil {
+		t.Fatalf("load registry: %v", err)
+	}
+	reservation, ok := llmservice.LiveBillingReservationForRequest(stored, "req-sent-boundary")
+	if !ok {
+		t.Fatalf("live reservation missing after prepare: %+v", stored.BillingReservations)
+	}
+	if reservation.SentAt.IsZero() {
+		t.Fatalf("reservation sent_at is zero; dispatch boundary was not committed with the hold")
+	}
+	if reservation.ProviderID != llmservice.MaClawOfficialProviderID || reservation.ProviderMultiplier <= 0 || reservation.BillingGroupMultiplier <= 0 {
+		t.Fatalf("reservation pricing details not frozen in the same write: %+v", reservation)
+	}
+	state := llmBillingStateFrom(ctx)
+	state.mu.Lock()
+	marked, sent, held := state.reservationMarkedSent, state.upstreamSent, state.reservationHeld
+	state.mu.Unlock()
+	if !held || !marked || !sent {
+		t.Fatalf("state held=%v marked=%v sent=%v, want all true", held, marked, sent)
+	}
+	if err := markLLMBillingReservationSent(ctx, system); err != nil {
+		t.Fatalf("mark sent after combined write: %v", err)
+	}
+	again, err := llmservice.LoadRegistry(ctx, system)
+	if err != nil {
+		t.Fatalf("reload registry: %v", err)
+	}
+	if got, _ := llmservice.LiveBillingReservationForRequest(again, "req-sent-boundary"); got.SentAt.IsZero() || got.ProviderID != reservation.ProviderID {
+		t.Fatalf("follow-up mark sent changed reservation: %+v", got)
+	}
+}
+
 func admissionReserveFixture(t *testing.T, requestID string, handlerCredits, storedCredits float64) (context.Context, *testLLMServiceSystemSettings, *llmservice.Registry, *llmservice.AuthorizedModel, map[string]any) {
 	t.Helper()
 	now := time.Now().UTC()

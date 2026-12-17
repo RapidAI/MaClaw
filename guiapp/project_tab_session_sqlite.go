@@ -332,18 +332,24 @@ func writeTabSession(exec interface {
 	return nil
 }
 
+func writeConversationArchiveRaw(exec interface {
+	Exec(string, ...any) (sql.Result, error)
+}, tabID, raw string, count int) error {
+	_, err := exec.Exec(`INSERT INTO conversation_view_archives(tab_id, messages_json, message_count) VALUES(?,?,?)
+		ON CONFLICT(tab_id) DO UPDATE SET messages_json = excluded.messages_json, message_count = excluded.message_count`,
+		tabID, raw, count)
+	if err != nil {
+		return fmt.Errorf("save conversation archive %s: %w", tabID, err)
+	}
+	return nil
+}
+
 func upsertConversationArchive(tx *sql.Tx, tabID string, messages []interface{}, count int) error {
 	raw, err := json.Marshal(messages)
 	if err != nil {
 		return fmt.Errorf("marshal conversation archive %s: %w", tabID, err)
 	}
-	_, err = tx.Exec(`INSERT INTO conversation_view_archives(tab_id, messages_json, message_count) VALUES(?,?,?)
-		ON CONFLICT(tab_id) DO UPDATE SET messages_json = excluded.messages_json, message_count = excluded.message_count`,
-		tabID, string(raw), count)
-	if err != nil {
-		return fmt.Errorf("save conversation archive %s: %w", tabID, err)
-	}
-	return nil
+	return writeConversationArchiveRaw(tx, tabID, string(raw), count)
 }
 
 func decodeConversationViewArchive(data []byte) ([]interface{}, int, bool) {
@@ -400,31 +406,39 @@ func (p *ProjectTabSessionPersist) saveIndexDB(index *TabIndex) error {
 	})
 }
 
-func scanTabSession(scanner interface{ Scan(...any) error }) (*TabSessionData, int64, error) {
+// scanTabSessionRaw scans a session row without decoding the conversation
+// JSON. The caller decodes after releasing the database lock so a large
+// transcript in one tab cannot serialize every other tab's SQLite access.
+func scanTabSessionRaw(scanner interface{ Scan(...any) error }) (*TabSessionData, string, int64, error) {
 	var session TabSessionData
 	var conversation string
 	var updated int64
 	if err := scanner.Scan(&session.TabID, &session.ProjectPath, &session.WorkingDir, &conversation, &session.ConversationClearedAt, &session.ScrollTop, &session.InputText, &session.CreatedAt, &session.LastActiveAt, &updated); err != nil {
-		return nil, 0, err
+		return nil, "", 0, err
 	}
+	return &session, conversation, updated, nil
+}
+
+func decodeTabConversation(session *TabSessionData, conversation string) error {
 	if conversation != "" && conversation != "null" {
 		if err := json.Unmarshal([]byte(conversation), &session.Conversation); err != nil {
-			return nil, 0, err
+			return err
 		}
 	}
 	if session.Conversation == nil {
 		session.Conversation = []interface{}{}
 	}
-	return &session, updated, nil
+	return nil
 }
 
 const tabSessionSelect = `SELECT tab_id, project_path, working_dir, conversation_json, conversation_cleared_at, scroll_top, input_text, created_at, last_active_at, updated_at FROM tab_sessions`
 
 func (p *ProjectTabSessionPersist) loadSessionDB(tabID string) (*TabSessionData, error) {
 	var session *TabSessionData
+	var conversation string
 	err := p.withSessionDB(func(db *sql.DB) error {
 		row := db.QueryRow(tabSessionSelect+` WHERE tab_id = ?`, tabID)
-		loaded, _, err := scanTabSession(row)
+		loaded, raw, _, err := scanTabSessionRaw(row)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -432,9 +446,16 @@ func (p *ProjectTabSessionPersist) loadSessionDB(tabID string) (*TabSessionData,
 			return fmt.Errorf("read session %s: %w", tabID, err)
 		}
 		session = loaded
+		conversation = raw
 		return nil
 	})
-	return session, err
+	if err != nil || session == nil {
+		return session, err
+	}
+	if err := decodeTabConversation(session, conversation); err != nil {
+		return nil, fmt.Errorf("read session %s: %w", tabID, err)
+	}
+	return session, nil
 }
 
 func (p *ProjectTabSessionPersist) upsertSessionDB(session *TabSessionData) error {
@@ -649,9 +670,9 @@ func (p *ProjectTabSessionPersist) deleteProjectSessionsDB(projectPath string) (
 }
 
 func (p *ProjectTabSessionPersist) loadConversationArchiveDB(tabID string) ([]interface{}, error) {
-	messages := []interface{}{}
+	var raw string
+	found := false
 	err := p.withSessionDB(func(db *sql.DB) error {
-		var raw string
 		err := db.QueryRow(`SELECT messages_json FROM conversation_view_archives WHERE tab_id = ?`, tabID).Scan(&raw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -659,30 +680,39 @@ func (p *ProjectTabSessionPersist) loadConversationArchiveDB(tabID string) ([]in
 		if err != nil {
 			return fmt.Errorf("read conversation archive %s: %w", tabID, err)
 		}
-		var decoded []interface{}
-		if json.Unmarshal([]byte(raw), &decoded) != nil || len(decoded) == 0 {
-			return nil
-		}
-		messages = decoded
+		found = true
 		return nil
 	})
-	if messages == nil {
-		messages = []interface{}{}
+	if err != nil || !found {
+		return []interface{}{}, err
 	}
-	return messages, err
+	var decoded []interface{}
+	if json.Unmarshal([]byte(raw), &decoded) != nil || len(decoded) == 0 {
+		return []interface{}{}, nil
+	}
+	return decoded, nil
 }
 
 func (p *ProjectTabSessionPersist) saveConversationArchiveDB(tabID string, messages []interface{}) error {
-	return p.withSessionDB(func(db *sql.DB) error {
-		if len(messages) == 0 {
+	if len(messages) == 0 {
+		return p.withSessionDB(func(db *sql.DB) error {
 			_, err := db.Exec(`DELETE FROM conversation_view_archives WHERE tab_id = ?`, tabID)
 			return err
-		}
+		})
+	}
+	// Encode before taking the database lock. A transcript archive can be
+	// large, and other tabs' reads/writes must not wait behind the marshal.
+	encoded, err := json.Marshal(messages)
+	if err != nil {
+		return fmt.Errorf("marshal conversation archive %s: %w", tabID, err)
+	}
+	raw := string(encoded)
+	return p.withSessionDB(func(db *sql.DB) error {
 		tx, err := db.Begin()
 		if err != nil {
 			return err
 		}
-		if err := upsertConversationArchive(tx, tabID, messages, len(messages)); err != nil {
+		if err := writeConversationArchiveRaw(tx, tabID, raw, len(messages)); err != nil {
 			_ = tx.Rollback()
 			return err
 		}

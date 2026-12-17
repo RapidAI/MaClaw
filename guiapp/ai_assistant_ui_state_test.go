@@ -725,3 +725,34 @@ func TestAIAssistantUIStateBackfillsMessageSignatures(t *testing.T) {
 		t.Fatalf("message changed during signature backfill: %#v", loaded.Messages)
 	}
 }
+
+func TestAIAssistantUIStateSignatureCacheDetectsNestedMessageChange(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	message := map[string]interface{}{
+		"id":      "nested-1",
+		"role":    "assistant",
+		"content": "same content",
+		"details": map[string]interface{}{"flag": "a"},
+	}
+	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: []map[string]interface{}{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: []map[string]interface{}{message}}); err != nil {
+		t.Fatal(err)
+	}
+	message["details"].(map[string]interface{})["flag"] = "b"
+	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: []map[string]interface{}{message}}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := app.LoadAIAssistantUIState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Messages) != 1 {
+		t.Fatalf("messages=%#v", loaded.Messages)
+	}
+	details, _ := loaded.Messages[0]["details"].(map[string]interface{})
+	if details == nil || details["flag"] != "b" {
+		t.Fatalf("nested message field did not update through signature cache: %#v", loaded.Messages[0])
+	}
+}

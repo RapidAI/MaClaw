@@ -127,8 +127,8 @@ type mcpTaskView struct {
 	CodingProvider    string         `json:"coding_provider,omitempty"`
 	CodingModel       string         `json:"coding_model,omitempty"`
 	// CodingFollows is true when this coding task's coding slot is empty and
-	// the call uses the review model. False has to survive JSON, including
-	// on a chat task.
+	// the call uses the 模型分配's coding model. False has to survive JSON,
+	// including on a chat task.
 	CodingFollows       bool                `json:"coding_follows"`
 	WorkDirRequested    string              `json:"working_dir_requested,omitempty"`
 	WorkingDirEffective string              `json:"working_dir_effective,omitempty"`

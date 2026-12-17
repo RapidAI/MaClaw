@@ -112,7 +112,7 @@ import { AssistantDragHandle } from "./AssistantDragHandle";
 import { usePendingAssistantTabOpen } from "./usePendingAssistantTabOpen";
 import type { PendingProjectTabOpen } from "./usePendingAssistantTabOpen";
 import type { AIAssistantPanelProps } from "./aiAssistantPanelTypes";
-import { collapseDuplicatePendingUnfinishedSlots, latestAssistantTurnIncomplete, latestPendingUnfinishedStatus, loadProjectTabMsgIds, mergeChatMessages, mergeProjectRoundHistory, PROJECT_TAB_MSG_IDS_KEY, projectHistorySubstantiveDelta, withoutProjectContextMessages } from "./aiAssistantProjectTabState";
+import { collapseDuplicatePendingUnfinishedSlots, latestAssistantTurnIncomplete, latestPendingUnfinishedStatus, loadProjectTabMsgIds, mergeChatMessages, mergeProjectRoundHistory, PROJECT_TAB_MSG_IDS_KEY, projectHistoryIndexOfMessage, projectHistorySubstantiveDelta, projectLiveTailDelta, sameProjectLiveMessages, withoutProjectContextMessages } from "./aiAssistantProjectTabState";
 import { codingLiveHeaderProgress, codingTimelineForDisplay, progressMessagesForStage } from "./codingTimelineDisplay";
 import { codingTimelineOwnedProgressTexts, compactCodingAgentProgressMessages, latestCodingToolTrailAt, retainAssistantProgressText } from "./compactCodingAgentProgressMessages";
 import { CodingAgentPreviewFocusContext } from "./CodingAgentProgressStatus";
@@ -2727,6 +2727,20 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         resetContextWindowUsage(projectSessionKey(projectPath));
     }, [resetContextWindowUsage]);
     const projectStreamHistoryRef = useRef<{ tabId: string; messages: ChatMessage[] } | null>(null);
+    // Per-tab merge memo for the live-history sync effect. Streaming token
+    // deltas usually replace only the last live row, so the effect can patch
+    // that row in the last merged transcript instead of re-merging the whole
+    // conversation every token. committed=false means the tab cache advanced
+    // on the stream ref while the persisted tab state intentionally did not.
+    const projectHistoryMergeCacheRef = useRef<Map<string, {
+        sessionKey: string;
+        floor: number;
+        history: ChatMessage[] | null;
+        live: ChatMessage[];
+        merged: ChatMessage[];
+        tailIndex: number;
+        committed: boolean;
+    }>>(new Map());
     const activeSessionStreamingRef = useRef(false);
     const clearActiveHistory = useCallback(async () => {
         // Close all right-side preview panels (workflow doc, code preview, agent view)
@@ -3402,7 +3416,19 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         .join("|");
     useEffect(() => {
         const projectTabs = getTabs().filter(tab => (tab.type === "project" && tab.projectPath) || (tab.type === "expert" && tab.expertId));
-        if (projectTabs.length === 0) return;
+        const mergeCache = projectHistoryMergeCacheRef.current;
+        if (projectTabs.length === 0) {
+            mergeCache.clear();
+            return;
+        }
+        const openTabIds = new Set(projectTabs.map(tab => tab.id));
+        for (const cachedTabId of mergeCache.keys()) {
+            if (!openTabIds.has(cachedTabId)) mergeCache.delete(cachedTabId);
+        }
+        // Only the visible streaming transcript defers commits. Hidden tabs keep
+        // committing every change so closing a background tab cannot drop its
+        // tail; their unchanged live rows still hit the cache fast path below.
+        const tabStreamingNow = (tabId: string): boolean => activeTabIdRef.current === tabId && activeSessionStreamingRef.current;
         for (const tab of projectTabs) {
             const sessionKey = tab.type === "expert" ? expertTaskSessionKey(tab.expertId, tab.projectPath) : (tab.sessionKey || expertSessionForProjectTask(taskListProp, tab.projectPath) || `desktop-user:${tab.projectPath}`);
             const floor = sessionFloorFor(tab.id, tab.sessionFloorMs);
@@ -3421,6 +3447,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 ? filterLiveProjectTranscriptMessages(keptHistory, flooredLive, sessionKey)
                 : flooredLive.filter((message: ChatMessage) => messageBelongsToSession(message, sessionKey));
             if (liveMessages.length === 0) {
+                mergeCache.delete(tab.id);
                 if (keptHistory.length !== existingHistory.length) {
                     saveTabState(tab.id, { ...existingState, history: keptHistory });
                     if (activeTabIdRef.current === tab.id) setProjectTabMessages(keptHistory);
@@ -3436,19 +3463,77 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             // session messages into an empty state — this is the channel that
             // persists the new conversation after clear → re-chat.
             if (keptHistory.length === 0) {
-                if (tab.type === "project" || clearedProjectTabIdsRef.current.has(tab.id)) continue;
+                if (tab.type === "project" || clearedProjectTabIdsRef.current.has(tab.id)) {
+                    mergeCache.delete(tab.id);
+                    continue;
+                }
+            }
+            const streamingNow = tabStreamingNow(tab.id);
+            const historyKey = existingHistory.length > 0 ? existingHistory : null;
+            const cached = mergeCache.get(tab.id);
+            const lastLiveId = liveMessages[liveMessages.length - 1]?.id;
+            if (cached && cached.sessionKey === sessionKey && cached.floor === floor && cached.history === historyKey) {
+                if (sameProjectLiveMessages(cached.live, liveMessages)) {
+                    if (!streamingNow && !cached.committed) {
+                        // The stream ended without another row change after a
+                        // deferred token update. Commit the held merged transcript.
+                        saveTabState(tab.id, { ...existingState, history: cached.merged });
+                        if (activeTabIdRef.current === tab.id) {
+                            projectStreamHistoryRef.current = null;
+                            setProjectTabMessages(cached.merged);
+                        }
+                        mergeCache.set(tab.id, { ...cached, history: cached.merged, committed: true });
+                    }
+                    continue;
+                }
+                const tail = projectLiveTailDelta(cached.live, liveMessages);
+                if (tail && cached.tailIndex >= 0 && cached.tailIndex < cached.merged.length && cached.merged[cached.tailIndex]?.id === tail.previous.id) {
+                    const previousMergedTail = cached.merged[cached.tailIndex];
+                    const mergedTail = mergeProjectRoundHistory([previousMergedTail], [previousMergedTail], [tail.next])[0] ?? tail.next;
+                    let committedTail: ChatMessage | undefined;
+                    for (let i = existingHistory.length - 1; i >= 0; i -= 1) {
+                        if (existingHistory[i]?.id === tail.next.id) {
+                            committedTail = existingHistory[i];
+                            break;
+                        }
+                    }
+                    const substantive = !streamingNow || projectHistorySubstantiveDelta(committedTail ? [committedTail] : undefined, [mergedTail]);
+                    const nextHistory = cached.merged.slice();
+                    nextHistory[cached.tailIndex] = mergedTail;
+                    if (substantive) {
+                        saveTabState(tab.id, { ...existingState, history: nextHistory });
+                    }
+                    if (activeTabIdRef.current === tab.id) {
+                        projectStreamHistoryRef.current = streamingNow ? { tabId: tab.id, messages: nextHistory } : null;
+                        if (substantive) setProjectTabMessages(nextHistory);
+                    }
+                    mergeCache.set(tab.id, {
+                        sessionKey,
+                        floor,
+                        history: substantive ? nextHistory : historyKey,
+                        live: liveMessages,
+                        merged: nextHistory,
+                        tailIndex: cached.tailIndex,
+                        committed: substantive,
+                    });
+                    continue;
+                }
             }
             const nextHistory = collapseDuplicatePendingUnfinishedSlots(mergeProjectRoundHistory(keptHistory, keptHistory, liveMessages));
-            if (chatHistoriesEquivalent(existingHistory as ChatMessage[] | undefined, nextHistory)) continue;
-            saveTabState(tab.id, {
-                ...existingState,
-                history: nextHistory,
-            });
-            if (activeTabIdRef.current === tab.id) {
-                const streamingNow = activeSessionStreamingRef.current;
-                projectStreamHistoryRef.current = streamingNow ? { tabId: tab.id, messages: nextHistory } : null;
-                if (!streamingNow || projectHistorySubstantiveDelta(existingHistory, nextHistory)) setProjectTabMessages(nextHistory);
+            const tailIndex = projectHistoryIndexOfMessage(nextHistory, lastLiveId);
+            if (chatHistoriesEquivalent(existingHistory as ChatMessage[] | undefined, nextHistory)) {
+                mergeCache.set(tab.id, {
+                    sessionKey,
+                    floor,
+                    history: historyKey,
+                    live: liveMessages,
+                    merged: existingHistory,
+                    tailIndex: projectHistoryIndexOfMessage(existingHistory, lastLiveId),
+                    committed: true,
+                });
+                continue;
             }
+            const substantive = !streamingNow || projectHistorySubstantiveDelta(existingHistory, nextHistory);
             let addedId = false;
             for (const message of liveMessages) {
                 if (!projectTabMsgIdsRef.current.has(message.id)) {
@@ -3459,8 +3544,27 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             if (addedId) {
                 persistProjectTabMsgIds();
             }
+            if (substantive) {
+                saveTabState(tab.id, {
+                    ...existingState,
+                    history: nextHistory,
+                });
+            }
+            if (activeTabIdRef.current === tab.id) {
+                projectStreamHistoryRef.current = streamingNow ? { tabId: tab.id, messages: nextHistory } : null;
+                if (substantive) setProjectTabMessages(nextHistory);
+            }
+            mergeCache.set(tab.id, {
+                sessionKey,
+                floor,
+                history: substantive ? nextHistory : historyKey,
+                live: liveMessages,
+                merged: nextHistory,
+                tailIndex,
+                committed: substantive,
+            });
         }
-    }, [expertSessionFloorKey, getTabState, getTabs, messages, persistProjectTabMsgIds, saveTabState, taskListProp]);
+    }, [expertSessionFloorKey, getTabState, getTabs, messages, panelSendInFlightSessionKeys, persistProjectTabMsgIds, rawBusySessionKeys, rawSendingSessionKey, rawStreamingSessionKey, rawStreamingSessionKeys, saveTabState, sending, streaming, taskListProp]);
     const rawDisplayMessages = useMemo(() => {
         if (!isProjectTabActive && !isExpertTabActive) {
             if (projectTabRoundsRef.current.size > 0) {
@@ -4779,12 +4883,14 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             const ownerIsActiveTab = ownerTabId === activeTabIdRef.current;
             const workflowToPersist = !ownerIsActiveTab && savedOwnerState ? savedOwnerState.workflow : workflowStateRef.current;
             const codeToPersist = !ownerIsActiveTab && savedOwnerState ? savedOwnerState.code : codePreviewStateRef.current;
+            // writeStoredAssistantPreviewState encodes synchronously; cloning the
+            // whole preview tree here only added a second deep copy.
             writeStoredAssistantPreviewState({
                 ownerTabId,
                 ownerProjectPath: ownerTab?.projectPath || restoredPreviewOwnerProjectPathRef.current,
                 previewMode: !ownerIsActiveTab && savedOwnerState ? savedOwnerState.previewMode : currentPreviewModeRef.current,
-                workflow: cloneWorkflowUIState(workflowToPersist),
-                code: cloneCodePreviewState(codeToPersist),
+                workflow: workflowToPersist,
+                code: codeToPersist,
             });
         };
         if (persistPreviewStateRef.current) {
@@ -4795,7 +4901,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             save();
             return;
         }
-        persistPreviewStateRef.current = window.setTimeout(save, 250);
+        persistPreviewStateRef.current = window.setTimeout(save, 500);
     }, []);
     useEffect(() => {
         if (restoredPreviewApplyingRef.current) {

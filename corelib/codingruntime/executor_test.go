@@ -823,9 +823,8 @@ func TestRenewedLeaseKeepsDirectoryClaimPastOriginalDeadline(t *testing.T) {
 	if err := store.RenewAttemptLease(attempt.AttemptID, "holder", time.Minute, now.Add(50*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	_, err = store.StartAttempt(second.TaskID, "waiter", time.Minute, policy, now.Add(90*time.Second))
-	if !errors.Is(err, ErrWriterConflict) {
-		t.Fatalf("renewed writer was no longer a conflict: %v", err)
+	if _, err = store.StartAttempt(second.TaskID, "waiter", time.Minute, policy, now.Add(90*time.Second)); err != nil {
+		t.Fatalf("renewed local writer blocked the shared tree: %v", err)
 	}
 }
 
@@ -841,6 +840,10 @@ func TestExpiredRunningWriterDoesNotBlockWithoutLocalExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	third, err := store.CreateTask(Task{ProjectRef: root, Mode: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	policy := PolicySnapshot{ProjectRoot: root, Mode: "local"}
 	attempt, err := store.StartAttempt(first.TaskID, "holder", time.Minute, policy, now)
 	if err != nil {
@@ -848,15 +851,15 @@ func TestExpiredRunningWriterDoesNotBlockWithoutLocalExecutor(t *testing.T) {
 	}
 	markLocalLiveWriter(attempt.AttemptID)
 	t.Cleanup(func() { unmarkLocalLiveWriter(attempt.AttemptID) })
-	if _, err := store.StartAttempt(second.TaskID, "waiter", time.Minute, policy, now.Add(2*time.Minute)); !errors.Is(err, ErrWriterConflict) {
-		t.Fatalf("local executor was admitted beside an expired lease: %v", err)
+	if _, err := store.StartAttempt(second.TaskID, "waiter", time.Minute, policy, now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("local writer was blocked on a shared tree: %v", err)
 	}
 	held, err := store.GetTask(first.TaskID)
 	if err != nil || held.Status != TaskRunning {
 		t.Fatalf("local executor was interrupted while still running: %+v %v", held, err)
 	}
 	unmarkLocalLiveWriter(attempt.AttemptID)
-	if _, err := store.StartAttempt(second.TaskID, "waiter", time.Minute, policy, now.Add(2*time.Minute)); err != nil {
+	if _, err := store.StartAttempt(third.TaskID, "next", time.Minute, policy, now.Add(2*time.Minute)); err != nil {
 		t.Fatalf("dead expired writer still locked the directory: %v", err)
 	}
 	leaseEnd := now.Add(time.Minute)

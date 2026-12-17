@@ -718,3 +718,48 @@ func TestSQLiteStoreReconcilesActiveArchiveDuplicateIDs(t *testing.T) {
 		t.Fatalf("sqlite startup reconciliation should remove active/archive duplicate, got %+v", got)
 	}
 }
+
+func TestArchiveStoreIncrementalEvictionReloadsExactSet(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "archive.json")
+	archive, err := NewArchiveStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive.mu.Lock()
+	archive.maxItems = 3
+	archive.mu.Unlock()
+	base := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 6; i++ {
+		entry := Entry{
+			ID:          fmt.Sprintf("evict-%d", i),
+			Content:     fmt.Sprintf("incremental eviction %d", i),
+			Category:    CategoryProjectKnowledge,
+			UpdatedAt:   base.Add(time.Duration(i) * time.Minute),
+			CreatedAt:   base.Add(time.Duration(i) * time.Minute),
+			AccessCount: 1,
+			Strength:    1,
+		}
+		if err := archive.AddDurable(entry); err != nil {
+			archive.Stop()
+			t.Fatalf("AddDurable %d: %v", i, err)
+		}
+	}
+	archive.Stop()
+
+	reloaded, err := NewArchiveStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reloaded.Stop()
+	kept := reloaded.List(CategoryProjectKnowledge, "")
+	if len(kept) != 3 {
+		t.Fatalf("reloaded archive = %+v, want 3 surviving entries", kept)
+	}
+	for i, entry := range kept {
+		want := fmt.Sprintf("evict-%d", i+3)
+		if entry.ID != want {
+			t.Fatalf("entry %d = %q, want %q (all=%+v)", i, entry.ID, want, kept)
+		}
+	}
+}

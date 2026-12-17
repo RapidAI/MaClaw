@@ -1175,7 +1175,7 @@ func GetLLMServiceStatusHandler(identity *auth.IdentityService, system store.Sys
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_STATUS_FAILED", err.Error())
 			return
 		}
-		providerReg, err := loadCachedLLMProviderRegistry(ctx, system)
+		providerReg, err := loadCachedLLMProviderRegistryReadOnly(ctx, system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_PROVIDER_LOAD_FAILED", err.Error())
 			return
@@ -1211,7 +1211,7 @@ func GetLLMServiceAccountHandler(identity *auth.IdentityService, system store.Sy
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_STATUS_FAILED", err.Error())
 			return
 		}
-		providerReg, err := loadCachedLLMProviderRegistry(ctx, system)
+		providerReg, err := loadCachedLLMProviderRegistryReadOnly(ctx, system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_PROVIDER_LOAD_FAILED", err.Error())
 			return
@@ -1420,7 +1420,7 @@ func LLMV1ChatCompletionsHandler(identity *auth.IdentityService, system store.Sy
 		ctx := withLLMEndpointPrincipalContext(withClassHeadUser(withLLMBillingState(withLLMPromptCacheTenant(store.WithTenant(security.WithTenant(r.Context(), principal.TenantID), principal.TenantID), principal.TenantID), startedAt, requestID), firstNonEmpty(principal.UserID, principal.Email)), principal)
 		ctx = attachSystemFreeBotBilling(ctx, r, principal, promptCacheSources)
 		r = r.WithContext(ctx)
-		providerReg, err := loadCachedLLMProviderRegistry(ctx, system)
+		providerReg, err := loadCachedLLMProviderRegistryReadOnly(ctx, system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_PROVIDER_LOAD_FAILED", err.Error())
 			return
@@ -1855,7 +1855,7 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 		ctx := withLLMEndpointPrincipalContext(withClassHeadUser(withLLMBillingState(withLLMPromptCacheTenant(store.WithTenant(security.WithTenant(r.Context(), principal.TenantID), principal.TenantID), principal.TenantID), startedAt, requestID), firstNonEmpty(principal.UserID, principal.Email)), principal)
 		ctx = attachSystemFreeBotBilling(ctx, r, principal, promptCacheSources)
 		r = r.WithContext(ctx)
-		providerReg, err := loadCachedLLMProviderRegistry(ctx, system)
+		providerReg, err := loadCachedLLMProviderRegistryReadOnly(ctx, system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_PROVIDER_LOAD_FAILED", err.Error())
 			return
@@ -5731,7 +5731,7 @@ func preserveCardHashes(next *llmservice.Registry, old *llmservice.Registry) {
 }
 
 func resolveAuthorizedModels(ctx context.Context, r *http.Request, system store.SystemSettingsRepository, securitySvc *security.SecurityService, userID string, email string) (*llmservice.ServiceStatus, []llmservice.AuthorizedModel, *im.LLMProviderRegistry, *llmservice.Registry, error) {
-	providerReg, err := loadCachedLLMProviderRegistry(ctx, system)
+	providerReg, err := loadCachedLLMProviderRegistryReadOnly(ctx, system)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -5770,7 +5770,7 @@ func resolveAuthorizedModelsWithProviderRegistry(ctx context.Context, r *http.Re
 		return nil, nil, nil, err
 	}
 	if providerReg == nil {
-		providerReg, err = loadCachedLLMProviderRegistry(ctx, system)
+		providerReg, err = loadCachedLLMProviderRegistryReadOnly(ctx, system)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -5798,7 +5798,7 @@ func resolveAuthorizedModelsWithProviderRegistry(ctx context.Context, r *http.Re
 // keeping permanently unentitled requests cheap and bounded.
 func reloadAuthorizedModelsAfterEntitlementDenial(ctx context.Context, r *http.Request, system store.SystemSettingsRepository, securitySvc *security.SecurityService, userID, email string) (*im.LLMProviderRegistry, []llmservice.AuthorizedModel, *llmservice.Registry, error) {
 	invalidateLLMEntitlementCaches(system)
-	providerReg, err := loadCachedLLMProviderRegistry(ctx, system)
+	providerReg, err := loadCachedLLMProviderRegistryReadOnly(ctx, system)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -5874,14 +5874,17 @@ func filterAuthorizedModelsByBillingEligibility(ctx context.Context, reg *llmser
 	filtered := make([]llmservice.AuthorizedModel, 0, len(models))
 	denied := map[string]llmBillingDenial{}
 	firstDenial := llmBillingDenial{}
+	// Eligibility repeatedly scans grants/reservations for this owner across
+	// every candidate model and provider. Build the owner-scoped view once.
+	ownerReg := llmservice.RegistryForOwnerView(reg, userID, email)
 	for i := range models {
 		restoreOutputLimitFields(body, saved)
-		eligibleModel, denial, err := filterAuthorizedModelByBillingEligibility(ctx, reg, providerReg, userID, email, body, &models[i])
+		eligibleModel, denial, err := filterAuthorizedModelByBillingEligibility(ctx, ownerReg, providerReg, userID, email, body, &models[i])
 		if err != nil {
 			if denial.Message == "" {
 				denial.Message = err.Error()
 			}
-			denial = enrichLLMBillingDenialRetry(reg, userID, email, body, &models[i], denial)
+			denial = enrichLLMBillingDenialRetry(ownerReg, userID, email, body, &models[i], denial)
 			denied[strings.ToLower(strings.TrimSpace(models[i].Name))] = denial
 			firstDenial = preferLLMBillingDenial(firstDenial, denial)
 			continue
@@ -5895,6 +5898,10 @@ func filterAuthorizedModelByBillingEligibility(ctx context.Context, reg *llmserv
 	if model == nil || reg == nil {
 		return model, llmBillingDenial{}, nil
 	}
+	// Direct callers pass the full registry; the eligibility checks below are
+	// owner-scoped, so narrow once here as well. Filtering an already-narrowed
+	// view only walks this owner's small grant slice.
+	reg = llmservice.RegistryForOwnerView(reg, userID, email)
 	orderedProviders := llmservice.PeekProvidersForRequest(body, model)
 	if len(orderedProviders) == 0 {
 		orderedProviders = append([]string(nil), model.ProviderIDs...)

@@ -85,6 +85,62 @@ var (
 	llmEndpointAPIKeyCreateMaxBody = int64(64 << 10)
 )
 
+// API-key lookup happens before every model admission. The index and tenant
+// key store are immutable while a key exists, so cache positive lookups by
+// token hash and invalidate on create/delete (the mutation paths already hold
+// llmEndpointAPIKeyMu). A short TTL bounds convergence if the settings store
+// is written by another process.
+const llmEndpointAPIKeyLookupTTL = 30 * time.Second
+const llmEndpointAPIKeyLookupCacheMax = 4096
+
+type cachedLLMEndpointAPIKey struct {
+	key      llmEndpointAPIKey
+	loadedAt time.Time
+}
+
+var (
+	llmEndpointAPIKeyLookupMu         sync.RWMutex
+	llmEndpointAPIKeyLookupGeneration uint64
+	llmEndpointAPIKeyLookupCache      = map[string]cachedLLMEndpointAPIKey{}
+)
+
+func lookupCachedLLMEndpointAPIKey(hash string) (*llmEndpointAPIKey, uint64, bool) {
+	llmEndpointAPIKeyLookupMu.RLock()
+	generation := llmEndpointAPIKeyLookupGeneration
+	entry, ok := llmEndpointAPIKeyLookupCache[hash]
+	llmEndpointAPIKeyLookupMu.RUnlock()
+	if !ok || time.Since(entry.loadedAt) >= llmEndpointAPIKeyLookupTTL {
+		return nil, generation, false
+	}
+	copyKey := entry.key
+	return &copyKey, generation, true
+}
+
+func cacheLLMEndpointAPIKey(hash string, key *llmEndpointAPIKey, generation uint64) {
+	if key == nil || hash == "" {
+		return
+	}
+	llmEndpointAPIKeyLookupMu.Lock()
+	defer llmEndpointAPIKeyLookupMu.Unlock()
+	if llmEndpointAPIKeyLookupGeneration != generation {
+		return
+	}
+	if len(llmEndpointAPIKeyLookupCache) >= llmEndpointAPIKeyLookupCacheMax {
+		llmEndpointAPIKeyLookupCache = map[string]cachedLLMEndpointAPIKey{}
+	}
+	llmEndpointAPIKeyLookupCache[hash] = cachedLLMEndpointAPIKey{
+		key:      *key,
+		loadedAt: time.Now(),
+	}
+}
+
+func invalidateLLMEndpointAPIKeyLookupCache() {
+	llmEndpointAPIKeyLookupMu.Lock()
+	llmEndpointAPIKeyLookupGeneration++
+	llmEndpointAPIKeyLookupCache = map[string]cachedLLMEndpointAPIKey{}
+	llmEndpointAPIKeyLookupMu.Unlock()
+}
+
 func withLLMEndpointAPIKeyAuth(ctx context.Context, auth llmEndpointAPIKeyAuth) context.Context {
 	if strings.TrimSpace(auth.ServiceGroupID) == "" {
 		return ctx
@@ -385,6 +441,7 @@ func saveCreatedLLMEndpointAPIKey(ctx context.Context, system, tenantSystem stor
 		rollback()
 		return err
 	}
+	invalidateLLMEndpointAPIKeyLookupCache()
 	return nil
 }
 
@@ -413,6 +470,7 @@ func deleteLLMEndpointAPIKey(ctx context.Context, system, tenantSystem store.Sys
 	if err := persistLLMEndpointAPIKeyStore(ctx, tenantSystem, storeDoc); err != nil {
 		return false, err
 	}
+	invalidateLLMEndpointAPIKeyLookupCache()
 	index, err := loadLLMEndpointAPIKeyIndex(ctx, system)
 	if err != nil {
 		log.Printf("[llm-endpoint-api-key] deleted %s but index load failed: %v", id, err)
@@ -428,9 +486,21 @@ func deleteLLMEndpointAPIKey(ctx context.Context, system, tenantSystem store.Sys
 }
 
 func lookupLLMEndpointAPIKey(ctx context.Context, system store.SystemSettingsRepository, rawToken string) (*llmEndpointAPIKey, error) {
-	llmEndpointAPIKeyMu.RLock()
-	defer llmEndpointAPIKeyMu.RUnlock()
 	hash := hashLLMEndpointAPIKey(rawToken)
+	if cached, generation, ok := lookupCachedLLMEndpointAPIKey(hash); ok {
+		return cached, nil
+	} else {
+		llmEndpointAPIKeyMu.RLock()
+		key, err := lookupLLMEndpointAPIKeyLocked(ctx, system, hash)
+		llmEndpointAPIKeyMu.RUnlock()
+		if err == nil && key != nil {
+			cacheLLMEndpointAPIKey(hash, key, generation)
+		}
+		return key, err
+	}
+}
+
+func lookupLLMEndpointAPIKeyLocked(ctx context.Context, system store.SystemSettingsRepository, hash string) (*llmEndpointAPIKey, error) {
 	index, err := loadLLMEndpointAPIKeyIndex(ctx, system)
 	if err != nil {
 		return nil, err

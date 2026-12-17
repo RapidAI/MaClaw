@@ -38,6 +38,7 @@ let focusBound = false;
 let epoch = 0;
 let flight = 0;
 let refreshTicket = 0;
+let lastFocusRefreshAt = 0;
 const seenAt = new Map<string, string>();
 const busyGuard = { current: "" };
 const langRef = { current: "zh" };
@@ -58,6 +59,7 @@ function resetStore() {
     store = emptyStore;
     seenAt.clear();
     busyGuard.current = "";
+    lastFocusRefreshAt = 0;
 }
 
 function subscribeStore(listener: () => void) {
@@ -192,12 +194,21 @@ async function refreshInvites() {
     }
 }
 
-function onWindowFocus() {
+function requestFocusRefresh() {
+    const now = Date.now();
+    // focus and visibilitychange both fire when a window is re-shown; keep the
+    // first and let the in-flight request coalesce any later notification.
+    if (now - lastFocusRefreshAt < 750) return;
+    lastFocusRefreshAt = now;
     void refreshInvites();
 }
 
+function onWindowFocus() {
+    requestFocusRefresh();
+}
+
 function onVisibilityChange() {
-    if (typeof document !== "undefined" && !document.hidden) void refreshInvites();
+    if (typeof document !== "undefined" && !document.hidden) requestFocusRefresh();
 }
 
 function startPolling() {

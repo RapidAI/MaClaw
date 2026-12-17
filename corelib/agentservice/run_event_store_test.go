@@ -279,3 +279,37 @@ func TestRuntimeEventSinkRejectsOversizedProducerEventID(t *testing.T) {
 		t.Fatalf("oversized event should not be persisted: %#v", events)
 	}
 }
+
+func TestSubscribeRunEventsNotifiesCoalescedWaiters(t *testing.T) {
+	svc, principal, _ := setupCaptureAgentService(t, EchoExecutor{})
+	defer svc.Close()
+	waitCh, cancel := svc.SubscribeRunEvents(principal, "run-notify")
+	defer cancel()
+	event := RunEvent{TenantID: principal.TenantID, UserID: principal.UserID, RunID: "run-notify", Type: "assistant.delta", Payload: map[string]any{"text": "a"}}
+	if _, err := svc.AppendRunEvent(event); err != nil {
+		t.Fatalf("append first: %v", err)
+	}
+	// A burst before the waiter drains stays a single wake signal.
+	if _, err := svc.AppendRunEvent(RunEvent{TenantID: principal.TenantID, UserID: principal.UserID, RunID: "run-notify", Type: "assistant.delta", Payload: map[string]any{"text": "b"}}); err != nil {
+		t.Fatalf("append second: %v", err)
+	}
+	select {
+	case <-waitCh:
+	default:
+		t.Fatal("waiter was not notified")
+	}
+	select {
+	case <-waitCh:
+		t.Fatal("coalesced waiter should have one pending signal")
+	default:
+	}
+	cancel()
+	if _, err := svc.AppendRunEvent(RunEvent{TenantID: principal.TenantID, UserID: principal.UserID, RunID: "run-notify", Type: "assistant.delta", Payload: map[string]any{"text": "c"}}); err != nil {
+		t.Fatalf("append after cancel: %v", err)
+	}
+	select {
+	case <-waitCh:
+		t.Fatal("canceled waiter was notified")
+	default:
+	}
+}

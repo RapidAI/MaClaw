@@ -2,6 +2,7 @@ package guiapp
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -222,17 +223,50 @@ func fileCompanionSplitQuizMarkdown(markdown string) (student, full string) {
 }
 
 func fileCompanionTeachingFileName(source, kind, variant string) string {
+	return fileCompanionTeachingVersionName(source, kind, variant, 0)
+}
+
+// fileCompanionTeachingVersionName keeps each successful generation. Version 0
+// is the historical unversioned name so an already written PDF still opens.
+func fileCompanionTeachingVersionName(source, kind, variant string, version int) string {
 	stem := fileCompanionNoteStem(source)
+	suffix := ".pdf"
+	if version > 1 {
+		suffix = "-" + strconv.Itoa(version) + ".pdf"
+	}
 	switch kind {
 	case "handout":
-		return stem + "-讲义.pdf"
+		return stem + "-讲义" + suffix
 	case "quiz-section":
-		return stem + "-章节测试题-" + variant + ".pdf"
+		return stem + "-章节测试题-" + variant + suffix
 	case "quiz-midterm":
-		return stem + "-期中测试题-" + variant + ".pdf"
+		return stem + "-期中测试题-" + variant + suffix
 	default:
-		return stem + "-期末测试题-" + variant + ".pdf"
+		return stem + "-期末测试题-" + variant + suffix
 	}
+}
+
+func fileCompanionTeachingVersionTaken(dir, source, kind string, version int, variants []string) bool {
+	for _, variant := range variants {
+		info, err := os.Stat(filepath.Join(dir, fileCompanionTeachingVersionName(source, kind, variant, version)))
+		if err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// fileCompanionNextTeachingVersion picks a free name for this generation.
+// Regenerating must not replace the PDF a previous card still points at.
+func fileCompanionNextTeachingVersion(dir, source, kind string, variants []string) int {
+	version := 1
+	for fileCompanionTeachingVersionTaken(dir, source, kind, version, variants) {
+		version++
+		if version > 10000 {
+			return version
+		}
+	}
+	return version
 }
 
 type fileCompanionTeachingPDF struct {
@@ -255,30 +289,34 @@ func (a *App) fileCompanionWriteTeachingPDFs(canonical, sessionID, requestID, ki
 		return "", nil, err
 	}
 	var items []fileCompanionTeachingPDF
+	var variants []string
 	switch kind {
 	case "handout":
+		variants = []string{""}
 		items = []fileCompanionTeachingPDF{{
-			output:  filepath.Join(dir, fileCompanionTeachingFileName(canonical, kind, "")),
 			title:   "讲义",
 			prefix:  "handout",
 			content: strings.TrimSpace(markdown),
 		}}
 	default:
 		studentMD, fullMD := fileCompanionSplitQuizMarkdown(markdown)
+		variants = []string{"学生卷", "完整版"}
 		items = []fileCompanionTeachingPDF{
 			{
-				output:  filepath.Join(dir, fileCompanionTeachingFileName(canonical, kind, "学生卷")),
 				title:   strings.TrimPrefix(fileCompanionResultLabel(kind), "已生成") + "（学生卷）",
 				prefix:  "quiz-student",
 				content: studentMD,
 			},
 			{
-				output:  filepath.Join(dir, fileCompanionTeachingFileName(canonical, kind, "完整版")),
 				title:   strings.TrimPrefix(fileCompanionResultLabel(kind), "已生成") + "（完整版）",
 				prefix:  "quiz-full",
 				content: fullMD,
 			},
 		}
+	}
+	version := fileCompanionNextTeachingVersion(dir, canonical, kind, variants)
+	for i := range items {
+		items[i].output = filepath.Join(dir, fileCompanionTeachingVersionName(canonical, kind, variants[i], version))
 	}
 	footerHint := "由 MaClaw 伴读生成。参考答案与评分标准在完整版的最后，学生卷不含答案。"
 	if kind == "handout" {
@@ -324,19 +362,20 @@ func (a *App) fileCompanionWriteTeachingPDFs(canonical, sessionID, requestID, ki
 		}
 		written[i] = done
 	}
+	published := make([]string, 0, len(items))
 	err = a.fileCompanionPublishTurn(requestID, func() error {
 		for i, item := range items {
-			backup, replaceErr := fileCompanionReplaceFile(written[i], item.output)
-			if replaceErr != nil {
-				return replaceErr
+			if pubErr := fileCompanionPublishNewFile(written[i], item.output); pubErr != nil {
+				fileCompanionRemovePublished(published)
+				return pubErr
 			}
-			if backup != "" {
-				_ = os.Remove(backup)
-			}
+			published = append(published, item.output)
 		}
 		primary = items[len(items)-1].output
-		if writeErr := os.WriteFile(filepath.Join(dir, "latest-"+kind+".txt"), []byte(primary), 0o644); writeErr != nil {
+		if writeErr := fileCompanionWriteTeachingPointer(dir, kind, primary); writeErr != nil {
+			fileCompanionRemovePublished(published)
 			logFileCompanion("teaching record failed session=%s", sessionID)
+			return writeErr
 		}
 		return nil
 	})
@@ -350,49 +389,145 @@ func (a *App) fileCompanionWriteTeachingPDFs(canonical, sessionID, requestID, ki
 		}
 		extra = append(extra, FileCompanionFile{Label: filepath.Base(items[i].output), Path: items[i].output, Size: info.Size()})
 	}
-	a.fileCompanionRecordTeachingTurn(sessionID, kind)
-	// The student paper is the extra companion file card on a reopened window.
-	if len(extra) > 0 && a.fileCompanionHandler() != nil && a.fileCompanionHandler().memory != nil {
-		ordinal := 1
-		if msgs := fileCompanionDisplayMessages(a.fileCompanionHandler().memory.Load("file-companion:"+sessionID), nil); len(msgs) > 0 {
-			ordinal = 0
-			for _, msg := range msgs {
-				if msg.Role == "assistant" && strings.TrimSpace(msg.Text) != "" {
-					ordinal++
-				}
+	// Count after the model turn is stored. A failed generation never reaches
+	// here, so the pointer stays on the last PDF that actually landed.
+	// The PDF card counts only this kind. The student paper rides the shared
+	// file manifest, which counts every stored assistant bubble, so that
+	// ordinal is the global one. An empty count means the card has no bubble
+	// yet — do not invent 1.
+	if kindOrdinal := a.fileCompanionTeachingAnswerOrdinal(sessionID, kind); kindOrdinal > 0 {
+		a.fileCompanionRecordTeachingTurn(sessionID, kind, kindOrdinal)
+	}
+	if len(extra) > 0 {
+		if fileOrdinal := a.fileCompanionTeachingFileOrdinal(sessionID); fileOrdinal > 0 {
+			for _, file := range extra {
+				a.fileCompanionRecordGeneratedFile(sessionID, file, fileOrdinal)
 			}
-			if ordinal < 1 {
-				ordinal = 1
-			}
-		}
-		for _, file := range extra {
-			a.fileCompanionRecordGeneratedFile(sessionID, file, ordinal)
 		}
 	}
 	return primary, extra, nil
 }
 
-func (a *App) fileCompanionRecordTeachingTurn(sessionID, kind string) {
+// fileCompanionPublishNewFile moves a staged PDF onto a name that must not
+// already exist. A unique name means a failed later file cannot replace an
+// earlier generation, and a partial publish can be deleted without touching
+// the previous card.
+func fileCompanionPublishNewFile(src, dst string) error {
+	if _, err := os.Stat(dst); err == nil {
+		return fmt.Errorf("教学文件已存在: %s", filepath.Base(dst))
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return os.Rename(src, dst)
+}
+
+func fileCompanionRemovePublished(paths []string) {
+	for _, path := range paths {
+		_ = os.Remove(path)
+	}
+}
+
+func fileCompanionWriteTeachingPointer(dir, kind, primary string) error {
+	pointer := filepath.Join(dir, "latest-"+kind+".txt")
+	tmp, err := os.CreateTemp(dir, "latest-"+kind+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write([]byte(primary)); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return os.Rename(name, pointer)
+}
+
+// fileCompanionTeachingAnswerOrdinal is the 1-based assistant bubble of this
+// kind that the generation belongs to. It counts the same pairs a reopened
+// window attaches a card to: a user row of this kind followed by an assistant
+// row that already has text. Ordinary answers and other teaching kinds do not
+// move the count. The teaching turn is already in memory, so this is the
+// current bubble, not the next one.
+func (a *App) fileCompanionTeachingAnswerOrdinal(sessionID, kind string) int {
 	if a == nil || a.fileCompanionHandler() == nil || a.fileCompanionHandler().memory == nil {
+		return 0
+	}
+	messages := fileCompanionDisplayMessages(a.fileCompanionHandler().memory.Load("file-companion:"+sessionID), nil)
+	return fileCompanionTeachingKindCount(messages, kind)
+}
+
+// fileCompanionTeachingFileOrdinal is the 1-based stored assistant bubble the
+// student paper belongs to. It matches fileCompanionAttachGeneratedFiles,
+// which counts every bubble that carries text, not only this teaching kind.
+// An empty count means the card has no bubble yet.
+func (a *App) fileCompanionTeachingFileOrdinal(sessionID string) int {
+	if a == nil || a.fileCompanionHandler() == nil || a.fileCompanionHandler().memory == nil {
+		return 0
+	}
+	n := 0
+	for _, message := range fileCompanionDisplayMessages(a.fileCompanionHandler().memory.Load("file-companion:"+sessionID), nil) {
+		if message.Role == "assistant" && strings.TrimSpace(message.Text) != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// fileCompanionTeachingKindCount is how many stored answers of one kind a
+// restored window can see. An assistant row with no text is a failed press
+// and does not count.
+func fileCompanionTeachingKindCount(messages []FileCompanionMessage, kind string) int {
+	n := 0
+	for i := 0; i < len(messages)-1; i++ {
+		if messages[i].Role != "user" || messages[i].ResultKind != kind || messages[i+1].Role != "assistant" {
+			continue
+		}
+		if strings.TrimSpace(messages[i+1].Text) == "" && messages[i+1].ResultPath == "" {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+func (a *App) fileCompanionRecordTeachingTurn(sessionID, kind string, n int) {
+	if a == nil || n < 1 {
 		return
 	}
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" || strings.Contains(sessionID, "..") || strings.ContainsAny(sessionID, `/\`) {
 		return
 	}
-	n := 0
-	for _, message := range fileCompanionDisplayMessages(a.fileCompanionHandler().memory.Load("file-companion:"+sessionID), nil) {
-		if message.Role == "user" && message.ResultKind == kind {
-			n++
-		}
-	}
-	if n < 1 {
+	dir := filepath.Join(a.GetDataDir(), "file-companion", "results", sessionID)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return
 	}
-	path := filepath.Join(a.GetDataDir(), "file-companion", "results", sessionID, "latest-turn-"+kind+".txt")
-	if err := os.WriteFile(path, []byte(strconv.Itoa(n)), 0o644); err != nil {
+	if err := fileCompanionWriteTurnPointer(dir, kind, n); err != nil {
 		logFileCompanion("teaching turn record failed session=%s", sessionID)
 	}
+}
+
+func fileCompanionWriteTurnPointer(dir, kind string, n int) error {
+	pointer := filepath.Join(dir, "latest-turn-"+kind+".txt")
+	tmp, err := os.CreateTemp(dir, "latest-turn-"+kind+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write([]byte(strconv.Itoa(n))); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return os.Rename(name, pointer)
 }
 
 func (a *App) fileCompanionAttachTeachingResults(sessionID string, messages []FileCompanionMessage) []FileCompanionMessage {
@@ -404,6 +539,9 @@ func (a *App) fileCompanionAttachTeachingResults(sessionID string, messages []Fi
 		return messages
 	}
 	dir := filepath.Join(a.GetDataDir(), "file-companion", "results", sessionID)
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return messages
+	}
 	for _, kind := range []string{"handout", "quiz-section", "quiz-midterm", "quiz-final"} {
 		raw, err := os.ReadFile(filepath.Join(dir, "latest-"+kind+".txt"))
 		if err != nil {
@@ -419,20 +557,7 @@ func (a *App) fileCompanionAttachTeachingResults(sessionID string, messages []Fi
 				index = parsed
 			}
 		}
-		chosen := -1
-		seen := 0
-		for i := 0; i < len(messages)-1; i++ {
-			if messages[i].Role != "user" || messages[i].ResultKind != kind || messages[i+1].Role != "assistant" {
-				continue
-			}
-			seen++
-			if index == 0 || seen == index {
-				chosen = i + 1
-				if index != 0 {
-					break
-				}
-			}
-		}
+		chosen := fileCompanionTeachingAttachIndex(messages, kind, index)
 		if chosen < 0 {
 			continue
 		}
@@ -440,6 +565,36 @@ func (a *App) fileCompanionAttachTeachingResults(sessionID string, messages []Fi
 		messages[chosen].Text = fileCompanionResultLabel(kind)
 	}
 	return messages
+}
+
+// fileCompanionTeachingAttachIndex is the assistant bubble that owns the latest
+// PDF of one kind. The pointer counts only turns of this kind whose answer was
+// stored. A later press that failed is a user row without that answer, so it
+// must not take the card. A pointer past the stored answers is stale and must
+// not fall back onto an earlier card. A missing pointer keeps the last complete
+// pair, which is how older sessions without latest-turn-*.txt still reopen.
+func fileCompanionTeachingAttachIndex(messages []FileCompanionMessage, kind string, index int) int {
+	chosen := -1
+	seen := 0
+	for i := 0; i < len(messages)-1; i++ {
+		if messages[i].Role != "user" || messages[i].ResultKind != kind || messages[i+1].Role != "assistant" {
+			continue
+		}
+		if strings.TrimSpace(messages[i+1].Text) == "" && messages[i+1].ResultPath == "" {
+			continue
+		}
+		seen++
+		if index == 0 || seen == index {
+			chosen = i + 1
+			if index != 0 {
+				break
+			}
+		}
+	}
+	if index > 0 && seen < index {
+		return -1
+	}
+	return chosen
 }
 
 func (a *App) fileCompanionDeliverTeaching(canonical, sessionID, userID, requestID, purpose string, resp *IMAgentResponse) error {

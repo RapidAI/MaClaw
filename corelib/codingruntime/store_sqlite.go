@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS coding_runtime_tasks (
  parent_task_id TEXT NOT NULL, project_ref TEXT NOT NULL, mode TEXT NOT NULL, requested_work TEXT NOT NULL,
  policy_digest TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS coding_runtime_tasks_parent ON coding_runtime_tasks(parent_task_id, task_id);
 CREATE TABLE IF NOT EXISTS coding_runtime_attempts (
  attempt_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, attempt_no INTEGER NOT NULL, lease_owner TEXT NOT NULL,
  lease_until INTEGER NOT NULL, status TEXT NOT NULL, policy_json TEXT NOT NULL, side_effect_state TEXT NOT NULL,
@@ -532,43 +533,34 @@ func (s *SQLiteStore) ListChildTasks(parentTaskID string) ([]*Task, error) {
 	if _, err := s.GetTask(parentTaskID); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT task_id FROM coding_runtime_tasks WHERE parent_task_id=? ORDER BY task_id`, parentTaskID)
+	rows, err := s.db.Query(`SELECT task_id,workflow_id,phase_id,owner_id,parent_task_id,project_ref,mode,requested_work,policy_digest,status,created_at,updated_at FROM coding_runtime_tasks WHERE parent_task_id=? ORDER BY task_id`, parentTaskID)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	defer rows.Close()
+	out := make([]*Task, 0)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// The ledger keeps one connection. Loading each task while this cursor is
-	// open waits for that connection and never returns.
-	out := make([]*Task, 0, len(ids))
-	for _, id := range ids {
-		task, err := s.getTask(s.db, id)
+		task, err := scanTaskRow(rows)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, task)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
-func (s *SQLiteStore) getTask(q rowQuerier, taskID string) (*Task, error) {
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTaskRow(row rowScanner) (*Task, error) {
 	var task Task
 	var status string
 	var created, updated int64
-	err := q.QueryRow(`SELECT task_id,workflow_id,phase_id,owner_id,parent_task_id,project_ref,mode,requested_work,policy_digest,status,created_at,updated_at FROM coding_runtime_tasks WHERE task_id=?`, taskID).Scan(&task.TaskID, &task.WorkflowID, &task.PhaseID, &task.OwnerID, &task.ParentTaskID, &task.ProjectRef, &task.Mode, &task.RequestedWork, &task.PolicyDigest, &status, &created, &updated)
+	err := row.Scan(&task.TaskID, &task.WorkflowID, &task.PhaseID, &task.OwnerID, &task.ParentTaskID, &task.ProjectRef, &task.Mode, &task.RequestedWork, &task.PolicyDigest, &status, &created, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -577,6 +569,10 @@ func (s *SQLiteStore) getTask(q rowQuerier, taskID string) (*Task, error) {
 	}
 	task.Status, task.CreatedAt, task.UpdatedAt = TaskStatus(status), fromUnixNanos(created), fromUnixNanos(updated)
 	return &task, nil
+}
+
+func (s *SQLiteStore) getTask(q rowQuerier, taskID string) (*Task, error) {
+	return scanTaskRow(q.QueryRow(`SELECT task_id,workflow_id,phase_id,owner_id,parent_task_id,project_ref,mode,requested_work,policy_digest,status,created_at,updated_at FROM coding_runtime_tasks WHERE task_id=?`, taskID))
 }
 
 func (s *SQLiteStore) appendEventTx(tx *sql.Tx, attemptID, taskID, eventType, payloadDigest string, now time.Time) (*Event, error) {
@@ -604,36 +600,58 @@ func (s *SQLiteStore) GetAttempt(attemptID string) (*Attempt, error) {
 	return s.getAttempt(s.db, attemptID)
 }
 
-func (s *SQLiteStore) ListAttempts(taskID string) ([]*Attempt, error) {
-	if _, err := s.GetTask(taskID); err != nil {
-		return nil, err
+// ListAttemptsByTask loads the attempts of many tasks in one query. It is an
+// optional bulk helper for readers that already enumerated a task set (the
+// subagent chip polls ListChildTasks + attempt timestamps every 2s); keeping
+// it off the Store interface lets existing test doubles keep compiling.
+func (s *SQLiteStore) ListAttemptsByTask(taskIDs []string) (map[string][]*Attempt, error) {
+	out := make(map[string][]*Attempt, len(taskIDs))
+	if len(taskIDs) == 0 {
+		return out, nil
 	}
-	rows, err := s.db.Query(`SELECT attempt_id FROM coding_runtime_attempts WHERE task_id=? ORDER BY attempt_no`, taskID)
+	args := make([]any, len(taskIDs))
+	placeholders := make([]string, len(taskIDs))
+	for i, taskID := range taskIDs {
+		args[i] = taskID
+		placeholders[i] = "?"
+	}
+	rows, err := s.db.Query(`SELECT attempt_id,task_id,attempt_no,lease_owner,lease_until,status,policy_json,side_effect_state,workspace_before_json,workspace_after_json,error_code,error_summary,started_at,finished_at,version,evidence_digest FROM coding_runtime_attempts WHERE task_id IN (`+strings.Join(placeholders, ",")+`) ORDER BY task_id, attempt_no`, args...)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	defer rows.Close()
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
+		attempt, err := scanAttemptRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
+		out[attempt.TaskID] = append(out[attempt.TaskID], attempt)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	out := make([]*Attempt, 0, len(ids))
-	for _, id := range ids {
-		attempt, err := s.getAttempt(s.db, id)
+	return out, nil
+}
+
+func (s *SQLiteStore) ListAttempts(taskID string) ([]*Attempt, error) {
+	if _, err := s.GetTask(taskID); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT attempt_id,task_id,attempt_no,lease_owner,lease_until,status,policy_json,side_effect_state,workspace_before_json,workspace_after_json,error_code,error_summary,started_at,finished_at,version,evidence_digest FROM coding_runtime_attempts WHERE task_id=? ORDER BY attempt_no`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*Attempt, 0)
+	for rows.Next() {
+		attempt, err := scanAttemptRow(rows)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, attempt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -1885,35 +1903,24 @@ func (s *SQLiteStore) interruptWaitingParentTxWithEvent(tx *sql.Tx, parentTaskID
 func (s *SQLiteStore) ListRecoveryCandidates() ([]*Attempt, error) {
 	// A candidate whose logical task already ended (completed, failed, or
 	// cancelled — e.g. a declined recovery) is history, not a recovery offer.
-	rows, err := s.db.Query(`SELECT a.attempt_id FROM coding_runtime_attempts a
+	rows, err := s.db.Query(`SELECT a.attempt_id,a.task_id,a.attempt_no,a.lease_owner,a.lease_until,a.status,a.policy_json,a.side_effect_state,a.workspace_before_json,a.workspace_after_json,a.error_code,a.error_summary,a.started_at,a.finished_at,a.version,a.evidence_digest FROM coding_runtime_attempts a
 		JOIN coding_runtime_tasks t ON t.task_id = a.task_id
 		WHERE (a.status = ? OR a.side_effect_state = ?) AND t.status NOT IN (?, ?, ?)
 		ORDER BY a.started_at`, TaskInterrupted, SideEffectUncertain, TaskCompleted, TaskFailed, TaskCancelled)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	defer rows.Close()
+	out := make([]*Attempt, 0)
 	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err = rows.Close(); err != nil {
-		return nil, err
-	}
-	if err = rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]*Attempt, 0, len(ids))
-	for _, id := range ids {
-		a, err := s.getAttempt(s.db, id)
+		attempt, err := scanAttemptRow(rows)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, a)
+		out = append(out, attempt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -2015,10 +2022,14 @@ func runningAttemptClock(q rowQuerier, taskID string) (attemptID string, leaseUn
 }
 
 func (s *SQLiteStore) getAttempt(q rowQuerier, id string) (*Attempt, error) {
+	return scanAttemptRow(q.QueryRow(`SELECT attempt_id,task_id,attempt_no,lease_owner,lease_until,status,policy_json,side_effect_state,workspace_before_json,workspace_after_json,error_code,error_summary,started_at,finished_at,version,evidence_digest FROM coding_runtime_attempts WHERE attempt_id=?`, id))
+}
+
+func scanAttemptRow(row rowScanner) (*Attempt, error) {
 	var a Attempt
 	var status, side, policy, before, after string
 	var lease, started, finished int64
-	err := q.QueryRow(`SELECT attempt_id,task_id,attempt_no,lease_owner,lease_until,status,policy_json,side_effect_state,workspace_before_json,workspace_after_json,error_code,error_summary,started_at,finished_at,version,evidence_digest FROM coding_runtime_attempts WHERE attempt_id=?`, id).Scan(&a.AttemptID, &a.TaskID, &a.AttemptNo, &a.LeaseOwner, &lease, &status, &policy, &side, &before, &after, &a.ErrorCode, &a.ErrorSummary, &started, &finished, &a.Version, &a.EvidenceDigest)
+	err := row.Scan(&a.AttemptID, &a.TaskID, &a.AttemptNo, &a.LeaseOwner, &lease, &status, &policy, &side, &before, &after, &a.ErrorCode, &a.ErrorSummary, &started, &finished, &a.Version, &a.EvidenceDigest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

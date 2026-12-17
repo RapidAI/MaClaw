@@ -42,6 +42,10 @@ type llmBillingState struct {
 	heldQuote       llmpool.PricingQuoteSnapshot
 	heldQuoteSet    bool
 	reservationHeld bool
+	// reservationMarkedSent records that reserveLLMRequestPricing already
+	// committed the reservation's SentAt and price details in the same registry
+	// write, so the later mark-sent call is a no-op instead of a second RMW.
+	reservationMarkedSent bool
 	// officialAdmissionGroupFactor is the service-group multiplier without the
 	// capability band. A fallback tier is quoted again, and its band coefficient
 	// has to be combined with this same group factor so the new ceiling is priced
@@ -267,7 +271,7 @@ func rememberOfficialPricingQuote(ctx context.Context, serviceReg *llmservice.Re
 	// owns the service-group multiplier. Both must be included in the admission
 	// reservation so a request cannot pass preflight at an understated price.
 	providerMultiplier := llmpool.NormalizeCreditMultiplier(quote.ProviderMultiplier)
-	groupMultiplier := officialGroupMultiplier(ctx, serviceReg, serviceGroupIDs, quote.CapabilityMultiplier)
+	groupFactor, groupMultiplier := officialGroupFactors(ctx, serviceReg, serviceGroupIDs, quote.CapabilityMultiplier)
 	_ = startedAt // retained as the pricing-start ownership boundary for callers.
 	frozen, ok := llmpool.NewPricingQuoteSnapshot(requestID, requestID+":"+llmservice.MaClawOfficialProviderID, llmservice.MaClawOfficialProviderID, quote.Pricing, providerMultiplier, groupMultiplier, inputEstimate, outputLimit, quote.ExpiresAt)
 	if !ok {
@@ -294,7 +298,6 @@ func rememberOfficialPricingQuote(ctx context.Context, serviceReg *llmservice.Re
 	rememberLLMPricingQuote(ctx, frozen)
 	// Keep the group factor apart from the capability band. Fallback requotes
 	// combine it with the band HubCenter returns for the tier that actually runs.
-	groupFactor := llmservice.BillingGroupMultiplier(serviceReg, serviceGroupIDs)
 	state.mu.Lock()
 	copyQuote := quote
 	state.officialQuote = &copyQuote
@@ -313,6 +316,10 @@ func prepareOfficialLLMRequestPricingQuote(ctx context.Context, serviceReg *llms
 	if model == nil || providerReg == nil {
 		return nil
 	}
+	// Admission below checks eligibility, fits the balance and computes group
+	// multipliers several times for this one owner. Narrow grants/reservations
+	// once so every check scans this account instead of the tenant's full table.
+	admissionReg := llmservice.RegistryForOwnerView(serviceReg, userID, email)
 	for _, item := range orderAuthorizedProviders(body, model, providerReg) {
 		providerID := strings.TrimSpace(item.Route.ProviderID)
 		if !IsMaClawProviderRequest(providerID) {
@@ -340,16 +347,16 @@ func prepareOfficialLLMRequestPricingQuote(ctx context.Context, serviceReg *llms
 		inputEstimate := estimateLLMQuoteInputTokens(forwardBody)
 		outputLimit := llmQuoteOutputTokenLimit(forwardBody)
 		if strings.TrimSpace(userID) != "" || strings.TrimSpace(email) != "" {
-			balanceReg := registryForSystemFreeBot(ctx, serviceReg, userID, email, groups)
+			balanceReg := registryForSystemFreeBot(ctx, admissionReg, userID, email, groups)
 			allowed, _, _, _, available, _, _ := llmservice.BillingEligibilityForServiceGroupsForUserID(balanceReg, userID, email, groups, time.Now().UTC())
 			if budget, ok := systemFreeBotBudgetForGroups(ctx, groups); ok && budget.limit > 0 && allowed {
 				available = systemFreeBotRemaining(budget)
 			}
 			if allowed && available > 0 {
-				quote, inputEstimate, outputLimit = fitOfficialForwardToBalance(ctx, serviceReg, groups, forwardGroupIDs, available, quote, payload, inputEstimate, outputLimit, forwardBody, nil, body, forwardBody)
+				quote, inputEstimate, outputLimit = fitOfficialForwardToBalance(ctx, admissionReg, groups, forwardGroupIDs, available, quote, payload, inputEstimate, outputLimit, forwardBody, nil, body, forwardBody)
 			}
 		}
-		if err := rememberOfficialPricingQuote(ctx, serviceReg, model, quote, groups, inputEstimate, outputLimit); err != nil {
+		if err := rememberOfficialPricingQuote(ctx, admissionReg, model, quote, groups, inputEstimate, outputLimit); err != nil {
 			return err
 		}
 		alignLLMPricingQuotesToForwardedCeiling(ctx, body, model.Name)
@@ -740,6 +747,9 @@ func pricingQuotesForProviderLocked(quotes map[string]llmpool.PricingQuoteSnapsh
 // finite wallet value to compare here.
 func prepareLLMPricingQuote(ctx context.Context, reg *llmservice.Registry, providerReg *im.LLMProviderRegistry, userID, email string, model *llmservice.AuthorizedModel, providerID string, body map[string]any, now time.Time) (llmBillingDenial, error) {
 	groups := llmservice.ChargedServiceGroupIDs(model, providerID)
+	// Eligibility and floor pricing scan grants/reservations more than once for
+	// this provider; scope the read view to this owner first.
+	reg = llmservice.RegistryForOwnerView(reg, userID, email)
 	reg = registryForSystemFreeBot(ctx, reg, userID, email, groups)
 	allowed, _, code, message, available, _, _ := llmservice.BillingEligibilityForServiceGroupsForUserID(reg, userID, email, groups, now)
 	if !allowed {
@@ -926,14 +936,16 @@ func prepareAndReserveLLMPricing(ctx context.Context, system store.SystemSetting
 			break
 		}
 		groups := admissionChargedGroups(ctx, model)
-		beforeSpend := grossSpendableMicro(serviceReg, userID, email, groups)
-		beforeAvailable := admissionAvailableMicro(serviceReg, userID, email, groups)
+		admissionReg := llmservice.RegistryForOwnerView(serviceReg, userID, email)
+		beforeSpend := grossSpendableMicro(admissionReg, userID, email, groups)
+		beforeAvailable := admissionAvailableMicro(admissionReg, userID, email, groups)
 		if system != nil {
 			if fresh, loadErr := loadCachedLLMServiceRegistry(ctx, system); loadErr == nil && fresh != nil {
 				serviceReg = fresh
 			}
 		}
-		walletMoved := grossSpendableMicro(serviceReg, userID, email, groups) != beforeSpend || admissionAvailableMicro(serviceReg, userID, email, groups) != beforeAvailable
+		admissionReg = llmservice.RegistryForOwnerView(serviceReg, userID, email)
+		walletMoved := grossSpendableMicro(admissionReg, userID, email, groups) != beforeSpend || admissionAvailableMicro(admissionReg, userID, email, groups) != beforeAvailable
 		if !repriced && walletMoved {
 			repriced = true
 			continue
@@ -941,8 +953,8 @@ func prepareAndReserveLLMPricing(ctx context.Context, system store.SystemSetting
 		if puller == nil || pulls == tokenBankAdmissionPullLimit {
 			break
 		}
-		before := grossSpendableMicro(serviceReg, userID, email, groups)
-		pulled, pullErr := pullTokenBankForQuoteShortfall(ctx, serviceReg, userID, email, denial.Code, denial.NeedCredits, groups, model, puller)
+		before := grossSpendableMicro(admissionReg, userID, email, groups)
+		pulled, pullErr := pullTokenBankForQuoteShortfall(ctx, admissionReg, userID, email, denial.Code, denial.NeedCredits, groups, model, puller)
 		logTokenBankAdmissionPullErr(pullErr)
 		if !pulled {
 			break
@@ -951,7 +963,8 @@ func prepareAndReserveLLMPricing(ctx context.Context, system store.SystemSetting
 		if fresh, loadErr := loadCachedLLMServiceRegistry(ctx, system); loadErr == nil && fresh != nil {
 			serviceReg = fresh
 		}
-		if grossSpendableMicro(serviceReg, userID, email, groups) <= before {
+		admissionReg = llmservice.RegistryForOwnerView(serviceReg, userID, email)
+		if grossSpendableMicro(admissionReg, userID, email, groups) <= before {
 			break
 		}
 		repriced = true
@@ -977,6 +990,7 @@ func coverFilteredModelsFromTokenBank(ctx context.Context, system store.SystemSe
 			break
 		}
 		advanced := false
+		admissionReg := llmservice.RegistryForOwnerView(serviceReg, userID, email)
 		for i := range models {
 			key := strings.ToLower(strings.TrimSpace(models[i].Name))
 			denial, ok := denied[key]
@@ -984,11 +998,11 @@ func coverFilteredModelsFromTokenBank(ctx context.Context, system store.SystemSe
 				continue
 			}
 			for _, groups := range chargedGroupSetsForModel(&models[i]) {
-				if !quoteShortfallNeedsPull(ctx, serviceReg, userID, email, denial.Code, denial.NeedCredits, groups, &models[i]) {
+				if !quoteShortfallNeedsPull(ctx, admissionReg, userID, email, denial.Code, denial.NeedCredits, groups, &models[i]) {
 					continue
 				}
-				before := grossSpendableMicro(serviceReg, userID, email, groups)
-				pulled, pullErr := pullTokenBankForQuoteShortfall(ctx, serviceReg, userID, email, denial.Code, denial.NeedCredits, groups, &models[i], puller)
+				before := grossSpendableMicro(admissionReg, userID, email, groups)
+				pulled, pullErr := pullTokenBankForQuoteShortfall(ctx, admissionReg, userID, email, denial.Code, denial.NeedCredits, groups, &models[i], puller)
 				if errors.Is(pullErr, llmservice.ErrTokenBankGroupNotCharged) {
 					continue
 				}
@@ -1000,7 +1014,8 @@ func coverFilteredModelsFromTokenBank(ctx context.Context, system store.SystemSe
 				if fresh, loadErr := loadCachedLLMServiceRegistry(ctx, system); loadErr == nil && fresh != nil {
 					serviceReg = fresh
 				}
-				if grossSpendableMicro(serviceReg, userID, email, groups) <= before {
+				admissionReg = llmservice.RegistryForOwnerView(serviceReg, userID, email)
+				if grossSpendableMicro(admissionReg, userID, email, groups) <= before {
 					return billable, denied, first, serviceReg
 				}
 				advanced = true
@@ -1379,8 +1394,9 @@ func reserveLLMRequestPricing(ctx context.Context, system store.SystemSettingsRe
 	now := time.Now().UTC()
 	if _, botOK := systemFreeBotBudgetForGroups(ctx, chosen.ServiceGroupIDs); botOK {
 		// The new-user card stays on the stored registry. This view only
-		// decides whether system-free itself would allow the call.
-		view := llmservice.RegistryIgnoringSystemFreeNewUserLimit(reg, userID, email)
+		// decides whether system-free itself would allow the call. Narrow the
+		// read view to this owner before the helper copies it.
+		view := llmservice.RegistryIgnoringSystemFreeNewUserLimit(llmservice.RegistryForOwnerView(reg, userID, email), userID, email)
 		if _, heldOK := llmservice.ReserveBillingCreditsForUserID(view, userID, email, chosen.ServiceGroupIDs, requestID, llmpool.MicrocreditsToCredits(chosen.ReservedMicrocredits), chosen.ExpiresAt, now); !heldOK {
 			available := llmservice.AvailableCreditsForServiceGroupsForUserID(view, userID, email, chosen.ServiceGroupIDs, now)
 			return llmBillingDenial{
@@ -1408,6 +1424,15 @@ func reserveLLMRequestPricing(ctx context.Context, system store.SystemSettingsRe
 		}, fmt.Errorf("insufficient credits for quoted request")
 	}
 	if reserved > 0 {
+		// The reservation is immediately followed by dispatch. Commit its
+		// dispatch boundary and frozen pricing details in the same registry
+		// write instead of doing a second full registry load/clone/save in
+		// markLLMBillingReservationSent. No upstream bytes are sent until this
+		// write succeeds; a crash after it leaves a sent hold for official
+		// reconciliation just like the old two-write sequence.
+		if err := markLLMBillingReservationSentInRegistry(reg, requestID, chosen, now); err != nil {
+			return llmBillingDenial{Code: "LLM_BILLING_RESERVATION_FAILED", Message: "unable to record request billing dispatch"}, err
+		}
 		if err := llmservice.SaveRegistry(ctx, system, reg); err != nil {
 			return llmBillingDenial{Code: "LLM_BILLING_RESERVATION_FAILED", Message: "unable to reserve credits for this request"}, err
 		}
@@ -1418,9 +1443,21 @@ func reserveLLMRequestPricing(ctx context.Context, system store.SystemSettingsRe
 	if reserved > 0 {
 		state.heldQuote = chosen
 		state.heldQuoteSet = true
+		state.reservationMarkedSent = true
+		state.upstreamSent = true
 	}
 	state.mu.Unlock()
 	return llmBillingDenial{}, nil
+}
+
+func markLLMBillingReservationSentInRegistry(reg *llmservice.Registry, requestID string, quote llmpool.PricingQuoteSnapshot, now time.Time) error {
+	if !llmservice.MarkBillingReservationSent(reg, requestID, now) {
+		return fmt.Errorf("billing reservation %q is unavailable", requestID)
+	}
+	if quote.ProviderID != "" && !llmservice.SetBillingReservationBillingDetails(reg, requestID, quote.ProviderID, quote.ProviderMultiplier, quote.BillingGroupMultiplier) {
+		return fmt.Errorf("billing reservation %q pricing details are unavailable", requestID)
+	}
+	return nil
 }
 
 func markLLMBillingSettlementQueued(ctx context.Context) {
@@ -1508,6 +1545,10 @@ func markLLMBillingReservationSent(ctx context.Context, system store.SystemSetti
 		return nil
 	}
 	state.mu.Lock()
+	if state.reservationMarkedSent {
+		state.mu.Unlock()
+		return nil
+	}
 	requestID, held := state.requestID, state.reservationHeld
 	quote := state.heldQuote
 	if !state.heldQuoteSet {
@@ -1533,17 +1574,15 @@ func markLLMBillingReservationSent(ctx context.Context, system store.SystemSetti
 	if err != nil {
 		return err
 	}
-	if !llmservice.MarkBillingReservationSent(reg, requestID, time.Now().UTC()) {
-		return fmt.Errorf("billing reservation %q is unavailable", requestID)
-	}
-	if quote.ProviderID != "" && !llmservice.SetBillingReservationBillingDetails(reg, requestID, quote.ProviderID, quote.ProviderMultiplier, quote.BillingGroupMultiplier) {
-		return fmt.Errorf("billing reservation %q pricing details are unavailable", requestID)
+	if err := markLLMBillingReservationSentInRegistry(reg, requestID, quote, time.Now().UTC()); err != nil {
+		return err
 	}
 	if err := llmservice.SaveRegistry(context.Background(), system, reg); err != nil {
 		return err
 	}
 	invalidateLLMRuntimeCaches(system)
 	state.mu.Lock()
+	state.reservationMarkedSent = true
 	state.upstreamSent = true
 	state.mu.Unlock()
 	return nil
@@ -2424,14 +2463,23 @@ func llmUsageReportMultipliers(ctx context.Context, providerID string, serviceRe
 	return 1, llmpool.NormalizeCreditMultiplier(effectiveMultiplier)
 }
 
-func officialGroupMultiplier(ctx context.Context, serviceReg *llmservice.Registry, serviceGroupIDs []string, quotedCapability float64) float64 {
-	groupMultiplier := llmservice.BillingGroupMultiplier(serviceReg, serviceGroupIDs)
+// officialGroupFactors resolves the service-group factor once and returns both
+// the bare group factor (stored for fallback requotes) and the combined
+// group×capability multiplier. Keeping the scan in one helper avoids looking
+// up the groups twice for the same quote.
+func officialGroupFactors(ctx context.Context, serviceReg *llmservice.Registry, serviceGroupIDs []string, quotedCapability float64) (groupFactor, combined float64) {
+	groupFactor = llmservice.BillingGroupMultiplier(serviceReg, serviceGroupIDs)
 	capability := quotedCapability
 	if capability <= 0 || math.IsNaN(capability) || math.IsInf(capability, 0) {
 		clientModel := llmservice.OfficialForwardMetaFrom(ctx).ClientModel
 		capability = llmservice.CapabilityBillingMultiplierForGroups(serviceReg, serviceGroupIDs, clientModel)
 	}
-	return llmpool.CombineCreditMultipliers(groupMultiplier, capability)
+	return groupFactor, llmpool.CombineCreditMultipliers(groupFactor, capability)
+}
+
+func officialGroupMultiplier(ctx context.Context, serviceReg *llmservice.Registry, serviceGroupIDs []string, quotedCapability float64) float64 {
+	_, combined := officialGroupFactors(ctx, serviceReg, serviceGroupIDs, quotedCapability)
+	return combined
 }
 
 func officialRouteMultipliers(ctx context.Context, providerID string, serviceReg *llmservice.Registry, serviceGroupIDs []string) (providerMultiplier, serviceGroupMultiplier float64) {

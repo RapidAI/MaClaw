@@ -709,7 +709,12 @@ function App() {
     // list has arrived so an empty cold start never clobbers it.
     useEffect(() => {
         if (!taskListLoaded) return;
-        saveTaskItemsSnapshot(taskItems);
+        // Task refreshes can arrive in bursts (project index, task changed,
+        // coding session start/end). Serializing up to 200 rows and synchronously
+        // writing localStorage on every intermediate array stalls the UI thread;
+        // coalesce the snapshot until the list has been quiet for a moment.
+        const timer = window.setTimeout(() => saveTaskItemsSnapshot(taskItems), 250);
+        return () => window.clearTimeout(timer);
     }, [taskItems, taskListLoaded]);
     // True while a cloud workspace restore is in flight from this component.
     // Kept separate from tasksLoading so local tasks stay visible while cloud
@@ -1762,23 +1767,20 @@ function App() {
 
     const [showInstallSkillModal, setShowInstallSkillModal] = useState(false);
     const [selectedSkillsToInstall, setSelectedSkillsToInstall] = useState<string[]>([]);
+    const installSkillConfigReady = Boolean(config);
+    const installSkillTargetProjectPath = installLocation === 'project' && installProject
+        ? String(config?.projects?.find((proj: any) => proj.id === installProject)?.path || "")
+        : "";
 
     // Load skills with install status when install modal is shown or location/project changes
     useEffect(() => {
-        if (showInstallSkillModal && config) {
-            // Get project path for project installations
-            let targetProjectPath = "";
-            if (installLocation === 'project' && installProject) {
-                const p = config.projects?.find((proj: any) => proj.id === installProject);
-                if (p) targetProjectPath = p.path;
-            }
-
+        if (showInstallSkillModal && installSkillConfigReady) {
             // Load skills with install status
-            callBackend(() => ListSkillsWithInstallStatus(activeTool, installLocation, targetProjectPath))
+            callBackend(() => ListSkillsWithInstallStatus(activeTool, installLocation, installSkillTargetProjectPath))
                 .then(list => setSkills(list || []))
                 .catch(err => console.error('Failed to load skills:', err));
         }
-    }, [showInstallSkillModal, installLocation, installProject, activeTool, config]);
+    }, [showInstallSkillModal, installLocation, installSkillTargetProjectPath, activeTool, installSkillConfigReady]);
 
     // Load skills when navigating to skills tab
     useEffect(() => {
@@ -3581,6 +3583,9 @@ function App() {
 
     const [groupDiscussionStatus, setGroupDiscussionStatus] = useState<any>(null);
     const groupDiscussionConfig = (config as any)?.group_discussion || {};
+    const groupDiscussionConfigReady = Boolean(config);
+    const groupDiscussionEnabled = groupDiscussionConfig.enabled;
+    const groupDiscussionDiscoverable = groupDiscussionConfig.discoverable;
 
     const refreshGroupDiscussionStatus = useCallback(async () => {
         try {
@@ -3648,21 +3653,21 @@ function App() {
     }, [setNavTabNow]);
 
     useEffect(() => {
-        if (!config) return;
-        if (groupDiscussionConfig.enabled === false) {
+        if (!groupDiscussionConfigReady) return;
+        if (groupDiscussionEnabled === false) {
             setGroupDiscussionStatus({ enabled: false, discoverable: false, pending_invites: [] });
             return;
         }
         refreshGroupDiscussionStatus();
         return startVisibleInterval(refreshGroupDiscussionStatus, 60000);
-    }, [config, groupDiscussionConfig.enabled, refreshGroupDiscussionStatus]);
+    }, [groupDiscussionConfigReady, groupDiscussionEnabled, refreshGroupDiscussionStatus]);
 
     useEffect(() => {
-        if (!config || groupDiscussionConfig.enabled === false || groupDiscussionConfig.discoverable === false) return;
+        if (!groupDiscussionConfigReady || groupDiscussionEnabled === false || groupDiscussionDiscoverable === false) return;
         publishGroupDiscussionProfile();
         // Profile publish: receiver dedupes frames, so the refocus tick is free.
         return startVisibleInterval(publishGroupDiscussionProfile, 300000);
-    }, [config, groupDiscussionConfig.enabled, groupDiscussionConfig.discoverable, publishGroupDiscussionProfile]);
+    }, [groupDiscussionConfigReady, groupDiscussionEnabled, groupDiscussionDiscoverable, publishGroupDiscussionProfile]);
 
     const aiAssistant = useAIAssistant({ refreshSessionsOnly, lang, showConfirm });
     const codingAgentTurnSnapshot = useMemo(
@@ -5376,8 +5381,24 @@ function App() {
     useEffect(() => {
         let cancelled = false;
         let inFlight = false;
-        const sameContent = (previous: any[], next: any[]) =>
-            previous.length === next.length && JSON.stringify(previous) === JSON.stringify(next);
+        const sameBackgroundLoops = (previous: any[], next: any[]): boolean => {
+            if (previous === next) return true;
+            if (!Array.isArray(previous) || !Array.isArray(next) || previous.length !== next.length) return false;
+            for (let i = 0; i < previous.length; i += 1) {
+                const a = previous[i];
+                const b = next[i];
+                if (a === b) continue;
+                if (!a || !b) return false;
+                if (a.id !== b.id || a.slot_kind !== b.slot_kind || a.description !== b.description
+                    || a.iteration !== b.iteration || a.max_iter !== b.max_iter
+                    || a.status !== b.status || a.runtime_status !== b.runtime_status
+                    || a.session_id !== b.session_id || a.started_at !== b.started_at
+                    || a.queued_count !== b.queued_count) {
+                    return false;
+                }
+            }
+            return true;
+        };
         const refresh = async () => {
             if (inFlight) return;
             inFlight = true;
@@ -5390,7 +5411,7 @@ function App() {
                 if (cancelled) return;
                 if (loops.status === 'fulfilled') {
                     const next = Array.isArray(loops.value) ? loops.value : [];
-                    setSidebarBgLoops(previous => sameContent(previous, next) ? previous : next);
+                    setSidebarBgLoops(previous => sameBackgroundLoops(previous, next) ? previous : next);
                 }
                 if (scheduled.status === 'fulfilled') {
                     const next = Number.isFinite(scheduled.value) ? scheduled.value : 0;

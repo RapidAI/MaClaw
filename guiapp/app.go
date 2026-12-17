@@ -773,7 +773,10 @@ type App struct {
 	hardwareTTSManagers map[string]*tts.Manager
 
 	// Project Tab session persistence (disk-backed session read/write + cleanup).
-	projectTabSessionPersist *ProjectTabSessionPersist
+	// Hot conversation saves run under tabWorkingDirMu.RLock now, so lazy
+	// creation and shutdown reset of the persist handle need their own mutex.
+	projectTabSessionPersistMu sync.Mutex
+	projectTabSessionPersist   *ProjectTabSessionPersist
 
 	// tabProjectPaths caches tabID -> projectPath mappings in memory to avoid
 	// unnecessary disk reads in SendMessageForTab. Populated in CreateProjectTabSession.
@@ -786,7 +789,14 @@ type App struct {
 	// tabWorkingDirMu serializes each durable directory update with its runtime
 	// publication. Without it, two rapid picker completions could persist one
 	// directory while leaving the live owner cache pointed at the other.
-	tabWorkingDirMu sync.Mutex
+	// Conversation persistence takes the shared RLock for ordinary per-tab
+	// saves/loads so tabs do not queue behind each other; lifecycle operations
+	// (create/close/clear/delete/directory changes) take the exclusive Lock.
+	tabWorkingDirMu sync.RWMutex
+	// tabConversationLocks stripes per-tab conversation read-modify-write
+	// operations. Holding tabWorkingDirMu.RLock allows different tabs to save
+	// concurrently; a tab's own saves and clears still serialize on its stripe.
+	tabConversationLocks [64]sync.Mutex
 	// deletingProjectTasks stays set after DeleteTask releases tabWorkingDirMu
 	// and while session rows and the task directory are still being removed.
 	// Create and save re-check it under the lock so a queued flush cannot
@@ -3436,9 +3446,12 @@ func (a *App) startup(ctx context.Context) {
 		a.startSkillArtifactRegistryMaintenance(ctx)
 
 		// Initialize project tab session persistence and clean up stale sessions (>30 days).
-		a.projectTabSessionPersist = NewProjectTabSessionPersistForBaseDir(a.getMaclawBaseDir())
+		persist := NewProjectTabSessionPersistForBaseDir(a.getMaclawBaseDir())
+		a.projectTabSessionPersistMu.Lock()
+		a.projectTabSessionPersist = persist
+		a.projectTabSessionPersistMu.Unlock()
 		go func() {
-			removed, err := a.projectTabSessionPersist.CleanupStale(30 * 24 * time.Hour)
+			removed, err := persist.CleanupStale(30 * 24 * time.Hour)
 			if err != nil {
 				log.Printf("[startup] project tab session cleanup error: %v", err)
 			} else if removed > 0 {
@@ -4164,10 +4177,12 @@ func (a *App) shutdown(ctx context.Context) {
 		a.auditLog.Close()
 	}
 	a.closeSessionStore()
+	a.projectTabSessionPersistMu.Lock()
 	if a.projectTabSessionPersist != nil {
 		_ = a.projectTabSessionPersist.Close()
 		a.projectTabSessionPersist = nil
 	}
+	a.projectTabSessionPersistMu.Unlock()
 	if a.taskOrchestrator2 != nil {
 		a.taskOrchestrator2.Close()
 		a.taskOrchestrator2 = nil
@@ -7509,10 +7524,12 @@ func (a *App) resetPathBoundStateForDataDirChange() {
 	a.resetBubaoProfileBriefingState()
 	resetRetireTaskUserModelSweep()
 	a.templateManager = nil
+	a.projectTabSessionPersistMu.Lock()
 	if a.projectTabSessionPersist != nil {
 		_ = a.projectTabSessionPersist.Close()
 		a.projectTabSessionPersist = nil
 	}
+	a.projectTabSessionPersistMu.Unlock()
 	if a.taskOrchestrator2 != nil {
 		a.taskOrchestrator2.Close()
 		a.taskOrchestrator2 = nil

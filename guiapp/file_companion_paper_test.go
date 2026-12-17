@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"encoding/base64"
 	"net/url"
 	"os"
@@ -622,7 +623,9 @@ func TestFileCompanionPaperBuildsDoNotShareATemp(t *testing.T) {
 			pdfs++
 		}
 	}
-	if pdfs != 1 {
+	// Each generation keeps its own PDF. Sharing one name would let the later
+	// build replace the file an earlier card still opens.
+	if pdfs != 2 {
 		t.Fatalf("pdf count = %d", pdfs)
 	}
 }
@@ -696,5 +699,113 @@ func TestFileCompanionHistoryShowsPaperCardOnThePaperTurn(t *testing.T) {
 	}
 	if got[9].Text != "第二次没有生成" || got[9].ResultPath != "" {
 		t.Fatalf("failed press took the card: %#v", got[9])
+	}
+}
+
+func TestFileCompanionRecordPaperTurnSkipsFailedPress(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	sessionID := "fc_paper_record"
+	userID := "file-companion:" + sessionID
+	dir := filepath.Join(app.GetDataDir(), "file-companion", "results", sessionID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mem := agent.NewConversationMemory()
+	defer mem.Stop()
+	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: fileCompanionPaperUserTurn(`C:/notes.md`)})
+	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "第一次解读"})
+	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: fileCompanionPaperUserTurn(`C:/notes.md`)})
+	setFileCompanionTestHandler(app, &IMMessageHandler{app: app, memory: mem})
+
+	app.fileCompanionRecordPaperTurn(sessionID)
+	raw, err := os.ReadFile(filepath.Join(dir, "latest-turn.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != "1" {
+		t.Fatalf("pointer after failed press = %q, want 1", got)
+	}
+
+	pdf := filepath.Join(dir, "notes-论文解读.pdf")
+	if err := os.WriteFile(pdf, []byte("%PDF-1.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "latest.txt"), []byte(pdf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := app.fileCompanionHistory(sessionID)
+	if len(got) != 3 {
+		t.Fatalf("messages = %#v", got)
+	}
+	if got[1].Text != "已生成论文解读" || got[1].ResultPath != pdf {
+		t.Fatalf("stored answer = %#v", got[1])
+	}
+	if got[2].ResultPath != "" {
+		t.Fatalf("unanswered press took the card: %#v", got[2])
+	}
+}
+
+func TestFileCompanionNextPaperOutputKeepsEarlierPDF(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "notes.md")
+	first := fileCompanionNextPaperOutput(dir, source)
+	if filepath.Base(first) != "notes-论文解读.pdf" {
+		t.Fatalf("first = %s", first)
+	}
+	if err := os.WriteFile(first, []byte("%PDF-1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second := fileCompanionNextPaperOutput(dir, source)
+	if filepath.Base(second) != "notes-论文解读-2.pdf" {
+		t.Fatalf("second = %s", second)
+	}
+	if sameFileCompanionExportPath(first, second) {
+		t.Fatal("second generation reused the first PDF")
+	}
+}
+
+func TestFileCompanionResultPathRejectsLinkOutsideResults(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	dir, err := fileCompanionPaperDir(app.GetDataDir(), "fc_link")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(dir, "notes-论文解读.pdf")
+	if err := os.WriteFile(inside, []byte("%PDF-1.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !fileCompanionResultPathAllowed(app, inside) {
+		t.Fatal("result inside the session dir was rejected")
+	}
+	outside := filepath.Join(t.TempDir(), "secret.pdf")
+	if err := os.WriteFile(outside, []byte("%PDF-1.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "linked.pdf")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Logf("symlink not available: %v", err)
+		return
+	}
+	if fileCompanionResultPathAllowed(app, link) {
+		t.Fatal("symlink escaped the results directory")
+	}
+}
+
+func TestFileCompanionSupplementStopsWhenSearchCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls := 0
+	got, missed := fileCompanionSupplementPaperTextCtx(ctx, paperSample, "notes", func(string) (string, string) {
+		calls++
+		return "page", "https://example.com/late"
+	})
+	if calls != 0 {
+		t.Fatalf("lookup calls = %d", calls)
+	}
+	if !missed || strings.Contains(got, "example.com/late") {
+		t.Fatalf("cancelled supplement missed=%v body=%q", missed, got)
 	}
 }

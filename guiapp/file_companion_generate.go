@@ -413,7 +413,7 @@ func (a *App) fileCompanionRecordGeneratedFile(sessionID string, file FileCompan
 	}
 	fileCompanionGeneratedMu.Lock()
 	defer fileCompanionGeneratedMu.Unlock()
-	manifest := a.fileCompanionGeneratedManifestBySession(sessionID)
+	manifest := a.fileCompanionGeneratedManifestBySessionLocked(sessionID)
 	manifest.Files = append(manifest.Files, fileCompanionGeneratedEntry{
 		Label:  file.Label,
 		Path:   file.Path,
@@ -469,8 +469,18 @@ func (a *App) fileCompanionGeneratedManifestPathBySession(sessionID string) stri
 }
 
 // fileCompanionGeneratedManifestBySession reads the files one session
-// produced, named by the session id.
+// produced, named by the session id. The same lock covers the read used by a
+// writer, so a restore cannot observe a list that a concurrent record is
+// about to replace.
 func (a *App) fileCompanionGeneratedManifestBySession(sessionID string) fileCompanionGeneratedManifest {
+	fileCompanionGeneratedMu.Lock()
+	defer fileCompanionGeneratedMu.Unlock()
+	return a.fileCompanionGeneratedManifestBySessionLocked(sessionID)
+}
+
+// fileCompanionGeneratedManifestBySessionLocked reads the manifest. The caller
+// already holds fileCompanionGeneratedMu.
+func (a *App) fileCompanionGeneratedManifestBySessionLocked(sessionID string) fileCompanionGeneratedManifest {
 	var manifest fileCompanionGeneratedManifest
 	if a == nil {
 		return manifest

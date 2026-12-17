@@ -6,7 +6,9 @@ package guiapp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -566,8 +569,8 @@ func (h *IMMessageHandler) resolveFileToolPathForOwner(path, ownerID string) (st
 	if err != nil {
 		return "", err
 	}
-	// An absolute path inside a directory another live session holds is that
-	// session's tree. Read and list it from this task's checkout instead.
+	// An absolute path inside a directory another live session holds stays on
+	// that shared tree. A stale full-file write is rejected by the file tool.
 	if task := projectPathFromUserID(ownerID); task != "" && h != nil && h.app != nil {
 		if _, active, _ := h.app.repoMaintGuardForOwner(ownerID); !active {
 			resolved = h.app.exclusiveWorkRoot(task, resolved)
@@ -896,14 +899,90 @@ func (h *IMMessageHandler) toolReadFile(args map[string]interface{}) string {
 	}
 	// Shared filetool core; the desktop contract is Chinese output. Path
 	// resolution stays owner-scoped via the injected closure.
-	text, _ := filetool.ReadFile(filetool.ReadDeps{
+	text, readErr := filetool.ReadFile(filetool.ReadDeps{
 		ResolvePath: func(p string) (string, error) {
 			return h.resolveFileToolPathForOwner(p, ownerID)
 		},
 		Lang:     "zh",
 		MaxLines: readFileMaxLines,
 	}, args)
+	if readErr == nil {
+		if p, _ := args["path"].(string); strings.TrimSpace(p) != "" {
+			if abs, err := h.resolveFileToolPathForOwner(p, ownerID); err == nil {
+				noteTaskFileRead(ownerID, abs)
+			}
+		}
+	}
 	return text
+}
+
+// taskFileReads remembers the bytes each task last read, keyed by owner and
+// absolute path. A later write_file that finds different bytes is rejected
+// once and shown the current content. The lock is not held across the task.
+var taskFileReads sync.Map
+
+func taskFileReadKey(owner, path string) string {
+	return owner + "\x00" + filepath.Clean(path)
+}
+
+func fileContentSum(path string) (string, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func noteTaskFileRead(owner, path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	sum, err := fileContentSum(path)
+	if err != nil {
+		return
+	}
+	taskFileReads.Store(taskFileReadKey(owner, path), sum)
+}
+
+// taskFileReadStale reports that path's bytes differ from the content this
+// task last read. On a mismatch the snapshot moves to the current bytes, so
+// the following write is checked against the content just returned.
+func taskFileReadStale(owner, path string) (stale bool, current string) {
+	value, ok := taskFileReads.Load(taskFileReadKey(owner, path))
+	if !ok {
+		return false, ""
+	}
+	seen, _ := value.(string)
+	sum, err := fileContentSum(path)
+	if err != nil || sum == seen {
+		return false, ""
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return false, ""
+	}
+	taskFileReads.Store(taskFileReadKey(owner, path), sum)
+	const maxReturn = 32 << 10
+	text := string(body)
+	if len(text) > maxReturn {
+		text = text[:maxReturn] + "\n…（其余已截断，请重新读取文件）"
+	}
+	return true, text
+}
+
+func (h *IMMessageHandler) taskFileChangedMessage(owner, path, current string) string {
+	task := projectPathFromSessionOwnerID(owner)
+	held := false
+	if h != nil && h.app != nil && task != "" {
+		if holder, _ := h.app.earlierLiveWorkRootHolder(task, filepath.Dir(path)); holder != "" {
+			held = true
+		}
+	}
+	if held {
+		return path + " 刚被另一个任务写过，本任务按最新内容再改。\n" + current
+	}
+	return "文件与上次读到的内容不同，请按当前内容再改。\n" + path + "\n" + current
 }
 
 func (h *IMMessageHandler) toolWriteFile(args map[string]interface{}) string {
@@ -929,6 +1008,9 @@ func (h *IMMessageHandler) toolWriteFile(args map[string]interface{}) string {
 	if err != nil {
 		return err.Error()
 	}
+	if stale, current := taskFileReadStale(ownerID, absPath); stale {
+		return h.taskFileChangedMessage(ownerID, absPath, current)
+	}
 	created := !localToolFileExists(absPath)
 	original, hasOriginal := localToolCodePreviewOriginal(absPath)
 	size, err := coretool.WriteTextFile(absPath, content, mode)
@@ -938,6 +1020,7 @@ func (h *IMMessageHandler) toolWriteFile(args map[string]interface{}) string {
 		}
 		return fmt.Sprintf("写入失败: %s", err.Error())
 	}
+	noteTaskFileRead(ownerID, absPath)
 	h.emitLocalToolCodeFilePreview(ownerID, absPath, created, original, hasOriginal)
 	// Diagnostic: detect role-prefix hallucination in write_file content.
 	// This is the path where Browser: hallucinations in tool call arguments
@@ -993,11 +1076,18 @@ func (h *IMMessageHandler) toolEditFile(args map[string]interface{}) string {
 	requireUnique, _ := args["require_unique"].(bool)
 	res, err := coretool.EditTextFileMode(absPath, oldString, newString, replaceAll, requireUnique)
 	if err != nil {
+		// A hunk that no longer matches because the file changed since this
+		// task read it is the stale-content reply, not the bare miss. The
+		// bare miss stays when the bytes are still the ones last read.
+		if stale, current := taskFileReadStale(ownerID, absPath); stale {
+			return h.taskFileChangedMessage(ownerID, absPath, current)
+		}
 		if classifyLocalFileToolError(err).ReturnRawError() {
 			return err.Error()
 		}
 		return fmt.Sprintf("编辑失败: %s", err.Error())
 	}
+	noteTaskFileRead(ownerID, absPath)
 	h.emitLocalToolCodeFilePreview(ownerID, absPath, false, original, hasOriginal)
 	return fmt.Sprintf("已编辑 %s（替换 %d 处，当前 %d 字节）", res.Path, res.Count, res.Size)
 }

@@ -152,6 +152,111 @@ func TestIMToolWriteFile_AllowsEmptyContent(t *testing.T) {
 	}
 }
 
+func TestIMToolWriteFileRejectsAStaleReadOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(path, []byte("alpha\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &IMMessageHandler{}
+	if got := h.toolReadFile(map[string]interface{}{"path": path}); !strings.Contains(got, "alpha") {
+		t.Fatalf("read = %q", got)
+	}
+	if err := os.WriteFile(path, []byte("beta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rejected := h.toolWriteFile(map[string]interface{}{"path": path, "content": "gamma\n"})
+	if !strings.Contains(rejected, "文件与上次读到的内容不同") || !strings.Contains(rejected, "beta") {
+		t.Fatalf("stale write = %q", rejected)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || string(body) != "beta\n" {
+		t.Fatalf("file after reject = %q err=%v", body, err)
+	}
+	accepted := h.toolWriteFile(map[string]interface{}{"path": path, "content": "gamma\n"})
+	if !strings.Contains(accepted, "已写入") {
+		t.Fatalf("second write = %q", accepted)
+	}
+	body, err = os.ReadFile(path)
+	if err != nil || string(body) != "gamma\n" {
+		t.Fatalf("file after second write = %q err=%v", body, err)
+	}
+}
+
+func TestIMToolWriteFileWithoutReadOverwrites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(path, []byte("already\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &IMMessageHandler{}
+	got := h.toolWriteFile(map[string]interface{}{"path": path, "content": "fresh\n"})
+	if !strings.Contains(got, "已写入") {
+		t.Fatalf("write = %q", got)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || string(body) != "fresh\n" {
+		t.Fatalf("file = %q err=%v", body, err)
+	}
+}
+
+func TestIMToolEditFileStaleReadReturnsCurrentContent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(path, []byte("alpha\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &IMMessageHandler{}
+	if got := h.toolReadFile(map[string]interface{}{"path": path}); !strings.Contains(got, "alpha") {
+		t.Fatalf("read = %q", got)
+	}
+	if err := os.WriteFile(path, []byte("beta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rejected := h.toolEditFile(map[string]interface{}{
+		"path": path, "old_string": "alpha", "new_string": "gamma",
+	})
+	if !strings.Contains(rejected, "文件与上次读到的内容不同") || !strings.Contains(rejected, "beta") {
+		t.Fatalf("stale edit = %q", rejected)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || string(body) != "beta\n" {
+		t.Fatalf("file after reject = %q err=%v", body, err)
+	}
+	accepted := h.toolEditFile(map[string]interface{}{
+		"path": path, "old_string": "beta", "new_string": "gamma",
+	})
+	if !strings.Contains(accepted, "已编辑") {
+		t.Fatalf("second edit = %q", accepted)
+	}
+	body, err = os.ReadFile(path)
+	if err != nil || string(body) != "gamma\n" {
+		t.Fatalf("file after second edit = %q err=%v", body, err)
+	}
+}
+
+func TestIMToolEditFileMissOnUnchangedBytesStaysAMiss(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(path, []byte("alpha\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := &IMMessageHandler{}
+	if got := h.toolReadFile(map[string]interface{}{"path": path}); !strings.Contains(got, "alpha") {
+		t.Fatalf("read = %q", got)
+	}
+	got := h.toolEditFile(map[string]interface{}{
+		"path": path, "old_string": "missing", "new_string": "gamma",
+	})
+	if got != "未找到要替换的内容" {
+		t.Fatalf("edit = %q, want the hunk miss", got)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil || string(body) != "alpha\n" {
+		t.Fatalf("file = %q err=%v", body, err)
+	}
+}
+
 func TestIMToolWriteFile_RejectsMissingContentField(t *testing.T) {
 	h := &IMMessageHandler{}
 	got := h.toolWriteFile(map[string]interface{}{"path": "empty.txt"})

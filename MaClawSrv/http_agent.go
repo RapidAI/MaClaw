@@ -895,6 +895,8 @@ func (s *HTTPServer) handleStreamRunEvents(w http.ResponseWriter, r *http.Reques
 		}
 		return true
 	}
+	eventNotify, stopEventNotify := s.svc.SubscribeRunEvents(p, runID)
+	defer stopEventNotify()
 	if !sendRunEvents() {
 		return
 	}
@@ -903,13 +905,21 @@ func (s *HTTPServer) handleStreamRunEvents(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	ticker := time.NewTicker(300 * time.Millisecond)
+	// Wake immediately when this process appends an event (in-process notifier),
+	// and keep a 1s fallback tick for events written by another process plus the
+	// run snapshot refresh. This replaces the old 300ms outbox poll that queried
+	// SQLite even while the run was idle.
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	nextSnapshot := time.Now().Add(time.Second)
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-eventNotify:
+			if !sendRunEvents() {
+				return
+			}
 		case now := <-ticker.C:
 			if !sendRunEvents() {
 				return

@@ -162,7 +162,7 @@ func (a *App) fileCompanionDeliverPaper(canonical, sessionID, userID, requestID 
 	}
 	searchCtx, cancel := context.WithTimeout(parent, fileCompanionPaperSearchBudget)
 	defer cancel()
-	supplemented, missed := fileCompanionSupplementPaperText(reply, fileCompanionPaperSourceName(canonical), func(query string) (string, string) {
+	supplemented, missed := fileCompanionSupplementPaperTextCtx(searchCtx, reply, fileCompanionPaperSourceName(canonical), func(query string) (string, string) {
 		return a.fileCompanionPaperLookupCtx(searchCtx, query)
 	})
 	if missed {
@@ -211,23 +211,24 @@ func (a *App) fileCompanionWritePaperPDF(canonical, sessionID, requestID, markdo
 	if a == nil {
 		return "", errors.New("app unavailable")
 	}
-	output, err := fileCompanionPaperOutput(a.GetDataDir(), sessionID, canonical)
+	dir, err := fileCompanionPaperDir(a.GetDataDir(), sessionID)
 	if err != nil {
 		return "", err
 	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	// One session shares the figures cache. Hold its build lock across the
+	// name pick, embed, generation, and the rename. Two builds must not both
+	// choose the unversioned PDF. chatMu is taken only for the rename.
+	build := a.fileCompanionPaperBuildLock(sessionID)
+	build.Lock()
+	defer build.Unlock()
+	output := fileCompanionNextPaperOutput(dir, canonical)
 	sourceAbs, _ := filepath.Abs(canonical)
 	outAbs, _ := filepath.Abs(output)
 	if sourceAbs != "" && strings.EqualFold(filepath.Clean(sourceAbs), filepath.Clean(outAbs)) {
 		return "", errors.New("不能覆盖当前文件")
-	}
-	// One session shares the figures cache. Hold its build lock across embed,
-	// generation, and the rename. chatMu is taken only for the rename.
-	build := a.fileCompanionPaperBuildLock(sessionID)
-	build.Lock()
-	defer build.Unlock()
-	dir := filepath.Dir(output)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
 	}
 	markdown = fileCompanionEmbedPaperFigures(canonical, dir, markdown, sessionID)
 	// Each attempt has its own directory. A cancel removes that directory
@@ -260,16 +261,15 @@ func (a *App) fileCompanionWritePaperPDF(canonical, sessionID, requestID, markdo
 	}
 	wroteLatest := false
 	err = a.fileCompanionPublishTurn(requestID, func() error {
-		backup, replaceErr := fileCompanionReplaceFile(written, output)
-		if replaceErr != nil {
-			return replaceErr
+		// A new name keeps the PDF an earlier card still opens. Replacing it
+		// would make that card show this generation.
+		if pubErr := fileCompanionPublishNewFile(written, output); pubErr != nil {
+			return pubErr
 		}
-		if backup != "" {
-			_ = os.Remove(backup)
-		}
-		if writeErr := os.WriteFile(filepath.Join(dir, "latest.txt"), []byte(output), 0o644); writeErr != nil {
+		if writeErr := fileCompanionWritePaperPointer(dir, output); writeErr != nil {
+			_ = os.Remove(output)
 			logFileCompanion("paper record failed session=%s", sessionID)
-			return nil
+			return writeErr
 		}
 		wroteLatest = true
 		return nil
@@ -290,12 +290,57 @@ func fileCompanionPaperMarkdownPath(pdf string) string {
 	return strings.TrimSuffix(strings.TrimSpace(pdf), filepath.Ext(strings.TrimSpace(pdf))) + ".md"
 }
 
-func fileCompanionPaperOutput(dataDir, sessionID, source string) (string, error) {
+func fileCompanionPaperDir(dataDir, sessionID string) (string, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" || strings.Contains(sessionID, "..") || strings.ContainsAny(sessionID, `/\`) {
 		return "", errors.New("缺少会话")
 	}
-	return filepath.Join(dataDir, "file-companion", "results", sessionID, fileCompanionPaperFileName(source)), nil
+	return filepath.Join(dataDir, "file-companion", "results", sessionID), nil
+}
+
+func fileCompanionPaperOutput(dataDir, sessionID, source string) (string, error) {
+	dir, err := fileCompanionPaperDir(dataDir, sessionID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, fileCompanionPaperFileName(source, 1)), nil
+}
+
+// fileCompanionNextPaperOutput keeps each successful generation. Version 1 is
+// the historical unversioned name so an already written PDF still opens.
+// A later generation must not replace the file an earlier card points at.
+func fileCompanionNextPaperOutput(dir, source string) string {
+	version := 1
+	for {
+		name := fileCompanionPaperFileName(source, version)
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil || info.IsDir() {
+			return filepath.Join(dir, name)
+		}
+		version++
+		if version > 10000 {
+			return filepath.Join(dir, name)
+		}
+	}
+}
+
+func fileCompanionWritePaperPointer(dir, output string) error {
+	pointer := filepath.Join(dir, "latest.txt")
+	tmp, err := os.CreateTemp(dir, "latest-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write([]byte(output)); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return os.Rename(name, pointer)
 }
 
 func fileCompanionPaperSourceName(path string) string {
@@ -303,7 +348,7 @@ func fileCompanionPaperSourceName(path string) string {
 	return strings.TrimSpace(base)
 }
 
-func fileCompanionPaperFileName(source string) string {
+func fileCompanionPaperFileName(source string, version int) string {
 	base := strings.Map(func(r rune) rune {
 		if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
 			return -1
@@ -317,6 +362,9 @@ func fileCompanionPaperFileName(source string) string {
 	}
 	if strings.TrimSpace(base) == "" {
 		base = "document"
+	}
+	if version > 1 {
+		return base + "-论文解读-" + strconv.Itoa(version) + ".pdf"
 	}
 	return base + "-论文解读.pdf"
 }
@@ -332,16 +380,29 @@ type paperGap struct {
 // is unwrapped to its target and marked （可能）. A search-engine page is not
 // an address. A URL the paper already states is left unchanged.
 func fileCompanionSupplementPaperText(markdown, sourceName string, lookup func(string) (string, string)) (string, bool) {
+	return fileCompanionSupplementPaperTextCtx(context.Background(), markdown, sourceName, lookup)
+}
+
+// fileCompanionSupplementPaperTextCtx stops once ctx is done. A miss is not a
+// cancel: later gaps are still looked up. A timeout or stop must not start
+// another search after the budget has already ended.
+func fileCompanionSupplementPaperTextCtx(ctx context.Context, markdown, sourceName string, lookup func(string) (string, string)) (string, bool) {
 	markdown = fileCompanionRedactUngivenURLs(markdown)
 	markdown = fileCompanionRedactSearchPageURLs(markdown)
 	gaps := fileCompanionPaperGaps(markdown, sourceName)
 	if len(gaps) == 0 || lookup == nil {
 		return markdown, false
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	notes := make([]string, 0, len(gaps))
 	seen := make(map[string]bool, len(gaps))
 	missed := false
 	for _, gap := range gaps {
+		if ctx.Err() != nil {
+			return fileCompanionAppendWebCheck(markdown, notes), true
+		}
 		key := gap.kind + "\n" + gap.query
 		if seen[key] {
 			continue
@@ -921,19 +982,37 @@ func (a *App) fileCompanionRecordPaperTurn(sessionID string) {
 	if sessionID == "" || strings.Contains(sessionID, "..") || strings.ContainsAny(sessionID, `/\`) {
 		return
 	}
-	n := 0
-	for _, message := range fileCompanionDisplayMessages(a.fileCompanionHandler().memory.Load("file-companion:"+sessionID), nil) {
-		if message.Paper {
-			n++
-		}
-	}
+	// Count button turns whose answer was stored. A later press that failed is
+	// a user row without that answer, so it must not move the pointer onto
+	// itself. An empty answer is the same miss. This write happens before the
+	// caller stores the assistant row, so a stored PDF with no answer yet is
+	// still this generation and counts as one.
+	messages := fileCompanionDisplayMessages(a.fileCompanionHandler().memory.Load("file-companion:"+sessionID), nil)
+	n := fileCompanionPaperAnswerCount(messages)
 	if n < 1 {
-		return
+		n = 1
 	}
 	path := filepath.Join(a.GetDataDir(), "file-companion", "results", sessionID, "latest-turn.txt")
 	if err := os.WriteFile(path, []byte(strconv.Itoa(n)), 0o644); err != nil {
 		logFileCompanion("paper record failed session=%s", sessionID)
 	}
+}
+
+// fileCompanionPaperAnswerCount is the number of paper button turns that
+// stored an answer. A press with no following assistant row, or an empty
+// assistant row, did not produce a card and is not counted.
+func fileCompanionPaperAnswerCount(messages []FileCompanionMessage) int {
+	n := 0
+	for i := 0; i < len(messages)-1; i++ {
+		if messages[i].Role != "user" || !messages[i].Paper || messages[i+1].Role != "assistant" {
+			continue
+		}
+		if strings.TrimSpace(messages[i+1].Text) == "" && messages[i+1].ResultPath == "" {
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 func (a *App) fileCompanionPaperTurnIndex(sessionID string) int {
@@ -963,22 +1042,32 @@ func (a *App) fileCompanionAttachPaperResult(sessionID string, messages []FileCo
 	if pdf == "" {
 		return messages
 	}
-	// latest-turn.txt is the button turn that wrote the PDF. A later press
-	// that fails must not take the card. A missing index keeps the last card.
+	// latest-turn.txt counts only button turns whose answer was stored. A
+	// later press that failed has no such row, so it must not take the card.
+	// A missing or past-the-end index keeps the last stored card rather than
+	// dropping it when the pointer and the history drift.
 	index := a.fileCompanionPaperTurnIndex(sessionID)
 	chosen := -1
 	seen := 0
+	stored := 0
 	for i := 0; i < len(messages)-1; i++ {
 		if messages[i].Role != "user" || !messages[i].Paper || messages[i+1].Role != "assistant" {
 			continue
 		}
+		if strings.TrimSpace(messages[i+1].Text) == "" && messages[i+1].ResultPath == "" {
+			continue
+		}
 		seen++
+		stored = i + 1
 		if index == 0 || seen == index {
-			chosen = i + 1
+			chosen = stored
 			if index != 0 {
 				break
 			}
 		}
+	}
+	if chosen < 0 {
+		chosen = stored
 	}
 	if chosen < 0 {
 		return messages

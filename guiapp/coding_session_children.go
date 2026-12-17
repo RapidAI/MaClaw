@@ -154,6 +154,25 @@ func codingSessionChildrenFromStore(store codingruntime.Store, parentTaskID stri
 		completedAt[result.TaskID] = result.CompletedAt
 	}
 	out := make([]codingSessionChildView, 0, len(tasks))
+	taskIDs := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		if task == nil || strings.TrimSpace(task.TaskID) == "" {
+			continue
+		}
+		taskIDs = append(taskIDs, task.TaskID)
+	}
+	// One query for every child's attempts when the store supports the bulk
+	// reader; the per-task ListAttempts fallback keeps simple stores working.
+	var attemptsByTask map[string][]*codingruntime.Attempt
+	bulkOK := false
+	if bulk, ok := store.(interface {
+		ListAttemptsByTask([]string) (map[string][]*codingruntime.Attempt, error)
+	}); ok {
+		if loaded, err := bulk.ListAttemptsByTask(taskIDs); err == nil {
+			attemptsByTask = loaded
+			bulkOK = true
+		}
+	}
 	for _, task := range tasks {
 		if task == nil || strings.TrimSpace(task.TaskID) == "" {
 			continue
@@ -167,17 +186,21 @@ func codingSessionChildrenFromStore(store codingruntime.Store, parentTaskID stri
 		}
 		// Elapsed time is attempt-borne; the latest attempt wins.
 		var started, finished time.Time
-		if attempts, err := store.ListAttempts(task.TaskID); err == nil {
-			for _, attempt := range attempts {
-				if attempt == nil {
-					continue
-				}
-				if attempt.StartedAt.After(started) {
-					started = attempt.StartedAt
-				}
-				if attempt.FinishedAt.After(finished) {
-					finished = attempt.FinishedAt
-				}
+		var attempts []*codingruntime.Attempt
+		if bulkOK {
+			attempts = attemptsByTask[task.TaskID]
+		} else if loaded, err := store.ListAttempts(task.TaskID); err == nil {
+			attempts = loaded
+		}
+		for _, attempt := range attempts {
+			if attempt == nil {
+				continue
+			}
+			if attempt.StartedAt.After(started) {
+				started = attempt.StartedAt
+			}
+			if attempt.FinishedAt.After(finished) {
+				finished = attempt.FinishedAt
 			}
 		}
 		if finished.IsZero() {

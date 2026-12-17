@@ -281,6 +281,14 @@ export function ComputerUseOperatorPanel({ lang = "en", dark = false }: Props) {
 
     useEffect(() => {
         let flashTimer: ReturnType<typeof setTimeout> | undefined;
+        let historyTimer: ReturnType<typeof setTimeout> | undefined;
+        const scheduleHistoryRefresh = () => {
+            if (historyTimer) return;
+            historyTimer = setTimeout(() => {
+                historyTimer = undefined;
+                void refreshHistorySparkline();
+            }, 500);
+        };
         // Unsubscribe THIS component's callbacks only: EventsOff(name) is a
         // global removal and would also kill the readiness banner / quick bar
         // subscriptions to the same shared events.
@@ -305,7 +313,7 @@ export function ComputerUseOperatorPanel({ lang = "en", dark = false }: Props) {
                 if (flashTimer) clearTimeout(flashTimer);
                 flashTimer = setTimeout(() => setFlash(false), 600);
             }
-            void refreshHistorySparkline();
+            scheduleHistoryRefresh();
         }),
         EventsOn(EVENT_COMPUTER_USE_ACTION, (data: ActionPayload) => {
             setActions((prev) => [data, ...prev].slice(0, 16));
@@ -363,6 +371,7 @@ export function ComputerUseOperatorPanel({ lang = "en", dark = false }: Props) {
         ];
         return () => {
             if (flashTimer) clearTimeout(flashTimer);
+            if (historyTimer) clearTimeout(historyTimer);
             offs.forEach((off) => off());
         };
     }, [t, refreshHistorySparkline, refreshLastE2E]);

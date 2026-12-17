@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 )
 
 func TestFileCompanionTeachingOutgoingKeepsVisibleTextAndDropsDraft(t *testing.T) {
@@ -91,7 +93,135 @@ func TestFileCompanionTeachingPDFsProduceStudentAndAnswerFiles(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(latest)) != primary {
 		t.Fatalf("latest = %q err=%v", latest, err)
 	}
+	firstStudent, err := os.ReadFile(extra[0].Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, secondExtra, err := app.fileCompanionWriteTeachingPDFs(source, "sess-teaching", "req-teaching-2", "quiz-midterm", markdown+"\n2. 第二题\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second == primary || len(secondExtra) != 1 || secondExtra[0].Path == extra[0].Path {
+		t.Fatalf("regeneration reused the first files: %q %+v", second, secondExtra)
+	}
+	if !strings.Contains(second, "期中测试题-完整版-2.pdf") || !strings.Contains(secondExtra[0].Path, "期中测试题-学生卷-2.pdf") {
+		t.Fatalf("versioned names = %q %+v", second, secondExtra)
+	}
+	kept, err := os.ReadFile(extra[0].Path)
+	if err != nil || !bytes.Equal(kept, firstStudent) {
+		t.Fatalf("first student paper changed: err=%v", err)
+	}
+	latest, err = os.ReadFile(filepath.Join(app.GetDataDir(), "file-companion", "results", "sess-teaching", "latest-quiz-midterm.txt"))
+	if err != nil || strings.TrimSpace(string(latest)) != second {
+		t.Fatalf("latest after second = %q err=%v", latest, err)
+	}
 }
+
+func TestFileCompanionTeachingHistoryKeepsCardOnSuccessfulTurn(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	sessionID := "sess-teaching-history"
+	userID := "file-companion:" + sessionID
+	dir := filepath.Join(app.GetDataDir(), "file-companion", "results", sessionID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pdf := filepath.Join(dir, "notes-期中测试题-完整版.pdf")
+	if err := os.WriteFile(pdf, []byte("%PDF-1.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "latest-quiz-midterm.txt"), []byte(pdf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "latest-turn-quiz-midterm.txt"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	turn := fileCompanionTeachingUserTurn(`C:/notes.md`, "quiz-midterm", "生成期中测试题")
+	mem := agent.NewConversationMemory()
+	defer mem.Stop()
+	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: "你好"})
+	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "普通回答"})
+	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: turn})
+	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "已生成期中测试题"})
+	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: turn})
+	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: ""})
+	setFileCompanionTestHandler(app, &IMMessageHandler{app: app, memory: mem})
+	got := app.fileCompanionHistory(sessionID)
+	if len(got) < 4 {
+		t.Fatalf("messages = %#v", got)
+	}
+	if got[1].ResultPath != "" || got[1].Text != "普通回答" {
+		t.Fatalf("ordinary answer = %#v", got[1])
+	}
+	if got[3].Text != "已生成期中测试题" || got[3].ResultPath != pdf {
+		t.Fatalf("successful teaching answer = %#v", got[3])
+	}
+	if got[len(got)-1].ResultPath != "" {
+		t.Fatalf("failed press took the card: %#v", got[len(got)-1])
+	}
+}
+
+func TestFileCompanionTeachingOrdinalIgnoresOrdinaryAnswers(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	sessionID := "sess-teaching-ordinal"
+	userID := "file-companion:" + sessionID
+	dir := filepath.Join(app.GetDataDir(), "file-companion", "results", sessionID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pdf := filepath.Join(dir, "notes-期中测试题-完整版-2.pdf")
+	student := filepath.Join(dir, "notes-期中测试题-学生卷-2.pdf")
+	if err := os.WriteFile(pdf, []byte("%PDF-1.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(student, []byte("%PDF-1.4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	turn := fileCompanionTeachingUserTurn(`C:/notes.md`, "quiz-midterm", "生成期中测试题")
+	mem := agent.NewConversationMemory()
+	defer mem.Stop()
+	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: "你好"})
+	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "普通回答"})
+	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: turn})
+	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "已生成期中测试题"})
+	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: "再解释一下"})
+	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "第二次普通回答"})
+	mem.Append(userID, agent.ConversationEntry{Role: "user", Content: turn})
+	mem.Append(userID, agent.ConversationEntry{Role: "assistant", Content: "已生成期中测试题"})
+	setFileCompanionTestHandler(app, &IMMessageHandler{app: app, memory: mem})
+
+	if got := app.fileCompanionTeachingAnswerOrdinal(sessionID, "quiz-midterm"); got != 2 {
+		t.Fatalf("kind ordinal = %d, want 2", got)
+	}
+	if got := app.fileCompanionTeachingFileOrdinal(sessionID); got != 4 {
+		t.Fatalf("file ordinal = %d, want 4", got)
+	}
+	app.fileCompanionRecordTeachingTurn(sessionID, "quiz-midterm", 2)
+	app.fileCompanionRecordGeneratedFile(sessionID, FileCompanionFile{Label: "学生卷", Path: student}, 4)
+	if err := os.WriteFile(filepath.Join(dir, "latest-quiz-midterm.txt"), []byte(pdf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := app.fileCompanionHistory(sessionID)
+	if len(got) < 8 {
+		t.Fatalf("messages = %#v", got)
+	}
+	if got[1].ResultPath != "" || len(got[1].Files) != 0 {
+		t.Fatalf("ordinary answer took the card: %#v", got[1])
+	}
+	if got[3].ResultPath != "" || len(got[3].Files) != 0 {
+		t.Fatalf("first teaching answer took the later card: %#v", got[3])
+	}
+	if got[7].Text != "已生成期中测试题" || got[7].ResultPath != pdf {
+		t.Fatalf("second teaching answer = %#v", got[7])
+	}
+	if len(got[7].Files) != 1 || got[7].Files[0].Path != student {
+		t.Fatalf("student paper = %#v", got[7].Files)
+	}
+	if got := fileCompanionTeachingAttachIndex(got, "quiz-midterm", 9); got != -1 {
+		t.Fatalf("stale pointer attached at %d", got)
+	}
+}
+
 
 // A handout that embeds one of the document's own drawings must produce a PDF
 // that actually carries the image, not a broken-image placeholder.
@@ -155,8 +285,13 @@ func TestFileCompanionExportSnippetWritesMarkdownAndRefusesSource(t *testing.T) 
 	if err != nil || string(raw) != "$$x^2$$" {
 		t.Fatalf("snippet = %q err=%v", raw, err)
 	}
-	if _, err := app.FileCompanionExportSnippet(source, "data", "tex"); err != nil {
+	texDest, err := app.FileCompanionExportSnippet(source, "50% & more_x", "tex")
+	if err != nil {
 		t.Fatal(err)
+	}
+	texRaw, err := os.ReadFile(texDest)
+	if err != nil || string(texRaw) != `50\% \& more\_x` {
+		t.Fatalf("tex snippet = %q err=%v", texRaw, err)
 	}
 	if _, err := app.FileCompanionExportSnippet(source, "   ", "md"); err == nil {
 		t.Fatal("empty snippet accepted")

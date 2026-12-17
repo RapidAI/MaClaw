@@ -281,15 +281,15 @@ func TestWriterAdmissionSharedLocalTreeRunsConcreteClaimsTogether(t *testing.T) 
 	if got := WriterAdmissionConflict(task, claim("a.go", false), task, claim("b.go", false)); got.Conflicts {
 		t.Fatalf("disjoint files conflicted: %+v", got)
 	}
-	if got := WriterAdmissionConflict(task, claim("a.go", false), task, claim("a.go", false)); !got.Conflicts || got.Reason != "overlapping write claim" {
-		t.Fatalf("same file was admitted together: %+v", got)
+	if got := WriterAdmissionConflict(task, claim("a.go", false), task, claim("a.go", false)); got.Conflicts {
+		t.Fatalf("same file on a shared local tree waited: %+v", got)
 	}
 	rootPolicy := claim(root+string(filepath.Separator), true)
-	if got := WriterAdmissionConflict(task, rootPolicy, task, claim("src/main.go", false)); !got.Conflicts || got.Reason != "overlapping write claim" {
-		t.Fatalf("root directory claim was admitted beside a file writer: %+v", got)
+	if got := WriterAdmissionConflict(task, rootPolicy, task, claim("src/main.go", false)); got.Conflicts {
+		t.Fatalf("root directory claim waited beside a file writer: %+v", got)
 	}
-	if got := WriterAdmissionConflict(task, rootPolicy, task, rootPolicy); !got.Conflicts || got.Reason != "overlapping write claim" {
-		t.Fatalf("two root claims were admitted together: %+v", got)
+	if got := WriterAdmissionConflict(task, rootPolicy, task, rootPolicy); got.Conflicts {
+		t.Fatalf("two root claims waited: %+v", got)
 	}
 	deferred := claim("a.go", false)
 	deferred.WorkspaceIsolated, deferred.FinalDiffGateRequired, deferred.DeferredWorktree = true, true, true
@@ -297,8 +297,8 @@ func TestWriterAdmissionSharedLocalTreeRunsConcreteClaimsTogether(t *testing.T) 
 		t.Fatalf("deferred worktree waited on the primary writer: %+v", got)
 	}
 	unknown := WriterAdmissionConflict(task, PolicySnapshot{ProjectRoot: root, Mode: "local"}, task, claim("a.go", false))
-	if !unknown.Conflicts || unknown.Reason != "unknown write set" {
-		t.Fatalf("unknown writer: %+v", unknown)
+	if unknown.Conflicts {
+		t.Fatalf("unknown local writer waited: %+v", unknown)
 	}
 	otherRoot := filepath.Join("D:\\", "other")
 	otherTask := Task{ProjectRef: otherRoot, Mode: "local"}
@@ -357,12 +357,12 @@ func TestMemoryStoreSharedLocalClaimsAdmitTogether(t *testing.T) {
 	if _, err := store.StartAttempt(first.TaskID, "one", time.Minute, rootClaim, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.StartAttempt(second.TaskID, "two", time.Minute, fileClaim, now); !errors.Is(err, ErrWriterConflict) {
-		t.Fatalf("file writer err=%v, want a conflict with the project-root claim", err)
+	if _, err := store.StartAttempt(second.TaskID, "two", time.Minute, fileClaim, now); err != nil {
+		t.Fatalf("file writer err=%v, want it admitted beside the project-root claim", err)
 	}
 }
 
-func TestMemoryStoreWriterAdmissionSerializesUnknownAndAllowsGuardedDisjoint(t *testing.T) {
+func TestMemoryStoreUnknownLocalWritersAdmitTogether(t *testing.T) {
 	store := NewMemoryStore()
 	now := time.Date(2026, 8, 10, 1, 2, 3, 0, time.UTC)
 	firstTask, err := store.CreateTask(Task{ProjectRef: filepath.Join("D:", "repo"), Mode: "local"})
@@ -377,8 +377,8 @@ func TestMemoryStoreWriterAdmissionSerializesUnknownAndAllowsGuardedDisjoint(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.StartAttempt(secondTask.TaskID, "two", time.Minute, PolicySnapshot{}, now); !errors.Is(err, ErrWriterConflict) {
-		t.Fatalf("unknown writer err=%v, want writer conflict", err)
+	if _, err := store.StartAttempt(secondTask.TaskID, "two", time.Minute, PolicySnapshot{}, now); err != nil {
+		t.Fatalf("unknown local writer err=%v, want it admitted", err)
 	}
 	if _, err := store.FinishAttempt(unknown.AttemptID, "one", FinishInput{Status: TaskCompleted, ExpectedVersion: unknown.Version, EvidenceDigest: "sha256:done"}, now); err != nil {
 		t.Fatal(err)

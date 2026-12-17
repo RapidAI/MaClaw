@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -140,11 +141,31 @@ func (p *parallelPair) hold(t *testing.T) func() {
 
 func (p *parallelPair) beginLater(t *testing.T, kind codingRequestKind) *codingParallelTurn {
 	t.Helper()
-	p.turn = p.handler.beginCodingParallelTurn(p.laterOwner, p.repo, kind, nil)
-	if p.turn == nil {
-		t.Fatal("later turn was not bound")
+	if kind != codingRequestImplementation {
+		t.Fatalf("merge checkout is only for an implementation turn, got %v", kind)
 	}
-	return p.turn
+	wt, err := createCodingWorkbenchWorktree(p.repo, 0, "parallel-task")
+	if err != nil || wt == nil {
+		t.Fatalf("worktree: %v", err)
+	}
+	base, baseErr := codingParallelGitText(wt.Path, "rev-parse", "HEAD")
+	if baseErr != nil || strings.TrimSpace(base) == "" {
+		t.Fatal(baseErr)
+	}
+	turn := &codingParallelTurn{
+		handler:  p.handler,
+		userID:   p.laterOwner,
+		taskPath: p.later.ProjectPath,
+		primary:  p.repo,
+		execDir:  wt.ProjectPath,
+		wt:       wt,
+		baseSHA:  strings.TrimSpace(base),
+		deferred: true,
+	}
+	codingParallelTurns.Store(codingParallelTurnKey(p.later.ProjectPath), turn)
+	codingParallelRememberExec(turn)
+	p.turn = turn
+	return turn
 }
 
 func assertWaitBlocksUntilRelease(t *testing.T, wait func() error, release func()) {
@@ -388,9 +409,18 @@ func TestCodingParallelLaterStartMissesPrimary(t *testing.T) {
 	if earlier := pair.handler.beginCodingParallelTurn(pair.holderOwner, repo, codingRequestImplementation, nil); earlier != nil {
 		t.Fatalf("earlier registrant was moved off the primary: %+v", earlier)
 	}
-	later := pair.beginLater(t, codingRequestImplementation)
-	if !later.deferred || normalizeProjectSessionPath(later.execDir) == normalizeProjectSessionPath(repo) {
-		t.Fatalf("later registrant exec = %q deferred=%v", later.execDir, later.deferred)
+	var notes []string
+	later := pair.handler.beginCodingParallelTurn(pair.laterOwner, repo, codingRequestImplementation, func(message string) {
+		notes = append(notes, message)
+	})
+	if later != nil {
+		t.Fatalf("later registrant was moved off the primary: %+v", later)
+	}
+	if len(notes) != 0 {
+		t.Fatalf("shared start emitted a wait: %q", notes)
+	}
+	if got := normalizeProjectSessionPath(pair.app.exclusiveWorkRoot(pair.later.ProjectPath, repo)); got != normalizeProjectSessionPath(repo) {
+		t.Fatalf("later exec = %q, want the shared primary", got)
 	}
 }
 
@@ -399,28 +429,32 @@ func TestCodingParallelCreateFailureWaitsOnPrimary(t *testing.T) {
 	writeParallelFile(t, repo, "kept.go", "holder-bytes\n")
 	previous := codingParallelWorktreeCreate
 	t.Cleanup(func() { codingParallelWorktreeCreate = previous })
+	var creates atomic.Int32
 	codingParallelWorktreeCreate = func(string, int, string) (*codingWorkbenchWorktree, error) {
+		creates.Add(1)
 		return nil, os.ErrClosed
 	}
 	pair := newParallelPair(t, repo)
-	release := pair.hold(t)
+	pair.hold(t)
 	var notes []string
 	turn := pair.handler.beginCodingParallelTurn(pair.laterOwner, repo, codingRequestImplementation, func(message string) {
 		notes = append(notes, message)
 	})
-	pair.turn = turn
-	if turn == nil || turn.deferred || turn.wt != nil || !turn.waitPrimary || !turn.stayPut {
-		t.Fatalf("turn = %+v", turn)
+	if turn != nil {
+		t.Fatalf("turn = %+v, want the shared primary", turn)
 	}
-	if normalizeProjectSessionPath(turn.execDir) != normalizeProjectSessionPath(repo) {
-		t.Fatalf("exec = %q, want primary", turn.execDir)
+	if len(notes) != 0 {
+		t.Fatalf("progress = %q, want no directory wait", notes)
 	}
-	if !strings.Contains(strings.Join(notes, "\n"), "独立检出创建失败") {
-		t.Fatalf("progress = %q", notes)
+	if creates.Load() != 0 {
+		t.Fatalf("worktree creates = %d, want 0", creates.Load())
 	}
-	assertWaitBlocksUntilRelease(t, func() error { return turn.waitReady(context.Background()) }, release)
+	writeParallelFile(t, repo, "later.go", "from-later\n")
 	if got := readParallelFile(t, repo, "kept.go"); got != "holder-bytes\n" {
-		t.Fatalf("primary changed while waiting: %q", got)
+		t.Fatalf("holder bytes = %q", got)
+	}
+	if got := readParallelFile(t, repo, "later.go"); got != "from-later\n" {
+		t.Fatalf("later write did not land on the primary: %q", got)
 	}
 }
 
@@ -435,21 +469,22 @@ func TestCodingParallelNonGitWaitsWithoutCopy(t *testing.T) {
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))
 	writeParallelFile(t, dir, "notes.txt", "holder-bytes\n")
 	pair := newParallelPair(t, dir)
-	release := pair.hold(t)
+	pair.hold(t)
 	var notes []string
 	turn := pair.handler.beginCodingParallelTurn(pair.laterOwner, dir, codingRequestImplementation, func(message string) {
 		notes = append(notes, message)
 	})
-	pair.turn = turn
-	if turn == nil || turn.wt != nil || turn.deferred || !turn.waitPrimary {
-		t.Fatalf("turn = %+v", turn)
+	if turn != nil {
+		t.Fatalf("turn = %+v, want the shared directory", turn)
 	}
-	if !strings.Contains(strings.Join(notes, "\n"), "不是 git 仓库") {
-		t.Fatalf("progress = %q", notes)
+	if len(notes) != 0 {
+		t.Fatalf("progress = %q, want no directory wait", notes)
 	}
-	assertWaitBlocksUntilRelease(t, func() error { return turn.waitReady(context.Background()) }, release)
 	if got := readParallelFile(t, dir, "notes.txt"); got != "holder-bytes\n" {
 		t.Fatalf("primary changed: %q", got)
+	}
+	if got := normalizeProjectSessionPath(pair.app.exclusiveWorkRoot(pair.later.ProjectPath, dir)); got != normalizeProjectSessionPath(dir) {
+		t.Fatalf("exec = %q, want the shared directory", got)
 	}
 }
 
@@ -472,12 +507,9 @@ func TestCodingParallelInquiryStaysOnPrimary(t *testing.T) {
 	repo := initParallelRepo(t)
 	pair := newParallelPair(t, repo)
 	pair.hold(t)
-	turn := pair.beginLater(t, codingRequestInquiry)
-	if turn.wt != nil || turn.deferred || turn.waitPrimary || !turn.stayPut {
-		t.Fatalf("inquiry turn = %+v", turn)
-	}
-	if normalizeProjectSessionPath(turn.execDir) != normalizeProjectSessionPath(repo) {
-		t.Fatalf("inquiry exec = %q", turn.execDir)
+	turn := pair.handler.beginCodingParallelTurn(pair.laterOwner, repo, codingRequestInquiry, nil)
+	if turn != nil {
+		t.Fatalf("inquiry turn = %+v, want the shared primary", turn)
 	}
 	if got := normalizeProjectSessionPath(pair.app.exclusiveWorkRoot(pair.later.ProjectPath, repo)); got != normalizeProjectSessionPath(repo) {
 		t.Fatalf("inquiry was detached to %q", got)
@@ -487,22 +519,20 @@ func TestCodingParallelInquiryStaysOnPrimary(t *testing.T) {
 func TestCodingParallelOperationalWaitsOnPrimary(t *testing.T) {
 	repo := initParallelRepo(t)
 	pair := newParallelPair(t, repo)
-	release := pair.hold(t)
+	pair.hold(t)
 	var notes []string
 	turn := pair.handler.beginCodingParallelTurn(pair.laterOwner, repo, codingRequestOperational, func(message string) {
 		notes = append(notes, message)
 	})
-	pair.turn = turn
-	if turn == nil || turn.wt != nil || turn.deferred || !turn.waitPrimary {
-		t.Fatalf("operational turn = %+v", turn)
+	if turn != nil {
+		t.Fatalf("operational turn = %+v, want the shared primary", turn)
 	}
-	if normalizeProjectSessionPath(turn.execDir) != normalizeProjectSessionPath(repo) {
-		t.Fatalf("operational exec = %q", turn.execDir)
+	if len(notes) != 0 {
+		t.Fatalf("progress = %q, want no directory wait", notes)
 	}
-	if !strings.Contains(strings.Join(notes, "\n"), "同一目录上另一个任务还在使用") {
-		t.Fatalf("progress = %q", notes)
+	if got := normalizeProjectSessionPath(pair.app.exclusiveWorkRoot(pair.later.ProjectPath, repo)); got != normalizeProjectSessionPath(repo) {
+		t.Fatalf("operational exec = %q", got)
 	}
-	assertWaitBlocksUntilRelease(t, func() error { return turn.waitReady(context.Background()) }, release)
 }
 
 func TestCodingParallelMergesCRLFWorkingTree(t *testing.T) {
@@ -656,16 +686,10 @@ func TestCodingParallelCancelledTurnDoesNotWritePrimary(t *testing.T) {
 func TestCodingParallelCancelledWaitDoesNotStart(t *testing.T) {
 	repo := initParallelRepo(t)
 	pair := newParallelPair(t, repo)
-	release := pair.hold(t)
-	turn := pair.beginLater(t, codingRequestOperational)
-	if !turn.waitPrimary || turn.deferred {
-		t.Fatalf("operational turn wait=%v deferred=%v", turn.waitPrimary, turn.deferred)
-	}
-	release()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := turn.waitReady(ctx); err != context.Canceled {
-		t.Fatalf("waitReady err=%v", err)
+	pair.hold(t)
+	turn := pair.handler.beginCodingParallelTurn(pair.laterOwner, repo, codingRequestOperational, nil)
+	if turn != nil {
+		t.Fatalf("operational turn = %+v, want no directory wait", turn)
 	}
 }
 

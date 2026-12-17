@@ -418,6 +418,7 @@ func (s *HTTPServer) handleVirtualEmployeeMessage(w http.ResponseWriter, r *http
 	var onReasoning func(string)
 	if wantsSSE {
 		sseWriter = newPlatformSSEWriter(w)
+		defer sseWriter.Close()
 		sseWriter.WriteHeader()
 		sseWriter.WriteActivity("accepted", "")
 		log.Printf("[VE-STREAMING] ===== STAGE 2: SSE headers written, streaming mode active =====")
@@ -2750,10 +2751,23 @@ func decodePlatformJSON(w http.ResponseWriter, r *http.Request, out any) bool {
 // Hub consumes these events to deliver progressive stream_chunk messages to the
 // requesting client, replacing the static "思考中..." indicator with real-time output.
 type platformSSEWriter struct {
-	mu      sync.Mutex
-	w       http.ResponseWriter
-	flusher http.Flusher
+	mu         sync.Mutex
+	w          http.ResponseWriter
+	flusher    http.Flusher
+	pending    []platformSSEPendingFrame
+	flushTimer *time.Timer
+	closed     bool
 }
+
+type platformSSEPendingFrame struct {
+	reasoning bool
+	text      string
+}
+
+// platformSSEChunkFlushDelay batches token deltas before each SSE frame. The
+// upstream emits one delta per model chunk; marshalling, locking and flushing
+// per token dominates CPU/syscalls and can back-pressure the agent callback.
+const platformSSEChunkFlushDelay = 25 * time.Millisecond
 
 func newPlatformSSEWriter(w http.ResponseWriter) *platformSSEWriter {
 	// The server write deadline is 120s from the moment the request headers
@@ -2784,12 +2798,20 @@ func (s *platformSSEWriter) WriteHeader() {
 }
 
 func (s *platformSSEWriter) WriteActivity(phase, name string) {
+	if s == nil {
+		return
+	}
 	phase = strings.TrimSpace(phase)
 	switch phase {
 	case "accepted", "tool_start", "tool_done":
 	default:
 		return
 	}
+	// Flush pending text before a control frame so frame order matches the
+	// order the callbacks observed.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushPendingLocked()
 	payload := map[string]string{"status": phase}
 	if name = sanitizePlatformActivityName(name); name != "" {
 		payload["name"] = name
@@ -2798,7 +2820,7 @@ func (s *platformSSEWriter) WriteActivity(phase, name string) {
 	if err != nil {
 		return
 	}
-	s.writeFrame(data)
+	s.writeFrameLocked(data)
 }
 
 func sanitizePlatformActivityName(name string) string {
@@ -2820,11 +2842,7 @@ func (s *platformSSEWriter) WriteChunk(chunk string) {
 	if chunk == "" {
 		return
 	}
-	data, err := json.Marshal(map[string]string{"chunk": chunk})
-	if err != nil {
-		return
-	}
-	s.writeFrame(data)
+	s.queueFrame(false, chunk)
 }
 
 // WriteReasoning emits one private thought on its own SSE field. The answer
@@ -2835,36 +2853,106 @@ func (s *platformSSEWriter) WriteReasoning(text string) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	data, err := json.Marshal(map[string]string{"reasoning": text})
-	if err != nil {
-		return
-	}
-	s.writeFrame(data)
+	s.queueFrame(true, text)
 }
 
 func (s *platformSSEWriter) WriteError(errMsg string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushPendingLocked()
 	data, err := json.Marshal(map[string]string{"error": errMsg})
 	if err != nil {
 		return
 	}
-	s.writeFrame(data)
+	s.writeFrameLocked(data)
 }
 
 func (s *platformSSEWriter) WriteDone(content string, sess any, run any, msg any) {
+	if s == nil {
+		return
+	}
 	content = textutil.SanitizeVisibleChatText(content)
 	data, err := json.Marshal(map[string]any{"done": true, "content": content, "session": sess, "run": run, "message": msg})
 	if err != nil {
 		return
 	}
-	s.writeFrame(data)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushPendingLocked()
+	s.writeFrameLocked(data)
 }
 
-func (s *platformSSEWriter) writeFrame(payload []byte) {
-	if s == nil || len(payload) == 0 {
+// Close flushes buffered text and prevents later timer writes after the
+// handler has returned.
+func (s *platformSSEWriter) Close() {
+	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.flushPendingLocked()
+	s.closed = true
+	if s.flushTimer != nil {
+		s.flushTimer.Stop()
+		s.flushTimer = nil
+	}
+}
+
+func (s *platformSSEWriter) queueFrame(reasoning bool, text string) {
+	if s == nil || text == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	if n := len(s.pending); n > 0 && s.pending[n-1].reasoning == reasoning {
+		s.pending[n-1].text += text
+	} else {
+		s.pending = append(s.pending, platformSSEPendingFrame{reasoning: reasoning, text: text})
+	}
+	if s.flushTimer == nil {
+		s.flushTimer = time.AfterFunc(platformSSEChunkFlushDelay, s.flushPending)
+	}
+}
+
+func (s *platformSSEWriter) flushPending() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushPendingLocked()
+}
+
+func (s *platformSSEWriter) flushPendingLocked() {
+	if s.flushTimer != nil {
+		s.flushTimer.Stop()
+		s.flushTimer = nil
+	}
+	pending := s.pending
+	s.pending = nil
+	for _, frame := range pending {
+		if frame.reasoning {
+			if data, err := json.Marshal(map[string]string{"reasoning": frame.text}); err == nil {
+				s.writeFrameLocked(data)
+			}
+			continue
+		}
+		if data, err := json.Marshal(map[string]string{"chunk": frame.text}); err == nil {
+			s.writeFrameLocked(data)
+		}
+	}
+}
+
+func (s *platformSSEWriter) writeFrameLocked(payload []byte) {
+	if s == nil || len(payload) == 0 {
+		return
+	}
 	fmt.Fprintf(s.w, "data: %s\n\n", payload)
 	if s.flusher != nil {
 		s.flusher.Flush()

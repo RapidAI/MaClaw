@@ -3071,6 +3071,7 @@ func TestPlatformSSEWriterStreamsActivityBeforeText(t *testing.T) {
 	writer.WriteReasoning("\x01")
 	writer.WriteChunk("\x01hidden")
 	writer.WriteChunk("hello")
+	writer.Close()
 	if got := rec.Header().Get("X-Accel-Buffering"); got != "no" {
 		t.Fatalf("X-Accel-Buffering=%q", got)
 	}

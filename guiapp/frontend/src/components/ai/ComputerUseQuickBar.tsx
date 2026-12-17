@@ -116,12 +116,35 @@ export const ComputerUseQuickBar = memo(function ComputerUseQuickBar({ lang, the
     }, [tr]);
 
     useEffect(() => {
+        let trailingTimer: number | null = null;
+        let lastRefreshAt = 0;
+        const runRefresh = () => {
+            lastRefreshAt = Date.now();
+            void refresh();
+        };
         const refreshWhenVisible = () => {
-            if (!document.hidden) void refresh();
+            if (document.hidden) return;
+            const elapsed = Date.now() - lastRefreshAt;
+            if (elapsed >= 400) {
+                if (trailingTimer !== null) {
+                    window.clearTimeout(trailingTimer);
+                    trailingTimer = null;
+                }
+                runRefresh();
+                return;
+            }
+            // Observe/action bursts arrive per step. Coalesce them to at most
+            // one status read per 400ms while keeping the final state fresh.
+            if (trailingTimer === null) {
+                trailingTimer = window.setTimeout(() => {
+                    trailingTimer = null;
+                    if (!document.hidden) runRefresh();
+                }, 400 - elapsed);
+            }
         };
         refreshWhenVisible();
         const id = window.setInterval(() => {
-            if (!document.hidden && visibleRef.current) void refresh();
+            if (!document.hidden && visibleRef.current) runRefresh();
         }, 4000);
         const onControl = (data?: unknown) => {
             const payload = data && typeof data === "object" ? data as { action?: string; reason?: string; title?: string } : {};
@@ -143,6 +166,7 @@ export const ComputerUseQuickBar = memo(function ComputerUseQuickBar({ lang, the
         document.addEventListener("visibilitychange", refreshWhenVisible);
         return () => {
             window.clearInterval(id);
+            if (trailingTimer !== null) window.clearTimeout(trailingTimer);
             offs.forEach((off) => off());
             document.removeEventListener("visibilitychange", refreshWhenVisible);
         };

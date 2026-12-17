@@ -78,6 +78,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     full_text  TEXT NOT NULL
 );
 
+-- ListRecent/ListRecentOwned order newest-first and Prune filters by timestamp;
+-- without this index every call scans and sorts the whole transcript table.
+CREATE INDEX IF NOT EXISTS sessions_timestamp ON sessions(timestamp DESC);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
     full_text,
     topic,

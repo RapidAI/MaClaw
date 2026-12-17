@@ -58,18 +58,28 @@ func (a *App) writeAIAssistantUIArchiveLocked(messages []interface{}) error {
 	if err != nil {
 		return err
 	}
+	store := a.aiAssistantUIStateDB
+	var cache map[string]aiAssistantUIMessageSignatureEntry
+	if store != nil && store.messageSignatures != nil {
+		cache = store.messageSignatures[aiAssistantUIArchiveLocation]
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := writeAIAssistantUIArchiveTx(tx, messages); err != nil {
+	nextCache, err := writeAIAssistantUIArchiveTxWithCache(tx, messages, cache)
+	if err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if store := a.aiAssistantUIStateDB; store != nil {
+	if store != nil {
+		if store.messageSignatures == nil {
+			store.messageSignatures = map[int]map[string]aiAssistantUIMessageSignatureEntry{}
+		}
+		store.messageSignatures[aiAssistantUIArchiveLocation] = nextCache
 		// Drop the decoded cache rather than retaining caller-owned maps. The
 		// next read reloads once; unchanged archives stay cached across the
 		// many hot-tail saves that happen while a turn streams.

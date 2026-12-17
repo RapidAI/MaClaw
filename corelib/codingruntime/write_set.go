@@ -224,11 +224,11 @@ func PolicyDigest(policy PolicySnapshot) (string, error) {
 // attempts. Read-only attempts never take this lock. An unknown workspace is
 // global and fail-closed because it cannot be proven disjoint from anything.
 //
-// Two non-isolated local writers with concrete claims share one project tree.
-// Different files run together. The same file, and a project-root directory
-// claim, wait: a text-tool lock covers one edit call, and a later full-file
-// write or a shell rewrite would replace the other task's bytes. An unknown
-// write set stays fail-closed. A different project is not part of the conflict.
+// Two non-isolated local writers share one project tree. Different files, the
+// same file, a project-root directory claim, and an unknown write set all run
+// together. A text-tool lock still covers one edit call. A full-file write
+// that no longer matches the bytes that task read is rejected by the file
+// tool, not by this admission. A different project is not part of the conflict.
 //
 // A deferred worktree edits a private checkout of the same project. It does
 // not share bytes with the primary writer, so it does not wait here. The host
@@ -258,13 +258,7 @@ func WriterAdmissionConflict(leftTask Task, left PolicySnapshot, rightTask Task,
 		}
 	}
 	if sharedLocalTreeWriters(left, right) {
-		if !sameWriteScope(left.WriteSet.Scope, right.WriteSet.Scope) {
-			return WriteSetConflict{}
-		}
-		if left.WriteSet.Unknown || right.WriteSet.Unknown {
-			return WriteSetConflict{Conflicts: true, Reason: "unknown write set"}
-		}
-		return left.WriteSet.ConflictsWith(right.WriteSet)
+		return WriteSetConflict{}
 	}
 	return CanAdmitParallelWriters(left.WriteSet, right.WriteSet, left.WorkspaceIsolated, right.WorkspaceIsolated, left.FinalDiffGateRequired && right.FinalDiffGateRequired)
 }
@@ -285,8 +279,9 @@ func sharedLocalTreeWriters(left, right PolicySnapshot) bool {
 
 // NormalizeWriteSet validates an explicit write declaration against its
 // project root and produces deterministic, relative claim paths. Empty input
-// is unknown rather than an empty/harmless write set; callers must serialize
-// such writers. A trailing slash declares a directory.
+// is unknown rather than an empty write set. Shared local admission lets
+// that unknown set run beside another local writer. Remote and isolated
+// writers still serialize. A trailing slash declares a directory.
 func NormalizeWriteSet(scope WriteScope, declared []string) (WriteSet, error) {
 	scope.Mode = strings.ToLower(strings.TrimSpace(scope.Mode))
 	rawProjectRef := strings.TrimSpace(scope.ProjectRef)

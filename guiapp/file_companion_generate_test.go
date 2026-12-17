@@ -341,6 +341,49 @@ func TestFileCompanionGeneratedManifestKeepsEveryFile(t *testing.T) {
 	}
 }
 
+// Two sessions share the manifest lock. A record that reads outside the lock
+// can replace the other session's list with a stale copy, so both must still
+// be there after the writes land together.
+func TestFileCompanionGeneratedManifestKeepsOtherSessions(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	leftID := "fc_manifest_left"
+	rightID := "fc_manifest_right"
+	for _, sessionID := range []string{leftID, rightID} {
+		dir := filepath.Join(app.GetDataDir(), "file-companion", "results", sessionID)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "seed.pdf")
+		if err := os.WriteFile(path, []byte("%PDF-1.4\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		app.fileCompanionRecordGeneratedFile(sessionID, FileCompanionFile{Label: "seed.pdf", Path: path}, 1)
+	}
+	var wg sync.WaitGroup
+	for _, sessionID := range []string{leftID, rightID} {
+		sessionID := sessionID
+		for i := 0; i < 4; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				dir := filepath.Join(app.GetDataDir(), "file-companion", "results", sessionID)
+				path := filepath.Join(dir, fmt.Sprintf("并发-%d.pdf", i))
+				if err := os.WriteFile(path, []byte("%PDF-1.4\n"), 0o644); err != nil {
+					return
+				}
+				app.fileCompanionRecordGeneratedFile(sessionID, FileCompanionFile{Label: filepath.Base(path), Path: path}, i+2)
+			}(i)
+		}
+	}
+	wg.Wait()
+	for _, sessionID := range []string{leftID, rightID} {
+		manifest := app.fileCompanionGeneratedManifestBySession(sessionID)
+		if len(manifest.Files) != 5 {
+			t.Fatalf("session %s kept %d files, want 5", sessionID, len(manifest.Files))
+		}
+	}
+}
+
 // The window reads the produced files out of the reply by these names. A
 // renamed field would silently drop every card, and the two sides live in
 // different languages, so the contract is pinned here.

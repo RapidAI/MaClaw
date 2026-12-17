@@ -977,3 +977,40 @@ func TestProjectContinuationWithoutHistoryFailsClosed(t *testing.T) {
 		t.Fatal("durable recovery state should allow continuation without a text transcript")
 	}
 }
+
+func TestSaveProjectTabConversationSerializesOnlyItsOwnTabStripe(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	const busyTab = "stripe-busy"
+	busyLock := app.tabConversationLock(busyTab)
+	otherTab := ""
+	for i := 0; i < 4096; i++ {
+		candidate := fmt.Sprintf("stripe-other-%d", i)
+		if app.tabConversationLock(candidate) != busyLock {
+			otherTab = candidate
+			break
+		}
+	}
+	if otherTab == "" {
+		t.Fatal("could not find a tab on another conversation-lock stripe")
+	}
+	// Hold one tab's stripe as an in-flight read-modify-write would. A save for
+	// a different tab must still complete instead of queueing behind it.
+	busyLock.Lock()
+	done := make(chan struct{})
+	go func() {
+		app.SaveProjectTabConversation(otherTab, []interface{}{
+			map[string]interface{}{"id": "u1", "role": "user", "content": "other tab"},
+		})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		busyLock.Unlock()
+		t.Fatal("save for another tab blocked behind a held tab stripe")
+	}
+	busyLock.Unlock()
+	if session, err := app.ensureProjectTabSessionPersist().LoadSession(otherTab); err != nil || session == nil || len(session.Conversation) != 1 {
+		t.Fatalf("other tab session = %+v err=%v", session, err)
+	}
+}

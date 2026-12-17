@@ -7691,6 +7691,19 @@ func taskLifecycleLock(projectPath string) *sync.Mutex {
 	return lock.(*sync.Mutex)
 }
 
+// tabConversationLock returns the stripe that serializes one tab's durable
+// conversation read-modify-write. Callers hold tabWorkingDirMu (shared RLock
+// for ordinary saves, exclusive Lock for lifecycle operations).
+func (a *App) tabConversationLock(tabID string) *sync.Mutex {
+	tabID = strings.TrimSpace(tabID)
+	var h uint32 = 2166136261
+	for i := 0; i < len(tabID); i++ {
+		h ^= uint32(tabID[i])
+		h *= 16777619
+	}
+	return &a.tabConversationLocks[h%uint32(len(a.tabConversationLocks))]
+}
+
 func (a *App) noteProjectTaskDeleting(projectPath string) {
 	if a == nil {
 		return
@@ -10304,13 +10317,19 @@ func (a *App) SaveProjectTabConversation(tabID string, conversation []interface{
 	if tabID == "" {
 		return
 	}
-	// A debounced frontend history flush can race with task deletion. Serialize
-	// it with the tab lifecycle so it cannot recreate a deleted session file.
-	a.tabWorkingDirMu.Lock()
+	// A debounced frontend history flush can race with task deletion. Take the
+	// shared lifecycle lock (so lifecycle operations wait for this save and new
+	// saves stop during a tombstone), then serialize only this tab's own
+	// read-modify-write on its stripe. Different tabs no longer queue behind a
+	// full session load/merge/save.
+	a.tabWorkingDirMu.RLock()
+	tabLock := a.tabConversationLock(tabID)
+	tabLock.Lock()
 	persist := a.ensureProjectTabSessionPersist()
 	var cloudProjectPath string
 	defer func() {
-		a.tabWorkingDirMu.Unlock()
+		tabLock.Unlock()
+		a.tabWorkingDirMu.RUnlock()
 		if cloudProjectPath != "" {
 			go a.flushCloudWorkspaceSessionBestEffort(cloudProjectPath)
 		}
@@ -10877,16 +10896,27 @@ func (a *App) LoadProjectTabConversation(tabID string) []interface{} {
 	// this load returns the file as stored and a later open can still repair it.
 	if !a.projectHasStagedTaskTranscript(session.ProjectPath) {
 		// A short transcript is returned as stored. Folding a longer one writes
-		// the session file, so it takes the same lock as delete's tombstone.
+		// the session file, so it takes the shared lifecycle lock and this tab's
+		// stripe rather than blocking unrelated tabs.
 		if len(session.Conversation) <= conversationViewHotMessages {
 			return session.Conversation
 		}
-		a.tabWorkingDirMu.Lock()
-		defer a.tabWorkingDirMu.Unlock()
+		a.tabWorkingDirMu.RLock()
+		tabLock := a.tabConversationLock(tabID)
+		tabLock.Lock()
+		defer func() {
+			tabLock.Unlock()
+			a.tabWorkingDirMu.RUnlock()
+		}()
 		return a.finishProjectTabConversationLoad(persist, tabID, session, false)
 	}
-	a.tabWorkingDirMu.Lock()
-	defer a.tabWorkingDirMu.Unlock()
+	a.tabWorkingDirMu.RLock()
+	tabLock := a.tabConversationLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		a.tabWorkingDirMu.RUnlock()
+	}()
 	session, err = persist.LoadSession(tabID)
 	if err != nil || session == nil || len(session.Conversation) == 0 {
 		return nil
@@ -10937,6 +10967,8 @@ func (a *App) LoadProjectTabConversationArchive(tabID string) []interface{} {
 // ensureProjectTabSessionPersist returns the shared ProjectTabSessionPersist
 // instance from the App struct, lazily initializing it if nil.
 func (a *App) ensureProjectTabSessionPersist() *ProjectTabSessionPersist {
+	a.projectTabSessionPersistMu.Lock()
+	defer a.projectTabSessionPersistMu.Unlock()
 	if a.projectTabSessionPersist == nil {
 		a.projectTabSessionPersist = NewProjectTabSessionPersistForBaseDir(a.getMaclawBaseDir())
 	}

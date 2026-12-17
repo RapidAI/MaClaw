@@ -73,6 +73,7 @@ type Service struct {
 	dynamicOperations   DynamicOperationLedger
 	dynamicCapabilities DynamicCapabilityContractRegistry
 	runEvents           RunEventStore
+	runEventNotify      runEventNotifier
 	dynamicSemanticMu   sync.Mutex
 	dynamicSemantic     *DynamicSemanticRoutingResources
 	executor            Executor

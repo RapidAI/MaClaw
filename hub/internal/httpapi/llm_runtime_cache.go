@@ -85,6 +85,35 @@ type loadedLLMServiceRegistryResult struct {
 	err error
 }
 
+// loadCachedLLMProviderRegistryReadOnly returns the cached provider registry
+// without a deep clone. Request admission, selection and forwarding only read
+// provider definitions, limits and pricing; token usage is updated on an
+// uncached copy by flushProviderUsage. Callers must not mutate the result.
+func loadCachedLLMProviderRegistryReadOnly(ctx context.Context, system store.SystemSettingsRepository) (*im.LLMProviderRegistry, error) {
+	if system == nil {
+		return im.LoadLLMProviderRegistry(ctx, system)
+	}
+	if reg, err, ok := peekCachedLLMProviderRegistry(system); ok {
+		return reg, err
+	}
+	key := llmRuntimeCacheKey(system)
+	result, _, _ := llmProviderRegistryLoadFlight.Do(key, func() (any, error) {
+		if reg, err, ok := peekCachedLLMProviderRegistry(system); ok {
+			return loadedLLMProviderRegistryResult{reg: reg, err: err}, nil
+		}
+		generation := llmRuntimeCacheGeneration()
+		reg, err := im.LoadLLMProviderRegistry(context.WithoutCancel(ctx), system)
+		globalLLMRuntimeCache.mu.Lock()
+		if globalLLMRuntimeCache.generation == generation {
+			globalLLMRuntimeCache.providers[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: reg, err: err}
+		}
+		globalLLMRuntimeCache.mu.Unlock()
+		return loadedLLMProviderRegistryResult{reg: reg, err: err}, nil
+	})
+	loaded := result.(loadedLLMProviderRegistryResult)
+	return loaded.reg, loaded.err
+}
+
 func loadCachedLLMProviderRegistry(ctx context.Context, system store.SystemSettingsRepository) (*im.LLMProviderRegistry, error) {
 	if system == nil {
 		return im.LoadLLMProviderRegistry(ctx, system)

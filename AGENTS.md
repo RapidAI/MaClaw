@@ -249,6 +249,33 @@
   `当前打开的网页正文：` label; `fileCompanionStripNoteExcerptText` cuts that
   label plus the note-excerpt label back out of history and bubbles, so the body
   never accumulates across questions.
+- Companion 插话 (2026-12-17): a queued line can be fired into the RUNNING turn.
+  Tray row button → `InjectFileCompanionGuideReference(sessionId, text,
+  entryId, requestID)` → `IMMessageHandler.InjectGuideReferenceWithID` on the
+  `file-companion:<sessionId>` owner — the same live-steer path as the
+  workbench buffer queue's fire button. Accepted: the line leaves the queue and
+  renders as a user bubble marked 已插话, spliced BEFORE the streaming
+  assistant row; refused (turn already ended, request mismatch): the line stays
+  queued for the normal next-turn drain. While the RPC is unresolved the whole
+  file is parked in `injectingPathsRef` — the drain takes the HEAD, which IS
+  the injecting line, so a turn ending mid-RPC would otherwise re-send it as a
+  new turn beside the steer the backend already accepted; `queueInjectEpoch`
+  re-runs the drain when the verdict lands so a rejected injection does not
+  strand the queue. The companion also subscribes to `ai-assistant-new-round`,
+  but clears the streamed partial answer ONLY when `steeredRequestsRef` holds
+  that request id (added on acceptance, dropped on the turn's response event).
+  Companion turns do run extra rounds WITHOUT a steer: a truncated reply
+  continues via `handleAgentLoopTextContinuation` (a comma/colon tail or
+  finish_reason=length triggers it, up to 3 chunks) and that continuation is
+  another LLM request with its own new-round event whose tokens are the
+  REMAINDER — clearing there would erase the first half of a long answer on
+  screen. An accepted steer that races a /clear (epoch moved) skips the bubble
+  and keeps the line queued, so the drain re-sends it as the next turn of the
+  fresh conversation instead of losing the words.
+  UI copy for this feature is 插话 everywhere (workbench queue: 插话 /
+  插话中… / 已插话); the Go marker `[引导发射参考]` + English wrapper are
+  prompt-transport internals pinned by `remote_session_manager_test.go` legacy
+  compat — do not rename them.
 
 ## Known test quirks
 

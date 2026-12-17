@@ -77,8 +77,11 @@ func (a *App) FileCompanionExportSnippet(path, content, format string) (string, 
 		return "", errors.New("没有可导出的内容")
 	}
 	var dest string
-	if strings.EqualFold(strings.TrimSpace(format), "tex") || strings.EqualFold(strings.TrimSpace(format), "latex") {
-		dest, err = fileCompanionWriteExportText(a, source, body, stem+"-片段.tex", "导出 LaTeX 片段", "LaTeX (*.tex)", "*.tex", ".tex")
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format == "tex" || format == "latex" {
+		// A selection is prose, not a document. Special characters must be
+		// escaped or the fragment cannot be pasted into a compilable file.
+		dest, err = fileCompanionWriteExportText(a, source, fileCompanionEscapeTeX(body), stem+"-片段.tex", "导出 LaTeX 片段", "LaTeX (*.tex)", "*.tex", ".tex")
 	} else {
 		dest, err = fileCompanionWriteExportText(a, source, body, stem+"-片段.md", "导出 Markdown 片段", "Markdown (*.md)", "*.md", ".md")
 	}
@@ -100,6 +103,20 @@ func fileCompanionResultPathAllowed(a *App, abs string) bool {
 		return false
 	}
 	rel, err := filepath.Rel(root, abs)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	// A junction or symlink inside results can name a file outside it.
+	// Export must follow that link and refuse the target.
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return false
+	}
+	resolved, err = filepath.Abs(resolved)
+	if err != nil {
+		return false
+	}
+	rel, err = filepath.Rel(root, resolved)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return false
 	}

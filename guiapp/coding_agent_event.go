@@ -393,9 +393,10 @@ func emitCodingAgentEvent(onProgress func(string), event CodingAgentEvent) {
 }
 
 // codingWriterAdmissionWaitDetail is the turn's account of a writer admission
-// wait that is still real: an unknown scope, an unknown write set, a remote
-// shared tree, or an isolated merge. Shared local tasks with concrete claims
-// do not take this wait. The sentence is the phase detail, not a board banner.
+// wait that is still real: an unknown project scope, a remote shared tree, or
+// an isolated overlap. Two local tasks on one tree, including an unknown write
+// set or the same file, do not take this wait. The sentence is the phase
+// detail, not a board banner.
 const codingWriterAdmissionWaitDetail = "同一目录上另一个任务还在写入，本任务等它结束后再开始"
 
 // codingWriterAdmissionWaitEvent is the coding-turn phase for that wait.
@@ -419,10 +420,10 @@ func emitCodingWriterAdmissionWait(onProgress func(string), task *TaskItem) {
 // and show that the turn is queued behind another writer.
 const codingParallelWriterWaitDetail = "同一目录上另一个任务还在写入，本任务等它结束后再开始"
 
-// emitCodingParallelWriterWait reports a directory-level wait the parallel
-// worktree turn took before any model request. It reuses the waiting_writer
-// phase so the header switches to "waiting for writer" instead of staying on
-// "contacting the model" while the turn is actually blocked on a sibling task.
+// emitCodingParallelWriterWait reports a directory-level wait an explicitly
+// deferred checkout takes before it merges. A later task that shares the
+// primary does not enter this wait. The waiting_writer phase lets the header
+// leave "contacting the model" while that deferred merge is blocked.
 func emitCodingParallelWriterWait(onProgress func(string), detail string) {
 	event := newCodingAgentTaskEvent(codingAgentEventPhaseWaitingWriter, nil, "", "")
 	event.Event = codingAgentEventKindAssistantNote.String()

@@ -2437,6 +2437,123 @@ const cloudProvisionText = (value: unknown, ...keys: string[]): string => {
     return '';
 };
 
+const TASK_SEARCH_FILTER_DEBOUNCE_MS = 120;
+
+/**
+ * Search field owns the draft value so typing does not re-render the large
+ * task tree for every keystroke. The global search panel still opens on each
+ * change immediately; the sidebar's local filter applies once typing settles.
+ * External clears bump resetVersion to clear the draft.
+ */
+const TaskPaneSearchInput = memo(function TaskPaneSearchInput({
+    label,
+    clearLabel,
+    open,
+    resetVersion,
+    publish,
+    onFilterChange,
+}: {
+    label: string;
+    clearLabel: string;
+    open: boolean;
+    resetVersion: number;
+    publish: (value: string) => void;
+    onFilterChange: (value: string) => void;
+}) {
+    const [draft, setDraft] = useState('');
+    const composingRef = useRef(false);
+    const inputRef = useRef<HTMLInputElement>(null);
+    const filterTimerRef = useRef<number | null>(null);
+    const clearFilterTimer = () => {
+        if (filterTimerRef.current !== null) {
+            window.clearTimeout(filterTimerRef.current);
+            filterTimerRef.current = null;
+        }
+    };
+    const scheduleFilter = (value: string) => {
+        clearFilterTimer();
+        filterTimerRef.current = window.setTimeout(() => {
+            filterTimerRef.current = null;
+            onFilterChange(value);
+        }, TASK_SEARCH_FILTER_DEBOUNCE_MS);
+    };
+    const applyFilterNow = (value: string) => {
+        clearFilterTimer();
+        onFilterChange(value);
+    };
+    useEffect(() => clearFilterTimer, []);
+    useEffect(() => {
+        clearFilterTimer();
+        setDraft('');
+    }, [resetVersion]);
+    return (
+        <label className="mc-task-pane__search">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.2-3.2" /></svg>
+            <input
+                ref={inputRef}
+                data-testid="task-pane-search"
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={draft}
+                placeholder={label}
+                role="combobox"
+                aria-autocomplete="list"
+                aria-label={label}
+                aria-controls="project-search-panel"
+                aria-expanded={open}
+                onChange={(event) => {
+                    const value = event.target.value;
+                    setDraft(value);
+                    if (!composingRef.current) publish(value);
+                    scheduleFilter(value);
+                }}
+                onCompositionStart={() => { composingRef.current = true; clearFilterTimer(); }}
+                onCompositionEnd={(event) => {
+                    composingRef.current = false;
+                    const value = event.currentTarget.value;
+                    setDraft(value);
+                    publish(value);
+                    applyFilterNow(value);
+                }}
+                onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing || composingRef.current) return;
+                    if (event.key === 'ArrowDown') {
+                        const first = document.querySelector<HTMLElement>("#project-search-panel .psp-row, #project-search-panel .pslr-row");
+                        if (!first) return;
+                        event.preventDefault();
+                        first.focus();
+                        first.scrollIntoView?.({ block: "nearest" });
+                        return;
+                    }
+                    if (event.key !== 'Escape') return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setDraft('');
+                    publish('');
+                    applyFilterNow('');
+                }}
+            />
+            {draft ? (
+                <button
+                    type="button"
+                    className="mc-task-pane__search-clear"
+                    aria-label={clearLabel}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                        setDraft('');
+                        publish('');
+                        applyFilterNow('');
+                        inputRef.current?.focus();
+                    }}
+                >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                </button>
+            ) : null}
+        </label>
+    );
+});
+
 export const SidebarTaskManagement = memo(({
     lang,
     themeMode,
@@ -3180,8 +3297,7 @@ export const SidebarTaskManagement = memo(({
     const cloudSyncInProgress = cloudRestorePending || cloudTasksLoading;
     const [taskSearchQuery, setTaskSearchQuery] = useState('');
     const [taskSearchOpen, setTaskSearchOpen] = useState(false);
-    const taskSearchComposingRef = useRef(false);
-    const taskSearchInputRef = useRef<HTMLInputElement>(null);
+    const [taskSearchResetVersion, setTaskSearchResetVersion] = useState(0);
     const taskSearchEpochRef = useRef(0);
     const lastPublishedQueryRef = useRef<string | null>(null);
     const publishTaskSearch = useCallback((value: string) => {
@@ -3216,6 +3332,7 @@ export const SidebarTaskManagement = memo(({
         setRemoteCollapsedWorkdirs(new Set());
         setTaskSearchQuery('');
         setTaskSearchOpen(false);
+        setTaskSearchResetVersion(version => version + 1);
         lastPublishedQueryRef.current = '';
         window.dispatchEvent(new CustomEvent('maclaw:close-task-search'));
     }, [remoteMachineKey]);
@@ -3226,6 +3343,7 @@ export const SidebarTaskManagement = memo(({
             lastPublishedQueryRef.current = '';
             setTaskSearchOpen(false);
             setTaskSearchQuery('');
+            setTaskSearchResetVersion(version => version + 1);
         };
         window.addEventListener('maclaw:task-search-closed', onClosed);
         return () => window.removeEventListener('maclaw:task-search-closed', onClosed);
@@ -5919,66 +6037,14 @@ export const SidebarTaskManagement = memo(({
         )}
         <div className="mc-task-pane__header stsm-pane-header">
             <div className="mc-task-pane__search-row" data-testid="task-pane-search-row">
-            <label className="mc-task-pane__search">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.2-3.2" /></svg>
-                <input
-                    ref={taskSearchInputRef}
-                    data-testid="task-pane-search"
-                    type="text"
-                    autoComplete="off"
-                    spellCheck={false}
-                    value={taskSearchQuery}
-                    placeholder={taskSearchFieldLabel}
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-label={taskSearchFieldLabel}
-                    aria-controls="project-search-panel"
-                    aria-expanded={taskSearchOpen}
-                    onChange={(event) => {
-                        const value = event.target.value;
-                        setTaskSearchQuery(value);
-                        if (!taskSearchComposingRef.current) publishTaskSearch(value);
-                    }}
-                    onCompositionStart={() => { taskSearchComposingRef.current = true; }}
-                    onCompositionEnd={(event) => {
-                        taskSearchComposingRef.current = false;
-                        const value = event.currentTarget.value;
-                        setTaskSearchQuery(value);
-                        publishTaskSearch(value);
-                    }}
-                    onKeyDown={(event) => {
-                        if (event.nativeEvent.isComposing || taskSearchComposingRef.current) return;
-                        if (event.key === 'ArrowDown') {
-                            const first = document.querySelector<HTMLElement>("#project-search-panel .psp-row, #project-search-panel .pslr-row");
-                            if (!first) return;
-                            event.preventDefault();
-                            first.focus();
-                            first.scrollIntoView?.({ block: "nearest" });
-                            return;
-                        }
-                        if (event.key !== 'Escape') return;
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setTaskSearchQuery('');
-                        publishTaskSearch('');
-                    }}
-                />
-                {taskSearchQuery ? (
-                    <button
-                        type="button"
-                        className="mc-task-pane__search-clear"
-                        aria-label={textForLang(lang, 'Clear search', '清除搜索', '清除搜尋')}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => {
-                            setTaskSearchQuery('');
-                            publishTaskSearch('');
-                            taskSearchInputRef.current?.focus();
-                        }}
-                    >
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" /></svg>
-                    </button>
-                ) : null}
-            </label>
+            <TaskPaneSearchInput
+                label={taskSearchFieldLabel}
+                clearLabel={textForLang(lang, 'Clear search', '清除搜索', '清除搜尋')}
+                open={taskSearchOpen}
+                resetVersion={taskSearchResetVersion}
+                publish={publishTaskSearch}
+                onFilterChange={setTaskSearchQuery}
+            />
             {/* Collapse pair lives here while the pane is mounted; a collapsed
                 pane gets the restore cluster back in the window headers. */}
             {sidebarToggles && <SidebarToggleCluster {...sidebarToggles} lang={lang} />}

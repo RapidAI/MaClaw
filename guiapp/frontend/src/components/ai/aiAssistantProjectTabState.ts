@@ -485,6 +485,66 @@ export function projectHistorySubstantiveDelta(previous: ChatMessage[] | undefin
     return false;
 }
 
+const PROJECT_STREAM_TAIL_KEYS = new Set(["content", "reasoning", "pendingCodingThoughts"]);
+
+function projectLiveTailShapeUnchanged(previous: ChatMessage, next: ChatMessage): boolean {
+    if (!previous || !next || previous === next) return false;
+    if (previous.id !== next.id || previous.role !== next.role) return false;
+    const previousKeys = Object.keys(previous) as Array<keyof ChatMessage>;
+    const nextKeys = Object.keys(next) as Array<keyof ChatMessage>;
+    if (previousKeys.length !== nextKeys.length) return false;
+    for (const key of previousKeys) {
+        if (!Object.prototype.hasOwnProperty.call(next, key)) return false;
+        // Token/reasoning/thought text may change in place; every other field
+        // is compared by identity or value so structural changes fall back to
+        // the full merge path.
+        if (PROJECT_STREAM_TAIL_KEYS.has(key as string)) continue;
+        if ((previous as unknown as Record<string, unknown>)[key as string] !== (next as unknown as Record<string, unknown>)[key as string]) return false;
+    }
+    return true;
+}
+
+/** True when every live row is the same object reference. */
+export function sameProjectLiveMessages(previous: ChatMessage[] | undefined, next: ChatMessage[]): boolean {
+    if (!Array.isArray(previous) || previous.length !== next.length) return false;
+    for (let i = 0; i < previous.length; i += 1) {
+        if (previous[i] !== next[i]) return false;
+    }
+    return true;
+}
+
+export interface ProjectLiveTailDelta {
+    index: number;
+    previous: ChatMessage;
+    next: ChatMessage;
+}
+
+/**
+ * Detect the common streaming update: same live rows in the same order, only
+ * the final row replaced by a new object carrying appended content/reasoning.
+ * Any structural or mid-list change returns null so callers run the full merge.
+ */
+export function projectLiveTailDelta(previous: ChatMessage[] | undefined, next: ChatMessage[]): ProjectLiveTailDelta | null {
+    if (!Array.isArray(previous) || previous.length === 0 || previous.length !== next.length) return null;
+    const last = next.length - 1;
+    for (let i = 0; i < last; i += 1) {
+        if (previous[i] !== next[i]) return null;
+    }
+    const previousTail = previous[last];
+    const nextTail = next[last];
+    if (!previousTail || !nextTail || !projectLiveTailShapeUnchanged(previousTail, nextTail)) return null;
+    return { index: last, previous: previousTail, next: nextTail };
+}
+
+/** Find the merged-history index for a live row id; -1 when it is absent. */
+export function projectHistoryIndexOfMessage(history: ChatMessage[], id: string | undefined): number {
+    if (!id) return -1;
+    for (let i = history.length - 1; i >= 0; i -= 1) {
+        if (history[i]?.id === id) return i;
+    }
+    return -1;
+}
+
 export function withoutProjectContextMessages(history: unknown[] | undefined): ChatMessage[] {
     if (!Array.isArray(history)) return [];
     return history.filter((message): message is ChatMessage => {

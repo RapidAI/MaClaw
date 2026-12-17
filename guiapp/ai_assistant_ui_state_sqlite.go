@@ -78,6 +78,15 @@ type aiAssistantUIStateDatabase struct {
 	// aiAssistantUIStateMu; writes, clears, imports and DB close invalidate it.
 	archiveCache      []map[string]interface{}
 	archiveCacheValid bool
+	// messageSignatures keeps the last committed snapshot and signature per
+	// message so an unchanged history row does not JSON-encode and SHA-256 its
+	// full body on every 300ms-quiet stream save. Updated only after commit.
+	messageSignatures map[int]map[string]aiAssistantUIMessageSignatureEntry
+}
+
+type aiAssistantUIMessageSignatureEntry struct {
+	message   map[string]interface{}
+	signature string
 }
 
 func (a *App) aiAssistantUIStateDBPath() string {
@@ -217,6 +226,7 @@ func (a *App) importLegacyAIAssistantUIStateLocked(db *sql.DB) error {
 	if store := a.aiAssistantUIStateDB; store != nil {
 		store.archiveCache = nil
 		store.archiveCacheValid = false
+		store.messageSignatures = nil
 	}
 	return nil
 }
@@ -296,15 +306,30 @@ func (a *App) saveAIAssistantUIStateLocked(state AIAssistantUIState) error {
 	if err != nil {
 		return err
 	}
+	store := a.aiAssistantUIStateDB
+	var cache map[string]aiAssistantUIMessageSignatureEntry
+	if store != nil && store.messageSignatures != nil {
+		cache = store.messageSignatures[aiAssistantUIHotLocation]
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := writeAIAssistantUIStateTx(tx, state); err != nil {
+	nextCache, err := writeAIAssistantUIStateTxWithCache(tx, state, cache)
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if store != nil {
+		if store.messageSignatures == nil {
+			store.messageSignatures = map[int]map[string]aiAssistantUIMessageSignatureEntry{}
+		}
+		store.messageSignatures[aiAssistantUIHotLocation] = nextCache
+	}
+	return nil
 }
 
 func aiAssistantPromptHistorySignature(state AIAssistantUIState) (string, error) {
@@ -319,28 +344,34 @@ func aiAssistantPromptHistorySignature(state AIAssistantUIState) (string, error)
 }
 
 func writeAIAssistantUIStateTx(tx *sql.Tx, state AIAssistantUIState) error {
-	if err := writeAIAssistantUIMessageRows(tx, aiAssistantUIHotLocation, state.Messages); err != nil {
-		return err
+	_, err := writeAIAssistantUIStateTxWithCache(tx, state, nil)
+	return err
+}
+
+func writeAIAssistantUIStateTxWithCache(tx *sql.Tx, state AIAssistantUIState, cache map[string]aiAssistantUIMessageSignatureEntry) (map[string]aiAssistantUIMessageSignatureEntry, error) {
+	nextCache, err := writeAIAssistantUIMessageRows(tx, aiAssistantUIHotLocation, state.Messages, cache)
+	if err != nil {
+		return nil, err
 	}
 	promptSignature, err := aiAssistantPromptHistorySignature(state)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var storedPromptSignature string
 	err = tx.QueryRow(`SELECT value FROM ai_assistant_ui_meta WHERE key='prompts_signature'`).Scan(&storedPromptSignature)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return nil, err
 	}
 	if storedPromptSignature != promptSignature {
 		if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_prompt_attachments`); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_prompts`); err != nil {
-			return err
+			return nil, err
 		}
 		for position, prompt := range state.Prompts {
 			if _, err := tx.Exec(`INSERT INTO ai_assistant_ui_prompts(position, prompt) VALUES(?,?)`, position, prompt); err != nil {
-				return err
+				return nil, err
 			}
 			attachments := normalizeAIAssistantPromptAttachments(promptAttachmentRow(state.PromptAttachments, position))
 			for attachmentPosition, attachment := range attachments {
@@ -351,13 +382,13 @@ func writeAIAssistantUIStateTx(tx *sql.Tx, state AIAssistantUIState) error {
 				if _, err := tx.Exec(`INSERT INTO ai_assistant_ui_prompt_attachments(
 					prompt_position, attachment_position, file_path, file_name, extension, is_image)
 					VALUES(?,?,?,?,?,?)`, position, attachmentPosition, attachment.FilePath, attachment.FileName, attachment.Extension, isImage); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
 		if _, err := tx.Exec(`INSERT INTO ai_assistant_ui_meta(key, value) VALUES('prompts_signature', ?)
 			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, promptSignature); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for key, value := range map[string]string{
@@ -366,10 +397,10 @@ func writeAIAssistantUIStateTx(tx *sql.Tx, state AIAssistantUIState) error {
 	} {
 		if _, err := tx.Exec(`INSERT INTO ai_assistant_ui_meta(key, value) VALUES(?,?)
 			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return nextCache, nil
 }
 
 func (a *App) clearAIAssistantUIStateLocked() error {
@@ -400,12 +431,18 @@ func (a *App) clearAIAssistantUIStateLocked() error {
 	if store := a.aiAssistantUIStateDB; store != nil {
 		store.archiveCache = nil
 		store.archiveCacheValid = false
+		store.messageSignatures = nil
 	}
 	return nil
 }
 
 func writeAIAssistantUIArchiveTx(tx *sql.Tx, messages []interface{}) error {
-	return writeAIAssistantUIMessageRows(tx, aiAssistantUIArchiveLocation, anyToMaps(messages))
+	_, err := writeAIAssistantUIArchiveTxWithCache(tx, messages, nil)
+	return err
+}
+
+func writeAIAssistantUIArchiveTxWithCache(tx *sql.Tx, messages []interface{}, cache map[string]aiAssistantUIMessageSignatureEntry) (map[string]aiAssistantUIMessageSignatureEntry, error) {
+	return writeAIAssistantUIMessageRows(tx, aiAssistantUIArchiveLocation, anyToMaps(messages), cache)
 }
 
 type aiAssistantUIStoredMessage struct {
@@ -426,10 +463,10 @@ func aiAssistantUIMessageSignature(message map[string]interface{}) (string, erro
 	return fmt.Sprintf("%x", sha256.Sum256(raw)), nil
 }
 
-func writeAIAssistantUIMessageRows(tx *sql.Tx, location int, messages []map[string]interface{}) error {
+func writeAIAssistantUIMessageRows(tx *sql.Tx, location int, messages []map[string]interface{}, cache map[string]aiAssistantUIMessageSignatureEntry) (map[string]aiAssistantUIMessageSignatureEntry, error) {
 	rows, err := tx.Query(`SELECT position, message_id, signature FROM ai_assistant_ui_messages WHERE location=? ORDER BY position`, location)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	existing := map[string]aiAssistantUIStoredMessage{}
 	for rows.Next() {
@@ -437,48 +474,104 @@ func writeAIAssistantUIMessageRows(tx *sql.Tx, location int, messages []map[stri
 		var id, signature string
 		if err := rows.Scan(&position, &id, &signature); err != nil {
 			_ = rows.Close()
-			return err
+			return nil, err
 		}
 		if id == "" || signature == "" {
 			_ = rows.Close()
-			return rewriteAIAssistantUIMessageRows(tx, location, messages)
+			return nil, rewriteAIAssistantUIMessageRows(tx, location, messages)
 		}
 		if _, duplicate := existing[id]; duplicate {
 			_ = rows.Close()
-			return rewriteAIAssistantUIMessageRows(tx, location, messages)
+			return nil, rewriteAIAssistantUIMessageRows(tx, location, messages)
 		}
 		existing[id] = aiAssistantUIStoredMessage{position: position, signature: signature}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return err
+		return nil, err
 	}
 	_ = rows.Close()
 	outgoing := make([]aiAssistantUIOutgoingMessage, len(messages))
+	nextCache := make(map[string]aiAssistantUIMessageSignatureEntry, len(messages))
 	ids := make(map[string]struct{}, len(messages))
 	stablePositions := true
 	for position, message := range messages {
 		id, _ := message["id"].(string)
-		signature, err := aiAssistantUIMessageSignature(message)
-		if err != nil {
-			return err
-		}
 		if id == "" {
-			return rewriteAIAssistantUIMessageRows(tx, location, messages)
+			return nil, rewriteAIAssistantUIMessageRows(tx, location, messages)
 		}
 		if _, duplicate := ids[id]; duplicate {
-			return rewriteAIAssistantUIMessageRows(tx, location, messages)
+			return nil, rewriteAIAssistantUIMessageRows(tx, location, messages)
 		}
 		ids[id] = struct{}{}
+		if entry, ok := cache[id]; ok && reflect.DeepEqual(entry.message, message) {
+			// Reuse the previous snapshot/signature directly; deep-copying an
+			// unchanged message again would still allocate every map and slice
+			// in the transcript on every save.
+			nextCache[id] = entry
+			outgoing[position] = aiAssistantUIOutgoingMessage{message: message, signature: entry.signature}
+			if stored, ok := existing[id]; ok && stored.position != position {
+				stablePositions = false
+			}
+			continue
+		}
+		signature, err := aiAssistantUIMessageSignature(message)
+		if err != nil {
+			return nil, err
+		}
+		nextCache[id] = aiAssistantUIMessageSignatureEntry{
+			message:   cloneAIAssistantUIMessageForCache(message),
+			signature: signature,
+		}
 		outgoing[position] = aiAssistantUIOutgoingMessage{message: message, signature: signature}
 		if stored, ok := existing[id]; ok && stored.position != position {
 			stablePositions = false
 		}
 	}
 	if stablePositions {
-		return writeAIAssistantUIStableRows(tx, location, existing, outgoing)
+		return nextCache, writeAIAssistantUIStableRows(tx, location, existing, outgoing)
 	}
-	return writeAIAssistantUIReorderedRows(tx, location, existing, outgoing)
+	return nextCache, writeAIAssistantUIReorderedRows(tx, location, existing, outgoing)
+}
+
+func cloneAIAssistantUIMessageForCache(message map[string]interface{}) map[string]interface{} {
+	if message == nil {
+		return nil
+	}
+	out := make(map[string]interface{}, len(message))
+	for key, value := range message {
+		out[key] = cloneAIAssistantUIValueForCache(value)
+	}
+	return out
+}
+
+func cloneAIAssistantUIValueForCache(value interface{}) interface{} {
+	switch typed := value.(type) {
+	case map[string]interface{}:
+		return cloneAIAssistantUIMessageForCache(typed)
+	case map[string]string:
+		out := make(map[string]string, len(typed))
+		for key, item := range typed {
+			out[key] = item
+		}
+		return out
+	case []interface{}:
+		out := make([]interface{}, len(typed))
+		for i, item := range typed {
+			out[i] = cloneAIAssistantUIValueForCache(item)
+		}
+		return out
+	case []map[string]interface{}:
+		out := make([]map[string]interface{}, len(typed))
+		for i, item := range typed {
+			out[i] = cloneAIAssistantUIMessageForCache(item)
+		}
+		return out
+	case []string:
+		return append([]string(nil), typed...)
+	default:
+		return value
+	}
 }
 
 func writeAIAssistantUIStableRows(tx *sql.Tx, location int, existing map[string]aiAssistantUIStoredMessage, outgoing []aiAssistantUIOutgoingMessage) error {

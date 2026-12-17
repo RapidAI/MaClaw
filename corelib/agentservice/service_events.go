@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -30,6 +31,9 @@ func (s *Service) AppendRunEvent(event RunEvent) (RunEvent, error) {
 		}
 	}
 	canonical, err := s.runEvents.Append(event)
+	if err == nil && strings.TrimSpace(canonical.RunID) != "" {
+		s.runEventNotify.notify(runEventScope(canonical.TenantID, canonical.UserID, canonical.RunID))
+	}
 	if metrics := s.RuntimeMetrics(); metrics != nil {
 		metrics.RecordEvent(event.TenantID, err == nil, replayed && err == nil)
 		if err == nil {
@@ -89,6 +93,58 @@ func (s *Service) AppendRunEvent(event RunEvent) (RunEvent, error) {
 		}
 	}
 	return canonical, err
+}
+
+// SubscribeRunEvents returns a coalescing wake signal for events appended to
+// one run. Callers still read the authoritative outbox; the signal only avoids
+// polling it continuously while idle. Cancel releases the subscriber slot.
+func (s *Service) SubscribeRunEvents(p Principal, runID string) (<-chan struct{}, func()) {
+	if s == nil {
+		ch := make(chan struct{})
+		return ch, func() {}
+	}
+	return s.runEventNotify.subscribe(runEventScope(p.TenantID, p.UserID, runID))
+}
+
+type runEventNotifier struct {
+	mu          sync.Mutex
+	subscribers map[string]map[chan struct{}]struct{}
+}
+
+func (n *runEventNotifier) subscribe(key string) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	n.mu.Lock()
+	if n.subscribers == nil {
+		n.subscribers = map[string]map[chan struct{}]struct{}{}
+	}
+	set := n.subscribers[key]
+	if set == nil {
+		set = map[chan struct{}]struct{}{}
+		n.subscribers[key] = set
+	}
+	set[ch] = struct{}{}
+	n.mu.Unlock()
+	return ch, func() {
+		n.mu.Lock()
+		if current := n.subscribers[key]; current != nil {
+			delete(current, ch)
+			if len(current) == 0 {
+				delete(n.subscribers, key)
+			}
+		}
+		n.mu.Unlock()
+	}
+}
+
+func (n *runEventNotifier) notify(key string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for ch := range n.subscribers[key] {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (s *Service) ListRunEvents(ctx context.Context, p Principal, runID string, after uint64, limit int) ([]RunEvent, error) {

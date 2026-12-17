@@ -66,7 +66,7 @@ func hubLLMPromptCacheStatus(r *http.Request, system store.SystemSettingsReposit
 	if system == nil {
 		return out
 	}
-	reg, err := loadCachedLLMProviderRegistry(r.Context(), system)
+	reg, err := loadCachedLLMProviderRegistryReadOnly(r.Context(), system)
 	if err != nil || reg == nil {
 		return out
 	}

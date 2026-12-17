@@ -138,11 +138,12 @@ type PolicySnapshot struct {
 	Mode         string
 	ReadOnly     bool
 	// WriteSet is the frozen, normalized declaration used for cross-task
-	// writer admission. Empty declarations are persisted as Unknown and stay
-	// serialized within their workspace. Disjoint concrete claims on a shared
-	// local tree run together. An overlapping claim, including the project
-	// root, waits. The file-tool lock only covers one edit call, so it is not
-	// an admission pass for the same file.
+	// writer admission. Empty declarations are persisted as Unknown. On a
+	// shared local tree, unknown sets, disjoint files, the same file, and a
+	// project-root claim all run together. The file-tool lock covers one edit
+	// call. A full-file write that no longer matches the bytes that task read
+	// is rejected by the file tool. Remote and isolated writers still use
+	// their own gates.
 	WriteSet WriteSet
 	// WorkspaceIsolated and FinalDiffGateRequired are the worktree merge gate.
 	// Two isolated writers may run together only when both flags are set and

@@ -28,7 +28,7 @@ var codingWorktreeGitTimeout = 90 * time.Second
 // runCodingWorkbenchGit runs one repo-mutating git command with a bounded
 // context so a held lock or a wedged checkout cannot stall the turn
 // indefinitely.
-func runCodingWorkbenchGit(repoPath string, args ...string) error {
+var runCodingWorkbenchGit = func(repoPath string, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), codingWorktreeGitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repoPath}, args...)...)
@@ -280,11 +280,19 @@ func createCodingWorkbenchWorktree(projectPath string, stepIndex int, label stri
 	// Prune stale worktree metadata so "already registered" cannot block add.
 	_ = runCodingWorkbenchGit(gitRoot, "worktree", "prune")
 
-	if err := runCodingWorkbenchGit(gitRoot, "worktree", "add", "-b", branch, wtPath, "HEAD"); err != nil {
-		// One retry after force-remove path + prune (Windows file lock races).
+	discardPartial := func() {
+		// A killed add can leave a half-filled directory registered with git.
+		// Remove the directory, drop the registration, and drop the branch
+		// before any retry or before returning the error.
 		_ = os.RemoveAll(wtPath)
 		_ = runCodingWorkbenchGit(gitRoot, "worktree", "prune")
+		_ = runCodingWorkbenchGit(gitRoot, "branch", "-D", branch)
+	}
+	if err := runCodingWorkbenchGit(gitRoot, "worktree", "add", "-b", branch, wtPath, "HEAD"); err != nil {
+		// One retry after force-remove path + prune (Windows file lock races).
+		discardPartial()
 		if err2 := runCodingWorkbenchGit(gitRoot, "worktree", "add", "-b", branch, wtPath, "HEAD"); err2 != nil {
+			discardPartial()
 			return nil, fmt.Errorf("git worktree add: %w", err2)
 		}
 	}

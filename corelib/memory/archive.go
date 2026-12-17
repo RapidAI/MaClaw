@@ -108,7 +108,12 @@ func (a *ArchiveStore) AddDurable(entries ...Entry) error {
 }
 
 func (a *ArchiveStore) addLocked(entries []Entry) {
-	before := archiveIDSet(a.entries)
+	// Only an eviction can remove IDs; ordinary adds do not need a before-set
+	// copy of every archived ID on each call.
+	var before map[string]struct{}
+	if len(a.entries)+len(entries) > a.maxItems {
+		before = archiveIDSet(a.entries)
+	}
 	byID := make(map[string]int, len(a.entries)+len(entries))
 	for i := range a.entries {
 		if a.entries[i].ID != "" {
@@ -126,14 +131,31 @@ func (a *ArchiveStore) addLocked(entries []Entry) {
 		a.entries = append(a.entries, entry)
 	}
 
-	// Enforce capacity: evict oldest entries by UpdatedAt.
+	// Enforce capacity: evict oldest entries by UpdatedAt, keeping the
+	// surviving entries in their existing relative order so incremental
+	// persistence can delete the evicted rows without rewriting positions.
 	evicted := false
 	if len(a.entries) > a.maxItems {
 		evicted = true
-		sort.SliceStable(a.entries, func(i, j int) bool {
-			return a.entries[i].UpdatedAt.Before(a.entries[j].UpdatedAt)
+		drop := len(a.entries) - a.maxItems
+		indices := make([]int, len(a.entries))
+		for i := range indices {
+			indices[i] = i
+		}
+		sort.SliceStable(indices, func(i, j int) bool {
+			return a.entries[indices[i]].UpdatedAt.Before(a.entries[indices[j]].UpdatedAt)
 		})
-		a.entries = a.entries[len(a.entries)-a.maxItems:]
+		removed := make([]bool, len(a.entries))
+		for _, idx := range indices[:drop] {
+			removed[idx] = true
+		}
+		kept := a.entries[:0]
+		for i, entry := range a.entries {
+			if !removed[i] {
+				kept = append(kept, entry)
+			}
+		}
+		a.entries = kept
 	}
 	a.noteArchiveWrite(before, entries, evicted)
 }
@@ -707,8 +729,22 @@ func (a *ArchiveStore) noteArchiveWrite(before map[string]struct{}, added []Entr
 	if a.dirtyDelete == nil {
 		a.dirtyDelete = make(map[string]struct{})
 	}
-	if evicted || archiveSliceNeedsFullRewrite(a.entries) || archiveSliceNeedsFullRewrite(added) {
+	if archiveSliceNeedsFullRewrite(a.entries) || archiveSliceNeedsFullRewrite(added) {
 		a.rewriteAll = true
+		a.dirty = true
+		return
+	}
+	if !evicted {
+		for _, entry := range added {
+			id := strings.TrimSpace(entry.ID)
+			if id == "" {
+				a.rewriteAll = true
+				a.dirty = true
+				return
+			}
+			a.dirtyUpsert[id] = struct{}{}
+			delete(a.dirtyDelete, id)
+		}
 		a.dirty = true
 		return
 	}
@@ -725,6 +761,13 @@ func (a *ArchiveStore) noteArchiveWrite(before map[string]struct{}, added []Entr
 			a.rewriteAll = true
 			a.dirty = true
 			return
+		}
+		if _, alive := after[id]; !alive {
+			// This added row was itself evicted in the same batch. If an older
+			// row with the same ID existed, the delete pass above covered it;
+			// never upsert a row that is absent from memory.
+			delete(a.dirtyUpsert, id)
+			continue
 		}
 		a.dirtyUpsert[id] = struct{}{}
 		delete(a.dirtyDelete, id)

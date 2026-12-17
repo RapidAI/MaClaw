@@ -243,6 +243,9 @@ func ResolveStatusFromNormalizedRegistryForUser(ctx context.Context, reg *Regist
 }
 
 func resolveStatusFromRegistryForUser(ctx context.Context, reg *Registry, securitySvc *security.SecurityService, userID, email string, hubBaseURL string) (*ServiceStatus, []AuthorizedModel, error) {
+	// Narrow grants/reservations to this owner once; every status sub-check
+	// below scans only this account's rows instead of the whole tenant table.
+	reg = RegistryForOwnerView(reg, userID, email)
 	owner := newUserAccountRef(userID, email)
 	now := time.Now().UTC()
 	email = owner.Email
@@ -399,6 +402,43 @@ func grantMatchesUser(g Grant, owner userAccountRef) bool {
 		return true
 	}
 	return owner.Email != "" && normalizeEmail(g.Email) == owner.Email
+}
+
+// RegistryForOwnerView returns a shallow Registry copy whose grants and
+// billing reservations hold only rows owned by userID/email. Admission and
+// eligibility scan those tables repeatedly (once per candidate model/provider
+// and again inside each grant/period check). Narrowing them once keeps each
+// scan proportional to this owner's records instead of every tenant account's
+// history, while leaving slices shared with reg untouched.
+//
+// The result is read-only: mutating helpers must always receive the full
+// registry loaded under the mutation lock so changes are persisted.
+func RegistryForOwnerView(reg *Registry, userID, email string) *Registry {
+	if reg == nil {
+		return nil
+	}
+	owner := newUserAccountRef(userID, email)
+	view := *reg
+	if owner.empty() {
+		view.Grants = nil
+		view.BillingReservations = nil
+		return &view
+	}
+	grants := make([]Grant, 0)
+	for i := range reg.Grants {
+		if grantMatchesUser(reg.Grants[i], owner) {
+			grants = append(grants, reg.Grants[i])
+		}
+	}
+	view.Grants = grants
+	reservations := make([]BillingReservation, 0)
+	for i := range reg.BillingReservations {
+		if sameReservationOwner(reg.BillingReservations[i], owner) {
+			reservations = append(reservations, reg.BillingReservations[i])
+		}
+	}
+	view.BillingReservations = reservations
+	return &view
 }
 
 func bindingMatchesUser(binding UserBinding, owner userAccountRef) bool {
@@ -3075,11 +3115,11 @@ func hasNewUserLimitCardForAnyServiceGroup(reg *Registry, owner userAccountRef, 
 }
 
 func AvailableCreditsForServiceGroups(reg *Registry, email string, serviceGroupIDs []string, now time.Time) float64 {
-	return availableCreditsForServiceGroups(reg, newUserAccountRef("", email), serviceGroupIDs, now)
+	return availableCreditsForServiceGroups(RegistryForOwnerView(reg, "", email), newUserAccountRef("", email), serviceGroupIDs, now)
 }
 
 func AvailableCreditsForServiceGroupsForUserID(reg *Registry, userID, email string, serviceGroupIDs []string, now time.Time) float64 {
-	return availableCreditsForServiceGroups(reg, newUserAccountRef(userID, email), serviceGroupIDs, now)
+	return availableCreditsForServiceGroups(RegistryForOwnerView(reg, userID, email), newUserAccountRef(userID, email), serviceGroupIDs, now)
 }
 
 // SpendableCreditsForServiceGroupsForUserID is the remaining grant balance on
@@ -3098,7 +3138,7 @@ func SpendableCreditsForServiceGroupsForUserID(reg *Registry, userID, email stri
 	for _, id := range serviceGroupIDs {
 		serviceGroupSet[strings.ToLower(id)] = struct{}{}
 	}
-	return roundCredits(spendableGrantCredits(reg, newUserAccountRef(userID, email), serviceGroupSet, now))
+	return roundCredits(spendableGrantCredits(RegistryForOwnerView(reg, userID, email), newUserAccountRef(userID, email), serviceGroupSet, now))
 }
 
 // HeldBillingCreditsForServiceGroupsForUserID reports how many of the owner's
@@ -3107,7 +3147,7 @@ func SpendableCreditsForServiceGroupsForUserID(reg *Registry, userID, email stri
 // callers surface the same number so a denial or status readout can explain
 // why the available amount is lower than the raw period window remaining.
 func HeldBillingCreditsForServiceGroupsForUserID(reg *Registry, userID, email string, serviceGroupIDs []string, now time.Time) float64 {
-	return reservedBillingCreditsForServiceGroups(reg, newUserAccountRef(userID, email), serviceGroupIDs, now)
+	return reservedBillingCreditsForServiceGroups(RegistryForOwnerView(reg, userID, email), newUserAccountRef(userID, email), serviceGroupIDs, now)
 }
 
 // ReserveBillingCreditsForUserID records a short-lived admission hold without
@@ -3135,7 +3175,10 @@ func ReserveBillingCreditsForUserID(reg *Registry, userID, email string, service
 	if owner.empty() || len(groups) == 0 {
 		return 0, false
 	}
-	available := availableCreditsForServiceGroups(reg, owner, groups, now)
+	// Eligibility only reads grants/reservations. Scan the owner-scoped view
+	// while still appending the new hold to the full registry below.
+	ownerReg := RegistryForOwnerView(reg, userID, email)
+	available := availableCreditsForServiceGroups(ownerReg, owner, groups, now)
 	if available > 0 && available+0.000001 < credits {
 		return 0, false
 	}
@@ -3143,7 +3186,7 @@ func ReserveBillingCreditsForUserID(reg *Registry, userID, email string, service
 	// value; they never need a finite monetary hold. Do not treat a finite
 	// balance that other in-flight requests have fully reserved as unlimited.
 	if available <= 0 {
-		allowed, _, _, _, _, _, _ := billingEligibilityForServiceGroups(reg, owner, groups, now)
+		allowed, _, _, _, _, _, _ := billingEligibilityForServiceGroups(ownerReg, owner, groups, now)
 		return 0, allowed
 	}
 	credits = roundCredits(credits)
@@ -4115,11 +4158,11 @@ func hasUnmeteredUnlimitedActiveGrantForServiceGroups(reg *Registry, owner userA
 }
 
 func BillingEligibilityForServiceGroups(reg *Registry, email string, serviceGroupIDs []string, now time.Time) (bool, string, string, string, float64, bool, bool) {
-	return billingEligibilityForServiceGroups(reg, newUserAccountRef("", email), serviceGroupIDs, now)
+	return billingEligibilityForServiceGroups(RegistryForOwnerView(reg, "", email), newUserAccountRef("", email), serviceGroupIDs, now)
 }
 
 func BillingEligibilityForServiceGroupsForUserID(reg *Registry, userID, email string, serviceGroupIDs []string, now time.Time) (bool, string, string, string, float64, bool, bool) {
-	return billingEligibilityForServiceGroups(reg, newUserAccountRef(userID, email), serviceGroupIDs, now)
+	return billingEligibilityForServiceGroups(RegistryForOwnerView(reg, userID, email), newUserAccountRef(userID, email), serviceGroupIDs, now)
 }
 
 func billingEligibilityForServiceGroups(reg *Registry, owner userAccountRef, serviceGroupIDs []string, now time.Time) (bool, string, string, string, float64, bool, bool) {

@@ -96,11 +96,20 @@ function useCodingSessionChildrenPoll(projectPath: string, tickWhenTerminal: boo
         let alive = true;
         let lastSnapshotKey = "";
         let hasLoaded = false;
+        let refreshInFlight = false;
+        let refreshQueued = false;
+        let lastTickBucket = -1;
         const refresh = async () => {
+            if (!alive) return;
+            if (refreshInFlight) {
+                refreshQueued = true;
+                return;
+            }
+            refreshInFlight = true;
             try {
                 const next = await GetCodingSessionChildren(projectPath);
-                const list = Array.isArray(next) ? (next as SubAgentRow[]) : [];
                 if (!alive) return;
+                const list = Array.isArray(next) ? (next as SubAgentRow[]) : [];
                 const snapshotKey = list.length === 0 ? "" : JSON.stringify(list);
                 if (!hasLoaded || snapshotKey !== lastSnapshotKey) {
                     lastSnapshotKey = snapshotKey;
@@ -112,11 +121,25 @@ function useCodingSessionChildrenPoll(projectPath: string, tickWhenTerminal: boo
                 }
                 // Only a view that displays a moving clock needs the 2s
                 // re-render: running elapsed or minute-granularity labels.
-                if (tickWhenTerminal || list.some((row) => ACTIVE_SUBAGENT_STATUSES.has(String(row.status || "")))) {
+                // Terminal catalog labels only change at minute boundaries, so
+                // re-render them once a minute instead of every poll.
+                if (tickWhenTerminal) {
+                    const bucket = Math.floor(Date.now() / 60_000);
+                    if (bucket !== lastTickBucket) {
+                        lastTickBucket = bucket;
+                        setTick(Date.now());
+                    }
+                } else if (list.some((row) => ACTIVE_SUBAGENT_STATUSES.has(String(row.status || "")))) {
                     setTick(Date.now());
                 }
             } catch {
                 // Keep the last snapshot; the next poll retries.
+            } finally {
+                refreshInFlight = false;
+                if (alive && refreshQueued) {
+                    refreshQueued = false;
+                    void refresh();
+                }
             }
         };
         void refresh();

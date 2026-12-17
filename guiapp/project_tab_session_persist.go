@@ -73,7 +73,13 @@ type TabSessionData struct {
 // ProjectTabSessionPersist handles reading and writing project tab sessions
 // to disk. It is safe for concurrent use.
 type ProjectTabSessionPersist struct {
+	// mu is a barrier: single-tab reads/writes take RLock so different tabs
+	// run concurrently; project-wide mutations (clear/delete by project,
+	// index replace) take the exclusive Lock so they wait for in-flight tab
+	// operations and stop new ones. Per-session read-modify-write consistency
+	// comes from the striped tabLocks below, not from serializing every tab.
 	mu             sync.RWMutex
+	tabLocks       [64]sync.Mutex
 	importMu       sync.Mutex
 	legacyImported bool
 	baseDir        string
@@ -81,6 +87,16 @@ type ProjectTabSessionPersist struct {
 	db             *sql.DB
 	dbDir          string
 	dbClosed       bool
+}
+
+func (p *ProjectTabSessionPersist) sessionTabLock(tabID string) *sync.Mutex {
+	tabID = strings.TrimSpace(tabID)
+	var h uint32 = 2166136261
+	for i := 0; i < len(tabID); i++ {
+		h ^= uint32(tabID[i])
+		h *= 16777619
+	}
+	return &p.tabLocks[h%uint32(len(p.tabLocks))]
 }
 
 // NewProjectTabSessionPersist creates a new persistence handler.
@@ -142,7 +158,12 @@ func (p *ProjectTabSessionPersist) SaveIndex(index *TabIndex) error {
 // session does not exist.
 func (p *ProjectTabSessionPersist) LoadSession(tabID string) (*TabSessionData, error) {
 	p.mu.RLock()
-	defer p.mu.RUnlock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
 	return p.loadSessionDB(tabID)
 }
 
@@ -235,8 +256,13 @@ func (p *ProjectTabSessionPersist) LoadLatestSessionForProject(projectPath strin
 		if sessionLen == 0 && head.data.ConversationClearedAt == 0 {
 			// Turns folded out of the hot tail still belong to this tab. An
 			// empty reopen must not hide them. The archive read stays on the
-			// database lock this function already holds.
-			if archive, archiveErr := p.loadConversationArchiveDB(head.data.TabID); archiveErr == nil && sessionSnapshotHasUserTurn(archive) {
+			// shared barrier this function already holds, but takes the tab
+			// stripe so it cannot overlap that tab's own save.
+			tabLock := p.sessionTabLock(head.data.TabID)
+			tabLock.Lock()
+			archive, archiveErr := p.loadConversationArchiveDB(head.data.TabID)
+			tabLock.Unlock()
+			if archiveErr == nil && sessionSnapshotHasUserTurn(archive) {
 				sessionLen = 1
 			}
 		}
@@ -254,6 +280,9 @@ func (p *ProjectTabSessionPersist) LoadLatestSessionForProject(projectPath strin
 	if latest == nil {
 		return nil, nil
 	}
+	tabLock := p.sessionTabLock(latest.data.TabID)
+	tabLock.Lock()
+	defer tabLock.Unlock()
 	return p.loadSessionDB(latest.data.TabID)
 }
 
@@ -288,8 +317,13 @@ func (p *ProjectTabSessionPersist) ClearSessionConversation(tabID string) error 
 		return nil
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
 
 	now := time.Now()
 	if err := p.clearSessionDB(tabID, now.UnixMilli(), now.UTC().Format(time.RFC3339Nano)); err != nil {
@@ -307,8 +341,13 @@ func (p *ProjectTabSessionPersist) SaveSession(session *TabSessionData) error {
 		return fmt.Errorf("save session: tab_id is required")
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(session.TabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
 
 	// Nanoseconds so two writes in the same wall-clock second stay ordered.
 	session.LastActiveAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -321,15 +360,25 @@ func (p *ProjectTabSessionPersist) putSessionSnapshot(session *TabSessionData) e
 	if session == nil || session.TabID == "" {
 		return fmt.Errorf("save session: tab_id is required")
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(session.TabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
 	return p.upsertSessionDB(session)
 }
 
 // DeleteSession removes a tab's session file from disk.
 func (p *ProjectTabSessionPersist) DeleteSession(tabID string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
 
 	if err := p.deleteSessionDB(tabID); err != nil {
 		return err
@@ -499,7 +548,12 @@ func (p *ProjectTabSessionPersist) LoadConversationViewArchive(tabID string) ([]
 		return []interface{}{}, nil
 	}
 	p.mu.RLock()
-	defer p.mu.RUnlock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
 	return p.loadConversationArchiveDB(tabID)
 }
 
@@ -508,8 +562,13 @@ func (p *ProjectTabSessionPersist) SaveConversationViewArchive(tabID string, mes
 	if p == nil {
 		return nil
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
 	if err := p.saveConversationArchiveDB(tabID, messages); err != nil {
 		return err
 	}
@@ -531,7 +590,12 @@ func (p *ProjectTabSessionPersist) ConversationViewArchiveCount(tabID string) (i
 		return 0, nil
 	}
 	p.mu.RLock()
-	defer p.mu.RUnlock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
 	return p.conversationArchiveCountDB(tabID)
 }
 
