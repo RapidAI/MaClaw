@@ -171,6 +171,49 @@ func TestOnlineHelpDocsIndexSplitsALongLineAndSkipsAHugeFile(t *testing.T) {
 	}
 }
 
+func TestOnlineHelpDocsSearchKeepsOnePassagePerSection(t *testing.T) {
+	root := t.TempDir()
+	docs := filepath.Join(root, "help-docs")
+	if err := os.MkdirAll(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Repeat("甲", 1950) + "开机声音在设置里关闭" + strings.Repeat("乙", 200)
+	if err := os.WriteFile(filepath.Join(docs, "long.md"), []byte("# 声音\n"+line+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(docs, "other.md"), []byte("# 其它\n开机声音在设置里关闭。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(root, OnlineHelpDocsIndexName)
+	if err := BuildOnlineHelpDocsIndex(docs, index); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var passages int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM chunks WHERE path = 'long.md' AND body LIKE '%开机声音%'`).Scan(&passages); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	if passages < 2 {
+		t.Fatalf("overlapping slices containing the phrase = %d", passages)
+	}
+	hits, err := SearchOnlineHelpDocs(index, "开机声音怎么关", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, hit := range hits {
+		counts[hit.Path]++
+	}
+	if counts["long.md"] != 1 || counts["other.md"] != 1 {
+		t.Fatalf("section hits = %+v", hits)
+	}
+}
+
 func TestOnlineHelpHTMLIndexDropsScriptStyleAndComments(t *testing.T) {
 	root := t.TempDir()
 	docs := filepath.Join(root, "help-docs")

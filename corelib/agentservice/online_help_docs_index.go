@@ -321,14 +321,23 @@ func SearchOnlineHelpDocs(indexPath, query string, limit int) ([]OnlineHelpDocHi
 	}
 	defer rows.Close()
 	var hits []OnlineHelpDocHit
+	// A long page is stored as overlapping slices of one section. Those slices
+	// share a path and heading; keeping every one would repeat the same page
+	// and crowd out another document.
+	seen := map[string]struct{}{}
 	for rows.Next() {
 		var hit OnlineHelpDocHit
 		if err := rows.Scan(&hit.Path, &hit.Heading, &hit.Body); err != nil {
 			return nil, err
 		}
+		key := hit.Path + "\n" + hit.Heading
+		if _, ok := seen[key]; ok {
+			continue
+		}
 		if !onlineHelpTextHasSpans(hit.Heading+"\n"+hit.Body, spans) {
 			continue
 		}
+		seen[key] = struct{}{}
 		hits = append(hits, hit)
 		if len(hits) >= limit {
 			break
