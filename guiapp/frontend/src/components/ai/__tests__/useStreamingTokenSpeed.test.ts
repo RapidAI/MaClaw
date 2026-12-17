@@ -1,0 +1,138 @@
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { estimateStreamedTokens, useStreamingTokenSpeed } from "../useStreamingTokenSpeed";
+
+const runtimeEvents = vi.hoisted(() => ({
+    handlers: new Map<string, (data: any) => void>(),
+}));
+
+vi.mock("../../../../wailsjs/runtime", () => ({
+    EventsOn: vi.fn((event: string, handler: (data: any) => void) => {
+        runtimeEvents.handlers.set(event, handler);
+        return () => runtimeEvents.handlers.delete(event);
+    }),
+    EventsOff: vi.fn(),
+}));
+
+const TOKEN_EVENT = "ai-assistant-token";
+
+function emitTokenEvent(payload: unknown) {
+    const handler = runtimeEvents.handlers.get(TOKEN_EVENT);
+    if (!handler) throw new Error("token speed event was not subscribed");
+    act(() => handler(payload));
+}
+
+// Eight CJK chars estimate to 6 tokens (ceil(8*2/3)); the same figure the
+// backend's EstimateTextTokens produces for the same text.
+const CJK_DELTA = "你好世界早上好。";
+const CJK_TOKENS = estimateStreamedTokens(CJK_DELTA);
+
+describe("estimateStreamedTokens", () => {
+    it("mirrors the backend's CJK-aware heuristic", () => {
+        expect(estimateStreamedTokens("")).toBe(0);
+        expect(estimateStreamedTokens("abcd")).toBe(1); // ceil(4/4)
+        expect(estimateStreamedTokens("abcde")).toBe(2); // ceil(5/4)
+        expect(estimateStreamedTokens("中文")).toBe(2); // ceil(2*2/3)
+        expect(estimateStreamedTokens("中文语言")).toBe(3); // ceil(4*2/3)
+        expect(estimateStreamedTokens("中文and more")).toBe(2 + Math.ceil(8 / 4));
+    });
+
+    it("ignores the reasoning-lane marker", () => {
+        expect(estimateStreamedTokens("\x01中文")).toBe(estimateStreamedTokens("中文"));
+    });
+});
+
+describe("useStreamingTokenSpeed", () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it("publishes a live tokens-per-second estimate while the stream flows", () => {
+        const { result } = renderHook(() => useStreamingTokenSpeed());
+        // One coalesced delta per second: CJK_TOKENS tokens per second.
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 1, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(1000); });
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBe(CJK_TOKENS);
+    });
+
+    it("accepts coalesced delta lists like the transcript does", () => {
+        const { result } = renderHook(() => useStreamingTokenSpeed());
+        // The joined text is estimated as one string, so the figure is the
+        // estimate of 16 CJK chars (ceil nonlinearity, like the backend).
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 1, deltas: [CJK_DELTA, CJK_DELTA] });
+        act(() => { vi.advanceTimersByTime(1000); });
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, deltas: [CJK_DELTA, CJK_DELTA] });
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBe(estimateStreamedTokens(CJK_DELTA + CJK_DELTA));
+    });
+
+    it("maps an unkeyed event onto the local desktop session", () => {
+        const { result } = renderHook(() => useStreamingTokenSpeed());
+        emitTokenEvent({ request_id: "r1", sequence: 1, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(1000); });
+        emitTokenEvent({ request_id: "r1", sequence: 2, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(result.current.speedBySession["desktop-user"]).toBe(CJK_TOKENS);
+    });
+
+    it("hides the readout once the stream goes quiet", () => {
+        const { result } = renderHook(() => useStreamingTokenSpeed());
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 1, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(1000); });
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBe(CJK_TOKENS);
+        // Stream settles: past the freshness window the speed is no longer a
+        // current fact, so the meter must drop the segment.
+        act(() => { vi.advanceTimersByTime(5500); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"] || 0).toBe(0);
+    });
+
+    it("does not double-count replayed sequences of the same round", () => {
+        const { result } = renderHook(() => useStreamingTokenSpeed());
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 3, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(1000); });
+        // Same request, same-or-lower sequence: a re-sent snapshot.
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 3, text: CJK_DELTA });
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"] || 0).toBe(0);
+    });
+
+    it("restarts the sequence per round and resumes the rate", () => {
+        const { result } = renderHook(() => useStreamingTokenSpeed());
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 5, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(1000); });
+        // A later model round restarts its counter at 1; that is new text.
+        emitTokenEvent({ request_id: "r2", session_key: "desktop-user:D:/repo", sequence: 1, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBe(CJK_TOKENS);
+    });
+
+    it("keeps concurrent sessions separate", () => {
+        const { result } = renderHook(() => useStreamingTokenSpeed());
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 1, text: CJK_DELTA });
+        emitTokenEvent({ request_id: "r9", session_key: "desktop-user:D:/other", sequence: 1, text: "abcdefgh" });
+        act(() => { vi.advanceTimersByTime(1000); });
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, text: CJK_DELTA });
+        emitTokenEvent({ request_id: "r9", session_key: "desktop-user:D:/other", sequence: 2, text: "abcdefgh" });
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBe(CJK_TOKENS);
+        expect(result.current.speedBySession["desktop-user:D:/other"]).toBe(2); // ceil(8/4) per second
+    });
+
+    it("ignores malformed payloads and empty deltas", () => {
+        const { result } = renderHook(() => useStreamingTokenSpeed());
+        emitTokenEvent("not-json{");
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 1, text: "" });
+        act(() => { vi.advanceTimersByTime(2000); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBeUndefined();
+    });
+});

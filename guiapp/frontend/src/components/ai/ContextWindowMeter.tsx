@@ -28,6 +28,16 @@ export function formatCapacityBucketPercent(value: number, total: number): strin
     return rounded === 0 ? "<0.1" : String(rounded);
 }
 
+// formatTokensPerSecond keeps the quiet readout readable: integers once the
+// speed is meaningful, one decimal for slow models where that decimal is the
+// signal (2.5 vs 3.5 tok/s).
+export function formatTokensPerSecond(value: number): string {
+    const n = Math.max(0, Number.isFinite(value) ? value : 0);
+    if (n >= 10) return String(Math.round(n));
+    const rounded = Math.round(n * 10) / 10;
+    return rounded === 0 ? "0" : String(rounded);
+}
+
 type CapacityBucket = {
     key: string;
     label: string;
@@ -49,6 +59,104 @@ const CAPACITY_BUCKET_COLORS = {
 
 const CAPACITY_CARD_WIDTH = 344;
 
+// ---------------------------------------------------------------------------
+// Meter chrome. Static styles live as module constants so the row stays one
+// quiet status strip; every color rides a --theme-* token (or a currentColor
+// mix) so light and dark schemes rebind without a second copy. The only
+// inline computations left are the ones that actually vary: the row's muted
+// ink, the fill width, and the high-usage tint.
+// ---------------------------------------------------------------------------
+
+const meterRowBase: React.CSSProperties = {
+    position: "relative",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: 8,
+    margin: "0 16px 5px",
+    fontSize: 11,
+    lineHeight: 1.4,
+    fontVariantNumeric: "tabular-nums",
+    whiteSpace: "nowrap",
+};
+
+const meterHotzoneStyle: React.CSSProperties = {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 8,
+    cursor: "default",
+};
+
+const meterUsedValueStyle: React.CSSProperties = {
+    fontWeight: 600,
+};
+
+const meterPercentBadgeStyle: React.CSSProperties = {
+    flexShrink: 0,
+    padding: "1px 7px",
+    borderRadius: 999,
+    border: "1px solid color-mix(in srgb, currentColor 20%, transparent)",
+    background: "color-mix(in srgb, currentColor 6%, transparent)",
+    fontSize: 10.5,
+    fontWeight: 600,
+    lineHeight: 1.5,
+};
+
+const meterPercentBadgeHighStyle: React.CSSProperties = {
+    ...meterPercentBadgeStyle,
+    color: "var(--theme-warning, #b7791f)",
+    borderColor: "color-mix(in srgb, var(--theme-warning, #b7791f) 35%, transparent)",
+    background: "color-mix(in srgb, var(--theme-warning, #b7791f) 12%, transparent)",
+};
+
+/** Hairline between the context cluster and the live TPS readout. */
+const meterClusterDividerStyle: React.CSSProperties = {
+    width: 1,
+    height: 10,
+    background: "color-mix(in srgb, currentColor 22%, transparent)",
+    flexShrink: 0,
+};
+
+const meterTpsChipStyle: React.CSSProperties = {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 5,
+    fontWeight: 600,
+};
+
+const meterLiveDotStyle: React.CSSProperties = {
+    width: 5,
+    height: 5,
+    borderRadius: "50%",
+    background: "var(--theme-primary, #4f9cf9)",
+    flexShrink: 0,
+};
+
+// Capacity-card rows share one style so buckets, cache rate, and the live
+// speed line read as one table.
+const cardRowStyle: React.CSSProperties = {
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
+    padding: "3px 0",
+    fontSize: 12,
+    color: "var(--theme-text-secondary, inherit)",
+};
+
+const cardRowLabelStyle: React.CSSProperties = {
+    flex: "1 1 auto",
+};
+
+const cardRowStrongStyle: React.CSSProperties = {
+    fontWeight: 600,
+    color: "var(--theme-text-primary, inherit)",
+};
+
+const cardDividerStyle: React.CSSProperties = {
+    borderTop: "1px solid var(--theme-border-subtle, rgba(148, 163, 184, 0.2))",
+    margin: "8px 0 7px",
+};
+
 function ContextWindowMeterImpl({
     lang,
     usedTokens,
@@ -57,6 +165,7 @@ function ContextWindowMeterImpl({
     estimated = false,
     breakdown,
     cacheHitRate = 0,
+    tokensPerSecond = 0,
 }: {
     lang: string;
     usedTokens: number;
@@ -65,6 +174,8 @@ function ContextWindowMeterImpl({
     estimated?: boolean;
     breakdown?: ContextWindowBreakdown;
     cacheHitRate?: number;
+    /** Live model-output speed for this session; 0 renders no speed segment. */
+    tokensPerSecond?: number;
 }): React.ReactElement | null {
     // Hooks first: the meter flips between maxTokens>0 and 0 across session
     // switches, and a conditional early return above these would change the
@@ -99,6 +210,7 @@ function ContextWindowMeterImpl({
     if (!(maxTokens > 0)) return null;
     const used = Math.max(0, usedTokens || 0);
     const pct = Math.max(0, Math.round((used / maxTokens) * 100));
+    const high = pct >= 85;
     const pctLabel = formatContextWindowPercent(used, maxTokens);
     const fillPct = used > 0 ? Math.max(1, Math.min(100, pct)) : 0;
     const label = localizeText(lang, "Context", "上下文", "上下文");
@@ -116,6 +228,33 @@ function ContextWindowMeterImpl({
     // noise, and the cache line alone still deserves the card.
     const hasDetails = !!breakdown || cacheHitRate > 0;
 
+    // Live generation speed: a pulse dot carries the "currently streaming"
+    // state; the hairline divider separates it from the static context
+    // figures so the eye reads capacity first, speed second.
+    const tpsUnit = localizeText(lang, "token/s", "token/秒", "token/秒");
+    const tpsSegment = tokensPerSecond > 0 ? (
+        <>
+            <span aria-hidden="true" style={meterClusterDividerStyle} />
+            <span data-testid="context-window-meter-tps" style={meterTpsChipStyle}>
+                <span aria-hidden="true" className="context-meter-live-dot" style={meterLiveDotStyle} />
+                <span>{formatTokensPerSecond(tokensPerSecond)} {tpsUnit}</span>
+            </span>
+        </>
+    ) : null;
+
+    const labelSegment = <span>{label}</span>;
+    const valueSegment = (
+        <span data-testid="context-window-meter-value">
+            <span style={meterUsedValueStyle}>{estimated ? "≈" : ""}{formatContextWindowTokens(used)}</span>
+            <span>{` / ${formatContextWindowTokens(maxTokens)}`}</span>
+        </span>
+    );
+    const percentSegment = (
+        <span data-testid="context-window-meter-percent" style={high ? meterPercentBadgeHighStyle : meterPercentBadgeStyle}>
+            {pctLabel}%
+        </span>
+    );
+
     if (!hasDetails) {
         return (
             <div
@@ -123,30 +262,20 @@ function ContextWindowMeterImpl({
                 role="status"
                 aria-label={`${label} ${used} / ${maxTokens}`}
                 title={title}
-                style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "flex-end",
-                    gap: 7,
-                    margin: "0 16px 5px",
-                    color: mutedColor,
-                    fontSize: 11,
-                    lineHeight: 1.4,
-                    fontVariantNumeric: "tabular-nums",
-                    whiteSpace: "nowrap",
-                }}
+                style={{ ...meterRowBase, color: mutedColor }}
             >
-                <span>{label}</span>
-                <span data-testid="context-window-meter-value">
-                    {estimated ? "≈" : ""}{formatContextWindowTokens(used)} / {formatContextWindowTokens(maxTokens)} · {pctLabel}%
-                </span>
-                <MeterBar fillPct={fillPct} high={pct >= 85} />
+                {labelSegment}
+                {valueSegment}
+                {percentSegment}
+                <MeterBar fillPct={fillPct} high={high} />
+                {tpsSegment}
             </div>
         );
     }
 
     const cardTitle = localizeText(lang, "Context capacity", "上下文容量", "上下文容量");
     const cacheLabel = localizeText(lang, "Avg. cache hit rate", "平均缓存命中率", "平均快取命中率");
+    const speedLabel = localizeText(lang, "Generation speed", "生成速度", "生成速度");
 
     const buckets: CapacityBucket[] = breakdown ? [
         { key: "messages", label: localizeText(lang, "Messages", "消息", "訊息"), tokens: breakdown.messages, color: CAPACITY_BUCKET_COLORS.messages },
@@ -170,23 +299,16 @@ function ContextWindowMeterImpl({
         `${estimated ? "≈" : ""}${formatContextWindowTokens(used)}/${formatContextWindowTokens(maxTokens)}（${pctLabel}%）`,
     );
 
+    // The footer groups the live metrics under one divider: current speed
+    // first, then the running cache-hit mean.
+    const showLiveMetrics = tokensPerSecond > 0 || cacheHitRate > 0;
+
     return (
         <div
             data-testid="context-window-meter"
             role="status"
             aria-label={`${label} ${used} / ${maxTokens}`}
-            style={{
-                position: "relative",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "flex-end",
-                margin: "0 16px 5px",
-                color: mutedColor,
-                fontSize: 11,
-                lineHeight: 1.4,
-                fontVariantNumeric: "tabular-nums",
-                whiteSpace: "nowrap",
-            }}
+            style={{ ...meterRowBase, color: mutedColor }}
         >
             {/* The hover hotzone is the visible meter content, not the whole
                 row: the card replaces the native tooltip here, and hovering
@@ -196,14 +318,14 @@ function ContextWindowMeterImpl({
                 data-testid="context-window-meter-hotzone"
                 onMouseEnter={openCard}
                 onMouseLeave={scheduleClose}
-                style={{ display: "inline-flex", alignItems: "center", gap: 7, cursor: "default" }}
+                style={meterHotzoneStyle}
             >
-                <span>{label}</span>
-                <span data-testid="context-window-meter-value">
-                    {estimated ? "≈" : ""}{formatContextWindowTokens(used)} / {formatContextWindowTokens(maxTokens)} · {pctLabel}%
-                </span>
-                <MeterBar fillPct={fillPct} high={pct >= 85} />
+                {labelSegment}
+                {valueSegment}
+                {percentSegment}
+                <MeterBar fillPct={fillPct} high={high} />
             </span>
+            {tpsSegment}
             {cardOpen && (
                 <div
                     data-testid="context-capacity-card"
@@ -249,7 +371,8 @@ function ContextWindowMeterImpl({
                                 width: `${fillPct}%`,
                                 height: "100%",
                                 borderRadius: "inherit",
-                                background: pct >= 85 ? "var(--theme-warning, #b7791f)" : "var(--theme-primary, #4f9cf9)",
+                                background: high ? "var(--theme-warning, #b7791f)" : "var(--theme-primary, #4f9cf9)",
+                                transition: "width 200ms ease-out",
                             }}
                         />
                     </div>
@@ -257,23 +380,35 @@ function ContextWindowMeterImpl({
                         <div
                             key={bucket.key}
                             data-testid={`context-capacity-bucket-${bucket.key}`}
-                            style={{ display: "flex", alignItems: "center", gap: 8, padding: "3px 0", fontSize: 12, color: "var(--theme-text-secondary, inherit)" }}
+                            style={cardRowStyle}
                         >
                             <span aria-hidden="true" style={{ width: 7, height: 7, borderRadius: "50%", background: bucket.color, flexShrink: 0 }} />
-                            <span style={{ flex: "1 1 auto" }}>{bucket.label}</span>
+                            <span style={cardRowLabelStyle}>{bucket.label}</span>
                             <span>{formatCapacityBucketPercent(bucket.tokens, used)}%</span>
                         </div>
                     ))}
-                    {cacheHitRate > 0 && (
+                    {showLiveMetrics && (
                         <>
-                            <div style={{ borderTop: "1px solid var(--theme-border-subtle, rgba(148, 163, 184, 0.2))", margin: "8px 0 7px" }} />
-                            <div
-                                data-testid="context-capacity-cache-rate"
-                                style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, fontSize: 12 }}
-                            >
-                                <span style={{ color: "var(--theme-text-secondary, inherit)" }}>{cacheLabel}</span>
-                                <span data-testid="context-capacity-cache-rate-value" style={{ color: "var(--theme-text-primary, inherit)", fontWeight: 600 }}>{(Math.round(cacheHitRate * 1000) / 10).toFixed(1)}%</span>
-                            </div>
+                            <div aria-hidden="true" style={cardDividerStyle} />
+                            {tokensPerSecond > 0 && (
+                                <div
+                                    data-testid="context-capacity-card-tps"
+                                    style={cardRowStyle}
+                                >
+                                    <span aria-hidden="true" className="context-meter-live-dot" style={meterLiveDotStyle} />
+                                    <span style={cardRowLabelStyle}>{speedLabel}</span>
+                                    <span style={cardRowStrongStyle}>{formatTokensPerSecond(tokensPerSecond)} {tpsUnit}</span>
+                                </div>
+                            )}
+                            {cacheHitRate > 0 && (
+                                <div
+                                    data-testid="context-capacity-cache-rate"
+                                    style={cardRowStyle}
+                                >
+                                    <span style={cardRowLabelStyle}>{cacheLabel}</span>
+                                    <span data-testid="context-capacity-cache-rate-value" style={cardRowStrongStyle}>{(Math.round(cacheHitRate * 1000) / 10).toFixed(1)}%</span>
+                                </div>
+                            )}
                         </>
                     )}
                 </div>
@@ -291,11 +426,12 @@ function MeterBar({ fillPct, high }: { fillPct: number; high: boolean }): React.
         <span
             aria-hidden="true"
             style={{
-                width: 52,
-                height: 3,
+                width: 64,
+                height: 4,
                 overflow: "hidden",
                 borderRadius: 999,
-                background: "color-mix(in srgb, currentColor 16%, transparent)",
+                flexShrink: 0,
+                background: "var(--theme-control-well, rgba(148, 163, 184, 0.16))",
             }}
         >
             <span
@@ -305,7 +441,8 @@ function MeterBar({ fillPct, high }: { fillPct: number; high: boolean }): React.
                     width: `${fillPct}%`,
                     height: "100%",
                     borderRadius: "inherit",
-                    background: high ? "var(--theme-warning, #b7791f)" : "currentColor",
+                    background: high ? "var(--theme-warning, #b7791f)" : "var(--theme-primary, currentColor)",
+                    transition: "width 200ms ease-out",
                 }}
             />
         </span>

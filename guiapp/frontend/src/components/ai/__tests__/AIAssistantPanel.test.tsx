@@ -464,7 +464,8 @@ describe('AIAssistantPanel property tests', () => {
             }));
         });
         await waitFor(() => {
-            expect(screen.getByTestId('context-window-meter-value').textContent).toBe('24.0k / 205k · 12%');
+            expect(screen.getByTestId('context-window-meter-value').textContent).toBe('24.0k / 205k');
+            expect(screen.getByTestId('context-window-meter-percent').textContent).toBe('12%');
         });
     });
 

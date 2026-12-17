@@ -606,6 +606,10 @@ export const AI_PANEL_STATIC_STYLE_TEXT = `
     @keyframes chat-task-dot-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
     .chat-task-spin { animation: chat-task-spin 0.9s linear infinite; }
     .chat-task-dot-live { animation: chat-task-dot-pulse 1.5s ease-in-out infinite; }
+    /* The context meter's live TPS dot shares the tray dot's pulse: same
+       "currently working" language, same 1.5s cadence, one reduced-motion
+       guard covers both. */
+    .context-meter-live-dot { animation: chat-task-dot-pulse 1.5s ease-in-out infinite; }
     .chat-task-ghost { background: transparent; }
     .chat-task-ghost:hover:not(:disabled) { background: rgba(148, 163, 184, 0.16); }
     .chat-task-ghost:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 40%, transparent); outline-offset: 1px; }
@@ -627,7 +631,7 @@ export const AI_PANEL_STATIC_STYLE_TEXT = `
     .chat-task-soft-primary:hover:not(:disabled) { filter: brightness(0.96); }
     .chat-task-soft-primary:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 42%, transparent); outline-offset: 1px; }
     @media (prefers-reduced-motion: reduce) {
-        .chat-task-spin, .chat-task-dot-live { animation: none; }
+        .chat-task-spin, .chat-task-dot-live, .context-meter-live-dot { animation: none; }
         .chat-task-soft-primary { transition: none; }
     }
     /* Model picker popover (AssistantQuickModelMenuPopover) — the house

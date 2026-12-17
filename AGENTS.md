@@ -859,6 +859,33 @@
   (`joinCodingUnderstandingAndBody`), so that analysis stays on screen when
   「## 需要确认执行计划」 arrives.
 
+## Context window meter + live TPS readout (guiapp)
+
+- The 上下文 status row (`ContextWindowMeter`) carries two state-bearing
+  figures beyond the fill: the percent is a micro-badge that turns
+  warning-tinted at ≥85% together with the bar fill, and the live TPS chip
+  (pulse dot + tokens/s) renders only while that session is actually
+  streaming tokens — it hides ~5s after the last delta (turn settled, or the
+  model is inside a tool call). Hiding is the honest state; do not freeze the
+  last value as if it were current.
+- TPS is a FRONTEND estimate from the `ai-assistant-token` deltas
+  (`useStreamingTokenSpeed`), using the same CJK heuristic as
+  `corelib.EstimateTextTokens` so the figure agrees with the backend's own
+  estimate; the provider only reports real counts when a request settles,
+  which is too late for a live readout. Sequence numbers restart per
+  request_id — dedup replays by (request_id, sequence), never by sequence
+  alone, and the estimate must skip the leading `\x01` reasoning-lane marker.
+- The plain (no breakdown) and hotzone (details) branches render the SAME
+  segment order: label → value → percent badge → bar → hairline divider →
+  TPS chip. The segments are shared locals before the returns precisely so
+  the order cannot drift between branches — keep new segments as locals, not
+  inline JSX (a drift shipped once: the plain branch had the bar after the
+  TPS chip while the details branch had it before; found only by rendering
+  both branches in a real browser).
+- Visual reference: `context-meter-preview.html` (vite dev, `?theme=dark`
+  for the dark scheme), same shim-and-real-components pattern as the other
+  previews.
+
 ## 布宝的云端/远控/MBot 路由 (guiapp)
 
 - 目标只由操作者自己的话决定。`bubaoFinalizeCloud` 只在用户文本里出现了

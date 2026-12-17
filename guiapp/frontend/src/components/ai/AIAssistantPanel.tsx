@@ -142,6 +142,7 @@ import { SubagentPreviewNavBridge } from "./SubagentPreviewNavBridge";
 import { notifyCodingWorkbenchSteps } from "./codingWorkbenchStepsBus";
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { useContextWindowUsage } from "./useContextWindowUsage";
+import { useStreamingTokenSpeed } from "./useStreamingTokenSpeed";
 import { buildCodingBannerChrome, CodingStepMark, codingStepDisplayStatus, codingStepIsActive, codingStepIsFailed, codingStepPresentedLabel, codingChecklistAllDone, codingPlanAwaitingStart, codingStepsClockFrom, codingStepsClockIsCurrent, codingStepsSnapshotRegresses, codingSharedExecutionStatus, codingWorkbenchStepsFromPayload, CodingWorkbenchControlPanel, CodingControlSection, presentCodingAgentChecklist } from "./CodingWorkbenchControlPanel";
 import { CodingConflictSidePanel } from "./CodingConflictSidePanel";
 import { AssistantPureCodingEmptyState } from "./AssistantPureCodingEmptyState";
@@ -384,6 +385,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const [codingContextUsedTokens, setCodingContextUsedTokens] = useState(0);
     const [codingContextMaxTokens, setCodingContextMaxTokens] = useState(0);
     const { usageBySession: contextUsageBySession, resetSession: resetContextWindowUsage } = useContextWindowUsage();
+    const { speedBySession: tokenSpeedBySession } = useStreamingTokenSpeed();
     const [codingWorktreeMode, setCodingWorktreeMode] = useState<"auto" | "always" | "off">("auto");
     const [codingRouteInfo, setCodingRouteInfo] = useState("");
     const [codingConflictCount, setCodingConflictCount] = useState(0);
@@ -7699,6 +7701,9 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const contextUsedTokens = liveContextUsage?.used ?? (isPureCodingEnvironment ? codingContextUsedTokens : 0);
     const contextMaxTokens = liveContextUsage?.max ?? (isPureCodingEnvironment ? codingContextMaxTokens : 0);
     const contextUsageEstimated = liveContextUsage?.estimated ?? false;
+    // The speed tracker maps an unkeyed local event to desktop-user, mirroring
+    // the session owner the backend stamps onto the stream.
+    const activeTokensPerSecond = tokenSpeedBySession[normalizeAssistantSessionKey(activeSessionKey) || "desktop-user"] || 0;
     return (
         <MarkdownImagePreviewProvider onPreviewImage={previewChatImage}>
         <div data-testid="ai-panel-root" data-ai-view={newTaskHome ? "welcome" : "execution"} data-ai-maximized={maximized ? "true" : undefined} style={containerStyle}>
@@ -8570,6 +8575,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                         estimated={contextUsageEstimated}
                         breakdown={liveContextUsage?.breakdown}
                         cacheHitRate={liveContextUsage?.cacheHitRate}
+                        tokensPerSecond={activeTokensPerSecond}
                     />
                 )}
                 {goalChecklistFloatActive ? (
