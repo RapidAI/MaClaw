@@ -33,6 +33,26 @@
   function setText(id, text) { var el = $id(id); if (el) el.textContent = text; }
   function valueOf(id) { var el = $id(id); return el ? String(el.value || '') : ''; }
   function isSystemFree(id) { return String(id || '').trim().toLowerCase() === 'system-free'; }
+  function isTenantScope() {
+    var profile = typeof global.adminProfile === 'function' ? global.adminProfile() : null;
+    return !!(profile && String(profile.scope || '').trim().toLowerCase() === 'tenant');
+  }
+  function setVisible(id, visible) {
+    var el = $id(id);
+    if (!el) return;
+    el.hidden = !visible;
+    if (el.style) el.style.display = visible ? '' : 'none';
+  }
+  function applyScopeUI() {
+    var tenant = isTenantScope();
+    var panel = $id('tab-onlinehelp');
+    if (panel && typeof panel.setAttribute === 'function') panel.setAttribute('data-scope', tenant ? 'tenant' : 'global');
+    setVisible('onlineHelpRuntime', !tenant);
+    setVisible('onlineHelpConfigCard', !tenant);
+    setVisible('onlineHelpSourceFields', !tenant);
+    setVisible('onlineHelpKnowledgeCard', tenant);
+    setVisible('onlineHelpSync', !tenant);
+  }
 
   // Enable and sync can legitimately take tens of seconds (the Hub waits for
   // the mirror fetch). The busy mark disables the control and appends
@@ -65,9 +85,12 @@
     setText('navOnlineHelp', zh('Online help', '\u8054\u673a\u5e2e\u52a9'));
     setText('navOnlineHelpDesc', zh('Customer help and knowledge', '\u5ba2\u670d\u4e0e\u77e5\u8bc6\u5e93'));
     setText('onlineHelpTitle', zh('Online help', '\u8054\u673a\u5e2e\u52a9'));
-    setText('onlineHelpSubtitle', zh('MaClaw Help answers from this employee\'s knowledge and the shared read-only source and documentation.', '\u7531 MaClaw Help \u6839\u636e\u672c\u5458\u5de5\u77e5\u8bc6\u5e93\u548c\u5171\u4eab\u7684\u53ea\u8bfb\u6e90\u7801\u3001\u6587\u6863\u56de\u7b54\u3002'));
+    if (isTenantScope()) {
+      setText('onlineHelpSubtitle', zh('Manage this tenant\'s MaClaw Help knowledge base. Shared source and documentation are configured by the global administrator.', '\u7ba1\u7406\u672c\u79df\u6237 MaClaw Help \u6570\u5b57\u5458\u5de5\u7684\u77e5\u8bc6\u5e93\u3002\u5171\u4eab\u6e90\u7801\u4e0e\u6587\u6863\u7531\u5168\u5c40\u7ba1\u7406\u5458\u914d\u7f6e\u3002'));
+    } else {
+      setText('onlineHelpSubtitle', zh('Configure MaClaw Help for every tenant and the shared source and documentation repositories. Each tenant keeps its own knowledge base.', '\u4e3a\u5168\u90e8\u79df\u6237\u914d\u7f6e MaClaw Help\uff0c\u4ee5\u53ca\u5171\u4eab\u7684\u6e90\u7801\u548c\u6587\u6863\u4ed3\u5e93\u3002\u5404\u79df\u6237\u4fdd\u7559\u81ea\u5df1\u7684\u77e5\u8bc6\u5e93\u3002'));
+    }
     setText('onlineHelpEnabledLabel', zh('Enable online help', '\u5f00\u542f\u8054\u673a\u5e2e\u52a9'));
-    setText('onlineHelpOpenSystem', zh('Open system settings', '\u6253\u5f00\u7cfb\u7edf\u8bbe\u7f6e'));
     setText('onlineHelpServiceGroupLabel', zh('Service group', '\u670d\u52a1\u7ec4'));
     setText('onlineHelpDescriptionLabel', zh('Description', '\u8bf4\u660e'));
     setText('onlineHelpAvatarLabel', zh('Avatar image', '\u5934\u50cf\u56fe\u7247'));
@@ -97,6 +120,7 @@
     setText('onlineHelpConfigDesc', zh('Identity shown to customers and the model service group. Repositories are published once for every tenant.', '\u5ba2\u6237\u53ef\u89c1\u7684\u8eab\u4efd\u4fe1\u606f\u548c\u6a21\u578b\u670d\u52a1\u7ec4\u3002\u4ed3\u5e93\u7531\u5168\u5c40\u7ba1\u7406\u5458\u4e3a\u5168\u90e8\u79df\u6237\u53d1\u5e03\u4e00\u6b21\u3002'));
     setText('onlineHelpKnowledgeDesc', zh('Text notes and documents MaClaw Help answers from.', 'MaClaw Help \u56de\u7b54\u65f6\u4f9d\u636e\u7684\u6587\u672c\u4e0e\u6587\u6863\u3002'));
     setText('onlineHelpUploadHint', zh('Formats from the knowledge ingest whitelist, up to 50 MB per file.', '\u652f\u6301\u77e5\u8bc6\u5165\u5e93\u767d\u540d\u5355\u7684\u6587\u6863\u683c\u5f0f\uff0c\u5355\u4e2a\u6587\u4ef6\u6700\u5927 50 MB\u3002'));
+    applyScopeUI();
     renderView();
   }
 
@@ -178,7 +202,7 @@
     // in-flight fetch cannot sync again either -- every repaint during the
     // poll would otherwise re-enable the button mid-clone.
     var syncBtn = $id('onlineHelpSync');
-    if (syncBtn) syncBtn.disabled = !view.enabled || !!view.sync_pending;
+    if (syncBtn) syncBtn.disabled = (isTenantScope() && !view.enabled) || !!view.sync_pending;
     state.painting = false;
     var gate = $id('onlineHelpGateMessage');
     if (gate) {
@@ -186,13 +210,14 @@
       else gate.textContent = String(view.message || '');
     }
     paintValue($id('onlineHelpDescription'), 'description', view.description, forceFields);
+    paintValue($id('onlineHelpGitURL'), 'git_url', view.git_url, forceFields);
+    paintValue($id('onlineHelpGitBranch'), 'git_branch', view.git_branch, forceFields);
+    paintValue($id('onlineHelpDocGitURL'), 'doc_git_url', view.doc_git_url, forceFields);
+    paintValue($id('onlineHelpDocGitBranch'), 'doc_git_branch', view.doc_git_branch, forceFields);
+    setText('onlineHelpGitTokenState', view.git_token_set ? zh('A token is saved.', '\u5df2\u4fdd\u5b58\u4ee4\u724c\u3002') : zh('No token saved. Public repositories clone without one.', '\u8fd8\u6ca1\u6709\u4ee4\u724c\u3002\u516c\u5f00\u4ed3\u5e93\u65e0\u9700\u4ee4\u724c\u5373\u53ef\u514b\u9686\u3002'));
+    setText('onlineHelpDocGitTokenState', view.doc_git_token_set ? zh('A documentation token is saved.', '\u5df2\u4fdd\u5b58\u6587\u6863\u4ed3\u5e93\u4ee4\u724c\u3002') : zh('No documentation token saved.', '\u8fd8\u6ca1\u6709\u6587\u6863\u4ed3\u5e93\u4ee4\u724c\u3002'));
     renderSharedRevision(view);
-    var notice = $id('onlineHelpKnowledgeNotice');
-    if (notice) {
-      notice.textContent = view.knowledge_detached
-        ? zh('The previous help user is gone, so that knowledge did not move. Upload it again.', '\u4e0a\u4e00\u4f4d\u5e2e\u52a9\u7528\u6237\u5df2\u7ecf\u4e0d\u5728\uff0c\u77e5\u8bc6\u4e0d\u4f1a\u8ddf\u8fc7\u6765\u3002\u8bf7\u91cd\u65b0\u4e0a\u4f20\u3002')
-        : '';
-    }
+    renderKnowledgeNotice();
     var status = $id('onlineHelpStatus');
     if (status) {
       var parts = [];
@@ -221,7 +246,7 @@
       // A repaint that still reports an in-flight fetch re-arms the poll when
       // no poll is running (page revisited in the middle of a long clone).
       // The running poller owns completion: it stops itself and toasts.
-      if (view.sync_pending && view.enabled && !onlineHelpSyncPollTimer) startOnlineHelpSyncPoll();
+      if (view.sync_pending && (view.enabled || !isTenantScope()) && !onlineHelpSyncPollTimer) startOnlineHelpSyncPoll();
     }
     renderAvatarPreview();
     renderGroups(force === true || force === 'group');
@@ -296,6 +321,15 @@
   var avatarFileInput = $id('onlineHelpAvatarFile');
   if (avatarFileInput && typeof avatarFileInput.addEventListener === 'function') {
     avatarFileInput.addEventListener('change', function() { global.changeOnlineHelpAvatar(); });
+  }
+
+  function renderKnowledgeNotice() {
+    var notice = $id('onlineHelpKnowledgeNotice');
+    if (!notice) return;
+    var detached = !!(state.view && state.view.knowledge_detached);
+    notice.textContent = detached
+      ? zh('The previous help user is gone, so that knowledge did not move. Upload it again.', '\u4e0a\u4e00\u4f4d\u5e2e\u52a9\u7528\u6237\u5df2\u7ecf\u4e0d\u5728\uff0c\u77e5\u8bc6\u4e0d\u4f1a\u8ddf\u8fc7\u6765\u3002\u8bf7\u91cd\u65b0\u4e0a\u4f20\u3002')
+      : '';
   }
 
   function renderSharedRevision(view) {
@@ -388,7 +422,8 @@
   }
 
   function loadServiceGroups() {
-    return api('/api/admin/llm/services?include_cards=false').then(function(data) {
+    var path = isTenantScope() ? '/api/admin/llm/services?include_cards=false' : '/api/admin/online-help/service-groups';
+    return api(path).then(function(data) {
       state.groups = normalizeGroups(data);
       renderGroups();
     }).catch(function() {
@@ -400,6 +435,11 @@
   function loadKnowledge() {
     return api('/api/admin/online-help/knowledge').then(function(data) {
       state.items = (data && data.items) || [];
+      if (data && typeof data.knowledge_detached === 'boolean') {
+        state.view = state.view || {};
+        state.view.knowledge_detached = data.knowledge_detached;
+        renderKnowledgeNotice();
+      }
       renderKnowledge();
     }).catch(function(err) {
       state.items = [];
@@ -415,11 +455,27 @@
     var avatar = String((state.view && state.view.avatar_data_url) || '').trim();
     if (state.pendingAvatar) avatar = state.pendingAvatar;
     if (state.avatarCleared) avatar = '';
-    return {
+    var payload = {
       description: valueOf('onlineHelpDescription').trim(),
       avatar_data_url: avatar,
       service_group_id: valueOf('onlineHelpServiceGroup').trim() || 'system-free'
     };
+    if (!isTenantScope()) {
+      payload.git_url = valueOf('onlineHelpGitURL').trim();
+      payload.git_branch = valueOf('onlineHelpGitBranch').trim();
+      payload.doc_git_url = valueOf('onlineHelpDocGitURL').trim();
+      payload.doc_git_branch = valueOf('onlineHelpDocGitBranch').trim();
+      var token = valueOf('onlineHelpGitToken').trim();
+      var docToken = valueOf('onlineHelpDocGitToken').trim();
+      if (token) payload.git_token = token;
+      if (docToken) payload.doc_git_token = docToken;
+    }
+    return payload;
+  }
+
+  function clearSavedTokenInputs() {
+    var token = $id('onlineHelpGitToken'); if (token) token.value = '';
+    var docToken = $id('onlineHelpDocGitToken'); if (docToken) docToken.value = '';
   }
 
   global.toggleOnlineHelp = function() {
@@ -445,10 +501,7 @@
       state.avatarCleared = false;
       var file = $id('onlineHelpAvatarFile'); if (file) file.value = '';
       applyView(data, true);
-      var token = $id('onlineHelpGitToken'); if (token) token.value = '';
-      var clear = $id('onlineHelpClearGitToken'); if (clear) clear.checked = false;
-      var docToken = $id('onlineHelpDocGitToken'); if (docToken) docToken.value = '';
-      var docClear = $id('onlineHelpClearDocGitToken'); if (docClear) docClear.checked = false;
+      clearSavedTokenInputs();
       notify(zh('Online help saved.', '\u8054\u673a\u5e2e\u52a9\u5df2\u4fdd\u5b58\u3002'), 'success');
     }).catch(function(err) {
       notify(err && err.message, 'error');
@@ -511,7 +564,19 @@
 
   global.syncOnlineHelp = function() {
     setBusy('onlineHelpSync', true);
-    api('/api/admin/online-help/sync', { method: 'POST', body: '{}' }).then(function(data) {
+    var save = Promise.resolve();
+    if (!isTenantScope()) {
+      save = api('/api/admin/online-help', { method: 'PUT', body: JSON.stringify(savePayload()) }).then(function(data) {
+        state.pendingAvatar = null;
+        state.avatarCleared = false;
+        applyView(data, true);
+        clearSavedTokenInputs();
+        return data;
+      });
+    }
+    save.then(function() {
+      return api('/api/admin/online-help/sync', { method: 'POST', body: '{}' });
+    }).then(function(data) {
       // A fetch that ran and failed is HTTP 200 with ok:false. The status
       // line still reloads; the toast has to use that result or it says the
       // sync succeeded. A sync_pending answer means the fetch is still
@@ -539,8 +604,9 @@
   };
 
   function reloadHelpLibrary() {
-    // The detached-user notice lives on the settings view. A successful
-    // upload clears that flag, so the list and the settings must both reload.
+    // Tenant pages only call the knowledge endpoints; their list response
+    // carries the detached-user notice state too.
+    if (isTenantScope()) return loadKnowledge();
     return Promise.all([loadKnowledge(), loadSettings()]);
   }
 
@@ -582,11 +648,14 @@
 
   global.loadOnlineHelpTab = function() {
     applyText();
-    // Knowledge may retire a mirror that belonged to the previous MaClawSrv.
-    // Settings have to load after that write or the first paint still says
-    // the mirror is published.
+    applyScopeUI();
+    if (isTenantScope()) {
+      return loadKnowledge().catch(function(err) {
+        notify(err && err.message, 'error');
+      });
+    }
     return Promise.all([
-      loadKnowledge().then(function() { return loadSettings(); }),
+      loadSettings(),
       loadServiceGroups()
     ]).catch(function(err) {
       notify(err && err.message, 'error');
@@ -597,7 +666,7 @@
     global.AdminTabRegistry.registerTab({
       id: 'onlinehelp',
       title: function() { return zh('Online help', '\u8054\u673a\u5e2e\u52a9'); },
-      subtitle: function() { return zh('Customer help, knowledge, and the source mirror', '\u5ba2\u670d\u3001\u77e5\u8bc6\u5e93\u4e0e\u6e90\u7801\u955c\u50cf'); },
+      subtitle: function() { return zh('Customer help, knowledge, and the shared source and documentation', '\u5ba2\u670d\u3001\u77e5\u8bc6\u5e93\u4e0e\u5171\u4eab\u6e90\u7801\u6587\u6863'); },
       onOpen: global.loadOnlineHelpTab
     });
     global.AdminTabRegistry.onLanguageChange(applyText);

@@ -27,7 +27,6 @@ const expectedScripts = [
 	'user-referrals-tab.js',
   'system-tab.js',
   'online-help-tab.js',
-  'help-source-tab.js',
   'cloud-agent-quota.js',
   'cloud-workspace-tab.js',
   'bot-tab.js',
@@ -1595,7 +1594,7 @@ assertUserReferralNavigationI18nLifecycle();
 // Legacy modules may still contain pre-existing localized source. Keep the
 // invitation module in the same ASCII-only contract as the other modern admin
 // modules (Chinese copy must be expressed with \u escapes).
-['user-referrals-tab.js', 'MODULES.md', 'validate-admin-modules.js', 'check-admin.ps1', 'cloud-workspace-tab.js', 'cloud-agent-quota.js', 'bot-tab.js', 'desktop-tab.js', 'online-help-tab.js', 'help-source-tab.js'].forEach(assertAscii);
+['user-referrals-tab.js', 'MODULES.md', 'validate-admin-modules.js', 'check-admin.ps1', 'cloud-workspace-tab.js', 'cloud-agent-quota.js', 'bot-tab.js', 'desktop-tab.js', 'online-help-tab.js'].forEach(assertAscii);
 removedLegacyFiles.forEach(assertMissing);
 assertScriptOrder();
 assertHealthHook();

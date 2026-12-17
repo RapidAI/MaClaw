@@ -8219,7 +8219,8 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   部署覆盖）。**以后动 maclawsrv 的写预算，要同步改这个值**，否则换个方向再被砍一次。
 
 - MaClaw Help（`ve_employee_id = maclaw-help`）仍是每个 Hub 租户自己的数字员工
-  （自己的用户、实例、知识库、头像、说明、服务组）。源码和文档在一台
+  （自己的用户、实例、知识库；头像、说明、服务组由全局「联机帮助」配置统一
+  下发）。源码和文档在一台
   MaClawSrv 上只检出一份，锚点是进程启动时 `SetOnlineHelpSharedRoot(DataRoot())`
   写下的 `{DataRoot}/help-shared/`，不是 `Instance.DataDir`，也不是实例
   `RuntimeDir`。布局是 `current.json`、`secrets/`、`git/{source,docs}`、
@@ -8257,15 +8258,18 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   不再排队开下一次 clone。schedule lock 必须空着，让真正的 DELETE 能在
   clone 途中 disarm。拿到锁的那一次先检查 ctx，已取消的请求不再开始新的
   clone。
-- 仓库地址、分支、令牌和立即同步在全局管理员页 `helpsource`
-  （`adminGlobalOnlyTabs`）。某一台 MaClawSrv 还在 `sync_pending` 时，这一页
-  自己再读状态，直到修订或错误落下来；同步按钮在这期间停用。设置键是不带 `tenant:` 前缀的
-  `help_shared_source` / `help_shared_git_token` /
-  `help_shared_doc_git_token`。不要把旧的 `online_help_git_token` 标成全局
-  键。Hub 按 MaClawSrv base URL 去重后每台服务器推一次。租户页 `onlinehelp`
-  留下说明、头像、服务组和本租户知识库，以及只读的共享修订；仓库字段和同步
-  按钮不在这页。停用一个租户只拒绝它的帮助对话，不解除共享调度，也不删
-  `help-shared`。
+- 全局管理员有唯一的 `onlinehelp` 页（不再有独立的 `helpsource` tab）：
+  开关、说明、头像、服务组、源码/文档仓库地址与分支（默认值在这页预填）、
+  令牌和立即同步都在这一页；设置键是不带 `tenant:` 前缀的
+  `online_help_global` / `help_shared_source` / `help_shared_git_token` /
+  `help_shared_doc_git_token`。全局页不展示也不探测 MaClawSrv 连接/服务器
+  列表，那些配置留在各租户自己的系统设置里。Hub 按 MaClawSrv base URL
+  去重后每台服务器推一次；共享同步的 pending 状态记录在
+  `online_help_global_sync_state`，只有同步进行中才向服务器回读状态，
+  普通页面加载不探测 MaClawSrv。租户页 `onlinehelp` 只保留本租户
+  `maclaw-help` 员工的知识库界面（知识列表/添加文本/上传/删除/迁移提示），
+  调用租户域知识库接口。停用一个租户只拒绝它的帮助对话，不解除共享调度，
+  也不删 `help-shared`。
 - 开户、第一次保存 MaClawSrv 地址、以及每小时的对账只挂上这个租户自己的
   帮助员工，不 clone。`GateOnlineHelp` 要求该租户已经有地址和密钥，刚建出来
   的租户经常还没有，缺连接就跳过。MaClawSrv 连不上时租户仍然创建成功。
@@ -8279,8 +8283,8 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   MaClawSrv（doc_* 全空）时不写这些键。保存表单的响应没有实时镜像状态，
   `applyView` 保留上一次读到的文档状态。
 - 管理页脚本改了要同步 bump `index.html` 里对应 `?v=` 的版本号（静态缓存按
-  URL 走）。`help-source-tab.js` 要跟在 `online-help-tab.js` 后面，并写进
-  `validate-admin-modules.js` 的 `expectedScripts`，顺序与 script 标签一致。
+  URL 走）。`online-help-tab.js` 要写进 `validate-admin-modules.js` 的
+  `expectedScripts`，顺序与 script 标签一致。
 
 ## 桌面环境服务：私有电脑注册 + 「需要人工授权」信号（guiapp + hub + corelib/desktop）
 

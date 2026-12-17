@@ -177,6 +177,12 @@ func isOnlineHelpEmployeeID(id string) bool {
 }
 
 func onlineHelpEnabled(ctx context.Context, system store.SystemSettingsRepository) bool {
+	if system == nil {
+		return false
+	}
+	if global, ok := loadOnlineHelpGlobalSettings(ctx, system); ok {
+		return global.Enabled
+	}
 	return loadOnlineHelpSettings(ctx, system).Enabled
 }
 
@@ -1476,20 +1482,25 @@ func GetOnlineHelpKnowledgeHandler(system store.SystemSettingsRepository) http.H
 			writeError(w, http.StatusBadGateway, "MACLAWSRV_REQUEST_FAILED", botmgmt.SrvRejectionMessage(err))
 			return
 		}
+		scoped := veSystemSettingsForRequest(r, system)
+		settings := loadOnlineHelpSettings(r.Context(), scoped)
 		if !recorded {
-			writeJSON(w, http.StatusOK, map[string]any{"items": onlineHelpKnowledgePublic(nil)})
+			writeJSON(w, http.StatusOK, map[string]any{"items": onlineHelpKnowledgePublic(nil), "knowledge_detached": settings.KnowledgeDetached})
 			return
 		}
 		user, ok := onlineHelpKnowledgeUser(w, r, system)
 		if !ok {
 			return
 		}
+		// Provisioning can replace a vanished help user and mark the library
+		// detached; report the refreshed flag with the list response.
+		settings = loadOnlineHelpSettings(r.Context(), scoped)
 		items, err := onlineHelpBotService(system).ListHelpKnowledge(r.Context(), botTenantID(r), user)
 		if err != nil {
 			writeOnlineHelpKnowledgeError(w, err, user.APISecret, user.APIKey)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": onlineHelpKnowledgePublic(items)})
+		writeJSON(w, http.StatusOK, map[string]any{"items": onlineHelpKnowledgePublic(items), "knowledge_detached": settings.KnowledgeDetached})
 	}
 }
 

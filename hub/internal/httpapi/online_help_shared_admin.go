@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	helpSharedSourceKey       = "help_shared_source"
-	helpSharedGitTokenKey     = "help_shared_git_token"
-	helpSharedDocGitTokenKey  = "help_shared_doc_git_token"
+	helpSharedSourceKey      = "help_shared_source"
+	helpSharedGitTokenKey    = "help_shared_git_token"
+	helpSharedDocGitTokenKey = "help_shared_doc_git_token"
 )
 
 type helpSharedSourceSettings struct {
@@ -326,18 +326,53 @@ func distinctHelpServers(ctx context.Context, svc *botmgmt.Service, tenants stor
 // instance when a MaClawSrv connection exists. It does not clone. A missing
 // connection or a server that is down is not an error: opening the account
 // and saving the address must still succeed.
-func AttachOnlineHelpEmployee(ctx context.Context, system store.SystemSettingsRepository, tenantID string) {
+func firstOnlineHelpIssuer(issuers []onlineHelpLLMIssuer) onlineHelpLLMIssuer {
+	for _, issuer := range issuers {
+		if issuer != nil {
+			return issuer
+		}
+	}
+	return nil
+}
+
+func AttachOnlineHelpEmployee(ctx context.Context, system store.SystemSettingsRepository, tenantID string, issuers ...onlineHelpLLMIssuer) {
 	tenantID = strings.TrimSpace(tenantID)
 	if system == nil || tenantID == "" {
 		return
 	}
+	issuer := firstOnlineHelpIssuer(issuers)
 	svc := onlineHelpBotService(system)
-	if err := svc.GateOnlineHelp(ctx, tenantID); err != nil {
-		return
-	}
 	scoped := scopedSystemSettingsForTenant(tenantID, system)
 	settings := loadOnlineHelpSettings(ctx, scoped)
-	if settings.Enabled && strings.TrimSpace(settings.HelpUserID) != "" && strings.TrimSpace(settings.HelpInstanceID) != "" {
+	global, hasGlobal := loadOnlineHelpGlobalSettings(ctx, system)
+	if hasGlobal {
+		settings.Description = global.Description
+		settings.AvatarDataURL = global.AvatarDataURL
+		settings.ServiceGroupID = botmgmt.NormalizeOnlineHelpServiceGroup(global.ServiceGroupID)
+		settings.Enabled = global.Enabled
+		settings.touch(onlineHelpTouchDescription | onlineHelpTouchAvatar | onlineHelpTouchServiceGroup | onlineHelpTouchEnabled)
+	}
+	hasIdentity := strings.TrimSpace(settings.HelpUserID) != "" && strings.TrimSpace(settings.HelpInstanceID) != ""
+	if hasIdentity && (settings.Enabled || hasGlobal) {
+		// A tenant whose employee already exists needs no probe; persist any
+		// identity fields copied from the global settings. Only repair a
+		// missing LLM binding when global help is on.
+		if hasGlobal && settings.dirty != 0 {
+			_ = saveOnlineHelpSettings(ctx, scoped, &settings)
+		}
+		if hasGlobal && global.Enabled && issuer != nil {
+			cred := loadOnlineHelpCredential(ctx, scoped)
+			llm := loadOnlineHelpLLMCredential(ctx, scoped)
+			if llm.KeyID == "" || !sameOnlineHelpLLMGroup(llm.ServiceGroupID, settings.ServiceGroupID) {
+				user := botmgmt.HelpUserResult{UserID: settings.HelpUserID, APIKey: cred.APIKey, APISecret: cred.APISecret}
+				if err := bindOnlineHelpLLM(ctx, svc, scoped, tenantID, user, settings.ServiceGroupID, issuer); err != nil {
+					log.Printf("[online-help] attach llm bind failed hub_tenant_id=%s group=%s", tenantID, settings.ServiceGroupID)
+				}
+			}
+		}
+		return
+	}
+	if err := svc.GateOnlineHelp(ctx, tenantID); err != nil {
 		return
 	}
 	cred := loadOnlineHelpCredential(ctx, scoped)
@@ -365,8 +400,19 @@ func AttachOnlineHelpEmployee(ctx context.Context, system store.SystemSettingsRe
 	}
 	settings.HelpInstanceID = instance.ID
 	settings.touch(onlineHelpTouchHelpInstance)
-	settings.Enabled = true
-	settings.touch(onlineHelpTouchEnabled)
+	if !hasGlobal {
+		settings.Enabled = true
+		settings.touch(onlineHelpTouchEnabled)
+	}
+	if hasGlobal && global.Enabled && issuer != nil {
+		if err := bindOnlineHelpLLM(ctx, svc, scoped, tenantID, user, settings.ServiceGroupID, issuer); err != nil {
+			log.Printf("[online-help] attach llm bind failed hub_tenant_id=%s group=%s", tenantID, settings.ServiceGroupID)
+			if strings.TrimSpace(settings.LastError) == "" {
+				settings.LastError = onlineHelpLLMApplyError
+				settings.touch(onlineHelpTouchLastError)
+			}
+		}
+	}
 	if err := saveOnlineHelpSettings(ctx, scoped, &settings); err != nil {
 		log.Printf("[online-help] attach save failed hub_tenant_id=%s", tenantID)
 		return
@@ -378,7 +424,7 @@ func AttachOnlineHelpEmployee(ctx context.Context, system store.SystemSettingsRe
 
 // ReconcileOnlineHelpEmployees attaches MaClaw Help for every tenant that
 // already has a MaClawSrv connection and does not yet have the employee.
-func ReconcileOnlineHelpEmployees(ctx context.Context, system store.SystemSettingsRepository, tenants store.TenantRepository) {
+func ReconcileOnlineHelpEmployees(ctx context.Context, system store.SystemSettingsRepository, tenants store.TenantRepository, issuers ...onlineHelpLLMIssuer) {
 	if system == nil || tenants == nil {
 		return
 	}
@@ -391,22 +437,23 @@ func ReconcileOnlineHelpEmployees(ctx context.Context, system store.SystemSettin
 		if tenant == nil {
 			continue
 		}
-		AttachOnlineHelpEmployee(ctx, system, tenant.ID)
+		AttachOnlineHelpEmployee(ctx, system, tenant.ID, issuers...)
 	}
 }
 
 // StartOnlineHelpReconcileLoop retries attach for tenants that gained a
 // connection before the employee existed. It does not clone.
-func StartOnlineHelpReconcileLoop(system store.SystemSettingsRepository, tenants store.TenantRepository) {
+func StartOnlineHelpReconcileLoop(system store.SystemSettingsRepository, tenants store.TenantRepository, issuers ...onlineHelpLLMIssuer) {
 	if system == nil || tenants == nil {
 		return
 	}
+	issuer := firstOnlineHelpIssuer(issuers)
 	go func() {
-		ReconcileOnlineHelpEmployees(context.Background(), system, tenants)
+		ReconcileOnlineHelpEmployees(context.Background(), system, tenants, issuer)
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
 		for range ticker.C {
-			ReconcileOnlineHelpEmployees(context.Background(), system, tenants)
+			ReconcileOnlineHelpEmployees(context.Background(), system, tenants, issuer)
 		}
 	}()
 }

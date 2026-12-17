@@ -1059,12 +1059,9 @@ button{white-space:nowrap}
 #tab-onlinehelp .oh-knowledge-meta{font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #tab-onlinehelp .oh-delete{flex:0 0 auto;height:30px;min-height:30px;padding:0 10px;font-size:12px}
 #tab-onlinehelp .oh-empty{padding:24px 14px;border:1px dashed #cbd5e1;border-radius:10px;background:#f8fafc;color:#64748b;font-size:12.5px;line-height:1.55;text-align:center}
+#tab-onlinehelp[data-scope="global"] .oh-grid{grid-template-columns:minmax(0,1fr)}
+#tab-onlinehelp[data-scope="tenant"] .oh-grid{grid-template-columns:minmax(0,1fr)}
+#tab-onlinehelp [hidden]{display:none!important}
 @media (max-width:1100px){#tab-onlinehelp .oh-grid{grid-template-columns:1fr}}
 @media (max-width:680px){#tab-onlinehelp .oh-field-grid{grid-template-columns:1fr}#tab-onlinehelp .oh-runtime-row{align-items:flex-start;flex-direction:column}}
-#tab-helpsource .oh-field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 12px}
-#tab-helpsource .oh-span2{grid-column:1 / -1}
-#tab-helpsource .oh-field-grid label{margin-bottom:5px;font-size:11px}
-#tab-helpsource .oh-field-grid .hint{padding:8px 10px;font-size:11px;line-height:1.5;border-radius:8px;margin-top:6px}
-#tab-helpsource input{height:36px;font-size:13px}
-@media (max-width:680px){#tab-helpsource .oh-field-grid{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:reduce){#tab-onlinehelp .oh-knowledge-item,#tab-onlinehelp .oh-switch-row input[type="checkbox"]{transition:none}}

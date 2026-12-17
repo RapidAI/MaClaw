@@ -66,6 +66,12 @@ func saveOnlineHelpLLMCredential(ctx context.Context, system store.SystemSetting
 // newOnlineHelpLLMIssuer binds MaClaw Help to a service-group API key. That
 // key forces the group, including groups other than system-free. Usage is
 // filed on the tenant sys_user, which is the system-free account.
+// NewOnlineHelpLLMIssuer builds the service-group key issuer used by the
+// background attach/reconcile path at startup.
+func NewOnlineHelpLLMIssuer(identity *auth.IdentityService, centerSvc *center.Service, system store.SystemSettingsRepository) onlineHelpLLMIssuer {
+	return newOnlineHelpLLMIssuer(identity, centerSvc, system)
+}
+
 func newOnlineHelpLLMIssuer(identity *auth.IdentityService, centerSvc *center.Service, system store.SystemSettingsRepository) onlineHelpLLMIssuer {
 	if identity == nil {
 		return nil

@@ -549,10 +549,10 @@ func NewRouterWithReadDB(
 		}
 		return &im.OwnerRoute{
 			Config: &im.HubLLMConfig{
-				Enabled:   true,
-				APIURL:    route.URL,
-				APIKey:    route.Key,
-				Model:     route.Model,
+				Enabled:  true,
+				APIURL:   route.URL,
+				APIKey:   route.Key,
+				Model:    route.Model,
 				Protocol: route.Protocol,
 				WireAPI:  route.WireAPI,
 			},
@@ -580,12 +580,12 @@ func NewRouterWithReadDB(
 			}
 			out.Routes[role] = &im.OwnerRoute{
 				Config: &im.HubLLMConfig{
-					Enabled:   true,
-					APIURL:    route.URL,
-					APIKey:    route.Key,
-					Model:     route.Model,
-					Protocol:  route.Protocol,
-					WireAPI:   route.WireAPI,
+					Enabled:  true,
+					APIURL:   route.URL,
+					APIKey:   route.Key,
+					Model:    route.Model,
+					Protocol: route.Protocol,
+					WireAPI:  route.WireAPI,
 				},
 				Official:          route.Official,
 				CredentialMissing: route.CredentialMissing,
@@ -594,7 +594,7 @@ func NewRouterWithReadDB(
 		return out
 	})
 	mux.HandleFunc("GET /api/admin/bots/settings", requireTenantAdmin(GetBotSettingsAdminHandler(botSvc)))
-	mux.HandleFunc("PUT /api/admin/bots/settings", requireTenantAdmin(PutBotSettingsAdminHandler(botSvc, adminAudit)))
+	mux.HandleFunc("PUT /api/admin/bots/settings", requireTenantAdmin(PutBotSettingsAdminHandler(botSvc, adminAudit, helpLLM)))
 	mux.HandleFunc("PATCH /api/admin/bots/settings", requireTenantAdmin(PatchBotSettingsAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("PUT /api/admin/bots/llm", requireTenantAdmin(PutBotLLMSettingsAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("POST /api/admin/bots/llm/models", requireTenantAdmin(PostBotLLMModelsAdminHandler(botSvc)))
@@ -618,11 +618,37 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("GET /api/admin/help-source", requireGlobalAdmin(GetHelpSharedSourceHandler(system, tenantRepo)))
 	mux.HandleFunc("PUT /api/admin/help-source", requireGlobalAdmin(PutHelpSharedSourceHandler(system, tenantRepo)))
 	mux.HandleFunc("POST /api/admin/help-source/sync", requireGlobalAdmin(PostHelpSharedSourceSyncHandler(system, tenantRepo)))
-	mux.HandleFunc("GET /api/admin/online-help", requireTenantAdmin(GetOnlineHelpAdminHandler(system)))
-	mux.HandleFunc("PUT /api/admin/online-help", requireTenantAdmin(PutOnlineHelpAdminHandler(system, deviceSvc, helpLLM)))
-	mux.HandleFunc("POST /api/admin/online-help/enable", requireTenantAdmin(PostOnlineHelpEnableHandler(system, deviceSvc, helpLLM)))
-	mux.HandleFunc("POST /api/admin/online-help/disable", requireTenantAdmin(PostOnlineHelpDisableHandler(system, deviceSvc)))
-	mux.HandleFunc("POST /api/admin/online-help/sync", requireTenantAdmin(PostOnlineHelpSyncHandler(system, helpLLM)))
+	// Online help has one tab in both scopes: the global admin configures the
+	// shared employee identity and source/docs mirrors; each tenant keeps its
+	// own knowledge library.
+	onlineHelpAdminDispatch := func(global, tenant http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			admin := AdminFromContext(r.Context())
+			if admin == nil {
+				writeError(w, http.StatusUnauthorized, "ADMIN_UNAUTHORIZED", "Admin authorization required")
+				return
+			}
+			if adminHasTenantScope(admin) {
+				if query := strings.TrimSpace(r.URL.Query().Get("tenant_id")); query != "" && query != AdminTenantID(r.Context()) {
+					writeError(w, http.StatusForbidden, "TENANT_FORBIDDEN", "Tenant access denied")
+					return
+				}
+				tenant(w, r)
+				return
+			}
+			if !IsGlobalAdmin(r.Context()) || strings.TrimSpace(r.URL.Query().Get("tenant_id")) != "" {
+				writeError(w, http.StatusForbidden, "GLOBAL_ADMIN_REQUIRED", "Global admin authorization required")
+				return
+			}
+			global(w, r)
+		}
+	}
+	mux.HandleFunc("GET /api/admin/online-help", requireAdmin(onlineHelpAdminDispatch(GetOnlineHelpGlobalAdminHandler(system, tenantRepo), GetOnlineHelpAdminHandler(system))))
+	mux.HandleFunc("PUT /api/admin/online-help", requireAdmin(onlineHelpAdminDispatch(PutOnlineHelpGlobalAdminHandler(system, tenantRepo, deviceSvc, helpLLM), PutOnlineHelpAdminHandler(system, deviceSvc, helpLLM))))
+	mux.HandleFunc("POST /api/admin/online-help/enable", requireAdmin(onlineHelpAdminDispatch(PostOnlineHelpGlobalEnableHandler(system, tenantRepo, deviceSvc, helpLLM), PostOnlineHelpEnableHandler(system, deviceSvc, helpLLM))))
+	mux.HandleFunc("POST /api/admin/online-help/disable", requireAdmin(onlineHelpAdminDispatch(PostOnlineHelpGlobalDisableHandler(system, tenantRepo), PostOnlineHelpDisableHandler(system, deviceSvc))))
+	mux.HandleFunc("POST /api/admin/online-help/sync", requireAdmin(onlineHelpAdminDispatch(PostOnlineHelpGlobalSyncHandler(system, tenantRepo), PostOnlineHelpSyncHandler(system, helpLLM))))
+	mux.HandleFunc("GET /api/admin/online-help/service-groups", requireGlobalAdmin(GetOnlineHelpGlobalServiceGroupsHandler(system, tenantRepo)))
 	mux.HandleFunc("GET /api/admin/online-help/knowledge", requireTenantAdmin(GetOnlineHelpKnowledgeHandler(system)))
 	mux.HandleFunc("POST /api/admin/online-help/knowledge", requireTenantAdmin(PostOnlineHelpKnowledgeHandler(system)))
 	mux.HandleFunc("DELETE /api/admin/online-help/knowledge/{id}", requireTenantAdmin(DeleteOnlineHelpKnowledgeHandler(system)))

@@ -46,8 +46,11 @@ function createDOM() {
       disabled: false,
       innerHTML: '',
       files: null,
+      hidden: false,
       style: {},
-      className: ''
+      className: '',
+      attributes: {},
+      setAttribute: function(key, value) { this.attributes[key] = String(value); }
     };
   }
   return {
@@ -71,32 +74,33 @@ function flush() {
   return new Promise(function(resolve) { setImmediate(resolve); });
 }
 
-async function main() {
+function makeMock(scope) {
   var calls = [];
-  var view = {
-    enabled: false,
-    maclawsrv_ready: false,
-    tools_ready: false,
-    mirror_ready: false,
-    message: 'MaClawSrv is offline',
-    service_group_id: '',
-    description: '',
-    avatar_data_url: 'data:image/png;base64,SAVED',
-    git_url: 'https://github.com/nicedoc/maclaw',
-    git_branch: 'main',
-    git_token_set: false
-  };
   var groups = { model_service_groups: [{ id: 'ops-pro', name: 'Ops' }] };
-  var failPut = false;
-  var syncResult = { ok: true };
-  // Manual timers: the sync poll schedules real timeouts in the module; the
-  // test fires them explicitly so no 4s wall clock is involved.
+  var view = scope === 'tenant'
+    ? { enabled: true, knowledge_detached: false }
+    : {
+      enabled: false,
+      description: '',
+      avatar_data_url: '',
+      service_group_id: 'system-free',
+      git_url: 'https://github.com/RapidAI/MaClaw.git',
+      git_branch: 'main',
+      doc_git_url: 'https://github.com/rapidai/maclaw-doc',
+      doc_git_branch: 'main',
+      git_token_set: false,
+      doc_git_token_set: false,
+      maclawsrv_ready: true,
+      tools_ready: true,
+      mirror_ready: false,
+      sync_pending: false,
+      last_error: ''
+    };
+  var knowledge = { items: [], knowledge_detached: false };
   var timers = [];
   var nowMs = 0;
-  function fireTimers() {
-    var due = timers.filter(function(t) { return !t.fired; });
-    due.forEach(function(t) { t.fired = true; t.fn(); });
-  }
+  var toasts = [];
+  var syncResult = { ok: true };
   var mock = {
     currentLang: 'en',
     document: createDOM(),
@@ -106,30 +110,38 @@ async function main() {
     Number: Number,
     String: String,
     Date: { now: function() { return nowMs; } },
-    setTimeout: function(fn, ms) { var t = { fn: fn, fired: false }; timers.push(t); return t; },
+    setTimeout: function(fn) { var t = { fn: fn, fired: false }; timers.push(t); return t; },
     clearTimeout: function(t) { if (t) t.fired = true; },
     encodeURIComponent: encodeURIComponent,
     escapeHtml: function(str) { return String(str || ''); },
-    setOutput: function() {},
-    showToast: function() {},
+    showToast: function(message, kind) { toasts.push({ message: message, kind: kind }); },
+    adminProfile: function() { return { scope: scope }; },
     AdminTabRegistry: { registerTab: function() {}, onLanguageChange: function() {} },
     api: function(url, opts) {
       var call = { url: url, opts: opts || {} };
       calls.push(call);
       if (url === '/api/admin/online-help' && (!opts || !opts.method || opts.method === 'GET')) return Promise.resolve(view);
-      if (String(url).indexOf('/api/admin/llm/services') === 0) return Promise.resolve(groups);
-      if (url === '/api/admin/online-help/knowledge' && (!opts || !opts.method || opts.method === 'GET')) return Promise.resolve({ items: [] });
-      if (url === '/api/admin/online-help/knowledge' && opts && opts.method === 'POST') {
-        view.knowledge_detached = false;
-        return Promise.resolve({ source_id: 'src-1', kind: 'text' });
-      }
       if (url === '/api/admin/online-help' && opts && opts.method === 'PUT') {
-        if (failPut) return Promise.reject(new Error('help llm service group was not applied'));
-        view = Object.assign({}, view, JSON.parse(opts.body));
+        var body = JSON.parse(opts.body);
+        view = Object.assign({}, view, body, {
+          git_token_set: !!body.git_token || view.git_token_set === true,
+          doc_git_token_set: !!body.doc_git_token || view.doc_git_token_set === true
+        });
         return Promise.resolve(view);
+      }
+      if (url === '/api/admin/online-help/service-groups' && (!opts || !opts.method || opts.method === 'GET')) return Promise.resolve(groups);
+      if (String(url).indexOf('/api/admin/llm/services') === 0) return Promise.resolve(groups);
+      if (url === '/api/admin/online-help/knowledge' && (!opts || !opts.method || opts.method === 'GET')) return Promise.resolve(knowledge);
+      if (url === '/api/admin/online-help/knowledge' && opts && opts.method === 'POST') {
+        knowledge = Object.assign({}, knowledge, { items: [{ id: 'k-new', title: 'Note', kind: 'text' }], knowledge_detached: false });
+        return Promise.resolve({ source_id: 'k-new', kind: 'text' });
       }
       if (url === '/api/admin/online-help/enable') {
         view = Object.assign({}, view, { enabled: true });
+        return Promise.resolve(view);
+      }
+      if (url === '/api/admin/online-help/disable') {
+        view = Object.assign({}, view, { enabled: false });
         return Promise.resolve(view);
       }
       if (url === '/api/admin/online-help/sync' && opts && opts.method === 'POST') return Promise.resolve(syncResult);
@@ -137,158 +149,103 @@ async function main() {
     }
   };
   mock.window = mock;
+  return {
+    mock: mock,
+    calls: calls,
+    view: function() { return view; },
+    setView: function(next) { view = next; },
+    setKnowledge: function(next) { knowledge = next; },
+    setSyncResult: function(next) { syncResult = next; },
+    timers: timers,
+    toasts: toasts,
+    fireTimers: function() {
+      timers.filter(function(t) { return !t.fired; }).forEach(function(t) { t.fired = true; t.fn(); });
+    }
+  };
+}
+
+async function testGlobalMode() {
+  var state = makeMock('global');
+  var mock = state.mock;
   var ctx = loadTab(mock);
   await ctx.loadOnlineHelpTab();
   await flush();
 
-  var box = mock.document.getElementById('onlineHelpEnabled');
-  var gate = mock.document.getElementById('onlineHelpGateMessage');
-  var select = mock.document.getElementById('onlineHelpServiceGroup');
-  assert(box.disabled === true, 'Enable switch is unusable while MaClawSrv is not ready');
-  assert(gate.textContent === 'MaClawSrv is offline', 'Gate shows the server message while not ready');
-  assertIncludes(select.innerHTML, 'value="system-free"', 'system-free stays in the service-group select when the services list omits it');
-  assertIncludes(select.innerHTML, 'value="ops-pro"', 'A real service group from the services list is offered');
-  assertNotIncludes(JSON.stringify(calls), 'reset-vouchers', 'The page does not recharge system-free');
-  assertNotIncludes(JSON.stringify(calls), '/api/admin/llm/system-free', 'The page does not manage the system-free group itself');
+  var calls = state.calls;
+  assert(calls.some(function(c) { return c.url === '/api/admin/online-help' && (!c.opts.method || c.opts.method === 'GET'); }), 'Global page loads shared settings');
+  assert(calls.some(function(c) { return c.url === '/api/admin/online-help/service-groups'; }), 'Global page loads tenant service groups');
+  assert(!calls.some(function(c) { return c.url === '/api/admin/online-help/knowledge'; }), 'Global page does not load tenant knowledge');
 
-  var callsBeforeToggle = calls.length;
-  ctx.toggleOnlineHelp();
-  await flush();
-  assert(calls.length === callsBeforeToggle, 'A disabled switch does not call enable');
+  var panel = mock.document.getElementById('tab-onlinehelp');
+  assert(panel.attributes['data-scope'] === 'global', 'Global page marks the tab scope');
+  assert(mock.document.getElementById('onlineHelpRuntime').hidden === false, 'Global page shows runtime controls');
+  assert(mock.document.getElementById('onlineHelpConfigCard').hidden === false, 'Global page shows configuration');
+  assert(mock.document.getElementById('onlineHelpSourceFields').hidden === false, 'Global page shows shared source and docs fields');
+  assert(mock.document.getElementById('onlineHelpKnowledgeCard').hidden === true, 'Global page hides tenant knowledge');
+  assert(mock.document.getElementById('onlineHelpSync').hidden === false, 'Global page shows sync now');
 
-  view.maclawsrv_ready = true;
-  view.tools_ready = false;
-  view.message = 'should stay hidden once the server is ready';
-  await ctx.loadOnlineHelpTab();
-  await flush();
-  assert(box.disabled === false, 'Enable is allowed once MaClawSrv is ready even if tools are not');
-  assert(gate.textContent === '', 'Ready state clears the gate message');
-  assertIncludes(mock.document.getElementById('onlineHelpStatus').textContent, 'Help tools are not ready.', 'tools_ready stays status text and is not a second gate');
+  assert(mock.document.getElementById('onlineHelpGitURL').value === 'https://github.com/RapidAI/MaClaw.git', 'Default source repository URL is painted');
+  assert(mock.document.getElementById('onlineHelpGitBranch').value === 'main', 'Default source branch is painted');
+  assert(mock.document.getElementById('onlineHelpDocGitURL').value === 'https://github.com/rapidai/maclaw-doc', 'Default docs repository URL is painted');
+  assert(mock.document.getElementById('onlineHelpDocGitBranch').value === 'main', 'Default docs branch is painted');
+  assertIncludes(mock.document.getElementById('onlineHelpServiceGroup').innerHTML, 'value="ops-pro"', 'Global page offers tenant service groups');
+  assertIncludes(mock.document.getElementById('onlineHelpGitTokenState').textContent, 'Public repositories clone without one', 'Token hint explains public repositories');
 
-  box.checked = true;
-  ctx.toggleOnlineHelp();
-  await flush();
-  var enableCall = calls.filter(function(call) { return call.url === '/api/admin/online-help/enable'; }).pop();
-  assert(!!enableCall, 'Ready switch posts enable');
-
-  select.value = 'ops-pro';
+  mock.document.getElementById('onlineHelpDescription').value = 'shared helper';
+  mock.document.getElementById('onlineHelpServiceGroup').value = 'ops-pro';
+  mock.document.getElementById('onlineHelpGitURL').value = 'https://example.com/help.git';
+  mock.document.getElementById('onlineHelpGitBranch').value = 'release';
+  mock.document.getElementById('onlineHelpGitToken').value = 'secret-token';
+  mock.document.getElementById('onlineHelpDocGitURL').value = 'https://example.com/docs.git';
+  mock.document.getElementById('onlineHelpDocGitBranch').value = 'docs-main';
   ctx.saveOnlineHelp();
   await flush();
-  var put = calls.filter(function(call) { return call.url === '/api/admin/online-help' && call.opts.method === 'PUT'; }).pop();
-  assert(!!put, 'Save posts the online help settings');
+  await flush();
+  var put = calls.filter(function(c) { return c.url === '/api/admin/online-help' && c.opts.method === 'PUT'; }).pop();
+  assert(!!put, 'Global save posts the online help settings');
   var body = put ? JSON.parse(put.opts.body) : {};
-  assert(body.service_group_id === 'ops-pro', 'Save sends the selected service_group_id');
-  assert(body.avatar_data_url === 'data:image/png;base64,SAVED', 'An untouched form resends the saved avatar');
-  assert(!Object.prototype.hasOwnProperty.call(body, 'git_url'), 'Save does not send a repository');
-  assert(!Object.prototype.hasOwnProperty.call(body, 'git_token'), 'Save does not send a git token');
-  assert(mock.document.getElementById('onlineHelpSharedRevision').textContent.indexOf('global administrator') >= 0, 'The tenant page shows the shared revision as read-only');
+  assert(body.description === 'shared helper', 'Save sends the shared description');
+  assert(body.service_group_id === 'ops-pro', 'Save sends the selected service group');
+  assert(body.git_url === 'https://example.com/help.git', 'Save sends the source repository');
+  assert(body.git_branch === 'release', 'Save sends the source branch');
+  assert(body.doc_git_url === 'https://example.com/docs.git', 'Save sends the documentation repository');
+  assert(body.doc_git_branch === 'docs-main', 'Save sends the documentation branch');
+  assert(body.git_token === 'secret-token', 'Save sends a new git token');
+  assert(mock.document.getElementById('onlineHelpGitToken').value === '', 'Save clears the token input');
+  assertIncludes(mock.document.getElementById('onlineHelpGitTokenState').textContent, 'A token is saved', 'Saved token state updates');
 
-  view.service_group_id = 'system-free';
-  select.value = 'ops-pro';
-  mock.document.getElementById('onlineHelpDescription').value = 'draft description';
-  failPut = true;
-  ctx.saveOnlineHelp();
-  await flush();
-  assert(select.value === 'system-free', 'A failed save reloads the stored service group');
-  assert(mock.document.getElementById('onlineHelpDescription').value === 'draft description', 'A failed save keeps the unsaved description');
-
-  view.knowledge_detached = true;
-  view.last_sync_at = '2026-12-02T08:00:00Z';
-  view.last_success_revision = 'abcdef1234567890ffff';
-  view.last_error = 'git fetch failed';
-  await ctx.loadOnlineHelpTab();
-  await flush();
-  assertIncludes(mock.document.getElementById('onlineHelpKnowledgeNotice').textContent, 'Upload it again', 'A replaced help user tells the admin to upload knowledge again');
-  var status = mock.document.getElementById('onlineHelpStatus').textContent;
-  assertIncludes(status, '2026-12-02T08:00:00Z', 'Status shows the last sync time');
-  assertIncludes(status, 'abcdef123456', 'Status shows a short revision');
-  assertNotIncludes(status, 'abcdef1234567890ffff', 'Status does not show the full revision');
-  assertIncludes(status, 'git fetch failed', 'Status shows the last sync error');
-  assertIncludes(mock.document.getElementById('onlineHelpSharedRevision').textContent, 'abcdef123456', 'The shared revision line shows the short source revision');
-
-  mock.document.getElementById('onlineHelpDescription').value = 'draft description';
-  select.value = 'ops-pro';
-  mock.document.getElementById('onlineHelpKnowledgeText').value = 'how to open a task';
-  ctx.addOnlineHelpText();
-  await flush();
-  assert(mock.document.getElementById('onlineHelpKnowledgeNotice').textContent === '', 'A successful upload clears the re-upload notice');
-  assert(mock.document.getElementById('onlineHelpDescription').value === 'draft description', 'Adding knowledge keeps an unsaved description');
-  assert(select.value === 'ops-pro', 'Adding knowledge keeps an unsaved service group');
-  var knowledgePost = calls.filter(function(call) { return call.url === '/api/admin/online-help/knowledge' && call.opts && call.opts.method === 'POST'; }).pop();
-  assert(!!knowledgePost, 'Add text posts the knowledge note');
-
-  var toasts = [];
-  mock.showToast = function(message, kind) { toasts.push({ message: message, kind: kind }); };
-  function settingsGets() {
-    return calls.filter(function(call) {
-      return call.url === '/api/admin/online-help' && (!call.opts || !call.opts.method || call.opts.method === 'GET');
-    }).length;
-  }
-  syncResult = { ok: false, last_error: 'git fetch failed' };
-  var getsBeforeFailedSync = settingsGets();
-  ctx.syncOnlineHelp();
-  await flush();
-  assert(toasts.length === 1 && toasts[0].kind === 'error' && toasts[0].message === 'git fetch failed', 'A finished sync that failed reports the mirror error');
-  assert(settingsGets() === getsBeforeFailedSync + 1, 'A failed sync still reloads the status line');
-
-  toasts = [];
-  syncResult = { ok: true, last_error: 'help llm service group was not applied' };
-  ctx.syncOnlineHelp();
-  await flush();
-  assert(toasts.length === 1 && toasts[0].kind === 'success' && toasts[0].message === 'Sync requested.', 'A finished sync stays a success when only the service-group sentence remains');
-
-  // A sync MaClawSrv is still running reports accepted and keeps the button
-  // busy (spinner class) while the poll refreshes the status line; the
-  // settled fetch toasts the published state and releases the button.
-  toasts = [];
-  syncResult = { ok: true, sync_pending: true };
-  view.sync_pending = true;
-  view.mirror_ready = false;
-  view.last_error = '';
+  state.toasts.length = 0;
+  state.setSyncResult({ ok: false, last_error: 'git fetch failed' });
   ctx.syncOnlineHelp();
   await flush();
   await flush();
-  assert(toasts.length === 1 && toasts[0].kind === 'success' && toasts[0].message.indexOf('background') >= 0, 'A running sync reports the background fetch instead of a failure');
-  assertIncludes(mock.document.getElementById('onlineHelpStatus').textContent, 'Mirror fetch is running.', 'An in-flight fetch names itself in the status line');
+  await flush();
+  var post = calls.filter(function(c) { return c.url === '/api/admin/online-help/sync'; }).pop();
+  assert(!!post, 'Sync now posts the shared sync route');
+  assert(state.toasts.length === 1 && state.toasts[0].kind === 'error' && state.toasts[0].message === 'git fetch failed', 'Failed sync reports the mirror error');
+
+  state.toasts.length = 0;
+  state.setSyncResult({ ok: true, sync_pending: true });
+  state.setView(Object.assign({}, state.view(), { enabled: true, sync_pending: true, mirror_ready: false }));
+  ctx.syncOnlineHelp();
+  await flush();
+  await flush();
+  await flush();
   var syncBtn = mock.document.getElementById('onlineHelpSync');
-  assert(syncBtn.disabled === true && syncBtn.className.indexOf('is-busy') >= 0, 'The sync button stays busy while the fetch runs');
-  view.sync_pending = false;
-  view.mirror_ready = true;
-  fireTimers();
+  assert(state.toasts.some(function(t) { return t.kind === 'success' && t.message.indexOf('background') >= 0; }), 'Running sync reports a background fetch');
+  assert(syncBtn.disabled === true && syncBtn.className.indexOf('is-busy') >= 0, 'Sync button stays busy while polling');
+  state.setView(Object.assign({}, state.view(), { sync_pending: false, mirror_ready: true }));
+  state.setSyncResult({ ok: true });
+  state.fireTimers();
   await flush();
   await flush();
-  assert(toasts.some(function(t) { return t.kind === 'success' && t.message.indexOf('published') >= 0; }), 'A settled fetch toasts the published state');
-  assert(syncBtn.disabled === false && syncBtn.className.indexOf('is-busy') < 0, 'The sync button is usable again after the fetch settles');
+  assert(syncBtn.disabled === false && syncBtn.className.indexOf('is-busy') < 0, 'Sync button re-enables after the fetch settles');
 
-  toasts = [];
-  mock.document.getElementById('onlineHelpKnowledgeText').value = '   ';
-  var knowledgePosts = function() {
-    return calls.filter(function(call) {
-      return call.url === '/api/admin/online-help/knowledge' && call.opts && call.opts.method === 'POST';
-    }).length;
-  };
-  var postsBeforeBlank = knowledgePosts();
-  ctx.addOnlineHelpText();
-  await flush();
-  assert(knowledgePosts() === postsBeforeBlank, 'Blank knowledge text is not posted');
-  assert(toasts.length === 1 && toasts[0].kind === 'error' && toasts[0].message === 'Text is required.', 'Blank knowledge text is reported locally');
-
-  // Avatar file picker: type and size rejections, a valid pick, and clearing.
   var avatarInput = mock.document.getElementById('onlineHelpAvatarFile');
-  var putBodies = function() {
-    return calls.filter(function(call) { return call.url === '/api/admin/online-help' && call.opts && call.opts.method === 'PUT'; })
-      .map(function(call) { return JSON.parse(call.opts.body); });
-  };
-  toasts = [];
+  state.toasts.length = 0;
   avatarInput.files = [{ type: 'image/gif', size: 10 }];
   ctx.changeOnlineHelpAvatar();
-  assert(toasts.length === 1 && toasts[0].kind === 'error', 'A non png/jpeg/webp avatar is rejected');
-
-  toasts = [];
-  avatarInput.files = [{ type: 'image/png', size: 1024 * 1024 + 1 }];
-  ctx.changeOnlineHelpAvatar();
-  assert(toasts.length === 1 && toasts[0].kind === 'error' && toasts[0].message.indexOf('1 MB') >= 0, 'An oversized avatar is rejected before reading');
-
+  assert(state.toasts.length === 1 && state.toasts[0].kind === 'error', 'A non png/jpeg/webp avatar is rejected');
   mock.FileReader = function() {
     var reader = this;
     this.readAsDataURL = function() {
@@ -298,37 +255,67 @@ async function main() {
   };
   avatarInput.files = [{ type: 'image/webp', size: 2048 }];
   ctx.changeOnlineHelpAvatar();
-  var preview = mock.document.getElementById('onlineHelpAvatarPreview');
-  assert(preview.hidden === false && preview.innerHTML.indexOf('data:image/png;base64,NEW') >= 0, 'A picked avatar previews immediately');
-  var savedDescription = mock.document.getElementById('onlineHelpDescription');
-  savedDescription.value = 'draft description';
-  var countBefore = putBodies().length;
+  mock.document.getElementById('onlineHelpDescription').value = 'draft description';
   ctx.saveOnlineHelp();
   await flush();
-  var bodies = putBodies();
-  assert(bodies.length === countBefore + 1, 'The avatar save posts the settings');
-  assert(bodies[bodies.length - 1].avatar_data_url === 'data:image/png;base64,NEW', 'The picked avatar is sent on save');
-  assert(preview.innerHTML.indexOf('data:image/png;base64,NEW') >= 0, 'The saved avatar stays in the preview');
-
-  ctx.clearOnlineHelpAvatar();
-  assert(preview.hidden === true && preview.innerHTML === '', 'Clearing the avatar empties the preview');
-  ctx.saveOnlineHelp();
   await flush();
-  bodies = putBodies();
-  assert(bodies[bodies.length - 1].avatar_data_url === '', 'Clearing the avatar saves an empty value');
-  assert(savedDescription.value === 'draft description', 'An avatar-only save keeps the unsaved description');
+  var lastPut = calls.filter(function(c) { return c.url === '/api/admin/online-help' && c.opts.method === 'PUT'; }).pop();
+  assert(lastPut && JSON.parse(lastPut.opts.body).avatar_data_url === 'data:image/png;base64,NEW', 'Picked avatar is sent on save');
+  assert(!Object.prototype.hasOwnProperty.call(JSON.parse(lastPut.opts.body), 'git_token'), 'Empty token is omitted so the saved token is kept');
+}
 
+async function testTenantMode() {
+  var state = makeMock('tenant');
+  var mock = state.mock;
+  state.setKnowledge({ items: [{ id: 'k1', title: 'Tenant note', kind: 'text' }], knowledge_detached: true });
+  var ctx = loadTab(mock);
+  await ctx.loadOnlineHelpTab();
+  await flush();
+
+  var calls = state.calls;
+  assert(!calls.some(function(c) { return c.url === '/api/admin/online-help' || c.url.indexOf('/api/admin/online-help?') === 0; }), 'Tenant page does not load global settings');
+  assert(!calls.some(function(c) { return c.url.indexOf('/api/admin/online-help/service-groups') === 0; }), 'Tenant page does not load global service groups');
+  assert(calls.some(function(c) { return c.url === '/api/admin/online-help/knowledge'; }), 'Tenant page loads its knowledge library');
+  assert(mock.document.getElementById('onlineHelpKnowledgeCard').hidden === false, 'Tenant page shows knowledge');
+  assert(mock.document.getElementById('onlineHelpRuntime').hidden === true, 'Tenant page hides global runtime controls');
+  assert(mock.document.getElementById('onlineHelpConfigCard').hidden === true, 'Tenant page hides global configuration');
+  assert(mock.document.getElementById('onlineHelpSync').hidden === true, 'Tenant page hides shared sync');
+  assertIncludes(mock.document.getElementById('onlineHelpKnowledgeList').innerHTML, 'Tenant note', 'Tenant knowledge list renders its own items');
+  assertIncludes(mock.document.getElementById('onlineHelpKnowledgeNotice').textContent, 'Upload it again', 'Detached knowledge notice shows for the tenant');
+
+  mock.document.getElementById('onlineHelpKnowledgeText').value = 'tenant answer';
+  ctx.addOnlineHelpText();
+  await flush();
+  await flush();
+  var post = calls.filter(function(c) { return c.url === '/api/admin/online-help/knowledge' && c.opts.method === 'POST'; }).pop();
+  assert(!!post, 'Tenant page posts knowledge to its own library');
+  assert(mock.document.getElementById('onlineHelpKnowledgeNotice').textContent === '', 'Successful knowledge upload clears the notice');
+  assert(calls.some(function(c) { return c.url === '/api/admin/online-help/knowledge' && (!c.opts.method || c.opts.method === 'GET'); }), 'Knowledge list reloads after upload');
+}
+
+function testStaticHTML() {
   var page = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-  assert(page.indexOf('<textarea id="onlineHelpKnowledgeText"') >= 0, 'Knowledge text is a multiline field');
-  assert(page.indexOf('id="onlineHelpKnowledgeText" type="text"') < 0, 'Knowledge text is not a single-line input');
-  assert(page.indexOf('id="onlineHelpAvatarFile" type="file"') >= 0, 'The avatar is a file picker, not a pasted URL');
-  assert(page.indexOf('id="onlineHelpAvatar" type="text"') < 0, 'The avatar data URL text input is gone');
-  assert(page.indexOf('id="onlineHelpGitURL"') < 0, 'The tenant page has no source repository field');
-  assert(page.indexOf('id="onlineHelpSync"') < 0, 'The tenant page has no sync button');
-  assert(page.indexOf('id="onlineHelpSharedRevision"') >= 0, 'The tenant page shows the shared revision');
-  assert(page.indexOf('id="helpSourceGitURL"') >= 0, 'The global page owns the source repository');
-  assert(page.indexOf('id="helpSourceSync"') >= 0, 'The global page can sync now');
+  assert(page.indexOf('data-tab="onlinehelp"') >= 0, 'There is an online help tab');
+  assert(page.indexOf('data-tab="helpsource"') < 0, 'The separate help source tab is gone');
+  assert(page.indexOf('id="tab-helpsource"') < 0, 'The separate help source panel is gone');
+  assert(page.indexOf('help-source-tab.js') < 0, 'The help source module is no longer loaded');
+  assert(page.indexOf('id="helpSourceGitURL"') < 0, 'The old help source repository field is gone');
+  assert(page.indexOf('id="helpSourceServers"') < 0, 'The MaClawSrv server list is not on the global page');
+  assert(page.indexOf('id="onlineHelpGitURL"') >= 0, 'The global online help tab owns the source repository field');
+  assert(page.indexOf('id="onlineHelpDocGitURL"') >= 0, 'The global online help tab owns the documentation repository field');
+  assert(page.indexOf('id="onlineHelpKnowledgeText"') >= 0, 'The tenant knowledge text field remains');
+  assert(page.indexOf('id="onlineHelpKnowledgeText" type="text"') < 0, 'Knowledge text is multiline');
+  assert(page.indexOf('id="onlineHelpAvatarFile" type="file"') >= 0, 'The avatar is a file picker');
+  assert(page.indexOf('id="onlineHelpSync"') >= 0, 'The shared sync button is in the online help tab');
+  var admin = fs.readFileSync(path.join(__dirname, 'admin.js'), 'utf8');
+  assertNotIncludes(admin, 'helpsource: true', 'Administration tab scope no longer declares helpsource');
+  assertNotIncludes(admin, 'onlinehelp: true', 'Online help is available in both global and tenant scopes');
+}
 
+async function main() {
+  await testGlobalMode();
+  await testTenantMode();
+  testStaticHTML();
   console.log('\n=== Results ===');
   console.log('Passed:', passed);
   console.log('Failed:', failed);

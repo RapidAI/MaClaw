@@ -710,7 +710,7 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	} else if cleaned.ExpiredReserved > 0 || cleaned.IdempotencyRecords > 0 || cleaned.RegistrationSessions > 0 || cleaned.IdentityReservations > 0 || cleaned.Handoffs > 0 {
 		log.Printf("[user-referral] startup expiry cleanup expired=%d idempotency=%d sessions=%d reservations=%d handoffs=%d", cleaned.ExpiredReserved, cleaned.IdempotencyRecords, cleaned.RegistrationSessions, cleaned.IdentityReservations, cleaned.Handoffs)
 	}
-	httpapi.StartOnlineHelpReconcileLoop(st.System, st.Tenants)
+	httpapi.StartOnlineHelpReconcileLoop(st.System, st.Tenants, httpapi.NewOnlineHelpLLMIssuer(identityService, centerService, st.System))
 	if recovered, err := httpapi.ReconcileUserReferralRewards(context.Background(), identityService, st.UserReferrals, st.System, st.Tenants, st.FailureLogs); err != nil {
 		// A recovery scan must not make the Hub unavailable. Failed rows remain
 		// durable and will be retried at the next start or by an administrator.
