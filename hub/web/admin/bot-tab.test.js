@@ -931,7 +931,7 @@ async function testBotListFilterAndPagination() {
   assertIncludes(html, 'data-bot-page="prev" disabled', 'the first page disables previous');
   assertNotIncludes(html, 'alice-bot-20', 'does not show page-two rows early');
   assert(harness.elements.botListCount.textContent === '\u5171 29 \u4e2a', 'the count names every matching bot');
-  assertIncludes(harness.elements['tab-bots']._html, 'padding:8px 11px;border:1px solid #e4e9f2;border-radius:10px', 'the cards use the compact padding');
+  assertIncludes(harness.elements['tab-bots']._html, 'padding:12px 14px;border:1px solid #e2e8f0;border-radius:12px', 'the cards use the comfortable padding');
   assertIncludes(harness.elements['tab-bots']._html, 'grid-template-columns:repeat(2,minmax(0,1fr))', 'the card grid lays out two per row');
   assertIncludes(harness.elements['tab-bots']._html, '.bot-list-toolbar input:not([type=checkbox]):not([type=radio])', 'the filter input rule keeps the chain that out-specifies the global input rule');
   assertIncludes(harness.elements.botListFilter.placeholder, '\u6309\u7528\u6237\u7b5b\u9009', 'the filter names what it searches');
@@ -1025,6 +1025,9 @@ async function testForceDeleteBotConfirmsThenRemovesTheRow() {
   assertNotIncludes(html, 'data-bot-force-delete=""', 'a bot without an id has no empty button');
   assert(attrValues(html, 'data-bot-force-delete').length === 2, 'only bots with an id get a button');
   assertIncludes(html, 'bot-card', 'every bot renders as a card');
+  assert(attrValues(html, 'data-bot-copy').length === 2, 'bots with an instance offer a copy affordance');
+  assertNotIncludes(html, 'data-bot-copy=""', 'a bot without an instance has no copy button');
+  assertIncludes(html, 'bot-card-avatar-t', 'each avatar carries a deterministic tint class');
 
   let confirms = 0;
   let confirmMessage = '';

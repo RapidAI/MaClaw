@@ -96,6 +96,8 @@
       forceDeleteConfirm: '\u5c06\u5f3a\u5236\u5220\u9664\u300c{name}\u300d\u53ca\u5176\u5173\u8054\u6570\u636e\uff0c\u5305\u62ec MaClawSrv \u5b9e\u4f8b\u3001\u5bf9\u8bdd\u8bb0\u5f55\u3001\u89d2\u8272\u8bbe\u5b9a\u3001\u7fa4\u804a\u6210\u5458\u3001\u5b9a\u65f6\u4efb\u52a1\u548c\u684c\u9762\u6570\u636e\u3002\u6b64\u64cd\u4f5c\u4e0d\u80fd\u6062\u590d\u3002',
       forceDeleteDone: '\u5df2\u5f3a\u5236\u5220\u9664\u8fd9\u4e2a MBot \u53ca\u5176\u5173\u8054\u6570\u636e\u3002',
       forceDeleteInstanceLeft: 'MBot \u5df2\u4ece Hub \u5220\u9664\u3002\u8fdc\u7aef\u5b9e\u4f8b\u6ca1\u80fd\u5220\u6389\uff0c\u8bf7\u5230 MaClawSrv \u6838\u5bf9\u662f\u5426\u8fd8\u5728\u3002',
+      copyTip: '\u590d\u5236\u5b9e\u4f8b ID',
+      copyDone: '\u5b9e\u4f8b ID \u5df2\u590d\u5236',
       runLocation: '\u8fd0\u884c\u4f4d\u7f6e',
       srvPublic: '\u79df\u6237\u516c\u7f51 srv',
       srvNodeTag: '\u8282\u70b9 srv',
@@ -273,6 +275,8 @@
       forceDeleteConfirm: 'Force delete "{name}" and its associated data, including the MaClawSrv instance, chat history, style, room membership, schedules, and desktop data. This cannot be undone.',
       forceDeleteDone: 'This MBot and its associated data were force-deleted.',
       forceDeleteInstanceLeft: 'The MBot was removed from Hub. The remote instance could not be deleted. Check MaClawSrv to see whether it is still there.',
+      copyTip: 'Copy instance ID',
+      copyDone: 'Instance ID copied',
       runLocation: 'Run location',
       srvPublic: 'Tenant public srv',
       srvNodeTag: 'Node srv',
@@ -624,36 +628,51 @@
       /* Status lines sit both alone and between rows, so keep the spacing symmetric and small. */
       + '#tab-bots .bot-org-status{margin:4px 2px}'
       + '#tab-bots .bot-org-add{height:28px;min-height:28px;padding:0 10px;font-size:12px;box-shadow:none}'
-      /* bot list cards: two per row, a user filter, and a pager. */
+      /* bot list cards: two per row, a user filter, and a pager. The card
+         reads top-down: identity head, then a labelled fact list. The
+         destructive action stays a quiet ghost until hovered so a page of
+         cards does not paint a wall of red. */
       + '#tab-bots .bot-list-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 8px}'
       /* Same :not() chain as the global input rule: equal specificity, later
          in the cascade, or width:100%/height:36px would win. */
       + '#tab-bots .bot-list-toolbar input:not([type=checkbox]):not([type=radio]){width:min(320px,100%);height:30px;min-height:30px;font-size:12px}'
       + '#tab-bots .bot-list-count{font-size:11px;color:#64748b;white-space:nowrap}'
-      + '#tab-bots .bot-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}'
+      + '#tab-bots .bot-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}'
       + '#tab-bots .bot-cards .bot-empty{grid-column:1 / -1}'
-      + '#tab-bots .bot-card{display:grid;gap:7px;padding:8px 11px;border:1px solid #e4e9f2;border-radius:10px;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}'
-      + '#tab-bots .bot-card:hover{border-color:#c9d5e8;box-shadow:0 3px 10px rgba(23,34,54,.06)}'
-      + '#tab-bots .bot-card-head{display:flex;align-items:center;gap:8px;min-width:0}'
-      + '#tab-bots .bot-card-avatar{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:0 0 28px;border-radius:8px;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8;font-size:11px;font-weight:800;text-transform:uppercase}'
-      + '#tab-bots .bot-card-title{min-width:0;flex:1 1 auto}'
-      + '#tab-bots .bot-card-title strong{display:block;font-size:12.5px;font-weight:650;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '#tab-bots .bot-card-title small{display:block;color:#64748b;font-size:10.5px;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '#tab-bots .bot-card-chip{flex:0 0 auto;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.02em;white-space:nowrap;background:#f1f5f9;color:#475569}'
+      + '#tab-bots .bot-card{display:grid;gap:10px;padding:12px 14px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;transition:border-color .15s ease,box-shadow .15s ease}'
+      + '#tab-bots .bot-card:hover{border-color:#c9d5e8;box-shadow:0 4px 14px rgba(23,34,54,.07)}'
+      + '#tab-bots .bot-card:focus-within{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.12)}'
+      + '#tab-bots .bot-card-head{display:flex;align-items:flex-start;gap:10px;min-width:0}'
+      + '#tab-bots .bot-card-avatar{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;flex:0 0 32px;border-radius:9px;border:1px solid transparent;font-size:12px;font-weight:700;text-transform:uppercase}'
+      + '#tab-bots .bot-card-avatar-t0{background:#eef5ff;border-color:#dbe7ff;color:#1d4ed8}'
+      + '#tab-bots .bot-card-avatar-t1{background:#e9f6f3;border-color:#cfe9e3;color:#0f766e}'
+      + '#tab-bots .bot-card-avatar-t2{background:#e9f7ee;border-color:#cdecda;color:#15803d}'
+      + '#tab-bots .bot-card-avatar-t3{background:#f1f5f9;border-color:#e2e8f0;color:#475569}'
+      + '#tab-bots .bot-card-title{min-width:0;flex:1 1 auto;display:grid;gap:2px;padding-top:1px}'
+      + '#tab-bots .bot-card-title-row{display:flex;align-items:center;gap:7px;min-width:0}'
+      + '#tab-bots .bot-card-title-row strong{flex:0 1 auto;min-width:0;font-size:13px;font-weight:650;color:#172033;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.3}'
+      + '#tab-bots .bot-card-title small{display:block;color:#64748b;font-size:11px;line-height:1.45;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '#tab-bots .bot-card-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto;padding-top:2px}'
+      + '#tab-bots .bot-card-chip{flex:0 0 auto;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:650;letter-spacing:.02em;white-space:nowrap;background:#f1f5f9;color:#64748b}'
       + '#tab-bots .bot-card-chip-isolated{background:#eef5ff;color:#1d4ed8}'
-      + '#tab-bots .bot-card-chip-none{background:#f1f5f9;color:#94a3b8}'
+      + '#tab-bots .bot-card-chip-none{background:#f1f5f9;color:#64748b}'
       + '#tab-bots .bot-card-chip-over{background:#fff7e6;color:#9a6700}'
-      + '#tab-bots .bot-card-delete{flex:0 0 auto;height:24px;min-height:24px;padding:0 9px;font-size:11px;white-space:nowrap}'
-      + '#tab-bots .bot-card-meta{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;padding-top:7px;border-top:1px solid #eef2f7}'
-      + '#tab-bots .bot-card-meta-item{display:flex;align-items:baseline;gap:6px;min-width:0}'
-      + '#tab-bots .bot-card-instance{grid-column:1 / -1}'
-      + '#tab-bots .bot-card-meta-label{flex:0 0 auto;font-size:9.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:#94a3b8}'
-      + '#tab-bots .bot-card-meta-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:#334155}'
-      + '#tab-bots .bot-card-instance .bot-card-meta-value{font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;font-size:10.5px;color:#475569}'
-      + '#tab-bots .bot-card-srv-item{grid-column:1 / -1}'
-      + '#tab-bots .bot-card-srv{height:26px;min-height:26px;max-width:100%;padding:0 7px;font-size:11px;border-radius:8px;background:#fff;color:#334155}'
+      + '#tab-bots .bot-card-delete{flex:0 0 auto;height:26px;min-height:26px;padding:0 10px;border:1px solid transparent;border-radius:8px;background:transparent;color:#64748b;font-size:11px;font-weight:600;white-space:nowrap;cursor:pointer;transition:color .15s ease,border-color .15s ease,background .15s ease}'
+      + '#tab-bots .bot-card-delete:hover{color:#b42318;border-color:#f0c4c0;background:#fff5f5}'
+      + '#tab-bots .bot-card-meta{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 14px;padding-top:10px;border-top:1px solid #eef2f7}'
+      + '#tab-bots .bot-card-meta-item{display:flex;align-items:baseline;gap:8px;min-width:0}'
+      + '#tab-bots .bot-card-instance{grid-column:1 / -1;align-items:center}'
+      + '#tab-bots .bot-card-meta-label{flex:0 0 auto;min-width:4.5em;font-size:10px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#64748b}'
+      + '#tab-bots .bot-card-meta-value{min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:#334155}'
+      + '#tab-bots .bot-card-instance .bot-card-meta-value{font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;font-size:11px;color:#475569}'
+      + '#tab-bots .bot-card-copy{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;min-height:22px;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:#64748b;cursor:pointer;transition:background .15s ease,color .15s ease}'
+      + '#tab-bots .bot-card-copy:hover{background:#f1f5f9;color:#172033}'
+      + '#tab-bots .bot-card-copy svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}'
+      + '#tab-bots .bot-card-srv-item{grid-column:1 / -1;align-items:center}'
+      + '#tab-bots .bot-card-srv{height:28px;min-height:28px;max-width:100%;padding:0 8px;font-size:12px;border-radius:8px;background:#fff;color:#243244}'
       + '#tab-bots .bot-card-srv:disabled{opacity:.55;cursor:not-allowed}'
       + '@media (max-width:1000px){#tab-bots .bot-cards{grid-template-columns:1fr}}'
+      + '@media (prefers-reduced-motion:reduce){#tab-bots .bot-card,#tab-bots .bot-card-delete,#tab-bots .bot-card-copy{transition:none}}'
       + '#tab-bots .bot-pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:6px;grid-column:1 / -1}'
       + '#tab-bots .bot-pager .btn-ghost{height:26px;min-height:26px;padding:0 10px;font-size:11px;box-shadow:none}'
       + '#tab-bots .bot-page-info{font-size:11px;color:#64748b;white-space:nowrap}'
@@ -1910,12 +1929,12 @@
     // One delete at a time. Every button shows that, so a click on another
     // card is not a silent no-op while the first confirm or request is open.
     var busy = !!(panel && panel._botForceDelete);
-    return '<button type="button" class="btn-danger bot-card-delete" data-bot-force-delete="'
+    return '<button type="button" class="bot-card-delete" data-bot-force-delete="'
       + escapeHtml(id) + '"' + (busy ? ' disabled' : '') + '>' + escapeHtml(text().forceDelete) + '</button>';
   }
 
-  /* Desktop mode rides the card head as a colored chip; the over-quota mark
-     turns it amber so an exceeded bot reads at a glance. */
+  /* Desktop mode rides next to the bot name as a colored chip; the over-quota
+     mark turns it amber so an exceeded bot reads at a glance. */
   function botDesktopChip(bot) {
     var mode = String(bot && bot.desktop_mode || 'shared');
     var kind = mode === 'isolated' ? 'isolated' : mode === 'none' ? 'none' : 'shared';
@@ -1931,6 +1950,33 @@
     return '<div class="bot-card-meta-item' + (extraClass ? ' ' + extraClass : '') + '">'
       + '<span class="bot-card-meta-label">' + escapeHtml(label) + '</span>'
       + '<span class="bot-card-meta-value"' + (value ? ' title="' + safe + '"' : '') + '>' + safe + '</span></div>';
+  }
+
+  /* The instance row gains a copy affordance: the id is what an admin pastes
+     into MaClawSrv queries, so it is one click away instead of a selection. */
+  function botInstanceMeta(label, bot) {
+    var id = String(bot && bot.instance_id || '').trim();
+    var safe = escapeHtml(id);
+    var copy = id
+      ? '<button type="button" class="bot-card-copy" data-bot-copy="' + safe + '" title="'
+        + escapeHtml(text().copyTip) + '" aria-label="' + escapeHtml(text().copyTip) + '">'
+        + '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/>'
+        + '<path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>'
+      : '';
+    return '<div class="bot-card-meta-item bot-card-instance">'
+      + '<span class="bot-card-meta-label">' + escapeHtml(label) + '</span>'
+      + '<span class="bot-card-meta-value"' + (id ? ' title="' + safe + '"' : '') + '>' + safe + '</span>'
+      + copy + '</div>';
+  }
+
+  /* A deterministic tint per bot name: a page of "Bot 1 / Bot 2" cards stays
+     scannable without adding a new accent color. Four muted hues, all above
+     4.5:1 on their tinted background. */
+  function botAvatarTintClass(name) {
+    var value = String(name || '');
+    var hash = 0;
+    for (var i = 0; i < value.length; i += 1) hash = (hash * 31 + value.charCodeAt(i)) >>> 0;
+    return 'bot-card-avatar-t' + (hash % 4);
   }
 
   function renderBots(view) {
@@ -1962,16 +2008,17 @@
       var initial = Array.from(name.trim())[0] || 'B';
       return '<div class="bot-card">'
         + '<div class="bot-card-head">'
-        + '<span class="bot-card-avatar" aria-hidden="true">' + escapeHtml(initial) + '</span>'
-        + '<div class="bot-card-title"><strong>' + escapeHtml(name) + '</strong>'
-        + (bot.description ? '<small>' + escapeHtml(bot.description) + '</small>' : '') + '</div>'
-        + botDesktopChip(bot)
-        + botForceDeleteButton(bot)
+        + '<span class="bot-card-avatar ' + botAvatarTintClass(name) + '" aria-hidden="true">' + escapeHtml(initial) + '</span>'
+        + '<div class="bot-card-title">'
+        + '<span class="bot-card-title-row"><strong>' + escapeHtml(name) + '</strong>' + botDesktopChip(bot) + '</span>'
+        + (bot.description ? '<small>' + escapeHtml(bot.description) + '</small>' : '')
+        + '</div>'
+        + '<span class="bot-card-actions">' + botForceDeleteButton(bot) + '</span>'
         + '</div>'
         + '<div class="bot-card-meta">'
         + botCardMeta(t.owner, userLabel(bot.owner_user_id) || bot.owner_user_id || '', 'bot-card-owner')
         + botCardMeta(t.created, shortTime(bot.created_at), 'bot-card-created')
-        + botCardMeta(t.instance, bot.instance_id || '', 'bot-card-instance')
+        + botInstanceMeta(t.instance, bot)
         + botRunLocationHTML(bot)
         + '</div>'
         + '</div>';
@@ -1995,17 +2042,46 @@
     if (panel && panel._botView) renderBots(panel._botView);
   }
 
+  /* The instance id is what an admin pastes into queries and support replies,
+     so the copy affordance writes it straight to the clipboard. The fallback
+     covers WebView/origins without the async clipboard API. */
+  function copyBotInstance(id) {
+    var value = String(id || '').trim();
+    if (!value) return;
+    var done = function () { showToast(text().copyDone, 'success'); };
+    var fail = function () { showToast(text().failed, 'error'); };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(value).then(done, fail);
+      return;
+    }
+    var input = document.createElement('textarea');
+    input.value = value;
+    input.setAttribute('readonly', '');
+    input.style.position = 'fixed';
+    input.style.opacity = '0';
+    document.body.appendChild(input);
+    input.select();
+    try {
+      if (document.execCommand('copy')) done();
+      else fail();
+    } catch (err) { fail(); }
+    document.body.removeChild(input);
+  }
+
   function onBotListClick(event) {
     var node = event && event.target;
     var id = '';
     var page = '';
+    var copy = '';
     while (node && node.getAttribute) {
       page = node.getAttribute('data-bot-page') || '';
       id = node.getAttribute('data-bot-force-delete') || '';
-      if (id || page) break;
+      copy = node.getAttribute('data-bot-copy') || '';
+      if (id || page || copy) break;
       node = node.parentElement;
     }
     if (id) forceDeleteBot(id);
+    else if (copy) copyBotInstance(copy);
     else if (page) turnBotPage(page);
   }
 
