@@ -105,9 +105,10 @@ describe('open-task model menu', () => {
         // First level: ONLY the two role rows, each naming its current pick.
         const rows = Array.from(menu.querySelectorAll('[role="option"]'));
         expect(rows).toHaveLength(2);
-        expect(rows[0].getAttribute('data-testid')).toBe('qs-model-menu-role-review');
-        expect(rows[1].getAttribute('data-testid')).toBe('qs-model-menu-role-coding');
-        expect(menu.getAttribute('aria-label')).toContain('审查或编码模型');
+        // Coding first: it is the row users configure most.
+        expect(rows[0].getAttribute('data-testid')).toBe('qs-model-menu-role-coding');
+        expect(rows[1].getAttribute('data-testid')).toBe('qs-model-menu-role-review');
+        expect(menu.getAttribute('aria-label')).toContain('编码或审查模型');
         const reviewRole = screen.getByTestId('qs-model-menu-role-review');
         const codingRole = screen.getByTestId('qs-model-menu-role-coding');
         expect(reviewRole.textContent).toContain('审查模型');
@@ -149,6 +150,50 @@ describe('open-task model menu', () => {
         // Back returns to the two role rows without closing the menu.
         fireEvent.click(screen.getByTestId('qs-model-menu-back'));
         expect(screen.getByTestId('qs-model-menu-role-review')).toBeTruthy();
+        expect(screen.getByTestId('qs-model-menu-role-coding')).toBeTruthy();
+        expect(screen.queryByTestId('qs-model-menu-back')).toBeNull();
+    });
+
+    it('keyboard Enter on the highlighted role row drills into that level', () => {
+        render(
+            <AssistantQuickModelSwitcher
+                lang="zh"
+                theme={overlayTheme}
+                availableProviders={[
+                    { id: 'devin', name: 'Devin', url: '', configured: true, isHubService: true },
+                ]}
+                currentModel="swe-2-max"
+                modelOptions={['swe-2-max']}
+                onSwitchProvider={vi.fn()}
+                onSwitchModel={vi.fn()}
+                chipTestId="composer-model-chip"
+                codingSection={{
+                    follows: true,
+                    providerId: 'devin',
+                    providerName: 'Devin',
+                    model: 'swe-2-max',
+                    modelOptions: ['swe-2-max'],
+                    providers: [
+                        { id: 'devin', name: 'Devin', url: '', configured: true, isHubService: true },
+                    ],
+                    onFollow: vi.fn(),
+                    onSwitchProvider: vi.fn(),
+                    onSwitchModel: vi.fn(),
+                }}
+            />,
+        );
+        fireEvent.click(screen.getByTestId('composer-model-chip'));
+        const menu = screen.getByTestId('qs-model-menu');
+        // The menu opens with the keyboard cursor on the first row (编码模型,
+        // coding first) and the option ids follow the index, so Enter must
+        // drill into the coding level — not the review level.
+        const activeId = menu.getAttribute('aria-activedescendant');
+        expect(document.getElementById(activeId || '')?.getAttribute('data-testid')).toBe('qs-model-menu-role-coding');
+        fireEvent.keyDown(menu, { key: 'Enter' });
+        expect(screen.getByTestId('qs-model-menu-back').textContent).toContain('编码模型');
+        expect(screen.getByTestId('qs-model-menu-coding-follow')).toBeTruthy();
+        // ArrowLeft steps back to the two role rows.
+        fireEvent.keyDown(screen.getByTestId('qs-model-menu'), { key: 'ArrowLeft' });
         expect(screen.getByTestId('qs-model-menu-role-coding')).toBeTruthy();
         expect(screen.queryByTestId('qs-model-menu-back')).toBeNull();
     });

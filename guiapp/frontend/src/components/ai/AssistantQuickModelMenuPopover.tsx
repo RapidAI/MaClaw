@@ -46,12 +46,12 @@ type MenuAction =
 
 /**
  * Coding tasks only. The menu is two-level: the first level lists
- * 审查模型/编码模型 and each opens this role's provider/model rows.
+ * 编码模型/审查模型 (coding first) and each opens this role's provider/model rows.
  */
 export type AssistantQuickModelCodingSection = {
     reviewLabel: string;
     sectionLabel: string;
-    /** First-level row labels (审查模型 / 编码模型). */
+    /** First-level row labels (编码模型 before 审查模型 — coding is the row users touch first). */
     reviewMenuLabel?: string;
     codingMenuLabel?: string;
     followLabel: string;
@@ -83,7 +83,7 @@ export type AssistantQuickModelMenuPopoverProps = {
     anchorEl: HTMLElement | null;
     theme: Theme;
     listLabel: string;
-    /** Coding first level (审查模型/编码模型 rows); falls back to listLabel. */
+    /** Coding first level (编码模型/审查模型 rows, coding first); falls back to listLabel. */
     rootListLabel?: string;
     providersLabel: string;
     modelsLabel: string;
@@ -222,7 +222,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
     const listRef = useRef<HTMLDivElement | null>(null);
     const [pos, setPos] = useState<ProviderDropdownPos | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
-    // Two-level coding menu: the first level lists 审查模型/编码模型 and each
+    // Two-level coding menu: the first level lists 编码模型/审查模型 and each
     // entry swaps the rows to that role's provider/model picker.
     const [codingLevel, setCodingLevel] = useState<"root" | "review" | "coding">("root");
     // Keep a ref in sync so Enter/Space never activate a stale index after Arrow keys.
@@ -255,8 +255,8 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
         if (!codingSection || codingLevel === "review") return reviewActions;
         if (codingLevel === "coding") return buildCodingActions(codingSection);
         return [
-            { kind: "open-review" as const },
             { kind: "open-coding" as const },
+            { kind: "open-review" as const },
         ];
     }, [codingSection, codingLevel, reviewActions]);
     const actionsRef = useRef(actions);
@@ -743,22 +743,25 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
         >
             {codingSection && codingLevel === "root" && (
                 <>
+                    {/* Coding first — it is the slot users configure first;
+                        review is usually pointed at a stronger model after
+                        that, so it reads as the second step. */}
                     {renderRoleRow({
                         index: 0,
-                        testId: "qs-model-menu-role-review",
-                        label: reviewMenuLabel,
-                        detail: reviewRoleDetail,
-                        icon: "shieldCheck",
-                        onOpen: () => enterCodingLevel("review"),
-                    })}
-                    {renderRoleRow({
-                        index: 1,
                         testId: "qs-model-menu-role-coding",
                         label: codingMenuLabel,
                         detail: codingRoleDetail,
                         hint: codingSection.sameAsReview ? String(codingSection.sameAsReviewHint || "").trim() : "",
                         icon: "terminal",
                         onOpen: () => enterCodingLevel("coding"),
+                    })}
+                    {renderRoleRow({
+                        index: 1,
+                        testId: "qs-model-menu-role-review",
+                        label: reviewMenuLabel,
+                        detail: reviewRoleDetail,
+                        icon: "shieldCheck",
+                        onOpen: () => enterCodingLevel("review"),
                     })}
                 </>
             )}
