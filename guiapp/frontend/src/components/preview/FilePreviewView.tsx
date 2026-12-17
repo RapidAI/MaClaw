@@ -59,6 +59,9 @@ export type FilePreviewViewProps = {
     onLatexSourceChange?: (content: string) => void;
     /** Companion PDF reader. Other callers keep the iframe. */
     pdfAnnotate?: boolean;
+    /** Latest PDF text selection, and the selection menu's export action. */
+    onPdfSelection?: (text: string, page: number) => void;
+    onExportPdfSelection?: (text: string, page: number) => void;
     /** Companion document annotations for markdown / office extracts: the
      *  preview gets highlights, placed notes, and bookmarks keyed to this
      *  document path. Other callers leave it unset and keep a plain render. */
@@ -570,6 +573,8 @@ export const FilePreviewView = React.memo(function FilePreviewView({
     projectPath = '',
     onLatexSourceChange,
     pdfAnnotate = false,
+    onPdfSelection,
+    onExportPdfSelection,
     docAnnotate = '',
     matchLineIndexes = EMPTY_MATCHES,
     activeMatchLine = -1,
@@ -640,6 +645,8 @@ export const FilePreviewView = React.memo(function FilePreviewView({
                 revision={file.previewRevision || ""}
                 theme={theme}
                 lang={lang}
+                onPdfSelection={onPdfSelection}
+                onExportSelection={onExportPdfSelection}
             />
         );
     }

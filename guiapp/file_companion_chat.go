@@ -90,10 +90,11 @@ func (a *App) SendFileCompanionMessage(req FileCompanionTurnRequest) error {
 		return a.fileCompanionRunVideoNote(path, canonical, req)
 	}
 	prompt, turn, selection, prefer := fileCompanionOutgoing(canonical, req)
-	if excerpt := a.fileCompanionLoadNoteExcerpt(canonical); excerpt != "" && !fileCompanionIsPaperPurpose(req.Purpose) {
+	paper := fileCompanionIsPaperPurpose(req.Purpose)
+	teaching := fileCompanionIsTeachingPurpose(req.Purpose)
+	if excerpt := a.fileCompanionLoadNoteExcerpt(canonical); excerpt != "" && !paper && !teaching {
 		turn = fileCompanionAppendNoteExcerpt(turn, excerpt)
 	}
-	paper := fileCompanionIsPaperPurpose(req.Purpose)
 	a.rememberFileCompanionSelection(path, selection, prefer)
 	a.noteFileCompanionConfigChanged()
 	if _, err := a.LoadConfig(); err != nil {
@@ -174,7 +175,7 @@ func (a *App) SendFileCompanionMessage(req FileCompanionTurnRequest) error {
 	// Participants read this question while the model is still answering.
 	// The push after the turn sends the answer. A paper turn's stored line is
 	// the paper brief, not this text, so it stays with the finished turn.
-	if !paper {
+	if !paper && !teaching {
 		if visible := fileCompanionVisibleUserText(text); visible != "" {
 			// Freeze the transcript before the model runs. A late read would
 			// see this turn's answer and either skip the question or append
@@ -212,6 +213,9 @@ func (a *App) SendFileCompanionMessage(req FileCompanionTurnRequest) error {
 	}
 	if paper {
 		return a.fileCompanionDeliverPaper(canonical, sessionID, userID, requestID, resp)
+	}
+	if teaching {
+		return a.fileCompanionDeliverTeaching(canonical, sessionID, userID, requestID, req.Purpose, resp)
 	}
 	return a.fileCompanionDeliverTurn(path, grant, canonical, sessionID, userID, requestID, selection, prefer, resp)
 }
@@ -982,7 +986,7 @@ func (a *App) fileCompanionHistory(sessionID string) []FileCompanionMessage {
 	inventory := append([]companionFigure(nil), a.fileCompanionFiguresBounded(a.fileCompanionSessionPath(sessionID), true)...)
 	inventory = append(inventory, a.fileCompanionTurnFigures(userID)...)
 	restore := func(entries []agent.ConversationEntry) []FileCompanionMessage {
-		messages := a.fileCompanionAttachVideoNoteBody(sessionID, a.fileCompanionAttachPaperResult(sessionID, fileCompanionDisplayMessages(entries, inventory)))
+		messages := a.fileCompanionAttachVideoNoteBody(sessionID, a.fileCompanionAttachTeachingResults(sessionID, a.fileCompanionAttachPaperResult(sessionID, fileCompanionDisplayMessages(entries, inventory))))
 		return a.fileCompanionAttachGeneratedFiles(sessionID, messages)
 	}
 	if a.fileCompanionHandler() != nil && a.fileCompanionHandler().memory != nil {
@@ -1034,7 +1038,11 @@ func fileCompanionDisplayMessages(entries []agent.ConversationEntry, figures []c
 			continue
 		}
 		raw := strings.TrimSpace(fileCompanionEntryText(entry.Content))
-		paper := role == "user" && strings.Contains(raw, fileCompanionPaperMarker)
+		kind := ""
+		if role == "user" {
+			kind = fileCompanionResultKindFromUserText(raw)
+		}
+		paper := kind == "paper"
 		text := raw
 		if role == "user" {
 			if pendingPlan != "" {
@@ -1042,13 +1050,13 @@ func fileCompanionDisplayMessages(entries []agent.ConversationEntry, figures []c
 				pendingPlan = ""
 			}
 			text = fileCompanionVisibleUserText(text)
-			if !paper {
+			if !paper && kind == "" {
 				asked = text
 			}
 			if text == "" {
 				continue
 			}
-			out = append(out, FileCompanionMessage{Role: role, Text: text, Paper: paper})
+			out = append(out, FileCompanionMessage{Role: role, Text: text, Paper: paper, ResultKind: kind})
 			continue
 		}
 		reasoning := strings.TrimSpace(entry.ReasoningContent)

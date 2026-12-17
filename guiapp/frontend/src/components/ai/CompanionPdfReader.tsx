@@ -94,6 +94,10 @@ export interface CompanionPdfReaderProps {
     revision?: string;
     theme: CodePreviewTheme;
     lang: string;
+    /** Latest text selection inside the PDF, for 科研 → 导出选中片段. */
+    onPdfSelection?: (text: string, page: number) => void;
+    /** The selection menu asks the companion to open its snippet export dialog. */
+    onExportSelection?: (text: string, page: number) => void;
 }
 
 type PdfTextItem = { str?: string; transform?: number[]; width?: number; height?: number; hasEOL?: boolean };
@@ -758,6 +762,7 @@ type PdfSelectionMenuProps = {
     noteEditable: boolean;
     onTranslate: () => void;
     onCopy: () => void;
+    onExportSelection?: () => void;
     onPaint: (color: PdfMarkColor) => void;
     onAnnotate: (text: string) => void;
     onAddBookmark: (name: string, color: PdfBookmarkColor) => void;
@@ -785,6 +790,7 @@ function PdfSelectionMenu({
     noteEditable,
     onTranslate,
     onCopy,
+    onExportSelection,
     onPaint,
     onAnnotate,
     onAddBookmark,
@@ -1061,6 +1067,18 @@ function PdfSelectionMenu({
                         <PdfMenuGlyph kind="copy" />
                         <span className="companion-pdf-menu-item-label">{tailText(lang, "Copy source", "复制原文")}</span>
                     </button>
+                    {onExportSelection ? (
+                        <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="pdf-export-snippet"
+                            className="companion-pdf-menu-item"
+                            {...activate(onExportSelection)}
+                        >
+                            <PdfMenuGlyph kind="copy" />
+                            <span className="companion-pdf-menu-item-label">{tailText(lang, "Export snippet", "导出片段")}</span>
+                        </button>
+                    ) : null}
                 </div>
             ) : null}
             {canAnnotate ? (
@@ -2884,9 +2902,26 @@ function PdfReaderRail({
  * Companion-only PDF reader. Marks are stored beside the file, never inside it.
  * Other previews keep the iframe viewer.
  */
-export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = "", theme, lang }: CompanionPdfReaderProps) {
+export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = "", theme, lang, onPdfSelection, onExportSelection }: CompanionPdfReaderProps) {
     const isZh = lang.startsWith("zh");
     const scrollerRef = useRef<HTMLDivElement>(null);
+    const onPdfSelectionRef = useRef(onPdfSelection);
+    onPdfSelectionRef.current = onPdfSelection;
+    useEffect(() => {
+        const onSelect = () => {
+            const root = scrollerRef.current;
+            const selection = window.getSelection();
+            if (!root || !selection || selection.isCollapsed || selection.rangeCount === 0) return;
+            const anchor = selection.anchorNode;
+            const focus = selection.focusNode;
+            if (!anchor || !focus || (!root.contains(anchor) && !root.contains(focus))) return;
+            const parts = selectionParts(root);
+            const text = parts.map((part) => part.text.trim()).filter(Boolean).join("\n").trim();
+            if (text) onPdfSelectionRef.current?.(text, parts[0]?.page ?? 0);
+        };
+        document.addEventListener("selectionchange", onSelect);
+        return () => document.removeEventListener("selectionchange", onSelect);
+    }, []);
     const [src, setSrc] = useState("");
     const [error, setError] = useState("");
     const [loading, setLoading] = useState(true);
@@ -3886,6 +3921,8 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
     const showRail = bookmarks.length > 0 || annotations.length > 0;
     const menuNote = menu ? translations.find((item) => item.id === menu.hitNoteId && item.kind === "annotation") : undefined;
     const selectionText = menu?.parts[0]?.text.trim() ?? "";
+    const selectionFullText = menu?.parts.map((part) => part.text.trim()).filter(Boolean).join("\n") ?? "";
+    const selectionPage = menu?.parts[0]?.page ?? 0;
     const stepFind = (delta: number) => {
         setFindActive((current) => {
             const total = findHits.length;
@@ -4093,6 +4130,13 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
                     noteEditable={Boolean(menuNote) && menuNote?.shared !== true}
                     onTranslate={translateSelection}
                     onCopy={copySelection}
+                    onExportSelection={onExportSelection ? () => {
+                        const text = selectionFullText;
+                        const page = selectionPage;
+                        setMenu(null);
+                        window.getSelection()?.removeAllRanges();
+                        if (text) onExportSelection(text, page);
+                    } : undefined}
                     onPaint={paint}
                     onAnnotate={createAnnotation}
                     onAddBookmark={addBookmark}

@@ -68,6 +68,10 @@ func fileCompanionOutgoing(canonical string, req FileCompanionTurnRequest) (prom
 	if fileCompanionIsPaperPurpose(req.Purpose) {
 		return fileCompanionPaperPrompt(name), fileCompanionPaperUserTurn(canonical), "", -1
 	}
+	if kind := fileCompanionTeachingKind(req.Purpose); kind != "" {
+		visible := fileCompanionTeachingVisibleText(kind, req.Text)
+		return fileCompanionTeachingPrompt(kind, name), fileCompanionTeachingUserTurn(canonical, kind, visible), "", -1
+	}
 	prefer = -1
 	selection = req.Selection
 	if req.SelectionStart != nil && *req.SelectionStart >= 0 {
@@ -274,9 +278,16 @@ func (a *App) fileCompanionWritePaperPDF(canonical, sessionID, requestID, markdo
 		return "", err
 	}
 	if wroteLatest {
+		if mdErr := os.WriteFile(fileCompanionPaperMarkdownPath(output), []byte(markdown), 0o644); mdErr != nil {
+			logFileCompanion("paper markdown failed session=%s", sessionID)
+		}
 		a.fileCompanionRecordPaperTurn(sessionID)
 	}
 	return output, nil
+}
+
+func fileCompanionPaperMarkdownPath(pdf string) string {
+	return strings.TrimSuffix(strings.TrimSpace(pdf), filepath.Ext(strings.TrimSpace(pdf))) + ".md"
 }
 
 func fileCompanionPaperOutput(dataDir, sessionID, source string) (string, error) {

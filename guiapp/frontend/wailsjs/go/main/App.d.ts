@@ -746,6 +746,10 @@ export function FileCompanionUploadCloud(arg1:string):Promise<main.MobileDocumen
 
 export function FileCompanionExportPDF(arg1:string,arg2:string):Promise<string>;
 
+export function FileCompanionExportSnippet(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function FileCompanionExportPaper(arg1:string,arg2:string):Promise<string>;
+
 export function FileCompanionExportProject(arg1:string,arg2:string):Promise<string>;
 
 export function ListFileCompanionLibrary():Promise<{items:Array<Record<string, any>>, notice?:string}>;

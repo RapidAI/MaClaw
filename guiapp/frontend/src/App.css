@@ -41174,6 +41174,226 @@ input.cwshare-url {
   gap: 8px;
   flex: 0 0 auto;
 }
+/* 工具 / 科研 / 教学: one compact icon+caret cluster. The yellow-marked
+   buttons (notifications, share, project export, bug, caption pair) stay
+   outside these menus. */
+.file-companion-tool-menus {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  z-index: 31;
+  --wails-draggable: no-drag;
+}
+.file-companion-tool-menu-anchor {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+.file-companion-tool.file-companion-tool--menu {
+  position: relative;
+  width: auto;
+  padding: 0 8px;
+  gap: 4px;
+}
+.file-companion-tool-menu-caret {
+  display: block;
+  flex: 0 0 auto;
+  opacity: 0.72;
+}
+.file-companion-tool-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 256px;
+  max-width: min(380px, calc(100vw - 32px));
+  padding: 8px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: var(--radius-md);
+  background: var(--theme-surface, #ffffff);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  --wails-draggable: no-drag;
+}
+.file-companion-tool-menu[hidden] {
+  display: none;
+}
+.file-companion-tool-menu-anchor[data-menu="tools"] .file-companion-tool-menu {
+  left: 0;
+  right: auto;
+}
+.file-companion-tool-menu-heading {
+  padding: 4px 8px 2px;
+  font: 700 11px/1.3 "Segoe UI", "SF Pro Text", system-ui, sans-serif;
+  letter-spacing: 0.03em;
+  color: var(--theme-text-muted, #64748b);
+}
+.file-companion-tool-menu-divider {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--theme-border-subtle, #e6edf6);
+}
+.file-companion-tool-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--theme-text-secondary, #46586f);
+  font: 500 13px/1.25 "Segoe UI", "SF Pro Text", system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+.file-companion-tool-menu-item:hover:not(:disabled),
+.file-companion-tool-menu-item:focus-visible {
+  border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 24%, transparent);
+  background: var(--theme-primary-soft, rgba(47, 111, 188, 0.10));
+  color: var(--theme-primary, #2e75cb);
+  outline: none;
+}
+.file-companion-tool-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.file-companion-tool-menu-item .file-companion-tool-icon {
+  flex: 0 0 auto;
+}
+.file-companion-tool-menu-item-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.file-companion-tool-menu-item-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-left: auto;
+  padding-left: 10px;
+  color: var(--theme-text-muted, #64748b);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Tool dialogs reuse the shared companion dialog shell. */
+.file-companion-tool-dialog .file-companion-dialog-card {
+  width: min(520px, 100%);
+}
+.file-companion-tool-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  padding: 14px 16px;
+  overflow: auto;
+}
+.file-companion-tool-dialog-segment {
+  display: inline-flex;
+  align-self: flex-start;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: var(--radius-md);
+  background: var(--theme-surface-muted, #f8fafc);
+}
+.file-companion-tool-dialog-segment button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--theme-text-secondary, #46586f);
+  font: 600 12px/1 "Segoe UI", "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+}
+.file-companion-tool-dialog-segment button[aria-pressed="true"],
+.file-companion-tool-dialog-segment button.is-active {
+  background: var(--theme-surface, #ffffff);
+  color: var(--theme-primary, #2e75cb);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+}
+.file-companion-tool-dialog-segment button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.file-companion-snippet-preview {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: var(--radius-md);
+  background: var(--theme-surface-muted, #f8fafc);
+  color: var(--theme-text-primary, #1f2937);
+  font: 12px/1.55 "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.file-companion-tool-dialog-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 12px 16px;
+  border-top: 1px solid var(--theme-border-subtle, #e6edf6);
+}
+.file-companion-tool-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.file-companion-tool-dialog-label {
+  font: 600 12px/1.3 "Segoe UI", "SF Pro Text", system-ui, sans-serif;
+  color: var(--theme-text-secondary, #46586f);
+}
+.file-companion-tool-dialog-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--theme-text-muted, #64748b);
+}
+.file-companion-tool-dialog-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.file-companion-tool-dialog-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: var(--radius-md);
+  background: var(--theme-surface, #ffffff);
+  color: var(--theme-text-secondary, #46586f);
+  text-align: left;
+  cursor: pointer;
+}
+.file-companion-tool-dialog-option.is-active {
+  border-color: var(--theme-primary, #2e75cb);
+  background: var(--theme-primary-soft, rgba(47, 111, 188, 0.10));
+  color: var(--theme-primary, #2e75cb);
+}
+.file-companion-tool-dialog-option-label {
+  min-width: 76px;
+  font-weight: 600;
+}
+.file-companion-tool-dialog-option-hint {
+  font-size: 12px;
+  color: var(--theme-text-muted, #64748b);
+}
 
 .companion-pdf-reader {
   position: relative;

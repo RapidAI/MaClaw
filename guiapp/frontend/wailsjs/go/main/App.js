@@ -1506,6 +1506,14 @@ export function FileCompanionExportProject(arg1, arg2) {
   return window['go']['main']['App']['FileCompanionExportProject'](arg1, arg2);
 }
 
+export function FileCompanionExportSnippet(arg1, arg2, arg3) {
+  return window['go']['main']['App']['FileCompanionExportSnippet'](arg1, arg2, arg3);
+}
+
+export function FileCompanionExportPaper(arg1, arg2) {
+  return window['go']['main']['App']['FileCompanionExportPaper'](arg1, arg2);
+}
+
 export function ListFileCompanionLibrary() {
   return window['go']['main']['App']['ListFileCompanionLibrary']();
 }

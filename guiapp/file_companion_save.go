@@ -73,6 +73,10 @@ type FileCompanionMessage struct {
 	ResultPath string `json:"resultPath,omitempty"`
 	// Paper marks the button turn. A person typing the same label is not one.
 	Paper bool `json:"paper,omitempty"`
+	// ResultKind marks a host-written result turn: paper, handout,
+	// quiz-section, or quiz-final. A restored bubble uses it to put the
+	// generated file back on the right answer.
+	ResultKind string `json:"resultKind,omitempty"`
 	// Figures are drawings from the open file that this answer refers to.
 	Figures []FileCompanionFigure `json:"figures,omitempty"`
 	// Files are the files this answer produced, shown as 产出物 cards.

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { companionCommandBubble, companionFill, companionNoteAlias, companionPaperAlias, companionPaperNotice, companionSay, cs, getCompanionUiLang, setCompanionUiLang } from "../../i18n/mnCompanion";
 import { normalizeLang } from "../../i18n/langSelect";
 import {
@@ -89,6 +89,7 @@ import { CompanionFigureStrip, type CompanionFigure } from "./CompanionFigureStr
 import { companionVisibleText, finishCompanionReply, splitCompanionStreamDelta } from "./companionReasoning";
 import { companionCodeMathToTex } from "./companionMathMarkdown";
 import { PaperResultCard } from "./PaperResultCard";
+import { CompanionPaperExportDialog, CompanionSnippetDialog, CompanionTeachingDialog, type CompanionTeachingKind } from "./CompanionToolDialogs";
 import { CompanionFileCard, type CompanionFile } from "./CompanionFileCard";
 import { NoteResultCard } from "./NoteResultCard";
 import { FILE_COMPANION_OPEN_HINT, companionVideoNotePhrase, looksLikeArxivReference, looksLikeCompanionShare, looksLikeDirectFileURL, noteStampAtLineStart, type NoteStampLine } from "./companionNoteSeek";
@@ -769,7 +770,7 @@ function sameSelectionAnchor(content: string, selection: string, selectionStart:
 
 // 22px is the title-bar size: it leaves 4px of air inside the 30px icon-only
 // squares. Compact rows such as the 打开 menu pass their own smaller size.
-function CompanionActionIcon({ name, size = 22 }: { name: "paper" | "knowledge" | "cloud" | "sync" | "close" | "markdown" | "latex" | "pdf" | "check" | "open" | "maximize" | "restore" | "project" | "library" | "convert" | "note" | "stop" | "share" | "groups"; size?: number }) {
+function CompanionActionIcon({ name, size = 22 }: { name: "paper" | "knowledge" | "cloud" | "sync" | "close" | "markdown" | "latex" | "pdf" | "check" | "open" | "maximize" | "restore" | "project" | "library" | "convert" | "note" | "stop" | "share" | "groups" | "tools" | "science" | "teaching"; size?: number }) {
     const common = {
         fill: "none",
         stroke: "currentColor",
@@ -834,6 +835,25 @@ function CompanionActionIcon({ name, size = 22 }: { name: "paper" | "knowledge" 
                     <circle {...common} cx="16" cy="9.2" r="1.8" />
                     <path {...common} d="M4.8 18.2c.5-2.5 2.3-3.8 4.2-3.8s3.7 1.3 4.2 3.8" />
                     <path {...common} d="M13.6 14.8c1.5-.2 3 .5 3.8 2.2" />
+                </>
+            )}
+            {name === "tools" && (
+                <>
+                    <path {...common} d="M14.7 6.3a4 4 0 0 0-5.2 5.2L4 17l3 3 5.5-5.5a4 4 0 0 0 5.2-5.2l-2.6 2.6-2.4-.6-.6-2.4 2.6-2.6z" />
+                </>
+            )}
+            {name === "science" && (
+                <>
+                    <path {...common} d="M9 3h6" />
+                    <path {...common} d="M10 3v6.5L5.2 18.2A2 2 0 0 0 7 21h10a2 2 0 0 0 1.8-2.8L14 9.5V3" />
+                    <path {...common} d="M8.2 15.5h7.6" />
+                </>
+            )}
+            {name === "teaching" && (
+                <>
+                    <path {...common} d="M3 9.3 12 5l9 4.3-9 4.3z" />
+                    <path {...common} d="M6.5 11.4v4.3c1.3 1.3 3.3 2 5.5 2s4.2-.7 5.5-2v-4.3" />
+                    <path {...common} d="M21 9.3v5.2" />
                 </>
             )}
             {name === "stop" && <rect {...common} x="7.2" y="7.2" width="9.6" height="9.6" rx="1.6" />}
@@ -912,6 +932,58 @@ function CompanionActionIcon({ name, size = 22 }: { name: "paper" | "knowledge" 
                 </>
             )}
         </svg>
+    );
+}
+
+type CompanionToolMenuKey = "tools" | "science" | "teaching";
+
+function CompanionToolbarMenu({ menu, open, onToggle, label, title, children }: { menu: CompanionToolMenuKey; open: boolean; onToggle: () => void; label: string; title: string; children: ReactNode }) {
+    const panelId = `file-companion-${menu}-menu-panel`;
+    return (
+        <div className="file-companion-tool-menu-anchor" data-menu={menu} data-testid={`file-companion-${menu}-menu-anchor`}>
+            <button
+                type="button"
+                className="file-companion-tool file-companion-tool--icon file-companion-tool--menu"
+                data-testid={`file-companion-${menu}-menu`}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                aria-controls={panelId}
+                aria-label={label}
+                title={title}
+                onClick={onToggle}
+            >
+                <CompanionActionIcon name={menu} size={20} />
+                <svg className="file-companion-tool-menu-caret" viewBox="0 0 10 6" width="8" height="5" aria-hidden="true" focusable="false"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                <span className="file-companion-sr">{label}</span>
+            </button>
+            <div className="file-companion-tool-menu" id={panelId} data-testid={panelId} role="menu" aria-label={label} hidden={!open}>
+                {children}
+            </div>
+        </div>
+    );
+}
+
+function CompanionToolMenuItem({ icon, label, hint, testId, disabled, busy, title, onClick }: { icon: Parameters<typeof CompanionActionIcon>[0]["name"]; label: string; hint?: string; testId: string; disabled?: boolean; busy?: boolean; title?: string; onClick: () => void }) {
+    return (
+        <button
+            type="button"
+            role="menuitem"
+            className="file-companion-tool-menu-item"
+            data-testid={testId}
+            aria-label={label}
+            disabled={disabled}
+            aria-busy={busy ? true : false}
+            title={title || hint || label}
+            onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onClick();
+            }}
+        >
+            <CompanionActionIcon name={icon} size={16} />
+            <span className="file-companion-tool-menu-item-label">{label}</span>
+            {hint ? <span className="file-companion-tool-menu-item-hint">{hint}</span> : null}
+        </button>
     );
 }
 
@@ -1508,6 +1580,7 @@ const CompanionChatMessageRow = memo(function CompanionChatMessageRow({
     previewOpen,
     onBlocked,
     paperRequestIds,
+    resultLabels,
     raised,
 }: {
     message: ChatMessage;
@@ -1522,6 +1595,7 @@ const CompanionChatMessageRow = memo(function CompanionChatMessageRow({
     previewOpen: boolean;
     onBlocked: (sentence: string) => void;
     paperRequestIds: { current: Set<string> };
+    resultLabels: { current: Map<string, { done: string; pending: string }> };
     raised: boolean;
 }) {
     const mine = message.role === "user";
@@ -1553,7 +1627,8 @@ const CompanionChatMessageRow = memo(function CompanionChatMessageRow({
         : mine
             ? companionMessageExportText(message, streaming)
             : rewrittenAssistantBody;
-    const answerText = companionCommandBubble(uiLang, message.resultPath ? cs("已生成论文解读") : paperPending ? cs("正在生成论文解读…") : answerSource);
+    const resultLabel = paperPending ? resultLabels.current.get(paperRequestOf(message.id)) : undefined;
+    const answerText = companionCommandBubble(uiLang, message.resultPath ? (message.text.trim() || cs("已生成论文解读")) : paperPending ? (resultLabel?.pending || cs("正在生成论文解读…")) : answerSource);
     // Both controls work on finished Markdown. Mid-stream text would copy a
     // half answer, and the paper reply exports through its own result card.
     const shareable = !mine && !streaming && !message.resultPath && !paperPending && answerText.trim().length > 0;
@@ -1691,6 +1766,7 @@ const CompanionChatMessages = memo(function CompanionChatMessages({
     previewOpen,
     onBlocked,
     paperRequestIds,
+    resultLabels,
     annotatedMessages,
 }: {
     messages: ChatMessage[];
@@ -1707,6 +1783,7 @@ const CompanionChatMessages = memo(function CompanionChatMessages({
     previewOpen: boolean;
     onBlocked: (sentence: string) => void;
     paperRequestIds: { current: Set<string> };
+    resultLabels: { current: Map<string, { done: string; pending: string }> };
     annotatedMessages: ReadonlySet<number>;
 }) {
     const reviewCacheRef = useRef<{
@@ -1757,6 +1834,7 @@ const CompanionChatMessages = memo(function CompanionChatMessages({
                         previewOpen={previewOpen}
                         onBlocked={onBlocked}
                         paperRequestIds={paperRequestIds}
+                        resultLabels={resultLabels}
                         raised={annotatedMessages.has(index)}
                     />
                 );
@@ -2223,6 +2301,11 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         };
     }, [languageBinding]);
     const [openMenu, setOpenMenu] = useState(false);
+    const [toolMenu, setToolMenu] = useState<CompanionToolMenuKey | "">("");
+    const [pdfSelection, setPdfSelection] = useState<{ path: string; text: string; page: number } | null>(null);
+    const [snippetDraft, setSnippetDraft] = useState<{ text: string; page?: number } | null>(null);
+    const [paperExportPath, setPaperExportPath] = useState("");
+    const [teachingDialog, setTeachingDialog] = useState<CompanionTeachingKind | "">("");
     const [paperNoticeCode, setPaperNoticeCode] = useState("");
     const [placePath, setPlacePath] = useState("");
     const placePathRef = useRef("");
@@ -2289,6 +2372,9 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const closeSharePasswordRef = useRef<() => void>(() => undefined);
     const openMenuRef = useRef(false);
     openMenuRef.current = openMenu;
+    const toolMenuRef = useRef<HTMLDivElement | null>(null);
+    const toolMenuOpenRef = useRef(false);
+    toolMenuOpenRef.current = toolMenu !== "";
     // 分享 opens on a path. 修改 opens on a cloud row, which may have no local
     // copy on this machine, so the row alone is enough to open the dialog.
     const shareDialogOpen = Boolean(shareDialogPath) || Boolean(shareDialogRow);
@@ -2305,9 +2391,6 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         const base = shareDialogPath.replace(/\\/g, "/").split("/").pop() ?? "";
         return base;
     }, [shareDialogPath, shareDialogRow, tabs]);
-    // The destination panel owns Escape the same way 打开 does. The ref is
-    // assigned once the panel flag is known, later in this render.
-    const chatExportDestOpenRef = useRef(false);
     // The size written back by 恢复原始大小 is the window before 全屏, not the
     // launch size. Frameless Unfullscreen can keep the monitor rect, so the
     // captured geometry is applied again after the OS restore.
@@ -2320,8 +2403,6 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const readingFullRef = useRef(false);
     const readingToggleRef = useRef(false);
     const openWrapRef = useRef<HTMLDivElement | null>(null);
-    const chatExportWrapRef = useRef<HTMLDivElement | null>(null);
-    const chatExportButtonRef = useRef<HTMLButtonElement | null>(null);
     const arxivInputRef = useRef<HTMLInputElement | null>(null);
     const chooseButtonRef = useRef<HTMLButtonElement | null>(null);
     const tabsRef = useRef(tabs);
@@ -3428,6 +3509,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const latestRequestRef = useRef(new Map<string, string>());
     const paperOwnerRef = useRef(new Map<string, string>());
     const paperRequestIds = useRef(new Set<string>());
+    const resultLabelsRef = useRef(new Map<string, { done: string; pending: string }>());
     const videoNoteRequestIds = useRef(new Set<string>());
     const webFullscreenRef = useRef(false);
     const domFullRef = useRef(false);
@@ -3914,6 +3996,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             // publishes its card.
             if (stopped && (errText || !text.trim())) {
                 paperRequestIds.current.delete(parsed.requestID);
+                resultLabelsRef.current.delete(parsed.requestID);
                 if (videoNoteRequestIds.current.delete(parsed.requestID)) {
                     if (noteBusyRequestRef.current === parsed.requestID) noteBusyRequestRef.current = "";
                     setNoteBusyRef.current(parsed.requestID);
@@ -3933,8 +4016,12 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             const noteCardPath = eventString(parsed.body, "note_card_path", "NoteCardPath");
             const webNote = parsed.body.web_note === true || parsed.body.WebNote === true;
             const paper = paperRequestIds.current.has(parsed.requestID);
+            const resultLabel = paper ? resultLabelsRef.current.get(parsed.requestID)?.done || cs("已生成论文解读") : "";
             const videoNote = videoNoteRequestIds.current.has(parsed.requestID) || Boolean(noteCardPath);
-            if (paper) paperRequestIds.current.delete(parsed.requestID);
+            if (paper) {
+                paperRequestIds.current.delete(parsed.requestID);
+                resultLabelsRef.current.delete(parsed.requestID);
+            }
             if (videoNote) {
                 videoNoteRequestIds.current.delete(parsed.requestID);
                 // The card still belongs to this reply. Only this attempt's
@@ -3960,7 +4047,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     const finished = finishCompanionReply(
                         resultPath ? "" : (streamed?.text || ""),
                         streamed?.reasoning || "",
-                        resultPath ? "已生成论文解读" : shown,
+                        resultPath ? resultLabel : shown,
                         reasoning,
                     );
                     const ownedCard = noteCardPath || streamed?.noteCardPath || "";
@@ -3976,7 +4063,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     const next = {
                         id,
                         role: "assistant" as const,
-                        text: resultPath ? "已生成论文解读" : (shown ? finished.text : (streamed?.text || "")),
+                        text: resultPath ? resultLabel : (shown ? finished.text : (streamed?.text || "")),
                         reasoning: finished.reasoning,
                         resultPath: resultPath || streamed?.resultPath,
                         noteCardPath: ownedCard || undefined,
@@ -4360,7 +4447,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             }
             // 打开, the full screens, and the popups each own Escape
             // while they are up. A fullscreen exit would otherwise run in the same keypress.
-            if (event.key === "Escape" && readingFullRef.current && !openMenuRef.current && !overlayRef.current && !chatExportDestOpenRef.current && !sharePasswordRef.current && !arxivSearchRef.current) {
+            if (event.key === "Escape" && readingFullRef.current && !openMenuRef.current && !toolMenuOpenRef.current && !overlayRef.current && !sharePasswordRef.current && !arxivSearchRef.current) {
                 event.preventDefault();
                 void toggleReadingFrame();
                 return;
@@ -4974,6 +5061,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const convertBusyRef = useRef(new Set<string>());
     const settleConvertRef = useRef<(body: ConvertDoneBody) => void>(() => undefined);
     const [scanPaths, setScanPaths] = useState<ReadonlySet<string>>(() => new Set());
+    const [scanProbedPaths, setScanProbedPaths] = useState<ReadonlySet<string>>(() => new Set());
     const [convertResults, setConvertResults] = useState<Readonly<Record<string, { pdf: string; message: string }>>>({});
     const [convertProgress, setConvertProgress] = useState<Readonly<Record<string, { done: number; total: number }>>>({});
     // A probe that started before a newer result must not put the old card back.
@@ -4981,6 +5069,12 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const applyScanProbeRef = useRef<(path: string, result: { scan?: boolean; Scan?: boolean; path?: string; Path?: string }, epoch: number) => void>(() => undefined);
     applyScanProbeRef.current = (path, result, epoch) => {
         if (!path || epoch !== scanEpoch.current) return;
+        setScanProbedPaths((current) => {
+            if (current.has(path)) return current;
+            const next = new Set(current);
+            next.add(path);
+            return next;
+        });
         const scan = Boolean(result.scan ?? result.Scan);
         if (!scan) {
             // This file is not a scan. A card or button remembered from an
@@ -5126,12 +5220,14 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const [paperBusyPaths, setPaperBusyPaths] = useState<ReadonlySet<string>>(() => new Set());
     const paperBusyPathsRef = useRef<ReadonlySet<string>>(paperBusyPaths);
     const [noteBusyPaths, setNoteBusyPaths] = useState<ReadonlySet<string>>(() => new Set());
-    const [chatTexOpen, setChatTexOpen] = useState(false);
-    const [chatExportDestPath, setChatExportDestPath] = useState("");
-    // 打开 and 导出 PDF each hang a panel under the bar. One open panel is enough.
+    // 打开 and the three tool menus each hang a panel under the bar. One open panel is enough.
     useEffect(() => {
-        if (openMenu) setChatExportDestPath("");
+        if (openMenu) setToolMenu("");
     }, [openMenu]);
+    // Switching tabs closes any open tool menu; it belonged to the old tab.
+    useEffect(() => {
+        setToolMenu("");
+    }, [active]);
     const publishNoteBusy = (next: Set<string>) => {
         noteBusyPathsRef.current = next;
         setNoteBusyPaths(next);
@@ -5257,6 +5353,31 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const convertTitle = convertBusy && activeTab && convertProgress[activeTab.path]
         ? companionFill(uiLang, "已处理 ${done}/${total} 页", { done: convertProgress[activeTab.path].done, total: convertProgress[activeTab.path].total })
         : cs("保留扫描版式，生成可以选中和搜索的 PDF");
+    const showDocMenus = Boolean(activeTab && !isWebTab && kind !== "video" && kind !== "audio");
+    const pdfDocument = Boolean(activeTab && !isWebTab && kind === "pdf" && !activeTab.error);
+    const pdfScanProbed = Boolean(activeTab && scanProbedPaths.has(activeTab.path));
+    const snippetSelection = !activeTab || isWebTab || kind === "video" || kind === "audio"
+        ? ""
+        : kind === "pdf"
+            ? (pdfSelection && pdfSelection.path === activeTab.path ? pdfSelection.text.trim() : "")
+            : (activeTab.selection ?? "").trim();
+    const latestPaperPath = useMemo(() => {
+        if (!activeTab) return "";
+        for (let i = activeTab.messages.length - 1; i >= 0; i -= 1) {
+            const item = activeTab.messages[i];
+            if (item.role === "assistant" && item.resultPath) return item.resultPath;
+        }
+        return "";
+    }, [activeTab]);
+    const openSnippetDialog = (text: string, page?: number) => {
+        if (!text.trim()) return;
+        if (page && page > 0) setPdfSelection({ path: activeRef.current, text, page });
+        setSnippetDraft({ text, page });
+    };
+    const runToolMenuAction = (action: () => void) => {
+        setToolMenu("");
+        action();
+    };
     const noteBusy = Boolean(activeTab && noteBusyPaths.has(activeTab.path));
     const chatExportBusy = Boolean(activeTab && chatExportBusyPaths.has(activeTab.path));
     const projectExportBusy = Boolean(activeTab && projectExportBusyPath === activeTab.path);
@@ -5282,21 +5403,6 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         [activeTab, companionMessages, activeTabBusyForExport],
     );
     const canExportChat = chatExportable && !chatExportBusy;
-    const chatExportDestOpen = Boolean(activeTab && chatExportDestPath === activeTab.path && canExportChat);
-    chatExportDestOpenRef.current = chatExportDestOpen;
-    // Drop a remembered destination when the reader leaves that file, or when
-    // the button can no longer export. Leaving the path set pops the panel
-    // open again on the way back. The LaTeX row is one boolean for the whole
-    // window, so a tab change has to close it too.
-    const chatMenuPathRef = useRef(active);
-    useEffect(() => {
-        if (chatMenuPathRef.current !== active || !canExportChat) {
-            chatMenuPathRef.current = active;
-            setChatTexOpen(false);
-        }
-        if (!chatExportDestPath) return;
-        if (chatExportDestPath !== active || !canExportChat) setChatExportDestPath("");
-    }, [active, chatExportDestPath, canExportChat]);
     const resizeChat = (next: number) => {
         setChatWidth(clampCompanionChatWidth(next, splitRef.current?.clientWidth ?? 0));
     };
@@ -5484,6 +5590,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     // /clear, /new, and /reset empty this file's chat. They are not questions.
     // A reply that is already on the way is dropped when its events arrive.
     const clearCompanionChat = async (tab: CompanionTab, text: string): Promise<boolean> => {
+        setToolMenu("");
         const sessionId = tab.sessionId;
         chatEpochRef.current.set(sessionId, (chatEpochRef.current.get(sessionId) ?? 0) + 1);
         // The answers these highlights belong to are gone, so the marks go too.
@@ -5758,6 +5865,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                 } else {
                     if (paperTurn) {
                         paperRequestIds.current.add(requestID);
+                        resultLabelsRef.current.set(requestID, { done: cs("已生成论文解读"), pending: cs("正在生成论文解读…") });
                         beginPaper(tabPath, requestID);
                     }
                     await SendFileCompanionMessage({
@@ -5777,7 +5885,10 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     pushShareTranscriptRef.current(tabPath);
                 }
             } catch (err) {
-                if (paperTurn) paperRequestIds.current.delete(requestID);
+                if (paperTurn) {
+                    paperRequestIds.current.delete(requestID);
+                    resultLabelsRef.current.delete(requestID);
+                }
                 if (cancelledRequestsRef.current.has(requestID)) return;
                 if (!companionEventCurrent(chatEpochRef.current, requestEpochRef.current, sessionId, requestID)) return;
                 const note = shownHostError(err, "发送失败");
@@ -5788,6 +5899,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     return { ...tab, status: "", messages: [...tab.messages, { id: assistantID, role: "assistant", text: note }] };
                 }));
             } finally {
+                if (paperTurn) resultLabelsRef.current.delete(requestID);
                 endSending(tabPath, requestID);
                 if (paperTurn) endPaper(tabPath, requestID);
                 if (notePhrase || webNotePhrase) {
@@ -5882,8 +5994,11 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         }
     }, [queuedInputs, tabs, sendingPaths, queueEditingPaths, enqueueQueuedInput, removeQueuedInput, takeQueuedHead, restoreQueuedHead]);
 
-    const sendPaper = async () => {
+    // Shared paper/teaching pipeline: one request channel, one busy guard,
+    // one error bubble. Only the message text, purpose and labels differ.
+    const sendCompanionTask = async (task: { text: string; purpose: string; labels: { done: string; pending: string } }) => {
         if (!activeTab || activeTab.error || tabIsSending(activeTab.path) || activeTab.status.trim()) return;
+        const { text, purpose, labels } = task;
         const tabPath = activeTab.path;
         const sessionId = activeTab.sessionId;
         scrollToBottom("auto", true);
@@ -5896,18 +6011,20 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                 const outcome = await saveTab(activeTab, activeTab.loadedHash);
                 if (outcome !== "saved") return;
             }
-            const message: ChatMessage = { id: `${requestID}:user`, role: "user", text: "论文解读" };
+            const message: ChatMessage = { id: `${requestID}:user`, role: "user", text };
             setTabs((current) => current.map((tab) => tab.path === tabPath ? { ...tab, messages: [...tab.messages, message] } : tab));
             paperRequestIds.current.add(requestID);
+            resultLabelsRef.current.set(requestID, labels);
             try {
                 await SendFileCompanionMessage({
                     path: tabPath,
-                    text: "论文解读",
+                    text,
                     request_id: requestID,
-                    purpose: "paper",
+                    purpose,
                 });
             } catch (err) {
                 paperRequestIds.current.delete(requestID);
+                resultLabelsRef.current.delete(requestID);
                 if (cancelledRequestsRef.current.has(requestID)) return;
                 if (!companionEventCurrent(chatEpochRef.current, requestEpochRef.current, sessionId, requestID)) return;
                 const note = shownHostError(err, "发送失败");
@@ -5919,11 +6036,30 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                 }));
             }
         } finally {
+            resultLabelsRef.current.delete(requestID);
             endSending(tabPath, requestID);
             endPaper(tabPath, requestID);
             drainIntroRef.current();
         }
     };
+
+    const sendPaper = () => sendCompanionTask({
+        text: "论文解读",
+        purpose: "paper",
+        labels: { done: cs("已生成论文解读"), pending: cs("正在生成论文解读…") },
+    });
+
+    const sendTeachingTask = (kind: CompanionTeachingKind, text: string) => sendCompanionTask({
+        text,
+        purpose: kind,
+        labels: kind === "handout"
+            ? { done: cs("已生成讲义"), pending: cs("正在生成讲义…") }
+            : kind === "quiz-section"
+                ? { done: cs("已生成章节测试题"), pending: cs("正在生成章节测试题…") }
+                : kind === "quiz-midterm"
+                    ? { done: cs("已生成期中测试题"), pending: cs("正在生成期中测试题…") }
+                    : { done: cs("已生成期末测试题"), pending: cs("正在生成期末测试题…") },
+    });
 
     const markConvertBusy = (path: string, on: boolean) => {
         if (convertBusyRef.current.has(path) === on) return;
@@ -6242,24 +6378,21 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         };
     }, [openMenu, closeOpenMenu]);
 
-    // The PDF iframe never delivers a click to the document, so the scrim
-    // under the bar is the close for that page. Everything else — the title
-    // bar, Escape — is handled here. Escape stops at this listener so it
-    // does not also leave fullscreen.
+    // The tool menus close on Escape or a pointer outside the cluster. The
+    // PDF iframe never delivers a click to the document, so the scrim under
+    // the bar is the close for that page.
     useEffect(() => {
-        if (!chatExportDestOpen) return;
-        chatExportWrapRef.current?.querySelector<HTMLButtonElement>("[data-testid='file-companion-export-chat-file']")?.focus();
+        if (!toolMenu) return;
         const onPointerDown = (event: MouseEvent) => {
-            const node = chatExportWrapRef.current;
+            const node = toolMenuRef.current;
             if (node && event.target instanceof Node && node.contains(event.target)) return;
-            setChatExportDestPath("");
+            setToolMenu("");
         };
         const onKeyDown = (event: KeyboardEvent) => {
             if (event.key !== "Escape") return;
             event.preventDefault();
             event.stopPropagation();
-            setChatExportDestPath("");
-            chatExportButtonRef.current?.focus();
+            setToolMenu("");
         };
         document.addEventListener("mousedown", onPointerDown);
         document.addEventListener("keydown", onKeyDown);
@@ -6267,7 +6400,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             document.removeEventListener("mousedown", onPointerDown);
             document.removeEventListener("keydown", onKeyDown);
         };
-    }, [chatExportDestOpen]);
+    }, [toolMenu]);
 
     const clearSharePassword = () => {
         setSharePasswordLink("");
@@ -6724,7 +6857,10 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     {paperNoticeText}
                 </div>
             ) : null}
-            <div className={openMenu || chatExportDestOpen ? "file-companion-titlebar file-companion-titlebar--menu-open" : "file-companion-titlebar"} data-testid="file-companion-titlebar" {...windowDragHandleProps(true, { display: "flex", gap: 8, padding: "var(--file-companion-titlebar-pad, 8px)", alignItems: "center", flexWrap: "nowrap" })} onDoubleClick={(event) => {
+            {snippetDraft && activeTab ? <CompanionSnippetDialog path={activeTab.path} text={snippetDraft.text} page={snippetDraft.page} onClose={() => setSnippetDraft(null)} /> : null}
+            {paperExportPath ? <CompanionPaperExportDialog path={paperExportPath} onClose={() => setPaperExportPath("")} /> : null}
+            {teachingDialog ? <CompanionTeachingDialog kind={teachingDialog} hasSelection={Boolean(snippetSelection)} selectionText={snippetSelection} onClose={() => setTeachingDialog("")} onSend={(text) => { if (teachingDialog) void sendTeachingTask(teachingDialog, text); }} /> : null}
+            <div className={openMenu || toolMenu ? "file-companion-titlebar file-companion-titlebar--menu-open" : "file-companion-titlebar"} data-testid="file-companion-titlebar" {...windowDragHandleProps(true, { display: "flex", gap: 8, padding: "var(--file-companion-titlebar-pad, 8px)", alignItems: "center", flexWrap: "nowrap" })} onDoubleClick={(event) => {
                 // Windows caption behavior: a double-click on a drag part of
                 // the bar (brand, gap) toggles maximize/restore — the reading
                 // frame here. Controls (tabs, tools, the caption pair) opt out
@@ -6733,11 +6869,11 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                 event.preventDefault();
                 void toggleReadingFrame();
             }}>
-                {chatExportDestOpen ? (
+                {toolMenu ? (
                     <div
                         className="file-companion-open-scrim"
-                        data-testid="file-companion-export-chat-scrim"
-                        onMouseDown={() => setChatExportDestPath("")}
+                        data-testid="file-companion-tool-menu-scrim"
+                        onMouseDown={() => setToolMenu("")}
                     />
                 ) : null}
                 <span className="mc-header-brand" data-testid="file-companion-brand" aria-label={companionFill(uiLang, "${brand}伴读", { brand: brandName })}>
@@ -6877,6 +7013,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                             // A download in flight owns the panel; the toggle
                             // must not hide the progress it reports.
                             if (arxivBusyRef.current || arxivSearchRef.current) return;
+                            setToolMenu("");
                             setOpenMenu((current) => !current);
                         }}
                     >
@@ -6929,7 +7066,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                                 onClick={() => {
                                     if (sharePasswordRef.current || arxivSearchRef.current) return;
                                     closeOpenMenu(false);
-                                    setChatExportDestPath("");
+                                    setToolMenu("");
                                     setView("library");
                                 }}
                             >
@@ -7008,7 +7145,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                         title={cs("文档管理 — 本机文档与云端项目")}
                         onClick={() => {
                             if (arxivBusyRef.current) return;
-                            setChatExportDestPath("");
+                            setToolMenu("");
                             setOpenMenu(false);
                             setView((current) => current === "library" ? "read" : "library");
                         }}
@@ -7025,7 +7162,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                         title={cs("阅读群组 — 创建群组、邀请成员、分享给群组")}
                         onClick={() => {
                             if (arxivBusyRef.current) return;
-                            setChatExportDestPath("");
+                            setToolMenu("");
                             setOpenMenu(false);
                             setView((current) => current === "groups" ? "read" : "groups");
                         }}
@@ -7083,36 +7220,6 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                             <span className="file-companion-sr">{sharedRow ? cs("修改分享") : cs("分享")}</span>
                         </button>
                         )}
-                        {showConvert ? (
-                        <button
-                            type="button"
-                            className="file-companion-tool file-companion-tool--icon"
-                            data-testid="file-companion-convert"
-                            disabled={Boolean(activeTab.error) || sendBusy || paperBusy || convertBusy}
-                            aria-busy={convertBusy}
-                            aria-label={convertBusy ? cs("正在转换") : cs("转换")}
-                            title={convertBusy ? convertTitle : cs("转换 — 保留扫描版式，生成可选中、可搜索的 PDF")}
-                            onClick={() => { void convertScan(); }}
-                        >
-                            <CompanionActionIcon name="convert" />
-                            <span className="file-companion-sr">{convertBusy ? cs("正在转换…") : cs("转换")}</span>
-                        </button>
-                        ) : null}
-                        {isWebTab || kind === "video" || kind === "audio" ? null : (
-                        <button
-                            type="button"
-                            className="file-companion-tool file-companion-tool--icon"
-                            data-testid="file-companion-paper"
-                            disabled={Boolean(activeTab.error) || sendBusy || convertBusy}
-                            aria-busy={paperBusy}
-                            aria-label={cs("论文解读")}
-                            title={paperBusy ? cs("正在解读…") : cs("论文解读 — 生成本文的结构化解读报告")}
-                            onClick={() => { void sendPaper(); }}
-                        >
-                            <CompanionActionIcon name="paper" />
-                            <span className="file-companion-sr">{paperBusy ? cs("正在解读…") : cs("论文解读")}</span>
-                        </button>
-                        )}
                         {isWebTab || kind === "video" || kind === "audio" ? (
                         <button
                             type="button"
@@ -7127,66 +7234,71 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                             <span className="file-companion-sr">{noteBusy ? (isWebTab ? cs("停止") : cs("取消")) : (isWebTab ? cs("记笔记") : cs("生成笔记"))}</span>
                         </button>
                         ) : null}
-                        <div className="file-companion-export-anchor" data-testid="file-companion-export-anchor" ref={chatExportWrapRef}>
-                        <button
-                            type="button"
-                            ref={chatExportButtonRef}
-                            className="file-companion-tool file-companion-export-chat"
-                            data-testid="file-companion-export-chat"
-                            disabled={!canExportChat}
-                            aria-busy={chatExportBusy}
-                            aria-expanded={chatExportDestOpen}
-                            aria-haspopup="menu"
-                            aria-controls="file-companion-export-chat-dest"
-                            aria-label={cs("导出 PDF")}
-                            title={canExportChat || chatExportBusy ? cs("导出 PDF — 按聊天区原来的格式，把全部对话导出") : hasChatHistory ? cs("没有可导出的正文") : cs("对话为空，没有可导出的内容")}
-                            onClick={() => {
-                                if (!canExportChat || !activeTab) return;
-                                setChatTexOpen(false);
-                                setOpenMenu(false);
-                                // The export panel hangs from the title bar, above
-                                // the reader. A management screen would cover it.
-                                setView("read");
-                                setChatExportDestPath((current) => current === activeTab.path ? "" : activeTab.path);
-                            }}
-                        >
-                            <CompanionActionIcon name="pdf" />
-                            <span className="file-companion-sr">{chatExportBusy ? cs("正在导出…") : cs("导出 PDF")}</span><span className="file-companion-export-caret" data-testid="file-companion-export-chat-menu" role="button" aria-label={cs("导出格式")} title={cs("导出格式")} onClick={(event) => { event.preventDefault(); event.stopPropagation(); setChatExportDestPath(""); setChatTexOpen((current) => !current); }}><svg viewBox="0 0 10 6" aria-hidden="true" focusable="false"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg></span>{chatTexOpen ? <span data-testid="file-companion-export-chat-tex" role="menuitem" onClick={(event) => { event.preventDefault(); event.stopPropagation(); setChatTexOpen(false); void exportChatTeX(); }}>LaTeX</span> : null}
-                        </button>
-                        {chatExportDestOpen ? (
-                            <div
-                                className="file-companion-export-menu"
-                                id="file-companion-export-chat-dest"
-                                data-testid="file-companion-export-chat-dest"
-                                role="menu"
-                                aria-label={cs("导出 PDF")}
+                        <div className="file-companion-tool-menus" data-testid="file-companion-tool-menus" ref={toolMenuRef}>
+                            <CompanionToolbarMenu
+                                menu="tools"
+                                open={toolMenu === "tools"}
+                                onToggle={() => { setOpenMenu(false); setToolMenu((current) => current === "tools" ? "" : "tools"); }}
+                                label={cs("工具")}
+                                title={cs("工具 — 格式转换、导出与存放")}
                             >
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="file-companion-open-item"
-                                    data-testid="file-companion-export-chat-file"
-                                    onClick={() => {
-                                        setChatExportDestPath("");
-                                        void exportChat();
-                                    }}
-                                >
-                                    {cs("导出文件")}
-                                </button>
-                                <button
-                                    type="button"
-                                    role="menuitem"
-                                    className="file-companion-open-item"
-                                    data-testid="file-companion-export-chat-cloud"
-                                    onClick={() => {
-                                        setChatExportDestPath("");
-                                        void exportChatCloud();
-                                    }}
-                                >
-                                    {cs("导出到云盘")}
-                                </button>
-                            </div>
-                        ) : null}
+                                {pdfDocument ? (
+                                    <>
+                                        <div className="file-companion-tool-menu-heading">{cs("格式转换")}</div>
+                                        <CompanionToolMenuItem
+                                            icon="convert"
+                                            testId="file-companion-convert"
+                                            label={convertBusy ? cs("正在转换…") : cs("转换扫描版 PDF")}
+                                            hint={convertBusy ? convertTitle : showConvert ? cs("保留扫描版式，生成可搜索的 PDF") : pdfScanProbed ? cs("已有文字层，无需转换") : cs("正在检查这份 PDF…")}
+                                            disabled={Boolean(activeTab.error) || sendBusy || paperBusy || convertBusy || !showConvert}
+                                            busy={convertBusy}
+                                            title={convertBusy ? convertTitle : showConvert ? cs("转换 — 保留扫描版式，生成可选中、可搜索的 PDF") : pdfScanProbed ? cs("这份 PDF 已有文字层，无需转换") : cs("正在检查这份 PDF…")}
+                                            onClick={() => runToolMenuAction(() => { void convertScan(); })}
+                                        />
+                                    </>
+                                ) : null}
+                                {activeTab ? (
+                                    <>
+                                        {pdfDocument ? <div className="file-companion-tool-menu-divider" /> : null}
+                                        <div className="file-companion-tool-menu-heading">{cs("导出与存放")}</div>
+                                        <CompanionToolMenuItem icon="pdf" testId="file-companion-export-chat" label={chatExportBusy ? cs("正在导出…") : cs("导出对话为 PDF")} hint={chatExportBusy || canExportChat ? "" : hasChatHistory ? cs("没有可导出的正文") : cs("对话为空，没有可导出的内容")} disabled={!canExportChat} busy={chatExportBusy} title={canExportChat || chatExportBusy ? cs("导出 PDF — 按聊天区原来的格式，把全部对话导出") : hasChatHistory ? cs("没有可导出的正文") : cs("对话为空，没有可导出的内容")} onClick={() => runToolMenuAction(() => { void exportChat(); })} />
+                                        <CompanionToolMenuItem icon="latex" testId="file-companion-export-chat-tex" label={cs("导出对话为 LaTeX")} hint={canExportChat ? "" : hasChatHistory ? cs("没有可导出的正文") : cs("对话为空，没有可导出的内容")} disabled={!canExportChat} title={cs("导出对话为 LaTeX")} onClick={() => runToolMenuAction(() => { void exportChatTeX(); })} />
+                                        <CompanionToolMenuItem icon="cloud" testId="file-companion-export-chat-cloud" label={cs("导出对话到云盘")} hint={canExportChat ? "" : hasChatHistory ? cs("没有可导出的正文") : cs("对话为空，没有可导出的内容")} disabled={!canExportChat} title={cs("导出对话到云盘")} onClick={() => runToolMenuAction(() => { void exportChatCloud(); })} />
+                                        <div className="file-companion-tool-menu-divider" />
+                                        <CompanionToolMenuItem icon="knowledge" testId="file-companion-import" label={importBusy ? cs("正在导入…") : cs("导入知识库")} hint={importBusy || activeTab.canExport ? "" : cs("当前文件不能导入知识库")} disabled={!activeTab.canExport || importBusy} busy={importBusy} title={importBusy ? cs("正在导入…") : cs("导入知识库 — 存入知识库，以后可以检索")} onClick={() => runToolMenuAction(() => { void runExport("import"); })} />
+                                        <CompanionToolMenuItem icon={uploaded ? "check" : "cloud"} testId="file-companion-upload" label={uploaded ? cs("已上传到云盘") : uploadBusy ? cs("正在上传…") : cs("上传到云盘")} hint={uploadBusy || uploaded || activeTab.size <= CLOUD_DISABLE_BYTES ? "" : cs("文件太大，无法上传到云盘")} disabled={cloudDisabled || uploadBusy || uploaded} busy={uploadBusy} title={activeTab.size > CLOUD_DISABLE_BYTES ? cs("文件太大，无法上传到云盘") : uploaded ? cs("已上传到云盘 — 手机端「文档」可打开") : uploadBusy ? cs("正在上传…") : cs("上传到云盘 — 手机端「文档」可打开")} onClick={() => runToolMenuAction(() => { void runExport("upload"); })} />
+                                    </>
+                                ) : null}
+                            </CompanionToolbarMenu>
+                            {showDocMenus ? (
+                                <>
+                                    <CompanionToolbarMenu
+                                        menu="science"
+                                        open={toolMenu === "science"}
+                                        onToggle={() => { setOpenMenu(false); setToolMenu((current) => current === "science" ? "" : "science"); }}
+                                        label={cs("科研")}
+                                        title={cs("科研 — 导出片段与论文解读")}
+                                    >
+                                        <div className="file-companion-tool-menu-heading">{cs("片段与解读")}</div>
+                                        <CompanionToolMenuItem icon="markdown" testId="file-companion-snippet-export" label={cs("导出选中片段…")} hint={snippetSelection ? companionFill(uiLang, "已选 ${n} 字，可复制或保存", { n: snippetSelection.length }) : cs("先在文中选中文字或公式")} disabled={!snippetSelection} title={snippetSelection ? cs("导出选中片段 — Markdown 或 LaTeX") : cs("先在文中选中文字或公式")} onClick={() => runToolMenuAction(() => openSnippetDialog(snippetSelection, kind === "pdf" && pdfSelection ? pdfSelection.page : undefined))} />
+                                        <CompanionToolMenuItem icon="paper" testId="file-companion-paper" label={paperBusy ? cs("正在解读…") : cs("论文解读")} disabled={Boolean(activeTab.error) || sendBusy || convertBusy} busy={paperBusy} title={paperBusy ? cs("正在解读…") : cs("论文解读 — 生成本文的结构化解读报告")} onClick={() => runToolMenuAction(() => { void sendPaper(); })} />
+                                        <CompanionToolMenuItem icon="pdf" testId="file-companion-export-paper" label={cs("导出解读…")} hint={latestPaperPath ? cs("另存为 PDF、Markdown 或 LaTeX") : cs("先生成论文解读")} disabled={!latestPaperPath || paperBusy} title={latestPaperPath ? cs("导出解读 — 另存已有解读报告") : cs("先生成论文解读")} onClick={() => runToolMenuAction(() => setPaperExportPath(latestPaperPath))} />
+                                    </CompanionToolbarMenu>
+                                    <CompanionToolbarMenu
+                                        menu="teaching"
+                                        open={toolMenu === "teaching"}
+                                        onToggle={() => { setOpenMenu(false); setToolMenu((current) => current === "teaching" ? "" : "teaching"); }}
+                                        label={cs("教学")}
+                                        title={cs("教学 — 讲义与测试题")}
+                                    >
+                                        <div className="file-companion-tool-menu-heading">{cs("教学产出")}</div>
+                                        <CompanionToolMenuItem icon="teaching" testId="file-companion-handout" label={cs("生成讲义（自学版）…")} hint={cs("逐节精讲、概念解释与自测")} disabled={Boolean(activeTab.error) || sendBusy || convertBusy} title={cs("生成讲义 — 方便读者自学的详细讲解")} onClick={() => runToolMenuAction(() => setTeachingDialog("handout"))} />
+                                        <CompanionToolMenuItem icon="teaching" testId="file-companion-quiz-section" label={cs("生成章节测试题…")} hint={cs("按章节出题，学生卷 + 完整版")} disabled={Boolean(activeTab.error) || sendBusy || convertBusy} title={cs("生成章节测试题 — 默认同时生成学生卷和完整版")} onClick={() => runToolMenuAction(() => setTeachingDialog("quiz-section"))} />
+                                        <CompanionToolMenuItem icon="teaching" testId="file-companion-quiz-midterm" label={cs("生成期中测试题…")} hint={cs("覆盖前半本内容，学生卷 + 完整版")} disabled={Boolean(activeTab.error) || sendBusy || convertBusy} title={cs("生成期中测试题 — 覆盖前半本内容，默认同时生成学生卷和完整版")} onClick={() => runToolMenuAction(() => setTeachingDialog("quiz-midterm"))} />
+                                        <CompanionToolMenuItem icon="teaching" testId="file-companion-quiz-final" label={cs("生成期末 / 全文测试题…")} hint={cs("覆盖全文，学生卷 + 完整版")} disabled={Boolean(activeTab.error) || sendBusy || convertBusy} title={cs("生成期末 / 全文测试题 — 答案放在最后")} onClick={() => runToolMenuAction(() => setTeachingDialog("quiz-final"))} />
+                                    </CompanionToolbarMenu>
+                                </>
+                            ) : null}
                         </div>
                         {isWebTab ? null : (
                         <button
@@ -7203,32 +7315,6 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                             <span className="file-companion-sr">{projectExportBusy ? cs("正在导出…") : cs("导出项目")}</span>
                         </button>
                         )}
-                        <button
-                            type="button"
-                            className="file-companion-tool file-companion-tool--icon"
-                            data-testid="file-companion-import"
-                            disabled={!activeTab.canExport || importBusy}
-                            aria-busy={importBusy}
-                            aria-label={cs("导入知识库")}
-                            title={importBusy ? cs("正在导入…") : cs("导入知识库 — 存入知识库，以后可以检索")}
-                            onClick={() => { void runExport("import"); }}
-                        >
-                            <CompanionActionIcon name="knowledge" />
-                            <span className="file-companion-sr">{importBusy ? cs("正在导入…") : cs("导入知识库")}</span>
-                        </button>
-                        <button
-                            type="button"
-                            className="file-companion-tool file-companion-tool--icon"
-                            data-testid="file-companion-upload"
-                            disabled={cloudDisabled || uploadBusy || uploaded}
-                            aria-busy={uploadBusy}
-                            aria-label={uploaded ? cs("已上传到云盘") : cs("上传到云盘")}
-                            title={activeTab.size > CLOUD_DISABLE_BYTES ? cs("文件太大，无法上传到云盘") : uploaded ? cs("已上传到云盘 — 手机端「文档」可打开") : uploadBusy ? cs("正在上传…") : cs("上传到云盘 — 手机端「文档」可打开")}
-                            onClick={() => { void runExport("upload"); }}
-                        >
-                            <CompanionActionIcon name={uploaded ? "check" : "cloud"} />
-                            <span className="file-companion-sr">{uploadBusy ? cs("正在上传…") : cs("上传到云盘")}</span>
-                        </button>
                     </div>
                 ) : null}
                 <BugReportButton lang={uiLang} />
@@ -7333,6 +7419,8 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                                     theme={appearance.previewTheme}
                                     lang={uiLang}
                                     pdfAnnotate={kind === "pdf"}
+                                    onPdfSelection={(text, page) => { if (activeTab) setPdfSelection({ path: activeTab.path, text, page }); }}
+                                    onExportPdfSelection={(text, page) => { openSnippetDialog(text, page); }}
                                     docAnnotate={kind === "markdown" || kind === "office" || kind === "xlsx" || kind === "docx" || kind === "pptx" || kind === "text" ? activeTab.path : undefined}
                                 />
                             </div>
@@ -7413,6 +7501,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                                 previewOpen={showPreview}
                                 onBlocked={showChatError}
                                 paperRequestIds={paperRequestIds}
+                                resultLabels={resultLabelsRef}
                                 annotatedMessages={annotatedMessages}
                             />
                             <CompanionChatAnnotationLayer

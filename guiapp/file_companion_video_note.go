@@ -186,6 +186,9 @@ func fileCompanionPurposeConflict(path string, req FileCompanionTurnRequest) str
 	if fileCompanionIsPaperPurpose(req.Purpose) && kind != "" {
 		return fileCompanionErrNotPaper
 	}
+	if fileCompanionIsTeachingPurpose(req.Purpose) && kind != "" {
+		return "这个文件不能生成讲义或测试题"
+	}
 	if fileCompanionIsVideoNotePurpose(req.Purpose) && kind == "" {
 		return fileCompanionErrNoteMediaOnly
 	}

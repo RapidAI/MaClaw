@@ -88,6 +88,8 @@ const exportWebPdf = vi.fn();
 const exportWebChatPdf = vi.fn();
 const exportWebTex = vi.fn();
 const exportWebChatTex = vi.fn();
+const exportSnippet = vi.fn();
+const exportPaper = vi.fn();
 const openWeb = vi.fn(async (..._args: any[]): Promise<any> => undefined);
 const sendWeb = vi.fn();
 const clearWeb = vi.fn();
@@ -177,6 +179,8 @@ vi.mock("../../../wailsjs/go/main/App", () => ({
     FileCompanionFigureDataURL: (...args: Parameters<typeof figureDataURL>) => figureDataURL(...args),
     FetchFileCompanionShareFigure: vi.fn(async () => ""),
     FileCompanionExportPDF: (...args: Parameters<typeof exportPdf>) => exportPdf(...args),
+    FileCompanionExportSnippet: (...args: Parameters<typeof exportSnippet>) => exportSnippet(...args),
+    FileCompanionExportPaper: (...args: Parameters<typeof exportPaper>) => exportPaper(...args),
     FileCompanionExportProject: (...args: Parameters<typeof exportProject>) => exportProject(...args),
     ListFileCompanionLibrary: (...args: Parameters<typeof listLibrary>) => listLibrary(...args),
     ListFileCompanionCatalog: vi.fn(async () => ({ rev: 0, folders: [], placements: {} })),
@@ -263,10 +267,9 @@ async function sourceEditor(): Promise<HTMLTextAreaElement> {
     return sourceEditorEl();
 }
 
-// 导出 PDF opens a destination panel. 导出文件 is the save-dialog path.
+// 工具 → 导出对话为 PDF saves the transcript through the save dialog.
 function exportChatAsFile() {
     fireEvent.click(screen.getByTestId("file-companion-export-chat"));
-    fireEvent.click(screen.getByTestId("file-companion-export-chat-file"));
 }
 
 // 打开 is a menu now: the 打开文档或导入项目 row is what reaches the system dialog.
@@ -4109,15 +4112,14 @@ describe("FileCompanionWindow", () => {
         // The strip between the squares is not a button. On Windows the drag
         // handler ignores it only while this attribute stays on the anchor.
         expect(anchor.hasAttribute("data-window-no-drag")).toBe(true);
-        // Title-bar tools are icon-only now: tooltip and aria-label carry the
-        // text, and the one label span keeps the screen reader and tests fed.
+        // 工具 / 科研 / 教学 menus replace the old direct tool buttons.
         const paper = screen.getByTestId("file-companion-paper");
-        expect(paper.className).toContain("file-companion-tool--icon");
+        expect(paper.className).toContain("file-companion-tool-menu-item");
         expect(paper.getAttribute("aria-label")).toBe("论文解读");
         expect(paper.getAttribute("title")).toContain("论文解读");
         expect(paper.textContent).toBe("论文解读");
         const upload = screen.getByTestId("file-companion-upload");
-        expect(upload.className).toContain("file-companion-tool--icon");
+        expect(upload.className).toContain("file-companion-tool-menu-item");
         expect(upload.getAttribute("title")).toContain("上传到云盘");
 
         // 文档管理 is a full screen. The reader stays mounted underneath, so a
@@ -4815,16 +4817,17 @@ describe("FileCompanionWindow", () => {
         const gap = screen.getByTestId("file-companion-titlebar-gap");
         expect(choose.compareDocumentPosition(gap) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(gap.compareDocumentPosition(exportBox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(screen.getByTestId("file-companion-import").className).toContain("file-companion-tool");
-        expect(screen.getByTestId("file-companion-upload").className).toContain("file-companion-tool");
+        expect(screen.getByTestId("file-companion-import").className).toContain("file-companion-tool-menu-item");
+        expect(screen.getByTestId("file-companion-upload").className).toContain("file-companion-tool-menu-item");
         expect(screen.getByTestId("file-companion-paper").textContent).toContain("论文解读");
-        // 导出 PDF sits immediately to the right of 论文解读, then 导出项目 and 导入知识库.
-        // The destination panel hangs from an anchor beside the button.
-        const chatAnchor = screen.getByTestId("file-companion-export-anchor");
-        expect(screen.getByTestId("file-companion-paper").nextElementSibling).toBe(chatAnchor);
-        expect(chatAnchor.contains(screen.getByTestId("file-companion-export-chat"))).toBe(true);
-        expect(chatAnchor.nextElementSibling).toBe(screen.getByTestId("file-companion-export-project"));
-        expect(screen.getByTestId("file-companion-export-project").nextElementSibling).toBe(screen.getByTestId("file-companion-import"));
+        // 工具 / 科研 / 教学 are the three menus; 导出项目 stays a direct button on the bar.
+        const menus = screen.getByTestId("file-companion-tool-menus");
+        expect(screen.getByTestId("file-companion-export").contains(menus)).toBe(true);
+        expect(menus.children.length).toBe(3);
+        expect(screen.getByTestId("file-companion-export-project").className).toContain("file-companion-tool--icon");
+        expect(screen.getByTestId("file-companion-tools-menu").className).toContain("file-companion-tool--menu");
+        expect(screen.getByTestId("file-companion-science-menu")).toBeTruthy();
+        expect(screen.getByTestId("file-companion-teaching-menu")).toBeTruthy();
         expect(screen.getByTestId("file-companion-import").textContent).toContain("导入知识库");
         expect(screen.getByTestId("file-companion-upload").textContent).toContain("上传到云盘");
         for (const id of ["file-companion-paper", "file-companion-export-chat", "file-companion-export-project", "file-companion-import", "file-companion-upload"]) {
@@ -4843,10 +4846,10 @@ describe("FileCompanionWindow", () => {
             expect(notes.some((text) => text.includes("已上传到云盘，手机端「文档」可打开"))).toBe(true);
         });
         expect(screen.queryByTestId("file-companion-export-status")).toBeNull();
-        expect(screen.getByTestId("file-companion-titlebar").textContent || "").not.toContain("已上传到云盘");
+        expect(screen.getByTestId("file-companion-upload").textContent).toBe("已上传到云盘");
     });
 
-    it("hides 转换 unless the open PDF is a scan", async () => {
+    it("shows 转换 only for a scanned PDF and disables it when the PDF has a text layer", async () => {
         boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
         open.mockImplementation(async (path: string) => doc(path, { editable: true, readOnly: false }));
         scanPDF.mockResolvedValue({ scan: true, path: "" });
@@ -4864,8 +4867,9 @@ describe("FileCompanionWindow", () => {
         renderWindow();
         await screen.findByTestId("file-companion-tab-paper.pdf");
         await waitFor(() => expect(scanPDF).toHaveBeenCalledWith("C:/docs/paper.pdf"));
-        expect(screen.queryByTestId("file-companion-convert")).toBeNull();
-        expect(screen.getByTestId("file-companion-paper").nextElementSibling).toBe(screen.getByTestId("file-companion-export-anchor"));
+        const convert = await screen.findByTestId("file-companion-convert");
+        expect((convert as HTMLButtonElement).disabled).toBe(true);
+        expect(convert.textContent).toContain("已有文字层");
     });
 
     it("does not convert when the save dialog is cancelled", async () => {
@@ -4963,7 +4967,7 @@ describe("FileCompanionWindow", () => {
         expect(button.textContent).toContain("转换");
         expect(button.querySelector("svg.file-companion-tool-icon")?.getAttribute("aria-hidden")).toBe("true");
         expect(button.querySelector("svg.file-companion-tool-icon")?.getAttribute("data-icon")).toBe("convert");
-        expect(button.nextElementSibling).toBe(screen.getByTestId("file-companion-paper"));
+        expect(button.closest("[data-testid='file-companion-tools-menu-panel']")).toBeTruthy();
         fireEvent.click(button);
         await waitFor(() => expect(screen.getByTestId("file-companion-convert").textContent).toContain("正在转换…"));
         expect((screen.getByTestId("file-companion-convert") as HTMLButtonElement).disabled).toBe(true);
@@ -5146,7 +5150,9 @@ describe("FileCompanionWindow", () => {
         fireEvent.click(screen.getByTestId("file-companion-tab-other.pdf"));
         fireEvent.click(screen.getByTestId("file-companion-tab-book.pdf"));
         await waitFor(() => {
-            expect(screen.queryByTestId("file-companion-convert")).toBeNull();
+            const convert = screen.getByTestId("file-companion-convert") as HTMLButtonElement;
+            expect(convert.disabled).toBe(true);
+            expect(convert.textContent).toContain("已有文字层");
             expect(screen.queryByTestId("file-companion-convert-result")).toBeNull();
         });
         expect(showItemInFolder).not.toHaveBeenCalled();
@@ -5190,7 +5196,9 @@ describe("FileCompanionWindow", () => {
             });
         });
         await waitFor(() => {
-            expect(screen.queryByTestId("file-companion-convert")).toBeNull();
+            const convert = screen.getByTestId("file-companion-convert") as HTMLButtonElement;
+            expect(convert.disabled).toBe(true);
+            expect(convert.textContent).toContain("已有文字层");
             expect(screen.queryByTestId("file-companion-convert-result")).toBeNull();
         });
         const notes = screen.getAllByRole("alert").map((node) => node.textContent || "");
@@ -9134,7 +9142,7 @@ describe("FileCompanionWindow", () => {
         await screen.findByText("磁盘已满");
         expect(screen.queryByText("已导出 PDF")).toBeNull();
         // The button must become usable again, or one full disk ends exporting.
-        await waitFor(() => expect(screen.getByTestId("file-companion-export-chat").textContent).toBe("导出 PDF"));
+        await waitFor(() => expect(screen.getByTestId("file-companion-export-chat").textContent).toBe("导出对话为 PDF"));
     });
 
     it("stays quiet when the conversation export dialog is cancelled", async () => {
@@ -9153,7 +9161,7 @@ describe("FileCompanionWindow", () => {
         expect(showItemInFolder).not.toHaveBeenCalled();
     });
 
-    it("asks where to save, then selects the file in Explorer", async () => {
+    it("opens the tools menu, closes it from the scrim, then exports and selects the file", async () => {
         exportChatPdf.mockResolvedValue("C:/out/a-伴读对话.pdf");
         boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
         open.mockImplementation(async (path: string) => doc(path, {
@@ -9163,22 +9171,23 @@ describe("FileCompanionWindow", () => {
         renderWindow();
         await screen.findByText("这是回复。");
 
-        fireEvent.click(screen.getByTestId("file-companion-export-chat"));
-        expect(exportChatPdf).not.toHaveBeenCalled();
-        const menu = screen.getByTestId("file-companion-export-chat-dest");
-        expect(menu.textContent).toContain("导出文件");
-        expect(menu.textContent).toContain("导出到云盘");
+        const toolsMenu = screen.getByTestId("file-companion-tools-menu");
+        fireEvent.click(toolsMenu);
+        expect(toolsMenu.getAttribute("aria-expanded")).toBe("true");
         expect(screen.getByTestId("file-companion-titlebar").className).toContain("file-companion-titlebar--menu-open");
-        fireEvent.mouseDown(screen.getByTestId("file-companion-export-chat-scrim"));
-        expect(screen.queryByTestId("file-companion-export-chat-dest")).toBeNull();
+        expect(exportChatPdf).not.toHaveBeenCalled();
+        fireEvent.mouseDown(screen.getByTestId("file-companion-tool-menu-scrim"));
+        expect(toolsMenu.getAttribute("aria-expanded")).toBe("false");
         expect(exportChatPdf).not.toHaveBeenCalled();
 
-        exportChatAsFile();
+        fireEvent.click(toolsMenu);
+        fireEvent.click(screen.getByTestId("file-companion-export-chat"));
         await screen.findByText("已导出 PDF");
+        expect(exportChatPdf).toHaveBeenCalledTimes(1);
         expect(showItemInFolder).toHaveBeenCalledWith("C:/out/a-伴读对话.pdf");
     });
 
-    it("closes the destination panel on Escape and on a click outside it", async () => {
+    it("closes the tool menu on Escape and on a click outside it", async () => {
         boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
         open.mockImplementation(async (path: string) => doc(path, {
             messages: [{ role: "assistant", text: "这是回复。" }],
@@ -9189,21 +9198,21 @@ describe("FileCompanionWindow", () => {
         fireEvent.click(screen.getByTestId("file-companion-fullscreen"));
         await waitFor(() => expect(screen.getByTestId("file-companion-fullscreen").textContent).toBe("恢复原始大小"));
 
-        fireEvent.click(screen.getByTestId("file-companion-export-chat"));
-        expect(screen.getByTestId("file-companion-export-chat-file").tagName).toBe("BUTTON");
+        const toolsMenu = screen.getByTestId("file-companion-tools-menu");
+        fireEvent.click(toolsMenu);
+        expect(screen.getByTestId("file-companion-export-chat").tagName).toBe("BUTTON");
         expect(screen.getByTestId("file-companion-export-chat-cloud").tagName).toBe("BUTTON");
         fireEvent.mouseDown(screen.getByTestId("file-companion-brand"));
-        expect(screen.queryByTestId("file-companion-export-chat-dest")).toBeNull();
+        expect(toolsMenu.getAttribute("aria-expanded")).toBe("false");
 
-        fireEvent.click(screen.getByTestId("file-companion-export-chat"));
+        fireEvent.click(toolsMenu);
         fireEvent.keyDown(document, { key: "Escape" });
-        expect(screen.queryByTestId("file-companion-export-chat-dest")).toBeNull();
+        expect(toolsMenu.getAttribute("aria-expanded")).toBe("false");
         expect(windowUnfullscreen).not.toHaveBeenCalled();
         expect(exportChatPdf).not.toHaveBeenCalled();
-        expect(document.activeElement).toBe(screen.getByTestId("file-companion-export-chat"));
     });
 
-    it("does not bring the destination panel back after switching files", async () => {
+    it("does not bring the tool menu back after switching files", async () => {
         boot.mockResolvedValue({ paths: ["C:/notes/a.md", "C:/notes/b.md"] });
         open.mockImplementation(async (path: string) => doc(path, {
             messages: [{ role: "user", text: path.endsWith("a.md") ? "甲的问题" : "乙的问题" }],
@@ -9211,29 +9220,27 @@ describe("FileCompanionWindow", () => {
         installRuntime();
         renderWindow();
         await screen.findByText("甲的问题");
-        fireEvent.click(screen.getByTestId("file-companion-export-chat"));
-        expect(screen.getByTestId("file-companion-export-chat-dest")).toBeTruthy();
+        const toolsMenu = screen.getByTestId("file-companion-tools-menu");
+        fireEvent.click(toolsMenu);
+        expect(toolsMenu.getAttribute("aria-expanded")).toBe("true");
 
         fireEvent.click(screen.getByTestId("file-companion-tab-b.md"));
         await screen.findByText("乙的问题");
-        expect(screen.queryByTestId("file-companion-export-chat-dest")).toBeNull();
+        expect(toolsMenu.getAttribute("aria-expanded")).toBe("false");
 
         fireEvent.click(screen.getByTestId("file-companion-tab-a.md"));
         await screen.findByText("甲的问题");
-        expect(screen.queryByTestId("file-companion-export-chat-dest")).toBeNull();
+        expect(toolsMenu.getAttribute("aria-expanded")).toBe("false");
         expect(exportChatPdf).not.toHaveBeenCalled();
 
-        fireEvent.click(screen.getByTestId("file-companion-export-chat-menu"));
+        fireEvent.click(toolsMenu);
         expect(screen.getByTestId("file-companion-export-chat-tex")).toBeTruthy();
         fireEvent.click(screen.getByTestId("file-companion-tab-b.md"));
         await screen.findByText("乙的问题");
-        expect(screen.queryByTestId("file-companion-export-chat-tex")).toBeNull();
-        fireEvent.click(screen.getByTestId("file-companion-tab-a.md"));
-        await screen.findByText("甲的问题");
-        expect(screen.queryByTestId("file-companion-export-chat-tex")).toBeNull();
+        expect(toolsMenu.getAttribute("aria-expanded")).toBe("false");
     });
 
-    it("closes the LaTeX row when the chat is cleared", async () => {
+    it("closes the tool menu and disables exports when the chat is cleared", async () => {
         boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
         open.mockImplementation(async (path: string) => doc(path, {
             messages: [{ role: "assistant", text: "这是摘要" }],
@@ -9242,12 +9249,15 @@ describe("FileCompanionWindow", () => {
         renderWindow();
         await screen.findByText("这是摘要");
 
-        fireEvent.click(screen.getByTestId("file-companion-export-chat-menu"));
-        expect(screen.getByTestId("file-companion-export-chat-tex")).toBeTruthy();
+        const toolsMenu = screen.getByTestId("file-companion-tools-menu");
+        fireEvent.click(toolsMenu);
+        expect(toolsMenu.getAttribute("aria-expanded")).toBe("true");
         fireEvent.change(screen.getByTestId("file-companion-input"), { target: { value: "  ／CLEAR  " } });
         fireEvent.keyDown(screen.getByTestId("file-companion-input"), { key: "Enter" });
-        await waitFor(() => expect(screen.queryByTestId("file-companion-export-chat-tex")).toBeNull());
+        await waitFor(() => expect(toolsMenu.getAttribute("aria-expanded")).toBe("false"));
         expect(screen.getByTestId("file-companion-chat-empty")).toBeTruthy();
+        expect((screen.getByTestId("file-companion-export-chat") as HTMLButtonElement).disabled).toBe(true);
+        expect((screen.getByTestId("file-companion-export-chat-tex") as HTMLButtonElement).disabled).toBe(true);
     });
 
     it("leaves export disabled when the chat is only a paper card", async () => {
@@ -9266,7 +9276,7 @@ describe("FileCompanionWindow", () => {
         expect(screen.queryByTestId("file-companion-export-chat-dest")).toBeNull();
         expect(screen.queryByText("没有可导出的内容")).toBeNull();
         expect(exportChatPdf).not.toHaveBeenCalled();
-        expect(button.textContent).toBe("导出 PDF");
+        expect(button.textContent).toContain("导出对话为 PDF");
     });
 
     it("exports the question beside a paper card and leaves the card out", async () => {
@@ -9297,7 +9307,6 @@ describe("FileCompanionWindow", () => {
         renderWindow();
         await screen.findByText("这是回复。");
 
-        fireEvent.click(screen.getByTestId("file-companion-export-chat"));
         fireEvent.click(screen.getByTestId("file-companion-export-chat-cloud"));
         await screen.findByText("这个页面没有打开");
         expect(screen.queryByText("web session is not open")).toBeNull();
@@ -9367,7 +9376,7 @@ describe("FileCompanionWindow", () => {
         fireEvent.click(screen.getByTestId("file-companion-tab-b.md"));
         await screen.findByText("乙的回复。");
         const other = screen.getByTestId("file-companion-export-chat");
-        expect(other.textContent).toBe("导出 PDF");
+        expect(other.textContent).toBe("导出对话为 PDF");
         expect(other.getAttribute("aria-busy")).toBe("false");
         expect(other.hasAttribute("disabled")).toBe(false);
 
@@ -9377,7 +9386,7 @@ describe("FileCompanionWindow", () => {
 
         await act(async () => { pending.forEach((resolve) => resolve("data:image/png;base64,QQ==")); });
         await waitFor(() => expect(exportChatPdf).toHaveBeenCalledTimes(1));
-        expect(screen.getByTestId("file-companion-export-chat").textContent).toBe("导出 PDF");
+        expect(screen.getByTestId("file-companion-export-chat").textContent).toBe("导出对话为 PDF");
     });
 
     it("uploads the generated transcript to the cloud drive", async () => {
@@ -9393,7 +9402,6 @@ describe("FileCompanionWindow", () => {
         renderWindow();
         await screen.findByText("第一点最重要。");
 
-        fireEvent.click(screen.getByTestId("file-companion-export-chat"));
         fireEvent.click(screen.getByTestId("file-companion-export-chat-cloud"));
         await waitFor(() => expect(exportChatCloud).toHaveBeenCalledWith("C:/notes/a.md", [
             { role: "user", content: "这段讲了什么？" },
@@ -9415,7 +9423,6 @@ describe("FileCompanionWindow", () => {
         renderWindow();
         await screen.findByText("这是回复。");
 
-        fireEvent.click(screen.getByTestId("file-companion-export-chat"));
         fireEvent.click(screen.getByTestId("file-companion-export-chat-cloud"));
         await screen.findByText("云盘中已有相同内容（旧对话），未再次上传");
         expect(showItemInFolder).not.toHaveBeenCalled();
@@ -9431,7 +9438,6 @@ describe("FileCompanionWindow", () => {
         renderWindow();
         await screen.findByText("这是回复。");
 
-        fireEvent.click(screen.getByTestId("file-companion-export-chat"));
         fireEvent.click(screen.getByTestId("file-companion-export-chat-cloud"));
         await screen.findByText("上传到云盘失败，请稍后重试");
         expect(screen.queryByText(/upload mobile document failed/)).toBeNull();
@@ -9497,7 +9503,7 @@ describe("FileCompanionWindow", () => {
         await screen.findByText("不支持上传文件夹");
     });
 
-    it("closes the document library when the export panel opens", async () => {
+    it("keeps only one tool menu open at a time", async () => {
         boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
         open.mockImplementation(async (path: string) => doc(path, {
             messages: [{ role: "assistant", text: "这是回复。" }],
@@ -9506,11 +9512,21 @@ describe("FileCompanionWindow", () => {
         renderWindow();
         await screen.findByText("这是回复。");
 
-        fireEvent.click(screen.getByTestId("file-companion-library"));
-        await screen.findByTestId("file-companion-library-panel");
-        fireEvent.click(screen.getByTestId("file-companion-export-chat"));
-        expect(screen.getByTestId("file-companion-export-chat-dest")).toBeTruthy();
-        expect(screen.queryByTestId("file-companion-library-panel")).toBeNull();
+        const tools = screen.getByTestId("file-companion-tools-menu");
+        const science = screen.getByTestId("file-companion-science-menu");
+        const teaching = screen.getByTestId("file-companion-teaching-menu");
+        fireEvent.click(tools);
+        expect(tools.getAttribute("aria-expanded")).toBe("true");
+        expect(science.getAttribute("aria-expanded")).toBe("false");
+        fireEvent.click(science);
+        expect(tools.getAttribute("aria-expanded")).toBe("false");
+        expect(science.getAttribute("aria-expanded")).toBe("true");
+        fireEvent.click(teaching);
+        expect(science.getAttribute("aria-expanded")).toBe("false");
+        expect(teaching.getAttribute("aria-expanded")).toBe("true");
+        fireEvent.click(teaching);
+        expect(teaching.getAttribute("aria-expanded")).toBe("false");
+        expect(exportChatPdf).not.toHaveBeenCalled();
     });
 
     it("offers no answer controls while the reply is still streaming", async () => {
@@ -9775,7 +9791,7 @@ describe("FileCompanionWindow", () => {
         expect(answer.textContent).toContain("成立");
     });
 
-    it("keeps PDF as the default export and writes LaTeX only from the same control", async () => {
+    it("exports PDF and LaTeX from the tools menu and keeps bubble controls separate", async () => {
         boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
         open.mockImplementation(async (path: string) => doc(path, { content: "hello", editable: true, readOnly: false }));
         const runtime = installRuntime();
@@ -9791,20 +9807,17 @@ describe("FileCompanionWindow", () => {
             }));
         });
         await screen.findByTestId("file-companion-answer");
+        const tools = screen.getByTestId("file-companion-tools-menu");
+        fireEvent.click(tools);
         const chatExport = screen.getByTestId("file-companion-export-chat");
-        expect(chatExport.textContent).toBe("导出 PDF");
-        const chatAnchor = screen.getByTestId("file-companion-export-anchor");
-        expect(screen.getByTestId("file-companion-paper").nextElementSibling).toBe(chatAnchor);
-        expect(chatAnchor.contains(chatExport)).toBe(true);
-        expect(chatAnchor.nextElementSibling).toBe(screen.getByTestId("file-companion-export-project"));
-        expect(screen.getByTestId("file-companion-export-project").nextElementSibling).toBe(screen.getByTestId("file-companion-import"));
+        expect(chatExport.textContent).toBe("导出对话为 PDF");
+        expect(chatExport.closest("[data-testid='file-companion-tools-menu-panel']")).toBeTruthy();
+        expect(tools.getAttribute("aria-expanded")).toBe("true");
         fireEvent.click(chatExport);
-        expect(exportChatPdf).not.toHaveBeenCalled();
-        expect(screen.getByTestId("file-companion-export-chat-dest")).toBeTruthy();
-        fireEvent.click(screen.getByTestId("file-companion-export-chat-file"));
         await waitFor(() => expect(exportChatPdf).toHaveBeenCalledTimes(1));
         expect(exportChatTex).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByTestId("file-companion-export-chat-menu"));
+        expect(tools.getAttribute("aria-expanded")).toBe("false");
+        fireEvent.click(tools);
         fireEvent.click(screen.getByTestId("file-companion-export-chat-tex"));
         await waitFor(() => expect(exportChatTex).toHaveBeenCalledTimes(1));
         expect(exportChatPdf).toHaveBeenCalledTimes(1);
@@ -10696,5 +10709,154 @@ describe("txt read-only annotation view", () => {
         expect(view.textContent).toBe("plain text body");
         expect(screen.queryByTestId("file-companion-editor")).toBeNull();
         expect(screen.getByTestId("doc-annotator")).toBeTruthy();
+    });
+});
+
+describe("companion 工具 / 科研 / 教学 menus", () => {
+    it("keeps 工具 on media tabs and hides 科研 / 教学", async () => {
+        boot.mockResolvedValue({ paths: ["C:/media/clip.mp4"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        installRuntime();
+        renderWindow();
+        await screen.findByTestId("file-companion-tab-clip.mp4");
+        expect(screen.getByTestId("file-companion-tools-menu")).toBeTruthy();
+        expect(screen.queryByTestId("file-companion-science-menu")).toBeNull();
+        expect(screen.queryByTestId("file-companion-teaching-menu")).toBeNull();
+        expect(screen.getByTestId("file-companion-video-note")).toBeTruthy();
+    });
+
+    it("exports the selected editor text as Markdown or LaTeX from 科研", async () => {
+        exportSnippet.mockResolvedValue("C:/out/a-片段.tex");
+        boot.mockResolvedValue({ paths: ["C:/notes/a.py"] });
+        open.mockImplementation(async (path: string) => doc(path, { editable: true, readOnly: false, content: "X^2 = y" }));
+        installRuntime();
+        renderWindow();
+        const editor = await sourceEditor() as HTMLTextAreaElement;
+        // A value change carries the selection range into the tab state the
+        // same way typing over a selection does.
+        fireEvent.change(editor, { target: { value: "x^2 = y", selectionStart: 0, selectionEnd: 7 } });
+
+        const science = screen.getByTestId("file-companion-science-menu");
+        fireEvent.click(science);
+        const snippetItem = screen.getByTestId("file-companion-snippet-export") as HTMLButtonElement;
+        await waitFor(() => expect(snippetItem.disabled).toBe(false));
+        fireEvent.click(snippetItem);
+        expect(await screen.findByTestId("file-companion-snippet-dialog")).toBeTruthy();
+        expect(science.getAttribute("aria-expanded")).toBe("false");
+        expect(screen.getByTestId("snippet-preview").textContent).toBe("$x^2 = y$");
+
+        fireEvent.click(screen.getByTestId("snippet-format-latex"));
+        expect(screen.getByTestId("snippet-preview").textContent).toBe("\\[\nx^2 = y\n\\]");
+        fireEvent.click(screen.getByTestId("snippet-copy"));
+        await waitFor(() => expect(clipboardWrite).toHaveBeenCalledWith("\\[\nx^2 = y\n\\]"));
+        fireEvent.click(screen.getByTestId("snippet-save"));
+        await waitFor(() => expect(exportSnippet).toHaveBeenCalledWith("C:/notes/a.py", "\\[\nx^2 = y\n\\]", "tex"));
+        await screen.findByText("已导出片段");
+        expect(showItemInFolder).toHaveBeenCalledWith("C:/out/a-片段.tex");
+        fireEvent.keyDown(window, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByTestId("file-companion-snippet-dialog")).toBeNull());
+    });
+
+    it("disables 导出解读 without a paper report and re-exports an existing one", async () => {
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        installRuntime();
+        const view = renderWindow();
+        await screen.findByTestId("file-companion-tab-a.md");
+        expect((screen.getByTestId("file-companion-export-paper") as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByTestId("file-companion-export-paper").textContent).toContain("先生成论文解读");
+        view.unmount();
+
+        exportPaper.mockResolvedValue("C:/out/a-论文解读.md");
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path, {
+            messages: [{ role: "assistant", text: "已生成论文解读", resultPath: "C:/results/a-论文解读.pdf" }],
+        }));
+        installRuntime();
+        renderWindow();
+        await screen.findByText("已生成论文解读");
+        const science = screen.getByTestId("file-companion-science-menu");
+        fireEvent.click(science);
+        const exportPaperItem = screen.getByTestId("file-companion-export-paper") as HTMLButtonElement;
+        expect(exportPaperItem.disabled).toBe(false);
+        fireEvent.click(exportPaperItem);
+        expect(await screen.findByTestId("file-companion-paper-export-dialog")).toBeTruthy();
+        expect(screen.getByTestId("paper-export-pdf").getAttribute("aria-checked")).toBe("true");
+        fireEvent.click(screen.getByTestId("paper-export-markdown"));
+        fireEvent.click(screen.getByTestId("paper-export-save"));
+        await waitFor(() => expect(exportPaper).toHaveBeenCalledWith("C:/results/a-论文解读.pdf", "markdown"));
+        await screen.findByText("已导出解读");
+        expect(showItemInFolder).toHaveBeenCalledWith("C:/out/a-论文解读.md");
+    });
+
+    it("lists all four teaching outputs and sends an 期中测试题 turn that produces PDF cards", async () => {
+        let release: () => void = () => undefined;
+        send.mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path, { editable: true, readOnly: false, content: "alpha" }));
+        const runtime = installRuntime();
+        renderWindow();
+        await screen.findByTestId("file-companion-tab-a.md");
+
+        const teaching = screen.getByTestId("file-companion-teaching-menu");
+        fireEvent.click(teaching);
+        for (const id of ["file-companion-handout", "file-companion-quiz-section", "file-companion-quiz-midterm", "file-companion-quiz-final"]) {
+            expect(screen.getByTestId(id)).toBeTruthy();
+        }
+        expect(screen.getByTestId("file-companion-quiz-midterm").textContent).toContain("生成期中测试题");
+        fireEvent.click(screen.getByTestId("file-companion-quiz-midterm"));
+        const dialog = await screen.findByTestId("file-companion-teaching-dialog");
+        expect(dialog.getAttribute("data-kind")).toBe("quiz-midterm");
+        const chapter = screen.getByTestId("teaching-chapter") as HTMLInputElement;
+        expect(chapter.value).toContain("前半本");
+        fireEvent.click(screen.getByTestId("teaching-submit"));
+
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        const sent = send.mock.calls[0][0] as Record<string, unknown>;
+        expect(sent.purpose).toBe("quiz-midterm");
+        expect(String(sent.text)).toContain("生成期中测试题");
+        expect(String(sent.text)).toContain("前半本");
+        expect((screen.getByTestId("file-companion-quiz-midterm") as HTMLButtonElement).disabled).toBe(true);
+        const requestID = String(sent.request_id);
+        runtime.emit("ai-assistant-response", JSON.stringify({
+            session_key: "file-companion:a.md",
+            text: "## 期中测试题\n\n1. 第一题",
+            local_file_path: "C:/data/results/a-期中测试题-完整版.pdf",
+            file_companion_files: [{ label: "a-期中测试题-学生卷.pdf", path: "C:/data/results/a-期中测试题-学生卷.pdf", size: 2048 }],
+            request_id: requestID,
+        }));
+        await act(async () => { release(); await Promise.resolve(); });
+        await waitFor(() => expect(screen.getByTestId("file-companion-answer").textContent).toContain("已生成期中测试题"));
+        expect(screen.getByTestId("task-result-view-btn")).toBeTruthy();
+        expect(screen.getByText("a-期中测试题-学生卷.pdf")).toBeTruthy();
+        expect(screen.getByTestId("file-companion-answer").textContent).not.toContain("第一题");
+    });
+
+    it("sends the handout's selected excerpt together with the question", async () => {
+        boot.mockResolvedValue({ paths: ["C:/notes/a.py"] });
+        open.mockImplementation(async (path: string) => doc(path, { editable: true, readOnly: false, content: "alpha" }));
+        installRuntime();
+        renderWindow();
+        await screen.findByTestId("file-companion-tab-a.py");
+        const editor = await sourceEditor() as HTMLTextAreaElement;
+        fireEvent.change(editor, { target: { value: "alpha beta gamma", selectionStart: 6, selectionEnd: 10 } });
+
+        const teaching = screen.getByTestId("file-companion-teaching-menu");
+        fireEvent.click(teaching);
+        fireEvent.click(screen.getByTestId("file-companion-handout"));
+        const dialog = await screen.findByTestId("file-companion-teaching-dialog");
+        expect(dialog.getAttribute("data-kind")).toBe("handout");
+        const scopeBtn = screen.getByTestId("teaching-scope-selection") as HTMLButtonElement;
+        await waitFor(() => expect(scopeBtn.disabled).toBe(false));
+        fireEvent.click(scopeBtn);
+        fireEvent.click(screen.getByTestId("teaching-submit"));
+
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        const sent = send.mock.calls[0][0] as Record<string, unknown>;
+        expect(sent.purpose).toBe("handout");
+        expect(String(sent.text)).toContain("生成讲义");
+        expect(String(sent.text)).toContain("选中片段");
+        expect(String(sent.text)).toContain("选中的原文");
+        expect(String(sent.text)).toContain("beta");
     });
 });
