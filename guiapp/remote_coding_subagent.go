@@ -2605,6 +2605,9 @@ type remoteCodingCallbacks struct {
 	// See codingSubAgentCallbacks.llmReplanRevision. Local and remote Coding
 	// share this host-owned watermark so steering retires predecessor surfaces.
 	llmReplanRevision atomic.Int64
+	// See codingSubAgentCallbacks.llmSteerRevision: combined replan+supplement
+	// watermark used by finalization sealing.
+	llmSteerRevision atomic.Int64
 
 	// spilledToolResultReader is set when a tool result or call arguments were
 	// spilled. The next request renders read_tool_result so the model can page
@@ -3779,7 +3782,7 @@ func (c *remoteCodingCallbacks) LLMReplanRequested() bool {
 }
 
 func (c *remoteCodingCallbacks) TryFinalizeLLMResponse() bool {
-	return c == nil || c.agent == nil || c.agent.loopCtx == nil || c.agent.loopCtx.TrySealReplans(c.llmReplanRevision.Load())
+	return c == nil || c.agent == nil || c.agent.loopCtx == nil || c.agent.loopCtx.TrySealReplans(c.llmSteerRevision.Load())
 }
 
 // --- Tool Execution ---

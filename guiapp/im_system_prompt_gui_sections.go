@@ -469,19 +469,23 @@ func (h *IMMessageHandler) appendGUIEpilogue(b *strings.Builder, includeMemoryGu
 	if section := browserPlaybookSection(h.shouldActivateBrowser(agent.CompactQueryForEmbedding(semanticUserIntentText(msg)))); section != "" {
 		b.WriteString(section)
 	}
+	gateElapsed := time.Since(epilogueStart)
 
 	// OpenHuman-inspired: inject situation report (active tasks, SSH sessions, etc.)
+	situationStart := time.Now()
 	if report := h.buildSituationReport(userID); report != "" {
 		b.WriteString("\n\n")
 		b.WriteString(report)
 		b.WriteString("\n")
 	}
+	situationElapsed := time.Since(situationStart)
 
 	// Memory section (frozen snapshot + proactive recall)
+	memoryStart := time.Now()
 	if userID != "" {
 		h.appendMemorySection(b, includeMemoryGuide, userID, eventContext, msg)
 	}
-	memoryElapsed := time.Since(epilogueStart)
+	memoryElapsed := time.Since(memoryStart)
 
 	// Knowledge snippets stay in the warehouse. A new task does not receive
 	// auto-recalled cards; the model pulls them through retrieval tools.
@@ -515,7 +519,7 @@ func (h *IMMessageHandler) appendGUIEpilogue(b *strings.Builder, includeMemoryGu
 
 	totalElapsed := time.Since(epilogueStart)
 	if totalElapsed > 200*time.Millisecond {
-		log.Printf("[appendGUIEpilogue] slow: memory=%v knowledge=%v total=%v", memoryElapsed, knowledgeElapsed, totalElapsed)
+		log.Printf("[appendGUIEpilogue] slow: gate=%v situation=%v memory=%v knowledge=%v total=%v", gateElapsed, situationElapsed, memoryElapsed, knowledgeElapsed, totalElapsed)
 	}
 	log.Printf("[perf] stage=gui_epilogue user=%q elapsed=%s memory=%s knowledge=%s prompt_len=%d msg_len=%d", userID, totalElapsed.Round(time.Millisecond), memoryElapsed.Round(time.Millisecond), knowledgeElapsed.Round(time.Millisecond), b.Len(), len([]rune(msg)))
 }

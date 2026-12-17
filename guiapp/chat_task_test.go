@@ -1261,6 +1261,29 @@ func TestSpentForegroundChatSteersTheSingleOpenTask(t *testing.T) {
 	}
 }
 
+func TestChatTaskDeliverSteerAcceptsAdditiveSupplementWithoutReplan(t *testing.T) {
+	h := &IMMessageHandler{}
+	reg := &chatTaskRegistry{handler: h}
+	worker := NewLoopContext("chat-task-worker", 30, nil)
+	memoryKey := chatTaskMemoryOwner(desktopUserID, "task-1")
+	if !reg.deliverSteer(worker, memoryKey, "需要相关图片") {
+		t.Fatal("live worker should accept the note")
+	}
+	if worker.ReplanRevision() != 0 || worker.SupplementRevision() != 1 {
+		t.Fatalf("revisions = replan %d supplement %d, want 0/1", worker.ReplanRevision(), worker.SupplementRevision())
+	}
+	if worker.IsCancelled() {
+		t.Fatal("additive task note must not cancel the worker loop")
+	}
+	if worker.TrySealReplans(0) {
+		t.Fatal("worker final response sealed before the note was consumed")
+	}
+	raw, ok := h.pendingInjection.Load(memoryKey)
+	if !ok || !strings.Contains(raw.(string), "[用户补充] 需要相关图片") {
+		t.Fatalf("task note missing from pending injection: %#v", raw)
+	}
+}
+
 func TestSpentForegroundChatStartsFreshWhenTheOpenTaskCannotTakeASteer(t *testing.T) {
 	h, _ := testChatTaskHandler(t)
 	reg := h.ensureChatTasks()

@@ -213,18 +213,23 @@ func TestInjectSupplementaryRejectsAfterFinalResponseSealedWithoutQueueing(t *te
 	}
 }
 
-func TestInjectSupplementaryAtomicallyQueuesAndRequestsReplan(t *testing.T) {
+func TestInjectSupplementaryAtomicallyQueuesAdditiveSupplementWithoutReplan(t *testing.T) {
 	h := &IMMessageHandler{}
-	userID := "desktop-user:C:/tasks/supplement-replan"
+	userID := "desktop-user:C:/tasks/supplement-additive"
 	ctx := NewLoopContext("chat", 10, nil)
 	cleanup := h.beginPureCodingRuntime(ctx, userID, "develop tool")
 	defer cleanup()
-	revision := ctx.ReplanRevision()
 	if !h.InjectSupplementary(userID, "keep backwards compatibility") {
 		t.Fatal("active loop should accept supplementary text")
 	}
-	if !ctx.ReplanRequestedSince(revision) {
-		t.Fatal("accepted supplementary text did not request replan")
+	if ctx.ReplanRevision() != 0 || ctx.ReplanRequestedSince(0) {
+		t.Fatal("accepted supplementary text must not request an interruptive replan")
+	}
+	if ctx.SupplementRevision() != 1 {
+		t.Fatalf("supplement revision = %d, want 1", ctx.SupplementRevision())
+	}
+	if ctx.TrySealReplans(ctx.ReplanRevision()) {
+		t.Fatal("final response sealed before the supplement was incorporated")
 	}
 	raw, ok := h.pendingInjection.Load(userID)
 	if !ok || !strings.Contains(raw.(string), "keep backwards compatibility") {

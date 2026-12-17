@@ -433,15 +433,41 @@ func (ih *imInterruptHandler) TryInterrupt(userID string, messageText string) pr
 			DomainMatch: domainMatch,
 			Structure:   structure,
 		})
-		ih.handler.accumulateInjection(userID, injection)
-		// A merged message must actively steer the in-flight operation. Without
-		// this, it can sit in pendingInjection until the current round completes;
-		// if that round is the final one, loop cleanup discards it after we have
-		// already told the user it was incorporated. RequestReplan cancels the
-		// current replannable operation so the next round drains the injection.
-		if ctx := ih.handler.getSessionLoopCtx(userID); ctx != nil && !ctx.IsCancelled() {
-			ctx.RequestReplan()
+		// Merge has two distinct meanings. A negation directive asks to change
+		// the current approach, so it interrupts the in-flight model/tool
+		// operation (tryInjectActiveReplan). A plain supplement — including a
+		// continuation such as "继续" — only adds information to the current
+		// task: it is accepted atomically without cancelling any work
+		// (tryInjectActiveSupplement), delivered at the next conversation
+		// boundary, and the loop's finalization guard refuses to commit a final
+		// response until it has been delivered. Cancelling the in-flight work
+		// here used to make the loop skip the tool call the model had just
+		// decided to run ("Tool call skipped because newer user guidance
+		// arrived before execution"), so a merged task made no progress and each
+		// further "继续" repeated the skip.
+		enqueue := func() { ih.handler.accumulateInjection(userID, injection) }
+		mode := "supplement"
+		accepted := false
+		if structure.HasNegation {
+			mode = "replan"
+			accepted = ih.handler.tryInjectActiveReplan(userID, enqueue)
+		} else {
+			accepted = ih.handler.tryInjectActiveSupplement(userID, enqueue)
 		}
+		if !accepted {
+			// The loop sealed its final response (or ended) between the active
+			// check and acceptance. Do not consume the message and do not claim
+			// it was incorporated: fall back to normal queueing so the text
+			// becomes the next turn instead of being stranded.
+			log.Printf("[interrupt] merge rejected (loop closed) user=%s mode=%s", userID, mode)
+			return progress.InterruptResult{
+				Handled: false,
+				Queued:  true,
+				Action:  progress.ActionQueue,
+				Reply:   "收到，当前任务完成后处理。",
+			}
+		}
+		log.Printf("[interrupt] merge accepted user=%s mode=%s", userID, mode)
 		return progress.InterruptResult{
 			Handled: true,
 			Action:  progress.ActionMerge,
@@ -565,8 +591,21 @@ func (ih *imInterruptHandler) HandleCorrection(
 	case progress.ActionMerge:
 		// User wants to inject into current task instead of queuing.
 		// Prefix included here — consumption side does NOT add another.
+		// This is a correction of a previous scheduling decision, not a new
+		// interruption: accept it atomically on the same additive path as a
+		// normal supplement so it cannot be stranded behind a final response.
 		injection := "[用户补充] " + messageText
-		ih.handler.accumulateInjection(userID, injection)
+		accepted := ih.handler.tryInjectActiveSupplement(userID, func() {
+			ih.handler.accumulateInjection(userID, injection)
+		})
+		if !accepted {
+			return progress.InterruptResult{
+				Handled: false,
+				Queued:  true,
+				Action:  progress.ActionQueue,
+				Reply:   "当前任务已完成，这条消息将作为新消息处理。",
+			}
+		}
 		return progress.InterruptResult{
 			Handled: true,
 			Action:  progress.ActionMerge,

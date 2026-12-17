@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/embedding"
@@ -39,7 +40,7 @@ func TestInterruptQueuesIndependentSameDomainRequestWithoutEmbedding(t *testing.
 	}
 }
 
-func TestInterruptMergeRequestsReplan(t *testing.T) {
+func TestInterruptAdditiveMergeAcceptsSupplementWithoutInterrupting(t *testing.T) {
 	const userID = "im:user-merge"
 	handler := &IMMessageHandler{}
 	ctx := NewLoopContext("active-task", 3, nil)
@@ -56,11 +57,168 @@ func TestInterruptMergeRequestsReplan(t *testing.T) {
 	if result.Action != progress.ActionMerge || !result.Handled {
 		t.Fatalf("interrupt result = %+v, want handled merge", result)
 	}
-	if ctx.ReplanRevision() != 1 {
-		t.Fatalf("replan revision = %d, want 1", ctx.ReplanRevision())
+	if ctx.ReplanRevision() != 0 {
+		t.Fatalf("additive merge requested an interruptive replan: replan revision = %d, want 0", ctx.ReplanRevision())
+	}
+	if ctx.SupplementRevision() != 1 {
+		t.Fatalf("supplement revision = %d, want 1", ctx.SupplementRevision())
+	}
+	if !ctx.AcceptingReplans() {
+		t.Fatal("additive merge must not seal the loop")
 	}
 	if raw, ok := handler.pendingInjection.Load(userID); !ok || raw == "" {
 		t.Fatal("merged message was not retained as a pending injection")
+	}
+}
+
+func TestInterruptContinuationMergesAsAdditiveSupplement(t *testing.T) {
+	const userID = "im:user-continue"
+	handler := &IMMessageHandler{}
+	ctx := NewLoopContext("active-task", 3, nil)
+	handler.setSessionLoopCtx(userID, ctx)
+
+	interrupt := newIMInterruptHandler(handler)
+	interrupt.SetEmbedder(interruptTestEmbedder{})
+	tracker := progress.NewAgentProgressTracker(nil, "在以下集群上部署 DeepSeek 4.1 Flash", "coding", nil)
+	defer tracker.Stop()
+	tracker.Buffer().SetTaskEmbed([]float32{1, 0})
+	interrupt.SetTracker(userID, tracker)
+
+	result := interrupt.TryInterrupt(userID, "继续")
+	if result.Action != progress.ActionMerge || !result.Handled {
+		t.Fatalf("interrupt result = %+v, want handled merge", result)
+	}
+	if ctx.ReplanRevision() != 0 || ctx.SupplementRevision() != 1 {
+		t.Fatalf("continuation revisions = replan %d, supplement %d; want 0, 1", ctx.ReplanRevision(), ctx.SupplementRevision())
+	}
+	raw, ok := handler.pendingInjection.Load(userID)
+	if !ok || !strings.Contains(raw.(string), "继续") {
+		t.Fatalf("continuation was not queued as a pending supplement: %v", raw)
+	}
+}
+
+func TestInterruptNegationMergeStillRequestsInterruptiveReplan(t *testing.T) {
+	const userID = "im:user-merge-negation"
+	handler := &IMMessageHandler{}
+	ctx := NewLoopContext("active-task", 3, nil)
+	handler.setSessionLoopCtx(userID, ctx)
+
+	interrupt := newIMInterruptHandler(handler)
+	interrupt.SetEmbedder(interruptTestEmbedder{})
+	tracker := progress.NewAgentProgressTracker(nil, "实现登录页面", "coding", nil)
+	defer tracker.Stop()
+	tracker.Buffer().SetTaskEmbed([]float32{1, 0})
+	interrupt.SetTracker(userID, tracker)
+
+	result := interrupt.TryInterrupt(userID, "不要用 React 重写那个界面")
+	if result.Action != progress.ActionMerge || !result.Handled {
+		t.Fatalf("interrupt result = %+v, want handled merge", result)
+	}
+	if ctx.ReplanRevision() != 1 || ctx.SupplementRevision() != 0 {
+		t.Fatalf("negation merge revisions = replan %d, supplement %d; want 1, 0", ctx.ReplanRevision(), ctx.SupplementRevision())
+	}
+	raw, ok := handler.pendingInjection.Load(userID)
+	if !ok || !strings.Contains(raw.(string), "[用户要求修改——必须立即执行]") {
+		t.Fatalf("negation merge injection = %v, want directive prefix", raw)
+	}
+}
+
+func TestInterruptSealedLoopLeavesContinuationForNormalQueueing(t *testing.T) {
+	const userID = "im:user-merge-sealed"
+	handler := &IMMessageHandler{}
+	ctx := NewLoopContext("active-task", 3, nil)
+	handler.setSessionLoopCtx(userID, ctx)
+	if !ctx.TrySealReplans(ctx.SteerRevision()) {
+		t.Fatal("failed to seal clean finalization boundary")
+	}
+
+	interrupt := newIMInterruptHandler(handler)
+	interrupt.SetEmbedder(interruptTestEmbedder{})
+	tracker := progress.NewAgentProgressTracker(nil, "在以下集群上部署 DeepSeek 4.1 Flash", "coding", nil)
+	defer tracker.Stop()
+	tracker.Buffer().SetTaskEmbed([]float32{1, 0})
+	interrupt.SetTracker(userID, tracker)
+
+	// A sealed loop no longer accepts steering. The interrupt handler must not
+	// claim the message was merged; the caller falls through and queues it as
+	// the next normal turn.
+	result := interrupt.TryInterrupt(userID, "继续")
+	if result.Handled || result.Queued || result.PendingConfirm || result.Reply != "" {
+		t.Fatalf("interrupt result = %+v, want pass-through for a sealed loop", result)
+	}
+	if _, ok := handler.pendingInjection.Load(userID); ok {
+		t.Fatal("sealed loop must not strand an injection without a consumer")
+	}
+	if ctx.ReplanRevision() != 0 || ctx.SupplementRevision() != 0 {
+		t.Fatalf("sealed loop advanced revisions: replan %d supplement %d", ctx.ReplanRevision(), ctx.SupplementRevision())
+	}
+}
+
+func TestInterruptDoneLoopLeavesContinuationForNormalQueueing(t *testing.T) {
+	const userID = "im:user-merge-done"
+	handler := &IMMessageHandler{}
+	ctx := NewLoopContext("active-task", 3, nil)
+	handler.setSessionLoopCtx(userID, ctx)
+	close(ctx.DoneC)
+
+	interrupt := newIMInterruptHandler(handler)
+	interrupt.SetEmbedder(interruptTestEmbedder{})
+	tracker := progress.NewAgentProgressTracker(nil, "在以下集群上部署 DeepSeek 4.1 Flash", "coding", nil)
+	defer tracker.Stop()
+	tracker.Buffer().SetTaskEmbed([]float32{1, 0})
+	interrupt.SetTracker(userID, tracker)
+
+	result := interrupt.TryInterrupt(userID, "继续")
+	if result.Handled || result.Queued || result.PendingConfirm || result.Reply != "" {
+		t.Fatalf("interrupt result = %+v, want pass-through for a finished loop", result)
+	}
+	if _, ok := handler.pendingInjection.Load(userID); ok {
+		t.Fatal("finished loop must not strand an injection without a consumer")
+	}
+	if ctx.ReplanRevision() != 0 || ctx.SupplementRevision() != 0 {
+		t.Fatalf("finished loop advanced revisions: replan %d supplement %d", ctx.ReplanRevision(), ctx.SupplementRevision())
+	}
+}
+
+func TestCorrectionMergeRejectedAfterLoopDoneFallsBackToQueue(t *testing.T) {
+	const userID = "im:user-correction-merge-done"
+	handler := &IMMessageHandler{}
+	ctx := NewLoopContext("active-task", 3, nil)
+	handler.setSessionLoopCtx(userID, ctx)
+	close(ctx.DoneC)
+
+	interrupt := newIMInterruptHandler(handler)
+	result := interrupt.HandleCorrection(userID, "补充要求", progress.ActionQueue, progress.ActionMerge)
+	if result.Handled || !result.Queued || result.Action != progress.ActionQueue {
+		t.Fatalf("correction result = %+v, want queued fallback for a finished loop", result)
+	}
+	if _, ok := handler.pendingInjection.Load(userID); ok {
+		t.Fatal("rejected correction merge must not strand an injection without a consumer")
+	}
+	if ctx.SupplementRevision() != 0 {
+		t.Fatalf("rejected correction merge advanced supplement revision = %d", ctx.SupplementRevision())
+	}
+}
+
+func TestCorrectionMergeRejectedAfterFinalResponseSealedFallsBackToQueue(t *testing.T) {
+	const userID = "im:user-correction-merge-sealed"
+	handler := &IMMessageHandler{}
+	ctx := NewLoopContext("active-task", 3, nil)
+	handler.setSessionLoopCtx(userID, ctx)
+	if !ctx.TrySealReplans(ctx.SteerRevision()) {
+		t.Fatal("failed to seal clean finalization boundary")
+	}
+
+	interrupt := newIMInterruptHandler(handler)
+	result := interrupt.HandleCorrection(userID, "补充要求", progress.ActionQueue, progress.ActionMerge)
+	if result.Handled || !result.Queued || result.Action != progress.ActionQueue {
+		t.Fatalf("correction result = %+v, want queued fallback for a sealed loop", result)
+	}
+	if _, ok := handler.pendingInjection.Load(userID); ok {
+		t.Fatal("rejected correction merge must not strand an injection without a consumer")
+	}
+	if ctx.SupplementRevision() != 0 {
+		t.Fatalf("rejected correction merge advanced supplement revision = %d", ctx.SupplementRevision())
 	}
 }
 

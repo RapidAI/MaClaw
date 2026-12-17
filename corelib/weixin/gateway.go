@@ -593,7 +593,10 @@ func (g *Gateway) handleCorrectionReply(userID, text, ctxToken string) bool {
 	// be re-dispatched through the normal handler. For Queue, it waits for
 	// the current task to finish (lock serialization). For Replace, the
 	// current task was just cancelled, so the lock should be available soon.
-	if chosenAction == progress.ActionQueue || chosenAction == progress.ActionReplace {
+	// A Merge correction can also fall back to queueing when the live loop
+	// sealed before it could accept the supplement; its Queued result means
+	// the message was not consumed and still needs this re-dispatch.
+	if chosenAction == progress.ActionQueue || chosenAction == progress.ActionReplace || (result.Queued && !result.Handled) {
 		reIncoming := IncomingMessage{
 			FromUserID:   userID,
 			Text:         msgText,

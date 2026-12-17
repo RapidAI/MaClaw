@@ -585,7 +585,9 @@ func (h *IMMessageHandler) executeSharedTurn(
 	// Seed from the context so a leftover pre-loop revision is not treated as
 	// mid-task steer (which would clear Live/Open on a resumed workspace).
 	if ctx != nil {
-		cb.llmReplanRevision.Store(ctx.ReplanRevision())
+		replan, steer := ctx.SteerSnapshot()
+		cb.llmReplanRevision.Store(replan)
+		cb.llmSteerRevision.Store(steer)
 	}
 	cb.noteWorkspaceDocumentBaseline()
 
@@ -2625,6 +2627,12 @@ type sharedAgentLoopCallbacks struct {
 	// conversation boundary (rather than the later HTTP-start boundary) closes
 	// the race where steering arrives between transform and request creation.
 	llmReplanRevision atomic.Int64
+	// llmSteerRevision is the combined replan+supplement revision incorporated
+	// by TransformConversation. Finalization seals against this so an accepted
+	// additive supplement is never dropped by a final text response, while
+	// LLMReplanRequested (interruptive only) keeps additive supplements from
+	// cancelling or skipping in-flight work.
+	llmSteerRevision atomic.Int64
 	// dispatcherOnce builds the Phase 2 pilot ToolDispatcher at most once per
 	// callback; dispatcher stays nil unless MACLAW_TOOL_DISPATCHER=on.
 	dispatcherOnce sync.Once
@@ -12629,12 +12637,14 @@ func (c *sharedAgentLoopCallbacks) TransformConversation(conversation []interfac
 	// remains visible to LLMReplanRequested and cannot be mistaken for content
 	// already incorporated into this request.
 	processedRevision := int64(0)
+	processedSteerRevision := int64(0)
 	if c.loopCtx != nil {
-		processedRevision = c.loopCtx.ReplanRevision()
+		processedRevision, processedSteerRevision = c.loopCtx.SteerSnapshot()
 	}
 	next, injected, guide := c.handler.appendPendingSteerInjections(c.userID, conversation, 0)
 	if c.loopCtx != nil {
 		c.llmReplanRevision.Store(processedRevision)
+		c.llmSteerRevision.Store(processedSteerRevision)
 	}
 	if injected == "" {
 		next = conversation
@@ -12720,8 +12730,9 @@ func (c *sharedAgentLoopCallbacks) LLMReplanRequested() bool {
 // TryFinalizeLLMResponse implements agent.LLMFinalizationGuard. The same lock
 // used by InjectGuideReference decides whether the final answer or the user's
 // interruption wins; accepted steering can no longer be stranded after commit.
+// The seal covers additive supplements as well as interruptive replans.
 func (c *sharedAgentLoopCallbacks) TryFinalizeLLMResponse() bool {
-	return c == nil || c.loopCtx == nil || c.loopCtx.TrySealReplans(c.llmReplanRevision.Load())
+	return c == nil || c.loopCtx == nil || c.loopCtx.TrySealReplans(c.llmSteerRevision.Load())
 }
 
 func (c *sharedAgentLoopCallbacks) maybeEscalateAfterTools() {

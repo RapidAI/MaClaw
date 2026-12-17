@@ -73,10 +73,35 @@ func (h *IMMessageHandler) tryInjectActiveReplan(userID string, enqueue func()) 
 	state.stateMu.RLock()
 	defer state.stateMu.RUnlock()
 	ctx := state.loopCtx
-	if ctx == nil || ctx.IsCancelled() {
+	if ctx == nil || ctx.IsCancelled() || ctx.IsDone() {
 		return false
 	}
 	_, accepted := ctx.TryRequestReplan(enqueue)
+	return accepted
+}
+
+// tryInjectActiveSupplement resolves the owning loop and accepts an additive
+// supplement while its session publication lock is held. Unlike
+// tryInjectActiveReplan it does not cancel the in-flight model or tool
+// operation: the supplement is delivered by TransformConversation at the next
+// conversation boundary, and the loop's finalization guard refuses to commit a
+// final response until it has been incorporated.
+func (h *IMMessageHandler) tryInjectActiveSupplement(userID string, enqueue func()) bool {
+	if h == nil || userID == "" {
+		return false
+	}
+	v, ok := h.sessionLoops.Load(userID)
+	if !ok {
+		return false
+	}
+	state := v.(*sessionLoopState)
+	state.stateMu.RLock()
+	defer state.stateMu.RUnlock()
+	ctx := state.loopCtx
+	if ctx == nil || ctx.IsCancelled() || ctx.IsDone() {
+		return false
+	}
+	_, accepted := ctx.TryAcceptSupplement(enqueue)
 	return accepted
 }
 
@@ -96,7 +121,7 @@ func (h *IMMessageHandler) tryInjectGuideReference(userID, injection, expectedRe
 	state.stateMu.RLock()
 	defer state.stateMu.RUnlock()
 	if ctx := state.loopCtx; ctx != nil {
-		if ctx.IsCancelled() {
+		if ctx.IsCancelled() || ctx.IsDone() {
 			return false, false
 		}
 		// Bind a delayed GUI steer to the turn that was visibly busy when the

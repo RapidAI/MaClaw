@@ -544,9 +544,12 @@ func (r *chatTaskRegistry) deliverSteer(loop *LoopContext, memoryKey, text strin
 	}
 	// A live wave still takes the note on its next iteration. A sealed or
 	// finished wave will not. A remote watch is parked between those waves,
-	// and dropping the note there starts a second task for the same job.
+	// and dropping the note there starts a second task for the same job. The
+	// note is additive: it must not cancel the wave's in-flight tool or model
+	// call, and the wave's finalization guard keeps it open until the note is
+	// delivered at the next conversation boundary.
 	if !loop.IsDone() {
-		_, accepted := loop.TryRequestReplan(func() {
+		_, accepted := loop.TryAcceptSupplement(func() {
 			r.handler.accumulateInjection(memoryKey, note)
 		})
 		if accepted {

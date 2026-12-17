@@ -146,8 +146,10 @@ func (r *codingE3Run) hooks() *testCodingDynamicLifecycleBatchHooks {
 	switch cb := r.cb.(type) {
 	case *codingSubAgentCallbacks:
 		hooks.replanRevision = &cb.llmReplanRevision
+		hooks.steerRevision = &cb.llmSteerRevision
 	case *remoteCodingCallbacks:
 		hooks.replanRevision = &cb.llmReplanRevision
+		hooks.steerRevision = &cb.llmSteerRevision
 	}
 	return hooks
 }

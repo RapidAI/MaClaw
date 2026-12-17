@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
@@ -235,7 +234,7 @@ func TestAgentLoopNormalizesMissingToolCallIDAndType(t *testing.T) {
 	}
 }
 
-func TestAgentLoopReplansByCancellingContextAwareToolAfterSupplementaryInput(t *testing.T) {
+func TestAgentLoopAcceptsSupplementaryInputWithoutCancellingContextAwareTool(t *testing.T) {
 	handler := &IMMessageHandler{registry: NewToolRegistry()}
 	userID := "desktop-user"
 	if err := handler.registry.Register(RegisteredTool{
@@ -248,9 +247,9 @@ func TestAgentLoopReplansByCancellingContextAwareToolAfterSupplementaryInput(t *
 			}
 			select {
 			case <-ctx.Done():
-				return ctx.Err().Error()
-			case <-time.After(time.Second):
-				return "context was not cancelled"
+				return "context cancelled: " + ctx.Err().Error()
+			default:
+				return "tool completed"
 			}
 		},
 	}); err != nil {
@@ -260,7 +259,7 @@ func TestAgentLoopReplansByCancellingContextAwareToolAfterSupplementaryInput(t *
 	ctx := NewLoopContext("chat", 10, nil)
 	handler.setSessionLoopCtx(userID, ctx)
 	call := llm.ToolCall{
-		ID:   "call_stale",
+		ID:   "call_live",
 		Type: "function",
 		Function: llm.ToolCallFunction{
 			Name:      "bash",
@@ -282,17 +281,21 @@ func TestAgentLoopReplansByCancellingContextAwareToolAfterSupplementaryInput(t *
 		}},
 	})
 
-	if !result.Replanned {
-		t.Fatal("tool execution should request replan after supplementary input")
+	if result.Replanned {
+		t.Fatal("supplementary input must not replan or skip the in-flight tool")
 	}
-	if len(result.ToolResults) != 0 {
-		t.Fatalf("tool results = %#v, want none committed during replan", result.ToolResults)
+	if len(result.ToolResults) != 1 || !strings.Contains(result.ToolResults[0], "tool completed") {
+		t.Fatalf("tool results = %#v, want the completed tool result", result.ToolResults)
 	}
-	if len(result.History) != 1 || result.History[0].ToolCalls != nil {
-		t.Fatalf("history = %#v, want assistant tool calls stripped", result.History)
+	if len(result.History) != 2 || result.History[1].Role != "tool" {
+		t.Fatalf("history = %#v, want assistant call paired with its tool result", result.History)
 	}
-	if len(result.Conversation) != 1 || msgHasToolCalls(result.Conversation[0]) {
-		t.Fatalf("conversation = %#v, want assistant tool calls stripped", result.Conversation)
+	if ctx.ReplanRevision() != 0 || ctx.SupplementRevision() != 1 {
+		t.Fatalf("revisions = replan %d supplement %d, want 0/1", ctx.ReplanRevision(), ctx.SupplementRevision())
+	}
+	raw, ok := handler.pendingInjection.Load(userID)
+	if !ok || !strings.Contains(raw.(string), "use builtin ssh tool") {
+		t.Fatalf("supplementary input missing from pending injection: %#v", raw)
 	}
 }
 

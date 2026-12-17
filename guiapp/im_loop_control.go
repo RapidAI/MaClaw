@@ -655,27 +655,60 @@ func (h *IMMessageHandler) InjectSupplementary(userID, text string) bool {
 	if text == "" || h.hasCancelledTaskBoundary(userID) {
 		return false
 	}
-	return h.acceptLiveLoopSteer(userID, "[用户补充] "+text)
+	return h.acceptLiveLoopSupplement(userID, "[用户补充] "+text)
 }
 
-// acceptLiveLoopSteer queues text for the loop that is running now.
-// True means that loop is guaranteed to observe it. A sealed or cancelled
-// loop returns false and stores nothing. The user-stop fence is not checked:
-// a goal the user already continued is still this loop, and a rewritten
-// command belongs to it. Ordinary chat supplements stay on InjectSupplementary.
-func (h *IMMessageHandler) acceptLiveLoopSteer(userID, text string) bool {
+// normalizeLiveLoopSteerText rejects empty steering targets. Both live-loop
+// acceptors run it before resolving the published loop.
+func normalizeLiveLoopSteerText(h *IMMessageHandler, userID, text string) (string, string, bool) {
 	if h == nil {
-		return false
+		return "", "", false
 	}
 	userID = strings.TrimSpace(userID)
 	text = strings.TrimSpace(text)
 	if userID == "" || text == "" {
+		return "", "", false
+	}
+	return userID, text, true
+}
+
+// acceptLiveLoopSupplement queues an additive supplement for the loop that is
+// running now. True means that loop is guaranteed to observe it. A sealed or
+// cancelled loop returns false and stores nothing. The supplement is drained
+// at the next conversation boundary and does not cancel the in-flight model or
+// tool operation; the finalization guard refuses to commit a final answer
+// before it has been incorporated.
+func (h *IMMessageHandler) acceptLiveLoopSupplement(userID, text string) bool {
+	userID, text, ok := normalizeLiveLoopSteerText(h, userID, text)
+	if !ok {
 		return false
 	}
 	// Queue under the same finalization lock used by TrySealReplans. This keeps
 	// the API contract honest: true means the current loop is guaranteed to see
 	// the supplement; a final answer that already committed returns false and no
 	// orphaned injection is left behind.
+	accepted := h.tryInjectActiveSupplement(userID, func() {
+		h.accumulateInjection(userID, text)
+	})
+	if !accepted {
+		return false
+	}
+	log.Printf("[inject-supplementary] user=%s text_len=%d", userID, len([]rune(text)))
+	return true
+}
+
+// acceptLiveLoopSteer queues a rewritten goal command for the loop that is
+// running now. True means that loop is guaranteed to observe it. The user-stop
+// fence is not checked: a goal the user already continued is still this loop,
+// and a rewritten command belongs to it. Unlike an additive supplement, a
+// rewritten command interrupts the in-flight operation so stale work stops
+// before the new objective lands. Ordinary chat supplements stay on
+// InjectSupplementary.
+func (h *IMMessageHandler) acceptLiveLoopSteer(userID, text string) bool {
+	userID, text, ok := normalizeLiveLoopSteerText(h, userID, text)
+	if !ok {
+		return false
+	}
 	accepted := h.tryInjectActiveReplan(userID, func() {
 		h.accumulateInjection(userID, text)
 	})

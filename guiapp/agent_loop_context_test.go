@@ -198,6 +198,74 @@ func TestLoopContextNilReceiverContextDoesNotPanic(t *testing.T) {
 	<-requestCtx.Done()
 }
 
+func TestLoopContextAcceptSupplementDoesNotInterruptOperation(t *testing.T) {
+	ctx := NewLoopContext("supplement-test", 10, nil)
+	opCtx, end, revision := ctx.BeginReplannableOperation(context.Background())
+	defer end()
+
+	enqueued := false
+	suppRev, accepted := ctx.TryAcceptSupplement(func() { enqueued = true })
+	if !accepted || suppRev != 1 {
+		t.Fatalf("TryAcceptSupplement = (%d, %v), want (1, true)", suppRev, accepted)
+	}
+	if !enqueued {
+		t.Fatal("supplement enqueue did not run")
+	}
+	if ctx.IsCancelled() {
+		t.Fatal("additive supplement must not cancel the loop")
+	}
+	if ctx.ReplanRequestedSince(revision) {
+		t.Fatal("additive supplement must not request an interruptive replan")
+	}
+	select {
+	case <-opCtx.Done():
+		t.Fatal("additive supplement must not cancel the in-flight operation")
+	default:
+	}
+	if ctx.ReplanRevision() != 0 || ctx.SupplementRevision() != 1 || ctx.SteerRevision() != 1 {
+		t.Fatalf("revisions = replan %d supplement %d steer %d, want 0/1/1",
+			ctx.ReplanRevision(), ctx.SupplementRevision(), ctx.SteerRevision())
+	}
+	if ctx.TrySealReplans(revision) {
+		t.Fatal("final response sealed before the supplement was incorporated")
+	}
+	if !ctx.TrySealReplans(ctx.SteerRevision()) {
+		t.Fatal("final response did not seal after the supplement revision was consumed")
+	}
+	called := false
+	if _, ok := ctx.TryAcceptSupplement(func() { called = true }); ok || called {
+		t.Fatal("sealed loop accepted a late supplement")
+	}
+	if _, ok := ctx.TryAcceptSupplement(nil); ok {
+		t.Fatal("sealed loop accepted a late supplement without enqueue")
+	}
+}
+
+func TestLoopContextRejectsSteeringAfterLoopDone(t *testing.T) {
+	ctx := NewLoopContext("done-test", 10, nil)
+	if !ctx.AcceptingReplans() {
+		t.Fatal("fresh loop should accept replans")
+	}
+	close(ctx.DoneC)
+	if ctx.AcceptingReplans() {
+		t.Fatal("finished loop still reports accepting replans")
+	}
+	called := false
+	if rev, ok := ctx.TryAcceptSupplement(func() { called = true }); ok || called || rev != 0 {
+		t.Fatalf("finished loop accepted supplement: rev=%d ok=%v enqueued=%v", rev, ok, called)
+	}
+	if rev, ok := ctx.TryRequestReplan(func() { called = true }); ok || called || rev != 0 {
+		t.Fatalf("finished loop accepted replan: rev=%d ok=%v enqueued=%v", rev, ok, called)
+	}
+	if ctx.ReplanRevision() != 0 || ctx.SupplementRevision() != 0 || ctx.SteerRevision() != 0 {
+		t.Fatalf("finished loop advanced revisions: replan %d supplement %d steer %d",
+			ctx.ReplanRevision(), ctx.SupplementRevision(), ctx.SteerRevision())
+	}
+	if _, ok := ctx.TryAcceptSupplement(nil); ok {
+		t.Fatal("finished loop accepted supplement without enqueue")
+	}
+}
+
 func TestLoopContextRequestReplanCancelsOperationWithoutCancellingLoop(t *testing.T) {
 	ctx := NewLoopContext("replan-test", 10, nil)
 	opCtx, end, revision := ctx.BeginReplannableOperation(context.Background())

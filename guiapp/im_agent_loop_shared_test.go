@@ -2781,16 +2781,52 @@ func TestSharedAgentLoopCallbacks_FinalizationRejectsLateAcceptedReplan(t *testi
 	ctx := NewLoopContext("shared-finalize-race", 3, nil)
 	cb := &sharedAgentLoopCallbacks{loopCtx: ctx}
 	cb.llmReplanRevision.Store(ctx.ReplanRevision())
+	cb.llmSteerRevision.Store(ctx.SteerRevision())
 	ctx.RequestReplan()
 	if cb.TryFinalizeLLMResponse() {
 		t.Fatal("final response committed despite a newer accepted steer")
 	}
 	cb.llmReplanRevision.Store(ctx.ReplanRevision())
+	cb.llmSteerRevision.Store(ctx.SteerRevision())
 	if !cb.TryFinalizeLLMResponse() {
 		t.Fatal("final response should commit after the steer revision is consumed")
 	}
 	if ctx.AcceptingReplans() {
 		t.Fatal("committed final response must close steer acceptance")
+	}
+}
+
+func TestSharedAgentLoopCallbacks_AdditiveSupplementDoesNotRequestReplan(t *testing.T) {
+	h := &IMMessageHandler{}
+	userID := "desktop-user:shared-additive-supplement"
+	ctx := NewLoopContext("shared-additive", 3, nil)
+	h.setSessionLoopCtx(userID, ctx)
+	cb := &sharedAgentLoopCallbacks{handler: h, userID: userID, loopCtx: ctx}
+	cb.llmReplanRevision.Store(ctx.ReplanRevision())
+	cb.llmSteerRevision.Store(ctx.SteerRevision())
+	cb.TransformConversation([]interface{}{map[string]string{"role": "user", "content": "deploy"}})
+
+	accepted := h.tryInjectActiveSupplement(userID, func() {
+		h.accumulateInjection(userID, "[用户补充] 继续")
+	})
+	if !accepted {
+		t.Fatal("active loop rejected additive supplement")
+	}
+	if cb.LLMReplanRequested() {
+		t.Fatal("additive supplement must not cancel or skip the in-flight operation")
+	}
+	if cb.TryFinalizeLLMResponse() {
+		t.Fatal("final response committed before the supplement was delivered")
+	}
+	next := cb.TransformConversation([]interface{}{map[string]string{"role": "user", "content": "deploy"}})
+	if len(next) != 2 {
+		t.Fatalf("conversation len = %d, want supplement injected", len(next))
+	}
+	if cb.LLMReplanRequested() {
+		t.Fatal("consumed additive supplement must not request an interruptive replan")
+	}
+	if !cb.TryFinalizeLLMResponse() {
+		t.Fatal("final response should commit after the supplement was incorporated")
 	}
 }
 

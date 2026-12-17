@@ -835,6 +835,10 @@ type codingSubAgentHooks struct {
 	// advances it after incorporating the revision observed before draining.
 	// A steer accepted during drain must remain visible to the replacement loop.
 	replanRevision *atomic.Int64
+	// steerRevision is the combined replan+supplement watermark consumed by the
+	// same drain; finalization seals against it so an accepted additive
+	// supplement cannot be dropped by a final response.
+	steerRevision *atomic.Int64
 }
 
 // OnLoopInputBreakdown records the outbound request's estimated input split
@@ -908,10 +912,11 @@ func (h *codingSubAgentHooks) TransformConversation(conversation []interface{}) 
 	out := conversation
 	changed := false
 	processedRevision := int64(0)
+	processedSteerRevision := int64(0)
 	if h != nil && h.loopCtx != nil {
 		// Snapshot before drain, exactly like the shared agent loop. This closes
 		// the race where a steer arrives while pending injections are consumed.
-		processedRevision = h.loopCtx.ReplanRevision()
+		processedRevision, processedSteerRevision = h.loopCtx.SteerSnapshot()
 	}
 	if h != nil && h.handler != nil && strings.TrimSpace(h.userID) != "" {
 		// Prefer length growth over injected payload text: a drained-but-empty
@@ -924,6 +929,9 @@ func (h *codingSubAgentHooks) TransformConversation(conversation []interface{}) 
 	}
 	if h != nil && h.replanRevision != nil {
 		h.replanRevision.Store(processedRevision)
+	}
+	if h != nil && h.steerRevision != nil {
+		h.steerRevision.Store(processedSteerRevision)
 	}
 	if h != nil {
 		h.iteration++
@@ -1009,6 +1017,12 @@ func (s *CodingSubAgent) buildLoopHooks(cb *codingSubAgentCallbacks) *codingSubA
 			}
 			return &cb.llmReplanRevision
 		}(),
+		steerRevision: func() *atomic.Int64 {
+			if cb == nil {
+				return nil
+			}
+			return &cb.llmSteerRevision
+		}(),
 	}
 }
 
@@ -1053,6 +1067,12 @@ func (r *RemoteCodingSubAgent) buildRemoteCodingLoopHooks(cb *remoteCodingCallba
 				return nil
 			}
 			return &cb.llmReplanRevision
+		}(),
+		steerRevision: func() *atomic.Int64 {
+			if cb == nil {
+				return nil
+			}
+			return &cb.llmSteerRevision
 		}(),
 	}
 }

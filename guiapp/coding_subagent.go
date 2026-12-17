@@ -1451,6 +1451,11 @@ type codingSubAgentCallbacks struct {
 	// TransformConversation has already incorporated. RunLoop uses it to cancel
 	// a stale request and emit the unique steered disposition for its surface.
 	llmReplanRevision atomic.Int64
+	// llmSteerRevision is the combined replan+supplement revision incorporated
+	// by TransformConversation. Finalization seals against this so an additive
+	// supplement accepted on the shared LoopContext is never dropped by a final
+	// text response, while LLMReplanRequested stays interruptive-only.
+	llmSteerRevision atomic.Int64
 
 	// staticCompatibilitySurface is the exact, complete legacy static surface
 	// rendered for the current model request. It is an S0 fence only: names in
@@ -1902,7 +1907,7 @@ func (c *codingSubAgentCallbacks) LLMReplanRequested() bool {
 // TryFinalizeLLMResponse implements agent.LLMFinalizationGuard so final text
 // cannot win a race against an accepted steering request.
 func (c *codingSubAgentCallbacks) TryFinalizeLLMResponse() bool {
-	return c == nil || c.subagent == nil || c.subagent.loopCtx == nil || c.subagent.loopCtx.TrySealReplans(c.llmReplanRevision.Load())
+	return c == nil || c.subagent == nil || c.subagent.loopCtx == nil || c.subagent.loopCtx.TrySealReplans(c.llmSteerRevision.Load())
 }
 
 func (c *codingSubAgentCallbacks) toolContext() (context.Context, context.CancelFunc) {

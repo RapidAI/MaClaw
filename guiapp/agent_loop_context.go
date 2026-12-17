@@ -60,6 +60,7 @@ type LoopContext struct {
 	cancelSource               string // first CancelWithSource reason, diagnostic only
 	pauseAfterCurrent          bool   // finish the in-flight request or subtask, then stop before the next one
 	replanRevision             int64  // increments when live user guidance should interrupt/re-plan
+	supplementRevision         int64  // increments when an additive supplement is accepted without cancelling the in-flight operation
 	replansSealed              bool   // final response won the accept/commit race; reject later steering
 	// workStopVerdict caches the host's verification of this turn's stop
 	// request. A stop tool call and the post-turn false-claim guard read the
@@ -740,7 +741,7 @@ func (c *LoopContext) TryRequestReplan(enqueue func()) (int64, bool) {
 		return 0, false
 	}
 	c.mu.Lock()
-	if c.replansSealed || c.isCancelledLocked() {
+	if c.replansSealed || c.isCancelledLocked() || c.isDoneLocked() {
 		c.mu.Unlock()
 		return c.replanRevision, false
 	}
@@ -757,15 +758,41 @@ func (c *LoopContext) TryRequestReplan(enqueue func()) (int64, bool) {
 	return revision, true
 }
 
+// TryAcceptSupplement atomically queues an additive supplement (a continuation
+// or extra requirement for the running task) without cancelling the in-flight
+// model or tool operation. enqueue runs while the final-response gate is held,
+// so an accepted supplement can never lose a race to final-response commit.
+// TransformConversation delivers it at the next conversation boundary, and
+// TrySealReplans refuses a final response until it has been incorporated.
+func (c *LoopContext) TryAcceptSupplement(enqueue func()) (int64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	if c.replansSealed || c.isCancelledLocked() || c.isDoneLocked() {
+		c.mu.Unlock()
+		return c.supplementRevision, false
+	}
+	if enqueue != nil {
+		enqueue()
+	}
+	c.supplementRevision++
+	revision := c.supplementRevision
+	c.mu.Unlock()
+	return revision, true
+}
+
 // TrySealReplans atomically commits a final-response boundary. It succeeds
-// only when TransformConversation has incorporated every accepted revision.
+// only when TransformConversation has incorporated every accepted steering
+// input (interruptive replans and additive supplements alike). Callers pass
+// the SteerRevision snapshot taken before draining pending injections.
 func (c *LoopContext) TrySealReplans(processedRevision int64) bool {
 	if c == nil {
 		return true
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.replanRevision > processedRevision {
+	if c.replanRevision+c.supplementRevision > processedRevision {
 		return false
 	}
 	c.replansSealed = true
@@ -778,7 +805,7 @@ func (c *LoopContext) AcceptingReplans() bool {
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return !c.replansSealed && !c.isCancelledLocked()
+	return !c.replansSealed && !c.isCancelledLocked() && !c.isDoneLocked()
 }
 
 func (c *LoopContext) ReplanRevision() int64 {
@@ -788,6 +815,44 @@ func (c *LoopContext) ReplanRevision() int64 {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.replanRevision
+}
+
+// SteerSnapshot returns both steering watermarks under one lock so the
+// interruptive and combined revisions cannot disagree when a replan arrives
+// between two separate reads. Hosts snapshot before draining pending
+// injections and store both values; finalization seals against the combined
+// watermark alone.
+func (c *LoopContext) SteerSnapshot() (replanRevision, steerRevision int64) {
+	if c == nil {
+		return 0, 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.replanRevision, c.replanRevision + c.supplementRevision
+}
+
+// SteerRevision returns the combined revision of every steering input
+// (interruptive replan + additive supplement) accepted for this loop. Hosts
+// snapshot it before draining pending injections; finalization can seal only
+// after every accepted input has been incorporated.
+func (c *LoopContext) SteerRevision() int64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.replanRevision + c.supplementRevision
+}
+
+// SupplementRevision returns the number of additive supplements accepted for
+// this loop. Interruptive replans use ReplanRevision.
+func (c *LoopContext) SupplementRevision() int64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.supplementRevision
 }
 
 func (c *LoopContext) BeginReplannableOperation(parent context.Context) (context.Context, context.CancelFunc, int64) {
@@ -1317,6 +1382,21 @@ func (c *LoopContext) RegisterSemanticTurnFence(generation uint64, fence func())
 func (c *LoopContext) isCancelledLocked() bool {
 	select {
 	case <-c.CancelC:
+		return true
+	default:
+		return false
+	}
+}
+
+// isDoneLocked reports loop exit while c.mu is held. A loop that returned
+// normally or failed is neither cancelled nor necessarily sealed, yet it has
+// no consumer left: accepting steering into it would strand the injection.
+func (c *LoopContext) isDoneLocked() bool {
+	if c.DoneC == nil {
+		return false
+	}
+	select {
+	case <-c.DoneC:
 		return true
 	default:
 		return false

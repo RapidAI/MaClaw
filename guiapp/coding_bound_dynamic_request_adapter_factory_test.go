@@ -367,13 +367,19 @@ type testCodingDynamicLifecycleBatchHooks struct {
 	// never from inside the in-flight request itself.
 	replanLoopCtx  *LoopContext
 	replanRevision *atomic.Int64
+	steerRevision  *atomic.Int64
 }
 
 func (*testCodingDynamicLifecycleBatchHooks) OnToolExecuted(string, string, string, bool) {}
 func (*testCodingDynamicLifecycleBatchHooks) OnEmptyResponse(int) bool                    { return false }
 func (h *testCodingDynamicLifecycleBatchHooks) TransformConversation([]interface{}) []interface{} {
-	if h != nil && h.replanLoopCtx != nil && h.replanRevision != nil {
-		h.replanRevision.Store(h.replanLoopCtx.ReplanRevision())
+	if h != nil && h.replanLoopCtx != nil {
+		if h.replanRevision != nil {
+			h.replanRevision.Store(h.replanLoopCtx.ReplanRevision())
+		}
+		if h.steerRevision != nil {
+			h.steerRevision.Store(h.replanLoopCtx.SteerRevision())
+		}
 	}
 	return nil
 }
@@ -1435,8 +1441,10 @@ func TestCodingCallbacksObserveAndConsumeLoopReplans(t *testing.T) {
 			switch typed := cb.(type) {
 			case *codingSubAgentCallbacks:
 				typed.llmReplanRevision.Store(loopCtx.ReplanRevision())
+				typed.llmSteerRevision.Store(loopCtx.SteerRevision())
 			case *remoteCodingCallbacks:
 				typed.llmReplanRevision.Store(loopCtx.ReplanRevision())
+				typed.llmSteerRevision.Store(loopCtx.SteerRevision())
 			}
 			loopCtx.RequestReplan()
 			select {
@@ -1459,7 +1467,7 @@ func TestCodingSubAgentHooksConsumesOnlyTheCurrentReplanRevision(t *testing.T) {
 	handler := &IMMessageHandler{}
 	userID := "desktop-user:coding-replan-drain"
 	cb := newCodingSubAgentCallbacks(&CodingSubAgent{loopCtx: loopCtx, handler: handler}, &TaskItem{Title: "steer"}, "", "", nil)
-	hooks := &codingSubAgentHooks{handler: handler, userID: userID, loopCtx: loopCtx, replanRevision: &cb.llmReplanRevision}
+	hooks := &codingSubAgentHooks{handler: handler, userID: userID, loopCtx: loopCtx, replanRevision: &cb.llmReplanRevision, steerRevision: &cb.llmSteerRevision}
 	handler.accumulateInjection(userID, "[用户补充] first steer")
 	loopCtx.RequestReplan()
 	hooks.TransformConversation(nil)
@@ -1471,6 +1479,52 @@ func TestCodingSubAgentHooksConsumesOnlyTheCurrentReplanRevision(t *testing.T) {
 	loopCtx.RequestReplan()
 	if !cb.LLMReplanRequested() {
 		t.Fatal("steer after transform was consumed by the predecessor")
+	}
+}
+
+func TestCodingSubAgentHooksConsumesAdditiveSupplementRevision(t *testing.T) {
+	for _, family := range []string{"local", "remote"} {
+		t.Run(family, func(t *testing.T) {
+			loopCtx := NewLoopContext("coding-supplement-drain-"+family, 3, nil)
+			handler := &IMMessageHandler{}
+			userID := "desktop-user:coding-supplement-drain-" + family
+			var (
+				cbReplan *atomic.Int64
+				cbSteer  *atomic.Int64
+				cb       interface {
+					agent.LLMReplanAware
+					agent.LLMFinalizationGuard
+				}
+			)
+			if family == "local" {
+				local := newCodingSubAgentCallbacks(&CodingSubAgent{handler: handler, loopCtx: loopCtx}, &TaskItem{Title: "supplement"}, "", "", nil)
+				cb = local
+				cbReplan, cbSteer = &local.llmReplanRevision, &local.llmSteerRevision
+			} else {
+				remote := &remoteCodingCallbacks{agent: &RemoteCodingSubAgent{handler: handler, loopCtx: loopCtx}}
+				cb = remote
+				cbReplan, cbSteer = &remote.llmReplanRevision, &remote.llmSteerRevision
+			}
+			hooks := &codingSubAgentHooks{handler: handler, userID: userID, loopCtx: loopCtx, replanRevision: cbReplan, steerRevision: cbSteer}
+			if _, ok := loopCtx.TryAcceptSupplement(func() {
+				handler.accumulateInjection(userID, "[用户补充] 继续")
+			}); !ok {
+				t.Fatal("supplement not accepted")
+			}
+			if cb.LLMReplanRequested() {
+				t.Fatal("additive supplement must not request an interruptive replan")
+			}
+			if cb.TryFinalizeLLMResponse() {
+				t.Fatal("coding final response committed before supplement was delivered")
+			}
+			hooks.TransformConversation([]interface{}{map[string]string{"role": "user", "content": "task"}})
+			if cb.LLMReplanRequested() {
+				t.Fatal("consumed additive supplement must not request an interruptive replan")
+			}
+			if !cb.TryFinalizeLLMResponse() {
+				t.Fatal("coding final response should seal after supplement was consumed")
+			}
+		})
 	}
 }
 
@@ -2304,9 +2358,10 @@ func TestRemoteCodingRunLoopReplanCancelsPredecessorAndUsesSteeredSuccessor(t *t
 // replan revision its callback observes, so a race test can drive the exact D2
 // windows: in-flight request, post-bind finalization, and terminal delivery.
 type testCodingDynamicRaceHost struct {
-	host     agent.LoopCallbacks
-	loopCtx  *LoopContext
-	revision *atomic.Int64
+	host          agent.LoopCallbacks
+	loopCtx       *LoopContext
+	revision      *atomic.Int64
+	steerRevision *atomic.Int64
 }
 
 func newTestCodingDynamicRaceHost(family string, handler *IMMessageHandler, relay *codingBoundDynamicRequestLifecycleRelay, ledger *testCodingReservationLedger, control *testCodingDynamicRunLoopControl, loopCtx *LoopContext) testCodingDynamicRaceHost {
@@ -2314,10 +2369,10 @@ func newTestCodingDynamicRaceHost(family string, handler *IMMessageHandler, rela
 	switch family {
 	case "local":
 		cb := &codingSubAgentCallbacks{dynamicLifecycleRelay: relay, subagent: &CodingSubAgent{handler: handler, cfg: cfg, loopCtx: loopCtx}}
-		return testCodingDynamicRaceHost{host: &testLocalDynamicLifecycleLoopHost{codingSubAgentCallbacks: cb, ledger: ledger, control: control}, loopCtx: loopCtx, revision: &cb.llmReplanRevision}
+		return testCodingDynamicRaceHost{host: &testLocalDynamicLifecycleLoopHost{codingSubAgentCallbacks: cb, ledger: ledger, control: control}, loopCtx: loopCtx, revision: &cb.llmReplanRevision, steerRevision: &cb.llmSteerRevision}
 	case "remote":
 		cb := &remoteCodingCallbacks{dynamicLifecycleRelay: relay, agent: &RemoteCodingSubAgent{handler: handler, cfg: cfg, loopCtx: loopCtx}}
-		return testCodingDynamicRaceHost{host: &testRemoteDynamicLifecycleLoopHost{remoteCodingCallbacks: cb, ledger: ledger, control: control}, loopCtx: loopCtx, revision: &cb.llmReplanRevision}
+		return testCodingDynamicRaceHost{host: &testRemoteDynamicLifecycleLoopHost{remoteCodingCallbacks: cb, ledger: ledger, control: control}, loopCtx: loopCtx, revision: &cb.llmReplanRevision, steerRevision: &cb.llmSteerRevision}
 	}
 	panic("unknown coding dynamic race host family " + family)
 }
@@ -2446,7 +2501,7 @@ func TestCodingCallbacksRelayRunLoopInFlightSteerSettlesPredecessorOnceAndReserv
 				return adapter, err
 			})
 			binding := newTestCodingDynamicRaceHost(family, handler, relay, ledger, control, loopCtx)
-			hooks := &testCodingDynamicLifecycleBatchHooks{replanLoopCtx: loopCtx, replanRevision: binding.revision}
+			hooks := &testCodingDynamicLifecycleBatchHooks{replanLoopCtx: loopCtx, replanRevision: binding.revision, steerRevision: binding.steerRevision}
 
 			result := agent.RunLoop(binding.host, "steer an in-flight bound request", nil, nil, hooks)
 			if result.Error != "" || result.Text != "steered successor answer" {
@@ -2660,7 +2715,7 @@ func TestCodingCallbacksRelayRunLoopFinalizationRaceSealsExactlyOneTerminalDispo
 					return adapter, err
 				})
 				binding := newTestCodingDynamicRaceHost(family, handler, relay, ledger, control, loopCtx)
-				hooks := &testCodingDynamicLifecycleBatchHooks{replanLoopCtx: loopCtx, replanRevision: binding.revision}
+				hooks := &testCodingDynamicLifecycleBatchHooks{replanLoopCtx: loopCtx, replanRevision: binding.revision, steerRevision: binding.steerRevision}
 				if scenario.lateSteer {
 					// Deliver the steer inside the narrow window between response
 					// bind and final-text commit. RunLoop's finalization guard must
@@ -2812,7 +2867,7 @@ func TestCodingCallbacksRelayRunLoopCancelSteerRaceSettlesReservationExactlyOnce
 					return adapter, err
 				})
 				binding := newTestCodingDynamicRaceHost(family, handler, relay, ledger, control, loopCtx)
-				hooks := &testCodingDynamicLifecycleBatchHooks{replanLoopCtx: loopCtx, replanRevision: binding.revision}
+				hooks := &testCodingDynamicLifecycleBatchHooks{replanLoopCtx: loopCtx, replanRevision: binding.revision, steerRevision: binding.steerRevision}
 				scenario.run(loopCtx, control, inFlight)
 
 				result := agent.RunLoop(binding.host, "cancel steer race", nil, nil, hooks)
