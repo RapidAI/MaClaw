@@ -551,7 +551,12 @@
 .mc-task-more-menu { position: relative; }
 .mc-task-more-menu > summary { list-style: none; display:inline-flex; align-items:center; justify-content:center; width:36px; height:32px; box-sizing:border-box; border: 1px solid var(--theme-border); background: var(--theme-surface); border-radius: var(--radius-md); padding: 0; color: var(--theme-text-secondary); cursor: pointer; }
 .mc-task-more-menu > summary::-webkit-details-marker { display: none; }
-.mc-task-more-menu__popover { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; min-width: 150px; padding: 5px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); box-shadow: 0 12px 30px rgba(27, 56, 93, .14); }
+/* These header popovers drop into the top-right corner where the floating
+   GoalChecklistOverlay (inline z-index 30) sits — the old 20 lost and the
+   goal card covered the open menu. The surface-popover rung (see
+   components/ui/zIndex.ts) clears in-panel floats and stays below the
+   overlay/scrim rungs. */
+.mc-task-more-menu__popover { position: absolute; z-index: var(--z-surface-popover, 1000); top: calc(100% + 6px); right: 0; min-width: 150px; padding: 5px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); box-shadow: 0 12px 30px rgba(27, 56, 93, .14); }
 .mc-task-more-menu__popover button { display: block; width: 100%; padding: 8px 9px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--theme-text-secondary); text-align: left; font-size: 12px; cursor: pointer; }
 .mc-task-more-menu__popover button:hover { background: var(--theme-primary-soft); color: var(--mc-accent, #2e75cb); }
 .mc-task-more-menu__popover button:disabled,
@@ -561,7 +566,7 @@
 .mc-task-tab-switcher > summary::-webkit-details-marker { display: none; }
 .mc-task-tab-switcher__count { line-height: 1; }
 .mc-task-tab-switcher > summary:hover { color: var(--mc-accent, #2e75cb); border-color: color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)); }
-.mc-task-tab-switcher__popover { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; min-width: 220px; max-width: min(320px, calc(100vw - 16px)); max-height: 320px; overflow-y: auto; padding: 5px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); box-shadow: 0 12px 30px rgba(27, 56, 93, .14); }
+.mc-task-tab-switcher__popover { position: absolute; z-index: var(--z-surface-popover, 1000); top: calc(100% + 6px); right: 0; min-width: 220px; max-width: min(320px, calc(100vw - 16px)); max-height: 320px; overflow-y: auto; padding: 5px; border: 1px solid var(--theme-border); border-radius: var(--radius-md); background: var(--theme-surface); box-shadow: 0 12px 30px rgba(27, 56, 93, .14); }
 .mc-task-tab-switcher__item { display: flex; align-items: center; gap: 6px; width: 100%; box-sizing: border-box; padding: 7px 8px; border-radius: var(--radius-md); color: var(--theme-text-secondary); font-size: 12px; cursor: pointer; }
 .mc-task-tab-switcher__item:hover { background: var(--theme-primary-soft); color: var(--mc-accent, #2e75cb); }
 .mc-task-tab-switcher__item[data-active] { background: var(--theme-primary-soft); color: var(--mc-accent, #2e75cb); font-weight: 600; }
