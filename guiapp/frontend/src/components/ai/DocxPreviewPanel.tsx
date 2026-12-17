@@ -209,6 +209,11 @@ export function DocxPreviewPanel({ absPath, revision = "", theme, lang, docAnnot
             })
             : null;
         const watchRail = () => {
+            // A connected rail is the live one — React reuses the node across
+            // renders and folding only changes its width where the observer
+            // already sits. Only a mount or unmount needs the re-query, so
+            // every fit pass in between stays a branch, not a DOM walk.
+            if (watchedRail?.isConnected) return;
             const rail = annotatorRoot?.querySelector<HTMLElement>(".companion-annotator-rail") ?? null;
             if (rail === watchedRail) return;
             railObserver?.disconnect();
