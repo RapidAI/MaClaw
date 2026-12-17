@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>大模型配置 · 头部对齐预览（现状 vs 已实施方案 A）</title>
+<link rel="stylesheet" href="./src/App.css">
+<style>
+    * { box-sizing: border-box; }
+    body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+        font-size: 16px;
+        background: var(--theme-page-bg);
+        color: var(--theme-text-primary);
+    }
+    /* Mirrors the settings rail wrapper that hosts the LLM tab body. */
+    .settings-content.settings-panel { max-width: 900px; margin: 32px auto 64px; }
+
+    /* ---- preview chrome (not part of the app stylesheet) ---- */
+    .pv-variant { margin: 0 0 40px; }
+    .pv-variant__label {
+        display: flex; align-items: baseline; gap: 10px;
+        margin: 0 0 10px;
+    }
+    .pv-variant__tag {
+        font-size: 0.8rem; font-weight: 700; letter-spacing: 0.02em;
+        color: var(--theme-primary-strong);
+    }
+    .pv-variant__tag.is-now { color: var(--theme-text-muted); }
+    .pv-variant__note { font-size: 0.72rem; color: var(--theme-text-muted); line-height: 1.5; }
+    .pv-card-stub { margin-top: 0; }
+
+    /* Variant sections are SELF-CONTAINED: each one recreates its full layout
+       with local overrides, so the page stays a faithful before/after harness
+       even when the base .llm-config-header rules in App.css drift. Only the
+       已实施方案 A section runs on the real stylesheet untouched. */
+
+    /* ---- 现状（改动前）：按钮与标题挤第一行，pill 掉到第二行 ---- */
+    .variant-now .llm-config-header {
+        flex-direction: row;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 12px;
+    }
+    .variant-now .llm-config-header__copy {
+        display: grid;
+        gap: 2px;
+        min-width: 0;
+    }
+    .variant-now .llm-config-header__status { margin: 5px 0 0; }
+
+    /* ---- 已实施方案 A：两行对齐（真实 CSS，无本地覆盖） ---- */
+
+    /* ---- 方案 B：全部一行（备选，未实施） ---- */
+    .variant-b .llm-config-header {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+    }
+    .variant-b .llm-config-header__copy {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+        min-width: 0;
+    }
+    .variant-b .llm-config-header__status { margin: 0; }
+
+    /* ---- 方案 C：方案 A + 页眉分隔线（备选，未实施） ---- */
+    .variant-c .llm-config-header {
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--theme-border-subtle);
+    }
+</style>
+</head>
+<body>
+
+<script>
+    // ?theme=dark 同步暗色令牌。
+    if (new URLSearchParams(location.search).get("theme") === "dark") {
+        document.documentElement.setAttribute("data-ai-theme", "dark");
+    }
+</script>
+
+<div class="settings-content settings-panel">
+
+  <!-- ======================= 现状（改动前） ======================= -->
+  <section class="pv-variant variant-now" data-v="now">
+    <div class="pv-variant__label">
+      <span class="pv-variant__tag is-now">现状（改动前）</span>
+      <span class="pv-variant__note">标题与按钮挤在第一行，状态 pill 掉到第二行 —— 三个高度，一条斜线，乱。（本段用本地覆盖复刻旧布局，与真实样式解耦）</span>
+    </div>
+    <div class="llm-config-panel">
+      <header class="llm-config-header">
+        <div class="llm-config-header__copy">
+          <p class="llm-config-header__desc">选择大模型服务商（支持 OpenAI / Anthropic 协议）</p>
+          <p class="llm-config-header__status">
+            <span class="llm-config-header__status-label">会话服务商</span>
+            <span class="llm-config-header__status-value">CodeGen</span>
+          </p>
+        </div>
+        <div class="llm-config-header__actions">
+          <button class="llm-config-qr-action" type="button">移动端二维码</button>
+          <button class="llm-config-primary-action" type="button">服务商管理</button>
+        </div>
+      </header>
+      <div class="llm-config-card llm-profile-assignments pv-card-stub">
+        <div class="llm-profile-assignments__head">
+          <h3 class="llm-profile-assignments__title">模型分配</h3>
+          <div class="llm-profile-assignments__lede"><span>此处显示已通过连接测试的服务商，以及当前正在使用的服务商；连接与凭据在服务商管理中维护。</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 方案 A（已实施） ======================= -->
+  <section class="pv-variant variant-a" data-v="a">
+    <div class="pv-variant__label">
+      <span class="pv-variant__tag">方案 A · 两行对齐（已实施，直接使用真实样式）</span>
+    </div>
+    <p class="pv-variant__note">标题独占一行；第二行「会话服务商 pill」靠左、两个按钮靠右，同一条水平线、垂直居中对齐。本段不加任何本地覆盖 —— 它就是 LLMConfigPanel 现在的 shipped 样式，基线样式若有后续调整会如实反映在这里。</p>
+    <div class="llm-config-panel">
+      <header class="llm-config-header">
+        <p class="llm-config-header__desc">选择大模型服务商（支持 OpenAI / Anthropic 协议）</p>
+        <div class="llm-config-header__meta">
+          <p class="llm-config-header__status">
+            <span class="llm-config-header__status-label">会话服务商</span>
+            <span class="llm-config-header__status-value">CodeGen</span>
+          </p>
+          <div class="llm-config-header__actions">
+            <button class="llm-config-qr-action" type="button">移动端二维码</button>
+            <button class="llm-config-primary-action" type="button">服务商管理</button>
+          </div>
+        </div>
+      </header>
+      <div class="llm-config-card llm-profile-assignments pv-card-stub">
+        <div class="llm-profile-assignments__head">
+          <h3 class="llm-profile-assignments__title">模型分配</h3>
+          <div class="llm-profile-assignments__lede"><span>此处显示已通过连接测试的服务商，以及当前正在使用的服务商；连接与凭据在服务商管理中维护。</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 方案 B（备选） ======================= -->
+  <section class="pv-variant variant-b" data-v="b">
+    <div class="pv-variant__label">
+      <span class="pv-variant__tag">方案 B · 全部一行（备选，未实施）</span>
+    </div>
+    <p class="pv-variant__note">标题与 pill 合并到同一行靠左，按钮靠右，整行垂直居中。最紧凑；窗口窄时标题会先换行，紧凑感是拿稳定性换的。</p>
+    <div class="llm-config-panel">
+      <header class="llm-config-header">
+        <div class="llm-config-header__copy">
+          <p class="llm-config-header__desc">选择大模型服务商（支持 OpenAI / Anthropic 协议）</p>
+          <p class="llm-config-header__status">
+            <span class="llm-config-header__status-label">会话服务商</span>
+            <span class="llm-config-header__status-value">CodeGen</span>
+          </p>
+        </div>
+        <div class="llm-config-header__actions">
+          <button class="llm-config-qr-action" type="button">移动端二维码</button>
+          <button class="llm-config-primary-action" type="button">服务商管理</button>
+        </div>
+      </header>
+      <div class="llm-config-card llm-profile-assignments pv-card-stub">
+        <div class="llm-profile-assignments__head">
+          <h3 class="llm-profile-assignments__title">模型分配</h3>
+          <div class="llm-profile-assignments__lede"><span>此处显示已通过连接测试的服务商，以及当前正在使用的服务商；连接与凭据在服务商管理中维护。</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 方案 C（备选） ======================= -->
+  <section class="pv-variant variant-c" data-v="c">
+    <div class="pv-variant__label">
+      <span class="pv-variant__tag">方案 C · 方案 A + 页眉分隔线（备选，未实施）</span>
+    </div>
+    <p class="pv-variant__note">在方案 A 的基础上给头部加一条底边细线：头部读作「页眉」，与下面的模型分配卡片有明确分界。多一层结构，也多一点视觉重量。本段只覆盖差异部分（底边线），其余走真实样式。</p>
+    <div class="llm-config-panel">
+      <header class="llm-config-header">
+        <p class="llm-config-header__desc">选择大模型服务商（支持 OpenAI / Anthropic 协议）</p>
+        <div class="llm-config-header__meta">
+          <p class="llm-config-header__status">
+            <span class="llm-config-header__status-label">会话服务商</span>
+            <span class="llm-config-header__status-value">CodeGen</span>
+          </p>
+          <div class="llm-config-header__actions">
+            <button class="llm-config-qr-action" type="button">移动端二维码</button>
+            <button class="llm-config-primary-action" type="button">服务商管理</button>
+          </div>
+        </div>
+      </header>
+      <div class="llm-config-card llm-profile-assignments pv-card-stub">
+        <div class="llm-profile-assignments__head">
+          <h3 class="llm-profile-assignments__title">模型分配</h3>
+          <div class="llm-profile-assignments__lede"><span>此处显示已通过连接测试的服务商，以及当前正在使用的服务商；连接与凭据在服务商管理中维护。</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+    // ?v=a|b|c|now 只看某一个方案（放在内容之后，节点才已存在）。
+    const only = new URLSearchParams(location.search).get("v");
+    if (only) {
+        document.querySelectorAll(".pv-variant").forEach(el => {
+            if (el.dataset.v !== only) el.remove();
+        });
+    }
+</script>
+
+</body>
+</html>

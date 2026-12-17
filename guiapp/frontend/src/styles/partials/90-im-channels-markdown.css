@@ -1838,14 +1838,8 @@
 }
 
 @media (max-width: 640px) {
-    .llm-config-header {
-        align-items: stretch;
-        flex-direction: column;
-    }
-
-    .llm-config-header__actions {
-        justify-content: flex-start;
-    }
+    /* .llm-config-header is already a two-row column; its __meta row wraps
+       by itself, so the old stack rules are gone. */
 
     /* Sections sit inside .llm-config-dialog__body, which owns the inset. */
     .llm-config-dialog__body,
@@ -4138,6 +4132,14 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
    chevron, nothing to promise. */
 .caps-process-round-summary--static { cursor: default; }
 .caps-process-round-summary-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Each fragment of the closing line carries its operation's own mark
+   (思考→brain, 查看→read, 搜索→search, 工具→wrench), so the line reads as
+   the sequence of operations it counts instead of one look-alike glyph. The
+   14px icon sits in the 13px text like the detail rows' marks do; the color
+   inherits the line's muted ink. */
+.caps-process-summary-part { display: inline-flex; align-items: center; gap: 3px; }
+.caps-process-summary-part-icon { display: inline-flex; flex: 0 0 auto; }
+.caps-process-summary-part-icon svg { width: 14px; height: 14px; }
 /* A folded round keeps its chevron: the closing line is the switch
    that opens the rows, so it has to look like one. */
 .caps-process-round-summary .caps-process-summary-chevron { transform: rotate(90deg); }

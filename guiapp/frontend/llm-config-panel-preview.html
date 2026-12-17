@@ -31,18 +31,19 @@
 <div class="settings-content settings-panel">
   <div class="llm-config-panel">
 
-    <!-- Header: intent + current provider state, panel-level actions at right -->
+    <!-- Header: intent line, then the provider pill + panel actions on one
+         aligned row (matches LLMConfigPanel's two-row header). -->
     <header class="llm-config-header">
-      <div class="llm-config-header__copy">
-        <p class="llm-config-header__desc">选择大模型服务商（支持 OpenAI / Anthropic 协议）</p>
+      <p class="llm-config-header__desc">选择大模型服务商（支持 OpenAI / Anthropic 协议）</p>
+      <div class="llm-config-header__meta">
         <p class="llm-config-header__status">
           <span class="llm-config-header__status-label">助手服务商</span>
           <span class="llm-config-header__status-value">DeepSeek</span>
         </p>
-      </div>
-      <div class="llm-config-header__actions">
-        <button class="llm-config-qr-action" type="button">移动端二维码</button>
-        <button class="llm-config-primary-action" type="button">服务商管理</button>
+        <div class="llm-config-header__actions">
+          <button class="llm-config-qr-action" type="button">移动端二维码</button>
+          <button class="llm-config-primary-action" type="button">服务商管理</button>
+        </div>
       </div>
     </header>
 

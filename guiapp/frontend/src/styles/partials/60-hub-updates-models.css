@@ -1422,18 +1422,22 @@
     margin-top: 0;
 }
 
-/* Panel header: intent copy + current provider state on the left,
-   panel-level actions on the right. */
+/* Panel header: two aligned rows — the intent line owns row one; row two
+   puts the current-provider pill and the panel actions on one line so the
+   header never reads as a title/button/pill zigzag. */
 .llm-config-header {
     display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
 }
 
-.llm-config-header__copy {
-    display: grid;
-    gap: 2px;
+.llm-config-header__meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
     min-width: 0;
 }
 
@@ -1446,7 +1450,7 @@
 }
 
 .llm-config-header__status {
-    margin: 5px 0 0;
+    margin: 0;
     display: inline-flex;
     align-items: center;
     gap: 8px;

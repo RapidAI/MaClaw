@@ -1113,13 +1113,16 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
         <div className="llm-config-panel">
             <LLMConfigToast toast={dlgToast} />
             <header className="llm-config-header">
-                <div className="llm-config-header__copy">
-                    <p className="llm-config-header__desc">
-                        {t(
-                            "Select LLM provider (OpenAI / Anthropic supported)",
-                            "选择大模型服务商（支持 OpenAI / Anthropic 协议）"
-                        )}
-                    </p>
+                <p className="llm-config-header__desc">
+                    {t(
+                        "Select LLM provider (OpenAI / Anthropic supported)",
+                        "选择大模型服务商（支持 OpenAI / Anthropic 协议）"
+                    )}
+                </p>
+                {/* One alignment line: the current-provider pill and the
+                    panel actions share a row, so the header reads as two
+                    clean lines instead of a title/button/pill zigzag. */}
+                <div className="llm-config-header__meta">
                     <p
                         className={"llm-config-header__status" + (
                             summaryState === "busy" ? " is-busy"
@@ -1140,14 +1143,14 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                             {summaryText}
                         </span>
                     </p>
-                </div>
-                <div className="llm-config-header__actions">
-                    <button className="llm-config-qr-action" onClick={() => setQrDialogOpen(true)} disabled={!canConfigureProviders}>
-                        {t("Mobile QR", "移动端二维码")}
-                    </button>
-                    <button className="llm-config-primary-action" onClick={openDialog} disabled={!canConfigureProviders}>
-                        {t("Manage providers", "服务商管理")}
-                    </button>
+                    <div className="llm-config-header__actions">
+                        <button className="llm-config-qr-action" onClick={() => setQrDialogOpen(true)} disabled={!canConfigureProviders}>
+                            {t("Mobile QR", "移动端二维码")}
+                        </button>
+                        <button className="llm-config-primary-action" onClick={openDialog} disabled={!canConfigureProviders}>
+                            {t("Manage providers", "服务商管理")}
+                        </button>
+                    </div>
                 </div>
             </header>
 
