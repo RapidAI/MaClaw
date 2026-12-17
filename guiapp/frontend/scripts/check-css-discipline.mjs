@@ -174,7 +174,12 @@ const IMPORTANT_BASELINE = 1602
 // style attributes; same ratchet, same owner-to-migrate expectation.
 // 3443 -> 3445 (2026-12-17): merged remote commits (goal/i18n + coding wave)
 // added 2 inline style attributes; same ratchet, same owner-to-migrate expectation.
-const INLINE_STYLE_BASELINE = 3445
+// 3445 -> 3459 (2026-12-17): model-picker popover redesign (role tiles, accent
+// wash custom properties, right-side checks) net-added 14 on
+// AssistantQuickModelMenuPopover; the component is JS-themed (t.* tokens), so
+// wash/ink vars are set inline on the container and consumed by the
+// .qs-model-* rules in AI_PANEL_STATIC_STYLE_TEXT.
+const INLINE_STYLE_BASELINE = 3459
 
 function countImportant(css) {
     return (css.match(/!important/g) || []).length

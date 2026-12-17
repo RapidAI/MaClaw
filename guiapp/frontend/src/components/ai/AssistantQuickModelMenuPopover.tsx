@@ -3,6 +3,7 @@
  * (composer toolbar and quick-settings bar, both via AssistantQuickModelSwitcher).
  * Portaled to document.body so parent overflow cannot clip it.
  */
+import "./ensureAIAssistantPanelStyles";
 import {
     memo,
     useCallback,
@@ -22,13 +23,14 @@ import {
     type ProviderDropdownPos,
 } from "../layout/sidebarProviderDropdownPos";
 import { modelIdsEqual } from "./assistantQuickModelMenu";
+import { AssistantInputIcon, relativeLuminance, type AssistantInputIconName } from "./aiAssistantPanelTheme";
 import type { Theme } from "./aiAssistantPanelTheme";
 import type { SidebarLLMProviderSummary } from "../../types/appShell";
 import { capabilityBandName, capabilityModelMenuLabel, capabilityMultiplierFor, orderCapabilityModels } from "../../utils/capabilityModelLabel";
 import { presetProviderDisplayName } from "../remote/presetProviderLabel";
 
 const MENU_MIN_WIDTH = 200;
-const MENU_MAX_WIDTH = 324;
+const MENU_MAX_WIDTH = 360;
 
 type MenuAction =
     | { kind: "follow" }
@@ -120,12 +122,39 @@ const labelStyleBase: CSSProperties = {
     whiteSpace: "nowrap",
 };
 
-const checkColStyle: CSSProperties = {
-    width: 12,
+/** Right-edge slot that holds the selection check. Keeps labels flush-left. */
+const checkSlotStyle: CSSProperties = {
+    width: 16,
+    height: 16,
     flexShrink: 0,
-    textAlign: "center",
-    opacity: 0.7,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
 };
+
+function CheckMark() {
+    return (
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+            <path d="M2.5 6.4l2.6 2.6L9.6 3.6" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
+}
+
+function ChevronRight() {
+    return (
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+            <path d="M4.5 2.5L8 6l-3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
+}
+
+function ChevronLeft() {
+    return (
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+            <path d="M7.5 2.5L4 6l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
+}
 
 function buildReviewActions(
     showFollow: boolean,
@@ -445,64 +474,91 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
         el?.scrollIntoView({ block: "nearest" });
     }, [activeIndex, open]);
 
+    // Dark detection is token-based, not a prop: the popover is mounted by
+    // several hosts (composer, quick-settings bar, open-task chip) and not all
+    // of them thread an isDark flag through the theme object. Every dark
+    // scheme paints titleBarBg near-black; every light scheme paints it pale.
+    const isDarkSurface = useMemo(
+        () => (relativeLuminance(t.titleBarBg) ?? 1) < 0.2,
+        [t.titleBarBg],
+    );
+
+    // House popover vocabulary (shared with the composer + menu): washes are
+    // tints of the scheme's own accent instead of raw gray, so hover/selection
+    // follow the active theme and stay off the app-wide violet aria-selected
+    // rule (overridden with !important in AI_PANEL_STATIC_STYLE_TEXT).
+    const menuVars = useMemo(() => {
+        const accent = t.btnColor;
+        const mix = (pct: number) => `color-mix(in srgb, ${accent} ${pct}%, transparent)`;
+        return {
+            "--qs-hover-bg": isDarkSurface ? "rgba(148, 163, 184, 0.14)" : mix(8),
+            "--qs-focus-bg": isDarkSurface ? "rgba(148, 163, 184, 0.18)" : mix(12),
+            "--qs-selected-bg": isDarkSurface ? mix(18) : mix(12),
+            "--qs-selected-focus-bg": isDarkSurface ? "rgba(148, 163, 184, 0.24)" : mix(18),
+            "--qs-tile-bg": isDarkSurface ? "rgba(148, 163, 184, 0.16)" : mix(10),
+        } as CSSProperties;
+    }, [isDarkSurface, t.btnColor]);
+
     const surfaceStyle = useMemo((): CSSProperties => ({
         position: "fixed",
         minWidth: MENU_MIN_WIDTH,
         maxWidth: MENU_MAX_WIDTH,
         overflowY: "auto",
-        background: t.titleBarBg,
-        border: `1px solid ${t.titleBarBorder}`,
+        background: isDarkSurface ? t.inputBarBg : t.bg,
+        border: `1px solid ${t.inputBarBorder || t.fieldBorder}`,
         borderRadius: 10,
-        boxShadow: "0 10px 28px rgba(15, 23, 42, 0.16)",
+        boxShadow: isDarkSurface
+            ? "0 12px 32px rgba(0, 0, 0, 0.55)"
+            : "0 12px 28px rgba(15, 23, 42, 0.16)",
         zIndex: 50000,
         padding: 6,
         boxSizing: "border-box",
         outline: "none",
-    }), [t.titleBarBg, t.titleBarBorder]);
+    }), [isDarkSurface, t.bg, t.fieldBorder, t.inputBarBg, t.inputBarBorder]);
 
     const sectionLabelStyle = useMemo((): CSSProperties => ({
         display: "flex",
         alignItems: "center",
-        gap: 5,
-        padding: "5px 8px 2px",
-        fontSize: 9,
-        fontWeight: 700,
-        letterSpacing: "0.04em",
+        gap: 6,
+        padding: "7px 10px 3px",
+        fontSize: 10,
+        fontWeight: 600,
+        letterSpacing: "0.05em",
         textTransform: "uppercase",
-        color: t.promptColor,
-    }), [t.promptColor]);
+        color: t.textMuted,
+    }), [t.textMuted]);
 
     // Accent tick in front of every section header, so 审查/编码/服务商/模型
     // scan as groups instead of floating text lines.
     const SectionLabel = useCallback(({ text }: { text: string }) => (
         <div aria-hidden="true" style={sectionLabelStyle}>
-            <span aria-hidden="true" style={{ width: 3, height: 9, borderRadius: 2, background: t.btnColor, opacity: 0.85, flexShrink: 0 }} />
+            <span aria-hidden="true" style={{ width: 3, height: 10, borderRadius: 2, background: t.btnColor, opacity: 0.9, flexShrink: 0 }} />
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{text}</span>
         </div>
     ), [sectionLabelStyle, t.btnColor]);
 
     const separatorStyle = useMemo((): CSSProperties => ({
         height: 1,
-        margin: "4px 6px",
-        background: t.titleBarBorder,
-    }), [t.titleBarBorder]);
+        margin: "5px 8px",
+        background: t.divider || t.titleBarBorder,
+    }), [t.divider, t.titleBarBorder]);
 
-    const itemStyle = useCallback((opts: { active: boolean; focused: boolean; interactive: boolean }): CSSProperties => ({
+    // Backgrounds live in AI_PANEL_STATIC_STYLE_TEXT (.qs-model-item rules)
+    // driven by the wash custom properties above — inline `background` would
+    // outrank the :hover rule and kill hover feedback. Inline styles keep ink,
+    // weight and metrics; the !important wash rules outrank the office
+    // [aria-selected] rule that would repaint selected rows violet.
+    const itemStyle = useCallback((opts: { active: boolean; interactive: boolean }): CSSProperties => ({
         display: "flex",
         alignItems: "center",
-        gap: 6,
+        gap: 8,
         width: "100%",
         boxSizing: "border-box",
-        padding: "6px 9px",
+        padding: "7px 10px",
         border: "none",
         borderRadius: 7,
-        background: opts.focused
-            ? "rgba(127, 127, 127, 0.18)"
-            : opts.active
-                ? "rgba(127, 127, 127, 0.12)"
-                : "transparent",
         color: t.text,
-        fontSize: 12,
+        fontSize: 13,
         fontWeight: opts.active ? 600 : 400,
         lineHeight: 1.3,
         cursor: opts.interactive ? "pointer" : "default",
@@ -531,7 +587,11 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
     const showReviewRows = !codingSection || codingLevel === "review";
     const showCodingRows = !!codingSection && codingLevel === "coding";
 
-    const renderRoleRow = (opts: { index: number; testId: string; label: string; detail: string; hint?: string; onOpen: () => void }) => {
+    // First-level role rows: an icon tile gives each slot (审查/编码) visual
+    // weight and a scannable anchor, the detail line names the current pick,
+    // and the chevron advertises the drill-in. Icons reuse the composer
+    // toolbar's own glyph set so the card reads as part of the workbench.
+    const renderRoleRow = (opts: { index: number; testId: string; label: string; detail: string; hint?: string; icon: AssistantInputIconName; onOpen: () => void }) => {
         const focused = opts.index === activeIndex;
         return (
             <button
@@ -539,11 +599,15 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                 type="button"
                 role="option"
                 aria-selected={false}
+                aria-haspopup="true"
                 data-qs-option-index={opts.index}
                 data-testid={opts.testId}
+                className="qs-model-item"
+                data-focused={focused ? "true" : undefined}
                 style={{
-                    ...itemStyle({ active: false, focused, interactive: true }),
-                    alignItems: opts.detail ? "flex-start" : "center",
+                    ...itemStyle({ active: false, interactive: true }),
+                    gap: 10,
+                    padding: "8px 10px",
                 }}
                 title={opts.detail ? `${opts.label} · ${opts.detail}` : opts.label}
                 onMouseEnter={() => {
@@ -552,9 +616,24 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                 }}
                 onClick={opts.onOpen}
             >
-                <span aria-hidden="true" style={checkColStyle} />
-                <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1, gap: 1 }}>
-                    <span style={labelStyleBase}>{opts.label}</span>
+                <span
+                    aria-hidden="true"
+                    style={{
+                        width: 26,
+                        height: 26,
+                        borderRadius: 8,
+                        flexShrink: 0,
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        background: "var(--qs-tile-bg)",
+                        color: t.btnColor,
+                    }}
+                >
+                    <AssistantInputIcon name={opts.icon} size={14} />
+                </span>
+                <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1, gap: 2 }}>
+                    <span style={{ ...labelStyleBase, fontWeight: 600 }}>{opts.label}</span>
                     {opts.detail ? (
                         <span style={{ ...labelStyleBase, fontSize: 11, fontWeight: 400, color: t.textMuted }}>{opts.detail}</span>
                     ) : null}
@@ -562,37 +641,73 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                         <span data-testid="qs-model-menu-role-hint" style={{ ...labelStyleBase, fontSize: 11, fontWeight: 400, color: t.textMuted }}>{opts.hint}</span>
                     ) : null}
                 </span>
-                <span aria-hidden="true" style={{ color: t.textMuted, fontSize: 12, lineHeight: 1, flexShrink: 0, alignSelf: "center" }}>›</span>
+                <span aria-hidden="true" style={{ ...checkSlotStyle, color: t.textMuted, opacity: 0.8 }}>
+                    <ChevronRight />
+                </span>
             </button>
         );
     };
 
+    // Level-2 header: the role name doubles as the back control, so the
+    // drill-down never dead-ends — click the header or press ArrowLeft.
     const renderBackRow = (label: string) => (
         <button
             type="button"
             data-testid="qs-model-menu-back"
+            className="qs-model-item"
             title={label}
             onClick={backToCodingRoot}
             style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 5,
-                width: "100%",
-                boxSizing: "border-box",
-                padding: "4px 8px 6px",
-                margin: "0 0 2px",
-                border: "none",
-                borderRadius: 7,
-                background: "transparent",
-                color: t.textMuted,
-                fontSize: 11,
-                fontWeight: 600,
-                cursor: "pointer",
-                textAlign: "left",
+                ...itemStyle({ active: false, interactive: true }),
+                gap: 6,
+                padding: "6px 10px",
+                marginBottom: 2,
+                borderBottom: `1px solid ${t.divider || t.titleBarBorder}`,
+                borderRadius: 0,
             }}
         >
-            <span aria-hidden="true" style={{ flexShrink: 0, fontSize: 13, lineHeight: 1 }}>‹</span>
-            <span style={labelStyleBase}>{label}</span>
+            <span aria-hidden="true" style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", color: t.textMuted }}>
+                <ChevronLeft />
+            </span>
+            <span style={{ ...labelStyleBase, fontSize: 12, fontWeight: 600 }}>{label}</span>
+        </button>
+    );
+
+    // One selectable row: label flush-left, accent check on the right edge
+    // (only when selected, so every label column stays aligned). Shared by the
+    // provider rows and model rows of both levels; the keyboard cursor is the
+    // data-focused attribute, the selection the aria-selected attribute.
+    const renderSelectRow = (opts: {
+        key?: string;
+        index: number;
+        label: string;
+        title: string;
+        selected: boolean;
+        testId?: string;
+        onSelect: () => void;
+    }) => (
+        <button
+            key={opts.key}
+            id={`${listId}-opt-${opts.index}`}
+            type="button"
+            role="option"
+            aria-selected={opts.selected}
+            data-qs-option-index={opts.index}
+            data-testid={opts.testId}
+            className="qs-model-item"
+            data-focused={opts.index === activeIndex ? "true" : undefined}
+            style={itemStyle({ active: opts.selected, interactive: true })}
+            title={opts.title}
+            onMouseEnter={() => {
+                skipScrollRef.current = true;
+                setActive(opts.index);
+            }}
+            onClick={opts.onSelect}
+        >
+            <span style={{ ...labelStyleBase, flex: 1, minWidth: 0 }}>{opts.label}</span>
+            <span aria-hidden="true" style={{ ...checkSlotStyle, color: t.btnColor }}>
+                {opts.selected ? <CheckMark /> : null}
+            </span>
         </button>
     );
 
@@ -611,12 +726,15 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
             aria-label={(codingSection && codingLevel === "root" && rootListLabel) || listLabel}
             aria-activedescendant={actions[activeIndex] ? `${listId}-opt-${activeIndex}` : undefined}
             onKeyDown={onKeyDown}
+            className="qs-model-menu"
             style={{
                 ...surfaceStyle,
+                ...menuVars,
                 left: pos?.left ?? 0,
                 top: pos?.top == null ? "auto" : pos.top,
                 bottom: pos?.bottom == null ? "auto" : pos.bottom,
                 maxHeight,
+                transformOrigin: pos?.top != null ? "50% 0" : "50% 100%",
                 visibility: pos ? "visible" : "hidden",
                 pointerEvents: pos ? "auto" : "none",
             }}
@@ -628,6 +746,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                         testId: "qs-model-menu-role-review",
                         label: reviewMenuLabel,
                         detail: reviewRoleDetail,
+                        icon: "shieldCheck",
                         onOpen: () => enterCodingLevel("review"),
                     })}
                     {renderRoleRow({
@@ -636,6 +755,7 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                         label: codingMenuLabel,
                         detail: codingRoleDetail,
                         hint: codingSection.sameAsReview ? String(codingSection.sameAsReviewHint || "").trim() : "",
+                        icon: "terminal",
                         onOpen: () => enterCodingLevel("coding"),
                     })}
                 </>
@@ -649,7 +769,9 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                     aria-selected={followsAssignment}
                     data-qs-option-index={0}
                     data-testid="qs-model-menu-follow"
-                    style={itemStyle({ active: followsAssignment, focused: activeIndex === 0, interactive: true })}
+                    className="qs-model-item"
+                    data-focused={activeIndex === 0 ? "true" : undefined}
+                    style={itemStyle({ active: followsAssignment, interactive: true })}
                     title={followAssignmentLabel}
                     onMouseEnter={() => {
                         skipScrollRef.current = true;
@@ -657,8 +779,10 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                     }}
                     onClick={() => onFollowAssignment?.()}
                 >
-                    <span aria-hidden="true" style={checkColStyle}>{followsAssignment ? "✓" : ""}</span>
-                    <span style={labelStyleBase}>{followAssignmentLabel}</span>
+                    <span style={{ ...labelStyleBase, flex: 1, minWidth: 0 }}>{followAssignmentLabel}</span>
+                    <span aria-hidden="true" style={{ ...checkSlotStyle, color: t.btnColor }}>
+                        {followsAssignment ? <CheckMark /> : null}
+                    </span>
                 </button>
             )}
             {showReviewRows && showProviders && currentProvider && (
@@ -667,36 +791,26 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                     {/* Current provider is context only — not a selectable option. */}
                     <div
                         data-testid="qs-model-menu-current-provider"
-                        style={itemStyle({ active: true, focused: false, interactive: false })}
+                        className="qs-model-item qs-model-item-context"
+                        style={{ ...itemStyle({ active: true, interactive: false }), color: t.textMuted }}
                         title={presetProviderDisplayName(lang, currentProvider.name)}
                     >
-                        <span aria-hidden="true" style={checkColStyle}>✓</span>
-                        <span style={labelStyleBase}>{presetProviderDisplayName(lang, currentProvider.name)}</span>
+                        <span style={{ ...labelStyleBase, flex: 1, minWidth: 0 }}>{presetProviderDisplayName(lang, currentProvider.name)}</span>
+                        <span aria-hidden="true" style={{ ...checkSlotStyle, color: t.btnColor }}>
+                            <CheckMark />
+                        </span>
                     </div>
                     {switchableProviders.map((p, i) => {
                         const index = followOffset + i;
-                        const focused = index === activeIndex;
                         const providerLabel = presetProviderDisplayName(lang, p.name);
-                        return (
-                            <button
-                                key={String(p.id || p.name)}
-                                id={`${listId}-opt-${index}`}
-                                type="button"
-                                role="option"
-                                aria-selected={false}
-                                data-qs-option-index={index}
-                                style={itemStyle({ active: false, focused, interactive: true })}
-                                title={providerLabel}
-                                onMouseEnter={() => {
-                                    skipScrollRef.current = true;
-                                    setActive(index);
-                                }}
-                                onClick={() => onSelectProvider(String(p.id || p.name).trim())}
-                            >
-                                <span aria-hidden="true" style={checkColStyle} />
-                                <span style={labelStyleBase}>{providerLabel}</span>
-                            </button>
-                        );
+                        return renderSelectRow({
+                            key: String(p.id || p.name),
+                            index,
+                            label: providerLabel,
+                            title: providerLabel,
+                            selected: false,
+                            onSelect: () => onSelectProvider(String(p.id || p.name).trim()),
+                        });
                     })}
                     {showAddCustom && (
                         <button
@@ -706,7 +820,9 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                             data-qs-option-index={addCustomIndex}
                             data-testid="qs-model-menu-add-custom"
                             id={`${listId}-opt-${addCustomIndex}`}
-                            style={itemStyle({ active: false, focused: addCustomIndex === activeIndex, interactive: true })}
+                            className="qs-model-item"
+                            data-focused={addCustomIndex === activeIndex ? "true" : undefined}
+                            style={itemStyle({ active: false, interactive: true })}
                             title={addCustomModelLabel}
                             onMouseEnter={() => {
                                 skipScrollRef.current = true;
@@ -714,8 +830,13 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                             }}
                             onClick={() => onAddCustomModel?.()}
                         >
-                            <span aria-hidden="true" style={checkColStyle}>＋</span>
-                            <span style={{ ...labelStyleBase, opacity: 0.85 }}>{addCustomModelLabel}</span>
+                            <span aria-hidden="true" style={{ ...checkSlotStyle, color: t.btnColor }}>
+                                <svg width="12" height="12" viewBox="0 0 12 12" focusable="false">
+                                    <path d="M6 2.5v7M2.5 6h7" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                                </svg>
+                            </span>
+                            <span style={{ ...labelStyleBase, flex: 1, minWidth: 0, color: t.textMuted }}>{addCustomModelLabel}</span>
+                            <span aria-hidden="true" style={checkSlotStyle} />
                         </button>
                     )}
                 </>
@@ -728,37 +849,27 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                         const index = providerActionCount + modelIdx;
                         const active = modelIdsEqual(modelId, currentModel)
                             || (capabilityBandName(modelId) !== '' && capabilityBandName(modelId) === capabilityBandName(String(currentModel || '')));
-                        const focused = index === activeIndex;
                         const modelLabel = capabilityModelMenuLabel(modelId, capabilityMultiplierFor(modelId, modelMultipliers), showCapabilityDefaults);
-                        return (
-                            <button
-                                key={modelId}
-                                id={`${listId}-opt-${index}`}
-                                type="button"
-                                role="option"
-                                aria-selected={active}
-                                data-qs-option-index={index}
-                                style={itemStyle({ active, focused, interactive: true })}
-                                title={modelLabel}
-                                onMouseEnter={() => {
-                                    skipScrollRef.current = true;
-                                    setActive(index);
-                                }}
-                                onClick={() => onSelectModel(modelId)}
-                            >
-                                <span aria-hidden="true" style={checkColStyle}>{active ? "✓" : ""}</span>
-                                <span style={labelStyleBase}>{modelLabel}</span>
-                            </button>
-                        );
+                        return renderSelectRow({
+                            key: modelId,
+                            index,
+                            label: modelLabel,
+                            title: modelLabel,
+                            selected: active,
+                            onSelect: () => onSelectModel(modelId),
+                        });
                     })}
                     {modelsLoading && modelList.length === 0 && (
-                        <div style={itemStyle({ active: false, focused: false, interactive: false })}>
-                            <span style={{ ...labelStyleBase, opacity: 0.65 }}>{loadingModelsHint}</span>
+                        <div className="qs-model-item" style={itemStyle({ active: false, interactive: false })}>
+                            {/* Full-contrast muted, never an opacity stack: the
+                               empty state can persist on screen, so 0.65-muted
+                               would drop it under AA. */}
+                            <span style={{ ...labelStyleBase, fontSize: 12, color: t.textMuted }}>{loadingModelsHint}</span>
                         </div>
                     )}
                     {!modelsLoading && modelList.length === 0 && (
-                        <div style={itemStyle({ active: false, focused: false, interactive: false })}>
-                            <span style={{ ...labelStyleBase, opacity: 0.65 }}>{emptyModelsLabel}</span>
+                        <div className="qs-model-item" style={itemStyle({ active: false, interactive: false })}>
+                            <span style={{ ...labelStyleBase, fontSize: 12, color: t.textMuted }}>{emptyModelsLabel}</span>
                         </div>
                     )}
                 </>
@@ -767,7 +878,6 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                 <>
                     {(() => {
                         const followIndex = actions.findIndex((a) => a.kind === "coding-follow");
-                        const focused = followIndex === activeIndex;
                         const followDetail = String(codingSection.followDetail || "").trim();
                         return (
                             <button
@@ -777,10 +887,9 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                                 aria-selected={codingSection.follows}
                                 data-qs-option-index={followIndex}
                                 data-testid="qs-model-menu-coding-follow"
-                                style={{
-                                    ...itemStyle({ active: codingSection.follows, focused, interactive: true }),
-                                    alignItems: followDetail ? "flex-start" : "center",
-                                }}
+                                className="qs-model-item"
+                                data-focused={followIndex === activeIndex ? "true" : undefined}
+                                style={itemStyle({ active: codingSection.follows, interactive: true })}
                                 title={followDetail ? `${codingSection.followLabel} · ${followDetail}` : codingSection.followLabel}
                                 onMouseEnter={() => {
                                     skipScrollRef.current = true;
@@ -788,12 +897,14 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                                 }}
                                 onClick={() => codingSection.onFollow()}
                             >
-                                <span aria-hidden="true" style={checkColStyle}>{codingSection.follows ? "✓" : ""}</span>
-                                <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1, gap: 1 }}>
+                                <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1, gap: 2 }}>
                                     <span style={labelStyleBase}>{codingSection.followLabel}</span>
                                     {followDetail ? (
                                         <span style={{ ...labelStyleBase, fontSize: 11, fontWeight: 400, color: t.textMuted }}>{followDetail}</span>
                                     ) : null}
+                                </span>
+                                <span aria-hidden="true" style={{ ...checkSlotStyle, color: t.btnColor }}>
+                                    {codingSection.follows ? <CheckMark /> : null}
                                 </span>
                             </button>
                         );
@@ -803,36 +914,27 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                             <SectionLabel text={providersLabel} />
                             <div
                                 data-testid="qs-model-menu-coding-current-provider"
-                                style={itemStyle({ active: true, focused: false, interactive: false })}
+                                className="qs-model-item qs-model-item-context"
+                                style={{ ...itemStyle({ active: true, interactive: false }), color: t.textMuted }}
                                 title={presetProviderDisplayName(lang, codingSection.currentProvider.name)}
                             >
-                                <span aria-hidden="true" style={checkColStyle}>✓</span>
-                                <span style={labelStyleBase}>{presetProviderDisplayName(lang, codingSection.currentProvider.name)}</span>
+                                <span style={{ ...labelStyleBase, flex: 1, minWidth: 0 }}>{presetProviderDisplayName(lang, codingSection.currentProvider.name)}</span>
+                                <span aria-hidden="true" style={{ ...checkSlotStyle, color: t.btnColor }}>
+                                    <CheckMark />
+                                </span>
                             </div>
                             {codingSection.switchableProviders.map((p) => {
                                 const id = String(p.id || p.name).trim();
                                 const index = actions.findIndex((a) => a.kind === "coding-provider" && a.id === id);
                                 const providerLabel = presetProviderDisplayName(lang, p.name);
-                                return (
-                                    <button
-                                        key={`coding-${id}`}
-                                        id={`${listId}-opt-${index}`}
-                                        type="button"
-                                        role="option"
-                                        aria-selected={false}
-                                        data-qs-option-index={index}
-                                        style={itemStyle({ active: false, focused: index === activeIndex, interactive: true })}
-                                        title={providerLabel}
-                                        onMouseEnter={() => {
-                                            skipScrollRef.current = true;
-                                            setActive(index);
-                                        }}
-                                        onClick={() => codingSection.onSelectProvider(id)}
-                                    >
-                                        <span aria-hidden="true" style={checkColStyle} />
-                                        <span style={labelStyleBase}>{providerLabel}</span>
-                                    </button>
-                                );
+                                return renderSelectRow({
+                                    key: `coding-${id}`,
+                                    index,
+                                    label: providerLabel,
+                                    title: providerLabel,
+                                    selected: false,
+                                    onSelect: () => codingSection.onSelectProvider(id),
+                                });
                             })}
                         </>
                     )}
@@ -845,27 +947,15 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                                 const active = modelIdsEqual(modelId, codingSection.currentModel)
                                     || (capabilityBandName(modelId) !== '' && capabilityBandName(modelId) === capabilityBandName(String(codingSection.currentModel || '')));
                                 const modelLabel = capabilityModelMenuLabel(modelId, capabilityMultiplierFor(modelId, modelMultipliers), !!codingSection.showCapabilityDefaults);
-                                return (
-                                    <button
-                                        key={`coding-model-${modelId}`}
-                                        id={`${listId}-opt-${index}`}
-                                        type="button"
-                                        role="option"
-                                        aria-selected={active}
-                                        data-qs-option-index={index}
-                                        data-testid={`qs-model-menu-coding-model-${modelId}`}
-                                        style={itemStyle({ active, focused: index === activeIndex, interactive: true })}
-                                        title={modelLabel}
-                                        onMouseEnter={() => {
-                                            skipScrollRef.current = true;
-                                            setActive(index);
-                                        }}
-                                        onClick={() => codingSection.onSelectModel(modelId)}
-                                    >
-                                        <span aria-hidden="true" style={checkColStyle}>{active ? "✓" : ""}</span>
-                                        <span style={labelStyleBase}>{modelLabel}</span>
-                                    </button>
-                                );
+                                return renderSelectRow({
+                                    key: `coding-model-${modelId}`,
+                                    index,
+                                    label: modelLabel,
+                                    title: modelLabel,
+                                    selected: active,
+                                    testId: `qs-model-menu-coding-model-${modelId}`,
+                                    onSelect: () => codingSection.onSelectModel(modelId),
+                                });
                             })}
                         </>
                     )}

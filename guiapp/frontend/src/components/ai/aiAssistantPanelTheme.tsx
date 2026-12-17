@@ -630,6 +630,33 @@ export const AI_PANEL_STATIC_STYLE_TEXT = `
         .chat-task-spin, .chat-task-dot-live { animation: none; }
         .chat-task-soft-primary { transition: none; }
     }
+    /* Model picker popover (AssistantQuickModelMenuPopover) — the house
+       popover vocabulary shared with the composer + menu: accent-tinted
+       hover/focus washes instead of raw gray, and selected rows override the
+       app-wide [aria-selected] violet rule with the scheme's own accent.
+       Wash alphas arrive as custom properties so every light/dark scheme
+       keeps its own accent. */
+    .qs-model-menu { animation: qs-model-pop-in 150ms cubic-bezier(0.22, 1, 0.36, 1); scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.45) transparent; }
+    /* Transparent base so buttons never fall back to the UA ButtonFace gray;
+       hover/focus/selected rules below layer on top of it. */
+    .qs-model-menu .qs-model-item { background: transparent; }
+    .qs-model-menu button.qs-model-item:hover { background: var(--qs-hover-bg); }
+    .qs-model-menu button.qs-model-item[data-focused='true'] { background: var(--qs-focus-bg); }
+    .qs-model-menu button.qs-model-item[aria-selected='true'] {
+        background: var(--qs-selected-bg) !important;
+    }
+    .qs-model-menu button.qs-model-item[aria-selected='true']:hover,
+    .qs-model-menu button.qs-model-item[aria-selected='true'][data-focused='true'] {
+        background: var(--qs-selected-focus-bg) !important;
+    }
+    .qs-model-menu .qs-model-item-context { background: var(--qs-selected-bg); }
+    @keyframes qs-model-pop-in {
+        from { opacity: 0; transform: scale(0.985); }
+        to { opacity: 1; transform: scale(1); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .qs-model-menu { animation: none; }
+    }
 `;
 
 export function getTitleBarToolButtonStyle(t: Theme, variant: "default" | "danger" | "active" = "default"): React.CSSProperties {
