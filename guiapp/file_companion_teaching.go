@@ -121,11 +121,18 @@ func fileCompanionTeachingPrompt(kind, name string) string {
 
 func fileCompanionTeachingInstruction(kind string) string {
 	quizRule := "试卷正文里不要出现答案、提示或解析。选择题的正确答案要自然打乱，分布均衡，不出现连续相同的选项，不使用「以上都对 / 都不对」。如果题干或选项需要原文引用，尽量改写表述，避免读者只凭原书关键词就能翻到答案。\n" +
-		"试卷正文结束后，单独一行写 " + fileCompanionQuizAnswerSeparator + "，再写「## 参考答案与解析」，按题号逐题给出答案与解析，并尽量标注文档中的章节或页码。标记之前绝不出现答案，标记之后只写答案与解析。宿主会据此生成「学生卷（无答案）」和「完整版（答案在最后）」两份 PDF。"
+		"试卷正文结束后，单独一行写 " + fileCompanionQuizAnswerSeparator + "，再写「## 参考答案与评分标准」，按题号逐题给出，并尽量标注文档中的章节或页码：客观题（选择、判断、填空）给标准答案与一句话解析；主观题（简答、名词解释、计算、推导、证明、论述、案例分析、综合应用）除参考答案外还要给评分标准——按该大题的总分值把得分点拆开（如「结论 2 分、关键步骤各 2 分、代入数据 1 分」），让学生能对照自测给分。标记之前绝不出现答案，标记之后只写答案、解析与评分标准。宿主会据此生成「学生卷（无答案）」和「完整版（答案与评分标准在最后）」两份 PDF。"
+	// 主流高校期末试卷的标准题型：按学科取舍，大题带分值，小题全卷连续编号。
+	quizTypes := "题型按主流高校试卷的标准题型出，根据文档学科选择：\n" +
+		"- 通用必选：单项选择题、判断题、填空题、简答题；多项选择题在客观题为主时加入，题干注明「至少有两个正确选项」；\n" +
+		"- 理工科再加：计算题、推导题、证明题、综合应用题；\n" +
+		"- 人文社科、医学、管理再加：名词解释、论述题、案例分析题。\n" +
+		"大题用「## 一、单项选择题」形式的二级标题，标题内注明每题分值与该大题总分值（如「每题 3 分，共 30 分」）；小题用「1. 」起始的有序列表，编号全卷连续；跨章节综合题放在最后的大题。"
 	switch kind {
 	case "handout":
 		return strings.TrimSpace(`
 请根据当前文档生成一份方便读者自学的讲义，只使用当前文档里的内容，不要编造文档没有的知识点。读者是第一次自学这份材料的人，复杂概念要讲清楚「为什么需要它、它解决什么问题、和邻近概念有什么区别」。
+讲义要配原文中的相关插图：用户消息末尾若有图片清单（图N 编号、图题与路径），在讲到对应概念的小节里单独一行写 ![图N](清单里的路径)，让宿主把原图嵌入 PDF；只放与当前小节内容直接相关的图，每张图紧跟它讲解的内容，不要集中堆在文末，也不要编造清单里没有的图。
 用 Markdown 按以下一级标题顺序写：
 
 ## 本讲导读
@@ -158,11 +165,11 @@ func fileCompanionTeachingInstruction(kind string) string {
 
 ` + fileCompanionTeXMathRule)
 	case "quiz-section":
-		return strings.TrimSpace("请根据当前文档以及用户消息中指定的章节范围出一份章节测试题。只考指定章节的知识点，不要编造文档没有的内容。如果指定了题量就按题量出，题型可以包括选择、填空、判断、简答、计算与推导、证明和综合应用，按知识点覆盖来分配。\n" + quizRule + "\n" + fileCompanionTeXMathRule)
+		return strings.TrimSpace("请根据当前文档以及用户消息中指定的章节范围出一份章节测试题。只考指定章节的知识点，不要编造文档没有的内容。如果指定了题量就按题量出，按知识点覆盖在下列题型间分配：\n" + quizTypes + "\n" + quizRule + "\n" + fileCompanionTeXMathRule)
 	case "quiz-midterm":
-		return strings.TrimSpace("请根据当前文档出一份期中测试题，只覆盖前半本的内容（大约前 50% 的章节或页码，按原文档结构均匀覆盖，不要考后半本；如果文档是一篇论文，则覆盖前半部分的核心内容）。如果用户消息指定了题量就按题量出，题型可以包括选择、判断、填空、简答、计算与推导、证明和综合应用，并包含 1–2 道跨章节综合题。\n" + quizRule + "\n" + fileCompanionTeXMathRule)
+		return strings.TrimSpace("请根据当前文档出一份期中测试题，只覆盖前半本的内容（大约前 50% 的章节或页码，按原文档结构均匀覆盖，不要考后半本；如果文档是一篇论文，则覆盖前半部分的核心内容）。如果用户消息指定了题量就按题量出，按下列题型分配，并包含 1–2 道跨章节综合题：\n" + quizTypes + "\n" + quizRule + "\n" + fileCompanionTeXMathRule)
 	default:
-		return strings.TrimSpace("请根据当前文档出一份期末测试题，覆盖全文各章。先在心里按章节篇幅和核心程度分配分值权重，不要把这个出题蓝图写进试卷。题目按知识点分布，包含 2–3 道跨章节综合题。如果用户消息指定了题量就按题量出。\n" + quizRule + "\n" + fileCompanionTeXMathRule)
+		return strings.TrimSpace("请根据当前文档出一份期末测试题，覆盖全文各章。先在心里按章节篇幅和核心程度分配分值权重，不要把这个出题蓝图写进试卷。题目按知识点分布，按下列题型分配，并包含 2–3 道跨章节综合题。如果用户消息指定了题量就按题量出：\n" + quizTypes + "\n" + quizRule + "\n" + fileCompanionTeXMathRule)
 	}
 }
 
@@ -200,7 +207,9 @@ func fileCompanionSplitQuizMarkdown(markdown string) (student, full string) {
 	switch {
 	case idx >= 0:
 		student = strings.TrimSpace(full[:idx])
-		full = strings.TrimSpace(full[:idx] + "\n\n" + full[idx+len(fileCompanionQuizAnswerSeparator):])
+		// The marker is machine-only: the full paper shows a visible rule
+		// instead of a raw HTML comment line.
+		full = strings.TrimSpace(full[:idx] + "\n\n---\n\n" + full[idx+len(fileCompanionQuizAnswerSeparator):])
 	case answerStart >= 0:
 		student = strings.TrimSpace(full[:answerStart])
 	case answerStart < 0:
@@ -271,7 +280,7 @@ func (a *App) fileCompanionWriteTeachingPDFs(canonical, sessionID, requestID, ki
 			},
 		}
 	}
-	footerHint := "由 MaClaw 伴读生成。答案在完整版的最后，学生卷不含答案。"
+	footerHint := "由 MaClaw 伴读生成。参考答案与评分标准在完整版的最后，学生卷不含答案。"
 	if kind == "handout" {
 		footerHint = "由 MaClaw 伴读生成。"
 	}

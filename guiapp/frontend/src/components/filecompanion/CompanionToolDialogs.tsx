@@ -243,7 +243,7 @@ export function CompanionTeachingDialog({ kind, hasSelection, selectionText, onC
                             </label>
                         </>
                     )}
-                    <p className="file-companion-tool-dialog-note">{kind === "handout" ? cs("讲义会包含导读、逐节精讲、难点放大与公式速查，生成后导出为 PDF。") : cs("试卷部分不出现答案；答案只放在文末，并默认另存一份不含答案的学生卷，均导出为 PDF。")}</p>
+                    <p className="file-companion-tool-dialog-note">{kind === "handout" ? cs("讲义会包含导读、逐节精讲、难点放大与公式速查，生成后导出为 PDF。") : cs("试卷部分不出现答案；参考答案与评分标准只放在文末，并默认另存一份不含答案的学生卷，均导出为 PDF。")}</p>
                 </div>
                 <footer className="file-companion-tool-dialog-foot">
                     <button type="button" className="file-companion-dialog-secondary" data-testid="teaching-cancel" onClick={onClose}>{cs("取消")}</button>

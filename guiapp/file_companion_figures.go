@@ -553,9 +553,13 @@ func fileCompanionFigureNote(figures []companionFigure, vision bool) string {
 			caption = filepath.Base(fig.path)
 		}
 		b.WriteString(fmt.Sprintf("图%d %s", i+1, caption))
+		if p := strings.TrimSpace(fig.path); p != "" {
+			b.WriteString(" 路径: " + p)
+		}
 		b.WriteString("\n")
 	}
-	b.WriteString("回答里提到某张图时，直接写「图N」，宿主会把这张原图放在回答下面一起展示给用户。")
+	b.WriteString("回答里提到某张图时，直接写「图N」，宿主会把这张原图放在回答下面一起展示给用户。\n" +
+		"如果宿主要把正文做成 PDF（讲义、试卷），需要插图时在相关小节里单独一行写 ![图N](路径)，路径就用清单里给出的路径，PDF 会直接嵌入原图；路径里含空格时写成 ![图N](<路径>)。只放与当前内容直接相关的图，不要堆图。")
 	return b.String()
 }
 

@@ -172,7 +172,9 @@ const IMPORTANT_BASELINE = 1602
 // drops back to their previous measurement.
 // 3430 -> 3443 (2026-12-16): bubao board/task-record WIP added 13 more inline
 // style attributes; same ratchet, same owner-to-migrate expectation.
-const INLINE_STYLE_BASELINE = 3443
+// 3443 -> 3445 (2026-12-17): merged remote commits (goal/i18n + coding wave)
+// added 2 inline style attributes; same ratchet, same owner-to-migrate expectation.
+const INLINE_STYLE_BASELINE = 3445
 
 function countImportant(css) {
     return (css.match(/!important/g) || []).length

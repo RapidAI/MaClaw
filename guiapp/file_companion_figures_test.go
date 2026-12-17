@@ -434,6 +434,9 @@ func TestFileCompanionFigureNoteNumbersFiguresInOrder(t *testing.T) {
 	if !strings.Contains(note, "图N") {
 		t.Fatalf("figure note does not tell the model how to refer to them: %q", note)
 	}
+	if !strings.Contains(note, "路径: /doc/a.png") || !strings.Contains(note, "![图N](路径)") {
+		t.Fatalf("figure note lacks the embed path or the PDF syntax: %q", note)
+	}
 	blind := fileCompanionFigureNote([]companionFigure{{path: "/doc/a.png", caption: "整体架构"}}, false)
 	if !strings.Contains(blind, "不能看图") {
 		t.Fatalf("non-vision note = %q, want the model told it cannot see the image", blind)

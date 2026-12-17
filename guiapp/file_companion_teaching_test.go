@@ -1,6 +1,8 @@
 package guiapp
 
 import (
+	"bytes"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +51,9 @@ func TestFileCompanionSplitQuizMarkdownSeparatesAnswers(t *testing.T) {
 	if !strings.Contains(full, "参考答案与解析") || strings.Contains(full, fileCompanionQuizAnswerSeparator) {
 		t.Fatalf("full paper = %q", full)
 	}
+	if !strings.Contains(full, "---") {
+		t.Fatalf("full paper lost the visible answer divider: %q", full)
+	}
 	if !strings.Contains(student, "一、选择题") {
 		t.Fatalf("student paper lost questions: %q", student)
 	}
@@ -85,6 +90,41 @@ func TestFileCompanionTeachingPDFsProduceStudentAndAnswerFiles(t *testing.T) {
 	latest, err := os.ReadFile(filepath.Join(app.GetDataDir(), "file-companion", "results", "sess-teaching", "latest-quiz-midterm.txt"))
 	if err != nil || strings.TrimSpace(string(latest)) != primary {
 		t.Fatalf("latest = %q err=%v", latest, err)
+	}
+}
+
+// A handout that embeds one of the document's own drawings must produce a PDF
+// that actually carries the image, not a broken-image placeholder.
+func TestFileCompanionHandoutEmbedsFigureInPDF(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	dir := t.TempDir()
+	source := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(source, []byte("正文"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 1x1 PNG.
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+	if err != nil {
+		t.Fatal(err)
+	}
+	figPath := filepath.Join(dir, "fig1.png")
+	if err := os.WriteFile(figPath, png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	markdown := "# 讲义\n\n## 逐节精讲\n\n![图1](" + filepath.ToSlash(figPath) + ")\n\n图1 展示了整体架构。\n"
+	primary, _, err := app.fileCompanionWriteTeachingPDFs(source, "sess-figure", "req-figure", "handout", markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(raw), "%PDF") {
+		t.Fatalf("not a pdf: %q", primary)
+	}
+	if !bytes.Contains(raw, []byte("/Image")) && !bytes.Contains(raw, []byte("/XObject")) {
+		t.Fatalf("pdf carries no image object: %q", primary)
 	}
 }
 
