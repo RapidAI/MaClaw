@@ -892,18 +892,30 @@ func (h *IMMessageHandler) toolReadToolResult(args map[string]interface{}) strin
 	return agent.ToolReadToolResult(args)
 }
 
+// fileToolOutputLang maps the interface language onto filetool's two-language
+// contract ("zh" or "en"). Empty and Chinese tags keep the desktop Chinese
+// default; other languages use the filetool English copy.
+func fileToolOutputLang(lang string) string {
+	lang = strings.ToLower(strings.TrimSpace(lang))
+	if lang == "" || strings.HasPrefix(lang, "zh") {
+		return "zh"
+	}
+	return "en"
+}
+
 func (h *IMMessageHandler) toolReadFile(args map[string]interface{}) string {
 	ownerID, hasRuntimeOwner := consumeRuntimePolicyOwnerIDFromToolArgsWithPresence(args)
 	if hasRuntimeOwner && ownerID == "" {
 		return "read_file failed: runtime owner is missing; isolated runtime will not fall back to desktop working directory"
 	}
-	// Shared filetool core; the desktop contract is Chinese output. Path
-	// resolution stays owner-scoped via the injected closure.
+	// Shared filetool core. Path resolution stays owner-scoped via the
+	// injected closure; the output language follows the interface so the
+	// model does not see Chinese framing in an English session.
 	text, readErr := filetool.ReadFile(filetool.ReadDeps{
 		ResolvePath: func(p string) (string, error) {
 			return h.resolveFileToolPathForOwner(p, ownerID)
 		},
-		Lang:     "zh",
+		Lang:     fileToolOutputLang(h.imUILang()),
 		MaxLines: readFileMaxLines,
 	}, args)
 	if readErr == nil {
@@ -1338,7 +1350,7 @@ func (h *IMMessageHandler) toolListDirectory(args map[string]interface{}) string
 		ResolvePath: func(p string) (string, error) {
 			return h.resolveFileToolPathForOwner(p, ownerID)
 		},
-		Lang: "zh",
+		Lang: fileToolOutputLang(h.imUILang()),
 	}, args)
 	return text
 }
