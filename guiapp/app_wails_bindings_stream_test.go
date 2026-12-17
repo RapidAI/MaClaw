@@ -118,6 +118,20 @@ func TestAIAssistantStreamDeltaNormalizerPassesRejectedContentMarker(t *testing.
 	}
 }
 
+func TestStreamTrimRuneCountsMatchesTrimSpace(t *testing.T) {
+	var counts streamTrimRuneCounts
+	full := ""
+	for _, piece := range []string{"  hello", " world\t\t", "\n中文", "  ", "\u00a0end  ", "tail"} {
+		counts.append(piece)
+		full += piece
+		wantTotal := len([]rune(full))
+		wantTrimmed := len([]rune(strings.TrimSpace(full)))
+		if counts.total != wantTotal || counts.trimmed() != wantTrimmed {
+			t.Fatalf("after %q: total=%d want %d; trimmed=%d want %d", piece, counts.total, wantTotal, counts.trimmed(), wantTrimmed)
+		}
+	}
+}
+
 func TestAIAssistantStreamDeltaNormalizerResetStartsNewRound(t *testing.T) {
 	var normalizer aiAssistantStreamDeltaNormalizer
 	first := "Shared prefix from the first assistant round."

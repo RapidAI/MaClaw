@@ -367,7 +367,7 @@ func (a *App) GetProjectScene(projectPath string) (*ProjectSceneDetail, error) {
 		return nil, fmt.Errorf("memory store not initialized")
 	}
 
-	scene, ok := a.sceneRecordForProjectPath(projectPath, projectSceneMap(a.memoryStore.SceneIndex(100)))
+	scene, ok := a.sceneRecordForProjectPath(projectPath, projectSceneMap(a.sceneIndexForTaskList(100)))
 	liveOwners := taskListLiveOwners()
 	if !ok {
 		return &ProjectSceneDetail{ProjectPath: projectPath, Name: stripTaskDirTimestampSuffix(lastPathComponent(projectPath)), ActiveWorkflow: liveRunningTaskWorkflow(projectPath, a.activeWorkflowForRecentTaskPath(projectPath), liveOwners)}, nil
