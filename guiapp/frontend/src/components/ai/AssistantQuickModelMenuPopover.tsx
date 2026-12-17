@@ -484,9 +484,10 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
     );
 
     // House popover vocabulary (shared with the composer + menu): washes are
-    // tints of the scheme's own accent instead of raw gray, so hover/selection
-    // follow the active theme and stay off the app-wide violet aria-selected
-    // rule (overridden with !important in AI_PANEL_STATIC_STYLE_TEXT).
+    // tints of the scheme's own accent instead of raw gray, with a layered
+    // hover/focus/selected alpha ladder. The !important overrides live in
+    // AI_PANEL_STATIC_STYLE_TEXT — without them the app-wide [aria-selected]
+    // rule's flat wash would defeat the :hover layering on selected rows.
     const menuVars = useMemo(() => {
         const accent = t.btnColor;
         const mix = (pct: number) => `color-mix(in srgb, ${accent} ${pct}%, transparent)`;
@@ -546,8 +547,9 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
     // Backgrounds live in AI_PANEL_STATIC_STYLE_TEXT (.qs-model-item rules)
     // driven by the wash custom properties above — inline `background` would
     // outrank the :hover rule and kill hover feedback. Inline styles keep ink,
-    // weight and metrics; the !important wash rules outrank the office
-    // [aria-selected] rule that would repaint selected rows violet.
+    // weight and metrics; the !important wash rules outrank the app-wide
+    // [aria-selected] rule so selection stays scheme-aware and layers with
+    // hover/focus.
     const itemStyle = useCallback((opts: { active: boolean; interactive: boolean }): CSSProperties => ({
         display: "flex",
         alignItems: "center",

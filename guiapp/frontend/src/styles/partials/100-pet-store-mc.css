@@ -168,10 +168,18 @@ textarea {
     }
 }
 
-/* Office-agent workspace refresh (office-agent-gui-redesign.md) */
+/* Office-agent workspace refresh (office-agent-gui-redesign.md).
+   These values are FALLBACKS only: the "Screenshot-aligned MaClaw workspace
+   shell" :root block further down this file rebinds the color tokens
+   (--office-accent/soft/canvas/panel/line/muted/ink) to the --theme-* system,
+   and being the later :root declaration it wins. Only --office-radius stays
+   governed here. Keep the fallbacks on the default light scheme's brand blue
+   — the original violet (#6d5dfc / #f0eeff) was dead here but lied in review,
+   and any context that loses the rebind block must not fall back to purple
+   (PRODUCT.md bans it; dark already de-violetted for the same reason). */
 :root {
-  --office-accent: #6d5dfc;
-  --office-accent-soft: #f0eeff;
+  --office-accent: #2e75cb;
+  --office-accent-soft: rgba(47, 120, 208, 0.10);
   --office-ink: #182033;
   --office-muted: #6b7285;
   --office-line: #e9eaf2;
@@ -180,9 +188,10 @@ textarea {
   --office-radius: 16px;
 }
 [data-ai-theme='dark'] {
-  /* Keep the shared workspace chrome on MaClaw's blue accent in dark mode.
-     The previous violet fallback made active navigation, focus rings and
-     primary controls look like a separate product from the light workbench. */
+  /* Keep the shared workspace chrome on MaClaw's blue accent. The violet
+     fallback made active navigation, focus rings and primary controls look
+     like a separate product from the light workbench; the light :root
+     fallback is de-violetted too (2026-12-17). */
   --office-accent: #6e9df5;
   --office-accent-soft: rgba(110,157,245,.18);
   --office-ink: #f3f4fb;

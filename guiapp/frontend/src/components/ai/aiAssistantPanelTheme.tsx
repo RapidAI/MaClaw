@@ -632,10 +632,17 @@ export const AI_PANEL_STATIC_STYLE_TEXT = `
     }
     /* Model picker popover (AssistantQuickModelMenuPopover) — the house
        popover vocabulary shared with the composer + menu: accent-tinted
-       hover/focus washes instead of raw gray, and selected rows override the
-       app-wide [aria-selected] violet rule with the scheme's own accent.
-       Wash alphas arrive as custom properties so every light/dark scheme
-       keeps its own accent. */
+       hover/focus washes instead of raw gray. Selected rows still override
+       the app-wide [aria-selected] rule (100-pet-store-mc.css): that rule
+       paints ONE flat wash — the scheme's primary-soft in light, a single
+       fixed blue in every dark scheme — and its !important would defeat the
+       :hover layering below. These rules keep the live scheme accent
+       (t.btnColor) with a layered alpha ladder — hover weakest, focus and
+       selection at the same strength, selected+focused strongest. A
+       selected+focused row is covered by its own combined rule (specificity
+       above the plain selected rule), so the keyboard cursor stays visible
+       on selected rows. Wash colors arrive as custom properties set inline
+       on the container. */
     .qs-model-menu { animation: qs-model-pop-in 150ms cubic-bezier(0.22, 1, 0.36, 1); scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, 0.45) transparent; }
     /* Transparent base so buttons never fall back to the UA ButtonFace gray;
        hover/focus/selected rules below layer on top of it. */
