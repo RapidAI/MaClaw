@@ -229,15 +229,19 @@ describe('open-task model menu', () => {
         );
         renderMenu(true);
         fireEvent.click(screen.getByTestId('composer-model-chip'));
+        // The advisory lives on the REVIEW row (the advisor runs there), not
+        // on the coding row.
+        const reviewRole = screen.getByTestId('qs-model-menu-role-review');
         const codingRole = screen.getByTestId('qs-model-menu-role-coding');
-        expect(codingRole.textContent).toContain('审查模型与编码模型相同');
-        expect(codingRole.textContent).toContain('无法提供独立视角');
+        expect(reviewRole.textContent).toContain('审查模型与编码模型相同');
+        expect(reviewRole.textContent).toContain('无法提供独立视角');
+        expect(codingRole.textContent).not.toContain('无法提供独立视角');
         cleanup();
 
         // A distinct coding pair keeps the menu free of the advisory.
         renderMenu(false);
         fireEvent.click(screen.getByTestId('composer-model-chip'));
-        expect(screen.getByTestId('qs-model-menu-role-coding').textContent).not.toContain('无法提供独立视角');
+        expect(screen.getByTestId('qs-model-menu-role-review').textContent).not.toContain('无法提供独立视角');
     });
 
     it('highlights the current model inside the sublevel and keeps focus there', () => {

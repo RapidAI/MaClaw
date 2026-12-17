@@ -63,7 +63,7 @@ export type AssistantQuickModelCodingSection = {
      * slot, so it cannot add a second view in this configuration.
      */
     sameAsReview?: boolean;
-    /** Advisory line shown under the coding role row. */
+    /** Advisory line shown under the review role row (the advisor runs there). */
     sameAsReviewHint?: string;
     currentProvider: SidebarLLMProviderSummary | null;
     switchableProviders: SidebarLLMProviderSummary[];
@@ -751,7 +751,6 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                         testId: "qs-model-menu-role-coding",
                         label: codingMenuLabel,
                         detail: codingRoleDetail,
-                        hint: codingSection.sameAsReview ? String(codingSection.sameAsReviewHint || "").trim() : "",
                         icon: "terminal",
                         onOpen: () => enterCodingLevel("coding"),
                     })}
@@ -760,6 +759,9 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                         testId: "qs-model-menu-role-review",
                         label: reviewMenuLabel,
                         detail: reviewRoleDetail,
+                        // The advisor runs on the review slot, so the
+                        // same-as-coding limitation belongs on this row.
+                        hint: codingSection.sameAsReview ? String(codingSection.sameAsReviewHint || "").trim() : "",
                         icon: "shieldCheck",
                         onOpen: () => enterCodingLevel("review"),
                     })}
