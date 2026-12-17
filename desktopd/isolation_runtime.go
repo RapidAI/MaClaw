@@ -1178,7 +1178,7 @@ func (s *Service) EnableUserIsolation(ctx context.Context, opt IsolationProxySta
 			check.BridgeSysctlErr = err
 		}
 	}
-	backend, arpMissing := s.probeARPBackend(ctx)
+	backend, arpMissing := s.prepareARPBackend(ctx)
 	check.ARPBackendsMissing = arpMissing
 	if backend != "" {
 		s.isolationARP = backend
@@ -1218,6 +1218,9 @@ func (s *Service) EnableUserIsolation(ctx context.Context, opt IsolationProxySta
 	s.isolationRuleSum = IsolationRuleChecksum(desired)
 	s.isolationMu.Unlock()
 	log.Printf("[desktopd] isolation rules installed count=%d", isolationDesiredRuleCount(desired))
+	if err := s.ensureIsolationBootPersistence(); err != nil {
+		log.Printf("[desktopd] %v", err)
+	}
 	if opt.ProxyURLSet {
 		if err := s.startIsolationProxy(ctx, opt); err != nil {
 			check.ListenerErr = err
@@ -1253,18 +1256,43 @@ func (s *Service) ensureIsolationBridge(ctx context.Context, name, device string
 // bridge, so a later enable failure removes only what it created.
 func (s *Service) ensureIsolationBridgeTracked(ctx context.Context, name, device string) (gateway string, drift, created bool, err error) {
 	out, inspectErr := s.docker(ctx, "network", "inspect", "--format", isolationBridgeInspectFormat, name)
+	if inspectErr == nil {
+		gateway, drift = IsolationBridgeOptionsDrift(device, out)
+		if IsolationBridgeAddressDrift(name, out) {
+			drift = true
+		}
+		if drift {
+			// An old bridge with drifted options or a stale subnet/address
+			// would otherwise need an operator to remove it by hand. Detach
+			// its containers, remove it and create the fixed bridge: running
+			// containers are moved by the sweep and stopped ones are
+			// reattached or recreated when they are woken.
+			log.Printf("[desktopd] isolation bridge %s drifted; recreating", name)
+			detached := s.disconnectIsolationBridge(ctx, name)
+			if _, rmErr := s.docker(ctx, "network", "rm", name); rmErr != nil {
+				// The old bridge is still there: put its containers back so a
+				// failed removal does not leave them offline.
+				s.reconnectIsolationBridge(ctx, name, detached)
+				return gateway, true, false, rmErr
+			}
+			out, created, inspectErr = s.createIsolationBridge(ctx, name, device)
+			if inspectErr != nil {
+				return "", true, created, inspectErr
+			}
+			gateway, drift = IsolationBridgeOptionsDrift(device, out)
+			if IsolationBridgeAddressDrift(name, out) {
+				drift = true
+			}
+		}
+		logIsolationBridge(name, out)
+		return gateway, drift, created, nil
+	}
+	if !missingNetwork(inspectErr) {
+		return "", false, false, inspectErr
+	}
+	out, created, inspectErr = s.createIsolationBridge(ctx, name, device)
 	if inspectErr != nil {
-		if !missingNetwork(inspectErr) {
-			return "", false, false, inspectErr
-		}
-		if _, cerr := s.docker(ctx, IsolationNetworkCreateArgs(name, device)...); cerr != nil {
-			return "", false, false, cerr
-		}
-		created = true
-		out, inspectErr = s.docker(ctx, "network", "inspect", "--format", isolationBridgeInspectFormat, name)
-		if inspectErr != nil {
-			return "", false, created, inspectErr
-		}
+		return "", false, created, inspectErr
 	}
 	gateway, drift = IsolationBridgeOptionsDrift(device, out)
 	if IsolationBridgeAddressDrift(name, out) {
@@ -1272,6 +1300,57 @@ func (s *Service) ensureIsolationBridgeTracked(ctx context.Context, name, device
 	}
 	logIsolationBridge(name, out)
 	return gateway, drift, created, nil
+}
+
+// createIsolationBridge creates the docker network and reads it back. created
+// is true once docker accepted the create, so a later enable failure removes
+// only what this call made.
+func (s *Service) createIsolationBridge(ctx context.Context, name, device string) (string, bool, error) {
+	if _, err := s.docker(ctx, IsolationNetworkCreateArgs(name, device)...); err != nil {
+		return "", false, err
+	}
+	out, err := s.docker(ctx, "network", "inspect", "--format", isolationBridgeInspectFormat, name)
+	if err != nil {
+		return "", true, err
+	}
+	return out, true, nil
+}
+
+// disconnectIsolationBridge detaches every container from a drifted bridge
+// before it is replaced and returns the containers it detached. A failed
+// disconnect is logged; docker network rm still fails loudly if a container
+// could not be detached.
+func (s *Service) disconnectIsolationBridge(ctx context.Context, name string) []string {
+	out, err := s.docker(ctx, "network", "inspect", "--format", "{{range .Containers}}{{.Name}}\n{{end}}", name)
+	if err != nil {
+		return nil
+	}
+	var detached []string
+	for _, line := range strings.Split(out, "\n") {
+		container := strings.TrimPrefix(strings.TrimSpace(line), "/")
+		if container == "" {
+			continue
+		}
+		if _, err := s.docker(ctx, "network", "disconnect", "-f", container, name); err != nil {
+			log.Printf("[desktopd] isolation bridge %s disconnect %s: %v", name, container, err)
+			continue
+		}
+		detached = append(detached, container)
+	}
+	if len(detached) > 0 {
+		log.Printf("[desktopd] isolation bridge %s detached containers=%d", name, len(detached))
+	}
+	return detached
+}
+
+// reconnectIsolationBridge restores containers detached by
+// disconnectIsolationBridge when the old bridge could not be removed.
+func (s *Service) reconnectIsolationBridge(ctx context.Context, name string, containers []string) {
+	for _, container := range containers {
+		if _, err := s.docker(ctx, "network", "connect", name, container); err != nil {
+			log.Printf("[desktopd] isolation bridge %s reconnect %s: %v", name, container, err)
+		}
+	}
 }
 
 func logIsolationBridge(name, inspected string) {
@@ -1314,12 +1393,7 @@ func (s *Service) probeIPv4Backend(ctx context.Context) (bin string, missing, mi
 	return bins[0], false, false
 }
 
-// probeARPBackend requires the ebtables nat table (the ARP lock rules are
-// written there). The nft bridge backend is only accepted when the operator
-// already created the bridge maclaw prerouting chain: this version does not
-// create nft tables or chains, so accepting nft merely because
-// "nft list ruleset" works would defer the failure to the first phone.
-func (s *Service) probeARPBackend(ctx context.Context) (backend string, missing bool) {
+func (s *Service) arpBackendOrder() []string {
 	order := []string{"ebtables", "nft"}
 	switch s.isolationIPTables {
 	case "iptables-nft":
@@ -1327,16 +1401,66 @@ func (s *Service) probeARPBackend(ctx context.Context) (backend string, missing 
 	case "iptables-legacy":
 		order = []string{"ebtables", "nft"}
 	}
-	for _, candidate := range order {
-		var err error
-		if candidate == "ebtables" {
-			_, err = s.hostCommand(ctx, "ebtables", "-t", "nat", "-L", "PREROUTING", "--Lx")
-		} else {
-			_, err = s.hostCommand(ctx, "nft", "list", "chain", "bridge", "maclaw", "prerouting")
-		}
-		if err == nil {
+	return order
+}
+
+// arpBackendReady is the read-only check for one ARP backend. The ebtables
+// nat table must be listable; nft needs a working ruleset query. The nft
+// bridge table/chain itself is created automatically by
+// ensureIsolationNftChain when that backend is chosen.
+func (s *Service) arpBackendReady(ctx context.Context, candidate string) error {
+	if candidate == "ebtables" {
+		_, err := s.hostCommand(ctx, "ebtables", "-t", "nat", "-L", "PREROUTING", "--Lx")
+		return err
+	}
+	_, err := s.hostCommand(ctx, "nft", "list", "ruleset")
+	return err
+}
+
+// probeARPBackend is the read-only preflight probe. Enable uses
+// prepareARPBackend, which also creates the nft table/chain.
+func (s *Service) probeARPBackend(ctx context.Context) (backend string, missing bool) {
+	for _, candidate := range s.arpBackendOrder() {
+		if s.arpBackendReady(ctx, candidate) == nil {
 			return candidate, false
 		}
+	}
+	return "", true
+}
+
+// ensureIsolationNftChain creates the bridge maclaw prerouting table/chain
+// when the nft ARP backend is selected and is safe to call on every reconcile
+// pass: an existing chain is left alone.
+func (s *Service) ensureIsolationNftChain(ctx context.Context) error {
+	if _, err := s.hostCommand(ctx, "nft", "list", "chain", "bridge", IsolationNftTable, IsolationNftChain); err == nil {
+		return nil
+	}
+	for _, argv := range IsolationNftCreateArgs() {
+		if _, err := s.hostCommand(ctx, argv...); err != nil && !isolationRuleExists(err) {
+			return err
+		}
+	}
+	if _, err := s.hostCommand(ctx, "nft", "list", "chain", "bridge", IsolationNftTable, IsolationNftChain); err != nil {
+		return err
+	}
+	return nil
+}
+
+// prepareARPBackend is the enable-time probe: it creates the nft bridge
+// table/chain when nft is chosen and falls back to the other backend when
+// that setup fails.
+func (s *Service) prepareARPBackend(ctx context.Context) (backend string, missing bool) {
+	for _, candidate := range s.arpBackendOrder() {
+		if s.arpBackendReady(ctx, candidate) != nil {
+			continue
+		}
+		if candidate == "nft" {
+			if err := s.ensureIsolationNftChain(ctx); err != nil {
+				log.Printf("[desktopd] isolation nft bridge backend unavailable: %v", err)
+				continue
+			}
+		}
+		return candidate, false
 	}
 	return "", true
 }
@@ -1535,6 +1659,16 @@ func (s *Service) reconcileIsolation(ctx context.Context) {
 	s.isolationMu.Unlock()
 	s.syncLegacyListener(proxy, legacy)
 	defer s.logPendingRound()
+	if s.IsolationManageHostFiles {
+		s.noteIsolationKernelBaselineError(s.ensureIsolationKernelBaseline(ctx))
+	}
+	if s.isolationARP == "nft" {
+		err := s.ensureIsolationNftChain(ctx)
+		if err != nil {
+			err = fmt.Errorf("isolation nft bridge chain: %w", err)
+		}
+		s.noteIsolationNftChainError(err)
+	}
 	gwL, gwR := s.isolationGateways()
 	port := s.listenPort()
 	bin := s.iptablesBin()

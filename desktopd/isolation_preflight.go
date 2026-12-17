@@ -63,14 +63,17 @@ func (s *Service) CheckIsolationPreflight(ctx context.Context) IsolationPrefligh
 	} else if mismatch {
 		add("iptables:filter+raw", true, false, "iptables backends disagree")
 	} else {
+		if bin != "" {
+			s.isolationIPTables = bin
+		}
 		add("iptables:filter+raw", true, true, bin)
 	}
 	tableCheck("ip6tables:filter", "ip6tables", "-t", "filter", "-S")
-	// Mirror the enable probe: ebtables nat when usable, otherwise an
-	// already-created nft bridge maclaw prerouting chain. This version does
-	// not create nft tables, so a missing chain is not accepted.
+	// Mirror the enable probe: ebtables nat when usable, otherwise nft
+	// (desktopd creates the bridge maclaw prerouting table/chain at enable
+	// time, so preflight only needs a working nft ruleset query).
 	if backend, missing := s.probeARPBackend(ctx); missing {
-		add("arp-backend", true, false, "ebtables nat and nft bridge maclaw prerouting are both missing")
+		add("arp-backend", true, false, "ebtables nat and nft ruleset query are both unavailable")
 	} else {
 		add("arp-backend", true, true, backend)
 	}
@@ -203,6 +206,9 @@ func (s *Service) ApplyIsolationBoot(ctx context.Context) error {
 	if _, err := s.hostCommand(ctx, "sysctl", "-w", "net.bridge.bridge-nf-call-ip6tables=1"); err != nil {
 		problems = append(problems, fmt.Sprintf("sysctl bridge-nf-call-ip6tables: %v", err))
 	}
+	if err := s.ensureIsolationBootPersistence(); err != nil {
+		problems = append(problems, err.Error())
+	}
 	if len(problems) > 0 {
 		return fmt.Errorf("isolation boot baseline: %s", strings.Join(problems, "; "))
 	}
@@ -249,7 +255,7 @@ func isolationPreflightLine(c IsolationHostCheck) string {
 // RunIsolationBootCommand is the desktopd -isolation-boot entry. It applies
 // the module and sysctl baseline and prints what it did.
 func RunIsolationBootCommand(ctx context.Context, out io.Writer) error {
-	svc := &Service{}
+	svc := &Service{IsolationManageHostFiles: true}
 	for _, mod := range IsolationRequiredModules {
 		fmt.Fprintf(out, "[isolation-boot] modprobe %s\n", mod)
 	}

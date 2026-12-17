@@ -190,7 +190,7 @@ func TestIsolationProbeARPRequiresNatTable(t *testing.T) {
 	}
 
 	nft := &Service{RunHost: func(_ context.Context, args ...string) (string, error) {
-		if len(args) >= 4 && args[0] == "nft" && args[1] == "list" && args[2] == "chain" {
+		if len(args) >= 3 && args[0] == "nft" && args[1] == "list" && args[2] == "ruleset" {
 			return "", nil
 		}
 		return "", errors.New("no")
@@ -924,7 +924,7 @@ func TestIsolationPreflightARPMirrorsEnableProbe(t *testing.T) {
 				return "", nil
 			case strings.HasPrefix(line, "ebtables -t nat "):
 				return "", ebtablesErr
-			case strings.HasPrefix(line, "nft list chain bridge maclaw prerouting"):
+			case line == "nft list ruleset":
 				return "", nftErr
 			default:
 				return "", nil

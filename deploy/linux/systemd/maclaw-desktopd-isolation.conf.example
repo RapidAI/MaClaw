@@ -1,9 +1,9 @@
-# Optional systemd drop-in for isolation hosts:
+# Optional legacy systemd drop-in for isolation hosts:
 # /etc/systemd/system/maclaw-desktopd.service.d/10-isolation.conf
-# Adjust the path if DESKTOPD_DEPLOY_DIR is not /data/soft/maclaw_desktopd.
-# -isolation-boot loads the required kernel modules and writes the bridge
-# sysctl before desktopd starts. It is idempotent. Keep the unit's own
-# ExecStart line unchanged; desktopd still re-checks the prerequisites when
-# DESKTOPD_USER_ISOLATION=on.
+# NOT required: desktopd already loads the modules, writes the bridge
+# sysctls, installs /etc/modules-load.d/maclaw-isolation.conf and
+# /etc/sysctl.d/99-maclaw-isolation.conf, and re-asserts all of them every
+# reconcile pass. Keep this only if an operator explicitly wants the
+# idempotent -isolation-boot baseline executed before ExecStart.
 [Service]
 ExecStartPre=/data/soft/maclaw_desktopd/bin/desktopd -isolation-boot

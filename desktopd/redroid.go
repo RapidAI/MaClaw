@@ -240,6 +240,9 @@ func (s *Service) runRedroid(ctx context.Context, resolved desktop.RedroidResolv
 	if s.userIsolation() {
 		resolved.Network = IsolationBridgeRedroid
 	}
+	if s.redroidUsesHostUserns() {
+		resolved.UsernsHost = true
+	}
 	// An Android container needs the host's binderfs. Without it every
 	// Android process dies at once, the device never finishes booting,
 	// and the bot gets no picture at all.

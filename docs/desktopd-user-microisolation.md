@@ -4,7 +4,7 @@
 |---|---|
 | 作者 | （待填） |
 | 日期 | 2026-12-05 |
-| 状态 | 第 1 阶段已在 desktopd 实现（`DESKTOPD_USER_ISOLATION` 缺省关闭）；2026-12-17 完成 v4 加固，见「v4 加固实现」一节。第 3、4 段（userns-remap、redroid 降权）未实施。 |
+| 状态 | 第 1 阶段已在 desktopd 实现（`DESKTOPD_USER_ISOLATION` 缺省关闭）；2026-12-17 完成 v4 加固，2026-12-18 起模块/sysctl/持久化/iptables/ip6tables/ebtables/nft 与桥漂移由 desktopd 自动维护（见「自动维护（2026-12-18）」）。第 3 段 userns-remap 支持 redroid 自动 `--userns=host`，但 dockerd 配置/卷 chown 仍需维护窗口；第 4 段 redroid 降权未实施。 |
 | 决策来源 | `docs/desktopd-user-microisolation.md`（已评审草案）。本文把那些决定对照当前代码写成可实施设计。代码与草案冲突时，以代码为准，并在文中点明。 |
 | 范围 | `desktopd`、`corelib/desktop`、`desktopd/image/desktop_supervisor.py`。不改 Hub 协议，不改 GUI。 |
 
@@ -785,10 +785,10 @@ Firecracker / Kata / gVisor、按 bot 拆 Linux 容器、门禁改绑回环、`n
 
 ### 预检、内核模块、固定网段与清理
 
-- **模块与探测**：启用前对 `iptable_raw`、`ip6table_filter`、`ebtable_filter`、`ebtable_nat` 执行 `modprobe`（`br_netfilter` 仍单独判别并写入失败姿态表）；IPv4 探测额外要求 `iptables -t raw -S PREROUTING` 可读；ARP 探测改为 `ebtables -t nat -L PREROUTING --Lx`，修正原来只查 `ebtables -L` 的错表。nft 桥后端只有在 `nft list chain bridge maclaw prerouting` 已存在时才被接受（本版不创建 nft 表/链，未在真实内核验证，不作为默认路径）。
-- **固定桥地址**：`maclaw-desktops` 为 `172.30.0.0/24` / 网关 `172.30.0.1`，`maclaw-redroid` 为 `172.31.0.0/24` / 网关 `172.31.0.1`（避开 172.17/16 与现网 172.21/20）。`IsolationNetworkCreateArgs` 写入 `--subnet`/`--gateway`，`IsolationBridgeAddressDrift` 把旧网段/网关判为漂移并拒绝启用；旧桥需在维护窗口手工移除。
+- **模块与探测**：启用前对 `iptable_raw`、`ip6table_filter`、`ebtable_filter`、`ebtable_nat` 执行 `modprobe`（`br_netfilter` 仍单独判别并写入失败姿态表）；IPv4 探测额外要求 `iptables -t raw -S PREROUTING` 可读；ARP 探测为 `ebtables -t nat -L PREROUTING --Lx` 或 `nft list ruleset`。nft 桥后端选中后由 `ensureIsolationNftChain` 自动创建 `table bridge maclaw` 与 `chain prerouting`（失败回退 ebtables），对账时链丢失自动重建，不再需要预建链。
+- **固定桥地址**：`maclaw-desktops` 为 `172.30.0.0/24` / 网关 `172.30.0.1`，`maclaw-redroid` 为 `172.31.0.0/24` / 网关 `172.31.0.1`（避开 172.17/16 与现网 172.21/20）。`IsolationNetworkCreateArgs` 写入 `--subnet`/`--gateway`；发现旧桥选项或网段/网关漂移时 `ensureIsolationBridgeTracked` 自动断开容器、删除旧桥并按固定参数重建，不再要求维护窗口手工移除。
 - **失败清理所有权**：`ensureIsolationBridgeTracked` 记录本次新建的桥；启用失败时只删除本次新建的桥，并且仅在尝试安装规则后回退自有防火墙链/跳转，不删除既有桥或 Docker 自有规则。
-- **入口与模板**：`desktopd -isolation-boot` 加载模块并写 `net.bridge.bridge-nf-call-ip6tables=1`；`desktopd -isolation-preflight` 做只读预检（模块 `modprobe -n`、与启用同一探测的 IPv4 filter+raw 后端、ip6tables filter、ARP 后端 ebtables nat 或预建 nft 链、sysctl 值、固定网段路由重叠，以及 `uname -r`/`binderfs` 风险项），不满足 required 项返回非零。模板位于 `deploy/linux/isolation/`（modules-load.d、sysctl.d、可选 systemd drop-in 与部署清单）。
+- **入口与模板**：`desktopd -isolation-boot` 与 `-isolation-preflight` 仅保留为显式诊断命令；启用本身自动完成模块加载、sysctl、持久化与规则安装。启用/对账自动维护 `/etc/modules-load.d/maclaw-isolation.conf` 与 `/etc/sysctl.d/99-maclaw-isolation.conf`（仅内容变化时原子替换）。模板位于 `deploy/linux/isolation/`，只是离线参考；宿主机维护窗口与 AI 运维步骤见 `deploy/linux/isolation/README.md`。
 
 ### 对账与 P1
 
@@ -800,8 +800,19 @@ Firecracker / Kata / gVisor、按 bot 拆 Linux 容器、门禁改绑回环、`n
 ### 验证与限制
 
 - 开发机（Windows）已跑 `MACLAW_TEST_MODELS=off go test ./desktopd -run TestIsolation -count=1`，覆盖原有隔离行为测试与新增 `isolation_v4_test.go`（pending 预填/旧监听、异步 sweep 与 health 可达、ARP nat 探测、IPv4 raw 探测、预检/启动基线、固定桥与失败清理、无桥残留清理、陈旧规则裁剪、重试退避、锁 veth 精确网络校验、启动即锁、health 字段）。
-- 真实内核验证不能由字符串断言替代：需在一次性 Linux 特权机执行 `MACLAW_ISOLATION_IT=1 sudo -E desktopd/scripts/isolation_kernel_it.sh`，并在现网维护窗口先跑 `desktopd -isolation-preflight`。现网内核 4.15 能否加载 `iptable_raw`/`ebtables nat` 尚未证实；若预检失败，打开开关会被拒绝启动。
-- 第 1 阶段仍不是完整多租户边界：内核 4.15 无 binderfs、redroid 仍 `--privileged`（health 的 `redroid_privileged` 明示），完整边界需要内核 >= 5.4、binderfs、redroid 降权与 userns-remap（第 3、4 段，另窗口设计/实施）。第 2 阶段前置可用只读脚本 `desktopd/scripts/isolation_phase2_check.sh` 核对（内核版本、binderfs、dockremap subuid/subgid、redroid privileged 状态），它不改宿主机配置。
+- 真实内核验证不能由字符串断言替代：需在一次性 Linux 特权机执行 `MACLAW_ISOLATION_IT=1 sudo -E desktopd/scripts/isolation_kernel_it.sh`（脚本额外验证 nft 可用时的 bridge 表/链与 ARP 规则形态）。2026-12-18 对现网 4.15.0-213-generic 做了只读核对：`modprobe -n` 可解析 `iptable_raw`、`ip6table_filter`、`ebtable_filter`、`ebtable_nat`、`br_netfilter` 且 .ko 均存在，`br_netfilter` 已加载，`iptables/ip6tables/ebtables` 存在、`nft` 不存在；当时未加载模块（只读），打开开关后由 desktopd 自动 `modprobe` 并验证表可用。
+- 第 1 阶段仍不是完整多租户边界：内核 4.15 无 binderfs、redroid 仍 `--privileged`（health 的 `redroid_privileged` 明示），完整边界需要内核 >= 5.4、binderfs、redroid 降权与 userns-remap（第 3、4 段）。desktopd 已自动挂载 binderfs（`ensureBinderFS`）、在检测到 `daemon.json` 的 `userns-remap` 或 `DESKTOPD_REDROID_USERNS_HOST=on` 时为 redroid 追加 `--userns=host`；内核升级、卷快照 chown、dockerd 重启与 redroid 去 `--privileged` 的设备清单不能由程序自动完成，操作方式写在 `deploy/linux/isolation/README.md`「第 2/3 阶段宿主机操作」供 AI 工具执行，只读脚本 `desktopd/scripts/isolation_phase2_check.sh` 用于前置核对。
+
+## 自动维护（2026-12-18）
+
+程序自己负责第 1 阶段宿主机的防火墙与内核前置，不要求管理员或用户执行模板复制、modprobe、sysctl、nft 建表/建链或 `-isolation-boot`：
+
+- **启动**：`EnableUserIsolation` 仍同步加载五个模块、写 `net.bridge.bridge-nf-call-ip6tables=1` 与两座桥的 `disable_ipv6=1`、建桥、安装四张表和跳转、启动监听，然后后台 sweep；规则安装成功后自动写 `/etc/modules-load.d/maclaw-isolation.conf` 与 `/etc/sysctl.d/99-maclaw-isolation.conf`（`ensureIsolationBootPersistence`，仅内容变化时经 `.maclaw-tmp` 原子替换）。
+- **20 秒对账自愈**：`reconcileIsolation` 每轮在规则校验前执行 `ensureIsolationKernelBaseline`：缺失模块重新 `modprobe`，`/proc/sys` 中 bridge-nf-call-ip6tables 或两座桥 disable_ipv6 漂移时重写，并修复持久化文件；错误只在内容变化时记录一次。规则侧继续按 `iptables -C` 补缺失链/跳转并裁剪陈旧 veth 规则。
+- **nft 桥后端**：`probeARPBackend` 改为只读探测 `ebtables nat` 或 `nft list ruleset`；启用用 `prepareARPBackend`，选中 nft 时由 `ensureIsolationNftChain` 自动创建 `table bridge maclaw` 与 `chain prerouting`（`type filter hook prerouting priority 0; policy accept;`），创建失败自动回退另一种后端；对账每轮确保链仍在，丢失即重建。
+- **桥漂移自动修复**：启用/重启自检时 `EnableUserIsolation` 调用 `ensureIsolationBridgeTracked`，发现已有桥选项或固定网段/网关漂移时，自动 `network disconnect -f` 摘掉桥上容器、`network rm` 并按固定参数重建，随后由启用流程的 sweep 搬回运行中的容器；不再需要维护窗口手工删旧桥。
+- **第 3 段衔接**：`runRedroid` 在 `daemon.json` 含非空 `userns-remap` 或 `DESKTOPD_REDROID_USERNS_HOST=on` 时自动为新建 redroid 追加 `--userns=host`；binderfs 仍由既有 `ensureBinderFS` 自动挂载。内核升级、卷快照 chown、dockerd 配置与重启、redroid 去 `--privileged` 的设备清单属于宿主机维护窗口，操作步骤写在 `deploy/linux/isolation/README.md`（AI 工具可直接按序执行）。
+- **验证**：新增 `desktopd/isolation_auto_test.go` 覆盖 nft 自动建表建链/复用/失败回退/对账重建、持久化与修复、内核基线重载模块与 sysctl、桥漂移自动重建、userns-remap 检测；`desktopd/scripts/isolation_kernel_it.sh` 增加可选 nft 表链形态检查。
 
 ## PR Plan
 

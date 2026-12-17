@@ -158,6 +158,19 @@ type Service struct {
 	apkHTTPUpstream string
 	RunCommand      CommandRunner
 	AdvertiseHost   string
+	// IsolationManageHostFiles lets desktopd install its /etc modules-load.d
+	// and sysctl.d drop-ins and run the reconciler's kernel baseline
+	// (modprobe/sysctl repair). main.go sets it for the real service; tests
+	// keep it false unless they point isolationEtcDir at a temp dir.
+	IsolationManageHostFiles bool
+	// RedroidUsernsHost forces --userns=host for new redroid containers
+	// during a phase-3 userns-remap window. dockerd's daemon.json
+	// userns-remap value is also detected automatically; this switch lets
+	// the migration run before dockerd is restarted. Set from
+	// DESKTOPD_REDROID_USERNS_HOST=on.
+	RedroidUsernsHost bool
+	// daemonJSONPath overrides /etc/docker/daemon.json in tests.
+	daemonJSONPath string
 	// PublishBind is the host address docker uses for the CDP and noVNC
 	// ports. Empty means 127.0.0.1. Production sets it from
 	// DESKTOPD_PUBLISH_BIND. It is not a recreate reason: a container that
@@ -309,6 +322,18 @@ type Service struct {
 	isolationRetryNext    map[string]time.Time
 	isolationRetryAttempt map[string]int
 	isolationRetryActive  bool
+	// isolationEtcDir overrides /etc for tests. Empty means /etc on Linux
+	// and no boot-file writes on other platforms.
+	isolationEtcDir string
+	// isolationModuleLoaded and isolationSysctlRead override the host
+	// module and /proc/sys reads in tests.
+	isolationModuleLoaded func(string) bool
+	isolationSysctlRead   func(string) (string, bool)
+	// isolationBaselineErr and isolationNftChainErr are the last logged
+	// host-maintenance problems so a failing modprobe, sysctl, or nft
+	// table/chain repair does not log every 20s.
+	isolationBaselineErr string
+	isolationNftChainErr string
 }
 
 // SetEgressProxy hands the host's forward proxy to the service, so a bot

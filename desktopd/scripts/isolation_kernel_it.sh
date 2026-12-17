@@ -44,8 +44,10 @@ ebtables -t nat -L PREROUTING --Lx >/dev/null
 IFACE="itmaclaw$$"
 PEER="${IFACE}p"
 CHAIN="IT_MACLAW_$$"
+NFT_TABLE="itmaclaw$$"
 cleanup() {
   set +e
+  nft delete table bridge "$NFT_TABLE" 2>/dev/null
   iptables -t raw -D PREROUTING -m physdev --physdev-in "$IFACE" ! -s 192.0.2.2 -j DROP 2>/dev/null
   ebtables -t nat -D PREROUTING -i "$IFACE" ! --arp-ip-src 192.0.2.2 -j DROP 2>/dev/null
   ip6tables -t filter -D "$CHAIN" -i "$IFACE" -j DROP 2>/dev/null
@@ -84,5 +86,17 @@ ip6tables -t filter -X "$CHAIN"
 echo "[it] bridge ip6tables sysctl"
 sysctl -w net.bridge.bridge-nf-call-ip6tables=1 >/dev/null
 test "$(sysctl -n net.bridge.bridge-nf-call-ip6tables)" = "1"
+
+if command -v nft >/dev/null 2>&1; then
+  echo "[it] nft bridge table/chain auto-create shape"
+  nft add table bridge "$NFT_TABLE"
+  nft "add chain bridge $NFT_TABLE prerouting { type filter hook prerouting priority 0; policy accept; }"
+  nft list chain bridge "$NFT_TABLE" prerouting >/dev/null
+  nft add rule bridge "$NFT_TABLE" prerouting iifname "$IFACE" arp saddr ip != 192.0.2.2 drop
+  nft list chain bridge "$NFT_TABLE" prerouting | grep -F "192.0.2.2" >/dev/null
+  nft delete table bridge "$NFT_TABLE"
+else
+  echo "[it] NOTE: nft not installed; skipped the nft bridge backend shape check"
+fi
 
 echo "[it] PASS: kernel prerequisites and rule shapes work on $(uname -r)"

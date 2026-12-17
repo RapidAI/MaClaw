@@ -187,7 +187,8 @@ func IsolationBridgeAddressDrift(name, inspected string) bool {
 }
 
 // IsolationRequiredModules are the kernel modules the host firewall needs.
-// Enable loads them before probing; -isolation-boot loads them at boot.
+// Enable loads and persists them automatically; the reconciler reloads a
+// module that disappeared and re-asserts the bridge sysctls.
 var IsolationRequiredModules = []string{
 	"iptable_raw",
 	"ip6table_filter",
@@ -416,6 +417,25 @@ func IsolationRedroidLinkArgs(veth, mac string) [][]string {
 	}
 }
 
+// IsolationNftTable and IsolationNftChain hold the nft bridge-family ARP
+// lock. desktopd creates them itself when nft is the ARP backend, so an
+// operator never has to pre-create the table or chain.
+const (
+	IsolationNftTable = "maclaw"
+	IsolationNftChain = "prerouting"
+)
+
+// IsolationNftCreateArgs creates the bridge table and prerouting chain. A
+// second pass ignores "File exists"; a successful chain listing skips these
+// calls entirely. The chain itself drops nothing: policy accept, only the
+// per-veth ARP rules are added.
+func IsolationNftCreateArgs() [][]string {
+	return [][]string{
+		{"nft", "add", "table", "bridge", IsolationNftTable},
+		{"nft", "add", "chain", "bridge", IsolationNftTable, IsolationNftChain, "{ type filter hook prerouting priority 0; policy accept; }"},
+	}
+}
+
 // IsolationARPRules is the redroid ARP lock. backend is "ebtables" or
 // "nft". Any other backend returns nil; the enable check refuses to start
 // when both are missing.
@@ -428,8 +448,8 @@ func IsolationARPRules(backend, veth, ip, mac string) [][]string {
 		}
 	case "nft":
 		return [][]string{
-			{"nft", "add", "rule", "bridge", "maclaw", "prerouting", "iifname", veth, "arp", "saddr", "ip", "!=", ip, "drop"},
-			{"nft", "add", "rule", "bridge", "maclaw", "prerouting", "iifname", veth, "arp", "saddr", "ether", "!=", mac, "drop"},
+			{"nft", "add", "rule", "bridge", IsolationNftTable, IsolationNftChain, "iifname", veth, "arp", "saddr", "ip", "!=", ip, "drop"},
+			{"nft", "add", "rule", "bridge", IsolationNftTable, IsolationNftChain, "iifname", veth, "arp", "saddr", "ether", "!=", mac, "drop"},
 		}
 	default:
 		return nil
@@ -578,7 +598,7 @@ func isolationNftRollbackArgs(listing string) [][]string {
 		if !ok {
 			continue
 		}
-		out = append(out, []string{"nft", "delete", "rule", "bridge", "maclaw", "prerouting", "handle", handle})
+		out = append(out, []string{"nft", "delete", "rule", "bridge", IsolationNftTable, IsolationNftChain, "handle", handle})
 	}
 	return out
 }
@@ -728,7 +748,7 @@ func IsolationEnableFatal(in IsolationEnableCheck) error {
 		problems = append(problems, "ip6tables jump: "+in.IP6JumpErr.Error())
 	}
 	if in.ARPBackendsMissing {
-		problems = append(problems, "ebtables and nft bridge are both missing")
+		problems = append(problems, "ebtables nat and nft ARP backends are both unavailable")
 	}
 	if !IsolationPublishLoopback(in.PublishBind) {
 		problems = append(problems, "publish bind is not an IPv4 loopback")

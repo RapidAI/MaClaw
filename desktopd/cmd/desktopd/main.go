@@ -56,8 +56,9 @@ func main() {
 		log.Fatal("DESKTOPD_TOKEN is unset. Write DESKTOPD_TOKEN=<token> in the deploy directory .env, then systemctl restart maclaw-desktopd.")
 	}
 	svc := &desktopd.Service{
-		AdvertiseHost: strings.TrimSpace(os.Getenv("DESKTOPD_ADVERTISE_HOST")),
-		ComputerDir:   desktopd.ComputerDirFromEnv(os.Getenv("DESKTOPD_COMPUTER_DIR")),
+		AdvertiseHost:            strings.TrimSpace(os.Getenv("DESKTOPD_ADVERTISE_HOST")),
+		ComputerDir:              desktopd.ComputerDirFromEnv(os.Getenv("DESKTOPD_COMPUTER_DIR")),
+		IsolationManageHostFiles: true,
 	}
 	// DESKTOPD_FRAME_GAP_MS: the rest between two captures of a screen
 	// that is changing. Empty is the fastest cadence; a positive value
@@ -132,6 +133,7 @@ func main() {
 	svc.ToolWorkspace = !strings.EqualFold(strings.TrimSpace(os.Getenv("DESKTOPD_TOOL_WORKSPACE")), "off")
 	svc.EnforceWakeReason = true
 	svc.UserIsolation = desktopd.IsolationEnabled(os.Getenv("DESKTOPD_USER_ISOLATION"))
+	svc.RedroidUsernsHost = desktopd.IsolationEnabled(os.Getenv("DESKTOPD_REDROID_USERNS_HOST"))
 	workspaceIdle, err := desktopd.ParseWorkspaceMaxIdle(os.Getenv("DESKTOPD_WORKSPACE_MAX_IDLE"))
 	if err != nil {
 		log.Fatalf("[desktopd] %v", err)
