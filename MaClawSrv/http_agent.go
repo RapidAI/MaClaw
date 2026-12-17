@@ -866,11 +866,21 @@ func (s *HTTPServer) handleStreamRunEvents(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	sendRunEvents := func() bool {
-		events, err := s.svc.ListRunEventsForInstance(r.Context(), p, instanceID, runID, lastEventSequence, 100)
+		// Scope was verified by the snapshot load above and is re-verified on
+		// every snapshot tick (1s). Avoid the redundant GetRun lookup on each
+		// 300ms event poll while keeping the same instance/run filtering on
+		// the returned outbox rows.
+		events, err := s.svc.ListRunEvents(r.Context(), p, runID, lastEventSequence, 100)
 		if err != nil {
 			return true // event outbox is optional for legacy/custom stores
 		}
 		for i := range events {
+			if events[i].RunID != "" && events[i].RunID != runID {
+				continue
+			}
+			if events[i].InstanceID != "" && events[i].InstanceID != instanceID {
+				continue
+			}
 			event := sanitizeRunEventForAPI(s.svc.DataRoot(), events[i])
 			if event.Sequence > lastEventSequence {
 				lastEventSequence = event.Sequence

@@ -89,15 +89,14 @@ func loadCachedLLMProviderRegistry(ctx context.Context, system store.SystemSetti
 	if system == nil {
 		return im.LoadLLMProviderRegistry(ctx, system)
 	}
-	key := llmRuntimeCacheKey(system)
-	now := time.Now()
-	globalLLMRuntimeCache.mu.RLock()
-	entry, ok := globalLLMRuntimeCache.providers[key]
-	globalLLMRuntimeCache.mu.RUnlock()
-	if ok && now.Sub(entry.loadedAt) < llmRuntimeCacheTTL {
-		return cloneLLMProviderRegistry(entry.value), entry.err
+	if reg, err, ok := peekCachedLLMProviderRegistry(system); ok {
+		return cloneLLMProviderRegistry(reg), err
 	}
+	key := llmRuntimeCacheKey(system)
 	result, _, _ := llmProviderRegistryLoadFlight.Do(key, func() (any, error) {
+		if reg, err, ok := peekCachedLLMProviderRegistry(system); ok {
+			return loadedLLMProviderRegistryResult{reg: reg, err: err}, nil
+		}
 		generation := llmRuntimeCacheGeneration()
 		// Detach from the requesting context so one caller's cancellation
 		// cannot fail the shared load for every waiter; context values
@@ -105,13 +104,33 @@ func loadCachedLLMProviderRegistry(ctx context.Context, system store.SystemSetti
 		reg, err := im.LoadLLMProviderRegistry(context.WithoutCancel(ctx), system)
 		globalLLMRuntimeCache.mu.Lock()
 		if globalLLMRuntimeCache.generation == generation {
-			globalLLMRuntimeCache.providers[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: cloneLLMProviderRegistry(reg), err: err}
+			// The cache owns the freshly loaded registry; every caller gets
+			// its own clone below. Cloning once for the cache and again for
+			// the caller doubled the copy cost on every cold load.
+			globalLLMRuntimeCache.providers[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: reg, err: err}
 		}
 		globalLLMRuntimeCache.mu.Unlock()
 		return loadedLLMProviderRegistryResult{reg: reg, err: err}, nil
 	})
 	loaded := result.(loadedLLMProviderRegistryResult)
 	return cloneLLMProviderRegistry(loaded.reg), loaded.err
+}
+
+// peekCachedLLMProviderRegistry returns the cached registry without cloning.
+// Callers must clone before handing it out.
+func peekCachedLLMProviderRegistry(system store.SystemSettingsRepository) (*im.LLMProviderRegistry, error, bool) {
+	if system == nil {
+		return nil, nil, false
+	}
+	key := llmRuntimeCacheKey(system)
+	now := time.Now()
+	globalLLMRuntimeCache.mu.RLock()
+	entry, ok := globalLLMRuntimeCache.providers[key]
+	globalLLMRuntimeCache.mu.RUnlock()
+	if !ok || now.Sub(entry.loadedAt) >= llmRuntimeCacheTTL {
+		return nil, nil, false
+	}
+	return entry.value, entry.err, true
 }
 
 func loadCachedLLMServiceRegistryForViewer(ctx context.Context, system store.SystemSettingsRepository, userID, email string) (*llmservice.Registry, error) {
@@ -149,8 +168,8 @@ func loadCachedLLMServiceRegistry(ctx context.Context, system store.SystemSettin
 	if system == nil {
 		return llmservice.LoadRegistry(ctx, system)
 	}
-	if reg, err, ok := lookupCachedLLMServiceRegistry(system); ok {
-		return reg, err
+	if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
+		return cloneLLMServiceRegistry(reg), err
 	}
 	key := llmRuntimeCacheKey(system)
 	// Merge concurrent misses so the shared multi-MB load runs once; the load
@@ -158,18 +177,46 @@ func loadCachedLLMServiceRegistry(ctx context.Context, system store.SystemSettin
 	// fail it for every waiter. The registry lock is inside the flight so a
 	// token-bank pull cannot commit between this load and the cache fill.
 	result, _, _ := llmServiceRegistryLoadFlight.Do(key, func() (any, error) {
-		if reg, err, ok := lookupCachedLLMServiceRegistry(system); ok {
+		if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
 			return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil
 		}
 		llmservice.LockServiceRegistryMutation()
 		defer llmservice.UnlockServiceRegistryMutation()
-		if reg, err, ok := lookupCachedLLMServiceRegistry(system); ok {
+		if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
 			return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil
 		}
 		return loadLLMServiceRegistryOnce(ctx, system, key)
 	})
 	loaded := result.(loadedLLMServiceRegistryResult)
 	return cloneLLMServiceRegistry(loaded.reg), loaded.err
+}
+
+// loadCachedLLMServiceRegistryReadOnly returns the cached registry itself, not
+// a clone. Callers must only read it (no Normalize, no slice writes, no
+// mutating helpers). Request admission reads the multi-MB grant/catalog state
+// several times without modifying it; avoiding a per-request deep clone keeps
+// the hot path proportional to the request, not to the tenant's grant history.
+func loadCachedLLMServiceRegistryReadOnly(ctx context.Context, system store.SystemSettingsRepository) (*llmservice.Registry, error) {
+	if system == nil {
+		return llmservice.LoadRegistry(ctx, system)
+	}
+	if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
+		return reg, err
+	}
+	key := llmRuntimeCacheKey(system)
+	result, _, _ := llmServiceRegistryLoadFlight.Do(key, func() (any, error) {
+		if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
+			return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil
+		}
+		llmservice.LockServiceRegistryMutation()
+		defer llmservice.UnlockServiceRegistryMutation()
+		if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
+			return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil
+		}
+		return loadLLMServiceRegistryOnce(ctx, system, key)
+	})
+	loaded := result.(loadedLLMServiceRegistryResult)
+	return loaded.reg, loaded.err
 }
 
 // loadCachedLLMServiceRegistryLocked is loadCachedLLMServiceRegistry for a
@@ -179,8 +226,8 @@ func loadCachedLLMServiceRegistryLocked(ctx context.Context, system store.System
 	if system == nil {
 		return llmservice.LoadRegistry(ctx, system)
 	}
-	if reg, err, ok := lookupCachedLLMServiceRegistry(system); ok {
-		return reg, err
+	if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
+		return cloneLLMServiceRegistry(reg), err
 	}
 	loaded, err := loadLLMServiceRegistryOnce(ctx, system, llmRuntimeCacheKey(system))
 	if err != nil {
@@ -189,7 +236,9 @@ func loadCachedLLMServiceRegistryLocked(ctx context.Context, system store.System
 	return cloneLLMServiceRegistry(loaded.reg), loaded.err
 }
 
-func lookupCachedLLMServiceRegistry(system store.SystemSettingsRepository) (*llmservice.Registry, error, bool) {
+// peekCachedLLMServiceRegistry returns the cached registry without cloning.
+// Callers must clone before handing it out.
+func peekCachedLLMServiceRegistry(system store.SystemSettingsRepository) (*llmservice.Registry, error, bool) {
 	if system == nil {
 		return nil, nil, false
 	}
@@ -201,7 +250,7 @@ func lookupCachedLLMServiceRegistry(system store.SystemSettingsRepository) (*llm
 	if !ok || now.Sub(entry.loadedAt) >= llmRuntimeCacheTTL {
 		return nil, nil, false
 	}
-	return cloneLLMServiceRegistry(entry.value), entry.err, true
+	return entry.value, entry.err, true
 }
 
 func loadLLMServiceRegistryOnce(ctx context.Context, system store.SystemSettingsRepository, key string) (loadedLLMServiceRegistryResult, error) {
@@ -216,7 +265,10 @@ func loadLLMServiceRegistryOnce(ctx context.Context, system store.SystemSettings
 	reg, err := llmservice.LoadServiceRegistry(context.WithoutCancel(ctx), system)
 	globalLLMRuntimeCache.mu.Lock()
 	if globalLLMRuntimeCache.generation == generation {
-		globalLLMRuntimeCache.services[key] = cachedLLMServiceRegistry{loadedAt: time.Now(), value: cloneLLMServiceRegistry(reg), err: err}
+		// The cache owns the freshly loaded registry; every caller gets its
+		// own clone at the load boundary. Avoiding a second clone here halves
+		// the copy cost of a cold multi-MB registry load.
+		globalLLMRuntimeCache.services[key] = cachedLLMServiceRegistry{loadedAt: time.Now(), value: reg, err: err}
 	}
 	globalLLMRuntimeCache.mu.Unlock()
 	return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil

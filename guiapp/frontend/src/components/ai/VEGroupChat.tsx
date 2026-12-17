@@ -24,6 +24,7 @@ import { veStatusEventInfo } from "./veStatusEvent";
 import { isVirtualEmployeeOnline } from "./virtualEmployeeStatus";
 import { getWailsAppModule } from "../../utils/wailsAppModule";
 import { classifyDisplayAttachmentType } from "./attachmentClassification";
+import { useConversationRenderWindow } from "./useConversationRenderWindow";
 import { tailText } from "../../i18n/mnTail"
 
 // --- Types ---
@@ -608,6 +609,14 @@ export function VEGroupChatView({
 }: VEGroupChatProps) {
     const { maxGroupParticipants } = useGroupConfig(initialMax);
     const [offlineNotices, setOfflineNotices] = useState<string[]>([]);
+    const messageListRef = useRef<HTMLDivElement | null>(null);
+    const messageRenderWindow = useConversationRenderWindow({
+        containerRef: messageListRef,
+        messages,
+        conversationKey: `group-render:${sessionId}`,
+        enabled: true,
+        bodySelector: ".vegc-message-body",
+    });
 
     // Update tab title when participants change
     useEffect(() => {
@@ -708,27 +717,36 @@ export function VEGroupChatView({
 
             {/* Message list */}
             <div
+                ref={messageListRef}
                 data-testid="group-message-list"
                 className="vegc-msg-list"
             >
-                {messages.map((msg) => {
-                    const normalizedFromId = normalizeParticipantLookupId(msg.fromId);
-                    const participant = participants.find((p) => participantIdentityMatches(p.id, msg.fromId));
-                    const pIdx = participantIndexForIdentity(participantIndexMap, msg.fromId) ?? 0;
-                    const isUser = hasExplicitLocalUserIds ? participantIdentityKeys(msg.fromId).some((key) => localUserIdSet.has(key)) : !participant;
-                    const displayName = readableGroupSpeakerName(msg.fromName, msg.fromId, participant?.name, isUser, lang);
-                    return (
-                        <GroupMessageBubble
-                            key={msg.id}
-                            message={msg}
-                            participantIndex={pIdx}
-                            theme={theme}
-                            isUser={isUser}
-                            onDownloadAttachment={onDownloadAttachment}
-                            displayName={displayName}
-                        />
-                    );
-                })}
+                <div
+                    ref={messageRenderWindow.spacerRef}
+                    data-testid="group-transcript-window-spacer"
+                    aria-hidden="true"
+                    style={{ height: messageRenderWindow.spacerPx, flexShrink: 0, pointerEvents: "none" }}
+                />
+                <div className="vegc-message-body">
+                    {messages.slice(messageRenderWindow.windowStart).map((msg) => {
+                        const normalizedFromId = normalizeParticipantLookupId(msg.fromId);
+                        const participant = participants.find((p) => participantIdentityMatches(p.id, msg.fromId));
+                        const pIdx = participantIndexForIdentity(participantIndexMap, msg.fromId) ?? 0;
+                        const isUser = hasExplicitLocalUserIds ? participantIdentityKeys(msg.fromId).some((key) => localUserIdSet.has(key)) : !participant;
+                        const displayName = readableGroupSpeakerName(msg.fromName, msg.fromId, participant?.name, isUser, lang);
+                        return (
+                            <GroupMessageBubble
+                                key={msg.id}
+                                message={msg}
+                                participantIndex={pIdx}
+                                theme={theme}
+                                isUser={isUser}
+                                onDownloadAttachment={onDownloadAttachment}
+                                displayName={displayName}
+                            />
+                        );
+                    })}
+                </div>
 
                 {/* Offline notices */}
                 {offlineNotices.map((name, idx) => (

@@ -6265,6 +6265,23 @@ ${instruction}`;
         selectSettingsTab('llm');
     }, [setNavTabNow, selectSettingsTab]);
     const handleBubaoOpenTask = useCallback((projectPath: string) => { void resumeTask(projectPath); }, [resumeTask]);
+    // Stable sidebar callbacks. Inline arrows at the AppSidebarShell JSX call
+    // site defeated the shell's memo on every App render and rebuilt the whole
+    // task list subtree.
+    const handleSidebarTaskSwitchBlocked = useCallback(() => {
+        showToastMessage(localizeText('System is warming up. Please switch later.', '系统正在预热，请稍后切换。', '系統正在預熱，請稍後切換。'));
+    }, [showToastMessage]);
+    const handleSidebarOpenVEConversation = useCallback((ve: VirtualEmployeeEntry) => {
+        switchToolRef.current('ai');
+        setPendingVEOpen(ve);
+    }, []);
+    const handleSidebarOpenHistoryDiscussion = useCallback((discussion: HistoryDiscussionSummary) => {
+        switchToolRef.current('ai');
+        setPendingHistoryDiscussionOpen(discussion);
+    }, []);
+    const handleSidebarRemoveFavoriteEmployee = useCallback((ve: VirtualEmployeeEntry) => {
+        handleRemoveFavoriteEmployee(ve.id);
+    }, [handleRemoveFavoriteEmployee]);
     const appStatusMessageBarProps = useMemo(() => ({
         status,
         lang,
@@ -6462,7 +6479,7 @@ ${instruction}`;
                 setRenameValue={setRenameValue}
                 resumeTask={resumeTask}
                 assistantReady={aiAssistant.ready}
-                onTaskSwitchBlocked={() => showToastMessage(localizeText('System is warming up. Please switch later.', '系统正在预热，请稍后切换。', '系統正在預熱，請稍後切換。'))}
+                onTaskSwitchBlocked={handleSidebarTaskSwitchBlocked}
                 createTask={createTask}
                 onCreateExpertTask={createExpertTask}
                 refreshTasks={refreshTasks}
@@ -6494,8 +6511,8 @@ ${instruction}`;
                 codingAgentTurnSnapshot={codingAgentTurnSnapshot}
                 handleTaskManagementResizeStart={handleTaskManagementResizeStart}
                 isTaskManagementResizing={isTaskManagementResizing}
-                onOpenVEConversation={(ve) => { switchTool('ai'); setPendingVEOpen(ve); }}
-                onOpenHistoryDiscussion={(discussion) => { switchTool('ai'); setPendingHistoryDiscussionOpen(discussion); }}
+                onOpenVEConversation={handleSidebarOpenVEConversation}
+                onOpenHistoryDiscussion={handleSidebarOpenHistoryDiscussion}
                 favoriteEmployees={favoriteEmployeeSlots}
                 veAuthorized={veAuthorized}
                 digitalEmployeeFeatureStatus={digitalEmployeeFeatureStatus}
@@ -6505,7 +6522,7 @@ ${instruction}`;
                 onRenameFavoriteEmployee={handleRenameFavoriteEmployee}
                 onSetFavoriteEmployee={handleSetFavoriteEmployee}
                 onRemoveFavoriteEmployeeById={handleRemoveFavoriteEmployee}
-                onRemoveFavoriteEmployee={(ve) => handleRemoveFavoriteEmployee(ve.id)}
+                onRemoveFavoriteEmployee={handleSidebarRemoveFavoriteEmployee}
                 favoriteEmployeeIds={userFavoriteEmployeeIds}
                 favoriteEmployeeNames={favoriteEmployeeNames}
                 showAppEntry={showAppEntryEnabled}

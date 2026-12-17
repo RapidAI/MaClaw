@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { SidebarAiPane } from './SidebarAiPane';
 import { SidebarNavRail } from './SidebarNavRail';
@@ -17,6 +17,7 @@ import type { AssistantDarkSchemeId } from '../ai/assistantDarkSchemes';
 import { DEFAULT_ASSISTANT_LIGHT_SCHEME_ID, type AssistantLightSchemeId } from '../ai/assistantLightSchemes';
 import type { LLMProfileStatusSummary } from './SidebarSystemStatus';
 import type { WorkbenchTaskCounts } from './backgroundTaskCount';
+const sidebarNoop = () => {};
 interface AppSidebarShellProps extends SidebarCreditDisplayFormatters {
     navTab: string;
     taskManagementPaneWidth: number;
@@ -306,12 +307,12 @@ export const AppSidebarShell = memo(({
     // One toggles object shared with the window headers: the pane's search row
     // renders it, headers re-render it as restore-only while the pane is gone.
     // No-op fallbacks only fire if App omitted the handlers (collapse disabled).
-    const sidebarToggles: SidebarTogglesState = {
+    const sidebarToggles = useMemo<SidebarTogglesState>(() => ({
         paneCollapsed: taskPaneCollapsed === true,
         railCollapsed: navRailCollapsed === true,
-        onTogglePane: onToggleTaskPane || (() => {}),
-        onToggleRail: onToggleRail || (() => {}),
-    };
+        onTogglePane: onToggleTaskPane || sidebarNoop,
+        onToggleRail: onToggleRail || sidebarNoop,
+    }), [navRailCollapsed, onToggleRail, onToggleTaskPane, taskPaneCollapsed]);
     return (
 <>
             <div className="mc-sidebar-drag-strip" data-window-drag style={{

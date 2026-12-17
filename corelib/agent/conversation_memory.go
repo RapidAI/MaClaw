@@ -374,8 +374,13 @@ type ConversationArchiver interface {
 // --- Internal types ---
 
 type conversationSession struct {
-	entries             []ConversationEntry
-	persistedEntries    []ConversationEntry
+	entries          []ConversationEntry
+	persistedEntries []ConversationEntry
+	// persistedRawEntries is the raw entry snapshot that produced
+	// persistedEntries. On the next flush, unchanged raw entries reuse the
+	// already-sanitized persisted copy instead of re-running secret redaction
+	// and role-prefix stripping over every tool result again.
+	persistedRawEntries []ConversationEntry
 	entryOrder          map[string]int
 	entriesLoaded       bool
 	activeBranchTipID   string
@@ -4176,8 +4181,35 @@ func (cm *ConversationMemory) writeDetachedUser(userID string) error {
 	return nil
 }
 
+func sanitizeConversationEntriesWithBaseline(entries, rawBaseline, sanitizedBaseline []ConversationEntry) []ConversationEntry {
+	if len(entries) == 0 {
+		return entries
+	}
+	rawIndex := make(map[string]int, len(rawBaseline))
+	for i, entry := range rawBaseline {
+		if entry.ID == "" {
+			continue
+		}
+		if _, exists := rawIndex[entry.ID]; !exists {
+			rawIndex[entry.ID] = i
+		}
+	}
+	out := make([]ConversationEntry, len(entries))
+	for i, entry := range entries {
+		if entry.ID != "" {
+			if rawIdx, ok := rawIndex[entry.ID]; ok && rawIdx < len(sanitizedBaseline) && conversationEntriesEqual(rawBaseline[rawIdx], entry) {
+				out[i] = sanitizedBaseline[rawIdx]
+				continue
+			}
+		}
+		next, _ := sanitizeConversationEntryForPersistence(entry)
+		out[i] = next
+	}
+	return out
+}
+
 func persistedFromSession(session *conversationSession) persistedSession {
-	entries, _ := sanitizeConversationEntriesForPersistence(session.entries)
+	entries := sanitizeConversationEntriesWithBaseline(session.entries, session.persistedRawEntries, session.persistedEntries)
 	return persistedSession{
 		Entries:                         entries,
 		ActiveBranchTipID:               session.activeBranchTipID,

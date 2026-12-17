@@ -380,8 +380,10 @@ func loadBubaoChatMessageRows(db *sql.DB, location int) ([]BubaoChatMessageRow, 
 	return out, rows.Err()
 }
 
-// saveBubaoChatStateLocked 整表重写。行数有界（前端各自封顶），一个事务
-// 里的 DELETE + 重插是最便宜也最不会出错的写法。
+// saveBubaoChatStateLocked 增量同步：行数有界（前端各自封顶），按
+// (location, position) 只更新真正变化的行，再删掉尾部已经缩掉的位置。
+// 整表 DELETE + 重插会把没变过的历史行（含 report/briefing JSON）每次重写
+// 一遍；聊天的每次防抖保存通常只多了一条新气泡或尾部还在流式变长。
 func (a *App) saveBubaoChatStateLocked(state BubaoChatState) error {
 	state = normalizeBubaoChatState(state)
 	db, err := a.bubaoChatStateDBLocked()
@@ -393,13 +395,18 @@ func (a *App) saveBubaoChatStateLocked(state BubaoChatState) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`DELETE FROM bubao_chat_messages`); err != nil {
-		return err
-	}
 	if err := writeBubaoChatMessageRows(tx, bubaoChatHotLocation, state.Messages); err != nil {
 		return err
 	}
 	if err := writeBubaoChatMessageRows(tx, bubaoChatArchiveLocation, state.Archived); err != nil {
+		return err
+	}
+	// 顺序同步后，清掉两个分区里超出新长度的旧行。位置总是从 0 连续到 n-1，
+	// 所以一条 DELETE 足以覆盖被裁剪掉的尾部。
+	if _, err := tx.Exec(`DELETE FROM bubao_chat_messages WHERE location=? AND position>=?`, bubaoChatHotLocation, len(state.Messages)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM bubao_chat_messages WHERE location=? AND position>=?`, bubaoChatArchiveLocation, len(state.Archived)); err != nil {
 		return err
 	}
 	spokenKeys := "[]"
@@ -416,7 +423,7 @@ func (a *App) saveBubaoChatStateLocked(state BubaoChatState) error {
 		"spoken_keys": spokenKeys,
 	} {
 		if _, err := tx.Exec(`INSERT INTO bubao_chat_meta(key, value) VALUES(?,?)
-			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value); err != nil {
+			ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE bubao_chat_meta.value <> excluded.value`, key, value); err != nil {
 			return err
 		}
 	}
@@ -443,7 +450,21 @@ func writeBubaoChatMessageRows(tx *sql.Tx, location int, messages []BubaoChatMes
 		}
 		if _, err := tx.Exec(`INSERT INTO bubao_chat_messages(
 			location, position, message_id, role, content, report_json, task_key, briefing_json)
-			VALUES(?,?,?,?,?,?,?,?)`, location, position, row.ID, row.Role, row.Text, reportJSON, row.TaskKey, briefingJSON); err != nil {
+			VALUES(?,?,?,?,?,?,?,?)
+			ON CONFLICT(location, position) DO UPDATE SET
+				message_id=excluded.message_id,
+				role=excluded.role,
+				content=excluded.content,
+				report_json=excluded.report_json,
+				task_key=excluded.task_key,
+				briefing_json=excluded.briefing_json
+			WHERE bubao_chat_messages.message_id <> excluded.message_id
+				OR bubao_chat_messages.role <> excluded.role
+				OR bubao_chat_messages.content <> excluded.content
+				OR bubao_chat_messages.report_json IS NOT excluded.report_json
+				OR bubao_chat_messages.task_key <> excluded.task_key
+				OR bubao_chat_messages.briefing_json IS NOT excluded.briefing_json`,
+			location, position, row.ID, row.Role, row.Text, reportJSON, row.TaskKey, briefingJSON); err != nil {
 			return err
 		}
 	}

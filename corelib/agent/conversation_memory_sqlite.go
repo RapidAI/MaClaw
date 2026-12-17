@@ -687,6 +687,7 @@ func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) {
 	}
 	s.entries = entries
 	s.persistedEntries = persisted
+	s.persistedRawEntries = append([]ConversationEntry(nil), entries...)
 	s.entryOrder = orders
 	s.entriesLoaded = true
 }
@@ -737,6 +738,7 @@ type sqlitePendingSession struct {
 	userID       string
 	session      persistedSession
 	baseline     []ConversationEntry
+	rawEntries   []ConversationEntry
 	writeEntries bool
 	plan         sqliteEntryPlan
 	orders       map[string]int
@@ -932,6 +934,7 @@ func (cm *ConversationMemory) flushSQLiteDirtyForUser(onlyUser string) error {
 				userID:       userID,
 				session:      persistedFromSession(session),
 				baseline:     append([]ConversationEntry(nil), session.persistedEntries...),
+				rawEntries:   append([]ConversationEntry(nil), session.entries...),
 				writeEntries: session.entriesLoaded,
 				orders:       cloneEntryOrders(session.entryOrder),
 				ordersKnown:  session.entryOrder != nil,
@@ -986,6 +989,7 @@ func (cm *ConversationMemory) flushSQLiteDirtyForUser(onlyUser string) error {
 		sh.mu.Lock()
 		if session := sh.sessions[item.userID]; session != nil {
 			session.persistedEntries = append([]ConversationEntry(nil), item.session.Entries...)
+			session.persistedRawEntries = append([]ConversationEntry(nil), item.rawEntries...)
 			if item.savedOrders != nil {
 				session.entryOrder = item.savedOrders
 			}

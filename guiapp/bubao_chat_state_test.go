@@ -78,6 +78,49 @@ func TestBubaoChatStateRoundtrip(t *testing.T) {
 	}
 }
 
+// 增量保存后，缩掉的尾部和改回普通气泡的行不能留下旧数据。
+func TestBubaoChatStateSaveReplacesShrunkRows(t *testing.T) {
+	home := t.TempDir()
+	app := &App{testHomeDir: home}
+	if err := app.SaveBubaoChatState(BubaoChatState{
+		Messages: []BubaoChatMessageRow{
+			{ID: 1, Role: "user", Text: "one"},
+			{ID: 2, Role: "assistant", Text: "two", Report: &BubaoChatReportRow{Key: "k2"}},
+			{ID: 3, Role: "user", Text: "three"},
+		},
+		Archived: []BubaoChatMessageRow{
+			{ID: 4, Role: "assistant", Text: "arch-1"},
+			{ID: 5, Role: "assistant", Text: "arch-2"},
+		},
+	}); err != nil {
+		t.Fatalf("initial save: %v", err)
+	}
+	if err := app.SaveBubaoChatState(BubaoChatState{
+		Messages: []BubaoChatMessageRow{
+			{ID: 1, Role: "user", Text: "one"},
+			{ID: 2, Role: "assistant", Text: "two edited"},
+		},
+		Archived: []BubaoChatMessageRow{
+			{ID: 4, Role: "assistant", Text: "arch-1"},
+		},
+	}); err != nil {
+		t.Fatalf("second save: %v", err)
+	}
+	loaded, err := app.LoadBubaoChatState()
+	if err != nil {
+		t.Fatalf("LoadBubaoChatState: %v", err)
+	}
+	if len(loaded.Messages) != 2 || loaded.Messages[1].Text != "two edited" {
+		t.Fatalf("updated messages = %#v", loaded.Messages)
+	}
+	if loaded.Messages[1].Report != nil {
+		t.Fatalf("stale report survived update: %#v", loaded.Messages[1].Report)
+	}
+	if len(loaded.Archived) != 1 || loaded.Archived[0].ID != 4 {
+		t.Fatalf("stale archived row survived shrink: %#v", loaded.Archived)
+	}
+}
+
 // taskKey 要活过重启：分道靠它，存不住就等于每次重启都回到一条大杂烩。
 func TestBubaoChatStateKeepsTheTaskKey(t *testing.T) {
 	home := t.TempDir()

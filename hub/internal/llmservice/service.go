@@ -171,6 +171,21 @@ func ResolveStatusForForcedServiceGroup(reg *Registry, serviceGroupID, hubBaseUR
 		reg = &Registry{}
 	}
 	reg.Normalize()
+	return resolveStatusForForcedServiceGroup(reg, serviceGroupID, hubBaseURL)
+}
+
+// ResolveStatusForForcedServiceGroupNormalized is
+// ResolveStatusForForcedServiceGroup for a registry already normalized by the
+// loader (for example the runtime cache). It never mutates reg, so a shared
+// cache entry can be read without a deep clone.
+func ResolveStatusForForcedServiceGroupNormalized(reg *Registry, serviceGroupID, hubBaseURL string) (*ServiceStatus, []AuthorizedModel, error) {
+	if reg == nil {
+		reg = &Registry{}
+	}
+	return resolveStatusForForcedServiceGroup(reg, serviceGroupID, hubBaseURL)
+}
+
+func resolveStatusForForcedServiceGroup(reg *Registry, serviceGroupID, hubBaseURL string) (*ServiceStatus, []AuthorizedModel, error) {
 	serviceGroupID = strings.TrimSpace(serviceGroupID)
 	group := reg.FindModelServiceGroup(serviceGroupID)
 	if serviceGroupID == "" || group == nil {
@@ -213,6 +228,21 @@ func ResolveStatusFromRegistryForUser(ctx context.Context, reg *Registry, securi
 		reg = &Registry{}
 	}
 	reg.Normalize()
+	return resolveStatusFromRegistryForUser(ctx, reg, securitySvc, userID, email, hubBaseURL)
+}
+
+// ResolveStatusFromNormalizedRegistryForUser is
+// ResolveStatusFromRegistryForUser for a registry already normalized by the
+// loader (for example the runtime cache). It never mutates reg, so a shared
+// cache entry can be read without a deep clone.
+func ResolveStatusFromNormalizedRegistryForUser(ctx context.Context, reg *Registry, securitySvc *security.SecurityService, userID, email string, hubBaseURL string) (*ServiceStatus, []AuthorizedModel, error) {
+	if reg == nil {
+		reg = &Registry{}
+	}
+	return resolveStatusFromRegistryForUser(ctx, reg, securitySvc, userID, email, hubBaseURL)
+}
+
+func resolveStatusFromRegistryForUser(ctx context.Context, reg *Registry, securitySvc *security.SecurityService, userID, email string, hubBaseURL string) (*ServiceStatus, []AuthorizedModel, error) {
 	owner := newUserAccountRef(userID, email)
 	now := time.Now().UTC()
 	email = owner.Email

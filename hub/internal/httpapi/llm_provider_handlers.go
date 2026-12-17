@@ -5760,7 +5760,12 @@ func llmEndpointForcedServiceGroup(ctx context.Context, r *http.Request) (string
 }
 
 func resolveAuthorizedModelsWithProviderRegistry(ctx context.Context, r *http.Request, system store.SystemSettingsRepository, securitySvc *security.SecurityService, userID string, email string, providerReg *im.LLMProviderRegistry) (*llmservice.ServiceStatus, []llmservice.AuthorizedModel, *llmservice.Registry, error) {
-	reg, err := loadCachedLLMServiceRegistry(ctx, system)
+	// Admission and model selection only read the registry. The cache entry is
+	// already normalized by LoadServiceRegistry, so use the read-only view and
+	// the non-mutating resolvers instead of deep-cloning the tenant's catalog
+	// and grant list on every LLM request. Callers below must treat serviceReg
+	// as immutable (reservation mutations load their own clone under lock).
+	reg, err := loadCachedLLMServiceRegistryReadOnly(ctx, system)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -5775,9 +5780,9 @@ func resolveAuthorizedModelsWithProviderRegistry(ctx context.Context, r *http.Re
 		models []llmservice.AuthorizedModel
 	)
 	if groupID, forced := llmEndpointForcedServiceGroup(ctx, r); forced {
-		status, models, err = llmservice.ResolveStatusForForcedServiceGroup(reg, groupID, externalLLMBaseURL(r))
+		status, models, err = llmservice.ResolveStatusForForcedServiceGroupNormalized(reg, groupID, externalLLMBaseURL(r))
 	} else {
-		status, models, err = llmservice.ResolveStatusFromRegistryForUser(ctx, reg, securitySvc, userID, email, externalLLMBaseURL(r))
+		status, models, err = llmservice.ResolveStatusFromNormalizedRegistryForUser(ctx, reg, securitySvc, userID, email, externalLLMBaseURL(r))
 	}
 	if err != nil {
 		return nil, nil, nil, err

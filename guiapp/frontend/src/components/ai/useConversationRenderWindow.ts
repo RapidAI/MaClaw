@@ -102,6 +102,8 @@ interface ConversationRenderWindowOptions<T extends ConversationRenderWindowMess
     /** Same cover flag the scroll hook uses: a covered transcript is not measured. */
     suspendedRef?: { readonly current: boolean };
     enabled: boolean;
+    /** Wrapper holding the message rows; defaults to the shared transcript body class. */
+    bodySelector?: string;
 }
 
 /**
@@ -299,6 +301,7 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     conversationKey,
     suspendedRef,
     enabled,
+    bodySelector,
 }: ConversationRenderWindowOptions<T>): ConversationRenderWindow<T> {
     const spacerRef = useRef<HTMLDivElement | null>(null);
     const [startId, setStartId] = useState<string | null>(null);
@@ -403,10 +406,10 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     const bodyOf = useCallback((container: HTMLElement): Element | null => {
         const cached = bodyCacheRef.current;
         if (cached && cached.container === container && cached.body.isConnected) return cached.body;
-        const body = container.querySelector(".mc-conversation-body");
+        const body = container.querySelector(bodySelector || ".mc-conversation-body");
         bodyCacheRef.current = body ? { container, body } : null;
         return body;
-    }, []);
+    }, [bodySelector]);
 
     const evaluate = useCallback(() => {
         // Rows and spacer disagree until the correction commit. A scroll in

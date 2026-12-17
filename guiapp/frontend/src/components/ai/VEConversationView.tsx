@@ -19,6 +19,8 @@ import { participantIdentityKeys, participantIdentityMatches } from "./participa
 import { veStatusEventInfo } from "./veStatusEvent";
 import { useAssistantInputHistory } from "./useAssistantInputHistory";
 import { usePastedImageAttachments } from "./usePastedImageAttachments";
+import { useConversationRenderWindow } from "./useConversationRenderWindow";
+import { TRANSCRIPT_WINDOW_ADJUSTING_ATTR } from "./conversationRenderWindow";
 import { useResizableAssistantInput } from "./useResizableAssistantInput";
 import type { AttachmentInfo } from "./useBufferQueue";
 import type { UseVoiceInputResult } from "./useVoiceInput";
@@ -1164,6 +1166,16 @@ export const VEConversationView = forwardRef<VEConversationHandle, VEConversatio
     const mountedRef = useRef(true);
     const messagesEndRef = useRef<HTMLDivElement>(null);
     const messageListRef = useRef<HTMLDivElement | null>(null);
+    // Screen-based DOM window for long VE transcripts. The full message array
+    // stays in memory for scroll/queue logic; only the rows near the viewport
+    // own DOM nodes, with a spacer preserving scrollbar geometry.
+    const messageRenderWindow = useConversationRenderWindow({
+        containerRef: messageListRef,
+        messages: state.messages,
+        conversationKey: `ve-render:${state.sessionId || "new"}:${veId}`,
+        enabled: active,
+        bodySelector: ".vecv-message-body",
+    });
     const followTailRef = useRef(true);
     const scrollIntentRef = useRef(false);
     const pinningTailRef = useRef(false);
@@ -1704,6 +1716,9 @@ export const VEConversationView = forwardRef<VEConversationHandle, VEConversatio
     const handleConversationScroll = useCallback(() => {
         const container = messageListRef.current;
         if (!container || pinningTailRef.current) return;
+        // Window trim/load corrections mutate rows and the spacer across two
+        // commits; a scroll observed mid-correction is not a reader gesture.
+        if (container.hasAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR)) return;
         const next = applyUserScrollFollow(scrollIntentRef.current, isAwayFromBottom(container), !followTailRef.current);
         followTailRef.current = !next.userScrolledUp;
         scrollIntentRef.current = next.userIntent;
@@ -2722,25 +2737,33 @@ export const VEConversationView = forwardRef<VEConversationHandle, VEConversatio
                 onWheel={noteConversationWheel}
                 onPointerDown={noteConversationPointerDown}
             >
-                {state.messages.map((msg) => (
-                    <MessageBubble
-                        key={msg.id}
-                        message={msg}
-                        sessionId={state.sessionId || ""}
-                        theme={theme}
-                        isZh={isZh}
-                        lang={lang}
-                        assistantName={readableSpeakerName(msg.fromName, msg.fromId, participants, assistantDisplayName)}
-                        userName={readableSpeakerName(msg.fromName, msg.fromId, participants, localSpeakerName)}
-                        assistantAvatarDataURL={
-                            !participants?.length ||
-                            !msg.fromId ||
-                            participantIdentityMatches(msg.fromId, veId)
-                                ? assistantAvatar
-                                : undefined
-                        }
-                    />
-                ))}
+                <div
+                    ref={messageRenderWindow.spacerRef}
+                    data-testid="ve-transcript-window-spacer"
+                    aria-hidden="true"
+                    style={{ height: messageRenderWindow.spacerPx, flexShrink: 0, pointerEvents: "none" }}
+                />
+                <div className="vecv-message-body">
+                    {state.messages.slice(messageRenderWindow.windowStart).map((msg) => (
+                        <MessageBubble
+                            key={msg.id}
+                            message={msg}
+                            sessionId={state.sessionId || ""}
+                            theme={theme}
+                            isZh={isZh}
+                            lang={lang}
+                            assistantName={readableSpeakerName(msg.fromName, msg.fromId, participants, assistantDisplayName)}
+                            userName={readableSpeakerName(msg.fromName, msg.fromId, participants, localSpeakerName)}
+                            assistantAvatarDataURL={
+                                !participants?.length ||
+                                !msg.fromId ||
+                                participantIdentityMatches(msg.fromId, veId)
+                                    ? assistantAvatar
+                                    : undefined
+                            }
+                        />
+                    ))}
+                </div>
 
                 {!state.streaming && liveReasoning}
 
