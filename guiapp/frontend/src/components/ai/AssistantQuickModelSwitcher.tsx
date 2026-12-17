@@ -374,9 +374,9 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
                         sameAsReview: codingSection.sameAsReview === true,
                         sameAsReviewHint: codingSection.sameAsReview === true
                             ? tr(
-                                "Same model as review: the advisor cannot add an independent view",
-                                "与审查模型相同：顾问无法提供独立视角",
-                                "與審查模型相同：顧問無法提供獨立視角",
+                                "Review and coding models are the same: the advisor cannot add an independent view",
+                                "审查模型与编码模型相同时，无法提供独立视角",
+                                "審查模型與編碼模型相同時，無法提供獨立視角",
                             )
                             : "",
                         currentProvider: codingMenu.currentProvider,
