@@ -42831,6 +42831,12 @@ mark.companion-preview-find[data-find-active="true"] {
   max-width: 100%;
   min-height: 0;
 }
+/* The sticky toolbar rides inside the sheet-wrapped body, so its own content
+   must not define the body's fit-content width on a very narrow pane — the
+   overlay would end up wider than the page it is supposed to cover. */
+.companion-doc-annotator--sheet .companion-doc-draw {
+  contain: inline-size;
+}
 /* The pen toggle and tool panel pin to the pane top while the document
    scrolls under them. height:0 keeps them out of the text flow. */
 .companion-doc-draw {

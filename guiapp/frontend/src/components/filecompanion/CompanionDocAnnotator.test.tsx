@@ -69,6 +69,20 @@ describe("CompanionDocAnnotator", () => {
         expect(host.textContent).toContain("Hello world");
     });
 
+    it("marks a Word page sheet so the drawing overlay covers the text, not the empty pane", () => {
+        const view = render(
+            <CompanionDocAnnotator path="/tmp/a.docx" lang="zh" sheet>
+                <p>Word page</p>
+            </CompanionDocAnnotator>,
+        );
+        const sheet = view.getByTestId("doc-annotator");
+        expect(sheet.className).toContain("companion-doc-annotator--sheet");
+        expect(view.getByTestId("doc-annotator-body").contains(view.getByTestId("doc-drawing-layer"))).toBe(true);
+        view.unmount();
+        renderDoc();
+        expect(screen.getByTestId("doc-annotator").className).not.toContain("companion-doc-annotator--sheet");
+    });
+
     it("paints a right-click selection into the document marks store", async () => {
         renderDoc();
         const host = screen.getByTestId("doc-annotator-page");

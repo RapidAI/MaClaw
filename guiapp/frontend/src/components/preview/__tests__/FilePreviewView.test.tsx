@@ -189,6 +189,30 @@ describe('FilePreviewView', () => {
         expect(top).toBe(240);
     });
 
+    it('fits a Word page beside the annotator rail instead of under it', () => {
+        const scroll = document.createElement('div');
+        const annotator = document.createElement('div');
+        annotator.className = 'companion-doc-annotator companion-doc-annotator--sheet';
+        const rail = document.createElement('div');
+        rail.className = 'companion-pdf-bookmark-column companion-annotator-rail';
+        Object.defineProperty(rail, 'offsetWidth', { configurable: true, value: 156 });
+        annotator.appendChild(rail);
+        const body = document.createElement('div');
+        body.className = 'companion-doc-annotator-body';
+        const wrapper = document.createElement('div');
+        wrapper.className = 'maclaw-docx-wrapper';
+        wrapper.appendChild(document.createElement('section'));
+        body.appendChild(wrapper);
+        annotator.appendChild(body);
+        scroll.appendChild(annotator);
+        Object.defineProperty(wrapper, 'scrollWidth', { configurable: true, value: 800 });
+        Object.defineProperty(scroll, 'clientWidth', { configurable: true, value: 808 });
+        fitDocxToPane(scroll, body);
+        // 808 pane - 156 rail - 8 gap = 644 left for the 800-wide sheet.
+        expect(body.style.getPropertyValue('zoom')).toBe(String(644 / 800));
+        expect(scroll.scrollLeft).toBe(0);
+    });
+
     it('drops a Word page tree that finishes after the preview is gone', async () => {
         const docx = await import('docx-preview');
         const renderAsync = vi.mocked(docx.renderAsync);

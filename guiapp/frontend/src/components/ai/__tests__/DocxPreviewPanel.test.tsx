@@ -122,4 +122,27 @@ describe("DocxPreviewPanel", () => {
         view.unmount();
         vi.unstubAllGlobals();
     });
+
+    it("scopes the drawing overlay to the Word page sheet when annotating", async () => {
+        preview.mockResolvedValue({
+            path: "D:/t/brief.docx",
+            kind: "docx",
+            preview_url: "/maclaw-preview/v1/file?t=cccccccccccccccccccccccccccccccc",
+        } as never);
+        vi.stubGlobal("fetch", vi.fn(async () => ({
+            ok: true,
+            headers: { get: () => null },
+            arrayBuffer: async () => new ArrayBuffer(8),
+        })));
+        const view = render(
+            <DocxPreviewPanel absPath="D:/t/brief.docx" theme={theme} lang="zh-Hans" docAnnotate="D:/t/brief.docx" />,
+        );
+        await waitFor(() => expect(view.getByTestId("doc-drawing-layer")).toBeTruthy());
+        expect(view.getByTestId("doc-annotator").className).toContain("companion-doc-annotator--sheet");
+        const body = view.getByTestId("doc-annotator-body");
+        expect(body.contains(view.getByTestId("doc-drawing-layer"))).toBe(true);
+        expect(body.contains(view.getByTestId("doc-annotator-page"))).toBe(true);
+        view.unmount();
+        vi.unstubAllGlobals();
+    });
 });

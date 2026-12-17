@@ -171,19 +171,22 @@ export function DocxPreviewPanel({ absPath, revision = "", theme, lang, docAnnot
             }
         })();
         const scroll = scrollRef.current;
-        let fittedWidth = scroll?.clientWidth ?? -1;
+        const annotatorBody = hostRef.current?.closest<HTMLElement>(".companion-doc-annotator-body") ?? null;
+        const annotatorRoot = hostRef.current?.closest<HTMLElement>(".companion-doc-annotator") ?? null;
+        let fittedWidth = -1;
         let resizeFrame = 0;
         const applyResizeFit = () => {
             resizeFrame = 0;
+            watchRail();
             const pane = scrollRef.current;
             const host = hostRef.current;
             if (!pane || !host) return;
-            const width = pane.clientWidth;
+            const body = host.querySelector(":scope > div:last-child");
+            const width = body instanceof HTMLElement ? docxFitWidth(pane, body) : pane.clientWidth;
             // Height changes, including the scrollbar, are not a new layout.
             if (width <= 0 || width === fittedWidth) return;
             fittedWidth = width;
             const top = pane.scrollTop;
-            const body = host.querySelector(":scope > div:last-child");
             if (body instanceof HTMLElement) fitDocxToPane(pane, body);
             if (top > 0) pane.scrollTop = top;
         };
@@ -193,13 +196,37 @@ export function DocxPreviewPanel({ absPath, revision = "", theme, lang, docAnnot
                 resizeFrame = requestAnimationFrame(applyResizeFit);
             })
             : null;
+        // The annotator rail mounts beside the sheet when the first bookmark or
+        // note lands, and folds down to a strip. The scroller width never
+        // changes, and folding does not resize the sheet body either, so the
+        // rail's own width is the refit signal; it is (re)attached on every
+        // fit pass, which also catches a rail that mounted after this effect.
+        let watchedRail: Element | null = null;
+        const railObserver = annotatorRoot && typeof ResizeObserver !== "undefined"
+            ? new ResizeObserver(() => {
+                if (resizeFrame) return;
+                resizeFrame = requestAnimationFrame(applyResizeFit);
+            })
+            : null;
+        const watchRail = () => {
+            const rail = annotatorRoot?.querySelector<HTMLElement>(".companion-annotator-rail") ?? null;
+            if (rail === watchedRail) return;
+            railObserver?.disconnect();
+            watchedRail = rail;
+            if (rail) railObserver?.observe(rail);
+        };
         observer?.observe(scroll!);
+        // A rail mounting on a narrow pane shrinks the sheet body (flex
+        // shrink), so the body is the mount signal; folding is the rail's.
+        if (annotatorBody) observer?.observe(annotatorBody);
+        watchRail();
         return () => {
             cancelled = true;
             controller.abort();
             window.clearTimeout(barTimer);
             if (resizeFrame) cancelAnimationFrame(resizeFrame);
             observer?.disconnect();
+            railObserver?.disconnect();
             const host = hostRef.current;
             if (host) clearDomFindMarks(host);
         };
@@ -304,7 +331,7 @@ export function DocxPreviewPanel({ absPath, revision = "", theme, lang, docAnnot
                 />
             ) : null}
             {docAnnotate ? (
-                <CompanionDocAnnotator path={docAnnotate} lang={lang}>
+                <CompanionDocAnnotator path={docAnnotate} lang={lang} sheet>
                     <div ref={hostRef} />
                 </CompanionDocAnnotator>
             ) : (
@@ -319,7 +346,9 @@ export function DocxPreviewPanel({ absPath, revision = "", theme, lang, docAnnot
  * The renderer centers each page (`align-items: center`). In a pane narrower
  * than the page, the extra width spills equally to both sides and the left
  * overflow cannot be scrolled back into view. Pin the pages to the left edge,
- * then scale the whole sheet — padding included — into the pane.
+ * then scale the whole sheet — padding included — into the pane. The
+ * annotator rail (bookmarks and notes) shares the scroller with the sheet, so
+ * the fit measures what is left beside it.
  */
 export function fitDocxToPane(scroll: HTMLElement | null, body: HTMLElement) {
     if (!scroll) return;
@@ -336,7 +365,7 @@ export function fitDocxToPane(scroll: HTMLElement | null, body: HTMLElement) {
         return;
     }
     const natural = docxNaturalWidth(box, body);
-    const avail = scroll.clientWidth;
+    const avail = docxFitWidth(scroll, body);
     if (natural <= 0 || avail <= 0) {
         body.style.removeProperty("zoom");
         return;
@@ -347,6 +376,16 @@ export function fitDocxToPane(scroll: HTMLElement | null, body: HTMLElement) {
     // Horizontal pin only. The reader may already be on a later page;
     // a width refit must not send them back to the top.
     scroll.scrollLeft = 0;
+}
+
+/** The scroller includes the annotator rail when the document has bookmarks or
+ *  notes; the page sheet lives beside it, so only the rest of the width fits
+ *  a page without horizontal overflow. */
+function docxFitWidth(scroll: HTMLElement, body: HTMLElement): number {
+    const annotator = body.closest<HTMLElement>(".companion-doc-annotator");
+    const rail = annotator?.querySelector<HTMLElement>(".companion-annotator-rail");
+    const railWidth = rail ? (rail.getBoundingClientRect().width || rail.offsetWidth || 0) : 0;
+    return scroll.clientWidth - railWidth;
 }
 
 function docxNaturalWidth(box: HTMLElement, zoomed: HTMLElement): number {

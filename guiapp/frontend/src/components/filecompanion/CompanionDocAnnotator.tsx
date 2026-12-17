@@ -114,11 +114,16 @@ function docScrollerOf(element: HTMLElement | null): HTMLElement | null {
 export function CompanionDocAnnotator({
     path,
     lang,
+    sheet = false,
     children,
 }: {
     /** The document's own path — the store and share key. */
     path: string;
     lang?: string;
+    /** The content is a fixed-width page sheet (Word): shrink the annotator
+     *  body to the sheet so the transparent drawing overlay covers the page
+     *  and strokes normalize to the sheet, not to the empty pane beside it. */
+    sheet?: boolean;
     children: ReactNode;
 }) {
     const say = (zh: string) => companionSay(lang || getCompanionUiLang(), zh);
@@ -675,7 +680,7 @@ export function CompanionDocAnnotator({
     return (
         <div
             ref={rootRef}
-            className="companion-doc-annotator"
+            className={sheet ? "companion-doc-annotator companion-doc-annotator--sheet" : "companion-doc-annotator"}
             data-testid="doc-annotator"
             style={{ minHeight: "100%" }}
             onContextMenu={onDocContextMenu}
