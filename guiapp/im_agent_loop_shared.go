@@ -11576,7 +11576,7 @@ func (h *IMMessageHandler) finalizeSharedLoopRecordAudio(
 		return resp
 	}
 	// Unexpected rejection after ExecuteTool precheck (race on concurrent session).
-	text := recordAudioUserFacingRejectText(out.Result, loopResult.Text)
+	text := recordAudioUserFacingRejectText(out.Result, loopResult.Text, h.skillConfirmLang())
 	// Keep tool-call/result pairing when we have a rewritten rejection.
 	if cb == nil && tcID != "" && strings.TrimSpace(out.Result) != "" {
 		h.saveConversationHistoryTimed(userID, pairedHistory, nil)
@@ -11927,7 +11927,7 @@ func (h *IMMessageHandler) finalizeSharedLoopAskUser(
 		}
 		content := strings.TrimSpace(sharedLoopUserFacingText(loopResult.Text))
 		if content == "" {
-			content = agent.FormatAskUserForDisplay(loopResult.AskUser)
+			content = agent.FormatAskUserForDisplayLang(loopResult.AskUser, h.skillConfirmLang())
 		}
 		recorder.RecordEarlyStopToolResult(tcID, "ask_user", content)
 	}

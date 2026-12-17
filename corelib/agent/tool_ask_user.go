@@ -100,22 +100,46 @@ func AskUserOptionalSafe(inputType, question string, options []string, defaultOp
 // optional notice. It names the direction the bot is taking and keeps the
 // door open for a correction.
 func FormatAskUserOptionalNotice(req *AskUserRequest) string {
+	return FormatAskUserOptionalNoticeLang(req, "")
+}
+
+// FormatAskUserOptionalNoticeLang is FormatAskUserOptionalNotice with the
+// interface language of the channel (translation tag, e.g. "en").
+func FormatAskUserOptionalNoticeLang(req *AskUserRequest, lang string) string {
 	if req == nil {
 		return ""
 	}
 	if choice := strings.TrimSpace(req.DefaultOption); choice != "" {
-		return "我先按「" + choice + "」继续了，想改随时直接告诉我。"
+		return askUserDisplayPick(lang,
+			"I'm continuing with \""+choice+"\"; tell me anytime if you want to change it.",
+			"我先按「"+choice+"」继续了，想改随时直接告诉我。",
+			"我先按「"+choice+"」繼續了，想改隨時直接告訴我。")
 	}
 	if question := strings.TrimSpace(req.Question); question != "" {
-		return question + "\n（我先按这个方向继续处理，不需要你回复；想改随时直接告诉我。）"
+		return question + "\n" + askUserDisplayPick(lang,
+			"(I'll keep going in this direction; no reply needed — tell me anytime if you want to change it.)",
+			"（我先按这个方向继续处理，不需要你回复；想改随时直接告诉我。）",
+			"（我先按這個方向繼續處理，不需要你回覆；想改隨時直接告訴我。）")
 	}
-	return "我先继续处理了，想改随时直接告诉我。"
+	return askUserDisplayPick(lang,
+		"I'm continuing; tell me anytime if you want to change it.",
+		"我先继续处理了，想改随时直接告诉我。",
+		"我先繼續處理了，想改隨時直接告訴我。")
 }
 
 // AskUserOptionalToolNote is the tool result the model sees after an
 // optional notice: it was shown to the person and the loop keeps going.
 func AskUserOptionalToolNote(req *AskUserRequest) string {
-	return "已向用户发出告知（无需等待回复）：" + FormatAskUserOptionalNotice(req) + "\n请直接继续完成任务；用户之后仍可纠正。"
+	return AskUserOptionalToolNoteLang(req, "")
+}
+
+// AskUserOptionalToolNoteLang is AskUserOptionalToolNote with the interface
+// language of the channel; the tool-result wrapper follows it too.
+func AskUserOptionalToolNoteLang(req *AskUserRequest, lang string) string {
+	if lang == "" || strings.HasPrefix(lang, "zh") {
+		return "已向用户发出告知（无需等待回复）：" + FormatAskUserOptionalNoticeLang(req, lang) + "\n请直接继续完成任务；用户之后仍可纠正。"
+	}
+	return "Notice sent to the user (no reply expected): " + FormatAskUserOptionalNoticeLang(req, lang) + "\nContinue the task directly; the user can still correct you afterwards."
 }
 
 // ValidSecretName reports whether name may be shown to a model.
@@ -372,7 +396,15 @@ func visibleAskUserContext(context string) string {
 
 // FormatAskUserForDisplay formats an AskUserRequest for text-based display
 // (used in TUI and IM gateways that don't support interactive cards).
+// The input hints follow the interface language; an empty lang keeps the
+// Chinese default the TUI has always shown.
 func FormatAskUserForDisplay(req *AskUserRequest) string {
+	return FormatAskUserForDisplayLang(req, "")
+}
+
+// FormatAskUserForDisplayLang is FormatAskUserForDisplay with the interface
+// language of the channel (translation tag, e.g. "en", "zh-Hant").
+func FormatAskUserForDisplayLang(req *AskUserRequest, lang string) string {
 	var b strings.Builder
 	if context := visibleAskUserContext(req.Context); context != "" {
 		b.WriteString(context)
@@ -389,27 +421,61 @@ func FormatAskUserForDisplay(req *AskUserRequest) string {
 	}
 	switch req.InputType {
 	case "confirm":
-		b.WriteString("\n\n请输入：确认 或 取消")
+		b.WriteString("\n\n" + askUserDisplayPick(lang,
+			"Type: confirm or cancel",
+			"请输入：确认 或 取消",
+			"請輸入：確認 或 取消"))
 	case "multi_choice":
 		if len(req.Options) > 0 {
-			b.WriteString("\n\n可多选；请输入选项字母或内容，多项用中文分号分隔")
+			b.WriteString("\n\n" + askUserDisplayPick(lang,
+				"Multiple choice: type the option letters or text, separated by semicolons",
+				"可多选；请输入选项字母或内容，多项用中文分号分隔",
+				"可多選；請輸入選項字母或內容，多項用中文分號分隔"))
 		}
 	case "choice":
 		if len(req.Options) > 0 {
-			b.WriteString("\n\n请输入：选项字母或内容")
+			b.WriteString("\n\n" + askUserDisplayPick(lang,
+				"Type the option letter or its text",
+				"请输入：选项字母或内容",
+				"請輸入：選項字母或內容"))
 		}
 	default:
 		// A desktop handoff asks the person to act on the computer screen,
 		// not to type an answer: the phone renders this ask as a takeover
 		// card with the wall's screenshot.
 		if req.Takeover {
-			b.WriteString("\n\n请在电脑上完成，或点「接管」继续。")
+			b.WriteString("\n\n" + askUserDisplayPick(lang,
+				"Finish this on the computer, or tap Take over to continue.",
+				"请在电脑上完成，或点「接管」继续。",
+				"請在電腦上完成，或點「接管」繼續。"))
 		} else {
 			// text type or unspecified — guide the user to reply directly.
-			b.WriteString("\n\n请直接输入您的回复")
+			b.WriteString("\n\n" + askUserDisplayPick(lang,
+				"Type your reply directly",
+				"请直接输入您的回复",
+				"請直接輸入您的回覆"))
 		}
 	}
 	return b.String()
+}
+
+// askUserDisplayPick chooses the input-hint copy for the interface language.
+// An empty lang keeps Chinese: every existing caller predates the language
+// parameter and its tests pin the Chinese strings.
+func askUserDisplayPick(lang, en, hans, hant string) string {
+	switch {
+	case lang == "":
+		return hans
+	case strings.HasPrefix(lang, "zh-Hant"), strings.HasPrefix(lang, "zh-TW"), strings.HasPrefix(lang, "zh-HK"):
+		if hant != "" {
+			return hant
+		}
+		return hans
+	case strings.HasPrefix(lang, "zh"):
+		return hans
+	default:
+		return en
+	}
 }
 
 // FormatAskUserSelectedReply turns one or more chosen option labels into the

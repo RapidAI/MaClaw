@@ -103,7 +103,19 @@ func ParseAskUserResult(result string) (*AskUserRequest, bool) {
 
 // FormatAskUserForDisplay formats an AskUserRequest for text-based display
 // (used in TUI and IM gateways that don't support interactive cards).
+// The input hints follow the interface language; an empty lang keeps the
+// Chinese default.
 func FormatAskUserForDisplay(req *AskUserRequest) string {
+	return formatAskUserForDisplay(req, "")
+}
+
+// FormatAskUserForDisplayLang is FormatAskUserForDisplay with the interface
+// language of the channel (translation tag, e.g. "en", "zh-Hant").
+func FormatAskUserForDisplayLang(req *AskUserRequest, lang string) string {
+	return formatAskUserForDisplay(req, lang)
+}
+
+func formatAskUserForDisplay(req *AskUserRequest, lang string) string {
 	var b strings.Builder
 	// Confirmation gates stamp an unguessable nonce into Context. That token
 	// binds the pending note; it is not part of the question. The same strip
@@ -134,16 +146,35 @@ func FormatAskUserForDisplay(req *AskUserRequest) string {
 	}
 	switch kind {
 	case askUserInputConfirm:
-		b.WriteString("\n\n请输入：确认 或 取消")
+		b.WriteString("\n\n" + askUserHintPick(lang,
+			"Type: confirm or cancel",
+			"请输入：确认 或 取消",
+			"請輸入：確認 或 取消"))
 	case askUserInputChoice:
 		if len(req.Options) > 0 {
-			b.WriteString("\n\n请输入：选项编号或内容")
+			b.WriteString("\n\n" + askUserHintPick(lang,
+				"Type the option number or its text",
+				"请输入：选项编号或内容",
+				"請輸入：選項編號或內容"))
 		}
 	default:
 		// text type or unspecified — guide the user to reply directly.
-		b.WriteString("\n\n请直接输入您的回复")
+		b.WriteString("\n\n" + askUserHintPick(lang,
+			"Type your reply directly",
+			"请直接输入您的回复",
+			"請直接輸入您的回覆"))
 	}
 	return b.String()
+}
+
+// askUserHintPick is pickUI with one different default: an empty lang keeps
+// today's Chinese copy. pickUI maps "" to English, which would silently
+// change every caller that predates the language parameter.
+func askUserHintPick(lang, en, hans, hant string) string {
+	if strings.TrimSpace(lang) == "" {
+		return hans
+	}
+	return pickUI(lang, en, hans, hant)
 }
 
 type agentLoopAskUserToolResult struct {
@@ -185,7 +216,7 @@ func (h *IMMessageHandler) handleAgentLoopAskUserToolResult(userID, platform, ms
 		return out
 	}
 
-	displayText := FormatAskUserForDisplay(askReq)
+	displayText := FormatAskUserForDisplayLang(askReq, h.skillConfirmLang())
 	if !normalizeIMMessagePlatformKind(platform).IsDesktop() {
 		if trimmedMsg := strings.TrimSpace(stripThinkingTags(msgContent)); trimmedMsg != "" {
 			displayText = trimmedMsg + "\n\n---\n\n" + displayText

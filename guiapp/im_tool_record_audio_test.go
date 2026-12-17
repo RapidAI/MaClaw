@@ -21,15 +21,21 @@ func TestRecordAudioOpenedSessionResult(t *testing.T) {
 }
 
 func TestRecordAudioUserFacingRejectText(t *testing.T) {
-	if got := recordAudioUserFacingRejectText(recordAudioDesktopOnlyRejection(), "🎙️ 录音中"); !strings.Contains(got, "桌面") {
+	if got := recordAudioUserFacingRejectText(recordAudioDesktopOnlyRejection(), "🎙️ 录音中", ""); !strings.Contains(got, "桌面") {
 		t.Fatalf("desktop-only user text = %q", got)
 	}
 	concurrent := recordAudioConcurrentRejection("进行中")
-	if got := recordAudioUserFacingRejectText(concurrent, ""); got != concurrent {
+	if got := recordAudioUserFacingRejectText(concurrent, "", ""); got != concurrent {
 		t.Fatalf("concurrent = %q", got)
 	}
-	if got := recordAudioUserFacingRejectText("record_audio is blocked by gate", ""); got != "无法打开录音会话。" {
+	if got := recordAudioUserFacingRejectText("record_audio is blocked by gate", "", ""); got != "无法打开录音会话。" {
 		t.Fatalf("english tool text = %q", got)
+	}
+	if got := recordAudioUserFacingRejectText("record_audio is blocked by gate", "", "en"); got != "Could not open the recording session." {
+		t.Fatalf("english-interface reject text = %q", got)
+	}
+	if got := recordAudioUserFacingRejectText(recordAudioDesktopOnlyRejection(), "", "en"); !strings.Contains(got, "desktop-only") {
+		t.Fatalf("english-interface desktop-only text = %q", got)
 	}
 }
 

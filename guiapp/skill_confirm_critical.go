@@ -397,11 +397,11 @@ func (h *IMMessageHandler) confirmRiskSkillInstall(
 		log.Printf("[critical-confirm] desktop event emitted confirm_id=%s skill=%q", confirmID, skillName)
 
 	default:
-		displayText := FormatAskUserForDisplay(&AskUserRequest{
+		displayText := FormatAskUserForDisplayLang(&AskUserRequest{
 			Question:  promptText,
 			Options:   []string{confirmLabel, rejectLabel},
 			InputType: askUserInputConfirm.String(),
-		})
+		}, lang)
 		imConfirmKey := platform + ":" + userID
 		h.pendingCriticalConfirmIM.Store(imConfirmKey, confirmID)
 		hubClient := h.app.hubClient()

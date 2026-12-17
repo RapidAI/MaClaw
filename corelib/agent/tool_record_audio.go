@@ -76,12 +76,28 @@ func ParseRecordAudioResult(result string) (*RecordAudioRequest, bool) {
 
 // FormatRecordAudioForDisplay formats a recording request for channels that
 // show a textual status while the desktop waveform card is open.
+// The status lines follow the interface language; empty lang keeps Chinese.
 func FormatRecordAudioForDisplay(req *RecordAudioRequest) string {
+	return FormatRecordAudioForDisplayLang(req, "")
+}
+
+// FormatRecordAudioForDisplayLang is FormatRecordAudioForDisplay with the
+// interface language of the channel (translation tag, e.g. "en").
+func FormatRecordAudioForDisplayLang(req *RecordAudioRequest, lang string) string {
 	if req == nil {
-		return "录音中…请使用录音卡片的暂停/停止结束录音。"
+		return askUserDisplayPick(lang,
+			"Recording… use the pause/stop buttons on the recording card to finish.",
+			"录音中…请使用录音卡片的暂停/停止结束录音。",
+			"錄音中…請使用錄音卡片的暫停/停止結束錄音。")
 	}
 	var b strings.Builder
-	b.WriteString("🎙️ 录音中")
+	if lang == "" || strings.HasPrefix(lang, "zh") && !strings.HasPrefix(lang, "zh-Hant") && !strings.HasPrefix(lang, "zh-TW") && !strings.HasPrefix(lang, "zh-HK") {
+		b.WriteString("🎙️ 录音中")
+	} else if strings.HasPrefix(lang, "zh-Hant") || strings.HasPrefix(lang, "zh-TW") || strings.HasPrefix(lang, "zh-HK") {
+		b.WriteString("🎙️ 錄音中")
+	} else {
+		b.WriteString("🎙️ Recording")
+	}
 	if req.Title != "" {
 		b.WriteString("：")
 		b.WriteString(req.Title)
@@ -94,6 +110,9 @@ func FormatRecordAudioForDisplay(req *RecordAudioRequest) string {
 		b.WriteString("\n")
 		b.WriteString(req.Hint)
 	}
-	b.WriteString("\n\n请使用录音卡片的暂停/停止结束录音；录音期间输入区已锁定。")
+	b.WriteString("\n\n" + askUserDisplayPick(lang,
+		"Use the pause/stop buttons on the recording card to finish; the input box is locked while recording.",
+		"请使用录音卡片的暂停/停止结束录音；录音期间输入区已锁定。",
+		"請使用錄音卡片的暫停/停止結束錄音；錄音期間輸入區已鎖定。"))
 	return b.String()
 }

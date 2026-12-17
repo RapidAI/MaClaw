@@ -56,22 +56,31 @@ func recordAudioOpenedSessionResult(title string) string {
 
 // recordAudioUserFacingRejectText maps model-facing rejection copy to a short
 // user-visible message when the shared path cannot open the card.
-func recordAudioUserFacingRejectText(modelFacing, fallbackDisplay string) string {
+func recordAudioUserFacingRejectText(modelFacing, fallbackDisplay, lang string) string {
 	modelFacing = strings.TrimSpace(modelFacing)
 	fallbackDisplay = strings.TrimSpace(fallbackDisplay)
 	switch {
 	case strings.Contains(modelFacing, "已在进行中"):
 		return modelFacing // already Chinese
 	case strings.Contains(modelFacing, "desktop-only"):
-		return "会议/长录音仅支持桌面端，请在桌面应用中开启录音。"
+		return askUserHintPick(lang,
+			"Meeting/long recording is desktop-only; start it in the desktop app.",
+			"会议/长录音仅支持桌面端，请在桌面应用中开启录音。",
+			"會議/長錄音僅支援桌面端，請在桌面應用中開啟錄音。")
 	case strings.HasPrefix(modelFacing, "record_audio "):
-		return "无法打开录音会话。"
+		return askUserHintPick(lang,
+			"Could not open the recording session.",
+			"无法打开录音会话。",
+			"無法開啟錄音會話。")
 	case modelFacing != "":
 		return modelFacing
 	case fallbackDisplay != "":
 		return fallbackDisplay
 	default:
-		return "无法打开录音会话。"
+		return askUserHintPick(lang,
+			"Could not open the recording session.",
+			"无法打开录音会话。",
+			"無法開啟錄音會話。")
 	}
 }
 
@@ -134,7 +143,7 @@ func (h *IMMessageHandler) handleAgentLoopRecordAudioToolResult(
 		}
 	}
 
-	displayText := agent.FormatRecordAudioForDisplay(req)
+	displayText := agent.FormatRecordAudioForDisplayLang(req, h.skillConfirmLang())
 	toolResult := recordAudioOpenedSessionResult(req.Title)
 	out.Result = toolResult // replace marker so hosts/trajectory see the friendly tool result
 	out.ToolResults = append(out.ToolResults, toolResult)
