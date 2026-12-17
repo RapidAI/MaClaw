@@ -41,12 +41,28 @@ func TestResolveCodingModelDistinctFlag(t *testing.T) {
 		Name:   codingModelLayerTask,
 		Review: codingModelSlot("p", "review-only", false),
 	}}
+	// Coding is the base: a review-only layer never feeds it, so the coding
+	// role falls through to the next layer (here: nothing configured).
 	coding := ResolveCodingModel(codingModelRoleCoding, follow...)
-	if !coding.Follows || coding.Distinct {
-		t.Fatalf("follow must not be distinct: %+v", coding)
+	if coding.Follows || coding.Distinct || coding.Provider != "" {
+		t.Fatalf("review-only layer must not feed coding: %+v", coding)
 	}
 	if got := ResolveCodingModel(codingModelRoleReview, follow...); got.Distinct {
 		t.Fatalf("review with following coding must not be distinct: %+v", got)
+	}
+
+	// Review defaults to coding: a coding-only layer makes review follow it,
+	// and a follow is never distinct.
+	codingOnly := []CodingModelLayer{{
+		Name:   codingModelLayerTask,
+		Coding: codingModelSlot("p", "coding-model", false),
+	}}
+	reviewFollow := ResolveCodingModel(codingModelRoleReview, codingOnly...)
+	if !reviewFollow.Follows || reviewFollow.Model != "coding-model" {
+		t.Fatalf("review must follow the coding base: %+v", reviewFollow)
+	}
+	if reviewFollow.Distinct {
+		t.Fatalf("review following coding must not be distinct: %+v", reviewFollow)
 	}
 }
 

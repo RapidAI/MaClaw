@@ -149,11 +149,6 @@ export function TaskModelPickerPopover({
         }
         onClose();
     };
-    const reviewFollowName = pinned
-        ? presetProviderDisplayName(lang, providers.find((item) => item.id === providerId)?.name)
-        : presetProviderDisplayName(lang, assignment?.providerName);
-    const reviewFollowModel = pinned ? model : (assignment?.model || "");
-    const reviewFollowText = [reviewFollowName, reviewFollowModel].filter(Boolean).join(" · ");
     // Section head: tag pill + hairline, so 审查/编码 read as two separate panels
     // instead of one flat list where provider names repeat.
     const sectionHeadStyle: CSSProperties = { display: "flex", alignItems: "center", gap: 8, padding: "2px 4px 6px" };
@@ -199,11 +194,19 @@ export function TaskModelPickerPopover({
                 >
                     <span style={{ flex: 1, minWidth: 0 }}>
                         <span style={popoverItemStyle(t, { selected: followSelected }).meta}>
-                            {tailText(lang ?? "", "Use model assignment", "使用模型分配")}
+                            {coding
+                                ? tailText(lang ?? "", "Same as coding", "与编码相同")
+                                : tailText(lang ?? "", "Use model assignment", "使用模型分配")}
                         </span>
-                        {(assignment?.providerName || assignment?.model) && (
+                        {(coding
+                            ? [coding.assignment?.providerName, coding.assignment?.model]
+                            : [assignment?.providerName, assignment?.model]
+                        ).filter(Boolean).length > 0 && (
                             <span style={popoverItemStyle(t, { selected: followSelected }).desc}>
-                                {[assignment?.providerName, assignment?.model].filter(Boolean).join(" · ")}
+                                {(coding
+                                    ? [coding.assignment?.providerName, coding.assignment?.model]
+                                    : [assignment?.providerName, assignment?.model]
+                                ).filter(Boolean).join(" · ")}
                             </span>
                         )}
                     </span>
@@ -271,11 +274,11 @@ export function TaskModelPickerPopover({
                         >
                             <span style={{ flex: 1, minWidth: 0 }}>
                                 <span style={popoverItemStyle(t, { selected: coding.follows }).meta}>
-                                    {tailText(lang ?? "", "Same as review", "与审查相同")}
+                                    {tailText(lang ?? "", "Use model assignment", "使用模型分配")}
                                 </span>
-                                {reviewFollowText && (
+                                {(coding.assignment?.providerName || coding.assignment?.model) && (
                                     <span style={popoverItemStyle(t, { selected: coding.follows }).desc}>
-                                        {reviewFollowText}
+                                        {[coding.assignment?.providerName, coding.assignment?.model].filter(Boolean).join(" · ")}
                                     </span>
                                 )}
                             </span>

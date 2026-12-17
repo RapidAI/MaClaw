@@ -360,7 +360,12 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
                     onSelectProvider={handleSelectProvider}
                     onSelectModel={handleSelectModel}
                     onClose={closeModelMenu}
-                    followAssignmentLabel={tr("Use model assignment", "使用模型分配", "使用模型分配")}
+                    // A coding task's review slot follows the coding model, so
+                    // the review follow row reads 与编码相同 there; a chat
+                    // task keeps the assignment wording.
+                    followAssignmentLabel={codingSection
+                        ? tr("Same as coding", "与编码相同", "與編碼相同")
+                        : tr("Use model assignment", "使用模型分配", "使用模型分配")}
                     onFollowAssignment={onFollowAssignment ? handleFollowAssignment : undefined}
                     followsAssignment={followsAssignment}
                     codingSection={codingSection && codingMenu ? {
@@ -368,7 +373,10 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
                         sectionLabel: tr("Coding", "编码", "編碼"),
                         reviewMenuLabel: tr("Review model", "审查模型", "審查模型"),
                         codingMenuLabel: tr("Coding model", "编码模型", "編碼模型"),
-                        followLabel: tr("Same as review", "与审查相同", "與審查相同"),
+                        // The coding level's follow row clears the coding pin
+                        // so the slot uses the 模型分配's coding model. Coding
+                        // is the base; there is no same-as-review pin.
+                        followLabel: tr("Use model assignment", "使用模型分配", "使用模型分配"),
                         followDetail: reviewModelText ? [providerName, reviewModelText].filter(Boolean).join(" · ") : "",
                         follows: codingSection.follows,
                         sameAsReview: codingSection.sameAsReview === true,

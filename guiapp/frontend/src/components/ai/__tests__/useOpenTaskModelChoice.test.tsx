@@ -826,7 +826,7 @@ describe('useOpenTaskModelChoice', () => {
         expect(result.current?.label).not.toContain('coder');
     });
 
-    it('stores a coding pin on its own writer and clears it when the pair matches review', async () => {
+    it('stores a coding pin on its own writer and clears it when the pair matches the effective coding model', async () => {
         vi.mocked(GetTaskLLMChoice).mockResolvedValue({
             providerId: 'devin',
             providerName: 'Devin',
@@ -857,10 +857,12 @@ describe('useOpenTaskModelChoice', () => {
         });
         expect(SetTaskCodingLLMChoice).toHaveBeenLastCalledWith('D:/tasks/one', '', '');
         expect(showToast).toHaveBeenCalled();
-        expect(String(showToast.mock.calls.at(-1)?.[0] || '')).toContain('编码已改回与审查相同');
+        // An empty coding pin means the 模型分配's coding model — here the
+        // review pair, but the toast names the assignment, not the review.
+        expect(String(showToast.mock.calls.at(-1)?.[0] || '')).toContain('编码已改回模型分配里的编码模型');
     });
 
-    it('pins the review model when the assignment coding model is different', async () => {
+    it('keeps the coding pin independent; its follow row clears to the assignment coding model', async () => {
         vi.mocked(GetTaskLLMChoice).mockResolvedValue({
             providerId: 'devin',
             providerName: 'Devin',
@@ -888,7 +890,8 @@ describe('useOpenTaskModelChoice', () => {
         await act(async () => {
             result.current?.coding?.onFollow();
         });
-        expect(SetTaskCodingLLMChoice).toHaveBeenCalledWith('D:/tasks/one', 'devin', 'swe-2-max');
+        // The coding level's follow row is 使用模型分配: clear the pin.
+        expect(SetTaskCodingLLMChoice).toHaveBeenCalledWith('D:/tasks/one', '', '');
 
         await act(async () => {
             result.current?.coding?.onSwitchModel('swe-2-max');

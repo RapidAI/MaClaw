@@ -98,8 +98,8 @@ export interface TaskDraft {
     llmProviderId?: string;
     llmModel?: string;
     /**
-     * 编程任务单独的编码模型。两者都空 = 跟随审查模型（审查变了，编码跟着变）。
-     * 只填一边不算指定。会话任务不用这两项。
+     * 编程任务单独的编码模型——任务的基底。两者都空 = 编码使用模型分配里的
+     * 编码模型（审查未设时跟着编码走）。只填一边不算指定。会话任务不用这两项。
      */
     llmCodingProviderId?: string;
     llmCodingModel?: string;

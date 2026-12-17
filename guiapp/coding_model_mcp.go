@@ -31,21 +31,24 @@ func mcpCallOptsHasRoleFields(opts mcpCallOpts) bool {
 }
 
 // mcpResolveCodingCreate resolves a programming task's two pairs.
-// review_* wins when it is present; otherwise provider and model are the
-// review pair. An empty coding pair stays empty and follows review at use.
+// review_* wins when it is present. Otherwise the legacy provider/model pair
+// is the coding pair — the base the task runs on — and review follows it.
+// An empty coding pair stays empty and uses the 模型分配's coding model.
 func (a *App) mcpResolveCodingCreate(args mcpCreateArgs) (reviewName, reviewModel, codingName, codingModel string, err error) {
 	reviewProvider := strings.TrimSpace(args.ReviewProvider)
 	reviewRequested := strings.TrimSpace(args.ReviewModel)
-	if reviewProvider == "" && reviewRequested == "" {
-		reviewProvider = strings.TrimSpace(args.Provider)
-		reviewRequested = strings.TrimSpace(args.Model)
+	codingProvider := strings.TrimSpace(args.CodingProvider)
+	codingRequested := strings.TrimSpace(args.CodingModel)
+	if reviewProvider == "" && reviewRequested == "" &&
+		codingProvider == "" && codingRequested == "" {
+		// Legacy pair with no role fields: the coding base.
+		codingProvider = strings.TrimSpace(args.Provider)
+		codingRequested = strings.TrimSpace(args.Model)
 	}
 	reviewName, reviewModel, err = a.mcpResolveSelection(reviewProvider, reviewRequested)
 	if err != nil {
 		return "", "", "", "", err
 	}
-	codingProvider := strings.TrimSpace(args.CodingProvider)
-	codingRequested := strings.TrimSpace(args.CodingModel)
 	if codingProvider == "" && codingRequested == "" {
 		return reviewName, reviewModel, "", "", nil
 	}
@@ -251,7 +254,9 @@ func (a *App) mcpAnnotateCodingModels(view mcpTaskView) mcpTaskView {
 			Coding: roundCoding,
 		})
 	}
+	taskCodingPinned := false
 	if layer, ok := a.codingTaskLayer(view.ProjectPath, true, true); ok {
+		taskCodingPinned = layer.Coding.Set
 		layers = append(layers, layer)
 	}
 	if a.memoryStore != nil {
@@ -273,11 +278,9 @@ func (a *App) mcpAnnotateCodingModels(view mcpTaskView) mcpTaskView {
 			}
 		}
 	}
-	if roundCoding.Set {
-		view.CodingFollows = false
-		return view
-	}
-	view.CodingFollows = codingChoice.Follows || strings.TrimSpace(codingChoice.Provider) == ""
+	// CodingFollows reports the empty-pin state: no round coding pin and no
+	// task coding pin, so the call uses the 模型分配's coding model.
+	view.CodingFollows = !roundCoding.Set && !taskCodingPinned
 	if name, model, ok := a.mcpDisplayPair(codingChoice); ok {
 		view.CodingProvider = name
 		view.CodingModel = model

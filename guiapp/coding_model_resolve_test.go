@@ -132,7 +132,8 @@ func TestCodingModelSessionResolver(t *testing.T) {
 		if got := h.codingLLMConfigForSession(userID); got.Model != "only-coder" || got.RouteSource != "base" {
 			t.Fatalf("coding-only implementation = %+v", got)
 		}
-		if got := h.codingPlanLLMConfigForSession(userID); got.Model != "review-model" || got.RouteSource == mcpCallerModelRoute {
+		// Review has no pin, so it follows the coding base.
+		if got := h.codingPlanLLMConfigForSession(userID); got.Model != "only-coder" || got.RouteSource == mcpCallerModelRoute {
 			t.Fatalf("coding-only review = %+v", got)
 		}
 
@@ -153,7 +154,9 @@ func TestCodingModelSessionResolver(t *testing.T) {
 			Provider: "Local", Model: "round-review",
 			ProviderEffective: "Local", ModelEffective: "round-review",
 		})
-		if got := h.codingLLMConfigForSession(userID); got.Model != "round-review" || got.RouteSource != mcpCallerModelRoute {
+		// A review-only round no longer drags coding: coding is the base and
+		// stays on its task pin.
+		if got := h.codingLLMConfigForSession(userID); got.Model != "only-coder" || got.RouteSource != "base" {
 			t.Fatalf("review-only round coding = %+v", got)
 		}
 		if got := h.codingPlanLLMConfigForSession(userID); got.Model != "round-review" || got.RouteSource != mcpCallerModelRoute {
@@ -165,7 +168,9 @@ func TestCodingModelSessionResolver(t *testing.T) {
 			CodingProvider: "Local", CodingModel: "round-coder",
 			CodingProviderEffective: "Local", CodingModelEffective: "round-coder",
 		})
-		if got := h.codingPlanLLMConfigForSession(userID); got.Model != "general-model" || got.RouteSource != "base" {
+		// A coding-only round pins the round's coding slot, and the review
+		// role — unpinned at the task layer — follows it.
+		if got := h.codingPlanLLMConfigForSession(userID); got.Model != "round-coder" || got.RouteSource != mcpCallerModelRoute {
 			t.Fatalf("coding-only round review = %+v", got)
 		}
 		if got := h.codingLLMConfigForSession(userID); got.Model != "round-coder" || got.RouteSource != mcpCallerModelRoute {
@@ -202,8 +207,11 @@ func TestCodingModelSessionResolver(t *testing.T) {
 			ProjectPath: fresh, Status: mcpStatusRunning, RunID: "run-half-fresh",
 			Provider: "Local",
 		})
-		if got := h.codingLLMConfigForSession(freshOwner); got.Model != "pin-model" || got.RouteSource != mcpCallerModelRoute {
-			t.Fatalf("half pair memory pin = %+v", got)
+		// The memory pin fills the task layer's review slot, so review is
+		// explicit — but it no longer feeds coding: the coding role is the
+		// base and falls through to the assignment's coding model.
+		if got := h.codingLLMConfigForSession(freshOwner); got.Model != "assignment-coder" || got.RouteSource != "base" {
+			t.Fatalf("half pair memory pin coding = %+v", got)
 		}
 		if got := h.codingPlanLLMConfigForSession(freshOwner); got.Model != "pin-model" || got.RouteSource != mcpCallerModelRoute {
 			t.Fatalf("half pair memory review = %+v", got)
@@ -223,10 +231,11 @@ func TestCodingModelSessionResolver(t *testing.T) {
 		if id, model := app.memoryStore.ProjectIndex().TaskCodingLLM(path); id != "" || model != "" {
 			t.Fatalf("effective coding pair stored %q %q", id, model)
 		}
-		// The assignment coding model is now an explicit layer slot rather than
-		// a fallback to review, so the pair is reported as itself, not Follows.
+		// CodingFollows now reports the empty-pin state: the coding slot has
+		// no pin, so the row reads 使用模型分配 checked while the pair shows
+		// the assignment coding model.
 		choice, err := app.GetTaskLLMChoice(path)
-		if err != nil || choice.CodingFollows || choice.CodingModel != "assistant-model" {
+		if err != nil || !choice.CodingFollows || choice.CodingModel != "assistant-model" {
 			t.Fatalf("follow choice = %+v err %v", choice, err)
 		}
 		if err := app.SetTaskCodingLLMChoice(path, "local", "other-coder"); err != nil {
@@ -239,8 +248,10 @@ func TestCodingModelSessionResolver(t *testing.T) {
 		if err != nil || choice.CodingFollows || choice.CodingModel != "other-coder" || choice.CodingProviderID != "local" {
 			t.Fatalf("pinned coding choice = %+v err %v", choice, err)
 		}
-		if !choice.FollowsAssignment || choice.Model != "assistant-model" {
-			t.Fatalf("coding pin changed review %+v", choice)
+		// Review has no pin, so it follows the coding base: the coding pin
+		// drives the review pair (and the task's main turn with it).
+		if !choice.FollowsAssignment || choice.Model != "other-coder" {
+			t.Fatalf("review must follow the coding pin %+v", choice)
 		}
 	})
 

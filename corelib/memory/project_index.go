@@ -114,16 +114,17 @@ type TaskPref struct {
 	Pinned   bool   `json:"pinned,omitempty"`   // pinned to top of list
 	Hidden   bool   `json:"hidden,omitempty"`   // hidden from list (soft delete)
 	Archived bool   `json:"archived,omitempty"` // archived (hidden + read-only, experience preserved)
-	// LLMProviderID and LLMModel pin the review model of a coding task, and
-	// the single general model of every other task. An empty pair follows
-	// 模型分配 live. Both fields are required; one side alone is not a pin.
-	// A previously saved single pin loads as this pair, with the coding pair
-	// empty. Model ids may contain colons, so this is not a tag.
+	// LLMProviderID and LLMModel pin the review model of a coding task (the
+	// upgradeable slot; empty follows the coding slot), and the single general
+	// model of every other task. An empty pair follows 模型分配 live. Both
+	// fields are required; one side alone is not a pin. Model ids may contain
+	// colons, so this is not a tag.
 	LLMProviderID string `json:"llmProviderId,omitempty"`
 	LLMModel      string `json:"llmModel,omitempty"`
-	// LLMCodingProviderID and LLMCodingModel pin the coding model. An empty
-	// pair follows the task's review pin, or the assignment coding model when
-	// the task has none. It is not filled from the review pair on load or save.
+	// LLMCodingProviderID and LLMCodingModel pin the coding model — the base
+	// of a coding task. An empty pair uses the assignment coding model. The
+	// v0→v1 migration (migrateTaskPrefsToCodingBase) filled it from a v0
+	// review-follow once, so legacy tasks keep their old effective model.
 	LLMCodingProviderID string `json:"llmCodingProviderId,omitempty"`
 	LLMCodingModel      string `json:"llmCodingModel,omitempty"`
 }
@@ -903,9 +904,8 @@ func (pi *ProjectIndex) TaskLLM(projectPath string) (providerID, model string) {
 }
 
 // SetTaskCodingLLM pins the coding model of a task. An empty provider or an
-// empty model clears that pin, so coding follows the task's review pin again
-// (or the assignment coding model when the task has none). The review pin is
-// left as it is.
+// empty model clears that pin, so coding uses the assignment coding model
+// again. The review pin is left as it is.
 func (pi *ProjectIndex) SetTaskCodingLLM(projectPath, providerID, model string) {
 	if pi == nil {
 		return
@@ -1022,7 +1022,8 @@ func normalizeTaskPrefs(input map[string]*TaskPref) map[string]*TaskPref {
 }
 
 type persistedPrefs struct {
-	Prefs map[string]*TaskPref `json:"prefs"`
+	Version int                  `json:"version,omitempty"`
+	Prefs   map[string]*TaskPref `json:"prefs"`
 }
 
 func (pi *ProjectIndex) loadPrefs() {
@@ -1038,6 +1039,43 @@ func (pi *ProjectIndex) loadPrefs() {
 	var pp persistedPrefs
 	if json.Unmarshal(data, &pp) == nil && pp.Prefs != nil {
 		pi.prefs = normalizeTaskPrefs(pp.Prefs)
+		if pp.Version < taskPrefsVersion {
+			// savePrefs takes RLock itself; loadPrefs runs from the
+			// constructor before any concurrent reader exists, so it is
+			// called without holding pi.mu (Lock + RLock would self-deadlock).
+			pi.migrateTaskPrefsToCodingBase()
+			pi.savePrefs()
+		}
+	}
+}
+
+// taskPrefsVersion is the on-disk schema version of task_prefs.json.
+//
+// v1 (coding-as-base) inverted the follow direction: before v1 a coding task
+// stored only a review pin and let the coding slot follow it, so "review
+// pinned, coding empty" meant both roles ran the review pair. Under the
+// coding-as-base semantics an empty coding slot means the 模型分配 coding
+// model, which can differ — so the v0→v1 migration materializes that follow
+// into an explicit coding pin and the two roles become independently settable
+// with their old effective values preserved.
+const taskPrefsVersion = 1
+
+// migrateTaskPrefsToCodingBase materializes a v0 review-follow into a coding
+// pin. Callers persist the result; the rewrite happens once per file because
+// the saved version marks the migration done.
+func (pi *ProjectIndex) migrateTaskPrefsToCodingBase() {
+	for _, p := range pi.prefs {
+		if p == nil {
+			continue
+		}
+		if strings.TrimSpace(p.LLMCodingProviderID) != "" || strings.TrimSpace(p.LLMCodingModel) != "" {
+			continue
+		}
+		if strings.TrimSpace(p.LLMProviderID) == "" || strings.TrimSpace(p.LLMModel) == "" {
+			continue
+		}
+		p.LLMCodingProviderID = strings.TrimSpace(p.LLMProviderID)
+		p.LLMCodingModel = strings.TrimSpace(p.LLMModel)
 	}
 }
 
@@ -1070,7 +1108,7 @@ func (pi *ProjectIndex) savePrefs() {
 		return
 	}
 	pi.mu.RLock()
-	pp := persistedPrefs{Prefs: pi.prefs}
+	pp := persistedPrefs{Version: taskPrefsVersion, Prefs: pi.prefs}
 	data, err := json.MarshalIndent(pp, "", "  ")
 	pi.mu.RUnlock()
 	if err != nil {

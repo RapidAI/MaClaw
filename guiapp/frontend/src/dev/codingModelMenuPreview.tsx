@@ -48,7 +48,8 @@ function CodingMenu({ sameAsReview }: { sameAsReview: boolean }) {
             labelOverride="本任务 · Hub · swe-2-max"
             chipTestId="composer-model-chip"
             codingSection={{
-                follows: true,
+                // follows=true = coding pin empty (使用模型分配 checked).
+                follows: !sameAsReview,
                 sameAsReview,
                 providerId: 'hub',
                 providerName: 'Hub',

@@ -165,11 +165,14 @@ func TestTaskLLMCodingSessionUsesPin(t *testing.T) {
 		t.Fatalf("assignment = model %q profile %q", got.Model, got.Profile)
 	}
 
+	// The review pin is the upgradeable slot: it must NOT drag the coding
+	// base (the old "coding follows review" direction is gone).
 	app.memoryStore.ProjectIndex().SetTaskLLM(path, "local", "pinned-coder")
-	pinned := h.codingLLMConfigForSession(userID)
-	if pinned.Model != "pinned-coder" || pinned.ProviderID != "local" || pinned.Profile != maclawLLMProfileCoding {
-		t.Fatalf("pinned coding = model %q provider %q profile %q", pinned.Model, pinned.ProviderID, pinned.Profile)
+	if pinned := h.codingLLMConfigForSession(userID); pinned.Model != "assistant-model" || pinned.Profile != maclawLLMProfileCoding {
+		t.Fatalf("review pin changed coding = model %q profile %q", pinned.Model, pinned.Profile)
 	}
+	// The lightweight classifier runs the review role, so it does pick up the
+	// review pin.
 	light := h.codingLightweightConfigForSession(userID)
 	if light.Model != "pinned-coder" || light.ProviderID != "local" || light.Profile != maclawLLMProfileCoding {
 		t.Fatalf("pinned lightweight = model %q provider %q profile %q", light.Model, light.ProviderID, light.Profile)
@@ -179,8 +182,8 @@ func TestTaskLLMCodingSessionUsesPin(t *testing.T) {
 	}
 	invalidateCodingRouteCapabilitiesCache()
 	t.Cleanup(invalidateCodingRouteCapabilitiesCache)
-	if model := codingRouteModel(h.codingRouteCapabilities(userID), codingRoutePrefPrimary); model != "pinned-coder" {
-		t.Fatalf("pinned route primary = %q", model)
+	if model := codingRouteModel(h.codingRouteCapabilities(userID), codingRoutePrefPrimary); model != "assistant-model" {
+		t.Fatalf("coding route stayed on the review pin: %q", model)
 	}
 	if model := codingRouteModel(h.codingRouteCapabilities(""), codingRoutePrefPrimary); model != "assistant-model" {
 		t.Fatalf("assignment route primary = %q", model)
@@ -192,6 +195,22 @@ func TestTaskLLMCodingSessionUsesPin(t *testing.T) {
 		t.Fatal("the coding assignment followed the task pin")
 	}
 
+	// The coding pin is the base: the coding session uses it, and the
+	// unpinned review role (plan, advisor, lightweight) follows it. The
+	// review pin from the block above is cleared first — an explicit review
+	// pin would keep the review role on itself.
+	app.memoryStore.ProjectIndex().SetTaskLLM(path, "", "")
+	app.memoryStore.ProjectIndex().SetTaskCodingLLM(path, "local", "base-coder")
+	if base := h.codingLLMConfigForSession(userID); base.Model != "base-coder" || base.ProviderID != "local" || base.Profile != maclawLLMProfileCoding {
+		t.Fatalf("pinned coding = model %q provider %q profile %q", base.Model, base.ProviderID, base.Profile)
+	}
+	if review := h.codingPlanLLMConfigForSession(userID); review.Model != "base-coder" || review.ProviderID != "local" {
+		t.Fatalf("review following the coding base = %+v", review)
+	}
+	if model := codingRouteModel(h.codingRouteCapabilities(userID), codingRoutePrefPrimary); model != "base-coder" {
+		t.Fatalf("coding route primary = %q", model)
+	}
+
 	injected := corelib.MaclawLLMConfig{Model: "standalone-model", Profile: maclawLLMProfileCoding}
 	h.standaloneConfig = &StandaloneConfig{LLMConfigFunc: func() corelib.MaclawLLMConfig { return injected }}
 	if got := h.codingLLMConfigForSession(userID); got.Model != "standalone-model" {
@@ -199,8 +218,9 @@ func TestTaskLLMCodingSessionUsesPin(t *testing.T) {
 	}
 	h.standaloneConfig = nil
 
+	// A review pin whose provider is gone cannot touch the coding base.
 	app.memoryStore.ProjectIndex().SetTaskLLM(path, "missing", "gone")
-	if got := h.codingLLMConfigForSession(userID); got.Model != "assistant-model" || got.Profile != maclawLLMProfileCoding {
+	if got := h.codingLLMConfigForSession(userID); got.Model != "base-coder" || got.Profile != maclawLLMProfileCoding {
 		t.Fatalf("missing provider = model %q profile %q", got.Model, got.Profile)
 	}
 }
@@ -368,10 +388,14 @@ func TestCodingQuickSwitchLatchFeedsTheTaskChip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !after.FollowsAssignment || after.Model != "coding-a" {
-		t.Fatalf("review row after the switch = %+v, want coding-a", after)
+	// The latched review row is an explicit upgrade over the new coding
+	// model, so the chip reports it as not following.
+	if after.FollowsAssignment || after.Model != "coding-a" {
+		t.Fatalf("review row after the switch = %+v, want coding-a pinned", after)
 	}
-	if after.CodingFollows || after.CodingModel != "coding-b" {
-		t.Fatalf("coding row after the switch = %+v, want coding-b explicit", after)
+	// The task has no coding pin, so the coding row reports 使用模型分配
+	// checked while showing the assignment's new coding model.
+	if !after.CodingFollows || after.CodingModel != "coding-b" {
+		t.Fatalf("coding row after the switch = %+v, want coding-b on the assignment", after)
 	}
 }

@@ -10,17 +10,19 @@ import (
 )
 
 // TaskLLMChoice is what one task is using. FollowsAssignment is true when the
-// pair is the live 模型分配 selection. An explicit pin sets it false. A pin
-// whose provider is gone is reported as following, and the loop falls back.
+// pair is the live 模型分配 selection for a chat task, or — for a coding task —
+// when the review role is following the coding model (no review pin). An
+// explicit pin sets it false. A pin whose provider is gone is reported as
+// following, and the loop falls back.
 type TaskLLMChoice struct {
 	ProviderID        string `json:"providerId"`
 	ProviderName      string `json:"providerName"`
 	Model             string `json:"model"`
 	FollowsAssignment bool   `json:"followsAssignment"`
-	// Coding fields are the programming agent's coding model. CodingFollows
-	// is true when that slot is empty and the call uses the review model.
-	// Chat tasks leave these empty. codingFollows has no omitempty: false
-	// has to survive JSON.
+	// Coding fields are the programming agent's coding model — the base of a
+	// coding task. CodingFollows is true when that slot is empty and the call
+	// uses the 模型分配's coding model. Chat tasks leave these empty.
+	// codingFollows has no omitempty: false has to survive JSON.
 	CodingProviderID   string `json:"codingProviderId"`
 	CodingProviderName string `json:"codingProviderName"`
 	CodingModel        string `json:"codingModel"`
@@ -34,13 +36,34 @@ func (a *App) GetTaskLLMChoice(projectPath string) (TaskLLMChoice, error) {
 		return TaskLLMChoice{FollowsAssignment: true}, fmt.Errorf("app unavailable")
 	}
 	projectPath = normalizeProjectSessionPath(projectPath)
+	// The coding task's review role resolves through the layer chain so an
+	// unpinned review follows the coding slot — the coding model is the base.
+	if a.taskAssignmentProfile(projectPath, "") == maclawLLMProfileCoding {
+		return a.withCodingTaskChoice(projectPath, a.codingTaskReviewChoice(projectPath)), nil
+	}
 	choice := a.followingTaskLLMChoice(projectPath)
 	if id, model, pinned := a.readTaskLLMPin(projectPath); pinned {
 		if described, ok := a.describeTaskLLMChoice(id, model, false); ok {
 			choice = described
 		}
 	}
-	return a.withCodingTaskChoice(projectPath, choice), nil
+	return choice, nil
+}
+
+// codingTaskReviewChoice resolves a coding task's review pair: the review pin
+// wins, else review follows the coding slot (the base). FollowsAssignment is
+// true when review is following — or coincidentally equal to — the coding
+// pair, so the 与编码相同 row reads as checked whenever the two slots agree.
+func (a *App) codingTaskReviewChoice(projectPath string) TaskLLMChoice {
+	layers := a.codingPersistedLayers(projectPath, false)
+	resolved := ResolveCodingModel(codingModelRoleReview, layers...)
+	coding := ResolveCodingModel(codingModelRoleCoding, layers...)
+	same := !codingModelChoicesDistinct(resolved, coding)
+	choice, ok := a.describeTaskLLMChoice(resolved.Provider, resolved.Model, resolved.Follows || same)
+	if !ok {
+		return TaskLLMChoice{FollowsAssignment: resolved.Follows || same}
+	}
+	return choice
 }
 
 // SetTaskCodingLLMChoice pins the coding model, or clears it when either
@@ -74,12 +97,16 @@ func (a *App) withCodingTaskChoice(projectPath string, choice TaskLLMChoice) Tas
 	if a == nil || a.taskAssignmentProfile(projectPath, "") != maclawLLMProfileCoding {
 		return choice
 	}
+	// The coding slot is the base: an empty pin uses the 模型分配's coding
+	// model. CodingFollows reports that empty-pin state (the wire field name
+	// is legacy), not the resolved pair.
 	resolved := ResolveCodingModel(codingModelRoleCoding, a.codingPersistedLayers(projectPath, false)...)
-	choice.CodingFollows = resolved.Follows || strings.TrimSpace(resolved.Provider) == ""
+	_, _, codingPinned := a.readTaskCodingLLMPin(projectPath)
+	choice.CodingFollows = !codingPinned
 	if strings.TrimSpace(resolved.Provider) == "" || strings.TrimSpace(resolved.Model) == "" {
 		return choice
 	}
-	described, ok := a.describeTaskLLMChoice(resolved.Provider, resolved.Model, resolved.Follows)
+	described, ok := a.describeTaskLLMChoice(resolved.Provider, resolved.Model, false)
 	if !ok {
 		choice.CodingProviderID = strings.TrimSpace(resolved.Provider)
 		choice.CodingModel = strings.TrimSpace(resolved.Model)
@@ -115,9 +142,11 @@ func (a *App) taskCodingMatchesEffective(projectPath, providerID, model string) 
 	return sameDesktopRoleModel(model, choice.Model)
 }
 
-// SetTaskLLMChoice pins this task, or clears the pin when either side is empty.
-// The pair must name a saved provider. The model id is not checked against a
-// catalog. A pair that is already the live assignment is stored as "follow".
+// SetTaskLLMChoice pins this task's review model, or clears the pin when
+// either side is empty. The pair must name a saved provider. The model id is
+// not checked against a catalog. For a coding task a pair that equals the
+// model review already follows (the coding slot) stores as "follow"; for a
+// chat task a pair that is the live assignment stores as "follow".
 func (a *App) SetTaskLLMChoice(projectPath, providerID, model string) error {
 	return a.writeTaskLLMChoice(projectPath, providerID, model, "")
 }
@@ -175,8 +204,18 @@ func (a *App) writeTaskLLMChoice(projectPath, providerID, model, modeHint string
 	if err := a.validateTaskLLMPair(providerID, model); err != nil {
 		return err
 	}
-	if providerID != "" && a.taskLLMMatchesAssignment(projectPath, modeHint, providerID, model) {
-		providerID, model = "", ""
+	if providerID != "" {
+		// A coding task's review slot follows the coding model when unpinned,
+		// so a pair that equals that follow target stores as empty — the
+		// operator picked the effective review, not an upgrade. A chat task
+		// keeps the assignment normalization.
+		if a.taskAssignmentProfile(projectPath, modeHint) == maclawLLMProfileCoding {
+			if a.taskReviewMatchesEffective(projectPath, providerID, model) {
+				providerID, model = "", ""
+			}
+		} else if a.taskLLMMatchesAssignment(projectPath, modeHint, providerID, model) {
+			providerID, model = "", ""
+		}
 	}
 	pi, err := a.taskPrefsIndex()
 	if err != nil {
@@ -184,6 +223,31 @@ func (a *App) writeTaskLLMChoice(projectPath, providerID, model, modeHint string
 	}
 	pi.SetTaskLLM(projectPath, providerID, model)
 	return nil
+}
+
+// taskReviewMatchesEffective reports whether the pair is the review model
+// this coding task would use if its review pin were cleared — i.e. the coding
+// model review follows by default.
+func (a *App) taskReviewMatchesEffective(projectPath, providerID, model string) bool {
+	layers := a.codingPersistedLayers(projectPath, false)
+	for i := range layers {
+		if layers[i].Name != codingModelLayerTask {
+			continue
+		}
+		layers[i].Review = CodingModelSlot{}
+		if !layers[i].Coding.Set {
+			layers = append(layers[:i], layers[i+1:]...)
+		}
+		break
+	}
+	choice := ResolveCodingModel(codingModelRoleReview, layers...)
+	if strings.TrimSpace(choice.Provider) == "" || strings.TrimSpace(choice.Model) == "" {
+		return false
+	}
+	if strings.TrimSpace(providerID) != strings.TrimSpace(choice.Provider) {
+		return false
+	}
+	return sameDesktopRoleModel(model, choice.Model)
 }
 
 func (a *App) readTaskLLMPin(projectPath string) (providerID, model string, pinned bool) {
@@ -266,9 +330,9 @@ func (a *App) taskLLMMatchesAssignment(projectPath, modeHint, providerID, model 
 	return sameDesktopRoleModel(model, assignedModel)
 }
 
-// taskAssignmentPair is the pair a pin-free task uses. A coding task's main
-// turn is the review role: it follows the assignment's coding model unless the
-// operator pinned a separate review model. Chat tasks use the assistant.
+// taskAssignmentPair is the pair a pin-free CHAT task uses (the assistant
+// row). A coding task's review pair no longer routes through here: it
+// resolves through the layer chain where review follows the coding slot.
 func (a *App) taskAssignmentPair(projectPath, modeHint string) (providerID, model string, ok bool) {
 	if a.taskAssignmentProfile(projectPath, modeHint) == maclawLLMProfileCoding {
 		layer, layerOK := a.codingAssignmentLayer()
@@ -332,6 +396,33 @@ func (a *App) lookupTaskLLMProvider(providerID string) (corelib.MaclawLLMProvide
 	}
 	state := a.maclawLLMProvidersFromConfig(&cfg)
 	return resolveMaclawLLMProviderByID(state.Providers, providerID)
+}
+
+// taskFollowCodingLLMConfig resolves the model a coding task's main turn uses
+// when it has no review pin: the review role follows the coding slot (the
+// base), so the task runs on its coding model until the operator upgrades
+// review. role only decides the call surface — the pair is the review role's.
+func (a *App) taskFollowCodingLLMConfig(projectPath, role string) (corelib.MaclawLLMConfig, bool) {
+	if a == nil || a.taskAssignmentProfile(projectPath, "") != maclawLLMProfileCoding {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	resolved := ResolveCodingModel(codingModelRoleReview, a.codingPersistedLayers(projectPath, false)...)
+	if !resolved.Follows {
+		// An explicit review pin — taskBoundLLMConfig handled it.
+		return corelib.MaclawLLMConfig{}, false
+	}
+	if strings.TrimSpace(resolved.Provider) == "" || strings.TrimSpace(resolved.Model) == "" {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	provider, ok := a.lookupTaskLLMProvider(resolved.Provider)
+	if !ok {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	cfg := a.materializeMaclawLLMSelection(role, provider, resolved.Model)
+	if strings.TrimSpace(cfg.Model) == "" {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	return cfg, true
 }
 
 // taskBoundLLMConfig is the pinned model for this task, with Profile set to

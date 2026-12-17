@@ -70,10 +70,16 @@ func (h *IMMessageHandler) resolveAgentLoopConfiguredBaseLLMConfig(ctx *LoopCont
 			return cfg, true
 		}
 	}
-	// A task pin replaces the role's model for this task only. It does not
-	// rewrite 模型分配. An empty pin keeps the role, including official auto.
+	// A task review pin replaces the role's model for this task only. It does
+	// not rewrite 模型分配. Without a pin, a coding task's review role
+	// follows its coding slot (the base) so the task runs on its coding model;
+	// chat tasks keep the role assignment, including official auto.
 	if ctx != nil {
-		if cfg, ok := h.app.taskBoundLLMConfig(projectPathFromSessionOwnerID(ctx.UserID), role); ok && strings.TrimSpace(cfg.Model) != "" {
+		path := projectPathFromSessionOwnerID(ctx.UserID)
+		if cfg, ok := h.app.taskBoundLLMConfig(path, role); ok && strings.TrimSpace(cfg.Model) != "" {
+			return cfg, true
+		}
+		if cfg, ok := h.app.taskFollowCodingLLMConfig(path, role); ok && strings.TrimSpace(cfg.Model) != "" {
 			return cfg, true
 		}
 	}

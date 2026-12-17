@@ -1769,8 +1769,8 @@ describe('TaskConfigBar model chip', () => {
         const menu = screen.getByTestId('task-model-popover');
         expect(menu.textContent).toContain('审查');
         expect(menu.textContent).toContain('编码');
-        expect(screen.getByTestId('task-model-follow').textContent).toContain('使用模型分配');
-        expect(screen.getByTestId('task-model-coding-follow').textContent).toContain('与审查相同');
+        expect(screen.getByTestId('task-model-follow').textContent).toContain('与编码相同');
+        expect(screen.getByTestId('task-model-coding-follow').textContent).toContain('使用模型分配');
         fireEvent.click(screen.getByTestId('task-model-coding-option-coder'));
         expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
             llmCodingProviderId: '',
@@ -1786,7 +1786,7 @@ describe('TaskConfigBar model chip', () => {
         }));
     });
 
-    it('leaves 与审查相同 unselected when coding assignment differs, and pins the review model', () => {
+    it('shows 使用模型分配 selected on an empty coding pin, and pins a different coding model', () => {
         const onChange = vi.fn();
         const codingCatalog = {
             ...catalog,
@@ -1800,15 +1800,18 @@ describe('TaskConfigBar model chip', () => {
         openMoreSettings();
         fireEvent.click(screen.getByTestId('task-config-chip-model'));
         const follow = screen.getByTestId('task-model-coding-follow');
-        expect(follow.textContent).toContain('与审查相同');
-        expect(follow.textContent).toContain('review-model');
-        expect(follow.textContent).not.toContain('coder-model');
-        expect(follow.style.fontWeight).toBe('400');
-        expect(screen.getByTestId('task-model-coding-option-coder-model').style.fontWeight).toBe('600');
+        // Empty coding pin: 使用模型分配 selected, showing the assignment's
+        // coding model. The review row upgrade (review-model) is not the
+        // coding slot's concern.
+        expect(follow.textContent).toContain('使用模型分配');
+        expect(follow.textContent).toContain('coder-model');
+        expect(follow.textContent).not.toContain('review-model');
+        expect(follow.style.fontWeight).toBe('600');
+        expect(screen.getByTestId('task-model-coding-option-review-model').style.fontWeight).toBe('400');
         fireEvent.click(follow);
         expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
-            llmCodingProviderId: 'local',
-            llmCodingModel: 'review-model',
+            llmCodingProviderId: '',
+            llmCodingModel: '',
         }));
 
         onChange.mockClear();

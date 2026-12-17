@@ -133,57 +133,31 @@ export function providerNameFor(providers: TaskModelProvider[] | undefined, prov
 }
 
 /**
- * 「与审查相同」 is selected only while the coding pin is empty and clearing
- * it would still run the review pair. An explicit coding assignment that
- * differs from review stays the selected model row.
+ * 使用模型分配 is selected only while the coding pin is empty: the slot then
+ * uses the assignment's coding model. Coding is the base — there is no
+ * same-as-review follow anymore.
  */
-export function codingMenuFollowsReview(
-    draft: TaskDraft,
-    catalog: TaskModelCatalog | null | undefined,
-    review: TaskModelAssignment | null | undefined,
-): boolean {
-    if (taskCodingModelPinned(draft)) return false;
-    const coding = effectiveCodingAssignment(draft, catalog);
-    const reviewId = taskModelPinned(draft) ? draft.llmProviderId : review?.providerId;
-    const reviewModel = taskModelPinned(draft) ? draft.llmModel : review?.model;
-    return taskModelPairEqual(coding?.providerId, coding?.model, reviewId, reviewModel);
+export function codingUsesAssignment(draft: TaskDraft): boolean {
+    return !taskCodingModelPinned(draft);
 }
 
 /**
- * 「与审查相同」 asks for the review pair. An empty coding pin is enough when
- * clearing it already lands on that pair. A different coding assignment needs
- * an explicit pin, or the click would leave the other model in place.
+ * 使用模型分配 clears the coding pin so the slot uses the assignment's
+ * coding model.
  */
-export function withCodingSameAsReview(
-    draft: TaskDraft,
-    catalog: TaskModelCatalog | null | undefined,
-    review: TaskModelAssignment | null | undefined,
-): TaskDraft {
-    const reviewId = String((taskModelPinned(draft) ? draft.llmProviderId : review?.providerId) || "").trim();
-    const reviewModel = String((taskModelPinned(draft) ? draft.llmModel : review?.model) || "").trim();
-    const cleared: TaskDraft = { ...draft, llmCodingProviderId: "", llmCodingModel: "" };
-    const landed = effectiveCodingAssignment(cleared, catalog);
-    if (!reviewId || !reviewModel || taskModelPairEqual(reviewId, reviewModel, landed?.providerId, landed?.model)) {
-        return withTaskCodingModel(draft, "", "");
-    }
-    return withTaskCodingModel(draft, reviewId, reviewModel);
+export function withCodingAssignment(draft: TaskDraft): TaskDraft {
+    return withTaskCodingModel(draft, "", "");
 }
 
 /**
- * The coding pair a new coding task would use if its coding pin were cleared.
- * A review pin on this draft wins over the assignment's coding model.
+ * The coding pair a new coding task would use if its coding pin were cleared:
+ * the assignment's coding model (CodingImplement, falling back to the
+ * assistant row). Coding is the base — a review pin on the draft never feeds
+ * it, so upgrading review cannot drag the coding model back.
  */
 export function effectiveCodingAssignment(
-    draft: TaskDraft,
     catalog: TaskModelCatalog | null | undefined,
 ): TaskModelAssignment | null {
-    if (taskModelPinned(draft)) {
-        return {
-            providerId: String(draft.llmProviderId || "").trim(),
-            providerName: providerNameFor(catalog?.providers, draft.llmProviderId),
-            model: String(draft.llmModel || "").trim(),
-        };
-    }
     const implement = catalog?.codingImplement;
     if (implement?.providerId && implement.model) return implement;
     return catalog?.coding ?? null;

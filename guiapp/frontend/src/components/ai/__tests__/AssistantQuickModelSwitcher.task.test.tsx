@@ -114,7 +114,9 @@ describe('open-task model menu', () => {
         expect(reviewRole.textContent).toContain('审查模型');
         expect(reviewRole.textContent).toContain('Devin · swe-2-max');
         expect(codingRole.textContent).toContain('编码模型');
-        expect(codingRole.textContent).toContain('与审查相同');
+        // The effective pair only — the 与审查相同 label belongs to the
+        // level-2 follow row, not this detail line.
+        expect(codingRole.textContent).not.toContain('与审查相同');
         expect(codingRole.textContent).toContain('Devin · swe-2-max');
         expect(codingRole.textContent).not.toContain('coder-model');
         expect(menu.textContent).toContain('审查模型');
@@ -124,11 +126,13 @@ describe('open-task model menu', () => {
         expect(screen.queryByTestId('qs-model-menu-add-custom')).toBeNull();
         expect(screen.queryByTestId('qs-model-menu-coding-follow')).toBeNull();
 
-        // The coding entry swaps the rows to the coding picker.
+        // The coding entry swaps the rows to the coding picker. Its follow
+        // row is 使用模型分配 (clear the coding pin) with no detail line.
         fireEvent.click(codingRole);
         const codingFollow = screen.getByTestId('qs-model-menu-coding-follow');
-        expect(codingFollow.textContent).toContain('与审查相同');
-        expect(codingFollow.getAttribute('title')).toContain('Devin · swe-2-max');
+        expect(codingFollow.textContent).toContain('使用模型分配');
+        expect(codingFollow.textContent).not.toContain('与审查相同');
+        expect(codingFollow.textContent).not.toContain('Devin · swe-2-max');
         expect(screen.getByTestId('qs-model-menu-back').textContent).toContain('编码模型');
         expect(screen.queryByTestId('qs-model-menu-follow')).toBeNull();
         expect(screen.queryByTestId('qs-model-menu-role-coding')).toBeNull();
@@ -336,7 +340,7 @@ describe('open-task model menu', () => {
         expect(screen.getByTestId('qs-model-menu-role-review')).toBeTruthy();
     });
 
-    it('names the review model under 与审查相同 without a fee badge', () => {
+    it('names the review model on the review row without a fee badge', () => {
         render(
             <AssistantQuickModelSwitcher
                 lang="zh"
@@ -368,15 +372,15 @@ describe('open-task model menu', () => {
             />,
         );
         fireEvent.click(screen.getByTestId('composer-model-chip'));
-        fireEvent.click(screen.getByTestId('qs-model-menu-role-coding'));
-        const codingFollow = screen.getByTestId('qs-model-menu-coding-follow');
-        expect(codingFollow.textContent).toContain('与审查相同');
-        expect(codingFollow.textContent).toContain('Devin · mid');
-        expect(codingFollow.textContent).not.toContain('×');
-        expect(codingFollow.textContent).not.toContain('coder-model');
+        // The review row names the pinned review pair; the band label renders
+        // without a × marker and the coding model stays on its own row.
+        const reviewRole = screen.getByTestId('qs-model-menu-role-review');
+        expect(reviewRole.textContent).toContain('Devin · mid');
+        expect(reviewRole.textContent).not.toContain('×');
+        expect(reviewRole.textContent).not.toContain('coder-model');
     });
 
-    it('keeps a non-official model id under 与审查相同', () => {
+    it('keeps a non-official model id on the review row', () => {
         render(
             <AssistantQuickModelSwitcher
                 lang="zh"
@@ -407,10 +411,9 @@ describe('open-task model menu', () => {
             />,
         );
         fireEvent.click(screen.getByTestId('composer-model-chip'));
-        fireEvent.click(screen.getByTestId('qs-model-menu-role-coding'));
-        const codingFollow = screen.getByTestId('qs-model-menu-coding-follow');
-        expect(codingFollow.textContent).toContain('Local · official-mid');
-        expect(codingFollow.textContent).not.toContain('×');
-        expect(codingFollow.textContent).not.toContain('coder-model');
+        const reviewRole = screen.getByTestId('qs-model-menu-role-review');
+        expect(reviewRole.textContent).toContain('Local · official-mid');
+        expect(reviewRole.textContent).not.toContain('×');
+        expect(reviewRole.textContent).not.toContain('coder-model');
     });
 });

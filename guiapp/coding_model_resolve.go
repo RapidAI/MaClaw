@@ -21,7 +21,9 @@ type CodingModelLayer struct {
 }
 
 // CodingModelChoice is the pair a role will call. Follows is true when the
-// coding role is using that layer's review because its coding slot is empty.
+// review role is using that layer's coding because its review slot is empty —
+// review defaults to the coding model. The coding role is the base and never
+// follows.
 type CodingModelChoice struct {
 	Provider string
 	Model    string
@@ -55,12 +57,13 @@ func codingModelSlot(provider, model string, byName bool) CodingModelSlot {
 }
 
 // ResolveCodingModel picks the nearest layer that sets the role.
-// role "coding" uses the coding slot. Any other role is review.
-// A layer that sets only review makes coding follow that review and stops,
-// so a lower coding pin does not show through. A layer that sets only coding
-// leaves review to the next layer. An empty coding result still has Follows
-// set, so callers can tell "following, but nothing is configured" apart from
-// an explicit pair.
+// role "coding" uses the coding slot; any other role is review. The coding
+// slot is the base: a layer that sets only review never feeds coding, so an
+// upgraded review cannot drag the coding model back. The review role defaults
+// to coding: a layer that sets only coding makes review follow that coding and
+// stops, so a lower review pin does not show through. An empty review result
+// still has Follows set, so callers can tell "following, but nothing is
+// configured" apart from an explicit pair.
 func ResolveCodingModel(role string, layers ...CodingModelLayer) CodingModelChoice {
 	wantCoding := strings.EqualFold(strings.TrimSpace(role), codingModelRoleCoding)
 	choice := resolveCodingModelSlot(wantCoding, layers)
@@ -83,17 +86,8 @@ func resolveCodingModelSlot(wantCoding bool, layers []CodingModelLayer) CodingMo
 					ByName:   layer.Coding.ByName,
 				}
 			}
-			if layer.Review.Set {
-				return CodingModelChoice{
-					Provider: layer.Review.Provider,
-					Model:    layer.Review.Model,
-					Layer:    layer.Name,
-					Follows:  true,
-					ByName:   layer.Review.ByName,
-				}
-			}
 		}
-		return CodingModelChoice{Follows: true}
+		return CodingModelChoice{}
 	}
 	for _, layer := range layers {
 		if layer.Review.Set {
@@ -104,8 +98,17 @@ func resolveCodingModelSlot(wantCoding bool, layers []CodingModelLayer) CodingMo
 				ByName:   layer.Review.ByName,
 			}
 		}
+		if layer.Coding.Set {
+			return CodingModelChoice{
+				Provider: layer.Coding.Provider,
+				Model:    layer.Coding.Model,
+				Layer:    layer.Name,
+				Follows:  true,
+				ByName:   layer.Coding.ByName,
+			}
+		}
 	}
-	return CodingModelChoice{}
+	return CodingModelChoice{Follows: true}
 }
 
 // codingModelChoicesDistinct reports whether two resolved choices name two
@@ -128,8 +131,9 @@ func (c CodingModelChoice) DistinctCandidate() bool {
 }
 
 // dropCodingModelChoice removes the slot that just failed to materialize.
-// A coding choice that followed review drops that review. An explicit coding
-// slot drops only itself, so the same layer's review can still be used.
+// An explicit slot drops only itself, so the same layer's other role can
+// still be used. A review choice that followed coding drops that coding
+// slot — review was reading it.
 func dropCodingModelChoice(layers []CodingModelLayer, choice CodingModelChoice, role string) []CodingModelLayer {
 	wantCoding := strings.EqualFold(strings.TrimSpace(role), codingModelRoleCoding)
 	out := make([]CodingModelLayer, 0, len(layers))
@@ -138,10 +142,10 @@ func dropCodingModelChoice(layers []CodingModelLayer, choice CodingModelChoice, 
 			out = append(out, layer)
 			continue
 		}
-		if wantCoding && layer.Coding.Set && !choice.Follows {
-			layer.Coding = CodingModelSlot{}
-		} else {
+		if !wantCoding && !choice.Follows && layer.Review.Set {
 			layer.Review = CodingModelSlot{}
+		} else {
+			layer.Coding = CodingModelSlot{}
 		}
 		if layer.Review.Set || layer.Coding.Set {
 			out = append(out, layer)

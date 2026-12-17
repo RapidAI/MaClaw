@@ -1055,3 +1055,37 @@ func TestNormalizeProjectPathUppercasesDriveLetter(t *testing.T) {
 		t.Fatalf("posix path must pass through unchanged, got %q", got)
 	}
 }
+
+// TestTaskPrefsMigrationMaterializesLegacyFollow pins the v0→v1 migration:
+// a v0 file (review pin, empty coding slot, no version) meant both roles ran
+// the review pair. Coding-as-base reads an empty coding slot as the
+// assignment coding model, which can differ — so the migration materializes
+// the follow into an explicit coding pin and marks the file v1.
+func TestTaskPrefsMigrationMaterializesLegacyFollow(t *testing.T) {
+	dir := t.TempDir()
+	prefsPath := filepath.Join(dir, "task_prefs.json")
+	v0 := `{"prefs":{"/home/work/tasks/legacy":{"name":"legacy","llmProviderId":"local","llmModel":"pinned-model"}}}`
+	if err := os.WriteFile(prefsPath, []byte(v0), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pi := NewProjectIndex(dir)
+	if id, model := pi.TaskLLM("/home/work/tasks/legacy"); id != "local" || model != "pinned-model" {
+		t.Fatalf("review pin = %q %q", id, model)
+	}
+	cid, cmodel := pi.TaskCodingLLM("/home/work/tasks/legacy")
+	if cid != "local" || cmodel != "pinned-model" {
+		t.Fatalf("legacy follow not materialized: %q %q", cid, cmodel)
+	}
+	data, err := os.ReadFile(prefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"version": 1`) {
+		t.Fatalf("migration version not persisted: %s", data)
+	}
+	// A second load is a no-op: the materialized coding pin survives.
+	pi2 := NewProjectIndex(dir)
+	if cid, cmodel := pi2.TaskCodingLLM("/home/work/tasks/legacy"); cid != "local" || cmodel != "pinned-model" {
+		t.Fatalf("reloaded coding pin = %q %q", cid, cmodel)
+	}
+}

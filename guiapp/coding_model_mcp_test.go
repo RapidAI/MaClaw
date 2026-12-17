@@ -81,7 +81,7 @@ func TestCodingModelMCP(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy provider becomes review", func(t *testing.T) {
+	t.Run("legacy provider becomes the coding base", func(t *testing.T) {
 		created, err := app.mcpCreateTask(context.Background(), mcpCreateArgs{
 			Name:       "旧编程",
 			Mode:       taskCodingDevTag,
@@ -92,18 +92,19 @@ func TestCodingModelMCP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		id, model := app.memoryStore.ProjectIndex().TaskLLM(created.ProjectPath)
-		if id != "local" || model != "review-model" {
+		// The legacy pair is the base the task runs on: the coding pin. The
+		// review slot stays empty and follows it.
+		if id, model := app.memoryStore.ProjectIndex().TaskLLM(created.ProjectPath); id != "" || model != "" {
 			t.Fatalf("review pin = %q %q", id, model)
 		}
-		if cid, cmodel := app.memoryStore.ProjectIndex().TaskCodingLLM(created.ProjectPath); cid != "" || cmodel != "" {
+		if cid, cmodel := app.memoryStore.ProjectIndex().TaskCodingLLM(created.ProjectPath); cid != "local" || cmodel != "review-model" {
 			t.Fatalf("coding pin stored %q %q", cid, cmodel)
 		}
 		got, err := app.mcpGetTask(context.Background(), created.ProjectPath, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Provider != "Local" || got.Model != "review-model" || got.CodingProvider != "Local" || got.CodingModel != "review-model" || !got.CodingFollows {
+		if got.Provider != "Local" || got.Model != "review-model" || got.CodingProvider != "Local" || got.CodingModel != "review-model" || got.CodingFollows {
 			t.Fatalf("legacy read = %+v", got)
 		}
 	})
@@ -243,9 +244,11 @@ func TestCodingModelMCP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if sent.Provider != "Local" || sent.Model != "review-model" || sent.CodingProvider != "Local" || sent.CodingModel != "round-coder" || sent.CodingFollows {
+		if sent.Provider != "Local" || sent.Model != "round-coder" || sent.CodingProvider != "Local" || sent.CodingModel != "round-coder" || sent.CodingFollows {
 			t.Fatalf("coding round = %+v", sent)
 		}
+		// The unpinned review role follows the round's coding slot, but the
+		// stored pins stay untouched.
 		if id, model := app.memoryStore.ProjectIndex().TaskLLM(path); id != "local" || model != "review-model" {
 			t.Fatalf("review pin changed %q %q", id, model)
 		}
@@ -268,7 +271,9 @@ func TestCodingModelMCP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if reviewed.Provider != "Local" || reviewed.Model != "round-review" || !reviewed.CodingFollows || reviewed.CodingModel != "round-review" {
+		// A review-only round no longer drags coding: the coding pin stays
+		// the base and the round only upgrades the review role.
+		if reviewed.Provider != "Local" || reviewed.Model != "round-review" || reviewed.CodingFollows || reviewed.CodingModel != "coder-model" {
 			t.Fatalf("review round = %+v", reviewed)
 		}
 		if cid, cmodel := app.memoryStore.ProjectIndex().TaskCodingLLM(path); cid != "local" || cmodel != "coder-model" {

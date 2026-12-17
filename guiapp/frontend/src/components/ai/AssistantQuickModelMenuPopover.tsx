@@ -55,7 +55,7 @@ export type AssistantQuickModelCodingSection = {
     reviewMenuLabel?: string;
     codingMenuLabel?: string;
     followLabel: string;
-    /** Review pair this row applies, shown under the label. */
+    /** The review pair text; the review role row's detail line. */
     followDetail?: string;
     follows: boolean;
     /**
@@ -577,7 +577,11 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
     const codingRoleDetail = (() => {
         if (!codingSection) return "";
         if (codingSection.follows) {
-            return [codingSection.followLabel, String(codingSection.followDetail || "").trim()].filter(Boolean).join(" · ");
+            // Coding follows the review pair: show the effective pair only.
+            // The 与编码相同/使用模型分配 labels live on the follow rows, and
+            // the same-model advisor hint lives on the review row — repeating
+            // the pairing here said the same fact twice.
+            return String(codingSection.followDetail || "").trim();
         }
         const providerName = presetProviderDisplayName(lang, codingSection.currentProvider?.name);
         const modelId = String(codingSection.currentModel || "");
@@ -885,7 +889,9 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                 <>
                     {(() => {
                         const followIndex = actions.findIndex((a) => a.kind === "coding-follow");
-                        const followDetail = String(codingSection.followDetail || "").trim();
+                        // This row clears the coding pin: the slot goes back
+                        // to the 模型分配's coding model. Coding is the base —
+                        // it has no same-as-review follow.
                         return (
                             <button
                                 id={`${listId}-opt-${followIndex}`}
@@ -897,19 +903,14 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
                                 className="qs-model-item"
                                 data-focused={followIndex === activeIndex ? "true" : undefined}
                                 style={itemStyle({ active: codingSection.follows, interactive: true })}
-                                title={followDetail ? `${codingSection.followLabel} · ${followDetail}` : codingSection.followLabel}
+                                title={codingSection.followLabel}
                                 onMouseEnter={() => {
                                     skipScrollRef.current = true;
                                     setActive(followIndex);
                                 }}
                                 onClick={() => codingSection.onFollow()}
                             >
-                                <span style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: 1, gap: 2 }}>
-                                    <span style={labelStyleBase}>{codingSection.followLabel}</span>
-                                    {followDetail ? (
-                                        <span style={{ ...labelStyleBase, fontSize: 11, fontWeight: 400, color: t.textMuted }}>{followDetail}</span>
-                                    ) : null}
-                                </span>
+                                <span style={{ ...labelStyleBase, flex: 1, minWidth: 0 }}>{codingSection.followLabel}</span>
                                 <span aria-hidden="true" style={{ ...checkSlotStyle, color: t.btnColor }}>
                                     {codingSection.follows ? <CheckMark /> : null}
                                 </span>

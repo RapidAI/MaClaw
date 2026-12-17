@@ -49,7 +49,7 @@ import { WorkspacePickerPopover } from "./WorkspacePickerPopover";
 import { RemoteDirPickerPopover, type RemoteDirListing } from "./RemoteDirPickerPopover";
 import { WorkspaceTypeBadge } from "./WorkspaceTypeBadge";
 import { TaskModelPickerPopover } from "./TaskModelPickerPopover";
-import { assignmentForTaskType, codingMenuFollowsReview, effectiveCodingAssignment, newTaskModelChipValue, withCodingSameAsReview, type TaskModelCatalog } from "./taskModelChoice";
+import { assignmentForTaskType, codingUsesAssignment, effectiveCodingAssignment, newTaskModelChipValue, withCodingAssignment, type TaskModelCatalog } from "./taskModelChoice";
 import { tailText } from "../../../i18n/mnTail"
 import { taskTypeClassifyingLabel } from "./taskTypeSuggest"
 
@@ -407,7 +407,7 @@ export function TaskConfigBar({
         };
 
     const modelAssignment = assignmentForTaskType(modelCatalog, draft.taskType);
-    const codingAssignment = draft.taskType === "coding" ? effectiveCodingAssignment(draft, modelCatalog) : null;
+    const codingAssignment = draft.taskType === "coding" ? effectiveCodingAssignment(modelCatalog) : null;
     const modelChip = newTaskModelChipValue(draft, modelCatalog?.providers, modelAssignment, codingAssignment, lang);
     const modelChipText = modelChip.remote
         ? tailText(lang ?? "", "That computer", "对方电脑")
@@ -631,11 +631,11 @@ export function TaskConfigBar({
                     onPick={(providerId, nextModel) => onChange(withTaskModel(draft, providerId, nextModel))}
                     onClose={() => closeMenu('model')}
                     coding={draft.taskType === "coding" ? {
-                        follows: codingMenuFollowsReview(draft, modelCatalog, modelAssignment),
+                        follows: codingUsesAssignment(draft),
                         providerId: (taskCodingModelPinned(draft) ? draft.llmCodingProviderId : codingAssignment?.providerId) || "",
                         model: (taskCodingModelPinned(draft) ? draft.llmCodingModel : codingAssignment?.model) || "",
                         assignment: codingAssignment,
-                        onFollow: () => onChange(withCodingSameAsReview(draft, modelCatalog, modelAssignment)),
+                        onFollow: () => onChange(withCodingAssignment(draft)),
                         onPick: (providerId, nextModel) => onChange(withTaskCodingModel(draft, providerId, nextModel)),
                     } : undefined}
                 />

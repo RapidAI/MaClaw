@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { defaultTaskDraft, withMachine, withTaskCodingModel, withTaskModel, withTaskType } from '../taskDraft';
 import {
     assignmentForTaskType,
-    codingMenuFollowsReview,
+    codingUsesAssignment,
     effectiveCodingAssignment,
     codingChipSuffix,
     newTaskModelChipValue,
-    withCodingSameAsReview,
+    withCodingAssignment,
     taskModelCatalogFromPanel,
     listedModelsWithCurrent,
     taskModelPairEqual,
@@ -104,29 +104,32 @@ describe('taskModelChoice', () => {
         }).codingImplement).toBeNull();
 
         const codingDraft = withTaskType(defaultTaskDraft(), 'coding');
-        expect(codingMenuFollowsReview(codingDraft, catalog, catalog.coding)).toBe(false);
-        const followed = newTaskModelChipValue(codingDraft, catalog.providers, catalog.coding, effectiveCodingAssignment(codingDraft, catalog));
+        // 使用模型分配 is checked while the coding pin is empty, whatever the
+        // review slot does.
+        expect(codingUsesAssignment(codingDraft)).toBe(true);
+        expect(codingUsesAssignment(withTaskCodingModel(codingDraft, 'local', 'other-coder'))).toBe(false);
+        // The coding base ignores the review pin: upgrading review cannot
+        // drag the coding model.
+        expect(effectiveCodingAssignment(catalog)).toEqual({
+            providerId: 'devin',
+            providerName: 'Devin',
+            model: 'coder-model',
+        });
+        const followed = newTaskModelChipValue(codingDraft, catalog.providers, catalog.coding, effectiveCodingAssignment(catalog));
         expect(followed).toEqual({
             text: 'Local · review-model · Devin · coder-model',
             pinned: false,
             remote: false,
         });
-        expect(withCodingSameAsReview(codingDraft, catalog, catalog.coding)).toEqual(
-            withTaskCodingModel(codingDraft, 'local', 'review-model'),
-        );
-        const aligned = {
-            ...catalog,
-            codingImplement: { providerId: 'local', providerName: 'Local', model: 'review-model' },
-        };
-        expect(withCodingSameAsReview(codingDraft, aligned, aligned.coding).llmCodingModel).toBe('');
+        expect(withCodingAssignment(codingDraft)).toEqual(withTaskCodingModel(codingDraft, '', ''));
 
         const samePin = withTaskCodingModel(codingDraft, 'devin', 'coder-model');
-        const collapsed = newTaskModelChipValue(samePin, catalog.providers, catalog.coding, effectiveCodingAssignment(samePin, catalog));
+        const collapsed = newTaskModelChipValue(samePin, catalog.providers, catalog.coding, effectiveCodingAssignment(catalog));
         expect(collapsed.pinned).toBe(true);
         expect(collapsed.text).toBe('Local · review-model · Devin · coder-model');
 
         const distinct = withTaskCodingModel(codingDraft, 'local', 'other-coder');
-        const both = newTaskModelChipValue(distinct, catalog.providers, catalog.coding, effectiveCodingAssignment(distinct, catalog));
+        const both = newTaskModelChipValue(distinct, catalog.providers, catalog.coding, effectiveCodingAssignment(catalog));
         expect(both.pinned).toBe(true);
         expect(both.text).toBe('Local · review-model · other-coder');
         expect(codingChipSuffix('devin', '', 'coder-model', 'local')).toBe('devin · coder-model');

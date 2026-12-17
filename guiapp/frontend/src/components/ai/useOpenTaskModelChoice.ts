@@ -250,6 +250,10 @@ export function useOpenTaskModelChoice(args: {
         if (codingProvider?.isHubService) return listedModelsWithCurrent(hubOfficialModelAliases(), codingModel);
         return listedModelsWithCurrent(fetched[codingProviderId] || codingProvider?.models || [], codingModel);
     }, [codingModel, codingProvider, codingProviderId, fetched]);
+    // A coding task reports codingFollows even with no coding pin (the empty
+    // base), so this also covers a fresh coding task.
+    const isCodingTask = !!choice
+        && (choice.codingFollows || !!String(choice.codingProviderId || "").trim() || !!String(choice.codingModel || "").trim());
 
     const writeRef = useRef<{ path: string; providerId: string; model: string; role: "review" | "coding" } | null>(null);
     const writingRef = useRef(false);
@@ -339,34 +343,35 @@ export function useOpenTaskModelChoice(args: {
             }
             if (!saved) return;
             if (wroteRole === "coding") {
-                showToast?.(saved.codingFollows
+                // A cleared coding pin and an empty write mean the same thing:
+                // the slot uses the 模型分配's coding model (the base).
+                showToast?.(saved.codingFollows || wroteEmpty
                     ? localizeText(
                         lang,
-                        "Coding matches review again. The next send uses it.",
-                        "编码已改回与审查相同，下次发送时生效。",
-                        "編碼已改回與審查相同，下次發送時生效。",
+                        "Coding follows the assigned coding model again. The next send uses it.",
+                        "编码已改回模型分配里的编码模型，下次发送时生效。",
+                        "編碼已改回模型分配裡的編碼模型，下次發送時生效。",
                     )
-                    : wroteEmpty
-                        ? localizeText(
-                            lang,
-                            "Coding follows the assigned coding model again. The next send uses it.",
-                            "编码已改回模型分配里的编码模型，下次发送时生效。",
-                            "編碼已改回模型分配裡的編碼模型，下次發送時生效。",
-                        )
-                        : localizeText(
-                            lang,
-                            "Saved this task's coding model. The next send uses it.",
-                            "已记住这个任务的编码模型，下次发送时生效。",
-                            "已記住這個任務的編碼模型，下次發送時生效。",
-                        ));
+                    : localizeText(
+                        lang,
+                        "Saved this task's coding model. The next send uses it.",
+                        "已记住这个任务的编码模型，下次发送时生效。",
+                        "已記住這個任務的編碼模型，下次發送時生效。",
+                    ));
                 return;
             }
             showToast?.(saved.follows
                 ? localizeText(
                     lang,
-                    "This task follows model assignment again. The next send uses it.",
-                    "这个任务已改回跟随模型分配，下次发送时生效。",
-                    "這個任務已改回跟隨模型分配，下次發送時生效。",
+                    isCodingTask
+                        ? "Review matches the coding model again. The next send uses it."
+                        : "This task follows model assignment again. The next send uses it.",
+                    isCodingTask
+                        ? "审查已改回与编码相同，下次发送时生效。"
+                        : "这个任务已改回跟随模型分配，下次发送时生效。",
+                    isCodingTask
+                        ? "審查已改回與編碼相同，下次發送時生效。"
+                        : "這個任務已改回跟隨模型分配，下次發送時生效。",
                 )
                 : localizeText(
                     lang,
@@ -383,7 +388,7 @@ export function useOpenTaskModelChoice(args: {
             }
             if (!writingRef.current && !writeRef.current) releaseWriteWaiters();
         }
-    }, [lang, releaseWriteWaiters, reload, showToast]);
+    }, [isCodingTask, lang, releaseWriteWaiters, reload, showToast]);
 
     const fetchModels = useCallback(async (nextProviderId: string) => {
         const id = String(nextProviderId || "").trim();
@@ -483,24 +488,11 @@ export function useOpenTaskModelChoice(args: {
 
     const onCodingFollow = useCallback(() => {
         if (!path) return;
-        // The row names the review pair. Writing that pair lets the backend
-        // keep an empty pin when clearing already lands there, and store the
-        // review pair when the assigned coding model is different.
-        const reviewId = String(providerId || "").trim();
-        const reviewModel = String(model || "").trim();
-        const effectiveId = String(choice?.codingProviderId || reviewId).trim();
-        const effectiveModel = String(choice?.codingModel || reviewModel).trim();
-        const alreadyOnReview = !codingOverride
-            && !!choice?.codingFollows
-            && taskModelPairEqual(reviewId, reviewModel, effectiveId, effectiveModel);
-        if (!reviewId || !reviewModel || alreadyOnReview) {
-            clearCodingPin();
-            return;
-        }
-        pendingCodingPinRef.current = null;
-        pinCodingOverride({ providerId: reviewId, model: reviewModel });
-        void remember(path, reviewId, reviewModel, "coding");
-    }, [choice?.codingFollows, choice?.codingModel, choice?.codingProviderId, clearCodingPin, codingOverride, model, path, pinCodingOverride, providerId, remember]);
+        // The coding level's follow row is 使用模型分配: clear the coding pin
+        // so the slot uses the 模型分配's coding model. Coding is the base —
+        // there is no "same as review" pin to write anymore.
+        clearCodingPin();
+    }, [clearCodingPin]);
 
     const storeCoding = useCallback((nextProviderId: string, nextModel: string) => {
         if (!path) return;
@@ -588,7 +580,7 @@ export function useOpenTaskModelChoice(args: {
             ? (pair || localizeText(lang, "Model assignment", "模型分配", "模型分配"))
             : `${localizeText(lang, "This task", "本任务", "本任務")}${pair ? ` · ${pair}` : ""}`;
     const codingVisible = settled && (!!codingOverride || !!choice?.codingFollows || !!choice?.codingProviderId || !!choice?.codingModel);
-    const codingDiffers = !!codingModel && !codingFollows && !taskModelPairEqual(codingProviderId, codingModel, providerId, model);
+    const codingDiffers = !!codingModel && !taskModelPairEqual(codingProviderId, codingModel, providerId, model);
     // The advisor runs on the review slot. A coding pair that equals the
     // review pair means the advisor answers with the very model this turn
     // already uses, so it cannot add an independent view.
@@ -600,8 +592,10 @@ export function useOpenTaskModelChoice(args: {
     // taskModelPairIdentical folds case for the same reason the backend does
     // and applies NO capability-band tolerance: two models of one family are
     // two models, not one model.
-    const codingSameAsReview = codingFollows
-        || taskModelSamePair(codingProvider?.url, codingProviderId, codingModel, currentProvider?.url, providerId, model);
+    // codingFollows (empty coding pin) no longer implies sameness: under the
+    // coding-as-base direction an empty coding pin uses the 模型分配's coding
+    // model, which can differ from an upgraded review.
+    const codingSameAsReview = taskModelSamePair(codingProvider?.url, codingProviderId, codingModel, currentProvider?.url, providerId, model);
     const codingSuffix = codingChipSuffix(
         codingProviderId,
         presetProviderDisplayName(lang, codingProvider?.name || choice?.codingProviderName || ""),
