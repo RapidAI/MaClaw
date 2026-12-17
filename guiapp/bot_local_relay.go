@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/brand"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 	"github.com/RapidAI/CodeClaw/corelib/maclawpath"
 	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
@@ -667,22 +668,23 @@ func (a *App) askLocalRelay(ctx context.Context, p localrelay.Prompt) localrelay
 }
 
 func localRelayPromptLine(p localrelay.Prompt) string {
+	ask := "请在 " + brand.Current().DisplayName + " 窗口里允许或拒绝。"
 	switch p.Kind {
 	case "acp":
 		if strings.TrimSpace(p.Target) != "" {
-			return "使用本机的" + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
+			return "使用本机的" + p.Target + "，" + ask
 		}
-		return "使用本机的本地 ACP（编程工具），请在 MaClaw 窗口里允许或拒绝。"
+		return "使用本机的本地 ACP（编程工具），" + ask
 	case "network":
-		return "连接 " + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
+		return "连接 " + p.Target + "，" + ask
 	case "write":
-		return "保存文件到 " + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
+		return "保存文件到 " + p.Target + "，" + ask
 	case "list":
-		return "查看文件夹 " + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
+		return "查看文件夹 " + p.Target + "，" + ask
 	case "mcp":
-		return "使用本机 MCP 服务 " + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
+		return "使用本机 MCP 服务 " + p.Target + "，" + ask
 	}
-	return "读取 " + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
+	return "读取 " + p.Target + "，" + ask
 }
 
 // AnswerBotLocalAccessPrompt answers one question: deny, once, or always.

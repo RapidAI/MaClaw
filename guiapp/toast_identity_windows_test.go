@@ -56,13 +56,18 @@ func TestEnsureToastAppIdentityWritesShortcutWithAUMID(t *testing.T) {
 	}
 
 	// An AUMID pointing at another exe is stale (an upgrade moved the app) and
-	// must be refreshed in place.
-	if !ensureToastAppIdentityAt([]string{lnkPath}, exePath+".x", appID) {
+	// must be refreshed in place. The replacement target is a real file:
+	// SetPath may reject paths that do not exist.
+	nextExe := filepath.Join(dir, "next.exe")
+	if err := os.WriteFile(nextExe, []byte{0x4D, 0x5A}, 0o644); err != nil { // "MZ"
+		t.Fatalf("seed next exe: %v", err)
+	}
+	if !ensureToastAppIdentityAt([]string{lnkPath}, nextExe, appID) {
 		t.Fatalf("refresh run failed")
 	}
 	target, _ = readToastShortcutIdentity(lnkPath)
-	if target != exePath+".x" {
-		t.Fatalf("target after refresh = %q, want %q", target, exePath+".x")
+	if target != nextExe {
+		t.Fatalf("target after refresh = %q, want %q", target, nextExe)
 	}
 }
 

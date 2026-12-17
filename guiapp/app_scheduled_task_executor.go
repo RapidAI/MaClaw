@@ -287,19 +287,22 @@ func showScheduledTaskCompletionNotification(taskName, resultText, respError str
 	if FlashAndBeep != nil {
 		FlashAndBeep()
 	}
-		notifTitle := "定时任务完成"
-		// Soft delivery warnings keep task success; prefer that title over "失败".
-		if scheduler.HasDeliveryWarning(resultText) && runErr == nil {
-			notifTitle = "定时任务完成（投递有警告）"
-		} else if hasError || runErr != nil {
+	notifTitle := "定时任务完成"
+	notifIcon := uint32(1) // info
+	// Soft delivery warnings keep task success; prefer that title over "失败".
+	if scheduler.HasDeliveryWarning(resultText) && runErr == nil {
+		notifTitle = "定时任务完成（投递有警告）"
+		notifIcon = 2 // warning
+	} else if hasError || runErr != nil {
 		notifTitle = "定时任务失败"
+		notifIcon = 3 // error, same as the 任务异常 balloon
 	}
 	if ShowNotification != nil {
 		// Keep a soft delivery warning inside the balloon, after the plain summary.
 		ShowNotification(
 			notifTitle,
 			trayNotifyBody(taskName, notifSummary),
-			1,
+			notifIcon,
 		)
 	}
 }

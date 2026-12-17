@@ -266,6 +266,15 @@
   destroy the target. go-ole's `CreateInstance` pins `CLSCTX_SERVER`
   (out-of-proc proxy, garbage HRESULTs on raw vtable calls); always
   `CoCreateInstance` with `CLSCTX_INPROC_SERVER` for ShellLink.
+  `ensureToastAppIdentityAt` never trusts its own save either: every rewrite
+  keeps the original bytes and restores them when the post-write readback
+  fails, saves into a sibling `.maclaw-tmp` file renamed over the target (a
+  process exit mid-write truncates the temp file, not the user's shortcut),
+  and the create path only runs when the per-user .lnk is absent or ≤256
+  bytes — a present-but-unreadable shortcut must not be replaced through the
+  create backdoor. The helper runs on its own `LockOSThread` goroutine (COM
+  STA is per-thread), so a hung ShellLink call delays the toast name, never
+  the tray start.
 
 - **Repo-wide static guards (`write_path_policy_test.go` and any new guard that
   walks `repoRoot`) must skip dot-prefixed directories.** The repo root is

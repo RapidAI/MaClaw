@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/acpagent"
+	"github.com/RapidAI/CodeClaw/corelib/brand"
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 )
 
@@ -146,7 +147,7 @@ func (a *App) askLocalACPPermission(ctx context.Context, p LocalACPPermissionPro
 		if target := strings.TrimSpace(p.TargetName); target != "" {
 			body = "[" + target + "] " + body
 		}
-		ShowNotification(title, trayBalloonBody(body+"，请在 MaClaw 窗口里允许或拒绝。"), 2)
+		ShowNotification(title, trayBalloonBody(body+"，请在 "+brand.Current().DisplayName+" 窗口里允许或拒绝。"), 2)
 	}
 	select {
 	case d := <-ch:

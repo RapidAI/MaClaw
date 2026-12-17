@@ -31,8 +31,13 @@ func startSystray(app *App) {
 			systray.SetAppUserModelID(aumid)
 			// The toast attribution shows the product name only when a Start
 			// Menu shortcut carries the AUMID property; otherwise the shell
-			// falls back to the exe file name.
-			ensureToastAppIdentity(aumid, brand.Current().DisplayName)
+			// falls back to the exe file name. Runs on its own locked thread:
+			// COM STA is per-thread, and a hardening product that makes a
+			// ShellLink call hang must delay the tray, not the whole tray start.
+			go func() {
+				stdruntime.LockOSThread()
+				ensureToastAppIdentity(aumid, brand.Current().DisplayName)
+			}()
 
 			systray.Run(func() {
 				// Shell_NotifyIcon(NIM_DELETE) runs on the exit goroutine, in the

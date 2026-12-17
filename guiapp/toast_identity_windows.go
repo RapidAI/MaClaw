@@ -48,7 +48,7 @@ func ensureToastAppIdentity(appID, displayName string) {
 	lnkName := name + ".lnk"
 	programs := []string{
 		filepath.Join(os.Getenv("ProgramData"), `Microsoft\Windows\Start Menu\Programs`), // installer (all users)
-		filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Start Menu\Programs`),    // per user
+		filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Start Menu\Programs`),     // per user
 	}
 	candidates := make([]string, 0, len(programs))
 	for _, dir := range programs {
@@ -74,12 +74,20 @@ const (
 	persistFileLoad = 4
 	persistFileSave = 6
 
-	shellLinkGetPath         = 9
-	shellLinkSetIconLocation = 23
-	shellLinkSetPath         = 26
+	shellLinkGetPath             = 9
+	shellLinkSetWorkingDirectory = 15
+	shellLinkSetIconLocation     = 23
+	shellLinkSetPath             = 26
 )
 
 const vtLPWSTR = 31
+
+// toastShortcutMinRealBytes is the smallest .lnk that plausibly carries a
+// real shortcut: header plus terminal block alone is 80 bytes, and anything
+// with a target or an AUMID block lands well above this. A file above the
+// threshold whose shell reads come back empty is treated as unreadable
+// (hardening/sandbox), not as target-less.
+const toastShortcutMinRealBytes = 256
 
 const (
 	clsctxInProcServer = 1
@@ -230,7 +238,11 @@ func (s *shellLinkSession) appID() string {
 
 // matches reports whether the loaded shortcut already carries exePath + appID.
 func (s *shellLinkSession) matches(exePath, appID string) bool {
-	return strings.EqualFold(filepath.Clean(s.target()), filepath.Clean(exePath)) && s.appID() == appID
+	return matchesValues(s.target(), s.appID(), exePath, appID)
+}
+
+func matchesValues(target, gotAppID, exePath, wantAppID string) bool {
+	return strings.EqualFold(filepath.Clean(target), filepath.Clean(exePath)) && gotAppID == wantAppID
 }
 
 // rewrite sets target, icon and AUMID on the link object and saves it to
@@ -244,9 +256,13 @@ func (s *shellLinkSession) rewrite(lnkPath, exePath, appID string) bool {
 	if int32(s.link.call(shellLinkSetPath, uintptr(unsafe.Pointer(exePtr)))) < 0 {
 		return false
 	}
-	if int32(s.link.call(shellLinkSetIconLocation, uintptr(unsafe.Pointer(exePtr)), 0)) < 0 {
-		return false
+	// Launches should start in the exe's directory: a shortcut without a
+	// working directory inherits the Start Menu folder it lives in. Icon and
+	// working directory are best-effort; only the target gates the rewrite.
+	if dirPtr, err := windows.UTF16PtrFromString(filepath.Dir(exePath)); err == nil {
+		s.link.call(shellLinkSetWorkingDirectory, uintptr(unsafe.Pointer(dirPtr)))
 	}
+	s.link.call(shellLinkSetIconLocation, uintptr(unsafe.Pointer(exePtr)), 0)
 	idPtr, err := windows.UTF16PtrFromString(appID)
 	if err != nil {
 		return false
@@ -260,11 +276,23 @@ func (s *shellLinkSession) rewrite(lnkPath, exePath, appID string) bool {
 	if int32(s.propStore.call(propStoreCommit)) < 0 {
 		return false
 	}
-	lnkPtr, err := windows.UTF16PtrFromString(lnkPath)
+	// Save to a sibling temp file and rename over the target: a process exit
+	// mid-save then truncates the temp file, never the user's shortcut.
+	tmpPath := lnkPath + ".maclaw-tmp"
+	os.Remove(tmpPath) // clear a crash leftover from an earlier cycle
+	tmpPtr, err := windows.UTF16PtrFromString(tmpPath)
 	if err != nil {
 		return false
 	}
-	return int32(s.persistFile.call(persistFileSave, uintptr(unsafe.Pointer(lnkPtr)), 1)) >= 0
+	if int32(s.persistFile.call(persistFileSave, uintptr(unsafe.Pointer(tmpPtr)), 1)) < 0 {
+		os.Remove(tmpPath)
+		return false
+	}
+	if renameErr := os.Rename(tmpPath, lnkPath); renameErr != nil {
+		os.Remove(tmpPath)
+		return false
+	}
+	return true
 }
 
 // ensureToastAppIdentityAt patches the first candidate shortcut it can read
@@ -309,28 +337,55 @@ func ensureToastAppIdentityAt(candidates []string, exePath, appID string) bool {
 			continue
 		}
 		target := s.target()
-		if target == "" && info.Size() > 256 {
+		if target == "" && info.Size() > toastShortcutMinRealBytes {
 			// The file has real content but the shell gave us nothing back:
 			// shell-link reads are neutered here (hardening/sandbox). Do not
 			// overwrite what we cannot read.
 			log.Printf("[tray] toast identity: cannot read %s; leaving it untouched", lnkPath)
 			continue
 		}
-		if s.matches(exePath, appID) {
+		if matchesValues(target, s.appID(), exePath, appID) {
 			return true // already carries the identity; do not touch the file
 		}
-		if s.rewrite(lnkPath, exePath, appID) && s.verify(lnkPath, exePath, appID) {
+		// Keep the original bytes: a rewrite whose verification fails gets
+		// rolled back instead of leaving half-written shortcut content. The
+		// rollback only runs when the rewrite actually saved — a rewrite that
+		// fails before Save leaves the file untouched.
+		backup, backupErr := os.ReadFile(lnkPath)
+		saved := s.rewrite(lnkPath, exePath, appID)
+		if saved && s.verify(lnkPath, exePath, appID) {
 			log.Printf("[tray] toast identity refreshed: %s", lnkPath)
 			return true
+		}
+		if saved && backupErr == nil && backup != nil {
+			if restoreErr := os.WriteFile(lnkPath, backup, info.Mode()); restoreErr != nil {
+				log.Printf("[tray] toast identity: rollback of %s failed: %v", lnkPath, restoreErr)
+			}
 		}
 		log.Printf("[tray] toast identity: cannot update %s", lnkPath)
 	}
 
 	// Nothing patched: create the per-user shortcut on a FRESH object — the
 	// loop above may have left a loaded candidate's state on the session.
+	// Only when the file does not exist (or holds no real content): a present
+	// but unreadable shortcut was skipped by the guard above and must not be
+	// replaced through this backdoor either.
 	perUser := candidates[len(candidates)-1]
 	if perUser == "" {
 		return false
+	}
+	perUserPreExisted := false
+	var perUserMode os.FileMode
+	var perUserBackup []byte
+	if info, err := os.Stat(perUser); err == nil {
+		perUserPreExisted = true
+		perUserMode = info.Mode()
+		if info.Size() > toastShortcutMinRealBytes {
+			return false
+		}
+		if perUserBackup, err = os.ReadFile(perUser); err != nil {
+			perUserBackup = nil
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(perUser), 0o755); err != nil {
 		log.Printf("[tray] toast identity: %v", err)
@@ -345,6 +400,17 @@ func ensureToastAppIdentityAt(candidates []string, exePath, appID string) bool {
 	if fresh.rewrite(perUser, exePath, appID) && fresh.verify(perUser, exePath, appID) {
 		log.Printf("[tray] toast identity created: %s", perUser)
 		return true
+	}
+	// Roll back what this run touched: restore a pre-existing file's bytes,
+	// remove a stub this run created. Never leave half-written content.
+	if perUserPreExisted {
+		if perUserBackup != nil {
+			if restoreErr := os.WriteFile(perUser, perUserBackup, perUserMode); restoreErr != nil {
+				log.Printf("[tray] toast identity: rollback of %s failed: %v", perUser, restoreErr)
+			}
+		}
+	} else if removeErr := os.Remove(perUser); removeErr != nil && !os.IsNotExist(removeErr) {
+		log.Printf("[tray] toast identity: cleanup of %s failed: %v", perUser, removeErr)
 	}
 	log.Printf("[tray] toast identity unavailable; toasts keep the exe-name attribution")
 	return false
