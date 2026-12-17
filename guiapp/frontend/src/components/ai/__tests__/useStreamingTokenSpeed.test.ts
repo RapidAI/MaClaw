@@ -59,7 +59,9 @@ describe("useStreamingTokenSpeed", () => {
         act(() => { vi.advanceTimersByTime(1000); });
         emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, text: CJK_DELTA });
         act(() => { vi.advanceTimersByTime(500); });
-        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBe(CJK_TOKENS);
+        const reading = result.current.speedBySession["desktop-user:D:/repo"];
+        expect(reading?.tps).toBe(CJK_TOKENS);
+        expect(reading?.live).toBe(true);
     });
 
     it("accepts coalesced delta lists like the transcript does", () => {
@@ -70,7 +72,7 @@ describe("useStreamingTokenSpeed", () => {
         act(() => { vi.advanceTimersByTime(1000); });
         emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, deltas: [CJK_DELTA, CJK_DELTA] });
         act(() => { vi.advanceTimersByTime(500); });
-        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBe(estimateStreamedTokens(CJK_DELTA + CJK_DELTA));
+        expect(result.current.speedBySession["desktop-user:D:/repo"]?.tps).toBe(estimateStreamedTokens(CJK_DELTA + CJK_DELTA));
     });
 
     it("maps an unkeyed event onto the local desktop session", () => {
@@ -79,20 +81,36 @@ describe("useStreamingTokenSpeed", () => {
         act(() => { vi.advanceTimersByTime(1000); });
         emitTokenEvent({ request_id: "r1", sequence: 2, text: CJK_DELTA });
         act(() => { vi.advanceTimersByTime(500); });
-        expect(result.current.speedBySession["desktop-user"]).toBe(CJK_TOKENS);
+        expect(result.current.speedBySession["desktop-user"]?.tps).toBe(CJK_TOKENS);
     });
 
-    it("hides the readout once the stream goes quiet", () => {
+    it("holds the last measured rate dimmed while the model pauses", () => {
         const { result } = renderHook(() => useStreamingTokenSpeed());
         emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 1, text: CJK_DELTA });
         act(() => { vi.advanceTimersByTime(1000); });
         emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, text: CJK_DELTA });
         act(() => { vi.advanceTimersByTime(500); });
-        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBe(CJK_TOKENS);
-        // Stream settles: past the freshness window the speed is no longer a
-        // current fact, so the meter must drop the segment.
+        expect(result.current.speedBySession["desktop-user:D:/repo"]).toEqual({ tps: CJK_TOKENS, live: true });
+        // The model turns to a tool call: past the freshness window the rate
+        // is no longer a current fact, so it is held dimmed instead of
+        // hiding — coding turns spend most wall time inside tool calls.
         act(() => { vi.advanceTimersByTime(5500); });
-        expect(result.current.speedBySession["desktop-user:D:/repo"] || 0).toBe(0);
+        expect(result.current.speedBySession["desktop-user:D:/repo"]).toEqual({ tps: CJK_TOKENS, live: false });
+        // A long execution past the hold window drops the segment entirely.
+        act(() => { vi.advanceTimersByTime(90_000); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBeUndefined();
+    });
+
+    it("resumes live once tokens flow again after a hold", () => {
+        const { result } = renderHook(() => useStreamingTokenSpeed());
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 1, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(1000); });
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(6000); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"]?.live).toBe(false);
+        emitTokenEvent({ request_id: "r2", session_key: "desktop-user:D:/repo", sequence: 1, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"]?.live).toBe(true);
     });
 
     it("does not double-count replayed sequences of the same round", () => {
@@ -103,7 +121,8 @@ describe("useStreamingTokenSpeed", () => {
         emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 3, text: CJK_DELTA });
         emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, text: CJK_DELTA });
         act(() => { vi.advanceTimersByTime(500); });
-        expect(result.current.speedBySession["desktop-user:D:/repo"] || 0).toBe(0);
+        // No rate was ever measured, so nothing is published or held.
+        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBeUndefined();
     });
 
     it("restarts the sequence per round and resumes the rate", () => {
@@ -113,7 +132,7 @@ describe("useStreamingTokenSpeed", () => {
         // A later model round restarts its counter at 1; that is new text.
         emitTokenEvent({ request_id: "r2", session_key: "desktop-user:D:/repo", sequence: 1, text: CJK_DELTA });
         act(() => { vi.advanceTimersByTime(500); });
-        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBe(CJK_TOKENS);
+        expect(result.current.speedBySession["desktop-user:D:/repo"]?.tps).toBe(CJK_TOKENS);
     });
 
     it("keeps concurrent sessions separate", () => {
@@ -124,8 +143,8 @@ describe("useStreamingTokenSpeed", () => {
         emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, text: CJK_DELTA });
         emitTokenEvent({ request_id: "r9", session_key: "desktop-user:D:/other", sequence: 2, text: "abcdefgh" });
         act(() => { vi.advanceTimersByTime(500); });
-        expect(result.current.speedBySession["desktop-user:D:/repo"]).toBe(CJK_TOKENS);
-        expect(result.current.speedBySession["desktop-user:D:/other"]).toBe(2); // ceil(8/4) per second
+        expect(result.current.speedBySession["desktop-user:D:/repo"]?.tps).toBe(CJK_TOKENS);
+        expect(result.current.speedBySession["desktop-user:D:/other"]?.tps).toBe(2); // ceil(8/4) per second
     });
 
     it("ignores malformed payloads and empty deltas", () => {

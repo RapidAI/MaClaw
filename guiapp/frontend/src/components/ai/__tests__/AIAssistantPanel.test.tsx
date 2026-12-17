@@ -469,6 +469,72 @@ describe('AIAssistantPanel property tests', () => {
         });
     });
 
+    it('shows the live TPS readout while a round streams tokens', async () => {
+        renderPanel({
+            lang: 'zh-Hans',
+            state: {
+                ...defaultPanelProps().state,
+                messages: [makeMsg({ id: 'tps-user', role: 'user', content: 'inspect speed' })],
+            },
+        });
+        const usageHandler = runtimeEventsOnMock.mock.calls
+            .filter(([eventName]) => eventName === 'ai-assistant-context-usage').at(-1)?.[1] as ((payload: string) => void) | undefined;
+        expect(usageHandler).toBeTruthy();
+        act(() => {
+            usageHandler?.(JSON.stringify({
+                session_key: 'desktop-user',
+                context_used_tokens: 24000,
+                context_max_tokens: 204800,
+            }));
+        });
+        // Mid-suite the panel can still be settling onto the transcript view;
+        // the meter render is the gate for everything asserted below.
+        await waitFor(() => expect(screen.getByTestId('context-window-meter')).toBeTruthy());
+        const tokenHandler = runtimeEventsOnMock.mock.calls
+            .filter(([eventName]) => eventName === 'ai-assistant-token').at(-1)?.[1] as ((payload: string) => void) | undefined;
+        expect(tokenHandler).toBeTruthy();
+        // Two coalesced batches ~1.1s apart: the rate needs a ≥1s sample span.
+        act(() => {
+            tokenHandler?.(JSON.stringify({ request_id: 'tps-r1', session_key: 'desktop-user', sequence: 1, text: '你好世界早上好。' }));
+        });
+        await act(async () => {
+            await new Promise(resolve => setTimeout(resolve, 1100));
+            tokenHandler?.(JSON.stringify({ request_id: 'tps-r1', session_key: 'desktop-user', sequence: 2, text: '你好世界早上好。' }));
+        });
+        // The tracker publishes on a 500ms cadence.
+        await waitFor(() => {
+            expect(screen.getByTestId('context-window-meter-tps').textContent).toContain('token/秒');
+        }, { timeout: 2500 });
+    });
+
+    it('routes the TPS readout by the task-tab session key, separators included', async () => {
+        const taskSession = 'desktop-user:D:\\workprj\\aicoder\\.maclaw-task-tps';
+        renderPanel({
+            lang: 'zh-Hans',
+            state: {
+                ...defaultPanelProps().state,
+                messages: [makeMsg({ id: 'tps-task-user', role: 'user', content: 'inspect task speed' })],
+            },
+        });
+        const usageHandler = runtimeEventsOnMock.mock.calls
+            .filter(([eventName]) => eventName === 'ai-assistant-context-usage').at(-1)?.[1] as ((payload: string) => void) | undefined;
+        act(() => {
+            usageHandler?.(JSON.stringify({ session_key: taskSession, context_used_tokens: 9000, context_max_tokens: 102400 }));
+        });
+        const tokenHandler = runtimeEventsOnMock.mock.calls
+            .filter(([eventName]) => eventName === 'ai-assistant-token').at(-1)?.[1] as ((payload: string) => void) | undefined;
+        act(() => {
+            tokenHandler?.(JSON.stringify({ request_id: 'tps-r2', session_key: taskSession, sequence: 1, text: '你好世界早上好。' }));
+        });
+        await act(async () => {
+            await new Promise(resolve => setTimeout(resolve, 1100));
+            tokenHandler?.(JSON.stringify({ request_id: 'tps-r2', session_key: taskSession, sequence: 2, text: '你好世界早上好。' }));
+        });
+        // The default render has no task tab open, so nothing may paint: the
+        // readout is keyed to the active session, not the global stream.
+        expect(screen.queryByTestId('context-window-meter')).toBeNull();
+    });
+
     afterEach(() => {
         vi.mocked(PreviewTaskResultFile).mockClear();
         cleanup();

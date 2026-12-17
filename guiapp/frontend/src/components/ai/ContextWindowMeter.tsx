@@ -132,6 +132,11 @@ const meterLiveDotStyle: React.CSSProperties = {
     flexShrink: 0,
 };
 
+const meterHeldDotStyle: React.CSSProperties = {
+    ...meterLiveDotStyle,
+    background: "color-mix(in srgb, currentColor 55%, transparent)",
+};
+
 // Capacity-card rows share one style so buckets, cache rate, and the live
 // speed line read as one table.
 const cardRowStyle: React.CSSProperties = {
@@ -166,6 +171,7 @@ function ContextWindowMeterImpl({
     breakdown,
     cacheHitRate = 0,
     tokensPerSecond = 0,
+    tpsLive = true,
 }: {
     lang: string;
     usedTokens: number;
@@ -176,6 +182,8 @@ function ContextWindowMeterImpl({
     cacheHitRate?: number;
     /** Live model-output speed for this session; 0 renders no speed segment. */
     tokensPerSecond?: number;
+    /** False while the rate is held between model rounds — the chip dims and the dot stops pulsing. */
+    tpsLive?: boolean;
 }): React.ReactElement | null {
     // Hooks first: the meter flips between maxTokens>0 and 0 across session
     // switches, and a conditional early return above these would change the
@@ -230,13 +238,22 @@ function ContextWindowMeterImpl({
 
     // Live generation speed: a pulse dot carries the "currently streaming"
     // state; the hairline divider separates it from the static context
-    // figures so the eye reads capacity first, speed second.
+    // figures so the eye reads capacity first, speed second. A held rate
+    // (model inside a tool call) dims and keeps the last figure on screen —
+    // hiding it outright made the readout invisible on tool-heavy turns.
     const tpsUnit = localizeText(lang, "token/s", "token/秒", "token/秒");
     const tpsSegment = tokensPerSecond > 0 ? (
         <>
             <span aria-hidden="true" style={meterClusterDividerStyle} />
-            <span data-testid="context-window-meter-tps" style={meterTpsChipStyle}>
-                <span aria-hidden="true" className="context-meter-live-dot" style={meterLiveDotStyle} />
+            <span
+                data-testid="context-window-meter-tps"
+                style={{ ...meterTpsChipStyle, opacity: tpsLive ? 1 : 0.62 }}
+            >
+                <span
+                    aria-hidden="true"
+                    className={tpsLive ? "context-meter-live-dot" : undefined}
+                    style={tpsLive ? meterLiveDotStyle : meterHeldDotStyle}
+                />
                 <span>{formatTokensPerSecond(tokensPerSecond)} {tpsUnit}</span>
             </span>
         </>
@@ -393,9 +410,13 @@ function ContextWindowMeterImpl({
                             {tokensPerSecond > 0 && (
                                 <div
                                     data-testid="context-capacity-card-tps"
-                                    style={cardRowStyle}
+                                    style={{ ...cardRowStyle, opacity: tpsLive ? 1 : 0.62 }}
                                 >
-                                    <span aria-hidden="true" className="context-meter-live-dot" style={meterLiveDotStyle} />
+                                    <span
+                                        aria-hidden="true"
+                                        className={tpsLive ? "context-meter-live-dot" : undefined}
+                                        style={tpsLive ? meterLiveDotStyle : meterHeldDotStyle}
+                                    />
                                     <span style={cardRowLabelStyle}>{speedLabel}</span>
                                     <span style={cardRowStrongStyle}>{formatTokensPerSecond(tokensPerSecond)} {tpsUnit}</span>
                                 </div>

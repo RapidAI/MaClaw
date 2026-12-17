@@ -43,6 +43,8 @@ root.render(
                 <ContextWindowMeter lang="zh-Hans" usedTokens={27500} maxTokens={320000} mutedColor={mutedColor} />
                 <span className="cmp-label">流式生成：TPS 读数 + 脉冲点</span>
                 <ContextWindowMeter lang="zh-Hans" usedTokens={27500} maxTokens={320000} mutedColor={mutedColor} tokensPerSecond={42.4} />
+                <span className="cmp-label">工具执行中：速度保持但变暗（圆点停跳）</span>
+                <ContextWindowMeter lang="zh-Hans" usedTokens={27500} maxTokens={320000} mutedColor={mutedColor} tokensPerSecond={42.4} tpsLive={false} />
                 <span className="cmp-label">慢模型：一位小数</span>
                 <ContextWindowMeter lang="zh-Hans" usedTokens={27500} maxTokens={320000} mutedColor={mutedColor} tokensPerSecond={3.5} />
                 <span className="cmp-label">待发送估算（≈ 标记）</span>

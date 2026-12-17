@@ -7820,7 +7820,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const contextUsageEstimated = liveContextUsage?.estimated ?? false;
     // The speed tracker maps an unkeyed local event to desktop-user, mirroring
     // the session owner the backend stamps onto the stream.
-    const activeTokensPerSecond = tokenSpeedBySession[normalizeAssistantSessionKey(activeSessionKey) || "desktop-user"] || 0;
+    const activeTokenSpeed = tokenSpeedBySession[normalizeAssistantSessionKey(activeSessionKey) || "desktop-user"];
     return (
         <MarkdownImagePreviewProvider onPreviewImage={previewChatImage}>
         <div data-testid="ai-panel-root" data-ai-view={newTaskHome ? "welcome" : "execution"} data-ai-maximized={maximized ? "true" : undefined} style={containerStyle}>
@@ -8692,7 +8692,8 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                         estimated={contextUsageEstimated}
                         breakdown={liveContextUsage?.breakdown}
                         cacheHitRate={liveContextUsage?.cacheHitRate}
-                        tokensPerSecond={activeTokensPerSecond}
+                        tokensPerSecond={activeTokenSpeed?.tps || 0}
+                        tpsLive={activeTokenSpeed?.live ?? true}
                     />
                 )}
                 {goalChecklistFloatActive ? (

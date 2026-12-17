@@ -890,11 +890,16 @@
 
 - The 上下文 status row (`ContextWindowMeter`) carries two state-bearing
   figures beyond the fill: the percent is a micro-badge that turns
-  warning-tinted at ≥85% together with the bar fill, and the live TPS chip
-  (pulse dot + tokens/s) renders only while that session is actually
-  streaming tokens — it hides ~5s after the last delta (turn settled, or the
-  model is inside a tool call). Hiding is the honest state; do not freeze the
-  last value as if it were current.
+  warning-tinted at ≥85% together with the bar fill, and the TPS chip
+  (dot + tokens/s). While tokens flow (≤5s since the last delta) the dot
+  pulses and the figure is the windowed rate; when the model pauses — inside
+  a tool call, between rounds — the LAST measured rate is HELD dimmed
+  (chip at 62% opacity, static gray dot, `live: false`) for 90s, then the
+  segment drops. Coding turns spend most wall time inside tool calls:
+  hiding outright there made the readout effectively invisible (the
+  operator's first report was 「最新版本，没有 TPS 显示」), and freezing at
+  full brightness would pass a stale figure off as current — the dimmed hold
+  is the honest middle.
 - TPS is a FRONTEND estimate from the `ai-assistant-token` deltas
   (`useStreamingTokenSpeed`), using the same CJK heuristic as
   `corelib.EstimateTextTokens` so the figure agrees with the backend's own
@@ -902,6 +907,9 @@
   which is too late for a live readout. Sequence numbers restart per
   request_id — dedup replays by (request_id, sequence), never by sequence
   alone, and the estimate must skip the leading `\x01` reasoning-lane marker.
+  A burst that starts after a pause RESETS the sample window: otherwise the
+  8s window spanning the pause dilutes the first seconds of the new burst
+  ~4x.
 - The plain (no breakdown) and hotzone (details) branches render the SAME
   segment order: label → value → percent badge → bar → hairline divider →
   TPS chip. The segments are shared locals before the returns precisely so

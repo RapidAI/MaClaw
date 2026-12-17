@@ -12,18 +12,33 @@ import { parseWailsEventObject } from "./codingTaskMode";
  * per ASCII token, ~1.5 chars per CJK token). It is a reference figure, not a
  * billing number, and it counts both thinking and answer tokens — both are
  * real generation.
+ *
+ * Show policy: while tokens flow (≤ SPEED_FRESH_MS since the last delta) the
+ * windowed rate is live. When the model pauses — inside a tool call, between
+ * rounds — the LAST measured rate is held dimmed (live: false) for
+ * SPEED_HOLD_MS, then dropped. Coding turns spend most of their wall time in
+ * tool calls; hiding outright there made the readout effectively invisible.
  */
 
 /** Sliding window the rate is measured over. Long enough to smooth bursty deltas. */
 const SPEED_WINDOW_MS = 8000;
-/** Hide the readout once no token arrived for this long (stream settled / tool running). */
+/** A rate computed over a shorter span than this is not trusted yet. */
+const SPEED_MIN_SPAN_MS = 600;
+/** Tokens newer than this make the readout live. */
 const SPEED_FRESH_MS = 5000;
-/** Minimum sample span before a rate is trusted; a sub-second burst is not a speed. */
-const SPEED_MIN_SPAN_MS = 1000;
+/** The last measured rate is held dimmed for this long after tokens stop. */
+const SPEED_HOLD_MS = 90_000;
 /** Sessions with no token activity for this long drop out of the tracker. */
 const SPEED_TRACKER_TTL_MS = 120_000;
 /** Publish cadence: the panel already re-renders per token flush, so 2Hz is plenty. */
 const SPEED_PUBLISH_INTERVAL_MS = 500;
+
+export type StreamingTokenSpeed = {
+    /** Estimated tokens per second; 0 means nothing measurable yet. */
+    tps: number;
+    /** True while tokens are actually flowing; false while the rate is held. */
+    live: boolean;
+};
 
 type SpeedSample = { at: number; tokens: number };
 
@@ -33,10 +48,12 @@ type SpeedTracker = {
     /** Last accepted sequence per request id; the counter restarts each round. */
     lastSeqByRequest: Map<string, number>;
     lastTokenAt: number;
-    published: number;
+    /** Last rate that was actually measured, for the dimmed hold. */
+    lastMeasured: number;
+    published: StreamingTokenSpeed | null;
 };
 
-const EMPTY_SPEEDS: Record<string, number> = {};
+const EMPTY_SPEEDS: Record<string, StreamingTokenSpeed> = {};
 
 /**
  * CJK-aware token estimate, mirroring corelib.EstimateTextTokens exactly so
@@ -67,7 +84,6 @@ function isCJKCodePoint(code: number): boolean {
 }
 
 function trackerSpeed(tracker: SpeedTracker, now: number): number {
-    if (now - tracker.lastTokenAt > SPEED_FRESH_MS) return 0;
     const samples = tracker.samples;
     // Drop samples that slid out of the window; the oldest remaining one is
     // the span start, so a rate is only computed over tokens still in it.
@@ -84,13 +100,30 @@ function trackerSpeed(tracker: SpeedTracker, now: number): number {
     return (tokens / spanMs) * 1000;
 }
 
+function trackerReading(tracker: SpeedTracker, now: number): StreamingTokenSpeed | null {
+    const age = now - tracker.lastTokenAt;
+    if (age > SPEED_HOLD_MS) return null;
+    if (age <= SPEED_FRESH_MS) {
+        const speed = trackerSpeed(tracker, now);
+        if (speed > 0) return { tps: speed, live: true };
+        // A fresh burst the window cannot measure yet (sub-span) keeps the
+        // last measured rate on screen rather than flickering off.
+        if (tracker.lastMeasured > 0) return { tps: tracker.lastMeasured, live: true };
+        return null;
+    }
+    // Held: the model paused (tool call, between rounds). The figure is the
+    // last measured rate, not a current fact — the meter dims it.
+    if (tracker.lastMeasured > 0) return { tps: tracker.lastMeasured, live: false };
+    return null;
+}
+
 function recordTokenDelta(trackers: Map<string, SpeedTracker>, sessionKey: string, delta: string, requestId: string, sequence: number, now: number): void {
     // estimateStreamedTokens skips the reasoning-lane \x01 marker itself.
     const tokens = estimateStreamedTokens(delta);
     if (tokens <= 0 && delta.length === 0) return;
     let tracker = trackers.get(sessionKey);
     if (!tracker) {
-        tracker = { samples: [], lastSeqByRequest: new Map(), lastTokenAt: 0, published: 0 };
+        tracker = { samples: [], lastSeqByRequest: new Map(), lastTokenAt: 0, lastMeasured: 0, published: null };
         trackers.set(sessionKey, tracker);
     }
     // The sequence counter restarts per round; replayed (lower) sequences on
@@ -98,7 +131,7 @@ function recordTokenDelta(trackers: Map<string, SpeedTracker>, sessionKey: strin
     if (requestId) {
         const lastSeq = tracker.lastSeqByRequest.get(requestId);
         if (sequence > 0 && lastSeq !== undefined && sequence <= lastSeq) return;
-        tracker.lastSeqByRequest.set(requestId, sequence);
+        if (sequence > 0) tracker.lastSeqByRequest.set(requestId, sequence);
         if (tracker.lastSeqByRequest.size > 8) {
             // Keep the map bounded: rounds older than the newest few cannot replay.
             for (const key of tracker.lastSeqByRequest.keys()) {
@@ -108,15 +141,25 @@ function recordTokenDelta(trackers: Map<string, SpeedTracker>, sessionKey: strin
         }
     }
     const last = tracker.samples[tracker.samples.length - 1];
-    const cumulative = (last ? last.tokens : 0) + tokens;
+    // A burst that starts after a pause is a fresh measurement: samples from
+    // before the pause would dilute the window rate (a 2s burst over an 8s
+    // window that spans the pause reads ~4x slow).
+    if (last && now - last.at > SPEED_FRESH_MS) tracker.samples.length = 0;
+    const cumulative = (tracker.samples.length ? tracker.samples[tracker.samples.length - 1].tokens : 0) + tokens;
     tracker.samples.push({ at: now, tokens: cumulative });
     // Cap the retained window even when publishing stalls.
     if (tracker.samples.length > 256) tracker.samples.splice(0, tracker.samples.length - 128);
     tracker.lastTokenAt = now;
 }
 
-export function useStreamingTokenSpeed(): { speedBySession: Record<string, number> } {
-    const [speedBySession, setSpeedBySession] = useState<Record<string, number>>(EMPTY_SPEEDS);
+function sameReading(a: StreamingTokenSpeed | null, b: StreamingTokenSpeed | null): boolean {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return a.live === b.live && a.tps === b.tps;
+}
+
+export function useStreamingTokenSpeed(): { speedBySession: Record<string, StreamingTokenSpeed> } {
+    const [speedBySession, setSpeedBySession] = useState<Record<string, StreamingTokenSpeed>>(EMPTY_SPEEDS);
     const trackersRef = useRef<Map<string, SpeedTracker> | null>(null);
     if (!trackersRef.current) trackersRef.current = new Map();
 
@@ -137,17 +180,18 @@ export function useStreamingTokenSpeed(): { speedBySession: Record<string, numbe
             if (trackers.size === 0) return;
             const now = Date.now();
             let changed = false;
-            const next: Record<string, number> = {};
+            const next: Record<string, StreamingTokenSpeed> = {};
             for (const [sessionKey, tracker] of trackers) {
                 if (now - tracker.lastTokenAt > SPEED_TRACKER_TTL_MS) {
                     trackers.delete(sessionKey);
                     changed = true;
                     continue;
                 }
-                const speed = trackerSpeed(tracker, now);
-                next[sessionKey] = speed;
-                if (speed !== tracker.published) {
-                    tracker.published = speed;
+                const reading = trackerReading(tracker, now);
+                if (reading) next[sessionKey] = reading;
+                if (reading && reading.live && reading.tps > 0) tracker.lastMeasured = reading.tps;
+                if (!sameReading(reading, tracker.published)) {
+                    tracker.published = reading;
                     changed = true;
                 }
             }
