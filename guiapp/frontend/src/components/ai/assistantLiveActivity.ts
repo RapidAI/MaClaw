@@ -2,6 +2,7 @@ import { localizeText, normalizeLang } from "../../i18n";
 import { presetProviderDisplayName } from "../remote/presetProviderLabel";
 import { stripLeadingEmojiCluster } from "./aiAssistantProgressUtils";
 import { stripAssistantToolCallMarkers } from "./assistantToolCall";
+import type { CodingAgentProcessKind } from "./CodingAgentProcessIcon";
 import { codingAgentShellExplorationTarget, codingAgentShellSearchTarget } from "./CodingAgentProgressStatus";
 
 /** Live activity shown on the reasoning-panel summary while a round is in flight. */
@@ -93,12 +94,13 @@ const TOOL_KIND_BY_NAME: Record<string, AssistantLiveActivityKind> = {
 };
 
 const ACTION_PHRASE_KIND: Array<[RegExp, AssistantLiveActivityKind]> = [
+    [/访问模型|contact(?:ing)? (?:the )?model/i, "accessing_model"],
     [/执行命令|命令进度|run command|command progress/i, "running_command"],
     [/读取文件|read file/i, "reading_file"],
     [/写入文件|write file/i, "writing_file"],
     [/编辑文件|edit file/i, "editing_file"],
     [/列出目录|list directory/i, "listing_dir"],
-    [/搜索文件|查找文件|(?:^|\s)查找(?:\s|$)|search files/i, "searching_files"],
+    [/搜索文件|查找文件|(?:^|\s)查找(?:\s|$)|查找$|search files/i, "searching_files"],
     [/待办|update todos/i, "updating_todo"],
     [/探索源码|探索代码|explore source/i, "exploring_source"],
     [/检索内容|search content/i, "searching_content"],
@@ -220,6 +222,52 @@ export function assistantLiveActivityLabel(kind: AssistantLiveActivityKind, lang
         default:
             return localizeText(lang, "Calling tools", "正在调用工具", "正在呼叫工具");
     }
+}
+
+/**
+ * The process icon a live activity wears on the aggregate line's prefix
+ * fragment: the operation it names gets its own mark (正在访问模型→chip,
+ * 正在提取网页→globe, 正在读取文件→document) instead of one look-alike mark.
+ * Kinds the process set does not draw fall back to the generic tool wrench.
+ */
+export function assistantLiveActivityIconKind(kind: AssistantLiveActivityKind): CodingAgentProcessKind {
+    switch (kind) {
+        case "accessing_model": return "model";
+        case "thinking":
+        case "analyzing": return "brain";
+        case "running_command":
+        case "remote_exec": return "run";
+        case "reading_file": return "read";
+        case "writing_file":
+        case "generating_pdf": return "write";
+        case "editing_file":
+        case "checking_diff": return "edit";
+        case "listing_dir":
+        case "searching_files": return "find";
+        case "searching_content":
+        case "searching_web": return "search";
+        case "updating_todo": return "todo";
+        case "exploring_source": return "explore";
+        case "fetching_page":
+        case "using_browser": return "web";
+        case "delegating": return "agent";
+        default: return "other";
+    }
+}
+
+/**
+ * The live activity a host-authored label names ("正在提取网页"). The phrase
+ * table is the one that resolves streamed events, so a label the host wrote
+ * and an event that streamed in resolve to the same kind — and the same icon.
+ * A label that matches nothing returns null and the row keeps its generic mark.
+ */
+export function assistantLiveActivityKindForLabel(label: string): AssistantLiveActivityKind | null {
+    const text = (label || "").trim();
+    if (!text) return null;
+    for (const [pattern, kind] of ACTION_PHRASE_KIND) {
+        if (pattern.test(text)) return kind;
+    }
+    return null;
 }
 
 /** Plain-text object after the live action, e.g. "MaClaw官方 auto 模型" or "ssh 工具". */

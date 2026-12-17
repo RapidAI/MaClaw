@@ -14,6 +14,11 @@ describe("assistant tool call transcript", () => {
         expect(sessionToolIconKind({ name: "code_search", action: "" })).toBe("search");
         expect(sessionToolIconKind({ name: "spawn_coding_agent", action: "" })).toBe("agent");
         expect(sessionToolIconKind({ name: "查找文件", action: "查找文件" })).toBe("find");
+        expect(sessionToolIconKind({ name: "web_fetch", action: "" })).toBe("web");
+        expect(sessionToolIconKind({ name: "open_page", action: "" })).toBe("web");
+        expect(sessionToolIconKind({ name: "browser", action: "" })).toBe("web");
+        expect(sessionToolIconKind({ name: "fetch_page", action: "提取网页" })).toBe("web");
+        expect(sessionToolIconKind({ name: "unknown_page_tool", action: "访问网页" })).toBe("web");
         expect(sessionToolIconKind({ name: "generate_pdf", action: "生成 PDF" })).toBeNull();
         expect(sessionToolIconKind({ name: "custom_note", action: "save todos" })).toBeNull();
         expect(sessionToolIconKind({ name: "待办", action: "待办" })).toBe("todo");

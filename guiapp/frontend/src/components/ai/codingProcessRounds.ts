@@ -601,6 +601,92 @@ function codingProcessPlural(count: number, one: string, many: string): string {
 }
 
 /**
+ * One fragment of the aggregate line, with the icon that names its operation.
+ *
+ * Each fragment carries the kind of the work it counts (思考→brain,
+ * 查看→read, 搜索→search…), so the collapsed line reads as the sequence of
+ * operations it did instead of one look-alike mark per line. `kind` is null
+ * only when the caller has no signal for the fragment (a host-authored live
+ * prefix that matched no activity kind).
+ */
+export interface CodingProcessRoundSummaryPart {
+    kind: CodingAgentProcessKind | null;
+    text: string;
+}
+
+/**
+ * The aggregate line of a round as fragments: what the round did, one part
+ * per operation.
+ *
+ * The wording and the order follow the reference style: "思考 1 次,
+ * 查看 3 个文件". The joined texts are exactly what
+ * `codingAgentRoundSummaryText` returns.
+ */
+export function codingAgentRoundSummaryParts(
+    counts: CodingProcessRoundCounts,
+    lang: string,
+    options?: { livePrefix?: string; livePrefixKind?: CodingAgentProcessKind | null },
+): CodingProcessRoundSummaryPart[] {
+    const parts: CodingProcessRoundSummaryPart[] = [];
+    const livePrefix = (options?.livePrefix || "").trim();
+    if (livePrefix) parts.push({ kind: options?.livePrefixKind ?? "other", text: livePrefix });
+    if (counts.thoughts > 0) {
+        parts.push({ kind: "brain", text: localizeText(
+            lang,
+            `Thought ${codingProcessPlural(counts.thoughts, "time", "times")}`,
+            `思考 ${counts.thoughts} 次`,
+            `思考 ${counts.thoughts} 次`,
+        ) });
+    }
+    if (counts.viewed > 0) {
+        parts.push({ kind: "read", text: localizeText(
+            lang,
+            `viewed ${codingProcessPlural(counts.viewed, "file", "files")}`,
+            `查看 ${counts.viewed} 个文件`,
+            `查看 ${counts.viewed} 個檔案`,
+        ) });
+    }
+    if (counts.modified > 0) {
+        parts.push({ kind: "edit", text: localizeText(
+            lang,
+            `modified ${codingProcessPlural(counts.modified, "file", "files")}`,
+            `修改 ${counts.modified} 个文件`,
+            `修改 ${counts.modified} 個檔案`,
+        ) });
+    }
+    if (counts.commands > 0) {
+        parts.push({ kind: "run", text: localizeText(
+            lang,
+            `ran ${codingProcessPlural(counts.commands, "command", "commands")}`,
+            `执行 ${counts.commands} 条命令`,
+            `執行 ${counts.commands} 條命令`,
+        ) });
+    }
+    if (counts.searches > 0) {
+        parts.push({ kind: "search", text: localizeText(
+            lang,
+            `searched ${codingProcessPlural(counts.searches, "time", "times")}`,
+            `搜索 ${counts.searches} 次`,
+            `搜尋 ${counts.searches} 次`,
+        ) });
+    }
+    if (counts.tools > 0) {
+        parts.push({ kind: "other", text: localizeText(
+            lang,
+            `used ${codingProcessPlural(counts.tools, "tool", "tools")}`,
+            `使用 ${counts.tools} 个工具`,
+            `使用 ${counts.tools} 個工具`,
+        ) });
+    }
+    return parts;
+}
+
+/** The one-line text of fragments: what the collapsed line shows. */
+export function codingProcessRoundSummaryPartsText(parts: CodingProcessRoundSummaryPart[]): string {
+    return parts.map((part) => part.text).join(", ");
+}
+
+/**
  * The aggregate line of a round: what the round did, in one line.
  *
  * The wording follows the reference style: "思考 1 次, 查看 3 个文件".
@@ -610,56 +696,5 @@ export function codingAgentRoundSummaryText(
     lang: string,
     options?: { livePrefix?: string },
 ): string {
-    const parts: string[] = [];
-    const livePrefix = (options?.livePrefix || "").trim();
-    if (livePrefix) parts.push(livePrefix);
-    if (counts.thoughts > 0) {
-        parts.push(localizeText(
-            lang,
-            `Thought ${codingProcessPlural(counts.thoughts, "time", "times")}`,
-            `思考 ${counts.thoughts} 次`,
-            `思考 ${counts.thoughts} 次`,
-        ));
-    }
-    if (counts.viewed > 0) {
-        parts.push(localizeText(
-            lang,
-            `viewed ${codingProcessPlural(counts.viewed, "file", "files")}`,
-            `查看 ${counts.viewed} 个文件`,
-            `查看 ${counts.viewed} 個檔案`,
-        ));
-    }
-    if (counts.modified > 0) {
-        parts.push(localizeText(
-            lang,
-            `modified ${codingProcessPlural(counts.modified, "file", "files")}`,
-            `修改 ${counts.modified} 个文件`,
-            `修改 ${counts.modified} 個檔案`,
-        ));
-    }
-    if (counts.commands > 0) {
-        parts.push(localizeText(
-            lang,
-            `ran ${codingProcessPlural(counts.commands, "command", "commands")}`,
-            `执行 ${counts.commands} 条命令`,
-            `執行 ${counts.commands} 條命令`,
-        ));
-    }
-    if (counts.searches > 0) {
-        parts.push(localizeText(
-            lang,
-            `searched ${codingProcessPlural(counts.searches, "time", "times")}`,
-            `搜索 ${counts.searches} 次`,
-            `搜尋 ${counts.searches} 次`,
-        ));
-    }
-    if (counts.tools > 0) {
-        parts.push(localizeText(
-            lang,
-            `used ${codingProcessPlural(counts.tools, "tool", "tools")}`,
-            `使用 ${counts.tools} 个工具`,
-            `使用 ${counts.tools} 個工具`,
-        ));
-    }
-    return parts.join(", ");
+    return codingProcessRoundSummaryPartsText(codingAgentRoundSummaryParts(counts, lang, options));
 }

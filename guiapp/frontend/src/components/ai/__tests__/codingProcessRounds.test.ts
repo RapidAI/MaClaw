@@ -3,6 +3,7 @@ import {
     buildCodingProcessRounds,
     codingAgentRoundCounts,
     codingAgentRoundDetailRows,
+    codingAgentRoundSummaryParts,
     codingAgentRoundSummaryText,
     codingProcessThoughtBlocks,
 } from '../codingProcessRounds';
@@ -397,5 +398,57 @@ describe('coding process rounds', () => {
         expect(blocks).toHaveLength(1);
         expect(blocks[0].item.content).toBe('第一段。\n第二段。');
         expect(blocks[0].lastIndex).toBe(3);
+    });
+});
+
+describe('codingAgentRoundSummaryParts', () => {
+    it('names each counted operation with its own icon kind', () => {
+        // The closing line is read fragment by fragment: the icon in front
+        // of each fragment must be the operation that fragment counts.
+        const counts = { thoughts: 2, viewed: 3, modified: 1, commands: 2, searches: 4, tools: 1 };
+        const parts = codingAgentRoundSummaryParts(counts, 'zh-Hans');
+        expect(parts.map((part) => part.kind)).toEqual(['brain', 'read', 'edit', 'run', 'search', 'other']);
+        expect(parts.map((part) => part.text)).toEqual([
+            '思考 2 次',
+            '查看 3 个文件',
+            '修改 1 个文件',
+            '执行 2 条命令',
+            '搜索 4 次',
+            '使用 1 个工具',
+        ]);
+    });
+
+    it('skips the buckets the round did not touch', () => {
+        const counts = { thoughts: 0, viewed: 1, modified: 0, commands: 0, searches: 2, tools: 0 };
+        const parts = codingAgentRoundSummaryParts(counts, 'zh-Hans');
+        expect(parts).toHaveLength(2);
+        expect(parts[0]).toEqual({ kind: 'read', text: '查看 1 个文件' });
+        expect(parts[1]).toEqual({ kind: 'search', text: '搜索 2 次' });
+    });
+
+    it('carries the live prefix with its own kind in front', () => {
+        const counts = { thoughts: 0, viewed: 0, modified: 0, commands: 0, searches: 1, tools: 0 };
+        const parts = codingAgentRoundSummaryParts(counts, 'zh-Hans', {
+            livePrefix: '正在访问模型 xAI-Grok grok-4.7 模型',
+            livePrefixKind: 'model',
+        });
+        expect(parts).toHaveLength(2);
+        expect(parts[0]).toEqual({ kind: 'model', text: '正在访问模型 xAI-Grok grok-4.7 模型' });
+        expect(parts[1]).toEqual({ kind: 'search', text: '搜索 1 次' });
+        // A prefix with no resolved kind still paints, as the generic tool mark.
+        const unnamed = codingAgentRoundSummaryParts(counts, 'zh-Hans', { livePrefix: '正在处理' });
+        expect(unnamed[0].kind).toBe('other');
+        expect(unnamed[0].text).toBe('正在处理');
+    });
+
+    it('joins into exactly the text the aggregate line always showed', () => {
+        // The fragments replace the single brain mark, not the wording: the
+        // joined texts are byte-identical to the one-line summary.
+        const counts = { thoughts: 1, viewed: 2, modified: 0, commands: 1, searches: 0, tools: 3 };
+        const options = { livePrefix: '正在调用工具 unknown_mcp', livePrefixKind: 'other' as const };
+        expect(codingAgentRoundSummaryParts(counts, 'zh-Hans', options).map((part) => part.text).join(', '))
+            .toBe(codingAgentRoundSummaryText(counts, 'zh-Hans', options));
+        expect(codingAgentRoundSummaryText(counts, 'zh-Hans', options))
+            .toBe('正在调用工具 unknown_mcp, 思考 1 次, 查看 2 个文件, 执行 1 条命令, 使用 3 个工具');
     });
 });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
     assistantLiveActivityFromToolName,
+    assistantLiveActivityIconKind,
+    assistantLiveActivityKindForLabel,
     assistantLiveActivityLabel,
     assistantLiveActivityObject,
     assistantLiveReasoningSource,
@@ -673,5 +675,44 @@ describe('assistantLiveActivity', () => {
         expect(extractInFlightToolName({
             reasoningText: '[Status] 正在执行工具: web_fetch\nNeed to inspect the host.',
         })).toBe('');
+    });
+
+    it('maps live activity kinds to the process icon each operation wears', () => {
+        expect(assistantLiveActivityIconKind('accessing_model')).toBe('model');
+        expect(assistantLiveActivityIconKind('thinking')).toBe('brain');
+        expect(assistantLiveActivityIconKind('analyzing')).toBe('brain');
+        expect(assistantLiveActivityIconKind('running_command')).toBe('run');
+        expect(assistantLiveActivityIconKind('remote_exec')).toBe('run');
+        expect(assistantLiveActivityIconKind('reading_file')).toBe('read');
+        expect(assistantLiveActivityIconKind('writing_file')).toBe('write');
+        expect(assistantLiveActivityIconKind('generating_pdf')).toBe('write');
+        expect(assistantLiveActivityIconKind('editing_file')).toBe('edit');
+        expect(assistantLiveActivityIconKind('checking_diff')).toBe('edit');
+        expect(assistantLiveActivityIconKind('listing_dir')).toBe('find');
+        expect(assistantLiveActivityIconKind('searching_files')).toBe('find');
+        expect(assistantLiveActivityIconKind('searching_content')).toBe('search');
+        expect(assistantLiveActivityIconKind('searching_web')).toBe('search');
+        expect(assistantLiveActivityIconKind('updating_todo')).toBe('todo');
+        expect(assistantLiveActivityIconKind('exploring_source')).toBe('explore');
+        expect(assistantLiveActivityIconKind('fetching_page')).toBe('web');
+        expect(assistantLiveActivityIconKind('using_browser')).toBe('web');
+        expect(assistantLiveActivityIconKind('delegating')).toBe('agent');
+        // Kinds the process set does not draw keep the generic tool wrench.
+        expect(assistantLiveActivityIconKind('calling_tool')).toBe('other');
+        expect(assistantLiveActivityIconKind('preparing')).toBe('other');
+        expect(assistantLiveActivityIconKind('screenshot')).toBe('other');
+    });
+
+    it('resolves a host-authored label back to its activity kind', () => {
+        // Host labels and streamed events must resolve to the same kind, so
+        // the live prefix fragment wears the same mark either way.
+        expect(assistantLiveActivityKindForLabel('正在提取网页')).toBe('fetching_page');
+        expect(assistantLiveActivityKindForLabel('正在访问模型')).toBe('accessing_model');
+        expect(assistantLiveActivityKindForLabel('正在执行命令')).toBe('running_command');
+        expect(assistantLiveActivityKindForLabel('正在搜索网络')).toBe('searching_web');
+        expect(assistantLiveActivityKindForLabel('正在查找')).toBe('searching_files');
+        expect(assistantLiveActivityKindForLabel('run command')).toBe('running_command');
+        expect(assistantLiveActivityKindForLabel('正在做一件说不清的事')).toBeNull();
+        expect(assistantLiveActivityKindForLabel('')).toBeNull();
     });
 });

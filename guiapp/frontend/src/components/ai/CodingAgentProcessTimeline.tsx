@@ -5,7 +5,7 @@ import { renderInlineMarkdown } from "./aiAssistantMarkdown";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { codingThoughtTextIsBlank } from "./assistantLiveActivity";
 import { CodingAgentThinkingTimelineItem } from "./CodingAgentThinkingTimelineItem";
-import { CodingAgentProcessChevron, CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
+import { CodingAgentProcessChevron, CodingAgentProcessIcon, type CodingAgentProcessKind } from "./CodingAgentProcessIcon";
 import { isTranscriptToolCallText } from "./assistantToolCall";
 import {
     CodingAgentFileChangeTable,
@@ -25,10 +25,12 @@ import {
     buildCodingProcessRounds,
     codingAgentRoundCounts,
     codingAgentRoundDetailRows,
-    codingAgentRoundSummaryText,
+    codingAgentRoundSummaryParts,
+    codingProcessRoundSummaryPartsText,
     codingProcessThoughtBlocks,
     type CodingProcessDetailRow,
     type CodingProcessRound,
+    type CodingProcessRoundSummaryPart,
     type CodingProcessThoughtBlock,
 } from "./codingProcessRounds";
 import { sessionThoughtGoalPick } from "./assistantProcessBlock";
@@ -187,6 +189,33 @@ function sameSummaryInputs(prev: CodingAgentTimelineItem[], next: CodingAgentTim
 }
 
 /**
+ * The fragments of the aggregate line, each with its own operation icon:
+ * "[brain]思考 1 次，[doc]查看 3 个文件". The joined texts are the line the
+ * reader got before; the icons only name the operation each fragment counts.
+ * A fragment without a kind (a host prefix no activity matched) renders as
+ * text only.
+ */
+function CodingProcessRoundSummaryParts({ parts }: { parts: CodingProcessRoundSummaryPart[] }): React.ReactElement {
+    return (
+        <span className="caps-process-round-summary-text">
+            {parts.map((part, index) => (
+                <Fragment key={`${index}-${part.text}`}>
+                    {index > 0 ? ", " : null}
+                    <span className="caps-process-summary-part">
+                        {part.kind ? (
+                            <span className="caps-process-summary-part-icon" aria-hidden="true">
+                                <CodingAgentProcessIcon kind={part.kind} />
+                            </span>
+                        ) : null}
+                        {part.text}
+                    </span>
+                </Fragment>
+            ))}
+        </span>
+    );
+}
+
+/**
  * The aggregate line of one model round.
  *
  * The round's work is one line — "思考 1 次, 查看 3 个文件" — and the rows
@@ -194,6 +223,7 @@ function sameSummaryInputs(prev: CodingAgentTimelineItem[], next: CodingAgentTim
  */
 function CodingAgentProcessRoundSummaryImpl({
     summary,
+    parts,
     open,
     onToggle,
     roundKey,
@@ -201,8 +231,14 @@ function CodingAgentProcessRoundSummaryImpl({
     expandable = true,
     testId = "coding-agent-round-summary",
 }: {
-    /** The aggregate line of the round, already counted. */
-    summary: string;
+    /** The aggregate line of the round, already counted. Callers that pass `parts` may omit it. */
+    summary?: string;
+    /**
+     * The line as fragments, each carrying its operation's icon kind. When
+     * given, the fragments ARE the line: their joined texts replace `summary`,
+     * so a caller cannot hand the marks and the words different lines.
+     */
+    parts?: CodingProcessRoundSummaryPart[];
     open: boolean;
     onToggle?: () => void;
     roundKey?: string;
@@ -216,13 +252,21 @@ function CodingAgentProcessRoundSummaryImpl({
     /** The anchor a test looks for. The session block has its own. */
     testId?: string;
 }): React.ReactElement | null {
-    if (!summary) return null;
-    const mark = (
+    const text = parts && parts.length > 0
+        ? codingProcessRoundSummaryPartsText(parts)
+        : summary || "";
+    if (!text) return null;
+    // Without fragments the line keeps the single brain mark it always wore.
+    const mark = parts && parts.length > 0 ? null : (
         <span aria-hidden="true" className="assistant-reasoning-mark">
             <CodingAgentProcessIcon kind="brain" className="assistant-reasoning-mark-icon" />
         </span>
     );
-    const text = <span className="caps-process-round-summary-text">{summary}</span>;
+    const body = parts && parts.length > 0
+        ? <CodingProcessRoundSummaryParts parts={parts} />
+        : (
+            <span className="caps-process-round-summary-text">{text}</span>
+        );
     if (!expandable) {
         return (
             <div
@@ -230,7 +274,7 @@ function CodingAgentProcessRoundSummaryImpl({
                 data-testid={testId}
             >
                 {mark}
-                {text}
+                {body}
             </div>
         );
     }
@@ -247,7 +291,7 @@ function CodingAgentProcessRoundSummaryImpl({
             onClick={handleClick}
         >
             {mark}
-            {text}
+            {body}
             {/* The chevron is the affordance: the closing line is also the
                 switch that opens the rows, so it shows one either way. */}
             <span className="caps-process-summary-chevron" aria-hidden="true">
@@ -351,23 +395,25 @@ const CodingAgentProcessDetailRow = memo(function CodingAgentProcessDetailRow({
  *
  * The round in flight names its running call; a round that is only thinking
  * names the thought. The aggregate line leads with it so the reader sees the
- * current step first.
+ * current step first, and the prefix carries the running call's own kind so
+ * the fragment gets that operation's icon, not the thinking mark.
  */
 function codingProcessRoundLivePrefix(
     round: CodingProcessRound,
     lang: string,
     thoughtLive: boolean,
-): string {
+): { text: string; kind: CodingAgentProcessKind } {
     if (thoughtLive) {
-        return localizeText(lang, "Thinking", "正在思考", "正在思考");
+        return { text: localizeText(lang, "Thinking", "正在思考", "正在思考"), kind: "brain" };
     }
     for (let index = round.tools.length - 1; index >= 0; index--) {
         const toolRow = round.tools[index];
         const progress = toolRow.progress !== undefined ? toolRow.progress : parseCodingAgentProgress(toolRow.item.content || "");
         if (!progress || !codingAgentLineIsRunning(progress)) continue;
-        return codingAgentProcessLivePrefix(codingAgentProcessKind(progress), lang);
+        const kind = codingAgentProcessKind(progress);
+        return { text: codingAgentProcessLivePrefix(kind, lang), kind };
     }
-    return "";
+    return { text: "", kind: "other" };
 }
 
 /**
@@ -439,6 +485,7 @@ function CodingAgentProcessTimelineImpl({
     goalText,
     thoughtGoalAllowed = true,
     liveStatusPrefix,
+    liveStatusPrefixKind,
 }: {
     items: CodingAgentTimelineItem[];
     theme: Theme;
@@ -468,6 +515,12 @@ function CodingAgentProcessTimelineImpl({
      * spell (an unknown tool reads as the generic 正在调用工具 otherwise).
      */
     liveStatusPrefix?: string;
+    /**
+     * The icon kind of that live status: the panel resolves the running
+     * activity (正在访问模型 / 正在搜索网络 / …), so the prefix fragment
+     * wears that operation's mark instead of the generic tool one.
+     */
+    liveStatusPrefixKind?: CodingAgentProcessKind | null;
 }): React.ReactElement {
     const visibility = useCodingProcessTimelineVisibility(items);
     // The goal names the round and stays put while the rows fold: a folded
@@ -551,12 +604,13 @@ function CodingAgentProcessTimelineImpl({
         }
         return map;
     }, [rounds, promotedItems, visibility.hidden, lastThinkingIndex]);
-    // The aggregate line of every round, counted once per change of the
-    // trail instead of once per render: a live turn re-renders on every
+    // The aggregate line of every round as fragments, counted once per change
+    // of the trail instead of once per render: a live turn re-renders on every
     // token flush, and counting the rounds again each time walks the whole
-    // trail.
-    const summaryTexts = React.useMemo(() => {
-        const texts = new Map<string, string>();
+    // trail. Each fragment carries its operation's icon kind, so the closing
+    // line reads as the sequence of operations it counts.
+    const summaryParts = React.useMemo(() => {
+        const partsMap = new Map<string, CodingProcessRoundSummaryPart[]>();
         // The panel's live status is the more specific prefix: it carries the
         // tool object ("正在调用工具 unknown_mcp"), which the round's own rows
         // cannot spell for an unknown tool. It describes the in-flight round —
@@ -564,14 +618,29 @@ function CodingAgentProcessTimelineImpl({
         const statusPrefix = (liveStatusPrefix || "").trim() || undefined;
         for (const round of rounds) {
             const isOpen = openByKey.get(round.key) === true;
-            const livePrefix = live && isOpen
-                ? (statusPrefix || codingProcessRoundLivePrefix(round, lang, thoughtLive))
-                : undefined;
+            let livePrefix: string | undefined;
+            let livePrefixKind: CodingAgentProcessKind | null = null;
+            if (live && isOpen) {
+                if (statusPrefix) {
+                    livePrefix = statusPrefix;
+                    livePrefixKind = liveStatusPrefixKind ?? "other";
+                } else {
+                    const ownPrefix = codingProcessRoundLivePrefix(round, lang, thoughtLive);
+                    if (ownPrefix.text) {
+                        livePrefix = ownPrefix.text;
+                        livePrefixKind = ownPrefix.kind;
+                    }
+                }
+            }
             const blocks = thoughtBlocksByRound.get(round.key) || [];
-            texts.set(round.key, codingAgentRoundSummaryText(codingAgentRoundCounts(round, blocks.length), lang, { livePrefix }));
+            partsMap.set(round.key, codingAgentRoundSummaryParts(
+                codingAgentRoundCounts(round, blocks.length),
+                lang,
+                { livePrefix, livePrefixKind },
+            ));
         }
-        return texts;
-    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive, liveStatusPrefix]);
+        return partsMap;
+    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive, liveStatusPrefix, liveStatusPrefixKind]);
     const anyOpen = rounds.some((round) => openByKey.get(round.key) === true);
     return (
         <div data-testid="coding-agent-interleaved-timeline" data-process-open={anyOpen ? "true" : "false"}>
@@ -582,7 +651,7 @@ function CodingAgentProcessTimelineImpl({
             ) : null}
             {rounds.map((round) => {
                 const open = openByKey.get(round.key) === true;
-                const summaryText = summaryTexts.get(round.key) || "";
+                const roundSummaryParts = summaryParts.get(round.key) || [];
                 const thoughtBlocks = thoughtBlocksByRound.get(round.key) || [];
                 // A folded round paints no rows: the detail list is built
                 // only for the round that is open.
@@ -691,7 +760,7 @@ function CodingAgentProcessTimelineImpl({
                         {/* The round closes with what it did. The line is also
                             the switch that folds the rows above it. */}
                         <CodingAgentProcessRoundSummary
-                            summary={summaryText}
+                            parts={roundSummaryParts}
                             open={open}
                             roundKey={round.key}
                             onToggleRound={toggleRound}

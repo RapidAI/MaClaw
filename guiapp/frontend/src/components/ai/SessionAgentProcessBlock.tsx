@@ -4,7 +4,7 @@ import type { Theme } from "./aiAssistantPanelTheme";
 import { CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
 import { CodingAgentProcessRoundSummary } from "./CodingAgentProcessTimeline";
 import { CodingAgentThinkingTimelineItem } from "./CodingAgentThinkingTimelineItem";
-import { codingAgentRoundSummaryText, type CodingProcessRoundCounts } from "./codingProcessRounds";
+import { codingAgentRoundSummaryParts, type CodingProcessRoundCounts } from "./codingProcessRounds";
 import {
     sessionProcessCallRows,
     sessionProcessCounts,
@@ -14,6 +14,7 @@ import {
     type SessionThoughtPhaseSource,
 } from "./assistantProcessBlock";
 import { sessionToolIconKind, type AssistantToolCall } from "./assistantToolCall";
+import { assistantLiveActivityIconKind, assistantLiveActivityKindForLabel } from "./assistantLiveActivity";
 import { codingAgentProcessLivePrefix } from "./CodingAgentProgressStatus";
 import type { CodingAgentTimelineItem } from "./useAIAssistant";
 
@@ -241,6 +242,18 @@ export function SessionAgentProcessBlock({
             || (liveCall ? codingAgentProcessLivePrefix(sessionToolIconKind(liveCall) || "other", lang) : "")
             || thinkingLabel)
         : "";
+    // The prefix fragment's icon follows the label's own precedence: a host
+    // label resolves through the activity phrase table (and a bare thinking
+    // state keeps the brain mark), a running call wears its tool kind, and
+    // the fallback is a thinking round.
+    const hostActivityLabel = live ? (liveLabel || "").trim() : "";
+    const activityKind = hostActivityLabel
+        ? (hostActivityLabel === thinkingLabel
+            ? "brain"
+            : assistantLiveActivityIconKind(assistantLiveActivityKindForLabel(hostActivityLabel) ?? "calling_tool"))
+        : liveCall
+            ? (sessionToolIconKind(liveCall) || "other")
+            : "brain";
     // A thought is live only while the model is thinking. A call that runs
     // now belongs to the live strip, not to the thought above it.
     const thoughtLive = live && (liveThinking ?? activity === thinkingLabel);
@@ -274,10 +287,11 @@ export function SessionAgentProcessBlock({
         counts = sessionProcessCounts(calls, phases.length);
         callCacheEntry.counts.set(phases.length, counts);
     }
-    const summary = codingAgentRoundSummaryText(counts, lang, {
+    const summaryParts = codingAgentRoundSummaryParts(counts, lang, {
         livePrefix: live && open ? activity : undefined,
+        livePrefixKind: activityKind,
     });
-    if (!goal && !body && !phases.length && !rows.length && !summary) return null;
+    if (!goal && !body && !phases.length && !rows.length && summaryParts.length === 0) return null;
     return (
         <div className="mc-session-process" data-testid="assistant-process">
             {goal || body ? (
@@ -362,9 +376,9 @@ export function SessionAgentProcessBlock({
                 It stays visible while the reader folds the rows: the strip
                 is the "what is it doing right now" answer. */}
             {liveNode}
-            {summary ? (
+            {summaryParts.length > 0 ? (
                 <CodingAgentProcessRoundSummary
-                    summary={summary}
+                    parts={summaryParts}
                     open={open}
                     onToggle={toggleOpen}
                     expandable={rows.length > 0}

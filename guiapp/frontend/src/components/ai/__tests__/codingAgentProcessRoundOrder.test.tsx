@@ -69,6 +69,55 @@ describe("coding round order", () => {
         expect(summary.textContent || "").toContain("执行 1 条命令");
     });
 
+    it("gives each counted operation of the closing line its own mark", () => {
+        // The closing line is read fragment by fragment: the mark in front of
+        // each fragment names the operation that fragment counts, instead of
+        // every line wearing the same brain glyph.
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    row("read", event({ event: "tool_finished", detail: "Read", outcome: "success", files: ["src/a.ts"] })),
+                    row("search", event({ event: "tool_finished", detail: "Search", outcome: "success", target: "parseDNS" })),
+                    row("tool", event({ event: "tool_finished", detail: "weather_probe", outcome: "success" })),
+                ]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+
+        const summary = screen.getByTestId("coding-agent-round-summary");
+        expect(summary.textContent || "").toContain("查看 1 个文件");
+        expect(summary.textContent || "").toContain("搜索 1 次");
+        expect(summary.textContent || "").toContain("使用 1 个工具");
+        expect(summary.querySelector('[data-process-icon="read"]')).toBeTruthy();
+        expect(summary.querySelector('[data-process-icon="search"]')).toBeTruthy();
+        expect(summary.querySelector('[data-process-icon="other"]')).toBeTruthy();
+        // No thinking happened in this round, so no brain mark either.
+        expect(summary.querySelector('[data-process-icon="brain"]')).toBeNull();
+    });
+
+    it("wears the running activity's own mark on the live prefix", () => {
+        // The panel resolves the in-flight activity (正在访问模型 …); the
+        // prefix fragment carries that operation's mark, not the tool wrench.
+        render(
+            <CodingAgentProcessTimeline
+                items={[row("search", event({ event: "tool_started", detail: "Search", target: "parseDNS" }))]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+                live
+                liveStatusPrefix="正在访问模型 xAI-Grok grok-4.7 模型"
+                liveStatusPrefixKind="model"
+            />,
+        );
+
+        const summary = screen.getByTestId("coding-agent-round-summary");
+        expect(summary.textContent || "").toContain("正在访问模型 xAI-Grok grok-4.7 模型");
+        expect(summary.querySelector('[data-process-icon="model"]')).toBeTruthy();
+        expect(summary.querySelector('[data-process-icon="search"]')).toBeTruthy();
+    });
+
     it("keeps the switch's chevron on a folded round", () => {
         const { container } = render(
             <CodingAgentProcessTimeline

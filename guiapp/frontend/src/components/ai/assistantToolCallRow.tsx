@@ -4,14 +4,6 @@ import { CODE_FENCE_FONT } from "./assistantCodeFence";
 import { sessionToolIconKind, splitAssistantToolCallContent, type AssistantToolCall } from "./assistantToolCall";
 import { CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
 
-function ToolCallIcon({ color }: { color: string }) {
-    return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path d="M14.7 6.3a4 4 0 0 0-5.5 5.5L4 17l3 3 5.2-5.2a4 4 0 0 0 5.5-5.5l-2.5 2.5-3-3 2.5-2.5Z" stroke={color} strokeWidth="1.8" strokeLinejoin="round" />
-        </svg>
-    );
-}
-
 export const AssistantToolCallRow = React.memo(function AssistantToolCallRow({ call, theme }: { call: AssistantToolCall; theme: Theme }) {
     const title = call.name || call.action || "tool";
     const action = call.action && call.action !== call.name ? call.action : "";
@@ -37,9 +29,9 @@ export const AssistantToolCallRow = React.memo(function AssistantToolCallRow({ c
             }}
         >
             <span aria-hidden="true" style={{ display: "inline-flex", flex: "0 0 auto", marginTop: 1, color: theme.headingColor }}>
-                {iconKind
-                    ? <CodingAgentProcessIcon kind={iconKind} />
-                    : <ToolCallIcon color={theme.headingColor || theme.text} />}
+                {/* An unmapped call still picks up the generic tool wrench, the
+                    same mark an `other` round row wears. */}
+                <CodingAgentProcessIcon kind={iconKind || "other"} />
             </span>
             <div style={{ minWidth: 0, flex: "1 1 auto" }}>
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 8px" }}>

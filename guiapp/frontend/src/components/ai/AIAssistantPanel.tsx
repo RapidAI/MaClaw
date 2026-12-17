@@ -91,7 +91,7 @@ import { AssistantWorkflowMaximizeSuggestion } from "./AssistantWorkflowMaximize
 import { useAssistantThemeMode } from "./useAssistantThemeMode";
 import { activeCodingAgentProgress, codingAgentComposerStatusText, codingAgentMessagesHavePlainTrail, codingAgentToolOperandText, codingAgentTurnFileChanges, latestCodingAgentTurnSnapshot, renderCodingAgentWorkingTrail } from "./CodingAgentProgressStatus";
 import { isToolProgressMessage } from "./aiAssistantProgressUtils";
-import { assistantLiveActivityLabel, assistantLiveActivityObject, assistantMessageOwnsLiveActivityAt, codingBubbleHostsLiveTitle, codingLiveAnswerStarted, codingLiveReasoningCue, codingShownLiveLabel, codingTimelineLiveThoughtIndex, codingTimelineThoughtIsCurrent, extractInFlightToolName, latchLiveModel, resolveAssistantLiveActivity, resolveLiveModelTarget, resolveStandaloneLiveActivityLabel } from "./assistantLiveActivity";
+import { assistantLiveActivityIconKind, assistantLiveActivityLabel, assistantLiveActivityObject, assistantMessageOwnsLiveActivityAt, codingBubbleHostsLiveTitle, codingLiveAnswerStarted, codingLiveReasoningCue, codingShownLiveLabel, codingTimelineLiveThoughtIndex, codingTimelineThoughtIsCurrent, extractInFlightToolName, latchLiveModel, resolveAssistantLiveActivity, resolveLiveModelTarget, resolveStandaloneLiveActivityLabel } from "./assistantLiveActivity";
 import { IconBranch, IconDownload, IconHourglass, IconPause, IconRocket } from "./WorkbenchIcons";
 import { AITabBar } from "./AITabBar";
 import { localAssistantTabTitle } from "./aiAssistantI18n";
@@ -5721,7 +5721,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             ? codingAgentToolOperandText(liveCodingProgress, lang, 72)
             : undefined;
         const object = assistantLiveActivityObject(liveReasoningKind, lang, { providerName: liveModel.providerName, modelId: liveModel.modelId, isHubService: liveModel.isHubService, toolName, target: workTarget });
-        return { label: assistantLiveActivityLabel(liveReasoningKind, lang, toolName), object: object || undefined };
+        return { label: assistantLiveActivityLabel(liveReasoningKind, lang, toolName), object: object || undefined, kind: assistantLiveActivityIconKind(liveReasoningKind) };
     }, [headerProgressMessages, lang, liveAssistantCue, liveCodingProgress, liveModel.isHubService, liveModel.modelId, liveModel.providerName, liveReasoningKind]);
     const liveReasoningLabel = liveHeader?.label;
     const liveReasoningObject = liveHeader?.object;
@@ -7457,6 +7457,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                             goalText={roundGoalTexts.get(msg.id)}
                             thoughtGoalAllowed={!roundThoughtGoalBlocked.has(msg.id)}
                             liveStatusPrefix={[shownLiveLabel, liveReasoningObject].filter(Boolean).join(" ") || undefined}
+                            liveStatusPrefixKind={liveHeader?.kind ?? null}
                         />
                         {reply}
                     </Fragment>

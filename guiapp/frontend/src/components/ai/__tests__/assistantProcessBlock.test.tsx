@@ -124,8 +124,14 @@ describe("session process block", () => {
         expect(rows[0].object).toBe("src/a.ts");
         expect(rows[0].isFile).toBe(true);
         expect(rows[1].object).toBe("go test ./...");
+        // A web fetch wears the globe mark, so the row does not name the tool.
+        expect(rows[2].kind).toBe("web");
+        expect(rows[2].subject).toBeUndefined();
+        expect(rows[2].object).toBe("https://example.com");
         // An unknown tool has no mark of its own, so the row names it.
-        expect(rows[2].subject).toBe("web_fetch");
+        const unnamed = sessionProcessCallRows([call("custom-1", "weather_probe", "获取天气", "station=beijing")], "zh-Hans");
+        expect(unnamed[0].kind).toBeNull();
+        expect(unnamed[0].subject).toBe("weather_probe");
         // An operand that repeats the tool's own name says nothing: the row
         // already names the tool.
         const named = sessionProcessCallRows([call("search-1", "tools_search", "检索工具", "tools_search")], "zh-Hans");
@@ -523,6 +529,11 @@ describe("session process block", () => {
         expect(strip.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(summary.textContent || "").toContain("思考 1 次");
         expect(summary.textContent || "").toContain("查看 1 个文件");
+        // Each fragment of the closing line wears its own operation's mark:
+        // the thought the brain, the command the terminal, the read the file.
+        expect(summary.querySelector('[data-process-icon="brain"]')).toBeTruthy();
+        expect(summary.querySelector('[data-process-icon="run"]')).toBeTruthy();
+        expect(summary.querySelector('[data-process-icon="read"]')).toBeTruthy();
         // The newest call owns the strip; the one before it is a row.
         expect(strip.getAttribute("aria-label")).toBe("read_file (src/net/resolver.ts)");
         expect(row.textContent || "").toContain("netns dns show encryption");

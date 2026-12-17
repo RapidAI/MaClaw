@@ -4,8 +4,9 @@ import React from "react";
  * Kind of one coding-process row. `other` is a tool the verb table does not name.
  * `find` is a file lookup (glob / list), distinct from content `search`.
  * `todo` is a checklist write. `agent` is a delegated child agent.
+ * `model` is the round contacting its LLM. `web` is a page or browser action.
  */
-export type CodingAgentProcessKind = "think" | "brain" | "search" | "find" | "read" | "run" | "edit" | "write" | "explore" | "todo" | "agent" | "advisor" | "other";
+export type CodingAgentProcessKind = "think" | "brain" | "search" | "find" | "read" | "run" | "edit" | "write" | "explore" | "todo" | "agent" | "advisor" | "model" | "web" | "other";
 
 const svgProps = {
     width: 16,
@@ -141,12 +142,33 @@ function iconPaths(kind: CodingAgentProcessKind): React.ReactNode {
                     <path d="M11.3 4.7 A4.7 4.7 0 0 1 11.3 11.3" />
                 </>
             );
-        default:
+        case "model":
+            // A chip with three pins per side: the mark for the round
+            // contacting its model (正在访问模型 …).
             return (
                 <>
-                    <circle cx="8" cy="8" r="5.15" />
-                    <circle cx="8" cy="8" r="1.15" fill="currentColor" stroke="none" />
+                    <rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.2" />
+                    <path d="M5.9 2.3v1.9M8 2.3v1.9M10.1 2.3v1.9" />
+                    <path d="M5.9 11.8v1.9M8 11.8v1.9M10.1 11.8v1.9" />
+                    <path d="M2.3 5.9h1.9M2.3 8h1.9M2.3 10.1h1.9" />
+                    <path d="M11.8 5.9h1.9M11.8 8h1.9M11.8 10.1h1.9" />
                 </>
+            );
+        case "web":
+            // A globe with equator and one meridian: a page fetch or a
+            // browser action (正在提取网页 / 正在操作浏览器).
+            return (
+                <>
+                    <circle cx="8" cy="8" r="5.4" />
+                    <path d="M2.6 8h10.8" />
+                    <path d="M8 2.6 A2.4 5.4 0 0 1 8 13.4 A2.4 5.4 0 0 1 8 2.6" />
+                </>
+            );
+        default:
+            // A wrench: the generic tool mark. The verb table does not name
+            // this call, but it is still a tool the round picked up.
+            return (
+                <path d="M9.8 4.2a2.67 2.67 0 0 0-3.67 3.67L2.67 11.33l2 2 3.47-3.47a2.67 2.67 0 0 0 3.67-3.67l-1.67 1.67-2-2 1.67-1.67z" />
             );
     }
 }
