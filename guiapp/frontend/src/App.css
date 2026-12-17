@@ -42828,7 +42828,10 @@ mark.companion-preview-find[data-find-active="true"] {
 .companion-doc-annotator--sheet .companion-doc-annotator-body {
   flex: 0 1 auto;
   width: fit-content;
-  max-width: 100%;
+  /* The floor, not a ceiling: once the zoom bottoms out at 0.2 the sheet can
+     still exceed the pane, and shrinking the body below it would squeeze the
+     drawing overlay narrower than the page it covers. Overflow scrolls. */
+  min-width: fit-content;
   min-height: 0;
 }
 /* The sticky toolbar rides inside the sheet-wrapped body, so its own content
@@ -42836,6 +42839,17 @@ mark.companion-preview-find[data-find-active="true"] {
    overlay would end up wider than the page it is supposed to cover. */
 .companion-doc-annotator--sheet .companion-doc-draw {
   contain: inline-size;
+}
+/* docx-preview injects a dark gutter (background: gray) and a heavy shadow
+   around every page, which framed the sheet as a separate block beside the
+   text. Paper floats on the pane the way the PDF pages do: transparent
+   gutter, one quiet shadow. The scroller attribute out-ranks the library's
+   injected `.maclaw-docx-wrapper` rules on specificity alone. */
+[data-testid='docx-preview-scroll'] .maclaw-docx-wrapper {
+  background: transparent;
+}
+[data-testid='docx-preview-scroll'] .maclaw-docx-wrapper > section.maclaw-docx {
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
 }
 /* The pen toggle and tool panel pin to the pane top while the document
    scrolls under them. height:0 keeps them out of the text flow. */
