@@ -308,7 +308,6 @@ func bubaoPatrolCleanList(items []string) []string {
 }
 
 func normalizeBubaoPatrolConfig(c corelib.BubaoPatrolConfig) corelib.BubaoPatrolConfig {
-	c.Enabled = c.Enabled
 	c.Mode = strings.ToLower(strings.TrimSpace(c.Mode))
 	if c.Mode == "" {
 		c.Mode = bubaoPatrolModeSuggest
