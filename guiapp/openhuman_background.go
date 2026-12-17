@@ -109,7 +109,7 @@ func (a *App) llmSummarizeForTree(content string) (string, error) {
 		content = string(runes[:8000]) + "\n...(truncated)"
 	}
 	messages := []interface{}{
-		map[string]string{"role": "system", "content": "你是一个知识摘要助手。请将以下内容压缩为简洁的摘要（≤500字），保留关键事实、决策和数据。"},
+		map[string]string{"role": "system", "content": agent.AppendResponseLanguageRules("你是一个知识摘要助手。请将以下内容压缩为简洁的摘要（≤500字），保留关键事实、决策和数据。", a.GetCurrentLanguage())},
 		map[string]string{"role": "user", "content": content},
 	}
 	ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{Caller: "memory-tree-background"})

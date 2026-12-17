@@ -1484,9 +1484,9 @@ func HandoffCompactionPrompt(previous, material string) string {
 // free-form summary those callbacks already sent.
 func SummarizerPromptForMode(material string, memo bool) (system, user string) {
 	if memo {
-		return "你是交接备忘录填写器。只返回一个 <handoff-memo>，不要添加其它说明。", HandoffCompactionPrompt("", material)
+		return "你是交接备忘录填写器。只返回一个 <handoff-memo>，不要添加其它说明。备忘录内容使用与对话材料相同的语言。", HandoffCompactionPrompt("", material)
 	}
-	return "你是一个对话摘要助手。请将以下对话历史压缩为简洁的摘要，保留关键决策、工具调用结果、文件路径和代码片段。去除冗余的思考过程和重复的失败尝试。", "请压缩以下对话历史:\n\n" + material
+	return "你是一个对话摘要助手。请将以下对话历史压缩为简洁的摘要，保留关键决策、工具调用结果、文件路径和代码片段。去除冗余的思考过程和重复的失败尝试。摘要使用与对话相同的语言。", "请压缩以下对话历史:\n\n" + material
 }
 
 const handoffCompactionInitialPrompt = `你正在执行上下文检查点压缩（Context Checkpoint Compaction）。
@@ -1512,6 +1512,7 @@ dead_ends 每条一行: - [ERR] 尝试: 结果
 shelf_handles 每条一行: - kind id=... path=... note=...
 
 不要包含工具调用的原始输出。直接引用关键短语。
+备忘录内容使用与对话材料相同的语言。
 
 以下是需要压缩的对话内容:
 `
@@ -1522,6 +1523,7 @@ const handoffCompactionUpdatePrompt = `你正在更新一份已有的交接备�
 - 返回整份六个标题的一个 <handoff-memo>，不要沿用旧的四段标题
 - 标题是 task、progress、files、next、dead_ends、shelf_handles
 - 空的标题省略
+- 内容使用与对话材料相同的语言
 
 上一份摘要:
 %s

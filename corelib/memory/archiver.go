@@ -75,7 +75,7 @@ func (a *Archiver) Archive(userID string, entries []ConversationEntry) error {
 		return nil
 	}
 
-	prompt := "Extract key information from the following conversation, including user preferences, decisions, important facts, and task progress. Use concise Chinese bullet points. If there is nothing worth remembering, reply with only: NONE.\n\nConversation:\n" + conversationText
+	prompt := "Extract key information from the following conversation, including user preferences, decisions, important facts, and task progress. Use concise bullet points in the same language as the conversation. If there is nothing worth remembering, reply with only: NONE.\n\nConversation:\n" + conversationText
 
 	summary, err := a.summarizer.Summarize(prompt)
 	if err != nil {

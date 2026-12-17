@@ -169,10 +169,17 @@ func (a *ConversationArchiver) Archive(userID string, entries []agent.Conversati
 	return nil
 }
 
+// conversationSummaryPrompt builds the archival summary prompt. The summary
+// is stored in long-term memory and shown to the user, so it follows the
+// conversation's language instead of defaulting to Chinese.
+func conversationSummaryPrompt(conversationText string) string {
+	return "Extract key information from the following conversation, including user preferences, decisions, important facts, and task progress. Use concise bullet points in the same language as the conversation. If there is nothing worth remembering, reply with only: NONE.\n\nConversation:\n" + conversationText
+}
+
 // callLLMForSummary sends the conversation text to the configured LLM and
 // asks it to extract user preferences, decisions, and important facts.
 func (a *ConversationArchiver) callLLMForSummary(cfg corelib.MaclawLLMConfig, conversationText string) (string, error) {
-	prompt := "Extract key information from the following conversation, including user preferences, decisions, important facts, and task progress. Use concise Chinese bullet points. If there is nothing worth remembering, reply with only: NONE.\n\nConversation:\n" + conversationText
+	prompt := conversationSummaryPrompt(conversationText)
 
 	messages := []interface{}{
 		map[string]string{"role": "user", "content": prompt},

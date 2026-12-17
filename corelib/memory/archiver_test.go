@@ -2,17 +2,20 @@ package memory
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
 
 type archiverTestSummarizer struct {
 	response string
+	prompts  []string
 	calls    int
 }
 
 func (s *archiverTestSummarizer) Summarize(prompt string) (string, error) {
 	s.calls++
+	s.prompts = append(s.prompts, prompt)
 	if s.response != "" {
 		return s.response, nil
 	}
@@ -70,6 +73,15 @@ func TestArchiverWritesFallbackSummaryWhenOnlineExtractorInactive(t *testing.T) 
 	}
 	if summarizer.calls != 1 {
 		t.Fatalf("archiver should call fallback summarizer once, calls=%d", summarizer.calls)
+	}
+	if len(summarizer.prompts) != 1 {
+		t.Fatalf("expected one summarizer prompt, got %d", len(summarizer.prompts))
+	}
+	if strings.Contains(summarizer.prompts[0], "Chinese") {
+		t.Fatalf("archiver prompt must not force Chinese output: %s", summarizer.prompts[0])
+	}
+	if !strings.Contains(summarizer.prompts[0], "same language as the conversation") {
+		t.Fatalf("archiver prompt must follow the conversation language: %s", summarizer.prompts[0])
 	}
 	got := store.List(CategoryConversationSummary, "")
 	if len(got) != 1 {

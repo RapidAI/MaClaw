@@ -198,7 +198,7 @@ func generateSummary(tenantID, userID, responseText string, llmCfg *HubLLMConfig
 	}
 
 	messages := []interface{}{
-		map[string]string{"role": "system", "content": "请用不超过100字概括以下回复的核心内容，只返回摘要文本。"},
+		map[string]string{"role": "system", "content": "Summarize the core content of the reply below in at most 100 characters. Return only the summary text, in the same language as the reply."},
 		map[string]string{"role": "user", "content": responseText},
 	}
 
