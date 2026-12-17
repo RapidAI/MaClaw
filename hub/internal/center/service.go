@@ -2702,7 +2702,7 @@ func (s *Service) registrationCapabilities(ctx context.Context) map[string]any {
 				if name := strings.TrimSpace(tenant.Name); name != "" {
 					tenantNames[tenantID] = name
 				}
-				if logo := validTenantLogoURLForCapability(tenant.SettingsJSON); logo != "" {
+				if logo := tenant.LogoURL(); logo != "" {
 					tenantLogos[tenantID] = logo
 				}
 				for _, domain := range configuredTenantDomains(tenant) {
@@ -2739,36 +2739,6 @@ func (s *Service) registrationCapabilities(ctx context.Context) map[string]any {
 		}
 	}
 	return caps
-}
-
-// validTenantLogoURLForCapability extracts the tenant's brand logo URL from its
-// settings JSON. Only well-formed https image URLs (webp/png/jpg/svg — anything
-// an <img> can render) are advertised to Hub Center, mirroring the admin-side
-// isValidTenantLogoURL gate so a malformed value cannot reach the public pages.
-func validTenantLogoURLForCapability(settingsJSON string) string {
-	value, _ := tenantSettingsLogoURL(settingsJSON)
-	value = strings.TrimSpace(value)
-	if value == "" || len(value) > 2048 || strings.ContainsAny(value, "\r\n\t") {
-		return ""
-	}
-	parsed, err := url.Parse(value)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
-		return ""
-	}
-	return value
-}
-
-// tenantSettingsLogoURL reads the raw logo_url entry out of tenant settings.
-func tenantSettingsLogoURL(settingsJSON string) (string, bool) {
-	settings := map[string]any{}
-	if strings.TrimSpace(settingsJSON) == "" {
-		return "", false
-	}
-	if err := json.Unmarshal([]byte(settingsJSON), &settings); err != nil {
-		return "", false
-	}
-	value, ok := settings["logo_url"].(string)
-	return value, ok
 }
 
 // tenantAdminInventoryRevision timestamps construction of an authoritative

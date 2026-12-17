@@ -252,6 +252,21 @@
 
 ## Known test quirks
 
+- **Shell-link COM APIs are neutered for spawned processes on this dev box
+  (2026-12-17), so `TestEnsureToastAppIdentityWritesShortcutWithAUMID` skips
+  here and passes only on normal machines.** Direct `IShellLinkW::SetPath`
+  returns a bogus incrementing HRESULT (`0x9e4c11b9`…) in Go and csc-compiled
+  C# alike — but works from PowerShell's WScript.Shell and from a
+  PowerShell.exe child even when spawned FROM a Go process, so the block is
+  per-image, not per-spawn-tree. Worse: `IPersistFile::Load` and
+  `IPropertyStore::SetValue` succeed-but-strip (Load yields an empty link, a
+  saved PropertyStoreDataBlock loses its string bytes), which is why
+  `ensureToastAppIdentityAt` verifies every read and refuses to rewrite a
+  shortcut whose content it cannot read back — a blind Load-modify-Save would
+  destroy the target. go-ole's `CreateInstance` pins `CLSCTX_SERVER`
+  (out-of-proc proxy, garbage HRESULTs on raw vtable calls); always
+  `CoCreateInstance` with `CLSCTX_INPROC_SERVER` for ShellLink.
+
 - **Repo-wide static guards (`write_path_policy_test.go` and any new guard that
   walks `repoRoot`) must skip dot-prefixed directories.** The repo root is
   full of tooling state — `.worktrees/<branch>/` (sibling git-worktree
@@ -6050,14 +6065,21 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
 ## Tenant brand logo plumbing (hub + hubcenter, 2026-12-17)
 
 - The tenant logo is a plain URL (`settings.logo_url`, HTTPS-only, any `<img>`
-  format — webp/png/jpg/svg; `isValidTenantLogoURL` never restricted
-  extensions and must not). It surfaces in three places: the hub admin
-  sidebar brand mark (tenant-scoped admins only, `applyTenantBrandMark` in
-  `hub/web/admin/admin.js`; global admins keep the "MH" placeholder), the
-  login-scope dropdown (`renderLoginTenantSelectWidget` in tenant-tab.js —
-  the native `<select id="loginTenant">` stays in the DOM as the value
-  carrier because `loginAdmin` and `validate-admin-modules.js` read it, the
-  custom widget only mirrors it), and Hub Center pages.
+  format — webp/png/jpg/svg; the shared gate is `store.ValidTenantLogoURL` in
+  `hub/internal/store/tenant_branding.go` — `Tenant.LogoURL()` reads and
+  validates, and both the admin API and the heartbeat capabilities delegate
+  to it; the extension is never restricted and must not be). It surfaces in
+  three places: the hub admin sidebar brand mark (tenant-scoped admins only,
+  `applyTenantBrandMark` in `hub/web/admin/admin.js`; global admins keep the
+  "MH" placeholder), the login-scope dropdown
+  (`renderLoginTenantSelectWidget` in tenant-tab.js — the native
+  `<select id="loginTenant">` stays in the DOM as the value carrier because
+  `loginAdmin` and `validate-admin-modules.js` read it; the custom widget
+  hides it only when the widget mounts, so a failed module load still
+  leaves the native select usable), and Hub Center pages.
+  `setAdminProfile` keeps the remembered logo only when the incoming admin
+  payload lacks the key (admin DTOs never carry it); the tenant-detail
+  refresh always sets the key, so an explicitly cleared logo wins.
 - Hub→HubCenter transport is the capabilities map: `registrationCapabilities`
   adds `tenant_logos`/`tenant_names` (https-validated only), which ride both
   register and the 30s heartbeat into `hub_instances.capabilities_json` —

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1032,26 +1031,11 @@ func tenantSettingsJSONWithDomainsAndRegistrationAndLogo(settingsJSON string, do
 }
 
 func isValidTenantLogoURL(value string) bool {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return true
-	}
-	if len(value) > 2048 || strings.ContainsAny(value, "\r\n\t") {
-		return false
-	}
-	parsed, err := url.Parse(value)
-	return err == nil && parsed.Scheme == "https" && parsed.Host != "" && parsed.User == nil
+	return store.ValidTenantLogoURL(value)
 }
 
 func tenantLogoURL(t *store.Tenant) string {
-	if t == nil {
-		return ""
-	}
-	value, _ := tenantSettingsMap(t.SettingsJSON)["logo_url"].(string)
-	if !isValidTenantLogoURL(value) {
-		return ""
-	}
-	return strings.TrimSpace(value)
+	return t.LogoURL()
 }
 
 func tenantRestrictsEmailDomains(t *store.Tenant) bool {

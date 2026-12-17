@@ -585,7 +585,8 @@ func TestRegistrationCapabilitiesIncludesTenantLogos(t *testing.T) {
 		{ID: "tenant_a", Name: "Acme", Status: "active", SettingsJSON: `{"logo_url":"https://cdn.example.com/logo.webp"}`},
 		{ID: "tenant_b", Name: "Beta", Status: "active", SettingsJSON: `{"logo_url":"https://cdn.example.com/beta.png"}`},
 		{ID: "tenant_insecure", Name: "Insecure", Status: "active", SettingsJSON: `{"logo_url":"http://cdn.example.com/logo.png"}`},
-		{ID: "tenant_garbage", Name: "Garbage", Status: "active", SettingsJSON: "{\"logo_url\":\"https://cdn.example.com/bad\turl\"}"},
+		{ID: "tenant_garbage", Name: "Garbage", Status: "active", SettingsJSON: `{"logo_url":"https://cdn.example.com/bad\turl"}`},
+		{ID: "tenant_relative", Name: "Relative", Status: "active", SettingsJSON: `{"logo_url":"/assets/logo.svg"}`},
 		{ID: "tenant_empty", Name: "Empty", Status: "active", SettingsJSON: `{}`},
 		{ID: "tenant_inactive", Name: "Inactive", Status: "inactive", SettingsJSON: `{"logo_url":"https://cdn.example.com/inactive.webp"}`},
 	}}
@@ -598,7 +599,7 @@ func TestRegistrationCapabilitiesIncludesTenantLogos(t *testing.T) {
 	if logos["tenant_a"] != "https://cdn.example.com/logo.webp" || logos["tenant_b"] != "https://cdn.example.com/beta.png" {
 		t.Fatalf("tenant_logos = %#v", logos)
 	}
-	for _, tenantID := range []string{"tenant_insecure", "tenant_garbage", "tenant_empty", "tenant_inactive"} {
+	for _, tenantID := range []string{"tenant_insecure", "tenant_garbage", "tenant_relative", "tenant_empty", "tenant_inactive"} {
 		if logos[tenantID] != "" {
 			t.Fatalf("tenant_logos[%s] = %q, want empty", tenantID, logos[tenantID])
 		}

@@ -540,6 +540,11 @@
   function renderLoginTenantSelectWidget(select, available) {
     var root = byID('loginTenantSelect');
     if (!root) return;
+    // The custom widget takes over the native select: hide it only once the
+    // widget is mounted so a failed module load still leaves a usable control.
+    select.classList.add('tenant-login-native');
+    select.setAttribute('aria-hidden', 'true');
+    select.setAttribute('tabindex', '-1');
     if (!root.dataset.bound) {
       root.dataset.bound = '1';
       document.addEventListener('mousedown', function(event) {
@@ -569,6 +574,11 @@
     if (button) {
       button.addEventListener('click', function() { toggleLoginTenantSelect(root); });
       button.addEventListener('keydown', function(event) { loginTenantSelectKeydown(root, event); });
+    }
+    var label = byID('loginTenantLabel');
+    if (label && !label.dataset.widgetBound) {
+      label.dataset.widgetBound = '1';
+      label.addEventListener('click', function() { toggleLoginTenantSelect(root); });
     }
     root.querySelectorAll('.tenant-login-option').forEach(function(optionEl) {
       optionEl.addEventListener('click', function() {

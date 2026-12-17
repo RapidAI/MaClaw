@@ -122,10 +122,11 @@ async function flush() {
 
 const indexHTML = read('index.html');
 assertIncludes(indexHTML, 'id="loginTenant"', 'login keeps the native select as the value carrier');
-assertIncludes(indexHTML, 'class="tenant-login-native"', 'native login select is visually hidden');
+assert(!indexHTML.includes('select id="loginTenant" class="tenant-login-native"'), 'native login select ships visible so a failed module load still leaves a usable control');
 assertIncludes(indexHTML, 'id="loginTenantSelect"', 'custom login scope dropdown mount exists');
 assertIncludes(indexHTML, 'id="tenantLogoURL"', 'create tenant panel has the logo URL field');
 assertIncludes(indexHTML, '.brand-mark .brand-mark-logo{width:100%;height:100%;object-fit:contain', 'brand mark keeps the logo aspect ratio inside the fixed box');
+assertIncludes(indexHTML, '.brand-mark{flex:0 0 auto;', 'brand mark box cannot be squeezed by the flex row');
 assertIncludes(indexHTML, '.tenant-login-option', 'login dropdown option styles exist');
 assertIncludes(indexHTML, 'tenant-logo-20261217', 'login page caches are busted');
 
@@ -133,15 +134,17 @@ const adminJS = read('admin.js');
 assertIncludes(adminJS, 'function applyTenantBrandMark', 'brand mark renderer exists');
 assertIncludes(adminJS, "document.querySelector('#appView .brand-mark')", 'brand mark renderer targets the sidebar mark');
 assertIncludes(adminJS, "profile.tenant_logo_url = String(tenant.logo_url || '').trim()", 'tenant context refresh carries the logo');
-assertIncludes(adminJS, 'tenant_logo_url', 'profile carries tenant_logo_url');
+assertIncludes(adminJS, "!('tenant_logo_url' in profile)", 'admin payloads without the logo key keep the remembered value');
 
 const tenantTab = read('tenant-tab.js');
 assertIncludes(tenantTab, 'function renderLoginTenantSelectWidget', 'login dropdown widget renderer exists');
+assertIncludes(tenantTab, "select.classList.add('tenant-login-native')", 'widget mounting is what hides the native select');
 assertIncludes(tenantTab, 'function tenantLoginLogoHTML', 'tenant option logo chip builder exists');
 assertIncludes(tenantTab, 'onerror="this.remove()"', 'logo fallback removes broken images so the monogram shows');
 assertIncludes(tenantTab, 'webp/png/jpg/svg', 'logo field label names supported formats');
 assertIncludes(tenantTab, "logo_url: val('tenantLogoURL')", 'create tenant sends the logo URL');
 assertIncludes(tenantTab, "setText('tenantLogoURLLabel', 'logoURL')", 'create panel logo label is localized');
+assertIncludes(tenantTab, "label.addEventListener('click'", 'scope label opens the custom dropdown');
 
 const professionalCSS = read('professional.css');
 assertIncludes(professionalCSS, '.tenant-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain', 'tenant list avatar keeps the logo aspect ratio');
@@ -185,6 +188,15 @@ function loadAdminModule(elements, options) {
   assert(mark.classList.contains('has-logo'), 'tenant logo marks the brand box');
   assert(mark.children.length === 1 && String(mark.children[0].src) === 'https://cdn.example.com/logo.webp', 'brand box contains the logo image');
   assert(mark.textContent === '' , 'MH text is replaced by the logo');
+
+  // A fresh admin payload without the logo key keeps the remembered logo...
+  context.setAdminProfile({ scope: 'tenant', tenant_id: 'tenant_default', tenant_name: 'CallPro', username: 'admin' });
+  assert(String(context.adminProfile().tenant_logo_url) === 'https://cdn.example.com/logo.webp', 'admin payload without the logo key preserves the remembered logo');
+  // ...while the tenant-detail refresh carrying an explicit empty value clears it.
+  context.updateCurrentTenantContext({ id: 'tenant_default', name: 'CallPro', slug: 'callpro', logo_url: '' });
+  assert(context.adminProfile().tenant_logo_url === '', 'tenant refresh with an empty logo clears the remembered logo');
+  context.applyTenantBrandMark();
+  assert(mark.textContent === 'MH' && !mark.classList.contains('has-logo'), 'cleared logo restores the MH placeholder');
 
   // Broken logo URL: fall back to the placeholder.
   mark.children[0].onerror();
