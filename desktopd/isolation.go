@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -34,12 +35,24 @@ const (
 	IsolationReasonLeaveDesktops = "不在默认桥"
 	isolationLinkLocalCIDR       = "169.254.0.0/16"
 	isolationDockerBridge        = "docker0"
-	// IsolationBotProxyPorts is the range of host ports a bot's own
-	// proxy entry may take. A bot that shares its owner's container
-	// needs a port of its own: the proxy listens on it and routes that
-	// bot's traffic by the port instead of by the address it comes from.
-	IsolationBotProxyPorts = "19200:19399"
+	// Fixed bridge subnets and gateways. The isolation proxy listener and
+	// the host firewall rules are derived from these, so a bridge created
+	// on a random Docker subnet would move the listener and rules behind
+	// the operator's back. Subnets avoid Docker's default 172.17.0.0/16
+	// and the host LAN range used on the production host (172.21.0.0/20).
+	IsolationSubnetDesktops  = "172.30.0.0/24"
+	IsolationGatewayDesktops = "172.30.0.1"
+	IsolationSubnetRedroid   = "172.31.0.0/24"
+	IsolationGatewayRedroid  = "172.31.0.1"
 )
+
+// IsolationBotProxyPorts is the range of host ports a bot's own proxy
+// entry may take, derived from botproxy.go's port range so the firewall
+// exception and the proxy allocator cannot drift apart. A bot that shares
+// its owner's container needs a port of its own: the proxy listens on it
+// and routes that bot's traffic by the port instead of by the address it
+// comes from.
+var IsolationBotProxyPorts = strconv.Itoa(botProxyPortMin) + ":" + strconv.Itoa(botProxyPortMax)
 
 var isolationPrivateCIDRs = []string{
 	"10.0.0.0/8",
@@ -113,18 +126,74 @@ func LinuxIsolationRunArgs(enabled bool) []string {
 	}
 }
 
+// IsolationFixedAddress returns the fixed subnet and gateway for one
+// isolation bridge. Unknown names return empty strings.
+func IsolationFixedAddress(network string) (subnet, gateway string) {
+	switch network {
+	case IsolationBridgeDesktops:
+		return IsolationSubnetDesktops, IsolationGatewayDesktops
+	case IsolationBridgeRedroid:
+		return IsolationSubnetRedroid, IsolationGatewayRedroid
+	default:
+		return "", ""
+	}
+}
+
 // IsolationNetworkCreateArgs is the docker network create argv for one
-// isolation bridge. icc is off, masquerade stays on, IPv6 is off.
+// isolation bridge. icc is off, masquerade stays on, IPv6 is off, and the
+// subnet and gateway are fixed so the proxy listener and firewall rules
+// have a stable address across restarts.
 func IsolationNetworkCreateArgs(name, device string) []string {
-	return []string{
+	args := []string{
 		"network", "create",
 		"--driver", "bridge",
-		"--opt", "com.docker.network.bridge.name=" + device,
+	}
+	if subnet, gateway := IsolationFixedAddress(name); subnet != "" {
+		args = append(args, "--subnet", subnet, "--gateway", gateway)
+	}
+	return append(args,
+		"--opt", "com.docker.network.bridge.name="+device,
 		"--opt", "com.docker.network.bridge.enable_icc=false",
 		"--opt", "com.docker.network.bridge.enable_ip_masquerade=true",
 		"--ipv6=false",
 		name,
+	)
+}
+
+// IsolationBridgeAddressDrift reports whether an existing bridge has a
+// subnet or gateway other than the fixed one. The inspect line is
+// name|icc|masquerade|ipv6|gateway|id|subnet; an older six-field line
+// leaves subnet empty and is not drift here (the gateway check still is).
+func IsolationBridgeAddressDrift(name, inspected string) bool {
+	wantSubnet, wantGateway := IsolationFixedAddress(name)
+	if wantGateway == "" {
+		return false
 	}
+	parts := strings.Split(strings.TrimSpace(inspected), "|")
+	gateway, subnet := "", ""
+	if len(parts) > 4 {
+		gateway = strings.TrimSpace(parts[4])
+	}
+	if len(parts) > 6 {
+		subnet = strings.TrimSpace(parts[6])
+	}
+	if gateway != wantGateway {
+		return true
+	}
+	if subnet != "" && subnet != wantSubnet {
+		return true
+	}
+	return false
+}
+
+// IsolationRequiredModules are the kernel modules the host firewall needs.
+// Enable loads them before probing; -isolation-boot loads them at boot.
+var IsolationRequiredModules = []string{
+	"iptable_raw",
+	"ip6table_filter",
+	"ebtable_filter",
+	"ebtable_nat",
+	"br_netfilter",
 }
 
 // IsolationBridgeOptionsDrift reads the inspect line
@@ -613,6 +682,7 @@ type IsolationEnableCheck struct {
 	BridgeOptionDrift   bool
 	IPv4BackendMissing  bool
 	IPv4BackendMismatch bool
+	ModulesErr          error
 	BRNetfilterErr      error
 	BridgeSysctlErr     error
 	IP6JumpErr          error
@@ -640,10 +710,13 @@ func IsolationEnableFatal(in IsolationEnableCheck) error {
 		problems = append(problems, "bridge options drifted")
 	}
 	if in.IPv4BackendMissing {
-		problems = append(problems, "IPv4 backend cannot see DOCKER-USER")
+		problems = append(problems, "IPv4 backend cannot see DOCKER-USER or raw table")
 	}
 	if in.IPv4BackendMismatch {
 		problems = append(problems, "IPv4 backends disagree")
+	}
+	if in.ModulesErr != nil {
+		problems = append(problems, "kernel modules: "+in.ModulesErr.Error())
 	}
 	if in.BRNetfilterErr != nil {
 		problems = append(problems, "br_netfilter: "+in.BRNetfilterErr.Error())

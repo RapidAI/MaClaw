@@ -29,6 +29,21 @@ func main() {
 	if err := desktopd.ConfigureProcessLog(); err != nil {
 		log.Fatalf("[desktopd] log file: %v", err)
 	}
+	if len(os.Args) > 1 {
+		switch strings.TrimSpace(os.Args[1]) {
+		case "-isolation-boot", "--isolation-boot":
+			if err := desktopd.RunIsolationBootCommand(context.Background(), os.Stdout); err != nil {
+				log.Fatalf("[desktopd] %v", err)
+			}
+			return
+		case "-isolation-preflight", "--isolation-preflight":
+			if err := desktopd.RunIsolationPreflightCommand(context.Background(), os.Stdout); err != nil {
+				log.Printf("[desktopd] %v", err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
 	addr := strings.TrimSpace(os.Getenv("DESKTOPD_ADDR"))
 	if addr == "" {
 		// Loopback by default: the admin panel and /v1 API must not be

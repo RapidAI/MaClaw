@@ -304,6 +304,11 @@ func (s *Service) ensureUnlocked(ctx context.Context, spec Spec) error {
 		if _, startErr := s.docker(ctx, "start", name); startErr != nil {
 			return startErr
 		}
+		if s.userIsolation() {
+			s.ensureLinuxIsolationLocked(ctx, name, current.Networks, "desktopd:")
+		}
+	} else if s.userIsolation() && s.isolationContains(name) {
+		s.ensureLinuxIsolationLocked(ctx, name, current.Networks, "desktopd:")
 	}
 	s.markComputerRunning(spec)
 	return s.warmBudget(started)

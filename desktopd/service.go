@@ -270,6 +270,7 @@ type Service struct {
 
 	isolationMu             sync.Mutex
 	isolationPending        map[string]struct{}
+	isolationPendingDetail  map[string]string
 	isolationRollback       map[string]struct{}
 	isolationGatewayLinux   string
 	isolationGatewayRedroid string
@@ -280,9 +281,34 @@ type Service struct {
 	isolationARP            string
 	isolationIPTables       string
 	isolationListenPort     string
+	// isolationSweepActive is true while a background sweep is running.
+	// isolationSweepDone is closed when that sweep finishes; WaitIsolationSweep
+	// waits on it (tests and shutdown).
+	isolationSweepActive bool
+	isolationSweepDone   chan struct{}
+	// isolationPreseedUncertain keeps the legacy listener open when the
+	// docker ps prefill failed, so a failed listing cannot close it early.
+	isolationPreseedUncertain bool
 	// isolationVethSig is the last logged veth|ip|mac. A repeat lock with
 	// the same signature does not log again.
 	isolationVethSig map[string]string
+	// isolationVethLocked is the signature of the last fully applied veth
+	// lock. An unchanged signature skips the redroid link/fdb commands.
+	isolationVethLocked map[string]string
+	// isolationVethMu serializes veth rule installation against stale-rule
+	// pruning so a freshly installed rule cannot be pruned for a veth that
+	// appeared between the prune snapshot and its listing.
+	isolationVethMu sync.Mutex
+	// isolationLegacyMu serializes the legacy listener open/close decision.
+	// Without it two concurrent callers with opposite snapshots could let
+	// the stale zero drop the socket a newer pending entry needs.
+	isolationLegacyMu sync.Mutex
+	// isolationRetryNext is the earliest next pending retry per container.
+	// isolationRetryAttempt backs off a failing container up to five minutes.
+	// isolationRetryActive makes the retry single-flight.
+	isolationRetryNext    map[string]time.Time
+	isolationRetryAttempt map[string]int
+	isolationRetryActive  bool
 }
 
 // SetEgressProxy hands the host's forward proxy to the service, so a bot
@@ -506,6 +532,7 @@ func (s *Service) createUnlocked(ctx context.Context, spec Spec) (Desktop, error
 		if _, err := s.docker(ctx, "update", "--memory", spec.Memory, "--cpus", spec.CPUs, name); err != nil {
 			return Desktop{}, err
 		}
+		started := false
 		if !current.Running {
 			if err := s.requireWakeToStart(spec, "create-start"); err != nil {
 				return Desktop{}, err
@@ -513,6 +540,10 @@ func (s *Service) createUnlocked(ctx context.Context, spec Spec) (Desktop, error
 			if _, err := s.docker(ctx, "start", name); err != nil {
 				return Desktop{}, err
 			}
+			started = true
+		}
+		if s.userIsolation() && (started || s.isolationContains(name)) {
+			s.ensureLinuxIsolationLocked(ctx, name, current.Networks, "desktopd:")
 		}
 	}
 	running := spec
@@ -1655,7 +1686,7 @@ func (s *Service) runContainer(ctx context.Context, name string, spec Spec, imag
 	// succeeded; the next sweep tries the veth again.
 	if lockErr := s.lockBridgeVethSource(ctx, name, IsolationBridgeDesktops, IsolationDevDesktops); lockErr != nil {
 		log.Printf("desktopd: source lock %s: %v", name, lockErr)
-		s.noteIsolationPending(name, true)
+		s.noteIsolationPendingReason(name, true, "veth lock failed")
 		return nil
 	}
 	s.noteIsolationPending(name, false)

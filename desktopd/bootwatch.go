@@ -109,6 +109,12 @@ func (w *bootWatcher) once(ctx context.Context, s *Service) []string {
 		if !retry.next.IsZero() && time.Now().Before(retry.next) {
 			continue
 		}
+		if s.userIsolation() {
+			if lockErr := s.lockBridgeVethSource(ctx, name, IsolationBridgeDesktops, IsolationDevDesktops); lockErr != nil {
+				log.Printf("[desktopd] boot watch: isolation source lock %s: %v", name, lockErr)
+				s.noteIsolationPendingReason(name, true, "veth lock failed")
+			}
+		}
 		bctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 		res, err := s.docker(bctx, "exec", name, "python3", "/desktop_supervisor.py", "boot")
 		cancel()

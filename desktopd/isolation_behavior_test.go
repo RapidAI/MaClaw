@@ -2152,6 +2152,7 @@ func openIsolatedRedroid(t *testing.T, resolved desktop.RedroidResolved, lockFai
 		isolationARP:    "ebtables",
 		fdroidHook:      func(int) {},
 		adbKeyboardHook: func(int) {},
+		browserHook:     func(int) {},
 		Run: func(_ context.Context, args ...string) (string, error) {
 			line := strings.Join(args, " ")
 			calls = append(calls, "docker "+line)
@@ -2326,8 +2327,8 @@ func TestIsolationRollbackSkipsWhenDockerIsMissing(t *testing.T) {
 
 func TestIsolationHealthIncludesFlagOff(t *testing.T) {
 	var none *Service
-	if none.IsolationStatus() != (IsolationHealth{}) {
-		t.Fatalf("nil status %+v", none.IsolationStatus())
+	if got := none.IsolationStatus(); got.Enabled || got.Pending != 0 || got.RollbackPending != 0 || got.LegacyListener || got.Phase != "" || got.PendingDetail != nil {
+		t.Fatalf("nil status %+v", got)
 	}
 	svc := &Service{}
 	svc.NoteLegacyListener(true)
@@ -2774,16 +2775,16 @@ func TestIsolationBridgeLog(t *testing.T) {
 	svc := &Service{
 		Run: func(_ context.Context, args ...string) (string, error) {
 			if len(args) >= 2 && args[0] == "network" && args[1] == "inspect" {
-				return "br-maclaw|false|true|false|172.18.0.1|abc123|172.18.0.0/16", nil
+				return "br-maclaw|false|true|false|" + IsolationGatewayDesktops + "|abc123|" + IsolationSubnetDesktops, nil
 			}
 			return "", nil
 		},
 	}
 	gw, drift, err := svc.ensureIsolationBridge(context.Background(), IsolationBridgeDesktops, IsolationDevDesktops)
-	if err != nil || drift || gw != "172.18.0.1" {
+	if err != nil || drift || gw != IsolationGatewayDesktops {
 		t.Fatalf("gw=%s drift=%v err=%v", gw, drift, err)
 	}
-	want := "[desktopd] isolation bridge name=maclaw-desktops id=abc123 gateway=172.18.0.1 subnet=172.18.0.0/16 icc=false ipv6=false"
+	want := "[desktopd] isolation bridge name=maclaw-desktops id=abc123 gateway=" + IsolationGatewayDesktops + " subnet=" + IsolationSubnetDesktops + " icc=false ipv6=false"
 	if !strings.Contains(buf.String(), want) {
 		t.Fatalf("bridge log: %s", buf.String())
 	}
@@ -2906,9 +2907,9 @@ func TestIsolationEnableLogsBackendAndRuleCount(t *testing.T) {
 	defer cancel()
 	inspect := func(name string) string {
 		if name == IsolationBridgeDesktops {
-			return "br-maclaw|false|true|false|172.18.0.1|idL|172.18.0.0/16"
+			return "br-maclaw|false|true|false|" + IsolationGatewayDesktops + "|idL|" + IsolationSubnetDesktops
 		}
-		return "br-redroid|false|true|false|172.19.0.1|idR|172.19.0.0/16"
+		return "br-redroid|false|true|false|" + IsolationGatewayRedroid + "|idR|" + IsolationSubnetRedroid
 	}
 	svc := &Service{
 		UserIsolation: true,
@@ -2925,13 +2926,14 @@ func TestIsolationEnableLogsBackendAndRuleCount(t *testing.T) {
 	if err := svc.EnableUserIsolation(ctx, IsolationProxyStart{}); err != nil {
 		t.Fatal(err)
 	}
+	svc.WaitIsolationSweep()
 	cancel()
 	time.Sleep(100 * time.Millisecond)
-	wantCount := isolationDesiredRuleCount(IsolationDesiredObservation("iptables", "172.18.0.1", "172.19.0.1", ""))
+	wantCount := isolationDesiredRuleCount(IsolationDesiredObservation("iptables", IsolationGatewayDesktops, IsolationGatewayRedroid, ""))
 	text := buf.String()
 	for _, want := range []string{
-		"[desktopd] isolation bridge name=maclaw-desktops id=idL gateway=172.18.0.1 subnet=172.18.0.0/16 icc=false ipv6=false",
-		"[desktopd] isolation bridge name=maclaw-redroid id=idR gateway=172.19.0.1 subnet=172.19.0.0/16 icc=false ipv6=false",
+		"[desktopd] isolation bridge name=maclaw-desktops id=idL gateway=" + IsolationGatewayDesktops + " subnet=" + IsolationSubnetDesktops + " icc=false ipv6=false",
+		"[desktopd] isolation bridge name=maclaw-redroid id=idR gateway=" + IsolationGatewayRedroid + " subnet=" + IsolationSubnetRedroid + " icc=false ipv6=false",
 		"[desktopd] isolation backend iptables DOCKER-USER visible",
 		"[desktopd] isolation rules installed count=" + strconv.Itoa(wantCount),
 		"[desktopd] isolation sweep start",
@@ -2952,9 +2954,9 @@ func TestIsolationRuleInstallLogsExit(t *testing.T) {
 		Run: func(_ context.Context, args ...string) (string, error) {
 			if len(args) >= 2 && args[0] == "network" && args[1] == "inspect" {
 				if args[len(args)-1] == IsolationBridgeDesktops {
-					return "br-maclaw|false|true|false|172.18.0.1|idL|172.18.0.0/16", nil
+					return "br-maclaw|false|true|false|" + IsolationGatewayDesktops + "|idL|" + IsolationSubnetDesktops, nil
 				}
-				return "br-redroid|false|true|false|172.19.0.1|idR|172.19.0.0/16", nil
+				return "br-redroid|false|true|false|" + IsolationGatewayRedroid + "|idR|" + IsolationSubnetRedroid, nil
 			}
 			return "", nil
 		},

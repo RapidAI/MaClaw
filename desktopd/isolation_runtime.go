@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -28,12 +29,19 @@ type IsolationProxyStart struct {
 }
 
 // IsolationHealth is the isolation object on GET /v1/health. The flag-off
-// process still reports it, with enabled false.
+// process still reports it, with enabled false. Phase is off, migrating, or
+// ready. PendingDetail names the containers still pending and why.
+// RedroidPrivileged and BinderFSOK expose the phase-1 escape risk instead of
+// letting an operator believe the network policy is a complete boundary.
 type IsolationHealth struct {
-	Enabled         bool `json:"enabled"`
-	Pending         int  `json:"pending"`
-	RollbackPending int  `json:"rollback_pending"`
-	LegacyListener  bool `json:"legacy_listener"`
+	Enabled           bool              `json:"enabled"`
+	Phase             string            `json:"phase,omitempty"`
+	Pending           int               `json:"pending"`
+	PendingDetail     map[string]string `json:"pending_detail,omitempty"`
+	RollbackPending   int               `json:"rollback_pending"`
+	LegacyListener    bool              `json:"legacy_listener"`
+	RedroidPrivileged bool              `json:"redroid_privileged"`
+	BinderFSOK        bool              `json:"binderfs_ok"`
 }
 
 func (s *Service) userIsolation() bool {
@@ -78,7 +86,17 @@ func (s *Service) listenPort() string {
 // noteIsolationPending records one running container that still needs a
 // move, a veth lock, or a proxy write. The lock is dropped before the
 // proxy listener is touched. Rollback membership does not move that listener.
+// While a sweep is active or its prefill is uncertain the listener stays
+// open even before the first container is marked, so a successful operation
+// on one container cannot close the old gateway while others still use it.
 func (s *Service) noteIsolationPending(name string, pending bool) {
+	s.noteIsolationPendingReason(name, pending, "")
+}
+
+// noteIsolationPendingReason is noteIsolationPending with a health detail
+// reason. An empty reason on a new pending entry records "pending" so the
+// health object always says why a name is still in the set.
+func (s *Service) noteIsolationPendingReason(name string, pending bool, reason string) {
 	if s == nil || name == "" {
 		return
 	}
@@ -86,16 +104,48 @@ func (s *Service) noteIsolationPending(name string, pending bool) {
 	if s.isolationPending == nil {
 		s.isolationPending = map[string]struct{}{}
 	}
+	if s.isolationPendingDetail == nil {
+		s.isolationPendingDetail = map[string]string{}
+	}
 	if pending {
 		s.isolationPending[name] = struct{}{}
+		if reason != "" {
+			s.isolationPendingDetail[name] = reason
+		} else if s.isolationPendingDetail[name] == "" {
+			s.isolationPendingDetail[name] = "pending"
+		}
 	} else {
 		delete(s.isolationPending, name)
+		delete(s.isolationPendingDetail, name)
+		delete(s.isolationRetryNext, name)
+		delete(s.isolationRetryAttempt, name)
 	}
-	n := len(s.isolationPending)
 	proxy := s.isolationProxy
 	legacy := s.isolationLegacyAddr
 	s.isolationMu.Unlock()
-	s.syncLegacyListener(proxy, legacy, n)
+	s.syncLegacyListener(proxy, legacy)
+}
+
+// effectivePendingLocked is the count used to decide the legacy listener.
+// A running migration or an uncertain prefill counts as pending even when
+// the explicit set is momentarily empty.
+func (s *Service) effectivePendingLocked() int {
+	n := len(s.isolationPending)
+	if n == 0 && (s.isolationSweepActive || s.isolationPreseedUncertain) {
+		return 1
+	}
+	return n
+}
+
+// isolationPhaseLocked derives off / migrating / ready.
+func (s *Service) isolationPhaseLocked() string {
+	if !s.UserIsolation {
+		return "off"
+	}
+	if s.isolationSweepActive || s.isolationPreseedUncertain || len(s.isolationPending) > 0 {
+		return "migrating"
+	}
+	return "ready"
 }
 
 func (s *Service) noteRollbackPending(name string, pending bool) {
@@ -117,6 +167,16 @@ func (s *Service) noteRollbackPending(name string, pending bool) {
 func (s *Service) noteMovePending(name string, pending bool) {
 	if s.userIsolation() {
 		s.noteIsolationPending(name, pending)
+		return
+	}
+	s.noteRollbackPending(name, pending)
+}
+
+// noteMovePendingReason is noteMovePending with a health detail reason on
+// the flag-on path. The rollback set has no detail.
+func (s *Service) noteMovePendingReason(name string, pending bool, reason string) {
+	if s.userIsolation() {
+		s.noteIsolationPendingReason(name, pending, reason)
 		return
 	}
 	s.noteRollbackPending(name, pending)
@@ -144,10 +204,21 @@ func (s *Service) rollbackCount() int {
 // syncLegacyListener keeps the docker0 gateway socket only while the
 // flag-on pending set is non-empty. A nil proxy or an empty legacy address
 // is left alone. It does not call noteIsolationPending.
-func (s *Service) syncLegacyListener(proxy *ForwardProxy, legacy string, pending int) {
+//
+// The effective pending count is recomputed under isolationMu inside a
+// dedicated serialized section. A caller's snapshot may already be stale:
+// another goroutine can add a pending container between that snapshot and
+// this call, and a stale zero must not close the socket the new container
+// needs. Serializing here also keeps the check and the drop/add one step.
+func (s *Service) syncLegacyListener(proxy *ForwardProxy, legacy string) {
 	if s == nil || proxy == nil || legacy == "" {
 		return
 	}
+	s.isolationLegacyMu.Lock()
+	defer s.isolationLegacyMu.Unlock()
+	s.isolationMu.Lock()
+	pending := s.effectivePendingLocked()
+	s.isolationMu.Unlock()
 	want := IsolationLegacyListenerOpen(pending)
 	if want {
 		if !proxy.HasListener(legacy) {
@@ -185,18 +256,41 @@ func (s *Service) NoteLegacyListener(open bool) {
 }
 
 // IsolationStatus is safe on a nil Service. Handler(nil) stays safe.
+// The filesystem probe for binderfs runs outside isolationMu so /v1/health
+// never holds the isolation lock across a stat.
 func (s *Service) IsolationStatus() IsolationHealth {
 	if s == nil {
 		return IsolationHealth{}
 	}
 	s.isolationMu.Lock()
-	defer s.isolationMu.Unlock()
-	return IsolationHealth{
-		Enabled:         s.UserIsolation,
-		Pending:         len(s.isolationPending),
-		RollbackPending: len(s.isolationRollback),
-		LegacyListener:  s.isolationLegacyOpen,
+	var detail map[string]string
+	if len(s.isolationPending) > 0 {
+		detail = make(map[string]string, len(s.isolationPendingDetail))
+		names := make([]string, 0, len(s.isolationPending))
+		for name := range s.isolationPending {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			reason := s.isolationPendingDetail[name]
+			if reason == "" {
+				reason = "pending"
+			}
+			detail[name] = reason
+		}
 	}
+	health := IsolationHealth{
+		Enabled:           s.UserIsolation,
+		Phase:             s.isolationPhaseLocked(),
+		Pending:           len(s.isolationPending),
+		PendingDetail:     detail,
+		RollbackPending:   len(s.isolationRollback),
+		LegacyListener:    s.isolationLegacyOpen,
+		RedroidPrivileged: true,
+	}
+	s.isolationMu.Unlock()
+	health.BinderFSOK = hostBinderFS()
+	return health
 }
 
 // readHostNICs walks /sys/class/net. Tests replace it and restore it.
@@ -242,8 +336,12 @@ func readSysInt(path string) (int, error) {
 	return strconv.Atoi(strings.TrimSpace(string(raw)))
 }
 
+// isolationVethInspectFormat renders pid|ip|mac|networks. The network lookup
+// is guarded by with: NetworkSettings.Networks maps to pointers, and a
+// missing key used to make text/template fail with a nil pointer error
+// instead of returning an empty address plus the network list.
 func isolationVethInspectFormat(network string) string {
-	return `{{.State.Pid}}|{{(index .NetworkSettings.Networks "` + network + `").IPAddress}}|{{(index .NetworkSettings.Networks "` + network + `").MacAddress}}`
+	return `{{.State.Pid}}|{{with index .NetworkSettings.Networks "` + network + `"}}{{.IPAddress}}|{{.MacAddress}}{{else}}|{{end}}|{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}`
 }
 
 const isolationNetworksFormat = `{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}`
@@ -267,64 +365,95 @@ func (s *Service) lockRedroidVeth(ctx context.Context, name string) error {
 }
 
 func (s *Service) lockVeth(ctx context.Context, name, network, bridgeDev string, redroid bool) error {
+	_, err := s.lockVethDetail(ctx, name, network, bridgeDev, redroid)
+	return err
+}
+
+// lockVethDetail is lockVeth and also returns the container's network names
+// when the inspect template carried them (a five-field inspect from an older
+// daemon leaves them unknown). The lock is idempotent: a signature already
+// applied skips the redroid bridge link/fdb commands, while the source pin
+// and ARP checks still run so a deleted rule is restored.
+func (s *Service) lockVethDetail(ctx context.Context, name, network, bridgeDev string, redroid bool) ([]string, error) {
 	out, err := s.docker(ctx, "inspect", "--format", isolationVethInspectFormat(network), name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parts := strings.Split(strings.TrimSpace(out), "|")
 	if len(parts) < 3 {
-		return fmt.Errorf("veth inspect: %s", strings.TrimSpace(out))
+		return nil, fmt.Errorf("veth inspect: %s", strings.TrimSpace(out))
+	}
+	var networks []string
+	if len(parts) > 3 {
+		networks = splitNetworkNames(parts[3])
+	}
+	if len(networks) > 0 && !networkExact(networks, network) {
+		return networks, fmt.Errorf("veth inspect: container not on %s", network)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(parts[0]))
 	if err != nil || pid <= 0 {
-		return fmt.Errorf("veth inspect: pid %q", parts[0])
+		return networks, fmt.Errorf("veth inspect: pid %q", parts[0])
 	}
 	ip := strings.TrimSpace(parts[1])
 	mac := strings.TrimSpace(parts[2])
 	if ip == "" || (redroid && mac == "") {
-		return fmt.Errorf("veth inspect: missing address")
+		return networks, fmt.Errorf("veth inspect: missing address")
 	}
 	ifIndexText, err := s.hostCommand(ctx, "nsenter", "-t", strconv.Itoa(pid), "-n", "cat", "/sys/class/net/eth0/ifindex")
 	if err != nil {
-		return err
+		return networks, err
 	}
 	ifIndex, err := strconv.Atoi(strings.TrimSpace(ifIndexText))
 	if err != nil {
-		return fmt.Errorf("veth ifindex: %w", err)
+		return networks, fmt.Errorf("veth ifindex: %w", err)
 	}
 	nics, err := readHostNICs()
 	if err != nil {
-		return err
+		return networks, err
 	}
 	veth, err := planUniqueVeth(nics, ifIndex, bridgeDev)
 	if err != nil {
-		return err
+		return networks, err
 	}
+	sig := veth + "|" + ip + "|" + mac + "|" + strconv.Itoa(ifIndex)
+	s.isolationVethMu.Lock()
+	defer s.isolationVethMu.Unlock()
+	s.isolationMu.Lock()
+	prev := s.isolationVethLocked[name]
+	s.isolationMu.Unlock()
 	if redroid {
-		for _, argv := range IsolationRedroidLinkArgs(veth, mac) {
-			if _, err := s.hostCommand(ctx, argv...); err != nil {
-				return err
+		if prev != sig {
+			for _, argv := range IsolationRedroidLinkArgs(veth, mac) {
+				if _, err := s.hostCommand(ctx, argv...); err != nil {
+					return networks, err
+				}
 			}
 		}
 		arp := IsolationARPRules(s.isolationARP, veth, ip, mac)
 		if len(arp) == 0 {
-			return fmt.Errorf("arp backend %q has no rules", s.isolationARP)
+			return networks, fmt.Errorf("arp backend %q has no rules", s.isolationARP)
 		}
 		for _, argv := range arp {
 			if err := s.runHostRule(ctx, argv); err != nil {
-				return err
+				return networks, err
 			}
 		}
 	}
 	for _, rule := range IsolationSourcePinRules(veth, ip) {
 		if err := s.runHostRule(ctx, append([]string{s.iptablesBin()}, rule...)); err != nil {
-			return err
+			return networks, err
 		}
 	}
+	s.isolationMu.Lock()
+	if s.isolationVethLocked == nil {
+		s.isolationVethLocked = map[string]string{}
+	}
+	s.isolationVethLocked[name] = sig
+	s.isolationMu.Unlock()
 	if s.rememberVethSignature(name, veth+" "+ip+" "+mac) {
 		log.Printf("[desktopd] isolation veth container=%s veth=%s ip=%s mac=%s", name, veth, ip, mac)
 	}
-	return nil
+	return networks, nil
 }
 
 // rememberVethSignature reports whether this container's veth identity
@@ -476,7 +605,7 @@ func (s *Service) placeRunningRedroid(ctx context.Context, name, adbPort, publis
 			if _, err := s.docker(ctx, "network", "connect", obs.Target, name); err != nil {
 				log.Printf("[desktopd] isolation redroid %s connect %s: %v", name, obs.Target, err)
 				if running {
-					s.noteMovePending(name, true)
+					s.noteMovePendingReason(name, true, "network connect failed")
 				}
 				return err
 			}
@@ -498,7 +627,7 @@ func (s *Service) placeRunningRedroid(ctx context.Context, name, adbPort, publis
 						noteRelease()
 					}
 					if running {
-						s.noteMovePending(name, true)
+						s.noteMovePendingReason(name, true, "network disconnect failed")
 					}
 					return err
 				}
@@ -519,7 +648,7 @@ func (s *Service) placeRunningRedroid(ctx context.Context, name, adbPort, publis
 			obs.VethChecked = true
 			obs.VethOK = err == nil
 			if err != nil {
-				s.noteMovePending(name, true)
+				s.noteMovePendingReason(name, true, "veth lock failed")
 				return err
 			}
 		case "check-mapping":
@@ -533,7 +662,7 @@ func (s *Service) placeRunningRedroid(ctx context.Context, name, adbPort, publis
 			noteRelease()
 			if _, err := s.docker(ctx, "restart", name); err != nil {
 				moved = true
-				s.noteMovePending(name, true)
+				s.noteMovePendingReason(name, true, "docker restart failed")
 				return err
 			}
 			// wait-boot reloads once, then clears this, so the defer does
@@ -551,7 +680,7 @@ func (s *Service) placeRunningRedroid(ctx context.Context, name, adbPort, publis
 				moved = false
 			}
 			if err := s.waitRedroidBoot(ctx, desktop.RedroidResolved{Container: name, ADBPort: port, Kind: kind, Orient: orient}); err != nil {
-				s.noteMovePending(name, true)
+				s.noteMovePendingReason(name, true, "redroid boot wait failed")
 				return err
 			}
 			obs.BootDone = true
@@ -560,23 +689,23 @@ func (s *Service) placeRunningRedroid(ctx context.Context, name, adbPort, publis
 		case "write-proxy":
 			if err := s.applyRedroidProxy(ctx, port); err != nil {
 				log.Printf("[desktopd] isolation redroid %s applyRedroidProxy: %v", name, err)
-				s.noteMovePending(name, true)
+				s.noteMovePendingReason(name, true, "proxy write failed")
 				return err
 			}
 			log.Printf("[desktopd] isolation redroid %s applyRedroidProxy ok", name)
 			obs.ProxyWritten = true
 		case "pending":
-			s.noteMovePending(name, true)
+			s.noteMovePendingReason(name, true, "redroid facts incomplete")
 			return fmt.Errorf("%w: isolation pending %s", ErrDocker, name)
 		case "clear-pending":
 			s.noteMovePending(name, false)
 			return nil
 		default:
-			s.noteMovePending(name, true)
+			s.noteMovePendingReason(name, true, "redroid move incomplete")
 			return fmt.Errorf("%w: isolation pending %s", ErrDocker, name)
 		}
 	}
-	s.noteMovePending(name, true)
+	s.noteMovePendingReason(name, true, "redroid move exceeded step budget")
 	return fmt.Errorf("%w: isolation move exceeded its step budget", ErrDocker)
 }
 
@@ -634,27 +763,27 @@ const isolationRedroidPSFormat = `{{.Names}}\t{{.State}}\t{{.Label "maclaw.tenan
 
 func (s *Service) sweepIsolation(ctx context.Context) {
 	log.Printf("[desktopd] isolation sweep start")
-	s.sweepRunningDesktops(ctx)
-	s.sweepRunningWorkspaces(ctx)
-	s.sweepRunningRedroids(ctx)
+	okDesktops := s.sweepRunningDesktops(ctx)
+	okWorkspaces := s.sweepRunningWorkspaces(ctx)
+	okRedroids := s.sweepRunningRedroids(ctx)
 	if !s.userIsolation() {
 		return
 	}
 	s.isolationMu.Lock()
-	n := len(s.isolationPending)
+	if okDesktops && okWorkspaces && okRedroids {
+		s.isolationPreseedUncertain = false
+	}
 	proxy := s.isolationProxy
 	legacy := s.isolationLegacyAddr
 	s.isolationMu.Unlock()
-	if n == 0 {
-		s.syncLegacyListener(proxy, legacy, 0)
-	}
+	s.syncLegacyListener(proxy, legacy)
 }
 
-func (s *Service) sweepRunningDesktops(ctx context.Context) {
+func (s *Service) sweepRunningDesktops(ctx context.Context) bool {
 	text, err := s.docker(ctx, "ps", "--filter", "name=^maclaw-desktop-", "--format", isolationDesktopPSFormat)
 	if err != nil {
 		log.Printf("[desktopd] isolation desktop sweep: %v", err)
-		return
+		return false
 	}
 	for _, fields := range isolationPSRows(text) {
 		if len(fields) < 7 {
@@ -677,6 +806,7 @@ func (s *Service) sweepRunningDesktops(ctx context.Context) {
 		}
 		s.logSweepUser(spec.UserID)
 	}
+	return true
 }
 
 // sweepRecreateRunningDesktop replaces one desktop that is already running.
@@ -697,7 +827,7 @@ func (s *Service) sweepRecreateRunningDesktop(ctx context.Context, name string, 
 		if s.userIsolation() {
 			if lockErr := s.lockBridgeVethSource(ctx, name, IsolationBridgeDesktops, IsolationDevDesktops); lockErr != nil {
 				log.Printf("[desktopd] source lock %s: %v", name, lockErr)
-				s.noteIsolationPending(name, true)
+				s.noteIsolationPendingReason(name, true, "veth lock failed")
 			} else {
 				s.noteIsolationPending(name, false)
 			}
@@ -709,7 +839,7 @@ func (s *Service) sweepRecreateRunningDesktop(ctx context.Context, name string, 
 	spec.sweepRunningRecreate = true
 	if _, err := s.createUnlocked(ctx, spec); err != nil {
 		log.Printf("[desktopd] isolation recreate %s: %v", name, err)
-		s.noteMovePending(name, true)
+		s.noteMovePendingReason(name, true, "recreate failed")
 		return
 	}
 	// createUnlocked already refreshed when it removed the old container.
@@ -718,11 +848,11 @@ func (s *Service) sweepRecreateRunningDesktop(ctx context.Context, name string, 
 	}
 }
 
-func (s *Service) sweepRunningWorkspaces(ctx context.Context) {
+func (s *Service) sweepRunningWorkspaces(ctx context.Context) bool {
 	text, err := s.docker(ctx, "ps", "--filter", "name=^"+workspacePrefix, "--format", isolationWorkspacePSFormat)
 	if err != nil {
 		log.Printf("[desktopd] isolation workspace sweep: %v", err)
-		return
+		return false
 	}
 	for _, fields := range isolationPSRows(text) {
 		if len(fields) < 4 {
@@ -743,7 +873,7 @@ func (s *Service) sweepRunningWorkspaces(ctx context.Context) {
 			return err
 		}); err != nil {
 			log.Printf("[desktopd] isolation workspace %s: %v", name, err)
-			s.noteMovePending(name, true)
+			s.noteMovePendingReason(name, true, "workspace recreate failed")
 			s.logSweepUser(user)
 			continue
 		}
@@ -752,16 +882,17 @@ func (s *Service) sweepRunningWorkspaces(ctx context.Context) {
 		}
 		s.logSweepUser(user)
 	}
+	return true
 }
 
-func (s *Service) sweepRunningRedroids(ctx context.Context) {
+func (s *Service) sweepRunningRedroids(ctx context.Context) bool {
 	// ps -a includes stopped phones. A stopped container is moved onto the
 	// target network and is not started; docker start stays on the open path,
 	// after this connect.
 	text, err := s.docker(ctx, "ps", "-a", "--filter", "name=^maclaw-redroid-", "--format", isolationRedroidPSFormat)
 	if err != nil {
 		log.Printf("[desktopd] isolation redroid sweep: %v", err)
-		return
+		return false
 	}
 	target := IsolationBridgeRedroid
 	wantLock := true
@@ -804,6 +935,7 @@ func (s *Service) sweepRunningRedroids(ctx context.Context) {
 		}
 		s.logSweepUser(user)
 	}
+	return true
 }
 
 func isolationPSRows(text string) [][]string {
@@ -875,12 +1007,71 @@ func (s *Service) SweepIsolationRollback(ctx context.Context) {
 		return
 	}
 	if linuxMissing && redroidMissing {
+		// Both bridges missing does not mean the firewall is clean: an
+		// interrupted enable can leave our chains or jumps behind without a
+		// bridge. Remove only rules that are ours.
+		if s.isolationFirewallResidual(ctx) {
+			log.Printf("[desktopd] isolation rollback residual rules found")
+			s.removeIsolationFirewall(ctx)
+		}
 		return
 	}
 	s.sweepIsolation(ctx)
 	if s.rollbackCount() == 0 {
 		s.removeIsolationFirewall(ctx)
 	}
+}
+
+// isolationFirewallResidual reports whether any owned chain or jump is still
+// present. A failed list is not evidence of a residual rule.
+func (s *Service) isolationFirewallResidual(ctx context.Context) bool {
+	bin := s.iptablesBin()
+	checks := []struct {
+		argv []string
+		want string
+	}{
+		{[]string{bin, "-t", "filter", "-S", IsolationChainInput}, ""},
+		{[]string{bin, "-t", "filter", "-S", IsolationChainFilter}, ""},
+		{[]string{bin, "-t", "raw", "-S", IsolationChainRaw}, ""},
+		{[]string{"ip6tables", "-t", "filter", "-S", IsolationChainIP6}, ""},
+		{[]string{bin, "-t", "filter", "-S", "INPUT"}, "-j " + IsolationChainInput},
+		{[]string{bin, "-t", "filter", "-S", "DOCKER-USER"}, "-j " + IsolationChainFilter},
+		{[]string{bin, "-t", "raw", "-S", "PREROUTING"}, "-j " + IsolationChainRaw},
+		{[]string{"ip6tables", "-t", "filter", "-S", "DOCKER-USER"}, "-j " + IsolationChainIP6},
+	}
+	for _, c := range checks {
+		out, err := s.hostCommand(ctx, c.argv...)
+		if err != nil {
+			continue
+		}
+		if c.want == "" {
+			// A successful "iptables -S <chain>" on a missing chain errors;
+			// an empty successful output is not treated as a residual chain
+			// (tests and wrappers may return empty output on success).
+			if strings.TrimSpace(out) != "" {
+				return true
+			}
+			continue
+		}
+		if strings.Contains(out, c.want) {
+			return true
+		}
+	}
+	if out, err := s.hostCommand(ctx, "ebtables", "-t", "nat", "-L", "PREROUTING", "--Lx"); err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			if ebtablesOwnARPDrop(strings.Fields(line)) {
+				return true
+			}
+		}
+	}
+	if out, err := s.hostCommand(ctx, "nft", "-a", "list", "chain", "bridge", "maclaw", "prerouting"); err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			if _, ok := nftOwnARPHandle(line); ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func firstErr(errs ...error) error {
@@ -916,18 +1107,52 @@ func (s *Service) removeIsolationFirewall(ctx context.Context) {
 	log.Printf("[desktopd] isolation rollback rules forward_jump_removed=%t arp_deleted=%d", dropForward, arpDeleted)
 }
 
-// EnableUserIsolation builds the two bridges and the firewall, then sweeps
-// only containers that are already running. A probe failure returns before
-// any jump is inserted. One container that fails the sweep is logged.
-// Phase 1 does not chown and does not add no-new-privileges. Redroid stays
-// privileged until binderfs; the network policy holds only before that escape.
+// EnableUserIsolation builds the two bridges and the firewall, starts the
+// listeners and prefills pending, then sweeps already-running containers in
+// the background so /v1/health and the API stay reachable. A probe failure
+// returns before any jump is inserted. On a failure it removes only the two
+// bridges it created in this call and rolls back the firewall it attempted to
+// install. Phase 1 does not chown and does not add no-new-privileges. Redroid
+// stays privileged until binderfs; the network policy holds only before that
+// escape.
 func (s *Service) EnableUserIsolation(ctx context.Context, opt IsolationProxyStart) error {
 	if s == nil {
 		return fmt.Errorf("user isolation refused: nil service")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// A failed enable must still be able to remove the bridges and rules it
+	// created when the caller's context was cancelled or timed out. The
+	// rollback context keeps values and the deadline budget but drops the
+	// caller's cancellation.
+	rollbackCtx, cancelRollback := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancelRollback()
 	check := IsolationEnableCheck{PublishBind: s.PublishBind, ProxyURLSet: opt.ProxyURLSet}
-	gwL, driftL, errL := s.ensureIsolationBridge(ctx, IsolationBridgeDesktops, IsolationDevDesktops)
-	gwR, driftR, errR := s.ensureIsolationBridge(ctx, IsolationBridgeRedroid, IsolationDevRedroid)
+	var createdBridges []string
+	removeCreatedBridges := func() {
+		for _, name := range createdBridges {
+			if _, err := s.docker(rollbackCtx, "network", "rm", name); err != nil {
+				log.Printf("[desktopd] isolation cleanup bridge %s: %v", name, err)
+			}
+		}
+	}
+	for _, mod := range IsolationRequiredModules {
+		if mod == "br_netfilter" {
+			continue
+		}
+		if _, err := s.hostCommand(ctx, "modprobe", mod); err != nil && check.ModulesErr == nil {
+			check.ModulesErr = fmt.Errorf("modprobe %s: %w", mod, err)
+		}
+	}
+	gwL, driftL, createdL, errL := s.ensureIsolationBridgeTracked(ctx, IsolationBridgeDesktops, IsolationDevDesktops)
+	if createdL {
+		createdBridges = append(createdBridges, IsolationBridgeDesktops)
+	}
+	gwR, driftR, createdR, errR := s.ensureIsolationBridgeTracked(ctx, IsolationBridgeRedroid, IsolationDevRedroid)
+	if createdR {
+		createdBridges = append(createdBridges, IsolationBridgeRedroid)
+	}
 	if errL != nil || errR != nil {
 		check.BridgeMissing = true
 		check.BridgeCreateErr = firstErr(errL, errR)
@@ -959,6 +1184,7 @@ func (s *Service) EnableUserIsolation(ctx context.Context, opt IsolationProxySta
 		s.isolationARP = backend
 	}
 	if err := IsolationEnableFatal(check); err != nil {
+		removeCreatedBridges()
 		return err
 	}
 	log.Printf("[desktopd] isolation backend %s DOCKER-USER visible", s.iptablesBin())
@@ -968,6 +1194,10 @@ func (s *Service) EnableUserIsolation(ctx context.Context, opt IsolationProxySta
 		s.isolationListenPort = configuredProxyPortOrEmpty(opt.CanonicalURL)
 		s.isolationMu.Unlock()
 	}
+	// Only roll back firewall rules when this attempt did not find our rules
+	// already installed: an upgrade restart that fails midway must not delete
+	// the firewall the previously running isolation process installed.
+	hadFirewall := s.isolationFirewallResidual(rollbackCtx)
 	if err := s.installIsolationRules(ctx); err != nil {
 		log.Printf("[desktopd] isolation rules install failed exit=%s", hostExitCode(err))
 		if strings.Contains(err.Error(), "ip6tables") {
@@ -977,6 +1207,10 @@ func (s *Service) EnableUserIsolation(ctx context.Context, opt IsolationProxySta
 		} else {
 			check.RuleInstallErr = err
 		}
+		if !hadFirewall {
+			s.removeIsolationFirewall(rollbackCtx)
+		}
+		removeCreatedBridges()
 		return IsolationEnableFatal(check)
 	}
 	desired := IsolationDesiredObservation(s.iptablesBin(), gwL, gwR, s.listenPort())
@@ -987,11 +1221,17 @@ func (s *Service) EnableUserIsolation(ctx context.Context, opt IsolationProxySta
 	if opt.ProxyURLSet {
 		if err := s.startIsolationProxy(ctx, opt); err != nil {
 			check.ListenerErr = err
+			if !hadFirewall {
+				s.removeIsolationFirewall(rollbackCtx)
+			}
+			removeCreatedBridges()
 			return IsolationEnableFatal(check)
 		}
 	}
-	s.sweepIsolation(ctx)
+	s.preseedIsolationPending(ctx)
+	s.startIsolationSweep(ctx)
 	s.StartIsolationReconciler(ctx, 20*time.Second)
+	s.startIsolationPendingRetry(ctx, 60*time.Second)
 	log.Printf("[desktopd] user isolation enabled; redroid stays privileged until binderfs, so network policy holds only before a privileged escape")
 	return nil
 }
@@ -1005,22 +1245,33 @@ func configuredProxyPortOrEmpty(raw string) string {
 }
 
 func (s *Service) ensureIsolationBridge(ctx context.Context, name, device string) (gateway string, drift bool, err error) {
+	gateway, drift, _, err = s.ensureIsolationBridgeTracked(ctx, name, device)
+	return gateway, drift, err
+}
+
+// ensureIsolationBridgeTracked also reports whether this call created the
+// bridge, so a later enable failure removes only what it created.
+func (s *Service) ensureIsolationBridgeTracked(ctx context.Context, name, device string) (gateway string, drift, created bool, err error) {
 	out, inspectErr := s.docker(ctx, "network", "inspect", "--format", isolationBridgeInspectFormat, name)
 	if inspectErr != nil {
 		if !missingNetwork(inspectErr) {
-			return "", false, inspectErr
+			return "", false, false, inspectErr
 		}
 		if _, cerr := s.docker(ctx, IsolationNetworkCreateArgs(name, device)...); cerr != nil {
-			return "", false, cerr
+			return "", false, false, cerr
 		}
+		created = true
 		out, inspectErr = s.docker(ctx, "network", "inspect", "--format", isolationBridgeInspectFormat, name)
 		if inspectErr != nil {
-			return "", false, inspectErr
+			return "", false, created, inspectErr
 		}
 	}
 	gateway, drift = IsolationBridgeOptionsDrift(device, out)
+	if IsolationBridgeAddressDrift(name, out) {
+		drift = true
+	}
 	logIsolationBridge(name, out)
-	return gateway, drift, nil
+	return gateway, drift, created, nil
 }
 
 func logIsolationBridge(name, inspected string) {
@@ -1054,9 +1305,20 @@ func (s *Service) probeIPv4Backend(ctx context.Context) (bin string, missing, mi
 			return bins[0], false, true
 		}
 	}
+	// The source pins live in the raw table, which needs iptable_raw. A
+	// backend that can see DOCKER-USER but not raw would install the jumps
+	// and then fail the first veth lock.
+	if _, err := s.hostCommand(ctx, bins[0], "-t", "raw", "-S", "PREROUTING"); err != nil {
+		return bins[0], true, false
+	}
 	return bins[0], false, false
 }
 
+// probeARPBackend requires the ebtables nat table (the ARP lock rules are
+// written there). The nft bridge backend is only accepted when the operator
+// already created the bridge maclaw prerouting chain: this version does not
+// create nft tables or chains, so accepting nft merely because
+// "nft list ruleset" works would defer the failure to the first phone.
 func (s *Service) probeARPBackend(ctx context.Context) (backend string, missing bool) {
 	order := []string{"ebtables", "nft"}
 	switch s.isolationIPTables {
@@ -1068,9 +1330,9 @@ func (s *Service) probeARPBackend(ctx context.Context) (backend string, missing 
 	for _, candidate := range order {
 		var err error
 		if candidate == "ebtables" {
-			_, err = s.hostCommand(ctx, "ebtables", "-L")
+			_, err = s.hostCommand(ctx, "ebtables", "-t", "nat", "-L", "PREROUTING", "--Lx")
 		} else {
-			_, err = s.hostCommand(ctx, "nft", "list", "ruleset")
+			_, err = s.hostCommand(ctx, "nft", "list", "chain", "bridge", "maclaw", "prerouting")
 		}
 		if err == nil {
 			return candidate, false
@@ -1254,6 +1516,24 @@ func (s *Service) reconcileIsolation(ctx context.Context) {
 	if s == nil || !s.userIsolation() {
 		return
 	}
+	// A prefill or sweep listing that failed left the legacy listener open.
+	// Retry the full sweep from the periodic reconciler until a listing
+	// succeeds and clears the uncertainty.
+	s.isolationMu.Lock()
+	needSweep := s.isolationPreseedUncertain && !s.isolationSweepActive
+	s.isolationMu.Unlock()
+	if needSweep {
+		s.startIsolationSweep(ctx)
+	}
+	// Reassert the legacy listener on every pass. A reopen that failed
+	// transiently (port briefly busy, proxy restart) has no other periodic
+	// caller, and syncLegacyListener recomputes the pending state inside its
+	// own lock, so this is idempotent in the steady state.
+	s.isolationMu.Lock()
+	proxy := s.isolationProxy
+	legacy := s.isolationLegacyAddr
+	s.isolationMu.Unlock()
+	s.syncLegacyListener(proxy, legacy)
 	defer s.logPendingRound()
 	gwL, gwR := s.isolationGateways()
 	port := s.listenPort()
@@ -1458,6 +1738,12 @@ func (s *Service) ensureIsolationJumps(ctx context.Context) (bool, error) {
 }
 
 func (s *Service) installIsolationRules(ctx context.Context) error {
+	brL, brR := IsolationDevDesktops, IsolationDevRedroid
+	// The IPv6 jumps are deferred until MACLAW-ISOLATION6 exists below:
+	// iptables refuses a jump to a chain that has not been created yet, so
+	// inserting DOCKER-USER -> MACLAW-ISOLATION6 first would make every
+	// fresh enable fail with "No chain/target/match by that name".
+	var ip6Jumps [][]string
 	for _, argv := range IsolationIPv6Prelude() {
 		switch {
 		case len(argv) >= 2 && argv[0] == "ip6tables" && argv[1] == "-N":
@@ -1465,9 +1751,7 @@ func (s *Service) installIsolationRules(ctx context.Context) error {
 				return fmt.Errorf("ip6tables: %w", err)
 			}
 		case len(argv) >= 2 && argv[0] == "ip6tables" && argv[1] == "-I":
-			if err := s.insertJumpIfMissing(ctx, argv); err != nil {
-				return fmt.Errorf("ip6tables: %w", err)
-			}
+			ip6Jumps = append(ip6Jumps, argv)
 		case len(argv) > 0 && argv[0] == "modprobe":
 			if _, err := s.hostCommand(ctx, argv...); err != nil {
 				return fmt.Errorf("br_netfilter: %w", err)
@@ -1486,7 +1770,6 @@ func (s *Service) installIsolationRules(ctx context.Context) error {
 	bin := s.iptablesBin()
 	gwL, gwR := s.isolationGateways()
 	port := s.listenPort()
-	brL, brR := IsolationDevDesktops, IsolationDevRedroid
 	if err := s.fillChain(ctx, bin, "filter", IsolationChainInput, IsolationInputRules(brL, brR, gwL, gwR, port)); err != nil {
 		return err
 	}
@@ -1497,7 +1780,12 @@ func (s *Service) installIsolationRules(ctx context.Context) error {
 		return err
 	}
 	if err := s.fillChain(ctx, "ip6tables", "filter", IsolationChainIP6, IsolationIP6DropRules(brL, brR)); err != nil {
-		return err
+		return fmt.Errorf("ip6tables: %w", err)
+	}
+	for _, argv := range ip6Jumps {
+		if err := s.insertJumpIfMissing(ctx, argv); err != nil {
+			return fmt.Errorf("ip6tables: %w", err)
+		}
 	}
 	for _, jump := range IsolationJumpRules() {
 		if err := s.insertJumpIfMissing(ctx, append([]string{bin}, jump...)); err != nil {
@@ -1578,6 +1866,7 @@ func (s *Service) repairIsolationVeths(ctx context.Context) {
 	if s == nil || !s.userIsolation() {
 		return
 	}
+	s.pruneStaleIsolationRules(ctx)
 	s.repairOneClass(ctx, "name=^maclaw-desktop-", isolationDesktopPSFormat, false)
 	s.repairOneClass(ctx, "name=^"+workspacePrefix, isolationWorkspacePSFormat, false)
 	s.repairOneClass(ctx, "name=^maclaw-redroid-", isolationRedroidPSFormat, true)
@@ -1592,15 +1881,122 @@ func (s *Service) repairOneClass(ctx context.Context, filter, format string, red
 		if len(fields) == 0 || fields[0] == "" {
 			continue
 		}
+		name := fields[0]
+		var networks []string
 		var lockErr error
+		targetNet := IsolationBridgeDesktops
 		if redroid {
-			lockErr = s.lockRedroidVeth(ctx, fields[0])
+			targetNet = IsolationBridgeRedroid
+			networks, lockErr = s.lockVethDetail(ctx, name, IsolationBridgeRedroid, IsolationDevRedroid, true)
 		} else {
-			lockErr = s.lockBridgeVethSource(ctx, fields[0], IsolationBridgeDesktops, IsolationDevDesktops)
+			networks, lockErr = s.lockVethDetail(ctx, name, IsolationBridgeDesktops, IsolationDevDesktops, false)
 		}
 		if lockErr != nil {
-			log.Printf("[desktopd] isolation veth %s: %v", fields[0], lockErr)
-			s.noteIsolationPending(fields[0], true)
+			// A container that is still on bridge or dual-homed cannot be
+			// pinned on the right device; say so instead of overwriting the
+			// reason with a veth lock failure. The retry worker moves it.
+			if len(networks) > 0 && !networkExact(networks, targetNet) {
+				s.noteIsolationPendingReason(name, true, "not on "+targetNet)
+				continue
+			}
+			log.Printf("[desktopd] isolation veth %s: %v", name, lockErr)
+			s.noteIsolationPendingReason(name, true, "veth lock failed")
+			continue
+		}
+		// A desktop or workspace is complete only when it is also on exactly
+		// the target network. Redroid stays pending until its four facts and
+		// proxy write succeed in placeRunningRedroid.
+		if !redroid && len(networks) > 0 && networkExact(networks, IsolationBridgeDesktops) {
+			s.noteIsolationPending(name, false)
 		}
 	}
+}
+
+// pruneStaleIsolationRules removes source-pin and ARP rules whose host veth
+// no longer exists. Docker removes a veth when its container stops or is
+// removed; the raw/ebtables rule would otherwise keep pointing at a name that
+// a later container could reuse. A rule whose veth is present is left alone.
+func (s *Service) pruneStaleIsolationRules(ctx context.Context) {
+	s.isolationVethMu.Lock()
+	defer s.isolationVethMu.Unlock()
+	nics, err := readHostNICs()
+	if err != nil {
+		return
+	}
+	present := make(map[string]bool, len(nics))
+	for _, n := range nics {
+		present[n.Name] = true
+	}
+	bin := s.iptablesBin()
+	if out, err := s.hostCommand(ctx, bin, "-t", "raw", "-S", IsolationChainRaw); err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 3 || fields[0] != "-A" || fields[1] != IsolationChainRaw {
+				continue
+			}
+			veth := ""
+			for i := 0; i+1 < len(fields); i++ {
+				if fields[i] == "--physdev-in" {
+					veth = fields[i+1]
+					break
+				}
+			}
+			if veth == "" || present[veth] {
+				continue
+			}
+			del := append([]string{bin, "-t", "raw", "-D", IsolationChainRaw}, fields[2:]...)
+			if _, err := s.hostCommand(ctx, del...); err != nil {
+				log.Printf("[desktopd] isolation prune raw veth=%s: %v", veth, err)
+			}
+		}
+	}
+	if out, err := s.hostCommand(ctx, "ebtables", "-t", "nat", "-L", "PREROUTING", "--Lx"); err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 || fields[0] != "-A" || !ebtablesOwnARPDrop(fields) {
+				continue
+			}
+			veth := ""
+			for i := 0; i+1 < len(fields); i++ {
+				if fields[i] == "-i" {
+					veth = fields[i+1]
+					break
+				}
+			}
+			if veth == "" || present[veth] {
+				continue
+			}
+			swapped := append([]string(nil), fields...)
+			swapped[0] = "-D"
+			del := append([]string{"ebtables", "-t", "nat"}, swapped...)
+			if _, err := s.hostCommand(ctx, del...); err != nil {
+				log.Printf("[desktopd] isolation prune arp veth=%s: %v", veth, err)
+			}
+		}
+	}
+	if s.isolationARP == "nft" {
+		if out, err := s.hostCommand(ctx, "nft", "-a", "list", "chain", "bridge", "maclaw", "prerouting"); err == nil {
+			for _, line := range strings.Split(out, "\n") {
+				handle, ok := nftOwnARPHandle(line)
+				if !ok {
+					continue
+				}
+				veth := nftLineIface(line)
+				if veth == "" || present[veth] {
+					continue
+				}
+				_, _ = s.hostCommand(ctx, "nft", "delete", "rule", "bridge", "maclaw", "prerouting", "handle", handle)
+			}
+		}
+	}
+}
+
+func nftLineIface(line string) string {
+	fields := strings.Fields(line)
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] == "iifname" {
+			return strings.Trim(fields[i+1], "\"'")
+		}
+	}
+	return ""
 }

@@ -265,7 +265,7 @@ func (s *Service) runRedroid(ctx context.Context, resolved desktop.RedroidResolv
 	// The privileged veth is locked before this returns, so the open path
 	// does not reach adb while the phone can still spoof a source address.
 	if err := s.lockRedroidVeth(ctx, resolved.Container); err != nil {
-		s.noteIsolationPending(resolved.Container, true)
+		s.noteIsolationPendingReason(resolved.Container, true, "veth lock failed")
 		return err
 	}
 	return nil

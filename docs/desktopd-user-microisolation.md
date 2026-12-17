@@ -4,7 +4,7 @@
 |---|---|
 | 作者 | （待填） |
 | 日期 | 2026-12-05 |
-| 状态 | Draft，未实施 |
+| 状态 | 第 1 阶段已在 desktopd 实现（`DESKTOPD_USER_ISOLATION` 缺省关闭）；2026-12-17 完成 v4 加固，见「v4 加固实现」一节。第 3、4 段（userns-remap、redroid 降权）未实施。 |
 | 决策来源 | `docs/desktopd-user-microisolation.md`（已评审草案）。本文把那些决定对照当前代码写成可实施设计。代码与草案冲突时，以代码为准，并在文中点明。 |
 | 范围 | `desktopd`、`corelib/desktop`、`desktopd/image/desktop_supervisor.py`。不改 Hub 协议，不改 GUI。 |
 
@@ -758,6 +758,50 @@ Firecracker / Kata / gVisor、按 bot 拆 Linux 容器、门禁改绑回环、`n
 | 第 3 段按账号 chown，或在映射容器里再加一次基址 | 高 | 一次 dockerd 窗口，一个 `dockremap` 基址。宿主机命名空间里 `host_uid = file_uid + subuid_base`。先整卷复制。第 1 段禁止 chown。 |
 | 4096 pid 仍不够多屏 Chromium | 低 | 先上 4096。真不够再改数字，不要回到不限制，也不要顺手改 redroid。 |
 | 启动后规则还没装上，或 desktopd 活着时 `INPUT` 跳转被拆掉 | 中 | 重启机器到 desktopd 起来之前，规则是空的；`icc=false` 写在网络对象上，同桥互拨仍然关。desktopd 起来之后，20 秒对账按校验和重装 `MACLAW-INPUT` 和其余跳转。不另存一份 iptables-persistent。 |
+
+## v4 加固实现（2026-12-17）
+
+本节记录在现网只读核对（内核 4.15、desktopd 12969、隔离开关关闭、`iptables` legacy、模块未加载、无 ebtables nat）之后，对第 1 阶段代码做的 P0/P1 加固。开关仍缺省关闭，宿主机前置条件不满足时启用会明确拒绝而不是半安装。
+
+### 迁移与旧监听
+
+- **pending 预填**：`preseedIsolationPending` 在代理监听建立后、后台 sweep 之前，用 `docker ps` 把正在运行的 `maclaw-desktop-*`、`maclaw-work-*`、`maclaw-redroid-*` 全部预填进 pending（原因 `migrating`）。列表失败时置 `isolationPreseedUncertain`，旧监听保持打开，直到后续三类 `docker ps` 都成功。
+- **旧监听延迟关闭**：`noteIsolationPending` 用 `effectivePendingLocked` 计数；sweep 运行中或预填不确定时，即使显式 pending 暂时归零也不会关闭 `172.17.0.1:<port>`。sweep 结束且 pending 为空才关闭（`IsolationLegacyListenerOpen` 语义不变）。
+- **完成条件校验**：桌面/workspace 只有在网络集合恰好为 `{maclaw-desktops}` 且 veth 源地址锁成功后才清 pending（`ensureLinuxIsolationLocked`、`sweepRecreateRunningDesktop`、`repairOneClass`）；reconciler 的 veth 检查带网络字段，网络字段缺失时不臆断清除。redroid 仍只由 `placeRunningRedroid` 在四条事实与代理写入之后 `clear-pending`。
+
+### 异步 sweep 与健康检查
+
+- **后台 sweep**：`EnableUserIsolation` 同步完成模块加载、桥/规则/监听与预填，然后 `startIsolationSweep` 在后台 goroutine 里串行迁移并 single-flight；HTTP API 与 `GET /v1/health` 在迁移期间保持可达。`WaitIsolationSweep` 供测试/关停等待。
+- **健康字段**：`isolation` 新增 `phase`（`off` / `migrating` / `ready`）、`pending_detail`（容器名→原因）、`redroid_privileged`（第 1 阶段恒为 true）与 `binderfs_ok`。原字段保持不变。
+- **pending 重试 worker**：`startIsolationPendingRetry` 每 60 秒在 pending 非空时触发一次 single-flight 重试；按容器指数退避 30 秒起、上限 5 分钟，成功后删除重试状态，失败保留原因（网络连接/断开、veth 锁、开机等待、代理写入、事实不全、重建失败、workspace 重建失败等）。容器已停止/消失时从 pending 移除。
+
+### 启动路径立即锁 veth
+
+- 桌面：`createUnlocked` 启动已存在容器后立即 `ensureLinuxIsolationLocked`（已运行且 pending 时也重试；新建走 `runContainer`）。
+- 休眠/唤醒：`sleep.ensureUnlocked` 启动后立即锁；已运行且 pending 时补锁。
+- workspace：`ensureWorkspaceLocked` 启动已存在容器后立即锁；已运行且 pending 时（sweep/重试路径）补锁。
+- bootwatch：`bootWatcher.once` 在新观察到容器启动、执行 boot 前先锁 `br-maclaw` veth；失败记 pending，不阻断 boot。
+- redroid 打开路径保持原契约：`runRedroid` 在返回前锁 veth，`placeRunningRedroid` 在四条事实后清 pending。
+
+### 预检、内核模块、固定网段与清理
+
+- **模块与探测**：启用前对 `iptable_raw`、`ip6table_filter`、`ebtable_filter`、`ebtable_nat` 执行 `modprobe`（`br_netfilter` 仍单独判别并写入失败姿态表）；IPv4 探测额外要求 `iptables -t raw -S PREROUTING` 可读；ARP 探测改为 `ebtables -t nat -L PREROUTING --Lx`，修正原来只查 `ebtables -L` 的错表。nft 桥后端只有在 `nft list chain bridge maclaw prerouting` 已存在时才被接受（本版不创建 nft 表/链，未在真实内核验证，不作为默认路径）。
+- **固定桥地址**：`maclaw-desktops` 为 `172.30.0.0/24` / 网关 `172.30.0.1`，`maclaw-redroid` 为 `172.31.0.0/24` / 网关 `172.31.0.1`（避开 172.17/16 与现网 172.21/20）。`IsolationNetworkCreateArgs` 写入 `--subnet`/`--gateway`，`IsolationBridgeAddressDrift` 把旧网段/网关判为漂移并拒绝启用；旧桥需在维护窗口手工移除。
+- **失败清理所有权**：`ensureIsolationBridgeTracked` 记录本次新建的桥；启用失败时只删除本次新建的桥，并且仅在尝试安装规则后回退自有防火墙链/跳转，不删除既有桥或 Docker 自有规则。
+- **入口与模板**：`desktopd -isolation-boot` 加载模块并写 `net.bridge.bridge-nf-call-ip6tables=1`；`desktopd -isolation-preflight` 做只读预检（模块 `modprobe -n`、与启用同一探测的 IPv4 filter+raw 后端、ip6tables filter、ARP 后端 ebtables nat 或预建 nft 链、sysctl 值、固定网段路由重叠，以及 `uname -r`/`binderfs` 风险项），不满足 required 项返回非零。模板位于 `deploy/linux/isolation/`（modules-load.d、sysctl.d、可选 systemd drop-in 与部署清单）。
+
+### 对账与 P1
+
+- **veth 签名缓存**：`lockVethDetail` 把 `veth|ip|mac|ifindex` 记为已锁签名，签名未变时 redroid 跳过 `bridge link set` / `bridge fdb replace`，源地址锁与 ARP 规则仍做幂等 `-C`/`-A` 校验；veth inspect 模板附带网络名供完成校验。
+- **陈旧规则裁剪**：每次对账先 `pruneStaleIsolationRules` 读取 `/sys/class/net`，删除 `--physdev-in`/`-i`/`iifname` 指向已不存在 veth 的 raw 源地址规则与 ebtables/nft ARP 规则，仍在的 veth 不动。
+- **端口单一来源**：`IsolationBotProxyPorts` 改为由 `botproxy.go` 的 `botProxyPortMin/Max` 生成。
+- **回退残留清理**：`SweepIsolationRollback` 在两座桥都不存在时仍检查自有链/跳转是否残留（`isolationFirewallResidual`），有残留则只清理自有对象；Docker 的 ip6 `FORWARD` 跳转保护条件不变。
+
+### 验证与限制
+
+- 开发机（Windows）已跑 `MACLAW_TEST_MODELS=off go test ./desktopd -run TestIsolation -count=1`，覆盖原有隔离行为测试与新增 `isolation_v4_test.go`（pending 预填/旧监听、异步 sweep 与 health 可达、ARP nat 探测、IPv4 raw 探测、预检/启动基线、固定桥与失败清理、无桥残留清理、陈旧规则裁剪、重试退避、锁 veth 精确网络校验、启动即锁、health 字段）。
+- 真实内核验证不能由字符串断言替代：需在一次性 Linux 特权机执行 `MACLAW_ISOLATION_IT=1 sudo -E desktopd/scripts/isolation_kernel_it.sh`，并在现网维护窗口先跑 `desktopd -isolation-preflight`。现网内核 4.15 能否加载 `iptable_raw`/`ebtables nat` 尚未证实；若预检失败，打开开关会被拒绝启动。
+- 第 1 阶段仍不是完整多租户边界：内核 4.15 无 binderfs、redroid 仍 `--privileged`（health 的 `redroid_privileged` 明示），完整边界需要内核 >= 5.4、binderfs、redroid 降权与 userns-remap（第 3、4 段，另窗口设计/实施）。第 2 阶段前置可用只读脚本 `desktopd/scripts/isolation_phase2_check.sh` 核对（内核版本、binderfs、dockremap subuid/subgid、redroid privileged 状态），它不改宿主机配置。
 
 ## PR Plan
 

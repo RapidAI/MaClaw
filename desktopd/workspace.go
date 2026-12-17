@@ -137,6 +137,7 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 	if inspectErr != nil && !missingObject(inspectErr) {
 		return "", inspectErr
 	}
+	var containerNets []string
 	if exists {
 		parts := strings.SplitN(strings.TrimSpace(out), "|", 6)
 		needRecreate := false
@@ -156,6 +157,7 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 			}
 			if len(parts) > 5 {
 				networks = splitNetworkNames(parts[5])
+				containerNets = networks
 			}
 			// Flag off: an empty proxy label is not stale, and "bridge"
 			// alone is not a reason. Flag on: empty label and any other
@@ -178,12 +180,18 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 			s.refreshIsolationProxyModes(ctx)
 		} else if parts[0] == "true" {
 			s.noteWorkspaceUse(name)
+			if s.userIsolation() && s.isolationContains(name) {
+				s.ensureLinuxIsolationLocked(ctx, name, containerNets, "desktopd: workspace")
+			}
 			return name, nil
 		}
 	}
 	if exists {
 		if _, err := s.docker(ctx, "start", name); err != nil {
 			return "", err
+		}
+		if s.userIsolation() {
+			s.ensureLinuxIsolationLocked(ctx, name, containerNets, "desktopd: workspace")
 		}
 		s.noteWorkspaceUse(name)
 		return name, nil
@@ -243,7 +251,7 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 	if s.userIsolation() {
 		if lockErr := s.lockBridgeVethSource(ctx, name, IsolationBridgeDesktops, IsolationDevDesktops); lockErr != nil {
 			log.Printf("desktopd: workspace source lock %s: %v", name, lockErr)
-			s.noteIsolationPending(name, true)
+			s.noteIsolationPendingReason(name, true, "veth lock failed")
 		} else {
 			s.noteIsolationPending(name, false)
 		}
