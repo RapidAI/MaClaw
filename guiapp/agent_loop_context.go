@@ -596,8 +596,8 @@ func (c *LoopContext) codingSessionOpen() bool {
 
 // claimIterationExtension allows one more wave of iterations in this loop.
 // A turn that never called a tool, a light lookup, and a cancelled turn stop.
-// An ordinary chat stops after the session wave cap. An unfinished coding
-// task does not: it keeps the same conversation until the work is done.
+// An ordinary chat stops after the session wave cap; an unfinished coding
+// task is capped at codingMaxIterationWaves (2) extra waves (doc §14.7).
 func (c *LoopContext) claimIterationExtension(toolCalls int) bool {
 	return c.claimIterationExtensionForOpenTask(toolCalls, false)
 }

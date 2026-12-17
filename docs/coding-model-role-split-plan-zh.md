@@ -1,6 +1,6 @@
 # MaClaw 编程 agent 的模型分工计划：审查模型 vs 普通模型
 
-> 状态：部分实现（§13 顾问已落地、默认关；§14 v2 已落地角色契约/自审 verdict/步骤 Kind 与 explore 派发/Review Ledger/默认关的产出复核灰度/灰度需求覆盖核对/顾问入账与账本指标/无副作用瞬时失败的跨槽兜底/账本处置 API；超时分级与熔断/wave 上限、处置提示交互与 UI 尚未完成；见 §14.12）
+> 状态：部分实现（§13 顾问已落地、默认关；§14 v2 已落地角色契约/自审 verdict/步骤 Kind 与 explore 派发/Review Ledger/默认关的产出复核灰度/灰度需求覆盖核对/顾问入账与账本指标/无副作用瞬时失败的跨槽兜底/账本处置 API，以及 §14.12 的超时分级/步级熔断/迭代 wave ≤2 硬上限/账本 provider usage 与按角色成本/父回合 disposition 回灌与复核卡片 UI；仅余 guiapp 主聊天流空闲档收紧与编排器行为调整留待下一步；见 §14.12）
 > 日期：2026-12-06（2026-12-17 评审更新）
 > 依据：MCode「缺省模型 + 顾问模型」机制调查结论，与 MaClaw 仓库现有实现的逐条比对
 > 涉及代码：guiapp/coding_model_*.go、guiapp/coding_subagent_spawn.go、guiapp/im_app_accessors.go、corelib/codingagent/、guiapp/mcp_protocol.go
@@ -739,7 +739,7 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 ## 14. 设计评审与 v2 改进（2026-12-17）
 
 > 依据：2026-12-17 对 `~/.maclaw` 运行日志（2026-12-16 04:13 ～ 12-17 04:35）与 21 条 `coding-subagent` 轨迹的调查。
-> 性质：评审 + 设计修订；2026-12-17 已按本节的第 1/2/4 步与部分第 3/6 步落地（见 §14.12）。
+> 性质：评审 + 设计修订；2026-12-17 已按本节的第 1/2/4 步与第 3/6 步的剩余子项（分级超时、熔断/wave 上限、复核卡片与按角色成本）落地（见 §14.12）。
 
 ### 14.1 评审结论
 
@@ -885,10 +885,10 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 
 - 迭代 wave ≤2 硬上限：`codingMaxIterationWaves=2` 覆盖本地/远程编码子代理回调与共享 `LoopContext.claimIterationExtensionForOpenTask` 的 coding 豁免（chat 续轮仍为 50）；第 3 次 refill 被拒并打印 `[agent-loop] coding iteration wave cap reached (2)`，任务按既有 interrupted/failed 语义收尾。
 - 步级熔断：`guiapp/coding_step_circuit.go` 在每轮 runResults 后统一评估，同一步 failed/verify_failed 累计 2 次（`plan_resume` 显式继续后 3 次）置 sticky `PlanPaused` 并在最终报告追加一次性通知（en/zh/zh-TW），passed 清零、显式继续只清暂停标记不清失败计数；日志 `[coding-circuit] ... action=pause_plan`。熔断不阻塞交付、不改任务结果语义。
-- 账本 provider usage 与按角色成本：`ReviewLedgerEntry` 新增 `input_tokens/output_tokens/cached_input_tokens/cost_rmb`（provider 上报值，缺失为 0 不估算；成本按默认费率卡折算）；`SummarizeReviewLedger` 新增总量与 `ByRole`（coding/review）分列；最终复核、需求覆盖核对、计划自审、顾问四类调用经 `callLightweightLLMOnceWithContextUsage`/`codingLLMUsageTotals` 采集 usage 并入账。
+- 账本 provider usage 与按角色成本：`ReviewLedgerEntry` 新增 `input_tokens/output_tokens/cached_input_tokens/cost_rmb`（provider 上报值，缺失为 0 不估算；成本优先按 provider 配置价、未配置时按默认费率卡折算，缓存 token 与主用量同规则钳制）；`SummarizeReviewLedger` 新增总量与 `ByRole`（coding/review）分列；最终复核、需求覆盖核对、计划自审、顾问四类调用经 `callLightweightLLMOnceWithContextUsage`/`codingLLMUsageTotals` 采集 usage 并入账。
 - 父回合逐条 disposition 回灌：账本追加未处置 issue 时置一次性 `ReviewPromptPending`；下一父回合（本地 prevOutputs 通道与远程步骤提示）以 `## Runtime child-result review` 头注入有界处置提示（≤3 条目/≤6 issue/1800 runes），父回合在 ```maclaw-review-disposition 围栏内逐条回复 JSON，宿主确定性解析入账（reject 必须带理由，未知 issue/散文/未闭合围栏一律不入账），机器块从展示文本剥离；日志 `[coding-review] prompt injected` / `disposition ... source=parent_turn`。
 - 复核卡片与按角色成本 UI：`GetCodingWorkbenchStatus` 与 `coding-workbench-steps` 事件新增 `review_entries`（触发原因、复核模型、同款自审徽标、耗时、verdict、逐条 issue 及未处理/处置标记、token/成本）与 `review_summary`（含 ByRole）；前端 `CodingReviewCards` 在编码工作台状态栏渲染复核卡片与「按角色」用量行。
-- 分级超时：`corelib/llm` 新增 `TieredStreamTimeouts`（首字 60s / 流空闲 60s / 总 300s 软、600s 硬，provider `EffectiveTimeoutSec` 可收紧硬上限）与 `tieredTimeoutReader`，接入 OpenAI SDK、Responses SSE、Anthropic SDK 与 Google 流；超时错误携带 `llm_timeout` 标记，`ClassifyLLMError` 将 idle 档归 `stream_idle`、首字/总档归 `stream_timeout`（重试上限沿用既有分类）；guiapp Responses SSE/WS 路径另加 600s 总超时硬上限。corelib 主循环流的空闲档由 4 分钟收紧到 60s（`SSEIdleTimeout` 变量仍可被测试/应急收缩）。
+- 分级超时：`corelib/llm` 新增 `TieredStreamTimeouts`（首字 60s / 流空闲 60s / 总 300s 软、600s 硬，provider `EffectiveTimeoutSec` 可收紧硬上限）与 `tieredTimeoutReader`，接入 OpenAI SDK、Responses SSE、Anthropic SDK 与 Google 流；超时错误携带 `llm_timeout` 标记，`ClassifyLLMError` 将 idle 档归 `stream_idle`、首字/总档归 `stream_timeout`（重试上限沿用既有分类）；guiapp Responses SSE/WS 路径另加 600s 总超时硬上限（超时错误同样携带 `llm_timeout`，不从 WS 正常关闭路径漏过）。corelib 主循环流的空闲档由 4 分钟收紧到 60s（`SSEIdleTimeout` 变量仍可被测试/应急收缩）。
 
 尚未落地（明确留待下一步）：
 
