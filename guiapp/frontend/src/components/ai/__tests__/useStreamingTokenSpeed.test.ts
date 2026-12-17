@@ -113,6 +113,25 @@ describe("useStreamingTokenSpeed", () => {
         expect(result.current.speedBySession["desktop-user:D:/repo"]?.live).toBe(true);
     });
 
+    it("resets the sample window after a pause so the new burst is not diluted", () => {
+        const { result } = renderHook(() => useStreamingTokenSpeed());
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 1, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(1000); });
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 2, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(result.current.speedBySession["desktop-user:D:/repo"]?.tps).toBe(CJK_TOKENS);
+        // 6s gap: the model paused past the freshness window.
+        act(() => { vi.advanceTimersByTime(6000); });
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 3, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(600); });
+        emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 4, text: CJK_DELTA });
+        act(() => { vi.advanceTimersByTime(400); });
+        // The new burst is measured on its own: 6 tokens over 600ms = 10/s.
+        // Without the post-pause reset the 8s window would still hold the
+        // pre-pause samples and read the same stream at ~2.4 tok/s.
+        expect(result.current.speedBySession["desktop-user:D:/repo"]?.tps).toBe(10);
+    });
+
     it("does not double-count replayed sequences of the same round", () => {
         const { result } = renderHook(() => useStreamingTokenSpeed());
         emitTokenEvent({ request_id: "r1", session_key: "desktop-user:D:/repo", sequence: 3, text: CJK_DELTA });

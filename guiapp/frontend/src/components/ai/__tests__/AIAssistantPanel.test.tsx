@@ -5746,7 +5746,10 @@ describe('AIAssistantPanel property tests', () => {
         });
 
         await waitFor(() => expect(getByTestId('task-execution-meta').textContent || '').toContain('www.driverdevelopment.com/home/ubuntu/app'));
-        expect(getByTestId('task-execution-meta').textContent || '').not.toContain(':22');
+        // No SSH port on the host — anchored to the host name because the meta
+        // row also carries the creation timestamp ("12/18 04:22"), which owns
+        // ":22" whenever the clock's minute says so.
+        expect(getByTestId('task-execution-meta').textContent || '').not.toMatch(/www\.driverdevelopment\.com:\d+/);
         expect(getByTestId('task-execution-meta').getAttribute('title') || '').toContain('www.driverdevelopment.com/home/ubuntu/app');
         expect(getByTestId('task-execution-meta').textContent || '').not.toMatch(/你好呀-1789995819852879500/);
         await waitFor(() => expect(getByTestId('working-dir-chip').textContent || '').toContain('远程'));

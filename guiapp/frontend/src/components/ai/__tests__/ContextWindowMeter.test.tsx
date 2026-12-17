@@ -95,6 +95,10 @@ describe("ContextWindowMeter token speed", () => {
         expect(chip.textContent).toBe("42 token/秒");
         expect(chip.style.opacity).toBe("0.62");
         expect(chip.querySelector(".context-meter-live-dot")).toBeNull();
+        // The tooltip says what a dimmed figure means.
+        expect(chip.getAttribute("title")).toContain("正在执行工具");
+        render(<ContextWindowMeter lang="zh-Hans" usedTokens={24000} maxTokens={204800} mutedColor="#667085" tokensPerSecond={42.4} />);
+        expect(screen.getAllByTestId("context-window-meter-tps")[1].getAttribute("title")).toContain("估算值");
     });
 
     it("formats the speed like the readout", () => {

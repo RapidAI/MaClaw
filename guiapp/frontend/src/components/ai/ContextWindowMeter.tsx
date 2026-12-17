@@ -242,11 +242,25 @@ function ContextWindowMeterImpl({
     // (model inside a tool call) dims and keeps the last figure on screen —
     // hiding it outright made the readout invisible on tool-heavy turns.
     const tpsUnit = localizeText(lang, "token/s", "token/秒", "token/秒");
+    const tpsTitle = tpsLive
+        ? localizeText(
+            lang,
+            "Estimated live generation speed (reference only)",
+            "模型生成速度（估算值，仅供参考）",
+            "模型生成速度（估算值，僅供參考）",
+        )
+        : localizeText(
+            lang,
+            "Last measured speed — the model is executing a tool right now",
+            "模型最近一次生成速度（当前正在执行工具）",
+            "模型最近一次生成速度（目前正在執行工具）",
+        );
     const tpsSegment = tokensPerSecond > 0 ? (
         <>
             <span aria-hidden="true" style={meterClusterDividerStyle} />
             <span
                 data-testid="context-window-meter-tps"
+                title={tpsTitle}
                 style={{ ...meterTpsChipStyle, opacity: tpsLive ? 1 : 0.62 }}
             >
                 <span
