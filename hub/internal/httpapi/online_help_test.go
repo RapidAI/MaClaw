@@ -283,8 +283,8 @@ func TestOnlineHelpEnableDisableAndListPin(t *testing.T) {
 		created.Metadata["llm_service_group_id"] != "system-free" {
 		t.Fatalf("instance metadata: %+v", created)
 	}
-	if fake.bodiesContaining(onlineHelpTestGitToken) == 0 {
-		t.Fatal("enable did not send the git token to the schedule route")
+	if fake.bodiesContaining(onlineHelpTestGitToken) != 0 {
+		t.Fatal("enable published the shared git token")
 	}
 	if fake.bodiesContaining("maclaw-help+tenant-a@help.invalid") != 1 {
 		t.Fatalf("help user posts = %d", fake.bodiesContaining("maclaw-help+tenant-a@help.invalid"))
@@ -800,7 +800,7 @@ func (f *helpFake) answerLocked(r *http.Request, call helpFakeCall) (int, []byte
 		return http.StatusNotFound, nil
 	case r.Method == http.MethodGet && path == "/api/v1/knowledge/sources":
 		return http.StatusOK, []byte(`{"sources":[]}`)
-	case strings.HasPrefix(path, "/api/v1/admin/help-source/schedules/"):
+	case path == "/api/v1/admin/help-source/shared" || strings.HasPrefix(path, "/api/v1/admin/help-source/shared/") || strings.HasPrefix(path, "/api/v1/admin/help-source/schedules/"):
 		if r.Method == http.MethodDelete {
 			return http.StatusOK, []byte(`{}`)
 		}
@@ -824,10 +824,10 @@ func (f *helpFake) answerLocked(r *http.Request, call helpFakeCall) (int, []byte
 				return http.StatusBadGateway, []byte(`{"error":"schedule write failed"}`)
 			}
 		}
-		if f.missSchedule && r.Method == http.MethodPost && strings.HasSuffix(path, "/sync") && !f.scheduleArmed {
+		if f.missSchedule && !f.scheduleArmed && (r.Method == http.MethodGet || (r.Method == http.MethodPost && strings.HasSuffix(path, "/sync"))) {
 			return http.StatusNotFound, []byte(`{"error":"schedule not found"}`)
 		}
-		if f.pendingSync && r.Method == http.MethodPost && strings.HasSuffix(path, "/sync") {
+		if f.pendingSync && (r.Method == http.MethodGet || (r.Method == http.MethodPost && strings.HasSuffix(path, "/sync"))) {
 			return http.StatusOK, []byte(`{"ok":false,"mirror_ready":false,"sync_pending":true,"last_error":""}`)
 		}
 		if f.missSchedule && r.Method == http.MethodPut {
@@ -1302,11 +1302,17 @@ func TestOnlineHelpViewMergesLiveMirrorState(t *testing.T) {
 		t.Fatalf("running live sync did not reach the view: %+v", view)
 	}
 
+	failedStored := loadHelpSettings(settings, "tenant-a")
+	failedStored.MirrorReady = true
+	failedStored.touch(onlineHelpTouchMirrorReady)
+	if err := saveOnlineHelpSettings(context.Background(), scopedSystemSettingsForTenant("tenant-a", settings), &failedStored); err != nil {
+		t.Fatalf("seed published row: %v", err)
+	}
 	fake.mu.Lock()
 	fake.scheduleGETAnswer = `{"ok":false,"mirror_ready":false,"sync_pending":false,"last_error":"git fetch failed"}`
 	fake.mu.Unlock()
 	view = decode(t, doTenantAdminJSON(t, GetOnlineHelpAdminHandler(settings), http.MethodGet, "/api/admin/online-help", "tenant-a", nil))
-	if view.LastError != "git fetch failed" {
+	if view.MirrorReady || view.LastError != "git fetch failed" {
 		t.Fatalf("live failure did not reach the view: %+v", view)
 	}
 
@@ -1677,12 +1683,12 @@ func TestOnlineHelpRebindSyncArmsMissingSchedule(t *testing.T) {
 		if call.Method == http.MethodPost && call.Path == "/api/v1/instances" {
 			createdInstance = true
 		}
-		if call.Method == http.MethodPut && strings.Contains(call.Path, "/help-source/schedules/") && strings.Contains(call.Body, got.HelpInstanceID) {
+		if call.Method == http.MethodPut && call.Path == "/api/v1/admin/help-source/shared" {
 			armed = true
 		}
 	}
 	next.mu.Unlock()
-	if !userOK || user.Email != botmgmt.HelpUserEmail("tenant-a") || !instanceOK || !createdUser || !createdInstance || !armed {
+	if !userOK || user.Email != botmgmt.HelpUserEmail("tenant-a") || !instanceOK || !createdUser || !createdInstance || armed {
 		t.Fatalf("new server binding user=%+v ok=%v instance=%v createdUser=%v createdInstance=%v armed=%v", user, userOK, instanceOK, createdUser, createdInstance, armed)
 	}
 	for _, want := range []string{token, "https://hub.example/api/llm/v1", `"name":"hub-llm"`, `"is_hub_service":true`} {
@@ -1833,8 +1839,8 @@ func TestOnlineHelpSavePushesChangedGitRemote(t *testing.T) {
 	}
 	assertNoOnlineHelpSecrets(t, saved.Body.String())
 	puts := fake.schedulePutBodies()
-	if len(puts) != len(before)+1 || !strings.Contains(puts[len(puts)-1], remote) || !strings.Contains(puts[len(puts)-1], `"sync":false`) || strings.Contains(puts[len(puts)-1], "git_token") {
-		t.Fatalf("schedule puts = %v", puts)
+	if len(puts) != len(before) {
+		t.Fatalf("tenant save wrote the shared schedule: %v", puts)
 	}
 	quiet := doTenantAdminJSON(t, PutOnlineHelpAdminHandler(settings, nil, nil), http.MethodPut, "/api/admin/online-help", "tenant-a", map[string]any{
 		"description": "renamed only",
@@ -1853,7 +1859,7 @@ func TestOnlineHelpSavePushesChangedGitRemote(t *testing.T) {
 		"git_branch":  "main",
 		"git_token":   onlineHelpTestGitToken,
 	})
-	if withToken.Code != http.StatusOK {
+	if withToken.Code != http.StatusOK || !strings.Contains(withToken.Body.String(), `"git_token_set":true`) {
 		t.Fatalf("token save: %d %s", withToken.Code, withToken.Body.String())
 	}
 	assertNoOnlineHelpSecrets(t, withToken.Body.String())
@@ -1868,17 +1874,20 @@ func TestOnlineHelpSavePushesChangedGitRemote(t *testing.T) {
 	}
 	assertNoOnlineHelpSecrets(t, cleared.Body.String())
 	after := fake.schedulePutBodies()
-	if len(after) != len(puts)+2 {
-		t.Fatalf("token saves did not both push: %v", after)
-	}
-	if !strings.Contains(after[len(after)-2], `"git_token":"`+onlineHelpTestGitToken+`"`) || !strings.Contains(after[len(after)-2], `"sync":false`) {
-		t.Fatalf("token push = %s", after[len(after)-2])
-	}
-	if !strings.Contains(after[len(after)-1], `"git_token":""`) || !strings.Contains(after[len(after)-1], `"sync":false`) {
-		t.Fatalf("clear push = %s", after[len(after)-1])
+	if len(after) != len(puts) {
+		t.Fatalf("token saves wrote the shared schedule: %v", after)
 	}
 	if loadHelpSettings(settings, "tenant-a").LastError != "origin reset failed" {
 		t.Fatalf("save cleared the earlier sync error: %+v", loadHelpSettings(settings, "tenant-a"))
+	}
+	page := doTenantAdminJSON(t, PutOnlineHelpAdminHandler(settings, nil, nil), http.MethodPut, "/api/admin/online-help", "tenant-a", map[string]any{
+		"description": "page save",
+	})
+	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "page save") || !strings.Contains(page.Body.String(), remote) {
+		t.Fatalf("tenant page save without a repository: %d %s", page.Code, page.Body.String())
+	}
+	if got := loadHelpSettings(settings, "tenant-a"); got.GitURL != remote || got.GitBranch != "main" {
+		t.Fatalf("page save cleared the stored remote: %+v", got)
 	}
 }
 
@@ -1922,12 +1931,8 @@ func TestOnlineHelpSavePushesChangedDocRemote(t *testing.T) {
 	}
 	assertNoOnlineHelpSecrets(t, saved.Body.String())
 	puts := fake.schedulePutBodies()
-	if len(puts) != before+1 {
-		t.Fatalf("docs save did not push exactly once: %v", puts)
-	}
-	last := puts[len(puts)-1]
-	if !strings.Contains(last, docsRemote) || !strings.Contains(last, `"doc_git_branch":"docs-main"`) || !strings.Contains(last, `"sync":false`) {
-		t.Fatalf("docs push = %s", last)
+	if len(puts) != before {
+		t.Fatalf("docs save wrote the shared schedule: %v", puts)
 	}
 
 	cleared := doTenantAdminJSON(t, PutOnlineHelpAdminHandler(settings, nil, nil), http.MethodPut, "/api/admin/online-help", "tenant-a", map[string]any{
@@ -1943,11 +1948,8 @@ func TestOnlineHelpSavePushesChangedDocRemote(t *testing.T) {
 	}
 	assertNoOnlineHelpSecrets(t, cleared.Body.String())
 	after := fake.schedulePutBodies()
-	if len(after) != len(puts)+1 {
-		t.Fatalf("clear did not push exactly once: %v", after)
-	}
-	if !strings.Contains(after[len(after)-1], `"doc_git_token":""`) || !strings.Contains(after[len(after)-1], `"sync":false`) {
-		t.Fatalf("clear docs token push = %s", after[len(after)-1])
+	if len(after) != len(puts) {
+		t.Fatalf("clear wrote the shared schedule: %v", after)
 	}
 
 	// A client that predates the docs fields leaves the configured docs
@@ -1981,17 +1983,20 @@ func TestOnlineHelpSaveKeepsPageWhenSchedulePushFails(t *testing.T) {
 		"git_url":     remote,
 		"git_branch":  "main",
 	})
-	if saved.Code != http.StatusOK || !strings.Contains(saved.Body.String(), `"enabled":true`) || !strings.Contains(saved.Body.String(), "schedule write failed") {
+	if saved.Code != http.StatusOK || !strings.Contains(saved.Body.String(), `"enabled":true`) || strings.Contains(saved.Body.String(), "schedule write failed") {
 		t.Fatalf("save: %d %s", saved.Code, saved.Body.String())
 	}
 	got := loadHelpSettings(settings, "tenant-a")
-	if !got.Enabled || got.GitURL != remote || !strings.Contains(got.LastError, "schedule write failed") {
-		t.Fatalf("stored after failed push: %+v", got)
+	if !got.Enabled || got.GitURL != remote || strings.Contains(got.LastError, "schedule write failed") {
+		t.Fatalf("stored after tenant save: %+v", got)
+	}
+	if len(fake.schedulePutBodies()) != 0 {
+		t.Fatalf("tenant save wrote the shared schedule: %v", fake.schedulePutBodies())
 	}
 	assertNoOnlineHelpSecrets(t, saved.Body.String())
 }
 
-func TestOnlineHelpSyncRefreshesGitRemoteBeforeFetch(t *testing.T) {
+func TestOnlineHelpSyncReadsSharedStateWithoutFetching(t *testing.T) {
 	zeroOnlineHelpSyncWait(t)
 	settings := &testSystemSettingsRepo{}
 	fake, srv := newHelpFake(t, false)
@@ -2022,18 +2027,20 @@ func TestOnlineHelpSyncRefreshesGitRemoteBeforeFetch(t *testing.T) {
 	assertNoOnlineHelpSecrets(t, synced.Body.String())
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	pushed := -1
-	fetched := -1
-	for i, call := range fake.calls {
-		if call.Method == http.MethodPut && strings.Contains(call.Path, "/help-source/schedules/") && strings.Contains(call.Body, remote) && strings.Contains(call.Body, `"sync":false`) && strings.Contains(call.Body, `"git_token":"`+onlineHelpTestGitToken+`"`) {
-			pushed = i
+	read := false
+	for _, call := range fake.calls {
+		if call.Method == http.MethodPut && call.Path == "/api/v1/admin/help-source/shared" {
+			t.Fatalf("tenant sync wrote the shared schedule: %s", call.Body)
 		}
 		if call.Method == http.MethodPost && strings.HasSuffix(call.Path, "/sync") {
-			fetched = i
+			t.Fatalf("tenant sync started a clone: %s", call.Path)
+		}
+		if call.Method == http.MethodGet && call.Path == "/api/v1/admin/help-source/shared" {
+			read = true
 		}
 	}
-	if pushed < 0 || fetched < 0 || pushed > fetched {
-		t.Fatalf("sync calls pushed=%d fetched=%d %#v", pushed, fetched, fake.calls)
+	if !read {
+		t.Fatalf("sync did not read the shared tree: %#v", fake.calls)
 	}
 }
 
@@ -2175,7 +2182,7 @@ func (f *helpFake) schedulePutBodies() []string {
 	defer f.mu.Unlock()
 	var out []string
 	for _, call := range f.calls {
-		if call.Method == http.MethodPut && strings.Contains(call.Path, "/help-source/schedules/") {
+		if call.Method == http.MethodPut && call.Path == "/api/v1/admin/help-source/shared" {
 			out = append(out, call.Body)
 		}
 	}

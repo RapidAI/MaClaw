@@ -17,6 +17,10 @@ This directory contains architecture notes, design records, and operational guid
 - [LLM 服务商模型 Token Credits 定价与扣费](design/llm-provider-token-credit-pricing-zh.md)：HubCenter 官方服务商与 Hub 外部服务商按接入模型分别配置输入/输出 Credits 单价，账本快照、倍率、扣款与统计分离。
 - [虚拟动态服务组](design/virtual-dynamic-service-group-zh.md)：一张服务组卡按业务换模型。组扣费、组内只加商；官方三档；每组每类流量。分类头已改口为 HC 一份 / 每个 Hub 租户一份；热路径只读 serving。转正前 `shadow` 旁路，训练页展示效果（不作门禁）。V1 / V1.1 已落地，V2 代码仍按组一头，全局头 + 独立页未落地。无独立页 / 门禁未过不准 `pipeline=on`。
 
+## MaClaw Help
+
+- [共享源码与文档](maclaw-help-shared-mirror-design-zh.md)：全局管理员维护一份检出，每个租户仍用自己的帮助员工去读。文档索引用知识库那套中文分词，没有可用命中再查源码。设计，代码尚未改。
+
 ## Hub 用户邀请与奖励
 
 - [用户邀请与奖励机制设计](hub-user-invitation-design-zh.md)：桌面端排名按钮下的邀请入口、Hub 设置、双向 Credits 奖励、归因、统计与验收方案。

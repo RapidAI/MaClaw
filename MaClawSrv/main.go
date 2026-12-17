@@ -409,8 +409,9 @@ func runServer(ctx context.Context) error {
 	}
 
 	startMemWatchdog(filepath.Join(svc.DataRoot(), "profiles"))
-	// Online-help mirrors are timed by this process. A restart reads
-	// help-sync.json and arms those tenants again; Hub does not own the clock.
+	// Online-help mirrors are timed by this process. One shared tree lives
+	// under the data root; Hub does not own the clock.
+	agentservice.SetOnlineHelpSharedRoot(svc.DataRoot())
 	ReloadHelpSchedules(svc.DataRoot())
 	defer StopHelpSchedules()
 	errCh := make(chan error, 1)

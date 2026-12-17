@@ -8191,49 +8191,69 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   `HUB_VE_RUNTIME_DELIVERY_TIMEOUT_SECONDS` 设成 1800 与之对齐（drop-in 不会被二进制
   部署覆盖）。**以后动 maclawsrv 的写预算，要同步改这个值**，否则换个方向再被砍一次。
 
-- MaClaw Help（`ve_employee_id = maclaw-help`）有两个只读镜像，都在实例
-  runtime 目录下、workspace 之外：`help-source/`（产品源码，默认
-  `https://github.com/RapidAI/MaClaw.git`，同步时排除 `build/`）和
-  `help-docs/`（文档，默认 `https://github.com/rapidai/maclaw-doc`，不排除
-  任何目录）。`RunHelpSync` 先同步源码仓，再同步文档仓；两个仓库各自维护
-  `MirrorReady/LastSuccessRevision/LastSyncAt` 与 `DocMirrorReady/Doc*` 状态，
-  文档同步失败不会撤销已发布的源码树（反之亦然）。
-- 源码仓沿用 schedule 里的 git remote/branch；文档仓**每个租户可配置**：
-  Hub 管理页的「文档仓库/分支/文档令牌」写入 Hub settings 的
-  `DocGitURL/DocGitBranch`（令牌单独存 `online_help_doc_git_token`），经
-  `HelpScheduleInput` 下发到 MaClawSrv schedule 的
-  `doc_git_url/doc_git_branch/doc_git_token`（令牌落盘为
-  `help-doc-git-token`）。空 URL 用部署默认 `helpDocsDefaultGitURL`（默认
-  `https://github.com/rapidai/maclaw-doc`；测试清空它以禁止联网），空分支用
-  默认分支。令牌优先用文档令牌；没有文档令牌时，只有文档仓与源码仓同 host
-  才复用源码 token，避免把 token 发给别的 host。Hub 把空的 `doc_git_url`
-  视为“不修改”，旧客户端保存不会清掉已配置的文档仓。文档仓 clone 用同样的
-  partial clone，但 sparseExclude 为空。
+- MaClaw Help（`ve_employee_id = maclaw-help`）仍是每个 Hub 租户自己的数字员工
+  （自己的用户、实例、知识库、头像、说明、服务组）。源码和文档在一台
+  MaClawSrv 上只检出一份，锚点是进程启动时 `SetOnlineHelpSharedRoot(DataRoot())`
+  写下的 `{DataRoot}/help-shared/`，不是 `Instance.DataDir`，也不是实例
+  `RuntimeDir`。布局是 `current.json`、`secrets/`、`git/{source,docs}`、
+  `generations/<sha>/{help-docs,help-source}`，文档代的 `docs.db` 在指针翻转前
+  建完。读者在回合开头读一次 `current.json` 并钉住那一代，这一代要留到这个
+  回合结束才允许删除。清扫只留当前代、上一代，以及仍被回合拿着的代；回合
+  结束、没有人再拿着它时再删。检索打开已发布的 `docs.db` 用 `file:` URI 的
+  `mode=ro`（裸路径后面拼 `?mode=ro` 在 Windows 上会被当成另一个文件名；
+  `PRAGMA query_only` 挡不住连接关闭时的 checkpoint）。发布用临时目录加改名
+  换指针，不用 `replaceHelpDir` 换读者正在打开的树（`replaceHelpDir` 只动
+  `git/` 里的私有工作树）。源码代和文档代各自前进；一边失败不撤回另一边。
+  源码仓同步仍排除顶层 `build/`，文档仓不排除。默认同
+  `https://github.com/RapidAI/MaClaw.git` 与
+  `https://github.com/rapidai/maclaw-doc`，分支都是 `main`。
+- 是否已发布看 `current.json` 里那一代在不在，不再去镜像目录里 stat `.git`。
+  `secrets/`、`git/` 和 `.git` 不是文件工具的可读根。相对路径默认落在钉住的
+  `help-docs/`；读源码要写 `help-source/` 前缀。软链逃出镜像根和 `..` 越界
+  照旧拒绝。
+- 文档索引用知识库同一套分词（`SegmentTextForFTS` /
+  `BuildSegmentedFTSQuery`）。可用命中要求问句里的实词片段都出现在原文块里；
+  只沾到一个二字组不算，否则源码检索不会发生。宿主在模型开口前做一次检索，
+  结果是一条工具消息，不写进已经钉住的系统提示词。本租户知识库照常查，和文档
+  一起交给模型，但不算文档已经回答，也不挡住源码检索。文档没有可用命中时再
+  在 `help-source/` 里按实词片段检索，最多 5 条，并且到
+  `onlineHelpSourceSearchBudget`（5 秒）就停。目录轮流读，时限不能全部耗在
+  字母序最靠前的那个目录里。时限内没看完要在工具消息里
+  写明，不能说成「两边都没有」。看完了仍然没有，才写明两边都没找到。
+- 调度只有一条：`/api/v1/admin/help-source/shared`。进程启动只武装这一条，
+  大约每 24 小时一次，单飞。旧的按租户
+  `/api/v1/admin/help-source/schedules/{id}` 只读，返回这份共享状态；对它
+  DELETE 不解除武装。真正解除是 `DELETE /api/v1/admin/help-source/shared`。
+  共享代可读之后清掉实例目录里的旧 `help-source` / `help-docs`，并卸掉旧的
+  按租户定时器。`helpTenantRunLock` 的租户 id 现在是 `shared`：已经在跑的
+  同步用 `TryLock` 占住这把锁，第二次（定时器或立即同步）直接返回进行中，
+  不再排队开下一次 clone。schedule lock 必须空着，让真正的 DELETE 能在
+  clone 途中 disarm。拿到锁的那一次先检查 ctx，已取消的请求不再开始新的
+  clone。
+- 仓库地址、分支、令牌和立即同步在全局管理员页 `helpsource`
+  （`adminGlobalOnlyTabs`）。某一台 MaClawSrv 还在 `sync_pending` 时，这一页
+  自己再读状态，直到修订或错误落下来；同步按钮在这期间停用。设置键是不带 `tenant:` 前缀的
+  `help_shared_source` / `help_shared_git_token` /
+  `help_shared_doc_git_token`。不要把旧的 `online_help_git_token` 标成全局
+  键。Hub 按 MaClawSrv base URL 去重后每台服务器推一次。租户页 `onlinehelp`
+  留下说明、头像、服务组和本租户知识库，以及只读的共享修订；仓库字段和同步
+  按钮不在这页。停用一个租户只拒绝它的帮助对话，不解除共享调度，也不删
+  `help-shared`。
+- 开户、第一次保存 MaClawSrv 地址、以及每小时的对账只挂上这个租户自己的
+  帮助员工，不 clone。`GateOnlineHelp` 要求该租户已经有地址和密钥，刚建出来
+  的租户经常还没有，缺连接就跳过。MaClawSrv 连不上时租户仍然创建成功。
 - 帮助员工的工具面固定为 `knowledge_search/read_file/list_directory/ripgrep/
-  Glob`。四个文件工具的启用条件**不再是 workspace 是否为空**：它们只在镜像
-  路径可解析时启用（`onlineHelpMirrorAvailable`），镜像根从
-  `instance.RuntimeDir` 推导，workspace 为空时回退到 `filepath.Dir(workspace)`。
-  不要把这类镜像工具重新 gate 在 `workspaceOK` 上——workspace 缺失的部署
-  曾让员工只剩 `knowledge_search`，模型因此声称自己没有读源码的通道。
-- 路径解析：相对路径默认落 `help-source/`；`help-docs/...` 前缀（或绝对
-  路径落在文档镜像内）落 `help-docs/`；绝对路径只允许落在两个镜像内，软链
-  逃逸和 `..` 越界都会被拒绝。ripgrep/Glob 不带 path 时默认搜源码镜像，
-  prompt 明确要求文档问题传 `help-docs/...`。
-- 客服 prompt 会列出这五个工具和两个镜像的用途；某一镜像未发布时分别追加
-  `当前源码镜像还没有发布…` / `当前文档镜像还没有发布…`（两句话独立，不要
-  合并成一个开关）。Hub 的 `onlineHelpView`/`mergeOnlineHelpLiveState` 只在
-  能读到 MaClawSrv 实时状态时透出 `doc_mirror_ready` 等字段，管理页按字段
-  是否存在决定是否显示文档镜像状态；`mergeOnlineHelpDocState` 遇到旧
-  MaClawSrv（doc_* 全空）时**不写这些键**，否则旧服务会被误报成“文档镜像
-  没发布”。保存表单的响应没有实时镜像状态，`applyView` 保留上一次读到的
-  文档状态，避免状态行在保存后短暂消失。
-- 同一租户的整次同步由 `helpTenantRunLock` 串行（timer 与显式 sync 不会同时
-  clone，也不会互相覆盖 schedule 里的 doc_*/源码字段）；它和
-  `helpTenantLock` 分开是故意的：run lock 跨 git 全程持有，schedule lock
-  必须空着让 DELETE 能在 clone 途中 disarm。拿锁后先检查 ctx，已取消的排队
-  同步不再开始新的 clone。
-- 管理页脚本改了要同步 bump `index.html` 里 `online-help-tab.js?v=…` 的
-  版本号（静态缓存按 URL 走）。
+  Glob`。四个文件工具在共享根已设置时就启用，即使这一代还没发布（未发布时
+  读到的是不存在的 `generations/unpublished/...`，prompt 分别追加
+  `当前源码镜像还没有发布…` / `当前文档镜像还没有发布…`）。不要把这类工具
+  重新 gate 在 `workspaceOK` 上。
+- Hub 的 `onlineHelpView`/`mergeOnlineHelpLiveState` 只在能读到 MaClawSrv
+  实时状态时透出 `doc_mirror_ready` 等字段；`mergeOnlineHelpDocState` 遇到旧
+  MaClawSrv（doc_* 全空）时不写这些键。保存表单的响应没有实时镜像状态，
+  `applyView` 保留上一次读到的文档状态。
+- 管理页脚本改了要同步 bump `index.html` 里对应 `?v=` 的版本号（静态缓存按
+  URL 走）。`help-source-tab.js` 要跟在 `online-help-tab.js` 后面，并写进
+  `validate-admin-modules.js` 的 `expectedScripts`，顺序与 script 标签一致。
 
 ## 桌面环境服务：私有电脑注册 + 「需要人工授权」信号（guiapp + hub + corelib/desktop）
 
@@ -9474,29 +9494,36 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
 
 ## admin 变更类路由收紧成 owner-only (MaClawSrv)
 
-- **哪些是「变更类」**：下面 4 条会改线上状态，operator 级别的 admin 会话
+- **哪些是「变更类」**：下面这些会改线上状态，operator 级别的 admin 会话
   不再允许调用，只认 owner 会话或 root admin secret：
   `PUT /api/v1/admin/desktop/keepalive`、
-  `PUT|DELETE /api/v1/admin/help-source/schedules/{hubTenantID}`、
-  `POST /api/v1/admin/help-source/schedules/{hubTenantID}/sync`。
+  `PUT|DELETE /api/v1/admin/help-source/shared`、
+  `POST /api/v1/admin/help-source/shared/sync`。
+  旧的 `PUT|DELETE /api/v1/admin/help-source/schedules/{hubTenantID}` 和
+  `POST .../schedules/{hubTenantID}/sync` 仍走同一道 owner 门，但只返回共享
+  状态，不改仓库、不拉取、不解除定时器。
   实现是在 handler 第一行调 `s.requireAdminOwner(w, r)`
   （`MaClawSrv/admin_auth.go`：admin secret 或 owner 会话都放行），
   **必须放在解析请求体之前**——operator 拿到的是 403，不是 400/404。
-  同族的 GET（keepalive GET、schedules GET、help-source/ready）仍是 admin 级。
+  同族的 GET（keepalive GET、schedules GET、help-source/shared GET、
+  help-source/ready）仍是 admin 级。
 - **Hub 照常可用**：Hub 走 `botmgmt.doAdmin` → `s.call(ctx, rec, "",
   rec.AdminSecret, ...)`，带的是 root admin secret，`requireAdminOwner` 的
   第一条分支就放行。收紧的是「人拿 operator 会话去改」，不是「Hub 改不动」。
-- **文档必须跟着实现走**：`MaClawSrv/openapi.go` 这 4 条加
-  `AdminRole: "owner"`；`MaClawSrv/http_test.go` 的
+- **文档必须跟着实现走**：`MaClawSrv/openapi.go` 里 keepalive 和帮助镜像的
+  变更路由（含 `/help-source/shared` 的 PUT、DELETE、sync，以及仍把 operator
+  挡在门外的旧 schedules 路由）加 `AdminRole: "owner"`；
+  `MaClawSrv/http_test.go` 的
   `TestOpenAPIAdminMutationsAreOwnerOnlyUnlessExplicitlyAllowed` 白名单里
-  **删掉**这 4 条（那个白名单 = 明确允许 operator 调用的 admin 变更）。
+  不放这些路由（那个白名单 = 明确允许 operator 调用的 admin 变更）。
   以后新增一条 admin 变更路由，只能二选一：给 handler 加 owner 校验并在
   openapi 标 owner，或者写进白名单并写清理由。
 - **钉子**：`MaClawSrv/admin_owner_routes_test.go` 的
   `TestAdminOwnerOnlyMutationsRejectOperatorSessions`（operator → 403；
   owner 会话与 root admin secret → 放行；owner 写 keepalive 真的落盘）。
-  `MaClawSrv/admin_auth_test.go` 的 `ownerOnlyChecks` 也加了这 4 条，
-  末尾 `len(deniedEvents) != len(ownerOnlyChecks)+4` 是公式，跟着变。
+  `MaClawSrv/admin_auth_test.go` 的 `ownerOnlyChecks` 覆盖 keepalive、旧
+  schedules 路由和共享镜像的写入、解除、立即同步。末尾
+  `len(deniedEvents) != len(ownerOnlyChecks)+4` 是公式，跟着变。
 - **还有一道源码级守卫**：`MaClawSrv/openapi_owner_guard_test.go` 的
   `TestOpenAPIOwnerOnlyRoutesEnforceTheOwnerRole`——文档标 owner-only 的
   每一条 admin 路由，handler 必须真的能走到 owner 校验

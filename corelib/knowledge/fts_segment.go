@@ -33,6 +33,15 @@ import (
 // Indexed text has two independent parts for no-space scripts:
 //   - gse dictionary/HMM words, which give BM25 rare-term weight;
 //   - overlapping character n-grams (2 and 3) per contiguous script run.
+// SegmentTextForFTS is the indexed form of text. Help's shared document
+// index uses the same words and n-grams as the knowledge library, so a
+// Chinese question is not one unicode61 token.
+func SegmentTextForFTS(text string) string { return segmentTextForFTS(text) }
+
+// BuildSegmentedFTSQuery is the FTS5 MATCH expression for a question.
+// No-space scripts are matched on the same n-gram contract SegmentTextForFTS writes.
+func BuildSegmentedFTSQuery(query string) string { return buildFTSQuerySegmented(query) }
+
 func segmentTextForFTS(text string) string {
 	text = normalizeKnowledgeLexicalText(text)
 	if text == "" {

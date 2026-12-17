@@ -274,6 +274,7 @@ func adminTenantCreateHandler(system store.SystemSettingsRepository, tenants sto
 		}
 		writeAdminAuditLog(r.Context(), audit, actor.ID, "tenant.created", auditPayload)
 		postPlatformTenantCallbacks(r.Context(), system, tenant, "")
+		AttachOnlineHelpEmployee(r.Context(), system, tenant.ID)
 		resp := map[string]any{"tenant": tenantDTO(tenant)}
 		if admin != nil {
 			resp["admin"] = adminDTO(admin)

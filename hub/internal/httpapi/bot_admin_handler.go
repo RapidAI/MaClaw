@@ -204,6 +204,10 @@ func PutBotSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepo
 				return
 			}
 		}
+		// The first saved MaClawSrv address hangs this tenant's own help
+		// employee on the shared tree. A server that is down does not fail
+		// the connection save, and this does not clone.
+		AttachOnlineHelpEmployee(r.Context(), svc.System, botTenantID(r))
 		// This record holds a MaClawSrv bearer token and the root admin
 		// secret. Only whether they are set is ever written down.
 		writeAdminAuditLog(r.Context(), audit, adminAuditUserID(r), "bot.settings.update", map[string]any{

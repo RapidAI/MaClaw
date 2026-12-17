@@ -307,6 +307,7 @@
           <button data-tab="notifications" onclick="openTab('notifications')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 1 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg></span><div class="nav-copy"><span data-i18n="navNotifications"></span><small data-i18n="navNotificationsDesc"></small></div></div></button>
           <button data-tab="system" onclick="openTab('system')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3"></path><path d="M12 19v3"></path><path d="M4.9 4.9 7 7"></path><path d="m17 17 2.1 2.1"></path><path d="M2 12h3"></path><path d="M19 12h3"></path><path d="m4.9 19.1 2.1-2.1"></path><path d="M17 7l2.1-2.1"></path></svg></span><div class="nav-copy"><span data-i18n="navSystem"></span><small data-i18n="navSystemDesc"></small></div></div></button>
           <button data-tab="onlinehelp" onclick="openTab('onlinehelp')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 18h.01"></path><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2-3 4"></path><circle cx="12" cy="12" r="9"></circle></svg></span><div class="nav-copy"><span id="navOnlineHelp"></span><small id="navOnlineHelpDesc"></small></div></div></button>
+          <button data-tab="helpsource" onclick="openTab('helpsource')"><div class="nav-row"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 6h16"></path><path d="M4 12h16"></path><path d="M4 18h10"></path></svg></span><div class="nav-copy"><span id="navHelpSource"></span><small id="navHelpSourceDesc"></small></div></div></button>
         </div>
       </nav>
       <div class="side-note"><span data-i18n="defaultCenter"></span><br><span class="mono">https://hubs.maclaw.top</span><br><br><span data-i18n="deployHint"></span></div>
@@ -1009,7 +1010,7 @@
       <section id="tab-onlinehelp" class="panel card">
         <div class="head">
           <div><h3 id="onlineHelpTitle">Online help</h3><div class="desc" id="onlineHelpSubtitle">MaClaw Help answers from its own knowledge plus the read-only source and documentation mirrors.</div></div>
-          <div class="actions"><button class="btn-secondary" type="button" id="onlineHelpSync" onclick="syncOnlineHelp()">Sync now</button></div>
+          <div class="actions"></div>
         </div>
         <div class="item oh-runtime" id="onlineHelpRuntime">
           <div class="oh-runtime-row">
@@ -1023,6 +1024,7 @@
           <div class="oh-status-block">
             <div class="oh-status-label" id="onlineHelpStatusLabel">Runtime status</div>
             <div class="oh-status-line" id="onlineHelpStatus" role="status"></div>
+            <div class="hint" id="onlineHelpSharedRevision"></div>
           </div>
         </div>
         <div class="oh-grid">
@@ -1040,16 +1042,6 @@
                 <div class="oh-avatar-row"><input id="onlineHelpAvatarFile" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"><div class="oh-avatar-preview" id="onlineHelpAvatarPreview" hidden></div></div>
                 <div class="oh-avatar-actions"><button class="btn-ghost" type="button" id="onlineHelpAvatarClear" onclick="clearOnlineHelpAvatar()">Clear avatar</button></div>
                 <div class="hint" id="onlineHelpAvatarHint"></div>
-              </div>
-              <div><label id="onlineHelpGitURLLabel" for="onlineHelpGitURL">Source repository</label><input id="onlineHelpGitURL" type="text"></div>
-              <div><label id="onlineHelpGitBranchLabel" for="onlineHelpGitBranch">Branch</label><input id="onlineHelpGitBranch" type="text"></div>
-              <div class="oh-span2"><label id="onlineHelpGitTokenLabel" for="onlineHelpGitToken">Git token</label><input id="onlineHelpGitToken" type="password" autocomplete="off"><div class="hint" id="onlineHelpGitTokenHint"></div><div class="hint" id="onlineHelpGitTokenState"></div>
-                <label class="oh-check-row"><input type="checkbox" id="onlineHelpClearGitToken"> <span id="onlineHelpClearGitTokenLabel">Clear saved token</span></label>
-              </div>
-              <div><label id="onlineHelpDocGitURLLabel" for="onlineHelpDocGitURL">Documentation repository</label><input id="onlineHelpDocGitURL" type="text"></div>
-              <div><label id="onlineHelpDocGitBranchLabel" for="onlineHelpDocGitBranch">Branch</label><input id="onlineHelpDocGitBranch" type="text"></div>
-              <div class="oh-span2"><label id="onlineHelpDocGitTokenLabel" for="onlineHelpDocGitToken">Documentation token</label><input id="onlineHelpDocGitToken" type="password" autocomplete="off"><div class="hint" id="onlineHelpDocGitTokenHint"></div><div class="hint" id="onlineHelpDocGitTokenState"></div>
-                <label class="oh-check-row"><input type="checkbox" id="onlineHelpClearDocGitToken"> <span id="onlineHelpClearDocGitTokenLabel">Clear saved documentation token</span></label>
               </div>
             </div>
             <div class="actions oh-actions"><button class="btn-primary" type="button" id="onlineHelpSave" onclick="saveOnlineHelp()">Save</button></div>
@@ -1073,6 +1065,29 @@
             </div>
             <div class="oh-knowledge-list" id="onlineHelpKnowledgeList">No knowledge yet.</div>
           </div>
+        </div>
+      </section>
+
+      <!-- Tab: Shared help source (global admin) -->
+      <section id="tab-helpsource" class="panel card">
+        <div class="head">
+          <div><h3 id="helpSourceTitle">Shared help source</h3><div class="desc" id="helpSourceSubtitle">One source checkout and one documentation checkout for every MaClaw Help employee on a MaClawSrv.</div></div>
+          <div class="actions"><button class="btn-secondary" type="button" id="helpSourceSync" onclick="syncHelpSource()">Sync now</button></div>
+        </div>
+        <div class="item">
+          <div class="oh-field-grid">
+            <div><label id="helpSourceGitURLLabel" for="helpSourceGitURL">Source repository</label><input id="helpSourceGitURL" type="text"></div>
+            <div><label id="helpSourceGitBranchLabel" for="helpSourceGitBranch">Branch</label><input id="helpSourceGitBranch" type="text"></div>
+            <div class="oh-span2"><label id="helpSourceGitTokenLabel" for="helpSourceGitToken">Git token</label><input id="helpSourceGitToken" type="password" autocomplete="off"><div class="hint" id="helpSourceGitTokenState"></div></div>
+            <div><label id="helpSourceDocGitURLLabel" for="helpSourceDocGitURL">Documentation repository</label><input id="helpSourceDocGitURL" type="text"></div>
+            <div><label id="helpSourceDocGitBranchLabel" for="helpSourceDocGitBranch">Branch</label><input id="helpSourceDocGitBranch" type="text"></div>
+            <div class="oh-span2"><label id="helpSourceDocGitTokenLabel" for="helpSourceDocGitToken">Documentation token</label><input id="helpSourceDocGitToken" type="password" autocomplete="off"><div class="hint" id="helpSourceDocGitTokenState"></div></div>
+          </div>
+          <div class="actions oh-actions"><button class="btn-primary" type="button" id="helpSourceSave" onclick="saveHelpSource()">Save</button></div>
+        </div>
+        <div class="item">
+          <div class="item-title" id="helpSourceServersTitle">MaClawSrv</div>
+          <div id="helpSourceServers"></div>
         </div>
       </section>
 
@@ -1856,7 +1871,8 @@
 <script defer src="/admin/invitation-tab.js"></script>
 <script defer src="/admin/user-referrals-tab.js"></script>
 <script defer src="/admin/system-tab.js"></script>
-<script defer src="/admin/online-help-tab.js?v=online-help-ui-20261205-2"></script>
+<script defer src="/admin/online-help-tab.js?v=online-help-ui-20261217-1"></script>
+<script defer src="/admin/help-source-tab.js?v=help-source-20261217-1"></script>
 <script defer src="/admin/cloud-agent-quota.js"></script>
 <script defer src="/admin/cloud-workspace-tab.js?v=cws-preview-20260828-1"></script>
 <script defer src="/admin/bot-tab.js?v=bot-admin-20261129-force-delete"></script>

@@ -287,6 +287,9 @@ func isGlobalSystemSettingsKey(key string) bool {
 		"admin_email",
 		"hub_installation_id",
 		"server_public_base_url",
+		helpSharedSourceKey,
+		helpSharedGitTokenKey,
+		helpSharedDocGitTokenKey,
 		llmEndpointAPIKeyIndexKey:
 		return true
 	default:

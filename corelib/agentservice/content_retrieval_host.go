@@ -20,6 +20,9 @@ import (
 // there would be stale on the next turn and would break the prompt cache.
 // The model keeps the tool and can search deeper on its own.
 func (c *coreAgentCallbacks) RunContentRetrievalStep() (name, argsJSON, result string, ok bool) {
+	if c != nil && c.onlineHelpEmployee() {
+		return c.runOnlineHelpRetrieval()
+	}
 	if c == nil || !c.contentRetrievalOwned() {
 		return "", "", "", false
 	}

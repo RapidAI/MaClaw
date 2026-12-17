@@ -615,6 +615,9 @@ func NewRouterWithReadDB(
 	// again on the target srv and the bot record is pointed at it.
 	mux.HandleFunc("POST /api/admin/bots/{id}/move", requireTenantAdmin(PostBotMoveAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("DELETE /api/admin/bots/grants/{id}", requireTenantAdmin(DeleteBotGrantAdminHandler(botSvc, adminAudit)))
+	mux.HandleFunc("GET /api/admin/help-source", requireGlobalAdmin(GetHelpSharedSourceHandler(system, tenantRepo)))
+	mux.HandleFunc("PUT /api/admin/help-source", requireGlobalAdmin(PutHelpSharedSourceHandler(system, tenantRepo)))
+	mux.HandleFunc("POST /api/admin/help-source/sync", requireGlobalAdmin(PostHelpSharedSourceSyncHandler(system, tenantRepo)))
 	mux.HandleFunc("GET /api/admin/online-help", requireTenantAdmin(GetOnlineHelpAdminHandler(system)))
 	mux.HandleFunc("PUT /api/admin/online-help", requireTenantAdmin(PutOnlineHelpAdminHandler(system, deviceSvc, helpLLM)))
 	mux.HandleFunc("POST /api/admin/online-help/enable", requireTenantAdmin(PostOnlineHelpEnableHandler(system, deviceSvc, helpLLM)))

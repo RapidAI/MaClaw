@@ -65,7 +65,7 @@
     setText('navOnlineHelp', zh('Online help', '\u8054\u673a\u5e2e\u52a9'));
     setText('navOnlineHelpDesc', zh('Customer help and knowledge', '\u5ba2\u670d\u4e0e\u77e5\u8bc6\u5e93'));
     setText('onlineHelpTitle', zh('Online help', '\u8054\u673a\u5e2e\u52a9'));
-    setText('onlineHelpSubtitle', zh('MaClaw Help answers from its own knowledge plus the read-only source and documentation mirrors.', '\u7531 MaClaw Help \u6839\u636e\u672c\u5458\u5de5\u77e5\u8bc6\u5e93\u3001\u53ea\u8bfb\u6e90\u7801\u955c\u50cf\u548c\u53ea\u8bfb\u6587\u6863\u955c\u50cf\u56de\u7b54\u3002'));
+    setText('onlineHelpSubtitle', zh('MaClaw Help answers from this employee\'s knowledge and the shared read-only source and documentation.', '\u7531 MaClaw Help \u6839\u636e\u672c\u5458\u5de5\u77e5\u8bc6\u5e93\u548c\u5171\u4eab\u7684\u53ea\u8bfb\u6e90\u7801\u3001\u6587\u6863\u56de\u7b54\u3002'));
     setText('onlineHelpEnabledLabel', zh('Enable online help', '\u5f00\u542f\u8054\u673a\u5e2e\u52a9'));
     setText('onlineHelpOpenSystem', zh('Open system settings', '\u6253\u5f00\u7cfb\u7edf\u8bbe\u7f6e'));
     setText('onlineHelpServiceGroupLabel', zh('Service group', '\u670d\u52a1\u7ec4'));
@@ -94,7 +94,7 @@
     setText('onlineHelpStatusLabel', zh('Runtime status', '\u8fd0\u884c\u72b6\u6001'));
     setText('onlineHelpEnabledHint', zh('MaClaw Help answers customer questions from the knowledge base while enabled.', '\u5f00\u542f\u540e\uff0cMaClaw Help \u4f9d\u636e\u77e5\u8bc6\u5e93\u56de\u7b54\u5ba2\u6237\u54a8\u8be2\u3002'));
     setText('onlineHelpConfigTitle', zh('Configuration', '\u670d\u52a1\u914d\u7f6e'));
-    setText('onlineHelpConfigDesc', zh('Identity shown to customers, the model service group, and the read-only source and documentation mirrors.', '\u5ba2\u6237\u53ef\u89c1\u7684\u8eab\u4efd\u4fe1\u606f\u3001\u6a21\u578b\u670d\u52a1\u7ec4\u4e0e\u53ea\u8bfb\u6e90\u7801/\u6587\u6863\u955c\u50cf\u3002'));
+    setText('onlineHelpConfigDesc', zh('Identity shown to customers and the model service group. Repositories are published once for every tenant.', '\u5ba2\u6237\u53ef\u89c1\u7684\u8eab\u4efd\u4fe1\u606f\u548c\u6a21\u578b\u670d\u52a1\u7ec4\u3002\u4ed3\u5e93\u7531\u5168\u5c40\u7ba1\u7406\u5458\u4e3a\u5168\u90e8\u79df\u6237\u53d1\u5e03\u4e00\u6b21\u3002'));
     setText('onlineHelpKnowledgeDesc', zh('Text notes and documents MaClaw Help answers from.', 'MaClaw Help \u56de\u7b54\u65f6\u4f9d\u636e\u7684\u6587\u672c\u4e0e\u6587\u6863\u3002'));
     setText('onlineHelpUploadHint', zh('Formats from the knowledge ingest whitelist, up to 50 MB per file.', '\u652f\u6301\u77e5\u8bc6\u5165\u5e93\u767d\u540d\u5355\u7684\u6587\u6863\u683c\u5f0f\uff0c\u5355\u4e2a\u6587\u4ef6\u6700\u5927 50 MB\u3002'));
     renderView();
@@ -186,14 +186,7 @@
       else gate.textContent = String(view.message || '');
     }
     paintValue($id('onlineHelpDescription'), 'description', view.description, forceFields);
-    paintValue($id('onlineHelpGitURL'), 'git_url', view.git_url, forceFields);
-    paintValue($id('onlineHelpGitBranch'), 'git_branch', view.git_branch, forceFields);
-    paintValue($id('onlineHelpDocGitURL'), 'doc_git_url', view.doc_git_url, forceFields);
-    paintValue($id('onlineHelpDocGitBranch'), 'doc_git_branch', view.doc_git_branch, forceFields);
-    // A missing token is normal for a public repository, so the empty state
-    // says so instead of implying a required field.
-    setText('onlineHelpGitTokenState', view.git_token_set ? zh('A token is saved.', '\u5df2\u4fdd\u5b58\u4ee4\u724c\u3002') : zh('No token saved. Public repositories clone without one.', '\u8fd8\u6ca1\u6709\u4ee4\u724c\u3002\u516c\u5f00\u4ed3\u5e93\u65e0\u9700\u4ee4\u724c\u5373\u53ef\u514b\u9686\u3002'));
-    setText('onlineHelpDocGitTokenState', view.doc_git_token_set ? zh('A documentation token is saved.', '\u5df2\u4fdd\u5b58\u6587\u6863\u4ed3\u5e93\u4ee4\u724c\u3002') : zh('No documentation token saved.', '\u8fd8\u6ca1\u6709\u6587\u6863\u4ed3\u5e93\u4ee4\u724c\u3002'));
+    renderSharedRevision(view);
     var notice = $id('onlineHelpKnowledgeNotice');
     if (notice) {
       notice.textContent = view.knowledge_detached
@@ -305,6 +298,21 @@
     avatarFileInput.addEventListener('change', function() { global.changeOnlineHelpAvatar(); });
   }
 
+  function renderSharedRevision(view) {
+    var el = $id('onlineHelpSharedRevision');
+    if (!el) return;
+    var source = shortRevision(view && view.last_success_revision);
+    var docs = shortRevision(view && view.doc_last_success_revision);
+    if (!source && !docs) {
+      el.textContent = zh('Shared source and documentation are published by the global administrator.', '\u5171\u4eab\u6e90\u7801\u548c\u6587\u6863\u7531\u5168\u5c40\u7ba1\u7406\u5458\u53d1\u5e03\u3002');
+      return;
+    }
+    var parts = [];
+    if (source) parts.push(zh('Shared source ', '\u5171\u4eab\u6e90\u7801 ') + source);
+    if (docs) parts.push(zh('Shared docs ', '\u5171\u4eab\u6587\u6863 ') + docs);
+    el.textContent = parts.join(' \u00b7 ');
+  }
+
   function shortRevision(value) {
     var text = String(value || '').trim();
     if (text.length <= 12) return text;
@@ -407,24 +415,11 @@
     var avatar = String((state.view && state.view.avatar_data_url) || '').trim();
     if (state.pendingAvatar) avatar = state.pendingAvatar;
     if (state.avatarCleared) avatar = '';
-    var payload = {
+    return {
       description: valueOf('onlineHelpDescription').trim(),
       avatar_data_url: avatar,
-      git_url: valueOf('onlineHelpGitURL').trim(),
-      git_branch: valueOf('onlineHelpGitBranch').trim(),
-      doc_git_url: valueOf('onlineHelpDocGitURL').trim(),
-      doc_git_branch: valueOf('onlineHelpDocGitBranch').trim(),
       service_group_id: valueOf('onlineHelpServiceGroup').trim() || 'system-free'
     };
-    var clear = $id('onlineHelpClearGitToken');
-    var token = valueOf('onlineHelpGitToken').trim();
-    if (clear && clear.checked) payload.git_token = '';
-    else if (token) payload.git_token = token;
-    var docClear = $id('onlineHelpClearDocGitToken');
-    var docToken = valueOf('onlineHelpDocGitToken').trim();
-    if (docClear && docClear.checked) payload.doc_git_token = '';
-    else if (docToken) payload.doc_git_token = docToken;
-    return payload;
   }
 
   global.toggleOnlineHelp = function() {

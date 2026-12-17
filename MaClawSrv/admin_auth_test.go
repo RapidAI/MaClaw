@@ -585,6 +585,9 @@ func TestAdminOwnerCanCreateOperatorAndOperatorCannotManageAdmins(t *testing.T) 
 		{http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-missing", `{"instance_id":"missing"}`},
 		{http.MethodDelete, "/api/v1/admin/help-source/schedules/tenant-missing", ``},
 		{http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-missing/sync", `{}`},
+		{http.MethodPut, "/api/v1/admin/help-source/shared", `{"git_url":"https://example.com/help.git","git_branch":"main","sync":false}`},
+		{http.MethodDelete, "/api/v1/admin/help-source/shared", ``},
+		{http.MethodPost, "/api/v1/admin/help-source/shared/sync", `{}`},
 	}
 	for _, tc := range ownerOnlyChecks {
 		req = httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))

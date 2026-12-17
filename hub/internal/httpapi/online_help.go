@@ -610,9 +610,13 @@ func mergeOnlineHelpLiveState(ctx context.Context, svc *botmgmt.Service, tenantI
 		return
 	}
 	view["sync_pending"] = live.SyncPending
+	// Follow the live flag. A stored "published" row must not outlive a
+	// clone that MaClawSrv has already marked unpublished, and a kept tree
+	// must show as published even when the stored row is still false.
+	view["mirror_ready"] = live.MirrorReady
+	view["kept_previous_tree"] = live.KeptPreviousTree
 	mergeOnlineHelpDocState(live, view)
 	if live.OK {
-		view["mirror_ready"] = true
 		// A background sync that finished after the last admin action also
 		// carries the fresh stamp and revision; the stored row still has the
 		// previous ones until the next admin action converges it.
@@ -692,9 +696,15 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 			writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 			return
 		}
-		if err := validateOnlineHelpGitRemote(in.GitURL, in.GitBranch); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_GIT_REMOTE", err.Error())
-			return
+		// The tenant page no longer sends a repository. An omitted source
+		// remote keeps the stored one. A client that still sends the fields
+		// can update the local copy; this handler does not write the shared
+		// schedule either way.
+		if strings.TrimSpace(in.GitURL) != "" || strings.TrimSpace(in.GitBranch) != "" {
+			if err := validateOnlineHelpGitRemote(in.GitURL, in.GitBranch); err != nil {
+				writeError(w, http.StatusBadRequest, "INVALID_GIT_REMOTE", err.Error())
+				return
+			}
 		}
 		// The docs remote is optional; an empty URL keeps the deployment
 		// default. A non-empty one has to be a valid http(s) remote.
@@ -779,8 +789,12 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 		}
 		settings.Description = strings.TrimSpace(in.Description)
 		settings.AvatarDataURL = strings.TrimSpace(in.AvatarDataURL)
-		settings.GitURL = strings.TrimSpace(in.GitURL)
-		settings.GitBranch = strings.TrimSpace(in.GitBranch)
+		if gitURL := strings.TrimSpace(in.GitURL); gitURL != "" {
+			settings.GitURL = gitURL
+		}
+		if branch := strings.TrimSpace(in.GitBranch); branch != "" {
+			settings.GitBranch = branch
+		}
 		// An empty docs value means "unchanged": a client that predates the
 		// docs fields must not clear a configured documentation remote. The
 		// admin form always sends the effective values, so an operator can
@@ -826,25 +840,13 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 			}
 			emitOnlineHelpListUpdate(sender, botTenantID(r), entry)
 		}
-		// A saved remote or token has to reach the armed schedule, or the
-		// timer and the next explicit sync keep fetching the old repository.
-		// This write does not fetch. A failed write stays on the page as
-		// last_error and does not fail the save. A successful write leaves
-		// an earlier sync error in place, because nothing was fetched.
-		if (gitChanged || docGitChanged) && settings.Enabled && strings.TrimSpace(settings.HelpInstanceID) != "" {
-			pushErr := pushOnlineHelpSchedule(r.Context(), onlineHelpBotService(system), scoped, botTenantID(r), &settings, tokenTouched, docTokenTouched)
-			if pushErr != nil {
-				token := loadOnlineHelpGitToken(r.Context(), scoped)
-				docToken := loadOnlineHelpDocGitToken(r.Context(), scoped)
-				cred := loadOnlineHelpCredential(r.Context(), scoped)
-				settings.LastError = scrubOnlineHelpText(botmgmt.SrvRejectionMessage(pushErr), token, docToken, cred.APISecret, cred.APIKey)
-				settings.touch(onlineHelpTouchLastError)
-				if err := saveOnlineHelpSettings(r.Context(), scoped, &settings); err != nil {
-					writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
-					return
-				}
-			}
-		}
+		// Repository addresses live on the global admin page. A tenant save
+		// updates this employee's description, avatar, and service group.
+		// It does not write the shared git schedule.
+		_ = gitChanged
+		_ = docGitChanged
+		_ = tokenTouched
+		_ = docTokenTouched
 		err := onlineHelpBotService(system).GateOnlineHelp(r.Context(), botTenantID(r))
 		ready := err == nil
 		message := ""
@@ -977,41 +979,12 @@ func PostOnlineHelpEnableHandler(system store.SystemSettingsRepository, sender v
 			return
 		}
 		emitOnlineHelpListUpdate(sender, tenantID, entry)
-		gitToken := loadOnlineHelpGitToken(r.Context(), scoped)
-		docGitToken := loadOnlineHelpDocGitToken(r.Context(), scoped)
-		state, scheduleErr := svc.PutHelpSchedule(r.Context(), tenantID, botmgmt.HelpScheduleInput{
-			InstanceID:   instance.ID,
-			GitURL:       settings.GitURL,
-			GitBranch:    settings.GitBranch,
-			GitToken:     gitToken,
-			DocGitURL:    settings.DocGitURL,
-			DocGitBranch: settings.DocGitBranch,
-			DocGitToken:  docGitToken,
-		})
-		if scheduleErr != nil {
-			if errors.Is(scheduleErr, botmgmt.ErrSrvNotFound) {
-				settings.LastError = "help schedule route is not ready"
-			} else {
-				settings.LastError = scrubOnlineHelpText(botmgmt.SrvRejectionMessage(scheduleErr), gitToken, docGitToken, cred.APISecret, cred.APIKey)
-			}
-			settings.touch(onlineHelpTouchLastError)
-		} else {
-			if !state.MirrorReady && state.LastError == "" && !state.SyncPending && !state.OK {
-				state.SyncPending = true
-			}
-			state = awaitOnlineHelpSync(r.Context(), svc, tenantID, state)
-			settings.MirrorReady = state.MirrorReady
-			settings.touch(onlineHelpTouchMirrorReady)
-			settings.LastError = scrubOnlineHelpText(state.LastError, gitToken, docGitToken, cred.APISecret, cred.APIKey)
-			settings.touch(onlineHelpTouchLastError)
-			if revision := strings.TrimSpace(state.LastSuccessRevision); revision != "" {
-				settings.LastSuccessRevision = revision
-				settings.touch(onlineHelpTouchLastRevision)
-			}
-			if syncedAt := strings.TrimSpace(state.LastSyncAt); syncedAt != "" {
-				settings.LastSyncAt = syncedAt
-				settings.touch(onlineHelpTouchLastSyncAt)
-			}
+		// Enabling the employee does not clone. The shared tree is published
+		// by the global schedule. A missing schedule is not an error.
+		syncPending := false
+		if state, scheduleErr := svc.GetHelpSync(r.Context(), tenantID); scheduleErr == nil {
+			noteOnlineHelpSharedState(&settings, state, cred)
+			syncPending = state.SyncPending
 		}
 		if llmBindFailed && strings.TrimSpace(settings.LastError) == "" {
 			settings.LastError = onlineHelpLLMApplyError
@@ -1038,7 +1011,7 @@ func PostOnlineHelpEnableHandler(system store.SystemSettingsRepository, sender v
 			"reused":                reused,
 			"instance_recreated":    instance.Recreated,
 			"mirror_ready":          settings.MirrorReady,
-			"sync_pending":          state.SyncPending,
+			"sync_pending":          syncPending,
 			"tools_ready":           toolsReady,
 			"last_error":            settings.LastError,
 			"last_success_revision": settings.LastSuccessRevision,
@@ -1097,54 +1070,34 @@ func rearmOnlineHelpSchedule(ctx context.Context, svc *botmgmt.Service, scoped s
 	if saveErr := saveOnlineHelpSettings(ctx, scoped, settings); saveErr != nil {
 		return botmgmt.HelpUserResult{}, botmgmt.HelpSyncState{}, saveErr
 	}
-	gitURL, branch := onlineHelpEffectiveGit(*settings)
-	docGitURL, docBranch := onlineHelpEffectiveDocGit(*settings)
-	state, err := svc.PutHelpSchedule(ctx, tenantID, botmgmt.HelpScheduleInput{
-		InstanceID:   instance.ID,
-		GitURL:       gitURL,
-		GitBranch:    branch,
-		GitToken:     loadOnlineHelpGitToken(ctx, scoped),
-		DocGitURL:    docGitURL,
-		DocGitBranch: docBranch,
-		DocGitToken:  loadOnlineHelpDocGitToken(ctx, scoped),
-	})
+	state, err := svc.GetHelpSync(ctx, tenantID)
+	if errors.Is(err, botmgmt.ErrSrvNotFound) {
+		// The employee is on this server. The shared tree is published by
+		// the global schedule, so a missing file is not a failed rebind.
+		return user, botmgmt.HelpSyncState{OK: true}, nil
+	}
 	if err != nil {
 		return botmgmt.HelpUserResult{}, botmgmt.HelpSyncState{}, err
 	}
-	if !state.MirrorReady && state.LastError == "" && !state.SyncPending && !state.OK {
-		state.SyncPending = true
-	}
-	return user, awaitOnlineHelpSync(ctx, svc, tenantID, state), nil
+	return user, state, nil
 }
 
-// pushOnlineHelpSchedule writes the current remotes onto the armed schedule
-// without fetching. writeToken/writeDocToken also send each token, including
-// an empty one, so MaClawSrv deletes a token the operator cleared. Enable and
-// a missing schedule still fetch through PutHelpSchedule directly.
-func pushOnlineHelpSchedule(ctx context.Context, svc *botmgmt.Service, scoped store.SystemSettingsRepository, tenantID string, settings *onlineHelpSettings, writeToken, writeDocToken bool) error {
-	if svc == nil || settings == nil || strings.TrimSpace(settings.HelpInstanceID) == "" {
-		return nil
+func noteOnlineHelpSharedState(settings *onlineHelpSettings, state botmgmt.HelpSyncState, cred botmgmt.HelpCredential) {
+	if settings == nil {
+		return
 	}
-	gitURL, branch := onlineHelpEffectiveGit(*settings)
-	docGitURL, docBranch := onlineHelpEffectiveDocGit(*settings)
-	in := botmgmt.HelpScheduleInput{
-		InstanceID:   settings.HelpInstanceID,
-		GitURL:       gitURL,
-		GitBranch:    branch,
-		DocGitURL:    docGitURL,
-		DocGitBranch: docBranch,
-		SkipSync:     true,
+	settings.MirrorReady = state.MirrorReady
+	settings.touch(onlineHelpTouchMirrorReady)
+	settings.LastError = scrubOnlineHelpText(state.LastError, cred.APISecret, cred.APIKey)
+	settings.touch(onlineHelpTouchLastError)
+	if revision := strings.TrimSpace(state.LastSuccessRevision); revision != "" {
+		settings.LastSuccessRevision = revision
+		settings.touch(onlineHelpTouchLastRevision)
 	}
-	if writeToken {
-		in.WriteToken = true
-		in.GitToken = loadOnlineHelpGitToken(ctx, scoped)
+	if syncedAt := strings.TrimSpace(state.LastSyncAt); syncedAt != "" {
+		settings.LastSyncAt = syncedAt
+		settings.touch(onlineHelpTouchLastSyncAt)
 	}
-	if writeDocToken {
-		in.WriteDocToken = true
-		in.DocGitToken = loadOnlineHelpDocGitToken(ctx, scoped)
-	}
-	_, err := svc.PutHelpSchedule(ctx, tenantID, in)
-	return err
 }
 
 func awaitOnlineHelpSync(ctx context.Context, svc *botmgmt.Service, tenantID string, state botmgmt.HelpSyncState) botmgmt.HelpSyncState {
@@ -1191,10 +1144,8 @@ func PostOnlineHelpDisableHandler(system store.SystemSettingsRepository, sender 
 		settings.Enabled = false
 		settings.touch(onlineHelpTouchEnabled)
 		svc := onlineHelpBotService(system)
-		if err := svc.DeleteHelpSchedule(r.Context(), tenantID); err != nil {
-			settings.LastError = scrubOnlineHelpText(botmgmt.SrvRejectionMessage(err), loadOnlineHelpGitToken(r.Context(), scoped))
-			settings.touch(onlineHelpTouchLastError)
-		}
+		// Disabling this tenant refuses its help chat. The shared schedule
+		// and help-shared stay in place for every other tenant.
 		helpUserLive := false
 		if userID := strings.TrimSpace(settings.HelpUserID); userID != "" {
 			exists, existsErr := svc.HelpUserExists(r.Context(), tenantID, userID)
@@ -1266,18 +1217,11 @@ func PostOnlineHelpSyncHandler(system store.SystemSettingsRepository, issuer onl
 		// the token first, so a save that could not reach MaClawSrv is healed
 		// and this fetch does not use the previous repository. A missing
 		// instance is the moved-server case: leave it for the rearm below.
+		// The tenant page reads the shared revision. It does not write the
+		// git remote and it does not start a clone. A missing schedule on a
+		// server that just moved still rebinds this tenant's employee below.
 		var state botmgmt.HelpSyncState
-		var err error
-		if strings.TrimSpace(settings.HelpInstanceID) != "" {
-			pushErr := pushOnlineHelpSchedule(r.Context(), svc, scoped, tenantID, &settings, true, true)
-			if errors.Is(pushErr, botmgmt.ErrSrvNotFound) {
-				pushErr = nil
-			}
-			err = pushErr
-		}
-		if err == nil {
-			state, err = svc.SyncHelpMirror(r.Context(), tenantID)
-		}
+		state, err := svc.GetHelpSync(r.Context(), tenantID)
 		if err == nil && state.SyncPending {
 			// MaClawSrv answers a long fetch (a first clone takes minutes)
 			// before it finishes. The wait below still lands the fast case;

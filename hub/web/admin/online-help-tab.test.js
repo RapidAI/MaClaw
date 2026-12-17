@@ -179,19 +179,18 @@ async function main() {
   var body = put ? JSON.parse(put.opts.body) : {};
   assert(body.service_group_id === 'ops-pro', 'Save sends the selected service_group_id');
   assert(body.avatar_data_url === 'data:image/png;base64,SAVED', 'An untouched form resends the saved avatar');
-  assert(!Object.prototype.hasOwnProperty.call(body, 'git_token'), 'Save omits an empty git token');
-  assert(mock.document.getElementById('onlineHelpGitTokenState').textContent.indexOf('Public repositories clone without one.') >= 0, 'The no-token state names the public-repository path');
+  assert(!Object.prototype.hasOwnProperty.call(body, 'git_url'), 'Save does not send a repository');
+  assert(!Object.prototype.hasOwnProperty.call(body, 'git_token'), 'Save does not send a git token');
+  assert(mock.document.getElementById('onlineHelpSharedRevision').textContent.indexOf('global administrator') >= 0, 'The tenant page shows the shared revision as read-only');
 
   view.service_group_id = 'system-free';
   select.value = 'ops-pro';
   mock.document.getElementById('onlineHelpDescription').value = 'draft description';
-  mock.document.getElementById('onlineHelpGitURL').value = 'https://example.com/draft.git';
   failPut = true;
   ctx.saveOnlineHelp();
   await flush();
   assert(select.value === 'system-free', 'A failed save reloads the stored service group');
   assert(mock.document.getElementById('onlineHelpDescription').value === 'draft description', 'A failed save keeps the unsaved description');
-  assert(mock.document.getElementById('onlineHelpGitURL').value === 'https://example.com/draft.git', 'A failed save keeps the unsaved repository');
 
   view.knowledge_detached = true;
   view.last_sync_at = '2026-12-02T08:00:00Z';
@@ -205,6 +204,7 @@ async function main() {
   assertIncludes(status, 'abcdef123456', 'Status shows a short revision');
   assertNotIncludes(status, 'abcdef1234567890ffff', 'Status does not show the full revision');
   assertIncludes(status, 'git fetch failed', 'Status shows the last sync error');
+  assertIncludes(mock.document.getElementById('onlineHelpSharedRevision').textContent, 'abcdef123456', 'The shared revision line shows the short source revision');
 
   mock.document.getElementById('onlineHelpDescription').value = 'draft description';
   select.value = 'ops-pro';
@@ -323,7 +323,11 @@ async function main() {
   assert(page.indexOf('id="onlineHelpKnowledgeText" type="text"') < 0, 'Knowledge text is not a single-line input');
   assert(page.indexOf('id="onlineHelpAvatarFile" type="file"') >= 0, 'The avatar is a file picker, not a pasted URL');
   assert(page.indexOf('id="onlineHelpAvatar" type="text"') < 0, 'The avatar data URL text input is gone');
-  assert(page.indexOf('id="onlineHelpGitTokenHint"') >= 0, 'The git token field carries the optional hint');
+  assert(page.indexOf('id="onlineHelpGitURL"') < 0, 'The tenant page has no source repository field');
+  assert(page.indexOf('id="onlineHelpSync"') < 0, 'The tenant page has no sync button');
+  assert(page.indexOf('id="onlineHelpSharedRevision"') >= 0, 'The tenant page shows the shared revision');
+  assert(page.indexOf('id="helpSourceGitURL"') >= 0, 'The global page owns the source repository');
+  assert(page.indexOf('id="helpSourceSync"') >= 0, 'The global page can sync now');
 
   console.log('\n=== Results ===');
   console.log('Passed:', passed);

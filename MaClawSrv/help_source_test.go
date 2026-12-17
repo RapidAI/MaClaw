@@ -45,6 +45,7 @@ func restoreHelpSeams(t *testing.T) {
 	disk := helpDiskAvailable
 	observe := helpGitObserveArgs
 	afterRead := helpSyncPendingAfterRead
+	beforeHEAD := helpDocsPendingBeforeHEAD
 	delay := helpGitRetryDelay
 	docsDefault := helpDocsDefaultGitURL
 	protocolV2 := helpGitSupportsProtocolV2
@@ -59,11 +60,82 @@ func restoreHelpSeams(t *testing.T) {
 		helpDiskAvailable = disk
 		helpGitObserveArgs = observe
 		helpSyncPendingAfterRead = afterRead
+		helpDocsPendingBeforeHEAD = beforeHEAD
 		helpGitRetryDelay = delay
 		helpDocsDefaultGitURL = docsDefault
 		helpGitSupportsProtocolV2 = protocolV2
 		StopHelpSchedules()
 	})
+}
+
+func TestHelpPublishRepointsWhenTheBranchMovesBack(t *testing.T) {
+	root := t.TempDir()
+	mirror := filepath.Join(root, "mirror")
+	if err := os.MkdirAll(mirror, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hello := filepath.Join(mirror, "hello.txt")
+	if err := os.WriteFile(hello, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishHelpGeneration(root, helpMirrorDirName, mirror, "sha-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hello, []byte("two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishHelpGeneration(root, helpMirrorDirName, mirror, "sha-b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hello, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishHelpGeneration(root, helpMirrorDirName, mirror, "sha-a"); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := agentservice.ReadOnlineHelpCurrent(helpSharedRoot(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.SourceGeneration != "sha-a" || cur.PreviousSourceGeneration != "sha-b" {
+		t.Fatalf("pointer = %+v", cur)
+	}
+	published := filepath.Join(agentservice.OnlineHelpGenerationDir(helpSharedRoot(root), "sha-a"), helpMirrorDirName, "hello.txt")
+	body, err := os.ReadFile(published)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "one\n" {
+		t.Fatalf("republished tree = %q", body)
+	}
+}
+
+func TestHelpPublishRebuildsAMissingDocsIndex(t *testing.T) {
+	root := t.TempDir()
+	mirror := filepath.Join(root, "docs")
+	if err := os.MkdirAll(mirror, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mirror, "a.md"), []byte("# 声音\n开机声音在设置里关闭。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishHelpGeneration(root, helpDocsMirrorName, mirror, "sha-docs"); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(agentservice.OnlineHelpGenerationDir(helpSharedRoot(root), "sha-docs"), agentservice.OnlineHelpDocsIndexName)
+	if err := os.Remove(index); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishHelpGeneration(root, helpDocsMirrorName, mirror, "sha-docs"); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := agentservice.SearchOnlineHelpDocs(index, "开机声音怎么关", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("rebuilt docs index hits = %+v", hits)
+	}
 }
 
 func TestHelpGitRetryClassification(t *testing.T) {
@@ -586,40 +658,278 @@ func TestHelpSourceReloadArmsWithoutHub(t *testing.T) {
 	writeHelpScheduleFixture(t, dataRoot, "gamma", "tenant-c", false)
 
 	ReloadHelpSchedules(dataRoot)
-	assertHelpTimer(t, "tenant-a", true)
-	assertHelpTimer(t, "tenant-b", true)
-	if HelpScheduleTimerArmed("tenant-c") {
-		t.Fatal("a disarmed file was armed on reload")
+	assertHelpTimer(t, helpSharedScheduleID, true)
+	if HelpScheduleTimerArmed("tenant-a") || HelpScheduleTimerArmed("tenant-b") || HelpScheduleTimerArmed("tenant-c") {
+		t.Fatal("reload armed a per-tenant timer")
+	}
+	if st := readHelpScheduleFixture(t, dataRoot, "alpha"); st.Armed {
+		t.Fatal("migrated instance schedule stayed armed")
+	}
+	if st := readHelpScheduleFixture(t, dataRoot, "beta"); st.Armed {
+		t.Fatal("the second instance schedule stayed armed")
+	}
+	shared := readHelpScheduleAt(t, helpSharedSchedulePath(dataRoot))
+	if !shared.Armed || shared.HubTenantID != helpSharedScheduleID {
+		t.Fatalf("shared schedule = %+v", shared)
 	}
 
 	rec := helpAdminDo(t, server, http.MethodDelete, "/api/v1/admin/help-source/schedules/tenant-a", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete status = %d body = %s", rec.Code, rec.Body.String())
 	}
-	if HelpScheduleTimerArmed("tenant-a") {
-		t.Fatal("deleted tenant timer still armed")
+	assertHelpTimer(t, helpSharedScheduleID, true)
+	if st := readHelpScheduleAt(t, helpSharedSchedulePath(dataRoot)); !st.Armed {
+		t.Fatal("a tenant delete disarmed the shared schedule")
 	}
-	assertHelpTimer(t, "tenant-b", true)
-	if st := readHelpScheduleFixture(t, dataRoot, "alpha"); st.Armed {
-		t.Fatal("deleted schedule file stayed armed")
+
+	sharedDelete := helpAdminDo(t, server, http.MethodDelete, "/api/v1/admin/help-source/shared", nil)
+	if sharedDelete.Code != http.StatusOK {
+		t.Fatalf("shared delete status = %d body = %s", sharedDelete.Code, sharedDelete.Body.String())
 	}
-	if st := readHelpScheduleFixture(t, dataRoot, "beta"); !st.Armed {
-		t.Fatal("the other tenant was disarmed")
+	if HelpScheduleTimerArmed(helpSharedScheduleID) {
+		t.Fatal("shared delete left the timer armed")
+	}
+	if st := readHelpScheduleAt(t, helpSharedSchedulePath(dataRoot)); st.Armed {
+		t.Fatal("shared delete left the file armed")
 	}
 
 	ReloadHelpSchedules(dataRoot)
-	if HelpScheduleTimerArmed("tenant-a") {
-		t.Fatal("reload armed a schedule that disable had stopped")
+	if HelpScheduleTimerArmed(helpSharedScheduleID) {
+		t.Fatal("reload armed a schedule that the shared delete had stopped")
 	}
-	assertHelpTimer(t, "tenant-b", true)
 
-	if err := os.Remove(helpScheduleFixturePath(dataRoot, "beta")); err != nil {
+	if err := os.Remove(helpSharedSchedulePath(dataRoot)); err != nil {
 		t.Fatal(err)
 	}
 	ReloadHelpSchedules(dataRoot)
-	if HelpScheduleTimerArmed("tenant-b") {
-		t.Fatal("reload kept a timer whose file was gone")
+	if HelpScheduleTimerArmed(helpSharedScheduleID) {
+		t.Fatal("reload kept a timer whose shared file was gone")
 	}
+}
+
+func TestHelpReloadClearsAStaleSyncPending(t *testing.T) {
+	restoreHelpSeams(t)
+	dataRoot := t.TempDir()
+	if err := saveHelpSchedule(helpSharedSchedulePath(dataRoot), &helpScheduleFile{
+		HubTenantID:         helpSharedScheduleID,
+		GitURL:              "https://example.com/help.git",
+		GitBranch:           "main",
+		Armed:               true,
+		OK:                  true,
+		MirrorReady:         true,
+		SyncPending:         true,
+		LastSuccessRevision: "abc",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ReloadHelpSchedules(dataRoot)
+	st := readHelpScheduleAt(t, helpSharedSchedulePath(dataRoot))
+	if st.SyncPending || !st.Armed || !st.MirrorReady || !st.OK || st.LastSuccessRevision != "abc" {
+		t.Fatalf("reload changed more than the stale flag: %+v", st)
+	}
+	if !HelpScheduleTimerArmed(helpSharedScheduleID) {
+		t.Fatal("reload did not arm the shared timer")
+	}
+}
+
+func TestHelpScheduleRemoteChangeDropsTheOldRevision(t *testing.T) {
+	restoreHelpSeams(t)
+	server, _, inst := newHelpSourceServer(t)
+	dataRoot := helpDataRootOf(inst)
+	const (
+		source    = "https://example.com/old.git"
+		docs      = "https://example.com/old-docs.git"
+		newSource = "https://example.com/new.git"
+	)
+	if err := saveHelpSchedule(helpSharedSchedulePath(dataRoot), &helpScheduleFile{
+		HubTenantID:            helpSharedScheduleID,
+		GitURL:                 source,
+		GitBranch:              "main",
+		DocGitURL:              docs,
+		DocGitBranch:           "main",
+		Armed:                  true,
+		OK:                     true,
+		MirrorReady:            true,
+		LastSuccessRevision:    "source-old",
+		DocOK:                  true,
+		DocMirrorReady:         true,
+		DocLastSuccessRevision: "docs-old",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	same := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
+		"git_url":        source,
+		"git_branch":     "main",
+		"doc_git_url":    docs,
+		"doc_git_branch": "main",
+		"sync":           false,
+	})
+	if same.Code != http.StatusOK {
+		t.Fatalf("same remote: %d %s", same.Code, same.Body.String())
+	}
+	kept := readHelpScheduleAt(t, helpSharedSchedulePath(dataRoot))
+	if !kept.MirrorReady || kept.LastSuccessRevision != "source-old" || !kept.DocMirrorReady || kept.DocLastSuccessRevision != "docs-old" {
+		t.Fatalf("same remote cleared the published revision: %+v", kept)
+	}
+	changed := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
+		"git_url":        newSource,
+		"git_branch":     "main",
+		"doc_git_url":    docs,
+		"doc_git_branch": "main",
+		"sync":           false,
+	})
+	if changed.Code != http.StatusOK {
+		t.Fatalf("new remote: %d %s", changed.Code, changed.Body.String())
+	}
+	got := readHelpScheduleAt(t, helpSharedSchedulePath(dataRoot))
+	if got.GitURL != newSource || got.MirrorReady || got.OK || got.LastSuccessRevision != "" {
+		t.Fatalf("new source remote kept the old revision: %+v", got)
+	}
+	if !got.DocMirrorReady || got.DocLastSuccessRevision != "docs-old" {
+		t.Fatalf("docs revision was cleared with the source remote: %+v", got)
+	}
+}
+
+func TestDocsSyncStaysPendingWhileTheHEADProbeRuns(t *testing.T) {
+	restoreHelpSeams(t)
+	root := t.TempDir()
+	if err := saveHelpSchedule(helpSharedSchedulePath(root), &helpScheduleFile{
+		HubTenantID:  helpSharedScheduleID,
+		GitURL:       "https://example.com/help.git",
+		GitBranch:    "main",
+		DocGitURL:    "https://example.com/docs.git",
+		DocGitBranch: "main",
+		Armed:        true,
+		OK:           true,
+		MirrorReady:  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var saw, pending, ok bool
+	helpDocsPendingBeforeHEAD = func() {
+		st, err := readHelpSchedule(helpSharedSchedulePath(root))
+		if err != nil || st == nil {
+			t.Errorf("schedule during docs probe: %v", err)
+			return
+		}
+		saw = true
+		pending = st.SyncPending
+		ok = st.OK
+	}
+	_, st, done := beginHelpDocsSync(context.Background(), root, "tenant-a")
+	if done {
+		t.Fatalf("docs sync stopped before the probe: %+v", st)
+	}
+	if !saw || !pending || !ok {
+		t.Fatalf("docs probe saw pending=%v ok=%v recorded=%v", pending, ok, saw)
+	}
+}
+
+func TestSweepInstanceHelpMirrorsWaitsForAReadableGeneration(t *testing.T) {
+	dataRoot := t.TempDir()
+	writeHelpScheduleFixture(t, dataRoot, "alpha", "tenant-a", true)
+	instDir := filepath.Dir(helpScheduleFixturePath(dataRoot, "alpha"))
+	for _, name := range []string{helpMirrorDirName, helpDocsMirrorName} {
+		if err := os.MkdirAll(filepath.Join(instDir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(instDir, name, "kept.txt"), []byte("old\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweepInstanceHelpMirrors(dataRoot)
+	if _, err := os.Stat(filepath.Join(instDir, helpMirrorDirName, "kept.txt")); err != nil {
+		t.Fatalf("unpublished sweep removed the instance source tree: %v", err)
+	}
+	if st := readHelpScheduleFixture(t, dataRoot, "alpha"); !st.Armed {
+		t.Fatal("unpublished sweep disarmed the instance schedule")
+	}
+	const sourceGen = "abc123"
+	if err := agentservice.WriteOnlineHelpCurrent(helpSharedRoot(dataRoot), agentservice.OnlineHelpCurrent{
+		SourceGeneration: sourceGen,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sweepInstanceHelpMirrors(dataRoot)
+	if _, err := os.Stat(filepath.Join(instDir, helpMirrorDirName, "kept.txt")); err != nil {
+		t.Fatalf("a generation name without a tree removed the instance source: %v", err)
+	}
+	sourceTree := filepath.Join(agentservice.OnlineHelpGenerationDir(helpSharedRoot(dataRoot), sourceGen), helpMirrorDirName)
+	if err := os.MkdirAll(sourceTree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sweepInstanceHelpMirrors(dataRoot)
+	if _, err := os.Stat(filepath.Join(instDir, helpMirrorDirName)); !os.IsNotExist(err) {
+		t.Fatalf("published source sweep left the instance source tree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(instDir, helpDocsMirrorName, "kept.txt")); err != nil {
+		t.Fatalf("source publish removed the instance docs tree: %v", err)
+	}
+	if st := readHelpScheduleFixture(t, dataRoot, "alpha"); st.Armed || st.SyncPending {
+		t.Fatalf("published sweep left the instance schedule armed: %+v", st)
+	}
+	const docsGen = "def456"
+	cur, err := agentservice.ReadOnlineHelpCurrent(helpSharedRoot(dataRoot))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur.DocsGeneration = docsGen
+	if err := agentservice.WriteOnlineHelpCurrent(helpSharedRoot(dataRoot), cur); err != nil {
+		t.Fatal(err)
+	}
+	docsTree := filepath.Join(agentservice.OnlineHelpGenerationDir(helpSharedRoot(dataRoot), docsGen), helpDocsMirrorName)
+	if err := os.MkdirAll(docsTree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sweepInstanceHelpMirrors(dataRoot)
+	if _, err := os.Stat(filepath.Join(instDir, helpDocsMirrorName)); !os.IsNotExist(err) {
+		t.Fatalf("published docs sweep left the instance docs tree: %v", err)
+	}
+}
+
+func TestLegacyHelpScheduleRoutesStayReadOnly(t *testing.T) {
+	restoreHelpSeams(t)
+	server, _, inst := newHelpSourceServer(t)
+	const remote = "https://example.com/help.git"
+	put := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
+		"instance_id": inst.ID,
+		"git_url":     remote,
+		"git_branch":  "main",
+		"sync":        false,
+	})
+	if put.Code != http.StatusOK {
+		t.Fatalf("shared put = %d %s", put.Code, put.Body.String())
+	}
+	var gitCalls int
+	helpGitObserveArgs = func(args []string) {
+		gitCalls++
+	}
+	legacy := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+		"instance_id": inst.ID,
+		"git_url":     "https://example.com/other.git",
+		"git_branch":  "other",
+		"sync":        false,
+	})
+	if legacy.Code != http.StatusOK || !strings.Contains(legacy.Body.String(), remote) || strings.Contains(legacy.Body.String(), "other.git") {
+		t.Fatalf("legacy put = %d %s", legacy.Code, legacy.Body.String())
+	}
+	sync := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	if sync.Code != http.StatusOK || !strings.Contains(sync.Body.String(), remote) {
+		t.Fatalf("legacy sync = %d %s", sync.Code, sync.Body.String())
+	}
+	got := helpAdminDo(t, server, http.MethodGet, "/api/v1/admin/help-source/schedules/tenant-b", nil)
+	if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), remote) {
+		t.Fatalf("legacy get = %d %s", got.Code, got.Body.String())
+	}
+	dataRoot := helpDataRootOf(inst)
+	saved := readHelpScheduleAt(t, helpSharedSchedulePath(dataRoot))
+	if saved.GitURL != remote || saved.GitBranch != "main" || !saved.Armed || saved.SyncPending {
+		t.Fatalf("legacy routes rewrote the shared schedule: %+v", saved)
+	}
+	if gitCalls != 0 {
+		t.Fatalf("legacy sync started git %d times", gitCalls)
+	}
+	assertHelpTimer(t, helpSharedScheduleID, true)
 }
 
 func TestHelpScheduleApplySkipsFetch(t *testing.T) {
@@ -630,7 +940,7 @@ func TestHelpScheduleApplySkipsFetch(t *testing.T) {
 		observed = append(observed, append([]string(nil), args...))
 	}
 	const remote = "https://example.com/help.git"
-	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-apply", map[string]any{
+	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
 		"instance_id": inst.ID,
 		"git_url":     remote,
 		"git_branch":  "main",
@@ -656,11 +966,12 @@ func TestHelpScheduleApplySkipsFetch(t *testing.T) {
 	if len(observed) != 0 {
 		t.Fatalf("skip-sync invoked git: %#v", observed)
 	}
-	mirror := filepath.Join(inst.RuntimeDir, helpMirrorDirName)
+	dataRoot := helpDataRootOf(inst)
+	mirror := helpGitMirrorDir(dataRoot, "source")
 	if _, err := os.Stat(mirror); !os.IsNotExist(err) {
 		t.Fatalf("skip-sync published a mirror: %v", err)
 	}
-	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	schedPath := helpSharedSchedulePath(dataRoot)
 	saved := readHelpScheduleAt(t, schedPath)
 	if saved.GitURL != remote || saved.IntervalSec < 86400 || saved.IntervalSec > 88200 || !saved.Armed || saved.SyncPending {
 		t.Fatalf("saved schedule = %+v", saved)
@@ -668,7 +979,7 @@ func TestHelpScheduleApplySkipsFetch(t *testing.T) {
 	if strings.Contains(string(mustRead(t, schedPath)), helpSourceTestToken) {
 		t.Fatal("schedule file contained the git token")
 	}
-	tokenPath := filepath.Join(inst.RuntimeDir, helpTokenFileName)
+	tokenPath := filepath.Join(helpSharedSecretsDir(dataRoot), helpTokenFileName)
 	tokenRaw := mustRead(t, tokenPath)
 	if strings.TrimSpace(string(tokenRaw)) != helpSourceTestToken {
 		t.Fatalf("token file = %q", tokenRaw)
@@ -682,12 +993,12 @@ func TestHelpScheduleApplySkipsFetch(t *testing.T) {
 			t.Fatalf("token mode = %o", info.Mode().Perm())
 		}
 	}
-	assertHelpTimer(t, "tenant-apply", true)
-	nextFire, ok := HelpScheduleNextFire("tenant-apply")
+	assertHelpTimer(t, helpSharedScheduleID, true)
+	nextFire, ok := HelpScheduleNextFire(helpSharedScheduleID)
 	if !ok {
 		t.Fatal("timer has no next fire")
 	}
-	cleared := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-apply", map[string]any{
+	cleared := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
 		"instance_id": inst.ID,
 		"git_url":     remote,
 		"git_branch":  "main",
@@ -704,7 +1015,7 @@ func TestHelpScheduleApplySkipsFetch(t *testing.T) {
 	if clearedState.GitTokenSet || clearedState.GitURL != remote || clearedState.SyncPending || !clearedState.Armed {
 		t.Fatalf("schedule after clear = %+v", clearedState)
 	}
-	again, ok := HelpScheduleNextFire("tenant-apply")
+	again, ok := HelpScheduleNextFire(helpSharedScheduleID)
 	if !ok || !again.Equal(nextFire) {
 		t.Fatalf("skip-sync reset the timer %s -> %s", nextFire, again)
 	}
@@ -721,7 +1032,7 @@ func TestHelpSourceFetchKeepsLastTree(t *testing.T) {
 	helpGitObserveArgs = func(args []string) {
 		observed = append(observed, append([]string(nil), args...))
 	}
-	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
 		"instance_id": inst.ID,
 		"git_url":     remote,
 		"git_branch":  "main",
@@ -741,16 +1052,18 @@ func TestHelpSourceFetchKeepsLastTree(t *testing.T) {
 	if strings.Contains(rec.Body.String(), helpSourceTestToken) {
 		t.Fatal("put response contained the git token")
 	}
-	mirror := filepath.Join(inst.RuntimeDir, helpMirrorDirName)
+	dataRoot := svc.DataRoot()
+	mirror := helpGitMirrorDir(dataRoot, "source")
+	published := helpTestPublishedDir(t, dataRoot, helpMirrorDirName)
 	workspace := filepath.Join(inst.RuntimeDir, "workspace")
 	if filepath.Clean(inst.Workspace) != filepath.Clean(workspace) {
 		t.Fatalf("workspace = %s, runtime workspace = %s", inst.Workspace, workspace)
 	}
-	rel, err := filepath.Rel(workspace, mirror)
+	rel, err := filepath.Rel(workspace, published)
 	if err != nil || !strings.HasPrefix(rel, "..") {
-		t.Fatalf("mirror %s is inside workspace %s (%s)", mirror, workspace, rel)
+		t.Fatalf("mirror %s is inside workspace %s (%s)", published, workspace, rel)
 	}
-	got, err := os.ReadFile(filepath.Join(mirror, "hello.txt"))
+	got, err := os.ReadFile(filepath.Join(published, "hello.txt"))
 	if err != nil {
 		t.Fatalf("read published tree: %v", err)
 	}
@@ -784,15 +1097,15 @@ func TestHelpSourceFetchKeepsLastTree(t *testing.T) {
 		}
 	}
 	assertHelpGitObserved(t, observed, helpSourceTestToken)
-	assertHelpTokenHidden(t, inst.RuntimeDir, mirror)
-	published := helpMirrorGit(t, mirror, "rev-parse", "HEAD")
-	if published != state.LastSuccessRevision {
-		t.Fatalf("revision file %s != response %s", published, state.LastSuccessRevision)
+	assertHelpTokenHidden(t, dataRoot, mirror)
+	publishedSHA := helpMirrorGit(t, mirror, "rev-parse", "HEAD")
+	if publishedSHA != state.LastSuccessRevision {
+		t.Fatalf("revision file %s != response %s", publishedSHA, state.LastSuccessRevision)
 	}
 
 	origDisk := helpDiskAvailable
 	helpDiskAvailable = func(string) (int64, error) { return 1, nil }
-	low := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	low := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/shared/sync", map[string]any{})
 	helpDiskAvailable = origDisk
 	if low.Code != http.StatusOK {
 		t.Fatalf("low-disk fetch of a published tree status = %d body = %s", low.Code, low.Body.String())
@@ -805,7 +1118,7 @@ func TestHelpSourceFetchKeepsLastTree(t *testing.T) {
 		t.Fatalf("published tree was blocked by low disk: %+v", lowState)
 	}
 
-	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	schedPath := helpSharedSchedulePath(dataRoot)
 	st := readHelpScheduleAt(t, schedPath)
 	st.GitURL = "http://127.0.0.1:1/missing.git"
 	if err := saveHelpSchedule(schedPath, st); err != nil {
@@ -815,27 +1128,33 @@ func TestHelpSourceFetchKeepsLastTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed fetch returned %v", err)
 	}
-	if failed == nil || failed.OK || !failed.KeptPreviousTree || !failed.MirrorReady || !failed.Armed {
+	// The missing URL is a different repository. The old clone is dropped and
+	// the old revision is not reported as this URL's publish. The generation
+	// already on disk stays until a later clone publishes.
+	if failed == nil || failed.OK || failed.KeptPreviousTree || failed.MirrorReady || !failed.Armed {
 		t.Fatalf("failed fetch state = %+v", failed)
 	}
-	if failed.LastSuccessRevision != published {
-		t.Fatalf("revision changed from %s to %s", published, failed.LastSuccessRevision)
+	if failed.LastSuccessRevision != "" {
+		t.Fatalf("old revision kept for the new remote: %s", failed.LastSuccessRevision)
+	}
+	if _, err := os.Stat(mirror); !os.IsNotExist(err) {
+		t.Fatalf("old work mirror still present: %v", err)
 	}
 	if failed.LastError == "" {
 		t.Fatal("failed fetch cleared last_error")
 	}
-	again, err := os.ReadFile(filepath.Join(mirror, "hello.txt"))
+	again, err := os.ReadFile(filepath.Join(published, "hello.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(again) != "two\n" {
 		t.Fatalf("published tree changed to %q", again)
 	}
-	if !HelpScheduleTimerArmed("tenant-a") {
+	if !HelpScheduleTimerArmed(helpSharedScheduleID) {
 		t.Fatal("failed fetch disarmed the tenant")
 	}
 
-	post := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	post := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/shared/sync", map[string]any{})
 	if post.Code != http.StatusOK {
 		t.Fatalf("post sync status = %d body = %s", post.Code, post.Body.String())
 	}
@@ -843,15 +1162,77 @@ func TestHelpSourceFetchKeepsLastTree(t *testing.T) {
 	if err := json.Unmarshal(post.Body.Bytes(), &postState); err != nil {
 		t.Fatal(err)
 	}
-	if postState.OK || !postState.KeptPreviousTree || !postState.MirrorReady || !postState.Armed {
+	if postState.OK || postState.KeptPreviousTree || postState.MirrorReady || !postState.Armed {
 		t.Fatalf("post sync state = %+v", postState)
 	}
-	final, err := os.ReadFile(filepath.Join(mirror, "hello.txt"))
+	final, err := os.ReadFile(filepath.Join(published, "hello.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(final) != "two\n" {
 		t.Fatalf("post sync changed the tree to %q", final)
+	}
+	// The sync request returns while a slow clone is still running. Wait
+	// until that run releases the schedule before pointing it at a new remote.
+	deadline := time.Now().Add(30 * time.Second)
+	for readHelpScheduleAt(t, schedPath).SyncPending {
+		if time.Now().After(deadline) {
+			t.Fatal("post sync stayed pending")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	other := filepath.Join(t.TempDir(), "other-repo")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitIn := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = other
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Seed",
+			"GIT_AUTHOR_EMAIL=seed@example.com",
+			"GIT_COMMITTER_NAME=Seed",
+			"GIT_COMMITTER_EMAIL=seed@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v %s", strings.Join(args, " "), err, out)
+		}
+	}
+	gitIn("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(other, "hello.txt"), []byte("other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn("add", "hello.txt")
+	gitIn("commit", "-m", "other")
+	switched := readHelpScheduleAt(t, schedPath)
+	switched.GitURL = other
+	if err := saveHelpSchedule(schedPath, switched); err != nil {
+		t.Fatal(err)
+	}
+	var moved *helpScheduleFile
+	for attempt := 0; attempt < 3; attempt++ {
+		moved, err = RunHelpSync(context.Background(), svc.DataRoot(), "tenant-a")
+		if err != nil {
+			t.Fatalf("reclone returned %v", err)
+		}
+		if moved != nil && !moved.SyncPending {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if moved == nil || !moved.OK || !moved.MirrorReady || moved.LastSuccessRevision == "" || moved.LastSuccessRevision == publishedSHA {
+		t.Fatalf("reclone state = %+v", moved)
+	}
+	movedFile := filepath.Join(helpTestPublishedDir(t, dataRoot, helpMirrorDirName), "hello.txt")
+	movedBody, err := os.ReadFile(movedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(movedBody) != "other\n" {
+		t.Fatalf("recloned hello.txt = %q", movedBody)
 	}
 }
 
@@ -865,7 +1246,7 @@ func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
 	docsRemote, docsWork := seedHelpDocsOrigin(t)
 	server, svc, inst := newHelpSourceServer(t)
 
-	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
 		"instance_id":    inst.ID,
 		"git_url":        remote,
 		"git_branch":     "main",
@@ -884,24 +1265,36 @@ func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &state); err != nil {
 		t.Fatalf("decode put: %v body = %s", err, rec.Body.String())
 	}
+	dataRoot := svc.DataRoot()
+	if state.SyncPending {
+		deadline := time.Now().Add(90 * time.Second)
+		for state.SyncPending {
+			if time.Now().After(deadline) {
+				t.Fatalf("docs publish stayed pending: %+v", state)
+			}
+			time.Sleep(50 * time.Millisecond)
+			state = *readHelpScheduleAt(t, helpSharedSchedulePath(dataRoot))
+		}
+	}
 	if !state.OK || !state.MirrorReady || !state.DocOK || !state.DocMirrorReady || state.DocLastError != "" || state.SyncPending {
 		t.Fatalf("put state = %+v", state)
 	}
 	if state.DocGitURL != docsRemote || state.DocGitBranch != "main" || !state.DocGitTokenSet {
 		t.Fatalf("stored docs remote = %+v", state)
 	}
-	schedRaw, err := os.ReadFile(filepath.Join(inst.RuntimeDir, helpScheduleFileName))
+	schedRaw, err := os.ReadFile(helpSharedSchedulePath(dataRoot))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(schedRaw), helpSourceTestToken) {
 		t.Fatal("schedule file contained the docs token")
 	}
-	docTokenRaw := mustRead(t, filepath.Join(inst.RuntimeDir, helpDocTokenFileName))
+	docTokenRaw := mustRead(t, filepath.Join(helpSharedSecretsDir(dataRoot), helpDocTokenFileName))
 	if strings.TrimSpace(string(docTokenRaw)) != helpSourceTestToken {
 		t.Fatalf("docs token file = %q", docTokenRaw)
 	}
-	docsMirror := filepath.Join(inst.RuntimeDir, helpDocsMirrorName)
+	docsGit := helpGitMirrorDir(dataRoot, "docs")
+	docsMirror := helpTestPublishedDir(t, dataRoot, helpDocsMirrorName)
 	docsFile := filepath.Join(docsMirror, "faq.md")
 	got, err := os.ReadFile(docsFile)
 	if err != nil {
@@ -910,7 +1303,7 @@ func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
 	if string(got) != "faq one\n" {
 		t.Fatalf("published faq.md = %q", got)
 	}
-	publishedDocs := helpMirrorGit(t, docsMirror, "rev-parse", "HEAD")
+	publishedDocs := helpMirrorGit(t, docsGit, "rev-parse", "HEAD")
 	if publishedDocs != state.DocLastSuccessRevision || publishedDocs == "" {
 		t.Fatalf("docs revision file %s != response %s", publishedDocs, state.DocLastSuccessRevision)
 	}
@@ -918,13 +1311,13 @@ func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(docsMirror, "guide", "usage.md")); err != nil {
 		t.Fatalf("docs mirror lost a nested directory: %v", err)
 	}
-	if count := helpMirrorGit(t, docsMirror, "rev-list", "--count", "HEAD"); count != "1" {
+	if count := helpMirrorGit(t, docsGit, "rev-list", "--count", "HEAD"); count != "1" {
 		t.Fatalf("docs shallow commit count = %q", count)
 	}
 
 	// A docs update reaches the second mirror without touching the source.
 	writeHelpDocsFixture(t, docsWork, "faq.md", "faq two\n")
-	syncRec := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	syncRec := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/shared/sync", map[string]any{})
 	if syncRec.Code != http.StatusOK {
 		t.Fatalf("sync status = %d body = %s", syncRec.Code, syncRec.Body.String())
 	}
@@ -932,17 +1325,30 @@ func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
 	if err := json.Unmarshal(syncRec.Body.Bytes(), &synced); err != nil {
 		t.Fatal(err)
 	}
+	if synced.SyncPending {
+		deadline := time.Now().Add(90 * time.Second)
+		for synced.SyncPending {
+			if time.Now().After(deadline) {
+				t.Fatalf("docs update stayed pending: %+v", synced)
+			}
+			time.Sleep(50 * time.Millisecond)
+			synced = *readHelpScheduleAt(t, helpSharedSchedulePath(dataRoot))
+		}
+	}
 	if !synced.DocOK || !synced.DocMirrorReady || synced.DocLastError != "" {
 		t.Fatalf("synced state = %+v", synced)
 	}
+	docsFile = filepath.Join(helpTestPublishedDir(t, dataRoot, helpDocsMirrorName), "faq.md")
 	got, err = os.ReadFile(docsFile)
 	if err != nil || string(got) != "faq two\n" {
 		t.Fatalf("updated faq.md = %q err = %v", got, err)
 	}
 
-	// A broken docs remote must not unpublish the docs tree or fail the
-	// source mirror. The next successful sync clears the docs error.
-	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	// A different docs remote that cannot be cloned leaves the published
+	// docs files in place and does not mark that remote ready. The source
+	// mirror stays published. The next successful sync of the old remote
+	// clones it again.
+	schedPath := helpSharedSchedulePath(dataRoot)
 	broken := readHelpScheduleAt(t, schedPath)
 	broken.DocGitURL = filepath.Join(t.TempDir(), "missing.git")
 	if err := saveHelpSchedule(schedPath, broken); err != nil {
@@ -952,10 +1358,10 @@ func TestHelpDocsMirrorSyncsBesideSource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed docs sync returned %v", err)
 	}
-	if failed == nil || !failed.OK || !failed.MirrorReady || !failed.DocKeptPreviousTree || !failed.DocMirrorReady || failed.DocLastError == "" {
+	if failed == nil || !failed.OK || !failed.MirrorReady || failed.DocKeptPreviousTree || failed.DocMirrorReady || failed.DocLastError == "" || failed.DocLastSuccessRevision != "" {
 		t.Fatalf("failed docs state = %+v", failed)
 	}
-	kept, err := os.ReadFile(docsFile)
+	kept, err := os.ReadFile(filepath.Join(helpTestPublishedDir(t, dataRoot, helpDocsMirrorName), "faq.md"))
 	if err != nil || string(kept) != "faq two\n" {
 		t.Fatalf("failed docs sync changed the tree: %q err = %v", kept, err)
 	}
@@ -981,7 +1387,7 @@ func TestHelpSourceIncrementalFetch(t *testing.T) {
 	helpGitObserveArgs = func(args []string) {
 		observed = append(observed, append([]string(nil), args...))
 	}
-	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
 		"instance_id": inst.ID,
 		"git_url":     remote,
 		"git_branch":  "main",
@@ -990,7 +1396,8 @@ func TestHelpSourceIncrementalFetch(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("put status = %d body = %s", rec.Code, rec.Body.String())
 	}
-	mirror := filepath.Join(inst.RuntimeDir, helpMirrorDirName)
+	dataRoot := svc.DataRoot()
+	mirror := helpGitMirrorDir(dataRoot, "source")
 	if !helpBlobMissing(t, mirror, "HEAD:"+helpMirrorSparseExclude+"/app.bin") {
 		t.Fatal("first publish downloaded the excluded build blob")
 	}
@@ -1008,7 +1415,7 @@ func TestHelpSourceIncrementalFetch(t *testing.T) {
 	if err != nil || updated == nil || !updated.OK || updated.LastError != "" {
 		t.Fatalf("incremental sync = %+v err=%v", updated, err)
 	}
-	hello, err := os.ReadFile(filepath.Join(mirror, "hello.txt"))
+	hello, err := os.ReadFile(filepath.Join(helpTestPublishedDir(t, dataRoot, helpMirrorDirName), "hello.txt"))
 	if err != nil || string(hello) != "three\n" {
 		t.Fatalf("hello.txt = %q err=%v", hello, err)
 	}
@@ -1036,6 +1443,29 @@ func TestHelpSourceIncrementalFetch(t *testing.T) {
 	}
 }
 
+func TestHelpSyncAlreadyRunningDoesNotStartAnother(t *testing.T) {
+	restoreHelpSeams(t)
+	_, svc, _ := newHelpSourceServer(t)
+	mu := helpTenantRunLock(helpSharedScheduleID)
+	mu.Lock()
+	defer mu.Unlock()
+	helpGitLookPath = func(string) (string, error) {
+		t.Error("a sync that is already running started another clone")
+		return "", errors.New("git should not run")
+	}
+	start := time.Now()
+	st, err := RunHelpSync(context.Background(), svc.DataRoot(), "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st == nil || !st.SyncPending {
+		t.Fatalf("state = %+v", st)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("second sync waited %s", time.Since(start))
+	}
+}
+
 func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
 	restoreHelpSeams(t)
 	server, svc, inst := newHelpSourceServer(t)
@@ -1050,9 +1480,9 @@ func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
 		t.Fatalf("ready = %d %s", ready.Code, ready.Body.String())
 	}
 
-	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	schedPath := helpSharedSchedulePath(svc.DataRoot())
 	if err := saveHelpSchedule(schedPath, &helpScheduleFile{
-		HubTenantID: "tenant-a",
+		HubTenantID: helpSharedScheduleID,
 		InstanceID:  inst.ID,
 		GitURL:      "https://help-mirror.invalid/maclaw.git",
 		GitBranch:   "main",
@@ -1061,10 +1491,10 @@ func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	armHelpScheduleTimer(svc.DataRoot(), "tenant-a")
+	armHelpScheduleTimer(svc.DataRoot(), helpSharedScheduleID)
 
 	helpGitLookPath = func(string) (string, error) { return "", errors.New("missing") }
-	missing := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	missing := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/shared/sync", map[string]any{})
 	if missing.Code != http.StatusBadGateway {
 		t.Fatalf("git missing status = %d body = %s", missing.Code, missing.Body.String())
 	}
@@ -1080,7 +1510,7 @@ func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
 
 	helpGitLookPath = exec.LookPath
 	helpDiskAvailable = func(string) (int64, error) { return 1 << 30, nil }
-	low := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	low := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/shared/sync", map[string]any{})
 	if low.Code != http.StatusBadGateway || !strings.Contains(low.Body.String(), "2GB") {
 		t.Fatalf("low disk status = %d body = %s", low.Code, low.Body.String())
 	}
@@ -1088,7 +1518,7 @@ func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
 		t.Fatalf("low disk file = %+v", st)
 	}
 
-	put := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+	put := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
 		"instance_id": inst.ID,
 		"git_url":     "https://user:secret@help-mirror.invalid/maclaw.git",
 		"git_branch":  "main",
@@ -1100,7 +1530,7 @@ func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
 	if st := readHelpScheduleAt(t, schedPath); st.GitURL != "https://help-mirror.invalid/maclaw.git" {
 		t.Fatalf("invalid remote was stored: %+v", st)
 	}
-	badDocs := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+	badDocs := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
 		"instance_id":    inst.ID,
 		"git_url":        "https://help-mirror.invalid/maclaw.git",
 		"git_branch":     "main",
@@ -1115,7 +1545,7 @@ func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
 		t.Fatalf("invalid docs remote was stored: %+v", st)
 	}
 
-	put = helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+	put = helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
 		"instance_id": inst.ID,
 		"git_url":     "https://help-mirror.invalid/maclaw.git",
 		"git_branch":  "main",
@@ -1135,7 +1565,7 @@ func TestHelpSourceNeverStartedKeepsArmed(t *testing.T) {
 	if strings.Contains(string(mustRead(t, schedPath)), helpSourceTestToken) {
 		t.Fatal("schedule file contained the git token")
 	}
-	if !HelpScheduleTimerArmed("tenant-a") {
+	if !HelpScheduleTimerArmed(helpSharedScheduleID) {
 		t.Fatal("low disk put disarmed the tenant")
 	}
 }
@@ -1152,7 +1582,7 @@ func TestHelpScheduleSyncAnswersPendingThenFetchCompletes(t *testing.T) {
 	helpPutSyncWait = 10 * time.Millisecond
 	t.Cleanup(func() { helpPutSyncWait = prevWait })
 
-	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-a", map[string]any{
+	rec := helpAdminDo(t, server, http.MethodPut, "/api/v1/admin/help-source/shared", map[string]any{
 		"instance_id": inst.ID,
 		"git_url":     remote,
 		"git_branch":  "main",
@@ -1163,7 +1593,7 @@ func TestHelpScheduleSyncAnswersPendingThenFetchCompletes(t *testing.T) {
 		t.Fatalf("put status = %d body = %s", rec.Code, rec.Body.String())
 	}
 
-	post := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	post := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/shared/sync", map[string]any{})
 	if post.Code != http.StatusOK {
 		t.Fatalf("sync status = %d body = %s", post.Code, post.Body.String())
 	}
@@ -1175,8 +1605,8 @@ func TestHelpScheduleSyncAnswersPendingThenFetchCompletes(t *testing.T) {
 		t.Fatalf("slow sync did not report pending: %+v", postState)
 	}
 
-	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
-	mirror := filepath.Join(inst.RuntimeDir, helpMirrorDirName)
+	schedPath := helpSharedSchedulePath(helpDataRootOf(inst))
+	mirror := helpGitMirrorDir(helpDataRootOf(inst), "source")
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		st := readHelpScheduleAt(t, schedPath)
@@ -1198,7 +1628,7 @@ func TestHelpScheduleSyncAnswersPendingThenFetchCompletes(t *testing.T) {
 	// (no pending flag): the fetch is incremental and completes inside the
 	// normal wait.
 	helpPutSyncWait = prevWait
-	again := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-a/sync", map[string]any{})
+	again := helpAdminDo(t, server, http.MethodPost, "/api/v1/admin/help-source/shared/sync", map[string]any{})
 	if again.Code != http.StatusOK {
 		t.Fatalf("second sync status = %d body = %s", again.Code, again.Body.String())
 	}
@@ -1214,8 +1644,8 @@ func TestHelpScheduleSyncAnswersPendingThenFetchCompletes(t *testing.T) {
 func TestHelpSyncPendingMarkDoesNotRearmAfterDisarm(t *testing.T) {
 	restoreHelpSeams(t)
 	_, svc, inst := newHelpSourceServer(t)
-	const id = "tenant-rearm"
-	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	const id = helpSharedScheduleID
+	schedPath := helpSharedSchedulePath(svc.DataRoot())
 	if err := saveHelpSchedule(schedPath, &helpScheduleFile{
 		HubTenantID:         id,
 		InstanceID:          inst.ID,
@@ -1287,7 +1717,8 @@ func TestHelpSyncPendingMarkDoesNotRearmAfterDisarm(t *testing.T) {
 func TestHelpSourceDeleteDuringGitDropsPublish(t *testing.T) {
 	restoreHelpSeams(t)
 	server, svc, inst := newHelpSourceServer(t)
-	mirror := filepath.Join(inst.RuntimeDir, helpMirrorDirName)
+	dataRoot := svc.DataRoot()
+	mirror := helpGitMirrorDir(dataRoot, "source")
 	if err := os.MkdirAll(filepath.Join(mirror, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1297,9 +1728,9 @@ func TestHelpSourceDeleteDuringGitDropsPublish(t *testing.T) {
 		t.Fatal(err)
 	}
 	const previousRev = "previous-rev"
-	schedPath := filepath.Join(inst.RuntimeDir, helpScheduleFileName)
+	schedPath := helpSharedSchedulePath(dataRoot)
 	if err := saveHelpSchedule(schedPath, &helpScheduleFile{
-		HubTenantID:         "tenant-block",
+		HubTenantID:         helpSharedScheduleID,
 		InstanceID:          inst.ID,
 		GitURL:              "https://help-mirror.invalid/maclaw.git",
 		GitBranch:           "main",
@@ -1310,8 +1741,8 @@ func TestHelpSourceDeleteDuringGitDropsPublish(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	armHelpScheduleTimer(svc.DataRoot(), "tenant-block")
-	if !HelpScheduleTimerArmed("tenant-block") {
+	armHelpScheduleTimer(dataRoot, helpSharedScheduleID)
+	if !HelpScheduleTimerArmed(helpSharedScheduleID) {
 		t.Fatal("timer was not armed")
 	}
 
@@ -1361,7 +1792,7 @@ func TestHelpSourceDeleteDuringGitDropsPublish(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !HelpScheduleTimerArmed("tenant-block") {
+	if !HelpScheduleTimerArmed(helpSharedScheduleID) {
 		t.Fatal("timer dropped before delete")
 	}
 
@@ -1372,7 +1803,7 @@ func TestHelpSourceDeleteDuringGitDropsPublish(t *testing.T) {
 	delDone := make(chan deleteResult, 1)
 	go func() {
 		start := time.Now()
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/help-source/schedules/tenant-block", nil)
+		req := httptest.NewRequest(http.MethodDelete, "/api/v1/admin/help-source/shared", nil)
 		req.Header.Set("X-MaClaw-Admin-Secret", "admin-secret")
 		rec := httptest.NewRecorder()
 		server.Handler().ServeHTTP(rec, req)
@@ -1397,7 +1828,7 @@ func TestHelpSourceDeleteDuringGitDropsPublish(t *testing.T) {
 	if deleteState.Armed || deleteState.SyncPending {
 		t.Fatalf("delete response = %+v", deleteState)
 	}
-	if HelpScheduleTimerArmed("tenant-block") {
+	if HelpScheduleTimerArmed(helpSharedScheduleID) {
 		t.Fatal("timer still armed while git is blocked")
 	}
 	during, err := os.ReadFile(hello)
@@ -1433,7 +1864,7 @@ func TestHelpSourceDeleteDuringGitDropsPublish(t *testing.T) {
 	if saved.Armed || saved.SyncPending || !saved.MirrorReady || saved.LastSuccessRevision != previousRev {
 		t.Fatalf("schedule after delete = %+v", saved)
 	}
-	if HelpScheduleTimerArmed("tenant-block") {
+	if HelpScheduleTimerArmed(helpSharedScheduleID) {
 		t.Fatal("finished sync rearmed the timer")
 	}
 	logText := string(mustRead(t, logPath))
@@ -1782,16 +2213,42 @@ func helpGitSubcommand(args []string) string {
 	return ""
 }
 
-func assertHelpTokenHidden(t *testing.T, runtimeDir, mirror string) {
+func helpDataRootOf(inst agentservice.Instance) string {
+	marker := string(os.PathSeparator) + "tenants" + string(os.PathSeparator)
+	i := strings.Index(inst.RuntimeDir, marker)
+	if i < 0 {
+		return ""
+	}
+	return inst.RuntimeDir[:i]
+}
+
+func helpTestPublishedDir(t *testing.T, dataRoot, dirName string) string {
+	t.Helper()
+	cur, err := agentservice.ReadOnlineHelpCurrent(helpSharedRoot(dataRoot))
+	if err != nil {
+		t.Fatalf("current.json: %v", err)
+	}
+	gen := cur.SourceGeneration
+	if dirName == helpDocsMirrorName {
+		gen = cur.DocsGeneration
+	}
+	if gen == "" {
+		t.Fatalf("no published %s generation", dirName)
+	}
+	return filepath.Join(agentservice.OnlineHelpGenerationDir(helpSharedRoot(dataRoot), gen), dirName)
+}
+
+func assertHelpTokenHidden(t *testing.T, dataRoot, mirror string) {
 	t.Helper()
 	gitDir, err := helpGitDir(mirror)
 	if err != nil {
 		t.Fatalf("git dir: %v", err)
 	}
+	secrets := helpSharedSecretsDir(dataRoot)
 	paths := []string{
-		filepath.Join(runtimeDir, helpScheduleFileName),
+		helpSharedSchedulePath(dataRoot),
 		filepath.Join(gitDir, "config"),
-		filepath.Join(runtimeDir, helpAskpassName),
+		filepath.Join(secrets, helpAskpassName),
 	}
 	if info, statErr := os.Lstat(filepath.Join(mirror, ".git")); statErr == nil && !info.IsDir() {
 		paths = append(paths, filepath.Join(mirror, ".git"))
@@ -1802,7 +2259,7 @@ func assertHelpTokenHidden(t *testing.T, runtimeDir, mirror string) {
 			t.Fatalf("%s contained the git token", path)
 		}
 	}
-	tokenRaw := mustRead(t, filepath.Join(runtimeDir, helpTokenFileName))
+	tokenRaw := mustRead(t, filepath.Join(secrets, helpTokenFileName))
 	if strings.TrimSpace(string(tokenRaw)) != helpSourceTestToken {
 		t.Fatalf("token file = %q", tokenRaw)
 	}

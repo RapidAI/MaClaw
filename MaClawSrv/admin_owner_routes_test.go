@@ -73,6 +73,9 @@ func TestAdminOwnerOnlyMutationsRejectOperatorSessions(t *testing.T) {
 		{"schedule write", http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-owner-only", `{"instance_id":"inst-missing"}`},
 		{"schedule delete", http.MethodDelete, "/api/v1/admin/help-source/schedules/tenant-owner-only", ""},
 		{"schedule sync", http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-owner-only/sync", "{}"},
+		{"shared write", http.MethodPut, "/api/v1/admin/help-source/shared", `{"git_url":"https://example.com/help.git","git_branch":"main","sync":false}`},
+		{"shared delete", http.MethodDelete, "/api/v1/admin/help-source/shared", ""},
+		{"shared sync", http.MethodPost, "/api/v1/admin/help-source/shared/sync", "{}"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

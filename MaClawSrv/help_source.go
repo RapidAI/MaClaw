@@ -83,6 +83,11 @@ var (
 	helpDiskAvailable        = archiveutil.AvailableBytes
 	helpGitObserveArgs       func([]string)
 	helpSyncPendingAfterRead func()
+	// helpDocsPendingBeforeHEAD runs after the docs sync has marked the
+	// schedule pending and before the HEAD probe. The probe is git, and the
+	// source sync has already cleared the flag; a reader in that gap would
+	// treat a still-running sync as finished.
+	helpDocsPendingBeforeHEAD func()
 	// helpGitSupportsProtocolV2 is a seam too: the answer depends on the
 	// git installed on the machine, so a test has to be able to pretend
 	// the machine runs an older git.
@@ -360,22 +365,30 @@ func HelpScheduleNextFire(hubTenantID string) (time.Time, bool) {
 // Files that are missing or not armed lose their timer; every other tenant keeps one.
 func ReloadHelpSchedules(dataRoot string) {
 	StopHelpSchedules()
-	seen := map[string]struct{}{}
-	for _, path := range helpSchedulePaths(dataRoot) {
-		st, err := readHelpSchedule(path)
-		if err != nil || st == nil || !st.Armed {
-			continue
-		}
-		id := strings.TrimSpace(st.HubTenantID)
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		armHelpScheduleTimer(dataRoot, id)
+	agentservice.SetOnlineHelpSharedRoot(dataRoot)
+	migrateHelpSchedules(dataRoot)
+	clearStaleHelpSyncPending(dataRoot)
+	st, err := readHelpSchedule(helpSharedSchedulePath(dataRoot))
+	if err != nil || st == nil || !st.Armed {
+		return
 	}
+	armHelpScheduleTimer(dataRoot, helpSharedScheduleID)
+}
+
+// clearStaleHelpSyncPending drops a sync_pending flag left by a process that
+// is no longer running. The admin page treats that flag as a live clone and
+// disables Sync until the next timer tick, which is about a day away.
+func clearStaleHelpSyncPending(dataRoot string) {
+	mu := helpTenantLock(helpSharedScheduleID)
+	mu.Lock()
+	defer mu.Unlock()
+	path := helpSharedSchedulePath(dataRoot)
+	st, err := readHelpSchedule(path)
+	if err != nil || st == nil || !st.SyncPending {
+		return
+	}
+	st.SyncPending = false
+	_ = saveHelpSchedule(path, st)
 }
 
 // StopHelpSchedules cancels every in-process mirror timer.
@@ -476,14 +489,19 @@ func RunHelpSync(ctx context.Context, dataRoot, hubTenantID string) (st *helpSch
 	defer func() {
 		helpLogSync(hubTenantID, st, err, time.Since(started))
 	}()
-	// Serialize whole syncs per tenant, not just the schedule-file writes.
-	// The schedule file is one JSON blob rewritten by both mirror phases; two
-	// overlapping syncs (timer + explicit sync) would each re-read it and
-	// write back their own copy, losing the other side's doc_* or source
-	// fields, and would clone the same repos twice. DELETE still takes the
-	// tenant lock below, so disarming is never blocked by a running git.
-	runMu := helpTenantRunLock(hubTenantID)
-	runMu.Lock()
+	// One clone at a time. A second timer tick or sync request returns the
+	// in-flight pending state and does not start another clone when this one
+	// ends. DELETE still takes the tenant lock below, so disarming is never
+	// blocked by a running git.
+	runMu := helpTenantRunLock(helpSharedScheduleID)
+	if !runMu.TryLock() {
+		st, readErr := readHelpSchedule(helpSharedSchedulePath(dataRoot))
+		if readErr != nil || st == nil {
+			return &helpScheduleFile{HubTenantID: helpSharedScheduleID, Armed: true, SyncPending: true}, nil
+		}
+		st.SyncPending = true
+		return st, nil
+	}
 	defer runMu.Unlock()
 	// A sync queued behind another one may belong to a shutdown or a request
 	// that already gave up; do not start a fresh clone for a dead context.
@@ -496,6 +514,12 @@ func RunHelpSync(ctx context.Context, dataRoot, hubTenantID string) (st *helpSch
 	}
 	if gitURL, _ := helpDocsEffectiveGit(st); gitURL == "" {
 		return st, err
+	}
+	// Source success clears sync_pending. The docs HEAD probe is the next
+	// slow step, and the sync answer treats a clear flag as finished.
+	// Keep the flag up without clearing the source result.
+	if pending := keepHelpSyncPending(dataRoot); pending != nil {
+		st = pending
 	}
 	// The documentation mirror is a second read-only tree beside the source.
 	// Its failure never unpublishes the source tree: each repo keeps its own
@@ -510,7 +534,7 @@ func RunHelpSync(ctx context.Context, dataRoot, hubTenantID string) (st *helpSch
 // the schedule file and the publish decision only; clone and fetch run
 // outside it so DELETE can disarm and stop the timer while git still runs.
 func runHelpSourceSync(ctx context.Context, dataRoot, hubTenantID string) (*helpScheduleFile, error) {
-	mu := helpTenantLock(hubTenantID)
+	mu := helpTenantLock(helpSharedScheduleID)
 	mu.Lock()
 	work, st, done, err := beginHelpSync(ctx, dataRoot, hubTenantID)
 	if done {
@@ -530,6 +554,7 @@ func runHelpSourceSync(ctx context.Context, dataRoot, hubTenantID string) (*help
 // lock. The schedule struct is re-read before publish, exactly like the
 // source mirror, so a concurrent DELETE drops the staged clone.
 type helpDocsSyncWork struct {
+	dataRoot  string
 	path      string
 	mirror    string
 	tokenPath string
@@ -565,7 +590,7 @@ func beginHelpDocsSync(ctx context.Context, dataRoot, hubTenantID string) (*help
 	if gitURL == "" {
 		return nil, st, true
 	}
-	runtimeDir := filepath.Dir(path)
+	runtimeDir := helpSharedSecretsDir(dataRoot)
 	tokenPath := filepath.Join(runtimeDir, helpTokenFileName)
 	docTokenPath := filepath.Join(runtimeDir, helpDocTokenFileName)
 	finishEarly := func(retErr string) (*helpDocsSyncWork, *helpScheduleFile, bool) {
@@ -605,11 +630,25 @@ func beginHelpDocsSync(ctx context.Context, dataRoot, hubTenantID string) (*help
 			return finishEarly("git askpass could not be written")
 		}
 	}
-	mirror := filepath.Join(runtimeDir, helpDocsMirrorName)
-	head, hasHead := helpPublishedHEAD(ctx, mirror, tokenPath, token)
+	mirror := helpGitMirrorDir(dataRoot, "docs")
+	// A different repository cannot be fetched into the old clone. Drop that
+	// work mirror and the revision that names its commit before the probe,
+	// so a failed clone is not reported as this remote already published.
+	if retireHelpMirrorForNewRemote(ctx, mirror, tokenPath, token, gitURL) {
+		st.DocMirrorReady = false
+		st.DocKeptPreviousTree = false
+		st.DocLastSuccessRevision = ""
+		st.DocLastError = ""
+		st.DocLastSyncAt = ""
+	}
 	st.SyncPending = true
 	_ = saveHelpSchedule(path, st)
+	if helpDocsPendingBeforeHEAD != nil {
+		helpDocsPendingBeforeHEAD()
+	}
+	head, hasHead := helpPublishedHEAD(ctx, mirror, tokenPath, token)
 	return &helpDocsSyncWork{
+		dataRoot:  dataRoot,
 		path:      path,
 		mirror:    mirror,
 		tokenPath: tokenPath,
@@ -656,6 +695,10 @@ func (w *helpDocsSyncWork) conclude(ctx context.Context, git helpSyncGit) *helpS
 	if pubErr != nil {
 		return w.finishError(fresh, pubErr)
 	}
+	if err := publishHelpGeneration(w.dataRoot, helpDocsMirrorName, w.mirror, sha); err != nil {
+		return w.finishError(fresh, err)
+	}
+	sweepInstanceHelpMirrors(w.dataRoot)
 	fresh.DocOK = true
 	fresh.DocMirrorReady = true
 	fresh.DocKeptPreviousTree = false
@@ -669,7 +712,7 @@ func (w *helpDocsSyncWork) conclude(ctx context.Context, git helpSyncGit) *helpS
 func (w *helpDocsSyncWork) finishError(st *helpScheduleFile, cause error) *helpScheduleFile {
 	st.DocLastError = cause.Error()
 	st.DocOK = false
-	if w.hasHead {
+	if helpTreeStillPublished(w.hasHead, st.DocLastSuccessRevision) {
 		st.DocKeptPreviousTree = true
 		st.DocMirrorReady = true
 	} else {
@@ -683,7 +726,7 @@ func (w *helpDocsSyncWork) finishError(st *helpScheduleFile, cause error) *helpS
 // runHelpDocsSync fetches the documentation mirror. The caller has already
 // completed the source sync, so git exists and the disk has room.
 func runHelpDocsSync(ctx context.Context, dataRoot, hubTenantID string) *helpScheduleFile {
-	mu := helpTenantLock(hubTenantID)
+	mu := helpTenantLock(helpSharedScheduleID)
 	mu.Lock()
 	work, st, done := beginHelpDocsSync(ctx, dataRoot, hubTenantID)
 	mu.Unlock()
@@ -728,6 +771,7 @@ func helpLogDocsSync(hubTenantID string, st *helpScheduleFile, elapsed time.Dura
 // struct itself is not reused after the lock drops: a concurrent DELETE may
 // rewrite the file, and conclude re-reads it.
 type helpSyncWork struct {
+	dataRoot    string
 	path        string
 	hubTenantID string
 	mirror      string
@@ -763,7 +807,7 @@ func beginHelpSync(ctx context.Context, dataRoot, hubTenantID string) (*helpSync
 	if !st.Armed {
 		return nil, st, true, errHelpScheduleNotArmed
 	}
-	runtimeDir := filepath.Dir(path)
+	runtimeDir := helpSharedSecretsDir(dataRoot)
 	tokenPath := filepath.Join(runtimeDir, helpTokenFileName)
 	token := helpToken(tokenPath, st.GitTokenSet)
 	st.SyncPending = true
@@ -778,7 +822,15 @@ func beginHelpSync(ctx context.Context, dataRoot, hubTenantID string) (*helpSync
 		st.LastError = "同步未能开始: git not found"
 		return finishEarly(&helpNeverStartedError{msg: st.LastError})
 	}
-	mirror := filepath.Join(runtimeDir, helpMirrorDirName)
+	mirror := helpGitMirrorDir(dataRoot, "source")
+	if retireHelpMirrorForNewRemote(ctx, mirror, tokenPath, token, st.GitURL) {
+		st.MirrorReady = false
+		st.KeptPreviousTree = false
+		st.LastSuccessRevision = ""
+		st.LastError = ""
+		st.LastSyncAt = ""
+		_ = saveHelpSchedule(path, st)
+	}
 	head, hasHead := helpPublishedHEAD(ctx, mirror, tokenPath, token)
 	if !hasHead {
 		free, diskErr := helpDiskAvailable(runtimeDir)
@@ -789,10 +841,7 @@ func beginHelpSync(ctx context.Context, dataRoot, hubTenantID string) (*helpSync
 	}
 	if st.GitTokenSet && token == "" {
 		st.LastError = "git token file is missing"
-		if hasHead {
-			st.KeptPreviousTree = true
-			st.MirrorReady = true
-		}
+		noteHelpPreviousTree(hasHead, st.LastSuccessRevision, &st.MirrorReady, &st.KeptPreviousTree)
 		return finishEarly(nil)
 	}
 	askpass := ""
@@ -801,14 +850,12 @@ func beginHelpSync(ctx context.Context, dataRoot, hubTenantID string) (*helpSync
 		askpass, askErr = prepareHelpAskpass(runtimeDir)
 		if askErr != nil {
 			st.LastError = "git askpass could not be written"
-			if hasHead {
-				st.KeptPreviousTree = true
-				st.MirrorReady = true
-			}
+			noteHelpPreviousTree(hasHead, st.LastSuccessRevision, &st.MirrorReady, &st.KeptPreviousTree)
 			return finishEarly(nil)
 		}
 	}
 	work := &helpSyncWork{
+		dataRoot:    dataRoot,
 		path:        path,
 		hubTenantID: hubTenantID,
 		mirror:      mirror,
@@ -859,6 +906,10 @@ func (w *helpSyncWork) conclude(ctx context.Context, git helpSyncGit) (*helpSche
 	if pubErr != nil {
 		return w.finishHelpSyncError(fresh, pubErr)
 	}
+	if err := publishHelpGeneration(w.dataRoot, helpMirrorDirName, w.mirror, sha); err != nil {
+		return w.finishHelpSyncError(fresh, err)
+	}
+	sweepInstanceHelpMirrors(w.dataRoot)
 	finishHelpSync(fresh, sha)
 	persistHelpSync(w.path, fresh, w.token)
 	return fresh, nil
@@ -867,7 +918,7 @@ func (w *helpSyncWork) conclude(ctx context.Context, git helpSyncGit) (*helpSche
 func (w *helpSyncWork) finishHelpSyncError(st *helpScheduleFile, cause error) (*helpScheduleFile, error) {
 	st.LastError = cause.Error()
 	st.OK = false
-	if w.hasHead {
+	if helpTreeStillPublished(w.hasHead, st.LastSuccessRevision) {
 		st.KeptPreviousTree = true
 		st.MirrorReady = true
 	} else {
@@ -1565,6 +1616,61 @@ func helpGitDir(mirror string) (string, error) {
 	return filepath.Clean(dir), nil
 }
 
+// helpTreeStillPublished is true when this schedule's last successful
+// revision is still the commit checked out in the work mirror. A remote
+// change clears that revision, and an old checkout must not be reported as
+// the new repository.
+func helpTreeStillPublished(hasHead bool, revision string) bool {
+	return hasHead && strings.TrimSpace(revision) != ""
+}
+
+// noteHelpPreviousTree keeps a published tree only when the stored revision
+// still names it. A checkout of a different repository leaves the schedule
+// unpublished for the remote it now points at.
+func noteHelpPreviousTree(hasHead bool, revision string, ready, kept *bool) {
+	if helpTreeStillPublished(hasHead, revision) {
+		*kept = true
+		*ready = true
+		return
+	}
+	if hasHead {
+		*kept = false
+		*ready = false
+	}
+}
+
+// retireHelpMirrorForNewRemote deletes a work mirror whose origin is a
+// different repository. Fetch cannot switch an unrelated history, so the
+// next sync clones the new remote. The published generation is a separate
+// copy and stays until that clone publishes.
+func retireHelpMirrorForNewRemote(ctx context.Context, mirror, tokenPath, token, gitURL string) bool {
+	gitURL = strings.TrimSpace(gitURL)
+	if gitURL == "" {
+		return false
+	}
+	if _, err := helpGitDir(mirror); err != nil {
+		return false
+	}
+	// config --get is the stored URL. remote get-url expands insteadOf, so a
+	// file rewrite would look like a different repository and the next sync
+	// would delete a mirror that is already this remote.
+	out, err := helpGit(ctx, mirror, tokenPath, token, "", "config", "--get", "remote.origin.url")
+	if err != nil || helpRemoteURLSame(out, gitURL) {
+		return false
+	}
+	if err := os.RemoveAll(mirror); err != nil {
+		return false
+	}
+	if _, statErr := os.Stat(mirror); statErr == nil {
+		return false
+	}
+	return true
+}
+
+func helpRemoteURLSame(a, b string) bool {
+	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
+}
+
 func helpFetch(ctx context.Context, mirror, tokenPath, gitURL, branch, token, askpass string) error {
 	if _, err := helpGit(ctx, mirror, tokenPath, token, askpass, "remote", "set-url", "origin", gitURL); err != nil {
 		return err
@@ -1834,11 +1940,28 @@ func helpSchedulePaths(dataRoot string) []string {
 // same lock DELETE holds while it clears Armed. An explicit sync that
 // wrote a copy read before taking that lock put Armed back, so a clone
 // already in flight published after the operator had disarmed it.
-func markHelpScheduleSyncPending(dataRoot, hubTenantID string) (*helpScheduleFile, error) {
-	mu := helpTenantLock(hubTenantID)
+// keepHelpSyncPending marks an armed schedule in progress without clearing
+// a source result the docs sync has not replaced yet.
+func keepHelpSyncPending(dataRoot string) *helpScheduleFile {
+	mu := helpTenantLock(helpSharedScheduleID)
 	mu.Lock()
 	defer mu.Unlock()
-	path, st, err := findHelpSchedule(dataRoot, hubTenantID)
+	path, st, err := findHelpSchedule(dataRoot, helpSharedScheduleID)
+	if err != nil || st == nil || !st.Armed {
+		return st
+	}
+	st.SyncPending = true
+	if err := saveHelpSchedule(path, st); err != nil {
+		return st
+	}
+	return st
+}
+
+func markHelpScheduleSyncPending(dataRoot, hubTenantID string) (*helpScheduleFile, error) {
+	mu := helpTenantLock(helpSharedScheduleID)
+	mu.Lock()
+	defer mu.Unlock()
+	path, st, err := findHelpSchedule(dataRoot, helpSharedScheduleID)
 	if err != nil || st == nil {
 		if err == nil {
 			err = errHelpScheduleNotFound
@@ -1860,20 +1983,19 @@ func markHelpScheduleSyncPending(dataRoot, hubTenantID string) (*helpScheduleFil
 }
 
 func findHelpSchedule(dataRoot, hubTenantID string) (string, *helpScheduleFile, error) {
-	hubTenantID = strings.TrimSpace(hubTenantID)
-	if hubTenantID == "" {
+	_ = hubTenantID
+	path := helpSharedSchedulePath(dataRoot)
+	st, err := readHelpSchedule(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil, errHelpScheduleNotFound
+		}
+		return "", nil, err
+	}
+	if st == nil {
 		return "", nil, errHelpScheduleNotFound
 	}
-	for _, path := range helpSchedulePaths(dataRoot) {
-		st, err := readHelpSchedule(path)
-		if err != nil || st == nil {
-			continue
-		}
-		if strings.TrimSpace(st.HubTenantID) == hubTenantID {
-			return path, st, nil
-		}
-	}
-	return "", nil, errHelpScheduleNotFound
+	return path, st, nil
 }
 
 func readHelpSchedule(path string) (*helpScheduleFile, error) {
@@ -2030,8 +2152,22 @@ func (s *HTTPServer) handleHelpSourceReady(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *HTTPServer) handleHelpScheduleGet(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSpace(r.PathValue("hubTenantID"))
-	_, st, err := findHelpSchedule(s.svc.DataRoot(), id)
+	s.answerSharedHelpSchedule(w)
+}
+
+func (s *HTTPServer) handleHelpScheduleDelete(w http.ResponseWriter, r *http.Request) {
+	// A tenant route must not disarm the shared mirror. Disabling one
+	// tenant's employee is a Hub concern. The shared tree keeps syncing.
+	if !s.requireAdminOwner(w, r) {
+		return
+	}
+	s.answerSharedHelpSchedule(w)
+}
+
+// answerSharedHelpSchedule is the read-only answer for the old per-tenant
+// schedule routes. They name a Hub tenant, but the mirror is one tree.
+func (s *HTTPServer) answerSharedHelpSchedule(w http.ResponseWriter) {
+	_, st, err := findHelpSchedule(s.svc.DataRoot(), helpSharedScheduleID)
 	if err != nil || st == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "schedule not found"})
 		return
@@ -2039,24 +2175,15 @@ func (s *HTTPServer) handleHelpScheduleGet(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, st)
 }
 
-func (s *HTTPServer) handleHelpScheduleDelete(w http.ResponseWriter, r *http.Request) {
-	// Disarming a schedule stops the help mirror of a tenant: owner-only.
+func (s *HTTPServer) handleHelpSharedDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdminOwner(w, r) {
 		return
 	}
-	id := strings.TrimSpace(r.PathValue("hubTenantID"))
-	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "hub tenant id is required"})
-		return
-	}
-	// Stop the timer before taking the tenant lock. Clone and fetch do not
-	// hold that lock; a publish still inside it must not keep the timer
-	// armed until git returns.
-	cancelHelpTimer(id)
-	mu := helpTenantLock(id)
+	cancelHelpTimer(helpSharedScheduleID)
+	mu := helpTenantLock(helpSharedScheduleID)
 	mu.Lock()
 	defer mu.Unlock()
-	path, st, err := findHelpSchedule(s.svc.DataRoot(), id)
+	path, st, err := findHelpSchedule(s.svc.DataRoot(), helpSharedScheduleID)
 	if err != nil || st == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "schedule not found"})
 		return
@@ -2070,6 +2197,21 @@ func (s *HTTPServer) handleHelpScheduleDelete(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, st)
 }
 
+func (s *HTTPServer) handleHelpSharedPut(w http.ResponseWriter, r *http.Request) {
+	r.SetPathValue("hubTenantID", helpSharedScheduleID)
+	s.handleHelpSchedulePut(w, r)
+}
+
+func (s *HTTPServer) handleHelpSharedGet(w http.ResponseWriter, r *http.Request) {
+	r.SetPathValue("hubTenantID", helpSharedScheduleID)
+	s.handleHelpScheduleGet(w, r)
+}
+
+func (s *HTTPServer) handleHelpSharedSync(w http.ResponseWriter, r *http.Request) {
+	r.SetPathValue("hubTenantID", helpSharedScheduleID)
+	s.handleHelpScheduleSync(w, r)
+}
+
 func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Request) {
 	// Pointing a tenant at a git remote (and storing its token) is an
 	// owner-only change: an operator session may read the schedule but not
@@ -2078,8 +2220,10 @@ func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("hubTenantID"))
-	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "hub tenant id is required"})
+	if id != helpSharedScheduleID {
+		// The old per-tenant URL stays so an earlier Hub can still read.
+		// It does not store a second remote or arm a second timer.
+		s.answerSharedHelpSchedule(w)
 		return
 	}
 	var body helpScheduleRequest
@@ -2106,26 +2250,25 @@ func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	if strings.TrimSpace(body.InstanceID) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "instance_id is required"})
-		return
-	}
-	runtimeDir, srvTenantID, err := s.helpInstanceRuntimeDir(r.Context(), body.InstanceID)
-	if err != nil {
-		if errors.Is(err, agentservice.ErrInstanceNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "instance not found"})
+	if instanceID := strings.TrimSpace(body.InstanceID); instanceID != "" {
+		if _, _, err := s.helpInstanceRuntimeDir(r.Context(), instanceID); err != nil {
+			if errors.Is(err, agentservice.ErrInstanceNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "instance not found"})
+				return
+			}
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "instance lookup failed"})
 			return
 		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "instance lookup failed"})
-		return
 	}
 	arm := true
 	if body.Armed != nil {
 		arm = *body.Armed
 	}
-	mu := helpTenantLock(id)
+	dataRoot := s.svc.DataRoot()
+	runtimeDir := helpSharedSecretsDir(dataRoot)
+	mu := helpTenantLock(helpSharedScheduleID)
 	mu.Lock()
-	path := filepath.Join(runtimeDir, helpScheduleFileName)
+	path := helpSharedSchedulePath(dataRoot)
 	st := &helpScheduleFile{}
 	if prevPath, prev, findErr := findHelpSchedule(s.svc.DataRoot(), id); findErr == nil && prev != nil {
 		st = prev
@@ -2133,13 +2276,43 @@ func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Reques
 			_ = os.Remove(prevPath)
 		}
 	}
-	st.HubTenantID = id
-	st.SrvTenantID = strings.TrimSpace(srvTenantID)
+	st.HubTenantID = helpSharedScheduleID
 	st.InstanceID = strings.TrimSpace(body.InstanceID)
-	st.GitURL = strings.TrimSpace(body.GitURL)
-	st.GitBranch = strings.TrimSpace(body.GitBranch)
-	st.DocGitURL = strings.TrimSpace(body.DocGitURL)
-	st.DocGitBranch = strings.TrimSpace(body.DocGitBranch)
+	nextURL := strings.TrimSpace(body.GitURL)
+	nextBranch := strings.TrimSpace(body.GitBranch)
+	nextDocURL := strings.TrimSpace(body.DocGitURL)
+	nextDocBranch := strings.TrimSpace(body.DocGitBranch)
+	// A new remote is not the tree the stored revision names. Leaving that
+	// stamp up tells the admin the new repository is already published.
+	sourceChanged := st.GitURL != nextURL || st.GitBranch != nextBranch
+	// An empty docs remote means the deployment default. Writing that
+	// default down explicitly is the same repository, so its revision stays.
+	prevDocURL, prevDocBranch := helpDocsEffectiveGit(st)
+	nextDocEffectiveURL, nextDocEffectiveBranch := helpDocsEffectiveGit(&helpScheduleFile{
+		DocGitURL:    nextDocURL,
+		DocGitBranch: nextDocBranch,
+	})
+	docsChanged := prevDocURL != nextDocEffectiveURL || prevDocBranch != nextDocEffectiveBranch
+	st.GitURL = nextURL
+	st.GitBranch = nextBranch
+	st.DocGitURL = nextDocURL
+	st.DocGitBranch = nextDocBranch
+	if sourceChanged {
+		st.OK = false
+		st.MirrorReady = false
+		st.KeptPreviousTree = false
+		st.LastSuccessRevision = ""
+		st.LastError = ""
+		st.LastSyncAt = ""
+	}
+	if docsChanged {
+		st.DocOK = false
+		st.DocMirrorReady = false
+		st.DocKeptPreviousTree = false
+		st.DocLastSuccessRevision = ""
+		st.DocLastError = ""
+		st.DocLastSyncAt = ""
+	}
 	st.Armed = arm
 	tokenPath := filepath.Join(runtimeDir, helpTokenFileName)
 	if body.GitToken != nil {
@@ -2177,7 +2350,7 @@ func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		mu.Unlock()
-		cancelHelpTimer(id)
+		cancelHelpTimer(helpSharedScheduleID)
 		writeJSON(w, http.StatusOK, st)
 		return
 	}
@@ -2191,8 +2364,8 @@ func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		mu.Unlock()
-		if !HelpScheduleTimerArmed(id) {
-			armHelpScheduleTimer(s.svc.DataRoot(), id)
+		if !HelpScheduleTimerArmed(helpSharedScheduleID) {
+			armHelpScheduleTimer(dataRoot, helpSharedScheduleID)
 		}
 		writeJSON(w, http.StatusOK, st)
 		return
@@ -2205,9 +2378,8 @@ func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	mu.Unlock()
-	armHelpScheduleTimer(s.svc.DataRoot(), id)
+	armHelpScheduleTimer(dataRoot, helpSharedScheduleID)
 
-	dataRoot := s.svc.DataRoot()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -2290,8 +2462,10 @@ func (s *HTTPServer) handleHelpScheduleSync(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("hubTenantID"))
-	if id == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "hub tenant id is required"})
+	if id != helpSharedScheduleID {
+		// A fetch from the old per-tenant URL would clone again. The
+		// shared route is the one that starts it.
+		s.answerSharedHelpSchedule(w)
 		return
 	}
 	if !decodeEmptyObject(w, r) {

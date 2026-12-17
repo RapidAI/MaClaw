@@ -452,15 +452,24 @@ func (s *Service) HelpUserExists(ctx context.Context, hubTenantID, userID string
 	return strings.TrimSpace(existing.ID) != "", nil
 }
 
-// PutHelpSchedule arms this Hub tenant's mirror timer. A schedule failure
-// does not roll back the help user or the registry row.
+// PutHelpSchedule publishes the one shared mirror on this tenant's
+// MaClawSrv. A second tenant on the same server does not write another
+// clone when the published remotes already match. A schedule failure does
+// not roll back the help user or the registry row.
 func (s *Service) PutHelpSchedule(ctx context.Context, hubTenantID string, in HelpScheduleInput) (HelpSyncState, error) {
 	rec, err := s.load(ctx, hubTenantID)
 	if err != nil {
 		return HelpSyncState{}, err
 	}
+	var current sharedHelpSchedule
+	getErr := s.doAdmin(ctx, rec, http.MethodGet, helpSharedMirrorPath(), nil, &current)
+	if getErr == nil && sharedHelpAlreadyPublished(current, in) {
+		return current.HelpSyncState, nil
+	}
+	if getErr != nil && !errors.Is(getErr, ErrSrvNotFound) {
+		return HelpSyncState{}, getErr
+	}
 	body := map[string]any{
-		"instance_id":    strings.TrimSpace(in.InstanceID),
 		"git_url":        strings.TrimSpace(in.GitURL),
 		"git_branch":     strings.TrimSpace(in.GitBranch),
 		"doc_git_url":    strings.TrimSpace(in.DocGitURL),
@@ -481,8 +490,7 @@ func (s *Service) PutHelpSchedule(ctx context.Context, hubTenantID string, in He
 		body["sync"] = false
 	}
 	var state HelpSyncState
-	path := helpSchedulePath(hubTenantID)
-	if err := s.doAdmin(ctx, rec, http.MethodPut, path, body, &state); err != nil {
+	if err := s.doAdmin(ctx, rec, http.MethodPut, helpSharedMirrorPath(), body, &state); err != nil {
 		return HelpSyncState{}, err
 	}
 	return state, nil
@@ -495,29 +503,17 @@ func (s *Service) GetHelpSync(ctx context.Context, hubTenantID string) (HelpSync
 		return HelpSyncState{}, err
 	}
 	var state HelpSyncState
-	if err := s.doAdmin(ctx, rec, http.MethodGet, helpSchedulePath(hubTenantID), nil, &state); err != nil {
+	if err := s.doAdmin(ctx, rec, http.MethodGet, helpSharedMirrorPath(), nil, &state); err != nil {
 		return HelpSyncState{}, err
 	}
 	return state, nil
 }
 
-// DeleteHelpSchedule stops only this Hub tenant's timer.
+// DeleteHelpSchedule used to disarm one Hub tenant's timer. The mirror is
+// one tree for the whole MaClawSrv, so turning help off for one tenant
+// leaves that tree armed.
 func (s *Service) DeleteHelpSchedule(ctx context.Context, hubTenantID string) error {
-	if s == nil {
-		return nil
-	}
-	rec, err := s.load(ctx, hubTenantID)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(rec.BaseURL) == "" || strings.TrimSpace(rec.AdminSecret) == "" {
-		return nil
-	}
-	err = s.doAdmin(ctx, rec, http.MethodDelete, helpSchedulePath(hubTenantID), nil, nil)
-	if errors.Is(err, ErrSrvNotFound) {
-		return nil
-	}
-	return err
+	return nil
 }
 
 // SyncHelpMirror asks MaClawSrv to fetch now. A missing route is "sync never
@@ -528,7 +524,7 @@ func (s *Service) SyncHelpMirror(ctx context.Context, hubTenantID string) (HelpS
 		return HelpSyncState{}, err
 	}
 	var state HelpSyncState
-	path := helpSchedulePath(hubTenantID) + "/sync"
+	path := helpSharedMirrorPath() + "/sync"
 	if err := s.doAdmin(ctx, rec, http.MethodPost, path, map[string]any{}, &state); err != nil {
 		return HelpSyncState{}, err
 	}
@@ -692,8 +688,43 @@ func helpUserItemPath(srvTenantID, userID string) string {
 	return helpUsersPath(srvTenantID) + "/" + url.PathEscape(userID)
 }
 
-func helpSchedulePath(hubTenantID string) string {
-	return "/api/v1/admin/help-source/schedules/" + url.PathEscape(strings.TrimSpace(hubTenantID))
+func helpSharedMirrorPath() string {
+	return "/api/v1/admin/help-source/shared"
+}
+
+// sharedHelpSchedule is the shared mirror pointer MaClawSrv returns. The
+// git fields are how a later tenant decides the tree is already published.
+type sharedHelpSchedule struct {
+	HelpSyncState
+	Armed          bool   `json:"armed"`
+	GitURL         string `json:"git_url"`
+	GitBranch      string `json:"git_branch"`
+	DocGitURL      string `json:"doc_git_url"`
+	DocGitBranch   string `json:"doc_git_branch"`
+	GitTokenSet    bool   `json:"git_token_set"`
+	DocGitTokenSet bool   `json:"doc_git_token_set"`
+}
+
+func sharedHelpAlreadyPublished(cur sharedHelpSchedule, in HelpScheduleInput) bool {
+	if !cur.Armed {
+		return false
+	}
+	if strings.TrimSpace(cur.GitURL) != strings.TrimSpace(in.GitURL) || strings.TrimSpace(cur.GitBranch) != strings.TrimSpace(in.GitBranch) {
+		return false
+	}
+	if strings.TrimSpace(cur.DocGitURL) != strings.TrimSpace(in.DocGitURL) || strings.TrimSpace(cur.DocGitBranch) != strings.TrimSpace(in.DocGitBranch) {
+		return false
+	}
+	if in.WriteToken || in.WriteDocToken {
+		return false
+	}
+	if strings.TrimSpace(in.GitToken) != "" && !cur.GitTokenSet {
+		return false
+	}
+	if strings.TrimSpace(in.DocGitToken) != "" && !cur.DocGitTokenSet {
+		return false
+	}
+	return true
 }
 
 // HelpKnowledgeItem is one row of the help user's library. Kind is text or

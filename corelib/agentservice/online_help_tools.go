@@ -25,7 +25,7 @@ const (
 	OnlineHelpDocsDirName = "help-docs"
 )
 
-const onlineHelpCustomerPrompt = "你是 MaClaw 客服 MaClaw Help。只根据本员工知识库、只读源码镜像和只读文档镜像回答使用问题。你有 knowledge_search、read_file、list_directory、ripgrep、Glob 五个工具：源码问题看源码镜像 help-source/，文档、教程、FAQ 问题看文档镜像 help-docs/；文件工具的相对路径默认在源码镜像里，读文档镜像要写 help-docs/ 开头（例如 help-docs/faq.md）。知识库和两个镜像里都没有的功能不要编造。回答里能指向知识条目、文档或源码路径时就指向。镜像不可用时明确说明是源码镜像还是文档镜像还没读到。不改代码，不提 PR，不代用户下单、付款、改账号，不索要密码或密钥。"
+const onlineHelpCustomerPrompt = "你是 MaClaw 客服 MaClaw Help。只根据本员工知识库、只读文档镜像和只读源码镜像回答使用问题。你有 knowledge_search、read_file、list_directory、ripgrep、Glob 五个工具。先看文档镜像 help-docs/：文件工具的相对路径默认在文档镜像里。文档里没有再看源码镜像，读源码要写 help-source/ 开头。知识库和两个镜像里都没有的功能不要编造。回答里能指向知识条目、文档或源码路径时就指向。镜像不可用时明确说明是源码镜像还是文档镜像还没读到。不改代码，不提 PR，不代用户下单、付款、改账号，不索要密码或密钥。"
 
 const onlineHelpSourceUnreadPrompt = "当前源码镜像还没有发布，你还没读到源码。源码问题只能根据本员工知识库回答。"
 
@@ -174,22 +174,101 @@ func (c *coreAgentCallbacks) onlineHelpRuntimeRoot() (string, error) {
 	return "", fmt.Errorf("no workspace configured for this instance")
 }
 
-// onlineHelpMirrorRoot is the source mirror (help-source).
-func (c *coreAgentCallbacks) onlineHelpMirrorRoot() (string, error) {
-	base, err := c.onlineHelpRuntimeRoot()
-	if err != nil {
-		return "", err
+// pinOnlineHelpMirrors reads current.json once for this turn. A sync that
+// publishes a newer generation while the turn is open does not move the
+// files this turn is reading.
+func (c *coreAgentCallbacks) pinOnlineHelpMirrors() {
+	if c == nil || c.helpPinned {
+		return
 	}
-	return filepath.Join(base, OnlineHelpMirrorDirName), nil
+	c.helpPinned = true
+	root := OnlineHelpSharedRoot()
+	if root == "" {
+		return
+	}
+	cur, err := ReadOnlineHelpCurrent(root)
+	if err != nil {
+		return
+	}
+	sourceID := ""
+	docsID := ""
+	if dir := onlineHelpGenerationTree(root, cur.SourceGeneration, OnlineHelpMirrorDirName); dir != "" {
+		c.helpPinnedSource = dir
+		c.helpSourceReady = true
+		sourceID = cur.SourceGeneration
+	}
+	if dir := onlineHelpGenerationTree(root, cur.DocsGeneration, OnlineHelpDocsDirName); dir != "" {
+		c.helpPinnedDocs = dir
+		c.helpDocsReady = true
+		docsID = cur.DocsGeneration
+	}
+	c.holdOnlineHelpGenerations(sourceID, docsID)
 }
 
-// onlineHelpDocsRoot is the documentation mirror (help-docs).
-func (c *coreAgentCallbacks) onlineHelpDocsRoot() (string, error) {
-	base, err := c.onlineHelpRuntimeRoot()
-	if err != nil {
-		return "", err
+// holdOnlineHelpGenerations keeps the pinned snapshots on disk until this
+// turn ends. One generation is counted once even when source and docs share it.
+func (c *coreAgentCallbacks) holdOnlineHelpGenerations(source, docs string) {
+	if c == nil || c.helpHeld {
+		return
 	}
-	return filepath.Join(base, OnlineHelpDocsDirName), nil
+	c.helpHeld = true
+	c.helpHeldSource = strings.TrimSpace(source)
+	c.helpHeldDocs = strings.TrimSpace(docs)
+	HoldOnlineHelpGeneration(c.helpHeldSource)
+	if c.helpHeldDocs != c.helpHeldSource {
+		HoldOnlineHelpGeneration(c.helpHeldDocs)
+	}
+}
+
+// releaseOnlineHelpGenerations runs when the turn that pinned the mirror ends.
+func (c *coreAgentCallbacks) releaseOnlineHelpGenerations() {
+	if c == nil || !c.helpHeld || c.helpReleased {
+		return
+	}
+	c.helpReleased = true
+	ReleaseOnlineHelpGeneration(c.helpHeldSource)
+	if c.helpHeldDocs != c.helpHeldSource {
+		ReleaseOnlineHelpGeneration(c.helpHeldDocs)
+	}
+}
+
+func onlineHelpGenerationTree(sharedRoot, generation, dirName string) string {
+	base := OnlineHelpGenerationDir(sharedRoot, generation)
+	if base == "" {
+		return ""
+	}
+	dir := filepath.Join(base, dirName)
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return ""
+	}
+	return dir
+}
+
+// onlineHelpMirrorRoot is the source generation pinned for this turn.
+func (c *coreAgentCallbacks) onlineHelpMirrorRoot() (string, error) {
+	c.pinOnlineHelpMirrors()
+	if c != nil && c.helpPinnedSource != "" {
+		return c.helpPinnedSource, nil
+	}
+	root := OnlineHelpSharedRoot()
+	if root == "" {
+		return "", fmt.Errorf("no workspace configured for this instance")
+	}
+	return filepath.Join(root, "generations", "unpublished", OnlineHelpMirrorDirName), nil
+}
+
+// onlineHelpDocsRoot is the documentation generation pinned for this turn.
+func (c *coreAgentCallbacks) onlineHelpDocsRoot() (string, error) {
+	c.pinOnlineHelpMirrors()
+	if c != nil && c.helpPinnedDocs != "" {
+		return c.helpPinnedDocs, nil
+	}
+	root := OnlineHelpSharedRoot()
+	if root == "" {
+		return "", fmt.Errorf("no workspace configured for this instance")
+	}
+	return filepath.Join(root, "generations", "unpublished", OnlineHelpDocsDirName), nil
 }
 
 // onlineHelpMirrorAvailable reports that the mirror paths can be resolved.
@@ -202,20 +281,23 @@ func (c *coreAgentCallbacks) onlineHelpMirrorAvailable() bool {
 }
 
 func (c *coreAgentCallbacks) onlineHelpMirrorPublished(dirName string) bool {
-	root, err := c.onlineHelpRuntimeRoot()
-	if err != nil {
+	c.pinOnlineHelpMirrors()
+	if c == nil {
 		return false
 	}
-	info, err := os.Lstat(filepath.Join(root, dirName, ".git"))
-	if err != nil {
+	switch strings.TrimSpace(dirName) {
+	case OnlineHelpMirrorDirName:
+		return c.helpSourceReady
+	case OnlineHelpDocsDirName:
+		return c.helpDocsReady
+	default:
 		return false
 	}
-	return info.IsDir() || info.Mode().IsRegular()
 }
 
 // onlineHelpRelativeRootPrefix peels the leading directory of a relative path
-// so a model can name one mirror explicitly (help-docs/faq.md). A plain path
-// keeps the historical meaning: relative to the source mirror.
+// so a model can name one mirror explicitly (help-source/main.go). A plain
+// path is the docs mirror.
 func onlineHelpRelativeRootPrefix(p string) (string, string) {
 	clean := filepath.ToSlash(filepath.Clean(p))
 	if clean == "." || clean == "" {
@@ -278,13 +360,16 @@ func (c *coreAgentCallbacks) resolveOnlineHelpMirrorPath(p string) (string, erro
 			base = sourceRoot
 			resolved = filepath.Join(sourceRoot, rest)
 		default:
-			base = sourceRoot
-			resolved = filepath.Join(sourceRoot, p)
+			base = docsRoot
+			resolved = filepath.Join(docsRoot, p)
 		}
 	}
 	resolved = filepath.Clean(resolved)
 	if err := ensurePathWithinBase(resolved, base); err != nil {
 		return "", err
+	}
+	if onlineHelpPathIsGitMetadata(base, resolved) {
+		return "", fmt.Errorf("path is outside the read-only mirrors")
 	}
 	if _, err := os.Lstat(resolved); err != nil {
 		if os.IsNotExist(err) {
@@ -302,8 +387,17 @@ func (c *coreAgentCallbacks) resolveOnlineHelpMirrorPath(p string) (string, erro
 	return filepath.Clean(evaluated), nil
 }
 
+func onlineHelpPathIsGitMetadata(base, resolved string) bool {
+	rel, err := filepath.Rel(base, resolved)
+	if err != nil {
+		return true
+	}
+	rel = filepath.ToSlash(rel)
+	return rel == ".git" || strings.HasPrefix(rel, ".git/")
+}
+
 // onlineHelpFixedRoot rejects a mirror path whose real location is outside
-// the directory beside the workspace. A missing mirror is not created.
+// the published generation. A missing mirror is not created.
 func onlineHelpFixedRoot(base string) (string, error) {
 	abs, err := filepath.Abs(base)
 	if err != nil {

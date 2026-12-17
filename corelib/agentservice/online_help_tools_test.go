@@ -17,14 +17,58 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/tooldef"
 )
 
-func TestOnlineHelpToolProfileRefusesShellWritesAndModelTools(t *testing.T) {
-	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
-	mirror := filepath.Join(root, OnlineHelpMirrorDirName)
-	if err := os.Mkdir(workspace, 0o755); err != nil {
+func pinSharedHelpRoot(t *testing.T) string {
+	t.Helper()
+	data := t.TempDir()
+	prev := OnlineHelpSharedRoot()
+	SetOnlineHelpSharedRoot(data)
+	t.Cleanup(func() { SetOnlineHelpSharedRootExact(prev) })
+	return data
+}
+
+func publishSharedHelpFiles(t *testing.T, dataRoot, kind string, files map[string]string) string {
+	t.Helper()
+	gen := "testgen"
+	dirName := OnlineHelpDocsDirName
+	if kind == "source" {
+		dirName = OnlineHelpMirrorDirName
+	}
+	root := filepath.Join(dataRoot, OnlineHelpSharedDirName, "generations", gen, dirName)
+	for name, body := range files {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cur, err := ReadOnlineHelpCurrent(filepath.Join(dataRoot, OnlineHelpSharedDirName))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(mirror, 0o755); err != nil {
+	if kind == "source" {
+		cur.SourceGeneration = gen
+		cur.SourceRevision = gen
+	} else {
+		cur.DocsGeneration = gen
+		cur.DocsRevision = gen
+	}
+	if err := WriteOnlineHelpCurrent(filepath.Join(dataRoot, OnlineHelpSharedDirName), cur); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestOnlineHelpToolProfileRefusesShellWritesAndModelTools(t *testing.T) {
+	data := pinSharedHelpRoot(t)
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	mirror := filepath.Join(data, OnlineHelpSharedDirName, "generations", "unpublished", OnlineHelpMirrorDirName)
+	if err := os.MkdirAll(mirror, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	help := onlineHelpTestCallbacks(workspace)
@@ -195,20 +239,15 @@ func TestOnlineHelpKnowledgeSearchStaysOnTheHelpUser(t *testing.T) {
 }
 
 func TestOnlineHelpReadsOnlyTheSourceMirror(t *testing.T) {
+	data := pinSharedHelpRoot(t)
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
-	mirror := filepath.Join(root, OnlineHelpMirrorDirName)
 	if err := os.Mkdir(workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(mirror, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mirrorFile := filepath.Join(mirror, "only-in-mirror.txt")
+	docs := publishSharedHelpFiles(t, data, "docs", map[string]string{"only-in-mirror.txt": "MIRROR_TOKEN\n"})
+	mirrorFile := filepath.Join(docs, "only-in-mirror.txt")
 	workspaceFile := filepath.Join(workspace, "only-in-workspace.txt")
-	if err := os.WriteFile(mirrorFile, []byte("MIRROR_TOKEN\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(workspaceFile, []byte("WORKSPACE_TOKEN\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -261,11 +300,11 @@ func TestOnlineHelpReadsOnlyTheSourceMirror(t *testing.T) {
 	}
 
 	t.Run("symlink root", func(t *testing.T) {
-		if err := os.RemoveAll(mirror); err != nil {
+		if err := os.RemoveAll(docs); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(workspace, mirror); err != nil {
-			if jerr := onlineHelpTestJunction(workspace, mirror); jerr != nil {
+		if err := os.Symlink(workspace, docs); err != nil {
+			if jerr := onlineHelpTestJunction(workspace, docs); jerr != nil {
 				t.Skip("symlink: " + err.Error())
 			}
 		}
@@ -277,29 +316,20 @@ func TestOnlineHelpReadsOnlyTheSourceMirror(t *testing.T) {
 }
 
 func TestOnlineHelpReadsTheDocsMirrorWithoutAWorkspace(t *testing.T) {
-	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
-	source := filepath.Join(root, OnlineHelpMirrorDirName)
-	docs := filepath.Join(root, OnlineHelpDocsDirName)
-	for _, dir := range []string{workspace, filepath.Join(source, ".git"), filepath.Join(docs, ".git"), filepath.Join(docs, "guide")} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(source, "main.go"), []byte("package main\n"), 0o644); err != nil {
+	data := pinSharedHelpRoot(t)
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(docs, "faq.md"), []byte("DOCS_TOKEN faq\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(docs, "guide", "usage.md"), []byte("USAGE_TOKEN\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	// The deployed symptom: the run carries the instance runtime directory
-	// but no workspace. The read-only tools must still be exposed and must
-	// resolve against the mirrors, not the (missing) workspace.
+	docs := publishSharedHelpFiles(t, data, "docs", map[string]string{
+		"faq.md":         "DOCS_TOKEN faq\n",
+		"guide/usage.md": "USAGE_TOKEN\n",
+	})
+	publishSharedHelpFiles(t, data, "source", map[string]string{"main.go": "package main\n"})
+	// The deployed symptom: the run carries no workspace. The read-only
+	// tools still resolve against the shared generations.
 	help := onlineHelpTestCallbacks("")
-	help.instance.RuntimeDir = root
+	help.instance.RuntimeDir = t.TempDir()
 
 	names := onlineHelpToolNameSet(help.BuildTools("文档里怎么配置模型？"))
 	for _, name := range []string{"knowledge_search", "read_file", "list_directory", "ripgrep", "Glob"} {
@@ -323,7 +353,7 @@ func TestOnlineHelpReadsTheDocsMirrorWithoutAWorkspace(t *testing.T) {
 	if absolute.Outcome != agent.ToolExecutionOutcomeOK || !strings.Contains(absolute.Result, "DOCS_TOKEN") {
 		t.Fatalf("absolute docs read = %+v", absolute)
 	}
-	sourceRead := help.ExecuteToolStructured("read_file", onlineHelpToolArgs(t, map[string]any{"path": "main.go"}))
+	sourceRead := help.ExecuteToolStructured("read_file", onlineHelpToolArgs(t, map[string]any{"path": "help-source/main.go"}))
 	if sourceRead.Outcome != agent.ToolExecutionOutcomeOK || !strings.Contains(sourceRead.Result, "package main") {
 		t.Fatalf("source read = %+v", sourceRead)
 	}
@@ -331,8 +361,7 @@ func TestOnlineHelpReadsTheDocsMirrorWithoutAWorkspace(t *testing.T) {
 	if listed.Outcome != agent.ToolExecutionOutcomeOK || !strings.Contains(listed.Result, "faq.md") || !strings.Contains(listed.Result, "guide") {
 		t.Fatalf("docs list = %+v", listed)
 	}
-	// Search tools default to the source mirror; a docs question names the
-	// docs root explicitly, and that path must reach the second tree.
+	// A bare relative path is the docs mirror. Source reads name help-source/.
 	globbed := help.ExecuteToolStructured("Glob", onlineHelpToolArgs(t, map[string]any{"pattern": "*.md", "path": "help-docs"}))
 	if globbed.Outcome != agent.ToolExecutionOutcomeOK || !strings.Contains(globbed.Result, "faq.md") || strings.Contains(globbed.Result, "main.go") {
 		t.Fatalf("docs glob = %+v", globbed)
@@ -350,7 +379,7 @@ func TestOnlineHelpReadsTheDocsMirrorWithoutAWorkspace(t *testing.T) {
 	if escaped.Outcome != agent.ToolExecutionOutcomeError {
 		t.Fatalf("docs escape read = %+v", escaped)
 	}
-	outside := filepath.Join(root, "outside.txt")
+	outside := filepath.Join(filepath.Dir(workspace), "outside.txt")
 	if err := os.WriteFile(outside, []byte("OUTSIDE_TOKEN\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -362,9 +391,8 @@ func TestOnlineHelpReadsTheDocsMirrorWithoutAWorkspace(t *testing.T) {
 
 func TestOnlineHelpPromptStatesTheCustomerBoundary(t *testing.T) {
 	t.Setenv(agent.PromptProfileEnvKey, "full")
-	root := t.TempDir()
-	workspace := filepath.Join(root, "workspace")
-	mirror := filepath.Join(root, OnlineHelpMirrorDirName)
+	data := pinSharedHelpRoot(t)
+	workspace := filepath.Join(t.TempDir(), "workspace")
 	if err := os.Mkdir(workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -387,19 +415,17 @@ func TestOnlineHelpPromptStatesTheCustomerBoundary(t *testing.T) {
 	if help.IsToolAllowed("bash") {
 		t.Fatal("user text turned bash on")
 	}
-	if err := os.MkdirAll(filepath.Join(mirror, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	ready := help.BuildSystemPrompt("继续", true)
+	publishSharedHelpFiles(t, data, "source", map[string]string{"README.md": "source\n"})
+	readyCB := onlineHelpTestCallbacks(workspace)
+	ready := readyCB.BuildSystemPrompt("继续", true)
 	if !strings.Contains(ready, "你是 MaClaw 客服 MaClaw Help") ||
 		strings.Contains(ready, "当前源码镜像还没有发布") ||
 		!strings.Contains(ready, "当前文档镜像还没有发布") {
 		t.Fatal("a published source mirror must not hide the unpublished docs mirror")
 	}
-	if err := os.MkdirAll(filepath.Join(root, OnlineHelpDocsDirName, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	both := help.BuildSystemPrompt("继续", true)
+	publishSharedHelpFiles(t, data, "docs", map[string]string{"guide.md": "docs\n"})
+	bothCB := onlineHelpTestCallbacks(workspace)
+	both := bothCB.BuildSystemPrompt("继续", true)
 	if strings.Contains(both, "当前源码镜像还没有发布") || strings.Contains(both, "当前文档镜像还没有发布") {
 		t.Fatal("published mirrors still report an unread tree")
 	}

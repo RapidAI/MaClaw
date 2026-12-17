@@ -519,30 +519,42 @@ type coreAgentCallbacks struct {
 	// without the latch the same question would be searched again on the
 	// next iteration.
 	contentRetrievalHostKnowledgeRan bool
-	auditReader                      reviewedHostAuditReader
-	configManager                    reviewedHostConfigManager
-	mcpProvider                      MCPToolProvider
-	dynamicOperationLedger           DynamicOperationLedger
-	dynamicOperationLedgerMu         sync.Mutex
-	dynamicOperationScope            string
-	taskRelation                     TaskRelationDecision
-	mcpSurfaceMu                     sync.Mutex
-	mcpSurface                       *boundMCPCallSurface
-	skillProvider                    SkillToolProvider
-	skillSurfaceMu                   sync.Mutex
-	skillSurface                     *boundSkillCallSurface
-	dynamicSemanticRouting           *DynamicSemanticRouting
-	dynamicSemanticSurface           *coreDynamicSemanticSurface
-	dynamicSemanticInitialized       bool
-	dynamicSemanticManaged           bool
-	loopID                           string
-	botID                            string
-	connectorGate                    *desktopbot.ConnectorGate
-	connectorAsk                     desktopbot.ConnectorAsk
-	botRound                         int32
-	onToken                          func(string)
-	onToolCall                       func(string)
-	onToolResult                     func(name, result string)
+	// onlineHelpRetrievalRan latches the docs-then-source read of one help
+	// turn. The loop asks again before the next model request.
+	onlineHelpRetrievalRan     bool
+	helpPinned                 bool
+	helpPinnedSource           string
+	helpPinnedDocs             string
+	helpSourceReady            bool
+	helpDocsReady              bool
+	helpHeld                   bool
+	helpReleased               bool
+	helpHeldSource             string
+	helpHeldDocs               string
+	auditReader                reviewedHostAuditReader
+	configManager              reviewedHostConfigManager
+	mcpProvider                MCPToolProvider
+	dynamicOperationLedger     DynamicOperationLedger
+	dynamicOperationLedgerMu   sync.Mutex
+	dynamicOperationScope      string
+	taskRelation               TaskRelationDecision
+	mcpSurfaceMu               sync.Mutex
+	mcpSurface                 *boundMCPCallSurface
+	skillProvider              SkillToolProvider
+	skillSurfaceMu             sync.Mutex
+	skillSurface               *boundSkillCallSurface
+	dynamicSemanticRouting     *DynamicSemanticRouting
+	dynamicSemanticSurface     *coreDynamicSemanticSurface
+	dynamicSemanticInitialized bool
+	dynamicSemanticManaged     bool
+	loopID                     string
+	botID                      string
+	connectorGate              *desktopbot.ConnectorGate
+	connectorAsk               desktopbot.ConnectorAsk
+	botRound                   int32
+	onToken                    func(string)
+	onToolCall                 func(string)
+	onToolResult               func(name, result string)
 	// toolArgsMu guards the ACP target note shared between OnToolArguments
 	// and OnToolCall/OnToolResult.
 	toolArgsMu           sync.Mutex
@@ -830,6 +842,8 @@ func (e *CoreAgentExecutor) refreshTurnOAuthTokens(ctx context.Context, req Exec
 // explicit local coding-runtime adapter supplies that binding; normal REST
 // chat cannot expose or dispatch coding child tasks.
 func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context, req ExecuteRequest, runtimeStore codingruntime.Store, runtimeAttempt *codingruntime.Attempt, remoteBinding *remoteCodingRuntimeBinding) (*ExecuteResult, error) {
+	var helpTurn *coreAgentCallbacks
+	defer func() { helpTurn.releaseOnlineHelpGenerations() }()
 	if text, handled := e.consumeMailboxConfirmation(ctx, req); handled {
 		return &ExecuteResult{Content: text, OutputType: "text/plain"}, nil
 	}
@@ -970,6 +984,7 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 		adaptiveRetry:      agentruntime.NewAdaptiveRetry(nil),
 		runID:              req.RunID,
 	}
+	helpTurn = cb
 	// Cloud jail for SSH file transfers: the local side of upload/download is
 	// THIS host's filesystem, so it must stay inside the bot workspace. Without
 	// this a prompt-injected model could exfiltrate service secrets (e.g. the
@@ -2483,6 +2498,8 @@ func imFileToolParameters(_ bool) map[string]interface{} {
 }
 
 func (e *CoreAgentExecutor) DescribeCapabilities(ctx context.Context, req ExecuteRequest) (*AgentCapabilities, error) {
+	var helpTurn *coreAgentCallbacks
+	defer func() { helpTurn.releaseOnlineHelpGenerations() }()
 	cb := &coreAgentCallbacks{
 		ctx:                        ctx,
 		appCfg:                     req.Config,
@@ -2517,6 +2534,7 @@ func (e *CoreAgentExecutor) DescribeCapabilities(ctx context.Context, req Execut
 		instance:                   req.Instance,
 		session:                    req.Session,
 	}
+	helpTurn = cb
 	cb.bindRequestHostCapabilities()
 	if mem, err := e.resourcesForUser(req.Principal.TenantID, req.Principal.UserID, req.DataDir); err == nil {
 		cb.memory = mem

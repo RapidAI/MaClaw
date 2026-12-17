@@ -24,18 +24,13 @@ import (
 // live there. So the managed surface must not swallow a Help tool name that
 // the model was explicitly offered.
 func TestOnlineHelpManagedTurnStillExecutesItsOwnTools(t *testing.T) {
+	data := pinSharedHelpRoot(t)
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
-	mirror := filepath.Join(root, OnlineHelpMirrorDirName)
 	if err := os.Mkdir(workspace, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(mirror, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mirror, "only-in-mirror.txt"), []byte("MIRROR_TOKEN\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	publishSharedHelpFiles(t, data, "docs", map[string]string{"only-in-mirror.txt": "MIRROR_TOKEN\n"})
 	store := &onlineHelpSearchStore{results: []knowledge.SearchResult{{
 		Source:  knowledge.Source{ID: "src-help", Title: "帮助条目"},
 		Snippet: "如何打开设置",
