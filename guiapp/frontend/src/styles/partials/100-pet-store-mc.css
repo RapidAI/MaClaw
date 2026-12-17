@@ -173,18 +173,19 @@ textarea {
    shell" :root block further down this file rebinds the color tokens
    (--office-accent/soft/canvas/panel/line/muted/ink) to the --theme-* system,
    and being the later :root declaration it wins. Only --office-radius stays
-   governed here. Keep the fallbacks on the default light scheme's brand blue
-   — the original violet (#6d5dfc / #f0eeff) was dead here but lied in review,
-   and any context that loses the rebind block must not fall back to purple
-   (PRODUCT.md bans it; dark already de-violetted for the same reason). */
+   governed here. Fallbacks mirror the default light scheme, Paper White
+   (neutral white canvas, near-black ink, gray chrome). Any context that
+   loses the rebind block must not fall back to purple — the original violet
+   (#6d5dfc / #f0eeff) was dead here but lied in review (PRODUCT.md bans it;
+   dark already de-violetted for the same reason). */
 :root {
-  --office-accent: #2e75cb;
-  --office-accent-soft: rgba(47, 120, 208, 0.10);
-  --office-ink: #182033;
-  --office-muted: #6b7285;
-  --office-line: #e9eaf2;
+  --office-accent: #1a1a1a;
+  --office-accent-soft: rgba(0, 0, 0, 0.055);
+  --office-ink: #1a1a1a;
+  --office-muted: #6b6b6b;
+  --office-line: #e6e6e7;
   --office-panel: #ffffff;
-  --office-canvas: #f7f8fc;
+  --office-canvas: #ffffff;
   --office-radius: 16px;
 }
 [data-ai-theme='dark'] {
@@ -214,7 +215,7 @@ button { font-family: inherit; }
 [class*='task-card'], [class*='TaskCard'], .panel-card, .settings-card, .workspace-card {
   border: 1px solid var(--office-line) !important;
   border-radius: var(--office-radius) !important;
-  box-shadow: 0 8px 24px rgba(35,40,70,.05) !important;
+  box-shadow: var(--shadow-md) !important;
   background: var(--office-panel) !important;
 }
 /* Primary task composer */
@@ -222,11 +223,11 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   border: 1px solid var(--office-line) !important;
   border-radius: var(--radius-xl) !important;
   background: var(--office-panel) !important;
-  box-shadow: 0 12px 34px rgba(35,40,70,.08) !important;
+  box-shadow: var(--shadow-lg) !important;
   padding: 18px 20px !important;
   transition: border-color .18s ease, box-shadow .18s ease;
 }
-textarea[placeholder*='办公任务']:focus, textarea[placeholder*='完成什么']:focus { border-color: var(--office-accent) !important; box-shadow: 0 0 0 4px var(--office-accent-soft), 0 12px 34px rgba(35,40,70,.08) !important; }
+textarea[placeholder*='办公任务']:focus, textarea[placeholder*='完成什么']:focus { border-color: var(--office-accent) !important; box-shadow: 0 0 0 4px var(--office-accent-soft), var(--shadow-lg) !important; }
 button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: var(--radius-md) !important; background: var(--mc-btn-primary-bg) !important; color: var(--mc-btn-primary-ink) !important; }
 /* Compact status footer */
 .status-bar, .global-status-bar, .bottom-status-bar { border-top: 1px solid var(--office-line); background: var(--office-panel); color: var(--office-muted); }
@@ -405,12 +406,12 @@ button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: v
   border: 1px solid var(--office-line) !important;
   border-radius: var(--radius-lg) !important;
   background: var(--office-panel) !important;
-  box-shadow: 0 5px 18px rgba(35,40,70,.045) !important;
+  box-shadow: var(--shadow-sm) !important;
   transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease !important;
 }
 :where(.quick-task-card, .shortcut-card, .task-template-card, .result-card, .output-card):hover {
   border-color: color-mix(in srgb, var(--office-accent) 36%, var(--office-line)) !important;
-  box-shadow: 0 10px 26px rgba(35,40,70,.10) !important;
+  box-shadow: var(--shadow-md) !important;
   transform: translateY(-2px);
 }
 /* Pale house style: hover deepens the tint instead of brightening a solid
@@ -544,7 +545,7 @@ button.btn-primary:active, button[class*='primary']:active, button[type='submit'
   border-radius: var(--radius-lg) !important;
   background: var(--office-panel) !important;
   color: var(--office-ink) !important;
-  box-shadow: 0 10px 28px rgba(35,40,70,.12) !important;
+  box-shadow: var(--shadow-lg) !important;
   backdrop-filter: blur(12px);
 }
 .toast button, .notification button { border-radius: var(--radius-md) !important; }
@@ -1393,7 +1394,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .mc-welcome button:focus-visible,
 .mc-task-pane button:focus-visible,
 .mc-task-execution button:focus-visible {
-  outline: 3px solid rgba(47,128,237,.3) !important;
+  outline: 3px solid color-mix(in srgb, var(--theme-primary) 30%, transparent) !important;
   outline-offset: 2px;
 }
 

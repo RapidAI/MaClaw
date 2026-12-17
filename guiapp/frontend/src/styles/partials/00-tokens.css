@@ -1,21 +1,21 @@
-/* WCAG AA: the status pairings keep ≥4.5:1 on their tinted backgrounds
-   (success 4.62, warning 4.54, danger 4.55, muted-on-white 5.44, on-primary
-   4.64 as of the 2026-10-29 modern-ink pass). */
+/* WCAG AA: the status pairings keep ≥4.5:1 on their tinted backgrounds, and
+   the default Paper White palette keeps body/secondary/muted ink ≥4.5:1 on
+   both #ffffff and #f5f5f6 (muted ~5.3:1 on white, ~4.9:1 on surface-muted). */
 :root {
     color-scheme: light;
     /* Legacy pre-theme variables were removed (2026-08): every consumer now
        uses the --theme-* system, which all dark blocks rebind properly. */
-    /* UI polish scale: 4/6/8/12/16px radii + soft blue-tinted shadows.
+    /* UI polish scale: 4/6/8/12/16px radii + soft neutral shadows.
        Dark-mode overrides live in the [data-ai-theme='dark'] blocks below.
-       The fallback palette mirrors the default light scheme (Fluent Azure,
+       The fallback palette mirrors the default light scheme (Paper White,
        assistantLightSchemes.ts) so the pre-paint frame matches the mounted
        app exactly. */
     --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
-    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
-    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
-    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.03);
+    --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 14px -2px rgba(0, 0, 0, 0.07);
+    --shadow-lg: 0 8px 28px -6px rgba(0, 0, 0, 0.12);
     /* Overlay/modal elevation (expert-market & share shells). */
-    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
+    --shadow-xl: 0 16px 48px -12px rgba(0, 0, 0, 0.16), 0 4px 16px -6px rgba(0, 0, 0, 0.08);
     --radius-xs: 4px;
     --radius-sm: 6px;
     --radius-md: 8px;
@@ -34,32 +34,32 @@
     --space-6: 32px;
     --transition-fast: 120ms cubic-bezier(0.4, 0, 0.2, 1);
     --transition-normal: 180ms cubic-bezier(0.4, 0, 0.2, 1);
-    --theme-primary: #2e75cb;
-    --theme-primary-strong: #1e6bc5;
-    --theme-primary-soft: rgba(47, 120, 208, 0.10);
-    /* Page canvas tints so white cards/panes read as raised surfaces; mirrors
-       the default light scheme (Fluent Azure). --theme-surface stays white. */
-    --theme-page-bg: #f7f9fc;
+    --theme-primary: #1a1a1a;
+    --theme-primary-strong: #0a0a0a;
+    --theme-primary-soft: rgba(0, 0, 0, 0.055);
+    /* Mirrors the default light scheme (Paper White, assistantLightSchemes.ts)
+       so the pre-paint frame matches the mounted app: pure white canvas,
+       near-black ink, neutral gray chrome. --theme-surface stays white. */
+    --theme-page-bg: #ffffff;
     --theme-surface: #ffffff;
-    --theme-surface-muted: #f1f6fc;
-    /* Deep slate-blue ink (2026-10-29 modern-ink pass): titles and body copy
-       read confidently on the white canvas; the rail may retint text again on
+    --theme-surface-muted: #f5f5f6;
+    /* Near-black ink with neutral grays; the rail may retint text again on
        [data-ai-light-scheme] / [data-ai-theme] roots. */
-    --theme-text-primary: #24364e;
-    --theme-text-secondary: #46586f;
-    --theme-text-muted: #5b6b80;
+    --theme-text-primary: #1a1a1a;
+    --theme-text-secondary: #525252;
+    --theme-text-muted: #6b6b6b;
     /* Derived on theme roots via :is(...) block below (must rebind per cascade). */
     --theme-text-tertiary: color-mix(in srgb, var(--theme-text-muted) 72%, var(--theme-surface));
-    --theme-border: #d5e0ef;
-    --theme-border-subtle: #e2e9f3;
-    --theme-success: #11813a;
-    --theme-success-bg: rgba(22, 163, 74, 0.07);
-    --theme-warning: #aa5d05;
-    --theme-warning-bg: rgba(217, 119, 6, 0.07);
-    --theme-danger: #dc1f25;
-    --theme-danger-bg: rgba(229, 72, 77, 0.06);
-    --theme-link-color: #2e75cb;
-    --theme-info-bg: rgba(47, 120, 208, 0.06);
+    --theme-border: #e6e6e7;
+    --theme-border-subtle: #f0f0f1;
+    --theme-success: #15803d;
+    --theme-success-bg: rgba(21, 128, 61, 0.08);
+    --theme-warning: #b45309;
+    --theme-warning-bg: rgba(180, 83, 9, 0.08);
+    --theme-danger: #dc2626;
+    --theme-danger-bg: rgba(220, 38, 38, 0.06);
+    --theme-link-color: #2563eb;
+    --theme-info-bg: rgba(0, 0, 0, 0.035);
     --theme-overlay-color: #0f172a;
     --theme-overlay: rgba(15, 23, 42, 0.48);
     --theme-on-primary: #ffffff;

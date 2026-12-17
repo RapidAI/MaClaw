@@ -1,6 +1,6 @@
 import type { Theme } from "./aiAssistantPanelTheme";
 
-export type AssistantLightSchemeId = "fluent" | "default" | "notion" | "linear" | "github" | "stripe" | "vercel";
+export type AssistantLightSchemeId = "paper" | "fluent" | "default" | "notion" | "linear" | "github" | "stripe" | "vercel";
 
 export type AssistantLightScheme = {
     id: AssistantLightSchemeId;
@@ -35,7 +35,93 @@ export type AssistantLightScheme = {
 
 export const ASSISTANT_LIGHT_SCHEME_STORAGE_KEY = "maclaw.ai.lightScheme";
 /** The palette used when no light-mode preference has been saved yet. */
-export const DEFAULT_ASSISTANT_LIGHT_SCHEME_ID: AssistantLightSchemeId = "fluent";
+export const DEFAULT_ASSISTANT_LIGHT_SCHEME_ID: AssistantLightSchemeId = "paper";
+
+/**
+ * Paper White — the default light look: a pure white canvas with near-black
+ * ink, neutral gray surfaces and hairline gray borders. Color is spent only on
+ * links and status semantics, so the workbench reads as a clean page and the
+ * primary action (a solid ink send button) is the darkest thing on screen.
+ */
+export const paperLightScheme: AssistantLightScheme = {
+    id: "paper",
+    storageValue: "paper",
+    label: {
+        en: "Paper White",
+        zhHans: "素白",
+        zhHant: "素白",
+    },
+    description: {
+        en: "Pure white canvas with near-black ink and neutral grays; color only for links and status.",
+        zhHans: "纯白画布搭配近黑墨色与中性灰阶，彩色只用于链接与状态提示。",
+        zhHant: "純白畫布搭配近黑墨色與中性灰階，彩色只用於連結與狀態提示。",
+    },
+    cssVars: {
+        pageBg: "#ffffff",
+        surface: "#ffffff",
+        surfaceMuted: "#f5f5f6",
+        primary: "#1a1a1a",
+        primaryStrong: "#0a0a0a",
+        primarySoft: "rgba(0, 0, 0, 0.055)",
+        textPrimary: "#1a1a1a",
+        textSecondary: "#525252",
+        textMuted: "#6b6b6b",
+        border: "#e6e6e7",
+        borderSubtle: "#f0f0f1",
+        success: "#15803d",
+        successBg: "rgba(21, 128, 61, 0.08)",
+        warning: "#b45309",
+        warningBg: "rgba(180, 83, 9, 0.08)",
+        danger: "#dc2626",
+        dangerBg: "rgba(220, 38, 38, 0.06)",
+        linkColor: "#2563eb",
+        infoBg: "rgba(0, 0, 0, 0.035)",
+        onPrimary: "#ffffff",
+    },
+    assistantTheme: {
+        bg: "#ffffff",
+        titleBarBg: "#ffffff",
+        titleBarBorder: "#e6e6e7",
+        titleText: "#1a1a1a",
+        text: "#1a1a1a",
+        textMuted: "#6b6b6b",
+        inputBarBg: "#ffffff",
+        inputBarBorder: "#e6e6e7",
+        inputText: "#1a1a1a",
+        codeBg: "#f5f5f6",
+        codeText: "#3a3a3a",
+        codeBlockBg: "#fafafa",
+        codeBlockBorder: "#ececec",
+        codeBlockLang: "#6b6b6b",
+        borderLeft: "#e6e6e7",
+        responseBorderLeft: "#d4d4d4",
+        headingColor: "#1a1a1a",
+        linkColor: "#2563eb",
+        pathColor: "#525252",
+        promptColor: "#525252",
+        userColor: "#1a1a1a",
+        divider: "#efefef",
+        fieldBg: "#fafafa",
+        fieldBorder: "#e6e6e7",
+        fieldLabel: "#6b6b6b",
+        errorText: "#dc2626",
+        errorBg: "rgba(220, 38, 38, 0.05)",
+        errorBorder: "#dc2626",
+        emptyHint: "#6b6b6b",
+        boldColor: "#1a1a1a",
+        italicColor: "#525252",
+        bulletColor: "#6b6b6b",
+        quoteBorder: "#d4d4d4",
+        quoteText: "#5c5c5c",
+        btnColor: "#1a1a1a",
+        btnBorder: "#d4d4d4",
+        actionBtnColor: "#525252",
+        closeBtnColor: "#525252",
+        sendBtnColor: "#ffffff",
+        sendBtnBorder: "#171717",
+        sendBtnBg: "#171717",
+    },
+};
 
 /**
  * Fluent Azure — pale blue-gray canvas with white cards and MaClaw brand
@@ -630,15 +716,16 @@ export const vercelLightScheme: AssistantLightScheme = {
     },
 };
 
-// Keep Fluent first so it is the primary/default choice shown in settings.
-export const assistantLightSchemes = [fluentLightScheme, githubLightScheme, defaultLightScheme, notionLightScheme, linearLightScheme, stripeLightScheme, vercelLightScheme] as const;
+// Keep Paper White first so it is the default choice shown in settings;
+// Fluent Azure stays available as an explicit option for existing users.
+export const assistantLightSchemes = [paperLightScheme, fluentLightScheme, githubLightScheme, defaultLightScheme, notionLightScheme, linearLightScheme, stripeLightScheme, vercelLightScheme] as const;
 
 export function isAssistantLightSchemeId(value: unknown): value is AssistantLightSchemeId {
     return typeof value === "string" && assistantLightSchemes.some((scheme) => scheme.id === value);
 }
 
 export function getAssistantLightScheme(id: unknown): AssistantLightScheme {
-    return assistantLightSchemes.find((scheme) => scheme.id === id) ?? fluentLightScheme;
+    return assistantLightSchemes.find((scheme) => scheme.id === id) ?? paperLightScheme;
 }
 
 export function readStoredAssistantLightSchemeId(): AssistantLightSchemeId {

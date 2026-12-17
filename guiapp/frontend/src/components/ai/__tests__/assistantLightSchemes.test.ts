@@ -106,15 +106,16 @@ describe("assistant light schemes", () => {
         window.localStorage.removeItem(ASSISTANT_LIGHT_SCHEME_STORAGE_KEY);
     });
 
-    it("puts Fluent first and uses it as the fallback scheme", () => {
-        expect(assistantLightSchemes[0]?.id).toBe("fluent");
-        expect(getAssistantLightScheme("unknown").id).toBe("fluent");
+    it("puts Paper White first and uses it as the fallback scheme", () => {
+        expect(assistantLightSchemes[0]?.id).toBe("paper");
+        expect(getAssistantLightScheme("unknown").id).toBe("paper");
+        expect(isAssistantLightSchemeId("paper")).toBe(true);
         expect(isAssistantLightSchemeId("fluent")).toBe(true);
         expect(isAssistantLightSchemeId("not-a-scheme")).toBe(false);
     });
 
-    it("defaults to Fluent when no preference is stored", () => {
-        expect(readStoredAssistantLightSchemeId()).toBe("fluent");
+    it("defaults to Paper White when no preference is stored", () => {
+        expect(readStoredAssistantLightSchemeId()).toBe("paper");
     });
 
     it("preserves valid stored preferences", () => {
@@ -124,6 +125,18 @@ describe("assistant light schemes", () => {
         expect(readStoredAssistantLightSchemeId()).toBe("github");
         window.localStorage.setItem(ASSISTANT_LIGHT_SCHEME_STORAGE_KEY, "fluent");
         expect(readStoredAssistantLightSchemeId()).toBe("fluent");
+    });
+
+    it("exposes the Paper White palette tokens", () => {
+        const scheme = getAssistantLightScheme("paper");
+        // Pure white canvas with near-black ink and neutral gray chrome.
+        expect(scheme.cssVars.pageBg).toBe("#ffffff");
+        expect(scheme.cssVars.surface).toBe("#ffffff");
+        expect(scheme.cssVars.surfaceMuted).toBe("#f5f5f6");
+        expect(scheme.cssVars.primary).toBe("#1a1a1a");
+        expect(scheme.cssVars.textPrimary).toBe("#1a1a1a");
+        expect(scheme.assistantTheme.bg).toBe("#ffffff");
+        expect(scheme.assistantTheme.sendBtnBg).toBe("#171717");
     });
 
     it("exposes the Fluent Azure palette tokens", () => {
@@ -136,10 +149,40 @@ describe("assistant light schemes", () => {
         expect(scheme.assistantTheme.sendBtnBg).toBe("#1769e8");
     });
 
-    it("keeps overlay/light fallbacks aligned with Fluent", () => {
-        const fluent = getAssistantLightScheme("fluent").assistantTheme;
-        expect(lightTheme).toEqual(fluent);
-        expect(overlayTheme).toEqual(fluent);
+    it("keeps overlay/light fallbacks aligned with Paper White", () => {
+        const paper = getAssistantLightScheme("paper").assistantTheme;
+        expect(lightTheme).toEqual(paper);
+        expect(overlayTheme).toEqual(paper);
+    });
+
+    it("keeps the :root fallback palette on the default Paper White scheme", () => {
+        const tokens = readFileSync(resolve(frontendSrc, "styles/partials/00-tokens.css"), "utf8");
+        const paper = getAssistantLightScheme("paper");
+        expect(tokens).toContain(`--theme-primary: ${paper.cssVars.primary};`);
+        expect(tokens).toContain(`--theme-page-bg: ${paper.cssVars.pageBg};`);
+        expect(tokens).toContain(`--theme-surface-muted: ${paper.cssVars.surfaceMuted};`);
+        expect(tokens).toContain(`--theme-text-primary: ${paper.cssVars.textPrimary};`);
+        expect(tokens).toContain(`--theme-border: ${paper.cssVars.border};`);
+        // The pre-paint shadow scale is neutral like Paper White's scheme block.
+        expect(tokens).toContain("--shadow-md: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 14px -2px rgba(0, 0, 0, 0.07);");
+    });
+
+    it("keeps the Paper White rail on its white surface instead of the 7% accent wash", () => {
+        const shell = readFileSync(resolve(frontendSrc, "styles/partials/110-mc-app-shell.css"), "utf8");
+        // The final cross-page bridge paints #App .sidebar with 7% accent over
+        // --mc-surface. With the ink accent that is #efefef, so Paper White has
+        // to override the bridge at higher specificity.
+        expect(shell).toContain("#App[data-ai-light-scheme='paper'] .sidebar,");
+        expect(shell).toContain("#App[data-ai-light-scheme='paper'] .mc-nav-rail {");
+        expect(shell).toContain("background: var(--theme-surface) !important;");
+    });
+
+    it("keeps Paper White muted text, link and send fill readable", () => {
+        const scheme = getAssistantLightScheme("paper");
+        expect(contrastRatio(scheme.cssVars.textMuted, scheme.cssVars.pageBg)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(scheme.cssVars.textMuted, scheme.cssVars.surfaceMuted)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(scheme.cssVars.linkColor, scheme.cssVars.pageBg)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(scheme.assistantTheme.sendBtnColor, scheme.assistantTheme.sendBtnBg)).toBeGreaterThanOrEqual(4.5);
     });
 
     it("uses the selected scheme for light-mode send chrome", () => {
@@ -183,13 +226,45 @@ describe("assistant light schemes", () => {
         }
     });
 
-    it("keeps light interface ink darker than the rail and off near-black", () => {
+    it("paints the Bubao workbench send button solid near-black in Paper White only", () => {
+        const shell = readFileSync(resolve(frontendSrc, "styles/partials/110-mc-app-shell.css"), "utf8");
+        // The workbench host opens by default and covers the assistant panel,
+        // so its composer send is the first send button users see.
+        expect(shell).toContain("#App[data-ai-light-scheme='paper'] .bubao-composer__send,");
+        expect(shell).toContain("#App[data-ai-light-scheme='paper'] .bubao-composer__send:disabled {");
+        const bubao = shell.slice(shell.indexOf("#App[data-ai-light-scheme='paper'] .bubao-composer__send,"));
+        expect(bubao.indexOf("background: var(--theme-primary) !important")).toBeGreaterThanOrEqual(0);
+        expect(bubao.indexOf("border-color: var(--theme-primary) !important")).toBeGreaterThanOrEqual(0);
+        expect(bubao.indexOf("color: var(--theme-on-primary) !important")).toBeGreaterThanOrEqual(0);
+        expect(bubao.indexOf("opacity: 1 !important")).toBeGreaterThanOrEqual(0);
+        // Hover stays solid: the border must match the mixed fill, not turn transparent.
+        const hover = bubao.slice(bubao.indexOf(":hover:not(:disabled)"));
+        expect(hover.indexOf("color-mix(in srgb, var(--theme-primary) 86%, #ffffff) !important")).toBeGreaterThanOrEqual(0);
+        expect(hover.indexOf("border-color: color-mix(in srgb, var(--theme-primary) 86%, #ffffff) !important")).toBeGreaterThan(
+            hover.indexOf("background: color-mix(in srgb, var(--theme-primary) 86%, #ffffff) !important"),
+        );
+        expect(bubao.indexOf(".bubao-composer__send .bubao-send-spinner")).toBeGreaterThanOrEqual(0);
+        // The shared base chip stays for explicit schemes and dark mode.
+        expect(shell).toContain(".bubao-composer__send {\n    border-color: var(--mc-btn-primary-border);\n    background: var(--mc-btn-primary-bg);");
+    });
+
+    it("keeps light interface ink in the rail-to-black band and never pure black", () => {
         const css = readFileSync(resolve(frontendSrc, "styles/partials/120-app-responsive.css"), "utf8");
         const shell = readFileSync(resolve(frontendSrc, "styles/partials/110-mc-app-shell.css"), "utf8");
         expect(css).toContain("[data-ai-light-scheme]:not([data-ai-theme='dark'])");
         expect(css).toContain("--theme-text-primary: var(--mc-chrome-ink)");
         expect(css).toContain("--theme-text-secondary: color-mix(in srgb, var(--mc-chrome-ink) 55%, var(--theme-text-muted))");
         expect(css).toContain("--mc-text-anchor");
+        // --office-muted is bound at :root (the default scheme); rebind it on
+        // the scheme root so explicit schemes do not inherit the default muted.
+        expect(css).toContain("--office-muted: var(--theme-text-muted)");
+        // The shared chrome-ink mix freezes its muted seed to the legacy Fluent
+        // gray. Reading --office-muted / --theme-text-muted here resolves
+        // against :root (the default scheme), so every explicit scheme's ink
+        // would drift whenever the default muted changes.
+        expect(css).toContain("--mc-chrome-ink: var(--mc-chrome-ink-override, color-mix(in srgb, #5b6b80 38%, var(--mc-text-anchor, #46586f)))");
+        expect(css).not.toMatch(/--mc-chrome-ink:[^;]*--office-muted/);
+        expect(css).not.toMatch(/--mc-chrome-ink:[^;]*var\(--theme-text-muted/);
         expect(css).not.toContain("--theme-text-muted: var(--office-muted)");
         const office = readFileSync(resolve(frontendSrc, "styles/partials/100-pet-store-mc.css"), "utf8");
         expect(office).not.toContain(":where(.muted, .secondary-text, [class*='muted']) { color: var(--office-muted) !important; }");
@@ -218,7 +293,12 @@ describe("assistant light schemes", () => {
             expect(contrastRatio(scheme.cssVars.textMuted, scheme.cssVars.pageBg), scheme.id).toBeGreaterThanOrEqual(4.5);
             expect(contrastRatio(scheme.cssVars.textSecondary, sidebarSurface), scheme.id).toBeGreaterThanOrEqual(4.5);
             expect(contrastRatio(scheme.assistantTheme.text, scheme.assistantTheme.bg), scheme.id).toBeGreaterThanOrEqual(4.5);
-            expect(primary!, scheme.id).toBeGreaterThan(relativeLuminance("#17263c")!);
+            // Paper White (the default) deliberately goes near-black like its
+            // reference; every light scheme still stops short of pure black.
+            expect(primary!, scheme.id).toBeGreaterThan(relativeLuminance("#0f0f0f")!);
+            if (scheme.id !== "paper") {
+                expect(primary!, scheme.id).toBeGreaterThan(relativeLuminance("#17263c")!);
+            }
             expect(scheme.assistantTheme.boldColor).toBe(scheme.assistantTheme.text);
             expect(scheme.assistantTheme.pathColor).toBe(scheme.cssVars.textSecondary);
             expect(scheme.assistantTheme.promptColor).toBe(scheme.cssVars.textSecondary);
@@ -236,7 +316,7 @@ describe("assistant light schemes", () => {
         }
     });
 
-    it("paints the first frame with the Fluent page background by default", () => {
+    it("paints the first frame with the default Paper White page background", () => {
         const html = readFileSync(resolve(frontendSrc, "../index.html"), "utf8");
         expect(html).toContain("background-color: var(--theme-page-bg, #ffffff)");
         // The boot palette is generated at build time from the scheme modules

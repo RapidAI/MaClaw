@@ -2329,16 +2329,31 @@
   background: var(--mc-accent) !important;
 }
 
-/* Light-only. Titles and interface text use the AI assistant title ink:
-   darker than the left rail, not near-black. --mc-text-anchor is the scheme's
-   original secondary, so the mix does not follow --theme-text-secondary.
-   Secondary sits between that ink and the scheme muted color. Muted is left
-   on the scheme: the rail gray is under 4.5:1 on the light-blue sidebar. */
+/* Light-only. Titles and interface text use the AI assistant title ink.
+   --mc-text-anchor is the scheme's original primary/secondary, so the mix
+   does not follow --theme-text-secondary. A scheme may instead ship its own
+   ink through --mc-chrome-ink-override (Paper White paints near-black);
+   otherwise the shared mix keeps the ink darker than the left rail without
+   going pure black. Secondary sits between that ink and the scheme muted
+   color. Muted is left on the scheme: the rail gray is under 4.5:1 on the
+   light-blue sidebar.
+   The mix seed is the legacy Fluent muted (#5b6b80) frozen as a literal, NOT
+   var(--office-muted) / var(--theme-text-muted): :root resolves those at the
+   document root, so every explicit scheme would silently follow whatever
+   scheme is the default — it drifted to Paper White's #6b6b6b when Paper
+   White became the default and shifted Fluent's ink. Explicit schemes keep
+   the ink they shipped with; per-scheme ink goes through the override. */
 [data-ai-light-scheme]:not([data-ai-theme='dark']) {
-  --mc-chrome-ink: color-mix(in srgb, var(--office-muted, #6b7285) 38%, var(--mc-text-anchor, #46586f));
+  --mc-chrome-ink: var(--mc-chrome-ink-override, color-mix(in srgb, #5b6b80 38%, var(--mc-text-anchor, #46586f)));
   --theme-text-primary: var(--mc-chrome-ink);
   --office-ink: var(--mc-chrome-ink);
   --theme-text-secondary: color-mix(in srgb, var(--mc-chrome-ink) 55%, var(--theme-text-muted));
+  /* :root binds --office-muted to --theme-text-muted at the document root,
+     where the scheme blocks never apply, so an explicit scheme inherited the
+     DEFAULT scheme's muted (Fluent's #5b6b80 until Paper White shipped, then
+     Paper White's #6b6b6b). Rebind on the scheme root so each scheme's office
+     chrome muted follows its own --theme-text-muted again. */
+  --office-muted: var(--theme-text-muted);
 }
 
 /* ===== 新任务配置条（src/components/ai/task-config）=====

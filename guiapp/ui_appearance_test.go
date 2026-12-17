@@ -59,6 +59,12 @@ func TestUIAppearanceRoundTrip(t *testing.T) {
 	if got.ThemeMode != "dark" || got.DarkScheme != "mist" {
 		t.Fatalf("invalid mode changed stored appearance: %#v", got)
 	}
+	if err := app.SetUIAppearance(UIAppearance{ThemeMode: "light", DarkScheme: "onyx"}); err != nil {
+		t.Fatal(err)
+	}
+	if got = app.GetUIAppearance(); got != (UIAppearance{ThemeMode: "light", DarkScheme: "onyx", LightScheme: "paper"}) {
+		t.Fatalf("default light scheme = %#v", got)
+	}
 	if filepath.Base(path) != "ui-appearance.json" {
 		t.Fatalf("path = %s", path)
 	}

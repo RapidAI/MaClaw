@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { createPortal } from "react-dom";
 import { CopyChatMediaToClipboard, SaveChatMediaAs } from "../../../wailsjs/go/main/App";
 import { tailText } from "../../i18n/mnTail";
+import { usePortalThemeAttributes } from "../../hooks/usePortalThemeAttributes";
 import { isCloudWorkspacePath } from "./codingTaskMode";
 
 export interface ChatMediaTarget {
@@ -71,6 +72,10 @@ function ChatMediaContextMenu({
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
     const [pos, setPos] = useState(() => ({ left: menu.x, top: menu.y }));
+    // The menu is portaled to document.body, outside #App where the scheme
+    // variables live. Mirror the theme attributes so --theme-surface/border/
+    // danger follow the active light scheme (and dark) instead of :root.
+    const portalThemeAttributes = usePortalThemeAttributes();
     const copyLabel = tailText(lang, "Copy", "复制", "複製");
     const saveLabel = tailText(lang, "Save", "保存", "儲存");
     const menuLabel = tailText(lang, "Image and file menu", "图片和附件菜单", "圖片和附件選單");
@@ -174,6 +179,7 @@ function ChatMediaContextMenu({
             aria-label={menuLabel}
             data-chat-media-menu=""
             data-testid="chat-media-context-menu"
+            {...portalThemeAttributes}
             style={box}
             onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
             onMouseDown={(event) => event.stopPropagation()}

@@ -91,6 +91,27 @@ describe("theme schemes CSS (generated)", () => {
             }
         }
     });
+
+    it("gives Paper White its near-black chrome ink and neutral shadow scale", () => {
+        const css = renderThemeSchemesCss();
+        const paper = parseBlockVars(css, "[data-ai-light-scheme='paper']");
+        expect(paper["--mc-chrome-ink-override"]).toBe("#202123");
+        for (const shadow of ["--shadow-sm", "--shadow-md", "--shadow-lg", "--shadow-xl"]) {
+            expect(paper[shadow], shadow).toContain("rgba(0, 0, 0");
+        }
+        const fluent = parseBlockVars(css, "[data-ai-light-scheme='fluent']");
+        expect(fluent["--mc-chrome-ink-override"]).toBeUndefined();
+        // Explicit schemes keep the legacy blue-tinted shadow scale that used
+        // to come from :root, so switching away from Paper White does not
+        // silently restyle them.
+        expect(fluent["--shadow-md"]).toContain("rgba(16, 34, 61");
+        for (const scheme of assistantLightSchemes) {
+            if (scheme.id === "paper") continue;
+            const vars = parseBlockVars(css, `[data-ai-light-scheme='${scheme.id}']`);
+            expect(vars["--shadow-md"], scheme.id).toBe(fluent["--shadow-md"]);
+            expect(vars["--mc-chrome-ink-override"], scheme.id).toBeUndefined();
+        }
+    });
 });
 
 describe("boot theme palette", () => {

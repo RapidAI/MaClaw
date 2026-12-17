@@ -176,9 +176,40 @@
 /* ── Light Mode Palette Schemes ── */
 
 /* Keep the assistant's TypeScript palette and the shared application chrome
- * on the same source of truth.  Fluent is the default workbench look; the
- * explicit classic scheme remains available for users who prefer the older
- * blue-gray surfaces. */
+ * on the same source of truth.  Paper White is the default workbench look;
+ * every explicit scheme (Fluent, the classic blue-gray surfaces, ...) stays
+ * available with its original chrome. */
+
+/* Default light scheme: pure white canvas, near-black ink, neutral gray chrome. WCAG AA for body/secondary/muted on white and #f5f5f6. */
+[data-ai-light-scheme='paper'] {
+    --theme-primary: #1a1a1a;
+    --theme-primary-strong: #0a0a0a;
+    --theme-primary-soft: rgba(0, 0, 0, 0.055);
+    --theme-page-bg: #ffffff;
+    --theme-surface: #ffffff;
+    --theme-surface-muted: #f5f5f6;
+    --theme-text-primary: #1a1a1a;
+    --theme-text-secondary: #525252;
+    --theme-text-muted: #6b6b6b;
+    --mc-text-anchor: #1a1a1a;
+    --theme-border: #e6e6e7;
+    --theme-border-subtle: #f0f0f1;
+    --theme-success: #15803d;
+    --theme-success-bg: rgba(21, 128, 61, 0.08);
+    --theme-warning: #b45309;
+    --theme-warning-bg: rgba(180, 83, 9, 0.08);
+    --theme-danger: #dc2626;
+    --theme-danger-bg: rgba(220, 38, 38, 0.06);
+    --theme-link-color: #2563eb;
+    --theme-info-bg: rgba(0, 0, 0, 0.035);
+    --theme-on-primary: #ffffff;
+    --mc-chrome-ink-override: #202123;
+    /* Neutral light shadows (Paper White). */
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.03);
+    --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 14px -2px rgba(0, 0, 0, 0.07);
+    --shadow-lg: 0 8px 28px -6px rgba(0, 0, 0, 0.12);
+    --shadow-xl: 0 16px 48px -12px rgba(0, 0, 0, 0.16), 0 4px 16px -6px rgba(0, 0, 0, 0.08);
+}
 
 /* WCAG AA contrast fixes (lightness-only): primary #2f78d0→#2e75cb (was 4.45:1 on white), success #16a34a→#11813a, warning #d97706→#aa5d05, danger #e5484d→#dc1f25. */
 [data-ai-light-scheme='fluent'] {
@@ -203,6 +234,10 @@
     --theme-link-color: #2e75cb;
     --theme-info-bg: rgba(47, 120, 208, 0.06);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fix (lightness-only): warning #9a6700→#976500 (was 4.45:1 on warning-bg). */
@@ -228,6 +263,10 @@
     --theme-link-color: #0969da;
     --theme-info-bg: rgba(9, 105, 218, 0.06);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fix (lightness-only): success #4f7f6f→#4b796a (was 4.23:1 on success-bg). */
@@ -253,6 +292,10 @@
     --theme-link-color: #2f6fbc;
     --theme-info-bg: #f3f7fb;
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fixes (lightness-only): warning #d9730d→#ad5c0a, danger #e03e3e→#da2323. */
@@ -278,6 +321,10 @@
     --theme-link-color: #2f3437;
     --theme-info-bg: rgba(47, 52, 55, 0.04);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fixes (lightness-only): success #26b583→#1b805d, warning #f2994a→#b25a0d, danger #eb5757→#de1a1a. */
@@ -303,6 +350,10 @@
     --theme-link-color: #5e6ad2;
     --theme-info-bg: rgba(94, 106, 210, 0.05);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fixes (lightness-only): success #0d9f6e→#0b8159, warning #cb7e1a→#a06314. */
@@ -328,6 +379,10 @@
     --theme-link-color: #635bff;
     --theme-info-bg: rgba(99, 91, 255, 0.04);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fixes (lightness-only): success #17b169→#11824d, warning #f5a623→#a06607, danger #e5484d→#dd1f25. */
@@ -353,4 +408,8 @@
     --theme-link-color: #000000;
     --theme-info-bg: rgba(0, 0, 0, 0.03);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }

@@ -50,7 +50,7 @@ func normalizeUIAppearance(in UIAppearance) (UIAppearance, bool) {
 	return UIAppearance{
 		ThemeMode:   mode,
 		DarkScheme:  uiSchemeOrDefault(in.DarkScheme, "onyx"),
-		LightScheme: uiSchemeOrDefault(in.LightScheme, "fluent"),
+		LightScheme: uiSchemeOrDefault(in.LightScheme, "paper"),
 	}, true
 }
 

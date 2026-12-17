@@ -29,7 +29,7 @@ function readStoredAppearance(): StoredAppearance | null {
         return {
             themeMode: mode === "dark" ? "dark" : "light",
             darkScheme: storedScheme("maclaw.ai.darkScheme", "onyx"),
-            lightScheme: storedScheme("maclaw.ai.lightScheme", "fluent"),
+            lightScheme: storedScheme("maclaw.ai.lightScheme", "paper"),
         };
     } catch {
         return null;
@@ -70,7 +70,7 @@ export function publishStoredUIAppearance(): void {
 // delay both windows.
 export function applyCompanionBootTheme(): void {
     const root = document.documentElement;
-    const stored = readStoredAppearance() ?? { themeMode: "light", darkScheme: "onyx", lightScheme: "fluent" };
+    const stored = readStoredAppearance() ?? { themeMode: "light", darkScheme: "onyx", lightScheme: "paper" };
     root.setAttribute("data-ai-theme", stored.themeMode);
     root.setAttribute("data-boot-theme", stored.themeMode);
     if (stored.themeMode === "dark") {

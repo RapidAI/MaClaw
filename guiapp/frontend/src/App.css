@@ -4,24 +4,24 @@
  * (src/components/ai/*Schemes.ts, single source of truth). Refresh with:
  *   node scripts/assemble-app-css.mjs
  */
-/* WCAG AA: the status pairings keep ≥4.5:1 on their tinted backgrounds
-   (success 4.62, warning 4.54, danger 4.55, muted-on-white 5.44, on-primary
-   4.64 as of the 2026-10-29 modern-ink pass). */
+/* WCAG AA: the status pairings keep ≥4.5:1 on their tinted backgrounds, and
+   the default Paper White palette keeps body/secondary/muted ink ≥4.5:1 on
+   both #ffffff and #f5f5f6 (muted ~5.3:1 on white, ~4.9:1 on surface-muted). */
 :root {
     color-scheme: light;
     /* Legacy pre-theme variables were removed (2026-08): every consumer now
        uses the --theme-* system, which all dark blocks rebind properly. */
-    /* UI polish scale: 4/6/8/12/16px radii + soft blue-tinted shadows.
+    /* UI polish scale: 4/6/8/12/16px radii + soft neutral shadows.
        Dark-mode overrides live in the [data-ai-theme='dark'] blocks below.
-       The fallback palette mirrors the default light scheme (Fluent Azure,
+       The fallback palette mirrors the default light scheme (Paper White,
        assistantLightSchemes.ts) so the pre-paint frame matches the mounted
        app exactly. */
     --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
-    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
-    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
-    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.03);
+    --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 14px -2px rgba(0, 0, 0, 0.07);
+    --shadow-lg: 0 8px 28px -6px rgba(0, 0, 0, 0.12);
     /* Overlay/modal elevation (expert-market & share shells). */
-    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
+    --shadow-xl: 0 16px 48px -12px rgba(0, 0, 0, 0.16), 0 4px 16px -6px rgba(0, 0, 0, 0.08);
     --radius-xs: 4px;
     --radius-sm: 6px;
     --radius-md: 8px;
@@ -40,32 +40,32 @@
     --space-6: 32px;
     --transition-fast: 120ms cubic-bezier(0.4, 0, 0.2, 1);
     --transition-normal: 180ms cubic-bezier(0.4, 0, 0.2, 1);
-    --theme-primary: #2e75cb;
-    --theme-primary-strong: #1e6bc5;
-    --theme-primary-soft: rgba(47, 120, 208, 0.10);
-    /* Page canvas tints so white cards/panes read as raised surfaces; mirrors
-       the default light scheme (Fluent Azure). --theme-surface stays white. */
-    --theme-page-bg: #f7f9fc;
+    --theme-primary: #1a1a1a;
+    --theme-primary-strong: #0a0a0a;
+    --theme-primary-soft: rgba(0, 0, 0, 0.055);
+    /* Mirrors the default light scheme (Paper White, assistantLightSchemes.ts)
+       so the pre-paint frame matches the mounted app: pure white canvas,
+       near-black ink, neutral gray chrome. --theme-surface stays white. */
+    --theme-page-bg: #ffffff;
     --theme-surface: #ffffff;
-    --theme-surface-muted: #f1f6fc;
-    /* Deep slate-blue ink (2026-10-29 modern-ink pass): titles and body copy
-       read confidently on the white canvas; the rail may retint text again on
+    --theme-surface-muted: #f5f5f6;
+    /* Near-black ink with neutral grays; the rail may retint text again on
        [data-ai-light-scheme] / [data-ai-theme] roots. */
-    --theme-text-primary: #24364e;
-    --theme-text-secondary: #46586f;
-    --theme-text-muted: #5b6b80;
+    --theme-text-primary: #1a1a1a;
+    --theme-text-secondary: #525252;
+    --theme-text-muted: #6b6b6b;
     /* Derived on theme roots via :is(...) block below (must rebind per cascade). */
     --theme-text-tertiary: color-mix(in srgb, var(--theme-text-muted) 72%, var(--theme-surface));
-    --theme-border: #d5e0ef;
-    --theme-border-subtle: #e2e9f3;
-    --theme-success: #11813a;
-    --theme-success-bg: rgba(22, 163, 74, 0.07);
-    --theme-warning: #aa5d05;
-    --theme-warning-bg: rgba(217, 119, 6, 0.07);
-    --theme-danger: #dc1f25;
-    --theme-danger-bg: rgba(229, 72, 77, 0.06);
-    --theme-link-color: #2e75cb;
-    --theme-info-bg: rgba(47, 120, 208, 0.06);
+    --theme-border: #e6e6e7;
+    --theme-border-subtle: #f0f0f1;
+    --theme-success: #15803d;
+    --theme-success-bg: rgba(21, 128, 61, 0.08);
+    --theme-warning: #b45309;
+    --theme-warning-bg: rgba(180, 83, 9, 0.08);
+    --theme-danger: #dc2626;
+    --theme-danger-bg: rgba(220, 38, 38, 0.06);
+    --theme-link-color: #2563eb;
+    --theme-info-bg: rgba(0, 0, 0, 0.035);
     --theme-overlay-color: #0f172a;
     --theme-overlay: rgba(15, 23, 42, 0.48);
     --theme-on-primary: #ffffff;
@@ -30230,9 +30230,40 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
 /* ── Light Mode Palette Schemes ── */
 
 /* Keep the assistant's TypeScript palette and the shared application chrome
- * on the same source of truth.  Fluent is the default workbench look; the
- * explicit classic scheme remains available for users who prefer the older
- * blue-gray surfaces. */
+ * on the same source of truth.  Paper White is the default workbench look;
+ * every explicit scheme (Fluent, the classic blue-gray surfaces, ...) stays
+ * available with its original chrome. */
+
+/* Default light scheme: pure white canvas, near-black ink, neutral gray chrome. WCAG AA for body/secondary/muted on white and #f5f5f6. */
+[data-ai-light-scheme='paper'] {
+    --theme-primary: #1a1a1a;
+    --theme-primary-strong: #0a0a0a;
+    --theme-primary-soft: rgba(0, 0, 0, 0.055);
+    --theme-page-bg: #ffffff;
+    --theme-surface: #ffffff;
+    --theme-surface-muted: #f5f5f6;
+    --theme-text-primary: #1a1a1a;
+    --theme-text-secondary: #525252;
+    --theme-text-muted: #6b6b6b;
+    --mc-text-anchor: #1a1a1a;
+    --theme-border: #e6e6e7;
+    --theme-border-subtle: #f0f0f1;
+    --theme-success: #15803d;
+    --theme-success-bg: rgba(21, 128, 61, 0.08);
+    --theme-warning: #b45309;
+    --theme-warning-bg: rgba(180, 83, 9, 0.08);
+    --theme-danger: #dc2626;
+    --theme-danger-bg: rgba(220, 38, 38, 0.06);
+    --theme-link-color: #2563eb;
+    --theme-info-bg: rgba(0, 0, 0, 0.035);
+    --theme-on-primary: #ffffff;
+    --mc-chrome-ink-override: #202123;
+    /* Neutral light shadows (Paper White). */
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.03);
+    --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.03), 0 4px 14px -2px rgba(0, 0, 0, 0.07);
+    --shadow-lg: 0 8px 28px -6px rgba(0, 0, 0, 0.12);
+    --shadow-xl: 0 16px 48px -12px rgba(0, 0, 0, 0.16), 0 4px 16px -6px rgba(0, 0, 0, 0.08);
+}
 
 /* WCAG AA contrast fixes (lightness-only): primary #2f78d0→#2e75cb (was 4.45:1 on white), success #16a34a→#11813a, warning #d97706→#aa5d05, danger #e5484d→#dc1f25. */
 [data-ai-light-scheme='fluent'] {
@@ -30257,6 +30288,10 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
     --theme-link-color: #2e75cb;
     --theme-info-bg: rgba(47, 120, 208, 0.06);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fix (lightness-only): warning #9a6700→#976500 (was 4.45:1 on warning-bg). */
@@ -30282,6 +30317,10 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
     --theme-link-color: #0969da;
     --theme-info-bg: rgba(9, 105, 218, 0.06);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fix (lightness-only): success #4f7f6f→#4b796a (was 4.23:1 on success-bg). */
@@ -30307,6 +30346,10 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
     --theme-link-color: #2f6fbc;
     --theme-info-bg: #f3f7fb;
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fixes (lightness-only): warning #d9730d→#ad5c0a, danger #e03e3e→#da2323. */
@@ -30332,6 +30375,10 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
     --theme-link-color: #2f3437;
     --theme-info-bg: rgba(47, 52, 55, 0.04);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fixes (lightness-only): success #26b583→#1b805d, warning #f2994a→#b25a0d, danger #eb5757→#de1a1a. */
@@ -30357,6 +30404,10 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
     --theme-link-color: #5e6ad2;
     --theme-info-bg: rgba(94, 106, 210, 0.05);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fixes (lightness-only): success #0d9f6e→#0b8159, warning #cb7e1a→#a06314. */
@@ -30382,6 +30433,10 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
     --theme-link-color: #635bff;
     --theme-info-bg: rgba(99, 91, 255, 0.04);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* WCAG AA contrast fixes (lightness-only): success #17b169→#11824d, warning #f5a623→#a06607, danger #e5484d→#dd1f25. */
@@ -30407,6 +30462,10 @@ button.caps-process-chevron { padding: 0; border: none; background: none; color:
     --theme-link-color: #000000;
     --theme-info-bg: rgba(0, 0, 0, 0.03);
     --theme-on-primary: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(16, 34, 61, 0.05), 0 1px 3px rgba(16, 34, 61, 0.04);
+    --shadow-md: 0 1px 2px rgba(16, 34, 61, 0.04), 0 4px 14px -2px rgba(16, 34, 61, 0.09);
+    --shadow-lg: 0 10px 32px -8px rgba(16, 34, 61, 0.16), 0 2px 8px -2px rgba(16, 34, 61, 0.06);
+    --shadow-xl: 0 16px 48px -12px rgba(16, 34, 61, 0.22), 0 4px 16px -6px rgba(16, 34, 61, 0.10);
 }
 
 /* Embedded Pet Store — intentionally uses the application palette so the
@@ -30584,18 +30643,19 @@ textarea {
    shell" :root block further down this file rebinds the color tokens
    (--office-accent/soft/canvas/panel/line/muted/ink) to the --theme-* system,
    and being the later :root declaration it wins. Only --office-radius stays
-   governed here. Keep the fallbacks on the default light scheme's brand blue
-   — the original violet (#6d5dfc / #f0eeff) was dead here but lied in review,
-   and any context that loses the rebind block must not fall back to purple
-   (PRODUCT.md bans it; dark already de-violetted for the same reason). */
+   governed here. Fallbacks mirror the default light scheme, Paper White
+   (neutral white canvas, near-black ink, gray chrome). Any context that
+   loses the rebind block must not fall back to purple — the original violet
+   (#6d5dfc / #f0eeff) was dead here but lied in review (PRODUCT.md bans it;
+   dark already de-violetted for the same reason). */
 :root {
-  --office-accent: #2e75cb;
-  --office-accent-soft: rgba(47, 120, 208, 0.10);
-  --office-ink: #182033;
-  --office-muted: #6b7285;
-  --office-line: #e9eaf2;
+  --office-accent: #1a1a1a;
+  --office-accent-soft: rgba(0, 0, 0, 0.055);
+  --office-ink: #1a1a1a;
+  --office-muted: #6b6b6b;
+  --office-line: #e6e6e7;
   --office-panel: #ffffff;
-  --office-canvas: #f7f8fc;
+  --office-canvas: #ffffff;
   --office-radius: 16px;
 }
 [data-ai-theme='dark'] {
@@ -30625,7 +30685,7 @@ button { font-family: inherit; }
 [class*='task-card'], [class*='TaskCard'], .panel-card, .settings-card, .workspace-card {
   border: 1px solid var(--office-line) !important;
   border-radius: var(--office-radius) !important;
-  box-shadow: 0 8px 24px rgba(35,40,70,.05) !important;
+  box-shadow: var(--shadow-md) !important;
   background: var(--office-panel) !important;
 }
 /* Primary task composer */
@@ -30633,11 +30693,11 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   border: 1px solid var(--office-line) !important;
   border-radius: var(--radius-xl) !important;
   background: var(--office-panel) !important;
-  box-shadow: 0 12px 34px rgba(35,40,70,.08) !important;
+  box-shadow: var(--shadow-lg) !important;
   padding: 18px 20px !important;
   transition: border-color .18s ease, box-shadow .18s ease;
 }
-textarea[placeholder*='办公任务']:focus, textarea[placeholder*='完成什么']:focus { border-color: var(--office-accent) !important; box-shadow: 0 0 0 4px var(--office-accent-soft), 0 12px 34px rgba(35,40,70,.08) !important; }
+textarea[placeholder*='办公任务']:focus, textarea[placeholder*='完成什么']:focus { border-color: var(--office-accent) !important; box-shadow: 0 0 0 4px var(--office-accent-soft), var(--shadow-lg) !important; }
 button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: var(--radius-md) !important; background: var(--mc-btn-primary-bg) !important; color: var(--mc-btn-primary-ink) !important; }
 /* Compact status footer */
 .status-bar, .global-status-bar, .bottom-status-bar { border-top: 1px solid var(--office-line); background: var(--office-panel); color: var(--office-muted); }
@@ -30816,12 +30876,12 @@ button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: v
   border: 1px solid var(--office-line) !important;
   border-radius: var(--radius-lg) !important;
   background: var(--office-panel) !important;
-  box-shadow: 0 5px 18px rgba(35,40,70,.045) !important;
+  box-shadow: var(--shadow-sm) !important;
   transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease !important;
 }
 :where(.quick-task-card, .shortcut-card, .task-template-card, .result-card, .output-card):hover {
   border-color: color-mix(in srgb, var(--office-accent) 36%, var(--office-line)) !important;
-  box-shadow: 0 10px 26px rgba(35,40,70,.10) !important;
+  box-shadow: var(--shadow-md) !important;
   transform: translateY(-2px);
 }
 /* Pale house style: hover deepens the tint instead of brightening a solid
@@ -30955,7 +31015,7 @@ button.btn-primary:active, button[class*='primary']:active, button[type='submit'
   border-radius: var(--radius-lg) !important;
   background: var(--office-panel) !important;
   color: var(--office-ink) !important;
-  box-shadow: 0 10px 28px rgba(35,40,70,.12) !important;
+  box-shadow: var(--shadow-lg) !important;
   backdrop-filter: blur(12px);
 }
 .toast button, .notification button { border-radius: var(--radius-md) !important; }
@@ -31804,7 +31864,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .mc-welcome button:focus-visible,
 .mc-task-pane button:focus-visible,
 .mc-task-execution button:focus-visible {
-  outline: 3px solid rgba(47,128,237,.3) !important;
+  outline: 3px solid color-mix(in srgb, var(--theme-primary) 30%, transparent) !important;
   outline-offset: 2px;
 }
 
@@ -33026,6 +33086,16 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     background: linear-gradient(145deg, #2b7cf4 0%, var(--mc-accent, #2e75cb) 60%, #1059c9 100%);
     color: #fff;
     box-shadow: 0 3px 8px rgba(23, 105, 232, .28);
+}
+/* Paper White: the brand/create tile follows the ink accent (near-black tile,
+   white glyph), matching the monochrome default instead of a blue gradient. */
+[data-ai-light-scheme='paper'] .mc-header-brand-mark,
+[data-ai-light-scheme='paper'] .mc-task-pane__create-mark,
+[data-ai-light-scheme='paper'] .mc-sidebar-brand-mark,
+[data-ai-light-scheme='paper'] .sidebar-header--maclaw .mc-sidebar-brand-mark {
+    background: var(--theme-primary);
+    border-color: var(--theme-primary);
+    box-shadow: 0 3px 10px rgba(0, 0, 0, .16), inset 0 1px 0 rgba(255, 255, 255, .14);
 }
 .mc-task-pane__tool-group {
     display: inline-flex;
@@ -36271,6 +36341,23 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   --theme-border: #dbe6f2;
   --theme-border-subtle: #e6edf5;
 }
+/* Paper White keeps the rail neutral white (the reference look) instead of
+   the Fluent pale-blue tint, and the active item a soft gray pill. */
+[data-ai-light-scheme='paper'] .sidebar[data-ai-theme='light'] {
+  --theme-page-bg: #ffffff;
+  --theme-surface: #ffffff;
+  --theme-surface-muted: #f5f5f6;
+  --theme-border: #e6e6e7;
+  --theme-border-subtle: #f0f0f1;
+}
+/* The final cross-page bridge tints #App .sidebar / .mc-nav-rail with 7% of
+   the accent over --mc-surface. With the ink accent that reads as a heavy
+   gray rail (#efefef); raise specificity so Paper White paints the white
+   surface it declares above. Scoped to paper, which is absent in dark mode. */
+#App[data-ai-light-scheme='paper'] .sidebar,
+#App[data-ai-light-scheme='paper'] .mc-nav-rail {
+  background: var(--theme-surface) !important;
+}
 .sidebar[data-ai-theme='light'] .sidebar-system-status {
   background: #f0f6ff !important;
   color: var(--theme-text-secondary) !important;
@@ -37717,6 +37804,10 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   font-weight: 600;
   line-height: 1;
 }
+[data-ai-light-scheme='paper'] .mc-workbench-status-line__avatar {
+  background: var(--theme-primary);
+  color: var(--theme-on-primary);
+}
 .mc-workbench-status-line[data-online='false'] .mc-workbench-status-line__avatar {
   background: var(--theme-surface-muted, #e8eef6);
   color: var(--theme-text-muted, #8a97a5);
@@ -38983,6 +39074,11 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   box-shadow: inset 0 0 0 1px rgba(23, 105, 232, .1) !important;
   color: var(--mc-accent, #2e75cb) !important;
 }
+[data-ai-light-scheme='paper'] .sidebar:has([data-ai-view='execution']) [data-reference-nav='tasks'] {
+  background: rgba(0, 0, 0, .06) !important;
+  border-color: rgba(0, 0, 0, .10) !important;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06) !important;
+}
 .sidebar:has([data-ai-view='execution']) [data-reference-nav='tasks'] .sidebar-icon { color: var(--mc-accent, #2e75cb) !important; }
 
 /* Conversation cards use the same avatar rhythm as the execution reference. */
@@ -39800,6 +39896,44 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 #App[data-ai-theme='dark'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send > span {
   border-color: var(--mc-btn-primary-ink) !important;
+  border-top-color: transparent !important;
+}
+/* Paper White keeps the reference's solid near-black send button on both
+   surfaces that own a send: the welcome composer (the reference's disc) and
+   the Bubao workbench composer. The workbench host opens by default and
+   covers the assistant panel, so both must read the same. White mark/spinner
+   on the ink fill; hover stays solid (fill and border match so the white
+   canvas cannot show as a 1px ring); the empty disabled state keeps the fill.
+   Explicit light schemes and dark mode keep the shared pale accent chip. */
+#App[data-ai-light-scheme='paper'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send,
+#App[data-ai-light-scheme='paper'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:hover,
+#App[data-ai-light-scheme='paper'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:disabled,
+#App[data-ai-light-scheme='paper'] .bubao-composer__send,
+#App[data-ai-light-scheme='paper'] .bubao-composer__send:hover,
+#App[data-ai-light-scheme='paper'] .bubao-composer__send:disabled {
+  background: var(--theme-primary) !important;
+  border-color: var(--theme-primary) !important;
+  color: var(--theme-on-primary) !important;
+  opacity: 1 !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .18) !important;
+}
+#App[data-ai-light-scheme='paper'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:hover:not(:disabled),
+#App[data-ai-light-scheme='paper'] .bubao-composer__send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--theme-primary) 86%, #ffffff) !important;
+  border-color: color-mix(in srgb, var(--theme-primary) 86%, #ffffff) !important;
+}
+#App[data-ai-light-scheme='paper'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send:active:not(:disabled),
+#App[data-ai-light-scheme='paper'] .bubao-composer__send:active:not(:disabled) {
+  background: var(--theme-primary) !important;
+  border-color: var(--theme-primary) !important;
+}
+#App[data-ai-light-scheme='paper'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send svg,
+#App[data-ai-light-scheme='paper'] .bubao-composer__send svg {
+  color: var(--theme-on-primary) !important;
+}
+#App[data-ai-light-scheme='paper'] [data-testid='ai-panel-root'][data-ai-view='welcome'] .ai-composer button.ai-composer-send > span,
+#App[data-ai-light-scheme='paper'] .bubao-composer__send .bubao-send-spinner {
+  border-color: var(--theme-on-primary) !important;
   border-top-color: transparent !important;
 }
 
@@ -49962,16 +50096,31 @@ textarea.file-companion-queue-edit-input:focus-visible {
   background: var(--mc-accent) !important;
 }
 
-/* Light-only. Titles and interface text use the AI assistant title ink:
-   darker than the left rail, not near-black. --mc-text-anchor is the scheme's
-   original secondary, so the mix does not follow --theme-text-secondary.
-   Secondary sits between that ink and the scheme muted color. Muted is left
-   on the scheme: the rail gray is under 4.5:1 on the light-blue sidebar. */
+/* Light-only. Titles and interface text use the AI assistant title ink.
+   --mc-text-anchor is the scheme's original primary/secondary, so the mix
+   does not follow --theme-text-secondary. A scheme may instead ship its own
+   ink through --mc-chrome-ink-override (Paper White paints near-black);
+   otherwise the shared mix keeps the ink darker than the left rail without
+   going pure black. Secondary sits between that ink and the scheme muted
+   color. Muted is left on the scheme: the rail gray is under 4.5:1 on the
+   light-blue sidebar.
+   The mix seed is the legacy Fluent muted (#5b6b80) frozen as a literal, NOT
+   var(--office-muted) / var(--theme-text-muted): :root resolves those at the
+   document root, so every explicit scheme would silently follow whatever
+   scheme is the default — it drifted to Paper White's #6b6b6b when Paper
+   White became the default and shifted Fluent's ink. Explicit schemes keep
+   the ink they shipped with; per-scheme ink goes through the override. */
 [data-ai-light-scheme]:not([data-ai-theme='dark']) {
-  --mc-chrome-ink: color-mix(in srgb, var(--office-muted, #6b7285) 38%, var(--mc-text-anchor, #46586f));
+  --mc-chrome-ink: var(--mc-chrome-ink-override, color-mix(in srgb, #5b6b80 38%, var(--mc-text-anchor, #46586f)));
   --theme-text-primary: var(--mc-chrome-ink);
   --office-ink: var(--mc-chrome-ink);
   --theme-text-secondary: color-mix(in srgb, var(--mc-chrome-ink) 55%, var(--theme-text-muted));
+  /* :root binds --office-muted to --theme-text-muted at the document root,
+     where the scheme blocks never apply, so an explicit scheme inherited the
+     DEFAULT scheme's muted (Fluent's #5b6b80 until Paper White shipped, then
+     Paper White's #6b6b6b). Rebind on the scheme root so each scheme's office
+     chrome muted follows its own --theme-text-muted again. */
+  --office-muted: var(--theme-text-muted);
 }
 
 /* ===== 新任务配置条（src/components/ai/task-config）=====

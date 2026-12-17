@@ -165,7 +165,20 @@ function commentSwallowIssues(css, name) {
 // +4 comes from splitting the ≤560px shared selector group so .mc-nav-rail
 // keeps its literal 64px while the shell trio is var-ized (3 new declarations
 // in the split-off rule + the moved group comment line).
-const IMPORTANT_BASELINE = 1602
+// 1602 -> 1606 (2026-12-17): Paper White default light scheme. The scheme-scoped
+// overrides (welcome send disc, execution tasks active pill, white rail against
+// the 7% accent bridge wash) must beat the existing !important composer/nav/
+// surface rules, so they carry !important themselves; the measured assembled
+// App.css count is now 1606.
+// 1606 -> 1618 (2026-12-17): Paper White also paints the Bubao workbench
+// composer send button (the host opens by default and covers the assistant
+// panel, so its send is the first one users see): 12 !important declarations
+// for the near-black fill, white mark/spinner, hover border, active and
+// disabled state. Measured assembled App.css count was 1618.
+// 1618 -> 1607 (2026-12-17 review): the welcome-send and Bubao-send Paper
+// White rules were merged into shared selector lists (11 duplicate
+// declarations removed, same rendered result). Measured count is now 1607.
+const IMPORTANT_BASELINE = 1607
 // 3425 -> 3430 (2026-12-09): bubao workbench/board WIP added 5 inline style
 // attributes (the count only ratchets up, so this pins the measured value);
 // owner to move those inline styles into CSS classes, after which the baseline

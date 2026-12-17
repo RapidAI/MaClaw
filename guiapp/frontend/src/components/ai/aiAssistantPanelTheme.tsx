@@ -1,5 +1,5 @@
 import React from "react";
-import { fluentLightScheme } from "./assistantLightSchemes";
+import { paperLightScheme } from "./assistantLightSchemes";
 import { onyxDarkScheme } from "./assistantDarkSchemes";
 import { Z } from "../ui/zIndex";
 
@@ -53,8 +53,10 @@ export interface Theme {
     isDark?: boolean;
 }
 
-export const lightTheme: Theme = fluentLightScheme.assistantTheme;
-export const overlayTheme: Theme = fluentLightScheme.assistantTheme;
+// Default light runtime fallback, derived from the Paper White scheme (the
+// default light scheme) so the fallback follows the shipped default.
+export const lightTheme: Theme = paperLightScheme.assistantTheme;
+export const overlayTheme: Theme = paperLightScheme.assistantTheme;
 
 
 /**

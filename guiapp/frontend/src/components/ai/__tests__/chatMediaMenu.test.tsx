@@ -34,6 +34,24 @@ describe("chat image context menu", () => {
         await waitFor(() => expect(CopyChatMediaToClipboard).toHaveBeenCalledWith("image", PNG));
     });
 
+    it("mirrors the shell theme attributes onto the body portal", () => {
+        const app = document.createElement("div");
+        app.id = "App";
+        app.dataset.aiTheme = "dark";
+        app.dataset.aiDarkScheme = "onyx";
+        document.body.appendChild(app);
+        try {
+            render(<MarkdownImagePreview src={PNG} alt="roofline" />);
+            fireEvent.contextMenu(screen.getByTestId("markdown-image-preview"));
+            const menu = screen.getByTestId("chat-media-context-menu");
+            expect(menu.getAttribute("data-portal-theme")).toBe("true");
+            expect(menu.getAttribute("data-ai-theme")).toBe("dark");
+            expect(menu.getAttribute("data-ai-dark-scheme")).toBe("onyx");
+        } finally {
+            app.remove();
+        }
+    });
+
     it("closes the menu on Escape without opening the zoomed image", () => {
         render(<MarkdownImagePreview src={PNG} alt="roofline" />);
         fireEvent.contextMenu(screen.getByTestId("markdown-image-preview"));
