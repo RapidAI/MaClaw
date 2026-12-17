@@ -1,9 +1,30 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { capPersistedProjectMessage, collapseDuplicatePendingUnfinishedSlots, latestAssistantTurnIncomplete, latestPendingUnfinishedStatus, loadProjectTabMsgIds, mergeChatMessages, mergeProjectRoundHistory, messageHasPendingUnfinishedSlot, PERSISTED_PROJECT_HISTORIES_BUDGET_CHARS, PERSISTED_PROJECT_TIMELINE_MAX_CHARS, PROJECT_TAB_MSG_IDS_KEY, projectHistorySubstantiveDelta, trimProjectTabHistoriesToBudget } from '../aiAssistantProjectTabState';
+import { capPersistedProjectMessage, collapseDuplicatePendingUnfinishedSlots, latestAssistantTurnIncomplete, latestPendingUnfinishedStatus, loadProjectTabMsgIds, mergeChatMessages, mergeProjectRoundHistory, messageHasPendingUnfinishedSlot, PERSISTED_PROJECT_HISTORIES_BUDGET_CHARS, PERSISTED_PROJECT_TIMELINE_MAX_CHARS, PROJECT_TAB_MSG_IDS_KEY, projectHistoryIndexOfMessage, projectHistorySubstantiveDelta, projectLiveTailDelta, sameProjectLiveMessages, trimProjectTabHistoriesToBudget } from '../aiAssistantProjectTabState';
 
 describe('aiAssistantProjectTabState', () => {
     beforeEach(() => {
         localStorage.clear();
+    });
+
+    it('detects token-only live tail updates and rejects structural tail changes', () => {
+        const earlier = { id: 'a', role: 'assistant' as const, content: 'done', timestamp: 1 };
+        const tailBefore = { id: 'b', role: 'assistant' as const, content: 'he', reasoning: 'think', timestamp: 2 };
+        const tailAfter = { ...tailBefore, content: 'hello', reasoning: 'thinking more' };
+        const liveBefore = [earlier, tailBefore];
+        const liveAfter = [earlier, tailAfter];
+
+        expect(sameProjectLiveMessages(liveBefore, liveBefore)).toBe(true);
+        expect(sameProjectLiveMessages(liveBefore, liveAfter)).toBe(false);
+        const tail = projectLiveTailDelta(liveBefore, liveAfter);
+        expect(tail?.index).toBe(1);
+        expect(tail?.previous).toBe(tailBefore);
+        expect(tail?.next).toBe(tailAfter);
+        // Length changes, mid-list edits, and structural tail edits fall back.
+        expect(projectLiveTailDelta(liveBefore, [earlier, tailAfter, { id: 'c', role: 'assistant' as const, content: 'next', timestamp: 3 }])).toBeNull();
+        expect(projectLiveTailDelta(liveBefore, [{ ...earlier, content: 'changed' }, tailAfter])).toBeNull();
+        expect(projectLiveTailDelta(liveBefore, [earlier, { ...tailAfter, fields: [{ label: 'Turn', value: 'reasoning' }] }])).toBeNull();
+        expect(projectLiveTailDelta(liveBefore, [earlier, { ...tailAfter, id: 'other' }])).toBeNull();
+        expect(projectHistoryIndexOfMessage([earlier, tailAfter], 'b')).toBe(1);
     });
 
     it('reads the latest assistant outcome and skips a later system card', () => {
