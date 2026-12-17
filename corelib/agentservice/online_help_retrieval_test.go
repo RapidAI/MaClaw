@@ -171,6 +171,32 @@ func TestOnlineHelpDocsIndexSplitsALongLineAndSkipsAHugeFile(t *testing.T) {
 	}
 }
 
+func TestOnlineHelpDocsSearchKeepsWordsAcrossALineCut(t *testing.T) {
+	root := t.TempDir()
+	docs := filepath.Join(root, "help-docs")
+	if err := os.MkdirAll(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The first line fills the passage. The next line is kept with it, and
+	// the last word is on the line after that. A hard cut between those lines
+	// leaves no passage that contains every word.
+	page := "# 声音\n" + strings.Repeat("甲", onlineHelpDocChunkRunes) + "\n关闭开机\n声音在设置里。\n"
+	if err := os.WriteFile(filepath.Join(docs, "boot.md"), []byte(page), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(root, OnlineHelpDocsIndexName)
+	if err := BuildOnlineHelpDocsIndex(docs, index); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := SearchOnlineHelpDocs(index, "怎么关闭开机声音", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || !strings.Contains(hits[0].Body, "关闭") || !strings.Contains(hits[0].Body, "声音") {
+		t.Fatalf("cut hit = %+v", hits)
+	}
+}
+
 func TestOnlineHelpDocsSearchKeepsOnePassagePerSection(t *testing.T) {
 	root := t.TempDir()
 	docs := filepath.Join(root, "help-docs")

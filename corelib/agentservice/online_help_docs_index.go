@@ -232,9 +232,6 @@ func onlineHelpDocChunks(text string) []onlineHelpDocChunk {
 			body.WriteByte('\n')
 		}
 		body.WriteString(line)
-		if utf8.RuneCountInString(body.String()) > onlineHelpDocChunkRunes {
-			flush()
-		}
 	}
 	flush()
 	return onlineHelpSplitDocChunks(chunks)
