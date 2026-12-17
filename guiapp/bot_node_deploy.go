@@ -1006,7 +1006,7 @@ func botNodePrompt(rec BotNodeRecord, password string, privilege desktopNodePriv
 		b.WriteString("NODE_ACCESS=private\n")
 	}
 	fmt.Fprintf(&b, "ENROLL_CODE=%s\n", code)
-	b.WriteString("\n按文档第 5 节里 NODE_ACCESS 对应的那一支整文件换掉 desktopd.env，保留 DESKTOPD_TOKEN，不要在旧行后面追加。private 不要写 DESKTOPD_PUBLIC_URL 或 DESKTOPD_ADVERTISE_HOST。public 不要写 DESKTOPD_INTRANET。两种都要写上 DESKTOPD_HUB_LINK=off。这一行没写时 desktopd 仍会自己连 Hub，注册只走 botnode。\n")
+	b.WriteString("\n按文档第二部分「Bot 节点」第 5 节里 NODE_ACCESS 对应的那一支整文件换掉 desktopd.env，保留 DESKTOPD_TOKEN，不要在旧行后面追加。private 不要写 DESKTOPD_PUBLIC_URL 或 DESKTOPD_ADVERTISE_HOST。public 不要写 DESKTOPD_INTRANET。两种都要写上 DESKTOPD_HUB_LINK=off。这一行没写时 desktopd 仍会自己连 Hub，注册只走 botnode。\n")
 	b.WriteString("注册方式：botnode 用 ENROLL_CODE 向 HUB_URL 这台 Hub 换长期密钥，节点进入发码的那个租户。成功的标志是 /var/lib/maclaw/botnode.json 里有 node_id，并且 hub_url 指向 HUB_URL 这台 Hub。默认端口不同仍是这一台。不要自己调用发码接口。\n")
 	b.WriteString("desktopd 的健康检查还没返回 \"ok\":true 之前，不要写 BOTNODE_ENROLL_CODE，也不要启动 maclaw-botnode。码过期、输错或已经用过就停下来，最后一行写失败原因，不要用旧码反复重试。\n")
 	b.WriteString("状态文件里已经有 node_id 时不要删文件。注册成功后删掉环境里的 BOTNODE_ENROLL_CODE，再重启 botnode。\n")
@@ -1016,7 +1016,7 @@ func botNodePrompt(rec BotNodeRecord, password string, privilege desktopNodePriv
 		if version := strings.TrimSpace(rec.SrvVersion); version != "" {
 			b.WriteString("（" + version + "）")
 		}
-		b.WriteString("，**不要编译、不要安装、不要覆盖它，也不要改写 /etc/maclaw/maclawsrv.env 里的 MACLAW_ADMIN_SECRET 和 MACLAW_TOKEN_SECRET**。第 4 节只编译 desktopd 和 botnode；第 7 节只做核对：env 里必须有 MACLAW_ADMIN_SECRET 和 MACLAW_TOKEN_SECRET，缺了就停下来报失败，不要自己生成新的（那会把 Hub 已经认过的身份换掉）；第 8 节照做，它会把现有的 MACLAW_ADMIN_SECRET 写进 BOTNODE_SRV_ADMIN；第 9 节确认 maclaw-srv 的单元在、已 enable、必要时重启。不要把 BOTNODE_SRV_ADDR 写成 off。\n")
+		b.WriteString("，**不要编译、不要安装、不要覆盖它，也不要改写 /etc/maclaw/maclawsrv.env 里的 MACLAW_ADMIN_SECRET 和 MACLAW_TOKEN_SECRET**。第二部分第 4 节只编译 desktopd 和 botnode；第 7 节只做核对：env 里必须有 MACLAW_ADMIN_SECRET 和 MACLAW_TOKEN_SECRET，缺了就停下来报失败，不要自己生成新的（那会把 Hub 已经认过的身份换掉）；第 8 节照做，它会把现有的 MACLAW_ADMIN_SECRET 写进 BOTNODE_SRV_ADMIN；第 9 节确认 maclaw-srv 的单元在、已 enable、必要时重启。不要把 BOTNODE_SRV_ADDR 写成 off。\n")
 	case botNodeSrvSourceNone:
 		b.WriteString("这次 WITH_SRV=0：跳过第 7 节和第 9 节，BOTNODE_SRV_ADDR=off。\n")
 	default:

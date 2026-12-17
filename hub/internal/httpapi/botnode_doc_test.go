@@ -50,6 +50,9 @@ func TestBotnodeDocIsTheRunbook(t *testing.T) {
 		"binder_linux",
 		"nofail",
 		"x-systemd.before=docker.service",
+		"DESKTOPD_USER_ISOLATION=on",
+		"用户间微隔离（desktopd 自动维护）",
+		"isolation.phase",
 	} {
 		if !strings.Contains(body, phrase) {
 			t.Fatalf("runbook missing %q", phrase)
@@ -67,11 +70,14 @@ func TestBotnodeDocIsTheRunbook(t *testing.T) {
 	if !strings.Contains(priv, "DESKTOPD_INTRANET=1") {
 		t.Fatal("private section missing the intranet flag")
 	}
+	if !strings.Contains(priv, "DESKTOPD_USER_ISOLATION=on") {
+		t.Fatal("private section missing the isolation flag")
+	}
 	if strings.Contains(priv, "DESKTOPD_ADVERTISE_HOST=") || strings.Contains(priv, "DESKTOPD_PUBLIC_URL=") {
 		t.Fatal("a private desktop must not publish a public address")
 	}
 	pub := sliceBetween(body, "### 公网节点", "## 6.")
-	for _, phrase := range []string{"DESKTOPD_PUBLIC_URL=", "DESKTOPD_ADVERTISE_HOST=", "NODE_ACCESS=public"} {
+	for _, phrase := range []string{"DESKTOPD_PUBLIC_URL=", "DESKTOPD_ADVERTISE_HOST=", "NODE_ACCESS=public", "DESKTOPD_USER_ISOLATION=on"} {
 		if !strings.Contains(pub, phrase) {
 			t.Fatalf("public section missing %q", phrase)
 		}
@@ -95,13 +101,28 @@ func sliceBetween(body, start, end string) string {
 }
 
 func TestSelfDesktopdDocIsTheInstallRunbook(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/docs/self-desktopd", nil)
+	mux := http.NewServeMux()
+	registerPublicDocs(mux)
+	for _, path := range []string{"/docs/self-desktopd", "/docs/self-desktopd.md"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusMovedPermanently {
+			t.Fatalf("%s status %d", path, rec.Code)
+		}
+		if got := rec.Header().Get("Location"); got != "/docs/botnode" {
+			t.Fatalf("%s location %q", path, got)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/docs/botnode", nil)
 	rec := httptest.NewRecorder()
-	serveSelfDesktopdDoc(rec, req)
+	serveBotnodeDoc(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d", rec.Code)
 	}
-	body := rec.Body.String()
+	body := sliceBetween(rec.Body.String(), "# 第一部分：自装内网桌面", "# 第二部分：")
+	if body == "" {
+		t.Fatal("merged runbook is missing the self-desktopd part")
+	}
 	for _, phrase := range []string{
 		"只安装 desktopd",
 		"一并安装 desktopd 和 MaClawSrv",
@@ -128,6 +149,9 @@ func TestSelfDesktopdDocIsTheInstallRunbook(t *testing.T) {
 		"theme/",
 		"GOTOOLCHAIN=local",
 		"GOSUMDB=sum.golang.google.cn",
+		"DESKTOPD_USER_ISOLATION=on",
+		"用户间微隔离（调用方要求或机器多人共用时）",
+		"isolation.phase",
 	} {
 		if !strings.Contains(body, phrase) {
 			t.Fatalf("runbook missing %q", phrase)

@@ -43,18 +43,13 @@ var publicDocs = []hubPublicDoc{
 	},
 	{
 		Path:    "/docs/botnode",
-		Summary: "用注册码把 bot 节点注册到指定 Hub 的租户。私有走内网隧道，公网另填对外地址。可选同时安装 MaClawSrv；要跑安卓 bot 的节点另配内核 binderfs。",
+		Summary: "节点与桌面服务的安装运行手册。Bot 节点用注册码注册到指定 Hub 的租户，私有走内网隧道，公网另填对外地址，可选同时安装 MaClawSrv，安卓 bot 另配内核 binderfs。第一部分自装内网桌面由桌面客户端发起（原 /docs/self-desktopd，已合并到本页），只装 desktopd 或连 MaClawSrv 一起装，不安装 botnode。",
 		Body:    botnodeDoc,
 	},
 	{
 		Path:    "/docs/maclawsrv_only",
 		Summary: "安装 MaClawSrv 和到 Hub 的隧道，让云端任务跑在这台机器上。不安装桌面。",
 		Body:    maclawsrvOnlyDoc,
-	},
-	{
-		Path:    "/docs/self-desktopd",
-		Summary: "由桌面客户端发起。只装 desktopd，或连 MaClawSrv 一起装。不安装 botnode。",
-		Body:    selfDesktopdDoc,
 	},
 	{
 		Path:    pluginSpecDocPath,
@@ -201,6 +196,7 @@ func registerPublicDocs(mux *http.ServeMux) {
 		registerPlainDoc(mux, doc.Path, doc.Body)
 	}
 	registerPluginSpec(mux)
+	registerLegacySelfDesktopdDoc(mux)
 	mux.HandleFunc("GET /docs/{$}", serveDocsIndex)
 	mux.HandleFunc("GET /docs", serveDocsIndex)
 }

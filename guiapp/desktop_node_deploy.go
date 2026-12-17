@@ -3055,7 +3055,7 @@ func desktopNodeDocURL(hub string) string {
 	if hub == "" {
 		return ""
 	}
-	return hub + "/docs/self-desktopd"
+	return hub + "/docs/botnode"
 }
 
 func desktopNodeDeployPrompt(rec DesktopNodeRecord, password string, privilege desktopNodePrivilege) string {
@@ -3069,9 +3069,9 @@ func desktopNodeDeployPrompt(rec DesktopNodeRecord, password string, privilege d
 	fmt.Fprintf(&b, "安装文档：%s\n", desktopNodeDocURL(hub))
 	b.WriteString("文档里的 HUB_URL 用上面这个 Hub 地址，不要用文档里的示例域名。\n\n")
 	if rec.WithSrv {
-		b.WriteString("这次一并安装 desktopd 和 MaClawSrv。按文档第 2 节和第 3 节做。不要创建 .env，不要生成密钥，不要启动 MaClawSrv。\n")
+		b.WriteString("这次一并安装 desktopd 和 MaClawSrv。按文档第一部分「自装内网桌面」第 2 节和第 3 节做。不要创建 .env，不要生成密钥，不要启动 MaClawSrv。\n")
 	} else {
-		b.WriteString("这次只安装 desktopd。按文档第 2 节做到健康检查为止。不要安装 MaClawSrv，也不要安装 botnode。\n")
+		b.WriteString("这次只安装 desktopd。按文档第一部分「自装内网桌面」第 2 节做到健康检查为止。不要安装 MaClawSrv，也不要安装 botnode。\n")
 	}
 	b.WriteString("不要在回复里复述密码、令牌和密钥。\n\n")
 	b.WriteString("完成后最后一行输出 `DESKTOPD_DEPLOY: OK`；失败则输出 `DESKTOPD_DEPLOY: FAILED <原因>`。")
@@ -3295,7 +3295,7 @@ func desktopNodeUpgradePrompt(rec DesktopNodeRecord, password string, privilege 
 	hub := strings.TrimRight(strings.TrimSpace(rec.HubURL), "/")
 	fmt.Fprintf(&b, "当前登录的 Hub：%s\n", hub)
 	fmt.Fprintf(&b, "安装文档：%s\n", desktopNodeDocURL(hub))
-	b.WriteString("文档里的 HUB_URL 用上面这个 Hub 地址，不要用文档里的示例域名。更新步骤按文档第 4 节。\n\n")
+	b.WriteString("文档里的 HUB_URL 用上面这个 Hub 地址，不要用文档里的示例域名。更新步骤按文档第一部分「自装内网桌面」第 4 节。\n\n")
 	if rec.WithSrv {
 		b.WriteString("这次一并更新 desktopd 和 MaClawSrv。两边都换成最新二进制。不要改 .env，不要重新生成密钥。\n")
 	} else {

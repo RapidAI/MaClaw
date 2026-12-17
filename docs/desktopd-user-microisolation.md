@@ -713,7 +713,7 @@ Firecracker / Kata / gVisor、按 bot 拆 Linux 容器、门禁改绑回环、`n
 
 ## Open Questions
 
-1. **现网 `.env` 里的 `DESKTOPD_PUBLISH_BIND` 是不是已经是回环。** 仓库样例（`hub/internal/httpapi/self_desktopd.md`、`botnode.md`）写的是 `127.0.0.1`。若生产有局域网绑定，打开隔离会被拒绝启动。需要操作者确认，而不是代码去猜。
+1. **现网 `.env` 里的 `DESKTOPD_PUBLISH_BIND` 是不是已经是回环。** 仓库样例（`hub/internal/httpapi/botnode.md`）写的是 `127.0.0.1`。若生产有局域网绑定，打开隔离会被拒绝启动。需要操作者确认，而不是代码去猜。
 2. **4.15 上这只 dockerd 的默认 seccomp 是否拒绝 `unshare(CLONE_NEWUSER)`。** 第 3 段窗口里先测。本文不把它写成已经测过。
 3. **确认唯一的 `dockremap` 段盖住容器 uid 0..65535。** 不要按 MaClaw 用户各分一段，守护进程不会查。第 3 段之前看 `/etc/subuid` 里这一段，不够就扩大这一个基址，而不是按账号加行。
 4. **iptables 后端。** 18.04 上常见的是 legacy，也有装了 nft 替代的。实施时探测，不在文档里写死。探测失败的姿态已经定为进程退出。IPv6 要单独看到 `FORWARD` 跳进 `DOCKER-USER`，不能从 IPv4 后端的名字推断包路径。

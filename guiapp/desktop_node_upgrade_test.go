@@ -16,7 +16,7 @@ func TestDesktopNodeUpgradePromptRebuildsLatestAndKeepsToken(t *testing.T) {
 		DeployDir: "/data/soft/maclaw_desktopd", DesktopdPort: 18081,
 	}
 	stamp := "abc123stamp"
-	doc := "https://hub.example.test/docs/self-desktopd"
+	doc := "https://hub.example.test/docs/botnode"
 	prompt := desktopNodeUpgradePrompt(rec, "secret-password", desktopNodePrivilege{sudo: true}, stamp)
 
 	for _, want := range []string{
@@ -27,7 +27,7 @@ func TestDesktopNodeUpgradePromptRebuildsLatestAndKeepsToken(t *testing.T) {
 		"同一条密码",
 		"要更新的组件：desktopd",
 		doc,
-		"更新步骤按文档第 4 节",
+		"更新步骤按文档第一部分「自装内网桌面」第 4 节",
 		"不要改 .env",
 		"DESKTOPD_TOKEN",
 		"rm -f /data/soft/maclaw_desktopd/.upgrade-stamp",
@@ -46,7 +46,7 @@ func TestDesktopNodeUpgradePromptRebuildsLatestAndKeepsToken(t *testing.T) {
 	}
 	deploy := desktopNodeDeployPrompt(rec, "secret-password", desktopNodePrivilege{sudo: true})
 	if !strings.Contains(deploy, doc) || !strings.Contains(deploy, "要安装的组件：desktopd") || strings.Contains(deploy, "要安装的组件：desktopd 和 MaClawSrv") || !strings.Contains(deploy, "密码：secret-password") {
-		t.Fatal("deploy prompt must point at the self-desktopd runbook and name the desktop-only choice")
+		t.Fatal("deploy prompt must point at the merged runbook and name the desktop-only choice")
 	}
 	if strings.Contains(deploy, "DESKTOPD_ADVERTISE_HOST="+rec.Host) || strings.Contains(deploy, "hub.mypapers.top") {
 		t.Fatal("deploy prompt must stay on the logged-in hub and must not advertise this machine")
