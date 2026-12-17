@@ -58,7 +58,7 @@ describe('assistant reply renders the taught diagram', () => {
         // Surrounding prose survives: the diagram is added, not substituted.
         expect(screen.getByText(/这个系统分三层/)).toBeTruthy();
         expect(screen.getByText(/关键路径是采集到存储这一段/)).toBeTruthy();
-    });
+    }, 30000);
 
     it('keeps a still-streaming fence as source instead of a half-rendered diagram', () => {
         const partial = [

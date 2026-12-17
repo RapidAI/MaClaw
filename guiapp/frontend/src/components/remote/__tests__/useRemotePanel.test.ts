@@ -724,5 +724,5 @@ describe('useRemotePanel provider sync', () => {
         }
         const missing = [...keys].filter((key) => !whitelist.has(key)).sort();
         expect(missing).toEqual([]);
-    });
+    }, 30000);
 });

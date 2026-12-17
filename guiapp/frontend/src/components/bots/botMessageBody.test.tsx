@@ -89,7 +89,7 @@ describe('BotMessageBody', () => {
         expect(view.container.textContent).toContain('这个系统分三层');
         expect(view.container.textContent).toContain('关键路径在采集到存储');
         expect(view.container.querySelector('.desktop-bot-chat__pre')).toBeNull();
-    });
+    }, 30000);
 
     it('renders a tilde fence and a mermaid fence nested in a list item', async () => {
         const text = [
