@@ -384,9 +384,9 @@ async function testEditingANodeKeepsItsVirtualAddress() {
   assertEqual(dialog.classList.contains('show'), true, 'the edit dialog opens instead of the top form');
   assertIncludes(dialog.innerHTML, 'aria-modal="true"', 'the panel is announced as a modal');
   assertIncludes(dialog.dataset.title, 'lab', 'the dialog names the service');
-  // The top form stays the add form: an edit must not fill or scroll it.
-  assertEqual(harness.elements.desktopName.value, '', 'the add form keeps an empty name');
-  assertEqual(harness.elements.desktopUrl.value, '', 'the add form keeps an empty address');
+  // The section no longer carries a flat add form: adding opens the dialog.
+  assertEqual(harness.elements.desktopName, undefined, 'the section keeps no flat name field');
+  assertEqual(harness.elements.desktopUrl, undefined, 'the section keeps no flat address field');
   assertEqual(harness.elements.desktopServiceEditName.value, 'lab', 'the dialog name is prefilled');
   assertEqual(harness.elements.desktopServiceEditUrl.value, 'http://desktopd.n1.node.invalid', 'the dialog address is prefilled');
   assertEqual(harness.elements.desktopServiceEditMemory.value, '3g', 'the dialog resources are prefilled');
@@ -431,10 +431,11 @@ async function testEditingANodeKeepsItsVirtualAddress() {
   harness.fire(harness.elements.desktopServiceEditCancel, 'click');
   assertEqual(dialog.classList.contains('show'), false, 'cancel closes the dialog');
   assertEqual(harness.calls.length, before, 'cancel saves nothing');
-  harness.elements.desktopName.value = 'public';
-  harness.elements.desktopUrl.value = 'http://desktopd.abc.NODE.INVALID';
-  harness.elements.desktopToken.value = 'secret';
   harness.fire(harness.elements.desktopAdd, 'click');
+  harness.elements.desktopServiceEditName.value = 'public';
+  harness.elements.desktopServiceEditUrl.value = 'http://desktopd.abc.NODE.INVALID';
+  harness.elements.desktopServiceEditToken.value = 'secret';
+  harness.fire(harness.elements.desktopServiceEditSave, 'click');
   await flush();
   assertEqual(harness.calls.length, before, 'a new service cannot use a virtual host');
 }
@@ -1236,6 +1237,55 @@ async function testRunningRepairSaysSoOnTheButton() {
   assertIncludes(during, '\u4fee\u590d\u4e2d', 'the running repair says so');
   await flush();
 }
+async function testAddingAServiceRunsThroughTheDialog() {
+  console.log('  Test: adding a service opens the dialog and POSTs the form');
+  const harness = createHarness();
+  harness.mount();
+  await harness.load();
+  // The section is a list plus one button; the form lives in the dialog.
+  assertEqual(harness.elements.desktopName, undefined, 'the section keeps no flat add form');
+  harness.fire(harness.elements.desktopAdd, 'click');
+  const dialog = harness.elements.desktopServiceEditOverlay;
+  assert(!!dialog, 'the add dialog is created');
+  assertEqual(dialog.classList.contains('show'), true, 'the add dialog opens');
+  assertEqual(harness.elements.desktopServiceEditTitle.textContent, '\u6dfb\u52a0\u670d\u52a1', 'the dialog is titled as adding');
+  assertEqual(harness.elements.desktopServiceEditName.value, '', 'the name starts empty');
+  assertEqual(harness.elements.desktopServiceEditUrl.value, '', 'the address starts empty');
+  assertEqual(harness.elements.desktopServiceEditToken.value, '', 'the token starts empty');
+  assertEqual(harness.elements.desktopServiceEditImage.value, 'maclaw-gui:2', 'the image default is prefilled');
+  assertEqual(harness.elements.desktopServiceEditMemory.value, '3g', 'the memory default is prefilled');
+  assertEqual(harness.elements.desktopServiceEditCpus.value, '1.5', 'the cpu default is prefilled');
+  assertEqual(harness.elements.desktopServiceEditShm.value, '1g', 'the shared-memory default is prefilled');
+  assertEqual(harness.elements.desktopServiceEditNodeField.hidden, true, 'a new service is not asked to bind a node');
+  // A new service cannot keep a token: blank is refused, nothing is sent.
+  harness.elements.desktopServiceEditName.value = 'lab';
+  harness.elements.desktopServiceEditUrl.value = 'http://docker-host:18081';
+  harness.fire(harness.elements.desktopServiceEditSave, 'click');
+  await flush();
+  assert(!harness.calls.some(function (call) { return call.method === 'POST'; }), 'a blank token refuses the save');
+  assertEqual(dialog.classList.contains('show'), true, 'a refused save keeps the dialog open');
+  // Filling the token POSTs the service without a node binding.
+  harness.elements.desktopServiceEditToken.value = 'secret';
+  harness.fire(harness.elements.desktopServiceEditSave, 'click');
+  await flush();
+  const posts = harness.calls.filter(function (call) { return call.method === 'POST' && call.path === '/api/admin/desktop-services'; });
+  assertEqual(posts.length, 1, 'the dialog POSTs the new service');
+  const body = JSON.parse(posts[0].body);
+  assertEqual(body.name, 'lab', 'the name is sent');
+  assertEqual(body.base_url, 'http://docker-host:18081', 'the address is sent');
+  assertEqual(body.access_token, 'secret', 'the token is sent');
+  assertEqual(body.node_id, undefined, 'no node binding rides along');
+  assertEqual(body.image, 'maclaw-gui:2', 'the image default is sent');
+  assertEqual(dialog.classList.contains('show'), false, 'a saved add closes the dialog');
+  // A reopened dialog starts fresh.
+  harness.fire(harness.elements.desktopAdd, 'click');
+  assertEqual(harness.elements.desktopServiceEditName.value, '', 'a reopened add dialog starts with an empty name');
+  assertEqual(harness.elements.desktopServiceEditToken.value, '', 'a reopened add dialog asks for the token again');
+  harness.fire(harness.elements.desktopServiceEditCancel, 'click');
+  assertEqual(dialog.classList.contains('show'), false, 'cancel closes the dialog');
+  assertEqual(posts.length, 1, 'cancel sends nothing');
+}
+
 async function testNodeSettingsReportsNodeIsolationState() {
   console.log('  Test: the node dialog reports the node user-isolation state read-only');
   const harness = createHarness({
@@ -1276,6 +1326,7 @@ async function testNodeSettingsReportsNodeIsolationState() {
 Promise.resolve()
   .then(testRelayHintShowsWhenTheDesktopIsOnAnotherNode)
   .then(testEditingANodeKeepsItsVirtualAddress)
+  .then(testAddingAServiceRunsThroughTheDialog)
   .then(testServiceCardShowsPictureOriginAndStatus)
   .then(testCapabilityReportIsReadWhenTheTabOpens)
   .then(testCapabilityReportNamesTheDeviceKindsAndOffersTheRepair)

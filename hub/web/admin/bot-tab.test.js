@@ -123,17 +123,33 @@ function createHarness(options) {
       placeholder: '',
       checked: false,
       disabled: false,
+      hidden: false,
+      readOnly: false,
       textContent: '',
       parentElement: null,
       attrs: {},
       listeners: {},
       _html: '',
+      classList: {
+        _set: [],
+        add: function (name) { if (this._set.indexOf(name) === -1) this._set.push(name); },
+        remove: function (name) { const at = this._set.indexOf(name); if (at >= 0) this._set.splice(at, 1); },
+        contains: function (name) { return this._set.indexOf(name) !== -1; }
+      },
       setAttribute: function (name, value) { this.attrs[name] = String(value); },
       getAttribute: function (name) {
         return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
       },
+      removeAttribute: function (name) { delete this.attrs[name]; },
       addEventListener: function (type, fn) {
         (this.listeners[type] || (this.listeners[type] = [])).push(fn);
+      },
+      appendChild: function (child) {
+        this.childNodes = this.childNodes || [];
+        this.childNodes.push(child);
+        child.parentElement = this;
+        if (child.id) elements[child.id] = child;
+        return child;
       },
       querySelectorAll: function () { return []; },
       focus: function () {}
@@ -153,8 +169,12 @@ function createHarness(options) {
   const document = {
     readyState: 'complete',
     activeElement: null,
+    body: createElement('body'),
+    createElement: function (tag) { return createElement(tag); },
     getElementById: function (id) { return elements[id] || null; },
-    addEventListener: function () {}
+    querySelectorAll: function () { return []; },
+    addEventListener: function () {},
+    removeEventListener: function () {}
   };
 
   function api(url, request) {
@@ -707,15 +727,16 @@ async function testConnectionAndDockerUrls() {
       return call.method === 'PUT' || (call.method === 'POST' && call.path === '/api/admin/desktop-services');
     });
   }
-  harness.elements.desktopName.value = '';
+  // Adding a service happens in the dialog now: the add button opens it.
   harness.elements.desktopAdd.listeners.click[0]();
-  harness.elements.desktopName.value = 'dockerd';
-  harness.elements.desktopUrl.value = 'docker-host:18081';
-  harness.elements.desktopAdd.listeners.click[0]();
-  harness.elements.desktopName.value = 'lab';
-  harness.elements.desktopUrl.value = 'http://desktopd.abc.NODE.INVALID';
-  harness.elements.desktopToken.value = 'secret';
-  harness.elements.desktopAdd.listeners.click[0]();
+  harness.elements.desktopServiceEditSave.listeners.click[0]();
+  harness.elements.desktopServiceEditName.value = 'dockerd';
+  harness.elements.desktopServiceEditUrl.value = 'docker-host:18081';
+  harness.elements.desktopServiceEditSave.listeners.click[0]();
+  harness.elements.desktopServiceEditName.value = 'lab';
+  harness.elements.desktopServiceEditUrl.value = 'http://desktopd.abc.NODE.INVALID';
+  harness.elements.desktopServiceEditToken.value = 'secret';
+  harness.elements.desktopServiceEditSave.listeners.click[0]();
   assert(puts().length === 0, 'does not save an empty, non-http, or virtual node address');
   assert(harness.toasts.filter(function (toast) { return toast.kind === 'error'; }).length >= 3, 'explains why the save did not run');
   assert(!harness.calls.some(function (call) {
@@ -738,11 +759,12 @@ async function testDockerServiceGuards() {
     return call.path === '/api/admin/desktop-services/assignments';
   }), 'does not save a duplicate assignment');
   assert(harness.toasts.some(function (toast) { return toast.msg.indexOf('\u5df2\u7ecf\u5206\u914d') !== -1; }), 'explains the duplicate assignment');
-  harness.elements.desktopName.value = 'dockerd';
-  harness.elements.desktopUrl.value = 'http://docker-host:18081';
-  harness.elements.desktopToken.value = 'secret';
-  harness.elements.desktopMemory.value = 'lots';
   harness.elements.desktopAdd.listeners.click[0]();
+  harness.elements.desktopServiceEditName.value = 'dockerd';
+  harness.elements.desktopServiceEditUrl.value = 'http://docker-host:18081';
+  harness.elements.desktopServiceEditToken.value = 'secret';
+  harness.elements.desktopServiceEditMemory.value = 'lots';
+  harness.elements.desktopServiceEditSave.listeners.click[0]();
   assert(!harness.calls.some(function (call) {
     return call.method === 'POST' && call.path === '/api/admin/desktop-services';
   }), 'does not save a service with an invalid memory value');

@@ -403,14 +403,6 @@
       nodeDoc.href = global.location.origin + '/docs/botnode';
       nodeDoc.textContent = nodeDoc.href;
     }
-    setLabel('desktopNameLabel', t.name);
-    setLabel('desktopUrlLabel', t.url);
-    setLabel('desktopTokenLabel', t.token);
-    setLabel('desktopTokenHint', t.tokenHint);
-    setLabel('desktopImageLabel', t.image);
-    setLabel('desktopMemoryLabel', t.memory);
-    setLabel('desktopCpusLabel', t.cpus);
-    setLabel('desktopShmLabel', t.shm);
     setLabel('desktopAdd', t.add);
     applyServiceEditI18n();
     setLabel('desktopAssignTitle', t.assignments);
@@ -453,20 +445,9 @@
       + '<div id="desktopNodeList"></div></section>'
       + '<section class="item bot-section">'
       + '<div class="item-head">' + (global.botSecIcon ? global.botSecIcon('services') : '') + '<div><h3 class="item-title" id="desktopServersTitle"></h3><p class="item-meta" id="desktopHint"></p></div></div>'
-      // The top form only adds a service. Editing one opens the dialog below,
-      // so the page does not scroll away from the row the admin clicked.
-      + '<div class="bot-form">'
-      + '<div class="bot-field"><label id="desktopNameLabel" for="desktopName"></label><input id="desktopName" maxlength="80" autocomplete="off"></div>'
-      + '<div class="bot-field"><label id="desktopUrlLabel" for="desktopUrl"></label><input id="desktopUrl" placeholder="http://docker-host:18081" autocomplete="off" spellcheck="false"></div>'
-      + '<div class="bot-field bot-field-wide"><label id="desktopTokenLabel" for="desktopToken"></label><input id="desktopToken" type="password" autocomplete="new-password">'
-      + '<p class="bot-field-note" id="desktopTokenHint"></p></div>'
-      + '</div>'
-      + '<div class="bot-fields">'
-      + '<div><label id="desktopImageLabel" for="desktopImage"></label><input id="desktopImage" autocomplete="off"></div>'
-      + '<div><label id="desktopMemoryLabel" for="desktopMemory"></label><input id="desktopMemory" autocomplete="off"></div>'
-      + '<div><label id="desktopCpusLabel" for="desktopCpus"></label><input id="desktopCpus" autocomplete="off"></div>'
-      + '<div><label id="desktopShmLabel" for="desktopShm"></label><input id="desktopShm" autocomplete="off"></div>'
-      + '</div>'
+      // The section stays a list with one button: adding a service opens the
+      // dialog below (add mode), so the page does not carry a tall
+      // always-visible form.
       + '<div class="bot-actions"><button type="button" class="btn-primary" id="desktopAdd"></button></div>'
       + '<div id="desktopServerList"></div></section>'
       + '<section class="item bot-section">'
@@ -482,11 +463,7 @@
       + '<div class="item-head">' + (global.botSecIcon ? global.botSecIcon('run') : '') + '<div><h3 class="item-title" id="desktopRunTitle"></h3><p class="item-meta" id="desktopRunHint"></p></div></div>'
       + '<div class="bot-form"><div class="bot-field"><label id="desktopUserLabel" for="desktopUser"></label><select id="desktopUser"></select></div></div>'
       + '<div class="bot-actions"><button type="button" class="btn-secondary" id="desktopStart"></button><button type="button" class="btn-secondary" id="desktopStop"></button><button type="button" class="btn-secondary" id="desktopView"></button></div><p id="desktopRunStatus"></p></section>';
-    byID('desktopImage').value = defaults.image;
-    byID('desktopMemory').value = defaults.memory;
-    byID('desktopCpus').value = defaults.cpus;
-    byID('desktopShm').value = defaults.shm;
-    byID('desktopAdd').addEventListener('click', saveServer);
+    byID('desktopAdd').addEventListener('click', openServiceAdd);
     byID('desktopNodeCode').addEventListener('click', issueNodeCode);
     byID('desktopNodeList').addEventListener('click', onNodeListClick);
     byID('desktopAssign').addEventListener('click', addAssignment);
@@ -707,21 +684,8 @@
     syncDesktopActions();
   }
 
-  // clearForm resets the add form. The edit dialog owns its own fields and
-  // is closed by closeServiceEdit, so editing state never lives here.
-  function clearForm() {
-    var name = byID('desktopName');
-    var url = byID('desktopUrl');
-    var token = byID('desktopToken');
-    if (name) name.value = '';
-    if (url) url.value = '';
-    if (token) token.value = '';
-    if (byID('desktopImage')) byID('desktopImage').value = defaults.image;
-    if (byID('desktopMemory')) byID('desktopMemory').value = defaults.memory;
-    if (byID('desktopCpus')) byID('desktopCpus').value = defaults.cpus;
-    if (byID('desktopShm')) byID('desktopShm').value = defaults.shm;
-    setLabel('desktopTokenHint', text().tokenHint);
-  }
+  // There is no page-level add form anymore: adding a service opens the
+  // dialog (openServiceAdd), which owns fresh fields of its own.
 
   // The edit dialog's own bookkeeping: page scroll saved while it is open
   // (null = not locked), and the element to hand focus back to on close.
@@ -785,17 +749,24 @@
     var overlay = byID('desktopServiceEditOverlay');
     if (!overlay) return;
     var t = text();
-    setLabel('desktopServiceEditTitle', overlay.dataset.title || t.edit);
+    // Add mode has no editingId: the dialog then speaks as adding. The
+    // token is required (a POST cannot keep a saved one) and the save
+    // button offers the add instead of an edit save.
+    var adding = !editingId;
+    // The add title has no per-service suffix, so it is recomputed on every
+    // render and follows a language switch; the edit title keeps the stored
+    // "edit + service name".
+    setLabel('desktopServiceEditTitle', adding ? t.add : (overlay.dataset.title || t.edit));
     setLabel('desktopServiceEditNameLabel', t.name);
     setLabel('desktopServiceEditUrlLabel', t.url);
     setLabel('desktopServiceEditNodeLabel', t.bindNode);
     setLabel('desktopServiceEditTokenLabel', t.token);
-    setLabel('desktopServiceEditTokenHint', t.tokenKeep);
+    setLabel('desktopServiceEditTokenHint', adding ? t.tokenHint : t.tokenKeep);
     setLabel('desktopServiceEditImageLabel', t.image);
     setLabel('desktopServiceEditMemoryLabel', t.memory);
     setLabel('desktopServiceEditCpusLabel', t.cpus);
     setLabel('desktopServiceEditShmLabel', t.shm);
-    setLabel('desktopServiceEditSave', t.saveEdit);
+    setLabel('desktopServiceEditSave', adding ? t.add : t.saveEdit);
     setLabel('desktopServiceEditCancel', t.cancel);
   }
 
@@ -837,6 +808,12 @@
     }
     var t = text();
     overlay.dataset.title = t.edit + ' \u00b7 ' + String(server.name || server.id || '');
+    showServiceDialog(overlay, name);
+  }
+
+  // The open tail the add and edit paths share: localize, show, lock the
+  // page scroll, hand focus to the name field, and wire Esc/Enter.
+  function showServiceDialog(overlay, name) {
     applyServiceEditI18n();
     overlay.classList.add('show');
     if (document.body && document.body.style && serviceEditScrollPrev === null) {
@@ -849,6 +826,31 @@
     }
     document.removeEventListener('keydown', serviceEditKeyHandler);
     document.addEventListener('keydown', serviceEditKeyHandler);
+  }
+
+  // openServiceAdd puts the same dialog in add mode: blank identity fields
+  // with the resource defaults, no node pick (a new service binds from its
+  // row afterwards), and a token the POST cannot omit.
+  function openServiceAdd() {
+    var overlay = ensureServiceEditModal();
+    var name = byID('desktopServiceEditName');
+    if (!name) return;
+    editingId = '';
+    editingServer = null;
+    nodeFreeBaseURL = '';
+    serviceEditFocusReturn = document.activeElement || null;
+    var nodeField = byID('desktopServiceEditNodeField');
+    if (nodeField) nodeField.hidden = true;
+    name.value = '';
+    byID('desktopServiceEditUrl').value = '';
+    byID('desktopServiceEditToken').value = '';
+    byID('desktopServiceEditImage').value = defaults.image;
+    byID('desktopServiceEditMemory').value = defaults.memory;
+    byID('desktopServiceEditCpus').value = defaults.cpus;
+    byID('desktopServiceEditShm').value = defaults.shm;
+    setUrlReadonly(false);
+    setLabel('desktopServiceEditNodeHint', '');
+    showServiceDialog(overlay, name);
   }
 
   function closeServiceEdit() {
@@ -1853,21 +1855,8 @@
     });
   }
 
-  // The fields the two forms read from: the top form adds a service, the
-  // dialog edits one. The save helpers take the fields so the validation
-  // stays shared.
-  function addFields() {
-    return {
-      name: byID('desktopName'),
-      url: byID('desktopUrl'),
-      token: byID('desktopToken'),
-      image: byID('desktopImage'),
-      memory: byID('desktopMemory'),
-      cpus: byID('desktopCpus'),
-      shm: byID('desktopShm')
-    };
-  }
-
+  // The fields the dialog reads from: both add and edit mode. The save
+  // helper takes the fields so the validation stays shared.
   function editFields() {
     return {
       name: byID('desktopServiceEditName'),
@@ -1917,50 +1906,13 @@
     });
   }
 
-  // saveServer adds a service from the top form. Editing one happens in the
-  // dialog (saveServiceEdit), so this is always a fresh POST and always
-  // needs a token.
-  function saveServer() {
-    var panel = host();
-    if (panel && panel._saving) return;
-    var fields = addFields();
-    var body = formBody(fields);
-    if (!body.name || !body.base_url) {
-      showToast(text().needFields, 'error');
-      return;
-    }
-    if (!validFormBaseURL(fields, body)) {
-      showToast(text().badUrl, 'error');
-      return;
-    }
-    if (!validResources(body)) {
-      showToast(text().badResources, 'error');
-      return;
-    }
-    var token = fields.token.value;
-    if (!String(token).trim()) {
-      showToast(text().tokenHint, 'error');
-      return;
-    }
-    body.access_token = token;
-    if (panel) panel._saving = true;
-    var button = byID('desktopAdd');
-    if (button) button.disabled = true;
-    return api('/api/admin/desktop-services', { method: 'POST', body: JSON.stringify(body) }).then(function () {
-      clearForm();
-      showToast(text().saved, 'success');
-      return load().catch(function (err) { showToast(messageOf(err), 'error'); });
-    }).catch(function (err) { showToast(messageOf(err), 'error'); }).then(function () {
-      if (panel) panel._saving = false;
-      if (button) button.disabled = false;
-    });
-  }
-
-  // saveServiceEdit patches the service the dialog was opened for. The token
-  // only rides along when the admin typed one: blank keeps the saved one.
+  // saveServiceEdit saves the dialog. Edit mode patches the service the
+  // dialog was opened for, and the token only rides along when the admin
+  // typed one (blank keeps the saved one). Add mode POSTs a fresh service,
+  // so the token is required.
   function saveServiceEdit() {
+    var adding = !editingId;
     var id = editingId;
-    if (!id) return;
     var panel = host();
     if (panel && panel._savingEdit) return;
     var fields = editFields();
@@ -1978,11 +1930,22 @@
       return;
     }
     var token = fields.token.value;
-    if (token !== '') body.access_token = token;
+    if (adding) {
+      if (!String(token).trim()) {
+        showToast(text().tokenHint, 'error');
+        return;
+      }
+      body.access_token = token;
+    } else if (token !== '') {
+      body.access_token = token;
+    }
     if (panel) panel._savingEdit = true;
     var button = byID('desktopServiceEditSave');
     if (button) button.disabled = true;
-    return api('/api/admin/desktop-services/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(body) }).then(function () {
+    var request = adding
+      ? api('/api/admin/desktop-services', { method: 'POST', body: JSON.stringify(body) })
+      : api('/api/admin/desktop-services/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(body) });
+    return request.then(function () {
       closeServiceEdit();
       showToast(text().saved, 'success');
       return load().catch(function (err) { showToast(messageOf(err), 'error'); });
