@@ -65,6 +65,76 @@ func TestFileCompanionSplitQuizMarkdownSeparatesAnswers(t *testing.T) {
 	}
 }
 
+// The cover hero names the document (the old hero said only 「讲义」), and the
+// kind drops to the subtitle line, so a reader can tell which tutorial the
+// file belongs to without opening it.
+func TestFileCompanionTeachingCoverNamesTheDocument(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "comp1001j textbook.pdf")
+	items, variants := fileCompanionTeachingItems("handout", source, "## 本讲导读\n正文")
+	if len(items) != 1 || len(variants) != 1 || variants[0] != "" {
+		t.Fatalf("handout items = %+v variants = %v", items, variants)
+	}
+	if items[0].title != "comp1001j textbook" || items[0].subtitle != "讲义（自学版）" {
+		t.Fatalf("handout cover = %q / %q", items[0].title, items[0].subtitle)
+	}
+	items, variants = fileCompanionTeachingItems("quiz-midterm", source, "1. 题")
+	if len(items) != 2 || len(variants) != 2 {
+		t.Fatalf("quiz items = %+v variants = %v", items, variants)
+	}
+	if items[0].title != "comp1001j textbook" || items[0].subtitle != "期中测试题（学生卷）" {
+		t.Fatalf("student cover = %q / %q", items[0].title, items[0].subtitle)
+	}
+	if items[1].subtitle != "期中测试题（完整版）" {
+		t.Fatalf("full cover subtitle = %q", items[1].subtitle)
+	}
+	// The extension never reaches the cover, and the on-disk name keeps the stem.
+	if strings.Contains(items[0].title, ".pdf") {
+		t.Fatalf("cover title carries the extension: %q", items[0].title)
+	}
+	if name := fileCompanionTeachingVersionName(source, "handout", "", 0); !strings.Contains(name, "comp1001j textbook-讲义.pdf") {
+		t.Fatalf("file name = %q", name)
+	}
+}
+
+// The old cover was titled 讲义, so docgen's duplicate-heading strip absorbed
+// a leading "# 讲义". The cover now titles the document; a heading that only
+// repeats it must be dropped by the host instead of surfacing on page 2.
+func TestFileCompanionTeachingDropsHeadingThatRepeatsTheCover(t *testing.T) {
+	source := "comp1001j textbook"
+	cases := []struct {
+		name  string
+		kind  string
+		in    string
+		want  string
+		strip bool
+	}{
+		{"讲义", "handout", "# 讲义\n\n## 本讲导读\n正文", "## 本讲导读\n正文", true},
+		{"文档名讲义", "handout", "# comp1001j textbook 讲义\n\n## 本讲导读", "## 本讲导读", true},
+		{"大小写不同", "handout", "# Comp1001J Textbook 讲义\n\n## 本讲导读", "## 本讲导读", true},
+		{"自学版装饰", "handout", "# 讲义（自学版）\n\n## 本讲导读", "## 本讲导读", true},
+		{"裸文档名", "handout", "# comp1001j textbook\n\n## 本讲导读", "## 本讲导读", true},
+		{"章节标题保留", "handout", "# 第3章 群论\n\n## 本讲导读", "# 第3章 群论\n\n## 本讲导读", false},
+		{"二级标题不动", "handout", "## 本讲导读\n正文", "## 本讲导读\n正文", false},
+		{"学生卷装饰", "quiz-final", "# 期末测试题（学生卷）\n\n1. 题", "1. 题", true},
+		{"真试卷标题保留", "quiz-final", "# 数据结构期末试卷\n\n1. 题", "# 数据结构期末试卷\n\n1. 题", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := fileCompanionStripTeachingLabelHeading(tc.kind, source, tc.in)
+			if got != tc.want {
+				t.Fatalf("strip = %q, want %q", got, tc.want)
+			}
+			if got == tc.in && tc.strip {
+				t.Fatalf("heading survived: %q", got)
+			}
+		})
+	}
+	// The BOM a model sometimes prefixes must not hide the heading from the strip.
+	if got := fileCompanionStripTeachingLabelHeading("handout", source, "\ufeff# 讲义\n\n## 本讲导读"); got != "## 本讲导读" {
+		t.Fatalf("bom markdown = %q", got)
+	}
+}
+
 func TestFileCompanionTeachingPDFsProduceStudentAndAnswerFiles(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	dir := t.TempDir()

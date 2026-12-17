@@ -117,7 +117,7 @@ func fileCompanionTeachingVisibleText(kind, raw string) string {
 
 func fileCompanionTeachingPrompt(kind, name string) string {
 	label := fileCompanionResultLabel(kind)
-	return "你是文件伴读。只讨论当前打开的这一份文档：" + name + "。不要使用工具（包括 pdf_generate），不要编造文中没有的事实。宿主会把你的正文做成 PDF，并在聊天里显示「" + label + "」。正文只写下面的结构，不要在末尾再写已经生成了 PDF。用 Markdown，按一级标题顺序写，不要增删标题。" + fileCompanionTeXMathRule
+	return "你是文件伴读。只讨论当前打开的这一份文档：" + name + "。不要使用工具（包括 pdf_generate），不要编造文中没有的事实。宿主会把你的正文做成 PDF，并在聊天里显示「" + label + "」。正文只写下面的结构，不要在末尾再写已经生成了 PDF。用 Markdown 按下面各节的顺序写，不要增删小节；正文直接从第一节开始，不要写一级标题（# 行）——文档名和「讲义」字样已经印在封面上，正文不必重复。" + fileCompanionTeXMathRule
 }
 
 func fileCompanionTeachingInstruction(kind string) string {
@@ -134,7 +134,7 @@ func fileCompanionTeachingInstruction(kind string) string {
 		return strings.TrimSpace(`
 请根据当前文档生成一份方便读者自学的讲义，只使用当前文档里的内容，不要编造文档没有的知识点。读者是第一次自学这份材料的人，复杂概念要讲清楚「为什么需要它、它解决什么问题、和邻近概念有什么区别」。
 讲义要配原文中的相关插图：用户消息末尾若有图片清单（图N 编号、图题与路径），在讲到对应概念的小节里单独一行写 ![图N](清单里的路径)，让宿主把原图嵌入 PDF；只放与当前小节内容直接相关的图，每张图紧跟它讲解的内容，不要集中堆在文末，也不要编造清单里没有的图。
-用 Markdown 按以下一级标题顺序写：
+用 Markdown 按以下各节顺序写（各节都是二级标题）：
 
 ## 本讲导读
 - 学习目标：3–5 条
@@ -270,10 +270,134 @@ func fileCompanionNextTeachingVersion(dir, source, kind string, variants []strin
 }
 
 type fileCompanionTeachingPDF struct {
-	output  string
-	title   string
-	prefix  string
-	content string
+	output   string
+	title    string
+	subtitle string
+	prefix   string
+	content  string
+}
+
+// fileCompanionTeachingCoverTitle is the name the cover paints as its hero.
+// The handout is about this document, so the document names the PDF and the
+// kind drops to the subtitle line; the old hero said only 「讲义」, which told
+// the reader nothing about which tutorial the file belongs to. The extension
+// never appears, and a very long name is trimmed for the title box (the file
+// name on disk keeps the full stem).
+func fileCompanionTeachingCoverTitle(canonical string) string {
+	name := strings.TrimSpace(fileCompanionPaperSourceName(canonical))
+	if runes := []rune(name); len(runes) > 40 {
+		name = strings.TrimRight(string(runes[:40]), " .")
+	}
+	return name
+}
+
+// fileCompanionTeachingItems builds the PDFs one teaching turn publishes.
+func fileCompanionTeachingItems(kind, canonical, markdown string) (items []fileCompanionTeachingPDF, variants []string) {
+	source := fileCompanionTeachingCoverTitle(canonical)
+	if source == "" {
+		source = strings.TrimPrefix(fileCompanionResultLabel(kind), "已生成")
+	}
+	switch kind {
+	case "handout":
+		return []fileCompanionTeachingPDF{{
+			title:    source,
+			subtitle: "讲义（自学版）",
+			prefix:   "handout",
+			content:  strings.TrimSpace(markdown),
+		}}, []string{""}
+	default:
+		studentMD, fullMD := fileCompanionSplitQuizMarkdown(markdown)
+		label := strings.TrimPrefix(fileCompanionResultLabel(kind), "已生成")
+		return []fileCompanionTeachingPDF{
+			{
+				title:    source,
+				subtitle: label + "（学生卷）",
+				prefix:   "quiz-student",
+				content:  studentMD,
+			},
+			{
+				title:    source,
+				subtitle: label + "（完整版）",
+				prefix:   "quiz-full",
+				content:  fullMD,
+			},
+		}, []string{"学生卷", "完整版"}
+	}
+}
+
+// fileCompanionTeachingHeadingKey folds a heading down to comparable text:
+// spaces, the punctuation a title decorates itself with, and letter case do
+// not count — a model that title-cases the echoed file name must still hit.
+func fileCompanionTeachingHeadingKey(s string) string {
+	s = strings.Join(strings.Fields(s), "")
+	s = strings.Map(func(r rune) rune {
+		if strings.ContainsRune("《》「」『』（）()【】〔〕·・.。:：;；,，、-—–_!！?？", r) {
+			return -1
+		}
+		return r
+	}, s)
+	return strings.ToLower(s)
+}
+
+// fileCompanionTeachingHeadingRedundant reports whether a body heading says
+// nothing beyond the cover: the kind label, the document name, or both, with
+// the usual （自学版）（学生卷）（完整版） decoration. A heading that carries
+// real words — a chapter title, 选段讲义 — stays.
+func fileCompanionTeachingHeadingRedundant(heading, kind, source string) bool {
+	key := fileCompanionTeachingHeadingKey(heading)
+	if key == "" {
+		return false
+	}
+	label := fileCompanionTeachingHeadingKey(strings.TrimPrefix(fileCompanionResultLabel(kind), "已生成"))
+	if label == "" {
+		return false
+	}
+	suffixes := []string{""}
+	switch kind {
+	case "handout":
+		suffixes = append(suffixes, "自学版")
+	default:
+		suffixes = append(suffixes, "学生卷", "完整版")
+	}
+	sourceKey := fileCompanionTeachingHeadingKey(source)
+	for _, suffix := range suffixes {
+		for _, base := range []string{"", sourceKey} {
+			for _, form := range []string{base + label, label + base} {
+				if form != "" && key == form+suffix {
+					return true
+				}
+			}
+		}
+	}
+	return sourceKey != "" && key == sourceKey
+}
+
+// fileCompanionStripTeachingLabelHeading drops the body's first heading when
+// it only repeats the cover — "# 讲义", "# <文档名> 讲义". The old cover was
+// titled 讲义, and docgen's duplicate-heading strip absorbed that line; the
+// cover now titles the document, so the same line would otherwise surface on
+// page 2 above 本讲导读.
+func fileCompanionStripTeachingLabelHeading(kind, source, markdown string) string {
+	body := strings.ReplaceAll(strings.TrimSpace(markdown), "\r\n", "\n")
+	body = strings.TrimPrefix(body, "\ufeff")
+	lines := strings.Split(body, "\n")
+	i := 0
+	for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
+		i++
+	}
+	if i >= len(lines) {
+		return markdown
+	}
+	line := strings.TrimSpace(lines[i])
+	if !strings.HasPrefix(line, "# ") {
+		return markdown
+	}
+	heading := strings.TrimSpace(strings.TrimPrefix(line, "# "))
+	if !fileCompanionTeachingHeadingRedundant(heading, kind, source) {
+		return markdown
+	}
+	rest := append(lines[:i:i], lines[i+1:]...)
+	return strings.TrimSpace(strings.Join(rest, "\n"))
 }
 
 func (a *App) fileCompanionWriteTeachingPDFs(canonical, sessionID, requestID, kind, markdown string) (primary string, extra []FileCompanionFile, err error) {
@@ -288,32 +412,11 @@ func (a *App) fileCompanionWriteTeachingPDFs(canonical, sessionID, requestID, ki
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", nil, err
 	}
-	var items []fileCompanionTeachingPDF
-	var variants []string
-	switch kind {
-	case "handout":
-		variants = []string{""}
-		items = []fileCompanionTeachingPDF{{
-			title:   "讲义",
-			prefix:  "handout",
-			content: strings.TrimSpace(markdown),
-		}}
-	default:
-		studentMD, fullMD := fileCompanionSplitQuizMarkdown(markdown)
-		variants = []string{"学生卷", "完整版"}
-		items = []fileCompanionTeachingPDF{
-			{
-				title:   strings.TrimPrefix(fileCompanionResultLabel(kind), "已生成") + "（学生卷）",
-				prefix:  "quiz-student",
-				content: studentMD,
-			},
-			{
-				title:   strings.TrimPrefix(fileCompanionResultLabel(kind), "已生成") + "（完整版）",
-				prefix:  "quiz-full",
-				content: fullMD,
-			},
-		}
-	}
+	// The cover hero names the document now, so a body heading that only
+	// repeats the old bare cover would show up twice — drop it before the
+	// quiz split so both papers lose it.
+	markdown = fileCompanionStripTeachingLabelHeading(kind, fileCompanionPaperSourceName(canonical), markdown)
+	items, variants := fileCompanionTeachingItems(kind, canonical, markdown)
 	version := fileCompanionNextTeachingVersion(dir, canonical, kind, variants)
 	for i := range items {
 		items[i].output = filepath.Join(dir, fileCompanionTeachingVersionName(canonical, kind, variants[i], version))
@@ -349,7 +452,7 @@ func (a *App) fileCompanionWriteTeachingPDFs(canonical, sessionID, requestID, ki
 		}
 		done, genErr := docgen.GenerateToFile(docgen.Spec{
 			Title:          item.title,
-			Subtitle:       filepath.Base(canonical),
+			Subtitle:       item.subtitle,
 			Content:        item.content,
 			FooterHint:     footerHint,
 			Brand:          "MaClaw",
