@@ -13,15 +13,6 @@ import {
     DeleteBotMemory,
     DeleteBotMemories,
     ListDesktopBots,
-    CompressMemories,
-    ListMemoryBackups,
-    RestoreMemoryBackup,
-    DeleteMemoryBackup,
-    SetAutoCompress,
-    GetAutoCompressStatus,
-    IsMemoryCompressing,
-    GetMemoryMaxBackups,
-    SetMemoryMaxBackups,
     GetMemoryStatus, GetExperienceLearningSnapshot, GetExperienceGovernanceSummary,
 } from "../../../wailsjs/go/main/App";
 import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
@@ -29,7 +20,12 @@ import { colors, radius } from "./styles";
 import { MemoryStatusStatCard, PIE_COLORS, PieChart } from "./MemoryStatusCharts";
 import { ExperienceLearningPanel } from "./MemoryExperienceLearningPanel";
 import { SessionHistoryTab } from "./MemorySessionHistoryTab";
-import { useSafeBackdropDismiss } from "../../hooks/useSafeBackdropDismiss";
+import { TimeMachineTab } from "./MemoryTimeMachineTab";
+import {
+    EditIcon, SearchIcon, TrashIcon,
+    buttonSpinnerStyle, cancelBtnStyle, dangerBtnStyle, primaryBtnStyle,
+    ModalOverlay,
+} from "./MemoryPanelShared";
 
 interface MemoryEntry {
     id: string;
@@ -43,41 +39,6 @@ interface MemoryEntry {
     updated_at: string;
     access_count: number;
 }
-
-interface BackupInfo {
-    name: string;
-    created_at: string;
-    size_bytes: number;
-    entry_count: number;
-}
-
-interface CompressResult {
-    dedup_count: number;
-    archived_count?: number;
-    merged_count: number;
-    compressed_count: number;
-    skipped_count: number;
-    error_count: number;
-    saved_chars: number;
-}
-
-interface AutoCompressStatus {
-    running: boolean;
-    enabled?: boolean;
-    last_run?: string;
-    last_error?: string;
-}
-
-const buttonSpinnerStyle: React.CSSProperties = {
-    width: 12,
-    height: 12,
-    borderRadius: "50%",
-    border: "2px solid currentColor",
-    borderRightColor: "transparent",
-    display: "inline-block",
-    animation: "spin 0.8s linear infinite",
-    flexShrink: 0,
-};
 
 const CATEGORIES = [
     { value: "", label: { zh: "全部", en: "All" } },
@@ -104,12 +65,18 @@ const CATEGORY_COLORS: Record<string, string> = {
     profile: "var(--theme-success)",
 };
 
+/** Soft tinted category pill: hue from CATEGORY_COLORS, wash derived via color-mix. */
+function categoryPillStyle(category: string): React.CSSProperties {
+    const hue = CATEGORY_COLORS[category] || "var(--theme-text-muted)";
+    return {
+        color: hue,
+        background: `color-mix(in srgb, ${hue} 10%, transparent)`,
+        borderColor: `color-mix(in srgb, ${hue} 24%, transparent)`,
+    };
+}
+
 type TraceFocus = { value?: string; seq?: number };
 type Props = { lang: string; traceFocus?: TraceFocus };
-type WailsNoDragStyle = React.CSSProperties & {
-    WebkitAppRegion?: "no-drag";
-    "--wails-draggable"?: "no-drag";
-};
 
 const inputStyle: React.CSSProperties = {
     width: "100%", padding: "7px 10px", fontSize: "0.8rem",
@@ -142,62 +109,6 @@ function catLabel(cat: string, lang: string): string {
     }
     return found.label.en;
 }
-
-/** Human-readable file size. */
-function fmtSize(b: number): string {
-    if (b < 1024) return `${b} B`;
-    if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
-    return `${(b / 1048576).toFixed(1)} MB`;
-}
-
-/** Reusable modal overlay — handles backdrop click + Escape key. */
-function ModalOverlay({ onClose, children }: { onClose: () => void; children: React.ReactNode }) {
-    const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose);
-
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-        document.addEventListener("keydown", onKey);
-        return () => document.removeEventListener("keydown", onKey);
-    }, [onClose]);
-    return (
-        <div style={overlayStyle} {...backdropProps}>
-            <div
-                role="dialog"
-                aria-modal="true"
-                style={dialogBaseStyle}
-                {...dialogProps}
-            >
-                {children}
-            </div>
-        </div>
-    );
-}
-
-const overlayStyle: WailsNoDragStyle = {
-    position: "fixed", inset: 0, background: colors.overlay,
-    display: "flex", alignItems: "center", justifyContent: "center", zIndex: 9999 /* --z-overlay rung, see components/ui/zIndex.ts */,
-    WebkitAppRegion: "no-drag", "--wails-draggable": "no-drag",
-};
-const dialogBaseStyle: WailsNoDragStyle = {
-    background: colors.surface, borderRadius: radius.lg,
-    padding: "20px 24px", minWidth: 280, boxShadow: "var(--shadow-lg, 0 8px 28px -6px rgba(30,58,95,0.18))",
-    WebkitAppRegion: "no-drag", "--wails-draggable": "no-drag",
-};
-const cancelBtnStyle: React.CSSProperties = {
-    padding: "5px 14px", fontSize: "0.76rem",
-    border: `1px solid ${colors.border}`, borderRadius: radius.md,
-    background: colors.surface, color: colors.text, cursor: "pointer",
-};
-const primaryBtnStyle: React.CSSProperties = {
-    padding: "5px 14px", fontSize: "0.76rem", fontWeight: 600,
-    border: `1px solid ${colors.primary}`, borderRadius: radius.md,
-    background: colors.primaryLight, color: colors.primaryDark, cursor: "pointer",
-};
-const dangerBtnStyle: React.CSSProperties = {
-    padding: "5px 14px", fontSize: "0.76rem", fontWeight: 600,
-    border: `1px solid ${colors.danger}`, borderRadius: radius.md,
-    background: colors.dangerBg, color: colors.danger, cursor: "pointer",
-};
 
 export function MemoryManagementPanel({ lang, traceFocus }: Props) {
     const [tab, setTab] = useState<"edit" | "timemachine" | "history" | "status">(traceFocus?.seq ? "status" : "edit");
@@ -707,19 +618,28 @@ function MemoryEditTab({ t, lang, revision, onCountChange, createRef }: EditTabP
         <>
             {/* Filters */}
             <fieldset disabled={deleting} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-            <div style={{ display: "flex", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
-                <select value={filterBot} onChange={e => { setFilterBot(e.target.value); setSelectedIDs(new Set()); }} aria-label={t("Filter by MBot", "按 MBot 筛选")} data-testid="memory-bot-filter" style={{ ...inputStyle, width: "auto", minWidth: 140, padding: "4px 8px", fontSize: "0.76rem" }}>
+            <div className="memory-edit-toolbar">
+                <select value={filterBot} onChange={e => { setFilterBot(e.target.value); setSelectedIDs(new Set()); }} aria-label={t("Filter by MBot", "按 MBot 筛选")} data-testid="memory-bot-filter" className="memory-edit-toolbar__select">
                     <option value="">{t("Shared and projects", "共享与项目")}</option>
                     {bots.map(b => (<option key={b.id} value={b.id}>{b.title || b.id}</option>))}
                 </select>
-                <select value={filterCat} onChange={e => { setFilterCat(e.target.value); setSelectedIDs(new Set()); }} aria-label={t("Filter by category", "分类筛选")} style={{ ...inputStyle, width: "auto", padding: "4px 8px", fontSize: "0.76rem" }}>
+                <select value={filterCat} onChange={e => { setFilterCat(e.target.value); setSelectedIDs(new Set()); }} aria-label={t("Filter by category", "分类筛选")} className="memory-edit-toolbar__select">
                     {CATEGORIES.map(c => (<option key={c.value} value={c.value}>{catLabel(c.value, lang)}</option>))}
                 </select>
-                <input placeholder={t("Search keyword…", "搜索关键词…")} value={keyword} onChange={e => { setKeyword(e.target.value); setSelectedIDs(new Set()); }} aria-label={t("Search keyword", "搜索关键词")} style={{ ...inputStyle, width: "180px", padding: "4px 8px", fontSize: "0.76rem" }} />
+                <div className="memory-search-field">
+                    <span className="memory-search-field__icon"><SearchIcon /></span>
+                    <input
+                        placeholder={t("Search keyword…", "搜索关键词…")}
+                        value={keyword}
+                        onChange={e => { setKeyword(e.target.value); setSelectedIDs(new Set()); }}
+                        aria-label={t("Search keyword", "搜索关键词")}
+                        className="memory-search-field__input"
+                    />
+                </div>
             </div>
             </fieldset>
 
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8, flexWrap: "wrap" }}>
+            <div className="memory-list-header">
                 <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "0.74rem", color: colors.textSecondary, cursor: entries.length === 0 || deleting ? "default" : "pointer" }}>
                     <input
                         type="checkbox"
@@ -732,9 +652,9 @@ function MemoryEditTab({ t, lang, revision, onCountChange, createRef }: EditTabP
                 </label>
                 <button
                     type="button"
+                    className="memory-batch-delete-btn"
                     disabled={selectedIDs.size === 0 || deleting}
                     onClick={() => setBatchDeleteConfirmOpen(true)}
-                    style={{ ...dangerBtnStyle, opacity: selectedIDs.size === 0 || deleting ? 0.55 : 1, cursor: selectedIDs.size === 0 || deleting ? "not-allowed" : "pointer" }}
                 >
                     {deleting && <span style={{ ...buttonSpinnerStyle, marginRight: 6 }} />}
                     {t(`Delete selected (${selectedIDs.size})`, `批量删除 (${selectedIDs.size})`)}
@@ -746,39 +666,41 @@ function MemoryEditTab({ t, lang, revision, onCountChange, createRef }: EditTabP
 
             {/* Entry list */}
             <fieldset disabled={deleting} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-            <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: "calc(100vh - 310px)", overflowY: "auto", border: `1px solid ${colors.border}`, borderRadius: radius.md, padding: 6 }}>
+            <div className="memory-entry-list">
                 {entries.length === 0 && !loading && (
-                    <div style={{ fontSize: "0.78rem", color: colors.textMuted, textAlign: "center", padding: "20px 0" }}>{t("No memory entries", "暂无记忆条目")}</div>
+                    <div className="memory-empty">{t("No memory entries", "暂无记忆条目")}</div>
                 )}
                 {entries.map(entry => (
-                    <div key={entry.id} style={{ border: `1px solid ${colors.border}`, borderRadius: radius.md, padding: "8px 10px", background: selectedIDs.has(entry.id) ? colors.primaryLight : colors.surface }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
-                            <input
-                                type="checkbox"
-                                checked={selectedIDs.has(entry.id)}
-                                disabled={deleting}
-                                onChange={() => toggleSelected(entry.id)}
-                                aria-label={t(`Select memory: ${entry.content}`, `选择记忆：${entry.content}`)}
-                                style={{ marginTop: 3, flexShrink: 0 }}
-                            />
-                            <div style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
-                                <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4, flexWrap: "wrap", justifyContent: "flex-start" }}>
-                                    <span style={{ fontSize: "0.66rem", fontWeight: 600, padding: "1px 6px", borderRadius: radius.sm, color: colors.onPrimary, background: CATEGORY_COLORS[entry.category] || colors.textMuted }}>{catLabel(entry.category, lang)}</span>
-                                    <span style={{ fontSize: "0.64rem", padding: "1px 5px", borderRadius: radius.sm, background: colors.bg, color: colors.textSecondary, border: `1px solid ${colors.border}` }}>{memoryEntryStatusLabel(entry, t)}</span>
-                                    {memoryOwnerLabel(entry.owner_id) && (
-                                        <span style={{ fontSize: "0.64rem", padding: "1px 5px", borderRadius: radius.sm, background: colors.bg, color: colors.textSecondary, border: `1px solid ${colors.border}` }}>{memoryOwnerLabel(entry.owner_id)}</span>
-                                    )}
-                                    {(entry.tags || []).map(tag => (
-                                        <span key={tag} style={{ fontSize: "0.64rem", padding: "1px 5px", borderRadius: radius.sm, background: colors.bg, color: colors.textSecondary, border: `1px solid ${colors.border}` }}>{tag}</span>
-                                    ))}
-                                </div>
-                                <div style={{ fontSize: "0.78rem", color: colors.text, whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 120, overflowY: "auto", paddingRight: 4, textAlign: "left" }}>{entry.content}</div>
-                                <div style={{ fontSize: "0.66rem", color: colors.textMuted, marginTop: 4, textAlign: "left" }}>{t("Updated", "更新")}: {formatMemoryDate(entry.updated_at, lang)} · {t("Access", "访问")}: {entry.access_count}</div>
+                    <div key={entry.id} className={selectedIDs.has(entry.id) ? "memory-entry-card memory-entry-card--selected" : "memory-entry-card"}>
+                        <input
+                            type="checkbox"
+                            className="memory-entry-card__check"
+                            checked={selectedIDs.has(entry.id)}
+                            disabled={deleting}
+                            onChange={() => toggleSelected(entry.id)}
+                            aria-label={t(`Select memory: ${entry.content}`, `选择记忆：${entry.content}`)}
+                        />
+                        <div className="memory-entry-card__body">
+                            <div className="memory-entry-card__pills">
+                                <span className="memory-pill memory-pill--category" style={categoryPillStyle(entry.category)}>{catLabel(entry.category, lang)}</span>
+                                <span className="memory-pill">{memoryEntryStatusLabel(entry, t)}</span>
+                                {memoryOwnerLabel(entry.owner_id) && (
+                                    <span className="memory-pill" title={entry.owner_id}>{memoryOwnerLabel(entry.owner_id)}</span>
+                                )}
+                                {(entry.tags || []).map(tag => (
+                                    <span key={tag} className="memory-pill">#{tag}</span>
+                                ))}
                             </div>
-                            <div style={{ display: "flex", gap: 4, flexShrink: 0, alignSelf: "flex-start" }}>
-                                <button onClick={() => openEdit(entry)} aria-label={t("Edit", "编辑")} title={t("Edit", "编辑")} style={{ padding: "3px 8px", fontSize: "0.7rem", cursor: "pointer", background: "none", border: `1px solid ${colors.border}`, borderRadius: radius.sm, color: colors.textSecondary }}>EDIT</button>
-                                <button onClick={() => setDeleteTarget(entry.id)} aria-label={t("Delete", "删除")} title={t("Delete", "删除")} style={{ padding: "3px 8px", fontSize: "0.7rem", cursor: "pointer", background: "none", border: `1px solid ${colors.border}`, borderRadius: radius.sm, color: colors.danger }}>DEL</button>
-                            </div>
+                            <div className="memory-entry-card__content">{entry.content}</div>
+                            <div className="memory-entry-card__meta">{t("Updated", "更新")}: {formatMemoryDate(entry.updated_at, lang)} · {t("Access", "访问")}: {entry.access_count}</div>
+                        </div>
+                        <div className="memory-entry-card__actions">
+                            <button type="button" className="memory-icon-btn" onClick={() => openEdit(entry)} aria-label={t("Edit", "编辑")} title={t("Edit", "编辑")}>
+                                <EditIcon />
+                            </button>
+                            <button type="button" className="memory-icon-btn memory-icon-btn--danger" onClick={() => setDeleteTarget(entry.id)} aria-label={t("Delete", "删除")} title={t("Delete", "删除")}>
+                                <TrashIcon />
+                            </button>
                         </div>
                     </div>
                 ))}
@@ -832,295 +754,6 @@ function MemoryEditTab({ t, lang, revision, onCountChange, createRef }: EditTabP
                             <button onClick={() => setDlgOpen(false)} style={cancelBtnStyle}>{t("Cancel", "取消")}</button>
                             <button onClick={handleSave} disabled={saving || !formContent.trim()} style={{ ...primaryBtnStyle, opacity: saving || !formContent.trim() ? 0.5 : 1, cursor: saving || !formContent.trim() ? "default" : "pointer" }}>{saving ? t("Saving…", "保存中…") : t("Save", "保存")}</button>
                         </div>
-                    </div>
-                </ModalOverlay>
-            )}
-        </>
-    );
-}
-
-// ---------------------------------------------------------------------------
-// Tab 1.5: Session History (SQLite FTS5 full-text search)
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// Tab 2: Time Machine (compression + backup restore)
-// ---------------------------------------------------------------------------
-type TimeMachineProps = {
-    t: (en: string, zhHans: string, zhHant?: string) => string;
-    lang: string;
-    /** Called after restore or compress so the edit tab can refresh. */
-    onDataChanged: () => void;
-};
-
-function TimeMachineTab({ t, lang, onDataChanged }: TimeMachineProps) {
-    const [compressing, setCompressing] = useState(false);
-    const [compressResult, setCompressResult] = useState<CompressResult | null>(null);
-    const [backups, setBackups] = useState<BackupInfo[]>([]);
-    const [backupsLoading, setBackupsLoading] = useState(false);
-    const [error, setError] = useState("");
-    const [restoreTarget, setRestoreTarget] = useState<string | null>(null);
-    const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
-    const [autoEnabled, setAutoEnabled] = useState(false);
-    const [serviceStatus, setServiceStatus] = useState<AutoCompressStatus | null>(null);
-    const [toggling, setToggling] = useState(false);
-    const [maxBackups, setMaxBackupsLocal] = useState(20);
-    const [savingMax, setSavingMax] = useState(false);
-    const [backupActionPending, setBackupActionPending] = useState(false);
-    const backupsRequestRef = useRef(0);
-    const statusRequestRef = useRef(0);
-
-    const loadBackups = useCallback(async () => {
-        const requestID = ++backupsRequestRef.current;
-        setBackupsLoading(true);
-        try {
-            const list = await ListMemoryBackups();
-            if (requestID === backupsRequestRef.current) setBackups(Array.isArray(list) ? list : []);
-        } catch (e) {
-            if (requestID === backupsRequestRef.current) setError(String(e));
-        } finally {
-            if (requestID === backupsRequestRef.current) setBackupsLoading(false);
-        }
-    }, []);
-
-    const loadStatus = useCallback(async () => {
-        const requestID = ++statusRequestRef.current;
-        try {
-            const s = await GetAutoCompressStatus();
-            if (requestID !== statusRequestRef.current) return;
-            setServiceStatus(s as AutoCompressStatus);
-            const status = s as AutoCompressStatus;
-            setAutoEnabled(!!(status?.enabled ?? status?.running));
-        } catch { /* ignore */ }
-    }, []);
-
-    const loadMaxBackups = useCallback(async () => {
-        try {
-            const n = await GetMemoryMaxBackups();
-            if (n > 0) setMaxBackupsLocal(n);
-        } catch { /* ignore */ }
-    }, []);
-
-    useEffect(() => { loadBackups(); loadStatus(); loadMaxBackups(); }, [loadBackups, loadStatus, loadMaxBackups]);
-
-    // On mount, check if a compression is already in progress (e.g. after tab switch).
-    useEffect(() => {
-        IsMemoryCompressing().then(running => {
-            if (running) setCompressing(true);
-        }).catch(() => { /* ignore */ });
-    }, []);
-
-    // Manual and legacy-loop compression finish here; the production Pipeline
-    // emits memory:pipeline_completed instead and has its own listener below.
-    useEffect(() => {
-        const handler = async (result: any) => {
-            // A compression round finished, but another may still be in flight
-            // (manual + auto overlap). Query the backend for the true state.
-            try {
-                const stillRunning = await IsMemoryCompressing();
-                setCompressing(stillRunning);
-            } catch {
-                setCompressing(false);
-            }
-            if (result && typeof result === "object") {
-                setCompressResult(result as CompressResult);
-            }
-            loadBackups();
-            loadStatus();
-            onDataChanged();
-        };
-        const unsub = EventsOn("memory:compressed", handler);
-        return () => {
-            if (typeof unsub === "function") unsub();
-            else EventsOff("memory:compressed");
-        };
-    }, [loadBackups, loadStatus, onDataChanged]);
-
-    useEffect(() => {
-        const handler = () => {
-            loadBackups();
-            loadStatus();
-            onDataChanged();
-        };
-        const unsub = EventsOn("memory:pipeline_completed", handler);
-        return () => {
-            if (typeof unsub === "function") unsub();
-            else EventsOff("memory:pipeline_completed");
-        };
-    }, [loadBackups, loadStatus, onDataChanged]);
-
-    // Clean up delayed refresh timer on unmount.
-    const autoRefreshTimer = useRef<ReturnType<typeof setTimeout>>();
-    useEffect(() => () => clearTimeout(autoRefreshTimer.current), []);
-
-    const handleToggleAuto = async () => {
-        setToggling(true); setError("");
-        try {
-            const next = !autoEnabled;
-            await SetAutoCompress(next);
-            await loadStatus();
-            if (next) {
-                clearTimeout(autoRefreshTimer.current);
-                autoRefreshTimer.current = setTimeout(async () => { await loadBackups(); await loadStatus(); onDataChanged(); }, 2000);
-            }
-        } catch (e) {
-            setError(String(e));
-        } finally {
-            setToggling(false);
-        }
-    };
-
-    const handleCompress = async () => {
-        setCompressing(true); setError(""); setCompressResult(null);
-        try {
-            // Post-completion UI update (setCompressing(false), setCompressResult,
-            // loadBackups, etc.) is handled by the "memory:compressed" event handler.
-            // Go-side has a 5-minute context timeout; no client-side timeout needed.
-            await CompressMemories();
-        } catch (e) {
-            setError(String(e));
-            setCompressing(false);
-        }
-    };
-
-    const handleRestore = async (name: string) => {
-        if (backupActionPending) return;
-        setBackupActionPending(true);
-        setError("");
-        try {
-            await RestoreMemoryBackup(name);
-            setRestoreTarget(null);
-            await loadBackups();
-            onDataChanged();
-        } catch (e) { setError(String(e)); }
-        finally { setBackupActionPending(false); }
-    };
-
-    const handleDeleteBackup = async (name: string) => {
-        if (backupActionPending) return;
-        setBackupActionPending(true);
-        setError("");
-        try {
-            await DeleteMemoryBackup(name);
-            setDeleteTarget(null);
-            await loadBackups();
-        } catch (e) { setError(String(e)); }
-        finally { setBackupActionPending(false); }
-    };
-
-    return (
-        <>
-            {/* Auto-compress + One-shot compress in one row */}
-            <div style={{ border: `1px solid ${colors.border}`, borderRadius: radius.md, padding: "10px 14px", background: colors.surface, marginBottom: 12 }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: "0.76rem", color: colors.text, fontWeight: 600, minWidth: 0 }}>
-                        {t("Auto-Compress", "自动压缩")}
-                        <span style={{ fontSize: "0.68rem", color: colors.textMuted, fontWeight: 400 }}>
-                            {t("Every 6h dedup+LLM", "每6h去重+LLM压缩")}
-                        </span>
-                        {serviceStatus?.last_run && (
-                            <span style={{ fontSize: "0.66rem", color: colors.textMuted, fontWeight: 400 }}>
-                                · {formatMemoryDate(serviceStatus.last_run, lang)}
-                                {serviceStatus.last_error && <span style={{ color: colors.danger }}> · {serviceStatus.last_error}</span>}
-                            </span>
-                        )}
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                        <button onClick={handleToggleAuto} disabled={toggling} style={{
-                            padding: "4px 14px", fontSize: "0.74rem", fontWeight: 600, border: `1px solid ${autoEnabled ? colors.success : colors.border}`, borderRadius: radius.md, cursor: toggling ? "wait" : "pointer",
-                            background: autoEnabled ? colors.successBg : colors.surfaceMuted, color: autoEnabled ? colors.success : colors.textSecondary, whiteSpace: "nowrap",
-                        }}>
-                            {autoEnabled ? t("ON", "已开启") : t("OFF", "已关闭")}
-                        </button>
-                        <button onClick={handleCompress} disabled={compressing} aria-label={t("Compress Now", "立即压缩")} style={{
-                            padding: "4px 14px", fontSize: "0.74rem", fontWeight: 600, border: `1px solid ${compressing ? colors.border : colors.primary}`, borderRadius: radius.md, cursor: compressing ? "wait" : "pointer",
-                            background: compressing ? colors.surfaceMuted : colors.primaryLight, color: compressing ? colors.textMuted : colors.primaryDark, opacity: compressing ? 0.75 : 1, whiteSpace: "nowrap",
-                            display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
-                        }}>
-                            {compressing && <span aria-hidden="true" style={buttonSpinnerStyle} />}
-                            {compressing ? t("Compressing…", "压缩中…") : t("Compress", "立即压缩")}
-                        </button>
-                    </div>
-                </div>
-                {compressResult && (
-                    <div role="status" style={{ fontSize: "0.72rem", color: colors.success, background: colors.successBg, borderRadius: radius.sm, padding: "5px 10px", marginTop: 6 }}>
-                        {compressResult.dedup_count > 0 && <>{t("Dedup", "去重")}: {compressResult.dedup_count} {t("removed", "条移除")} · </>}
-                        {(compressResult.archived_count ?? 0) > 0 && <>{t("Archived", "归档")}: {compressResult.archived_count} {t("archived", "条归档")} · </>}
-                        {compressResult.merged_count > 0 && <>{t("Merged", "合并")}: {compressResult.merged_count} {t("merged", "条合并")} · </>}
-                        {t("Compress", "压缩")}: {compressResult.compressed_count} {t("compressed", "条已压缩")}, {compressResult.skipped_count} {t("skipped", "条跳过")}, {compressResult.error_count} {t("errors", "条失败")}, {t("saved", "节省")} {compressResult.saved_chars} {t("chars", "字符")}
-                    </div>
-                )}
-            </div>
-
-            {error && <div role="alert" style={{ color: colors.danger, fontSize: "0.76rem", marginBottom: 8 }}>{error}</div>}
-
-            {/* Backup list */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
-                <div style={{ fontSize: "0.8rem", color: colors.text, fontWeight: 600 }}>PACK {t("Backup History", "历史备份")}</div>
-                <div style={{ display: "flex", alignItems: "center", gap: 4, fontSize: "0.7rem", color: colors.textMuted }}>
-                    {t("Keep", "保留")}
-                    <input
-                        type="number" min={8} max={100} value={maxBackups}
-                        onChange={e => { const v = parseInt(e.target.value, 10); if (!isNaN(v)) setMaxBackupsLocal(v); }}
-                        onBlur={async () => { const clamped = Math.min(100, Math.max(8, maxBackups)); setMaxBackupsLocal(clamped); setSavingMax(true); try { await SetMemoryMaxBackups(clamped); loadBackups(); } catch (e) { setError(String(e)); } setSavingMax(false); }}
-                        onKeyDown={e => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
-                        disabled={savingMax}
-                        style={{ width: 48, padding: "2px 4px", fontSize: "0.7rem", border: `1px solid ${colors.border}`, borderRadius: radius.md, textAlign: "center", background: colors.surface, color: colors.text }}
-                        aria-label={t("Max backups", "最大备份数")}
-                    />
-                    {t("backups", "份")}
-                </div>
-            </div>
-            {backupsLoading && <div style={{ fontSize: "0.76rem", color: colors.textMuted }}>{t("Loading…", "加载中…")}</div>}
-            <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: "calc(100vh - 390px)", overflowY: "auto" }}>
-                {backups.length === 0 && !backupsLoading && (
-                    <div style={{ fontSize: "0.78rem", color: colors.textMuted, textAlign: "center", padding: "20px 0" }}>{t("No backups yet", "暂无备份")}</div>
-                )}
-                {backups.map(bk => (
-                    <div key={bk.name} style={{ border: `1px solid ${colors.border}`, borderRadius: radius.md, padding: "8px 10px", background: colors.surface }}>
-                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                            <div style={{ minWidth: 0 }}>
-                                <div style={{ fontSize: "0.76rem", color: colors.text, fontWeight: 500 }}>{bk.name}</div>
-                                <div style={{ fontSize: "0.68rem", color: colors.textMuted, marginTop: 2 }}>
-                                    {formatMemoryDate(bk.created_at, lang)} · {bk.entry_count >= 0 ? `${bk.entry_count} ${t("entries", "条")}` : "?"} · {fmtSize(bk.size_bytes)}
-                                </div>
-                            </div>
-                            <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
-                                <button disabled={backupActionPending} onClick={() => setRestoreTarget(bk.name)} aria-label={`${t("Restore", "恢复")} ${bk.name}`} title={t("Restore", "恢复")} style={{
-                                    padding: "3px 10px", fontSize: "0.7rem", cursor: "pointer", fontWeight: 600,
-                                    background: colors.successBg, color: colors.success, border: `1px solid ${colors.success}`, borderRadius: radius.sm,
-                                }}>RESTORE</button>
-                                <button disabled={backupActionPending} onClick={() => setDeleteTarget(bk.name)} aria-label={`${t("Delete", "删除")} ${bk.name}`} title={t("Delete", "删除")} style={{
-                                    padding: "3px 8px", fontSize: "0.7rem", cursor: "pointer",
-                                    background: "none", border: `1px solid ${colors.border}`, borderRadius: radius.sm, color: colors.danger,
-                                }}>DEL</button>
-                            </div>
-                        </div>
-                    </div>
-                ))}
-            </div>
-
-            {/* Restore confirmation */}
-            {restoreTarget && (
-                <ModalOverlay onClose={() => { if (!backupActionPending) setRestoreTarget(null); }}>
-                    <p style={{ fontSize: "0.82rem", marginBottom: 6 }}>{t("Restore this backup?", "确定恢复此备份？")}</p>
-                    <p style={{ fontSize: "0.72rem", color: colors.textMuted, marginBottom: 16 }}>
-                        {t("Current memory will be replaced by this backup immediately. A safety backup of the current state will be created first.", "当前记忆将被此备份覆盖并立即生效。覆盖前会自动保存一份当前记忆的备份。")}
-                    </p>
-                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-                        <button disabled={backupActionPending} onClick={() => setRestoreTarget(null)} style={cancelBtnStyle}>{t("Cancel", "取消")}</button>
-                        <button disabled={backupActionPending} onClick={() => handleRestore(restoreTarget)} style={{ ...cancelBtnStyle, background: colors.successBg, color: colors.success, border: `1px solid ${colors.success}`, fontWeight: 600 }}>{backupActionPending ? t("Restoring...", "恢复中...") : t("Confirm Restore", "确认恢复")}</button>
-                    </div>
-                </ModalOverlay>
-            )}
-
-            {/* Delete backup confirmation */}
-            {deleteTarget && (
-                <ModalOverlay onClose={() => { if (!backupActionPending) setDeleteTarget(null); }}>
-                    <p style={{ fontSize: "0.82rem", marginBottom: 16 }}>{t("Delete this backup?", "确定删除此备份？")}</p>
-                    <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-                        <button disabled={backupActionPending} onClick={() => setDeleteTarget(null)} style={cancelBtnStyle}>{t("Cancel", "取消")}</button>
-                        <button disabled={backupActionPending} onClick={() => handleDeleteBackup(deleteTarget)} style={dangerBtnStyle}>{backupActionPending ? t("Deleting...", "删除中...") : t("Delete", "删除")}</button>
                     </div>
                 </ModalOverlay>
             )}
