@@ -677,10 +677,14 @@ func (h *IMMessageHandler) executePreparedIMEntry(opts preparedIMEntryExecutionO
 					}
 				}
 			}
+			lang := h.skillConfirmLang()
 			if phaseName == "" {
-				phaseName = "当前阶段"
+				phaseName = askUserHintPick(lang, "current phase", "当前阶段", "當前階段")
 			}
-			hint := "\n\n---\n请确认以上「" + phaseName + "」文档是否符合预期，或提出修改意见。"
+			hint := "\n\n---\n" + askUserHintPick(lang,
+				"Please confirm the \""+phaseName+"\" document above meets your expectations, or suggest changes.",
+				"请确认以上「"+phaseName+"」文档是否符合预期，或提出修改意见。",
+				"請確認以上「"+phaseName+"」文件是否符合預期，或提出修改意見。")
 			resp.Text += hint
 			// Also send hint via onToken so streaming UI shows it immediately
 			if opts.OnToken != nil {
@@ -856,7 +860,7 @@ func (h *IMMessageHandler) unarmedRemoteCodingDesktopTurn(userID string) (string
 	if !h.codingSessionIsRemote(userID, mem) {
 		return "", false
 	}
-	return remoteCodingReconnectRequiredText(h.remoteCodingReconnectMemory(userID, mem)), true
+	return remoteCodingReconnectRequiredText(h.remoteCodingReconnectMemory(userID, mem), h.skillConfirmLang()), true
 }
 
 func (h *IMMessageHandler) finishUnarmedRemoteCodingTurn(msg IMUserMessage, clearUIAfterContextSwitch, confirmedResume bool) (*IMAgentResponse, bool) {
@@ -970,7 +974,7 @@ func (h *IMMessageHandler) remoteCodingReconnectMemory(userID string, mem sticky
 	return mem
 }
 
-func remoteCodingReconnectRequiredText(mem stickyCodingWorkbenchMemory) string {
+func remoteCodingReconnectRequiredText(mem stickyCodingWorkbenchMemory, lang string) string {
 	host := strings.TrimSpace(mem.RemoteHost)
 	user := strings.TrimSpace(mem.RemoteUser)
 	dir := strings.TrimSpace(mem.RemoteWorkDir)
@@ -987,16 +991,22 @@ func remoteCodingReconnectRequiredText(mem stickyCodingWorkbenchMemory) string {
 	where := ""
 	switch {
 	case endpoint != "" && dir != "":
-		where = fmt.Sprintf("%s 的 %s", endpoint, dir)
+		where = fmt.Sprintf(askUserHintPick(lang, "%s in %s", "%s 的 %s", "%s 的 %s"), endpoint, dir)
 	case endpoint != "":
 		where = endpoint
 	case dir != "":
 		where = dir
 	}
 	if where == "" {
-		return "这个任务的执行环境是已绑定的远程主机。SSH 会话还没有连上，请在远程连接面板重新连接后再继续。"
+		return askUserHintPick(lang,
+			"This task runs on a bound remote host. The SSH session is not connected yet; reconnect from the remote connections panel and continue.",
+			"这个任务的执行环境是已绑定的远程主机。SSH 会话还没有连上，请在远程连接面板重新连接后再继续。",
+			"這個任務的執行環境是已綁定的遠端主機。SSH 會話還沒有連上，請在遠端連接面板重新連接後再繼續。")
 	}
-	return fmt.Sprintf("这个任务的执行环境是 %s。SSH 会话还没有连上，请在远程连接面板重新连接后再继续。", where)
+	return fmt.Sprintf(askUserHintPick(lang,
+		"This task's execution environment is %s. The SSH session is not connected yet; reconnect from the remote connections panel and continue.",
+		"这个任务的执行环境是 %s。SSH 会话还没有连上，请在远程连接面板重新连接后再继续。",
+		"這個任務的執行環境是 %s。SSH 會話還沒有連上，請在遠端連接面板重新連接後再繼續。"), where)
 }
 
 // codingSessionWorkRoot is the directory slash commands and checkpoints use.

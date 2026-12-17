@@ -464,17 +464,21 @@ func (ih *imInterruptHandler) TryInterrupt(userID string, messageText string) pr
 				Handled: false,
 				Queued:  true,
 				Action:  progress.ActionQueue,
-				Reply:   "收到，当前任务完成后处理。",
+				Reply:   interruptQueueReply(ih),
 			}
 		}
 		log.Printf("[interrupt] merge accepted user=%s mode=%s", userID, mode)
+		lang := interruptReplyLang(ih)
 		return progress.InterruptResult{
 			Handled: true,
 			Action:  progress.ActionMerge,
-			Reply:   "收到，已纳入当前任务。",
+			Reply: askUserHintPick(lang,
+				"Got it — added to the current task.",
+				"收到，已纳入当前任务。",
+				"收到，已納入當前任務。"),
 			Corrections: []progress.CorrectionOption{
-				progress.NewCorrectionOption("改为打断", progress.ActionReplace),
-				progress.NewCorrectionOption("改为排队", progress.ActionQueue),
+				progress.NewCorrectionOption(askUserHintPick(lang, "Switch to interrupt", "改为打断", "改為打斷"), progress.ActionReplace),
+				progress.NewCorrectionOption(askUserHintPick(lang, "Switch to queue", "改为排队", "改為排隊"), progress.ActionQueue),
 			},
 		}
 
@@ -491,12 +495,21 @@ func (ih *imInterruptHandler) TryInterrupt(userID string, messageText string) pr
 			Handled: false,
 			Queued:  true,
 			Action:  progress.ActionQueue,
-			Reply:   "收到，当前任务完成后处理。",
+			Reply:   interruptQueueReply(ih),
 		}
 
 	default:
 		return progress.InterruptResult{}
 	}
+}
+
+// interruptQueueReply is the instant feedback shown when a message is queued
+// behind the current task instead of merging into it.
+func interruptQueueReply(ih *imInterruptHandler) string {
+	return askUserHintPick(interruptReplyLang(ih),
+		"Got it — I'll handle it after the current task finishes.",
+		"收到，当前任务完成后处理。",
+		"收到，当前任務完成後處理。")
 }
 
 // classifyMergeInjection determines the injection prefix based on signal
@@ -577,7 +590,10 @@ func (ih *imInterruptHandler) HandleCorrection(
 				return progress.InterruptResult{
 					Handled: true,
 					Action:  progress.ActionQueue,
-					Reply:   "消息已被当前任务处理，无法改为排队。",
+					Reply: askUserHintPick(interruptReplyLang(ih),
+						"The message was already processed by the current task; it cannot be queued.",
+						"消息已被当前任务处理，无法改为排队。",
+						"消息已被當前任務處理，無法改為排隊。"),
 				}
 			}
 		}
@@ -585,7 +601,10 @@ func (ih *imInterruptHandler) HandleCorrection(
 			Handled: false,
 			Queued:  true,
 			Action:  progress.ActionQueue,
-			Reply:   "已改为排队，当前任务完成后处理。",
+			Reply: askUserHintPick(interruptReplyLang(ih),
+				"Switched to queue — I'll handle it after the current task finishes.",
+				"已改为排队，当前任务完成后处理。",
+				"已改為排隊，當前任務完成後處理。"),
 		}
 
 	case progress.ActionMerge:
@@ -603,18 +622,27 @@ func (ih *imInterruptHandler) HandleCorrection(
 				Handled: false,
 				Queued:  true,
 				Action:  progress.ActionQueue,
-				Reply:   "当前任务已完成，这条消息将作为新消息处理。",
+				Reply: askUserHintPick(interruptReplyLang(ih),
+					"The current task already finished; this message will be handled as a new message.",
+					"当前任务已完成，这条消息将作为新消息处理。",
+					"當前任務已完成，這條消息將作為新消息處理。"),
 			}
 		}
 		return progress.InterruptResult{
 			Handled: true,
 			Action:  progress.ActionMerge,
-			Reply:   "已改为注入当前任务。",
+			Reply: askUserHintPick(interruptReplyLang(ih),
+				"Switched — injected into the current task.",
+				"已改为注入当前任务。",
+				"已改為注入當前任務。"),
 		}
 
 	default:
 		return progress.InterruptResult{
-			Reply: "不支持的纠正操作。",
+			Reply: askUserHintPick(interruptReplyLang(ih),
+				"Unsupported correction action.",
+				"不支持的纠正操作。",
+				"不支持的纠正操作。"),
 		}
 	}
 }

@@ -809,7 +809,7 @@ func TestGoalResumeArmsWhileContinuationTextHoldsTheWindow(t *testing.T) {
 	}
 	h.setPendingForegroundText(userID, "[系统续接][execute] 当前步骤")
 	resp := h.handleGoalCommand(IMUserMessage{UserID: userID, Platform: "desktop", Text: "/goal resume"}, "/goal resume")
-	if resp == nil || !strings.Contains(resp.Text, "目标已恢复") {
+	if resp == nil || !strings.Contains(resp.Text, "Goal resumed:") {
 		t.Fatalf("resume = %+v", resp)
 	}
 	engine.mu.Lock()
@@ -847,7 +847,7 @@ func TestGoalPauseStopsTheLiveSlashTwin(t *testing.T) {
 	}
 	engine.scheduleDelayed(back, g.GoalID)
 	refused := h.handleGoalCommand(IMUserMessage{UserID: front, Platform: "desktop", Text: "/goal 另一件工作"}, "/goal 另一件工作")
-	if refused == nil || !strings.Contains(refused.Error, "已有活跃目标") {
+	if refused == nil || !strings.Contains(refused.Error, "There is already an active goal") {
 		t.Fatalf("create = %+v", refused)
 	}
 	if got := store.Get(front); got == nil || got.GoalID != stale.GoalID || got.Status != goal.StatusPaused {
@@ -881,7 +881,7 @@ func TestGoalPauseStopsTheLiveSlashTwin(t *testing.T) {
 	}
 
 	resumed := h.handleGoalCommand(IMUserMessage{UserID: front, Platform: "desktop", Text: "/goal resume"}, "/goal resume")
-	if resumed == nil || !strings.Contains(resumed.Text, "目标已恢复") {
+	if resumed == nil || !strings.Contains(resumed.Text, "Goal resumed:") {
 		t.Fatalf("resume = %+v", resumed)
 	}
 	if got := store.Get(back); got == nil || got.Status != goal.StatusActive {

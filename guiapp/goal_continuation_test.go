@@ -1718,7 +1718,7 @@ func TestGoalSlashKeepsTheQueuedTurn(t *testing.T) {
 	msg := IMUserMessage{UserID: userID, Platform: "desktop"}
 	handler.noteInboundUserMessageForGoal(msg, "/goal 优化indra模型")
 	resp := handler.handleGoalCommand(msg, "/goal 优化indra模型")
-	if resp == nil || !strings.Contains(resp.Error, "已有活跃目标") {
+	if resp == nil || !strings.Contains(resp.Error, "There is already an active goal") {
 		t.Fatalf("create = %+v", resp)
 	}
 	handler.noteInboundUserMessageForGoal(IMUserMessage{UserID: userID, Platform: "goal-continuation"}, "下一轮")
@@ -1770,7 +1770,7 @@ func TestGoalSlashKeepsTheQueuedTurn(t *testing.T) {
 	}
 
 	handler.noteInboundUserMessageForGoal(msg, "/goal pause")
-	if text := handler.goalPauseForUser(userID); !strings.Contains(text, "目标已暂停") {
+	if text := handler.goalPauseForUser(userID); !strings.Contains(text, "Goal paused:") {
 		t.Fatalf("pause = %q", text)
 	}
 	engine.mu.Lock()
@@ -2078,7 +2078,7 @@ func TestGoalPauseStopsTheQueuedTurnAndResumeRestartsIt(t *testing.T) {
 	stale := engine.scheduleGen[userID]
 	engine.mu.Unlock()
 
-	if !strings.Contains(handler.goalPauseForUser(userID), "目标已暂停") {
+	if !strings.Contains(handler.goalPauseForUser(userID), "Goal paused:") {
 		t.Fatal("pause text")
 	}
 	got = store.Get(userID)
@@ -2096,7 +2096,7 @@ func TestGoalPauseStopsTheQueuedTurnAndResumeRestartsIt(t *testing.T) {
 	}
 
 	resp := handler.handleGoalCommand(IMUserMessage{UserID: userID}, "/goal resume")
-	if resp == nil || !strings.Contains(resp.Text, "目标已恢复") {
+	if resp == nil || !strings.Contains(resp.Text, "Goal resumed:") {
 		t.Fatalf("resume = %+v", resp)
 	}
 	got = store.Get(userID)
@@ -2173,7 +2173,7 @@ func TestGoalResumeKeepsPausedWhenRemoteSSHIsDown(t *testing.T) {
 	engine.mu.Lock()
 	_, scheduled = engine.scheduledTimers[userID]
 	engine.mu.Unlock()
-	if resp == nil || !strings.Contains(resp.Text, "目标已恢复") || got == nil || got.Status != goal.StatusActive || !scheduled {
+	if resp == nil || !strings.Contains(resp.Text, "Goal resumed:") || got == nil || got.Status != goal.StatusActive || !scheduled {
 		t.Fatalf("resume after reconnect = %+v goal=%+v scheduled=%v", resp, got, scheduled)
 	}
 }
@@ -2380,7 +2380,7 @@ func TestGoalClearDropsQueuedContinuation(t *testing.T) {
 	}
 	engine.mu.Unlock()
 
-	if !strings.Contains(handler.goalClearForUser(userID), "目标已清除") {
+	if !strings.Contains(handler.goalClearForUser(userID), "Goal cleared.") {
 		t.Fatal("clear text")
 	}
 	engine.mu.Lock()

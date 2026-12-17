@@ -2444,7 +2444,7 @@ func TestGoalCancelRetiresCodingChecklist(t *testing.T) {
 		},
 	})
 
-	if got := h.goalClearForUser(userID); !strings.Contains(got, "目标已清除") {
+	if got := h.goalClearForUser(userID); !strings.Contains(got, "Goal cleared.") {
 		t.Fatalf("clear=%q", got)
 	}
 	if mem := h.getStickyCodingWorkbenchMemory(userID); len(mem.StepStatuses) != 0 {
@@ -2471,7 +2471,7 @@ func TestGoalClearKeepsLivePlanWhenRowAlreadyComplete(t *testing.T) {
 		},
 	})
 
-	if got := h.goalClearForUser(userID); !strings.Contains(got, "目标已清除") {
+	if got := h.goalClearForUser(userID); !strings.Contains(got, "Goal cleared.") {
 		t.Fatalf("clear=%q", got)
 	}
 	if mem := h.getStickyCodingWorkbenchMemory(userID); len(mem.StepStatuses) != 1 || mem.StepStatuses[0].Title != "new plan" {
@@ -2498,7 +2498,7 @@ func TestGoalClearKeepsLivePlanWhenRowPaused(t *testing.T) {
 		},
 	})
 
-	if got := h.goalClearForUser(userID); !strings.Contains(got, "目标已清除") {
+	if got := h.goalClearForUser(userID); !strings.Contains(got, "Goal cleared.") {
 		t.Fatalf("clear=%q", got)
 	}
 	if mem := h.getStickyCodingWorkbenchMemory(userID); len(mem.StepStatuses) != 1 || mem.StepStatuses[0].Title != "new plan" {
@@ -2557,7 +2557,7 @@ func TestGoalClearRetiresChecklistWhenOtherStoreWasLive(t *testing.T) {
 		},
 	})
 
-	if got := h.goalClearForUser(userID); !strings.Contains(got, "目标已清除") {
+	if got := h.goalClearForUser(userID); !strings.Contains(got, "Goal cleared.") {
 		t.Fatalf("clear=%q", got)
 	}
 	if mem := h.getStickyCodingWorkbenchMemory(userID); len(mem.StepStatuses) != 0 {

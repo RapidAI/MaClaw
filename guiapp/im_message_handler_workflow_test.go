@@ -1779,9 +1779,21 @@ func TestRemoteCodingReconnectTextIncludesNonstandardPort(t *testing.T) {
 		RemoteUser:    "ra",
 		RemotePort:    2222,
 		RemoteWorkDir: "/home/ra/clamav",
-	})
+	}, "")
 	if !strings.Contains(got, "ra@home.rapidaltech:2222") || !strings.Contains(got, "/home/ra/clamav") {
 		t.Fatalf("reconnect text = %q", got)
+	}
+	if !strings.Contains(got, "的") {
+		t.Fatalf("default reconnect text must stay Chinese: %q", got)
+	}
+	en := remoteCodingReconnectRequiredText(stickyCodingWorkbenchMemory{
+		RemoteHost:    "home.rapidaltech",
+		RemoteUser:    "ra",
+		RemotePort:    2222,
+		RemoteWorkDir: "/home/ra/clamav",
+	}, "en")
+	if !strings.Contains(en, "ra@home.rapidaltech:2222 in /home/ra/clamav") || strings.Contains(en, "的") {
+		t.Fatalf("English reconnect text = %q", en)
 	}
 }
 

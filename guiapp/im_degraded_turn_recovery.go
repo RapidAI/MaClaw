@@ -33,7 +33,12 @@ const degradedRecoveryRequestIDPrefix = "degraded-recovery-"
 // degradedReclassificationTimeout bounds the async reclassification wait.
 const degradedReclassificationTimeout = 60 * time.Second
 
-const degradedRecoveryNoticeUnavailable = "分类服务暂时不可用，请稍后重发。"
+func degradedRecoveryNoticeUnavailable(lang string) string {
+	return askUserHintPick(lang,
+		"The classification service is temporarily unavailable. Please try again later.",
+		"分类服务暂时不可用，请稍后重发。",
+		"分類服務暫時不可用，請稍後重發。")
+}
 
 // degradedRecoveryWriteToolPrefixes are the write-tool families whose absence
 // from a degraded turn's tool table marks a recoverable capability gap.
@@ -339,11 +344,12 @@ var degradedContinuationDispatchFn = func(handler *IMMessageHandler, msg IMUserM
 		}
 	}, nil, nil)
 	if resp == nil {
-		emit("final", degradedRecoveryNoticeUnavailable)
+		emit("final", degradedRecoveryNoticeUnavailable(msg.Lang))
 		return
 	}
 	if resp.Error != "" && strings.TrimSpace(resp.Text) == "" {
-		emit("final", "自动重试失败："+resp.Error)
+		emit("final", askUserHintPick(msg.Lang,
+			"Automatic retry failed: ", "自动重试失败：", "自動重試失敗：")+resp.Error)
 		return
 	}
 	emit("final", strings.TrimSpace(resp.Text))
@@ -374,7 +380,10 @@ func (a *App) runDegradedTurnContinuation(userID, userText, platform, lang, orig
 		originRequestID, requestID, userID, len([]rune(userText)))
 	hubClient := a.ensureHubClient()
 	if hubClient == nil {
-		emit("notice", "自动重试失败：AI 助手后端不可用，请稍后重发。")
+		emit("notice", askUserHintPick(lang,
+			"Automatic retry failed: the AI assistant backend is unavailable. Please try again later.",
+			"自动重试失败：AI 助手后端不可用，请稍后重发。",
+			"自動重試失敗：AI 助手後端不可用，請稍後重發。"))
 		return
 	}
 	handler := hubClient.ensureIMHandler()
@@ -389,7 +398,7 @@ func (a *App) runDegradedTurnContinuation(userID, userText, platform, lang, orig
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("[degraded-recovery] continuation panic request_id=%s panic=%v", requestID, r)
-				emit("final", degradedRecoveryNoticeUnavailable)
+				emit("final", degradedRecoveryNoticeUnavailable(lang))
 			}
 		}()
 		// Second-generation fence: between finishDegradedRecovery's check and

@@ -221,7 +221,7 @@ func (h *IMMessageHandler) handleGoalCommand(msg IMUserMessage, trimmed string) 
 
 	switch verb {
 	case goalSlashHelp:
-		return &IMAgentResponse{Text: goalCommandHelp()}
+		return &IMAgentResponse{Text: goalCommandHelpForLang(h.imUILang())}
 	case goalSlashStatus:
 		return &IMAgentResponse{Text: h.goalGetForUser(userID)}
 	case goalSlashPause:
@@ -266,7 +266,10 @@ func (h *IMMessageHandler) handleGoalCreate(msg IMUserMessage, objective string)
 	store := h.getGoalStore()
 	userID := strings.TrimSpace(msg.UserID)
 	if userID == "" {
-		return &IMAgentResponse{Error: "创建目标失败: 会话所有者为空"}
+		return &IMAgentResponse{Error: askUserHintPick(h.imUILang(),
+			"Goal creation failed: the session has no owner.",
+			"创建目标失败: 会话所有者为空",
+			"創建目標失敗: 會話所有者為空")}
 	}
 
 	// The bar may already show this session under the other slash spelling.
@@ -274,7 +277,10 @@ func (h *IMMessageHandler) handleGoalCreate(msg IMUserMessage, objective string)
 	existing := addr.goal
 	if existing != nil && !existing.IsTerminal() {
 		return &IMAgentResponse{
-			Error: fmt.Sprintf("已有活跃目标：%s\n状态：%s\n如需创建新目标，请先取消当前目标：/goal cancel",
+			Error: fmt.Sprintf(askUserHintPick(h.imUILang(),
+				"There is already an active goal: %s\nStatus: %s\nTo create a new goal, cancel the current one first: /goal cancel",
+				"已有活跃目标：%s\n状态：%s\n如需创建新目标，请先取消当前目标：/goal cancel",
+				"已有活躍目標：%s\n狀態：%s\n如需創建新目標，請先取消當前目標：/goal cancel"),
 				existing.Objective, existing.Status),
 		}
 	}
@@ -287,7 +293,10 @@ func (h *IMMessageHandler) handleGoalCreate(msg IMUserMessage, objective string)
 	// Create the goal
 	g, err := store.Set(writeID, objective)
 	if err != nil {
-		return &IMAgentResponse{Error: fmt.Sprintf("创建目标失败: %v", err)}
+		return &IMAgentResponse{Error: fmt.Sprintf(askUserHintPick(h.imUILang(),
+			"Goal creation failed: %v",
+			"创建目标失败: %v",
+			"創建目標失敗: %v"), err)}
 	}
 
 	// Pure coding: keep session plan banner in sync with /goal objective.
@@ -300,7 +309,10 @@ func (h *IMMessageHandler) handleGoalCreate(msg IMUserMessage, objective string)
 	if h.isPureCodingWorkbenchSession(userID) && !h.hasPendingTemplateSubAgentExecution(userID) {
 		mem := h.getStickyCodingWorkbenchMemory(userID)
 		if strings.TrimSpace(mem.Kind) == "remote" {
-			reason := "目标失败：远程 SSH 未连接。请先重连远程编程环境，再重新发送 /goal。"
+			reason := askUserHintPick(h.imUILang(),
+				"Goal failed: the remote SSH is not connected. Reconnect the remote coding environment, then send /goal again.",
+				"目标失败：远程 SSH 未连接。请先重连远程编程环境，再重新发送 /goal。",
+				"目標失敗：遠端 SSH 未連接。請先重連遠端编程環境，再重新發送 /goal。")
 			store.UpdateStatus(writeID, g.GoalID, goal.StatusFailed, reason)
 			if h.app != nil && h.app.goalContinuation != nil {
 				h.app.cancelGoalBarTimers(writeID)
@@ -393,6 +405,31 @@ func (h *IMMessageHandler) scheduleGoalContinuationUnlessLive(userID, goalID str
 }
 
 func goalCommandHelp() string {
+	return goalCommandHelpForLang("")
+}
+
+func goalCommandHelpForLang(lang string) string {
+	if strings.TrimSpace(lang) != "" && !strings.HasPrefix(lang, "zh") {
+		return `/goal — persistent long-running goal
+
+Usage:
+  /goal <objective>      create a new goal and start driving it automatically
+  /goal status           show the current goal status
+  /goal pause            pause the goal (stops auto-continuation)
+  /goal resume           resume a paused goal
+  /goal cancel           cancel and clear the goal
+
+Examples:
+  /goal implement user login and registration with JWT auth and email verification
+  /goal collect the latest AI Agent papers and write a survey report
+
+After a goal is created, the system decomposes the task, then executes step by
+step until it finishes with a result, or fails with an error when conditions
+are missing. Coding-specific tasks are supported too: continuation turns run
+through CodingSubAgent / the remote coding workbench.
+There is a 2-second cooldown between turns; you can send a message at any time
+to inject an action.`
+	}
 	return `/goal — 持久化长时间运行目标
 
 用法:

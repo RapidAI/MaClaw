@@ -146,7 +146,7 @@ func (h *IMMessageHandler) goalCreateForUser(userID string, args map[string]inte
 
 	g, err := store.Set(userID, objective, opts...)
 	if err != nil {
-		return fmt.Sprintf("创建目标失败: %v", err)
+		return fmt.Sprintf(askUserHintPick(h.imUILang(), "Goal creation failed: %v", "创建目标失败: %v", "創建目標失敗: %v"), err)
 	}
 
 	// Pure coding workbench: mirror objective into durable session plan so the
@@ -162,21 +162,25 @@ func (h *IMMessageHandler) goalCreateForUser(userID string, args map[string]inte
 		h.app.goalContinuation.emitGoalStateChanged(userID, g)
 	}
 
+	lang := h.imUILang()
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("目标已创建\n"))
-	b.WriteString(fmt.Sprintf("目标: %s\n", g.Objective))
+	b.WriteString(askUserHintPick(lang, "Goal created\n", "目标已创建\n", "目標已創建\n"))
+	b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Goal: %s\n", "目标: %s\n", "目標: %s\n"), g.Objective))
 	b.WriteString(fmt.Sprintf("Goal ID: %s\n", g.GoalID))
 	if g.TokenBudget > 0 {
-		b.WriteString(fmt.Sprintf("Token 预算: %d\n", g.TokenBudget))
+		b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Token budget: %d\n", "Token 预算: %d\n", "Token 預算: %d\n"), g.TokenBudget))
 	}
-	b.WriteString("最大轮次: " + goal.MaxTurnsLabel(g.MaxTurns) + "\n")
+	b.WriteString(askUserHintPick(lang, "Max turns: ", "最大轮次: ", "最大輪次: ") + goal.MaxTurnsLabel(g.MaxTurns) + "\n")
 	if len(g.AcceptanceCriteria) > 0 {
-		b.WriteString("验收标准:\n")
+		b.WriteString(askUserHintPick(lang, "Acceptance criteria:\n", "验收标准:\n", "驗收標準:\n"))
 		for _, c := range g.AcceptanceCriteria {
 			b.WriteString(fmt.Sprintf("  • %s\n", c))
 		}
 	}
-	b.WriteString("\n系统将自动持续推进此目标，直到目标达成或预算耗尽。")
+	b.WriteString("\n" + askUserHintPick(lang,
+		"The system will keep driving this goal automatically until it is achieved or the budget runs out.",
+		"系统将自动持续推进此目标，直到目标达成或预算耗尽。",
+		"系統將自動持續推進此目標，直到目標達成或預算耗盡。"))
 	return b.String()
 }
 
@@ -189,10 +193,13 @@ func (h *IMMessageHandler) goalCompleteForUser(userID string, args map[string]in
 	store := h.getGoalStore()
 	g := store.Get(userID)
 	if g == nil {
-		return "当前没有活跃目标。"
+		return askUserHintPick(h.imUILang(), "There is no active goal right now.", "当前没有活跃目标。", "當前沒有活躍目標。")
 	}
 	if g.IsTerminal() {
-		return fmt.Sprintf("目标已处于终态（%s），无需再次完成。", g.Status)
+		return fmt.Sprintf(askUserHintPick(h.imUILang(),
+			"The goal is already in a terminal state (%s); no need to complete it again.",
+			"目标已处于终态（%s），无需再次完成。",
+			"目標已處於終態（%s），無需再次完成。"), g.Status)
 	}
 
 	summary, _ := args["summary"].(string)
@@ -235,7 +242,7 @@ func (h *IMMessageHandler) goalCompleteForUser(userID string, args map[string]in
 	if updated == nil {
 		updated = g
 	}
-	report := goalCompletionReport(updated, summary)
+	report := goalCompletionReport(updated, summary, h.imUILang())
 	// The tool result goes back to the model; this notice is the transcript's
 	// authoritative closeout row. The post-loop announce never sees a goal
 	// that turned terminal mid-turn (maybeScheduleGoalContinuation returns
@@ -249,12 +256,13 @@ func (h *IMMessageHandler) goalCompleteForUser(userID string, args map[string]in
 func (h *IMMessageHandler) goalPlanForUser(userID string, args map[string]interface{}) string {
 	userID = h.resolveGoalUserID(userID)
 	store := h.getGoalStore()
+	lang := h.imUILang()
 	g := store.Get(userID)
 	if g == nil {
-		return "错误: 当前没有活跃目标"
+		return askUserHintPick(lang, "Error: there is no active goal", "错误: 当前没有活跃目标", "錯誤: 當前沒有活躍目標")
 	}
 	if g.IsTerminal() {
-		return fmt.Sprintf("错误: 目标已处于终态（%s）", g.Status)
+		return fmt.Sprintf(askUserHintPick(lang, "Error: the goal is already in a terminal state (%s)", "错误: 目标已处于终态（%s）", "錯誤: 目標已處於終態（%s）"), g.Status)
 	}
 	understanding, _ := args["understanding"].(string)
 	steps, err := goal.ParseSteps(args["steps"])
@@ -281,9 +289,15 @@ func (h *IMMessageHandler) goalPlanForUser(userID string, args map[string]interf
 	// verification plan at all. A half-saved plan would leave the goal
 	// without steps and without a way to say what went wrong.
 	if err := goal.ValidateVerificationPlan(checks, goalVerificationCommandRejection); err != nil {
-		return "错误: " + err.Error() +
-			"\n本次计划未保存（steps 与 acceptance_criteria 一并作废），请重新提交 goal(action=\"plan\")：" +
-			"换一条宿主能执行的验证命令，或者不声明 verification_plan、只提交 steps 与 acceptance_criteria。"
+		return askUserHintPick(h.imUILang(), "Error: ", "错误: ", "錯誤: ") + err.Error() +
+			askUserHintPick(h.imUILang(),
+				"\nThis plan was not saved (steps and acceptance_criteria are voided together). Resubmit goal(action=\"plan\") with ",
+				"\n本次计划未保存（steps 与 acceptance_criteria 一并作废），请重新提交 goal(action=\"plan\")：",
+				"\n本次計劃未保存（steps 與 acceptance_criteria 一併作廢），請重新提交 goal(action=\"plan\")：") +
+			askUserHintPick(h.imUILang(),
+				"a verification command the host can run, or no verification_plan at all — just steps and acceptance_criteria.",
+				"换一条宿主能执行的验证命令，或者不声明 verification_plan、只提交 steps 与 acceptance_criteria。",
+				"換一條宿主能執行的驗證命令，或者不聲明 verification_plan、只提交 steps 與 acceptance_criteria。")
 	}
 	if err := store.SavePlanWithVerification(userID, g.GoalID, understanding, steps, criteria, checks); err != nil {
 		return "错误: " + err.Error()
@@ -293,24 +307,25 @@ func (h *IMMessageHandler) goalPlanForUser(userID string, args map[string]interf
 	if h.app != nil && h.app.goalContinuation != nil && updated != nil {
 		h.app.goalContinuation.emitGoalStateChanged(userID, updated)
 	}
-	return formatGoalPlanSavedText(updated)
+	return formatGoalPlanSavedText(updated, h.imUILang())
 }
 
 func (h *IMMessageHandler) goalStepForUser(userID string, args map[string]interface{}) string {
 	userID = h.resolveGoalUserID(userID)
 	store := h.getGoalStore()
+	lang := h.imUILang()
 	g := store.Get(userID)
 	if g == nil {
-		return "错误: 当前没有活跃目标"
+		return askUserHintPick(lang, "Error: there is no active goal", "错误: 当前没有活跃目标", "錯誤: 當前沒有活躍目標")
 	}
 	if g.IsTerminal() {
-		return fmt.Sprintf("错误: 目标已处于终态（%s）", g.Status)
+		return fmt.Sprintf(askUserHintPick(lang, "Error: the goal is already in a terminal state (%s)", "错误: 目标已处于终态（%s）", "錯誤: 目標已處於終態（%s）"), g.Status)
 	}
 	if g.EffectivePhase() == goal.PhaseVerify {
 		return goal.VerifyPhaseStepRefusal
 	}
 	if g.EffectivePhase() != goal.PhaseExecute {
-		return "错误: 目标仍在规划阶段，请先调用 goal(action=\"plan\")"
+		return askUserHintPick(lang, "Error: the goal is still in the planning phase; call goal(action=\"plan\") first", "错误: 目标仍在规划阶段，请先调用 goal(action=\"plan\")", "錯誤: 目標仍在規劃階段，請先調用 goal(action=\"plan\")")
 	}
 	index, indexOK := goal.IndexArg(args, "index")
 	statusRaw, _ := args["status"].(string)
@@ -375,17 +390,18 @@ func (h *IMMessageHandler) goalFail(args map[string]interface{}) string {
 func (h *IMMessageHandler) goalFailForUser(userID string, args map[string]interface{}) string {
 	userID = h.resolveGoalUserID(userID)
 	store := h.getGoalStore()
+	lang := h.imUILang()
 	g := store.Get(userID)
 	if g == nil {
-		return "当前没有活跃目标。"
+		return askUserHintPick(lang, "There is no active goal right now.", "当前没有活跃目标。", "當前沒有活躍目標。")
 	}
 	if g.IsTerminal() {
-		return fmt.Sprintf("目标已处于终态（%s）。", g.Status)
+		return fmt.Sprintf(askUserHintPick(lang, "The goal is already in a terminal state (%s).", "目标已处于终态（%s）。", "目標已處於終態（%s）。"), g.Status)
 	}
 
 	reason, _ := args["reason"].(string)
 	if reason == "" {
-		reason = "目标无法完成"
+		reason = askUserHintPick(lang, "the goal cannot be completed", "目标无法完成", "目標無法完成")
 	}
 
 	// The store refuses a stale update: the goal was cancelled or replaced
@@ -405,7 +421,7 @@ func (h *IMMessageHandler) goalFailForUser(userID string, args map[string]interf
 		}
 	}
 
-	text := goalFailureReport(g, reason)
+	text := goalFailureReport(g, reason, h.imUILang())
 	// Same closeout row as the completion report: a tool-driven fail ends the
 	// turn before the post-loop announce can run.
 	if h.app != nil && h.app.goalContinuation != nil {
@@ -419,9 +435,13 @@ func (h *IMMessageHandler) goalGet() string {
 }
 
 func (h *IMMessageHandler) goalGetForUser(userID string) string {
+	lang := h.imUILang()
 	g := h.goalAddressFor(userID).goal
 	if g == nil {
-		return "当前没有目标。使用 goal(action=\"create\", objective=\"...\") 创建目标。"
+		return askUserHintPick(lang,
+			"There is no goal. Create one with goal(action=\"create\", objective=\"...\").",
+			"当前没有目标。使用 goal(action=\"create\", objective=\"...\") 创建目标。",
+			"當前沒有目標。使用 goal(action=\"create\", objective=\"...\") 創建目標。")
 	}
 
 	statusMark := map[goal.Status]string{
@@ -437,22 +457,22 @@ func (h *IMMessageHandler) goalGetForUser(userID string) string {
 	if icon == "" {
 		icon = "[?]"
 	}
-	b.WriteString(fmt.Sprintf("%s 当前目标 [%s]\n", icon, g.Status))
-	b.WriteString(fmt.Sprintf("目标: %s\n", g.Objective))
+	b.WriteString(fmt.Sprintf(askUserHintPick(lang, "%s current goal [%s]\n", "%s 当前目标 [%s]\n", "%s 當前目標 [%s]\n"), icon, g.Status))
+	b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Goal: %s\n", "目标: %s\n", "目標: %s\n"), g.Objective))
 	b.WriteString(fmt.Sprintf("Goal ID: %s\n", g.GoalID))
 	if g.TokenBudget > 0 {
 		b.WriteString(fmt.Sprintf("Token: %d / %d\n", g.TokensUsed, g.TokenBudget))
 	} else {
-		b.WriteString(fmt.Sprintf("Token 已用: %d（无限制）\n", g.TokensUsed))
+		b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Tokens used: %d (unlimited)\n", "Token 已用: %d（无限制）\n", "Token 已用: %d（無限制）\n"), g.TokensUsed))
 	}
-	b.WriteString("轮次: " + goal.FormatTurnCount(g.TurnsUsed, g.MaxTurns) + "\n")
-	b.WriteString(fmt.Sprintf("耗时: %ds\n", g.TimeUsedSeconds))
+	b.WriteString(askUserHintPick(lang, "Turns: ", "轮次: ", "輪次: ") + goal.FormatTurnCount(g.TurnsUsed, g.MaxTurns) + "\n")
+	b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Elapsed: %ds\n", "耗时: %ds\n", "耗時: %ds\n"), g.TimeUsedSeconds))
 	if g.Understanding != "" {
-		b.WriteString(fmt.Sprintf("理解: %s\n", g.Understanding))
+		b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Understanding: %s\n", "理解: %s\n", "理解: %s\n"), g.Understanding))
 	}
-	b.WriteString(fmt.Sprintf("阶段: %s\n", g.EffectivePhase()))
+	b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Phase: %s\n", "阶段: %s\n", "階段: %s\n"), g.EffectivePhase()))
 	if len(g.Steps) > 0 {
-		b.WriteString("步骤:\n")
+		b.WriteString(askUserHintPick(lang, "Steps:\n", "步骤:\n", "步驟:\n"))
 		for _, step := range g.Steps {
 			b.WriteString(fmt.Sprintf("  %d. [%s] %s", step.Index, step.Status, step.Title))
 			if step.Result != "" {
@@ -462,7 +482,7 @@ func (h *IMMessageHandler) goalGetForUser(userID string) string {
 		}
 	}
 	if len(g.AcceptanceCriteria) > 0 {
-		b.WriteString("验收标准:\n")
+		b.WriteString(askUserHintPick(lang, "Acceptance criteria:\n", "验收标准:\n", "驗收標準:\n"))
 		for _, c := range g.AcceptanceCriteria {
 			b.WriteString(fmt.Sprintf("  • %s\n", c))
 		}
@@ -471,7 +491,7 @@ func (h *IMMessageHandler) goalGetForUser(userID string) string {
 		b.WriteString(report)
 	}
 	if g.Summary != "" {
-		b.WriteString(fmt.Sprintf("备注: %s\n", g.Summary))
+		b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Note: %s\n", "备注: %s\n", "備註: %s\n"), g.Summary))
 	}
 	return b.String()
 }
@@ -485,10 +505,13 @@ func (h *IMMessageHandler) goalPauseForUser(userID string) string {
 	addr := h.goalAddressFor(userID)
 	g := addr.goal
 	if g == nil {
-		return "当前没有活跃目标。"
+		return askUserHintPick(h.imUILang(), "There is no active goal right now.", "当前没有活跃目标。", "當前沒有活躍目標。")
 	}
 	if g.Status != goal.StatusActive {
-		return fmt.Sprintf("目标不在活跃状态（当前: %s），无法暂停。", g.Status)
+		return fmt.Sprintf(askUserHintPick(h.imUILang(),
+			"The goal is not active (current: %s); cannot pause.",
+			"目标不在活跃状态（当前: %s），无法暂停。",
+			"目標不在活躍狀態（當前: %s），無法暫停。"), g.Status)
 	}
 	// Same row and timers as the goal bar. A composer id and a Windows
 	// store key differ by slash; cancelling only the chat id leaves the
@@ -510,7 +533,10 @@ func (h *IMMessageHandler) goalPauseForUser(userID string) string {
 	} else if addr.store != nil {
 		addr.store.Pause(addr.id, g.GoalID)
 	}
-	return fmt.Sprintf("目标已暂停: %s\n使用 goal(action=\"resume\") 或发送 /goal resume 恢复。", g.Objective)
+	return fmt.Sprintf(askUserHintPick(h.imUILang(),
+		"Goal paused: %s\nResume with goal(action=\"resume\") or send /goal resume.",
+		"目标已暂停: %s\n使用 goal(action=\"resume\") 或发送 /goal resume 恢复。",
+		"目標已暫停: %s\n使用 goal(action=\"resume\") 或發送 /goal resume 恢復。"), g.Objective)
 }
 
 func (h *IMMessageHandler) goalResume() string {
@@ -522,10 +548,13 @@ func (h *IMMessageHandler) goalResumeForUser(userID string) string {
 	addr := h.goalAddressFor(userID)
 	g := addr.goal
 	if g == nil {
-		return "当前没有目标。"
+		return askUserHintPick(h.imUILang(), "There is no goal.", "当前没有目标。", "當前沒有目標。")
 	}
 	if g.Status != goal.StatusPaused {
-		return fmt.Sprintf("目标不在暂停状态（当前: %s），无法恢复。", g.Status)
+		return fmt.Sprintf(askUserHintPick(h.imUILang(),
+			"The goal is not paused (current: %s); cannot resume.",
+			"目标不在暂停状态（当前: %s），无法恢复。",
+			"目標不在暫停狀態（當前: %s），無法恢復。"), g.Status)
 	}
 	resumed := false
 	if h.app != nil {
@@ -542,14 +571,20 @@ func (h *IMMessageHandler) goalResumeForUser(userID string) string {
 		resumed = addr.store.Resume(addr.id, g.GoalID)
 	}
 	if !resumed {
-		return fmt.Sprintf("目标不在暂停状态（当前: %s），无法恢复。", g.Status)
+		return fmt.Sprintf(askUserHintPick(h.imUILang(),
+			"The goal is not paused (current: %s); cannot resume.",
+			"目标不在暂停状态（当前: %s），无法恢复。",
+			"目標不在暫停狀態（當前: %s），無法恢復。"), g.Status)
 	}
 	if h.app != nil && h.app.goalContinuation != nil && addr.store != nil {
 		if updated := addr.store.Get(addr.id); updated != nil {
 			h.app.goalContinuation.emitGoalStateChanged(addr.id, updated)
 		}
 	}
-	return fmt.Sprintf("目标已恢复: %s\n系统将继续自动推进。", g.Objective)
+	return fmt.Sprintf(askUserHintPick(h.imUILang(),
+		"Goal resumed: %s\nThe system will keep driving it automatically.",
+		"目标已恢复: %s\n系统将继续自动推进。",
+		"目標已恢復: %s\n系統將繼續自動推進。"), g.Objective)
 }
 
 func (h *IMMessageHandler) goalClear() string {
@@ -577,9 +612,9 @@ func (h *IMMessageHandler) goalClearForUser(userID string) string {
 		}
 	}
 	if addr.goal != nil {
-		return "目标已清除。"
+		return askUserHintPick(h.imUILang(), "Goal cleared.", "目标已清除。", "目標已清除。")
 	}
-	return "当前没有目标。"
+	return askUserHintPick(h.imUILang(), "There is no goal.", "当前没有目标。", "當前沒有目標。")
 }
 
 func (h *IMMessageHandler) activeContinuationWorkingStateGoal(userID string) string {
@@ -635,22 +670,25 @@ func goalToolCallFailed(text string) bool {
 	return agentruntime.GoalToolExecutionResult(text).Outcome != agent.ToolExecutionOutcomeOK
 }
 
-func formatGoalPlanSavedText(g *goal.Goal) string {
+func formatGoalPlanSavedText(g *goal.Goal, lang string) string {
 	if g == nil {
-		return "计划已保存"
+		return askUserHintPick(lang, "Plan saved", "计划已保存", "計劃已保存")
 	}
 	var b strings.Builder
-	b.WriteString("计划已保存\n")
-	b.WriteString("理解: " + g.Understanding + "\n")
-	b.WriteString("步骤:\n")
+	b.WriteString(askUserHintPick(lang, "Plan saved\n", "计划已保存\n", "計劃已保存\n"))
+	b.WriteString(askUserHintPick(lang, "Understanding: ", "理解: ", "理解: ") + g.Understanding + "\n")
+	b.WriteString(askUserHintPick(lang, "Steps:\n", "步骤:\n", "步驟:\n"))
 	for _, step := range g.Steps {
 		b.WriteString(fmt.Sprintf("  %d. %s\n", step.Index, step.Title))
 	}
-	b.WriteString("验收标准:\n")
+	b.WriteString(askUserHintPick(lang, "Acceptance criteria:\n", "验收标准:\n", "驗收標準:\n"))
 	for _, criterion := range g.AcceptanceCriteria {
 		b.WriteString("  • " + criterion + "\n")
 	}
-	b.WriteString("下一轮只执行第 1 步。")
+	b.WriteString(askUserHintPick(lang,
+		"The next round executes step 1 only.",
+		"下一轮只执行第 1 步。",
+		"下一輪只執行第 1 步。"))
 	return b.String()
 }
 

@@ -241,7 +241,7 @@ func TestGoalPlanWithoutActionKeepsDetailOnlySteps(t *testing.T) {
 		"action":    "create",
 		"objective": "做一个游戏",
 	})
-	if !strings.Contains(created, "目标已创建") {
+	if !strings.Contains(created, "Goal created") {
 		t.Fatalf("create = %q", created)
 	}
 	planned := h.toolGoalForUser(userID, map[string]interface{}{
@@ -252,7 +252,7 @@ func TestGoalPlanWithoutActionKeepsDetailOnlySteps(t *testing.T) {
 		"acceptance_criteria": []interface{}{"窗口能打开"},
 		"project_path":        `E:\bird-test2`,
 	})
-	if !strings.Contains(planned, "计划已保存") || !strings.Contains(planned, "确认仓库为空并锁定技术选型，只写决策文档") {
+	if !strings.Contains(planned, "Plan saved") || !strings.Contains(planned, "确认仓库为空并锁定技术选型，只写决策文档") {
 		t.Fatalf("plan = %q", planned)
 	}
 }
@@ -264,7 +264,7 @@ func TestGoalPlanStepAndComplete(t *testing.T) {
 		"action":    "create",
 		"objective": "实现登录",
 	})
-	if !strings.Contains(created, "目标已创建") {
+	if !strings.Contains(created, "Goal created") {
 		t.Fatalf("create = %q", created)
 	}
 	refused := h.toolGoalForUser(userID, map[string]interface{}{
@@ -287,7 +287,7 @@ func TestGoalPlanStepAndComplete(t *testing.T) {
 		},
 		"acceptance_criteria": []interface{}{"go test 通过"},
 	})
-	if !strings.Contains(planned, "计划已保存") || !strings.Contains(planned, "检查环境") {
+	if !strings.Contains(planned, "Plan saved") || !strings.Contains(planned, "检查环境") {
 		t.Fatalf("plan = %q", planned)
 	}
 
@@ -406,7 +406,7 @@ func TestGoalPlanSuccessStaysSuccessWhenTheBodyMentionsFailure(t *testing.T) {
 	if res.Outcome != codingToolOutcomeSuccess {
 		t.Fatalf("saved plan was reported as %s: %s", res.Outcome, res.Text)
 	}
-	if !strings.HasPrefix(res.Text, "计划已保存") {
+	if !strings.HasPrefix(res.Text, "Plan saved") {
 		t.Fatalf("text = %q", res.Text)
 	}
 	if goalToolCallFailed(res.Text) {
@@ -455,7 +455,7 @@ func TestGoalPlanSuccessStaysSuccessWhenTheBodyMentionsFailure(t *testing.T) {
 		t.Fatalf("resume of active = %s %q", resumeActive.Outcome, resumeActive.Text)
 	}
 	paused := cb.executeGoalTool(map[string]interface{}{"action": "pause"})
-	if paused.Outcome != codingToolOutcomeSuccess || !strings.HasPrefix(paused.Text, "目标已暂停") {
+	if paused.Outcome != codingToolOutcomeSuccess || !strings.HasPrefix(paused.Text, "Goal paused:") {
 		t.Fatalf("pause = %s %q", paused.Outcome, paused.Text)
 	}
 	pauseAgain := cb.executeGoalTool(map[string]interface{}{"action": "pause"})
@@ -471,7 +471,7 @@ func openGoalForFinishTest(t *testing.T, userID string) *CodingSubAgent {
 		"action":    "create",
 		"objective": "提升推理性能",
 	})
-	if !strings.Contains(created, "目标已创建") {
+	if !strings.Contains(created, "Goal created") {
 		t.Fatalf("create = %q", created)
 	}
 	planned := h.toolGoalForUser(userID, map[string]interface{}{
@@ -482,7 +482,7 @@ func openGoalForFinishTest(t *testing.T, userID string) *CodingSubAgent {
 		},
 		"acceptance_criteria": []interface{}{"整帧中位时间下降"},
 	})
-	if !strings.Contains(planned, "计划已保存") {
+	if !strings.Contains(planned, "Plan saved") {
 		t.Fatalf("plan = %q", planned)
 	}
 	return &CodingSubAgent{handler: h, loopCtx: &LoopContext{UserID: userID}}
@@ -549,7 +549,7 @@ func TestGoalContinuationStepIndexUsesTheLineCursor(t *testing.T) {
 func TestCodingGoalBudgetLimitIsNotDelivery(t *testing.T) {
 	const userID = "desktop-user:E:/goal-budget-limit"
 	h := &IMMessageHandler{goalStore: goal.NewStore("")}
-	if created := h.toolGoalForUser(userID, map[string]interface{}{"action": "create", "objective": "提升推理性能"}); !strings.Contains(created, "目标已创建") {
+	if created := h.toolGoalForUser(userID, map[string]interface{}{"action": "create", "objective": "提升推理性能"}); !strings.Contains(created, "Goal created") {
 		t.Fatalf("create = %q", created)
 	}
 	g := h.getGoalStore().Get(userID)
@@ -572,7 +572,7 @@ func TestCodingGoalBudgetLimitIsNotDelivery(t *testing.T) {
 func TestGoalTurnOwnPlanReceiptIsDelivery(t *testing.T) {
 	const userID = "desktop-user:E:/goal-own-receipt"
 	h := &IMMessageHandler{goalStore: goal.NewStore("")}
-	if created := h.toolGoalForUser(userID, map[string]interface{}{"action": "create", "objective": "提升推理性能"}); !strings.Contains(created, "目标已创建") {
+	if created := h.toolGoalForUser(userID, map[string]interface{}{"action": "create", "objective": "提升推理性能"}); !strings.Contains(created, "Goal created") {
 		t.Fatalf("create = %q", created)
 	}
 	sa := &CodingSubAgent{
@@ -588,7 +588,7 @@ func TestGoalTurnOwnPlanReceiptIsDelivery(t *testing.T) {
 		"steps":               []interface{}{map[string]interface{}{"title": "复测并输出报告"}},
 		"acceptance_criteria": []interface{}{"整帧中位时间下降"},
 	})
-	if res.Outcome != codingToolOutcomeSuccess || !strings.HasPrefix(res.Text, "计划已保存") {
+	if res.Outcome != codingToolOutcomeSuccess || !strings.HasPrefix(res.Text, "Plan saved") {
 		t.Fatalf("plan = %s %q", res.Outcome, res.Text)
 	}
 	if sa.goalPhaseReceipt != goalPhaseReceiptPlan {

@@ -184,9 +184,9 @@ func (h *IMMessageHandler) administerTrustedGoal(principalID, objective, status,
 		if h.app != nil && h.app.goalContinuation != nil {
 			switch parsed {
 			case goal.StatusComplete:
-				h.app.goalContinuation.emitGoalNotice(principalID, goalCompletionReport(updated, note), false)
+				h.app.goalContinuation.emitGoalNotice(principalID, goalCompletionReport(updated, note, h.imUILang()), false)
 			case goal.StatusFailed:
-				h.app.goalContinuation.emitGoalNotice(principalID, goalFailureReport(updated, updated.Summary), true)
+				h.app.goalContinuation.emitGoalNotice(principalID, goalFailureReport(updated, updated.Summary, h.imUILang()), true)
 			}
 		}
 		return semanticTrustedGoalProjection("updated", updated), nil

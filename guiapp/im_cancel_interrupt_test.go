@@ -76,7 +76,7 @@ func TestGoalPauseInterruptLeavesDesktopTurnAndStopsGoalTurn(t *testing.T) {
 	desktopCleanup := h.beginPureCodingRuntime(desktopCtx, desktopID, "keep working")
 	defer desktopCleanup()
 	paused := h.interruptHandler.TryInterrupt(desktopID, "/goal pause")
-	if !paused.Handled || !strings.Contains(paused.Reply, "目标已暂停") {
+	if !paused.Handled || !strings.Contains(paused.Reply, "Goal paused:") {
 		t.Fatalf("pause = %+v", paused)
 	}
 	if desktopCtx.IsCancelled() {
@@ -104,7 +104,7 @@ func TestGoalPauseInterruptLeavesDesktopTurnAndStopsGoalTurn(t *testing.T) {
 	goalCleanup := h.beginPureCodingRuntime(goalCtx, goalID, "[系统续接][execute] 当前步骤")
 	defer goalCleanup()
 	stopped := h.interruptHandler.TryInterrupt(goalID, "/goal pause")
-	if !stopped.Handled || !strings.Contains(stopped.Reply, "目标已暂停") {
+	if !stopped.Handled || !strings.Contains(stopped.Reply, "Goal paused:") {
 		t.Fatalf("goal pause = %+v", stopped)
 	}
 	if !goalCtx.IsCancelled() {
