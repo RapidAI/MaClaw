@@ -45,16 +45,18 @@ func NewStore(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("session store: create directory: %w", err)
 	}
 
-	db, err := sql.Open("sqlite", dbPath)
+	// DSN-level pragmas apply to the pooled connection(s); WAL+NORMAL is the
+	// same durability mode as the other desktop SQLite stores and avoids a
+	// FULL fsync on every transcript insert. A single connection serializes
+	// FTS writes from concurrent post-conversation goroutines without
+	// returning SQLITE_BUSY.
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("session store: open db: %w", err)
 	}
-
-	// Enable WAL mode for better concurrent read performance.
-	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("session store: set WAL mode: %w", err)
-	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 
 	// Create schema.
 	if err := createSchema(db); err != nil {

@@ -1,4 +1,4 @@
-import { CancelAIAssistantSessionForSession, CancelAIAssistantTask, ClearAIAssistantHistoryForSession, ClearAIAssistantUIState, DismissAgentView, FetchNews, GetAIAssistantInitStatus, GetAIAssistantTrace, GetTrialReflectEnabled, HasAIAssistantGuideReferenceForSessionWithID, InjectAIAssistantGuideReferenceForSession, InjectAIAssistantGuideReferenceForSessionWithID, InjectAIAssistantSupplementaryForSession, IsAIAssistantReady, ListRemoteSessions, LoadAIAssistantUIState, LoadConfig, ResolveCriticalConfirm, SaveAIAssistantUIState, SelectAIAssistantFiles, SendAIAssistantMessage, SendBtwQuery, SetDesktopPetState, StartAIAssistantBackgroundTask, SubmitAgentView } from '../../../wailsjs/go/main/App';
+import { CancelAIAssistantSessionForSession, CancelAIAssistantTask, ClearAIAssistantHistoryForSession, ClearAIAssistantUIState, DismissAgentView, FetchNews, GetAIAssistantInitStatus, GetAIAssistantTrace, GetTrialReflectEnabled, HasAIAssistantGuideReferenceForSessionWithID, InjectAIAssistantGuideReferenceForSession, InjectAIAssistantGuideReferenceForSessionWithID, InjectAIAssistantSupplementaryForSession, IsAIAssistantReady, ListRemoteSessionSummaries, LoadAIAssistantUIState, LoadConfig, ResolveCriticalConfirm, SaveAIAssistantUIState, SelectAIAssistantFiles, SendAIAssistantMessage, SendBtwQuery, SetDesktopPetState, StartAIAssistantBackgroundTask, SubmitAgentView } from '../../../wailsjs/go/main/App';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { corelib, main } from '../../../wailsjs/go/models';
 import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
@@ -4592,7 +4592,7 @@ async function resolvePendingAITask(requestId: string, response: AIAssistantSend
         return null;
     }
     try {
-        const sessions = await ListRemoteSessions() as AIAssistantRemoteSessionView[];
+        const sessions = await ListRemoteSessionSummaries() as AIAssistantRemoteSessionView[];
         for (const session of Array.isArray(sessions) ? sessions : []) {
             if (normalizeLaunchSource(session?.launch_source) !== 'ai') continue;
             if (isTerminalRemoteStatus(session?.status)) continue;
@@ -6782,7 +6782,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             const pendingTasks = Array.from(pendingTasksByRequestRef.current.values());
             if (pendingTasks.length === 0) return;
             try {
-                const sessions = await ListRemoteSessions() as AIAssistantRemoteSessionView[];
+                const sessions = await ListRemoteSessionSummaries() as AIAssistantRemoteSessionView[];
                 const activeSessions = (Array.isArray(sessions) ? sessions : []).filter(session => normalizeLaunchSource(session?.launch_source) === 'ai' && !isTerminalRemoteStatus(session?.status));
                 for (const currentTask of pendingTasks) {
                     if (!pendingTasksByRequestRef.current.has(currentTask.requestId)) continue;

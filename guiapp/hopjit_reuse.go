@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/hopjit"
 	"github.com/RapidAI/CodeClaw/corelib/hopspec"
 )
@@ -30,7 +31,64 @@ type guiHopJITCaller struct {
 	identity      hopJITExecutionIdentity
 	specs         hopjit.SpecProvider
 	task          string
+	lang          string
 	governedTools []hopGovernedTool
+}
+
+// replyLanguage resolves the interface language that binds HopJIT's
+// user-facing output. An explicit caller language wins (tests and turn-scoped
+// callers), then the handler's turn/app rule, then the app UI setting.
+func (c *guiHopJITCaller) replyLanguage() string {
+	if c == nil {
+		return ""
+	}
+	if lang := strings.TrimSpace(c.lang); lang != "" {
+		return lang
+	}
+	if c.handler != nil {
+		if lang := strings.TrimSpace(c.handler.promptResponseLanguage(nil)); lang != "" {
+			return lang
+		}
+	}
+	if c.app != nil {
+		return strings.TrimSpace(c.app.CurrentLanguage)
+	}
+	return ""
+}
+
+// messagesWithReplyLanguage appends the shared reply-language contract to the
+// system message of every HopJIT model call. HopJIT prompts are largely
+// Chinese, and its lookup answer is a user-facing string; without the host's
+// language contract an English interface could still get a Chinese answer.
+// The append is idempotent, and a call with no system message gets one.
+func (c *guiHopJITCaller) messagesWithReplyLanguage(messages []interface{}) []interface{} {
+	lang := c.replyLanguage()
+	out := make([]interface{}, len(messages))
+	copy(out, messages)
+	for i, raw := range out {
+		msg, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		role, _ := msg["role"].(string)
+		if role != "system" {
+			continue
+		}
+		content, _ := msg["content"].(string)
+		updated := agent.AppendResponseLanguageRules(content, lang)
+		if updated == content {
+			return out
+		}
+		msgCopy := make(map[string]interface{}, len(msg))
+		for k, v := range msg {
+			msgCopy[k] = v
+		}
+		msgCopy["content"] = updated
+		out[i] = msgCopy
+		return out
+	}
+	rules := strings.TrimSpace(agent.ResponseLanguageRules(lang))
+	return append([]interface{}{map[string]interface{}{"role": "system", "content": rules}}, out...)
 }
 
 func (c *guiHopJITCaller) ExecuteStep(ctx context.Context, step hopjit.StepReady) (map[string]any, error) {
@@ -72,6 +130,7 @@ func (c *guiHopJITCaller) Replan(ctx context.Context, snapshot hopjit.EngineSnap
 }
 
 func (c *guiHopJITCaller) call(ctx context.Context, messages []interface{}, jsonResponse bool) (string, error) {
+	messages = c.messagesWithReplyLanguage(messages)
 	if c.invoke != nil {
 		return c.invoke(ctx, messages, jsonResponse)
 	}
@@ -280,8 +339,11 @@ func (a *App) newHopJITCaller() *guiHopJITCaller {
 
 func (a *App) newHopJITCallerWithIdentity(identity hopJITExecutionIdentity) *guiHopJITCaller {
 	caller := &guiHopJITCaller{app: a, identity: identity}
-	if handler := a.ensureLocalIMHandler(); handler != nil {
-		caller.handler = handler
+	if a != nil {
+		caller.lang = strings.TrimSpace(a.CurrentLanguage)
+		if handler := a.ensureLocalIMHandler(); handler != nil {
+			caller.handler = handler
+		}
 	}
 	return caller
 }

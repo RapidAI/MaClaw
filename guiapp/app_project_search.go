@@ -410,7 +410,10 @@ func (a *App) SearchProjects(query string, limit int) []ProjectSearchResult {
 	}
 	records = collapseRecentTaskForkRecords(records)
 
-	scenesByPath := projectSceneMap(a.memoryStore.SceneIndex(fetchLimit))
+	// Reuse the DirtyGen+TTL cached scene index; SearchProjects runs on every
+	// search-box keystroke and SceneIndex otherwise copies and sorts all memory
+	// entries per call.
+	scenesByPath := projectSceneMap(a.sceneIndexForTaskList(fetchLimit))
 	// Same status pass as SearchTasks / list_tasks. One workflow load for the
 	// widened window: a per-row store read would run twice as often now that
 	// omitted digital-employee rows are read past.

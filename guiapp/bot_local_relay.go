@@ -652,9 +652,9 @@ func (a *App) askLocalRelay(ctx context.Context, p localrelay.Prompt) localrelay
 		if who == "" {
 			who = "Bot"
 		}
-		title := "MaClaw：" + who + " 请求访问这台电脑"
+		title := "「" + who + "」请求访问这台电脑"
 		if localrelay.CallerOf(p.Caller) == localrelay.CallerCloudAgent {
-			title = "MaClaw：云端 Agent「" + who + "」请求访问这台电脑"
+			title = "云端 Agent「" + who + "」请求访问这台电脑"
 		}
 		ShowNotification(title, trayBalloonBody(localRelayPromptLine(p)), 2)
 	}

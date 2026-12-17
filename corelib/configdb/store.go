@@ -359,7 +359,11 @@ const configUserVersion = 2
 var configSchemaMu sync.Mutex
 
 func open(path string) (*sql.DB, error) {
-	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)"
+	// WAL + NORMAL matches the other desktop SQLite stores: a config write no
+	// longer fsyncs the rollback journal and database file on every commit,
+	// while crash consistency stays guaranteed. Token-usage flushes run on a
+	// short timer, so a per-commit fsync was paid repeatedly during model use.
+	dsn := path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open config db: %w", err)

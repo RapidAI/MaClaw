@@ -32,6 +32,10 @@ const (
 	// ReviewVerdictUnreviewed means the review was triggered but produced no
 	// usable verdict (timeout, provider error, parse failure, unavailable).
 	ReviewVerdictUnreviewed ReviewVerdict = "unreviewed"
+	// ReviewVerdictAdvised means an advisory consultation answered. Advice is
+	// not an approval or an issue verdict; same-model consultations use
+	// self_check instead.
+	ReviewVerdictAdvised ReviewVerdict = "advised"
 	// ReviewVerdictSkipped means the trigger was considered and not run.
 	ReviewVerdictSkipped ReviewVerdict = "skipped"
 )
@@ -52,6 +56,53 @@ type ReviewDisposition struct {
 	Action  string `json:"action"`
 	Reason  string `json:"reason,omitempty"`
 	ByTurn  int    `json:"by_turn,omitempty"`
+}
+
+// Review disposition actions. A disposition answers one review issue:
+// adopt or fix means the parent accepted it, reject means it declined it with
+// a reason, and defer leaves it unresolved for a later turn.
+const (
+	ReviewDispositionAdopt  = "adopt"
+	ReviewDispositionFix    = "fix"
+	ReviewDispositionReject = "reject"
+	ReviewDispositionDefer  = "defer"
+)
+
+// NormalizeReviewDispositionAction folds the accepted synonyms onto the four
+// canonical actions. Unknown non-empty actions stay lowercase/trimmed so they
+// remain visible instead of silently becoming a handled verdict.
+func NormalizeReviewDispositionAction(action string) string {
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "adopt", "adopted", "accept", "accepted", "apply", "applied":
+		return ReviewDispositionAdopt
+	case "fix", "fixed", "resolve", "resolved":
+		return ReviewDispositionFix
+	case "reject", "rejected", "decline", "declined", "ignore", "ignored":
+		return ReviewDispositionReject
+	case "defer", "deferred", "later", "pending":
+		return ReviewDispositionDefer
+	default:
+		return strings.ToLower(strings.TrimSpace(action))
+	}
+}
+
+// ReviewDispositionIsAdopted reports whether an action accepted the finding.
+func ReviewDispositionIsAdopted(action string) bool {
+	switch NormalizeReviewDispositionAction(action) {
+	case ReviewDispositionAdopt, ReviewDispositionFix:
+		return true
+	}
+	return false
+}
+
+// ReviewDispositionIsResolved reports whether an issue received a terminal
+// answer. Deferred and unknown actions remain unresolved.
+func ReviewDispositionIsResolved(action string) bool {
+	switch NormalizeReviewDispositionAction(action) {
+	case ReviewDispositionAdopt, ReviewDispositionFix, ReviewDispositionReject:
+		return true
+	}
+	return false
 }
 
 // ReviewLedgerEntry is one review record. It is advisory only: it never
@@ -92,7 +143,8 @@ func (e ReviewLedgerEntry) Normalize() ReviewLedgerEntry {
 	e.Verdict = ReviewVerdict(strings.ToLower(strings.TrimSpace(string(e.Verdict))))
 	switch e.Verdict {
 	case ReviewVerdictPass, ReviewVerdictSelfCheck, ReviewVerdictIssues,
-		ReviewVerdictNotPassed, ReviewVerdictUnreviewed, ReviewVerdictSkipped:
+		ReviewVerdictNotPassed, ReviewVerdictUnreviewed, ReviewVerdictSkipped,
+		ReviewVerdictAdvised:
 	default:
 		if e.Verdict == "" {
 			e.Verdict = ReviewVerdictSkipped
@@ -123,6 +175,74 @@ func (e ReviewLedgerEntry) Normalize() ReviewLedgerEntry {
 		e.Disposition[i].Reason = strings.TrimSpace(e.Disposition[i].Reason)
 	}
 	return e
+}
+
+// MergeReviewDisposition applies the parent turn's answer to one issue.
+// The entry is normalized first; the issue id must name an existing issue
+// (when issues are present), the action must be non-empty, and a reject must
+// carry a reason. A later disposition for the same issue replaces the earlier
+// one so the ledger holds the current decision.
+func MergeReviewDisposition(entry ReviewLedgerEntry, d ReviewDisposition) (ReviewLedgerEntry, bool) {
+	entry = entry.Normalize()
+	d.IssueID = strings.TrimSpace(d.IssueID)
+	d.Action = NormalizeReviewDispositionAction(d.Action)
+	d.Reason = strings.TrimSpace(d.Reason)
+	if d.IssueID == "" || d.Action == "" {
+		return entry, false
+	}
+	if len(entry.Issues) > 0 {
+		found := false
+		for _, issue := range entry.Issues {
+			if strings.TrimSpace(issue.ID) == d.IssueID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return entry, false
+		}
+	}
+	if d.Action == ReviewDispositionReject && d.Reason == "" {
+		return entry, false
+	}
+	for i := range entry.Disposition {
+		if strings.TrimSpace(entry.Disposition[i].IssueID) == d.IssueID {
+			entry.Disposition[i] = d
+			return entry, true
+		}
+	}
+	entry.Disposition = append(entry.Disposition, d)
+	return entry, true
+}
+
+// UnresolvedReviewIssues returns the issues that have no terminal disposition
+// (adopt/fix/reject), including deferred issues. The UI marks these as
+// unhandled; they are never dropped from the ledger.
+func UnresolvedReviewIssues(entry ReviewLedgerEntry) []ReviewIssue {
+	e := entry.Normalize()
+	if len(e.Issues) == 0 {
+		return nil
+	}
+	resolved := make(map[string]bool, len(e.Disposition))
+	seen := make(map[string]bool, len(e.Disposition))
+	for _, d := range e.Disposition {
+		id := strings.TrimSpace(d.IssueID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if ReviewDispositionIsResolved(d.Action) {
+			resolved[id] = true
+		}
+	}
+	var out []ReviewIssue
+	for _, issue := range e.Issues {
+		if resolved[strings.TrimSpace(issue.ID)] {
+			continue
+		}
+		out = append(out, issue)
+	}
+	return out
 }
 
 // ReviewMaterialsDigest fingerprints the bounded review materials so two

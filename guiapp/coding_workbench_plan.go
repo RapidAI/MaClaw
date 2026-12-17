@@ -3399,8 +3399,24 @@ func (h *IMMessageHandler) resolveCodingWorkbenchTasksWithDecision(
 			tasks = reviewed
 		}
 	}
+	// Requirement coverage check moves before approval (gray): the coding
+	// slot checks the review-written plan; gaps trigger one plan-model rewrite.
+	coverageBanner := ""
+	if modelPlan && (planMode == codingPlanModeAuto || planMode == codingPlanModeApprove) && codingPlanCoverageCheckEnabled(h) {
+		if onProgress != nil {
+			onProgress("正在核对需求覆盖…")
+		}
+		covered, banner := h.applyCodingPlanCoverageCheck(userID, goalText, projectPath, tasks)
+		if len(covered) >= codingWorkbenchPlanMinTasks {
+			tasks = covered
+		}
+		coverageBanner = banner
+	}
 	// Always rebuild markdown after finalize so indices/deps match execution.
 	planMarkdown = formatCodingWorkbenchPlanMarkdown(goalText, tasks)
+	if coverageBanner != "" {
+		planMarkdown = coverageBanner + "\n\n" + planMarkdown
+	}
 	if banner := codingPlanSelfReviewBanner(selfReview); banner != "" {
 		planMarkdown = banner + "\n\n" + planMarkdown
 	}

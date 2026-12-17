@@ -44,10 +44,12 @@ func (h *IMMessageHandler) appendWorkflowReviewActions(resp *IMAgentResponse, us
 		return
 	}
 
-	// Determine user language for i18n.
-	lang := "zh"
-	if loopCtx != nil && loopCtx.Lang != "" {
-		lang = loopCtx.Lang
+	// Interface language for the labels: turn Lang first, then the app
+	// setting. A bare loop context must not fall back to Chinese in an
+	// English interface.
+	lang := strings.TrimSpace(h.promptResponseLanguage(loopCtx))
+	if lang == "" {
+		lang = "zh"
 	}
 
 	// 构建按钮列表：确认 + 补充修改 + 中止

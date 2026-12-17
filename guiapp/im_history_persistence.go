@@ -754,12 +754,14 @@ func (h *IMMessageHandler) persistSessionTranscriptAsync(userID string, history 
 		if h == nil || h.app == nil {
 			return
 		}
-		store, err := session.NewStore(h.getSessionSearchDBPath())
-		if err != nil {
-			log.Printf("[session_search] failed to open store: %v", err)
+		// Reuse the App's cached session-search store instead of opening and
+		// closing a fresh SQLite connection (plus schema DDL) every turn.
+		store, release := h.app.acquireSessionStore()
+		if store == nil {
+			log.Printf("[session_search] failed to open store")
 			return
 		}
-		defer func() { _ = store.Close() }()
+		defer release()
 
 		entries := conversationToTranscriptEntries(historyCopy)
 		if len(entries) == 0 {

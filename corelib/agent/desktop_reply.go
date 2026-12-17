@@ -33,6 +33,12 @@ const desktopReplySystem = "你要把一次定时检查的结果写成一条给�
 	"只输出这条消息本身，不要复述上面的草稿、上一轮内容或核实说明。" +
 	"不要说「无变化」「没有变化」「no change」。"
 
+// desktopReplySystemPrompt binds the person-facing scheduled-check message to
+// the user's message language instead of letting the Chinese prompt win.
+func desktopReplySystemPrompt() string {
+	return AppendResponseLanguageRules(desktopReplySystem, "")
+}
+
 // DesktopReplyInput is what the model needs to write the sentence.
 type DesktopReplyInput struct {
 	// Previous is what the person was told last time. It is empty on the
@@ -65,7 +71,7 @@ func ComposeDesktopReply(ctx context.Context, cfg corelib.MaclawLLMConfig, httpC
 	defer cancel()
 	user := desktopReplyUserText(in)
 	messages := []interface{}{
-		map[string]interface{}{"role": "system", "content": desktopReplySystem},
+		map[string]interface{}{"role": "system", "content": desktopReplySystemPrompt()},
 		map[string]interface{}{"role": "user", "content": user},
 	}
 	resp, err := CompleteDesktopReply(ctx, cfg, httpClient, messages)

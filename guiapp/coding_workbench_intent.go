@@ -840,6 +840,109 @@ func attachCodingWorkRoot(mem *stickyCodingWorkbenchMemory, workRoot string) {
 	mem.ProjectPath = workRoot
 }
 
+// codingHostFallbackRestatement picks the host understanding sentence in the
+// request's language: a typed request with no Han characters is answered in
+// English (matching the model understanding prompt), and a file drop with no
+// typed words follows the interface language instead of always showing
+// Chinese on an English UI.
+func (h *IMMessageHandler) codingHostFallbackRestatement(userText string, mem stickyCodingWorkbenchMemory, decision codingRequestDecision) string {
+	if !codingHostFallbackUsesEnglish(userText, h.promptResponseLanguage(nil)) {
+		return fallbackCodingRequestRestatementFor(userText, mem, decision)
+	}
+	return codingEnglishFallbackRestatement(userText, mem, decision)
+}
+
+func codingHostFallbackUsesEnglish(userText, uiLang string) bool {
+	if spoken := strings.TrimSpace(codingTypedRequest(userText)); spoken != "" {
+		return !codingTextHasHan(spoken)
+	}
+	uiLang = strings.TrimSpace(uiLang)
+	if uiLang == "" {
+		return false
+	}
+	return !normalizeAppLanguageKind(uiLang).IsChinese()
+}
+
+// codingEnglishFallbackRestatement is the English two-beat host sentence. It
+// keeps the same "You want ... I will ..." voice the understanding filter
+// accepts for English requests, so a later pass never treats it as invalid.
+func codingEnglishFallbackRestatement(userText string, mem stickyCodingWorkbenchMemory, decision codingRequestDecision) string {
+	typed := strings.TrimSpace(codingTypedRequest(userText))
+	prior := strings.TrimSpace(codingRequestWorkName(mem, typed))
+	continueCue := codingWorkbenchContinueCue(userText)
+	if !continueCue && typed != userText {
+		continueCue = codingWorkbenchContinueCue(typed)
+	}
+	attachedAsk := ""
+	if typed == "" {
+		_, attached := codingSeparateOpeningInput(userText)
+		switch {
+		case attached.images > 0 && attached.files > 0:
+			attachedAsk = "the attached image and file"
+		case attached.images > 0:
+			attachedAsk = "the attached image"
+		case attached.files > 0:
+			attachedAsk = "the attached file"
+		case attached.ocr:
+			attachedAsk = "the attached image text"
+		case attached.extract:
+			attachedAsk = "the attached document"
+		}
+	}
+	if !continueCue {
+		switch decision.Kind {
+		case codingRequestInquiry:
+			question := codingEnglishFallbackQuote(typed)
+			if question == "" {
+				question = codingEnglishFallbackQuote(attachedAsk)
+			}
+			if question != "" {
+				return "You want an answer to " + question + ". I will check the current project and reply directly."
+			}
+			return "You want an answer about the current project. I will check the current project and reply directly."
+		case codingRequestOperational:
+			if decision.Acceptance != codingOperationalAcceptanceCommand {
+				if prior != "" {
+					return "You want to run the existing program in " + codingEnglishFallbackQuote(prior) + " and confirm it works. I will start it and check the result without editing source code."
+				}
+				return "You want to run the existing program and confirm it works. I will start it and check the result without editing source code."
+			}
+		}
+	}
+	if continueCue {
+		if prior != "" {
+			return "You want to continue " + codingEnglishFallbackQuote(prior) + ". I will pick up where we left off."
+		}
+		return "You want to continue the current work. I will pick up where we left off."
+	}
+	ask := codingEnglishFallbackQuote(typed)
+	if ask == "" {
+		ask = codingEnglishFallbackQuote(attachedAsk)
+	}
+	if ask == "" && codingDroppedHostAttachment(userText) {
+		ask = `"the attached file"`
+	}
+	if ask == "" {
+		ask = `"the requested changes"`
+	}
+	if decision.NeedsPlan || codingOpeningTaskCommand(userText, mem) {
+		return "You want " + ask + ". I will first review the current project, draft a development plan, and not edit files before you confirm."
+	}
+	return "You want " + ask + ". I will apply these changes and verify them."
+}
+
+func codingEnglishFallbackQuote(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Trim(s, " \"“”「」")
+	if runes := []rune(s); len(runes) > 120 {
+		s = strings.TrimSpace(string(runes[:120])) + "…"
+	}
+	if s == "" {
+		return ""
+	}
+	return "\"" + s + "\""
+}
+
 func fallbackCodingRequestRestatement(userText string, mem stickyCodingWorkbenchMemory) string {
 	return fallbackCodingRequestRestatementFor(userText, mem, codingRequestDecision{})
 }
@@ -2893,7 +2996,7 @@ func (h *IMMessageHandler) resolveCodingRequestUnderstanding(userText string, me
 	if !codingRequestShouldRestate(decision, userText) {
 		return ""
 	}
-	fallback := fallbackCodingRequestRestatementFor(userText, mem, decision)
+	fallback := h.codingHostFallbackRestatement(userText, mem, decision)
 	if codingFollowUpNeedsModelUnderstanding(userText, mem, decision) {
 		if got := h.llmCodingRequestRestatement("", userText, mem); got != "" {
 			return got
@@ -2925,7 +3028,7 @@ func (h *IMMessageHandler) publishCodingRequestUnderstanding(userID, userText st
 		got = strings.TrimSpace(h.llmCodingRequestRestatement(userID, userText, mem))
 	}
 	if got == "" {
-		got = strings.TrimSpace(fallbackCodingRequestRestatementFor(userText, mem, decision))
+		got = strings.TrimSpace(h.codingHostFallbackRestatement(userText, mem, decision))
 	}
 	if got == "" {
 		return ""

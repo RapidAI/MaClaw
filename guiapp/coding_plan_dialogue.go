@@ -1432,7 +1432,18 @@ func (h *IMMessageHandler) commitCodingPlanDraft(userID, brief string, tasks []*
 	if note == "" {
 		note = "规划已更新。确认前不会改文件。"
 	}
+	coverageBanner := ""
+	if len(tasks) >= codingWorkbenchPlanMinTasks && codingPlanCoverageCheckEnabled(h) {
+		covered, banner := h.applyCodingPlanCoverageCheck(userID, brief, projectPathFromSessionOwnerID(userID), tasks)
+		if len(covered) >= codingWorkbenchPlanMinTasks {
+			tasks = covered
+		}
+		coverageBanner = banner
+	}
 	markdown := formatCodingWorkbenchPlanMarkdown(brief, tasks)
+	if coverageBanner != "" {
+		markdown = coverageBanner + "\n\n" + markdown
+	}
 	steps := codingWorkbenchStepsFromTasks(tasks, codingStepPending)
 	if len(steps) > 0 {
 		projected := make([]codingWorkbenchStepStatus, len(steps))

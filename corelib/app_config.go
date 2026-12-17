@@ -675,6 +675,11 @@ type AppConfig struct {
 	// the review slot. Nil or false means off (gray rollout default). A review
 	// is advisory only: it never blocks delivery or grants permission.
 	CodingFinalReviewEnabled *bool `json:"coding_final_review_enabled,omitempty"`
+	// CodingPlanCoverageCheckEnabled turns on the pre-approval requirement
+	// coverage check: the coding slot checks the review-written plan and lists
+	// each requirement's step or gap. Nil or false means off (gray rollout).
+	// A check that cannot run is recorded as coverage_unchecked and never blocks.
+	CodingPlanCoverageCheckEnabled *bool `json:"coding_plan_coverage_check_enabled,omitempty"`
 	// ACP Mode B: GUI hosts industry ACP so VS Code programming agents use the
 	// desktop AI assistant. Nil means default enabled. Port 0 = ephemeral bind.
 	AcpHostEnabled *bool `json:"acp_host_enabled,omitempty"`
@@ -2746,6 +2751,20 @@ func (c *AppConfig) IsCodingFinalReviewEnabled() bool {
 // SetCodingFinalReviewEnabled sets the CodingFinalReviewEnabled pointer field.
 func (c *AppConfig) SetCodingFinalReviewEnabled(v bool) {
 	c.CodingFinalReviewEnabled = &v
+}
+
+// IsCodingPlanCoverageCheckEnabled reports whether plans run the pre-approval
+// requirement coverage check. The product default is off (gray rollout).
+func (c *AppConfig) IsCodingPlanCoverageCheckEnabled() bool {
+	if c == nil || c.CodingPlanCoverageCheckEnabled == nil {
+		return false
+	}
+	return *c.CodingPlanCoverageCheckEnabled
+}
+
+// SetCodingPlanCoverageCheckEnabled sets the CodingPlanCoverageCheckEnabled pointer field.
+func (c *AppConfig) SetCodingPlanCoverageCheckEnabled(v bool) {
+	c.CodingPlanCoverageCheckEnabled = &v
 }
 
 // IsAcpHostEnabled returns whether Mode B ACP host should run.

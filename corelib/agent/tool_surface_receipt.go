@@ -392,6 +392,15 @@ func newToolSurfaceReceiptHTTPClientWithLifecycleEvents(base *http.Client, tools
 		})
 		return toolSurfaceStaticRequestLifecycle{}, err
 	}
+	return newToolSurfaceReceiptHTTPClientWithFrozenDefinitions(base, frozenTools, policy, evidence, observer, events)
+}
+
+// newToolSurfaceReceiptHTTPClientWithFrozenDefinitions is the lifecycle entry
+// point for callers that already froze this exact request surface (the main
+// loop freezes before input-breakdown telemetry runs). It skips the second
+// JSON marshal/unmarshal of every tool definition while preserving immutable
+// manifest construction.
+func newToolSurfaceReceiptHTTPClientWithFrozenDefinitions(base *http.Client, frozenTools []map[string]interface{}, policy ToolSurfaceInvocationPolicy, evidence ToolSurfacePlanEvidence, observer ToolSurfaceReceiptObserver, events ToolSurfaceEventObserver) (toolSurfaceStaticRequestLifecycle, error) {
 	manifest, event, normalizedEvidence, err := newToolSurfaceLifecycleManifest(frozenTools, policy, evidence)
 	if err != nil {
 		emitToolSurfaceEvent(events, ToolSurfaceEvent{Kind: ToolSurfaceEventIntegrityFailure, FailureKind: ToolSurfaceFailureIntegrity})

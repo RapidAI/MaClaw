@@ -476,7 +476,7 @@ func fileCompanionPrompt(name, ext string) string {
 		return base + fileCompanionSharedToolPrompt(true) + "如果用户要求修改这个幻灯片，只返回一个完整的 JSON 对象 {\"title\":\"\",\"slides\":[...]}，不要附加说明。宿主会在工具循环之外整本替换当前文件。只讨论内容时用普通文字回答，不要返回 slides JSON。"
 	case ".mp4", ".m4v", ".webm", ".mov", ".avi", ".mkv",
 		".mp3", ".wav", ".ogg", ".oga", ".m4a", ".aac", ".flac":
-		return base + fileCompanionSharedToolPrompt(true) + "当前提示里只有文件名，没有画面、字幕或转写。用中文直接回答，不要复述系统说明，也不要写出分析步骤。不要在没有证据时编造情节、人名或数字。不要凭文件名调用 pdf_generate 编一份笔记。如果用户想要笔记，告诉他们点「生成笔记」或发送「生成笔记」。"
+		return base + fileCompanionSharedToolPrompt(true) + "当前提示里只有文件名，没有画面、字幕或转写。直接回答，语言遵循系统提示的回复语言规则，不要复述系统说明，也不要写出分析步骤。不要在没有证据时编造情节、人名或数字。不要凭文件名调用 pdf_generate 编一份笔记。如果用户想要笔记，告诉他们点「生成笔记」或发送「生成笔记」。"
 	default:
 		return base + fileCompanionSharedToolPrompt(true) + "用户选中一段并要求翻译或改写时，只返回改写后的文字。宿主会把这段文字追加到选区之后，原文保留。"
 	}

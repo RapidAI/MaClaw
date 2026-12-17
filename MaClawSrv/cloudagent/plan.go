@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agent/toolargs"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
@@ -195,9 +196,13 @@ type planDecision struct {
 // planDecisionFor asks the model once whether this request warrants a plan.
 // A failed call fails open (no gate) — the turn then runs directly, the same
 // fallback the desktop uses when its classifier is unavailable.
+func cloudPlanSystemPrompt() string {
+	return agent.AppendResponseLanguageRules(planPrompt, "")
+}
+
 func (rt *Runtime) planDecisionFor(ctx context.Context, inst *instance, cfg corelib.MaclawLLMConfig, text string) planDecision {
 	messages := []interface{}{
-		map[string]any{"role": "system", "content": planPrompt},
+		map[string]any{"role": "system", "content": cloudPlanSystemPrompt()},
 		map[string]any{"role": "user", "content": text},
 	}
 	resp, err := rt.llmOnce(withInstance(ctx, inst.meta.ID), cfg, messages)

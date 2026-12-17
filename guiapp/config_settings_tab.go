@@ -87,6 +87,7 @@ var settingsTabFieldKeys = map[string][]string{
 		"coding_quality_gate_enabled",
 		"coding_advisor_enabled",
 		"coding_final_review_enabled",
+		"coding_plan_coverage_check_enabled",
 		"acp_host_enabled",
 		"acp_host_mirror_ui",
 		"acp_host_port",

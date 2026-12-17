@@ -807,7 +807,15 @@ func (h *agentHost) BuildSystemPrompt(userText string, _ bool) string {
 	if profileSection := fetchHubUserProfilePrompt(h.turn, h.rt, h.inst); profileSection != "" {
 		base += "\n\n用户画像：" + profileSection
 	}
-	return base
+	return cloudAgentSystemPrompt(base)
+}
+
+// cloudAgentSystemPrompt binds one cloud-agent system prompt to the user's
+// message language. The cloud host has no desktop UI-language setting, so the
+// neutral rule still prevents a Chinese-only prompt from answering an English
+// request in Chinese.
+func cloudAgentSystemPrompt(base string) string {
+	return agent.AppendResponseLanguageRules(base, "")
 }
 func (h *agentHost) BuildTools(userText string) []map[string]interface{} {
 	h.ensureSessionRoute(userText)

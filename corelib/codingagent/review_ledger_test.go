@@ -51,3 +51,105 @@ func TestReviewMaterialsDigestChangesWithInput(t *testing.T) {
 		t.Fatalf("digest is not stable")
 	}
 }
+
+func TestSummarizeReviewLedgerDerivesMetrics(t *testing.T) {
+	entries := []ReviewLedgerEntry{
+		{Trigger: ReviewTriggerPlanSelfReview, Verdict: ReviewVerdictPass, DurationMS: 100},
+		{Trigger: ReviewTriggerPlanSelfReview, Verdict: ReviewVerdictIssues, SameModel: true, DurationMS: 300,
+			Issues: []ReviewIssue{{Op: "update", Target: "T1", Change: "missing test"}, {Op: "insert", Target: "T2", Change: "missing docs"}},
+			Disposition: []ReviewDisposition{
+				{IssueID: "r1", Action: "adopted", Reason: "fixed"},
+				{IssueID: "r2", Action: "rejected", Reason: "not requested"},
+				{IssueID: "r1", Action: "rejected"},
+			}},
+		{Trigger: ReviewTriggerFinalReview, Verdict: ReviewVerdictPass, SameModel: true, DurationMS: 200},
+		{Trigger: ReviewTriggerFinalReview, Verdict: ReviewVerdictUnreviewed, FallbackFrom: "review", FallbackTo: "coding"},
+		{Trigger: ReviewTriggerAdvisor, Verdict: ReviewVerdictAdvised, DurationMS: 50},
+	}
+	sum := SummarizeReviewLedger(entries)
+	if sum.Entries != 5 || sum.Reviewed != 3 || sum.Unreviewed != 1 {
+		t.Fatalf("counts = %+v", sum)
+	}
+	if sum.SameModel != 2 {
+		t.Fatalf("same_model = %d, want 2", sum.SameModel)
+	}
+	if sum.SameModelRate < 0.399 || sum.SameModelRate > 0.401 {
+		t.Fatalf("same_model_rate = %v", sum.SameModelRate)
+	}
+	if sum.Fallback != 1 || sum.FallbackRate < 0.199 || sum.FallbackRate > 0.201 {
+		t.Fatalf("fallback = %d rate = %v", sum.Fallback, sum.FallbackRate)
+	}
+	if sum.Issues != 2 || sum.IssueEntries != 1 || sum.IssueDetectionRate < 0.333 || sum.IssueDetectionRate > 0.334 {
+		t.Fatalf("issues = %d entries = %d rate = %v", sum.Issues, sum.IssueEntries, sum.IssueDetectionRate)
+	}
+	if sum.IssuesWithReply != 2 || sum.IssuesAdopted != 1 || sum.IssueAdoptionRate != 0.5 {
+		t.Fatalf("disposition = %+v", sum)
+	}
+	if sum.AvgDurationMS != 162 {
+		t.Fatalf("avg duration = %d, want 162 ((100+300+200+50)/4)", sum.AvgDurationMS)
+	}
+	if sum.AvgDurationByTrigger[ReviewTriggerPlanSelfReview] != 200 {
+		t.Fatalf("trigger avg = %+v", sum.AvgDurationByTrigger)
+	}
+	// Same-model entry must be normalized before counting: pass becomes self_check.
+	if sum.ByVerdict[ReviewVerdictPass] != 1 || sum.ByVerdict[ReviewVerdictSelfCheck] != 1 {
+		t.Fatalf("by verdict = %+v", sum.ByVerdict)
+	}
+	if adv := SummarizeReviewLedger(nil); adv.Entries != 0 || adv.SameModelRate != 0 || adv.AvgDurationByTrigger == nil {
+		t.Fatalf("empty summary = %+v", adv)
+	}
+}
+func TestMergeReviewDispositionAndUnresolvedIssues(t *testing.T) {
+	entry := ReviewLedgerEntry{
+		Trigger: ReviewTriggerFinalReview,
+		TaskID:  "T2",
+		Verdict: ReviewVerdictIssues,
+		Issues: []ReviewIssue{
+			{ID: "T2-r1", Target: "a.go", Change: "补测试"},
+			{ID: "T2-r2", Target: "b.go", Change: "补文档"},
+		},
+	}
+	merged, ok := MergeReviewDisposition(entry, ReviewDisposition{IssueID: "T2-r1", Action: "adopted", Reason: "已修复", ByTurn: 1})
+	if !ok || len(merged.Disposition) != 1 || merged.Disposition[0].Action != ReviewDispositionAdopt {
+		t.Fatalf("merge adopt = %+v ok=%v", merged.Disposition, ok)
+	}
+	if unresolved := UnresolvedReviewIssues(merged); len(unresolved) != 1 || unresolved[0].ID != "T2-r2" {
+		t.Fatalf("unresolved after adopt = %+v", unresolved)
+	}
+	if _, ok := MergeReviewDisposition(entry, ReviewDisposition{IssueID: "T2-r2", Action: "reject"}); ok {
+		t.Fatal("reject without reason must fail")
+	}
+	if _, ok := MergeReviewDisposition(entry, ReviewDisposition{IssueID: "missing", Action: "adopt"}); ok {
+		t.Fatal("unknown issue id must fail")
+	}
+	merged, ok = MergeReviewDisposition(merged, ReviewDisposition{IssueID: "T2-r2", Action: "deferred", ByTurn: 2})
+	if !ok || len(merged.Disposition) != 2 || merged.Disposition[1].Action != ReviewDispositionDefer {
+		t.Fatalf("merge defer = %+v ok=%v", merged.Disposition, ok)
+	}
+	if unresolved := UnresolvedReviewIssues(merged); len(unresolved) != 1 || unresolved[0].ID != "T2-r2" {
+		t.Fatalf("deferred issue must stay unresolved: %+v", unresolved)
+	}
+	merged, ok = MergeReviewDisposition(merged, ReviewDisposition{IssueID: "T2-r2", Action: "rejected", Reason: "不在范围", ByTurn: 3})
+	if !ok || len(merged.Disposition) != 2 || merged.Disposition[1].Action != ReviewDispositionReject || merged.Disposition[1].ByTurn != 3 {
+		t.Fatalf("replace disposition = %+v ok=%v", merged.Disposition, ok)
+	}
+	if unresolved := UnresolvedReviewIssues(merged); len(unresolved) != 0 {
+		t.Fatalf("rejected issue still unresolved: %+v", unresolved)
+	}
+	sum := SummarizeReviewLedger([]ReviewLedgerEntry{merged})
+	if sum.UnresolvedIssues != 0 || sum.IssuesWithReply != 2 || sum.IssuesAdopted != 1 {
+		t.Fatalf("summary after dispositions = %+v", sum)
+	}
+	sum = SummarizeReviewLedger([]ReviewLedgerEntry{entry})
+	if sum.UnresolvedIssues != 2 || sum.IssuesWithReply != 0 {
+		t.Fatalf("summary without dispositions = %+v", sum)
+	}
+	firstDefer := entry
+	firstDefer.Disposition = []ReviewDisposition{
+		{IssueID: "T2-r1", Action: "defer"},
+		{IssueID: "T2-r1", Action: "adopt"},
+	}
+	if unresolved := UnresolvedReviewIssues(firstDefer); len(unresolved) != 2 {
+		t.Fatalf("first disposition must win (defer stays unresolved): %+v", unresolved)
+	}
+}

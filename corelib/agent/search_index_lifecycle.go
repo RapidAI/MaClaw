@@ -29,9 +29,12 @@ const (
 	searchIndexDiskVersion         = 2
 	searchIndexBackgroundBuildTime = 5 * time.Minute
 	searchIndexBuildRetry          = 10 * time.Minute
-	searchIndexReconcileInterval   = 30 * time.Second
-	searchIndexReconcileOverdue    = 5 * time.Minute
-	maxNotedSearchPaths            = 8192
+	// External (non-tool) edits can wait; 30s full-tree WalkDir+stat loops were
+	// constant disk/CPU churn on large repositories. Tool-driven mutations
+	// still mark the index dirty immediately.
+	searchIndexReconcileInterval = 2 * time.Minute
+	searchIndexReconcileOverdue  = 5 * time.Minute
+	maxNotedSearchPaths          = 8192
 )
 
 var (

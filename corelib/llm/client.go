@@ -953,7 +953,7 @@ func normalizeConservativeOpenAICompatSystemMessages(messages []interface{}) []i
 
 const conservativeOpenAICompatSystemPromptLimit = 12 * 1024
 
-const conservativeOpenAICompatCompactSystemPrompt = "You are MaClaw, a helpful AI assistant. Follow the user's instructions, use available tools when appropriate, and answer in Chinese unless asked otherwise."
+const conservativeOpenAICompatCompactSystemPrompt = "You are MaClaw, a helpful AI assistant. Follow the user's instructions, use available tools when appropriate, and answer in the same language as the user's message."
 
 const openAICompatUnsupportedNonTextContentPlaceholder = "[Unsupported non-text content omitted]"
 
@@ -1021,7 +1021,13 @@ func compactOversizedOpenAICompatSystemContext(systemContent string) string {
 	// first so a long task/skill block can never cut the person's words.
 	supplement := extractOpenAICompatSupplementContext(systemContent)
 	limit := conservativeOpenAICompatRuntimeContextLimit
-	parts := make([]string, 0, 2)
+	parts := make([]string, 0, 3)
+	// The reply-language section is a host setting (interface language).
+	// Keyword extraction drops it, so carry it explicitly and put it first so
+	// head/tail truncation can never cut the language contract.
+	if language := extractOpenAICompatReplyLanguageContext(systemContent); language != "" {
+		parts = append(parts, language)
+	}
 	if task := extractOpenAICompatTaskContext(systemContent); task != "" {
 		parts = append(parts, task)
 	}
@@ -1115,10 +1121,17 @@ func compactOpenAICompatMessagesForRetry(cfg corelib.MaclawLLMConfig, messages [
 		userContentParts = append(userContentParts, "", "[Relevant runtime context]", runtimeContext)
 	}
 	userContentParts = append(userContentParts, "", "[User request]", latestUser)
+	// Keep the host's reply-language rule in the system role even when the
+	// full prompt is dropped: the compact persona only says "follow the user's
+	// language", which is weaker than the explicit interface-language rule.
+	systemContent := conservativeOpenAICompatCompactSystemPrompt
+	if language := extractOpenAICompatReplyLanguageContext(runtimeContext); language != "" {
+		systemContent += "\n\n" + language
+	}
 	return []interface{}{
 		map[string]interface{}{
 			"role":    "system",
-			"content": conservativeOpenAICompatCompactSystemPrompt,
+			"content": systemContent,
 		},
 		map[string]interface{}{
 			"role":    "user",
@@ -1144,6 +1157,9 @@ func compactOpenAICompatRuntimeContext(messages []interface{}, fallbackToTruncat
 		if fallbackToTruncatedSystem {
 			continue
 		}
+		if language := extractOpenAICompatReplyLanguageContext(content); language != "" {
+			parts = append(parts, language)
+		}
 		if section := extractOpenAICompatTaskContext(content); section != "" {
 			parts = append(parts, section)
 		}
@@ -1162,7 +1178,17 @@ func compactOpenAICompatRuntimeContext(messages []interface{}, fallbackToTruncat
 		if len(systems) == 0 {
 			return ""
 		}
-		return limitOpenAICompatRuntimeContext(strings.Join(systems, "\n\n"), conservativeOpenAICompatRuntimeContextLimit)
+		joined := strings.Join(systems, "\n\n")
+		truncated := limitOpenAICompatRuntimeContext(joined, conservativeOpenAICompatRuntimeContextLimit)
+		// Truncation can drop a reply-language section that sat in the middle
+		// of the prompt; re-attach it at the tail (which limit keeps) so the
+		// interface language survives the compatibility retry.
+		if extractOpenAICompatReplyLanguageContext(truncated) == "" {
+			if language := extractOpenAICompatReplyLanguageContext(joined); language != "" {
+				truncated = limitOpenAICompatRuntimeContext(truncated+"\n\n"+language, conservativeOpenAICompatRuntimeContextLimit)
+			}
+		}
+		return truncated
 	}
 	if len(parts) == 0 {
 		return ""
@@ -1211,6 +1237,37 @@ func extractOpenAICompatTaskContext(content string) string {
 		out = append(out, line)
 	}
 	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+// extractOpenAICompatReplyLanguageContext pulls the reply-language section
+// (rendered by agent.ResponseLanguageRules) out of a system prompt. Without
+// it, conservative OpenAI-compatible compaction replaced the prompt with a
+// generic persona and lost the interface language, letting the model fall
+// back to Chinese on an English UI.
+func extractOpenAICompatReplyLanguageContext(content string) string {
+	lines := strings.Split(content, "\n")
+	var out []string
+	capturing := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "## ") {
+			if capturing {
+				break
+			}
+			if strings.Contains(trimmed, "Reply language") ||
+				strings.Contains(trimmed, "回复语言") ||
+				strings.Contains(trimmed, "回覆語言") {
+				capturing = true
+			}
+		}
+		if capturing {
+			out = append(out, line)
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return limitOpenAICompatRuntimeContext(strings.TrimSpace(strings.Join(out, "\n")), 1200)
 }
 
 func extractOpenAICompatSkillPreference(content string) string {

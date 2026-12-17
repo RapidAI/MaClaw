@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
@@ -490,17 +491,17 @@ func (a *App) ListAvailableToolNames() (string, error) {
 // field values. The parser drops an exact copy so the editor does not replace
 // the form with the example.
 const (
-	expertProfileTemplateName        = "专家名称，不超过 8 个汉字"
-	expertProfileTemplateDescription = "一句话卡片简介，不超过 40 个汉字"
+	expertProfileTemplateName        = "专家名称，不超过 8 个字符"
+	expertProfileTemplateDescription = "一句话卡片简介，不超过 40 个字符"
 	expertProfileTemplateIcon        = "一个最能代表该专家的 emoji（单个字符）"
 	expertProfileTemplatePrompt      = "完整的专家系统提示词"
 	expertProfileTemplateTool        = "从用户给出的工具清单中挑选的工具名"
 	expertProfileTemplateSkill       = "从用户给出的技能清单中挑选的技能名"
 
-	expertProfileSimplifiedTemplateName        = "≤8个汉字的专家名"
+	expertProfileSimplifiedTemplateName        = "≤8个字符的专家名"
 	expertProfileSimplifiedTemplateDescription = "≤40字简介"
 	expertProfileSimplifiedTemplateIcon        = "单个emoji"
-	expertProfileSimplifiedTemplatePrompt      = "300字以上的中文系统提示词，含 角色定位/工作流程/输出格式/边界约束 四节"
+	expertProfileSimplifiedTemplatePrompt      = "300字以上的系统提示词，含 角色定位/工作流程/输出格式/边界约束 四节"
 )
 
 // expertProfileGenSystemPrompt is the meta prompt for profile generation.
@@ -517,8 +518,8 @@ const expertProfileGenSystemPrompt = `你是一名"AI 专家设计师"。用户�
 }
 
 system_prompt 写作要求：
-- 用中文撰写，300-600 字。
-- 必须结构化，包含四个小节：# 角色定位、# 工作流程、# 输出格式、# 边界约束。
+- 按回复语言规则指定的语言撰写，300-600 字；小节标题也用同一种语言。
+- 必须结构化，包含四个小节：角色定位、工作流程、输出格式、边界约束。
 - 角色定位：说明专家身份、专长领域与服务对象。
 - 工作流程：3-5 个编号步骤，描述接到任务后如何处理（含必要时向用户确认信息）。
 - 输出格式：说明回答的组织方式（小节标题/列表/表格等）。
@@ -533,6 +534,13 @@ suggested_tools / suggested_skills 规则：
 const expertProfileGenSimplifiedPrompt = `把用户的想法转成一个专家配置。只输出一个 JSON 对象，不要其他文字：
 {"name":"` + expertProfileSimplifiedTemplateName + `","description":"` + expertProfileSimplifiedTemplateDescription + `","icon":"` + expertProfileSimplifiedTemplateIcon + `","system_prompt":"` + expertProfileSimplifiedTemplatePrompt + `","suggested_tools":[],"suggested_skills":[]}
 suggested_tools 和 suggested_skills 只能从用户给的清单中原样挑选，没有就输出 []。`
+
+// expertProfileLanguagePrompt binds the generated expert profile fields to the
+// interface reply-language rule. The profile is shown in the editor, so an
+// English UI must not receive a Chinese expert written by a Chinese prompt.
+func expertProfileLanguagePrompt(base, lang string) string {
+	return agent.AppendResponseLanguageRules(base, lang)
+}
 
 // GenerateExpertProfile generates an expert profile draft JSON from a one-line
 // idea. The returned JSON is passed through for the frontend editor to refine;
@@ -551,9 +559,11 @@ func (a *App) GenerateExpertProfile(idea string) (string, error) {
 	userMsg := buildExpertProfileGenUserMessage(h, idea)
 	ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{Caller: "expert-profile-gen", OwnerID: desktopUserID})
 
+	lang := strings.TrimSpace(a.GetCurrentLanguage())
+
 	// Attempt 1: full meta prompt.
 	result, err := h.LLMClassify(ctx, LLMClassifyRequest{
-		SystemPrompt:      expertProfileGenSystemPrompt,
+		SystemPrompt:      expertProfileLanguagePrompt(expertProfileGenSystemPrompt, lang),
 		UserMessage:       userMsg,
 		PreferLightweight: true,
 		TimeoutSec:        60,
@@ -571,7 +581,7 @@ func (a *App) GenerateExpertProfile(idea string) (string, error) {
 
 	// Attempt 2: simplified prompt.
 	result2, err2 := h.LLMClassify(ctx, LLMClassifyRequest{
-		SystemPrompt:      expertProfileGenSimplifiedPrompt,
+		SystemPrompt:      expertProfileLanguagePrompt(expertProfileGenSimplifiedPrompt, lang),
 		UserMessage:       userMsg,
 		PreferLightweight: true,
 		TimeoutSec:        60,

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
@@ -56,11 +57,17 @@ var (
 )
 
 // expertOptimizeTemplateName is the name example inside the optimization prompt.
-const expertOptimizeTemplateName = "优化版专家名称，不超过 10 个汉字，必须与原专家名称不同"
+const expertOptimizeTemplateName = "优化版专家名称，不超过 10 个字符，必须与原专家名称不同"
 
 // expertOptimizeTemplatePrompt is the system_prompt example inside the
 // optimization prompt. The parser rejects this exact text.
-const expertOptimizeTemplatePrompt = "完整的优化版系统提示词（中文，结构化，含 角色定位/工作流程/输出格式/边界约束 小节）"
+const expertOptimizeTemplatePrompt = "完整的优化版系统提示词（结构化，含 角色定位/工作流程/输出格式/边界约束 小节）"
+
+// expertOptimizeLanguagePrompt binds the optimized expert draft to the
+// interface reply-language rule; the draft prefills the editor the user reads.
+func expertOptimizeLanguagePrompt(base, lang string) string {
+	return agent.AppendResponseLanguageRules(base, lang)
+}
 
 // expertOptimizeSystemPrompt is the meta prompt for session distillation.
 const expertOptimizeSystemPrompt = `你是一名"AI 专家优化师"。用户会给你一位专家的现有配置，以及用户与该专家的最近会话记录。
@@ -153,7 +160,7 @@ func (a *App) OptimizeExpertFromSession(expertID string) (string, error) {
 	userMsg := buildExpertOptimizeUserMessage(base, transcript)
 	ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{Caller: "expert-optimize", OwnerID: desktopUserID})
 	result, err := handler.LLMClassify(ctx, LLMClassifyRequest{
-		SystemPrompt:      expertOptimizeSystemPrompt,
+		SystemPrompt:      expertOptimizeLanguagePrompt(expertOptimizeSystemPrompt, strings.TrimSpace(a.GetCurrentLanguage())),
 		UserMessage:       userMsg,
 		PreferLightweight: false,
 		TimeoutSec:        90,

@@ -303,7 +303,10 @@ export function useTaskRemoteControl() {
                 artifacts: parsed.artifacts || [],
             };
             detailRaw.current = raw;
-            setDetail(prev => (sameSnapshot(prev, next) ? prev : next));
+            // The raw-equality guard above already returned for an unchanged
+            // snapshot; a changed raw means new transcript content. Avoid the
+            // double JSON.stringify of both full transcripts on every poll.
+            setDetail(next);
             setDetailLoading(false);
             detailStamp.current = `${projectPath}:${parsed.task?.last_activity || ''}`;
             detailFetchedAt.current = Date.now();

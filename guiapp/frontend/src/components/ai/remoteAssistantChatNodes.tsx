@@ -39,14 +39,22 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
     // A remote transcript file lives on the controlled machine. Opening one
     // asks that desktop for the bytes (fetch_file op), saves them into this
     // computer's Downloads folder, and returns the local path for the card.
+    // Read the changing session/lang through refs so this callback keeps one
+    // identity across stream emits; a new closure identity would defeat the
+    // transcript/render caches for every settled row on every token batch.
+    const remoteChatRef = useRef(remoteChat);
+    remoteChatRef.current = remoteChat;
+    const remoteLangRef = useRef(lang);
+    remoteLangRef.current = lang;
     const remoteFileFetch = useCallback(async (filePath: string): Promise<string> => {
-        const chat = remoteChat;
+        const chat = remoteChatRef.current;
         if (!chat) return '';
+        const langNow = remoteLangRef.current;
         const bindings = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App;
         const op = bindings?.['RemoteControlOp'] as ((...args: unknown[]) => Promise<unknown>) | undefined;
         const save = bindings?.['SaveRemoteControlFile'] as ((...args: unknown[]) => Promise<unknown>) | undefined;
         if (typeof op !== 'function' || typeof save !== 'function') {
-            throw new Error(localizeText(lang, 'Remote control is not ready', '远控尚未就绪'));
+            throw new Error(localizeText(langNow, 'Remote control is not ready', '远控尚未就绪'));
         }
         // Cloud artifacts live on the srv instance (no desktop project_path);
         // cloud_fetch_file serves only paths a recorded turn produced.
@@ -60,23 +68,23 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
         try {
             parsed = JSON.parse(raw) as { name?: string; data_base64?: string; error?: string };
         } catch {
-            throw new Error(localizeText(lang, 'The remote file could not be read', '远端文件暂时无法读取'));
+            throw new Error(localizeText(langNow, 'The remote file could not be read', '远端文件暂时无法读取'));
         }
         if (parsed.error) throw new Error(parsed.error);
         if (!parsed.data_base64) {
-            throw new Error(localizeText(lang, 'The remote file could not be read', '远端文件暂时无法读取'));
+            throw new Error(localizeText(langNow, 'The remote file could not be read', '远端文件暂时无法读取'));
         }
         const saved = String(await save(parsed.name || 'remote-file', parsed.data_base64) || '');
         if (!saved) {
-            throw new Error(localizeText(lang, 'The file could not be saved', '文件保存失败'));
+            throw new Error(localizeText(langNow, 'The file could not be saved', '文件保存失败'));
         }
         console.debug('[remote-artifact] saved', { op: opName, path: filePath, saved });
         return saved;
-    }, [remoteChat, lang]);
+    }, []);
     // The card-head 导出 packs the whole cloud workspace into one .tar.gz —
     // the same srv call the task list's 打包下载 context entry runs. The
     // session's projectPath carries the instance id as "cloud-agent:<id>".
-    const remoteWorkspaceDownload = useCallback((): Promise<string> => downloadRemoteWorkspace(remoteChat, lang), [remoteChat, lang]);
+    const remoteWorkspaceDownload = useCallback((): Promise<string> => downloadRemoteWorkspace(remoteChatRef.current, remoteLangRef.current), []);
     // Incremental markdown state for the mirrored round's live row — the
     // same freeze-completed-paragraphs treatment a local streaming bubble
     // gets, so a cloud token batch does not re-parse the whole transcript.
@@ -86,17 +94,51 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
     // composer path a typed answer would take. Desktop-remote cards stay
     // display-only here (the controlled desktop owns its own session UI).
     const remoteExecuteAction = useCallback((command: string) => {
-        if (!remoteChat?.cloud || !remoteAssistantCanSend() || remoteAssistantSending()) return;
+        if (!remoteChatRef.current?.cloud || !remoteAssistantCanSend() || remoteAssistantSending()) return;
         void remoteAssistantSend(command);
-    }, [remoteChat?.cloud]);
+    }, []);
+    // Projection cache: a streaming emit creates a new session object but the
+    // historical message objects keep their identity. Reusing their ChatMessage
+    // projections lets the render cache below skip every settled row's Markdown
+    // parse instead of rebuilding the whole remote transcript per token batch.
+    type RemoteTranscriptSourceCache = {
+        sourceMessages: readonly unknown[];
+        grantId: string;
+        cloud: boolean;
+        canSend: boolean;
+        messages: ChatMessage[];
+    };
+    const remoteTranscriptCacheRef = useRef<{
+        entries: WeakMap<object, { index: number; grantId: string; cloud: boolean; canSend: boolean; message: ChatMessage }>;
+        source: RemoteTranscriptSourceCache | null;
+    }>({ entries: new WeakMap(), source: null });
     const remoteTranscript = useMemo(() => {
         if (!remoteChat) return [];
-        return remoteChat.messages.map((message, index): ChatMessage => {
+        const cache = remoteTranscriptCacheRef.current;
+        const prevSource = cache.source;
+        if (
+            prevSource
+            && prevSource.grantId === remoteChat.grantId
+            && prevSource.cloud === !!remoteChat.cloud
+            && prevSource.canSend === !!remoteChat.canSend
+            && prevSource.sourceMessages.length === remoteChat.messages.length
+            && prevSource.sourceMessages.every((message, index) => message === remoteChat.messages[index])
+        ) {
+            return prevSource.messages;
+        }
+        const grantId = remoteChat.grantId;
+        const cloud = !!remoteChat.cloud;
+        const canSend = !!remoteChat.canSend;
+        const messages = remoteChat.messages.map((message, index): ChatMessage => {
+            const cached = cache.entries.get(message as object);
+            if (cached && cached.index === index && cached.grantId === grantId && cached.cloud === cloud && cached.canSend === canSend) {
+                return cached.message;
+            }
             let role: ChatMessage["role"] = "assistant";
             if (message.role === "user" || message.role === "system" || message.role === "error") role = message.role;
             const localFilePaths = (message.localFilePaths || []).map(path => String(path || '').trim()).filter(Boolean);
-            return {
-                id: `remote-${remoteChat.grantId}-${index}`,
+            const projected: ChatMessage = {
+                id: `remote-${grantId}-${index}`,
                 role,
                 content: message.content || '',
                 reasoning: message.reasoning || '',
@@ -105,8 +147,8 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                 // A grantless cloud session (grantId fell back to the item id)
                 // cannot serve cloud_fetch_file — keep the manual fetch
                 // button instead of painting an error on every artifact.
-                remoteArtifactsAutoFetch: localFilePaths.length && remoteChat.cloud && remoteChat.canSend ? true : undefined,
-                remoteWorkspaceDownload: localFilePaths.length && remoteChat.cloud ? remoteWorkspaceDownload : undefined,
+                remoteArtifactsAutoFetch: localFilePaths.length && cloud && canSend ? true : undefined,
+                remoteWorkspaceDownload: localFilePaths.length && cloud ? remoteWorkspaceDownload : undefined,
                 fields: message.fields,
                 queued: message.queued || undefined,
                 // A host task on the controlled machine (a deploy, an ops run)
@@ -124,15 +166,36 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                 actions: message.actions?.map(action => ({ label: action.label, command: action.command, style: 'primary' as const })),
                 timestamp: index + 1,
             };
+            cache.entries.set(message as object, { index, grantId, cloud, canSend, message: projected });
+            return projected;
         });
+        cache.source = {
+            sourceMessages: remoteChat.messages.slice(),
+            grantId,
+            cloud,
+            canSend,
+            messages,
+        };
+        return messages;
     }, [remoteChat, remoteFileFetch, remoteWorkspaceDownload]);
     // The goal row names the request the person typed for that round. The
     // same walk marks the rounds a host opened on its own: they show no
     // goal of their own, so a thought must not be promoted to one.
     const remoteGoalTexts = useMemo(() => codingRoundGoalTexts(remoteTranscript), [remoteTranscript]);
     const remoteThoughtGoalBlocked = useMemo(() => codingRoundThoughtGoalBlocked(remoteTranscript), [remoteTranscript]);
+    // Settled mirrored rows keep their ChatMessage identity through the
+    // projection cache above, so their rendered React node can be reused
+    // across token batches instead of re-parsing Markdown for every older row.
+    const remoteRenderConfigRef = useRef<{ lang: string; theme: Theme; action: typeof remoteExecuteAction } | null>(null);
+    const remoteRenderCacheRef = useRef(new WeakMap<ChatMessage, { key: string; node: React.ReactNode }>());
     const remoteRenderedMessages = useMemo(() => {
         if (!remoteTranscript.length) return null;
+        const prevConfig = remoteRenderConfigRef.current;
+        if (!prevConfig || prevConfig.lang !== lang || prevConfig.theme !== t || prevConfig.action !== remoteExecuteAction) {
+            remoteRenderConfigRef.current = { lang, theme: t, action: remoteExecuteAction };
+            remoteRenderCacheRef.current = new WeakMap();
+        }
+        const renderCache = remoteRenderCacheRef.current;
         const last = remoteTranscript.length - 1;
         const live = remoteChat?.live;
         return remoteTranscript.map((message, index) => {
@@ -163,6 +226,19 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
             }
             // Events of a turn that never replied sit on the user line.
             const codingTimeline = message.codingTimeline;
+            const goalText = remoteGoalTexts.get(message.id);
+            const goalAllowed = !remoteThoughtGoalBlocked.has(message.id);
+            const cloudThinkingLabel = liveThinking
+                ? (remoteChat?.cloud
+                    ? localizeText(lang, "Thinking in the cloud…", "云端正在思考…", "雲端正在思考…")
+                    : localizeText(lang, "Thinking on the other computer…", "对方正在思考…", "對方正在思考…"))
+                : undefined;
+            const rowKey = `${message.role}|${message.content.length}|${message.reasoning.length}|${isLastAssistant ? 1 : 0}|${streaming ? 1 : 0}|${liveThinking ? 1 : 0}|${codingTimeline?.length ? 1 : 0}|${goalText || ''}|${goalAllowed ? 1 : 0}|${cloudThinkingLabel || ''}|${remoteChat?.cloud ? 1 : 0}`;
+            if (!streaming) {
+                const cached = renderCache.get(message);
+                if (cached && cached.key === rowKey) return cached.node;
+            }
+            let node: React.ReactNode;
             if (codingTimeline?.length) {
                 // The mirrored coding round paints the same interleaved
                 // thought/tool transcript a local coding turn keeps on its
@@ -187,7 +263,7 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                     undefined,
                     streaming,
                 );
-                return (
+                node = (
                     <Fragment key={message.id}>
                         <CodingAgentProcessTimeline
                             items={codingTimeline}
@@ -196,41 +272,44 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                             lastThinkingIndex={lastThinkingIndex}
                             liveLabel={liveLabel}
                             live={streaming}
-                            goalText={remoteGoalTexts.get(message.id)}
-                            thoughtGoalAllowed={!remoteThoughtGoalBlocked.has(message.id)}
+                            goalText={goalText}
+                            thoughtGoalAllowed={goalAllowed}
                         />
                         {reply}
                     </Fragment>
                 );
+            } else {
+                node = (
+                    <Fragment key={message.id}>
+                        {renderMessage(
+                            message,
+                            remoteExecuteAction,
+                            t,
+                            isLastAssistant,
+                            "",
+                            lang,
+                            streaming,
+                            contentRenderer,
+                            undefined,
+                            false,
+                            reasoningRenderer,
+                            cloudThinkingLabel,
+                            undefined,
+                            streaming,
+                            // The mirrored label says where the model thinks, not that
+                            // it thinks — the block needs the fact, not the wording.
+                            undefined,
+                            liveThinking,
+                        )}
+                    </Fragment>
+                );
             }
-            return (
-                <Fragment key={message.id}>
-                    {renderMessage(
-                        message,
-                        remoteExecuteAction,
-                        t,
-                        isLastAssistant,
-                        "",
-                        lang,
-                        streaming,
-                        contentRenderer,
-                        undefined,
-                        false,
-                        reasoningRenderer,
-                        liveThinking ? (remoteChat?.cloud
-                            ? localizeText(lang, "Thinking in the cloud…", "云端正在思考…", "雲端正在思考…")
-                            : localizeText(lang, "Thinking on the other computer…", "对方正在思考…", "對方正在思考…")) : undefined,
-                        undefined,
-                        streaming,
-                        // The mirrored label says where the model thinks, not that
-                        // it thinks — the block needs the fact, not the wording.
-                        undefined,
-                        liveThinking,
-                    )}
-                </Fragment>
-            );
+            if (!streaming) renderCache.set(message, { key: rowKey, node });
+            return node;
         });
-    }, [lang, remoteChat, remoteExecuteAction, remoteTranscript, remoteGoalTexts, t]);
+    }, [lang, remoteChat, remoteExecuteAction, remoteTranscript, remoteGoalTexts, remoteThoughtGoalBlocked, t]);
+    const remoteProgressConfigRef = useRef<{ lang: string; theme: Theme } | null>(null);
+    const remoteProgressCacheRef = useRef(new WeakMap<object, { key: string; node: React.ReactNode }>());
     const remoteRenderedProgress = useMemo(() => {
         // Styled tool-status rows live on the assistant bubble's toolCalls
         // timeline, and coding-event rows live on its process timeline —
@@ -241,16 +320,29 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
             && !isTranscriptToolCallText(part.text)
             && !isCodingAgentProgressContent(part.text));
         if (!remoteChat || parts.length === 0) return null;
-        return parts.map((part, index) => (
-            <Fragment key={`remote-progress-${remoteChat.grantId}-${part.seq || index}`}>
-                {renderMessage({
-                    id: `remote-progress-${remoteChat.grantId}-${part.seq || index}`,
-                    role: "progress",
-                    content: part.text,
-                    timestamp: index + 1,
-                }, () => undefined, t, false, "", lang, false)}
-            </Fragment>
-        ));
+        const prevConfig = remoteProgressConfigRef.current;
+        if (!prevConfig || prevConfig.lang !== lang || prevConfig.theme !== t) {
+            remoteProgressConfigRef.current = { lang, theme: t };
+            remoteProgressCacheRef.current = new WeakMap();
+        }
+        const progressCache = remoteProgressCacheRef.current;
+        return parts.map((part, index) => {
+            const key = `${remoteChat.grantId}|${part.seq || index}|${index}|${part.text}`;
+            const cached = progressCache.get(part as object);
+            if (cached && cached.key === key) return cached.node;
+            const node = (
+                <Fragment key={`remote-progress-${remoteChat.grantId}-${part.seq || index}`}>
+                    {renderMessage({
+                        id: `remote-progress-${remoteChat.grantId}-${part.seq || index}`,
+                        role: "progress",
+                        content: part.text,
+                        timestamp: index + 1,
+                    }, () => undefined, t, false, "", lang, false)}
+                </Fragment>
+            );
+            progressCache.set(part as object, { key, node });
+            return node;
+        });
     }, [lang, remoteChat, t]);
     const remoteEmptyContent = useMemo(() => {
         if (!remoteChat) return undefined;

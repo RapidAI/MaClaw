@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
@@ -25,6 +26,13 @@ type taskUnderstandingResult struct {
 // Keep this prompt deliberately short: the result only enriches a UI card.
 const taskUnderstandingSimplifiedPrompt = `理解用户任务，输出 JSON：{"task_type":"类别","summary":"一句话摘要","execution_plan":["步骤1","步骤2"],"enhanced_instruction":"清晰执行指令"}
 只输出 JSON。`
+
+// taskUnderstandingSystemPrompt binds the confirmation-card understanding to
+// the interface reply-language rule so an English UI does not get a Chinese
+// summary from this short classifier prompt.
+func taskUnderstandingSystemPrompt(lang string) string {
+	return agent.AppendResponseLanguageRules(taskUnderstandingSimplifiedPrompt, lang)
+}
 
 // understandTaskWithLLM uses one lightweight, bounded attempt. A slow or
 // unavailable model must not delay the first visible response merely to build
@@ -46,7 +54,7 @@ func (h *IMMessageHandler) understandTaskWithLLM(userID, text string, intent tas
 	defer cancel()
 	ctx = llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "task-understanding-fast", OwnerID: userID})
 	result, err := h.LLMClassify(ctx, LLMClassifyRequest{
-		SystemPrompt:      taskUnderstandingSimplifiedPrompt,
+		SystemPrompt:      taskUnderstandingSystemPrompt(h.promptResponseLanguage(nil)),
 		UserMessage:       userMsg,
 		TimeoutSec:        2,
 		Tag:               "task-understanding-fast",
@@ -90,18 +98,29 @@ func parseTaskUnderstandingResponse(raw string) (*taskUnderstandingResult, error
 }
 
 func formatTaskUnderstandingSummary(r *taskUnderstandingResult, projectPath string) string {
+	return formatTaskUnderstandingSummaryForLang(r, projectPath, "")
+}
+
+func formatTaskUnderstandingSummaryForLang(r *taskUnderstandingResult, projectPath, lang string) string {
 	if r == nil {
 		return ""
 	}
+	english := strings.TrimSpace(lang) != "" && !normalizeAppLanguageKind(lang).IsChinese()
+	label := func(zh, en string) string {
+		if english {
+			return en
+		}
+		return zh
+	}
 	var b strings.Builder
 	if value := strings.TrimSpace(r.TaskType); value != "" {
-		b.WriteString("任务类型：" + value + "\n")
+		b.WriteString(label("任务类型：", "Task type: ") + value + "\n")
 	}
 	if value := firstNonEmptyTaskUnderstandingText(r.Summary, r.EnhancedInstruction); value != "" {
-		b.WriteString("任务理解：" + value + "\n")
+		b.WriteString(label("任务理解：", "Task understanding: ") + value + "\n")
 	}
 	if len(r.Goals) > 0 {
-		b.WriteString("目标：\n")
+		b.WriteString(label("目标：\n", "Goals:\n"))
 		for _, value := range r.Goals {
 			if value = strings.TrimSpace(value); value != "" {
 				b.WriteString("  - " + value + "\n")
@@ -109,7 +128,7 @@ func formatTaskUnderstandingSummary(r *taskUnderstandingResult, projectPath stri
 		}
 	}
 	if len(r.Constraints) > 0 {
-		b.WriteString("约束/要求：\n")
+		b.WriteString(label("约束/要求：\n", "Constraints/requirements:\n"))
 		for _, value := range r.Constraints {
 			if value = strings.TrimSpace(value); value != "" {
 				b.WriteString("  - " + value + "\n")
@@ -117,7 +136,7 @@ func formatTaskUnderstandingSummary(r *taskUnderstandingResult, projectPath stri
 		}
 	}
 	if len(r.ExecutionPlan) > 0 {
-		b.WriteString("执行计划：\n")
+		b.WriteString(label("执行计划：\n", "Execution plan:\n"))
 		for i, value := range r.ExecutionPlan {
 			if value = strings.TrimSpace(value); value != "" {
 				fmt.Fprintf(&b, "  %d. %s\n", i+1, value)
@@ -125,7 +144,7 @@ func formatTaskUnderstandingSummary(r *taskUnderstandingResult, projectPath stri
 		}
 	}
 	if projectPath = strings.TrimSpace(projectPath); projectPath != "" {
-		b.WriteString("默认工作目录：" + projectPath)
+		b.WriteString(label("默认工作目录：", "Default working directory: ") + projectPath)
 	}
 	return strings.TrimSpace(b.String())
 }

@@ -28,8 +28,10 @@ func EstimateConversationEntryTokens(entries []ConversationEntry) int {
 	for _, e := range entries {
 		// Match what the model sees. Checkpoint source and branch metadata
 		// stay on the entry but are not sent in the prompt.
-		data, _ := json.Marshal(e.ToMessage())
-		total += EstimateBytesToTokens(data)
+		// EstimateMessageTokens measures string bodies by length instead of
+		// JSON-encoding every entry just to count bytes (same allocation-free
+		// estimator the live checkpoint gate uses).
+		total += EstimateMessageTokens(e.ToMessage())
 	}
 	return total
 }

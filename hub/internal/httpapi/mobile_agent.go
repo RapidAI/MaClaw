@@ -93,7 +93,7 @@ You may call tools when needed:
 - web_search: discover sources for current facts
 - web_fetch: open a specific URL to extract details
 This fallback path has web tools only. For Linux server ops the user can paste host, username and password in chat (or use 连服务器); a later turn on the full agent path enables ssh.
-Do not invent tool results. Prefer concise tool use (usually 0–2 calls). After tools, produce the final Markdown answer for the user.`
+Do not invent tool results. Prefer concise tool use (usually 0–2 calls). After tools, produce the final Markdown answer for the user.` + agent.ResponseLanguageRules("")
 }
 
 // mobileRunAgentLoop runs the Hub-side agent for Mobile.
@@ -214,7 +214,7 @@ func mobileRunLegacyAgentLoop(
 	// Force a final synthesis without tools.
 	finalMessages := append(append([]map[string]any{}, messages...), map[string]any{
 		"role":    "user",
-		"content": "请根据已有工具结果，直接给出最终中文 Markdown 回答，不要再调用工具。",
+		"content": "请根据已有工具结果，直接用用户消息使用的语言给出最终 Markdown 回答，不要再调用工具。",
 	})
 	comp, err := mobileLLMChatCompletion(ctx, r, officialLLM, delegated, useDelegated, finalMessages, nil)
 	if err != nil {

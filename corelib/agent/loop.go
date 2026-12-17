@@ -2771,7 +2771,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			// whole-list marshal would differ by its JSON separators and show
 			// up as a phantom 其他 row on the capacity card.
 			reporter.ReportContextWindowUsage(
-				EstimateConversationTokens(reqConversation)+inputBreakdown.ToolDefinitionTokens,
+				inputBreakdown.TotalEstimatedTokens,
 				aggCFG.EffectiveContextTokens(),
 				true,
 			)
@@ -2820,7 +2820,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		// path while qualification remains disabled.
 		var receiptClient *http.Client
 		if requestChannel == nil {
-			lifecycle, receiptErr := newToolSurfaceReceiptHTTPClientWithLifecycleEvents(httpClient, tools, invocationPolicy, ToolSurfacePlanEvidence{}, toolSurfaceLifecycleReceiptObserverFor(cb), eventObserver)
+			lifecycle, receiptErr := newToolSurfaceReceiptHTTPClientWithFrozenDefinitions(httpClient, tools, invocationPolicy, ToolSurfacePlanEvidence{}, toolSurfaceLifecycleReceiptObserverFor(cb), eventObserver)
 			if receiptErr != nil {
 				finishRequest(receiptErr)
 				return finish(LoopResult{Error: receiptErr.Error(), Iterations: iteration, ToolCalls: totalToolCalls})
@@ -3280,7 +3280,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				reqConversation = liftExpiredDirectoryHolds(cb, outboundBase, tools)
 				refreshOutboundSystemPrompt(cb, conversation, reqConversation, userText, isFirstTurn)
 				observeLoopInputBreakdown(cb, reqConversation, tools)
-				lifecycle, lifecycleErr := newToolSurfaceReceiptHTTPClientWithLifecycleEvents(httpClient, tools, invocationPolicy, ToolSurfacePlanEvidence{}, toolSurfaceLifecycleReceiptObserverFor(cb), eventObserver)
+				lifecycle, lifecycleErr := newToolSurfaceReceiptHTTPClientWithFrozenDefinitions(httpClient, tools, invocationPolicy, ToolSurfacePlanEvidence{}, toolSurfaceLifecycleReceiptObserverFor(cb), eventObserver)
 				if lifecycleErr != nil {
 					err = lifecycleErr
 					// lifecycle already emitted its pre-manifest integrity terminal;

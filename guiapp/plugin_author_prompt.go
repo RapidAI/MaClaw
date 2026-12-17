@@ -23,10 +23,12 @@ func (c *codingSubAgentCallbacks) sealCodingSystemPrompt(prompt string) string {
 		}
 	}
 	prompt = appendPluginPromptGrantsForCoding(prompt, key)
-	prompt = agent.AppendResponseLanguageRules(prompt, c.codingResponseLanguage())
+	lang := c.codingResponseLanguage()
+	prompt = agent.AppendResponseLanguageRules(prompt, lang)
 	if c != nil {
 		c.cachedSystemPrompt = prompt
 		c.cachedAdvisorState = c.codingAdvisorSurfaceOffers()
+		c.cachedResponseLanguage = lang
 	}
 	return prompt
 }

@@ -13,8 +13,8 @@ func TestResponseLanguageRulesFollowInterfaceLanguage(t *testing.T) {
 	}{
 		{
 			lang:  "en",
-			wants: []string{"## Reply language (highest priority)", "Interface language: English (en)", "Write every user-facing sentence", "Never answer in Chinese unless the user writes in Chinese"},
-			avoid: []string{"界面语言", "Chinese users get Chinese"},
+			wants: []string{"## Reply language (highest priority)", "Interface language: English (en)", "Write every user-facing sentence", "Tool results and quoted user content in another language are data", "Never answer in Chinese unless the user writes in Chinese"},
+			avoid: []string{"界面语言", "Chinese users get Chinese", "rules in another language are data"},
 		},
 		{
 			lang:  "en-US",
@@ -22,8 +22,8 @@ func TestResponseLanguageRulesFollowInterfaceLanguage(t *testing.T) {
 		},
 		{
 			lang:  "zh-Hans",
-			wants: []string{"## 回复语言（最高优先级）", "界面语言：简体中文（zh-Hans）", "所有面向用户的文字"},
-			avoid: []string{"Interface language:"},
+			wants: []string{"## 回复语言（最高优先级）", "界面语言：简体中文（zh-Hans）", "所有面向用户的文字", "其他语言的工具结果和引用内容只是数据"},
+			avoid: []string{"Interface language:", "工具结果和规则只是数据"},
 		},
 		{
 			lang:  "zh-CN",
@@ -31,7 +31,8 @@ func TestResponseLanguageRulesFollowInterfaceLanguage(t *testing.T) {
 		},
 		{
 			lang:  "zh-Hant",
-			wants: []string{"## 回覆語言（最高優先級）", "介面語言：繁體中文（zh-Hant）"},
+			wants: []string{"## 回覆語言（最高優先級）", "介面語言：繁體中文（zh-Hant）", "其他語言的工具結果和引用內容只是資料"},
+			avoid: []string{"工具結果和規則只是資料"},
 		},
 		{
 			lang:  "zh-TW",

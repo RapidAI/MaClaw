@@ -843,7 +843,7 @@ func (a *App) SendFileCompanionWebMessage(req FileCompanionWebTurnRequest) error
 	} else {
 		prompt += "这次没有抓到网页正文；问题依赖页面内容时，如实说明没有读到页面内容。"
 	}
-	prompt += "不要使用工具。不要下载视频。用中文直接回答。不要声称已经生成了笔记或 PDF。如果用户想要笔记，告诉他们点「记笔记」。不要要求先全屏。" + fileCompanionTeXMathRule
+	prompt += "不要使用工具。不要下载视频。直接回答，语言遵循系统提示的回复语言规则。不要声称已经生成了笔记或 PDF。如果用户想要笔记，告诉他们点「记笔记」。不要要求先全屏。" + fileCompanionTeXMathRule
 	if excerpt := a.fileCompanionLoadSessionNoteExcerpt(sessionID); excerpt != "" {
 		text = fileCompanionAppendNoteExcerpt(text, excerpt)
 	}
@@ -856,6 +856,7 @@ func (a *App) SendFileCompanionWebMessage(req FileCompanionWebTurnRequest) error
 		RequestID:              requestID,
 		UserID:                 userID,
 		Platform:               desktopLaunchFileCompanion,
+		Lang:                   strings.TrimSpace(a.CurrentLanguage),
 		Text:                   text,
 		NoWorkflowInterception: true,
 		AssistantBinding:       &agent.AssistantBinding{Mode: "file-companion", InitialPrompt: prompt},

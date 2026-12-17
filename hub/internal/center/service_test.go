@@ -579,6 +579,32 @@ func TestRegistrationCapabilitiesIncludesTenantCounts(t *testing.T) {
 	}
 }
 
+func TestRegistrationCapabilitiesIncludesTenantLogos(t *testing.T) {
+	svc := NewService(config.Default(), newFakeSettingsRepo())
+	svc.tenants = fakeCenterTenants{items: []*store.Tenant{
+		{ID: "tenant_a", Name: "Acme", Status: "active", SettingsJSON: `{"logo_url":"https://cdn.example.com/logo.webp"}`},
+		{ID: "tenant_b", Name: "Beta", Status: "active", SettingsJSON: `{"logo_url":"https://cdn.example.com/beta.png"}`},
+		{ID: "tenant_insecure", Name: "Insecure", Status: "active", SettingsJSON: `{"logo_url":"http://cdn.example.com/logo.png"}`},
+		{ID: "tenant_garbage", Name: "Garbage", Status: "active", SettingsJSON: "{\"logo_url\":\"https://cdn.example.com/bad\turl\"}"},
+		{ID: "tenant_empty", Name: "Empty", Status: "active", SettingsJSON: `{}`},
+		{ID: "tenant_inactive", Name: "Inactive", Status: "inactive", SettingsJSON: `{"logo_url":"https://cdn.example.com/inactive.webp"}`},
+	}}
+
+	caps := svc.registrationCapabilities(context.Background())
+	logos, ok := caps["tenant_logos"].(map[string]string)
+	if !ok {
+		t.Fatalf("tenant_logos = %#v, want map[string]string", caps["tenant_logos"])
+	}
+	if logos["tenant_a"] != "https://cdn.example.com/logo.webp" || logos["tenant_b"] != "https://cdn.example.com/beta.png" {
+		t.Fatalf("tenant_logos = %#v", logos)
+	}
+	for _, tenantID := range []string{"tenant_insecure", "tenant_garbage", "tenant_empty", "tenant_inactive"} {
+		if logos[tenantID] != "" {
+			t.Fatalf("tenant_logos[%s] = %q, want empty", tenantID, logos[tenantID])
+		}
+	}
+}
+
 func containsString(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

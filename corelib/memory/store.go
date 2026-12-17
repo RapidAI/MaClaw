@@ -30,6 +30,10 @@ type Store struct {
 	mu             sync.RWMutex
 	entries        []Entry
 	contentHashIdx map[string]int // content+owner+project identity -> index
+	// legacyHashless is true when active entries without a ContentHash exist
+	// (pre-hash legacy data loaded before backfill). It allows the Save hot
+	// path to skip the O(N) legacy equality scan when every entry is indexed.
+	legacyHashless bool
 	path           string
 	dirty          bool
 	// dirtyIDs, when non-nil, is the set of rows a backend flush must write.
@@ -178,7 +182,14 @@ func namedOwnerVisible(entryOwner, filterOwner string) bool {
 
 func (s *Store) rebuildContentHashIdx() {
 	idx := make(map[string]int, len(s.entries))
+	legacyHashless := false
 	for i, e := range s.entries {
+		if e.ContentHash == "" {
+			if e.IsActive() {
+				legacyHashless = true
+			}
+			continue
+		}
 		key := contentHashIndexKeyForEntry(e.ContentHash, e)
 		if key == "" {
 			continue
@@ -189,6 +200,7 @@ func (s *Store) rebuildContentHashIdx() {
 		idx[key] = i
 	}
 	s.contentHashIdx = idx
+	s.legacyHashless = legacyHashless
 }
 
 // contentHashIdxAdd adds or updates a content+owner+project index mapping.
@@ -225,12 +237,25 @@ func (s *Store) lookupContentHashLocked(hash string, incoming Entry) int {
 	if key == "" {
 		return -1
 	}
-	if idx, ok := s.contentHashIdx[key]; ok && idx >= 0 && idx < len(s.entries) {
+	idx, ok := s.contentHashIdx[key]
+	if !ok {
+		// The index is rebuilt from the full entry slice on load and on every
+		// index-shifting mutation, and every inserted/updated entry gets a
+		// hash. A miss therefore means no existing entry has this identity;
+		// scanning the whole store on every new save was pure O(N) overhead.
+		// A nil index (hand-built test stores before rebuild) keeps the old
+		// scan fallback so behavior is unchanged there.
+		if s.contentHashIdx != nil {
+			return -1
+		}
+	} else if idx >= 0 && idx < len(s.entries) {
 		existing := s.entries[idx]
 		if existing.IsActive() && existing.ContentHash == hash && contentHashIndexKeyForEntry(hash, existing) == key {
 			return idx
 		}
 	}
+	// The indexed slot went inactive or stale without the index catching up
+	// (or the index was never built); scan only for that rare case.
 	for i := range s.entries {
 		other := s.entries[i]
 		if other.IsActive() && other.ContentHash == hash && contentHashIndexKeyForEntry(hash, other) == key {
@@ -472,19 +497,21 @@ func (s *Store) SaveWithContext(entry Entry, contextHint string) error {
 		}
 		return nil
 	}
-	for i := range s.entries {
-		if !s.entries[i].IsActive() || s.entries[i].ContentHash != "" || s.entries[i].Content != entry.Content {
-			continue
+	if s.legacyHashless || s.contentHashIdx == nil {
+		for i := range s.entries {
+			if !s.entries[i].IsActive() || s.entries[i].ContentHash != "" || s.entries[i].Content != entry.Content {
+				continue
+			}
+			if !memoryOwnersEqual(s.entries[i].OwnerID, entry.OwnerID) || distinctProjectRecords(s.entries[i], entry) {
+				continue
+			}
+			updated := s.touchedDuplicateLocked(i, entry, hash, now, false)
+			s.mu.Unlock()
+			if err := s.updateMetadataEntriesByID([]Entry{updated}); err != nil {
+				return fmt.Errorf("memory_store: persist updated entry: %w", err)
+			}
+			return nil
 		}
-		if !memoryOwnersEqual(s.entries[i].OwnerID, entry.OwnerID) || distinctProjectRecords(s.entries[i], entry) {
-			continue
-		}
-		updated := s.touchedDuplicateLocked(i, entry, hash, now, false)
-		s.mu.Unlock()
-		if err := s.updateMetadataEntriesByID([]Entry{updated}); err != nil {
-			return fmt.Errorf("memory_store: persist updated entry: %w", err)
-		}
-		return nil
 	}
 	if substringDupIdx := s.findSubstringDuplicateForEntry(entry); substringDupIdx >= 0 {
 		updated := s.entries[substringDupIdx]
@@ -3617,6 +3644,9 @@ func (s *Store) backfillContentHashes() int {
 			log.Printf("[memory_dream] persist content hash backfill: %v", err)
 			return 0
 		}
+		s.mu.Lock()
+		s.rebuildContentHashIdx()
+		s.mu.Unlock()
 	}
 	return len(updates)
 }

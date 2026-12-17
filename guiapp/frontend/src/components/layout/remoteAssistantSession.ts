@@ -1151,8 +1151,39 @@ function withEchoes(session: RemoteAssistantSession | null): RemoteAssistantSess
     return session;
 }
 
-function sessionKey(session: RemoteAssistantSession | null) {
-    if (!session) return '';
+const remoteSessionJsonCache = new WeakMap<object, string>();
+
+function cachedSessionJson(value: unknown): string {
+    if (!value) return '';
+    if (typeof value !== 'object') return String(value);
+    const cached = remoteSessionJsonCache.get(value as object);
+    if (cached !== undefined) return cached;
+    let encoded = '';
+    try {
+        encoded = JSON.stringify(value);
+    } catch {
+        encoded = '';
+    }
+    remoteSessionJsonCache.set(value as object, encoded);
+    return encoded;
+}
+
+// Message objects from a fetched transcript keep their identity across stream
+// emits; only the synthetic live row is rebuilt per token batch. Cache each
+// message's signature by object identity instead of re-copying every message's
+// full content into one joined string on every event.
+const remoteMessageSignatureCache = new WeakMap<object, string>();
+
+function remoteMessageSignature(message: RemoteAssistantTranscriptMessage): string {
+    if (!message || typeof message !== 'object') return '';
+    const cached = remoteMessageSignatureCache.get(message as object);
+    if (cached !== undefined) return cached;
+    const signature = `${message.role}\n${message.content}\n${message.reasoning || ''}\n${(message.localFilePaths || []).join(',')}\n${message.cardExpired ? 'expired' : ''}\n${message.confirmation?.id || ''}\n${message.queued ? 'queued' : ''}\n${message.hostTask ? 'host-task' : ''}\n${message.hostInitiated ? 'host-initiated' : ''}\n${message.hostAuthored ? 'host-authored' : ''}\n${message.hostOpensOwnTask ? 'host-own-task' : ''}\n${message.kind ? 'kind-' + message.kind : ''}\n${visualPreviewKey(message.visualPreviews)}`;
+    remoteMessageSignatureCache.set(message as object, signature);
+    return signature;
+}
+
+function sessionHeadKey(session: RemoteAssistantSession): string {
     return [
         session.grantId,
         session.projectPath,
@@ -1176,23 +1207,42 @@ function sessionKey(session: RemoteAssistantSession | null) {
         // emit() compares this key, so the shot address has to be in it.
         visualPreviewKey(session.live?.visualPreviews),
         session.syncing ? 'sync' : '',
-        session.workbench ? JSON.stringify(session.workbench) : '',
-        session.cloudWorkflow ? JSON.stringify(session.cloudWorkflow) : '',
-        // The attribution marks belong in the key: a controlled machine that
-        // re-classifies a row (a host row, a row kind) sends the same words
-        // with a different mark, and the phone has to repaint the goal row.
-        session.messages.map(message => `${message.role}\n${message.content}\n${message.reasoning || ''}\n${(message.localFilePaths || []).join(',')}\n${message.cardExpired ? 'expired' : ''}\n${message.confirmation?.id || ''}\n${message.queued ? 'queued' : ''}\n${message.hostTask ? 'host-task' : ''}\n${message.hostInitiated ? 'host-initiated' : ''}\n${message.hostAuthored ? 'host-authored' : ''}\n${message.hostOpensOwnTask ? 'host-own-task' : ''}\n${message.kind ? 'kind-' + message.kind : ''}\n${visualPreviewKey(message.visualPreviews)}`).join('\n--\n'),
+        cachedSessionJson(session.workbench),
+        cachedSessionJson(session.cloudWorkflow),
     ].join('\n');
 }
 
-let currentSessionKey = '';
+let currentSessionHead = '';
+let currentMessageSignatures: string[] = [];
+let currentIsNull = true;
 
 function emit() {
     const next = withEchoes(raw);
-    const nextSessionKey = sessionKey(next);
-    if (nextSessionKey === currentSessionKey) return;
+    if (!next) {
+        if (currentIsNull) return;
+        current = null;
+        currentIsNull = true;
+        currentSessionHead = '';
+        currentMessageSignatures = [];
+        listeners.forEach(listener => listener());
+        return;
+    }
+    const head = sessionHeadKey(next);
+    const messageSignatures = next.messages.map(remoteMessageSignature);
+    if (!currentIsNull && head === currentSessionHead && messageSignatures.length === currentMessageSignatures.length) {
+        let unchanged = true;
+        for (let i = 0; i < messageSignatures.length; i += 1) {
+            if (messageSignatures[i] !== currentMessageSignatures[i]) {
+                unchanged = false;
+                break;
+            }
+        }
+        if (unchanged) return;
+    }
     current = next;
-    currentSessionKey = nextSessionKey;
+    currentIsNull = false;
+    currentSessionHead = head;
+    currentMessageSignatures = messageSignatures;
     listeners.forEach(listener => listener());
 }
 

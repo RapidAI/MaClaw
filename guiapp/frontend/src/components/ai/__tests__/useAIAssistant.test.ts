@@ -32,7 +32,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     CancelAIAssistantSessionForSession: vi.fn(async () => {}),
     CancelAIAssistantTask: vi.fn(async () => {}),
     StartAIAssistantBackgroundTask: vi.fn(async () => ({ accepted: true, session_id: 'session-test' })),
-    ListRemoteSessions: vi.fn(async () => []),
+    ListRemoteSessionSummaries: vi.fn(async () => []),
     FetchNews: vi.fn(async () => []),
     SelectAIAssistantFiles: vi.fn(async () => []),
     InjectAIAssistantSupplementary: vi.fn(async () => false),
@@ -55,7 +55,7 @@ vi.mock('../../../../wailsjs/runtime', () => ({
 }));
 
 import { useAIAssistant, applyBufferedStreamParts, applyIncomingStreamDelta, buildOutgoingMessage, buildOutgoingMessageMulti, buildGuideReferenceRejectedNotice, sanitizeAIAssistantStreamText, visibleAppendedChatText, mergeReasoningText, AI_ASSISTANT_HISTORY_STORAGE_KEY, AI_ASSISTANT_PROMPT_HISTORY_STORAGE_KEY, CANCELED_BY_USER_LINE, isImageFilePath, isPinnedNewsMessage, forgetAIAssistantSessionRounds, setActiveSessionKey, type ChatAction } from '../useAIAssistant';
-import { ClearAIAssistantHistory, ClearAIAssistantHistoryForSession, ClearAIAssistantUIState, SendAIAssistantMessage, SendBtwQuery, CancelAIAssistantSession, CancelAIAssistantSessionForSession, CancelAIAssistantTask, StartAIAssistantBackgroundTask, FetchNews, SelectAIAssistantFiles, GetAIAssistantInitStatus, GetTrialReflectEnabled, GetAIAssistantTrace, IsAIAssistantReady, LoadAIAssistantUIState, LoadConfig, ListRemoteSessions, InjectAIAssistantSupplementary, InjectAIAssistantSupplementaryForSession, InjectAIAssistantGuideReference, InjectAIAssistantGuideReferenceForSession, InjectAIAssistantGuideReferenceForSessionWithID, HasAIAssistantGuideReferenceForSessionWithID, SaveAIAssistantUIState, SubmitAgentView, DismissAgentView } from '../../../../wailsjs/go/main/App';
+import { ClearAIAssistantHistory, ClearAIAssistantHistoryForSession, ClearAIAssistantUIState, SendAIAssistantMessage, SendBtwQuery, CancelAIAssistantSession, CancelAIAssistantSessionForSession, CancelAIAssistantTask, StartAIAssistantBackgroundTask, FetchNews, SelectAIAssistantFiles, GetAIAssistantInitStatus, GetTrialReflectEnabled, GetAIAssistantTrace, IsAIAssistantReady, LoadAIAssistantUIState, LoadConfig, ListRemoteSessionSummaries, InjectAIAssistantSupplementary, InjectAIAssistantSupplementaryForSession, InjectAIAssistantGuideReference, InjectAIAssistantGuideReferenceForSession, InjectAIAssistantGuideReferenceForSessionWithID, HasAIAssistantGuideReferenceForSessionWithID, SaveAIAssistantUIState, SubmitAgentView, DismissAgentView } from '../../../../wailsjs/go/main/App';
 
 function renderAssistantHook(options?: Parameters<typeof useAIAssistant>[0]) {
     return renderHook(() => useAIAssistant(options));
@@ -168,8 +168,8 @@ function resetAppMocks() {
     (CancelAIAssistantTask as any).mockImplementation(async () => {});
     (StartAIAssistantBackgroundTask as any).mockReset();
     (StartAIAssistantBackgroundTask as any).mockImplementation(async () => ({ accepted: true, session_id: 'session-test' }));
-    (ListRemoteSessions as any).mockReset();
-    (ListRemoteSessions as any).mockImplementation(async () => []);
+    (ListRemoteSessionSummaries as any).mockReset();
+    (ListRemoteSessionSummaries as any).mockImplementation(async () => []);
     (FetchNews as any).mockReset();
     (FetchNews as any).mockImplementation(async () => []);
     (SelectAIAssistantFiles as any).mockReset();
@@ -4249,7 +4249,7 @@ describe('useAIAssistant property tests', () => {
             run_id: 'run-active-session',
             job_id: 'job-active-session',
         };
-        (ListRemoteSessions as any)
+        (ListRemoteSessionSummaries as any)
             .mockResolvedValueOnce([
                 {
                     id: 'sess-active-ai',
@@ -4290,7 +4290,7 @@ describe('useAIAssistant property tests', () => {
             deferred: true,
             job_id: 'job-only-active-session',
         };
-        (ListRemoteSessions as any)
+        (ListRemoteSessionSummaries as any)
             .mockResolvedValueOnce([
                 {
                     id: 'sess-job-only-ai',
@@ -4330,7 +4330,7 @@ describe('useAIAssistant property tests', () => {
             run_id: 'run-session-id-refresh',
             job_id: 'job-session-id-refresh',
         };
-        (ListRemoteSessions as any)
+        (ListRemoteSessionSummaries as any)
             .mockResolvedValueOnce([
                 {
                     id: 'sess-refresh-by-id',
@@ -4388,7 +4388,7 @@ describe('useAIAssistant property tests', () => {
                 run_id: 'run-active-timeout',
                 job_id: 'job-active-timeout',
             };
-            (ListRemoteSessions as any).mockResolvedValue([
+            (ListRemoteSessionSummaries as any).mockResolvedValue([
                 {
                     id: 'sess-active-timeout',
                     launch_source: 'ai',
@@ -4428,7 +4428,7 @@ describe('useAIAssistant property tests', () => {
             run_id: 'run-expected-session',
             job_id: 'job-expected-session',
         };
-        (ListRemoteSessions as any).mockResolvedValueOnce([
+        (ListRemoteSessionSummaries as any).mockResolvedValueOnce([
             {
                 id: 'sess-other-ai',
                 launch_source: 'ai',
@@ -4474,7 +4474,7 @@ describe('useAIAssistant property tests', () => {
             run_id: 'run-finished-session',
             job_id: 'job-finished-session',
         };
-        (ListRemoteSessions as any)
+        (ListRemoteSessionSummaries as any)
             .mockResolvedValueOnce([
                 {
                     id: 'sess-finished-ai',
@@ -4532,7 +4532,7 @@ describe('useAIAssistant property tests', () => {
             run_id: 'run-finished-progress',
             job_id: 'job-finished-progress',
         };
-        (ListRemoteSessions as any)
+        (ListRemoteSessionSummaries as any)
             .mockResolvedValueOnce([
                 {
                     id: 'sess-finished-progress',
@@ -4594,7 +4594,7 @@ describe('useAIAssistant property tests', () => {
             run_id: 'run-cancel-session',
             job_id: 'job-cancel-session',
         };
-        (ListRemoteSessions as any)
+        (ListRemoteSessionSummaries as any)
             .mockResolvedValueOnce([
                 {
                     id: 'sess-cancel-ai',
@@ -9954,7 +9954,7 @@ describe('useAIAssistant property tests', () => {
                 actions: null,
                 request_id: req.request_id || '',
             }));
-        (ListRemoteSessions as any)
+        (ListRemoteSessionSummaries as any)
             .mockResolvedValueOnce([
                 { id: 'sess-detached-exit', launch_source: 'ai', status: 'busy', run_id: 'run-detached-exit', job_id: 'job-detached-exit' },
             ])
@@ -10007,7 +10007,7 @@ describe('useAIAssistant property tests', () => {
             { id: 'sess-pending-a', launch_source: 'ai', status: 'busy', run_id: 'run-pending-a', job_id: 'job-pending-a' },
             { id: 'sess-pending-b', launch_source: 'ai', status: 'busy', run_id: 'run-pending-b', job_id: 'job-pending-b' },
         ];
-        (ListRemoteSessions as any).mockImplementation(async () => sessions);
+        (ListRemoteSessionSummaries as any).mockImplementation(async () => sessions);
         (SendAIAssistantMessage as any)
             .mockImplementationOnce(async (req: { request_id?: string }) => ({
                 text: 'project a pending',
@@ -10077,7 +10077,7 @@ describe('useAIAssistant property tests', () => {
             { id: 'sess-local', launch_source: 'ai', status: 'busy', run_id: 'run-local', job_id: 'job-local' },
             { id: 'sess-project', launch_source: 'ai', status: 'busy', run_id: 'run-project', job_id: 'job-project' },
         ];
-        (ListRemoteSessions as any).mockImplementation(async () => sessions);
+        (ListRemoteSessionSummaries as any).mockImplementation(async () => sessions);
         (SendAIAssistantMessage as any)
             .mockImplementationOnce(async (req: { request_id?: string }) => ({
                 text: 'local pending',

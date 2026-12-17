@@ -270,7 +270,7 @@ func (a *App) executeMaclawAppAutomationTask(ctx context.Context, task *schedule
 	if ShowNotification != nil {
 		ShowNotification(
 			"自动化任务开始",
-			fmt.Sprintf("%s", task.Name),
+			task.Name,
 			1, // info icon
 		)
 	}

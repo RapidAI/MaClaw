@@ -462,6 +462,38 @@
       },{threshold:.12,rootMargin:'0px 0px -40px 0px'});
       els.forEach(function(el){io.observe(el)});
     }else{els.forEach(function(el){el.classList.add('on')});}
+
+    // Tenant brand logo: hubs advertise their default-tenant logo through the
+    // heartbeat capabilities; Hub Center re-serves it publicly here. Replace
+    // the placeholder brand SVG (nav + footer) when one is reported; keep the
+    // placeholder silently if the fetch fails or the URL is not https.
+    (function(){
+      function applyHomeBranding(branding){
+        var logo=String(branding&&branding.logo_url||'').trim();
+        if(!logo||!/https:/i.test(logo))return;
+        var alt=String(branding.tenant_name||'logo').trim()||'logo';
+        var navSvg=document.querySelector('.nav .brand svg');
+        if(navSvg){
+          var navImg=document.createElement('img');
+          navImg.alt=alt;navImg.src=logo;
+          navImg.style.width='28px';navImg.style.height='28px';navImg.style.objectFit='contain';navImg.style.display='block';
+          navImg.onerror=function(){navSvg.parentNode&&navSvg.parentNode.insertBefore(navSvg,navImg);navImg.remove()};
+          navSvg.replaceWith(navImg);
+        }
+        var footSvg=document.querySelector('footer .fbrand svg');
+        if(footSvg){
+          var footImg=document.createElement('img');
+          footImg.alt=alt;footImg.src=logo;
+          footImg.style.width='24px';footImg.style.height='24px';footImg.style.objectFit='contain';footImg.style.display='block';
+          footImg.onerror=function(){footSvg.parentNode&&footSvg.parentNode.insertBefore(footSvg,footImg);footImg.remove()};
+          footSvg.replaceWith(footImg);
+        }
+      }
+      fetch('/api/v1/branding',{headers:{'Accept':'application/json'}})
+        .then(function(r){return r&&r.ok?r.json():null})
+        .then(function(data){applyHomeBranding(data&&data.branding)})
+        .catch(function(){});
+    })();
   })();
 </script>
 </body>

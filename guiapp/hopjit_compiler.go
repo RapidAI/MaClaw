@@ -316,6 +316,7 @@ func compiledHopSpecErrorNamed(spec, task string, tools []hopGovernedTool) error
 }
 
 func (c *guiHopJITCaller) compileText(ctx context.Context, messages []interface{}) (string, error) {
+	messages = c.messagesWithReplyLanguage(messages)
 	if c.invoke != nil {
 		return c.invoke(ctx, messages, false)
 	}

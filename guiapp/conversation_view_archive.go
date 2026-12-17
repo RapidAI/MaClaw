@@ -15,19 +15,31 @@ type conversationViewArchiveDocument struct {
 	Count *int `json:"count,omitempty"`
 }
 
-func (a *App) readAIAssistantUIArchiveLocked() []interface{} {
+func (a *App) readAIAssistantUIArchiveMapsLocked() []map[string]interface{} {
 	if a == nil {
-		return []interface{}{}
+		return []map[string]interface{}{}
 	}
 	db, err := a.aiAssistantUIStateDBLocked()
 	if err != nil {
-		return []interface{}{}
+		return []map[string]interface{}{}
+	}
+	store := a.aiAssistantUIStateDB
+	if store != nil && store.archiveCacheValid {
+		return store.archiveCache
 	}
 	messages, err := loadAIAssistantUIMessageRows(db, aiAssistantUIArchiveLocation)
 	if err != nil {
-		return []interface{}{}
+		return []map[string]interface{}{}
 	}
-	return mapsToAny(messages)
+	if store != nil {
+		store.archiveCache = messages
+		store.archiveCacheValid = true
+	}
+	return messages
+}
+
+func (a *App) readAIAssistantUIArchiveLocked() []interface{} {
+	return mapsToAny(a.readAIAssistantUIArchiveMapsLocked())
 }
 
 func (a *App) readAIAssistantUIMessagesLocked() []map[string]interface{} {
@@ -54,7 +66,17 @@ func (a *App) writeAIAssistantUIArchiveLocked(messages []interface{}) error {
 	if err := writeAIAssistantUIArchiveTx(tx, messages); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if store := a.aiAssistantUIStateDB; store != nil {
+		// Drop the decoded cache rather than retaining caller-owned maps. The
+		// next read reloads once; unchanged archives stay cached across the
+		// many hot-tail saves that happen while a turn streams.
+		store.archiveCache = nil
+		store.archiveCacheValid = false
+	}
+	return nil
 }
 
 // readAIAssistantUIArchiveCountLocked reports the archived local-message
@@ -84,7 +106,7 @@ func (a *App) windowAIAssistantUIStateLocked(state *AIAssistantUIState, includeD
 	if a == nil || state == nil {
 		return nil
 	}
-	archive := anyToMaps(a.readAIAssistantUIArchiveLocked())
+	archive := a.readAIAssistantUIArchiveMapsLocked()
 	older := archive
 	if includeDisk {
 		older = mergeConversationViewMaps(archive, a.readAIAssistantUIMessagesLocked())

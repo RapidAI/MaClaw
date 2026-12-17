@@ -8,6 +8,8 @@ import (
 func TestFinalAnswerPresentationContractIsAdaptiveAndShared(t *testing.T) {
 	contract := FinalAnswerPresentationContract()
 	for _, want := range []string{
+		"reply-language rule",
+		"write the headings in the reply language",
 		"not a fixed template",
 		"修复的问题",
 		"优化",

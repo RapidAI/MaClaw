@@ -219,10 +219,36 @@ func (a *App) persistConfig(path string, fallback corelib.AppConfig) error {
 	return a.commitConfigToDisk(path, fallback)
 }
 
+// persistConfigFields persists only the named fields under configDiskMu. It
+// prefers the latest published snapshot so concurrent config mutations are
+// not overwritten with older values of the same fields.
+func (a *App) persistConfigFields(path string, fallback corelib.AppConfig, fields []string) error {
+	toWrite := fallback
+	if cfg, ok := a.publishedConfig(); ok {
+		toWrite = cfg
+	}
+	a.configDiskMu.Lock()
+	defer a.configDiskMu.Unlock()
+	a.configWritesInFlight.Add(1)
+	defer a.configWritesInFlight.Add(-1)
+	store := a.configStoreForPath(path)
+	err := store.SaveConfigFields(toWrite, fields...)
+	if err == nil {
+		a.configLastInternalWrite.Store(time.Now().UnixMilli())
+		a.recordConfigFileStateAfterWrite(store.StoragePath())
+		a.ensureConfigWatchedStoragePath()
+	}
+	return err
+}
+
 // unlockConfigAndFinish is the standard WRITE epilogue:
 // publish (already done or do it), unlock, post-unlock side effects, optional persist.
 // Caller must hold configMu for writing when calling this.
 func (a *App) unlockConfigAndFinish(cfg corelib.AppConfig, path string, persist bool) error {
+	return a.unlockConfigAndFinishWithFields(cfg, path, persist, nil)
+}
+
+func (a *App) unlockConfigAndFinishWithFields(cfg corelib.AppConfig, path string, persist bool, fields []string) error {
 	a.publishConfigLocked(cfg)
 	if persist {
 		// Mark the write window before releasing configMu so a concurrent
@@ -244,6 +270,9 @@ func (a *App) unlockConfigAndFinish(cfg corelib.AppConfig, path string, persist 
 			return err
 		}
 	}
+	if len(fields) > 0 {
+		return a.persistConfigFields(path, cfg, fields)
+	}
 	return a.persistConfig(path, cfg)
 }
 
@@ -259,6 +288,11 @@ func (a *App) unlockConfigAbort(snapshot corelib.AppConfig) {
 type configMutateOpts struct {
 	allowHubManagedSecurity bool
 	caller                  string
+	// persistFields, when set, persists only those top-level JSON config fields
+	// instead of the full AppConfig. Used by append-only telemetry such as the
+	// periodic token-usage flush so it does not re-encode skills and every
+	// other config field on each tick.
+	persistFields []string
 }
 
 // mutateConfig is the unified write API for small field updates (PatchConfig).
@@ -320,7 +354,7 @@ func (a *App) mutateConfigMaybe(patchFn func(cfg *corelib.AppConfig) bool, opts 
 		a.unlockConfigAbort(current)
 		return false, err
 	}
-	if err := a.unlockConfigAndFinish(cfg, path, true); err != nil {
+	if err := a.unlockConfigAndFinishWithFields(cfg, path, true, opts.persistFields); err != nil {
 		a.configMu.Lock()
 		a.invalidateConfigCacheLocked()
 		a.configMu.Unlock()

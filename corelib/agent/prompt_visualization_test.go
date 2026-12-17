@@ -70,6 +70,9 @@ func TestPromptVisualizationRulesCoversSyntaxHazards(t *testing.T) {
 	if !strings.Contains(PromptVisualizationRules, "与语言无关") {
 		t.Fatal("visualization rules must say the syntax constraints are language-neutral")
 	}
+	if !strings.Contains(PromptVisualizationRules, "按上面的回复语言规则") {
+		t.Fatal("diagram labels must follow the shared reply-language rule, not infer a language")
+	}
 }
 
 // TestPromptVisualizationRulesHasNoUnverifiedSyntaxClaims guards against the

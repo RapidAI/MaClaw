@@ -27,7 +27,12 @@ func startSystray(app *App) {
 			if id == "" {
 				id = "maclaw"
 			}
-			systray.SetAppUserModelID(id + ".Desktop")
+			aumid := id + ".Desktop"
+			systray.SetAppUserModelID(aumid)
+			// The toast attribution shows the product name only when a Start
+			// Menu shortcut carries the AUMID property; otherwise the shell
+			// falls back to the exe file name.
+			ensureToastAppIdentity(aumid, brand.Current().DisplayName)
 
 			systray.Run(func() {
 				// Shell_NotifyIcon(NIM_DELETE) runs on the exit goroutine, in the

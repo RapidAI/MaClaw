@@ -45,6 +45,73 @@ func (h *IMMessageHandler) codingReviewLedgerEntries(userID string) []codingagen
 	return decodeCodingReviewLedger(h.getStickyCodingWorkbenchMemory(userID).ReviewLedgerJSON)
 }
 
+// codingReviewLedgerSummary derives the review metrics from the session ledger.
+func (h *IMMessageHandler) codingReviewLedgerSummary(userID string) codingagent.ReviewLedgerSummary {
+	return codingagent.SummarizeReviewLedger(h.codingReviewLedgerEntries(userID))
+}
+
+// recordCodingReviewDisposition applies the parent turn's answer to one issue
+// on the latest matching ledger entry. A matching entry whose issue id is
+// unknown, or a reject without a reason, is left unchanged and reports false.
+func (h *IMMessageHandler) recordCodingReviewDisposition(userID, taskID, trigger string, disposition codingagent.ReviewDisposition, turn int) bool {
+	if h == nil || strings.TrimSpace(userID) == "" {
+		return false
+	}
+	taskID = strings.TrimSpace(taskID)
+	trigger = strings.TrimSpace(trigger)
+	if taskID == "" && trigger == "" {
+		return false
+	}
+	if turn > 0 {
+		disposition.ByTurn = turn
+	}
+	updated := false
+	var applied codingagent.ReviewDisposition
+	var matchedTaskID, matchedTrigger string
+	h.updateStickyCodingWorkbenchMemoryOpts(userID, true, func(m *stickyCodingWorkbenchMemory) {
+		entries := decodeCodingReviewLedger(m.ReviewLedgerJSON)
+		index := -1
+		for i := len(entries) - 1; i >= 0; i-- {
+			if trigger != "" && entries[i].Trigger != trigger {
+				continue
+			}
+			if taskID != "" && entries[i].TaskID != taskID {
+				continue
+			}
+			index = i
+			break
+		}
+		if index < 0 {
+			return
+		}
+		merged, ok := codingagent.MergeReviewDisposition(entries[index], disposition)
+		if !ok {
+			return
+		}
+		entries[index] = merged
+		if raw, err := json.Marshal(entries); err == nil {
+			m.ReviewLedgerJSON = string(raw)
+			updated = true
+			matchedTaskID = entries[index].TaskID
+			matchedTrigger = entries[index].Trigger
+			for _, d := range merged.Disposition {
+				if d.IssueID == strings.TrimSpace(disposition.IssueID) {
+					applied = d
+					break
+				}
+			}
+		}
+	})
+	if updated {
+		if matchedTaskID == "" {
+			matchedTaskID = "-"
+		}
+		log.Printf("[coding-review] disposition task=%s trigger=%s issue=%s action=%s by_turn=%d",
+			matchedTaskID, matchedTrigger, applied.IssueID, applied.Action, applied.ByTurn)
+	}
+	return updated
+}
+
 // appendCodingReviewLedger normalizes one entry, enforces the same-model
 // invariant, appends it to the session ledger and logs the [coding-review]
 // line. It never fails and never changes task state.

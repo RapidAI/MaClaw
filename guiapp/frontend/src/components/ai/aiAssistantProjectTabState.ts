@@ -102,14 +102,31 @@ export function loadProjectTabMsgIds(): Set<string> {
 }
 
 export function mergeChatMessages(...groups: Array<unknown[] | undefined>): ChatMessage[] {
-    const merged: ChatMessage[] = [];
+    // Linked list instead of array.splice: inserting a fresh row after the
+    // previous row of its group must not shift every later row and renumber
+    // the whole id index (O(n²) for steers/late rows inserted mid-transcript).
+    const nodes: Array<{ message: ChatMessage; prev: number; next: number }> = [];
     const indexById = new Map<string, number>();
-    const insertAt = (message: ChatMessage, index: number, id: string) => {
-        merged.splice(index, 0, message);
-        for (const [knownId, knownIndex] of indexById) {
-            if (knownIndex >= index) indexById.set(knownId, knownIndex + 1);
-        }
-        if (id) indexById.set(id, index);
+    let head = -1;
+    let tail = -1;
+    const appendNode = (message: ChatMessage, id: string): number => {
+        const nodeIndex = nodes.length;
+        nodes.push({ message, prev: tail, next: -1 });
+        if (tail >= 0) nodes[tail].next = nodeIndex;
+        else head = nodeIndex;
+        tail = nodeIndex;
+        if (id) indexById.set(id, nodeIndex);
+        return nodeIndex;
+    };
+    const insertAfter = (anchorIndex: number, message: ChatMessage, id: string): number => {
+        const nodeIndex = nodes.length;
+        const nextIndex = nodes[anchorIndex].next;
+        nodes.push({ message, prev: anchorIndex, next: nextIndex });
+        nodes[anchorIndex].next = nodeIndex;
+        if (nextIndex >= 0) nodes[nextIndex].prev = nodeIndex;
+        else tail = nodeIndex;
+        if (id) indexById.set(id, nodeIndex);
+        return nodeIndex;
     };
     for (const group of groups) {
         if (!Array.isArray(group)) continue;
@@ -122,23 +139,20 @@ export function mergeChatMessages(...groups: Array<unknown[] | undefined>): Chat
             const chatMessage = message as ChatMessage;
             const id = typeof chatMessage.id === "string" ? chatMessage.id : "";
             if (id) {
-                const existingIndex = indexById.get(id);
-                if (existingIndex !== undefined) {
-                    merged[existingIndex] = withKeptGoalStageFields(merged[existingIndex], chatMessage);
-                    anchor = existingIndex;
+                const existingNodeIndex = indexById.get(id);
+                if (existingNodeIndex !== undefined) {
+                    nodes[existingNodeIndex].message = withKeptGoalStageFields(nodes[existingNodeIndex].message, chatMessage);
+                    anchor = existingNodeIndex;
                     continue;
                 }
             }
-            const index = anchor >= 0 ? anchor + 1 : merged.length;
-            if (index >= merged.length) {
-                if (id) indexById.set(id, merged.length);
-                merged.push(chatMessage);
-                anchor = merged.length - 1;
-                continue;
-            }
-            insertAt(chatMessage, index, id);
-            anchor = index;
+            const nodeIndex = anchor >= 0 ? insertAfter(anchor, chatMessage, id) : appendNode(chatMessage, id);
+            anchor = nodeIndex;
         }
+    }
+    const merged: ChatMessage[] = [];
+    for (let nodeIndex = head; nodeIndex >= 0; nodeIndex = nodes[nodeIndex].next) {
+        merged.push(nodes[nodeIndex].message);
     }
     return merged;
 }

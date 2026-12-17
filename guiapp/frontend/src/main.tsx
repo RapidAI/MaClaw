@@ -11,7 +11,6 @@ import { ToastProvider } from './components/Toast'
 import { KnowledgeImportProvider } from './components/settings/KnowledgeImportContext'
 import { installWindowDragHandler } from './utils/windowDrag'
 import { hideBootSplash } from './components/startup/hideBootSplash'
-import { installMermaidPdfRaster } from './components/ai/mermaidPdfRaster'
 import { installPerfReporting } from './perfReporting'
 import { normalizeLang } from './i18n/langSelect'
 
@@ -30,7 +29,13 @@ if (isFileCompanionWindow) applyCompanionBootTheme()
 else publishStoredUIAppearance()
 
 installWindowDragHandler()
-installMermaidPdfRaster()
+// PDF mermaid rasterization is only needed when Go asks for a diagram PNG.
+// Loading the drawer statically pulled KaTeX (and its CSS) into the entry
+// chunk before React even started; keep it in a lazy chunk and install once
+// the chunk arrives.
+void import('./components/ai/mermaidPdfRaster')
+    .then(({ installMermaidPdfRaster }) => installMermaidPdfRaster())
+    .catch(() => { /* diagram raster stays unavailable; Go keeps fence source */ })
 // Install before the first render so the paint observer is buffered and the
 // first contentful paint is not missed. The companion tags its milestones so
 // the backend never treats them as main-window startup readiness.

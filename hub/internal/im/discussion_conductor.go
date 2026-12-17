@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 )
 
@@ -87,6 +88,10 @@ const conductorSystemPrompt = `你是一个多设备讨论编排助手。你需�
 - "conclude": 结束讨论并生成最终总结（需提供 summary）
 
 以 JSON 格式返回，仅返回 JSON。`
+
+func conductorLanguageBoundSystemPrompt() string {
+	return agent.AppendResponseLanguageRules(conductorSystemPrompt, "")
+}
 
 // StartConductedDiscussion launches an LLM-orchestrated discussion.
 // Returns immediately with a status message; the discussion runs in background.
@@ -345,7 +350,7 @@ func (dc *DiscussionConductor) decideNextAction(ctx context.Context, userID stri
 	fmt.Fprintf(&b, "\n当前轮次: %d/%d\n请决定下一步动作。", len(state.Rounds)+1, state.MaxRounds)
 
 	messages := []interface{}{
-		map[string]string{"role": "system", "content": conductorSystemPrompt},
+		map[string]string{"role": "system", "content": conductorLanguageBoundSystemPrompt()},
 		map[string]string{"role": "user", "content": b.String()},
 	}
 

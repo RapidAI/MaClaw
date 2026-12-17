@@ -1426,8 +1426,9 @@ func historyEntryCompactionTrigger(entries []agent.ConversationEntry, limit int)
 func entryTokenCount(entry agent.ConversationEntry) int {
 	// CompactionSource is summarizer input, not model context. Counting it
 	// makes a pending checkpoint look over budget and trims real turns.
-	data, _ := json.Marshal(entry.ToMessage())
-	return estimateBytesToTokens(data)
+	// Use the allocation-free estimator: JSON-encoding every entry on each
+	// checkpoint/trim pass copies large tool results just to count them.
+	return agent.EstimateMessageTokens(entry.ToMessage())
 }
 
 func recentStartByTokenBudget(entries []agent.ConversationEntry, keepBudget int) int {

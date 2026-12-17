@@ -84,6 +84,13 @@ func TestCodingSummariesFollowTurnAndAppLanguage(t *testing.T) {
 	if again := cb.sealCodingSystemPrompt(sealed); strings.Count(again, "Interface language: English (en)") != 1 {
 		t.Fatalf("coding seal duplicated the reply-language contract: %s", again)
 	}
+	if !cb.cachedSystemPromptFresh() {
+		t.Fatal("cached coding prompt should be fresh while the language is unchanged")
+	}
+	cb.subagent.loopCtx.Lang = "zh-Hans"
+	if cb.cachedSystemPromptFresh() {
+		t.Fatal("cached coding prompt must be invalidated after a reply-language change")
+	}
 	remote := &remoteCodingCallbacks{agent: &RemoteCodingSubAgent{loopCtx: &LoopContext{Lang: "en"}}}
 	if got := remote.remoteResponseLanguage(); got != "en" {
 		t.Fatalf("remoteResponseLanguage() = %q, want en", got)

@@ -37,7 +37,7 @@
     name: { zh: '\u79df\u6237\u540d\u79f0', en: 'Tenant Name' },
     tenantID: { zh: 'Tenant ID', en: 'Tenant ID' },
     domain: { zh: '\u90ae\u7bb1\u57df\u540d\uff08\u53ef\u9009\uff0c\u591a\u4e2a\uff09', en: 'Email Domains (optional, multiple)' },
-    logoURL: { zh: '\u54c1\u724c Logo URL\uff08\u53ef\u9009\uff0cHTTPS\uff09', en: 'Brand logo URL (optional, HTTPS)' },
+    logoURL: { zh: '\u54c1\u724c Logo URL\uff08\u53ef\u9009\uff0cHTTPS\uff0c\u652f\u6301 webp/png/jpg/svg\uff09', en: 'Brand logo URL (optional, HTTPS; webp/png/jpg/svg)' },
     saveSettings: { zh: '\u4fdd\u5b58\u8bbe\u7f6e', en: 'Save Settings' },
     domainsSaved: { zh: '\u79df\u6237\u8bbe\u7f6e\u5df2\u66f4\u65b0\u3002', en: 'Tenant settings updated.' },
     domainsSaveFailed: { zh: '\u66f4\u65b0\u79df\u6237\u8bbe\u7f6e\u5931\u8d25: {error}', en: 'Update tenant settings failed: {error}' },
@@ -517,6 +517,130 @@
     select.innerHTML = options.join('');
     if (!current) current = '__global__';
     if (current === '__global__' || (current && available.some(function(item) { return item && item.id === current; }))) select.value = current;
+    renderLoginTenantSelectWidget(select, available);
+  }
+
+  function tenantLoginLogoHTML(item) {
+    var logo = String(item && item.logo_url || '').trim();
+    if (!logo) return '<span class="tenant-login-logo">' + esc(tenantMonogram(item)) + '</span>';
+    return '<span class="tenant-login-logo"><img src="' + escAttr(logo) + '" alt="" onerror="this.remove()">' + esc(tenantMonogram(item)) + '</span>';
+  }
+
+  function loginTenantWidgetOptions(available) {
+    var options = [
+      { value: '', label: tt('loginTenantChoose'), logo: '', muted: true },
+      { value: '__global__', label: tt('loginTenantGlobal'), logo: '' }
+    ];
+    (available || []).forEach(function(item) {
+      options.push({ value: item.id, label: tenantOptionLabel(item), logo: tenantLoginLogoHTML(item), muted: false });
+    });
+    return options;
+  }
+
+  function renderLoginTenantSelectWidget(select, available) {
+    var root = byID('loginTenantSelect');
+    if (!root) return;
+    if (!root.dataset.bound) {
+      root.dataset.bound = '1';
+      document.addEventListener('mousedown', function(event) {
+        if (root.classList.contains('open') && !root.contains(event.target)) closeLoginTenantSelect(root);
+      });
+      root.addEventListener('focusout', function(event) {
+        if (!root.contains(event.relatedTarget)) closeLoginTenantSelect(root);
+      });
+    }
+    var current = select.value || '__global__';
+    var options = loginTenantWidgetOptions(available);
+    var active = null;
+    options.forEach(function(option) { if (option.value === current) active = option; });
+    if (!active) active = options[1] || options[0];
+    root.innerHTML = '<button type="button" class="tenant-login-button" aria-haspopup="listbox" aria-expanded="false">'
+        + (active.logo || '') + '<span class="tenant-login-label">' + esc(active.label) + '</span>'
+        + '<svg class="tenant-login-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>'
+      + '</button>'
+      + '<div class="tenant-login-list" role="listbox" aria-label="' + escAttr(tt('loginTenantChoose')) + '">'
+      + options.map(function(option) {
+          return '<button type="button" class="tenant-login-option' + (option.muted ? ' muted' : '') + '" role="option" data-value="' + escAttr(option.value) + '"' + (option.value === active.value ? ' aria-selected="true"' : '') + '>'
+            + (option.logo || '') + '<span class="tenant-login-label">' + esc(option.label) + '</span>'
+          + '</button>';
+        }).join('')
+      + '</div>';
+    var button = root.querySelector('.tenant-login-button');
+    if (button) {
+      button.addEventListener('click', function() { toggleLoginTenantSelect(root); });
+      button.addEventListener('keydown', function(event) { loginTenantSelectKeydown(root, event); });
+    }
+    root.querySelectorAll('.tenant-login-option').forEach(function(optionEl) {
+      optionEl.addEventListener('click', function() {
+        loginTenantSelectCommit(select, root, optionEl.getAttribute('data-value'));
+      });
+      optionEl.addEventListener('keydown', function(event) { loginTenantSelectKeydown(root, event); });
+    });
+  }
+
+  function toggleLoginTenantSelect(root) {
+    var open = root.classList.toggle('open');
+    var button = root.querySelector('.tenant-login-button');
+    if (button) button.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) setActiveLoginTenantOption(root, root.querySelector('.tenant-login-option[aria-selected="true"]') || root.querySelector('.tenant-login-option'));
+    else root.querySelectorAll('.tenant-login-option.active').forEach(function(el) { el.classList.remove('active'); });
+  }
+
+  function closeLoginTenantSelect(root) {
+    if (!root.classList.contains('open')) return;
+    root.classList.remove('open');
+    root.querySelectorAll('.tenant-login-option.active').forEach(function(el) { el.classList.remove('active'); });
+    var button = root.querySelector('.tenant-login-button');
+    if (button && root.contains(document.activeElement)) button.focus();
+  }
+
+  function setActiveLoginTenantOption(root, el) {
+    root.querySelectorAll('.tenant-login-option.active').forEach(function(item) { item.classList.remove('active'); });
+    if (el) {
+      el.classList.add('active');
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function loginTenantSelectKeydown(root, event) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeLoginTenantSelect(root);
+      return;
+    }
+    var options = Array.prototype.slice.call(root.querySelectorAll('.tenant-login-option'));
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!root.classList.contains('open')) {
+        toggleLoginTenantSelect(root);
+        return;
+      }
+      if (!options.length) return;
+      var index = options.indexOf(root.querySelector('.tenant-login-option.active'));
+      var next = event.key === 'ArrowDown' ? Math.min(index + 1, options.length - 1) : Math.max(index - 1, 0);
+      setActiveLoginTenantOption(root, options[next]);
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      var button = root.querySelector('.tenant-login-button');
+      if (event.target === button) {
+        event.preventDefault();
+        toggleLoginTenantSelect(root);
+        return;
+      }
+      var activeEl = root.querySelector('.tenant-login-option.active');
+      if (activeEl) {
+        event.preventDefault();
+        activeEl.click();
+      }
+    }
+  }
+
+  function loginTenantSelectCommit(select, root, value) {
+    select.value = value || '';
+    try { select.dispatchEvent(new Event('change', { bubbles: true })); } catch (_) {}
+    renderLoginTenantSelectWidget(select, loginTenantOptionsCache.filter(function(item) { return item && item.id && !isReservedTenantID(item.id); }));
+    closeLoginTenantSelect(root);
   }
 
   function renderTenants(items) {
@@ -561,7 +685,7 @@
         ? '<div class="tenant-drawer"' + (open ? '' : ' hidden') + '>'
           + '<div class="tenant-drawer-grid">'
           + '<div><label>' + esc(tt('name')) + '</label><input id="tenantNameEdit_' + index + '" value="' + esc(item.name || '') + '"></div>'
-          + '<div><label>' + esc(tt('logoURL')) + '</label><input id="tenantLogoURLEdit_' + index + '" type="url" inputmode="url" placeholder="https://cdn.example.com/logo.svg" value="' + esc(item.logo_url || '') + '"></div>'
+          + '<div><label>' + esc(tt('logoURL')) + '</label><input id="tenantLogoURLEdit_' + index + '" type="url" inputmode="url" placeholder="https://cdn.example.com/logo.webp" value="' + esc(item.logo_url || '') + '"></div>'
           + '<div class="tenant-drawer-domains"><label>' + esc(tt('domain')) + '</label><textarea id="tenantDomainsEdit_' + index + '" placeholder="acme.example.com\nsubsidiary.example.com">' + esc(domains.join('\n')) + '</textarea></div>'
           + '<div class="tenant-drawer-checks">'
           + '<label class="tenant-check"><input id="tenantRegistrationEdit_' + index + '" type="checkbox" ' + (registrationOpen ? 'checked ' : '') + '>' + esc(tt('acceptRegistration')) + '</label>'
@@ -572,7 +696,7 @@
         : '';
       return '<div class="tenant-row' + (isDefaultTenantID(item.id) ? ' is-default' : '') + (open ? ' is-open' : '') + '">'
         + '<div class="tenant-row-main">'
-        + '<div class="tenant-identity"><span class="tenant-avatar" aria-hidden="true">' + esc(tenantMonogram(item)) + '</span><div class="tenant-idblock"><div class="tenant-name" title="' + esc(tenantLabel(item)) + '"><span class="tenant-name-text">' + esc(tenantLabel(item)) + '</span>' + (isDefaultTenantID(item.id) ? '<span class="tenant-flag-chip">' + esc(tt('defaultTag')) + '</span>' : '') + '</div><div class="tenant-id mono" title="' + esc(item.id || '') + '">' + esc(item.id || '') + '</div></div></div>'
+        + '<div class="tenant-identity"><span class="tenant-avatar" aria-hidden="true">' + esc(tenantMonogram(item)) + (String(item.logo_url || '').trim() ? '<img src="' + escAttr(String(item.logo_url).trim()) + '" alt="" onerror="this.remove()">' : '') + '</span><div class="tenant-idblock"><div class="tenant-name" title="' + esc(tenantLabel(item)) + '"><span class="tenant-name-text">' + esc(tenantLabel(item)) + '</span>' + (isDefaultTenantID(item.id) ? '<span class="tenant-flag-chip">' + esc(tt('defaultTag')) + '</span>' : '') + '</div><div class="tenant-id mono" title="' + esc(item.id || '') + '">' + esc(item.id || '') + '</div></div></div>'
         + '<div class="tenant-meta">'
         + '<div class="tenant-domains">' + tenantDomainChips(domains) + '</div>'
         + '<div class="tenant-flags">' + statusPill + registrationPill + '</div>'

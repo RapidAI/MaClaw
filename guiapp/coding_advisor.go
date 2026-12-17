@@ -324,9 +324,11 @@ func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingT
 	// which second opinion the turn bought. The name is taken back when the
 	// call fails: a consultation that answered nothing bought no advice, and
 	// the marker must not claim otherwise.
+	started := time.Now()
 	c.codingAdvisorRecordModel(cfg.Model)
 	advice, err := c.callCodingAdvisor(cfg, payload)
 	if err != nil {
+		c.recordCodingAdvisorLedger(cfg, sameModel, started, payload, err)
 		c.codingAdvisorForgetModel()
 		log.Printf("[coding-advisor] consult failed owner=%q: %v", c.codingAdvisorOwnerID(), err)
 		return codingAdvisorNotReviewedResult(
@@ -338,12 +340,61 @@ func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingT
 	// "follow up on earlier advice" section must quote the advice the model
 	// was given, and the retained copy stays bounded by the advice budget
 	// instead of keeping the raw answer for the whole task.
+	c.recordCodingAdvisorLedger(cfg, sameModel, started, payload, nil)
 	text := codingagent.TruncateAdvisorAdvice(codingAdvisorAdviceText(advice))
 	c.codingAdvisorRecordAdvice(text)
 	if sameModel {
 		text += "\n\n（注意：顾问与本回合主模型是同一个模型，互补价值较弱。）"
 	}
 	return codingToolExecutionResult{Text: text, Outcome: codingToolOutcomeSuccess}
+}
+
+// codingAdvisorTaskLabel names the task whose coding round asked for advice.
+func codingAdvisorTaskLabel(c *codingSubAgentCallbacks) string {
+	if c == nil || c.task == nil {
+		return "-"
+	}
+	if n := taskDisplayNumber(c.task); n > 0 {
+		return fmt.Sprintf("T%d", n)
+	}
+	return "-"
+}
+
+// codingAdvisorLedgerEntry builds the unified-ledger record for one advisor
+// consultation. A successful distinct consultation is advisory only (advised,
+// never pass); a same-model answer is self_check (invariant 1); a failed call
+// is unreviewed so it never counts as a review.
+func codingAdvisorLedgerEntry(c *codingSubAgentCallbacks, cfg corelib.MaclawLLMConfig, sameModel bool, started time.Time, payload string, callErr error) codingagent.ReviewLedgerEntry {
+	verdict := codingagent.ReviewVerdictAdvised
+	if callErr != nil {
+		verdict = codingagent.ReviewVerdictUnreviewed
+	} else if sameModel {
+		verdict = codingagent.ReviewVerdictSelfCheck
+	}
+	duration := int64(0)
+	if !started.IsZero() {
+		duration = time.Since(started).Milliseconds()
+	}
+	return codingagent.ReviewLedgerEntry{
+		TaskID:          codingAdvisorTaskLabel(c),
+		Trigger:         codingagent.ReviewTriggerAdvisor,
+		ReviewerRole:    codingModelRoleReview,
+		ReviewerModel:   strings.TrimSpace(cfg.Model),
+		SameModel:       sameModel,
+		DurationMS:      duration,
+		MaterialsDigest: codingagent.ReviewMaterialsDigest(payload),
+		Verdict:         verdict,
+	}
+}
+
+// recordCodingAdvisorLedger appends one advisor consultation to the host's
+// unified review ledger. It never changes the turn outcome.
+func (c *codingSubAgentCallbacks) recordCodingAdvisorLedger(cfg corelib.MaclawLLMConfig, sameModel bool, started time.Time, payload string, callErr error) {
+	if c == nil || c.subagent == nil || c.subagent.handler == nil {
+		return
+	}
+	entry := codingAdvisorLedgerEntry(c, cfg, sameModel, started, payload, callErr)
+	c.subagent.handler.appendCodingReviewLedger(c.codingAdvisorOwnerID(), entry)
 }
 
 // codingAdvisorAdviceText strips the child-result review header from the

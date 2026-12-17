@@ -95,7 +95,7 @@ func (a *App) knowledgeVisionDescriber() *knowledge.VisionDescriber {
 		Verified:    cfg.KnowledgeVisionLLM.Verified,
 		FromMainLLM: cfg.KnowledgeVisionLLM.FromMainLLM,
 	}
-	return knowledge.NewVisionDescriber(&visionCfg, func(updated *knowledge.VisionLLMConfig) {
+	describer := knowledge.NewVisionDescriber(&visionCfg, func(updated *knowledge.VisionLLMConfig) {
 		if updated == nil {
 			return
 		}
@@ -105,6 +105,10 @@ func (a *App) knowledgeVisionDescriber() *knowledge.VisionDescriber {
 			current.KnowledgeVisionLLM.Verified = updated.Verified
 		})
 	})
+	// Image descriptions are stored and shown to the user, so they follow the
+	// active interface language rather than a hard-coded Chinese default.
+	describer.SetLanguageResolver(func() string { return a.GetCurrentLanguage() })
+	return describer
 }
 
 // Compile-time guard: the adapter must continue satisfying the package-level

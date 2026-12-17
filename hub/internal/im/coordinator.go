@@ -700,6 +700,10 @@ func (c *Coordinator) handleLobbyMention(
 	return c.router.routeToMultiple(ctx, userID, platformName, platformUID, body, targetIDs)
 }
 
+func hubDirectAnswerSystemPrompt(base, contextBlock string) string {
+	return agent.AppendResponseLanguageRules(base+contextBlock, "")
+}
+
 // hubDirectAnswer uses the Hub LLM to directly answer a user question
 // without routing to any device. 15s timeout 鈫?degrade to broadcast.
 func (c *Coordinator) hubDirectAnswer(
@@ -726,9 +730,9 @@ func (c *Coordinator) hubDirectAnswer(
 		contextBlock = b.String()
 	}
 
-	systemPrompt := "你是一个编程助手，直接回答用户的技术问题。回答要简洁准确。" +
-		"如果问题需要访问用户的项目文件、代码或运行命令，请回复 JSON: {\"need_device\": true}。" +
-		"否则直接回答问题。" + contextBlock
+	systemPrompt := hubDirectAnswerSystemPrompt("你是一个编程助手，直接回答用户的技术问题。回答要简洁准确。"+
+		"如果问题需要访问用户的项目文件、代码或运行命令，请回复 JSON: {\"need_device\": true}。"+
+		"否则直接回答问题。", contextBlock)
 
 	messages := []interface{}{
 		map[string]string{"role": "system", "content": systemPrompt},

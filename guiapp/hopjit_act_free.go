@@ -33,6 +33,7 @@ func (c *guiHopJITCaller) executeActFree(ctx context.Context, step hopjit.StepRe
 	callbacks := &hopJITActFreeCallbacks{
 		ctx: ctx, cfg: c.app.GetMaclawLLMConfig(), tools: definitions, provider: provider,
 		task: c.task, lookupQuery: hopLookupQuery(c.task, step), now: time.Now(),
+		lang: c.replyLanguage(),
 	}
 	return completeActFree(callbacks, step, c.actFreeRunner(ctx, callbacks))
 }
@@ -490,15 +491,22 @@ type hopJITActFreeCallbacks struct {
 	// now is the host clock captured when this act starts. The lookup answer
 	// reads 今天, 明天, and 当前 against it.
 	now time.Time
+	// lang is the interface language that binds the user-facing answer, if the
+	// host supplied one. Empty still emits the neutral reply-language rule.
+	lang string
 }
 
 func (c *hopJITActFreeCallbacks) GetLLMConfig() corelib.MaclawLLMConfig { return c.cfg }
 func (c *hopJITActFreeCallbacks) GetMaxIterations() int                 { return config.EffectiveMaxIterations(30) }
 func (c *hopJITActFreeCallbacks) BuildSystemPrompt(string, bool) string {
 	if c != nil && c.answerFromEvidence {
-		return hopLookupAnswerSystemPrompt(c.now)
+		return agent.AppendResponseLanguageRules(hopLookupAnswerSystemPrompt(c.now), c.lang)
 	}
-	return "你在 HopJIT 的 act free 步骤中工作。只能使用当前列出的工具。白名单里有 web_search 时必须先调用它。没有 web_search 但有 web_fetch 时必须先调用 web_fetch。完成任务后只返回符合声明的 JSON 输出，不要 Markdown 围栏。"
+	base := "你在 HopJIT 的 act free 步骤中工作。只能使用当前列出的工具。白名单里有 web_search 时必须先调用它。没有 web_search 但有 web_fetch 时必须先调用 web_fetch。完成任务后只返回符合声明的 JSON 输出，不要 Markdown 围栏。"
+	if c == nil {
+		return agent.AppendResponseLanguageRules(base, "")
+	}
+	return agent.AppendResponseLanguageRules(base, c.lang)
 }
 func (c *hopJITActFreeCallbacks) BuildTools(string) []map[string]interface{} {
 	if c != nil && c.answerFromEvidence {

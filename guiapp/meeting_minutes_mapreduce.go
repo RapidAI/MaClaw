@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/meetingminutes"
 )
@@ -88,10 +89,11 @@ func summarizeMeetingTranscriptLLM(ctx context.Context, app *App, title, purpose
 
 	cfg := app.GetMaclawLLMConfig()
 	client := &http.Client{}
+	lang := meetingMinutesReplyLanguage(app)
 
 	if len(chunks) == 1 {
 		user := meetingminutes.BuildSinglePassUserPrompt(title, purpose, chunks[0].Text)
-		return callMeetingMinutesLLM(ctx, cfg, client, meetingminutes.SinglePassSystemPrompt, user, "meeting-minutes-single")
+		return callMeetingMinutesLLM(ctx, cfg, client, meetingminutes.SinglePassSystemPrompt, user, "meeting-minutes-single", lang)
 	}
 
 	// Map phase. Only real LLM successes count toward usedLLM / reduce input quality.
@@ -116,7 +118,7 @@ func summarizeMeetingTranscriptLLM(ctx context.Context, app *App, title, purpose
 			defer func() { <-sem }()
 
 			user := meetingminutes.BuildMapUserPrompt(title, purpose, ch, len(chunks))
-			part, err := callMeetingMinutesLLM(ctx, cfg, client, meetingminutes.MapSystemPrompt, user, "meeting-minutes-map")
+			part, err := callMeetingMinutesLLM(ctx, cfg, client, meetingminutes.MapSystemPrompt, user, "meeting-minutes-map", lang)
 			if err != nil {
 				log.Printf("[meeting-minutes] map chunk %d/%d failed: %v", ch.Index+1, len(chunks), err)
 				return
@@ -156,7 +158,7 @@ func summarizeMeetingTranscriptLLM(ctx context.Context, app *App, title, purpose
 	}
 
 	reduceUser := meetingminutes.BuildReduceUserPrompt(title, purpose, partials)
-	text, err := callMeetingMinutesLLM(ctx, cfg, client, meetingminutes.ReduceSystemPrompt, reduceUser, "meeting-minutes-reduce")
+	text, err := callMeetingMinutesLLM(ctx, cfg, client, meetingminutes.ReduceSystemPrompt, reduceUser, "meeting-minutes-reduce", lang)
 	if err != nil {
 		log.Printf("[meeting-minutes] reduce failed, joining map partials: %v", err)
 		return joinedPartials, nil
@@ -169,11 +171,25 @@ func fallbackMeetingMapPartial(ch meetingminutes.TextChunk) string {
 	return "（本段模型失败，摘录）\n" + sample
 }
 
+// meetingMinutesReplyLanguage resolves the interface language that binds the
+// user-facing minutes document. The minutes are delivered as a file to the
+// user, so the model must follow the UI language rather than a Chinese prompt.
+func meetingMinutesReplyLanguage(app *App) string {
+	if app == nil {
+		return ""
+	}
+	return strings.TrimSpace(app.GetCurrentLanguage())
+}
+
+func meetingMinutesSystemPrompt(base, lang string) string {
+	return agent.AppendResponseLanguageRules(base, lang)
+}
+
 func callMeetingMinutesLLM(
 	ctx context.Context,
 	cfg corelib.MaclawLLMConfig,
 	client *http.Client,
-	systemPrompt, userPrompt, caller string,
+	systemPrompt, userPrompt, caller, lang string,
 ) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -181,6 +197,7 @@ func callMeetingMinutesLLM(
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	systemPrompt = meetingMinutesSystemPrompt(systemPrompt, lang)
 	messages := []interface{}{
 		map[string]string{"role": "system", "content": systemPrompt},
 		map[string]string{"role": "user", "content": userPrompt},

@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/docgen"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
@@ -789,12 +790,19 @@ func pdfStyleClientError(err error) error {
 	}
 }
 
+// pdfStyleLanguagePrompt binds the user-created style's name, summary and
+// keywords to the interface reply-language rule; the style is stored and
+// shown in the user's style gallery.
+func pdfStyleLanguagePrompt(base, lang string) string {
+	return agent.AppendResponseLanguageRules(base, lang)
+}
+
 const pdfStyleSystemPrompt = `你是正式文档的版式设计师。根据用户需求设计一套可复用的 PDF 风格。只输出一个 JSON 对象，不要解释。
 字段：
 id：英文小写和短横线，2-32 字符，不要用 gazette、brief、dossier、atlas、ledger、official、academic、weekly、medical、legal、tech、course、finance、plan、minutes、manual、swiss、steel、violet、ember、summit
-label：不超过 8 个汉字
+label：不超过 8 个字符
 summary：不超过 28 个字，说明这套版式适合什么文书、主色是什么
-keywords：2 到 6 个中文词，每个至少 2 个字
+keywords：2 到 6 个关键词，每个至少 2 个字
 motif：版式，必须是 masthead、rail、frame、band、ledger、sidebar、plate、baseline、ribbon、apex 之一。masthead 是整页顶栏加朱红粗线，rail 是左侧色柱，frame 是金线双框和居中标题，band 是顶部细带加短色标，ledger 是粗线压题、标题更紧，sidebar 是左侧窄色柱加分节标题，plate 是顶部色板加四角饰线，baseline 是瑞士基线网格加方形标，ribbon 是悬带折角加金收边，apex 是层叠山峰加金色标记
 colors：6 位十六进制，不要带 #。必须包含 ink、navy、accent、gold、meta、rule、quote、link、on_dark
 页面底色保持白色。ink、navy、meta、quote、link 必须在白底上清楚，不要用浅灰。accent 和 rule 要饱和。on_dark 是深色顶栏上的浅色字。`
@@ -828,7 +836,7 @@ func (a *App) completePDFStyleJSON(request string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), pdfStyleGenerateTimeout)
 	defer cancel()
 	messages := []interface{}{
-		map[string]interface{}{"role": "system", "content": pdfStyleSystemPrompt},
+		map[string]interface{}{"role": "system", "content": pdfStyleLanguagePrompt(pdfStyleSystemPrompt, strings.TrimSpace(a.GetCurrentLanguage()))},
 		map[string]interface{}{"role": "user", "content": request},
 	}
 	return completeDocumentStyleModel(ctx, cfg, pdfStyleHTTPClient, messages, maxTokens)

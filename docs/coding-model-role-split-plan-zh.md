@@ -1,6 +1,6 @@
 # MaClaw 编程 agent 的模型分工计划：审查模型 vs 普通模型
 
-> 状态：部分实现（§13 顾问已落地、默认关；§14 v2 已落地角色契约/自审 verdict/步骤 Kind 与 explore 派发/Review Ledger/默认关的产出复核灰度；需求覆盖核对、跨槽兜底与超时/熔断、UI 尚未完成；见 §14.12）
+> 状态：部分实现（§13 顾问已落地、默认关；§14 v2 已落地角色契约/自审 verdict/步骤 Kind 与 explore 派发/Review Ledger/默认关的产出复核灰度/灰度需求覆盖核对/顾问入账与账本指标/无副作用瞬时失败的跨槽兜底/账本处置 API；超时分级与熔断/wave 上限、处置提示交互与 UI 尚未完成；见 §14.12）
 > 日期：2026-12-06（2026-12-17 评审更新）
 > 依据：MCode「缺省模型 + 顾问模型」机制调查结论，与 MaClaw 仓库现有实现的逐条比对
 > 涉及代码：guiapp/coding_model_*.go、guiapp/coding_subagent_spawn.go、guiapp/im_app_accessors.go、corelib/codingagent/、guiapp/mcp_protocol.go
@@ -877,11 +877,15 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 - 统一 Review Ledger：`corelib/codingagent.ReviewLedgerEntry` 包含 `task_id, turn_id, trigger, reviewer_role, reviewer_model, same_model, duration_ms, materials_digest, verdict, issues, disposition`；`guiapp` 按会话持久化最近 100 条并统一打 `[coding-review]`；计划自审已入账。
 - 产出复核灰度：新增 `coding_final_review_enabled`（默认关，仅读 `PeekConfig`）；回合通过且有文件改动时用 review 槽做有界复核（任务/文件/摘要/diff/验证，120s 上限），结果入账且永不改任务状态，失败记 `unreviewed`。
 - 失败分类：`corelib/llm` 新增 `ClassifyLLMError` / `LLMErrorAttemptLimit` / `LLMErrorBackoff`（auth/quota/permission/cancelled 不重试；rate_limit/server_busy 最多 3 次尝试、1s/4s 退避；network/stream_idle/stream_timeout 最多 2 次尝试）；轻量/计划调用接入分类重试。
+- 需求覆盖核对前移（灰度）：新增 `coding_plan_coverage_check_enabled`（默认关）；批准前由编码槽模型核对 review 模型写的计划，在 approve 卡计划正文前显示覆盖表（每条要求→步骤或缺口）；缺项触发计划模型重写 1 次；模型不可用或无法解析记 `coverage_unchecked` 不阻塞确认；同款仅 lint（`self_check`）；账本 trigger=`requirement_coverage`。
+- 顾问入统一账本：每次实际顾问调用记 trigger=`advisor`，成功独立咨询记 `advised`、同款记 `self_check`、失败记 `unreviewed`，含模型、耗时与材料摘要；新增账本指标汇总 `codingagent.SummarizeReviewLedger`（同款率、按触发计数、fallback 率、问题发现率、issue 采纳率、平均耗时/按触发平均耗时）及 `guiapp.codingReviewLedgerSummary` 包装。
 - 复核修正：产出复核改为异步快照执行，不阻塞 `completed` 事件与交付；`[coding-role]` 按实际模型对（是否 review 锁）归属角色，owner 解析统一为 permissionOwnerID → loop.UserID → PolicyOwnerID；顾问 trace 恒为 `role=review` 且不继承编码层；轻量/计划调用默认 3 次尝试以匹配错误分类上限（空响应仍只重试一次，退避等待可被 ctx 取消立即打断）；计划自审的 provider 失败/超时/无法解析改记 `unreviewed`；`codingPlanTasksSame` 纳入 `Kind` 与 `Files`；`ClassifyLLMError` 识别 `context.DeadlineExceeded` 与 `*llm.HTTPStatusError` 状态码。
+- 跨槽兜底：编码槽在实现步骤遇到瞬时 provider 错误且本次尝试无工具/命令/文件副作用时，若两槽物化结果不同则改用 review 槽配置重试 1 次，日志记录 `[coding-role] ... fallback_from=coding fallback_to=review result=retry/ok/failed`，并在结果摘要标记 fallback；同款或已产生副作用的失败保持 `interrupted`/`failed` 不自动重放。
+- 账本处置 API：`corelib/codingagent` 新增 `MergeReviewDisposition`（采纳/修复/拒绝+理由，拒绝必须带理由；`defer` 与未知动作仍未处理）与 `UnresolvedReviewIssues`，账本指标新增 `unresolved_issues`；`guiapp.recordCodingReviewDisposition` 可更新指定任务/触发的最新账本条目并打 `[coding-review] disposition` 日志。
 
 尚未落地（明确留待下一步）：
 
-- 需求覆盖核对前移（approve 前 coverage 表与计划模型重写 1 次）。
-- 跨槽兜底（编码槽失败尝试 review 槽 1 次）、首字 60s/流空闲 60s/总超时 300s 软 600s 硬、步级熔断（累计 2/3 次暂停）与迭代 wave ≤2 硬上限。
-- 顾问调用入统一账本、父回合逐条 disposition 交互、复核卡片与按角色 token/成本 UI、review 覆盖率/采纳率指标计算。
+- 首字 60s/流空闲 60s/总超时 300s 软 600s 硬的分级超时（现有全局 SSE 空闲为 4 分钟，涉及推理模型首字长暂停与全链路回归评估，未贸然收紧）。
+- 步级熔断（累计 2 次、`plan_resume` 3 次暂停并通知）与迭代 wave ≤2 硬上限（现有失败任务不自动重放，`sessionRoundContinuationMaxWaves` 仍为 50 且 unfinished coding 不截断，改动需同时调整既有续轮契约与测试）。
+- 父回合逐条 disposition 的提示词/界面交互（目前只有账本 API 与未处理计数，未接入父回合回灌与 UI 展示）；复核卡片与按角色 token/成本 UI（账本仍未携带 provider usage，成本列待补）。
 - 审查侧失败隔离之外的编排器行为调整仍沿用现有 transient/interrupted 路径。

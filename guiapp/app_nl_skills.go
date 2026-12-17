@@ -298,10 +298,10 @@ type SkillExecutor struct {
 	// Never hold configMu and then take skillListMutateMu.
 	skillListMutateMu sync.Mutex
 
-	skillCacheMu  sync.Mutex
-	skillCache    []corelib.NLSkillEntry
-	skillCacheAt  time.Time
-	skillCacheKey string
+	skillCacheMu    sync.Mutex
+	skillCache      []corelib.NLSkillEntry
+	skillCacheAt    time.Time
+	skillCacheStamp skillLoadCacheStamp
 
 	// statusOverlayPersistWG owns the small asynchronous config patches started
 	// by loadSkills.  In particular, shutdown must wait for them: otherwise a
@@ -314,6 +314,37 @@ type SkillExecutor struct {
 }
 
 const skillLoadCacheTTL = 10 * time.Minute
+
+// skillLoadCacheStamp is a cheap identity for the inputs loadSkills merges.
+// The published skill table is immutable and lives behind an atomic pointer,
+// so pointer identity replaces JSON-serializing every skill on every call.
+type skillLoadCacheStamp struct {
+	snapshot       *[]corelib.NLSkillEntry
+	legacyKey      string
+	externalDirs   []string
+	scannerVersion uint64
+}
+
+func (s skillLoadCacheStamp) matches(other skillLoadCacheStamp) bool {
+	if s.snapshot != other.snapshot {
+		return false
+	}
+	if s.snapshot == nil && s.legacyKey != other.legacyKey {
+		return false
+	}
+	if s.scannerVersion != other.scannerVersion {
+		return false
+	}
+	if len(s.externalDirs) != len(other.externalDirs) {
+		return false
+	}
+	for i := range s.externalDirs {
+		if s.externalDirs[i] != other.externalDirs[i] {
+			return false
+		}
+	}
+	return true
+}
 
 // NewSkillExecutor creates a new client-side Skill executor.
 func NewSkillExecutor(app *App, mcpRegistry *MCPRegistry, manager *RemoteSessionManager) *SkillExecutor {
@@ -348,9 +379,11 @@ func (e *SkillExecutor) loadSkills() []corelib.NLSkillEntry {
 	// Prefer immutable snaps (lock-free). Skills live on nlSkillsSnap; external
 	// dirs on config snap. Fall back to LoadConfig on cold start.
 	var nlSkills []corelib.NLSkillEntry
+	var skillsSnap *[]corelib.NLSkillEntry
 	var externalDirs []string
-	if sk := e.app.PeekNLSkills(); sk != nil {
-		nlSkills = sk
+	if snap := e.app.nlSkillsSnap.Load(); snap != nil {
+		skillsSnap = snap
+		nlSkills = *snap
 	}
 	if p := e.app.PeekConfig(); p != nil {
 		externalDirs = p.ExternalSkillDirs
@@ -367,9 +400,17 @@ func (e *SkillExecutor) loadSkills() []corelib.NLSkillEntry {
 		nlSkills = cfg.NLSkills
 		externalDirs = cfg.ExternalSkillDirs
 	}
-	cacheKey := skillLoadCacheKey(nlSkills, externalDirs, e.cachedSkillScannerVersion())
+	scannerVersion := e.cachedSkillScannerVersion()
+	stamp := skillLoadCacheStamp{
+		snapshot:       skillsSnap,
+		externalDirs:   skillDirIdentityKeys(externalDirs),
+		scannerVersion: scannerVersion,
+	}
+	if skillsSnap == nil {
+		stamp.legacyKey = skillLoadCacheKey(nlSkills, externalDirs, scannerVersion)
+	}
 	e.skillCacheMu.Lock()
-	if e.skillCache != nil && e.skillCacheKey == cacheKey && time.Since(e.skillCacheAt) < skillLoadCacheTTL {
+	if e.skillCache != nil && e.skillCacheStamp.matches(stamp) && time.Since(e.skillCacheAt) < skillLoadCacheTTL {
 		cached := cloneSkillEntries(e.skillCache)
 		e.skillCacheMu.Unlock()
 		return cached
@@ -519,7 +560,7 @@ func (e *SkillExecutor) loadSkills() []corelib.NLSkillEntry {
 		e.skillCacheMu.Lock()
 		e.skillCache = cloneSkillEntries(skills)
 		e.skillCacheAt = time.Now()
-		e.skillCacheKey = cacheKey
+		e.skillCacheStamp = stamp
 		e.skillCacheMu.Unlock()
 	}
 
@@ -759,7 +800,7 @@ func (e *SkillExecutor) clearSkillListCache() {
 	e.skillCacheMu.Lock()
 	e.skillCache = nil
 	e.skillCacheAt = time.Time{}
-	e.skillCacheKey = ""
+	e.skillCacheStamp = skillLoadCacheStamp{}
 	e.skillCacheMu.Unlock()
 }
 

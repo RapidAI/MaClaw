@@ -25,6 +25,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/session"
 	cskill "github.com/RapidAI/CodeClaw/corelib/skill"
@@ -2754,18 +2756,91 @@ const (
 	aiAssistantSnapshotOverlapMinRunes = 24
 )
 
+// streamTrimRuneCounts tracks rune counts of a growing lane without rescanning
+// the accumulated text on every token. It mirrors strings.TrimSpace: trimmed is
+// the rune count after stripping leading and trailing Unicode whitespace.
+type streamTrimRuneCounts struct {
+	total         int
+	leadingSpace  int
+	trailingSpace int
+	nonSpaceSeen  bool
+}
+
+func (c *streamTrimRuneCounts) append(text string) {
+	if text == "" {
+		return
+	}
+	for _, r := range text {
+		c.total++
+		if !c.nonSpaceSeen {
+			if unicode.IsSpace(r) {
+				c.leadingSpace++
+				continue
+			}
+			c.nonSpaceSeen = true
+			c.trailingSpace = 0
+			continue
+		}
+		if unicode.IsSpace(r) {
+			c.trailingSpace++
+		} else {
+			c.trailingSpace = 0
+		}
+	}
+}
+
+func (c *streamTrimRuneCounts) trimmed() int {
+	if !c.nonSpaceSeen {
+		return 0
+	}
+	trimmed := c.total - c.leadingSpace - c.trailingSpace
+	if trimmed < 0 {
+		return 0
+	}
+	return trimmed
+}
+
+func countStreamTrimRunes(text string) (total, trimmed int) {
+	var counts streamTrimRuneCounts
+	counts.append(text)
+	return counts.total, counts.trimmed()
+}
+
 type aiAssistantStreamDeltaNormalizer struct {
 	content               string
 	reasoning             string
 	contentSnapshotMode   bool
 	reasoningSnapshotMode bool
+	// Append builders avoid re-copying the entire accumulated lane for every
+	// token (string += is O(accumulated length) per token). content/reasoning
+	// remain zero-copy views of the builders so struct readers see current text.
+	contentBuf      strings.Builder
+	reasoningBuf    strings.Builder
+	contentCounts   streamTrimRuneCounts
+	reasoningCounts streamTrimRuneCounts
 }
 
 func (n *aiAssistantStreamDeltaNormalizer) Reset() {
 	n.content = ""
 	n.reasoning = ""
+	n.contentBuf.Reset()
+	n.reasoningBuf.Reset()
+	n.contentCounts = streamTrimRuneCounts{}
+	n.reasoningCounts = streamTrimRuneCounts{}
 	n.contentSnapshotMode = false
 	n.reasoningSnapshotMode = false
+}
+
+func (n *aiAssistantStreamDeltaNormalizer) appendContent(next string) {
+	n.contentBuf.WriteString(next)
+	n.content = n.contentBuf.String()
+	n.contentCounts.append(next)
+}
+
+func (n *aiAssistantStreamDeltaNormalizer) appendReasoning(next string) {
+	n.reasoningBuf.WriteString(next)
+	n.reasoning = n.reasoningBuf.String()
+	n.reasoningCounts.append(next)
 }
 
 func (n *aiAssistantStreamDeltaNormalizer) Normalize(delta string) string {
@@ -2777,6 +2852,8 @@ func (n *aiAssistantStreamDeltaNormalizer) Normalize(delta string) string {
 	// and leave the forecast in the bubble.
 	if strings.HasPrefix(delta, rejectedRoundContentToken) {
 		n.content = ""
+		n.contentBuf.Reset()
+		n.contentCounts = streamTrimRuneCounts{}
 		n.contentSnapshotMode = false
 		body := textutil.SanitizeVisibleChatText(strings.TrimPrefix(delta, rejectedRoundContentToken))
 		if body == "" {
@@ -2789,56 +2866,111 @@ func (n *aiAssistantStreamDeltaNormalizer) Normalize(delta string) string {
 		if body == "" {
 			return ""
 		}
-		next, snapshotMode := normalizeAIAssistantStreamDelta(n.reasoning, body, n.reasoningSnapshotMode)
+		next, snapshotMode := normalizeAIAssistantStreamDeltaWithCounts(
+			n.reasoning, body,
+			n.reasoningCounts.total, n.reasoningCounts.trimmed(),
+			n.reasoningSnapshotMode,
+		)
 		if next == "" {
 			return ""
 		}
-		n.reasoning += next
+		n.appendReasoning(next)
 		n.reasoningSnapshotMode = n.reasoningSnapshotMode || snapshotMode
 		return "\x01" + next
 	}
 	if body == "" {
 		return ""
 	}
-	next, snapshotMode := normalizeAIAssistantStreamDelta(n.content, body, n.contentSnapshotMode)
+	next, snapshotMode := normalizeAIAssistantStreamDeltaWithCounts(
+		n.content, body,
+		n.contentCounts.total, n.contentCounts.trimmed(),
+		n.contentSnapshotMode,
+	)
 	if next == "" {
 		return ""
 	}
-	n.content += next
+	n.appendContent(next)
 	n.contentSnapshotMode = n.contentSnapshotMode || snapshotMode
 	return next
 }
 
 func normalizeAIAssistantStreamDelta(existing, incoming string, snapshotMode bool) (string, bool) {
+	_, existingTrimmed := countStreamTrimRunes(existing)
+	return normalizeAIAssistantStreamDeltaWithCounts(existing, incoming, utf8.RuneCountInString(existing), existingTrimmed, snapshotMode)
+}
+
+// normalizeAIAssistantStreamDeltaWithCounts converts snapshot-style rebroadcasts
+// into delta text. existingTotal/existingTrimmed let the streaming normalizer
+// reuse its incremental rune counts instead of re-converting the entire
+// accumulated lane to []rune on every token.
+func normalizeAIAssistantStreamDeltaWithCounts(existing, incoming string, existingTotal, existingTrimmed int, snapshotMode bool) (string, bool) {
 	if existing == "" || incoming == "" {
 		return incoming, false
 	}
-	existingLen := len([]rune(strings.TrimSpace(existing)))
-	incomingLen := len([]rune(strings.TrimSpace(incoming)))
-	if incoming == existing && incomingLen >= aiAssistantSnapshotDedupMinRunes {
+	incomingTotal, incomingTrimmed := countStreamTrimRunes(incoming)
+	if incoming == existing && incomingTrimmed >= aiAssistantSnapshotDedupMinRunes {
 		if snapshotMode {
 			return "", true
 		}
 		return incoming, false
 	}
-	if strings.HasPrefix(incoming, existing) && existingLen >= aiAssistantSnapshotDedupMinRunes {
+	if strings.HasPrefix(incoming, existing) && existingTrimmed >= aiAssistantSnapshotDedupMinRunes {
 		return incoming[len(existing):], true
 	}
-	if strings.HasSuffix(existing, incoming) && incomingLen >= aiAssistantSnapshotOverlapMinRunes {
+	if strings.HasSuffix(existing, incoming) && incomingTrimmed >= aiAssistantSnapshotOverlapMinRunes {
 		if snapshotMode {
 			return "", true
 		}
 		return incoming, false
 	}
-	existingRunes := []rune(existing)
+	// The overlap loop compares runes, but only the last min(existing, incoming)
+	// runes of existing can participate. Copy just that suffix instead of the
+	// whole accumulated lane, and skip the loop entirely for short token deltas
+	// that cannot reach the 24-rune threshold.
+	maxOverlap := min(existingTotal, incomingTotal)
+	if maxOverlap < aiAssistantSnapshotOverlapMinRunes {
+		return incoming, false
+	}
+	tailBytes := streamSuffixBytesForRunes(existing, maxOverlap)
+	existingTailRunes := []rune(existing[len(existing)-tailBytes:])
 	incomingRunes := []rune(incoming)
-	maxOverlap := min(len(existingRunes), len(incomingRunes))
-	for overlap := maxOverlap; overlap >= aiAssistantSnapshotOverlapMinRunes; overlap-- {
-		if string(existingRunes[len(existingRunes)-overlap:]) == string(incomingRunes[:overlap]) {
+	if len(existingTailRunes) < aiAssistantSnapshotOverlapMinRunes || len(incomingRunes) < aiAssistantSnapshotOverlapMinRunes {
+		return incoming, false
+	}
+	overlapMax := min(len(existingTailRunes), len(incomingRunes))
+	for overlap := overlapMax; overlap >= aiAssistantSnapshotOverlapMinRunes; overlap-- {
+		if streamRunesEqual(existingTailRunes[len(existingTailRunes)-overlap:], incomingRunes[:overlap]) {
 			return string(incomingRunes[overlap:]), true
 		}
 	}
 	return incoming, false
+}
+
+// streamSuffixBytesForRunes returns the byte width of the last runeCount runes
+// of s. It walks backwards from the end, so it does not allocate or scan the
+// full string.
+func streamSuffixBytesForRunes(s string, runeCount int) int {
+	if runeCount <= 0 || s == "" {
+		return 0
+	}
+	idx := len(s)
+	for i := 0; i < runeCount && idx > 0; i++ {
+		_, size := utf8.DecodeLastRuneInString(s[:idx])
+		idx -= size
+	}
+	return len(s) - idx
+}
+
+func streamRunesEqual(left, right []rune) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // SendAIAssistantMessage handles a desktop AI assistant message (Wails binding).

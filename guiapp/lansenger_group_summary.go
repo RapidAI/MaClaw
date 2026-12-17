@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/lansenger"
 	"github.com/RapidAI/CodeClaw/corelib/lansengergroupsummary"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
@@ -428,7 +429,7 @@ func filterMsgsUpToSeq(msgs []lansengergroupsummary.Message, maxSeq int64) []lan
 }
 
 const (
-	lansengerGroupSummarySystemPrompt = `你是群聊讨论摘要助手。根据提供的群消息记录，生成简洁、结构化的中文讨论摘要。
+	lansengerGroupSummarySystemPrompt = `你是群聊讨论摘要助手。根据提供的群消息记录，生成简洁、结构化的讨论摘要。
 
 要求：
 1. 用要点列出主要议题、关键结论、待办/未决事项、分歧（如有）。
@@ -437,10 +438,10 @@ const (
 4. 控制在 800 字以内，适合即时通讯阅读；可用简短条目，勿使用复杂 Markdown 表格。
 5. 忽略机器人命令行（如 /summary、/summary start）与无意义灌水。`
 
-	lansengerGroupSummaryMapPrompt = `你是群聊分段摘要助手。下面是整段讨论中的一部分消息，请生成本段的中文要点摘要（议题、观点、待办）。
+	lansengerGroupSummaryMapPrompt = `你是群聊分段摘要助手。下面是整段讨论中的一部分消息，请生成本段的要点摘要（议题、观点、待办）。
 不要编造；控制在 400 字以内；不要使用复杂 Markdown。`
 
-	lansengerGroupSummaryReducePrompt = `你是群聊摘要汇总助手。下面是同一讨论的多段分段摘要，请合并为一份连贯的中文总摘要。
+	lansengerGroupSummaryReducePrompt = `你是群聊摘要汇总助手。下面是同一讨论的多段分段摘要，请合并为一份连贯的总摘要。
 
 要求：
 1. 合并重复点，保留分歧与待办。
@@ -675,6 +676,20 @@ func truncateRunesForGroupSummary(s string, max int) string {
 	return string(runes[:max-1]) + "…"
 }
 
+// summaryReplyLanguage resolves the interface language that binds the
+// user-facing group summary. The summary is posted into the group chat, so a
+// Chinese-only prompt would make an English interface produce Chinese text.
+func (s *lansengerGroupSummaryService) summaryReplyLanguage() string {
+	if s == nil || s.app == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.app.GetCurrentLanguage())
+}
+
+func (s *lansengerGroupSummaryService) languageBoundSummaryPrompt(base string) string {
+	return agent.AppendResponseLanguageRules(base, s.summaryReplyLanguage())
+}
+
 func (s *lansengerGroupSummaryService) callSummaryLLM(
 	ctx context.Context,
 	cfg corelib.MaclawLLMConfig,
@@ -687,6 +702,7 @@ func (s *lansengerGroupSummaryService) callSummaryLLM(
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	systemPrompt = s.languageBoundSummaryPrompt(systemPrompt)
 	messages := []interface{}{
 		map[string]string{"role": "system", "content": systemPrompt},
 		map[string]string{"role": "user", "content": userPrompt},

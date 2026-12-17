@@ -305,6 +305,55 @@ func TestSQLiteStoreMigrationFailureFallsBackToJSONOnly(t *testing.T) {
 	}
 }
 
+func TestSQLiteStoreSaveConfigFieldsUpdatesOnlyNamedFields(t *testing.T) {
+	dataDir := t.TempDir()
+	store := NewSQLiteStore(dataDir)
+	usage := map[string]*corelib.TokenUsageStat{
+		"ProviderA": {InputTokens: 1, OutputTokens: 2, TotalTokens: 3},
+	}
+	base := corelib.AppConfig{
+		RemoteEmail:   "before@example.com",
+		Language:      "zh",
+		LLMTokenUsage: usage,
+	}
+	if err := store.SaveConfig(base); err != nil {
+		t.Fatalf("seed SaveConfig: %v", err)
+	}
+
+	updated := base
+	updated.RemoteEmail = "after@example.com"
+	updated.Language = "en"
+	updated.LLMTokenUsage = map[string]*corelib.TokenUsageStat{
+		"ProviderA": {InputTokens: 3, OutputTokens: 4, TotalTokens: 7},
+	}
+	updated.LLMProfileTokenUsage = map[string]*corelib.TokenUsageStat{
+		"profile:assistant|provider|model": {Profile: "assistant", InputTokens: 1, OutputTokens: 1, TotalTokens: 2},
+	}
+	updated.LLMTokenUsageByDay = map[string]map[string]*corelib.TokenUsageStat{
+		"2026-12-17": {"ProviderA": {InputTokens: 3, OutputTokens: 4, TotalTokens: 7}},
+	}
+	if err := store.SaveConfigFields(updated, "llm_token_usage", "llm_profile_token_usage", "llm_token_usage_by_day"); err != nil {
+		t.Fatalf("SaveConfigFields: %v", err)
+	}
+
+	got, err := NewSQLiteStore(dataDir).LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if got.RemoteEmail != "before@example.com" || got.Language != "zh" {
+		t.Fatalf("unselected fields changed: email=%q language=%q", got.RemoteEmail, got.Language)
+	}
+	if stat := got.LLMTokenUsage["ProviderA"]; stat == nil || stat.TotalTokens != 7 {
+		t.Fatalf("llm_token_usage = %#v", got.LLMTokenUsage)
+	}
+	if stat := got.LLMProfileTokenUsage["profile:assistant|provider|model"]; stat == nil || stat.TotalTokens != 2 {
+		t.Fatalf("llm_profile_token_usage = %#v", got.LLMProfileTokenUsage)
+	}
+	if stat := got.LLMTokenUsageByDay["2026-12-17"]["ProviderA"]; stat == nil || stat.TotalTokens != 7 {
+		t.Fatalf("llm_token_usage_by_day = %#v", got.LLMTokenUsageByDay)
+	}
+}
+
 func assertConfigSchema(t *testing.T, path string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)

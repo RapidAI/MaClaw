@@ -138,7 +138,7 @@ func (a *App) askLocalACPPermission(ctx context.Context, p LocalACPPermissionPro
 		if who == "" {
 			who = "Bot"
 		}
-		title := "MaClaw：" + who + " 请求在本机执行操作"
+		title := "「" + who + "」请求在本机执行操作"
 		body := p.ToolName
 		if strings.TrimSpace(p.Summary) != "" {
 			body = p.Summary

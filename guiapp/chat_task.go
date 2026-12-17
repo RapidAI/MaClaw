@@ -28,6 +28,7 @@ const (
 	desktopChatForegroundIterationBudget = 4
 	desktopChatInlineToolRounds          = 2
 	chatTaskPerSessionLimit              = 3
+	chatTaskLivenessPersistInterval      = 5 * time.Second
 )
 
 type chatTaskStatus string
@@ -108,6 +109,10 @@ type chatTaskRecord struct {
 	// remoteWatch is the host poll for an unregistered remote job.
 	// A restart reloads the task as interrupted and does not restore it.
 	remoteWatch *chatTaskRemoteWatch
+	// lastLivenessPersist rate-limits heartbeat-only SQLite writes. UpdatedAt
+	// still moves every second for the live card; the durable row only needs
+	// second-level freshness, so writing it on every heartbeat amplified I/O.
+	lastLivenessPersist time.Time
 	// watchWake is signaled when a supplement arrives while the host is
 	// waiting between waves. The wave loop is already sealed then.
 	watchWake chan struct{}
@@ -931,10 +936,16 @@ func (r *chatTaskRegistry) noteLiveness(id, raw string) {
 		return
 	}
 	task.UpdatedAt = now
+	shouldPersist := task.lastLivenessPersist.IsZero() || now.Sub(task.lastLivenessPersist) >= chatTaskLivenessPersistInterval
+	if shouldPersist {
+		task.lastLivenessPersist = now
+	}
 	snap := task.snapshotLocked()
 	r.mu.Unlock()
-	if !r.persist() && r.storePath != "" {
-		log.Printf("[chat-task] liveness persist failed id=%s", id)
+	if shouldPersist {
+		if !r.persist() && r.storePath != "" {
+			log.Printf("[chat-task] liveness persist failed id=%s", id)
+		}
 	}
 	r.emit(snap)
 }

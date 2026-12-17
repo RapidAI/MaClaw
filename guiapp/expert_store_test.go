@@ -747,13 +747,13 @@ func TestExpertProfileFromClassifyReadsReasoning(t *testing.T) {
 }
 
 func TestParseExpertProfileResponseKeepsLastObject(t *testing.T) {
-	schema := `{"name":"专家名称，不超过 8 个汉字","description":"一句话简介","icon":"📝","system_prompt":"完整的专家系统提示词","suggested_tools":[],"suggested_skills":[]}`
+	schema := `{"name":"专家名称，不超过 8 个字符","description":"一句话简介","icon":"📝","system_prompt":"完整的专家系统提示词","suggested_tools":[],"suggested_skills":[]}`
 	real := `{"name":"审稿专家","description":"按四项标准打分","icon":"📝","system_prompt":"先核创新性，再核数据","suggested_tools":[],"suggested_skills":[]}`
 	out, err := parseExpertProfileResponse("格式如下：\n" + schema + "\n最终：\n" + real)
 	if err != nil {
 		t.Fatalf("last profile: %v", err)
 	}
-	if !strings.Contains(out, "审稿专家") || !strings.Contains(out, "先核创新性") || strings.Contains(out, "不超过 8 个汉字") {
+	if !strings.Contains(out, "审稿专家") || !strings.Contains(out, "先核创新性") || strings.Contains(out, "不超过 8 个字符") {
 		t.Fatalf("schema echo must not win, got %s", out)
 	}
 
@@ -765,7 +765,7 @@ func TestParseExpertProfileResponseKeepsLastObject(t *testing.T) {
 
 	wrapped := "说明 {先写\n" + real + "\n}"
 	out, err = parseExpertProfileResponse(wrapped)
-	if err != nil || !strings.Contains(out, "审稿专家") || strings.Contains(out, "不超过 8 个汉字") {
+	if err != nil || !strings.Contains(out, "审稿专家") || strings.Contains(out, "不超过 8 个字符") {
 		t.Fatalf("a prose brace closed later must not swallow the profile: %s %v", out, err)
 	}
 
@@ -773,7 +773,7 @@ func TestParseExpertProfileResponseKeepsLastObject(t *testing.T) {
 		t.Fatal("the prompt template must not become a profile")
 	}
 	out, err = parseExpertProfileResponse(real + "\n" + schema)
-	if err != nil || !strings.Contains(out, "审稿专家") || strings.Contains(out, "不超过 8 个汉字") {
+	if err != nil || !strings.Contains(out, "审稿专家") || strings.Contains(out, "不超过 8 个字符") {
 		t.Fatalf("a trailing template must not replace the profile: %s %v", out, err)
 	}
 

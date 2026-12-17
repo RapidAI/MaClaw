@@ -1,6 +1,10 @@
 package guiapp
 
-import "github.com/RapidAI/CodeClaw/corelib"
+import (
+	"reflect"
+
+	"github.com/RapidAI/CodeClaw/corelib"
+)
 
 // NLSkills live in a separate atomic snapshot so:
 //  1. Hot-path config snaps stay free of large skill tables
@@ -34,6 +38,20 @@ func (a *App) publishedNLSkillsClone() []corelib.NLSkillEntry {
 }
 
 func (a *App) publishNLSkillsLocked(skills []corelib.NLSkillEntry) {
+	// Config mutations clone the whole AppConfig, so cfg.NLSkills is a fresh
+	// slice with identical entries on every unrelated patch (for example the
+	// periodic token-usage flush). Preserve the published snapshot pointer when
+	// the table is unchanged; SkillExecutor keys its loaded-skill cache on that
+	// pointer, so replacing it for nothing would force a full skill rebuild and
+	// disk scan after unrelated config writes.
+	if existing := a.nlSkillsSnap.Load(); existing != nil {
+		if len(*existing) == 0 && len(skills) == 0 {
+			return
+		}
+		if reflect.DeepEqual(*existing, skills) {
+			return
+		}
+	}
 	if len(skills) == 0 {
 		empty := []corelib.NLSkillEntry{}
 		a.nlSkillsSnap.Store(&empty)

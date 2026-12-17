@@ -72,6 +72,12 @@ type aiAssistantUIStateDatabase struct {
 	db       *sql.DB
 	path     string
 	imported bool
+	// archiveCache holds the decoded archive rows so a UI-state save can merge
+	// against them without re-reading and decoding the whole archive table on
+	// every 300ms-quiet save. All archive reads/writes run under
+	// aiAssistantUIStateMu; writes, clears, imports and DB close invalidate it.
+	archiveCache      []map[string]interface{}
+	archiveCacheValid bool
 }
 
 func (a *App) aiAssistantUIStateDBPath() string {
@@ -205,7 +211,14 @@ func (a *App) importLegacyAIAssistantUIStateLocked(db *sql.DB) error {
 	if _, err := tx.Exec(`INSERT INTO ai_assistant_ui_meta(key, value) VALUES(?, '1')`, aiAssistantUIStateLegacyImportKey); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if store := a.aiAssistantUIStateDB; store != nil {
+		store.archiveCache = nil
+		store.archiveCacheValid = false
+	}
+	return nil
 }
 
 func (a *App) loadAIAssistantUIStateLocked() (AIAssistantUIState, error) {
@@ -381,7 +394,14 @@ func (a *App) clearAIAssistantUIStateLocked() error {
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, time.Now().UTC().Format(time.RFC3339)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if store := a.aiAssistantUIStateDB; store != nil {
+		store.archiveCache = nil
+		store.archiveCacheValid = false
+	}
+	return nil
 }
 
 func writeAIAssistantUIArchiveTx(tx *sql.Tx, messages []interface{}) error {

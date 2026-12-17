@@ -79,6 +79,7 @@ func adminLoginDTO(ctx context.Context, admin *store.AdminUser, tenantRepos ...s
 	}
 	out["tenant_name"] = strings.TrimSpace(tenant.Name)
 	out["tenant_slug"] = strings.TrimSpace(tenant.Slug)
+	out["tenant_logo_url"] = tenantLogoURL(tenant)
 	return out
 }
 

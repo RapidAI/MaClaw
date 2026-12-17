@@ -1090,7 +1090,7 @@ func tenantLoginOptionDTO(t *store.Tenant) map[string]any {
 	if t == nil {
 		return map[string]any{}
 	}
-	return map[string]any{"id": t.ID, "slug": t.Slug, "name": t.Name, "primary_domain": t.PrimaryDomain, "domains": tenantEmailDomains(t), "allow_user_registration": tenantAllowsUserRegistration(t), "restrict_email_domains": tenantRestrictsEmailDomains(t)}
+	return map[string]any{"id": t.ID, "slug": t.Slug, "name": t.Name, "primary_domain": t.PrimaryDomain, "domains": tenantEmailDomains(t), "logo_url": tenantLogoURL(t), "allow_user_registration": tenantAllowsUserRegistration(t), "restrict_email_domains": tenantRestrictsEmailDomains(t)}
 }
 
 func tenantDTO(t *store.Tenant) map[string]any {

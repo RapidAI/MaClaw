@@ -69,6 +69,52 @@ type subAgentTaskFunc func(
 // through the full GUI call graph.
 var runTaskWithSubAgent subAgentTaskFunc
 
+// subAgentFallbackConfigHook is a test seam for the cross-slot fallback
+// lookup. Nil calls the production resolver on the handler.
+var subAgentFallbackConfigHook func(*IMMessageHandler, string, string, corelib.MaclawLLMConfig) (string, corelib.MaclawLLMConfig, bool)
+
+// codingSubAgentFallbackConfig resolves the opposite role slot after a
+// transient provider failure. It returns false when no distinct, usable slot
+// exists: a same-model pair stops instead of silently retrying on the same
+// endpoint.
+func codingSubAgentFallbackConfig(h *IMMessageHandler, ownerID, fromRole string, current corelib.MaclawLLMConfig) (string, corelib.MaclawLLMConfig, bool) {
+	if subAgentFallbackConfigHook != nil {
+		return subAgentFallbackConfigHook(h, ownerID, fromRole, current)
+	}
+	if h == nil || h.app == nil {
+		return "", corelib.MaclawLLMConfig{}, false
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return "", corelib.MaclawLLMConfig{}, false
+	}
+	fromRole = strings.ToLower(strings.TrimSpace(fromRole))
+	targetRole := codingModelRoleReview
+	if fromRole == codingModelRoleReview {
+		targetRole = codingModelRoleCoding
+	}
+	cfg := h.resolveCodingSessionRole(ownerID, targetRole, false)
+	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
+		return "", corelib.MaclawLLMConfig{}, false
+	}
+	if codingConfigSameModel(cfg, current) {
+		return "", corelib.MaclawLLMConfig{}, false
+	}
+	return targetRole, cfg, true
+}
+
+// subAgentResultHasNoSideEffects reports a failed attempt that never ran a
+// command, dynamic tool or tracked workspace change, so one cross-slot retry
+// cannot replay a side effect.
+func subAgentResultHasNoSideEffects(result *CodingSubAgentResult) bool {
+	if result == nil {
+		return false
+	}
+	return len(result.FilesModified) == 0 && len(result.FilesCreated) == 0 &&
+		len(result.CommandsRun) == 0 && len(result.DynamicToolsRun) == 0 &&
+		result.DiffStat == nil && !result.GitDiffChecked && result.lastEditSeq == 0
+}
+
 func emitCodingSubAgentProgress(onProgress func(string), message string) {
 	if onProgress == nil {
 		return
@@ -135,6 +181,45 @@ func (r *SubAgentTaskRunner) runTaskHandle(task *TaskItem, runID int, prevOutput
 	// Update orchestrator based on result.
 	resultSummary := compactSubAgentReportSummary(result.Summary)
 	resultStatus, resultError := normalizeSubAgentResultStatus(result)
+	if resultStatus == TaskExecFailed && isSubAgentTransientProviderError(resultError) &&
+		subAgentResultHasNoSideEffects(result) && !codingTaskIsReadOnlyKind(task) {
+		ownerID := r.fallbackOwnerID()
+		fromRole := codingModelRoleCoding
+		if targetRole, fbCfg, ok := codingSubAgentFallbackConfig(r.handler, ownerID, fromRole, r.cfg); ok {
+			taskLabel := fmt.Sprintf("T%d", displayIndex)
+			fromLayer, toLayer := "", ""
+			if r.handler != nil {
+				fromLayer = r.handler.codingRoleLayer(ownerID, fromRole)
+				toLayer = r.handler.codingRoleLayer(ownerID, targetRole)
+			}
+			log.Printf("[coding-role] task=%s kind=%s role=%s layer=%s model=%s same_model=false fallback_from=%s fallback_to=%s result=retry",
+				taskLabel, codingTaskKind(task), fromRole, fromLayer, strings.TrimSpace(r.cfg.Model), fromRole, targetRole)
+			if onProgress != nil {
+				onProgress(fmt.Sprintf("T%d 编码模型暂时不可用，改用 %s 槽重试 1 次", displayIndex, targetRole))
+			}
+			fbResult, fbPanic := r.runTaskWithRecoverCfg(task, fbCfg, prevOutputs, onToken, turnProgress)
+			switch {
+			case fbPanic != "":
+				result = &CodingSubAgentResult{Status: TaskExecFailed, Error: fbPanic}
+			case fbResult != nil:
+				result = fbResult
+			}
+			resultSummary = compactSubAgentReportSummary(result.Summary)
+			resultStatus, resultError = normalizeSubAgentResultStatus(result)
+			fbOutcome := "failed"
+			if resultStatus == TaskExecPassed {
+				fbOutcome = "ok"
+			}
+			log.Printf("[coding-role] task=%s kind=%s role=%s layer=%s model=%s same_model=false fallback_from=%s fallback_to=%s result=%s",
+				taskLabel, codingTaskKind(task), targetRole, toLayer, strings.TrimSpace(fbCfg.Model), fromRole, targetRole, fbOutcome)
+			note := fmt.Sprintf("Fallback: coding slot failed transiently before touching the workspace; retried once on the %s slot.", targetRole)
+			if resultSummary != "" {
+				resultSummary = compactSubAgentReportSummary(note + "\n" + resultSummary)
+			} else {
+				resultSummary = note
+			}
+		}
+	}
 	r.orchestrator.RecordTaskResultSummaryForRun(task, runID, resultSummary)
 	r.orchestrator.RecordTaskQualityForRun(task, runID, result.QualityStatus, result.QualitySummary)
 	artifactsRecorded := r.orchestrator.RecordTaskActualArtifactsForRun(task, runID, result.FilesModified, result.FilesCreated)
@@ -352,8 +437,30 @@ func enrichSubAgentFailureError(result *CodingSubAgentResult, errSummary string)
 	return compactSubAgentErrorSummary(errSummary)
 }
 
+// fallbackOwnerID mirrors workflowPolicyOwnerID so the fallback lookup uses
+// the same session key as the coding config resolved for this run.
+func (r *SubAgentTaskRunner) fallbackOwnerID() string {
+	if r == nil || r.loopCtx == nil {
+		return ""
+	}
+	if v := strings.TrimSpace(r.loopCtx.Runtime.PolicyOwnerID); v != "" {
+		return v
+	}
+	return strings.TrimSpace(r.loopCtx.UserID)
+}
+
 func (r *SubAgentTaskRunner) runTaskWithRecover(
 	task *TaskItem,
+	prevOutputs []string,
+	onToken llm.TokenCallback,
+	onProgress func(string),
+) (result *CodingSubAgentResult, panicErr string) {
+	return r.runTaskWithRecoverCfg(task, r.cfg, prevOutputs, onToken, onProgress)
+}
+
+func (r *SubAgentTaskRunner) runTaskWithRecoverCfg(
+	task *TaskItem,
+	cfg corelib.MaclawLLMConfig,
 	prevOutputs []string,
 	onToken llm.TokenCallback,
 	onProgress func(string),
@@ -383,7 +490,7 @@ func (r *SubAgentTaskRunner) runTaskWithRecover(
 	}
 	return runner(
 		r.handler,
-		r.cfg,
+		cfg,
 		r.httpClient,
 		task,
 		projectPath,

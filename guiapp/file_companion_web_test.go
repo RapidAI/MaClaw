@@ -328,6 +328,9 @@ func TestFileCompanionWebTurnSeesPageBody(t *testing.T) {
 	if got.AssistantBinding == nil || !strings.Contains(got.AssistantBinding.InitialPrompt, "网页正文已附在") {
 		t.Fatalf("prompt = %+v", got.AssistantBinding)
 	}
+	if strings.Contains(got.AssistantBinding.InitialPrompt, "用中文") || !strings.Contains(got.AssistantBinding.InitialPrompt, "回复语言规则") {
+		t.Fatalf("web prompt must defer to the reply-language rule: %q", got.AssistantBinding.InitialPrompt)
+	}
 	if stripped := fileCompanionStripNoteExcerptText(text); stripped != "flashstate 的本质是什么" {
 		t.Fatalf("stored turn keeps the page body: %q", stripped)
 	}

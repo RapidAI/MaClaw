@@ -886,10 +886,13 @@ func TestFileCompanionPromptDescribesPDFTools(t *testing.T) {
 		t.Fatalf("xlsx prompt lost the office contract:\n%s", xlsx)
 	}
 	video := fileCompanionPrompt("clip.mp4", ".mp4")
-	for _, want := range []string{"不要使用工具", "只有文件名", "没有画面", "用中文直接回答"} {
+	for _, want := range []string{"不要使用工具", "只有文件名", "没有画面", "回复语言规则"} {
 		if !strings.Contains(video, want) {
 			t.Fatalf("video prompt missing %q:\n%s", want, video)
 		}
+	}
+	if strings.Contains(video, "用中文") {
+		t.Fatalf("video prompt forces Chinese regardless of interface language:\n%s", video)
 	}
 }
 

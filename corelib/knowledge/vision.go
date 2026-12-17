@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
@@ -65,6 +66,9 @@ type VisionDescriber struct {
 	cfg       *VisionLLMConfig
 	client    *http.Client
 	persister ConfigPersister
+	// language resolves the host interface language for image descriptions.
+	// Nil keeps the neutral reply-language rule (follow the caller's language).
+	language func() string
 }
 
 // NewVisionDescriber creates a Vision LLM describer.
@@ -117,6 +121,18 @@ func (v *VisionDescriber) ClearVerified() {
 		persister(v.cfg)
 	}
 	log.Printf("[knowledge-vision] cleared verified status due to runtime failure")
+}
+
+// SetLanguageResolver binds image descriptions to the host interface
+// language. The lookup is evaluated per Describe call so a runtime language
+// switch takes effect without rebuilding the describer.
+func (v *VisionDescriber) SetLanguageResolver(fn func() string) {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	v.language = fn
+	v.mu.Unlock()
 }
 
 // Close releases resources.
@@ -175,8 +191,15 @@ func (v *VisionDescriber) Describe(ctx context.Context, imagePath string, hints 
 	b64 := base64.StdEncoding.EncodeToString(data)
 	mime := mimeFromPath(imagePath)
 
-	// Build prompt with context hints.
-	prompt := buildVisionPrompt(hints)
+	// Build prompt with context hints and the active interface language.
+	v.mu.RLock()
+	language := v.language
+	v.mu.RUnlock()
+	lang := ""
+	if language != nil {
+		lang = language()
+	}
+	prompt := buildVisionPrompt(hints, lang)
 
 	// Call API.
 	resp, err := v.callVisionAPI(ctx, b64, mime, prompt)
@@ -261,11 +284,13 @@ func (v *VisionDescriber) callVisionAPI(ctx context.Context, imageBase64, mimeTy
 	return apiResp.Choices[0].Message.Content, nil
 }
 
-// buildVisionPrompt constructs the prompt sent to the Vision LLM.
-func buildVisionPrompt(hints ImageHints) string {
+// buildVisionPrompt constructs the prompt sent to the Vision LLM. The
+// description is materialised into the knowledge base and shown to the user,
+// so its language follows the interface reply-language rule.
+func buildVisionPrompt(hints ImageHints, lang string) string {
 	var sb strings.Builder
 	sb.WriteString(`请描述这张图片的内容。要求：
-1. 用中文，2-4句话概括图片主要内容
+1. 按下面的回复语言规则指定的语言，用 2-4 句话概括图片主要内容
 2. 如果是流程图/架构图/UML图，描述各组件和它们的关系
 3. 如果是表格/数据图表，描述关键数据和趋势
 4. 如果是截图/界面，描述界面布局和关键元素
@@ -300,7 +325,7 @@ func buildVisionPrompt(hints ImageHints) string {
 	sb.WriteString(`请按以下 JSON 格式返回（不要包含 markdown 代码块标记）：
 {"title": "短标题", "description": "详细描述", "text_content": "图中文字", "entities": ["实体1", "实体2"]}`)
 
-	return sb.String()
+	return agent.AppendResponseLanguageRules(sb.String(), lang)
 }
 
 // parseVisionResponse parses the Vision LLM response text into ImageDescription.

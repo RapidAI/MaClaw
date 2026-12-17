@@ -6195,7 +6195,7 @@ func (a *App) AccumulateLLMProfileTokenUsageWithCache(cfg corelib.MaclawLLMConfi
 	}
 }
 
-const tokenUsageFlushInterval = 2 * time.Second
+const tokenUsageFlushInterval = 5 * time.Second
 
 // AccumulateLLMTokenUsageWithCache adds token counts plus provider-reported
 // prompt-cache read/write tokens for the given provider.
@@ -6275,7 +6275,17 @@ func (a *App) scheduleTokenUsageFlushLocked() {
 	})
 }
 
-// flushPendingTokenUsage applies coalesced token deltas with one PatchConfig.
+// tokenUsageConfigFields are the backend-owned, append-only config fields the
+// token usage flush may change. Persisting only these avoids re-encoding the
+// whole AppConfig (including skills) on every timer tick.
+var tokenUsageConfigFields = []string{
+	"llm_token_usage",
+	"llm_profile_token_usage",
+	"llm_token_usage_by_day",
+}
+
+// flushPendingTokenUsage applies coalesced token deltas with one config
+// mutation and a partial config write limited to the usage fields.
 func (a *App) flushPendingTokenUsage() {
 	a.tokenUsageMu.Lock()
 	pending := a.tokenUsagePending
@@ -6285,7 +6295,7 @@ func (a *App) flushPendingTokenUsage() {
 	if len(pending) == 0 {
 		return
 	}
-	if err := a.PatchConfig(func(cfg *corelib.AppConfig) {
+	if err := a.mutateConfig(func(cfg *corelib.AppConfig) {
 		if cfg.LLMTokenUsage == nil {
 			cfg.LLMTokenUsage = make(map[string]*corelib.TokenUsageStat)
 		}
@@ -6347,6 +6357,9 @@ func (a *App) flushPendingTokenUsage() {
 			recordTokenUsageDay(cfg, usageDay, providerName, delta)
 		}
 		pruneTokenUsageByDay(cfg.LLMTokenUsageByDay, usageDay)
+	}, configMutateOpts{
+		caller:        "flushPendingTokenUsage",
+		persistFields: tokenUsageConfigFields,
 	}); err != nil {
 		log.Printf("[LLM] flushPendingTokenUsage: save config: %v", err)
 		// Re-queue failed deltas so usage is not permanently lost.

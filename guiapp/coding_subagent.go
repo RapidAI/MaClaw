@@ -1363,6 +1363,11 @@ type codingSubAgentCallbacks struct {
 	// the tool list no longer offers it, or the reverse.
 	cachedAdvisorState bool
 
+	// cachedResponseLanguage is the interface language the cached prompt was
+	// sealed with. A mid-task UI language switch must not keep replaying the
+	// old reply-language contract from the cache.
+	cachedResponseLanguage string
+
 	// matchedSkills holds the exact dynamic Skill projection for this scope.
 	matchedSkills         []codingSubAgentSkillMatch
 	matchedSkillsSelected bool
@@ -2005,11 +2010,17 @@ func (c *codingSubAgentCallbacks) codingResponseLanguage() string {
 	return ""
 }
 
+func (c *codingSubAgentCallbacks) cachedSystemPromptFresh() bool {
+	return c != nil && c.cachedSystemPrompt != "" &&
+		c.cachedAdvisorState == c.codingAdvisorSurfaceOffers() &&
+		c.cachedResponseLanguage == c.codingResponseLanguage()
+}
+
 func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) string {
 	// The advisor section lives in the prompt, so the cache is scoped to the
 	// advisor state. Replaying a prompt whose advisor state no longer holds
 	// would leave the model reading about a tool the surface does not offer.
-	if c.cachedSystemPrompt != "" && c.cachedAdvisorState == c.codingAdvisorSurfaceOffers() {
+	if c.cachedSystemPromptFresh() {
 		prompt := c.sealCodingSystemPrompt(c.cachedSystemPrompt)
 		c.logCacheEvent("system_prompt", "hit", "prompt_chars", len(prompt))
 		return prompt

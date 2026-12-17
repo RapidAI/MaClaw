@@ -314,7 +314,7 @@ window.HUB_ADMIN_DICT_MN.TENANT = {
   "name": "Түрээслэгчийн нэр",
   "tenantID": "Түрээслэгчийн ID",
   "domain": "Имэйл домэйн (заавал биш, олон)",
-  "logoURL": "Брэндийн логоны URL (заавал биш, HTTPS)",
+  "logoURL": "Брэндийн логоны URL (заавал биш, HTTPS; webp/png/jpg/svg)",
   "saveSettings": "Тохиргоо хадгалах",
   "domainsSaved": "Түрээслэгчийн тохиргоог шинэчиллээ.",
   "domainsSaveFailed": "Түрээслэгчийн тохиргоо шинэчлэх амжилтгүй: {error}",

@@ -2,10 +2,13 @@ package guiapp
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/codingagent"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
@@ -256,5 +259,312 @@ func TestLightweightRetrySleepHonorsCancellation(t *testing.T) {
 	}
 	if !sleepLightweightRetry(nil, 0) {
 		t.Fatal("zero wait should return immediately")
+	}
+}
+
+func TestCodingAdvisorLedgerEntryVerdicts(t *testing.T) {
+	cb := &codingSubAgentCallbacks{task: &TaskItem{Index: 2, Title: "实现"}}
+	cfg := corelib.MaclawLLMConfig{Model: " m "}
+	if got := codingAdvisorLedgerEntry(cb, cfg, true, time.Now(), "payload", nil); got.Verdict != codingagent.ReviewVerdictSelfCheck || got.TaskID != "T2" || got.ReviewerModel != "m" || got.Trigger != codingagent.ReviewTriggerAdvisor || got.ReviewerRole != codingModelRoleReview {
+		t.Fatalf("same-model entry = %+v", got)
+	}
+	if got := codingAdvisorLedgerEntry(cb, cfg, false, time.Now(), "payload", nil); got.Verdict != codingagent.ReviewVerdictAdvised {
+		t.Fatalf("distinct advisor entry = %+v", got)
+	}
+	if got := codingAdvisorLedgerEntry(cb, cfg, true, time.Now(), "payload", errors.New("timeout")); got.Verdict != codingagent.ReviewVerdictUnreviewed {
+		t.Fatalf("failed advisor entry = %+v", got)
+	}
+}
+
+func TestCodingAdvisorConsultRecordsReviewLedger(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议先补测试", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	cb.subagent.permissionOwnerID = "owner-advisor"
+	result := cb.executeConsultAdvisor(`{"question":"核对实现"}`)
+	if result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("advisor result = %#v", result)
+	}
+	entries := cb.subagent.handler.codingReviewLedgerEntries("owner-advisor")
+	if len(entries) != 1 {
+		t.Fatalf("advisor ledger entries = %+v", entries)
+	}
+	e := entries[0]
+	if e.Trigger != codingagent.ReviewTriggerAdvisor || e.ReviewerRole != codingModelRoleReview || e.ReviewerModel != "review-model" || e.Verdict != codingagent.ReviewVerdictAdvised || e.SameModel || e.TaskID != "T1" {
+		t.Fatalf("advisor ledger entry = %+v", e)
+	}
+	if e.DurationMS < 0 || e.MaterialsDigest == "" {
+		t.Fatalf("advisor ledger metadata = %+v", e)
+	}
+}
+
+func TestParseCodingPlanCoverageAndBanner(t *testing.T) {
+	raw := "```json\n{\"items\":[{\"requirement\":\"增加导出按钮\",\"step\":\"T2\",\"gap\":\"\"},{\"requirement\":\"导出失败提示\",\"step\":\"\",\"gap\":\"没有错误提示步骤\"}]}\n```"
+	res, ok := parseCodingPlanCoverage(raw)
+	if !ok {
+		t.Fatal("coverage json did not parse")
+	}
+	gaps := codingPlanCoverageGaps(res)
+	if len(gaps) != 1 || gaps[0].Requirement != "导出失败提示" {
+		t.Fatalf("gaps = %+v", gaps)
+	}
+	banner := codingPlanCoverageBanner(res, "coding-model", false, false, false)
+	for _, want := range []string{"需求覆盖核对", "coding-model", "T2", "增加导出按钮", "导出失败提示", "没有错误提示步骤"} {
+		if !strings.Contains(banner, want) {
+			t.Fatalf("banner missing %q:\n%s", want, banner)
+		}
+	}
+	same := codingPlanCoverageBanner(res, "m", true, true, false)
+	if !strings.Contains(same, "同款仅 lint") || !strings.Contains(same, "重写 1 次") {
+		t.Fatalf("same-model rewritten banner = %q", same)
+	}
+	unchecked := codingPlanCoverageBanner(codingPlanCoverageResult{}, "", false, false, true)
+	if !strings.Contains(unchecked, "coverage_unchecked") || !strings.Contains(unchecked, "不阻塞") {
+		t.Fatalf("unchecked banner = %q", unchecked)
+	}
+	if _, ok := parseCodingPlanCoverage("not json"); ok {
+		t.Fatal("invalid coverage json must not parse")
+	}
+	feedback := codingPlanCoverageFeedback(gaps)
+	if !strings.Contains(feedback, "导出失败提示") || !strings.Contains(feedback, "没有错误提示步骤") {
+		t.Fatalf("coverage feedback = %q", feedback)
+	}
+}
+
+func coverageTestTasks() []*v2.TaskItem {
+	return []*v2.TaskItem{
+		{Index: 1, Title: "实现导出", Description: "加导出按钮", Kind: "implement", Files: []string{"export.go"}},
+		{Index: 2, Title: "验证导出", Description: "跑测试", Kind: "verify", Files: []string{"export_test.go"}},
+	}
+}
+
+func TestApplyCodingPlanCoverageCheckRewritesOnceAndRecordsLedger(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_plan_coverage_check_enabled": true}); err != nil {
+		t.Fatalf("PatchConfigFields: %v", err)
+	}
+	h := &IMMessageHandler{app: app}
+	prevCall := codingPlanCoverageModelCall
+	prevRewrite := codingPlanCoverageRewrite
+	t.Cleanup(func() {
+		codingPlanCoverageModelCall = prevCall
+		codingPlanCoverageRewrite = prevRewrite
+	})
+	codingPlanCoverageModelCall = func(*IMMessageHandler, string, string, string) (string, corelib.MaclawLLMConfig) {
+		return `{"items":[{"requirement":"实现导出按钮","step":"T1","gap":""},{"requirement":"导出失败要提示","step":"","gap":"缺少错误提示"}]}`, corelib.MaclawLLMConfig{URL: "https://coding.example/v1", Model: "coding-model"}
+	}
+	rewriteCalls := 0
+	codingPlanCoverageRewrite = func(_ *IMMessageHandler, _, _, _, _ string, feedback string, tasks []*v2.TaskItem) ([]*v2.TaskItem, bool) {
+		rewriteCalls++
+		if !strings.Contains(feedback, "缺少错误提示") {
+			t.Fatalf("rewrite feedback = %q", feedback)
+		}
+		out := cloneCodingWorkbenchTasks(tasks)
+		out = append(out, &v2.TaskItem{Index: 3, Title: "补充错误提示", Description: "导出失败时给出提示", Kind: "implement", Files: []string{"export.go"}})
+		return out, true
+	}
+	got, banner := h.applyCodingPlanCoverageCheck("coverage-user", "实现导出按钮，导出失败要提示", "", coverageTestTasks())
+	if len(got) != 3 || rewriteCalls != 1 {
+		t.Fatalf("rewrite result tasks=%d calls=%d", len(got), rewriteCalls)
+	}
+	if !strings.Contains(banner, "导出失败要提示") || !strings.Contains(banner, "重写 1 次") {
+		t.Fatalf("coverage banner = %q", banner)
+	}
+	entries := h.codingReviewLedgerEntries("coverage-user")
+	if len(entries) != 1 {
+		t.Fatalf("coverage ledger entries = %+v", entries)
+	}
+	e := entries[0]
+	if e.Trigger != codingagent.ReviewTriggerRequirementCoverage || e.ReviewerRole != codingModelRoleCoding || e.ReviewerModel != "coding-model" || e.Verdict != codingagent.ReviewVerdictIssues || len(e.Issues) != 1 {
+		t.Fatalf("coverage ledger entry = %+v", e)
+	}
+}
+
+func TestApplyCodingPlanCoverageCheckUnavailableIsNonBlocking(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_plan_coverage_check_enabled": true}); err != nil {
+		t.Fatalf("PatchConfigFields: %v", err)
+	}
+	h := &IMMessageHandler{app: app}
+	prevCall := codingPlanCoverageModelCall
+	t.Cleanup(func() { codingPlanCoverageModelCall = prevCall })
+	codingPlanCoverageModelCall = func(*IMMessageHandler, string, string, string) (string, corelib.MaclawLLMConfig) {
+		return "", corelib.MaclawLLMConfig{Model: "coding-model"}
+	}
+	tasks := coverageTestTasks()
+	got, banner := h.applyCodingPlanCoverageCheck("coverage-user-2", "实现导出", "", tasks)
+	if len(got) != len(tasks) || !strings.Contains(banner, "coverage_unchecked") {
+		t.Fatalf("unavailable coverage result tasks=%d banner=%q", len(got), banner)
+	}
+	entries := h.codingReviewLedgerEntries("coverage-user-2")
+	if len(entries) != 1 || entries[0].Verdict != codingagent.ReviewVerdictUnreviewed || entries[0].Trigger != codingagent.ReviewTriggerRequirementCoverage {
+		t.Fatalf("unavailable coverage ledger = %+v", entries)
+	}
+}
+func TestRunCurrentTaskFallbackToReviewSlotOnTransientProviderError(t *testing.T) {
+	orch := NewTaskExecutionOrchestrator()
+	orch.MaxRetries = 1
+	orch.Activate([]*TaskItem{{Index: 0, Title: "实现导出", Kind: "implement"}}, "", "", "/project", "")
+	runner := &SubAgentTaskRunner{
+		handler:      &IMMessageHandler{},
+		orchestrator: orch,
+		loopCtx:      &LoopContext{UserID: "owner-fallback"},
+		cfg:          corelib.MaclawLLMConfig{URL: "https://coding.example/v1", Model: "coding-model"},
+	}
+	prevHook := subAgentFallbackConfigHook
+	prevRunner := runTaskWithSubAgent
+	t.Cleanup(func() {
+		subAgentFallbackConfigHook = prevHook
+		runTaskWithSubAgent = prevRunner
+	})
+	subAgentFallbackConfigHook = func(_ *IMMessageHandler, ownerID, fromRole string, current corelib.MaclawLLMConfig) (string, corelib.MaclawLLMConfig, bool) {
+		if ownerID != "owner-fallback" || fromRole != codingModelRoleCoding || current.Model != "coding-model" {
+			t.Errorf("fallback lookup owner=%q from=%q current=%q", ownerID, fromRole, current.Model)
+		}
+		return codingModelRoleReview, corelib.MaclawLLMConfig{URL: "https://review.example/v1", Model: "review-model"}, true
+	}
+	var models []string
+	runTaskWithSubAgent = func(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, httpClient *http.Client, task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, loopCtx *LoopContext, onToken func(string), onProgress func(string)) *CodingSubAgentResult {
+		models = append(models, cfg.Model)
+		if len(models) == 1 {
+			return &CodingSubAgentResult{Status: TaskExecFailed, Error: "LLM call failed: HTTP 503: service unavailable"}
+		}
+		return &CodingSubAgentResult{Status: TaskExecPassed, Summary: "fallback ok"}
+	}
+	summary, passed := runner.RunCurrentTask(nil, nil)
+	if !passed || len(models) != 2 || models[0] != "coding-model" || models[1] != "review-model" {
+		t.Fatalf("fallback passed=%v models=%v summary=%q", passed, models, summary)
+	}
+	if got := orch.Tasks[0]; got.Status != TaskExecPassed || got.RetryCount != 0 || !strings.Contains(got.ResultSummary, "Fallback") {
+		t.Fatalf("fallback task = %#v", got)
+	}
+	if !strings.Contains(summary, "Fallback") {
+		t.Fatalf("fallback report = %q", summary)
+	}
+}
+
+func TestRunCurrentTaskNoFallbackWhenTransientFailureTouchedWorkspace(t *testing.T) {
+	orch := NewTaskExecutionOrchestrator()
+	orch.MaxRetries = 1
+	orch.Activate([]*TaskItem{{Index: 0, Title: "实现导出", Kind: "implement"}}, "", "", "/project", "")
+	runner := &SubAgentTaskRunner{
+		orchestrator: orch,
+		loopCtx:      &LoopContext{UserID: "owner-fallback"},
+		cfg:          corelib.MaclawLLMConfig{URL: "https://coding.example/v1", Model: "coding-model"},
+	}
+	prevHook := subAgentFallbackConfigHook
+	prevRunner := runTaskWithSubAgent
+	t.Cleanup(func() {
+		subAgentFallbackConfigHook = prevHook
+		runTaskWithSubAgent = prevRunner
+	})
+	subAgentFallbackConfigHook = func(*IMMessageHandler, string, string, corelib.MaclawLLMConfig) (string, corelib.MaclawLLMConfig, bool) {
+		t.Fatal("fallback lookup must not run after a side effect")
+		return "", corelib.MaclawLLMConfig{}, false
+	}
+	calls := 0
+	runTaskWithSubAgent = func(handler *IMMessageHandler, cfg corelib.MaclawLLMConfig, httpClient *http.Client, task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, loopCtx *LoopContext, onToken func(string), onProgress func(string)) *CodingSubAgentResult {
+		calls++
+		return &CodingSubAgentResult{Status: TaskExecFailed, Error: "LLM call failed: HTTP 503: service unavailable", FilesModified: []string{"a.go"}}
+	}
+	_, passed := runner.RunCurrentTask(nil, nil)
+	if passed || calls != 1 {
+		t.Fatalf("side-effect failure passed=%v calls=%d", passed, calls)
+	}
+	if got := orch.Tasks[0]; got.Status != TaskExecInterrupted || got.RetryCount != 0 {
+		t.Fatalf("side-effect failure task = %#v", got)
+	}
+}
+
+func TestRecordCodingReviewDispositionUpdatesLedger(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	h := &IMMessageHandler{app: app}
+	userID := "disposition-user:" + time.Now().Format("150405.000000000")
+	h.appendCodingReviewLedger(userID, codingagent.ReviewLedgerEntry{
+		Trigger:       codingagent.ReviewTriggerFinalReview,
+		TaskID:        "T1",
+		ReviewerModel: "review-model",
+		Verdict:       codingagent.ReviewVerdictIssues,
+		Issues:        []codingagent.ReviewIssue{{ID: "T1-r1", Target: "a.go", Change: "补测试"}},
+	})
+	if sum := h.codingReviewLedgerSummary(userID); sum.UnresolvedIssues != 1 {
+		t.Fatalf("initial unresolved = %d", sum.UnresolvedIssues)
+	}
+	if !h.recordCodingReviewDisposition(userID, "T1", codingagent.ReviewTriggerFinalReview, codingagent.ReviewDisposition{
+		IssueID: "T1-r1", Action: "fixed", Reason: "已补测试",
+	}, 2) {
+		t.Fatal("disposition was not recorded")
+	}
+	entries := h.codingReviewLedgerEntries(userID)
+	if len(entries) != 1 || len(entries[0].Disposition) != 1 {
+		t.Fatalf("entries after disposition = %+v", entries)
+	}
+	d := entries[0].Disposition[0]
+	if d.Action != codingagent.ReviewDispositionFix || d.ByTurn != 2 || d.Reason != "已补测试" {
+		t.Fatalf("disposition = %+v", d)
+	}
+	if sum := h.codingReviewLedgerSummary(userID); sum.UnresolvedIssues != 0 || sum.IssuesAdopted != 1 {
+		t.Fatalf("summary after disposition = %+v", sum)
+	}
+	if h.recordCodingReviewDisposition(userID, "", "", codingagent.ReviewDisposition{IssueID: "T1-r1", Action: "adopt"}, 3) {
+		t.Fatal("an empty task/trigger selector must be rejected")
+	}
+	if h.recordCodingReviewDisposition(userID, "T1", codingagent.ReviewTriggerFinalReview, codingagent.ReviewDisposition{
+		IssueID: "unknown", Action: "adopt",
+	}, 3) {
+		t.Fatal("unknown issue id must be rejected")
+	}
+	if h.recordCodingReviewDisposition(userID, "T1", codingagent.ReviewTriggerFinalReview, codingagent.ReviewDisposition{
+		IssueID: "T1-r1", Action: "reject",
+	}, 3) {
+		t.Fatal("reject without a reason must be rejected")
+	}
+}
+func TestFallbackOwnerIDPrefersPolicyOwner(t *testing.T) {
+	runner := &SubAgentTaskRunner{loopCtx: &LoopContext{
+		UserID:  "user-owner",
+		Runtime: RuntimeContext{PolicyOwnerID: "policy-owner"},
+	}}
+	if got := runner.fallbackOwnerID(); got != "policy-owner" {
+		t.Fatalf("fallback owner = %q, want policy owner", got)
+	}
+	runner.loopCtx.Runtime.PolicyOwnerID = ""
+	if got := runner.fallbackOwnerID(); got != "user-owner" {
+		t.Fatalf("fallback owner = %q, want user owner", got)
+	}
+}
+
+func TestRunCodingPlanCoverageRewriteUsesPlanModelAndPreservesSteps(t *testing.T) {
+	prevModel := codingPlanCoverageRewriteModelCall
+	prevRewrite := codingPlanCoverageRewrite
+	t.Cleanup(func() {
+		codingPlanCoverageRewriteModelCall = prevModel
+		codingPlanCoverageRewrite = prevRewrite
+	})
+	codingPlanCoverageRewrite = nil
+	tasks := coverageTestTasks()
+	planMarkdown := formatCodingWorkbenchPlanMarkdown("实现导出按钮，导出失败要提示", tasks)
+	feedback := codingPlanCoverageFeedback([]codingPlanCoverageItem{{Requirement: "导出失败要提示", Gap: "缺少错误提示"}})
+	gotFeedback := ""
+	codingPlanCoverageRewriteModelCall = func(_ *IMMessageHandler, _, goal, _, plan, fb string) string {
+		if !strings.Contains(plan, "实现导出") || !strings.Contains(goal, "导出失败要提示") {
+			t.Errorf("rewrite payload goal=%q plan=%q", goal, plan)
+		}
+		gotFeedback = fb
+		return `{"steps":[{"title":"实现导出","description":"加导出按钮","kind":"implement","files":["export.go"]},{"title":"验证导出","description":"跑测试","kind":"verify","files":["export_test.go"]},{"title":"补充错误提示","description":"导出失败时给出提示","kind":"implement","files":["export.go"]}]}`
+	}
+	revised, ok := runCodingPlanCoverageRewrite(&IMMessageHandler{}, "coverage-rewrite-user", "实现导出按钮，导出失败要提示", "", planMarkdown, feedback, tasks)
+	if !ok || len(revised) != 3 || gotFeedback != feedback {
+		t.Fatalf("coverage rewrite ok=%v tasks=%d feedback=%q", ok, len(revised), gotFeedback)
+	}
+	dropped := false
+	codingPlanCoverageRewriteModelCall = func(_ *IMMessageHandler, _, _, _, _, _ string) string {
+		return `{"steps":[{"title":"实现导出","description":"加导出按钮","kind":"implement"},{"title":"补充错误提示","description":"导出失败时给出提示","kind":"implement"}]}`
+	}
+	if same, ok := runCodingPlanCoverageRewrite(&IMMessageHandler{}, "coverage-rewrite-user", "实现导出按钮，导出失败要提示", "", planMarkdown, feedback, tasks); ok {
+		dropped = true
+		_ = same
+	}
+	if dropped {
+		t.Fatal("rewrite that drops an existing step must be rejected")
 	}
 }

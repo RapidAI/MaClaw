@@ -559,7 +559,7 @@ func TestParseExpertOptimizeResponseFindsBalancedJSON(t *testing.T) {
 	if err != nil || parsed.SystemPrompt != "正式提示词" {
 		t.Fatalf("a prose brace closed later must not swallow the distillation: %+v, %v", parsed, err)
 	}
-	template := `{"name":"优化版专家名称，不超过 10 个汉字，必须与原专家名称不同","system_prompt":"完整的优化版系统提示词（中文，结构化，含 角色定位/工作流程/输出格式/边界约束 小节）"}`
+	template := `{"name":"优化版专家名称，不超过 10 个字符，必须与原专家名称不同","system_prompt":"完整的优化版系统提示词（结构化，含 角色定位/工作流程/输出格式/边界约束 小节）"}`
 	if _, err := parseExpertOptimizeResponse(template); err == nil {
 		t.Fatal("the prompt template must not become a distillation")
 	}

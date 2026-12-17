@@ -944,6 +944,7 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 	mux.HandleFunc("DELETE /api/admin/blocked-ips/{ip}", RequireAdmin(adminService, RemoveBlockedIPHandler(hubService)))
 	mux.HandleFunc("POST /api/admin/mail/test", RequireAdmin(adminService, AdminSendTestMailHandler(mailer)))
 	mux.HandleFunc("POST /api/hubs/register", RegisterHubHandler(hubService))
+	mux.HandleFunc("GET /api/v1/branding", PublicBrandingHandler(hubService))
 	mux.HandleFunc("POST /api/hubs/origin-trusted", HubOriginTrustedHandler(hubService))
 	mux.HandleFunc("GET /api/hubs/{id}/device-credentials", HubDeviceCredentialBackupHandler(hubService))
 	mux.HandleFunc("PUT /api/hubs/{id}/device-credentials", HubDeviceCredentialBackupHandler(hubService))

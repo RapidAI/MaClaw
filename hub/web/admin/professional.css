@@ -116,7 +116,8 @@ button{border-radius:8px;min-height:38px;letter-spacing:0}.btn-primary{backgroun
 .tenant-row.is-default{border-color:#cfe0ff;background:linear-gradient(180deg,#fff 0%,#fbfdff 100%)}
 .tenant-row-main{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:11px 14px}
 .tenant-identity{display:flex;gap:10px;align-items:center;flex:1 1 200px;min-width:0}
-.tenant-avatar{width:34px;height:34px;flex:0 0 34px;border-radius:9px;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8;display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:800}
+.tenant-avatar{position:relative;width:34px;height:34px;flex:0 0 34px;border-radius:9px;background:#eef5ff;border:1px solid #dbe7ff;color:#1d4ed8;display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:800}
+.tenant-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff;border-radius:inherit;display:block}
 .tenant-row.is-default .tenant-avatar{background:#2563eb;border-color:#2563eb;color:#fff}
 .tenant-idblock{min-width:0;display:grid;gap:1px}
 .tenant-name{display:flex;align-items:center;gap:6px;font-weight:750;color:#172033;font-size:14px;line-height:1.3;white-space:nowrap}

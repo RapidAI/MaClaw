@@ -319,7 +319,7 @@ func buildPendingConfirmation(app *App, userID, text string, result taskIntentRe
 		// request. Retain the independently useful structured parts (such as a
 		// plan), which are what make the confirmation worthwhile.
 		displayUnderstanding := taskUnderstandingForConfirmation(understanding, text)
-		enhancedSummary = formatTaskUnderstandingSummary(displayUnderstanding, projectPath)
+		enhancedSummary = formatTaskUnderstandingSummaryForLang(displayUnderstanding, projectPath, lang)
 		enhancedInstruction = formatEnhancedInstruction(displayUnderstanding)
 		summary = enhancedSummary
 	} else {

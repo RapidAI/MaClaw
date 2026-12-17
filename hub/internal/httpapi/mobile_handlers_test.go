@@ -1063,9 +1063,14 @@ func TestMobileSearchPromptAsksForStructuredCompanionAnswer(t *testing.T) {
 			"snippet": "1天前&ensp;&#183;&ensp;晴转多云",
 		},
 	}, nil)
-	for _, needle := range []string{"结论", "表格", "Markdown", "[1]", "HTML"} {
+	for _, needle := range []string{"Conclusion", "table", "Markdown", "[1]", "HTML", "same language as the user's message"} {
 		if !strings.Contains(prompt, needle) {
 			t.Fatalf("prompt missing %q: %s", needle, prompt)
+		}
+	}
+	for _, unexpected := range []string{"结论", "要点", "注意/风险"} {
+		if strings.Contains(prompt, unexpected) {
+			t.Fatalf("mobile search prompt still hard-codes Chinese headings (%q): %s", unexpected, prompt)
 		}
 	}
 	if strings.Contains(prompt, "Evidence sources") && strings.Contains(prompt, "1天前&ensp;") {

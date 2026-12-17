@@ -93,7 +93,10 @@ func openConversationSQLite(storePath string) (*conversationSQLiteStore, error) 
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, err
 	}
-	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
+	// WAL + NORMAL keeps committed transactions durable across process crashes
+	// (the recovery-checkpoint case) without paying an fsync on every
+	// debounced flush and every synchronous tool checkpoint.
+	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

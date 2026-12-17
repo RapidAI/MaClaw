@@ -133,6 +133,42 @@ func (s *SQLiteStore) SaveConfig(cfg corelib.AppConfig) error {
 	return nil
 }
 
+// SaveConfigFields persists only the named top-level config fields. It avoids
+// encoding the whole AppConfig (and its skill table) for backend-owned,
+// append-only telemetry such as token usage, which is flushed on a timer. Keys
+// absent from jsonNames are left untouched on disk; callers must only use this
+// for fields another writer never clears with a full snapshot. A legacy JSON
+// fallback still writes the complete config, since a partial JSON edit would
+// require a full read-modify-write anyway.
+func (s *SQLiteStore) SaveConfigFields(cfg corelib.AppConfig, jsonNames ...string) error {
+	if len(jsonNames) == 0 {
+		return nil
+	}
+	corelib.ApplyZhipuCodingConfigMigration(&cfg)
+	if s.UsingLegacyJSON() {
+		return configfile.AtomicWriteJSON(s.jsonPath, cfg)
+	}
+	entries, err := encodeConfigFields(cfg, jsonNames...)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	if err := configdb.SaveEntries(s.dbPath, entries); err != nil {
+		if fileExists(s.jsonPath) {
+			s.legacyFallback.Store(true)
+			log.Printf("[config] SQLite field save failed; using legacy JSON only: %v", err)
+			return configfile.AtomicWriteJSON(s.jsonPath, cfg)
+		}
+		return err
+	}
+	if fileExists(s.jsonPath) {
+		s.backupLegacyJSON()
+	}
+	return nil
+}
+
 func (s *SQLiteStore) migrateLegacyJSON() error {
 	data, err := os.ReadFile(s.jsonPath)
 	if err != nil {
@@ -283,6 +319,56 @@ func encodeConfigEntries(cfg corelib.AppConfig) (map[string]json.RawMessage, err
 		return nil, err
 	}
 	forceExplicitBoolFalse(cfg, defaults, entries)
+	return entries, nil
+}
+
+// encodeConfigFields marshals only the requested top-level JSON fields.
+// Empty map/slice/string fields follow omitempty and are skipped by the
+// caller, so a partial write never clears an existing row.
+func encodeConfigFields(cfg corelib.AppConfig, jsonNames ...string) (map[string]json.RawMessage, error) {
+	if len(jsonNames) == 0 {
+		return map[string]json.RawMessage{}, nil
+	}
+	wanted := make(map[string]struct{}, len(jsonNames))
+	for _, name := range jsonNames {
+		if name = strings.TrimSpace(name); name != "" {
+			wanted[name] = struct{}{}
+		}
+	}
+	if len(wanted) == 0 {
+		return map[string]json.RawMessage{}, nil
+	}
+	entries := make(map[string]json.RawMessage, len(wanted))
+	typ := reflect.TypeOf(cfg)
+	val := reflect.ValueOf(cfg)
+	for i := 0; i < typ.NumField(); i++ {
+		name, _, ok := configJSONName(typ.Field(i))
+		if !ok {
+			continue
+		}
+		if _, need := wanted[name]; !need {
+			continue
+		}
+		field := val.Field(i)
+		switch field.Kind() {
+		case reflect.Map, reflect.Slice, reflect.String:
+			if field.Len() == 0 {
+				delete(wanted, name)
+				continue
+			}
+		case reflect.Pointer, reflect.Interface:
+			if field.IsNil() {
+				delete(wanted, name)
+				continue
+			}
+		}
+		raw, err := json.Marshal(field.Interface())
+		if err != nil {
+			return nil, fmt.Errorf("marshal config field %s: %w", name, err)
+		}
+		entries[name] = raw
+		delete(wanted, name)
+	}
 	return entries, nil
 }
 

@@ -28,10 +28,16 @@ const desktopDeliverablesSystem = "从用户这条要求里列出用户明确要
 	"要求是训练、评估、基准测试、调参或其它实验时，另加一项「结果评估：对比基线或目标、检查结果是否可信（如验证集与测试集差距、类别不平衡、过拟合、抽样推理）、说明能否使用，并建议继续训练/调整数据或超参/停止及理由」，写进最后的报告。" +
 	"若说明这一轮是定时器到点，周期和重复次数由定时器负责，不要列「每N分钟」「持续」这类标准。" +
 	"用户把已经在手里的文件放到另一台机器、某个桌面或某个路径上时，那不是要发回聊天的文件：交付物写成一句确认（放到了哪里），kind 用 text。" +
-	"只列用户明确要的，不要推测，不要列步骤或中间产物。每项用一句不超过 40 字的中文，写清是什么、交到哪里。" +
+	"只列用户明确要的，不要推测，不要列步骤或中间产物。每项用一句不超过 40 字，写清是什么、交到哪里。" +
 	"用户只是让做一件事、没有要求交付任何东西时返回空列表。只回复 JSON：" +
 	"{\"items\":[{\"id\":\"d1\",\"kind\":\"file\",\"text\":\"要交给用户的文件\"},{\"id\":\"d2\",\"kind\":\"post\",\"text\":\"要发布的帖子\"},{\"id\":\"d3\",\"kind\":\"text\",\"text\":\"要写在回复里的答案\"}]}。" +
 	"kind 只能是 file、post 或 text。id 用 d1、d2 这种稳定编号，同一份清单里不重复。"
+
+// desktopDeliverablesSystemPrompt binds the deliverable checklist wording to
+// the user's message language instead of forcing Chinese.
+func desktopDeliverablesSystemPrompt() string {
+	return AppendResponseLanguageRules(desktopDeliverablesSystem, "")
+}
 
 // DesktopDeliverable is one required output read from the model. Kind is
 // file, post, or text. ID is the model's stable id for this item. A legacy
@@ -72,7 +78,7 @@ func ExtractDesktopDeliverableContract(ctx context.Context, cfg corelib.MaclawLL
 		return nil, nil
 	}
 	messages := []interface{}{
-		map[string]interface{}{"role": "system", "content": desktopDeliverablesSystem},
+		map[string]interface{}{"role": "system", "content": desktopDeliverablesSystemPrompt()},
 		map[string]interface{}{"role": "user", "content": clipDesktopOutcome(userText, 1500)},
 	}
 	items, _, err := desktopDeliverableContractFromMessages(ctx, cfg, httpClient, messages)
@@ -88,7 +94,7 @@ func ExtractDesktopDeliverableContractRaw(ctx context.Context, cfg corelib.Macla
 		return nil, "", nil
 	}
 	messages := []interface{}{
-		map[string]interface{}{"role": "system", "content": desktopDeliverablesSystem},
+		map[string]interface{}{"role": "system", "content": desktopDeliverablesSystemPrompt()},
 		map[string]interface{}{"role": "user", "content": clipDesktopOutcome(userText, 1500)},
 	}
 	return desktopDeliverableContractFromMessages(ctx, cfg, httpClient, messages)
@@ -141,7 +147,7 @@ func RepairDesktopDeliverableContract(ctx context.Context, cfg corelib.MaclawLLM
 		user = clipDesktopOutcome(userText, 1500)
 	}
 	messages := []interface{}{
-		map[string]interface{}{"role": "system", "content": desktopDeliverablesSystem},
+		map[string]interface{}{"role": "system", "content": desktopDeliverablesSystemPrompt()},
 		map[string]interface{}{"role": "user", "content": user},
 	}
 	items, _, err := desktopDeliverableContractFromMessages(ctx, cfg, httpClient, messages)
@@ -281,7 +287,7 @@ func JudgeDesktopOutcomeWithChecklist(ctx context.Context, cfg corelib.MaclawLLM
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	messages := []interface{}{
-		map[string]interface{}{"role": "system", "content": desktopOutcomeJudgeSystem},
+		map[string]interface{}{"role": "system", "content": desktopOutcomeJudgeSystemPrompt()},
 		map[string]interface{}{"role": "user", "content": desktopOutcomeUserContentChecklist(cfg, userText, items, reply, evidence, image)},
 	}
 	resp, err := desktopOutcomeComplete(ctx, cfg, httpClient, messages)

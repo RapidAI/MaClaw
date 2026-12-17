@@ -149,6 +149,47 @@ func tenantAdminHandlerReqWithScope(method, target string, body any, admin *stor
 	return req
 }
 
+func TestAdminLoginTenantsCarryLogoURL(t *testing.T) {
+	ctx := newAdminRouterTestContext(t)
+	token := issueHubAdminToken(t, ctx.handler)
+
+	// Real path: create the tenant with its initial admin and brand logo.
+	createResp := doHubAdminJSONRequest(t, ctx.handler, http.MethodPost, "/api/admin/tenants", map[string]any{
+		"id":                      "tenant_branded",
+		"name":                    "Branded Tenant",
+		"logo_url":                "https://cdn.example.com/logo.jpg",
+		"initial_admin_username":  "branded-admin",
+		"initial_admin_password":  "StrongPassword123!",
+		"initial_admin_email":     "branded-admin@example.com",
+		"initial_admin_name":      "Branded Admin",
+	}, token)
+	if createResp.Code != http.StatusCreated {
+		t.Fatalf("tenant create status=%d body=%s", createResp.Code, createResp.Body.String())
+	}
+
+	resp := doHubAdminJSONRequest(t, ctx.handler, http.MethodGet, "/api/admin/login/tenants", nil, "")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("login tenants status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if !bytes.Contains(resp.Body.Bytes(), []byte(`"logo_url":"https://cdn.example.com/logo.jpg"`)) {
+		t.Fatalf("expected logo_url in login tenant options, body=%s", resp.Body.String())
+	}
+
+	// A tenant-scoped admin signing in gets the logo on the admin payload so
+	// the console brand mark can switch to it without a second round trip.
+	loginResp := doHubAdminJSONRequest(t, ctx.handler, http.MethodPost, "/api/admin/login", map[string]any{
+		"username": "branded-admin",
+		"password": "StrongPassword123!",
+		"tenant":   "tenant_branded",
+	}, "")
+	if loginResp.Code != http.StatusOK {
+		t.Fatalf("tenant login status=%d body=%s", loginResp.Code, loginResp.Body.String())
+	}
+	if !bytes.Contains(loginResp.Body.Bytes(), []byte(`"tenant_logo_url":"https://cdn.example.com/logo.jpg"`)) {
+		t.Fatalf("expected tenant_logo_url on admin login payload, body=%s", loginResp.Body.String())
+	}
+}
+
 func TestTenantStatusUpdateStopsRuntimeWhenDeactivated(t *testing.T) {
 	repo := &tenantAdminHandlerTestRepo{items: map[string]*store.Tenant{"tenant_a": {ID: "tenant_a", Slug: "a", Name: "Tenant A", Status: "active", CreatedAt: time.Now(), UpdatedAt: time.Now()}}}
 	stopper := &tenantAdminHandlerTestStopper{}

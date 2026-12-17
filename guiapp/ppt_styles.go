@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/pptx"
 )
 
@@ -492,12 +493,19 @@ func decodeGeneratedPPTStyle(body string) (pptx.CustomStyle, error) {
 	return style, nil
 }
 
+// pptStyleLanguagePrompt binds the user-created style's name, summary and
+// keywords to the interface reply-language rule; the style is stored and
+// shown in the user's style gallery.
+func pptStyleLanguagePrompt(base, lang string) string {
+	return agent.AppendResponseLanguageRules(base, lang)
+}
+
 const pptStyleSystemPrompt = `你是演示文稿配色设计师。根据用户需求设计一套可复用的 PPT 风格。只输出一个 JSON 对象，不要解释。
 字段：
 id：英文小写和短横线，2-32 字符，不要用 clean、magazine、eink、dashboard、retro、sketch、whiteboard、handmade、research、mckinsey、official、course、finance、aurora、marketing、medical、boardroom、emerald、summit、violet、nova、graphite，也不要用它们的旧别名 business、consulting、academic、warm、launch、tech、education、minimal、modern
-label：不超过 8 个汉字
+label：不超过 8 个字符
 summary：不超过 28 个字，说明适合什么场合、主色是什么
-keywords：2 到 6 个中文词，用户以后做这类 PPT 时用来自动选中这套风格
+keywords：2 到 6 个关键词，用户以后做这类 PPT 时用来自动选中这套风格
 motif：版式，必须是 report、split、ink、dashboard、poster、sketch、board、craft、defense、consulting、official、lesson、finance、aurora、edge、peak、orbit 之一。report 是左色条和证据卡，split 是对半撞色，ink 是米纸大标题，dashboard 是指标卡，poster 是色块与描边卡，sketch 是细线开放要点，board 是便签，craft 是暖纸便签，defense 是学术蓝加红色结论，consulting 是浅底细线，official 是红金正式，lesson 是课头色带，finance 是深蓝竖版标题区加金线数据墙，aurora 是深色辉光封面加浅色内容页，edge 是深色渐变侧栏加圆环金标，peak 是斜切飘带加V形箭头，orbit 是层叠圆环和卫星点
 cover_dark：封面主区域是否用深色底
 colors：6 位十六进制，不要带 #。必须包含 paper、ink、navy、navy2、accent、gold、white、mute、slate、card、on_dark、on_dark_mute
@@ -511,7 +519,7 @@ func (a *App) completePPTStyleJSON(request string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), pptStyleGenerateTimeout)
 	defer cancel()
 	messages := []interface{}{
-		map[string]interface{}{"role": "system", "content": pptStyleSystemPrompt},
+		map[string]interface{}{"role": "system", "content": pptStyleLanguagePrompt(pptStyleSystemPrompt, strings.TrimSpace(a.GetCurrentLanguage()))},
 		map[string]interface{}{"role": "user", "content": request},
 	}
 	return completeDocumentStyleModel(ctx, cfg, pptStyleHTTPClient, messages, maxTokens)
