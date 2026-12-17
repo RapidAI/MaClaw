@@ -80,8 +80,17 @@ func BuildOnlineHelpDocsIndex(docsRoot, indexPath string) error {
 	}
 	defer insertFTS.Close()
 	walkErr := filepath.Walk(docsRoot, func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil || info == nil || info.IsDir() {
+		if walkErr != nil || info == nil {
 			return walkErr
+		}
+		if info.IsDir() {
+			base := filepath.Base(path)
+			// Same names the source search refuses. A secrets page must not
+			// become a hit body just because it was committed beside the docs.
+			if path != docsRoot && (base == ".git" || base == "secrets") {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if !info.Mode().IsRegular() || !onlineHelpDocIndexFile(path) || info.Size() > onlineHelpDocIndexMaxBytes {
 			return nil
@@ -149,7 +158,6 @@ func onlineHelpDocPlainText(path, raw string) string {
 func stripOnlineHelpHTML(raw string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
-	lower := strings.ToLower(raw)
 	i := 0
 	for i < len(raw) {
 		if strings.HasPrefix(raw[i:], "<!--") {
@@ -170,21 +178,47 @@ func stripOnlineHelpHTML(raw string) string {
 		if end < 0 {
 			break
 		}
-		inner := strings.TrimSpace(lower[i+1 : i+end])
+		// Tag names are ASCII. Lowercasing the whole document changes the
+		// byte length of some characters, and the tag scan then reads the
+		// script body as page text.
+		inner := strings.TrimSpace(raw[i+1 : i+end])
 		i += end + 1
 		b.WriteByte(' ')
 		name, closing, selfClose := onlineHelpHTMLTag(inner)
+		name = onlineHelpASCIILower(name)
 		if closing || selfClose || (name != "script" && name != "style") {
 			continue
 		}
-		closeTag := "</" + name
-		at := strings.Index(lower[i:], closeTag)
+		at := onlineHelpIndexFold(raw[i:], "</"+name)
 		if at < 0 {
 			break
 		}
 		i += at
 	}
 	return b.String()
+}
+
+func onlineHelpASCIILower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+func onlineHelpIndexFold(raw, probe string) int {
+	n := len(probe)
+	if n == 0 || len(raw) < n {
+		return -1
+	}
+	for i := 0; i+n <= len(raw); i++ {
+		if onlineHelpASCIIEqFold([]byte(raw[i:i+n]), probe) {
+			return i
+		}
+	}
+	return -1
 }
 
 func onlineHelpHTMLTag(inner string) (name string, closing, selfClose bool) {
@@ -213,6 +247,7 @@ func onlineHelpDocChunks(text string) []onlineHelpDocChunk {
 	var chunks []onlineHelpDocChunk
 	heading := ""
 	var body strings.Builder
+	fenced := false
 	flush := func() {
 		raw := strings.TrimSpace(body.String())
 		body.Reset()
@@ -222,11 +257,14 @@ func onlineHelpDocChunks(text string) []onlineHelpDocChunk {
 		chunks = append(chunks, onlineHelpDocChunk{heading: heading, body: raw})
 	}
 	for _, line := range lines {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "#") {
-			flush()
-			heading = strings.TrimSpace(strings.TrimLeft(trim, "#"))
-			continue
+		if onlineHelpMarkdownFence(line) {
+			fenced = !fenced
+		} else if !fenced {
+			if title, ok := onlineHelpMarkdownHeading(line); ok {
+				flush()
+				heading = title
+				continue
+			}
 		}
 		if body.Len() > 0 {
 			body.WriteByte('\n')
@@ -235,6 +273,38 @@ func onlineHelpDocChunks(text string) []onlineHelpDocChunk {
 	}
 	flush()
 	return onlineHelpSplitDocChunks(chunks)
+}
+
+// onlineHelpMarkdownHeading reports an ATX heading. A hash that is not a
+// heading, such as #include or a comment inside a fence, stays in the passage.
+func onlineHelpMarkdownHeading(line string) (string, bool) {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	rest := line[i:]
+	n := 0
+	for n < len(rest) && rest[n] == '#' {
+		n++
+	}
+	if n < 1 || n > 6 {
+		return "", false
+	}
+	if n < len(rest) && rest[n] != ' ' && rest[n] != '\t' {
+		return "", false
+	}
+	title := strings.TrimSpace(rest[n:])
+	title = strings.TrimSpace(strings.TrimRight(title, "#"))
+	return title, true
+}
+
+func onlineHelpMarkdownFence(line string) bool {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	rest := line[i:]
+	return strings.HasPrefix(rest, "```") || strings.HasPrefix(rest, "~~~")
 }
 
 // onlineHelpSplitDocChunks breaks a passage that is one long line. The line
@@ -710,89 +780,97 @@ func onlineHelpSourceExcerpt(text string, spans []string) string {
 	if len(lines) == 0 || len(spans) == 0 {
 		return onlineHelpTrimRunes(text, 500)
 	}
-	counts := make([]int, len(lines))
-	best, bestN := 0, 0
-	for i, line := range lines {
-		n := 0
-		for _, span := range spans {
-			if onlineHelpTextHasSpans(line, []string{span}) {
-				n++
-			}
-		}
-		counts[i] = n
-		if n > bestN {
-			best, bestN = i, n
-		}
-	}
-	if bestN == 0 {
-		return onlineHelpTrimRunes(text, 500)
-	}
-	if bestN >= len(spans) {
-		return onlineHelpExcerptWindow(lines, best, spans, 500)
-	}
-	// The words that made this file a hit may sit far apart. A window around
-	// only the first one hides the rest from the model.
+	// The words that made this file a hit may sit far apart, including on one
+	// long line. A single window around the first word hides the rest.
 	var b strings.Builder
 	covered := make([]bool, len(spans))
-	for i, line := range lines {
-		if counts[i] == 0 {
-			continue
+	for _, line := range lines {
+		if onlineHelpSpansCovered(covered) || utf8.RuneCountInString(b.String()) >= 500 {
+			break
 		}
-		useful := false
+		pending := make([]string, 0, len(spans))
 		for s, span := range spans {
 			if covered[s] || !onlineHelpTextHasSpans(line, []string{span}) {
 				continue
 			}
-			covered[s] = true
-			useful = true
+			pending = append(pending, span)
 		}
-		if !useful {
+		if len(pending) == 0 {
+			continue
+		}
+		piece := onlineHelpWindowsForSpans(line, pending, 40)
+		if piece == "" {
 			continue
 		}
 		if b.Len() > 0 {
 			b.WriteString("\n…\n")
 		}
-		b.WriteString(onlineHelpExcerptWindow(lines, i, spans, 150))
-		if onlineHelpSpansCovered(covered) || utf8.RuneCountInString(b.String()) >= 500 {
-			break
+		b.WriteString(piece)
+		for s, span := range spans {
+			if !covered[s] && onlineHelpTextHasSpans(piece, []string{span}) {
+				covered[s] = true
+			}
 		}
+	}
+	if b.Len() == 0 {
+		return onlineHelpTrimRunes(text, 500)
 	}
 	return onlineHelpTrimRunes(strings.TrimSpace(b.String()), 500)
 }
 
-func onlineHelpExcerptWindow(lines []string, i int, spans []string, limit int) string {
-	from := i - 1
-	if from < 0 {
-		from = 0
+// onlineHelpWindowsForSpans keeps a short slice around every span on one line.
+// Slices that overlap are one slice, so nearby words are not repeated.
+func onlineHelpWindowsForSpans(line string, spans []string, radius int) string {
+	runes := []rune(line)
+	if len(runes) == 0 {
+		return ""
 	}
-	to := i + 3
-	if to > len(lines) {
-		to = len(lines)
+	if radius < 1 {
+		radius = 1
 	}
-	if limit <= 0 {
-		limit = 500
+	if len(runes) <= radius*2 {
+		return line
 	}
-	matchBudget := limit / 2
-	if matchBudget < 1 {
-		matchBudget = limit
-	}
-	others := to - from - 1
-	each := 0
-	if others > 0 {
-		each = (limit - matchBudget) / others
-	}
-	parts := make([]string, 0, to-from)
-	for j := from; j < to; j++ {
-		budget := each
-		if j == i {
-			budget = matchBudget
-		}
-		if budget <= 0 {
+	type spanWindow struct{ start, end int }
+	windows := make([]spanWindow, 0, len(spans))
+	for _, span := range spans {
+		at := onlineHelpSpanRuneIndex(line, []string{span})
+		if at < 0 {
 			continue
 		}
-		parts = append(parts, onlineHelpFitLine(lines[j], spans, budget))
+		start := at - radius
+		if start < 0 {
+			start = 0
+		}
+		end := at + utf8.RuneCountInString(span) + radius
+		if end > len(runes) {
+			end = len(runes)
+		}
+		windows = append(windows, spanWindow{start: start, end: end})
 	}
-	return strings.Join(parts, "\n")
+	if len(windows) == 0 {
+		return onlineHelpFitLine(line, spans, radius*2)
+	}
+	sort.Slice(windows, func(i, j int) bool { return windows[i].start < windows[j].start })
+	merged := []spanWindow{windows[0]}
+	for _, w := range windows[1:] {
+		last := &merged[len(merged)-1]
+		if w.start <= last.end {
+			if w.end > last.end {
+				last.end = w.end
+			}
+			continue
+		}
+		merged = append(merged, w)
+	}
+	var b strings.Builder
+	for i, w := range merged {
+		if i > 0 {
+			b.WriteString(" … ")
+		}
+		b.WriteString(string(runes[w.start:w.end]))
+	}
+	return b.String()
 }
 
 // onlineHelpFitLine keeps the part of a long line that contains a span.

@@ -707,6 +707,48 @@ func TestHelpSourceReloadArmsWithoutHub(t *testing.T) {
 	}
 }
 
+func TestRetireHelpMirrorDropsAnUntrackedBranch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Fatal("git is not installed")
+	}
+	if helpFetchRefspecTracks("+refs/heads/*:refs/remotes/origin/*", "release") != true {
+		t.Fatal("wildcard refspec should follow every branch")
+	}
+	if helpFetchRefspecTracks("+refs/heads/main:refs/remotes/origin/main", "release") {
+		t.Fatal("main refspec should not follow release")
+	}
+	mirror := t.TempDir()
+	init := exec.Command("git", "init", "-b", "main", mirror)
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	cfg := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", mirror}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v %s", strings.Join(args, " "), err, out)
+		}
+	}
+	const remote = "https://example.com/help.git"
+	cfg("config", "remote.origin.url", remote)
+	cfg("config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	ctx := context.Background()
+	if retireHelpMirrorForNewRemote(ctx, mirror, "", "", remote, "main") {
+		t.Fatal("the tracked branch was dropped")
+	}
+	cfg("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+	if retireHelpMirrorForNewRemote(ctx, mirror, "", "", remote, "release") {
+		t.Fatal("a wildcard refspec was treated as a different branch")
+	}
+	cfg("config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	if !retireHelpMirrorForNewRemote(ctx, mirror, "", "", remote, "release") {
+		t.Fatal("single-branch clone was kept for another branch")
+	}
+	if _, err := os.Stat(mirror); !os.IsNotExist(err) {
+		t.Fatalf("work mirror still present: %v", err)
+	}
+}
+
 func TestHelpReloadClearsAStaleSyncPending(t *testing.T) {
 	restoreHelpSeams(t)
 	dataRoot := t.TempDir()

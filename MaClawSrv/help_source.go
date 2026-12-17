@@ -634,7 +634,7 @@ func beginHelpDocsSync(ctx context.Context, dataRoot, hubTenantID string) (*help
 	// A different repository cannot be fetched into the old clone. Drop that
 	// work mirror and the revision that names its commit before the probe,
 	// so a failed clone is not reported as this remote already published.
-	if retireHelpMirrorForNewRemote(ctx, mirror, tokenPath, token, gitURL) {
+	if retireHelpMirrorForNewRemote(ctx, mirror, tokenPath, token, gitURL, branch) {
 		st.DocMirrorReady = false
 		st.DocKeptPreviousTree = false
 		st.DocLastSuccessRevision = ""
@@ -823,7 +823,7 @@ func beginHelpSync(ctx context.Context, dataRoot, hubTenantID string) (*helpSync
 		return finishEarly(&helpNeverStartedError{msg: st.LastError})
 	}
 	mirror := helpGitMirrorDir(dataRoot, "source")
-	if retireHelpMirrorForNewRemote(ctx, mirror, tokenPath, token, st.GitURL) {
+	if retireHelpMirrorForNewRemote(ctx, mirror, tokenPath, token, st.GitURL, st.GitBranch) {
 		st.MirrorReady = false
 		st.KeptPreviousTree = false
 		st.LastSuccessRevision = ""
@@ -1640,10 +1640,12 @@ func noteHelpPreviousTree(hasHead bool, revision string, ready, kept *bool) {
 }
 
 // retireHelpMirrorForNewRemote deletes a work mirror whose origin is a
-// different repository. Fetch cannot switch an unrelated history, so the
-// next sync clones the new remote. The published generation is a separate
-// copy and stays until that clone publishes.
-func retireHelpMirrorForNewRemote(ctx context.Context, mirror, tokenPath, token, gitURL string) bool {
+// different repository, or whose single-branch fetch refspec does not track
+// the scheduled branch. Fetch cannot switch an unrelated history, and a
+// shallow single-branch clone does not publish origin/<other>. The next sync
+// clones that remote and branch. The published generation is a separate copy
+// and stays until that clone publishes.
+func retireHelpMirrorForNewRemote(ctx context.Context, mirror, tokenPath, token, gitURL, branch string) bool {
 	gitURL = strings.TrimSpace(gitURL)
 	if gitURL == "" {
 		return false
@@ -1655,8 +1657,14 @@ func retireHelpMirrorForNewRemote(ctx context.Context, mirror, tokenPath, token,
 	// file rewrite would look like a different repository and the next sync
 	// would delete a mirror that is already this remote.
 	out, err := helpGit(ctx, mirror, tokenPath, token, "", "config", "--get", "remote.origin.url")
-	if err != nil || helpRemoteURLSame(out, gitURL) {
+	if err != nil {
 		return false
+	}
+	if helpRemoteURLSame(out, gitURL) {
+		refspec, refErr := helpGit(ctx, mirror, tokenPath, token, "", "config", "--get-all", "remote.origin.fetch")
+		if refErr != nil || helpFetchRefspecTracks(refspec, branch) {
+			return false
+		}
 	}
 	if err := os.RemoveAll(mirror); err != nil {
 		return false
@@ -1665,6 +1673,27 @@ func retireHelpMirrorForNewRemote(ctx context.Context, mirror, tokenPath, token,
 		return false
 	}
 	return true
+}
+
+// helpFetchRefspecTracks reports whether a clone's fetch refspec already
+// follows branch. A single-branch clone stores one heads ref; a wildcard
+// follows every branch.
+func helpFetchRefspecTracks(refspec, branch string) bool {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return true
+	}
+	want := "refs/heads/" + branch
+	for _, line := range strings.FieldsFunc(refspec, func(r rune) bool {
+		return r == '\n' || r == '\r' || r == ' ' || r == '\t'
+	}) {
+		src, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), "+"), ":")
+		src = strings.TrimSpace(src)
+		if src == want || src == branch || src == "refs/heads/*" {
+			return true
+		}
+	}
+	return false
 }
 
 func helpRemoteURLSame(a, b string) bool {

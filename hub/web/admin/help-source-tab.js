@@ -85,6 +85,17 @@
   var HELP_SOURCE_POLL_CAP = 45 * 60 * 1000;
   var helpSourcePollTimer = null;
   var helpSourcePollDeadline = 0;
+  var helpSourcePollWatch = null;
+
+  function helpSourcePendingKeys(view) {
+    var keys = {};
+    var servers = (view && view.servers) || [];
+    for (var i = 0; i < servers.length; i++) {
+      var row = servers[i];
+      if (row && row.sync_pending) keys[row.base_url || String(i)] = true;
+    }
+    return keys;
+  }
 
   function helpSourceSyncing(view) {
     var servers = (view && view.servers) || [];
@@ -101,25 +112,42 @@
     if (syncBtn) syncBtn.disabled = helpSourceSyncing(state.view);
   }
 
+  function finishHelpSourcePollWatch() {
+    if (helpSourcePollTimer && global.clearTimeout) global.clearTimeout(helpSourcePollTimer);
+    helpSourcePollTimer = null;
+    var syncBtn = $id('helpSourceSync');
+    if (syncBtn) syncBtn.disabled = false;
+    notify(zh('The clone is still running. Sync checks it again.', '\u514b\u9686\u8fd8\u5728\u8fdb\u884c\u3002\u518d\u70b9\u540c\u6b65\u53ef\u4ee5\u770b\u6700\u65b0\u72b6\u6001\u3002'), 'info');
+  }
+
   function pollHelpSourceOnce() {
     if (!helpSourcePollTimer) return;
-    if (global.Date.now() >= helpSourcePollDeadline) {
-      stopHelpSourcePoll();
-      return;
-    }
+    var lastLook = global.Date.now() >= helpSourcePollDeadline;
     var refresh = loadHelpSource(true);
     if (!refresh || typeof refresh.then !== 'function') refresh = global.Promise.resolve();
     refresh.then(function() {
       if (!helpSourcePollTimer) return;
       if (helpSourceSyncing(state.view)) {
+        if (lastLook) {
+          finishHelpSourcePollWatch();
+          return;
+        }
+        var extra = helpSourcePendingKeys(state.view);
+        helpSourcePollWatch = helpSourcePollWatch || {};
+        for (var key in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, key)) helpSourcePollWatch[key] = true;
+        }
         helpSourcePollTimer = global.setTimeout(pollHelpSourceOnce, HELP_SOURCE_POLL_MS);
         return;
       }
       var servers = (state.view && state.view.servers) || [];
       var error = '';
       var published = false;
+      var watch = helpSourcePollWatch;
       for (var i = 0; i < servers.length; i++) {
         var row = servers[i] || {};
+        var rowKey = row.base_url || String(i);
+        if (watch && !watch[rowKey]) continue;
         if (!error && (row.last_error || row.doc_last_error)) error = row.last_error || row.doc_last_error;
         if (row.mirror_ready || row.doc_mirror_ready) published = true;
       }
@@ -127,15 +155,19 @@
       if (error) notify(String(error), 'error');
       else if (published) notify(zh('Shared source is published.', '\u5171\u4eab\u6e90\u7801\u5df2\u53d1\u5e03\u3002'), 'success');
     }).catch(function() {
-      if (helpSourcePollTimer) {
-        helpSourcePollTimer = global.setTimeout(pollHelpSourceOnce, HELP_SOURCE_POLL_MS);
+      if (!helpSourcePollTimer) return;
+      if (lastLook) {
+        finishHelpSourcePollWatch();
+        return;
       }
+      helpSourcePollTimer = global.setTimeout(pollHelpSourceOnce, HELP_SOURCE_POLL_MS);
     });
   }
 
   function startHelpSourcePoll() {
     if (helpSourcePollTimer || !global.setTimeout || !global.Date) return;
     helpSourcePollDeadline = global.Date.now() + HELP_SOURCE_POLL_CAP;
+    helpSourcePollWatch = helpSourcePendingKeys(state.view);
     helpSourcePollTimer = global.setTimeout(pollHelpSourceOnce, HELP_SOURCE_POLL_MS);
   }
 

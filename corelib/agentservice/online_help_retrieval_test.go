@@ -171,6 +171,29 @@ func TestOnlineHelpDocsIndexSplitsALongLineAndSkipsAHugeFile(t *testing.T) {
 	}
 }
 
+func TestOnlineHelpDocsSearchKeepsAPassageAcrossACodeFence(t *testing.T) {
+	root := t.TempDir()
+	docs := filepath.Join(root, "help-docs")
+	if err := os.MkdirAll(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	page := "# 设置\n关闭开机在说明里。\n\n```\n# 这不是标题\n#include <sound.h>\n```\n\n声音在代码后面。\n"
+	if err := os.WriteFile(filepath.Join(docs, "boot.md"), []byte(page), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(root, OnlineHelpDocsIndexName)
+	if err := BuildOnlineHelpDocsIndex(docs, index); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := SearchOnlineHelpDocs(index, "怎么关闭开机声音", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0].Heading != "设置" || !strings.Contains(hits[0].Body, "关闭开机") || !strings.Contains(hits[0].Body, "声音在代码后面") {
+		t.Fatalf("fence hit = %+v", hits)
+	}
+}
+
 func TestOnlineHelpDocsSearchKeepsWordsAcrossALineCut(t *testing.T) {
 	root := t.TempDir()
 	docs := filepath.Join(root, "help-docs")
@@ -194,6 +217,38 @@ func TestOnlineHelpDocsSearchKeepsWordsAcrossALineCut(t *testing.T) {
 	}
 	if len(hits) != 1 || !strings.Contains(hits[0].Body, "关闭") || !strings.Contains(hits[0].Body, "声音") {
 		t.Fatalf("cut hit = %+v", hits)
+	}
+}
+
+func TestOnlineHelpDocsIndexSkipsSecrets(t *testing.T) {
+	root := t.TempDir()
+	docs := filepath.Join(root, "help-docs")
+	if err := os.MkdirAll(filepath.Join(docs, "secrets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(docs, "secrets", "token.md"), []byte("密钥口令只在密件里\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(docs, "guide.md"), []byte("# 引导\n开机声音在设置里关闭。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(root, OnlineHelpDocsIndexName)
+	if err := BuildOnlineHelpDocsIndex(docs, index); err != nil {
+		t.Fatal(err)
+	}
+	secretHits, err := SearchOnlineHelpDocs(index, "密钥口令", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(secretHits) != 0 {
+		t.Fatalf("secrets hit = %+v", secretHits)
+	}
+	hits, err := SearchOnlineHelpDocs(index, "开机声音", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0].Path != "guide.md" {
+		t.Fatalf("guide hit = %+v", hits)
 	}
 }
 
@@ -246,7 +301,9 @@ func TestOnlineHelpHTMLIndexDropsScriptStyleAndComments(t *testing.T) {
 	if err := os.MkdirAll(docs, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	page := "<html><script>开机声音在脚本里</script><style>开机声音在样式里</style><!-- 开机声音在注释里 --><h1>声音</h1><p>正文没有那四个字。</p></html>"
+	// U+212A lowercases to a shorter byte string. A scan that lowercases the
+	// whole page then indexes by the original offsets treats the script as text.
+	page := "<html>\u212A<script>开机声音在脚本里</script><style>开机声音在样式里</style><!-- 开机声音在注释里 --><h1>声音</h1><p>正文没有那四个字。</p></html>"
 	if err := os.WriteFile(filepath.Join(docs, "boot.html"), []byte(page), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -393,6 +450,26 @@ func TestOnlineHelpSourceExcerptKeepsEverySpan(t *testing.T) {
 	for _, word := range []string{"关闭电源", "开机完成", "调声音"} {
 		if !strings.Contains(body, word) {
 			t.Fatalf("excerpt dropped %s: %s", word, body)
+		}
+	}
+}
+
+func TestOnlineHelpSourceExcerptKeepsSpansFarApartOnOneLine(t *testing.T) {
+	root := t.TempDir()
+	line := "关闭电源" + strings.Repeat("甲", 600) + "开机完成" + strings.Repeat("乙", 600) + "这里调声音"
+	if err := os.WriteFile(filepath.Join(root, "boot.go"), []byte("package boot\n"+line+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hits, truncated, err := SearchOnlineHelpSource(root, "怎么关闭开机声音", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if truncated || len(hits) != 1 {
+		t.Fatalf("hits=%+v truncated=%v", hits, truncated)
+	}
+	for _, word := range []string{"关闭", "开机", "声音"} {
+		if !strings.Contains(hits[0].Body, word) {
+			t.Fatalf("excerpt dropped %s: %s", word, hits[0].Body)
 		}
 	}
 }

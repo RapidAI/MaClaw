@@ -112,6 +112,21 @@ async function main() {
   assert(toasts.some(function(t) { return t.kind === 'success'; }), 'A settled publish tells the operator');
 
   toasts.length = 0;
+  view.servers = [
+    { base_url: 'https://srv.example', sync_pending: true },
+    { base_url: 'https://other.example', sync_pending: false, last_error: 'old failure' }
+  ];
+  await mock.loadHelpSource();
+  view.servers = [
+    { base_url: 'https://srv.example', sync_pending: false, mirror_ready: true, last_success_revision: 'cafebabe12345678' },
+    { base_url: 'https://other.example', sync_pending: false, last_error: 'old failure' }
+  ];
+  timers[timers.length - 1]();
+  await new Promise(function(resolve) { setImmediate(resolve); });
+  assert(toasts.some(function(t) { return t.kind === 'success'; }), 'A finished server reports success');
+  assert(!toasts.some(function(t) { return t.message === 'old failure'; }), 'Another server\u2019s old error is not this sync');
+
+  toasts.length = 0;
   var gets = 0;
   var realApi = mock.api;
   mock.api = function(url, opts) {
@@ -129,6 +144,31 @@ async function main() {
   assert(!toasts.some(function(t) { return t.message === 'offline'; }), 'A failed refresh does not toast on every poll');
   assert(timers.length > scheduled + 1, 'A failed refresh keeps polling');
   mock.api = realApi;
+  view.servers = [{ base_url: 'https://srv.example', sync_pending: true }];
+  await mock.loadHelpSource();
+  var watchStarted = Date.now();
+  Date.now = function() { return watchStarted + 46 * 60 * 1000; };
+  toasts.length = 0;
+  timers[timers.length - 1]();
+  await new Promise(function(resolve) { setImmediate(resolve); });
+  assert(mock.document.getElementById('helpSourceSync').disabled !== true, 'Sync is usable again after the status watch ends');
+  assert(toasts.some(function(t) { return t.kind === 'info' && String(t.message).indexOf('still running') >= 0; }), 'A clone that outlasts the watch says it is still running');
+  Date.now = function() { return watchStarted; };
+  view.servers = [{ base_url: 'https://srv.example', sync_pending: true }];
+  await mock.loadHelpSource();
+  var beforeCap = timers.length;
+  mock.api = function(url, opts) {
+    if (url === '/api/admin/help-source' && !(opts && opts.method)) return Promise.reject(new Error('offline'));
+    return realApi(url, opts);
+  };
+  Date.now = function() { return watchStarted + 46 * 60 * 1000; };
+  timers[timers.length - 1]();
+  await new Promise(function(resolve) { setImmediate(resolve); });
+  assert(timers.length === beforeCap, 'A failed refresh after the watch ends does not keep polling');
+  assert(mock.document.getElementById('helpSourceSync').disabled !== true, 'Sync is usable when the last status read fails');
+  mock.api = realApi;
+  Date.now = function() { return watchStarted; };
+
   view.servers = [];
   await mock.loadHelpSource();
   assert(mock.document.getElementById('helpSourceSync').disabled !== true, 'An empty server list enables Sync');
