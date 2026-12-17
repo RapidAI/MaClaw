@@ -134,7 +134,10 @@ CREATE TABLE IF NOT EXISTS conversation_view_archives (
 	if err != nil {
 		return fmt.Errorf("session db schema: %w", err)
 	}
-	return ensureSessionConversationCount(db)
+	if err := ensureSessionConversationCount(db); err != nil {
+		return err
+	}
+	return ensureConversationStateSchema(db)
 }
 
 // ensureSessionConversationCount adds the stored message count used to rank
@@ -436,6 +439,8 @@ const tabSessionSelect = `SELECT tab_id, project_path, working_dir, conversation
 func (p *ProjectTabSessionPersist) loadSessionDB(tabID string) (*TabSessionData, error) {
 	var session *TabSessionData
 	var conversation string
+	var normalizedPayloads []string
+	useNormalized := false
 	err := p.withSessionDB(func(db *sql.DB) error {
 		row := db.QueryRow(tabSessionSelect+` WHERE tab_id = ?`, tabID)
 		loaded, raw, _, err := scanTabSessionRaw(row)
@@ -447,10 +452,32 @@ func (p *ProjectTabSessionPersist) loadSessionDB(tabID string) (*TabSessionData,
 		}
 		session = loaded
 		conversation = raw
+		state, exists, stateErr := loadConversationStateRow(db, tabID)
+		if stateErr != nil {
+			return fmt.Errorf("read session %s: %w", tabID, stateErr)
+		}
+		if exists {
+			useNormalized = true
+			normalizedPayloads, stateErr = loadRawPayloadsInOrder(db, tabID, state.HotIDs)
+			if stateErr != nil {
+				return fmt.Errorf("read session %s: %w", tabID, stateErr)
+			}
+		}
 		return nil
 	})
 	if err != nil || session == nil {
 		return session, err
+	}
+	if useNormalized {
+		decoded, decodeErr := decodeRawConversationPayloads(normalizedPayloads)
+		if decodeErr != nil {
+			return nil, fmt.Errorf("read session %s: %w", tabID, decodeErr)
+		}
+		if decoded == nil {
+			decoded = []interface{}{}
+		}
+		session.Conversation = decoded
+		return session, nil
 	}
 	if err := decodeTabConversation(session, conversation); err != nil {
 		return nil, fmt.Errorf("read session %s: %w", tabID, err)
@@ -459,17 +486,21 @@ func (p *ProjectTabSessionPersist) loadSessionDB(tabID string) (*TabSessionData,
 }
 
 func (p *ProjectTabSessionPersist) upsertSessionDB(session *TabSessionData) error {
-	// Encode before taking the database lock. A transcript can be large, and
-	// shutdown waits on that lock to close the file.
-	raw, count, err := marshalTabConversation(session)
+	_, err := p.upsertSessionDBWithVersion(session)
+	return err
+}
+
+func (p *ProjectTabSessionPersist) upsertSessionDBWithVersion(session *TabSessionData) (int64, error) {
+	hotIDs, payloads, err := conversationStorageKeysAndPayloads(session.Conversation)
 	if err != nil {
-		return err
+		return 0, fmt.Errorf("marshal session %s: %w", session.TabID, err)
 	}
-	updated := time.Now()
-	// One statement is its own transaction. Begin and commit around it only
-	// added two round trips to every conversation save.
-	return p.withSessionDB(func(db *sql.DB) error {
-		return writeTabSession(db, session, raw, count, updated)
+	return p.applyConversationStateDB(session.TabID, conversationStateWrite{
+		ReplaceHot:  true,
+		HotIDs:      hotIDs,
+		Upserts:     payloads,
+		DiffUpserts: true,
+		Session:     session,
 	})
 }
 
@@ -522,22 +553,53 @@ func (p *ProjectTabSessionPersist) sessionIDsByProject(db *sql.DB, projectPath s
 	return ids, rows.Err()
 }
 
+func resetConversationStateTx(tx *sql.Tx, tabID string, now time.Time) error {
+	state, exists, err := loadConversationStateRow(tx, tabID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM tab_conversation_messages WHERE tab_id = ?`, tabID); err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	return writeConversationStateRow(tx, tabID, []string{}, []string{}, state.Version+1, now)
+}
+
+func deleteConversationStateTx(tx *sql.Tx, tabID string) error {
+	if _, err := tx.Exec(`DELETE FROM tab_conversation_messages WHERE tab_id = ?`, tabID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM tab_conversation_state WHERE tab_id = ?`, tabID); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (p *ProjectTabSessionPersist) clearSessionDB(tabID string, clearedAt int64, lastActive string) error {
 	return p.withSessionDB(func(db *sql.DB) error {
 		tx, err := db.Begin()
 		if err != nil {
 			return err
 		}
+		defer func() { _ = tx.Rollback() }()
+		now := time.Now()
 		res, err := tx.Exec(`UPDATE tab_sessions SET conversation_json = '[]', conversation_count = 0, conversation_cleared_at = ?, last_active_at = ?, updated_at = ? WHERE tab_id = ?`,
-			clearedAt, lastActive, time.Now().UnixNano(), tabID)
+			clearedAt, lastActive, now.UnixNano(), tabID)
 		if err != nil {
-			_ = tx.Rollback()
 			return fmt.Errorf("clear session %s: %w", tabID, err)
 		}
 		n, _ := res.RowsAffected()
-		if n > 0 {
+		_, stateExists, stateErr := loadConversationStateRow(tx, tabID)
+		if stateErr != nil {
+			return fmt.Errorf("clear session %s: %w", tabID, stateErr)
+		}
+		if n > 0 || stateExists {
+			if err := resetConversationStateTx(tx, tabID, now); err != nil {
+				return fmt.Errorf("clear session state %s: %w", tabID, err)
+			}
 			if _, err := tx.Exec(`DELETE FROM conversation_view_archives WHERE tab_id = ?`, tabID); err != nil {
-				_ = tx.Rollback()
 				return err
 			}
 		}
@@ -556,21 +618,25 @@ func (p *ProjectTabSessionPersist) clearProjectSessionsDB(projectPath string, cl
 		if err != nil {
 			return err
 		}
-		now := time.Now().UnixNano()
+		defer func() { _ = tx.Rollback() }()
+		now := time.Now()
 		for _, id := range ids {
 			if _, err := tx.Exec(`UPDATE tab_sessions SET conversation_json = '[]', conversation_count = 0, conversation_cleared_at = ?, last_active_at = ?, updated_at = ? WHERE tab_id = ?`,
-				clearedAt, lastActive, now, id); err != nil {
-				_ = tx.Rollback()
+				clearedAt, lastActive, now.UnixNano(), id); err != nil {
 				return fmt.Errorf("clear session %s: %w", id, err)
 			}
+			if err := resetConversationStateTx(tx, id, now); err != nil {
+				return fmt.Errorf("clear session state %s: %w", id, err)
+			}
 			if _, err := tx.Exec(`DELETE FROM conversation_view_archives WHERE tab_id = ?`, id); err != nil {
-				_ = tx.Rollback()
 				return err
 			}
 		}
 		if staged := taskCopyArchiveTabID(projectPath); staged != "" {
+			if err := deleteConversationStateTx(tx, staged); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(`DELETE FROM conversation_view_archives WHERE tab_id = ?`, staged); err != nil {
-				_ = tx.Rollback()
 				return err
 			}
 		}
@@ -586,12 +652,14 @@ func (p *ProjectTabSessionPersist) deleteSessionDB(tabID string) error {
 		if err != nil {
 			return err
 		}
+		defer func() { _ = tx.Rollback() }()
 		if _, err := tx.Exec(`DELETE FROM tab_sessions WHERE tab_id = ?`, tabID); err != nil {
-			_ = tx.Rollback()
 			return fmt.Errorf("delete session %s: %w", tabID, err)
 		}
+		if err := deleteConversationStateTx(tx, tabID); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM conversation_view_archives WHERE tab_id = ?`, tabID); err != nil {
-			_ = tx.Rollback()
 			return err
 		}
 		return tx.Commit()
@@ -640,12 +708,20 @@ func (p *ProjectTabSessionPersist) deleteProjectSessionsDB(projectPath string) (
 				_ = tx.Rollback()
 				return fmt.Errorf("delete session %s: %w", id, err)
 			}
+			if err := deleteConversationStateTx(tx, id); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
 			if _, err := tx.Exec(`DELETE FROM conversation_view_archives WHERE tab_id = ?`, id); err != nil {
 				_ = tx.Rollback()
 				return err
 			}
 		}
 		if staged != "" {
+			if err := deleteConversationStateTx(tx, staged); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
 			if _, err := tx.Exec(`DELETE FROM conversation_view_archives WHERE tab_id = ?`, staged); err != nil {
 				_ = tx.Rollback()
 				return err
@@ -670,59 +746,84 @@ func (p *ProjectTabSessionPersist) deleteProjectSessionsDB(projectPath string) (
 }
 
 func (p *ProjectTabSessionPersist) loadConversationArchiveDB(tabID string) ([]interface{}, error) {
-	var raw string
-	found := false
+	var rawPayloads []string
+	var legacyRaw string
+	foundLegacy := false
+	useNormalized := false
 	err := p.withSessionDB(func(db *sql.DB) error {
-		err := db.QueryRow(`SELECT messages_json FROM conversation_view_archives WHERE tab_id = ?`, tabID).Scan(&raw)
+		state, exists, stateErr := loadConversationStateRow(db, tabID)
+		if stateErr != nil {
+			return fmt.Errorf("read conversation archive %s: %w", tabID, stateErr)
+		}
+		if exists {
+			useNormalized = true
+			rawPayloads, stateErr = loadRawPayloadsInOrder(db, tabID, state.ArchiveIDs)
+			if stateErr != nil {
+				return fmt.Errorf("read conversation archive %s: %w", tabID, stateErr)
+			}
+			return nil
+		}
+		err := db.QueryRow(`SELECT messages_json FROM conversation_view_archives WHERE tab_id = ?`, tabID).Scan(&legacyRaw)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("read conversation archive %s: %w", tabID, err)
 		}
-		found = true
+		foundLegacy = true
 		return nil
 	})
-	if err != nil || !found {
+	if err != nil {
 		return []interface{}{}, err
 	}
+	if useNormalized {
+		decoded, decodeErr := decodeRawConversationPayloads(rawPayloads)
+		if decodeErr != nil {
+			return []interface{}{}, decodeErr
+		}
+		if decoded == nil {
+			decoded = []interface{}{}
+		}
+		return decoded, nil
+	}
+	if !foundLegacy {
+		return []interface{}{}, nil
+	}
 	var decoded []interface{}
-	if json.Unmarshal([]byte(raw), &decoded) != nil || len(decoded) == 0 {
+	if json.Unmarshal([]byte(legacyRaw), &decoded) != nil || len(decoded) == 0 {
 		return []interface{}{}, nil
 	}
 	return decoded, nil
 }
 
 func (p *ProjectTabSessionPersist) saveConversationArchiveDB(tabID string, messages []interface{}) error {
-	if len(messages) == 0 {
-		return p.withSessionDB(func(db *sql.DB) error {
-			_, err := db.Exec(`DELETE FROM conversation_view_archives WHERE tab_id = ?`, tabID)
-			return err
-		})
-	}
-	// Encode before taking the database lock. A transcript archive can be
-	// large, and other tabs' reads/writes must not wait behind the marshal.
-	encoded, err := json.Marshal(messages)
+	archiveIDs, payloads, err := conversationStorageKeysAndPayloads(messages)
 	if err != nil {
 		return fmt.Errorf("marshal conversation archive %s: %w", tabID, err)
 	}
-	raw := string(encoded)
-	return p.withSessionDB(func(db *sql.DB) error {
-		tx, err := db.Begin()
-		if err != nil {
-			return err
-		}
-		if err := writeConversationArchiveRaw(tx, tabID, raw, len(messages)); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		return tx.Commit()
+	_, err = p.applyConversationStateDB(tabID, conversationStateWrite{
+		ReplaceArchive: true,
+		ArchiveIDs:     archiveIDs,
+		Upserts:        payloads,
+		DiffUpserts:    true,
 	})
+	if err != nil {
+		return fmt.Errorf("save conversation archive %s: %w", tabID, err)
+	}
+	return nil
 }
 
 func (p *ProjectTabSessionPersist) conversationArchiveCountDB(tabID string) (int, error) {
 	var count int
 	err := p.withSessionDB(func(db *sql.DB) error {
+		state, exists, stateErr := loadConversationStateRow(db, tabID)
+		if stateErr != nil {
+			return stateErr
+		}
+		if exists {
+			count = len(state.ArchiveIDs)
+			return nil
+		}
 		err := db.QueryRow(`SELECT message_count FROM conversation_view_archives WHERE tab_id = ?`, tabID).Scan(&count)
 		if errors.Is(err, sql.ErrNoRows) {
 			count = 0
@@ -776,6 +877,9 @@ func (p *ProjectTabSessionPersist) cleanupOrphanSessionsDB(index *TabIndex, cuto
 		defer func() { _ = tx.Rollback() }()
 		for _, id := range stale {
 			if _, err := tx.Exec(`DELETE FROM tab_sessions WHERE tab_id = ?`, id); err != nil {
+				return err
+			}
+			if err := deleteConversationStateTx(tx, id); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(`DELETE FROM conversation_view_archives WHERE tab_id = ?`, id); err != nil {

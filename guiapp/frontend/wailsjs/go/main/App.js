@@ -4285,6 +4285,10 @@ export function LoadProjectTabConversationArchive(arg1) {
   return window['go']['main']['App']['LoadProjectTabConversationArchive'](arg1);
 }
 
+export function LoadProjectTabConversationVersioned(arg1) {
+  return window['go']['main']['App']['LoadProjectTabConversationVersioned'](arg1);
+}
+
 export function LoadProjectTabIndex() {
   return window['go']['main']['App']['LoadProjectTabIndex']();
 }
@@ -5257,6 +5261,10 @@ export function SavePastedImage(arg1, arg2) {
 
 export function SaveProjectTabConversation(arg1, arg2) {
   return window['go']['main']['App']['SaveProjectTabConversation'](arg1, arg2);
+}
+
+export function SyncProjectTabConversation(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['SyncProjectTabConversation'](arg1, arg2, arg3, arg4, arg5);
 }
 
 export function SaveProxyConfig(arg1) {

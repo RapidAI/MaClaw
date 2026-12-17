@@ -656,7 +656,11 @@ export function trimProjectTabHistoriesToBudget<T>(serialized: Record<string, T[
 // stringifyTrimmedProjectTabHistories combines budget trimming and final JSON
 // serialization in a single pass so each tab's history is stringified once
 // instead of once for sizing and a second time for localStorage.setItem.
-export function stringifyTrimmedProjectTabHistories<T>(serialized: Record<string, T[]>, budget = PERSISTED_PROJECT_HISTORIES_BUDGET_CHARS): string {
+export function stringifyTrimmedProjectTabHistories<T>(
+    serialized: Record<string, T[]>,
+    budget = PERSISTED_PROJECT_HISTORIES_BUDGET_CHARS,
+    encodedCache?: WeakMap<object, string>,
+): string {
     const entries = Object.entries(serialized);
     if (entries.length === 0) return "{}";
     const jsonByTab = new Map<string, string>();
@@ -664,7 +668,11 @@ export function stringifyTrimmedProjectTabHistories<T>(serialized: Record<string
     let total = 0;
     for (const [tab, history] of entries) {
         const list = history ?? [];
-        const encoded = JSON.stringify(list);
+        let encoded = encodedCache?.get(list as object);
+        if (encoded === undefined) {
+            encoded = JSON.stringify(list);
+            encodedCache?.set(list as object, encoded);
+        }
         jsonByTab.set(tab, encoded);
         histories.set(tab, list);
         total += encoded.length;

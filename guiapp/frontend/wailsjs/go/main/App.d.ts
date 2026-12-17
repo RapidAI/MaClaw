@@ -2149,6 +2149,8 @@ export function LoadProjectTabConversation(arg1:string):Promise<Array<any>>;
 
 export function LoadProjectTabConversationArchive(arg1:string):Promise<Array<any>>;
 
+export function LoadProjectTabConversationVersioned(arg1:string):Promise<Record<string, any>>;
+
 export function LoadProjectTabIndex():Promise<Array<main.TabIndexEntry>>;
 
 export function LocalSearch(arg1:main.LocalSearchRequest):Promise<main.LocalSearchResult>;
@@ -2633,6 +2635,8 @@ export function SavePastedFile(arg1:string,arg2:string,arg3:string):Promise<stri
 export function SavePastedImage(arg1:string,arg2:string):Promise<string>;
 
 export function SaveProjectTabConversation(arg1:string,arg2:Array<any>):Promise<void>;
+
+export function SyncProjectTabConversation(arg1:string,arg2:number,arg3:Array<string>,arg4:Array<any>,arg5:boolean):Promise<Record<string, any>>;
 
 export function SaveProxyConfig(arg1:Record<string, any>):Promise<void>;
 

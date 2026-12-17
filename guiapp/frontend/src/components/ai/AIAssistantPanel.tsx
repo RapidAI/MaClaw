@@ -113,6 +113,7 @@ import { usePendingAssistantTabOpen } from "./usePendingAssistantTabOpen";
 import type { PendingProjectTabOpen } from "./usePendingAssistantTabOpen";
 import type { AIAssistantPanelProps } from "./aiAssistantPanelTypes";
 import { collapseDuplicatePendingUnfinishedSlots, latestAssistantTurnIncomplete, latestPendingUnfinishedStatus, loadProjectTabMsgIds, mergeChatMessages, mergeProjectRoundHistory, PROJECT_TAB_MSG_IDS_KEY, projectHistoryIndexOfMessage, projectHistorySubstantiveDelta, projectLiveTailDelta, sameProjectLiveMessages, withoutProjectContextMessages } from "./aiAssistantProjectTabState";
+import { loadProjectTabConversation } from "./projectTabConversationSync";
 import { codingLiveHeaderProgress, codingTimelineForDisplay, progressMessagesForStage } from "./codingTimelineDisplay";
 import { codingTimelineOwnedProgressTexts, compactCodingAgentProgressMessages, latestCodingToolTrailAt, retainAssistantProgressText } from "./compactCodingAgentProgressMessages";
 import { CodingAgentPreviewFocusContext } from "./CodingAgentProgressStatus";
@@ -132,7 +133,7 @@ import { PPTStyleChooser } from "./PPTStyleChooser";
 import { withConfirmedPPTStyle, type PPTStyleChoice } from "./pptStyleChoice";
 import { ExpertOptimizeEditorDialog } from "./ExpertOptimizeEditorDialog";
 import { useExpertOptimize } from "./useExpertOptimize";
-import { AdoptBaseCodingWorkbenchConflict, AdoptCodingWorkbenchConflict, ApplyCodingWorkbenchConflictPreviewSide, CancelAIAssistantSessionForSession, ClearAIAssistantHistoryForSession, ClearCodingWorkbenchConflictLog, ComputerUseStop, CreateTaskUnified, DiscardAllCodingWorkbenchConflicts, DiscardCodingWorkbenchConflict, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, ExportCodingWorkbenchConflictLog, GetCodingWorkbenchCheckpointSidecarStats, GetCodingWorkbenchConflictDiffs, GetCodingWorkbenchConflictFilePreview, GetCodingWorkbenchConflictFileTriple, GetCodingWorkbenchPermission, GetCodingWorkbenchPlanMode, GetCodingWorkbenchRoutePref, GetCodingWorkbenchStatus, GetCodingWorkbenchWorktreeMode, GetComputerUseStatus, GetConversationBranchPoints, GroupDiscussionRenameConsultation, KeepMainCodingWorkbenchConflict, ListCodingWorkbenchCheckpoints, ListCodingWorkbenchConflicts, ListPendingScopeApprovals, ListWorkflowTemplateSummaries, LoadConfig, LoadProjectTabConversation, OpenCodingWorkbenchConflictFile, PatchConfigFields, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, PruneCodingWorkbenchCheckpoints, RefreshWorkflowV2StateForTab, RenameTask, ResolveCodingWorkbenchConflict, RestoreCodingWorkbenchCheckpointByLabel, RestoreCodingWorkbenchCheckpointEx, ResumeCloudWorkspaceTask, RunCodingWorkbenchBackgroundVerify, SaveCodingWorkbenchCheckpoint, SelectProjectDir, SetCodingWorkbenchConflictUIState, SetCodingWorkbenchPermission, SetCodingWorkbenchPlanMode, SetCodingWorkbenchRoutePref, SetCodingWorkbenchSessionPlan, SetCodingWorkbenchWorktreeMode, UpdateCodingWorkbenchPendingPlan, WriteCodingWorkbenchConflictFileContent } from "../../../wailsjs/go/main/App";
+import { AdoptBaseCodingWorkbenchConflict, AdoptCodingWorkbenchConflict, ApplyCodingWorkbenchConflictPreviewSide, CancelAIAssistantSessionForSession, ClearAIAssistantHistoryForSession, ClearCodingWorkbenchConflictLog, ComputerUseStop, CreateTaskUnified, DiscardAllCodingWorkbenchConflicts, DiscardCodingWorkbenchConflict, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, ExportCodingWorkbenchConflictLog, GetCodingWorkbenchCheckpointSidecarStats, GetCodingWorkbenchConflictDiffs, GetCodingWorkbenchConflictFilePreview, GetCodingWorkbenchConflictFileTriple, GetCodingWorkbenchPermission, GetCodingWorkbenchPlanMode, GetCodingWorkbenchRoutePref, GetCodingWorkbenchStatus, GetCodingWorkbenchWorktreeMode, GetComputerUseStatus, GetConversationBranchPoints, GroupDiscussionRenameConsultation, KeepMainCodingWorkbenchConflict, ListCodingWorkbenchCheckpoints, ListCodingWorkbenchConflicts, ListPendingScopeApprovals, ListWorkflowTemplateSummaries, LoadConfig, OpenCodingWorkbenchConflictFile, PatchConfigFields, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, PruneCodingWorkbenchCheckpoints, RefreshWorkflowV2StateForTab, RenameTask, ResolveCodingWorkbenchConflict, RestoreCodingWorkbenchCheckpointByLabel, RestoreCodingWorkbenchCheckpointEx, ResumeCloudWorkspaceTask, RunCodingWorkbenchBackgroundVerify, SaveCodingWorkbenchCheckpoint, SelectProjectDir, SetCodingWorkbenchConflictUIState, SetCodingWorkbenchPermission, SetCodingWorkbenchPlanMode, SetCodingWorkbenchRoutePref, SetCodingWorkbenchSessionPlan, SetCodingWorkbenchWorktreeMode, UpdateCodingWorkbenchPendingPlan, WriteCodingWorkbenchConflictFileContent } from "../../../wailsjs/go/main/App";
 import { formatGoalSessionPlan, suggestSessionPlanFromMessages } from "./codingSessionPlanUtils";
 import { CodingAgentPlanChecklist, codingPlanDoneCount } from "./CodingAgentPlanChecklist";
 import { CodingSubAgentsChip } from "./CodingSubAgentsChip";
@@ -3474,15 +3475,21 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             const lastLiveId = liveMessages[liveMessages.length - 1]?.id;
             if (cached && cached.sessionKey === sessionKey && cached.floor === floor && cached.history === historyKey) {
                 if (sameProjectLiveMessages(cached.live, liveMessages)) {
-                    if (!streamingNow && !cached.committed) {
-                        // The stream ended without another row change after a
-                        // deferred token update. Commit the held merged transcript.
-                        saveTabState(tab.id, { ...existingState, history: cached.merged });
-                        if (activeTabIdRef.current === tab.id) {
+                    if (!streamingNow) {
+                        if (!cached.committed) {
+                            // The stream ended without another row change after a
+                            // deferred token update. Commit the held merged transcript.
+                            saveTabState(tab.id, { ...existingState, history: cached.merged });
+                            if (activeTabIdRef.current === tab.id) {
+                                projectStreamHistoryRef.current = null;
+                                setProjectTabMessages(cached.merged);
+                            }
+                            mergeCache.set(tab.id, { ...cached, history: cached.merged, committed: true });
+                        } else if (activeTabIdRef.current === tab.id && projectStreamHistoryRef.current?.tabId === tab.id) {
+                            // Already committed: drop the stale streaming snapshot so
+                            // the display does not keep merging an idle tab.
                             projectStreamHistoryRef.current = null;
-                            setProjectTabMessages(cached.merged);
                         }
-                        mergeCache.set(tab.id, { ...cached, history: cached.merged, committed: true });
                     }
                     continue;
                 }
@@ -3522,6 +3529,9 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             const nextHistory = collapseDuplicatePendingUnfinishedSlots(mergeProjectRoundHistory(keptHistory, keptHistory, liveMessages));
             const tailIndex = projectHistoryIndexOfMessage(nextHistory, lastLiveId);
             if (chatHistoriesEquivalent(existingHistory as ChatMessage[] | undefined, nextHistory)) {
+                if (!streamingNow && activeTabIdRef.current === tab.id && projectStreamHistoryRef.current?.tabId === tab.id) {
+                    projectStreamHistoryRef.current = null;
+                }
                 mergeCache.set(tab.id, {
                     sessionKey,
                     floor,
@@ -3872,7 +3882,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
 						|| !getTabs().some(openTab => openTab.id === tab.id && openTab.type === "project" && openTab.projectPath === tab.projectPath)) return;
 					let session: unknown = null;
 					try {
-						session = await LoadProjectTabConversation(tab.id);
+						session = await loadProjectTabConversation(tab.id);
 					} catch (error) {
 						console.warn("[AIAssistantPanel] failed to load tab session transcript", { tabId: tab.id, projectPath: tab.projectPath, error });
 					}

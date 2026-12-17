@@ -337,8 +337,16 @@ func (p *ProjectTabSessionPersist) ClearSessionConversation(tabID string) error 
 
 // SaveSession writes a single tab's session data to disk atomically.
 func (p *ProjectTabSessionPersist) SaveSession(session *TabSessionData) error {
+	_, err := p.SaveSessionWithVersion(session)
+	return err
+}
+
+// SaveSessionWithVersion writes a session and returns the new conversation
+// version committed with it. Callers that need optimistic concurrency checks
+// use SaveConversationState instead.
+func (p *ProjectTabSessionPersist) SaveSessionWithVersion(session *TabSessionData) (int64, error) {
 	if session == nil || session.TabID == "" {
-		return fmt.Errorf("save session: tab_id is required")
+		return 0, fmt.Errorf("save session: tab_id is required")
 	}
 
 	p.mu.RLock()
@@ -351,7 +359,7 @@ func (p *ProjectTabSessionPersist) SaveSession(session *TabSessionData) error {
 
 	// Nanoseconds so two writes in the same wall-clock second stay ordered.
 	session.LastActiveAt = time.Now().UTC().Format(time.RFC3339Nano)
-	return p.upsertSessionDB(session)
+	return p.upsertSessionDBWithVersion(session)
 }
 
 // putSessionSnapshot stores a session exactly as given, including LastActiveAt.

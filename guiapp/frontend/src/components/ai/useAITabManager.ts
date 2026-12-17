@@ -1,7 +1,8 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import type { AIExecutionProfile, AITab, AITabType, AITabState, AIAssistantPanelTabState } from "./AITabTypes";
 import { createInitialTabState, DEFAULT_MAX_VE_TABS } from "./AITabTypes";
-import { LoadProjectTabIndex, CloseAssistantTabSession, CreateProjectTabSession, SaveProjectTabConversation, LoadProjectTabConversation, ClearAIAssistantHistoryForSession } from "../../../wailsjs/go/main/App";
+import { LoadProjectTabIndex, CloseAssistantTabSession, CreateProjectTabSession, ClearAIAssistantHistoryForSession } from "../../../wailsjs/go/main/App";
+import { forgetProjectTabConversationSyncState, loadProjectTabConversation, saveProjectTabConversation } from "./projectTabConversationSync";
 import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
 import { EVENT_OPEN_NEW_TASK_WIZARD, EVENT_PROJECT_TASK_RENAMED } from "../../constants/events";
 import { isLocalHumanParticipantId, normalizeParticipantId } from "./localAIIdentity";
@@ -422,6 +423,31 @@ function mergedBackendTranscript(existingHistory: unknown[] | undefined, convers
     return splitConversationView(mergeLoadedTranscript(existingHistory, history)).visible;
 }
 
+type CachedPersistedHistory = { capped: unknown[]; encoded: string };
+// Storage writes recur on every dirty tab or draft change, but most tabs keep
+// the same immutable history array across those flushes. Cache the filtered and
+// capped copy plus its JSON encoding by array identity so one changed tab does
+// not re-serialize every other open/orphan transcript.
+const persistedHistoryCache = new WeakMap<object, CachedPersistedHistory>();
+const persistedHistoryEncodingCache = new WeakMap<object, string>();
+
+function persistedHistoryForLocalStorage(history: unknown[]): CachedPersistedHistory {
+    const cached = persistedHistoryCache.get(history);
+    if (cached) return cached;
+    const capped = persistableProjectHistory(history).map(capPersistedProjectMessage);
+    const entry: CachedPersistedHistory = { capped, encoded: JSON.stringify(capped) };
+    persistedHistoryCache.set(history, entry);
+    persistedHistoryEncodingCache.set(capped, entry.encoded);
+    return entry;
+}
+
+function invalidatePersistedHistoryCache(history: unknown[] | undefined) {
+    if (!history) return;
+    const cached = persistedHistoryCache.get(history);
+    if (cached) persistedHistoryEncodingCache.delete(cached.capped);
+    persistedHistoryCache.delete(history);
+}
+
 /** Persist project/expert tab conversation histories to localStorage. Debounced externally. */
 function persistProjectTabHistories(tabStates: Map<string, AITabState>, tabs: AITab[]) {
     try {
@@ -436,7 +462,7 @@ function persistProjectTabHistories(tabStates: Map<string, AITabState>, tabs: AI
         for (const tab of projectTabs) {
             const state = tabStates.get(tab.id);
             if (state && Array.isArray(state.history) && state.history.length > 0) {
-                const history = persistableProjectHistory(state.history).map(capPersistedProjectMessage);
+                const history = persistedHistoryForLocalStorage(state.history).capped;
                 if (history.length > 0) serialized[tab.id] = history;
             }
         }
@@ -457,7 +483,7 @@ function persistProjectTabHistories(tabStates: Map<string, AITabState>, tabs: AI
         // Sort by lastActiveAt descending — keep most recently used orphans
         orphans.sort((a, b) => (b[1].lastActiveAt ?? 0) - (a[1].lastActiveAt ?? 0));
         for (const [tabId, state] of orphans.slice(0, MAX_ORPHAN_HISTORIES)) {
-            const history = persistableProjectHistory(state.history).map(capPersistedProjectMessage);
+            const history = persistedHistoryForLocalStorage(state.history).capped;
             if (history.length > 0) serialized[tabId] = history;
         }
 
@@ -472,7 +498,7 @@ function persistProjectTabHistories(tabStates: Map<string, AITabState>, tabs: AI
         if (Object.keys(serialized).length === 0) {
             localStorage.removeItem(PROJECT_TAB_HISTORY_STORAGE_KEY);
         } else {
-            localStorage.setItem(PROJECT_TAB_HISTORY_STORAGE_KEY, stringifyTrimmedProjectTabHistories(serialized));
+            localStorage.setItem(PROJECT_TAB_HISTORY_STORAGE_KEY, stringifyTrimmedProjectTabHistories(serialized, undefined, persistedHistoryEncodingCache));
         }
     } catch {
         // localStorage full or unavailable — silently skip
@@ -1171,7 +1197,7 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
                 const state = tabStatesRef.current.get(tab.id);
                 if (state && Array.isArray(state.history) && state.history.length > 0) {
                     const history = persistableProjectHistory(state.history);
-                    SaveProjectTabConversation(tab.id, history).catch(() => {});
+                    saveProjectTabConversation(tab.id, history).catch(() => {});
                 }
             }
         };
@@ -1215,7 +1241,7 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
         const existing = tabStatesRef.current.get(tabId);
         const history = persistableProjectHistory(conversation);
         if (history.length !== conversation.length) {
-            SaveProjectTabConversation(tabId, history).catch(() => {});
+            saveProjectTabConversation(tabId, history).catch(() => {});
         }
         const merged = mergedBackendTranscript(existing?.history, conversation);
         tabStatesRef.current.set(tabId, {
@@ -1266,7 +1292,7 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
             // registration like the open-flow restore does; the tracker
             // resolves on failure too.
             void (projectTabSessionReadyByIDRef.current.get(tab.id) || Promise.resolve()).then(() =>
-            LoadProjectTabConversation(tab.id).then(async (conversation) => {
+            loadProjectTabConversation(tab.id).then(async (conversation) => {
                 const adopted = adoptBackendTranscript(tab.id, conversation, generationAtRequest);
                 if (adopted === null) return;
                 // A session file that has turns wins. Receipts and context cards
@@ -1751,7 +1777,7 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
         if (state && Array.isArray(state.history) && state.history.length > 0) {
             const history = persistableProjectHistory(state.history);
             if ((historyGenerationByTabIdRef.current.get(tabId) || 0) === generation) {
-                SaveProjectTabConversation(tabId, history).catch(() => {});
+                saveProjectTabConversation(tabId, history).catch(() => {});
             }
         }
     }, []);
@@ -1838,6 +1864,7 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
             pendingProjectTabCloseByIDRef.current.delete(tabID);
             registeredProjectTabSessionIdsRef.current.delete(tabID);
             projectTabSessionReadyByIDRef.current.delete(tabID);
+            forgetProjectTabConversationSyncState(tabID);
         }
         const activeDeleted = deletedIDs.has(current.activeTabId);
         const nextActiveId = activeDeleted
@@ -1964,6 +1991,7 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
             pendingProjectTabCloseByIDRef.current.delete(tabID);
             registeredProjectTabSessionIdsRef.current.delete(tabID);
             projectTabSessionReadyByIDRef.current.delete(tabID);
+            forgetProjectTabConversationSyncState(tabID);
         }
         const next = openTabIDs.length > 0
             ? {
@@ -1991,7 +2019,7 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
             return;
         }
         // Expert sessions use the same backend session-file API as project tabs.
-        SaveProjectTabConversation(tabId, []).catch(() => {});
+        saveProjectTabConversation(tabId, []).catch(() => {});
         // Wipe agent conversation memory too. Task deletion already does this
         // server-side; definition-delete (maclaw:expert-deleted) relies on this.
         const sessionKey = expertSessionKey(id);
@@ -2008,7 +2036,7 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
         const id = String(expertId || "").trim();
         if (!id) return;
         const tabId = expertTabId(id);
-        LoadProjectTabConversation(tabId).then((conversation) => {
+        loadProjectTabConversation(tabId).then((conversation) => {
             const existing = tabStatesRef.current.get(tabId);
             const existingHistory = Array.isArray(existing?.history) ? existing.history : [];
             if (!Array.isArray(conversation) || conversation.length === 0) {
@@ -2108,7 +2136,7 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
                         // while this debounce was queued invalidates the old
                         // snapshot rather than allowing it to resurrect.
                         if ((historyGenerationByTabIdRef.current.get(tab.id) || 0) === generation) {
-                            SaveProjectTabConversation(tab.id, history).catch(() => {});
+                            saveProjectTabConversation(tab.id, history).catch(() => {});
                         }
                     }
                 }
@@ -2136,7 +2164,7 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
         // Also clear backend session file immediately (don't wait for debounce).
         // ACP mirrors are not desktop-owned session files.
         const tab = tabStateRef.current.tabs.find(item => item.id === tabId);
-        if (!tab || !isACPMirrorTab(tab)) SaveProjectTabConversation(tabId, []).catch(() => {});
+        if (!tab || !isACPMirrorTab(tab)) saveProjectTabConversation(tabId, []).catch(() => {});
     }, [updateTabState]);
 
     const saveTabState = useCallback((tabId: string, state: Partial<AITabState>) => {
@@ -2151,7 +2179,10 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
         tabStatesRef.current.set(tabId, { ...existing, ...state });
         // Debounce-persist history and unsent drafts for project/expert tabs.
         if (openTab && ((openTab.type === "project" && !isACPMirrorTab(openTab)) || openTab.type === "expert") && (state.history || typeof state.inputText === "string")) {
-            if (state.history) dirtyTabIdsRef.current.add(tabId);
+            if (state.history) {
+                invalidatePersistedHistoryCache(state.history);
+                dirtyTabIdsRef.current.add(tabId);
+            }
             scheduleHistoryPersist();
         }
         // Persist VE tabs when sessionId changes (critical for cross-restart recovery).
@@ -2281,7 +2312,7 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
             lastActiveAt: Date.now(),
         });
         persistProjectTabHistories(tabStatesRef.current, tabStateRef.current.tabs);
-        return SaveProjectTabConversation(tabId, archived.history).then(() => undefined).catch(() => undefined);
+        return saveProjectTabConversation(tabId, archived.history).then(() => undefined).catch(() => undefined);
     }, []);
 
     const setLatexRelativePath = useCallback((tabId: string, relativePath: string) => {

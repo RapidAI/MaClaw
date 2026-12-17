@@ -646,6 +646,47 @@ describe("useAITabManager - Property Tests for Tab Creation", () => {
         expect(SaveProjectTabConversation).toHaveBeenCalledWith(tab!.id, [injection, realMessage]);
     });
 
+    it("re-serializes a tab history modified in place before saveTabState", async () => {
+        vi.useFakeTimers();
+        const history = [{ id: "assistant-cache", role: "assistant", content: "first", timestamp: 1 }];
+        const { result } = renderHook(() => useAITabManager());
+        const storageSetItem = vi.spyOn(Storage.prototype, "setItem");
+        const lastStoredContent = (tabId: string) => {
+            const key = "ai_assistant_project_tab_histories";
+            const writes = storageSetItem.mock.calls.filter(([writtenKey, value]) => (
+                writtenKey === key && typeof value === "string" && value.includes(tabId)
+            ));
+            if (writes.length === 0) return undefined;
+            const parsed = JSON.parse(writes[writes.length - 1][1] as string);
+            return parsed[tabId]?.[0]?.content;
+        };
+
+        try {
+            let tab: ReturnType<typeof result.current.createProjectTab> = null;
+            act(() => {
+                tab = result.current.createProjectTab("D:/tasks/cache-invalidate", "Cache invalidate");
+                result.current.saveTabState(tab!.id, { history });
+            });
+            await act(async () => {
+                vi.advanceTimersByTime(600);
+                await Promise.resolve();
+            });
+            expect(lastStoredContent(tab!.id)).toBe("first");
+
+            history[0].content = "second";
+            act(() => {
+                result.current.saveTabState(tab!.id, { history });
+            });
+            await act(async () => {
+                vi.advanceTimersByTime(600);
+                await Promise.resolve();
+            });
+            expect(lastStoredContent(tab!.id)).toBe("second");
+        } finally {
+            storageSetItem.mockRestore();
+        }
+    });
+
     it("does not persist one-shot task context cards in project tab conversation history", async () => {
         vi.useFakeTimers();
         const taskContext = { id: "task-context-1", role: "system", kind: "taskContext", content: "Current task", timestamp: 1 };
