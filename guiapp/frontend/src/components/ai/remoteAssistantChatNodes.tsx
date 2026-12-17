@@ -233,7 +233,7 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                     ? localizeText(lang, "Thinking in the cloud…", "云端正在思考…", "雲端正在思考…")
                     : localizeText(lang, "Thinking on the other computer…", "对方正在思考…", "對方正在思考…"))
                 : undefined;
-            const rowKey = `${message.role}|${message.content.length}|${message.reasoning.length}|${isLastAssistant ? 1 : 0}|${streaming ? 1 : 0}|${liveThinking ? 1 : 0}|${codingTimeline?.length ? 1 : 0}|${goalText || ''}|${goalAllowed ? 1 : 0}|${cloudThinkingLabel || ''}|${remoteChat?.cloud ? 1 : 0}`;
+            const rowKey = `${message.role}|${message.content.length}|${(message.reasoning || '').length}|${isLastAssistant ? 1 : 0}|${streaming ? 1 : 0}|${liveThinking ? 1 : 0}|${codingTimeline?.length ? 1 : 0}|${goalText || ''}|${goalAllowed ? 1 : 0}|${cloudThinkingLabel || ''}|${remoteChat?.cloud ? 1 : 0}`;
             if (!streaming) {
                 const cached = renderCache.get(message);
                 if (cached && cached.key === rowKey) return cached.node;
