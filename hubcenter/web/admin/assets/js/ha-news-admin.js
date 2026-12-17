@@ -32,7 +32,7 @@ Object.assign(I18N_EN, {
       haSeconds: '{value}s',
       haCursorSeq: 'Seq {value}',
       haSyncCategoriesTitle: 'Sync Categories',
-      haSyncCategoriesDesc: 'Routing, gossip, skill market, and news replication status.',
+      haSyncCategoriesDesc: 'Replication status for every sync category.',
       haNodeIDPlaceholder: 'hc-1',
       haNodeNamePlaceholder: 'Node 1',
       haAdvertiseURLPlaceholder: 'https://hubs.mypapers.top',
@@ -133,6 +133,9 @@ Object.assign(I18N_EN, {
       haStateHealthy: 'In Sync',
       haStateRestartNeeded: 'Restart Needed',
       haStatePending: 'Pending Check',
+      haStateNeedsSeed: 'Needs Seed',
+      haStateIdle: 'Idle',
+      haStateIsolated: 'Isolated',
       haRuntimeMatches: 'Running HA settings match the saved config for the key fields visible on this page.',
       haRuntimeRestartNeeded: 'Saved HA config differs from the running node state for: {fields}. Restart hubcenter to fully apply it.',
       haRuntimeUnknown: 'Running HA state is not available yet. Save completes immediately, but a restart is still recommended after changes.',
@@ -230,7 +233,7 @@ Object.assign(I18N_EN, {
       haSeconds: '{value} \u79d2',
       haCursorSeq: '\u5e8f\u53f7 {value}',
       haSyncCategoriesTitle: '\u540c\u6b65\u5206\u7c7b',
-      haSyncCategoriesDesc: '\u67e5\u770b\u8def\u7531\u3001\u5410\u69fd\u5899\u3001\u6280\u80fd\u5e02\u573a\u4e0e\u6d88\u606f\u53d1\u5e03\u7684\u540c\u6b65\u72b6\u6001\u3002',
+      haSyncCategoriesDesc: '\u67e5\u770b\u5404\u540c\u6b65\u7c7b\u522b\u7684\u590d\u5236\u72b6\u6001\u3002',
       haQuorum: '\u6cd5\u5b9a\u591a\u6570',
       haLocalRecords: '\u672c\u5730\u8bb0\u5f55',
       haPendingOps: '\u5f85\u5904\u7406\u64cd\u4f5c',
@@ -241,6 +244,12 @@ Object.assign(I18N_EN, {
       haSyncCategoryGossip: '\u5410\u69fd\u5899',
       haSyncCategorySkillmarket: '\u6280\u80fd\u5e02\u573a',
       haSyncCategoryNews: '\u6d88\u606f\u53d1\u5e03',
+      haSyncCategorySystem: '\u7cfb\u7edf\u8bbe\u7f6e',
+      haSyncCategorySkillhub: '\u80fd\u529b\u76ee\u5f55',
+      haSyncCategoryLatexTemplates: 'LaTeX \u6a21\u677f',
+      haSyncCategoryComputeMarket: '\u7b97\u529b\u5546\u5e97',
+      haSyncCategoryTokenBank: 'Token \u94f6\u884c',
+      haSyncCategoryNotifications: '\u901a\u77e5\u7ba1\u7406',
       haSyncCategoryUnknown: '\u540c\u6b65\u5206\u7c7b',
       haConfigTitle: '\u591a\u673a\u70ed\u5907\u914d\u7f6e',
       haConfigDesc: '\u7f16\u8f91\u5f53\u524d\u8282\u70b9\u4e2d\u5fc3\u672c\u5730\u6570\u636e\u5e93\u4e2d\u4fdd\u5b58\u7684\u4e09\u8282\u70b9\u70ed\u5907\u53c2\u6570\u3002',
@@ -314,6 +323,9 @@ Object.assign(I18N_EN, {
       haStateHealthy: '\u5df2\u540c\u6b65',
       haStateRestartNeeded: '\u5f85\u91cd\u542f',
       haStatePending: '\u5f85\u68c0\u67e5',
+      haStateNeedsSeed: '\u5f85\u521d\u59cb\u540c\u6b65',
+      haStateIdle: '\u7a7a\u95f2',
+      haStateIsolated: '\u5931\u8054',
       haRuntimeMatches: '\u5f53\u524d\u8fd0\u884c\u4e2d\u7684\u70ed\u5907\u5173\u952e\u53c2\u6570\u4e0e\u672c\u9875\u5df2\u4fdd\u5b58\u914d\u7f6e\u4e00\u81f4\u3002',
       haRuntimeRestartNeeded: '\u9875\u9762\u4e2d\u5df2\u4fdd\u5b58\u7684\u70ed\u5907\u914d\u7f6e\u4e0e\u5f53\u524d\u8fd0\u884c\u72b6\u6001\u5728\u8fd9\u4e9b\u5173\u952e\u9879\u4e0a\u4e0d\u4e00\u81f4\uff1a{fields}\u3002\u8bf7\u91cd\u542f\u8282\u70b9\u4e2d\u5fc3\u4f7f\u914d\u7f6e\u5b8c\u5168\u751f\u6548\u3002',
       haRuntimeUnknown: '\u6682\u65f6\u8fd8\u65e0\u6cd5\u6bd4\u5bf9\u8fd0\u884c\u4e2d\u7684\u70ed\u5907\u72b6\u6001\u3002\u4fdd\u5b58\u4f1a\u7acb\u5373\u5b8c\u6210\uff0c\u4f46\u4fee\u6539\u540e\u4ecd\u5efa\u8bae\u91cd\u542f\u8282\u70b9\u4e2d\u5fc3\u3002',
@@ -390,10 +402,16 @@ Object.assign(I18N_EN, {
       const map = {
         routing: 'haSyncCategoryRouting',
         route: 'haSyncCategoryRouting',
+        system: 'haSyncCategorySystem',
         gossip: 'haSyncCategoryGossip',
+        skillhub: 'haSyncCategorySkillhub',
+        latex_templates: 'haSyncCategoryLatexTemplates',
         skillmarket: 'haSyncCategorySkillmarket',
         skill_market: 'haSyncCategorySkillmarket',
-        news: 'haSyncCategoryNews'
+        compute_market: 'haSyncCategoryComputeMarket',
+        token_bank: 'haSyncCategoryTokenBank',
+        news: 'haSyncCategoryNews',
+        notifications: 'haSyncCategoryNotifications'
       };
       return map[clean] ? tr(map[clean]) : (value || tr('haSyncCategoryUnknown'));
     }
@@ -434,7 +452,7 @@ Object.assign(I18N_EN, {
         '<div class="data-row"><div class="data-row-main"><strong>' + tr('haNode') + '</strong><div class="data-row-meta mono">' + escapeHtml((data.node_name || data.node_id || '-') + ' | ' + (data.advertise_url || '-')) + '</div></div><span class="badge info">' + escapeHtml(haStatusText(data.service_status || '-')) + '</span></div>',
         '<div class="data-row"><div class="data-row-main"><strong>' + tr('haCluster') + '</strong><div class="data-row-meta">' + escapeHtml(haStatusText(data.cluster?.status || '-')) + '</div></div><div class="data-row-value"><div>' + tr('haReachable') + ': ' + reachableText + '</div><small>' + tr('haQuorum') + ' ' + (data.cluster?.quorum_size ?? 0) + '</small></div></div>',
         '<div class="data-row"><div class="data-row-main"><strong>' + tr('haQuality') + '</strong><div class="data-row-meta">' + tr('haSync') + '</div></div><div class="data-row-value"><div>' + escapeHtml(String(data.quality_score ?? 0)) + '</div><small>' + tr('haMaxSeq') + ': ' + escapeHtml(String(data.sync?.max_op_seq ?? 0)) + '</small></div></div>',
-        '<div class="data-row"><div class="data-row-main"><strong>' + tr('haHeartbeatWindow') + '</strong><div class="data-row-meta">' + tr('haLastSuccess') + ': ' + escapeHtml(haFmtTime(data.sync?.last_success_at)) + '</div></div><div class="data-row-value"><div>' + escapeHtml(haFmtSeconds(data.sync?.heartbeat_sync_min_interval_seconds ?? 0)) + '</div><small>' + tr('haEnabled') + ': ' + (data.sync?.enabled ? tr('hubRuntimeFetchOk') : tr('hubRuntimeFetchFail')) + '</small></div></div>'
+        '<div class="data-row"><div class="data-row-main"><strong>' + tr('haHeartbeatWindow') + '</strong><div class="data-row-meta">' + tr('haLastSuccess') + ': ' + escapeHtml(haFmtTime(data.sync?.last_success_at)) + '</div></div><div class="data-row-value"><div>' + escapeHtml(haFmtSeconds(data.sync?.heartbeat_sync_min_interval_seconds ?? 0)) + '</div><small>' + (data.sync?.enabled ? tr('haEnabled') : tr('disabled')) + '</small></div></div>'
       ].join('');
       const peerList = Array.isArray(data.peers) ? data.peers : [];
       const detailList = Array.isArray(data.sync?.details) ? data.sync.details : [];
@@ -446,7 +464,7 @@ Object.assign(I18N_EN, {
           return '<div class="ha-sync-peer"><div class="ha-sync-peer-main"><div class="ha-sync-peer-name">' + escapeHtml(peer.node_name || peer.node_id || '-') + '</div><div class="ha-sync-peer-meta">' + tr('haCursorSeq', {value: String(peer.cursor_last_pulled_seq ?? 0)}) + ' | ' + escapeHtml(haFmtTime(peer.cursor_last_success_at)) + '</div></div><span class="badge ' + peerStatusClass + '">' + escapeHtml(haStatusText(peer.status || '-')) + '</span></div>'; 
         }).join('') + '</div>' : '<div class="hint">' + tr('haNoPeers') + '</div>';
         const syncLabel = haSyncCategoryText(item.key || item.label || '');
-        return '<div class="ha-sync-card"><div class="item-head"><div><div class="item-title">' + escapeHtml(syncLabel) + '</div><div class="item-meta">' + escapeHtml(syncLabel) + '</div></div><span class="badge ' + statusClass + '">' + escapeHtml(haStatusText(item.status || '-')) + '</span></div><div class="ha-sync-meta"><span>' + tr('haLocalRecords') + ': ' + escapeHtml(String(item.local_records ?? 0)) + '</span><span>' + tr('haMaxSeq') + ': ' + escapeHtml(String(item.last_op_seq ?? 0)) + '</span><span>' + tr('haPendingOps') + ': ' + escapeHtml(String(item.pending_ops ?? 0)) + '</span><span>' + tr('haErrorPeers') + ': ' + escapeHtml(String(item.error_peers ?? 0)) + '</span></div>' + peerHtml + '</div>'; 
+        return '<div class="ha-sync-card"><div class="item-head"><div><div class="item-title">' + escapeHtml(syncLabel) + '</div></div><span class="badge ' + statusClass + '">' + escapeHtml(haStatusText(item.status || '-')) + '</span></div><div class="ha-sync-meta"><span>' + tr('haLocalRecords') + ': ' + escapeHtml(String(item.local_records ?? 0)) + '</span><span>' + tr('haMaxSeq') + ': ' + escapeHtml(String(item.last_op_seq ?? 0)) + '</span><span>' + tr('haPendingOps') + ': ' + escapeHtml(String(item.pending_ops ?? 0)) + '</span><span>' + tr('haErrorPeers') + ': ' + escapeHtml(String(item.error_peers ?? 0)) + '</span></div>' + peerHtml + '</div>'; 
       }).join('') : '<div class="hint">' + tr('haLoading') + '</div>';
       if(!peerList.length){
         peers.innerHTML = '<div class="hint">' + tr('haNoPeers') + '</div>';
@@ -1410,7 +1428,7 @@ Object.assign(I18N_EN, {
     async function validateMCP(id) {
       mcpCurrentValidateId = id;
       var item = mcpCatalogData.find(function(m) { return m.id === id || m.capability_id === id; });
-      if (!item || !item.mcp || !item.mcp.endpoint_url) { alert('No endpoint URL'); return; }
+      if (!item || !item.mcp || !item.mcp.endpoint_url) { alert(tr('mcpEndpointMissing')); return; }
       var panel = document.getElementById('mcpValidationResult');
       panel.classList.remove('hidden-view');
       document.getElementById('mcpValTitle').textContent = tr('mcpValidate') + ': ' + (item.display_name || id);
