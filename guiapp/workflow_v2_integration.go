@@ -4457,6 +4457,13 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 	if h.app != nil {
 		h.app.armDesktopCodingContinuationBudget(userID, len(tasks))
 	}
+	// One-shot review-ledger dispositions (§14.6): unresolved issues from the
+	// last review round are handed to this parent turn under the review header.
+	// Taken here, after the plan-approval gate, so a turn that only stages a
+	// pending plan does not consume the prompt.
+	if reviewContext := h.takeCodingPendingReviewContext(userID); reviewContext != "" {
+		prevOutputs = append(prevOutputs, reviewContext)
+	}
 	decision = forceWorkspaceClearCodingDecision(userText, decision)
 	requestKind := decision.Kind
 	inquiry := requestKind == codingRequestInquiry
@@ -5029,8 +5036,16 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 	// The next round is already queued, so the transcript does not get a
 	// closing error or a quota notice. A real failure in the same turn stays.
 	_, continuing := h.continueCodingWorkbenchAfterIterationBudget(loopCtx, userID, userText, runResults, totalToolCalls)
+	_, circuitNotice := h.applyCodingStepCircuitBreaker(planned, userID, resumeIncompletePlan, runResults)
 	reported := codingWorkbenchResultsForReport(runResults, continuing)
 	report := formatCodingWorkbenchUserAnswer(requestKind, reported, runCtx.Err() != nil)
+	if circuitNotice != "" {
+		if strings.TrimSpace(report) != "" {
+			report = strings.TrimRight(report, "\n") + "\n\n" + circuitNotice
+		} else {
+			report = circuitNotice
+		}
+	}
 	if lastCodingResult != nil {
 		// Aggregate file audit across multi-step runs for sticky memory.
 		lastCodingResult.FilesModified = uniqueSortedSubAgentStrings(append(lastCodingResult.FilesModified, mergedModified...))
@@ -5117,6 +5132,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 		resp.Error = errText
 	}
 	h.applyCodingUsageToResponse(userID, resp, totalInTok, totalOutTok, totalCost)
+	h.applyCodingReviewDispositionsFromResponse(userID, resp, memAfter.TurnCount)
 	if memAfter.LastRouteModel != "" {
 		resp.RouteModel = memAfter.LastRouteModel
 		resp.RouteSource = memAfter.LastRouteSource
@@ -5503,6 +5519,7 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 	remoteCtx.RequestKind = decision.Kind
 	remoteCtx.RequestNeedsPlan = decision.NeedsPlan
 	remoteCtx.OperationalAcceptance = decision.Acceptance
+	remoteReviewContext := h.takeCodingPendingReviewContext(userID)
 
 	buildRemoteTaskText := func(step *v2.TaskItem, stepIdx, stepTotal int) string {
 		outline := planOutline
@@ -5537,6 +5554,9 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 		}
 		if note := codingSessionWriteContractContext(remoteCtx.RequestKind, sessionMem); note != "" {
 			text += "\n\n" + note
+		}
+		if remoteReviewContext != "" {
+			text += "\n\n" + remoteReviewContext
 		}
 		return text
 	}
@@ -5872,8 +5892,16 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 	// The next round is already queued. Do not close the transcript with a
 	// limit notice or a task-error paragraph. A real failure still shows.
 	_, continuing := h.continueCodingWorkbenchAfterIterationBudget(loopCtx, userID, userText, runResults, totalTools)
+	_, circuitNotice := h.applyCodingStepCircuitBreaker(planned, userID, resumeIncompletePlan, runResults)
 	reported := codingWorkbenchResultsForReport(runResults, continuing)
 	report := formatCodingWorkbenchUserAnswer(decision.Kind, reported, cancelled)
+	if circuitNotice != "" {
+		if strings.TrimSpace(report) != "" {
+			report = strings.TrimRight(report, "\n") + "\n\n" + circuitNotice
+		} else {
+			report = circuitNotice
+		}
+	}
 	if result != nil {
 		if carry := codingWorkbenchStickyCarry(reported, result.Summary); carry != "" {
 			result.Summary = carry
@@ -5911,6 +5939,7 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 		resp.Error = errText
 	}
 	h.applyCodingUsageToResponse(userID, resp, totalInTok, totalOutTok, totalCost)
+	h.applyCodingReviewDispositionsFromResponse(userID, resp, memAfter.TurnCount)
 	if memAfter.LastRouteModel != "" {
 		resp.RouteModel = memAfter.LastRouteModel
 		resp.RouteSource = memAfter.LastRouteSource
@@ -6125,13 +6154,25 @@ func (h *IMMessageHandler) callLightweightLLMOnceWithContext(baseCtx context.Con
 	return h.callLightweightLLMWithAttemptsCtx(baseCtx, cfg, systemPrompt, userText, timeoutSec, 1)
 }
 
+func (h *IMMessageHandler) callLightweightLLMOnceWithContextUsage(baseCtx context.Context, cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec int) (string, codingLLMUsageTotals) {
+	return h.callLightweightLLMWithAttemptsCtxUsage(baseCtx, cfg, systemPrompt, userText, timeoutSec, 1)
+}
+
 func (h *IMMessageHandler) callLightweightLLMWithAttempts(cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec, maxAttempts int) string {
 	return h.callLightweightLLMWithAttemptsCtx(context.Background(), cfg, systemPrompt, userText, timeoutSec, maxAttempts)
 }
 
 func (h *IMMessageHandler) callLightweightLLMWithAttemptsCtx(baseCtx context.Context, cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec, maxAttempts int) string {
+	content, _ := h.callLightweightLLMWithAttemptsCtxUsage(baseCtx, cfg, systemPrompt, userText, timeoutSec, maxAttempts)
+	return content
+}
+
+// callLightweightLLMWithAttemptsCtxUsage is callLightweightLLMWithAttemptsCtx
+// plus the provider-reported usage of every successful response attempt.
+func (h *IMMessageHandler) callLightweightLLMWithAttemptsCtxUsage(baseCtx context.Context, cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec, maxAttempts int) (string, codingLLMUsageTotals) {
+	var totals codingLLMUsageTotals
 	if h == nil || h.client == nil {
-		return ""
+		return "", totals
 	}
 	messages := []interface{}{
 		map[string]string{"role": "system", "content": systemPrompt},
@@ -6165,32 +6206,33 @@ func (h *IMMessageHandler) callLightweightLLMWithAttemptsCtx(baseCtx context.Con
 			log.Printf("[workflow-v2] callLightweightLLM: attempt %d/%d class=%s failed: %v", attempt, limit, class, err)
 			if attempt < limit {
 				if !sleepLightweightRetry(ctx, llm.LLMErrorBackoff(class, attempt)) {
-					return ""
+					return "", totals
 				}
 				continue
 			}
-			return ""
+			return "", totals
 		}
 		if resp == nil {
 			if attempt < contentRetryLimit {
 				if !sleepLightweightRetry(ctx, 2*time.Second) {
-					return ""
+					return "", totals
 				}
 				continue
 			}
-			return ""
+			return "", totals
 		}
+		totals.add(cfg, resp.Usage)
 		content := strings.TrimSpace(resp.Content)
 		if content == "" && attempt < contentRetryLimit {
 			// Model returned empty content — retry once.
 			if !sleepLightweightRetry(ctx, 2*time.Second) {
-				return ""
+				return "", totals
 			}
 			continue
 		}
-		return content
+		return content, totals
 	}
-	return ""
+	return "", totals
 }
 
 // sleepLightweightRetry waits before a retry and aborts as soon as the caller

@@ -60,6 +60,9 @@ type codingWorkbenchStepStatus struct {
 	BlockedBy   []string `json:"blocked_by,omitempty"`
 	BlockReason string   `json:"block_reason,omitempty"`
 	ChildTaskID string   `json:"child_task_id,omitempty"`
+	// Failures counts real failures of this step across turns. The step-level
+	// circuit breaker pauses the plan when it reaches the limit (doc §14.7).
+	Failures int `json:"failures,omitempty"`
 	// Round is the displayed resume that last wrote this row. Zero matches
 	// the first plan. A later round leaves the old value so a passed or
 	// pending row stays in sticky memory without being published again.
@@ -527,6 +530,9 @@ func (h *IMMessageHandler) setStickyCodingStepStatuses(userID string, steps []co
 	h.updateStickyCodingWorkbenchMemory(userID, func(mem *stickyCodingWorkbenchMemory) {
 		mem.StepStatuses = steps
 		mem.DisplayedStepRound = 0
+		mem.PlanPaused = false
+		mem.PlanPausedStep = 0
+		mem.PlanPausedReason = ""
 		// A freshly seeded list is an approval or a new plan. Keep the
 		// started bit only when this list itself already has a started step.
 		started := false
@@ -587,6 +593,12 @@ func (h *IMMessageHandler) updateStickyCodingStepStatus(userID string, index int
 		for i := range mem.StepStatuses {
 			if mem.StepStatuses[i].Index == index {
 				mem.StepStatuses[i].Status = status
+				switch status {
+				case codingStepFailed, codingStepVerifyFail:
+					mem.StepStatuses[i].Failures++
+				case codingStepPassed:
+					mem.StepStatuses[i].Failures = 0
+				}
 				if note != "" {
 					mem.StepStatuses[i].Summary = note
 				}
@@ -600,11 +612,16 @@ func (h *IMMessageHandler) updateStickyCodingStepStatus(userID string, index int
 			}
 		}
 		if !found {
+			failures := 0
+			if status == codingStepFailed || status == codingStepVerifyFail {
+				failures = 1
+			}
 			mem.StepStatuses = append(mem.StepStatuses, codingWorkbenchStepStatus{
 				Index:       index,
 				Status:      status,
 				Summary:     note,
 				ChildTaskID: childTaskID,
+				Failures:    failures,
 				UpdatedUnix: now,
 				Round:       mem.DisplayedStepRound,
 			})
@@ -639,6 +656,11 @@ func (h *IMMessageHandler) updateStickyCodingStepVerify(userID string, index int
 				mem.StepStatuses[i].VerifyCmd = strings.TrimSpace(cmd)
 				v := ok
 				mem.StepStatuses[i].VerifyOK = &v
+				if ok {
+					mem.StepStatuses[i].Failures = 0
+				} else {
+					mem.StepStatuses[i].Failures++
+				}
 				if note != "" {
 					mem.StepStatuses[i].Summary = note
 				}
@@ -650,12 +672,17 @@ func (h *IMMessageHandler) updateStickyCodingStepVerify(userID string, index int
 		}
 		if !found {
 			v := ok
+			failures := 0
+			if !ok {
+				failures = 1
+			}
 			mem.StepStatuses = append(mem.StepStatuses, codingWorkbenchStepStatus{
 				Index:       index,
 				Status:      status,
 				VerifyCmd:   strings.TrimSpace(cmd),
 				VerifyOK:    &v,
 				Summary:     note,
+				Failures:    failures,
 				UpdatedUnix: now,
 				Round:       mem.DisplayedStepRound,
 			})
@@ -834,6 +861,7 @@ func (h *IMMessageHandler) codingWorkbenchStepsEventPayload(userID string, mem s
 			payload["stop"] = stop
 		}
 	}
+	h.codingReviewPayloadFields(mem, payload)
 	return payload
 }
 

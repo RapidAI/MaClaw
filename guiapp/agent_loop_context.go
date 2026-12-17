@@ -670,7 +670,18 @@ func (c *LoopContext) claimIterationExtensionForOpenTask(toolCalls int, codingSt
 	if !codingStillOpen && strings.TrimSpace(c.codeSessionID) != "" {
 		codingStillOpen = true
 	}
-	if !codingStillOpen && c.iterationExtensions >= sessionRoundContinuationMaxWaves {
+	// An unfinished coding task used to bypass the wave cap so a long job could
+	// keep refilling forever (~300 iterations per wave). Doc §14.7 caps
+	// iteration waves at 2; reaching that pauses the task instead of silently
+	// extending the same loop again.
+	limit := sessionRoundContinuationMaxWaves
+	if codingStillOpen && codingMaxIterationWaves < limit {
+		limit = codingMaxIterationWaves
+	}
+	if c.iterationExtensions >= limit {
+		if codingStillOpen {
+			log.Printf("[agent-loop] coding iteration wave cap reached (%d); pausing task after extension %d", codingMaxIterationWaves, c.iterationExtensions)
+		}
 		return false
 	}
 	c.iterationExtensions++

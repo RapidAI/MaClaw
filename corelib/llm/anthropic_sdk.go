@@ -98,7 +98,7 @@ func anthropicSDKMessageStream(ctx context.Context, cfg corelib.MaclawLLMConfig,
 	defer cancelReq()
 	capture := &openAISDKStreamCapture{limit: 512 * 1024}
 	streamClient := openAISDKClientWithCapture(client, capture)
-	streamClient = httpClientWithStreamBodyDeadline(streamClient, markHeaders)
+	streamClient = httpClientWithStreamBodyDeadline(streamClient, markHeaders, TieredStreamTimeoutsForProvider(cfg.EffectiveTimeoutSec()))
 	anthropicClient := anthropic.NewClient(anthropicSDKOptions(reqCtx, cfg, streamClient)...)
 	stream := anthropicClient.Messages.NewStreaming(reqCtx, anthropic.MessageNewParams{}, anthropicopt.WithRequestBody("application/json", body))
 	defer stream.Close()
@@ -222,18 +222,19 @@ func emitAnthropicSDKDeltas(raw string, onToken TokenCallback, onReasoning Token
 // that loses that claim was already canceled by the route timer. Silence on
 // the body is still cut by SSEIdleTimeout. Non-200 bodies stay on the route
 // deadline because they are not token streams.
-func httpClientWithStreamBodyDeadline(client *http.Client, markHeaders func() bool) *http.Client {
+func httpClientWithStreamBodyDeadline(client *http.Client, markHeaders func() bool, limits TieredStreamTimeouts) *http.Client {
 	if client == nil {
 		client = http.DefaultClient
 	}
 	clone := *client
-	clone.Transport = streamBodyDeadlineTransport{base: client.Transport, markHeaders: markHeaders}
+	clone.Transport = streamBodyDeadlineTransport{base: client.Transport, markHeaders: markHeaders, limits: limits}
 	return &clone
 }
 
 type streamBodyDeadlineTransport struct {
 	base        http.RoundTripper
 	markHeaders func() bool
+	limits      TieredStreamTimeouts
 }
 
 func (t streamBodyDeadlineTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -249,7 +250,7 @@ func (t streamBodyDeadlineTransport) RoundTrip(req *http.Request) (*http.Respons
 		_ = resp.Body.Close()
 		return nil, context.DeadlineExceeded
 	}
-	resp.Body = newIdleTimeoutReader(resp.Body, SSEIdleTimeout)
+	resp.Body = NewTieredStreamTimeoutReader(resp.Body, t.limits)
 	return resp, nil
 }
 

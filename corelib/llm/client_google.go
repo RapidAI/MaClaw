@@ -1047,7 +1047,7 @@ func DoGoogleRequestStreamWithOptions(ctx context.Context, cfg corelib.MaclawLLM
 		return nil, err
 	}
 	setGoogleAPIHeaders(req, cfg)
-	streamClient := httpClientWithStreamBodyDeadline(HTTPClientForRequestContext(ctx, client), markHeaders)
+	streamClient := httpClientWithStreamBodyDeadline(HTTPClientForRequestContext(ctx, client), markHeaders, TieredStreamTimeoutsForProvider(cfg.EffectiveTimeoutSec()))
 	resp, err := streamClient.Do(req)
 	if err != nil {
 		err = normalizeStreamSetupError(headerDeadline, err)

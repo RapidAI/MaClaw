@@ -34,6 +34,9 @@ func ClassifyLLMError(err error) LLMErrorClass {
 	if errors.Is(err, context.Canceled) {
 		return LLMErrorCancelled
 	}
+	if class, ok := TieredTimeoutClass(err); ok {
+		return class
+	}
 	// An idle-reader abort wraps the read error, which can itself be
 	// context.DeadlineExceeded. The typed idle marker wins so a stalled
 	// stream is not relabelled as a generic timeout.
@@ -77,6 +80,9 @@ func ClassifyLLMErrorText(text string) LLMErrorClass {
 	if strings.Contains(lower, "sse idle timeout") || strings.Contains(lower, "stream idle") ||
 		strings.Contains(lower, "idle timeout") {
 		return LLMErrorStreamIdle
+	}
+	if IsTieredTimeoutText(lower) {
+		return LLMErrorStreamTimeout
 	}
 	if strings.Contains(lower, "http 401") || strings.Contains(lower, "status code 401") || strings.Contains(lower, "unauthorized") ||
 		strings.Contains(lower, "invalid api key") || strings.Contains(lower, "invalid_api_key") ||

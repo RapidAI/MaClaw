@@ -112,6 +112,84 @@ func (h *IMMessageHandler) recordCodingReviewDisposition(userID, taskID, trigger
 	return updated
 }
 
+// codingLedgerEntryHasIssue reports whether the entry carries the issue id.
+func codingLedgerEntryHasIssue(entry codingagent.ReviewLedgerEntry, issueID string) bool {
+	issueID = strings.TrimSpace(issueID)
+	if issueID == "" {
+		return false
+	}
+	for _, issue := range entry.Issues {
+		if strings.TrimSpace(issue.ID) == issueID {
+			return true
+		}
+	}
+	return false
+}
+
+// recordCodingReviewDispositionForIssue resolves the ledger entry that owns the
+// issue id (newest first, optional task/trigger filter) and records the parent
+// turn's answer there. It is the deterministic entry point used by the
+// one-shot disposition block parser; invalid answers (unknown issue, reject
+// without a reason) leave the ledger unchanged and report false.
+func (h *IMMessageHandler) recordCodingReviewDispositionForIssue(userID, taskID, trigger string, disposition codingagent.ReviewDisposition, turn int) bool {
+	if h == nil || strings.TrimSpace(userID) == "" {
+		return false
+	}
+	issueID := strings.TrimSpace(disposition.IssueID)
+	if issueID == "" {
+		return false
+	}
+	taskID = strings.TrimSpace(taskID)
+	trigger = strings.TrimSpace(trigger)
+	if turn > 0 {
+		disposition.ByTurn = turn
+	}
+	updated := false
+	var applied codingagent.ReviewDisposition
+	var matchedTaskID, matchedTrigger string
+	h.updateStickyCodingWorkbenchMemoryOpts(userID, true, func(m *stickyCodingWorkbenchMemory) {
+		entries := decodeCodingReviewLedger(m.ReviewLedgerJSON)
+		for i := len(entries) - 1; i >= 0; i-- {
+			e := entries[i].Normalize()
+			if taskID != "" && e.TaskID != taskID {
+				continue
+			}
+			if trigger != "" && e.Trigger != trigger {
+				continue
+			}
+			if len(e.Issues) > 0 && !codingLedgerEntryHasIssue(e, issueID) {
+				continue
+			}
+			merged, ok := codingagent.MergeReviewDisposition(entries[i], disposition)
+			if !ok {
+				break
+			}
+			entries[i] = merged
+			if raw, err := json.Marshal(entries); err == nil {
+				m.ReviewLedgerJSON = string(raw)
+				updated = true
+				matchedTaskID = merged.TaskID
+				matchedTrigger = merged.Trigger
+				for _, d := range merged.Disposition {
+					if d.IssueID == issueID {
+						applied = d
+						break
+					}
+				}
+			}
+			break
+		}
+	})
+	if updated {
+		if matchedTaskID == "" {
+			matchedTaskID = "-"
+		}
+		log.Printf("[coding-review] disposition task=%s trigger=%s issue=%s action=%s by_turn=%d source=parent_turn",
+			matchedTaskID, matchedTrigger, applied.IssueID, applied.Action, applied.ByTurn)
+	}
+	return updated
+}
+
 // appendCodingReviewLedger normalizes one entry, enforces the same-model
 // invariant, appends it to the session ledger and logs the [coding-review]
 // line. It never fails and never changes task state.
@@ -129,6 +207,9 @@ func (h *IMMessageHandler) appendCodingReviewLedger(userID string, entry codinga
 			}
 			if raw, err := json.Marshal(entries); err == nil {
 				m.ReviewLedgerJSON = string(raw)
+			}
+			if len(entry.Issues) > 0 && len(codingagent.UnresolvedReviewIssues(entry)) > 0 {
+				m.ReviewPromptPending = true
 			}
 		})
 	}

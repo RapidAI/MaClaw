@@ -136,6 +136,7 @@ import { AdoptBaseCodingWorkbenchConflict, AdoptCodingWorkbenchConflict, ApplyCo
 import { formatGoalSessionPlan, suggestSessionPlanFromMessages } from "./codingSessionPlanUtils";
 import { CodingAgentPlanChecklist, codingPlanDoneCount } from "./CodingAgentPlanChecklist";
 import { CodingSubAgentsChip } from "./CodingSubAgentsChip";
+import CodingReviewCards, { codingReviewSnapshotFrom, type CodingReviewCard, type CodingReviewSummaryView } from "./CodingReviewCards";
 import { openSubagentPreviewTab } from "./subagentPreviewNav";
 import { SubagentPreviewNavBridge } from "./SubagentPreviewNavBridge";
 import { notifyCodingWorkbenchSteps } from "./codingWorkbenchStepsBus";
@@ -373,6 +374,13 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const [codingStepStatuses, setCodingStepStatuses] = useState<Array<{ index: number; title?: string; status: string; summary?: string; verify_cmd?: string; verify_ok?: boolean; blocked_by?: string[]; block_reason?: string; child_task_id?: string }>>([]);
     const [codingExecutionStatus, setCodingExecutionStatus] = useState("");
     const [codingSessionCost, setCodingSessionCost] = useState("");
+    const [codingReviewCards, setCodingReviewCards] = useState<CodingReviewCard[]>([]);
+    const [codingReviewSummary, setCodingReviewSummary] = useState<CodingReviewSummaryView | null>(null);
+    const applyCodingReviewSnapshot = (source: any) => {
+        const snap = codingReviewSnapshotFrom(source);
+        setCodingReviewCards(snap.cards);
+        setCodingReviewSummary(snap.summary);
+    };
     const [codingContextUsedTokens, setCodingContextUsedTokens] = useState(0);
     const [codingContextMaxTokens, setCodingContextMaxTokens] = useState(0);
     const { usageBySession: contextUsageBySession, resetSession: resetContextWindowUsage } = useContextWindowUsage();
@@ -1116,6 +1124,8 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             setCodingStepStatuses([]);
             setCodingExecutionStatus("");
             setCodingSessionCost("");
+            setCodingReviewCards([]);
+            setCodingReviewSummary(null);
             setCodingContextUsedTokens(0);
             setCodingContextMaxTokens(0);
             setCodingWorktreeMode("auto");
@@ -1206,6 +1216,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 setCodingContextUsedTokens(Number(st.context_used_tokens) || 0);
                 setCodingContextMaxTokens(Number(st.context_max_tokens) || 0);
             }
+            applyCodingReviewSnapshot(st);
             {
                 const wm = String(st.worktree_mode || "auto").toLowerCase();
                 setCodingWorktreeMode(wm === "always" || wm === "off" ? wm : "auto");
@@ -1505,6 +1516,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 setCodingExecutionStatus(codingSharedExecutionStatus(payload));
                 codingWorkbenchStepsGenRef.current += 1;
                 applyPendingApproval(payload);
+                applyCodingReviewSnapshot(payload);
                 if (Object.prototype.hasOwnProperty.call(payload, "plan_dialogue") || Object.prototype.hasOwnProperty.call(payload, "planDialogue")) {
                     setCodingPlanDialogue(!!(payload.plan_dialogue ?? payload.planDialogue));
                 }
@@ -1595,6 +1607,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                     setCodingContextUsedTokens(Number(st.context_used_tokens) || 0);
                     setCodingContextMaxTokens(Number(st.context_max_tokens) || 0);
                 }
+                applyCodingReviewSnapshot(st);
                 {
                     const model = String(st.route_model || "").trim();
                     const src = String(st.route_source || "").trim();
@@ -2353,6 +2366,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             const incomingSteps = codingWorkbenchStepsFromPayload(st.step_statuses);
             const liveSteps = stepsGen === codingWorkbenchStepsGenRef.current && rememberCodingSteps(incomingSteps, st.steps_revision);
             setCodingSessionPlan(String(st.session_plan || "").trim());
+            applyCodingReviewSnapshot(st);
             if (liveSteps) {
                 setCodingExecutionPlan(String(st.execution_plan || "").trim());
                 setCodingRequirementRestatement(String(st.requirement_restatement || "").trim());
@@ -8052,6 +8066,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                                                 })}
                                             </div>
                                         )}
+                                        <CodingReviewCards lang={lang} cards={codingReviewCards} summary={codingReviewSummary} muted={codingBannerChrome.muted} />
                                         {(codingSessionCost || codingRouteInfo || codingConflictCount > 0 || codingCheckpointLabel || codingBackgroundVerify) ? (
                                             <div data-testid="coding-session-cost" style={{ marginTop: 4, fontSize: 11, color: codingBannerChrome.muted, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
                                                 {codingSessionCost ? (

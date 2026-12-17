@@ -19,6 +19,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/codingagent"
 	"github.com/RapidAI/CodeClaw/corelib/codingruntime"
 	"github.com/RapidAI/CodeClaw/corelib/memory"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
@@ -3190,6 +3191,12 @@ type CodingWorkbenchStatus struct {
 	LastTurnInputTokens  int     `json:"last_turn_input_tokens,omitempty"`
 	LastTurnOutputTokens int     `json:"last_turn_output_tokens,omitempty"`
 	LastTurnEstCostRMB   float64 `json:"last_turn_est_cost_rmb,omitempty"`
+	// ReviewEntries are the latest review-ledger cards for the UI (§14.6);
+	// unresolved issues carry unresolved=true and render as 未处理.
+	ReviewEntries []codingReviewCardView `json:"review_entries,omitempty"`
+	// ReviewSummary is the ledger-derived metrics incl. provider token/cost
+	// totals split by reviewer role (§14.8).
+	ReviewSummary *codingagent.ReviewLedgerSummary `json:"review_summary,omitempty"`
 	// ContextUsedTokens is the live context-window fill: the last request's
 	// input size. 0 means no prompt has been recorded; the session input
 	// total is a lifetime sum and is not a fill level.
@@ -3324,6 +3331,11 @@ func (a *App) codingWorkbenchStatusFromHandler(projectPath string, handler *IMMe
 	st.LastTurnInputTokens = mem.LastTurnInputTokens
 	st.LastTurnOutputTokens = mem.LastTurnOutputTokens
 	st.LastTurnEstCostRMB = mem.LastTurnEstCostRMB
+	if entries := decodeCodingReviewLedger(mem.ReviewLedgerJSON); len(entries) > 0 {
+		st.ReviewEntries = buildCodingReviewCards(entries, 5)
+		summary := codingagent.SummarizeReviewLedger(entries)
+		st.ReviewSummary = &summary
+	}
 	// Context usage is one request's prompt size. The session input total is a
 	// lifetime sum and must not stand in: after a restore with no live prompt
 	// it paints "used" far above the window (BR-20261122-4FFF37BF12F7).

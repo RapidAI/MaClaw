@@ -140,6 +140,7 @@ func (j *codingFinalReviewJob) run() {
 	}
 	started := time.Now()
 	raw := ""
+	var usage codingLLMUsageTotals
 	if strings.TrimSpace(j.cfg.URL) != "" && model != "" && j.materials != "" {
 		ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{
 			Caller:  "coding-final-review",
@@ -147,9 +148,10 @@ func (j *codingFinalReviewJob) run() {
 			Role:    codingModelRoleReview,
 			Layer:   j.layer,
 		})
-		raw = j.handler.callLightweightLLMOnceWithContext(ctx, j.cfg, codingFinalReviewSystemPrompt, j.materials, j.timeoutSec)
+		raw, usage = j.handler.callLightweightLLMOnceWithContextUsage(ctx, j.cfg, codingFinalReviewSystemPrompt, j.materials, j.timeoutSec)
 	}
-	j.handler.appendCodingReviewLedger(j.userID, applyCodingFinalReviewRaw(j.entry, raw, time.Since(started)))
+	finalEntry := usage.applyToLedger(applyCodingFinalReviewRaw(j.entry, raw, time.Since(started)))
+	j.handler.appendCodingReviewLedger(j.userID, finalEntry)
 }
 
 func applyCodingFinalReviewRaw(entry codingagent.ReviewLedgerEntry, raw string, elapsed time.Duration) codingagent.ReviewLedgerEntry {

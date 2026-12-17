@@ -883,9 +883,14 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 - 跨槽兜底：编码槽在实现步骤遇到瞬时 provider 错误且本次尝试无工具/命令/文件副作用时，若两槽物化结果不同则改用 review 槽配置重试 1 次，日志记录 `[coding-role] ... fallback_from=coding fallback_to=review result=retry/ok/failed`，并在结果摘要标记 fallback；同款或已产生副作用的失败保持 `interrupted`/`failed` 不自动重放。
 - 账本处置 API：`corelib/codingagent` 新增 `MergeReviewDisposition`（采纳/修复/拒绝+理由，拒绝必须带理由；`defer` 与未知动作仍未处理）与 `UnresolvedReviewIssues`，账本指标新增 `unresolved_issues`；`guiapp.recordCodingReviewDisposition` 可更新指定任务/触发的最新账本条目并打 `[coding-review] disposition` 日志。
 
+- 迭代 wave ≤2 硬上限：`codingMaxIterationWaves=2` 覆盖本地/远程编码子代理回调与共享 `LoopContext.claimIterationExtensionForOpenTask` 的 coding 豁免（chat 续轮仍为 50）；第 3 次 refill 被拒并打印 `[agent-loop] coding iteration wave cap reached (2)`，任务按既有 interrupted/failed 语义收尾。
+- 步级熔断：`guiapp/coding_step_circuit.go` 在每轮 runResults 后统一评估，同一步 failed/verify_failed 累计 2 次（`plan_resume` 显式继续后 3 次）置 sticky `PlanPaused` 并在最终报告追加一次性通知（en/zh/zh-TW），passed 清零、显式继续只清暂停标记不清失败计数；日志 `[coding-circuit] ... action=pause_plan`。熔断不阻塞交付、不改任务结果语义。
+- 账本 provider usage 与按角色成本：`ReviewLedgerEntry` 新增 `input_tokens/output_tokens/cached_input_tokens/cost_rmb`（provider 上报值，缺失为 0 不估算；成本按默认费率卡折算）；`SummarizeReviewLedger` 新增总量与 `ByRole`（coding/review）分列；最终复核、需求覆盖核对、计划自审、顾问四类调用经 `callLightweightLLMOnceWithContextUsage`/`codingLLMUsageTotals` 采集 usage 并入账。
+- 父回合逐条 disposition 回灌：账本追加未处置 issue 时置一次性 `ReviewPromptPending`；下一父回合（本地 prevOutputs 通道与远程步骤提示）以 `## Runtime child-result review` 头注入有界处置提示（≤3 条目/≤6 issue/1800 runes），父回合在 ```maclaw-review-disposition 围栏内逐条回复 JSON，宿主确定性解析入账（reject 必须带理由，未知 issue/散文/未闭合围栏一律不入账），机器块从展示文本剥离；日志 `[coding-review] prompt injected` / `disposition ... source=parent_turn`。
+- 复核卡片与按角色成本 UI：`GetCodingWorkbenchStatus` 与 `coding-workbench-steps` 事件新增 `review_entries`（触发原因、复核模型、同款自审徽标、耗时、verdict、逐条 issue 及未处理/处置标记、token/成本）与 `review_summary`（含 ByRole）；前端 `CodingReviewCards` 在编码工作台状态栏渲染复核卡片与「按角色」用量行。
+- 分级超时：`corelib/llm` 新增 `TieredStreamTimeouts`（首字 60s / 流空闲 60s / 总 300s 软、600s 硬，provider `EffectiveTimeoutSec` 可收紧硬上限）与 `tieredTimeoutReader`，接入 OpenAI SDK、Responses SSE、Anthropic SDK 与 Google 流；超时错误携带 `llm_timeout` 标记，`ClassifyLLMError` 将 idle 档归 `stream_idle`、首字/总档归 `stream_timeout`（重试上限沿用既有分类）；guiapp Responses SSE/WS 路径另加 600s 总超时硬上限。corelib 主循环流的空闲档由 4 分钟收紧到 60s（`SSEIdleTimeout` 变量仍可被测试/应急收缩）。
+
 尚未落地（明确留待下一步）：
 
-- 首字 60s/流空闲 60s/总超时 300s 软 600s 硬的分级超时（现有全局 SSE 空闲为 4 分钟，涉及推理模型首字长暂停与全链路回归评估，未贸然收紧）。
-- 步级熔断（累计 2 次、`plan_resume` 3 次暂停并通知）与迭代 wave ≤2 硬上限（现有失败任务不自动重放，`sessionRoundContinuationMaxWaves` 仍为 50 且 unfinished coding 不截断，改动需同时调整既有续轮契约与测试）。
-- 父回合逐条 disposition 的提示词/界面交互（目前只有账本 API 与未处理计数，未接入父回合回灌与 UI 展示）；复核卡片与按角色 token/成本 UI（账本仍未携带 provider usage，成本列待补）。
 - 审查侧失败隔离之外的编排器行为调整仍沿用现有 transient/interrupted 路径。
+- guiapp 主聊天流（OpenAI/Anthropic 非 Responses 路径）仍沿用 4 分钟空闲看门狗；收紧到 60s 首字/60s 空闲需要全链路回归评估（历史 90s 误报事故），故仅先落地总超时硬上限。

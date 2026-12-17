@@ -121,7 +121,13 @@ type ReviewLedgerEntry struct {
 	Disposition     []ReviewDisposition `json:"disposition,omitempty"`
 	FallbackFrom    string              `json:"fallback_from,omitempty"`
 	FallbackTo      string              `json:"fallback_to,omitempty"`
-	AtUnix          int64               `json:"at_unix,omitempty"`
+	// Provider-reported usage for this review call. Missing values stay zero;
+	// the host never estimates a provider leg that was not reported.
+	InputTokens       int     `json:"input_tokens,omitempty"`
+	OutputTokens      int     `json:"output_tokens,omitempty"`
+	CachedInputTokens int     `json:"cached_input_tokens,omitempty"`
+	CostRMB           float64 `json:"cost_rmb,omitempty"`
+	AtUnix            int64   `json:"at_unix,omitempty"`
 }
 
 // Normalize enforces the review invariants and fills stable defaults:
@@ -140,6 +146,18 @@ func (e ReviewLedgerEntry) Normalize() ReviewLedgerEntry {
 		e.ReviewerRole = "review"
 	}
 	e.ReviewerModel = strings.TrimSpace(e.ReviewerModel)
+	if e.InputTokens < 0 {
+		e.InputTokens = 0
+	}
+	if e.OutputTokens < 0 {
+		e.OutputTokens = 0
+	}
+	if e.CachedInputTokens < 0 {
+		e.CachedInputTokens = 0
+	}
+	if e.CostRMB < 0 {
+		e.CostRMB = 0
+	}
 	e.Verdict = ReviewVerdict(strings.ToLower(strings.TrimSpace(string(e.Verdict))))
 	switch e.Verdict {
 	case ReviewVerdictPass, ReviewVerdictSelfCheck, ReviewVerdictIssues,

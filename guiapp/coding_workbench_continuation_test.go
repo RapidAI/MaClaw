@@ -230,9 +230,13 @@ func TestCodingLoopRefillsIterationsInTheSameConversation(t *testing.T) {
 	if got := root.ExtendIterationBudget(80, 12); got != codingSubAgentPerTaskMaxIterations {
 		t.Fatalf("refill = %d, want another %d iterations of the same task", got, codingSubAgentPerTaskMaxIterations)
 	}
-	root.iterationExtensions = sessionRoundContinuationMaxWaves
+	root.iterationExtensions = codingMaxIterationWaves - 1
 	if got := root.ExtendIterationBudget(80, 12); got != codingSubAgentPerTaskMaxIterations {
-		t.Fatalf("unfinished coding task stopped after %d waves: refill = %d", sessionRoundContinuationMaxWaves, got)
+		t.Fatalf("last allowed coding wave was refused: refill = %d", got)
+	}
+	root.iterationExtensions = codingMaxIterationWaves
+	if got := root.ExtendIterationBudget(80, 12); got != 0 {
+		t.Fatalf("coding wave cap did not pause the task: refill = %d", got)
 	}
 
 	parent := NewLoopContext("coding-parent", 80, nil)
@@ -262,9 +266,13 @@ func TestCodingLoopRefillsIterationsInTheSameConversation(t *testing.T) {
 	if got := remote.ExtendIterationBudget(300, 20); got != config.MaxAgentIterationsCap {
 		t.Fatalf("remote refill = %d, want the root budget", got)
 	}
-	remote.iterationExtensions = sessionRoundContinuationMaxWaves
+	remote.iterationExtensions = codingMaxIterationWaves - 1
 	if got := remote.ExtendIterationBudget(300, 20); got != config.MaxAgentIterationsCap {
-		t.Fatalf("unfinished remote coding task stopped after %d waves: refill = %d", sessionRoundContinuationMaxWaves, got)
+		t.Fatalf("last allowed remote coding wave was refused: refill = %d", got)
+	}
+	remote.iterationExtensions = codingMaxIterationWaves
+	if got := remote.ExtendIterationBudget(300, 20); got != 0 {
+		t.Fatalf("remote coding wave cap did not pause the task: refill = %d", got)
 	}
 	remote.agent.nestDepth = 1
 	if got := remote.ExtendIterationBudget(300, 20); got != 0 {

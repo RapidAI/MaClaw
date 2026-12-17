@@ -1974,10 +1974,16 @@ func (c *codingSubAgentCallbacks) GetMaxIterations() int {
 	return codingSubAgentPerTaskMaxIterations
 }
 
+// codingMaxIterationWaves bounds how many extra iteration waves one coding
+// task may claim (doc §14.7: iteration waves are capped at 2). Reaching the
+// cap pauses the task instead of refilling it forever; the caller's normal
+// handoff/continuation path reports the pause to the user.
+const codingMaxIterationWaves = 2
+
 // ExtendIterationBudget gives this same coding conversation another wave of
 // iterations. The task stays in this loop until it finishes. Nested workers
 // keep their small budget. A cancelled turn and a turn that never called a
-// tool stop.
+// tool stop. After codingMaxIterationWaves refills the task pauses.
 func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 	if c == nil || c.subagent == nil || toolCalls <= 0 {
 		return 0
@@ -1989,6 +1995,10 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 		return 0
 	}
 	if c.repoMaintIterationCapped() {
+		return 0
+	}
+	if c.iterationExtensions >= codingMaxIterationWaves {
+		log.Printf("[coding-subagent] iteration wave cap reached (%d); pausing task after %d iterations", codingMaxIterationWaves, used)
 		return 0
 	}
 	extra := c.GetMaxIterations()
@@ -12669,10 +12679,10 @@ func codingPrevOutputsForBullets(prevOutputs []string) []string {
 	if len(codingCompletedStepBodies(prevOutputs)) > 0 {
 		prefixes = append(prefixes, codingCompletedStepResultPrefix)
 	}
-	return codingDropLabeledPrevOutputs(prevOutputs, prefixes...)
+	return codingDropReviewContextEntries(codingDropLabeledPrevOutputs(prevOutputs, prefixes...))
 }
 
-// codingPrevOutputsForOperationalBullets keeps a short tail of the prior
+// codingPrevOutputIsReviewContext reports whether the entry is the bounded keeps a short tail of the prior
 // result so the turn can locate an existing binary. The multi-step carry
 // puts the latest step at the end, which is where the product path sits.
 // codingBulletItemText hard-cuts that tail: a recovery marker would send
@@ -12694,7 +12704,75 @@ func codingPrevOutputsForOperationalBullets(prevOutputs []string) []string {
 	if len(codingCompletedStepBodies(prevOutputs)) > 0 {
 		prefixes = append(prefixes, codingCompletedStepResultPrefix)
 	}
-	return codingDropLabeledPrevOutputs(prevOutputs, prefixes...)
+	return codingDropReviewContextEntries(codingDropLabeledPrevOutputs(prevOutputs, prefixes...))
+}
+
+// codingPrevOutputIsReviewContext reports whether the entry is the bounded
+// review-round context. It is written whole (bounded) after the clipped bullet
+// list, never as a 160-rune bullet.
+func codingPrevOutputIsReviewContext(item string) bool {
+	trimmed := strings.TrimSpace(item)
+	if trimmed == "" {
+		return false
+	}
+	first := trimmed
+	if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
+		first = trimmed[:idx]
+	}
+	return strings.TrimSpace(first) == codingChildReviewContextHeader
+}
+
+const codingReviewContextChannelMaxRunes = 2400
+
+// codingDropReviewContextEntries removes review-round context entries from the
+// bullet list; appendCodingReviewContext writes them whole instead.
+func codingDropReviewContextEntries(prevOutputs []string) []string {
+	if len(prevOutputs) == 0 {
+		return prevOutputs
+	}
+	out := make([]string, 0, len(prevOutputs))
+	for _, item := range prevOutputs {
+		if codingPrevOutputIsReviewContext(item) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// codingReviewContextChannelBody joins every review-round context entry in
+// order and bounds the result. The header line is kept.
+func codingReviewContextChannelBody(prevOutputs []string) string {
+	var parts []string
+	for _, item := range prevOutputs {
+		if codingPrevOutputIsReviewContext(item) {
+			parts = append(parts, strings.TrimSpace(item))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	body := strings.Join(parts, "\n\n")
+	runes := []rune(body)
+	if len(runes) > codingReviewContextChannelMaxRunes {
+		body = string(runes[:codingReviewContextChannelMaxRunes])
+	}
+	return body
+}
+
+// appendCodingReviewContext writes the bounded review-round context whole so
+// a 160-rune bullet clip cannot cut issue facts or the reply format.
+func appendCodingReviewContext(b *strings.Builder, prevOutputs []string) {
+	if b == nil {
+		return
+	}
+	body := codingReviewContextChannelBody(prevOutputs)
+	if body == "" {
+		return
+	}
+	b.WriteString("\n\n")
+	b.WriteString(body)
+	b.WriteString("\n")
 }
 
 // codingPrevOutputsForExecutorStep drops the sticky multi-step recipe before
@@ -12884,6 +12962,7 @@ func appendCodingPriorDeliverable(message string, prevOutputs []string) string {
 	appendCodingRequestUnderstanding(&b, prevOutputs)
 	appendCodingHostAccountingNote(&b, prevOutputs)
 	appendCodingCompletedStepResults(&b, prevOutputs)
+	appendCodingReviewContext(&b, prevOutputs)
 	body := codingPreviousTurnResultBody(prevOutputs)
 	if body == "" && len(codingCompletedStepBodies(prevOutputs)) == 0 {
 		return b.String()
@@ -18681,6 +18760,7 @@ func (c *codingSubAgentCallbacks) buildTaskUserMessage() string {
 		appendCodingRequestUnderstanding(&out, c.prevOutputs)
 		appendCodingCompletedStepResults(&out, c.prevOutputs)
 		appendCodingHostAccountingNote(&out, c.prevOutputs)
+		appendCodingReviewContext(&out, c.prevOutputs)
 		return out.String()
 	}
 	b.WriteString(fmt.Sprintf("请执行以下编码任务：\n\n## T%d: %s\n\n", taskDisplayNumber(c.task), compactSubAgentTaskTitle(c.task.Title)))

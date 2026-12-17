@@ -326,9 +326,9 @@ func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingT
 	// the marker must not claim otherwise.
 	started := time.Now()
 	c.codingAdvisorRecordModel(cfg.Model)
-	advice, err := c.callCodingAdvisor(cfg, payload)
+	advice, usage, err := c.callCodingAdvisor(cfg, payload)
 	if err != nil {
-		c.recordCodingAdvisorLedger(cfg, sameModel, started, payload, err)
+		c.recordCodingAdvisorLedger(cfg, sameModel, started, payload, err, usage)
 		c.codingAdvisorForgetModel()
 		log.Printf("[coding-advisor] consult failed owner=%q: %v", c.codingAdvisorOwnerID(), err)
 		return codingAdvisorNotReviewedResult(
@@ -340,7 +340,7 @@ func (c *codingSubAgentCallbacks) executeConsultAdvisor(argsJSON string) codingT
 	// "follow up on earlier advice" section must quote the advice the model
 	// was given, and the retained copy stays bounded by the advice budget
 	// instead of keeping the raw answer for the whole task.
-	c.recordCodingAdvisorLedger(cfg, sameModel, started, payload, nil)
+	c.recordCodingAdvisorLedger(cfg, sameModel, started, payload, nil, usage)
 	text := codingagent.TruncateAdvisorAdvice(codingAdvisorAdviceText(advice))
 	c.codingAdvisorRecordAdvice(text)
 	if sameModel {
@@ -389,12 +389,12 @@ func codingAdvisorLedgerEntry(c *codingSubAgentCallbacks, cfg corelib.MaclawLLMC
 
 // recordCodingAdvisorLedger appends one advisor consultation to the host's
 // unified review ledger. It never changes the turn outcome.
-func (c *codingSubAgentCallbacks) recordCodingAdvisorLedger(cfg corelib.MaclawLLMConfig, sameModel bool, started time.Time, payload string, callErr error) {
+func (c *codingSubAgentCallbacks) recordCodingAdvisorLedger(cfg corelib.MaclawLLMConfig, sameModel bool, started time.Time, payload string, callErr error, usage codingLLMUsageTotals) {
 	if c == nil || c.subagent == nil || c.subagent.handler == nil {
 		return
 	}
 	entry := codingAdvisorLedgerEntry(c, cfg, sameModel, started, payload, callErr)
-	c.subagent.handler.appendCodingReviewLedger(c.codingAdvisorOwnerID(), entry)
+	c.subagent.handler.appendCodingReviewLedger(c.codingAdvisorOwnerID(), usage.applyToLedger(entry))
 }
 
 // codingAdvisorAdviceText strips the child-result review header from the
@@ -508,7 +508,8 @@ func (c *codingSubAgentCallbacks) codingAdvisorRequestTrace() llm.RequestTrace {
 // turn context, so a user cancellation aborts the advisor instead of leaving
 // it running behind the user's back; AwaitResponse makes that cancellation
 // end the read rather than detach it.
-func (c *codingSubAgentCallbacks) callCodingAdvisor(cfg corelib.MaclawLLMConfig, payload string) (string, error) {
+func (c *codingSubAgentCallbacks) callCodingAdvisor(cfg corelib.MaclawLLMConfig, payload string) (string, codingLLMUsageTotals, error) {
+	var usage codingLLMUsageTotals
 	parent, cancelParent := c.toolContext()
 	defer cancelParent()
 	ctx, cancel := context.WithTimeout(parent, codingAdvisorTimeout)
@@ -524,21 +525,22 @@ func (c *codingSubAgentCallbacks) callCodingAdvisor(cfg corelib.MaclawLLMConfig,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", fmt.Errorf("顾问模型在 %s 内没有返回", codingAdvisorTimeout)
+			return "", usage, fmt.Errorf("顾问模型在 %s 内没有返回", codingAdvisorTimeout)
 		}
-		return "", fmt.Errorf("顾问模型调用失败：%v", err)
+		return "", usage, fmt.Errorf("顾问模型调用失败：%v", err)
 	}
 	if resp == nil {
-		return "", errors.New("顾问模型没有返回内容")
+		return "", usage, errors.New("顾问模型没有返回内容")
 	}
+	usage.add(cfg, resp.Usage)
 	advice := strings.TrimSpace(resp.Content)
 	if advice == "" {
 		advice = strings.TrimSpace(resp.RawContent)
 	}
 	if advice == "" {
-		return "", errors.New("顾问模型返回了空内容")
+		return "", usage, errors.New("顾问模型返回了空内容")
 	}
-	return advice, nil
+	return advice, usage, nil
 }
 
 func (c *codingSubAgentCallbacks) codingAdvisorHTTPClient() *http.Client {

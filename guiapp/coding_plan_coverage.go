@@ -56,19 +56,20 @@ func codingPlanCoverageCheckEnabled(h *IMMessageHandler) bool {
 // tests supply a deterministic coverage answer without a live coding provider.
 var codingPlanCoverageModelCall func(h *IMMessageHandler, userID, goal, planMarkdown string) (string, corelib.MaclawLLMConfig)
 
-func (h *IMMessageHandler) callCodingPlanCoverageModel(userID, goal, planMarkdown string) (string, corelib.MaclawLLMConfig) {
+func (h *IMMessageHandler) callCodingPlanCoverageModel(userID, goal, planMarkdown string) (string, corelib.MaclawLLMConfig, codingLLMUsageTotals) {
 	if codingPlanCoverageModelCall != nil {
-		return codingPlanCoverageModelCall(h, userID, goal, planMarkdown)
+		raw, cfg := codingPlanCoverageModelCall(h, userID, goal, planMarkdown)
+		return raw, cfg, codingLLMUsageTotals{}
 	}
 	if h == nil {
-		return "", corelib.MaclawLLMConfig{}
+		return "", corelib.MaclawLLMConfig{}, codingLLMUsageTotals{}
 	}
 	cfg := h.resolveCodingSessionRole(userID, codingModelRoleCoding, false)
 	model := strings.TrimSpace(cfg.Model)
 	sameModel := !h.codingRolesDistinct(userID)
 	if strings.TrimSpace(cfg.URL) == "" || model == "" {
 		log.Printf("[coding-role] task=- kind=plan_coverage role=coding layer= model= same_model=%t caller=%q result=unavailable", sameModel, "coding-plan-coverage")
-		return "", cfg
+		return "", cfg, codingLLMUsageTotals{}
 	}
 	layer := h.codingRoleLayer(userID, codingModelRoleCoding)
 	log.Printf("[coding-role] task=- kind=plan_coverage role=coding layer=%s model=%s same_model=%t caller=%q result=ok", layer, model, sameModel, "coding-plan-coverage")
@@ -79,7 +80,8 @@ func (h *IMMessageHandler) callCodingPlanCoverageModel(userID, goal, planMarkdow
 		Layer:   layer,
 	})
 	payload := codingPlanCoveragePayload(goal, planMarkdown)
-	return h.callLightweightLLMWithAttemptsCtx(ctx, cfg, codingPlanCoverageSystemPrompt, payload, 20, 3), cfg
+	raw, usage := h.callLightweightLLMWithAttemptsCtxUsage(ctx, cfg, codingPlanCoverageSystemPrompt, payload, 20, 3)
+	return raw, cfg, usage
 }
 
 // codingPlanCoverageRewrite is a test hook (nil in production) for the one
@@ -312,7 +314,7 @@ func (h *IMMessageHandler) applyCodingPlanCoverageCheck(userID, goal, projectPat
 	}
 	started := time.Now()
 	planMarkdown := formatCodingWorkbenchPlanMarkdown(goal, tasks)
-	raw, cfg := h.callCodingPlanCoverageModel(userID, goal, planMarkdown)
+	raw, cfg, planUsage := h.callCodingPlanCoverageModel(userID, goal, planMarkdown)
 	elapsed := time.Since(started).Milliseconds()
 	model := strings.TrimSpace(cfg.Model)
 	sameModel := !h.codingRolesDistinct(userID)
@@ -325,6 +327,7 @@ func (h *IMMessageHandler) applyCodingPlanCoverageCheck(userID, goal, projectPat
 		DurationMS:      elapsed,
 		MaterialsDigest: codingagent.ReviewMaterialsDigest(goal, planMarkdown),
 	}
+	entry = planUsage.applyToLedger(entry)
 	res, parsed := parseCodingPlanCoverage(raw)
 	if strings.TrimSpace(raw) == "" || model == "" || !parsed {
 		entry.Verdict = codingagent.ReviewVerdictUnreviewed

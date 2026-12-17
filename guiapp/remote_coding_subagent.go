@@ -2785,6 +2785,10 @@ func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 	if c.agent.loopCtx != nil && c.agent.loopCtx.IsCancelled() {
 		return 0
 	}
+	if c.iterationExtensions >= codingMaxIterationWaves {
+		log.Printf("[remote-coding] iteration wave cap reached (%d); pausing task after %d iterations", codingMaxIterationWaves, used)
+		return 0
+	}
 	extra := c.GetMaxIterations()
 	if extra <= 0 {
 		return 0

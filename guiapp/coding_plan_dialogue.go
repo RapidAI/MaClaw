@@ -534,6 +534,7 @@ func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPat
 	outcome.Model = strings.TrimSpace(cfg.Model)
 	outcome.SameModel = !h.codingRolesDistinct(userID)
 	started := time.Now()
+	var reviewUsage codingLLMUsageTotals
 	rounds := 0
 	issues := 0
 	var issueItems []codingagent.ReviewIssue
@@ -544,7 +545,8 @@ func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPat
 			return "", false
 		}
 		rounds++
-		raw := h.callCodingPlanSelfReview(userID, goal, projectPath, current)
+		raw, used := h.callCodingPlanSelfReview(userID, goal, projectPath, current)
+		reviewUsage.merge(used)
 		if okReview, roundIssues, parsed := parseCodingPlanSelfReview(raw); parsed {
 			lastParsed = true
 			lastClean = okReview && len(roundIssues) == 0
@@ -581,7 +583,7 @@ func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPat
 		log.Printf("[coding-plan] self-review rounds=%d steps=%d passed=%t verdict=%s same_model=%t",
 			rounds, len(reviewed), passed, outcome.Verdict, outcome.SameModel)
 	}
-	h.appendCodingReviewLedger(userID, codingagent.ReviewLedgerEntry{
+	entry := codingagent.ReviewLedgerEntry{
 		TaskID:          "coding-plan",
 		Trigger:         codingagent.ReviewTriggerPlanSelfReview,
 		ReviewerRole:    codingModelRoleReview,
@@ -591,7 +593,8 @@ func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPat
 		MaterialsDigest: codingagent.ReviewMaterialsDigest(goal, formatCodingPlanStepsMarkdown(reviewed)),
 		Verdict:         codingagent.ReviewVerdict(outcome.Verdict),
 		Issues:          issueItems,
-	})
+	}
+	h.appendCodingReviewLedger(userID, reviewUsage.applyToLedger(entry))
 	return reviewed, note, outcome
 }
 
@@ -696,13 +699,13 @@ func applyCodingPlanReviewIssues(tasks []*v2.TaskItem, issues []codingPlanReview
 	return next
 }
 
-func (h *IMMessageHandler) callCodingPlanSelfReview(userID, goal, projectPath string, tasks []*v2.TaskItem) string {
+func (h *IMMessageHandler) callCodingPlanSelfReview(userID, goal, projectPath string, tasks []*v2.TaskItem) (string, codingLLMUsageTotals) {
 	if h == nil || len(tasks) == 0 {
-		return ""
+		return "", codingLLMUsageTotals{}
 	}
 	cfg := h.codingPlanLLMConfigForSession(userID)
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
-		return ""
+		return "", codingLLMUsageTotals{}
 	}
 	var b strings.Builder
 	b.WriteString("Goal:\n")
@@ -723,7 +726,7 @@ func (h *IMMessageHandler) callCodingPlanSelfReview(userID, goal, projectPath st
 		Role:    codingModelRoleReview,
 		Layer:   layer,
 	})
-	return h.callLightweightLLMWithAttemptsCtx(ctx, cfg, codingPlanSelfReviewSystemPrompt, b.String(), 20, 3)
+	return h.callLightweightLLMWithAttemptsCtxUsage(ctx, cfg, codingPlanSelfReviewSystemPrompt, b.String(), 20, 3)
 }
 
 func codingPlanHasTitle(tasks []*v2.TaskItem, title string) bool {

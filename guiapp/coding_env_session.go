@@ -138,6 +138,18 @@ type stickyCodingWorkbenchMemory struct {
 	PlanCoverageJSON string `json:"plan_coverage_json,omitempty"`
 	// ReviewLedgerJSON is the per-task review ledger (JSON array).
 	ReviewLedgerJSON string `json:"review_ledger_json,omitempty"`
+	// ReviewPromptPending is one-shot: a review entry with unresolved issues
+	// queued a bounded disposition prompt for the next parent turn (§14.6).
+	ReviewPromptPending bool `json:"review_prompt_pending,omitempty"`
+	// PlanPaused records that the step-level circuit breaker paused the plan
+	// after repeated failures of one step (doc §14.7). PlanPausedStep names the
+	// failed step; an explicit resume clears the flag but keeps Failures so a
+	// resumed plan gets only its bounded extra attempt.
+	PlanPaused         bool   `json:"plan_paused,omitempty"`
+	PlanPausedStep     int    `json:"plan_paused_step,omitempty"`
+	PlanPausedFailures int    `json:"plan_paused_failures,omitempty"`
+	PlanPausedReason   string `json:"plan_paused_reason,omitempty"`
+	PlanPausedAtUnix   int64  `json:"plan_paused_at_unix,omitempty"`
 	// ReviewLedger entries might also be surfaced in-memory via helper.
 	// StepStatuses is live Todo status for the active multi-step plan.
 	StepStatuses []codingWorkbenchStepStatus `json:"step_statuses,omitempty"`

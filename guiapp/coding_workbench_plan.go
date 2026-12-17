@@ -2786,6 +2786,7 @@ func (h *IMMessageHandler) reopenIncompleteCodingPlanSteps(userID string, mem st
 			stored.StepStatuses[i].Round = stored.DisplayedStepRound
 		}
 	})
+	h.clearCodingPlanPaused(userID)
 	h.emitCodingWorkbenchStepsUpdate(userID)
 }
 

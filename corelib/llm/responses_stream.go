@@ -127,7 +127,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 	if !markHeaders() {
 		return nil, context.DeadlineExceeded
 	}
-	idleBody := newIdleTimeoutReader(resp.Body, SSEIdleTimeout)
+	idleBody := NewTieredStreamTimeoutReader(resp.Body, TieredStreamTimeoutsForProvider(cfg.EffectiveTimeoutSec()))
 	defer idleBody.Close()
 
 	var textBuf strings.Builder

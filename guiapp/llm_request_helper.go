@@ -62,6 +62,9 @@ type llmSimpleResponse struct {
 	RawContent       string
 	ReasoningContent string
 	FinishReason     string
+	// Usage is the provider-reported usage for this request. Nil means the
+	// provider did not report any; callers must not invent a value.
+	Usage *llm.Usage
 }
 
 func newSimpleLLMResponse(text, finishReason string) *llmSimpleResponse {
@@ -71,6 +74,12 @@ func newSimpleLLMResponse(text, finishReason string) *llmSimpleResponse {
 // finishSimpleLLMText keeps the provider's content and reasoning fields apart.
 // Content stays the stripped display text other callers already use.
 func finishSimpleLLMText(content, reasoning, finishReason string) *llmSimpleResponse {
+	return finishSimpleLLMTextUsage(content, reasoning, finishReason, nil)
+}
+
+// finishSimpleLLMTextUsage keeps the provider usage on the simple response so
+// review/ledger callers can record what the provider actually billed.
+func finishSimpleLLMTextUsage(content, reasoning, finishReason string, usage *llm.Usage) *llmSimpleResponse {
 	text := content
 	if text == "" {
 		text = reasoning
@@ -78,6 +87,7 @@ func finishSimpleLLMText(content, reasoning, finishReason string) *llmSimpleResp
 	resp := newSimpleLLMResponse(text, finishReason)
 	resp.RawContent = content
 	resp.ReasoningContent = reasoning
+	resp.Usage = usage
 	return resp
 }
 
@@ -694,7 +704,7 @@ func doSimpleOpenAIRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, mes
 			return nil, fmt.Errorf("no response from model")
 		}
 		msg := parsed.Choices[0].Message
-		return finishSimpleLLMText(msg.Content, msg.ReasoningContent, parsed.Choices[0].FinishReason), nil
+		return finishSimpleLLMTextUsage(msg.Content, msg.ReasoningContent, parsed.Choices[0].FinishReason, parsed.Usage), nil
 	}
 	// Preserve the mature simple-request path for ordinary callers.  Only the
 	// control-plane caller below opts into a response contract, so this change
@@ -725,7 +735,7 @@ func doSimpleOpenAIRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, mes
 			return nil, fmt.Errorf("no response from model")
 		}
 		msg := parsed.Choices[0].Message
-		return finishSimpleLLMText(msg.Content, msg.ReasoningContent, parsed.Choices[0].FinishReason), nil
+		return finishSimpleLLMTextUsage(msg.Content, msg.ReasoningContent, parsed.Choices[0].FinishReason, parsed.Usage), nil
 	}
 
 	req, data, endpoint, err := llm.NewOpenAIChatRequest(ctx, cfg, messages, llm.OpenAIChatRequestOptions{
@@ -744,7 +754,7 @@ func doSimpleOpenAIRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, mes
 			return nil, fmt.Errorf("no response from model")
 		}
 		msg := parsed.Choices[0].Message
-		return finishSimpleLLMText(msg.Content, msg.ReasoningContent, parsed.Choices[0].FinishReason), nil
+		return finishSimpleLLMTextUsage(msg.Content, msg.ReasoningContent, parsed.Choices[0].FinishReason, parsed.Usage), nil
 	}
 	traceFields := llm.RequestTraceLogFields(req.Context())
 	upstreamModel := cfg.UpstreamModel()
@@ -788,7 +798,7 @@ func doSimpleOpenAIRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, mes
 		return nil, fmt.Errorf("no response from model")
 	}
 	msg := parsed.Choices[0].Message
-	return finishSimpleLLMText(msg.Content, msg.ReasoningContent, parsed.Choices[0].FinishReason), nil
+	return finishSimpleLLMTextUsage(msg.Content, msg.ReasoningContent, parsed.Choices[0].FinishReason, parsed.Usage), nil
 }
 
 func doSimpleResponsesRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client, timeout time.Duration, requestOpts ...simpleLLMRequestOptions) (*llmSimpleResponse, error) {
@@ -817,7 +827,7 @@ func doSimpleResponsesRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, 
 			return nil, fmt.Errorf("no response from model")
 		}
 		msg := streamed.Choices[0].Message
-		return finishSimpleLLMText(msg.Content, msg.ReasoningContent, streamed.Choices[0].FinishReason), nil
+		return finishSimpleLLMTextUsage(msg.Content, msg.ReasoningContent, streamed.Choices[0].FinishReason, streamed.Usage), nil
 	}
 	// The chat client's ResponseHeaderTimeout is time-to-first-byte, not the
 	// length of a reasoning completion. A non-streaming body holds those
@@ -872,7 +882,7 @@ func doSimpleResponsesRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, 
 	if msg.Content == "" && msg.ReasoningContent == "" {
 		return nil, fmt.Errorf("no text response from model")
 	}
-	return finishSimpleLLMText(msg.Content, msg.ReasoningContent, parsed.Choices[0].FinishReason), nil
+	return finishSimpleLLMTextUsage(msg.Content, msg.ReasoningContent, parsed.Choices[0].FinishReason, parsed.Usage), nil
 }
 
 func doSimpleAnthropicRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, messages []interface{}, client *http.Client, timeout time.Duration, requestOpts ...simpleLLMRequestOptions) (*llmSimpleResponse, error) {
@@ -906,5 +916,5 @@ func doSimpleAnthropicRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, 
 	if msg.Content == "" && msg.ReasoningContent == "" {
 		return nil, fmt.Errorf("no text response from model")
 	}
-	return finishSimpleLLMText(msg.Content, msg.ReasoningContent, resp.Choices[0].FinishReason), nil
+	return finishSimpleLLMTextUsage(msg.Content, msg.ReasoningContent, resp.Choices[0].FinishReason, resp.Usage), nil
 }

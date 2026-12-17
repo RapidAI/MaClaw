@@ -2,29 +2,42 @@ package codingagent
 
 import "strings"
 
+// ReviewRoleUsage aggregates provider-reported tokens and estimated cost for
+// one reviewer role (coding|review) from the review ledger (§14.6/§14.8).
+type ReviewRoleUsage struct {
+	Entries      int     `json:"entries"`
+	InputTokens  int     `json:"input_tokens"`
+	OutputTokens int     `json:"output_tokens"`
+	CostRMB      float64 `json:"cost_rmb"`
+}
+
 // ReviewLedgerSummary aggregates the metrics that can be derived from review
-// ledger entries alone (§14.8): same-model rate, trigger counts, fallback rate,
-// issue detection, issue adoption and per-trigger duration. Cost/token columns
-// are intentionally absent until the ledger carries provider usage.
+// ledger entries (§14.8): same-model rate, trigger counts, fallback rate,
+// issue detection, issue adoption, per-trigger duration, and provider-reported
+// token/cost totals broken down by reviewer role.
 type ReviewLedgerSummary struct {
-	Entries              int                   `json:"entries"`
-	ByTrigger            map[string]int        `json:"by_trigger"`
-	ByVerdict            map[ReviewVerdict]int `json:"by_verdict"`
-	Reviewed             int                   `json:"reviewed"`
-	SameModel            int                   `json:"same_model"`
-	SameModelRate        float64               `json:"same_model_rate"`
-	Unreviewed           int                   `json:"unreviewed"`
-	Fallback             int                   `json:"fallback"`
-	FallbackRate         float64               `json:"fallback_rate"`
-	Issues               int                   `json:"issues"`
-	IssueEntries         int                   `json:"issue_entries"`
-	IssueDetectionRate   float64               `json:"issue_detection_rate"`
-	IssuesWithReply      int                   `json:"issues_with_disposition"`
-	IssuesAdopted        int                   `json:"issues_adopted"`
-	IssueAdoptionRate    float64               `json:"issue_adoption_rate"`
-	UnresolvedIssues     int                   `json:"unresolved_issues"`
-	AvgDurationMS        int64                 `json:"avg_duration_ms"`
-	AvgDurationByTrigger map[string]int64      `json:"avg_duration_by_trigger_ms"`
+	Entries              int                        `json:"entries"`
+	ByTrigger            map[string]int             `json:"by_trigger"`
+	ByVerdict            map[ReviewVerdict]int      `json:"by_verdict"`
+	Reviewed             int                        `json:"reviewed"`
+	SameModel            int                        `json:"same_model"`
+	SameModelRate        float64                    `json:"same_model_rate"`
+	Unreviewed           int                        `json:"unreviewed"`
+	Fallback             int                        `json:"fallback"`
+	FallbackRate         float64                    `json:"fallback_rate"`
+	Issues               int                        `json:"issues"`
+	IssueEntries         int                        `json:"issue_entries"`
+	IssueDetectionRate   float64                    `json:"issue_detection_rate"`
+	IssuesWithReply      int                        `json:"issues_with_disposition"`
+	IssuesAdopted        int                        `json:"issues_adopted"`
+	IssueAdoptionRate    float64                    `json:"issue_adoption_rate"`
+	UnresolvedIssues     int                        `json:"unresolved_issues"`
+	AvgDurationMS        int64                      `json:"avg_duration_ms"`
+	AvgDurationByTrigger map[string]int64           `json:"avg_duration_by_trigger_ms"`
+	InputTokens          int                        `json:"input_tokens"`
+	OutputTokens         int                        `json:"output_tokens"`
+	CostRMB              float64                    `json:"cost_rmb"`
+	ByRole               map[string]ReviewRoleUsage `json:"by_role"`
 }
 
 func reviewRate(n, total int) float64 {
@@ -47,6 +60,7 @@ func SummarizeReviewLedger(entries []ReviewLedgerEntry) ReviewLedgerSummary {
 		ByTrigger:            map[string]int{},
 		ByVerdict:            map[ReviewVerdict]int{},
 		AvgDurationByTrigger: map[string]int64{},
+		ByRole:               map[string]ReviewRoleUsage{},
 	}
 	totalDuration := int64(0)
 	durationCount := 0
@@ -71,6 +85,17 @@ func SummarizeReviewLedger(entries []ReviewLedgerEntry) ReviewLedgerSummary {
 				triggerDuration[e.Trigger] += e.DurationMS
 				triggerDurationCount[e.Trigger]++
 			}
+		}
+		sum.InputTokens += e.InputTokens
+		sum.OutputTokens += e.OutputTokens
+		sum.CostRMB += e.CostRMB
+		if role := strings.TrimSpace(e.ReviewerRole); role != "" {
+			usage := sum.ByRole[role]
+			usage.Entries++
+			usage.InputTokens += e.InputTokens
+			usage.OutputTokens += e.OutputTokens
+			usage.CostRMB += e.CostRMB
+			sum.ByRole[role] = usage
 		}
 		switch e.Verdict {
 		case ReviewVerdictPass, ReviewVerdictSelfCheck, ReviewVerdictIssues, ReviewVerdictNotPassed:

@@ -408,7 +408,13 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 	// -------------------------------------------------------------------
 	idleTimer := time.NewTimer(guiSSEIdleTimeout)
 	defer idleTimer.Stop()
+	// Hard total cap (§14.7): the WS body has no wall-clock limit after the
+	// route deadline; this cuts a stream that trickles past the window.
+	totalFor := guiStreamTotalTimeout
+	totalTimer := time.NewTimer(totalFor)
+	defer totalTimer.Stop()
 	var wsTimedOut atomic.Bool
+	var wsTotalTimedOut atomic.Bool
 	watchdogDone := make(chan struct{})
 	go func() {
 		select {
@@ -418,6 +424,10 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 				metrics.IdleTimeoutAfterToken = !metrics.FirstTokenAt.IsZero()
 			}
 			log.Printf("[LLM Stream] Responses API WS idle timeout (%v) — closing connection", guiSSEIdleTimeout)
+			conn.Close()
+		case <-totalTimer.C:
+			wsTotalTimedOut.Store(true)
+			log.Printf("[LLM Stream] Responses API WS total timeout (%v) — closing long stream", totalFor)
 			conn.Close()
 		case <-watchdogDone:
 		case <-streamCtx.Done():
