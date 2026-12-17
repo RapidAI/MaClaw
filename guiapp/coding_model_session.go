@@ -202,10 +202,11 @@ func (a *App) codingTaskLayer(projectPath string, noInit, includeMemory bool) (C
 
 // codingAssignmentLayer is the model-assignment row. Coding is the primary
 // programming pick: a pinned CodingImplement wins, an empty one follows the
-// assistant. Review follows coding unless the operator pinned a separate
-// review model (Coding with inherit_assistant false). The review slot is
-// always filled with its effective pair, so the review role stays explicit
-// here even when the assignment has no coding pair at all.
+// assistant. A pinned review row (Coding with inherit_assistant false) is
+// explicit; when the operator inherits the assistant the review slot stays
+// unset here so the resolver's follow rule makes review follow coding — a
+// materialize failure then drops the coding slot and review falls through,
+// which is exactly the follow behavior the failure path wants.
 func (a *App) codingAssignmentLayer() (CodingModelLayer, bool) {
 	if a == nil {
 		return CodingModelLayer{}, false
@@ -229,9 +230,8 @@ func (a *App) codingAssignmentLayer() (CodingModelLayer, bool) {
 			coding = codingModelSlot(resolved.ProviderID, resolved.Model, false)
 		}
 	}
-	if !review.Set {
-		review = coding
-	}
+	// Review stays unset when the row inherits the assistant: the resolver's
+	// follow rule makes review track coding for this layer.
 	if !review.Set && !coding.Set {
 		return CodingModelLayer{}, false
 	}

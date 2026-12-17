@@ -131,8 +131,10 @@ func TestCodingModelMCP(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if id, model := app.memoryStore.ProjectIndex().TaskLLM(created.ProjectPath); id != "" || model != "" {
-			t.Fatalf("default stored as a pin: %q %q", id, model)
+		// Naming the review provider is an explicit review choice: the
+		// provider's default model pins the review slot.
+		if id, model := app.memoryStore.ProjectIndex().TaskLLM(created.ProjectPath); id != "local" || model != "assistant-model" {
+			t.Fatalf("review pin = %q %q", id, model)
 		}
 		got, err := app.mcpGetTask(context.Background(), created.ProjectPath, "")
 		if err != nil {

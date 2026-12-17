@@ -399,3 +399,46 @@ func TestCodingQuickSwitchLatchFeedsTheTaskChip(t *testing.T) {
 		t.Fatalf("coding row after the switch = %+v, want coding-b on the assignment", after)
 	}
 }
+
+// TestSwitchingReviewNeverTouchesCoding pins the invariant the composer
+// depends on: switching the review model stores the review pin and leaves
+// the coding slot exactly as it was, pinned or not.
+func TestSwitchingReviewNeverTouchesCoding(t *testing.T) {
+	app := newTaskLLMTestApp(t)
+	created, err := app.CreateTaskUnified(TaskCreateOptions{Name: "编程", Mode: "coding_dev", WorkingDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := created.ProjectPath
+	if err := app.SetTaskCodingLLMChoice(path, "local", "coder-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SetTaskLLMChoice(path, "local", "review-upgraded"); err != nil {
+		t.Fatal(err)
+	}
+	if id, model := app.memoryStore.ProjectIndex().TaskCodingLLM(path); id != "local" || model != "coder-a" {
+		t.Fatalf("coding pin changed: %q %q", id, model)
+	}
+	choice, err := app.GetTaskLLMChoice(path)
+	if err != nil || choice.Model != "review-upgraded" || choice.CodingModel != "coder-a" {
+		t.Fatalf("choice = %+v err %v", choice, err)
+	}
+
+	// Empty coding pin: review still never writes it, and a review pick that
+	// EQUALS the follow target (the assignment coding model) stores an
+	// explicit pin — the operator's pick is never silently turned into a
+	// follow. Only the 与编码相同 row expresses follow.
+	if err := app.SetTaskCodingLLMChoice(path, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SetTaskLLMChoice(path, "local", "assistant-model"); err != nil {
+		t.Fatal(err)
+	}
+	if id, model := app.memoryStore.ProjectIndex().TaskCodingLLM(path); id != "" || model != "" {
+		t.Fatalf("coding pin written by a review switch: %q %q", id, model)
+	}
+	choice, err = app.GetTaskLLMChoice(path)
+	if err != nil || choice.FollowsAssignment || choice.Model != "assistant-model" {
+		t.Fatalf("review pick was normalized into a follow: %+v err %v", choice, err)
+	}
+}

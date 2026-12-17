@@ -51,17 +51,15 @@ func (a *App) GetTaskLLMChoice(projectPath string) (TaskLLMChoice, error) {
 }
 
 // codingTaskReviewChoice resolves a coding task's review pair: the review pin
-// wins, else review follows the coding slot (the base). FollowsAssignment is
-// true when review is following — or coincidentally equal to — the coding
-// pair, so the 与编码相同 row reads as checked whenever the two slots agree.
+// wins, else review follows the coding slot (the base). FollowsAssignment
+// (legacy wire name) is the resolver's own follow flag — true exactly when
+// review is riding a coding slot, so the 与编码相同 row reads checked exactly
+// then.
 func (a *App) codingTaskReviewChoice(projectPath string) TaskLLMChoice {
-	layers := a.codingPersistedLayers(projectPath, false)
-	resolved := ResolveCodingModel(codingModelRoleReview, layers...)
-	coding := ResolveCodingModel(codingModelRoleCoding, layers...)
-	same := !codingModelChoicesDistinct(resolved, coding)
-	choice, ok := a.describeTaskLLMChoice(resolved.Provider, resolved.Model, resolved.Follows || same)
+	resolved := ResolveCodingModel(codingModelRoleReview, a.codingPersistedLayers(projectPath, false)...)
+	choice, ok := a.describeTaskLLMChoice(resolved.Provider, resolved.Model, resolved.Follows)
 	if !ok {
-		return TaskLLMChoice{FollowsAssignment: resolved.Follows || same}
+		return TaskLLMChoice{FollowsAssignment: resolved.Follows}
 	}
 	return choice
 }
@@ -144,9 +142,10 @@ func (a *App) taskCodingMatchesEffective(projectPath, providerID, model string) 
 
 // SetTaskLLMChoice pins this task's review model, or clears the pin when
 // either side is empty. The pair must name a saved provider. The model id is
-// not checked against a catalog. For a coding task a pair that equals the
-// model review already follows (the coding slot) stores as "follow"; for a
-// chat task a pair that is the live assignment stores as "follow".
+// not checked against a catalog. For a coding task every explicit pick
+// stores as a pin — even one equal to the coding model review would follow —
+// so an upgrade is never silently turned into a follow. For a chat task a
+// pair that is the live assignment stores as "follow".
 func (a *App) SetTaskLLMChoice(projectPath, providerID, model string) error {
 	return a.writeTaskLLMChoice(projectPath, providerID, model, "")
 }
@@ -205,15 +204,14 @@ func (a *App) writeTaskLLMChoice(projectPath, providerID, model, modeHint string
 		return err
 	}
 	if providerID != "" {
-		// A coding task's review slot follows the coding model when unpinned,
-		// so a pair that equals that follow target stores as empty — the
-		// operator picked the effective review, not an upgrade. A chat task
-		// keeps the assignment normalization.
-		if a.taskAssignmentProfile(projectPath, modeHint) == maclawLLMProfileCoding {
-			if a.taskReviewMatchesEffective(projectPath, providerID, model) {
-				providerID, model = "", ""
-			}
-		} else if a.taskLLMMatchesAssignment(projectPath, modeHint, providerID, model) {
+		// For a coding task an explicit review pick ALWAYS stores an explicit
+		// pin — even when it equals the coding model review would follow.
+		// Silently normalizing it into a follow made the operator's upgrade
+		// look like it never happened (the row fell back to the coding pair).
+		// Only the 与编码相同 row (an empty pair) expresses follow. A chat
+		// task keeps the assignment normalization.
+		if a.taskAssignmentProfile(projectPath, modeHint) != maclawLLMProfileCoding &&
+			a.taskLLMMatchesAssignment(projectPath, modeHint, providerID, model) {
 			providerID, model = "", ""
 		}
 	}
@@ -223,31 +221,6 @@ func (a *App) writeTaskLLMChoice(projectPath, providerID, model, modeHint string
 	}
 	pi.SetTaskLLM(projectPath, providerID, model)
 	return nil
-}
-
-// taskReviewMatchesEffective reports whether the pair is the review model
-// this coding task would use if its review pin were cleared — i.e. the coding
-// model review follows by default.
-func (a *App) taskReviewMatchesEffective(projectPath, providerID, model string) bool {
-	layers := a.codingPersistedLayers(projectPath, false)
-	for i := range layers {
-		if layers[i].Name != codingModelLayerTask {
-			continue
-		}
-		layers[i].Review = CodingModelSlot{}
-		if !layers[i].Coding.Set {
-			layers = append(layers[:i], layers[i+1:]...)
-		}
-		break
-	}
-	choice := ResolveCodingModel(codingModelRoleReview, layers...)
-	if strings.TrimSpace(choice.Provider) == "" || strings.TrimSpace(choice.Model) == "" {
-		return false
-	}
-	if strings.TrimSpace(providerID) != strings.TrimSpace(choice.Provider) {
-		return false
-	}
-	return sameDesktopRoleModel(model, choice.Model)
 }
 
 func (a *App) readTaskLLMPin(projectPath string) (providerID, model string, pinned bool) {
@@ -493,8 +466,9 @@ func (a *App) mcpProviderIDForName(provider string) string {
 
 // mcpSyncTaskLLMPin persists the pair MCP just resolved as this task's pin,
 // so GetTaskLLMChoice (the composer chip) names the model the session really
-// runs — the in-memory MCP pin and the live round are invisible to it. A pair
-// equal to the live assignment is stored as "follow". A store failure is a
+// runs — the in-memory MCP pin and the live round are invisible to it. A chat
+// task stores a pair equal to the live assignment as "follow"; a coding task
+// stores every explicit pick as a pin. A store failure is a
 // log only: the turn itself still carries the model. An empty half or an
 // unresolvable provider leaves the stored pin untouched.
 //
