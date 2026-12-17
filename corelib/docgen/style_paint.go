@@ -40,14 +40,14 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		pdfDia(pdf, 22, 20, 7, 7, cssHex(style.Colors.Gold))
 		pdfTriDown(pdf, layout.pageW-26, layout.pageH-23, 8, 6, cssHex(style.Colors.Accent))
 	case MotifBand:
-		// The header band's corners sit on the page edge, so they stay cut.
-		// Its free (lower) edge carries the curve instead: a band that ends
-		// in a dead-straight horizontal cut reads as a pasted strip.
-		pdfBandCurve(pdf, cssHex(style.Colors.Navy), -8, -4, layout.pageW+16, 12, 4)
-		pdfTickRow(pdf, layout.marginX, 14, 22, 5, 4, 3, 1,
-			cssHex(style.Colors.Accent), cssHex(style.Colors.Navy))
-		pdfChev(pdf, layout.pageW-52, 1.6, 9, 4.8, cssHex(style.Colors.Gold))
-		pdfDia(pdf, layout.pageW-36, 4, 8, 8, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.45))
+		// The header band keeps the masthead's calm geometry: a band tall
+		// enough to read as chrome, the cover's gold pill on the left
+		// margin, a gold diamond seating the right margin. The old 12pt
+		// strip hung a fading tick row under the band and squeezed a
+		// chevron and a muted diamond into what remained of it.
+		pdfBandCurve(pdf, cssHex(style.Colors.Navy), -8, -8, layout.pageW+16, 32, 6)
+		pdfPill(pdf, cssHex(style.Colors.Gold), layout.marginX, 10.5, 56, 3)
+		pdfDia(pdf, layout.pageW-layout.marginX, 12, 10, 10, cssHex(style.Colors.Gold))
 	case MotifLedger:
 		// The head rule bows gently: a flat rule across the page reads as a
 		// table border.
@@ -123,20 +123,15 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		pdfBandCurve(pdf, cssHex(style.Colors.Accent), -4, -1.5, layout.pageW+8, 4.5, 1.2)
 		pdfPill(pdf, cssHex(style.Colors.Gold), 0, 3, 56, 1.6)
 	default:
-		// The masthead rounds into a lozenge, and the accent rides inside it:
-		// a full-width bar under a rounded block spills over its corners.
-		// The masthead's free edge bows; its corners stay cut because they
-		// sit on the page edge.
-		pdfBandCurve(pdf, cssHex(style.Colors.Navy), -8, -5, layout.pageW+16, 19, 5)
-		pdfPill(pdf, cssHex(style.Colors.Accent), 12, 8.4, 72, 2.6)
-		// The accent trails off into a run of dots: a bar that stops dead
-		// reads as a cut, and the masthead is the first thing on the page.
-		pdfDotRow(pdf, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.45), 92, 9.1, 2.6, 5.2, 7)
-		// A gold hairline under the masthead bows into a double rule, and a
-		// small triangle+diamond pair caps the bar's right end.
-		pdfCurveRule(pdf, cssHex(style.Colors.Gold), 0, 18.6, layout.pageW, 3, 0.6)
-		pdfTri(pdf, layout.pageW-34, 4.4, 10, 7, cssHex(style.Colors.OnDark))
-		pdfDia(pdf, layout.pageW-46, 8, 8, 8, cssHex(style.Colors.Gold))
+		// The masthead echoes the cover's band: one navy band with a bowed
+		// lower edge, one accent pill on the content's left margin, one
+		// gold diamond seating the right margin. The old strip crammed a
+		// pill, a dot run, a triangle, a diamond, and a full-width gold
+		// hairline into ~19pt of band with nothing on the margin grid — at
+		// body scale the jewelry read as smudged ink rather than chrome.
+		pdfBandCurve(pdf, cssHex(style.Colors.Navy), -8, -8, layout.pageW+16, 32, 6)
+		pdfPill(pdf, cssHex(style.Colors.Accent), layout.marginX, 10.5, 56, 3)
+		pdfDia(pdf, layout.pageW-layout.marginX, 12, 10, 10, cssHex(style.Colors.Gold))
 	}
 }
 
