@@ -459,7 +459,7 @@
     setText('navTenants', 'nav'); setText('navTenantsDesc', tenantScoped() ? 'navDescTenant' : 'navDesc'); setText('loginTenantLabel', 'loginTenant'); setText('loginTenantHint', 'loginTenantHint'); setText('tenantsTitle', 'title'); setText('tenantsDesc', tenantScoped() ? 'descTenant' : 'desc');
     setText('tenantsReloadBtn', 'reload'); setText('tenantCreateTitle', 'createTitle'); setText('tenantCreateDesc', 'createDesc');
     setText('tenantAdminCreateTitle', 'adminCreateTitle'); setText('tenantAdminCreateDesc', 'adminCreateDesc'); setText('tenantListTitle', 'listTitle'); setText('tenantListDesc', tenantScoped() ? 'listDescTenant' : 'listDesc');
-    setText('tenantCreateBtn', 'create'); setText('tenantAdminCreateBtn', 'addAdmin'); setText('tenantNameLabel', 'name'); setText('tenantIDLabel', 'tenantID'); setText('tenantDomainLabel', 'domain');
+    setText('tenantCreateBtn', 'create'); setText('tenantAdminCreateBtn', 'addAdmin'); setText('tenantNameLabel', 'name'); setText('tenantIDLabel', 'tenantID'); setText('tenantLogoURLLabel', 'logoURL'); setText('tenantDomainLabel', 'domain');
     setText('tenantCreateAcceptRegistrationLabel', 'acceptRegistration'); setText('tenantCreateRestrictEmailDomainsLabel', 'restrictEmailDomains');
     setText('tenantAdminUsernameLabel', 'adminUser'); setText('tenantAdminEmailLabel', 'adminEmail'); setText('tenantAdminNameLabel', 'adminName'); setText('tenantAdminPasswordLabel', 'adminPassword');
     setText('tenantAdminTenantLabel', 'tenant'); setText('tenantAdminRoleLabel', 'role'); setText('tenantExtraAdminUsernameLabel', 'adminUser'); setText('tenantExtraAdminEmailLabel', 'adminEmail'); setText('tenantExtraAdminNameLabel', 'adminName'); setText('tenantExtraAdminPasswordLabel', 'adminPassword');
@@ -623,12 +623,17 @@
     }
     if (event.key === 'Enter' || event.key === ' ') {
       var button = root.querySelector('.tenant-login-button');
+      var activeEl = root.querySelector('.tenant-login-option.active');
+      if (event.target === button && root.classList.contains('open') && activeEl) {
+        event.preventDefault();
+        activeEl.click();
+        return;
+      }
       if (event.target === button) {
         event.preventDefault();
         toggleLoginTenantSelect(root);
         return;
       }
-      var activeEl = root.querySelector('.tenant-login-option.active');
       if (activeEl) {
         event.preventDefault();
         activeEl.click();
@@ -824,7 +829,7 @@
     if (tenantCreateBusy) return;
     var createDomains = splitDomains(val('tenantDomain'));
     var payload = {
-      id: val('tenantID'), name: val('tenantName'), primary_domain: createDomains[0] || '', domains: createDomains, allow_user_registration: (byID('tenantCreateAcceptRegistration') ? !!byID('tenantCreateAcceptRegistration').checked : true), restrict_email_domains: (byID('tenantCreateRestrictEmailDomains') ? !!byID('tenantCreateRestrictEmailDomains').checked : false),
+      id: val('tenantID'), name: val('tenantName'), primary_domain: createDomains[0] || '', domains: createDomains, logo_url: val('tenantLogoURL'), allow_user_registration: (byID('tenantCreateAcceptRegistration') ? !!byID('tenantCreateAcceptRegistration').checked : true), restrict_email_domains: (byID('tenantCreateRestrictEmailDomains') ? !!byID('tenantCreateRestrictEmailDomains').checked : false),
       initial_admin_username: val('tenantAdminUsername'), initial_admin_password: val('tenantAdminPassword'), initial_admin_email: val('tenantAdminEmail'), initial_admin_name: val('tenantAdminName')
     };
     if (!payload.name) {
@@ -855,7 +860,7 @@
     if (btn) btn.disabled = true;
     try {
       var data = await global.api('/api/admin/tenants', { method: 'POST', body: JSON.stringify(payload) });
-      ['tenantID','tenantName','tenantDomain','tenantAdminUsername','tenantAdminPassword','tenantAdminEmail','tenantAdminName'].forEach(function(id) { var el = byID(id); if (el) el.value = ''; });
+      ['tenantID','tenantName','tenantLogoURL','tenantDomain','tenantAdminUsername','tenantAdminPassword','tenantAdminEmail','tenantAdminName'].forEach(function(id) { var el = byID(id); if (el) el.value = ''; });
       var acceptEl = byID('tenantCreateAcceptRegistration');
       if (acceptEl) acceptEl.checked = true;
       var restrictEl = byID('tenantCreateRestrictEmailDomains');

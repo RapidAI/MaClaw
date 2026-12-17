@@ -2226,7 +2226,55 @@ func tableSQLContains(db *sql.DB, tableName, needle string) (bool, error) {
 	return strings.Contains(normalized, needle), nil
 }
 
+func tenantScopedCapabilityIndexesMigrated(db *sql.DB) bool {
+	required := []string{
+		"idx_capabilities_global_key",
+		"idx_capabilities_type_status",
+		"idx_capabilities_origin_key",
+		"idx_capability_versions_key",
+		"idx_capability_versions_capability_ref",
+		"idx_acquisition_status",
+		"idx_managed_capability_deployments_enabled",
+		"idx_recommended_capabilities_enabled",
+		"idx_user_capability_inventory_user_cap",
+		"idx_user_capability_inventory_seen",
+		"idx_mcp_secret_requirement_key",
+		"idx_mcp_secret_binding",
+		"idx_mcp_hub_secret_key",
+	}
+	for _, name := range required {
+		var found int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, name).Scan(&found); err != nil || found == 0 {
+			return false
+		}
+	}
+	rows, err := db.Query(`PRAGMA index_info('idx_capabilities_global_key')`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	hasTenant := false
+	for rows.Next() {
+		var seq, cid int
+		var name string
+		if err := rows.Scan(&seq, &cid, &name); err != nil {
+			return false
+		}
+		if name == "tenant_id" {
+			hasTenant = true
+		}
+	}
+	return hasTenant && rows.Err() == nil
+}
+
 func migrateTenantScopedCapabilityIndexes(db *sql.DB) error {
+	// Migration is idempotent but expensive: it drops 13 indexes and dedupes
+	// six tables on every RunMigrations call. Once the tenant-scoped indexes
+	// are in place there is nothing to migrate, so skip the full scan/rebuild
+	// on subsequent process starts.
+	if tenantScopedCapabilityIndexesMigrated(db) {
+		return nil
+	}
 	dropStmts := []string{
 		`DROP INDEX IF EXISTS idx_capabilities_global_key`,
 		`DROP INDEX IF EXISTS idx_capabilities_type_status`,

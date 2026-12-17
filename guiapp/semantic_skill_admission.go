@@ -324,7 +324,7 @@ func admitExplicitNamedSkill(exec *SkillExecutor, userText, domain string) (NLSk
 	var best NLSkillDefinition
 	bestScore := 0
 	found := false
-	for _, entry := range exec.loadSkills() {
+	for _, entry := range exec.loadSkillsReadOnly() {
 		if strings.TrimSpace(entry.Name) == "" {
 			continue
 		}
@@ -361,7 +361,7 @@ func admitLocalSkills(exec *SkillExecutor, userText, domain string) ([]admittedS
 	// directory for app metadata this decision does not use, and a second
 	// load can pair one skill's description with another skill's digest
 	// when two entries share a name.
-	entries := exec.loadSkills()
+	entries := exec.loadSkillsReadOnly()
 	agentDomain := corelib.NormalizeSkillExperienceDomain(domain)
 	installIdentity := explicitSkillInstallIdentity(userText)
 	type scored struct {
@@ -1029,7 +1029,7 @@ func (h *IMMessageHandler) hostProcedureDirectory(name string) string {
 	if exec == nil {
 		return ""
 	}
-	for _, entry := range exec.loadSkills() {
+	for _, entry := range exec.loadSkillsReadOnly() {
 		if strings.TrimSpace(entry.Name) != name {
 			continue
 		}

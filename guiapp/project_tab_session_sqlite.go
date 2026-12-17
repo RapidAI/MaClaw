@@ -734,13 +734,28 @@ func (p *ProjectTabSessionPersist) cleanupOrphanSessionsDB(index *TabIndex, cuto
 		if err != nil {
 			return err
 		}
+		if len(stale) == 0 {
+			return nil
+		}
+		// One transaction instead of two implicit per-row transactions per
+		// deleted session (a large orphan sweep paid 2N commits/fsyncs).
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
 		for _, id := range stale {
-			if _, err := db.Exec(`DELETE FROM tab_sessions WHERE tab_id = ?`, id); err != nil {
+			if _, err := tx.Exec(`DELETE FROM tab_sessions WHERE tab_id = ?`, id); err != nil {
 				return err
 			}
-			if _, err := db.Exec(`DELETE FROM conversation_view_archives WHERE tab_id = ?`, id); err != nil {
+			if _, err := tx.Exec(`DELETE FROM conversation_view_archives WHERE tab_id = ?`, id); err != nil {
 				return err
 			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		for _, id := range stale {
 			log.Printf("[session-persist] cleanup: removed orphaned session %s", id)
 		}
 		return nil

@@ -124,6 +124,7 @@ const indexHTML = read('index.html');
 assertIncludes(indexHTML, 'id="loginTenant"', 'login keeps the native select as the value carrier');
 assertIncludes(indexHTML, 'class="tenant-login-native"', 'native login select is visually hidden');
 assertIncludes(indexHTML, 'id="loginTenantSelect"', 'custom login scope dropdown mount exists');
+assertIncludes(indexHTML, 'id="tenantLogoURL"', 'create tenant panel has the logo URL field');
 assertIncludes(indexHTML, '.brand-mark .brand-mark-logo{width:100%;height:100%;object-fit:contain', 'brand mark keeps the logo aspect ratio inside the fixed box');
 assertIncludes(indexHTML, '.tenant-login-option', 'login dropdown option styles exist');
 assertIncludes(indexHTML, 'tenant-logo-20261217', 'login page caches are busted');
@@ -139,6 +140,8 @@ assertIncludes(tenantTab, 'function renderLoginTenantSelectWidget', 'login dropd
 assertIncludes(tenantTab, 'function tenantLoginLogoHTML', 'tenant option logo chip builder exists');
 assertIncludes(tenantTab, 'onerror="this.remove()"', 'logo fallback removes broken images so the monogram shows');
 assertIncludes(tenantTab, 'webp/png/jpg/svg', 'logo field label names supported formats');
+assertIncludes(tenantTab, "logo_url: val('tenantLogoURL')", 'create tenant sends the logo URL');
+assertIncludes(tenantTab, "setText('tenantLogoURLLabel', 'logoURL')", 'create panel logo label is localized');
 
 const professionalCSS = read('professional.css');
 assertIncludes(professionalCSS, '.tenant-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain', 'tenant list avatar keeps the logo aspect ratio');

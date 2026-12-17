@@ -23,9 +23,15 @@ import (
 // installer's CreateShortcut does not set that property, so this helper loads
 // the existing shortcut (all-users first, then per-user), sets the property
 // and the current exe target, and saves it back — creating a per-user
-// shortcut when no candidate exists. It runs once per launch on the tray
-// goroutine; every failure is logged and swallowed so the balloon keeps
-// working with the exe-name attribution it had before.
+// shortcut when no candidate exists.
+//
+// Everything is verified by reading the file back before and after: a load
+// that returns an empty target for a substantial file is treated as an
+// unreadable shortcut (some hardening/sandbox products neuter shell-link APIs
+// for spawned processes) and is left untouched rather than overwritten with
+// what we failed to read. It runs once per launch on the tray goroutine;
+// every failure is logged and swallowed so the balloon keeps working with the
+// exe-name attribution it had before.
 func ensureToastAppIdentity(appID, displayName string) {
 	if appID == "" || displayName == "" || testing.Testing() {
 		return
@@ -56,7 +62,7 @@ func ensureToastAppIdentity(appID, displayName string) {
 	ensureToastAppIdentityAt(candidates, exePath, appID)
 }
 
-// The QueryInterface slot is shared by every COM interface (IUnknown part).
+// vtable slots shared by every COM interface (IUnknown part).
 const comQueryInterface = 0
 
 // vtable slots of the three COM interfaces this helper drives.
@@ -115,11 +121,10 @@ type propVariant struct {
 	pointer uintptr
 }
 
-// comIface is a raw COM interface pointer. Calls go through the vtable
-// directly: the ShellLink must be created with CLSCTX_INPROC_SERVER —
+// comIface is a raw COM interface pointer; calls go through the vtable
+// directly. The ShellLink must be created with CLSCTX_INPROC_SERVER:
 // go-ole's CreateInstance pins CLSCTX_SERVER, whose out-of-proc activation
-// hands back a proxy that expects its arguments marshalled, and a raw wchar
-// pointer then fails with a garbage HRESULT.
+// hands back a proxy that cannot service raw vtable calls.
 type comIface struct {
 	ptr unsafe.Pointer
 }
@@ -159,10 +164,113 @@ func coCreateShellLink() (comIface, error) {
 	return link, nil
 }
 
-// ensureToastAppIdentityAt patches the first candidate shortcut it can write,
-// creating the last candidate when none exists, and reports whether the shell
-// can now resolve the AUMID display name. Split from ensureToastAppIdentity so
-// tests can point candidates at a temp directory.
+type shellLinkSession struct {
+	link        comIface
+	propStore   comIface
+	persistFile comIface
+}
+
+func openShellLinkSession() (*shellLinkSession, error) {
+	link, err := coCreateShellLink()
+	if err != nil {
+		return nil, err
+	}
+	s := &shellLinkSession{link: link}
+	if s.propStore, err = link.queryInterface(guidPropertyStore); err != nil {
+		link.release()
+		return nil, err
+	}
+	if s.persistFile, err = link.queryInterface(guidPersistFile); err != nil {
+		s.propStore.release()
+		link.release()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *shellLinkSession) release() {
+	s.persistFile.release()
+	s.propStore.release()
+	s.link.release()
+}
+
+// load reads lnkPath into the link object.
+func (s *shellLinkSession) load(lnkPath string) bool {
+	lnkPtr, err := windows.UTF16PtrFromString(lnkPath)
+	if err != nil {
+		return false
+	}
+	return int32(s.persistFile.call(persistFileLoad, uintptr(unsafe.Pointer(lnkPtr)), 0)) >= 0
+}
+
+// target returns the shortcut's target path ("" when unreadable).
+func (s *shellLinkSession) target() string {
+	var buf [1024]uint16
+	var cch int32 = int32(len(buf))
+	if int32(s.link.call(shellLinkGetPath,
+		uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&cch)), 0, 0)) < 0 {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:])
+}
+
+// appID returns the System.AppUserModel.ID property ("" when unset/unreadable).
+func (s *shellLinkSession) appID() string {
+	var pv propVariant
+	if int32(s.propStore.call(propStoreGetValue,
+		uintptr(unsafe.Pointer(&appUserModelIDKey)), uintptr(unsafe.Pointer(&pv)))) < 0 {
+		return ""
+	}
+	defer ole.CoTaskMemFree(pv.pointer)
+	if pv.vt != vtLPWSTR || pv.pointer == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(pv.pointer)), 1024))
+}
+
+// matches reports whether the loaded shortcut already carries exePath + appID.
+func (s *shellLinkSession) matches(exePath, appID string) bool {
+	return strings.EqualFold(filepath.Clean(s.target()), filepath.Clean(exePath)) && s.appID() == appID
+}
+
+// rewrite sets target, icon and AUMID on the link object and saves it to
+// lnkPath. It never loads: the caller decides between a loaded link (patch)
+// and a fresh object (create).
+func (s *shellLinkSession) rewrite(lnkPath, exePath, appID string) bool {
+	exePtr, err := windows.UTF16PtrFromString(exePath)
+	if err != nil {
+		return false
+	}
+	if int32(s.link.call(shellLinkSetPath, uintptr(unsafe.Pointer(exePtr)))) < 0 {
+		return false
+	}
+	if int32(s.link.call(shellLinkSetIconLocation, uintptr(unsafe.Pointer(exePtr)), 0)) < 0 {
+		return false
+	}
+	idPtr, err := windows.UTF16PtrFromString(appID)
+	if err != nil {
+		return false
+	}
+	// The property store copies the string; nothing to free for the input.
+	pv := propVariant{vt: vtLPWSTR, pointer: uintptr(unsafe.Pointer(idPtr))}
+	if int32(s.propStore.call(propStoreSetValue,
+		uintptr(unsafe.Pointer(&appUserModelIDKey)), uintptr(unsafe.Pointer(&pv)))) < 0 {
+		return false
+	}
+	if int32(s.propStore.call(propStoreCommit)) < 0 {
+		return false
+	}
+	lnkPtr, err := windows.UTF16PtrFromString(lnkPath)
+	if err != nil {
+		return false
+	}
+	return int32(s.persistFile.call(persistFileSave, uintptr(unsafe.Pointer(lnkPtr)), 1)) >= 0
+}
+
+// ensureToastAppIdentityAt patches the first candidate shortcut it can read
+// and write, creating the last candidate when none exists, and reports
+// whether the shell can now resolve the AUMID display name. Split from
+// ensureToastAppIdentity so tests can point candidates at a temp directory.
 func ensureToastAppIdentityAt(candidates []string, exePath, appID string) bool {
 	defer func() {
 		if r := recover(); r != nil {
@@ -182,119 +290,72 @@ func ensureToastAppIdentityAt(candidates []string, exePath, appID string) bool {
 		defer ole.CoUninitialize()
 	}
 
-	link, err := coCreateShellLink()
+	s, err := openShellLinkSession()
 	if err != nil {
 		log.Printf("[tray] toast identity: ShellLink: %v", err)
 		return false
 	}
-	defer link.release()
-	propStore, err := link.queryInterface(guidPropertyStore)
-	if err != nil {
-		log.Printf("[tray] toast identity: IPropertyStore: %v", err)
-		return false
-	}
-	defer propStore.release()
-	persistFile, err := link.queryInterface(guidPersistFile)
-	if err != nil {
-		log.Printf("[tray] toast identity: IPersistFile: %v", err)
-		return false
-	}
-	defer persistFile.release()
+	defer s.release()
 
-	readTarget := func() string {
-		var buf [1024]uint16
-		var cch int32 = int32(len(buf))
-		if hr := link.call(shellLinkGetPath,
-			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&cch)), 0, 0); int32(hr) < 0 {
-			return ""
-		}
-		return windows.UTF16ToString(buf[:])
-	}
-	readAppID := func() string {
-		var pv propVariant
-		if hr := propStore.call(propStoreGetValue,
-			uintptr(unsafe.Pointer(&appUserModelIDKey)), uintptr(unsafe.Pointer(&pv))); int32(hr) < 0 {
-			return ""
-		}
-		defer ole.CoTaskMemFree(pv.pointer)
-		if pv.vt != vtLPWSTR || pv.pointer == 0 {
-			return ""
-		}
-		return windows.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(pv.pointer)), 1024))
-	}
-	rewrite := func(lnkPath string) bool {
-		exePtr, err := windows.UTF16PtrFromString(exePath)
-		if err != nil {
-			return false
-		}
-		if hr := link.call(shellLinkSetPath, uintptr(unsafe.Pointer(exePtr))); int32(hr) < 0 {
-			log.Printf("[tray] toast identity: SetPath hr=0x%08x", hr)
-			return false
-		}
-		if hr := link.call(shellLinkSetIconLocation, uintptr(unsafe.Pointer(exePtr)), 0); int32(hr) < 0 {
-			log.Printf("[tray] toast identity: SetIconLocation hr=0x%08x", hr)
-			return false
-		}
-		idPtr, err := windows.UTF16PtrFromString(appID)
-		if err != nil {
-			return false
-		}
-		// The property store copies the string; nothing to free for the input.
-		pv := propVariant{vt: vtLPWSTR, pointer: uintptr(unsafe.Pointer(idPtr))}
-		if hr := propStore.call(propStoreSetValue,
-			uintptr(unsafe.Pointer(&appUserModelIDKey)), uintptr(unsafe.Pointer(&pv))); int32(hr) < 0 {
-			log.Printf("[tray] toast identity: SetValue hr=0x%08x", hr)
-			return false
-		}
-		if hr := propStore.call(propStoreCommit); int32(hr) < 0 {
-			log.Printf("[tray] toast identity: Commit hr=0x%08x", hr)
-			return false
-		}
-		lnkPtr, err := windows.UTF16PtrFromString(lnkPath)
-		if err != nil {
-			return false
-		}
-		if hr := persistFile.call(persistFileSave, uintptr(unsafe.Pointer(lnkPtr)), 1); int32(hr) < 0 {
-			log.Printf("[tray] toast identity: Save hr=0x%08x (%s)", hr, lnkPath)
-			return false
-		}
-		return true
-	}
-
-	// Try the candidates in order; an unwritable all-users shortcut falls
-	// through to the per-user one.
 	for _, lnkPath := range candidates {
 		if lnkPath == "" {
 			continue
 		}
-		if _, err := os.Stat(lnkPath); err != nil {
-			continue
-		}
-		lnkPtr, err := windows.UTF16PtrFromString(lnkPath)
+		info, err := os.Stat(lnkPath)
 		if err != nil {
 			continue
 		}
-		if int32(persistFile.call(persistFileLoad, uintptr(unsafe.Pointer(lnkPtr)), 0)) < 0 {
+		if !s.load(lnkPath) {
 			continue
 		}
-		if strings.EqualFold(filepath.Clean(readTarget()), filepath.Clean(exePath)) && readAppID() == appID {
+		target := s.target()
+		if target == "" && info.Size() > 256 {
+			// The file has real content but the shell gave us nothing back:
+			// shell-link reads are neutered here (hardening/sandbox). Do not
+			// overwrite what we cannot read.
+			log.Printf("[tray] toast identity: cannot read %s; leaving it untouched", lnkPath)
+			continue
+		}
+		if s.matches(exePath, appID) {
 			return true // already carries the identity; do not touch the file
 		}
-		if rewrite(lnkPath) {
+		if s.rewrite(lnkPath, exePath, appID) && s.verify(lnkPath, exePath, appID) {
 			log.Printf("[tray] toast identity refreshed: %s", lnkPath)
 			return true
 		}
-		log.Printf("[tray] toast identity: cannot rewrite %s (needs elevation?)", lnkPath)
+		log.Printf("[tray] toast identity: cannot update %s", lnkPath)
 	}
 
-	// Nothing patched: create the per-user shortcut.
+	// Nothing patched: create the per-user shortcut on a FRESH object — the
+	// loop above may have left a loaded candidate's state on the session.
 	perUser := candidates[len(candidates)-1]
-	if err := os.MkdirAll(filepath.Dir(perUser), 0o755); err == nil && rewrite(perUser) {
+	if perUser == "" {
+		return false
+	}
+	if err := os.MkdirAll(filepath.Dir(perUser), 0o755); err != nil {
+		log.Printf("[tray] toast identity: %v", err)
+		return false
+	}
+	fresh, err := openShellLinkSession()
+	if err != nil {
+		log.Printf("[tray] toast identity: ShellLink: %v", err)
+		return false
+	}
+	defer fresh.release()
+	if fresh.rewrite(perUser, exePath, appID) && fresh.verify(perUser, exePath, appID) {
 		log.Printf("[tray] toast identity created: %s", perUser)
 		return true
 	}
 	log.Printf("[tray] toast identity unavailable; toasts keep the exe-name attribution")
 	return false
+}
+
+// verify re-loads lnkPath and confirms the written identity stuck.
+func (s *shellLinkSession) verify(lnkPath, exePath, appID string) bool {
+	if !s.load(lnkPath) {
+		return false
+	}
+	return s.matches(exePath, appID)
 }
 
 // readToastShortcutIdentity opens an existing .lnk in its own COM session and
@@ -304,44 +365,15 @@ func readToastShortcutIdentity(lnkPath string) (target, appID string) {
 	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err == nil {
 		defer ole.CoUninitialize()
 	}
-	link, err := coCreateShellLink()
+	s, err := openShellLinkSession()
 	if err != nil {
 		return "", ""
 	}
-	defer link.release()
-	propStore, err := link.queryInterface(guidPropertyStore)
-	if err != nil {
+	defer s.release()
+	if !s.load(lnkPath) {
 		return "", ""
 	}
-	defer propStore.release()
-	persistFile, err := link.queryInterface(guidPersistFile)
-	if err != nil {
-		return "", ""
-	}
-	defer persistFile.release()
-
-	lnkPtr, err := windows.UTF16PtrFromString(lnkPath)
-	if err != nil {
-		return "", ""
-	}
-	if int32(persistFile.call(persistFileLoad, uintptr(unsafe.Pointer(lnkPtr)), 0)) < 0 {
-		return "", ""
-	}
-	var buf [1024]uint16
-	var cch int32 = int32(len(buf))
-	if int32(link.call(shellLinkGetPath,
-		uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&cch)), 0, 0)) >= 0 {
-		target = windows.UTF16ToString(buf[:])
-	}
-	var pv propVariant
-	if int32(propStore.call(propStoreGetValue,
-		uintptr(unsafe.Pointer(&appUserModelIDKey)), uintptr(unsafe.Pointer(&pv)))) >= 0 {
-		defer ole.CoTaskMemFree(pv.pointer)
-		if pv.vt == vtLPWSTR && pv.pointer != 0 {
-			appID = windows.UTF16ToString(unsafe.Slice((*uint16)(unsafe.Pointer(pv.pointer)), 1024))
-		}
-	}
-	return target, appID
+	return s.target(), s.appID()
 }
 
 func oleErrorCode(err error) uint32 {

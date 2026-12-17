@@ -11,7 +11,10 @@ import (
 // The shortcut written by ensureToastAppIdentityAt must carry the AUMID
 // property — that property is what turns the toast attribution from the exe
 // file name into the product name. Runs the real COM path against a temp
-// directory; no process is spawned.
+// directory; no process is spawned. On machines where hardening/sandbox
+// products neuter shell-link APIs for spawned processes the helper refuses to
+// write (and reports false) instead of clobbering a shortcut it cannot read,
+// so the test skips there and verifies fully on normal machines.
 func TestEnsureToastAppIdentityWritesShortcutWithAUMID(t *testing.T) {
 	dir := t.TempDir()
 	lnkPath := filepath.Join(dir, "MaClaw.lnk")
@@ -19,16 +22,17 @@ func TestEnsureToastAppIdentityWritesShortcutWithAUMID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("executable path: %v", err)
 	}
+	const appID = "maclaw.Desktop"
 
-	if !ensureToastAppIdentityAt([]string{lnkPath}, exePath, "maclaw.Desktop") {
-		t.Fatalf("shortcut was not created")
+	if !ensureToastAppIdentityAt([]string{lnkPath}, exePath, appID) {
+		if _, statErr := os.Stat(lnkPath); statErr == nil {
+			t.Fatalf("reported failure but touched the file")
+		}
+		t.Skipf("shell-link APIs unavailable in this environment; nothing was written")
 	}
-	if _, err := os.Stat(lnkPath); err != nil {
-		t.Fatalf("shortcut missing after create: %v", err)
-	}
-	target, appID := readToastShortcutIdentity(lnkPath)
-	if appID != "maclaw.Desktop" {
-		t.Fatalf("app id = %q, want maclaw.Desktop", appID)
+	target, gotAppID := readToastShortcutIdentity(lnkPath)
+	if gotAppID != appID {
+		t.Fatalf("app id = %q, want %q", gotAppID, appID)
 	}
 	if target != exePath {
 		t.Fatalf("target = %q, want %q", target, exePath)
@@ -40,7 +44,7 @@ func TestEnsureToastAppIdentityWritesShortcutWithAUMID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
-	if !ensureToastAppIdentityAt([]string{lnkPath}, exePath, "maclaw.Desktop") {
+	if !ensureToastAppIdentityAt([]string{lnkPath}, exePath, appID) {
 		t.Fatalf("second run failed")
 	}
 	again, err := os.Stat(lnkPath)
@@ -53,11 +57,39 @@ func TestEnsureToastAppIdentityWritesShortcutWithAUMID(t *testing.T) {
 
 	// An AUMID pointing at another exe is stale (an upgrade moved the app) and
 	// must be refreshed in place.
-	if !ensureToastAppIdentityAt([]string{lnkPath}, exePath+"x", "maclaw.Desktop") {
+	if !ensureToastAppIdentityAt([]string{lnkPath}, exePath+".x", appID) {
 		t.Fatalf("refresh run failed")
 	}
 	target, _ = readToastShortcutIdentity(lnkPath)
-	if target != exePath+"x" {
-		t.Fatalf("target after refresh = %q, want %q", target, exePath+"x")
+	if target != exePath+".x" {
+		t.Fatalf("target after refresh = %q, want %q", target, exePath+".x")
+	}
+}
+
+// A shortcut whose content cannot be read back must be left untouched, not
+// overwritten with what the shell failed to return.
+func TestEnsureToastAppIdentityLeavesUnreadableShortcutAlone(t *testing.T) {
+	dir := t.TempDir()
+	lnkPath := filepath.Join(dir, "MaClaw.lnk")
+	// A substantial non-shortcut file: the shell cannot parse it, so Load
+	// either fails or yields an empty target — both must lead to a skip.
+	junk := make([]byte, 1024)
+	for i := range junk {
+		junk[i] = byte('A' + i%26)
+	}
+	if err := os.WriteFile(lnkPath, junk, 0o644); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("executable path: %v", err)
+	}
+	ensureToastAppIdentityAt([]string{lnkPath}, exePath, "maclaw.Desktop")
+	got, err := os.ReadFile(lnkPath)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if string(got) != string(junk) {
+		t.Fatalf("unreadable shortcut was overwritten")
 	}
 }

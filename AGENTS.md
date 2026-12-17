@@ -6047,6 +6047,36 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   rotation). `Broker.ApplyLive` also fills `LastSeen` from the live map —
   `last_seen` is in-memory only, not persisted to the tenant file.
 
+## Tenant brand logo plumbing (hub + hubcenter, 2026-12-17)
+
+- The tenant logo is a plain URL (`settings.logo_url`, HTTPS-only, any `<img>`
+  format — webp/png/jpg/svg; `isValidTenantLogoURL` never restricted
+  extensions and must not). It surfaces in three places: the hub admin
+  sidebar brand mark (tenant-scoped admins only, `applyTenantBrandMark` in
+  `hub/web/admin/admin.js`; global admins keep the "MH" placeholder), the
+  login-scope dropdown (`renderLoginTenantSelectWidget` in tenant-tab.js —
+  the native `<select id="loginTenant">` stays in the DOM as the value
+  carrier because `loginAdmin` and `validate-admin-modules.js` read it, the
+  custom widget only mirrors it), and Hub Center pages.
+- Hub→HubCenter transport is the capabilities map: `registrationCapabilities`
+  adds `tenant_logos`/`tenant_names` (https-validated only), which ride both
+  register and the 30s heartbeat into `hub_instances.capabilities_json` —
+  no schema change, and HA sync carries it for free. Hub Center admin hub
+  cards read `capabilities_json` client-side; `GET /api/v1/branding`
+  (`hubcenter/internal/hubs/branding.go`) picks the official
+  public-fallback hub's default-tenant logo for the HC brand mark and the
+  home landing nav/footer SVG swap. No logo set anywhere → letter-mark /
+  monogram placeholders stay; `<img onerror>` removes a broken image to
+  reveal the monogram underneath.
+- **hubcenter `admin_page_static_test.go` pins exact asset version strings**
+  (`admin-shell.css?v=provider-array-order-20261015-8` and friends are
+  substring-asserted against `index.html`). When bumping a cache version,
+  APPEND to the existing chain (`...-tenant-logo-20261217`) — replacing the
+  chain breaks four static guards. Also note two guards in that file were
+  already failing before this feature (script-order list missing
+  `plugin-catalog-admin.js`; `style=` inline attributes in the HTML) —
+  pre-existing drift, not from logo work.
+
 ## HubCenter node visibility authority (hubcenter)
 
 - `hub_instances.visibility` has two writers: the hub itself (every

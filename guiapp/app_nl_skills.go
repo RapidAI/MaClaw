@@ -365,7 +365,15 @@ func NewSkillExecutor(app *App, mcpRegistry *MCPRegistry, manager *RemoteSession
 // Hub publisher prefixes, or SKILL.md frontmatter overrides). Falls back to
 // Name matching for config entries without SkillDir (e.g., learned/crafted
 // skills that don't have a directory).
+//
+// loadSkills returns an owned copy so callers may mutate entries. Hot
+// read-only paths should use loadSkillsReadOnly to avoid a deep clone of every
+// skill on every request; the returned slice is shared and must not be mutated.
 func (e *SkillExecutor) loadSkills() []corelib.NLSkillEntry {
+	return cloneSkillEntries(e.loadSkillsReadOnly())
+}
+
+func (e *SkillExecutor) loadSkillsReadOnly() []corelib.NLSkillEntry {
 	if e == nil {
 		return nil
 	}
@@ -411,7 +419,7 @@ func (e *SkillExecutor) loadSkills() []corelib.NLSkillEntry {
 	}
 	e.skillCacheMu.Lock()
 	if e.skillCache != nil && e.skillCacheStamp.matches(stamp) && time.Since(e.skillCacheAt) < skillLoadCacheTTL {
-		cached := cloneSkillEntries(e.skillCache)
+		cached := e.skillCache
 		e.skillCacheMu.Unlock()
 		return cached
 	}
@@ -561,10 +569,14 @@ func (e *SkillExecutor) loadSkills() []corelib.NLSkillEntry {
 		e.skillCache = cloneSkillEntries(skills)
 		e.skillCacheAt = time.Now()
 		e.skillCacheStamp = stamp
+		cached := e.skillCache
 		e.skillCacheMu.Unlock()
+		return cached
 	}
 
-	return cloneSkillEntries(skills)
+	// No cacheable snapshot yet (scanner warming); the local slice is fresh
+	// and owned by this call, so read-only callers can inspect it directly.
+	return skills
 }
 
 // persistSkillStatusOverlaysAsync persists load-time status changes without
