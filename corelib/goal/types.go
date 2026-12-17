@@ -237,3 +237,18 @@ func MaxTurnsLabel(turns int) string {
 func FormatTurnCount(used, max int) string {
 	return strconv.Itoa(used) + " / " + MaxTurnsLabel(max)
 }
+
+// MaxTurnsLabelLang is MaxTurnsLabel with the interface language of the
+// channel; an empty lang keeps the Chinese default.
+func MaxTurnsLabelLang(turns int, lang string) string {
+	if turns <= 0 {
+		return goalPick(lang, "unlimited", "不限", "不限")
+	}
+	return strconv.Itoa(turns)
+}
+
+// FormatTurnCountLang is FormatTurnCount with the interface language of the
+// channel; an empty lang keeps the Chinese default.
+func FormatTurnCountLang(used, max int, lang string) string {
+	return strconv.Itoa(used) + " / " + MaxTurnsLabelLang(max, lang)
+}

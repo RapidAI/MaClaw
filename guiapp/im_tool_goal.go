@@ -170,7 +170,7 @@ func (h *IMMessageHandler) goalCreateForUser(userID string, args map[string]inte
 	if g.TokenBudget > 0 {
 		b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Token budget: %d\n", "Token 预算: %d\n", "Token 預算: %d\n"), g.TokenBudget))
 	}
-	b.WriteString(askUserHintPick(lang, "Max turns: ", "最大轮次: ", "最大輪次: ") + goal.MaxTurnsLabel(g.MaxTurns) + "\n")
+	b.WriteString(askUserHintPick(lang, "Max turns: ", "最大轮次: ", "最大輪次: ") + goal.MaxTurnsLabelLang(g.MaxTurns, lang) + "\n")
 	if len(g.AcceptanceCriteria) > 0 {
 		b.WriteString(askUserHintPick(lang, "Acceptance criteria:\n", "验收标准:\n", "驗收標準:\n"))
 		for _, c := range g.AcceptanceCriteria {
@@ -465,7 +465,7 @@ func (h *IMMessageHandler) goalGetForUser(userID string) string {
 	} else {
 		b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Tokens used: %d (unlimited)\n", "Token 已用: %d（无限制）\n", "Token 已用: %d（無限制）\n"), g.TokensUsed))
 	}
-	b.WriteString(askUserHintPick(lang, "Turns: ", "轮次: ", "輪次: ") + goal.FormatTurnCount(g.TurnsUsed, g.MaxTurns) + "\n")
+	b.WriteString(askUserHintPick(lang, "Turns: ", "轮次: ", "輪次: ") + goal.FormatTurnCountLang(g.TurnsUsed, g.MaxTurns, lang) + "\n")
 	b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Elapsed: %ds\n", "耗时: %ds\n", "耗時: %ds\n"), g.TimeUsedSeconds))
 	if g.Understanding != "" {
 		b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Understanding: %s\n", "理解: %s\n", "理解: %s\n"), g.Understanding))

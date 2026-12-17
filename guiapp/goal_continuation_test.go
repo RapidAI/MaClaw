@@ -1261,7 +1261,7 @@ func TestGoalContinuationTurnErrorAndMissingPlanFail(t *testing.T) {
 		Objective: "ship it", Status: goal.StatusComplete, Summary: "baseline frozen",
 		TurnsUsed: 3, TimeUsedSeconds: 42,
 	}
-	doneText, doneErr := goalTerminalNotice(done)
+	doneText, doneErr := goalTerminalNotice(done, "")
 	if doneErr || !strings.Contains(doneText, "目标已完成") || !strings.Contains(doneText, "baseline frozen") || !strings.Contains(doneText, "总轮次") {
 		t.Fatalf("completion notice = %q asError=%v", doneText, doneErr)
 	}
@@ -2433,7 +2433,7 @@ func TestNoToolPauseNoticeMentionsResume(t *testing.T) {
 	if got == nil || got.Status != goal.StatusPaused {
 		t.Fatalf("status = %+v", got)
 	}
-	text, asError := goalTerminalNotice(got)
+	text, asError := goalTerminalNotice(got, "")
 	if asError || !strings.Contains(text, "/goal resume") {
 		t.Fatalf("notice = %q asError=%v", text, asError)
 	}

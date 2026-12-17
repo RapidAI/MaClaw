@@ -2306,14 +2306,14 @@ func (e *GoalContinuationEngine) failGoal(userID, goalID, reason string, announc
 }
 
 func (e *GoalContinuationEngine) announceGoalState(userID string, g *goal.Goal) {
-	text, asError := goalTerminalNotice(g)
+	text, asError := goalTerminalNotice(g, appUILang(e.app))
 	if text == "" {
 		return
 	}
 	e.emitGoalNotice(userID, text, asError)
 }
 
-func goalTerminalNotice(g *goal.Goal) (text string, asError bool) {
+func goalTerminalNotice(g *goal.Goal, lang string) (text string, asError bool) {
 	if g == nil {
 		return "", false
 	}
@@ -2340,7 +2340,7 @@ func goalTerminalNotice(g *goal.Goal) (text string, asError bool) {
 		}
 		return reason, true
 	case goal.StatusComplete:
-		return goalCompletionReport(g, g.Summary, ""), false
+		return goalCompletionReport(g, g.Summary, lang), false
 	default:
 		return "", false
 	}
