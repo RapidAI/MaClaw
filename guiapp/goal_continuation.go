@@ -2349,7 +2349,7 @@ func goalTerminalNotice(g *goal.Goal) (text string, asError bool) {
 // goalCompletionReport is the closeout shared by the goal_complete tool
 // result and the transcript notice: what the goal did plus what the run cost.
 func goalCompletionReport(g *goal.Goal, summary, lang string) string {
-	report := goal.FormatCompletionReport(g, summary)
+	report := goal.FormatCompletionReportLang(g, summary, lang)
 	if g == nil {
 		return report
 	}

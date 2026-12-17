@@ -2378,7 +2378,7 @@ func TestGoalCompleteEmitsCloseoutNotice(t *testing.T) {
 	if len(notices) != 1 || notices[0].asError {
 		t.Fatalf("completion should emit exactly one non-error closeout: %+v", notices)
 	}
-	for _, want := range []string{"目标已完成", "ship it", "baseline frozen", "总轮次"} {
+	for _, want := range []string{"Goal completed", "ship it", "baseline frozen", "Total turns"} {
 		if !strings.Contains(notices[0].text, want) {
 			t.Fatalf("closeout text missing %q: %q", want, notices[0].text)
 		}
@@ -2399,10 +2399,10 @@ func TestGoalFailEmitsErrorCloseoutNotice(t *testing.T) {
 		}
 	}
 
-	if got := h.goalFailForUser(userID, map[string]interface{}{"reason": "构建过不了"}); !strings.Contains(got, "目标失败") {
+	if got := h.goalFailForUser(userID, map[string]interface{}{"reason": "构建过不了"}); !strings.Contains(got, "Goal failed") {
 		t.Fatalf("fail reply = %s", got)
 	}
-	if len(notices) != 1 || !strings.Contains(notices[0], "目标失败") || !strings.Contains(notices[0], "构建过不了") {
+	if len(notices) != 1 || !strings.Contains(notices[0], "Goal failed") || !strings.Contains(notices[0], "构建过不了") {
 		t.Fatalf("failure closeout = %v", notices)
 	}
 }

@@ -204,7 +204,7 @@ func (h *IMMessageHandler) goalCompleteForUser(userID string, args map[string]in
 
 	summary, _ := args["summary"].(string)
 	summary = strings.TrimSpace(summary)
-	if refusal := goal.CompletionRefusal(g, summary); refusal != "" {
+	if refusal := goal.CompletionRefusalLang(g, summary, h.imUILang()); refusal != "" {
 		return refusal
 	}
 
@@ -487,9 +487,10 @@ func (h *IMMessageHandler) goalGetForUser(userID string) string {
 			b.WriteString(fmt.Sprintf("  • %s\n", c))
 		}
 	}
-	if report := goal.FormatVerificationReport(g); report != "" {
+	if report := goal.FormatVerificationReportLang(g, h.imUILang()); report != "" {
 		b.WriteString(report)
 	}
+	_ = lang
 	if g.Summary != "" {
 		b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Note: %s\n", "备注: %s\n", "備註: %s\n"), g.Summary))
 	}

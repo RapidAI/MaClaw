@@ -261,6 +261,12 @@ func ValidateVerificationPlan(checks []VerificationCheck, policy CommandPolicy) 
 // runner recorded is enough for the person reading the row, and the full text
 // still reaches the model in the next verify prompt.
 func FormatVerificationSummary(g *Goal) string {
+	return FormatVerificationSummaryLang(g, "")
+}
+
+// FormatVerificationSummaryLang is FormatVerificationSummary with the
+// interface language of the channel; an empty lang keeps the Chinese default.
+func FormatVerificationSummaryLang(g *Goal, lang string) string {
 	if g == nil || g.Verification == nil {
 		return ""
 	}
@@ -269,20 +275,20 @@ func FormatVerificationSummary(g *Goal) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("宿主核验：")
+	b.WriteString(goalPick(lang, "Host verification: ", "宿主核验：", "宿主核驗："))
 	switch v.State {
 	case VerifyStatePassed:
-		b.WriteString("通过")
+		b.WriteString(goalPick(lang, "passed", "通过", "通過"))
 	case VerifyStateGaps:
-		b.WriteString("未通过")
+		b.WriteString(goalPick(lang, "failed", "未通过", "未通過"))
 	default:
-		b.WriteString("未核验")
+		b.WriteString(goalPick(lang, "not verified", "未核验", "未核驗"))
 	}
 	if len(v.Gaps) > 0 {
-		b.WriteString("（未通过：" + strings.Join(verificationLineTexts(v.Gaps), "；") + "）")
+		b.WriteString(goalPick(lang, " (failed: ", "（未通过：", "（未通過：") + strings.Join(verificationLineTexts(v.Gaps), "；") + goalPick(lang, ")", "）", "）"))
 	}
 	if len(v.Unverified) > 0 {
-		b.WriteString("（未实测：" + strings.Join(verificationLineTexts(v.Unverified), "；") + "）")
+		b.WriteString(goalPick(lang, " (unverified: ", "（未实测：", "（未實測：") + strings.Join(verificationLineTexts(v.Unverified), "；") + goalPick(lang, ")", "）", "）"))
 	}
 	// A command the host refused or could not run leaves a hole in the
 	// evidence. Say so, or the row reads like a clean pass.
@@ -294,7 +300,7 @@ func FormatVerificationSummary(g *Goal) string {
 		if reason == "" {
 			continue
 		}
-		b.WriteString("\n宿主未实测：" + reason)
+		b.WriteString("\n" + goalPick(lang, "host did not verify: ", "宿主未实测：", "宿主未實測：") + reason)
 	}
 	return b.String()
 }
@@ -339,6 +345,12 @@ func verificationShortReason(summary string) string {
 // sending it back. "阶段: verify" alone does not say which acceptance
 // criteria failed.
 func FormatVerificationReport(g *Goal) string {
+	return FormatVerificationReportLang(g, "")
+}
+
+// FormatVerificationReportLang is FormatVerificationReport with the interface
+// language of the channel; an empty lang keeps the Chinese default.
+func FormatVerificationReportLang(g *Goal, lang string) string {
 	if g == nil || g.Verification == nil {
 		return ""
 	}
@@ -349,30 +361,30 @@ func FormatVerificationReport(g *Goal) string {
 	var b strings.Builder
 	switch v.State {
 	case VerifyStatePassed:
-		b.WriteString("宿主核验: 通过")
+		b.WriteString(goalPick(lang, "Host verification: passed", "宿主核验: 通过", "宿主核驗: 通過"))
 	case VerifyStateGaps:
-		b.WriteString("宿主核验: 未通过")
+		b.WriteString(goalPick(lang, "Host verification: failed", "宿主核验: 未通过", "宿主核驗: 未通過"))
 	case VerifyStatePending:
-		b.WriteString("宿主核验: 待核验")
+		b.WriteString(goalPick(lang, "Host verification: pending", "宿主核验: 待核验", "宿主核驗: 待核驗"))
 	default:
-		b.WriteString("宿主核验: 未核验")
+		b.WriteString(goalPick(lang, "Host verification: not verified", "宿主核验: 未核验", "宿主核驗: 未核驗"))
 	}
 	if v.Rounds > 0 {
-		b.WriteString(fmt.Sprintf("（第 %d/%d 轮）", v.Rounds, MaxVerifyRounds))
+		b.WriteString(fmt.Sprintf(goalPick(lang, " (round %d/%d)", "（第 %d/%d 轮）", "（第 %d/%d 輪）"), v.Rounds, MaxVerifyRounds))
 	}
 	b.WriteString("\n")
 	for _, gap := range v.Gaps {
 		if text := verificationLineText(gap); text != "" {
-			b.WriteString("  未通过: " + text + "\n")
+			b.WriteString("  " + goalPick(lang, "failed: ", "未通过: ", "未通過: ") + text + "\n")
 		}
 	}
 	for _, unverified := range v.Unverified {
 		if text := verificationLineText(unverified); text != "" {
-			b.WriteString("  未实测: " + text + "\n")
+			b.WriteString("  " + goalPick(lang, "unverified: ", "未实测: ", "未實測: ") + text + "\n")
 		}
 	}
 	if len(v.Plan) > 0 {
-		b.WriteString("  验证计划:\n")
+		b.WriteString(goalPick(lang, "  verification plan:\n", "  验证计划:\n", "  驗證計劃:\n"))
 		for _, check := range v.Plan {
 			criterion := verificationLineText(check.Criterion)
 			command := verificationLineText(check.Command)

@@ -180,63 +180,115 @@ func (g *Goal) ReadyToComplete() bool {
 // CompletionRefusal explains why complete must be rejected. Empty means the
 // summary may close the goal.
 func CompletionRefusal(g *Goal, summary string) string {
+	return CompletionRefusalLang(g, summary, "")
+}
+
+// CompletionRefusalLang is CompletionRefusal with the interface language of
+// the channel; an empty lang keeps the Chinese default.
+func CompletionRefusalLang(g *Goal, summary, lang string) string {
 	if g == nil {
-		return "当前没有活跃目标。"
+		return goalPick(lang,
+			"There is no active goal right now.",
+			"当前没有活跃目标。",
+			"當前沒有活躍目標。")
 	}
 	var reasons []string
 	if !g.ReadyToComplete() {
 		if g.EffectivePhase() != PhaseExecute || len(g.Steps) == 0 {
-			reasons = append(reasons, "目标尚未分解为步骤")
+			reasons = append(reasons, goalPick(lang,
+				"the goal has not been decomposed into steps",
+				"目标尚未分解为步骤",
+				"目標尚未分解為步驟"))
 		} else {
 			for _, step := range g.Steps {
 				if step.Status != StepDone {
-					reasons = append(reasons, fmt.Sprintf("步骤 %d 未完成：%s", step.Index, step.Title))
+					reasons = append(reasons, fmt.Sprintf(goalPick(lang,
+						"step %d is not done: %s",
+						"步骤 %d 未完成：%s",
+						"步驟 %d 未完成：%s"), step.Index, step.Title))
 				}
 			}
 		}
 	}
 	summary = strings.TrimSpace(summary)
 	if summary == "" {
-		reasons = append(reasons, "缺少完成总结")
+		reasons = append(reasons, goalPick(lang,
+			"the completion summary is missing",
+			"缺少完成总结",
+			"缺少完成總結"))
 	}
 	if len(g.AcceptanceCriteria) == 0 {
-		reasons = append(reasons, "缺少验收标准")
+		reasons = append(reasons, goalPick(lang,
+			"acceptance criteria are missing",
+			"缺少验收标准",
+			"缺少驗收標準"))
 	} else if missing := MissingCriteria(summary, g.AcceptanceCriteria); len(missing) > 0 {
-		reasons = append(reasons, "总结未覆盖验收标准："+strings.Join(missing, "；"))
+		reasons = append(reasons, goalPick(lang,
+			"the summary does not cover the acceptance criteria: ",
+			"总结未覆盖验收标准：",
+			"總結未覆蓋驗收標準：")+strings.Join(missing, "；"))
 	}
 	if len(reasons) == 0 {
 		return ""
 	}
-	return "错误: 不能完成目标\n" + strings.Join(reasons, "\n")
+	return goalPick(lang,
+		"Error: the goal cannot be completed\n",
+		"错误: 不能完成目标\n",
+		"錯誤: 不能完成目標\n") + strings.Join(reasons, "\n")
+}
+
+// goalPick chooses user-facing copy for the interface language. An empty lang
+// keeps Chinese: every caller that predates the language parameter pins the
+// Chinese strings.
+func goalPick(lang, en, hans, hant string) string {
+	switch {
+	case lang == "":
+		return hans
+	case strings.HasPrefix(lang, "zh-Hant"), strings.HasPrefix(lang, "zh-TW"), strings.HasPrefix(lang, "zh-HK"):
+		if hant != "" {
+			return hant
+		}
+		return hans
+	case strings.HasPrefix(lang, "zh"):
+		return hans
+	default:
+		return en
+	}
 }
 
 // FormatCompletionReport is the user-visible closeout after a valid complete.
 func FormatCompletionReport(g *Goal, summary string) string {
+	return FormatCompletionReportLang(g, summary, "")
+}
+
+// FormatCompletionReportLang is FormatCompletionReport with the interface
+// language of the channel; an empty lang keeps the Chinese default.
+func FormatCompletionReportLang(g *Goal, summary, lang string) string {
 	if g == nil {
 		return strings.TrimSpace(summary)
 	}
 	var b strings.Builder
-	b.WriteString("目标已完成\n")
-	b.WriteString("目标: " + g.Objective + "\n")
+	b.WriteString(goalPick(lang, "Goal completed\n", "目标已完成\n", "目標已完成\n"))
+	b.WriteString(goalPick(lang, "Goal: ", "目标: ", "目標: ") + g.Objective + "\n")
 	if strings.TrimSpace(g.Understanding) != "" {
-		b.WriteString("理解: " + g.Understanding + "\n")
+		b.WriteString(goalPick(lang, "Understanding: ", "理解: ", "理解: ") + g.Understanding + "\n")
 	}
 	if len(g.Steps) > 0 {
-		b.WriteString("步骤结果:\n")
+		b.WriteString(goalPick(lang, "Step results:\n", "步骤结果:\n", "步驟結果:\n"))
 		for _, step := range g.Steps {
 			b.WriteString(fmt.Sprintf("  %d. %s — %s\n", step.Index, step.Title, step.Result))
 		}
 	}
 	if len(g.AcceptanceCriteria) > 0 {
-		b.WriteString("验收核对:\n")
+		b.WriteString(goalPick(lang, "Acceptance check:\n", "验收核对:\n", "驗收核對:\n"))
 		for _, criterion := range g.AcceptanceCriteria {
 			b.WriteString("  • " + criterion + "\n")
 		}
 	}
-	b.WriteString("总结: " + strings.TrimSpace(summary))
+	b.WriteString(goalPick(lang, "Summary: ", "总结: ", "總結: ") + strings.TrimSpace(summary))
 	// The closeout says what the host measured. Both hosts show it, so a
 	// goal closed on the deliverable alone is never silent about it.
-	if summary := FormatVerificationSummary(g); summary != "" {
+	if summary := FormatVerificationSummaryLang(g, lang); summary != "" {
 		b.WriteString("\n" + summary)
 	}
 	return b.String()

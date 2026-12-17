@@ -1724,7 +1724,7 @@ func TestGoalSlashKeepsTheQueuedTurn(t *testing.T) {
 	handler.noteInboundUserMessageForGoal(IMUserMessage{UserID: userID, Platform: "goal-continuation"}, "下一轮")
 	handler.noteInboundUserMessageForGoal(msg, "／goal status")
 	resumed := handler.handleGoalCommand(msg, "/goal resume")
-	if resumed == nil || !strings.Contains(resumed.Text, "目标不在暂停状态") {
+	if resumed == nil || !strings.Contains(resumed.Text, "is not paused") {
 		t.Fatalf("resume = %+v", resumed)
 	}
 	engine.mu.Lock()
@@ -2119,7 +2119,7 @@ func TestGoalPauseStopsTheQueuedTurnAndResumeRestartsIt(t *testing.T) {
 	wantCorrection := engine.planCorrection[activeID]
 	engine.mu.Unlock()
 	resp = handler.handleGoalCommand(IMUserMessage{UserID: activeID}, "/goal resume")
-	if resp == nil || !strings.Contains(resp.Text, "无法恢复") {
+	if resp == nil || !strings.Contains(resp.Text, "cannot resume") {
 		t.Fatalf("active resume = %+v", resp)
 	}
 	engine.mu.Lock()
