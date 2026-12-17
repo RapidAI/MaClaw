@@ -554,16 +554,15 @@ func (p *ProjectTabSessionPersist) sessionIDsByProject(db *sql.DB, projectPath s
 }
 
 func resetConversationStateTx(tx *sql.Tx, tabID string, now time.Time) error {
-	state, exists, err := loadConversationStateRow(tx, tabID)
+	state, _, err := loadConversationStateRow(tx, tabID)
 	if err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM tab_conversation_messages WHERE tab_id = ?`, tabID); err != nil {
 		return err
 	}
-	if !exists {
-		return nil
-	}
+	// Even a legacy row without normalized state gets a versioned empty state
+	// so a clear always advances the conversation version.
 	return writeConversationStateRow(tx, tabID, []string{}, []string{}, state.Version+1, now)
 }
 

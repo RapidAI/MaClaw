@@ -40,13 +40,68 @@ func conversationHasUniqueMessageIDs(messages []interface{}) bool {
 	return true
 }
 
+// conversationHotWindowNormalized reports whether a stored hot transcript
+// already satisfies the view window cut. Legacy SaveSession callers can store
+// a full transcript without folding; versioned loads fall back to the folding
+// loader for those instead of returning the whole transcript as hot.
+func conversationHotWindowNormalized(messages []interface{}) bool {
+	if len(messages) <= conversationViewHotMessages {
+		return true
+	}
+	cut := conversationViewCut(len(messages), func(i int) string {
+		return conversationViewRole(messages[i])
+	}, func(i int) bool {
+		return conversationViewStayHot(messages[i])
+	})
+	return cut == 0
+}
+
+// projectTabConversationSnapshot returns a consistent canonical hot snapshot
+// plus its version metadata for conflict responses. Normalized tabs read the
+// state and hot payloads in one SQLite read transaction; legacy rows fall back
+// to the metadata/session readers.
+func (a *App) projectTabConversationSnapshot(persist *ProjectTabSessionPersist, tabID string) (messages []interface{}, version int64, archiveCount int, clearedAt int64) {
+	messages = []interface{}{}
+	if persist == nil {
+		return messages, 0, 0, 0
+	}
+	if snapshots, snapVersion, snapArchive, snapCleared, exists, err := persist.LoadVersionedConversationSnapshot(tabID); err == nil && exists {
+		if snapshots == nil {
+			snapshots = []interface{}{}
+		}
+		return snapshots, snapVersion, snapArchive, snapCleared
+	}
+	version, archiveCount, clearedAt, _ = persist.ConversationMeta(tabID)
+	if session, err := persist.LoadSession(tabID); err == nil && session != nil {
+		messages = append(messages, session.Conversation...)
+		if clearedAt == 0 {
+			clearedAt = session.ConversationClearedAt
+		}
+	}
+	return messages, version, archiveCount, clearedAt
+}
+
 func conversationStorageKeyBaseID(key string) (string, bool) {
 	if !strings.HasPrefix(key, "id:") {
 		return "", false
 	}
 	id := strings.TrimPrefix(key, "id:")
-	if idx := strings.Index(id, "#"); idx >= 0 {
-		id = id[:idx]
+	// Duplicate-id rows carry a generated "#dup:N" suffix; strip only that
+	// suffix so an ordinary message id containing '#' survives intact.
+	if idx := strings.LastIndex(id, "#dup:"); idx >= 0 {
+		suffix := id[idx+len("#dup:"):]
+		if suffix != "" {
+			digits := true
+			for _, r := range suffix {
+				if r < '0' || r > '9' {
+					digits = false
+					break
+				}
+			}
+			if digits {
+				id = id[:idx]
+			}
+		}
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -60,7 +115,7 @@ func conversationStorageKeyBaseID(key string) (string, bool) {
 // payloads near the hot/archive boundary. Older archived rows stay untouched
 // in tab_conversation_messages instead of being decoded and rewritten as one
 // JSON document on every save.
-func foldProjectTabConversationWindowIncremental(persist *ProjectTabSessionPersist, tabID string, conversation []interface{}, archiveIDs []string) ([]interface{}, []string, []string, map[string]string, error) {
+func foldProjectTabConversationWindowIncremental(persist *ProjectTabSessionPersist, tabID string, conversation []interface{}, hotIDs, archiveIDs []string) ([]interface{}, []string, []string, map[string]string, error) {
 	if persist == nil {
 		return conversation, nil, nil, nil, fmt.Errorf("session persist is nil")
 	}
@@ -68,22 +123,27 @@ func foldProjectTabConversationWindowIncremental(persist *ProjectTabSessionPersi
 		return nil, nil, nil, nil, fmt.Errorf("incremental fold requires messages with unique ids")
 	}
 	convIDs := make(map[string]int, len(conversation))
+	convKeySet := make(map[string]struct{}, len(conversation))
+	needsTimeline := make(map[int]bool, len(conversation))
 	for i, raw := range conversation {
-		convIDs[strings.TrimSpace(conversationMessageID(raw))] = i
+		id := strings.TrimSpace(conversationMessageID(raw))
+		convIDs[id] = i
+		convKeySet[conversationStorageKeyFromID(id)] = struct{}{}
+		if codingTimelineValue(raw) == nil {
+			needsTimeline[i] = true
+		}
 	}
 	// mergeConversationSnapshots restores a coding timeline from an archived
 	// copy when the newer snapshot lost it. Only archive rows whose id appears
-	// in the incoming snapshot need to be read for that handoff.
+	// in the incoming snapshot without a timeline need to be read.
 	overlapArchiveKeys := make([]string, 0)
 	archiveRemaining := make([]string, 0, len(archiveIDs))
-	convKeySet := make(map[string]struct{}, len(conversation))
-	for _, raw := range conversation {
-		convKeySet[conversationStorageKeyFromID(conversationMessageID(raw))] = struct{}{}
-	}
 	for _, key := range archiveIDs {
 		if id, ok := conversationStorageKeyBaseID(key); ok {
-			if _, present := convIDs[id]; present {
-				overlapArchiveKeys = append(overlapArchiveKeys, key)
+			if index, present := convIDs[id]; present {
+				if needsTimeline[index] {
+					overlapArchiveKeys = append(overlapArchiveKeys, key)
+				}
 				continue
 			}
 			archiveRemaining = append(archiveRemaining, key)
@@ -125,6 +185,13 @@ func foldProjectTabConversationWindowIncremental(persist *ProjectTabSessionPersi
 	convMessageByKey := make(map[string]interface{}, len(conversation))
 	for i, key := range convKeys {
 		convMessageByKey[key] = conversation[i]
+	}
+	existingUnion := make(map[string]struct{}, len(hotIDs)+len(archiveIDs))
+	for _, key := range hotIDs {
+		existingUnion[key] = struct{}{}
+	}
+	for _, key := range archiveIDs {
+		existingUnion[key] = struct{}{}
 	}
 	fullOrder := make([]string, 0, len(archiveRemaining)+len(convKeys))
 	fullOrder = append(fullOrder, archiveRemaining...)
@@ -192,23 +259,25 @@ func foldProjectTabConversationWindowIncremental(persist *ProjectTabSessionPersi
 			}
 			return conversationViewStayHot(tailMessages[fullOrder[i]])
 		}
-		_ = start
 		cutForTail := conversationViewCut(n, roleAt, stayHot)
 		hotKeys := append([]string{}, fullOrder[cutForTail:]...)
 		archiveKeys := append([]string{}, fullOrder[:cutForTail]...)
 		if len(archiveKeys) > conversationViewArchiveMax {
 			archiveKeys = archiveKeys[len(archiveKeys)-conversationViewArchiveMax:]
 		}
-		return finishIncrementalWindow(persist, tabID, hotKeys, archiveKeys, convPayloads, loadedRaw)
+		return finishIncrementalWindow(persist, tabID, hotKeys, archiveKeys, convPayloads, loadedRaw, convMessageByKey, existingUnion)
 	}
 	hotKeys := append([]string{}, fullOrder...)
-	return finishIncrementalWindow(persist, tabID, hotKeys, []string{}, convPayloads, loadedRaw)
+	return finishIncrementalWindow(persist, tabID, hotKeys, []string{}, convPayloads, loadedRaw, convMessageByKey, existingUnion)
 }
 
-func finishIncrementalWindow(persist *ProjectTabSessionPersist, tabID string, hotKeys, archiveKeys []string, convPayloads map[string]string, loadedRaw map[string]string) ([]interface{}, []string, []string, map[string]string, error) {
+func finishIncrementalWindow(persist *ProjectTabSessionPersist, tabID string, hotKeys, archiveKeys []string, convPayloads, loadedRaw map[string]string, convMessageByKey map[string]interface{}, existingUnion map[string]struct{}) ([]interface{}, []string, []string, map[string]string, error) {
 	hotRaw := make(map[string]string, len(hotKeys))
 	missing := make([]string, 0)
 	for _, key := range hotKeys {
+		if _, ok := convMessageByKey[key]; ok {
+			continue
+		}
 		if raw, ok := convPayloads[key]; ok {
 			hotRaw[key] = raw
 			continue
@@ -230,6 +299,10 @@ func finishIncrementalWindow(persist *ProjectTabSessionPersist, tabID string, ho
 	}
 	hotMessages := make([]interface{}, 0, len(hotKeys))
 	for _, key := range hotKeys {
+		if message, ok := convMessageByKey[key]; ok {
+			hotMessages = append(hotMessages, message)
+			continue
+		}
 		raw, ok := hotRaw[key]
 		if !ok {
 			return nil, nil, nil, nil, fmt.Errorf("conversation message %q missing for tab %q", key, tabID)
@@ -240,18 +313,24 @@ func finishIncrementalWindow(persist *ProjectTabSessionPersist, tabID string, ho
 		}
 		hotMessages = append(hotMessages, message)
 	}
-	convKeys := make([]string, 0, len(convPayloads))
-	for key := range convPayloads {
-		convKeys = append(convKeys, key)
-	}
-	existing, err := persist.LoadConversationPayloads(tabID, convKeys)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
+	compareKeys := make([]string, 0, len(convPayloads))
 	upserts := make(map[string]string)
 	for key, raw := range convPayloads {
-		if existing[key] != raw {
+		if _, exists := existingUnion[key]; !exists {
 			upserts[key] = raw
+			continue
+		}
+		compareKeys = append(compareKeys, key)
+	}
+	if len(compareKeys) > 0 {
+		existing, err := persist.LoadConversationPayloads(tabID, compareKeys)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		for _, key := range compareKeys {
+			if existing[key] != convPayloads[key] {
+				upserts[key] = convPayloads[key]
+			}
 		}
 	}
 	return hotMessages, hotKeys, archiveKeys, upserts, nil
@@ -299,19 +378,13 @@ func (a *App) saveProjectTabConversationResult(tabID string, conversation []inte
 		result.ProjectPath = cloudProjectPath
 		return result, nil
 	}
-	_, archiveIDs, stateVersion, stateExists, stateErr := persist.ConversationState(tabID)
+	hotIDs, archiveIDs, stateVersion, stateExists, stateErr := persist.ConversationState(tabID)
 	if stateErr != nil {
 		return result, stateErr
 	}
 	if expectedVersion != nil && *expectedVersion != stateVersion {
 		result.Conflict = true
-		result.Version = stateVersion
-		result.ArchiveCount = len(archiveIDs)
-		if session, err := persist.LoadSession(tabID); err == nil && session != nil {
-			result.Messages = append([]interface{}{}, session.Conversation...)
-		} else {
-			result.Messages = []interface{}{}
-		}
+		result.Messages, result.Version, result.ArchiveCount, _ = a.projectTabConversationSnapshot(persist, tabID)
 		return result, nil
 	}
 	if !stateExists {
@@ -351,9 +424,7 @@ func (a *App) saveProjectTabConversationResult(tabID string, conversation []inte
 		log.Printf("[SaveProjectTabConversation] ignored stale tab=%s clear_at=%d", tabID, session.ConversationClearedAt)
 		result.Conflict = true
 		result.Stale = true
-		result.Version = stateVersion
-		result.Messages = append([]interface{}{}, session.Conversation...)
-		result.ArchiveCount = len(archiveIDs)
+		result.Messages, result.Version, result.ArchiveCount, _ = a.projectTabConversationSnapshot(persist, tabID)
 		return result, nil
 	}
 	next, kept := preserveCodingProcessRows(session.Conversation, conversation)
@@ -373,7 +444,7 @@ func (a *App) saveProjectTabConversationResult(tabID string, conversation []inte
 		cloudProjectPath = saved.ProjectPath
 		return saved, nil
 	}
-	hotMessages, hotKeys, archiveKeys, upserts, foldErr := foldProjectTabConversationWindowIncremental(persist, tabID, session.Conversation, archiveIDs)
+	hotMessages, hotKeys, archiveKeys, upserts, foldErr := foldProjectTabConversationWindowIncremental(persist, tabID, session.Conversation, hotIDs, archiveIDs)
 	if foldErr != nil {
 		saved, err := a.saveProjectTabConversationLegacyLocked(persist, tabID, conversation)
 		if err != nil {
@@ -400,14 +471,7 @@ func (a *App) saveProjectTabConversationResult(tabID string, conversation []inte
 	})
 	if errors.Is(err, errConversationVersionConflict) {
 		result.Conflict = true
-		result.Version, _ = persist.ConversationVersion(tabID)
-		_, freshArchiveIDs, _, _, _ := persist.ConversationState(tabID)
-		result.ArchiveCount = len(freshArchiveIDs)
-		if fresh, loadErr := persist.LoadSession(tabID); loadErr == nil && fresh != nil {
-			result.Messages = append([]interface{}{}, fresh.Conversation...)
-		} else {
-			result.Messages = []interface{}{}
-		}
+		result.Messages, result.Version, result.ArchiveCount, _ = a.projectTabConversationSnapshot(persist, tabID)
 		return result, nil
 	}
 	if err != nil {
@@ -445,8 +509,8 @@ func (a *App) saveProjectTabConversationLegacyLocked(persist *ProjectTabSessionP
 			log.Printf("[SaveProjectTabConversation] ignored stale tab=%s clear_at=%d", tabID, session.ConversationClearedAt)
 			result.Stale = true
 			result.Conflict = true
-			result.Version, _ = persist.ConversationVersion(tabID)
-			result.Messages = append([]interface{}{}, session.Conversation...)
+			result.Messages, result.Version, result.ArchiveCount, _ = a.projectTabConversationSnapshot(persist, tabID)
+			result.ProjectPath = session.ProjectPath
 			return result, nil
 		}
 		next, kept := preserveCodingProcessRows(session.Conversation, conversation)
@@ -506,16 +570,63 @@ func (a *App) LoadProjectTabConversationVersioned(tabID string) map[string]inter
 	if tabID == "" {
 		return response
 	}
-	messages := a.LoadProjectTabConversation(tabID)
+	persist := a.ensureProjectTabSessionPersist()
+	if messages, version, archiveCount, clearedAt, exists, err := persist.LoadVersionedConversationSnapshot(tabID); err == nil && exists && conversationHotWindowNormalized(messages) {
+		response["version"] = version
+		response["messages"] = messages
+		response["archive_count"] = archiveCount
+		response["cleared_at"] = clearedAt
+		return response
+	}
+	var (
+		messages     []interface{}
+		version      int64
+		archiveCount int
+		clearedAt    int64
+		resolved     bool
+	)
+	// Legacy rows, or a state whose hot transcript was written without folding
+	// (SaveSession callers), fall back to the materialized loader that folds and
+	// persists the window. Once that migration creates normalized state, read it
+	// back atomically instead of pairing a second full load with a separate
+	// metadata query.
+	for attempt := 0; attempt < 4; attempt++ {
+		if snapshots, snapVersion, snapArchive, snapCleared, exists, snapErr := persist.LoadVersionedConversationSnapshot(tabID); snapErr == nil && exists && conversationHotWindowNormalized(snapshots) {
+			response["version"] = snapVersion
+			response["messages"] = snapshots
+			response["archive_count"] = snapArchive
+			response["cleared_at"] = snapCleared
+			return response
+		}
+		beforeVersion, beforeArchive, beforeCleared, err := persist.ConversationMeta(tabID)
+		if err != nil {
+			break
+		}
+		loaded := a.LoadProjectTabConversation(tabID)
+		afterVersion, afterArchive, afterCleared, err := persist.ConversationMeta(tabID)
+		if err != nil {
+			break
+		}
+		messages = loaded
+		version = afterVersion
+		archiveCount = afterArchive
+		clearedAt = afterCleared
+		if beforeVersion == afterVersion && beforeArchive == afterArchive && beforeCleared == afterCleared {
+			resolved = true
+			break
+		}
+	}
+	if !resolved {
+		if snapshots, snapVersion, snapArchive, snapCleared, exists, snapErr := persist.LoadVersionedConversationSnapshot(tabID); snapErr == nil && exists && conversationHotWindowNormalized(snapshots) {
+			response["version"] = snapVersion
+			response["messages"] = snapshots
+			response["archive_count"] = snapArchive
+			response["cleared_at"] = snapCleared
+			return response
+		}
+	}
 	if messages == nil {
 		messages = []interface{}{}
-	}
-	persist := a.ensureProjectTabSessionPersist()
-	version, _ := persist.ConversationVersion(tabID)
-	archiveCount, _ := persist.ConversationViewArchiveCount(tabID)
-	clearedAt := int64(0)
-	if session, err := persist.LoadSession(tabID); err == nil && session != nil {
-		clearedAt = session.ConversationClearedAt
 	}
 	response["version"] = version
 	response["messages"] = messages
@@ -548,9 +659,14 @@ func (a *App) SyncProjectTabConversation(tabID string, baseVersion int64, manife
 			response["version"], _ = a.ensureProjectTabSessionPersist().ConversationVersion(tabID)
 			return response
 		}
+		if !result.Cleared {
+			response["error"] = "conversation clear skipped"
+			response["version"], _ = a.ensureProjectTabSessionPersist().ConversationVersion(tabID)
+			return response
+		}
 		response["ok"] = true
 		response["applied"] = result.Saved
-		response["cleared"] = result.Cleared
+		response["cleared"] = true
 		response["version"] = result.Version
 		response["archive_count"] = result.ArchiveCount
 		response["messages"] = []interface{}{}
@@ -591,6 +707,22 @@ func (a *App) SyncProjectTabConversation(tabID string, baseVersion int64, manife
 		}
 	}
 	persist := a.ensureProjectTabSessionPersist()
+	_, _, currentVersion, _, stateErr := persist.ConversationState(tabID)
+	if stateErr != nil {
+		response["error"] = stateErr.Error()
+		return response
+	}
+	if currentVersion != baseVersion {
+		// Check the version before resolving manifest payloads so a stale
+		// snapshot after a clear/delete returns a clean conflict with the
+		// current canonical snapshot instead of "payload unavailable".
+		response["conflict"] = true
+		snapshots, snapVersion, snapArchive, _ := a.projectTabConversationSnapshot(persist, tabID)
+		response["version"] = snapVersion
+		response["archive_count"] = snapArchive
+		response["messages"] = snapshots
+		return response
+	}
 	resolved := make(map[string]interface{}, len(manifestIDs))
 	for id, raw := range upsertByID {
 		resolved[id] = raw
@@ -651,16 +783,11 @@ func (a *App) SyncProjectTabConversation(tabID string, baseVersion int64, manife
 			}
 			for _, id := range stillMissing {
 				if _, ok := resolved[id]; !ok {
-					version, _ := persist.ConversationVersion(tabID)
-					_, archiveIDs, _, _, _ := persist.ConversationState(tabID)
 					response["conflict"] = true
-					response["version"] = version
-					response["archive_count"] = len(archiveIDs)
-					if session, err := persist.LoadSession(tabID); err == nil && session != nil {
-						response["messages"] = append([]interface{}{}, session.Conversation...)
-					} else {
-						response["messages"] = []interface{}{}
-					}
+					snapshots, snapVersion, snapArchive, _ := a.projectTabConversationSnapshot(persist, tabID)
+					response["version"] = snapVersion
+					response["archive_count"] = snapArchive
+					response["messages"] = snapshots
 					response["error"] = fmt.Sprintf("manifest message %q is unavailable", id)
 					return response
 				}
@@ -686,8 +813,13 @@ func (a *App) SyncProjectTabConversation(tabID string, baseVersion int64, manife
 		response["messages"] = result.Messages
 		return response
 	}
+	if !result.Saved {
+		response["error"] = "conversation save skipped"
+		response["version"], _ = persist.ConversationVersion(tabID)
+		return response
+	}
 	response["ok"] = true
-	response["applied"] = result.Saved
+	response["applied"] = true
 	response["version"] = result.Version
 	response["archive_count"] = result.ArchiveCount
 	return response

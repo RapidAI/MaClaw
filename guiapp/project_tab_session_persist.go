@@ -580,10 +580,10 @@ func (p *ProjectTabSessionPersist) SaveConversationViewArchive(tabID string, mes
 	if err := p.saveConversationArchiveDB(tabID, messages); err != nil {
 		return err
 	}
-	if len(messages) == 0 {
-		if dir, dirErr := p.sessionsDir(); dirErr == nil {
-			removeConversationViewArchive(dir, tabID)
-		}
+	// The normalized state row is authoritative after this write; drop any
+	// legacy file copy so an old archive cannot shadow it after a restart.
+	if dir, dirErr := p.sessionsDir(); dirErr == nil {
+		removeConversationViewArchive(dir, tabID)
 	}
 	return nil
 }

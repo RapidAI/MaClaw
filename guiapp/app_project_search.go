@@ -1447,19 +1447,27 @@ func expertTaskArchiveTabIDWithPrefix(projectPath, prefix string) string {
 	return prefix + base
 }
 
+func conversationMessageRole(raw interface{}) string {
+	if msg, ok := raw.(map[string]interface{}); ok {
+		role, _ := msg["role"].(string)
+		return strings.ToLower(strings.TrimSpace(role))
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return ""
+	}
+	var entry struct {
+		Role string `json:"role"`
+	}
+	if json.Unmarshal(data, &entry) != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(entry.Role))
+}
+
 func sessionSnapshotHasUserTurn(conversation []interface{}) bool {
 	for _, raw := range conversation {
-		data, err := json.Marshal(raw)
-		if err != nil {
-			continue
-		}
-		var entry struct {
-			Role string `json:"role"`
-		}
-		if json.Unmarshal(data, &entry) != nil {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(entry.Role), "user") {
+		if conversationMessageRole(raw) == "user" {
 			return true
 		}
 	}
@@ -10350,12 +10358,29 @@ func mergeConversationWithExpertArchive(persist *ProjectTabSessionPersist, tabID
 	if strings.TrimSpace(tabID) == archiveID || strings.TrimSpace(tabID) == legacyID {
 		return conversation
 	}
-	archived, err := persist.LoadSession(archiveID)
-	if (err != nil || archived == nil || normalizeProjectSessionPath(archived.ProjectPath) != projectPath) && legacyID != archiveID {
-		archived, err = persist.LoadSession(legacyID)
-		archiveID = legacyID
+	candidates := []string{archiveID}
+	if legacyID != archiveID {
+		candidates = append(candidates, legacyID)
 	}
-	if err != nil || archived == nil || normalizeProjectSessionPath(archived.ProjectPath) != projectPath {
+	paths, pathsErr := persist.SessionProjectPaths(candidates)
+	if pathsErr != nil {
+		return conversation
+	}
+	var archived *TabSessionData
+	for _, candidate := range candidates {
+		path, exists := paths[candidate]
+		if !exists || normalizeProjectSessionPath(path) != projectPath {
+			continue
+		}
+		loaded, err := persist.LoadSession(candidate)
+		if err != nil || loaded == nil || normalizeProjectSessionPath(loaded.ProjectPath) != projectPath {
+			continue
+		}
+		archived = loaded
+		archiveID = candidate
+		break
+	}
+	if archived == nil {
 		return conversation
 	}
 	olderArchive, archiveErr := persist.LoadConversationViewArchive(archiveID)
@@ -10744,6 +10769,56 @@ func cloneJSONValue(value interface{}) interface{} {
 	return cloned
 }
 
+func conversationTimestampNumber(value interface{}) int64 {
+	switch typed := value.(type) {
+	case float64:
+		return int64(typed)
+	case float32:
+		return int64(typed)
+	case int:
+		return int64(typed)
+	case int32:
+		return int64(typed)
+	case int64:
+		return typed
+	case uint:
+		return int64(typed)
+	case uint32:
+		return int64(typed)
+	case uint64:
+		return int64(typed)
+	case json.Number:
+		if parsed, err := typed.Int64(); err == nil {
+			return parsed
+		}
+		if parsed, err := typed.Float64(); err == nil {
+			return int64(parsed)
+		}
+	case string:
+		if parsed, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64); err == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func conversationMessageTimestamp(raw interface{}) int64 {
+	if msg, ok := raw.(map[string]interface{}); ok {
+		return conversationTimestampNumber(msg["timestamp"])
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return 0
+	}
+	var entry struct {
+		Timestamp interface{} `json:"timestamp"`
+	}
+	if json.Unmarshal(data, &entry) != nil {
+		return 0
+	}
+	return conversationTimestampNumber(entry.Timestamp)
+}
+
 // tabConversationPassesClearFence rejects snapshots created before the most
 // recent clear. Browser save calls are asynchronous, so a request dispatched
 // before a clear can otherwise arrive afterwards and revive old history.
@@ -10753,26 +10828,7 @@ func tabConversationPassesClearFence(session *TabSessionData, conversation []int
 	}
 	var newest int64
 	for _, raw := range conversation {
-		data, err := json.Marshal(raw)
-		if err != nil {
-			continue
-		}
-		var entry struct {
-			Timestamp interface{} `json:"timestamp"`
-		}
-		if json.Unmarshal(data, &entry) != nil {
-			continue
-		}
-		var timestamp int64
-		switch value := entry.Timestamp.(type) {
-		case float64:
-			timestamp = int64(value)
-		case string:
-			if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(value), 10, 64); parseErr == nil {
-				timestamp = parsed
-			}
-		}
-		if timestamp > newest {
+		if timestamp := conversationMessageTimestamp(raw); timestamp > newest {
 			newest = timestamp
 		}
 	}

@@ -89,7 +89,7 @@ func conversationStorageKeysAndPayloads(messages []interface{}) ([]string, map[s
 		used[base]++
 		key := base
 		if used[base] > 1 {
-			key = fmt.Sprintf("%s#%d", base, used[base])
+			key = fmt.Sprintf("%s#dup:%d", base, used[base])
 		}
 		keys[i] = key
 		payloads[key] = string(encoded)
@@ -501,6 +501,162 @@ func (p *ProjectTabSessionPersist) ConversationVersion(tabID string) (int64, err
 		return 0, nil
 	}
 	return version, nil
+}
+
+// ConversationMeta reads the version, archive count and clear fence together
+// for a versioned load response, using one lock and one database callback.
+func (p *ProjectTabSessionPersist) ConversationMeta(tabID string) (version int64, archiveCount int, clearedAt int64, err error) {
+	if p == nil {
+		return 0, 0, 0, nil
+	}
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
+	err = p.withSessionDB(func(db *sql.DB) error {
+		state, exists, stateErr := loadConversationStateRow(db, tabID)
+		if stateErr != nil {
+			return stateErr
+		}
+		if exists {
+			version = state.Version
+			archiveCount = len(state.ArchiveIDs)
+		} else {
+			var legacyCount int
+			countErr := db.QueryRow(`SELECT message_count FROM conversation_view_archives WHERE tab_id = ?`, tabID).Scan(&legacyCount)
+			if countErr == nil {
+				archiveCount = legacyCount
+			} else if !errors.Is(countErr, sql.ErrNoRows) {
+				return countErr
+			}
+		}
+		clearErr := db.QueryRow(`SELECT conversation_cleared_at FROM tab_sessions WHERE tab_id = ?`, tabID).Scan(&clearedAt)
+		if clearErr != nil && !errors.Is(clearErr, sql.ErrNoRows) {
+			return clearErr
+		}
+		return nil
+	})
+	return version, archiveCount, clearedAt, err
+}
+
+// LoadVersionedConversationSnapshot reads the normalized hot transcript and
+// its version/archive/clear metadata in one read transaction. It returns
+// exists=false for legacy rows that have no normalized state yet, letting the
+// caller use the legacy load/migration path.
+func (p *ProjectTabSessionPersist) LoadVersionedConversationSnapshot(tabID string) (messages []interface{}, version int64, archiveCount int, clearedAt int64, exists bool, err error) {
+	if p == nil {
+		return nil, 0, 0, 0, false, nil
+	}
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
+	var rawPayloads []string
+	err = p.withSessionDB(func(db *sql.DB) error {
+		tx, txErr := db.Begin()
+		if txErr != nil {
+			return txErr
+		}
+		defer func() { _ = tx.Rollback() }()
+		state, ok, stateErr := loadConversationStateRow(tx, tabID)
+		if stateErr != nil {
+			return stateErr
+		}
+		if !ok {
+			return nil
+		}
+		exists = true
+		version = state.Version
+		archiveCount = len(state.ArchiveIDs)
+		rawPayloads, stateErr = loadRawPayloadsInOrder(tx, tabID, state.HotIDs)
+		if stateErr != nil {
+			return stateErr
+		}
+		clearErr := tx.QueryRow(`SELECT conversation_cleared_at FROM tab_sessions WHERE tab_id = ?`, tabID).Scan(&clearedAt)
+		if clearErr != nil && !errors.Is(clearErr, sql.ErrNoRows) {
+			return clearErr
+		}
+		return tx.Commit()
+	})
+	if err != nil || !exists {
+		return nil, version, archiveCount, clearedAt, exists, err
+	}
+	messages, err = decodeRawConversationPayloads(rawPayloads)
+	if err != nil {
+		return nil, version, archiveCount, clearedAt, true, err
+	}
+	if messages == nil {
+		messages = []interface{}{}
+	}
+	return messages, version, archiveCount, clearedAt, true, nil
+}
+
+// SessionProjectPaths reads only the project_path column for the given tab ids.
+// Callers that probe optional archive tabs can check ownership without decoding
+// their conversation payloads.
+func (p *ProjectTabSessionPersist) SessionProjectPaths(tabIDs []string) (map[string]string, error) {
+	result := make(map[string]string, len(tabIDs))
+	if p == nil || len(tabIDs) == 0 {
+		return result, nil
+	}
+	seen := make(map[string]struct{}, len(tabIDs))
+	unique := make([]string, 0, len(tabIDs))
+	for _, rawID := range tabIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return result, nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	err := p.withSessionDB(func(db *sql.DB) error {
+		const chunkSize = 300
+		for start := 0; start < len(unique); start += chunkSize {
+			end := start + chunkSize
+			if end > len(unique) {
+				end = len(unique)
+			}
+			chunk := unique[start:end]
+			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+			args := make([]any, 0, len(chunk))
+			for _, id := range chunk {
+				args = append(args, id)
+			}
+			rows, err := db.Query(`SELECT tab_id, project_path FROM tab_sessions WHERE tab_id IN (`+placeholders+`)`, args...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var id, projectPath string
+				if err := rows.Scan(&id, &projectPath); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				result[id] = projectPath
+			}
+			if err := rows.Err(); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			_ = rows.Close()
+		}
+		return nil
+	})
+	return result, err
 }
 
 // LoadConversationPayloads reads raw payload JSON for the given storage keys.

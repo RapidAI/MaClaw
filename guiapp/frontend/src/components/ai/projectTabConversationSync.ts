@@ -30,7 +30,8 @@ export function forgetProjectTabConversationSyncState(tabID: string): void {
     const key = String(tabID || "").trim();
     if (!key) return;
     syncStates.delete(key);
-    syncQueues.delete(key);
+    // Keep an in-flight queue entry so a tab id reused by a later task chains
+    // behind any save still talking to the backend for the old tab.
 }
 
 function versionedBindings(): {
@@ -151,7 +152,7 @@ async function refreshVersionedState(tabID: string): Promise<unknown[] | null> {
 }
 
 async function fallbackSnapshotSave(tabID: string, snapshot: unknown[]): Promise<void> {
-    await AppBindings.SaveProjectTabConversation(tabID, snapshot as never);
+    await AppBindings.SaveProjectTabConversation(tabID, snapshot as any[]);
     syncStates.delete(tabID);
     // Re-read the canonical version/manifest when the backend supports it so
     // the next save starts from the version the fallback write committed.
@@ -161,7 +162,7 @@ async function fallbackSnapshotSave(tabID: string, snapshot: unknown[]): Promise
 async function saveVersioned(tabID: string, snapshot: unknown[]): Promise<void> {
     const bindings = versionedBindings();
     if (!bindings) {
-        await AppBindings.SaveProjectTabConversation(tabID, snapshot as never);
+        await AppBindings.SaveProjectTabConversation(tabID, snapshot as any[]);
         return;
     }
     let state = syncStates.get(tabID);
@@ -218,14 +219,19 @@ async function saveVersioned(tabID: string, snapshot: unknown[]): Promise<void> 
     await fallbackSnapshotSave(tabID, snapshot);
 }
 
-function enqueueTabSync(tabID: string, job: () => Promise<void>): Promise<void> {
+function enqueueTabTask<T>(tabID: string, job: () => Promise<T>): Promise<T> {
     const previous = syncQueues.get(tabID) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(job);
-    syncQueues.set(tabID, next);
-    void next.finally(() => {
-        if (syncQueues.get(tabID) === next) syncQueues.delete(tabID);
+    const settled = next.then(() => undefined, () => undefined);
+    syncQueues.set(tabID, settled);
+    void settled.finally(() => {
+        if (syncQueues.get(tabID) === settled) syncQueues.delete(tabID);
     });
     return next;
+}
+
+function enqueueTabSync(tabID: string, job: () => Promise<void>): Promise<void> {
+    return enqueueTabTask(tabID, job);
 }
 
 /** Load a tab transcript through the versioned binding when available. */
@@ -235,12 +241,14 @@ export function loadProjectTabConversation(tabID: string): Promise<unknown[]> {
         syncStates.delete(tabID);
         return Promise.resolve(AppBindings.LoadProjectTabConversation(tabID) as Promise<unknown[]>);
     }
-    return (async () => {
+    // Loads join the same per-tab queue as saves so a pending close flush
+    // cannot race a reopen load and overwrite the acknowledged version.
+    return enqueueTabTask(tabID, async () => {
         const messages = await refreshVersionedState(tabID);
         if (messages !== null) return messages;
         syncStates.delete(tabID);
         return await (AppBindings.LoadProjectTabConversation(tabID) as Promise<unknown[]>);
-    })();
+    });
 }
 
 /** Persist a tab transcript snapshot, sending only message deltas when supported. */
@@ -250,7 +258,7 @@ export function saveProjectTabConversation(tabID: string, history: unknown[]): P
     if (!bindings) {
         // Keep the legacy path synchronous so existing timer-driven callers and
         // older generated runtimes see the same binding invocation shape.
-        return AppBindings.SaveProjectTabConversation(tabID, snapshot as never);
+        return AppBindings.SaveProjectTabConversation(tabID, snapshot as any[]);
     }
     return enqueueTabSync(tabID, () => saveVersioned(tabID, snapshot));
 }
