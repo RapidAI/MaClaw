@@ -768,7 +768,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
 
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
 
-        expect(await screen.findByRole('button', { name: '\u706b\u5c71\u5f15\u64ce Agent Plan' })).toBeTruthy();
+        expect(await screen.findByRole('button', { name: 'Volcengine Agent Plan' })).toBeTruthy();
     });
 
     it('rolls back the reasoning selection and reports an error when saving fails', async () => {
@@ -1419,7 +1419,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
 
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
 
-        await screen.findByText('MaClaw\u5b98\u65b9');
+        await screen.findByText('MaClaw Official');
         const maclawButtons = screen.getAllByRole('button').filter(button => button.textContent?.includes('MaClaw'));
         expect(maclawButtons).toHaveLength(1);
         expect(screen.getByText('Period limited')).toBeTruthy();
@@ -1446,7 +1446,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
 
         await waitFor(() => {
-            expect(screen.getAllByText('MaClaw\u5b98\u65b9').length).toBeGreaterThan(0);
+            expect(screen.getAllByText('MaClaw Official').length).toBeGreaterThan(0);
         });
         expect(screen.queryByText('Period limited')).toBeNull();
     });

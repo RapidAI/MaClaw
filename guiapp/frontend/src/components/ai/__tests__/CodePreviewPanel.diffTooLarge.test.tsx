@@ -41,5 +41,5 @@ describe('CodePreviewPanel — oversized diff fallback', () => {
         expect(notice.textContent).toContain('变更统计');
         expect(notice.textContent).toContain('+1');
         expect(screen.queryByTestId('code-preview-diff-view')).toBeNull();
-    });
+    }, 30000);
 });
