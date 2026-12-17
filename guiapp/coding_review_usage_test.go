@@ -34,3 +34,24 @@ func TestCodingLLMUsageTotalsAccumulateProviderUsage(t *testing.T) {
 		t.Fatalf("ledger entry = %+v", entry)
 	}
 }
+
+func TestCodingLLMUsageTotalsClampsCacheAndHonorsProviderPricing(t *testing.T) {
+	// More cached than prompt tokens must not yield a negative input leg.
+	var clamped codingLLMUsageTotals
+	clamped.add(corelib.MaclawLLMConfig{}, &llm.Usage{PromptTokens: 100, CompletionTokens: 10, CachedInputTokens: 400, CacheWriteTokens: 50})
+	if clamped.CachedInputTokens != 100 || clamped.CostRMB <= 0 {
+		t.Fatalf("clamped totals = %+v", clamped)
+	}
+	// Configured prices win over the default rate card, matching TurnUsageFromLLM.
+	cfg := corelib.MaclawLLMConfig{
+		InputPricePerMTokensRMB:      4,
+		OutputPricePerMTokensRMB:     8,
+		CacheReadPricePerMTokensRMB:  1,
+		CacheWritePricePerMTokensRMB: 4,
+	}
+	var priced codingLLMUsageTotals
+	priced.add(cfg, &llm.Usage{PromptTokens: 1000000, CompletionTokens: 0})
+	if priced.CostRMB < 3.999 || priced.CostRMB > 4.001 {
+		t.Fatalf("configured-price cost = %v, want ~4", priced.CostRMB)
+	}
+}

@@ -532,7 +532,9 @@ func (h *IMMessageHandler) setStickyCodingStepStatuses(userID string, steps []co
 		mem.DisplayedStepRound = 0
 		mem.PlanPaused = false
 		mem.PlanPausedStep = 0
+		mem.PlanPausedFailures = 0
 		mem.PlanPausedReason = ""
+		mem.PlanPausedAtUnix = 0
 		// A freshly seeded list is an approval or a new plan. Keep the
 		// started bit only when this list itself already has a started step.
 		started := false

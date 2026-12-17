@@ -480,6 +480,16 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 			if streamCtx.Err() != nil {
 				goto postLoop
 			}
+			// The hard total watchdog closes this socket too. Its close is a
+			// timeout, never a completed answer: cut the stream with the
+			// llm_timeout marker so retries classify it.
+			if wsTotalTimedOut.Load() {
+				streamErr = fmt.Errorf("llm_timeout: Responses API WebSocket total timeout (%v): stream exceeded the hard total window", totalFor)
+				if contentBuf.Len() == 0 && reasoningBuf.Len() == 0 && len(itemAccums) == 0 {
+					return agent.VerifiedToolSurfaceDispatch{Receipt: receipt}, streamErr
+				}
+				goto postLoop
+			}
 			// The idle watchdog closes this socket itself. That close frame is a
 			// normal closure, and treating it as a finished answer would paste
 			// the thinking trace into the reply.
@@ -745,6 +755,12 @@ postLoop:
 			Choices:    []llm.Choice{{Message: llm.Message{Role: "assistant"}, FinishReason: "stop"}},
 			Usage:      usage,
 		}, Receipt: receipt}, streamCtx.Err()
+	}
+
+	// A total timeout racing a normal close must still fail the stream
+	// instead of returning the truncated answer as complete.
+	if wsTotalTimedOut.Load() && streamErr == nil {
+		streamErr = fmt.Errorf("llm_timeout: Responses API WebSocket total timeout (%v): stream exceeded the hard total window", totalFor)
 	}
 
 	// -------------------------------------------------------------------

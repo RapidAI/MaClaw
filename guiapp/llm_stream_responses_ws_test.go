@@ -1117,6 +1117,50 @@ func TestResponsesWSStreamUnexpectedCloseKeepsPartialAndError(t *testing.T) {
 	}
 }
 
+func TestResponsesWSStreamTotalTimeoutAborts(t *testing.T) {
+	oldTotal := guiStreamTotalTimeout
+	guiStreamTotalTimeout = 150 * time.Millisecond
+	defer func() { guiStreamTotalTimeout = oldTotal }()
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"ws partial answer"}`)); err != nil {
+			return
+		}
+		// Stay open without a terminal event: only the hard total window can
+		// end this stream.
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	resp, err := (&IMMessageHandler{}).doResponsesWSLLMRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses_ws"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "test"}}, nil, srv.Client(), nil, nil,
+	)
+	if err == nil || !strings.Contains(err.Error(), "llm_timeout") {
+		t.Fatalf("err = %v, want llm_timeout total timeout", err)
+	}
+	if got := llm.ClassifyLLMError(err); got != llm.LLMErrorStreamTimeout {
+		t.Fatalf("class = %q, want stream_timeout", got)
+	}
+	if resp == nil || len(resp.Choices) == 0 || resp.Choices[0].Message.Content != "ws partial answer" {
+		t.Fatalf("partial content dropped: %#v", resp)
+	}
+}
+
 func TestResponsesWSStreamCompletedFailedStatusIsNotSuccess(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

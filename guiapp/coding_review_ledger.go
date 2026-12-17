@@ -157,7 +157,10 @@ func (h *IMMessageHandler) recordCodingReviewDispositionForIssue(userID, taskID,
 			if trigger != "" && e.Trigger != trigger {
 				continue
 			}
-			if len(e.Issues) > 0 && !codingLedgerEntryHasIssue(e, issueID) {
+			// The one-shot reply only names issues rendered from the ledger; an
+			// entry without that issue (including an entry with no issues at all)
+			// must not absorb the disposition.
+			if !codingLedgerEntryHasIssue(e, issueID) {
 				continue
 			}
 			merged, ok := codingagent.MergeReviewDisposition(entries[i], disposition)

@@ -12682,7 +12682,7 @@ func codingPrevOutputsForBullets(prevOutputs []string) []string {
 	return codingDropReviewContextEntries(codingDropLabeledPrevOutputs(prevOutputs, prefixes...))
 }
 
-// codingPrevOutputIsReviewContext reports whether the entry is the bounded keeps a short tail of the prior
+// codingPrevOutputsForOperationalBullets keeps a short tail of the prior
 // result so the turn can locate an existing binary. The multi-step carry
 // puts the latest step at the end, which is where the product path sits.
 // codingBulletItemText hard-cuts that tail: a recovery marker would send

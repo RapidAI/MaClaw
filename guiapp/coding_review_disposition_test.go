@@ -85,6 +85,34 @@ func TestCodingReviewDispositionResponseIgnoresProseAndInvalidAnswers(t *testing
 	}
 }
 
+func TestCodingReviewDispositionDoesNotLandOnIssueFreeEntry(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	h := &IMMessageHandler{app: app}
+	userID := "review-issuefree-user:" + time.Now().Format("150405.000000000")
+	h.appendCodingReviewLedger(userID, codingagent.ReviewLedgerEntry{
+		Trigger: codingagent.ReviewTriggerPlanSelfReview,
+		TaskID:  "T3",
+		Verdict: codingagent.ReviewVerdictIssues,
+		Issues:  []codingagent.ReviewIssue{{ID: "T3-r1", Target: "c.go", Change: "补校验"}},
+	})
+	// A newer entry with no issues must not absorb a disposition that names the
+	// older entry's issue.
+	h.appendCodingReviewLedger(userID, codingagent.ReviewLedgerEntry{
+		Trigger: codingagent.ReviewTriggerFinalReview,
+		TaskID:  "T3",
+		Verdict: codingagent.ReviewVerdictPass,
+	})
+	if h.recordCodingReviewDispositionForIssue(userID, "T3", codingagent.ReviewTriggerFinalReview, codingagent.ReviewDisposition{
+		IssueID: "T3-r1", Action: "adopt",
+	}, 4) {
+		t.Fatal("issue-free entry absorbed the disposition")
+	}
+	entries := h.codingReviewLedgerEntries(userID)
+	if len(entries) != 2 || len(entries[0].Disposition) != 0 || len(entries[1].Disposition) != 0 {
+		t.Fatalf("ledger changed: %+v", entries)
+	}
+}
+
 func TestCodingReviewCardsMarkUnresolvedAndRoleUsage(t *testing.T) {
 	app := newProjectSearchTestApp(t)
 	h := &IMMessageHandler{app: app}
