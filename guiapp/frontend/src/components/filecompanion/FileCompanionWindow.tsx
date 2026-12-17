@@ -52,6 +52,7 @@ import {
     SetFileCompanionOpenSet,
     AddFileCompanionShareNote,
     ReviewFileCompanionShareNote,
+    InjectFileCompanionGuideReference,
     SendFileCompanionMessage,
     SendFileCompanionWebMessage,
     SyncFileCompanionShare,
@@ -322,7 +323,7 @@ type SaveResult = {
 // the Markdown body, nothing else.
 type CompanionChatTurn = { role: "user" | "assistant"; content: string };
 
-type ChatMessage = { id: string; role: "user" | "assistant"; text: string; reasoning?: string; resultPath?: string; noteCardPath?: string; webNote?: boolean; figures?: CompanionFigure[]; files?: CompanionFile[]; discussion?: { askedBy: string; question: string } };
+type ChatMessage = { id: string; role: "user" | "assistant"; text: string; reasoning?: string; resultPath?: string; noteCardPath?: string; webNote?: boolean; injected?: boolean; figures?: CompanionFigure[]; files?: CompanionFile[]; discussion?: { askedBy: string; question: string } };
 // Stable identity keeps the scroll-follow effect from re-planning on every
 // render while no file is open.
 const NO_COMPANION_MESSAGES: ChatMessage[] = [];
@@ -1669,6 +1670,22 @@ const CompanionChatMessageRow = memo(function CompanionChatMessageRow({
                     </div>
                 ) : null}
                 <div data-testid={mine ? undefined : "file-companion-answer"}>
+                    {mine && message.injected ? (
+                        <span
+                            data-testid="file-companion-injected-badge"
+                            style={{
+                                display: "inline-block",
+                                marginBottom: 4,
+                                padding: "1px 6px",
+                                borderRadius: 999,
+                                background: "rgba(255, 255, 255, 0.18)",
+                                color: "inherit",
+                                fontSize: 10,
+                                fontWeight: 600,
+                                lineHeight: 1.5,
+                            }}
+                        >{cs("已插话")}</span>
+                    ) : null}
                     {mine || message.resultPath ? (
                         <MessageContentRenderer
                             content={answerText}
@@ -3502,6 +3519,11 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         introQueueRef.current = introQueueRef.current.filter((item) => item !== path);
     };
     const requestEpochRef = useRef(new Map<string, number>());
+    // Requests whose running turn accepted a 插话. Only those turns' next-round
+    // events supersede the streamed partial answer: an ordinary extra round —
+    // a length continuation on a truncated reply — streams the REMAINDER, so
+    // clearing on it would erase the first half of a long answer on screen.
+    const steeredRequestsRef = useRef(new Set<string>());
     // The progress button names the turn it stops. Later tokens for that id
     // are dropped. A later turn has a new id.
     const cancelledRequestsRef = useRef(new Set<string>());
@@ -3981,10 +4003,41 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                 applyTokenChunks([chunk]);
             }
         };
+        // 插话 replaces the in-flight model round: the next request starts a new
+        // stream generation for the same request id. Drop the superseded partial
+        // answer so the new tokens do not append to an abandoned draft — but
+        // only for a turn that actually accepted a steer. Every LLM request
+        // opens with a new-round event, and a length continuation on a
+        // truncated reply is one too: its tokens are the REMAINDER, so wiping
+        // there would erase the streamed first half of a long answer.
+        const onNewRound = (payload: unknown) => {
+            const parsed = parsedSession(payload);
+            if (!parsed) return;
+            if (!companionEventCurrent(chatEpochRef.current, requestEpochRef.current, parsed.sessionId, parsed.requestID)) return;
+            tokenCoalescer.flush(`${parsed.sessionId}\0${parsed.requestID}`);
+            if (!steeredRequestsRef.current.has(parsed.requestID)) return;
+            // A steered generation whose partial was already cleared (a second
+            // steer, or a late replay) has nothing to wipe — skip the state
+            // write instead of re-rendering the transcript for nothing.
+            const live = tabsRef.current.find((tab) => tab.sessionId === parsed.sessionId);
+            const assistantID = `${parsed.requestID}:assistant`;
+            const streamed = live?.messages.find((item) => item.id === assistantID);
+            if (!streamed || (!streamed.text && !streamed.reasoning)) return;
+            setTabs((current) => current.map((tab) => {
+                if (tab.sessionId !== parsed.sessionId) return tab;
+                const index = tab.messages.findIndex((item) => item.id === assistantID);
+                if (index < 0) return tab;
+                const messages = tab.messages.slice();
+                messages[index] = { ...messages[index], text: "", reasoning: "" };
+                return { ...tab, messages };
+            }));
+        };
         const onResponse = (payload: unknown) => {
             const parsed = parsedSession(payload);
             if (!parsed) return;
             if (!companionEventCurrent(chatEpochRef.current, requestEpochRef.current, parsed.sessionId, parsed.requestID)) return;
+            // The turn is over; its steer record has said everything it needs to.
+            steeredRequestsRef.current.delete(parsed.requestID);
             tokenCoalescer.flush(`${parsed.sessionId}\0${parsed.requestID}`);
             const text = eventString(parsed.body, "text", "Text");
             const reasoning = eventString(parsed.body, "reasoning", "Reasoning");
@@ -4122,6 +4175,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             EventsOn("file-companion:preview-reload", onReload),
             EventsOn("ai-assistant-progress", onProgress),
             EventsOn("ai-assistant-token", onToken),
+            EventsOn("ai-assistant-new-round", onNewRound),
         ];
         const syncWebFull = (windowOnScreen = false, hideExit = false) => {
             const frame = webFrameRef.current;
@@ -5215,6 +5269,13 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const drainPausedRef = useRef(new Set<string>());
     // The file whose queued line is on its way out. One turn at a time.
     const drainBusyRef = useRef(new Set<string>());
+    // Files with a 插话 RPC in flight. The drain must not race the verdict:
+    // a turn ending between the click and the reply would otherwise take the
+    // head (the injecting line) and re-send it as a new turn beside the steer
+    // the backend already accepted. Bumped when a verdict lands so a rejected
+    // injection resumes the drain instead of stranding the queue.
+    const injectingPathsRef = useRef(new Set<string>());
+    const [queueInjectEpoch, setQueueInjectEpoch] = useState(0);
     // The latest send, so the drain never calls a stale one.
     const sendRef = useRef<((options?: { text?: string; path?: string; fromQueue?: boolean; selection?: string; selectionStart?: number }) => Promise<boolean>) | null>(null);
     const [paperBusyPaths, setPaperBusyPaths] = useState<ReadonlySet<string>>(() => new Set());
@@ -5945,6 +6006,59 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         drainPausedRef.current.delete(entry.path);
         return true;
     };
+    // 插话: attach a waiting line to the turn that is running now, the way the
+    // workbench input queue fires a line into the active round. The line stays
+    // queued when the running turn already ended, so the normal drain sends it
+    // as the next turn instead.
+    const injectQueuedInput = (id: string) => {
+        const entry = queuedInputs.find((item) => item.id === id);
+        if (!entry) return;
+        const tab = tabsRef.current.find((item) => item.path === entry.path);
+        if (!tab) return;
+        if (!sendingPathsRef.current.has(entry.path) && !tab.status.trim()) return;
+        // A note turn (生成笔记) runs on the direct note-model pipeline and
+        // publishes no agent loop — there is no turn to steer. The line keeps
+        // waiting and drains after the note finishes.
+        if (noteBusyPathsRef.current.has(entry.path)) return;
+        const requestID = sendingOwnerRef.current.get(entry.path) || latestRequestRef.current.get(entry.path) || "";
+        if (!requestID) return;
+        // Park the whole file until the verdict lands: the drain takes the
+        // head, and the head IS this line while the RPC is unresolved.
+        injectingPathsRef.current.add(entry.path);
+        const selection = (entry.selection ?? "").trim();
+        const injection = selection
+            ? `${entry.text}\n\n选中的原文：\n${selection.slice(0, 800)}${selection.length > 800 ? "…" : ""}`
+            : entry.text;
+        void Promise.resolve(InjectFileCompanionGuideReference(tab.sessionId, injection, entry.id, requestID))
+            .then((accepted) => {
+                if (!accepted) return;
+                // /clear bumped the epoch while the RPC was in flight: the
+                // steered turn is gone and the wiped transcript must not grow
+                // this bubble. Leave the line queued — the drain sends it as
+                // the next turn of the fresh conversation instead.
+                if (!companionEventCurrent(chatEpochRef.current, requestEpochRef.current, tab.sessionId, requestID)) return;
+                if (!removeQueuedInput(id)) return;
+                steeredRequestsRef.current.add(requestID);
+                const message: ChatMessage = { id: `injected-${entry.id}`, role: "user", text: entry.text, injected: true };
+                const assistantID = `${requestID}:assistant`;
+                setTabs((current) => current.map((item) => {
+                    if (item.path !== entry.path) return item;
+                    const messages = item.messages.slice();
+                    const assistantIndex = messages.findIndex((candidate) => candidate.id === assistantID);
+                    if (assistantIndex >= 0) messages.splice(assistantIndex, 0, message);
+                    else messages.push(message);
+                    return { ...item, messages };
+                }));
+            })
+            .catch(() => undefined)
+            .finally(() => {
+                injectingPathsRef.current.delete(entry.path);
+                // A rejected injection leaves the line queued with the turn
+                // already over. The epoch bump re-runs the drain effect, so
+                // the queue resumes instead of waiting for the next event.
+                setQueueInjectEpoch((n) => n + 1);
+            });
+    };
 
     // The queue drains into the next free turn of the same file. This effect
     // runs again whenever a turn ends, so a waiting line goes out on its own.
@@ -5963,6 +6077,9 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             }
             if (drainBusyRef.current.has(path)) continue;
             if (drainPausedRef.current.has(path)) continue;
+            // A 插话 RPC is unresolved for this file. The head may be the
+            // injecting line; taking it now would re-send it beside the steer.
+            if (injectingPathsRef.current.has(path)) continue;
             // A line this file's reader is rewording holds the whole file:
             // sending the head now would go out as the old text, and a later
             // line must not jump the edited one.
@@ -5992,7 +6109,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                 }
             })();
         }
-    }, [queuedInputs, tabs, sendingPaths, queueEditingPaths, enqueueQueuedInput, removeQueuedInput, takeQueuedHead, restoreQueuedHead]);
+    }, [queuedInputs, tabs, sendingPaths, queueEditingPaths, queueInjectEpoch, enqueueQueuedInput, removeQueuedInput, takeQueuedHead, restoreQueuedHead]);
 
     // Shared paper/teaching pipeline: one request channel, one busy guard,
     // one error bubble. Only the message text, purpose and labels differ.
@@ -7674,6 +7791,8 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                             onRemove={dropQueuedInput}
                             onUpdateText={editQueuedInput}
                             onEditingChange={setQueueEditingPath}
+                            onInject={injectQueuedInput}
+                            busy={sendBusy}
                         />
                         <FileCompanionComposer
                             path={activeTab.path}

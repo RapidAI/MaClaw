@@ -1586,6 +1586,8 @@ export function InjectAIAssistantSupplementary(arg1:string):Promise<boolean>;
 
 export function InjectAIAssistantSupplementaryForSession(arg1:string,arg2:string):Promise<boolean>;
 
+export function InjectFileCompanionGuideReference(arg1:string,arg2:string,arg3:string,arg4:string):Promise<boolean>;
+
 export function InspectRemoteVirtualRepository(arg1:string,arg2?:string):Promise<string>;
 
 export function InspectVirtualRepository(arg1:string):Promise<string>;

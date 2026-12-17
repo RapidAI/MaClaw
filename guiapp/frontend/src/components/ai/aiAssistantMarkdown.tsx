@@ -1889,7 +1889,7 @@ export function renderMessage(
             const userTurnText = userTurn.text;
             const userAttachments = partitionUserAttachments(userTurn.attachments);
             return (
-                <div key={msg.id} role="group" data-testid={`assistant-chat-user-${msg.id}`} aria-label={isGuideInjection ? ((localizeText(lang, "Your injected guidance", "我已注入的引导"))) : ((localizeText(lang, "Your message", "我的消息")))} className="aamd-msg-user">
+                <div key={msg.id} role="group" data-testid={`assistant-chat-user-${msg.id}`} aria-label={isGuideInjection ? ((localizeText(lang, "Your interjection", "我的插话", "我的插話"))) : ((localizeText(lang, "Your message", "我的消息")))} className="aamd-msg-user">
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 6, margin: `0 4px ${CHAT_SPEAKER_LABEL_GAP}px`, color: t.textMuted, fontSize: 11, lineHeight: 1.2 }}>
                         <span className="mc-message-avatar mc-message-avatar--user" aria-hidden="true">{(localizeText(lang, "U", "我"))}</span>
                         <span>{(localizeText(lang, "You", "我"))}</span>
@@ -1922,7 +1922,7 @@ export function renderMessage(
                                     lineHeight: 1.4,
                                 }}
                             >
-                                {(localizeText(lang, "Injected", "已注入"))}
+                                {(localizeText(lang, "Interjected", "已插话", "已插話"))}
                             </span>
                         )}
                     </span>

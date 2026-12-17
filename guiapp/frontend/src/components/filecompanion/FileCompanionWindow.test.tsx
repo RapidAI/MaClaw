@@ -95,6 +95,7 @@ const sendWeb = vi.fn();
 const clearWeb = vi.fn();
 const cancelTurn = vi.fn();
 const cancelGeneration = vi.fn();
+const injectGuide = vi.fn();
 const cancelWebGeneration = vi.fn();
 const cancelWeb = vi.fn();
 const stopWeb = vi.fn();
@@ -162,6 +163,7 @@ vi.mock("../../../wailsjs/go/main/App", () => ({
     ClearFileCompanionWebChat: (...args: unknown[]) => clearWeb(...args),
     CancelFileCompanionTurn: (...args: unknown[]) => cancelTurn(...args),
     CancelFileCompanionGeneration: (...args: unknown[]) => cancelGeneration(...args),
+    InjectFileCompanionGuideReference: (...args: unknown[]) => injectGuide(...args),
     CancelFileCompanionWebGeneration: (...args: unknown[]) => cancelWebGeneration(...args),
     CancelFileCompanionWebTurn: (...args: unknown[]) => cancelWeb(...args),
     StopFileCompanionWebNote: (...args: unknown[]) => stopWeb(...args),
@@ -475,6 +477,8 @@ beforeEach(() => {
     cancelTurn.mockResolvedValue(undefined);
     cancelGeneration.mockReset();
     cancelGeneration.mockResolvedValue(undefined);
+    injectGuide.mockReset();
+    injectGuide.mockResolvedValue(false);
     cancelWebGeneration.mockReset();
     cancelWebGeneration.mockResolvedValue(undefined);
     cancelWeb.mockReset();
@@ -856,6 +860,158 @@ describe("FileCompanionWindow", () => {
         await waitFor(() => expect(screen.queryByTestId("file-companion-queue")).toBeNull());
         await act(async () => { release(); });
         expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it("interjects a queued question into the running turn", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        injectGuide.mockResolvedValue(true);
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        const runtime = installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        const sent = send.mock.calls[0][0] as { request_id?: string };
+        // A partial answer is already streaming when the reader interjects.
+        act(() => {
+            runtime.emit("ai-assistant-token", JSON.stringify({
+                session_key: "file-companion:a.md",
+                text: "半句旧答案",
+                request_id: sent.request_id,
+            }));
+        });
+        await screen.findByText("半句旧答案");
+        fireEvent.change(input, { target: { value: "插一句重点" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
+
+        fireEvent.click(screen.getByLabelText("插话"));
+        await waitFor(() => expect(injectGuide).toHaveBeenCalledWith("a.md", "插一句重点", expect.any(String), sent.request_id));
+        await waitFor(() => expect(screen.queryByTestId("file-companion-queue")).toBeNull());
+        const badge = await screen.findByTestId("file-companion-injected-badge");
+        expect(badge.textContent).toBe("已插话");
+        expect(screen.getByText("插一句重点")).toBeTruthy();
+        expect(screen.getByText("第一个问题")).toBeTruthy();
+        // The interjection sits before the answer it steered, not after it.
+        const userRow = badge.closest('[data-testid="file-companion-message-user"]') as HTMLElement;
+        const assistantRow = document.querySelector('[data-testid="file-companion-message-assistant"]') as HTMLElement;
+        expect(userRow).toBeTruthy();
+        expect(assistantRow).toBeTruthy();
+        expect(userRow.compareDocumentPosition(assistantRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        // The injected line attached to the running turn; it is not sent as a
+        // separate follow-up when that turn ends.
+        await act(async () => { release(); });
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps a refused interjection in the queue for the next turn", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        injectGuide.mockResolvedValue(false);
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        fireEvent.change(input, { target: { value: "插一句重点" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
+
+        fireEvent.click(screen.getByLabelText("插话"));
+        await waitFor(() => expect(injectGuide).toHaveBeenCalledTimes(1));
+        expect(screen.getByTestId("file-companion-queue-row").textContent).toContain("插一句重点");
+        await act(async () => { release(); });
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        const queuedCall = send.mock.calls[1] as unknown as [{ text: string }];
+        expect(queuedCall[0].text).toBe("插一句重点");
+    });
+
+    it("clears the streamed partial answer when an interjection starts a new round", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        injectGuide.mockResolvedValue(true);
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        const runtime = installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        const sent = send.mock.calls[0][0] as { request_id?: string };
+        act(() => {
+            runtime.emit("ai-assistant-token", JSON.stringify({
+                session_key: "file-companion:a.md",
+                text: "旧的半句",
+                request_id: sent.request_id,
+            }));
+        });
+        await screen.findByText("旧的半句");
+        fireEvent.change(input, { target: { value: "插一句重点" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
+        fireEvent.click(screen.getByLabelText("插话"));
+        await waitFor(() => expect(injectGuide).toHaveBeenCalledWith("a.md", "插一句重点", expect.any(String), sent.request_id));
+        // The steer record (and the bubble) land in the acceptance callback.
+        await screen.findByTestId("file-companion-injected-badge");
+        act(() => {
+            runtime.emit("ai-assistant-new-round", JSON.stringify({
+                session_key: "file-companion:a.md",
+                request_id: sent.request_id,
+            }));
+            runtime.emit("ai-assistant-token", JSON.stringify({
+                session_key: "file-companion:a.md",
+                text: "新的答案",
+                request_id: sent.request_id,
+            }));
+        });
+        await screen.findByText("新的答案");
+        expect(screen.queryByText("旧的半句")).toBeNull();
+        await act(async () => { release(); });
+    });
+
+    it("keeps the partial answer across a continuation round no interjection steered", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        const runtime = installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        const sent = send.mock.calls[0][0] as { request_id?: string };
+        act(() => {
+            runtime.emit("ai-assistant-token", JSON.stringify({
+                session_key: "file-companion:a.md",
+                text: "前半段",
+                request_id: sent.request_id,
+            }));
+        });
+        await screen.findByText("前半段");
+        // A truncated reply continues in another LLM request: same request id,
+        // another new-round event. The continuation streams the REMAINDER, so
+        // the first half must stay on screen.
+        act(() => {
+            runtime.emit("ai-assistant-new-round", JSON.stringify({
+                session_key: "file-companion:a.md",
+                request_id: sent.request_id,
+            }));
+            runtime.emit("ai-assistant-token", JSON.stringify({
+                session_key: "file-companion:a.md",
+                text: "后半段",
+                request_id: sent.request_id,
+            }));
+        });
+        await screen.findByText("前半段后半段");
+        await act(async () => { release(); });
     });
 
     it("rewords a queued question in place and sends the reworded line", async () => {

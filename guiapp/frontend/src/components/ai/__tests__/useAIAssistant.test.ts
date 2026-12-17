@@ -298,10 +298,10 @@ function deferred<T>() {
 describe('useAIAssistant property tests', () => {
     it('formats rejected guide notices without implying the task accepted the input', () => {
         expect(buildGuideReferenceRejectedNotice('没有运行中的 loop', 'zh-Hans')).toBe(
-            '当前步骤已先结束，这条指令未能接入：\n> 没有运行中的 loop\n\n它仍在待执行队列中，将自动作为下一轮指令发送。',
+            '当前步骤已先结束，这条插话未能发出：\n> 没有运行中的 loop\n\n它仍在待执行队列中，将自动作为下一轮指令发送。',
         );
         expect(buildGuideReferenceRejectedNotice('no active loop', 'en')).toBe(
-            'The running step ended before this instruction could attach:\n> no active loop\n\nIt remains queued and will be sent automatically as the next turn.',
+            'The running step ended before this interjection could be delivered:\n> no active loop\n\nIt remains queued and will be sent automatically as the next turn.',
         );
     });
 

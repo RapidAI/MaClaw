@@ -340,6 +340,30 @@ func (a *App) CancelFileCompanionGeneration(path, requestID string) error {
 	return nil
 }
 
+// InjectFileCompanionGuideReference interjects a queued companion line into
+// the turn that is running now (插话). It uses the same live-steer path as the
+// main AI assistant's input-buffer guide launch: the text lands as a user-role
+// steering message on the next agent loop iteration instead of starting a new
+// turn. True means the running turn accepted it; false lets the caller keep
+// the line queued for the next turn.
+func (a *App) InjectFileCompanionGuideReference(sessionID, text, launchID, expectedRequestID string) (bool, error) {
+	if a == nil {
+		return false, errors.New("app unavailable")
+	}
+	if !a.fileCompanionAvailable() {
+		return false, errors.New("file companion is not running")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return false, errors.New("session id is required")
+	}
+	handler := a.fileCompanionHandler()
+	if handler == nil {
+		return false, nil
+	}
+	return handler.InjectGuideReferenceWithID("file-companion:"+sessionID, text, launchID, expectedRequestID), nil
+}
+
 func (a *App) fileCompanionDeliverTurn(path string, grant *fileCompanionGrant, canonical, sessionID, userID, requestID, selection string, selectionStart int, resp *IMAgentResponse) error {
 	if a.fileCompanionChatStopped(requestID) {
 		return a.fileCompanionFinishCancelledTurn(sessionID, userID, requestID, resp)

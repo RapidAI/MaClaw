@@ -788,6 +788,8 @@ const ROWS: readonly Row[] = [
     ["任务运行中，输入后回车将排队", "Task running — press Enter to queue", "Ажиллаж байна — бичээд Enter дарж зэрэглэнэ"],
     ["删除排队内容", "Remove queued message", "Зэрэглэсэн текстийг хасах"],
     ["编辑排队内容", "Edit queued message", "Зэрэглэсэн текстийг засах"],
+    ["插话", "Interject", "Үг оруулах"],
+    ["已插话", "Interjected", "Үг оруулсан"],
     ["工具", "Tools", "Хэрэгсэл"],
     ["工具 — 格式转换、导出与存放", "Tools — conversion, export and storage", "Хэрэгсэл — хувиргалт, гаргалт, хадгалалт"],
     ["格式转换", "Format conversion", "Форматын хувиргалт"],

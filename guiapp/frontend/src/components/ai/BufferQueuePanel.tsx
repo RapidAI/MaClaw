@@ -336,9 +336,9 @@ export const BufferQueuePanel: React.FC<BufferQueuePanelProps> = ({
     const headerText = launching
         ? localizeText(
               lang,
-              "Attaching to the running task...",
-              "正在接入当前任务…",
-              "正在接入目前任務…",
+              "Interjecting into the running task...",
+              "正在插话…",
+              "正在插話…",
           )
         : willSendAutomatically ? localizeText(
               lang,
@@ -723,7 +723,7 @@ const BufferEntryRow: React.FC<BufferEntryRowProps> = ({
                         data-testid={`buffer-entry-status-${entry.id}`}
                         style={{ flexShrink: 0, color: t.headingColor, fontSize: "11px", fontWeight: 600 }}
                     >
-                        {localizeText(lang, "Attaching...", "接入中…", "接入中…")}
+                        {localizeText(lang, "Interjecting...", "插话中…", "插話中…")}
                     </span>
                 )}
 
@@ -758,11 +758,11 @@ const BufferEntryRow: React.FC<BufferEntryRowProps> = ({
                         style={getQueueActionButtonStyle(t, themeMode, "attach", inFlight)}
                         aria-label={localizeText(
                             lang,
-                            "Attach this instruction to the running task now",
-                            "立即将这条指令接入当前任务",
-                            "立即將這條指令接入目前任務",
+                            "Interject this message into the running task now",
+                            "立即插话到当前任务",
+                            "立即插話到目前任務",
                         )}
-                        title={localizeText(lang, "Attach now", "立即接入", "立即接入")}
+                        title={localizeText(lang, "Interject", "插话", "插話")}
                     >
                         <AssistantInputIcon name="cornerDownLeft" size={13} />
                     </button>

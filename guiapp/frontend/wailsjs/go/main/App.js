@@ -3142,6 +3142,10 @@ export function InjectAIAssistantSupplementaryForSession(arg1, arg2) {
   return window['go']['main']['App']['InjectAIAssistantSupplementaryForSession'](arg1, arg2);
 }
 
+export function InjectFileCompanionGuideReference(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['InjectFileCompanionGuideReference'](arg1, arg2, arg3, arg4);
+}
+
 export function InspectRemoteVirtualRepository(arg1, arg2) {
   return window['go']['main']['App']['InspectRemoteVirtualRepository'](arg1, arg2 === undefined ? '' : arg2);
 }

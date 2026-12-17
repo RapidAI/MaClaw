@@ -2491,7 +2491,7 @@ describe('AIAssistantPanel property tests', () => {
         expect(labels[0]?.textContent).toBe('正在思考');
         const panel = container.querySelector('[data-testid="assistant-chat-ai-a-live"] [data-testid="assistant-reasoning-panel"]');
         expect(panel?.getAttribute('data-live')).toBe('true');
-        expect(container.querySelector('[data-testid="guide-injection-badge"]')?.textContent).toBe('已注入');
+        expect(container.querySelector('[data-testid="guide-injection-badge"]')?.textContent).toBe('已插话');
     });
 
     it('puts the current model next to the live accessing-model action as plain text', () => {
@@ -6589,8 +6589,8 @@ describe('AIAssistantPanel property tests', () => {
         await waitFor(() => expect(createTaskUnifiedMock).toHaveBeenCalledWith(expect.objectContaining({ name: 'pending guide lock' })));
         expect(guideLaunchReference).not.toHaveBeenCalled();
         await waitFor(() => expect((document.querySelector('[data-testid^="fire-btn-"]') as HTMLButtonElement | null)?.disabled).toBe(true));
-        expect(document.body.textContent || '').toContain('Attaching to the running task');
-        expect(document.body.textContent || '').toContain('Attaching...');
+        expect(document.body.textContent || '').toContain('Interjecting into the running task');
+        expect(document.body.textContent || '').toContain('Interjecting...');
         expect((document.querySelector('[data-testid^="edit-btn-"]') as HTMLButtonElement | null)?.disabled).toBe(true);
         expect((document.querySelector('[data-testid^="delete-btn-"]') as HTMLButtonElement | null)?.disabled).toBe(true);
 

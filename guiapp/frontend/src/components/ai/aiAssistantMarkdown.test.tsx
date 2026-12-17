@@ -3050,8 +3050,8 @@ describe("renderMessage assistant display guard", () => {
         }, vi.fn(), lightTheme, false, "Saved file", "en", false)}</div>);
 
         const group = screen.getByTestId("assistant-chat-user-injected-guide-bubble");
-        expect(group.getAttribute("aria-label")).toBe("Your injected guidance");
-        expect(screen.getByTestId("guide-injection-badge").textContent).toBe("Injected");
+        expect(group.getAttribute("aria-label")).toBe("Your interjection");
+        expect(screen.getByTestId("guide-injection-badge").textContent).toBe("Interjected");
         expect(screen.getByText("Keep the active task focused on the regression.")).toBeTruthy();
     });
 

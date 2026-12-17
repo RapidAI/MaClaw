@@ -12,6 +12,10 @@ interface CompanionInputQueueTrayProps {
     // The file of the line being edited. The host holds that file's queue:
     // a running turn ending must not send the old words under the keystrokes.
     onEditingChange?: (path: string, editing: boolean) => void;
+    // Interject this waiting line into the turn that is running now.
+    onInject?: (id: string) => void;
+    // A turn is running for this file; only then can a line be interjected.
+    busy?: boolean;
 }
 
 /** The composer input of this window. An edit that closes hands the caret back to it. */
@@ -24,7 +28,7 @@ function focusComposer(): void {
  * waiting, can drop a line that is no longer wanted, and can reword a line
  * without losing its place in the queue or the passage it was written about.
  */
-export function CompanionInputQueueTray({ entries, lang = "zh-Hans", onRemove, onUpdateText, onEditingChange }: CompanionInputQueueTrayProps) {
+export function CompanionInputQueueTray({ entries, lang = "zh-Hans", onRemove, onUpdateText, onEditingChange, onInject, busy = false }: CompanionInputQueueTrayProps) {
     setCompanionUiLang(lang);
     const [editingId, setEditingId] = useState("");
     const [draft, setDraft] = useState("");
@@ -157,6 +161,16 @@ export function CompanionInputQueueTray({ entries, lang = "zh-Hans", onRemove, o
                     <div className="file-companion-queue-row" data-testid="file-companion-queue-row" key={entry.id}>
                         <span className="file-companion-queue-badge" data-testid="file-companion-queue-badge">{cs("排队中")}</span>
                         <span className="file-companion-queue-text" title={entry.text}>{companionQueuedInputPreview(entry.text)}</span>
+                        {busy && onInject ? (
+                            <button
+                                type="button"
+                                className="file-companion-queue-inject"
+                                data-testid={`file-companion-queue-inject-${entry.id}`}
+                                aria-label={cs("插话")}
+                                title={cs("插话")}
+                                onClick={() => onInject(entry.id)}
+                            >{cs("插话")}</button>
+                        ) : null}
                         <button
                             type="button"
                             className="file-companion-queue-edit"

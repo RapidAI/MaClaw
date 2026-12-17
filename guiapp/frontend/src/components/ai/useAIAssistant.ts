@@ -4644,9 +4644,9 @@ export function buildGuideReferenceRejectedNotice(text: string, lang: string): s
     const quoted = formatGuideReferenceQuote(text);
     return `${localizeText(
         lang,
-        "The running step ended before this instruction could attach:",
-        "当前步骤已先结束，这条指令未能接入：",
-        "目前步驟已先結束，這條指令未能接入：",
+        "The running step ended before this interjection could be delivered:",
+        "当前步骤已先结束，这条插话未能发出：",
+        "目前步驟已先結束，這條插話未能送出：",
     )}\n${quoted}\n\n${localizeText(
         lang,
         "It remains queued and will be sent automatically as the next turn.",
