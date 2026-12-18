@@ -5057,6 +5057,120 @@ describe('AIAssistantPanel property tests', () => {
         expect(container.querySelector('[data-live="true"] [data-testid="assistant-reasoning-label"]')?.textContent).toBe('正在编辑文件');
     });
 
+    it('keeps a live status on one line in the coding process', async () => {
+        // 2026-12-18 operator report: the closing line of the in-flight round
+        // and the panel's trailing live bar both read 正在访问模型 … 模型.
+        const projectPath = 'D:/tasks/coding-live-status-once';
+        const sessionKey = `desktop-user:${projectPath}`;
+        loadProjectConversationHistoryMock.mockResolvedValue([
+            { role: 'user', content: '把目录列出来' },
+            { role: 'assistant', content: 'seed' },
+        ]);
+        const user = makeMsg({ id: 'live-once-user', role: 'user', content: '把目录列出来', sessionKey, timestamp: 1 });
+        const finished = 'Coding Agent Event: {"agent":"coding","event":"tool_finished","phase":"running","detail":"bash","outcome":"success","command":"Get-ChildItem src"}';
+        const accessing = makeMsg({
+            id: 'live-once-assistant',
+            role: 'assistant',
+            content: '',
+            sessionKey,
+            timestamp: 2,
+            codingTimeline: [
+                { id: 't1', sequence: 1, kind: 'thinking', content: '先看目录结构。', timestamp: 2 },
+                { id: 'p1', sequence: 2, kind: 'progress', content: finished, timestamp: 3 },
+            ],
+        });
+        const base = defaultPanelProps();
+        const props = {
+            ...base,
+            lang: 'zh-Hans' as const,
+            contactProviderName: 'CodeGen',
+            contactModelId: 'vendor/deepseek-v4-flash',
+            currentModel: '',
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: 'Coding live status once',
+                autoSend: false,
+                prepareMode: 'restore-context' as const,
+                agentMode: 'coding_dev',
+            },
+            onPendingProjectTabOpenHandled: vi.fn(),
+            state: { ...base.state, messages: [], sending: false, streaming: false, ready: true },
+        };
+        const { rerender, container, getByTestId } = render(<AIAssistantPanel {...props} />, { wrapper: DialogProvider });
+        await waitFor(() => expect(container.textContent || '').toContain('把目录列出来'));
+
+        rerender(<AIAssistantPanel {...props} pendingProjectTabOpen={null} state={{
+            ...props.state,
+            messages: [user, accessing],
+            progressMessages: [makeMsg({ role: 'progress', content: finished, sessionKey })],
+            sending: true,
+            streaming: false,
+            sendingSessionKey: sessionKey,
+            streamingSessionKey: '',
+        }} />);
+        await waitFor(() => expect(getByTestId('coding-agent-interleaved-timeline')).toBeTruthy());
+        await waitFor(() => expect(getByTestId('coding-agent-round-summary').getAttribute('aria-expanded')).toBe('true'));
+
+        // The panel's trailing live bar carries the status and the model name…
+        const live = container.querySelector('[data-live="true"] [data-testid="assistant-reasoning-label"]');
+        expect(live?.textContent).toBe('正在访问模型');
+        expect(live?.className).toContain('assistant-reasoning-live-label');
+        expect(live?.closest('.assistant-reasoning-head')?.querySelector('[data-testid="assistant-reasoning-object"]')?.textContent).toBe('CodeGen vendor/deepseek-v4-flash 模型');
+        // …and the round's closing line keeps its counts only.
+        const summary = getByTestId('coding-agent-round-summary');
+        expect(summary.textContent || '').toContain('思考 1 次');
+        expect(summary.textContent || '').toContain('执行 1 条命令');
+        expect(summary.textContent || '').not.toContain('正在访问模型');
+        expect(summary.textContent || '').not.toContain('CodeGen');
+        expect((container.textContent || '').split('正在访问模型').length - 1).toBe(1);
+
+        // A running tool keeps the same single live line: the trailing bar
+        // names the edit, the closing line counts it.
+        const editing = 'Coding Agent Event: {"agent":"coding","event":"tool_started","phase":"running","detail":"edit_file","target":"src/a.ts"}';
+        rerender(<AIAssistantPanel {...props} pendingProjectTabOpen={null} state={{
+            ...props.state,
+            messages: [user, {
+                ...accessing,
+                codingTimeline: [
+                    { id: 't1', sequence: 1, kind: 'thinking', content: '先看目录结构。', timestamp: 2 },
+                    { id: 'p2', sequence: 2, kind: 'progress', content: editing, timestamp: 4 },
+                ],
+            }],
+            progressMessages: [makeMsg({ role: 'progress', content: editing, sessionKey })],
+            sending: true,
+            streaming: false,
+            sendingSessionKey: sessionKey,
+            streamingSessionKey: '',
+        }} />);
+        await waitFor(() => {
+            expect(container.querySelector('[data-live="true"] [data-testid="assistant-reasoning-label"]')?.textContent).toBe('正在编辑文件');
+        });
+        const editSummary = getByTestId('coding-agent-round-summary');
+        expect(editSummary.textContent || '').toContain('修改 1 个文件');
+        expect(editSummary.textContent || '').not.toContain('正在编辑');
+        expect((container.textContent || '').split('正在编辑文件').length - 1).toBe(1);
+
+        // Once the answer starts, the round's own prefix degrades to the
+        // model name alone — the trailing bar still carries it, so the
+        // closing line must not repeat the object either.
+        rerender(<AIAssistantPanel {...props} pendingProjectTabOpen={null} state={{
+            ...props.state,
+            messages: [user, { ...accessing, content: '先核对结果。' }],
+            progressMessages: [makeMsg({ role: 'progress', content: finished, sessionKey })],
+            sending: true,
+            streaming: false,
+            sendingSessionKey: sessionKey,
+            streamingSessionKey: '',
+        }} />);
+        await waitFor(() => {
+            expect(container.querySelector('[data-live="true"] [data-testid="assistant-reasoning-label"]')?.textContent).toBe('正在访问模型');
+        });
+        const answeredSummary = getByTestId('coding-agent-round-summary');
+        expect(answeredSummary.textContent || '').toContain('执行 1 条命令');
+        expect(answeredSummary.textContent || '').not.toContain('CodeGen');
+        expect((container.textContent || '').split('正在访问模型').length - 1).toBe(1);
+    });
+
     it('puts live tool sheen on a remote coding workbench', async () => {
         const projectPath = 'D:/tasks/remote-coding-live-sheen';
         const sessionKey = `desktop-user:${projectPath}`;

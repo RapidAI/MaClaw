@@ -118,6 +118,45 @@ describe("coding round order", () => {
         expect(summary.querySelector('[data-process-icon="search"]')).toBeTruthy();
     });
 
+    it("leaves the closing line to its counts when the panel's own live bar shows the status", () => {
+        // The workbench paints the status on its trailing live bar under the
+        // transcript (正在访问模型 …). Repeating the same words in front of the
+        // counts put them on two consecutive lines (2026-12-18 operator report).
+        const view = render(
+            <CodingAgentProcessTimeline
+                items={[row("search", event({ event: "tool_finished", detail: "Search", outcome: "success", target: "parseDNS" }))]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+                live
+                liveStatusPrefix="正在访问模型 xAI-Grok grok-4.7 模型"
+                liveStatusPrefixKind="model"
+                liveStatusShownElsewhere
+            />,
+        );
+
+        const summary = screen.getByTestId("coding-agent-round-summary");
+        expect(summary.textContent || "").toContain("搜索 1 次");
+        expect(summary.textContent || "").not.toContain("正在访问模型");
+        expect(summary.querySelector('[data-process-icon="model"]')).toBeNull();
+        view.unmount();
+
+        // The round's own running-tool prefix yields the same way.
+        render(
+            <CodingAgentProcessTimeline
+                items={[row("edit", event({ event: "tool_started", detail: "edit_file", target: "src/a.ts" }))]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+                live
+                liveStatusShownElsewhere
+            />,
+        );
+        const running = screen.getByTestId("coding-agent-round-summary");
+        expect(running.textContent || "").toContain("修改 1 个文件");
+        expect(running.textContent || "").not.toContain("正在编辑");
+    });
+
     it("keeps the live status off a history round the reader opened", () => {
         // The live status describes the in-flight round — the last one,
         // which auto-open opens. A round the reader opened while the turn

@@ -7598,6 +7598,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                             thoughtGoalAllowed={!roundThoughtGoalBlocked.has(msg.id)}
                             liveStatusPrefix={[shownLiveLabel, liveReasoningObject].filter(Boolean).join(" ") || undefined}
                             liveStatusPrefixKind={liveHeader?.kind ?? null}
+                            liveStatusShownElsewhere={!remoteChat && !!standaloneLiveActivityLabel}
                         />
                         {reply}
                     </Fragment>
@@ -7692,7 +7693,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         });
         if (coveredNodes.length > 0) coveredOtherNodesRef.current = coveredNodes;
         return coveredNodes;
-    }, [transcriptMessages, renderWindowStart, panelExecuteAction, t, lastAssistantIdx, lastAssistantOwnsLiveActivity, savedFileLabel, lang, isBusy, activeSessionHasWork, liveWorkStreaming, liveReasoningKind, liveReasoningLabel, liveReasoningObject, branchPointByDisplayIndex, goalChecklistFloatActive, handleRecordingComplete, isPureCodingEnvironment, activeTab.expertId, taskConfigWiring.wizardOverlay]);
+    }, [transcriptMessages, renderWindowStart, panelExecuteAction, t, lastAssistantIdx, lastAssistantOwnsLiveActivity, savedFileLabel, lang, isBusy, activeSessionHasWork, liveWorkStreaming, liveReasoningKind, liveReasoningLabel, liveReasoningObject, standaloneLiveActivityLabel, remoteChat, branchPointByDisplayIndex, goalChecklistFloatActive, handleRecordingComplete, isPureCodingEnvironment, activeTab.expertId, taskConfigWiring.wizardOverlay]);
     // Only rows already on the live assistant's timeline leave the feed.
     // A previous answer's timeline must not hide the next continuation.
     // retainAssistantProgressText only reads (m.role, m.toolCalls) from

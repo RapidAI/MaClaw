@@ -1988,9 +1988,15 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 	if c == nil || c.subagent == nil || toolCalls <= 0 {
 		return 0
 	}
-	if c.subagent.horizonPosture || c.subagent.nestDepth > 0 {
+	if c.subagent.horizonPosture {
 		return 0
 	}
+	// Nested children keep their small role budget per wave, but continue in
+	// the same loop without a wave bound, like the root loop: an explorer
+	// dying at 64 mid-research and making the operator re-send 继续 over and
+	// over is the pain these waves replace. A genuine dead loop is still
+	// stopped by the loop's drift detector, cancel, explicit stop, the
+	// repo-maint cap and a turn that never calls a tool.
 	if c.subagent.executionCtx != nil && c.subagent.executionCtx.Err() != nil {
 		return 0
 	}
@@ -20444,9 +20450,10 @@ const (
 	// MaxAgentIterationsCap. ExtendIterationBudget keeps adding that same
 	// wave in place. Do not treat 80 as a failure: unique tool arguments
 	// do not trip the drift detector, and stopping here ends the agent.
-	// Nested workers and horizon posture do not use this wave; they return
-	// no extra iterations. RunTaskWithSubAgent runs on the agent loop, not
-	// the UI thread.
+	// Horizon posture does not use this wave; it returns no extra iterations.
+	// Nested children use it as one wave per claim, without a wave bound
+	// (ExtendIterationBudget keeps adding it in place). RunTaskWithSubAgent
+	// runs on the agent loop, not the UI thread.
 	codingSubAgentPerTaskMaxIterations = 80
 
 	// Full coding workbench with no loop budget uses a longer wave for
