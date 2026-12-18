@@ -97,6 +97,29 @@ func TestConsumePendingAskUserAnswerAcrossTwinSpellings(t *testing.T) {
 	}
 }
 
+func TestStoppedRunDiscardsTwinSpellingWaitingQuestion(t *testing.T) {
+	h := &IMMessageHandler{}
+	asked := `desktop-user:C:/work/bird2`
+	stored := `desktop-user:C:\work\bird2`
+	entries := []agent.ConversationEntry{
+		{Role: "user", Content: "做游戏"},
+		{Role: "assistant", Content: "which file?"},
+	}
+	h.pendingAskUser.Store(stored, &pendingAskUserState{
+		Question:  "which file?",
+		Timestamp: time.Now(),
+	})
+	h.markTaskCancelledByUser(asked)
+
+	context, _, ok, _ := h.consumePendingAskUserAnswer(asked, "1", entries)
+	if ok || context != "" {
+		t.Fatalf("stopped run must discard the waiting question, got context=%q ok=%v", context, ok)
+	}
+	if _, still := h.pendingAskUser.Load(stored); still {
+		t.Fatal("stopped run left the twin-spelling question behind")
+	}
+}
+
 func TestPendingUserReplySurvivesHandlerRestart(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	h := &IMMessageHandler{app: app}

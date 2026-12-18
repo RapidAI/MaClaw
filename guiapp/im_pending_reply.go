@@ -580,12 +580,23 @@ func (h *IMMessageHandler) discardStoppedRunQuestion(userID string) bool {
 		return false
 	}
 	discarded := false
-	if raw, had := h.takePendingAskUser(userID); had {
-		if id := mailboxDraftIDFromPending(raw); id != "" {
-			h.dropMailboxDraft(userID, id)
+	if store := h.ensurePendingReplyStore(); store != nil {
+		h.syncPendingReplyStore(store)
+	}
+	ids := goalBarCandidateIDs(userID)
+	if len(ids) == 0 {
+		ids = []string{strings.TrimSpace(userID)}
+	}
+	for _, id := range ids {
+		raw, had := h.takePendingAskUser(id)
+		if !had {
+			continue
+		}
+		if draft := mailboxDraftIDFromPending(raw); draft != "" {
+			h.dropMailboxDraft(userID, draft)
 		}
 		discarded = true
-		log.Printf("[AskUser] discarded pending question after stopped run user=%s", userID)
+		log.Printf("[AskUser] discarded pending question after stopped run user=%s", id)
 	}
 	if _, had := h.takePendingUserReply(userID); had {
 		discarded = true
