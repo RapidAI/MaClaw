@@ -361,23 +361,30 @@ func TestSemanticEarlyStopIgnoresUnclaimedOptionalLegs(t *testing.T) {
 	}
 }
 
-// The archetype bundle lookup offer on an office turn carries the same 5x
-// repeat budget as a declared search label: a document turn legitimately
-// searches more than once, and the single-shot companion stranded production
-// PPT turns after the first search.
-func TestSemanticOfficeCompanionSearchBudgetIsThree(t *testing.T) {
+// December: the search companion on an office turn is petition-driven.
+// Only the primary label mints the first wave, so neither a cold office turn
+// nor an office+search turn lists web_search — the secondary stays in the
+// turn directory as petitionable. Once petitioned, the search family is
+// continuable: a document turn that legitimately searches repeatedly is
+// never stranded by a hard stop (the old 5x bundle offer died after its
+// wave).
+func TestSemanticPetitionedSearchIsContinuable(t *testing.T) {
 	cold := petitionTestOfficeCallbacks(t, &intent.ClassificationResult{Primary: intent.LabelOffice, Confidence: .98})
 	if name := semanticGrantNameForAdapter(cold.semanticSurface, semanticTrustedWebSearchAdapter); name != "" {
 		t.Fatalf("cold office turn listed latent search as %q", name)
 	}
 	cb := petitionTestOfficeCallbacks(t, &intent.ClassificationResult{Primary: intent.LabelOffice, Secondary: []intent.IntentLabel{intent.LabelSearch}, Confidence: .98})
-	for i := 1; i <= 5; i++ {
-		if got := cb.ExecuteTool("web_search", `{"query":"ragdoll photos"}`); !strings.Contains(got, "found:") {
-			t.Fatalf("bundle search %d must succeed through a sibling grant: %q", i, got)
-		}
+	if name := semanticGrantNameForAdapter(cb.semanticSurface, semanticTrustedWebSearchAdapter); name != "" {
+		t.Fatalf("an office+search turn must leave search to the petition, got %q", name)
 	}
-	if got := cb.ExecuteTool("web_search", `{"query":"ragdoll photos"}`); strings.Contains(got, "found:") {
-		t.Fatalf("sixth bundle search must be denied: %q", got)
+	granted, message := cb.PetitionToolCall("web_search")
+	if !granted {
+		t.Fatalf("web_search petition on an office turn must be granted: %q", message)
+	}
+	for i := 1; i <= 8; i++ {
+		if got := cb.ExecuteTool("web_search", `{"query":"ragdoll photos"}`); !strings.Contains(got, "found:") {
+			t.Fatalf("petitioned search %d must succeed through the continuable wave: %q", i, got)
+		}
 	}
 }
 

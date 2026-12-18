@@ -349,21 +349,50 @@ func TestIMSemanticDocumentDeliveryPrimaryIsNotRewrittenToGenerate(t *testing.T)
 
 func TestIMSemanticGenerateAndSpecifiedDeliveryRemainDistinct(t *testing.T) {
 	h := registerDocumentGeneratePDF(t)
-	prepared, handled, err := h.semanticPlanForTurnWithClassification("user", "生成pdf报告", "desktop", "root-gen-delivery", "turn", &intent.ClassificationResult{
+	classification := &intent.ClassificationResult{
 		Primary: intent.LabelDocumentGenerate, Secondary: []intent.IntentLabel{intent.LabelDocumentDelivery}, Confidence: 0.9,
-	})
-	if !handled || err == nil || !strings.Contains(err.Error(), "artifact.deliver.specified_target") {
-		t.Fatalf("current-channel generation must not silently discard semantic specified delivery: prepared=%#v handled=%v err=%v", prepared, handled, err)
+	}
+	prepared, handled, err := h.semanticPlanForTurnWithClassification("user", "生成pdf报告", "desktop", "root-gen-delivery", "turn", classification)
+	if err != nil || !handled || prepared == nil {
+		t.Fatalf("current-channel generation must plan, handled=%v err=%v prepared=%#v", handled, err, prepared)
+	}
+	// December: only the primary label mints the first grant wave. The
+	// document_generate primary's own wave is generate plus current-channel
+	// delivery; the secondary document_delivery is neither absorbed into a
+	// specified-target selection nor dropped — it stays a petitionable turn
+	// directory row.
+	if !planHasCapabilities(prepared.plan, "document.generate.file", "artifact.deliver.current_channel") {
+		t.Fatalf("primary wave lost generate or current-channel delivery: %#v", prepared.plan.Selections)
+	}
+	if planHasCapabilities(prepared.plan, "artifact.deliver.specified_target") {
+		t.Fatalf("secondary delivery was absorbed as a selection: %#v", prepared.plan.Selections)
+	}
+	if !semanticDirectoryPetitionRow(classification, "send_to_im") {
+		t.Fatal("specified delivery must stay petitionable in the turn directory")
 	}
 }
 
 func TestIMSemanticLookupAndSpecifiedDeliveryAreNotRewrittenToGenerate(t *testing.T) {
 	h := registerDocumentGenerateAndSearch(t)
-	prepared, handled, err := h.semanticPlanForTurnWithClassification("user", "杭州天气，生成pdf报告", "desktop", "root-delivery-pdf", "turn", &intent.ClassificationResult{
+	classification := &intent.ClassificationResult{
 		Primary: intent.LabelLiveData, Secondary: []intent.IntentLabel{intent.LabelDocumentDelivery}, Confidence: 0.9,
-	})
-	if !handled || err == nil || !strings.Contains(err.Error(), "artifact.deliver.specified_target") {
-		t.Fatalf("lookup plus specified delivery must not acquire PDF generation from wording: prepared=%#v handled=%v err=%v", prepared, handled, err)
+	}
+	prepared, handled, err := h.semanticPlanForTurnWithClassification("user", "杭州天气，生成pdf报告", "desktop", "root-delivery-pdf", "turn", classification)
+	if err != nil || !handled || prepared == nil {
+		t.Fatalf("lookup plus specified delivery must plan, handled=%v err=%v prepared=%#v", handled, err, prepared)
+	}
+	// December: the lookup primary mints its own search wave. The PDF wording
+	// does not mint document.generate.file, and the secondary document_delivery
+	// is not absorbed as a specified-target selection — it stays a petition
+	// row in the turn directory.
+	if !planHasCapabilities(prepared.plan, "information.search.web") {
+		t.Fatalf("lookup primary lost its search wave: %#v", prepared.plan.Selections)
+	}
+	if planHasCapabilities(prepared.plan, "document.generate.file") || planHasCapabilities(prepared.plan, "artifact.deliver.specified_target") {
+		t.Fatalf("lookup wave absorbed generate or specified delivery: %#v", prepared.plan.Selections)
+	}
+	if !semanticDirectoryPetitionRow(classification, "send_to_im") {
+		t.Fatal("specified delivery must stay petitionable in the turn directory")
 	}
 }
 
@@ -749,13 +778,15 @@ func TestIMSemanticHostToolBudgetOneKeepsSearchWaveReportsBudgetExceeded(t *test
 	if searchSiblings == 0 {
 		t.Fatal("search family missing")
 	}
-	if len(prepared.plan.Unmet) != 2 {
-		t.Fatalf("generate and deliver must remain as unmet, unmet=%#v", prepared.plan.Unmet)
+	// December: document_generate is a secondary label, so it never became a
+	// need for the budget to cut — the plan reports no unmet at all. The cut
+	// leg stays petitionable in the turn directory instead of a budget_exceeded
+	// unmet row.
+	if len(prepared.plan.Unmet) != 0 || len(prepared.plan.Omitted) != 0 {
+		t.Fatalf("a petitioned secondary must not report unmet or omitted: unmet=%#v omitted=%#v", prepared.plan.Unmet, prepared.plan.Omitted)
 	}
-	for _, item := range prepared.plan.Unmet {
-		if item.ReasonCode != "budget_exceeded" && item.ReasonCode != "planning_budget_exceeded" {
-			t.Fatalf("unmet %s=%q, want budget_exceeded or planning_budget_exceeded", item.NeedID, item.ReasonCode)
-		}
+	if !semanticDirectoryPetitionRow(liveDataGenerateClassification(), "generate_pdf") {
+		t.Fatal("the budget-cut generate leg must stay petitionable in the turn directory")
 	}
 }
 
@@ -2383,4 +2414,17 @@ func semanticDefForGrantName(defs []map[string]interface{}, name string) map[str
 		}
 	}
 	return nil
+}
+
+// semanticDirectoryPetitionRow reports that the turn directory keeps a label's
+// rendered name as a petitionable row. December: only the primary label mints
+// capability needs; every other label stays reachable through the directory
+// instead of being absorbed into a selection or dropped.
+func semanticDirectoryPetitionRow(cls *intent.ClassificationResult, name string) bool {
+	for _, entry := range semanticTurnDirectory(*cls) {
+		if entry.Name == name && entry.Role == "petition" {
+			return true
+		}
+	}
+	return false
 }

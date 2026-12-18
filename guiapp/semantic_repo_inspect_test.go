@@ -87,8 +87,11 @@ func TestIMSemanticRepoInspectExecutesEmptyObjectWithoutKeywordBranch(t *testing
 	if seenUser != "user-1" {
 		t.Fatalf("principal=%q", seenUser)
 	}
-	if replay := cb.ExecuteTool(name, `{}`); !strings.Contains(replay, "invocation_grant_replayed") {
-		t.Fatalf("replay=%q", replay)
+	// December: the inspect family is a repeat wave, so a second call is the
+	// family's next sibling running again under the same stable name — not a
+	// journal replay (there is no call id to replay against).
+	if second := cb.ExecuteTool(name, `{}`); !strings.Contains(second, "git status:") || strings.Contains(second, "invocation_grant_replayed") {
+		t.Fatalf("second inspect=%q", second)
 	}
 }
 
@@ -164,6 +167,13 @@ func TestIMSemanticRepoInspectReadsBoundWorkspaceWithoutMutating(t *testing.T) {
 	}
 
 	plain := t.TempDir()
+	// %TEMP% can sit inside a machine-wide work tree; the ceiling keeps this
+	// directory genuinely non-repo so the probe exercises the refusal path
+	// instead of scanning the whole tree. The ceiling must name an ancestor
+	// git actually matches: the temp root in forward-slash form stops the
+	// walk before the machine-wide repo is reached (a ceiling on the probe
+	// directory itself never matches on Windows).
+	t.Setenv("GIT_CEILING_DIRECTORIES", strings.ReplaceAll(os.TempDir(), "\\", "/"))
 	notRepo, err := inspectTrustedRepoWorkspace(nil, plain)
 	if err != nil || !strings.Contains(notRepo, "not a git repository") {
 		t.Fatalf("non-repo=%q err=%v", notRepo, err)

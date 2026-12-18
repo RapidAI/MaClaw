@@ -1182,10 +1182,41 @@ func TestSemanticPlanConfirmedSearchPreservesSemanticGenerateChain(t *testing.T)
 	if err != nil || !handled || prepared == nil {
 		t.Fatalf("search+pdf must plan, prepared=%#v handled=%v err=%v", prepared, handled, err)
 	}
-	if !planHasCapabilities(prepared.plan, "information.search.web", "document.generate.file", "artifact.deliver.current_channel") {
+	// December: only the primary label mints the first wave. The confirmed
+	// search plans its search family; the generate leg stays a planned
+	// successor of the turn directory, not a planned selection.
+	if !planHasCapabilities(prepared.plan, "information.search.web") {
 		t.Fatalf("selections=%#v", prepared.plan.Selections)
 	}
-	assertGenerateRequiresOnlyBaseSearch(t, prepared.plan)
+	if planHasCapabilities(prepared.plan, "document.generate.file", "artifact.deliver.current_channel") {
+		t.Fatalf("the generate leg must stay a petition successor: %#v", prepared.plan.Selections)
+	}
+	// The chain is preserved through the directory: once the lookup leg runs,
+	// generate_pdf becomes petitionable and the petition publishes the child
+	// revision carrying the full generate chain.
+	h.semanticTrustedWebSearch = func(string, string) (string, error) { return "found: 张慧妹", nil }
+	_, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
+		"user", "全网搜索张慧妹资料，并生成pdf报告", "desktop", "root-gen-chain", "turn-gen-chain", classification,
+	)
+	if err != nil || !handled || surface == nil {
+		t.Fatalf("chain surface handled=%v err=%v", handled, err)
+	}
+	cb := &sharedAgentLoopCallbacks{handler: h, semanticSurface: surface, platform: "desktop"}
+	// The production loop calls ExecuteToolCall with the provider's call id;
+	// only that path settles the selection so the generate successor becomes
+	// ready on the next request. ExecuteTool without a call id cannot bind the
+	// effect identity the surface needs.
+	got := cb.ExecuteToolCall("web_search", `{"query":"张慧妹"}`, "call-search-1").Result
+	if !strings.Contains(got, "found:") {
+		t.Fatalf("lookup leg=%q", got)
+	}
+	granted, message := cb.PetitionToolCall("generate_pdf")
+	if !granted {
+		t.Fatalf("generate_pdf must be petitionable after the lookup leg: %q", message)
+	}
+	if !planHasCapabilities(cb.semanticSurface.plan, "document.generate.file", "artifact.deliver.current_channel") {
+		t.Fatalf("petitioned generate chain=%#v", cb.semanticSurface.plan.Selections)
+	}
 	degraded := &intent.ClassificationResult{Primary: intent.LabelUnknown, Confidence: .65, Degraded: true}
 	prepared, handled, err = h.semanticPlanForTurnWithClassification(
 		"user", "全网搜索张慧妹资料，并生成pdf报告", "desktop", "root-degraded", "turn", degraded,

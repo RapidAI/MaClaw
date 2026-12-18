@@ -86,8 +86,11 @@ func TestIMSemanticTaskExecutesFieldPresenceWithoutDelegate(t *testing.T) {
 	if seenTitle != "write docs" || seenID != "" || seenStatus != "" || seenNote != "" {
 		t.Fatalf("dispatch title=%q id=%q status=%q note=%q", seenTitle, seenID, seenStatus, seenNote)
 	}
-	if replay := cb.ExecuteTool(name, `{"title":"write docs"}`); !strings.Contains(replay, "invocation_grant_replayed") {
-		t.Fatalf("replay=%q", replay)
+	// December: the task family is a repeat wave, so the second call is the
+	// family's next sibling executing again under the same stable name —
+	// not a journal replay (no call id is carried here).
+	if second := cb.ExecuteTool(name, `{"title":"write docs"}`); !strings.Contains(second, "任务已创建") || strings.Contains(second, "invocation_grant_replayed") {
+		t.Fatalf("second task call=%q", second)
 	}
 }
 

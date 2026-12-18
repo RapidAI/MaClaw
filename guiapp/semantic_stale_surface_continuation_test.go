@@ -164,16 +164,15 @@ func TestSemanticStaleEpochCrossFamilyRebindingStillRejected(t *testing.T) {
 	if !ok {
 		t.Fatal("sibling grant was not issued after the first success")
 	}
-	foreign := ""
-	for _, selection := range surface.plan.Selections {
-		if tool.RepeatFamilyID(selection.ID) != tool.RepeatFamilyID(grant.SelectionID) {
-			foreign = selection.ID
-			break
-		}
-	}
-	if foreign == "" {
-		t.Fatal("fixture plan must carry a second family")
-	}
+	// December mints only the primary label's family, so the white-box adds
+	// the second family the gate needs: a planned selection of another
+	// capability whose identity collapses to a different family key.
+	foreign := "selection:need:document.read.local:deadbeef01#02"
+	surface.plan.Selections = append(surface.plan.Selections, tool.PlannedSelection{
+		ID:       foreign,
+		NeedID:   "need:document.read.local:deadbeef01#02",
+		FitProof: tool.FitProof{MatchedCapability: "document.read.local"},
+	})
 	grant.SelectionID = foreign
 	surface.grants["web_fetch"] = grant
 	late := cb.ExecuteToolCallWithContext("web_fetch", `{"url":"https://example.com/2"}`, "call-xfam-2", agent.ToolCallExecutionContext{SurfaceEpoch: epoch})
@@ -190,24 +189,28 @@ func TestSemanticStaleEpochCrossFamilyRebindingStillRejected(t *testing.T) {
 // on the child, but the old epoch was never issued there — a late call from
 // the parent revision's batch must not bind the child's grant.
 func TestSemanticStaleEpochCrossRevisionBatchCallStillRejected(t *testing.T) {
-	cb := petitionTestOfficeCallbacks(t, &intent.ClassificationResult{Primary: intent.LabelOffice, Secondary: []intent.IntentLabel{intent.LabelSearch}, Confidence: .98})
+	// December: only the primary label mints the wave, so the fixture uses a
+	// shell turn — its directory offers the download_file petition that
+	// publishes the child revision, and bash is the stable name that survives
+	// onto the child.
+	cb := petitionTestShellCallbacks(t)
 	parent := cb.semanticSurface
-	if name := semanticGrantNameForAdapter(parent, semanticTrustedWebSearchAdapter); name != "web_search" {
-		t.Fatalf("fixture must render web_search, got %q", name)
+	if name := semanticGrantNameForAdapter(parent, semanticTrustedShellAdapter); name != "bash" {
+		t.Fatalf("fixture must render bash, got %q", name)
 	}
 	epoch := cb.BeginToolSurfaceEpoch(0)
-	first := cb.ExecuteToolCallWithContext("web_search", `{"query":"ragdoll kitten"}`, "call-xrev-1", agent.ToolCallExecutionContext{SurfaceEpoch: epoch})
-	if !strings.Contains(first.Result, "found: ragdoll kitten") {
-		t.Fatalf("first search did not execute: %#v", first)
+	first := cb.ExecuteToolCallWithContext("bash", `{"command":"echo hi"}`, "call-xrev-1", agent.ToolCallExecutionContext{SurfaceEpoch: epoch})
+	if !strings.Contains(first.Result, "ok") {
+		t.Fatalf("first bash call did not execute: %#v", first)
 	}
-	granted, message := cb.PetitionToolCall("current_datetime")
+	granted, message := cb.PetitionToolCall("download_file")
 	if !granted {
 		t.Fatalf("fixture petition must publish a child revision: %q", message)
 	}
 	if cb.semanticSurface == parent {
 		t.Fatal("petition did not replace the surface")
 	}
-	late := cb.ExecuteToolCallWithContext("web_search", `{"query":"ragdoll cat photo"}`, "call-xrev-2", agent.ToolCallExecutionContext{SurfaceEpoch: epoch})
+	late := cb.ExecuteToolCallWithContext("bash", `{"command":"echo again"}`, "call-xrev-2", agent.ToolCallExecutionContext{SurfaceEpoch: epoch})
 	if !strings.Contains(late.Result, "stale_surface") {
 		t.Fatalf("late call from the parent revision must stay rejected: %#v", late)
 	}

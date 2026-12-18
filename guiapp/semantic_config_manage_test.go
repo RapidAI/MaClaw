@@ -157,11 +157,14 @@ func TestIMSemanticConfigPersistsSafeFieldsOnly(t *testing.T) {
 	if _, err := h.administerTrustedConfig("user-1", 0, false, "zhipu", true); err == nil || !strings.Contains(err.Error(), "trusted_config_thinking_mode_rejected") {
 		t.Fatalf("provider-as-thinking err=%v", err)
 	}
+	// The shared parser folds the legacy "disabled" spelling onto the
+	// canonical "none": the receipt and the persisted setting both answer
+	// in the canonical vocabulary (2026-12 canonical-mode drift fix).
 	thinking, err := h.administerTrustedConfig("user-1", 0, false, "disabled", true)
-	if err != nil || !strings.Contains(thinking, "disabled") {
+	if err != nil || !strings.Contains(thinking, "thinking_mode: none") {
 		t.Fatalf("set thinking=%q err=%v", thinking, err)
 	}
-	if got := app.GetMaclawLLMThinkingMode(); got != "disabled" {
+	if got := app.GetMaclawLLMThinkingMode(); got != "none" {
 		t.Fatalf("persisted thinking=%q", got)
 	}
 }

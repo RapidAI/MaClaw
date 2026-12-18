@@ -3551,7 +3551,13 @@ func TestSemanticRouteAuthorityLossDropsOnlyTheSidecar(t *testing.T) {
 		discoveredMCPSurface: sidecar,
 	}
 	got := cb.semanticRouteAuthorityLossResult(fmt.Errorf("route_revision_cancelled"), "fallback")
-	if got != "fallback" {
+	// December order: noteSemanticRouteAuthorityLoss runs first and drops the
+	// sidecar (clearing discoveredMCPSurface), so the result selector's
+	// pointer-identity sidecar check no longer matches; the call gets the
+	// route-authority-lost receipt. The turn-level consequence is still the
+	// sidecar one: the managed loop is not cancelled and the dead sidecar is
+	// gone.
+	if got != semanticRouteAuthorityLostResult {
 		t.Fatalf("sidecar supersede result = %q", got)
 	}
 	if cb.loopCtx.IsCancelled() {

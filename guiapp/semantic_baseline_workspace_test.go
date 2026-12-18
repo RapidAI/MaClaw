@@ -356,7 +356,11 @@ func TestSemanticToolsSearchExpandsDiscoverySSHWhenUserDeclaredIt(t *testing.T) 
 func TestSemanticGroupPolicyOmitsBaselineShell(t *testing.T) {
 	cb := petitionTestOfficeCallbacks(t, &intent.ClassificationResult{Primary: intent.LabelSearch, Confidence: .98})
 	cb.loopCtx = &LoopContext{LansengerGroupPermissions: &lansengerGroupPermissionPolicy{}}
-	if granted, message := cb.PetitionToolCall("delegate_task"); granted || message != "" {
+	// December shape: a group-restricted turn keeps delegate_task out of the
+	// turn directory, so the effectful petition dies at the directory gate
+	// with the standard petition denial instead of an empty message.
+	granted, message := cb.PetitionToolCall("delegate_task")
+	if granted || message != semanticDirectoryPetitionDenied {
 		t.Fatalf("group policy must still deny a true effectful expansion: granted=%v message=%q", granted, message)
 	}
 }

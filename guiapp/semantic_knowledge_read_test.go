@@ -69,11 +69,13 @@ func TestIMSemanticKnowledgeReadUsesClosedHostAdapter(t *testing.T) {
 func TestIMSemanticKnowledgeReadExecutesQueryWithoutKeywordBranch(t *testing.T) {
 	h := &IMMessageHandler{registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelKnowledgeRead)}
 	var seenQuery string
+	var seenCalls int
 	h.semanticTrustedKnowledgeRead = func(userID, query string) (string, error) {
 		if userID != "user-1" {
 			t.Fatalf("principal=%q", userID)
 		}
 		seenQuery = query
+		seenCalls++
 		return "Found 1 knowledge hits:\n1. owned notes", nil
 	}
 	registerKnowledgeTools(h.registry, &App{testHomeDir: t.TempDir()})
@@ -92,8 +94,11 @@ func TestIMSemanticKnowledgeReadExecutesQueryWithoutKeywordBranch(t *testing.T) 
 	if seenQuery != "owned notes" {
 		t.Fatalf("dispatch query=%q", seenQuery)
 	}
-	if replay := cb.ExecuteTool(name, `{"query":"owned notes"}`); !strings.Contains(replay, "invocation_grant_replayed") {
-		t.Fatalf("replay=%q", replay)
+	// December: knowledge.read.local is a continuable repeat family — the same
+	// call keeps executing on the next sibling grant instead of tripping the
+	// one-shot replay guard.
+	if replay := cb.ExecuteTool(name, `{"query":"owned notes"}`); !strings.Contains(replay, "owned notes") || seenCalls != 2 {
+		t.Fatalf("replay=%q calls=%d", replay, seenCalls)
 	}
 }
 

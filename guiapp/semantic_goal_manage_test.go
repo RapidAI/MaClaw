@@ -177,8 +177,12 @@ func TestSemanticTrustedGoalTerminalUpdateEmitsCloseout(t *testing.T) {
 	if _, err := h.administerTrustedGoal(userID, "", "complete", "baseline frozen"); err != nil {
 		t.Fatalf("complete err=%v", err)
 	}
+	// The terminal-transition closeout is the shared goal report: an
+	// English-shaped "Goal completed" receipt carrying the objective and
+	// the summary, emitted exactly once and not as an error (the same
+	// report goal_bar pins).
 	if len(notices) != 1 || notices[0].asError || notices[0].user != userID ||
-		!strings.Contains(notices[0].text, "目标已完成") || !strings.Contains(notices[0].text, "baseline frozen") {
+		!strings.Contains(notices[0].text, "Goal completed") || !strings.Contains(notices[0].text, "baseline frozen") {
 		t.Fatalf("completion closeout = %+v", notices)
 	}
 	if _, err := store.Set("desktop-user-b", "ship it too"); err != nil {
@@ -188,7 +192,7 @@ func TestSemanticTrustedGoalTerminalUpdateEmitsCloseout(t *testing.T) {
 		t.Fatalf("fail err=%v", err)
 	}
 	if len(notices) != 2 || !notices[1].asError || notices[1].user != "desktop-user-b" ||
-		!strings.Contains(notices[1].text, "目标失败") || !strings.Contains(notices[1].text, "构建过不了") {
+		!strings.Contains(notices[1].text, "Goal failed") || !strings.Contains(notices[1].text, "构建过不了") {
 		t.Fatalf("failure closeout = %+v", notices)
 	}
 }

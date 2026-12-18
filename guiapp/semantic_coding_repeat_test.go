@@ -132,26 +132,50 @@ func TestSemanticCodingRepeatStopsAtTheDeclaredBudget(t *testing.T) {
 		t.Fatalf("repo inspect budget=%d, expected a repeatable need", budget)
 	}
 	h, surface, defs, _ := codingRepeatSurface(t, "repeat-budget")
+	// The declared budget sizes the first plan wave, measured before any
+	// consumption extends it.
+	if got := countPlanCapability(surface.plan, tool.CapabilityRepoInspectVCS); got != budget {
+		t.Fatalf("planned inspect siblings=%d, want the declared budget %d", got, budget)
+	}
 	inspects := 0
 	h.semanticTrustedRepoInspect = func(string) (string, error) {
 		inspects++
 		return "diff --git a/x b/x", nil
 	}
 	cb := &sharedAgentLoopCallbacks{handler: h, semanticSurface: surface, tools: defs, userID: "user-1"}
+	seenSelections := map[string]bool{}
 	for round := 1; round <= budget; round++ {
 		name := semanticCodingInvocationName(t, surface, cb.tools, semanticTrustedRepoInspectAdapter)
 		if got := cb.ExecuteTool(name, `{}`); !strings.Contains(got, "diff --git") {
 			t.Fatalf("round %d inspect = %q", round, got)
 		}
+		sel := surface.grants[name].SelectionID
+		if seenSelections[sel] {
+			t.Fatalf("round %d reused selection %q", round, sel)
+		}
+		seenSelections[sel] = true
 	}
 	if inspects != budget {
 		t.Fatalf("adapter ran %d times, want the %d it was budgeted", inspects, budget)
 	}
-	for _, def := range cb.tools {
-		grant, ok := surface.grants[extractToolName(def)]
-		if ok && grant.AdapterName == semanticTrustedRepoInspectAdapter {
-			t.Fatalf("exhausted capability stayed on the surface: %#v", grant)
-		}
+	// December: the declared budget sizes the FIRST plan wave, it is not a
+	// disappearance trigger. Each settled call leaves the family's next
+	// sibling grant on the surface, so after consuming `budget` calls the
+	// plan carries the consumed siblings plus the pre-issued next one; once
+	// the plan wave is spent the family extends (#06+) under the same stable
+	// name instead of leaving the surface.
+	if got := countPlanCapability(surface.plan, tool.CapabilityRepoInspectVCS); got != budget+1 {
+		t.Fatalf("planned inspect siblings=%d, want the consumed budget %d plus the pre-issued next sibling", got, budget)
+	}
+	if _, live := surface.grants["git_status"]; !live {
+		t.Fatal("the inspect capability left the surface after its plan wave")
+	}
+	if got := cb.ExecuteTool("git_status", `{}`); !strings.Contains(got, "diff --git") {
+		t.Fatalf("the extended wave must keep inspecting: %q", got)
+	}
+	extended := surface.grants["git_status"].SelectionID
+	if extended == "" || seenSelections[extended] {
+		t.Fatalf("the extension did not bind a fresh sibling: %q", extended)
 	}
 	// The other capabilities must not be dragged down with it.
 	if name := semanticCodingInvocationName(t, surface, cb.tools, semanticTrustedFileReadAdapter); name == "" {

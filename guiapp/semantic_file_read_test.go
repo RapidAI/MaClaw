@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -85,11 +86,13 @@ func TestIMSemanticFileReadExecutesPathQueryWithoutKeywordBranch(t *testing.T) {
 	h := &IMMessageHandler{registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelFileRead)}
 	var seenPath, seenQuery, seenPattern string
 	var seenStart int
+	var seenCalls int
 	h.semanticTrustedFileRead = func(userID, path, query, filePattern string, startLine int) (string, error) {
 		if userID != "user-1" {
 			t.Fatalf("principal=%q", userID)
 		}
 		seenPath, seenQuery, seenPattern, seenStart = path, query, filePattern, startLine
+		seenCalls++
 		return "hello workspace", nil
 	}
 	registerBuiltinTools(h.registry, h)
@@ -108,21 +111,16 @@ func TestIMSemanticFileReadExecutesPathQueryWithoutKeywordBranch(t *testing.T) {
 	if seenPath != "notes.txt" || seenQuery != "" || seenPattern != "" || seenStart != 0 {
 		t.Fatalf("dispatch path=%q query=%q file_pattern=%q start_line=%d", seenPath, seenQuery, seenPattern, seenStart)
 	}
-	// The baseline repeat ceiling issues fs.read.local siblings one at a time:
-	// the same call re-executes on the next sibling until the family budget is
-	// spent, and only then the one-shot replay guard answers.
-	replay := ""
-	for call := 2; call <= 16; call++ {
-		replay = cb.ExecuteTool(name, `{"path":"notes.txt"}`)
-		if strings.Contains(replay, "invocation_grant_replayed") {
-			break
-		}
-		if !strings.Contains(replay, "hello workspace") {
-			t.Fatalf("repeat read #%d=%q", call, replay)
+	// December: fs.read.local is a continuable repeat family — every settled
+	// call leaves the next sibling grant on the surface, so the same call keeps
+	// executing and dispatching instead of tripping the one-shot replay guard.
+	for call := 2; call <= 4; call++ {
+		if got := cb.ExecuteTool(name, `{"path":"notes.txt"}`); !strings.Contains(got, "hello workspace") {
+			t.Fatalf("repeat read #%d=%q", call, got)
 		}
 	}
-	if !strings.Contains(replay, "invocation_grant_replayed") {
-		t.Fatalf("spent read family never answered replay: %q", replay)
+	if seenCalls != 4 {
+		t.Fatalf("continuable read family dispatched %d calls, want 4", seenCalls)
 	}
 }
 
@@ -634,17 +632,39 @@ func TestFetchedDocumentReadStartLineKeepsGrant(t *testing.T) {
 		return "PumpLabel", nil
 	}
 	registerBuiltinTools(h.registry, h)
+	// December: only the primary label mints the first grant wave. The rewrite
+	// keeps search primary and appends file_download/file_read as secondary,
+	// so the first wave carries the search grant; the reader legs stay
+	// petitionable turn directory rows until the model petitions them.
 	_, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
 		"user-1", evidence, "desktop", "root-dwg-read", "turn-dwg-read", rewritten,
 	)
 	if err != nil || !handled || surface == nil {
 		t.Fatalf("surface handled=%v err=%v", handled, err)
 	}
-	name := semanticGrantNameForAdapter(surface, semanticTrustedFileReadAdapter)
+	if !planHasCapabilities(surface.plan, "information.search.web") {
+		t.Fatalf("first wave must keep the search grant: %#v", surface.plan.Selections)
+	}
+	if planHasCapabilities(surface.plan, "fs.read.local") || planHasCapabilities(surface.plan, "artifact.acquire.remote") {
+		t.Fatalf("secondary reader legs must not mint first-wave selections: %#v", surface.plan.Selections)
+	}
+	if !semanticDirectoryPetitionRow(rewritten, "read_file") || !semanticDirectoryPetitionRow(rewritten, "download_file") {
+		t.Fatal("reader legs must stay petitionable in the turn directory")
+	}
+	// The model petitions the reader: the expansion re-plans with file_read as
+	// the petitioned primary and issues the read grant.
+	petitionCtx := withSemanticPetitionedLabels(context.Background(), []intent.IntentLabel{intent.LabelFileRead})
+	_, readSurface, handled, err := h.semanticCallSurfaceForSharedTurnWithContextAndIdentityAndClassificationAndAttachments(
+		petitionCtx, "user-1", evidence, "desktop", "root-dwg-read-petition", "turn-dwg-read-petition", rewritten, nil,
+	)
+	if err != nil || !handled || readSurface == nil {
+		t.Fatalf("petition surface handled=%v err=%v", handled, err)
+	}
+	name := semanticGrantNameForAdapter(readSurface, semanticTrustedFileReadAdapter)
 	if name != "read_file" {
 		t.Fatalf("read grant=%q", name)
 	}
-	cb := &sharedAgentLoopCallbacks{handler: h, semanticSurface: surface}
+	cb := &sharedAgentLoopCallbacks{handler: h, semanticSurface: readSurface}
 	first := cb.ExecuteToolCall(name, `{"path":"pump.dwg","start_line":1}`, "call-dwg-start").Result
 	if !strings.Contains(first, "trusted_file_read_start_line_unsupported") || !strings.Contains(first, "remains available") || len(reads) != 0 {
 		t.Fatalf("pre-admission rejection=%q reads=%v", first, reads)

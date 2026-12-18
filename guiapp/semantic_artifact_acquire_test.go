@@ -211,15 +211,24 @@ func TestSemanticFailedRetiredToolDenialDoesNotClaimSuccess(t *testing.T) {
 			t.Fatalf("failed acquire %d must surface the adapter failure: %q", i, got)
 		}
 	}
+	// December: a settled-failed acquire wave stays open. The family keeps
+	// issuing its next sibling under the same stable name and every call gets
+	// the real adapter failure; what must never come back is the old
+	// retired-name denial that dressed the failed download as a standing
+	// success.
 	allowed, reason := cb.IsToolCallAllowed("download_file", `{"url":"https://example.com/r.jpg"}`)
-	if allowed {
-		t.Fatal("an exhausted family must keep denying")
+	if !allowed {
+		t.Fatalf("a settled-failed acquire wave must stay open: %q", reason)
 	}
-	if strings.Contains(reason, "already ran successfully") || strings.Contains(reason, "still stands") {
-		t.Fatalf("a failed tool was reported as a standing success: %q", reason)
+	got := cb.ExecuteTool("download_file", `{"url":"https://example.com/r.jpg"}`)
+	if !strings.Contains(got, "HTTP 403") {
+		t.Fatalf("the next acquire must surface the adapter failure: %q", got)
 	}
-	if !strings.Contains(reason, "download_file") {
-		t.Fatalf("denial must name the tool: %q", reason)
+	if strings.Contains(got, "already ran successfully") || strings.Contains(got, "still stands") {
+		t.Fatalf("a failed tool was reported as a standing success: %q", got)
+	}
+	if _, live := surface.grants["download_file"]; !live {
+		t.Fatal("the failed wave left no live grant under the stable name")
 	}
 }
 

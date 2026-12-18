@@ -387,11 +387,13 @@ func TestSemanticWeakTreeFileWriteWithoutMarkdownStillMisses(t *testing.T) {
 func TestIMSemanticFileWriteExecutesWithoutWriteFileSoup(t *testing.T) {
 	h := &IMMessageHandler{registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelFileWrite)}
 	var seenPath, seenContent, seenMode string
+	var seenCalls int
 	h.semanticTrustedFileWrite = func(userID, path, content, mode string) (string, error) {
 		if userID != "user-1" {
 			t.Fatalf("principal=%q", userID)
 		}
 		seenPath, seenContent, seenMode = path, content, mode
+		seenCalls++
 		return "Written to notes.txt (5 bytes)", nil
 	}
 	registerBuiltinTools(h.registry, h)
@@ -410,21 +412,17 @@ func TestIMSemanticFileWriteExecutesWithoutWriteFileSoup(t *testing.T) {
 	if seenPath != "notes.txt" || seenContent != "hello" || seenMode != "append" {
 		t.Fatalf("dispatch path=%q content=%q mode=%q", seenPath, seenContent, seenMode)
 	}
-	// The baseline repeat ceiling issues fs.write.local siblings one at a time:
-	// the same call re-executes on the next sibling until the family budget is
-	// spent, and only then the one-shot replay guard answers.
-	replay := ""
-	for call := 2; call <= 12; call++ {
-		replay = cb.ExecuteTool(name, `{"path":"notes.txt","content":"hello","mode":"append"}`)
-		if strings.Contains(replay, "invocation_grant_replayed") {
-			break
-		}
-		if !strings.Contains(replay, "Written to notes.txt") {
-			t.Fatalf("repeat write #%d=%q", call, replay)
+	// December: the write family is continuable (IterativeLocalFileWrite) —
+	// every settled call leaves the next sibling grant on the surface, so the
+	// same call keeps executing and dispatching instead of tripping the
+	// one-shot replay guard.
+	for call := 2; call <= 4; call++ {
+		if got := cb.ExecuteTool(name, `{"path":"notes.txt","content":"hello","mode":"append"}`); !strings.Contains(got, "Written to notes.txt") {
+			t.Fatalf("repeat write #%d=%q", call, got)
 		}
 	}
-	if !strings.Contains(replay, "invocation_grant_replayed") {
-		t.Fatalf("spent write family never answered replay: %q", replay)
+	if seenCalls != 4 {
+		t.Fatalf("continuable write family dispatched %d calls, want 4", seenCalls)
 	}
 }
 

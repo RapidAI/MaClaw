@@ -2,7 +2,6 @@ package guiapp
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
@@ -143,28 +142,31 @@ func TestSemanticNeedsKeepLookupForLiveDataVisual(t *testing.T) {
 
 func TestIMSemanticRepeatWeatherPDFOmitsLookupNeed(t *testing.T) {
 	h := registerDocumentGenerateAndSearch(t)
+	classification := liveDataGenerateClassification()
 	ctx := withSemanticReusableLookupFacts(context.Background())
 	prepared, handled, err := h.semanticPlanForTurnWithContextAndClassificationAndAttachments(
-		ctx, "user", pengzhouWeatherPDFText(), "desktop", "root-reuse", "turn-reuse", liveDataGenerateClassification(), nil,
+		ctx, "user", pengzhouWeatherPDFText(), "desktop", "root-reuse", "turn-reuse", classification, nil,
 	)
 	if err != nil || !handled || prepared == nil {
-		t.Fatalf("repeat weather+pdf must plan generate, handled=%v err=%v", handled, err)
+		t.Fatalf("repeat weather+pdf must plan, handled=%v err=%v", handled, err)
 	}
-	if planHasCapabilities(prepared.plan, "information.search.web") {
-		t.Fatalf("same-topic facts must not mint another search: %#v", prepared.plan.Selections)
+	// December: only the primary label mints needs, so a lookup-primary turn
+	// carries only the search family. The reusable-facts drop applies to a
+	// needs list that also carries a generate leg; with primary-only minting
+	// it has nothing to fire on (reused stays false), and the secondary
+	// generate is neither absorbed into a selection nor dropped — it stays a
+	// petitionable turn directory row.
+	if !planHasCapabilities(prepared.plan, "information.search.web") {
+		t.Fatalf("lookup primary must mint its own search wave: %#v", prepared.plan.Selections)
 	}
-	if !planHasCapabilities(prepared.plan, "document.generate.file", "artifact.deliver.current_channel") {
-		t.Fatalf("selections=%#v", prepared.plan.Selections)
+	if planHasCapabilities(prepared.plan, "document.generate.file") {
+		t.Fatalf("same-topic facts must not mint a generate selection: %#v", prepared.plan.Selections)
 	}
-	for _, selection := range prepared.plan.Selections {
-		if selection.FitProof.MatchedCapability != "document.generate.file" {
-			continue
-		}
-		for _, requirement := range selection.Requires {
-			if strings.Contains(requirement, "information.search") || strings.Contains(requirement, "selection:") && strings.Contains(requirement, "search") {
-				t.Fatalf("generate still depends on lookup: %#v", selection.Requires)
-			}
-		}
+	if prepared.conversationLookupReused {
+		t.Fatal("the reusable-facts drop must not fire when no generate need exists to justify it")
+	}
+	if !semanticDirectoryPetitionRow(classification, "generate_pdf") {
+		t.Fatal("generate must stay petitionable in the turn directory")
 	}
 }
 
@@ -180,22 +182,41 @@ func TestIMSemanticRefreshKeepsLookupNeed(t *testing.T) {
 	if err != nil || !handled || prepared == nil {
 		t.Fatalf("refresh must still plan, handled=%v err=%v", handled, err)
 	}
-	if !planHasCapabilities(prepared.plan, "information.search.web", "document.generate.file") {
+	// December: the refresh keeps the lookup primary's search wave. The
+	// secondary generate is not absorbed into a selection; it stays a
+	// petitionable turn directory row.
+	if !planHasCapabilities(prepared.plan, "information.search.web") {
 		t.Fatalf("a lookup classification must keep lookup: %#v", prepared.plan.Selections)
+	}
+	if planHasCapabilities(prepared.plan, "document.generate.file") {
+		t.Fatalf("refresh must not absorb generate into selections: %#v", prepared.plan.Selections)
+	}
+	if !semanticDirectoryPetitionRow(classification, "generate_pdf") {
+		t.Fatal("generate must stay petitionable in the turn directory")
 	}
 }
 
 func TestIMSemanticDifferentCityKeepsLookupNeed(t *testing.T) {
 	h := registerDocumentGenerateAndSearch(t)
+	classification := liveDataGenerateClassification()
 	ctx := withSemanticConversationHistory(context.Background(), sameTopicPengzhouHistory())
 	prepared, handled, err := h.semanticPlanForTurnWithContextAndClassificationAndAttachments(
-		ctx, "user", shanghaiWeatherPDFText(), "desktop", "root-city", "turn-city", liveDataGenerateClassification(), nil,
+		ctx, "user", shanghaiWeatherPDFText(), "desktop", "root-city", "turn-city", classification, nil,
 	)
 	if err != nil || !handled || prepared == nil {
 		t.Fatalf("new city must still plan, handled=%v err=%v", handled, err)
 	}
-	if !planHasCapabilities(prepared.plan, "information.search.web", "document.generate.file") {
+	// December: a new city keeps the lookup primary's search wave. The
+	// secondary generate is not absorbed into a selection; it stays a
+	// petitionable turn directory row.
+	if !planHasCapabilities(prepared.plan, "information.search.web") {
 		t.Fatalf("new city must keep lookup: %#v", prepared.plan.Selections)
+	}
+	if planHasCapabilities(prepared.plan, "document.generate.file") {
+		t.Fatalf("new city must not absorb generate into selections: %#v", prepared.plan.Selections)
+	}
+	if !semanticDirectoryPetitionRow(classification, "generate_pdf") {
+		t.Fatal("generate must stay petitionable in the turn directory")
 	}
 }
 
@@ -217,11 +238,23 @@ func TestIMSemanticRepeatWeatherPDFIssuesGenerateFirst(t *testing.T) {
 	if err != nil || !handled || surface == nil || len(defs) == 0 {
 		t.Fatalf("defs=%#v handled=%v err=%v", defs, handled, err)
 	}
-	if planHasCapabilities(surface.plan, "information.search.web") {
-		t.Fatalf("surface must omit lookup: %#v", surface.plan.Selections)
+	// December: the lookup primary's replay issues its own family first. The
+	// surface keeps the search wave even with same-topic facts in the residue;
+	// generate_pdf is not in the first grant wave and stays a petitionable
+	// turn directory row until the model petitions it.
+	if !planHasCapabilities(surface.plan, "information.search.web") {
+		t.Fatalf("surface must keep the lookup wave: %#v", surface.plan.Selections)
 	}
-	name, grant := soleLiveSemanticGrantByAdapter(surface, "generate_pdf")
-	if name == "" || grant.Token == "" {
-		t.Fatalf("first request must issue generate_pdf: defs=%#v grants=%#v", defs, surface.grants)
+	if planHasCapabilities(surface.plan, "document.generate.file") {
+		t.Fatalf("first wave must not carry generate: %#v", surface.plan.Selections)
+	}
+	name := semanticGrantNameForAdapter(surface, semanticTrustedWebSearchAdapter)
+	if name == "" || surface.grants[name].Token == "" {
+		t.Fatalf("first request must issue web_search: defs=%#v grants=%#v", defs, surface.grants)
+	}
+	for grantName := range surface.grants {
+		if grantName == "generate_pdf" {
+			t.Fatal("generate_pdf must stay out of the first grant wave")
+		}
 	}
 }
