@@ -1172,6 +1172,8 @@ func (e *GoalContinuationEngine) takeRestartCandidate(userID, goalID string) boo
 // allowed to run. Paused, finished, and exhausted goals stay as they are.
 // A remote coding session whose SSH engine is down is paused, matching the
 // continue button, so the bar does not keep saying the agent is working.
+// A waiting ask_user question owns the next message across restarts too: the
+// user's answer turn schedules the next continuation when it ends.
 func (e *GoalContinuationEngine) resumePersistedGoal(userID, goalID string) {
 	if e == nil || e.store == nil {
 		return
@@ -1192,6 +1194,10 @@ func (e *GoalContinuationEngine) resumePersistedGoal(userID, goalID string) {
 		// stops saying the agent is working and no model turn is spent.
 		if _, blocked := handler.pauseGoalForUnarmedRemote(userID); blocked {
 			log.Printf("[goal-continuation] restart left goal paused; remote coding session is down user=%s goal_id=%s", userID, goalID)
+			return
+		}
+		if handler.freshPendingAskUserAny(userID) {
+			log.Printf("[goal-continuation] restart waits for the pending ask_user user=%s goal_id=%s", userID, goalID)
 			return
 		}
 		// Same rule as /goal resume. The bar can paint while a coding turn

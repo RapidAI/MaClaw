@@ -555,6 +555,51 @@ func TestGoalSlashResumeReleasesWaitingQuestion(t *testing.T) {
 	}
 }
 
+func TestGoalSlashResumeReleasesWaitingQuestionOnDeadRemote(t *testing.T) {
+	app, store, engine := newGoalBarApp(t)
+	userID := stickyTestUserID(t)
+	g, err := store.Set(userID, "remote fix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !store.Pause(userID, g.GoalID) {
+		t.Fatal("pause")
+	}
+	h := app.imHandler
+	h.memory = agent.NewConversationMemory()
+	h.memory.Save(userID, []agent.ConversationEntry{{Role: "assistant", Content: "which file?"}})
+	h.pendingAskUser.Store(userID, &pendingAskUserState{Question: "which file?", Timestamp: time.Now()})
+	if !h.freshPendingAskUser(userID) {
+		t.Fatal("test fixture should be a fresh pending question")
+	}
+	h.storeStickyCodingWorkbenchMemory(userID, stickyCodingWorkbenchMemory{
+		Kind:          "remote",
+		RemoteHost:    "dev.example",
+		RemoteWorkDir: "/src/app",
+	})
+	h.pendingV2SubAgentExecution.Store(userID, true)
+	t.Cleanup(func() {
+		h.pendingV2SubAgentExecution.Delete(userID)
+		h.clearStickyCodingWorkbenchMemory(userID)
+		engine.CancelPending(userID)
+	})
+
+	resp := h.handleGoalCommand(IMUserMessage{UserID: userID, Platform: "desktop", Text: "/goal resume"}, "/goal resume")
+	if resp == nil || !strings.Contains(resp.Text, "目标仍处于暂停") || !strings.Contains(resp.Text, "SSH") {
+		t.Fatalf("dead remote resume = %+v", resp)
+	}
+	if _, ok := h.pendingAskUser.Load(userID); ok {
+		t.Fatal("remote-blocked resume must still release the old waiting question")
+	}
+	got := store.Get(userID)
+	if got == nil || got.Status != goal.StatusPaused || !strings.Contains(got.Summary, "SSH") {
+		t.Fatalf("goal after remote-blocked resume = %+v", got)
+	}
+	if goalBarPending(engine, userID) {
+		t.Fatal("remote-blocked resume must not schedule a desktop turn")
+	}
+}
+
 func TestGoalSlashResumeReleasesWaitingQuestionAcrossSlashSpellings(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows slash/backslash session twin")

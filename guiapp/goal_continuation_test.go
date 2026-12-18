@@ -2332,6 +2332,64 @@ func TestRestartResumesGoalAskedWithTheOtherSlash(t *testing.T) {
 	}
 }
 
+func TestRestartWaitsForPendingAskUserBeforeResumingGoal(t *testing.T) {
+	dir := t.TempDir()
+	userID := stickyTestUserID(t)
+	disk := goal.NewStore(filepath.Join(dir, "goals"))
+	if _, err := disk.Set(userID, "做愤怒的小鸟"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := goal.NewStore(filepath.Join(dir, "goals"))
+	app := &App{}
+	engine := NewGoalContinuationEngine(reloaded, app)
+	engine.cooldown = time.Hour
+	app.goalContinuation = engine
+	h := &IMMessageHandler{app: app, goalStore: reloaded}
+	app.imHandler = h
+	h.memory = agent.NewConversationMemory()
+	h.memory.Save(userID, []agent.ConversationEntry{
+		{Role: "user", Content: "做愤怒的小鸟"},
+		{Role: "assistant", Content: "半径用 10 还是 20？"},
+	})
+	h.pendingAskUser.Store(userID, &pendingAskUserState{
+		Question:  "半径用 10 还是 20？",
+		History:   h.memory.Load(userID),
+		Timestamp: time.Now(),
+	})
+	t.Cleanup(func() {
+		engine.CancelPending(userID)
+		h.memory.Stop()
+	})
+	if !h.freshPendingAskUserAny(userID) {
+		t.Fatal("test fixture should hold a fresh pending question")
+	}
+
+	snap := app.GetSessionGoalBar(userID)
+	if snap["status"] != string(goal.StatusActive) || snap["awaiting_user"] != true {
+		t.Fatalf("restart with waiting question = %#v", snap)
+	}
+	if goalTimerScheduled(t, engine, userID) {
+		t.Fatal("restart resume must wait for the pending ask_user answer")
+	}
+	if got := reloaded.Get(userID); got == nil || got.Status != goal.StatusActive || got.TurnsUsed != 0 {
+		t.Fatalf("waiting question changed the goal: %+v", got)
+	}
+	// The one-shot restart candidate is already claimed; later bar polls
+	// must not arm a continuation over the same question.
+	app.GetSessionGoalBar(userID)
+	if goalTimerScheduled(t, engine, userID) {
+		t.Fatal("a later bar poll must not arm a turn over the waiting question")
+	}
+
+	// The user's answer clears the question; the answer turn's post-loop
+	// arms the next goal turn again.
+	h.pendingAskUser.Delete(userID)
+	h.maybeScheduleGoalContinuation(userID, &IMAgentResponse{Text: "用 10"}, "desktop")
+	if !goalTimerScheduled(t, engine, userID) {
+		t.Fatal("the answer turn should arm the next goal turn")
+	}
+}
+
 func TestRestartPausesActiveGoalWhenRemoteSSHIsDown(t *testing.T) {
 	userID := stickyTestUserID(t)
 	store := goal.NewStore("")
