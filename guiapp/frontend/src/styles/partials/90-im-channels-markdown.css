@@ -3911,6 +3911,18 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
 .capc-subs-catalog .capc-sub-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .capc-subs-catalog .capc-chevron { transform: none; }
 .capc-subs-catalog[aria-expanded="true"] .capc-chevron { transform: rotate(90deg); }
+/* The chip's chevron follows the files-chip idiom: it flips while the
+   popover is open so the affordance tracks the revealed state. */
+.capc-subs.capc-open .capc-chevron { transform: rotate(180deg); }
+/* A failed child is visible before the popover opens: the count badge picks
+   up the danger color (and the hover title names the failure count). */
+.capc-sub-count.capc-sub-count-bad { color: var(--theme-danger, #c43838); }
+/* Live children reuse the goal-bar pulse idiom on the chip itself. */
+.capc-subs-live { flex-shrink: 0; width: 7px; height: 7px; border-radius: 999px; background: var(--theme-success, #2f7a58); animation: capc-pulse 1.2s ease-in-out infinite; }
+/* The reason a child died sits directly under its row (the ledger's error=
+   fact line): a red dot says THAT it died, this line says WHY. Single line,
+   ellipsized, full text on hover — same quiet scale as the time label. */
+.capc-sub-error { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 2px 2px 15px; font-size: 11px; color: var(--theme-danger, #c43838); }
 /* Row title + catalog footer open the subagent output / catalog preview tabs
    (CodingSubAgentPreviewViews via the nav bus). Same affordance language as
    the expand chevron: quiet until hover. The footer itself is the catalog
@@ -3976,6 +3988,14 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
    Anchor the popover to the chip's center with a viewport-capped width
    instead; the checklist mount (wide .capc-checklist host) keeps its rule. */
 .capc-subs-standalone .capc-subs-popover { right: auto; left: 50%; transform: translateX(-50%); width: min(360px, calc(100vw - 24px)); }
+/* Standalone chrome: above the composer the chip is the strip's only
+   element, so loose text read as a stray label, not a control. The quiet
+   pill (same recipe family as .capc-sub-stop) gives it a boundary; the
+   hover wash keeps its own rule because the standalone background is later
+   in the cascade and would otherwise pin the base wash. */
+.capc-subs-standalone .capc-subs-toggle { border: 1px solid color-mix(in srgb, var(--theme-border, #d8dee8) 70%, transparent); background: color-mix(in srgb, var(--theme-surface-muted, #f2f5f9) 55%, transparent); padding: 3px 10px; border-radius: 999px; }
+.capc-subs-standalone:hover .capc-subs-toggle,
+.capc-subs-standalone .capc-subs-toggle:focus-visible { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
 .capc-file-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .capc-file-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 2px 0; }
 .capc-file-row[data-preview-path] { cursor: pointer; margin: 0 -4px; padding-left: 4px; padding-right: 4px; border-radius: 6px; }

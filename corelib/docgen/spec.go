@@ -17,6 +17,10 @@ type Spec struct {
 	// from the PDF style once one is bound. Background fills are not used in
 	// HTML, because InsertHTMLBox does not paint them.
 	Colorful bool
+	// Outline adds PDF bookmarks for the section headings (levels 1-3). Each
+	// entry targets the page its heading starts on, in document order, so a
+	// reader can jump straight to a section from the outline panel.
+	Outline bool
 	// StyleID selects one PDF style. Empty uses the process active style,
 	// which defaults to the first built-in style.
 	StyleID string

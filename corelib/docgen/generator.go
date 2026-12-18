@@ -1026,6 +1026,17 @@ func (g *Generator) renderPagedMarkdown(pdf *gopdf.GoPdf, layout pdfPageLayout, 
 		if err := g.renderPageBlocks(pdf, m, layout, currentY, pageBlocks, spec.Colorful); err != nil {
 			return err
 		}
+		// Bookmarks ride the page that just rendered: an entry per section
+		// heading on it, targeting the top of the content area. The reader's
+		// outline panel keeps the document order across pages.
+		if spec.Outline {
+			if titles := markdownOutlineTitles(pageBlocks); len(titles) > 0 {
+				pdf.SetY(currentY)
+				for _, title := range titles {
+					pdf.AddOutlineWithPosition(title)
+				}
+			}
+		}
 		addFooter(pdf, layout, spec)
 		blocks = remainingBlocks
 		if len(blocks) == 0 {

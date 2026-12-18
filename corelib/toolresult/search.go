@@ -125,6 +125,19 @@ func readSearchOpened(rootAbs, path string, file *os.File, size int64, opts Read
 	} else if strings.HasSuffix(base, encryptedSuffix) {
 		out.ID = strings.TrimSuffix(base, encryptedSuffix)
 	}
+	// A keyword that lives past the first fetched window is exactly the miss
+	// that used to send the model back into read_tool_result retries; surface
+	// the fetch trailer so the redirect names web_fetch itself.
+	var next int
+	var url string
+	if plain != nil {
+		next, url = parseFetchTrailer(plainTail(plain, fetchTrailerTailBytes))
+	} else {
+		next, url = fetchTrailerOfSpill(file, size)
+	}
+	if next > 0 {
+		out.FetchNextOffset, out.FetchURL = next, url
+	}
 	return out, nil
 }
 

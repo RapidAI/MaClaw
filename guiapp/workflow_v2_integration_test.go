@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/codingruntime"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
@@ -795,5 +796,57 @@ func TestWorkflowStartupSuspensionRetriesFailedSnapshotLoad(t *testing.T) {
 	}
 	if got == nil || !got.Suspended {
 		t.Fatalf("workflow was not suspended after the retry: %#v", got)
+	}
+}
+
+// The 2026-12-18 diagnostics report: an explorer child died with
+// "max iterations reached" and the durable ledger kept nothing but a status
+// word, so neither the workbench chip nor the next parent attempt could say
+// why. The failure reason is a host fact and rides the same schema.
+func TestCodingChildErrorFactLineKeepsOneBoundedCause(t *testing.T) {
+	if got := codingChildErrorFactLine(codingruntime.TaskCompleted, "should not appear"); got != "" {
+		t.Fatalf("a completed child must not carry an error line: %q", got)
+	}
+	if got := codingChildErrorFactLine(codingruntime.TaskFailed, "   "); got != "" {
+		t.Fatalf("an empty cause must stay absent: %q", got)
+	}
+	multiline := "max iterations reached\nattempt aborted at 40\nwith detail"
+	got := codingChildErrorFactLine(codingruntime.TaskFailed, multiline)
+	want := "error=max iterations reached attempt aborted at 40 with detail"
+	if got != want {
+		t.Fatalf("error fact = %q, want %q", got, want)
+	}
+	if !codingHandoffFactLine(got) || codingHandoffFactKind(got) != "error" {
+		t.Fatalf("the writer's line must pass the fact parser: %q", got)
+	}
+	long := strings.Repeat("因", codingChildErrorFactMaxRunes+50)
+	got = codingChildErrorFactLine(codingruntime.TaskFailed, long)
+	if utf8.RuneCountInString(got) != len("error=")+codingChildErrorFactMaxRunes {
+		t.Fatalf("error fact is not bounded: %d runes", utf8.RuneCountInString(got))
+	}
+	if !codingHandoffFactLine(got) {
+		t.Fatal("a bounded cause line must still parse")
+	}
+}
+
+func TestCodingRuntimeChildReviewKeepsTheErrorCause(t *testing.T) {
+	summary := strings.Join([]string{
+		codingHandoffStatusLine(codingruntime.TaskFailed),
+		"iterations=40 tool_calls=82",
+		"error=max iterations reached",
+	}, "\n")
+	got := codingRuntimeChildReviewSummary(codingruntime.TaskFailed, summary, 400)
+	if !strings.Contains(got, "read-only child status=failed") || !strings.Contains(got, "iterations=40") {
+		t.Fatalf("review dropped the base facts: %q", got)
+	}
+	if !strings.Contains(got, "error=max iterations reached") {
+		t.Fatalf("review dropped the failure cause: %q", got)
+	}
+	// A stored line that predates the schema (or model prose wearing the
+	// prefix) is dropped, not passed through.
+	oversize := "error=" + strings.Repeat("x", codingChildErrorFactMaxRunes+1)
+	got = codingRuntimeChildReviewSummary(codingruntime.TaskFailed, codingHandoffStatusLine(codingruntime.TaskFailed)+"\n"+oversize, 400)
+	if strings.Contains(got, "error=") {
+		t.Fatalf("review accepted an oversized error line: %q", got)
 	}
 }

@@ -1646,6 +1646,48 @@ func markdownHeadingPrefix(trimmed string) (string, bool) {
 	return "", false
 }
 
+// markdownOutlineTitles collects the section headings one page's blocks carry,
+// in document order, for the PDF outline. Levels 1-3 become entries; deeper
+// levels are too granular for a bookmark panel. A heading glued into a block
+// without a blank line still counts — the scan walks lines, not blocks.
+func markdownOutlineTitles(blocks []string) []string {
+	var titles []string
+	for _, block := range blocks {
+		for _, line := range strings.Split(block, "\n") {
+			trimmed := strings.TrimSpace(line)
+			prefix, ok := markdownHeadingPrefix(trimmed)
+			if !ok {
+				continue
+			}
+			depth := 0
+			for depth < len(prefix) && prefix[depth] == '#' {
+				depth++
+			}
+			if depth > 3 {
+				continue
+			}
+			title := strings.TrimSpace(strings.Trim(markdownHeadingBody(trimmed, prefix), "*_`"))
+			if title == "" {
+				continue
+			}
+			// The outline writer hex-encodes four digits per rune; an astral
+			// code point (emoji) would break the /Title string. It cannot
+			// survive, so it does not enter.
+			title = strings.Map(func(r rune) rune {
+				if r > 0xFFFF {
+					return -1
+				}
+				return r
+			}, title)
+			if title == "" {
+				continue
+			}
+			titles = append(titles, title)
+		}
+	}
+	return titles
+}
+
 func markdownHeadingPresentation(prefix string, colorful bool, h2Index int) (size, color string) {
 	switch prefix {
 	case "##### ":

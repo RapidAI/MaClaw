@@ -271,6 +271,13 @@ func (s *CodingSubAgent) ExecuteReadOnlyChild(ctx context.Context, request codin
 		status = codingruntime.TaskInterrupted
 	}
 	summary := codingReadOnlyChildHandoffSummary(status, result.Iterations, result.ToolCalls, result.FilesRead, result.Localization, result.hostObservedSymbols)
+	// The failure reason is the fact the workbench subagent chip and the next
+	// parent attempt both need. The 2026-12-18 "max iterations reached" death
+	// left nothing in the ledger but a status word — the UI could show that a
+	// child failed, never why.
+	if fact := codingChildErrorFactLine(status, result.Error); fact != "" {
+		summary += "\n" + fact
+	}
 	digest := codingRuntimeDigest(summary)
 	return codingruntime.ChildTaskResult{TaskID: request.Task.TaskID, AttemptID: request.Attempt.AttemptID, Status: status, Summary: summary, EvidenceDigest: digest}
 }

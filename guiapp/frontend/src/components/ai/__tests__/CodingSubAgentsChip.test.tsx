@@ -262,6 +262,82 @@ describe("CodingSubAgentsChip", () => {
         expect(screen.getByTestId("coding-subagents-body").querySelector("[data-subagents-tick]")?.getAttribute("data-subagents-tick")).toBe("0");
     });
 
+    it("marks a failed child on the chip and shows 失败 — not 完成 — on its row", async () => {
+        getChildren.mockResolvedValue([
+            {
+                child_task_id: "child-f",
+                work: "探索 rune-justify",
+                status: "failed",
+                started_at: iso(5 * 60_000),
+                finished_at: iso(60_000),
+                summary: "read-only child status=failed\niterations=40 tool_calls=82\nerror=max iterations reached",
+            },
+            {
+                child_task_id: "child-ok",
+                work: "审阅处理器",
+                status: "completed",
+                started_at: iso(9 * 60_000),
+                finished_at: iso(6 * 60_000),
+            },
+        ]);
+        render(<CodingSubAgentsChip lang="zh" theme={overlayTheme} chrome={chrome} projectPath="D:/repo" />);
+
+        const chip = await screen.findByTestId("coding-subagents-chip");
+        // The failure is visible before the popover opens: the count badge
+        // turns danger-colored and the hover title names the failure count.
+        const badge = chip.querySelector(".capc-sub-count");
+        expect(badge?.className).toContain("capc-sub-count-bad");
+        expect(screen.getByTestId("coding-subagents-toggle").getAttribute("title")).toContain("1 个失败");
+
+        fireEvent.mouseEnter(chip);
+        const failedRow = screen.getByTestId("coding-subagents-row-child-f");
+        expect(failedRow.textContent).toContain("失败 · 4:00");
+        expect(failedRow.textContent).not.toContain("完成 4:00");
+        // The ledger's error= fact line is the reason, shown under the row —
+        // a red dot says THAT it died, this says WHY.
+        expect(screen.getByTestId("coding-subagents-error-child-f").textContent).toBe("max iterations reached");
+        // The completed row keeps its success wording and carries no reason.
+        const doneRow = screen.getByTestId("coding-subagents-row-child-ok");
+        expect(doneRow.textContent).toContain("完成 3:00");
+        expect(screen.queryByTestId("coding-subagents-error-child-ok")).toBeNull();
+        // No live pulse while nothing is running.
+        expect(chip.querySelector(".capc-subs-live")).toBeNull();
+    });
+
+    it("shows the live pulse while a child is running and no bad badge", async () => {
+        getChildren.mockResolvedValue([
+            { child_task_id: "child-1", work: "梳理认证流程", status: "running", started_at: iso(5_000) },
+        ]);
+        render(<CodingSubAgentsChip lang="zh" theme={overlayTheme} chrome={chrome} projectPath="D:/repo" />);
+
+        const chip = await screen.findByTestId("coding-subagents-chip");
+        expect(chip.querySelector(".capc-subs-live")).not.toBeNull();
+        expect(chip.querySelector(".capc-sub-count")?.className).not.toContain("capc-sub-count-bad");
+        expect(screen.getByTestId("coding-subagents-toggle").getAttribute("title")).not.toContain("失败");
+    });
+
+    it("keeps the standalone pill chrome and failure styles in both css layers", () => {
+        // Above the composer the chip is the strip's only element: loose text
+        // read as a stray label, so the standalone mount gets quiet pill
+        // chrome. The failure styles (bad badge, reason line, chevron flip)
+        // are the failure-visibility contract from the 2026-12-18 incident.
+        const partial = readFileSync(resolve(process.cwd(), "src/styles/partials/90-im-channels-markdown.css"), "utf8");
+        const pill = partial.indexOf(".capc-subs-standalone .capc-subs-toggle {");
+        expect(pill).toBeGreaterThan(-1);
+        const pillBlock = partial.slice(pill, partial.indexOf("}", pill));
+        expect(pillBlock).toContain("border-radius: 999px");
+        expect(pillBlock).toContain("border: 1px solid");
+        expect(partial.indexOf(".capc-subs-standalone:hover .capc-subs-toggle")).toBeGreaterThan(-1);
+        expect(partial).toContain(".capc-sub-count.capc-sub-count-bad");
+        expect(partial).toContain(".capc-subs-live");
+        expect(partial).toContain(".capc-sub-error");
+        expect(partial).toContain(".capc-subs.capc-open .capc-chevron { transform: rotate(180deg); }");
+        const assembledCss = readFileSync(resolve(process.cwd(), "src/App.css"), "utf8");
+        expect(assembledCss).toContain(".capc-subs-standalone .capc-subs-toggle");
+        expect(assembledCss).toContain(".capc-sub-count.capc-sub-count-bad");
+        expect(assembledCss).toContain(".capc-sub-error");
+    });
+
     it("keeps the standalone popover wide and centered over the chip", () => {
         // The standalone wrapper is a flex item whose auto cross-axis margins
         // cancel the stretch, so it shrink-wraps to the chip (~110px). It is

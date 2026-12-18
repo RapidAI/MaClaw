@@ -105,6 +105,34 @@ export function subAgentStatusLabel(lang: string | undefined, status: string): s
     }
 }
 
+/**
+ * Terminal rows carry the outcome next to the elapsed time. "完成 4:32" on a
+ * failed row claimed a success that did not happen — the status word leads
+ * unless the child actually completed.
+ */
+export function subAgentTerminalTimeLabel(lang: string | undefined, status: string, elapsed: string): string {
+    if (!status || status === "completed") {
+        return `${localizeText(lang, "done in", "完成", "完成")} ${elapsed}`;
+    }
+    return `${subAgentStatusLabel(lang, status)} · ${elapsed}`;
+}
+
+/**
+ * The durable ledger summary is a fact-line list; a failed child's cause is
+ * the `error=` line (codingChildErrorFactLine). Anything else in the summary
+ * is counts and paths — never shown as the reason.
+ */
+export function subAgentErrorReason(row: Pick<SubAgentRow, "status" | "summary">): string {
+    if (subAgentStatusActive(String(row.status || "")) || String(row.status || "") === "completed") return "";
+    for (const line of String(row.summary || "").split("\n")) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("error=")) {
+            return trimmed.slice("error=".length).trim();
+        }
+    }
+    return "";
+}
+
 /** A row can expand only when the backend trail carried any detail for it. */
 function subAgentRowHasDetail(row: SubAgentRow): boolean {
     return !!(row.steps?.length || row.files_read?.length || row.files_modified?.length || row.files_created?.length ||
@@ -227,6 +255,7 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
 
     const rows = useMemo(() => sortSubAgentRows(children), [children]);
     const activeCount = rows.filter((row) => subAgentStatusActive(String(row.status || ""))).length;
+    const failedCount = rows.filter((row) => String(row.status || "") === "failed").length;
     const open = rows.length > 0 && (hovered || focused);
 
     const showList = () => {
@@ -270,6 +299,16 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
     const chipLabel = activeCount > 0
         ? localizeText(lang, "Active", "活跃中", "活躍中")
         : localizeText(lang, "Subagents", "子代理", "子代理");
+    // The hover title carries the shape of the list; a failure is the one
+    // fact worth naming before the popover opens.
+    const toggleTitle = failedCount > 0
+        ? localizeText(
+            lang,
+            `${rows.length} coding subagent(s), ${failedCount} failed — hover for details`,
+            `${rows.length} 个编程子代理，${failedCount} 个失败 — 悬停查看详情`,
+            `${rows.length} 個編程子代理，${failedCount} 個失敗 — 懸停查看詳情`,
+        )
+        : localizeText(lang, "Hover to see coding subagents", "悬停查看编程子代理", "懸停查看編程子代理");
     const catalogLabel = localizeText(lang, "Subagent catalog", "子智能体目录", "子智能體目錄");
     const stopLabel = localizeText(lang, "Stop", "停止", "停止");
     const stopTitle = localizeText(lang, "Stop this subagent", "停止这个子代理", "停止這個子代理");
@@ -417,7 +456,7 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
                 data-testid="coding-subagents-toggle"
                 aria-expanded={open}
                 aria-controls="coding-subagents-body"
-                title={localizeText(lang, "Hover to see coding subagents", "悬停查看编程子代理", "懸停查看編程子代理")}
+                title={toggleTitle}
                 onMouseDown={(event) => { event.preventDefault(); }}
                 onKeyDown={(event) => {
                     if (event.key !== "Escape") return;
@@ -428,7 +467,11 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
             >
                 {icon}
                 <span data-testid="coding-subagents-label" className="capc-subs-label">{chipLabel}</span>
-                <span className="capc-sub-count" aria-hidden="true">{activeCount > 0 ? activeCount : rows.length}</span>
+                {activeCount > 0 && <span aria-hidden="true" className="capc-subs-live" />}
+                <span
+                    className={"capc-sub-count" + (failedCount > 0 ? " capc-sub-count-bad" : "")}
+                    aria-hidden="true"
+                >{activeCount > 0 ? activeCount : rows.length}</span>
                 <span aria-hidden="true" className="capc-chevron">
                     <svg viewBox="0 0 16 16" width="14" height="14">
                         <path d="M4.6 6.4l3.4 3.4 3.4-3.4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -454,6 +497,10 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
                             const stoppable = active && (status === "running" || status === "admitted");
                             const hasDetail = subAgentRowHasDetail(row);
                             const rowOpen = hasDetail && expandedRows.has(row.child_task_id);
+                            // The reason a child died sits directly under its
+                            // row: a red dot + "失败 4:32" says THAT it died,
+                            // the ledger's error= fact line says WHY.
+                            const reason = subAgentErrorReason(row);
                             return (
                                 <div className="capc-sub-item" key={row.child_task_id}>
                                     <div
@@ -487,7 +534,7 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
                                         )}
                                         {!active && finished > 0 && started > 0 && (
                                             <span className="capc-sub-time">
-                                                {localizeText(lang, "done in", "完成", "完成")} {formatSubElapsed(finished - started)}
+                                                {subAgentTerminalTimeLabel(lang, status, formatSubElapsed(finished - started))}
                                             </span>
                                         )}
                                         {!active && finished <= 0 && (
@@ -521,6 +568,15 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
                                             </button>
                                         )}
                                     </div>
+                                    {!active && reason && (
+                                        <div
+                                            className="capc-sub-error"
+                                            data-testid={`coding-subagents-error-${row.child_task_id}`}
+                                            title={reason}
+                                        >
+                                            {reason}
+                                        </div>
+                                    )}
                                     {rowOpen && renderRowDetail(row)}
                                 </div>
                             );

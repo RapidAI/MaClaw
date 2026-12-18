@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -52,6 +53,13 @@ type ReadResult struct {
 	// Query is set for a filtered search. Matches counts merged match windows.
 	Query   string `json:"query,omitempty"`
 	Matches int    `json:"matches,omitempty"`
+	// FetchNextOffset and FetchURL are set when the spilled text ends with a
+	// web_fetch continuation trailer (完整性信号 / Continuation): the spill
+	// holds only the FIRST fetched window of the page, so content past it
+	// must come from web_fetch itself (same url + offset=<FetchNextOffset>),
+	// not from paging this handle. 0 means the spill carries no trailer.
+	FetchNextOffset int    `json:"fetch_next_offset,omitempty"`
+	FetchURL        string `json:"fetch_url,omitempty"`
 }
 
 // DefaultReadLimit is the model-facing default slice size for read_tool_result.
@@ -300,6 +308,11 @@ func Read(opts ReadOptions) (ReadResult, error) {
 	if out.Truncated {
 		out.NextOffset = end
 	}
+	// The scan must run while `file` is still the SameFile-validated
+	// descriptor from above.
+	if next, url := fetchTrailerOfSpill(file, info.Size()); next > 0 {
+		out.FetchNextOffset, out.FetchURL = next, url
+	}
 	return out, nil
 }
 
@@ -342,6 +355,10 @@ func readEncryptedSlice(rootAbs, path string, r io.Reader, size int64, opts Read
 	}
 	if out.Truncated {
 		out.NextOffset = alignedEnd
+	}
+	// The decrypted payload is already in memory; scan its tail directly.
+	if next, url := parseFetchTrailer(plainTail(plain, fetchTrailerTailBytes)); next > 0 {
+		out.FetchNextOffset, out.FetchURL = next, url
 	}
 	return out, nil
 }
@@ -395,6 +412,76 @@ func nextValidUTF8Boundary(data []byte, offset int) int {
 	return offset
 }
 
+// fetchTrailerTailBytes bounds how much of a spill tail the web_fetch
+// trailer scan reads. The trailer is a handful of lines at the very end.
+const fetchTrailerTailBytes = 4096
+
+// plainTail returns the last `n` bytes of an in-memory spill payload.
+func plainTail(plain []byte, n int) string {
+	if len(plain) > n {
+		plain = plain[len(plain)-n:]
+	}
+	return string(plain)
+}
+
+// fetchTrailerOfSpill scans the tail of an already-open spill for the
+// web_fetch continuation trailer. Both host formatters end it with
+// "has_more: true" + "next_offset: N" (the legacy one may add "url=...").
+// When present, the spill holds only the FIRST fetched window of the page:
+// paging read_tool_result can never reach the rest, only web_fetch itself
+// (same url + offset=<next_offset>) can.
+func fetchTrailerOfSpill(file *os.File, size int64) (int, string) {
+	if file == nil || size <= 0 {
+		return 0, ""
+	}
+	tailStart := size - fetchTrailerTailBytes
+	if tailStart < 0 {
+		tailStart = 0
+	}
+	tail := make([]byte, size-tailStart)
+	n, err := file.ReadAt(tail, tailStart)
+	if err != nil && err != io.EOF {
+		return 0, ""
+	}
+	if n < len(tail) {
+		tail = tail[:n]
+	}
+	return parseFetchTrailer(string(tail))
+}
+
+var (
+	fetchTrailerMarkerRE = regexp.MustCompile(`(?m)^--- (?:完整性信号|Continuation) ---$`)
+	fetchTrailerNextRE   = regexp.MustCompile(`(?m)^next_offset:\s*(\d+)\s*$`)
+	fetchTrailerURLRE    = regexp.MustCompile(`(?m)^url=(\S+)\s*$`)
+)
+
+// parseFetchTrailer extracts (next_offset, url) from a web_fetch continuation
+// trailer. It only fires when the trailer block says has_more: true — the
+// completeness footer of a fully fetched page names no continuation.
+func parseFetchTrailer(tail string) (int, string) {
+	marker := fetchTrailerMarkerRE.FindStringIndex(tail)
+	if marker == nil {
+		return 0, ""
+	}
+	rest := tail[marker[0]:]
+	if !strings.Contains(rest, "has_more: true") {
+		return 0, ""
+	}
+	m := fetchTrailerNextRE.FindStringSubmatch(rest)
+	if m == nil {
+		return 0, ""
+	}
+	next, err := strconv.Atoi(m[1])
+	if err != nil || next <= 0 {
+		return 0, ""
+	}
+	url := ""
+	if u := fetchTrailerURLRE.FindStringSubmatch(rest); u != nil {
+		url = strings.TrimSpace(u[1])
+	}
+	return next, url
+}
+
 // NormalizeHandleID is the id Resolve opens. A model may append .txt or .enc,
 // or include characters that cannot appear in the stored name. Those spellings
 // are one spilled page.
@@ -437,6 +524,20 @@ func FormatReadResult(r ReadResult) string {
 	} else {
 		fmt.Fprintf(&b, "hint: truncated is false. This page is complete. Do not call read_tool_result for this id and offset %d.\n",
 			r.Offset)
+	}
+	// A spill with a fetch trailer only holds the FIRST fetched window of a
+	// web_fetch page. Once the spill is exhausted (truncated false — this
+	// includes a query that found nothing), content past the window lives on
+	// the SITE, and the only continuation is web_fetch itself. Models burned
+	// iterations paging this tool for a remainder it will never hold.
+	if r.FetchNextOffset > 0 && !r.Truncated {
+		if r.FetchURL != "" {
+			fmt.Fprintf(&b, "hint: this handle only stores the first fetched window of a web_fetch page (its footer says has_more: true); read_tool_result cannot page past it. To read the rest of the page call web_fetch with url=%s and offset=%d.\n",
+				r.FetchURL, r.FetchNextOffset)
+		} else {
+			fmt.Fprintf(&b, "hint: this handle only stores the first fetched window of a web_fetch page (its footer says has_more: true); read_tool_result cannot page past it. To read the rest of the page call web_fetch with the same url as before and offset=%d.\n",
+				r.FetchNextOffset)
+		}
 	}
 	return b.String()
 }

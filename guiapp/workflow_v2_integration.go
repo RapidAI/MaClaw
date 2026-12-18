@@ -2824,6 +2824,31 @@ func codingRuntimeChildReviewContext(continuation *codingruntime.ParentContinuat
 	return strings.TrimSpace(b.String())
 }
 
+// codingChildErrorFactMaxRunes bounds one durable error fact line. The value
+// is host-compacted prose (compactSubAgentErrorSummary's own output can run
+// to 1000 runes); the ledger fact line stays a single short line.
+const codingChildErrorFactMaxRunes = 240
+
+// codingChildErrorFactLine renders a non-completed child's failure reason as
+// one `error=` fact line for the durable child summary. A completed child
+// carries no error line, and an empty cause stays absent rather than writing
+// "error=" with nothing behind it. The cap is exact — no truncation suffix —
+// because the fact schema is one single line of bounded length, and
+// truncateRunesForSubAgent's "…（已截断）" tail would break both.
+func codingChildErrorFactLine(status codingruntime.TaskStatus, errText string) string {
+	if status == codingruntime.TaskCompleted {
+		return ""
+	}
+	flat := strings.Join(strings.Fields(strings.TrimSpace(errText)), " ")
+	if runes := []rune(flat); len(runes) > codingChildErrorFactMaxRunes {
+		flat = string(runes[:codingChildErrorFactMaxRunes])
+	}
+	if flat == "" {
+		return ""
+	}
+	return "error=" + flat
+}
+
 // codingReadOnlyChildHandoffSummary is the only text a read-only child may
 // leave for a later parent attempt. Each line is a host fact: the status
 // enum, counts the host incremented, paths the host opened, and localization
@@ -2882,6 +2907,7 @@ func codingRuntimeChildReviewSummary(status codingruntime.TaskStatus, summary st
 		kindConfidence = "confidence"
 		kindResearch   = "research_decision"
 		kindReason     = "reason"
+		kindError      = "error"
 		kindRead       = "files_read"
 	)
 	found := map[string]string{}
@@ -2904,7 +2930,7 @@ func codingRuntimeChildReviewSummary(status codingruntime.TaskStatus, summary st
 		found[kind] = line
 	}
 	lines := []string{statusLine}
-	for _, kind := range []string{kindIterations, kindReason, kindCount, kindFile, kindSymbol, kindConfidence, kindResearch} {
+	for _, kind := range []string{kindIterations, kindReason, kindError, kindCount, kindFile, kindSymbol, kindConfidence, kindResearch} {
 		if line, ok := found[kind]; ok {
 			lines = append(lines, line)
 		}
@@ -2950,6 +2976,8 @@ func codingHandoffFactKind(line string) string {
 		return "research_decision"
 	case strings.HasPrefix(line, "reason="):
 		return "reason"
+	case strings.HasPrefix(line, "error="):
+		return "error"
 	default:
 		return ""
 	}
@@ -3020,6 +3048,12 @@ func codingHandoffFactLine(line string) bool {
 		default:
 			return false
 		}
+	case strings.HasPrefix(line, "error="):
+		// One host-compacted cause line: single-line, trimmed, bounded. Model
+		// prose never enters the ledger through this door — the writer is
+		// codingChildErrorFactLine, and the parser accepts exactly its shape.
+		rest := strings.TrimPrefix(line, "error=")
+		return rest != "" && utf8.RuneCountInString(rest) <= codingChildErrorFactMaxRunes
 	default:
 		return false
 	}

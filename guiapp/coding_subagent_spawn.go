@@ -463,8 +463,15 @@ func shouldParallelizeCodingSpawn(specs []codingSpawnSpec) bool {
 
 func codingSpawnRoleMaxIterations(role codingSubAgentRole) int {
 	switch role {
+	// The explorer's brief sends it to the web for third-party facts
+	// (codingSpawnRolePromptHint), and a fetched page pages in ~16KB windows.
+	// A genuine research pass needs headroom past the local-code budget: the
+	// 2026-12-18 porting explorer died at 40 ("max iterations reached")
+	// mid-research with unique-arg calls the drift detector rightly let
+	// through. 64 keeps the nested-cost guard while absorbing one
+	// fetch-paging detour. Reviewers stay read-mostly local checks.
 	case codingRoleExplorer:
-		return 40
+		return 64
 	case codingRoleReviewer:
 		return 50
 	default:
