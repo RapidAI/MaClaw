@@ -876,6 +876,11 @@ export function GetTaskLLMChoice(arg1) {
   return window['go']['main']['App']['GetTaskLLMChoice'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/app_task_usage.go.
+export function GetTaskTokenUsage(arg1) {
+  return window['go']['main']['App']['GetTaskTokenUsage'](arg1);
+}
+
 export function SetTaskLLMChoice(arg1, arg2, arg3) {
   return window['go']['main']['App']['SetTaskLLMChoice'](arg1, arg2, arg3);
 }

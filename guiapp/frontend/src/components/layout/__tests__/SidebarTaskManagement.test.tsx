@@ -64,6 +64,7 @@ const {
     duplicateTaskMock,
     chooseFileCompanionFilesMock,
     showFileCompanionMock,
+    getTaskTokenUsageMock,
 } = vi.hoisted(() => {
     return {
         openFileOrShowInFolderMock: vi.fn(),
@@ -116,6 +117,7 @@ const {
         }),
         chooseFileCompanionFilesMock: vi.fn().mockResolvedValue([]),
         showFileCompanionMock: vi.fn().mockResolvedValue(undefined),
+        getTaskTokenUsageMock: vi.fn().mockResolvedValue({ project_path: '', estimated_tokens: 0 }),
     };
 });
 
@@ -170,6 +172,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     DuplicateTask: duplicateTaskMock,
     ChooseFileCompanionFiles: (...args: unknown[]) => chooseFileCompanionFilesMock(...args),
     ShowFileCompanion: (...args: unknown[]) => showFileCompanionMock(...args),
+    GetTaskTokenUsage: (...args: unknown[]) => getTaskTokenUsageMock(...args),
     LoadConfig: vi.fn().mockResolvedValue({}),
 }));
 
@@ -8085,7 +8088,7 @@ describe('task list folders', () => {
         view.rerenderWith({
             taskContextMenu: { ...codingMenu, archived: true },
         });
-        expect(menuItems()).toEqual(['task-context-restore', 'task-context-remove']);
+        expect(menuItems()).toEqual(['task-context-restore', 'task-context-properties', 'task-context-remove']);
         fireEvent.click(screen.getByTestId('task-context-restore'));
         expect(screen.queryByTestId('task-folder-archive')).toBeNull();
         expect(within(screen.getByTestId('task-folder-coding')).getByText('Coding feature')).toBeTruthy();
@@ -8223,8 +8226,14 @@ describe('task list folders', () => {
                     archived: true,
                 },
             });
-            const top = Number.parseFloat(screen.getByTestId('task-context-menu').style.top);
-            expect(top).toBeGreaterThan(400);
+            const menuEl = screen.getByTestId('task-context-menu');
+            const itemCount = menuEl.querySelectorAll('[role="menuitem"]').length;
+            // The reserve follows the items actually shown (contextMenuPosition):
+            // the menu bottoms out just above the viewport edge instead of
+            // jumping a full stale menu-height above the pointer. With y=460 on
+            // a 480px viewport the clamp is what decides `top`.
+            const menuHeight = Math.min(480 - 16, 8 + itemCount * 32);
+            expect(Number.parseFloat(menuEl.style.top)).toBe(480 - menuHeight);
         } finally {
             Object.defineProperty(window, 'innerHeight', { configurable: true, value: previousHeight });
         }
@@ -8392,6 +8401,7 @@ describe('task list folders', () => {
         });
         expect([...screen.getByTestId('task-context-menu').querySelectorAll('[role="menuitem"]')].map(item => item.getAttribute('data-testid'))).toEqual([
             'task-context-restore',
+            'task-context-properties',
             'task-context-remove',
         ]);
         expect(screen.getByText('Design a site')).toBeTruthy();
@@ -8471,7 +8481,7 @@ describe('task list folders', () => {
             tasks: [chat, coding],
             taskContextMenu: menu,
         });
-        expect([...screen.getByTestId('task-context-menu').querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['恢复', '删除']);
+        expect([...screen.getByTestId('task-context-menu').querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['恢复', '属性', '删除']);
         fireEvent.click(screen.getByTestId('task-context-restore'));
         expect(screen.queryByTestId('task-folder-archive')).toBeNull();
         expect(within(screen.getByTestId('task-folder-session')).getByText('Design a site')).toBeTruthy();
@@ -8489,5 +8499,62 @@ describe('task list folders', () => {
             workingDir: undefined,
             executionDir: 'D:/work/tasks/chat/workspace',
         }));
+    });
+});
+
+describe('task properties menu item', () => {
+    it('opens the 属性 dialog with the row record fields and the estimated token count', async () => {
+        getTaskTokenUsageMock.mockResolvedValueOnce({ project_path: 'D:/work/tasks/code', estimated_tokens: 12345 });
+        renderTaskManagement({
+            lang: 'zh',
+            tasks: [{ ...baseProject, name: 'Coding feature', project_path: 'D:/work/tasks/code' }],
+            taskContextMenu: {
+                x: 12,
+                y: 24,
+                projectPath: 'D:/work/tasks/code',
+                name: 'Coding feature',
+                storedName: '移植 GUI framework 到 Go 语言',
+                pinned: false,
+                workingDir: 'D:/work/tasks/code',
+                executionDir: 'D:/work/tasks/code/workspace',
+                // No timezone offset: parsed as local time, so the rendered
+                // clock does not depend on the runner's zone.
+                createdAt: '2026-12-18T07:15:00',
+                lastActivity: '2026-12-18T09:30:00',
+                statusLabel: '进行中',
+                archived: false,
+            },
+        });
+
+        // 属性 sits at the inspect/mutate boundary: after the row's informational
+        // items (renamed/复制/打开目录), before the state changers (置顶/归档/删除).
+        const labels = [...screen.getByTestId('task-context-menu').querySelectorAll('[role="menuitem"]')].map(item => item.textContent);
+        expect(labels).toContain('属性');
+        expect(labels.indexOf('属性')).toBeGreaterThan(labels.indexOf('打开目录'));
+        expect(labels.indexOf('属性')).toBeLessThan(labels.indexOf('置顶'));
+        fireEvent.click(screen.getByTestId('task-context-properties'));
+
+        await waitFor(() => expect(screen.getByTestId('task-properties-dialog')).toBeTruthy());
+        expect(getTaskTokenUsageMock).toHaveBeenCalledWith('D:/work/tasks/code');
+        expect(screen.getByTestId('task-properties-value-name').textContent).toBe('移植 GUI framework 到 Go 语言');
+        expect(screen.getByTestId('task-properties-value-dir').textContent).toBe('D:/work/tasks/code');
+        expect(screen.getByTestId('task-properties-value-status').textContent).toBe('进行中');
+        expect(screen.getByTestId('task-properties-value-tokens').textContent).toBe('12,345（估算）');
+        expect(screen.getByTestId('task-properties-value-created').textContent).toBe('2026-12-18 07:15');
+        expect(screen.getByTestId('task-properties-value-last-run').textContent).toBe('2026-12-18 09:30');
+
+        fireEvent.click(screen.getByTestId('task-properties-ok'));
+        await waitFor(() => expect(screen.queryByTestId('task-properties-dialog')).toBeNull());
+    });
+
+    it('shows a dash when the token usage lookup fails', async () => {
+        getTaskTokenUsageMock.mockRejectedValueOnce(new Error('boom'));
+        renderTaskManagement({
+            lang: 'zh',
+            tasks: [baseProject],
+            taskContextMenu: { x: 10, y: 20, projectPath: baseProject.project_path, name: baseProject.name, pinned: false },
+        });
+        fireEvent.click(screen.getByTestId('task-context-properties'));
+        await waitFor(() => expect(screen.getByTestId('task-properties-value-tokens').textContent).toBe('—'));
     });
 });

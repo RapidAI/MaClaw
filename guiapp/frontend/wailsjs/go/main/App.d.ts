@@ -435,6 +435,8 @@ export function CreateTaskUnified(arg1:main.TaskCreateOptions):Promise<main.Unif
 // MANUAL SYNC: mirrors guiapp/task_llm_choice.go TaskLLMChoice.
 export function GetTaskLLMChoice(arg1:string):Promise<{ providerId: string; providerName: string; model: string; followsAssignment: boolean; codingProviderId?: string; codingProviderName?: string; codingModel?: string; codingFollows?: boolean }>;
 
+export function GetTaskTokenUsage(arg1:string):Promise<main.TaskTokenUsage>;
+
 export function SetTaskLLMChoice(arg1:string, arg2:string, arg3:string):Promise<void>;
 
 export function SetTaskCodingLLMChoice(arg1:string, arg2:string, arg3:string):Promise<void>;

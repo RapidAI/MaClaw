@@ -25,6 +25,7 @@ import { CloudWorkspaceFilesDialog } from './CloudWorkspaceFilesDialog';
 import { GlyphCloudDrive, GlyphClose, GlyphFolder } from './cloudDriveGlyphs';
 import { CloudWorkspaceShareDialog } from './CloudWorkspaceShareDialog';
 import { TaskWorkspaceTransferDialog, type TaskTransferDirection, type TaskTransferTarget } from './TaskWorkspaceTransferDialog';
+import { TaskPropertiesDialog, type TaskPropertiesInfo } from './TaskPropertiesDialog';
 import './cloudOverview.css';
 import { coerceActiveAssistantTask, expertIDFromTaskTags, logAIPanelDiagnostic, normalizeProjectSessionPath, type ActiveAssistantTaskIdentity } from '../ai/aiAssistantPanelSessionUtils';
 
@@ -106,6 +107,11 @@ export type TaskContextMenu = {
     listAnchor?: string;
     /** Stored task name. The row title can be a shortened rewrite of this. */
     storedName?: string;
+    /** Row record stamps and status for the 属性 dialog. */
+    createdAt?: string;
+    lastActivity?: string;
+    /** The row's status-mark label (e.g. 进行中), captured when the menu opened. */
+    statusLabel?: string;
 } | null;
 
 type WorkdirFolderContextMenu = {
@@ -1466,7 +1472,7 @@ const newCloudWorkspaceActionLabel = (lang: string, creating: boolean) => (
         : textForLang(lang, 'New cloud workspace', '新建云端工作区', '新建雲端工作區')
 );
 
-type TaskContextMenuIconName = 'rename' | 'new' | 'copy' | 'browse' | 'share' | 'ssh' | 'cloud' | 'local' | 'pin' | 'archive' | 'restore' | 'remove' | 'stop' | 'download' | 'upload';
+type TaskContextMenuIconName = 'rename' | 'new' | 'copy' | 'browse' | 'share' | 'ssh' | 'cloud' | 'local' | 'pin' | 'archive' | 'restore' | 'remove' | 'stop' | 'download' | 'upload' | 'properties';
 
 type TaskContextMenuItem = {
     label: string;
@@ -1567,6 +1573,13 @@ const TaskContextMenuIcon = ({ name }: { name: TaskContextMenuIconName }) => (
                 <path {...TASK_ICON_PROPS} d="M13.8 10.6v5.2" />
             </>
         )}
+        {name === 'properties' && (
+            <>
+                <circle {...TASK_ICON_PROPS} cx="12" cy="12" r="8.6" />
+                <path {...TASK_ICON_PROPS} d="M12 11.2v5.2" />
+                <path {...TASK_ICON_PROPS} d="M12 7.6v.3" />
+            </>
+        )}
         {name === 'stop' && (
             <rect {...TASK_ICON_PROPS} x="6" y="6" width="12" height="12" rx="2" />
         )}
@@ -1629,6 +1642,8 @@ function buildTaskContextMenuItems(opts: {
     markRenameScope?: (remote: boolean) => void;
     /** Remembers which visible row was clicked before both copies mount a field. */
     prepareRename?: (menu: NonNullable<TaskContextMenu>) => void;
+    /** Opens the read-only 属性 dialog for this task. */
+    onShowProperties?: (menu: NonNullable<TaskContextMenu>) => void;
 }): TaskContextMenuItem[] {
     const {
         lang, menu, setRenamingTaskPath, setRenameValue,
@@ -1645,6 +1660,15 @@ function buildTaskContextMenuItems(opts: {
             void confirmRemoveTask(menu);
         },
     };
+    const propertiesItem: TaskContextMenuItem = {
+        label: textForLang(lang, 'Properties', '属性', '屬性'),
+        icon: 'properties',
+        testId: 'task-context-properties',
+        action: () => {
+            setTaskContextMenu(null);
+            opts.onShowProperties?.(menu);
+        },
+    };
     // An archived row can go back or be deleted. Its home folder is still the
     // one its tags decide (会话 or 编程).
     if (opts.remotePermission === 'view') return [];
@@ -1659,7 +1683,7 @@ function buildTaskContextMenuItems(opts: {
                 setTaskContextMenu(null);
                 onArchiveTask?.(menu, false);
             },
-        }, removeItem];
+        }, propertiesItem, removeItem];
     }
     const receivedReadShare = cloudWorkspaceSharePermissionFromTags(menu.tags) === 'read';
     const items: TaskContextMenuItem[] = [
@@ -1787,6 +1811,7 @@ function buildTaskContextMenuItems(opts: {
             action: () => onTransferTask(menu, 'to-cloud'),
         });
     }
+    items.push(propertiesItem);
     items.push({
         label: menu.pinned
             ? textForLang(lang, 'Unpin', '取消置顶', '取消置頂')
@@ -2765,6 +2790,9 @@ export const SidebarTaskManagement = memo(({
     const [cloudFilesWorkspace, setCloudFilesWorkspace] = useState<{ id: string; name: string } | null>(null);
     const [manageWorkspaceId, setManageWorkspaceId] = useState('');
     const [shareTask, setShareTask] = useState<{ name: string; workspaceId: string } | null>(null);
+    // 属性 dialog snapshot: the row's fields at menu-open time. Read-only, so
+    // the dialog renders the snapshot as-is and closes back to the list.
+    const [propertiesTask, setPropertiesTask] = useState<TaskPropertiesInfo | null>(null);
     const [cloudRestorePending, setCloudRestorePending] = useState(false);
     const [forceDeletingCloudWorkspaceId, setForceDeletingCloudWorkspaceId] = useState('');
     const pendingRestoreWorkspaceIdsRef = useRef<Set<string> | null>(null);
@@ -6675,6 +6703,9 @@ export const SidebarTaskManagement = memo(({
                     storedName: String(proj.name || '').trim(),
                     listAnchor: taskListRenameAnchor(folder.kind, orderKey),
                     archived: remote.selected ? !!proj.archived : archivedTaskKeys.has(orderKey),
+                    createdAt: proj.created_at,
+                    lastActivity: proj.last_activity,
+                    statusLabel: statusMarkLabel,
                 });
             };
             const taskActionsLabel = textForLang(lang, 'Task actions', '任务操作', '任務操作');
@@ -6908,6 +6939,14 @@ export const SidebarTaskManagement = memo(({
                 setTransferError('');
                 setTransferLocalDir('');
             }}
+        />
+
+        <TaskPropertiesDialog
+            open={!!propertiesTask}
+            lang={lang}
+            themeMode={themeMode}
+            task={propertiesTask}
+            onClose={() => setPropertiesTask(null)}
         />
 
         {showCloudWorkspaceManagement && cloudOverviewOpen && createPortal(
@@ -7683,6 +7722,15 @@ export const SidebarTaskManagement = memo(({
                 onTransferTask: openTaskTransfer,
                 allowCloudAgentTransfer: cloudAgentsEnabled,
                 onArchiveTask: setTaskArchived,
+                onShowProperties: task => setPropertiesTask({
+                    name: task.storedName || task.name,
+                    projectPath: task.projectPath,
+                    workingDir: task.workingDir,
+                    executionDir: task.executionDir,
+                    statusLabel: task.statusLabel,
+                    createdAt: task.createdAt,
+                    lastActivity: task.lastActivity,
+                }),
             });
             if (items.length === 0) return null;
             return <>

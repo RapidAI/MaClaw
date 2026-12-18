@@ -16193,6 +16193,20 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class TaskTokenUsage {
+	    project_path: string;
+	    estimated_tokens: number;
+
+	    static createFrom(source: any = {}) {
+	        return new TaskTokenUsage(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.project_path = source["project_path"];
+	        this.estimated_tokens = source["estimated_tokens"];
+	    }
+	}
 	export class ProjectConversationHistoryItem {
 	    role: string;
 	    content: string;
