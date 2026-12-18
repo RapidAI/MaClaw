@@ -39,6 +39,41 @@ func TestDesktopWindowsNowKeepsAStringIDAndDropsANumber(t *testing.T) {
 	}
 }
 
+func TestHostRaisePrefersTheTopNewWindowAndSkipsABrowser(t *testing.T) {
+	oldCtl := desktopRemoteCtl
+	phase := 0
+	activated := ""
+	desktopRemoteCtl = func(_ context.Context, _, _, _ string, request map[string]any) (map[string]any, error) {
+		switch request["op"] {
+		case "windows":
+			if phase == 0 {
+				return map[string]any{"ok": true, "windows": []any{
+					map[string]any{"id": "bottom", "title": "下面", "class": "notepad.exe", "active": false},
+					map[string]any{"id": "top", "title": "上面", "class": "notepad.exe", "active": false},
+				}}, nil
+			}
+			return map[string]any{"ok": true, "windows": []any{
+				map[string]any{"id": "note", "title": "记事本", "class": "notepad.exe", "active": false},
+				map[string]any{"id": "edge", "title": "Edge", "class": "msedge", "active": false},
+			}}, nil
+		case "window":
+			activated, _ = request["id"].(string)
+			return map[string]any{"ok": true}, nil
+		default:
+			return map[string]any{"ok": false, "error": "unexpected"}, nil
+		}
+	}
+	t.Cleanup(func() { desktopRemoteCtl = oldCtl })
+	if note := desktopRaiseNewWindow(context.Background(), agentruntime.Scope{}, ":gui", map[string]bool{}, "notepad"); activated != "top" {
+		t.Fatalf("activated %q note %q", activated, note)
+	}
+	phase = 1
+	activated = ""
+	if note := desktopRaiseNewWindow(context.Background(), agentruntime.Scope{}, ":gui", map[string]bool{"old": true}, "notepad"); activated != "note" {
+		t.Fatalf("browser was raised: %q note %q", activated, note)
+	}
+}
+
 func TestHostRaiseActivatesAnExistingClassWithoutTheFullWait(t *testing.T) {
 	oldWait, oldPoll, oldCtl := desktopRaiseWait, desktopRaisePoll, desktopRemoteCtl
 	desktopRaiseWait = 2 * time.Second

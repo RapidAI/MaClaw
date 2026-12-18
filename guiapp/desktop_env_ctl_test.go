@@ -138,6 +138,16 @@ func TestDesktopEnvCtlNeedsTheBotThatHoldsTheScreen(t *testing.T) {
 	if reason, _ := out["error"].(string); !strings.Contains(reason, "not held by this bot") {
 		t.Fatalf("error = %q", reason)
 	}
+	for _, op := range []string{desktop.CtlComputerStep, desktop.CtlWindows, desktop.CtlWindow, desktop.CtlA11yProbe, desktop.CtlA11yAct} {
+		refused := desktopEnvCtlPost(t, svc, map[string]any{
+			"user_id": desktopEnvCtlHeld,
+			"request": map[string]any{"op": op, "kind": "type", "text": "hi", "do": "click", "id": float64(1)},
+		})
+		reason, _ := refused["error"].(string)
+		if refused["ok"] != false || !strings.Contains(reason, "not held") {
+			t.Fatalf("%s without a seat %#v", op, refused)
+		}
+	}
 }
 
 func TestDesktopEnvCtlClipboardReadAndWrite(t *testing.T) {
@@ -216,6 +226,28 @@ func TestDesktopEnvCtlScreenReportsTheGeometry(t *testing.T) {
 	}
 	if orientation, _ := out["orientation"].(string); orientation != "landscape" {
 		t.Fatalf("orientation = %v", out["orientation"])
+	}
+}
+
+func TestDesktopEnvCtlScreenDirectionUsesThePictureNotTheFarEdge(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldCapture := desktopEnvCaptureShot
+	desktopEnvCaptureShot = func(*desktopEnvService) (desktopEnvShot, error) {
+		return desktopEnvShot{
+			MIME: "image/png", ScreenWidth: 3840, ScreenHeight: 1920,
+			ImageWidth: 1080, ImageHeight: 1920, Scale: 1,
+			Region: desktop.ShotRegion{X: 1920, Y: 0, Width: 1080, Height: 1920},
+		}, nil
+	}
+	t.Cleanup(func() { desktopEnvCaptureShot = oldCapture })
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlScreen},
+	})
+	region, _ := out["region"].(map[string]any)
+	if out["ok"] != true || out["orientation"] != "portrait" || out["width"] != float64(3840) || region["width"] != float64(1080) || region["x"] != float64(1920) {
+		t.Fatalf("screen %#v", out)
 	}
 }
 

@@ -161,6 +161,20 @@ func TestOpenDesktopStillRequiresCDPForANumberedDisplay(t *testing.T) {
 	}
 }
 
+func TestOpenDesktopStillRequiresAnAdbSerialForAndroid(t *testing.T) {
+	pool, ctx := hostScreenPool(t, `{"cdp_url":"","display":":gui","desktop_state":"running"}`, "")
+	ctx = WithDesktopKind(ctx, desktop.BotDesktopTypeAndroidTablet)
+	if _, err := pool.OpenDesktop(ctx, "tenant-a", desktop.BotDesktopUser("alice", "bot_a")); err == nil || !strings.Contains(err.Error(), "adb") {
+		t.Fatalf("err=%v", err)
+	}
+	pool, ctx = hostScreenPool(t, `{"cdp_url":"","display":"127.0.0.1:44714","desktop_state":"running"}`, "")
+	ctx = WithDesktopKind(ctx, desktop.BotDesktopTypeAndroidTablet)
+	session, err := pool.OpenDesktop(ctx, "tenant-a", desktop.BotDesktopUser("alice", "bot_a"))
+	if err != nil || session.Display != "127.0.0.1:44714" || session.HostKind != "" || session.CDP != "" {
+		t.Fatalf("session %+v err=%v", session, err)
+	}
+}
+
 func TestPoolCtlForwardsAComputerStepAndRefusesAnUnknownOp(t *testing.T) {
 	pool := New(&memSettings{}, memDir{})
 	var posted []byte

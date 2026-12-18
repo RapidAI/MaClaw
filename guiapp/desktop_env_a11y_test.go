@@ -7,6 +7,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/accessibility"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
+	"github.com/RapidAI/CodeClaw/corelib/remote"
 )
 
 func installA11ySeams(t *testing.T, tree []accessibility.Element) *a11yCallCount {
@@ -105,8 +106,8 @@ func TestA11yProbeNumbersTheEditBoxAndOmitsAPasswordValue(t *testing.T) {
 	if out["ok"] != true {
 		t.Fatalf("response %#v", out)
 	}
-	if calls.lastID != 0x11 {
-		t.Fatalf("probed window %x", calls.lastID)
+	if calls.lastID != 0x11 || calls.lastDepth != 8 {
+		t.Fatalf("probed window %x depth %d", calls.lastID, calls.lastDepth)
 	}
 	if windows, _ := out["windows"].(float64); windows != 1 {
 		t.Fatalf("windows %#v", out["windows"])
@@ -165,6 +166,144 @@ func TestA11yActClickFallsBackToTheMouseAndLocateDoesNotClick(t *testing.T) {
 	}
 	if rec.clicks != 1 || rec.x != 120 || rec.y != 90 {
 		t.Fatalf("mouse click at %d,%d count %d", rec.x, rec.y, rec.clicks)
+	}
+}
+
+func TestA11yActRefusesAnUnknownIDAndStillHitsAFloatID(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	calls := installA11ySeams(t, notepadA11yTree())
+	rec := &countingClickInput{}
+	svc.input = rec
+	if out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yProbe},
+	}); out["ok"] != true {
+		t.Fatal(out)
+	}
+	unknown := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yAct, "do": "click", "id": float64(99)},
+	})
+	if unknown["ok"] != false || calls.invoke != 0 || rec.clicks != 0 {
+		t.Fatalf("unknown %#v invoke %d clicks %d", unknown, calls.invoke, rec.clicks)
+	}
+	hit := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yAct, "do": "locate", "id": float64(2)},
+	})
+	if hit["ok"] != true || hit["method"] != "locate" || rec.clicks != 0 {
+		t.Fatalf("float id %#v clicks %d", hit, rec.clicks)
+	}
+}
+
+func TestA11ySetTextReplacesTheWholeFieldWhenValuePatternWorks(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	installA11ySeams(t, notepadA11yTree())
+	written := ""
+	desktopEnvTypeElement = func(_ accessibility.Element, text string) error {
+		written = text
+		return nil
+	}
+	rec := &a11yTypeInput{}
+	svc.input = rec
+	if out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yProbe},
+	}); out["ok"] != true {
+		t.Fatal(out)
+	}
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yAct, "do": "set_text", "id": float64(2), "text": "replaced"},
+	})
+	if out["ok"] != true || out["method"] != "value" || written != "replaced" || rec.typed != "" || len(rec.keys) != 0 {
+		t.Fatalf("replace %#v written %q typed %q keys %#v", out, written, rec.typed, rec.keys)
+	}
+}
+
+func TestA11yActDoesNotUseAnotherBotsElement(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	calls := installA11ySeams(t, notepadA11yTree())
+	rec := &countingClickInput{}
+	svc.input = rec
+	if out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yProbe},
+	}); out["ok"] != true {
+		t.Fatal(out)
+	}
+	if _, released := svc.releaseBot("bot-1"); !released {
+		t.Fatal("release")
+	}
+	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-2"); err != nil || !granted {
+		t.Fatalf("hold %v granted %v", err, granted)
+	}
+	t.Cleanup(func() { _, _ = svc.lock.Release("bot-2") })
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": "alice::desk::bot-2",
+		"request": map[string]any{"op": desktop.CtlA11yAct, "do": "click", "id": float64(2)},
+	})
+	if out["ok"] != false || calls.invoke != 0 || rec.clicks != 0 {
+		t.Fatalf("other bot %#v invoke %d clicks %d", out, calls.invoke, rec.clicks)
+	}
+}
+
+func TestA11yProbeTruncatesAsABooleanAndDropsTheRest(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	installA11ySeams(t, notepadA11yTree())
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yProbe, "max_nodes": float64(1)},
+	})
+	elements, _ := out["elements"].([]any)
+	truncated, isBool := out["truncated"].(bool)
+	if out["ok"] != true || !isBool || !truncated || len(elements) != 1 {
+		t.Fatalf("truncated %#v", out)
+	}
+	only, _ := elements[0].(map[string]any)
+	if only["role"] != "Window" || only["id"] != float64(1) {
+		t.Fatalf("kept %#v", only)
+	}
+}
+
+func TestA11yMaxNodesDefaultsTo120AndClamps(t *testing.T) {
+	if desktopEnvA11yMaxNodes(nil) != 120 {
+		t.Fatalf("default %d", desktopEnvA11yMaxNodes(nil))
+	}
+	if desktopEnvA11yMaxNodes(map[string]any{"max_nodes": float64(0)}) != 1 {
+		t.Fatal("zero")
+	}
+	if desktopEnvA11yMaxNodes(map[string]any{"max_nodes": float64(900)}) != 400 {
+		t.Fatal("cap")
+	}
+}
+
+func TestA11yProbeStatesAreAStringArray(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	installA11ySeams(t, []accessibility.Element{{
+		Role:     "Button",
+		Name:     "Save",
+		Patterns: []string{"Invoke", "Value"},
+		Bounds:   accessibility.Rect{X: 1, Y: 2, Width: 3, Height: 4},
+	}})
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yProbe},
+	})
+	elements, _ := out["elements"].([]any)
+	truncated, isBool := out["truncated"].(bool)
+	if out["ok"] != true || len(elements) != 1 || !isBool || truncated {
+		t.Fatalf("probe %#v", out)
+	}
+	item, _ := elements[0].(map[string]any)
+	states, ok := item["states"].([]any)
+	if !ok || len(states) != 2 || states[0] != "Invoke" || states[1] != "Value" {
+		t.Fatalf("states %#v", item["states"])
 	}
 }
 
@@ -475,6 +614,66 @@ func TestA11yActDoesNotClickWhenTheCenterIsOutsideOrActivateFails(t *testing.T) 
 	})
 	if located["ok"] != false || rec.clicks != 0 {
 		t.Fatalf("locate after a failed activate %#v clicks %d", located, rec.clicks)
+	}
+}
+
+func TestA11ySetTextBringsNotepadForwardBeforeTheCoveringWindow(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	calls := installA11ySeams(t, notepadA11yTree())
+	desktopEnvHostWindows = func() []desktopEnvHostWindow {
+		return []desktopEnvHostWindow{
+			{ID: 0x11, Title: "Untitled - Notepad", Class: "notepad.exe", X: 0, Y: 0, W: 800, H: 600},
+			{ID: 0x21, Title: "Covering", Class: "chrome", X: 0, Y: 0, W: 800, H: 600, Active: true},
+		}
+	}
+	desktopEnvForegroundID = func() uint64 { return 0x21 }
+	var activated []uint64
+	desktopEnvActivateWindow = func(id uint64) error {
+		activated = append(activated, id)
+		return nil
+	}
+	rec := &a11yTypeInput{}
+	svc.input = rec
+	probed := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yProbe, "window": "Untitled - Notepad"},
+	})
+	if probed["ok"] != true || calls.lastID != 0x11 {
+		t.Fatalf("probe %#v handle %x", probed, calls.lastID)
+	}
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yAct, "do": "set_text", "id": float64(2), "text": "hello"},
+	})
+	if out["ok"] != true || len(activated) != 1 || activated[0] != 0x11 || rec.typed != "hello" {
+		t.Fatalf("act %#v activated %#v typed %q", out, activated, rec.typed)
+	}
+}
+
+func TestA11yProbeBoundsStayInPixelsWhenTheDisplayScaleIsTwo(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	installA11ySeams(t, notepadA11yTree())
+	oldDisplays := desktopEnvDisplays
+	desktopEnvDisplays = func() ([]remote.DisplayInfo, error) {
+		return []remote.DisplayInfo{{
+			X: 0, Y: 0, Width: 1920, Height: 1080, Scale: 2, Primary: true,
+		}}, nil
+	}
+	t.Cleanup(func() { desktopEnvDisplays = oldDisplays })
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yProbe},
+	})
+	elements, _ := out["elements"].([]any)
+	if out["ok"] != true || len(elements) < 2 {
+		t.Fatalf("probe %#v", out)
+	}
+	edit, _ := elements[1].(map[string]any)
+	bounds, _ := edit["bounds"].([]any)
+	if len(bounds) != 4 || bounds[0] != float64(20) || bounds[1] != float64(40) || bounds[2] != float64(200) || bounds[3] != float64(100) {
+		t.Fatalf("scaled bounds %#v", bounds)
 	}
 }
 

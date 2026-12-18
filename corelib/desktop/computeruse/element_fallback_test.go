@@ -1,6 +1,7 @@
 package computeruse
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -68,5 +69,53 @@ func TestElementFallbackUsesActAndKeepsScreenPixels(t *testing.T) {
 	}
 	if len(acted) != 1 || acted[0].Kind != "click" || acted[0].Button != 3 || acted[0].Clicks != 1 || !acted[0].ScreenPixels || acted[0].X != 120 {
 		t.Fatalf("right click %#v", acted)
+	}
+}
+
+func TestWaitSleepsOnTheServerAndIsNotSentAsAStep(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	acted := false
+	executed := false
+	env := Env{
+		Ctx: ctx,
+		Frame: func() (desktop.Shot, desktop.ShotOptions) {
+			return desktop.Shot{Scale: 1}, desktop.ShotOptions{}
+		},
+		Act: func(Step) (string, error) {
+			acted = true
+			return "", nil
+		},
+		Exec: func([][]string) (string, error) {
+			executed = true
+			return "", nil
+		},
+	}
+	_, _, err := Run(env, []Step{{Kind: "wait", Duration: 30}}, true)
+	if err == nil || acted || executed {
+		t.Fatalf("err=%v acted=%v executed=%v", err, acted, executed)
+	}
+}
+
+func TestProbeTextNamesABooleanTruncationAndListsStates(t *testing.T) {
+	out := map[string]any{
+		"windows":   float64(1),
+		"truncated": true,
+		"elements": []any{map[string]any{
+			"id":     float64(1),
+			"role":   "Button",
+			"name":   "Save",
+			"bounds": []any{float64(1), float64(2), float64(3), float64(4)},
+			"states": []any{"Value", "Invoke"},
+		}},
+	}
+	text := ProbeText(out, desktop.Shot{Scale: 1})
+	if !strings.Contains(text, "truncated:") || !strings.Contains(text, "[Invoke,Value]") {
+		t.Fatalf("text %q", text)
+	}
+	out["truncated"] = "true"
+	plain := ProbeText(out, desktop.Shot{Scale: 1})
+	if strings.Contains(plain, "truncated:") {
+		t.Fatalf("a string is not the boolean: %q", plain)
 	}
 }

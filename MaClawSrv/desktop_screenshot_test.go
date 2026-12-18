@@ -416,6 +416,23 @@ func TestHubClientSendsTheWindow(t *testing.T) {
 	}
 }
 
+func TestHubClientKeepsARectangleWhoseFarEdgeIsZero(t *testing.T) {
+	shot := desktopTestPNG(t, 8, 6, false)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"mime": "image/png", "image_base64": base64.StdEncoding.EncodeToString(shot),
+			"screen_width": 0, "screen_height": 1080, "image_width": 8, "image_height": 6,
+			"scale": 1, "region": map[string]int{"x": -1920, "y": 0, "width": 1920, "height": 1080},
+		})
+	}))
+	defer srv.Close()
+	client := &desktopHubClient{baseURL: srv.URL, token: "hub-token", http: srv.Client()}
+	got, _, err := client.screenshotWith(context.Background(), "tenant", "alice", ":gui", "", desktop.ShotOptions{})
+	if err != nil || got.ScreenWidth != 0 || got.Region.X != -1920 || got.Region.Width != 1920 || got.ImageWidth != 8 || got.Scale != 1 {
+		t.Fatalf("shot=%+v err=%v", got, err)
+	}
+}
+
 func TestHubClientReadsAnOptionedScreenshotLocally(t *testing.T) {
 	shot := desktopTestPNG(t, 8, 6, false)
 	var window, localAuth string

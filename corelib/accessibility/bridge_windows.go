@@ -93,6 +93,12 @@ func (b *windowsBridge) EnumElements(windowTitle string) ([]Element, error) {
 		return els, nil
 	}
 
+	// An empty title is the desktop's top-level windows, not a window whose
+	// name is blank. The titled search below would miss every real window.
+	if strings.TrimSpace(windowTitle) == "" {
+		return parsePSElements(runPS(enumTopLevelWindowsPS))
+	}
+
 	// Fallback: one-shot PowerShell (cold start).
 	script := fmt.Sprintf(`
 Add-Type -AssemblyName UIAutomationClient
@@ -141,17 +147,41 @@ if ($tree) {
 }
 `, windowTitle)
 
-	out, err := runPS(script)
+	return parsePSElements(runPS(script))
+}
+
+// enumTopLevelWindowsPS lists named top-level windows at depth 1. It does
+// not search for a window titled "".
+const enumTopLevelWindowsPS = `
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+$list = @()
+foreach ($w in $wins) {
+    $name = ''
+    try { $name = $w.Current.Name } catch {}
+    if ([string]::IsNullOrEmpty($name)) { continue }
+    $rect = $w.Current.BoundingRectangle
+    $list += @{
+        role = 'Window'; name = $name; value = ''
+        x = [int]$rect.X; y = [int]$rect.Y
+        width = [int]$rect.Width; height = [int]$rect.Height
+    }
+}
+if ($list.Count -eq 0) { Write-Output '[]'; exit 0 }
+$parts = foreach ($item in $list) { ConvertTo-Json $item -Depth 4 -Compress }
+Write-Output ('[' + ($parts -join ',') + ']')
+`
+
+func parsePSElements(out string, err error) ([]Element, error) {
 	if err != nil || out == "" || out == "[]" {
 		return nil, nil
 	}
-
 	var parsed []psElement
 	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
-		// Malformed output — degrade gracefully.
 		return nil, nil
 	}
-
 	result := make([]Element, len(parsed))
 	for i, p := range parsed {
 		result[i] = p.toElement()

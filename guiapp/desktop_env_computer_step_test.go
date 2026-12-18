@@ -433,3 +433,44 @@ func TestPrepareRefusesAcquireWhileChatUsesScreen(t *testing.T) {
 		t.Fatal("expected session grant to be refused while chat holds the screen")
 	}
 }
+
+func TestClaimAfterAGrantGivesTheSeatBackToChat(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-1"); err != nil || !granted {
+		t.Fatalf("hold %v granted %v", err, granted)
+	}
+	release, busy := desktopScreenInputGate.beginChat()
+	if busy != "" {
+		t.Fatal(busy)
+	}
+	t.Cleanup(release)
+	if got := claimHostScreen(svc, "bot-1"); got.BotID == "" {
+		t.Fatal("chat was not reported after the grant")
+	}
+	if _, held := svc.lock.BotHold("bot-1"); held {
+		t.Fatal("the seat stayed with the bot")
+	}
+}
+
+func TestReleaseSimulatorLeavesTheHostOccupant(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-1"); err != nil || !granted {
+		t.Fatalf("hold %v granted %v", err, granted)
+	}
+	if _, ok := desktopScreenInputGate.claimMbot("bot-1"); !ok {
+		t.Fatal("claim")
+	}
+	t.Cleanup(func() {
+		desktopScreenInputGate.clearMbot("bot-1")
+		_, _ = svc.lock.Release("bot-1")
+	})
+	if _, ok := svc.releaseSimulator("bot-1"); ok {
+		t.Fatal("a host seat was released as a simulator")
+	}
+	if _, held := svc.lock.BotHold("bot-1"); !held {
+		t.Fatal("the host seat was dropped")
+	}
+	if msg := desktopScreenInputGate.blocksMbot("bot-2"); !strings.Contains(msg, "bot-1") {
+		t.Fatalf("occupant %q", msg)
+	}
+}

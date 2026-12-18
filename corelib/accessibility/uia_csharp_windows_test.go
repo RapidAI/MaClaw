@@ -62,3 +62,42 @@ func TestCompileAndPingCSharpUIASidecar(t *testing.T) {
 	}
 	t.Logf("top-level windows via csharp: %d", len(els))
 }
+
+func TestEnumElementsWithoutAHandleReturnsTopLevelWindows(t *testing.T) {
+	t.Cleanup(func() {
+		globalUIASidecar.mu.Lock()
+		globalUIASidecar.stop()
+		globalUIASidecar.mu.Unlock()
+	})
+	els, err := NewBridge().EnumElements("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(els) == 0 {
+		probe, perr := globalUIASidecar.enum("", 1)
+		if perr != nil && strings.Contains(perr.Error(), "timed out") {
+			t.Skipf("UIA unresponsive on this machine (enum timed out): %v", perr)
+		}
+		if len(probe) > 0 {
+			t.Fatal("sidecar listed windows that EnumElements dropped")
+		}
+		named := 0
+		for _, w := range ListWindows() {
+			if strings.TrimSpace(w.Title) != "" {
+				named++
+			}
+		}
+		if named == 0 {
+			t.Skip("no titled windows on this desktop")
+		}
+		t.Fatalf("EnumElements(\"\") returned no top-level windows; %d titled windows are listed", named)
+	}
+	for _, el := range els {
+		if strings.TrimSpace(el.Name) == "" {
+			t.Fatalf("unnamed top-level window %#v", el)
+		}
+		if len(el.Children) != 0 {
+			t.Fatalf("depth-1 window %q included children", el.Name)
+		}
+	}
+}

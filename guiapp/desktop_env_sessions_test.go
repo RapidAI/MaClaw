@@ -411,6 +411,12 @@ func TestHostOpenStartsNotepadAndRefusesAShell(t *testing.T) {
 	if len(started) != 1 || started[0] != "notepad" {
 		t.Fatalf("started %v", started)
 	}
+	otherReq := httptest.NewRequest(http.MethodPost, "/v1/desktops/open", strings.NewReader(`{"user_id":"alice::desk::bot-2","program":"calc","display":":gui"}`))
+	otherRec := httptest.NewRecorder()
+	svc.handleOpen(otherRec, otherReq)
+	if otherRec.Code == http.StatusOK || len(started) != 1 {
+		t.Fatalf("another bot opened a program: %d %s started %v", otherRec.Code, otherRec.Body.String(), started)
+	}
 
 	bashReq := httptest.NewRequest(http.MethodPost, "/v1/desktops/open", strings.NewReader(`{"user_id":"alice::desk::bot-1","program":"bash","display":":gui"}`))
 	bashRec := httptest.NewRecorder()

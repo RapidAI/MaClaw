@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/accessibility"
@@ -142,5 +143,33 @@ func TestDesktopEnvCtlFocusRefusesATieAndDoesNotActivate(t *testing.T) {
 	})
 	if out["ok"] != false || activated {
 		t.Fatalf("response %#v activated %v", out, activated)
+	}
+}
+
+func TestDesktopEnvCtlWindowRefusesMinimizeMaximizeMoveAndClose(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	activated := false
+	origWindows, origActivate := desktopEnvHostWindows, desktopEnvActivateWindow
+	desktopEnvHostWindows = func() []desktopEnvHostWindow {
+		return []desktopEnvHostWindow{{ID: 0x10, Title: "记事本", Class: "notepad.exe"}}
+	}
+	desktopEnvActivateWindow = func(uint64) error {
+		activated = true
+		return nil
+	}
+	t.Cleanup(func() {
+		desktopEnvHostWindows = origWindows
+		desktopEnvActivateWindow = origActivate
+	})
+	for _, do := range []string{"minimize", "maximize", "move", "close"} {
+		out := desktopEnvCtlPost(t, svc, map[string]any{
+			"user_id": desktopEnvCtlHeld,
+			"request": map[string]any{"op": desktop.CtlWindow, "do": do, "id": "0000000000000010"},
+		})
+		reason, _ := out["error"].(string)
+		if out["ok"] != false || activated || !strings.Contains(reason, "cannot") {
+			t.Fatalf("%s %#v activated %v", do, out, activated)
+		}
 	}
 }

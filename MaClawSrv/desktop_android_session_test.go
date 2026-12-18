@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -62,6 +64,54 @@ func TestDesktopSessionAcceptsTheHostScreenAheadOfAnAndroidRecord(t *testing.T) 
 	}
 	if desktopAndroidActionAllowed("computer") {
 		t.Fatal("computer is not an android action; the host gate must not use that allow-list")
+	}
+}
+
+func TestHostComputerOnAnAndroidRecordIsNotRefused(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"cdp_url":"","display":":gui","desktop_type":"android_tablet","host_kind":"gui"}`))
+	}))
+	defer srv.Close()
+	client := &desktopHubClient{baseURL: srv.URL, token: "t", http: srv.Client()}
+	oldSession, oldCtl, oldApp, oldShot, oldWait := desktopRemoteSession, desktopRemoteCtl, desktopRemoteApp, desktopRemoteShot, desktopAppWait
+	desktopRemoteSession = func(ctx context.Context, tenant, user string) (desktopEndpoint, error) {
+		return client.Session(ctx, tenant, user)
+	}
+	var kinds []string
+	desktopRemoteCtl = func(_ context.Context, _, _, _ string, request map[string]any) (map[string]any, error) {
+		if request["op"] == "computer_step" {
+			kinds = append(kinds, fmt.Sprint(request["kind"]))
+		}
+		return map[string]any{"ok": true, "windows": []any{
+			map[string]any{"class": "", "active": true},
+		}}, nil
+	}
+	desktopRemoteApp = func(_ context.Context, _, _, _ string, args []string) (string, error) {
+		t.Fatalf("xdotool %v", args)
+		return "", nil
+	}
+	desktopRemoteShot = func(context.Context, string, string, string, desktop.ShotOptions) (desktop.Shot, error) {
+		return desktop.Shot{Data: desktopTestPNG(t, 4, 4, false), MIME: "image/png", Scale: 1, ImageWidth: 4, ImageHeight: 4}, nil
+	}
+	desktopAppWait = func(context.Context, time.Duration) {}
+	t.Cleanup(func() {
+		desktopRemoteSession, desktopRemoteCtl, desktopRemoteApp, desktopRemoteShot, desktopAppWait = oldSession, oldCtl, oldApp, oldShot, oldWait
+		resetBotScreens()
+	})
+	scope := agentruntime.Scope{TenantID: "tenant-a", UserID: "alice::desk::bot_a", RunID: "host-android-record"}
+	markBotScreen(scope.RunID)
+	text, err := operateDesktop(context.Background(), scope, map[string]any{
+		"action": "computer",
+		"actions": []any{
+			map[string]any{"action": "type", "text": "hello"},
+		},
+	})
+	if err != nil || strings.Contains(text, "Android") || strings.Contains(text, "Linux desktop") {
+		t.Fatalf("text=%q err=%v", text, err)
+	}
+	if len(kinds) != 1 || kinds[0] != "type" {
+		t.Fatalf("kinds %v", kinds)
 	}
 }
 
