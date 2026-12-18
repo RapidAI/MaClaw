@@ -255,9 +255,10 @@ func skydiveDispatchTool(call skydiveToolCall) string {
 // skydiveRunWake is one screen wake. It holds the chat screen gate across
 // the model call and the inject lock only around observe and the one action.
 func skydiveRunWake(a *App) {
-	if skydiveYieldToAcceptance() {
+	if !skydiveArmed() || skydiveYieldToAcceptance() {
 		return
 	}
+	skydiveClearWakeObserved()
 	release, msg := skydiveBeginWake()
 	if msg != "" || release == nil {
 		return
@@ -284,6 +285,7 @@ func skydiveRunWake(a *App) {
 	if strings.Contains(observed, "not in the foreground") || strings.Contains(observed, "could not bring") {
 		return
 	}
+	skydiveMarkWakeObserved()
 	ctx := context.Background()
 	call, err := skydiveAskModel(ctx, a, skydiveWakePrompt(), observed, image, visionW, visionH)
 	if err != nil {
@@ -324,9 +326,7 @@ func skydiveFinishWakeSteps() {
 	}
 	if skydiveSessionShouldStop(sess) {
 		skydiveStopForSession(sess)
-		return
 	}
-	sess.ResetSteps()
 }
 
 func skydiveSessionShouldStop(sess *computeruse.Session) bool {

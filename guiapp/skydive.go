@@ -37,6 +37,48 @@ var skydiveProbeForeground = func() error {
 // that file and does not take the process lease.
 var skydiveLeasePathFn = computerUseLeasePath
 
+// skydiveObservedByG records which goroutine has observed in this wake.
+// A screen wake and a partial can run together. One must not borrow the
+// other's observe, and a pixel click on a goroutine that has not observed
+// must not run MapVisionClick.
+var (
+	skydiveObservedMu  sync.Mutex
+	skydiveObservedByG = map[uint64]bool{}
+)
+
+func skydiveMarkWakeObserved() {
+	skydiveObservedMu.Lock()
+	skydiveObservedByG[computerUseGoroutineID()] = true
+	skydiveObservedMu.Unlock()
+}
+
+func skydiveClearWakeObserved() {
+	skydiveObservedMu.Lock()
+	delete(skydiveObservedByG, computerUseGoroutineID())
+	skydiveObservedMu.Unlock()
+}
+
+func skydiveClearAllWakeObserved() {
+	skydiveObservedMu.Lock()
+	skydiveObservedByG = map[uint64]bool{}
+	skydiveObservedMu.Unlock()
+}
+
+func skydiveWakeSawObserve() bool {
+	skydiveObservedMu.Lock()
+	ok := skydiveObservedByG[computerUseGoroutineID()]
+	skydiveObservedMu.Unlock()
+	return ok
+}
+
+// skydiveWrote remembers the model-image pair this Skydive call last stored.
+// The snapshot is written back only while the slots still hold that pair.
+var skydiveWrote struct {
+	pending string
+	last    string
+	ok      bool
+}
+
 // skydiveQuiet is set only while a Skydive tool call holds the inject lock.
 // Other owners are refused at the guard, so a chat tool is not inside that
 // window. Events and metrics that already shipped cannot be unsent; Skydive
@@ -118,6 +160,26 @@ func skydiveForeignLease() bool {
 	return holder != "" && holder != computerUseLeaseProvider
 }
 
+// skydiveLeaseLost reports that this process's own desktop lease was taken
+// over. Skydive does not acquire that lease; it only notices a hold that
+// already exists.
+func skydiveLeaseLost() bool {
+	computerUseLeaseMu.Lock()
+	lease := computerUseLease
+	computerUseLeaseMu.Unlock()
+	return lease != nil && lease.Lost()
+}
+
+// skydiveWatchLease stops the loop when another program holds the desktop
+// or this process has lost the lease it already held.
+func skydiveWatchLease() bool {
+	if !skydiveForeignLease() && !skydiveLeaseLost() {
+		return false
+	}
+	skydiveDisarmFromControl()
+	return true
+}
+
 // SkydiveArm turns the live loop on. It does not take the process lease,
 // does not bind the global computer-use owner, and does not create a session
 // in order to skip a pause or a stop.
@@ -133,7 +195,7 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) error {
 	} else if stopped {
 		return errors.New("Computer Use 已停止，先重置后再开 Skydive")
 	}
-	if skydiveForeignLease() {
+	if skydiveForeignLease() || skydiveLeaseLost() {
 		return errors.New("另一台程序正在操作这台电脑")
 	}
 	if skydiveProbeForeground != nil {
@@ -196,6 +258,11 @@ func skydiveDisarmFromControl() {
 	skydiveRT.cancel = nil
 	skydiveRT.frames = nil
 	skydiveRT.mu.Unlock()
+	skydiveClearLanding()
+	skydiveClearAllWakeObserved()
+	if skydiveHideCircle != nil {
+		skydiveHideCircle()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -230,8 +297,7 @@ func skydiveLoop(ctx context.Context) {
 			if !skydiveArmed() {
 				return
 			}
-			if skydiveForeignLease() {
-				skydiveDisarmFromControl()
+			if skydiveWatchLease() {
 				return
 			}
 			if skydiveYieldToAcceptance() {
@@ -339,10 +405,16 @@ func skydiveRestoreSnap(s skydiveSnap) {
 		globalComputerUse.frameEpoch = s.frameEpoch
 	}
 	globalComputerUse.session = s.session
-	if globalComputerUse.pendingModelImage != s.pending || globalComputerUse.lastModelImage != s.lastImg {
+	wrote := skydiveWrote.ok &&
+		globalComputerUse.pendingModelImage == skydiveWrote.pending &&
+		globalComputerUse.lastModelImage == skydiveWrote.last
+	untagged := !skydiveWrote.ok &&
+		(globalComputerUse.pendingModelImage != s.pending || globalComputerUse.lastModelImage != s.lastImg)
+	if wrote || untagged {
 		globalComputerUse.pendingModelImage = s.pending
 		globalComputerUse.lastModelImage = s.lastImg
 	}
+	skydiveWrote.ok = false
 	globalComputerUse.mu.Unlock()
 	computerUseExplicitFocusTitle = s.focusTitle
 	computerUseRaisedNote = s.raisedNote
@@ -372,6 +444,9 @@ func skydiveRestoreSnap(s skydiveSnap) {
 func skydiveRunTool(fn func()) {
 	skydiveInjectEnter()
 	defer skydiveInjectLeave()
+	globalComputerUse.mu.Lock()
+	skydiveWrote.ok = false
+	globalComputerUse.mu.Unlock()
 	snap := skydiveTakeSnap()
 	skydiveQuiet.Store(true)
 	defer func() {

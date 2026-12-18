@@ -77,6 +77,14 @@ type computerUseCapture struct {
 }
 
 func captureComputerUseScreen(screenIdx int, windowHint string, cropFocused bool) (computerUseCapture, error) {
+	if skydiveBound() && skydiveHideCircle != nil {
+		skydiveHideCircle()
+		defer func() {
+			if skydiveShowCircle != nil {
+				skydiveShowCircle()
+			}
+		}()
+	}
 	crop, cropOK := resolveObserveWindowCrop(windowHint, cropFocused && screenIdx >= 0)
 	if cropOK {
 		// NativeScreenshotRect photographs whatever is painted at the window

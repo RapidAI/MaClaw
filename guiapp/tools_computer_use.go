@@ -1557,7 +1557,7 @@ func cuDescribeRefresh(prefix string, cap computerUseCapture) string {
 			meta.ScaleFactor = 1
 		}
 		meta.VisionWidth, meta.VisionHeight = vw, vh
-		cuSession().ApplyRefreshCapture(meta, cap.PNG)
+		skydiveApplyRefresh(meta, cap.PNG)
 		// Read labels while the model looks at this crop. The next pixel
 		// click or Enter reuses the result instead of starting another OCR.
 		cuPrefetchCropLabels(cap.PNG)
@@ -1576,13 +1576,13 @@ func cuDescribeRefresh(prefix string, cap computerUseCapture) string {
 	ocr := rt.ocr
 	rt.mu.Unlock()
 	if ocr == nil {
-		cuSession().ApplyRefreshCapture(cap.Meta, cap.PNG)
+		skydiveApplyRefresh(cap.Meta, cap.PNG)
 		b.WriteString("No new element list on this crop. Call computer_observe for refs.\n")
 		return b.String()
 	}
 	res, err := ocr.Recognize(cap.PNG)
 	if err != nil || !computeruse.OCRLinesUsable(res) {
-		cuSession().ApplyRefreshCapture(cap.Meta, cap.PNG)
+		skydiveApplyRefresh(cap.Meta, cap.PNG)
 		b.WriteString("refresh: OCR returned no text. Call computer_observe for refs.\n")
 		return b.String()
 	}
@@ -2157,6 +2157,9 @@ func cuHandleClick(args map[string]interface{}) string {
 		if !sess.AllowPixelClick() {
 			return "computer_click: pixel x,y disabled for text-primary mode; call computer_observe and pass ref=eN"
 		}
+		if skydiveBound() && !skydiveWakeSawObserve() {
+			return "computer_click: no observe for this wake; x,y are not aligned to the screen"
+		}
 		// The stored crop cannot be labeled again (monitor fallback or a
 		// failed capture). Refuse before a grounding model places the target
 		// on the previous screenshot.
@@ -2232,6 +2235,9 @@ func cuHandleClick(args map[string]interface{}) string {
 	if err := sess.BeginAction("click", detail); err != nil {
 		emitComputerUseActionUI("click", detail, false, err.Error())
 		return fmt.Sprintf("computer_click: %v", err)
+	}
+	if skydiveBound() {
+		skydivePreviewClick(x, y)
 	}
 	var err error
 	strategy := "pixel"

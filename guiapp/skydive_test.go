@@ -1,9 +1,13 @@
 package guiapp
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,6 +66,7 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveRT.mu.Unlock()
 		skydiveResetPartials()
 		skydiveQuiet.Store(false)
+		skydiveClearAllWakeObserved()
 		resetSkydiveInjectForTest()
 		resetScreenInputGateForTest()
 	})
@@ -133,8 +138,33 @@ func TestSkydiveArmDoesNotCreateTheLeaseOrBindTheOwner(t *testing.T) {
 	prevStop := acceptanceStopCancel
 	acceptanceStopCancel = func(*App) { stops++ }
 	t.Cleanup(func() { acceptanceStopCancel = prevStop })
+	held, err := computeruse.AcquireLease(path, computerUseLeaseProvider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	computerUseLeaseMu.Lock()
+	prevLease := computerUseLease
+	computerUseLease = held
+	computerUseLeaseMu.Unlock()
+	t.Cleanup(func() {
+		computerUseLeaseMu.Lock()
+		if computerUseLease == held {
+			computerUseLease = prevLease
+		}
+		computerUseLeaseMu.Unlock()
+		held.Release()
+	})
 	if err := app.SkydiveDisarm(); err != nil {
 		t.Fatal(err)
+	}
+	computerUseLeaseMu.Lock()
+	still := computerUseLease
+	computerUseLeaseMu.Unlock()
+	if still != held {
+		t.Fatal("disarm released the process lease")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("lease file: %v", err)
 	}
 	if stops != 0 {
 		t.Fatalf("acceptanceStopCancel calls=%d", stops)
@@ -177,6 +207,30 @@ func TestSkydiveArmRefusesVoiceLeasePauseAndAMissingCrop(t *testing.T) {
 	}
 	if paused, _ := sess.ControlState(); !paused {
 		t.Fatal("pause was cleared")
+	}
+}
+
+func TestSkydiveArmRefusesAStoppedSessionUntilReset(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	sess := computeruse.NewSession(computeruse.DefaultConfig())
+	sess.Stop()
+	putComputerUseSessionForTest("other", sess)
+	t.Cleanup(func() { resetComputerUseSessionForOwner("other") })
+	if err := app.SkydiveArm("", false); err == nil {
+		t.Fatal("stopped session armed")
+	}
+	if _, stopped := sess.ControlState(); !stopped {
+		t.Fatal("stop was cleared")
+	}
+	if err := app.ComputerUseReset(); err != nil {
+		t.Fatal(err)
+	}
+	if _, stopped := sess.ControlState(); stopped {
+		t.Fatal("reset left the session stopped")
+	}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -242,6 +296,11 @@ func TestSkydiveRearmClearsStepsWithoutResetControl(t *testing.T) {
 	}
 	if paused, stopped := sess.ControlState(); paused || stopped {
 		t.Fatal("re-arm changed control state")
+	}
+	for _, rec := range sess.Audit() {
+		if rec.Action == "reset" {
+			t.Fatal("re-arm called ResetControl")
+		}
 	}
 }
 
@@ -403,8 +462,19 @@ func TestSkydiveRunToolRestoresTheSessionPointerAndStickyMark(t *testing.T) {
 	globalComputerUse.mu.Unlock()
 	computerUseExplicitFocusTitle = "ChatApp"
 	computerUseRaisedNote = "chat-note"
+	computerUseHaloMu.Lock()
+	computerUseHaloID = 4
+	computerUseHaloMu.Unlock()
+	t.Cleanup(func() {
+		computerUseHaloMu.Lock()
+		computerUseHaloID = 0
+		computerUseHaloMu.Unlock()
+	})
 	skydiveRunTool(func() {
 		markComputerUseSessionActive()
+		computerUseHaloMu.Lock()
+		computerUseHaloID = 9
+		computerUseHaloMu.Unlock()
 		globalComputerUse.mu.Lock()
 		globalComputerUse.session = computeruse.NewSession(computeruse.DefaultConfig())
 		globalComputerUse.pendingModelImage = "skydive-image"
@@ -430,6 +500,12 @@ func TestSkydiveRunToolRestoresTheSessionPointerAndStickyMark(t *testing.T) {
 	}
 	if computerUseExplicitFocusTitle != "ChatApp" || computerUseRaisedNote != "chat-note" {
 		t.Fatalf("focus=%q note=%q", computerUseExplicitFocusTitle, computerUseRaisedNote)
+	}
+	computerUseHaloMu.Lock()
+	halo := computerUseHaloID
+	computerUseHaloMu.Unlock()
+	if halo != 4 {
+		t.Fatalf("halo=%d", halo)
 	}
 	_, _, observes := computerUseTraceSnapshot()
 	if observes != 0 {
@@ -608,6 +684,9 @@ func TestSkydiveWakeObservesThenClicksOnce(t *testing.T) {
 	}
 	t.Cleanup(func() { skydiveToolDispatch = nil })
 
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
 	skydiveRunWake(app)
 	if len(events) == 0 || events[0] != "ai-assistant-foreground-round-started" {
 		t.Fatalf("events=%v", events)
@@ -675,7 +754,11 @@ func TestSkydiveWakeYieldsWhenAcceptanceStarts(t *testing.T) {
 		acceptanceDriving.Store(false)
 		skydiveToolDispatch = nil
 	})
-	skydiveRunWake(&App{})
+	app := &App{}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	skydiveRunWake(app)
 	if clicks != 0 {
 		t.Fatalf("clicks=%d", clicks)
 	}
@@ -700,6 +783,7 @@ func TestSkydiveWakeSecondActionAndDoneDoNotClick(t *testing.T) {
 }
 
 func TestSkydivePartialWhitelist(t *testing.T) {
+	t.Cleanup(skydiveResetPartials)
 	skydiveResetPartials()
 	if ok, reason := skydiveStagePartial("打开记事本", skydiveToolCall{Tool: "computer_type"}); ok || !strings.Contains(reason, "computer_type") {
 		t.Fatalf("type ok=%v reason=%s", ok, reason)
@@ -798,6 +882,9 @@ func TestSkydiveThreeFieldQuestionDoesNotClick(t *testing.T) {
 	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
 		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Done: true}, nil
 	}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
 	skydiveRunWake(app)
 	if clicks != 0 {
 		t.Fatalf("done question clicked: %d", clicks)
@@ -861,6 +948,7 @@ func skydiveMessagesHaveImage(messages []interface{}) bool {
 
 func TestSkydivePartialObserveDoesNotCount(t *testing.T) {
 	withSkydiveArmHooks(t)
+	skydiveResetPartials()
 	prevTitle := computerUseForegroundTitleFn
 	computerUseForegroundTitleFn = func() string { return "Notepad" }
 	t.Cleanup(func() { computerUseForegroundTitleFn = prevTitle })
@@ -980,5 +1068,764 @@ func TestSkydiveStatusReportsActing(t *testing.T) {
 	skydiveMarkActing()
 	if app.SkydiveStatus()["phase"] != "acting" {
 		t.Fatalf("status=%v", app.SkydiveStatus())
+	}
+}
+
+func TestSkydiveCircleIsLayeredAndDoesNotWake(t *testing.T) {
+	if skydiveCircleExStyle()&skydiveExLayered == 0 {
+		t.Fatal("circle window is not layered")
+	}
+	base := make([]byte, 32*32)
+	painted := append([]byte(nil), base...)
+	for i := 0; i < 400; i++ {
+		painted[i] = 255
+	}
+	if !skydiveDiffWakes(base, painted, time.Second, false) {
+		t.Fatal("a visible circle would wake")
+	}
+	prevCapture := skydiveCaptureFrame
+	prevHide := skydiveHideCircle
+	prevShow := skydiveShowCircle
+	t.Cleanup(func() {
+		skydiveCaptureFrame = prevCapture
+		skydiveHideCircle = prevHide
+		skydiveShowCircle = prevShow
+	})
+	hidden := false
+	skydiveHideCircle = func() { hidden = true }
+	skydiveShowCircle = func() { hidden = false }
+	skydiveCaptureFrame = func() (skydiveFrame, error) {
+		if !hidden {
+			return skydiveFrame{pixels: painted}, nil
+		}
+		return skydiveFrame{pixels: append([]byte(nil), base...)}, nil
+	}
+	frame, err := skydiveReadForeground()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if skydiveDiffWakes(base, frame.pixels, time.Second, false) {
+		t.Fatal("the hidden circle woke the diff")
+	}
+}
+
+func TestSkydiveRefreshStoresTheStampedCrop(t *testing.T) {
+	withSkydiveArmHooks(t)
+	img := image.NewNRGBA(image.Rect(0, 0, 24, 24))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	pngB64 := base64.StdEncoding.EncodeToString(buf.Bytes())
+	prevCapture := computerUseRefreshCapture
+	t.Cleanup(func() { computerUseRefreshCapture = prevCapture })
+	waited := 0
+	skydiveFreshFrameWaitFn = func() { waited++ }
+	computerUseRefreshCapture = func(window string) (computerUseCapture, error) {
+		if window != "Notepad" {
+			t.Fatalf("refresh window=%q", window)
+		}
+		return computerUseCapture{PNG: pngB64, Width: 24, Height: 24, Meta: computeruse.ScreenMeta{Width: 24, Height: 24, CropTitle: "Notepad"}}, nil
+	}
+	prevTitle := computerUseForegroundTitleFn
+	computerUseForegroundTitleFn = func() string { return "Notepad" }
+	t.Cleanup(func() { computerUseForegroundTitleFn = prevTitle })
+	skydivePreviewClick(12, 12)
+	clickedAt := time.Now()
+	var stored string
+	var when time.Time
+	skydiveRunTool(func() {
+		out := cuRefreshForeground("clicked", "Notes")
+		if strings.Contains(out, "refresh failed") {
+			t.Fatal(out)
+		}
+		sess := cuSessionForOwner(skydiveOwner)
+		if sess == nil || sess.LastObserve() == nil {
+			t.Fatal("refresh was not stored")
+		}
+		stored = sess.LastObserve().ScreenshotB64
+		when = sess.LastObserve().ObservedAt
+	})
+	if waited != 1 {
+		t.Fatalf("fresh-frame waits=%d", waited)
+	}
+	if !when.After(clickedAt) {
+		t.Fatal("refresh is not after the click")
+	}
+	if stored == "" || stored == pngB64 {
+		t.Fatal("refresh image is not the stamped crop")
+	}
+	raw, err := base64.StdEncoding.DecodeString(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _, _, _ := decoded.At(12, 19).RGBA()
+	if r>>8 < 200 {
+		t.Fatal("landing mark missing")
+	}
+	settleWaits := 0
+	skydiveFreshFrameWaitFn = func() { settleWaits++ }
+	cuPostActionSettle()
+	if settleWaits != 0 {
+		t.Fatal("shared settle waited for a skydive frame")
+	}
+}
+
+func TestSkydiveRefreshFailureDropsTheOldPicture(t *testing.T) {
+	withSkydiveArmHooks(t)
+	prevCapture := computerUseRefreshCapture
+	t.Cleanup(func() { computerUseRefreshCapture = prevCapture })
+	computerUseRefreshCapture = func(string) (computerUseCapture, error) {
+		return computerUseCapture{}, errors.New("no fresh frame")
+	}
+	prevTitle := computerUseForegroundTitleFn
+	computerUseForegroundTitleFn = func() string { return "Notepad" }
+	t.Cleanup(func() { computerUseForegroundTitleFn = prevTitle })
+	var out string
+	skydiveRunTool(func() {
+		globalComputerUse.mu.Lock()
+		globalComputerUse.pendingModelImage = "old-image"
+		globalComputerUse.mu.Unlock()
+		out = cuRefreshForeground("clicked", "Notes")
+		globalComputerUse.mu.Lock()
+		pending := globalComputerUse.pendingModelImage
+		globalComputerUse.mu.Unlock()
+		if pending != "" {
+			t.Fatalf("old image kept: %q", pending)
+		}
+	})
+	if !strings.Contains(out, "refresh failed") {
+		t.Fatalf("out=%s", out)
+	}
+}
+
+func TestSkydiveHearPartialReplacesTheInFlightCall(t *testing.T) {
+	withSkydiveArmHooks(t)
+	if err := (&App{}).SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
+	started := make(chan struct{})
+	release := make(chan struct{})
+	asks := 0
+	var askErr string
+	skydiveAskModel = func(_ context.Context, _ *App, prompt, user string, _ string, _, _ int) (skydiveToolCall, error) {
+		asks++
+		if asks == 1 {
+			close(started)
+			<-release
+			return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}, nil
+		}
+		if !strings.Contains(prompt, "computer_type") || !strings.Contains(user, "打开记事本") {
+			askErr = prompt + " | " + user
+		}
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e2"}}, nil
+	}
+	var clicked []string
+	skydiveToolDispatch = func(call skydiveToolCall) string {
+		clicked = append(clicked, call.Args["ref"].(string))
+		return "ran"
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = (&App{}).SkydiveHearPartial("打开")
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("partial did not ask")
+	}
+	if err := (&App{}).SkydiveHearPartial("打开记事本"); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("partial did not finish")
+	}
+	if askErr != "" {
+		t.Fatal(askErr)
+	}
+	if asks != 2 {
+		t.Fatalf("asks=%d", asks)
+	}
+	if len(clicked) != 1 || clicked[0] != "e2" {
+		t.Fatalf("clicked=%v", clicked)
+	}
+}
+
+func TestSkydiveFinishDropsAContradictedPartial(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
+	ok, reason := skydiveStagePartial("打开记事本", skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e3"}})
+	if !ok {
+		t.Fatal(reason)
+	}
+	ran := 0
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		ran++
+		return "ran"
+	}
+	if err := app.SkydiveFinishUtterance("改去浏览器"); err != nil {
+		t.Fatal(err)
+	}
+	if ran != 0 {
+		t.Fatal("contradicted preparation was sent")
+	}
+	ok, reason = skydiveStagePartial("打开记事本", skydiveToolCall{Tool: "computer_focus", Args: map[string]interface{}{"window": "Notepad"}})
+	if !ok {
+		t.Fatal(reason)
+	}
+	if err := app.SkydiveFinishUtterance("请打开记事本"); err != nil {
+		t.Fatal(err)
+	}
+	if ran != 1 {
+		t.Fatalf("ran=%d", ran)
+	}
+}
+
+func TestSkydiveLeaseLostStopsTheNextWake(t *testing.T) {
+	withSkydiveArmHooks(t)
+	prevBeat := computeruse.LeaseHeartbeat
+	computeruse.LeaseHeartbeat = 15 * time.Millisecond
+	t.Cleanup(func() { computeruse.LeaseHeartbeat = prevBeat })
+	path := filepath.Join(t.TempDir(), "lease.json")
+	lease, err := computeruse.AcquireLease(path, computerUseLeaseProvider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { lease.Release() })
+	computerUseLeaseMu.Lock()
+	prevLease := computerUseLease
+	computerUseLease = lease
+	computerUseLeaseMu.Unlock()
+	t.Cleanup(func() {
+		computerUseLeaseMu.Lock()
+		if computerUseLease == lease {
+			computerUseLease = prevLease
+		}
+		computerUseLeaseMu.Unlock()
+	})
+	raw, err := json.Marshal(computeruse.LeaseState{
+		Provider:    "other-desktop",
+		PID:         os.Getpid(),
+		HeartbeatAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !lease.Lost() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !lease.Lost() {
+		t.Fatal("the held lease did not notice it was lost")
+	}
+	app := &App{}
+	if err := app.SkydiveArm("", false); err == nil {
+		t.Fatal("arm succeeded after the lease was lost")
+	}
+	// A loop that was already running stops and does not open another wake.
+	skydiveRT.mu.Lock()
+	skydiveRT.armed = true
+	skydiveRT.mu.Unlock()
+	woke := 0
+	skydiveOnDiffWake = func() { woke++ }
+	if !skydiveWatchLease() {
+		t.Fatal("a lost lease did not stop skydive")
+	}
+	if skydiveArmed() || woke != 0 {
+		t.Fatalf("armed=%v woke=%d", skydiveArmed(), woke)
+	}
+}
+
+func TestSkydiveStatusStepsStayOnTheOtherSession(t *testing.T) {
+	withSkydiveArmHooks(t)
+	other := computeruse.NewSession(computeruse.DefaultConfig())
+	if err := other.BeginAction("click", "chat"); err != nil {
+		t.Fatal(err)
+	}
+	globalComputerUse.mu.Lock()
+	prev := globalComputerUse.session
+	globalComputerUse.session = other
+	globalComputerUse.mu.Unlock()
+	t.Cleanup(func() {
+		globalComputerUse.mu.Lock()
+		if globalComputerUse.session == other {
+			globalComputerUse.session = prev
+		}
+		globalComputerUse.mu.Unlock()
+	})
+	t.Cleanup(func() { resetComputerUseSessionForOwner(skydiveOwner) })
+	skydiveRunTool(func() {
+		sess := cuSession()
+		if err := sess.BeginAction("click", "skydive"); err != nil {
+			t.Fatal(err)
+		}
+		if sess.Policy().StepCount() < 1 {
+			t.Fatal("skydive step was not counted")
+		}
+	})
+	steps, _ := (&App{}).GetComputerUseStatus()["step_count"].(int)
+	if steps != 1 {
+		t.Fatalf("status steps=%d", steps)
+	}
+	if other.Policy().StepCount() != 1 {
+		t.Fatal("the other session's step was cleared")
+	}
+}
+
+func TestSkydiveToolLeavesObserveSideEffectsAlone(t *testing.T) {
+	withSkydiveArmHooks(t)
+	dir := t.TempDir()
+	prevDir := computerUseExperienceDirForTest
+	computerUseExperienceDirForTest = dir
+	t.Cleanup(func() { computerUseExperienceDirForTest = prevDir })
+	_, _, observes := computerUseTraceSnapshot()
+	cropLabels.mu.Lock()
+	gen := cropLabels.gen
+	cropLabels.mu.Unlock()
+	cuLastObserveMu.Lock()
+	prevMetrics := cuLastObserveMetrics
+	prevHistory := len(cuObserveHistory)
+	cuLastObserveMu.Unlock()
+	computerUseSettleMu.Lock()
+	prevSettle := computerUseSettle
+	computerUseSettleMu.Unlock()
+	events := 0
+	prevEmit := computerUseEventEmitter
+	computerUseEventEmitter = func(string, interface{}) { events++ }
+	t.Cleanup(func() { computerUseEventEmitter = prevEmit })
+	skydiveRunTool(func() {
+		computerUseTraceObserve()
+		storeComputerUseLastObserveMetrics(map[string]interface{}{"ok": true, "action": "observe"})
+		cuPrefetchCropLabels("png")
+		cuCancelLabelPrefetch()
+		emitComputerUseEvent(EventComputerUseObserve, map[string]interface{}{"x": 1})
+		emitComputerUseEvent(EventComputerUseAction, map[string]interface{}{"x": 1})
+		if got := computerUseRememberExperience("Notepad", computeruse.NoteWindowChanged, false); got != "" {
+			t.Fatal(got)
+		}
+		computerUseSettleMu.Lock()
+		computerUseSettle = computerUseSettleShot{}
+		computerUseSettleMu.Unlock()
+	})
+	_, _, after := computerUseTraceSnapshot()
+	if after != observes {
+		t.Fatalf("trace observes %d -> %d", observes, after)
+	}
+	cropLabels.mu.Lock()
+	afterGen := cropLabels.gen
+	cropLabels.mu.Unlock()
+	if afterGen != gen {
+		t.Fatalf("crop label gen %d -> %d", gen, afterGen)
+	}
+	cuLastObserveMu.Lock()
+	metricsSame := cuLastObserveMetrics == nil && prevMetrics == nil || len(cuObserveHistory) == prevHistory
+	cuLastObserveMu.Unlock()
+	if !metricsSame {
+		t.Fatal("observe metrics changed")
+	}
+	computerUseSettleMu.Lock()
+	settleBack := computerUseSettle == prevSettle
+	computerUseSettleMu.Unlock()
+	if !settleBack {
+		t.Fatal("settle shot was not restored")
+	}
+	if events != 0 {
+		t.Fatalf("events=%d", events)
+	}
+	if matches, _ := filepath.Glob(filepath.Join(dir, "*")); len(matches) != 0 {
+		t.Fatalf("lessons written: %v", matches)
+	}
+}
+
+func TestSkydiveHungOrExhaustedStopsOnlySkydive(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	hung := computeruse.NewSession(computeruse.DefaultConfig())
+	hung.NoteWindowHung()
+	putComputerUseSessionForTest(skydiveOwner, hung)
+	t.Cleanup(func() { resetComputerUseSessionForOwner(skydiveOwner) })
+	skydiveFinishWakeSteps()
+	if skydiveArmed() {
+		t.Fatal("a hung window left skydive armed")
+	}
+	if !hung.WindowHung() {
+		t.Fatal("the hung latch was cleared")
+	}
+	if msg := skydiveGuardOtherOwner("computer_click"); msg != "" {
+		t.Fatal(msg)
+	}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	if hung.WindowHung() {
+		t.Fatal("a clean re-arm left the window hung")
+	}
+	spent := cuSessionForOwner(skydiveOwner)
+	if spent == nil {
+		t.Fatal("re-arm dropped the skydive session")
+	}
+	p := spent.Policy()
+	for {
+		if _, exhausted := p.StepsExhausted(); exhausted {
+			break
+		}
+		if err := p.BeginStep(); err != nil {
+			if _, exhausted := p.StepsExhausted(); exhausted {
+				break
+			}
+			t.Fatal(err)
+		}
+	}
+	skydiveFinishWakeSteps()
+	if skydiveArmed() {
+		t.Fatal("exhausted steps left skydive armed")
+	}
+	if _, exhausted := spent.StepsExhausted(); !exhausted {
+		t.Fatal("the step latch was cleared before the next arm")
+	}
+	if msg := skydiveGuardOtherOwner("computer_click"); msg != "" {
+		t.Fatal(msg)
+	}
+}
+
+func TestSkydivePauseStopsTheNextWake(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	sess := computeruse.NewSession(computeruse.DefaultConfig())
+	putComputerUseSessionForTest("desktop", sess)
+	t.Cleanup(func() { resetComputerUseSessionForOwner("desktop") })
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		asked++
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"x": 1, "y": 2}}, nil
+	}
+	clicks := 0
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		clicks++
+		return "ran"
+	}
+	if err := app.ComputerUsePause(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		globalComputerUse.mu.Lock()
+		var pausedOwners []string
+		for owner, sess := range globalComputerUse.sessions {
+			if sess == nil {
+				continue
+			}
+			if paused, _ := sess.ControlState(); paused {
+				pausedOwners = append(pausedOwners, owner)
+			}
+		}
+		if globalComputerUse.session != nil {
+			if paused, _ := globalComputerUse.session.ControlState(); paused {
+				globalComputerUse.session = nil
+			}
+		}
+		globalComputerUse.mu.Unlock()
+		for _, owner := range pausedOwners {
+			resetComputerUseSessionForOwner(owner)
+		}
+	})
+	if skydiveArmed() {
+		t.Fatal("pause left skydive armed")
+	}
+	skydiveRunWake(app)
+	if asked != 0 || clicks != 0 {
+		t.Fatalf("asked=%d clicks=%d", asked, clicks)
+	}
+	if err := app.SkydiveArm("", false); err == nil {
+		t.Fatal("re-arm succeeded while paused")
+	}
+	if paused, _ := sess.ControlState(); !paused {
+		t.Fatal("pause was cleared")
+	}
+}
+
+func TestSkydivePixelClickWithoutObserveDoesNotMap(t *testing.T) {
+	withSkydiveArmHooks(t)
+	in := &countingInput{}
+	globalComputerUse.mu.Lock()
+	prev := globalComputerUse.input
+	globalComputerUse.input = in
+	globalComputerUse.mu.Unlock()
+	t.Cleanup(func() {
+		globalComputerUse.mu.Lock()
+		if globalComputerUse.input == in {
+			globalComputerUse.input = prev
+		}
+		globalComputerUse.mu.Unlock()
+	})
+	var out string
+	skydiveRunTool(func() {
+		sess := cuSession()
+		sess.ApplyPerceptionMode(true)
+		sess.ApplyRefreshCapture(computeruse.ScreenMeta{
+			Width: 200, Height: 100, VisionWidth: 100, VisionHeight: 50, ScaleFactor: 1,
+		}, "old")
+		out = cuHandleClick(map[string]interface{}{"x": 50, "y": 20})
+	})
+	if in.clicks != 0 || !strings.Contains(out, "not aligned") {
+		t.Fatalf("clicks=%d out=%s", in.clicks, out)
+	}
+	mappedX, mappedY := computeruse.MapVisionClick(computeruse.ScreenMeta{
+		Width: 200, Height: 100, VisionWidth: 100, VisionHeight: 50,
+	}, 50, 20)
+	if mappedX == 50 && mappedY == 20 {
+		t.Fatal("the fixture would not have mapped")
+	}
+	skydiveMarkWakeObserved()
+	skydiveRunTool(func() {
+		sess := cuSession()
+		sess.ApplyPerceptionMode(false)
+		out = cuHandleClick(map[string]interface{}{"x": 50, "y": 20})
+	})
+	if in.clicks != 0 || !strings.Contains(out, "pixel x,y disabled") {
+		t.Fatalf("clicks=%d out=%s", in.clicks, out)
+	}
+}
+
+func TestSkydiveDisarmWritesNoScreenshotDirectory(t *testing.T) {
+	path := withSkydiveArmHooks(t)
+	dir := filepath.Dir(path)
+	skydiveRememberFrame(skydiveFrame{pixels: []byte{1, 2, 3, 4}})
+	if err := (&App{}).SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			t.Fatalf("screenshot directory %s", entry.Name())
+		}
+	}
+	skydiveRT.mu.Lock()
+	n := len(skydiveRT.frames)
+	skydiveRT.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("frames=%d", n)
+	}
+}
+
+func TestSkydiveReleaseLeavesAnotherOwnersSticky(t *testing.T) {
+	globalComputerUse.mu.Lock()
+	prevActive := globalComputerUse.activated
+	prevOwner := globalComputerUse.activatedOwner
+	prevEpoch := globalComputerUse.frameEpoch
+	globalComputerUse.activated = true
+	globalComputerUse.activatedOwner = "desktop"
+	globalComputerUse.frameEpoch = prevEpoch + 3
+	epoch := globalComputerUse.frameEpoch
+	globalComputerUse.mu.Unlock()
+	t.Cleanup(func() {
+		globalComputerUse.mu.Lock()
+		globalComputerUse.activated = prevActive
+		globalComputerUse.activatedOwner = prevOwner
+		globalComputerUse.frameEpoch = prevEpoch
+		globalComputerUse.mu.Unlock()
+	})
+	got, released := releaseComputerUseSessionForOwner(skydiveOwner)
+	if released || got != 0 {
+		t.Fatalf("released=%v epoch=%d", released, got)
+	}
+	globalComputerUse.mu.Lock()
+	defer globalComputerUse.mu.Unlock()
+	if !globalComputerUse.activated || globalComputerUse.activatedOwner != "desktop" || globalComputerUse.frameEpoch != epoch {
+		t.Fatalf("active=%v owner=%q epoch=%d", globalComputerUse.activated, globalComputerUse.activatedOwner, globalComputerUse.frameEpoch)
+	}
+}
+
+func TestSkydiveImageWritebackLeavesALaterPicture(t *testing.T) {
+	withSkydiveArmHooks(t)
+	globalComputerUse.mu.Lock()
+	prevPending := globalComputerUse.pendingModelImage
+	prevLast := globalComputerUse.lastModelImage
+	globalComputerUse.pendingModelImage = "chat-image"
+	globalComputerUse.lastModelImage = "chat-last"
+	globalComputerUse.mu.Unlock()
+	t.Cleanup(func() {
+		globalComputerUse.mu.Lock()
+		globalComputerUse.pendingModelImage = prevPending
+		globalComputerUse.lastModelImage = prevLast
+		globalComputerUse.mu.Unlock()
+	})
+	skydiveRunTool(func() {
+		setPendingComputerUseModelImage("skydive-image")
+		globalComputerUse.mu.Lock()
+		globalComputerUse.pendingModelImage = "third"
+		globalComputerUse.lastModelImage = "third"
+		globalComputerUse.mu.Unlock()
+	})
+	globalComputerUse.mu.Lock()
+	pending := globalComputerUse.pendingModelImage
+	last := globalComputerUse.lastModelImage
+	globalComputerUse.mu.Unlock()
+	if pending != "third" || last != "third" {
+		t.Fatalf("pending=%q last=%q", pending, last)
+	}
+	globalComputerUse.mu.Lock()
+	globalComputerUse.pendingModelImage = "chat-image"
+	globalComputerUse.lastModelImage = "chat-last"
+	globalComputerUse.mu.Unlock()
+	skydiveRunTool(func() {
+		setPendingComputerUseModelImage("skydive-image")
+	})
+	globalComputerUse.mu.Lock()
+	pending = globalComputerUse.pendingModelImage
+	last = globalComputerUse.lastModelImage
+	globalComputerUse.mu.Unlock()
+	if pending != "chat-image" || last != "chat-last" {
+		t.Fatalf("pending=%q last=%q", pending, last)
+	}
+}
+
+func TestSkydiveDisarmLeavesThePressedCodingTask(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	dir := t.TempDir()
+	app.codingAuthorizationDataDir.Store(dir)
+	owner := desktopUserID + ":proj"
+	service, err := app.codingCaps.relationService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		app.codingCaps.relationsMu.Lock()
+		if app.codingCaps.relations != nil {
+			_ = app.codingCaps.relations.Close()
+			app.codingCaps.relations = nil
+		}
+		app.codingCaps.relationsMu.Unlock()
+	})
+	subject, err := newVerifiedCodingSubject("tenant", "principal", "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := service.CreateCodingTask(subject, time.Now(), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.codingCaps.sessionsMu.Lock()
+	if app.codingCaps.sessions == nil {
+		app.codingCaps.sessions = map[string]desktopCodingTaskSession{}
+	}
+	app.codingCaps.sessions[owner] = desktopCodingTaskSession{subject: subject, handle: handle}
+	app.codingCaps.sessionsMu.Unlock()
+	app.codingCaps.mu.Lock()
+	if app.codingCaps.ingress == nil {
+		app.codingCaps.ingress = map[string]desktopCodingIngress{}
+	}
+	app.codingCaps.ingress["skydive-task"] = desktopCodingIngress{ownerID: owner, generation: 1, expiresAt: time.Now().Add(time.Hour)}
+	app.codingCaps.mu.Unlock()
+	t.Cleanup(func() {
+		app.codingCaps.sessionsMu.Lock()
+		delete(app.codingCaps.sessions, owner)
+		app.codingCaps.sessionsMu.Unlock()
+		app.codingCaps.mu.Lock()
+		delete(app.codingCaps.ingress, "skydive-task")
+		app.codingCaps.mu.Unlock()
+	})
+	if err := app.SkydiveArm(owner, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	app.codingCaps.sessionsMu.Lock()
+	_, still := app.codingCaps.sessions[owner]
+	app.codingCaps.sessionsMu.Unlock()
+	if !still {
+		t.Fatal("disarm dropped the coding task")
+	}
+	app.codingCaps.mu.Lock()
+	_, token := app.codingCaps.ingress["skydive-task"]
+	app.codingCaps.mu.Unlock()
+	if !token {
+		t.Fatal("disarm dropped the coding ingress")
+	}
+	_, status, err := loadCodingTaskHandle(service.db, handle.handleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != codingTaskRelationActive {
+		t.Fatalf("status=%s", status)
+	}
+}
+
+func TestSkydiveWakeKeepsTheStepCount(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	sess := computeruse.NewSession(computeruse.DefaultConfig())
+	if err := sess.BeginAction("click", "one"); err != nil {
+		t.Fatal(err)
+	}
+	putComputerUseSessionForTest(skydiveOwner, sess)
+	t.Cleanup(func() { resetComputerUseSessionForOwner(skydiveOwner) })
+	before := sess.Policy().StepCount()
+	skydiveFinishWakeSteps()
+	if !skydiveArmed() {
+		t.Fatal("a wake inside the step budget stopped skydive")
+	}
+	if got := sess.Policy().StepCount(); got != before || got < 1 {
+		t.Fatalf("steps=%d before=%d", got, before)
+	}
+}
+
+func TestSkydiveObserveFlagStaysOnTheGoroutineThatObserved(t *testing.T) {
+	withSkydiveArmHooks(t)
+	in := &countingInput{}
+	globalComputerUse.mu.Lock()
+	prev := globalComputerUse.input
+	globalComputerUse.input = in
+	globalComputerUse.mu.Unlock()
+	t.Cleanup(func() {
+		globalComputerUse.mu.Lock()
+		if globalComputerUse.input == in {
+			globalComputerUse.input = prev
+		}
+		globalComputerUse.mu.Unlock()
+	})
+	skydiveMarkWakeObserved()
+	out := make(chan string, 1)
+	go func() {
+		var msg string
+		skydiveRunTool(func() {
+			sess := cuSession()
+			sess.ApplyPerceptionMode(true)
+			msg = cuHandleClick(map[string]interface{}{"x": 3, "y": 4})
+		})
+		out <- msg
+	}()
+	msg := <-out
+	if in.clicks != 0 || !strings.Contains(msg, "not aligned") {
+		t.Fatalf("clicks=%d out=%s", in.clicks, msg)
 	}
 }

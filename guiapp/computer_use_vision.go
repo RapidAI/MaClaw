@@ -51,7 +51,17 @@ func setPendingComputerUseModelImage(pngB64 string) {
 	if globalComputerUse.pendingModelImage != "" {
 		globalComputerUse.lastModelImage = globalComputerUse.pendingModelImage
 	}
+	skydiveNoteWrittenImagesLocked()
 	globalComputerUse.mu.Unlock()
+}
+
+func skydiveNoteWrittenImagesLocked() {
+	if !skydiveBound() {
+		return
+	}
+	skydiveWrote.pending = globalComputerUse.pendingModelImage
+	skydiveWrote.last = globalComputerUse.lastModelImage
+	skydiveWrote.ok = true
 }
 
 // clearComputerUseModelImages drops both the image about to be attached and
@@ -61,6 +71,7 @@ func clearComputerUseModelImages() {
 	globalComputerUse.mu.Lock()
 	globalComputerUse.pendingModelImage = ""
 	globalComputerUse.lastModelImage = ""
+	skydiveNoteWrittenImagesLocked()
 	globalComputerUse.mu.Unlock()
 }
 
@@ -69,6 +80,7 @@ func takePendingComputerUseModelImage() (string, bool) {
 	defer globalComputerUse.mu.Unlock()
 	img := globalComputerUse.pendingModelImage
 	globalComputerUse.pendingModelImage = ""
+	skydiveNoteWrittenImagesLocked()
 	if img == "" {
 		return "", false
 	}

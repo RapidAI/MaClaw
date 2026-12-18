@@ -14,6 +14,9 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     SkydiveArm: vi.fn().mockResolvedValue(undefined),
     SkydiveDisarm: vi.fn().mockResolvedValue(undefined),
     SkydiveStatus: vi.fn().mockResolvedValue({ armed: false, phase: 'off' }),
+    SkydiveHearPartial: vi.fn().mockResolvedValue(undefined),
+    SkydiveFinishUtterance: vi.fn().mockResolvedValue(undefined),
+    TranscribeAudioBase64: vi.fn().mockResolvedValue(''),
 }));
 
 vi.mock('../../../../wailsjs/runtime', () => ({

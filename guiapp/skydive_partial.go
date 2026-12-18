@@ -1,6 +1,11 @@
 package guiapp
 
-import "strings"
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+)
 
 const skydivePartialMax = 5
 
@@ -22,6 +27,12 @@ func skydiveResetPartials() {
 	skydivePartialState.count = 0
 	skydivePartialState.pending = nil
 	skydivePartialState.inflight = 0
+	skydivePartialFlight.mu.Lock()
+	skydivePartialFlight.gen++
+	skydivePartialFlight.flying = false
+	skydivePartialFlight.done = false
+	skydivePartialFlight.latest = ""
+	skydivePartialFlight.mu.Unlock()
 }
 
 func skydivePartialWhitelist(tool string) bool {
@@ -95,7 +106,135 @@ func skydivePartialEndTranscribe() {
 // five whitelist actions.
 func skydiveRunStaged(call skydiveToolCall) string {
 	if call.Tool == "computer_click" || call.Tool == "computer_focus" {
-		skydiveObserveForWake(strings.TrimSpace(cuForegroundTitle()))
+		observed, _, _, _ := skydiveObserveForWake(strings.TrimSpace(cuForegroundTitle()))
+		if strings.Contains(observed, "not in the foreground") || strings.Contains(observed, "could not bring") {
+			return observed
+		}
+		skydiveMarkWakeObserved()
 	}
 	return skydiveBeatPerform(&skydiveBeat{}, call)
+}
+
+// skydivePartialFlight keeps one model call in flight. A newer partial
+// replaces that call's text. It does not queue a second call.
+var skydivePartialFlight struct {
+	mu     sync.Mutex
+	gen    int
+	flying bool
+	done   bool
+	latest string
+}
+
+func skydivePartialPrompt() string {
+	return "说话还没结束。只允许一个 computer_focus、computer_scroll 或 computer_click。不要 computer_type，不要 computer_key，不要发送、删除或付款。只输出 JSON：{\"tool\":\"computer_click|computer_scroll|computer_focus|none\",\"ref\":\"\",\"x\":0,\"y\":0}。"
+}
+
+func skydivePartialCurrent(gen int) bool {
+	skydivePartialFlight.mu.Lock()
+	defer skydivePartialFlight.mu.Unlock()
+	return !skydivePartialFlight.done && gen == skydivePartialFlight.gen
+}
+
+// SkydiveHearPartial is one in-progress transcript. The newest text replaces
+// a model call that has not returned. The result is one whitelist action.
+func (a *App) SkydiveHearPartial(text string) error {
+	if !skydiveArmed() {
+		return errors.New("skydive is off")
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil
+	}
+	skydivePartialFlight.mu.Lock()
+	skydivePartialFlight.done = false
+	skydivePartialFlight.gen++
+	gen := skydivePartialFlight.gen
+	skydivePartialFlight.latest = text
+	start := !skydivePartialFlight.flying
+	if start {
+		skydivePartialFlight.flying = true
+	}
+	skydivePartialFlight.mu.Unlock()
+	if !start {
+		return nil
+	}
+	a.skydivePartialFly(gen)
+	return nil
+}
+
+func (a *App) skydivePartialFly(gen int) {
+	for {
+		skydivePartialFlight.mu.Lock()
+		if skydivePartialFlight.done {
+			skydivePartialFlight.flying = false
+			skydivePartialFlight.mu.Unlock()
+			return
+		}
+		text := skydivePartialFlight.latest
+		gen = skydivePartialFlight.gen
+		skydivePartialFlight.mu.Unlock()
+		a.skydivePartialOnce(text, gen)
+		skydivePartialFlight.mu.Lock()
+		if skydivePartialFlight.done || gen == skydivePartialFlight.gen {
+			skydivePartialFlight.flying = false
+			skydivePartialFlight.mu.Unlock()
+			return
+		}
+		skydivePartialFlight.mu.Unlock()
+	}
+}
+
+func (a *App) skydivePartialOnce(text string, gen int) {
+	if !skydivePartialCurrent(gen) || strings.TrimSpace(text) == "" {
+		return
+	}
+	observed, image, visionW, visionH := skydiveObserveForWake(strings.TrimSpace(cuForegroundTitle()))
+	if strings.Contains(observed, "not in the foreground") || strings.Contains(observed, "could not bring") {
+		return
+	}
+	skydiveMarkWakeObserved()
+	if !skydivePartialCurrent(gen) {
+		return
+	}
+	call, err := skydiveAskModel(context.Background(), a, skydivePartialPrompt(), observed+"\n"+text, image, visionW, visionH)
+	if err != nil {
+		return
+	}
+	if call.Done || call.Tool == "" || call.Tool == "none" {
+		return
+	}
+	skydivePartialFlight.mu.Lock()
+	if skydivePartialFlight.done || gen != skydivePartialFlight.gen {
+		skydivePartialFlight.mu.Unlock()
+		return
+	}
+	ok, _ := skydiveStagePartial(text, call)
+	if ok && skydivePartialState.pending != nil && skydivePartialState.pending.text == text {
+		skydivePartialState.pending = nil
+	}
+	skydivePartialFlight.mu.Unlock()
+	if !ok {
+		return
+	}
+	skydiveBeatPerform(&skydiveBeat{}, call)
+}
+
+// SkydiveFinishUtterance drops a preparation the final words no longer
+// contain. A preparation that is still in those words is sent once.
+func (a *App) SkydiveFinishUtterance(text string) error {
+	if !skydiveArmed() {
+		return errors.New("skydive is off")
+	}
+	skydivePartialFlight.mu.Lock()
+	skydivePartialFlight.gen++
+	skydivePartialFlight.done = true
+	skydivePartialFlight.latest = ""
+	call, ok := skydiveTakePartial(text)
+	skydivePartialState.count = 0
+	skydivePartialState.lastActed = ""
+	skydivePartialFlight.mu.Unlock()
+	if ok {
+		skydiveRunStaged(call)
+	}
+	return nil
 }

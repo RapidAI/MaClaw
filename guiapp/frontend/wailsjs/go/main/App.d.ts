@@ -361,6 +361,10 @@ export function SkydiveDisarm(): Promise<void>;
 
 export function SkydiveStatus(): Promise<Record<string, any>>;
 
+export function SkydiveHearPartial(text: string): Promise<void>;
+
+export function SkydiveFinishUtterance(text: string): Promise<void>;
+
 export function ComputerUseReset():Promise<void>;
 
 export function ComputerUseResume():Promise<void>;

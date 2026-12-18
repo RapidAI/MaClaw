@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { SkydiveArm, SkydiveDisarm, SkydiveStatus } from '../../../wailsjs/go/main/App';
 import { getActiveSessionKey } from '../ai/useAIAssistant';
+import { startSkydivePartialCapture } from '../ai/skydivePartialClock';
 import { setSkydiveHoldsMicrophone, voiceInputIsListening } from '../ai/useVoiceInput';
 import { SkydiveMark } from './SidebarNavIcons';
 
@@ -31,6 +32,11 @@ export function SkydiveRailButton() {
         }).catch(() => {});
         return () => { stop = true; };
     }, []);
+
+    useEffect(() => {
+        if (phase !== 'on' && phase !== 'acting') return;
+        return startSkydivePartialCapture();
+    }, [phase]);
 
     const pressed = phase === 'on' || phase === 'acting';
     const title = pressed

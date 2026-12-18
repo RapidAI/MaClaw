@@ -730,6 +730,14 @@ export function SkydiveStatus() {
   return window['go']['main']['App']['SkydiveStatus']();
 }
 
+export function SkydiveHearPartial(text) {
+  return window['go']['main']['App']['SkydiveHearPartial'](text);
+}
+
+export function SkydiveFinishUtterance(text) {
+  return window['go']['main']['App']['SkydiveFinishUtterance'](text);
+}
+
 export function ComputerUseReset() {
   return window['go']['main']['App']['ComputerUseReset']();
 }
