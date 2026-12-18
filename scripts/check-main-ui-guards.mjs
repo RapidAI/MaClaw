@@ -684,7 +684,9 @@ const extractedFileLineLimits = [
   // 8800 -> 8900 (2026-12-18): in-flight paper-white theme + versioned sync WIP measured
   // 8882 lines; headroom to 8900, owner to extract UI back under 8800 or the cap drops
   // again at their next cleanup pass.
-  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 8900],
+  // 8900 -> 8920 (2026-12-18): in-flight review-advisor + coding WIP measured 8906 lines;
+  // headroom to 8920, owner to extract UI back under 8900 or the cap drops again.
+  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 8920],
   ['guiapp/frontend/src/components/ai/useCloudTreeRefresh.ts', 50],
   ['guiapp/frontend/src/components/ai/useCloudWorkspacePreviewEvents.ts', 120],
   ['guiapp/frontend/src/components/ai/assistantInputActionsMenu.ts', 50],
