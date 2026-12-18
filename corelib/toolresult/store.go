@@ -510,6 +510,31 @@ func DefaultPreview(s string, limit int) string {
 // inside the result is body text, not a host pointer.
 const HandleFooterMarker = "[tool_result_handle]"
 
+const (
+	// handleFooterHintGeneric is the spill footer for tools whose handle
+	// holds the whole formatted output.
+	handleFooterHintGeneric = "hint: 完整结果已落盘。需要细节时用 read_tool_result(id=...) 读取一页，不要传 limit。若返回 truncated: true，再把 offset 设为结果里 next_offset 那一行的整数继续，不要重复同一个 offset。勿要求模型复述全文。"
+	// handleFooterHintFetch replaces it for a web_fetch spill whose preview
+	// ends with the fetch continuation trailer: the spill holds only the
+	// FIRST fetched window, and "完整结果已落盘" is exactly the promise that
+	// sent the 2026-12-18 explorer paging read_tool_result for a remainder
+	// this handle never held. Content past the window must come from
+	// web_fetch itself.
+	handleFooterHintFetch = "hint: 这是 web_fetch 的落盘结果，只含第一次抓取的窗口（结果页脚标 has_more: true）。细节回读用 read_tool_result(id=...)，不要传 limit；窗口之后的网页内容 read_tool_result 读不到，要用 web_fetch 本身续读：同一个 url 加 offset=<页脚 next_offset 那一行的整数>。勿要求模型复述全文。"
+)
+
+// handleFooterHint picks the footer hint line. A web_fetch preview that
+// ends with the fetch continuation trailer gets the fetch-specific hint;
+// every other spill keeps the generic one.
+func handleFooterHint(preview, toolName string) string {
+	if modelVisibleToolName(toolName) == "web_fetch" {
+		if next, _ := parseFetchTrailer(utf8Suffix(preview, fetchTrailerTailBytes)); next > 0 {
+			return handleFooterHintFetch
+		}
+	}
+	return handleFooterHintGeneric
+}
+
 func appendHandleFooter(preview string, h *Handle) string {
 	if h == nil {
 		return preview
@@ -522,7 +547,8 @@ func appendHandleFooter(preview string, h *Handle) string {
 	fmt.Fprintf(&b, "tool: %s\n", modelVisibleToolName(h.ToolName))
 	fmt.Fprintf(&b, "original_bytes: %d\n", h.OriginalBytes)
 	fmt.Fprintf(&b, "preview_bytes: %d\n", h.PreviewBytes)
-	b.WriteString("hint: 完整结果已落盘。需要细节时用 read_tool_result(id=...) 读取一页，不要传 limit。若返回 truncated: true，再把 offset 设为结果里 next_offset 那一行的整数继续，不要重复同一个 offset。勿要求模型复述全文。\n")
+	b.WriteString(handleFooterHint(preview, h.ToolName))
+	b.WriteString("\n")
 	return b.String()
 }
 
@@ -717,12 +743,19 @@ func handleFooterReserve(toolName string, originalBytes, limit int) int {
 		tool = utf8Prefix(tool, 24)
 	}
 	id := "20060102T150405_" + tool + "_" + strings.Repeat("a", 16)
-	return len(appendHandleFooter("", &Handle{
+	reserve := len(appendHandleFooter("", &Handle{
 		ID:            id,
 		ToolName:      toolName,
 		OriginalBytes: originalBytes,
 		PreviewBytes:  limit,
 	}))
+	// The empty probe always gets the generic hint. When the real preview
+	// carries the fetch trailer, the footer is the fetch variant — reserve
+	// its larger width so the fitted preview plus footer stays inside limit.
+	if modelVisibleToolName(toolName) == "web_fetch" {
+		reserve += len(handleFooterHintFetch) - len(handleFooterHintGeneric)
+	}
+	return reserve
 }
 
 const (
@@ -797,6 +830,20 @@ func compactPreviewToBudget(s string, budget int) string {
 // caller's preview budget. Historically callers applied a second blind byte
 // truncation after Project, which could cut the handle footer itself. Reserve
 // footer space up front instead, then compact only the lossy preview portion.
+// handleFooterLenFor is footerOnly's length with the hint the REAL preview
+// will get. The empty-probe footer always carries the generic hint; a
+// fetch-trailer preview gets the longer fetch hint, and budgeting against
+// the generic width would let the assembled preview+footer exceed limit.
+func handleFooterLenFor(h *Handle, preview string) int {
+	footer := appendHandleFooter("", h)
+	switch handleFooterHint(preview, h.ToolName) {
+	case handleFooterHintFetch:
+		return len(footer) - len(handleFooterHintGeneric) + len(handleFooterHintFetch)
+	default:
+		return len(footer)
+	}
+}
+
 func fitPreviewWithHandleFooter(preview string, h *Handle, limit int) string {
 	if h == nil || limit <= 0 {
 		return preview
@@ -805,8 +852,7 @@ func fitPreviewWithHandleFooter(preview string, h *Handle, limit int) string {
 	// point so the final footer length is accounted for exactly.
 	for i := 0; i < 8; i++ {
 		h.PreviewBytes = len(preview)
-		footerOnly := appendHandleFooter("", h)
-		budget := limit - len(footerOnly)
+		budget := limit - handleFooterLenFor(h, preview)
 		if budget < 0 {
 			budget = 0
 		}

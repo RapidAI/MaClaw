@@ -202,6 +202,11 @@ func (r *RemoteCodingSubAgent) ExecuteReadOnlyChild(ctx context.Context, request
 		status = codingruntime.TaskInterrupted
 	}
 	summary := codingReadOnlyChildHandoffSummary(status, result.Iterations, result.ToolCalls, result.FilesRead, result.Localization, result.hostObservedSymbols)
+	// Same contract as the local adapter: the failure reason is the fact the
+	// workbench chip and the next parent attempt both need.
+	if fact := codingChildErrorFactLine(status, result.Error); fact != "" {
+		summary += "\n" + fact
+	}
 	return codingruntime.ChildTaskResult{TaskID: request.Task.TaskID, AttemptID: request.Attempt.AttemptID, Status: status, Summary: summary, EvidenceDigest: codingRuntimeDigest(summary)}
 }
 

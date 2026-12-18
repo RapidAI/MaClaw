@@ -13,7 +13,7 @@ import { GetCodingSessionChildren } from "../../../wailsjs/go/main/App";
 import { localizeText } from "./aiAssistantI18n";
 import type { CodePreviewTheme } from "./FileTabBar";
 import { MarkdownPreview } from "./CodePreviewMarkdown";
-import { subAgentStatusLabel, TERMINAL_SUBAGENT_STATUSES } from "./CodingSubAgentsChip";
+import { subAgentRowDescription, subAgentStatusLabel, subAgentTerminalTimeLabel, TERMINAL_SUBAGENT_STATUSES } from "./CodingSubAgentsChip";
 import { openSubagentPreviewTab } from "./subagentPreviewNav";
 import { onCodingWorkbenchStepsNudge } from "./codingWorkbenchStepsBus";
 
@@ -185,6 +185,7 @@ export function SubagentCatalogView({ lang, theme: t, projectPath }: { lang?: st
                     const status = String(row.status || "");
                     const title = String(row.work || "").trim() || row.child_task_id;
                     const summary = String(row.summary || "").trim();
+                    const desc = subAgentRowDescription(row);
                     return (
                         <button
                             key={row.child_task_id}
@@ -198,7 +199,7 @@ export function SubagentCatalogView({ lang, theme: t, projectPath }: { lang?: st
                             <span aria-hidden="true" className={statusDotClass(status)} />
                             <span className="csp-row-text">
                                 <span className="csp-row-title">{title}</span>
-                                {summary && <span className="csp-row-desc">{summary.split("\n")[0]}</span>}
+                                {desc && <span className="csp-row-desc">{desc}</span>}
                             </span>
                             <span className="csp-row-time">{subAgentWhenLabel(lang, row, now)}</span>
                         </button>
@@ -256,7 +257,7 @@ export function SubagentOutputView({ lang, theme: t, projectPath, childTaskID }:
                     <span>{localizeText(lang, "for", "已运行", "已運行")} {formatSubElapsed(Math.max(0, (tick || Date.now()) - started))}</span>
                 )}
                 {!active && finished > 0 && started > 0 && (
-                    <span>{localizeText(lang, "done in", "完成", "完成")} {formatSubElapsed(finished - started)}</span>
+                    <span>{subAgentTerminalTimeLabel(lang, status, formatSubElapsed(finished - started))}</span>
                 )}
             </div>
             {counts.length > 0 && (

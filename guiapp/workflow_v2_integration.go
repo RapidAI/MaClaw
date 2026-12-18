@@ -2829,17 +2829,31 @@ func codingRuntimeChildReviewContext(continuation *codingruntime.ParentContinuat
 // to 1000 runes); the ledger fact line stays a single short line.
 const codingChildErrorFactMaxRunes = 240
 
+// codingChildCancelErrorMarkers are the bare cancellation causes the loop
+// reports for an interrupted turn. They carry no information beyond the
+// status word the summary already leads with — a durable "error=cancelled"
+// line would render as a red reason under an 「已取消」 row.
+var codingChildCancelErrorMarkers = map[string]struct{}{
+	"cancelled":        {},
+	"canceled":         {},
+	"context canceled": {},
+}
+
 // codingChildErrorFactLine renders a non-completed child's failure reason as
 // one `error=` fact line for the durable child summary. A completed child
-// carries no error line, and an empty cause stays absent rather than writing
-// "error=" with nothing behind it. The cap is exact — no truncation suffix —
-// because the fact schema is one single line of bounded length, and
-// truncateRunesForSubAgent's "…（已截断）" tail would break both.
+// carries no error line, a bare cancellation cause stays absent, and an
+// empty cause stays absent rather than writing "error=" with nothing behind
+// it. The cap is exact — no truncation suffix — because the fact schema is
+// one single line of bounded length, and truncateRunesForSubAgent's
+// "…（已截断）" tail would break both.
 func codingChildErrorFactLine(status codingruntime.TaskStatus, errText string) string {
 	if status == codingruntime.TaskCompleted {
 		return ""
 	}
 	flat := strings.Join(strings.Fields(strings.TrimSpace(errText)), " ")
+	if _, bare := codingChildCancelErrorMarkers[strings.ToLower(flat)]; bare {
+		return ""
+	}
 	if runes := []rune(flat); len(runes) > codingChildErrorFactMaxRunes {
 		flat = string(runes[:codingChildErrorFactMaxRunes])
 	}

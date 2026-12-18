@@ -133,6 +133,39 @@ export function subAgentErrorReason(row: Pick<SubAgentRow, "status" | "summary">
     return "";
 }
 
+/** Line prefixes of the ledger's host fact schema (codingHandoffFactLine).
+ * They are machine facts, not prose — never usable as a display description. */
+const SUBAGENT_FACT_LINE_PREFIXES = [
+    "read-only child status=",
+    "iterations=",
+    "files_read_count=",
+    "files_read=",
+    "root_cause_file=",
+    "root_cause_symbol=",
+    "confidence=",
+    "research_decision=",
+    "reason=",
+    "error=",
+];
+
+/**
+ * One-line description for a catalog row: the failure reason for a dead
+ * child, else the first line that is not ledger schema. Without this the
+ * row description was the summary's first line — the English status fact
+ * "read-only child status=failed" — which read as debug output.
+ */
+export function subAgentRowDescription(row: Pick<SubAgentRow, "status" | "summary">): string {
+    const reason = subAgentErrorReason(row);
+    if (reason) return reason;
+    for (const line of String(row.summary || "").split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (SUBAGENT_FACT_LINE_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) continue;
+        return trimmed;
+    }
+    return "";
+}
+
 /** A row can expand only when the backend trail carried any detail for it. */
 function subAgentRowHasDetail(row: SubAgentRow): boolean {
     return !!(row.steps?.length || row.files_read?.length || row.files_modified?.length || row.files_created?.length ||

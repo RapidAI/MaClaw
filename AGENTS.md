@@ -10418,3 +10418,77 @@ bot 卡片上的「电脑使用」（远程桌面累计开启）和「bot 使用
   今日中文——`corelib/desktopbot/lang_test.go` + `chat_reply_lang_test.go`、
   `hub/internal/botmgmt/desktop_lang_test.go`、
   `MaClawSrv/desktop_host_lang_test.go`。
+
+## 子代理失败原因要能被看见（corelib/toolresult + guiapp，2026-12-18）
+
+诊断包 2026-12-18 的结论：移植任务的 explorer 子代理死在
+`max iterations reached`（40 轮耗尽），账本里却只剩一个状态词——UI 说得出
+「失败了」，说不出「为什么」。
+
+- **死因链**：explorer 的任务书要求用 web_search/web_fetch 核对第三方事实；
+  web_fetch 每次只返回 ~16KB 窗口，页脚 `has_more: true` + `next_offset`。
+  模型却用 read_tool_result 翻页追窗口后的内容——溢出落盘页只保存第一次
+  抓取的窗口，offset 翻到头只有空页（query 0 命中返回 0 字节），hint 只说
+  「不要重复」。模型换着 offset 试、再整页重抓同一个 url，把 40 轮全部烧光。
+- **handle 页脚也要认拖尾**（corelib/toolresult/store.go
+  appendHandleFooter）：页脚那句「完整结果已落盘」对 web_fetch 溢出页是假的
+  ——落盘的只是第一个抓取窗口，这句承诺正是事故模型去翻 read_tool_result
+  的第一推手。web_fetch 的 preview 尾部带拖尾时，页脚换成 fetch 专属指引
+  （细节回读本工具；窗口之后用 web_fetch 同 url+offset）。其他工具页脚照旧。
+  hint 选择收敛在 `handleFooterHint`；**拟合预算必须按真实 hint 的宽度算**
+  ——`fitPreviewWithHandleFooter` 的空探针只会拿到通用宽度，fetch 变体更长
+  ~180 字节，预算照通用算会让最终 preview+页脚超出 limit（现在走
+  `handleFooterLenFor`，`handleFooterReserve` 对 web_fetch 也预留较大值）。
+  pin：`TestProjectFetchSpillPreviewPlusFooterStaysInLimit`。
+- **read_tool_result 的续读拖尾契约**（corelib/toolresult/read.go +
+  search.go）：spill 尾部 4KB 扫出 web_fetch 续读拖尾（`完整性信号` /
+  `Continuation` 标记行 + `has_more: true` + `next_offset`，legacy 版还有
+  `url=`），解析为 `FetchNextOffset`/`FetchURL`，read 与 search 两条路径都
+  透出。spill 自身 `truncated: true` 时照旧翻 spill；耗尽（truncated false，
+  含 0 命中 query）时 hint 指向 `web_fetch 同一个 url + offset=<拖尾值>`。
+  `has_more` 是门：抓全了的页脚不指路。三份工具描述（corelib/agent
+  tool_register_core、corelib/tool enrichment、guiapp
+  tool_registry_builtin）同步写明这条界线。测试：
+  `corelib/toolresult/fetch_trailer_test.go`。
+- **失败原因是 host 事实**：`codingChildErrorFactLine`（workflow_v2_integration.go）
+  把非完成子代理的 `result.Error` 写成单行 `error=` 事实行进账本 summary。
+  本地与远端两个执行器都要接（`CodingSubAgent.ExecuteReadOnlyChild` 和
+  `RemoteCodingSubAgent.ExecuteReadOnlyChild`——后者同款缺口是 2026-12-18
+  review 轮补上的）。值要压平成单行、精确 240 rune 截断——不要用
+  `truncateRunesForSubAgent`，它的 `…（已截断）` 尾巴会同时破坏单行 schema
+  和上限。fact 解析器（`codingHandoffFactLine`/`codingHandoffFactKind`）
+  认 `error=`，新一轮父尝试的 review 摘要也保留原因。完成态不写行，空因
+  不写行。测试：`TestCodingChildErrorFactLineKeepsOneBoundedCause`、
+  `TestCodingRuntimeChildReviewKeepsTheErrorCause`。
+- **explorer 轮次预算**：`codingSpawnRoleMaxIterations` explorer 40→64。
+  只读探索带 web 核对，真实研究任务在 40 轮不够；64 吸收一次抓取翻页的
+  绕路。reviewer 维持 50。不要给嵌套子代理开 `ExtendIterationBudget`
+  波次——「nested workers keep their small budget」是有意的设计。
+- **子代理 chip 的失败呈现**（CodingSubAgentsChip.tsx）：
+  - 终态行的时间标签用 `subAgentTerminalTimeLabel`：失败/取消/中断显示
+    「失败 · 4:00」，completed 才是「完成 4:00」——旧行对失败行也写
+    「完成 4:32」，是把没发生的事说给用户听。
+  - `subAgentErrorReason` 从账本 summary 里取 `error=` 行，渲染在失败行
+    正下方（`.capc-sub-error`，红、省略号、title 全文）：红点说「死了」，
+    这行说「为什么」。活跃行与 completed 行不出这行。
+  - 有失败时计数徽章吃 `capc-sub-count-bad`（danger 色），toggle title
+    报「N 个失败」；有活跃子代理时 chip 带脉冲点（`.capc-subs-live`，
+    goal-bar 同一动画）。
+  - chip 的 chevron 开态跟 files chip 同一习语，但**必须限定在 toggle 上**：
+    `.capc-subs.capc-open .capc-subs-toggle .capc-chevron { rotate(180deg) }`。
+    裸后代选择器会把 popover 里的行展开 chevron（90° aria 态）和目录页脚
+    chevron（`transform: none`）一起翻转——files/hover 两个 chip 能用裸选择器
+    只是因为它们的 popover 里没有 chevron。
+  - standalone 挂载（清单条不在场时）的 toggle 有胶囊 chrome
+    （`.capc-subs-standalone .capc-subs-toggle`）——居中悬在作曲器上方的
+    一行裸文本读起来像散落的标签，不像控件；hover 洗色要单独再写一条，
+    因为胶囊背景在同一 cascade 位置更靠后会压住旧的 hover 规则。
+  - **预览区两个视图同一套契约**（CodingSubAgentPreviewViews.tsx）：
+    目录行描述用 `subAgentRowDescription`——失败行显示 error 原因、否则取
+    第一条非 fact-schema 行；直接 `summary.split("
+")[0]` 会把账本首行
+    （英文状态事实 `read-only child status=failed`）当描述亮给用户。
+    OutputView 头部时间用 `subAgentTerminalTimeLabel`（失败行不再写
+    「完成 4:00」）。测试：`CodingSubAgentPreviewViews.test.tsx`。
+  - 测试：`CodingSubAgentsChip.test.tsx`（失败行措辞、error 行、坏徽章、
+    活跃脉冲、胶囊 CSS 双层 pin）。

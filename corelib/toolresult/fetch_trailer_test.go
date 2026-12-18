@@ -125,3 +125,67 @@ func tailLines(s string, n int) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// The handle footer is the FIRST instruction a model sees on a spill. For a
+// web_fetch spill the generic "完整结果已落盘" is false — the spill holds only
+// the first fetched window — and that promise is what sent the 2026-12-18
+// explorer into read_tool_result paging. A fetch-trailer preview must get
+// the fetch-specific footer; other tools keep the generic one.
+func TestAppendHandleFooterNamesTheFetchContinuation(t *testing.T) {
+	fetchPreview := "URL: https://example.com/big\n\n" + strings.Repeat("x", 300) +
+		"\n\n--- 完整性信号 ---\nhas_more: true\nnext_offset: 16384\n继续读取时请传入 offset=16384\nurl=https://example.com/big"
+	h := &Handle{ID: "fetch", ToolName: "web_fetch"}
+	got := appendHandleFooter(fetchPreview, h)
+	if strings.Contains(got, "完整结果已落盘") {
+		t.Fatalf("a fetch spill footer must not promise the full page: %s", got)
+	}
+	if !strings.Contains(got, "web_fetch 本身续读") || !strings.Contains(got, "offset=<页脚 next_offset 那一行的整数>") {
+		t.Fatalf("fetch footer must redirect to web_fetch offset: %s", got)
+	}
+
+	// Without the trailer (a fully fetched page, or a different window shape)
+	// the generic footer stands.
+	full := appendHandleFooter("URL: https://example.com/small\nbody", h)
+	if !strings.Contains(full, "完整结果已落盘") || strings.Contains(full, "web_fetch 本身续读") {
+		t.Fatalf("a trailer-free fetch spill keeps the generic footer: %s", full)
+	}
+
+	// Other tools never see the fetch variant.
+	bash := appendHandleFooter("log line\n--- 完整性信号 ---\nhas_more: true\nnext_offset: 9", &Handle{ID: "sh", ToolName: "bash"})
+	if !strings.Contains(bash, "完整结果已落盘") {
+		t.Fatalf("non-fetch tools keep the generic footer: %s", bash)
+	}
+}
+
+// The fitted preview plus the fetch footer must stay inside the projection
+// limit: budgeting the fit loop against the generic footer's width let the
+// longer fetch hint push the assembled preview past the budget.
+func TestProjectFetchSpillPreviewPlusFooterStaysInLimit(t *testing.T) {
+	dir := t.TempDir()
+	limit := 6000
+	window := strings.Repeat("x", 9000)
+	content := "URL: https://example.com/big\n\n" + window +
+		"\n\n--- 完整性信号 ---\nhas_more: true\nnext_offset: 8192\n继续读取时请传入 offset=8192\nurl=https://example.com/big"
+	proj, err := Project(ProjectOptions{
+		ToolName:   "web_fetch",
+		SessionKey: "u",
+		Content:    content,
+		Root:       dir,
+		Limit:      limit,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proj.Spilled || proj.Handle == nil {
+		t.Fatalf("expected spill: %+v", proj)
+	}
+	if len(proj.Preview) > limit {
+		t.Fatalf("assembled preview is %d bytes, over the %d limit", len(proj.Preview), limit)
+	}
+	if !strings.Contains(proj.Preview, "web_fetch 本身续读") {
+		t.Fatalf("fetch footer hint missing from the fitted preview: %s", tailLines(proj.Preview, 3))
+	}
+	if !strings.Contains(proj.Preview, HandleFooterMarker) {
+		t.Fatalf("handle footer missing: %s", tailLines(proj.Preview, 3))
+	}
+}

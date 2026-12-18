@@ -3912,8 +3912,13 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
 .capc-subs-catalog .capc-chevron { transform: none; }
 .capc-subs-catalog[aria-expanded="true"] .capc-chevron { transform: rotate(90deg); }
 /* The chip's chevron follows the files-chip idiom: it flips while the
-   popover is open so the affordance tracks the revealed state. */
-.capc-subs.capc-open .capc-chevron { transform: rotate(180deg); }
+   popover is open so the affordance tracks the revealed state. Scoped to
+   the toggle on purpose — the open popover also contains the row expand
+   chevrons (90° aria state) and the catalog footer chevron (transform:
+   none), and a bare descendant selector flips all of them. (.capc-hover /
+   .capc-files can use the bare selector only because their popovers hold
+   no chevrons.) */
+.capc-subs.capc-open .capc-subs-toggle .capc-chevron { transform: rotate(180deg); }
 /* A failed child is visible before the popover opens: the count badge picks
    up the danger color (and the hover title names the failure count). */
 .capc-sub-count.capc-sub-count-bad { color: var(--theme-danger, #c43838); }
@@ -3990,9 +3995,11 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
 .capc-subs-standalone .capc-subs-popover { right: auto; left: 50%; transform: translateX(-50%); width: min(360px, calc(100vw - 24px)); }
 /* Standalone chrome: above the composer the chip is the strip's only
    element, so loose text read as a stray label, not a control. The quiet
-   pill (same recipe family as .capc-sub-stop) gives it a boundary; the
-   hover wash keeps its own rule because the standalone background is later
-   in the cascade and would otherwise pin the base wash. */
+   pill (same recipe family as .capc-sub-stop) gives it a boundary. The
+   hover wash needs its own rule: the base `.capc-subs:hover .capc-subs-toggle`
+   beats this block's resting background on specificity ((0,3,0) vs (0,2,0)),
+   and a pill should deepen slightly (7%) rather than fall back to the bar
+   mount's 5% wash. */
 .capc-subs-standalone .capc-subs-toggle { border: 1px solid color-mix(in srgb, var(--theme-border, #d8dee8) 70%, transparent); background: color-mix(in srgb, var(--theme-surface-muted, #f2f5f9) 55%, transparent); padding: 3px 10px; border-radius: 999px; }
 .capc-subs-standalone:hover .capc-subs-toggle,
 .capc-subs-standalone .capc-subs-toggle:focus-visible { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }

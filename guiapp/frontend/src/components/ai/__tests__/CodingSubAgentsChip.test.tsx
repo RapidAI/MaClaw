@@ -331,7 +331,11 @@ describe("CodingSubAgentsChip", () => {
         expect(partial).toContain(".capc-sub-count.capc-sub-count-bad");
         expect(partial).toContain(".capc-subs-live");
         expect(partial).toContain(".capc-sub-error");
-        expect(partial).toContain(".capc-subs.capc-open .capc-chevron { transform: rotate(180deg); }");
+        // The open-state flip is scoped to the toggle: a bare descendant
+        // selector also reaches the row expand chevrons (90° aria state) and
+        // the catalog footer chevron (transform: none) inside the popover.
+        expect(partial).toContain(".capc-subs.capc-open .capc-subs-toggle .capc-chevron { transform: rotate(180deg); }");
+        expect(partial).not.toContain(".capc-subs.capc-open .capc-chevron {");
         const assembledCss = readFileSync(resolve(process.cwd(), "src/App.css"), "utf8");
         expect(assembledCss).toContain(".capc-subs-standalone .capc-subs-toggle");
         expect(assembledCss).toContain(".capc-sub-count.capc-sub-count-bad");

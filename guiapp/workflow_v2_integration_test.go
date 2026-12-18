@@ -850,3 +850,17 @@ func TestCodingRuntimeChildReviewKeepsTheErrorCause(t *testing.T) {
 		t.Fatalf("review accepted an oversized error line: %q", got)
 	}
 }
+
+// A bare cancellation cause says nothing the status word does not already
+// say — "error=cancelled" under an 已取消 row is noise, not a reason.
+func TestCodingChildErrorFactLineDropsBareCancelCauses(t *testing.T) {
+	for _, bare := range []string{"cancelled", "canceled", "context canceled", "CANCELLED"} {
+		if got := codingChildErrorFactLine(codingruntime.TaskInterrupted, bare); got != "" {
+			t.Fatalf("bare cancel cause %q must not become an error line: %q", bare, got)
+		}
+	}
+	// A cause that says more than the status word still rides the line.
+	if got := codingChildErrorFactLine(codingruntime.TaskInterrupted, "cancelled: ssh channel closed"); got != "error=cancelled: ssh channel closed" {
+		t.Fatalf("a compound cause must stay: %q", got)
+	}
+}

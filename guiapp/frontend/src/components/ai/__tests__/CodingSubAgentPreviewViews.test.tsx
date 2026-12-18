@@ -65,6 +65,40 @@ describe("SubagentCatalogView", () => {
         expect(container.querySelector("[data-testid='subagent-catalog-view']")).toBeNull();
         expect(getChildren).not.toHaveBeenCalled();
     });
+
+    // The ledger summary is a fact-line list whose first line is the English
+    // status fact ("read-only child status=failed") — that line as the row
+    // description read as debug output. A dead child shows its error= reason;
+    // an all-schema summary shows no description at all.
+    it("shows the failure reason as the row description, not the ledger status line", async () => {
+        getChildren.mockResolvedValue([
+            {
+                child_task_id: "dead-1",
+                work: "探索 rune-justify",
+                status: "failed",
+                started_at: iso(5 * 60_000),
+                finished_at: iso(60_000),
+                summary: "read-only child status=failed\niterations=40 tool_calls=82\nerror=max iterations reached",
+            },
+            {
+                child_task_id: "note-1",
+                work: "远端审阅",
+                status: "failed",
+                started_at: iso(9 * 60_000),
+                finished_at: iso(8 * 60_000),
+                summary: "service read-only child failed",
+            },
+        ]);
+        render(<SubagentCatalogView lang="zh" theme={theme} projectPath="D:/repo" />);
+
+        const dead = await screen.findByTestId("subagent-catalog-row-dead-1");
+        expect(dead.textContent).toContain("max iterations reached");
+        expect(dead.textContent).not.toContain("read-only child status=failed");
+        // A summary with no error= line falls back to its first non-schema
+        // line — the service's own prose.
+        const note = screen.getByTestId("subagent-catalog-row-note-1");
+        expect(note.textContent).toContain("service read-only child failed");
+    });
 });
 
 describe("SubagentOutputView", () => {
@@ -109,6 +143,25 @@ describe("SubagentOutputView", () => {
 
         const view = await screen.findByTestId("subagent-output-view");
         await waitFor(() => expect(view.textContent).toContain("持久结果"));
+    });
+
+    // Same contract as the chip rows: a failed child must not claim 完成.
+    it("shows 失败 · elapsed for a failed child's head, not 完成", async () => {
+        getChildren.mockResolvedValue([
+            {
+                child_task_id: "child-f",
+                work: "探索 rune-justify",
+                status: "failed",
+                started_at: iso(5 * 60_000),
+                finished_at: iso(60_000),
+                summary: "read-only child status=failed\nerror=max iterations reached",
+            },
+        ]);
+        render(<SubagentOutputView lang="zh" theme={theme} projectPath="D:/repo" childTaskID="child-f" />);
+
+        const view = await screen.findByTestId("subagent-output-view");
+        await waitFor(() => expect(view.textContent).toContain("失败 · 4:00"));
+        expect(view.textContent).not.toContain("完成 4:00");
     });
 });
 
