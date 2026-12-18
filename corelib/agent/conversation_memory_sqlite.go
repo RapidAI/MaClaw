@@ -610,44 +610,75 @@ func (s *conversationSQLiteStore) latestEntryID(userID string) (string, error) {
 	return tipID, err
 }
 
+// conversationBranchFromTipSQL walks parent links from the tip using UNION
+// (not UNION ALL) so a malformed cycle terminates when the same
+// (node_id, parent_id) pair repeats. Unlike a path-prefix guard this keeps
+// only two ids per recursive row instead of copying a growing path string,
+// avoiding O(depth²) transient memory on long transcripts.
 const conversationBranchFromTipSQL = `
-WITH RECURSIVE branch AS (
-    SELECT node_id, parent_id, 0 AS depth,
-        char(31) || node_id || char(31) AS path
+WITH RECURSIVE branch(node_id, parent_id) AS (
+    SELECT node_id, parent_id
     FROM conversation_entries INDEXED BY conversation_entries_walk
     WHERE session_id=? AND node_id=?
-    UNION ALL
-    SELECT e.node_id, e.parent_id, branch.depth+1,
-        branch.path || e.node_id || char(31)
+    UNION
+    SELECT e.node_id, e.parent_id
     FROM conversation_entries e INDEXED BY conversation_entries_walk
     JOIN branch ON e.session_id=? AND e.node_id=branch.parent_id
-    WHERE branch.parent_id<>'' AND branch.depth < 100000
-      AND instr(branch.path, char(31) || e.node_id || char(31))=0
+    WHERE branch.parent_id<>''
 )
-SELECT e.entry_json
+SELECT branch.node_id, branch.parent_id, e.entry_json
 FROM branch
-JOIN conversation_entries e ON e.session_id=? AND e.node_id=branch.node_id
-ORDER BY branch.depth DESC`
+JOIN conversation_entries e ON e.session_id=? AND e.node_id=branch.node_id`
 
 func (s *conversationSQLiteStore) loadBranchFromTip(userID, tipID string) ([]ConversationEntry, error) {
+	if strings.TrimSpace(tipID) == "" {
+		return nil, nil
+	}
 	rows, err := s.db.Query(conversationBranchFromTipSQL, userID, tipID, userID, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var entries []ConversationEntry
+	type branchRow struct {
+		parentID string
+		entry    ConversationEntry
+	}
+	rowsList := make([]branchRow, 0)
+	indexByID := make(map[string]int)
 	for rows.Next() {
-		var payload string
-		if err := rows.Scan(&payload); err != nil {
+		var nodeID, parentID, payload string
+		if err := rows.Scan(&nodeID, &parentID, &payload); err != nil {
 			return nil, err
 		}
 		var entry ConversationEntry
 		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
 			return nil, err
 		}
-		entries = append(entries, entry)
+		indexByID[nodeID] = len(rowsList)
+		rowsList = append(rowsList, branchRow{parentID: parentID, entry: entry})
 	}
-	return entries, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	path := make([]ConversationEntry, 0, len(rowsList))
+	visited := make(map[string]bool, len(indexByID))
+	for current := tipID; current != ""; {
+		if visited[current] {
+			break
+		}
+		visited[current] = true
+		index, ok := indexByID[current]
+		if !ok {
+			break
+		}
+		row := rowsList[index]
+		path = append(path, row.entry)
+		current = row.parentID
+	}
+	for left, right := 0, len(path)-1; left < right; left, right = left+1, right-1 {
+		path[left], path[right] = path[right], path[left]
+	}
+	return path, nil
 }
 
 // noteSessionEntriesLoad counts a transcript read. Tests set it. Production
@@ -1041,9 +1072,12 @@ func conversationEntriesEqual(a, b ConversationEntry) bool {
 }
 
 func planSQLiteEntries(entries, baseline []ConversationEntry) (sqliteEntryPlan, error) {
-	baselineByID := make(map[string]ConversationEntry, len(baseline))
-	for _, entry := range baseline {
-		baselineByID[entry.ID] = entry
+	// Index baseline by position instead of copying full entry structs into
+	// the map; the slice already owns them and large flushes avoid another
+	// O(N) copy of every ConversationEntry header.
+	baselineIndex := make(map[string]int, len(baseline))
+	for i, entry := range baseline {
+		baselineIndex[entry.ID] = i
 	}
 	var plan sqliteEntryPlan
 	currentIDs := make(map[string]struct{}, len(entries))
@@ -1052,7 +1086,7 @@ func planSQLiteEntries(entries, baseline []ConversationEntry) (sqliteEntryPlan, 
 			return sqliteEntryPlan{}, fmt.Errorf("conversation entry is missing a node ID")
 		}
 		currentIDs[entry.ID] = struct{}{}
-		if old, ok := baselineByID[entry.ID]; ok && conversationEntriesEqual(old, entry) {
+		if index, ok := baselineIndex[entry.ID]; ok && conversationEntriesEqual(baseline[index], entry) {
 			continue
 		}
 		payload, err := json.Marshal(entry)
@@ -1071,7 +1105,7 @@ func planSQLiteEntries(entries, baseline []ConversationEntry) (sqliteEntryPlan, 
 			tsNS:        entry.Timestamp * int64(time.Millisecond),
 		})
 	}
-	for id := range baselineByID {
+	for id := range baselineIndex {
 		if _, ok := currentIDs[id]; ok {
 			continue
 		}

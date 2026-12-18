@@ -381,6 +381,79 @@ func loadAIAssistantUIHotTimelinePositions(db *sql.DB) (map[int]bool, error) {
 	return positions, nil
 }
 
+// loadAIAssistantUIHotTimelinesAtPositions reads only the codingTimeline
+// fields for the selected hot rows. Restoring a dropped timeline no longer
+// decodes the row's content and reasoning fields just to read one value.
+func loadAIAssistantUIHotTimelinesAtPositions(db aiAssistantUIQueryer, positions []int) (map[int]interface{}, error) {
+	out := map[int]interface{}{}
+	if len(positions) == 0 {
+		return out, nil
+	}
+	prefix := sqliteMapFieldPath("", "codingTimeline")
+	seen := map[int]struct{}{}
+	unique := make([]int, 0, len(positions))
+	for _, position := range positions {
+		if _, ok := seen[position]; ok {
+			continue
+		}
+		seen[position] = struct{}{}
+		unique = append(unique, position)
+	}
+	const chunkSize = 300
+	for start := 0; start < len(unique); start += chunkSize {
+		end := start + chunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, len(chunk)+3)
+		args = append(args, aiAssistantUIHotLocation)
+		for _, position := range chunk {
+			args = append(args, position)
+		}
+		args = append(args, prefix, prefix+"0")
+		rows, err := db.Query(`SELECT message_position, field_path, value_type, value_text, value_number, value_bool
+			FROM ai_assistant_ui_message_fields
+			WHERE location=? AND message_position IN (`+placeholders+`)
+			  AND field_path >= ? AND field_path < ?`, args...)
+		if err != nil {
+			return nil, err
+		}
+		fieldsByPosition := make(map[int][]sqliteValueField)
+		for rows.Next() {
+			var position int
+			var field sqliteValueField
+			var text sql.NullString
+			var number sql.NullFloat64
+			var boolean sql.NullBool
+			if err := rows.Scan(&position, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			field.Text = text.String
+			field.Number = number.Float64
+			field.Bool = boolean.Valid && boolean.Bool
+			fieldsByPosition[position] = append(fieldsByPosition[position], field)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+		for position, fields := range fieldsByPosition {
+			values, err := unflattenSQLiteValueFields(fields)
+			if err != nil {
+				return nil, err
+			}
+			if timeline := codingTimelineValue(values); timeline != nil {
+				out[position] = timeline
+			}
+		}
+	}
+	return out, nil
+}
+
 // mergeDiskHotMessagesForWindowLocked mirrors mergeConversationSnapshots for
 // the stored hot tail + incoming snapshot. It indexes ids first and decodes
 // only the stored rows that survive (rows omitted by the caller) plus rows
@@ -431,7 +504,7 @@ func (a *App) mergeDiskHotMessagesForWindowLocked(db *sql.DB, newer []map[string
 		}
 	}
 	if len(overlapLoad) > 0 {
-		overlapPayloads, err := loadAIAssistantUIMessageRowsAtPositions(db, aiAssistantUIHotLocation, overlapLoad)
+		timelines, err := loadAIAssistantUIHotTimelinesAtPositions(db, overlapLoad)
 		if err != nil {
 			return nil, false, err
 		}
@@ -440,11 +513,7 @@ func (a *App) mergeDiskHotMessagesForWindowLocked(db *sql.DB, newer []map[string
 			if !overridden || codingTimelineValue(newer[index]) != nil {
 				continue
 			}
-			archived := overlapPayloads[entry.Position]
-			if archived == nil {
-				continue
-			}
-			if timeline := codingTimelineValue(archived); timeline != nil {
+			if timeline := timelines[entry.Position]; timeline != nil {
 				if next, ok := messageWithCodingTimeline(newer[index], timeline).(map[string]interface{}); ok {
 					newer[index] = next
 				}
