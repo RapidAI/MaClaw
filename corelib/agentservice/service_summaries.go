@@ -236,6 +236,10 @@ func (s *Service) GetInstanceSummary(ctx context.Context, p Principal, instanceI
 		return nil, err
 	}
 	summary.Runs = len(runs)
+	// Total busy wall time: finished runs carry their duration; a still-running
+	// turn has none yet, so it is charged the elapsed time — a long turn shows
+	// up while it executes instead of only after it lands.
+	now := time.Now()
 	for _, run := range runs {
 		summary.RunsByStatus[run.Status]++
 		if run.WaitingForUser {
@@ -244,6 +248,11 @@ func (s *Service) GetInstanceSummary(ctx context.Context, p Principal, instanceI
 		summary.LastActivityAt = laterTime(summary.LastActivityAt, run.StartedAt)
 		if run.CompletedAt != nil {
 			summary.LastActivityAt = laterTime(summary.LastActivityAt, *run.CompletedAt)
+		}
+		if run.DurationMs > 0 {
+			summary.TotalDurationMs += run.DurationMs
+		} else if run.Status == RunStatusRunning && now.After(run.StartedAt) {
+			summary.TotalDurationMs += now.Sub(run.StartedAt).Milliseconds()
 		}
 	}
 	return &summary, nil

@@ -99,7 +99,7 @@ func (s *Service) botDisplay(ctx context.Context, spec Spec) (string, bool, erro
 			running = true // an older supervisor that omits the flag is left as it was
 		}
 	}
-	s.noteComputerScreen(spec, status.Display)
+	s.noteComputerScreenRunning(spec, status.Display, running)
 	return status.Display, running, nil
 }
 

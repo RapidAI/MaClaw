@@ -138,6 +138,12 @@ type Bot struct {
 	// DesktopOver is set only on the admin list when this owner's desktop
 	// bots already exceed the matching grant. It is not stored.
 	DesktopOver bool `json:"desktop_over,omitempty"`
+	// DesktopActiveSeconds is the bot's cumulative desktop-open time
+	// (电脑使用时长) and BotActiveSeconds the agent's busy time (bot 使用时长,
+	// summed run durations). Admin-list marks filled at view time from
+	// desktopd and MaClawSrv; they are never stored.
+	DesktopActiveSeconds int64 `json:"desktop_active_seconds,omitempty"`
+	BotActiveSeconds     int64 `json:"bot_active_seconds,omitempty"`
 	// NodeID is the Bot node whose srv owns this bot. Empty keeps the
 	// tenant's public MaClawSrv connection.
 	NodeID string `json:"node_id,omitempty"`
@@ -315,6 +321,14 @@ type Service struct {
 	convJournal *convHub
 	Directory   Directory
 	Desktop     DesktopControl
+	// usageMu guards usageCache, the process TTL cache behind the admin-list
+	// usage marks (MarkBotUsage). It is intentionally not persisted: a Hub
+	// restart re-fetches on the next view.
+	usageMu    sync.Mutex
+	usageCache map[string]botUsageSnapshot
+	// srvSummarySecondsFn overrides the MaClawSrv instance-summary fetch in
+	// tests; nil uses the real owner-token call.
+	srvSummarySecondsFn func(ctx context.Context, tenantID, userID, instanceID, nodeID string) (int64, error)
 	// NodeTransport carries a handoff whose noVNC origin is a Bot node's
 	// virtual host (desktopd.<id>.node.invalid). Nil leaves those pages
 	// unavailable; every other origin keeps the default transport.
@@ -1128,9 +1142,13 @@ func (s *Service) save(ctx context.Context, tenantID string, rec record) error {
 	if rec.Grants == nil {
 		rec.Grants = []Grant{}
 	}
-	// desktop_over is an admin-list mark. Drop it before the record is stored.
+	// desktop_over is an admin-list mark. Drop it before the record is
+	// stored; the usage marks (电脑使用 / bot 使用时长) are the same kind of
+	// view-only field.
 	for i := range rec.Bots {
 		rec.Bots[i].DesktopOver = false
+		rec.Bots[i].DesktopActiveSeconds = 0
+		rec.Bots[i].BotActiveSeconds = 0
 	}
 	raw, err := json.Marshal(rec)
 	if err != nil {

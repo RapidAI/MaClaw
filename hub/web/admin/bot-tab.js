@@ -98,6 +98,12 @@
       forceDeleteInstanceLeft: 'MBot \u5df2\u4ece Hub \u5220\u9664\u3002\u8fdc\u7aef\u5b9e\u4f8b\u6ca1\u80fd\u5220\u6389\uff0c\u8bf7\u5230 MaClawSrv \u6838\u5bf9\u662f\u5426\u8fd8\u5728\u3002',
       copyTip: '\u590d\u5236\u5b9e\u4f8b ID',
       copyDone: '\u5b9e\u4f8b ID \u5df2\u590d\u5236',
+      usageDesktop: '\u7535\u8111\u4f7f\u7528',
+      usageBot: 'bot \u4f7f\u7528',
+      usageLessMinute: '\u4e0d\u8db3 1 \u5206\u949f',
+      usageMinutes: '{n} \u5206\u949f',
+      usageHours: '{n} \u5c0f\u65f6',
+      usageDays: '{n} \u5929',
       runLocation: '\u8fd0\u884c\u4f4d\u7f6e',
       srvPublic: '\u79df\u6237\u516c\u7f51 srv',
       srvNodeTag: '\u8282\u70b9 srv',
@@ -277,6 +283,12 @@
       forceDeleteInstanceLeft: 'The MBot was removed from Hub. The remote instance could not be deleted. Check MaClawSrv to see whether it is still there.',
       copyTip: 'Copy instance ID',
       copyDone: 'Instance ID copied',
+      usageDesktop: 'Desktop use',
+      usageBot: 'Bot use',
+      usageLessMinute: '<1 min',
+      usageMinutes: '{n} min',
+      usageHours: '{n} h',
+      usageDays: '{n} d',
       runLocation: 'Run location',
       srvPublic: 'Tenant public srv',
       srvNodeTag: 'Node srv',
@@ -1979,6 +1991,19 @@
     return 'bot-card-avatar-t' + (hash % 4);
   }
 
+  /* A cumulative seconds figure reads as coarse human units. Missing or zero
+     is a real state (the desktop never opened / the agent never ran), shown
+     as a dash rather than 0 so an absent source does not read as measured. */
+  function botUsageText(seconds) {
+    var n = Number(seconds || 0);
+    if (!(n > 0)) return '\u2014';
+    var t = text();
+    if (n < 60) return t.usageLessMinute;
+    if (n < 3600) return String(t.usageMinutes).replace('{n}', Math.round(n / 60));
+    if (n < 48 * 3600) return String(t.usageHours).replace('{n}', Math.round(n / 360) / 10);
+    return String(t.usageDays).replace('{n}', Math.round(n / 8640) / 10);
+  }
+
   function renderBots(view) {
     var list = byID('botList');
     if (!list) return;
@@ -2018,6 +2043,8 @@
         + '<div class="bot-card-meta">'
         + botCardMeta(t.owner, userLabel(bot.owner_user_id) || bot.owner_user_id || '', 'bot-card-owner')
         + botCardMeta(t.created, shortTime(bot.created_at), 'bot-card-created')
+        + botCardMeta(t.usageDesktop, botUsageText(bot.desktop_active_seconds), 'bot-card-usage-desktop')
+        + botCardMeta(t.usageBot, botUsageText(bot.bot_active_seconds), 'bot-card-usage-bot')
         + botInstanceMeta(t.instance, bot)
         + botRunLocationHTML(bot)
         + '</div>'

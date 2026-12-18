@@ -34,6 +34,20 @@ type ComputerMeta struct {
 	Host         string      `json:"host,omitempty"`
 	LastActivity string      `json:"last_activity,omitempty"`
 	Screens      []ScreenRow `json:"screens"`
+	// BotUsage is one bot's cumulative desktop-open time (电脑使用时长), keyed
+	// by agent id. A redroid bot's computer is its own container; a Linux bot
+	// shares the owner container — both land in this one map. Every view,
+	// action, and reaper pass settles the open interval into RunningSeconds,
+	// so a crash loses at most one settle interval.
+	BotUsage map[string]UsageEntry `json:"bot_usage,omitempty"`
+}
+
+// UsageEntry is the open-time meter of one bot. RunningSince is the RFC3339
+// start of the currently open interval; a non-empty stamp means the meter
+// believes the bot's desktop is up right now.
+type UsageEntry struct {
+	RunningSeconds int64  `json:"running_seconds"`
+	RunningSince   string `json:"running_since,omitempty"`
 }
 
 // ScreenRow is one screen in the table. Screen 1 is display :20.
@@ -214,7 +228,143 @@ func (s *Service) markComputerRunning(spec Spec) {
 func (s *Service) markComputerAbsent(spec Spec) {
 	s.updateComputerMeta(spec.TenantID, spec.UserID, func(meta *ComputerMeta) {
 		meta.State = computerMetaStateAbsent
+		// The computer is going away: the stop moment is the last chargeable
+		// instant, so close every open usage interval here instead of leaving
+		// the tail to the next reaper pass.
+		now := s.now().UTC()
+		for id, entry := range meta.BotUsage {
+			if entry.RunningSince == "" {
+				continue
+			}
+			s.settleUsageEntry(&entry, false, nil, now)
+			meta.BotUsage[id] = entry
+		}
 	})
+}
+
+// noteBotUsage settles one bot's open-time meter (电脑使用时长). running=true
+// restarts the open interval; running=false closes it. Every state read —
+// view, bot action, reaper pass — calls this, so the meter advances while the
+// desktop is open even when nobody is watching. aliveSince optionally clamps
+// the charge to the container's current life: a stamp older than the
+// container means the interval spans a restart or downtime that must not be
+// billed to the bot.
+func (s *Service) noteBotUsage(spec Spec, running bool, aliveSince *time.Time) {
+	if spec.BotID == "" {
+		return
+	}
+	s.updateComputerMeta(spec.TenantID, spec.UserID, func(meta *ComputerMeta) {
+		if meta.State == "" {
+			meta.State = computerMetaStateRunning
+		}
+		entry := meta.BotUsage[spec.BotID]
+		s.settleUsageEntry(&entry, running, aliveSince, s.now().UTC())
+		if meta.BotUsage == nil {
+			meta.BotUsage = map[string]UsageEntry{}
+		}
+		meta.BotUsage[spec.BotID] = entry
+	})
+}
+
+// noteBotUsageForUser is noteBotUsage for a folded bot desktop user
+// (<owner>::desk::<botID>) as it arrives in container labels.
+func (s *Service) noteBotUsageForUser(tenantID, desktopUser string, running bool, aliveSince *time.Time) {
+	owner, botID := desktop.SplitDesktopUser(desktopUser)
+	if botID == "" {
+		return
+	}
+	s.noteBotUsage(Spec{TenantID: tenantID, UserID: owner, BotID: botID}, running, aliveSince)
+}
+
+// settleUsageEntry charges the open interval into RunningSeconds and then
+// reopens (running) or closes (!running) the stamp at now.
+func (s *Service) settleUsageEntry(entry *UsageEntry, running bool, aliveSince *time.Time, now time.Time) {
+	if entry.RunningSince != "" {
+		if at, err := time.Parse(time.RFC3339, entry.RunningSince); err == nil && now.After(at) {
+			elapsed := now.Sub(at)
+			if aliveSince != nil && at.Before(*aliveSince) {
+				// The interval starts before this container life: only the
+				// span the current container has been alive is real runtime.
+				if span := now.Sub(*aliveSince); span > 0 {
+					elapsed = span
+				} else {
+					elapsed = 0
+				}
+			}
+			entry.RunningSeconds += int64(elapsed.Seconds())
+		}
+	}
+	if running {
+		entry.RunningSince = now.Format(time.RFC3339)
+	} else {
+		entry.RunningSince = ""
+	}
+}
+
+// botUsageSeconds is the cumulative seconds recorded for one bot. Unknown
+// bots read 0.
+func (s *Service) botUsageSeconds(tenantID, userID, botID string) int64 {
+	if botID == "" {
+		return 0
+	}
+	meta, err := s.ReadComputerMeta(tenantID, userID)
+	if err != nil {
+		return 0
+	}
+	return meta.BotUsage[botID].RunningSeconds
+}
+
+// ClearRunningUsageStamps drops every open interval stamp without charging
+// it. desktopd calls this once at startup: stamps that survived a process or
+// host crash span unknown downtime, and charging them would inflate the
+// meter. The loss is the pre-crash open window — an undercount is the safe
+// direction for a usage figure.
+func (s *Service) ClearRunningUsageStamps() {
+	root := s.computerDir()
+	if root == "" {
+		return
+	}
+	computers := filepath.Join(root, "computers")
+	tenants, err := os.ReadDir(computers)
+	if err != nil {
+		return
+	}
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	for _, tenantDir := range tenants {
+		if !tenantDir.IsDir() {
+			continue
+		}
+		users, err := os.ReadDir(filepath.Join(computers, tenantDir.Name()))
+		if err != nil {
+			continue
+		}
+		for _, userDir := range users {
+			if !userDir.IsDir() {
+				continue
+			}
+			path := filepath.Join(computers, tenantDir.Name(), userDir.Name(), "meta.json")
+			meta, err := loadComputerMeta(path)
+			if err != nil || len(meta.BotUsage) == 0 {
+				continue
+			}
+			changed := false
+			for id, entry := range meta.BotUsage {
+				if entry.RunningSince == "" {
+					continue
+				}
+				entry.RunningSince = ""
+				meta.BotUsage[id] = entry
+				changed = true
+			}
+			if !changed {
+				continue
+			}
+			if err := writeComputerMeta(path, meta); err != nil {
+				log.Printf("desktopd: usage stamp clear %s: %v", path, err)
+			}
+		}
+	}
 }
 
 // noteComputerActivity records that this user used the machine.
@@ -239,10 +389,11 @@ func (s *Service) noteComputerActivity(tenantID, userID string) {
 	})
 }
 
-// noteComputerScreen records a display the supervisor already returned.
-// Screen 1 is the person's :20. A bot display is :21–:50 and keeps the agent id.
-// The same agent replaces its own row. The token is not a field on the row.
-func (s *Service) noteComputerScreen(spec Spec, display string) {
+// noteComputerScreenRunning records a display the supervisor already returned
+// and settles the bot's open-time meter in the same write. Screen 1 is the
+// person's :20. A bot display is :21–:50 and keeps the agent id. The same
+// agent replaces its own row. The token is not a field on the row.
+func (s *Service) noteComputerScreenRunning(spec Spec, display string, running bool) {
 	index, ok := screenIndex(display)
 	if !ok {
 		return
@@ -256,11 +407,20 @@ func (s *Service) noteComputerScreen(spec Spec, display string) {
 	} else if index != 1 {
 		return
 	}
+	now := s.now().UTC()
 	s.updateComputerMeta(spec.TenantID, spec.UserID, func(meta *ComputerMeta) {
 		if meta.State == "" {
 			meta.State = computerMetaStateRunning
 		}
 		meta.Screens = upsertScreen(meta.Screens, row)
+		if spec.BotID != "" {
+			entry := meta.BotUsage[spec.BotID]
+			s.settleUsageEntry(&entry, running, nil, now)
+			if meta.BotUsage == nil {
+				meta.BotUsage = map[string]UsageEntry{}
+			}
+			meta.BotUsage[spec.BotID] = entry
+		}
 	})
 }
 

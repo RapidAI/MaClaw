@@ -49,6 +49,15 @@ type DesktopViewState interface {
 	DesktopViewState(ctx context.Context, tenantID, userID string) (state, novncURL string, err error)
 }
 
+// DesktopBotUsage is the optional look-up of one bot desktop's cumulative
+// open time (电脑使用时长). Read-only: the recorded total answers even while
+// the desktop is down. desktopKind is the bot's desktop_type (empty for the
+// Linux desktop) so desktopd answers from the right container when its own
+// redroid record was lost in a restart.
+type DesktopBotUsage interface {
+	DesktopBotUsageSeconds(ctx context.Context, tenantID, userID, desktopKind string) (int64, error)
+}
+
 // liveDesktopPicture drops a page whenever the screen is not running.
 // A remembered URL of a stopped display is not a picture.
 func liveDesktopPicture(url, state string) (string, string) {

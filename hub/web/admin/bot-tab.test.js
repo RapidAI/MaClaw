@@ -1009,7 +1009,7 @@ async function testForceDeleteBotConfirmsThenRemovesTheRow() {
   console.log('  Test: force delete asks, then removes that bot and its row');
   const harness = createHarness({ delayForceDelete: true });
   harness.settings.bots = [
-    { id: 'bot_busy', name: 'Busy', owner_user_id: 'u_alice', instance_id: 'inst_busy' },
+    { id: 'bot_busy', name: 'Busy', owner_user_id: 'u_alice', instance_id: 'inst_busy', desktop_active_seconds: 9000, bot_active_seconds: 90 },
     { id: 'bot_keep', name: 'Keep', owner_user_id: 'u_alice', instance_id: 'inst_keep' },
     { name: 'No id', owner_user_id: 'u_alice' }
   ];
@@ -1028,6 +1028,9 @@ async function testForceDeleteBotConfirmsThenRemovesTheRow() {
   assert(attrValues(html, 'data-bot-copy').length === 2, 'bots with an instance offer a copy affordance');
   assertNotIncludes(html, 'data-bot-copy=""', 'a bot without an instance has no copy button');
   assertIncludes(html, 'bot-card-avatar-t', 'each avatar carries a deterministic tint class');
+  assertIncludes(html, '2.5 \u5c0f\u65f6', 'desktop usage renders in human units');
+  assertIncludes(html, '2 \u5206\u949f', 'bot usage renders in human units');
+  assertIncludes(html, '\u2014', 'a bot without usage figures reads as a dash');
 
   let confirms = 0;
   let confirmMessage = '';

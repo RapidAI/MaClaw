@@ -777,6 +777,10 @@ type Session struct {
 	OrientationName string `json:"orientation_name,omitempty"`
 	Width           int    `json:"width,omitempty"`
 	Height          int    `json:"height,omitempty"`
+	// RunningSeconds is the bot's cumulative desktop-open time (电脑使用时长)
+	// as of this view; the view itself settles the open interval first, so
+	// the figure is fresh at read time even when the desktop is down.
+	RunningSeconds int64 `json:"running_seconds,omitempty"`
 }
 
 // redroidSessionShape fills the device fields of an Android session view.
@@ -950,7 +954,7 @@ func (s *Service) openSessionWith(ctx context.Context, spec Spec, restore func(c
 	// The screen table is what the control plane reads later. This call already
 	// learned the display from ensure. The token stays in the session URL and
 	// is not copied into meta.json. Opening the session is CDP and noVNC activity.
-	s.noteComputerScreen(spec, status.Display)
+	s.noteComputerScreenRunning(spec, status.Display, true)
 	s.noteComputerActivity(spec.TenantID, spec.UserID)
 	s.rememberGate(spec, status.Token, status.Display)
 	return session, nil
@@ -993,7 +997,7 @@ func (s *Service) App(ctx context.Context, tenantID, userID, display string, arg
 		return runErr
 	})
 	if err == nil {
-		s.noteComputerScreen(spec, display)
+		s.noteComputerScreenRunning(spec, display, true)
 		s.noteComputerActivity(spec.TenantID, spec.UserID)
 	}
 	return out, err
@@ -1023,7 +1027,7 @@ func (s *Service) Open(ctx context.Context, tenantID, userID, display, program s
 	if err != nil {
 		return out, err
 	}
-	s.noteComputerScreen(spec, display)
+	s.noteComputerScreenRunning(spec, display, true)
 	s.noteComputerActivity(spec.TenantID, spec.UserID)
 	if strings.TrimSpace(out) == "" {
 		return desktop.OpenedText(program), nil
@@ -1167,7 +1171,7 @@ func (s *Service) CaptureShot(ctx context.Context, tenantID, userID, display, na
 	if err != nil {
 		return desktop.Shot{}, "", fmt.Errorf("%w: %s", ErrDocker, err.Error())
 	}
-	s.noteComputerScreen(spec, display)
+	s.noteComputerScreenRunning(spec, display, true)
 	s.noteComputerActivity(spec.TenantID, spec.UserID)
 	return shot, desktop.DesktopShotPath(name), nil
 }
@@ -2005,7 +2009,7 @@ func (s *Service) Ctl(ctx context.Context, tenantID, userID, display string, req
 	if err != nil {
 		return nil, err
 	}
-	s.noteComputerScreen(spec, display)
+	s.noteComputerScreenRunning(spec, display, true)
 	s.noteComputerActivity(spec.TenantID, spec.UserID)
 	result, err := desktop.DecodeCtl(out)
 	if err != nil {

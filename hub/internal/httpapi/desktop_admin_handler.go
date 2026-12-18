@@ -65,11 +65,27 @@ type botDesktopControl struct {
 	pool *desktoppool.Pool
 }
 
+// The adapter must keep serving the admin usage meter: MarkBotUsage type-
+// asserts Service.Desktop to botmgmt.DesktopBotUsage, and a dropped method
+// would silently turn every 电脑使用 figure into a dash.
+var _ botmgmt.DesktopBotUsage = botDesktopControl{}
+
 func (c botDesktopControl) ContainerMemory(ctx context.Context, tenantID, userID string) (int64, int64, error) {
 	if c.pool == nil {
 		return 0, 0, desktoppool.ErrNotAssigned
 	}
 	return c.pool.ContainerMemory(ctx, tenantID, userID)
+}
+
+// DesktopBotUsageSeconds forwards the bot's cumulative desktop-open meter
+// (电脑使用时长) to the pool. desktopKind rides as a plain argument — this
+// adapter is the botmgmt→pool boundary, and the usage call has no other
+// label to translate.
+func (c botDesktopControl) DesktopBotUsageSeconds(ctx context.Context, tenantID, userID, desktopKind string) (int64, error) {
+	if c.pool == nil {
+		return 0, desktoppool.ErrNotAssigned
+	}
+	return c.pool.DesktopBotUsageSeconds(ctx, tenantID, userID, desktopKind)
 }
 
 // EffectiveComputerNode resolves the node a bot's desktop calls pin: its

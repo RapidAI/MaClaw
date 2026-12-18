@@ -87,7 +87,7 @@ func (f *fakeComputer) has(prefix string) int {
 func TestRestartFlushesStopsAndStartsKeepingTheContainer(t *testing.T) {
 	f := newFakeComputer(t)
 	svc := &Service{Run: f.run, ComputerDir: t.TempDir()}
-	svc.noteComputerScreen(Spec{TenantID: "tenant", UserID: "alice", BotID: "bot1"}, ":21")
+	svc.noteComputerScreenRunning(Spec{TenantID: "tenant", UserID: "alice", BotID: "bot1"}, ":21", true)
 	out, err := svc.Restart(context.Background(), Spec{TenantID: "tenant", UserID: "alice"}, false)
 	if err != nil {
 		t.Fatal(err)

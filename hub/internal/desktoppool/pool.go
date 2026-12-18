@@ -1039,6 +1039,39 @@ func (p *Pool) NudgeDesktopView(ctx context.Context, tenantID, userID string) er
 // or display_stopped. A 409 DESKTOP_ASLEEP and an empty page are asleep.
 // A transport failure is display_stopped: a viewer must not keep a frame
 // it can no longer confirm.
+// DesktopBotUsageSeconds is one bot desktop's cumulative open time
+// (电脑使用时长) from the desktopd meta. A stopped desktop still answers with
+// the recorded total, so the figure works while the computer is off.
+// desktopKind is the bot's desktop_type (empty for the Linux desktop), passed
+// through so desktopd answers from the redroid container when its own record
+// was lost in a restart.
+func (p *Pool) DesktopBotUsageSeconds(ctx context.Context, tenantID, userID, desktopKind string) (int64, error) {
+	if p == nil {
+		return 0, nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	server, err := p.resolve(ctx, tenantID, userID)
+	if err != nil {
+		return 0, err
+	}
+	var out struct {
+		RunningSeconds int64 `json:"running_seconds"`
+	}
+	body := map[string]string{
+		"tenant_id": store.NormalizeTenantID(tenantID),
+		"user_id":   strings.TrimSpace(userID),
+	}
+	if desktop.BotDesktopTypeIsAndroid(strings.TrimSpace(desktopKind)) {
+		body["desktop_type"] = strings.TrimSpace(desktopKind)
+	}
+	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops/view", body, &out); err != nil {
+		return 0, err
+	}
+	return out.RunningSeconds, nil
+}
+
 func (p *Pool) DesktopViewState(ctx context.Context, tenantID, userID string) (string, string, error) {
 	if p == nil {
 		return "asleep", "", nil

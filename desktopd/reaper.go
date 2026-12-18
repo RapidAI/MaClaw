@@ -66,24 +66,53 @@ type idleStatus struct {
 }
 
 // once stops every running desktop whose supervisor reports it idle beyond
-// the limit. Unknown or unreadable states are left alone.
+// the limit, and checkpoints every bot's open-time usage meter. Unknown or
+// unreadable states are left alone.
 func (r *reaper) once(ctx context.Context, s *Service) {
-	out, err := s.docker(ctx, "ps", "--filter", "label=maclaw.tenant", "--format", "{{.Names}}\\t{{.Label \"maclaw.tenant\"}}\\t{{.Label \"maclaw.user\"}}")
+	out, err := s.docker(ctx, "ps", "--filter", "label=maclaw.tenant", "--format", "{{.Names}}\\t{{.Label \"maclaw.tenant\"}}\\t{{.Label \"maclaw.user\"}}\\t{{.Label \"maclaw.desktop_kind\"}}")
 	if err != nil {
 		return
 	}
 	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Split(strings.TrimSpace(line), "\t")
-		if len(fields) != 3 {
+		// Trim only the newline tail: the kind label of a Linux desktop is an
+		// empty trailing field, and TrimSpace would swallow its tab and turn
+		// four fields into three.
+		line = strings.TrimRight(line, "\r")
+		fields := strings.Split(line, "\t")
+		if len(fields) != 4 {
 			continue
 		}
-		container, tenantID, userID := fields[0], fields[1], fields[2]
+		container, tenantID, userID, kind := fields[0], fields[1], fields[2], strings.TrimSpace(fields[3])
 		if container == "" || tenantID == "" || userID == "" {
+			continue
+		}
+		// A redroid container is one bot's whole computer and has no
+		// supervisor: checkpoint its meter from the container state and move
+		// on — it is never reaped here.
+		if kind == "redroid" {
+			if running, err := s.containerRunning(ctx, container); err == nil {
+				s.noteBotUsageForUser(tenantID, userID, running, nil)
+			}
 			continue
 		}
 		key, err := desktop.UserKey(tenantID, userID)
 		if err != nil {
 			continue
+		}
+		// Checkpoint every open bot interval on this desktop: a read of the
+		// bot display settles the meter, so usage advances even when nobody
+		// is watching. A failed read closes the interval — the charge may
+		// include a short post-stop tail, bounded by this tick.
+		if meta, metaErr := s.ReadComputerMeta(tenantID, userID); metaErr == nil {
+			for botID, entry := range meta.BotUsage {
+				if entry.RunningSince == "" {
+					continue
+				}
+				spec := Spec{TenantID: tenantID, UserID: userID, BotID: botID}
+				if _, _, err := s.botDisplay(ctx, spec); err != nil {
+					s.noteBotUsage(spec, false, nil)
+				}
+			}
 		}
 		statusOut, err := s.docker(ctx, "exec", container, "python3", "/desktop_supervisor.py", "idle", key)
 		if err != nil {

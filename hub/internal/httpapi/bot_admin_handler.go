@@ -222,11 +222,13 @@ func PutBotSettingsAdminHandler(svc *botmgmt.Service, audit store.AdminAuditRepo
 }
 
 // writeBotSettings sends an admin settings payload with the over-quota mark
-// filled in. Saving the connection or the LLM settings returns the same
-// shape the page renders, so those responses have to carry the mark too.
+// and the usage figures (电脑使用 / bot 使用时长) filled in. Saving the
+// connection or the LLM settings returns the same shape the page renders, so
+// those responses have to carry the marks too.
 func writeBotSettings(w http.ResponseWriter, r *http.Request, svc *botmgmt.Service, view botmgmt.SettingsView) {
 	if svc != nil {
 		view.Bots = svc.MarkDesktopOver(r.Context(), botTenantID(r), view.Bots, view.Grants, view.DefaultDesktopBotLimit)
+		view.Bots = svc.MarkBotUsage(r.Context(), botTenantID(r), view.Bots)
 	}
 	writeJSON(w, http.StatusOK, view)
 }

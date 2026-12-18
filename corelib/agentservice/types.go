@@ -863,7 +863,11 @@ type InstanceSummary struct {
 	Runs              int               `json:"runs"`
 	WaitingRuns       int               `json:"waiting_runs"`
 	RunsByStatus      map[RunStatus]int `json:"runs_by_status"`
-	LastActivityAt    *time.Time        `json:"last_activity_at,omitempty"`
+	// TotalDurationMs is the cumulative busy wall time of every run on this
+	// instance; a still-running turn is charged its elapsed time. Deleting a
+	// session deletes its runs, so the figure is "within observable history".
+	TotalDurationMs int64      `json:"total_duration_ms"`
+	LastActivityAt  *time.Time `json:"last_activity_at,omitempty"`
 }
 
 type CreateTenantInput struct {

@@ -3707,11 +3707,14 @@ func TestGetInstanceSummary(t *testing.T) {
 		t.Fatalf("SaveMessage assistant: %v", err)
 	}
 	completed := now.Add(7 * time.Minute)
-	if err := store.SaveRun(agentservice.Run{ID: "run_wait", TenantID: tenant.ID, UserID: user.ID, InstanceID: inst.ID, SessionID: sess1.ID, Status: agentservice.RunStatusSucceeded, WaitingForUser: true, StartedAt: now.Add(6 * time.Minute), CompletedAt: &completed}); err != nil {
+	if err := store.SaveRun(agentservice.Run{ID: "run_wait", TenantID: tenant.ID, UserID: user.ID, InstanceID: inst.ID, SessionID: sess1.ID, Status: agentservice.RunStatusSucceeded, WaitingForUser: true, DurationMs: 60000, StartedAt: now.Add(6 * time.Minute), CompletedAt: &completed}); err != nil {
 		t.Fatalf("SaveRun wait: %v", err)
 	}
 	if err := store.SaveRun(agentservice.Run{ID: "run_failed", TenantID: tenant.ID, UserID: user.ID, InstanceID: inst.ID, SessionID: sess2.ID, Status: agentservice.RunStatusFailed, StartedAt: now.Add(8 * time.Minute)}); err != nil {
 		t.Fatalf("SaveRun failed: %v", err)
+	}
+	if err := store.SaveRun(agentservice.Run{ID: "run_live", TenantID: tenant.ID, UserID: user.ID, InstanceID: inst.ID, SessionID: sess1.ID, Status: agentservice.RunStatusRunning, StartedAt: now.Add(-time.Minute)}); err != nil {
+		t.Fatalf("SaveRun live: %v", err)
 	}
 	token, _, err := agentservice.NewTokenManager("test-token-secret-0123456789012345", time.Hour).Issue(principal)
 	if err != nil {
@@ -3736,8 +3739,13 @@ func TestGetInstanceSummary(t *testing.T) {
 	if summary.Messages != 2 || summary.UserMessages != 1 || summary.AssistantMessages != 1 {
 		t.Fatalf("unexpected message summary: %#v", summary)
 	}
-	if summary.Runs != 2 || summary.WaitingRuns != 1 || summary.RunsByStatus[agentservice.RunStatusSucceeded] != 1 || summary.RunsByStatus[agentservice.RunStatusFailed] != 1 {
+	if summary.Runs != 3 || summary.WaitingRuns != 1 || summary.RunsByStatus[agentservice.RunStatusSucceeded] != 1 || summary.RunsByStatus[agentservice.RunStatusFailed] != 1 || summary.RunsByStatus[agentservice.RunStatusRunning] != 1 {
 		t.Fatalf("unexpected run summary: %#v", summary)
+	}
+	// 60s from the finished run plus ~60s of elapsed time on the live one; the
+	// failed run without a duration contributes nothing.
+	if summary.TotalDurationMs < 110000 || summary.TotalDurationMs > 180000 {
+		t.Fatalf("unexpected total duration: %d", summary.TotalDurationMs)
 	}
 	if summary.LastActivityAt == nil {
 		t.Fatalf("expected last activity")

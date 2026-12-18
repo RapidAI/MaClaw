@@ -126,6 +126,9 @@ func (s *Service) openRedroidUnlocked(ctx context.Context, spec Spec, resolved d
 			return Session{}, err
 		}
 	}
+	// The container is up: open (or restart) the bot's usage interval. The
+	// next view or reaper pass settles it.
+	s.noteBotUsage(spec, true, nil)
 	var connectErr error
 	if s.userIsolation() {
 		connectErr = s.finishRedroidIsolation(ctx, resolved)

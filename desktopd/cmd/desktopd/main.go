@@ -139,6 +139,9 @@ func main() {
 		log.Fatalf("[desktopd] %v", err)
 	}
 	svc.WorkspaceMaxIdle = workspaceIdle
+	// Usage stamps (电脑使用时长) that survived a process or host crash span
+	// unknown downtime. Drop them before the first read can charge through it.
+	svc.ClearRunningUsageStamps()
 	if svc.Stage2Sleep {
 		if strings.TrimSpace(os.Getenv("DESKTOPD_MAX_IDLE")) != "" {
 			log.Printf("[desktopd] DESKTOPD_SLEEP is on; DESKTOPD_MAX_IDLE is not used")

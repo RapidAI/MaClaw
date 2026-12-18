@@ -295,20 +295,38 @@ func (s *Service) ViewState(ctx context.Context, spec Spec) (Session, error) {
 		return Session{}, ctx.Err()
 	}
 	if view, ok := s.redroidViewOf(ctx, spec); ok {
-		return s.redroidViewState(ctx, spec, view)
+		session, err := s.redroidViewState(ctx, spec, view)
+		if err != nil {
+			return Session{}, err
+		}
+		// The view itself is a meter checkpoint (电脑使用时长): the container
+		// state just observed settles the open interval before it is
+		// returned. Only states that prove the container is up may open an
+		// interval — an inspect error (unavailable) must not.
+		if session.State == DesktopRunning || session.State == DesktopADBNotReady {
+			s.noteBotUsage(spec, true, nil)
+		} else if session.State == DesktopAsleep {
+			s.noteBotUsage(spec, false, nil)
+		}
+		session.RunningSeconds = s.botUsageSeconds(spec.TenantID, spec.UserID, spec.BotID)
+		return session, nil
 	}
 	name := containerName(spec.TenantID, spec.UserID)
 	up, err := s.containerRunning(ctx, name)
 	if err != nil {
-		return Session{State: DesktopUnavailable}, nil
+		// A docker blink is not a state change: leave the meter alone and
+		// still answer with the recorded total, so the admin list keeps the
+		// figure instead of reading a transient failure as zero.
+		return Session{State: DesktopUnavailable, RunningSeconds: s.botUsageSeconds(spec.TenantID, spec.UserID, spec.BotID)}, nil
 	}
 	live := false
 	if up {
 		live, err = s.screenLive(ctx, spec)
 		if err != nil {
-			return Session{State: DesktopUnavailable}, nil
+			return Session{State: DesktopUnavailable, RunningSeconds: s.botUsageSeconds(spec.TenantID, spec.UserID, spec.BotID)}, nil
 		}
 	}
+	s.noteBotUsage(spec, up && live, nil)
 	var page string
 	var session Session
 	if up && live {
@@ -322,6 +340,7 @@ func (s *Service) ViewState(ctx context.Context, spec Spec) (Session, error) {
 	if session.State != DesktopRunning {
 		session.Novnc = ""
 	}
+	session.RunningSeconds = s.botUsageSeconds(spec.TenantID, spec.UserID, spec.BotID)
 	return session, nil
 }
 

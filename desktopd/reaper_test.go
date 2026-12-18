@@ -55,7 +55,7 @@ func (d *reaperDocker) run(_ context.Context, args ...string) (string, error) {
 	d.calls = append(d.calls, joined)
 	switch {
 	case strings.HasPrefix(joined, "ps "):
-		return "maclaw-desktop-k1\ttenant-a\tk1\nmaclaw-desktop-k2\ttenant-a\tk2", nil
+		return "maclaw-desktop-k1\ttenant-a\tk1\t\nmaclaw-desktop-k2\ttenant-a\tk2\t", nil
 	case strings.Contains(joined, " bots-busy"):
 		if d.busy == "" {
 			return `{"busy":[]}`, nil

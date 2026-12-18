@@ -10232,6 +10232,55 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   就证明判定没在这台机器上跑；③ `GET /api/v1/bots/desktop-node` 返回空 →
   节点没归属到本账号；④ 最后才看模型/key。
 
+## MBot 卡片的使用时长：desktopd 记账 + srv 汇总 + hub 视图富化 (desktopd + MaClawSrv + hub + hub/web/admin)
+
+bot 卡片上的「电脑使用」（远程桌面累计开启）和「bot 使用」（agent 累计忙碌）是
+**视图期富化字段**，与 `desktop_over` 同一类：不落 bot_management 存储，save() 前
+清零（`hub/internal/botmgmt/service.go` save 的清零循环）。口径是用户确认过的：
+电脑=累计开启（跨重启不清零），bot=agent 忙碌（run 执行时长求和，不是在线时长）。
+
+- **desktopd 是电脑时长的记账权威**：`ComputerMeta.BotUsage map[botID]UsageEntry`
+  （`desktopd/meta.go`，owner 的 meta.json，redroid bot 共用同一张表——它的
+  「电脑」就是自己的容器）。`UsageEntry{RunningSeconds, RunningSince}`：
+  RunningSince 非空=当前开着。**结算即读取**：`botDisplay`（每次 bot 动作）、
+  `ViewState`（hub 轮询）、`OpenSession`、reaper 每 tick（`reaper.once` 对
+  Linux bot 逐个读 display、对 `maclaw.desktop_kind=redroid` 容器按容器状态
+  结算）都调 `noteBotUsage`——开区间折进 RunningSeconds 后重开/关闭。
+  **reaper 的 ps 行是 4 列**（多了 `maclaw.desktop_kind`），解析只能裁 `\r`
+  不能 TrimSpace——Linux 行的 kind 是空尾字段，TrimSpace 会吞掉制表符把 4 列
+  变 3 列，reaper 整容器跳过（2026-12-18 踩过）。
+- **崩溃不补记**：`ClearRunningUsageStamps`（main.go 启动即调）清掉所有未结算
+  的戳而不入账——崩溃窗口的时长无法度量，少记是安全方向。`markComputerAbsent`
+  （停机）当场结算全部开区间。`aliveSince` 钳制用于容器重启：戳早于容器新生命周期
+  时只记新生命周期内的时长。
+- **desktopd 经 `/v1/desktops/view` 返回**：`Session.running_seconds`（视图自己
+  先结算再读，停着的桌面也返回累计值）。**docker 瞬断（unavailable）不碰计量
+  也不清累计值**——错误路径照样带 recorded total 返回，否则 hub 会把一次抖动
+  当成功缓存成 0（2026-12-18 修过）。hub 侧 `Pool.DesktopBotUsageSeconds`
+  （`desktoppool/pool.go`，带 `desktop_kind` 透传）+ botmgmt 可选接口
+  `DesktopBotUsage`。**生产接线是 httpapi 的 `botDesktopControl` 适配器**，
+  它必须转发该方法——文件里有
+  `var _ botmgmt.DesktopBotUsage = botDesktopControl{}` 编译断言，方法漂移
+  会直接编译失败，别删。
+- **MaClawSrv 是 bot 时长的权威**：`InstanceSummary.TotalDurationMs`
+  （`corelib/agentservice/types.go`，`GetInstanceSummary` 现成的 ListRuns 循环里
+  求和，零额外 IO）；running 中的 run 按已流逝挂钟补现值；**删 session 会删 runs**，
+  口径是「可观测历史内的累计」；resume 重置单 run 时长（略低估）。暴露在
+  `GET /api/v1/instances/{id}/summary`（既有端点加字段，无新路由）。
+- **hub 拉取带 TTL 缓存、按源降级**：`botmgmt.MarkBotUsage`
+  （`hub/internal/botmgmt/bot_usage.go`）在 `writeBotSettings` 里与
+  `MarkDesktopOver` 并列调用（4 个回显点都覆盖）。每 bot 两路并行（4 worker）、
+  整个扇出共享 8 秒预算、进程内 5 分钟 TTL 缓存。**按源合并**：一个源失败保留
+  该源的上次数值、健康源照常刷新并落缓存；**双源都失败不动缓存也不清显示**——
+  卡片保留旧值，下次视图重试两个源。测试用 `srvSummarySecondsFn` 缝 +
+  `DesktopBotUsage` fake（接口带 `desktopKind`，android bot 透传
+  `desktop_type`，desktopd 记录丢失时才不会掉进 Linux 分支误关 redroid 的
+  开区间）。
+- **前端**：`bot-tab.js` 的 `botUsageText`（秒→人话单位，缺失/0 显示「—」，
+  缺源不显示 0）、卡片 meta 加「电脑使用 / bot 使用」两行，文案
+  `usageDesktop/usageBot/usageLessMinute/usageMinutes/usageHours/usageDays`
+  （zh/en 内联、mn 在 `mn-pack-core.js`）。
+
 ## Computer Use：脚本批处理、窗口指名、驱动租约、每应用同意 (guiapp + corelib, 2026-12-15)
 
 - `computer_script`（`guiapp/tools_computer_script.go` + `corelib/computeruse/script.go`）
