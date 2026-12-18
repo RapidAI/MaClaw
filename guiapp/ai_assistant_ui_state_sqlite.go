@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS ai_assistant_ui_message_fields (
     PRIMARY KEY(location, message_position, field_path)
 );
 CREATE INDEX IF NOT EXISTS idx_ai_assistant_ui_message_fields_path ON ai_assistant_ui_message_fields(field_path);
+CREATE INDEX IF NOT EXISTS idx_ai_assistant_ui_message_fields_location_path ON ai_assistant_ui_message_fields(location, field_path);
 CREATE TABLE IF NOT EXISTS ai_assistant_ui_prompts (
     position INTEGER PRIMARY KEY,
     prompt TEXT NOT NULL
@@ -72,15 +73,11 @@ type aiAssistantUIStateDatabase struct {
 	db       *sql.DB
 	path     string
 	imported bool
-	// archiveCache holds the decoded archive rows so a UI-state save can merge
-	// against them without re-reading and decoding the whole archive table on
-	// every 300ms-quiet save. All archive reads/writes run under
-	// aiAssistantUIStateMu; writes, clears, imports and DB close invalidate it.
-	archiveCache      []map[string]interface{}
-	archiveCacheValid bool
 	// messageSignatures keeps the last committed snapshot and signature per
-	// message so an unchanged history row does not JSON-encode and SHA-256 its
-	// full body on every 300ms-quiet stream save. Updated only after commit.
+	// hot message so an unchanged history row does not JSON-encode and SHA-256
+	// its full body on every 300ms-quiet stream save. Updated only after
+	// commit. Archive rows are never cached here: the archive can be hundreds
+	// of large messages and must stay in SQLite.
 	messageSignatures map[int]map[string]aiAssistantUIMessageSignatureEntry
 }
 
@@ -224,8 +221,6 @@ func (a *App) importLegacyAIAssistantUIStateLocked(db *sql.DB) error {
 		return err
 	}
 	if store := a.aiAssistantUIStateDB; store != nil {
-		store.archiveCache = nil
-		store.archiveCacheValid = false
 		store.messageSignatures = nil
 	}
 	return nil
@@ -429,8 +424,6 @@ func (a *App) clearAIAssistantUIStateLocked() error {
 		return err
 	}
 	if store := a.aiAssistantUIStateDB; store != nil {
-		store.archiveCache = nil
-		store.archiveCacheValid = false
 		store.messageSignatures = nil
 	}
 	return nil

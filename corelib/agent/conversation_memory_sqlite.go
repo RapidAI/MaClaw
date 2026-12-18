@@ -490,6 +490,13 @@ func (cm *ConversationMemory) sqliteActive() bool {
 	return cm != nil && cm.sqlite != nil && !cm.legacyJSON && conversationSQLitePath(cm.storePath) == cm.sqlite.path
 }
 
+// sqliteReadable reports whether entries can be read from the opened SQLite
+// store. It stays true if a caller changes storePath after opening (legacy
+// fallback tests do this), while writes continue to follow sqliteActive.
+func (cm *ConversationMemory) sqliteReadable() bool {
+	return cm != nil && cm.sqlite != nil && !cm.legacyJSON
+}
+
 func (cm *ConversationMemory) loadFromSQLite() error {
 	rows, err := cm.sqlite.db.Query(`SELECT session_id, detached_path, metadata_json FROM sessions`)
 	if err != nil {
@@ -652,23 +659,23 @@ var noteSessionEntriesLoad func(userID string)
 // unread. Tests use it for a failed read. Production leaves it nil.
 var blockSessionEntriesLoad func(userID string) bool
 
-func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) {
-	if !cm.sqliteActive() {
-		return
+func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) bool {
+	if !cm.sqliteReadable() {
+		return true
 	}
 	sh := cm.shardNoWait(userID)
 	sh.mu.Lock()
 	s := sh.sessions[userID]
 	if s == nil || s.entriesLoaded {
 		sh.mu.Unlock()
-		return
+		return true
 	}
 	sh.mu.Unlock()
 	if noteSessionEntriesLoad != nil {
 		noteSessionEntriesLoad(userID)
 	}
 	if blockSessionEntriesLoad != nil && blockSessionEntriesLoad(userID) {
-		return
+		return false
 	}
 	entries, orders, err := cm.sqlite.loadEntries(userID)
 	if err != nil {
@@ -676,37 +683,133 @@ func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) {
 		// Flush already skips bodies that are not loaded, so this must not
 		// freeze every other session's save.
 		log.Printf("[ConversationMemory] SQLite entry load failed user=%q err=%v", userID, err)
-		return
+		return false
 	}
 	persisted := append([]ConversationEntry(nil), entries...)
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	s = sh.sessions[userID]
 	if s == nil || s.entriesLoaded {
-		return
+		return true
 	}
 	s.entries = entries
 	s.persistedEntries = persisted
-	s.persistedRawEntries = append([]ConversationEntry(nil), entries...)
+	// Loaded entries are already sanitized on disk. Keep only the sanitized
+	// baseline: sanitizeConversationEntriesWithBaseline falls back to it when
+	// no separate raw snapshot exists, so an untouched session does not hold
+	// a third full slice of structs in memory.
+	s.persistedRawEntries = nil
 	s.entryOrder = orders
 	s.entriesLoaded = true
+	s.entryCacheAt = time.Now()
+	return true
 }
 
-func (cm *ConversationMemory) ensureAllSessionEntriesLoaded() {
-	if !cm.sqliteActive() {
+// ReleaseIdleEntries drops the decoded entry cache of clean SQLite-backed
+// sessions that have been idle past idleTTL. Session metadata (branch tip,
+// recovery slots, in-flight markers) stays resident so UI/list features keep
+// working without decoding transcripts; later reads reload entries from the
+// database on demand. Dirty sessions, in-flight turns and mailbox latches that
+// still need history are never released.
+func (cm *ConversationMemory) ReleaseIdleEntries(now time.Time, idleTTL time.Duration) int {
+	if cm == nil || !cm.sqliteActive() {
+		return 0
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if idleTTL <= 0 {
+		idleTTL = MemoryEntryIdleTTL
+	}
+	cm.ensureLoaded()
+	// Serialize with mutations (checkpointMu) and flushes (flushMu) so an
+	// unload cannot interleave between a Save's entry load and its write.
+	cm.checkpointMu.Lock()
+	defer cm.checkpointMu.Unlock()
+	cm.flushMu.Lock()
+	defer cm.flushMu.Unlock()
+	return cm.releaseLoadedSQLiteEntriesLocked(now, idleTTL, false)
+}
+
+// releaseCleanEntriesAfterFlush releases clean transcripts immediately after a
+// durable flush wrote them. A mutation in progress makes the TryLock fail (and
+// that mutation keeps its session dirty anyway); the periodic idle release
+// handles it later. Callers must not hold checkpointMu or flushMu.
+func (cm *ConversationMemory) releaseCleanEntriesAfterFlush() {
+	if cm == nil || !cm.sqliteActive() || !cm.persistentLoadFinished() {
 		return
 	}
-	var userIDs []string
+	if !cm.checkpointMu.TryLock() {
+		return
+	}
+	defer cm.checkpointMu.Unlock()
+	if !cm.flushMu.TryLock() {
+		return
+	}
+	defer cm.flushMu.Unlock()
+	cm.releaseLoadedSQLiteEntriesLocked(time.Now(), 0, true)
+}
+
+func (cm *ConversationMemory) releaseLoadedSQLiteEntriesLocked(now time.Time, idleTTL time.Duration, ignoreAge bool) int {
+	cm.persistStateMu.Lock()
+	globalDirty := cm.dirty && len(cm.dirtySessions) == 0 && len(cm.deletedSessions) == 0
+	dirtySessions := make(map[string]struct{}, len(cm.dirtySessions))
+	for userID := range cm.dirtySessions {
+		dirtySessions[userID] = struct{}{}
+	}
+	cm.persistStateMu.Unlock()
+	if globalDirty {
+		return 0
+	}
+	cm.detachedMu.Lock()
+	detachedPending := make(map[string]struct{}, len(cm.detachedPendingGen))
+	for userID := range cm.detachedPendingGen {
+		detachedPending[userID] = struct{}{}
+	}
+	cm.detachedMu.Unlock()
+
+	released := 0
 	for _, sh := range cm.shards {
-		sh.mu.RLock()
-		for userID := range sh.sessions {
-			userIDs = append(userIDs, userID)
+		sh.mu.Lock()
+		for userID, s := range sh.sessions {
+			if s == nil || !s.entriesLoaded {
+				continue
+			}
+			if s.clearEntries {
+				// The visible transcript is empty but the DELETE has not
+				// committed yet; keep the cache until the flush clears the rows.
+				continue
+			}
+			if _, ok := dirtySessions[userID]; ok {
+				continue
+			}
+			if _, ok := detachedPending[userID]; ok {
+				continue
+			}
+			if strings.TrimSpace(s.inFlightTask) != "" {
+				continue
+			}
+			if sessionRequiresLatchHistory(s) {
+				continue
+			}
+			last := s.entryCacheAt
+			if last.IsZero() {
+				last = s.lastAccess
+			}
+			if !ignoreAge && !last.IsZero() && now.Sub(last) < idleTTL {
+				continue
+			}
+			s.entries = nil
+			s.persistedEntries = nil
+			s.persistedRawEntries = nil
+			s.entryOrder = nil
+			s.entriesLoaded = false
+			s.entryCacheAt = time.Time{}
+			released++
 		}
-		sh.mu.RUnlock()
+		sh.mu.Unlock()
 	}
-	for _, userID := range userIDs {
-		cm.ensureSessionEntriesLoaded(userID)
-	}
+	return released
 }
 
 func (cm *ConversationMemory) markSessionDeleted(userID string) {
@@ -740,6 +843,7 @@ type sqlitePendingSession struct {
 	baseline     []ConversationEntry
 	rawEntries   []ConversationEntry
 	writeEntries bool
+	clearEntries bool
 	plan         sqliteEntryPlan
 	orders       map[string]int
 	ordersKnown  bool
@@ -931,16 +1035,26 @@ func (cm *ConversationMemory) flushSQLiteDirtyForUser(onlyUser string) error {
 		session := sh.sessions[userID]
 		if session != nil {
 			item := sqlitePendingSession{
-				userID:       userID,
-				session:      persistedFromSession(session),
-				baseline:     append([]ConversationEntry(nil), session.persistedEntries...),
+				userID:  userID,
+				session: persistedFromSession(session),
+				// persistedEntries is only ever replaced as a whole slice (never
+				// mutated in place), so snapshotting the header is enough.
+				baseline:     session.persistedEntries,
 				rawEntries:   append([]ConversationEntry(nil), session.entries...),
-				writeEntries: session.entriesLoaded,
-				orders:       cloneEntryOrders(session.entryOrder),
+				writeEntries: session.entriesLoaded || session.clearEntries,
+				clearEntries: session.clearEntries,
+				orders:       session.entryOrder,
 				ordersKnown:  session.entryOrder != nil,
 			}
 			if !item.writeEntries {
 				item.session.Entries = nil
+			}
+			if item.clearEntries {
+				// Existing rows are deleted wholesale in the transaction; plan
+				// only inserts for whatever was saved after the clear.
+				item.baseline = nil
+				item.orders = nil
+				item.ordersKnown = false
 			}
 			pending = append(pending, item)
 		}
@@ -971,6 +1085,16 @@ func (cm *ConversationMemory) flushSQLiteDirtyForUser(onlyUser string) error {
 		}
 	}
 	for i := range pending {
+		if pending[i].clearEntries {
+			if err := deleteConversationFTSSessionTx(tx, pending[i].userID); err != nil {
+				_ = tx.Rollback()
+				return restore(err)
+			}
+			if _, err := tx.Exec(`DELETE FROM conversation_entries WHERE session_id=?`, pending[i].userID); err != nil {
+				_ = tx.Rollback()
+				return restore(err)
+			}
+		}
 		saved, err := writePlannedSQLiteSession(tx, pending[i].userID, pending[i].session, detached[pending[i].userID], pending[i].plan, pending[i].orders, pending[i].ordersKnown, pending[i].writeEntries)
 		if err != nil {
 			_ = tx.Rollback()
@@ -988,9 +1112,14 @@ func (cm *ConversationMemory) flushSQLiteDirtyForUser(onlyUser string) error {
 		sh := cm.shardNoWait(item.userID)
 		sh.mu.Lock()
 		if session := sh.sessions[item.userID]; session != nil {
-			session.persistedEntries = append([]ConversationEntry(nil), item.session.Entries...)
-			session.persistedRawEntries = append([]ConversationEntry(nil), item.rawEntries...)
-			if item.savedOrders != nil {
+			// item owns these slices after the transaction; transferring them
+			// avoids copying the full transcript baseline on every flush.
+			session.persistedEntries = item.session.Entries
+			session.persistedRawEntries = item.rawEntries
+			if item.clearEntries {
+				session.entryOrder = item.savedOrders
+				session.clearEntries = false
+			} else if item.savedOrders != nil {
 				session.entryOrder = item.savedOrders
 			}
 		}

@@ -1,0 +1,572 @@
+package guiapp
+
+import (
+	"database/sql"
+	"fmt"
+	"strings"
+)
+
+// aiAssistantUIArchiveMeta is the lightweight index of one archived UI-state
+// row. It carries everything the hot/archive window needs to place a row
+// (identity, role, stay-hot flags, local scope) without decoding its content or
+// reasoning fields into maps. Callers load the payload only for rows that
+// actually move or are returned.
+type aiAssistantUIArchiveMeta struct {
+	Position  int
+	ID        string
+	Role      string
+	Local     bool
+	Signature string
+	StayHot   bool
+}
+
+type aiUIArchiveSlotFields struct {
+	unfinishedNonEmpty   bool
+	unfinishedStatus     string
+	confirmationNonEmpty bool
+	confirmationStatus   string
+}
+
+// loadAIAssistantUIArchiveMeta returns the ordered archive row metadata and
+// whether it is safe to use the metadata window path. Rows with a missing or
+// duplicate message id fall back to the full-map path so legacy/rewrite
+// handling stays intact.
+func loadAIAssistantUIArchiveMeta(db *sql.DB) ([]aiAssistantUIArchiveMeta, bool, error) {
+	rows, err := db.Query(`SELECT position, message_id, role, COALESCE(session_key, ''), signature
+		FROM ai_assistant_ui_messages WHERE location=? ORDER BY position`, aiAssistantUIArchiveLocation)
+	if err != nil {
+		return nil, false, err
+	}
+	metas := make([]aiAssistantUIArchiveMeta, 0)
+	seen := map[string]struct{}{}
+	valid := true
+	for rows.Next() {
+		var meta aiAssistantUIArchiveMeta
+		var sessionKey string
+		if err := rows.Scan(&meta.Position, &meta.ID, &meta.Role, &sessionKey, &meta.Signature); err != nil {
+			_ = rows.Close()
+			return nil, false, err
+		}
+		meta.ID = strings.TrimSpace(meta.ID)
+		meta.Local = aiUILocalSessionKey(sessionKey)
+		metas = append(metas, meta)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, false, err
+	}
+	_ = rows.Close()
+	for i := range metas {
+		id := strings.TrimSpace(metas[i].ID)
+		if id == "" {
+			valid = false
+			break
+		}
+		if _, dup := seen[id]; dup {
+			valid = false
+			break
+		}
+		seen[id] = struct{}{}
+	}
+	if !valid {
+		return nil, false, nil
+	}
+	if len(metas) == 0 {
+		return metas, true, nil
+	}
+	fieldsByPosition, err := loadAIAssistantUIArchiveSlotFields(db)
+	if err != nil {
+		return nil, false, err
+	}
+	for i := range metas {
+		fields := fieldsByPosition[metas[i].Position]
+		metas[i].StayHot = aiUIArchiveStayHot(fields)
+	}
+	return metas, true, nil
+}
+
+// loadAIAssistantUIArchiveSlotFields reads only the fields that decide whether
+// a message must stay in the hot window (unfinished task card / confirmation
+// card). Heavy fields (reasoning, codingTimeline, ...) are never decoded here.
+func loadAIAssistantUIArchiveSlotFields(db *sql.DB) (map[int]aiUIArchiveSlotFields, error) {
+	unfinishedPrefix := sqliteMapFieldPath("", "unfinishedSlot")
+	confirmationPrefix := sqliteMapFieldPath("", "confirmation")
+	unfinishedStatusPath := sqliteMapFieldPath(unfinishedPrefix, "status")
+	confirmationStatusPath := sqliteMapFieldPath(confirmationPrefix, "status")
+	// Flattened paths append '/...' to the map prefix (ASCII '/' < '0'), so
+	// a half-open range selects the prefix row and all descendants while
+	// letting SQLite use the (location, field_path) index.
+	rows, err := db.Query(`SELECT message_position, field_path, value_type, value_text
+		FROM ai_assistant_ui_message_fields
+		WHERE location=? AND (
+			(field_path >= ? AND field_path < ?)
+			OR (field_path >= ? AND field_path < ?)
+		)`,
+		aiAssistantUIArchiveLocation,
+		unfinishedPrefix, unfinishedPrefix+"0",
+		confirmationPrefix, confirmationPrefix+"0")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]aiUIArchiveSlotFields{}
+	for rows.Next() {
+		var position int
+		var path, kind string
+		var text sql.NullString
+		if err := rows.Scan(&position, &path, &kind, &text); err != nil {
+			return nil, err
+		}
+		state := out[position]
+		switch {
+		case path == unfinishedPrefix:
+			// An empty map row has no descendants; a non-empty map never
+			// writes the prefix row itself.
+		case strings.HasPrefix(path, unfinishedPrefix+"/"):
+			state.unfinishedNonEmpty = true
+			if path == unfinishedStatusPath && kind == "s" {
+				state.unfinishedStatus = text.String
+			}
+		case path == confirmationPrefix:
+		case strings.HasPrefix(path, confirmationPrefix+"/"):
+			state.confirmationNonEmpty = true
+			if path == confirmationStatusPath && kind == "s" {
+				state.confirmationStatus = text.String
+			}
+		}
+		out[position] = state
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func aiUIArchiveStayHot(fields aiUIArchiveSlotFields) bool {
+	if fields.unfinishedNonEmpty {
+		status := strings.ToLower(strings.TrimSpace(fields.unfinishedStatus))
+		switch status {
+		case "completed", "resumed", "dismissed":
+			return false
+		default:
+			return true
+		}
+	}
+	if fields.confirmationNonEmpty {
+		status := strings.ToLower(strings.TrimSpace(fields.confirmationStatus))
+		if status == "" || status == "pending" {
+			return true
+		}
+	}
+	return false
+}
+
+func aiUILocalSessionKey(sessionKey string) bool {
+	key := strings.TrimSpace(sessionKey)
+	return key == "" || strings.EqualFold(key, "desktop-user")
+}
+
+// loadAIAssistantUILocalMessageRows decodes only the local-scoped rows of one
+// UI-state table, preserving their stored order.
+func loadAIAssistantUILocalMessageRows(db aiAssistantUIQueryer, location int) ([]map[string]interface{}, error) {
+	rows, err := db.Query(`SELECT position FROM ai_assistant_ui_messages
+		WHERE location=? AND is_local=1 ORDER BY position`, location)
+	if err != nil {
+		return nil, err
+	}
+	positions := make([]int, 0)
+	for rows.Next() {
+		var position int
+		if err := rows.Scan(&position); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		positions = append(positions, position)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+	byPosition, err := loadAIAssistantUIMessageRowsAtPositions(db, location, positions)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]interface{}, 0, len(positions))
+	for _, position := range positions {
+		if message := byPosition[position]; message != nil {
+			out = append(out, message)
+		}
+	}
+	return out, nil
+}
+
+// loadAIAssistantUIMessageRowsAtPositions decodes only the selected rows of one
+// UI-state table. Positions are deduplicated and chunked to respect SQLite's
+// bind-variable limit.
+func loadAIAssistantUIMessageRowsAtPositions(db aiAssistantUIQueryer, location int, positions []int) (map[int]map[string]interface{}, error) {
+	out := make(map[int]map[string]interface{}, len(positions))
+	if len(positions) == 0 {
+		return out, nil
+	}
+	seen := map[int]struct{}{}
+	unique := make([]int, 0, len(positions))
+	for _, position := range positions {
+		if _, ok := seen[position]; ok {
+			continue
+		}
+		seen[position] = struct{}{}
+		unique = append(unique, position)
+	}
+	const chunkSize = 300
+	for start := 0; start < len(unique); start += chunkSize {
+		end := start + chunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		chunk := unique[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, location)
+		for _, position := range chunk {
+			args = append(args, position)
+		}
+		rows, err := db.Query(`SELECT position, message_id, role, content, session_key, timestamp_ms
+			FROM ai_assistant_ui_messages WHERE location=? AND position IN (`+placeholders+`) ORDER BY position`, args...)
+		if err != nil {
+			return nil, err
+		}
+		positionsInChunk := make([]int, 0, len(chunk))
+		messages := make(map[int]map[string]interface{}, len(chunk))
+		for rows.Next() {
+			var position int
+			var messageID, role string
+			var content, sessionKey sql.NullString
+			var timestamp sql.NullFloat64
+			if err := rows.Scan(&position, &messageID, &role, &content, &sessionKey, &timestamp); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			message := map[string]interface{}{"id": messageID, "role": role}
+			if content.Valid {
+				message["content"] = content.String
+			}
+			if sessionKey.Valid {
+				message["sessionKey"] = sessionKey.String
+			}
+			if timestamp.Valid {
+				message["timestamp"] = timestamp.Float64
+			}
+			positionsInChunk = append(positionsInChunk, position)
+			messages[position] = message
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+
+		fieldArgs := make([]any, 0, len(chunk)+1)
+		fieldArgs = append(fieldArgs, location)
+		for _, position := range chunk {
+			fieldArgs = append(fieldArgs, position)
+		}
+		fieldRows, err := db.Query(`SELECT message_position, field_path, value_type, value_text, value_number, value_bool
+			FROM ai_assistant_ui_message_fields
+			WHERE location=? AND message_position IN (`+placeholders+`)
+			ORDER BY message_position, field_path`, fieldArgs...)
+		if err != nil {
+			return nil, err
+		}
+		fieldsByPosition := make(map[int][]sqliteValueField)
+		for fieldRows.Next() {
+			var position int
+			var field sqliteValueField
+			var text sql.NullString
+			var number sql.NullFloat64
+			var boolean sql.NullBool
+			if err := fieldRows.Scan(&position, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
+				_ = fieldRows.Close()
+				return nil, err
+			}
+			field.Text = text.String
+			field.Number = number.Float64
+			field.Bool = boolean.Valid && boolean.Bool
+			fieldsByPosition[position] = append(fieldsByPosition[position], field)
+		}
+		if err := fieldRows.Err(); err != nil {
+			_ = fieldRows.Close()
+			return nil, err
+		}
+		_ = fieldRows.Close()
+		for _, position := range positionsInChunk {
+			message := messages[position]
+			if len(fieldsByPosition[position]) > 0 {
+				fields, err := unflattenSQLiteValueFields(fieldsByPosition[position])
+				if err != nil {
+					return nil, err
+				}
+				for key, value := range fields {
+					message[key] = value
+				}
+			}
+			out[position] = message
+		}
+	}
+	return out, nil
+}
+
+// aiUIMessagesHaveIDs reports whether every message carries a non-empty id.
+// When true the loose-key path in mergeConversationSnapshots cannot match
+// anything, so the window can use the id-only merge below without JSON-encoding
+// every hot message on each save.
+func aiUIMessagesHaveIDs(messages []map[string]interface{}) bool {
+	for _, message := range messages {
+		if conversationMessageID(message) == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// mergeAIMessagesByID mirrors mergeConversationSnapshots for message lists
+// whose ids are all non-empty, preserving the archived codingTimeline when the
+// newer copy lost it.
+func mergeAIMessagesByID(older, newer []map[string]interface{}) []map[string]interface{} {
+	newerIDs := make(map[string]struct{}, len(newer))
+	for _, message := range newer {
+		if id := conversationMessageID(message); id != "" {
+			newerIDs[id] = struct{}{}
+		}
+	}
+	timelines := map[string]interface{}{}
+	merged := make([]map[string]interface{}, 0, len(older)+len(newer))
+	for _, message := range older {
+		id := conversationMessageID(message)
+		if id != "" {
+			if _, ok := newerIDs[id]; ok {
+				if _, recorded := timelines[id]; !recorded {
+					if timeline := codingTimelineValue(message); timeline != nil {
+						timelines[id] = timeline
+					}
+				}
+				continue
+			}
+			merged = append(merged, message)
+			continue
+		}
+		merged = append(merged, message)
+	}
+	merged = append(merged, newer...)
+	if len(timelines) == 0 {
+		return merged
+	}
+	for i, message := range merged {
+		id := conversationMessageID(message)
+		if id == "" || codingTimelineValue(message) != nil {
+			continue
+		}
+		timeline, ok := timelines[id]
+		if !ok {
+			continue
+		}
+		if next, ok := messageWithCodingTimeline(message, timeline).(map[string]interface{}); ok {
+			merged[i] = next
+		}
+	}
+	return merged
+}
+
+// aiUIRecord is one entry in the merged archive + hot ordering used by the
+// window. Archive-sourced records carry no payload; newer records carry the
+// caller's map and are written only if they land in the archive.
+type aiUIRecord struct {
+	id              string
+	role            string
+	stayHot         bool
+	local           bool
+	fromArchive     bool
+	archivePosition int
+	signature       string
+	message         map[string]interface{}
+}
+
+func (a *App) writeAIAssistantUIArchiveRecordsLocked(db *sql.DB, meta []aiAssistantUIArchiveMeta, records []aiUIRecord) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	oldByID := make(map[string]aiAssistantUIArchiveMeta, len(meta))
+	for _, old := range meta {
+		oldByID[old.ID] = old
+	}
+	newIndex := make(map[string]int, len(records))
+	for index, record := range records {
+		if _, dup := newIndex[record.id]; dup {
+			return fmt.Errorf("duplicate archived message id %q", record.id)
+		}
+		newIndex[record.id] = index
+	}
+	keptOld := make(map[string]bool, len(records))
+	for _, old := range meta {
+		index, present := newIndex[old.ID]
+		if !present {
+			if err := deleteAIAssistantUIMessageRow(tx, aiAssistantUIArchiveLocation, old.Position); err != nil {
+				return err
+			}
+			continue
+		}
+		record := records[index]
+		if record.fromArchive {
+			keptOld[old.ID] = true
+			continue
+		}
+		signature := record.signature
+		if signature == "" {
+			signature, err = aiAssistantUIMessageSignature(record.message)
+			if err != nil {
+				return err
+			}
+		}
+		if signature == old.Signature {
+			keptOld[old.ID] = true
+			continue
+		}
+		// The payload changed: drop the old row and insert the new one below.
+		if err := deleteAIAssistantUIMessageRow(tx, aiAssistantUIArchiveLocation, old.Position); err != nil {
+			return err
+		}
+	}
+	oldPositions := make([]int, 0, len(keptOld))
+	uniformDelta := 0
+	uniform := len(keptOld) > 0
+	firstDelta := true
+	anyShift := false
+	for id := range keptOld {
+		oldPosition := oldByID[id].Position
+		oldPositions = append(oldPositions, oldPosition)
+		delta := newIndex[id] - oldPosition
+		if delta != 0 {
+			anyShift = true
+		}
+		if firstDelta {
+			uniformDelta = delta
+			firstDelta = false
+		} else if delta != uniformDelta {
+			uniform = false
+		}
+	}
+	if anyShift {
+		if uniform {
+			// The common trim/appended-prefix case shifts every retained row by
+			// the same delta. Move the whole block out of the target range once,
+			// then translate it back in two statements instead of issuing two
+			// UPDATEs per retained message.
+			offset := 1
+			for _, old := range meta {
+				if old.Position >= offset {
+					offset = old.Position + 1
+				}
+			}
+			if len(records) >= offset {
+				offset = len(records) + 1
+			}
+			if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position = position + ? WHERE location=?`,
+				offset, aiAssistantUIArchiveLocation); err != nil {
+				return err
+			}
+			if err := shiftAIAssistantUIFieldPositions(tx, oldPositions, offset); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position = position - ? + ? WHERE location=?`,
+				offset, uniformDelta, aiAssistantUIArchiveLocation); err != nil {
+				return err
+			}
+			shifted := make([]int, len(oldPositions))
+			for i, position := range oldPositions {
+				shifted[i] = position + offset
+			}
+			if err := shiftAIAssistantUIFieldPositions(tx, shifted, uniformDelta-offset); err != nil {
+				return err
+			}
+		} else {
+			// Arbitrary reordering: move retained positions out of the
+			// non-negative space first so updating them to their new positions
+			// cannot collide on the PK.
+			if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position = -position - 1 WHERE location=?`, aiAssistantUIArchiveLocation); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE ai_assistant_ui_message_fields SET message_position = -message_position - 1 WHERE location=?`, aiAssistantUIArchiveLocation); err != nil {
+				return err
+			}
+			for id := range keptOld {
+				oldPosition := oldByID[id].Position
+				newPosition := newIndex[id]
+				negative := -oldPosition - 1
+				if _, err := tx.Exec(`UPDATE ai_assistant_ui_message_fields SET message_position=? WHERE location=? AND message_position=?`,
+					newPosition, aiAssistantUIArchiveLocation, negative); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position=? WHERE location=? AND position=?`,
+					newPosition, aiAssistantUIArchiveLocation, negative); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for position, record := range records {
+		if keptOld[record.id] {
+			continue
+		}
+		if record.message == nil {
+			return fmt.Errorf("archived message %q has no payload", record.id)
+		}
+		signature := record.signature
+		if signature == "" {
+			signature, err = aiAssistantUIMessageSignature(record.message)
+			if err != nil {
+				return err
+			}
+		}
+		if err := insertAIAssistantUIMessageRow(tx, aiAssistantUIArchiveLocation, position, record.message, signature); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if store := a.aiAssistantUIStateDB; store != nil && store.messageSignatures != nil {
+		delete(store.messageSignatures, aiAssistantUIArchiveLocation)
+	}
+	return nil
+}
+
+// shiftAIAssistantUIFieldPositions shifts the field rows of the selected
+// message positions in chunks to stay under SQLite's bind-variable limit.
+func shiftAIAssistantUIFieldPositions(tx *sql.Tx, positions []int, delta int) error {
+	if len(positions) == 0 || delta == 0 {
+		return nil
+	}
+	const chunkSize = 300
+	for start := 0; start < len(positions); start += chunkSize {
+		end := start + chunkSize
+		if end > len(positions) {
+			end = len(positions)
+		}
+		chunk := positions[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, len(chunk)+2)
+		args = append(args, delta, aiAssistantUIArchiveLocation)
+		for _, position := range chunk {
+			args = append(args, position)
+		}
+		if _, err := tx.Exec(`UPDATE ai_assistant_ui_message_fields
+			SET message_position = message_position + ?
+			WHERE location=? AND message_position IN (`+placeholders+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"fmt"
 	"log"
 	"strings"
 )
@@ -23,34 +24,38 @@ func (a *App) readAIAssistantUIArchiveMapsLocked() []map[string]interface{} {
 	if err != nil {
 		return []map[string]interface{}{}
 	}
-	store := a.aiAssistantUIStateDB
-	if store != nil && store.archiveCacheValid {
-		return store.archiveCache
-	}
+	// Do not retain the decoded archive in memory: the archive can hold
+	// hundreds of large messages, and most saves never need their bodies.
 	messages, err := loadAIAssistantUIMessageRows(db, aiAssistantUIArchiveLocation)
 	if err != nil {
 		return []map[string]interface{}{}
 	}
-	if store != nil {
-		store.archiveCache = messages
-		store.archiveCacheValid = true
-	}
 	return messages
-}
-
-func (a *App) readAIAssistantUIArchiveLocked() []interface{} {
-	return mapsToAny(a.readAIAssistantUIArchiveMapsLocked())
 }
 
 func (a *App) readAIAssistantUIMessagesLocked() []map[string]interface{} {
 	if a == nil {
 		return nil
 	}
-	state, err := a.loadAIAssistantUIStateLocked()
+	db, err := a.aiAssistantUIStateDBLocked()
 	if err != nil {
 		return nil
 	}
-	return state.Messages
+	messages, err := loadAIAssistantUIMessageRows(db, aiAssistantUIHotLocation)
+	if err != nil {
+		return nil
+	}
+	out := make([]map[string]interface{}, 0, len(messages))
+	for _, message := range messages {
+		if message == nil {
+			continue
+		}
+		normalizeAIAssistantUIMessage(message)
+		if isPersistableAIAssistantUIMessage(message) {
+			out = append(out, message)
+		}
+	}
+	return out
 }
 
 func (a *App) writeAIAssistantUIArchiveLocked(messages []interface{}) error {
@@ -58,33 +63,21 @@ func (a *App) writeAIAssistantUIArchiveLocked(messages []interface{}) error {
 	if err != nil {
 		return err
 	}
-	store := a.aiAssistantUIStateDB
-	var cache map[string]aiAssistantUIMessageSignatureEntry
-	if store != nil && store.messageSignatures != nil {
-		cache = store.messageSignatures[aiAssistantUIArchiveLocation]
-	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	nextCache, err := writeAIAssistantUIArchiveTxWithCache(tx, messages, cache)
-	if err != nil {
+	if err := writeAIAssistantUIArchiveTx(tx, messages); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if store != nil {
-		if store.messageSignatures == nil {
-			store.messageSignatures = map[int]map[string]aiAssistantUIMessageSignatureEntry{}
-		}
-		store.messageSignatures[aiAssistantUIArchiveLocation] = nextCache
-		// Drop the decoded cache rather than retaining caller-owned maps. The
-		// next read reloads once; unchanged archives stay cached across the
-		// many hot-tail saves that happen while a turn streams.
-		store.archiveCache = nil
-		store.archiveCacheValid = false
+	// Never retain a clone of the full archive as a signature cache; only the
+	// small hot tail is worth caching across streaming saves.
+	if store := a.aiAssistantUIStateDB; store != nil && store.messageSignatures != nil {
+		delete(store.messageSignatures, aiAssistantUIArchiveLocation)
 	}
 	return nil
 }
@@ -112,7 +105,212 @@ func (a *App) readAIAssistantUIArchiveCountLocked() int {
 // The caller holds aiAssistantUIStateMu. Archive rows are written here. Hot
 // rows are written here only when includeDisk is false and the loaded
 // transcript was longer than the hot tail.
+//
+// The common path decides the window from a lightweight archive index (ids,
+// roles, stay-hot flags) and reads/writes only the archive rows that move or
+// change. Full message bodies are decoded only for the hot tail and for rows
+// that leave the archive.
 func (a *App) windowAIAssistantUIStateLocked(state *AIAssistantUIState, includeDisk bool) error {
+	if a == nil || state == nil {
+		return nil
+	}
+	db, err := a.aiAssistantUIStateDBLocked()
+	if err != nil {
+		return err
+	}
+	meta, ok, err := loadAIAssistantUIArchiveMeta(db)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return a.windowAIAssistantUIStateFullLocked(state, includeDisk)
+	}
+	storedCount := len(state.Messages)
+	newer := append([]map[string]interface{}(nil), state.Messages...)
+	if includeDisk {
+		diskHot := a.readAIAssistantUIMessagesLocked()
+		if aiUIMessagesHaveIDs(diskHot) && aiUIMessagesHaveIDs(newer) {
+			newer = mergeAIMessagesByID(diskHot, newer)
+		} else {
+			newer = mergeConversationViewMaps(diskHot, newer)
+		}
+	}
+	newerByID := make(map[string]int, len(newer))
+	for i, message := range newer {
+		id := conversationMessageID(message)
+		if id == "" {
+			return a.windowAIAssistantUIStateFullLocked(state, includeDisk)
+		}
+		if _, dup := newerByID[id]; dup {
+			return a.windowAIAssistantUIStateFullLocked(state, includeDisk)
+		}
+		newerByID[id] = i
+	}
+	overlapPositions := make([]int, 0)
+	for _, entry := range meta {
+		if _, overridden := newerByID[entry.ID]; overridden {
+			overlapPositions = append(overlapPositions, entry.Position)
+		}
+	}
+	if len(overlapPositions) > 0 {
+		payloads, err := loadAIAssistantUIMessageRowsAtPositions(db, aiAssistantUIArchiveLocation, overlapPositions)
+		if err != nil {
+			return err
+		}
+		for _, entry := range meta {
+			index, overridden := newerByID[entry.ID]
+			if !overridden {
+				continue
+			}
+			archived := payloads[entry.Position]
+			if archived == nil {
+				continue
+			}
+			if timeline := codingTimelineValue(archived); timeline != nil && codingTimelineValue(newer[index]) == nil {
+				if next, ok := messageWithCodingTimeline(newer[index], timeline).(map[string]interface{}); ok {
+					newer[index] = next
+				}
+			}
+		}
+	}
+	records := make([]aiUIRecord, 0, len(meta)+len(newer))
+	for _, entry := range meta {
+		if _, overridden := newerByID[entry.ID]; overridden {
+			continue
+		}
+		records = append(records, aiUIRecord{
+			id:              entry.ID,
+			role:            strings.ToLower(strings.TrimSpace(entry.Role)),
+			stayHot:         entry.StayHot,
+			local:           entry.Local,
+			fromArchive:     true,
+			archivePosition: entry.Position,
+			signature:       entry.Signature,
+		})
+	}
+	for _, message := range newer {
+		role, _ := message["role"].(string)
+		records = append(records, aiUIRecord{
+			id:      conversationMessageID(message),
+			role:    strings.ToLower(strings.TrimSpace(role)),
+			stayHot: conversationViewStayHot(message),
+			local:   conversationViewIsLocal(message),
+			message: message,
+		})
+	}
+	n := len(records)
+	roleAt := func(i int) string {
+		if i < 0 || i >= n {
+			return ""
+		}
+		return records[i].role
+	}
+	stayHotAt := func(i int) bool {
+		if i < 0 || i >= n {
+			return false
+		}
+		return records[i].stayHot
+	}
+	cut := conversationViewCut(n, roleAt, stayHotAt)
+	hotRecords := records[cut:]
+	earlierRecords := records[:cut]
+	if len(earlierRecords) > conversationViewArchiveMax {
+		earlierRecords = earlierRecords[len(earlierRecords)-conversationViewArchiveMax:]
+	}
+	hotArchivePositions := make([]int, 0)
+	for _, record := range hotRecords {
+		if record.fromArchive {
+			hotArchivePositions = append(hotArchivePositions, record.archivePosition)
+		}
+	}
+	hotPayloads := map[int]map[string]interface{}{}
+	if len(hotArchivePositions) > 0 {
+		hotPayloads, err = loadAIAssistantUIMessageRowsAtPositions(db, aiAssistantUIArchiveLocation, hotArchivePositions)
+		if err != nil {
+			return err
+		}
+	}
+	hot := make([]map[string]interface{}, 0, len(hotRecords))
+	for _, record := range hotRecords {
+		if !record.fromArchive {
+			hot = append(hot, record.message)
+			continue
+		}
+		message := hotPayloads[record.archivePosition]
+		if message == nil {
+			return fmt.Errorf("archived message %q at position %d is missing", record.id, record.archivePosition)
+		}
+		hot = append(hot, message)
+	}
+	archivedCount := 0
+	for _, record := range earlierRecords {
+		if record.local {
+			archivedCount++
+		}
+	}
+	state.Messages = hot
+	state.ArchivedCount = archivedCount
+
+	archiveSame := len(earlierRecords) == len(meta)
+	if archiveSame {
+		for i := range earlierRecords {
+			record := earlierRecords[i]
+			old := meta[i]
+			if record.id != old.ID {
+				archiveSame = false
+				break
+			}
+			if record.fromArchive {
+				continue
+			}
+			signature := record.signature
+			if signature == "" {
+				signature, err = aiAssistantUIMessageSignature(record.message)
+				if err != nil {
+					return err
+				}
+				earlierRecords[i].signature = signature
+			}
+			if signature != old.Signature {
+				archiveSame = false
+				break
+			}
+		}
+	}
+	if archiveSame {
+		if includeDisk || storedCount == len(hot) {
+			return nil
+		}
+		// Load path: the archive did not change, but a wider stored hot tail
+		// still needs to be normalized.
+		path := a.aiAssistantUIStateDBPath()
+		state.StoragePath = ""
+		if err := a.saveAIAssistantUIStateLocked(*state); err != nil {
+			return err
+		}
+		log.Printf("[paths] ai_assistant_ui_state windowed path=%q hot=%d archived=%d", path, len(hot), len(earlierRecords))
+		return nil
+	}
+	if err := a.writeAIAssistantUIArchiveRecordsLocked(db, meta, earlierRecords); err != nil {
+		return err
+	}
+	if includeDisk {
+		return nil
+	}
+	path := a.aiAssistantUIStateDBPath()
+	state.StoragePath = ""
+	if err := a.saveAIAssistantUIStateLocked(*state); err != nil {
+		return err
+	}
+	log.Printf("[paths] ai_assistant_ui_state windowed path=%q hot=%d archived=%d", path, len(hot), len(earlierRecords))
+	return nil
+}
+
+// windowAIAssistantUIStateFullLocked is the legacy full-map fallback for
+// archive rows without usable ids (or duplicate ids) that need the rewrite
+// path. It decodes the archive once and writes it through the generic row
+// writer.
+func (a *App) windowAIAssistantUIStateFullLocked(state *AIAssistantUIState, includeDisk bool) error {
 	if a == nil || state == nil {
 		return nil
 	}
@@ -152,14 +350,25 @@ func (a *App) LoadAIAssistantUIArchive() []map[string]interface{} {
 	aiAssistantUIStateMu.Lock()
 	defer aiAssistantUIStateMu.Unlock()
 
-	out := make([]map[string]interface{}, 0)
-	for _, message := range a.readAIAssistantUIArchiveLocked() {
-		if !conversationViewIsLocal(message) {
+	if a == nil {
+		return []map[string]interface{}{}
+	}
+	db, err := a.aiAssistantUIStateDBLocked()
+	if err != nil {
+		return []map[string]interface{}{}
+	}
+	// Filter in SQL so project-scoped rows sharing the archive table are never
+	// decoded for the desktop archive view.
+	messages, err := loadAIAssistantUILocalMessageRows(db, aiAssistantUIArchiveLocation)
+	if err != nil {
+		return []map[string]interface{}{}
+	}
+	out := make([]map[string]interface{}, 0, len(messages))
+	for _, message := range messages {
+		if message == nil || !conversationViewIsLocal(message) {
 			continue
 		}
-		if mapped := conversationViewMap(message); mapped != nil {
-			out = append(out, mapped)
-		}
+		out = append(out, message)
 	}
 	return out
 }

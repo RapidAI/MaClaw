@@ -29,15 +29,22 @@ import (
 )
 
 const (
-	MaxConversationTurns      = 40
-	MaxMemoryTokenEstimate    = 60_000
-	MemoryTTL                 = 2 * time.Hour
-	MemoryCleanupInterval     = 10 * time.Minute
-	MemoryPersistDebounce     = 150 * time.Millisecond
-	MemoryPersistSignalBuffer = 1
-	MemoryShardCount          = 16
-	InFlightTaskLease         = 30 * time.Minute
-	InFlightTaskRenewInterval = 2 * time.Minute
+	MaxConversationTurns   = 40
+	MaxMemoryTokenEstimate = 60_000
+	MemoryTTL              = 2 * time.Hour
+	MemoryCleanupInterval  = 10 * time.Minute
+	// MemoryEntryIdleTTL bounds how long an unmodified SQLite-backed session
+	// may keep its decoded transcript in RAM. Session metadata stays resident
+	// (session state, branch tip, recovery slots); the entries are reloaded
+	// from SQLite on demand so idle desktop/project tabs do not accumulate
+	// every transcript in memory.
+	MemoryEntryIdleTTL         = 2 * time.Minute
+	MemoryEntryReleaseInterval = 30 * time.Second
+	MemoryPersistDebounce      = 150 * time.Millisecond
+	MemoryPersistSignalBuffer  = 1
+	MemoryShardCount           = 16
+	InFlightTaskLease          = 30 * time.Minute
+	InFlightTaskRenewInterval  = 2 * time.Minute
 )
 
 type UnfinishedTaskSlotSource string
@@ -383,6 +390,13 @@ type conversationSession struct {
 	persistedRawEntries []ConversationEntry
 	entryOrder          map[string]int
 	entriesLoaded       bool
+	// clearEntries deletes every stored node for this session on the next
+	// SQLite flush without requiring the old transcript to be loaded first.
+	clearEntries bool
+	// entryCacheAt is when the decoded entry cache was last loaded or written.
+	// SQLite sessions whose cache is clean and idle past MemoryEntryIdleTTL
+	// release entries/persisted snapshots and reload them from the database.
+	entryCacheAt        time.Time
 	activeBranchTipID   string
 	lastAccess          time.Time
 	unfinishedSlot      *UnfinishedTaskSlot
@@ -679,11 +693,16 @@ func (cm *ConversationMemory) evictionLoop() {
 	defer cm.evictionWG.Done()
 	ticker := time.NewTicker(MemoryCleanupInterval)
 	defer ticker.Stop()
+	entryTicker := time.NewTicker(MemoryEntryReleaseInterval)
+	defer entryTicker.Stop()
 	for {
 		select {
 		case <-ticker.C:
 			cm.ExpireStaleInFlightTasks(time.Now(), InFlightTaskLease)
 			cm.EvictExpired()
+			cm.ReleaseIdleEntries(time.Now(), MemoryEntryIdleTTL)
+		case <-entryTicker.C:
+			cm.ReleaseIdleEntries(time.Now(), MemoryEntryIdleTTL)
 		case <-cm.evictionStopCh:
 			return
 		}
@@ -871,6 +890,8 @@ func (cm *ConversationMemory) persistLoop() {
 			timerCh = nil
 			if err := cm.flushDirty(); err != nil {
 				log.Printf("[conversation_memory] persist failed: %v", err)
+			} else {
+				cm.releaseCleanEntriesAfterFlush()
 			}
 		case <-cm.persistStopCh:
 			if timer != nil {
@@ -1066,7 +1087,11 @@ func (cm *ConversationMemory) flushDirtyLocked() error {
 // process may be killed before the async persist loop runs.
 func (cm *ConversationMemory) FlushNow() error {
 	cm.ensureLoaded()
-	return cm.flushDirty()
+	err := cm.flushDirty()
+	if err == nil {
+		cm.releaseCleanEntriesAfterFlush()
+	}
+	return err
 }
 
 // FlushUser durably writes one owner's session without rewriting unrelated
@@ -1078,12 +1103,20 @@ func (cm *ConversationMemory) FlushUser(userID string) error {
 	}
 	cm.ensureLoaded()
 	userID = strings.TrimSpace(userID)
+	if cm.sqliteActive() {
+		err := func() error {
+			cm.flushMu.Lock()
+			defer cm.flushMu.Unlock()
+			cm.markSQLiteSessionDirty(userID)
+			return cm.flushSQLiteDirtyForUser(userID)
+		}()
+		if err == nil {
+			cm.releaseCleanEntriesAfterFlush()
+		}
+		return err
+	}
 	cm.flushMu.Lock()
 	defer cm.flushMu.Unlock()
-	if cm.sqliteActive() {
-		cm.markSQLiteSessionDirty(userID)
-		return cm.flushSQLiteDirtyForUser(userID)
-	}
 	if path, ok := cm.detachedPath(userID); ok && strings.TrimSpace(path) != "" {
 		return cm.writeDetachedUser(userID)
 	}
@@ -1143,18 +1176,29 @@ func (cm *ConversationMemory) Load(userID string) []ConversationEntry {
 
 // LoadAll returns every persisted conversation entry, including inactive
 // branches. Most prompt-building code should use Load/LoadActiveBranch instead.
+// For SQLite sessions that are not currently loaded in memory this reads the
+// rows directly from the database without hydrating the in-memory cache.
 func (cm *ConversationMemory) LoadAll(userID string) []ConversationEntry {
 	cm.ensureLoaded()
-	cm.ensureSessionEntriesLoaded(userID)
 	sh := cm.shardNoWait(userID)
 	sh.mu.RLock()
-	defer sh.mu.RUnlock()
 	s := sh.sessions[userID]
 	if s == nil {
+		sh.mu.RUnlock()
 		return nil
+	}
+	if cm.sqliteReadable() && !s.entriesLoaded {
+		sh.mu.RUnlock()
+		entries, _, err := cm.sqlite.loadEntries(userID)
+		if err != nil {
+			log.Printf("[ConversationMemory] SQLite all-entries load failed user=%q err=%v", userID, err)
+			return nil
+		}
+		return entries
 	}
 	out := make([]ConversationEntry, len(s.entries))
 	copy(out, s.entries)
+	sh.mu.RUnlock()
 	return out
 }
 
@@ -1167,7 +1211,7 @@ func (cm *ConversationMemory) LoadActiveBranch(userID string) []ConversationEntr
 		sh.mu.RUnlock()
 		return nil
 	}
-	if cm.sqliteActive() && !s.entriesLoaded {
+	if cm.sqliteReadable() && !s.entriesLoaded {
 		tipID := s.activeBranchTipID
 		sh.mu.RUnlock()
 		entries, err := cm.sqlite.loadActiveBranch(userID, tipID)
@@ -1200,7 +1244,10 @@ func (cm *ConversationMemory) Save(userID string, entries []ConversationEntry) {
 	cm.checkpointLockedMutation(func() {
 		entries = deduplicateAdjacentAssistantEntriesForActiveBranch(entries)
 		now := time.Now()
-		cm.ensureSessionEntriesLoaded(userID)
+		if !cm.ensureSessionEntriesLoaded(userID) {
+			log.Printf("[ConversationMemory] Save skipped: transcript load failed user=%q", userID)
+			return
+		}
 		sh := cm.shardNoWait(userID)
 		sh.mu.Lock()
 		s := sh.sessions[userID]
@@ -1263,7 +1310,10 @@ func (cm *ConversationMemory) UpdateEntries(userID string, update func(entries [
 		}
 		entries := deduplicateAdjacentAssistantEntriesForActiveBranch(next)
 		now := time.Now()
-		cm.ensureSessionEntriesLoaded(userID)
+		if !cm.ensureSessionEntriesLoaded(userID) {
+			log.Printf("[ConversationMemory] UpdateEntries skipped: transcript load failed user=%q", userID)
+			return
+		}
 		sh := cm.shardNoWait(userID)
 		sh.mu.Lock()
 		s := sh.sessions[userID]
@@ -1292,7 +1342,9 @@ func (cm *ConversationMemory) FinishHandoffCompaction(userID, compactionID strin
 	}
 	updated := false
 	cm.checkpointLockedMutation(func() {
-		cm.ensureSessionEntriesLoaded(userID)
+		if !cm.ensureSessionEntriesLoaded(userID) {
+			return
+		}
 		sh := cm.shardNoWait(userID)
 		sh.mu.Lock()
 		s := sh.sessions[userID]
@@ -1311,7 +1363,9 @@ func (cm *ConversationMemory) FinishHandoffCompaction(userID, compactionID strin
 			updated = true
 		}
 		if updated {
-			s.lastAccess = time.Now()
+			now := time.Now()
+			s.lastAccess = now
+			s.entryCacheAt = now
 		}
 		sh.mu.Unlock()
 		if updated {
@@ -1331,7 +1385,9 @@ func (cm *ConversationMemory) ReplaceCompactionPlaceholder(userID, compactionID,
 	}
 	updated := false
 	cm.checkpointLockedMutation(func() {
-		cm.ensureSessionEntriesLoaded(userID)
+		if !cm.ensureSessionEntriesLoaded(userID) {
+			return
+		}
 		sh := cm.shardNoWait(userID)
 		sh.mu.Lock()
 		s := sh.sessions[userID]
@@ -1353,7 +1409,9 @@ func (cm *ConversationMemory) ReplaceCompactionPlaceholder(userID, compactionID,
 			updated = true
 		}
 		if updated {
-			s.lastAccess = time.Now()
+			now := time.Now()
+			s.lastAccess = now
+			s.entryCacheAt = now
 		}
 		sh.mu.Unlock()
 		if updated {
@@ -1399,6 +1457,10 @@ func adoptCompletedCompactionSummaries(stored, incoming []ConversationEntry) []C
 // saveEntriesLocked is Save's branch-preserving mutation. The caller must
 // hold the owning user shard write lock.
 func (cm *ConversationMemory) saveEntriesLocked(s *conversationSession, entries []ConversationEntry, now time.Time) {
+	if s != nil {
+		s.entryCacheAt = now
+		s.entriesLoaded = true
+	}
 	if len(entries) == 0 {
 		s.entries = nil
 		s.activeBranchTipID = ""
@@ -1460,7 +1522,10 @@ func (cm *ConversationMemory) Append(userID string, entries ...ConversationEntry
 			return
 		}
 		now := time.Now()
-		cm.ensureSessionEntriesLoaded(userID)
+		if !cm.ensureSessionEntriesLoaded(userID) {
+			log.Printf("[ConversationMemory] Append skipped: transcript load failed user=%q", userID)
+			return
+		}
 		sh := cm.shardNoWait(userID)
 		sh.mu.Lock()
 		s := sh.sessions[userID]
@@ -1475,6 +1540,8 @@ func (cm *ConversationMemory) Append(userID string, entries ...ConversationEntry
 		s.activeBranchTipID = tree.TipID()
 		s.entries = tree.AllConversationEntries()
 		s.lastAccess = now
+		s.entryCacheAt = now
+		s.entriesLoaded = true
 		sh.mu.Unlock()
 		cm.markSessionDirty(userID)
 	})
@@ -1492,7 +1559,7 @@ func (cm *ConversationMemory) SetActiveBranchTip(userID, tipID string) bool {
 		if s == nil {
 			return
 		}
-		if cm.sqliteActive() && !s.entriesLoaded {
+		if cm.sqliteReadable() && !s.entriesLoaded {
 			_, found, err := cm.sqlite.loadEntry(userID, tipID)
 			if err != nil || !found {
 				return
@@ -1940,10 +2007,12 @@ func (cm *ConversationMemory) ClearConversationButKeepSlot(userID string) {
 			sh.mu.Unlock()
 			return
 		}
-		s.entries = nil
+		now := time.Now()
+		cm.clearSessionEntriesLocked(s)
 		s.activeBranchTipID = ""
 		s.activeSlotID = ""
-		s.lastAccess = time.Now()
+		s.lastAccess = now
+		s.entryCacheAt = now
 		sh.mu.Unlock()
 		cm.markSessionDirty(userID)
 	})
@@ -1958,15 +2027,32 @@ func (cm *ConversationMemory) ClearConversationAndDismissSlot(userID string) {
 			sh.mu.Unlock()
 			return
 		}
-		s.entries = nil
+		now := time.Now()
+		cm.clearSessionEntriesLocked(s)
 		s.activeBranchTipID = ""
 		s.unfinishedSlot = nil
 		s.recoverySlots = nil
 		s.activeSlotID = ""
-		s.lastAccess = time.Now()
+		s.lastAccess = now
+		s.entryCacheAt = now
 		sh.mu.Unlock()
 		cm.markSessionDirty(userID)
 	})
+}
+
+// clearSessionEntriesLocked drops the in-memory transcript. On SQLite the
+// flush marks the session for a full node delete, so a lazily loaded session
+// does not have to read the whole transcript back just to clear it. The caller
+// holds the owning shard lock.
+func (cm *ConversationMemory) clearSessionEntriesLocked(s *conversationSession) {
+	s.entries = nil
+	s.persistedEntries = nil
+	s.persistedRawEntries = nil
+	s.entryOrder = nil
+	s.entriesLoaded = true
+	if cm.sqliteActive() {
+		s.clearEntries = true
+	}
 }
 
 // --- In-flight task marker ---
@@ -2044,7 +2130,9 @@ func (cm *ConversationMemory) persistInFlightCheckpointLocked(userID string, ent
 		return fmt.Errorf("%w: empty run ID", ErrInFlightCheckpointRunConflict)
 	}
 	entries = deduplicateAdjacentAssistantEntriesForActiveBranch(entries)
-	cm.ensureSessionEntriesLoaded(userID)
+	if !cm.ensureSessionEntriesLoaded(userID) {
+		return fmt.Errorf("conversation memory: transcript load failed for %q", userID)
+	}
 	sh := cm.shardNoWait(userID)
 	sh.mu.Lock()
 	s := sh.sessions[userID]
@@ -2377,7 +2465,9 @@ func (cm *ConversationMemory) SaveAndCompleteInFlightCheckpointForRun(userID, ru
 	cm.checkpointMu.Lock()
 	defer cm.checkpointMu.Unlock()
 
-	cm.ensureSessionEntriesLoaded(userID)
+	if !cm.ensureSessionEntriesLoaded(userID) {
+		return fmt.Errorf("conversation memory: transcript load failed for %q", userID)
+	}
 	sh := cm.shardNoWait(userID)
 	sh.mu.Lock()
 	s := sh.sessions[userID]
@@ -2555,8 +2645,11 @@ func (cm *ConversationMemory) RewriteAllSessions(rewrite func(userID string, ent
 		return
 	}
 	cm.checkpointLockedMutation(func() {
-		cm.ensureAllSessionEntriesLoaded()
 		now := time.Now()
+		if cm.sqliteActive() {
+			cm.rewriteAllSQLiteSessions(rewrite, now)
+			return
+		}
 		changed := false
 		for i := range cm.shards {
 			sh := cm.shards[i]
@@ -2571,6 +2664,7 @@ func (cm *ConversationMemory) RewriteAllSessions(rewrite func(userID string, ent
 				}
 				s.entries = next
 				s.lastAccess = now
+				s.entryCacheAt = now
 				changed = true
 				cm.markSessionDirty(userID)
 			}
@@ -2580,6 +2674,81 @@ func (cm *ConversationMemory) RewriteAllSessions(rewrite func(userID string, ent
 			cm.markDirtyAndScheduleFlush()
 		}
 	})
+}
+
+// rewriteAllSQLiteSessions walks one session at a time and flushes it
+// immediately, releasing transcripts that were not already resident before the
+// rewrite. Loading every session first (the old behavior) multiplied the whole
+// store's transcript size in memory at once.
+func (cm *ConversationMemory) rewriteAllSQLiteSessions(rewrite func(userID string, entries []ConversationEntry) []ConversationEntry, now time.Time) {
+	var userIDs []string
+	for _, sh := range cm.shards {
+		sh.mu.RLock()
+		for userID, s := range sh.sessions {
+			if s != nil {
+				userIDs = append(userIDs, userID)
+			}
+		}
+		sh.mu.RUnlock()
+	}
+	releaseLoaded := func(userID string) {
+		cm.flushMu.Lock()
+		sh := cm.shardNoWait(userID)
+		sh.mu.Lock()
+		if cur := sh.sessions[userID]; cur != nil && cur.entriesLoaded {
+			cur.entries = nil
+			cur.persistedEntries = nil
+			cur.persistedRawEntries = nil
+			cur.entryOrder = nil
+			cur.entriesLoaded = false
+			cur.entryCacheAt = time.Time{}
+		}
+		sh.mu.Unlock()
+		cm.flushMu.Unlock()
+	}
+	for _, userID := range userIDs {
+		sh := cm.shardNoWait(userID)
+		sh.mu.RLock()
+		s := sh.sessions[userID]
+		wasLoaded := s != nil && s.entriesLoaded
+		sh.mu.RUnlock()
+		if !wasLoaded {
+			if !cm.ensureSessionEntriesLoaded(userID) {
+				log.Printf("[ConversationMemory] rewrite skipped: transcript load failed user=%q", userID)
+				continue
+			}
+		}
+		sh.mu.Lock()
+		s = sh.sessions[userID]
+		if s == nil || len(s.entries) == 0 {
+			sh.mu.Unlock()
+			if !wasLoaded {
+				releaseLoaded(userID)
+			}
+			continue
+		}
+		next := rewrite(userID, s.entries)
+		if next == nil {
+			sh.mu.Unlock()
+			if !wasLoaded {
+				releaseLoaded(userID)
+			}
+			continue
+		}
+		s.entries = next
+		s.lastAccess = now
+		s.entryCacheAt = now
+		sh.mu.Unlock()
+		if err := cm.FlushUser(userID); err != nil {
+			// Keep the rewritten rows resident so a retry can persist them;
+			// dropping the cache after a failed write would lose the rewrite.
+			log.Printf("[ConversationMemory] rewrite flush failed user=%q err=%v", userID, err)
+			continue
+		}
+		if !wasLoaded {
+			releaseLoaded(userID)
+		}
+	}
 }
 
 // checkpointLockedMutation serializes a non-checkpoint session mutation with
@@ -3424,6 +3593,17 @@ func sessionNeedsMailboxLatchHistory(s *conversationSession) bool {
 	if s == nil || s.entriesLoaded {
 		return false
 	}
+	return sessionRequiresLatchHistory(s)
+}
+
+// sessionRequiresLatchHistory reports whether resolving this session's
+// mailbox latch needs the transcript rows, regardless of whether they are
+// currently loaded. Idle release skips these sessions so the next expiry tick
+// does not immediately reload them.
+func sessionRequiresLatchHistory(s *conversationSession) bool {
+	if s == nil {
+		return false
+	}
 	if strings.TrimSpace(s.inFlightTask) != "" && mailboxMutationTool(s.inFlightLastTool) && !s.inFlightMailboxUncertainDropped {
 		return true
 	}
@@ -4185,6 +4365,12 @@ func sanitizeConversationEntriesWithBaseline(entries, rawBaseline, sanitizedBase
 	if len(entries) == 0 {
 		return entries
 	}
+	if len(rawBaseline) == 0 && len(sanitizedBaseline) > 0 {
+		// Rows loaded from SQLite are already sanitized; the sanitized
+		// baseline doubles as the raw comparison baseline until the next
+		// flush stores an explicit raw snapshot.
+		rawBaseline = sanitizedBaseline
+	}
 	rawIndex := make(map[string]int, len(rawBaseline))
 	for i, entry := range rawBaseline {
 		if entry.ID == "" {
@@ -4194,16 +4380,52 @@ func sanitizeConversationEntriesWithBaseline(entries, rawBaseline, sanitizedBase
 			rawIndex[entry.ID] = i
 		}
 	}
-	out := make([]ConversationEntry, len(entries))
+	baselineMatch := func(entry ConversationEntry) (int, bool) {
+		if entry.ID == "" {
+			return 0, false
+		}
+		rawIdx, ok := rawIndex[entry.ID]
+		if !ok || rawIdx >= len(sanitizedBaseline) || !conversationEntriesEqual(rawBaseline[rawIdx], entry) {
+			return 0, false
+		}
+		return rawIdx, true
+	}
+	var out []ConversationEntry
+	aligned := len(entries) == len(sanitizedBaseline)
 	for i, entry := range entries {
-		if entry.ID != "" {
-			if rawIdx, ok := rawIndex[entry.ID]; ok && rawIdx < len(sanitizedBaseline) && conversationEntriesEqual(rawBaseline[rawIdx], entry) {
+		if rawIdx, ok := baselineMatch(entry); ok {
+			if aligned && rawIdx != i {
+				aligned = false
+			}
+			if out != nil {
 				out[i] = sanitizedBaseline[rawIdx]
-				continue
+			}
+			continue
+		}
+		aligned = false
+		if out == nil {
+			out = make([]ConversationEntry, len(entries))
+			for j := 0; j < i; j++ {
+				if rawIdx, ok := baselineMatch(entries[j]); ok {
+					out[j] = sanitizedBaseline[rawIdx]
+				}
 			}
 		}
 		next, _ := sanitizeConversationEntryForPersistence(entry)
 		out[i] = next
+	}
+	if out != nil {
+		return out
+	}
+	if aligned {
+		// The whole transcript still matches the sanitized baseline; share it
+		// instead of cloning every struct header on an unchanged flush.
+		return sanitizedBaseline
+	}
+	out = make([]ConversationEntry, len(entries))
+	for i, entry := range entries {
+		rawIdx, _ := baselineMatch(entry)
+		out[i] = sanitizedBaseline[rawIdx]
 	}
 	return out
 }
