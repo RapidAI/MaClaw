@@ -1669,6 +1669,18 @@ func (s *Service) reconcileIsolation(ctx context.Context) {
 		}
 		s.noteIsolationNftChainError(err)
 	}
+	// A drift rebuild whose create failed leaves the bridge gone and its
+	// containers offline until the next Enable. The periodic pass is the
+	// natural retry point; ensureIsolationBridgeTracked is idempotent, so a
+	// healthy bridge is only inspected here.
+	for _, b := range []struct{ name, device string }{
+		{IsolationBridgeDesktops, IsolationDevDesktops},
+		{IsolationBridgeRedroid, IsolationDevRedroid},
+	} {
+		if _, _, _, err := s.ensureIsolationBridgeTracked(ctx, b.name, b.device); err != nil {
+			log.Printf("[desktopd] isolation reconcile bridge %s: %v", b.name, err)
+		}
+	}
 	gwL, gwR := s.isolationGateways()
 	port := s.listenPort()
 	bin := s.iptablesBin()
