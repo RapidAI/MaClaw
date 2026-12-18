@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { CodingAgentProcessTimeline } from "../CodingAgentProcessTimeline";
 
@@ -116,6 +116,42 @@ describe("coding round order", () => {
         expect(summary.textContent || "").toContain("正在访问模型 xAI-Grok grok-4.7 模型");
         expect(summary.querySelector('[data-process-icon="model"]')).toBeTruthy();
         expect(summary.querySelector('[data-process-icon="search"]')).toBeTruthy();
+    });
+
+    it("keeps the live status off a history round the reader opened", () => {
+        // The live status describes the in-flight round — the last one,
+        // which auto-open opens. A round the reader opened while the turn
+        // runs must not claim it: its closing line would read 正在思考 over
+        // finished work.
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    row("r1", event({ round: 1, event: "tool_finished", detail: "bash", outcome: "success", command: "go test ./..." })),
+                    { id: "think-blank", sequence: 2, kind: "thinking", content: "", timestamp: 2_000 },
+                    row("r2", event({ round: 2, event: "tool_started", detail: "bash", command: "go vet ./..." })),
+                ]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={1}
+                liveLabel="正在思考"
+                live
+            />,
+        );
+
+        // The in-flight round is auto-opened and carries the live status:
+        // its thought has not written anything yet (no header paints), so
+        // the closing line is the trail's only live mark.
+        const summaries = screen.getAllByTestId("coding-agent-round-summary");
+        expect(summaries).toHaveLength(2);
+        expect(summaries[1].textContent || "").toContain("正在思考");
+
+        // The reader opens the finished round: its closing line keeps the
+        // counts only.
+        fireEvent.click(summaries[0]);
+        const reopened = screen.getAllByTestId("coding-agent-round-summary");
+        expect(reopened[0].textContent || "").toContain("执行 1 条命令");
+        expect(reopened[0].textContent || "").not.toContain("正在思考");
+        expect(reopened[1].textContent || "").toContain("正在思考");
     });
 
     it("keeps the switch's chevron on a folded round", () => {

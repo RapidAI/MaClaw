@@ -394,9 +394,12 @@ const CodingAgentProcessDetailRow = memo(function CodingAgentProcessDetailRow({
  * The live step of a round: what the model is doing right now.
  *
  * The round in flight names its running call; a round that is only thinking
- * names the thought. The aggregate line leads with it so the reader sees the
- * current step first, and the prefix carries the running call's own kind so
- * the fragment gets that operation's icon, not the thinking mark.
+ * names the thought too, but that prefix is for the window before the
+ * thought's first token paints — from then on the thought block's own header
+ * carries 正在思考, and the caller skips this prefix (the same words again in
+ * front of the counts read as one run-on line). The prefix carries the
+ * running call's own kind so the fragment gets that operation's icon, not
+ * the thinking mark.
  */
 function codingProcessRoundLivePrefix(
     round: CodingProcessRound,
@@ -513,6 +516,8 @@ function CodingAgentProcessTimelineImpl({
      * unknown_mcp"). When present it becomes the in-flight round's summary
      * prefix, carrying the specific tool name the round's own rows cannot
      * spell (an unknown tool reads as the generic 正在调用工具 otherwise).
+     * A thinking status yields to the live thought block's header — the
+     * block above the closing line wears the same words.
      */
     liveStatusPrefix?: string;
     /**
@@ -613,22 +618,39 @@ function CodingAgentProcessTimelineImpl({
         const partsMap = new Map<string, CodingProcessRoundSummaryPart[]>();
         // The panel's live status is the more specific prefix: it carries the
         // tool object ("正在调用工具 unknown_mcp"), which the round's own rows
-        // cannot spell for an unknown tool. It describes the in-flight round —
-        // the only one open while live.
+        // cannot spell for an unknown tool.
         const statusPrefix = (liveStatusPrefix || "").trim() || undefined;
         for (const round of rounds) {
             const isOpen = openByKey.get(round.key) === true;
             let livePrefix: string | undefined;
             let livePrefixKind: CodingAgentProcessKind | null = null;
-            if (live && isOpen) {
-                if (statusPrefix) {
-                    livePrefix = statusPrefix;
-                    livePrefixKind = liveStatusPrefixKind ?? "other";
-                } else {
-                    const ownPrefix = codingProcessRoundLivePrefix(round, lang, thoughtLive);
-                    if (ownPrefix.text) {
-                        livePrefix = ownPrefix.text;
-                        livePrefixKind = ownPrefix.kind;
+            // The live status describes the in-flight round — the last one,
+            // which auto-open opens. A round the reader opened from history
+            // must not claim it: its closing line would read 正在思考 over
+            // finished work.
+            if (live && isOpen && round.key === lastRoundKey) {
+                // While the model thinks, the live thought block above the
+                // closing line already carries 正在思考 with its live dot —
+                // the same words again in front of the counts read the
+                // thinking and its result as one run-on line (2026-12-18
+                // operator report). Both prefix sources are that live status
+                // (the panel's own label plus object, or the round's own
+                // scan), so both yield to the header. The prefix keeps only
+                // the window before the first token lands: thought blocks
+                // skip blank rows, so with no block painted the closing line
+                // is the trail's only live mark.
+                const liveThoughtPainted = thoughtLive
+                    && (thoughtBlocksByRound.get(round.key) || []).some((block) => block.live);
+                if (!liveThoughtPainted) {
+                    if (statusPrefix) {
+                        livePrefix = statusPrefix;
+                        livePrefixKind = liveStatusPrefixKind ?? "other";
+                    } else {
+                        const ownPrefix = codingProcessRoundLivePrefix(round, lang, thoughtLive);
+                        if (ownPrefix.text) {
+                            livePrefix = ownPrefix.text;
+                            livePrefixKind = ownPrefix.kind;
+                        }
                     }
                 }
             }
@@ -640,7 +662,7 @@ function CodingAgentProcessTimelineImpl({
             ));
         }
         return partsMap;
-    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive, liveStatusPrefix, liveStatusPrefixKind]);
+    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive, liveStatusPrefix, liveStatusPrefixKind, lastRoundKey]);
     const anyOpen = rounds.some((round) => openByKey.get(round.key) === true);
     return (
         <div data-testid="coding-agent-interleaved-timeline" data-process-open={anyOpen ? "true" : "false"}>

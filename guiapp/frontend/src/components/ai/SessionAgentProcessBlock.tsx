@@ -288,7 +288,12 @@ export function SessionAgentProcessBlock({
         callCacheEntry.counts.set(phases.length, counts);
     }
     const summaryParts = codingAgentRoundSummaryParts(counts, lang, {
-        livePrefix: live && open ? activity : undefined,
+        // While the live thought row paints, it wears this activity verbatim
+        // as its header — prefixing the same words in front of the counts
+        // reads as one run-on line (2026-12-18 operator report). A turn whose
+        // thought grows on the goal line paints no row, so the closing line
+        // stays its live mark.
+        livePrefix: live && open && !liveThoughtIsRow ? activity : undefined,
         livePrefixKind: activityKind,
     });
     if (!goal && !body && !phases.length && !rows.length && summaryParts.length === 0) return null;

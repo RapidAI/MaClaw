@@ -201,6 +201,44 @@ describe("session process block", () => {
         expect(summary.querySelector(".caps-process-summary-chevron")).toBeNull();
     });
 
+    it("yields the closing line's live label to the painted thought row", () => {
+        // The cloud mirror names the thinking with its own label, and the
+        // host says thinking separately (liveIsThinking). The painted
+        // thought row wears that label verbatim, so the closing line keeps
+        // just the counts — the same words twice read as one run-on line
+        // (2026-12-18 operator report).
+        const msg: ChatMessage = {
+            id: "session-mirrored-live",
+            role: "assistant",
+            content: `${marker("bash-1")}\n\n先在本机做一次连通性实测，再解释原因。`,
+            reasoning: "DNS 可能是元凶，先看解析。",
+            toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            "正在云端思考",
+            undefined,
+            true,
+            false,
+            true,
+        )}</div>);
+        expect(screen.getByTestId("assistant-reasoning-label").textContent || "").toContain("正在云端思考");
+        const summary = screen.getByTestId("assistant-process-summary");
+        expect(summary.textContent || "").toContain("思考 1 次");
+        expect(summary.textContent || "").not.toContain("正在云端思考");
+    });
+
     it("keeps the progress below the goal line", () => {
         const msg: ChatMessage = {
             id: "session-live-2",

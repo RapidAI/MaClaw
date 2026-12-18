@@ -3006,7 +3006,7 @@ describe('CodingAgentProgressStatus', () => {
         expect(summary).toContain('已运行了 1 条命令');
     });
 
-    it('names the live step on the aggregate line only while that thought is live', () => {
+    it('keeps the live thought name on its own header, not on the closing line', () => {
         const now = Date.now();
         const thought = {
             id: 'think-1',
@@ -3030,11 +3030,96 @@ describe('CodingAgentProgressStatus', () => {
         rerender(
             <CodingAgentProcessTimeline {...props} lastThinkingIndex={0} liveLabel="正在思考" />,
         );
-        expect(screen.getByTestId('coding-agent-round-summary').textContent).toContain('正在思考');
+        // The thought block above the closing line wears the live name and
+        // its dot; the line itself closes with the counts only — the same
+        // words again in front of them read the thinking and its result as
+        // one run-on sentence.
+        expect(screen.getByTestId('assistant-reasoning-label').textContent).toBe('正在思考');
+        const summary = screen.getByTestId('coding-agent-round-summary');
+        expect(summary.textContent).toContain('思考 1 次');
+        expect(summary.textContent).not.toContain('正在思考');
         rerender(
             <CodingAgentProcessTimeline {...props} lastThinkingIndex={0} liveLabel="正在调用工具" />,
         );
         expect(screen.getByTestId('coding-agent-round-summary').textContent).not.toContain('正在思考');
+    });
+
+    it('names the thought on the closing line before its first token paints', () => {
+        // Thought blocks skip blank rows, so a thinking round that has not
+        // written anything paints no header — the closing line's prefix is
+        // then the trail's only live mark.
+        render(
+            <CodingAgentProcessTimeline
+                items={[{ id: 'think-blank', sequence: 1, kind: 'thinking', content: '', timestamp: 1_000 }]}
+                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={0}
+                liveLabel="正在思考"
+                live={true}
+            />,
+        );
+        expect(screen.queryByTestId('coding-agent-thought')).toBeNull();
+        expect(screen.getByTestId('coding-agent-round-summary').textContent).toContain('正在思考');
+    });
+
+    it('yields the panel live status to the painted thought header too', () => {
+        // The workbench passes its live label as liveStatusPrefix, so the
+        // thinking status reaches the closing line through that branch as
+        // well — it must yield to the thought header the same way.
+        const now = Date.now();
+        const thought = {
+            id: 'think-2',
+            sequence: 1,
+            kind: 'thinking' as const,
+            content: 'Look at the build.',
+            timestamp: now,
+            startedAt: now - 2_000,
+        };
+        render(
+            <CodingAgentProcessTimeline
+                items={[thought]}
+                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
+                lang="zh-Hans"
+                goalText="Review the build."
+                lastThinkingIndex={0}
+                liveLabel="正在思考"
+                liveStatusPrefix="正在思考"
+                liveStatusPrefixKind="brain"
+                live={true}
+            />,
+        );
+        expect(screen.getByTestId('assistant-reasoning-label').textContent).toBe('正在思考');
+        const summary = screen.getByTestId('coding-agent-round-summary');
+        expect(summary.textContent).toContain('思考 1 次');
+        expect(summary.textContent).not.toContain('正在思考');
+    });
+
+    it('keeps a tool status prefix while the turn thinks around it', () => {
+        // The panel's tool status carries the specific tool name the rows
+        // cannot spell, so it stays even though a thought block painted —
+        // the yield is for the thinking status only.
+        const now = Date.now();
+        render(
+            <CodingAgentProcessTimeline
+                items={[{
+                    id: 'think-3',
+                    sequence: 1,
+                    kind: 'thinking' as const,
+                    content: 'Look at the build.',
+                    timestamp: now,
+                    startedAt: now - 2_000,
+                }]}
+                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
+                lang="zh-Hans"
+                goalText="Review the build."
+                lastThinkingIndex={0}
+                liveLabel="正在调用工具"
+                liveStatusPrefix="正在调用工具 unknown_mcp"
+                liveStatusPrefixKind="other"
+                live={true}
+            />,
+        );
+        expect(screen.getByTestId('coding-agent-round-summary').textContent).toContain('正在调用工具 unknown_mcp');
     });
 
     it('does not let a blank thought rename the live summary', () => {
