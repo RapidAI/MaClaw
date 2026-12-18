@@ -1478,6 +1478,7 @@ export function useVoiceInput(
             return;
         } // prevent double-start
         startingRef.current = true;
+        voiceInputStartingFlag = true;
         voiceDebug("start listening", {
             holdMode: holdModeRef.current,
             inputDeviceId: inputDeviceIdRef.current || "default",
@@ -1558,6 +1559,7 @@ export function useVoiceInput(
             }
         } finally {
             startingRef.current = false;
+            voiceInputStartingFlag = false;
         }
     }, [cleanup, petMicBusy, petSignal, processChunk, resetContinuousPreroll, resetFallbackBuffer, setErrorAuto]);
 

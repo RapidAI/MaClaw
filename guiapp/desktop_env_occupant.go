@@ -119,6 +119,25 @@ func (g *screenInputGate) beginChat() (func(), string) {
 	return g.endChat, ""
 }
 
+// beginSkydiveChat takes the screen for one Skydive decision only when no
+// chat computer-use turn or bot already holds it. Unlike beginChat it does not
+// nest an existing chat turn: Skydive waits for that turn to release instead
+// of driving the screen beside it.
+func (g *screenInputGate) beginSkydiveChat() (func(), string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if strings.HasPrefix(g.occupant, screenOccupantMbotPref) {
+		holder := strings.TrimPrefix(g.occupant, screenOccupantMbotPref)
+		return nil, fmt.Sprintf(screenOccupantMbotBusy, holder)
+	}
+	if g.chatDepth > 0 || g.occupant == screenOccupantChat {
+		return nil, screenOccupantChatBusy
+	}
+	g.chatDepth++
+	g.occupant = screenOccupantChat
+	return g.endChat, ""
+}
+
 func (g *screenInputGate) endChat() {
 	g.mu.Lock()
 	defer g.mu.Unlock()

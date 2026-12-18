@@ -11,8 +11,10 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     GetHubUserInvitationsPage: vi.fn().mockResolvedValue(null),
     RotateHubUserInvitation: vi.fn().mockResolvedValue(null),
     GetHubUserRanking: vi.fn().mockResolvedValue({ error: 'hub not configured' }),
-    SkydiveArm: vi.fn().mockResolvedValue(undefined),
-    SkydiveDisarm: vi.fn().mockResolvedValue(undefined),
+    IsASRReady: vi.fn().mockResolvedValue(true),
+    SkydiveArm: vi.fn().mockResolvedValue({ armed: true, phase: 'observing', reason: 'armed' }),
+    SkydiveDisarm: vi.fn().mockResolvedValue({ armed: false, phase: 'off', reason: 'disarmed' }),
+    SkydiveMicFailed: vi.fn().mockResolvedValue({ armed: false, phase: 'off', reason: 'mic_failed' }),
     SkydiveStatus: vi.fn().mockResolvedValue({ armed: false, phase: 'off' }),
     SkydiveHearPartial: vi.fn().mockResolvedValue(undefined),
     SkydiveFinishUtterance: vi.fn().mockResolvedValue(undefined),
@@ -60,9 +62,9 @@ beforeEach(() => {
     vi.mocked(GetHubUserRanking).mockResolvedValue(rankingResult({ error: 'hub not configured' }));
     localStorage.removeItem('maclaw:skydive-consent');
     vi.mocked(SkydiveArm).mockReset();
-    vi.mocked(SkydiveArm).mockResolvedValue(undefined);
+    vi.mocked(SkydiveArm).mockResolvedValue({ armed: true, phase: 'observing', reason: 'armed' });
     vi.mocked(SkydiveDisarm).mockReset();
-    vi.mocked(SkydiveDisarm).mockResolvedValue(undefined);
+    vi.mocked(SkydiveDisarm).mockResolvedValue({ armed: false, phase: 'off', reason: 'disarmed' });
 });
 
 afterEach(() => {

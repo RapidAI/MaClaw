@@ -79,15 +79,23 @@ func (a *App) skydivePartialWorker(epoch uint64) {
 			if skydiveRT.partialWorkerEpoch == epoch {
 				skydiveRT.partialWorker = false
 			}
-			fresh := skydiveRT.armed && skydiveRT.epoch == epoch && skydiveUtteranceFreshLocked(skydiveNowFn())
+			now := skydiveNowFn()
+			fresh := skydiveRT.armed && skydiveRT.epoch == epoch && skydiveUtteranceFreshLocked(now)
 			rerun := skydiveRT.armed && skydiveRT.epoch == epoch && skydiveRT.pendingWake &&
-				!skydiveBackoffBlockedLocked(skydiveNowFn()) && fresh
-			if skydiveRT.pendingWake && !fresh {
+				!skydiveBackoffBlockedLocked(now) && fresh && !skydiveScreenBusy()
+			if rerun {
+				skydiveRT.pendingWake = false
+				skydiveRT.wakeRunning = true
+				skydiveRT.wakeEpoch = epoch
+			} else if skydiveRT.pendingWake && !fresh {
 				skydiveRT.pendingWake = false
 			}
+			if a == nil {
+				a = skydiveRT.app
+			}
 			skydiveRT.mu.Unlock()
-			if rerun && !skydiveScreenBusy() {
-				go skydiveRunWake(a)
+			if rerun {
+				go skydiveWakeLoop(a, epoch)
 			}
 			return
 		}
@@ -136,13 +144,11 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 	skydiveRT.mu.Unlock()
 	defer skydiveClearWakeObserved()
 	skydiveClearWakeObserved()
-	release, msg := skydiveBeginWake()
-	if msg != "" || release == nil {
-		skydiveSetReason(skydiveReasonChatBusy)
+	release, ok := skydiveEnterScreen(epoch, a)
+	if !ok {
 		// Do not spin on the busy screen gate: end this partial attempt and
 		// let the diff loop replay one wake once the gate is free and the
 		// voice is still fresh.
-		skydiveMarkPendingWake(epoch, a)
 		return
 	}
 	defer release()
@@ -222,17 +228,26 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	if skydiveRT.reason == skydiveReasonPartialBudget {
 		skydiveRT.reason = ""
 	}
-	rerun := skydiveRT.pendingWake && !skydiveRT.partialWorker && !skydiveRT.wakeRunning
 	epoch := skydiveRT.epoch
+	now := skydiveNowFn()
+	rerun := skydiveRT.pendingWake && !skydiveRT.partialWorker && !skydiveRT.wakeRunning &&
+		!skydiveBackoffBlockedLocked(now)
+	if rerun {
+		skydiveRT.pendingWake = false
+		skydiveRT.wakeRunning = true
+		skydiveRT.wakeEpoch = epoch
+	}
+	if a == nil {
+		a = skydiveRT.app
+	}
 	st := skydiveBumpStatusLocked()
-	_ = epoch
 	skydiveRT.mu.Unlock()
 	if a == nil {
 		a = skydiveCurrentApp()
 	}
 	skydiveEmitStatusPayload(st, a)
 	if rerun {
-		go skydiveRunWake(a)
+		go skydiveWakeLoop(a, epoch)
 	}
 	return nil
 }

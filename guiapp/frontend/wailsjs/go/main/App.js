@@ -726,6 +726,10 @@ export function SkydiveDisarm() {
   return window['go']['main']['App']['SkydiveDisarm']();
 }
 
+export function SkydiveMicFailed() {
+  return window['go']['main']['App']['SkydiveMicFailed']();
+}
+
 export function SkydiveStatus() {
   return window['go']['main']['App']['SkydiveStatus']();
 }

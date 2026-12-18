@@ -1225,3 +1225,122 @@ func TestSkydiveDisarmClearsUtteranceFramesAndPartials(t *testing.T) {
 			skydiveRT.lastAction, skydiveRT.partialHas, skydiveRT.partialText, skydiveRT.partialWorker, skydiveRT.pendingWake)
 	}
 }
+
+func TestSkydiveRegularChatTurnBlocksWakeAndReplays(t *testing.T) {
+	withSkydiveArmHooks(t)
+	skydiveForegroundForTest(t, "Notepad")
+	app := &App{}
+	skydiveDiffTick = 5 * time.Millisecond
+	var observed atomic.Int64
+	skydiveObserveForWake = func(string) (string, string, int, int) {
+		observed.Add(1)
+		return "seen", "", 0, 0
+	}
+	var asked atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		asked.Add(1)
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	if _, err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SkydiveFinishUtterance("帮我看看"); err != nil {
+		t.Fatal(err)
+	}
+	release, msg := desktopScreenInputGate.beginChat()
+	if msg != "" || release == nil {
+		t.Fatalf("begin chat for another turn: %q", msg)
+	}
+	var once sync.Once
+	end := func() { once.Do(release) }
+	t.Cleanup(end)
+
+	done := make(chan struct{})
+	go func() {
+		skydiveRunWake(app)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("wake waited on another chat turn")
+	}
+	if observed.Load() != 0 || asked.Load() != 0 {
+		t.Fatalf("wake ran during another chat turn: observed=%d asked=%d", observed.Load(), asked.Load())
+	}
+	st := skydiveStatusSnapshot()
+	if st["reason"] != skydiveReasonChatBusy {
+		t.Fatalf("reason=%v want %s", st["reason"], skydiveReasonChatBusy)
+	}
+	if pending, _ := st["pending_wake"].(bool); !pending {
+		t.Fatalf("busy wake did not record pending_wake: %v", st)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if asked.Load() != 0 {
+		t.Fatalf("busy chat turn still asked the model: %d", asked.Load())
+	}
+	end()
+	skydiveWaitFor(t, 3*time.Second, func() bool { return asked.Load() >= 1 }, "pending wake did not replay after the chat turn ended")
+	skydiveWaitFor(t, 2*time.Second, skydiveIdleForTest, "wake did not become idle")
+	if desktopScreenInputGate.chatActive() {
+		t.Fatal("chat depth leaked")
+	}
+}
+
+func TestSkydivePendingWakeClaimConsumesOnce(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	if _, err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	_, epoch := skydiveRuntimeSnapshot()
+	if err := app.SkydiveFinishUtterance("看看屏幕"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveMarkPendingWake(epoch, app)
+	ep, ok := skydiveClaimPendingWake(epoch)
+	if !ok || ep != epoch {
+		t.Fatalf("first claim: epoch=%d ok=%v want %d", ep, ok, epoch)
+	}
+	if pending, _ := skydiveStatusSnapshot()["pending_wake"].(bool); pending {
+		t.Fatal("claim left pending_wake set")
+	}
+	if _, ok := skydiveClaimPendingWake(epoch); ok {
+		t.Fatal("second claim started another wake for the same request")
+	}
+	skydiveRT.mu.Lock()
+	skydiveRT.wakeRunning = false
+	skydiveRT.mu.Unlock()
+}
+
+func TestSkydiveStaleCheckDoesNotDisarmAfterPreemption(t *testing.T) {
+	withSkydiveArmHooks(t)
+	skydiveForegroundForTest(t, "Notepad")
+	log := newSkydiveEventLog()
+	app := &App{ctx: context.Background(), testEmit: log.emit}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "屏幕内容", "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Done: true}, nil
+	}
+	skydiveAskTextModel = func(_ context.Context, _ *App, _, _ string, _ string, _, _ int) (string, error) {
+		// A partial preempts the wake actor while the check is in flight.
+		skydiveRT.mu.Lock()
+		skydiveCancelActorLocked()
+		skydiveRT.mu.Unlock()
+		return "做完了没有：是；要不要继续：不；下一步：无", nil
+	}
+	if _, err := app.SkydiveArm("sess-d3", false); err != nil {
+		t.Fatal(err)
+	}
+	skydiveRunWake(app)
+	skydiveWaitFor(t, 2*time.Second, skydiveIdleForTest, "wake did not park after stale check")
+	if !skydiveArmed() {
+		t.Fatal("stale check disarmed skydive after preemption")
+	}
+	if reason := skydiveStatusSnapshot()["reason"]; reason == skydiveReasonDone {
+		t.Fatalf("stale check recorded done reason: %v", reason)
+	}
+	if log.hasContaining("ai-assistant-token", "Skydive 核对：") {
+		t.Fatalf("stale check emitted a caption after preemption: %v", log.all("ai-assistant-token"))
+	}
+}

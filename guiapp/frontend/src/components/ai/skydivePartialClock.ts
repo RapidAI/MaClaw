@@ -80,7 +80,8 @@ export function createSkydivePartialClock(
     const maxBufferSamples = Math.max(1, Math.round(sampleRate * (options.maxBufferSeconds ?? SKYDIVE_MAX_BUFFER_SECONDS)));
     const vadThreshold = options.vadRmsThreshold ?? SKYDIVE_VAD_RMS_THRESHOLD;
     const vadSilenceSamples = Math.max(1, Math.round(sampleRate * ((options.vadSilenceMs ?? SKYDIVE_VAD_SILENCE_MS) / 1000)));
-    let samples: number[] = [];
+    let chunks: Float32Array[] = [];
+    let totalSamples = 0;
     let inflight = false;
     let lastTick = 0;
     let stopped = false;
@@ -96,13 +97,22 @@ export function createSkydivePartialClock(
         }
     };
     const resetSentence = () => {
-        samples = [];
+        chunks = [];
+        totalSamples = 0;
         heardSpeech = false;
         silenceSamples = 0;
         endpointPending = false;
         lastHeardText = '';
     };
-    const encodeCurrent = () => skydiveEncodeWavB64(Float32Array.from(samples), sampleRate);
+    const encodeCurrent = () => {
+        const merged = new Float32Array(totalSamples);
+        let off = 0;
+        for (const chunk of chunks) {
+            merged.set(chunk, off);
+            off += chunk.length;
+        }
+        return skydiveEncodeWavB64(merged, sampleRate);
+    };
     const finalizeEndpoint = async (now: number) => {
         inflight = true;
         lastTick = now;
@@ -138,18 +148,30 @@ export function createSkydivePartialClock(
                 silenceSamples += chunk.length;
                 if (silenceSamples >= vadSilenceSamples) endpointPending = true;
             }
-            for (let i = 0; i < chunk.length; i++) samples.push(chunk[i]);
-            const excess = samples.length - maxBufferSamples;
-            if (excess > 0) samples.splice(0, excess);
+            chunks.push(chunk.slice());
+            totalSamples += chunk.length;
+            let excess = totalSamples - maxBufferSamples;
+            while (excess > 0 && chunks.length > 0) {
+                const head = chunks[0];
+                if (head.length <= excess) {
+                    chunks.shift();
+                    totalSamples -= head.length;
+                    excess -= head.length;
+                } else {
+                    chunks[0] = head.subarray(excess);
+                    totalSamples -= excess;
+                    excess = 0;
+                }
+            }
         },
         async tick(now) {
             if (stopped) return;
             if (endpointPending) {
-                if (inflight || samples.length === 0) return;
+                if (inflight || totalSamples === 0) return;
                 await finalizeEndpoint(now);
                 return;
             }
-            if (!skydivePartialDue(now - lastTick, inflight, samples.length)) return;
+            if (!skydivePartialDue(now - lastTick, inflight, totalSamples)) return;
             lastTick = now;
             inflight = true;
             try {

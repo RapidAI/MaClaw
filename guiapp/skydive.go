@@ -49,21 +49,21 @@ const (
 // skydiveStatusDimension is a fixed list of status reasons. Keeping the
 // taxonomy in one place keeps logs and tests aligned.
 const (
-	skydiveReasonDisarmed      = "disarmed"
-	skydiveReasonPaused        = "paused"
-	skydiveReasonStopped       = "stopped"
-	skydiveReasonLeaseLost     = "lease_lost"
+	skydiveReasonDisarmed       = "disarmed"
+	skydiveReasonPaused         = "paused"
+	skydiveReasonStopped        = "stopped"
+	skydiveReasonLeaseLost      = "lease_lost"
 	skydiveReasonStepsExhausted = "steps_exhausted"
-	skydiveReasonWindowHung    = "window_hung"
-	skydiveReasonInputDenied   = "input_denied"
-	skydiveReasonMicFailed     = "mic_failed"
-	skydiveReasonChatBusy      = "chat_busy"
-	skydiveReasonBackoff       = "backoff"
-	skydiveReasonWhitelist     = "whitelist_denied"
-	skydiveReasonStaleObserve  = "stale_observe"
-	skydiveReasonPartialBudget = "partial_budget"
-	skydiveReasonNoVoice       = "no_voice"
-	skydiveReasonDone          = "done"
+	skydiveReasonWindowHung     = "window_hung"
+	skydiveReasonInputDenied    = "input_denied"
+	skydiveReasonMicFailed      = "mic_failed"
+	skydiveReasonChatBusy       = "chat_busy"
+	skydiveReasonBackoff        = "backoff"
+	skydiveReasonWhitelist      = "whitelist_denied"
+	skydiveReasonStaleObserve   = "stale_observe"
+	skydiveReasonPartialBudget  = "partial_budget"
+	skydiveReasonNoVoice        = "no_voice"
+	skydiveReasonDone           = "done"
 	skydiveReasonSecurityWindow = "security_window"
 )
 
@@ -191,6 +191,7 @@ type skydiveRuntime struct {
 	app            *App
 	cancel         context.CancelFunc
 	actorCancel    context.CancelFunc
+	actorCtx       context.Context
 	ctx            context.Context
 	frames         []skydiveFrame
 	lastAction     string
@@ -260,6 +261,7 @@ func skydiveBeginActor(epoch uint64) (gen uint64, ctx context.Context, cancel co
 	gen = skydiveRT.actorGen
 	ctx, cancel = context.WithCancel(skydiveRT.ctx)
 	skydiveRT.actorCancel = cancel
+	skydiveRT.actorCtx = ctx
 	return gen, ctx, cancel
 }
 
@@ -270,6 +272,7 @@ func skydiveEndActor(gen uint64, cancel context.CancelFunc) {
 	skydiveRT.mu.Lock()
 	if skydiveRT.actorGen == gen {
 		skydiveRT.actorCancel = nil
+		skydiveRT.actorCtx = nil
 	}
 	skydiveRT.mu.Unlock()
 }
@@ -280,6 +283,7 @@ func skydiveCancelActorLocked() {
 		skydiveRT.actorCancel()
 		skydiveRT.actorCancel = nil
 	}
+	skydiveRT.actorCtx = nil
 }
 
 func skydiveEnterTool() {
@@ -518,7 +522,6 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	}
 	if skydivePreflightFn != nil {
 		if err := skydivePreflightFn(a); err != nil {
-			skydiveSetReason(skydiveReasonBackoff)
 			return skydiveStatusSnapshot(), err
 		}
 	}
@@ -565,6 +568,7 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.app = a
 	skydiveRT.cancel = cancel
 	skydiveRT.actorCancel = nil
+	skydiveRT.actorCtx = nil
 	skydiveRT.ctx = ctx
 	skydiveRT.pendingRelease = false
 	skydiveRT.pendingForget = false
@@ -580,6 +584,7 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.backoffUntil = time.Time{}
 	skydiveRT.noVoiceActions = 0
 	skydiveRT.roundRequestID = ""
+	skydiveActingUntil.Store(0)
 	done := make(chan struct{})
 	skydiveRT.loopDone = done
 	st := skydiveBumpStatusLocked()
@@ -609,6 +614,7 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.actionAt = time.Time{}
 	skydiveRT.pendingWake = false
 	skydiveRT.reason = reason
+	skydiveActingUntil.Store(0)
 	skydiveResetPartialsLocked()
 	skydiveRT.modelFailures = 0
 	skydiveRT.backoffUntil = time.Time{}
@@ -745,8 +751,8 @@ func skydiveLoop(ctx context.Context, epoch uint64, done chan struct{}) {
 			if skydiveYieldToAcceptance() {
 				continue
 			}
-			if skydiveShouldRetryPendingWake(epoch) {
-				go skydiveRunWake(skydiveCurrentApp())
+			if ep, ok := skydiveClaimPendingWake(epoch); ok {
+				go skydiveWakeLoop(skydiveCurrentApp(), ep)
 			}
 			if skydiveForegroundBlocked() {
 				prev = prev[:0]
@@ -773,26 +779,35 @@ func skydiveLoop(ctx context.Context, epoch uint64, done chan struct{}) {
 	}
 }
 
-func skydiveShouldRetryPendingWake(epoch uint64) bool {
+// skydiveClaimPendingWake consumes one pending wake atomically when it can
+// run now: armed for epoch, no partial or wake worker active, voice still
+// fresh, not backed off, and the screen free. It marks the wake worker as
+// running under the same lock so two diff ticks cannot spawn workers for the
+// same pending request.
+func skydiveClaimPendingWake(epoch uint64) (uint64, bool) {
 	skydiveRT.mu.Lock()
 	defer skydiveRT.mu.Unlock()
 	if !skydiveRT.armed || skydiveRT.epoch != epoch {
-		return false
+		return 0, false
 	}
 	if !skydiveRT.pendingWake || skydiveRT.wakeRunning {
-		return false
+		return 0, false
 	}
 	if skydiveRT.partialHas || skydiveRT.partialWorker {
-		return false
+		return 0, false
 	}
-	if skydiveBackoffBlockedLocked(skydiveNowFn()) || skydiveScreenBusy() {
-		return false
+	now := skydiveNowFn()
+	if skydiveBackoffBlockedLocked(now) || skydiveScreenBusy() {
+		return 0, false
 	}
-	if !skydiveUtteranceFreshLocked(skydiveNowFn()) {
+	if !skydiveUtteranceFreshLocked(now) {
 		skydiveRT.pendingWake = false
-		return false
+		return 0, false
 	}
-	return true
+	skydiveRT.pendingWake = false
+	skydiveRT.wakeRunning = true
+	skydiveRT.wakeEpoch = epoch
+	return epoch, true
 }
 
 // skydiveBeginWake marks the screen as a chat computer-use turn before the

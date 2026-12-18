@@ -1,20 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
-import { SkydiveArm, SkydiveDisarm, SkydiveStatus } from '../../../wailsjs/go/main/App';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { EventsOn } from '../../../wailsjs/runtime';
+import { IsASRReady, SkydiveArm, SkydiveDisarm, SkydiveMicFailed, SkydiveStatus } from '../../../wailsjs/go/main/App';
 import { getActiveSessionKey } from '../ai/useAIAssistant';
 import { startSkydivePartialCapture } from '../ai/skydivePartialClock';
-import { setSkydiveHoldsMicrophone, voiceInputIsListening } from '../ai/useVoiceInput';
+import { setSkydiveHoldsMicrophone, voiceInputBusy } from '../ai/useVoiceInput';
 import { SkydiveMark } from './SidebarNavIcons';
+import {
+    reduceSkydiveStatus,
+    SKYDIVE_INITIAL_STATE,
+    type SkydiveState,
+    type SkydiveStatusPayload,
+} from './skydiveStatus';
 
 const CONSENT_KEY = 'maclaw:skydive-consent';
 
-const CONSENT_COPY = '开启后会使用麦克风，并在你说话或前台窗口变化时操作这个窗口。密码和付款不会代填。再按一次 Skydive 即停止。';
-
-type Phase = 'off' | 'arming' | 'on' | 'acting';
-
-function readPhase(status: { armed?: boolean; phase?: string } | null | undefined): Phase {
-    if (!status?.armed) return 'off';
-    return status.phase === 'acting' ? 'acting' : 'on';
-}
+const CONSENT_COPY = '开启后会使用麦克风；你说话或前台窗口变化时，Skydive 会读取当前前台画面和窗口文本并发送给你配置的模型服务，然后操作这个窗口。密码和付款不会代填。再按一次 Skydive 即停止。';
 
 function errorText(err: unknown, fallback: string): string {
     const text = err instanceof Error ? err.message : String(err || '');
@@ -22,49 +22,75 @@ function errorText(err: unknown, fallback: string): string {
 }
 
 export function SkydiveRailButton() {
-    const [phase, setPhase] = useState<Phase>('off');
+    const [skydive, setSkydive] = useState<SkydiveState>(SKYDIVE_INITIAL_STATE);
     const [confirmOpen, setConfirmOpen] = useState(false);
     const [toast, setToast] = useState('');
-    const pressedRef = useRef(false);
-
+    const phase = skydive.phase;
     const pressed = phase === 'on' || phase === 'acting';
+    const active = pressed;
+    const pressedRef = useRef(false);
     pressedRef.current = pressed;
 
-    useEffect(() => {
-        if (typeof SkydiveStatus !== 'function') return;
-        let stop = false;
-        void SkydiveStatus().then(status => {
-            if (stop) return;
-            const next = readPhase(status);
-            setPhase(next);
-            setSkydiveHoldsMicrophone(next === 'on' || next === 'acting');
-        }).catch(() => {});
-        return () => { stop = true; };
+    const applyStatus = useCallback((payload: unknown) => {
+        if (!payload || typeof payload !== 'object') return;
+        const status = payload as SkydiveStatusPayload;
+        setSkydive(prev => reduceSkydiveStatus(prev, status));
     }, []);
 
     useEffect(() => {
-        if (phase !== 'on' && phase !== 'acting') return;
+        setSkydiveHoldsMicrophone(pressed);
+    }, [pressed]);
+
+    useEffect(() => {
+        let off: (() => void) | undefined;
+        if (typeof EventsOn === 'function') {
+            const cancel = EventsOn('skydive:status', (payload: unknown) => {
+                applyStatus(payload);
+            });
+            if (typeof cancel === 'function') off = cancel;
+        }
+        let stop = false;
+        if (typeof SkydiveStatus === 'function') {
+            void Promise.resolve(SkydiveStatus()).then(status => {
+                if (!stop) applyStatus(status);
+            }).catch(() => {});
+        }
+        return () => {
+            stop = true;
+            off?.();
+        };
+    }, [applyStatus]);
+
+    useEffect(() => {
+        if (!active) return;
         return startSkydivePartialCapture({
             onError: (err) => {
-                setToast(errorText(err, 'Skydive 没能识别这句话'));
+                const msg = errorText(err, 'Skydive 没能识别这句话');
+                if (/skydive is off/i.test(msg)) return;
+                setToast(msg);
             },
             onFatal: (err) => {
-                setPhase('off');
+                setSkydive(prev => ({ ...prev, phase: 'off', armed: false }));
                 setSkydiveHoldsMicrophone(false);
                 setToast(errorText(err, '麦克风不可用，Skydive 已关闭'));
-                if (typeof SkydiveDisarm === 'function') {
-                    void SkydiveDisarm().catch(() => {});
+                const report = typeof SkydiveMicFailed === 'function'
+                    ? SkydiveMicFailed
+                    : (typeof SkydiveDisarm === 'function' ? SkydiveDisarm : null);
+                if (report) {
+                    void Promise.resolve(report()).then(result => {
+                        if (result && typeof result === 'object') applyStatus(result);
+                    }).catch(() => {});
                 }
             },
         });
-    }, [phase]);
+    }, [active, applyStatus]);
 
     useEffect(() => {
         return () => {
             if (!pressedRef.current) return;
             setSkydiveHoldsMicrophone(false);
             if (typeof SkydiveDisarm === 'function') {
-                void SkydiveDisarm().catch(() => {});
+                void Promise.resolve(SkydiveDisarm()).catch(() => {});
             }
         };
     }, []);
@@ -74,52 +100,74 @@ export function SkydiveRailButton() {
         : '按下后，边说边操作当前窗口。再按一次停止。';
 
     const fail = (err: unknown) => {
-        setPhase('off');
+        setSkydive(prev => ({ ...prev, phase: 'off', armed: false }));
         setSkydiveHoldsMicrophone(false);
         setToast(errorText(err, '没能开启 Skydive'));
     };
 
-    const arm = () => {
+    const arm = async () => {
         if (typeof SkydiveArm !== 'function') {
             fail('没能开启 Skydive');
             return;
         }
         setToast('');
-        setPhase('arming');
-        const key = getActiveSessionKey() || 'desktop-user';
-        void SkydiveArm(key, voiceInputIsListening()).then(() => {
-            setPhase('on');
-            setSkydiveHoldsMicrophone(true);
-        }).catch(fail);
+        setSkydive(prev => ({ ...prev, phase: 'arming', armed: false }));
+        if (typeof IsASRReady === 'function') {
+            try {
+                const ready = await IsASRReady();
+                if (ready === false) {
+                    fail('语音识别还没准备好');
+                    return;
+                }
+            } catch (err) {
+                fail(err instanceof Error ? err : '语音识别还没准备好');
+                return;
+            }
+        }
+        try {
+            const key = (typeof getActiveSessionKey === 'function' ? getActiveSessionKey() : '') || 'desktop-user';
+            const busy = typeof voiceInputBusy === 'function' ? voiceInputBusy() : false;
+            const result = await SkydiveArm(key, busy);
+            if (result && typeof result === 'object') {
+                applyStatus(result);
+            } else {
+                setSkydive(prev => ({ ...prev, phase: 'on', armed: true }));
+            }
+        } catch (err) {
+            fail(err);
+        }
     };
 
-    const disarm = () => {
+    const disarm = async () => {
         if (typeof SkydiveDisarm !== 'function') {
-            setPhase('off');
+            setSkydive(prev => ({ ...prev, phase: 'off', armed: false }));
             setSkydiveHoldsMicrophone(false);
             return;
         }
-        setPhase('arming');
-        void SkydiveDisarm().then(() => {
-            setPhase('off');
-            setSkydiveHoldsMicrophone(false);
-        }).catch(() => {
-            setPhase('on');
-            setSkydiveHoldsMicrophone(true);
-        });
+        setSkydive(prev => ({ ...prev, phase: 'arming', armed: false }));
+        try {
+            const result = await SkydiveDisarm();
+            if (result && typeof result === 'object') {
+                applyStatus(result);
+            } else {
+                setSkydive(prev => ({ ...prev, phase: 'off', armed: false }));
+            }
+        } catch {
+            setSkydive(prev => ({ ...prev, phase: 'on', armed: true }));
+        }
     };
 
     const onClick = () => {
         if (phase === 'arming') return;
         if (pressed) {
-            disarm();
+            void disarm();
             return;
         }
         if (typeof localStorage !== 'undefined' && localStorage.getItem(CONSENT_KEY) !== 'yes') {
             setConfirmOpen(true);
             return;
         }
-        arm();
+        void arm();
     };
 
     return (
@@ -145,7 +193,7 @@ export function SkydiveRailButton() {
                     <button type="button" onClick={() => {
                         localStorage.setItem(CONSENT_KEY, 'yes');
                         setConfirmOpen(false);
-                        arm();
+                        void arm();
                     }}>开启</button>
                     <button type="button" onClick={() => setConfirmOpen(false)}>取消</button>
                 </div>

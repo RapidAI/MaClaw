@@ -29,7 +29,7 @@
 > 17. `skydive` 不能当助手会话号。`normalizeAIAssistantSessionUserID` 只接受 `desktop-user`、专家、ACP 和项目路径，其它返回 `invalid AI assistant session userID`。它只作 computer use 的 owner（`setComputerUseOwner` / 本轮 goroutine 上的 `computerUseCallOwners`）。解除直接取消 Skydive 自己的 loop context，不调用 `CancelAIAssistantSession` 或 `CancelAIAssistantSessionForSession`。
 > 18. 画面变化和 partial 不走聊天发送。那条路会进意图分类，可能把一次屏幕变化开成新任务，或把 computer use 的 sticky 记到当前聊天 owner 上。`clearComputerUseSessionActive` 是全局的，Skydive 既不置位也不清除。结束时只 `releaseComputerUseSessionForOwner("skydive")`，那个函数在标记不属于自己时不动别人的框。
 > 19. 气泡要先发 `ai-assistant-foreground-round-started`，`session_key` 用按下时记下的 `getActiveSessionKey()`。没有这个事件，后续 token 会被面板丢掉。没有活跃键时用 `desktop-user` 只做显示，仍然不取消那个 owner。
-> 20. 默认步数是 40（`computeruse.Config.MaxSteps`）。用尽之后 `cuAttemptFinished` 连 `computer_observe` 都拒绝。一次唤醒或一句定稿结束就重置 `skydive` 这个 session 的步数，不调用 `resetComputerUseSessionsLocked`。步数用尽只停 Skydive，并 toast，其它标签的 session 不动。
+> 20. 默认步数是 40（`computeruse.Config.MaxSteps`）。用尽之后 `cuAttemptFinished` 连 `computer_observe` 都拒绝。一次唤醒或一句定稿结束只检查步数是否耗尽，**不重置**步数（v5 PR-1，保持跨 wake 累计与 `TestSkydiveWakeKeepsTheStepCount`）；只有再次武装复用留下的 `skydive` session 时才 `ResetSteps`，不调用 `resetComputerUseSessionsLocked`。步数用尽只停 Skydive，并 toast，其它标签的 session 不动。
 > 21. `nativeScreenshot` 是桌面 DC 上的 `BitBlt`，置顶的圈会进画面。差分和给模型的裁剪在抓取前先藏起这个圈，抓完再画。否则圈本身会一直被当成画面变化，模型也会去点它。
 >
 > 第四轮（对照代码）：
@@ -152,7 +152,7 @@ MBot 的高亮是「这一页开着」（`aria-current`）。Skydive 的按下�
 
 第一次按下先问一句，记在前端，之后不再问：
 
-> 开启后会使用麦克风，并在你说话或前台窗口变化时操作这个窗口。密码和付款不会代填。再按一次 Skydive 即停止。
+> 开启后会使用麦克风；你说话或前台窗口变化时，Skydive 会读取当前前台画面和窗口文本并发送给你配置的模型服务，然后操作这个窗口。密码和付款不会代填。再按一次 Skydive 即停止。
 
 设置里 computer use 关着、助手语音正在听，或试一次前台裁剪失败：按钮保持关闭，用现有 toast 说明原因。`ReadLease` 看到别的进程持有租约时同样保持关闭。麦克风是否开着看 `useVoiceInput` 发出的「正在听」标志，不看宠物的 mic-busy。武装之后只有这一路 `getUserMedia`；助手语音再按开始也不另开设备。解除后那条开始路径恢复。
 
@@ -162,7 +162,7 @@ MBot 的高亮是「这一页开着」（`aria-current`）。Skydive 的按下�
 
 开着时，别的 owner 上会移动指针、输入、前置窗口或重新观察的工具直接拒绝，包括 `computer_click`、`computer_type`、`computer_key`、`computer_scroll`、`computer_select`、`computer_scroll_into_view`、`computer_drag`、`computer_focus`、`computer_script`、`computer_observe`、`computer_find`。后两个会把上一次裁剪的窗口拉回前台。说明桌面正在 Skydive。`computer_windows`、`computer_playbook`、`computer_done` 仍可用。拒绝写在 `cuGuardDisabled` 的最前面，早于 `cuAttemptFinished` 和 `computerUseLeaseRefusal`。否则拒绝本身会改掉 `globalComputerUse.session`，并在租约文件不存在时把它创建出来。`computerUseCallOwner()` 是 `skydive` 的调用放行，没绑 owner 的调用不放行。解除后这些工具恢复，不需要 `ComputerUseReset`。
 
-再按一次、`ComputerUsePause`、`ComputerUseStop`、进程退出，都解除武装，并取消 Skydive 自己的 loop context。不调用 `CancelAIAssistantSession`，也不调用 `CancelAIAssistantSessionForSession`。已经进了函数的那一次会做完，还没进函数的下一次发不出来。这把共享锁从守卫通过后持有到点击、观察、查找或脚本返回。再次进入要加计数，内层返回只减一。验收的 `acceptanceSendDesktopClick`、本机桌面的 `applyDesktopInput`、`gui_click` 和 `gui_type` 也拿这把锁。一次唤醒在观察之前 `beginChat`，结束时 `endChat`。等模型的时候占用者仍是 `chat`，机器人的 ctl 得到现有的忙句子，不挂起。`applyDesktopInput`、`gui_click` 和已经进了 `runComputerStep` 的 ctl 步骤在注入前再查一次占用，忙则返回现有的句子。注入互斥不包模型调用。等这把互斥时不拿 `globalComputerUse.mu`。模型返回后若 `acceptanceDriving` 已为真，这一拍 `endChat` 并且不点击。工具处理器会把全局 sticky 标成 `skydive`。每次调用前记下 `activated`、`activatedAt`、`activatedOwner`、`frameEpoch`，返回后按第九轮的条件写回，不在这里调用 `clearComputerUseSessionActive`。每次工具调用前还记下 `computerUseExplicitFocusTitle`、`computerUseRaisedNote`、`computerUseHaloID`、`computerUseSettle` 和 `computerUseTrace`，返回后写回；光环 id 被这次改过就收起光环。Skydive 不调用 `computerUseRememberExperience`，也不调用 `resetComputerUseExperienceTrace`。不调用 `storeComputerUseLastObserveMetrics`，不发 `computer-use:observe` 和 `computer-use:action`。不调用 `cuPrefetchCropLabels` 和 `cuCancelLabelPrefetch`。Skydive 的观察、动作前的 `cuSameWindow`、点击后刷新都跳过 `cuRestoreOperatedApp`。前台对不上上次裁剪时，动作失败返回，不把那扇窗拉回来再点。刷新裁当前前台，不用旧标题。结束时只 `releaseComputerUseSessionForOwner("skydive")`，写回之后这个标记通常已经不是 `skydive`，所以不会清掉别人的 sticky。这个 session 若已暂停或已停止，就留着，不调用 `resetComputerUseSessionForOwner`，也不调用 `Resume`。按钮解除时它既没暂停也没停止，才忘掉它。再次武装先看每一个 session 的 `ControlState`：有暂停就拒绝，等操作者 `ComputerUseResume`；有停止就拒绝，等 `ComputerUseReset`。不新造一个未暂停的 session 来绕过。通过这道检查、并且复用留下的 `skydive` session 时，先 `ResetSteps`、`ClearInputDenied`、`ClearWindowHung`，不调用 `ResetControl`。监视每拍读一次租约：持有者换成别的进程，或本进程的 `Lease.Lost` 为真，就解除，不再开新一轮。不取消验收驱动，不调用 `acceptanceStopCancel`。一次唤醒或一句定稿结束，对 `skydive` 这个 session 调用 `ResetSteps`。默认 40 步用尽、窗口无响应或输入被拒时，停 Skydive 并 toast，不重置其它标签；这些状态留在 session 上，等下一次允许的武装再清。空闲回收不能忘掉仍暂停或仍停止的 session。
+再按一次、`ComputerUsePause`、`ComputerUseStop`、进程退出，都解除武装，并取消 Skydive 自己的 loop context。不调用 `CancelAIAssistantSession`，也不调用 `CancelAIAssistantSessionForSession`。已经进了函数的那一次会做完，还没进函数的下一次发不出来。这把共享锁从守卫通过后持有到点击、观察、查找或脚本返回。再次进入要加计数，内层返回只减一。验收的 `acceptanceSendDesktopClick`、本机桌面的 `applyDesktopInput`、`gui_click` 和 `gui_type` 也拿这把锁。一次唤醒在观察之前 `beginChat`，结束时 `endChat`。等模型的时候占用者仍是 `chat`，机器人的 ctl 得到现有的忙句子，不挂起。`applyDesktopInput`、`gui_click` 和已经进了 `runComputerStep` 的 ctl 步骤在注入前再查一次占用，忙则返回现有的句子。注入互斥不包模型调用。等这把互斥时不拿 `globalComputerUse.mu`。模型返回后若 `acceptanceDriving` 已为真，这一拍 `endChat` 并且不点击。工具处理器会把全局 sticky 标成 `skydive`。每次调用前记下 `activated`、`activatedAt`、`activatedOwner`、`frameEpoch`，返回后按第九轮的条件写回，不在这里调用 `clearComputerUseSessionActive`。每次工具调用前还记下 `computerUseExplicitFocusTitle`、`computerUseRaisedNote`、`computerUseHaloID`、`computerUseSettle` 和 `computerUseTrace`，返回后写回；光环 id 被这次改过就收起光环。Skydive 不调用 `computerUseRememberExperience`，也不调用 `resetComputerUseExperienceTrace`。不调用 `storeComputerUseLastObserveMetrics`，不发 `computer-use:observe` 和 `computer-use:action`。不调用 `cuPrefetchCropLabels` 和 `cuCancelLabelPrefetch`。Skydive 的观察、动作前的 `cuSameWindow`、点击后刷新都跳过 `cuRestoreOperatedApp`。前台对不上上次裁剪时，动作失败返回，不把那扇窗拉回来再点。刷新裁当前前台，不用旧标题。结束时只 `releaseComputerUseSessionForOwner("skydive")`，写回之后这个标记通常已经不是 `skydive`，所以不会清掉别人的 sticky。这个 session 若已暂停或已停止，就留着，不调用 `resetComputerUseSessionForOwner`，也不调用 `Resume`。按钮解除时它既没暂停也没停止，才忘掉它。再次武装先看每一个 session 的 `ControlState`：有暂停就拒绝，等操作者 `ComputerUseResume`；有停止就拒绝，等 `ComputerUseReset`。不新造一个未暂停的 session 来绕过。通过这道检查、并且复用留下的 `skydive` session 时，先 `ResetSteps`、`ClearInputDenied`、`ClearWindowHung`，不调用 `ResetControl`。监视每拍读一次租约：持有者换成别的进程，或本进程的 `Lease.Lost` 为真，就解除，不再开新一轮。不取消验收驱动，不调用 `acceptanceStopCancel`。一次唤醒或一句定稿结束只检查步数是否耗尽，不重置步数；再次武装复用留下的 `skydive` session 时才调用 `ResetSteps`。默认 40 步用尽、窗口无响应或输入被拒时，停 Skydive 并 toast，不重置其它标签；这些状态留在 session 上，等下一次允许的武装再清。空闲回收不能忘掉仍暂停或仍停止的 session。
 
 `computer_script` 在脚本期间不逐动作截屏，只在最后取一次裁剪。武装期间拒绝它。普通 computer use 仍可使用。
 
@@ -241,3 +241,33 @@ SoM 编号框只发给模型。按下之前在目标上画一个圈，人能看�
 | `test_streaming_partial_asr.py`、`test_proactive_watch.py`、`test_post_action_fresh_frame.py` | 上面三条验收的合同 |
 
 `memory.py` 的 KV 窗口、慢路径 `run_bash`、Metal 墨迹、Quartz 点击器都不参考。
+
+
+## v5 评审决策与实现同步（2026-12-19）
+
+v5 评审的未确认项全部按推荐默认实现，代码、测试与本节对齐：
+
+| 编号 | 决策 | 实现要点 |
+| --- | --- | --- |
+| D1 | diff 唤醒需要新鲜用户语音（TTL 60s，partial/定稿刷新计时） | `skydiveVoiceTTL = 60s`；`SkydiveHearPartial` 与 `SkydiveFinishUtterance` 写 `utterance/utteranceAt`；无新鲜语音时 diff 只观察不调模型、不动作，状态 `reason` 不置为错误 |
+| D2 | 早动作立即执行 + 代次校验，删除定稿 pending 重放 | `SkydiveFinishUtterance` 取消在飞 actor/partial、清空 partial 队列、重置句级预算与 `partialLastActed`，不重放取消掉的那一次动作（迁移 `TestSkydiveFinishDropsAContradictedPartial`）；模型返回后、拿到注入锁后都校验 `epoch/actorGen/observeGen` |
+| D3 | 三字段核对改为普通文本补全并消费结果 | `skydiveAskCheck` 用本次 actor ctx 调 `skydiveAskTextModel`（15s 超时、`skydiveUntrustedObserve` 包裹，partial 抢占或解除可取消）；返回后校验 `armed/actorGen/observeGen`，过期结果不消费；`skydiveConsumeCheck` 发 `ai-assistant-token` 气泡“Skydive 核对：…”，`skydiveCheckSaysStop` 判定完成时 toast 并以 `reason=done` 解除；不点击 |
+| D4 | diff 唤醒禁止 type/key，仅语音驱动允许 | `skydiveToolAllowedForSource`：wake 允许 click/scroll/focus/drag/select/scroll_into_view，禁 type/key；partial 只允许 focus/scroll/click；voice/空来源允许全部交互工具；未知工具显式拒绝并以 `reason=whitelist_denied` 记录 |
+| D5 | 截图/前台文本上传范围、同意文案、禁止窗口不观察 | 同意文案明确“前台画面和窗口文本会发送给你配置的模型服务”；`skydiveForegroundBlocked`/`skydiveObserveForWake` 对 `computeruse.TitleBlocked` 安全窗口不观察并以 `reason=security_window` 记录；`SkydiveArm` 探针遇安全窗口拒绝；解除时清空 utterance、帧缓存、partial 队列且不落盘 |
+
+### 状态与提交闸门（PR-1/PR-4）
+
+- 状态结构固定 `{seq, armed, phase, reason, pending_wake, session_key}`；`SkydiveStatus`/`SkydiveArm`/`SkydiveDisarm`/`SkydiveMicFailed` 返回同一结构并发出 `skydive:status` 事件。`reason` 覆盖 `disarmed`、`paused`、`stopped`、`lease_lost`、`steps_exhausted`、`window_hung`、`input_denied`、`mic_failed`、`chat_busy`、`backoff`、`whitelist_denied`、`stale_observe`、`partial_budget`、`no_voice`、`done`、`security_window`。
+- 单决策者：`skydiveActorMu` 串行 observe→model→commit；partial 到达时 `SkydiveHearPartial` 立即返回、更新代次并在锁内 `skydiveCancelActorLocked` 抢占旧 wake/旧 partial（`actorGen++` + 取消 actor ctx）。wake 单飞 worker + `pendingWake` 合并；partial 活跃时 wake 只置 `pending_wake`，句尾或 partial 队列清空且语音仍新鲜、非退避且屏幕空闲时补跑一次；`skydiveClaimPendingWake`、`SkydiveFinishUtterance` 与 partial worker 都在 `skydiveRT.mu` 内原子认领 `pending_wake`（置 `wakeRunning`），同一请求不会被两个 worker 重复拉起。进入 observe 前先拿 `skydiveActorMu` 再经 `beginSkydiveChat` 获取屏幕：另一轮 chat computer use 或 MBot 占屏都记 `reason=chat_busy` + `pending_wake`，不嵌套、不忙等；观察期间到达的 partial 让位给下一拍，不花旧观察的模型调用。
+- 提交闸门：`skydiveCommitAction` 先做来源白名单/单动作/重复检查，再等 `skydiveInject`，在锁内重查 armed、epoch、actorGen、observeGen、partial 预算、退避、屏幕占用、租约与 `acceptanceDriving`；`inFlightTools` 从 dispatch 前到 `restoreSnap` 后计数。模型/等锁阶段解除立即 release+forget；工具阶段解除 deferred release，重武装后旧 epoch 的 cleanup 不生效。提交成功才写入 `lastAction`、预算、`noVoiceActions`、`observeGen++` 与 `markActing`；中途被解除的工具不算进新一轮状态与 reason。
+- 阈值：模型超时 wake 45s / partial 15s；模型错误从第 3 次起进入退避 30s→60s→120s→上限 5min，连续 6 次 toast“模型连续失败，Skydive 已关闭。”并以 `reason=backoff` 解除；连续 5 次无新鲜语音的成功移动动作 toast“长时间没有新的语音，Skydive 已关闭。”并以 `reason=no_voice` 解除；`SkydiveArm` 预检 ASR 与模型配置，预检失败不改写已武装状态；武装与解除清空 `actingUntil` 窗口。
+- 语音新鲜度与安全：`skydivePartialMax=5` 为句级预算，句尾重置；`SkydiveHearPartial` 在预算用尽时仍刷新 `utteranceAt` 但不调模型并记 `partial_budget`；观察文本使用 `skydiveUntrustedObserve` 的 `<untrusted-observe>` 不可信分区；`actingUntil` 使用 `atomic.Int64`，`landing`/`circle` 使用锁与位图缓存。
+
+### 语音闭环与等待（PR-2/PR-3）
+
+- 前端 `skydiveMicrophone.ts`：`openSkydiveMicrophone(8s)` 超时拒绝“麦克风没有响应，Skydive 已关闭”，晚到的流会被停止；无 `mediaDevices` 宿主返回 noop 句柄。
+- `skydivePartialClock.ts`：缓冲上限 20s（保留最近片段）；VAD RMS 阈值 0.015、静音 800ms 触发句尾：整句转写→`finish(finalText)`→清缓冲/重置语音状态→继续监听；普通 250ms 部分转写仍单飞；WAV 头写实际 `audio.sampleRate`（`startSkydivePartialCapture` 用真实 `AudioContext.sampleRate`），`track.onended` 走 onFatal 自动解除；`end/cancel` 清缓冲，`cancel` 不调用 `finish`；错误全部被捕获，捕获层忽略 `skydive is off`。
+- 后端 `skydiveWaitFreshFrame`：按帧完成时间戳（`skydiveRememberFrame`）与动作时间（`skydivePreviewClick`/`cuFinishAction`/`skydiveMarkActionTime`）比较，命中即返回不固定睡，超时 400ms 返回失败；`cuRefreshForeground` 在 `fresh=false` 时清空旧模型图并返回 refresh failed；`observeGen` 只在提交成功后递增，`skydiveApplyRefresh` 不再 bump。
+- 删除死代码 `skydiveStagePartial/skydiveTakePartial/skydivePartialBusy/skydivePartialBeginTranscribe/skydivePartialEndTranscribe`；旧注释“可同时运行”迁移为观察代次/单决策者说明；`TestSkydiveObserveFlagStaysOnTheGoroutineThatObserved` 保留 per-goroutine 观察代次语义。
+- 前端 `useVoiceInput.ts` 导出 `voiceInputBusy()`（starting / listening / holdRecording）；`SkydiveRailButton.tsx` 状态 reducer 只接受更大 `seq`，`EventsOn('skydive:status')` 在 StrictMode 下只保留一个订阅并在 cleanup 取消，捕获 effect 只依赖 active 布尔（on→acting 不重启采集），开启前检查 `IsASRReady`，麦克风致命错误调用 `SkydiveMicFailed`。
+- 测试：Go 新增 `guiapp/skydive_v5_test.go` 覆盖状态契约与 seq 事件、陈旧 actor/observe 代次拒绝、来源白名单、安全窗口不观察、三字段文本消费与不点击、句级 5 次预算连续 6 句、模型退避与 6 次熔断、无语音 5 次解除、最新 utterance 与不可信观察、diff 需新鲜语音、fresh-frame 命中/超时、刷新超时清旧图、模型阶段立即释放、工具阶段 deferred release 与旧 cleanup 失效、MBot 与普通 chat 占屏不忙等及释放后 pending_wake 补跑、pending_wake 原子认领只消费一次、句尾补跑 pending_wake、过期三字段核对不解除新语音会话、preflight 拒绝、解除清空状态；前端新增 `skydiveStatus.test.ts`、`skydivePartialClock.v5.test.ts`、`skydiveRailButton.test.tsx` 并扩展 `skydiveMicrophone.test.tsx`。

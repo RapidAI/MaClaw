@@ -217,8 +217,29 @@ func skydiveCheckPrompt() string {
 // or repeats the last action. The plain-text answer is consumed: it may show
 // one caption bubble and decide to stop, but it never clicks.
 var skydiveAskCheck = func(a *App, observed, image string, visionW, visionH int) {
-	raw, err := skydiveAskTextModel(context.Background(), a, skydiveCheckPrompt(), skydiveUntrustedObserve(observed), image, visionW, visionH)
+	skydiveRT.mu.Lock()
+	epochValid := skydiveRT.armed && skydiveRT.ctx != nil
+	actorGen := skydiveRT.actorGen
+	observeGen := skydiveRT.observeGen
+	ctx := skydiveRT.actorCtx
+	skydiveRT.mu.Unlock()
+	if !epochValid {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	raw, err := skydiveAskTextModel(ctx, a, skydiveCheckPrompt(), skydiveUntrustedObserve(observed), image, visionW, visionH)
 	if err != nil {
+		return
+	}
+	// A partial or a newer decision that landed while the check was in
+	// flight owns the next decision; its stale stop answer must not disarm
+	// the live session.
+	skydiveRT.mu.Lock()
+	stillCurrent := skydiveRT.armed && skydiveRT.actorGen == actorGen && skydiveRT.observeGen == observeGen
+	skydiveRT.mu.Unlock()
+	if !stillCurrent {
 		return
 	}
 	skydiveConsumeCheck(a, raw)
@@ -234,6 +255,9 @@ func skydiveConsumeCheck(a *App, raw string) {
 	key := skydiveRT.sessionKey
 	armed := skydiveRT.armed
 	skydiveRT.mu.Unlock()
+	if !armed {
+		return
+	}
 	if key == "" {
 		key = desktopUserID
 	}
@@ -244,7 +268,7 @@ func skydiveConsumeCheck(a *App, raw string) {
 			Text:       "Skydive 核对：" + raw,
 		})
 	}
-	if armed && skydiveCheckSaysStop(raw) {
+	if skydiveCheckSaysStop(raw) {
 		if a != nil {
 			a.ShowToast("Skydive：这一轮看起来已经完成。", "info")
 		}
@@ -262,11 +286,18 @@ func skydiveCheckSaysStop(raw string) bool {
 	stopMarkers := []string{
 		"做完了没有：是", "做完了没有:是", "做完了：是", "做完了:是",
 		"要不要继续：不", "要不要继续:不", "要不要继续：否", "要不要继续:否",
-		"不要继续", "不需要继续", "不用继续", "无需继续",
 		"done:yes", "done：是", "done:true", "continue:no", "continue：不", "continue:false",
 		"\"done\":true", "\"continue\":false",
 	}
 	for _, marker := range stopMarkers {
+		if strings.Contains(s, marker) {
+			return true
+		}
+	}
+	// Free-text negations carry no question echo, so drop the echoed
+	// question first: "要不要继续" must not be read as "不要继续".
+	s = strings.ReplaceAll(s, "要不要继续", "")
+	for _, marker := range []string{"不要继续", "不需要继续", "不用继续", "无需继续"} {
 		if strings.Contains(s, marker) {
 			return true
 		}
@@ -721,16 +752,43 @@ func skydiveMarkPendingWake(epoch uint64, a *App) {
 	skydiveEmitStatusPayload(st, a)
 }
 
+// skydiveEnterScreen takes the screen for one Skydive decision without
+// nesting an existing chat computer-use turn or an MBot. A busy screen is not
+// waited on: the request is queued as pendingWake for the diff loop.
+func skydiveEnterScreen(epoch uint64, a *App) (func(), bool) {
+	release, msg := desktopScreenInputGate.beginSkydiveChat()
+	if msg != "" || release == nil {
+		skydiveSetReason(skydiveReasonChatBusy)
+		skydiveMarkPendingWake(epoch, a)
+		return nil, false
+	}
+	return release, true
+}
+
 func skydiveRunWakeBeat(a *App, epoch uint64) {
 	if !skydiveRuntimeEpochValid(epoch) || skydiveYieldToAcceptance() {
 		return
 	}
 	defer skydiveClearWakeObserved()
 	skydiveClearWakeObserved()
-	release, msg := skydiveBeginWake()
-	if msg != "" || release == nil {
-		skydiveSetReason(skydiveReasonChatBusy)
+	skydiveActorMu.Lock()
+	defer skydiveActorMu.Unlock()
+	skydiveRT.mu.Lock()
+	if !skydiveRT.armed || skydiveRT.epoch != epoch {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	if skydiveRT.partialHas || skydiveRT.partialWorker {
+		skydiveRT.mu.Unlock()
 		skydiveMarkPendingWake(epoch, a)
+		return
+	}
+	skydiveRT.mu.Unlock()
+	if skydiveYieldToAcceptance() {
+		return
+	}
+	release, ok := skydiveEnterScreen(epoch, a)
+	if !ok {
 		return
 	}
 	defer release()
@@ -756,22 +814,6 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 	if !skydiveRuntimeEpochValid(epoch) {
 		return
 	}
-	skydiveActorMu.Lock()
-	defer skydiveActorMu.Unlock()
-	skydiveRT.mu.Lock()
-	if !skydiveRT.armed || skydiveRT.epoch != epoch {
-		skydiveRT.mu.Unlock()
-		return
-	}
-	if skydiveRT.partialHas || skydiveRT.partialWorker {
-		skydiveRT.mu.Unlock()
-		skydiveMarkPendingWake(epoch, a)
-		return
-	}
-	skydiveRT.mu.Unlock()
-	if skydiveYieldToAcceptance() {
-		return
-	}
 	window := skydiveForegroundTitle()
 	if computeruse.TitleBlocked(window) {
 		skydiveSetReason(skydiveReasonSecurityWindow)
@@ -787,6 +829,15 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 	if !skydiveRuntimeEpochValid(epoch) {
 		return
 	}
+	// A partial that arrived while observing owns the next decision; do not
+	// spend a model call on the older observation.
+	skydiveRT.mu.Lock()
+	if skydiveRT.partialHas || skydiveRT.partialWorker {
+		skydiveRT.mu.Unlock()
+		skydiveMarkPendingWake(epoch, a)
+		return
+	}
+	skydiveRT.mu.Unlock()
 	actorGen, ctx, cancel := skydiveBeginActor(epoch)
 	if ctx == nil {
 		return
@@ -821,8 +872,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		skydiveAskCheck(a, observed, image, visionW, visionH)
 		return
 	}
-	_, _ = skydiveCommitAction(beat, call)
-	if a != nil && strings.TrimSpace(observed) != "" {
+	if _, committed := skydiveCommitAction(beat, call); committed && a != nil && strings.TrimSpace(observed) != "" {
 		a.emitAIAssistantStreamEvent("ai-assistant-token", AIAssistantStreamEvent{
 			RequestID:  requestID,
 			SessionKey: key,
