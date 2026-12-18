@@ -47,7 +47,7 @@ func TestPasswordReadFailureIsNotAClearField(t *testing.T) {
 	if strings.Count(set, `"strategy", "password"`) < 2 {
 		t.Fatal("csharp SetValueAt writes through a failed IsPassword read")
 	}
-	node := cs[strings.Index(cs, "static Dictionary<string, object> NodeFromElement"):strings.Index(cs, "static List<string> CollectPatterns")]
+	node := cs[strings.Index(cs, "static Dictionary<string, object> NodeFromElement"):strings.Index(cs, "static List<object> CollectPatterns")]
 	if !strings.Contains(node, "if (!known)") || !strings.Contains(node, "password = true") {
 		t.Fatal("csharp probe copies a value when IsPassword cannot be read")
 	}
