@@ -1,0 +1,31 @@
+fix(pointer): 伴读窗口指针不可见改为呈现层可切换，并修掉自愈层的判据错误
+
+伴读（file companion）里整个窗口不画指针，但 hover/点击全部照常，移到工具栏一类
+区域又自己回来。
+
+根因在呈现层，不在光标本身：GPU 合成时 WebView2 的内容经 DirectComposition 的
+swapchain 上屏，DWM 会把这样一块铺满窗口的表面提升成硬件 overlay 平面，而系统
+指针是画在这层平面之下的——指针被内容盖住了。OS 层面完全查不出来：GetCursorInfo
+报 CURSOR_SHOWING=true、句柄有效、位图有 144 个可见像素，就是一枚正常箭头。决定性
+对照：MACLAW_WEBVIEW_GPU=off（--disable-gpu，软件渲染，没有 overlay 平面）启动后
+指针立刻可见。
+
+- 引入呈现模式开关（guiapp/webview_render_mode.go + webview_gpu_windows.go）：
+  gpu（默认）/ off(--disable-gpu) / nodcomp(--disable-direct-composition) /
+  nocomp(--disable-gpu-compositing)。沿用 MACLAW_WEBVIEW_GPU 同一把钥匙，切换
+  不用重编，off 永远是兜底。
+- 自愈层（vendored wails3 窗口级 WM_TIMER 看门狗）：检测「指针精灵 0 可见像素」，
+  用 execJS 触发一帧让合成器换上光标。注意它治的是 Chromium 摆空占位光标那一种，
+  不是本条故障（本条精灵并不为空，是一枚正常箭头）。
+- 修掉 review 发现的问题：单色光标的像素判反（GDI 把 AND 平面的 1 位转白、0 位
+  转黑，画出来的才是黑像素）；删掉没人用的 CursorShowing 常量；删掉
+  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 这段死代码（loader 建环境前会清空它，
+  所有开关只能走 COM 的 AdditionalBrowserArgs 通道）。
+- 保留守卫：全屏/最大化时把「不可缩放」推给前端 runtime（v2 fork 有、迁 wails3
+  时丢掉的）。
+- 工具：tools/cursorprobe 补齐 -watch/-sweep/-scan/-fswatch/-setarrow 等模式，
+  沉淀「取样时绝不能移动鼠标」「必须看窗口归属 pid」两条纪律。
+- AGENTS.md 记录真因、已证伪的路（ShowCursor 配平 / CURSOR_SHOWING 判据 /
+  宿主 SetCursor 覆盖 / 全屏重建窗口）与呈现模式表。
+
+build_number 12901

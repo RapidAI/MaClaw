@@ -1,0 +1,14 @@
+fix(pointer): 指针不可见的默认修法定为 --disable-gpu-compositing（真机实测通过）
+
+呈现模式选择器的默认模式定为 nocomp：GPU 光栅保留，合成改到 CPU。
+
+- 真机实测（build 12902，伴读窗口）：
+  - nocomp（--disable-gpu-compositing）：指针可见，且 PDF 页面照常渲染——两全。
+  - nodcomp（--disable-direct-composition）：指针可见，但 PDF 画布整片空白
+    （DComp 表面是 GPU 画布上屏的唯一通道），只能当诊断手段。
+  - off（--disable-gpu）：指针可见，但整机软件渲染，代价太大，只当兜底。
+- 默认从 dcomp 改为 nocomp；dcomp 保留为回退/A/B 开关，nombcr
+  （--disable-gpu-memory-buffer-compositor-resources）留作备选。
+- AGENTS.md 记录三条对照实验的结论、取舍与代价。
+
+build_number 12902

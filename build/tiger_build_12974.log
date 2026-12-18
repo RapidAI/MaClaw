@@ -1,0 +1,307 @@
+[INFO] Starting TigerClaw build process...
+[Step 1/10] Cleaning previous TigerClaw build...
+[Step 2/10] Updating version number...
+[INFO] Building TigerClaw Version: 8.7.0.12974
+[Step 3/10] Syncing version with frontend...
+[Step 4/10] Building frontend...
+
+> frontend@3.5.0 prebuild
+> node scripts/gen-theme-schemes-css.mjs && node scripts/assemble-app-css.mjs && node scripts/check-css-discipline.mjs && node scripts/check-ui-conventions.mjs && cd ../.. && node scripts/check-encoding.mjs guiapp/frontend/src guiapp/frontend/index.html guiapp/frontend/package.json guiapp/frontend/tsconfig.json guiapp/frontend/vite.config.ts --strict-mojibake && node scripts/check-main-ui-guards.mjs --self-test-config-persistence && node scripts/check-main-ui-guards.mjs && node scripts/check-react-hook-order.mjs && go run scripts/check_wails_bindings.go
+
+generated F:\workprj\MaClaw\guiapp\frontend\src\styles\generated\themeSchemes.generated.css (17007 bytes)
+assembled F:\workprj\MaClaw\guiapp\frontend\src\App.css (1595430 bytes from 21 parts)
+css discipline ok: !important=1607/1607, inline styles=3426/3459
+note: inline-button ratchet can drop to 53 (baseline constant still 59)
+note: high-z-literal ratchet can drop to 20 (baseline constant still 21)
+ui conventions ok: 986 TS files, 42 CSS files, inline-button ratchet 53/59, high-z ratchet 20/21
+Encoding check passed (strict mojibake mode).
+Config persistence guard self-test passed.
+Main UI guard check passed (7787 App.tsx lines).
+[react-hook-order] OK — no hook-order violations under guiapp/frontend/src
+OK: 18 dynamic frontend references and 1956 generated App.js bindings have native App methods.
+
+> frontend@3.5.0 build
+> tsc && vite build --config vite.config.ts
+
+[36mvite v6.4.4 [32mbuilding for production...[36m[39m
+transforming...
+[32m✓[39m 3135 modules transformed.
+rendering chunks...
+computing gzip size...
+[2mdist/[22m[32massets/KaTeX_Size3-Regular-CTq5MqoE.woff           [39m[1m[2m    4.42 kB[22m[1m[22m
+[2mdist/[22m[32massets/rest-06-DN-OyalQ.png                        [39m[1m[2m    4.74 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Size4-Regular-Dl5lxZxV.woff2          [39m[1m[2m    4.93 kB[22m[1m[22m
+[2mdist/[22m[32massets/jump-01-BPBVDV6K.png                        [39m[1m[2m    5.08 kB[22m[1m[22m
+[2mdist/[22m[32massets/rest-05-C-6-0K8v.png                        [39m[1m[2m    5.19 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Size2-Regular-Dy4dx90m.woff2          [39m[1m[2m    5.21 kB[22m[1m[22m
+[2mdist/[22m[32massets/bend-01-BKth810P.png                        [39m[1m[2m    5.24 kB[22m[1m[22m
+[2mdist/[22m[32massets/rest-07-CA9Y6tsE.png                        [39m[1m[2m    5.26 kB[22m[1m[22m
+[2mdist/[22m[32massets/maclaw-gui-mark-DaVLXaDy.svg                [39m[1m[2m    5.31 kB[22m[1m[22m[2m │ gzip:   1.55 kB[22m
+[2mdist/[22m[32massets/walk-03-3JBrBJyb.png                        [39m[1m[2m    5.34 kB[22m[1m[22m
+[2mdist/[22m[32massets/jump-04-CmiS5mFS.png                        [39m[1m[2m    5.34 kB[22m[1m[22m
+[2mdist/[22m[32massets/turn-01-BsNwwRw6.png                        [39m[1m[2m    5.35 kB[22m[1m[22m
+[2mdist/[22m[32massets/bend-06-DhVAcNFM.png                        [39m[1m[2m    5.37 kB[22m[1m[22m
+[2mdist/[22m[32massets/turn-06-B5ZvBoeR.png                        [39m[1m[2m    5.41 kB[22m[1m[22m
+[2mdist/[22m[32massets/jump-06-47mrfEmd.png                        [39m[1m[2m    5.42 kB[22m[1m[22m
+[2mdist/[22m[32massets/turn-02-Tl0cnNll.png                        [39m[1m[2m    5.45 kB[22m[1m[22m
+[2mdist/[22m[32massets/rest-08-Cpty_RPz.png                        [39m[1m[2m    5.45 kB[22m[1m[22m
+[2mdist/[22m[32massets/stand-W63IoPGe.png                          [39m[1m[2m    5.46 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Size1-Regular-mCD8mA8B.woff2          [39m[1m[2m    5.47 kB[22m[1m[22m
+[2mdist/[22m[32massets/rest-02-CBp-5B-s.png                        [39m[1m[2m    5.50 kB[22m[1m[22m
+[2mdist/[22m[32massets/walk-02-Dt8GU4a3.png                        [39m[1m[2m    5.55 kB[22m[1m[22m
+[2mdist/[22m[32massets/turn-05-3kCPgfof.png                        [39m[1m[2m    5.58 kB[22m[1m[22m
+[2mdist/[22m[32massets/walk-06-DCTK_rly.png                        [39m[1m[2m    5.59 kB[22m[1m[22m
+[2mdist/[22m[32massets/walk-07-BCvtv9SY.png                        [39m[1m[2m    5.61 kB[22m[1m[22m
+[2mdist/[22m[32massets/turn-04-DEztVXO_.png                        [39m[1m[2m    5.64 kB[22m[1m[22m
+[2mdist/[22m[32massets/walk-04-CtBwc515.png                        [39m[1m[2m    5.67 kB[22m[1m[22m
+[2mdist/[22m[32massets/walk-05-B9yfk7yR.png                        [39m[1m[2m    5.68 kB[22m[1m[22m
+[2mdist/[22m[32massets/turn-03-DMFqpjOw.png                        [39m[1m[2m    5.75 kB[22m[1m[22m
+[2mdist/[22m[32massets/bend-04-DNgQxdeW.png                        [39m[1m[2m    5.83 kB[22m[1m[22m
+[2mdist/[22m[32massets/bend-05-mPkdH8Ng.png                        [39m[1m[2m    5.88 kB[22m[1m[22m
+[2mdist/[22m[32massets/bend-03-DLRXC8UB.png                        [39m[1m[2m    5.88 kB[22m[1m[22m
+[2mdist/[22m[32massets/walk-01-BZuwn53W.png                        [39m[1m[2m    5.90 kB[22m[1m[22m
+[2mdist/[22m[32massets/bend-02-B427Z23k.png                        [39m[1m[2m    5.94 kB[22m[1m[22m
+[2mdist/[22m[32massets/rest-03-BCnzZP2c.png                        [39m[1m[2m    5.95 kB[22m[1m[22m
+[2mdist/[22m[32massets/jump-03-zgUxhLX3.png                        [39m[1m[2m    5.98 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Size4-Regular-BF-4gkZK.woff           [39m[1m[2m    5.98 kB[22m[1m[22m
+[2mdist/[22m[32massets/rest-04-DMvDkXrc.png                        [39m[1m[2m    6.00 kB[22m[1m[22m
+[2mdist/[22m[32massets/lobster_offline-CRspctvN.svg                [39m[1m[2m    6.07 kB[22m[1m[22m[2m │ gzip:   2.31 kB[22m
+[2mdist/[22m[32massets/walk-08-CIfN5Tyj.png                        [39m[1m[2m    6.13 kB[22m[1m[22m
+[2mdist/[22m[32massets/jump-05-D411UIyZ.png                        [39m[1m[2m    6.16 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Size2-Regular-oD1tc_U0.woff           [39m[1m[2m    6.19 kB[22m[1m[22m
+[2mdist/[22m[32massets/jump-02-C60tDOrd.png                        [39m[1m[2m    6.22 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Size1-Regular-C195tn64.woff           [39m[1m[2m    6.50 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Caligraphic-Regular-Di6jR-x-.woff2    [39m[1m[2m    6.91 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Caligraphic-Bold-Dq_IR9rO.woff2       [39m[1m[2m    6.91 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Size3-Regular-DgpXs0kz.ttf            [39m[1m[2m    7.59 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Caligraphic-Regular-CTRA-rTL.woff     [39m[1m[2m    7.66 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Caligraphic-Bold-BEiXGLvX.woff        [39m[1m[2m    7.72 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Script-Regular-D3wIWfF6.woff2         [39m[1m[2m    9.64 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_SansSerif-Regular-DDBCnlJ7.woff2      [39m[1m[2m   10.34 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Size4-Regular-DWFBv043.ttf            [39m[1m[2m   10.36 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Script-Regular-D5yQViql.woff          [39m[1m[2m   10.59 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Fraktur-Regular-CTYiF6lA.woff2        [39m[1m[2m   11.32 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Fraktur-Bold-CL6g_b3V.woff2           [39m[1m[2m   11.35 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Size2-Regular-B7gKUWhC.ttf            [39m[1m[2m   11.51 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_SansSerif-Italic-C3H0VqGB.woff2       [39m[1m[2m   12.03 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_SansSerif-Bold-D1sUS0GD.woff2         [39m[1m[2m   12.22 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Size1-Regular-Dbsnue_I.ttf            [39m[1m[2m   12.23 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_SansSerif-Regular-CS6fqUqJ.woff       [39m[1m[2m   12.32 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Caligraphic-Regular-wX97UBjC.ttf      [39m[1m[2m   12.34 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Caligraphic-Bold-ATXxdsX0.ttf         [39m[1m[2m   12.37 kB[22m[1m[22m
+[2mdist/[22m[32massets/lobster_half-CKjzVpxv.svg                   [39m[1m[2m   12.43 kB[22m[1m[22m[2m │ gzip:   2.69 kB[22m
+[2mdist/[22m[32massets/KaTeX_Fraktur-Regular-Dxdc4cR9.woff         [39m[1m[2m   13.21 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Fraktur-Bold-BsDP51OF.woff            [39m[1m[2m   13.30 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Typewriter-Regular-CO6r4hn1.woff2     [39m[1m[2m   13.57 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_SansSerif-Italic-DN2j7dab.woff        [39m[1m[2m   14.11 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_SansSerif-Bold-DbIhKOiC.woff          [39m[1m[2m   14.41 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Typewriter-Regular-C0xS9mPB.woff      [39m[1m[2m   16.03 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Math-BoldItalic-CZnvNsCZ.woff2        [39m[1m[2m   16.40 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Math-Italic-t53AETM-.woff2            [39m[1m[2m   16.44 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Script-Regular-C5JkGWo-.ttf           [39m[1m[2m   16.65 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-BoldItalic-DxDJ3AOS.woff2        [39m[1m[2m   16.78 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-Italic-NWA7e6Wa.woff2            [39m[1m[2m   16.99 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Math-BoldItalic-iY-2wyZ7.woff         [39m[1m[2m   18.67 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Math-Italic-DA0__PXp.woff             [39m[1m[2m   18.75 kB[22m[1m[22m
+[2mdist/[22m[32massets/nunito-v16-latin-regular-CSmEcOMa.woff2     [39m[1m[2m   18.97 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-BoldItalic-SpSLRI95.woff         [39m[1m[2m   19.41 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_SansSerif-Regular-BNo7hRIc.ttf        [39m[1m[2m   19.44 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Fraktur-Regular-CB_wures.ttf          [39m[1m[2m   19.57 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Fraktur-Bold-BdnERNNW.ttf             [39m[1m[2m   19.58 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-Italic-BMLOBm91.woff             [39m[1m[2m   19.68 kB[22m[1m[22m
+[2mdist/[22m[32massets/maclaw-ragdoll-KAZClC_0.png                 [39m[1m[2m   19.77 kB[22m[1m[22m
+[2mdist/[22m[32mindex.html                                         [39m[1m[2m   20.26 kB[22m[1m[22m[2m │ gzip:   6.87 kB[22m
+[2mdist/[22m[32massets/jetbrains-mono-latin-400-V6pRDFza.woff2     [39m[1m[2m   21.17 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_SansSerif-Italic-YYjJ1zSn.ttf         [39m[1m[2m   22.36 kB[22m[1m[22m
+[2mdist/[22m[32massets/fira-code-latin-400-DGosTW8U.woff2          [39m[1m[2m   23.31 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_SansSerif-Bold-CFMepnvq.ttf           [39m[1m[2m   24.50 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-Bold-Cx986IdX.woff2              [39m[1m[2m   25.32 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-Regular-B22Nviop.woff2           [39m[1m[2m   26.27 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Typewriter-Regular-D3Ib7_Hf.ttf       [39m[1m[2m   27.56 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_AMS-Regular-BQhdFMY1.woff2            [39m[1m[2m   28.08 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-Bold-Jm3AIy58.woff               [39m[1m[2m   29.91 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-Regular-Dr94JaBh.woff            [39m[1m[2m   30.77 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Math-BoldItalic-B3XSjfu4.ttf          [39m[1m[2m   31.20 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Math-Italic-flOr_0UB.ttf              [39m[1m[2m   31.31 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-BoldItalic-DzxPMmG6.ttf          [39m[1m[2m   32.97 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_AMS-Regular-DMm9YOAa.woff             [39m[1m[2m   33.52 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-Italic-3WenGoN9.ttf              [39m[1m[2m   33.58 kB[22m[1m[22m
+[2mdist/[22m[32massets/opencode-Dtl_xxF5.png                       [39m[1m[2m   49.00 kB[22m[1m[22m
+[2mdist/[22m[32massets/monoton-v22-latin-Cz5u2lwN.ttf              [39m[1m[2m   49.77 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-Bold-waoOVXN0.ttf                [39m[1m[2m   51.34 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_Main-Regular-ypZvNtVU.ttf             [39m[1m[2m   53.58 kB[22m[1m[22m
+[2mdist/[22m[32massets/claudecode-CmeYjUz9.png                     [39m[1m[2m   58.15 kB[22m[1m[22m
+[2mdist/[22m[32massets/KaTeX_AMS-Regular-DRggAlZN.ttf              [39m[1m[2m   63.63 kB[22m[1m[22m
+[2mdist/[22m[32massets/iflow-CpRZcHPM.png                          [39m[1m[2m   70.44 kB[22m[1m[22m
+[2mdist/[22m[32massets/maple-mono-latin-400-WIx2rg0p.woff2         [39m[1m[2m   74.09 kB[22m[1m[22m
+[2mdist/[22m[32massets/KiloCode-Bh1NGBwj.png                       [39m[1m[2m   78.40 kB[22m[1m[22m
+[2mdist/[22m[32massets/Codebuddy-BpfgV8Vx.png                      [39m[1m[2m  105.93 kB[22m[1m[22m
+[2mdist/[22m[32massets/cascadia-code-regular-CIwq8_CP.woff2        [39m[1m[2m  152.35 kB[22m[1m[22m
+[2mdist/[22m[32massets/qianxin-Dc90BkYh.png                        [39m[1m[2m  265.05 kB[22m[1m[22m
+[2mdist/[22m[32massets/appicon-byVsYUga.png                        [39m[1m[2m  390.68 kB[22m[1m[22m
+[2mdist/[22m[32massets/xlsxPreview.worker-CTDAyMun.js              [39m[1m[2m  434.75 kB[22m[1m[22m
+[2mdist/[22m[32massets/maclaw-open-DnUzRbD7.mp4                    [39m[1m[2m  586.25 kB[22m[1m[22m
+[2mdist/[22m[35massets/PPTStylesSettingsPanel-CkGFimPv.css         [39m[1m[2m    1.91 kB[22m[1m[22m[2m │ gzip:   0.69 kB[22m
+[2mdist/[22m[35massets/ExpertEditorDialog-DXMY_Ewa.css             [39m[1m[2m    2.55 kB[22m[1m[22m[2m │ gzip:   0.80 kB[22m
+[2mdist/[22m[35massets/WorkflowsPage-BkP4SyRD.css                  [39m[1m[2m    3.36 kB[22m[1m[22m[2m │ gzip:   0.99 kB[22m
+[2mdist/[22m[35massets/GitHubSettingsPanel-DjvdLSTc.css            [39m[1m[2m    3.71 kB[22m[1m[22m[2m │ gzip:   0.95 kB[22m
+[2mdist/[22m[35massets/PDFStylesSettingsPanel-BEIaH1bu.css         [39m[1m[2m    4.32 kB[22m[1m[22m[2m │ gzip:   1.25 kB[22m
+[2mdist/[22m[35massets/RemoteSessionsPage-CrtaxJ2m.css             [39m[1m[2m    6.39 kB[22m[1m[22m[2m │ gzip:   1.51 kB[22m
+[2mdist/[22m[35massets/LatexTemplateLibraryPage-D6RPQS44.css       [39m[1m[2m    6.63 kB[22m[1m[22m[2m │ gzip:   1.45 kB[22m
+[2mdist/[22m[35massets/OnboardingWizard-_wtJUXTa.css               [39m[1m[2m    8.41 kB[22m[1m[22m[2m │ gzip:   1.85 kB[22m
+[2mdist/[22m[35massets/PluginsPage-BQ3qLoPS.css                    [39m[1m[2m   10.12 kB[22m[1m[22m[2m │ gzip:   2.10 kB[22m
+[2mdist/[22m[35massets/AIAssistantPanel-DVwqe1O6.css               [39m[1m[2m   22.87 kB[22m[1m[22m[2m │ gzip:   4.33 kB[22m
+[2mdist/[22m[35massets/App-FsnHfnXB.css                            [39m[1m[2m   23.47 kB[22m[1m[22m[2m │ gzip:   3.89 kB[22m
+[2mdist/[22m[35massets/katex-1_H5LqzO.css                          [39m[1m[2m   28.91 kB[22m[1m[22m[2m │ gzip:   8.04 kB[22m
+[2mdist/[22m[35massets/UtilitiesPage-5r94Wtq4.css                  [39m[1m[2m   41.97 kB[22m[1m[22m[2m │ gzip:   7.06 kB[22m
+[2mdist/[22m[35massets/UtilitiesPage-DBiW1lfs.css                  [39m[1m[2m  122.14 kB[22m[1m[22m[2m │ gzip:  16.52 kB[22m
+[2mdist/[22m[35massets/AppsPage-EnTtTALp.css                       [39m[1m[2m  177.32 kB[22m[1m[22m[2m │ gzip:  21.38 kB[22m
+[2mdist/[22m[35massets/DesktopBotWorkspace-B1DVmonZ.css            [39m[1m[2m  177.69 kB[22m[1m[22m[2m │ gzip:  25.71 kB[22m
+[2mdist/[22m[35massets/index-BzIegOIr.css                          [39m[1m[2m1,190.27 kB[22m[1m[22m[2m │ gzip: 168.27 kB[22m
+[2mdist/[22m[36massets/clone-D4Hya-2M.js                           [39m[1m[2m    0.09 kB[22m[1m[22m[2m │ gzip:   0.11 kB[22m
+[2mdist/[22m[36massets/channel-BldEDQ0j.js                         [39m[1m[2m    0.11 kB[22m[1m[22m[2m │ gzip:   0.13 kB[22m
+[2mdist/[22m[36massets/init-Gi6I4Gst.js                            [39m[1m[2m    0.15 kB[22m[1m[22m[2m │ gzip:   0.13 kB[22m
+[2mdist/[22m[36massets/chunk-QZHKN3VN-PW_gSJdO.js                  [39m[1m[2m    0.19 kB[22m[1m[22m[2m │ gzip:   0.16 kB[22m
+[2mdist/[22m[36massets/chunk-55IACEB6-DvAjy6K3.js                  [39m[1m[2m    0.24 kB[22m[1m[22m[2m │ gzip:   0.21 kB[22m
+[2mdist/[22m[36massets/chunk-4BX2VUAB-D-8CHkVK.js                  [39m[1m[2m    0.30 kB[22m[1m[22m[2m │ gzip:   0.20 kB[22m
+[2mdist/[22m[36massets/useProviderDialogDeepLink-BFMOT8-9.js       [39m[1m[2m    0.32 kB[22m[1m[22m[2m │ gzip:   0.24 kB[22m
+[2mdist/[22m[36massets/chunk-FMBD7UC4-1q2xY714.js                  [39m[1m[2m    0.37 kB[22m[1m[22m[2m │ gzip:   0.27 kB[22m
+[2mdist/[22m[36massets/stateDiagram-v2-QKLJ7IA2-CpcS17cB.js        [39m[1m[2m    0.42 kB[22m[1m[22m[2m │ gzip:   0.30 kB[22m
+[2mdist/[22m[36massets/ConnectionStatusBadge-Buk1pzVw.js           [39m[1m[2m    0.46 kB[22m[1m[22m[2m │ gzip:   0.32 kB[22m
+[2mdist/[22m[36massets/classDiagram-6PBFFD2Q-BSaJpEhj.js           [39m[1m[2m    0.50 kB[22m[1m[22m[2m │ gzip:   0.33 kB[22m
+[2mdist/[22m[36massets/classDiagram-v2-HSJHXN6E-BSaJpEhj.js        [39m[1m[2m    0.50 kB[22m[1m[22m[2m │ gzip:   0.33 kB[22m
+[2mdist/[22m[36massets/chunk-EDXVE4YY-BCUcl_NS.js                  [39m[1m[2m    0.53 kB[22m[1m[22m[2m │ gzip:   0.37 kB[22m
+[2mdist/[22m[36massets/min-YRzbCeY8.js                             [39m[1m[2m    0.59 kB[22m[1m[22m[2m │ gzip:   0.37 kB[22m
+[2mdist/[22m[36massets/infoDiagram-42DDH7IO-4HuT4SDb.js            [39m[1m[2m    0.67 kB[22m[1m[22m[2m │ gzip:   0.45 kB[22m
+[2mdist/[22m[36massets/utilitiesParse-CFP9tSQH.js                  [39m[1m[2m    0.68 kB[22m[1m[22m[2m │ gzip:   0.33 kB[22m
+[2mdist/[22m[36massets/FilePreviewHost-D1w9Dc3R.js                 [39m[1m[2m    1.09 kB[22m[1m[22m[2m │ gzip:   0.56 kB[22m
+[2mdist/[22m[36massets/ttsVoices-Bi--KJj_.js                       [39m[1m[2m    1.18 kB[22m[1m[22m[2m │ gzip:   0.42 kB[22m
+[2mdist/[22m[36massets/ordinal-Cboi1Yqb.js                         [39m[1m[2m    1.19 kB[22m[1m[22m[2m │ gzip:   0.57 kB[22m
+[2mdist/[22m[36massets/pptStyleChoice-DbiUtU0w.js                  [39m[1m[2m    1.22 kB[22m[1m[22m[2m │ gzip:   0.79 kB[22m
+[2mdist/[22m[36massets/TutorialPage-8h2cZH53.js                    [39m[1m[2m    1.31 kB[22m[1m[22m[2m │ gzip:   0.75 kB[22m
+[2mdist/[22m[36massets/mermaidPdfRaster-Ckm8xQAn.js                [39m[1m[2m    1.57 kB[22m[1m[22m[2m │ gzip:   0.75 kB[22m
+[2mdist/[22m[36massets/xlsxPreviewWorker-BzKMQcYL.js               [39m[1m[2m    1.76 kB[22m[1m[22m[2m │ gzip:   0.90 kB[22m
+[2mdist/[22m[36massets/useChatFontSizeCommit-C2DlhLIE.js           [39m[1m[2m    1.88 kB[22m[1m[22m[2m │ gzip:   0.77 kB[22m
+[2mdist/[22m[36massets/chunk-YZCP3GAM-CagMdt7x.js                  [39m[1m[2m    1.88 kB[22m[1m[22m[2m │ gzip:   0.83 kB[22m
+[2mdist/[22m[36massets/githubScopes-COLLvFuR.js                    [39m[1m[2m    2.02 kB[22m[1m[22m[2m │ gzip:   0.91 kB[22m
+[2mdist/[22m[36massets/ModelStatusBox-BzPyItNo.js                  [39m[1m[2m    2.16 kB[22m[1m[22m[2m │ gzip:   0.90 kB[22m
+[2mdist/[22m[36massets/DiarizationConfigPanel-CQwr5wi_.js          [39m[1m[2m    2.70 kB[22m[1m[22m[2m │ gzip:   1.40 kB[22m
+[2mdist/[22m[36massets/diagram-5BDNPKRD-CzdLizGa.js                [39m[1m[2m    2.83 kB[22m[1m[22m[2m │ gzip:   1.41 kB[22m
+[2mdist/[22m[36massets/arc-B8sD4VNV.js                             [39m[1m[2m    3.42 kB[22m[1m[22m[2m │ gzip:   1.47 kB[22m
+[2mdist/[22m[36massets/ProjectManagerPage-CW_qKN4O.js              [39m[1m[2m    3.88 kB[22m[1m[22m[2m │ gzip:   1.45 kB[22m
+[2mdist/[22m[36massets/styles-DO1FWmcs.js                          [39m[1m[2m    3.94 kB[22m[1m[22m[2m │ gzip:   1.15 kB[22m
+[2mdist/[22m[36massets/FavoriteEmployeeSettingsPanel-Cllc5CMm.js   [39m[1m[2m    4.30 kB[22m[1m[22m[2m │ gzip:   1.69 kB[22m
+[2mdist/[22m[36massets/diagram-TYMM5635-PyW0Lk9x.js                [39m[1m[2m    4.33 kB[22m[1m[22m[2m │ gzip:   1.90 kB[22m
+[2mdist/[22m[36massets/ApiStorePage-CS7fRJPe.js                    [39m[1m[2m    4.55 kB[22m[1m[22m[2m │ gzip:   1.95 kB[22m
+[2mdist/[22m[36massets/TTSConfigPanel-CoC5KB11.js                  [39m[1m[2m    4.69 kB[22m[1m[22m[2m │ gzip:   2.11 kB[22m
+[2mdist/[22m[36massets/defaultLocale-DX6XiGOO.js                   [39m[1m[2m    4.69 kB[22m[1m[22m[2m │ gzip:   2.18 kB[22m
+[2mdist/[22m[36massets/pieDiagram-DEJITSTG-C90IGC2L.js             [39m[1m[2m    5.40 kB[22m[1m[22m[2m │ gzip:   2.40 kB[22m
+[2mdist/[22m[36massets/runWindow-El3GfwkK.js                       [39m[1m[2m    5.65 kB[22m[1m[22m[2m │ gzip:   2.13 kB[22m
+[2mdist/[22m[36massets/linear-C2lw_pKB.js                          [39m[1m[2m    5.66 kB[22m[1m[22m[2m │ gzip:   2.31 kB[22m
+[2mdist/[22m[36massets/AssetManagementPanel-BB9NAqq8.js            [39m[1m[2m    5.85 kB[22m[1m[22m[2m │ gzip:   2.40 kB[22m
+[2mdist/[22m[36massets/PPTStylesSettingsPanel-CghLo4rx.js          [39m[1m[2m    5.87 kB[22m[1m[22m[2m │ gzip:   2.65 kB[22m
+[2mdist/[22m[36massets/MISDataSettingsPanel-pSVIQCct.js            [39m[1m[2m    5.89 kB[22m[1m[22m[2m │ gzip:   2.25 kB[22m
+[2mdist/[22m[36massets/useInputHistoryAutocomplete-Dw2XxBYY.js     [39m[1m[2m    5.97 kB[22m[1m[22m[2m │ gzip:   2.72 kB[22m
+[2mdist/[22m[36massets/diagram-MMDJMWI5-C2OfmPGa.js                [39m[1m[2m    6.05 kB[22m[1m[22m[2m │ gzip:   2.56 kB[22m
+[2mdist/[22m[36massets/ProxySettingsPanel-2rX80adD.js              [39m[1m[2m    6.54 kB[22m[1m[22m[2m │ gzip:   1.81 kB[22m
+[2mdist/[22m[36massets/OCRConfigPanel-rcOo4e6P.js                  [39m[1m[2m    6.84 kB[22m[1m[22m[2m │ gzip:   2.79 kB[22m
+[2mdist/[22m[36massets/LatexSettingsPanel-cxVSOrHa.js              [39m[1m[2m    6.95 kB[22m[1m[22m[2m │ gzip:   2.57 kB[22m
+[2mdist/[22m[36massets/PDFStylesSettingsPanel-iTfC8979.js          [39m[1m[2m    7.31 kB[22m[1m[22m[2m │ gzip:   2.78 kB[22m
+[2mdist/[22m[36massets/_baseUniq-DhI8YUJX.js                       [39m[1m[2m    8.50 kB[22m[1m[22m[2m │ gzip:   3.54 kB[22m
+[2mdist/[22m[36massets/graph-BXyvxg0R.js                           [39m[1m[2m    9.37 kB[22m[1m[22m[2m │ gzip:   3.21 kB[22m
+[2mdist/[22m[36massets/ASRConfigPanel-FTumuqD5.js                  [39m[1m[2m    9.74 kB[22m[1m[22m[2m │ gzip:   4.29 kB[22m
+[2mdist/[22m[36massets/stateDiagram-FHFEXIEX-DZtFc9aC.js           [39m[1m[2m   10.45 kB[22m[1m[22m[2m │ gzip:   3.67 kB[22m
+[2mdist/[22m[36massets/dagre-KV5264BT-39KdQj-m.js                  [39m[1m[2m   11.28 kB[22m[1m[22m[2m │ gzip:   4.21 kB[22m
+[2mdist/[22m[36massets/BuddySettingsSection-Ct1BbXhg.js            [39m[1m[2m   11.66 kB[22m[1m[22m[2m │ gzip:   3.96 kB[22m
+[2mdist/[22m[36massets/GossipPage-BUNBwf9E.js                      [39m[1m[2m   11.72 kB[22m[1m[22m[2m │ gzip:   3.67 kB[22m
+[2mdist/[22m[36massets/LatexTemplateLibraryPage-BJTsiS5D.js        [39m[1m[2m   12.50 kB[22m[1m[22m[2m │ gzip:   4.21 kB[22m
+[2mdist/[22m[36massets/LLMConfigPanelShared-BJTZBTvl.js            [39m[1m[2m   13.25 kB[22m[1m[22m[2m │ gzip:   5.47 kB[22m
+[2mdist/[22m[36massets/useCustomUserAgentField-DhgaGopC.js         [39m[1m[2m   14.24 kB[22m[1m[22m[2m │ gzip:   4.54 kB[22m
+[2mdist/[22m[36massets/UISettingsPanel-B2_-KvSk.js                 [39m[1m[2m   14.35 kB[22m[1m[22m[2m │ gzip:   4.72 kB[22m
+[2mdist/[22m[36massets/PluginsPage-HxxpPSIh.js                     [39m[1m[2m   15.26 kB[22m[1m[22m[2m │ gzip:   4.78 kB[22m
+[2mdist/[22m[36massets/WorkflowsPage-DYTGxOmz.js                   [39m[1m[2m   15.91 kB[22m[1m[22m[2m │ gzip:   5.47 kB[22m
+[2mdist/[22m[36massets/diagram-G4DWMVQ6-D3q6qKiT.js                [39m[1m[2m   16.01 kB[22m[1m[22m[2m │ gzip:   5.73 kB[22m
+[2mdist/[22m[36massets/UserDataSettingsPanel-DnQ7dGaO.js           [39m[1m[2m   16.17 kB[22m[1m[22m[2m │ gzip:   5.86 kB[22m
+[2mdist/[22m[36massets/SecurityPolicyPanel-DG-vbiJN.js             [39m[1m[2m   16.41 kB[22m[1m[22m[2m │ gzip:   5.91 kB[22m
+[2mdist/[22m[36massets/ishikawaDiagram-UXIWVN3A-BNz01ZJs.js        [39m[1m[2m   17.60 kB[22m[1m[22m[2m │ gzip:   6.69 kB[22m
+[2mdist/[22m[36massets/BubaoSettingsPanel-kzsHSUeK.js              [39m[1m[2m   18.97 kB[22m[1m[22m[2m │ gzip:   6.07 kB[22m
+[2mdist/[22m[36massets/SystemSettingsPanel-Bgcs9EgM.js             [39m[1m[2m   19.51 kB[22m[1m[22m[2m │ gzip:   7.46 kB[22m
+[2mdist/[22m[36massets/LLMCacheSettingsPanel-BEUVz2WG.js           [39m[1m[2m   20.09 kB[22m[1m[22m[2m │ gzip:   6.36 kB[22m
+[2mdist/[22m[36massets/kanban-definition-6JOO6SKY-Dt8CRbl7.js      [39m[1m[2m   20.73 kB[22m[1m[22m[2m │ gzip:   7.31 kB[22m
+[2mdist/[22m[36massets/WebSearchConfigPanel-Bq95iS_Z.js            [39m[1m[2m   21.21 kB[22m[1m[22m[2m │ gzip:   7.36 kB[22m
+[2mdist/[22m[36massets/GitHubSettingsPanel-BC5JFAE_.js             [39m[1m[2m   22.04 kB[22m[1m[22m[2m │ gzip:   7.40 kB[22m
+[2mdist/[22m[36massets/sankeyDiagram-XADWPNL6-DenKbeu9.js          [39m[1m[2m   22.27 kB[22m[1m[22m[2m │ gzip:   8.16 kB[22m
+[2mdist/[22m[36massets/journeyDiagram-VCZTEJTY-BJInCuBj.js         [39m[1m[2m   23.60 kB[22m[1m[22m[2m │ gzip:   8.36 kB[22m
+[2mdist/[22m[36massets/mindmap-definition-QFDTVHPH-RUxlPJbc.js     [39m[1m[2m   23.67 kB[22m[1m[22m[2m │ gzip:   8.01 kB[22m
+[2mdist/[22m[36massets/MigrationSettingsPanel-XCfzs0Id.js          [39m[1m[2m   23.85 kB[22m[1m[22m[2m │ gzip:   7.80 kB[22m
+[2mdist/[22m[36massets/wardleyDiagram-NUSXRM2D-Cur1t61j.js         [39m[1m[2m   24.89 kB[22m[1m[22m[2m │ gzip:   6.74 kB[22m
+[2mdist/[22m[36massets/CloudAgentSettingsPanel-ZcK1SZYl.js         [39m[1m[2m   25.30 kB[22m[1m[22m[2m │ gzip:   7.84 kB[22m
+[2mdist/[22m[36massets/EmbeddingConfigPanel-D-scJHav.js            [39m[1m[2m   26.65 kB[22m[1m[22m[2m │ gzip:   8.35 kB[22m
+[2mdist/[22m[36massets/erDiagram-SMLLAGMA-CUENDmtt.js              [39m[1m[2m   27.00 kB[22m[1m[22m[2m │ gzip:   9.39 kB[22m
+[2mdist/[22m[36massets/mnPanel-CrEAMeiM.js                         [39m[1m[2m   27.36 kB[22m[1m[22m[2m │ gzip:   8.47 kB[22m
+[2mdist/[22m[36massets/UtilitiesWatchPanel-tmFevrq7.js             [39m[1m[2m   28.54 kB[22m[1m[22m[2m │ gzip:   8.67 kB[22m
+[2mdist/[22m[36massets/layout-DIREBS_e.js                          [39m[1m[2m   29.29 kB[22m[1m[22m[2m │ gzip:  10.52 kB[22m
+[2mdist/[22m[36massets/gitGraphDiagram-UUTBAWPF-BT5e-Um0.js        [39m[1m[2m   30.02 kB[22m[1m[22m[2m │ gzip:   8.93 kB[22m
+[2mdist/[22m[36massets/requirementDiagram-MS252O5E-DmehGooR.js     [39m[1m[2m   31.24 kB[22m[1m[22m[2m │ gzip:   9.83 kB[22m
+[2mdist/[22m[36massets/timeline-definition-GMOUNBTQ-nk3EIsZV.js    [39m[1m[2m   31.38 kB[22m[1m[22m[2m │ gzip:  10.44 kB[22m
+[2mdist/[22m[36massets/quadrantDiagram-34T5L4WZ-BNufq03K.js        [39m[1m[2m   34.35 kB[22m[1m[22m[2m │ gzip:  10.12 kB[22m
+[2mdist/[22m[36massets/HubServiceRedeemPanel-CnmdB0pG.js           [39m[1m[2m   37.41 kB[22m[1m[22m[2m │ gzip:  11.49 kB[22m
+[2mdist/[22m[36massets/chunk-OYMX7WX6-ADM70UEa.js                  [39m[1m[2m   37.44 kB[22m[1m[22m[2m │ gzip:  12.17 kB[22m
+[2mdist/[22m[36massets/TokenBankShareChipButton-BtM1cmXN.js        [39m[1m[2m   40.10 kB[22m[1m[22m[2m │ gzip:  14.17 kB[22m
+[2mdist/[22m[36massets/xychartDiagram-5P7HB3ND-O4HXU8_r.js         [39m[1m[2m   40.42 kB[22m[1m[22m[2m │ gzip:  11.58 kB[22m
+[2mdist/[22m[36massets/vennDiagram-DHZGUBPP-D-1ROint.js            [39m[1m[2m   41.87 kB[22m[1m[22m[2m │ gzip:  15.60 kB[22m
+[2mdist/[22m[36massets/VirtualEmployeeSettingsPanel-DayiUAM3.js    [39m[1m[2m   42.95 kB[22m[1m[22m[2m │ gzip:  13.03 kB[22m
+[2mdist/[22m[36massets/chunk-4TB4RGXK-CrgG3l5G.js                  [39m[1m[2m   47.33 kB[22m[1m[22m[2m │ gzip:  15.15 kB[22m
+[2mdist/[22m[36massets/ThirdPartyAccessSettings-DJYgdrC4.js        [39m[1m[2m   49.02 kB[22m[1m[22m[2m │ gzip:  14.76 kB[22m
+[2mdist/[22m[36massets/ProgrammingToolsSettingsPanel-CUo0IagX.js   [39m[1m[2m   50.82 kB[22m[1m[22m[2m │ gzip:  15.07 kB[22m
+[2mdist/[22m[36massets/AssistantTitleBarNotifications-IXUS6OXy.js  [39m[1m[2m   51.58 kB[22m[1m[22m[2m │ gzip:  17.02 kB[22m
+[2mdist/[22m[36massets/MobileDocumentsPanel-DYXJgA2H.js            [39m[1m[2m   56.59 kB[22m[1m[22m[2m │ gzip:  17.71 kB[22m
+[2mdist/[22m[36massets/flowDiagram-DWJPFMVM-C87g345R.js            [39m[1m[2m   61.21 kB[22m[1m[22m[2m │ gzip:  19.53 kB[22m
+[2mdist/[22m[36massets/EmailSettingsPanel-BU1CPFM3.js              [39m[1m[2m   62.69 kB[22m[1m[22m[2m │ gzip:  18.91 kB[22m
+[2mdist/[22m[36massets/ExpertEditorDialog-DP0Q-5gg.js              [39m[1m[2m   62.82 kB[22m[1m[22m[2m │ gzip:  18.86 kB[22m
+[2mdist/[22m[36massets/ganttDiagram-T4ZO3ILL-DBHf-ukw.js           [39m[1m[2m   69.46 kB[22m[1m[22m[2m │ gzip:  23.42 kB[22m
+[2mdist/[22m[36massets/c4Diagram-AHTNJAMY-BMgpp-F6.js              [39m[1m[2m   70.00 kB[22m[1m[22m[2m │ gzip:  19.66 kB[22m
+[2mdist/[22m[36massets/blockDiagram-DXYQGD6D-DlwDTW8S.js           [39m[1m[2m   72.33 kB[22m[1m[22m[2m │ gzip:  20.61 kB[22m
+[2mdist/[22m[36massets/MCPPage-C9doI4am.js                         [39m[1m[2m   76.27 kB[22m[1m[22m[2m │ gzip:  19.94 kB[22m
+[2mdist/[22m[36massets/TokenBankPanel-DHhPedqj.js                  [39m[1m[2m   79.77 kB[22m[1m[22m[2m │ gzip:  25.15 kB[22m
+[2mdist/[22m[36massets/cose-bilkent-S5V4N54A-ISi9hNQd.js           [39m[1m[2m   81.74 kB[22m[1m[22m[2m │ gzip:  22.49 kB[22m
+[2mdist/[22m[36massets/PetSettingsPanel-VecSzGhV.js                [39m[1m[2m   82.68 kB[22m[1m[22m[2m │ gzip:  26.90 kB[22m
+[2mdist/[22m[36massets/OnboardingWizard-KIpEdPjE.js                [39m[1m[2m   90.36 kB[22m[1m[22m[2m │ gzip:  29.19 kB[22m
+[2mdist/[22m[36massets/IMSettingsPanel-CKYq7X1o.js                 [39m[1m[2m   95.05 kB[22m[1m[22m[2m │ gzip:  26.67 kB[22m
+[2mdist/[22m[36massets/AssistantPreviewPane-fMEtc3CL.js            [39m[1m[2m   99.72 kB[22m[1m[22m[2m │ gzip:  31.72 kB[22m
+[2mdist/[22m[36massets/RemoteSessionsPage-CHAFInBQ.js              [39m[1m[2m  100.82 kB[22m[1m[22m[2m │ gzip:  30.75 kB[22m
+[2mdist/[22m[36massets/AssistantMermaidDiagram-CYsYUeo9.js         [39m[1m[2m  109.84 kB[22m[1m[22m[2m │ gzip:  35.21 kB[22m
+[2mdist/[22m[36massets/sequenceDiagram-FGHM5R23-BMB5OiKO.js        [39m[1m[2m  117.11 kB[22m[1m[22m[2m │ gzip:  31.11 kB[22m
+[2mdist/[22m[36massets/MemoryManagementPanel-C300yc8A.js           [39m[1m[2m  136.46 kB[22m[1m[22m[2m │ gzip:  34.71 kB[22m
+[2mdist/[22m[36massets/LLMConfigPanel-CUm3LvrX.js                  [39m[1m[2m  143.64 kB[22m[1m[22m[2m │ gzip:  44.23 kB[22m
+[2mdist/[22m[36massets/architectureDiagram-Q4EWVU46-DWdKz0pw.js    [39m[1m[2m  149.69 kB[22m[1m[22m[2m │ gzip:  42.30 kB[22m
+[2mdist/[22m[36massets/KnowledgeSettingsPanel-DmI9R-Z_.js          [39m[1m[2m  167.56 kB[22m[1m[22m[2m │ gzip:  47.48 kB[22m
+[2mdist/[22m[36massets/docx-preview-DjzMfD2X.js                    [39m[1m[2m  175.00 kB[22m[1m[22m[2m │ gzip:  51.64 kB[22m
+[2mdist/[22m[36massets/SkillsPage-lbBQuwdx.js                      [39m[1m[2m  183.70 kB[22m[1m[22m[2m │ gzip:  51.87 kB[22m
+[2mdist/[22m[36massets/katex-Dnb2-wCK.js                           [39m[1m[2m  259.07 kB[22m[1m[22m[2m │ gzip:  76.99 kB[22m
+[2mdist/[22m[36massets/CodePreviewPanel-CGXmSjFf.js                [39m[1m[2m  285.43 kB[22m[1m[22m[2m │ gzip:  88.33 kB[22m
+[2mdist/[22m[36massets/FileCompanionWindow-B11ntIPL.js             [39m[1m[2m  321.31 kB[22m[1m[22m[2m │ gzip:  96.42 kB[22m
+[2mdist/[22m[36massets/pdf-CcZYcL52.js                             [39m[1m[2m  365.12 kB[22m[1m[22m[2m │ gzip: 107.61 kB[22m
+[2mdist/[22m[36massets/UtilitiesPage-nMaH0WmX.js                   [39m[1m[2m  399.48 kB[22m[1m[22m[2m │ gzip: 107.80 kB[22m
+[2mdist/[22m[36massets/xlsx-CkFp8p6R.js                            [39m[1m[2m  429.53 kB[22m[1m[22m[2m │ gzip: 143.08 kB[22m
+[2mdist/[22m[36massets/cytoscape-DxGcaOPV.js                       [39m[1m[2m  442.51 kB[22m[1m[22m[2m │ gzip: 141.94 kB[22m
+[2mdist/[22m[36massets/wardley-RL74JXVD-DqqcwmSW.js                [39m[1m[2m  494.90 kB[22m[1m[22m[2m │ gzip: 110.82 kB[22m
+[2mdist/[22m[36massets/AppsPage-D_QNf4dj.js                        [39m[1m[2m  577.31 kB[22m[1m[22m[2m │ gzip: 158.24 kB[22m
+[2mdist/[22m[36massets/mermaid.core-DE6pCapu.js                    [39m[1m[2m  607.07 kB[22m[1m[22m[2m │ gzip: 146.12 kB[22m
+[2mdist/[22m[36massets/DesktopBotWorkspace-B8Kdr_9Y.js             [39m[1m[2m  626.85 kB[22m[1m[22m[2m │ gzip: 192.84 kB[22m
+[2mdist/[22m[36massets/wails-BUESpxmt.js                           [39m[1m[2m  662.41 kB[22m[1m[22m[2m │ gzip: 114.79 kB[22m
+[2mdist/[22m[36massets/index-CH3WJuI1.js                           [39m[1m[2m  778.57 kB[22m[1m[22m[2m │ gzip: 224.48 kB[22m
+[2mdist/[22m[36massets/AIAssistantPanel-Cehmvh__.js                [39m[1m[2m1,075.37 kB[22m[1m[22m[2m │ gzip: 337.86 kB[22m
+[2mdist/[22m[36massets/useNotifications-DmoNaBVt.js                [39m[1m[2m1,229.54 kB[22m[1m[22m[2m │ gzip: 381.48 kB[22m
+[2mdist/[22m[36massets/App-hq7TiASU.js                             [39m[1m[2m1,751.47 kB[22m[1m[22m[2m │ gzip: 548.03 kB[22m
+[32m✓ built in 20.91s[39m
+[INFO] Verifying AI assistant welcome page in frontend dist...
+[verify-frontend-welcome] OK source dist=F:\workprj\MaClaw\guiapp\frontend\dist
+[Step 5/10] Generating Windows resources...
+[Step 5.5/10] Skipping RapidSpeech static library build.
+[Step 6/10] Compiling TigerClaw GUI binaries...
+[verify-frontend-welcome] OK source dist=F:\workprj\MaClaw\guiapp\frontend\dist binary=F:\workprj\MaClaw\dist\TigerClaw_amd64.exe
+[verify-frontend-welcome] OK source dist=F:\workprj\MaClaw\guiapp\frontend\dist binary=F:\workprj\MaClaw\dist\TigerClaw_arm64.exe
+[Step 7/10] Compiling TigerClaw TUI/CLI binaries...
+[Step 8/10] Compiling tigerclaw-tool binaries...
+[Step 9/10] Compiling maclaw-acp-bridge binaries...

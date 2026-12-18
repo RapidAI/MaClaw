@@ -1,0 +1,46 @@
+Command: cmake -G Ninja -B F:\workprj\MaClaw\build\nvprobe\build -DPYTHON_DEPS_CHECKED=1 -DPYTHON=C:\Users\ma139\.espressif\python_env\idf6.0_py3.11_env\Scripts\python.exe -DESP_PLATFORM=1 -DIDF_TARGET=esp32s3 -DCCACHE_ENABLE=False F:\workprj\MaClaw\build\nvprobe
+CMake Error at C:/esp/v6.0.2/esp-idf/tools/cmake/project.cmake:622 (__project):
+  The CMAKE_C_COMPILER:
+
+    xtensa-esp32s3-elf-gcc
+
+  is not a full path and was not found in the PATH.  Perhaps the extension is
+  missing?
+
+  Tell CMake where to find the compiler by setting either the environment
+  variable "CC" or the CMake cache entry CMAKE_C_COMPILER to the full path to
+  the compiler, or to the compiler name if it is in the PATH.
+Call Stack (most recent call first):
+  CMakeLists.txt:3 (project)
+
+
+CMake Error at C:/esp/v6.0.2/esp-idf/tools/cmake/project.cmake:622 (__project):
+  The CMAKE_CXX_COMPILER:
+
+    xtensa-esp32s3-elf-g++
+
+  is not a full path and was not found in the PATH.  Perhaps the extension is
+  missing?
+
+  Tell CMake where to find the compiler by setting either the environment
+  variable "CXX" or the CMake cache entry CMAKE_CXX_COMPILER to the full path
+  to the compiler, or to the compiler name if it is in the PATH.
+Call Stack (most recent call first):
+  CMakeLists.txt:3 (project)
+
+
+CMake Error at C:/esp/v6.0.2/esp-idf/tools/cmake/project.cmake:622 (__project):
+  The CMAKE_ASM_COMPILER:
+
+    xtensa-esp32s3-elf-gcc
+
+  is not a full path and was not found in the PATH.  Perhaps the extension is
+  missing?
+
+  Tell CMake where to find the compiler by setting either the environment
+  variable "ASM" or the CMake cache entry CMAKE_ASM_COMPILER to the full path
+  to the compiler, or to the compiler name if it is in the PATH.
+Call Stack (most recent call first):
+  CMakeLists.txt:3 (project)
+
+

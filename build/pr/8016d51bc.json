@@ -1,0 +1,161 @@
+{
+  "sha": "8016d51bc8147e45478c115107b711fe4a3b89c1",
+  "node_id": "C_kwDOQnKvK9oAKDgwMTZkNTFiYzgxNDdlNDU0NzhjMTE1MTA3YjcxMWZlNGEzYjg5YzE",
+  "commit": {
+    "author": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-13T02:17:34Z"
+    },
+    "committer": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-13T02:17:53Z"
+    },
+    "message": "fix(desktop-bot): 复查机制的六个真缺陷 —— 卡死兜底、探针预算、盯住失败的那台机器\n\n上一轮把「机器等待」上了线，这一轮是审它自己。找出并修掉六处真问题：其中两处会让任务\n彻底卡死，一处会让复查白等一整个周期。\n\n会卡死的：\n\n- 排不上复查就没人再唤醒它。机器等待一旦排不上 wakeup（DB 抖一下），这张卡就永远停在\n  waiting/recheck 上：等待提醒只覆盖「等 person」的等待（user_input / manual_review），\n  机器等待不在里面，于是它既不会自己查，也不会提醒人 —— 任务躺在列表上，谁也看不见。\n  改成：排不上就转回等人回话。\n- 复查探针的预算比 wakeup 处理器的预算还长（60s vs 45s）。慢的时候探针被从中间掐断，\n  没有结论：任务白等一整个 3/8/20 分钟的周期，下一轮再掐断一次。改成探针 30s，给处理\n  器留出写下一次复查的时间。\n\n其余四处：\n\n- 复查盯的是文本里第一个私网地址，不一定是失败的那台。探针常常同时碰到网关和目标机\n  （ping 网关 + ssh 目标机），取第一个就查错了机器。改成取离超时描述最近的那个地址。\n- 卡片上留着上一轮的旧问句（「唤了说一声，我接着训」），和新的「等机器回来」自相矛盾：\n  任务已经不等人的话了，卡片却还在要话。改成机器等待只说机器。\n- 排复查的接口不检查任务是不是真的在等机器：任何任务都能被塞一个机器复查的 wakeup。\n  改成只给真的在等机器的任务排。\n- 机器等待的卡在 GUI 里不能暂停：只能停掉，不能按住。机器什么时候回来只有本人知道，\n  按住一阵子再放开是合理操作。\n\n验证：\n\n- agentservice 全量只剩 3 个既有基线失败（TestSpecIntakeProbe_*，用假分类器）；新增 2 例\n  （排不上复查转回等人、机器复查只给机器等待排）。\n- MaClawSrv 的 Recheck / MachineCondition / Blocker / FailGuard / RunFinish / Relay 用例全\n  过，新增 1 例（复查盯住失败的那台机器，而不是文本里的第一个地址）。\n- 前端 vitest 从 guiapp/frontend/ 跑，DesktopBotWorkspace.test.tsx 276 例全过（含机器等待\n  行的药丸、色调、步骤行留空与可暂停）。\n\n已知没做（留给下一轮）：机器等待的卡不能直接作答 —— 人被机器等待挡住时只能在聊天里回，\n那张卡仍然只由自己的复查唤醒。作答通道会引入「人答的同时复查也判定机器回来了」的双跑\n竞态，这轮不碰。",
+    "tree": {
+      "sha": "66ea8b7266ec655de99aaa00d04951ecbd6e7a31",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/git/trees/66ea8b7266ec655de99aaa00d04951ecbd6e7a31"
+    },
+    "url": "https://api.github.com/repos/RapidAI/MaClaw/git/commits/8016d51bc8147e45478c115107b711fe4a3b89c1",
+    "comment_count": 0,
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    }
+  },
+  "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/8016d51bc8147e45478c115107b711fe4a3b89c1",
+  "html_url": "https://github.com/RapidAI/MaClaw/commit/8016d51bc8147e45478c115107b711fe4a3b89c1",
+  "comments_url": "https://api.github.com/repos/RapidAI/MaClaw/commits/8016d51bc8147e45478c115107b711fe4a3b89c1/comments",
+  "author": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "committer": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "parents": [
+    {
+      "sha": "54f750cb33897875cd5cf8f911800197a640068c",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/54f750cb33897875cd5cf8f911800197a640068c",
+      "html_url": "https://github.com/RapidAI/MaClaw/commit/54f750cb33897875cd5cf8f911800197a640068c"
+    }
+  ],
+  "stats": {
+    "total": 182,
+    "additions": 155,
+    "deletions": 27
+  },
+  "files": [
+    {
+      "sha": "d9fe00158995f9946276680ed7e2e75e1aae9c3c",
+      "filename": "MaClawSrv/desktop_recheck.go",
+      "status": "modified",
+      "additions": 61,
+      "deletions": 20,
+      "changes": 81,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/8016d51bc8147e45478c115107b711fe4a3b89c1/MaClawSrv%2Fdesktop_recheck.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/8016d51bc8147e45478c115107b711fe4a3b89c1/MaClawSrv%2Fdesktop_recheck.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/MaClawSrv%2Fdesktop_recheck.go?ref=8016d51bc8147e45478c115107b711fe4a3b89c1",
+      "patch": "@@ -42,6 +42,10 @@ var desktopPrivateTargetRe = regexp.MustCompile(`(?:^|[^0-9])((?:10\\.[0-9]{1,3}\\\n // port 22\". The word boundary keeps \"report 22\" from being read as a port.\n var desktopTargetPortRe = regexp.MustCompile(`\\bport[ =:]+([0-9]{1,5})`)\n \n+// desktopMachineTimeoutWords are the words that say the probe ran out of\n+// time or could not get there.\n+var desktopMachineTimeoutWords = []string{\"timeout\", \"timed out\", \"unreachable\", \"no route\", \"not reachable\", \"超时\", \"不可达\"}\n+\n // desktopMachineConditionForStep names the machine condition a failed step\n // ran into, and the machine it was about.\n //\n@@ -56,18 +60,11 @@ func desktopMachineConditionForStep(action, out string, err error) (string, stri\n \tif err != nil {\n \t\ttext = text + \"\\n\" + err.Error()\n \t}\n-\tlow := strings.ToLower(text)\n-\thit := false\n-\tfor _, word := range []string{\"timeout\", \"timed out\", \"unreachable\", \"no route\", \"not reachable\", \"超时\", \"不可达\"} {\n-\t\tif strings.Contains(low, word) {\n-\t\t\thit = true\n-\t\t\tbreak\n-\t\t}\n-\t}\n-\tif !hit {\n+\tfocus := desktopMachineTimeoutFocus(text)\n+\tif focus < 0 {\n \t\treturn \"\", \"\"\n \t}\n-\thost, port := desktopMachineConditionTarget(text)\n+\thost, port := desktopMachineConditionTarget(text, focus)\n \tif host == \"\" {\n \t\treturn \"\", \"\"\n \t}\n@@ -78,18 +75,49 @@ func desktopMachineConditionForStep(action, out string, err error) (string, stri\n \treturn desktopMachineConditionClass, target\n }\n \n-// desktopMachineConditionTarget reads the private address a step was about.\n-func desktopMachineConditionTarget(text string) (string, int) {\n-\tloc := desktopPrivateTargetRe.FindStringSubmatch(text)\n-\tif len(loc) < 2 || loc[1] == \"\" {\n+// desktopMachineTimeoutFocus is where the failure is described in the text.\n+func desktopMachineTimeoutFocus(text string) int {\n+\tlow := strings.ToLower(text)\n+\tfor _, word := range desktopMachineTimeoutWords {\n+\t\tif at := strings.Index(low, word); at >= 0 {\n+\t\t\treturn at\n+\t\t}\n+\t}\n+\treturn -1\n+}\n+\n+// desktopMachineConditionTarget reads the private address the failure was\n+// about.\n+//\n+// The address that matters is the one the failure names, not the first one in\n+// the text: one probe can touch several addresses (the gateway and the\n+// machine behind it), and the check that comes later has to dial the machine\n+// that did not answer.\n+func desktopMachineConditionTarget(text string, focus int) (string, int) {\n+\tmatches := desktopPrivateTargetRe.FindAllStringSubmatchIndex(text, -1)\n+\tif len(matches) == 0 {\n+\t\treturn \"\", 0\n+\t}\n+\tbest := matches[0]\n+\tbestDist := -1\n+\tfor _, m := range matches {\n+\t\tdist := focus - m[0]\n+\t\tif dist < 0 {\n+\t\t\tdist = -dist\n+\t\t}\n+\t\tif bestDist < 0 || dist < bestDist {\n+\t\t\tbest, bestDist = m, dist\n+\t\t}\n+\t}\n+\tif len(best) < 6 || best[2] < 0 {\n \t\treturn \"\", 0\n \t}\n-\thost := loc[1]\n+\thost := text[best[2]:best[3]]\n \tport := 0\n-\tif len(loc) > 2 && loc[2] != \"\" {\n-\t\tport, _ = strconv.Atoi(loc[2])\n-\t} else if at := strings.Index(text, host); at >= 0 {\n-\t\ttail := text[at+len(host):]\n+\tif best[4] >= 0 && best[5] >= 0 {\n+\t\tport, _ = strconv.Atoi(text[best[4]:best[5]])\n+\t} else {\n+\t\ttail := text[best[3]:]\n \t\tif len(tail) > 120 {\n \t\t\ttail = tail[:120]\n \t\t}\n@@ -164,6 +192,14 @@ func desktopHandleBlockerRecheck(ctx context.Context, svc *agentservice.Service,\n \treturn nil\n }\n \n+// desktopRecheckProbeBudget is how long one machine check may take.\n+//\n+// It is shorter than the wakeup handler's own budget on purpose: the probe\n+// has to come back with a verdict (the machine is there, or it is not) so\n+// the handler can plan the next check or ask the person. A probe that is cut\n+// off half-way leaves the duty waiting for an answer it never got.\n+const desktopRecheckProbeBudget = 30 * time.Second\n+\n // desktopRecheckPayload is what a machine-condition check needs to know.\n type desktopRecheckPayload struct {\n \tBlocker    string `json:\"blocker\"`\n@@ -190,7 +226,12 @@ func desktopMachineConditionCleared(ctx context.Context, c agentservice.Commitme\n \t\tInstanceID: strings.TrimSpace(payload.InstanceID),\n \t\tSessionID:  c.SessionID,\n \t}\n-\trctx, cancel := context.WithTimeout(ctx, 60*time.Second)\n+\t// The probe has to answer INSIDE the wakeup handler's budget (45s): a\n+\t// probe that is cut off mid-dial returns no verdict at all, and the\n+\t// duty then waits another whole cycle for an answer it could have\n+\t// had. Thirty seconds is enough for a dial on the person's own\n+\t// network and leaves the handler time to write the next check.\n+\trctx, cancel := context.WithTimeout(ctx, desktopRecheckProbeBudget)\n \tdefer cancel()\n \thost, port := desktopTargetHostPort(payload.Target)\n \tif host == \"\" {"
+    },
+    {
+      "sha": "e399189644e2f9d1a4fe46a8c381b793d91f5183",
+      "filename": "MaClawSrv/desktop_recheck_test.go",
+      "status": "modified",
+      "additions": 11,
+      "deletions": 0,
+      "changes": 11,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/8016d51bc8147e45478c115107b711fe4a3b89c1/MaClawSrv%2Fdesktop_recheck_test.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/8016d51bc8147e45478c115107b711fe4a3b89c1/MaClawSrv%2Fdesktop_recheck_test.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/MaClawSrv%2Fdesktop_recheck_test.go?ref=8016d51bc8147e45478c115107b711fe4a3b89c1",
+      "patch": "@@ -87,6 +87,17 @@ func TestPublicAddressTimeoutStaysATimeout(t *testing.T) {\n \t}\n }\n \n+// One probe can touch several addresses: the gateway and the machine\n+// behind it. The check that comes later has to dial the one that did not\n+// answer, not the first one in the text.\n+func TestDesktopMachineConditionNamesTheAddressThatFailed(t *testing.T) {\n+\tout := \"ping 192.168.1.1 gateway ok\\nssh: connect to host 192.168.1.155 port 22: Connection timed out\"\n+\t_, target := desktopMachineConditionForStep(\"bash\", out, nil)\n+\tif target != \"192.168.1.155:22\" {\n+\t\tt.Fatalf(\"target = %q, want the address the failure named\", target)\n+\t}\n+}\n+\n // The blocker the person reads has to say that the duty checks itself: the\n // old line made them believe they had to type something.\n func TestPersonMachineBlockerSaysTheDutyChecksItself(t *testing.T) {"
+    },
+    {
+      "sha": "ab2bb32326a5f9039de2311c0733adc7a6523c05",
+      "filename": "corelib/agentservice/commitment_machine_wait_test.go",
+      "status": "modified",
+      "additions": 58,
+      "deletions": 2,
+      "changes": 60,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/8016d51bc8147e45478c115107b711fe4a3b89c1/corelib%2Fagentservice%2Fcommitment_machine_wait_test.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/8016d51bc8147e45478c115107b711fe4a3b89c1/corelib%2Fagentservice%2Fcommitment_machine_wait_test.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/corelib%2Fagentservice%2Fcommitment_machine_wait_test.go?ref=8016d51bc8147e45478c115107b711fe4a3b89c1",
+      "patch": "@@ -47,8 +47,8 @@ func TestMachineConditionParksTheDutyOnItsOwnCheck(t *testing.T) {\n \tif got.NextAction != \"waiting for the machine to come back\" {\n \t\tt.Fatalf(\"next action = %q\", got.NextAction)\n \t}\n-\tif strings.TrimSpace(got.OpenQuestion) == \"\" {\n-\t\tt.Fatal(\"the card must still say what it is waiting for\")\n+\tif !strings.Contains(got.OpenQuestion, \"我会自己复查\") {\n+\t\tt.Fatalf(\"open question = %q, want the card to say the duty checks itself\", got.OpenQuestion)\n \t}\n \tvar checks int\n \tif err := store.db.QueryRow(\"SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND reason=?\", c.ID, CommitmentBlockerRecheckReason).Scan(&checks); err != nil {\n@@ -265,6 +265,62 @@ func TestPersonWaitIsNotTurnedIntoAMachineWait(t *testing.T) {\n \t}\n }\n \n+// A duty that cannot check itself must not lie on the task list for good:\n+// a machine wait with no check is a duty nobody wakes, because the waiting\n+// reminder only covers the waits that wait for a person. The person is asked\n+// instead.\n+func TestMachineWaitAsksThePersonWhenTheCheckCannotBeScheduled(t *testing.T) {\n+\tctx := context.Background()\n+\tstore, svc, p, inst, sess := newMachineWaitFixture(t)\n+\tc := createMachineWaitCommitment(t, store, p, sess.ID)\n+\n+\t// The count of checks cannot be read, so scheduling the check fails.\n+\tif _, err := store.db.Exec(\"DROP TABLE commitment_events\"); err != nil {\n+\t\tt.Fatalf(\"drop the events table: %v\", err)\n+\t}\n+\tlease := WorkerLease{LeaseID: \"lease_broken\", CommitmentID: c.ID, RunID: \"run_broken\", ExecutionEpoch: c.ExecutionEpoch, WorkerType: \"maclawsrv\"}\n+\trun := &Run{\n+\t\tID:         \"run_broken\",\n+\t\tTenantID:   p.TenantID,\n+\t\tUserID:     p.UserID,\n+\t\tInstanceID: inst.ID,\n+\t\tSessionID:  sess.ID,\n+\t\tStatus:     RunStatusPaused,\n+\t\tMetadata:   map[string]string{TaskOutcomeKey: TaskOutcomeBlocked, \"outcome_blocker\": \"person_machine\"},\n+\t}\n+\tsvc.parkMachineConditionCommitment(store, lease, run)\n+\n+\tgot, err := store.GetCommitment(ctx, c.ID)\n+\tif err != nil {\n+\t\tt.Fatalf(\"GetCommitment: %v\", err)\n+\t}\n+\tif got.WaitReason != CommitmentWaitUserInput {\n+\t\tt.Fatalf(\"wait reason = %q, want the person asked: a machine wait with no check wakes nobody\", got.WaitReason)\n+\t}\n+}\n+\n+// The check belongs to the machine wait and to nothing else: a wakeup on any\n+// other duty would wake a duty that is not waiting for a machine.\n+func TestMachineCheckIsOnlyScheduledForAMachineWait(t *testing.T) {\n+\tctx := context.Background()\n+\tstore, svc, p, inst, sess := newMachineWaitFixture(t)\n+\tc := createMachineWaitCommitment(t, store, p, sess.ID)\n+\n+\t// The fixture parks the commitment on the person, not on a machine.\n+\tif _, planned, err := svc.ScheduleMachineCheck(ctx, c.ID, \"person_machine\", inst.ID, \"192.168.1.155:22\"); err != nil {\n+\t\tt.Fatalf(\"ScheduleMachineCheck: %v\", err)\n+\t} else if planned {\n+\t\tt.Fatal(\"a duty that waits for a person must not get a machine check\")\n+\t}\n+\tvar checks int\n+\tif err := store.db.QueryRow(\"SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND reason=?\", c.ID, CommitmentBlockerRecheckReason).Scan(&checks); err != nil {\n+\t\tt.Fatalf(\"count wakeups: %v\", err)\n+\t}\n+\tif checks != 0 {\n+\t\tt.Fatalf(\"planned checks = %d, want 0\", checks)\n+\t}\n+}\n+\n func newMachineWaitFixture(t *testing.T) (*SQLiteStore, *Service, Principal, *Instance, *Session) {\n \tt.Helper()\n \tctx := context.Background()"
+    },
+    {
+      "sha": "7eb874cac3725a50a5ca2da4e82e1d3901666b8b",
+      "filename": "corelib/agentservice/service_commitments.go",
+      "status": "modified",
+      "additions": 18,
+      "deletions": 4,
+      "changes": 22,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/8016d51bc8147e45478c115107b711fe4a3b89c1/corelib%2Fagentservice%2Fservice_commitments.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/8016d51bc8147e45478c115107b711fe4a3b89c1/corelib%2Fagentservice%2Fservice_commitments.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/corelib%2Fagentservice%2Fservice_commitments.go?ref=8016d51bc8147e45478c115107b711fe4a3b89c1",
+      "patch": "@@ -354,10 +354,11 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe\n \tif c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitUserInput {\n \t\treturn\n \t}\n-\tquestion := strings.TrimSpace(c.OpenQuestion)\n-\tif question == \"\" {\n-\t\tquestion = \"这一步卡在一台还没连上的机器上。我会自己复查，机器回来就接着做。\"\n-\t}\n+\t// The card names what the duty waits for NOW: the machine. The run's\n+\t// own ask stays in the chat the person read, and a card that still says\n+\t// 「tell me when it is awake」 next to 「waiting for the machine」 asks\n+\t// the person for something the duty does by itself.\n+\tquestion := \"这一步在等那台机器（你那边的机器现在够不到）。我会自己复查，机器回来就接着做。\"\n \tnextAction := commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitRecheck)\n \tif err := db.SetCommitmentWait(ctx, c.ID, lease.ExecutionEpoch, CommitmentWaitRecheck, nextAction, question); err != nil {\n \t\tlog.Printf(\"[commitment] machine wait commitment=%s failed: %v\", c.ID, err)\n@@ -367,7 +368,14 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe\n \ttarget := strings.TrimSpace(run.Metadata[CommitmentMachineTargetKey])\n \tattempt, planned, err := s.ScheduleMachineCheck(ctx, c.ID, blocker, instanceID, target)\n \tif err != nil {\n+\t\t// The duty cannot check itself. A machine wait without a check is\n+\t\t// a duty nobody wakes: the waiting reminder only covers the waits\n+\t\t// that wait for a person, so this one would lie on the task list\n+\t\t// for good. The person is asked instead.\n \t\tlog.Printf(\"[commitment] machine wait schedule commitment=%s failed: %v\", c.ID, err)\n+\t\tif err := s.FallbackCommitmentToPerson(ctx, c.ID, \"\"); err != nil {\n+\t\t\tlog.Printf(\"[commitment] machine wait fallback commitment=%s failed: %v\", c.ID, err)\n+\t\t}\n \t\treturn\n \t}\n \tif !planned {\n@@ -411,6 +419,12 @@ func (s *Service) ScheduleMachineCheck(ctx context.Context, commitmentID, blocke\n \tif err != nil {\n \t\treturn attempt, false, err\n \t}\n+\tif c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitRecheck {\n+\t\t// The check belongs to the machine wait and to nothing else: a\n+\t\t// wakeup on any other duty would wake a duty that is not waiting\n+\t\t// for a machine, and the handler would find nothing to do.\n+\t\treturn attempt, false, nil\n+\t}\n \tpayload, _ := json.Marshal(map[string]string{\n \t\t\"blocker\":     strings.TrimSpace(blocker),\n \t\t\"attempt\":     strconv.Itoa(attempt),"
+    },
+    {
+      "sha": "32ff12f3dd23108f1b392b02779ca696283753a0",
+      "filename": "guiapp/frontend/src/components/bots/DesktopBotWorkspace.test.tsx",
+      "status": "modified",
+      "additions": 3,
+      "deletions": 0,
+      "changes": 3,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/8016d51bc8147e45478c115107b711fe4a3b89c1/guiapp%2Ffrontend%2Fsrc%2Fcomponents%2Fbots%2FDesktopBotWorkspace.test.tsx",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/8016d51bc8147e45478c115107b711fe4a3b89c1/guiapp%2Ffrontend%2Fsrc%2Fcomponents%2Fbots%2FDesktopBotWorkspace.test.tsx",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/guiapp%2Ffrontend%2Fsrc%2Fcomponents%2Fbots%2FDesktopBotWorkspace.test.tsx?ref=8016d51bc8147e45478c115107b711fe4a3b89c1",
+      "patch": "@@ -4766,6 +4766,9 @@ describe('DesktopBotWorkspace', () => {\n         // Its next action names the wait, not a piece of work: it must\n         // not stand in as the step.\n         expect(screen.queryByText('waiting for the machine to come back')).toBeNull();\n+        // It can be held like any other waiting duty: the person may know\n+        // the machine is off for a while and want to stop the checks.\n+        expect(screen.getByTestId('desktop-bot-task-pause-cmt_machine')).toBeTruthy();\n \n         fireEvent.click(screen.getByTestId('desktop-bot-task-pause-cmt_run'));\n         await waitFor(() => expect(pauseCommitment).toHaveBeenCalledWith('bot_1', 'cmt_run'));"
+    },
+    {
+      "sha": "ec2a1de21c9c80c0a5be3b2858d23ed925f0caa4",
+      "filename": "guiapp/frontend/src/components/bots/DesktopBotWorkspace.tsx",
+      "status": "modified",
+      "additions": 4,
+      "deletions": 1,
+      "changes": 5,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/8016d51bc8147e45478c115107b711fe4a3b89c1/guiapp%2Ffrontend%2Fsrc%2Fcomponents%2Fbots%2FDesktopBotWorkspace.tsx",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/8016d51bc8147e45478c115107b711fe4a3b89c1/guiapp%2Ffrontend%2Fsrc%2Fcomponents%2Fbots%2FDesktopBotWorkspace.tsx",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/guiapp%2Ffrontend%2Fsrc%2Fcomponents%2Fbots%2FDesktopBotWorkspace.tsx?ref=8016d51bc8147e45478c115107b711fe4a3b89c1",
+      "patch": "@@ -11371,7 +11371,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l\n                                         // without, the one text button asks for the answer in the person's\n                                         // own words.\n                                         const needsAnswer = !!row.commitment_id && waitsOnPerson;\n-                                        const controlPausable = row.commitment_status === 'open' || (row.commitment_status === 'waiting' && (waitReason === 'external_job' || waitReason === 'timer' || waitReason === 'user_input' || waitReason === 'manual_review'));\n+                                        // A duty that waits for a machine can be held like any other waiting duty:\n+// the person may know the machine is off for a while and want to stop the\n+// checks without ending the work.\n+const controlPausable = row.commitment_status === 'open' || (row.commitment_status === 'waiting' && (waitReason === 'external_job' || waitReason === 'timer' || waitReason === 'user_input' || waitReason === 'manual_review' || waitReason === 'recheck'));\n                                         const canPause = !!row.commitment_id && !row.stale && !userPaused && ((!!row.run_id && row.status === 'running') || controlPausable);\n                                         const canResume = !!row.commitment_id && userPaused;\n                                         const rowFlags = { queued, userPaused, needsAnswer };"
+    }
+  ]
+}

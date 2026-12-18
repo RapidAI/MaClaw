@@ -1,0 +1,113 @@
+{
+  "sha": "4607b7be1637dc684201ac1e16a24ef44fed2e05",
+  "node_id": "C_kwDOQnKvK9oAKDQ2MDdiN2JlMTYzN2RjNjg0MjAxYWMxZTE2YTI0ZWY0NGZlZDJlMDU",
+  "commit": {
+    "author": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-13T04:43:24Z"
+    },
+    "committer": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-13T04:43:26Z"
+    },
+    "message": "fix(desktop-bot): 交付形式的三条真路径都要能开工 —— 卡片问了 PDF，答案却解不开它\n\n2026-12-13 hub3：'做20年来英伟达股票分析' 被开成一张卡，还缺 '交付形式（PDF 或对话正文）'。人回了 'pdf'，卡一直开着 —— 没有 run、没有 commitment、没有唤醒，订单就这么丢了。线上那张卡：目标 '做近20年英伟达（NVIDIA）股票分析'，还缺 '交付形式（PDF 或对话正文）'，这次补充 '做20年来英伟达股票分析；pdf；做20年来英伟达股票分析，交付成 PDF。'。\n\n上一版只挂在 judge 正常返回的那条路上，线上根本没走到：judge 写回同一个缺口时 spec 标记常常是 false（走 preferOpenSpecCard 的 !out.Spec 分支），judge 超时/读不出来时更是直接走 retireOpenSpec 去 holdOpenSpec（当时 grok-4.7 经 x.ai OAuth 间歇性 context deadline exceeded）。三条路径都要让本地判据接手：交付形式是 run 自己的选择，人点名了形式（pdf/word/正文…）这个缺口就结掉，订单开工。\n\n- preferOpenSpecCard：judge 没说 spec、卡开着、人点名了形式 → 开卡开工\n- applyOpenSpec：judge 说了 spec、缺口只谈交付形式、人点名了形式 → 抹掉缺口开工\n- retireOpenSpec：judge 超时/读不出来 → 本地判据接手，交付形式被点名就开工\n- 人说'先等一下'照旧压住工作\n- 只谈人自己才知道的事实（发给谁）照旧等待",
+    "tree": {
+      "sha": "0199d2b9f317eab2a9a4a378223657a3f8f1d9a9",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/git/trees/0199d2b9f317eab2a9a4a378223657a3f8f1d9a9"
+    },
+    "url": "https://api.github.com/repos/RapidAI/MaClaw/git/commits/4607b7be1637dc684201ac1e16a24ef44fed2e05",
+    "comment_count": 0,
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    }
+  },
+  "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/4607b7be1637dc684201ac1e16a24ef44fed2e05",
+  "html_url": "https://github.com/RapidAI/MaClaw/commit/4607b7be1637dc684201ac1e16a24ef44fed2e05",
+  "comments_url": "https://api.github.com/repos/RapidAI/MaClaw/commits/4607b7be1637dc684201ac1e16a24ef44fed2e05/comments",
+  "author": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "committer": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "parents": [
+    {
+      "sha": "b5bab66a42c4c8ea189ca4ff7a53e8e1121c72b2",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/b5bab66a42c4c8ea189ca4ff7a53e8e1121c72b2",
+      "html_url": "https://github.com/RapidAI/MaClaw/commit/b5bab66a42c4c8ea189ca4ff7a53e8e1121c72b2"
+    }
+  ],
+  "stats": {
+    "total": 125,
+    "additions": 104,
+    "deletions": 21
+  },
+  "files": [
+    {
+      "sha": "a137a74501522d93802d5e04708d127bc4073f3d",
+      "filename": "corelib/agentservice/bot_intake.go",
+      "status": "modified",
+      "additions": 49,
+      "deletions": 21,
+      "changes": 70,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/4607b7be1637dc684201ac1e16a24ef44fed2e05/corelib%2Fagentservice%2Fbot_intake.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/4607b7be1637dc684201ac1e16a24ef44fed2e05/corelib%2Fagentservice%2Fbot_intake.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/corelib%2Fagentservice%2Fbot_intake.go?ref=4607b7be1637dc684201ac1e16a24ef44fed2e05",
+      "patch": "@@ -902,6 +902,16 @@ func (s *Service) persistIntakeCommitmentRequirement(ctx context.Context, p Prin\n // previous generation can no longer land.\n func retireOpenSpec(tenant, user, bot, draft, content, reason string) BotIntake {\n \tdraft = strings.TrimSpace(draft)\n+\t// The model never read this sentence, but the local reading still\n+\t// settles an open point the person has answered: the form of the\n+\t// result is the run's own choice, and naming it ends the wait. On\n+\t// hub3 (2026-12-13) the classifier timed out and the card kept\n+\t// 「交付形式（PDF 或对话正文）」 open, so the order never ran.\n+\tif draft != \"\" && specDeliveryFormSettles(draft, content) {\n+\t\tout := specRun(draft, content, BotIntake{Kind: \"new\", Phase: \"execute\", Pace: \"direct\", Reason: reason})\n+\t\tdesktopbot.ClearSpec(tenant, user, bot)\n+\t\treturn out\n+\t}\n \tif draft != \"\" {\n \t\tdraft = clipSpec(foldSpecSupplement(draft, content))\n \t\tdesktopbot.NoteSpec(tenant, user, bot, draft)\n@@ -1906,9 +1916,15 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt\n \tif !out.Spec {\n \t\t// The classifier named no spec. A delegation still settles the\n \t\t// card: the person handed the open point back to the assistant,\n-\t\t// so the card runs instead of being asked about again.\n+\t\t// so the card runs instead of being asked about again. So does\n+\t\t// the form of the result once the person names it: the card\n+\t\t// waited for that form, and an answer that names it is an\n+\t\t// answer.\n \t\tcard := strings.TrimSpace(desktopbot.SpecOf(tenant, user, bot))\n-\t\tif card == \"\" || specGapOpen(card) == \"\" || !specDelegationSettles(card, content) {\n+\t\tif card == \"\" || specGapOpen(card) == \"\" {\n+\t\t\treturn out\n+\t\t}\n+\t\tif !specDelegationSettles(card, content) && !specDeliveryFormSettles(card, content) {\n \t\t\treturn out\n \t\t}\n \t\treturn specRun(card, content, out)\n@@ -1954,25 +1970,11 @@ func applyOpenSpec(card, content string, out BotIntake) BotIntake {\n \t\tcard = specStripPermissionGaps(card)\n \t\tout.Instruction = specStripPermissionGaps(out.Instruction)\n \t}\n-\t// The form of the result is the run's own choice: the bot delivers a\n-\t// file when the order names a document and puts the numbers in the\n-\t// chat otherwise. A card that waits for that form waits for nothing,\n-\t// and the person answering it does not unblock the card — the judge\n-\t// writes the same open point back, so the gap never closes and the\n-\t// work never starts.\n-\t//\n-\t// On hub3 (2026-12-13) the order 「做20年来英伟达股票分析」 was\n-\t// answered 「pdf」 and the card kept 「交付形式（PDF 或对话正文）」 open\n-\t// for hours, so the order was lost with nothing to continue: no run,\n-\t// no commitment, no wakeup.\n-\t//\n-\t// The person naming the form settles it. A person who holds the work\n-\t// back still holds it.\n-\tif !specHoldsBack(content) && specContentNamesDeliveryForm(content) {\n-\t\tif open := specGapOpen(card); open != \"\" && intakeQuestionIsDeliveryForm(open) {\n-\t\t\tcard = stripSpecGap(card)\n-\t\t\tout.Instruction = stripSpecGap(out.Instruction)\n-\t\t}\n+\t// The person named the form of the result, so the open point on\n+\t// the card is answered and the card runs instead of asking again.\n+\tif specDeliveryFormSettles(card, content) {\n+\t\tcard = stripSpecGap(card)\n+\t\tout.Instruction = stripSpecGap(out.Instruction)\n \t}\n \tgap := specGapOpen(card)\n \tinstructionGap := specGapOpen(out.Instruction)\n@@ -2340,6 +2342,32 @@ func deliveryFormStartsTheOrder(tenant, user, bot, content string, out BotIntake\n \t}\n }\n \n+// specDeliveryFormSettles reports that the open point on a card is the\n+// form of the result and the person has named that form.\n+//\n+// The form is the run's own choice: the bot delivers a file when the order\n+// names a document and puts the numbers in the chat otherwise. A card that\n+// waits for it waits for nothing, and the person's answer does not unblock\n+// it — the judge writes the same open point back, so the gap never closes\n+// and the work never starts.\n+//\n+// On hub3 (2026-12-13) the order 「做20年来英伟达股票分析」 was answered\n+// 「pdf」 and the card kept 「交付形式（PDF 或对话正文）」 open for hours, so\n+// the order was lost with nothing to continue: no run, no commitment, no\n+// wakeup.\n+//\n+// A person who holds the work back still holds it.\n+func specDeliveryFormSettles(card, content string) bool {\n+\tif specHoldsBack(content) {\n+\t\treturn false\n+\t}\n+\tif !specContentNamesDeliveryForm(content) {\n+\t\treturn false\n+\t}\n+\tgap := specGapOpen(card)\n+\treturn gap != \"\" && intakeQuestionIsDeliveryForm(gap)\n+}\n+\n // specContentNamesDeliveryForm reports that the person named the form the\n // result takes — a pdf, a table, the text in the chat. The form is the\n // run's own choice, so a card that waits for it is waiting for nothing."
+    },
+    {
+      "sha": "13dd3286318750177c63c851484325ff147c1a47",
+      "filename": "corelib/agentservice/bot_intake_delivery_form_test.go",
+      "status": "modified",
+      "additions": 55,
+      "deletions": 0,
+      "changes": 55,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/4607b7be1637dc684201ac1e16a24ef44fed2e05/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/4607b7be1637dc684201ac1e16a24ef44fed2e05/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go?ref=4607b7be1637dc684201ac1e16a24ef44fed2e05",
+      "patch": "@@ -2,6 +2,7 @@ package agentservice\n \n import (\n \t\"context\"\n+\t\"errors\"\n \t\"fmt\"\n \t\"strings\"\n \t\"testing\"\n@@ -155,6 +156,60 @@ func TestDeliveryFormGapKeepsWaitingWhenThePersonHoldsBack(t *testing.T) {\n \t}\n }\n \n+// The judge can ask the delivery-form question without naming a card at\n+// all. The card is open and its open point is that same question, so the\n+// answer settles the card and the work runs.\n+func TestDeliveryFormQuestionStartsTheWorkWhileACardIsOpen(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcard := \"目标：做近20年英伟达股票分析\\n完成标准：年度收盘与涨跌幅成表\\n还缺：交付形式（PDF 或对话正文）\"\n+\tdesktopbot.NoteSpec(p.TenantID, p.UserID, \"bot_p\", card)\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: \"pdf\"}, func(context.Context, string, string) (string, error) {\n+\t\treturn \"{\\\"kind\\\":\\\"ask\\\",\\\"run\\\":0,\\\"ack\\\":\\\"交付形式（PDF 或对话正文）？\\\",\\\"pace\\\":\\\"ask\\\"}\", nil\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"new\" || got.Phase != \"execute\" {\n+\t\tt.Fatalf(\"the delivery-form question held the work: %+v\", got)\n+\t}\n+\tif strings.Contains(got.Instruction, \"还缺\") {\n+\t\tt.Fatalf(\"the open point stayed on the order: %q\", got.Instruction)\n+\t}\n+\tif desktopbot.SpecOf(p.TenantID, p.UserID, \"bot_p\") != \"\" {\n+\t\tt.Fatal(\"the settled card stayed open\")\n+\t}\n+}\n+\n+// The decision can be missing altogether: the provider times out and the\n+// classifier never reads the sentence. The local reading still settles an\n+// open point the person answered, so the order is not lost.\n+func TestDeliveryFormAnswerStartsTheWorkWhenTheClassifierIsDown(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcard := \"目标：做近20年英伟达股票分析\\n完成标准：年度收盘与涨跌幅成表\\n还缺：交付形式（PDF 或对话正文）\"\n+\tdesktopbot.NoteSpec(p.TenantID, p.UserID, \"bot_p\", card)\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: \"pdf\"}, func(context.Context, string, string) (string, error) {\n+\t\treturn \"\", errors.New(\"provider unavailable\")\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"new\" || got.Phase != \"execute\" {\n+\t\tt.Fatalf(\"a missing decision dropped the order: %+v\", got)\n+\t}\n+\tif !strings.Contains(got.Instruction, \"英伟达\") {\n+\t\tt.Fatalf(\"the order was lost: %q\", got.Instruction)\n+\t}\n+\tif desktopbot.SpecOf(p.TenantID, p.UserID, \"bot_p\") != \"\" {\n+\t\tt.Fatal(\"the settled card stayed open\")\n+\t}\n+}\n+\n // A fact only this person knows stays a real wait. Naming the form in the\n // same breath does not settle it.\n func TestRecipientGapStillWaitsWhenTheFormIsNamed(t *testing.T) {"
+    }
+  ]
+}

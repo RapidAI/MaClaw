@@ -1,0 +1,10 @@
+Command: cmake -G Ninja -B F:\workprj\MaClaw\build\nvprobe\build -DPYTHON_DEPS_CHECKED=1 -DPYTHON=C:\Users\ma139\.espressif\python_env\idf6.0_py3.11_env\Scripts\python.exe -DESP_PLATFORM=1 -DCCACHE_ENABLE=False F:\workprj\MaClaw\build\nvprobe
+-- IDF_TARGET not set, using default target: esp32
+-- Found Git: C:/Program Files/Git/bin/git.exe (found version "2.47.1.windows.1")
+-- Component directory C:/esp/v6.0.2/esp-idf/components/mqtt does not contain a CMakeLists.txt file. No component will be added
+-- Minimal build - OFF
+-- The C compiler identification is unknown
+-- The CXX compiler identification is unknown
+-- The ASM compiler identification is unknown
+-- Found assembler: xtensa-esp32-elf-gcc
+-- Configuring incomplete, errors occurred!

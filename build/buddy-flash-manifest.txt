@@ -1,0 +1,19 @@
+flashed_at=2026-11-02T17:40:55+08:00
+port=COM5
+device=USB VID_303A&PID_1001 (Espressif USB-Serial/JTAG)
+chip=ESP32-S3 (QFN56) rev v0.2, embedded PSRAM 8MB, flash 16MB, MAC 98:a3:16:d1:61:bc
+esptool=5.3.1
+offset=0x10000
+firmware=F:\workprj\MaClaw\buddy\firmware\build\buddy_firmware.bin
+size_bytes=2129728
+size_hex=0x207f40
+compressed_bytes=1252803
+sha256=6b8e15342a888ccd678b3fcd2909b6786127c0e0007814b3230b84064b6b75b0
+write_args=--flash-mode dio --flash-size 16MB --flash-freq 80m
+write_time=21.4s (797.8 kbit/s)
+write_verify=Hash of data verified
+standalone_verify=Verification successful (digest matched)
+post_flash_boot=fw=buddy-0.1.0 board=echoear-2st panel=st77916-360 360x360 round, heartbeat ok, heap_min~7.95MB
+log_flash=build\buddy-flash.log
+log_verify=build\buddy-verify.log
+log_runtime=build\buddy-flash-verify.log

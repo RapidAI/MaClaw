@@ -1,0 +1,23 @@
+review(pointer): 修掉非 Windows 桩的悬空引用，并给光标像素统计加位深保护
+
+对已提交的指针修复做了一轮 review，抓到并修掉：
+
+- **非 Windows 构建是坏的**（编译级）：`guiapp/webview_gpu_other.go`（`//go:build !windows`）
+  仍引用着上一轮改名掉的 `webviewRenderModeGPU`。只跑 Windows 构建完全看不出来——本机就是
+  Windows。已改成 `webviewRenderModeDirectComposition`，并用
+  `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -tags purego ./guiapp/` 验证通过
+  （不带 purego 标签时 vendored wails3 的 buildguard 先报错，走不到 guiapp 这一层）。
+  这条检查已写进 AGENTS.md：改共享类型/常量名后必须过一遍。
+- **光标像素统计会把 24bpp 光标误判成空精灵**：可见性是数颜色面的 alpha 通道，而 24bpp 位图
+  没有 alpha，计数恒为 0 → 看门狗每 2 秒空修一次。现在先读位深（`GetObject` +
+  `BmBitsPixel`）：颜色面必须 32bpp、单色面必须 1bpp，其它格式按「读不出来」处理。
+- 删掉只在测试里用的 `webviewGPUDisabled` 包装函数（生产代码走 `resolveWebviewRenderMode`），
+  非 Windows 桩同步删。
+- 修掉测试里的重复用例；理顺 `webview_render_mode.go` 重复的文档注释，以及
+  `webview_gpu_windows.go` 已经过时的头部说明（默认模式、模式表、空白窗口自愈策略的关系）。
+
+验证：vendored wails3 `go test ./pkg/w32/... ./pkg/application/` 通过；guiapp
+`TestWebview*` 通过；`GOOS=linux -tags purego go build ./guiapp/` 通过；12903 已换装并启动
+（renderMode=nocomp，浏览器参数已核对）。
+
+build_number 12903

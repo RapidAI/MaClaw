@@ -1,0 +1,36 @@
+task=T4 flash to COM5 + re-verify hello touch/sound fields and runtime stability
+flashed_at=2026-11-02T19:34+08:00 (esptool log build\buddy-t4-flash.log)
+git_head=f75eac7675a593d2325ff50d34380150cc6022c3
+git_dirty_main=buddy/firmware/main/{buddy_protocol.c,buddy_sound.c,buddy_touch.c,main.c}
+port=COM5
+device=USB VID_303A&PID_1001 (Espressif USB-Serial/JTAG)
+chip=ESP32-S3 (QFN56) rev v0.2, embedded PSRAM 8MB, flash 16MB, MAC 98:a3:16:d1:61:bc
+esptool=5.3.1 (idf6.0_py3.11_env)
+
+images (all three written this round, unlike T5 which only wrote the app):
+  0x0      bootloader/bootloader.bin          21056 bytes  sha256 424b9f6e4426143882e6ef1b713e4d7ffba6a6a64a860c5d4078979558feb635
+  0x8000   partition_table/partition-table.bin 3072 bytes  sha256 016ca080c27af9c0e650b94c59ba9eea0c9529a74da5dec7060cb8b5913ef3c6
+  0x10000  buddy_firmware.bin               2131200 bytes  sha256 18ec54df01cceae9e580811e6cf808f32741504cbc66d85a55624dfdf7a126767
+write_args=--flash-mode dio --flash-size 16MB --flash-freq 80m
+write_verify=Hash of data verified (per image, in-session)
+standalone_verify=Verification successful (digest matched) for all three offsets
+flash_log=build\buddy-t4-flash.log
+verify_log=build\buddy-t4-verify.log
+
+runtime (build/verify_t4.py COM5, hard reset via esptool then reopen CDC):
+  hello_fields      touch=false key=false sound_available=false (both boot and host-triggered hello)
+  hello_schema      all three keys present, boolean, identical across the two frames
+  log_agreement     touch false <=> "touch controller unavailable: ESP_ERR_NOT_FOUND"
+                    sound false <=> "sound codec unavailable: ESP_ERR_INVALID_STATE"
+  host_decode       buddy/protocol.DecodeLine parses the captured frame to the same booleans
+  state_acks        51/51 applied (session run), 131/131 applied (soak run)
+  pages             tasks, celebrate, standby
+  heartbeats        uptime_s monotonic 3 -> 228 s, heap_min 7954788 -> 7953020 (never rises)
+  warn/error frames 2 warns (the two documented non-fatal ones), 0 errors
+  panic/reset       0
+  RESULT            PASS (both runs)
+
+logs:
+  build\buddy-t4-runtime.log   (session run, 40 soak frames)
+  build\buddy-t4-soak.log      (soak run, 120 soak frames / 228 s uptime)
+  build\buddy-t4-frames.tsv    (raw captured frames, tab-separated tag<TAB>line)

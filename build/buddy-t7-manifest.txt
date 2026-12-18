@@ -1,0 +1,94 @@
+task=T7 fix "no display, audio noise" on COM5: wrong panel profile was flashed
+when=2026-11-03 (build 11:09, flash 11:12, verify 11:15 +08:00)
+git_head=f75eac7675a593d2325ff50d34380150cc6022c3
+git_dirty_main=buddy/firmware/main/{buddy_protocol.c,buddy_sound.c,buddy_touch.c,main.c}
+
+## root cause
+
+COM5 (MAC 98:a3:16:d1:61:bc) is the 无名星智 4G single-key module, not the
+round EchoEar. Evidence:
+  - iot-agentos/HARDWARE_WUMING_XIAOZHI_4G.md:188 "刷写端口仅为本次实机的 COM5"
+    and :383 "client=esp32s3-98a316d161bc"
+  - esp32-nv3023-lcd-test/README.md: qualified on COM5 only
+  - readback of this device's NVS (build/nvs-readback.bin) still holds the
+    vendor xiaozhi keys (mqtt.endpoint, websocket url, sta.ssid) plus the
+    maclaw namespace, i.e. a Fangtang-class factory image
+  - buddy/tools/backup/voice-app-before-flash.bin contains st77916 strings only
+    because T1-T6 already overwrote it with the buddy app
+
+T4/T5/T6 flashed the default `CONFIG_BUDDY_PANEL_ST77916_360` profile to it.
+That profile drives:
+  display  QSPI 3/4/5/6/7 + clk 8 + reset 9 + backlight 41
+  audio    ES8311 over I2C 11/12, DOUT 14, MCLK 10, PA 18
+while this module is:
+  display  SPI3 MOSI 10 / CLK 9 / DC 8 / CS 14 / RST 18 / backlight 13
+  audio    direct I2S DOUT 7 / BCLK 15 / WS 16, no codec, no PA gate
+
+So the backlight pin (41) never toggled and the panel was never driven ->
+no display. And I2S pushed PCM onto GPIO14, which on this module is the
+panel's CS line, while the real amplifier input DOUT 7 stayed silent ->
+the amp amplified an idle/undefined line -> noise.
+
+## changes
+
+buddy/firmware/main/buddy_protocol.c
+  - include sdkconfig.h
+  - BOARD_NAME is now a profile fact: "fangtang-4g" on CONFIG_BUDDY_PANEL_NV3023_240,
+    "echoear-2st" otherwise. The hello frame previously hard-coded the round
+    board id, so the host displayed 360x360 round for a 240x240 square glass.
+
+build/build-buddy-nv3023.ps1  (new) explicit-IDF-env NV3023 build helper
+build/nv3023.defaults         (new) sdkconfig.defaults + sdkconfig.defaults.240 merge
+build/verify_t7.py            (new) post-flash identity/health verifier
+
+## build
+
+  powershell -File build\build-buddy-nv3023.ps1     -> build-nv3023
+  powershell -File build\run_idf.ps1 -WorkDir buddy\firmware -B build build  -> build (EchoEar)
+
+both: Project build complete, 0 error. Image string checks:
+  build-nv3023: "fangtang-4g"=1 "echoear-2st"=0 "nv3023-240"=1 "st77916-360"=0
+  build       : "echoear-2st"=1 "fangtang-4g"=0 "st77916-360"=1
+logs: build/buddy-t7-build.log, build/buddy-t7-build-echoear.log
+
+## flash
+
+images (all three, from build-nv3023):
+  0x0      bootloader.bin          21056 bytes
+  0x8000   partition-table.bin      3072 bytes
+  0x10000  buddy_firmware.bin     2097936 bytes (0x200310)
+write_args=--flash-mode dio --flash-size 16MB --flash-freq 80m
+verify=Hash of data verified (per image)
+log=build/buddy-t7-flash.log
+
+## runtime (build/verify_t7.py COM5, hard reset then reopen CDC)
+
+  hello_board       fangtang-4g          (was echoear-2st)
+  hello_panel       nv3023-240           (was st77916-360)
+  hello_geometry    240x240 round=false  (was 360x360 round=true)
+  hello_touch/key   touch=false key=true sound=true
+  hello_repeatable  yes (boot frame == host-triggered frame)
+  warn/error frames 0
+  state_acks        4/4 applied (standby -> tasks page switch observed)
+  sound             "sound 2" log frame on the tasks transition
+  heartbeats        6, uptime 3->18 monotonic, heap_min 7954128 flat
+  panic/reset       0
+  host_decode       buddy/protocol DecodeLine parses it to the same fields
+  RESULT            PASS (0 problems)
+logs: build/buddy-t7-verify.log, build/buddy-t7-frames.tsv
+
+## host tests
+
+  cd buddy && go test ./protocol/... ./service/... -count=1   -> ok, ok
+
+## remaining risk
+
+- The glass was not photographed. Display init returning ESP_OK plus the
+  panel wiring now matching iot-agentos/fangtang_4g and the COM5-qualified
+  esp32-nv3023-lcd-test sequence is the strongest available evidence without
+  a camera; a visual check is still the only proof of pixels.
+- Audio is wired to the verified DOUT 7 / BCLK 15 / WS 16 pins with the
+  reference client's software 70% scaling, but whether the beep is clean
+  needs a listening check.
+- Only the app-region trio was rewritten; NVS (0x9000, holds the vendor
+  xiaozhi keys) and model/storage partitions are untouched.

@@ -1,0 +1,83 @@
+task=T9 make every on-screen size pixel-exact on the 240x240 glass (buddy firmware)
+when=2026-11-03 (build 16:41, flash 16:48, verify 16:52 +08:00)
+device=COM5 MAC 98:a3:16:d1:61:bc (fangtang-4g / nv3023-240)
+
+## the defect
+
+buddy_display point-samples the 360 canvas onto the 240 glass:
+    glass row gy <- canvas row (gy*360)//240   -> only canvas rows with c%3 in {0,1}
+    glass col gx <- canvas col 359-(gx*360)//240 -> only canvas cols with c%3 in {0,2}
+So a size is pixel-exact only when no source row/column is skipped. Two shipped
+sizes were not:
+
+  24px table @ zoom 1.25  (status/weather/location, 30 canvas -> 20 glass)
+      dropped 6 of 24 source rows and 6 of 24 source columns at EVERY possible
+      origin phase. Measured on 未: 126 glass ink vs 167 ideal.
+  24px table @ zoom 1.0   (task page title/tail, header, 24 canvas -> 16 glass)
+      dropped 8 of 24 source rows; the same glyph read 85-101 ink against a
+      113 ideal depending on its y phase.
+
+That is the "small text looks chewed / broken stroke" symptom, and it was not
+fixable by moving the band: the drop is a property of the zoom, not the origin.
+
+## the fix
+
+buddy/firmware/main/buddy_font.c
+  - advance16() now snaps every advance to a multiple of 3 canvas px. Without
+    it an ASCII advance at zoom 1.875 is 12*1.875 = 22.5 -> 23, which walks each
+    following glyph one column off the sampled grid and silently drops its last
+    source column (未连接 · 静音 lost the right edge of 静 and 音).
+  - buddy_font_small_width()/draw_small() use that snapped advance.
+
+buddy/firmware/main/buddy_ui.c
+  - STANDBY_LABEL_ZOOM 1.25 -> 1.875, measured against the 16px table: 30 canvas
+    -> 20 glass, the same 20px the T8 pass chose, but now exact.
+  - band_x(): the column twin of band_y. On the mirrored column axis only
+    origin % 3 == 0 keeps all 16 source columns at 1.875, so both other phases
+    are pushed to it. band_y keeps its existing rule (phase 0 -> +1).
+  - draw_text_small() applies band_x/band_y, so every small-text call site gets
+    the phase correction without changing its own coordinates.
+  - fit_text_small() measures through buddy_font_small_width() so truncation
+    agrees with what the renderer draws.
+  - every small-text site moved to the 16px path: standby status/weather/
+    location, task page labels + title + tail, attention page, celebrate page,
+    prompt page, header. The 24px table at zoom 1.0 is no longer used for body
+    text anywhere.
+
+## verification
+
+geometry (new host test, buddy/firmware/tools/host_tests/test_small_phase.c):
+  cl /std:c11 /experimental:c11atomics /utf-8 /I buddy\firmware\main ^
+     buddy\firmware\tools\host_tests\test_small_phase.c ^
+     buddy\firmware\main\buddy_font.c /Fe:build\htest_phase.exe
+  -> 14/14 ok. Renders real strings through the real renderer, walks the panel's
+     actual sampling map, and asserts all 16 source rows AND columns of every
+     glyph reach the glass. It fails on the old 1.25 zoom, so it is a real
+     regression guard, not a tautology.
+  test_standby_fit.c updated to the new sizes -> 13/13 ok
+    (status is 20px on glass, measured from the 16px cell)
+  test_font_cells.c 13/13 ok, test_font_ascii.c 9/9 ok (no regression)
+
+firmware:
+  powershell -ExecutionPolicy Bypass -File build\build-buddy-nv3023.ps1
+  -> Project build complete, 0 error, 0 warning; bin 0x2a8c00 (27% free)
+
+flash + verify:
+  esptool --chip esp32s3 -p COM5 -b 460800 ... 0x0 bootloader, 0x8000
+    partition-table, 0x10000 buddy_firmware.bin -> Hash of data verified.
+  python build\verify_t7.py (run with the ESP-IDF python, which has pyserial)
+  -> RESULT: PASS, problems 0
+     hello font=cjk24-ext1+u16   <- the 16px table is live
+     state_acks 4/4 applied, heartbeats 6 (uptime 3->18 monotonic,
+     heap_min 7954128 flat), 0 warn/error frames, 0 panic/reset,
+     missing_glyphs 0 on every frame and every page.
+
+## remaining risk
+
+- No photograph was taken; the evidence is the sampling-map test plus a clean
+  boot. Reading quality at arm's length still needs an eyeball on the glass.
+- Text is now 16px on the glass (task page) and 20px (standby labels) instead of
+  a resampled 16/20px. Glyph weight therefore looks slightly lighter and more
+  even than before -- that is the dropped rows coming back, not a new bug.
+- The round 360 ST77916 profile still draws the canvas 1:1 and keeps its curved
+  text; none of this geometry applies to it.

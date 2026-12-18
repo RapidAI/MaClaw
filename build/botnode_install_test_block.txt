@@ -1,0 +1,32 @@
+    it('reuses the MaClawSrv already installed on the machine', async () => {
+        const app = (window as unknown as { go: { main: { App: Record<string, ReturnType<typeof vi.fn>> } } }).go.main.App;
+        app.ProbeBotNodeSrv.mockResolvedValue({
+            installed: true,
+            active: true,
+            version: '12898',
+            has_secret: true,
+            has_token_secret: true,
+            data_root: '/var/lib/maclaw/srv',
+            node_id: '',
+            desktopd: true,
+        });
+        render(<UtilitiesPage lang="zh" mode="tools" active />);
+        fireEvent.click(screen.getByTestId('utilities-bot-node-card'));
+        await screen.findByPlaceholderText('https://hub.example.com');
+        fireEvent.change(screen.getByPlaceholderText('例如 192.168.1.20'), { target: { value: '203.0.113.20' } });
+        fireEvent.change(screen.getByRole('textbox', { name: 'SSH 用户' }), { target: { value: 'root' } });
+        fireEvent.change(screen.getByLabelText('SSH 密码'), { target: { value: 'secret' } });
+        fireEvent.click(screen.getByRole('button', { name: '检测这台机器' }));
+        expect(await screen.findByText(/这台机器已经跑着 MaClawSrv/)).toBeTruthy();
+        fireEvent.click(screen.getByRole('radio', { name: '用本机已装的 MaClawSrv' }));
+        fireEvent.change(screen.getByLabelText('管理员密码'), { target: { value: 'admin-pass-1' } });
+        fireEvent.change(screen.getByLabelText('再输入一次管理员密码'), { target: { value: 'admin-pass-1' } });
+        fireEvent.change(screen.getByLabelText('注册码'), { target: { value: 'aabbccddeeff0011' } });
+        fireEvent.click(screen.getByRole('button', { name: '确认安装并注册' }));
+        await waitFor(() => expect(app.DeployBotNode).toHaveBeenCalledWith(expect.objectContaining({
+            srv_source: 'existing',
+            with_srv: true,
+        })));
+        expect(app.ProbeBotNodeSrv).toHaveBeenCalledWith('203.0.113.20', 22, 'root', 'secret');
+    });
+

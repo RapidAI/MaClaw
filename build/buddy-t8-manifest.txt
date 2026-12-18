@@ -1,0 +1,82 @@
+task=T8 enlarge standby typography on the 240x240 square glass (buddy firmware)
+when=2026-11-03 (build 12:45, flash 12:47, verify 12:49 +08:00)
+device=COM5 MAC 98:a3:16:d1:61:bc (fangtang-4g / nv3023-240)
+
+## request
+
+"待机画面 MaClaw Buddy 非常小，其它汉字（未连接、天气、温度）都非常小，汉字加大一号，
+MaClaw Buddy 加大两号" — and: "字体大小要与硬件匹配，刚才的大一号是仅现有硬件上的需求"
+i.e. the size has to be judged in physical pixels on this 240x240 module, not in
+canvas units.
+
+## why it looked tiny
+
+buddy_ui.c composes a 360x360 canvas; buddy_display downsamples it 3:2 for the
+NV3023 module (240x240, visible window at GRAM row 80). So:
+
+  24px CJK cell        -> 16px on the glass
+  5x7 ASCII at scale 1 -> 7px canvas -> 4.7px on the glass
+
+"MaClaw Buddy" is pure ASCII, so it was drawn from the 5x7 table and was the
+smallest text on the screen — worse than the Chinese lines next to it.
+
+## changes
+
+buddy/firmware/main/buddy_font.c
+  - buddy_font_cells_width(): cell-grid advance measurement (ASCII 18, space 12,
+    CJK 24, all multiplied by zoom)
+  - buddy_font_draw_cells(): straight-line renderer that pushes every codepoint
+    through buddy_font_cell(), so Latin and ideographs share one 24px cell and
+    one baseline. Unsupported glyphs get the same hollow box and are counted in
+    the missing-glyph metric. One background pass per line so a narrow ASCII
+    advance cannot erase the previous glyph's right edge.
+
+buddy/firmware/main/buddy_ui.c
+  - STANDBY_TITLE_ZOOM 1.5f, STANDBY_LABEL_ZOOM 1.25f, documented in glass px:
+      brand / date   36 canvas -> 24 glass  (two steps up from 16)
+      status/weather 30 canvas -> 20 glass  (one step up)
+  - brand line, date line, status line, weather line, location line all moved
+    from the 5x7/1-bit path to the cell grid
+  - task page: title, banner and tail line likewise, so a Latin task name
+    ("buddy firmware build") is no longer 7px beside 24px ideographs
+  - the two new font entry points are declared in buddy_ui.c; buddy_font.h was
+    left untouched
+
+buddy/firmware/main/buddy_layout.c
+  - date_y 16->8, weather_y 292->290, location_y 320->322: these are band
+    origins for the taller cells, not baselines
+
+## verification
+
+host tests (new):
+  cl /std:c11 /experimental:c11atomics /utf-8 /I buddy\firmware\main ^
+     buddy\firmware\tools\host_tests\test_font_cells.c ^
+     buddy\firmware\main\buddy_font.c /Fe:build\htest_cells.exe
+  -> 13/13 ok (advance, 36px band height, bg clear, space, missing-glyph count)
+  test_standby_fit.c + buddy_font.c + buddy_layout.c -> 12/12 ok:
+    brand/date/status/weather/location all fit title_w at the new zooms,
+    brand == 24px on glass, status == 20px, and the bands do not collide
+    (title ends at 44, status 46..76, pet at 82, weather 290..320, location 322..346)
+  test_font_ascii.c (existing 1-bit path) still 9/9 ok.
+
+firmware:
+  powershell -ExecutionPolicy Bypass -File build\build-buddy-nv3023.ps1
+  -> Project build complete, 0 error; buddy_firmware.bin 0x200750 (45% free);
+     buddy_font_draw_cells / buddy_font_cells_width present in buddy_firmware.map
+
+flash + verify:
+  python -m esptool --chip esp32s3 -p COM5 -b 460800 ... 0x0 bootloader,
+  0x8000 partition-table, 0x10000 buddy_firmware.bin -> hash verified
+  python build\verify_t7.py -> PASS, 0 problems:
+    hello board=fangtang-4g panel=nv3023-240 240x240 round=false font=cjk24-ext1
+    state_acks 4/4, heartbeats 6 (uptime 3->18 monotonic, heap_min flat), 0 panic,
+    missing_glyphs 0 on every frame (so the enlarged strings have full coverage)
+
+## remaining risk
+
+- Pixels were not photographed; the evidence is the geometry test plus a clean
+  boot. A visual check is still the only proof of how it reads at arm's length.
+- 24px brand on a 240px-wide glass leaves 216px of usable width for a 12-glyph
+  string (title_w is 320 canvas = 213 glass); a longer brand string would be
+  ellipsised rather than shrunk.
+- The round 360 ST77916 profile still uses the curved-text path and is unchanged.

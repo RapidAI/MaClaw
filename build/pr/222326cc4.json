@@ -1,0 +1,149 @@
+{
+  "sha": "222326cc47b4db9634fb14981eba178ecdb2107c",
+  "node_id": "C_kwDOQnKvK9oAKDIyMjMyNmNjNDdiNGRiOTYzNGZiMTQ5ODFlYmExNzhlY2RiMjEwN2M",
+  "commit": {
+    "author": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-14T04:56:57Z"
+    },
+    "committer": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-14T05:05:47Z"
+    },
+    "message": "fix(llm): owner 路由读带密钥的 srv 配置，拿不到凭据就报错而不是回落官方\n\nsrv 的 admin 配置接口把每个 provider 的 key 掩码成 ******，Hub 按它读到的只是\n「模型是谁」，没有「拿什么去调」。于是 owner 的模型这条路在真实环境里等于没有\n凭据。\n\n- owner 路由改读 /api/v1/admin/export（include_secrets=true&confirm=true）：\n  它带 owner 自己 provider 行里的真实凭据，一台 srv 一次读，四个角色共用；\n  srv 不给导出时回落普通配置接口，此时模型已知、凭据不可知。\n- 到期中的 oauth 授权由 Hub 用 owner 自己那行的 refresh_token 现场换一次\n  （corelib/oauth 的同一套分发），换到的 token 只留在内存，不写回 owner 配置。\n- 第三方模型但凭据读不到时，路由标记 CredentialMissing：这一通调用直接报错，\n  绝不改走官方——配置说跑第三方模型，官方就不在局里。",
+    "tree": {
+      "sha": "cb5aa66f23f4590bbfac7894e4a11babb83eee33",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/git/trees/cb5aa66f23f4590bbfac7894e4a11babb83eee33"
+    },
+    "url": "https://api.github.com/repos/RapidAI/MaClaw/git/commits/222326cc47b4db9634fb14981eba178ecdb2107c",
+    "comment_count": 0,
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    }
+  },
+  "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/222326cc47b4db9634fb14981eba178ecdb2107c",
+  "html_url": "https://github.com/RapidAI/MaClaw/commit/222326cc47b4db9634fb14981eba178ecdb2107c",
+  "comments_url": "https://api.github.com/repos/RapidAI/MaClaw/commits/222326cc47b4db9634fb14981eba178ecdb2107c/comments",
+  "author": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "committer": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "parents": [
+    {
+      "sha": "d2b06af569564e6a7bd45080534a22ad7839626f",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/d2b06af569564e6a7bd45080534a22ad7839626f",
+      "html_url": "https://github.com/RapidAI/MaClaw/commit/d2b06af569564e6a7bd45080534a22ad7839626f"
+    }
+  ],
+  "stats": {
+    "total": 304,
+    "additions": 280,
+    "deletions": 24
+  },
+  "files": [
+    {
+      "sha": "beb9da8756cc0c0e1500b7c048b3dae7fb8fd7ca",
+      "filename": "hub/internal/botmgmt/owner_llm_route.go",
+      "status": "modified",
+      "additions": 152,
+      "deletions": 14,
+      "changes": 166,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/222326cc47b4db9634fb14981eba178ecdb2107c/hub%2Finternal%2Fbotmgmt%2Fowner_llm_route.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/222326cc47b4db9634fb14981eba178ecdb2107c/hub%2Finternal%2Fbotmgmt%2Fowner_llm_route.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/hub%2Finternal%2Fbotmgmt%2Fowner_llm_route.go?ref=222326cc47b4db9634fb14981eba178ecdb2107c",
+      "patch": "@@ -3,9 +3,12 @@ package botmgmt\n import (\n \t\"context\"\n \t\"encoding/json\"\n+\t\"log\"\n \t\"net/http\"\n \t\"net/url\"\n \t\"strings\"\n+\t\"sync\"\n+\t\"time\"\n \n \t\"github.com/RapidAI/CodeClaw/corelib\"\n \t\"github.com/RapidAI/CodeClaw/corelib/agentservice\"\n@@ -28,13 +31,34 @@ type OwnerLLMRoute struct {\n \tWireAPI      string\n \tAuthType     string\n \tOfficial     bool\n+\t// CredentialMissing reports that the owner's model is a third-party\n+\t// model whose credential the Hub could not read. The call has to fail\n+\t// then: the configuration says a third-party model runs, so the\n+\t// MaClaw official service is not part of the deal.\n+\tCredentialMissing bool\n }\n \n // IsOfficial reports whether the route is the MaClaw official service.\n func (r *OwnerLLMRoute) IsOfficial() bool {\n \treturn r != nil && r.Official\n }\n \n+// ownerLLMConfigTTL is how long a read owner configuration is reused. The\n+// read reaches the owner's MaClawSrv and carries the whole service state,\n+// so one read serves every role of that owner.\n+const ownerLLMConfigTTL = 60 * time.Second\n+\n+type ownerLLMConfigEntry struct {\n+\tcfg    corelib.AppConfig\n+\tsecret bool\n+\tat     time.Time\n+}\n+\n+var (\n+\townerLLMConfigMu    sync.Mutex\n+\townerLLMConfigCache = map[string]ownerLLMConfigEntry{}\n+)\n+\n // OwnerLLMRoute resolves the model one owner role runs.\n //\n // The live MaClawSrv configuration is the source: it carries the provider\n@@ -62,6 +86,8 @@ func (s *Service) OwnerLLMRoute(ctx context.Context, tenantID, hubUserID, role s\n \tif principal != nil {\n \t\tif route, routeErr := s.ownerLLMRouteFromSrv(ctx, rec, *principal, role); routeErr == nil && route != nil {\n \t\t\treturn route, nil\n+\t\t} else if routeErr != nil {\n+\t\t\tlog.Printf(\"[owner-llm-route] could not read the owner configuration for user=%s role=%s: %v\", hubUserID, role, routeErr)\n \t\t}\n \t}\n \treturn s.ownerLLMRouteFromChoice(ctx, tenantID, hubUserID, role)\n@@ -71,35 +97,121 @@ func (s *Service) OwnerLLMRoute(ctx context.Context, tenantID, hubUserID, role s\n // MaClawSrv that runs their bots and resolves one role with the rules\n // that machine applies.\n func (s *Service) ownerLLMRouteFromSrv(ctx context.Context, rec record, principal ownerPrincipal, role string) (*OwnerLLMRoute, error) {\n-\tpath := \"/api/v1/admin/tenants/\" + url.PathEscape(principal.TenantID) + \"/users/\" + url.PathEscape(principal.UserID) + \"/config\"\n-\tvar current struct {\n-\t\tAppConfig map[string]any `json:\"app_config\"`\n-\t}\n-\tif err := s.doAdmin(ctx, rec, http.MethodGet, path, nil, &current); err != nil {\n+\tcfg, secret, err := s.ownerLLMConfig(ctx, rec, principal)\n+\tif err != nil {\n \t\treturn nil, err\n \t}\n-\tif len(current.AppConfig) == 0 {\n+\tif len(cfg.MaclawLLMProviders) == 0 {\n \t\treturn nil, nil\n \t}\n-\traw, err := json.Marshal(current.AppConfig)\n+\tresolved, err := agentservice.ResolveLLMRole(cfg, role)\n \tif err != nil {\n \t\treturn nil, err\n \t}\n-\tvar cfg corelib.AppConfig\n-\tif err := json.Unmarshal(raw, &cfg); err != nil {\n-\t\treturn nil, err\n+\treturn ownerLLMRouteFromConfig(cfg, resolved, secret), nil\n+}\n+\n+// ownerLLMConfig reads the owner's configuration from that MaClawSrv.\n+//\n+// The plain configuration endpoint masks every secret, so it can say which\n+// model runs but not the credential that model runs on. The service export\n+// carries the credential and is the primary read; a srv that refuses the\n+// export still answers the plain endpoint, and the model is known then even\n+// though its credential is not.\n+func (s *Service) ownerLLMConfig(ctx context.Context, rec record, principal ownerPrincipal) (corelib.AppConfig, bool, error) {\n+\tkey := strings.TrimSpace(rec.BaseURL) + \"|\" + principal.TenantID + \"|\" + principal.UserID\n+\tnow := time.Now()\n+\townerLLMConfigMu.Lock()\n+\tentry, ok := ownerLLMConfigCache[key]\n+\townerLLMConfigMu.Unlock()\n+\tif ok && now.Sub(entry.at) < ownerLLMConfigTTL {\n+\t\treturn entry.cfg, entry.secret, nil\n \t}\n-\tresolved, err := agentservice.ResolveLLMRole(cfg, role)\n+\tcfg, secret, err := s.readOwnerLLMConfig(ctx, rec, principal)\n \tif err != nil {\n-\t\treturn nil, err\n+\t\treturn corelib.AppConfig{}, false, err\n+\t}\n+\townerLLMConfigMu.Lock()\n+\tif ownerLLMConfigCache == nil {\n+\t\townerLLMConfigCache = map[string]ownerLLMConfigEntry{}\n+\t}\n+\townerLLMConfigCache[key] = ownerLLMConfigEntry{cfg: cfg, secret: secret, at: now}\n+\townerLLMConfigMu.Unlock()\n+\treturn cfg, secret, nil\n+}\n+\n+// readOwnerLLMConfig asks that srv for the owner's configuration.\n+func (s *Service) readOwnerLLMConfig(ctx context.Context, rec record, principal ownerPrincipal) (corelib.AppConfig, bool, error) {\n+\tvar exported struct {\n+\t\tUsers []struct {\n+\t\t\tConfig *struct {\n+\t\t\t\tAppConfig map[string]any `json:\"app_config\"`\n+\t\t\t} `json:\"config\"`\n+\t\t} `json:\"users\"`\n+\t}\n+\tpath := ownerLLMRouteExportPath(principal)\n+\tif err := s.doAdmin(ctx, rec, http.MethodGet, path, nil, &exported); err == nil {\n+\t\tfor _, user := range exported.Users {\n+\t\t\tif user.Config == nil || len(user.Config.AppConfig) == 0 {\n+\t\t\t\tcontinue\n+\t\t\t}\n+\t\t\tcfg, err := ownerLLMAppConfig(user.Config.AppConfig)\n+\t\t\tif err != nil {\n+\t\t\t\treturn corelib.AppConfig{}, false, err\n+\t\t\t}\n+\t\t\treturn ownerLLMRefreshedConfig(ctx, cfg), true, nil\n+\t\t}\n+\t}\n+\t// The export is refused or carries nothing: the plain endpoint still\n+\t// says which model runs, and the credential stays out of reach.\n+\tvar current struct {\n+\t\tAppConfig map[string]any `json:\"app_config\"`\n+\t}\n+\tif err := s.doAdmin(ctx, rec, http.MethodGet, ownerLLMRouteConfigPath(principal), nil, &current); err != nil {\n+\t\treturn corelib.AppConfig{}, false, err\n+\t}\n+\tcfg, err := ownerLLMAppConfig(current.AppConfig)\n+\tif err != nil {\n+\t\treturn corelib.AppConfig{}, false, err\n+\t}\n+\treturn ownerLLMRefreshedConfig(ctx, cfg), false, nil\n+}\n+\n+// ownerLLMRefreshedConfig refreshes an expiring OAuth grant in memory.\n+//\n+// The srv refreshes a grant when its own machine runs a turn. The Hub's\n+// calls are not that turn, so a grant that is about to expire is refreshed\n+// here instead: it is the owner's own provider row and the owner's own\n+// refresh token. The fresh token stays in memory, the srv keeps its copy.\n+func ownerLLMRefreshedConfig(ctx context.Context, cfg corelib.AppConfig) corelib.AppConfig {\n+\trefreshed, err := agentservice.RefreshExpiringOAuthProviderTokens(ctx, cfg, nil)\n+\tif err != nil {\n+\t\tlog.Printf(\"[owner-llm-route] could not refresh an expiring model grant: %v\", err)\n+\t\treturn cfg\n+\t}\n+\treturn refreshed\n+}\n+\n+// ownerLLMAppConfig decodes the configuration the srv answered with.\n+func ownerLLMAppConfig(raw map[string]any) (corelib.AppConfig, error) {\n+\tif len(raw) == 0 {\n+\t\treturn corelib.AppConfig{}, nil\n+\t}\n+\tencoded, err := json.Marshal(raw)\n+\tif err != nil {\n+\t\treturn corelib.AppConfig{}, err\n \t}\n-\treturn ownerLLMRouteFromConfig(cfg, resolved), nil\n+\tvar cfg corelib.AppConfig\n+\tif err := json.Unmarshal(encoded, &cfg); err != nil {\n+\t\treturn corelib.AppConfig{}, err\n+\t}\n+\treturn cfg, nil\n }\n \n // ownerLLMRouteFromConfig describes the resolved model and marks the\n // official route. A provider row the Hub wrote for the official service\n // carries the hub flag; a name of \"hub-llm\" is the same thing.\n-func ownerLLMRouteFromConfig(cfg corelib.AppConfig, resolved corelib.MaclawLLMConfig) *OwnerLLMRoute {\n+func ownerLLMRouteFromConfig(cfg corelib.AppConfig, resolved corelib.MaclawLLMConfig, secret bool) *OwnerLLMRoute {\n \troute := &OwnerLLMRoute{\n \t\tProviderName: strings.TrimSpace(resolved.ProviderName),\n \t\tProviderID:   strings.TrimSpace(resolved.ProviderID),\n@@ -128,6 +240,15 @@ func ownerLLMRouteFromConfig(cfg corelib.AppConfig, resolved corelib.MaclawLLMCo\n \tif !route.Official && ownerLLMRouteIsOfficialURL(route.URL) {\n \t\troute.Official = true\n \t}\n+\tif route.Official {\n+\t\treturn route\n+\t}\n+\t// A third-party model without a usable credential is still the owner's\n+\t// model: the call fails instead of running somewhere else.\n+\tif !secret || route.Key == \"\" || strings.HasPrefix(route.Key, \"*\") {\n+\t\troute.CredentialMissing = true\n+\t\troute.Key = \"\"\n+\t}\n \treturn route\n }\n \n@@ -160,6 +281,10 @@ func (s *Service) ownerLLMRouteFromChoice(ctx context.Context, tenantID, hubUser\n \t}\n \tif ownerLLMRouteIsOfficialURL(route.URL) {\n \t\troute.Official = true\n+\t\treturn route, nil\n+\t}\n+\tif route.Key == \"\" {\n+\t\troute.CredentialMissing = true\n \t}\n \treturn route, nil\n }\n@@ -196,6 +321,19 @@ func normalizeOwnerLLMRouteRole(role string) string {\n \t}\n }\n \n+// ownerLLMRouteConfigPath is the owner's configuration on that srv.\n+func ownerLLMRouteConfigPath(principal ownerPrincipal) string {\n+\treturn \"/api/v1/admin/tenants/\" + url.PathEscape(principal.TenantID) + \"/users/\" + url.PathEscape(principal.UserID) + \"/config\"\n+}\n+\n+// ownerLLMRouteExportPath is the service export that carries the owner's\n+// configuration with its credentials.\n+func ownerLLMRouteExportPath(principal ownerPrincipal) string {\n+\treturn \"/api/v1/admin/export?tenant_id=\" + url.QueryEscape(principal.TenantID) +\n+\t\t\"&user_id=\" + url.QueryEscape(principal.UserID) +\n+\t\t\"&include_secrets=true&confirm=true&include_messages=false&include_runs=false&include_audit=false\"\n+}\n+\n // ownerLLMRouteIsOfficialURL reports whether a URL is the Hub's own LLM\n // endpoint. A provider that points there runs on the official service even\n // when the row does not say so."
+    },
+    {
+      "sha": "093a9d97c9c531635f9727516a77a5d3e71807a9",
+      "filename": "hub/internal/botmgmt/owner_llm_route_test.go",
+      "status": "modified",
+      "additions": 87,
+      "deletions": 8,
+      "changes": 95,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/222326cc47b4db9634fb14981eba178ecdb2107c/hub%2Finternal%2Fbotmgmt%2Fowner_llm_route_test.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/222326cc47b4db9634fb14981eba178ecdb2107c/hub%2Finternal%2Fbotmgmt%2Fowner_llm_route_test.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/hub%2Finternal%2Fbotmgmt%2Fowner_llm_route_test.go?ref=222326cc47b4db9634fb14981eba178ecdb2107c",
+      "patch": "@@ -15,27 +15,79 @@ const ownerRouteConfigPath = \"/api/v1/admin/tenants/maclaw-tenant/users/user_ali\n \n // ownerRouteSrv stands in for the MaClawSrv that runs one owner's bots. It\n // answers the owner's model configuration and counts the reads.\n+//\n+// The plain configuration endpoint masks every secret, the way the real srv\n+// does. The service export carries the credential.\n type ownerRouteSrv struct {\n \tappConfig map[string]any\n \treads     int\n \tfail      bool\n+\tnoExport  bool\n }\n \n func (s *ownerRouteSrv) serve(t *testing.T) http.HandlerFunc {\n \tt.Helper()\n \treturn func(w http.ResponseWriter, req *http.Request) {\n-\t\tif req.URL.Path != ownerRouteConfigPath {\n+\t\tswitch req.URL.Path {\n+\t\tcase \"/api/v1/admin/export\":\n+\t\t\ts.reads++\n+\t\t\tif s.fail {\n+\t\t\t\thttp.Error(w, \"srv offline\", http.StatusServiceUnavailable)\n+\t\t\t\treturn\n+\t\t\t}\n+\t\t\tif s.noExport {\n+\t\t\t\thttp.Error(w, \"export refused\", http.StatusForbidden)\n+\t\t\t\treturn\n+\t\t\t}\n+\t\t\tw.Header().Set(\"Content-Type\", \"application/json\")\n+\t\t\t_ = json.NewEncoder(w).Encode(map[string]any{\n+\t\t\t\t\"users\": []any{map[string]any{\n+\t\t\t\t\t\"config\": map[string]any{\"app_config\": s.appConfig},\n+\t\t\t\t}},\n+\t\t\t})\n+\t\tcase ownerRouteConfigPath:\n+\t\t\ts.reads++\n+\t\t\tif s.fail {\n+\t\t\t\thttp.Error(w, \"srv offline\", http.StatusServiceUnavailable)\n+\t\t\t\treturn\n+\t\t\t}\n+\t\t\tw.Header().Set(\"Content-Type\", \"application/json\")\n+\t\t\t_ = json.NewEncoder(w).Encode(map[string]any{\"app_config\": maskOwnerRouteKeys(s.appConfig)})\n+\t\tdefault:\n \t\t\thttp.Error(w, \"unexpected path \"+req.URL.Path, http.StatusNotFound)\n-\t\t\treturn\n \t\t}\n-\t\ts.reads++\n-\t\tif s.fail {\n-\t\t\thttp.Error(w, \"srv offline\", http.StatusServiceUnavailable)\n-\t\t\treturn\n+\t}\n+}\n+\n+// maskOwnerRouteKeys masks every provider credential, the way the srv's\n+// plain configuration endpoint does.\n+func maskOwnerRouteKeys(appConfig map[string]any) map[string]any {\n+\tout := map[string]any{}\n+\tfor key, value := range appConfig {\n+\t\tout[key] = value\n+\t}\n+\tproviders, ok := out[\"maclaw_llm_providers\"].([]any)\n+\tif !ok {\n+\t\treturn out\n+\t}\n+\tmasked := make([]any, 0, len(providers))\n+\tfor _, item := range providers {\n+\t\tprovider, ok := item.(map[string]any)\n+\t\tif !ok {\n+\t\t\tmasked = append(masked, item)\n+\t\t\tcontinue\n \t\t}\n-\t\tw.Header().Set(\"Content-Type\", \"application/json\")\n-\t\t_ = json.NewEncoder(w).Encode(map[string]any{\"app_config\": s.appConfig})\n+\t\trow := map[string]any{}\n+\t\tfor key, value := range provider {\n+\t\t\trow[key] = value\n+\t\t}\n+\t\tif key, _ := row[\"key\"].(string); key != \"\" {\n+\t\t\trow[\"key\"] = \"******\"\n+\t\t}\n+\t\tmasked = append(masked, row)\n \t}\n+\tout[\"maclaw_llm_providers\"] = masked\n+\treturn out\n }\n \n // newOwnerRouteService builds a service whose tenant srv answers with the\n@@ -110,6 +162,9 @@ func TestOwnerLLMRouteReadsTheOwnerSrvConfiguration(t *testing.T) {\n \tif foreground.Official {\n \t\tt.Fatal(\"the owner configured a third-party model, the route must not be official\")\n \t}\n+\tif foreground.CredentialMissing {\n+\t\tt.Fatal(\"the credential was readable\")\n+\t}\n \n \tdecision, err := svc.OwnerLLMRoute(ctx, \"tenant-a\", \"alice\", agentservice.LLMRoleDecision)\n \tif err != nil {\n@@ -141,6 +196,30 @@ func TestOwnerLLMRouteReportsTheOfficialRole(t *testing.T) {\n \t}\n }\n \n+// A third-party model whose credential cannot be read is still the owner's\n+// model. The route says so instead of pointing at the official service.\n+func TestOwnerLLMRouteReportsAMissingCredential(t *testing.T) {\n+\tsrv := &ownerRouteSrv{appConfig: ownerRouteCustomConfig(), noExport: true}\n+\tsvc := newOwnerRouteService(t, ownerLLMTestRecordWithAdminDefault(), srv)\n+\n+\troute, err := svc.OwnerLLMRoute(context.Background(), \"tenant-a\", \"alice\", agentservice.LLMRoleForeground)\n+\tif err != nil {\n+\t\tt.Fatalf(\"foreground route: %v\", err)\n+\t}\n+\tif route == nil {\n+\t\tt.Fatal(\"no foreground route\")\n+\t}\n+\tif route.Official {\n+\t\tt.Fatal(\"the owner configured a third-party model, the route must not be official\")\n+\t}\n+\tif !route.CredentialMissing {\n+\t\tt.Fatalf(\"route = %#v, want the missing credential reported\", route)\n+\t}\n+\tif route.Key != \"\" {\n+\t\tt.Fatalf(\"route carries a masked credential: %#v\", route)\n+\t}\n+}\n+\n // An unreachable srv must not drop the model the owner configured: the\n // stored choice answers instead.\n func TestOwnerLLMRouteFallsBackToTheStoredChoice(t *testing.T) {"
+    },
+    {
+      "sha": "9d5408314c892ac97ae4e1a845624368277b1e7e",
+      "filename": "hub/internal/httpapi/router.go",
+      "status": "modified",
+      "additions": 2,
+      "deletions": 1,
+      "changes": 3,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/222326cc47b4db9634fb14981eba178ecdb2107c/hub%2Finternal%2Fhttpapi%2Frouter.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/222326cc47b4db9634fb14981eba178ecdb2107c/hub%2Finternal%2Fhttpapi%2Frouter.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/hub%2Finternal%2Fhttpapi%2Frouter.go?ref=222326cc47b4db9634fb14981eba178ecdb2107c",
+      "patch": "@@ -452,7 +452,8 @@ func NewRouter(\n \t\t\t\tProtocol: route.Protocol,\n \t\t\t\tWireAPI:  route.WireAPI,\n \t\t\t},\n-\t\t\tOfficial: route.Official,\n+\t\t\tOfficial:          route.Official,\n+\t\t\tCredentialMissing: route.CredentialMissing,\n \t\t}\n \t})\n \tmux.HandleFunc(\"GET /api/admin/bots/settings\", requireTenantAdmin(GetBotSettingsAdminHandler(botSvc)))"
+    },
+    {
+      "sha": "12b687200c18da572529d948310eedcfce3d4ddf",
+      "filename": "hub/internal/im/owner_llm_route.go",
+      "status": "modified",
+      "additions": 15,
+      "deletions": 1,
+      "changes": 16,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/222326cc47b4db9634fb14981eba178ecdb2107c/hub%2Finternal%2Fim%2Fowner_llm_route.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/222326cc47b4db9634fb14981eba178ecdb2107c/hub%2Finternal%2Fim%2Fowner_llm_route.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/hub%2Finternal%2Fim%2Fowner_llm_route.go?ref=222326cc47b4db9634fb14981eba178ecdb2107c",
+      "patch": "@@ -20,6 +20,11 @@ type OwnerRoute struct {\n \t// Official reports that the role runs on the MaClaw official service.\n \t// Only such a route may spend official quota.\n \tOfficial bool\n+\t// CredentialMissing reports that the owner's model is a third-party\n+\t// model whose credential could not be read. The call fails then: the\n+\t// configuration says a third-party model runs, so the official\n+\t// service is not part of the deal.\n+\tCredentialMissing bool\n }\n \n // OwnerRouteResolver resolves the model one owner role runs.\n@@ -109,7 +114,16 @@ func doOwnerLLM(ctx context.Context, resolver *SystemLLMResolver, legacy *HubLLM\n \tif client == nil {\n \t\tclient = &http.Client{Timeout: timeout}\n \t}\n-\tif route := ownerRouteFor(ctx, userID, role); route != nil && route.Config != nil {\n+\tif route := ownerRouteFor(ctx, userID, role); route != nil {\n+\t\tif route.CredentialMissing {\n+\t\t\t// The owner configured a third-party model and the Hub could\n+\t\t\t// not read its credential. Running the call somewhere else\n+\t\t\t// would spend official quota the owner never agreed to.\n+\t\t\treturn nil, fmt.Errorf(\"the model the owner configured for this role has no readable credential\")\n+\t\t}\n+\t\tif route.Config == nil {\n+\t\t\treturn doOfficialRoute(ctx, resolver, legacy, messages, client, timeout)\n+\t\t}\n \t\tif !route.Official {\n \t\t\tresp, err := agent.DoSimpleLLMRequestContext(ctx, route.Config.ToMaclawLLMConfig(), messages, client, timeout)\n \t\t\tif err != nil {"
+    },
+    {
+      "sha": "8359e5b74fd5b9b0704627c0a6c12d0c3bfc753d",
+      "filename": "hub/internal/im/owner_llm_route_test.go",
+      "status": "modified",
+      "additions": 24,
+      "deletions": 0,
+      "changes": 24,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/222326cc47b4db9634fb14981eba178ecdb2107c/hub%2Finternal%2Fim%2Fowner_llm_route_test.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/222326cc47b4db9634fb14981eba178ecdb2107c/hub%2Finternal%2Fim%2Fowner_llm_route_test.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/hub%2Finternal%2Fim%2Fowner_llm_route_test.go?ref=222326cc47b4db9634fb14981eba178ecdb2107c",
+      "patch": "@@ -197,6 +197,30 @@ func TestDoOwnerLLMOfficialRouteSkipsTheTenantProvider(t *testing.T) {\n \t}\n }\n \n+// An owner model whose credential could not be read fails the call. The\n+// official route is not a substitute for a configured third-party model.\n+func TestDoOwnerLLMFailsWhenTheOwnerCredentialIsMissing(t *testing.T) {\n+\tofficial := &ownerRouteStub{}\n+\tofficialSrv := httptest.NewServer(official)\n+\tdefer officialSrv.Close()\n+\n+\tSetOwnerRouteResolver(func(ctx context.Context, userID, role string) *OwnerRoute {\n+\t\treturn &OwnerRoute{CredentialMissing: true}\n+\t})\n+\tt.Cleanup(func() { SetOwnerRouteResolver(nil) })\n+\n+\t_, err := doOwnerLLM(context.Background(), nil,\n+\t\t&HubLLMConfig{Enabled: true, APIURL: officialSrv.URL + \"/v1\", APIKey: \"sk-official\", Model: \"auto\"},\n+\t\t[]interface{}{map[string]string{\"role\": \"user\", \"content\": \"hi\"}},\n+\t\tofficialSrv.Client(), 5*time.Second, \"alice\", agentservice.LLMRoleForeground)\n+\tif err == nil {\n+\t\tt.Fatal(\"expected the unreadable owner credential to be reported\")\n+\t}\n+\tif official.count() != 0 {\n+\t\tt.Fatalf(\"the official route ran %d times while the owner model had no credential\", official.count())\n+\t}\n+}\n+\n // Without an owner model the service route serves the call.\n func TestDoOwnerLLMWithoutAnOwnerRouteUsesTheServiceConfig(t *testing.T) {\n \tservice := &ownerRouteStub{}"
+    }
+  ]
+}

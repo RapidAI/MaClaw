@@ -1,0 +1,101 @@
+{
+  "sha": "7e6375b252ef4a98953237ec4e166d8dd78e9f67",
+  "node_id": "C_kwDOQnKvK9oAKDdlNjM3NWIyNTJlZjRhOTg5NTMyMzdlYzRlMTY2ZDhkZDc4ZTlmNjc",
+  "commit": {
+    "author": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-14T05:08:02Z"
+    },
+    "committer": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-14T05:08:12Z"
+    },
+    "message": "fix(llm): owner 的 srv 读不到时用上一次读到的配置，不把路由退回官方\n\nsrv 短暂不可达时，Hub 若把 owner 路由当成「没有」，就会按租户默认走官方服务——\n那正是这次要消掉的额度消耗。缓存里还有上一份配置时，继续用它：模型是谁不变，\n只是可能用到快过期的凭据（凭据取不到会报错，不会改走官方）。",
+    "tree": {
+      "sha": "a1656236a9e9998dbf3c551a7154359a3f2d8dd7",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/git/trees/a1656236a9e9998dbf3c551a7154359a3f2d8dd7"
+    },
+    "url": "https://api.github.com/repos/RapidAI/MaClaw/git/commits/7e6375b252ef4a98953237ec4e166d8dd78e9f67",
+    "comment_count": 0,
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    }
+  },
+  "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/7e6375b252ef4a98953237ec4e166d8dd78e9f67",
+  "html_url": "https://github.com/RapidAI/MaClaw/commit/7e6375b252ef4a98953237ec4e166d8dd78e9f67",
+  "comments_url": "https://api.github.com/repos/RapidAI/MaClaw/commits/7e6375b252ef4a98953237ec4e166d8dd78e9f67/comments",
+  "author": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "committer": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "parents": [
+    {
+      "sha": "b1d58fdedf8eea70d262fdf21ae12f894af5f6ff",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/b1d58fdedf8eea70d262fdf21ae12f894af5f6ff",
+      "html_url": "https://github.com/RapidAI/MaClaw/commit/b1d58fdedf8eea70d262fdf21ae12f894af5f6ff"
+    }
+  ],
+  "stats": {
+    "total": 8,
+    "additions": 8,
+    "deletions": 0
+  },
+  "files": [
+    {
+      "sha": "97dc17e8874c620e510e03ac641ab65de80d50d8",
+      "filename": "hub/internal/botmgmt/owner_llm_route.go",
+      "status": "modified",
+      "additions": 8,
+      "deletions": 0,
+      "changes": 8,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/7e6375b252ef4a98953237ec4e166d8dd78e9f67/hub%2Finternal%2Fbotmgmt%2Fowner_llm_route.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/7e6375b252ef4a98953237ec4e166d8dd78e9f67/hub%2Finternal%2Fbotmgmt%2Fowner_llm_route.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/hub%2Finternal%2Fbotmgmt%2Fowner_llm_route.go?ref=7e6375b252ef4a98953237ec4e166d8dd78e9f67",
+      "patch": "@@ -138,6 +138,14 @@ func (s *Service) ownerLLMConfig(ctx context.Context, rec record, principal owne\n \tdefer cancel()\n \tcfg, secret, err := s.readOwnerLLMConfig(readCtx, rec, principal)\n \tif err != nil {\n+\t\tif ok && len(entry.cfg.MaclawLLMProviders) > 0 {\n+\t\t\t// The srv could not answer this time. The last known\n+\t\t\t// configuration still says which model runs, and a srv that\n+\t\t\t// is briefly offline must not send the Hub back to the\n+\t\t\t// official route.\n+\t\t\tlog.Printf(\"[owner-llm-route] serving the last known owner configuration for %s: %v\", principal.UserID, err)\n+\t\t\treturn entry.cfg, entry.secret, nil\n+\t\t}\n \t\treturn corelib.AppConfig{}, false, err\n \t}\n \townerLLMConfigMu.Lock()"
+    }
+  ]
+}

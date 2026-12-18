@@ -1,0 +1,1205 @@
+2026/12/18 18:27:04 [config] SaveConfig:start
+2026/12/18 18:27:04 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAgentGuidedStickyContinuationKeepsWorkflow535986052\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/18 18:27:04 [config] SaveConfig:sync_api_keys=0s
+2026/12/18 18:27:04 [config] SaveConfig:save_to_path=38.2964ms
+2026/12/18 18:27:04 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/18 18:27:04 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/18 18:27:04 [config] SaveConfig:done total=93.157ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAgentGuidedStickyContinuationKeepsWorkflow535986052\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAgentGuidedStickyContinuationKeepsWorkflow535986052\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAgentGuidedStickyContinuationKeepsWorkflow535986052\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAgentGuidedStickyContinuationKeepsWorkflow535986052\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:04 [paths] ai_assistant_ui_state save path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAIAssistantUIStateSignatureCacheDetectsNestedMessageChange388492517\\001\\.maclaw\\data\\ai_assistant_ui_state.db" messages=0 archived=0 prompts=0 boundary=""
+2026/12/18 18:27:05 [paths] ai_assistant_ui_state save path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAIAssistantUIStateSignatureCacheDetectsNestedMessageChange388492517\\001\\.maclaw\\data\\ai_assistant_ui_state.db" messages=1 archived=0 prompts=0 boundary=""
+2026/12/18 18:27:05 [paths] ai_assistant_ui_state save path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAIAssistantUIStateSignatureCacheDetectsNestedMessageChange388492517\\001\\.maclaw\\data\\ai_assistant_ui_state.db" messages=1 archived=0 prompts=0 boundary=""
+2026/12/18 18:27:05 [paths] ai_conversation_memory mode=memory test_home="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAIAssistantUIStateSignatureCacheDetectsNestedMessageChange388492517\\001" missing_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAIAssistantUIStateSignatureCacheDetectsNestedMessageChange388492517\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:05 [conversation_memory] detached session user="desktop-pet" path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAIAssistantUIStateSignatureCacheDetectsNestedMessageChange388492517\\001\\.maclaw\\data\\pet_companion_conversation.json"
+2026/12/18 18:27:05 [paths] ai_assistant_ui_state load path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestAIAssistantUIStateSignatureCacheDetectsNestedMessageChange388492517\\001\\.maclaw\\data\\ai_assistant_ui_state.db" messages=1 archived=0 prompts=0 boundary=""
+2026/12/18 18:27:05 [AI assistant] restored project session from tab transcript user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestProjectContinuationWithoutHistoryFailsClosed2932699839\002\npu-task project="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestProjectContinuationWithoutHistoryFailsClosed2932699839\\002\\npu-task" turns=2
+2026/12/18 18:27:05 [bot-notice] source=chat-continuation kind=notice no_app; minimal line
+2026/12/18 18:27:05 [bot-notice] source=chat-continuation kind=notice no_app; minimal line
+2026/12/18 18:27:05 [bot-notice] source=chat-continuation kind=notice no_app; minimal line
+2026/12/18 18:27:05 [bot-notice] source=chat-continuation kind=notice no_app; minimal line
+2026/12/18 18:27:05 [mem] ensureMemoryStore:start heap=13MiB sys=48MiB stack=0MiB objects=57868 goroutines=18 gc=11
+2026/12/18 18:27:05 [boot] err=none [perf] mem-store step=open-store took=118ms
+2026/12/18 18:27:05 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/18 18:27:05 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=13MiB sys=48MiB stack=0MiB objects=58733 goroutines=23 gc=11
+2026/12/18 18:27:05 [mem] ensureMemoryStore:ready heap=13MiB sys=48MiB stack=0MiB objects=58736 goroutines=23 gc=11
+2026/12/18 18:27:05 [config] LoadConfig:start
+2026/12/18 18:27:05 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestForegroundContinuationPromptUsesManagedTaskWorkspace1096402318\\001\\.maclaw\\config.json"
+2026/12/18 18:27:05 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:05 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:05 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/18 18:27:05 [config] SaveConfig:start
+2026/12/18 18:27:05 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestCloudWorkspaceEntitlementMapsHubNestedLease1457721868\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/18 18:27:05 [config] SaveConfig:sync_api_keys=0s
+2026/12/18 18:27:05 [config] SaveConfig:save_to_path=74.5921ms
+2026/12/18 18:27:05 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/18 18:27:05 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/18 18:27:05 [config] SaveConfig:done total=74.5921ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestCloudWorkspaceEntitlementMapsHubNestedLease1457721868\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestCloudWorkspaceEntitlementMapsHubNestedLease1457721868\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestCloudWorkspaceEntitlementMapsHubNestedLease1457721868\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestCloudWorkspaceEntitlementMapsHubNestedLease1457721868\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:05 [config] LoadConfig:start
+2026/12/18 18:27:05 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestCodingAdvisorGoalContinuationKeepsTheObjectiveAsTheRequireme2449847340\\001\\.maclaw\\config.json"
+2026/12/18 18:27:05 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:05 [config] PatchConfigFields:done fields=1 keys=[coding_advisor_enabled]
+2026/12/18 18:27:06 [config] LoadConfig:start
+2026/12/18 18:27:06 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestCodingE3NestedRouteInFlightCloseLocallocalnested_exit1942403313\\001\\.maclaw\\config.json"
+2026/12/18 18:27:06 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:06 [config] PatchConfig:done caller="app_nl_mcp.go:264 guiapp.(*MCPRegistry).saveServers"
+2026/12/18 18:27:06 [MCPRegistry] ensure_session start server=e3-mcp owner=""
+2026/12/18 18:27:06 [MCPRegistry] ensure_session done server=e3-mcp owner="" elapsed=1ms
+2026/12/18 18:27:06 [config] AtomicWrite:done total=1.0711ms path=C:\Users\ma139\AppData\Local\Temp\TestCodingE3NestedRouteInFlightCloseLocallocalnested_exit1942403313\001\.maclaw\skill_evolution\mcp_tool_observations.json
+2026/12/18 18:27:06 [config] AtomicWrite:done total=1.9934ms path=C:\Users\ma139\AppData\Local\Temp\TestCodingE3NestedRouteInFlightCloseLocallocalnested_exit1942403313\001\.maclaw\skill_evolution\mcp_tool_observations.json
+2026/12/18 18:27:06 [enterprise-knowledge] client opened at C:\Users\ma139\AppData\Local\Temp\TestCodingE3NestedRouteInFlightCloseLocallocalnested_exit1942403313\001\.maclaw\data\enterprise_knowledge.db
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [llm-scheduler] trace_gap caller="coding-subagent" owner="" request_id="" loop="e3-matrix-local" iteration=0 priority=foreground note="foreground LLM request has no owner trace"
+2026/12/18 18:27:06 [llm-scheduler] enqueue priority=foreground caller="coding-subagent" owner="" request_id="" loop="e3-matrix-local" iteration=0 queue_depth=1 active_fg=0 active_bg=0 limit_fg=6 limit_bg=2 mode=healthy
+2026/12/18 18:27:06 [llm-scheduler] acquired priority=foreground caller="coding-subagent" owner="" request_id="" loop="e3-matrix-local" iteration=0 waited=0s queue_depth=0 active_fg=1 active_bg=0 limit_fg=6 limit_bg=2 mode=healthy
+2026/12/18 18:27:06 [coding-role] task=T1 kind=implement role=coding layer=assignment model=test-model same_model=true caller="coding-subagent" result=ok
+2026/12/18 18:27:06 [LLM Stream] WS ws://127.0.0.1:63381/v1/responses model=test-model configured_model=test-model wire_api=responses-ws
+2026/12/18 18:27:06 [llm-scheduler] released priority=foreground caller="coding-subagent" owner="" request_id="" loop="e3-matrix-local" iteration=0 active_fg=0 active_bg=0 mode=healthy
+2026/12/18 18:27:06 [LLM Stream] WS ws://127.0.0.1:63381/v1/responses model=test-model configured_model=test-model wire_api=responses-ws
+2026/12/18 18:27:06 [config] LoadConfig:start
+2026/12/18 18:27:06 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestCodingE3NestedRouteInFlightCloseLocallocalroute_supersede3920935653\\001\\.maclaw\\config.json"
+2026/12/18 18:27:06 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:06 [config] PatchConfig:done caller="app_nl_mcp.go:264 guiapp.(*MCPRegistry).saveServers"
+2026/12/18 18:27:06 [MCPRegistry] ensure_session start server=e3-mcp owner=""
+2026/12/18 18:27:06 [MCPRegistry] ensure_session done server=e3-mcp owner="" elapsed=1ms
+2026/12/18 18:27:06 [config] AtomicWrite:done total=1.0459ms path=C:\Users\ma139\AppData\Local\Temp\TestCodingE3NestedRouteInFlightCloseLocallocalroute_supersede3920935653\001\.maclaw\skill_evolution\mcp_tool_observations.json
+2026/12/18 18:27:06 [config] AtomicWrite:done total=2.0891ms path=C:\Users\ma139\AppData\Local\Temp\TestCodingE3NestedRouteInFlightCloseLocallocalroute_supersede3920935653\001\.maclaw\skill_evolution\mcp_tool_observations.json
+2026/12/18 18:27:06 [enterprise-knowledge] client opened at C:\Users\ma139\AppData\Local\Temp\TestCodingE3NestedRouteInFlightCloseLocallocalroute_supersede3920935653\001\.maclaw\data\enterprise_knowledge.db
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [llm-scheduler] trace_gap caller="coding-subagent" owner="" request_id="" loop="e3-matrix-local" iteration=0 priority=foreground note="foreground LLM request has no owner trace"
+2026/12/18 18:27:06 [llm-scheduler] enqueue priority=foreground caller="coding-subagent" owner="" request_id="" loop="e3-matrix-local" iteration=0 queue_depth=1 active_fg=0 active_bg=0 limit_fg=6 limit_bg=2 mode=healthy
+2026/12/18 18:27:06 [llm-scheduler] acquired priority=foreground caller="coding-subagent" owner="" request_id="" loop="e3-matrix-local" iteration=0 waited=0s queue_depth=0 active_fg=1 active_bg=0 limit_fg=6 limit_bg=2 mode=healthy
+2026/12/18 18:27:06 [coding-role] task=T1 kind=implement role=coding layer=assignment model=test-model same_model=true caller="coding-subagent" result=ok
+2026/12/18 18:27:06 [LLM Stream] WS ws://127.0.0.1:63387/v1/responses model=test-model configured_model=test-model wire_api=responses-ws
+2026/12/18 18:27:06 [llm-scheduler] released priority=foreground caller="coding-subagent" owner="" request_id="" loop="e3-matrix-local" iteration=0 active_fg=0 active_bg=0 mode=healthy
+2026/12/18 18:27:06 [LLM Stream] WS ws://127.0.0.1:63387/v1/responses model=test-model configured_model=test-model wire_api=responses-ws
+2026/12/18 18:27:06 [config] LoadConfig:start
+2026/12/18 18:27:06 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestCodingE3NestedRouteInFlightCloseRemoteremotenested_exit2644394927\\001\\.maclaw\\config.json"
+2026/12/18 18:27:06 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:06 [config] PatchConfig:done caller="app_nl_mcp.go:264 guiapp.(*MCPRegistry).saveServers"
+2026/12/18 18:27:06 [MCPRegistry] ensure_session start server=e3-mcp owner=""
+2026/12/18 18:27:06 [MCPRegistry] ensure_session done server=e3-mcp owner="" elapsed=1ms
+2026/12/18 18:27:06 [config] AtomicWrite:done total=2.6292ms path=C:\Users\ma139\AppData\Local\Temp\TestCodingE3NestedRouteInFlightCloseRemoteremotenested_exit2644394927\001\.maclaw\skill_evolution\mcp_tool_observations.json
+2026/12/18 18:27:06 [config] AtomicWrite:done total=2.0856ms path=C:\Users\ma139\AppData\Local\Temp\TestCodingE3NestedRouteInFlightCloseRemoteremotenested_exit2644394927\001\.maclaw\skill_evolution\mcp_tool_observations.json
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [llm-scheduler] trace_gap caller="remote-coding-subagent" owner="" request_id="" loop="e3-matrix-remote" iteration=0 priority=foreground note="foreground LLM request has no owner trace"
+2026/12/18 18:27:06 [llm-scheduler] enqueue priority=foreground caller="remote-coding-subagent" owner="" request_id="" loop="e3-matrix-remote" iteration=0 queue_depth=1 active_fg=0 active_bg=0 limit_fg=6 limit_bg=2 mode=healthy
+2026/12/18 18:27:06 [llm-scheduler] acquired priority=foreground caller="remote-coding-subagent" owner="" request_id="" loop="e3-matrix-remote" iteration=0 waited=0s queue_depth=0 active_fg=1 active_bg=0 limit_fg=6 limit_bg=2 mode=healthy
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [coding-role] task=- kind=remote role=coding layer=assignment model=test-model same_model=true caller="remote-coding-subagent" result=ok
+2026/12/18 18:27:06 [LLM Stream] WS ws://127.0.0.1:63394/v1/responses model=test-model configured_model=test-model wire_api=responses-ws
+2026/12/18 18:27:06 [llm-scheduler] released priority=foreground caller="remote-coding-subagent" owner="" request_id="" loop="e3-matrix-remote" iteration=0 active_fg=0 active_bg=0 mode=healthy
+2026/12/18 18:27:06 [LLM Stream] WS ws://127.0.0.1:63394/v1/responses model=test-model configured_model=test-model wire_api=responses-ws
+2026/12/18 18:27:06 [config] LoadConfig:start
+2026/12/18 18:27:06 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestCodingE3NestedRouteInFlightCloseRemoteremoteroute_supersed870246969\\001\\.maclaw\\config.json"
+2026/12/18 18:27:06 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:06 [config] PatchConfig:done caller="app_nl_mcp.go:264 guiapp.(*MCPRegistry).saveServers"
+2026/12/18 18:27:06 [MCPRegistry] ensure_session start server=e3-mcp owner=""
+2026/12/18 18:27:06 [MCPRegistry] ensure_session done server=e3-mcp owner="" elapsed=1ms
+2026/12/18 18:27:06 [config] AtomicWrite:done total=2.0717ms path=C:\Users\ma139\AppData\Local\Temp\TestCodingE3NestedRouteInFlightCloseRemoteremoteroute_supersed870246969\001\.maclaw\skill_evolution\mcp_tool_observations.json
+2026/12/18 18:27:06 [config] AtomicWrite:done total=1.5544ms path=C:\Users\ma139\AppData\Local\Temp\TestCodingE3NestedRouteInFlightCloseRemoteremoteroute_supersed870246969\001\.maclaw\skill_evolution\mcp_tool_observations.json
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [llm-scheduler] trace_gap caller="remote-coding-subagent" owner="" request_id="" loop="e3-matrix-remote" iteration=0 priority=foreground note="foreground LLM request has no owner trace"
+2026/12/18 18:27:06 [llm-scheduler] enqueue priority=foreground caller="remote-coding-subagent" owner="" request_id="" loop="e3-matrix-remote" iteration=0 queue_depth=1 active_fg=0 active_bg=0 limit_fg=6 limit_bg=2 mode=healthy
+2026/12/18 18:27:06 [llm-scheduler] acquired priority=foreground caller="remote-coding-subagent" owner="" request_id="" loop="e3-matrix-remote" iteration=0 waited=0s queue_depth=0 active_fg=1 active_bg=0 limit_fg=6 limit_bg=2 mode=healthy
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:06 [coding-role] task=- kind=remote role=coding layer=assignment model=test-model same_model=true caller="remote-coding-subagent" result=ok
+2026/12/18 18:27:06 [LLM Stream] WS ws://127.0.0.1:63400/v1/responses model=test-model configured_model=test-model wire_api=responses-ws
+2026/12/18 18:27:06 [llm-scheduler] released priority=foreground caller="remote-coding-subagent" owner="" request_id="" loop="e3-matrix-remote" iteration=0 active_fg=0 active_bg=0 mode=healthy
+2026/12/18 18:27:06 [LLM Stream] WS ws://127.0.0.1:63400/v1/responses model=test-model configured_model=test-model wire_api=responses-ws
+2026/12/18 18:27:06 [agent-qos] foreground_start owner="desktop-user:C:/tasks/goal-own-turn" request_id="" loop="goal" active=1 global_active=1 owner_first=true
+2026/12/18 18:27:06 [loop-cancel] loop="goal" kind=0 platform="goal-continuation" user="desktop-user:C:/tasks/goal-own-turn" source=goal_bar.stop
+	at github.com/RapidAI/CodeClaw/guiapp.(*IMMessageHandler).stopGoalBarLoop (F:/workprj/MaClaw/guiapp/goal_bar.go:350)
+	at github.com/RapidAI/CodeClaw/guiapp.(*App).stopGoalBarLoops (F:/workprj/MaClaw/guiapp/goal_bar.go:288)
+	at github.com/RapidAI/CodeClaw/guiapp.(*App).PauseSessionGoal (F:/workprj/MaClaw/guiapp/goal_bar.go:815)
+	at github.com/RapidAI/CodeClaw/guiapp.(*IMMessageHandler).goalPauseForUser (F:/workprj/MaClaw/guiapp/im_tool_goal.go:523)
+	at github.com/RapidAI/CodeClaw/guiapp.(*IMMessageHandler).handleGoalCommand (F:/workprj/MaClaw/guiapp/im_command_goal.go:228)
+	at github.com/RapidAI/CodeClaw/guiapp.(*IMMessageHandler).hostCommandInsteadOfSteer (F:/workprj/MaClaw/guiapp/im_loop_control.go:970)
+2026/12/18 18:27:06 [inject-guide-reference] user=desktop-user:C:/tasks/goal-own-turn text_len=11 mode=goal-command
+2026/12/18 18:27:06 [agent-qos] foreground_done owner="desktop-user:C:/tasks/goal-own-turn" request_id="" loop="goal" active=0 global_active=0 owner_done=true
+2026/12/18 18:27:06 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user:C:/tasks/goal-resume-window goal_id=d0daa4d8-ecdb-4ad5-893e-49359933e383
+2026/12/18 18:27:06 [goal-continuation] cancelled pending continuation: user=desktop-user:C:/tasks/goal-resume-window
+2026/12/18 18:27:06 [coding-plan] continuation held user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestSystemContinuationDoesNotStartWhileAPlanIsWaiting2469046637\002
+2026/12/18 18:27:06 [coding-plan] continuation held user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestSystemContinuationDoesNotStartWhileAPlanIsWaiting2469046637\002
+2026/12/18 18:27:06 [coding-plan] continuation held user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestSystemContinuationDoesNotStartWhileAPlanIsWaiting2469046637\002
+2026/12/18 18:27:07 [goal-continuation] waiting until the coding plan is confirmed user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestSystemContinuationDoesNotStartWhileAPlanIsWaiting2469046637\004
+2026/12/18 18:27:07 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestSystemContinuationDoesNotStartWhileAPlanIsWaiting2469046637\004 goal_id=46ba4b68-c475-4938-890a-912eab7978ae
+2026/12/18 18:27:07 [goal-continuation] cancelled pending continuation: user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestSystemContinuationDoesNotStartWhileAPlanIsWaiting2469046637\004
+2026/12/18 18:27:07 [coding-subagent] iteration budget spent after 64 iterations; same task continues with 64 more (wave 1)
+2026/12/18 18:27:07 [coding-subagent] iteration budget spent after 64 iterations; same task continues with 64 more (wave 81)
+2026/12/18 18:27:07 [msvc-detect] found Visual Studio Community 2026 path="C:\\Program Files\\Microsoft Visual Studio\\18\\Community" vcvars="C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat"
+2026/12/18 18:27:10 [msvc-detect] injected 117 env vars; cl.exe is on PATH
+2026/12/18 18:27:10 [cmake-detect] using C:\Program Files\CMake\bin
+2026/12/18 18:27:10 [ninja-detect] using C:\Users\ma139\AppData\Local\Programs\Python\Python311\Scripts
+2026/12/18 18:27:10 [go-detect] using C:\Users\ma139\go\pkg\mod\golang.org\toolchain@v0.0.1-go1.26.0.windows-amd64\bin
+2026/12/18 18:27:10 [node-detect] using C:\Program Files\nodejs
+2026/12/18 18:27:10 [python-detect] using C:\Users\ma139\AppData\Local\Programs\Python\Python311
+2026/12/18 18:27:10 [coding-ingress] continuation budget exhausted; next root step will not be armed user=desktop-user:C:\workspace\a
+2026/12/18 18:27:10 [coding-ingress] continuation budget exhausted; next root step will not be armed user=desktop-user:C:\workspace\a
+2026/12/18 18:27:10 [coding-ingress] continuation expired 1m0s before the next root step consumed it user=desktop-user:C:\workspace\a
+2026/12/18 18:27:10 [coding-ingress] continuation budget exhausted; next root step will not be armed user=desktop-user:C:\workspace\a
+2026/12/18 18:27:10 [coding-ingress] dropped expired continuation user=desktop-user:C:\workspace\a
+2026/12/18 18:27:10 [config] SaveConfig:start
+2026/12/18 18:27:10 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDeleteCodingWorkbenchEntryRemovesNestedUnheldFile680898253\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/18 18:27:10 [config] SaveConfig:sync_api_keys=0s
+2026/12/18 18:27:10 [config] SaveConfig:save_to_path=9.5534ms
+2026/12/18 18:27:10 [config] SaveConfig:refresh_power_optimization=1.0018ms
+2026/12/18 18:27:10 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/18 18:27:10 [config] SaveConfig:done total=10.5552ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDeleteCodingWorkbenchEntryRemovesNestedUnheldFile680898253\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDeleteCodingWorkbenchEntryRemovesNestedUnheldFile680898253\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDeleteCodingWorkbenchEntryRemovesNestedUnheldFile680898253\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDeleteCodingWorkbenchEntryRemovesNestedUnheldFile680898253\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:10 [mem] ensureMemoryStore:start heap=12MiB sys=48MiB stack=2MiB objects=54187 goroutines=21 gc=18
+2026/12/18 18:27:10 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/18 18:27:10 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=12MiB sys=48MiB stack=2MiB objects=55004 goroutines=26 gc=18
+2026/12/18 18:27:10 [mem] ensureMemoryStore:ready heap=12MiB sys=48MiB stack=2MiB objects=55006 goroutines=26 gc=18
+2026/12/18 18:27:10 [hub-llm-service] viewer token recovery failed, preserving existing provider config: hub access token is missing
+2026/12/18 18:27:10 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:10 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/18 18:27:10 [cloud_workspace] prepare sync workspace=cws_delete_nested acquired=granted kind=pull
+2026/12/18 18:27:10 Load the gse dictionary: "C:/Users/ma139/go/pkg/mod/github.com/go-ego/gse@v1.0.2/data/dict/zh/s_1.txt" 
+2026/12/18 18:27:10 Load the gse dictionary: "C:/Users/ma139/go/pkg/mod/github.com/go-ego/gse@v1.0.2/data/dict/zh/t_1.txt" 
+2026/12/18 18:27:11 Gse dictionary loaded finished.
+2026/12/18 18:27:11 [bm25] dictionary loaded err=none took=1.276s
+2026/12/18 18:27:11 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/18 18:27:11 [agent-qos] schedule_memory_pipeline seq=4 delay=10m0s
+2026/12/18 18:27:11 [project_search] async task flush complete project="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDeleteCodingWorkbenchEntryRemovesNestedUnheldFile680898253\\001\\.maclaw\\data\\tasks\\云端任务-1797589630552695200" elapsed=0s
+2026/12/18 18:27:11 [coding-plan] single-task path user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestGoalContinuationKeepsTheCodingChecklist2229159613\001 reason=goal continuation
+2026/12/18 18:27:11 [coding-plan] resume incomplete plan user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestGoalContinuationKeepsTheCodingChecklist2229159613\001 steps=1
+2026/12/18 18:27:11 [coding-plan] single-task path user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestGoalContinuationRewindsChecklistToFirstUnfinished2205448076\001 reason=goal continuation
+2026/12/18 18:27:11 [coding-plan] single-task path user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestGoalContinuationRewindsBeforeAnythingPassed923498620\001 reason=goal continuation
+2026/12/18 18:27:11 [coding-plan] single-task path user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestGoalContinuationIsNotAUserCodingPlan610445291\001 reason=goal continuation
+2026/12/18 18:27:12 [TaskContext] skipped unfinished slot slot-external for semantic continuation: unreviewed external delivery
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user goal_id=08ee0f5f-2262-4957-85be-43c8cc159f2d
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user:F:\bird2 goal_id=9f1cd5a2-bc5a-4098-b43a-5edc529c884d
+2026/12/18 18:27:12 [agent-qos] foreground_start owner="desktop-user:F:\\bird2" request_id="" loop="coding" active=1 global_active=1 owner_first=true
+2026/12/18 18:27:12 [loop-cancel] loop="coding" kind=0 platform="goal-continuation" user="desktop-user:F:\\bird2" source=CancelSessionForUser/slash-twin
+	at github.com/RapidAI/CodeClaw/guiapp.(*IMMessageHandler).signalSlashTwinGoalSessionExcept (F:/workprj/MaClaw/guiapp/im_loop_control.go:174)
+	at github.com/RapidAI/CodeClaw/guiapp.(*IMMessageHandler).finishUserSessionCancelWithSource (F:/workprj/MaClaw/guiapp/im_loop_control.go:100)
+	at github.com/RapidAI/CodeClaw/guiapp.(*IMMessageHandler).CancelSessionForUserWithSource (F:/workprj/MaClaw/guiapp/im_loop_control.go:48)
+	at github.com/RapidAI/CodeClaw/guiapp.(*IMMessageHandler).CancelSessionForUser (F:/workprj/MaClaw/guiapp/im_loop_control.go:40)
+	at github.com/RapidAI/CodeClaw/guiapp.TestCancelSlashTwinStopsTheContinuationLoop (F:/workprj/MaClaw/guiapp/goal_bar_test.go:1085)
+	at testing.tRunner (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:2036)
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user:F:\bird2
+2026/12/18 18:27:12 [goal-continuation] paused: user stopped the turn user=desktop-user:F:/bird2
+2026/12/18 18:27:12 [CancelSessionForUser] paused goal without a live turn user=desktop-user:F:/bird2 twin_loop=true twin_timer=true admitted=false paused_idle_goal=false
+2026/12/18 18:27:12 [agent-qos] foreground_done owner="desktop-user:F:\\bird2" request_id="" loop="coding" active=0 global_active=0 owner_done=true
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user:F:\bird2 goal_id=72c84ba4-24cb-4321-8d9e-bf9523fedd24
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user:F:\bird2
+2026/12/18 18:27:12 [goal-continuation] paused: user stopped the turn user=desktop-user:F:/bird2
+2026/12/18 18:27:12 [CancelSessionForUser] paused goal without a live turn user=desktop-user:F:/bird2 twin_loop=false twin_timer=true admitted=false paused_idle_goal=false
+2026/12/18 18:27:12 [goal-continuation] paused: user stopped the turn user=desktop-user:F:/bird2
+2026/12/18 18:27:12 [CancelSessionForUser] paused goal without a live turn user=desktop-user:F:/bird2 twin_loop=false twin_timer=false admitted=true paused_idle_goal=false
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user:F:\bird2 goal_id=bfe7e96f-0b58-4102-b472-b991ce760376
+2026/12/18 18:27:12 [goal-continuation] dropped dispatched turn after the goal stopped user=desktop-user:F:\bird2 request_id=goal-cont-slash-stop
+2026/12/18 18:27:12 [emitAIAssistantResponse] skip emit without Wails context request_id=goal-cont-slash-stop session_key="desktop-user:F:\\bird2"
+2026/12/18 18:27:12 [goal-continuation] foreground request goal-cont-slash-stop final response could not be emitted
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user:F:\bird2
+2026/12/18 18:27:12 [goal-continuation] dropped dispatched turn after the goal stopped user=desktop-user:F:\bird2 request_id=goal-cont-continued
+2026/12/18 18:27:12 [emitAIAssistantResponse] skip emit without Wails context request_id=goal-cont-continued session_key="desktop-user:F:\\bird2"
+2026/12/18 18:27:12 [goal-continuation] foreground request goal-cont-continued final response could not be emitted
+2026/12/18 18:27:12 [agent-qos] foreground_start owner="desktop-user" request_id="" loop="goal" active=1 global_active=1 owner_first=true
+2026/12/18 18:27:12 [loop-cancel] loop="goal" kind=0 platform="goal-continuation" user="desktop-user" source=goal_bar.stop
+	at github.com/RapidAI/CodeClaw/guiapp.(*IMMessageHandler).stopGoalBarLoop (F:/workprj/MaClaw/guiapp/goal_bar.go:350)
+	at github.com/RapidAI/CodeClaw/guiapp.(*App).stopGoalBarLoops (F:/workprj/MaClaw/guiapp/goal_bar.go:288)
+	at github.com/RapidAI/CodeClaw/guiapp.(*App).PauseSessionGoal (F:/workprj/MaClaw/guiapp/goal_bar.go:815)
+	at github.com/RapidAI/CodeClaw/guiapp.TestPauseSessionGoalStopsTheGoalContinuationTurn (F:/workprj/MaClaw/guiapp/goal_bar_test.go:2039)
+	at testing.tRunner (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:2036)
+2026/12/18 18:27:12 [agent-qos] foreground_done owner="desktop-user" request_id="" loop="goal" active=0 global_active=0 owner_done=true
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user goal_id=b09dfac8-318c-4b27-88c8-450c183396dc
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user
+2026/12/18 18:27:12 [goal-continuation] dropped dispatched turn after the goal stopped user=desktop-user request_id=goal-cont-test-1
+2026/12/18 18:27:12 [emitAIAssistantResponse] skip emit without Wails context request_id=goal-cont-test-1 session_key="desktop-user"
+2026/12/18 18:27:12 [goal-continuation] foreground request goal-cont-test-1 final response could not be emitted
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user goal_id=b09dfac8-318c-4b27-88c8-450c183396dc
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user
+2026/12/18 18:27:12 [goal-continuation] firing continuation: user=desktop-user goal_id=e5d6706b-dac1-4cd5-b242-5dc7783da62c turn=0
+2026/12/18 18:27:12 [goal-continuation] hidden from chat: [系统续接][plan] 先理解并分解目标，不要实现。
+2026/12/18 18:27:12 [goal-continuation] fire failed: hubClient nil user=desktop-user
+2026/12/18 18:27:12 [interrupt] user=desktop-user msg_len=30 analysis_len=30 action=replace conf=0.65 relevance=-1.00 scorer=- domain=false reason=negation structure detected
+2026/12/18 18:27:12 [IM serialization] acquire user="desktop-user" background=false active=true active_loop="live-turn" active_request_id=""
+2026/12/18 18:27:12 [IM serialization] release user="desktop-user" held=0s background=false
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user goal_id=23af6410-7639-44d6-8092-7360f4a79f79
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user goal_id=21a08234-67ca-4187-92fc-d53a4ccb9715
+2026/12/18 18:27:12 [loop-cancel] loop="chat" kind=0 platform="" user="" source=pre_loop
+	at github.com/RapidAI/CodeClaw/guiapp.(*IMMessageHandler).preLoopCancelResponse (F:/workprj/MaClaw/guiapp/im_loop_control.go:504)
+	at github.com/RapidAI/CodeClaw/guiapp.TestPreLoopCancelResponseKeepsAdmittedGoalContinuation (F:/workprj/MaClaw/guiapp/goal_bar_test.go:2527)
+	at testing.tRunner (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:2036)
+2026/12/18 18:27:12 [IM] pre-loop cancelled user=desktop-user request_id= source=pre_loop
+2026/12/18 18:27:12 [config] LoadConfig:start
+2026/12/18 18:27:12 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestPreLoopCancelResponseKeepsAdmittedGoalContinuation461267163\\001\\.maclaw\\config.json"
+2026/12/18 18:27:12 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:12 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:12 [post-conversation] skip async post-processing in test mode user=desktop-user request_id="" history_len=0
+2026/12/18 18:27:12 [loop-cancel] loop="goal-continuation" kind=0 platform="" user="" source=unspecified
+	at github.com/RapidAI/CodeClaw/guiapp.TestPreLoopCancelResponseKeepsAdmittedGoalContinuation (F:/workprj/MaClaw/guiapp/goal_bar_test.go:2533)
+	at testing.tRunner (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:2036)
+2026/12/18 18:27:12 [IM] pre-loop cancelled user=desktop-user request_id= source=unspecified
+2026/12/18 18:27:12 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:12 [post-conversation] skip async post-processing in test mode user=desktop-user request_id="" history_len=0
+2026/12/18 18:27:12 [loop-cancel] loop="goal-continuation" kind=0 platform="" user="" source=pre_loop
+	at github.com/RapidAI/CodeClaw/guiapp.(*IMMessageHandler).preLoopCancelResponse (F:/workprj/MaClaw/guiapp/im_loop_control.go:504)
+	at github.com/RapidAI/CodeClaw/guiapp.TestPreLoopCancelResponseKeepsAdmittedGoalContinuation (F:/workprj/MaClaw/guiapp/goal_bar_test.go:2540)
+	at testing.tRunner (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:2036)
+2026/12/18 18:27:12 [IM] pre-loop cancelled user=desktop-user request_id= source=pre_loop
+2026/12/18 18:27:12 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:12 [post-conversation] skip async post-processing in test mode user=desktop-user request_id="" history_len=0
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user
+2026/12/18 18:27:12 [IM serialization] acquire user="desktop-user:C:\\workspace\\goal-cont" background=false active=false active_loop="" active_request_id=""
+2026/12/18 18:27:12 [IM serialization] acquire user="desktop-user" background=false active=false active_loop="" active_request_id=""
+2026/12/18 18:27:12 [IM serialization] release user="desktop-user" held=0s background=false
+2026/12/18 18:27:12 [IM serialization] release user="desktop-user:C:\\workspace\\goal-cont" held=9ms background=false
+2026/12/18 18:27:12 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/18 18:27:12 [goal-continuation] plan missing; scheduling one corrective turn user=goal-ask-wait goal_id=2c8c1f2e-baff-4881-b9ae-d5d43df9e128
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-ask-wait goal_id=2c8c1f2e-baff-4881-b9ae-d5d43df9e128
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=goal-ask-wait
+2026/12/18 18:27:12 [goal-continuation] waiting for ask_user before the next turn user=goal-ask-wait goal_id=2c8c1f2e-baff-4881-b9ae-d5d43df9e128
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-ask-wait goal_id=2c8c1f2e-baff-4881-b9ae-d5d43df9e128
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=goal-ask-wait
+2026/12/18 18:27:12 [goal-continuation] step report still open; next turn stays on this step user=goal-owned-schedule goal_id=3a2d97f2-1578-4de3-b5ec-0af3ac182bd0 reason=未提交当前步骤
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-owned-schedule goal_id=3a2d97f2-1578-4de3-b5ec-0af3ac182bd0
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=goal-owned-schedule
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-late-same-step goal_id=c0009b4e-9ca9-4630-896a-73d3b1b7f2e6
+2026/12/18 18:27:12 [goal-continuation] step report still open; next turn stays on this step user=goal-late-same-step goal_id=c0009b4e-9ca9-4630-896a-73d3b1b7f2e6 reason=未提交当前步骤
+2026/12/18 18:27:12 [goal-continuation] successor already queued; this turn does not replace it user=goal-late-same-step goal_id=c0009b4e-9ca9-4630-896a-73d3b1b7f2e6
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=goal-late-same-step
+2026/12/18 18:27:12 [goal-continuation] paused: user stopped the turn user=desktop-user
+2026/12/18 18:27:12 [config] LoadConfig:start
+2026/12/18 18:27:12 [config] LoadConfig:path="C:\\Users\\ma139\\.maclaw\\config.json"
+2026/12/18 18:27:12 [config] LoadConfig:done total=6.6303ms config_path="C:\\Users\\ma139\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestPreLoopCancelResponseKeepsAdmittedGoalContinuation461267163\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestPreLoopCancelResponseKeepsAdmittedGoalContinuation461267163\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestPreLoopCancelResponseKeepsAdmittedGoalContinuation461267163\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:12 [goal-continuation] paused: remote SSH is not connected user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestMaybeScheduleGoalContinuationSkipsUnarmedRemoteEvenWithLocal320586817\001 reason=这个任务的执行环境是 home.rapidaltech 的 /home/ra/clamav。SSH 会话还没有连上，请在远程连接面板重新连接后再继续。
+2026/12/18 18:27:12 [goal-continuation] user continue re-armed stopped goal user=desktop-user:F:\bird2 goal_id=92ba9113-087b-48ed-96e1-78a24b3c7e2c from=failed
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user:F:/bird2
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user:F:\bird2 goal_id=92ba9113-087b-48ed-96e1-78a24b3c7e2c
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user:F:\bird2
+2026/12/18 18:27:12 [config] LoadConfig:start
+2026/12/18 18:27:12 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestMaybeScheduleGoalContinuationPausesTheStoredSlashTwin2270828229\\001\\.maclaw\\config.json"
+2026/12/18 18:27:12 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user:F:\bird2
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=desktop-user:F:/bird2
+2026/12/18 18:27:12 [goal-continuation] paused: remote SSH is not connected user=desktop-user:F:/bird2 reason=这个任务的执行环境是 home.rapidaltech 的 /home/ra/bird。SSH 会话还没有连上，请在远程连接面板重新连接后再继续。
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=1
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=2
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=3
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=4
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=5
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=6
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=7
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=8
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=9
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=10
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=11
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] retrying after transient turn error user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b misses=12
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-transient goal_id=59a3c146-92d9-4246-a925-4d899776943b
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=goal-transient
+2026/12/18 18:27:12 [goal-continuation] failing goal after turn error user=goal-turn-error
+2026/12/18 18:27:12 [goal-continuation] plan missing; scheduling one corrective turn user=goal-no-plan goal_id=32a5d2cd-4cb1-43f1-b617-bdbcfe8120b0
+2026/12/18 18:27:12 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-no-plan goal_id=32a5d2cd-4cb1-43f1-b617-bdbcfe8120b0
+2026/12/18 18:27:12 [goal-continuation] cancelled pending continuation: user=goal-no-plan
+2026/12/18 18:27:12 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/18 18:27:12 [semantic-routing] goal continuation keeps lifecycle goal tool user="desktop-user" channel="goal-continuation" platform="goal-continuation"
+2026/12/18 18:27:12 [config] LoadConfig:start
+2026/12/18 18:27:12 [config] LoadConfig:path="C:\\Users\\ma139\\.maclaw\\config.json"
+2026/12/18 18:27:12 [config] LoadConfig:done total=5.7571ms config_path="C:\\Users\\ma139\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestMaybeScheduleGoalContinuationPausesTheStoredSlashTwin2270828229\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestMaybeScheduleGoalContinuationPausesTheStoredSlashTwin2270828229\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestMaybeScheduleGoalContinuationPausesTheStoredSlashTwin2270828229\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:14 [model-route] task=reasoning source=primary model=vendor/deepseek-v4-flash reason="coding or complex analysis cues"
+2026/12/18 18:27:14 [semantic-routing] goal continuation keeps lifecycle goal tool user="desktop-user" channel="goal-continuation" platform="goal-continuation"
+2026/12/18 18:27:14 [AgentLoop] start loop= kind=0 role=foreground provider="CodeGen" model="vendor/deepseek-v4-flash" maxIter=300 effectiveMax=300 minIterations=0 configCap=300 grace=2 user="desktop-user" task="[系统续接][plan] 先理解并分解目标，不要实现。\n\n目标：做一个游戏\n\n调用 goal(action=\"plan\")."
+2026/12/18 18:27:14 [exec-router] request_id="" user="desktop-user" layer=full task=general prompt=full confidence=1.00 reason="goal continuation" tool_budget=0 iteration_budget=0
+2026/12/18 18:27:14 [goal-continuation] failing goal after turn error user=goal-host-start
+2026/12/18 18:27:14 [goal-continuation] step report still open; next turn stays on this step user=goal-iteration-handoff goal_id=3e07ea25-2c2c-4674-8cfd-9bd8f59f11d1 reason=未提交当前步骤
+2026/12/18 18:27:14 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-iteration-handoff goal_id=3e07ea25-2c2c-4674-8cfd-9bd8f59f11d1
+2026/12/18 18:27:14 [goal-continuation] cancelled pending continuation: user=goal-iteration-handoff
+2026/12/18 18:27:14 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-plan-kept goal_id=d24a0e33-0bd5-4c18-b343-5b1a792a907c
+2026/12/18 18:27:14 [goal-continuation] cancelled pending continuation: user=goal-plan-kept
+2026/12/18 18:27:14 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-stale-correction goal_id=20ca64e5-acb7-4315-8722-e2daca58d929
+2026/12/18 18:27:14 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-stale-correction goal_id=20ca64e5-acb7-4315-8722-e2daca58d929
+2026/12/18 18:27:14 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-stale-reschedule goal_id=540ccdb3-16ba-48d2-a172-2f4933eac6cf
+2026/12/18 18:27:14 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-stale-reschedule goal_id=540ccdb3-16ba-48d2-a172-2f4933eac6cf
+2026/12/18 18:27:14 [goal-continuation] cancelled pending continuation: user=goal-stale-reschedule
+2026/12/18 18:27:14 [goal-continuation] plan missing; scheduling one corrective turn user=goal-clear-queued goal_id=bb8ff359-5b86-48b4-a2c5-7272370fd0a7
+2026/12/18 18:27:14 [goal-continuation] scheduled next turn in 1h0m0s: user=goal-clear-queued goal_id=bb8ff359-5b86-48b4-a2c5-7272370fd0a7
+2026/12/18 18:27:14 [goal-continuation] cancelled pending continuation: user=goal-clear-queued
+2026/12/18 18:27:14 [goal-continuation] firing continuation: user=user goal_id=cf15d140-5140-4352-bbb3-a26bd8998753 turn=0
+2026/12/18 18:27:14 [goal-continuation] hidden from chat: [系统续接][plan] 先理解并分解目标，不要实现。
+2026/12/18 18:27:14 [coding-env] re-armed sticky local coding session user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestEnsurePureCodingArmedForGoalContinuation296842612\001 project=D:\repo\app
+2026/12/18 18:27:14 [coding-env] prune worktrees project=D:/repo/app: Not a git repository.
+2026/12/18 18:27:14 [config] LoadConfig:start
+2026/12/18 18:27:14 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceDropsStaleDispatch3085301014\\001\\.maclaw\\config.json"
+2026/12/18 18:27:14 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:14 [initCoreInfra] step=registries-and-skill-scanner took=13ms at=13ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=registries-and-skill-scanner took=13ms at=13ms
+2026/12/18 18:27:14 [initCoreInfra] toolDefGenerator built in 523.3µs
+2026/12/18 18:27:14 [initCoreInfra] step=tool-definitions took=1ms at=14ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=tool-definitions took=1ms at=14ms
+2026/12/18 18:27:14 [initCoreInfra] step=new-tool-router took=0s at=14ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=new-tool-router took=0s at=14ms
+2026/12/18 18:27:14 [initCoreInfra] step=set-skill-provider took=1ms at=14ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=set-skill-provider took=1ms at=14ms
+2026/12/18 18:27:14 [initCoreInfra] step=new-usage-tracker took=22ms at=36ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=new-usage-tracker took=22ms at=36ms
+2026/12/18 18:27:14 [initCoreInfra] step=set-usage-tracker took=0s at=36ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=set-usage-tracker took=0s at=36ms
+2026/12/18 18:27:14 [initCoreInfra] step=fingerprint-providers took=0s at=36ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=fingerprint-providers took=0s at=36ms
+2026/12/18 18:27:14 [initCoreInfra] step=new-goal-store took=24ms at=60ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=new-goal-store took=24ms at=60ms
+2026/12/18 18:27:14 [initCoreInfra] step=goal-continuation took=0s at=60ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=goal-continuation took=0s at=60ms
+2026/12/18 18:27:14 [initCoreInfra] step=shared-context-and-selector took=0s at=60ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=shared-context-and-selector took=0s at=60ms
+2026/12/18 18:27:14 [initCoreInfra] step=config-manager took=0s at=60ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=config-manager took=0s at=60ms
+2026/12/18 18:27:14 [initCoreInfra] step=remaining took=0s at=60ms
+2026/12/18 18:27:14 [boot] err=none [perf] [initCoreInfra] step=remaining took=0s at=60ms
+2026/12/18 18:27:14 [initCoreInfra] done in 59.8263ms
+2026/12/18 18:27:14 [ensureRemoteInfra] first-time init done in 59.8263ms
+2026/12/18 18:27:14 [AI assistant] hubClient missing; preparing local/degraded Hub client
+2026/12/18 18:27:14 [mem] prepareHubClientSync:start heap=322MiB sys=355MiB stack=2MiB objects=3612089 goroutines=29 gc=26
+2026/12/18 18:27:14 [mem] initInteractionInfra:start heap=322MiB sys=355MiB stack=2MiB objects=3612092 goroutines=29 gc=26
+2026/12/18 18:27:14 [initInteractionInfra] critical path done in 0s
+2026/12/18 18:27:14 [mem] initInteractionInfra:critical-done heap=322MiB sys=355MiB stack=2MiB objects=3612102 goroutines=29 gc=26
+2026/12/18 18:27:14 [prepareHubClientSync] ensureInteractionInfra done in 533.1µs
+2026/12/18 18:27:14 [paths] ai_conversation_memory mode=memory test_home="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceDropsStaleDispatch3085301014\\001" missing_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceDropsStaleDispatch3085301014\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:14 [conversation_memory] detached session user="desktop-pet" path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceDropsStaleDispatch3085301014\\001\\.maclaw\\data\\pet_companion_conversation.json"
+2026/12/18 18:27:14 [paths] ai_confirmation_store path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceDropsStaleDispatch3085301014\\001\\.maclaw\\data\\ai_assistant_confirmation.json"
+2026/12/18 18:27:14 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:14 [newIMMessageHandler] database tool schema sha256:336788cd04deee8b49739c535f3de0ec5d7b5a34a22a789ae169ef26cdf4c7a7
+2026/12/18 18:27:14 [NewIMMessageHandler] constructed in 6.7391ms
+2026/12/18 18:27:14 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:14 [mem] ensureMemoryStore:start heap=327MiB sys=359MiB stack=2MiB objects=3641478 goroutines=36 gc=26
+2026/12/18 18:27:14 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/18 18:27:14 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=327MiB sys=359MiB stack=2MiB objects=3642306 goroutines=42 gc=26
+2026/12/18 18:27:14 [mem] ensureMemoryStore:ready heap=327MiB sys=359MiB stack=2MiB objects=3642310 goroutines=42 gc=26
+2026/12/18 18:27:14 [frozen_snapshot] prewarmed for user "desktop-user" (1136 bytes, took=0s)
+2026/12/18 18:27:14 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:14 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/18 18:27:14 [computer-use] OmniParser weights not found — observe will rely on a11y/OCR only
+2026/12/18 18:27:14 [computer-use] tools registered (text-primary, OmniParser=false OCR=available-on-demand)
+2026/12/18 18:27:14 [legacy-adapter] registered "computer_verify" without a reviewed provision; unmanaged turns will drop it
+2026/12/18 18:27:14 [legacy-adapter] registered "computer_wait_until" without a reviewed provision; unmanaged turns will drop it
+2026/12/18 18:27:14 [legacy-adapter] registered "computer_script" without a reviewed provision; unmanaged turns will drop it
+2026/12/18 18:27:14 [legacy-adapter] registered "computer_windows" without a reviewed provision; unmanaged turns will drop it
+2026/12/18 18:27:14 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/18 18:27:14 [boot] err=none [perf] ensureIMHandler build=7ms wire=19ms
+2026/12/18 18:27:14 [prepareHubClientSync] ensureIMHandler (pre-init) done in 25.5066ms
+2026/12/18 18:27:14 [mem] prepareHubClientSync:done heap=329MiB sys=363MiB stack=2MiB objects=3654834 goroutines=41 gc=26
+2026/12/18 18:27:14 [prepareHubClientSync] total=26.0397ms
+2026/12/18 18:27:14 [degraded-recovery] continuation start origin_request_id=req-stale request_id=degraded-recovery-1797589634805042500 owner="user-1" text_len=13
+2026/12/18 18:27:14 [degraded-recovery] continuation dropped by newer user message request_id=degraded-recovery-1797589634805042500 owner="user-1" origin_request_id=req-stale
+2026/12/18 18:27:14 [config] PatchConfig:done caller="hub_update_cache.go:127 guiapp.(*guiHubCenterPersister).SaveHubCenterURLs"
+2026/12/18 18:27:17 [config] LoadConfig:start
+2026/12/18 18:27:17 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceAllowsCurrentDispatch2363973492\\001\\.maclaw\\config.json"
+2026/12/18 18:27:17 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:17 [initCoreInfra] step=registries-and-skill-scanner took=10ms at=10ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=registries-and-skill-scanner took=10ms at=10ms
+2026/12/18 18:27:17 [initCoreInfra] toolDefGenerator built in 0s
+2026/12/18 18:27:17 [initCoreInfra] step=tool-definitions took=0s at=11ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=tool-definitions took=0s at=11ms
+2026/12/18 18:27:17 [initCoreInfra] step=new-tool-router took=0s at=11ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=new-tool-router took=0s at=11ms
+2026/12/18 18:27:17 [initCoreInfra] step=set-skill-provider took=1ms at=11ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=set-skill-provider took=1ms at=11ms
+2026/12/18 18:27:17 [initCoreInfra] step=new-usage-tracker took=19ms at=30ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=new-usage-tracker took=19ms at=30ms
+2026/12/18 18:27:17 [initCoreInfra] step=set-usage-tracker took=0s at=30ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=set-usage-tracker took=0s at=30ms
+2026/12/18 18:27:17 [initCoreInfra] step=fingerprint-providers took=0s at=30ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=fingerprint-providers took=0s at=30ms
+2026/12/18 18:27:17 [initCoreInfra] step=new-goal-store took=22ms at=52ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=new-goal-store took=22ms at=52ms
+2026/12/18 18:27:17 [initCoreInfra] step=goal-continuation took=0s at=52ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=goal-continuation took=0s at=52ms
+2026/12/18 18:27:17 [initCoreInfra] step=shared-context-and-selector took=0s at=52ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=shared-context-and-selector took=0s at=52ms
+2026/12/18 18:27:17 [initCoreInfra] step=config-manager took=0s at=52ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=config-manager took=0s at=52ms
+2026/12/18 18:27:17 [initCoreInfra] step=remaining took=0s at=52ms
+2026/12/18 18:27:17 [boot] err=none [perf] [initCoreInfra] step=remaining took=0s at=52ms
+2026/12/18 18:27:17 [initCoreInfra] done in 52.4418ms
+2026/12/18 18:27:17 [ensureRemoteInfra] first-time init done in 52.4418ms
+2026/12/18 18:27:17 [AI assistant] hubClient missing; preparing local/degraded Hub client
+2026/12/18 18:27:17 [mem] prepareHubClientSync:start heap=331MiB sys=363MiB stack=2MiB objects=3666097 goroutines=36 gc=26
+2026/12/18 18:27:17 [mem] initInteractionInfra:start heap=331MiB sys=363MiB stack=2MiB objects=3666100 goroutines=36 gc=26
+2026/12/18 18:27:17 [initInteractionInfra] critical path done in 0s
+2026/12/18 18:27:17 [mem] initInteractionInfra:critical-done heap=331MiB sys=363MiB stack=2MiB objects=3666110 goroutines=36 gc=26
+2026/12/18 18:27:17 [prepareHubClientSync] ensureInteractionInfra done in 0s
+2026/12/18 18:27:17 [paths] ai_conversation_memory mode=memory test_home="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceAllowsCurrentDispatch2363973492\\001" missing_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceAllowsCurrentDispatch2363973492\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:17 [conversation_memory] detached session user="desktop-pet" path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceAllowsCurrentDispatch2363973492\\001\\.maclaw\\data\\pet_companion_conversation.json"
+2026/12/18 18:27:17 [paths] ai_confirmation_store path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceAllowsCurrentDispatch2363973492\\001\\.maclaw\\data\\ai_assistant_confirmation.json"
+2026/12/18 18:27:17 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:17 [newIMMessageHandler] database tool schema sha256:336788cd04deee8b49739c535f3de0ec5d7b5a34a22a789ae169ef26cdf4c7a7
+2026/12/18 18:27:17 [NewIMMessageHandler] constructed in 3.5542ms
+2026/12/18 18:27:17 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:17 [mem] ensureMemoryStore:start heap=335MiB sys=367MiB stack=2MiB objects=3695276 goroutines=40 gc=26
+2026/12/18 18:27:17 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/18 18:27:17 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=335MiB sys=367MiB stack=2MiB objects=3696097 goroutines=46 gc=26
+2026/12/18 18:27:17 [mem] ensureMemoryStore:ready heap=335MiB sys=367MiB stack=2MiB objects=3696106 goroutines=46 gc=26
+2026/12/18 18:27:17 [frozen_snapshot] prewarmed for user "desktop-user" (1136 bytes, took=0s)
+2026/12/18 18:27:17 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:17 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/18 18:27:17 [computer-use] OmniParser weights not found — observe will rely on a11y/OCR only
+2026/12/18 18:27:17 [computer-use] reusing warmed OCR sidecar instance
+2026/12/18 18:27:17 [computer-use] tools registered (text-primary, OmniParser=false OCR=available-on-demand)
+2026/12/18 18:27:17 [legacy-adapter] registered "computer_verify" without a reviewed provision; unmanaged turns will drop it
+2026/12/18 18:27:17 [legacy-adapter] registered "computer_wait_until" without a reviewed provision; unmanaged turns will drop it
+2026/12/18 18:27:17 [legacy-adapter] registered "computer_script" without a reviewed provision; unmanaged turns will drop it
+2026/12/18 18:27:17 [legacy-adapter] registered "computer_windows" without a reviewed provision; unmanaged turns will drop it
+2026/12/18 18:27:17 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/18 18:27:17 [boot] err=none [perf] ensureIMHandler build=4ms wire=18ms
+2026/12/18 18:27:17 [prepareHubClientSync] ensureIMHandler (pre-init) done in 22.0676ms
+2026/12/18 18:27:17 [mem] prepareHubClientSync:done heap=338MiB sys=371MiB stack=2MiB objects=3708625 goroutines=45 gc=26
+2026/12/18 18:27:17 [prepareHubClientSync] total=22.0676ms
+2026/12/18 18:27:17 [degraded-recovery] continuation start origin_request_id=req-current request_id=degraded-recovery-1797589637894561300 owner="user-1" text_len=13
+2026/12/18 18:27:17 [config] LoadConfig:start
+2026/12/18 18:27:17 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceAllowsCurrentDispatch2363973492\\001\\.maclaw\\config.json"
+--- FAIL: TestDegradedContinuationGenerationFenceAllowsCurrentDispatch (0.09s)
+    testing.go:1464: TempDir RemoveAll cleanup: unlinkat C:\Users\ma139\AppData\Local\Temp\TestDegradedContinuationGenerationFenceAllowsCurrentDispatch2363973492\001\.maclaw: The directory is not empty.
+2026/12/18 18:27:17 [doc-extract] continuation overlay truncated=true tools=[office]
+2026/12/18 18:27:17 [doc-extract] continuation overlay truncated=true tools=[read_document]
+2026/12/18 18:27:17 [doc-extract] continuation overlay truncated=true tools=[office]
+2026/12/18 18:27:17 [doc-extract] builtin ocr overlay tools=[ocr_recognize]
+2026/12/18 18:27:17 [IM serialization] acquire user="desktop-user:C:/tasks/cont-goal-continuation" background=false active=false active_loop="" active_request_id=""
+2026/12/18 18:27:17 [IM serialization] acquire user="desktop-user:C:/tasks/cont-goal-continuation" background=false active=false active_loop="" active_request_id=""
+2026/12/18 18:27:17 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:17 [config] PatchConfig:done caller="hub_update_cache.go:127 guiapp.(*guiHubCenterPersister).SaveHubCenterURLs"
+2026/12/18 18:27:18 [IM serialization] release user="desktop-user:C:/tasks/cont-goal-continuation" held=601ms background=false
+2026/12/18 18:27:18 [IM serialization] waited user="desktop-user:C:/tasks/cont-goal-continuation" duration=800.6366ms background=false active_at_wait_start=false active_loop="" active_request_id=""
+2026/12/18 18:27:18 [IM serialization] release user="desktop-user:C:/tasks/cont-goal-continuation" held=801ms background=false
+2026/12/18 18:27:18 [loop-cancel] loop="long task" kind=0 platform="" user="" source=unspecified
+	at github.com/RapidAI/CodeClaw/guiapp.TestIMMessageSerializationContinuationNeverSteers.func1.2 (F:/workprj/MaClaw/guiapp/im_entry_serialization_test.go:303)
+	at testing.(*common).Cleanup.func1 (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:1317)
+	at testing.(*common).runCleanup (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:1667)
+	at testing.tRunner.func2 (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:2030)
+	at testing.tRunner (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:2042)
+2026/12/18 18:27:18 [IM serialization] acquire user="desktop-user:C:/tasks/cont-unattended-workflow" background=false active=false active_loop="" active_request_id=""
+2026/12/18 18:27:18 [IM serialization] acquire user="desktop-user:C:/tasks/cont-unattended-workflow" background=false active=false active_loop="" active_request_id=""
+2026/12/18 18:27:19 [IM serialization] release user="desktop-user:C:/tasks/cont-unattended-workflow" held=601ms background=false
+2026/12/18 18:27:19 [IM serialization] waited user="desktop-user:C:/tasks/cont-unattended-workflow" duration=800.066ms background=false active_at_wait_start=false active_loop="" active_request_id=""
+2026/12/18 18:27:19 [IM serialization] release user="desktop-user:C:/tasks/cont-unattended-workflow" held=800ms background=false
+2026/12/18 18:27:19 [loop-cancel] loop="long task" kind=0 platform="" user="" source=unspecified
+	at github.com/RapidAI/CodeClaw/guiapp.TestIMMessageSerializationContinuationNeverSteers.func1.2 (F:/workprj/MaClaw/guiapp/im_entry_serialization_test.go:303)
+	at testing.(*common).Cleanup.func1 (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:1317)
+	at testing.(*common).runCleanup (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:1667)
+	at testing.tRunner.func2 (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:2030)
+	at testing.tRunner (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:2042)
+2026/12/18 18:27:19 [IM serialization] acquire user="desktop-user:C:/tasks/cont-session-round-continuation" background=false active=false active_loop="" active_request_id=""
+2026/12/18 18:27:19 [IM serialization] acquire user="desktop-user:C:/tasks/cont-session-round-continuation" background=false active=false active_loop="" active_request_id=""
+2026/12/18 18:27:20 [IM serialization] release user="desktop-user:C:/tasks/cont-session-round-continuation" held=600ms background=false
+2026/12/18 18:27:20 [IM serialization] waited user="desktop-user:C:/tasks/cont-session-round-continuation" duration=800.2056ms background=false active_at_wait_start=false active_loop="" active_request_id=""
+2026/12/18 18:27:20 [IM serialization] release user="desktop-user:C:/tasks/cont-session-round-continuation" held=800ms background=false
+2026/12/18 18:27:20 [loop-cancel] loop="long task" kind=0 platform="" user="" source=unspecified
+	at github.com/RapidAI/CodeClaw/guiapp.TestIMMessageSerializationContinuationNeverSteers.func1.2 (F:/workprj/MaClaw/guiapp/im_entry_serialization_test.go:303)
+	at testing.(*common).Cleanup.func1 (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:1317)
+	at testing.(*common).runCleanup (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:1667)
+	at testing.tRunner.func2 (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:2030)
+	at testing.tRunner (C:/Users/ma139/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.26.0.windows-amd64/src/testing/testing.go:2042)
+2026/12/18 18:27:20 [semantic-routing] skip name-router prepareAgentLoopTools on managed turn request_id=""
+2026/12/18 18:27:20 [UnifiedIntentClassifier] available layers: [none (semantic classifiers unavailable)]
+2026/12/18 18:27:20 [IM serialization] acquire user="u-semantic-hint" background=false active=false active_loop="" active_request_id=""
+2026/12/18 18:27:20 [workflow-v2-debug] entry_context: v2=false user=u-semantic-hint skip=false
+2026/12/18 18:27:20 [TaskContext] user=u-semantic-hint action=continue reason="history exists, no LLM available, preserving current task context" source=fallback historyLen=2 archivedLen=0
+2026/12/18 18:27:20 [TaskContext] recovery user=u-semantic-hint action=continue reason="LLM classified as continuation" source=llm historyLen=2
+2026/12/18 18:27:20 [TaskContext] bound unfinished slot slot-semantic-hint as semantic continuation for user u-semantic-hint
+2026/12/18 18:27:20 [TaskContext] continue for user u-semantic-hint: LLM classified as continuation
+2026/12/18 18:27:20 [perf] stage=im_pre_execution request_id="" user="u-semantic-hint" elapsed=1ms preflight="765.5µs" serialization="0s" entry_context="0s"
+2026/12/18 18:27:20 [perf] stage=gui_epilogue user="u-semantic-hint" elapsed=0s memory=0s knowledge=0s prompt_len=59 msg_len=14
+2026/12/18 18:27:20 prompt_segment tools=sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 system=sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 memory_snapshot=sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 first_message=sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 prefix=sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+2026/12/18 18:27:20 [perf] stage=system_prompt request_id="" user="u-semantic-hint" elapsed=2ms base_prompt="2.0012ms" resume_trace="0s" prompt_len="3571" history_len="2" workflow="false" prompt_profile="full"
+2026/12/18 18:27:20 [perf] stage=im_pre_loop request_id="" user="u-semantic-hint" elapsed=4ms gates="0s" history_load="0s" loop_ctx="1.4143ms" system_prompt="2.0012ms" history_len="2" prompt_len="3571" exec_layer="full" exec_task="general"
+2026/12/18 18:27:20 [agent-loop] semantic managed turn bypasses legacy strangler owner="u-semantic-hint" request_id="req-1797589640322505100-32c2" loop="chat"
+2026/12/18 18:27:20 [agent-loop] shared start owner="u-semantic-hint" request_id="req-1797589640322505100-32c2" loop="chat" recovery_run="run-1797589640327452400-101e7cb8" kind=chat platform="desktop" text_len=14 attachments=0
+2026/12/18 18:27:20 [model-route] task=fast source=primary model=test-model reason="short simple turn; no aux/route — stayed on primary"
+2026/12/18 18:27:20 [explain-trace] plan=plan:a3c7759e5872f59a038e8a77 snapshot=a3c7759e5872f59a038e8a7781432a6b2eb9239d5b39bbb9707d4075994ea881 events=7
+2026/12/18 18:27:20 [explain-trace] stage=TP0 subject=information.current_time event=recognized reason=need_optional
+2026/12/18 18:27:20 [explain-trace] stage=TP7 subject=catalog event=frozen reason=snapshot_bound
+2026/12/18 18:27:20 [explain-trace] stage=TP1 subject=information.current_time event=selected reason=provider_selected
+2026/12/18 18:27:20 [explain-trace] stage=TP3 subject=information.current_time event=selected reason=highest_quality_provider
+2026/12/18 18:27:20 [explain-trace] stage=TP4 subject=information.current_time event=selected reason=selection_materialized
+2026/12/18 18:27:20 [explain-trace] stage=TP5 subject=information.current_time event=bound reason=fit_proof_bound
+2026/12/18 18:27:20 [explain-trace] stage=TP9 subject=information.current_time event=projected reason=canonical_schema_bound
+2026/12/18 18:27:20 [AgentLoop] start loop=chat kind=0 role=foreground provider="" model="test-model" maxIter=1 effectiveMax=30 minIterations=0 configCap=300 grace=2 user="u-semantic-hint" task="可以给一份更详细的材料大纲吗"
+2026/12/18 18:27:20 [exec-router] request_id="req-1797589640322505100-32c2" user="u-semantic-hint" layer=full task=general prompt=light confidence=1.00 reason="model discovery" tool_budget=0 iteration_budget=0
+2026/12/18 18:27:20 [LLM-stream] POST http://127.0.0.1:56043/v1/chat/completions model=test-model configured_model=test-model caller="shared_agent_loop" owner="u-semantic-hint" request_id="req-1797589640322505100-32c2" loop="chat" iteration=0
+2026/12/18 18:27:20 [LLM-stream] done http://127.0.0.1:56043/v1/chat/completions model=test-model configured_model=test-model status=200 elapsed=1ms caller="shared_agent_loop" owner="u-semantic-hint" request_id="req-1797589640322505100-32c2" loop="chat" iteration=0
+2026/12/18 18:27:20 [post-conversation-scheduler] enqueue user=u-semantic-hint request_id="req-1797589640322505100-32c2" history_len=4 deferred=0
+2026/12/18 18:27:20 [post-conversation-scheduler] start user=u-semantic-hint request_id="req-1797589640322505100-32c2" wait=0s history_len=4 deferred=0
+2026/12/18 18:27:20 [post-conversation] start user=u-semantic-hint request_id="req-1797589640322505100-32c2" history_len=4
+2026/12/18 18:27:20 [post-conversation] stage=transcript user=u-semantic-hint request_id="req-1797589640322505100-32c2" duration=0s cancelled=false
+2026/12/18 18:27:20 [post-conversation] stage=online_extraction user=u-semantic-hint request_id="req-1797589640322505100-32c2" duration=0s cancelled=false
+2026/12/18 18:27:20 [post-conversation] stage=sediment user=u-semantic-hint request_id="req-1797589640322505100-32c2" duration=0s cancelled=false
+2026/12/18 18:27:20 [post-conversation] done user=u-semantic-hint request_id="req-1797589640322505100-32c2" duration=0s cancelled=false history_len=4
+2026/12/18 18:27:20 [perf] stage=post_conversation request_id="req-1797589640322505100-32c2" user="u-semantic-hint" elapsed=0s cancelled="false" history_len="4" deferred="0"
+2026/12/18 18:27:20 [post-conversation-scheduler] finish user=u-semantic-hint request_id="req-1797589640322505100-32c2" cancelled=false total=0s
+2026/12/18 18:27:20 [agent-loop] shared end owner="u-semantic-hint" request_id="req-1797589640322505100-32c2" loop="chat" kind=chat status=success elapsed=20ms tools=0 iters=1 tokens_in=0 tokens_out=0 route=fast/primary model=test-model path=shared
+2026/12/18 18:27:20 [tts-auto] skip reason=not_im platform=desktop voice_reply=false
+2026/12/18 18:27:20 [UnfinishedSlot] completed resumed slot after successful turn user=u-semantic-hint slot=slot-semantic-hint
+2026/12/18 18:27:20 [IM serialization] release user="u-semantic-hint" held=24ms background=false
+2026/12/18 18:27:20 [perf] stage=im_message_total request_id="" user="u-semantic-hint" elapsed=25ms status="success" text_len="14" platform="desktop"
+2026/12/18 18:27:20 [post-loop] done user=u-semantic-hint duration=0s workflow=false
+2026/12/18 18:27:20 [UnifiedIntentClassifier] available layers: [none (semantic classifiers unavailable)]
+2026/12/18 18:27:20 [UnifiedIntentClassifier] available layers: [none (semantic classifiers unavailable)]
+2026/12/18 18:27:20 [PendingUserReply] stored pending text reply context for user=u-goal-pending-real-user historyLen=5 question_len=10
+2026/12/18 18:27:20 [UnifiedIntentClassifier] available layers: [none (semantic classifiers unavailable)]
+2026/12/18 18:27:20 [TaskContext] bound unfinished slot slot-expert as semantic continuation for user desktop-user:expert:builtin-pptx-maker
+2026/12/18 18:27:20 [TaskContext] skipped unfinished slot slot-other-dir for semantic continuation: project mismatch
+2026/12/18 18:27:20 [interrupt] user=im:user-continue msg_len=2 analysis_len=2 action=merge conf=0.70 relevance=1.00 scorer=cosine domain=false reason=high relevance → likely supplement
+2026/12/18 18:27:20 [interrupt] merge accepted user=im:user-continue mode=supplement
+2026/12/18 18:27:20 [config] LoadConfig:start
+2026/12/18 18:27:20 [config] LoadConfig:path="C:\\Users\\ma139\\.maclaw\\config.json"
+2026/12/18 18:27:20 [config] LoadConfig:done total=4.6836ms config_path="C:\\Users\\ma139\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceAllowsCurrentDispatch2363973492\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceAllowsCurrentDispatch2363973492\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestDegradedContinuationGenerationFenceAllowsCurrentDispatch2363973492\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:20 [initCoreInfra] step=load-config took=5ms at=5ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=load-config took=5ms at=5ms
+2026/12/18 18:27:20 [initCoreInfra] step=deploy-builtin-skills took=2ms at=7ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=deploy-builtin-skills took=2ms at=7ms
+2026/12/18 18:27:20 [initCoreInfra] step=reload-styles took=0s at=7ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=reload-styles took=0s at=7ms
+2026/12/18 18:27:20 [initCoreInfra] step=registries-and-skill-scanner took=0s at=7ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=registries-and-skill-scanner took=0s at=7ms
+2026/12/18 18:27:20 [initCoreInfra] toolDefGenerator built in 523.4µs
+2026/12/18 18:27:20 [initCoreInfra] step=tool-definitions took=1ms at=7ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=tool-definitions took=1ms at=7ms
+2026/12/18 18:27:20 [initCoreInfra] step=new-tool-router took=0s at=7ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=new-tool-router took=0s at=7ms
+2026/12/18 18:27:20 [skill-cache] scan_not_ready using_config_skills_only external_dirs=0
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: found 6 bash blocks in SKILL.md, 5 scripts in scripts/
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from script ref: env_init.sh
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from direct block: data=$(cat "$workdir/data.json")
+lasutil submit las_asr_pro ...
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from script ref: poll_background.sh
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from direct block: lasutil poll las_asr_pro {task_id} > "./output/{task_id}/res...
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from script ref: generate_result.md.sh
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from direct block: # 上传文本文件供用户下载
+lasutil file-upload "./o...
+2026/12/18 18:27:20 [skill-parser] image-knowledge-converter: no bash blocks produced steps, falling back to bundled script scan (7 files)
+2026/12/18 18:27:20 [initCoreInfra] step=set-skill-provider took=5ms at=12ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=set-skill-provider took=5ms at=12ms
+2026/12/18 18:27:20 [initCoreInfra] step=new-usage-tracker took=13ms at=25ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=new-usage-tracker took=13ms at=25ms
+2026/12/18 18:27:20 [initCoreInfra] step=set-usage-tracker took=0s at=26ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=set-usage-tracker took=0s at=26ms
+2026/12/18 18:27:20 [initCoreInfra] step=fingerprint-providers took=0s at=26ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=fingerprint-providers took=0s at=26ms
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: found 15 bash blocks in SKILL.md, 2 scripts in scripts/
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] signal: found 13 bash blocks in SKILL.md, 0 scripts in scripts/
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: message action=send channel=signal target="+15551234567" mes...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: message action=react channel=signal target="+15551234567" me...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: message action=react channel=signal target="+15551234567" me...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: openclaw status
+openclaw gateway status
+openclaw logs --foll...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: VERSION=$(curl -Ls -o /dev/null -w %{url_effective} https://...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: VERSION=$(curl -Ls -o /dev/null -w %{url_effective} https://...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: brew install signal-cli
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: # Download the same version you have installed
+VERSION=$(sig...
+2026/12/18 18:27:20 [initCoreInfra] step=new-goal-store took=13ms at=39ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=new-goal-store took=13ms at=39ms
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: # If installed system-wide
+man signal-cli > /tmp/signal-cli....
+2026/12/18 18:27:20 [initCoreInfra] step=goal-continuation took=0s at=39ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=goal-continuation took=0s at=39ms
+2026/12/18 18:27:20 [initCoreInfra] step=shared-context-and-selector took=0s at=39ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=shared-context-and-selector took=0s at=39ms
+2026/12/18 18:27:20 [initCoreInfra] step=config-manager took=0s at=39ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=config-manager took=0s at=39ms
+2026/12/18 18:27:20 [initCoreInfra] step=remaining took=1ms at=39ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=remaining took=1ms at=39ms
+2026/12/18 18:27:20 [initCoreInfra] done in 39.1786ms
+2026/12/18 18:27:20 [ensureRemoteInfra] first-time init done in 39.1786ms
+2026/12/18 18:27:20 [mem] initInteractionInfra:start heap=247MiB sys=384MiB stack=2MiB objects=2899647 goroutines=47 gc=27
+2026/12/18 18:27:20 [initInteractionInfra] critical path done in 0s
+2026/12/18 18:27:20 [mem] initInteractionInfra:critical-done heap=247MiB sys=384MiB stack=2MiB objects=2899658 goroutines=47 gc=27
+2026/12/18 18:27:20 [config] LoadConfig:start
+2026/12/18 18:27:20 [config] LoadConfig:path="C:\\Users\\ma139\\.maclaw\\config.json"
+2026/12/18 18:27:20 [skill-parser] smart-message-plus: found 3 bash blocks in SKILL.md, 1 scripts in scripts/
+2026/12/18 18:27:20 [config] LoadConfig:done total=5.4699ms config_path="C:\\Users\\ma139\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\.maclaw" effective_data_dir="C:\\Users\\ma139\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:20 [skill-parser] smart-message-plus: step from direct block: # 维护别名（single: 一人多平台；members: 多人�...
+2026/12/18 18:27:20 [initCoreInfra] step=load-config took=6ms at=6ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=load-config took=6ms at=6ms
+2026/12/18 18:27:20 [initCoreInfra] step=deploy-builtin-skills took=1ms at=6ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=deploy-builtin-skills took=1ms at=6ms
+2026/12/18 18:27:20 [initCoreInfra] step=reload-styles took=1ms at=7ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=reload-styles took=1ms at=7ms
+2026/12/18 18:27:20 [initCoreInfra] step=registries-and-skill-scanner took=0s at=7ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=registries-and-skill-scanner took=0s at=7ms
+2026/12/18 18:27:20 [initCoreInfra] toolDefGenerator built in 530.7µs
+2026/12/18 18:27:20 [initCoreInfra] step=tool-definitions took=1ms at=8ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=tool-definitions took=1ms at=8ms
+2026/12/18 18:27:20 [initCoreInfra] step=new-tool-router took=0s at=8ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=new-tool-router took=0s at=8ms
+2026/12/18 18:27:20 [skill-cache] scan_not_ready using_config_skills_only external_dirs=0
+2026/12/18 18:27:20 [skill-scanner] skip C:\Users\ma139\.maclaw\data\skills\crafted: load failed: cannot read skill markdown: skill markdown documentation not found
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: found 6 bash blocks in SKILL.md, 5 scripts in scripts/
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from script ref: env_init.sh
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from direct block: data=$(cat "$workdir/data.json")
+lasutil submit las_asr_pro ...
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from script ref: poll_background.sh
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from direct block: lasutil poll las_asr_pro {task_id} > "./output/{task_id}/res...
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from script ref: generate_result.md.sh
+2026/12/18 18:27:20 [skill-parser] byted-las-asr-pro: step from direct block: # 上传文本文件供用户下载
+lasutil file-upload "./o...
+2026/12/18 18:27:20 [skill-parser] paper_pdf_translator: no bash blocks produced steps, falling back to bundled script scan (1 files)
+2026/12/18 18:27:20 [skill-parser] image-knowledge-converter: no bash blocks produced steps, falling back to bundled script scan (7 files)
+2026/12/18 18:27:20 [initCoreInfra] step=set-skill-provider took=5ms at=12ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=set-skill-provider took=5ms at=12ms
+2026/12/18 18:27:20 [skill-parser] weather: found 6 bash blocks in SKILL.md, 0 scripts in scripts/
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: # One-line summary
+curl "wttr.in/London?format=3"
+
+# Detaile...
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: # 3-day forecast
+curl "wttr.in/London"
+
+# Week forecast
+curl...
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: # One-liner
+curl "wttr.in/London?format=%l:+%c+%t+%w"
+
+# JSO...
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: curl -s "wttr.in/London?format=%l:+%c+%t+(feels+like+%f),+%w...
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: curl -s "wttr.in/London?format=%l:+%c+%p"
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: curl "wttr.in/London?format=v2"
+2026/12/18 18:27:20 [skill-parser] find-skills: found 20 bash blocks in SKILL.md, 0 scripts in scripts/
+2026/12/18 18:27:20 [skill-parser] find-skills: step from direct block: ls /Applications/WorkBuddy.app/Contents/Resources/app.asar.u...
+2026/12/18 18:27:20 [skill-parser] find-skills: step from direct block: # 用户级技能
+ls ~/.workbuddy/skills/
+
+# 项目级技能...
+2026/12/18 18:27:20 [skill-parser] find-skills: step from direct block: ls ~/.workbuddy/skills-marketplace/skills 2>/dev/null
+2026/12/18 18:27:20 [skill-parser] find-skills: step from direct block: # Vercel Skills CLI
+npx skills find [query]
+
+# ClawHub
+npx c...
+2026/12/18 18:27:20 [skill-parser] find-skills: step from direct block: echo $__CFBundleIdentifier
+2026/12/18 18:27:20 [initCoreInfra] step=new-usage-tracker took=15ms at=27ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=new-usage-tracker took=15ms at=27ms
+2026/12/18 18:27:20 [initCoreInfra] step=set-usage-tracker took=0s at=27ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=set-usage-tracker took=0s at=27ms
+2026/12/18 18:27:20 [initCoreInfra] step=fingerprint-providers took=0s at=27ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=fingerprint-providers took=0s at=27ms
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: found 15 bash blocks in SKILL.md, 2 scripts in scripts/
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [skill-parser] PDF to Markdown: step from script ref: script.sh
+2026/12/18 18:27:20 [initCoreInfra] step=new-goal-store took=17ms at=44ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=new-goal-store took=17ms at=44ms
+2026/12/18 18:27:20 [initCoreInfra] step=goal-continuation took=0s at=44ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=goal-continuation took=0s at=44ms
+2026/12/18 18:27:20 [initCoreInfra] step=shared-context-and-selector took=0s at=44ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=shared-context-and-selector took=0s at=44ms
+2026/12/18 18:27:20 [initCoreInfra] step=config-manager took=0s at=44ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=config-manager took=0s at=44ms
+2026/12/18 18:27:20 [initCoreInfra] step=remaining took=0s at=44ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=remaining took=0s at=44ms
+2026/12/18 18:27:20 [initCoreInfra] done in 43.7483ms
+2026/12/18 18:27:20 [ensureRemoteInfra] first-time init done in 43.7483ms
+2026/12/18 18:27:20 [mem] initInteractionInfra:start heap=262MiB sys=384MiB stack=2MiB objects=3005384 goroutines=49 gc=27
+2026/12/18 18:27:20 [initInteractionInfra] critical path done in 521.8µs
+2026/12/18 18:27:20 [mem] initInteractionInfra:critical-done heap=262MiB sys=384MiB stack=2MiB objects=3005395 goroutines=49 gc=27
+2026/12/18 18:27:20 [skill-parser] signal: found 13 bash blocks in SKILL.md, 0 scripts in scripts/
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: message action=send channel=signal target="+15551234567" mes...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: message action=react channel=signal target="+15551234567" me...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: message action=react channel=signal target="+15551234567" me...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: openclaw status
+openclaw gateway status
+openclaw logs --foll...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: VERSION=$(curl -Ls -o /dev/null -w %{url_effective} https://...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: VERSION=$(curl -Ls -o /dev/null -w %{url_effective} https://...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: brew install signal-cli
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: # Download the same version you have installed
+VERSION=$(sig...
+2026/12/18 18:27:20 [skill-parser] signal: step from direct block: # If installed system-wide
+man signal-cli > /tmp/signal-cli....
+2026/12/18 18:27:20 [skill-parser] smart-message-plus: found 3 bash blocks in SKILL.md, 1 scripts in scripts/
+2026/12/18 18:27:20 [workflow-v2-event] workflow:suggest_maximize (no ctx): map[event_scope_id: project_path:C:\Users\ma139\AppData\Local\Temp\TestUnattendedContinuationConfirmsWaitingPhase3310935793\001 workflow_type:testing]
+2026/12/18 18:27:20 [workflow-v2] stashedPhasePrompt.Store: key="unattended-waiting" len=1167
+2026/12/18 18:27:20 [workflow-v2] running phase: user=unattended-waiting type=testing phase=test_cases project=C:\Users\ma139\AppData\Local\Temp\TestUnattendedContinuationConfirmsWaitingPhase3310935793\001
+2026/12/18 18:27:20 [workflow-v2] unattended confirm stopped: continuation cap user=cap-TestUnattendedWorkflowContinuationCapStops
+2026/12/18 18:27:20 [skill-parser] smart-message-plus: step from direct block: # 维护别名（single: 一人多平台；members: 多人�...
+2026/12/18 18:27:20 [UnifiedIntentClassifier] available layers: [none (semantic classifiers unavailable)]
+2026/12/18 18:27:20 [skill-scanner] skip C:\Users\ma139\.maclaw\data\skills\crafted: load failed: cannot read skill markdown: skill markdown documentation not found
+2026/12/18 18:27:20 [skill-parser] paper_pdf_translator: no bash blocks produced steps, falling back to bundled script scan (1 files)
+2026/12/18 18:27:20 [config] LoadConfig:start
+2026/12/18 18:27:20 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestUnfinishedSlotNewRequestIsNotAContinuation2931978612\\001\\.maclaw\\config.json"
+2026/12/18 18:27:20 [skill-parser] weather: found 6 bash blocks in SKILL.md, 0 scripts in scripts/
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: # One-line summary
+curl "wttr.in/London?format=3"
+
+# Detaile...
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: # 3-day forecast
+curl "wttr.in/London"
+
+# Week forecast
+curl...
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: # One-liner
+curl "wttr.in/London?format=%l:+%c+%t+%w"
+
+# JSO...
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: curl -s "wttr.in/London?format=%l:+%c+%t+(feels+like+%f),+%w...
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: curl -s "wttr.in/London?format=%l:+%c+%p"
+2026/12/18 18:27:20 [skill-parser] weather: step from direct block: curl "wttr.in/London?format=v2"
+2026/12/18 18:27:20 [skill-parser] find-skills: found 20 bash blocks in SKILL.md, 0 scripts in scripts/
+2026/12/18 18:27:20 [skill-parser] find-skills: step from direct block: ls /Applications/WorkBuddy.app/Contents/Resources/app.asar.u...
+2026/12/18 18:27:20 [skill-parser] find-skills: step from direct block: # 用户级技能
+ls ~/.workbuddy/skills/
+
+# 项目级技能...
+2026/12/18 18:27:20 [skill-parser] find-skills: step from direct block: ls ~/.workbuddy/skills-marketplace/skills 2>/dev/null
+2026/12/18 18:27:20 [skill-parser] find-skills: step from direct block: # Vercel Skills CLI
+npx skills find [query]
+
+# ClawHub
+npx c...
+2026/12/18 18:27:20 [skill-parser] find-skills: step from direct block: echo $__CFBundleIdentifier
+2026/12/18 18:27:20 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:20 [config] PatchConfig:done caller="app_mailbox.go:300 guiapp.(*App).MailboxSignatureSave"
+2026/12/18 18:27:20 [config] PatchConfig:done caller="app_mailbox.go:99 guiapp.(*App).MailboxAccountSave"
+2026/12/18 18:27:20 [mem] ensureMemoryStore:start heap=286MiB sys=384MiB stack=2MiB objects=3186504 goroutines=50 gc=27
+2026/12/18 18:27:20 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/18 18:27:20 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=286MiB sys=384MiB stack=2MiB objects=3187311 goroutines=55 gc=27
+2026/12/18 18:27:20 [mem] ensureMemoryStore:ready heap=286MiB sys=384MiB stack=2MiB objects=3187314 goroutines=55 gc=27
+2026/12/18 18:27:20 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:20 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/18 18:27:20 [SetTabWorkingDir] tab=expert-builtin-latex-paper owner="desktop-user:expert:builtin-latex-paper" dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestCreateLatexDocumentUnpacksWrapperAndKeepsNestedDir2710047867\\002\\latex-task"
+2026/12/18 18:27:20 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/18 18:27:20 [legacy-adapter] host tools missing reviewed provisions: ["chat_task_request_input" "dispatch_background_task" "list_providers" "steer_background_task" "stop_all_work"] (dropped on unmanaged turns until catalogued)
+2026/12/18 18:27:20 [legacy-adapter] host tools missing reviewed provisions: ["acp_agent" "mailbox_organize"] (dropped on unmanaged turns until catalogued)
+2026/12/18 18:27:20 [legacy-adapter] host tools missing reviewed provisions: ["acp_agent" "mailbox_organize"] (dropped on unmanaged turns until catalogued)
+2026/12/18 18:27:20 [coding-env] stored coding agent state user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestContinuationUsesCodingResumeTranscript4155239048\002\coding-task history=2 snapshots=0
+2026/12/18 18:27:20 [AI assistant] restored project session from tab transcript user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestContinuationUsesCodingResumeTranscript4155239048\002\coding-task project="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestContinuationUsesCodingResumeTranscript4155239048\\002\\coding-task" turns=2
+2026/12/18 18:27:20 [coding-env] stored coding agent state user=desktop-user:acp:editor-session history=2 snapshots=0
+2026/12/18 18:27:20 [skill-app] RunNLSkillAsync skill="demo" arg_keys=[args] arg_count=1
+2026/12/18 18:27:20 [config] LoadConfig:start
+2026/12/18 18:27:20 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\maclaw-workflow-test-1410874490\\.maclaw\\config.json"
+2026/12/18 18:27:20 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:20 [initCoreInfra] step=registries-and-skill-scanner took=12ms at=12ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=registries-and-skill-scanner took=12ms at=12ms
+2026/12/18 18:27:20 [initCoreInfra] toolDefGenerator built in 524.2µs
+2026/12/18 18:27:20 [initCoreInfra] step=tool-definitions took=1ms at=13ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=tool-definitions took=1ms at=13ms
+2026/12/18 18:27:20 [initCoreInfra] step=new-tool-router took=0s at=13ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=new-tool-router took=0s at=13ms
+2026/12/18 18:27:20 [initCoreInfra] step=set-skill-provider took=0s at=13ms
+2026/12/18 18:27:20 [boot] err=none [perf] [initCoreInfra] step=set-skill-provider took=0s at=13ms
+2026/12/18 18:27:21 [initCoreInfra] step=new-usage-tracker took=22ms at=34ms
+2026/12/18 18:27:21 [boot] err=none [perf] [initCoreInfra] step=new-usage-tracker took=22ms at=34ms
+2026/12/18 18:27:21 [initCoreInfra] step=set-usage-tracker took=1ms at=35ms
+2026/12/18 18:27:21 [boot] err=none [perf] [initCoreInfra] step=set-usage-tracker took=1ms at=35ms
+2026/12/18 18:27:21 [initCoreInfra] step=fingerprint-providers took=0s at=35ms
+2026/12/18 18:27:21 [boot] err=none [perf] [initCoreInfra] step=fingerprint-providers took=0s at=35ms
+2026/12/18 18:27:21 [initCoreInfra] step=new-goal-store took=26ms at=61ms
+2026/12/18 18:27:21 [boot] err=none [perf] [initCoreInfra] step=new-goal-store took=26ms at=61ms
+2026/12/18 18:27:21 [initCoreInfra] step=goal-continuation took=0s at=61ms
+2026/12/18 18:27:21 [boot] err=none [perf] [initCoreInfra] step=goal-continuation took=0s at=61ms
+2026/12/18 18:27:21 [initCoreInfra] step=shared-context-and-selector took=0s at=61ms
+2026/12/18 18:27:21 [boot] err=none [perf] [initCoreInfra] step=shared-context-and-selector took=0s at=61ms
+2026/12/18 18:27:21 [initCoreInfra] step=config-manager took=1ms at=61ms
+2026/12/18 18:27:21 [boot] err=none [perf] [initCoreInfra] step=config-manager took=1ms at=61ms
+2026/12/18 18:27:21 [initCoreInfra] step=remaining took=0s at=61ms
+2026/12/18 18:27:21 [boot] err=none [perf] [initCoreInfra] step=remaining took=0s at=61ms
+2026/12/18 18:27:21 [initCoreInfra] done in 61.203ms
+2026/12/18 18:27:21 [ensureRemoteInfra] first-time init done in 61.203ms
+2026/12/18 18:27:21 [mem] initInteractionInfra:start heap=329MiB sys=384MiB stack=2MiB objects=3532245 goroutines=60 gc=27
+2026/12/18 18:27:21 [initInteractionInfra] critical path done in 0s
+2026/12/18 18:27:21 [mem] initInteractionInfra:critical-done heap=329MiB sys=384MiB stack=2MiB objects=3532255 goroutines=60 gc=27
+2026/12/18 18:27:21 [skill-runner] start_run requested owner="desktop-user:C:\\Users\\ma139\\AppData\\Local\\Temp\\TestRunNLSkillAsyncUsesNestedProjectWorkflowPolicy3621536506\\001" skill="demo" args=2
+2026/12/18 18:27:21 [skill-runner] start_run policy_denied owner="desktop-user:C:\\Users\\ma139\\AppData\\Local\\Temp\\TestRunNLSkillAsyncUsesNestedProjectWorkflowPolicy3621536506\\001" skill="demo" elapsed=0s err=[system rejected] manage_skill is not allowed by the current workflow tool policy for project-scoped skill runs
+2026/12/18 18:27:21 [skill-runner] skill_failure stage=start_run run= owner="desktop-user:C:\\Users\\ma139\\AppData\\Local\\Temp\\TestRunNLSkillAsyncUsesNestedProjectWorkflowPolicy3621536506\\001" skill="demo" reason="[system rejected] manage_skill is not allowed by the current workflow tool policy for project-scoped skill runs"
+2026/12/18 18:27:21 [skill-app] RunNLSkillAsync FAILED skill="demo" err=[system rejected] manage_skill is not allowed by the current workflow tool policy for project-scoped skill runs
+2026/12/18 18:27:21 [skill-app-diag] === RUN FAILURE DIAGNOSTIC ===
+2026/12/18 18:27:21 [skill-app-diag] skill="demo"
+2026/12/18 18:27:21 [skill-app-diag] arg args = (map[string]interface {}) map[project_path:C:\Users\ma139\AppData\Local\Temp\TestRunNLSkillAsyncUsesNestedProjectWorkflowPolicy3621536506\001]
+2026/12/18 18:27:21 [skill-app-diag] arg _maclaw_app = true
+2026/12/18 18:27:21 [skill-app-diag] === END DIAGNOSTIC ===
+2026/12/18 18:27:21 [semantic-routing] parent continuation keeps the current tool surface user="desktop-user:restored-task"
+--- FAIL: TestProjectTaskSearchContinuationRestoresCarriedShell (0.00s)
+    semantic_archetype_bundle_test.go:159: handled=false err=<nil>
+2026/12/18 18:27:21 [semantic-routing] parent continuation keeps the current tool surface user="desktop-user:C:\\resume-task"
+--- FAIL: TestLookupContinuationCarryDoesNotRequireAudio (0.00s)
+    semantic_archetype_bundle_test.go:215: web_fetch lookup must survive a carried asr catalog neighbor: handled=false err=<nil>
+2026/12/18 18:27:21 [config] LoadConfig:start
+2026/12/18 18:27:21 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestApprovedMCPWriteRepublishesOnTheContinuationLoop2672209888\\002\\.maclaw\\config.json"
+2026/12/18 18:27:21 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:21 [config] SaveConfig:start
+2026/12/18 18:27:21 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestApprovedMCPWriteRepublishesOnTheContinuationLoop2672209888\\002\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/18 18:27:21 [config] SaveConfig:sync_api_keys=0s
+2026/12/18 18:27:21 [config] SaveConfig:save_to_path=6.1927ms
+2026/12/18 18:27:21 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/18 18:27:21 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/18 18:27:21 [config] SaveConfig:done total=7.0578ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestApprovedMCPWriteRepublishesOnTheContinuationLoop2672209888\\002\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestApprovedMCPWriteRepublishesOnTheContinuationLoop2672209888\\002\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestApprovedMCPWriteRepublishesOnTheContinuationLoop2672209888\\002\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestApprovedMCPWriteRepublishesOnTheContinuationLoop2672209888\\002\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:21 [floating-assistant] loadOrDefaultPosition: default (3600, 100) screen=3840x2088
+2026/12/18 18:27:21 [semantic-routing] discovered MCP continuation stays on the legacy surface user="desktop-user"
+2026/12/18 18:27:21 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/18 18:27:21 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/18 18:27:21 [UnifiedIntentClassifier] result: text_len=16 primary=search conf=0.98 layer=3 reason=tree-after-embedding: search (0.980)
+2026/12/18 18:27:21 [semantic-routing] adopted late tree verdict request_id="req-late-lookup" user="desktop-user:restored-task" from=unknown to=search conf=0.98 reason="tree-after-embedding: search (0.980)"
+2026/12/18 18:27:21 [config] SaveConfig:start
+2026/12/18 18:27:21 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillAdmissionDoesNotInstallForALookupOrContinuation2623235929\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/18 18:27:21 [config] SaveConfig:sync_api_keys=0s
+2026/12/18 18:27:21 [config] SaveConfig:save_to_path=11.4781ms
+2026/12/18 18:27:21 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/18 18:27:21 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/18 18:27:21 [config] SaveConfig:done total=11.4781ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillAdmissionDoesNotInstallForALookupOrContinuation2623235929\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillAdmissionDoesNotInstallForALookupOrContinuation2623235929\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillAdmissionDoesNotInstallForALookupOrContinuation2623235929\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillAdmissionDoesNotInstallForALookupOrContinuation2623235929\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:21 [skill-admission] mode=remote task="使用 book-pdf skill 查询 api2服务器信息"
+2026/12/18 18:27:21 [skill-admission] mode=remote task="使用这个技能查询服务器"
+2026/12/18 18:27:21 [skill-admission] mode=remote task="找一个能改 tex 的技能"
+2026/12/18 18:27:21 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/18 18:27:21 [AgentLoop] MAX ROUNDS EXHAUSTED loop=chat iteration=0 effectiveMax=0 configMax=0 loopOverride=0 grace=0 kind=0 user="desktop-user" task="把这批论文做成综述" elapsed=0s
+2026/12/18 18:27:21 [MaxRounds] created unfinished slot maxround-1797589641445 for user desktop-user, task="把这批论文做成综述"
+2026/12/18 18:27:21 [config] LoadConfig:start
+2026/12/18 18:27:21 [config] LoadConfig:path="C:\\Users\\ma139\\.maclaw\\config.json"
+2026/12/18 18:27:21 [config] LoadConfig:done total=6.2901ms config_path="C:\\Users\\ma139\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillAdmissionDoesNotInstallForALookupOrContinuation2623235929\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillAdmissionDoesNotInstallForALookupOrContinuation2623235929\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillAdmissionDoesNotInstallForALookupOrContinuation2623235929\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:21 [post-conversation-scheduler] enqueue user=desktop-user request_id="" history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation-scheduler] start user=desktop-user request_id="" wait=0s history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation] start user=desktop-user request_id="" history_len=1
+2026/12/18 18:27:21 [post-conversation] stage=transcript user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] stage=online_extraction user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] stage=sediment user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] done user=desktop-user request_id="" duration=0s cancelled=false history_len=1
+2026/12/18 18:27:21 [perf] stage=post_conversation request_id="" user="desktop-user" elapsed=0s cancelled="false" history_len="1" deferred="0"
+2026/12/18 18:27:21 [post-conversation-scheduler] finish user=desktop-user request_id="" cancelled=false total=0s
+2026/12/18 18:27:21 [AgentLoop] MAX ROUNDS EXHAUSTED loop=chat-light iteration=0 effectiveMax=0 configMax=0 loopOverride=0 grace=0 kind=0 user="desktop-user" task="查询天气" elapsed=0s
+2026/12/18 18:27:21 [MaxRounds] created unfinished slot maxround-1797589641453 for user desktop-user, task="查询天气"
+2026/12/18 18:27:21 [config] LoadConfig:start
+2026/12/18 18:27:21 [config] LoadConfig:path="C:\\Users\\ma139\\.maclaw\\config.json"
+2026/12/18 18:27:21 [config] LoadConfig:done total=11.5159ms config_path="C:\\Users\\ma139\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\.maclaw" effective_data_dir="C:\\Users\\ma139\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:21 [post-conversation-scheduler] enqueue user=desktop-user request_id="" history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation-scheduler] start user=desktop-user request_id="" wait=0s history_len=1 deferred=0
+2026/12/18 18:27:21 [AgentLoop] MAX ROUNDS EXHAUSTED loop=chat-goal iteration=0 effectiveMax=0 configMax=0 loopOverride=0 grace=0 kind=0 user="desktop-user" task="[系统续接][execute] 按步骤执行目标" elapsed=0s
+2026/12/18 18:27:21 [MaxRounds] created unfinished slot maxround-1797589641465 for user desktop-user, task="[系统续接][execute] 按步骤执行目标"
+2026/12/18 18:27:21 [post-conversation] start user=desktop-user request_id="" history_len=1
+2026/12/18 18:27:21 [post-conversation] stage=transcript user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] stage=online_extraction user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] stage=sediment user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] done user=desktop-user request_id="" duration=0s cancelled=false history_len=1
+2026/12/18 18:27:21 [perf] stage=post_conversation request_id="" user="desktop-user" elapsed=0s cancelled="false" history_len="1" deferred="0"
+2026/12/18 18:27:21 [post-conversation-scheduler] finish user=desktop-user request_id="" cancelled=false total=0s
+2026/12/18 18:27:21 [post-conversation-scheduler] enqueue user=desktop-user request_id="" history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation-scheduler] start user=desktop-user request_id="" wait=0s history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation] start user=desktop-user request_id="" history_len=1
+2026/12/18 18:27:21 [post-conversation] stage=transcript user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] stage=online_extraction user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] stage=sediment user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] done user=desktop-user request_id="" duration=0s cancelled=false history_len=1
+2026/12/18 18:27:21 [perf] stage=post_conversation request_id="" user="desktop-user" elapsed=0s cancelled="false" history_len="1" deferred="0"
+2026/12/18 18:27:21 [post-conversation-scheduler] finish user=desktop-user request_id="" cancelled=false total=0s
+2026/12/18 18:27:21 [AgentLoop] MAX ROUNDS EXHAUSTED loop=chat-channel iteration=0 effectiveMax=0 configMax=0 loopOverride=0 grace=0 kind=0 user="desktop-user:platform-test" task="把这批论文做成综述" elapsed=0s
+2026/12/18 18:27:21 [mem] ensureMemoryStore:start heap=234MiB sys=471MiB stack=2MiB objects=2810996 goroutines=78 gc=28
+2026/12/18 18:27:21 [boot] err=none [perf] mem-store step=open-store took=21ms
+2026/12/18 18:27:21 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/18 18:27:21 [mem] ensureMemoryStore:ready heap=257MiB sys=471MiB stack=2MiB objects=2905348 goroutines=85 gc=28
+2026/12/18 18:27:21 [config] LoadConfig:start
+2026/12/18 18:27:21 [config] LoadConfig:path="C:\\Users\\ma139\\.maclaw\\config.json"
+2026/12/18 18:27:21 [config] LoadConfig:done total=6.7976ms config_path="C:\\Users\\ma139\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\.maclaw" effective_data_dir="C:\\Users\\ma139\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:21 [mem] ensureMemoryStore:embedding-load heap=265MiB sys=471MiB stack=2MiB objects=2930933 goroutines=85 gc=28
+2026/12/18 18:27:21 [embedding] loading model
+2026/12/18 18:27:21 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/18 18:27:21 [MaxRounds] created unfinished slot maxround-1797589641495 for user desktop-user:platform-test, task="把这批论文做成综述"
+2026/12/18 18:27:21 [post-conversation-scheduler] enqueue user=desktop-user:platform-test request_id="" history_len=1 deferred=0
+2026/12/18 18:27:21 [AgentLoop] MAX ROUNDS EXHAUSTED loop=chat-desktop iteration=0 effectiveMax=0 configMax=0 loopOverride=0 grace=0 kind=0 user="desktop-user:platform-test" task="把这批论文做成综述" elapsed=0s
+2026/12/18 18:27:21 [MaxRounds] created unfinished slot maxround-1797589641496 for user desktop-user:platform-test, task="把这批论文做成综述"
+2026/12/18 18:27:21 [post-conversation-scheduler] start user=desktop-user:platform-test request_id="" wait=0s history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation] start user=desktop-user:platform-test request_id="" history_len=1
+2026/12/18 18:27:21 [post-conversation] stage=transcript user=desktop-user:platform-test request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] skip shared-memory persistence for isolated session user=desktop-user:platform-test request_id=""
+2026/12/18 18:27:21 [post-conversation] done user=desktop-user:platform-test request_id="" duration=0s cancelled=false history_len=1
+2026/12/18 18:27:21 [perf] stage=post_conversation request_id="" user="desktop-user:platform-test" elapsed=0s cancelled="false" history_len="1" deferred="0"
+2026/12/18 18:27:21 [post-conversation-scheduler] finish user=desktop-user:platform-test request_id="" cancelled=false total=0s
+2026/12/18 18:27:21 [post-conversation-scheduler] enqueue user=desktop-user:platform-test request_id="" history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation-scheduler] start user=desktop-user:platform-test request_id="" wait=0s history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation] start user=desktop-user:platform-test request_id="" history_len=1
+2026/12/18 18:27:21 [post-conversation] stage=transcript user=desktop-user:platform-test request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] skip shared-memory persistence for isolated session user=desktop-user:platform-test request_id=""
+2026/12/18 18:27:21 [post-conversation] done user=desktop-user:platform-test request_id="" duration=0s cancelled=false history_len=1
+2026/12/18 18:27:21 [perf] stage=post_conversation request_id="" user="desktop-user:platform-test" elapsed=0s cancelled="false" history_len="1" deferred="0"
+2026/12/18 18:27:21 [post-conversation-scheduler] finish user=desktop-user:platform-test request_id="" cancelled=false total=0s
+2026/12/18 18:27:21 [AgentLoop] MAX ROUNDS EXHAUSTED loop=chat-workflow iteration=0 effectiveMax=0 configMax=0 loopOverride=0 grace=0 kind=0 user="desktop-user:workflow-phase-test" task="把这批论文做成综述" elapsed=0s
+2026/12/18 18:27:21 [mem] ensureMemoryStore:start heap=323MiB sys=491MiB stack=2MiB objects=3557178 goroutines=87 gc=28
+2026/12/18 18:27:21 [boot] err=none [perf] mem-store step=open-store took=25ms
+2026/12/18 18:27:21 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/18 18:27:21 [mem] ensureMemoryStore:ready heap=352MiB sys=491MiB stack=2MiB objects=3592493 goroutines=90 gc=28
+2026/12/18 18:27:21 [config] LoadConfig:start
+2026/12/18 18:27:21 [config] LoadConfig:path="C:\\Users\\ma139\\.maclaw\\config.json"
+2026/12/18 18:27:21 [config] LoadConfig:done total=7.8782ms config_path="C:\\Users\\ma139\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\.maclaw" effective_data_dir="C:\\Users\\ma139\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:21 [mem] ensureMemoryStore:embedding-load heap=364MiB sys=491MiB stack=2MiB objects=3611335 goroutines=90 gc=28
+2026/12/18 18:27:21 [embedding] loading model
+2026/12/18 18:27:21 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/18 18:27:21 [MaxRounds] created unfinished slot maxround-1797589641567 for user desktop-user:workflow-phase-test, task="把这批论文做成综述"
+2026/12/18 18:27:21 [post-conversation-scheduler] enqueue user=desktop-user:workflow-phase-test request_id="" history_len=1 deferred=0
+2026/12/18 18:27:21 [AgentLoop] MAX ROUNDS EXHAUSTED loop=chat-workflow-doc iteration=0 effectiveMax=0 configMax=0 loopOverride=0 grace=0 kind=0 user="desktop-user:workflow-phase-test" task="把这批论文做成综述" elapsed=36.485ms
+2026/12/18 18:27:21 [post-conversation-scheduler] start user=desktop-user:workflow-phase-test request_id="" wait=0s history_len=1 deferred=0
+2026/12/18 18:27:21 [MaxRounds] created unfinished slot maxround-1797589641567 for user desktop-user:workflow-phase-test, task="把这批论文做成综述"
+2026/12/18 18:27:21 [post-conversation] start user=desktop-user:workflow-phase-test request_id="" history_len=1
+2026/12/18 18:27:21 [post-conversation] stage=transcript user=desktop-user:workflow-phase-test request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] skip shared-memory persistence for isolated session user=desktop-user:workflow-phase-test request_id=""
+2026/12/18 18:27:21 [post-conversation] done user=desktop-user:workflow-phase-test request_id="" duration=0s cancelled=false history_len=1
+2026/12/18 18:27:21 [perf] stage=post_conversation request_id="" user="desktop-user:workflow-phase-test" elapsed=0s cancelled="false" history_len="1" deferred="0"
+2026/12/18 18:27:21 [post-conversation-scheduler] finish user=desktop-user:workflow-phase-test request_id="" cancelled=false total=0s
+2026/12/18 18:27:21 [post-conversation-scheduler] enqueue user=desktop-user:workflow-phase-test request_id="" history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation-scheduler] start user=desktop-user:workflow-phase-test request_id="" wait=0s history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation] start user=desktop-user:workflow-phase-test request_id="" history_len=1
+2026/12/18 18:27:21 [post-conversation] stage=transcript user=desktop-user:workflow-phase-test request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] skip shared-memory persistence for isolated session user=desktop-user:workflow-phase-test request_id=""
+2026/12/18 18:27:21 [post-conversation] done user=desktop-user:workflow-phase-test request_id="" duration=0s cancelled=false history_len=1
+2026/12/18 18:27:21 [perf] stage=post_conversation request_id="" user="desktop-user:workflow-phase-test" elapsed=0s cancelled="false" history_len="1" deferred="0"
+2026/12/18 18:27:21 [post-conversation-scheduler] finish user=desktop-user:workflow-phase-test request_id="" cancelled=false total=0s
+2026/12/18 18:27:21 [session-round] scheduled next wave in 1h0m0s: user=desktop-user wave=1
+2026/12/18 18:27:21 [session-round] scheduled next wave in 1h0m0s: user=desktop-user wave=1
+2026/12/18 18:27:21 [AgentLoop] MAX ROUNDS EXHAUSTED loop=chat iteration=0 effectiveMax=0 configMax=0 loopOverride=0 grace=0 kind=0 user="desktop-user" task="把这批论文做成综述" elapsed=565.7µs
+2026/12/18 18:27:21 [MaxRounds] created unfinished slot maxround-1797589641571 for user desktop-user, task="把这批论文做成综述"
+2026/12/18 18:27:21 [config] LoadConfig:start
+2026/12/18 18:27:21 [config] LoadConfig:path="C:\\Users\\ma139\\.maclaw\\config.json"
+2026/12/18 18:27:21 [config] LoadConfig:done total=8.1991ms config_path="C:\\Users\\ma139\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\.maclaw" effective_data_dir="C:\\Users\\ma139\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:21 [post-conversation-scheduler] enqueue user=desktop-user request_id="" history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation-scheduler] start user=desktop-user request_id="" wait=0s history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation] start user=desktop-user request_id="" history_len=1
+2026/12/18 18:27:21 [post-conversation] stage=transcript user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] stage=online_extraction user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] stage=sediment user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] done user=desktop-user request_id="" duration=0s cancelled=false history_len=1
+2026/12/18 18:27:21 [perf] stage=post_conversation request_id="" user="desktop-user" elapsed=0s cancelled="false" history_len="1" deferred="0"
+2026/12/18 18:27:21 [post-conversation-scheduler] finish user=desktop-user request_id="" cancelled=false total=0s
+2026/12/18 18:27:21 [AgentLoop] MAX ROUNDS EXHAUSTED loop=chat iteration=0 effectiveMax=0 configMax=0 loopOverride=0 grace=0 kind=0 user="desktop-user" task="把这批论文做成综述" elapsed=0s
+2026/12/18 18:27:21 [MaxRounds] created unfinished slot maxround-1797589641580 for user desktop-user, task="把这批论文做成综述"
+2026/12/18 18:27:21 [config] LoadConfig:start
+2026/12/18 18:27:21 [config] LoadConfig:path="C:\\Users\\ma139\\.maclaw\\config.json"
+2026/12/18 18:27:21 [config] LoadConfig:done total=8.0832ms config_path="C:\\Users\\ma139\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\.maclaw" effective_data_dir="C:\\Users\\ma139\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:21 [post-conversation-scheduler] enqueue user=desktop-user request_id="" history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation-scheduler] start user=desktop-user request_id="" wait=0s history_len=1 deferred=0
+2026/12/18 18:27:21 [post-conversation] start user=desktop-user request_id="" history_len=1
+2026/12/18 18:27:21 [post-conversation] stage=transcript user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] stage=online_extraction user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] stage=sediment user=desktop-user request_id="" duration=0s cancelled=false
+2026/12/18 18:27:21 [post-conversation] done user=desktop-user request_id="" duration=0s cancelled=false history_len=1
+2026/12/18 18:27:21 [perf] stage=post_conversation request_id="" user="desktop-user" elapsed=0s cancelled="false" history_len="1" deferred="0"
+2026/12/18 18:27:21 [post-conversation-scheduler] finish user=desktop-user request_id="" cancelled=false total=1ms
+2026/12/18 18:27:21 [session-round] scheduled next wave in 1h0m0s: user=desktop-user wave=1
+2026/12/18 18:27:21 [session-round] scheduled next wave in 1h0m0s: user=desktop-user wave=1
+2026/12/18 18:27:21 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/18 18:27:21 [semantic-routing] session round keeps the current tool surface user="desktop-user" channel="session-round-continuation" platform="session-round-continuation"
+2026/12/18 18:27:21 [config] LoadConfig:start
+2026/12/18 18:27:21 [config] LoadConfig:path="C:\\Users\\ma139\\.maclaw\\config.json"
+2026/12/18 18:27:21 [config] LoadConfig:done total=16.8499ms config_path="C:\\Users\\ma139\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\.maclaw" effective_data_dir="C:\\Users\\ma139\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:21 [model-route] task=default source=primary model=vendor/deepseek-v4-flash reason="default agent turn"
+2026/12/18 18:27:21 [semantic-routing] session round keeps the current tool surface user="desktop-user" channel="session-round-continuation" platform="session-round-continuation"
+2026/12/18 18:27:21 [AgentLoop] start loop= kind=0 role=foreground provider="CodeGen" model="vendor/deepseek-v4-flash" maxIter=300 effectiveMax=300 minIterations=0 configCap=300 grace=2 user="desktop-user" task="[系统续轮] 继续完成同一任务。从对话记录里已经完成的部分接着做，不要重做已经成功的步骤，不要要求用户再发一条消息。\n\n任务：\n把这批论文做成综述"
+2026/12/18 18:27:21 [exec-router] request_id="" user="desktop-user" layer=full task=general prompt=full confidence=1.00 reason="session round continuation" tool_budget=0 iteration_budget=0
+2026/12/18 18:27:21 [goal-continuation] scheduled next turn in 1h0m0s: user=desktop-user goal_id=e5150052-fac6-4757-9a16-0645e74194bb
+2026/12/18 18:27:21 [goal-continuation] cancelled pending continuation: user=desktop-user
+2026/12/18 18:27:21 [bm25] background rebuild done err=none docs=97 took=225ms
+2026/12/18 18:27:21 [bm25] background rebuild done err=none docs=97 took=313ms
+2026/12/18 18:27:21 [workflow-v2] routing bypassed (session round continuation): user=desktop-user
+2026/12/18 18:27:21 [workflow-v2] routing bypassed (session round continuation): user=desktop-user
+2026/12/18 18:27:21 [workflow-v2] routing: user=desktop-user text_len=2
+2026/12/18 18:27:21 [config] LoadConfig:start
+2026/12/18 18:27:21 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\maclaw-workflow-test-1960271456\\.maclaw\\config.json"
+2026/12/18 18:27:21 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:21 [workflow-v2] emitted AG UI form: phase=test_strategy fields=3 variants=0 prefilled=0
+2026/12/18 18:27:21 [workflow-v2] routing bypassed (session round continuation): user=desktop-user
+2026/12/18 18:27:21 [workflow-v2] routing bypassed (session round continuation): user=desktop-user
+2026/12/18 18:27:21 [workflow-v2] routing: user=desktop-user text_len=2
+2026/12/18 18:27:21 [workflow-v2-event] workflow:suggest_maximize (no ctx): map[event_scope_id: project_path:C:\Users\ma139\AppData\Local\Temp\TestSessionRoundContinuationDoesNotDriveTheWorkflow3453426356\001 workflow_type:testing]
+2026/12/18 18:27:21 [workflow-v2] stashedPhasePrompt.Store: key="desktop-user" len=1188
+2026/12/18 18:27:21 [workflow-v2] running phase: user=desktop-user type=testing phase=test_cases project=C:\Users\ma139\AppData\Local\Temp\TestSessionRoundContinuationDoesNotDriveTheWorkflow3453426356\001
+2026/12/18 18:27:21 [config] LoadConfig:start
+2026/12/18 18:27:21 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw\\config.json"
+2026/12/18 18:27:21 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:21 [config] SaveConfig:start
+2026/12/18 18:27:21 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/18 18:27:21 [config] SaveConfig:preserved_backend_fields=[maclaw_llm_current_provider(SkillTestOpenAI->)]
+2026/12/18 18:27:21 [config] SaveConfig:sync_api_keys=0s
+2026/12/18 18:27:22 [config] SaveConfig:save_to_path=6.8366ms
+2026/12/18 18:27:22 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/18 18:27:22 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/18 18:27:22 [config] SaveConfig:done total=6.8366ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:start current=SkillTestOpenAI providers=1
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:load_config=997µs
+2026/12/18 18:27:22 [config] PatchConfig:done caller="app_maclaw_llm.go:1686 guiapp.(*App).saveMaclawLLMProviders"
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:save_config=8.3291ms
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:done total=9.3261ms
+2026/12/18 18:27:22 [config] SaveConfig:start
+2026/12/18 18:27:22 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/18 18:27:22 [config] SaveConfig:preserved_backend_fields=[maclaw_llm_current_provider(->SkillTestOpenAI)]
+2026/12/18 18:27:22 [config] SaveConfig:sync_api_keys=0s
+2026/12/18 18:27:22 [floating-assistant] loadOrDefaultPosition: default (3600, 100) screen=3840x2088
+2026/12/18 18:27:22 [config] SaveConfig:save_to_path=7.9611ms
+2026/12/18 18:27:22 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/18 18:27:22 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/18 18:27:22 [config] SaveConfig:done total=7.9611ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:22 [skill-runner] start_run requested owner="" skill="pipeline-nested-context" args=1
+2026/12/18 18:27:22 [skill-runner] inject workdir owner="" workdir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw\\workspace" temp="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_PipelineCarriesNestedArgsContextToSubSki4115000213\\001\\.maclaw\\workspace\\.maclaw-tmp"
+2026/12/18 18:27:22 [skill-runner] exec_start kind=pipeline run=run-1797589642172-1 owner="" skill="pipeline-nested-context" active=1
+2026/12/18 18:27:22 [skill-executor] openai proxy check: needsProxy=false required_env=[API_TOKEN] processEnv_OPENAI_API_KEY="tigerp..."
+2026/12/18 18:27:22 [skill-runner] shell selection: cmd.exe -> reason: default (cmd.exe)
+2026/12/18 18:27:22 [skill-runner] bash step: using temp cmd script C:\Users\ma139\AppData\Local\Temp\skill-step-3416350429.cmd
+2026/12/18 18:27:22 [skill-runner] bash exec: run=sync owner="" shell=cmd.exe workDir= timeout=600s
+2026/12/18 18:27:22 [config] PatchConfig:done caller="app_nl_skills.go:1090 guiapp.(*SkillExecutor).saveSkills"
+2026/12/18 18:27:22 [skill-runner] usage stats updated for "pipeline-nested-context": usage=1 success=1 failure=0 workaround=0
+2026/12/18 18:27:22 [skill-runner] exec_done kind=pipeline run=run-1797589642172-1 owner="" skill="pipeline-nested-context" status="success" elapsed=105ms active=0
+2026/12/18 18:27:22 [config] LoadConfig:start
+2026/12/18 18:27:22 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw\\config.json"
+2026/12/18 18:27:22 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:22 [config] SaveConfig:start
+2026/12/18 18:27:22 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/18 18:27:22 [config] SaveConfig:preserved_backend_fields=[maclaw_llm_current_provider(SkillTestOpenAI->)]
+2026/12/18 18:27:22 [config] SaveConfig:sync_api_keys=0s
+INFO: rmlCreateDefaultContext(params=(device_idx: 0), context=00000485821D5D80)
+2026/12/18 18:27:22 [config] SaveConfig:save_to_path=7.5643ms
+2026/12/18 18:27:22 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/18 18:27:22 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/18 18:27:22 [config] SaveConfig:done total=7.5643ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:start current=SkillTestOpenAI providers=1
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:load_config=524.3µs
+2026/12/18 18:27:22 [config] PatchConfig:done caller="app_maclaw_llm.go:1686 guiapp.(*App).saveMaclawLLMProviders"
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:save_config=8.0497ms
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:done total=8.574ms
+2026/12/18 18:27:22 [config] SaveConfig:start
+2026/12/18 18:27:22 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/18 18:27:22 [config] SaveConfig:preserved_backend_fields=[maclaw_llm_current_provider(->SkillTestOpenAI)]
+2026/12/18 18:27:22 [config] SaveConfig:sync_api_keys=0s
+2026/12/18 18:27:22 [floating-assistant] loadOrDefaultPosition: default (3600, 100) screen=3840x2088
+2026/12/18 18:27:22 [config] SaveConfig:save_to_path=7.3739ms
+2026/12/18 18:27:22 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/18 18:27:22 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/18 18:27:22 [config] SaveConfig:done total=7.3739ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:22 [skill-runner] start_run requested owner="" skill="workflow-nested-op" args=1
+2026/12/18 18:27:22 [skill-runner] inject workdir owner="" workdir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw\\workspace" temp="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillRunnerStartRun_ReadsOperationFromNestedArgs1766177700\\001\\.maclaw\\workspace\\.maclaw-tmp"
+2026/12/18 18:27:22 [skill-runner] start_run accepted owner="" skill="workflow-nested-op" run=run-1797589642427-1 steps=2 total=4ms
+2026/12/18 18:27:22 [skill-runner] exec_start kind=steps run=run-1797589642427-1 owner="" skill="workflow-nested-op" active=1
+2026/12/18 18:27:22 [skill-runner] run=run-1797589642427-1 owner="" openai proxy check: needsProxy=false required_env=[] extraEnv_keys=[TEMP TMP TMPDIR MACLAW_WORKDIR MACLAW_PROJECT_DIR] processEnv_OPENAI_API_KEY="tigerp..."
+2026/12/18 18:27:22 [skill-runner] run=run-1797589642427-1 owner="" starting skill "workflow-nested-op" (2 steps, mode=api_workflow, dir=)
+2026/12/18 18:27:22 [skill-runner]   selected_steps: [safe-step]
+2026/12/18 18:27:22 [skill-runner] exec_done kind=steps run=run-1797589642427-1 owner="" skill="workflow-nested-op" status="cancelled" elapsed=1ms active=0
+2026/12/18 18:27:22 [config] LoadConfig:start
+2026/12/18 18:27:22 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteSkillStepsWithArgs_MergesNestedArgsExtra2812161574\\001\\.maclaw\\config.json"
+2026/12/18 18:27:22 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:22 [config] SaveConfig:start
+2026/12/18 18:27:22 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteSkillStepsWithArgs_MergesNestedArgsExtra2812161574\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/18 18:27:22 [config] SaveConfig:preserved_backend_fields=[maclaw_llm_current_provider(SkillTestOpenAI->)]
+2026/12/18 18:27:22 [config] SaveConfig:sync_api_keys=0s
+2026/12/18 18:27:22 [config] SaveConfig:save_to_path=6.8002ms
+2026/12/18 18:27:22 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/18 18:27:22 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/18 18:27:22 [config] SaveConfig:done total=7.7979ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteSkillStepsWithArgs_MergesNestedArgsExtra2812161574\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteSkillStepsWithArgs_MergesNestedArgsExtra2812161574\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteSkillStepsWithArgs_MergesNestedArgsExtra2812161574\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteSkillStepsWithArgs_MergesNestedArgsExtra2812161574\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:start current=SkillTestOpenAI providers=1
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:load_config=523µs
+2026/12/18 18:27:22 [config] PatchConfig:done caller="app_maclaw_llm.go:1686 guiapp.(*App).saveMaclawLLMProviders"
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:save_config=10.1246ms
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:done total=10.6476ms
+2026/12/18 18:27:22 [skill-executor] openai proxy check: needsProxy=false required_env=[] processEnv_OPENAI_API_KEY="tigerp..."
+2026/12/18 18:27:22 [floating-assistant] loadOrDefaultPosition: default (3600, 100) screen=3840x2088
+2026/12/18 18:27:22 [skill-runner] shell selection: cmd.exe -> reason: default (cmd.exe)
+2026/12/18 18:27:22 [skill-runner] bash step: using temp cmd script C:\Users\ma139\AppData\Local\Temp\skill-step-3446791582.cmd
+2026/12/18 18:27:22 [skill-runner] bash exec: run=sync owner="" shell=cmd.exe workDir= timeout=600s
+2026/12/18 18:27:22 [embedding] shared embedder: qwen3 C:\Users\ma139\.maclaw\models\Qwen3-Embedding-0.6B-Q8_0.gguf (dim=1024)
+INFO: rmlCreateDefaultContext(params=(device_idx: 0), context=0000048582108F50)
+2026/12/18 18:27:22 [embedding] shared embedder: qwen3 C:\Users\ma139\.maclaw\models\Qwen3-Embedding-0.6B-Q8_0.gguf (dim=1024)
+INFO: rmlCreateDefaultContext(params=(device_idx: 0), context=000004857F418700)
+2026/12/18 18:27:22 [embedding] model loaded in 1.0030121s
+2026/12/18 18:27:22 [config] LoadConfig:start
+2026/12/18 18:27:22 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteSkillStepsWithArgs_MergesNestedArgsExtra2812161574\\001\\.maclaw\\config.json"
+2026/12/18 18:27:22 [config] LoadConfig:done total=5.387ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteSkillStepsWithArgs_MergesNestedArgsExtra2812161574\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\.maclaw" effective_data_dir="C:\\Users\\ma139\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:22 [mem] activateEmbedderAsync:start heap=462MiB sys=551MiB stack=4MiB objects=3502634 goroutines=100 gc=29
+2026/12/18 18:27:22 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/18 18:27:22 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/18 18:27:22 [classifier] early init complete: UIC L3 wired, L2 pending async embedding
+2026/12/18 18:27:22 [embedding] model loaded in 943.8034ms
+2026/12/18 18:27:22 [config] LoadConfig:start
+2026/12/18 18:27:22 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteSkillStepsWithArgs_MergesNestedArgsExtra2812161574\\001\\.maclaw\\config.json"
+2026/12/18 18:27:22 [config] LoadConfig:done total=3.716ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteSkillStepsWithArgs_MergesNestedArgsExtra2812161574\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\.maclaw" effective_data_dir="C:\\Users\\ma139\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:22 [mem] activateEmbedderAsync:start heap=528MiB sys=619MiB stack=4MiB objects=3509067 goroutines=101 gc=29
+2026/12/18 18:27:22 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/18 18:27:22 [UnifiedIntentClassifier] available layers: [Layer 3 (LLM)]
+2026/12/18 18:27:22 [classifier] early init complete: UIC L3 wired, L2 pending async embedding
+2026/12/18 18:27:22 [config] LoadConfig:start
+2026/12/18 18:27:22 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteWithArgs_PipelinePropagatesNestedJSONArg2311771172\\001\\.maclaw\\config.json"
+2026/12/18 18:27:22 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:22 [config] SaveConfig:start
+2026/12/18 18:27:22 [config] SaveConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteWithArgs_PipelinePropagatesNestedJSONArg2311771172\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir=""
+2026/12/18 18:27:22 [config] SaveConfig:preserved_backend_fields=[maclaw_llm_current_provider(SkillTestOpenAI->)]
+2026/12/18 18:27:22 [config] SaveConfig:sync_api_keys=0s
+2026/12/18 18:27:22 [config] SaveConfig:save_to_path=6.699ms
+2026/12/18 18:27:22 [config] SaveConfig:refresh_power_optimization=0s
+2026/12/18 18:27:22 [config] SaveConfig:refresh_workstation_mode=0s
+2026/12/18 18:27:22 [config] SaveConfig:done total=6.699ms config_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteWithArgs_PipelinePropagatesNestedJSONArg2311771172\\001\\.maclaw\\config.json" configured_data_dir="" configured_working_dir="" effective_base_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteWithArgs_PipelinePropagatesNestedJSONArg2311771172\\001\\.maclaw" effective_data_dir="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteWithArgs_PipelinePropagatesNestedJSONArg2311771172\\001\\.maclaw\\data" ai_conversation="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestSkillExecutorExecuteWithArgs_PipelinePropagatesNestedJSONArg2311771172\\001\\.maclaw\\data\\ai_assistant_conversation.json"
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:start current=SkillTestOpenAI providers=1
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:load_config=0s
+2026/12/18 18:27:22 [config] PatchConfig:done caller="app_maclaw_llm.go:1686 guiapp.(*App).saveMaclawLLMProviders"
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:save_config=8.5119ms
+2026/12/18 18:27:22 [LLM] SaveMaclawLLMProviders:done total=8.5119ms
+2026/12/18 18:27:22 [floating-assistant] loadOrDefaultPosition: default (3600, 100) screen=3840x2088
+2026/12/18 18:27:22 [config] PatchConfig:done caller="app_nl_skills.go:1090 guiapp.(*SkillExecutor).saveSkills"
+2026/12/18 18:27:22 [config] PatchConfig:done caller="app_nl_skills.go:1090 guiapp.(*SkillExecutor).saveSkills"
+2026/12/18 18:27:22 [skill-executor] openai proxy check: needsProxy=false required_env=[API_TOKEN] processEnv_OPENAI_API_KEY="tigerp..."
+2026/12/18 18:27:22 [skill-runner] shell selection: cmd.exe -> reason: default (cmd.exe)
+2026/12/18 18:27:22 [skill-runner] bash step: using temp cmd script C:\Users\ma139\AppData\Local\Temp\skill-step-1691283706.cmd
+2026/12/18 18:27:22 [skill-runner] bash exec: run=sync owner="" shell=cmd.exe workDir= timeout=600s
+2026/12/18 18:27:22 [config] PatchConfig:done caller="app_nl_skills.go:1090 guiapp.(*SkillExecutor).saveSkills"
+2026/12/18 18:27:22 [mem] ensureMemoryStore:start heap=483MiB sys=743MiB stack=3MiB objects=3269051 goroutines=100 gc=30
+2026/12/18 18:27:22 [boot] err=none [perf] mem-store step=open-store took=23ms
+2026/12/18 18:27:22 [agent-qos] schedule_memory_pipeline seq=1 delay=10m0s
+2026/12/18 18:27:22 [mem] ensureMemoryStore:embedding-load-disabled-for-test heap=493MiB sys=743MiB stack=3MiB objects=3272193 goroutines=105 gc=30
+2026/12/18 18:27:22 [mem] ensureMemoryStore:ready heap=493MiB sys=743MiB stack=3MiB objects=3272198 goroutines=105 gc=30
+2026/12/18 18:27:22 [config] LoadConfig:start
+2026/12/18 18:27:22 [config] LoadConfig:path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestReopenedTaskContinuationRestoresHistoryOnSharedWorkRoot3910333307\\001\\.maclaw\\config.json"
+2026/12/18 18:27:22 [config] deferred_disk_write ok variant="default"
+2026/12/18 18:27:22 [LLM] materialize provider oauth missing credential: wire_api=responses-ws credential_present=false raw_oauth_present=false auth=oauth
+2026/12/18 18:27:22 [agent-qos] schedule_memory_pipeline seq=2 delay=10m0s
+2026/12/18 18:27:22 [agent-qos] schedule_memory_pipeline seq=3 delay=10m0s
+2026/12/18 18:27:22 [agent-qos] schedule_memory_pipeline seq=4 delay=10m0s
+2026/12/18 18:27:22 [agent-qos] schedule_memory_pipeline seq=5 delay=10m0s
+2026/12/18 18:27:22 [agent-qos] schedule_memory_pipeline seq=6 delay=10m0s
+2026/12/18 18:27:23 [AI assistant] restored project session from tab transcript user=desktop-user:C:\Users\ma139\AppData\Local\Temp\TestReopenedTaskContinuationRestoresHistoryOnSharedWorkRoot3910333307\001\.maclaw\data\tasks\检查npu-1797589642983480300 project="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestReopenedTaskContinuationRestoresHistoryOnSharedWorkRoot3910333307\\001\\.maclaw\\data\\tasks\\检查npu-1797589642983480300" turns=2
+FAIL
+FAIL	github.com/RapidAI/CodeClaw/guiapp	18.761s
+FAIL

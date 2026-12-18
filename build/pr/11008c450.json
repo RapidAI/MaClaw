@@ -1,0 +1,113 @@
+{
+  "sha": "11008c45075bbd6c0cf014c955cb3e9aeb7241a3",
+  "node_id": "C_kwDOQnKvK9oAKDExMDA4YzQ1MDc1YmJkNmMwY2YwMTRjOTU1Y2IzZTlhZWI3MjQxYTM",
+  "commit": {
+    "author": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-13T04:33:08Z"
+    },
+    "committer": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-13T04:33:08Z"
+    },
+    "message": "fix(desktop-bot): 交付形式的缺口也要能开工 —— 卡片问了 PDF，答案却解不开它\n\n2026-12-13 hub3：'做20年来英伟达股票分析' 被开成一张卡，还缺 '交付形式（PDF 或对话正文）'。人回了 'pdf'，judge 把同一个缺口原样写回，卡就一直开着 —— 没有 run、没有 commitment、没有唤醒，订单就这么丢了。线上那张卡的实际内容：目标 '做近20年英伟达（NVIDIA）股票分析'，还缺 '交付形式（PDF 或对话正文）'，这次补充 '做20年来英伟达股票分析；pdf；做20年来英伟达股票分析，交付成 PDF。'。\n\napplyOpenSpec 只在 judge 自己把缺口抹掉时才算缺口已答（instructionGap 必须为空），所以'答案已经写在卡上、缺口还开着'永远不算答。交付形式是 run 自己的选择：人点名了形式（pdf/word/正文…），这个缺口就结掉，订单开工。\n\n- applyOpenSpec：卡片的缺口只谈交付形式、且人点名了形式 → 抹掉缺口开工\n- 人说'先等一下'照旧压住工作\n- 只谈人自己才知道的事实（发给谁）照旧等待",
+    "tree": {
+      "sha": "30b920f67bfbd6bacc24e0540c9d52c0e9b5aa66",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/git/trees/30b920f67bfbd6bacc24e0540c9d52c0e9b5aa66"
+    },
+    "url": "https://api.github.com/repos/RapidAI/MaClaw/git/commits/11008c45075bbd6c0cf014c955cb3e9aeb7241a3",
+    "comment_count": 0,
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    }
+  },
+  "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/11008c45075bbd6c0cf014c955cb3e9aeb7241a3",
+  "html_url": "https://github.com/RapidAI/MaClaw/commit/11008c45075bbd6c0cf014c955cb3e9aeb7241a3",
+  "comments_url": "https://api.github.com/repos/RapidAI/MaClaw/commits/11008c45075bbd6c0cf014c955cb3e9aeb7241a3/comments",
+  "author": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "committer": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "parents": [
+    {
+      "sha": "908d5a281814cd71bfdd543d07c0ffd6a77f04b5",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/908d5a281814cd71bfdd543d07c0ffd6a77f04b5",
+      "html_url": "https://github.com/RapidAI/MaClaw/commit/908d5a281814cd71bfdd543d07c0ffd6a77f04b5"
+    }
+  ],
+  "stats": {
+    "total": 111,
+    "additions": 111,
+    "deletions": 0
+  },
+  "files": [
+    {
+      "sha": "763d43068ff2b6c7b1e79b56fa68575072d50a2a",
+      "filename": "corelib/agentservice/bot_intake.go",
+      "status": "modified",
+      "additions": 37,
+      "deletions": 0,
+      "changes": 37,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/11008c45075bbd6c0cf014c955cb3e9aeb7241a3/corelib%2Fagentservice%2Fbot_intake.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/11008c45075bbd6c0cf014c955cb3e9aeb7241a3/corelib%2Fagentservice%2Fbot_intake.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/corelib%2Fagentservice%2Fbot_intake.go?ref=11008c45075bbd6c0cf014c955cb3e9aeb7241a3",
+      "patch": "@@ -1954,6 +1954,26 @@ func applyOpenSpec(card, content string, out BotIntake) BotIntake {\n \t\tcard = specStripPermissionGaps(card)\n \t\tout.Instruction = specStripPermissionGaps(out.Instruction)\n \t}\n+\t// The form of the result is the run's own choice: the bot delivers a\n+\t// file when the order names a document and puts the numbers in the\n+\t// chat otherwise. A card that waits for that form waits for nothing,\n+\t// and the person answering it does not unblock the card — the judge\n+\t// writes the same open point back, so the gap never closes and the\n+\t// work never starts.\n+\t//\n+\t// On hub3 (2026-12-13) the order 「做20年来英伟达股票分析」 was\n+\t// answered 「pdf」 and the card kept 「交付形式（PDF 或对话正文）」 open\n+\t// for hours, so the order was lost with nothing to continue: no run,\n+\t// no commitment, no wakeup.\n+\t//\n+\t// The person naming the form settles it. A person who holds the work\n+\t// back still holds it.\n+\tif !specHoldsBack(content) && specContentNamesDeliveryForm(content) {\n+\t\tif open := specGapOpen(card); open != \"\" && intakeQuestionIsDeliveryForm(open) {\n+\t\t\tcard = stripSpecGap(card)\n+\t\t\tout.Instruction = stripSpecGap(out.Instruction)\n+\t\t}\n+\t}\n \tgap := specGapOpen(card)\n \tinstructionGap := specGapOpen(out.Instruction)\n \tcloses := gap != \"\" && specRunMayCloseGap(card, content, out.Instruction) && instructionGap == \"\"\n@@ -2320,6 +2340,23 @@ func deliveryFormStartsTheOrder(tenant, user, bot, content string, out BotIntake\n \t}\n }\n \n+// specContentNamesDeliveryForm reports that the person named the form the\n+// result takes — a pdf, a table, the text in the chat. The form is the\n+// run's own choice, so a card that waits for it is waiting for nothing.\n+func specContentNamesDeliveryForm(content string) bool {\n+\tflat := strings.ToLower(strings.Join(strings.Fields(content), \"\"))\n+\tif flat == \"\" {\n+\t\treturn false\n+\t}\n+\tcompact := strings.NewReplacer(\" \", \"\", \"-\", \"\", \"_\", \"\").Replace(flat)\n+\tfor _, token := range []string{\"pdf\", \"word\", \"excel\", \"docx\", \"pptx\", \"ppt\", \"csv\", \"markdown\", \"正文\", \"表格\", \"文档\", \"文稿\"} {\n+\t\tif strings.Contains(compact, token) {\n+\t\t\treturn true\n+\t\t}\n+\t}\n+\treturn false\n+}\n+\n // intakeQuestionIsDeliveryForm reports that this question asks about the\n // form the result takes and about nothing else.\n //"
+    },
+    {
+      "sha": "cf6194224f82682ca35bf1427d96618400efb260",
+      "filename": "corelib/agentservice/bot_intake_delivery_form_test.go",
+      "status": "modified",
+      "additions": 74,
+      "deletions": 0,
+      "changes": 74,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/11008c45075bbd6c0cf014c955cb3e9aeb7241a3/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/11008c45075bbd6c0cf014c955cb3e9aeb7241a3/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go?ref=11008c45075bbd6c0cf014c955cb3e9aeb7241a3",
+      "patch": "@@ -2,6 +2,7 @@ package agentservice\n \n import (\n \t\"context\"\n+\t\"fmt\"\n \t\"strings\"\n \t\"testing\"\n \n@@ -101,3 +102,76 @@ func TestSpecKeepsTheDeliveryFormAsItsOpenPoint(t *testing.T) {\n \t\tt.Fatalf(\"the person got a statement instead of a question: %q\", got.Ack)\n \t}\n }\n+\n+// The live card on hub3 (2026-12-13) held the order open on its delivery\n+// form and the person's own answer never closed it: the judge wrote the\n+// same open point back, so the card stayed a question and no run was made.\n+// The form is the run's own choice, so naming it has to start the work.\n+func TestDeliveryFormGapStartsWhenThePersonNamesTheForm(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcard := \"目标：\\n做近20年英伟达（NVIDIA）股票分析。\\n约束：\\n\\n完成标准：\\n\\n还缺：\\n交付形式（PDF 或对话正文）。\"\n+\tdesktopbot.NoteSpec(p.TenantID, p.UserID, \"bot_p\", card)\n+\tanswer := fmt.Sprintf(`{\"kind\":\"ask\",\"run\":0,\"spec\":true,\"phase\":\"plan\",\"instruction\":%q,\"ack\":\"交付形式（PDF 或对话正文）？\",\"pace\":\"ask\"}`, card)\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: \"pdf\"}, func(context.Context, string, string) (string, error) {\n+\t\treturn answer, nil\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"new\" || got.Phase != \"execute\" {\n+\t\tt.Fatalf(\"the delivery form held the work: %+v\", got)\n+\t}\n+\tif strings.Contains(got.Instruction, \"还缺\") {\n+\t\tt.Fatalf(\"the open point stayed on the order: %q\", got.Instruction)\n+\t}\n+\tif !strings.Contains(got.Instruction, \"英伟达\") {\n+\t\tt.Fatalf(\"the order was lost: %q\", got.Instruction)\n+\t}\n+\tif desktopbot.SpecOf(p.TenantID, p.UserID, \"bot_p\") != \"\" {\n+\t\tt.Fatal(\"the settled card stayed open\")\n+\t}\n+}\n+\n+// A person who holds the work back still holds it, form named or not.\n+func TestDeliveryFormGapKeepsWaitingWhenThePersonHoldsBack(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcard := \"目标：做近20年英伟达股票分析\\n完成标准：年度收盘与涨跌幅成表\\n还缺：交付形式（PDF 或对话正文）\"\n+\tdesktopbot.NoteSpec(p.TenantID, p.UserID, \"bot_p\", card)\n+\tanswer := fmt.Sprintf(`{\"kind\":\"ask\",\"run\":0,\"spec\":true,\"phase\":\"plan\",\"instruction\":%q,\"ack\":\"交付形式（PDF 或对话正文）？\",\"pace\":\"ask\"}`, card)\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: \"先等一下，PDF 就行\"}, func(context.Context, string, string) (string, error) {\n+\t\treturn answer, nil\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"ask\" || got.Phase != \"plan\" {\n+\t\tt.Fatalf(\"the work started under a person who held it back: %+v\", got)\n+\t}\n+}\n+\n+// A fact only this person knows stays a real wait. Naming the form in the\n+// same breath does not settle it.\n+func TestRecipientGapStillWaitsWhenTheFormIsNamed(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcard := \"目标：把这批合同发给对方\\n完成标准：对方收到 PDF\\n还缺：发给谁\"\n+\tdesktopbot.NoteSpec(p.TenantID, p.UserID, \"bot_p\", card)\n+\tanswer := fmt.Sprintf(`{\"kind\":\"ask\",\"run\":0,\"spec\":true,\"phase\":\"plan\",\"instruction\":%q,\"ack\":\"发给谁？\",\"pace\":\"ask\"}`, card)\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: \"PDF 发给老王\"}, func(context.Context, string, string) (string, error) {\n+\t\treturn answer, nil\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"ask\" || got.Phase != \"plan\" {\n+\t\tt.Fatalf(\"a person-only fact was turned into a task: %+v\", got)\n+\t}\n+}"
+    }
+  ]
+}

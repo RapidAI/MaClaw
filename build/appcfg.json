@@ -1,0 +1,164 @@
+{
+  "tenant_id": "tenant_b50e4314-2315-4c2c-82db-5b7744ea98f0",
+  "user_id": "user_c47142ba-ef92-459b-8483-4ab3f5e35d3f",
+  "app_config": {
+    "claude": {
+      "current_model": "",
+      "models": null
+    },
+    "codex": {
+      "current_model": "",
+      "models": null
+    },
+    "opencode": {
+      "current_model": "",
+      "models": null
+    },
+    "codebuddy": {
+      "current_model": "",
+      "models": null
+    },
+    "iflow": {
+      "current_model": "",
+      "models": null
+    },
+    "kilo": {
+      "current_model": "",
+      "models": null
+    },
+    "projects": null,
+    "current_project": "",
+    "active_tool": "",
+    "default_tool": "",
+    "default_tool_provider": "",
+    "hide_startup_popup": false,
+    "hide_maclaw_llm_popup": false,
+    "show_codex": false,
+    "show_opencode": false,
+    "show_codebuddy": false,
+    "show_iflow": false,
+    "show_kilo": false,
+    "language": "",
+    "power_optimization": false,
+    "screen_dim_timeout_min": 0,
+    "workstation_mode": false,
+    "check_update_on_startup": false,
+    "silent_update_enabled": false,
+    "pause_env_check": false,
+    "env_check_done": false,
+    "env_check_interval": 0,
+    "last_env_check_time": "",
+    "default_proxy_enabled": false,
+    "default_proxy_host": "",
+    "default_proxy_port": "",
+    "default_proxy_username": "",
+    "default_proxy_password": "",
+    "remote_enabled": false,
+    "remote_hub_url": "",
+    "remote_hubcenter_url": "",
+    "remote_email": "",
+    "remote_mobile": "",
+    "remote_sn": "",
+    "remote_user_id": "",
+    "remote_machine_id": "",
+    "remote_machine_token": "",
+    "remote_heartbeat_sec": 0,
+    "remote_client_id": "",
+    "default_launch_mode": "",
+    "maclaw_llm_url": "",
+    "maclaw_llm_key": "",
+    "maclaw_llm_model": "",
+    "hub_role_models": {},
+    "maclaw_hub_bot_roles": {
+      "foreground": {},
+      "background": {},
+      "computer_use": {},
+      "grounder": {}
+    },
+    "llm_prompt_cache": {
+      "enabled": false
+    },
+    "answer_cache": {
+      "enabled": false
+    },
+    "tool_cache_maintenance": {
+      "enabled": false,
+      "clean_on_startup": false,
+      "clean_on_exit": false
+    },
+    "system_cleanup": {
+      "enabled": false
+    },
+    "web_search_strategy": {
+      "version": 0,
+      "preset": "",
+      "mode": "",
+      "engines": null,
+      "browser_fallback_enabled": false,
+      "browser_fallback_engine_id": ""
+    },
+    "mis_data": {
+      "enabled": false
+    },
+    "group_discussion": {
+      "enabled": false,
+      "discoverable": false,
+      "suggest_consultation": false,
+      "confirm_before_start": false,
+      "allow_security_group_free_discussion": false,
+      "reject_when_dnd": false
+    },
+    "memory_auto_compress": false,
+    "memory_max_backups": 0,
+    "yolo_mode_allowed": false,
+    "smart_route_enabled": false,
+    "semantic_tool_scope_routing": {
+      "enabled": false,
+      "mode": "",
+      "legacy_text_route": "",
+      "require_catalog_coverage": false,
+      "allow_degraded_read_only": false,
+      "max_selections": 0,
+      "max_schema_tokens": 0,
+      "max_iterations": 0
+    },
+    "gossip_enabled": false,
+    "file_outbound_enabled": false,
+    "image_outbound_enabled": false,
+    "capability_market_policy": {
+      "managed_deployment": {},
+      "recommended_capability": {},
+      "update_policy": {
+        "enterprise_hub": {},
+        "hubcenter": {}
+      }
+    },
+    "show_assistant_entry": false,
+    "gossip_auto_publish": false,
+    "onboarding_done": false,
+    "vector_search_enabled": false,
+    "office_read_scope_migrated": false,
+    "asr_enabled": false,
+    "ocr_enabled": false,
+    "formula_enabled": false,
+    "latex_tinytex_enabled": false,
+    "diarization_enabled": false,
+    "asr_voice_correction_enabled": false,
+    "tts_enabled": false,
+    "knowledge_skill_token_budget": 0,
+    "knowledge_vision_llm": {
+      "enabled": false
+    },
+    "auxiliary_llm": {
+      "url": "",
+      "key": "",
+      "model": ""
+    },
+    "moa": {
+      "enabled": false
+    },
+    "shared_agent_loop_enabled": false,
+    "shared_agent_loop_migrated": false
+  },
+  "updated_at": "2026-12-09T16:56:30.240583571+08:00"
+}

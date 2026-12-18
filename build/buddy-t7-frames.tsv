@@ -1,0 +1,13 @@
+boot	{"type":"hello","proto":2,"fw":"buddy-0.1.0","board":"fangtang-4g","disp":{"w":240,"h":240,"round":false,"panel":"nv3023-240","font":"cjk24-ext1+u16"},"touch":false,"key":true,"sound_available":true,"asset_mode":"bpt1"}
+boot	{"type":"log","level":"info","msg":"buddy firmware started"}
+boot	{"type":"heartbeat","ts":3,"uptime_s":3,"heap_min":7953552,"page":"standby","missing_glyphs":0}
+boot	{"type":"heartbeat","ts":6,"uptime_s":6,"heap_min":7953552,"page":"standby","missing_glyphs":0}
+hello	{"type":"hello","proto":2,"fw":"buddy-0.1.0","board":"fangtang-4g","disp":{"w":240,"h":240,"round":false,"panel":"nv3023-240","font":"cjk24-ext1+u16"},"touch":false,"key":true,"sound_available":true,"asset_mode":"bpt1"}
+hello	{"type":"state_ack","applied":true,"page":"standby","missing_glyphs":0}
+hello	{"type":"heartbeat","ts":9,"uptime_s":9,"heap_min":7953552,"page":"standby","missing_glyphs":0}
+state	{"type":"state_ack","applied":true,"page":"tasks","missing_glyphs":0}
+state	{"type":"heartbeat","ts":12,"uptime_s":12,"heap_min":7953552,"page":"tasks","missing_glyphs":0}
+state	{"type":"state_ack","applied":true,"page":"tasks","missing_glyphs":0}
+state	{"type":"heartbeat","ts":15,"uptime_s":15,"heap_min":7953552,"page":"tasks","missing_glyphs":0}
+state	{"type":"state_ack","applied":true,"page":"tasks","missing_glyphs":0}
+tail	{"type":"heartbeat","ts":18,"uptime_s":18,"heap_min":7953552,"page":"tasks","missing_glyphs":0}

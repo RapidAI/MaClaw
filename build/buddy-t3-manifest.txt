@@ -1,0 +1,26 @@
+task=T3 rebuild buddy firmware (clean build)
+built_at=2026-11-02T19:23:52+08:00
+git_head=f75eac7675a593d2325ff50d34380150cc6022c3
+git_dirty_main=buddy/firmware/main/{buddy_protocol.c,buddy_sound.c,buddy_touch.c,main.c}
+idf=C:\esp\v6.0.2\esp-idf (ESP-IDF 6.0.2, idf6.0_py3.11_env)
+target=esp32s3
+panel=CONFIG_BUDDY_PANEL_ST77916_360 (360x360 round), CONFIG_BUDDY_PANEL_NV3023_240 unset
+console=CONFIG_ESP_CONSOLE_NONE (protocol log frames only)
+app_version=V8.1.0.12490-dirty (fw string buddy-0.1.0)
+
+commands:
+  powershell -NoProfile -ExecutionPolicy Bypass -File build\run_idf.ps1 -WorkDir buddy\firmware -B build fullclean
+  powershell -NoProfile -ExecutionPolicy Bypass -File build\run_idf.ps1 -WorkDir buddy\firmware -B build build
+
+result=Project build complete, 1094/1094 app steps (+bootloader), 0 error / 0 compiler warning
+log_clean=build\buddy-t3-clean.log
+log_build=build\buddy-t3-build.log
+
+artifacts:
+  buddy/firmware/build/buddy_firmware.bin       2131200 bytes (0x208500)  sha256 18ec54df01cceae9e580811e6cf808f32741504cbc66d85a55624dfdf7a126767
+  buddy/firmware/build/bootloader/bootloader.bin 21056 bytes (0x5240)     sha256 424b9f6e4426143882e6ef1b713e4d7ffba6a6a64a860c5d4078979558feb635
+  buddy/firmware/build/partition_table/partition-table.bin 3072 bytes     sha256 016ca080c27af9c0e650b94c59ba9eea0c9529a74da5dec7060cb8b5913ef3c6
+
+size_check=0x208500 of 0x3a0000 app partition, 0x197b00 (44%) free
+image_info=ESP32-S3, 6 segments, flash 16MB/80m/DIO, entry 0x40375a08
+content_check=T2 strings present in image: "touch controller unavailable: %s", "sound codec unavailable: %s", "buddy-0.1.0"

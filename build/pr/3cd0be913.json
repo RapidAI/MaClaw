@@ -1,0 +1,113 @@
+{
+  "sha": "3cd0be9134e9f9ce539322f8057867058e36821d",
+  "node_id": "C_kwDOQnKvK9oAKDNjZDBiZTkxMzRlOWY5Y2U1MzkzMjJmODA1Nzg2NzA1OGUzNjgyMWQ",
+  "commit": {
+    "author": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-14T07:38:43Z"
+    },
+    "committer": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-14T07:38:43Z"
+    },
+    "message": "fix(llm): hub 上游客户端按上游方言发请求\n\nWorkBuddy 不是普通的 OpenAI chat 端点：它只接受流式请求，还要带上\n该版本的会话头。Hub 代理链用的是裸客户端，转发过去只会拿到\n400 \"Non-stream chat request is currently not supported\"。\n\n按 owner 选路之后，owner 自有模型就是 Hub 真正要调的上游。这条路上\n不能再有方言差异：请求要经由 WorkBuddy 自己的 transport 翻译，非流式\n调用方拿到聚合后的回答。\n\n缓存键带上方言，两种方言不会共用一个客户端。",
+    "tree": {
+      "sha": "93f59f04f8fc8eba73ca5d0a8301c30954abfec6",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/git/trees/93f59f04f8fc8eba73ca5d0a8301c30954abfec6"
+    },
+    "url": "https://api.github.com/repos/RapidAI/MaClaw/git/commits/3cd0be9134e9f9ce539322f8057867058e36821d",
+    "comment_count": 0,
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    }
+  },
+  "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/3cd0be9134e9f9ce539322f8057867058e36821d",
+  "html_url": "https://github.com/RapidAI/MaClaw/commit/3cd0be9134e9f9ce539322f8057867058e36821d",
+  "comments_url": "https://api.github.com/repos/RapidAI/MaClaw/commits/3cd0be9134e9f9ce539322f8057867058e36821d/comments",
+  "author": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "committer": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "parents": [
+    {
+      "sha": "7147921954d97a25dcdb837b86b86bd36013a638",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/7147921954d97a25dcdb837b86b86bd36013a638",
+      "html_url": "https://github.com/RapidAI/MaClaw/commit/7147921954d97a25dcdb837b86b86bd36013a638"
+    }
+  ],
+  "stats": {
+    "total": 96,
+    "additions": 92,
+    "deletions": 4
+  },
+  "files": [
+    {
+      "sha": "4c6ac85142fddbd941610a5dc672934ccaf4f4ca",
+      "filename": "hub/internal/httpapi/llm_provider_handlers.go",
+      "status": "modified",
+      "additions": 33,
+      "deletions": 4,
+      "changes": 37,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/3cd0be9134e9f9ce539322f8057867058e36821d/hub%2Finternal%2Fhttpapi%2Fllm_provider_handlers.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/3cd0be9134e9f9ce539322f8057867058e36821d/hub%2Finternal%2Fhttpapi%2Fllm_provider_handlers.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/hub%2Finternal%2Fhttpapi%2Fllm_provider_handlers.go?ref=3cd0be9134e9f9ce539322f8057867058e36821d",
+      "patch": "@@ -24,6 +24,7 @@ import (\n \t\"github.com/RapidAI/CodeClaw/corelib/agent\"\n \tcorellm \"github.com/RapidAI/CodeClaw/corelib/llm\"\n \t\"github.com/RapidAI/CodeClaw/corelib/llmpool\"\n+\t\"github.com/RapidAI/CodeClaw/corelib/workbuddy\"\n \t\"github.com/RapidAI/CodeClaw/hub/internal/auth\"\n \t\"github.com/RapidAI/CodeClaw/hub/internal/im\"\n \t\"github.com/RapidAI/CodeClaw/hub/internal/llmservice\"\n@@ -6480,24 +6481,52 @@ var (\n \tllmProviderUpstreamStreamHTTPClientCache sync.Map\n )\n \n+// llmProviderUpstreamClientCacheKey names one upstream client.\n+//\n+// The dialect of the upstream decides how the client has to behave, so the\n+// key carries it: a WorkBuddy upstream is called through its own transport\n+// and an ordinary one is not.\n+func llmProviderUpstreamClientCacheKey(timeoutSec int, cfg corelib.MaclawLLMConfig) string {\n+\tdialect := \"plain\"\n+\tif workbuddy.Matches(cfg) {\n+\t\tdialect = \"workbuddy\"\n+\t}\n+\treturn fmt.Sprintf(\"%d|%s\", timeoutSec, dialect)\n+}\n+\n+// llmProviderUpstreamHTTPClient returns the client one upstream call uses.\n+//\n+// A WorkBuddy upstream does not speak plain OpenAI chat: it takes a\n+// streaming request only and needs the conversation headers of its\n+// edition. Its transport rewrites the call and hands a non-streaming\n+// caller one aggregated answer, so the Hub can serve an owner whose model\n+// runs there.\n func llmProviderUpstreamHTTPClient(cfg corelib.MaclawLLMConfig) *http.Client {\n \ttimeoutSec := corelib.NormalizeAgentTimeoutSec(cfg.EffectiveTimeoutSec())\n-\tif client, ok := llmProviderUpstreamHTTPClientCache.Load(timeoutSec); ok {\n+\tcacheKey := llmProviderUpstreamClientCacheKey(timeoutSec, cfg)\n+\tif client, ok := llmProviderUpstreamHTTPClientCache.Load(cacheKey); ok {\n \t\treturn client.(*http.Client)\n \t}\n \tclient := corelib.NewLLMEndpointHTTPClientWithTimeout(timeoutSec)\n-\tactual, _ := llmProviderUpstreamHTTPClientCache.LoadOrStore(timeoutSec, client)\n+\tif workbuddy.Matches(cfg) {\n+\t\tclient = workbuddy.WrapClient(client)\n+\t}\n+\tactual, _ := llmProviderUpstreamHTTPClientCache.LoadOrStore(cacheKey, client)\n \treturn actual.(*http.Client)\n }\n \n func llmProviderUpstreamStreamHTTPClient(cfg corelib.MaclawLLMConfig) *http.Client {\n \ttimeoutSec := corelib.NormalizeAgentTimeoutSec(cfg.EffectiveTimeoutSec())\n-\tif client, ok := llmProviderUpstreamStreamHTTPClientCache.Load(timeoutSec); ok {\n+\tcacheKey := llmProviderUpstreamClientCacheKey(timeoutSec, cfg)\n+\tif client, ok := llmProviderUpstreamStreamHTTPClientCache.Load(cacheKey); ok {\n \t\treturn client.(*http.Client)\n \t}\n \tclient := corelib.NewLLMEndpointHTTPClientWithTimeout(timeoutSec)\n \tclient.Timeout = 0\n-\tactual, _ := llmProviderUpstreamStreamHTTPClientCache.LoadOrStore(timeoutSec, client)\n+\tif workbuddy.Matches(cfg) {\n+\t\tclient = workbuddy.WrapClient(client)\n+\t}\n+\tactual, _ := llmProviderUpstreamStreamHTTPClientCache.LoadOrStore(cacheKey, client)\n \treturn actual.(*http.Client)\n }\n "
+    },
+    {
+      "sha": "425433ec5b86439528451157536d55434302bb69",
+      "filename": "hub/internal/httpapi/llm_provider_upstream_client_test.go",
+      "status": "added",
+      "additions": 59,
+      "deletions": 0,
+      "changes": 59,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/3cd0be9134e9f9ce539322f8057867058e36821d/hub%2Finternal%2Fhttpapi%2Fllm_provider_upstream_client_test.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/3cd0be9134e9f9ce539322f8057867058e36821d/hub%2Finternal%2Fhttpapi%2Fllm_provider_upstream_client_test.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/hub%2Finternal%2Fhttpapi%2Fllm_provider_upstream_client_test.go?ref=3cd0be9134e9f9ce539322f8057867058e36821d",
+      "patch": "@@ -0,0 +1,59 @@\n+package httpapi\n+\n+import (\n+\t\"net/http\"\n+\t\"testing\"\n+\n+\t\"github.com/RapidAI/CodeClaw/corelib\"\n+\t\"github.com/RapidAI/CodeClaw/corelib/workbuddy\"\n+)\n+\n+// A WorkBuddy upstream is not a plain OpenAI chat endpoint: it takes a\n+// streaming request only and needs the conversation headers of its edition.\n+// The Hub therefore calls it through the transport that translates the call,\n+// so an owner whose model runs there is served instead of refused.\n+func TestUpstreamClientSpeaksTheUpstreamDialect(t *testing.T) {\n+\tworkbuddyCfg := corelib.MaclawLLMConfig{\n+\t\tURL:   \"https://www.workbuddy.ai/v2\",\n+\t\tKey:   \"wb-token\",\n+\t\tModel: \"deepseek-v4.1-flash\",\n+\t}\n+\tplainCfg := corelib.MaclawLLMConfig{\n+\t\tURL:   \"https://api.example.com/v1\",\n+\t\tKey:   \"plain-token\",\n+\t\tModel: \"some-model\",\n+\t}\n+\n+\tif _, ok := llmProviderUpstreamHTTPClient(workbuddyCfg).Transport.(*workbuddy.Transport); !ok {\n+\t\tt.Fatalf(\"a WorkBuddy upstream must be called through its own transport\")\n+\t}\n+\tif _, ok := llmProviderUpstreamStreamHTTPClient(workbuddyCfg).Transport.(*workbuddy.Transport); !ok {\n+\t\tt.Fatalf(\"a streaming WorkBuddy call must be called through its own transport\")\n+\t}\n+\tif _, ok := llmProviderUpstreamHTTPClient(plainCfg).Transport.(*workbuddy.Transport); ok {\n+\t\tt.Fatalf(\"an ordinary upstream must not be translated\")\n+\t}\n+\tif _, ok := llmProviderUpstreamStreamHTTPClient(plainCfg).Transport.(*workbuddy.Transport); ok {\n+\t\tt.Fatalf(\"an ordinary streaming upstream must not be translated\")\n+\t}\n+}\n+\n+// The cached clients are shared, so one dialect must not be handed to an\n+// upstream of another dialect.\n+func TestUpstreamClientCacheKeepsDialectsApart(t *testing.T) {\n+\tworkbuddyCfg := corelib.MaclawLLMConfig{URL: \"https://www.workbuddy.ai/v2\", Key: \"wb-token\", Model: \"m\"}\n+\tplainCfg := corelib.MaclawLLMConfig{URL: \"https://api.example.com/v1\", Key: \"plain-token\", Model: \"m\"}\n+\n+\tfirst := llmProviderUpstreamHTTPClient(workbuddyCfg)\n+\tsecond := llmProviderUpstreamHTTPClient(plainCfg)\n+\tif first == second {\n+\t\tt.Fatalf(\"the two dialects must not share one client\")\n+\t}\n+\tif _, ok := first.Transport.(*workbuddy.Transport); !ok {\n+\t\tt.Fatalf(\"the WorkBuddy client lost its transport\")\n+\t}\n+\tif _, ok := second.Transport.(*workbuddy.Transport); ok {\n+\t\tt.Fatalf(\"the plain client gained a transport\")\n+\t}\n+\tvar _ *http.Client = first\n+}"
+    }
+  ]
+}

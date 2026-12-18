@@ -1,0 +1,214 @@
+﻿diff --git a/buddy/firmware/main/buddy_ui.c b/buddy/firmware/main/buddy_ui.c
+index 226142ff0..f105fdcff 100644
+--- a/buddy/firmware/main/buddy_ui.c
++++ b/buddy/firmware/main/buddy_ui.c
+@@ -15,4 +15,11 @@
+ #include "buddy_task_cursor.h"
+ 
++/* Cell-grid text entry points implemented in buddy_font.c. Declared here rather
++ * than in buddy_font.h so the header stays untouched by this change; the
++ * straight-line cell renderer is used by the UI only. */
++void buddy_font_draw_cells(uint16_t *fb, int fw, int fh, int x, int y, const char *text,
++                           uint16_t fg, uint16_t bg, float zoom, int max_px);
++int buddy_font_cells_width(const char *text, float zoom, int max_px);
++
+ #define W 360
+ #define H 360
+@@ -23,4 +30,25 @@
+ #define WEATHER_TEXT_ZOOM 1.25f
+ 
++/** Standby type scale for the square glass only.
++ *
++ * The UI composes a 360x360 canvas; the NV3023 module is 240x240, so
++ * buddy_display downsamples 3:2. A bare 24px cell is therefore 16 physical px
++ * on the glass this build runs on, and the 5x7 ASCII table at scale 1 was only
++ * 7 canvas px (4.7 on glass). Sizes below are chosen in glass pixels:
++ *   brand / date   36 canvas -> 24 glass   (two steps up from 16)
++ *   status/weather 30 canvas -> 20 glass   (one step up)
++ * The round 360 ST77916 keeps its curved text, where the canvas is the glass. */
++#define STANDBY_TITLE_ZOOM 1.5f
++#define STANDBY_LABEL_ZOOM 1.25f
++
++/** Top of the standby status band. The enlarged label cell is 30px tall, so it
++ * sits at y=50..80 and clears the 176px pet asset, whose top edge is y=82. The
++ * 36px title band above it ends at y=44, leaving a 6px gap.
++ *
++ * 50 rather than 46 is deliberate: the panel shows canvas row py*1.5, so a
++ * 4-canvas-row shift is 2.67 physical px and lands as exactly 3 glass rows
++ * (the first ink row moves from glass 30 to glass 33). */
++#define STANDBY_STATUS_Y 50
++
+ #define COL_BG buddy_color(0x0E, 0x11, 0x16)
+ #define COL_PANEL buddy_color(0x18, 0x1E, 0x28)
+@@ -130,4 +158,20 @@ static void draw_centered(uint16_t *fb, int y, const char *text, uint16_t fg, ui
+ }
+ 
++/** Straight text on the 24px cell grid (see buddy_font_draw_cells). Use this
++ * for any line that can mix Latin with Chinese: the 5x7 ASCII table at scale 1
++ * is 7px tall, so a name like "install buddy" rendered next to 24px ideographs
++ * reads as a footnote. */
++static void draw_text_cells(uint16_t *fb, int x, int y, const char *text, uint16_t fg,
++                            uint16_t bg, float zoom, int max_px) {
++    buddy_font_draw_cells(fb, W, H, x, y, text, fg, bg, zoom, max_px);
++}
++
++static void draw_centered_cells(uint16_t *fb, int y, const char *text, uint16_t fg, uint16_t bg,
++                                float zoom, int max_px) {
++    const int limit = max_px > 0 ? max_px : W - 24;
++    const int width = buddy_font_cells_width(text, zoom, limit);
++    draw_text_cells(fb, (W - width) / 2, y, text, fg, bg, zoom, limit);
++}
++
+ /** Copies a prefix that fits `max_px`, appending an ellipsis when truncated.
+  * Returns the number of source bytes consumed. */
+@@ -175,4 +219,42 @@ static size_t fit_text(char *dst, size_t dst_size, const char *src, int scale, i
+ }
+ 
++/** Cell-mode twin of fit_text: same contract, but measures with the 24px grid
++ * metrics so the truncation point matches what buddy_font_draw_cells renders. */
++static size_t fit_text_cells(char *dst, size_t dst_size, const char *src, float zoom, int max_px,
++                             bool ellipsis) {
++    if (!dst || dst_size == 0) return 0;
++    dst[0] = '\0';
++    if (!src) return 0;
++    if (!(zoom > 0.0f)) zoom = 1.0f;
++    if (max_px <= 0) max_px = W - 24;
++
++    const char *ell = "\xE2\x80\xA6";  // U+2026
++    const int ell_adv = ellipsis ? (int)lroundf((float)buddy_font_arc_advance(0x2026) * zoom) : 0;
++    size_t out = 0;
++    int pen = 0;
++    const char *p = src;
++    while (*p) {
++        uint32_t cp = 0;
++        const int len = buddy_font_utf8_next(p, &cp);
++        if (len <= 0) break;
++        const int adv = (int)lroundf((float)buddy_font_arc_advance(cp) * zoom);
++        if (pen + adv > max_px - ell_adv) {
++            if (ellipsis && out + 3 < dst_size) {
++                memcpy(dst + out, ell, 3);
++                out += 3;
++            }
++            dst[out] = '\0';
++            return (size_t)(p - src);
++        }
++        if (out + (size_t)len >= dst_size) break;
++        memcpy(dst + out, p, (size_t)len);
++        out += (size_t)len;
++        pen += adv;
++        p += len;
++    }
++    dst[out] = '\0';
++    return (size_t)(p - src);
++}
++
+ /** Draws a right-aligned ASCII value, e.g. the counter numbers. */
+ static void draw_value_right(uint16_t *fb, int right_x, int y, int value, uint16_t fg,
+@@ -359,14 +441,17 @@ static void draw_task_page(uint16_t *fb, const buddy_view_t *v, int64_t now_ms,
+         // The first line is a clean break. An ellipsis here would mark a title
+         // as cut off even when the rest is drawn on the next line.
+-        const size_t used = fit_text(line1, sizeof(line1), v->current[active].title, 1, text_w, false);
++        const size_t used =
++            fit_text_cells(line1, sizeof(line1), v->current[active].title, 1.0f, text_w, false);
+         const char *rest = v->current[active].title + used;
+         if (*rest) {
+-            fit_text(line2, sizeof(line2), rest, 1, text_w, true);
++            fit_text_cells(line2, sizeof(line2), rest, 1.0f, text_w, true);
+         }
+     } else {
+         strlcpy(line1, "当前没有进行中的任务", sizeof(line1));
+     }
+-    draw_text(fb, text_x, 206, line1, COL_TEXT, COL_BG, 1, text_w);
+-    if (line2[0]) draw_text(fb, text_x, 234, line2, COL_TEXT, COL_BG, 1, text_w);
++    // Cell grid: a task name is usually Latin ("buddy firmware build") and the
++    // 5x7 table drew it 7px tall beside 24px ideographs, i.e. visibly smaller.
++    draw_text_cells(fb, text_x, 206, line1, COL_TEXT, COL_BG, 1.0f, text_w);
++    if (line2[0]) draw_text_cells(fb, text_x, 234, line2, COL_TEXT, COL_BG, 1.0f, text_w);
+ 
+     draw_task_bar(fb, v, active, now_ms);
+@@ -411,6 +496,6 @@ static void draw_task_page(uint16_t *fb, const buddy_view_t *v, int64_t now_ms,
+     if (tail[0]) {
+         char shown[BUDDY_TITLE_BYTES + 24];
+-        fit_text(shown, sizeof(shown), tail, 1, layout->tail_w, true);
+-        draw_centered(fb, 270, shown, tail_color, COL_BG, 1);
++        fit_text_cells(shown, sizeof(shown), tail, 1.0f, layout->tail_w, true);
++        draw_centered_cells(fb, 270, shown, tail_color, COL_BG, 1.0f, layout->tail_w);
+     }
+     if (v->current_count > 1 && v->current_count <= BUDDY_MAX_TASKS && active >= 0 &&
+@@ -710,7 +795,9 @@ static void draw_task_banner(uint16_t *fb, const buddy_view_t *v, int active) {
+         return;
+     }
++    // Phase names are often Latin ("building") and the age is ASCII ("1m20s");
++    // the cell grid keeps them at ideograph weight instead of 7px tall.
+     char fit[160];
+-    fit_text(fit, sizeof(fit), wide, 1, 220, true);
+-    draw_centered(fb, layout->header_y, fit, COL_MUTED, COL_BG, 1);
++    fit_text_cells(fit, sizeof(fit), wide, 1.0f, 220, true);
++    draw_centered_cells(fb, layout->header_y, fit, COL_MUTED, COL_BG, 1.0f, 220);
+ }
+ 
+@@ -769,8 +856,10 @@ static void draw_standby_page(uint16_t *fb, const buddy_view_t *v, int64_t now_m
+     } else if (date_line[0]) {
+         char date_fit[128];
+-        fit_text(date_fit, sizeof(date_fit), date_line, 1, layout->title_w, true);
+-        draw_centered(fb, layout->date_y, date_fit, COL_TEXT, COL_BG, 1);
++        fit_text_cells(date_fit, sizeof(date_fit), date_line, STANDBY_TITLE_ZOOM, layout->title_w, true);
++        draw_centered_cells(fb, layout->date_y, date_fit, COL_TEXT, COL_BG, STANDBY_TITLE_ZOOM,
++                            layout->title_w);
+     } else {
+-        draw_centered(fb, layout->date_y, "MaClaw Buddy", COL_TEXT, COL_BG, 1);
++        draw_centered_cells(fb, layout->date_y, "MaClaw Buddy", COL_TEXT, COL_BG,
++                            STANDBY_TITLE_ZOOM, layout->title_w);
+     }
+     }
+@@ -796,8 +885,9 @@ static void draw_standby_page(uint16_t *fb, const buddy_view_t *v, int64_t now_m
+     }
+ 
+-    // The 176px asset reaches y=82, which covers the bottom of a 24px line
+-    // drawn at y=61. Paint the status after the pet so it stays readable.
++    // The 176px asset reaches y=82, which covers the bottom of the status band.
++    // Paint the status after the pet so it stays readable.
+     if (!v->online) {
+-        draw_centered(fb, 61, muted ? "未连接 · 静音" : "未连接", COL_MUTED, COL_BG, 1);
++        draw_centered_cells(fb, STANDBY_STATUS_Y, muted ? "未连接 · 静音" : "未连接", COL_MUTED, COL_BG,
++                            STANDBY_LABEL_ZOOM, layout->title_w);
+     } else if (v->counts.pending > 0) {
+         char raw[40];
+@@ -805,7 +895,9 @@ static void draw_standby_page(uint16_t *fb, const buddy_view_t *v, int64_t now_m
+         snprintf(raw, sizeof(raw), muted ? "待确认 %d · 静音" : "待确认 %d", v->counts.pending);
+         widen_ascii_digits(buf, sizeof(buf), raw);
+-        draw_centered(fb, 61, buf, COL_WARN, COL_BG, 1);
++        draw_centered_cells(fb, STANDBY_STATUS_Y, buf, COL_WARN, COL_BG, STANDBY_LABEL_ZOOM,
++                            layout->title_w);
+     } else if (muted) {
+-        draw_centered(fb, 61, "静音", COL_WARN, COL_BG, 1);
++        draw_centered_cells(fb, STANDBY_STATUS_Y, "静音", COL_WARN, COL_BG, STANDBY_LABEL_ZOOM,
++                            layout->title_w);
+     }
+ 
+@@ -830,10 +922,13 @@ static void draw_standby_page(uint16_t *fb, const buddy_view_t *v, int64_t now_m
+             }
+         } else {
+-            fit_text(wx_fit, sizeof(wx_fit), wx, 1, layout->title_w, true);
+-            draw_centered(fb, layout->weather_y, wx_fit, COL_ACCENT, COL_BG, 1);
++            fit_text_cells(wx_fit, sizeof(wx_fit), wx, STANDBY_LABEL_ZOOM, layout->title_w, true);
++            draw_centered_cells(fb, layout->weather_y, wx_fit, COL_ACCENT, COL_BG, STANDBY_LABEL_ZOOM,
++                                layout->title_w);
+             if (v->weather_location[0]) {
+                 char loc[64];
+-                fit_text(loc, sizeof(loc), v->weather_location, 1, layout->title_w, true);
+-                draw_centered(fb, layout->location_y, loc, COL_MUTED, COL_BG, 1);
++                fit_text_cells(loc, sizeof(loc), v->weather_location, STANDBY_LABEL_ZOOM,
++                               layout->title_w, true);
++                draw_centered_cells(fb, layout->location_y, loc, COL_MUTED, COL_BG,
++                                    STANDBY_LABEL_ZOOM, layout->title_w);
+             }
+         }
+@@ -841,5 +936,6 @@ static void draw_standby_page(uint16_t *fb, const buddy_view_t *v, int64_t now_m
+         draw_arc_text_bottom(fb, "正在获取天气", 133, COL_MUTED, WEATHER_TEXT_ZOOM);
+     } else {
+-        draw_centered(fb, layout->weather_y, "正在获取天气", COL_MUTED, COL_BG, 1);
++        draw_centered_cells(fb, layout->weather_y, "正在获取天气", COL_MUTED, COL_BG,
++                            STANDBY_LABEL_ZOOM, layout->title_w);
+     }
+ }

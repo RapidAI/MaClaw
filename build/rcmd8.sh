@@ -1,0 +1,1 @@
+cd /tmp && tar czf /tmp/pr.tgz pr && ls -la /tmp/pr.tgz

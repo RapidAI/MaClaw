@@ -1,0 +1,17 @@
+﻿built_at=2026-11-02T17:37:08.9860590+08:00
+git_head=f75eac7675a593d2325ff50d34380150cc6022c3
+git_head_subject=feat: V8.1.0.12490 发版——token bank 共享与管理端、windsurf 客户端跟进
+dirty_entries=
+ M buddy/firmware/main/buddy_protocol.c
+?? buddy/firmware/build-debug/
+?? buddy/firmware/tools/host_preview/
+idf=6.0.2 target=esp32s3 panel=ST77916_360
+clean_cmd=powershell -File build\run_idf.ps1 -WorkDir buddy\firmware fullclean
+build_cmd=powershell -File build\run_idf.ps1 -WorkDir buddy\firmware -B build build
+artifact=F:\workprj\MaClaw\buddy\firmware\build\buddy_firmware.bin
+size_bytes=2129728
+size_hex=0x207f40
+mtime=2026-11-02T17:36:50.2830350+08:00
+sha256=6b8e15342a888ccd678b3fcd2909b6786127c0e0007814b3230b84064b6b75b0
+log_build=build\buddy-build.log
+log_clean=build\buddy-clean.log

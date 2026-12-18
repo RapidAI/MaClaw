@@ -1,0 +1,17 @@
+import os, paramiko, sys
+host = os.environ.get("RHOST", "10.58.34.75")
+user = os.environ.get("RUSER", "mayong")
+pw = os.environ.get("RPW", "")
+cmd = os.environ.get("RCMD", "hostname; date -Is; uname -m; sha256sum /opt/maclaw-node/maclawsrv /opt/maclaw-node/desktopd; systemctl is-active maclaw-srv.service maclaw-desktopd.service; curl -fsS --max-time 5 http://127.0.0.1:18080/version; echo; df -h /opt")
+c = paramiko.SSHClient()
+c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+c.connect(host, username=user, password=pw, timeout=20, banner_timeout=30, auth_timeout=30)
+stdin, stdout, stderr = c.exec_command(cmd, timeout=40)
+out = stdout.read().decode("utf-8", "replace")
+err = stderr.read().decode("utf-8", "replace")
+code = stdout.channel.recv_exit_status()
+print(out)
+if err.strip():
+    print("STDERR:", err, file=sys.stderr)
+print("EXIT:", code)
+c.close()

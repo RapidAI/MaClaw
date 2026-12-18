@@ -1,0 +1,358 @@
+{
+  "tenant_id": "tenant_b50e4314-2315-4c2c-82db-5b7744ea98f0",
+  "user_id": "user_e2c35410-4b05-47ee-8229-77224042e7d1",
+  "app_config": {
+    "claude": {
+      "current_model": "",
+      "models": null
+    },
+    "codex": {
+      "current_model": "",
+      "models": null
+    },
+    "opencode": {
+      "current_model": "",
+      "models": null
+    },
+    "codebuddy": {
+      "current_model": "",
+      "models": null
+    },
+    "iflow": {
+      "current_model": "",
+      "models": null
+    },
+    "kilo": {
+      "current_model": "",
+      "models": null
+    },
+    "projects": [
+      {
+        "id": "default",
+        "name": "Project 1",
+        "path": "",
+        "yolo_mode": false,
+        "admin_mode": false,
+        "python_project": false,
+        "python_env": "",
+        "team_mode": false,
+        "use_proxy": false,
+        "proxy_host": "",
+        "proxy_port": "",
+        "proxy_username": "",
+        "proxy_password": ""
+      }
+    ],
+    "current_project": "default",
+    "active_tool": "",
+    "default_tool": "",
+    "default_tool_provider": "",
+    "hide_startup_popup": false,
+    "hide_maclaw_llm_popup": false,
+    "show_codex": false,
+    "show_opencode": false,
+    "show_codebuddy": false,
+    "show_iflow": false,
+    "show_kilo": false,
+    "language": "",
+    "power_optimization": false,
+    "screen_dim_timeout_min": 0,
+    "workstation_mode": false,
+    "check_update_on_startup": false,
+    "silent_update_enabled": false,
+    "pause_env_check": false,
+    "env_check_done": false,
+    "env_check_interval": 0,
+    "last_env_check_time": "",
+    "default_proxy_enabled": false,
+    "default_proxy_host": "",
+    "default_proxy_port": "",
+    "default_proxy_username": "",
+    "default_proxy_password": "",
+    "remote_enabled": false,
+    "remote_hub_url": "",
+    "remote_hubcenter_url": "",
+    "remote_email": "",
+    "remote_mobile": "",
+    "remote_sn": "",
+    "remote_user_id": "",
+    "remote_machine_id": "",
+    "remote_machine_token": "",
+    "remote_heartbeat_sec": 0,
+    "remote_client_id": "",
+    "default_launch_mode": "",
+    "maclaw_llm_url": "https://codegen.qianxin-inc.cn/api/v1",
+    "maclaw_llm_key": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImNvZGVnZW4tcHJvZC0yMDI2LTA1LTI2LTgzN2QiLCJ0eXAiOiJKV1QifQ.eyJkaXNwbGF5X25hbWUiOiLpqazli4ciLCJuYW1lIjoibWF5b25nIiwiZW1haWwiOiJtYXlvbmdAcWlhbnhpbi5jb20iLCJlbXBsb3llZV9udW1iZXIiOiJBMDAwNzY5IiwiaXNzIjoidG9kbyIsInN1YiI6ImU1NTU4MjY3LWM0M2UtNGU5MS1iZGQwLWU2ZGM3NDRkYmY2YSIsImF1ZCI6WyI2ZDk0MGFiOS0zMmRlLWIyMjctMjkwNS05NGU1MTY5Nzk0MGQiXSwiZXhwIjoxODAyNTkwNTc1LCJpYXQiOjE3ODcwMzg1NzUsImp0aSI6IjAxTTA5V1NCNEpQRDBITktNVjZKQUY3NTBUIn0.JaSU6l_jEAi2Uj9F1xSfR-CmeULhrGvFGCGcvbIwQAT9fSGz_DDfSxGkW7fvZkgCfPVpQMppoLN0Jg8YAkbPyNkmVDx28Ru9riwqVeH3QMTRkw5HfMpY-iR2u7QwatCQP0ijyVO3-Qs0fHaNQPFQ7tCogZyNrV54MYAWE-EiTkK8YosNYLq2JNbpMTRCONHV-4uj2NO9_N8wU3rzL7_xy0YQjIvLTWN-OdfUK7z2vQX2-8be72zmNsfexy_KQXEYKsra0Xqe3g4iRmu8CcTIk_z0B6H2_R3a4qA-ALxeDaZFSmOV-VilVpZXiyESvnKVUVn-ZmsaP1LeJHwYeIRPIQ",
+    "maclaw_llm_model": "vendor/deepseek-v4-flash",
+    "maclaw_llm_protocol": "openai",
+    "maclaw_llm_providers": [
+      {
+        "name": "hub-llm",
+        "url": "https://hub.maclaw.top/api/llm/v1",
+        "key": "gee39p5-QTNUbwexyayWiXMxLXwFv9t31KyvSiOapYc",
+        "model": "auto",
+        "is_hub_service": true,
+        "supports_vision": false
+      },
+      {
+        "id": "legacy_llmp_7a036718836fcb8f",
+        "name": "CodeGen",
+        "url": "https://codegen.qianxin-inc.cn/api/v1",
+        "key": "eyJhbGciOiJSUzI1NiIsImtpZCI6ImNvZGVnZW4tcHJvZC0yMDI2LTA1LTI2LTgzN2QiLCJ0eXAiOiJKV1QifQ.eyJkaXNwbGF5X25hbWUiOiLpqazli4ciLCJuYW1lIjoibWF5b25nIiwiZW1haWwiOiJtYXlvbmdAcWlhbnhpbi5jb20iLCJlbXBsb3llZV9udW1iZXIiOiJBMDAwNzY5IiwiaXNzIjoidG9kbyIsInN1YiI6ImU1NTU4MjY3LWM0M2UtNGU5MS1iZGQwLWU2ZGM3NDRkYmY2YSIsImF1ZCI6WyI2ZDk0MGFiOS0zMmRlLWIyMjctMjkwNS05NGU1MTY5Nzk0MGQiXSwiZXhwIjoxODAyNTkwNTc1LCJpYXQiOjE3ODcwMzg1NzUsImp0aSI6IjAxTTA5V1NCNEpQRDBITktNVjZKQUY3NTBUIn0.JaSU6l_jEAi2Uj9F1xSfR-CmeULhrGvFGCGcvbIwQAT9fSGz_DDfSxGkW7fvZkgCfPVpQMppoLN0Jg8YAkbPyNkmVDx28Ru9riwqVeH3QMTRkw5HfMpY-iR2u7QwatCQP0ijyVO3-Qs0fHaNQPFQ7tCogZyNrV54MYAWE-EiTkK8YosNYLq2JNbpMTRCONHV-4uj2NO9_N8wU3rzL7_xy0YQjIvLTWN-OdfUK7z2vQX2-8be72zmNsfexy_KQXEYKsra0Xqe3g4iRmu8CcTIk_z0B6H2_R3a4qA-ALxeDaZFSmOV-VilVpZXiyESvnKVUVn-ZmsaP1LeJHwYeIRPIQ",
+        "model": "vendor/deepseek-v4-flash",
+        "protocol": "openai",
+        "supports_vision": false
+      }
+    ],
+    "maclaw_llm_current_provider": "CodeGen",
+    "maclaw_llm_profiles": {
+      "version": 0,
+      "assistant": {},
+      "coding": {},
+      "coding_implement": {},
+      "caption": {},
+      "horizon": {
+        "manager": {},
+        "auditor": {},
+        "executor": {}
+      },
+      "foreground": {
+        "model": "vendor/deepseek-v4-flash",
+        "inherit_hub": false,
+        "provider_id": "legacy_llmp_7a036718836fcb8f"
+      },
+      "background": {
+        "model": "vendor/deepseek-v4-flash",
+        "inherit_hub": false,
+        "provider_id": "legacy_llmp_7a036718836fcb8f"
+      },
+      "computer_use": {
+        "model": "vendor/deepseek-v4-flash",
+        "inherit_hub": false,
+        "provider_id": "legacy_llmp_7a036718836fcb8f"
+      },
+      "grounder": {
+        "model": "vendor/deepseek-v4-flash",
+        "inherit_hub": false,
+        "provider_id": "legacy_llmp_7a036718836fcb8f"
+      }
+    },
+    "hub_role_models": {},
+    "maclaw_hub_bot_roles": {
+      "foreground": {},
+      "background": {},
+      "computer_use": {},
+      "grounder": {}
+    },
+    "maclaw_bot_llm_mode": "custom",
+    "llm_prompt_cache": {
+      "enabled": false,
+      "openai_enabled": true,
+      "anthropic_enabled": true,
+      "stream_synthesis_enabled": true,
+      "cache_dir": ".maclaw/llm_prompt_cache",
+      "ttl_seconds": 1800,
+      "memory_max_entries": 256,
+      "memory_max_bytes": 8388608,
+      "disk_max_bytes": 67108864,
+      "normalize_deterministic_params": true,
+      "ignore_model_field": true,
+      "ignore_user_field": true,
+      "ignore_metadata_field": true,
+      "singleflight_wait_timeout_ms": 15000
+    },
+    "answer_cache": {
+      "enabled": false
+    },
+    "tool_cache_maintenance": {
+      "enabled": false,
+      "max_bytes": 536870912,
+      "min_interval_hours": 24,
+      "clean_on_startup": false,
+      "clean_on_exit": false
+    },
+    "system_cleanup": {
+      "enabled": false,
+      "interval_days": 7,
+      "max_bytes": 1073741824
+    },
+    "web_search_strategy": {
+      "version": 0,
+      "preset": "",
+      "mode": "",
+      "engines": null,
+      "browser_fallback_enabled": false,
+      "browser_fallback_engine_id": ""
+    },
+    "subagent_concurrency": 2,
+    "maclaw_role_description": "你的全能数智伴侣MaClaw",
+    "mis_data": {
+      "enabled": false
+    },
+    "group_discussion": {
+      "enabled": false,
+      "discoverable": false,
+      "availability": "available",
+      "suggest_consultation": false,
+      "confirm_before_start": false,
+      "model_visibility": "class_only",
+      "languages": [
+        "zh-Hans"
+      ],
+      "invite_policy": "ask_always",
+      "allow_security_group_free_discussion": false,
+      "allowed_roles": [
+        "observe",
+        "speak",
+        "review"
+      ],
+      "max_risk_level": "medium",
+      "context_policy": "summary_only",
+      "reject_when_dnd": false,
+      "max_rounds": 3,
+      "timeout_seconds": 300,
+      "concurrent_limit": 1,
+      "sensitive_query_policy": "confirm",
+      "auth_request_sound_preset": "classic"
+    },
+    "skill_evolution_enabled": false,
+    "skill_auto_upload_enabled": false,
+    "memory_auto_compress": false,
+    "memory_max_backups": 0,
+    "yolo_mode_allowed": false,
+    "computer_use_enabled": true,
+    "smart_route_enabled": false,
+    "semantic_tool_scope_routing": {
+      "enabled": false,
+      "mode": "",
+      "legacy_text_route": "",
+      "require_catalog_coverage": false,
+      "allow_degraded_read_only": false,
+      "max_selections": 0,
+      "max_schema_tokens": 0,
+      "max_iterations": 0
+    },
+    "gossip_enabled": false,
+    "file_outbound_enabled": false,
+    "image_outbound_enabled": false,
+    "capability_market_policy": {
+      "view_mode": "merged",
+      "preferred_upload_target": "hubcenter",
+      "enterprise_only_install": false,
+      "enterprise_only_search": false,
+      "managed_deployment": {
+        "enabled": true,
+        "retry_interval_minutes": 60,
+        "reinstall_if_removed": true
+      },
+      "recommended_capability": {
+        "enabled": true,
+        "allow_user_dismiss": true
+      },
+      "update_policy": {
+        "enterprise_hub": {
+          "default": "auto_update_approved",
+          "apply_to": [
+            "managed_deployments",
+            "installed_enterprise_capabilities",
+            "recommended_capabilities_installed_by_user"
+          ]
+        },
+        "hubcenter": {
+          "free_capability": "auto_update",
+          "paid_capability": "require_license_and_purchase_policy",
+          "license_or_price_changed": "require_admin_or_purchase_policy",
+          "options": [
+            "auto_update_disabled",
+            "notify_admin",
+            "auto_import_pending_review",
+            "auto_update_patch_only",
+            "auto_update_trusted_publisher"
+          ]
+        }
+      },
+      "source_priority": {
+        "clawhub": 40,
+        "enterprise_hub": 100,
+        "github": 20,
+        "hubcenter": 80
+      },
+      "resource_types": {
+        "mcp": {
+          "allowed_sources": [
+            "enterprise_hub",
+            "hubcenter"
+          ],
+          "default_sources": [
+            "enterprise_hub"
+          ]
+        },
+        "skill": {
+          "allowed_sources": [
+            "enterprise_hub",
+            "hubcenter",
+            "clawhub",
+            "github"
+          ],
+          "default_sources": [
+            "enterprise_hub",
+            "hubcenter"
+          ],
+          "user_configurable_sources": [
+            "clawhub",
+            "github"
+          ]
+        }
+      }
+    },
+    "show_assistant_entry": false,
+    "pet_skin": "ragdoll",
+    "hardware_welcome_text": "Hello, Maclaw",
+    "hardware_welcome_voice_id": "af_heart",
+    "hardware_volume": 70,
+    "hardware_brightness": 70,
+    "im_progress_nudge_enabled": true,
+    "gossip_auto_publish": false,
+    "knowledge_auto_recall_enabled": true,
+    "onboarding_done": false,
+    "vector_search_enabled": true,
+    "office_read_engine": "officeread",
+    "office_read_formats": [
+      "doc",
+      "docx",
+      "ppt",
+      "pptx",
+      "xls",
+      "xlsx"
+    ],
+    "office_read_scope_migrated": false,
+    "office_read_fallback": true,
+    "office_read_emit_markdown": false,
+    "asr_enabled": true,
+    "ocr_enabled": false,
+    "ocr_model_tier": "small",
+    "formula_enabled": false,
+    "latex_tinytex_enabled": false,
+    "diarization_enabled": false,
+    "asr_voice_correction_enabled": false,
+    "tts_enabled": true,
+    "screen_parsing_enabled": true,
+    "chat_bubbles_enabled": true,
+    "preview_auto_open": true,
+    "knowledge_skill_token_budget": 0,
+    "knowledge_vision_llm": {
+      "enabled": false
+    },
+    "auxiliary_llm": {
+      "url": "",
+      "key": "",
+      "model": ""
+    },
+    "moa": {
+      "enabled": false
+    },
+    "shared_agent_loop_enabled": false,
+    "shared_agent_loop_migrated": false
+  },
+  "updated_at": "2026-12-14T13:59:39.905356279+08:00"
+}

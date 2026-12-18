@@ -1,0 +1,113 @@
+{
+  "sha": "34ef68cb76516f5c7416876e291769c9975946dc",
+  "node_id": "C_kwDOQnKvK9oAKDM0ZWY2OGNiNzY1MTZmNWM3NDE2ODc2ZTI5MTc2OWM5OTc1OTQ2ZGM",
+  "commit": {
+    "author": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-13T04:14:07Z"
+    },
+    "committer": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-13T04:14:07Z"
+    },
+    "message": "fix(desktop-bot): 交付形式不能卡住一张新订单 —— 问 PDF 还是正文时先开工\n\n2026-12-13 hub3：'做20年来英伟达股票分析' 连续三次被判成 kind=ask（run_id 为空）。ask 不建 run、不建 commitment，于是没有任何可续的东西，bot 只留下一句'我先整理年度收盘和涨跌幅'。\n\n交付形式是执行时能自己定的默认值：订单点名要文档就出文件，不点名就把数字放在聊天里。开规格卡的流程保持原契约（卡上的待答项由人来定），只有人只知的事实（发给谁）继续等回话。",
+    "tree": {
+      "sha": "b6fd284c37119f2f9e682391a384a178b8e3ddb2",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/git/trees/b6fd284c37119f2f9e682391a384a178b8e3ddb2"
+    },
+    "url": "https://api.github.com/repos/RapidAI/MaClaw/git/commits/34ef68cb76516f5c7416876e291769c9975946dc",
+    "comment_count": 0,
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    }
+  },
+  "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/34ef68cb76516f5c7416876e291769c9975946dc",
+  "html_url": "https://github.com/RapidAI/MaClaw/commit/34ef68cb76516f5c7416876e291769c9975946dc",
+  "comments_url": "https://api.github.com/repos/RapidAI/MaClaw/commits/34ef68cb76516f5c7416876e291769c9975946dc/comments",
+  "author": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "committer": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "parents": [
+    {
+      "sha": "4260d8c8cdcce1903bc71455432dceb977204bd2",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/4260d8c8cdcce1903bc71455432dceb977204bd2",
+      "html_url": "https://github.com/RapidAI/MaClaw/commit/4260d8c8cdcce1903bc71455432dceb977204bd2"
+    }
+  ],
+  "stats": {
+    "total": 212,
+    "additions": 212,
+    "deletions": 0
+  },
+  "files": [
+    {
+      "sha": "7501f1033116003f3ad45668410656c6aa9208aa",
+      "filename": "corelib/agentservice/bot_intake.go",
+      "status": "modified",
+      "additions": 109,
+      "deletions": 0,
+      "changes": 109,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/34ef68cb76516f5c7416876e291769c9975946dc/corelib%2Fagentservice%2Fbot_intake.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/34ef68cb76516f5c7416876e291769c9975946dc/corelib%2Fagentservice%2Fbot_intake.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/corelib%2Fagentservice%2Fbot_intake.go?ref=34ef68cb76516f5c7416876e291769c9975946dc",
+      "patch": "@@ -777,6 +777,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID\n \tout = preferIndependentWeatherOrder(content, running, out)\n \tout = preferOpenSpecCard(p.TenantID, p.UserID, bot, content, out)\n \tout = enforceIntakeAsk(content, out)\n+\tout = deliveryFormStartsTheOrder(p.TenantID, p.UserID, bot, content, out, commitments)\n \tout = bareConfirmationKeepsTheWordsOutOfTheTaskPath(content, out, draft == \"\" && len(commitments) == 0)\n \tout = pendingAnswerKeepsTheAnswerWithItsQuestion(content, out, commitments)\n \tif err := s.persistIntakeCommitmentRequirement(ctx, p, bot, content, out); err != nil {\n@@ -2264,6 +2265,114 @@ func enforceIntakeAsk(content string, out BotIntake) BotIntake {\n \t}\n }\n \n+// deliveryFormStartsTheOrder turns a fresh order that was held by a\n+// question about the form of the result into the task it should have been.\n+//\n+// The form is the run's own choice: the bot delivers a file when the\n+// order names a document and puts the numbers in the chat otherwise, so\n+// asking which one to use stops an order for nothing.\n+//\n+// On hub3 (2026-12-13) the order 「做20年来英伟达股票分析」 was decided\n+// kind=ask with 「交付形式（PDF 或对话正文）？」. An ask creates no run and\n+// no commitment, so there was nothing to continue: the bot said 「我先整理\n+// 年度收盘和涨跌幅」 and nothing ran, three times over.\n+//\n+// An open spec keeps its question. There the person is already settling\n+// the work with the bot, and the card's own open point is the contract\n+// (bot_intake_test.go: TestNewGapOnAClosedSpecStaysAQuestion). A fact\n+// only this person knows keeps its question too: the recipient of a\n+// contract is not the bot's to guess.\n+func deliveryFormStartsTheOrder(tenant, user, bot, content string, out BotIntake, commitments []Commitment) BotIntake {\n+\tif out.Kind != \"ask\" || out.Spec {\n+\t\treturn out\n+\t}\n+\t// A card that is waiting for this person owns these words.\n+\tif out.CommitmentID != \"\" || pendingAnswerCommitment(commitments) != nil {\n+\t\treturn out\n+\t}\n+\t// An open spec card is the other flow that can settle a question.\n+\tif desktopbot.SpecOf(tenant, user, bot) != \"\" {\n+\t\treturn out\n+\t}\n+\tquestion := intakeAskVisibleText(out.Ack, out.Told)\n+\tif question == \"\" || !intakeQuestionIsDeliveryForm(question) {\n+\t\treturn out\n+\t}\n+\t// The words have to name work. A greeting or a status question never\n+\t// reaches here.\n+\tif _, ok := desktopbot.DetectWorkOrder(content); !ok {\n+\t\treturn out\n+\t}\n+\tinstruction := strings.TrimSpace(out.Instruction)\n+\tif instruction == \"\" {\n+\t\tinstruction = strings.TrimSpace(content)\n+\t}\n+\tack := intakeAskStartSentence(out.Ack, out.Told)\n+\treturn BotIntake{\n+\t\tKind:        \"new\",\n+\t\tInstruction: instruction,\n+\t\tAck:         ack,\n+\t\tTold:        ack,\n+\t\tPace:        \"direct\",\n+\t\tPersona:     out.Persona,\n+\t\tReason:      \"the form of the result is the run's own choice\",\n+\t\tPhase:       \"execute\",\n+\t}\n+}\n+\n+// intakeQuestionIsDeliveryForm reports that this question asks about the\n+// form the result takes and about nothing else.\n+//\n+// Every part of it has to be about the form. A question that also asks\n+// for a fact only this person knows is a real wait.\n+func intakeQuestionIsDeliveryForm(question string) bool {\n+\tparts := splitIntakeAskParts(question)\n+\tif len(parts) == 0 {\n+\t\treturn false\n+\t}\n+\tfor _, part := range parts {\n+\t\tif !intakePartIsDeliveryForm(part) {\n+\t\t\treturn false\n+\t\t}\n+\t}\n+\treturn true\n+}\n+\n+// intakePartIsDeliveryForm reports that this part of a question is about\n+// the form the result takes.\n+func intakePartIsDeliveryForm(part string) bool {\n+\tp := strings.ToLower(specTrimWords(part))\n+\tif p == \"\" {\n+\t\treturn false\n+\t}\n+\tfor _, phrase := range []string{\"交付形式\", \"文件形式\", \"输出形式\", \"交付格式\", \"输出格式\", \"文件类型\", \"交付方式\", \"结果形式\"} {\n+\t\tif strings.Contains(p, phrase) {\n+\t\t\treturn true\n+\t\t}\n+\t}\n+\tcompact := strings.NewReplacer(\" \", \"\", \"-\", \"\", \"_\", \"\").Replace(p)\n+\tformWord := strings.Contains(p, \"格式\") || strings.Contains(p, \"形式\")\n+\ttoken := false\n+\tfor _, t := range []string{\"pdf\", \"word\", \"excel\", \"docx\", \"pptx\", \"ppt\", \"csv\", \"markdown\", \"正文\", \"表格\", \"文档\", \"文稿\"} {\n+\t\tif strings.Contains(compact, t) {\n+\t\t\ttoken = true\n+\t\t\tbreak\n+\t\t}\n+\t}\n+\tif !formWord && !token {\n+\t\treturn false\n+\t}\n+\t// The question has to be a choice or a permission about that form:\n+\t// 「做成 PDF 可以吗？」 and 「PDF 还是正文？」 are both about the form,\n+\t// while 「把 PDF 里的表格核对一遍」 is the work itself.\n+\tfor _, c := range []string{\"还是\", \"或者\", \"或\", \"哪个\", \"哪种\", \"什么\", \"可以吗\", \"行吗\", \"好不好\", \"要不要\", \"呢\"} {\n+\t\tif strings.Contains(p, c) {\n+\t\t\treturn true\n+\t\t}\n+\t}\n+\treturn false\n+}\n+\n func specGapQuestion(gap string) string {\n \tgap = strings.TrimSpace(gap)\n \tif gap == \"\" {"
+    },
+    {
+      "sha": "aeac6742703d60b40171812685f81dbbf2f5ca6a",
+      "filename": "corelib/agentservice/bot_intake_delivery_form_test.go",
+      "status": "added",
+      "additions": 103,
+      "deletions": 0,
+      "changes": 103,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/34ef68cb76516f5c7416876e291769c9975946dc/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/34ef68cb76516f5c7416876e291769c9975946dc/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go?ref=34ef68cb76516f5c7416876e291769c9975946dc",
+      "patch": "@@ -0,0 +1,103 @@\n+package agentservice\n+\n+import (\n+\t\"context\"\n+\t\"strings\"\n+\t\"testing\"\n+\n+\t\"github.com/RapidAI/CodeClaw/corelib/desktopbot\"\n+)\n+\n+// A question about the form of the result is not a fact only this person\n+// knows, and it must not hold the work.\n+//\n+// On hub3, 2026-12-13: 「做20年来英伟达股票分析」 was decided kind=ask\n+// with 「交付形式（PDF 或对话正文）？」. An ask creates no run and no\n+// commitment, so there was nothing to continue: the bot said 「我先整理\n+// 年度收盘和涨跌幅」 and nothing ran. The order has to become the task.\n+func TestDeliveryFormQuestionDoesNotHoldTheWork(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcontent := \"做20年来英伟达股票分析\"\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: content}, func(context.Context, string, string) (string, error) {\n+\t\treturn \"{\\\"kind\\\":\\\"ask\\\",\\\"run\\\":0,\\\"ack\\\":\\\"交付形式（PDF 或对话正文）？\\\",\\\"pace\\\":\\\"ask\\\"}\", nil\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"new\" || got.Phase != \"execute\" {\n+\t\tt.Fatalf(\"the delivery-form question held the work: %+v\", got)\n+\t}\n+\tif got.Instruction != content {\n+\t\tt.Fatalf(\"the order was lost: %q\", got.Instruction)\n+\t}\n+\tif strings.ContainsAny(got.Ack, \"?？\") {\n+\t\tt.Fatalf(\"the person got the question instead of the work: %q\", got.Ack)\n+\t}\n+}\n+\n+// The same order the other way round: the model promised the work instead\n+// of asking anything. A turn that names work and asks nothing must start\n+// that work, because a promise is not a task.\n+func TestPromiseWithoutAQuestionStartsTheWork(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcontent := \"做20年来英伟达股票分析\"\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: content}, func(context.Context, string, string) (string, error) {\n+\t\treturn \"{\\\"kind\\\":\\\"ask\\\",\\\"run\\\":0,\\\"ack\\\":\\\"你要的近二十年英伟达股票分析，我先整理年度收盘和涨跌幅。\\\",\\\"pace\\\":\\\"ask\\\"}\", nil\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"new\" || got.Phase != \"execute\" || got.Instruction != content {\n+\t\tt.Fatalf(\"the promise did not become the task: %+v\", got)\n+\t}\n+}\n+\n+// A fact only this person knows is a real wait and keeps its question.\n+// The delivery-form default must not turn every ask into a task.\n+func TestRecipientQuestionStillWaits(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcontent := \"帮我把这批合同发给对方\"\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: content}, func(context.Context, string, string) (string, error) {\n+\t\treturn \"{\\\"kind\\\":\\\"ask\\\",\\\"run\\\":0,\\\"ack\\\":\\\"发给谁？\\\",\\\"pace\\\":\\\"ask\\\"}\", nil\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"ask\" {\n+\t\tt.Fatalf(\"a person-only fact was turned into a task: %+v\", got)\n+\t}\n+}\n+\n+// An open spec keeps the form as its own open point. There the person is\n+// already settling the work with the bot, and the answer settles the card\n+// and starts the work, so the question stays.\n+func TestSpecKeepsTheDeliveryFormAsItsOpenPoint(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcard := \"目标\\n做一份近二十年英伟达股票分析\\n完成标准\\n年度收盘与涨跌幅成表\\n还缺\\n交付形式\"\n+\tdesktopbot.NoteSpec(p.TenantID, p.UserID, \"bot_p\", card)\n+\tjsonCard := strings.ReplaceAll(card, \"\\n\", \"\\\\n\")\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: \"做20年来英伟达股票分析\"}, func(context.Context, string, string) (string, error) {\n+\t\treturn \"{\\\"kind\\\":\\\"ask\\\",\\\"run\\\":0,\\\"spec\\\":true,\\\"phase\\\":\\\"plan\\\",\\\"instruction\\\":\\\"\" + jsonCard + \"\\\",\\\"ack\\\":\\\"交付形式（PDF 或对话正文）？\\\",\\\"pace\\\":\\\"ask\\\"}\", nil\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"ask\" || got.Phase != \"plan\" {\n+\t\tt.Fatalf(\"the open spec did not keep its question: %+v\", got)\n+\t}\n+\tif !intakeAskActionable(got.Ack) {\n+\t\tt.Fatalf(\"the person got a statement instead of a question: %q\", got.Ack)\n+\t}\n+}"
+    }
+  ]
+}

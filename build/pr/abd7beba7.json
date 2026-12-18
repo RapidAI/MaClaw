@@ -1,0 +1,113 @@
+{
+  "sha": "abd7beba702402ef370abfc0e7f0593c2dc0ff85",
+  "node_id": "C_kwDOQnKvK9oAKGFiZDdiZWJhNzAyNDAyZWYzNzBhYmZjMGU3ZjA1OTNjMmRjMGZmODU",
+  "commit": {
+    "author": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-13T05:02:32Z"
+    },
+    "committer": {
+      "name": "znsoft",
+      "email": "znsoft@163.com",
+      "date": "2026-12-13T05:02:35Z"
+    },
+    "message": "fix(desktop-bot): 自审交付形式这条规则 —— 三处我自己引入的缺陷\n\n回头审 34ef68cb + 4607b7be 这两笔，三处问题都在我自己的改动里：\n\n1. applyOpenSpec 里 stripSpecGap(out.Instruction) 把 judge 新写的缺口整条抹掉，哪怕那条缺口跟交付形式无关（比如「用途」）。工作会在缺一条人只知道的事实的情况下开工。改成只抹掉缺口里属于交付形式的那几段，其余照旧（specStripDeliveryFormGaps）。\n\n2. specContentNamesDeliveryForm 用 strings.Contains 认形态词，'keyword' 里含 'word' —— 一句「给每个 keyword 加个说明」就会把交付形式的缺口结掉。拉丁形态词改成词边界匹配（specDeliveryFormLatin），中文形态词仍按包含。\n\n3. 缺口判定只认「整条缺口都在谈交付形式」；「交付形式（PDF 或对话正文）；用途」这种混合缺口一条都不算，形态会被反复问，同一个循环照旧。改成按段拆（specDeliveryFormGapParts）：形态段结掉，人只知道的事实段留着。\n\n再加一道闸：judge 自己问了别的（发给谁？）时，形态被答上也不动那张卡 —— 那条问题还得等人回话。\n\n新增 3 条回归用例（keyword 不是形态、混合缺口保住人只知道的那段、judge 另问的事仍然等回话），agentservice 与 botmgmt 全量只剩既有基线失败。",
+    "tree": {
+      "sha": "885bded093398dda699271a71fe37d49e982cdf4",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/git/trees/885bded093398dda699271a71fe37d49e982cdf4"
+    },
+    "url": "https://api.github.com/repos/RapidAI/MaClaw/git/commits/abd7beba702402ef370abfc0e7f0593c2dc0ff85",
+    "comment_count": 0,
+    "verification": {
+      "verified": false,
+      "reason": "unsigned",
+      "signature": null,
+      "payload": null,
+      "verified_at": null
+    }
+  },
+  "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/abd7beba702402ef370abfc0e7f0593c2dc0ff85",
+  "html_url": "https://github.com/RapidAI/MaClaw/commit/abd7beba702402ef370abfc0e7f0593c2dc0ff85",
+  "comments_url": "https://api.github.com/repos/RapidAI/MaClaw/commits/abd7beba702402ef370abfc0e7f0593c2dc0ff85/comments",
+  "author": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "committer": {
+    "login": "znsoftm",
+    "id": 15354249,
+    "node_id": "MDQ6VXNlcjE1MzU0MjQ5",
+    "avatar_url": "https://avatars.githubusercontent.com/u/15354249?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/znsoftm",
+    "html_url": "https://github.com/znsoftm",
+    "followers_url": "https://api.github.com/users/znsoftm/followers",
+    "following_url": "https://api.github.com/users/znsoftm/following{/other_user}",
+    "gists_url": "https://api.github.com/users/znsoftm/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/znsoftm/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/znsoftm/subscriptions",
+    "organizations_url": "https://api.github.com/users/znsoftm/orgs",
+    "repos_url": "https://api.github.com/users/znsoftm/repos",
+    "events_url": "https://api.github.com/users/znsoftm/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/znsoftm/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "parents": [
+    {
+      "sha": "cff0b176146e809c29c14c87b0f7df051a29e3c2",
+      "url": "https://api.github.com/repos/RapidAI/MaClaw/commits/cff0b176146e809c29c14c87b0f7df051a29e3c2",
+      "html_url": "https://github.com/RapidAI/MaClaw/commit/cff0b176146e809c29c14c87b0f7df051a29e3c2"
+    }
+  ],
+  "stats": {
+    "total": 196,
+    "additions": 167,
+    "deletions": 29
+  },
+  "files": [
+    {
+      "sha": "e5ecb7537c5c0e04912a3d1f7d708b4ee44ed5e6",
+      "filename": "corelib/agentservice/bot_intake.go",
+      "status": "modified",
+      "additions": 97,
+      "deletions": 29,
+      "changes": 126,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/abd7beba702402ef370abfc0e7f0593c2dc0ff85/corelib%2Fagentservice%2Fbot_intake.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/abd7beba702402ef370abfc0e7f0593c2dc0ff85/corelib%2Fagentservice%2Fbot_intake.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/corelib%2Fagentservice%2Fbot_intake.go?ref=abd7beba702402ef370abfc0e7f0593c2dc0ff85",
+      "patch": "@@ -4,6 +4,7 @@ import (\n \t\"context\"\n \t\"encoding/json\"\n \t\"fmt\"\n+\t\"regexp\"\n \t\"strings\"\n \t\"time\"\n \t\"unicode\"\n@@ -908,9 +909,15 @@ func retireOpenSpec(tenant, user, bot, draft, content, reason string) BotIntake\n \t// hub3 (2026-12-13) the classifier timed out and the card kept\n \t// 「交付形式（PDF 或对话正文）」 open, so the order never ran.\n \tif draft != \"\" && specDeliveryFormSettles(draft, content) {\n-\t\tout := specRun(draft, content, BotIntake{Kind: \"new\", Phase: \"execute\", Pace: \"direct\", Reason: reason})\n-\t\tdesktopbot.ClearSpec(tenant, user, bot)\n-\t\treturn out\n+\t\tstripped := specStripDeliveryFormGaps(draft)\n+\t\tif specGapOpen(stripped) == \"\" {\n+\t\t\tout := specRun(stripped, content, BotIntake{Kind: \"new\", Phase: \"execute\", Pace: \"direct\", Reason: reason})\n+\t\t\tdesktopbot.ClearSpec(tenant, user, bot)\n+\t\t\treturn out\n+\t\t}\n+\t\t// Only the form was answered. The rest of the open point keeps\n+\t\t// the card open.\n+\t\tdraft = stripped\n \t}\n \tif draft != \"\" {\n \t\tdraft = clipSpec(foldSpecSupplement(draft, content))\n@@ -1924,10 +1931,25 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt\n \t\tif card == \"\" || specGapOpen(card) == \"\" {\n \t\t\treturn out\n \t\t}\n-\t\tif !specDelegationSettles(card, content) && !specDeliveryFormSettles(card, content) {\n+\t\tif specDelegationSettles(card, content) {\n+\t\t\treturn specRun(card, content, out)\n+\t\t}\n+\t\tif !specDeliveryFormSettles(card, content) {\n \t\t\treturn out\n \t\t}\n-\t\treturn specRun(card, content, out)\n+\t\t// The judge asked something else — a fact only this person\n+\t\t// knows. That question still waits; the form was answered, not\n+\t\t// that one.\n+\t\tif question := intakeAskVisibleText(out.Ack, out.Told); question != \"\" && !intakeQuestionIsDeliveryForm(question) {\n+\t\t\treturn out\n+\t\t}\n+\t\t// The form is settled; the rest of the open point is not. The\n+\t\t// card stays open on that part and asks for it.\n+\t\tstripped := specStripDeliveryFormGaps(card)\n+\t\tif specGapOpen(stripped) == \"\" {\n+\t\t\treturn specRun(stripped, content, out)\n+\t\t}\n+\t\treturn specAsk(stripped, content, out, true)\n \t}\n \tcard := strings.TrimSpace(desktopbot.SpecOf(tenant, user, bot))\n \tif !specCardIsWritten(card) {\n@@ -1970,11 +1992,12 @@ func applyOpenSpec(card, content string, out BotIntake) BotIntake {\n \t\tcard = specStripPermissionGaps(card)\n \t\tout.Instruction = specStripPermissionGaps(out.Instruction)\n \t}\n-\t// The person named the form of the result, so the open point on\n-\t// the card is answered and the card runs instead of asking again.\n+\t// The person named the form of the result, so that part of the\n+\t// open point is answered. The rest of the open point stays: a fact\n+\t// only this person knows is still a real wait.\n \tif specDeliveryFormSettles(card, content) {\n-\t\tcard = stripSpecGap(card)\n-\t\tout.Instruction = stripSpecGap(out.Instruction)\n+\t\tcard = specStripDeliveryFormGaps(card)\n+\t\tout.Instruction = specStripDeliveryFormGaps(out.Instruction)\n \t}\n \tgap := specGapOpen(card)\n \tinstructionGap := specGapOpen(out.Instruction)\n@@ -2361,30 +2384,83 @@ func specDeliveryFormSettles(card, content string) bool {\n \tif specHoldsBack(content) {\n \t\treturn false\n \t}\n-\tif !specContentNamesDeliveryForm(content) {\n+\tif !specNamesDeliveryForm(content) {\n \t\treturn false\n \t}\n \tgap := specGapOpen(card)\n-\treturn gap != \"\" && intakeQuestionIsDeliveryForm(gap)\n+\tif gap == \"\" {\n+\t\treturn false\n+\t}\n+\tform, _ := specDeliveryFormGapParts(gap)\n+\treturn len(form) > 0\n }\n \n-// specContentNamesDeliveryForm reports that the person named the form the\n-// result takes — a pdf, a table, the text in the chat. The form is the\n-// run's own choice, so a card that waits for it is waiting for nothing.\n-func specContentNamesDeliveryForm(content string) bool {\n-\tflat := strings.ToLower(strings.Join(strings.Fields(content), \"\"))\n-\tif flat == \"\" {\n+// specDeliveryFormTokens are the Chinese words that name the form the\n+// result takes: a document, a table, the text in the chat.\n+var specDeliveryFormTokens = []string{\"正文\", \"表格\", \"文档\", \"文稿\"}\n+\n+// specDeliveryFormLatin matches a Latin form token standing on its own.\n+// \"keyword\" is not a Word document, and a word that merely contains a\n+// token must not settle a delivery-form open point.\n+var specDeliveryFormLatin = regexp.MustCompile(`(?i)(^|[^0-9a-z])(pdf|word|excel|docx|pptx|ppt|csv|markdown)([^0-9a-z]|$)`)\n+\n+// specNamesDeliveryForm reports that this text names the form the result\n+// takes — a pdf, a table, the text in the chat. The form is the run's own\n+// choice, so a card that waits for it is waiting for nothing.\n+func specNamesDeliveryForm(text string) bool {\n+\ttext = strings.ToLower(strings.TrimSpace(text))\n+\tif text == \"\" {\n \t\treturn false\n \t}\n-\tcompact := strings.NewReplacer(\" \", \"\", \"-\", \"\", \"_\", \"\").Replace(flat)\n-\tfor _, token := range []string{\"pdf\", \"word\", \"excel\", \"docx\", \"pptx\", \"ppt\", \"csv\", \"markdown\", \"正文\", \"表格\", \"文档\", \"文稿\"} {\n-\t\tif strings.Contains(compact, token) {\n+\tif specDeliveryFormLatin.MatchString(text) {\n+\t\treturn true\n+\t}\n+\tfor _, token := range specDeliveryFormTokens {\n+\t\tif strings.Contains(text, token) {\n \t\t\treturn true\n \t\t}\n \t}\n \treturn false\n }\n \n+// specDeliveryFormGapParts splits an open point into the parts that only\n+// ask about the form of the result and the parts that ask for something\n+// else. The form is the run's own choice, so those parts do not hold the\n+// work; the rest still do.\n+func specDeliveryFormGapParts(gap string) (form []string, rest []string) {\n+\tfor _, part := range splitSpecGapParts(gap) {\n+\t\tpart = specTrimWords(part)\n+\t\tif part == \"\" {\n+\t\t\tcontinue\n+\t\t}\n+\t\tif intakePartIsDeliveryForm(part) {\n+\t\t\tform = append(form, part)\n+\t\t\tcontinue\n+\t\t}\n+\t\trest = append(rest, part)\n+\t}\n+\treturn form, rest\n+}\n+\n+// specStripDeliveryFormGaps removes the delivery-form parts from a card's\n+// open point and leaves the rest: a fact only this person knows is still a\n+// real wait, and stripping it would run the work with that fact missing.\n+func specStripDeliveryFormGaps(card string) string {\n+\t_, gap := specField(card, \"还缺：\", \"还缺:\")\n+\tgap = specTrimWords(gap)\n+\tif gap == \"\" || specGapIsClosed(gap) {\n+\t\treturn card\n+\t}\n+\tform, rest := specDeliveryFormGapParts(gap)\n+\tif len(form) == 0 {\n+\t\treturn card\n+\t}\n+\tif len(rest) == 0 {\n+\t\treturn stripSpecGap(card)\n+\t}\n+\treturn replaceSpecGap(card, strings.Join(rest, \"；\"))\n+}\n+\n // intakeQuestionIsDeliveryForm reports that this question asks about the\n // form the result takes and about nothing else.\n //\n@@ -2415,16 +2491,8 @@ func intakePartIsDeliveryForm(part string) bool {\n \t\t\treturn true\n \t\t}\n \t}\n-\tcompact := strings.NewReplacer(\" \", \"\", \"-\", \"\", \"_\", \"\").Replace(p)\n \tformWord := strings.Contains(p, \"格式\") || strings.Contains(p, \"形式\")\n-\ttoken := false\n-\tfor _, t := range []string{\"pdf\", \"word\", \"excel\", \"docx\", \"pptx\", \"ppt\", \"csv\", \"markdown\", \"正文\", \"表格\", \"文档\", \"文稿\"} {\n-\t\tif strings.Contains(compact, t) {\n-\t\t\ttoken = true\n-\t\t\tbreak\n-\t\t}\n-\t}\n-\tif !formWord && !token {\n+\tif !formWord && !specNamesDeliveryForm(p) {\n \t\treturn false\n \t}\n \t// The question has to be a choice or a permission about that form:"
+    },
+    {
+      "sha": "446d747b87cbca20779cc893b2b9efa8f8d8784d",
+      "filename": "corelib/agentservice/bot_intake_delivery_form_test.go",
+      "status": "modified",
+      "additions": 70,
+      "deletions": 0,
+      "changes": 70,
+      "blob_url": "https://github.com/RapidAI/MaClaw/blob/abd7beba702402ef370abfc0e7f0593c2dc0ff85/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go",
+      "raw_url": "https://github.com/RapidAI/MaClaw/raw/abd7beba702402ef370abfc0e7f0593c2dc0ff85/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go",
+      "contents_url": "https://api.github.com/repos/RapidAI/MaClaw/contents/corelib%2Fagentservice%2Fbot_intake_delivery_form_test.go?ref=abd7beba702402ef370abfc0e7f0593c2dc0ff85",
+      "patch": "@@ -210,6 +210,76 @@ func TestDeliveryFormAnswerStartsTheWorkWhenTheClassifierIsDown(t *testing.T) {\n \t}\n }\n \n+// \"keyword\" is not a Word document. A word that merely contains a form\n+// token must not settle a delivery-form open point.\n+func TestKeywordIsNotADeliveryForm(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcard := \"目标：给每个关键词写说明\\n完成标准：说明成文\\n还缺：交付形式（PDF 或对话正文）\"\n+\tdesktopbot.NoteSpec(p.TenantID, p.UserID, \"bot_p\", card)\n+\tanswer := fmt.Sprintf(`{\"kind\":\"ask\",\"run\":0,\"spec\":true,\"phase\":\"plan\",\"instruction\":%q,\"ack\":\"交付形式（PDF 或对话正文）？\",\"pace\":\"ask\"}`, card)\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: \"给每个 keyword 加个说明\"}, func(context.Context, string, string) (string, error) {\n+\t\treturn answer, nil\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"ask\" || got.Phase != \"plan\" {\n+\t\tt.Fatalf(\"a word that contains a token settled the form: %+v\", got)\n+\t}\n+}\n+\n+// An open point can name the form and a fact only this person knows. The\n+// form is answered, the fact still waits, and the bot asks for the fact\n+// instead of the form again.\n+func TestMixedGapKeepsThePersonOnlyPart(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcard := \"目标：做近20年英伟达股票分析\\n完成标准：年度收盘与涨跌幅成表\\n还缺：交付形式（PDF 或对话正文）；用途\"\n+\tdesktopbot.NoteSpec(p.TenantID, p.UserID, \"bot_p\", card)\n+\tanswer := fmt.Sprintf(`{\"kind\":\"ask\",\"run\":0,\"spec\":true,\"phase\":\"plan\",\"instruction\":%q,\"ack\":\"用途？\",\"pace\":\"ask\"}`, card)\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: \"pdf\"}, func(context.Context, string, string) (string, error) {\n+\t\treturn answer, nil\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"ask\" || got.Phase != \"plan\" {\n+\t\tt.Fatalf(\"the mixed open point did not keep the person-only part: %+v\", got)\n+\t}\n+\tstored := desktopbot.SpecOf(p.TenantID, p.UserID, \"bot_p\")\n+\tif strings.Contains(stored, \"交付形式\") {\n+\t\tt.Fatalf(\"the settled form stayed open: %q\", stored)\n+\t}\n+\tif !strings.Contains(stored, \"用途\") {\n+\t\tt.Fatalf(\"the person-only part was dropped: %q\", stored)\n+\t}\n+}\n+\n+// The judge can ask a question of its own while the card waits on the\n+// form. The form is answered; the judge's own question still waits.\n+func TestAnotherQuestionStillWaitsWhenTheFormIsNamed(t *testing.T) {\n+\tdesktopbot.ResetSpecMemory()\n+\tt.Cleanup(desktopbot.ResetSpecMemory)\n+\tsvc, p, inst := setupCaptureAgentService(t, &captureExecutor{})\n+\tdefer svc.Close()\n+\tcard := \"目标：把这批合同发给对方\\n完成标准：对方收到 PDF\\n还缺：交付形式（PDF 或对话正文）\"\n+\tdesktopbot.NoteSpec(p.TenantID, p.UserID, \"bot_p\", card)\n+\tgot, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: \"bot_p\", Content: \"pdf\"}, func(context.Context, string, string) (string, error) {\n+\t\treturn \"{\\\"kind\\\":\\\"ask\\\",\\\"run\\\":0,\\\"ack\\\":\\\"发给谁？\\\",\\\"pace\\\":\\\"ask\\\"}\", nil\n+\t})\n+\tif err != nil {\n+\t\tt.Fatalf(\"intake: %v\", err)\n+\t}\n+\tif got.Kind != \"ask\" {\n+\t\tt.Fatalf(\"a question only this person knows was turned into a task: %+v\", got)\n+\t}\n+}\n+\n // A fact only this person knows stays a real wait. Naming the form in the\n // same breath does not settle it.\n func TestRecipientGapStillWaitsWhenTheFormIsNamed(t *testing.T) {"
+    }
+  ]
+}
