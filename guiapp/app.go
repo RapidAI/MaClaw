@@ -13793,121 +13793,30 @@ func (a *App) submitBugReport(osVersion, description string, screenshots []strin
 		return nil, errHubCenterSignInRequired
 	}
 	zipPath := filepath.Join(a.GetTempDir(), fmt.Sprintf("maclaw-diagnostics-%d.zip", time.Now().UnixNano()))
-	out, err := os.Create(zipPath)
+	includedFiles, err := a.createBugReportArchive(zipPath, roots, includeDiagnostics)
 	if err != nil {
 		return nil, err
 	}
-	zw := zip.NewWriter(out)
-	// Until it has become the persisted retry archive, every early exit must
-	// close and remove the partial ZIP. Closing first is essential on Windows,
-	// where an open file cannot be removed.
-	keepArchive, archiveClosed, outputClosed := false, false, false
-	defer func() {
-		if !archiveClosed {
-			_ = zw.Close()
-		}
-		if !outputClosed {
-			_ = out.Close()
-		}
-		if !keepArchive {
-			_ = os.Remove(zipPath)
-		}
-	}()
-	var includedFiles int
-	// A feature request still gets bugreports.txt. It does not walk logs
-	// or trajectories, so those directories stay on disk.
-	if includeDiagnostics {
-		for _, root := range []string{"logs", "trajectories"} {
-			base := filepath.Join(a.getMaclawBaseDir(), root)
-			baseInfo, statErr := os.Lstat(base)
-			if statErr != nil {
-				if !os.IsNotExist(statErr) {
-					log.Printf("[bug-report] skipping unreadable %s directory %s: %v", root, base, statErr)
-				}
-				continue
-			}
-			if baseInfo.Mode()&os.ModeSymlink != 0 {
-				log.Printf("[bug-report] skipping symbolic-link diagnostic root: %s", base)
-				continue
-			}
-			if !baseInfo.IsDir() {
-				log.Printf("[bug-report] skipping %s because it is not a directory: %s", root, base)
-				continue
-			}
-			if err := filepath.Walk(base, func(path string, info os.FileInfo, walkErr error) error {
-				if walkErr != nil {
-					if os.IsPermission(walkErr) {
-						log.Printf("[bug-report] skipping inaccessible diagnostic path %s: %v", path, walkErr)
-						return nil
-					}
-					return walkErr
-				}
-				if info == nil || info.IsDir() {
-					return nil
-				}
-				// Diagnostics directories are user-writable. Do not follow symlinks
-				// or read devices/FIFOs, which could leak data outside ~/.maclaw or
-				// block archive creation indefinitely.
-				if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-					return nil
-				}
-				rel, err := filepath.Rel(a.getMaclawBaseDir(), path)
-				if err != nil {
-					return err
-				}
-				in, err := os.Open(path)
-				if err != nil {
-					if os.IsPermission(err) {
-						log.Printf("[bug-report] skipping unreadable diagnostic file %s: %v", path, err)
-						return nil
-					}
-					return err
-				}
-				w, err := zw.Create(filepath.ToSlash(rel))
-				if err != nil {
-					_ = in.Close()
-					return err
-				}
-				_, err = io.Copy(w, in)
-				closeErr := in.Close()
-				if err == nil {
-					includedFiles++
-				}
-				if err == nil {
-					err = closeErr
-				}
-				return err
-			}); err != nil && !os.IsNotExist(err) && !os.IsPermission(err) {
-				return nil, err
-			}
-		}
-	}
-	for _, entry := range roots {
-		if err := writeBugReportZipRoot(zw, entry.name, entry.data); err != nil {
-			return nil, err
-		}
-		includedFiles++
-	}
-	if includedFiles == 0 {
-		return nil, fmt.Errorf("no diagnostic files found; enable problem reporting and reproduce the issue before submitting")
-	}
-	if err := zw.Close(); err != nil {
-		return nil, err
-	}
-	archiveClosed = true
-	if err := out.Close(); err != nil {
-		return nil, err
-	}
-	outputClosed = true
 	zipInfo, err := os.Stat(zipPath)
 	if err != nil {
+		_ = os.Remove(zipPath)
 		return nil, err
 	}
-	if zipInfo.Size() > 100<<20 {
-		return nil, fmt.Errorf("diagnostics archive exceeds the 100 MB upload limit")
+	if zipInfo.Size() > bugReportArchiveLimitBytes {
+		if !includeDiagnostics {
+			_ = os.Remove(zipPath)
+			return nil, fmt.Errorf("diagnostics archive exceeds the 100 MB upload limit")
+		}
+		// The archive overflowed after compression. Rebuild it with early
+		// logs and trajectories dropped at the same cutoff time so the
+		// remaining data covers one recent window.
+		includedFiles, err = a.rebuildTrimmedBugReportArchive(zipPath, roots, screenshots)
+		if err != nil {
+			_ = os.Remove(zipPath)
+			return nil, err
+		}
 	}
 	a.setPendingBugReportUpload(zipPath, includedFiles)
-	keepArchive = true
 	return a.uploadBugReportArchive(zipPath, includedFiles, osVersion, description, screenshots, kind)
 }
 
