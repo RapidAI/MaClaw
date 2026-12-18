@@ -71,6 +71,36 @@ func TestHandleGoalCreateRemoteUnarmedDefersContinuation(t *testing.T) {
 	}
 }
 
+func TestHandleGoalCreateDeadRemoteIgnoresLeftoverLocalTemplatePath(t *testing.T) {
+	h := &IMMessageHandler{goalStore: goal.NewStore("")}
+	userID := stickyTestUserID(t)
+	h.storeStickyCodingWorkbenchMemory(userID, stickyCodingWorkbenchMemory{
+		Kind:             "remote",
+		RemoteSessionID:  "dead-session",
+		RemoteWorkDir:    "/home/u/app",
+		RemoteProjectDir: "/home/u/app",
+	})
+	h.pendingV2SubAgentExecution.Store(userID, true)
+	h.pendingTemplateCodingProjectPath.Store(userID, `D:\workprj\clamav`)
+	t.Cleanup(func() {
+		h.pendingV2SubAgentExecution.Delete(userID)
+		h.pendingTemplateCodingProjectPath.Delete(userID)
+		h.clearStickyCodingWorkbenchMemory(userID)
+	})
+
+	resp := h.handleGoalCreate(IMUserMessage{UserID: userID, Text: "/goal ship feature"}, "ship feature")
+	if resp == nil || resp.Error == "" {
+		t.Fatalf("leftover local template path must not arm dead remote: %+v", resp)
+	}
+	if !strings.Contains(resp.Error, "SSH") && !strings.Contains(resp.Error, "重连") {
+		t.Fatalf("expected reconnect error: %q", resp.Error)
+	}
+	g := h.getGoalStore().Get(userID)
+	if g == nil || g.Status != goal.StatusFailed {
+		t.Fatalf("goal should be stored as failed: %+v", g)
+	}
+}
+
 func TestHandleGoalCommandUsesMessageUserID(t *testing.T) {
 	h := &IMMessageHandler{
 		goalStore: goal.NewStore(""),

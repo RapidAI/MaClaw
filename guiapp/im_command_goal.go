@@ -309,7 +309,9 @@ func (h *IMMessageHandler) handleGoalCreate(msg IMUserMessage, objective string)
 	h.ensurePureCodingArmedForGoalContinuation(userID)
 
 	// Remote pure coding with dead SSH cannot run the plan/execute loop.
-	if h.isPureCodingWorkbenchSession(userID) && !h.hasPendingTemplateSubAgentExecution(userID) {
+	// A leftover local template path is not the SSH engine; only a pending
+	// remote template means this turn can run on the remote host.
+	if h.isPureCodingWorkbenchSession(userID) && !h.remoteCodingSSHEnginePending(userID) {
 		mem := h.getStickyCodingWorkbenchMemory(userID)
 		if strings.TrimSpace(mem.Kind) == "remote" {
 			reason := askUserHintPick(h.imUILang(),
