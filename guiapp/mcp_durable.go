@@ -208,6 +208,74 @@ func (a *App) mcpLoadRunDir(dir string) {
 	a.mcpSaveExpired()
 }
 
+// mcpRunRecordExpired reports whether a terminal run is past the durable
+// retention window. Active rounds, queued tasks and runs awaiting the person
+// are never dropped here; a missing timestamp is treated as fresh.
+func mcpRunRecordExpired(rec *mcpRunRecord, now time.Time) bool {
+	if rec == nil || rec.FinishedAt.IsZero() && rec.progressAt.IsZero() && rec.StartedAt.IsZero() {
+		return false
+	}
+	switch strings.TrimSpace(rec.Status) {
+	case mcpStatusCompleted, mcpStatusFailed, mcpStatusCancelled:
+	default:
+		return false
+	}
+	latest := rec.FinishedAt
+	if latest.IsZero() {
+		latest = rec.progressAt
+	}
+	if latest.IsZero() {
+		latest = rec.StartedAt
+	}
+	return latest.Before(now.Add(-mcpStateRetention))
+}
+
+// mcpPruneStaleRuns drops aged terminal records from the in-memory registries.
+// The disk loader applies mcpStateRetention at startup; a desktop process that
+// stays open for days must apply the same window to its live maps, otherwise
+// every finished task's run, logs and archived rounds stay allocated forever.
+func (a *App) mcpPruneStaleRuns(now time.Time) {
+	if a == nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var expiredPaths []string
+	a.mcpRunsMu.Lock()
+	for path, rec := range a.mcpRuns {
+		if mcpRunRecordExpired(rec, now) {
+			delete(a.mcpRuns, path)
+			delete(a.mcpRunArchive, path)
+			expiredPaths = append(expiredPaths, path)
+		}
+	}
+	for path, list := range a.mcpRunArchive {
+		if len(list) == 0 {
+			delete(a.mcpRunArchive, path)
+			continue
+		}
+		kept := make([]*mcpRunRecord, 0, len(list))
+		for _, rec := range list {
+			if mcpRunRecordExpired(rec, now) {
+				continue
+			}
+			kept = append(kept, rec)
+		}
+		if len(kept) != len(list) {
+			if len(kept) == 0 {
+				delete(a.mcpRunArchive, path)
+			} else {
+				a.mcpRunArchive[path] = kept
+			}
+		}
+	}
+	a.mcpRunsMu.Unlock()
+	for _, path := range expiredPaths {
+		a.mcpMarkTaskExpired(path, now)
+	}
+}
+
 func mcpBundleFresh(bundle mcpDurableBundle) bool {
 	latest := bundle.SavedAt
 	note := func(snap *mcpRunSnapshot) {

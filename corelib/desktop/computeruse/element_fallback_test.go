@@ -57,11 +57,35 @@ func TestElementFallbackUsesActAndKeepsScreenPixels(t *testing.T) {
 		t.Fatalf("type %#v", typed)
 	}
 	acted = nil
-	if _, _, err := Run(env, []Step{{Kind: "set_text", ID: 2, Text: "  "}}, true); err != nil {
+	if _, _, err := Run(env, []Step{{Kind: "set_text", ID: 2, Text: ""}}, true); err != nil {
 		t.Fatal(err)
 	}
 	if len(acted) != 3 || acted[2].Kind != "key" || len(acted[2].Keys) != 1 || acted[2].Keys[0] != "BackSpace" {
 		t.Fatalf("empty %#v", acted)
+	}
+	acted = nil
+	if _, _, err := Run(env, []Step{{Kind: "set_text", ID: 2, Text: "  "}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(acted) != 3 || acted[2].Kind != "type" || acted[2].Text != "  " {
+		t.Fatalf("spaces are text, not a clear: %#v", acted)
+	}
+	var argv [][]string
+	execEnv := env
+	execEnv.Act = nil
+	execEnv.Exec = func(steps [][]string) (string, error) {
+		argv = append(argv, steps...)
+		return "", nil
+	}
+	if _, _, err := Run(execEnv, []Step{{Kind: "set_text", ID: 2, Text: "  "}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(argv) == 0 {
+		t.Fatal("the xdotool fallback ran no command")
+	}
+	last := argv[len(argv)-1]
+	if len(last) != 4 || last[0] != "type" || last[1] != "--delay" || last[2] != "20" || last[3] != "  " {
+		t.Fatalf("xdotool fallback argv %#v", argv)
 	}
 	acted = nil
 	if _, _, err := Run(env, []Step{{Kind: "click", ID: 4, Button: 3, Clicks: 1}}, true); err != nil {

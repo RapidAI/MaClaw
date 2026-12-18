@@ -624,6 +624,212 @@ func TestSkydiveRunToolWaitsForAnInFlightInject(t *testing.T) {
 	}
 }
 
+func TestSkydiveDisarmWhileWaitingForInjectGateDoesNotDispatch(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	held := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	go func() {
+		skydiveInjectEnter()
+		close(held)
+		<-release
+		skydiveInjectLeave()
+	}()
+	select {
+	case <-held:
+	case <-time.After(time.Second):
+		t.Fatal("inject gate was not held")
+	}
+	armed, epoch := skydiveRuntimeSnapshot()
+	if !armed || epoch == 0 {
+		t.Fatalf("armed=%v epoch=%d", armed, epoch)
+	}
+	beat := &skydiveBeat{epoch: epoch, observeGen: skydiveMarkWakeObserved()}
+	dispatched := 0
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched++
+		return "ran"
+	}
+	done := make(chan string, 1)
+	go func() {
+		done <- skydiveBeatPerform(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}})
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if dispatched != 0 {
+		t.Fatal("the beat dispatched before the inject gate opened")
+	}
+	if err := app.SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	unblock()
+	select {
+	case out := <-done:
+		if out != "" || dispatched != 0 {
+			t.Fatalf("dispatched after disarm: out=%q n=%d", out, dispatched)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the waiting beat did not return after the inject gate opened")
+	}
+}
+
+func TestSkydiveDisarmWhileModelIsThinkingDoesNotClick(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	asked := 0
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		asked++
+		close(started)
+		<-release
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"x": 1, "y": 2}}, nil
+	}
+	dispatched := 0
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched++
+		return "ran"
+	}
+	done := make(chan struct{})
+	go func() {
+		skydiveRunWake(app)
+		close(done)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("wake did not ask the model")
+	}
+	if err := app.SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	unblock()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("wake did not return after the model answered")
+	}
+	if asked != 1 || dispatched != 0 {
+		t.Fatalf("asked=%d dispatched=%d", asked, dispatched)
+	}
+}
+
+func TestSkydiveDisarmWhilePartialIsThinkingDoesNotClick(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		close(started)
+		<-release
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e2"}}, nil
+	}
+	dispatched := 0
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched++
+		return "ran"
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- app.SkydiveHearPartial("点一下")
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("partial did not ask the model")
+	}
+	if err := app.SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	unblock()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("partial did not return after the model answered")
+	}
+	if dispatched != 0 {
+		t.Fatalf("dispatched=%d", dispatched)
+	}
+}
+
+func TestSkydiveFinishUtteranceWhenDisarmedIsNoOp(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, reason := skydiveStagePartial("打开记事本", skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e3"}}); !ok {
+		t.Fatal(reason)
+	}
+	dispatched := 0
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched++
+		return "ran"
+	}
+	if err := app.SkydiveFinishUtterance("请打开记事本"); err != nil {
+		t.Fatal(err)
+	}
+	if dispatched != 0 {
+		t.Fatalf("dispatched=%d", dispatched)
+	}
+	if skydivePartialState.pending != nil {
+		t.Fatal("a disarmed finish kept the partial")
+	}
+}
+
+func TestSkydiveCircleHiddenUntilClickPreview(t *testing.T) {
+	prevHide := skydiveHideCircle
+	prevShow := skydiveShowCircle
+	prevPlace := skydivePlaceCircle
+	t.Cleanup(func() {
+		skydiveHideCircle = prevHide
+		skydiveShowCircle = prevShow
+		skydivePlaceCircle = prevPlace
+		skydiveClearLanding()
+	})
+	skydiveClearLanding()
+	if skydiveCircleIsPlaced() {
+		t.Fatal("the circle was placed before a click preview")
+	}
+	placed, shown, hidden := 0, 0, 0
+	skydivePlaceCircle = func(int, int) { placed++ }
+	skydiveShowCircle = func() { shown++ }
+	skydiveHideCircle = func() { hidden++ }
+	skydivePreviewClick(10, 20)
+	if !skydiveCircleIsPlaced() || placed != 1 || shown != 1 {
+		t.Fatalf("placed=%v moves=%d shows=%d", skydiveCircleIsPlaced(), placed, shown)
+	}
+	skydiveClearLanding()
+	if skydiveCircleIsPlaced() {
+		t.Fatal("clear landing kept the circle placed")
+	}
+	if hidden != 0 {
+		t.Fatalf("clear landing hid the circle %d times", hidden)
+	}
+}
+
 func TestSkydiveWakeObservesThenClicksOnce(t *testing.T) {
 	withSkydiveArmHooks(t)
 	prevTitle := computerUseForegroundTitleFn
@@ -1192,6 +1398,9 @@ func TestSkydiveRefreshStoresTheStampedCrop(t *testing.T) {
 	cuPostActionSettle()
 	if settleWaits != 0 {
 		t.Fatal("shared settle waited for a skydive frame")
+	}
+	if skydiveCircleIsPlaced() {
+		t.Fatal("the circle stayed placed after the refresh")
 	}
 }
 

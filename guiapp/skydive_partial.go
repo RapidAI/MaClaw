@@ -1,7 +1,6 @@
 package guiapp
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -23,14 +22,14 @@ var skydivePartialState struct {
 }
 
 func skydiveResetPartials() {
+	skydivePartialFlight.mu.Lock()
 	skydivePartialState.lastActed = ""
 	skydivePartialState.count = 0
 	skydivePartialState.pending = nil
 	skydivePartialState.inflight = 0
-	skydivePartialFlight.mu.Lock()
 	skydivePartialFlight.gen++
 	skydivePartialFlight.flying = false
-	skydivePartialFlight.done = false
+	skydivePartialFlight.done = true
 	skydivePartialFlight.latest = ""
 	skydivePartialFlight.mu.Unlock()
 }
@@ -105,15 +104,29 @@ func skydivePartialEndTranscribe() {
 // observes the current foreground first. That observe is not one of the
 // five whitelist actions.
 func skydiveRunStaged(call skydiveToolCall) string {
+	beat := &skydiveBeat{}
+	if armed, epoch := skydiveRuntimeSnapshot(); armed && epoch != 0 {
+		beat.epoch = epoch
+	}
+	return skydiveRunStagedBeat(call, beat)
+}
+
+func skydiveRunStagedBeat(call skydiveToolCall, beat *skydiveBeat) string {
 	defer skydiveClearWakeObserved()
 	if call.Tool == "computer_click" || call.Tool == "computer_focus" {
 		observed, _, _, _ := skydiveObserveForWake(strings.TrimSpace(cuForegroundTitle()))
 		if strings.Contains(observed, "not in the foreground") || strings.Contains(observed, "could not bring") {
 			return observed
 		}
-		skydiveMarkWakeObserved()
+		if beat != nil && beat.bound() && !skydiveRuntimeEpochValid(beat.epoch) {
+			return ""
+		}
+		gen := skydiveMarkWakeObserved()
+		if beat != nil {
+			beat.observeGen = gen
+		}
 	}
-	return skydiveBeatPerform(&skydiveBeat{}, call)
+	return skydiveBeatPerform(beat, call)
 }
 
 // skydivePartialFlight keeps one model call in flight. A newer partial
@@ -166,7 +179,7 @@ func (a *App) SkydiveHearPartial(text string) error {
 func (a *App) skydivePartialFly(gen int) {
 	for {
 		skydivePartialFlight.mu.Lock()
-		if skydivePartialFlight.done {
+		if skydivePartialFlight.done || !skydiveArmed() {
 			skydivePartialFlight.flying = false
 			skydivePartialFlight.mu.Unlock()
 			return
@@ -189,16 +202,27 @@ func (a *App) skydivePartialOnce(text string, gen int) {
 	if !skydivePartialCurrent(gen) || strings.TrimSpace(text) == "" {
 		return
 	}
+	armed, epoch := skydiveRuntimeSnapshot()
+	if !armed || epoch == 0 {
+		return
+	}
 	defer skydiveClearWakeObserved()
 	observed, image, visionW, visionH := skydiveObserveForWake(strings.TrimSpace(cuForegroundTitle()))
 	if strings.Contains(observed, "not in the foreground") || strings.Contains(observed, "could not bring") {
 		return
 	}
-	skydiveMarkWakeObserved()
+	if !skydiveRuntimeEpochValid(epoch) {
+		return
+	}
+	observeGen := skydiveMarkWakeObserved()
 	if !skydivePartialCurrent(gen) {
 		return
 	}
-	call, err := skydiveAskModel(context.Background(), a, skydivePartialPrompt(), observed+"\n"+text, image, visionW, visionH)
+	ctx := skydiveModelContext()
+	if ctx == nil {
+		return
+	}
+	call, err := skydiveAskModel(ctx, a, skydivePartialPrompt(), observed+"\n"+text, image, visionW, visionH)
 	if err != nil {
 		return
 	}
@@ -206,7 +230,7 @@ func (a *App) skydivePartialOnce(text string, gen int) {
 		return
 	}
 	skydivePartialFlight.mu.Lock()
-	if skydivePartialFlight.done || gen != skydivePartialFlight.gen {
+	if skydivePartialFlight.done || gen != skydivePartialFlight.gen || !skydiveRuntimeEpochValid(epoch) {
 		skydivePartialFlight.mu.Unlock()
 		return
 	}
@@ -218,15 +242,21 @@ func (a *App) skydivePartialOnce(text string, gen int) {
 	if !ok {
 		return
 	}
-	skydiveBeatPerform(&skydiveBeat{}, call)
+	beat := &skydiveBeat{epoch: epoch, observeGen: observeGen}
+	if !beat.commitAllowed() {
+		return
+	}
+	skydiveBeatPerform(beat, call)
 }
 
 // SkydiveFinishUtterance drops a preparation the final words no longer
 // contain. A preparation that is still in those words is sent once.
 func (a *App) SkydiveFinishUtterance(text string) error {
 	if !skydiveArmed() {
-		return errors.New("skydive is off")
+		skydiveResetPartials()
+		return nil
 	}
+	beat := &skydiveBeat{}
 	skydivePartialFlight.mu.Lock()
 	skydivePartialFlight.gen++
 	skydivePartialFlight.done = true
@@ -234,9 +264,13 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	call, ok := skydiveTakePartial(text)
 	skydivePartialState.count = 0
 	skydivePartialState.lastActed = ""
+	if armed, epoch := skydiveRuntimeSnapshot(); armed && epoch != 0 {
+		beat.epoch = epoch
+	}
+	skydiveBumpObserveGen()
 	skydivePartialFlight.mu.Unlock()
 	if ok {
-		skydiveRunStaged(call)
+		skydiveRunStagedBeat(call, beat)
 	}
 	return nil
 }

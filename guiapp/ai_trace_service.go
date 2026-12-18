@@ -12,6 +12,10 @@ import (
 const (
 	traceEventLimit    = 128
 	traceEvidenceLimit = 96
+	// traceRunRetentionLimit bounds the runs (and each run's bounded event and
+	// evidence slices) kept in memory. Every AI turn starts a job/run, so a
+	// long-lived desktop process otherwise retained every completed run forever.
+	traceRunRetentionLimit = 128
 )
 
 // generateID produces a unique ID for trace jobs and runs.
@@ -70,6 +74,7 @@ func (s *AITraceService) StartJobRun(kind TraceJobKind, title, source, userID, p
 	s.mu.Lock()
 	s.jobs[jobID] = job
 	s.runs[runID] = run
+	s.pruneRunsLocked()
 	s.mu.Unlock()
 	return cloneTraceJob(job), cloneTraceRun(run)
 }
@@ -143,6 +148,66 @@ func (s *AITraceService) UpdateRun(runID string, status TraceRunStatus, summary,
 		job.Status = status
 		job.LatestRunID = runID
 		job.UpdatedAt = now
+	}
+	if isTraceTerminalStatus(status) {
+		s.pruneRunsLocked()
+	}
+}
+
+// pruneRunsLocked keeps the service bounded while preserving every active run.
+// Oldest terminal runs are evicted first, together with their events, evidence
+// and any job left without a run. Caller holds s.mu.
+func (s *AITraceService) pruneRunsLocked() {
+	if s == nil {
+		return
+	}
+	evicted := false
+	if len(s.runs) > traceRunRetentionLimit {
+		terminal := make([]*TraceRun, 0, len(s.runs))
+		for _, run := range s.runs {
+			if run != nil && isTraceTerminalStatus(run.Status) {
+				terminal = append(terminal, run)
+			}
+		}
+		excess := len(s.runs) - traceRunRetentionLimit
+		if excess > len(terminal) {
+			excess = len(terminal)
+		}
+		if excess > 0 {
+			sort.SliceStable(terminal, func(i, j int) bool {
+				left, right := terminal[i], terminal[j]
+				if left.EndedAt != right.EndedAt {
+					return left.EndedAt < right.EndedAt
+				}
+				if left.UpdatedAt != right.UpdatedAt {
+					return left.UpdatedAt < right.UpdatedAt
+				}
+				if left.StartedAt != right.StartedAt {
+					return left.StartedAt < right.StartedAt
+				}
+				return left.RunID < right.RunID
+			})
+			for _, run := range terminal[:excess] {
+				delete(s.runs, run.RunID)
+				delete(s.events, run.RunID)
+				delete(s.evidence, run.RunID)
+				evicted = true
+			}
+		}
+	}
+	if !evicted && len(s.jobs) <= traceRunRetentionLimit {
+		return
+	}
+	liveJobs := make(map[string]struct{}, len(s.runs))
+	for _, run := range s.runs {
+		if run != nil {
+			liveJobs[run.JobID] = struct{}{}
+		}
+	}
+	for jobID := range s.jobs {
+		if _, ok := liveJobs[jobID]; !ok {
+			delete(s.jobs, jobID)
+		}
 	}
 }
 

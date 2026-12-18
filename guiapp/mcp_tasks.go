@@ -1921,6 +1921,7 @@ func (a *App) mcpGetTask(ctx context.Context, projectPath, runID string) (mcpTas
 		return mcpTaskView{}, mcpErr(mcpCodeTaskNotFound, "没有找到这个任务", path, runID)
 	}
 	a.mcpLoadDurable()
+	a.mcpPruneStaleRuns(time.Now())
 	if saved, ok := a.mcpViewFromRegistry(path); ok && mcpIsCloudAgent(saved) {
 		if err := mcpRunMismatch(saved, path, runID); err != nil {
 			return mcpTaskView{}, err
@@ -2083,6 +2084,7 @@ func (a *App) mcpListTasks(ctx context.Context) ([]mcpTaskView, error) {
 		return []mcpTaskView{}, nil
 	}
 	a.mcpLoadDurable()
+	a.mcpPruneStaleRuns(time.Now())
 	listed := a.ListTasks(50)
 	seen := map[string]struct{}{}
 	out := make([]mcpTaskView, 0, len(listed))
@@ -2558,6 +2560,7 @@ func (a *App) mcpCommitRun(rec *mcpRunRecord, token uint64, replaceRunning bool,
 	if a == nil || rec == nil {
 		return nil, false, errors.New("没有创建任务")
 	}
+	a.mcpPruneStaleRuns(time.Now())
 	path := normalizeProjectSessionPath(rec.ProjectPath)
 	rec.ProjectPath = path
 	persist := false

@@ -5,6 +5,7 @@ package guiapp
 import (
 	"image"
 	"image/color"
+	"sync"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -23,38 +24,62 @@ func init() {
 }
 
 var (
-	skydiveCircleHWND  uintptr
-	skydiveCircleX     int
-	skydiveCircleY     int
-	skydiveCircleClass uintptr
+	skydiveCircleMu      sync.Mutex
+	skydiveCircleHWND    uintptr
+	skydiveCircleX       int
+	skydiveCircleY       int
+	skydiveCircleClass   uintptr
+	skydiveCirclePainted bool
+	skydiveCircleShown   bool
+	skydiveCircleLastX   int
+	skydiveCircleLastY   int
 )
 
 func skydiveHideCircleWindow() {
-	if testing.Testing() || skydiveCircleHWND == 0 {
-		return
-	}
-	procShowWindowFloat.Call(skydiveCircleHWND, skydiveSwHide)
-}
-
-func skydiveShowCircleWindow() {
 	if testing.Testing() {
 		return
 	}
-	hwnd := skydiveEnsureCircleWindow()
+	skydiveCircleMu.Lock()
+	defer skydiveCircleMu.Unlock()
+	if skydiveCircleHWND == 0 || !skydiveCircleShown {
+		return
+	}
+	procShowWindowFloat.Call(skydiveCircleHWND, skydiveSwHide)
+	skydiveCircleShown = false
+}
+
+func skydiveShowCircleWindow() {
+	if testing.Testing() || !skydiveCircleIsPlaced() {
+		return
+	}
+	skydiveCircleMu.Lock()
+	defer skydiveCircleMu.Unlock()
+	hwnd := skydiveEnsureCircleWindowLocked()
 	if hwnd == 0 {
 		return
 	}
-	procMoveWindowProc.Call(hwnd, uintptr(skydiveCircleX), uintptr(skydiveCircleY), skydiveCircleSize, skydiveCircleSize, 1)
-	applyNRGBAToLayeredWindow(hwnd, skydiveCircleBitmap(), skydiveCircleSize)
-	procShowWindowFloat.Call(hwnd, skydiveSwShowNA)
+	if !skydiveCirclePainted {
+		applyNRGBAToLayeredWindow(hwnd, skydiveCircleBitmap(), skydiveCircleSize)
+		skydiveCirclePainted = true
+	}
+	if skydiveCircleLastX != skydiveCircleX || skydiveCircleLastY != skydiveCircleY {
+		procMoveWindowProc.Call(hwnd, uintptr(skydiveCircleX), uintptr(skydiveCircleY), skydiveCircleSize, skydiveCircleSize, 1)
+		skydiveCircleLastX, skydiveCircleLastY = skydiveCircleX, skydiveCircleY
+	}
+	if !skydiveCircleShown {
+		procShowWindowFloat.Call(hwnd, skydiveSwShowNA)
+		skydiveCircleShown = true
+	}
 }
 
 func skydiveMoveCircleWindow(x, y int) {
+	skydiveCircleMu.Lock()
 	skydiveCircleX = x - skydiveCircleSize/2
 	skydiveCircleY = y - skydiveCircleSize/2
+	skydiveCircleMu.Unlock()
 }
 
-func skydiveEnsureCircleWindow() uintptr {
+func skydiveEnsureCircleWindowLocked() uintptr {
 	if skydiveCircleHWND != 0 {
 		return skydiveCircleHWND
 	}
@@ -86,6 +111,9 @@ func skydiveEnsureCircleWindow() uintptr {
 		0, 0, hInstance, 0,
 	)
 	skydiveCircleHWND = hwnd
+	skydiveCircleLastX, skydiveCircleLastY = skydiveCircleX, skydiveCircleY
+	skydiveCirclePainted = false
+	skydiveCircleShown = false
 	return hwnd
 }
 
@@ -94,18 +122,26 @@ func skydiveCircleWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	return ret
 }
 
+var (
+	skydiveCircleBitmapOnce sync.Once
+	skydiveCircleBitmapImg  *image.NRGBA
+)
+
 func skydiveCircleBitmap() *image.NRGBA {
-	img := image.NewNRGBA(image.Rect(0, 0, skydiveCircleSize, skydiveCircleSize))
-	cx, cy := skydiveCircleSize/2, skydiveCircleSize/2
-	ring := color.NRGBA{R: 40, G: 120, B: 255, A: 230}
-	for y := 0; y < skydiveCircleSize; y++ {
-		for x := 0; x < skydiveCircleSize; x++ {
-			dx, dy := x-cx, y-cy
-			d2 := dx*dx + dy*dy
-			if d2 >= 16*16 && d2 <= 20*20 {
-				img.SetNRGBA(x, y, ring)
+	skydiveCircleBitmapOnce.Do(func() {
+		img := image.NewNRGBA(image.Rect(0, 0, skydiveCircleSize, skydiveCircleSize))
+		cx, cy := skydiveCircleSize/2, skydiveCircleSize/2
+		ring := color.NRGBA{R: 40, G: 120, B: 255, A: 230}
+		for y := 0; y < skydiveCircleSize; y++ {
+			for x := 0; x < skydiveCircleSize; x++ {
+				dx, dy := x-cx, y-cy
+				d2 := dx*dx + dy*dy
+				if d2 >= 16*16 && d2 <= 20*20 {
+					img.SetNRGBA(x, y, ring)
+				}
 			}
 		}
-	}
-	return img
+		skydiveCircleBitmapImg = img
+	})
+	return skydiveCircleBitmapImg
 }

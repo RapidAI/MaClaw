@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib/computeruse"
 )
@@ -27,9 +28,11 @@ func skydiveCircleExStyle() uint32 {
 }
 
 var (
-	skydiveLandingSet bool
-	skydiveLandingX   int
-	skydiveLandingY   int
+	skydiveLandingMu    sync.Mutex
+	skydiveLandingSet   bool
+	skydiveLandingX     int
+	skydiveLandingY     int
+	skydiveCirclePlaced bool
 )
 
 // skydivePlaceCircle moves the on-screen circle to the point that is about
@@ -37,9 +40,12 @@ var (
 var skydivePlaceCircle = func(x, y int) {}
 
 func skydivePreviewClick(x, y int) {
+	skydiveLandingMu.Lock()
 	skydiveLandingSet = true
 	skydiveLandingX = x
 	skydiveLandingY = y
+	skydiveCirclePlaced = true
+	skydiveLandingMu.Unlock()
 	if skydivePlaceCircle != nil {
 		skydivePlaceCircle(x, y)
 	}
@@ -48,14 +54,42 @@ func skydivePreviewClick(x, y int) {
 	}
 }
 
+// skydiveCircleIsPlaced keeps the on-screen circle hidden until a click has
+// actually been previewed. The diff loop hides and shows the circle around
+// every crop, and showing it before a preview created it at (0,0).
+func skydiveCircleIsPlaced() bool {
+	skydiveLandingMu.Lock()
+	defer skydiveLandingMu.Unlock()
+	return skydiveCirclePlaced
+}
+
 func skydiveClearLanding() {
+	skydiveLandingMu.Lock()
 	skydiveLandingSet = false
+	skydiveCirclePlaced = false
+	skydiveLandingMu.Unlock()
+}
+
+func skydiveConsumeLanding() {
+	skydiveLandingMu.Lock()
+	skydiveLandingSet = false
+	skydiveLandingMu.Unlock()
+}
+
+func skydiveForgetPlacedCircle() {
+	skydiveLandingMu.Lock()
+	skydiveCirclePlaced = false
+	skydiveLandingMu.Unlock()
 }
 
 // skydiveStampLanding marks the pointer's landing on the refresh crop.
 // The marked image is what ApplyRefreshCapture stores.
 func skydiveStampLanding(pngB64 string, meta computeruse.ScreenMeta) string {
-	if !skydiveLandingSet || pngB64 == "" {
+	skydiveLandingMu.Lock()
+	set := skydiveLandingSet
+	lx, ly := skydiveLandingX, skydiveLandingY
+	skydiveLandingMu.Unlock()
+	if !set || pngB64 == "" {
 		return pngB64
 	}
 	raw, err := base64.StdEncoding.DecodeString(pngB64)
@@ -69,8 +103,8 @@ func skydiveStampLanding(pngB64 string, meta computeruse.ScreenMeta) string {
 	b := src.Bounds()
 	dst := image.NewNRGBA(b)
 	draw.Draw(dst, b, src, b.Min, draw.Src)
-	sx := skydiveLandingX - meta.OriginX
-	sy := skydiveLandingY - meta.OriginY
+	sx := lx - meta.OriginX
+	sy := ly - meta.OriginY
 	if meta.Width > 0 && meta.Height > 0 && (b.Dx() != meta.Width || b.Dy() != meta.Height) {
 		sx = sx * b.Dx() / meta.Width
 		sy = sy * b.Dy() / meta.Height
@@ -101,6 +135,12 @@ func markSkydiveRing(dst *image.NRGBA, cx, cy int) {
 func skydiveApplyRefresh(meta computeruse.ScreenMeta, pngB64 string) {
 	if skydiveBound() {
 		pngB64 = skydiveStampLanding(pngB64, meta)
+		skydiveConsumeLanding()
+		skydiveForgetPlacedCircle()
+		if skydiveHideCircle != nil {
+			skydiveHideCircle()
+		}
+		skydiveBumpObserveGen()
 	}
 	cuSession().ApplyRefreshCapture(meta, pngB64)
 }

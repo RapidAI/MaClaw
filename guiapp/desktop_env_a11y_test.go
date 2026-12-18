@@ -755,6 +755,40 @@ func TestChatAndMbotNameEachOtherWhenTheScreenIsBusy(t *testing.T) {
 	}
 }
 
+func TestA11yActWithoutAnInputSimulatorRefusesInsteadOfPanicking(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	installA11ySeams(t, notepadA11yTree())
+	svc.input = nil
+	if out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yProbe},
+	}); out["ok"] != true {
+		t.Fatal(out)
+	}
+	clicked := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yAct, "do": "click", "id": float64(2)},
+	})
+	if clicked["ok"] != false || !strings.Contains(clicked["error"].(string), "input simulation") {
+		t.Fatalf("click %#v", clicked)
+	}
+	typed := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yAct, "do": "set_text", "id": float64(2), "text": "hi"},
+	})
+	if typed["ok"] != false || !strings.Contains(typed["error"].(string), "input simulation") {
+		t.Fatalf("set_text %#v", typed)
+	}
+	located := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yAct, "do": "locate", "id": float64(2)},
+	})
+	if located["ok"] != true || located["method"] != "locate" {
+		t.Fatalf("locate %#v", located)
+	}
+}
+
 type a11yTypeInput struct {
 	stepRecordingInput
 	typed string

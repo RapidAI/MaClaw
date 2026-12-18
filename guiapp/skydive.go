@@ -43,13 +43,21 @@ var skydiveLeasePathFn = computerUseLeasePath
 // must not run MapVisionClick.
 var (
 	skydiveObservedMu  sync.Mutex
-	skydiveObservedByG = map[uint64]bool{}
+	skydiveObservedByG = map[uint64]uint64{}
 )
 
-func skydiveMarkWakeObserved() {
+// skydiveMarkWakeObserved records the generation of this observation for the
+// current goroutine and returns it. A beat commits only while its generation
+// is still the newest one.
+func skydiveMarkWakeObserved() uint64 {
+	skydiveRT.mu.Lock()
+	skydiveRT.observeGen++
+	gen := skydiveRT.observeGen
+	skydiveRT.mu.Unlock()
 	skydiveObservedMu.Lock()
-	skydiveObservedByG[computerUseGoroutineID()] = true
+	skydiveObservedByG[computerUseGoroutineID()] = gen
 	skydiveObservedMu.Unlock()
+	return gen
 }
 
 func skydiveClearWakeObserved() {
@@ -60,13 +68,29 @@ func skydiveClearWakeObserved() {
 
 func skydiveClearAllWakeObserved() {
 	skydiveObservedMu.Lock()
-	skydiveObservedByG = map[uint64]bool{}
+	skydiveObservedByG = map[uint64]uint64{}
 	skydiveObservedMu.Unlock()
 }
 
+func skydiveCurrentObserveGen() uint64 {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydiveRT.observeGen
+}
+
+func skydiveBumpObserveGen() {
+	skydiveRT.mu.Lock()
+	skydiveRT.observeGen++
+	skydiveRT.mu.Unlock()
+}
+
 func skydiveWakeSawObserve() bool {
+	gen := skydiveCurrentObserveGen()
+	if gen == 0 {
+		return false
+	}
 	skydiveObservedMu.Lock()
-	ok := skydiveObservedByG[computerUseGoroutineID()]
+	ok := skydiveObservedByG[computerUseGoroutineID()] == gen
 	skydiveObservedMu.Unlock()
 	return ok
 }
@@ -86,17 +110,76 @@ var skydiveWrote struct {
 var skydiveQuiet atomic.Bool
 
 type skydiveRuntime struct {
-	mu         sync.Mutex
-	armed      bool
-	sessionKey string
-	utterance  string
-	app        *App
-	cancel     context.CancelFunc
-	frames     []skydiveFrame
-	lastAction string
+	mu             sync.Mutex
+	armed          bool
+	epoch          uint64
+	observeGen     uint64
+	sessionKey     string
+	utterance      string
+	app            *App
+	cancel         context.CancelFunc
+	ctx            context.Context
+	frames         []skydiveFrame
+	lastAction     string
+	inFlightTools  int
+	pendingRelease bool
+	pendingForget  bool
+	pendingEpoch   uint64
 }
 
 var skydiveRT skydiveRuntime
+
+func skydiveRuntimeSnapshot() (armed bool, epoch uint64) {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydiveRT.armed, skydiveRT.epoch
+}
+
+func skydiveRuntimeEpochValid(epoch uint64) bool {
+	armed, current := skydiveRuntimeSnapshot()
+	return armed && epoch != 0 && current == epoch
+}
+
+func skydiveModelContext() context.Context {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	if !skydiveRT.armed || skydiveRT.ctx == nil {
+		return nil
+	}
+	return skydiveRT.ctx
+}
+
+func skydiveEnterTool() {
+	skydiveRT.mu.Lock()
+	skydiveRT.inFlightTools++
+	skydiveRT.mu.Unlock()
+}
+
+// skydiveLeaveTool runs after the tool snapshot is restored. Release and
+// forget wait for the last in-flight tool so another owner's sticky mark is
+// never dropped while a Skydive snapshot still has to write it back.
+func skydiveLeaveTool() {
+	skydiveRT.mu.Lock()
+	if skydiveRT.inFlightTools > 0 {
+		skydiveRT.inFlightTools--
+	}
+	cleanupRelease := skydiveRT.inFlightTools == 0 && skydiveRT.pendingRelease &&
+		skydiveRT.pendingEpoch == skydiveRT.epoch && !skydiveRT.armed
+	cleanupForget := false
+	if cleanupRelease {
+		cleanupForget = skydiveRT.pendingForget
+		skydiveRT.pendingRelease = false
+		skydiveRT.pendingForget = false
+	}
+	skydiveRT.mu.Unlock()
+	if !cleanupRelease {
+		return
+	}
+	releaseComputerUseSessionForOwner(skydiveOwner)
+	if cleanupForget {
+		skydiveForgetSessionIfClean()
+	}
+}
 
 func skydiveArmed() bool {
 	skydiveRT.mu.Lock()
@@ -204,9 +287,18 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) error {
 		}
 	}
 	skydiveRT.mu.Lock()
-	defer skydiveRT.mu.Unlock()
 	if skydiveRT.armed {
 		skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
+		skydiveRT.mu.Unlock()
+		return nil
+	}
+	skydiveRT.mu.Unlock()
+	skydiveResetPartials()
+	skydiveClearAllWakeObserved()
+	skydiveRT.mu.Lock()
+	if skydiveRT.armed {
+		skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
+		skydiveRT.mu.Unlock()
 		return nil
 	}
 	if sess := cuSessionForOwner(skydiveOwner); sess != nil {
@@ -215,10 +307,18 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) error {
 		sess.ClearWindowHung()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	skydiveRT.epoch++
 	skydiveRT.armed = true
 	skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
+	skydiveRT.utterance = ""
+	skydiveRT.lastAction = ""
 	skydiveRT.app = a
 	skydiveRT.cancel = cancel
+	skydiveRT.ctx = ctx
+	skydiveRT.pendingRelease = false
+	skydiveRT.pendingForget = false
+	skydiveRT.pendingEpoch = 0
+	skydiveRT.mu.Unlock()
 	go skydiveLoop(ctx)
 	return nil
 }
@@ -229,6 +329,13 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) error {
 // acceptanceStopCancel.
 func (a *App) SkydiveDisarm() error {
 	skydiveDisarmFromControl()
+	skydiveRT.mu.Lock()
+	if skydiveRT.inFlightTools > 0 && !skydiveRT.armed && skydiveRT.pendingRelease {
+		skydiveRT.pendingForget = true
+		skydiveRT.mu.Unlock()
+		return nil
+	}
+	skydiveRT.mu.Unlock()
 	skydiveForgetSessionIfClean()
 	return nil
 }
@@ -254,10 +361,23 @@ func (a *App) SkydiveStatus() map[string]any {
 func skydiveDisarmFromControl() {
 	skydiveRT.mu.Lock()
 	skydiveRT.armed = false
+	skydiveRT.epoch++
 	cancel := skydiveRT.cancel
 	skydiveRT.cancel = nil
+	skydiveRT.ctx = nil
 	skydiveRT.frames = nil
+	skydiveRT.lastAction = ""
+	skydiveRT.utterance = ""
+	inFlight := skydiveRT.inFlightTools
+	skydiveRT.pendingForget = false
+	if inFlight > 0 {
+		skydiveRT.pendingRelease = true
+		skydiveRT.pendingEpoch = skydiveRT.epoch
+	} else {
+		skydiveRT.pendingRelease = false
+	}
 	skydiveRT.mu.Unlock()
+	skydiveResetPartials()
 	skydiveClearLanding()
 	skydiveClearAllWakeObserved()
 	if skydiveHideCircle != nil {
@@ -266,7 +386,9 @@ func skydiveDisarmFromControl() {
 	if cancel != nil {
 		cancel()
 	}
-	releaseComputerUseSessionForOwner(skydiveOwner)
+	if inFlight == 0 {
+		releaseComputerUseSessionForOwner(skydiveOwner)
+	}
 }
 
 func skydiveForgetSessionIfClean() {
@@ -442,8 +564,71 @@ func skydiveRestoreSnap(s skydiveSnap) {
 // focus title, raise note, halo, settle shot, trace, and model image are
 // put back when the handler returns.
 func skydiveRunTool(fn func()) {
+	_ = skydiveRunToolEpoch(0, fn)
+}
+
+// skydiveBeginToolEpoch atomically verifies the arm epoch and marks one tool
+// in flight, so a disarm either sees the tool or refuses the stale epoch.
+func skydiveBeginToolEpoch(epoch uint64) bool {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	if epoch != 0 && (!skydiveRT.armed || skydiveRT.epoch != epoch) {
+		return false
+	}
+	skydiveRT.inFlightTools++
+	return true
+}
+
+// skydiveBeginBeatTool atomically verifies the beat's arm epoch and observe
+// generation, then marks one tool in flight. A stop or a newer observation
+// that lands while the caller waits for the inject lock refuses the tool.
+func skydiveBeginBeatTool(beat *skydiveBeat) bool {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	if beat != nil && beat.bound() {
+		if !skydiveRT.armed || skydiveRT.epoch != beat.epoch {
+			return false
+		}
+		if beat.observeGen != 0 && beat.observeGen != skydiveRT.observeGen {
+			return false
+		}
+	}
+	skydiveRT.inFlightTools++
+	return true
+}
+
+// skydiveRunToolEpoch waits for the inject lock and then verifies that the
+// arm epoch captured before the wait is still current.
+func skydiveRunToolEpoch(epoch uint64, fn func()) bool {
 	skydiveInjectEnter()
 	defer skydiveInjectLeave()
+	if !skydiveBeginToolEpoch(epoch) {
+		return false
+	}
+	skydiveRunToolWithEntered(fn)
+	return true
+}
+
+// skydiveRunToolBeat revalidates a beat after the inject lock is held. The
+// check before lock acquisition is only an early out; a stop that lands while
+// this goroutine waits must still block the tool call.
+func skydiveRunToolBeat(beat *skydiveBeat, fn func()) bool {
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
+	if !skydiveBeginBeatTool(beat) {
+		return false
+	}
+	skydiveRunToolWithEntered(fn)
+	return true
+}
+
+func skydiveRunToolBody(fn func()) {
+	skydiveEnterTool()
+	skydiveRunToolWithEntered(fn)
+}
+
+func skydiveRunToolWithEntered(fn func()) {
+	defer skydiveLeaveTool()
 	globalComputerUse.mu.Lock()
 	skydiveWrote.ok = false
 	globalComputerUse.mu.Unlock()

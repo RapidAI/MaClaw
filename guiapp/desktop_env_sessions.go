@@ -181,7 +181,9 @@ func claimHostScreen(s *desktopEnvService, botID string) desktopenv.Hold {
 		return desktopenv.Hold{}
 	}
 	if s != nil && s.lock != nil {
-		_, _ = s.lock.Release(botID)
+		if released, ok := s.lock.Release(botID); ok {
+			s.forgetSessionIfFree(released)
+		}
 	}
 	if holder == "" {
 		holder = screenOccupantChat

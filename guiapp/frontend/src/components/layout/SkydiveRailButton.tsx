@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SkydiveArm, SkydiveDisarm, SkydiveStatus } from '../../../wailsjs/go/main/App';
 import { getActiveSessionKey } from '../ai/useAIAssistant';
 import { startSkydivePartialCapture } from '../ai/skydivePartialClock';
@@ -16,10 +16,19 @@ function readPhase(status: { armed?: boolean; phase?: string } | null | undefine
     return status.phase === 'acting' ? 'acting' : 'on';
 }
 
+function errorText(err: unknown, fallback: string): string {
+    const text = err instanceof Error ? err.message : String(err || '');
+    return text.trim() || fallback;
+}
+
 export function SkydiveRailButton() {
     const [phase, setPhase] = useState<Phase>('off');
     const [confirmOpen, setConfirmOpen] = useState(false);
     const [toast, setToast] = useState('');
+    const pressedRef = useRef(false);
+
+    const pressed = phase === 'on' || phase === 'acting';
+    pressedRef.current = pressed;
 
     useEffect(() => {
         if (typeof SkydiveStatus !== 'function') return;
@@ -35,10 +44,31 @@ export function SkydiveRailButton() {
 
     useEffect(() => {
         if (phase !== 'on' && phase !== 'acting') return;
-        return startSkydivePartialCapture();
+        return startSkydivePartialCapture({
+            onError: (err) => {
+                setToast(errorText(err, 'Skydive 没能识别这句话'));
+            },
+            onFatal: (err) => {
+                setPhase('off');
+                setSkydiveHoldsMicrophone(false);
+                setToast(errorText(err, '麦克风不可用，Skydive 已关闭'));
+                if (typeof SkydiveDisarm === 'function') {
+                    void SkydiveDisarm().catch(() => {});
+                }
+            },
+        });
     }, [phase]);
 
-    const pressed = phase === 'on' || phase === 'acting';
+    useEffect(() => {
+        return () => {
+            if (!pressedRef.current) return;
+            setSkydiveHoldsMicrophone(false);
+            if (typeof SkydiveDisarm === 'function') {
+                void SkydiveDisarm().catch(() => {});
+            }
+        };
+    }, []);
+
     const title = pressed
         ? '正在听，并看着前台窗口。再按一次停止。'
         : '按下后，边说边操作当前窗口。再按一次停止。';
@@ -46,8 +76,7 @@ export function SkydiveRailButton() {
     const fail = (err: unknown) => {
         setPhase('off');
         setSkydiveHoldsMicrophone(false);
-        const message = err instanceof Error ? err.message : String(err || '没能开启 Skydive');
-        setToast(message);
+        setToast(errorText(err, '没能开启 Skydive'));
     };
 
     const arm = () => {

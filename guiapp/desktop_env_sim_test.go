@@ -73,6 +73,7 @@ func TestInspectIOSSimulatorPicksBootedDeviceAndGesture(t *testing.T) {
 func TestIOSSimulatorOccupancyScreenshotAndGesture(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	var calls []string
 	svc.mu.Lock()
 	svc.simGOOS = "darwin"
@@ -250,6 +251,7 @@ func TestSwipeIOSSimulatorKeepsEndpoints(t *testing.T) {
 func TestIOSSimulatorInputRejectsMissingGesture(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.mu.Lock()
 	svc.simGOOS = "darwin"
 	svc.simRun = func(_ context.Context, _ string, args ...string) ([]byte, error) {
@@ -276,6 +278,7 @@ func TestOpeningTheConsoleLeavesTheSimulator(t *testing.T) {
 	}
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
 	svc.sessions = newDesktopSessionBook(host)
 
@@ -318,6 +321,7 @@ func TestSwitchToSimulatorFreesTheConsoleSeat(t *testing.T) {
 	}
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
 	svc.sessions = newDesktopSessionBook(host)
 
@@ -337,6 +341,7 @@ func TestSwitchToSimulatorFreesTheConsoleSeat(t *testing.T) {
 func TestSimulatorSwitchReleasesPreviousHold(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	host, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-a")
 	if err != nil || !granted || host.BotID != "bot-a" {
 		t.Fatalf("host hold %+v %v %v", host, granted, err)

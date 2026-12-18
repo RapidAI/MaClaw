@@ -1,6 +1,7 @@
 import { SkydiveFinishUtterance, SkydiveHearPartial, TranscribeAudioBase64 } from '../../../wailsjs/go/main/App';
 
 export const SKYDIVE_PARTIAL_INTERVAL_MS = 250;
+export const SKYDIVE_MIC_OPEN_TIMEOUT_MS = 8000;
 
 export function skydivePartialDue(elapsedMs: number, inflight: boolean, samples: number): boolean {
     return !inflight && samples > 0 && elapsedMs >= SKYDIVE_PARTIAL_INTERVAL_MS;
@@ -44,42 +45,65 @@ export interface SkydivePartialClock {
     push(chunk: Float32Array): void;
     tick(now: number): Promise<void>;
     end(finalText: string): Promise<void>;
+    cancel(): void;
 }
 
 export function createSkydivePartialClock(handlers: {
     transcribe: (wavB64: string) => Promise<string>;
     hear: (text: string) => Promise<void>;
     finish: (text: string) => Promise<void>;
+    onError?: (err: unknown) => void;
 }): SkydivePartialClock {
     const samples: number[] = [];
     let inflight = false;
     let lastTick = 0;
     let stopped = false;
+    const report = (err: unknown) => {
+        try {
+            handlers.onError?.(err);
+        } catch {
+            // A failed reporter must not leave an unhandled rejection.
+        }
+    };
     return {
         push(chunk) {
             if (stopped) return;
             for (let i = 0; i < chunk.length; i++) samples.push(chunk[i]);
         },
         async tick(now) {
-            if (!skydivePartialDue(now - lastTick, inflight, samples.length)) return;
+            if (stopped || !skydivePartialDue(now - lastTick, inflight, samples.length)) return;
             lastTick = now;
             inflight = true;
-            const wav = skydiveEncodeWavB64(Float32Array.from(samples));
             try {
+                const wav = skydiveEncodeWavB64(Float32Array.from(samples));
                 const text = (await handlers.transcribe(wav)).trim();
                 if (!stopped && text) await handlers.hear(text);
+            } catch (err) {
+                report(err);
             } finally {
                 inflight = false;
             }
         },
         async end(finalText) {
             stopped = true;
-            await handlers.finish(finalText);
+            try {
+                await handlers.finish(finalText);
+            } catch (err) {
+                report(err);
+            }
+        },
+        cancel() {
+            stopped = true;
         },
     };
 }
 
-export function startSkydivePartialCapture(): () => void {
+export interface SkydivePartialCaptureOptions {
+    onError?: (err: unknown) => void;
+    onFatal?: (err: unknown) => void;
+}
+
+export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions = {}): () => void {
     const media = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
     if (!media || typeof media.getUserMedia !== 'function') return () => {};
     if (typeof TranscribeAudioBase64 !== 'function' || typeof SkydiveHearPartial !== 'function') return () => {};
@@ -87,33 +111,78 @@ export function startSkydivePartialCapture(): () => void {
         transcribe: (wav) => TranscribeAudioBase64(wav),
         hear: (text) => SkydiveHearPartial(text),
         finish: (text) => (typeof SkydiveFinishUtterance === 'function' ? SkydiveFinishUtterance(text) : Promise.resolve()),
+        onError: options.onError,
     });
     let closed = false;
+    let failed = false;
     let stream: MediaStream | null = null;
     let audio: AudioContext | null = null;
+    let processor: ScriptProcessorNode | null = null;
+    const stopLocal = () => {
+        window.clearInterval(timer);
+        window.clearTimeout(micTimer);
+        stream?.getTracks().forEach((track) => track.stop());
+        stream = null;
+        try {
+            processor?.disconnect();
+        } catch {
+            // Already disconnected.
+        }
+        processor = null;
+        if (audio) {
+            const closing = audio;
+            audio = null;
+            void Promise.resolve(closing.close()).catch(() => {});
+        }
+    };
+    const fail = (err: unknown) => {
+        if (closed || failed) return;
+        failed = true;
+        closed = true;
+        stopLocal();
+        clock.cancel();
+        try {
+            options.onFatal?.(err);
+        } catch {
+            // The button owns the toast and disarm; a throw must not leak.
+        }
+    };
     const timer = window.setInterval(() => { void clock.tick(Date.now()); }, SKYDIVE_PARTIAL_INTERVAL_MS);
+    const micTimer = window.setTimeout(() => {
+        if (closed) return;
+        fail(new Error('麦克风没有响应，Skydive 已关闭'));
+    }, SKYDIVE_MIC_OPEN_TIMEOUT_MS);
     void media.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false } }).then((opened) => {
         if (closed) {
             opened.getTracks().forEach((track) => track.stop());
             return;
         }
+        window.clearTimeout(micTimer);
         stream = opened;
         const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!Ctx) return;
-        audio = new Ctx({ sampleRate: 16000 });
-        const source = audio.createMediaStreamSource(opened);
-        const processor = audio.createScriptProcessor(4096, 1, 1);
-        processor.onaudioprocess = (event) => {
-            clock.push(event.inputBuffer.getChannelData(0));
-        };
-        source.connect(processor);
-        processor.connect(audio.destination);
-    }).catch(() => {});
+        if (!Ctx) {
+            fail(new Error('当前环境不能采集麦克风，Skydive 已关闭'));
+            return;
+        }
+        try {
+            audio = new Ctx({ sampleRate: 16000 });
+            const source = audio.createMediaStreamSource(opened);
+            processor = audio.createScriptProcessor(4096, 1, 1);
+            processor.onaudioprocess = (event) => {
+                clock.push(event.inputBuffer.getChannelData(0));
+            };
+            source.connect(processor);
+            processor.connect(audio.destination);
+        } catch (err) {
+            fail(err);
+        }
+    }).catch((err) => {
+        fail(err);
+    });
     return () => {
+        if (closed) return;
         closed = true;
-        window.clearInterval(timer);
-        stream?.getTracks().forEach((track) => track.stop());
-        void audio?.close();
-        void clock.end('');
+        stopLocal();
+        clock.cancel();
     };
 }

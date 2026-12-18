@@ -20,13 +20,41 @@ type skydiveToolCall struct {
 }
 
 type skydiveBeat struct {
-	actions int
+	actions    int
+	epoch      uint64
+	observeGen uint64
+}
+
+// bound reports that the beat carries a concrete arm epoch. Unit tests that
+// only exercise action accounting may keep using the zero beat.
+func (b *skydiveBeat) bound() bool {
+	return b != nil && b.epoch != 0
+}
+
+// commitAllowed checks the arm epoch and the observation generation right
+// before a tool call is dispatched. It runs again after the inject lock is
+// held, so a stop that landed while waiting still blocks the action.
+func (b *skydiveBeat) commitAllowed() bool {
+	if !b.bound() {
+		return true
+	}
+	if !skydiveRuntimeEpochValid(b.epoch) {
+		return false
+	}
+	if b.observeGen != 0 && b.observeGen != skydiveCurrentObserveGen() {
+		return false
+	}
+	return true
 }
 
 // skydiveObserveForWake captures the current foreground through the existing
 // observe path, bound to the skydive owner. Tests replace it.
 var skydiveObserveForWake = func(window string) (msg, image string, visionW, visionH int) {
-	skydiveRunTool(func() {
+	armed, epoch := skydiveRuntimeSnapshot()
+	if !armed || epoch == 0 {
+		return "", "", 0, 0
+	}
+	ok := skydiveRunToolEpoch(epoch, func() {
 		res := computerUseObserve(0, window, true, true)
 		msg = res.Message
 		globalComputerUse.mu.Lock()
@@ -39,6 +67,9 @@ var skydiveObserveForWake = func(window string) (msg, image string, visionW, vis
 			}
 		}
 	})
+	if !ok {
+		return "", "", 0, 0
+	}
 	return msg, image, visionW, visionH
 }
 
@@ -183,6 +214,9 @@ func skydiveBeatPerform(beat *skydiveBeat, call skydiveToolCall) string {
 	if call.Done || call.Tool == "" || call.Tool == "none" {
 		return ""
 	}
+	if !beat.commitAllowed() {
+		return ""
+	}
 	if skydiveMovesForeground(call.Tool) {
 		if beat != nil && beat.actions >= 1 {
 			return call.Tool + ": refused, this wake already acted"
@@ -202,14 +236,17 @@ func skydiveBeatPerform(beat *skydiveBeat, call skydiveToolCall) string {
 		return ""
 	}
 	var out string
-	if skydiveToolDispatch != nil {
-		out = skydiveToolDispatch(call)
-	} else {
-		skydiveRunTool(func() {
+	ran := skydiveRunToolBeat(beat, func() {
+		if skydiveToolDispatch != nil {
+			out = skydiveToolDispatch(call)
+		} else {
 			out = skydiveDispatchTool(call)
-		})
+		}
+	})
+	if !ran {
+		return ""
 	}
-	if skydiveMovesForeground(call.Tool) {
+	if skydiveMovesForeground(call.Tool) && beat.commitAllowed() {
 		skydiveRT.mu.Lock()
 		skydiveRT.lastAction = sig
 		skydiveRT.mu.Unlock()
@@ -281,25 +318,34 @@ func skydiveRunWake(a *App) {
 		a.emitAIAssistantForegroundRoundStarted(requestID, key, "", "Skydive")
 	}
 
+	armed, epoch := skydiveRuntimeSnapshot()
+	if !armed || epoch == 0 {
+		return
+	}
 	window := strings.TrimSpace(cuForegroundTitle())
 	observed, image, visionW, visionH := skydiveObserveForWake(window)
 	if strings.Contains(observed, "not in the foreground") || strings.Contains(observed, "could not bring") {
 		return
 	}
-	skydiveMarkWakeObserved()
-	ctx := context.Background()
+	if !skydiveRuntimeEpochValid(epoch) {
+		return
+	}
+	beat := &skydiveBeat{epoch: epoch, observeGen: skydiveMarkWakeObserved()}
+	ctx := skydiveModelContext()
+	if ctx == nil {
+		return
+	}
 	call, err := skydiveAskModel(ctx, a, skydiveWakePrompt(), observed, image, visionW, visionH)
 	if err != nil {
 		return
 	}
-	if skydiveYieldToAcceptance() {
+	if !beat.commitAllowed() || skydiveYieldToAcceptance() {
 		return
 	}
 	if call.Done || skydiveRepeatsLast(call) {
 		skydiveAskCheck(a, observed, image, visionW, visionH)
 		return
 	}
-	beat := &skydiveBeat{}
 	_ = skydiveBeatPerform(beat, call)
 	if a != nil && strings.TrimSpace(observed) != "" {
 		a.emitAIAssistantStreamEvent("ai-assistant-token", AIAssistantStreamEvent{

@@ -304,3 +304,85 @@ func TestAITraceServiceRecallEvidenceCombinesProjectSummaryAndRecency(t *testing
 		}
 	}
 }
+
+func TestAITraceServiceEvictsOldestTerminalRunsOverRetentionLimit(t *testing.T) {
+	svc := NewAITraceService()
+	total := traceRunRetentionLimit + 24
+	firstRunID := ""
+	lastRunID := ""
+	for i := 0; i < total; i++ {
+		_, run := svc.StartJobRun(TraceJobKindAIAssistant, "Turn", "desktop", "u1", "/project")
+		svc.mu.Lock()
+		if live := svc.runs[run.RunID]; live != nil {
+			live.StartedAt = int64(i + 1)
+		}
+		svc.mu.Unlock()
+		svc.AppendEvent(run.RunID, TraceEvent{Kind: "tool.executed", Title: "Ran tool", Summary: "migration failed"})
+		svc.AppendEvidence(run.RunID, EvidenceRecord{SourceKind: "ai_event", Category: "error", Summary: "migration failed"})
+		svc.UpdateRun(run.RunID, TraceRunStatusCompleted, "done", "")
+		if i == 0 {
+			firstRunID = run.RunID
+		}
+		lastRunID = run.RunID
+	}
+
+	svc.mu.RLock()
+	runs := len(svc.runs)
+	jobs := len(svc.jobs)
+	events := len(svc.events)
+	evidence := len(svc.evidence)
+	svc.mu.RUnlock()
+	if runs > traceRunRetentionLimit || jobs > traceRunRetentionLimit || events > traceRunRetentionLimit || evidence > traceRunRetentionLimit {
+		t.Fatalf("trace service retained too much: runs=%d jobs=%d events=%d evidence=%d limit=%d", runs, jobs, events, evidence, traceRunRetentionLimit)
+	}
+	if _, ok := svc.GetTrace(firstRunID); ok {
+		t.Fatal("oldest terminal run was not evicted")
+	}
+	if _, ok := svc.GetTrace(lastRunID); !ok {
+		t.Fatal("newest run should stay retained")
+	}
+	if got := len(svc.RecallEvidence("/project", "migration failed", 10)); got == 0 {
+		t.Fatal("retained runs should still provide recall evidence")
+	}
+}
+
+func TestAITraceServiceKeepsActiveRunsWhenPruning(t *testing.T) {
+	svc := NewAITraceService()
+	runIDs := make([]string, 0, traceRunRetentionLimit+1)
+	for i := 0; i < traceRunRetentionLimit; i++ {
+		_, run := svc.StartJobRun(TraceJobKindAIAssistant, "Active", "desktop", "u1", "/project")
+		svc.mu.Lock()
+		if live := svc.runs[run.RunID]; live != nil {
+			live.StartedAt = int64(i + 1)
+		}
+		svc.mu.Unlock()
+		runIDs = append(runIDs, run.RunID)
+	}
+	_, newestActive := svc.StartJobRun(TraceJobKindAIAssistant, "Active extra", "desktop", "u1", "/project")
+	svc.mu.RLock()
+	activeRuns := len(svc.runs)
+	svc.mu.RUnlock()
+	if activeRuns != traceRunRetentionLimit+1 {
+		t.Fatalf("active runs = %d, want %d; active runs must not be evicted", activeRuns, traceRunRetentionLimit+1)
+	}
+	for _, id := range runIDs {
+		if svc.MustGetRun(id) == nil {
+			t.Fatalf("active run %s was evicted", id)
+		}
+	}
+
+	// Finishing one run makes it the only terminal candidate; the cap trims it
+	// before touching any still-active run.
+	svc.UpdateRun(runIDs[0], TraceRunStatusCompleted, "done", "")
+	if svc.MustGetRun(runIDs[0]) != nil {
+		t.Fatal("oldest terminal run should be evicted once over the cap")
+	}
+	for _, id := range runIDs[1:] {
+		if svc.MustGetRun(id) == nil {
+			t.Fatalf("active run %s was evicted", id)
+		}
+	}
+	if svc.MustGetRun(newestActive.RunID) == nil {
+		t.Fatal("newest active run was evicted")
+	}
+}

@@ -191,6 +191,9 @@ func (s *desktopEnvService) ctlA11yAct(w http.ResponseWriter, r *http.Request, i
 		case "click":
 			target := desktopEnvElement(el)
 			if err := desktopEnvClickElement(target); err != nil {
+				if s.input == nil {
+					return fmt.Errorf("input simulation is not available on this computer")
+				}
 				if err := clickAt(s.input, cx, cy, 1, 1); err != nil {
 					return err
 				}
@@ -220,6 +223,9 @@ func (s *desktopEnvService) ctlA11yAct(w http.ResponseWriter, r *http.Request, i
 			if err := desktopEnvTypeElement(desktopEnvElement(el), text); err != nil {
 				if errors.Is(err, accessibility.ErrPasswordField) {
 					return fmt.Errorf("element %d is a password field; the person types passwords", id)
+				}
+				if s.input == nil {
+					return fmt.Errorf("input simulation is not available on this computer")
 				}
 				if err := clickAt(s.input, cx, cy, 1, 1); err != nil {
 					return err

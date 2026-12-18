@@ -49,6 +49,7 @@ func TestPrepareAttachesExistingSession(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 
@@ -68,12 +69,18 @@ func TestPrepareLaunchesSecondUserWhenOSAllows(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Pro", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 
 	first, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1")
 	if err != nil || !granted || first.Session.ID != "1" {
 		t.Fatalf("first %+v %v %v", first, granted, err)
+	}
+	// This computer has one screen and one occupant: the second user can
+	// be launched only after the first bot lets the screen go.
+	if _, released := svc.releaseBot("bot-1"); !released {
+		t.Fatal("bot-1 was not released")
 	}
 	second, hold, granted, err := svc.prepare(context.Background(), "acct", "bob", "bot-2")
 	if err != nil || !granted || second.Mode != attachModeLaunched || hold.User != "bob" {
@@ -91,6 +98,7 @@ func TestHomeQueuesInsteadOfLaunching(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
 	svc.sessions = newDesktopSessionBook(host)
 
@@ -118,6 +126,7 @@ func TestTwoBotsCannotShareOneSession(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 3})
 	svc.sessions = newDesktopSessionBook(host)
 
@@ -141,6 +150,7 @@ func TestPrepareDoesNotAttachBlankUserSeat(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 
@@ -157,6 +167,7 @@ func TestPrepareReconnectsDisconnectedSeat(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Enterprise", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 
@@ -173,6 +184,7 @@ func TestDisableClearsSessionAttachment(t *testing.T) {
 	host := &fakeSessionHost{can: true, seats: []osSession{{ID: "3", User: "alice", State: "active", Graphical: true}}}
 	app := &App{testHomeDir: t.TempDir()}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 	if _, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1"); err != nil || !granted {
@@ -193,6 +205,7 @@ func TestDisableClearsSessionAttachment(t *testing.T) {
 func TestHeldSessionIgnoresTheSimulator(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	if _, granted, err := svc.lock.Acquire("alice", iosSimSessionUser, "sim:1", "bot-sim"); err != nil || !granted {
 		t.Fatal(err, granted)
 	}
@@ -221,6 +234,7 @@ func TestHeldSessionIgnoresTheSimulator(t *testing.T) {
 func TestSnapshotDoesNotTreatTheSimulatorAsTheHostScreen(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	link := &edgelinkRunner{}
 	link.mu.Lock()
 	link.up = true
@@ -262,6 +276,7 @@ func TestSnapshotDoesNotTreatTheSimulatorAsTheHostScreen(t *testing.T) {
 func TestRetiredRegistrationStaysOnThePage(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.mu.Lock()
 	svc.retired = []desktopEnvRetiredNode{{Hub: "https://hub.example", NodeID: "node-old"}}
 	svc.errText = ""
@@ -280,6 +295,7 @@ func TestRetiredRegistrationStaysOnThePage(t *testing.T) {
 func TestDesktopEnvStatusFollowsTheTunnel(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.mu.Lock()
 	svc.status = desktopenv.StatusOnline
 	svc.prefs.Enabled = true
@@ -319,6 +335,7 @@ func TestDesktopEnvGapIsQuietWhenIdle(t *testing.T) {
 func TestHeldSessionFollowsOccupancyNotConsole(t *testing.T) {
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
 	if _, granted, err := svc.lock.Acquire("acct", "bob", "seat-bob", "bot-2"); err != nil || !granted {
 		t.Fatal(err, granted)
@@ -333,6 +350,7 @@ func TestLaunchFailureQueues(t *testing.T) {
 	host := &fakeSessionHost{can: true, launchErr: errors.New("user is not logged on")}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 
@@ -349,6 +367,7 @@ func TestHubAccountIsNotAnOSUser(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 	body := strings.NewReader(`{"user_id":"alice@example.com","bot_id":"bot-1"}`)
@@ -382,6 +401,7 @@ func TestHostOpenStartsNotepadAndRefusesAShell(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 	var started []string
@@ -444,6 +464,7 @@ func TestReleaseLetsALaterBotAttach(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
 	svc.sessions = newDesktopSessionBook(host)
 	if _, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1"); err != nil || !granted {
@@ -461,6 +482,7 @@ func TestReleaseLetsALaterBotAttach(t *testing.T) {
 func TestStopOneComputerLeavesTheOtherHeld(t *testing.T) {
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "darwin", InteractiveSessions: 1})
 	hostDev := svc.device(desktopEnvDeviceMacOS)
 	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-host"); err != nil || !granted {
@@ -491,6 +513,7 @@ func TestStopOneComputerLeavesTheOtherHeld(t *testing.T) {
 func TestHostFrameTicketFollowsTheConsoleBot(t *testing.T) {
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
 	if _, granted, err := svc.lock.Acquire("alice", iosSimSessionUser, "sim:1", "bot-sim"); err != nil || !granted {
 		t.Fatal(err, granted)
@@ -526,6 +549,7 @@ func TestReleaseFreesAttachedSeat(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
 	svc.sessions = newDesktopSessionBook(host)
 	if _, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1"); err != nil || !granted {
@@ -551,6 +575,7 @@ func TestSnapshotReportsAttachedSeat(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 	if _, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1"); err != nil || !granted {
@@ -574,6 +599,7 @@ func TestFailedLaunchDoesNotOccupyConsole(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 
@@ -597,6 +623,7 @@ func TestHomeDoesNotGiveForeignUserTheFreeConsole(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
 	svc.sessions = newDesktopSessionBook(host)
 
@@ -617,6 +644,7 @@ func TestSnapshotReportsQueueReason(t *testing.T) {
 	host := &fakeSessionHost{can: true, launchErr: errors.New("user is not logged on")}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 	if _, _, granted, err := svc.prepare(context.Background(), "acct", "carol", "bot-1"); err != nil || granted {
@@ -637,6 +665,7 @@ func TestQueueNoteDoesNotReplaceHeldSeat(t *testing.T) {
 	}
 	app := &App{}
 	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
 	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
 	svc.sessions = newDesktopSessionBook(host)
 
@@ -673,4 +702,71 @@ func TestParseShowSessionIgnoresListColumnShift(t *testing.T) {
 	if got := parseShowSession("1", "Id=1\nName=\nState=active\n", ""); got.ID != "" {
 		t.Fatalf("missing name must not invent a user, got %+v", got)
 	}
+}
+
+func TestClaimHostScreenFreesTheSessionBookWhenChatTakesTheScreen(t *testing.T) {
+	host := &fakeSessionHost{
+		can:   false,
+		seats: []osSession{{ID: "1", User: "alice", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{}
+	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	svc.sessions = newDesktopSessionBook(host)
+	if _, granted, err := svc.lock.Acquire("acct", "alice", "1", "bot-1"); err != nil || !granted {
+		t.Fatalf("hold %v granted %v", err, granted)
+	}
+	svc.sessions.note(sessionAttach{Session: osSession{ID: "1", User: "alice"}, Mode: attachModeAttached})
+	release, busy := desktopScreenInputGate.beginChat()
+	if busy != "" {
+		t.Fatal(busy)
+	}
+	t.Cleanup(func() {
+		release()
+		_, _ = svc.lock.Release("bot-1")
+		svc.releaseBot("bot-2")
+	})
+	if got := claimHostScreen(svc, "bot-1"); got.BotID == "" {
+		t.Fatal("chat was not reported after the grant")
+	}
+	if _, held := svc.lock.BotHold("bot-1"); held {
+		t.Fatal("the seat stayed with the bot")
+	}
+	release()
+	if _, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-2"); err != nil || !granted {
+		t.Fatalf("the freed seat stayed queued after the claim failed: granted=%v err=%v", granted, err)
+	}
+}
+
+func TestPrepareFreesTheSeatAndBookWhenAnotherBotHoldsTheScreen(t *testing.T) {
+	host := &fakeSessionHost{
+		can:   false,
+		seats: []osSession{{ID: "1", User: "alice", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{}
+	svc := app.desktopEnv()
+	t.Cleanup(resetScreenInputGateForTest)
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	svc.sessions = newDesktopSessionBook(host)
+	if _, ok := desktopScreenInputGate.claimMbot("bot-other"); !ok {
+		t.Fatal("could not take the screen for bot-other")
+	}
+	t.Cleanup(func() {
+		desktopScreenInputGate.clearMbot("bot-other")
+		desktopScreenInputGate.clearMbot("bot-1")
+	})
+	attach, hold, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1")
+	if err != nil || granted || attach.Mode != attachModeQueued || hold.BotID != "bot-other" {
+		t.Fatalf("prepare %+v hold %+v granted %v err %v", attach, hold, granted, err)
+	}
+	if _, held := svc.lock.BotHold("bot-1"); held {
+		t.Fatal("the failed claim kept the seat")
+	}
+	desktopScreenInputGate.clearMbot("bot-other")
+	again, secondHold, secondGranted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1")
+	if err != nil || !secondGranted || again.Mode != attachModeAttached || secondHold.BotID != "bot-1" {
+		t.Fatalf("second prepare %+v hold %+v granted %v err %v", again, secondHold, secondGranted, err)
+	}
+	svc.releaseBot("bot-1")
 }

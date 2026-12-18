@@ -308,7 +308,7 @@ func runElementStep(env Env, step Step) (Result, string, error) {
 		pointer.Kind, pointer.Button, pointer.Clicks, pointer.Modifiers = "click", 1, 1, nil
 		argv, _ := StepArgv(pointer, screen)
 		argvs = append(argvs, argv, []string{"key", "ctrl+a"})
-		if strings.TrimSpace(step.Text) != "" {
+		if step.Text != "" {
 			argvs = append(argvs, []string{"type", "--delay", "20", step.Text})
 		} else {
 			argvs = append(argvs, []string{"key", "BackSpace"})
@@ -383,7 +383,7 @@ func actElementFallback(env Env, step Step, cx, cy float64) error {
 		if err := actOne(Step{Kind: "key", Keys: []string{"ctrl+a"}}); err != nil {
 			return err
 		}
-		if strings.TrimSpace(step.Text) != "" {
+		if step.Text != "" {
 			return actOne(Step{Kind: "type", Text: step.Text})
 		}
 		return actOne(Step{Kind: "key", Keys: []string{"BackSpace"}})
