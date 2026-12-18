@@ -816,7 +816,13 @@ func TestProjectIndex_CodingPinKeptSeparate(t *testing.T) {
 
 	tempDir := t.TempDir()
 	prefsPath := filepath.Join(tempDir, "task_prefs.json")
+	// version 1 = the file already passed the v0→v1 coding-as-base migration,
+	// so a review-only entry keeps the coding slot empty (it falls back to the
+	// assigned coding model). A v0 file (no version) would have its review pin
+	// materialized into the coding slot by the migration — that is a different
+	// case, covered by the migration's own tests.
 	if err := os.WriteFile(prefsPath, []byte(`{
+  "version": 1,
   "prefs": {
     "D:/workprj/coding-pin-task": { "llmProviderId": "prov-a", "llmModel": "model-a" }
   }
@@ -828,7 +834,7 @@ func TestProjectIndex_CodingPinKeptSeparate(t *testing.T) {
 		t.Fatalf("legacy pin = %q %q", id, model)
 	}
 	if id, model := loaded.TaskCodingLLM(slashPath); id != "" || model != "" {
-		t.Fatalf("legacy json filled coding %q %q", id, model)
+		t.Fatalf("v1 review-only json filled coding %q %q", id, model)
 	}
 }
 
