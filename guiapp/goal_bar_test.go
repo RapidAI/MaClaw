@@ -523,6 +523,41 @@ func TestUpdateSessionGoalReleasesWaitingQuestionOnDeadRemote(t *testing.T) {
 	}
 }
 
+func TestUpdateSessionGoalActiveOnDeadRemotePausesBeforeArming(t *testing.T) {
+	app, store, engine := newGoalBarApp(t)
+	userID := stickyTestUserID(t)
+	g, err := store.Set(userID, "remote fix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := app.imHandler
+	h.storeStickyCodingWorkbenchMemory(userID, stickyCodingWorkbenchMemory{
+		Kind:          "remote",
+		RemoteHost:    "dev.example",
+		RemoteWorkDir: "/src/app",
+	})
+	t.Cleanup(func() {
+		h.clearStickyCodingWorkbenchMemory(userID)
+		engine.CancelPending(userID)
+	})
+
+	snap := app.UpdateSessionGoal(userID, "new remote command")
+	if snap["status"] != string(goal.StatusPaused) || snap["objective"] != "new remote command" || snap["goal_id"] != g.GoalID {
+		t.Fatalf("active edit on dead remote = %#v", snap)
+	}
+	summary, _ := snap["summary"].(string)
+	if !strings.Contains(summary, "SSH") && !strings.Contains(summary, "远程") {
+		t.Fatalf("dead remote edit lost the reconnect summary: %q", summary)
+	}
+	if goalBarPending(engine, userID) {
+		t.Fatal("dead remote edit must not arm a desktop continuation")
+	}
+	got := store.Get(userID)
+	if got == nil || got.Status != goal.StatusPaused || got.Objective != "new remote command" {
+		t.Fatalf("goal after active dead remote edit = %+v", got)
+	}
+}
+
 func TestGoalSlashResumeReleasesWaitingQuestion(t *testing.T) {
 	app, store, engine := newGoalBarApp(t)
 	const userID = "desktop-user"

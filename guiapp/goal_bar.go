@@ -749,6 +749,12 @@ func (a *App) UpdateSessionGoal(sessionKey, objective string) map[string]interfa
 			// Continue path (clock hold, remote-SSH guard, timer rules).
 			return a.ContinueSessionGoal(userID)
 		}
+		// A dead remote must pause before arming: otherwise the edit leaves
+		// the bar saying the agent is working and spends a doomed turn at the
+		// entry guard. Continue and restart resume share this guard.
+		if _, blocked := a.imHandler.pauseGoalForUnarmedRemote(userID); blocked {
+			return a.goalBarSnapshotIn(store, userID, store.Get(userID))
+		}
 		// No live or pending turn took the steer (for example a previous
 		// continuation was skipped as a user-stop owned session). Arm one so
 		// the running bar cannot sit over an idle agent.
