@@ -667,12 +667,18 @@ func TestBuildCodingSubAgentSystemPrompt_WithContext(t *testing.T) {
 	if strings.Contains(prompt, longReq) || strings.Contains(prompt, longDesign) {
 		t.Error("full untruncated context should not appear in the prompt")
 	}
-	// The cap is a leak detector for untruncated contexts (~1000 runes each,
-	// truncated to 280), not a platform limit. The static template, including
-	// the code_search routing sentence, is about 8.6k runes. 8800 still fails
-	// when a 1000-rune context is copied in whole.
-	if len([]rune(prompt)) > 8800 {
-		t.Errorf("prompt too long: %d runes, expected <8800", len([]rune(prompt)))
+	// The cap is a leak detector for untruncated contexts, not a platform
+	// limit — and it must not be an absolute number: the static template
+	// carries the local toolchain inventory and grows between releases, so
+	// a fixed 8800 rotted twice (8.6k documented, 11.3k measured 2026-12).
+	// Calibrate against the SAME machine's empty-context baseline instead.
+	// Each context is hard-cut to 280 runes; with its heading and newline a
+	// channel block adds at most ~289 runes, so the with-context prompt may
+	// sit at most 700 runes above the static baseline. A channel that leaks
+	// its 1000-rune body past the cut pushes the delta well past 700.
+	static := buildCodingSubAgentSystemPrompt(task, "/project", "", "", nil)
+	if got, base := len([]rune(prompt)), len([]rune(static)); got > base+700 {
+		t.Errorf("prompt too long: %d runes vs static baseline %d — a context leaked past its 280-rune cut", got, base)
 	}
 	// Previous outputs are injected into the task user message, not duplicated in
 	// the system prompt.
@@ -697,6 +703,10 @@ func TestCodingSubAgentSystemPromptDoesNotAdvertiseUnmaterializedDynamicSelectio
 	if cb.matchedSkillsSelected || cb.matchedMCPToolsSelected {
 		t.Fatalf("unmaterialized dynamic candidates must not be selected for the model prompt")
 	}
+	// The bare-word guard is deliberate: a candidate name in the prompt IS
+	// advertising on this surface. Static prose must not use the same generic
+	// capability words — the OCR guidance once said "a screenshot", which
+	// collided with the browser.screenshot candidate and tripped this check.
 	if strings.Contains(first, "impeccable") || strings.Contains(first, "screenshot") || !strings.Contains(first, "动态 Skill/MCP 当前未通过") {
 		t.Fatalf("prompt must describe the unavailable dynamic capability without advertising candidates, got %q", first)
 	}

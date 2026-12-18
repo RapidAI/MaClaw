@@ -172,6 +172,26 @@
   onboarding dialog must wait, and `scheduleMainWindowOverlayReadiness` still
   opens that gate off the resize ack alone.
 
+## 审查模型顾问默认开启 (guiapp)
+
+- `coding_advisor_enabled` flipped to default-on 2026-12-18 (`IsCodingAdvisorEnabled`
+  nil → true, following the `IsAcpHostEnabled` nil=on idiom). The settings
+  toggle (编程设置 → 审查模型顾问) persists an explicit `false` when the
+  operator opts out, so upgrading installs keep their choice. Do NOT "fix"
+  the default back to off — the spend concern (the advisor spends the review
+  slot on a second model call) is answered by the explicit opt-out, and the
+  help text says 默认开启 in all three catalogs (ProgrammingToolsSettingsPanel
+  mirrors nil=on via `cfgVal(..., true)`, so a never-touched config renders
+  checked).
+- The guiapp cold path still fails CLOSED: `codingAdvisorEnabled` returns
+  false when no config snap is published. An unknown operator choice must not
+  spend the review slot, and the peek stays side-effect free — that branch is
+  defensive only (LoadConfig publishes the snap during startup, before any
+  coding turn).
+- Tests pin the flip: `TestCodingAdvisorIsOnUntilTheOperatorTurnsItOff` and
+  the ProgrammingToolsSettingsPanel advisor cases (default checked, opt-out
+  hydration, off→false and on→true patches).
+
 ## 开机品牌视频声音开关 (设置 → UI 设置)
 
 - Config field `boot_intro_sound_enabled` (nil = on); PatchConfigFields has
@@ -438,12 +458,15 @@
   file_companion_library/share, goal_continuation, unfinished-slot,
   project-tab naming, experience-skill security scan) — verify against the
   user's in-flight intent before "fixing". Environment-coupled failures:
-  `TestBuildCodingSubAgentSystemPrompt_WithContext` (prompt length depends
-  on detected local toolchains; this machine finds VS 2026/mingw/python
-  → 8876 > 8800 cap) and `TestGUILocalWorkspaceProberUsesReadOnlyGitBaseline`
+  `TestGUILocalWorkspaceProberUsesReadOnlyGitBaseline`
   (probe inherits repo context). `TestCheckYOLOModelKeepsLiveDownloadState`
   and `TestDirtyCacheCancelDeletesLeaseAndDoesNotOpen` pass in isolation —
   suite-state pollution, not logic bugs.
+  (`TestBuildCodingSubAgentSystemPrompt_WithContext`'s absolute 8800 cap was
+  itself the env-coupled failure — 2026-12-18 the cap became RELATIVE to the
+  same machine's empty-context baseline (+700), so it survives static-template
+  growth (8.6k→11.3k) and toolchain differences; do not reintroduce an
+  absolute rune cap on that prompt.)
 - **`useAIAssistant.test.ts` 里挂着的 `LoadConfig` 调用会串味**：hook 挂载时
   `useEffect` 调一次 `LoadConfig()`，这个 mock 是模块级的、跨用例共享的，
   一次性的 `mockResolvedValueOnce` 队列也是共享的。新加的用例如果不把那次调用

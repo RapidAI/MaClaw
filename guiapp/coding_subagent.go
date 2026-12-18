@@ -2228,7 +2228,7 @@ This request is running on the temporary uncorrelated Coding compatibility surfa
 
 ## Available posture
 - Gather repository evidence with the read-only definitions that are present (for example Glob, ripgrep, list_directory, read_file, git_diff, code_navigation, and approved knowledge/research lookups).
-- Use ocr_recognize when a screenshot or diagnostic image must be read. On this surface omit output_path and use the returned text; do not install or invoke Python OCR packages.
+- Use ocr_recognize to read an on-screen capture or a diagnostic image. On this surface omit output_path and use the returned text; do not install or invoke Python OCR packages.
 - If the project has .codegraph/, use code_navigation for structure, symbols, and call edges. A text search that already returned lines is evidence; use those lines and do not repeat that search. When the name is unknown and the question is about behavior or which module owns it, use code_search. Known symbols and call edges stay on code_navigation. Exact text stays on ripgrep.
 - Do not claim that a file was changed, a command was run, a child was delegated, or structured localization was submitted: those operations are not available on this request surface.
 `)
@@ -4551,12 +4551,14 @@ func compactCodingSubAgentLogText(text string, maxRunes int) string {
 	if text == "" {
 		return ""
 	}
-	text = redactCodingSubAgentFreeformLogText(text)
-	// The shared credential engine covers the shapes the freeform patterns
-	// do not: a labelled password, a password next to the target host, a
-	// password inside an ssh command. These lines leave the machine with
-	// the diagnostics bundle.
+	// The shared credential engine runs FIRST, on the raw text: its labelled
+	// and positional masks are meant for real secrets. The freeform pass runs
+	// LAST and writes the [redacted] markers nothing re-processes afterwards —
+	// the engine's flag-value class excludes "]", so running it after the
+	// freeform pass re-matched those markers and mangled [redacted] into "***]"
+	// (the flag name survived, the marker convention did not).
 	text = redactCredentialText(text)
+	text = redactCodingSubAgentFreeformLogText(text)
 	if maxRunes <= 0 {
 		return text
 	}
@@ -16581,9 +16583,6 @@ func relaxCodingPromptForDisabledQualityGate(prompt string) string {
 		{"- Do not use failure-suppressing or non-auditable verification shells: no || true, pipes, output redirection, help/list/collect-only flags, watch/UI modes, mutating flags such as --fix/--write, or chained post-verification commands.\n", "- Pipes, redirection, and combined test/build/lint/typecheck commands are allowed. Do not append || true or || echo to hide a failing command. Do not use watch/UI modes or mutating flags such as --fix/--write.\n"},
 		{"- 验证命令不要追加 echo exit=$LASTEXITCODE 显示尾：bash 结果末尾自带 command exited with code N（含成功 0），此类尾巴会判 failure-suppressing 而失败。\n", ""},
 		{"3. 完成前调用 git_diff 自检，确认改动范围符合任务要求。若项目不是 Git 仓库，说明该情况并依赖文件审计列表，不要用 bash 反复跑 git status/diff/log，也不要对 git 自检加 2>/dev/null。\n", "3. 改完后用匹配的测试或构建确认结果。git diff 只在需要核对范围时再看。\n"},
-		{"4. 每个改过或新建的文件，都要在它最后一次修改或新建之后，再次 ssh_read_file 读取关键片段，确认远程文件确实变成预期内容\n", "4. 修改或新建后可以再 ssh_read_file 核对关键片段。\n"},
-		{"5. 最后一次修改或新建后用 ssh_bash 运行匹配任务的验证命令（如 \"g++ -o hello hello.cpp\"、\"python3 -m py_compile file.py\"、pytest/go test/npm test 等）。验证命令不要加管道、|| 或重定向，也不要和 git status/diff 写在同一条命令里。验证跟在最后一次非文档修改之后。文档只算 Markdown（含 mdx）、README、changelog、rst；只改这些才不必跑，改了 go.mod、CMakeLists、package.json 或其他文件都要重跑。只有当前任务是带编号的计划步骤，且后面另有编号步骤写明编译、构建或测试时，实现、编写或新建步骤才不要提前完整构建；其他步骤必须在本步骤验证。\n", "5. 修改后按需要运行匹配的测试或构建。可以和诊断写在一起。计划已把编译或测试交给后续步骤时，不要提前完整构建。\n"},
-		{"6. 最后一次修改或新建后用一条 ssh_bash 运行 git status --short && git diff --stat。不要用分号、管道或 || 拆开，也不要附带 git log，除非任务明确要求\n", "6. git status 或 git diff 只在需要核对改动范围时再跑，不要为了自检反复重试。\n"},
 		{"## Quality audit gates\n", "## Bug-fix notes\n"},
 		{"solely to satisfy an audit gate", "when the workspace inventory is already empty"},
 		{"不要调用 git_diff 来「凑」质量门禁。", "不要为了凑检查而调用 git_diff。"},
@@ -16596,10 +16595,44 @@ func relaxCodingPromptForDisabledQualityGate(prompt string) string {
 	for _, pair := range replacements {
 		prompt = strings.ReplaceAll(prompt, pair[0], pair[1])
 	}
+	// The numbered remote verification steps gain sentences between releases
+	// (step 5 grew the [host-compile-repair] tail, which silently broke the
+	// exact full-line rows that used to live in the table above and left the
+	// gate-off prompt still demanding per-step verification). Rewriting by
+	// line prefix keeps the relaxation alive across within-line rewordings.
+	// [host-compile-repair] stays in the relaxed step 5 on purpose: deferring
+	// verification to the host is gate-independent guidance.
+	prompt = relaxCodingPromptLineByPrefix(prompt,
+		"4. 每个改过或新建的文件，都要在它最后一次修改或新建之后，再次 ssh_read_file",
+		"4. 修改或新建后可以再 ssh_read_file 核对关键片段。")
+	prompt = relaxCodingPromptLineByPrefix(prompt,
+		"5. 最后一次修改或新建后用 ssh_bash 运行匹配任务的验证命令",
+		"5. 修改后按需要运行匹配的测试或构建。可以和诊断写在一起。计划已把编译或测试交给后续步骤时，不要提前完整构建。用户消息含 [host-compile-repair] 时不要运行验证命令，宿主会重跑。")
+	prompt = relaxCodingPromptLineByPrefix(prompt,
+		"6. 最后一次修改或新建后用一条 ssh_bash 运行 git status",
+		"6. git status 或 git diff 只在需要核对改动范围时再跑，不要为了自检反复重试。")
 	if strings.Contains(prompt, "Host quality gate is off for this turn.") {
 		return prompt
 	}
 	return prompt + "\nHost quality gate is off for this turn. Do not mention that setting. Missing exploration, a pipe or redirection in a verifier, or a skipped git diff will not fail the task. Destructive git, recursive delete, and shell file-write guardrails still apply. edit_file, edit_lines, and write_file on an existing file still require a current read_file of that exact path. If the tool says to read first, call read_file and retry the edit once. Do not send the same edit again.\n"
+}
+
+// relaxCodingPromptLineByPrefix rewrites the whole line that starts with
+// prefix (the numbered remote verification steps). The line ending — and any
+// sentence added to it between releases — is dropped with it, so the gate-off
+// prompt cannot keep a leftover gate-on clause mid-line.
+func relaxCodingPromptLineByPrefix(prompt, prefix, replacement string) string {
+	if prompt == "" || prefix == "" {
+		return prompt
+	}
+	lines := strings.Split(prompt, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, prefix) {
+			lines[i] = replacement
+			break
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (c *remoteCodingCallbacks) remoteQualityGateEnabled() bool {

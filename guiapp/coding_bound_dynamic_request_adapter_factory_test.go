@@ -171,6 +171,16 @@ func (*testLocalDynamicLifecycleLoopHost) BeginToolSurfaceEpoch(int) string {
 
 func (*testLocalDynamicLifecycleLoopHost) GetMaxIterations() int { return 1 }
 
+// ExtendIterationBudget is pinned to zero. The production wave extension is
+// promoted from the embedded callbacks, turns this fixture's raw cap of 1
+// into EffectiveMaxIterations(1)=30 extra iterations, and would let the loop
+// run batches until the no-progress hard stop — a world the one-batch ledger
+// assertions below were never written against. This fixture studies terminal
+// facts crossing a settled batch, not iteration budgeting.
+func (*testLocalDynamicLifecycleLoopHost) ExtendIterationBudget(used, toolCalls int) int {
+	return 0
+}
+
 func (*testLocalDynamicLifecycleLoopHost) BuildSystemPrompt(string, bool) string {
 	return "test system"
 }
@@ -266,6 +276,12 @@ func (*testRemoteDynamicLifecycleLoopHost) BeginToolSurfaceEpoch(int) string {
 }
 
 func (*testRemoteDynamicLifecycleLoopHost) GetMaxIterations() int { return 1 }
+
+// ExtendIterationBudget is pinned to zero — same contract as the local host
+// above: no production iteration waves in the one-batch fixture.
+func (*testRemoteDynamicLifecycleLoopHost) ExtendIterationBudget(used, toolCalls int) int {
+	return 0
+}
 
 func (*testRemoteDynamicLifecycleLoopHost) BuildSystemPrompt(string, bool) string {
 	return "test system"
@@ -3005,7 +3021,13 @@ func TestCodingBoundDynamicLifecycleTerminalReasonsCrossBatchStates(t *testing.T
 						}
 					} else {
 						result = agent.RunLoop(binding.host, "terminal after a settled batch", nil, nil, hooks)
-						if result.Error != "max iterations reached" || hooks.started != 1 || hooks.committed != 1 || control.executions != 1 {
+						// The fixture's bound tool rejects every call with
+						// catalog_incomplete, so the loop's no-progress hard stop
+						// (5 consecutive unproductive batches) fires at the same
+						// iteration the cap would; that classification is the more
+						// honest stop code and this phase pins the settled-batch
+						// contract below, not the stop reason.
+						if (result.Error != "max iterations reached" && result.Error != agent.ErrNoProgress) || hooks.started != 1 || hooks.committed != 1 || control.executions != 1 {
 							t.Fatalf("settled batch result=%+v started=%d committed=%d executions=%d", result, hooks.started, hooks.committed, control.executions)
 						}
 					}
