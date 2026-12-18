@@ -392,10 +392,17 @@ func (h *IMMessageHandler) prepareAgentLoopTools(userID, userText string, ctx *L
 // skill phase, the spilled-result reader, hardware speech, and the MCP
 // gateway. Ranking, the execution baseline, and the closed legacy plan stay
 // off this path.
+//
+// The carry keeps the legacy discovery entry alongside the work tools. It is
+// a control, not a carried grant: a short continuation has no semantic
+// tools_search surface, so without discover_tool a work tool missing from the
+// carried names (e.g. write_file after a shell write refusal) could not be
+// granted onto the next request at all.
 func (h *IMMessageHandler) parentCarryToolSet(userID, userText string, ctx *LoopContext, catalog []map[string]interface{}, phase agentLoopPhase, startedAt time.Time) agentLoopToolSet {
 	carried := h.parentExecutionTools(userID)
 	admitted := h.filterPolicyRejectedSurfaceTools(catalog)
-	tools := ensureNamedToolsPresent(nil, admitted, carried)
+	selection := append(append([]string(nil), carried...), legacyDiscoverToolName)
+	tools := ensureNamedToolsPresent(nil, admitted, selection)
 	grantsKeep := discoveryGrantNameSetForPhase(ctx, phase)
 	if phase.ForceSkillPreference {
 		switch {

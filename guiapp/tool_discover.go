@@ -17,6 +17,12 @@ import (
 // change the surface and is the 2026-08-31 copy-file spiral.
 const legacyDiscoverToolMaxPerTurn = 4
 
+// legacyDiscoverToolName is the legacy surface's on-demand capability lookup.
+// Parent-carry continuations keep it even though they drop the semantic
+// tools_search preset: without a discovery entry the model cannot load a work
+// tool that was missing from the carried list.
+const legacyDiscoverToolName = "discover_tool"
+
 // toolDiscoverTool searches for matching tools and unlocks deferred tools that
 // are explicitly selected through discovery.
 func (h *IMMessageHandler) toolDiscoverTool(args map[string]interface{}) string {

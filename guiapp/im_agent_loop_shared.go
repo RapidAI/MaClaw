@@ -3405,13 +3405,21 @@ func (c *sharedAgentLoopCallbacks) IsToolCallAllowed(name, argsJSON string) (boo
 	// The shell grant stays for git, a compiler, and local commands. On
 	// Windows that shell is cmd.exe, so python -c and a redirection are
 	// not how a passage is edited. The model names write_file itself.
-	writeGranted := c != nil && c.semanticGrantNamed("write_file")
+	writeGranted := c != nil && (c.semanticGrantNamed("write_file") || c.toolOnCurrentRequestSurface("write_file"))
 	// edit_file is not on the function list. A model that calls the row
 	// name anyway never reaches the write grant. Say which call to make.
 	if c != nil && semanticSurfaceIsModelDiscovery(c.semanticSurface) && discoveryFileEditAlias(resolved) {
 		return false, discoveryFileEditAliasDenyReason(resolved, writeGranted)
 	}
-	if reason := shellWorkspaceFileEditRejectReason(resolved, argsJSON, writeGranted); reason != "" {
+	// A legacy request may list edit_file, so only redirect names a published
+	// request surface does not carry. A direct host invocation without a
+	// snapshot keeps the legacy allow-all behavior. The body is the same
+	// guidance the discovery alias gets, with this surface's real discovery
+	// entry.
+	if c != nil && c.semanticSurface == nil && c.legacySurface.HasSnapshot() && discoveryFileEditAlias(resolved) && !c.toolOnCurrentRequestSurface(resolved) {
+		return false, legacyFileEditAliasDenyReason(resolved, writeGranted, c.fileWriteDiscoveryLoader())
+	}
+	if reason := shellWorkspaceFileEditRejectReasonWithLoader(resolved, argsJSON, writeGranted, c.fileWriteDiscoveryLoader()); reason != "" {
 		return false, reason
 	}
 	if rejected := c.discoveryDispatchRejection(name); rejected != "" {
@@ -5333,6 +5341,48 @@ func (c *sharedAgentLoopCallbacks) semanticGrantNamed(name string) bool {
 	}
 	grant, ok := c.semanticSurface.grants[strings.TrimSpace(name)]
 	return ok && strings.TrimSpace(grant.Token) != ""
+}
+
+// toolOnCurrentRequestSurface reports whether name was listed on the exact
+// surface the model is answering from. A semantic surface tracks rendered
+// function names; a legacy surface snapshots the definitions sent with the
+// request. Denial guidance must consult this instead of only
+// semanticGrantNamed: a legacy surface (including a parent-carry continuation)
+// has no semantic grants even when write_file is right there in its function
+// list.
+func (c *sharedAgentLoopCallbacks) toolOnCurrentRequestSurface(name string) bool {
+	name = strings.TrimSpace(name)
+	if c == nil || name == "" {
+		return false
+	}
+	if c.semanticSurface != nil {
+		if c.semanticSurface.rendered != nil {
+			return c.semanticSurface.rendered[name]
+		}
+		return false
+	}
+	if c.legacySurface.HasSnapshot() {
+		return c.legacySurface.Allows(name)
+	}
+	return toolListContainsName(c.tools, name)
+}
+
+// fileWriteDiscoveryLoader names the discovery tool that actually exists on
+// this request surface. Semantic surfaces carry tools_search; a legacy surface
+// without write_file must point at discover_tool, which can grant it onto the
+// next request. An empty result means the legacy snapshot carries neither
+// discovery entry, so the denial must not invent one.
+func (c *sharedAgentLoopCallbacks) fileWriteDiscoveryLoader() string {
+	if c == nil || c.semanticSurface != nil {
+		return semanticToolsSearchName
+	}
+	if c.toolOnCurrentRequestSurface(legacyDiscoverToolName) {
+		return legacyDiscoverToolName
+	}
+	if c.legacySurface.HasSnapshot() && !c.toolOnCurrentRequestSurface(semanticToolsSearchName) {
+		return ""
+	}
+	return semanticToolsSearchName
 }
 
 // chatTaskHostTool is a conversation-control name this loop is allowed to run.

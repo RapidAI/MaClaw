@@ -864,11 +864,12 @@ func parentExecutionSurfaceName(name string) bool {
 	return true
 }
 
-// discoveryPresetSurfaceName is a function every discovery turn already lists.
-// It is the directory, not work the next reply has to keep.
+// discoveryPresetSurfaceName is a capability-discovery meta-tool (the semantic
+// directory presets or the legacy on-demand lookup). It is not work the next
+// reply has to keep.
 func discoveryPresetSurfaceName(name string) bool {
 	switch strings.TrimSpace(name) {
-	case semanticToolsSearchName, "search_and_install_skill", "craft_tool":
+	case semanticToolsSearchName, "search_and_install_skill", "craft_tool", legacyDiscoverToolName:
 		return true
 	default:
 		return false

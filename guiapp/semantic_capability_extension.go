@@ -245,6 +245,15 @@ func shellPublicURLFetchRejectReason(name, argsJSON string) string {
 // path plus content, or path plus old_string and new_string. git, a compiler,
 // and a local command stay on the shell.
 func shellWorkspaceFileEditRejectReason(name, argsJSON string, writeGranted bool) string {
+	return shellWorkspaceFileEditRejectReasonWithLoader(name, argsJSON, writeGranted, semanticToolsSearchName)
+}
+
+// shellWorkspaceFileEditRejectReasonWithLoader names the discovery call that
+// is actually on the caller's surface. A legacy parent-carry turn has
+// discover_tool, not tools_search; pointing it at an absent tools_search made
+// the model try to run that name through bash instead of acquiring write_file
+// (or calling a write_file that was already listed).
+func shellWorkspaceFileEditRejectReasonWithLoader(name, argsJSON string, writeGranted bool, loader string) string {
 	switch strings.TrimSpace(name) {
 	case "bash", semanticTrustedShellAdapter:
 	default:
@@ -255,6 +264,12 @@ func shellWorkspaceFileEditRejectReason(name, argsJSON string, writeGranted bool
 	}
 	if writeGranted {
 		return "这一步是修改工作区文件，调用 write_file。替换已有文件中的一段时参数是 path、old_string 和 new_string。新建或覆盖整文件时参数是 path 和 content。不要用 bash 写文件，也不要沿用这条命令的参数。"
+	}
+	if strings.TrimSpace(loader) == "" {
+		return "这一步是修改工作区文件，bash 不能写文件。当前工具列表里没有 write_file，也没有可用的工具发现入口；不要用 bash 写文件，也不要把这一步说成已经完成。"
+	}
+	if strings.TrimSpace(loader) == legacyDiscoverToolName {
+		return "这一步是修改工作区文件，bash 不能写文件。调用 discover_tool，need 写 write_file。加载后，替换一段传 path、old_string 和 new_string，新建或覆盖整文件传 path 和 content。不要沿用这条 bash 命令。"
 	}
 	return "这一步是修改工作区文件，bash 不能写文件。调用 tools_search，needs 写 write_file。装载后，替换一段传 path、old_string 和 new_string，新建或覆盖整文件传 path 和 content。不要沿用这条 bash 命令。"
 }
@@ -624,6 +639,27 @@ func discoveryFileEditAliasDenyReason(name string, writeGranted bool) string {
 	}
 	if writeGranted {
 		return discoveryFileEditAliasCallMessage([]string{name})
+	}
+	return "这个名字就是 write_file。调用 tools_search，needs 写 write_file。装载后，替换一段传 path、old_string 和 new_string，新建或覆盖整文件传 path 和 content。不要沿用这个名字。"
+}
+
+// legacyFileEditAliasDenyReason is discoveryFileEditAliasDenyReason on a
+// legacy request surface. The discovery alias assumes tools_search exists;
+// a legacy surface has discover_tool (or neither entry), so naming an unlisted
+// tools_search here would repeat the same dead end as the bash write refusal.
+func legacyFileEditAliasDenyReason(name string, writeGranted bool, loader string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "edit_file"
+	}
+	if writeGranted {
+		return discoveryFileEditAliasCallMessage([]string{name})
+	}
+	if strings.TrimSpace(loader) == "" {
+		return "这个名字就是 write_file。当前工具列表里没有 write_file，也没有可用的工具发现入口；不要用 bash 写文件，也不要把这一步说成已经完成。"
+	}
+	if strings.TrimSpace(loader) == legacyDiscoverToolName {
+		return "这个名字就是 write_file。调用 discover_tool，need 写 write_file。加载后，替换一段传 path、old_string 和 new_string，新建或覆盖整文件传 path 和 content。不要沿用这个名字。"
 	}
 	return "这个名字就是 write_file。调用 tools_search，needs 写 write_file。装载后，替换一段传 path、old_string 和 new_string，新建或覆盖整文件传 path 和 content。不要沿用这个名字。"
 }
