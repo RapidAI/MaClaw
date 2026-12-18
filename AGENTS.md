@@ -4628,6 +4628,27 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   `dispatchEvent` sequences (mousedown/mouseup/click ×2 + dblclick) through
   `evaluate` are the working substitute for gesture-level assertions.
 
+## macOS 故障报告截图：进程内先截自有窗口 (guiapp)
+
+- 故障报告按钮的截图（`CaptureGUIBugReportScreenshot` → `captureBugReportWindowPNG`，
+  `guiapp/bugreport_shot_darwin.go`）先在主线程解析 key/main 窗口的 CGWindowID，
+  然后**进程内** `CGWindowListCreateImage`（dlsym 绕过 macOS 15+ SDK 的
+  API_UNAVAILABLE，与 `screenshot_capture_darwin.go` 同一招）出图；失败才退
+  `/usr/sbin/screencapture -x -o -l <id>`。
+- **为什么进程内优先**：screencapture 是 MaClaw.app 拉起的子进程，TCC「屏幕录制」
+  按责任进程判定——子进程看 MaClaw 自己的窗口属于「别的进程」，没有授权时
+  `CGWindowListCreateImage` 返回 NULL，screencapture 报
+  `could not create image from window`（exit 1）。而**进程内截自有窗口不需要
+  屏幕录制授权**。MaClaw 的 PKG 是自签/ad-hoc 签名（build_maclinux.sh 每次重签
+  都会重置 TCC），用户几乎必然没授权——2026-12-18 现场报错的根因。
+- 两条路径都失败且 `HasScreenRecordingPermission()` 为 false 时：
+  `sync.Once` 触发一次 `RequestScreenRecordingPermission()`，报错文案明说
+  System Settings > Privacy & Security > Screen Recording（与远程截图路径同一约定）。
+- `kCGWindowImageBoundsIgnoreFraming` 去掉窗口阴影，与 screencapture 的 `-o` 对齐；
+  Retina 出图像素尺寸，`validateGUIBugReportScreenshot` 的 16384 上限照旧兜底。
+- 此路径未在真机验证过（远程截图的 macOS 路径同样未验证）；CI build-macos 只编译
+  不截屏。
+
 ## Markdown document preview (guiapp/frontend)
 
 - `MarkdownPreview` (`src/components/ai/CodePreviewMarkdown.tsx`) renders
