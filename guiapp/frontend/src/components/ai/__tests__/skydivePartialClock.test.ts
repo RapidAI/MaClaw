@@ -10,13 +10,13 @@ describe('Skydive partial clock', () => {
 
         let release: (text: string) => void = () => {};
         let calls = 0;
-        const transcribe = vi.fn(() => {
+        const transcribe = vi.fn((_wavB64: string) => {
             calls += 1;
             if (calls === 1) return new Promise<string>((resolve) => { release = resolve; });
             return Promise.resolve('打开记事本了');
         });
-        const hear = vi.fn(async () => {});
-        const finish = vi.fn(async () => {});
+        const hear = vi.fn(async (_text: string) => {});
+        const finish = vi.fn(async (_text: string) => {});
         const clock = createSkydivePartialClock({ transcribe, hear, finish });
         clock.push(new Float32Array([0.1, -0.2]));
         const first = clock.tick(250);
