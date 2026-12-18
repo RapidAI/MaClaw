@@ -747,15 +747,15 @@ func TestFileCompanionRecordPaperTurnSkipsFailedPress(t *testing.T) {
 
 func TestFileCompanionNextPaperOutputKeepsEarlierPDF(t *testing.T) {
 	dir := t.TempDir()
-	source := filepath.Join(dir, "notes.md")
-	first := fileCompanionNextPaperOutput(dir, source)
+	// stem is bare: the caller resolves the document title first.
+	first := fileCompanionNextPaperOutput(dir, "notes")
 	if filepath.Base(first) != "notes-论文解读.pdf" {
 		t.Fatalf("first = %s", first)
 	}
 	if err := os.WriteFile(first, []byte("%PDF-1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	second := fileCompanionNextPaperOutput(dir, source)
+	second := fileCompanionNextPaperOutput(dir, "notes")
 	if filepath.Base(second) != "notes-论文解读-2.pdf" {
 		t.Fatalf("second = %s", second)
 	}

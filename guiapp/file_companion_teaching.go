@@ -222,6 +222,29 @@ func fileCompanionSplitQuizMarkdown(markdown string) (student, full string) {
 	return student, full
 }
 
+// fileCompanionCoverFileStem is the stem the generated FILES use: the
+// document's own title when it carries one, else the file stem. The 产出物
+// card and the save dialog show this name, so a textbook downloaded as
+// comp1001j textbook.pdf produces handouts named by the book. The cover
+// display cap does not apply here — the file keeps as much of the title as a
+// Windows file name holds.
+func fileCompanionCoverFileStem(canonical string) string {
+	base := strings.Map(func(r rune) rune {
+		if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return -1
+		}
+		return r
+	}, fileCompanionCoverSourceName(canonical))
+	base = strings.Trim(base, " .")
+	if runes := []rune(base); len(runes) > 60 {
+		base = strings.TrimRight(string(runes[:60]), " .")
+	}
+	if strings.TrimSpace(base) == "" {
+		base = fileCompanionNoteStem(canonical)
+	}
+	return base
+}
+
 func fileCompanionTeachingFileName(source, kind, variant string) string {
 	return fileCompanionTeachingVersionName(source, kind, variant, 0)
 }
@@ -229,7 +252,14 @@ func fileCompanionTeachingFileName(source, kind, variant string) string {
 // fileCompanionTeachingVersionName keeps each successful generation. Version 0
 // is the historical unversioned name so an already written PDF still opens.
 func fileCompanionTeachingVersionName(source, kind, variant string, version int) string {
-	stem := fileCompanionNoteStem(source)
+	return fileCompanionTeachingStemVersionName(fileCompanionNoteStem(source), kind, variant, version)
+}
+
+// fileCompanionTeachingStemVersionName builds the versioned name from a bare
+// stem — one that already went through fileCompanionCoverFileStem. A stem
+// must not pass through fileCompanionNoteStem again: that helper strips the
+// text after the last dot, which would cut a title like 「算法导论 v3.0」.
+func fileCompanionTeachingStemVersionName(stem, kind, variant string, version int) string {
 	suffix := ".pdf"
 	if version > 1 {
 		suffix = "-" + strconv.Itoa(version) + ".pdf"
@@ -246,9 +276,9 @@ func fileCompanionTeachingVersionName(source, kind, variant string, version int)
 	}
 }
 
-func fileCompanionTeachingVersionTaken(dir, source, kind string, version int, variants []string) bool {
+func fileCompanionTeachingVersionTaken(dir, stem, kind string, version int, variants []string) bool {
 	for _, variant := range variants {
-		info, err := os.Stat(filepath.Join(dir, fileCompanionTeachingVersionName(source, kind, variant, version)))
+		info, err := os.Stat(filepath.Join(dir, fileCompanionTeachingStemVersionName(stem, kind, variant, version)))
 		if err == nil && !info.IsDir() {
 			return true
 		}
@@ -258,9 +288,9 @@ func fileCompanionTeachingVersionTaken(dir, source, kind string, version int, va
 
 // fileCompanionNextTeachingVersion picks a free name for this generation.
 // Regenerating must not replace the PDF a previous card still points at.
-func fileCompanionNextTeachingVersion(dir, source, kind string, variants []string) int {
+func fileCompanionNextTeachingVersion(dir, stem, kind string, variants []string) int {
 	version := 1
-	for fileCompanionTeachingVersionTaken(dir, source, kind, version, variants) {
+	for fileCompanionTeachingVersionTaken(dir, stem, kind, version, variants) {
 		version++
 		if version > 10000 {
 			return version
@@ -277,23 +307,45 @@ type fileCompanionTeachingPDF struct {
 	content  string
 }
 
-// fileCompanionTeachingCoverTitle is the name the cover paints as its hero.
-// The handout is about this document, so the document names the PDF and the
-// kind drops to the subtitle line; the old hero said only 「讲义」, which told
-// the reader nothing about which tutorial the file belongs to. The extension
-// never appears, and a very long name is trimmed for the title box (the file
-// name on disk keeps the full stem).
-func fileCompanionTeachingCoverTitle(canonical string) string {
-	name := strings.TrimSpace(fileCompanionPaperSourceName(canonical))
-	if runes := []rune(name); len(runes) > 40 {
-		name = strings.TrimRight(string(runes[:40]), " .")
+// fileCompanionCoverSourceTitle is the name the companion PDF covers paint as
+// their hero. The handout or paper review is about this document, so the
+// document names the PDF and the kind drops to the subtitle line; the old
+// heroes said only 「讲义」/「论文解读」, which told the reader nothing about
+// which material the file belongs to. The title is the one inside the
+// document — PDF /Title or XMP dc:title, a markdown front-matter or first
+// heading, the docx title style — via the same extractor the library cards
+// use. A document that carries no readable title falls back to the file stem.
+// A very long name is cut with an ellipsis so it stays inside the two-line
+// title boxes the cover styles draw (the file name on disk keeps the stem).
+func fileCompanionCoverSourceTitle(canonical string) string {
+	return fileCompanionCoverCapped(fileCompanionCoverSourceName(canonical))
+}
+
+// fileCompanionCoverSourceName resolves the cover name before the display
+// cap: the document's own title when one can be read, else the file stem.
+// The uncapped form is what a body heading would echo, so the redundant
+// heading strip compares against this.
+func fileCompanionCoverSourceName(canonical string) string {
+	if title, _, _, ok := fileCompanionDocumentTitle(canonical); ok {
+		if trimmed := strings.TrimSpace(title); trimmed != "" {
+			return trimmed
+		}
+	}
+	return strings.Trim(strings.TrimSpace(fileCompanionPaperSourceName(canonical)), " .")
+}
+
+// fileCompanionCoverCapped trims a cover name to the two-line title boxes the
+// cover styles draw, cutting with an ellipsis instead of stopping mid-word.
+func fileCompanionCoverCapped(name string) string {
+	if runes := []rune(name); len(runes) > 32 {
+		return strings.TrimRight(string(runes[:32]), " .") + "…"
 	}
 	return name
 }
 
 // fileCompanionTeachingItems builds the PDFs one teaching turn publishes.
 func fileCompanionTeachingItems(kind, canonical, markdown string) (items []fileCompanionTeachingPDF, variants []string) {
-	source := fileCompanionTeachingCoverTitle(canonical)
+	source := fileCompanionCoverSourceTitle(canonical)
 	if source == "" {
 		source = strings.TrimPrefix(fileCompanionResultLabel(kind), "已生成")
 	}
@@ -356,6 +408,9 @@ func fileCompanionTeachingHeadingRedundant(heading, kind, source string) bool {
 	switch kind {
 	case "handout":
 		suffixes = append(suffixes, "自学版")
+	case "paper":
+		// 论文解读 has no variant decorations; the default branch's quiz
+		// suffixes would only paper over a heading no paper turn produces.
 	default:
 		suffixes = append(suffixes, "学生卷", "完整版")
 	}
@@ -373,10 +428,11 @@ func fileCompanionTeachingHeadingRedundant(heading, kind, source string) bool {
 }
 
 // fileCompanionStripTeachingLabelHeading drops the body's first heading when
-// it only repeats the cover — "# 讲义", "# <文档名> 讲义". The old cover was
-// titled 讲义, and docgen's duplicate-heading strip absorbed that line; the
-// cover now titles the document, so the same line would otherwise surface on
-// page 2 above 本讲导读.
+// it only repeats the cover — "# 讲义", "# <文档名> 论文解读". The old covers
+// were titled with the bare kind label, and docgen's duplicate-heading strip
+// absorbed the matching H1; the covers now title the document, so the same
+// line would otherwise surface on page 2 above the first section. Kind is a
+// teaching kind or "paper".
 func fileCompanionStripTeachingLabelHeading(kind, source, markdown string) string {
 	body := strings.ReplaceAll(strings.TrimSpace(markdown), "\r\n", "\n")
 	body = strings.TrimPrefix(body, "\ufeff")
@@ -400,6 +456,16 @@ func fileCompanionStripTeachingLabelHeading(kind, source, markdown string) strin
 	return strings.TrimSpace(strings.Join(rest, "\n"))
 }
 
+// fileCompanionStripCoverEchoHeadings drops body headings that only repeat
+// what the cover shows: the kind label, the document's own title, or the file
+// stem. Each strip call removes at most the first heading, so a model that
+// wrote two echo lines ("# 讲义" and then the document name) loses both, and
+// a real heading under them stays.
+func fileCompanionStripCoverEchoHeadings(kind, canonical, markdown string) string {
+	markdown = fileCompanionStripTeachingLabelHeading(kind, fileCompanionCoverSourceName(canonical), markdown)
+	return fileCompanionStripTeachingLabelHeading(kind, fileCompanionPaperSourceName(canonical), markdown)
+}
+
 func (a *App) fileCompanionWriteTeachingPDFs(canonical, sessionID, requestID, kind, markdown string) (primary string, extra []FileCompanionFile, err error) {
 	if a == nil {
 		return "", nil, errors.New("app unavailable")
@@ -413,13 +479,17 @@ func (a *App) fileCompanionWriteTeachingPDFs(canonical, sessionID, requestID, ki
 		return "", nil, err
 	}
 	// The cover hero names the document now, so a body heading that only
-	// repeats the old bare cover would show up twice — drop it before the
-	// quiz split so both papers lose it.
-	markdown = fileCompanionStripTeachingLabelHeading(kind, fileCompanionPaperSourceName(canonical), markdown)
+	// repeats the cover — the kind label, the document title, or the file
+	// name — would show up twice. Drop it before the quiz split so both
+	// papers lose it.
+	markdown = fileCompanionStripCoverEchoHeadings(kind, canonical, markdown)
 	items, variants := fileCompanionTeachingItems(kind, canonical, markdown)
-	version := fileCompanionNextTeachingVersion(dir, canonical, kind, variants)
+	// The output FILES carry the document title too — the 产出物 card shows
+	// this name, and a download-named textbook should not name its handout.
+	fileStem := fileCompanionCoverFileStem(canonical)
+	version := fileCompanionNextTeachingVersion(dir, fileStem, kind, variants)
 	for i := range items {
-		items[i].output = filepath.Join(dir, fileCompanionTeachingVersionName(canonical, kind, variants[i], version))
+		items[i].output = filepath.Join(dir, fileCompanionTeachingStemVersionName(fileStem, kind, variants[i], version))
 	}
 	footerHint := "由 MaClaw 伴读生成。参考答案与评分标准在完整版的最后，学生卷不含答案。"
 	if kind == "handout" {
@@ -459,6 +529,7 @@ func (a *App) fileCompanionWriteTeachingPDFs(canonical, sessionID, requestID, ki
 			FileNamePrefix: item.prefix,
 			PaperSize:      "A4",
 			Colorful:       true,
+			Outline:        true,
 		}, tmp)
 		if genErr != nil {
 			return "", nil, genErr

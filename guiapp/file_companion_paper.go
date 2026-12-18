@@ -89,7 +89,7 @@ func fileCompanionPaperInstruction() string {
 请只根据当前打开的这一份文档做论文解读。不要使用工具（包括 pdf_generate），不要编造文中没有的事实。
 宿主会把你的正文做成 PDF，并在聊天里显示「已生成论文解读」。正文只写下面的小节，不要在末尾再写已经生成了 PDF。
 文中没有的地址、仓库、指标写成「论文未给出」。
-用 Markdown，按下面的二级标题顺序写，不要增删标题：
+用 Markdown，按下面的二级标题顺序写，不要增删标题；正文直接从第一个小节开始，不要写一级标题（# 行）——文档名和「论文解读」字样已经印在封面上，正文不必重复。
 
 ## 方法原理
 用论文自己的说法说明方法如何工作。行内公式写成 $...$；重要公式单独写成一行，放在 $$ 与 $$ 之间。不要用反引号或代码块包公式，代码块只放代码。
@@ -224,12 +224,17 @@ func (a *App) fileCompanionWritePaperPDF(canonical, sessionID, requestID, markdo
 	build := a.fileCompanionPaperBuildLock(sessionID)
 	build.Lock()
 	defer build.Unlock()
-	output := fileCompanionNextPaperOutput(dir, canonical)
+	output := fileCompanionNextPaperOutput(dir, fileCompanionCoverFileStem(canonical))
 	sourceAbs, _ := filepath.Abs(canonical)
 	outAbs, _ := filepath.Abs(output)
 	if sourceAbs != "" && strings.EqualFold(filepath.Clean(sourceAbs), filepath.Clean(outAbs)) {
 		return "", errors.New("不能覆盖当前文件")
 	}
+	// The cover hero names the paper now; a heading that only repeats the
+	// cover — the bare 「论文解读」 label, the document title, or the file
+	// name — would surface on page 2, so it goes first. The markdown sidecar
+	// and the md/tex exports share this body.
+	markdown = fileCompanionStripCoverEchoHeadings(fileCompanionPurposePaper, canonical, markdown)
 	markdown = fileCompanionEmbedPaperFigures(canonical, dir, markdown, sessionID)
 	// Each attempt has its own directory. A cancel removes that directory
 	// and cannot delete another attempt's PDF. The figures cache stays in dir.
@@ -246,15 +251,20 @@ func (a *App) fileCompanionWritePaperPDF(canonical, sessionID, requestID, markdo
 	if err := temp.Close(); err != nil {
 		return "", err
 	}
+	title := fileCompanionCoverSourceTitle(canonical)
+	if title == "" {
+		title = fileCompanionPaperLabel
+	}
 	written, err := docgen.GenerateToFile(docgen.Spec{
-		Title:          fileCompanionPaperLabel,
-		Subtitle:       filepath.Base(canonical),
+		Title:          title,
+		Subtitle:       fileCompanionPaperLabel,
 		Content:        markdown,
 		FooterHint:     "由 MaClaw 伴读生成。网上核对的地址标有（可能），不是论文原文。",
 		Brand:          "MaClaw",
 		FileNamePrefix: "paper",
 		PaperSize:      "A4",
 		Colorful:       true,
+		Outline:        true,
 	}, tmp)
 	if err != nil {
 		return "", err
@@ -309,10 +319,12 @@ func fileCompanionPaperOutput(dataDir, sessionID, source string) (string, error)
 // fileCompanionNextPaperOutput keeps each successful generation. Version 1 is
 // the historical unversioned name so an already written PDF still opens.
 // A later generation must not replace the file an earlier card points at.
-func fileCompanionNextPaperOutput(dir, source string) string {
+// stem is bare — fileCompanionPaperSourceName on it would cut a dotted title
+// after its last dot, so the name is built straight from the stem.
+func fileCompanionNextPaperOutput(dir, stem string) string {
 	version := 1
 	for {
-		name := fileCompanionPaperFileName(source, version)
+		name := fileCompanionPaperStemFileName(stem, version)
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil || info.IsDir() {
 			return filepath.Join(dir, name)
@@ -349,12 +361,17 @@ func fileCompanionPaperSourceName(path string) string {
 }
 
 func fileCompanionPaperFileName(source string, version int) string {
+	return fileCompanionPaperStemFileName(fileCompanionPaperSourceName(source), version)
+}
+
+// fileCompanionPaperStemFileName builds the versioned name from a bare stem.
+func fileCompanionPaperStemFileName(stem string, version int) string {
 	base := strings.Map(func(r rune) rune {
 		if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
 			return -1
 		}
 		return r
-	}, fileCompanionPaperSourceName(source))
+	}, stem)
 	base = strings.Trim(base, " .")
 	rs := []rune(base)
 	if len(rs) > 60 {

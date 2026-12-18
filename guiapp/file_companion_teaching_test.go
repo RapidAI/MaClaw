@@ -94,6 +94,145 @@ func TestFileCompanionTeachingCoverNamesTheDocument(t *testing.T) {
 	if name := fileCompanionTeachingVersionName(source, "handout", "", 0); !strings.Contains(name, "comp1001j textbook-讲义.pdf") {
 		t.Fatalf("file name = %q", name)
 	}
+	// A very long name is cut with an ellipsis instead of stopping mid-word,
+	// and a stray dot before the extension does not reach the cover.
+	long := ""
+	for i := 0; i < 40; i++ {
+		long += "章节"
+	}
+	cover := fileCompanionCoverSourceTitle(long + "教程..pdf")
+	if cover != strings.Repeat("章节", 16)+"…" {
+		t.Fatalf("long cover title = %q", cover)
+	}
+	if name := fileCompanionCoverSourceTitle("book..pdf"); name != "book" {
+		t.Fatalf("dotted name = %q", name)
+	}
+	// The paper review cover carries the same hierarchy: hero = document,
+	// subtitle = the bare 论文解读 label. The strip compares against the bare
+	// name, the way fileCompanionWritePaperPDF passes it.
+	const paperSource = "comp1001j textbook"
+	if got := fileCompanionStripTeachingLabelHeading("paper", paperSource, "# 论文解读\n\n## 方法原理"); got != "## 方法原理" {
+		t.Fatalf("paper label heading = %q", got)
+	}
+	if got := fileCompanionStripTeachingLabelHeading("paper", paperSource, "# comp1001j textbook 论文解读\n\n## 方法原理"); got != "## 方法原理" {
+		t.Fatalf("paper named heading = %q", got)
+	}
+	if got := fileCompanionStripTeachingLabelHeading("paper", paperSource, "# 注意力机制综述\n\n## 方法原理"); got != "# 注意力机制综述\n\n## 方法原理" {
+		t.Fatalf("paper real heading survived check = %q", got)
+	}
+}
+
+// The cover hero prefers the title inside the document — the same extractor
+// the library cards use — and falls back to the file stem when the document
+// names itself nowhere or cannot be read.
+func TestFileCompanionCoverPrefersTheDocumentTitle(t *testing.T) {
+	dir := t.TempDir()
+	named := filepath.Join(dir, "textbook.md")
+	if err := os.WriteFile(named, []byte("# 计算机系统导论\n\n第一章……\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := fileCompanionCoverSourceTitle(named); got != "计算机系统导论" {
+		t.Fatalf("cover title = %q", got)
+	}
+	if got := fileCompanionCoverSourceName(named); got != "计算机系统导论" {
+		t.Fatalf("cover source name = %q", got)
+	}
+	plain := filepath.Join(dir, "讲义底稿.md")
+	if err := os.WriteFile(plain, []byte("正文，没有标题行。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := fileCompanionCoverSourceTitle(plain); got != "讲义底稿" {
+		t.Fatalf("stem fallback = %q", got)
+	}
+	if got := fileCompanionCoverSourceTitle(filepath.Join(dir, "missing.pdf")); got != "missing" {
+		t.Fatalf("missing file fallback = %q", got)
+	}
+}
+
+// A body heading may echo the document title now printed on the cover, not
+// just the file stem — both are redundant and both are stripped. The echo is
+// compared uncapped: the model read the document, so it writes the full title
+// even when the cover shows a cut one.
+func TestFileCompanionTeachingDropsHeadingThatEchoesTheDocumentTitle(t *testing.T) {
+	dir := t.TempDir()
+	long := strings.Repeat("材料科学与工程基础", 5) // 50 runes, past the cover cap
+	source := filepath.Join(dir, "comp1001j textbook.pdf")
+	pdf := "%PDF-1.4\n/Title (" + long + ") /Author (A) /Producer (Maclaw)\n%%EOF\n"
+	if err := os.WriteFile(source, []byte(pdf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := fileCompanionCoverSourceName(source); got != long {
+		t.Fatalf("document title = %q", got)
+	}
+	if got := fileCompanionCoverSourceTitle(source); got != strings.TrimRight(string([]rune(long)[:32]), " .")+"…" {
+		t.Fatalf("capped hero = %q", got)
+	}
+	if after := fileCompanionStripCoverEchoHeadings("handout", source, "# "+long+"讲义\n\n## 本讲导读\n正文"); after != "## 本讲导读\n正文" {
+		t.Fatalf("long title echo survived: %q", after)
+	}
+	if after := fileCompanionStripCoverEchoHeadings("handout", source, "# comp1001j textbook\n\n## 本讲导读\n正文"); after != "## 本讲导读\n正文" {
+		t.Fatalf("stem echo survived: %q", after)
+	}
+	if after := fileCompanionStripCoverEchoHeadings("handout", source, "# "+long+"\n# 讲义\n\n## 本讲导读\n正文"); after != "## 本讲导读\n正文" {
+		t.Fatalf("two echo lines survived: %q", after)
+	}
+	if after := fileCompanionStripCoverEchoHeadings("handout", source, "# 第3章 位错\n\n## 本讲导读\n正文"); after != "# 第3章 位错\n\n## 本讲导读\n正文" {
+		t.Fatalf("real heading dropped: %q", after)
+	}
+}
+
+// The output FILES carry the document title too — the 产出物 card shows this
+// name. A dotted title must survive whole: the stem never passes through the
+// path-oriented extension strippers.
+func TestFileCompanionCoverFileStemPrefersTheDocumentTitle(t *testing.T) {
+	dir := t.TempDir()
+	named := filepath.Join(dir, "comp1001j textbook.pdf")
+	pdf := "%PDF-1.4\n/Title (Introduction to Programming 1: Learning to Program in C) /Author (A) /Producer (Maclaw)\n%%EOF\n"
+	if err := os.WriteFile(named, []byte(pdf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stem := fileCompanionCoverFileStem(named)
+	if !strings.HasPrefix(stem, "Introduction to Programming 1") {
+		t.Fatalf("file stem = %q", stem)
+	}
+	if strings.Contains(stem, ".pdf") {
+		t.Fatalf("file stem kept a pseudo extension: %q", stem)
+	}
+	// A dotted title keeps its version number, and a title that only holds
+	// illegal characters falls back to the file stem.
+	dotted := filepath.Join(dir, "算法书.md")
+	if err := os.WriteFile(dotted, []byte("# 算法导论 v3.0：课堂讲义?\n\n正文\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := fileCompanionCoverFileStem(dotted); got != "算法导论 v3.0：课堂讲义" {
+		t.Fatalf("dotted stem = %q", got)
+	}
+	if got := fileCompanionCoverFileStem(filepath.Join(dir, "missing.pdf")); got != "missing" {
+		t.Fatalf("missing fallback = %q", got)
+	}
+	// The versioned handout name is built from the title stem.
+	if name := fileCompanionTeachingStemVersionName(stem, "handout", "", 0); !strings.HasPrefix(name, "Introduction to Programming 1") || !strings.HasSuffix(name, "-讲义.pdf") {
+		t.Fatalf("handout file name = %q", name)
+	}
+}
+
+// A handout for a titled document lands in a file named by the title, so the
+// 产出物 card shows the book, not the download name.
+func TestFileCompanionTeachingPDFNamesCarryTheDocumentTitle(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	dir := t.TempDir()
+	source := filepath.Join(dir, "comp1001j textbook.pdf")
+	pdf := "%PDF-1.4\n/Title (Introduction to Programming 1) /Author (A) /Producer (Maclaw)\n%%EOF\n"
+	if err := os.WriteFile(source, []byte(pdf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	primary, _, err := app.fileCompanionWriteTeachingPDFs(source, "sess-title", "req-title", "handout", "## 本讲导读\n正文")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base := filepath.Base(primary); base != "Introduction to Programming 1-讲义.pdf" {
+		t.Fatalf("primary = %q", base)
+	}
 }
 
 // The old cover was titled 讲义, so docgen's duplicate-heading strip absorbed
@@ -153,11 +292,20 @@ func TestFileCompanionTeachingPDFsProduceStudentAndAnswerFiles(t *testing.T) {
 	if len(extra) != 1 || !strings.Contains(extra[0].Path, "期中测试题-学生卷.pdf") {
 		t.Fatalf("extra = %+v", extra)
 	}
-	for _, path := range []string{primary, extra[0].Path} {
-		raw, readErr := os.ReadFile(path)
-		if readErr != nil || !strings.HasPrefix(string(raw), "%PDF") {
-			t.Fatalf("not a pdf: %s err=%v", path, readErr)
-		}
+	fullRaw, readErr := os.ReadFile(primary)
+	if readErr != nil || !strings.HasPrefix(string(fullRaw), "%PDF") {
+		t.Fatalf("not a pdf: %s err=%v", primary, readErr)
+	}
+	// Teaching PDFs carry bookmarks so the reader's outline panel jumps
+	// straight to a section — here, straight to the answer key. A bookmark
+	// title is the only UTF-16 /Title string in the file. The student paper
+	// may legitimately have no heading to bookmark.
+	if !bytes.Contains(fullRaw, []byte("/Title <FEFF")) {
+		t.Fatal("full paper carries no bookmarks")
+	}
+	studentRaw, err := os.ReadFile(extra[0].Path)
+	if err != nil || !strings.HasPrefix(string(studentRaw), "%PDF") {
+		t.Fatalf("not a pdf: %s err=%v", extra[0].Path, err)
 	}
 	latest, err := os.ReadFile(filepath.Join(app.GetDataDir(), "file-companion", "results", "sess-teaching", "latest-quiz-midterm.txt"))
 	if err != nil || strings.TrimSpace(string(latest)) != primary {
@@ -291,7 +439,6 @@ func TestFileCompanionTeachingOrdinalIgnoresOrdinaryAnswers(t *testing.T) {
 		t.Fatalf("stale pointer attached at %d", got)
 	}
 }
-
 
 // A handout that embeds one of the document's own drawings must produce a PDF
 // that actually carries the image, not a broken-image placeholder.

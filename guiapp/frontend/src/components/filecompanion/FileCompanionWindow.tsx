@@ -4069,7 +4069,17 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             const noteCardPath = eventString(parsed.body, "note_card_path", "NoteCardPath");
             const webNote = parsed.body.web_note === true || parsed.body.WebNote === true;
             const paper = paperRequestIds.current.has(parsed.requestID);
-            const resultLabel = paper ? resultLabelsRef.current.get(parsed.requestID)?.done || cs("已生成论文解读") : "";
+            const resultLabel = paper ? resultLabelsRef.current.get(parsed.requestID)?.done || "" : "";
+            // The request-scoped label is the card text (已生成讲义 /
+            // 已生成论文解读). When the send resolved before this event landed,
+            // its entry may already be gone — the event text is the fallback
+            // for that gap: the backend answers teaching turns with the bare
+            // label, so a 讲义 card never degrades to the paper label.
+            const shownLabel = (() => {
+                const text = shown.trim();
+                return text && !text.includes("\n") && text.length <= 40 ? text : "";
+            })();
+            const cardLabel = resultLabel || shownLabel || cs("已生成论文解读");
             const videoNote = videoNoteRequestIds.current.has(parsed.requestID) || Boolean(noteCardPath);
             if (paper) {
                 paperRequestIds.current.delete(parsed.requestID);
@@ -4100,7 +4110,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     const finished = finishCompanionReply(
                         resultPath ? "" : (streamed?.text || ""),
                         streamed?.reasoning || "",
-                        resultPath ? resultLabel : shown,
+                        resultPath ? cardLabel : shown,
                         reasoning,
                     );
                     const ownedCard = noteCardPath || streamed?.noteCardPath || "";
@@ -4116,7 +4126,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     const next = {
                         id,
                         role: "assistant" as const,
-                        text: resultPath ? resultLabel : (shown ? finished.text : (streamed?.text || "")),
+                        text: resultPath ? cardLabel : (shown ? finished.text : (streamed?.text || "")),
                         reasoning: finished.reasoning,
                         resultPath: resultPath || streamed?.resultPath,
                         noteCardPath: ownedCard || undefined,
@@ -6153,7 +6163,11 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                 }));
             }
         } finally {
-            resultLabelsRef.current.delete(requestID);
+            // The done label stays until the turn event consumes it (the
+            // handler deletes it) or the send fails (the catch deletes it).
+            // This send can resolve before that event lands — deleting here
+            // made the card fall back to the paper label 已生成论文解读 on a
+            // 讲义 card.
             endSending(tabPath, requestID);
             endPaper(tabPath, requestID);
             drainIntroRef.current();

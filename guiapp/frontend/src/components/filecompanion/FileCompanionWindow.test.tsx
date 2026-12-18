@@ -11015,4 +11015,34 @@ describe("companion 工具 / 科研 / 教学 menus", () => {
         expect(String(sent.text)).toContain("选中的原文");
         expect(String(sent.text)).toContain("beta");
     });
+
+    // The send can resolve before the turn event lands (a queued turn behind
+    // an earlier long one, slow event delivery). The card label must survive
+    // that gap: a 讲义 card never says 已生成论文解读.
+    it("keeps the handout label when the send resolves before the turn event", async () => {
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path, { editable: true, readOnly: false, content: "alpha" }));
+        send.mockResolvedValue(undefined);
+        const runtime = installRuntime();
+        renderWindow();
+        await screen.findByTestId("file-companion-tab-a.md");
+        const teaching = screen.getByTestId("file-companion-teaching-menu");
+        fireEvent.click(teaching);
+        fireEvent.click(screen.getByTestId("file-companion-handout"));
+        await screen.findByTestId("file-companion-teaching-dialog");
+        fireEvent.click(screen.getByTestId("teaching-submit"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        const sent = send.mock.calls[0][0] as Record<string, unknown>;
+        // Let the send's finally run before the event arrives.
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        runtime.emit("ai-assistant-response", JSON.stringify({
+            session_key: "file-companion:a.md",
+            text: "已生成讲义",
+            local_file_path: "C:/data/results/comp1001j textbook-讲义.pdf",
+            request_id: String(sent.request_id),
+        }));
+        await waitFor(() => expect(screen.getByTestId("file-companion-answer").textContent).toContain("已生成讲义"));
+        expect(screen.getByTestId("file-companion-answer").textContent).not.toContain("已生成论文解读");
+        expect(screen.getByTestId("task-result-view-btn")).toBeTruthy();
+    });
 });
