@@ -887,9 +887,15 @@ func (a *App) CancelSessionGoal(sessionKey string) map[string]interface{} {
 	// after that goal stopped. Any active row in either store still owns the
 	// checklist the user is dismissing. Decide before the rows are gone.
 	activeRow := false
+	exists := false
 	for _, store := range a.goalBarStores() {
 		for _, id := range ids {
-			if g := store.Get(id); g != nil && g.Status == goal.StatusActive {
+			g := store.Get(id)
+			if g == nil {
+				continue
+			}
+			exists = true
+			if g.Status == goal.StatusActive {
 				activeRow = true
 				break
 			}
@@ -897,6 +903,12 @@ func (a *App) CancelSessionGoal(sessionKey string) map[string]interface{} {
 		if activeRow {
 			break
 		}
+	}
+	// No goal exists for this session. A repeated or stale cancel must be a
+	// no-op: the stop below would also drop an unrelated waiting question,
+	// injection, or steer that belongs to the person's own turn.
+	if !exists {
+		return goalBarHidden(userID)
 	}
 	if a.goalContinuation != nil {
 		a.goalContinuation.clearContinueRearmed(userID)
