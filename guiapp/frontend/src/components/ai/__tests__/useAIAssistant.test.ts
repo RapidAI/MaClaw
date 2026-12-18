@@ -241,7 +241,7 @@ type ProgressPayloadFactory = (req: { request_id: string; text: string }) => unk
 
 async function expectProgressPayloadTimeoutBehavior(
     payloadOrFactory: unknown | ProgressPayloadFactory,
-    options: { activeSessionKey?: string; expectAlive: boolean; prompt?: string },
+    options: { activeSessionKey?: string; expectAlive: boolean; prompt?: string; timeoutSec?: number; projectPath?: string },
 ) {
     vi.useFakeTimers();
     try {
@@ -251,7 +251,7 @@ async function expectProgressPayloadTimeoutBehavior(
         const { result } = renderAssistantHook(options.activeSessionKey ? { activeSessionKey: options.activeSessionKey } : undefined);
 
         await act(async () => {
-            void result.current.sendMessage(options.prompt || 'long active task');
+            void result.current.sendMessage(options.prompt || 'long active task', options.projectPath ? { project_path: options.projectPath } : undefined);
             await Promise.resolve();
         });
 
@@ -259,8 +259,9 @@ async function expectProgressPayloadTimeoutBehavior(
         const payload = typeof payloadOrFactory === 'function'
             ? (payloadOrFactory as ProgressPayloadFactory)(req)
             : payloadOrFactory;
-        const beforeEmitMs = options.expectAlive ? 599_000 : 300_000;
-        const afterEmitMs = options.expectAlive ? 599_000 : 300_001;
+        const timeoutMs = (options.timeoutSec || 600) * 1000;
+        const beforeEmitMs = options.expectAlive ? timeoutMs - 1000 : timeoutMs / 2;
+        const afterEmitMs = options.expectAlive ? beforeEmitMs - 1 : timeoutMs / 2 + 1;
 
         await act(async () => {
             await vi.advanceTimersByTimeAsync(beforeEmitMs);
@@ -4102,15 +4103,44 @@ describe('useAIAssistant property tests', () => {
     it('does not let another session heartbeat reset the foreground timeout', async () => {
         await expectProgressPayloadTimeoutBehavior(
             { session_key: 'desktop-user:C:/other', text: '__heartbeat__' },
-            { activeSessionKey: 'desktop-user:C:/work', expectAlive: false, prompt: 'long project task' },
+            { activeSessionKey: 'desktop-user:C:/work', expectAlive: false, prompt: 'long project task', timeoutSec: 1800, projectPath: 'C:/work' },
         );
     });
 
     it('treats matching project-session heartbeats as foreground activity', async () => {
         await expectProgressPayloadTimeoutBehavior(
             { session_key: 'desktop-user:C:/work', text: '__heartbeat__' },
-            { activeSessionKey: 'desktop-user:C:/work', expectAlive: true, prompt: 'long matching project task' },
+            { activeSessionKey: 'desktop-user:C:/work', expectAlive: true, prompt: 'long matching project task', timeoutSec: 1800, projectPath: 'C:/work' },
         );
+    });
+
+    it('gives workbench project sessions a longer activity timeout floor', async () => {
+        vi.useFakeTimers();
+        try {
+            const { result } = renderAssistantHook({ activeSessionKey: 'desktop-user:D:/work/bird2' });
+
+            await act(async () => {
+                emitRuntimeEvent('ai-assistant-foreground-round-started', {
+                    request_id: 'wb-wave-1', text: '', session_key: 'desktop-user:D:/work/bird2', display_text: 'workbench wave',
+                });
+                await vi.advanceTimersByTimeAsync(600_001);
+            });
+            expect(result.current.sending).toBe(true);
+            expect(messageContents(result.current.messages).join('\n')).not.toContain('请求超时');
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(1_199_998);
+            });
+            expect(result.current.sending).toBe(true);
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(2);
+            });
+            expect(result.current.sending).toBe(false);
+            expect(messageContents(result.current.messages).join('\n')).toContain('1800秒无响应');
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('does not let a stale request heartbeat reset the active foreground timeout', async () => {

@@ -3627,6 +3627,10 @@ func (a *App) runAIAssistantMessageAsyncForUser(req AIAssistantSendRequest, hubC
 			// Heartbeat must reach the frontend to reset the activity timeout
 			// timer, but should not be rendered to the user. The frontend's
 			// shouldHideProgressText filters it after resetting the timer.
+			// The turn emitter delivers it structured like every other stream
+			// event (request_id + session key) and keeps its lane order with
+			// pending tokens; a long coding wave's silence is exactly when the
+			// frontend's activity window must not expire mid-run.
 			emitEvent("ai-assistant-progress", progressText)
 			return
 		}

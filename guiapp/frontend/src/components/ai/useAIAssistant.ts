@@ -4804,6 +4804,19 @@ function inferCriticalConfirmLangFromMessage(message: ChatMessage): string {
 const MIN_AGENT_TIMEOUT_SEC = 240;
 const DEFAULT_AGENT_TIMEOUT_SEC = 600;
 const MAX_AGENT_TIMEOUT_SEC = 600;
+// A workbench wave can run a hundred minutes of tool calls with the panel
+// silent; the 600s activity window killed two of them mid-run. Project-tab
+// rounds get a longer floor; desktop chat keeps the configured window.
+const WORKBENCH_RESPONSE_TIMEOUT_FLOOR_SEC = 1800;
+
+function workbenchResponseTimeoutFloorForSession(sessionKey: string | undefined): number {
+    const key = normalizeRuntimeSessionKey(sessionKey || '');
+    // Session keys carry the project path (desktop-user:<path>); the proj-<hash>
+    // form is the tab id, never a session key. Project-tab and task-managed
+    // sessions get the floor; the bare desktop-user chat, a pathless expert
+    // session and ACP sessions keep the configured window.
+    return projectPathFromSessionKey(key) ? WORKBENCH_RESPONSE_TIMEOUT_FLOOR_SEC : 0;
+}
 const LOCAL_CONFIG_CHANGED_EVENT = 'maclaw-config-changed';
 
 function normalizeAgentTimeoutSeconds(value: unknown): number {
@@ -5953,9 +5966,13 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         resetActiveRound();
     }, [clearTransientProgress, resetActiveRound]);
 
-    const startResponseTimeout = useCallback((round: { generation: number; assistantMessageId: string; requestId: string; source: string }) => {
+    const startResponseTimeout = useCallback((round: { generation: number; assistantMessageId: string; requestId: string; source: string; sessionKey?: string }) => {
         stopResponseTimeout(round.requestId);
-        const activityTimeoutMs = responseActivityTimeoutSec * 1000;
+        const activityTimeoutSec = Math.max(
+            responseActivityTimeoutSec,
+            workbenchResponseTimeoutFloorForSession(round.sessionKey),
+        );
+        const activityTimeoutMs = activityTimeoutSec * 1000;
         let activityTimer: ReturnType<typeof setTimeout> | null = null;
 
         const stopController = () => {
@@ -5978,7 +5995,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             if (pendingTasksByRequestRef.current.has(activeRequestId)) return;
             responseTimeoutControllersByRequestRef.current.delete(round.requestId);
             setMessages(prev => replaceRoundWithError(prev, round.assistantMessageId, activeRequestId,
-                `请求超时（${responseActivityTimeoutSec}秒无响应），请重试。`, true));
+                `请求超时（${activityTimeoutSec}秒无响应），请重试。`, true));
             clearTransientProgress(currentRound.sessionKey || 'desktop-user');
             if (activeRoundRef.current.requestId === activeRequestId) resetActiveRound(round.generation);
             else forgetInFlightRound(activeRequestId);
@@ -6145,7 +6162,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
                 }];
             return [...base, assistantSeed];
         });
-        startResponseTimeout({ generation, assistantMessageId, requestId, source: 'ai:event-round' });
+        startResponseTimeout({ generation, assistantMessageId, requestId, source: 'ai:event-round', sessionKey });
         return nextRound;
     }, [activeSessionKeyForEvents, clearTransientProgress, forgetOffscreenLiveRound, goalContinuationDisplayText, rememberInFlightRound, rememberOffscreenLiveRound, replayOffscreenLiveRound, setMessages, setRoundState, startResponseTimeout]);
 
@@ -7531,7 +7548,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         // Sliding-window activity timeout: reset whenever the backend shows signs
         // of life (token, progress, new-round). Only fires when the backend is
         // completely silent for the configured timeout window - not from the initial send time.
-        const responseTimeoutController = startResponseTimeout({ generation, assistantMessageId, requestId, source: 'ai' });
+        const responseTimeoutController = startResponseTimeout({ generation, assistantMessageId, requestId, source: 'ai', sessionKey });
         const clearResponseTimeout = () => {
             if (responseTimeoutControllersByRequestRef.current.get(requestId) !== responseTimeoutController) return;
             responseTimeoutControllersByRequestRef.current.delete(requestId);
@@ -7567,7 +7584,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
                 replaceInFlightRoundRequestId(requestId, reassignedRound);
                 setMessages(prev => reassignRoundRequestId(prev, requestId, responseRequestId));
                 if (response.deferred) {
-                    startResponseTimeout({ generation, assistantMessageId, requestId: responseRequestId, source: 'ai' });
+                    startResponseTimeout({ generation, assistantMessageId, requestId: responseRequestId, source: 'ai', sessionKey });
                 }
                 if (activeStillMatches) setRoundState(reassignedRound);
             }
@@ -8769,7 +8786,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             setRoundState(nextRound);
             setMessages(prev => appendAssistantPlaceholder(prev, assistantMessageId, requestId, sessionKey));
 
-            startResponseTimeout({ generation, assistantMessageId, requestId, source: 'agent-view' });
+            startResponseTimeout({ generation, assistantMessageId, requestId, source: 'agent-view', sessionKey });
             return { generation, assistantMessageId, requestId };
         };
         try {
