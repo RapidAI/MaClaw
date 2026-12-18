@@ -581,6 +581,25 @@ func TestCancelSessionGoalWithoutGoalKeepsWaitingQuestion(t *testing.T) {
 	}
 }
 
+func TestStopGoalBarLoopDiscardsTwinSpellingWaitingQuestion(t *testing.T) {
+	h := &IMMessageHandler{}
+	asked := `desktop-user:C:/work/bird2`
+	stored := `desktop-user:C:\work\bird2`
+	h.pendingAskUser.Store(stored, &pendingAskUserState{
+		Question:  "which file?",
+		Timestamp: time.Now(),
+	})
+
+	h.stopGoalBarLoop(asked)
+
+	if _, still := h.pendingAskUser.Load(stored); still {
+		t.Fatal("goal stop left the twin-spelling waiting question behind")
+	}
+	if _, still := h.pendingAskUser.Load(asked); still {
+		t.Fatal("goal stop left the exact-spelling waiting question behind")
+	}
+}
+
 func TestUpdateSessionGoalActiveOnDeadRemotePausesBeforeArming(t *testing.T) {
 	app, store, engine := newGoalBarApp(t)
 	userID := stickyTestUserID(t)

@@ -2080,9 +2080,13 @@ func TestSemanticDynamicMCPUsesOpaqueBoundCatalogWithoutRequestStartup(t *testin
 	if err != nil || !handled || surface == nil || len(defs) < 1 {
 		t.Fatalf("dynamic surface defs=%#v handled=%v surface=%#v err=%v", defs, handled, surface, err)
 	}
+	// December: an installed MCP binding renders its stable server__tool
+	// prompt name instead of a rotating invoke_ token. The identity that
+	// stays sealed is the untrusted server display name, not the tool
+	// spelling.
 	var dynamicDef map[string]interface{}
 	for _, def := range defs {
-		if strings.HasPrefix(extractToolName(def), "invoke_") {
+		if strings.HasPrefix(extractToolName(def), "semantic-local__") {
 			dynamicDef = def
 		}
 	}
@@ -2090,8 +2094,11 @@ func TestSemanticDynamicMCPUsesOpaqueBoundCatalogWithoutRequestStartup(t *testin
 		t.Fatalf("dynamic MCP def missing: %#v", defs)
 	}
 	name := extractToolName(dynamicDef)
-	if strings.Contains(name, "ping") || strings.Contains(dynamicDef["function"].(map[string]interface{})["description"].(string), "untrusted") {
-		t.Fatalf("dynamic MCP leaked identity: %#v", dynamicDef)
+	if strings.HasPrefix(name, "invoke_") {
+		t.Fatalf("dynamic MCP fell back to a rotating grant name: %q", name)
+	}
+	if strings.Contains(dynamicDef["function"].(map[string]interface{})["description"].(string), "untrusted") {
+		t.Fatalf("dynamic MCP leaked the server display name: %#v", dynamicDef)
 	}
 	parameters := dynamicDef["function"].(map[string]interface{})["parameters"].(map[string]interface{})
 	if _, leaked := parameters["server_id"]; leaked {
@@ -2218,7 +2225,7 @@ func TestSemanticDynamicBindingStalePublishesRestrictedReplacementRevision(t *te
 	}
 	parentName := ""
 	for _, def := range defs {
-		if strings.HasPrefix(extractToolName(def), "invoke_") {
+		if strings.HasPrefix(extractToolName(def), "semantic-replan-local__") {
 			parentName = extractToolName(def)
 		}
 	}
@@ -2400,6 +2407,16 @@ func TestSemanticBoundSkillRejectsSameStableIDReplacementDrift(t *testing.T) {
 	base := t.TempDir()
 	app := &App{testHomeDir: base}
 	defer app.closeSemanticInvocationStore()
+	t.Cleanup(func() {
+		// Windows file-lock quirk: a config/log handle can outlive the test,
+		// so retry the unlink before TempDir's own cleanup reports it.
+		for i := 0; i < 20; i++ {
+			if err := os.RemoveAll(base); err == nil {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	})
 	config, err := app.LoadConfig()
 	if err != nil {
 		t.Fatal(err)

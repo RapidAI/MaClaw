@@ -373,7 +373,10 @@ func (h *IMMessageHandler) stopGoalBarLoop(userID string) {
 	h.pendingInjection.Delete(userID)
 	h.dropGoalCommandSteer(userID)
 	// A question must not keep owning the next message after the goal stops.
-	h.deletePendingAskUser(userID)
+	// Every spelling of the session: the question card may be stored under the
+	// twin path form, and a fresh card under the other spelling keeps owning
+	// the next message exactly like the exact-key leak this series fixes.
+	h.deletePendingAskUserAny(userID)
 }
 
 // noteGoalBarNoQuestion records the foreground generation a bar stop silences.

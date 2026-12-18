@@ -143,26 +143,26 @@ func (s *Service) botAgentUsageSeconds(ctx context.Context, tenantID string, bot
 		}
 		return seconds, true
 	}
-	seconds := s.srvInstanceSummarySeconds(ctx, tenantID, userID, instanceID, bot.NodeID)
-	return seconds, true
+	seconds, ok := s.srvInstanceSummarySeconds(ctx, tenantID, userID, instanceID, bot.NodeID)
+	return seconds, ok
 }
 
 // srvInstanceSummarySeconds asks the bot's srv for the instance summary's
 // cumulative run duration, in seconds. Same owner-token path as
 // srvRunningRuns; a failure is the caller's silent miss.
-func (s *Service) srvInstanceSummarySeconds(ctx context.Context, tenantID, userID, instanceID, nodeID string) int64 {
+func (s *Service) srvInstanceSummarySeconds(ctx context.Context, tenantID, userID, instanceID, nodeID string) (int64, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	fresh, token, err := s.ownerTokenOn(ctx, tenantID, userID, nodeID)
 	if err != nil {
-		return 0
+		return 0, false
 	}
 	var out struct {
 		TotalDurationMs int64 `json:"total_duration_ms"`
 	}
 	path := "/api/v1/instances/" + url.PathEscape(instanceID) + "/summary"
 	if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodGet, path, nil, &out); err != nil {
-		return 0
+		return 0, false
 	}
-	return out.TotalDurationMs / 1000
+	return out.TotalDurationMs / 1000, true
 }
