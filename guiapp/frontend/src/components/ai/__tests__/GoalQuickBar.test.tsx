@@ -254,6 +254,37 @@ describe("GoalQuickBar", () => {
         await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("进行中"));
     });
 
+    it("does not send a second continue when an edit resumes a stopped goal", async () => {
+        const paused = { ...active, status: "paused", summary: "用户已暂停" };
+        const api = installApp({
+            GetSessionGoalBar: vi.fn().mockResolvedValue(paused),
+            UpdateSessionGoal: vi.fn().mockResolvedValue({ ...active, objective: "改成新的目标", status: "active" }),
+        });
+        const view = render(<GoalQuickBar lang="zh-Hans" theme={theme} sessionKey="desktop-user" />);
+        await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("已暂停"));
+        fireEvent.click(view.getByTestId("goal-bar-edit"));
+        fireEvent.change(view.getByTestId("goal-bar-edit-input"), { target: { value: "改成新的目标" } });
+        fireEvent.click(view.getByTestId("goal-bar-continue"));
+        await waitFor(() => expect(api.UpdateSessionGoal).toHaveBeenCalledWith("desktop-user", "改成新的目标"));
+        await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("进行中"));
+        expect(api.ContinueSessionGoal).not.toHaveBeenCalled();
+    });
+
+    it("still continues when the edit draft did not change", async () => {
+        const paused = { ...active, status: "paused", summary: "用户已暂停" };
+        const api = installApp({
+            GetSessionGoalBar: vi.fn().mockResolvedValue(paused),
+            ContinueSessionGoal: vi.fn().mockResolvedValue({ ...active, status: "active" }),
+        });
+        const view = render(<GoalQuickBar lang="zh-Hans" theme={theme} sessionKey="desktop-user" />);
+        await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("已暂停"));
+        fireEvent.click(view.getByTestId("goal-bar-edit"));
+        fireEvent.click(view.getByTestId("goal-bar-continue"));
+        await waitFor(() => expect(api.ContinueSessionGoal).toHaveBeenCalledWith("desktop-user"));
+        await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("进行中"));
+        expect(api.UpdateSessionGoal).not.toHaveBeenCalled();
+    });
+
     it("keeps a pause when a read that overlapped the click returns the old goal", async () => {
         let releasePause: (snap: typeof active) => void = () => {};
         const pauseHeld = new Promise<typeof active>(resolve => {

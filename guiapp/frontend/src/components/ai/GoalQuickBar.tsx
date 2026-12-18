@@ -84,6 +84,10 @@ type GoalCallResult = { snap: GoalBarSnapshot | null; failed: boolean };
 // owns the bar. A stale save must not reopen the editor or start another action.
 type GoalRunResult = "applied" | "rejected" | "stale";
 
+// unchanged: the edit was closed without a new command (or not open). Saving
+// a changed command on a paused goal already resumes it on the backend.
+type GoalEditOutcome = "applied" | "unchanged" | "rejected" | "stale";
+
 async function callGoal(name: keyof GoalApp, sessionKey: string, extra?: string): Promise<GoalCallResult> {
     const fn = goalApp()?.[name];
     if (typeof fn !== "function") return { snap: null, failed: true };
@@ -136,7 +140,7 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
     const sessionKeyRef = useRef(sessionKey);
     const editingRef = useRef(false);
     const draftRef = useRef("");
-    const commitFlight = useRef<Promise<boolean> | null>(null);
+    const commitFlight = useRef<Promise<GoalEditOutcome> | null>(null);
     sessionKeyRef.current = sessionKey;
     draftRef.current = draft;
     const setSnap = useCallback((next: GoalBarSnapshot | null, key = sessionKeyRef.current) => {
@@ -268,24 +272,24 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
         }
     };
 
-    const commitEdit = (): Promise<boolean> => {
+    const commitEdit = (): Promise<GoalEditOutcome> => {
         if (commitFlight.current) return commitFlight.current;
-        if (!editingRef.current) return Promise.resolve(true);
+        if (!editingRef.current) return Promise.resolve("unchanged");
         const next = draftRef.current.trim();
         editingRef.current = false;
         setEditing(false);
-        if (!next || next === view.objective.trim()) return Promise.resolve(true);
+        if (!next || next === view.objective.trim()) return Promise.resolve("unchanged");
         const flight = run("UpdateSessionGoal", next).then(result => {
             if (result === "rejected" && commitFlight.current === flight) {
                 editingRef.current = true;
                 draftRef.current = next;
                 setDraft(next);
                 setEditing(true);
-                return false;
+                return "rejected";
             }
             // A newer click or a finished goal owns the bar. The editor stays
             // closed, and pause or continue must not start on top of that.
-            return result === "applied";
+            return result === "applied" ? "applied" : result === "stale" ? "stale" : "rejected";
         }).finally(() => {
             if (commitFlight.current === flight) commitFlight.current = null;
         });
@@ -295,10 +299,15 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
 
     const runAfterEdit = (name: "PauseSessionGoal" | "ContinueSessionGoal") => {
         const key = sessionKeyRef.current;
-        void commitEdit().then(saved => {
+        void commitEdit().then(outcome => {
             // The save can settle after the user moved to another session;
             // the follow-up click must not land on that other session.
-            if (saved && key === sessionKeyRef.current) void run(name);
+            if (key !== sessionKeyRef.current) return;
+            // Saving a changed command on a stopped goal already continues it
+            // on the backend. Clicking Continue needs no second call; clicking
+            // Pause must still stop the goal the save just resumed.
+            if (outcome === "applied" && name === "ContinueSessionGoal") return;
+            if (outcome === "applied" || outcome === "unchanged") void run(name);
         });
     };
 
