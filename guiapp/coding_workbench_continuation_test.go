@@ -286,8 +286,8 @@ func TestCodingLoopRefillsIterationsInTheSameConversation(t *testing.T) {
 	}
 
 	nested := &codingSubAgentCallbacks{subagent: &CodingSubAgent{nestDepth: 1}}
-	if got := nested.ExtendIterationBudget(10, 4); got != 0 {
-		t.Fatalf("a nested worker was refilled by %d", got)
+	if got := nested.ExtendIterationBudget(10, 4); got != codingSpawnRoleMaxIterations(codingRoleWorker) {
+		t.Fatalf("nested worker wave = %d, want its role budget %d", got, codingSpawnRoleMaxIterations(codingRoleWorker))
 	}
 
 	remote := &remoteCodingCallbacks{agent: &RemoteCodingSubAgent{}}
@@ -314,8 +314,8 @@ func TestCodingLoopRefillsIterationsInTheSameConversation(t *testing.T) {
 		t.Fatalf("cancelled remote child was refilled by %d", got)
 	}
 	remote.agent.nestDepth = 1
-	if got := remote.ExtendIterationBudget(300, 20); got != 0 {
-		t.Fatalf("a nested remote worker was refilled by %d", got)
+	if got := remote.ExtendIterationBudget(300, 20); got != codingSpawnRoleMaxIterations(codingRoleWorker) {
+		t.Fatalf("nested remote worker wave = %d, want its role budget %d", got, codingSpawnRoleMaxIterations(codingRoleWorker))
 	}
 
 	remoteParent := NewLoopContext("remote-parent", 80, nil)

@@ -2778,15 +2778,15 @@ func (c *remoteCodingCallbacks) GetMaxIterations() int {
 }
 
 // ExtendIterationBudget keeps the remote coding conversation and adds another
-// iteration wave in this same loop. Only the round count grows. A nested
-// worker keeps its own smaller budget. A cancelled child, a cancelled parent
-// loop, and a turn that never called a tool stop. The child context is
-// checked first: a live parent loop must not hide a cancelled child.
+// iteration wave in this same loop. Only the round count grows. Nested
+// children keep their small role budget per wave but continue in the same
+// loop without a wave bound, like the local callbacks: an explorer dying at
+// 64 mid-research and making the operator re-send 继续 over and over is the
+// pain these waves replace. A cancelled child, a cancelled parent loop, and
+// a turn that never called a tool stop. The child context is checked first:
+// a live parent loop must not hide a cancelled child.
 func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 	if c == nil || c.agent == nil || toolCalls <= 0 {
-		return 0
-	}
-	if c.agent.nestDepth > 0 {
 		return 0
 	}
 	if c.agent.executionCtx != nil && c.agent.executionCtx.Err() != nil {

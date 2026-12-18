@@ -700,7 +700,6 @@ func (cm *ConversationMemory) evictionLoop() {
 		case <-ticker.C:
 			cm.ExpireStaleInFlightTasks(time.Now(), InFlightTaskLease)
 			cm.EvictExpired()
-			cm.ReleaseIdleEntries(time.Now(), MemoryEntryIdleTTL)
 		case <-entryTicker.C:
 			cm.ReleaseIdleEntries(time.Now(), MemoryEntryIdleTTL)
 		case <-cm.evictionStopCh:
