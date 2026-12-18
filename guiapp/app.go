@@ -4069,6 +4069,7 @@ func (a *App) shutdown(ctx context.Context) {
 	// The desktop lease belongs to this process. Handing it back on the
 	// way out lets the next provider take the computer without waiting
 	// for the stale heartbeat to time out.
+	skydiveDisarmFromControl()
 	releaseComputerUseLease()
 	// Persist resume state before the slower teardown. Tray quit force-kills
 	// the process a few seconds after shutdown starts, and the serial-port
@@ -9409,6 +9410,19 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, fmt.Errorf("invalid default launch mode: %s", v)
 			}
 			cfg.DefaultLaunchMode = string(launchMode)
+		case "startup_view":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			// Validated like default_launch_mode right above: a view id that
+			// reaches disk unvalidated would silently fall back to the default
+			// at every read instead of being reported to whoever wrote it.
+			view := NormalizeStartupView(v)
+			if view == "" {
+				return corelib.AppConfig{}, fmt.Errorf("invalid startup_view %q: valid values are %s, %s", strings.TrimSpace(v), StartupViewNewTask, StartupViewBubaoWorkbench)
+			}
+			cfg.StartupView = view
 		case "security_policy_mode":
 			v, err := stringField(key, value)
 			if err != nil {

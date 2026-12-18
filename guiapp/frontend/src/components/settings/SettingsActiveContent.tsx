@@ -173,6 +173,10 @@ export type SettingsActiveContentProps = {
     bootIntroSoundEnabled?: boolean;
     setBootIntroSoundEnabled?: (enabled: boolean) => void;
     bootIntroSoundDraftRef?: { current: boolean | null };
+    /** 启动界面选择：新任务创建页（默认）或布宝工作台。 */
+    startupView?: string;
+    setStartupView?: (view: string) => void;
+    startupViewDraftRef?: { current: string | null };
 };
 
 function wrapPanel(className: string, children: ReactNode) {
@@ -291,6 +295,9 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
         bootIntroSoundEnabled,
         setBootIntroSoundEnabled,
         bootIntroSoundDraftRef,
+        startupView,
+        setStartupView,
+        startupViewDraftRef,
     } = props;
 
     // Resolve before switch so invalid / currently-hidden tabs never paint an empty body.
@@ -695,6 +702,9 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
                     bootIntroSoundEnabled={bootIntroSoundEnabled}
                     setBootIntroSoundEnabled={setBootIntroSoundEnabled}
                     bootIntroSoundDraftRef={bootIntroSoundDraftRef}
+                    startupView={startupView}
+                    setStartupView={setStartupView}
+                    startupViewDraftRef={startupViewDraftRef}
                 />
             ));
             break;

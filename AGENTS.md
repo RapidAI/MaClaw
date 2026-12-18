@@ -215,6 +215,40 @@
   `BootIntroSoundSettingsCard.tsx` carries the publish wiring because
   UISettingsPanel sits at its size guard.
 
+## 启动界面选择 (设置 → UI 设置)
+
+- Config field `startup_view` (`new_task` = 默认 / `bubao_workbench`；空值 =
+  默认)；`NormalizeStartupView`/`StartupViewOrDefault`/`GetStartupView`/
+  `SetStartupView` live in `guiapp/startup_view.go`, PatchConfigFields has the
+  validated `case`（像 default_launch_mode 一样拒绝未知 id——没校验落盘的
+  id 在每次读取时都会静默回落默认值）。The card is
+  `StartupViewSettingsCard.tsx`（radio pair，`ui-font-grid` + `ui-font-card`
+  配对）, publish wiring in `startup/startupViewSetting.ts`（serial queue +
+  draft，与 boot-intro-sound 同一套；注意 success 路径不清 draft——等
+  config echo 清）.
+- The decision point is `BubaoWorkbenchHost defaultOpen`（App.tsx 不再硬编码
+  true，且**只有 `startupViewResolved`（真实配置读过）之后才行动**——加载壳
+  跟环境检查走，可能先落 placeholder config 就挂载面板，那一刻的默认值不
+  是存储的选择；普通与重试两条 LoadConfigForUI 成功路径都置位）. 布宝工作
+  台 = 启动默认开着盖子（原行为）；新任务 = 盖子不开，且 `startupNewTaskHome`
+  prop 让 `useTaskConfigWiring` 开一次新任务创建页（`openNewTaskWizard`：恢
+  复的上次会话被盖住，「返回被盖住的会话」可回去；没有会话时欢迎页本来就
+  开着）。
+- **两条启动时序契约**：(1) defaultOpen 可能晚于宿主挂载才翻值——
+  BubaoWorkbenchHost 里 `startupDefaultRef` + `coverTouchedRef`：用户没碰过
+  盖子时跟着迟到的默认开/关（'startup' 来路，不跟页签身份退场），迟到开盖
+  时连未读角标与「归家」路径一并清（与挂载即开那条 effect 同一口径），用户
+  开过或关过一次手势说了算。 (2) 面板是 lazy 挂载，事件方式会在监听器注册
+  前丢掉——所以用 prop 驱动而不是 EVENT_OPEN_NEW_TASK_WIZARD；
+  `startupHomeOpenedRef` 保证每次 false→true 只开一次（callback identity
+  随 deps 抖动，不得反复重开）。
+- Tests: `startupViewSetting.test.ts`, `StartupViewSettingsCard.test.tsx`,
+  `bubaoWorkbench.test.tsx` "follows a startup default that resolves after
+  mount, but a user close wins"（含未读清零）,
+  `useTaskConfigWiring.test.tsx` "covers the restored conversation…" +
+  "opens the startup page once per false→true flip…",
+  `guiapp/startup_view_test.go`.
+
 ## File-companion window
 
 - The companion is a singleton secondary Wails 3 window inside the main MaClaw
@@ -562,6 +596,20 @@
   `pkg/application/webview_window_windows_corners.go`. guiapp passes 8 on
   Win10 / 0 on Win11 via `framelessCornerRadiusForPlatform` (platform_*.go);
   the main window and the file companion are both wired.
+- **Do not region-clip a visual-hosted window.** Remote sessions turn on
+  `WebView2CompositionHosting` (a DirectComposition target on the same HWND).
+  `SetWindowRgn` on that HWND during the first navigation kills the process
+  with no Go panic — Windows 10 over RDP started and immediately exited
+  (2026-12-18, `e:\.maclaw`: `visualHosting=true`, assets 200, then silence).
+  `framelessCornerClipActive` refuses the clip and the layered style when
+  composition hosting is on; those sessions stay square and stay up. A local
+  Win10 console has no visual hosting, so it still clips. The first-navigation
+  Hide/Show toggle must not call `handleFatalError`: production builds discard
+  that logger and then `os.Exit`, which is the same silent quit. Log the
+  HRESULT and continue. Monitor-scale detection must follow the per-window
+  `WebView2CompositionHosting` flag, not only the unused app-level
+  `UseVisualHosting`: leaving Edge detection on for a composition window is
+  the two-writer scale path.
 - **A region-clipped window MUST be `WS_EX_LAYERED`** (`framelessWindowExStyle`
   in `webview_window_windows.go` adds the style whenever the corner clip is
   active — frameless, solid background and `FramelessCornerRadius > 0`).
@@ -1832,7 +1880,9 @@ router 才跟人说话）。
   回归测试：`bubaoWorkbench.test.tsx` 的「retires the cover when a sidebar
   cloud row opens underneath」（任务栏的云端列表读 `window.go` 绑定，不走
   模块 mock 的 `ListCloudAgents`）。
-- **启动默认那一顶盖子不因被动页签恢复而退场（2026-12-10）**：盖子挂在 AI
+- **启动默认那一顶盖子不因被动页签恢复而退场（2026-12-10；2026-12-18 起默认
+  改由「启动界面选择」决定，见上文「启动界面选择」小节——盖子只在选了布宝
+  工作台时才开，但下面这套来路契约不变）**：盖子挂在 AI
   面板上（`BubaoWorkbenchHost`，App.tsx 用 `defaultOpen` 挂载），启动默认
   就是布宝工作台。但面板自己会把上次那个任务页签恢复成当前页签
   （`useAITabManager` 从 localStorage 的 `ai_assistant_active_tab_id` 取，

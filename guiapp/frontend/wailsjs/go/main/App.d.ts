@@ -3013,6 +3013,10 @@ export function GetBootIntroSoundEnabled():Promise<boolean>;
 
 export function SetBootIntroSoundEnabled(arg1:boolean):Promise<void>;
 
+export function GetStartupView():Promise<string>;
+
+export function SetStartupView(arg1:string):Promise<void>;
+
 export function SetChatFontFamily(arg1:string):Promise<void>;
 
 export function SetChatFontSize(arg1:number):Promise<void>;

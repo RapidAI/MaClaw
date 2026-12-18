@@ -128,11 +128,14 @@ func (a *App) windowAIAssistantUIStateLocked(state *AIAssistantUIState, includeD
 	storedCount := len(state.Messages)
 	newer := append([]map[string]interface{}(nil), state.Messages...)
 	if includeDisk {
-		diskHot := a.readAIAssistantUIMessagesLocked()
-		if aiUIMessagesHaveIDs(diskHot) && aiUIMessagesHaveIDs(newer) {
-			newer = mergeAIMessagesByID(diskHot, newer)
+		merged, fast, err := a.mergeDiskHotMessagesForWindowLocked(db, newer)
+		if err != nil {
+			return err
+		}
+		if fast {
+			newer = merged
 		} else {
-			newer = mergeConversationViewMaps(diskHot, newer)
+			newer = mergeConversationViewMaps(a.readAIAssistantUIMessagesLocked(), newer)
 		}
 	}
 	newerByID := make(map[string]int, len(newer))

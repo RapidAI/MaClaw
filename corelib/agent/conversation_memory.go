@@ -1244,6 +1244,25 @@ func (cm *ConversationMemory) Save(userID string, entries []ConversationEntry) {
 	cm.checkpointLockedMutation(func() {
 		entries = deduplicateAdjacentAssistantEntriesForActiveBranch(entries)
 		now := time.Now()
+		if cm.sqliteActive() && len(entries) == 0 {
+			// Clearing via Save does not need the old transcript loaded just to
+			// delete every node.
+			sh := cm.shardNoWait(userID)
+			sh.mu.Lock()
+			s := sh.sessions[userID]
+			if s == nil {
+				s = &conversationSession{entriesLoaded: true}
+				sh.sessions[userID] = s
+			}
+			cm.clearSessionEntriesLocked(s)
+			s.activeBranchTipID = ""
+			s.lastAccess = now
+			s.entryCacheAt = now
+			noteMailboxLatchBaselineAfterHistorySave(s)
+			sh.mu.Unlock()
+			cm.persistSavedEntries(userID)
+			return
+		}
 		if !cm.ensureSessionEntriesLoaded(userID) {
 			log.Printf("[ConversationMemory] Save skipped: transcript load failed user=%q", userID)
 			return
@@ -1342,6 +1361,32 @@ func (cm *ConversationMemory) FinishHandoffCompaction(userID, compactionID strin
 	}
 	updated := false
 	cm.checkpointLockedMutation(func() {
+		if cm.sqliteActive() {
+			sh := cm.metadataShard(userID)
+			sh.mu.RLock()
+			s := sh.sessions[userID]
+			direct := s != nil && !s.entriesLoaded
+			sh.mu.RUnlock()
+			if direct {
+				changed, err := cm.updateCompactionEntrySQLite(userID, compactionID, "", false)
+				if err != nil {
+					log.Printf("[ConversationMemory] SQLite finish compaction failed user=%q id=%q err=%v", userID, compactionID, err)
+					return
+				}
+				if changed {
+					updated = true
+					now := time.Now()
+					sh.mu.Lock()
+					if cur := sh.sessions[userID]; cur != nil {
+						cur.lastAccess = now
+						cur.entryCacheAt = now
+					}
+					sh.mu.Unlock()
+					cm.markSessionDirty(userID)
+				}
+				return
+			}
+		}
 		if !cm.ensureSessionEntriesLoaded(userID) {
 			return
 		}
@@ -1385,6 +1430,32 @@ func (cm *ConversationMemory) ReplaceCompactionPlaceholder(userID, compactionID,
 	}
 	updated := false
 	cm.checkpointLockedMutation(func() {
+		if cm.sqliteActive() {
+			sh := cm.metadataShard(userID)
+			sh.mu.RLock()
+			s := sh.sessions[userID]
+			direct := s != nil && !s.entriesLoaded
+			sh.mu.RUnlock()
+			if direct {
+				changed, err := cm.updateCompactionEntrySQLite(userID, compactionID, content, true)
+				if err != nil {
+					log.Printf("[ConversationMemory] SQLite replace compaction failed user=%q id=%q err=%v", userID, compactionID, err)
+					return
+				}
+				if changed {
+					updated = true
+					now := time.Now()
+					sh.mu.Lock()
+					if cur := sh.sessions[userID]; cur != nil {
+						cur.lastAccess = now
+						cur.entryCacheAt = now
+					}
+					sh.mu.Unlock()
+					cm.markSessionDirty(userID)
+				}
+				return
+			}
+		}
 		if !cm.ensureSessionEntriesLoaded(userID) {
 			return
 		}

@@ -403,6 +403,31 @@ Quartz.CGEventPost(Quartz.kCGHIDEventTap, scroll)
 	})
 }
 
+func cursorPosition() (int, int, error) {
+	return 0, 0, fmt.Errorf("%w", ErrUnsupportedPlatform)
+}
+
+func (d *darwinInputSimulator) Move(x, y int) error {
+	return d.callOrFallback(map[string]interface{}{"op": "move", "x": x, "y": y}, func() error {
+		script := fmt.Sprintf(`
+import Quartz
+p = Quartz.CGPointMake(%d, %d)
+e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, p, Quartz.kCGMouseButtonLeft)
+Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
+`, x, y)
+		return runPython(script)
+	})
+}
+
+func (d *darwinInputSimulator) DragPath(points [][2]int) error {
+	if len(points) < 2 {
+		return fmt.Errorf("drag path needs at least two points")
+	}
+	fromX, fromY := points[0][0], points[0][1]
+	toX, toY := points[len(points)-1][0], points[len(points)-1][1]
+	return d.DragDrop(fromX, fromY, toX, toY)
+}
+
 func (d *darwinInputSimulator) DragDrop(fromX, fromY, toX, toY int) error {
 	return d.callOrFallback(map[string]interface{}{
 		"op": "drag", "fx": fromX, "fy": fromY, "tx": toX, "ty": toY,

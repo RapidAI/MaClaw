@@ -18,6 +18,15 @@ type InputSimulator interface {
 	Scroll(x, y, deltaX, deltaY int) error
 	// DragDrop simulates a mouse drag from (fromX, fromY) to (toX, toY).
 	DragDrop(fromX, fromY, toX, toY int) error
+	// Move moves the cursor without clicking.
+	Move(x, y int) error
+	// DragPath presses at the first point, moves through the rest, releases at the last.
+	DragPath(points [][2]int) error
+}
+
+// CursorPosition returns the cursor in screen pixels.
+func CursorPosition() (int, int, error) {
+	return cursorPosition()
 }
 
 // ErrUnsupportedPlatform is returned when no input backend exists so callers
@@ -93,3 +102,5 @@ func (n *noopInputSimulator) Scroll(x, y, deltaX, deltaY int) error {
 func (n *noopInputSimulator) DragDrop(fromX, fromY, toX, toY int) error {
 	return ErrUnsupportedPlatform
 }
+func (n *noopInputSimulator) Move(x, y int) error            { return ErrUnsupportedPlatform }
+func (n *noopInputSimulator) DragPath(points [][2]int) error { return ErrUnsupportedPlatform }

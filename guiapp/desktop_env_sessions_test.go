@@ -370,6 +370,66 @@ func TestHubAccountIsNotAnOSUser(t *testing.T) {
 	if len(host.launched) != 0 {
 		t.Fatalf("must not launch the MaClaw account as an OS user, launched %v", host.launched)
 	}
+	if out["cdp_url"] != "" || out["display"] != ":gui" {
+		t.Fatalf("the host screen must not announce a browser, got %s", rec.Body.String())
+	}
+}
+
+func TestHostOpenStartsNotepadAndRefusesAShell(t *testing.T) {
+	host := &fakeSessionHost{
+		can:   true,
+		seats: []osSession{{ID: "1", User: "console", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2})
+	svc.sessions = newDesktopSessionBook(host)
+	var started []string
+	previous := desktopEnvStartProgram
+	desktopEnvStartProgram = func(program string, args []string) error {
+		started = append(started, program)
+		if len(args) != 0 {
+			t.Fatalf("args %v", args)
+		}
+		return nil
+	}
+	t.Cleanup(func() { desktopEnvStartProgram = previous })
+
+	sessionReq := httptest.NewRequest(http.MethodPost, "/v1/desktops/session", strings.NewReader(`{"user_id":"alice::desk::bot-1"}`))
+	sessionRec := httptest.NewRecorder()
+	svc.handleSession(sessionRec, sessionReq)
+	if sessionRec.Code != http.StatusOK || !strings.Contains(sessionRec.Body.String(), `"cdp_url":""`) {
+		t.Fatalf("session %d %s", sessionRec.Code, sessionRec.Body.String())
+	}
+
+	openReq := httptest.NewRequest(http.MethodPost, "/v1/desktops/open", strings.NewReader(`{"user_id":"alice::desk::bot-1","program":"notepad","display":":gui"}`))
+	openRec := httptest.NewRecorder()
+	svc.handleOpen(openRec, openReq)
+	if openRec.Code != http.StatusOK || !strings.Contains(openRec.Body.String(), `"output":"opened notepad"`) {
+		t.Fatalf("open %d %s", openRec.Code, openRec.Body.String())
+	}
+	if len(started) != 1 || started[0] != "notepad" {
+		t.Fatalf("started %v", started)
+	}
+
+	bashReq := httptest.NewRequest(http.MethodPost, "/v1/desktops/open", strings.NewReader(`{"user_id":"alice::desk::bot-1","program":"bash","display":":gui"}`))
+	bashRec := httptest.NewRecorder()
+	svc.handleOpen(bashRec, bashReq)
+	if bashRec.Code == http.StatusOK || strings.Contains(bashRec.Body.String(), "opened bash") {
+		t.Fatalf("bash was started: %d %s", bashRec.Code, bashRec.Body.String())
+	}
+	if len(started) != 1 {
+		t.Fatalf("bash reached the starter: %v", started)
+	}
+
+	sim := svc.device(iosSimTargetKind)
+	simReq := httptest.NewRequest(http.MethodPost, "/v1/desktops/open", strings.NewReader(`{"user_id":"alice::desk::bot-1","program":"notepad","display":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"}`))
+	simReq = simReq.WithContext(context.WithValue(simReq.Context(), desktopEnvDeviceKey{}, sim))
+	simRec := httptest.NewRecorder()
+	svc.handleOpen(simRec, simReq)
+	if !strings.Contains(simRec.Body.String(), `"ok":false`) || len(started) != 1 {
+		t.Fatalf("simulator open %d %s started %v", simRec.Code, simRec.Body.String(), started)
+	}
 }
 
 func TestReleaseLetsALaterBotAttach(t *testing.T) {

@@ -3,6 +3,7 @@ import { publishChatBubbles } from '../ai/chatBubblesSetting';
 import { publishPreviewAutoOpen } from '../ai/previewAutoOpenSetting';
 import { BootIntroSoundSettingsCard } from './BootIntroSoundSettingsCard';
 import { PreviewAutoOpenSettingsCard } from './PreviewAutoOpenSettingsCard';
+import { StartupViewSettingsCard } from './StartupViewSettingsCard';
 import { type Dispatch, type SetStateAction, useEffect, useRef } from 'react';
 import { corelib, main } from '../../../wailsjs/go/models';
 import {
@@ -75,6 +76,11 @@ type UISettingsPanelProps = {
     setBootIntroSoundEnabled?: (enabled: boolean) => void;
     /** Unsaved sound choice. A config echo must not flip the switch back. */
     bootIntroSoundDraftRef?: { current: boolean | null };
+    /** 启动界面选择：新任务创建页（默认）或布宝工作台。 */
+    startupView?: string;
+    setStartupView?: (view: string) => void;
+    /** Unsaved choice. A config echo must not move the radio back. */
+    startupViewDraftRef?: { current: string | null };
 };
 
 const textForLang = localizeText;
@@ -204,6 +210,9 @@ export const UISettingsPanel = ({
     bootIntroSoundEnabled = true,
     setBootIntroSoundEnabled,
     bootIntroSoundDraftRef,
+    startupView = "new_task",
+    setStartupView,
+    startupViewDraftRef,
 }: UISettingsPanelProps) => {
     const zoomPercent = uiScaleToPercent(uiZoom);
     const zoomLabel = uiZoomAuto
@@ -532,6 +541,12 @@ export const UISettingsPanel = ({
                 enabled={bootIntroSoundEnabled}
                 draftRef={bootIntroSoundDraftRef}
                 onChanged={setBootIntroSoundEnabled}
+            />
+            <StartupViewSettingsCard
+                lang={lang}
+                view={startupView}
+                draftRef={startupViewDraftRef}
+                onChanged={setStartupView}
             />
         </div>
 

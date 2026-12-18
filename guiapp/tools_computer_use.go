@@ -623,6 +623,9 @@ func registerComputerUseTools(registry *ToolRegistry, app *App) {
 // cuGuardDisabled returns a user-facing message when Computer Use is disabled
 // in settings (computer_use_enabled=false), or "" when the tool may run.
 func cuGuardDisabled(tool string) string {
+	if msg := skydiveGuardOtherOwner(tool); msg != "" {
+		return msg
+	}
 	if msg := computerUseCompletedToolRefusal(tool); msg != "" {
 		return msg
 	}
@@ -915,6 +918,8 @@ func cuObserveResult(args map[string]interface{}) (string, bool) {
 	if msg := cuGuardDisabled("computer_observe"); msg != "" {
 		return msg, false
 	}
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
 	// Default: crop the focused window. An explicit screen_index captures that
 	// monitor (or -1 = all monitors). Huge virtual desktops degrade OCR.
 	screenIdx, screenSet := guiIntArgPresent(args, "screen_index", 0)
@@ -937,6 +942,8 @@ func cuHandleFind(args map[string]interface{}) string {
 	if msg := cuGuardDisabled("computer_find"); msg != "" {
 		return msg
 	}
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
 	query := guiStrArg(args, "query", "")
 	if strings.TrimSpace(query) == "" {
 		return "computer_find: query is required"
@@ -1093,7 +1100,7 @@ func computerUseObserveCaption(screenIdx int, windowHint string, withOCR, cropFo
 				raiseHint = ""
 			}
 		}
-		if raiseHint != "" && !computeruse.CropIsForeground(raiseHint, cuForegroundTitle()) {
+		if raiseHint != "" && !computeruse.CropIsForeground(raiseHint, cuForegroundTitle()) && !skydiveBound() {
 			if !cuRestoreOperatedApp(cuSession(), raiseHint, explicitHint == "") {
 				now := cuForegroundTitle()
 				out.Error = "foreground"
@@ -1475,7 +1482,9 @@ func cuRefreshForeground(prefix, windowHint string) (out string) {
 		out = cuAppendRaisedNote(out)
 	}()
 	window := cuOperatedWindow(windowHint)
-	if window != "" && !computeruse.CropIsForeground(window, cuForegroundTitle()) {
+	if live, ok := skydiveRefreshTarget(window); ok {
+		window = live
+	} else if window != "" && !computeruse.CropIsForeground(window, cuForegroundTitle()) {
 		// The shot is the window rectangle. If this app is still behind
 		// another window, that rectangle is the covering window's pixels.
 		if !cuRestoreOperatedApp(cuSession(), window, strings.TrimSpace(windowHint) == "") {
@@ -1688,6 +1697,9 @@ type cropLabelPrefetch struct {
 var cropLabels cropLabelPrefetch
 
 func cuCancelLabelPrefetch() {
+	if skydiveQuiet.Load() {
+		return
+	}
 	cropLabels.mu.Lock()
 	cropLabels.gen++
 	cropLabels.png = ""
@@ -1698,6 +1710,9 @@ func cuCancelLabelPrefetch() {
 }
 
 func cuPrefetchCropLabels(png string) {
+	if skydiveQuiet.Load() {
+		return
+	}
 	png = strings.TrimSpace(png)
 	if png == "" {
 		cuCancelLabelPrefetch()
@@ -1835,6 +1850,8 @@ func cuHandleFocus(args map[string]interface{}) string {
 	if msg := cuGuardDisabled("computer_focus"); msg != "" {
 		return msg
 	}
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
 	window := guiStrArg(args, "window", "")
 	// cuIntArg reads a number that arrived as a string too: a model may
 	// quote the id it got from computer_windows.
@@ -2083,6 +2100,13 @@ func cuHandleClick(args map[string]interface{}) string {
 	if msg := cuGuardDisabled("computer_click"); msg != "" {
 		return msg
 	}
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
+	if release, busy := cuLeaseScreenForInput("computer_click"); busy != "" {
+		return busy
+	} else {
+		defer release()
+	}
 	rt := globalComputerUse
 	rt.mu.Lock()
 	input := rt.input
@@ -2253,6 +2277,13 @@ func cuHandleType(args map[string]interface{}) string {
 	if msg := cuGuardDisabled("computer_type"); msg != "" {
 		return msg
 	}
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
+	if release, busy := cuLeaseScreenForInput("computer_type"); busy != "" {
+		return busy
+	} else {
+		defer release()
+	}
 	rt := globalComputerUse
 	rt.mu.Lock()
 	input := rt.input
@@ -2418,6 +2449,13 @@ func cuHandleKey(args map[string]interface{}) string {
 	if msg := cuGuardDisabled("computer_key"); msg != "" {
 		return msg
 	}
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
+	if release, busy := cuLeaseScreenForInput("computer_key"); busy != "" {
+		return busy
+	} else {
+		defer release()
+	}
 	rt := globalComputerUse
 	rt.mu.Lock()
 	input := rt.input
@@ -2558,6 +2596,13 @@ func cuHandleScroll(args map[string]interface{}) string {
 	if msg := cuGuardDisabled("computer_scroll"); msg != "" {
 		return msg
 	}
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
+	if release, busy := cuLeaseScreenForInput("computer_scroll"); busy != "" {
+		return busy
+	} else {
+		defer release()
+	}
 	rt := globalComputerUse
 	rt.mu.Lock()
 	input := rt.input
@@ -2634,6 +2679,8 @@ func cuHandleSelect(args map[string]interface{}) string {
 	if msg := cuGuardDisabled("computer_select"); msg != "" {
 		return msg
 	}
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
 	sess := cuSession()
 	if msg := cuRequireSameWindow(sess); msg != "" {
 		return "computer_select: " + msg
@@ -2704,6 +2751,8 @@ func cuHandleScrollIntoView(args map[string]interface{}) string {
 	if msg := cuGuardDisabled("computer_scroll_into_view"); msg != "" {
 		return msg
 	}
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
 	sess := cuSession()
 	if msg := cuRequireSameWindow(sess); msg != "" {
 		return "computer_scroll_into_view: " + msg
@@ -2745,6 +2794,13 @@ func cuHandleScrollIntoView(args map[string]interface{}) string {
 func cuHandleDrag(args map[string]interface{}) string {
 	if msg := cuGuardDisabled("computer_drag"); msg != "" {
 		return msg
+	}
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
+	if release, busy := cuLeaseScreenForInput("computer_drag"); busy != "" {
+		return busy
+	} else {
+		defer release()
 	}
 	rt := globalComputerUse
 	rt.mu.Lock()

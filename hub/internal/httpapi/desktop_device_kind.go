@@ -51,3 +51,20 @@ func desktopDeviceContext(ctx context.Context, bots []*botmgmt.Service, tenantID
 func desktopSessionIsAndroid(session desktoppool.DesktopSession) bool {
 	return desktop.ValidRedroidADBSerial(session.Display)
 }
+
+// desktopSessionIsHostScreen is the computer's own screen. The marker is
+// the node kind together with display :gui. A simulator UDID on a gui node
+// is not this screen, and an empty CDP by itself is not either.
+func desktopSessionIsHostScreen(session desktoppool.DesktopSession) bool {
+	return session.HostKind == "gui" && session.Display == ":gui"
+}
+
+// desktopSessionBrowserCDP is the CDP URL handed to MaClawSrv. The host
+// screen and a phone have none. Skipping the relay must not skip the
+// node session call that already happened inside OpenDesktop.
+func desktopSessionBrowserCDP(ctx context.Context, tenantID, userID string, session desktoppool.DesktopSession) (string, error) {
+	if desktopSessionIsHostScreen(session) || desktopSessionIsAndroid(session) {
+		return "", nil
+	}
+	return cdpURLForSession(ctx, tenantID, userID, session)
+}

@@ -221,7 +221,7 @@ func evictComputerUseSessionsLocked(keep string) {
 	if len(globalComputerUse.sessions) <= computerUseMaxSessions {
 		now := time.Now()
 		for owner, used := range globalComputerUse.sessionUsed {
-			if owner == keep || computerUseOwnerClaimOnlyLocked(owner) {
+			if computerUseSessionKeepLocked(owner, keep) {
 				continue
 			}
 			if !used.IsZero() && now.Sub(used) > computerUseSessionIdleEvict {
@@ -234,7 +234,7 @@ func evictComputerUseSessionsLocked(keep string) {
 	var oldestAt time.Time
 	first := true
 	for owner, used := range globalComputerUse.sessionUsed {
-		if owner == keep || computerUseOwnerClaimOnlyLocked(owner) {
+		if computerUseSessionKeepLocked(owner, keep) {
 			continue
 		}
 		if first || used.Before(oldestAt) {

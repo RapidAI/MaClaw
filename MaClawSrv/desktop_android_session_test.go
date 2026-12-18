@@ -38,6 +38,45 @@ func TestDesktopSessionAcceptsAnAndroidDevice(t *testing.T) {
 	}
 }
 
+// A bot recorded as a tablet can still be looking at this computer. The
+// host marker wins, and the android kind is not copied onto the endpoint.
+func TestDesktopSessionAcceptsTheHostScreenAheadOfAnAndroidRecord(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"cdp_url":"","display":":gui","desktop_type":"android_tablet","host_kind":"gui"}`))
+	}))
+	defer srv.Close()
+	client := &desktopHubClient{baseURL: srv.URL, token: "t", http: srv.Client()}
+	endpoint, err := client.Session(context.Background(), "tenant-a", "alice::desk::bot_a")
+	if err != nil {
+		t.Fatalf("session err=%v", err)
+	}
+	if endpoint.Device != "" || endpoint.CDP != "" || endpoint.HostKind != "gui" || endpoint.Display != ":gui" {
+		t.Fatalf("endpoint %+v", endpoint)
+	}
+	if desktopEndpointIsAndroid(endpoint) {
+		t.Fatal("the host screen was treated as a phone")
+	}
+	if err := validateDesktopEndpoint(endpoint); err != nil {
+		t.Fatalf("the host screen was refused: %v", err)
+	}
+	if desktopAndroidActionAllowed("computer") {
+		t.Fatal("computer is not an android action; the host gate must not use that allow-list")
+	}
+}
+
+func TestDesktopSessionDoesNotTreatASimulatorUDIDAsTheHostScreen(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"cdp_url":"","display":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE","host_kind":"gui"}`))
+	}))
+	defer srv.Close()
+	client := &desktopHubClient{baseURL: srv.URL, token: "t", http: srv.Client()}
+	if _, err := client.Session(context.Background(), "tenant-a", "alice"); err == nil {
+		t.Fatal("a simulator display was accepted as the host screen")
+	}
+}
+
 // A Linux session still needs its browser and its X display.
 func TestDesktopSessionStillRefusesABrokenLinuxBody(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

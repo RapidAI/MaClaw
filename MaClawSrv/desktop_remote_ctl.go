@@ -60,12 +60,18 @@ func (c *desktopHubClient) screenshotWith(ctx context.Context, tenantID, userID,
 		return desktop.Shot{}, "", fmt.Errorf("desktop service returned an invalid screenshot")
 	}
 	var shot desktop.Shot
-	if out.ScreenWidth > 0 && out.ImageWidth > 0 && out.Scale > 0 {
+	scale := out.Scale
+	if scale <= 0 && out.ImageWidth > 0 && out.Region.Width > 0 {
+		scale = float64(out.ImageWidth) / float64(out.Region.Width)
+	}
+	// A display whose far edge is 0 still has a real rectangle. Keeping
+	// that rectangle is what places a click on the monitor the picture shows.
+	if out.ImageWidth > 0 && out.Region.Width > 0 && scale > 0 {
 		shot = desktop.Shot{
 			Data: data, MIME: desktop.SniffImageMIME(data),
 			ScreenWidth: out.ScreenWidth, ScreenHeight: out.ScreenHeight,
 			ImageWidth: out.ImageWidth, ImageHeight: out.ImageHeight,
-			Scale: out.Scale, Region: out.Region,
+			Scale: scale, Region: out.Region,
 		}
 		if len(out.Cursor) == 2 {
 			shot.CursorX, shot.CursorY, shot.HasCursor = out.Cursor[0], out.Cursor[1], true

@@ -391,6 +391,11 @@ func cuSameWindow(sess *computeruse.Session, clearNote bool) string {
 	if computeruse.CropIsForeground(last.Meta.CropTitle, fg) {
 		return ""
 	}
+	if skydiveBound() {
+		computerUseRaisedNote = ""
+		sess.InvalidateRefs()
+		return fmt.Sprintf("foreground window changed (observed %q, now %q); call computer_observe again", last.Meta.CropTitle, fg)
+	}
 	// The app being driven is still the crop. Bring it forward and continue
 	// instead of spending a turn on another observe.
 	if cuRestoreOperatedApp(sess, last.Meta.CropTitle, true) {

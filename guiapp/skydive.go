@@ -1,0 +1,347 @@
+package guiapp
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/computeruse"
+)
+
+const skydiveOwner = "skydive"
+
+// skydiveFreshFrameWait is how long a Skydive refresh waits for a frame
+// newer than the click before it captures. It is not added to the shared
+// post-action settle used by ordinary computer use.
+var skydiveFreshFrameWait = 400 * time.Millisecond
+
+// skydiveFreshFrameWaitFn is the wait itself. Tests replace it so a refresh
+// decision does not sleep.
+var skydiveFreshFrameWaitFn = func() {
+	if skydiveFreshFrameWait > 0 {
+		time.Sleep(skydiveFreshFrameWait)
+	}
+}
+
+// skydiveProbeForeground tries one foreground crop before arming. A failure
+// leaves the switch off. Tests replace it; production captures the crop.
+var skydiveProbeForeground = func() error {
+	_, err := captureComputerUseScreen(0, "", true)
+	return err
+}
+
+// skydiveLeasePathFn is the lease file ReadLease checks. Arm does not create
+// that file and does not take the process lease.
+var skydiveLeasePathFn = computerUseLeasePath
+
+// skydiveQuiet is set only while a Skydive tool call holds the inject lock.
+// Other owners are refused at the guard, so a chat tool is not inside that
+// window. Events and metrics that already shipped cannot be unsent; Skydive
+// does not emit them.
+var skydiveQuiet atomic.Bool
+
+type skydiveRuntime struct {
+	mu         sync.Mutex
+	armed      bool
+	sessionKey string
+	cancel     context.CancelFunc
+}
+
+var skydiveRT skydiveRuntime
+
+func skydiveArmed() bool {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydiveRT.armed
+}
+
+func skydiveBound() bool {
+	owner, ok := boundComputerUseCallOwner()
+	return ok && owner == skydiveOwner
+}
+
+func skydiveToolAllowedWhileArmed(tool string) bool {
+	switch tool {
+	case "computer_windows", "computer_playbook", "computer_done":
+		return true
+	default:
+		return false
+	}
+}
+
+// skydiveGuardOtherOwner refuses every interactive and observe tool from an
+// owner that is not the Skydive goroutine. It runs before cuAttemptFinished
+// and before the lease helper, so a refusal does not allocate a session and
+// does not create the lease file. An unbound call is not Skydive.
+func skydiveGuardOtherOwner(tool string) string {
+	if !skydiveArmed() {
+		return ""
+	}
+	if tool == "computer_script" {
+		return tool + ": the desktop is in use by Skydive"
+	}
+	if skydiveToolAllowedWhileArmed(tool) {
+		return ""
+	}
+	if skydiveBound() {
+		return ""
+	}
+	return tool + ": the desktop is in use by Skydive"
+}
+
+func skydiveControlLatch() (paused, stopped bool) {
+	forEachComputerUseSession(func(sess *computeruse.Session) {
+		p, s := sess.ControlState()
+		paused = paused || p
+		stopped = stopped || s
+	})
+	return paused, stopped
+}
+
+func skydiveForeignLease() bool {
+	path := ""
+	if skydiveLeasePathFn != nil {
+		path = skydiveLeasePathFn()
+	}
+	state, ok := computeruse.ReadLease(path)
+	if !ok {
+		return false
+	}
+	holder := strings.TrimSpace(state.Provider)
+	return holder != "" && holder != computerUseLeaseProvider
+}
+
+// SkydiveArm turns the live loop on. It does not take the process lease,
+// does not bind the global computer-use owner, and does not create a session
+// in order to skip a pause or a stop.
+func (a *App) SkydiveArm(sessionKey string, voiceListening bool) error {
+	if voiceListening {
+		return errors.New("麦克风正被助手占用")
+	}
+	if !computerUseToolsEnabled() {
+		return errors.New("Computer Use 已关闭，先在设置里打开")
+	}
+	if paused, stopped := skydiveControlLatch(); paused {
+		return errors.New("Computer Use 已暂停，先恢复后再开 Skydive")
+	} else if stopped {
+		return errors.New("Computer Use 已停止，先重置后再开 Skydive")
+	}
+	if skydiveForeignLease() {
+		return errors.New("另一台程序正在操作这台电脑")
+	}
+	if skydiveProbeForeground != nil {
+		if err := skydiveProbeForeground(); err != nil {
+			return errors.New("读不到前台窗口")
+		}
+	}
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	if skydiveRT.armed {
+		skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
+		return nil
+	}
+	if sess := cuSessionForOwner(skydiveOwner); sess != nil {
+		sess.ResetSteps()
+		sess.ClearInputDenied()
+		sess.ClearWindowHung()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	skydiveRT.armed = true
+	skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
+	skydiveRT.cancel = cancel
+	go skydiveLoop(ctx)
+	return nil
+}
+
+// SkydiveDisarm stops the loop. A paused or stopped Skydive session stays,
+// so the operator latch is still there on the next arm. This does not cancel
+// the assistant, does not release the process lease, and does not call
+// acceptanceStopCancel.
+func (a *App) SkydiveDisarm() error {
+	skydiveDisarmFromControl()
+	skydiveForgetSessionIfClean()
+	return nil
+}
+
+// SkydiveStatus is the switch the rail reads. Pressed means the loop is running.
+func (a *App) SkydiveStatus() map[string]any {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	phase := "off"
+	if skydiveRT.armed {
+		phase = "on"
+	}
+	return map[string]any{
+		"armed":       skydiveRT.armed,
+		"phase":       phase,
+		"session_key": skydiveRT.sessionKey,
+	}
+}
+
+func skydiveDisarmFromControl() {
+	skydiveRT.mu.Lock()
+	skydiveRT.armed = false
+	cancel := skydiveRT.cancel
+	skydiveRT.cancel = nil
+	skydiveRT.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	releaseComputerUseSessionForOwner(skydiveOwner)
+}
+
+func skydiveForgetSessionIfClean() {
+	sess := cuSessionForOwner(skydiveOwner)
+	if sess == nil {
+		return
+	}
+	if paused, stopped := sess.ControlState(); paused || stopped {
+		return
+	}
+	resetComputerUseSessionForOwner(skydiveOwner)
+}
+
+func skydiveLoop(ctx context.Context) {
+	<-ctx.Done()
+}
+
+// skydiveBeginWake marks the screen as a chat computer-use turn before the
+// wake observes. The returned function is endChat. A bot that already holds
+// the screen fails the begin, and the wake skips the beat.
+func skydiveBeginWake() (func(), string) {
+	return desktopScreenInputGate.beginChat()
+}
+
+// skydiveYieldToAcceptance reports that an acceptance drive started. The
+// wake calls this after the model returns and, when it is true, ends the
+// chat hold without clicking.
+func skydiveYieldToAcceptance() bool {
+	return acceptanceDriving.Load()
+}
+
+func skydiveWaitFreshFrame() {
+	if skydiveFreshFrameWaitFn != nil {
+		skydiveFreshFrameWaitFn()
+	}
+}
+
+// skydiveRefreshTarget is the window a Skydive refresh crops. It is the live
+// foreground, and the caller must not raise the previous app. Ordinary
+// computer use keeps the operated window and may raise it.
+func skydiveRefreshTarget(operated string) (string, bool) {
+	if !skydiveBound() {
+		return operated, false
+	}
+	skydiveWaitFreshFrame()
+	return strings.TrimSpace(cuForegroundTitle()), true
+}
+
+type skydiveSnap struct {
+	session        *computeruse.Session
+	activated      bool
+	activatedAt    time.Time
+	activatedOwner string
+	frameEpoch     uint64
+	focusTitle     string
+	raisedNote     string
+	haloID         uint64
+	settle         computerUseSettleShot
+	trace          computerUseExperienceTrace
+	pending        string
+	lastImg        string
+}
+
+func skydiveTakeSnap() skydiveSnap {
+	var s skydiveSnap
+	globalComputerUse.mu.Lock()
+	s.session = globalComputerUse.session
+	s.activated = globalComputerUse.activated
+	s.activatedAt = globalComputerUse.activatedAt
+	s.activatedOwner = globalComputerUse.activatedOwner
+	s.frameEpoch = globalComputerUse.frameEpoch
+	s.pending = globalComputerUse.pendingModelImage
+	s.lastImg = globalComputerUse.lastModelImage
+	globalComputerUse.mu.Unlock()
+	s.focusTitle = computerUseExplicitFocusTitle
+	s.raisedNote = computerUseRaisedNote
+	computerUseHaloMu.Lock()
+	s.haloID = computerUseHaloID
+	computerUseHaloMu.Unlock()
+	computerUseSettleMu.Lock()
+	s.settle = computerUseSettle
+	computerUseSettleMu.Unlock()
+	computerUseTraceMu.Lock()
+	s.trace = computerUseTrace
+	computerUseTraceMu.Unlock()
+	return s
+}
+
+func skydiveRestoreSnap(s skydiveSnap) {
+	tray := false
+	globalComputerUse.mu.Lock()
+	if globalComputerUse.activatedOwner == skydiveOwner {
+		if globalComputerUse.activated && !s.activated {
+			tray = true
+		}
+		globalComputerUse.activated = s.activated
+		globalComputerUse.activatedAt = s.activatedAt
+		globalComputerUse.activatedOwner = s.activatedOwner
+		globalComputerUse.frameEpoch = s.frameEpoch
+	}
+	globalComputerUse.session = s.session
+	if globalComputerUse.pendingModelImage != s.pending || globalComputerUse.lastModelImage != s.lastImg {
+		globalComputerUse.pendingModelImage = s.pending
+		globalComputerUse.lastModelImage = s.lastImg
+	}
+	globalComputerUse.mu.Unlock()
+	computerUseExplicitFocusTitle = s.focusTitle
+	computerUseRaisedNote = s.raisedNote
+	computerUseHaloMu.Lock()
+	haloChanged := computerUseHaloID != s.haloID
+	computerUseHaloID = s.haloID
+	computerUseHaloMu.Unlock()
+	if haloChanged {
+		hideComputerUseWindowHaloPlatform()
+	}
+	computerUseSettleMu.Lock()
+	computerUseSettle = s.settle
+	computerUseSettleMu.Unlock()
+	computerUseTraceMu.Lock()
+	computerUseTrace = s.trace
+	computerUseTraceMu.Unlock()
+	if tray {
+		notifyComputerUseTrayIf(true)
+	}
+}
+
+// skydiveRunTool runs one computer-use handler as the Skydive owner.
+// It waits for an in-flight inject first, and it does not hold
+// globalComputerUse.mu while it waits. The session pointer, sticky mark,
+// focus title, raise note, halo, settle shot, trace, and model image are
+// put back when the handler returns.
+func skydiveRunTool(fn func()) {
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
+	snap := skydiveTakeSnap()
+	skydiveQuiet.Store(true)
+	defer func() {
+		skydiveRestoreSnap(snap)
+		skydiveQuiet.Store(false)
+	}()
+	callWithComputerUseOwner(skydiveOwner, fn)
+}
+
+func computerUseSessionKeepLocked(owner, keep string) bool {
+	if owner == keep || computerUseOwnerClaimOnlyLocked(owner) {
+		return true
+	}
+	sess := globalComputerUse.sessions[owner]
+	if sess == nil {
+		return false
+	}
+	paused, stopped := sess.ControlState()
+	return paused || stopped
+}

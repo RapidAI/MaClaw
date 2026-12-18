@@ -291,6 +291,10 @@ type AppConfig struct {
 	// connection (设置 → GitHub). Empty uses the bundled device-flow app.
 	GitHubClientID    string `json:"github_client_id,omitempty"`
 	DefaultLaunchMode string `json:"default_launch_mode"`
+	// StartupView picks the surface the app opens on: "new_task" (the new-task
+	// creation page) or "bubao_workbench" (the Bubao workbench). Empty keeps
+	// the default (new task) for configs written before the field.
+	StartupView string `json:"startup_view,omitempty"`
 	// MaClaw LLM configuration
 	MaclawLLMUrl             string              `json:"maclaw_llm_url"`
 	MaclawLLMKey             string              `json:"maclaw_llm_key"`

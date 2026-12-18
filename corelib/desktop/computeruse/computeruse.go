@@ -66,23 +66,26 @@ const ScrollMax = 30
 const DragMaxPoints = 16
 
 type Step struct {
-	Kind      string // see StepKinds
-	Name      string
-	Text      string
-	Keys      []string
-	X, Y      float64
-	HasXY     bool
-	Path      [][2]float64
-	Button    int
-	Clicks    int
-	Modifiers []string
-	Direction string
-	Amount    int
-	Repeat    int
-	Duration  float64
-	Region    [4]float64
-	HasRegion bool
-	ID        int
+	Kind  string // see StepKinds
+	Name  string
+	Text  string
+	Keys  []string
+	X, Y  float64
+	HasXY bool
+	// ScreenPixels means X, Y and Path are already screen pixels. Host Act
+	// must not run them through ToScreen again. Element fallback sets this.
+	ScreenPixels bool
+	Path         [][2]float64
+	Button       int
+	Clicks       int
+	Modifiers    []string
+	Direction    string
+	Amount       int
+	Repeat       int
+	Duration     float64
+	Region       [4]float64
+	HasRegion    bool
+	ID           int
 }
 
 var StepKinds = []string{

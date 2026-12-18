@@ -53,8 +53,10 @@ interface Props {
     /** Markdown 渲染用的主题；App 按当前明暗方案传下来，预览/测试省略时
      * 工作台按存储的外观设置自行解析。 */
     theme?: Theme;
-    /** 启动默认盖子在布宝工作台上：挂载即打开，不再等侧边栏按钮。
-     * 用户关掉之后不再自动重开 —— 「默认」只管这一次启动。 */
+    /** 启动界面选择 = 布宝工作台时挂载即打开，不再等侧边栏按钮；新任务
+     * （默认）则不开盖子，让新任务创建页顶到最前。配置读盘可能晚于挂载
+     * 才翻这个值，用户没碰过盖子时跟着它走。用户关掉之后不再自动重开 —
+     * — 「默认」只管这一次启动。 */
     defaultOpen?: boolean;
     /** 工作台右上角的窗口控制对（与其它 agent 界面同款）：×＝隐藏窗口，
      * □＝最大化/还原。缺省时两个按钮都不渲染。 */
@@ -115,10 +117,32 @@ export function BubaoWorkbenchHost({
     // 盖子开没开的同步镜像。汇报回调那一刻就要知道，不能等 effect 补：
     // 用户刚点开工作台、布宝的汇报正好这一刻到，它应该算「正在看」。
     const openRef = useRef(open);
+    // 启动默认可能晚于宿主挂载才定下来：加载壳跟着环境检查走，不跟配置
+    // 读盘走，defaultOpen（启动界面选择）在配置落地那一刻才从「新任务」
+    // 默认值翻到布宝工作台。用户还没碰过盖子时跟着这个迟到的默认走；
+    // 用户开过或关过一次，手势说了算，默认就不再同步。
+    const startupDefaultRef = useRef(defaultOpen);
+    const coverTouchedRef = useRef(false);
+    useEffect(() => {
+        if (startupDefaultRef.current === defaultOpen) return;
+        startupDefaultRef.current = defaultOpen;
+        if (coverTouchedRef.current) return;
+        setOpen(defaultOpen);
+        setCoverOrigin(defaultOpen ? 'startup' : null);
+        setPinnedTab(defaultOpen ? (underlyingTabId ?? null) : null);
+        if (defaultOpen) {
+            // 迟到的默认开了盖子：工作台这就在眼前，未读与「归家」一并
+            // 清掉 —— 与「挂载即开」那条 effect 同一口径。
+            clearBubaoUnread();
+            clearBubaoReturnTask();
+        }
+    }, [defaultOpen, underlyingTabId]);
 
     useEffect(() => {
         const onOpen = () => {
             openRef.current = true;
+            // 用户手势打开的盖子不再跟迟到的启动默认走。
+            coverTouchedRef.current = true;
             setPinnedTab(underlyingTabId ?? null);
             // 侧边栏按钮/归家按钮打开的盖子：用户自己要看工作台，底下
             // 页签再变就是有人抢场，按老规矩退场。盖子已经开着的时候不改
@@ -344,6 +368,9 @@ export function BubaoWorkbenchHost({
             onClose={() => {
                 // 同步翻镜像：盖子一关，这条路来的汇报就该算未读了。
                 openRef.current = false;
+                // 用户（或替用户开会的任务行点击）把盖子收起来了：迟到的
+                // 启动默认不许再把它顶回去。
+                coverTouchedRef.current = true;
                 setOpen(false);
                 // 盖子没了：下一次打开（手势）才算 'user'。
                 setCoverOrigin(null);

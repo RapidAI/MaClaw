@@ -633,8 +633,9 @@ func (w *windowsWebviewWindow) newChromium() *edge.Chromium {
 
 // framelessWindowExStyle computes the extended window style for a window.
 //
-// The corner-region clip (Windows.FramelessCornerRadius > 0) requires
-// WS_EX_LAYERED. SetWindowRgn removes the rounded corners from the window,
+// The corner-region clip (framelessCornerClipActive) requires
+// WS_EX_LAYERED. A positive radius is not enough: visual hosting opts out.
+// SetWindowRgn removes the rounded corners from the window,
 // and the removed area ends up painted by nobody: the host's WM_ERASEBKGND
 // fill is clipped by the same region, and DWM clips the WebView2 surface to
 // it as well. On an opaque window that leaves an unwritten hole in the
@@ -656,9 +657,10 @@ func (w *windowsWebviewWindow) newChromium() *edge.Chromium {
 // one the window lives in, and PrintWindow flattens alpha. Confirm the
 // rounded corners visually on a Win10 desktop session.
 //
-// The clip is only applied to the top-level window on purpose: DWM clips the
-// whole DirectComposition tree to the top-level window's region, and the
-// per-descendant regions are a no-op for the rendered result.
+// DWM clips the composition tree to the top-level region. Descendants are
+// clipped as well so a child that paints itself cannot spill past the
+// rounded shape; those per-child regions do not change the rendered result
+// when DWM is already clipping to the top-level window.
 func framelessWindowExStyle(options WebviewWindowOptions, ignoreMouseEvents bool) uint32 {
 	exStyle := uint32(w32.WS_EX_CONTROLPARENT)
 	if options.BackgroundType != BackgroundTypeSolid {
@@ -674,11 +676,10 @@ func framelessWindowExStyle(options WebviewWindowOptions, ignoreMouseEvents bool
 			exStyle |= uint32(w32.WS_EX_NOREDIRECTIONBITMAP)
 		}
 	}
-	if options.Frameless && options.BackgroundType == BackgroundTypeSolid && options.Windows.FramelessCornerRadius > 0 {
-		// Per-pixel alpha for the region cut-out; see the comment above. The
-		// condition mirrors framelessCornersEnabled(): only a window that
-		// really gets the region clip needs the layered style, so an
-		// unrelated window is never made layered by a stray radius value.
+	if framelessCornerClipActive(options) {
+		// Only a window that really gets the region clip is layered. A stray
+		// radius, or visual hosting (which opts out of the clip), must not
+		// set the style.
 		exStyle |= uint32(w32.WS_EX_LAYERED)
 	}
 	if options.AlwaysOnTop {
@@ -2903,7 +2904,8 @@ func (w *windowsWebviewWindow) setupChromium(recovering bool) (ready bool) {
 	// host-side WM_DPICHANGED / un-minimise scale resyncs stand down (see
 	// monitorScaleDetectionOn) so the scale has exactly one writer.
 	//
-	// Visual hosting (UseVisualHosting -> COREWEBVIEW2_HOSTING_MODE_WINDOW_TO_VISUAL):
+	// Visual hosting (per-window WebView2CompositionHosting, or the app-level
+	// UseVisualHosting flag) uses COREWEBVIEW2_HOSTING_MODE_WINDOW_TO_VISUAL:
 	// the content is a DirectComposition visual, decoupled from the child HWND
 	// that automatic detection tracks. Across a mixed-DPI boundary detection
 	// then reads the wrong monitor and settles the visual on a stale scale, so
@@ -2923,9 +2925,14 @@ func (w *windowsWebviewWindow) setupChromium(recovering bool) (ready bool) {
 	// then run the host resync against a detecting Edge — the exact two-writer
 	// race this guards against. The host stands down whenever detection is on so
 	// the rasterization scale keeps exactly one writer.
-	if controller := chromium.GetController(); controller != nil {
+		if controller := chromium.GetController(); controller != nil {
 		if c3 := controller.GetICoreWebView2Controller3(); c3 != nil {
-			wantDetection := !globalApplication.options.Windows.UseVisualHosting
+			// App-level UseVisualHosting is unused by this host. The live
+			// switch is the per-window composition controller. Checking only
+			// the app flag left those windows with Edge detection still on.
+			visualHost := w.parent.options.Windows.WebView2CompositionHosting ||
+				globalApplication.options.Windows.UseVisualHosting
+			wantDetection := !visualHost
 			if err := c3.PutShouldDetectMonitorScaleChanges(wantDetection); err != nil {
 				globalApplication.error("webview2: set monitor scale detection to %v: %v", wantDetection, err)
 			}
@@ -3173,17 +3180,20 @@ func (w *windowsWebviewWindow) navigationCompleted(
 	}
 
 	wasFocused := w.isFocused()
-	// Hack to make it visible: https://github.com/MicrosoftEdge/WebView2Feedback/issues/1077#issuecomment-825375026
-	err := w.chromium.Hide()
-	if err != nil {
-		globalApplication.handleFatalError(err)
-	}
-	err = w.chromium.Show()
-	if err != nil {
-		globalApplication.handleFatalError(err)
-	}
-	if wasFocused {
-		w.focus()
+	// Hide/Show once so the controller actually paints
+	// (WebView2Feedback#1077). A failure must not os.Exit: production builds
+	// discard the wails logger, so that exit left no line in maclaw.log.
+	if w.chromium != nil {
+		if err := w.chromium.Hide(); err != nil {
+			log.Printf("[WebView2] first-navigation hide failed err=%v", err)
+		}
+		if err := w.chromium.Show(); err != nil {
+			log.Printf("[WebView2] first-navigation show failed err=%v", err)
+		} else if wasFocused {
+			// MoveFocus on a controller that just refused to become visible
+			// fails the same way. Skip it unless Show succeeded.
+			w.focus()
+		}
 	}
 
 	// Only call parent.Show() if not hidden and show was requested but window wasn't shown yet
@@ -3205,7 +3215,7 @@ func (w *windowsWebviewWindow) navigationCompleted(
 	// re-asserts IsVisible(true) when the window is actually shown.
 	// showRequested is initialised to !options.Hidden and only show()/hide()
 	// flip it, so these two flags alone identify both cases.
-	if !w.windowShown && !w.showRequested {
+	if !w.windowShown && !w.showRequested && w.chromium != nil {
 		_ = w.chromium.Hide()
 	}
 }

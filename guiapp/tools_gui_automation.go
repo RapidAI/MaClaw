@@ -244,10 +244,12 @@ func registerGUIAutomationTools(registry *ToolRegistry, loopMgr *BackgroundLoopM
 		Handler: func(args map[string]interface{}) string {
 			x := guiIntArg(args, "x", 0)
 			y := guiIntArg(args, "y", 0)
-			if err := inputSim.Click(x, y); err != nil {
-				return fmt.Sprintf("点击失败: %s", err)
-			}
-			return fmt.Sprintf("已点击坐标 (%d, %d)", x, y)
+			return skydiveBeforeGUIInject(func() string {
+				if err := inputSim.Click(x, y); err != nil {
+					return fmt.Sprintf("点击失败: %s", err)
+				}
+				return fmt.Sprintf("已点击坐标 (%d, %d)", x, y)
+			})
 		},
 	})
 
@@ -273,13 +275,15 @@ func registerGUIAutomationTools(registry *ToolRegistry, loopMgr *BackgroundLoopM
 			if text == "" {
 				return "缺少 text 参数"
 			}
-			if err := inputSim.Click(x, y); err != nil {
-				return fmt.Sprintf("点击失败: %s", err)
-			}
-			if err := inputSim.Type(text); err != nil {
-				return fmt.Sprintf("输入失败: %s", err)
-			}
-			return fmt.Sprintf("已在 (%d, %d) 输入 %d 个字符", x, y, len([]rune(text)))
+			return skydiveBeforeGUIInject(func() string {
+				if err := inputSim.Click(x, y); err != nil {
+					return fmt.Sprintf("点击失败: %s", err)
+				}
+				if err := inputSim.Type(text); err != nil {
+					return fmt.Sprintf("输入失败: %s", err)
+				}
+				return fmt.Sprintf("已在 (%d, %d) 输入 %d 个字符", x, y, len([]rune(text)))
+			})
 		},
 	})
 

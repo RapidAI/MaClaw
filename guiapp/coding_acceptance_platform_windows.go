@@ -365,6 +365,8 @@ func (s *realDesktopSession) foreground() (desktopObservation, bool) {
 }
 
 func acceptanceSendDesktopClick(x, y int) error {
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
 	if acceptanceDesktopClickHook != nil {
 		return acceptanceDesktopClickHook(x, y)
 	}
@@ -382,6 +384,8 @@ func (s *realDesktopSession) Key(ctx context.Context, pid int, key string) error
 }
 
 func acceptanceSendDesktopKey(key string) error {
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
 	if testing.Testing() {
 		return errors.New("refusing to send input under test")
 	}

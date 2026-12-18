@@ -124,11 +124,25 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 			attach.Reason = ""
 			s.sessions.note(attach)
 			s.sessions.remember(attach.Session)
+			if busy := claimHostScreen(s, botID); busy.BotID != "" {
+				attach.Mode = attachModeQueued
+				attach.Queued = true
+				attach.Reason = screenOccupantChatBusy
+				s.sessions.note(attach)
+				return attach, busy, false, nil
+			}
 			return attach, hold, true, nil
 		}
 		attach.Mode = attachModeQueued
 		s.sessions.note(attach)
 		return attach, hold, false, nil
+	}
+	if desktopScreenInputGate.blocksSessionAcquire() {
+		attach.Mode = attachModeQueued
+		attach.Queued = true
+		attach.Reason = screenOccupantChatBusy
+		s.sessions.note(attach)
+		return attach, desktopenv.Hold{BotID: screenOccupantChat}, false, nil
 	}
 	hold, granted, acqErr := s.lock.Acquire(account, attach.Session.User, attach.Session.ID, botID)
 	if acqErr != nil {
@@ -146,7 +160,33 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 	}
 	s.sessions.note(attach)
 	s.sessions.remember(attach.Session)
+	if busy := claimHostScreen(s, botID); busy.BotID != "" {
+		attach.Mode = attachModeQueued
+		attach.Queued = true
+		attach.Reason = screenOccupantChatBusy
+		s.sessions.note(attach)
+		return attach, busy, false, nil
+	}
 	return attach, hold, true, nil
+}
+
+// claimHostScreen marks the bot after the seat is granted. If the screen
+// was taken by a chat turn in that gap, the seat is given back.
+func claimHostScreen(s *desktopEnvService, botID string) desktopenv.Hold {
+	if botID == "" || botID == "viewer" {
+		return desktopenv.Hold{}
+	}
+	holder, ok := desktopScreenInputGate.claimMbot(botID)
+	if ok {
+		return desktopenv.Hold{}
+	}
+	if s != nil && s.lock != nil {
+		_, _ = s.lock.Release(botID)
+	}
+	if holder == "" {
+		holder = screenOccupantChat
+	}
+	return desktopenv.Hold{BotID: holder}
 }
 
 func (b *desktopSessionBook) remember(session osSession) {

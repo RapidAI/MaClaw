@@ -316,65 +316,161 @@ func loadAIAssistantUIMessageRowsAtPositions(db aiAssistantUIQueryer, location i
 	return out, nil
 }
 
-// aiUIMessagesHaveIDs reports whether every message carries a non-empty id.
-// When true the loose-key path in mergeConversationSnapshots cannot match
-// anything, so the window can use the id-only merge below without JSON-encoding
-// every hot message on each save.
-func aiUIMessagesHaveIDs(messages []map[string]interface{}) bool {
-	for _, message := range messages {
-		if conversationMessageID(message) == "" {
-			return false
-		}
-	}
-	return true
+type aiUIHotMessageMeta struct {
+	Position int
+	ID       string
 }
 
-// mergeAIMessagesByID mirrors mergeConversationSnapshots for message lists
-// whose ids are all non-empty, preserving the archived codingTimeline when the
-// newer copy lost it.
-func mergeAIMessagesByID(older, newer []map[string]interface{}) []map[string]interface{} {
-	newerIDs := make(map[string]struct{}, len(newer))
-	for _, message := range newer {
-		if id := conversationMessageID(message); id != "" {
-			newerIDs[id] = struct{}{}
+// loadAIAssistantUIHotMessageMeta indexes the hot rows that survive the UI
+// state's persistable-message filter (the same filter loadAIAssistantUIState
+// applies). Only payloads of rows that actually survive the merge are decoded.
+func loadAIAssistantUIHotMessageMeta(db *sql.DB) ([]aiUIHotMessageMeta, error) {
+	rows, err := db.Query(`SELECT position, message_id, role
+		FROM ai_assistant_ui_messages WHERE location=? ORDER BY position`, aiAssistantUIHotLocation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]aiUIHotMessageMeta, 0)
+	for rows.Next() {
+		var position int
+		var id, role string
+		if err := rows.Scan(&position, &id, &role); err != nil {
+			return nil, err
+		}
+		id = strings.TrimSpace(id)
+		role = strings.TrimSpace(role)
+		if id == "" || role == "" || role == "progress" || role == "system" {
+			continue
+		}
+		out = append(out, aiUIHotMessageMeta{Position: position, ID: id})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// loadAIAssistantUIHotTimelinePositions returns the hot messages that carry a
+// non-empty codingTimeline, so the merge only loads those rows when the newer
+// snapshot dropped the timeline.
+func loadAIAssistantUIHotTimelinePositions(db *sql.DB) (map[int]bool, error) {
+	prefix := sqliteMapFieldPath("", "codingTimeline")
+	rows, err := db.Query(`SELECT message_position, field_path
+		FROM ai_assistant_ui_message_fields
+		WHERE location=? AND field_path >= ? AND field_path < ?`,
+		aiAssistantUIHotLocation, prefix, prefix+"0")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	positions := map[int]bool{}
+	for rows.Next() {
+		var position int
+		var path string
+		if err := rows.Scan(&position, &path); err != nil {
+			return nil, err
+		}
+		if path != prefix {
+			positions[position] = true
 		}
 	}
-	timelines := map[string]interface{}{}
-	merged := make([]map[string]interface{}, 0, len(older)+len(newer))
-	for _, message := range older {
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return positions, nil
+}
+
+// mergeDiskHotMessagesForWindowLocked mirrors mergeConversationSnapshots for
+// the stored hot tail + incoming snapshot. It indexes ids first and decodes
+// only the stored rows that survive (rows omitted by the caller) plus rows
+// whose codingTimeline has to be restored onto the newer copy. It returns
+// ok=false when the incoming snapshot has an empty or duplicate id so the
+// caller can use the legacy loose-key merge path.
+func (a *App) mergeDiskHotMessagesForWindowLocked(db *sql.DB, newer []map[string]interface{}) ([]map[string]interface{}, bool, error) {
+	newerByID := make(map[string]int, len(newer))
+	for i, message := range newer {
 		id := conversationMessageID(message)
-		if id != "" {
-			if _, ok := newerIDs[id]; ok {
-				if _, recorded := timelines[id]; !recorded {
-					if timeline := codingTimelineValue(message); timeline != nil {
-						timelines[id] = timeline
-					}
-				}
+		if id == "" {
+			return nil, false, nil
+		}
+		if _, dup := newerByID[id]; dup {
+			return nil, false, nil
+		}
+		newerByID[id] = i
+	}
+	meta, err := loadAIAssistantUIHotMessageMeta(db)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(meta) == 0 {
+		return append([]map[string]interface{}(nil), newer...), true, nil
+	}
+	timelineCandidates := make([]int, 0)
+	survivorPositions := make([]int, 0)
+	for _, entry := range meta {
+		if index, overridden := newerByID[entry.ID]; overridden {
+			if codingTimelineValue(newer[index]) == nil {
+				timelineCandidates = append(timelineCandidates, entry.Position)
+			}
+			continue
+		}
+		survivorPositions = append(survivorPositions, entry.Position)
+	}
+	overlapLoad := timelineCandidates
+	if len(timelineCandidates) > 0 {
+		timelinePositions, err := loadAIAssistantUIHotTimelinePositions(db)
+		if err != nil {
+			return nil, false, err
+		}
+		overlapLoad = make([]int, 0, len(timelineCandidates))
+		for _, position := range timelineCandidates {
+			if timelinePositions[position] {
+				overlapLoad = append(overlapLoad, position)
+			}
+		}
+	}
+	if len(overlapLoad) > 0 {
+		overlapPayloads, err := loadAIAssistantUIMessageRowsAtPositions(db, aiAssistantUIHotLocation, overlapLoad)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, entry := range meta {
+			index, overridden := newerByID[entry.ID]
+			if !overridden || codingTimelineValue(newer[index]) != nil {
 				continue
 			}
-			merged = append(merged, message)
+			archived := overlapPayloads[entry.Position]
+			if archived == nil {
+				continue
+			}
+			if timeline := codingTimelineValue(archived); timeline != nil {
+				if next, ok := messageWithCodingTimeline(newer[index], timeline).(map[string]interface{}); ok {
+					newer[index] = next
+				}
+			}
+		}
+	}
+	survivorPayloads, err := loadAIAssistantUIMessageRowsAtPositions(db, aiAssistantUIHotLocation, survivorPositions)
+	if err != nil {
+		return nil, false, err
+	}
+	merged := make([]map[string]interface{}, 0, len(survivorPositions)+len(newer))
+	for _, entry := range meta {
+		if _, overridden := newerByID[entry.ID]; overridden {
 			continue
 		}
-		merged = append(merged, message)
+		message := survivorPayloads[entry.Position]
+		if message == nil {
+			return nil, false, fmt.Errorf("hot message %q at position %d is missing", entry.ID, entry.Position)
+		}
+		normalizeAIAssistantUIMessage(message)
+		if isPersistableAIAssistantUIMessage(message) {
+			merged = append(merged, message)
+		}
 	}
 	merged = append(merged, newer...)
-	if len(timelines) == 0 {
-		return merged
-	}
-	for i, message := range merged {
-		id := conversationMessageID(message)
-		if id == "" || codingTimelineValue(message) != nil {
-			continue
-		}
-		timeline, ok := timelines[id]
-		if !ok {
-			continue
-		}
-		if next, ok := messageWithCodingTimeline(message, timeline).(map[string]interface{}); ok {
-			merged[i] = next
-		}
-	}
-	return merged
+	return merged, true, nil
 }
 
 // aiUIRecord is one entry in the merged archive + hot ordering used by the

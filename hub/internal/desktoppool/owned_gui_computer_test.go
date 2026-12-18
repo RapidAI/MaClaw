@@ -96,3 +96,74 @@ func TestPersonalComputerSessionPublishesTheNodeAddress(t *testing.T) {
 		t.Fatalf("no session was opened: %v", seen)
 	}
 }
+
+func hostScreenPool(t *testing.T, sessionJSON, hostKind string) (*Pool, context.Context) {
+	t.Helper()
+	pool := New(&memSettings{}, memDir{})
+	pool.Nodes = func(context.Context, string, string, string) *http.Client {
+		return &http.Client{Transport: guiNodeRT(func(r *http.Request) (*http.Response, error) {
+			body := `{"ok":true}`
+			if r.URL.Path == "/v1/desktops/session" {
+				body = sessionJSON
+			}
+			if r.URL.Path == "/v1/desktops/ensure" {
+				body = `{"status":"running"}`
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    r,
+			}, nil
+		})}
+	}
+	pool.NodeOnline = func(context.Context, string, string) bool { return true }
+	pool.NodeInfo = func(context.Context, string, string) (string, string, string, string) {
+		return "alice-pc", hostKind, "", "windows"
+	}
+	ctx := context.Background()
+	if _, err := pool.AttachOwnedServer(ctx, "tenant-a", "alice", Server{
+		Name: "alice-pc", BaseURL: NodeBaseURL("node-gui"), AccessToken: "desk-token", NodeID: "node-gui",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return pool, WithComputer(ctx, "node-gui")
+}
+
+func TestOpenDesktopMarksTheHostScreenAndSkipsCDP(t *testing.T) {
+	pool, ctx := hostScreenPool(t, `{"cdp_url":"","display":":gui","desktop_state":"running","novnc_url":"http://127.0.0.1:1/v"}`, "gui")
+	ctx = WithDesktopKind(ctx, desktop.BotDesktopTypeAndroidTablet)
+	session, err := pool.OpenDesktop(ctx, "tenant-a", desktop.BotDesktopUser("alice", "bot_a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.HostKind != "gui" || session.Display != ":gui" || session.CDP != "" || session.LocalCDP != "" {
+		t.Fatalf("session %+v", session)
+	}
+}
+
+func TestOpenDesktopLeavesASimulatorUnmarked(t *testing.T) {
+	pool, ctx := hostScreenPool(t, `{"cdp_url":"","display":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE","desktop_state":"running"}`, "gui")
+	session, err := pool.OpenDesktop(ctx, "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.HostKind != "" || session.Display == ":gui" {
+		t.Fatalf("simulator took the host marker: %+v", session)
+	}
+}
+
+func TestOpenDesktopStillRequiresCDPForANumberedDisplay(t *testing.T) {
+	pool, ctx := hostScreenPool(t, `{"cdp_url":"","display":":99","desktop_state":"running"}`, "")
+	if _, err := pool.OpenDesktop(ctx, "tenant-a", "alice"); err == nil || !strings.Contains(err.Error(), "cdp") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestOpenDesktopRefusesAnOccupiedHostSeat(t *testing.T) {
+	pool, ctx := hostScreenPool(t, `{"cdp_url":"","display":":gui","desktop_state":"occupied","occupied":true,"holder":"chat"}`, "gui")
+	_, err := pool.OpenDesktop(ctx, "tenant-a", "alice")
+	if err == nil || !strings.Contains(err.Error(), "chat") {
+		t.Fatalf("err=%v", err)
+	}
+}

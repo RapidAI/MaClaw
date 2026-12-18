@@ -20,6 +20,8 @@ const (
 	CtlStatus       = "status"
 	CtlA11yProbe    = "a11y_probe"
 	CtlA11yAct      = "a11y_act"
+	// CtlComputerStep runs one semantic desktop step on the GUI host screen.
+	CtlComputerStep = "computer_step"
 
 	// CtlAuthRequired is a bot asking the person on the other side of the
 	// screen for an authorization it cannot give itself: an administrator
@@ -32,7 +34,7 @@ const (
 
 // CtlOps lists every operation; CtlReadOnlyOps the ones that change nothing.
 var (
-	CtlOps         = []string{CtlClipboardGet, CtlClipboardSet, CtlWindows, CtlWindow, CtlScreen, CtlWait, CtlStatus, CtlA11yProbe, CtlA11yAct, CtlAuthRequired}
+	CtlOps         = []string{CtlClipboardGet, CtlClipboardSet, CtlWindows, CtlWindow, CtlScreen, CtlWait, CtlStatus, CtlA11yProbe, CtlA11yAct, CtlComputerStep, CtlAuthRequired}
 	CtlReadOnlyOps = []string{CtlClipboardGet, CtlWindows, CtlScreen, CtlWait, CtlStatus, CtlA11yProbe}
 )
 

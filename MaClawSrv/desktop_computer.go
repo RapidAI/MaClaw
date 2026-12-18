@@ -93,9 +93,11 @@ func desktopPageNeedFor(scope agentruntime.Scope) string {
 	return strings.TrimSpace(reason)
 }
 
-// desktopFrameFor is the frame of one user's desktop.
-func desktopFrameFor(scope agentruntime.Scope) *desktopFrame {
-	key := desktopRunKey(scope.TenantID, scope.UserID)
+// desktopFrameFor is the frame of one user's desktop on one display.
+// The host screen and a cloud display do not share a frame: a screenshot
+// of one must not move the clicks of the other.
+func desktopFrameFor(scope agentruntime.Scope, display string) *desktopFrame {
+	key := desktopRunKey(scope.TenantID, scope.UserID) + "\x00" + strings.TrimSpace(display)
 	value, _ := desktopFrames.LoadOrStore(key, &desktopFrame{})
 	return value.(*desktopFrame)
 }
@@ -137,8 +139,10 @@ func desktopAppStepsArgv(steps []computeruse.Step, frame desktop.Shot) ([][]stri
 // text with the image attached. A full (not zoomed) shot becomes the frame
 // that later coordinates use. Plain options keep the original capture.
 func desktopCaptureShot(ctx context.Context, scope agentruntime.Scope, display, name string, opts desktop.ShotOptions, clickPixels bool) (string, desktop.Shot, error) {
-	frame := desktopFrameFor(scope)
-	if opts.Plain() {
+	frame := desktopFrameFor(scope, display)
+	// A plain cloud shot stays an identity frame. The host picture is one
+	// display rectangle, and its origin is not always 0,0.
+	if opts.Plain() && strings.TrimSpace(display) != ":gui" {
 		text, err := desktopCapture(ctx, scope, display, clickPixels, name)
 		if err == nil {
 			frame.set(desktop.Shot{Scale: 1}, opts)
@@ -178,6 +182,11 @@ func desktopCaptureShot(ctx context.Context, scope agentruntime.Scope, display, 
 	}
 	text := fmt.Sprintf("Desktop screenshot of display %s: image %dx%d (%s, %d KB) of a %dx%d screen, scale %.4f.",
 		strings.TrimSpace(display), shot.ImageWidth, shot.ImageHeight, shot.MIME, len(shot.Data)/1024, shot.ScreenWidth, shot.ScreenHeight, shot.Scale)
+	if strings.TrimSpace(display) == ":gui" && !shot.Region.Empty() {
+		text = fmt.Sprintf("Desktop screenshot of display %s: image %dx%d (%s, %d KB), region x=%d y=%d %dx%d, scale %.4f.",
+			strings.TrimSpace(display), shot.ImageWidth, shot.ImageHeight, shot.MIME, len(shot.Data)/1024,
+			shot.Region.X, shot.Region.Y, shot.Region.Width, shot.Region.Height, shot.Scale)
+	}
 	if opts.Window != "" {
 		text += fmt.Sprintf(" Window %q was raised and cropped from the composited screen (x=%d y=%d %dx%d), not from that window's X pixmap. import -window and xwd are black for SDL and OpenGL. Coordinates for actions still use the last full screenshot, not this crop.",
 			opts.Window, shot.Region.X, shot.Region.Y, shot.Region.Width, shot.Region.Height)
@@ -222,6 +231,29 @@ func desktopCtlCall(ctx context.Context, scope agentruntime.Scope, display strin
 }
 
 // desktopCtlResultText renders a control answer for the model.
+// desktopScreenInfoText names the picture and the screen rectangle it covers.
+// A reply that only has the far edge of the virtual desktop keeps the old
+// "Screen WxH" sentence.
+func desktopScreenInfoText(out map[string]any) string {
+	iw, iok := computeruse.Number(out["image_width"])
+	ih, ihok := computeruse.Number(out["image_height"])
+	region, _ := out["region"].(map[string]any)
+	var rw, rh, rx, ry float64
+	var rok, rhok bool
+	if region != nil {
+		rw, rok = computeruse.Number(region["width"])
+		rh, rhok = computeruse.Number(region["height"])
+		rx, _ = computeruse.Number(region["x"])
+		ry, _ = computeruse.Number(region["y"])
+	}
+	if iok && ihok && rok && rhok && iw > 0 && ih > 0 && rw > 0 && rh > 0 {
+		return fmt.Sprintf("Screen image %dx%d, region x=%d y=%d %dx%d.", int(iw), int(ih), int(rx), int(ry), int(rw), int(rh))
+	}
+	w, _ := computeruse.Number(out["width"])
+	h, _ := computeruse.Number(out["height"])
+	return fmt.Sprintf("Screen %dx%d.", int(w), int(h))
+}
+
 func desktopCtlResultText(action string, out map[string]any, frame desktop.Shot) string {
 	switch action {
 	case "app_probe":
@@ -261,9 +293,7 @@ func desktopCtlResultText(action string, out map[string]any, frame desktop.Shot)
 	case "android_input":
 		return desktopAndroidInputText(out)
 	case "screen_info":
-		w, _ := computeruse.Number(out["width"])
-		h, _ := computeruse.Number(out["height"])
-		text := fmt.Sprintf("Screen %dx%d.", int(w), int(h))
+		text := desktopScreenInfoText(out)
 		if device, _ := out["device_name"].(string); strings.TrimSpace(device) != "" {
 			orient, _ := out["orientation_name"].(string)
 			if strings.TrimSpace(orient) == "" {
@@ -339,11 +369,11 @@ func desktopComputerActions(args map[string]any) any {
 // desktopAppStepsLegacy reports whether app_run can take the original path:
 // every step is focus, type, key, or click by x,y, and screenshots are not
 // scaled, so model pixels are screen pixels.
-func desktopAppStepsLegacy(scope agentruntime.Scope, raw any) bool {
+func desktopAppStepsLegacy(scope agentruntime.Scope, display string, raw any) bool {
 	if _, err := desktopAppSteps(raw); err != nil {
 		return false
 	}
-	frame, _ := desktopFrameFor(scope).get()
+	frame, _ := desktopFrameFor(scope, display).get()
 	return frame.Scale == 1 && frame.Region.Empty()
 }
 
@@ -371,7 +401,7 @@ func desktopStepsInsertIntoFocus(raw any) bool {
 
 // operateDesktopSteps runs app_run steps with the new step kinds, or a
 // computer batch, and reports every step.
-func operateDesktopSteps(ctx context.Context, scope agentruntime.Scope, display, action string, args map[string]any, raw any, beforeInsert func() error, browserRaises func() bool) (string, error) {
+func operateDesktopSteps(ctx context.Context, scope agentruntime.Scope, display, action string, args map[string]any, raw any, beforeInsert func() error, browserRaises func() bool, hostScreen bool) (string, error) {
 	raw, groundNotes, groundErr := groundDesktopSteps(ctx, scope, display, raw)
 	if groundErr != nil {
 		return "", fmt.Errorf("desktop %s: %w", action, groundErr)
@@ -380,7 +410,7 @@ func operateDesktopSteps(ctx context.Context, scope agentruntime.Scope, display,
 	if err != nil {
 		return "", fmt.Errorf("desktop %s: %w", action, err)
 	}
-	frame := desktopFrameFor(scope)
+	frame := desktopFrameFor(scope, display)
 	shotFrame, base := frame.get()
 	batchWindow := ""
 	if opts, changed, optErr := computeruse.ShotOptionsFromArgs(args, shotFrame, base); optErr != nil {
@@ -408,13 +438,14 @@ func operateDesktopSteps(ctx context.Context, scope agentruntime.Scope, display,
 		}
 		return desktopAppCommand(display, argv...)
 	}
-	env := desktopComputerEnv(ctx, scope, display, frame, run, beforeInsert, browserRaises)
+	env := desktopComputerEnv(ctx, scope, display, frame, run, beforeInsert, browserRaises, hostScreen)
 	env.ShotWindow = batchWindow
 	if action == "computer" {
 		env.StructureFirst = true
 		env.PageNeedsPerson = desktopPageNeedFor(scope)
 	}
-	results, image, runErr := computeruse.Run(env, steps, action == "computer")
+	perStep := action == "computer" || hostScreen
+	results, image, runErr := computeruse.Run(env, steps, perStep)
 	text := computeruse.ResultsText(steps, results, runErr)
 	for _, note := range groundNotes {
 		text = note + "\n" + text
@@ -430,7 +461,7 @@ func operateDesktopSteps(ctx context.Context, scope agentruntime.Scope, display,
 
 // operateDesktopCtl runs clipboard, window, screen, wait, and app_probe.
 func operateDesktopCtl(ctx context.Context, scope agentruntime.Scope, display, action string, args map[string]any) (string, error) {
-	frame, opts := desktopFrameFor(scope).get()
+	frame, opts := desktopFrameFor(scope, display).get()
 	request, err := computeruse.CtlRequest(action, args, frame)
 	if err != nil {
 		return "", err
@@ -504,8 +535,8 @@ func desktopRememberOrientation(scope agentruntime.Scope, orientation string) {
 // desktopComputerEnv connects the shared step runner to this turn: xdotool
 // through the guarded app_run path, control requests, screenshots with the
 // frame, and the takeover check between steps.
-func desktopComputerEnv(ctx context.Context, scope agentruntime.Scope, display string, frame *desktopFrame, run func(...string) (string, error), beforeInsert func() error, browserRaises func() bool) computeruse.Env {
-	return computeruse.Env{
+func desktopComputerEnv(ctx context.Context, scope agentruntime.Scope, display string, frame *desktopFrame, run func(...string) (string, error), beforeInsert func() error, browserRaises func() bool, hostScreen bool) computeruse.Env {
+	env := computeruse.Env{
 		Ctx:   ctx,
 		Frame: frame.get,
 		Exec: func(batch [][]string) (string, error) {
@@ -529,6 +560,16 @@ func desktopComputerEnv(ctx context.Context, scope agentruntime.Scope, display s
 		},
 		Settle: func() { desktopAppWait(ctx, desktopAppSettle) },
 	}
+	if hostScreen {
+		env.Exec = func(batch [][]string) (string, error) {
+			return "", errHostDesktopNoXdotool
+		}
+		env.WindowClass = func() string { return "" }
+		env.Act = func(step computeruse.Step) (string, error) {
+			return desktopComputerStepAct(ctx, scope, display, frame, step)
+		}
+	}
+	return env
 }
 
 // desktopWindowCloseTargetsBrowser reports whether the window a close request

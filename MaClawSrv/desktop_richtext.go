@@ -344,7 +344,7 @@ func desktopClickHitsPublish(ctx context.Context, scope agentruntime.Scope, disp
 	if len(pts) == 0 {
 		return "", false
 	}
-	frame := desktopFrameFor(scope)
+	frame := desktopFrameFor(scope, display)
 	_, opts := frame.get()
 	shot, err := desktopGroundShot(ctx, scope, display, opts)
 	if err != nil || len(shot.Data) == 0 {

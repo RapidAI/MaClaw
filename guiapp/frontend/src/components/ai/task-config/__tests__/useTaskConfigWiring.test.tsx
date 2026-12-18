@@ -349,6 +349,48 @@ describe('useTaskConfigWiring new-task wizard opening', () => {
         expect(activateTab).not.toHaveBeenCalled();
     });
 
+    it('covers the restored conversation when the startup view is the new task', () => {
+        // 启动界面选择 = 新任务（默认）：恢复的上次会话被新任务创建页盖住，
+        // 返回被盖住的会话可以回去。
+        const { result } = renderHook(() => useTaskConfigWiring(makeOptions({
+            inputValue: 'restored composer text',
+            activeChatVisible: true,
+            getTabState: () => ({ history: [{ role: 'user', content: 'hi' }] }),
+            startupNewTaskHome: true,
+        })));
+        expect(result.current.wizardOverlay).toBe(true);
+    });
+
+    it('opens the startup page once per false→true flip and survives callback churn', () => {
+        const { result, rerender } = renderHook(
+            ({ home }: { home: boolean }) => useTaskConfigWiring(makeOptions({
+                activeChatVisible: true,
+                getTabState: () => ({ history: [{ role: 'user', content: 'hi' }] }),
+                startupNewTaskHome: home,
+            })),
+            { initialProps: { home: true } },
+        );
+        expect(result.current.wizardOverlay).toBe(true);
+        act(() => { result.current.dismissWizardOverlay(); });
+        expect(result.current.wizardOverlay).toBe(false);
+        // Same value re-renders (new callback identity) must not re-open.
+        rerender({ home: true });
+        expect(result.current.wizardOverlay).toBe(false);
+        // The setting flipping back re-arms the one-shot open.
+        rerender({ home: false });
+        rerender({ home: true });
+        expect(result.current.wizardOverlay).toBe(true);
+    });
+
+    it('opens nothing when the startup view is the workbench', () => {
+        const { result } = renderHook(() => useTaskConfigWiring(makeOptions({
+            activeChatVisible: true,
+            getTabState: () => ({ history: [{ role: 'user', content: 'hi' }] }),
+            startupNewTaskHome: false,
+        })));
+        expect(result.current.wizardOverlay).toBe(false);
+    });
+
     it('opens over another tab without switching or clearing its draft', async () => {
         const activateTab = vi.fn();
         const clearComposerDraft = vi.fn();

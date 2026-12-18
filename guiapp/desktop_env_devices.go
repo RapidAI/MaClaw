@@ -344,6 +344,7 @@ func (s *desktopEnvService) deviceMux(dev *desktopEnvDevice) *http.ServeMux {
 	mux.HandleFunc("/v1/desktops/screenshot", wrap(s.handleScreenshot))
 	mux.HandleFunc("/v1/desktops/frame.jpg", wrap(s.handleFrame))
 	mux.HandleFunc("/v1/desktops/app", wrap(s.handleApp))
+	mux.HandleFunc("/v1/desktops/open", wrap(s.handleOpen))
 	mux.HandleFunc("/v1/desktops/ctl", wrap(s.handleCtl))
 	mux.HandleFunc("/v1/desktops/stop", wrap(s.handleStop))
 	mux.HandleFunc("/v1/desktops/bot-release", wrap(s.handleBotRelease))

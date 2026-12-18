@@ -19,7 +19,7 @@ import { flushBubaoChatDigestNow } from '../bubaoChatDigest';
 import { normalizeBubaoProfileBriefing, type BubaoProfileBriefing } from '../bubaoProfile';
 import { resetBubaoInputHistoryForTests } from '../bubaoInputHistory';
 import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
-import { getBubaoUnreadCount, resetBubaoUnreadForTests } from '../bubaoUnread';
+import { bumpBubaoUnread, getBubaoUnreadCount, resetBubaoUnreadForTests } from '../bubaoUnread';
 import { getBubaoReturnCloudTask, getBubaoReturnTask, noteBubaoReturnTask, resetBubaoReturnTaskForTests } from '../bubaoReturn';
 import { dismissBubaoCover, getBubaoCoverOpen, resetBubaoCoverForTests } from '../bubaoCover';
 import { resetBubaoPermissionForTests } from '../bubaoPermission';
@@ -2113,6 +2113,31 @@ describe('布宝工作台', () => {
         renderDesk({ defaultOpen: true });
         expect(getBubaoCoverOpen()).toBe(true);
         cleanup();
+        expect(getBubaoCoverOpen()).toBe(false);
+    });
+
+    it('follows a startup default that resolves after mount, but a user close wins', () => {
+        // 启动界面选择 = 新任务（默认）挂载：盖子不开，新任务创建页在前。
+        const desk = renderDesk({ defaultOpen: false });
+        expect(screen.queryByTestId('bubao-cover')).toBeNull();
+        // 配置落地把选择翻成布宝工作台：用户没碰过盖子，跟着默认开。
+        // 挂载到落地之间落下的布宝汇报留了个未读角标 —— 盖子这就在眼前，
+        // 迟到的默认一并把它清掉（与挂载即开那条 effect 同一口径）。
+        act(() => { bumpBubaoUnread(); });
+        desk.updateDesk({ defaultOpen: true });
+        expect(screen.getByTestId('bubao-cover')).not.toBeNull();
+        expect(getBubaoCoverOpen()).toBe(true);
+        expect(getBubaoUnreadCount()).toBe(0);
+        // 启动默认那一顶不跟页签身份退场（coverOrigin = 'startup'）。
+        desk.updateDesk({ activeTabKey: 'other|tab' });
+        expect(screen.queryByTestId('bubao-cover')).not.toBeNull();
+        // 用户关掉：迟到的启动默认不许再把它顶回去。
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(screen.queryByTestId('bubao-cover')).toBeNull();
+        expect(getBubaoCoverOpen()).toBe(false);
+        desk.updateDesk({ defaultOpen: false });
+        desk.updateDesk({ defaultOpen: true });
+        expect(screen.queryByTestId('bubao-cover')).toBeNull();
         expect(getBubaoCoverOpen()).toBe(false);
     });
 

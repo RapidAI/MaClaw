@@ -47,6 +47,30 @@ func TestFramelessWindowExStyleSkipsLayerWithoutAnActiveCornerClip(t *testing.T)
 	}
 }
 
+// Visual hosting puts a DirectComposition target on the HWND. A GDI region
+// on that same HWND kills the process on Windows 10 at the first navigation,
+// so the radius must not turn the window layered and must not clip it.
+func TestFramelessCornerClipYieldsToVisualHosting(t *testing.T) {
+	options := WebviewWindowOptions{Frameless: true}
+	options.Windows.FramelessCornerRadius = 8
+	options.Windows.WebView2CompositionHosting = true
+
+	if framelessCornerClipActive(options) {
+		t.Fatal("visual hosting must not take a GDI corner clip")
+	}
+	if style := framelessWindowExStyle(options, false); style&uint32(w32.WS_EX_LAYERED) != 0 {
+		t.Fatalf("visual-hosted window must not be layered for corners (style %#x)", style)
+	}
+
+	options.Windows.WebView2CompositionHosting = false
+	if !framelessCornerClipActive(options) {
+		t.Fatal("a local frameless window with a radius still clips")
+	}
+	if style := framelessWindowExStyle(options, false); style&uint32(w32.WS_EX_LAYERED) == 0 {
+		t.Fatal("the same window without visual hosting must stay layered")
+	}
+}
+
 // The IgnoreMouseEvents path keeps its own transparent/layered combination,
 // and an explicit ExStyle still wins outright.
 func TestFramelessWindowExStyleKeepsExplicitExStyle(t *testing.T) {

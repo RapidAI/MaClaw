@@ -214,14 +214,45 @@ func (l *linuxInputSimulator) Scroll(x, y, deltaX, deltaY int) error {
 }
 
 func (l *linuxInputSimulator) DragDrop(fromX, fromY, toX, toY int) error {
-	if err := runXdotool("mousemove", strconv.Itoa(fromX), strconv.Itoa(fromY)); err != nil {
+	return l.DragPath([][2]int{{fromX, fromY}, {toX, toY}})
+}
+
+func cursorPosition() (int, int, error) {
+	out, err := exec.Command("xdotool", "getmouselocation", "--shell").Output()
+	if err != nil {
+		return 0, 0, fmt.Errorf("cursor position: %w", err)
+	}
+	var x, y int
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "X=") {
+			x, _ = strconv.Atoi(strings.TrimPrefix(line, "X="))
+		}
+		if strings.HasPrefix(line, "Y=") {
+			y, _ = strconv.Atoi(strings.TrimPrefix(line, "Y="))
+		}
+	}
+	return x, y, nil
+}
+
+func (l *linuxInputSimulator) Move(x, y int) error {
+	return runXdotool("mousemove", strconv.Itoa(x), strconv.Itoa(y))
+}
+
+func (l *linuxInputSimulator) DragPath(points [][2]int) error {
+	if len(points) < 2 {
+		return fmt.Errorf("drag path needs at least two points")
+	}
+	if err := runXdotool("mousemove", strconv.Itoa(points[0][0]), strconv.Itoa(points[0][1])); err != nil {
 		return err
 	}
 	if err := runXdotool("mousedown", "1"); err != nil {
 		return err
 	}
-	if err := runXdotool("mousemove", strconv.Itoa(toX), strconv.Itoa(toY)); err != nil {
-		return err
+	for i := 1; i < len(points); i++ {
+		if err := runXdotool("mousemove", strconv.Itoa(points[i][0]), strconv.Itoa(points[i][1])); err != nil {
+			_ = runXdotool("mouseup", "1")
+			return err
+		}
 	}
 	return runXdotool("mouseup", "1")
 }

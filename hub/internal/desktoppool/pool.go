@@ -844,6 +844,9 @@ type DesktopSession struct {
 	// LocalCDP is the address desktopd published before Hub moved it onto
 	// the node virtual host. A srv on that same node dials this directly.
 	LocalCDP string
+	// HostKind is "gui" when this session is the computer's own screen
+	// (display :gui). A simulator on the same node keeps it empty.
+	HostKind string
 }
 
 // OpenSession asks the assigned Docker service for a CDP URL MaClawSrv can
@@ -870,9 +873,12 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 		return DesktopSession{}, err
 	}
 	var out struct {
-		CDP     string `json:"cdp_url"`
-		Display string `json:"display"`
-		Novnc   string `json:"novnc_url"`
+		CDP      string `json:"cdp_url"`
+		Display  string `json:"display"`
+		Novnc    string `json:"novnc_url"`
+		State    string `json:"desktop_state"`
+		Occupied bool   `json:"occupied"`
+		Holder   string `json:"holder"`
 	}
 	reason := wakeReasonOf(ctx)
 	if reason == "" {
@@ -906,27 +912,54 @@ func (p *Pool) OpenDesktop(ctx context.Context, tenantID, userID string) (Deskto
 	if err := p.callIdempotent(ctx, server, http.MethodPost, "/v1/desktops/session", body, &out); err != nil {
 		return DesktopSession{}, err
 	}
+	// The GUI answers 200 even when the seat was not granted. That body is
+	// not a session: the next screenshot would be 409.
+	state := strings.TrimSpace(out.State)
+	if out.Occupied || state == "occupied" {
+		who := strings.TrimSpace(out.Holder)
+		if who == "" {
+			who = "another session"
+		}
+		return DesktopSession{}, fmt.Errorf("%w: desktop is occupied by %s", ErrService, who)
+	}
+	// Linux session opens omit desktop_state. A present value other than
+	// running (asleep, display_stopped) is not a seat conflict.
+	if state != "" && state != "running" {
+		return DesktopSession{}, fmt.Errorf("%w: desktop state is %s", ErrService, state)
+	}
 	// A redroid session has no CDP. Its display is the adb serial. A Linux
-	// session still has to return an http(s) CDP URL. A desktop-environment
-	// computer drives a screen rather than a browser — the iOS Simulator has
-	// no CDP at all — so its session is valid with just the picture.
+	// session still has to return an http(s) CDP URL. The computer's own
+	// screen is display :gui and has no browser. The iOS Simulator on the
+	// same node also has no CDP; it is not the host screen, so it does not
+	// take the host marker.
+	_, nodeHost, _, _ := p.nodeInfo(ctx, tenantID, server.NodeID)
+	hostScreen := nodeHost == "gui" && strings.TrimSpace(out.Display) == ":gui"
 	desktopType, _ := body["desktop_type"].(string)
-	if desktop.BotDesktopTypeIsAndroid(desktopType) {
+	// An Android bot record pinned to this screen is still this screen.
+	// The adb serial check belongs to a redroid container, so it runs only
+	// when the picture is not display :gui.
+	if !hostScreen && desktop.BotDesktopTypeIsAndroid(desktopType) {
 		if !desktop.ValidRedroidADBSerial(out.Display) {
 			return DesktopSession{}, fmt.Errorf("%w: redroid adb serial is invalid", ErrService)
 		}
-	} else if !strings.HasPrefix(out.CDP, "http://") && !strings.HasPrefix(out.CDP, "https://") {
-		if _, hostKind, _, _ := p.nodeInfo(ctx, tenantID, server.NodeID); hostKind != "gui" {
+	} else if !hostScreen && !strings.HasPrefix(out.CDP, "http://") && !strings.HasPrefix(out.CDP, "https://") {
+		if nodeHost != "gui" {
 			return DesktopSession{}, fmt.Errorf("%w: cdp url is invalid", ErrService)
 		}
 	}
-	return DesktopSession{
+	session := DesktopSession{
 		CDP:      nodeEndpoint(server, out.CDP),
 		Display:  out.Display,
 		Novnc:    nodeEndpoint(server, out.Novnc),
 		NodeID:   strings.TrimSpace(server.NodeID),
 		LocalCDP: out.CDP,
-	}, nil
+	}
+	if hostScreen {
+		session.HostKind = "gui"
+		session.CDP = ""
+		session.LocalCDP = ""
+	}
+	return session, nil
 }
 
 // ContainerMemory reads the desktop container's memory from desktopd.

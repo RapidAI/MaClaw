@@ -29,6 +29,9 @@ func computerUseOpenExperience() {
 // computerUseRememberExperience stores one allowed lesson and returns the
 // sentence that was written, or empty when the note was dropped.
 func computerUseRememberExperience(app, note string, worked bool) string {
+	if skydiveQuiet.Load() {
+		return ""
+	}
 	computerUseOpenExperience()
 	return computeruse.ExperienceRecord(app, note, worked)
 }

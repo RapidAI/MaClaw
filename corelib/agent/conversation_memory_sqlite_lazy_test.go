@@ -359,3 +359,105 @@ func TestConversationSQLiteMutationsAbortWhenEntriesLoadFails(t *testing.T) {
 		t.Fatalf("entries after retry = %#v", entries)
 	}
 }
+
+func TestConversationSQLiteSaveEmptyDoesNotLoadTranscript(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conversation.json")
+	cm := NewPersistentConversationMemory(path)
+	cm.Save("desktop-user", []ConversationEntry{
+		{Role: "user", Content: "root"},
+		{Role: "assistant", Content: "child"},
+	})
+	if err := cm.FlushNow(); err != nil {
+		t.Fatal(err)
+	}
+	cm.Stop()
+
+	reopened := NewPersistentConversationMemory(path)
+	defer reopened.Stop()
+	var loaded []string
+	prev := noteSessionEntriesLoad
+	noteSessionEntriesLoad = func(userID string) {
+		loaded = append(loaded, userID)
+	}
+	t.Cleanup(func() { noteSessionEntriesLoad = prev })
+
+	reopened.Save("desktop-user", nil)
+	if err := reopened.FlushNow(); err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded) != 0 {
+		t.Fatalf("Save(nil) loaded the transcript: %v", loaded)
+	}
+	if got := reopened.LoadAll("desktop-user"); len(got) != 0 {
+		t.Fatalf("entries after Save(nil) = %#v", got)
+	}
+	db, err := sql.Open("sqlite", conversationSQLitePath(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM conversation_entries WHERE session_id='desktop-user'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("Save(nil) left %d rows in SQLite", count)
+	}
+}
+
+func TestConversationSQLiteCompactionUpdatesUnloadedSessionWithoutLoading(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conversation.json")
+	cm := NewPersistentConversationMemory(path)
+	cm.Save("desktop-user", []ConversationEntry{
+		{Role: "assistant", Content: "placeholder-1", CompactionID: "cmp-1", CompactionSource: "pending source 1", Timestamp: 1},
+		{Role: "assistant", Content: "placeholder-2", CompactionID: "cmp-2", CompactionSource: "pending source 2", Timestamp: 2},
+	})
+	if err := cm.FlushNow(); err != nil {
+		t.Fatal(err)
+	}
+	cm.Stop()
+
+	reopened := NewPersistentConversationMemory(path)
+	defer reopened.Stop()
+	var loaded []string
+	prev := noteSessionEntriesLoad
+	noteSessionEntriesLoad = func(userID string) {
+		loaded = append(loaded, userID)
+	}
+	t.Cleanup(func() { noteSessionEntriesLoad = prev })
+
+	if !reopened.FinishHandoffCompaction("desktop-user", "cmp-1") {
+		t.Fatal("FinishHandoffCompaction returned false")
+	}
+	if !reopened.ReplaceCompactionPlaceholder("desktop-user", "cmp-2", "summary text") {
+		t.Fatal("ReplaceCompactionPlaceholder returned false")
+	}
+	if len(loaded) != 0 {
+		t.Fatalf("compaction updates loaded the transcript: %v", loaded)
+	}
+	entries := reopened.LoadAll("desktop-user")
+	if len(entries) != 2 {
+		t.Fatalf("entries = %#v", entries)
+	}
+	for _, entry := range entries {
+		switch entry.CompactionID {
+		case "cmp-1":
+			if entry.Content != "placeholder-1" || entry.CompactionSource != "" {
+				t.Fatalf("cmp-1 entry = %#v", entry)
+			}
+		case "cmp-2":
+			if entry.Content != "summary text" || entry.CompactionSource != "" {
+				t.Fatalf("cmp-2 entry = %#v", entry)
+			}
+		default:
+			t.Fatalf("unexpected compaction id %q", entry.CompactionID)
+		}
+	}
+	hits, err := reopened.SearchEntries("desktop-user", "summary", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 1 || hits[0].CompactionID != "cmp-2" {
+		t.Fatalf("search hits = %#v", hits)
+	}
+}

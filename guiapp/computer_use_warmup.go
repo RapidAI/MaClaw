@@ -52,7 +52,7 @@ func cloneStringAnyMap(in map[string]interface{}) map[string]interface{} {
 
 // storeComputerUseLastObserveMetrics keeps the latest observe payload summary for operator UI.
 func storeComputerUseLastObserveMetrics(payload map[string]interface{}) {
-	if payload == nil {
+	if skydiveQuiet.Load() || payload == nil {
 		return
 	}
 	// Drop heavy fields from the cached metrics snapshot.

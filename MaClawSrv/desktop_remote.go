@@ -74,15 +74,23 @@ func desktopHubClientFromEnv() *desktopHubClient {
 
 func (c *desktopHubClient) Session(ctx context.Context, tenantID, userID string) (desktopEndpoint, error) {
 	var out struct {
-		CDP     string `json:"cdp_url"`
-		Display string `json:"display"`
-		Device  string `json:"desktop_type"`
+		CDP      string `json:"cdp_url"`
+		Display  string `json:"display"`
+		Device   string `json:"desktop_type"`
+		HostKind string `json:"host_kind"`
 	}
 	if err := c.post(ctx, "/api/v1/desktop-services/session", map[string]string{
 		"tenant_id": tenantID,
 		"user_id":   userID,
 	}, &out); err != nil {
 		return desktopEndpoint{}, err
+	}
+	// The computer's own screen is named by host_kind and display :gui.
+	// The bot record may still say android_tablet. That kind stays in the
+	// HTTP field and is not copied onto Device, or the round would refuse
+	// action=computer as if this were a phone.
+	if out.HostKind == "gui" && strings.TrimSpace(out.Display) == ":gui" {
+		return desktopEndpoint{Display: ":gui", HostKind: "gui"}, nil
 	}
 	// A phone or tablet has no browser. Its display is the adb serial of
 	// the bot's own container, and the session is valid without a CDP URL.

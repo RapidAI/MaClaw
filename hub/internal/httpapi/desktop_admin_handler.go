@@ -1195,18 +1195,16 @@ func PostDesktopSessionHandler(pool *desktoppool.Pool, bots *botmgmt.Service) ht
 		// is the step the 电脑 tab learns the run is on the screen from.
 		pool.NoteBotGUIUse(in.TenantID, in.UserID, session.Novnc)
 		ctx := withEdgeCaller(withEdgeOrigin(deviceCtx, r), r)
-		cdp := ""
-		if !desktopSessionIsAndroid(session) {
-			// A phone or tablet has no browser: its session is valid with
-			// the adb serial alone.
-			relayed, cdpErr := cdpURLForSession(ctx, in.TenantID, in.UserID, session)
-			if cdpErr != nil {
-				writeError(w, http.StatusBadGateway, "DESKTOP_CDP_UNAVAILABLE", "desktop cdp relay is unavailable")
-				return
-			}
-			cdp = relayed
+		cdp, cdpErr := desktopSessionBrowserCDP(ctx, in.TenantID, in.UserID, session)
+		if cdpErr != nil {
+			writeError(w, http.StatusBadGateway, "DESKTOP_CDP_UNAVAILABLE", "desktop cdp relay is unavailable")
+			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"cdp_url": cdp, "display": session.Display, "desktop_type": kind})
+		body := map[string]string{"cdp_url": cdp, "display": session.Display, "desktop_type": kind}
+		if desktopSessionIsHostScreen(session) {
+			body["host_kind"] = "gui"
+		}
+		writeJSON(w, http.StatusOK, body)
 	}
 }
 

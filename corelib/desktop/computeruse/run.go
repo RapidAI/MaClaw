@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
@@ -39,6 +40,9 @@ type Env struct {
 	// payment_confirm when the last page observation already handed that
 	// step to the person.
 	PageNeedsPerson string
+	// Act runs one argv-shaped step on the GUI host screen. When set,
+	// those steps call Act instead of Exec.
+	Act func(step Step) (detail string, err error)
 }
 
 // Run runs parsed steps in order and stops at the first failure.
@@ -93,9 +97,42 @@ func Run(env Env, steps []Step, perStep bool) ([]Result, string, error) {
 		if env.Ctx != nil && env.Ctx.Err() != nil {
 			return results, image, env.Ctx.Err()
 		}
+		if step.Kind == "wait" {
+			if err := flush(); err != nil {
+				return results, image, err
+			}
+			if err := sleepStep(env, step.Duration); err != nil {
+				return results, image, err
+			}
+			results = append(results, Result{Kind: step.Kind, OK: true})
+			continue
+		}
 		argv, err := StepArgv(step, frame)
 		if err != nil {
 			return results, image, err
+		}
+		if len(argv) > 0 && env.Act != nil {
+			if err := flush(); err != nil {
+				return results, image, err
+			}
+			detail, actErr := env.Act(step)
+			res := Result{Kind: step.Kind, OK: actErr == nil}
+			if actErr != nil {
+				res.Detail = actErr.Error()
+			} else {
+				res.Detail = strings.TrimSpace(detail)
+				if step.Kind == "cursor_position" {
+					res.Detail = CursorText(detail, frame)
+				}
+			}
+			results = append(results, res)
+			if actErr != nil {
+				return results, image, actErr
+			}
+			if step.Input() {
+				inputAfterImage = true
+			}
+			continue
 		}
 		if len(argv) > 0 {
 			batch = append(batch, argv)
@@ -198,7 +235,11 @@ func runSpecial(env Env, step Step, frame desktop.Shot) (Result, string, error) 
 		if env.WindowClass != nil && WindowIsTerminal(env.WindowClass()) {
 			chord = "ctrl+shift+v"
 		}
-		if out, err := env.Exec([][]string{{"key", chord}}); err != nil {
+		if env.Act != nil {
+			if _, err := env.Act(Step{Kind: "key", Keys: []string{chord}}); err != nil {
+				return fail(err)
+			}
+		} else if out, err := env.Exec([][]string{{"key", chord}}); err != nil {
 			return fail(fmt.Errorf("%s %v", strings.TrimSpace(out), err))
 		}
 		res.OK, res.Detail = true, fmt.Sprintf("pasted %d characters with %s", len([]rune(step.Text)), chord)
@@ -273,12 +314,82 @@ func runElementStep(env Env, step Step) (Result, string, error) {
 			argvs = append(argvs, []string{"key", "BackSpace"})
 		}
 	}
+	if env.Act != nil {
+		if err := actElementFallback(env, step, cx, cy); err != nil {
+			res.Detail = strings.TrimSpace(label + ": " + err.Error())
+			return res, "", err
+		}
+		res.OK, res.Detail = true, fmt.Sprintf("%s: %s at screen (%d, %d)", label, step.Kind, int(cx), int(cy))
+		return res, "", nil
+	}
 	if text, err := env.Exec(argvs); err != nil {
 		res.Detail = strings.TrimSpace(label + ": " + text + " " + err.Error())
 		return res, "", err
 	}
 	res.OK, res.Detail = true, fmt.Sprintf("%s: %s at screen (%d, %d) with xdotool", label, step.Kind, int(cx), int(cy))
 	return res, "", nil
+}
+
+func sleepStep(env Env, seconds float64) error {
+	if seconds <= 0 {
+		seconds = 1
+	}
+	if seconds > WaitMaxSeconds {
+		seconds = WaitMaxSeconds
+	}
+	d := time.Duration(seconds * float64(time.Second))
+	if env.Ctx == nil {
+		time.Sleep(d)
+		return nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-env.Ctx.Done():
+		return env.Ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func actElementFallback(env Env, step Step, cx, cy float64) error {
+	if env.Act == nil {
+		return fmt.Errorf("element fallback is not available here")
+	}
+	actOne := func(s Step) error {
+		_, err := env.Act(s)
+		return err
+	}
+	pointer := step
+	pointer.ID = 0
+	pointer.HasXY = true
+	pointer.ScreenPixels = true
+	pointer.X, pointer.Y = cx, cy
+	switch step.Kind {
+	case "click", "move":
+		return actOne(pointer)
+	case "focus":
+		pointer.Kind = "click"
+		pointer.Button, pointer.Clicks = 1, 1
+		pointer.Modifiers = nil
+		return actOne(pointer)
+	case "set_text", "type":
+		pointer.Kind = "click"
+		pointer.Button, pointer.Clicks = 1, 1
+		pointer.Modifiers = nil
+		if err := actOne(pointer); err != nil {
+			return err
+		}
+		if err := actOne(Step{Kind: "key", Keys: []string{"ctrl+a"}}); err != nil {
+			return err
+		}
+		if strings.TrimSpace(step.Text) != "" {
+			return actOne(Step{Kind: "type", Text: step.Text})
+		}
+		return actOne(Step{Kind: "key", Keys: []string{"BackSpace"}})
+	default:
+		return fmt.Errorf("element %s cannot fall back on this screen", step.Kind)
+	}
 }
 
 func blocked(env Env) error {

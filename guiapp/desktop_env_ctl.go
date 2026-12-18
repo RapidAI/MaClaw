@@ -97,6 +97,8 @@ func (s *desktopEnvService) handleCtl(w http.ResponseWriter, r *http.Request) {
 		s.ctlStatus(w, r, in, request)
 	case op == desktop.CtlWait:
 		s.ctlWait(w, r, in, request)
+	case op == desktop.CtlComputerStep:
+		s.ctlComputerStep(w, r, in, request)
 	case desktopEnvCtlUnsupportedOps[op] != "":
 		desktopEnvCtlFail(w, desktopEnvCtlUnsupportedOps[op])
 	default:
@@ -283,7 +285,11 @@ func (s *desktopEnvService) ctlScreen(w http.ResponseWriter, r *http.Request, in
 		return
 	}
 	orientation := "portrait"
-	if shot.ScreenWidth > shot.ScreenHeight {
+	ow, oh := shot.Region.Width, shot.Region.Height
+	if ow <= 0 || oh <= 0 {
+		ow, oh = shot.ImageWidth, shot.ImageHeight
+	}
+	if ow > oh {
 		orientation = "landscape"
 	}
 	answer := map[string]any{

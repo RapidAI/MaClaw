@@ -56,6 +56,8 @@ func cuHandleScript(args map[string]interface{}) string {
 	if msg := cuGuardDisabled("computer_script"); msg != "" {
 		return msg
 	}
+	skydiveInjectEnter()
+	defer skydiveInjectLeave()
 	src := guiStrArg(args, "steps", "")
 	if strings.TrimSpace(src) == "" {
 		src = guiStrArg(args, "script", "")

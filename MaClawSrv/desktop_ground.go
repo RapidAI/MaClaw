@@ -145,7 +145,7 @@ func groundDesktopSteps(ctx context.Context, scope agentruntime.Scope, display s
 		// grounded on the screenshot taken now.
 		return raw, nil, fmt.Errorf("only the first step of a batch may use target (the screen changes after each step); send the targeted click as its own batch, or give x,y")
 	}
-	frame := desktopFrameFor(scope)
+	frame := desktopFrameFor(scope, display)
 	_, opts := frame.get()
 	shot, err := desktopGroundShot(ctx, scope, display, opts)
 	if err != nil || len(shot.Data) == 0 {

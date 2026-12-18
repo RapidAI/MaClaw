@@ -11,21 +11,33 @@ import (
 )
 
 // Frameless corner rounding for Windows versions without native DWM rounding
-// (Windows 10). The window and its whole descendant chain — which is where
-// WebView2's rendering surfaces live — are clipped to a rounded-rectangle
-// window region. The clip is purely geometric: regions are recomputed on
-// every WM_SIZE, dropped while maximised/fullscreen, and re-applied on
-// restore. All functions in this file run on the window's main thread.
+// (Windows 10). When the clip is active, the window and its descendant chain
+// are clipped to a rounded-rectangle region. The clip is purely geometric:
+// regions are recomputed on every WM_SIZE, dropped while maximised or
+// fullscreen, and re-applied on restore. Visual hosting opts out entirely
+// (framelessCornerClipActive): a DirectComposition target and a window
+// region cannot share the HWND. All functions in this file run on the
+// window's main thread.
 
-// framelessCornersEnabled reports whether this window opted into region-based
-// corner rounding. The option is meaningless for non-frameless windows (the
-// native frame owns the shape) and for transparent/translucent windows, whose
-// composition model is incompatible with opaque-shape clipping.
-func (w *windowsWebviewWindow) framelessCornersEnabled() bool {
-	options := w.parent.options
+// framelessCornerClipActive reports whether this window actually receives a
+// GDI region clip. The radius alone is not enough: a DirectComposition
+// target (WebView2 visual hosting) and a window region cannot share the
+// HWND. Windows 10 remote sessions request both — visual hosting because
+// windowed hosting stalls over RDP, and a region because Win10 has no DWM
+// rounding. SetWindowRgn on that HWND during the first navigation kills the
+// process with no Go panic. Those sessions keep square corners and stay up.
+// A local Windows 10 console has no visual hosting, so it still clips.
+func framelessCornerClipActive(options WebviewWindowOptions) bool {
 	return options.Frameless &&
 		options.Windows.FramelessCornerRadius > 0 &&
-		options.BackgroundType == BackgroundTypeSolid
+		options.BackgroundType == BackgroundTypeSolid &&
+		!options.Windows.WebView2CompositionHosting
+}
+
+// framelessCornersEnabled reports whether this window receives a GDI region
+// clip. The rules live in framelessCornerClipActive.
+func (w *windowsWebviewWindow) framelessCornersEnabled() bool {
+	return framelessCornerClipActive(w.parent.options)
 }
 
 // framelessCornerRadiusPhysical scales the configured DIP radius by the

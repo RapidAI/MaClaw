@@ -122,6 +122,9 @@ export interface TaskConfigWiringOptions {
     inputValue: string;
     composeAction: unknown;
     inputLocked: boolean;
+    /** 启动界面选择 = 新任务（默认）：把新任务创建页顶到最前，盖住恢复的
+     * 会话。False turns nothing; the open runs once per false→true flip. */
+    startupNewTaskHome?: boolean;
     /** True only while an agent turn is actually executing (busy or cancelling). A running turn no longer blocks the wizard: the welcome page opens over that conversation and the turn keeps running. */
     assistantBusy?: boolean;
     /** Live mic or an ACP mirror must keep the execution surface. The wizard does not cover those. */
@@ -231,6 +234,7 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
     const {
         activeTab, isLocalTabActive, lang, taskListProp,
         inputRef, inputValue, composeAction, inputLocked, assistantBusy = false, keepExecutionSurface = false, localGuideVisible = false,
+        startupNewTaskHome = false,
         pendingAttachments, selectedFilePaths, showComposerText, guideInputValue = "", guideInputRef, guidePendingAttachments, guideSelectedFilePaths, settleGuideAttachments, settleSessionAttachments, clearGuideDraft, updateGuideDraft, holdWizardComposer, fillLocalComposer, replacePendingAttachments, replaceSelectedFilePaths, activeChatVisible = false,
         handleSend, handleWelcomePromptSend, clearComposerDraft,
         getTabs, getTabState, saveTabState,
@@ -1347,6 +1351,24 @@ export function useTaskConfigWiring(options: TaskConfigWiringOptions): TaskConfi
         window.addEventListener(EVENT_OPEN_NEW_TASK_WIZARD, handler);
         return () => window.removeEventListener(EVENT_OPEN_NEW_TASK_WIZARD, handler);
     }, [openNewTaskWizard]);
+    // 启动界面选择 = 新任务（设置 → UI 设置，默认）：开一次新任务创建页。
+    // 恢复的上次会话被盖住（标题条的「返回被盖住的会话」可回去）；没有会话
+    // 时欢迎页本来就开着，这一下只是补齐草稿与页签状态。The prop resolves
+    // when the config lands, which can be after this panel mounted (the
+    // loading shell follows the env check, not the config read) — so this is
+    // an effect on the value, not a mount-only consume. One open per
+    // false→true flip: the callback identity churns with its deps and must
+    // not re-open the screen on every one.
+    const startupHomeOpenedRef = useRef(false);
+    useEffect(() => {
+        if (!startupNewTaskHome) {
+            startupHomeOpenedRef.current = false;
+            return;
+        }
+        if (startupHomeOpenedRef.current) return;
+        startupHomeOpenedRef.current = true;
+        openNewTaskWizard();
+    }, [openNewTaskWizard, startupNewTaskHome]);
     const openCreateTaskLinkRef = useRef<(link: CreateTaskLink) => void>(() => {});
     openCreateTaskLinkRef.current = (link) => {
         const command = String(link?.command || "").trim();

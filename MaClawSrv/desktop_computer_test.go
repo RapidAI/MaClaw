@@ -155,7 +155,7 @@ func TestComputerBatchStopsAtFirstFailureAndReportsEveryStep(t *testing.T) {
 		}
 		return "", nil
 	}
-	env := desktopComputerEnv(context.Background(), scope, ":20", &desktopFrame{}, run, nil, nil)
+	env := desktopComputerEnv(context.Background(), scope, ":20", &desktopFrame{}, run, nil, nil, false)
 	steps, err := computeruse.ParseSteps([]any{
 		map[string]any{"action": "cursor_position"},
 		map[string]any{"action": "left_click", "coordinate": []any{1.0, 1.0}},
@@ -189,7 +189,7 @@ func TestElementStepsUseAccessibilityThenXdotool(t *testing.T) {
 	env := desktopComputerEnv(context.Background(), scope, ":20", &desktopFrame{}, func(argv ...string) (string, error) {
 		calls = append(calls, strings.Join(argv, " "))
 		return "", nil
-	}, nil, nil)
+	}, nil, nil, false)
 	env.Ctl = func(request map[string]any) (map[string]any, error) {
 		requests = append(requests, request)
 		if request["do"] == "set_text" {

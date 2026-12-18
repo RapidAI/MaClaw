@@ -20,6 +20,7 @@ var (
 	user32                    = syscall.NewLazyDLL("user32.dll")
 	procSetCursorPos          = user32.NewProc("SetCursorPos")
 	procGetSystemMetrics      = user32.NewProc("GetSystemMetrics")
+	procGetCursorPos          = user32.NewProc("GetCursorPos")
 	procSendInput             = user32.NewProc("SendInput")
 	procOpenClipboard         = user32.NewProc("OpenClipboard")
 	procCloseClipboard        = user32.NewProc("CloseClipboard")
@@ -180,6 +181,43 @@ func clickButtons(down, up uint32) error {
 	// A short gap lets Qt, WeChat, and Office observe the press.
 	time.Sleep(15 * time.Millisecond)
 	return sendMouse(up, 0)
+}
+
+func cursorPosition() (int, int, error) {
+	var pt struct {
+		X, Y int32
+	}
+	r, _, err := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	if r == 0 {
+		return 0, 0, fmt.Errorf("GetCursorPos: %v", err)
+	}
+	return int(pt.X), int(pt.Y), nil
+}
+
+func (w *windowsInputSimulator) Move(x, y int) error {
+	return setCursor(x, y)
+}
+
+func (w *windowsInputSimulator) DragPath(points [][2]int) error {
+	if len(points) < 2 {
+		return fmt.Errorf("drag path needs at least two points")
+	}
+	if err := setCursor(points[0][0], points[0][1]); err != nil {
+		return err
+	}
+	time.Sleep(30 * time.Millisecond)
+	if err := sendMouse(mouseEventLeftDown, 0); err != nil {
+		return err
+	}
+	for i := 1; i < len(points); i++ {
+		time.Sleep(30 * time.Millisecond)
+		if err := setCursor(points[i][0], points[i][1]); err != nil {
+			_ = sendMouse(mouseEventLeftUp, 0)
+			return err
+		}
+	}
+	time.Sleep(30 * time.Millisecond)
+	return sendMouse(mouseEventLeftUp, 0)
 }
 
 func (w *windowsInputSimulator) Click(x, y int) error {

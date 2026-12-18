@@ -807,7 +807,7 @@ func desktopCheckoutOCR(ctx context.Context, scope agentruntime.Scope, display s
 	if desktopOCRLines == nil {
 		return "", ""
 	}
-	frame := desktopFrameFor(scope)
+	frame := desktopFrameFor(scope, display)
 	_, opts := frame.get()
 	shot, err := desktopGroundShot(ctx, scope, display, opts)
 	if err != nil || len(shot.Data) == 0 {

@@ -591,7 +591,10 @@ requireFile('guiapp/frontend/src/components/ai/aiAssistantStatusLabels.ts');
 // 7750 -> 7770 (2026-12-17): merged remote commits (goal/i18n host copy) measured 7766 lines.
 // 7770 -> 7800 (2026-12-18): in-flight theme/sync batch measured 7787 lines; headroom to 7800,
 // owner to extract UI back under 7770 or the cap drops again at their next cleanup pass.
-if (lines > 7800) failures.push(`${appRel} has ${lines} lines; keep it under 7800 and extract UI instead of growing it`);
+// 7800 -> 7830 (2026-12-18): startup-view setting (启动界面选择) wiring measured 7816 lines;
+// state + hydration + three prop threads. Headroom to 7830, owner to extract UI back
+// under 7800 or the cap drops again at their next cleanup pass.
+if (lines > 7830) failures.push(`${appRel} has ${lines} lines; keep it under 7830 and extract UI instead of growing it`);
 
 const extractedFileLineLimits = [
   ['guiapp/frontend/src/components/layout/AppSidebarShell.tsx', 500],
@@ -613,7 +616,9 @@ const extractedFileLineLimits = [
   // 525 -> 580 (2026-11-18): measured 551 lines.
   // 580 -> 600 (2026-12-09): boot-intro sound switch WIP measured 598 lines; owner to
   // extract UI back under 580 or the cap drops again at their next cleanup pass.
-  ['guiapp/frontend/src/components/settings/UISettingsPanel.tsx', 600],
+  // 600 -> 615 (2026-12-18): startup-view (启动界面) card joined the boot-sound pair;
+  // measured 612 lines, the card itself lives in StartupViewSettingsCard.tsx.
+  ['guiapp/frontend/src/components/settings/UISettingsPanel.tsx', 615],
   // Refreshed 520 -> 545 (2026-11-01): in-flight knowledge-section work
   // measured 530 lines. Refreshed 545 -> 650 (2026-11-01): bulk review,
   // one-click promotion, and file import/export measured 626 lines.

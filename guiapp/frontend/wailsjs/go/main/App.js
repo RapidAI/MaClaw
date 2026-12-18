@@ -6019,6 +6019,14 @@ export function SetBootIntroSoundEnabled(arg1) {
   return window['go']['main']['App']['SetBootIntroSoundEnabled'](arg1);
 }
 
+export function GetStartupView() {
+  return window['go']['main']['App']['GetStartupView']();
+}
+
+export function SetStartupView(arg1) {
+  return window['go']['main']['App']['SetStartupView'](arg1);
+}
+
 export function SetChatFontFamily(arg1) {
   return window['go']['main']['App']['SetChatFontFamily'](arg1);
 }

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -696,7 +697,9 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html"
 	}
 	writeDesktopJSON(w, map[string]any{
-		"cdp_url":       "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/cdp",
+		// This screen has no browser. A fake CDP URL used to make Hub
+		// treat the session as a Linux desktop with a tunnel.
+		"cdp_url":       "",
 		"display":       ":gui",
 		"novnc_url":     novnc,
 		"desktop_state": stateOf(granted),
@@ -827,6 +830,64 @@ func (s *desktopEnvService) handleApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeDesktopJSON(w, map[string]string{"output": "ok"})
+}
+
+// desktopEnvStartProgram starts one program by name. The name and args
+// have already passed OpenArgv. It is not a shell command line.
+var desktopEnvStartProgram = func(program string, args []string) error {
+	cmd := exec.Command(program, args...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	// The window stays up after this call returns. Wait reaps it so the
+	// process handle does not leak, without hiding the window.
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// handleOpen starts one program on this computer. The bot id is the suffix
+// of user_id after ::desk::. The body has no bot_id field.
+func (s *desktopEnvService) handleOpen(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Program string   `json:"program"`
+		Args    []string `json:"args"`
+		UserID  string   `json:"user_id"`
+		Display string   `json:"display"`
+	}
+	if json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil {
+		http.Error(w, "invalid open request", http.StatusBadRequest)
+		return
+	}
+	dev := s.deviceOf(r)
+	if dev != nil && dev.serves() == iosSimTargetKind {
+		writeDesktopJSONStatus(w, http.StatusConflict, map[string]any{"ok": false, "error": "the iOS Simulator is not this computer's screen"})
+		return
+	}
+	display := strings.TrimSpace(in.Display)
+	if display != "" && display != ":gui" {
+		writeDesktopJSONStatus(w, http.StatusConflict, map[string]any{"ok": false, "error": "this computer's screen is display :gui"})
+		return
+	}
+	if _, err := desktop.OpenArgv(in.Program, in.Args); err != nil {
+		writeDesktopJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	account, botID := s.sessionIdentity(firstNonEmpty(in.UserID, r.URL.Query().Get("user_id")), "", r.Header.Get("X-Bot-Id"))
+	session := s.heldSession(account, botID)
+	var holder desktopenv.Hold
+	held := false
+	if s.lock != nil {
+		holder, held = s.lock.Holder(account, session.User, session.ID)
+	}
+	if !held || holder.BotID != botID || botID == "" {
+		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
+		return
+	}
+	if err := desktopEnvStartProgram(in.Program, in.Args); err != nil {
+		writeDesktopJSONStatus(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeDesktopJSON(w, map[string]string{"output": desktop.OpenedText(in.Program)})
 }
 
 // screenshotAllowedFor reports whether the request may photograph this
@@ -1307,8 +1368,13 @@ func (s *desktopEnvService) handleTunnel(w http.ResponseWriter, r *http.Request)
 }
 
 func writeDesktopJSON(w http.ResponseWriter, v any) {
+	writeDesktopJSONStatus(w, http.StatusOK, v)
+}
+
+func writeDesktopJSONStatus(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
@@ -1327,6 +1393,7 @@ func (s *desktopEnvService) releaseBot(botID string) (desktopenv.Hold, bool) {
 	if !ok {
 		return hold, false
 	}
+	desktopScreenInputGate.clearMbot(botID)
 	s.forgetSessionIfFree(hold)
 	return hold, true
 }
@@ -1433,6 +1500,12 @@ func (s *desktopEnvService) sessionIdentity(userID, botID, headerBot string) (st
 }
 
 func applyDesktopInput(input guiautomation.InputSimulator, args []string) error {
+	return skydiveBeforeDesktopInject(func() error {
+		return applyDesktopInputUnlocked(input, args)
+	})
+}
+
+func applyDesktopInputUnlocked(input guiautomation.InputSimulator, args []string) error {
 	if input == nil {
 		return guiautomation.ErrUnsupportedPlatform
 	}

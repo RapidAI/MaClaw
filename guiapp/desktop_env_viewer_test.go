@@ -102,6 +102,8 @@ func (r *desktopEnvRecordingInput) KeyCombo(keys ...string) error {
 }
 func (r *desktopEnvRecordingInput) Scroll(int, int, int, int) error   { return nil }
 func (r *desktopEnvRecordingInput) DragDrop(int, int, int, int) error { return nil }
+func (r *desktopEnvRecordingInput) Move(int, int) error                 { return nil }
+func (r *desktopEnvRecordingInput) DragPath([][2]int) error             { return nil }
 
 func TestDesktopEnvHostViewerFollowsTheScreen(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}

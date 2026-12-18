@@ -812,6 +812,104 @@ func (cm *ConversationMemory) releaseLoadedSQLiteEntriesLocked(now time.Time, id
 	return released
 }
 
+// updateCompactionEntrySQLite updates checkpoint separator rows directly in
+// SQLite when the session transcript is not loaded in memory. It avoids
+// hydrating the whole history just to rewrite one or two compaction fields.
+func (cm *ConversationMemory) updateCompactionEntrySQLite(userID, compactionID, content string, replace bool) (bool, error) {
+	if cm == nil || cm.sqlite == nil {
+		return false, fmt.Errorf("conversation SQLite store is unavailable")
+	}
+	cm.flushMu.Lock()
+	defer cm.flushMu.Unlock()
+	tx, err := cm.sqlite.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.Query(`SELECT node_id, entry_json FROM conversation_entries
+		WHERE session_id=? AND json_extract(entry_json, '$.compaction_id')=?`, userID, compactionID)
+	if err != nil {
+		return false, err
+	}
+	type compactionUpdate struct {
+		nodeID        string
+		entry         ConversationEntry
+		payload       string
+		searchText    string
+		searchChanged bool
+	}
+	updates := make([]compactionUpdate, 0, 1)
+	for rows.Next() {
+		var nodeID, payload string
+		if err := rows.Scan(&nodeID, &payload); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		var entry ConversationEntry
+		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		if entry.CompactionID != compactionID || strings.TrimSpace(entry.CompactionSource) == "" {
+			continue
+		}
+		oldSearch := conversationEntrySearchText(entry)
+		if replace {
+			if strings.TrimSpace(content) != "" {
+				entry.Content = content
+			}
+		}
+		entry.CompactionSource = ""
+		encoded, err := json.Marshal(entry)
+		if err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		item := compactionUpdate{nodeID: nodeID, entry: entry, payload: string(encoded)}
+		if replace {
+			item.searchText = conversationEntrySearchText(entry)
+			item.searchChanged = item.searchText != oldSearch
+		}
+		updates = append(updates, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return false, err
+	}
+	_ = rows.Close()
+	if len(updates) == 0 {
+		return false, nil
+	}
+	now := time.Now().UnixNano()
+	for _, item := range updates {
+		if replace {
+			tsNS := item.entry.Timestamp * int64(time.Millisecond)
+			if _, err := tx.Exec(`UPDATE conversation_entries
+				SET entry_json=?, role=?, tool_name=?, tool_call_id=?, content_text=?, ts_ns=?, updated_at_ns=?
+				WHERE session_id=? AND node_id=?`,
+				item.payload, item.entry.Role, item.entry.ToolName, item.entry.ToolCallID,
+				item.searchText, tsNS, now, userID, item.nodeID); err != nil {
+				return false, err
+			}
+			if item.searchChanged {
+				if err := upsertConversationFTSEntryTx(tx, userID, item.nodeID,
+					strings.ToLower(item.entry.Role), strings.ToLower(item.entry.ToolName), strings.ToLower(item.searchText)); err != nil {
+					return false, err
+				}
+			}
+		} else {
+			if _, err := tx.Exec(`UPDATE conversation_entries SET entry_json=?, updated_at_ns=?
+				WHERE session_id=? AND node_id=?`, item.payload, now, userID, item.nodeID); err != nil {
+				return false, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (cm *ConversationMemory) markSessionDeleted(userID string) {
 	if cm == nil || cm.storePath == "" {
 		return

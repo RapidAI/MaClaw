@@ -388,7 +388,9 @@ type WindowsWindow struct {
 	// scaled by the window's actual DPI. Windows 11 already rounds frameless
 	// windows through DWM, so this is intended for Windows 10, where no native
 	// rounding exists. The region is removed while the window is maximised or
-	// fullscreen and re-applied on restore/resize.
+	// fullscreen and re-applied on restore/resize. It is not applied when
+	// WebView2CompositionHosting is set: a GDI region and a DirectComposition
+	// target on the same HWND kill the process during the first navigation.
 	// Default: 0 (no window-region clipping).
 	FramelessCornerRadius int
 

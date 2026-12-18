@@ -958,8 +958,12 @@ type desktopEndpoint struct {
 	CDP     string
 	Display string
 	// Device is the screen the round drives: android_tablet or
-	// android_phone for a redroid container, empty for a Linux desktop.
+	// android_phone for a redroid container, empty for a Linux desktop
+	// and for the computer's own screen.
 	Device string
+	// HostKind is "gui" when this endpoint is the computer's own screen.
+	// The bot record's desktop_type is not copied here.
+	HostKind string
 }
 
 type desktopBinding struct {
@@ -1501,8 +1505,15 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		if held, heldText, heldErr := desktopHoldForPage(ctx, scope, attached); held {
 			return heldText, heldErr
 		}
-		if action == "computer" || !desktopAppStepsLegacy(scope, args["steps"]) {
-			text, stepErr := operateDesktopSteps(ctx, scope, endpoint.Display, action, args, stepsArg, beforeInsert, browserRaises)
+		hostScreen := desktopEndpointIsHostScreen(endpoint)
+		if action == "computer" || hostScreen || !desktopAppStepsLegacy(scope, endpoint.Display, args["steps"]) {
+			var insert func() error
+			if hostScreen {
+				insert = nil
+			} else {
+				insert = beforeInsert
+			}
+			text, stepErr := operateDesktopSteps(ctx, scope, endpoint.Display, action, args, stepsArg, insert, browserRaises, hostScreen)
 			text, stepErr = desktopVerifySteps(ctx, scope, endpoint.Display, stepsArg, verifySession, text, stepErr)
 			text, stepErr = desktopVerifyRichBody(desktopOwner(scope), verifySession(), action, args, text, stepErr)
 			return desktopFinishObserved(ctx, scope, verifySession(), text, stepErr)
@@ -1546,7 +1557,7 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 			attached = session.TargetID
 			pageAddr = endpoint.CDP
 		}
-		frame, base := desktopFrameFor(scope).get()
+		frame, base := desktopFrameFor(scope, endpoint.Display).get()
 		opts, _, optErr := computeruse.ShotOptionsFromArgs(args, frame, base)
 		if optErr != nil {
 			return "", optErr
@@ -2908,7 +2919,14 @@ func desktopEndpointIsAndroid(endpoint desktopEndpoint) bool {
 // validateDesktopEndpoint checks that the round has a usable screen. A phone
 // or tablet is valid with its adb serial alone: it has no browser and no X
 // display, and every action that needs one is refused before it reaches it.
+func desktopEndpointIsHostScreen(endpoint desktopEndpoint) bool {
+	return endpoint.HostKind == "gui" && endpoint.Display == ":gui"
+}
+
 func validateDesktopEndpoint(endpoint desktopEndpoint) error {
+	if desktopEndpointIsHostScreen(endpoint) {
+		return nil
+	}
 	if desktopEndpointIsAndroid(endpoint) {
 		if !desktop.ValidRedroidADBSerial(endpoint.Display) {
 			return fmt.Errorf("desktop device display is invalid")
@@ -4086,7 +4104,7 @@ func desktopAppRunWithShot(ctx context.Context, scope agentruntime.Scope, displa
 	if ctx != nil && ctx.Err() != nil {
 		return actionText, nil
 	}
-	_, opts := desktopFrameFor(scope).get()
+	_, opts := desktopFrameFor(scope, display).get()
 	shot, _, shotErr := desktopCaptureShot(ctx, scope, display, "", opts, true)
 	if shotErr != nil {
 		return actionText, nil

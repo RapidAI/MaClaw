@@ -899,6 +899,9 @@ func computerUseYOLOAllowed() bool {
 }
 
 func emitComputerUseEvent(name string, data interface{}) {
+	if skydiveQuiet.Load() && (name == EventComputerUseObserve || name == EventComputerUseAction) {
+		return
+	}
 	if computerUseEventEmitter == nil {
 		return
 	}

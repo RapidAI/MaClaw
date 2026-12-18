@@ -31,6 +31,8 @@ func (c *countingInput) DragDrop(fromX, fromY, toX, toY int) error {
 	c.drags++
 	return nil
 }
+func (c *countingInput) Move(x, y int) error              { return nil }
+func (c *countingInput) DragPath(points [][2]int) error    { c.drags++; return nil }
 
 func installCountingComputerUse(t *testing.T, sess *computeruse.Session) *countingInput {
 	t.Helper()

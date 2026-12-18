@@ -265,7 +265,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const panelWindow = props.window || props;
     // Nav rail + task pane collapse toggles (from App); optional so embeds/tests render without them.
     const sidebarToggles = (props.sidebarToggles || undefined) as SidebarTogglesState | undefined;
-    const { messages: propMessages, messagesStore, progressStore, progressMessages: propProgressMessages = [], sending, sendingSessionKey: rawSendingSessionKey, busySessionKeys: rawBusySessionKeys, offscreenLiveSessionKeys: rawOffscreenLiveSessionKeys, streaming, streamingSessionKey: rawStreamingSessionKey, streamingSessionKeys: rawStreamingSessionKeys, visualBusy, ready, initStatus, selectedFilePath: selectedFilePathFromState = "", submittedPrompts = [], submittedPromptAttachments = [], draftInputValue = "", draftInputExternal = false, trialReflectEnabled = false, scrollToTopSeq, onboardingIncomplete, showTraceEntry = false, active: panelActive = true, agentView = null, chatTasks = [] } = state;
+    const { messages: propMessages, messagesStore, progressStore, progressMessages: propProgressMessages = [], sending, sendingSessionKey: rawSendingSessionKey, busySessionKeys: rawBusySessionKeys, offscreenLiveSessionKeys: rawOffscreenLiveSessionKeys, streaming, streamingSessionKey: rawStreamingSessionKey, streamingSessionKeys: rawStreamingSessionKeys, visualBusy, ready, initStatus, selectedFilePath: selectedFilePathFromState = "", submittedPrompts = [], submittedPromptAttachments = [], draftInputValue = "", draftInputExternal = false, trialReflectEnabled = false, scrollToTopSeq, onboardingIncomplete, showTraceEntry = false, active: panelActive = true, agentView = null, chatTasks = [], startupNewTaskHome = false } = state;
     // The hook's transcript lives in an external store so a stream flush
     // re-renders this panel without waking the App root. Panels fed a plain
     // `messages` prop (tests, embeds) read that instead.
@@ -6900,6 +6900,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const taskConfigWiring = useTaskConfigWiring({
         activeTab, isLocalTabActive, lang, taskListProp, inputRef, inputValue,
         composeAction, inputLocked, assistantBusy: isBusy || cancelPending, keepExecutionSurface: recordingActive || isACPMirrorTabActive, localGuideVisible: showWelcomeViewBase && isLocalTabActive,
+        startupNewTaskHome,
         pendingAttachments, selectedFilePaths,
         // Stash restore runs while the cover flag is still up; the text is the local composer's.
         showComposerText: (text) => { wizardCoverActiveRef.current = false; updateInputValue(text); },

@@ -2559,6 +2559,7 @@ export namespace corelib {
 	    chat_bubbles_enabled?: boolean;
 	    preview_auto_open?: boolean;
 	    boot_intro_sound_enabled?: boolean;
+	    startup_view?: string;
 	    user_profile_mode?: string;
 	    ssh_hosts?: SSHHostEntry[];
 	    knowledge_skill_token_budget: number;
@@ -2898,6 +2899,7 @@ export namespace corelib {
 	        this.chat_bubbles_enabled = source["chat_bubbles_enabled"];
 	        this.preview_auto_open = source["preview_auto_open"];
 	        this.boot_intro_sound_enabled = source["boot_intro_sound_enabled"];
+	        this.startup_view = source["startup_view"];
 	        this.user_profile_mode = source["user_profile_mode"];
 	        this.ssh_hosts = this.convertValues(source["ssh_hosts"], SSHHostEntry);
 	        this.knowledge_skill_token_budget = source["knowledge_skill_token_budget"];

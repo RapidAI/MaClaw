@@ -254,11 +254,15 @@ func (b desktopPoolMCP) Session(ctx context.Context, id desktopmcp.Identity) (ma
 	if err != nil {
 		return nil, err
 	}
-	cdp, err := cdpURLForSession(ctx, id.TenantID, id.UserID, s)
+	cdp, err := desktopSessionBrowserCDP(ctx, id.TenantID, id.UserID, s)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"display": s.Display, "cdp_url": cdp}, nil
+	out := map[string]any{"display": s.Display, "cdp_url": cdp}
+	if desktopSessionIsHostScreen(s) {
+		out["host_kind"] = "gui"
+	}
+	return out, nil
 }
 
 type desktopMCPTokenInput struct {

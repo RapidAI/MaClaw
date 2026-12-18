@@ -289,17 +289,15 @@ func dispatchDesktopTool(ctx context.Context, pool *desktoppool.Pool, call deskt
 		// The worker gets only display and cdp_url; the noVNC page stays in
 		// Hub for the 电脑 tab of this bot step.
 		pool.NoteBotGUIUse(call.Tenant, call.User, session.Novnc)
-		cdp := ""
-		if !desktopSessionIsAndroid(session) {
-			// A phone or tablet has no browser: its session is valid with
-			// the adb serial alone.
-			relayed, cdpErr := cdpURLForSession(deviceCtx, call.Tenant, call.User, session)
-			if cdpErr != nil {
-				return "", "", cdpErr
-			}
-			cdp = relayed
+		cdp, cdpErr := desktopSessionBrowserCDP(deviceCtx, call.Tenant, call.User, session)
+		if cdpErr != nil {
+			return "", "", cdpErr
 		}
-		raw, err := json.Marshal(map[string]string{"display": session.Display, "cdp_url": cdp, "desktop_type": kind})
+		reply := map[string]string{"display": session.Display, "cdp_url": cdp, "desktop_type": kind}
+		if desktopSessionIsHostScreen(session) {
+			reply["host_kind"] = "gui"
+		}
+		raw, err := json.Marshal(reply)
 		return string(raw), "", err
 	case "stop":
 		out, err := pool.StopDesktop(ctx, call.Tenant, call.User)

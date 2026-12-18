@@ -1,4 +1,4 @@
-import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBootIntroSoundEnabled, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetPreviewAutoOpen, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListRemoteHubs, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBootIntroSoundEnabled, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
+import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBootIntroSoundEnabled, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetPreviewAutoOpen, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetStartupView, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListRemoteHubs, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBootIntroSoundEnabled, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetStartupView, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
 import { BrowserOpenURL, EventsEmit, EventsOff, EventsOn, Quit, WindowGetPosition, WindowGetSize, WindowHide, WindowIsFullscreen, WindowIsMaximised, WindowSetSize, WindowToggleMaximise, WindowUnmaximise } from '../wailsjs/runtime';
 import { DesktopBotAccess, GetCurrentLanguage, PullDesktopBotDeliveries } from '../wailsjs/go/main/App';
 import { beginBotAccessRead, botOpenDecision, currentBotAccessEnabled, navigationEpoch, publishBotAccess } from './components/bots/botOpenGate';
@@ -165,6 +165,7 @@ import { chatFontFamilySaveQueue, chatFontSizeSaveQueue, clampChatFontSize, codi
 import { chatBubblesEchoClearsDraft, chatBubblesFromRead, chatBubblesSaveQueue } from './components/ai/chatBubblesSetting';
 import { notePreviewAutoOpenGate, previewAutoOpenEchoClearsDraft, previewAutoOpenFromRead, previewAutoOpenSaveQueue } from './components/ai/previewAutoOpenSetting';
 import { adoptBootIntroSoundValue, bootIntroSoundSaveQueue, mirrorBootIntroSoundToStorage } from './components/startup/bootIntroSoundSetting';
+import { STARTUP_VIEW_BUBAO_WORKBENCH, STARTUP_VIEW_NEW_TASK, adoptStartupViewValue, normalizeStartupView, startupViewSaveQueue } from './components/startup/startupViewSetting';
 import { useAIAssistant, emitDesktopPetState } from './components/ai/useAIAssistant';
 import { START_VOICE_INPUT_EVENT } from './components/ai/useVoiceInput';
 import { useDialog } from './components/CustomDialog';
@@ -787,6 +788,12 @@ function App() {
     const [chatBubblesEnabled, setChatBubblesEnabled] = useState(true);
     // 开机品牌视频声音。The static pre-React splash reads the localStorage mirror.
     const [bootIntroSoundEnabled, setBootIntroSoundEnabled] = useState(true);
+    // 启动界面选择（设置 → UI 设置）：新任务创建页（默认）或布宝工作台。
+    const [startupView, setStartupView] = useState<string>(STARTUP_VIEW_NEW_TASK);
+    // 真实配置读过之前不算数：加载壳跟环境检查走，可能先落 placeholder
+    // config 就挂载面板 —— 那一刻的「默认值」不是存储的选择，别急着开
+    // 新任务页（存了布宝工作台的用户会先被向导盖住恢复的会话）。
+    const [startupViewResolved, setStartupViewResolved] = useState(false);
     const [previewAutoOpenEnabled, setPreviewAutoOpenEnabled] = useState(true);
     // Startup hydration reads are tagged with these counters. A user choice or a
     // config-changed payload bumps the matching counter so an earlier read cannot
@@ -808,6 +815,8 @@ function App() {
     const previewAutoOpenDraftRef = useRef<boolean | null>(null);
     const bootIntroSoundEpochRef = useRef(0);
     const bootIntroSoundDraftRef = useRef<boolean | null>(null);
+    const startupViewEpochRef = useRef(0);
+    const startupViewDraftRef = useRef<string | null>(null);
     const selectChatFontSize = useCallback((value: number | ((current: number) => number)) => {
         assistantFontEpochRef.current.size += 1;
         setChatFontSize(value);
@@ -829,6 +838,10 @@ function App() {
     const selectBootIntroSoundEnabled = useCallback((enabled: boolean) => {
         bootIntroSoundEpochRef.current += 1;
         setBootIntroSoundEnabled(enabled);
+    }, []);
+    const selectStartupView = useCallback((view: string) => {
+        startupViewEpochRef.current += 1;
+        setStartupView(normalizeStartupView(view));
     }, []);
     // Every write of the preview-auto-open switch also moves the module gate
     // the code-preview event handler reads, so a flip takes effect without a
@@ -2530,7 +2543,8 @@ function App() {
         const bubbleHydrationEpoch = chatBubblesEpochRef.current;
         const previewAutoOpenHydrationEpoch = previewAutoOpenEpochRef.current;
         const bootIntroSoundHydrationEpoch = bootIntroSoundEpochRef.current;
-        const applyStartupAssistantFonts = (loaded: { chat_font_size?: number; chat_font_family?: string; coding_font_family?: string; chat_bubbles_enabled?: boolean; preview_auto_open?: boolean; boot_intro_sound_enabled?: boolean } | null | undefined) => {
+        const startupViewHydrationEpoch = startupViewEpochRef.current;
+        const applyStartupAssistantFonts = (loaded: { chat_font_size?: number; chat_font_family?: string; coding_font_family?: string; chat_bubbles_enabled?: boolean; preview_auto_open?: boolean; boot_intro_sound_enabled?: boolean; startup_view?: string } | null | undefined) => {
             // The retry closes the shell without waiting for GetChatFontSize.
             // Apply the size already on this config, clamped the same way as
             // GetChatFontSize, so the transcript does not stay at 14 until that read returns.
@@ -2604,6 +2618,14 @@ function App() {
                     setBootIntroSoundEnabled(on !== false);
                 }).catch(() => {});
             }
+            if (startupViewEpochRef.current === startupViewHydrationEpoch) {
+                adoptStartupViewValue(loaded?.startup_view, startupViewDraftRef, serialNewestHasStarted(startupViewSaveQueue), setStartupView);
+                callBackend(() => GetStartupView()).then((view) => {
+                    if (startupViewEpochRef.current !== startupViewHydrationEpoch) return;
+                    if (startupViewDraftRef.current != null) return;
+                    setStartupView(normalizeStartupView(view));
+                }).catch(() => {});
+            }
         };
 
         // Config Logic — LoadConfigForUI omits NLSkills (skills come from ListNLSkills).
@@ -2616,6 +2638,9 @@ function App() {
                 cfg.remote_enabled = false;
             }
             setConfig(cfg);
+            // The startup view acts only on a real config read (see the
+            // startupViewResolved comment above).
+            setStartupViewResolved(true);
             // The busy bot animation follows the system reduced-motion
             // preference unless the user turned it on in the bot settings.
             applyBotBusyMotion(!!cfg?.bot_busy_motion_always);
@@ -2676,6 +2701,9 @@ function App() {
             setTimeout(() => {
                 callBackend(() => LoadConfigForUI()).then((cfg) => {
                     setConfig(cfg);
+                    // The startup view acts only on a real config read; the
+                    // retry is the recovered real read.
+                    setStartupViewResolved(true);
                     // The first config load can race a concurrent write. Keep the
                     // retry path in sync with the normal startup path so a
                     // recovered Auto setting does not remain at the bootstrap
@@ -2816,6 +2844,9 @@ function App() {
             const bootSoundEpoch = bootSoundEpochAtRead ?? bootIntroSoundEpochRef.current;
             if (bootSoundEpoch === bootIntroSoundEpochRef.current && adoptBootIntroSoundValue(cfg.boot_intro_sound_enabled, bootIntroSoundDraftRef, serialNewestHasStarted(bootIntroSoundSaveQueue), setBootIntroSoundEnabled)) {
                 bootIntroSoundEpochRef.current += 1;
+            }
+            if (adoptStartupViewValue(cfg.startup_view, startupViewDraftRef, serialNewestHasStarted(startupViewSaveQueue), setStartupView)) {
+                startupViewEpochRef.current += 1;
             }
             const tool = normalizeToolTab(cfg.active_tool);
             setActiveTool(tool);
@@ -6259,13 +6290,21 @@ ${instruction}`;
     // and React rejects that with "Rendered more hooks than during the
     // previous render" (#310) — which unmounts the whole root and leaves a
     // white screen right after the environment check finishes.
+    // 启动界面选择（设置 → UI 设置）：布宝工作台 = 启动默认开着盖子；
+    // 新任务 = 盖子不开，新任务创建页顶到最前（盖住恢复的会话）。
+    // The view value is normalized at every write, so direct compares are
+    // safe; the resolved gate keeps the placeholder-config window from
+    // acting on the default before the stored choice is known.
+    const bubaoCoverDefaultOpen = startupViewResolved && startupView === STARTUP_VIEW_BUBAO_WORKBENCH;
+    const startupNewTaskHome = startupViewResolved && startupView === STARTUP_VIEW_NEW_TASK;
     const aiPanelState = useMemo(() => ({
         ...aiAssistant.panelState,
         selectedFilePath: aiAssistant.selectedFilePaths?.[0] ?? "",
         onboardingIncomplete: !config?.onboarding_done && !showMaclawLLMPopup,
         showTraceEntry: !!config?.show_ai_trace_entry,
         active: navTab === 'ai',
-    }), [aiAssistant.panelState, aiAssistant.selectedFilePaths, config?.onboarding_done, config?.show_ai_trace_entry, showMaclawLLMPopup, navTab]);
+        startupNewTaskHome,
+    }), [aiAssistant.panelState, aiAssistant.selectedFilePaths, config?.onboarding_done, config?.show_ai_trace_entry, showMaclawLLMPopup, navTab, startupNewTaskHome]);
     const aiPanelActions = useMemo(() => ({
         ...aiAssistant.panelActions,
         onOpenOnboarding: requestOnboarding,
@@ -6671,7 +6710,7 @@ ${instruction}`;
                     />
                     <BubaoWorkbenchHost
                         lang={lang}
-                        defaultOpen
+                        defaultOpen={bubaoCoverDefaultOpen}
                         savedPet={bubaoSavedPet}
                         underlyingTabId={activeAssistantTask?.projectPath || null}
                         activeTabKey={activeAssistantTask ? `${activeAssistantTask.expertId || ''}|${activeAssistantTask.projectPath || ''}` : ''}
@@ -6817,6 +6856,9 @@ ${instruction}`;
                             bootIntroSoundDraftRef={bootIntroSoundDraftRef}
                             setPreviewAutoOpenEnabled={selectPreviewAutoOpenEnabled}
                             previewAutoOpenDraftRef={previewAutoOpenDraftRef}
+                            startupView={startupView}
+                            setStartupView={selectStartupView}
+                            startupViewDraftRef={startupViewDraftRef}
                         />
                 ) : (
                 <Suspense

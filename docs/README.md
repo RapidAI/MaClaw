@@ -9,6 +9,10 @@ This directory contains architecture notes, design records, and operational guid
 - [桌面 Bot 消息超时](bot-message-timeout-ops-zh.md)：同步 `/messages` 的 30 分钟预算，以及登记后后台执行。Hub 客户端、`hub.mypapers.top` 与 `maclawsrv.mypapers.top` 的 nginx `location /`、maclawsrv 写超时要一起改。说明听 443 的是哪一个 nginx，以及 `/api/llm/` 为什么仍是 600 秒。
 - [用户之间微隔离](desktopd-user-microisolation.md)：不引入虚拟机。Linux 桌面与 redroid 分桥，Linux 只丢掉 `NET_RAW`，两座桥都锁 IPv4 源地址。第一阶段已在 desktopd 落地，DESKTOPD_USER_ISOLATION 默认关闭；2026-12-17 完成 v4 加固，2026-12-18 起模块/sysctl/持久化/iptables/ip6tables/ebtables/nft 规则与桥漂移由 desktopd 自动维护。第 2/3 阶段宿主机维护窗口与 AI 运维步骤见 deploy/linux/isolation/README.md。
 
+## 本机 Computer Use
+
+- [Skydive 实时桌面](skydive-live-desktop-plan-zh.md)：MBot 下方的乒乓开关。按下后边说边操作前台窗口，再按一次停止。第二十二轮：ctl 步骤的占用检查只在入口做一次，注入前要再查；模型返回后验收已开始就不点击。
+
 ## LLM 服务商调度
 
 - [Trae（国内/国际）与 LobsterAI 服务商接入协议备忘](providers-trae-lobsterai-zh.md)：OAuth 简化契约（无 PKCE）、设备对与双 host 探测、SSE 错误帧过滤、真机验收清单与协议漂移改动面。
