@@ -31,6 +31,17 @@ func TestParseFetchTrailerIgnoresCompleteFetchFooter(t *testing.T) {
 	}
 }
 
+func TestParseFetchTrailerPrefersTheLastMarker(t *testing.T) {
+	// A fetched page can quote a literal trailer block in its own body. The
+	// real trailer is appended after the content, so the last marker wins;
+	// parsing the first would hand the model the body's stale offset.
+	tail := "the article ended with:\n\n--- Continuation ---\nhas_more: true\nnext_offset: 999\nPass offset=999 to continue reading.\n\n--- 完整性信号 ---\nhas_more: true\nnext_offset: 16384\n继续读取时请传入 offset=16384\nurl=https://example.com/src.rs\n"
+	next, url := parseFetchTrailer(tail)
+	if next != 16384 || url != "https://example.com/src.rs" {
+		t.Fatalf("next=%d url=%q, want the appended trailer's 16384", next, url)
+	}
+}
+
 func TestParseFetchTrailerIgnoresPageBody(t *testing.T) {
 	tail := "the article quoted a literal next_offset: 99 line and has_more: false markers\n"
 	if next, _ := parseFetchTrailer(tail); next != 0 {

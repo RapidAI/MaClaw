@@ -459,10 +459,13 @@ var (
 // trailer. It only fires when the trailer block says has_more: true — the
 // completeness footer of a fully fetched page names no continuation.
 func parseFetchTrailer(tail string) (int, string) {
-	marker := fetchTrailerMarkerRE.FindStringIndex(tail)
-	if marker == nil {
+	// The last marker wins: a fetched page can quote a literal trailer block
+	// in its own body, and the real trailer is appended after the content.
+	markers := fetchTrailerMarkerRE.FindAllStringIndex(tail, -1)
+	if len(markers) == 0 {
 		return 0, ""
 	}
+	marker := markers[len(markers)-1]
 	rest := tail[marker[0]:]
 	if !strings.Contains(rest, "has_more: true") {
 		return 0, ""
