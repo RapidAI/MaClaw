@@ -3,6 +3,7 @@ import { SIDEBAR_NAV_RAIL_WIDTH } from './sidebarLayout';
 import { SystemPopupMenu, type SystemMenuItem } from './SystemPopupMenu';
 import type { FavoriteEmployeeSlot } from './FavoriteEmployeeButtons';
 import { BotHeadMark, ConnectMenuGitHubIcon, ConnectMenuHardwareIcon, ConnectMenuIMIcon, ConnectMenuMailIcon, SystemIcon, AboutIcon, SkillsIcon, MCPIcon, PluginRailIcon, GossipIcon, RankingIcon, MobileDocsIcon, KnowledgeIcon, LatexTemplateIcon, ExpertRailIcon, WorkflowIcon, ToolsRailIcon, InviteGiftIcon, SettingsIcon } from './SidebarNavIcons';
+import { SkydiveRailButton } from './SkydiveRailButton';
 import { SidebarBrandHeader, SidebarPrimaryNav, useNavMenuToggles, visibleProFeatureTabs, ExtensionsRailIcon, ConnectRailIcon, type ProFeatureTab } from './SidebarNavRailPieces';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 import { connectSoloActive } from '../../utils/settingsSolo';
@@ -274,6 +275,7 @@ export const SidebarNavRail = ({
                         <span className="bot-nav-label">MBot</span>
                     </button>
                 )}
+                <SkydiveRailButton />
                 <div className="snr-spacer" />
                 {invitationEnabled && (
                     <button

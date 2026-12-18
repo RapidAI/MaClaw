@@ -62,36 +62,42 @@ func (a *App) BranchConversationAt(entryIndex int) (ConversationBranchResult, er
 		return ConversationBranchResult{}, fmt.Errorf("invalid entry index: %d (history has %d entries)", entryIndex, len(entries))
 	}
 
-	// Build tree from all persisted nodes while keeping the current active tip.
-	tree := agent.NewConversationTreeWithTip(mem.LoadAll(userID), mem.ActiveBranchTipID(userID))
-
-	// Get the active branch (what the user sees in the chat panel).
-	activeBranch := tree.ActiveBranch()
-	if entryIndex >= len(activeBranch) {
-		return ConversationBranchResult{}, fmt.Errorf("entry index %d exceeds active branch length (%d)", entryIndex, len(activeBranch))
+	// The active branch is already loaded, so branching only needs its tip
+	// and the stored node count. Legacy entries without branch IDs fall back
+	// to building the whole tree.
+	targetID := entries[entryIndex].ID
+	var newLength, totalNodes int
+	if targetID != "" {
+		if !mem.SetActiveBranchTip(userID, targetID) {
+			return ConversationBranchResult{}, fmt.Errorf("cannot set active branch tip")
+		}
+		newLength = entryIndex + 1
+		totalNodes = mem.EntryCount(userID)
+	} else {
+		tree := agent.NewConversationTreeWithTip(mem.LoadAll(userID), mem.ActiveBranchTipID(userID))
+		activeBranch := tree.ActiveBranch()
+		if entryIndex >= len(activeBranch) {
+			return ConversationBranchResult{}, fmt.Errorf("entry index %d exceeds active branch length (%d)", entryIndex, len(activeBranch))
+		}
+		targetID = activeBranch[entryIndex].ID
+		if !tree.BranchAt(targetID) {
+			return ConversationBranchResult{}, fmt.Errorf("cannot branch at entry %d", entryIndex)
+		}
+		if !mem.SetActiveBranchTip(userID, targetID) {
+			return ConversationBranchResult{}, fmt.Errorf("cannot set active branch tip")
+		}
+		newLength = len(tree.ActiveBranch())
+		totalNodes = tree.Size()
 	}
-
-	// Map the display index back to the tree entry ID.
-	targetID := activeBranch[entryIndex].ID
-
-	if !tree.BranchAt(targetID) {
-		return ConversationBranchResult{}, fmt.Errorf("cannot branch at entry %d", entryIndex)
-	}
-
-	if !mem.SetActiveBranchTip(userID, targetID) {
-		return ConversationBranchResult{}, fmt.Errorf("cannot set active branch tip")
-	}
-
-	newBranch := tree.ActiveBranch()
 
 	log.Printf("[branch] user=%s branched at index=%d, new_branch_len=%d total_nodes=%d",
-		userID, entryIndex, len(newBranch), tree.Size())
+		userID, entryIndex, newLength, totalNodes)
 
 	return ConversationBranchResult{
 		Success:    true,
 		Message:    fmt.Sprintf("已回退到第 %d 条消息，请发送新消息开始新分支", entryIndex+1),
-		NewLength:  len(newBranch),
-		TotalNodes: tree.Size(),
+		NewLength:  newLength,
+		TotalNodes: totalNodes,
 	}, nil
 }
 
@@ -114,11 +120,7 @@ func (a *App) GetConversationBranchPoints() ([]ConversationBranchPoint, error) {
 	if len(activeBranch) < 2 {
 		return nil, nil // Need at least 2 messages to branch
 	}
-	tree := agent.NewConversationTreeWithTip(mem.LoadAll(userID), mem.ActiveBranchTipID(userID))
-	branchInfo := make(map[string]agent.BranchInfo)
-	for _, info := range tree.BranchPoints() {
-		branchInfo[info.EntryID] = info
-	}
+	branchInfo := mem.BranchPointsForUser(userID)
 
 	// Return user messages as potential branch points (you branch from decisions).
 	var points []ConversationBranchPoint
@@ -262,24 +264,28 @@ func (h *IMMessageHandler) handleBranchCommand(msg IMUserMessage, trimmed string
 		return &IMAgentResponse{Text: fmt.Sprintf("消息编号超出范围（0-%d）。使用 `/branch` 查看列表。", len(entries)-1)}
 	}
 
-	// Build tree from all persisted nodes, then switch the visible branch tip.
-	tree := agent.NewConversationTreeWithTip(h.memory.LoadAll(userID), h.memory.ActiveBranchTipID(userID))
+	// The active branch is already loaded, so switching the visible branch
+	// tip does not need the whole stored tree. Legacy entries without branch
+	// IDs keep the full-tree path.
 	targetID := entries[targetIndex].ID
-
-	if !tree.BranchAt(targetID) {
-		if isEN {
-			return &IMAgentResponse{Text: "Cannot branch at this position."}
+	newLength, totalNodes := targetIndex+1, h.memory.EntryCount(userID)
+	if targetID == "" {
+		tree := agent.NewConversationTreeWithTip(h.memory.LoadAll(userID), h.memory.ActiveBranchTipID(userID))
+		if !tree.BranchAt(targetID) {
+			if isEN {
+				return &IMAgentResponse{Text: "Cannot branch at this position."}
+			}
+			return &IMAgentResponse{Text: "无法在该位置创建分支。"}
 		}
-		return &IMAgentResponse{Text: "无法在该位置创建分支。"}
+		newLength = len(tree.ActiveBranch())
+		totalNodes = tree.Size()
 	}
-
-	newBranch := tree.ActiveBranch()
 	if !h.memory.SetActiveBranchTip(userID, targetID) {
 		return &IMAgentResponse{Text: "internal error: cannot set active branch tip"}
 	}
 
 	preview := entryContentPreview(entries[targetIndex], 40)
-	log.Printf("[branch] user=%s command branch_at=%d new_len=%d total=%d", userID, targetIndex, len(newBranch), tree.Size())
+	log.Printf("[branch] user=%s command branch_at=%d new_len=%d total=%d", userID, targetIndex, newLength, totalNodes)
 
 	if isEN {
 		return &IMAgentResponse{

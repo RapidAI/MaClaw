@@ -2,6 +2,10 @@ package guiapp
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -80,6 +84,86 @@ func TestDesktopEnvCtlComputerStepRejectsChatOccupant(t *testing.T) {
 	})
 	if out["ok"] != false {
 		t.Fatalf("response %#v", out)
+	}
+}
+
+func TestHostAppRefusesXdotoolArgv(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	rec := &countingClickInput{}
+	svc.input = rec
+	body := `{"user_id":"alice::desk::bot-1","args":["mousemove","--sync","10","20","click","1"]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/app", strings.NewReader(body))
+	rr := httptest.NewRecorder()
+	svc.handleApp(rr, req)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("status %d body %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "xdotool") {
+		t.Fatalf("body %s", rr.Body.String())
+	}
+	if rec.clicks != 0 {
+		t.Fatalf("argv became %d click(s)", rec.clicks)
+	}
+}
+
+type countingClickInput struct {
+	stepRecordingInput
+	clicks int
+	x, y   int
+}
+
+func (c *countingClickInput) Click(x, y int) error {
+	c.clicks++
+	c.x, c.y = x, y
+	return nil
+}
+
+func TestDisableClearsTheMbotOccupant(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-1"); err != nil || !granted {
+		t.Fatalf("hold %v granted %v", err, granted)
+	}
+	if _, ok := desktopScreenInputGate.claimMbot("bot-1"); !ok {
+		t.Fatal("claim")
+	}
+	t.Cleanup(func() { desktopScreenInputGate.clearMbot("bot-1") })
+	_ = svc.disable(context.Background())
+	if msg := desktopScreenInputGate.blocksMbot("bot-2"); msg != "" {
+		t.Fatalf("occupant still blocks the next bot: %s", msg)
+	}
+}
+
+func TestClickRejectsACoordinateThatIsNotANumber(t *testing.T) {
+	rec := &countingClickInput{}
+	err := runComputerStep(rec, map[string]any{"x": "10", "y": "20"}, "click")
+	if err == nil {
+		t.Fatal("text coordinates were accepted")
+	}
+	if rec.clicks != 0 {
+		t.Fatalf("text coordinates became %d click(s)", rec.clicks)
+	}
+	err = runComputerStep(rec, map[string]any{"x": json.Number("10.6"), "y": json.Number("20.2")}, "click")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.clicks != 1 || rec.x != 11 || rec.y != 20 {
+		t.Fatalf("click %+v", rec)
+	}
+}
+
+func TestReleaseAllClearsTheMbotOccupant(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-1"); err != nil || !granted {
+		t.Fatalf("hold %v granted %v", err, granted)
+	}
+	if _, ok := desktopScreenInputGate.claimMbot("bot-1"); !ok {
+		t.Fatal("claim")
+	}
+	t.Cleanup(func() { desktopScreenInputGate.clearMbot("bot-1") })
+	svc.releaseAll()
+	if msg := desktopScreenInputGate.blocksMbot("bot-2"); msg != "" {
+		t.Fatalf("occupant still blocks the next bot: %s", msg)
 	}
 }
 

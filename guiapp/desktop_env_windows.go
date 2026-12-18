@@ -14,12 +14,12 @@ import (
 // desktopEnvHostWindow is one top-level window in EnumWindows order
 // (topmost first). The ctl response reverses that order.
 type desktopEnvHostWindow struct {
-	ID               uint64
-	Title            string
-	Class            string
-	PID              int
-	X, Y, W, H       int
-	Active           bool
+	ID         uint64
+	Title      string
+	Class      string
+	PID        int
+	X, Y, W, H int
+	Active     bool
 }
 
 // desktopEnvHostWindows lists the windows the bot may name. Tests replace it.
@@ -29,7 +29,11 @@ var desktopEnvHostWindows = desktopEnvHostWindowsFromOS
 var desktopEnvActivateWindow = accessibility.ActivateWindow
 
 func desktopEnvWindowClassName(image string) string {
-	base := filepath.Base(strings.TrimSpace(image))
+	image = strings.TrimSpace(image)
+	if image == "" {
+		return ""
+	}
+	base := filepath.Base(image)
 	switch strings.ToLower(base) {
 	case "chrome.exe", "msedge.exe", "firefox.exe":
 		return strings.TrimSuffix(strings.ToLower(base), ".exe")
@@ -106,23 +110,25 @@ func (s *desktopEnvService) ctlWindow(w http.ResponseWriter, r *http.Request, in
 	do := strings.ToLower(strings.TrimSpace(desktopEnvCtlText(request, "do")))
 	switch do {
 	case "", "activate", "focus":
+		var act func() error
 		if id, ok := desktopEnvParseWindowID(desktopEnvCtlText(request, "id")); ok {
-			if err := desktopEnvActivateWindow(id); err != nil {
-				desktopEnvCtlFail(w, err.Error())
+			if _, listed := desktopEnvFindHostWindow(id); !listed {
+				desktopEnvCtlFail(w, "that window is not in the current list")
 				return
 			}
-			writeDesktopJSON(w, map[string]any{"ok": true})
-			return
+			act = func() error { return desktopEnvActivateWindow(id) }
+		} else {
+			title := desktopEnvCtlText(request, "title")
+			if title == "" {
+				title = desktopEnvCtlText(request, "name")
+			}
+			if title == "" {
+				desktopEnvCtlFail(w, "window activate requires an id")
+				return
+			}
+			act = func() error { return focusHostWindowByName(title) }
 		}
-		title := desktopEnvCtlText(request, "title")
-		if title == "" {
-			title = desktopEnvCtlText(request, "name")
-		}
-		if title == "" {
-			desktopEnvCtlFail(w, "window activate requires an id")
-			return
-		}
-		if err := focusHostWindowByName(title); err != nil {
+		if err := skydiveBeforeDesktopInject(act); err != nil {
 			desktopEnvCtlFail(w, err.Error())
 			return
 		}
@@ -134,6 +140,15 @@ func (s *desktopEnvService) ctlWindow(w http.ResponseWriter, r *http.Request, in
 
 // focusHostWindowByName scores titles in EnumWindows order. A tie is a
 // refusal: the first row of a reversed list would be the bottom window.
+func desktopEnvFindHostWindow(id uint64) (desktopEnvHostWindow, bool) {
+	for _, item := range desktopEnvHostWindows() {
+		if item.ID == id {
+			return item, true
+		}
+	}
+	return desktopEnvHostWindow{}, false
+}
+
 func focusHostWindowByName(name string) error {
 	list := desktopEnvHostWindows()
 	bestScore := 0

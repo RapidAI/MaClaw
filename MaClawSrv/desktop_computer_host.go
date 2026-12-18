@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/desktop/computeruse"
@@ -27,7 +28,7 @@ func desktopComputerStepAct(ctx context.Context, scope agentruntime.Scope, displ
 		if !xok || !yok {
 			return "", fmt.Errorf("cursor_position returned no coordinates")
 		}
-		return fmt.Sprintf("X=%d\nY=%d", int(x), int(y)), nil
+		return fmt.Sprintf("X=%d\nY=%d", int(math.Round(x)), int(math.Round(y))), nil
 	}
 	return "", nil
 }

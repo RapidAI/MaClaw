@@ -11,6 +11,9 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     GetHubUserInvitationsPage: vi.fn().mockResolvedValue(null),
     RotateHubUserInvitation: vi.fn().mockResolvedValue(null),
     GetHubUserRanking: vi.fn().mockResolvedValue({ error: 'hub not configured' }),
+    SkydiveArm: vi.fn().mockResolvedValue(undefined),
+    SkydiveDisarm: vi.fn().mockResolvedValue(undefined),
+    SkydiveStatus: vi.fn().mockResolvedValue({ armed: false, phase: 'off' }),
 }));
 
 vi.mock('../../../../wailsjs/runtime', () => ({
@@ -22,7 +25,7 @@ import { SidebarNavRail } from '../SidebarNavRail';
 import { acknowledgeRailMiddleFocus, peekPendingRailMiddleFocus, railMiddleFocus, resetRailMiddleFocusForTests } from '../railMiddleFocus';
 import { publishBotAccess } from '../../bots/botOpenGate';
 import { saveBotMessages } from '../../bots/desktopBots';
-import { DesktopBotAccess, GetHubUserInvitationStatus, GetHubUserInvitationsPage, GetHubUserRanking, RotateHubUserInvitation } from '../../../../wailsjs/go/main/App';
+import { DesktopBotAccess, GetHubUserInvitationStatus, GetHubUserInvitationsPage, GetHubUserRanking, RotateHubUserInvitation, SkydiveArm, SkydiveDisarm } from '../../../../wailsjs/go/main/App';
 import { BrowserOpenURL } from '../../../../wailsjs/runtime';
 import { miniAppLabels } from '../../../i18n/maclawMiniAppLabels';
 import { OPEN_SETTINGS_EVENT } from '../../../utils/settingsNavigation';
@@ -52,6 +55,11 @@ beforeEach(() => {
     vi.mocked(RotateHubUserInvitation).mockResolvedValue(null as unknown as Awaited<ReturnType<typeof RotateHubUserInvitation>>);
     vi.mocked(GetHubUserRanking).mockReset();
     vi.mocked(GetHubUserRanking).mockResolvedValue(rankingResult({ error: 'hub not configured' }));
+    localStorage.removeItem('maclaw:skydive-consent');
+    vi.mocked(SkydiveArm).mockReset();
+    vi.mocked(SkydiveArm).mockResolvedValue(undefined);
+    vi.mocked(SkydiveDisarm).mockReset();
+    vi.mocked(SkydiveDisarm).mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -500,7 +508,7 @@ describe('SidebarNavRail favorite employees', () => {
         // below keeps the full stack at roughly 850px; a scroll container is
         // the fallback for genuinely short windows only.
         const css = readFileSync(join(process.cwd(), 'src/App.css'), 'utf8');
-        const generic = css.match(/\.sidebar \.left-nav-item:not\(\.left-nav-item--bot\):not\(\.left-nav-item--invite\) \{[^}]+\}/);
+        const generic = css.match(/\.sidebar \.left-nav-item:not\(\.left-nav-item--bot\):not\(\.left-nav-item--invite\):not\(\.left-nav-item--skydive\) \{[^}]+\}/);
         expect(generic?.[0]).toContain('min-height: 52px !important');
         expect(generic?.[0]).toContain('margin: 2px 10px !important');
         // The rail shell itself stays slim around the stack.
@@ -508,6 +516,9 @@ describe('SidebarNavRail favorite employees', () => {
         const bot = css.match(/\.sidebar \.left-nav-item\.left-nav-item--bot \{[^}]+\}/);
         expect(bot?.[0]).toContain('min-height: 52px');
         expect(bot?.[0]).toContain('margin: 2px 6px');
+        const skydive = css.match(/\.sidebar \.left-nav-item\.left-nav-item--skydive \{[^}]+\}/);
+        expect(skydive?.[0]).toContain('min-height: 52px');
+        expect(skydive?.[0]).toContain('margin: 2px 6px');
         // The check-in rail entry (and its CSS) is gone; the stylesheet must
         // not keep rules for a button the app no longer renders.
         expect(css).not.toContain('left-nav-item--checkin');
@@ -712,7 +723,7 @@ describe('SidebarNavRail favorite employees', () => {
         expect(badge?.classList.contains('left-nav-item__badge')).toBe(false);
         expect(badge?.querySelector('[data-testid="sidebar-bot-head"]')).toBeTruthy();
         const css = readFileSync(join(process.cwd(), 'src/App.css'), 'utf8');
-        expect(css).toContain('.left-nav-item:not(.left-nav-item--ai):not(.left-nav-item--bot) .sidebar-icon');
+        expect(css).toContain('.left-nav-item:not(.left-nav-item--ai):not(.left-nav-item--bot):not(.left-nav-item--skydive) .sidebar-icon');
         expect(css).toMatch(/\.sidebar \.left-nav-item\.left-nav-item--bot \{[^}]*overflow:\s*visible/);
         expect(bot.textContent).toContain('Bot');
         expect(bot.compareDocumentPosition(screen.getByTestId('system-menu-trigger')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -1418,5 +1429,30 @@ describe('SidebarNavRail scroll wrapper', () => {
 
         fireEvent.scroll(document.querySelector('.mc-nav-rail__scroll') as Element);
         expect(screen.queryByTestId('system-popup-menu')).toBeNull();
+    });
+
+    it('toggles Skydive with aria-pressed and does not select a page', async () => {
+        renderRail();
+        const button = screen.getByTestId('sidebar-skydive-nav');
+        expect(button.getAttribute('aria-pressed')).toBe('false');
+        expect(button.getAttribute('aria-current')).toBeNull();
+        expect(button.textContent).toContain('Skydive');
+
+        fireEvent.click(button);
+        expect(screen.getByRole('dialog', { name: '开启 Skydive' })).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: '取消' }));
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(SkydiveArm).not.toHaveBeenCalled();
+        expect(button.getAttribute('aria-pressed')).toBe('false');
+
+        fireEvent.click(button);
+        fireEvent.click(screen.getByRole('button', { name: '开启' }));
+        await waitFor(() => expect(SkydiveArm).toHaveBeenCalled());
+        expect(button.getAttribute('aria-pressed')).toBe('true');
+        expect(button.getAttribute('aria-current')).toBeNull();
+
+        fireEvent.click(button);
+        await waitFor(() => expect(SkydiveDisarm).toHaveBeenCalled());
+        expect(button.getAttribute('aria-pressed')).toBe('false');
     });
 });

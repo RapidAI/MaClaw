@@ -483,6 +483,10 @@ func TestConversationSQLiteDetachedSaveDoesNotFlushOtherDirtySession(t *testing.
 	if err := cm.FlushNow(); err != nil {
 		t.Fatal(err)
 	}
+	// An unloaded session's entry mutations now write through directly; a
+	// loaded session still defers its entries to the dirty flush, which is the
+	// dirty state this test keeps in another session.
+	cm.ensureSessionEntriesLoaded("desktop-user")
 	cm.Append("desktop-user", ConversationEntry{Role: "assistant", Content: "still pending"})
 	if err := cm.UseSeparateSessionFile("desktop-user:D:/project", filepath.Join(filepath.Dir(path), "session-transcripts", "project.json")); err != nil {
 		t.Fatal(err)

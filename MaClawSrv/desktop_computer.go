@@ -564,6 +564,9 @@ func desktopComputerEnv(ctx context.Context, scope agentruntime.Scope, display s
 		env.Exec = func(batch [][]string) (string, error) {
 			return "", errHostDesktopNoXdotool
 		}
+		// A real class makes every coordinate batch demand app_probe.
+		// The probe is not available on this screen yet, so the class
+		// stays empty and clicks by pixel still run.
 		env.WindowClass = func() string { return "" }
 		env.Act = func(step computeruse.Step) (string, error) {
 			return desktopComputerStepAct(ctx, scope, display, frame, step)

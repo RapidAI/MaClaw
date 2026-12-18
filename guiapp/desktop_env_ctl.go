@@ -51,8 +51,6 @@ var desktopEnvCtlHubOps = map[string]bool{
 // cannot do. They answer with a sentence the bot can act on instead of
 // pretending the work happened.
 var desktopEnvCtlUnsupportedOps = map[string]string{
-	desktop.CtlWindows:   "listing the windows of this computer is not available; take a screenshot to see what is on screen",
-	desktop.CtlWindow:    "acting on a window of this computer is not available; click by coordinates on a screenshot instead",
 	desktop.CtlA11yProbe: "reading the accessibility tree of this computer is not available; take a screenshot to see what is on screen",
 	desktop.CtlA11yAct:   "acting on an accessibility element of this computer is not available; click by coordinates on a screenshot instead",
 }
@@ -99,6 +97,10 @@ func (s *desktopEnvService) handleCtl(w http.ResponseWriter, r *http.Request) {
 		s.ctlWait(w, r, in, request)
 	case op == desktop.CtlComputerStep:
 		s.ctlComputerStep(w, r, in, request)
+	case op == desktop.CtlWindows:
+		s.ctlWindows(w, r, in)
+	case op == desktop.CtlWindow:
+		s.ctlWindow(w, r, in, request)
 	case desktopEnvCtlUnsupportedOps[op] != "":
 		desktopEnvCtlFail(w, desktopEnvCtlUnsupportedOps[op])
 	default:

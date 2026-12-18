@@ -718,6 +718,18 @@ export function ComputerUsePause() {
   return window['go']['main']['App']['ComputerUsePause']();
 }
 
+export function SkydiveArm(sessionKey, voiceListening) {
+  return window['go']['main']['App']['SkydiveArm'](sessionKey, voiceListening);
+}
+
+export function SkydiveDisarm() {
+  return window['go']['main']['App']['SkydiveDisarm']();
+}
+
+export function SkydiveStatus() {
+  return window['go']['main']['App']['SkydiveStatus']();
+}
+
 export function ComputerUseReset() {
   return window['go']['main']['App']['ComputerUseReset']();
 }

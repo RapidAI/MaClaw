@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -62,7 +63,10 @@ func runComputerStepUnlocked(input guiautomation.InputSimulator, request map[str
 		}
 		button := int(desktopEnvCtlNumberOr(request, "button", 1))
 		clicks := int(desktopEnvCtlNumberOr(request, "clicks", 1))
-		x, y, hasXY := desktopEnvStepXY(request)
+		x, y, hasXY, err := desktopEnvStepXY(request)
+		if err != nil {
+			return err
+		}
 		if button != 1 && button != 3 {
 			return fmt.Errorf("click button %d is not available on this computer", button)
 		}
@@ -109,7 +113,10 @@ func runComputerStepUnlocked(input guiautomation.InputSimulator, request map[str
 			dir = "down"
 		}
 		amount := int(desktopEnvCtlNumberOr(request, "amount", 3))
-		x, y, hasXY := desktopEnvStepXY(request)
+		x, y, hasXY, err := desktopEnvStepXY(request)
+		if err != nil {
+			return err
+		}
 		dx, dy, ok := scrollDeltas(dir, amount)
 		if !ok {
 			return fmt.Errorf("scroll direction must be up, down, left, or right")
@@ -125,13 +132,20 @@ func runComputerStepUnlocked(input guiautomation.InputSimulator, request map[str
 		}
 		return dragAlongPath(input, path)
 	case "move":
-		x, y, hasXY := desktopEnvStepXY(request)
+		x, y, hasXY, err := desktopEnvStepXY(request)
+		if err != nil {
+			return err
+		}
 		if !hasXY {
 			return fmt.Errorf("move requires coordinates")
 		}
 		return input.Move(x, y)
 	case "focus":
-		return fmt.Errorf("focus by window name is not available on this computer yet")
+		name := desktopEnvCtlText(request, "name")
+		if name == "" {
+			return fmt.Errorf("focus requires a window name")
+		}
+		return focusHostWindowByName(name)
 	case "mouse_down", "mouse_up", "hold_key":
 		return fmt.Errorf("step %s is not available on this computer", kind)
 	default:
@@ -146,18 +160,21 @@ func desktopEnvCtlNumberOr(request map[string]any, key string, def float64) floa
 	return def
 }
 
-func desktopEnvStepXY(request map[string]any) (int, int, bool) {
+func desktopEnvStepXY(request map[string]any) (int, int, bool, error) {
 	xv, xok := request["x"]
 	yv, yok := request["y"]
-	if !xok || !yok {
-		return 0, 0, false
+	if xok != yok {
+		return 0, 0, false, fmt.Errorf("coordinates must be numbers")
+	}
+	if !xok {
+		return 0, 0, false, nil
 	}
 	x, okX := numberField(xv)
 	y, okY := numberField(yv)
 	if !okX || !okY {
-		return 0, 0, false
+		return 0, 0, false, fmt.Errorf("coordinates must be numbers")
 	}
-	return int(math.Round(x)), int(math.Round(y)), true
+	return int(math.Round(x)), int(math.Round(y)), true, nil
 }
 
 func numberField(v any) (float64, bool) {
@@ -168,6 +185,9 @@ func numberField(v any) (float64, bool) {
 		return float64(t), true
 	case int64:
 		return float64(t), true
+	case json.Number:
+		n, err := t.Float64()
+		return n, err == nil
 	default:
 		return 0, false
 	}

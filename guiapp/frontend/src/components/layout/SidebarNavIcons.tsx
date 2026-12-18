@@ -22,6 +22,17 @@ export const BotHeadMark = ({ size = 32, testId = 'sidebar-bot-head' }: { size?:
     </svg>
 );
 
+/** Skydive — 圆角屏幕加耳侧声波。线稿走 currentColor，和 MBot 头像同一套。 */
+export const SkydiveMark = ({ size = 32 }: { size?: number } = {}) => (
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-testid="sidebar-skydive-mark">
+        <rect x="7" y="5.5" width="18" height="14" rx="3" />
+        <path d="M12 23.5h8" />
+        <path d="M16 19.5v4" />
+        <path d="M4.2 10.5v4M2.2 12v1.2" />
+        <path d="M27.8 10.5v4M29.8 12v1.2" />
+    </svg>
+);
+
 /** 专家&工具 — 学士帽。单形体在 18px 侧栏比「帽+人」更易辨认。 */
 export const ExpertRailIcon = ({ marked = true }: { marked?: boolean } = {}) => (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...(marked ? { 'data-testid': 'sidebar-expert-icon' } : {})}>

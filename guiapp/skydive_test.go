@@ -1,6 +1,8 @@
 package guiapp
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,17 +20,47 @@ func withSkydiveArmHooks(t *testing.T) string {
 	prevProbe := skydiveProbeForeground
 	prevLease := skydiveLeasePathFn
 	prevWait := skydiveFreshFrameWaitFn
+	prevCapture := skydiveCaptureFrame
+	prevWake := skydiveOnDiffWake
+	prevTick := skydiveDiffTick
+	prevIdleGap := skydiveIdleGap
+	prevHide := skydiveHideCircle
+	prevShow := skydiveShowCircle
+	prevObserve := skydiveObserveForWake
+	prevAsk := skydiveAskModel
+	prevCheck := skydiveAskCheck
+	prevDispatch := skydiveToolDispatch
 	dir := t.TempDir()
 	path := filepath.Join(dir, "lease.json")
 	skydiveProbeForeground = func() error { return nil }
 	skydiveLeasePathFn = func() string { return path }
 	skydiveFreshFrameWaitFn = func() {}
+	skydiveCaptureFrame = func() (skydiveFrame, error) {
+		return skydiveFrame{}, errors.New("test")
+	}
+	skydiveOnDiffWake = nil
 	t.Cleanup(func() {
 		skydiveDisarmFromControl()
 		skydiveForgetSessionIfClean()
 		skydiveProbeForeground = prevProbe
 		skydiveLeasePathFn = prevLease
 		skydiveFreshFrameWaitFn = prevWait
+		skydiveCaptureFrame = prevCapture
+		skydiveOnDiffWake = prevWake
+		skydiveDiffTick = prevTick
+		skydiveIdleGap = prevIdleGap
+		skydiveHideCircle = prevHide
+		skydiveShowCircle = prevShow
+		skydiveObserveForWake = prevObserve
+		skydiveAskModel = prevAsk
+		skydiveAskCheck = prevCheck
+		skydiveToolDispatch = prevDispatch
+		skydiveActingUntil = time.Time{}
+		skydiveRT.mu.Lock()
+		skydiveRT.app = nil
+		skydiveRT.lastAction = ""
+		skydiveRT.mu.Unlock()
+		skydiveResetPartials()
 		skydiveQuiet.Store(false)
 		resetSkydiveInjectForTest()
 		resetScreenInputGateForTest()
@@ -443,6 +475,49 @@ func TestSkydiveSameWindowDoesNotRaise(t *testing.T) {
 	}
 }
 
+func TestSkydiveDiffBelowThresholdCallsNoModel(t *testing.T) {
+	if skydiveDiffWakes(bytesRepeat(0, 100), bytesRepeat(0, 100), time.Second, false) {
+		t.Fatal("identical frames woke")
+	}
+	slight := bytesRepeat(0, 100)
+	slight[0] = 1
+	if skydiveDiffWakes(bytesRepeat(0, 100), slight, time.Second, false) {
+		t.Fatal("one changed byte woke an idle watch")
+	}
+	if skydiveDiffWakes(bytesRepeat(0, 100), bytesRepeat(1, 100), 100*time.Millisecond, false) {
+		t.Fatal("a fresh change woke before the idle gap")
+	}
+	if !skydiveDiffWakes(bytesRepeat(0, 100), bytesRepeat(1, 100), time.Second, false) {
+		t.Fatal("a large idle change did not wake")
+	}
+	withSkydiveArmHooks(t)
+	skydiveDiffTick = time.Millisecond
+	skydiveIdleGap = time.Millisecond
+	wakes := 0
+	skydiveOnDiffWake = func() { wakes++ }
+	skydiveCaptureFrame = func() (skydiveFrame, error) {
+		return skydiveFrame{pixels: bytesRepeat(0, 32)}, nil
+	}
+	if err := (&App{}).SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if wakes != 0 {
+		t.Fatalf("model calls=%d", wakes)
+	}
+	if globalComputerUse.sessions != nil && globalComputerUse.sessions[skydiveOwner] != nil {
+		t.Fatal("diff created a skydive session")
+	}
+}
+
+func bytesRepeat(b byte, n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = b
+	}
+	return out
+}
+
 func TestSkydiveRunToolWaitsForAnInFlightInject(t *testing.T) {
 	withSkydiveArmHooks(t)
 	hold := make(chan struct{})
@@ -470,5 +545,440 @@ func TestSkydiveRunToolWaitsForAnInFlightInject(t *testing.T) {
 	case <-finished:
 	case <-time.After(time.Second):
 		t.Fatal("skydive tool did not run after the inject returned")
+	}
+}
+
+func TestSkydiveWakeObservesThenClicksOnce(t *testing.T) {
+	withSkydiveArmHooks(t)
+	prevTitle := computerUseForegroundTitleFn
+	computerUseForegroundTitleFn = func() string { return "Notepad" }
+	t.Cleanup(func() { computerUseForegroundTitleFn = prevTitle })
+	visionKnown := false
+	globalComputerUse.mu.Lock()
+	visionKnown = globalComputerUse.turnVisionKnown
+	other := computeruse.NewSession(computeruse.DefaultConfig())
+	globalComputerUse.session = other
+	globalComputerUse.pendingModelImage = "chat-image"
+	globalComputerUse.mu.Unlock()
+	t.Cleanup(func() {
+		globalComputerUse.mu.Lock()
+		if globalComputerUse.session == other {
+			globalComputerUse.session = nil
+		}
+		globalComputerUse.pendingModelImage = ""
+		globalComputerUse.mu.Unlock()
+	})
+
+	t.Setenv("MACLAW_VIEWER_REDUCER", "0")
+	var events []string
+	var payloads []string
+	app := &App{ctx: context.Background(), testEmit: func(name string, data ...interface{}) {
+		events = append(events, name)
+		if len(data) > 0 {
+			if raw, ok := data[0].(string); ok {
+				payloads = append(payloads, raw)
+			}
+		}
+	}}
+	var sawWindow string
+	clicks := 0
+	skydiveObserveForWake = func(window string) (string, string, int, int) {
+		sawWindow = window
+		if !desktopScreenInputGate.chatActive() {
+			t.Fatal("observe ran before beginChat")
+		}
+		skydiveRunTool(func() {
+			globalComputerUse.mu.Lock()
+			globalComputerUse.session = computeruse.NewSession(computeruse.DefaultConfig())
+			globalComputerUse.pendingModelImage = "skydive-image"
+			globalComputerUse.mu.Unlock()
+		})
+		return "observed Notepad", "", 0, 0
+	}
+	var prompt string
+	skydiveAskModel = func(ctx context.Context, a *App, p, observeText, image string, visionW, visionH int) (skydiveToolCall, error) {
+		prompt = p
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}, nil
+	}
+	skydiveToolDispatch = func(call skydiveToolCall) string {
+		if call.Tool == "computer_click" {
+			clicks++
+		}
+		return "clicked"
+	}
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+
+	skydiveRunWake(app)
+	if len(events) == 0 || events[0] != "ai-assistant-foreground-round-started" {
+		t.Fatalf("events=%v", events)
+	}
+	var started map[string]any
+	if err := json.Unmarshal([]byte(payloads[0]), &started); err != nil {
+		t.Fatal(err)
+	}
+	if started["session_key"] != desktopUserID || started["display_text"] != "Skydive" {
+		t.Fatalf("round=%v", started)
+	}
+	tokenAt := -1
+	for i, name := range events {
+		if name == "ai-assistant-token" {
+			tokenAt = i
+			break
+		}
+	}
+	if tokenAt < 1 {
+		t.Fatalf("token missing after the round: %v", events)
+	}
+	if sawWindow != "Notepad" {
+		t.Fatalf("window=%q", sawWindow)
+	}
+	if !strings.Contains(prompt, "Call computer_observe first") || !strings.Contains(prompt, "最多一个") {
+		t.Fatalf("prompt=%s", prompt)
+	}
+	if clicks != 1 {
+		t.Fatalf("clicks=%d", clicks)
+	}
+	if desktopScreenInputGate.chatActive() {
+		t.Fatal("chat depth leaked")
+	}
+	globalComputerUse.mu.Lock()
+	sess := globalComputerUse.session
+	img := globalComputerUse.pendingModelImage
+	known := globalComputerUse.turnVisionKnown
+	globalComputerUse.mu.Unlock()
+	if sess != other {
+		t.Fatal("session pointer changed")
+	}
+	if img != "chat-image" {
+		t.Fatalf("image=%q", img)
+	}
+	if known != visionKnown {
+		t.Fatal("turn vision was rewritten")
+	}
+}
+
+func TestSkydiveWakeYieldsWhenAcceptanceStarts(t *testing.T) {
+	withSkydiveArmHooks(t)
+	clicks := 0
+	skydiveObserveForWake = func(string) (string, string, int, int) {
+		return "seen", "", 0, 0
+	}
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		acceptanceDriving.Store(true)
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"x": 1, "y": 2}}, nil
+	}
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		clicks++
+		return "clicked"
+	}
+	t.Cleanup(func() {
+		acceptanceDriving.Store(false)
+		skydiveToolDispatch = nil
+	})
+	skydiveRunWake(&App{})
+	if clicks != 0 {
+		t.Fatalf("clicks=%d", clicks)
+	}
+	if desktopScreenInputGate.chatActive() {
+		t.Fatal("chat depth leaked")
+	}
+}
+
+func TestSkydiveWakeSecondActionAndDoneDoNotClick(t *testing.T) {
+	beat := &skydiveBeat{}
+	skydiveToolDispatch = func(skydiveToolCall) string { return "ran" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+	if skydiveBeatPerform(beat, skydiveToolCall{Tool: "computer_click"}) != "ran" {
+		t.Fatal("first action did not run")
+	}
+	if !strings.Contains(skydiveBeatPerform(beat, skydiveToolCall{Tool: "computer_scroll"}), "refused") {
+		t.Fatal("second action ran")
+	}
+	if skydiveBeatPerform(&skydiveBeat{}, skydiveToolCall{Tool: "computer_click", Done: true}) != "" {
+		t.Fatal("done reply clicked")
+	}
+}
+
+func TestSkydivePartialWhitelist(t *testing.T) {
+	skydiveResetPartials()
+	if ok, reason := skydiveStagePartial("打开记事本", skydiveToolCall{Tool: "computer_type"}); ok || !strings.Contains(reason, "computer_type") {
+		t.Fatalf("type ok=%v reason=%s", ok, reason)
+	}
+	if ok, reason := skydiveStagePartial("打开记事本", skydiveToolCall{Tool: "computer_key"}); ok || !strings.Contains(reason, "computer_key") {
+		t.Fatalf("key ok=%v reason=%s", ok, reason)
+	}
+	for i := 0; i < skydivePartialMax; i++ {
+		text := strings.Repeat("打开", i+1)
+		ok, reason := skydiveStagePartial(text, skydiveToolCall{Tool: "computer_focus"})
+		if !ok {
+			t.Fatalf("prep %d: %s", i, reason)
+		}
+	}
+	if ok, _ := skydiveStagePartial(strings.Repeat("打开", skydivePartialMax+1), skydiveToolCall{Tool: "computer_click"}); ok {
+		t.Fatal("sixth prep ran")
+	}
+	skydiveResetPartials()
+	if ok, _ := skydiveStagePartial("打开", skydiveToolCall{Tool: "computer_scroll"}); !ok {
+		t.Fatal("first prep refused")
+	}
+	if ok, reason := skydiveStagePartial("打开", skydiveToolCall{Tool: "computer_scroll"}); ok || reason != "not longer" {
+		t.Fatalf("repeat ok=%v reason=%s", ok, reason)
+	}
+	ok, _ := skydiveStagePartial("打开记事本", skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e3"}})
+	if !ok {
+		t.Fatal("longer prep refused")
+	}
+	if _, sent := skydiveTakePartial("改去浏览器"); sent {
+		t.Fatal("contradicted prep was sent")
+	}
+	skydiveStagePartial("再长一点的准备", skydiveToolCall{Tool: "computer_click"})
+	call, sent := skydiveTakePartial("请再长一点的准备")
+	if !sent || call.Tool != "computer_click" {
+		t.Fatalf("sent=%v tool=%s", sent, call.Tool)
+	}
+}
+
+func TestSkydiveCircleIsHiddenAroundTheCrop(t *testing.T) {
+	var order []string
+	prevHide := skydiveHideCircle
+	prevShow := skydiveShowCircle
+	prevCapture := skydiveCaptureFrame
+	t.Cleanup(func() {
+		skydiveHideCircle = prevHide
+		skydiveShowCircle = prevShow
+		skydiveCaptureFrame = prevCapture
+	})
+	shown := true
+	skydiveHideCircle = func() { shown = false; order = append(order, "hide") }
+	skydiveShowCircle = func() { shown = true; order = append(order, "show") }
+	skydiveCaptureFrame = func() (skydiveFrame, error) {
+		if shown {
+			t.Fatal("circle was visible during capture")
+		}
+		order = append(order, "capture")
+		return skydiveFrame{pixels: []byte{1, 2, 3}}, nil
+	}
+	frame, err := skydiveReadForeground()
+	if err != nil || len(frame.pixels) != 3 {
+		t.Fatal(err)
+	}
+	if strings.Join(order, ",") != "hide,capture,show" {
+		t.Fatalf("order=%v", order)
+	}
+}
+
+func TestSkydiveDisarmDropsFrames(t *testing.T) {
+	withSkydiveArmHooks(t)
+	skydiveRememberFrame(skydiveFrame{pixels: []byte{9}})
+	if err := (&App{}).SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	skydiveRT.mu.Lock()
+	n := len(skydiveRT.frames)
+	skydiveRT.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("frames=%d", n)
+	}
+}
+
+func TestSkydiveThreeFieldQuestionDoesNotClick(t *testing.T) {
+	withSkydiveArmHooks(t)
+	t.Setenv("MACLAW_VIEWER_REDUCER", "0")
+	app := &App{ctx: context.Background()}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
+	clicks := 0
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		clicks++
+		return "clicked"
+	}
+	var asked string
+	skydiveAskCheck = func(a *App, observed, image string, visionW, visionH int) {
+		asked = skydiveCheckPrompt()
+	}
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Done: true}, nil
+	}
+	skydiveRunWake(app)
+	if clicks != 0 {
+		t.Fatalf("done question clicked: %d", clicks)
+	}
+	if !strings.Contains(asked, "做完了没有") || !strings.Contains(asked, "要不要继续") || !strings.Contains(asked, "下一步") {
+		t.Fatalf("prompt=%q", asked)
+	}
+
+	asked = ""
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}, nil
+	}
+	skydiveRunWake(app)
+	skydiveRunWake(app)
+	if clicks != 1 {
+		t.Fatalf("repeat clicked again: %d", clicks)
+	}
+	if asked == "" {
+		t.Fatal("oscillation did not ask the three fields")
+	}
+}
+
+func TestSkydiveModelImageMatchesVisionWidth(t *testing.T) {
+	const onePixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	w, h, ok := decodeImageSizeB64(onePixel)
+	if !ok || w != 1 || h != 1 {
+		t.Fatalf("size=%d,%d ok=%v", w, h, ok)
+	}
+	globalComputerUse.mu.Lock()
+	prevKnown, prevTurn := globalComputerUse.turnVisionKnown, globalComputerUse.turnVision
+	globalComputerUse.turnVisionKnown = true
+	globalComputerUse.turnVision = true
+	globalComputerUse.mu.Unlock()
+	t.Cleanup(func() {
+		globalComputerUse.mu.Lock()
+		globalComputerUse.turnVisionKnown = prevKnown
+		globalComputerUse.turnVision = prevTurn
+		globalComputerUse.mu.Unlock()
+	})
+	if !skydiveMessagesHaveImage(skydiveModelMessages("p", "look", onePixel, 1, 1)) {
+		t.Fatal("matching image was dropped")
+	}
+	if skydiveMessagesHaveImage(skydiveModelMessages("p", "look", onePixel, 32, 32)) {
+		t.Fatal("a different size was attached")
+	}
+	globalComputerUse.mu.Lock()
+	globalComputerUse.turnVision = false
+	globalComputerUse.mu.Unlock()
+	if skydiveMessagesHaveImage(skydiveModelMessages("p", "look", onePixel, 1, 1)) {
+		t.Fatal("text mode attached an image")
+	}
+}
+
+func skydiveMessagesHaveImage(messages []interface{}) bool {
+	raw, err := json.Marshal(messages)
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(raw), "image_url")
+}
+
+func TestSkydivePartialObserveDoesNotCount(t *testing.T) {
+	withSkydiveArmHooks(t)
+	prevTitle := computerUseForegroundTitleFn
+	computerUseForegroundTitleFn = func() string { return "Notepad" }
+	t.Cleanup(func() { computerUseForegroundTitleFn = prevTitle })
+	ok, reason := skydiveStagePartial("打开记事本", skydiveToolCall{Tool: "computer_click"})
+	if !ok {
+		t.Fatal(reason)
+	}
+	before := skydivePartialState.count
+	var window string
+	skydiveObserveForWake = func(w string) (string, string, int, int) {
+		window = w
+		return "seen", "", 0, 0
+	}
+	clicks := 0
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		clicks++
+		return "ran"
+	}
+	out := skydiveRunStaged(skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}})
+	if out != "ran" || clicks != 1 {
+		t.Fatalf("out=%q clicks=%d", out, clicks)
+	}
+	if window != "Notepad" {
+		t.Fatalf("window=%q", window)
+	}
+	if skydivePartialState.count != before {
+		t.Fatalf("observe changed the partial count %d -> %d", before, skydivePartialState.count)
+	}
+}
+
+func TestSkydivePartialTranscribeDoesNotQueue(t *testing.T) {
+	skydiveResetPartials()
+	if !skydivePartialBeginTranscribe() {
+		t.Fatal("first transcription was refused")
+	}
+	if skydivePartialBeginTranscribe() {
+		t.Fatal("a second transcription was queued")
+	}
+	skydivePartialEndTranscribe()
+	if !skydivePartialBeginTranscribe() {
+		t.Fatal("transcription stayed busy after it returned")
+	}
+	skydivePartialEndTranscribe()
+}
+
+func TestSkydiveInputDeniedStopsOnlySkydive(t *testing.T) {
+	withSkydiveArmHooks(t)
+	var toasts []string
+	app := &App{testEmit: func(name string, data ...interface{}) {
+		if name != "show-toast" || len(data) == 0 {
+			return
+		}
+		raw, ok := data[0].(map[string]interface{})
+		if !ok {
+			return
+		}
+		if msg, _ := raw["message"].(string); msg != "" {
+			toasts = append(toasts, msg)
+		}
+	}}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	sess := computeruse.NewSession(computeruse.DefaultConfig())
+	sess.NoteInputDenied()
+	putComputerUseSessionForTest(skydiveOwner, sess)
+	t.Cleanup(func() { resetComputerUseSessionForOwner(skydiveOwner) })
+	other := computeruse.NewSession(computeruse.DefaultConfig())
+	globalComputerUse.mu.Lock()
+	prev := globalComputerUse.session
+	globalComputerUse.session = other
+	globalComputerUse.mu.Unlock()
+	t.Cleanup(func() {
+		globalComputerUse.mu.Lock()
+		if globalComputerUse.session == other {
+			globalComputerUse.session = prev
+		}
+		globalComputerUse.mu.Unlock()
+	})
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	skydiveRunWake(app)
+	if skydiveArmed() {
+		t.Fatal("skydive stayed armed after input was denied")
+	}
+	if !sess.InputDenied() {
+		t.Fatal("the input latch was cleared")
+	}
+	if paused, stopped := sess.ControlState(); paused || stopped {
+		t.Fatal("stopping skydive paused or stopped the session")
+	}
+	if msg := skydiveGuardOtherOwner("computer_click"); msg != "" {
+		t.Fatal(msg)
+	}
+	globalComputerUse.mu.Lock()
+	got := globalComputerUse.session
+	globalComputerUse.mu.Unlock()
+	if got != other {
+		t.Fatal("another owner's session was replaced")
+	}
+	if len(toasts) == 0 || !strings.Contains(toasts[0], "拒绝了输入") {
+		t.Fatalf("toasts=%v", toasts)
+	}
+}
+
+func TestSkydiveStatusReportsActing(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	if err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	if app.SkydiveStatus()["phase"] != "on" {
+		t.Fatalf("status=%v", app.SkydiveStatus())
+	}
+	skydiveMarkActing()
+	if app.SkydiveStatus()["phase"] != "acting" {
+		t.Fatalf("status=%v", app.SkydiveStatus())
 	}
 }

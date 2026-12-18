@@ -1262,6 +1262,14 @@ func (cm *ConversationMemory) Save(userID string, entries []ConversationEntry) {
 			cm.persistSavedEntries(userID)
 			return
 		}
+		if cm.sqliteActive() {
+			if handled, err := cm.saveEntriesSQLiteUnloaded(userID, entries, nil, now); handled {
+				if err == nil {
+					return
+				}
+				log.Printf("[ConversationMemory] SQLite direct save failed user=%q err=%v; falling back to full load", userID, err)
+			}
+		}
 		if !cm.ensureSessionEntriesLoaded(userID) {
 			log.Printf("[ConversationMemory] Save skipped: transcript load failed user=%q", userID)
 			return
@@ -1322,12 +1330,25 @@ func (cm *ConversationMemory) UpdateEntries(userID string, update func(entries [
 	}
 	changed := false
 	cm.checkpointLockedMutation(func() {
-		next, did := update(cm.LoadActiveBranch(userID))
+		baseline := cm.LoadActiveBranch(userID)
+		// update may rewrite the slice it receives in place; keep the
+		// pre-update active branch as the direct-write diff baseline.
+		original := append([]ConversationEntry(nil), baseline...)
+		next, did := update(baseline)
 		if !did {
 			return
 		}
 		entries := deduplicateAdjacentAssistantEntriesForActiveBranch(next)
 		now := time.Now()
+		if cm.sqliteActive() {
+			if handled, err := cm.saveEntriesSQLiteUnloaded(userID, entries, original, now); handled {
+				if err == nil {
+					changed = true
+					return
+				}
+				log.Printf("[ConversationMemory] SQLite direct update failed user=%q err=%v; falling back to full load", userID, err)
+			}
+		}
 		if !cm.ensureSessionEntriesLoaded(userID) {
 			log.Printf("[ConversationMemory] UpdateEntries skipped: transcript load failed user=%q", userID)
 			return
@@ -1578,6 +1599,14 @@ func (cm *ConversationMemory) Append(userID string, entries ...ConversationEntry
 			return
 		}
 		now := time.Now()
+		if cm.sqliteActive() {
+			if handled, err := cm.appendSQLiteUnloaded(userID, entries, now); handled {
+				if err == nil {
+					return
+				}
+				log.Printf("[ConversationMemory] SQLite direct append failed user=%q err=%v; falling back to full load", userID, err)
+			}
+		}
 		if !cm.ensureSessionEntriesLoaded(userID) {
 			log.Printf("[ConversationMemory] Append skipped: transcript load failed user=%q", userID)
 			return
@@ -2186,6 +2215,11 @@ func (cm *ConversationMemory) persistInFlightCheckpointLocked(userID string, ent
 		return fmt.Errorf("%w: empty run ID", ErrInFlightCheckpointRunConflict)
 	}
 	entries = deduplicateAdjacentAssistantEntriesForActiveBranch(entries)
+	if cm.sqliteActive() {
+		if handled, err := cm.persistInFlightCheckpointSQLiteUnloaded(userID, entries, task, projectPath, runID, checkpoint); handled {
+			return err
+		}
+	}
 	if !cm.ensureSessionEntriesLoaded(userID) {
 		return fmt.Errorf("conversation memory: transcript load failed for %q", userID)
 	}
@@ -2521,6 +2555,11 @@ func (cm *ConversationMemory) SaveAndCompleteInFlightCheckpointForRun(userID, ru
 	cm.checkpointMu.Lock()
 	defer cm.checkpointMu.Unlock()
 
+	if cm.sqliteActive() {
+		if handled, err := cm.saveAndCompleteInFlightCheckpointSQLiteUnloaded(userID, runID, entries); handled {
+			return err
+		}
+	}
 	if !cm.ensureSessionEntriesLoaded(userID) {
 		return fmt.Errorf("conversation memory: transcript load failed for %q", userID)
 	}

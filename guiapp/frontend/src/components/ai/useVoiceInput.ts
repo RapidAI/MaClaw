@@ -30,6 +30,24 @@ import { EventsOn } from "../../../wailsjs/runtime";
 import { normalizeASRText, resolveNormalizedVoiceText, shouldDispatchASRText } from "./asrTextUtils";
 
 export type VoiceInputState = "idle" | "listening" | "transcribing";
+
+let voiceListeningFlag = false;
+
+/** True while this hook holds the microphone. Skydive refuses to arm then. */
+export function voiceInputIsListening(): boolean {
+    return voiceListeningFlag;
+}
+
+let skydiveHoldsMic = false;
+
+/** Skydive is the only getUserMedia caller while it is armed. */
+export function setSkydiveHoldsMicrophone(held: boolean) {
+    skydiveHoldsMic = held;
+}
+
+export function skydiveHoldsMicrophone(): boolean {
+    return skydiveHoldsMic;
+}
 export type VoiceInputSource = "hold" | "continuous";
 
 export interface VoiceInputOptions {
@@ -783,6 +801,12 @@ export function useVoiceInput(
     const [holdRecording, setHoldRecording] = useState(false);
     const stateRef = useRef(state);
     stateRef.current = state;
+    useEffect(() => {
+        voiceListeningFlag = state === "listening";
+        return () => {
+            if (state === "listening") voiceListeningFlag = false;
+        };
+    }, [state]);
 
     const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const setErrorAuto = useCallback((msg: string | null) => {
@@ -1429,6 +1453,10 @@ export function useVoiceInput(
 
     /** Open microphone and start continuous listening. */
     const startListening = useCallback(async () => {
+        if (skydiveHoldsMicrophone()) {
+            voiceDebug("skip start listening: skydive holds the microphone");
+            return;
+        }
         if (startingRef.current || activeRef.current) {
             voiceDebug("skip start listening: already starting or active", {
                 starting: startingRef.current,

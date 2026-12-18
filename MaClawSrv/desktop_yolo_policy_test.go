@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 )
 
 func TestDesktopScreenYOLOModeEnv(t *testing.T) {
@@ -62,6 +64,17 @@ func TestDecideDesktopYOLO(t *testing.T) {
 		if d.Run != c.run || !strings.HasPrefix(d.Reason, c.reasonPrefix) {
 			t.Errorf("%s: got %+v", c.name, d)
 		}
+	}
+}
+
+func TestHostVisionHintsDoNotReadXdotool(t *testing.T) {
+	host := desktopVisionHintsFrom(desktopEnsureVisionHints(context.Background(), agentruntime.Scope{}, ":gui"))
+	if host.Window != nil {
+		t.Fatal("host screenshot installed an xdotool window reader")
+	}
+	cloud := desktopVisionHintsFrom(desktopEnsureVisionHints(context.Background(), agentruntime.Scope{}, ":20"))
+	if cloud.Window == nil {
+		t.Fatal("cloud screenshot has no window reader")
 	}
 }
 

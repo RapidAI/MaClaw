@@ -355,6 +355,12 @@ export function ComputerUseE2ESmoke():Promise<Record<string, any>>;
 
 export function ComputerUsePause():Promise<void>;
 
+export function SkydiveArm(sessionKey: string, voiceListening: boolean): Promise<void>;
+
+export function SkydiveDisarm(): Promise<void>;
+
+export function SkydiveStatus(): Promise<Record<string, any>>;
+
 export function ComputerUseReset():Promise<void>;
 
 export function ComputerUseResume():Promise<void>;

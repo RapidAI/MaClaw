@@ -1413,11 +1413,7 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		if openErr != nil || listErr != nil {
 			return text, openErr
 		}
-		hint := openProgram
-		if i := strings.LastIndex(hint, "/"); i >= 0 {
-			hint = hint[i+1:]
-		}
-		if note := desktopRaiseNewWindow(ctx, scope, endpoint.Display, desktopWindowIDs(before), hint); note != "" {
+		if note := desktopRaiseNewWindow(ctx, scope, endpoint.Display, desktopWindowIDs(before), desktopProgramHint(openProgram)); note != "" {
 			text = strings.TrimSpace(text + "\n" + note)
 		}
 		return text, nil
@@ -1464,6 +1460,13 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 		}
 		if action == "app_list" {
 			defer beginDesktopActivity(scope.RunID, "正在查看")()
+			if desktopEndpointIsHostScreen(endpoint) {
+				out, listErr := computeruse.CtlOK(desktopCtlCall(ctx, scope, endpoint.Display, map[string]any{"op": desktop.CtlWindows}))
+				if listErr != nil {
+					return "", fmt.Errorf("desktop app_list: %w", listErr)
+				}
+				return desktopCtlResultText("window_list", out, desktop.Shot{}), nil
+			}
 			text, listErr := operateDesktopApp(ctx, scope, endpoint.Display, action, args, nil)
 			attached := ""
 			if binding.session != nil && binding.addr == endpoint.CDP && desktopSessionConnected(binding.session) {

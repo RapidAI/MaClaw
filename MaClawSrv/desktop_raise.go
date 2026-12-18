@@ -75,7 +75,30 @@ func desktopWindowIDs(windows []desktopWindowSeen) map[string]bool {
 
 func desktopIsBrowserClass(class string) bool {
 	c := strings.ToLower(class)
-	return strings.Contains(c, "chromium") || strings.Contains(c, "chrome")
+	return strings.Contains(c, "chromium") || strings.Contains(c, "chrome") || strings.Contains(c, "msedge") || strings.Contains(c, "firefox")
+}
+
+// desktopProgramHint is the program basename, without a path or .exe,
+// so notepad.exe and the class notepad.exe name the same program.
+func desktopProgramHint(program string) string {
+	hint := strings.TrimSpace(program)
+	if i := strings.LastIndexAny(hint, `/\`); i >= 0 {
+		hint = hint[i+1:]
+	}
+	hint = strings.ToLower(hint)
+	return strings.TrimSuffix(hint, ".exe")
+}
+
+func desktopHintIsBrowser(hint string) bool {
+	h := strings.ToLower(hint)
+	return strings.Contains(h, "chrom") || strings.Contains(h, "msedge") || strings.Contains(h, "firefox")
+}
+
+func desktopRaiseSkips(w desktopWindowSeen, before map[string]bool, hint string) bool {
+	if before[w.id] {
+		return true
+	}
+	return desktopIsBrowserClass(w.class) && !desktopHintIsBrowser(hint)
 }
 
 // desktopRaiseNewWindow waits for a window that was not in before and
@@ -84,18 +107,19 @@ func desktopIsBrowserClass(class string) bool {
 // window. The returned sentence is for the model; empty means nothing to say.
 func desktopRaiseNewWindow(ctx context.Context, scope agentruntime.Scope, display string, before map[string]bool, hint string) string {
 	hint = strings.ToLower(strings.TrimSpace(hint))
+	if strings.TrimSpace(display) == ":gui" {
+		if note, done := desktopRaiseHostWindow(ctx, scope, display, before, hint); done {
+			return note
+		}
+	}
 	deadline := time.Now().Add(desktopRaiseWait)
 	var last []desktopWindowSeen
 	for {
 		windows, err := desktopWindowsNow(ctx, scope, display)
 		if err == nil {
 			last = windows
-			for i := len(windows) - 1; i >= 0; i-- {
-				w := windows[i]
-				if before[w.id] || desktopIsBrowserClass(w.class) && !strings.Contains(hint, "chrom") {
-					continue
-				}
-				return desktopActivateWindow(ctx, scope, display, w)
+			if note, ok := desktopActivateFreshWindow(ctx, scope, display, windows, before, hint); ok {
+				return note
 			}
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
@@ -112,6 +136,62 @@ func desktopRaiseNewWindow(ctx context.Context, scope agentruntime.Scope, displa
 		}
 	}
 	return fmt.Sprintf("No new window appeared within %ds; if the program should show a window, check window_list and activate it so the person can see it.", int(desktopRaiseWait/time.Second))
+}
+
+// desktopRaiseHostWindow returns after one extra poll when the program
+// already has a window. A new window still wins. Cloud displays do not
+// use this shortcut.
+func desktopRaiseHostWindow(ctx context.Context, scope agentruntime.Scope, display string, before map[string]bool, hint string) (string, bool) {
+	windows, err := desktopWindowsNow(ctx, scope, display)
+	if err != nil {
+		return "", false
+	}
+	if note, ok := desktopActivateFreshWindow(ctx, scope, display, windows, before, hint); ok {
+		return note, true
+	}
+	if hint == "" || !desktopClassContainsHint(windows, hint) {
+		return "", false
+	}
+	timer := time.NewTimer(desktopRaisePoll)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return "", true
+	case <-timer.C:
+	}
+	if again, err := desktopWindowsNow(ctx, scope, display); err == nil {
+		windows = again
+	}
+	if note, ok := desktopActivateFreshWindow(ctx, scope, display, windows, before, hint); ok {
+		return note, true
+	}
+	for i := len(windows) - 1; i >= 0; i-- {
+		w := windows[i]
+		if strings.Contains(strings.ToLower(w.class), hint) {
+			return desktopActivateWindow(ctx, scope, display, w), true
+		}
+	}
+	return "", false
+}
+
+func desktopClassContainsHint(windows []desktopWindowSeen, hint string) bool {
+	for _, w := range windows {
+		if strings.Contains(strings.ToLower(w.class), hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func desktopActivateFreshWindow(ctx context.Context, scope agentruntime.Scope, display string, windows []desktopWindowSeen, before map[string]bool, hint string) (string, bool) {
+	for i := len(windows) - 1; i >= 0; i-- {
+		w := windows[i]
+		if desktopRaiseSkips(w, before, hint) {
+			continue
+		}
+		return desktopActivateWindow(ctx, scope, display, w), true
+	}
+	return "", false
 }
 
 func desktopActivateWindow(ctx context.Context, scope agentruntime.Scope, display string, w desktopWindowSeen) string {

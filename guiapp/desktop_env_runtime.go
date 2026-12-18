@@ -102,11 +102,11 @@ func (s *desktopEnvService) disable(ctx context.Context) error {
 	s.mu.Lock()
 	devs := s.deviceListLocked()
 	holds := s.lock.ReleaseAll()
+	clearHostMbotOccupants(holds)
 	if s.sessions != nil {
 		s.sessions.clear()
 	}
 	s.mu.Unlock()
-	_ = holds
 	for _, dev := range devs {
 		s.mu.Lock()
 		link := dev.link
@@ -825,11 +825,9 @@ func (s *desktopEnvService) handleApp(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
-	if err := applyDesktopInput(s.input, in.Args); err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	writeDesktopJSON(w, map[string]string{"output": "ok"})
+	// Host steps arrive as computer_step. This route used to turn an
+	// xdotool mousemove line into a click on this machine.
+	http.Error(w, "this computer does not run xdotool argv", http.StatusConflict)
 }
 
 // desktopEnvStartProgram starts one program by name. The name and args
@@ -1412,6 +1410,7 @@ func (s *desktopEnvService) releaseDevice(dev *desktopEnvDevice) []desktopenv.Ho
 	holds := s.lock.ReleaseWhere(func(user string) bool {
 		return (user == iosSimSessionUser) == sim
 	})
+	clearHostMbotOccupants(holds)
 	if !sim {
 		for _, hold := range holds {
 			s.forgetSessionIfFree(hold)
@@ -1438,10 +1437,23 @@ func (s *desktopEnvService) releaseAll() []desktopenv.Hold {
 		return nil
 	}
 	holds := s.lock.ReleaseAll()
+	clearHostMbotOccupants(holds)
 	if s.sessions != nil {
 		s.sessions.clear()
 	}
 	return holds
+}
+
+// clearHostMbotOccupants drops screen occupants whose seats were just
+// released. A leftover mbot: marker makes the next grant give the seat
+// back immediately.
+func clearHostMbotOccupants(holds []desktopenv.Hold) {
+	for _, hold := range holds {
+		if hold.User == iosSimSessionUser {
+			continue
+		}
+		desktopScreenInputGate.clearMbot(hold.BotID)
+	}
 }
 
 func (s *desktopEnvService) heldBotIDs() []string {
@@ -1523,9 +1535,6 @@ func applyDesktopInputUnlocked(input guiautomation.InputSimulator, args []string
 	case "scroll":
 		return input.Scroll(atoiArg(args, 1), atoiArg(args, 2), 0, atoiArg(args, 3))
 	default:
-		if len(args) >= 4 && args[0] == "mousemove" {
-			return input.Click(atoiArg(args, 2), atoiArg(args, 3))
-		}
 		return fmt.Errorf("unsupported input %q", args[0])
 	}
 }

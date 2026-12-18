@@ -47,7 +47,11 @@ type skydiveRuntime struct {
 	mu         sync.Mutex
 	armed      bool
 	sessionKey string
+	utterance  string
+	app        *App
 	cancel     context.CancelFunc
+	frames     []skydiveFrame
+	lastAction string
 }
 
 var skydiveRT skydiveRuntime
@@ -151,6 +155,7 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	skydiveRT.armed = true
 	skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
+	skydiveRT.app = a
 	skydiveRT.cancel = cancel
 	go skydiveLoop(ctx)
 	return nil
@@ -173,6 +178,9 @@ func (a *App) SkydiveStatus() map[string]any {
 	phase := "off"
 	if skydiveRT.armed {
 		phase = "on"
+		if skydiveActingNow() {
+			phase = "acting"
+		}
 	}
 	return map[string]any{
 		"armed":       skydiveRT.armed,
@@ -186,6 +194,7 @@ func skydiveDisarmFromControl() {
 	skydiveRT.armed = false
 	cancel := skydiveRT.cancel
 	skydiveRT.cancel = nil
+	skydiveRT.frames = nil
 	skydiveRT.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -205,7 +214,45 @@ func skydiveForgetSessionIfClean() {
 }
 
 func skydiveLoop(ctx context.Context) {
-	<-ctx.Done()
+	tick := skydiveDiffTick
+	if tick <= 0 {
+		tick = 120 * time.Millisecond
+	}
+	ticker := time.NewTicker(tick)
+	defer ticker.Stop()
+	var prev []byte
+	lastWake := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if !skydiveArmed() {
+				return
+			}
+			if skydiveForeignLease() {
+				skydiveDisarmFromControl()
+				return
+			}
+			if skydiveYieldToAcceptance() {
+				continue
+			}
+			frame, err := skydiveReadForeground()
+			if err != nil || len(frame.pixels) == 0 {
+				continue
+			}
+			skydiveRememberFrame(frame)
+			if skydiveDiffWakes(prev, frame.pixels, now.Sub(lastWake), skydiveActingNow()) {
+				lastWake = now
+				if skydiveOnDiffWake != nil {
+					skydiveOnDiffWake()
+				} else {
+					skydiveRunWake(skydiveCurrentApp())
+				}
+			}
+			prev = append(prev[:0], frame.pixels...)
+		}
+	}
 }
 
 // skydiveBeginWake marks the screen as a chat computer-use turn before the

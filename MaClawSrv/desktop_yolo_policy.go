@@ -103,6 +103,11 @@ func desktopEnsureVisionHints(ctx context.Context, scope agentruntime.Scope, dis
 	if h.Window != nil {
 		return ctx
 	}
+	// The host screen has no xdotool. Installing a reader here would POST
+	// getactivewindow to /v1/desktops/app on every screenshot.
+	if strings.TrimSpace(display) == ":gui" {
+		return ctx
+	}
 	h.Window = func() (string, string, bool) {
 		run := func(argv ...string) (string, error) {
 			if desktopRemoteApp != nil {

@@ -390,7 +390,7 @@ func (h *IMMessageHandler) recoverOriginalTaskRequest(userID string) string {
 	if got := firstSubstantiveTaskRequest(h.memory.LoadActiveBranch(userID)); got != "" {
 		return got
 	}
-	return firstSubstantiveTaskRequest(h.memory.LoadAll(userID))
+	return firstSubstantiveTaskRequest(h.memory.LoadEntriesByRole(userID, "user"))
 }
 
 func firstSubstantiveTaskRequest(entries []agent.ConversationEntry) string {
