@@ -345,12 +345,12 @@ func (h *IMMessageHandler) bindPendingUserReplyAnswer(msg IMUserMessage, trimmed
 	// any pending reply state to avoid blocking on LLM classification (which uses
 	// background scheduler priority and can be paused indefinitely after 503 errors).
 	if isInternalCommand(trimmed) {
-		if _, hadPending := h.takePendingUserReply(msg.UserID); hadPending {
+		if _, hadPending := h.takePendingUserReplyForAnswer(msg.UserID, *entries); hadPending {
 			log.Printf("[PendingUserReply] discarded by internal command for user=%s cmd_len=%d", msg.UserID, len(trimmed))
 		}
 		return "", false
 	}
-	raw, ok := h.takePendingUserReply(msg.UserID)
+	raw, ok := h.takePendingUserReplyForAnswer(msg.UserID, *entries)
 	if !ok {
 		return "", false
 	}
@@ -534,6 +534,43 @@ func (h *IMMessageHandler) takePendingAskUserForAnswer(userID string, entries []
 	return nil, false
 }
 
+// takePendingUserReplyForAnswer removes the waiting prose question stored under
+// any slash/drive spelling of this desktop session. A candidate bound to the
+// current history wins; without one the first stored candidate is returned so
+// the caller drops it as stale the same way an exact-key read did.
+func (h *IMMessageHandler) takePendingUserReplyForAnswer(userID string, entries []agent.ConversationEntry) (any, bool) {
+	if h == nil {
+		return nil, false
+	}
+	if store := h.ensurePendingReplyStore(); store != nil {
+		h.syncPendingReplyStore(store)
+	}
+	ids := goalBarCandidateIDs(userID)
+	if len(ids) == 0 {
+		if id := strings.TrimSpace(userID); id != "" {
+			ids = []string{id}
+		}
+	}
+	for _, id := range ids {
+		raw, ok := h.pendingUserReply.Load(id)
+		if !ok {
+			continue
+		}
+		if _, fresh := pendingUserReplyForCurrentHistory(raw, entries); !fresh {
+			continue
+		}
+		if taken, ok := h.takePendingUserReply(id); ok {
+			return taken, true
+		}
+	}
+	for _, id := range ids {
+		if taken, ok := h.takePendingUserReply(id); ok {
+			return taken, true
+		}
+	}
+	return nil, false
+}
+
 // pendingAskOptionAnswer maps a reply that selects a numbered option back to
 // the label the card printed. "1" and "1. 确认" are the first shown choice.
 // The index is the channel's action list, not the raw stored options: a
@@ -598,9 +635,11 @@ func (h *IMMessageHandler) discardStoppedRunQuestion(userID string) bool {
 		discarded = true
 		log.Printf("[AskUser] discarded pending question after stopped run user=%s", id)
 	}
-	if _, had := h.takePendingUserReply(userID); had {
-		discarded = true
-		log.Printf("[PendingUserReply] discarded pending question after stopped run user=%s", userID)
+	for _, id := range ids {
+		if _, had := h.takePendingUserReply(id); had {
+			discarded = true
+			log.Printf("[PendingUserReply] discarded pending question after stopped run user=%s", id)
+		}
 	}
 	return discarded
 }

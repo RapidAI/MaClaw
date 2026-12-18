@@ -267,3 +267,57 @@ func TestPendingReplyStoreMigratesLegacyJSONOnce(t *testing.T) {
 		t.Fatal("legacy JSON resurrected a consumed pending ask")
 	}
 }
+
+func TestBindPendingUserReplyAnswerAcrossTwinSpellings(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	defer memory.Stop()
+	h := &IMMessageHandler{memory: memory}
+	h.pendingReplyAnswerClassifier = func(question, answer string) (bool, error) { return true, nil }
+	asked := `desktop-user:C:/work/bird2`
+	stored := `desktop-user:C:\work\bird2`
+	entries := []agent.ConversationEntry{
+		{Role: "user", Content: "build a deck"},
+		{Role: "assistant", Content: "which model?"},
+	}
+	h.pendingUserReply.Store(stored, &pendingUserReplyState{
+		Question:  "which model?",
+		History:   entries,
+		Timestamp: time.Now(),
+	})
+
+	var slot *agent.UnfinishedTaskSlot
+	context, ok := h.bindPendingUserReplyAnswer(IMUserMessage{UserID: asked}, "use qwen", &entries, &slot)
+	if !ok || !strings.Contains(context, "which model?") {
+		t.Fatalf("twin-spelling answer context = %q ok=%v", context, ok)
+	}
+	if _, still := h.pendingUserReply.Load(stored); still {
+		t.Fatal("consumed twin-spelling prose question must be removed")
+	}
+}
+
+func TestStoppedRunDiscardsTwinSpellingPendingUserReply(t *testing.T) {
+	memory := agent.NewConversationMemory()
+	defer memory.Stop()
+	h := &IMMessageHandler{memory: memory}
+	asked := `desktop-user:C:/work/bird2`
+	stored := `desktop-user:C:\work\bird2`
+	entries := []agent.ConversationEntry{
+		{Role: "user", Content: "build a deck"},
+		{Role: "assistant", Content: "which model?"},
+	}
+	h.pendingUserReply.Store(stored, &pendingUserReplyState{
+		Question:  "which model?",
+		History:   entries,
+		Timestamp: time.Now(),
+	})
+	h.markTaskCancelledByUser(asked)
+
+	var slot *agent.UnfinishedTaskSlot
+	context, ok := h.bindPendingUserReplyAnswer(IMUserMessage{UserID: asked}, "use qwen", &entries, &slot)
+	if ok || context != "" {
+		t.Fatalf("stopped run must discard the waiting reply, got context=%q ok=%v", context, ok)
+	}
+	if _, still := h.pendingUserReply.Load(stored); still {
+		t.Fatal("stopped run left the twin-spelling pending reply behind")
+	}
+}
