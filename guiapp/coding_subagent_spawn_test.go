@@ -1027,3 +1027,19 @@ func TestRemoteBugInvestigationRootWaitsForReadOnlyChild(t *testing.T) {
 		t.Fatalf("remote review edit: %q", edit)
 	}
 }
+
+func TestNestedCodingExtendIterationBudgetContinuesWithoutWaveBound(t *testing.T) {
+	mk := func(ext int) *codingSubAgentCallbacks {
+		return &codingSubAgentCallbacks{
+			subagent:            &CodingSubAgent{nestDepth: 1, role: codingRoleExplorer},
+			iterationExtensions: ext,
+		}
+	}
+	wave := codingSpawnRoleMaxIterations(codingRoleExplorer)
+	if got := mk(0).ExtendIterationBudget(64, 3); got != wave {
+		t.Fatalf("first nested wave = %d, want %d", got, wave)
+	}
+	if got := mk(codingSubAgentPerTaskMaxIterations).ExtendIterationBudget(64, 3); got != wave {
+		t.Fatalf("nested continuation must not be wave-bounded, got %d", got)
+	}
+}

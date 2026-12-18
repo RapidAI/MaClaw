@@ -2494,7 +2494,12 @@ func (h *IMMessageHandler) semanticCallSurfaceForSharedTurnWithContextAndAttachm
 		log.Printf("[semantic-routing] session round keeps the current tool surface user=%q channel=%q platform=%q", userID, channel, loopPlatform)
 		return nil, nil, false, nil
 	}
-	if ctx != nil && executionKeepsParentToolSurface(ctx.Runtime.Execution) {
+	// A lookup continuation (short search/page fetch inside an open task)
+	// is a new question the semantic surface must answer: it publishes
+	// web_fetch and carries the parent bash without adopting the full
+	// coding prompt. Only the other keeps-parent reasons stay legacy.
+	if ctx != nil && executionKeepsParentToolSurface(ctx.Runtime.Execution) &&
+		!lookupContinuationProfile(ctx.Runtime.Execution) {
 		log.Printf("[semantic-routing] parent continuation keeps the current tool surface user=%q", userID)
 		return nil, nil, false, nil
 	}

@@ -3909,6 +3909,16 @@ func (a *App) emitAIAssistantStreamEvent(name string, event AIAssistantStreamEve
 	// not be gated on the local ctx — a watched turn relays even when the
 	// panel surface is not up yet.
 	a.relayRemoteStreamEvent(name, event)
+	// A backend-initiated round (startup auto-continuation) can announce its
+	// round before main.tsx subscribes; without a replay the panel never opens
+	// the round and drops every later stream event as unmatched.
+	if name == "ai-assistant-foreground-round-started" {
+		if a.frontendReactReady.Load() {
+			a.forgetPendingForegroundRound(event.RequestID)
+		} else {
+			a.rememberPendingForegroundRound(event)
+		}
+	}
 	if a.ctx == nil {
 		return
 	}
@@ -3925,6 +3935,42 @@ func (a *App) emitAIAssistantStreamEvent(name string, event AIAssistantStreamEve
 // tokens/progress arrive. Without it the frontend drops every stream event
 // whose request_id matches no round. Same event the session-round, goal, and
 // horizon continuations emit; ACP Mode B does this in mirrorACPToGUI.
+func (a *App) rememberPendingForegroundRound(event AIAssistantStreamEvent) {
+	if a == nil || strings.TrimSpace(event.RequestID) == "" {
+		return
+	}
+	a.pendingForegroundRoundsMu.Lock()
+	defer a.pendingForegroundRoundsMu.Unlock()
+	if a.pendingForegroundRounds == nil {
+		a.pendingForegroundRounds = map[string]AIAssistantStreamEvent{}
+	}
+	a.pendingForegroundRounds[event.RequestID] = event
+}
+
+func (a *App) forgetPendingForegroundRound(requestID string) {
+	if a == nil || strings.TrimSpace(requestID) == "" {
+		return
+	}
+	a.pendingForegroundRoundsMu.Lock()
+	defer a.pendingForegroundRoundsMu.Unlock()
+	delete(a.pendingForegroundRounds, requestID)
+}
+
+// replayPendingForegroundRounds re-announces rounds that started before the
+// frontend subscribed. One-shot via markFrontendReactReady's CompareAndSwap.
+func (a *App) replayPendingForegroundRounds() {
+	if a == nil {
+		return
+	}
+	a.pendingForegroundRoundsMu.Lock()
+	pending := a.pendingForegroundRounds
+	a.pendingForegroundRounds = nil
+	a.pendingForegroundRoundsMu.Unlock()
+	for _, ev := range pending {
+		a.emitAIAssistantStreamEvent("ai-assistant-foreground-round-started", ev)
+	}
+}
+
 func (a *App) emitAIAssistantForegroundRoundStarted(requestID, sessionKey, prompt, displayText string) {
 	if requestID == "" {
 		return
@@ -3951,6 +3997,9 @@ func (a *App) emitAIAssistantResponse(requestID string, resp *IMAgentResponse) (
 	if resp == nil {
 		resp = &IMAgentResponse{}
 	}
+	// The round reached its terminal response; a pending replay of its
+	// round-started event would open a round that never ends.
+	a.forgetPendingForegroundRound(requestID)
 	resp.RequestID = requestID
 	normalizeArtifactResponseSource(resp)
 	if canonicalIMResponseSourceKind(resp.ResponseSource).IsArtifactDelivery() || strings.TrimSpace(resp.LocalFilePath) != "" || hasNonEmptyString(resp.LocalFilePaths) {
