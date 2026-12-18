@@ -596,8 +596,10 @@ func (h *IMMessageHandler) goalClearForUser(userID string) string {
 	userID = h.resolveGoalUserID(userID)
 	addr := h.goalAddressFor(userID)
 	// The bar drops every slash spelling. Clearing only the chat id leaves
-	// the live row and its timer, and the next fire starts the goal again.
-	if h.app != nil {
+	// the live row and its timer, and the next fire starts the goal again. With
+	// no goal there is nothing to stop: CancelSessionGoal would also retire the
+	// session's pending question, injection, and steer for no reason.
+	if h.app != nil && addr.goal != nil {
 		h.app.CancelSessionGoal(userID)
 	}
 	if addr.store != nil && addr.store.Get(addr.id) != nil {

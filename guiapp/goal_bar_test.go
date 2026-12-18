@@ -523,6 +523,35 @@ func TestUpdateSessionGoalReleasesWaitingQuestionOnDeadRemote(t *testing.T) {
 	}
 }
 
+func TestGoalSlashCancelWithoutGoalKeepsWaitingQuestion(t *testing.T) {
+	app, _, engine := newGoalBarApp(t)
+	const userID = "desktop-user"
+	h := app.imHandler
+	t.Cleanup(func() { engine.CancelPending(userID) })
+	h.memory = agent.NewConversationMemory()
+	h.memory.Save(userID, []agent.ConversationEntry{{Role: "assistant", Content: "which file?"}})
+	h.pendingAskUser.Store(userID, &pendingAskUserState{Question: "which file?", Timestamp: time.Now()})
+	h.pendingInjection.Store(userID, "injection stays")
+	h.goalBarSteer.Store(userID, "steer stays")
+	if !h.freshPendingAskUser(userID) {
+		t.Fatal("test fixture should be a fresh pending question")
+	}
+
+	resp := h.handleGoalCommand(IMUserMessage{UserID: userID, Platform: "desktop", Text: "/goal cancel"}, "/goal cancel")
+	if resp == nil || resp.Error != "" {
+		t.Fatalf("cancel without a goal = %+v", resp)
+	}
+	if _, ok := h.pendingAskUser.Load(userID); !ok {
+		t.Fatal("/goal cancel without a goal dropped the waiting question")
+	}
+	if raw, _ := h.pendingInjection.Load(userID); raw != "injection stays" {
+		t.Fatalf("/goal cancel without a goal dropped the injection: %v", raw)
+	}
+	if raw, _ := h.goalBarSteer.Load(userID); raw != "steer stays" {
+		t.Fatalf("/goal cancel without a goal dropped the steer: %v", raw)
+	}
+}
+
 func TestUpdateSessionGoalActiveOnDeadRemotePausesBeforeArming(t *testing.T) {
 	app, store, engine := newGoalBarApp(t)
 	userID := stickyTestUserID(t)
