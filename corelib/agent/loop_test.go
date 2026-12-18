@@ -9198,6 +9198,17 @@ func (m *grantBudgetCallbacks) ExtendIterationBudget(usedIterations, toolCalls i
 	return grant
 }
 
+// stopOnGrantCallbacks marks the turn stopped at the moment the budget is
+// spent. ShouldStop is still false when the loop asks for the grant.
+type stopOnGrantCallbacks struct {
+	grantBudgetCallbacks
+}
+
+func (m *stopOnGrantCallbacks) ExtendIterationBudget(int, int) int {
+	m.stopped = true
+	return 0
+}
+
 func TestRunLoop_ExtendsTheSameConversationWhenTheBudgetRunsOut(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		resp := map[string]interface{}{
@@ -9294,6 +9305,53 @@ func TestApplyTurnIterationCeilingZeroMeansDoNotStart(t *testing.T) {
 	}
 	if got, stop := applyTurnIterationCeiling(&ceilingStub{}, 0, 300); stop || got != 300 {
 		t.Fatalf("unset ceiling = %d stop=%v", got, stop)
+	}
+}
+
+func TestRunLoop_StopAtTheBudgetBoundaryStaysACancel(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resp := map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{
+					"message": map[string]interface{}{
+						"role":    "assistant",
+						"content": "",
+						"tool_calls": []map[string]interface{}{
+							{
+								"id":   fmt.Sprintf("call_%d", callCounter.Add(1)),
+								"type": "function",
+								"function": map[string]interface{}{
+									"name":      "bash",
+									"arguments": `{"command":"echo loop"}`,
+								},
+							},
+						},
+					},
+					"finish_reason": "tool_calls",
+				},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+
+	cb := &stopOnGrantCallbacks{grantBudgetCallbacks: grantBudgetCallbacks{
+		mockCallbacks: mockCallbacks{
+			config: corelib.MaclawLLMConfig{
+				URL:   server.URL,
+				Model: "test",
+				Key:   "test-key",
+			},
+			maxIter:    1,
+			sysPrompt:  "test",
+			toolResult: "ok",
+		},
+	}}
+
+	result := RunLoop(cb, "keep going", nil, nil)
+	if result.Error != "cancelled" {
+		t.Fatalf("error = %q, want a cancel rather than a spent budget", result.Error)
 	}
 }
 

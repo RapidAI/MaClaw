@@ -2778,8 +2778,10 @@ func (c *remoteCodingCallbacks) GetMaxIterations() int {
 }
 
 // ExtendIterationBudget keeps the remote coding conversation and adds another
-// iteration wave until that task finishes. A nested worker keeps its own
-// smaller budget.
+// iteration wave in this same loop. Only the round count grows. A nested
+// worker keeps its own smaller budget. A cancelled child, a cancelled parent
+// loop, and a turn that never called a tool stop. The child context is
+// checked first: a live parent loop must not hide a cancelled child.
 func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 	if c == nil || c.agent == nil || toolCalls <= 0 {
 		return 0
@@ -2787,11 +2789,10 @@ func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 	if c.agent.nestDepth > 0 {
 		return 0
 	}
-	if c.agent.loopCtx != nil && c.agent.loopCtx.IsCancelled() {
+	if c.agent.executionCtx != nil && c.agent.executionCtx.Err() != nil {
 		return 0
 	}
-	if c.iterationExtensions >= codingMaxIterationWaves {
-		log.Printf("[remote-coding] iteration wave cap reached (%d); pausing task after %d iterations", codingMaxIterationWaves, used)
+	if c.agent.loopCtx != nil && c.agent.loopCtx.IsCancelled() {
 		return 0
 	}
 	extra := c.GetMaxIterations()

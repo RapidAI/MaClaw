@@ -596,8 +596,8 @@ func (c *LoopContext) codingSessionOpen() bool {
 
 // claimIterationExtension allows one more wave of iterations in this loop.
 // A turn that never called a tool, a light lookup, and a cancelled turn stop.
-// An ordinary chat stops after the session wave cap; an unfinished coding
-// task is capped at codingMaxIterationWaves (2) extra waves (doc §14.7).
+// An ordinary chat stops after the session wave cap. An unfinished coding
+// task stays in this loop and only grows its round count.
 func (c *LoopContext) claimIterationExtension(toolCalls int) bool {
 	return c.claimIterationExtensionForOpenTask(toolCalls, false)
 }
@@ -670,18 +670,13 @@ func (c *LoopContext) claimIterationExtensionForOpenTask(toolCalls int, codingSt
 	if !codingStillOpen && strings.TrimSpace(c.codeSessionID) != "" {
 		codingStillOpen = true
 	}
-	// An unfinished coding task used to bypass the wave cap so a long job could
-	// keep refilling forever (~300 iterations per wave). Doc §14.7 caps
-	// iteration waves at 2; reaching that pauses the task instead of silently
-	// extending the same loop again.
-	limit := sessionRoundContinuationMaxWaves
-	if codingStillOpen && codingMaxIterationWaves < limit {
-		limit = codingMaxIterationWaves
-	}
-	if c.iterationExtensions >= limit {
-		if codingStillOpen {
-			log.Printf("[agent-loop] coding iteration wave cap reached (%d); pausing task after extension %d", codingMaxIterationWaves, c.iterationExtensions)
-		}
+	// An open coding task keeps this conversation. Stopping here used to end
+	// the agent and wait for another user message, which starts a new agent
+	// and redoes finished steps. The round count is the only thing that
+	// grows. Chat still stops at the session wave cap. Cancel, an explicit
+	// stop, and a compaction that can no longer shrink the prompt end the
+	// turn. A run of unique tool arguments does not.
+	if !codingStillOpen && c.iterationExtensions >= sessionRoundContinuationMaxWaves {
 		return false
 	}
 	c.iterationExtensions++

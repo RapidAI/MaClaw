@@ -1971,26 +1971,19 @@ func (c *codingSubAgentCallbacks) GetMaxIterations() int {
 		}
 		return n
 	}
-	// Per-task hard cap: SubAgent executes a single focused task, not an
-	// open-ended conversation. 80 iterations is generous for any single task
-	// (typical tasks complete in 10-30 iterations). Without this cap the
-	// fallback is MaxAgentIterationsCap=300, which allows the SubAgent to
-	// run for 20+ minutes if it gets stuck in a non-repeating failure loop
-	// (e.g. repeatedly editing a script with different content then running
-	// it — each iteration has unique args so drift detection won't trigger).
+	// No loop budget: one wave is the per-task size. ExtendIterationBudget
+	// adds the same wave again in this loop. 80 is not a hard stop.
 	return codingSubAgentPerTaskMaxIterations
 }
 
-// codingMaxIterationWaves bounds how many extra iteration waves one coding
-// task may claim (doc §14.7: iteration waves are capped at 2). Reaching the
-// cap pauses the task instead of refilling it forever; the caller's normal
-// handoff/continuation path reports the pause to the user.
-const codingMaxIterationWaves = 2
-
 // ExtendIterationBudget gives this same coding conversation another wave of
-// iterations. The task stays in this loop until it finishes. Nested workers
-// keep their small budget. A cancelled turn and a turn that never called a
-// tool stop. After codingMaxIterationWaves refills the task pauses.
+// iterations. The task stays in this loop: only the round count grows.
+// Ending the agent and starting another one would drop the tool transcript
+// and redo finished steps. Nested workers keep their small budget. A
+// cancelled turn, a turn that never called a tool, and a repo-maintenance
+// job that already spent its own cap stop. Repeated unique commands do not
+// by themselves end the turn; cancel, an explicit stop, and a compaction
+// that can no longer shrink the prompt do.
 func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 	if c == nil || c.subagent == nil || toolCalls <= 0 {
 		return 0
@@ -1998,14 +1991,13 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 	if c.subagent.horizonPosture || c.subagent.nestDepth > 0 {
 		return 0
 	}
+	if c.subagent.executionCtx != nil && c.subagent.executionCtx.Err() != nil {
+		return 0
+	}
 	if c.subagent.loopCtx != nil && c.subagent.loopCtx.IsCancelled() {
 		return 0
 	}
 	if c.repoMaintIterationCapped() {
-		return 0
-	}
-	if c.iterationExtensions >= codingMaxIterationWaves {
-		log.Printf("[coding-subagent] iteration wave cap reached (%d); pausing task after %d iterations", codingMaxIterationWaves, used)
 		return 0
 	}
 	extra := c.GetMaxIterations()
@@ -20446,20 +20438,19 @@ const (
 	codingSubAgentDynamicSelectionContextMaxRunes     = 240
 	codingSubAgentPromptBulletMaxRunes                = 160
 
-	// codingSubAgentPerTaskMaxIterations is the hard iteration cap for a
-	// single SubAgent task. This prevents the SubAgent from blocking the
-	// main UI thread indefinitely when it gets stuck in a non-repeating
-	// failure loop (e.g. repeatedly trying different workarounds for a
-	// platform-specific issue where each attempt has unique args/results,
-	// so the built-in drift detector in RunLoop never triggers).
-	//
-	// 80 iterations is generous for focused single-task execution (typical
-	// tasks complete in 10-30 iterations). Beyond 80, the task is almost
-	// certainly stuck and should be reported as failed.
+	// codingSubAgentPerTaskMaxIterations is one wave when this callback has
+	// no loop budget (tests, and a subagent built without a LoopContext).
+	// A workbench turn uses the loop budget instead, clamped to
+	// MaxAgentIterationsCap. ExtendIterationBudget keeps adding that same
+	// wave in place. Do not treat 80 as a failure: unique tool arguments
+	// do not trip the drift detector, and stopping here ends the agent.
+	// Nested workers and horizon posture do not use this wave; they return
+	// no extra iterations. RunTaskWithSubAgent runs on the agent loop, not
+	// the UI thread.
 	codingSubAgentPerTaskMaxIterations = 80
 
-	// Full coding workbench (create-task pure coding) allows longer multi-step
-	// exploration + implement + verify cycles, closer to Claude Code sessions.
+	// Full coding workbench with no loop budget uses a longer wave for
+	// explore + implement + verify. A published loop budget replaces it.
 	codingSubAgentFullEnvMaxIterations = 120
 )
 

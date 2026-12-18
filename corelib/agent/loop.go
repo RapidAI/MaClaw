@@ -2215,6 +2215,12 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		if iteration >= maxIter {
 			extra := extendSameConversationBudget(cb, iteration, totalToolCalls)
 			if extra <= 0 {
+				// A stop that lands on this boundary is a cancel. Falling
+				// through reports "max iterations reached" and asks for a
+				// new message, which starts another agent.
+				if cb.ShouldStop() {
+					return finish(LoopResult{Error: "cancelled", Iterations: iteration, ToolCalls: totalToolCalls})
+				}
 				break
 			}
 			maxIter += extra

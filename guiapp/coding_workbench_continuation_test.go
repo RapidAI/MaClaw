@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -230,13 +231,40 @@ func TestCodingLoopRefillsIterationsInTheSameConversation(t *testing.T) {
 	if got := root.ExtendIterationBudget(80, 12); got != codingSubAgentPerTaskMaxIterations {
 		t.Fatalf("refill = %d, want another %d iterations of the same task", got, codingSubAgentPerTaskMaxIterations)
 	}
-	root.iterationExtensions = codingMaxIterationWaves - 1
-	if got := root.ExtendIterationBudget(80, 12); got != codingSubAgentPerTaskMaxIterations {
-		t.Fatalf("last allowed coding wave was refused: refill = %d", got)
+	// Past the old two-wave pause the same agent still only grows its round
+	// count. Stopping here would end the agent and wait for another message.
+	root.iterationExtensions = 40
+	if got := root.ExtendIterationBudget(900, 12); got != codingSubAgentPerTaskMaxIterations {
+		t.Fatalf("coding refill paused the same agent: refill = %d", got)
 	}
-	root.iterationExtensions = codingMaxIterationWaves
-	if got := root.ExtendIterationBudget(80, 12); got != 0 {
-		t.Fatalf("coding wave cap did not pause the task: refill = %d", got)
+	if root.iterationExtensions != 41 {
+		t.Fatalf("iterationExtensions = %d, want 41", root.iterationExtensions)
+	}
+	cancelled := NewLoopContext("coding-cancel", 80, nil)
+	cancelled.Cancel()
+	stopped := &codingSubAgentCallbacks{subagent: &CodingSubAgent{loopCtx: cancelled}}
+	if got := stopped.ExtendIterationBudget(80, 12); got != 0 {
+		t.Fatalf("cancelled coding turn was refilled by %d", got)
+	}
+	childCtx, childCancel := context.WithCancel(context.Background())
+	childCancel()
+	childStopped := &codingSubAgentCallbacks{subagent: &CodingSubAgent{executionCtx: childCtx, loopCtx: NewLoopContext("coding-child-live", 80, nil)}}
+	if got := childStopped.ExtendIterationBudget(80, 12); got != 0 {
+		t.Fatalf("cancelled coding child was refilled by %d", got)
+	}
+	owner := "desktop-user:repo-maint-wave"
+	repoMaintActiveUsers.Store(owner, t.TempDir())
+	t.Cleanup(func() { repoMaintActiveUsers.Delete(owner) })
+	maint := &codingSubAgentCallbacks{subagent: &CodingSubAgent{
+		handler:           &IMMessageHandler{app: &App{}},
+		permissionOwnerID: owner,
+	}}
+	maint.iterationExtensions = githubRepoMaintMaxIterationExtensions - 1
+	if got := maint.ExtendIterationBudget(80, 4); got != codingSubAgentPerTaskMaxIterations {
+		t.Fatalf("repo maint wave under its cap = %d", got)
+	}
+	if got := maint.ExtendIterationBudget(80, 4); got != 0 || maint.iterationExtensions != githubRepoMaintMaxIterationExtensions {
+		t.Fatalf("repo maint past its cap refill=%d extensions=%d", got, maint.iterationExtensions)
 	}
 
 	parent := NewLoopContext("coding-parent", 80, nil)
@@ -266,13 +294,24 @@ func TestCodingLoopRefillsIterationsInTheSameConversation(t *testing.T) {
 	if got := remote.ExtendIterationBudget(300, 20); got != config.MaxAgentIterationsCap {
 		t.Fatalf("remote refill = %d, want the root budget", got)
 	}
-	remote.iterationExtensions = codingMaxIterationWaves - 1
-	if got := remote.ExtendIterationBudget(300, 20); got != config.MaxAgentIterationsCap {
-		t.Fatalf("last allowed remote coding wave was refused: refill = %d", got)
+	remote.iterationExtensions = 40
+	if got := remote.ExtendIterationBudget(900, 20); got != config.MaxAgentIterationsCap {
+		t.Fatalf("remote coding refill paused the same agent: refill = %d", got)
 	}
-	remote.iterationExtensions = codingMaxIterationWaves
-	if got := remote.ExtendIterationBudget(300, 20); got != 0 {
-		t.Fatalf("remote coding wave cap did not pause the task: refill = %d", got)
+	if remote.iterationExtensions != 41 {
+		t.Fatalf("remote iterationExtensions = %d, want 41", remote.iterationExtensions)
+	}
+	remoteCancelled := NewLoopContext("remote-cancel", 80, nil)
+	remoteCancelled.Cancel()
+	remoteStopped := &remoteCodingCallbacks{agent: &RemoteCodingSubAgent{loopCtx: remoteCancelled}}
+	if got := remoteStopped.ExtendIterationBudget(300, 20); got != 0 {
+		t.Fatalf("cancelled remote coding turn was refilled by %d", got)
+	}
+	remoteChild, remoteChildCancel := context.WithCancel(context.Background())
+	remoteChildCancel()
+	remoteChildStopped := &remoteCodingCallbacks{agent: &RemoteCodingSubAgent{executionCtx: remoteChild, loopCtx: NewLoopContext("remote-child-live", 80, nil)}}
+	if got := remoteChildStopped.ExtendIterationBudget(300, 20); got != 0 {
+		t.Fatalf("cancelled remote child was refilled by %d", got)
 	}
 	remote.agent.nestDepth = 1
 	if got := remote.ExtendIterationBudget(300, 20); got != 0 {

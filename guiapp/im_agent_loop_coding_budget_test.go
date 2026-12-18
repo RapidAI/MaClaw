@@ -133,7 +133,7 @@ func TestSameLoopRefillsIterationCeiling(t *testing.T) {
 	coding := NewLoopContext("coding-open", config.MaxAgentIterationsCap, nil)
 	coding.Kind = LoopKindBackground
 	coding.codeSessionID = "coding-session"
-	coding.iterationExtensions = codingMaxIterationWaves
+	coding.iterationExtensions = 40
 	codingOpen := h.prepareAgentLoopRound(agentLoopRoundPrepOptions{
 		Context:      coding,
 		UserID:       "coding-open",
@@ -142,8 +142,8 @@ func TestSameLoopRefillsIterationCeiling(t *testing.T) {
 		ConfigMax:    config.MaxAgentIterationsCap,
 		ToolCalls:    4,
 	})
-	if !codingOpen.Stop {
-		t.Fatalf("unfinished coding task continued past the wave cap: stop=%v effective=%d", codingOpen.Stop, codingOpen.EffectiveMax)
+	if codingOpen.Stop || codingOpen.EffectiveMax != config.MaxAgentIterationsCap*2 || coding.iterationExtensions != 41 {
+		t.Fatalf("unfinished coding task did not stay in the same loop: stop=%v effective=%d extensions=%d", codingOpen.Stop, codingOpen.EffectiveMax, coding.iterationExtensions)
 	}
 
 	shared := &sharedAgentLoopCallbacks{loopCtx: NewLoopContext("chat", 300, nil), maxIter: 300}
@@ -159,13 +159,17 @@ func TestSameLoopRefillsIterationCeiling(t *testing.T) {
 	}
 	shared.loopCtx.iterationExtensions = 0
 	shared.loopCtx.codeSessionID = "coding-session"
-	for wave := 1; wave <= codingMaxIterationWaves; wave++ {
+	for wave := 1; wave <= 5; wave++ {
 		if got := shared.ExtendIterationBudget(300, 6); got != 300 {
 			t.Fatalf("coding wave %d refill = %d, want 300", wave, got)
 		}
 	}
+	if shared.loopCtx.iterationExtensions != 5 {
+		t.Fatalf("coding extensions = %d, want 5", shared.loopCtx.iterationExtensions)
+	}
+	shared.loopCtx.Cancel()
 	if got := shared.ExtendIterationBudget(300, 6); got != 0 {
-		t.Fatalf("coding refill continued past the wave cap: %d", got)
+		t.Fatalf("cancelled coding refill = %d, want 0", got)
 	}
 
 	raised := &sharedAgentLoopCallbacks{loopCtx: NewLoopContext("raise", 80, nil), maxIter: 80, loopMaxAtStart: 80}
