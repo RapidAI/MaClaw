@@ -17,6 +17,28 @@ func TestDesktopProgramHintDropsAWindowsPathAndExe(t *testing.T) {
 	}
 }
 
+func TestDesktopWindowsNowKeepsAStringIDAndDropsANumber(t *testing.T) {
+	old := desktopRemoteCtl
+	desktopRemoteCtl = func(context.Context, string, string, string, map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true, "windows": []any{
+			map[string]any{"id": "0000000000000011", "title": "无标题 - 记事本", "class": "notepad.exe", "active": true},
+			map[string]any{"id": float64(17), "title": "数字", "class": "x", "active": true},
+			map[string]any{"id": "0000000000000022", "title": "后台", "class": "cmd.exe", "active": "true"},
+		}}, nil
+	}
+	t.Cleanup(func() { desktopRemoteCtl = old })
+	seen, err := desktopWindowsNow(context.Background(), agentruntime.Scope{}, ":gui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 || seen[0].id != "0000000000000011" || !seen[0].active || seen[0].class != "notepad.exe" {
+		t.Fatalf("first %#v", seen)
+	}
+	if seen[1].id != "0000000000000022" || seen[1].active {
+		t.Fatalf("string active was treated as foreground: %#v", seen[1])
+	}
+}
+
 func TestHostRaiseActivatesAnExistingClassWithoutTheFullWait(t *testing.T) {
 	oldWait, oldPoll, oldCtl := desktopRaiseWait, desktopRaisePoll, desktopRemoteCtl
 	desktopRaiseWait = 2 * time.Second

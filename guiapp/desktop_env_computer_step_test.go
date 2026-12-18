@@ -3,12 +3,15 @@ package guiapp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/desktop/computeruse"
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
 )
 
@@ -17,13 +20,18 @@ type stepRecordingInput struct {
 	scrollY  int
 	scrollDY int
 	lastKey  []string
+	chords   [][]string
 }
 
-func (s *stepRecordingInput) Click(int, int) error          { return nil }
-func (s *stepRecordingInput) RightClick(int, int) error     { return nil }
-func (s *stepRecordingInput) DoubleClick(int, int) error    { return nil }
-func (s *stepRecordingInput) Type(string) error             { return nil }
-func (s *stepRecordingInput) KeyCombo(keys ...string) error { s.lastKey = keys; return nil }
+func (s *stepRecordingInput) Click(int, int) error       { return nil }
+func (s *stepRecordingInput) RightClick(int, int) error  { return nil }
+func (s *stepRecordingInput) DoubleClick(int, int) error { return nil }
+func (s *stepRecordingInput) Type(string) error          { return nil }
+func (s *stepRecordingInput) KeyCombo(keys ...string) error {
+	s.lastKey = append([]string(nil), keys...)
+	s.chords = append(s.chords, append([]string(nil), keys...))
+	return nil
+}
 func (s *stepRecordingInput) Scroll(x, y, deltaX, deltaY int) error {
 	s.scrollX, s.scrollY, s.scrollDY = x, y, deltaY
 	return nil
@@ -67,6 +75,88 @@ func TestDesktopEnvCtlComputerStepPageUpKey(t *testing.T) {
 	if len(rec.lastKey) != 1 || rec.lastKey[0] != "pageup" {
 		t.Fatalf("keys %#v", rec.lastKey)
 	}
+}
+
+func TestComputerStepKeepsChordsAndDoesNotParseArgv(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	rec := &chordInput{}
+	svc.input = rec
+	page := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{
+			"op": desktop.CtlComputerStep, "kind": "key",
+			"keys": []any{"Page_Up", "Page_Down"},
+		},
+	})
+	if page["ok"] != true || len(rec.chords) != 2 || strings.Join(rec.chords[0], "+") != "pageup" || strings.Join(rec.chords[1], "+") != "pagedown" {
+		t.Fatalf("page keys %#v response %#v", rec.chords, page)
+	}
+	rec.chords = nil
+	again := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{
+			"op": desktop.CtlComputerStep, "kind": "key",
+			"keys": []any{"ctrl+s", "Return"}, "repeat": float64(2),
+		},
+	})
+	want := []string{"ctrl+s", "return", "ctrl+s", "return"}
+	if again["ok"] != true || len(rec.chords) != len(want) {
+		t.Fatalf("repeat %#v response %#v", rec.chords, again)
+	}
+	for i, chord := range want {
+		if strings.Join(rec.chords[i], "+") != chord {
+			t.Fatalf("chord %d %#v", i, rec.chords)
+		}
+	}
+	modified := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{
+			"op": desktop.CtlComputerStep, "kind": "click",
+			"x": float64(3), "y": float64(4), "modifiers": []any{"ctrl"},
+		},
+	})
+	if modified["ok"] != false || rec.clicks != 0 || rec.typed != "" {
+		t.Fatalf("modified click %#v clicks %d typed %q", modified, rec.clicks, rec.typed)
+	}
+	typed := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{
+			"op": desktop.CtlComputerStep, "kind": "type", "text": "--delay 20 hello",
+		},
+	})
+	if typed["ok"] != true || rec.typed != "--delay 20 hello" || rec.clicks != 0 {
+		t.Fatalf("type %#v typed %q clicks %d", typed, rec.typed, rec.clicks)
+	}
+	unknown := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{
+			"op": desktop.CtlComputerStep, "kind": "key", "keys": []any{"notakey"},
+		},
+	})
+	if unknown["ok"] != false || rec.typed != "--delay 20 hello" {
+		t.Fatalf("unknown key %#v typed %q", unknown, rec.typed)
+	}
+}
+
+type chordInput struct {
+	countingClickInput
+	typed string
+}
+
+func (c *chordInput) Type(text string) error {
+	c.typed = text
+	return nil
+}
+
+func (c *chordInput) KeyCombo(keys ...string) error {
+	if err := c.stepRecordingInput.KeyCombo(keys...); err != nil {
+		return err
+	}
+	if strings.Join(keys, "+") == "notakey" {
+		return fmt.Errorf("unknown key: %q", keys[0])
+	}
+	return nil
 }
 
 func TestComputerStepPastesNonASCIIIntoATerminal(t *testing.T) {
@@ -150,6 +240,68 @@ func TestDesktopEnvCtlComputerStepRejectsChatOccupant(t *testing.T) {
 	}
 }
 
+func TestComputerStepDragWalksTheIntegerMidpoint(t *testing.T) {
+	rec := &pathInput{}
+	err := runComputerStep(rec, map[string]any{
+		"path": []any{
+			[]any{float64(1), float64(2)},
+			[]any{float64(4), float64(8)},
+		},
+	}, "drag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][2]int{{1, 2}, {2, 5}, {4, 8}}
+	if len(rec.path) != len(want) {
+		t.Fatalf("path %#v", rec.path)
+	}
+	for i, point := range want {
+		if rec.path[i] != point {
+			t.Fatalf("path %#v", rec.path)
+		}
+	}
+	rec.path = nil
+	err = runComputerStep(rec, map[string]any{
+		"path": []any{
+			[]any{float64(0), float64(0)},
+			[]any{float64(10), float64(0)},
+			[]any{float64(10), float64(10)},
+		},
+	}, "drag")
+	if err != nil || len(rec.path) != 3 || rec.path[1] != [2]int{10, 0} {
+		t.Fatalf("three points %#v err %v", rec.path, err)
+	}
+}
+
+type pathInput struct {
+	stepRecordingInput
+	path [][2]int
+}
+
+func (p *pathInput) DragPath(points [][2]int) error {
+	p.path = append([][2]int(nil), points...)
+	return nil
+}
+
+func TestComputerStepOnTheSimulatorDoesNotClick(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	if _, granted, err := svc.lock.Acquire("alice", iosSimSessionUser, "sim:1", "bot-sim"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	rec := &countingClickInput{}
+	svc.input = rec
+	out := desktopEnvCtlPostOn(t, svc, &desktopEnvDevice{kind: iosSimTargetKind}, map[string]any{
+		"user_id": "alice::desk::bot-sim",
+		"request": map[string]any{
+			"op": desktop.CtlComputerStep, "kind": "click",
+			"x": float64(10), "y": float64(20),
+		},
+	})
+	if out["ok"] != false || rec.clicks != 0 {
+		t.Fatalf("simulator %#v clicks %d", out, rec.clicks)
+	}
+}
+
 func TestHostAppRefusesXdotoolArgv(t *testing.T) {
 	svc := desktopEnvCtlTestService(t)
 	desktopEnvCtlHold(t, svc)
@@ -194,6 +346,38 @@ func TestDisableClearsTheMbotOccupant(t *testing.T) {
 	_ = svc.disable(context.Background())
 	if msg := desktopScreenInputGate.blocksMbot("bot-2"); msg != "" {
 		t.Fatalf("occupant still blocks the next bot: %s", msg)
+	}
+}
+
+func TestComputerStepRejectsValuesPastTheExistingLimits(t *testing.T) {
+	rec := &countingClickInput{}
+	err := runComputerStep(rec, map[string]any{"keys": []any{"a"}, "repeat": float64(51)}, "key")
+	if err == nil || !strings.Contains(err.Error(), "repeat must be 0 to 50") || len(rec.chords) != 0 {
+		t.Fatalf("repeat %v chords %#v", err, rec.chords)
+	}
+	err = runComputerStep(rec, map[string]any{"keys": []any{"a"}, "repeat": math.NaN()}, "key")
+	if err == nil || len(rec.chords) != 0 {
+		t.Fatalf("nan repeat %v chords %#v", err, rec.chords)
+	}
+	err = runComputerStep(rec, map[string]any{"direction": "down", "amount": float64(computeruse.ScrollMax + 1)}, "scroll")
+	if err == nil || !strings.Contains(err.Error(), "scroll amount must be 1 to") || rec.scrollDY != 0 {
+		t.Fatalf("scroll %v dy %d", err, rec.scrollDY)
+	}
+	err = runComputerStep(rec, map[string]any{"x": float64(computeruse.ClickMax + 1), "y": float64(1)}, "click")
+	if err == nil || rec.clicks != 0 || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("click %v clicks %d", err, rec.clicks)
+	}
+	err = runComputerStep(rec, map[string]any{"text": strings.Repeat("a", computeruse.TypeMaxBytes+1)}, "type")
+	if err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatal(err)
+	}
+	path := make([]any, computeruse.DragMaxPoints+1)
+	for i := range path {
+		path[i] = []any{float64(1), float64(1)}
+	}
+	err = runComputerStep(rec, map[string]any{"path": path}, "drag")
+	if err == nil || !strings.Contains(err.Error(), "path of") {
+		t.Fatal(err)
 	}
 }
 

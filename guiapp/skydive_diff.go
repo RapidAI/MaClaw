@@ -77,8 +77,8 @@ func skydiveDownsample(img image.Image) []byte {
 var skydiveOnDiffWake func()
 
 var (
-	skydiveHideCircle = func() {}
-	skydiveShowCircle = func() {}
+	skydiveHideCircle  = func() {}
+	skydiveShowCircle  = func() {}
 	skydiveActingUntil time.Time
 )
 
@@ -108,10 +108,24 @@ func skydiveReadForeground() (skydiveFrame, error) {
 	return skydiveCaptureFrame()
 }
 
+// skydiveFrameKeep is how many recent crops stay in memory while Skydive is
+// armed. The diff itself only needs the previous tick, which the loop holds.
+// Keeping every tick until disarm retains a full afternoon of crops.
+const skydiveFrameKeep = 32
+
 func skydiveRememberFrame(frame skydiveFrame) {
 	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
 	skydiveRT.frames = append(skydiveRT.frames, frame)
-	skydiveRT.mu.Unlock()
+	extra := len(skydiveRT.frames) - skydiveFrameKeep
+	if extra <= 0 {
+		return
+	}
+	copy(skydiveRT.frames, skydiveRT.frames[extra:])
+	for i := skydiveFrameKeep; i < len(skydiveRT.frames); i++ {
+		skydiveRT.frames[i] = skydiveFrame{}
+	}
+	skydiveRT.frames = skydiveRT.frames[:skydiveFrameKeep]
 }
 
 func skydiveCurrentApp() *App {

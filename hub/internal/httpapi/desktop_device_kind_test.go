@@ -170,6 +170,77 @@ func TestDesktopDeviceContextNamesTheBotDevice(t *testing.T) {
 	}
 }
 
+func TestHostScreenSessionSkipsCDPEvenWithAnEdgeOrigin(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	ctx := context.WithValue(context.Background(), edgeOriginKey{}, "https://hub.example")
+	host := desktoppool.DesktopSession{
+		HostKind: "gui", Display: ":gui", NodeID: "node-gui",
+		CDP: "http://10.0.0.8:9222", LocalCDP: "http://10.0.0.8:9222",
+	}
+	cdp, err := desktopSessionBrowserCDP(ctx, "tenant", "alice::desk::bot_a", host)
+	if err != nil || cdp != "" {
+		t.Fatalf("host cdp %q err %v", cdp, err)
+	}
+	linux := desktoppool.DesktopSession{Display: ":22", NodeID: "node-linux", CDP: "http://10.0.0.8:9222"}
+	if _, err := desktopSessionBrowserCDP(ctx, "tenant", "alice", linux); err == nil {
+		t.Fatal("a numbered display skipped the CDP relay")
+	}
+}
+
+func TestPostDesktopSessionHostScreenOmitsTheFakeCDP(t *testing.T) {
+	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "desk-token")
+	t.Setenv("HUB_EDGE_NODES", "on")
+	pool := desktoppool.New(&deviceKindSettings{}, nil)
+	pool.Nodes = func(context.Context, string, string, string) *http.Client {
+		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			body := `{"ok":true}`
+			if r.URL.Path == "/v1/desktops/ensure" {
+				body = `{"status":"running"}`
+			}
+			if r.URL.Path == "/v1/desktops/session" {
+				body = `{"cdp_url":"http://127.0.0.1:9/v1/desktops/cdp","display":":gui","desktop_state":"running"}`
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    r,
+			}, nil
+		})}
+	}
+	pool.NodeOnline = func(context.Context, string, string) bool { return true }
+	pool.NodeInfo = func(context.Context, string, string) (string, string, string, string) {
+		return "alice-pc", "gui", "", "windows"
+	}
+	if _, err := pool.AttachOwnedServer(context.Background(), "tenant", "alice", desktoppool.Server{
+		Name: "alice-pc", BaseURL: desktoppool.NodeBaseURL("node-gui"), AccessToken: "desk-token", NodeID: "node-gui",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/desktop-services/session", strings.NewReader(`{"tenant_id":"tenant","user_id":"alice"}`))
+	req.Header.Set("Authorization", "Bearer desk-token")
+	req.Host = "hub.example"
+	rec := httptest.NewRecorder()
+	PostDesktopSessionHandler(pool, nil)(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "127.0.0.1:9") || strings.Contains(rec.Body.String(), "/v1/desktops/cdp") {
+		t.Fatalf("fake cdp leaked: %s", rec.Body.String())
+	}
+	var reply map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+		t.Fatal(err)
+	}
+	if reply["host_kind"] != "gui" || reply["display"] != ":gui" || reply["cdp_url"] != "" {
+		t.Fatalf("reply %#v", reply)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // A redroid session answers with an adb serial. An X display is not one.
 func TestDesktopSessionIsAndroid(t *testing.T) {
 	if !desktopSessionIsAndroid(desktoppool.DesktopSession{Display: "127.0.0.1:44714"}) {

@@ -851,6 +851,26 @@ func TestSkydiveCircleIsHiddenAroundTheCrop(t *testing.T) {
 	}
 }
 
+func TestSkydiveFrameHistoryStaysBounded(t *testing.T) {
+	withSkydiveArmHooks(t)
+	for i := 0; i < skydiveFrameKeep+10; i++ {
+		skydiveRememberFrame(skydiveFrame{pixels: []byte{byte(i)}})
+	}
+	skydiveRT.mu.Lock()
+	n := len(skydiveRT.frames)
+	var last byte
+	if n > 0 && len(skydiveRT.frames[n-1].pixels) > 0 {
+		last = skydiveRT.frames[n-1].pixels[0]
+	}
+	skydiveRT.mu.Unlock()
+	if n != skydiveFrameKeep {
+		t.Fatalf("frames=%d", n)
+	}
+	if last != byte(skydiveFrameKeep+9) {
+		t.Fatalf("last=%d", last)
+	}
+}
+
 func TestSkydiveDisarmDropsFrames(t *testing.T) {
 	withSkydiveArmHooks(t)
 	skydiveRememberFrame(skydiveFrame{pixels: []byte{9}})

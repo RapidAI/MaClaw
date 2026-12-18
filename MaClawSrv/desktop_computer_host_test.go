@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/corelib/desktop/computeruse"
 )
 
@@ -70,6 +71,59 @@ func TestHostActSendsAStepAndAnEmptyClassDoesNotDemandAProbe(t *testing.T) {
 	}
 	if len(ops) < 2 || ops[0] != "windows" || ops[1] != "computer_step" {
 		t.Fatalf("ops %v", ops)
+	}
+}
+
+func TestHostClickUsesScreenPixelsAndOmitsAMissingCoordinate(t *testing.T) {
+	oldCtl := desktopRemoteCtl
+	var requests []map[string]any
+	desktopRemoteCtl = func(_ context.Context, _, _, _ string, request map[string]any) (map[string]any, error) {
+		copied := map[string]any{}
+		for k, v := range request {
+			copied[k] = v
+		}
+		requests = append(requests, copied)
+		if request["op"] == "windows" {
+			return map[string]any{"ok": true, "windows": []any{
+				map[string]any{"class": "", "active": true},
+			}}, nil
+		}
+		return map[string]any{"ok": true}, nil
+	}
+	t.Cleanup(func() { desktopRemoteCtl = oldCtl })
+	frame := &desktopFrame{}
+	frame.set(desktop.Shot{
+		Scale: 1, Region: desktop.ShotRegion{X: 1920, Y: 0, Width: 1920, Height: 1080},
+		ScreenWidth: 3840, ScreenHeight: 1080,
+	}, desktop.ShotOptions{})
+	env := desktopComputerEnv(context.Background(), agentruntime.Scope{TenantID: "t", UserID: "host-pixels"}, ":gui", frame, nil, nil, nil, true)
+	steps, err := computeruse.ParseSteps([]any{
+		map[string]any{"action": "left_click", "coordinate": []any{10.0, 20.0}},
+		map[string]any{"action": "left_click"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, runErr := computeruse.Run(env, steps, true); runErr != nil {
+		t.Fatal(runErr)
+	}
+	var clicks []map[string]any
+	for _, req := range requests {
+		if req["kind"] == "click" {
+			clicks = append(clicks, req)
+		}
+	}
+	if len(clicks) != 2 {
+		t.Fatalf("clicks %#v", requests)
+	}
+	if clicks[0]["x"] != 1930 || clicks[0]["y"] != 20 {
+		t.Fatalf("screen pixels %#v", clicks[0])
+	}
+	if _, sent := clicks[1]["x"]; sent {
+		t.Fatalf("a click without a coordinate sent x: %#v", clicks[1])
+	}
+	if _, sent := clicks[1]["y"]; sent {
+		t.Fatalf("a click without a coordinate sent y: %#v", clicks[1])
 	}
 }
 

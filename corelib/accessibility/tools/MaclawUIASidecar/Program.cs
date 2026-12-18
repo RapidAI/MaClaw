@@ -138,11 +138,14 @@ namespace MaclawUIASidecar
         static List<object> EnumHandle(string hwnd, int depth)
         {
             var list = new List<object>();
-            long value;
-            if (!long.TryParse(hwnd, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value) || value == 0)
+            // The hex form is the full pointer bits. A signed long rejects
+            // any handle above 2^63-1, including a 32-bit HWND sign-extended
+            // to 64 bits.
+            ulong bits;
+            if (!ulong.TryParse(hwnd, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out bits) || bits == 0)
                 throw new InvalidOperationException("window handle is not a hex string");
             AutomationElement el = null;
-            try { el = AutomationElement.FromHandle(new IntPtr(value)); }
+            try { el = AutomationElement.FromHandle(new IntPtr(unchecked((long)bits))); }
             catch { }
             if (el == null)
                 throw new InvalidOperationException("window handle has no element");
@@ -432,12 +435,16 @@ namespace MaclawUIASidecar
             try { el = AutomationElement.FocusedElement; }
             catch { }
             bool password = false;
+            bool known = false;
             string text = "";
             string role = "";
             if (el != null)
             {
                 try { role = el.Current.ControlType.ProgrammaticName.Replace("ControlType.", ""); } catch { }
-                try { password = el.Current.IsPassword; } catch { }
+                try { password = el.Current.IsPassword; known = true; } catch { }
+                // A failed read must not copy the focused control's value out.
+                if (!known)
+                    password = true;
                 if (!password)
                 {
                     try

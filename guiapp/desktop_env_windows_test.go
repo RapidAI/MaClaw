@@ -3,6 +3,8 @@ package guiapp
 import (
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib/accessibility"
+	"github.com/RapidAI/CodeClaw/corelib/computeruse"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
@@ -69,6 +71,48 @@ func TestDesktopEnvCtlWindowRefusesAnIDThatIsNotListed(t *testing.T) {
 	})
 	if out["ok"] != false || activated {
 		t.Fatalf("response %#v activated %v", out, activated)
+	}
+}
+
+func TestHostWindowListOmitsThisProcessAndBlockedTitles(t *testing.T) {
+	for _, w := range desktopEnvHostWindowsFromOS() {
+		if accessibility.WindowOwnedBySelf(w.ID) {
+			t.Fatalf("this process is listed: %+v", w)
+		}
+		if computeruse.TitleBlocked(w.Title) {
+			t.Fatalf("blocked title is listed: %+v", w)
+		}
+	}
+}
+
+func TestDesktopEnvCtlFocusOfAClosedNameDoesNotStartAProgram(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	activated := false
+	started := ""
+	origWindows, origActivate, origStart := desktopEnvHostWindows, desktopEnvActivateWindow, desktopEnvStartProgram
+	desktopEnvHostWindows = func() []desktopEnvHostWindow {
+		return []desktopEnvHostWindow{{ID: 1, Title: "记事本"}}
+	}
+	desktopEnvActivateWindow = func(uint64) error {
+		activated = true
+		return nil
+	}
+	desktopEnvStartProgram = func(program string, _ []string) error {
+		started = program
+		return nil
+	}
+	t.Cleanup(func() {
+		desktopEnvHostWindows = origWindows
+		desktopEnvActivateWindow = origActivate
+		desktopEnvStartProgram = origStart
+	})
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlComputerStep, "kind": "focus", "name": "计算器"},
+	})
+	if out["ok"] != false || activated || started != "" {
+		t.Fatalf("response %#v activated %v started %q", out, activated, started)
 	}
 }
 

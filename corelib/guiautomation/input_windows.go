@@ -539,6 +539,9 @@ func (w *windowsInputSimulator) pasteChord(text string, keys ...string) error {
 	}
 	procEmptyClipboard.Call()
 	if err := clipboardSetText(text); err != nil {
+		if hadText {
+			_ = clipboardSetText(prev)
+		}
 		closeClipboard()
 		return err
 	}

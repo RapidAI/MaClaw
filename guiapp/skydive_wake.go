@@ -258,6 +258,7 @@ func skydiveRunWake(a *App) {
 	if !skydiveArmed() || skydiveYieldToAcceptance() {
 		return
 	}
+	defer skydiveClearWakeObserved()
 	skydiveClearWakeObserved()
 	release, msg := skydiveBeginWake()
 	if msg != "" || release == nil {

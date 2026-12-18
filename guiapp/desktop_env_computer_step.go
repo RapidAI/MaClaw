@@ -64,20 +64,20 @@ func runComputerStepUnlocked(input guiautomation.InputSimulator, request map[str
 		if len(modifierStrings(request)) > 0 {
 			return fmt.Errorf("click with modifiers is not available on this computer")
 		}
-		button := int(desktopEnvCtlNumberOr(request, "button", 1))
-		clicks := int(desktopEnvCtlNumberOr(request, "clicks", 1))
+		button, ok := desktopEnvBoundedInt(request, "button", 1, 1, 3)
+		if !ok || button == 2 {
+			return fmt.Errorf("click button is not available on this computer")
+		}
+		clicks, ok := desktopEnvBoundedInt(request, "clicks", 1, 1, 2)
+		if !ok || (button == 3 && clicks != 1) {
+			if button == 3 {
+				return fmt.Errorf("right click count is not available on this computer")
+			}
+			return fmt.Errorf("click count is not available on this computer")
+		}
 		x, y, hasXY, err := desktopEnvStepXY(request)
 		if err != nil {
 			return err
-		}
-		if button != 1 && button != 3 {
-			return fmt.Errorf("click button %d is not available on this computer", button)
-		}
-		if button == 1 && clicks != 1 && clicks != 2 {
-			return fmt.Errorf("click count %d is not available on this computer", clicks)
-		}
-		if button == 3 && clicks != 1 {
-			return fmt.Errorf("right click count %d is not available on this computer", clicks)
 		}
 		if !hasXY {
 			return clickAtCursor(input, button, clicks)
@@ -88,15 +88,18 @@ func runComputerStepUnlocked(input guiautomation.InputSimulator, request map[str
 			return fmt.Errorf("that control is a password field")
 		}
 		text, _ := request["text"].(string)
+		if strings.ContainsRune(text, '\x00') || len(text) > computeruse.TypeMaxBytes {
+			return fmt.Errorf("text is too long or invalid")
+		}
 		return desktopEnvTypeText(input, text)
 	case "key":
 		keys := stringSliceField(request, "keys")
 		if len(keys) == 0 {
 			return fmt.Errorf("key step requires keys")
 		}
-		repeat := int(desktopEnvCtlNumberOr(request, "repeat", 1))
-		if repeat < 1 {
-			repeat = 1
+		repeat, err := desktopEnvStepRepeat(request)
+		if err != nil {
+			return err
 		}
 		for r := 0; r < repeat; r++ {
 			for _, chord := range keys {
@@ -118,7 +121,10 @@ func runComputerStepUnlocked(input guiautomation.InputSimulator, request map[str
 		if dir == "" {
 			dir = "down"
 		}
-		amount := int(desktopEnvCtlNumberOr(request, "amount", 3))
+		amount, ok := desktopEnvBoundedInt(request, "amount", 3, 1, computeruse.ScrollMax)
+		if !ok {
+			return fmt.Errorf("scroll amount must be 1 to %d", computeruse.ScrollMax)
+		}
 		x, y, hasXY, err := desktopEnvStepXY(request)
 		if err != nil {
 			return err
@@ -247,23 +253,68 @@ func desktopEnvStepXY(request map[string]any) (int, int, bool, error) {
 	if !okX || !okY {
 		return 0, 0, false, fmt.Errorf("coordinates must be numbers")
 	}
-	return int(math.Round(x)), int(math.Round(y)), true, nil
+	if x < 0 || y < 0 || x > computeruse.ClickMax || y > computeruse.ClickMax {
+		return 0, 0, false, fmt.Errorf("coordinate is outside 0..%d", computeruse.ClickMax)
+	}
+	ix, iy := int(math.Round(x)), int(math.Round(y))
+	if ix > computeruse.ClickMax || iy > computeruse.ClickMax {
+		return 0, 0, false, fmt.Errorf("coordinate is outside 0..%d", computeruse.ClickMax)
+	}
+	return ix, iy, true, nil
+}
+
+// desktopEnvBoundedInt reads one whole number inside [min, max]. A missing
+// field uses def. A fraction, a NaN, or a value past the bound is refused
+// before it is converted: an out-of-range float64 becomes the most negative
+// int, and a repeat that large used to be treated as a single key press.
+func desktopEnvBoundedInt(request map[string]any, key string, def, min, max int) (int, bool) {
+	n := float64(def)
+	if _, present := request[key]; present {
+		var ok bool
+		n, ok = desktopEnvCtlNumber(request, key)
+		if !ok {
+			return 0, false
+		}
+	}
+	if math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) || n < float64(min) || n > float64(max) {
+		return 0, false
+	}
+	return int(n), true
+}
+
+func desktopEnvStepRepeat(request map[string]any) (int, error) {
+	n, ok := desktopEnvBoundedInt(request, "repeat", 1, 0, 50)
+	if !ok {
+		return 0, fmt.Errorf("repeat must be 0 to 50")
+	}
+	if n < 1 {
+		return 1, nil
+	}
+	return n, nil
 }
 
 func numberField(v any) (float64, bool) {
+	var n float64
 	switch t := v.(type) {
 	case float64:
-		return t, true
+		n = t
 	case int:
-		return float64(t), true
+		n = float64(t)
 	case int64:
-		return float64(t), true
+		n = float64(t)
 	case json.Number:
-		n, err := t.Float64()
-		return n, err == nil
+		parsed, err := t.Float64()
+		if err != nil {
+			return 0, false
+		}
+		n = parsed
 	default:
 		return 0, false
 	}
+	if math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0, false
+	}
+	return n, true
 }
 
 func stringSliceField(request map[string]any, key string) []string {
@@ -301,9 +352,20 @@ func desktopEnvKeyParts(chord string) ([]string, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("desktop key %q is not allowed", chord)
+		return nil, fmt.Errorf("desktop key %q is not allowed", desktopEnvKeyShown(chord))
+	}
+	joined := strings.Join(out, "+")
+	if len(joined) > 40 || !computeruse.KeyPattern.MatchString(joined) {
+		return nil, fmt.Errorf("desktop key %q is not allowed", desktopEnvKeyShown(chord))
 	}
 	return out, nil
+}
+
+func desktopEnvKeyShown(chord string) string {
+	if len(chord) > 40 {
+		return chord[:40]
+	}
+	return chord
 }
 
 func scrollDeltas(dir string, amount int) (int, int, bool) {
@@ -353,8 +415,8 @@ func scrollAtCursor(input guiautomation.InputSimulator, dx, dy int) error {
 
 func desktopEnvStepPath(request map[string]any) ([][2]int, error) {
 	raw, ok := request["path"].([]any)
-	if !ok || len(raw) < 2 {
-		return nil, fmt.Errorf("drag requires a path of at least two points")
+	if !ok || len(raw) < 2 || len(raw) > computeruse.DragMaxPoints {
+		return nil, fmt.Errorf("drag requires a path of 2 to %d points", computeruse.DragMaxPoints)
 	}
 	out := make([][2]int, 0, len(raw))
 	for _, item := range raw {
@@ -367,7 +429,14 @@ func desktopEnvStepPath(request map[string]any) ([][2]int, error) {
 		if !xok || !yok {
 			return nil, fmt.Errorf("drag path points must be numbers")
 		}
-		out = append(out, [2]int{int(math.Round(x)), int(math.Round(y))})
+		if x < 0 || y < 0 || x > computeruse.ClickMax || y > computeruse.ClickMax {
+			return nil, fmt.Errorf("drag path points need x and y inside 0..%d", computeruse.ClickMax)
+		}
+		ix, iy := int(math.Round(x)), int(math.Round(y))
+		if ix > computeruse.ClickMax || iy > computeruse.ClickMax {
+			return nil, fmt.Errorf("drag path points need x and y inside 0..%d", computeruse.ClickMax)
+		}
+		out = append(out, [2]int{ix, iy})
 	}
 	return out, nil
 }

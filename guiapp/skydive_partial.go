@@ -105,6 +105,7 @@ func skydivePartialEndTranscribe() {
 // observes the current foreground first. That observe is not one of the
 // five whitelist actions.
 func skydiveRunStaged(call skydiveToolCall) string {
+	defer skydiveClearWakeObserved()
 	if call.Tool == "computer_click" || call.Tool == "computer_focus" {
 		observed, _, _, _ := skydiveObserveForWake(strings.TrimSpace(cuForegroundTitle()))
 		if strings.Contains(observed, "not in the foreground") || strings.Contains(observed, "could not bring") {
@@ -188,6 +189,7 @@ func (a *App) skydivePartialOnce(text string, gen int) {
 	if !skydivePartialCurrent(gen) || strings.TrimSpace(text) == "" {
 		return
 	}
+	defer skydiveClearWakeObserved()
 	observed, image, visionW, visionH := skydiveObserveForWake(strings.TrimSpace(cuForegroundTitle()))
 	if strings.Contains(observed, "not in the foreground") || strings.Contains(observed, "could not bring") {
 		return

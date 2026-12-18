@@ -339,8 +339,10 @@ while ($true) {
                 $depth = 3
                 if ($req.depth) { $depth = [int]$req.depth }
                 if ($req.hwnd) {
-                    $n = [Convert]::ToInt64([string]$req.hwnd, 16)
-                    $ptr = New-Object IntPtr ($n)
+                    $bits = [Convert]::ToUInt64([string]$req.hwnd, 16)
+                    if ($bits -eq 0) { throw 'window handle is not a hex string' }
+                    $raw = [BitConverter]::GetBytes([uint64]$bits)
+                    $ptr = New-Object IntPtr ([BitConverter]::ToInt64($raw, 0))
                     $root = [System.Windows.Automation.AutomationElement]::FromHandle($ptr)
                     if (-not $root) { throw 'window handle has no element' }
                     $tree = Get-UITree $root $depth
@@ -391,15 +393,18 @@ while ($true) {
                 @{ ok = $true; password = [bool]$el.Current.IsPassword } | ConvertTo-Json -Compress
             }
             'focus_info' {
-                $pw = $false; $text = ''; $role = ''
+                $pw = $false; $known = $false; $text = ''; $role = ''
                 try {
                     $el = [System.Windows.Automation.AutomationElement]::FocusedElement
                     if ($el) {
-                        $role = $el.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
-                        $pw = [bool]$el.Current.IsPassword
+                        try { $role = $el.Current.ControlType.ProgrammaticName -replace 'ControlType\.', '' } catch {}
+                        try { $pw = [bool]$el.Current.IsPassword; $known = $true } catch {}
+                        if (-not $known) { $pw = $true }
                         if (-not $pw) {
-                            $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-                            if ($vp) { $text = [string]$vp.Current.Value }
+                            try {
+                                $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+                                if ($vp) { $text = [string]$vp.Current.Value }
+                            } catch {}
                         }
                     }
                 } catch {}
@@ -672,7 +677,11 @@ func (s *uiaSidecar) focusInfo() (password bool, text, role string, err error) {
 	if err != nil {
 		return false, "", "", err
 	}
-	return resp.Password, resp.Text, resp.Role, nil
+	text = resp.Text
+	if resp.Password {
+		text = ""
+	}
+	return resp.Password, text, resp.Role, nil
 }
 
 func (s *uiaSidecar) find(window, role, name string) (*Element, error) {

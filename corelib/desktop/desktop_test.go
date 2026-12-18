@@ -308,7 +308,7 @@ func TestOpenArgvStartsAWindowAndRejectsAShell(t *testing.T) {
 			t.Fatalf("launch used a shell: %v", command)
 		}
 	}
-	for _, program := range []string{"bash", "/bin/bash", "sh", "python3", "chromium", "chromium-browser", "apt-get", "xdg-open", "../xterm", "bin/xterm", "-e", "xterm;rm", "", "xterm foo"} {
+	for _, program := range []string{"bash", "/bin/bash", "sh", "python3", "chromium", "chromium-browser", "apt-get", "xdg-open", "../xterm", "bin/xterm", "-e", "xterm;rm", "", "xterm foo", `C:\Windows\notepad.exe`, `notepad\notepad.exe`} {
 		if _, err := OpenArgv(program, nil); err == nil {
 			t.Fatalf("accepted %q", program)
 		}

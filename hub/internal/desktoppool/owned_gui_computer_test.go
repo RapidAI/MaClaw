@@ -2,6 +2,7 @@ package desktoppool
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -157,6 +158,60 @@ func TestOpenDesktopStillRequiresCDPForANumberedDisplay(t *testing.T) {
 	pool, ctx := hostScreenPool(t, `{"cdp_url":"","display":":99","desktop_state":"running"}`, "")
 	if _, err := pool.OpenDesktop(ctx, "tenant-a", "alice"); err == nil || !strings.Contains(err.Error(), "cdp") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestPoolCtlForwardsAComputerStepAndRefusesAnUnknownOp(t *testing.T) {
+	pool := New(&memSettings{}, memDir{})
+	var posted []byte
+	hits := 0
+	pool.Nodes = func(context.Context, string, string, string) *http.Client {
+		return &http.Client{Transport: guiNodeRT(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/v1/desktops/ctl" {
+				hits++
+				posted, _ = io.ReadAll(r.Body)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				Request:    r,
+			}, nil
+		})}
+	}
+	pool.NodeOnline = func(context.Context, string, string) bool { return true }
+	ctx := context.Background()
+	if _, err := pool.AttachOwnedServer(ctx, "tenant-a", "alice", Server{
+		Name: "alice-pc", BaseURL: NodeBaseURL("node-gui"), AccessToken: "desk-token", NodeID: "node-gui",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx = WithComputer(ctx, "node-gui")
+	user := desktop.BotDesktopUser("alice", "bot_a")
+	if _, err := pool.Ctl(ctx, "tenant-a", user, ":gui", map[string]any{"op": "mousemove"}); err == nil || hits != 0 {
+		t.Fatalf("unknown op err=%v hits=%d", err, hits)
+	}
+	if _, err := pool.Ctl(ctx, "tenant-a", user, ":gui", map[string]any{
+		"op": desktop.CtlComputerStep, "kind": "click", "x": 12, "y": 34, "text": "你好",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if hits != 1 || strings.Contains(string(posted), "mousemove") || strings.Contains(string(posted), "--delay") {
+		t.Fatalf("hits %d body %s", hits, posted)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(posted, &body); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := body["request"].(map[string]any)
+	if req["op"] != desktop.CtlComputerStep || req["kind"] != "click" || req["text"] != "你好" {
+		t.Fatalf("request %#v", req)
+	}
+	if req["x"] != float64(12) || req["y"] != float64(34) {
+		t.Fatalf("coords %#v", req)
+	}
+	if body["display"] != ":gui" || body["user_id"] != user {
+		t.Fatalf("envelope %#v", body)
 	}
 }
 

@@ -8,6 +8,49 @@ import (
 	"testing"
 )
 
+func TestEnumHandleIsAHexStringNotGetInt(t *testing.T) {
+	raw, err := os.ReadFile("tools/MaclawUIASidecar/Program.cs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := string(raw)
+	if strings.Contains(cs, `GetInt(req, "hwnd"`) {
+		t.Fatal("hwnd goes through GetInt")
+	}
+	if !strings.Contains(cs, `GetString(req, "hwnd")`) || !strings.Contains(cs, "AllowHexSpecifier") || !strings.Contains(cs, "EnumWindows(window, depth)") {
+		t.Fatal("hwnd is not parsed as a hex string")
+	}
+	bridge, err := os.ReadFile("bridge_windows.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := string(bridge)
+	startFn := strings.Index(fn, "func (b *windowsBridge) EnumElements")
+	endFn := strings.Index(fn[startFn+1:], "\nfunc ")
+	if startFn < 0 || endFn < 0 {
+		t.Fatal("EnumElements missing")
+	}
+	body := fn[startFn : startFn+1+endFn]
+	if strings.Contains(body, "enumHandle") || !strings.Contains(body, "globalUIASidecar.enum(windowTitle, depth)") || !strings.Contains(body, "depth = 1") {
+		t.Fatal("title enum no longer stays on the window title")
+	}
+	start := strings.Index(uiaSidecarScript, "'enum'")
+	end := strings.Index(uiaSidecarScript, "'find'")
+	if start < 0 || end < start {
+		t.Fatal("enum block missing")
+	}
+	block := uiaSidecarScript[start:end]
+	if strings.Contains(block, "ToInt64([string]$req.hwnd") {
+		t.Fatal("hwnd is parsed as a signed int64 and rejects handles above 2^63-1")
+	}
+	if !strings.Contains(block, "ToUInt64") || !strings.Contains(block, "ToInt64") || !strings.Contains(block, "FromHandle") || !strings.Contains(block, "Enum-Windows") {
+		t.Fatal("powershell enum lost the handle path or the title path")
+	}
+	if !strings.Contains(cs, "ulong.TryParse(hwnd") || strings.Contains(strings.ReplaceAll(cs, "ulong.TryParse", ""), "long.TryParse(hwnd") {
+		t.Fatal("csharp hwnd is parsed as a signed long")
+	}
+}
+
 func TestPasswordReadFailureIsNotAClearField(t *testing.T) {
 	start := strings.Index(uiaSidecarScript, "'password_at'")
 	end := strings.Index(uiaSidecarScript, "'focus_info'")
@@ -54,6 +97,14 @@ func TestPasswordReadFailureIsNotAClearField(t *testing.T) {
 	tree := uiaSidecarScript[strings.Index(uiaSidecarScript, "function Get-UITree"):strings.Index(uiaSidecarScript, "function Score-WindowTitle")]
 	if !strings.Contains(tree, "if (-not $passwordKnown) { $isPassword = $true }") {
 		t.Fatal("powershell probe copies a value when IsPassword cannot be read")
+	}
+	focus := cs[strings.Index(cs, "static Dictionary<string, object> FocusInfo"):strings.Index(cs, "static Dictionary<string, object> SetValueAt")]
+	if !strings.Contains(focus, "if (!known)") || !strings.Contains(focus, "password = true") {
+		t.Fatal("csharp focus info copies a value when IsPassword cannot be read")
+	}
+	info := uiaSidecarScript[strings.Index(uiaSidecarScript, "'focus_info'"):strings.Index(uiaSidecarScript, "default {")]
+	if !strings.Contains(info, "if (-not $known) { $pw = $true }") {
+		t.Fatal("powershell focus info copies a value when IsPassword cannot be read")
 	}
 	if strings.Contains(tree, "Current.IsPassword") && strings.Count(tree, "Current.IsPassword") != 1 {
 		t.Fatal("password state is read more than once while building a node")
