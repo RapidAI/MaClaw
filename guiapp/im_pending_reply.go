@@ -451,7 +451,7 @@ func (h *IMMessageHandler) consumePendingAskUserAnswer(userID, trimmed string, e
 	// be swallowed as a pending ask_user answer — doing so would both lose the
 	// command and resume a working state the user never answered.
 	if isInternalCommand(trimmed) {
-		if raw, hadPending := h.takePendingAskUser(userID); hadPending {
+		if raw, hadPending := h.takePendingAskUserForAnswer(userID, entries); hadPending {
 			if id := mailboxDraftIDFromPending(raw); id != "" {
 				h.dropMailboxDraft(userID, id)
 			}
@@ -459,7 +459,7 @@ func (h *IMMessageHandler) consumePendingAskUserAnswer(userID, trimmed string, e
 		}
 		return "", nil, false, false
 	}
-	raw, ok := h.takePendingAskUser(userID)
+	raw, ok := h.takePendingAskUserForAnswer(userID, entries)
 	if !ok {
 		return "", nil, false, false
 	}
@@ -495,6 +495,43 @@ func (h *IMMessageHandler) consumePendingAskUserAnswer(userID, trimmed string, e
 	ws := agent.CloneWorkingState(pending.WorkingState)
 	agent.AdvanceWorkingStateAfterUserReply(ws)
 	return context, ws, true, mailboxSettled
+}
+
+// takePendingAskUserForAnswer removes the waiting question stored under any
+// slash/drive spelling of this desktop session. A candidate bound to the
+// current history wins; without one the first stored candidate is returned so
+// the caller drops it as stale the same way an exact-key read did.
+func (h *IMMessageHandler) takePendingAskUserForAnswer(userID string, entries []agent.ConversationEntry) (any, bool) {
+	if h == nil {
+		return nil, false
+	}
+	if store := h.ensurePendingReplyStore(); store != nil {
+		h.syncPendingReplyStore(store)
+	}
+	ids := goalBarCandidateIDs(userID)
+	if len(ids) == 0 {
+		if id := strings.TrimSpace(userID); id != "" {
+			ids = []string{id}
+		}
+	}
+	for _, id := range ids {
+		raw, ok := h.pendingAskUser.Load(id)
+		if !ok {
+			continue
+		}
+		if _, fresh := pendingAskUserForCurrentHistory(raw, entries); !fresh {
+			continue
+		}
+		if taken, ok := h.takePendingAskUser(id); ok {
+			return taken, true
+		}
+	}
+	for _, id := range ids {
+		if taken, ok := h.takePendingAskUser(id); ok {
+			return taken, true
+		}
+	}
+	return nil, false
 }
 
 // pendingAskOptionAnswer maps a reply that selects a numbered option back to

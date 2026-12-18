@@ -75,6 +75,28 @@ func TestPendingAskUserSurvivesHandlerRestart(t *testing.T) {
 	}
 }
 
+func TestConsumePendingAskUserAnswerAcrossTwinSpellings(t *testing.T) {
+	h := &IMMessageHandler{}
+	asked := `desktop-user:C:/work/bird2`
+	stored := `desktop-user:C:\work\bird2`
+	entries := []agent.ConversationEntry{
+		{Role: "user", Content: "做游戏"},
+		{Role: "assistant", Content: "which file?"},
+	}
+	h.pendingAskUser.Store(stored, &pendingAskUserState{
+		Question:  "which file?",
+		Timestamp: time.Now(),
+	})
+
+	context, _, ok, _ := h.consumePendingAskUserAnswer(asked, "1", entries)
+	if !ok || !strings.Contains(context, "which file?") {
+		t.Fatalf("twin-spelling answer context = %q ok=%v", context, ok)
+	}
+	if _, still := h.pendingAskUser.Load(stored); still {
+		t.Fatal("consumed twin-spelling question must be removed")
+	}
+}
+
 func TestPendingUserReplySurvivesHandlerRestart(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	h := &IMMessageHandler{app: app}
