@@ -149,7 +149,7 @@ func desktopEnvFindHostWindow(id uint64) (desktopEnvHostWindow, bool) {
 	return desktopEnvHostWindow{}, false
 }
 
-func focusHostWindowByName(name string) error {
+func desktopEnvMatchHostWindow(name string) (uint64, error) {
 	list := desktopEnvHostWindows()
 	bestScore := 0
 	var bestID uint64
@@ -170,9 +170,17 @@ func focusHostWindowByName(name string) error {
 		}
 	}
 	if bestScore == 0 || ties != 1 {
-		return fmt.Errorf("no single window matches %q", name)
+		return 0, fmt.Errorf("no single window matches %q", name)
 	}
-	return desktopEnvActivateWindow(bestID)
+	return bestID, nil
+}
+
+func focusHostWindowByName(name string) error {
+	id, err := desktopEnvMatchHostWindow(name)
+	if err != nil {
+		return err
+	}
+	return desktopEnvActivateWindow(id)
 }
 
 // desktopEnvHostWindowsFromOS is the production list. Small frames keep

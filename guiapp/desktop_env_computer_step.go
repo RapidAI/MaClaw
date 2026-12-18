@@ -2,11 +2,14 @@ package guiapp
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"strings"
+	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/desktop/computeruse"
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
 )
 
@@ -81,8 +84,11 @@ func runComputerStepUnlocked(input guiautomation.InputSimulator, request map[str
 		}
 		return clickAt(input, x, y, button, clicks)
 	case "type":
+		if desktopEnvFocusedPassword() {
+			return fmt.Errorf("that control is a password field")
+		}
 		text, _ := request["text"].(string)
-		return input.Type(text)
+		return desktopEnvTypeText(input, text)
 	case "key":
 		keys := stringSliceField(request, "keys")
 		if len(keys) == 0 {
@@ -151,6 +157,73 @@ func runComputerStepUnlocked(input guiautomation.InputSimulator, request map[str
 	default:
 		return fmt.Errorf("step %s is not available on this computer", kind)
 	}
+}
+
+// desktopEnvClipboardHoldsNonText is the file-or-image clipboard check.
+// Tests replace it so a copied picture on this machine does not change them.
+var desktopEnvClipboardHoldsNonText = desktopEnvClipboardHoldsNonTextOS
+
+// desktopEnvTerminalPasteSettle is how long the new clipboard text stays
+// in place after Ctrl+Shift+V. The terminal reads it when it handles the
+// paste, so restoring immediately puts the previous text in the window.
+var desktopEnvTerminalPasteSettle = 60 * time.Millisecond
+
+// desktopEnvTypeText types text into the focused control. A terminal does
+// not take the Ctrl+V that Type uses for non-ASCII text, so that path
+// pastes with Ctrl+Shift+V and then puts the previous clipboard back.
+// A file or image clipboard is left alone and the characters go in as
+// keystrokes instead.
+func desktopEnvTypeText(input guiautomation.InputSimulator, text string) error {
+	if text == "" {
+		return nil
+	}
+	if !desktopEnvNeedsTerminalPaste(text) {
+		return input.Type(text)
+	}
+	// The Windows simulator pastes in-process. A test double has no
+	// clipboard of its own, so it keeps the seam below.
+	err := guiautomation.PasteChord(input, text, "ctrl", "shift", "v")
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, guiautomation.ErrPasteChordUnavailable) {
+		if errors.Is(err, guiautomation.ErrClipboardUnchanged) || strings.Contains(err.Error(), "clipboard busy") {
+			return input.Type(text)
+		}
+		return err
+	}
+	if desktopEnvClipboardHoldsNonText() {
+		return input.Type(text)
+	}
+	prev, readErr := desktopEnvClipboardRead(nil)
+	if err := desktopEnvClipboardWrite(nil, text); err != nil {
+		return err
+	}
+	err = input.KeyCombo("ctrl", "shift", "v")
+	time.Sleep(desktopEnvTerminalPasteSettle)
+	if readErr == nil {
+		_ = desktopEnvClipboardWrite(nil, prev)
+	}
+	return err
+}
+
+func desktopEnvNeedsTerminalPaste(text string) bool {
+	nonASCII := false
+	for _, r := range text {
+		if r > 127 {
+			nonASCII = true
+			break
+		}
+	}
+	if !nonASCII {
+		return false
+	}
+	for _, win := range desktopEnvHostWindows() {
+		if win.Active && computeruse.WindowIsTerminal(win.Class) {
+			return true
+		}
+	}
+	return false
 }
 
 func desktopEnvCtlNumberOr(request map[string]any, key string, def float64) float64 {

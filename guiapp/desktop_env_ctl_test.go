@@ -116,21 +116,12 @@ func TestDesktopEnvCtlUnknownOpIsRefused(t *testing.T) {
 	}
 }
 
-func TestDesktopEnvCtlUnsupportedOpsTellTheBotWhatToDo(t *testing.T) {
-	svc := desktopEnvCtlTestService(t)
-	desktopEnvCtlHold(t, svc)
+func TestDesktopEnvCtlScreenOpsAreNotRefusedAsUnavailable(t *testing.T) {
 	for _, op := range []string{
 		desktop.CtlWindows, desktop.CtlWindow, desktop.CtlA11yProbe, desktop.CtlA11yAct,
 	} {
-		out := desktopEnvCtlPost(t, svc, map[string]any{
-			"user_id": desktopEnvCtlHeld,
-			"request": map[string]any{"op": op},
-		})
-		if ok, _ := out["ok"].(bool); ok {
-			t.Fatalf("%s answered ok: %+v", op, out)
-		}
-		if reason, _ := out["error"].(string); strings.TrimSpace(reason) == "" {
-			t.Fatalf("%s failed without a reason: %+v", op, out)
+		if reason, refused := desktopEnvCtlUnsupportedOps[op]; refused {
+			t.Fatalf("%s is still refused: %s", op, reason)
 		}
 	}
 }

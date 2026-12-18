@@ -48,6 +48,14 @@ const (
 // Embedded as EncodedCommand (UTF-16LE base64) at start time.
 const uiaSidecarScript = `
 $ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class MaclawDpi {
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+}
+'@
+[void][MaclawDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName WindowsBase
@@ -68,13 +76,17 @@ function Get-UITree {
         patterns = @()
     }
     try { $node.automation_id = [string]$el.Current.AutomationId } catch {}
+    $isPassword = $false
+    $passwordKnown = $false
+    try { $isPassword = [bool]$el.Current.IsPassword; $passwordKnown = $true } catch {}
+    if (-not $passwordKnown) { $isPassword = $true }
     try {
         $ip = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
         if ($ip) { $node.patterns += 'invoke' }
     } catch {}
     try {
         $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        if ($vp) { $node.patterns += 'value'; $node.value = $vp.Current.Value }
+        if ($vp) { $node.patterns += 'value'; if (-not $isPassword) { $node.value = [string]$vp.Current.Value } }
     } catch {}
     try {
         $tp = $el.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
@@ -99,6 +111,7 @@ function Get-UITree {
             }
         }
     }
+    if ($isPassword) { $node.password = $true; $node.Remove('value') }
     return $node
 }
 
@@ -264,6 +277,11 @@ function Set-ValueAt {
         $pt = New-Object System.Windows.Point($x, $y)
         $el = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
         if (-not $el) { return @{ set = $false; strategy = 'none' } }
+        try {
+            if ($el.Current.IsPassword) { return @{ set = $false; strategy = 'password' } }
+        } catch {
+            return @{ set = $false; strategy = 'password' }
+        }
         $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         if ($vp -and -not $vp.Current.IsReadOnly) {
             $vp.SetValue([string]$text)
@@ -320,8 +338,19 @@ while ($true) {
             'enum' {
                 $depth = 3
                 if ($req.depth) { $depth = [int]$req.depth }
-                $els = Enum-Windows ([string]$req.window) $depth
-                @{ ok = $true; elements = @($els) } | ConvertTo-Json -Depth 12 -Compress
+                if ($req.hwnd) {
+                    $n = [Convert]::ToInt64([string]$req.hwnd, 16)
+                    $ptr = New-Object IntPtr ($n)
+                    $root = [System.Windows.Automation.AutomationElement]::FromHandle($ptr)
+                    if (-not $root) { throw 'window handle has no element' }
+                    $tree = Get-UITree $root $depth
+                    $els = @()
+                    if ($tree) { $els = @($tree) }
+                    @{ ok = $true; elements = @($els) } | ConvertTo-Json -Depth 12 -Compress
+                } else {
+                    $els = Enum-Windows ([string]$req.window) $depth
+                    @{ ok = $true; elements = @($els) } | ConvertTo-Json -Depth 12 -Compress
+                }
             }
             'find' {
                 $el = Find-El ([string]$req.window) ([string]$req.role) ([string]$req.name)
@@ -355,6 +384,27 @@ while ($true) {
                 $r = Pattern-At ([int]$req.x) ([int]$req.y) 'focus'
                 @{ ok = $true; invoked = [bool]$r.invoked; strategy = [string]$r.strategy } | ConvertTo-Json -Compress
             }
+            'password_at' {
+                $pt = New-Object System.Windows.Point([int]$req.x, [int]$req.y)
+                $el = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+                if (-not $el) { throw 'no control at the point' }
+                @{ ok = $true; password = [bool]$el.Current.IsPassword } | ConvertTo-Json -Compress
+            }
+            'focus_info' {
+                $pw = $false; $text = ''; $role = ''
+                try {
+                    $el = [System.Windows.Automation.AutomationElement]::FocusedElement
+                    if ($el) {
+                        $role = $el.Current.ControlType.ProgrammaticName -replace 'ControlType\.', ''
+                        $pw = [bool]$el.Current.IsPassword
+                        if (-not $pw) {
+                            $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+                            if ($vp) { $text = [string]$vp.Current.Value }
+                        }
+                    }
+                } catch {}
+                @{ ok = $true; password = $pw; text = $text; role = $role } | ConvertTo-Json -Compress
+            }
             default {
                 @{ ok = $false; error = ("unknown op: " + $op) } | ConvertTo-Json -Compress
             }
@@ -374,6 +424,9 @@ type uiaResponse struct {
 	Invoked  bool        `json:"invoked"`
 	Set      bool        `json:"set"`
 	Strategy string      `json:"strategy"`
+	Password bool        `json:"password"`
+	Text     string      `json:"text"`
+	Role     string      `json:"role"`
 }
 
 func encodePowerShellCommand(script string) string {
@@ -436,7 +489,7 @@ func (s *uiaSidecar) start() error {
 		return err
 	}
 	encoded := encodePowerShellCommand(uiaSidecarScript)
-	return s.startProcess(psExe, []string{"-NoProfile", "-NonInteractive", "-EncodedCommand", encoded}, "powershell")
+	return s.startProcess(psExe, []string{"-STA", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded}, "powershell")
 }
 
 func (s *uiaSidecar) startProcess(exe string, args []string, backend string) error {
@@ -583,6 +636,45 @@ func (s *uiaSidecar) enum(window string, depth int) ([]Element, error) {
 	return out, nil
 }
 
+func (s *uiaSidecar) enumHandle(hwnd string, depth int) ([]Element, error) {
+	req := map[string]interface{}{
+		"op":    "enum",
+		"hwnd":  hwnd,
+		"depth": depth,
+	}
+	resp, err := s.call(req)
+	if err != nil {
+		s.mu.Lock()
+		s.stop()
+		s.mu.Unlock()
+		resp, err = s.call(req)
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]Element, len(resp.Elements))
+	for i, p := range resp.Elements {
+		out[i] = p.toElement()
+	}
+	return out, nil
+}
+
+func (s *uiaSidecar) passwordAt(x, y int) (bool, error) {
+	resp, err := s.call(map[string]interface{}{"op": "password_at", "x": x, "y": y})
+	if err != nil {
+		return false, err
+	}
+	return resp.Password, nil
+}
+
+func (s *uiaSidecar) focusInfo() (password bool, text, role string, err error) {
+	resp, err := s.call(map[string]interface{}{"op": "focus_info"})
+	if err != nil {
+		return false, "", "", err
+	}
+	return resp.Password, resp.Text, resp.Role, nil
+}
+
 func (s *uiaSidecar) find(window, role, name string) (*Element, error) {
 	resp, err := s.call(map[string]interface{}{
 		"op":     "find",
@@ -653,6 +745,9 @@ func (s *uiaSidecar) setValueAt(x, y int, text string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+	}
+	if resp.Strategy == "password" {
+		return false, ErrPasswordField
 	}
 	return resp.Set, nil
 }

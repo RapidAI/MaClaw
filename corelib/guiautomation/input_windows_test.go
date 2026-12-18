@@ -10,6 +10,21 @@ import (
 	"unsafe"
 )
 
+func TestFileClipboardWithAPathIsNotReplaced(t *testing.T) {
+	if !clipboardTextWriteBlocked(true, true, 3) {
+		t.Fatal("a copied file that also carries its path must stay on the clipboard")
+	}
+	if clipboardTextWriteBlocked(false, true, 1) {
+		t.Fatal("plain text can be replaced")
+	}
+	if !clipboardTextWriteBlocked(false, false, 2) {
+		t.Fatal("an image without text must stay")
+	}
+	if clipboardTextWriteBlocked(false, false, 0) {
+		t.Fatal("an empty clipboard can take text")
+	}
+}
+
 func TestDesktopInputDenialIsPrivilegeIsolation(t *testing.T) {
 	if !desktopInputDenied(0, syscall.Errno(0)) {
 		t.Fatal("a false cursor move with no last error is denied input")

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
 )
 
@@ -95,5 +97,25 @@ func TestDesktopWithReadback(t *testing.T) {
 	t.Setenv(desktopVerifyEnv, "off")
 	if desktopVerifyEnabled() {
 		t.Fatal("flag off")
+	}
+}
+
+func TestMissingFocusedTextDoesNotMarkNotApplied(t *testing.T) {
+	old := desktopRemoteCtl
+	desktopRemoteCtl = func(context.Context, string, string, string, map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	}
+	t.Cleanup(func() { desktopRemoteCtl = old })
+	fields, ok := desktopFocusedA11yFields(context.Background(), agentruntime.Scope{TenantID: "t", UserID: "u"}, ":gui")
+	if ok || len(fields) != 0 {
+		t.Fatalf("fields %v ok %v", fields, ok)
+	}
+	got := desktopA11yFieldsVerdict("hello", fields)
+	if got != browser.ReadbackUnknown {
+		t.Fatalf("verdict %s", got)
+	}
+	out, err := desktopWithReadback("type", "typed hello", nil, got)
+	if err != nil || strings.Contains(out, desktopNotAppliedMarker) {
+		t.Fatalf("missing focused text was marked not applied: %q %v", out, err)
 	}
 }

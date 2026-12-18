@@ -9,6 +9,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Automation;
 // Minimal JSON writer/parser for our fixed shapes (no System.Web.Extensions).
@@ -17,8 +19,13 @@ namespace MaclawUIASidecar
 {
     class Program
     {
+        [DllImport("user32.dll")]
+        static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [STAThread]
         static void Main(string[] args)
         {
+            try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
             Console.InputEncoding = Encoding.UTF8;
             Console.OutputEncoding = Encoding.UTF8;
             string line;
@@ -40,7 +47,12 @@ namespace MaclawUIASidecar
                         int depth = JsonMini.GetInt(req, "depth", 3);
                         if (depth < 1) depth = 1;
                         if (depth > 8) depth = 8;
-                        var els = EnumWindows(window, depth);
+                        string hwnd = JsonMini.GetString(req, "hwnd");
+                        List<object> els;
+                        if (!string.IsNullOrEmpty(hwnd))
+                            els = EnumHandle(hwnd, depth);
+                        else
+                            els = EnumWindows(window, depth);
                         WriteOk(new Dictionary<string, object> { { "elements", els } });
                     }
                     else if (op == "find")
@@ -86,6 +98,14 @@ namespace MaclawUIASidecar
                         var r = PatternAt(JsonMini.GetInt(req, "x", 0), JsonMini.GetInt(req, "y", 0), "focus");
                         WriteOk(r);
                     }
+                    else if (op == "password_at")
+                    {
+                        WriteOk(PasswordAt(JsonMini.GetInt(req, "x", 0), JsonMini.GetInt(req, "y", 0)));
+                    }
+                    else if (op == "focus_info")
+                    {
+                        WriteOk(FocusInfo());
+                    }
                     else
                     {
                         WriteErr("unknown op: " + op);
@@ -113,6 +133,21 @@ namespace MaclawUIASidecar
             Console.WriteLine(JsonMini.Serialize(new Dictionary<string, object> {
                 { "ok", false }, { "error", msg ?? "" }
             }));
+        }
+
+        static List<object> EnumHandle(string hwnd, int depth)
+        {
+            var list = new List<object>();
+            long value;
+            if (!long.TryParse(hwnd, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value) || value == 0)
+                throw new InvalidOperationException("window handle is not a hex string");
+            AutomationElement el = null;
+            try { el = AutomationElement.FromHandle(new IntPtr(value)); }
+            catch { }
+            if (el == null)
+                throw new InvalidOperationException("window handle has no element");
+            list.Add(NodeFromElement(el, depth));
+            return list;
         }
 
         static List<object> EnumWindows(string window, int depth)
@@ -252,28 +287,39 @@ namespace MaclawUIASidecar
             string role = "";
             try { role = el.Current.ControlType.ProgrammaticName.Replace("ControlType.", ""); }
             catch { }
-            string val = "";
-            try
-            {
-                object pat;
-                if (el.TryGetCurrentPattern(ValuePattern.Pattern, out pat))
-                {
-                    var vp = pat as ValuePattern;
-                    if (vp != null) val = vp.Current.Value ?? "";
-                }
-            }
+            bool password = false;
+            bool known = false;
+            try { password = el.Current.IsPassword; known = true; }
             catch { }
+            // A failed read must not copy the control's value out.
+            if (!known)
+                password = true;
+            string val = "";
+            if (!password)
+            {
+                try
+                {
+                    object pat;
+                    if (el.TryGetCurrentPattern(ValuePattern.Pattern, out pat))
+                    {
+                        var vp = pat as ValuePattern;
+                        if (vp != null) val = vp.Current.Value ?? "";
+                    }
+                }
+                catch { }
+            }
 
             var node = new Dictionary<string, object>
             {
                 { "role", role },
                 { "name", SafeName(el) },
-                { "value", val },
                 { "x", (int)rect.X },
                 { "y", (int)rect.Y },
                 { "width", (int)rect.Width },
                 { "height", (int)rect.Height },
             };
+            if (password) node["password"] = true;
+            else node["value"] = val;
             string autoId = SafeAutomationId(el);
             if (!string.IsNullOrEmpty(autoId)) node["automation_id"] = autoId;
             var pats = CollectPatterns(el);
@@ -370,6 +416,47 @@ namespace MaclawUIASidecar
             return new Dictionary<string, object> { { "invoked", false }, { "strategy", "none" } };
         }
 
+        static Dictionary<string, object> PasswordAt(int x, int y)
+        {
+            // A missed read is not "this is a normal field". The caller
+            // refuses the write when this throws.
+            AutomationElement el = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+            if (el == null)
+                throw new InvalidOperationException("no control at the point");
+            return new Dictionary<string, object> { { "password", el.Current.IsPassword } };
+        }
+
+        static Dictionary<string, object> FocusInfo()
+        {
+            AutomationElement el = null;
+            try { el = AutomationElement.FocusedElement; }
+            catch { }
+            bool password = false;
+            string text = "";
+            string role = "";
+            if (el != null)
+            {
+                try { role = el.Current.ControlType.ProgrammaticName.Replace("ControlType.", ""); } catch { }
+                try { password = el.Current.IsPassword; } catch { }
+                if (!password)
+                {
+                    try
+                    {
+                        object pat;
+                        if (el.TryGetCurrentPattern(ValuePattern.Pattern, out pat))
+                        {
+                            var vp = pat as ValuePattern;
+                            if (vp != null) text = vp.Current.Value ?? "";
+                        }
+                    }
+                    catch { }
+                }
+            }
+            var node = new Dictionary<string, object> { { "password", password }, { "role", role } };
+            if (!password && text != "") node["text"] = text;
+            return node;
+        }
+
         static Dictionary<string, object> SetValueAt(int x, int y, string text)
         {
             AutomationElement el = null;
@@ -377,6 +464,11 @@ namespace MaclawUIASidecar
             catch { }
             if (el == null)
                 return new Dictionary<string, object> { { "set", false }, { "strategy", "none" } };
+            bool password;
+            try { password = el.Current.IsPassword; }
+            catch { return new Dictionary<string, object> { { "set", false }, { "strategy", "password" } }; }
+            if (password)
+                return new Dictionary<string, object> { { "set", false }, { "strategy", "password" } };
             object pat;
             try
             {

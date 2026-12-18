@@ -17,22 +17,23 @@ type windowsInputSimulator struct{}
 func NewInputSimulator() InputSimulator { return &windowsInputSimulator{} }
 
 var (
-	user32                    = syscall.NewLazyDLL("user32.dll")
-	procSetCursorPos          = user32.NewProc("SetCursorPos")
-	procGetSystemMetrics      = user32.NewProc("GetSystemMetrics")
-	procGetCursorPos          = user32.NewProc("GetCursorPos")
-	procSendInput             = user32.NewProc("SendInput")
-	procOpenClipboard         = user32.NewProc("OpenClipboard")
-	procCloseClipboard        = user32.NewProc("CloseClipboard")
-	procEmptyClipboard        = user32.NewProc("EmptyClipboard")
-	procSetClipboardData      = user32.NewProc("SetClipboardData")
-	procGetClipboardData      = user32.NewProc("GetClipboardData")
-	procCountClipboardFormats = user32.NewProc("CountClipboardFormats")
-	kernel32Clip              = syscall.NewLazyDLL("kernel32.dll")
-	procGlobalAlloc           = kernel32Clip.NewProc("GlobalAlloc")
-	procGlobalLock            = kernel32Clip.NewProc("GlobalLock")
-	procGlobalUnlock          = kernel32Clip.NewProc("GlobalUnlock")
-	procGlobalFree            = kernel32Clip.NewProc("GlobalFree")
+	user32                         = syscall.NewLazyDLL("user32.dll")
+	procSetCursorPos               = user32.NewProc("SetCursorPos")
+	procGetSystemMetrics           = user32.NewProc("GetSystemMetrics")
+	procGetCursorPos               = user32.NewProc("GetCursorPos")
+	procSendInput                  = user32.NewProc("SendInput")
+	procOpenClipboard              = user32.NewProc("OpenClipboard")
+	procCloseClipboard             = user32.NewProc("CloseClipboard")
+	procEmptyClipboard             = user32.NewProc("EmptyClipboard")
+	procSetClipboardData           = user32.NewProc("SetClipboardData")
+	procGetClipboardData           = user32.NewProc("GetClipboardData")
+	procCountClipboardFormats      = user32.NewProc("CountClipboardFormats")
+	procIsClipboardFormatAvailable = user32.NewProc("IsClipboardFormatAvailable")
+	kernel32Clip                   = syscall.NewLazyDLL("kernel32.dll")
+	procGlobalAlloc                = kernel32Clip.NewProc("GlobalAlloc")
+	procGlobalLock                 = kernel32Clip.NewProc("GlobalLock")
+	procGlobalUnlock               = kernel32Clip.NewProc("GlobalUnlock")
+	procGlobalFree                 = kernel32Clip.NewProc("GlobalFree")
 )
 
 const (
@@ -265,7 +266,7 @@ func (w *windowsInputSimulator) Type(text string) error {
 		return nil
 	}
 	if typeUsesClipboard(text) {
-		if err := typeViaClipboard(w, text); err == nil {
+		if err := w.pasteChord(text, "ctrl", "v"); err == nil {
 			return nil
 		}
 		// Clipboard busy or holding a file/image: fall back to keystrokes.
@@ -494,18 +495,47 @@ func clipboardSetText(text string) error {
 	return nil
 }
 
-// typeViaClipboard pastes text and restores a previous text clipboard.
-// A non-text clipboard (files, images) is left alone so the caller can fall
+// clipboardTextWriteBlocked reports that replacing the clipboard would
+// destroy a file or an image. A copied file usually also has its path as
+// text, so text on its own is not enough to allow the write. An empty
+// clipboard is writable.
+func clipboardTextWriteBlocked(fileOrImage, hadText bool, formats uintptr) bool {
+	if fileOrImage {
+		return true
+	}
+	return formats > 0 && !hadText
+}
+
+func clipboardHoldsFileOrImage() bool {
+	for _, format := range []uintptr{2, 8, 15, 17} { // bitmap, DIB, HDROP, DIBV5
+		r, _, _ := procIsClipboardFormatAvailable.Call(format)
+		if r != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func pasteChord(sim InputSimulator, text string, keys ...string) error {
+	w, ok := sim.(*windowsInputSimulator)
+	if !ok || len(keys) == 0 {
+		return ErrPasteChordUnavailable
+	}
+	return w.pasteChord(text, keys...)
+}
+
+// pasteChord pastes text with the given chord and restores a previous text
+// clipboard. A file or image clipboard is left alone so the caller can fall
 // back to Unicode keystrokes.
-func typeViaClipboard(w *windowsInputSimulator, text string) error {
+func (w *windowsInputSimulator) pasteChord(text string, keys ...string) error {
 	if !openClipboard() {
 		return fmt.Errorf("clipboard busy")
 	}
 	formats, _, _ := procCountClipboardFormats.Call()
 	prev, hadText := clipboardReadText()
-	if formats > 0 && !hadText {
+	if clipboardTextWriteBlocked(clipboardHoldsFileOrImage(), hadText, formats) {
 		closeClipboard()
-		return fmt.Errorf("clipboard holds non-text data")
+		return ErrClipboardUnchanged
 	}
 	procEmptyClipboard.Call()
 	if err := clipboardSetText(text); err != nil {
@@ -514,7 +544,7 @@ func typeViaClipboard(w *windowsInputSimulator, text string) error {
 	}
 	closeClipboard()
 
-	err := w.KeyCombo("ctrl", "v")
+	err := w.KeyCombo(keys...)
 	time.Sleep(60 * time.Millisecond)
 	if openClipboard() {
 		procEmptyClipboard.Call()

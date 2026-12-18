@@ -1392,6 +1392,7 @@ func (s *desktopEnvService) releaseBot(botID string) (desktopenv.Hold, bool) {
 		return hold, false
 	}
 	desktopScreenInputGate.clearMbot(botID)
+	desktopEnvDropA11y(botID)
 	s.forgetSessionIfFree(hold)
 	return hold, true
 }
@@ -1453,6 +1454,7 @@ func clearHostMbotOccupants(holds []desktopenv.Hold) {
 			continue
 		}
 		desktopScreenInputGate.clearMbot(hold.BotID)
+		desktopEnvDropA11y(hold.BotID)
 	}
 }
 

@@ -69,6 +69,69 @@ func TestDesktopEnvCtlComputerStepPageUpKey(t *testing.T) {
 	}
 }
 
+func TestComputerStepPastesNonASCIIIntoATerminal(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	oldWindows := desktopEnvHostWindows
+	oldRead, oldWrite := desktopEnvClipboardRead, desktopEnvClipboardWrite
+	oldNonText := desktopEnvClipboardHoldsNonText
+	oldSettle := desktopEnvTerminalPasteSettle
+	desktopEnvTerminalPasteSettle = 0
+	desktopEnvClipboardHoldsNonText = func() bool { return false }
+	desktopEnvHostWindows = func() []desktopEnvHostWindow {
+		return []desktopEnvHostWindow{{
+			ID: 1, Title: "PowerShell", Class: "WindowsTerminal.exe", Active: true,
+		}}
+	}
+	var wrote []string
+	desktopEnvClipboardRead = func(*desktopEnvService) (string, error) { return "old", nil }
+	desktopEnvClipboardWrite = func(_ *desktopEnvService, text string) error {
+		wrote = append(wrote, text)
+		return nil
+	}
+	t.Cleanup(func() {
+		desktopEnvHostWindows = oldWindows
+		desktopEnvClipboardRead, desktopEnvClipboardWrite = oldRead, oldWrite
+		desktopEnvClipboardHoldsNonText = oldNonText
+		desktopEnvTerminalPasteSettle = oldSettle
+	})
+	rec := &a11yTypeInput{}
+	svc.input = rec
+	pasted := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlComputerStep, "kind": "type", "text": "你好"},
+	})
+	if pasted["ok"] != true || rec.typed != "" || strings.Join(rec.keys, "+") != "ctrl+shift+v" {
+		t.Fatalf("terminal paste %#v keys %#v typed %q", pasted, rec.keys, rec.typed)
+	}
+	if len(wrote) != 2 || wrote[0] != "你好" || wrote[1] != "old" {
+		t.Fatalf("clipboard %#v", wrote)
+	}
+	rec.typed, rec.keys, wrote = "", nil, nil
+	desktopEnvHostWindows = func() []desktopEnvHostWindow {
+		return []desktopEnvHostWindow{{ID: 1, Title: "Command Prompt", Class: "cmd.exe", Active: true}}
+	}
+	typed := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlComputerStep, "kind": "type", "text": "你好"},
+	})
+	if typed["ok"] != true || rec.typed != "你好" || len(rec.keys) != 0 {
+		t.Fatalf("cmd type %#v keys %#v typed %q", typed, rec.keys, rec.typed)
+	}
+	rec.typed, rec.keys, wrote = "", nil, nil
+	desktopEnvHostWindows = func() []desktopEnvHostWindow {
+		return []desktopEnvHostWindow{{ID: 1, Title: "PowerShell", Class: "WindowsTerminal.exe", Active: true}}
+	}
+	desktopEnvClipboardHoldsNonText = func() bool { return true }
+	kept := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlComputerStep, "kind": "type", "text": "你好"},
+	})
+	if kept["ok"] != true || rec.typed != "你好" || len(rec.keys) != 0 || len(wrote) != 0 {
+		t.Fatalf("file clipboard %#v keys %#v typed %q wrote %#v", kept, rec.keys, rec.typed, wrote)
+	}
+}
+
 func TestDesktopEnvCtlComputerStepRejectsChatOccupant(t *testing.T) {
 	svc := desktopEnvCtlTestService(t)
 	desktopEnvCtlHold(t, svc)

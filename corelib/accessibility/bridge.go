@@ -20,11 +20,17 @@ type Element struct {
 	Handle       uintptr   `json:"-"`                  // platform-specific handle
 	AutomationID string    `json:"automation_id,omitempty"`
 	Patterns     []string  `json:"patterns,omitempty"`
+	// Password is set when the control hides its value. The value is not copied.
+	Password bool `json:"password,omitempty"`
 }
 
 // ErrUnsupportedPlatform is returned by no-op bridges so callers do not treat
 // a missing backend as a successful click or type.
 var ErrUnsupportedPlatform = fmt.Errorf("accessibility backend not supported on this platform")
+
+// ErrPasswordField means the control hides its value. Callers must not write
+// it with ValuePattern or with the keyboard.
+var ErrPasswordField = fmt.Errorf("password field")
 
 // Bridge provides cross-platform accessibility access.
 type Bridge interface {

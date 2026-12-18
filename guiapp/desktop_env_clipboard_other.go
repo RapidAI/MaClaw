@@ -7,3 +7,7 @@ package guiapp
 func desktopEnvClipboardFormats() (hasText bool, hasImage bool, known bool) {
 	return false, false, false
 }
+
+func desktopEnvClipboardHoldsNonTextOS() bool {
+	return false
+}

@@ -32,6 +32,7 @@ type psElement struct {
 	AutomationID string      `json:"automation_id,omitempty"`
 	Patterns     []string    `json:"patterns,omitempty"`
 	Children     []psElement `json:"children,omitempty"`
+	Password     bool        `json:"password,omitempty"`
 }
 
 func (e *psElement) toElement() Element {
@@ -41,12 +42,16 @@ func (e *psElement) toElement() Element {
 		Value:        e.Value,
 		AutomationID: e.AutomationID,
 		Patterns:     append([]string(nil), e.Patterns...),
+		Password:     e.Password,
 		Bounds: Rect{
 			X:      e.X,
 			Y:      e.Y,
 			Width:  e.Width,
 			Height: e.Height,
 		},
+	}
+	if e.Password {
+		el.Value = ""
 	}
 	for _, c := range e.Children {
 		el.Children = append(el.Children, c.toElement())

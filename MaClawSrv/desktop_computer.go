@@ -564,15 +564,37 @@ func desktopComputerEnv(ctx context.Context, scope agentruntime.Scope, display s
 		env.Exec = func(batch [][]string) (string, error) {
 			return "", errHostDesktopNoXdotool
 		}
-		// A real class makes every coordinate batch demand app_probe.
-		// The probe is not available on this screen yet, so the class
-		// stays empty and clicks by pixel still run.
-		env.WindowClass = func() string { return "" }
+		// The class is the same string the window list publishes.
+		// An empty class leaves coordinate clicks available. A browser
+		// class refuses a batch that names an element id.
+		env.WindowClass = func() string {
+			return desktopHostWindowClass(ctx, scope, display)
+		}
 		env.Act = func(step computeruse.Step) (string, error) {
 			return desktopComputerStepAct(ctx, scope, display, frame, step)
 		}
 	}
 	return env
+}
+
+// desktopHostWindowClass is the foreground window's process class from the
+// window list. It does not ask xdotool.
+func desktopHostWindowClass(ctx context.Context, scope agentruntime.Scope, display string) string {
+	out, err := computeruse.CtlOK(desktopCtlCall(ctx, scope, display, map[string]any{"op": desktop.CtlWindows}))
+	if err != nil {
+		return ""
+	}
+	windows, _ := out["windows"].([]any)
+	for _, raw := range windows {
+		item, _ := raw.(map[string]any)
+		active, _ := item["active"].(bool)
+		if !active {
+			continue
+		}
+		class, _ := item["class"].(string)
+		return strings.TrimSpace(class)
+	}
+	return ""
 }
 
 // desktopWindowCloseTargetsBrowser reports whether the window a close request

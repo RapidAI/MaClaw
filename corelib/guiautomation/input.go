@@ -1,6 +1,9 @@
 package guiautomation
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // InputSimulator provides cross-platform input event simulation.
 type InputSimulator interface {
@@ -32,6 +35,22 @@ func CursorPosition() (int, int, error) {
 // ErrUnsupportedPlatform is returned when no input backend exists so callers
 // do not treat a missing simulator as a successful click or type.
 var ErrUnsupportedPlatform = fmt.Errorf("input simulation not supported on this platform")
+
+// ErrPasteChordUnavailable means this simulator cannot paste with an
+// arbitrary chord. Callers fall back to their own clipboard path.
+var ErrPasteChordUnavailable = errors.New("paste chord is not available on this simulator")
+
+// ErrClipboardUnchanged means the clipboard holds a file or an image, so
+// a text write was refused. A copied file often also carries its path as
+// text; that text does not make the clipboard safe to replace.
+var ErrClipboardUnchanged = errors.New("clipboard holds non-text data")
+
+// PasteChord writes text, sends the chord, waits for the target to read
+// the clipboard, then restores the previous text. A file or image
+// clipboard is left as it was.
+func PasteChord(sim InputSimulator, text string, keys ...string) error {
+	return pasteChord(sim, text, keys...)
+}
 
 // ErrInputDenied is returned when the desktop refuses the input channel.
 // SetCursorPos failing with no last error, and SendInput returning

@@ -50,10 +50,7 @@ var desktopEnvCtlHubOps = map[string]bool{
 // desktopEnvCtlUnsupportedOps are the operations a personal computer
 // cannot do. They answer with a sentence the bot can act on instead of
 // pretending the work happened.
-var desktopEnvCtlUnsupportedOps = map[string]string{
-	desktop.CtlA11yProbe: "reading the accessibility tree of this computer is not available; take a screenshot to see what is on screen",
-	desktop.CtlA11yAct:   "acting on an accessibility element of this computer is not available; click by coordinates on a screenshot instead",
-}
+var desktopEnvCtlUnsupportedOps = map[string]string{}
 
 // desktopEnvCtlRequest is one control request as the Hub sends it: the
 // desktop user it belongs to, and the operation itself.
@@ -101,6 +98,10 @@ func (s *desktopEnvService) handleCtl(w http.ResponseWriter, r *http.Request) {
 		s.ctlWindows(w, r, in)
 	case op == desktop.CtlWindow:
 		s.ctlWindow(w, r, in, request)
+	case op == desktop.CtlA11yProbe:
+		s.ctlA11yProbe(w, r, in, request)
+	case op == desktop.CtlA11yAct:
+		s.ctlA11yAct(w, r, in, request)
 	case desktopEnvCtlUnsupportedOps[op] != "":
 		desktopEnvCtlFail(w, desktopEnvCtlUnsupportedOps[op])
 	default:

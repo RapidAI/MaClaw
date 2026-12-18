@@ -28,3 +28,19 @@ func desktopEnvClipboardFormats() (hasText bool, hasImage bool, known bool) {
 		available(desktopEnvClipboardFormatDibV5)
 	return text, image, true
 }
+
+// desktopEnvClipboardHoldsNonTextOS reports a file or image clipboard.
+// Explorer puts the file path on the clipboard as text next to CF_HDROP.
+// That text does not make the clipboard safe to replace. An empty
+// clipboard has neither, so writing text there is safe.
+func desktopEnvClipboardHoldsNonTextOS() bool {
+	_, hasImage, known := desktopEnvClipboardFormats()
+	if !known {
+		return false
+	}
+	if hasImage {
+		return true
+	}
+	r, _, _ := procIsClipboardFormatAvailable.Call(15) // CF_HDROP
+	return r != 0
+}
