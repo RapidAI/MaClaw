@@ -72,6 +72,7 @@ export function CompanionFigureStrip({ figures, messageId, lang = "en", docPath 
     const closeZoom = useCallback(() => setZoomed(""), []);
     const requested = useRef<Set<string>>(new Set());
     const retryTimers = useRef<Set<number>>(new Set());
+    const retryAttempts = useRef<Record<string, number>>({});
     const mounted = useRef(true);
     const [retryTick, setRetryTick] = useState(0);
 
@@ -96,7 +97,13 @@ export function CompanionFigureStrip({ figures, messageId, lang = "en", docPath 
                     setFailed((current) => ({ ...current, [figure.path]: true }));
                     // The figure may still be in flight on the host's side —
                     // the transcript lands before the image upload does.
-                    // Re-arm the request so a mounted strip pulls it again.
+                    // Re-arm the request so a mounted strip pulls it again,
+                    // but give up after a handful of tries so a permanently
+                    // missing figure does not poll the host (or the share
+                    // server) for the strip's whole lifetime.
+                    const attempts = (retryAttempts.current[figure.path] || 0) + 1;
+                    retryAttempts.current[figure.path] = attempts;
+                    if (attempts >= 5) return;
                     const timer = window.setTimeout(() => {
                         retryTimers.current.delete(timer);
                         if (!mounted.current) return;
@@ -130,11 +137,11 @@ export function CompanionFigureStrip({ figures, messageId, lang = "en", docPath 
         <div style={{ marginTop: 10 }} data-testid={`file-companion-figures-${messageId}`}>
             <div style={{ fontSize: 12, color: "var(--theme-text-muted, #5b6b80)", marginBottom: 6 }}>{heading}</div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                {figures.map((figure) => {
+                {figures.map((figure, index) => {
                     const dataURL = loaded[figure.path] || figureDataURLs.get(figure.path) || "";
                     const title = [figure.label, figure.caption, figure.path].filter(Boolean).join(" · ");
                     return (
-                        <figure key={figure.path} style={{ margin: 0, width: 168, border: "1px solid var(--theme-border, #e2e8f0)", borderRadius: 8, overflow: "hidden", background: "var(--theme-surface-muted, #f8fafc)" }}>
+                        <figure key={`${figure.path}-${index}`} style={{ margin: 0, width: 168, border: "1px solid var(--theme-border, #e2e8f0)", borderRadius: 8, overflow: "hidden", background: "var(--theme-surface-muted, #f8fafc)" }}>
                             {dataURL ? (
                                 <button
                                     type="button"

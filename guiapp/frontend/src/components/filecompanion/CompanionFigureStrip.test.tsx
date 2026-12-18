@@ -81,4 +81,32 @@ describe("CompanionFigureStrip retry timer", () => {
       vi.useRealTimers();
     }
   });
+
+  it("stops retrying after the retry cap", async () => {
+    vi.useFakeTimers();
+    const flush = async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    };
+    try {
+      figureDataURL.mockResolvedValue("");
+      const { unmount } = render(
+        <CompanionFigureStrip
+          figures={[{ label: "图1", caption: "示意图", path: "figures/never.png" }]}
+          messageId="m4"
+        />,
+      );
+      await act(async () => { await flush(); });
+      expect(figureDataURL).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {
+          vi.advanceTimersByTime(15000);
+          await flush();
+        });
+      }
+      expect(figureDataURL).toHaveBeenCalledTimes(5);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

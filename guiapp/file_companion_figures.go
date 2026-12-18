@@ -86,6 +86,9 @@ type companionFigureInventory struct {
 	// before it could answer, or a figure that could not be written sets it.
 	// A crop that ran and saved nothing stays final.
 	retry time.Time
+	// used is the last time this document's inventory was read or built, so
+	// eviction drops the least recently used document instead of a random one.
+	used time.Time
 }
 
 // The angle-bracket form is how markdown spells a target with spaces in it.
@@ -131,11 +134,15 @@ func (a *App) fileCompanionFiguresBounded(canonical string, cheapOnly bool) []co
 		return nil
 	}
 	st := a.companionRuntime()
+	now := time.Now()
 	st.mu.Lock()
 	cached := st.figures[canonical]
+	if cached != nil {
+		cached.used = now
+	}
 	st.mu.Unlock()
 	if cached != nil && cached.size == info.Size() && cached.mod == info.ModTime().UnixNano() {
-		if cached.retry.IsZero() || time.Now().Before(cached.retry) {
+		if cached.retry.IsZero() || now.Before(cached.retry) {
 			return cached.figures
 		}
 	}
@@ -152,12 +159,22 @@ func (a *App) fileCompanionFiguresBounded(canonical string, cheapOnly bool) []co
 		st.figures = map[string]*companionFigureInventory{}
 	}
 	if _, exists := st.figures[canonical]; !exists && len(st.figures) >= fileCompanionFigureCacheLimit {
-		for key := range st.figures {
-			delete(st.figures, key)
-			break
+		// Evict the least recently used entry: a randomized map victim could
+		// drop the document the user is reading right now and force a full
+		// re-extract on the next question.
+		oldestKey := ""
+		var oldest time.Time
+		for key, inv := range st.figures {
+			if oldestKey == "" || inv.used.Before(oldest) {
+				oldestKey = key
+				oldest = inv.used
+			}
+		}
+		if oldestKey != "" {
+			delete(st.figures, oldestKey)
 		}
 	}
-	st.figures[canonical] = &companionFigureInventory{size: info.Size(), mod: info.ModTime().UnixNano(), figures: figures, retry: retry}
+	st.figures[canonical] = &companionFigureInventory{size: info.Size(), mod: info.ModTime().UnixNano(), figures: figures, retry: retry, used: now}
 	st.mu.Unlock()
 	return figures
 }

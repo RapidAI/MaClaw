@@ -353,6 +353,7 @@ func (a *App) fileCompanionNoteKeyframes(userID, markdown, frameDir string) []Fi
 	matches := fileCompanionMarkdownImageRe.FindAllStringSubmatch(markdown, -1)
 	var figures []FileCompanionFigure
 	var listed []companionFigure
+	seen := map[string]bool{}
 	for _, match := range matches {
 		if len(figures) >= fileCompanionToolFigureCap {
 			break
@@ -370,6 +371,12 @@ func (a *App) fileCompanionNoteKeyframes(userID, markdown, frameDir string) []Fi
 		if err != nil || info.Size() < paperFigureMinBytes {
 			continue
 		}
+		// A model that repeats a frame path must not produce two strip rows
+		// for the same image (duplicate React keys and double tiles).
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
 		figures = append(figures, FileCompanionFigure{
 			Index:   len(figures) + 1,
 			Label:   alt,
@@ -1556,7 +1563,7 @@ func (a *App) fileCompanionRememberNote(userID, userText, canonical string) {
 	body := turn + "\n\n" + fileCompanionVideoNoteMarker + "\n\n" + agent.FilePathPromptPrefix + "\n" + canonical + "\n"
 	// Save replaces the session. The note pair has to carry the earlier
 	// transcript, or generating a note deletes the questions before it.
-	history := append([]agent.ConversationEntry(nil), a.fileCompanionHandler().memory.Load(userID)...)
+	history := a.fileCompanionHandler().memory.Load(userID)
 	history = append(history,
 		agent.ConversationEntry{Role: "user", Content: body},
 		agent.ConversationEntry{Role: "assistant", Content: fileCompanionVideoNoteStored},
