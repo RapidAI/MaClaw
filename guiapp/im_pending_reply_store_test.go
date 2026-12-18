@@ -124,6 +124,29 @@ func TestPendingAskUserDeleteWinsOverStaleHandler(t *testing.T) {
 	}
 }
 
+func TestFreshPendingAskUserSyncsDeletionAcrossHandlers(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	history := []agent.ConversationEntry{{Role: "assistant", Content: "which color?"}}
+	first := &IMMessageHandler{app: app}
+	second := &IMMessageHandler{app: app}
+	first.storePendingAskUser(desktopUserID, &pendingAskUserState{
+		Question: "which color?", History: history, Timestamp: time.Now(),
+	})
+	t.Cleanup(func() {
+		if store := first.ensurePendingReplyStore(); store != nil {
+			store.Close()
+		}
+	})
+	if !second.freshPendingAskUser(desktopUserID) {
+		t.Fatal("second handler should see the persisted question")
+	}
+
+	first.deletePendingAskUser(desktopUserID)
+	if second.freshPendingAskUser(desktopUserID) {
+		t.Fatal("a stale handler must not keep a deleted ask_user question fresh")
+	}
+}
+
 func TestPendingAskUserDeleteClearsAbsentSnapshotState(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	first := &IMMessageHandler{app: app}

@@ -416,7 +416,11 @@ func (h *IMMessageHandler) freshPendingAskUser(userID string) bool {
 	if h == nil || strings.TrimSpace(userID) == "" {
 		return false
 	}
-	h.ensurePendingReplyStore()
+	if store := h.ensurePendingReplyStore(); store != nil {
+		// Another handler may have answered or released the question since
+		// this one loaded its map. The deleted state must win here too.
+		h.syncPendingReplyStore(store)
+	}
 	raw, ok := h.pendingAskUser.Load(userID)
 	if !ok {
 		return false
