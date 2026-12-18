@@ -155,7 +155,7 @@ func digestPackage(pkg *importPackage) (ImportDigest, error) {
 			}
 			view.Shapes = append(view.Shapes, item)
 		}
-		for _, pic := range root.findAll("pic") {
+		for _, pic := range slidePics(root, rels) {
 			media := mediaBase(rels[firstBlipEmbed(pic)])
 			if media == "" {
 				continue
@@ -275,8 +275,16 @@ func slideBackgroundEmbed(root *xElem) string {
 }
 
 func firstBlipEmbed(root *xElem) string {
+	// A raster reference on <a:blip> wins over the Microsoft SVG extension.
+	// Some generators write only <asvg:svgBlip r:embed> under a bare <a:blip>;
+	// fall back to it so the digest and filler see that picture too.
 	for _, blip := range root.findAll("blip") {
 		if id := blip.attr("embed"); id != "" {
+			return id
+		}
+	}
+	for _, svg := range root.findAll("svgBlip") {
+		if id := svg.attr("embed"); id != "" {
 			return id
 		}
 	}
@@ -549,10 +557,13 @@ func slideTableElems(root *xElem) []*xElem {
 	return root.findAll("tbl")
 }
 
-func slidePics(root *xElem) []*xElem {
+// slidePics returns the pictures whose blip resolves to a media target, in
+// document order. digestPackage and fillPictures share this filter so a slot
+// picture index means the same picture on both sides.
+func slidePics(root *xElem, rels map[string]string) []*xElem {
 	var out []*xElem
 	for _, pic := range root.findAll("pic") {
-		if firstBlipEmbed(pic) != "" {
+		if mediaBase(rels[firstBlipEmbed(pic)]) != "" {
 			out = append(out, pic)
 		}
 	}

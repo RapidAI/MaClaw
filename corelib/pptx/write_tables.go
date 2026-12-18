@@ -152,7 +152,7 @@ func buildGoPPTTable(slide *ppt.Slide, spec OutlineTable, x, y, width, height in
 		bodySize = 13
 	}
 	for r := 0; r < rowCount; r++ {
-		header := r == 0
+		header := r == 0 && len(spec.Headers) > 0
 		for c := 0; c < colCount; c++ {
 			cell := table.GetCell(r, c)
 			text := ""

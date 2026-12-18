@@ -3,6 +3,7 @@ package pptx
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"io"
@@ -38,8 +39,6 @@ func validateImportedOutlineRich(outline Outline) error {
 
 type richSlideState struct {
 	files          map[string][]byte
-	slidePart      string
-	relsName       string
 	rels           []byte
 	nextRel        int
 	pkg            *importPackage
@@ -51,10 +50,9 @@ type richSlideState struct {
 // applyImportedRichContent fills the template's native tables, charts, and
 // pictures from the outline page and injects any rich content the template
 // has no slot for. Text was already replaced by fillSlideXML.
-func applyImportedRichContent(files map[string][]byte, slidePart, relsName string, rels, slideXML []byte, spec ImportedSlideSlot, values fillValues, pkg *importPackage) ([]byte, []byte, error) {
+func applyImportedRichContent(files map[string][]byte, rels, slideXML []byte, spec ImportedSlideSlot, values fillValues, pkg *importPackage) ([]byte, []byte, error) {
 	st := &richSlideState{
-		files: files, slidePart: slidePart, relsName: relsName,
-		rels: rels, nextRel: nextRelationshipID(rels), pkg: pkg,
+		files: files, rels: rels, nextRel: nextRelationshipID(rels), pkg: pkg,
 	}
 	raw := slideXML
 	var err error
@@ -70,7 +68,63 @@ func applyImportedRichContent(files map[string][]byte, slidePart, relsName strin
 	if raw, err = st.injectRemaining(raw, spec, values); err != nil {
 		return nil, nil, err
 	}
+	if importedRichTouched(spec, values) {
+		raw = ensureSlideNamespaces(raw)
+	}
 	return raw, st.rels, nil
+}
+
+// importedRichTouched reports whether a page received any table/chart/picture
+// edit or injection, so namespace repair only runs on pages that now carry
+// foreign fragments.
+func importedRichTouched(spec ImportedSlideSlot, values fillValues) bool {
+	if len(spec.Tables)+len(spec.Charts)+len(spec.Pictures) > 0 {
+		return true
+	}
+	if spec.Role != "content" {
+		return false
+	}
+	page := values.page
+	return len(page.tables)+len(page.charts)+len(page.images) > 0
+}
+
+// ensureSlideNamespaces adds the standard DrawingML, PresentationML, and
+// relationship namespace declarations to the slide root when missing. A
+// template written by another tool may declare only the prefixes its original
+// content used; injected GoPPT fragments (p:/a:/r:) would otherwise use an
+// undeclared prefix and PowerPoint would refuse the slide.
+func ensureSlideNamespaces(raw []byte) []byte {
+	root, err := documentElement(raw)
+	if err != nil || root.selfClose {
+		return raw
+	}
+	tag := raw[root.start:root.innerStart]
+	end := bytes.LastIndexByte(tag, '>')
+	if end < 0 {
+		return raw
+	}
+	head := tag[:end]
+	var extra []byte
+	for _, ns := range []struct{ prefix, uri string }{
+		{"a", "http://schemas.openxmlformats.org/drawingml/2006/main"},
+		{"p", "http://schemas.openxmlformats.org/presentationml/2006/main"},
+		{"r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"},
+	} {
+		if _, ok := root.attrs["xmlns:"+ns.prefix]; ok {
+			continue
+		}
+		extra = append(extra, " xmlns:"+ns.prefix+"=\""+ns.uri+"\""...)
+	}
+	if len(extra) == 0 {
+		return raw
+	}
+	out := make([]byte, 0, len(raw)+len(extra))
+	out = append(out, raw[:root.start]...)
+	out = append(out, head...)
+	out = append(out, extra...)
+	out = append(out, tag[end:]...)
+	out = append(out, raw[root.innerStart:]...)
+	return out
 }
 
 func enclosingGraphicFrame(el *xElem) *xElem {
@@ -232,11 +286,19 @@ func rebuildImportedTable(raw []byte, frame, tbl *xElem, data OutlineTable) ([]b
 	}
 	heights := distributeTableSpan(totalH, rows, oldHeights)
 	var headerCell, bodyCell *xElem
-	if len(trs) > 0 {
-		headerCell = firstCellOfRow(trs[0])
+	for r, tr := range trs {
+		cell := firstStyledCellOfRow(tr)
+		if cell == nil {
+			continue
+		}
+		if r == 0 {
+			headerCell = cell
+		} else if bodyCell == nil {
+			bodyCell = cell
+		}
 	}
-	if len(trs) > 1 {
-		bodyCell = firstCellOfRow(trs[1])
+	if headerCell == nil && len(trs) > 0 {
+		headerCell = firstCellOfRow(trs[0])
 	}
 	if bodyCell == nil {
 		bodyCell = headerCell
@@ -249,7 +311,7 @@ func rebuildImportedTable(raw []byte, frame, tbl *xElem, data OutlineTable) ([]b
 				text = matrix[r][c]
 			}
 			tpl := bodyCell
-			if r == 0 {
+			if r == 0 && len(data.Headers) > 0 {
 				tpl = headerCell
 			}
 			b.WriteString(buildImportedTableCell(raw, tpl, ap, text))
@@ -270,6 +332,32 @@ func firstCellOfRow(tr *xElem) *xElem {
 		}
 	}
 	return nil
+}
+
+// firstStyledCellOfRow skips hMerge/vMerge continuation cells: they usually
+// carry an empty tcPr and no run formatting, so cloning them into every
+// data cell would strip the template's table styling.
+func firstStyledCellOfRow(tr *xElem) *xElem {
+	if tr == nil {
+		return nil
+	}
+	for _, child := range tr.children {
+		if child.local != "tc" || isMergeContinuationCell(child) {
+			continue
+		}
+		return child
+	}
+	return nil
+}
+
+func isMergeContinuationCell(tc *xElem) bool {
+	for _, name := range []string{"hMerge", "vMerge"} {
+		v := strings.TrimSpace(tc.attr(name))
+		if v == "1" || strings.EqualFold(v, "true") {
+			return true
+		}
+	}
+	return false
 }
 
 // distributeTableSpan returns count sizes summing to total. When the original
@@ -321,14 +409,14 @@ func distributeTableSpan(total int64, count int, old []int64) []int64 {
 }
 
 func buildImportedTableCell(raw []byte, tpl *xElem, ap, text string) string {
-	esc := escapeXMLText(strings.TrimSpace(text))
+	text = sanitizeXMLText(strings.TrimSpace(text))
 	if tpl == nil || tpl.selfClose {
-		p := "<a:p>"
-		if esc != "" {
-			p += "<a:r><a:t>" + esc + "</a:t></a:r>"
+		p := "<" + ap + "p>"
+		if esc := escapeXMLText(text); esc != "" {
+			p += "<" + ap + "r><" + ap + "t>" + esc + "</" + ap + "t></" + ap + "r>"
 		}
-		p += "</a:p>"
-		return "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>" + p + "</a:txBody><a:tcPr/></a:tc>"
+		p += "</" + ap + "p>"
+		return "<" + ap + "tc><" + ap + "txBody><" + ap + "bodyPr/><" + ap + "lstStyle/>" + p + "</" + ap + "txBody><" + ap + "tcPr/></" + ap + "tc>"
 	}
 	cellPrefix := "a"
 	if tpl.prefix != "" {
@@ -378,20 +466,27 @@ func buildImportedTableCell(raw []byte, tpl *xElem, ap, text string) string {
 	if pPr == "" {
 		pPr = "<" + cp + "pPr/>"
 	}
-	para := "<" + cp + "p>" + pPr
-	if esc != "" {
-		if rPr == "" {
-			rPr = "<" + cp + "rPr lang=\"zh-CN\" dirty=\"0\"/>"
-		}
-		para += "<" + cp + "r>" + rPr + "<" + cp + "t>" + esc + "</" + cp + "t></" + cp + "r>"
+	if rPr == "" {
+		rPr = "<" + cp + "rPr lang=\"zh-CN\" dirty=\"0\"/>"
 	}
-	para += "</" + cp + "p>"
+	// A cell can carry line breaks from the outline; each line becomes its own
+	// paragraph so PowerPoint renders it as a line break instead of dropping
+	// the newline inside a single run.
+	var paras strings.Builder
+	for _, line := range strings.Split(text, "\n") {
+		line = sanitizeXMLText(strings.TrimSpace(line))
+		paras.WriteString("<" + cp + "p>" + pPr)
+		if esc := escapeXMLText(line); esc != "" {
+			paras.WriteString("<" + cp + "r>" + rPr + "<" + cp + "t>" + esc + "</" + cp + "t></" + cp + "r>")
+		}
+		paras.WriteString("</" + cp + "p>")
+	}
 	if tcPr == "" {
 		tcPr = "<" + cp + "tcPr/>"
 	}
 	var b strings.Builder
 	b.Write(startTag)
-	b.WriteString("<" + cp + "txBody>" + bodyPr + lstStyle + para + "</" + cp + "txBody>")
+	b.WriteString("<" + cp + "txBody>" + bodyPr + lstStyle + paras.String() + "</" + cp + "txBody>")
 	b.WriteString(tcPr)
 	b.WriteString("</" + cp + "tc>")
 	return b.String()
@@ -408,6 +503,12 @@ func (st *richSlideState) fillCharts(raw []byte, spec ImportedSlideSlot, values 
 		return nil, importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
 	}
 	refs := slideChartRefs(root)
+	rIdUse := map[string]int{}
+	for _, ref := range refs {
+		if rid := chartFrameRelID(ref.frame); rid != "" {
+			rIdUse[rid]++
+		}
+	}
 	type chartOp struct {
 		frame *xElem
 		fill  bool
@@ -431,11 +532,16 @@ func (st *richSlideState) fillCharts(raw []byte, spec ImportedSlideSlot, values 
 		ops = append(ops, op)
 	}
 	var edits []xmlEdit
+	var dropRelIDs []string
+	nextShapeID := maxShapeID(root)
 	for _, op := range ops {
 		if !op.fill {
 			continue
 		}
 		if op.chart == nil {
+			if id := chartFrameRelID(op.frame); id != "" && rIdUse[id] == 1 {
+				dropRelIDs = append(dropRelIDs, id)
+			}
 			edits = append(edits, xmlEdit{start: op.frame.start, end: op.frame.end})
 			continue
 		}
@@ -447,9 +553,61 @@ func (st *richSlideState) fillCharts(raw []byte, spec ImportedSlideSlot, values 
 		if err != nil {
 			return nil, err
 		}
+		// Keep the template frame's shape id: the donor deck numbers its
+		// first shape from 2, which would collide with an existing shape on
+		// the target slide. Only a frame without an id gets a fresh one.
+		shapeID := firstShapeID(op.frame)
+		if shapeID <= 0 {
+			nextShapeID++
+			shapeID = nextShapeID
+		}
+		frag = rewriteFirstShapeID(frag, shapeID)
+		// Only drop a relationship this frame exclusively owns; a shared
+		// chart relationship must stay for any other frame still using it.
+		if id := chartFrameRelID(op.frame); id != "" && rIdUse[id] == 1 {
+			dropRelIDs = append(dropRelIDs, id)
+		}
 		edits = append(edits, xmlEdit{start: op.frame.start, end: op.frame.end, repl: frag})
 	}
+	for _, id := range dropRelIDs {
+		st.rels = removeRelationship(st.rels, id)
+	}
 	return applyXMLEdits(raw, edits), nil
+}
+
+// chartFrameRelID returns the relationship id referenced by a chart frame.
+// Removing that relationship when the frame is replaced or dropped keeps the
+// stale template chart from riding along in every filled page's rels.
+func chartFrameRelID(frame *xElem) string {
+	if frame == nil {
+		return ""
+	}
+	for _, chart := range frame.findAll("chart") {
+		if id := chart.attrPrefixed("id"); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func removeRelationship(rels []byte, id string) []byte {
+	if len(rels) == 0 || id == "" {
+		return rels
+	}
+	root, err := documentElement(rels)
+	if err != nil || root.local != "Relationships" {
+		return rels
+	}
+	var edits []xmlEdit
+	for _, rel := range root.findAll("Relationship") {
+		if rel.attr("Id") == id {
+			edits = append(edits, xmlEdit{start: rel.start, end: rel.end})
+		}
+	}
+	if len(edits) == 0 {
+		return rels
+	}
+	return applyXMLEdits(rels, edits)
 }
 
 func (st *richSlideState) fillPictures(raw []byte, spec ImportedSlideSlot, values fillValues) ([]byte, error) {
@@ -462,7 +620,21 @@ func (st *richSlideState) fillPictures(raw []byte, spec ImportedSlideSlot, value
 	if err != nil {
 		return nil, importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
 	}
-	pics := slidePics(root)
+	pics := slidePics(root, relationshipTargets(st.rels))
+	// Count every blip reference before editing so a relationship shared with
+	// another picture or a background fill is kept when one picture changes.
+	// The Microsoft SVG extension references its media via asvg:svgBlip too.
+	rIdUse := map[string]int{}
+	for _, blip := range root.findAll("blip") {
+		if id := blip.attr("embed"); id != "" {
+			rIdUse[id]++
+		}
+	}
+	for _, svg := range root.findAll("svgBlip") {
+		if id := svg.attr("embed"); id != "" {
+			rIdUse[id]++
+		}
+	}
 	type picOp struct {
 		pic   *xElem
 		fill  bool
@@ -486,9 +658,15 @@ func (st *richSlideState) fillPictures(raw []byte, spec ImportedSlideSlot, value
 		ops = append(ops, op)
 	}
 	var edits []xmlEdit
+	var dropRelIDs []string
 	for _, op := range ops {
 		if !op.fill {
 			continue
+		}
+		for _, rid := range pictureBlipRelIDs(op.pic) {
+			if rIdUse[rid] == 1 {
+				dropRelIDs = append(dropRelIDs, rid)
+			}
 		}
 		if op.image == nil {
 			edits = append(edits, xmlEdit{start: op.pic.start, end: op.pic.end})
@@ -500,7 +678,31 @@ func (st *richSlideState) fillPictures(raw []byte, spec ImportedSlideSlot, value
 		}
 		edits = append(edits, imgEdits...)
 	}
+	for _, id := range dropRelIDs {
+		st.rels = removeRelationship(st.rels, id)
+	}
 	return applyXMLEdits(raw, edits), nil
+}
+
+// pictureBlipRelIDs lists the image relationship ids referenced by a picture,
+// including the nested asvg:svgBlip reference PowerPoint uses for SVG artwork.
+func pictureBlipRelIDs(pic *xElem) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	for _, blip := range pic.findAll("blip") {
+		add(blip.attr("embed"))
+	}
+	for _, svg := range pic.findAll("svgBlip") {
+		add(svg.attr("embed"))
+	}
+	return out
 }
 
 // replacePictureEdits swaps the picture's image media for the outline image
@@ -510,20 +712,42 @@ func (st *richSlideState) replacePictureEdits(raw []byte, pic *xElem, img Outlin
 	if err != nil {
 		return nil, err
 	}
+	blips := pic.findAll("blip")
+	if len(blips) == 0 {
+		return nil, importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+	}
+	// Pick the blip that carries the embed, mirroring firstBlipEmbed: the
+	// first blip in document order may be an empty one, and an SVG-only
+	// picture carries its reference on a nested asvg:svgBlip instead.
+	var blip *xElem
+	for _, b := range blips {
+		if b.attr("embed") != "" {
+			blip = b
+			break
+		}
+	}
+	if blip == nil {
+		blip = blips[0]
+	}
 	rID := fmt.Sprintf("rId%d", st.nextRel)
 	st.nextRel++
 	mediaName := nextMediaName(st.files, ext)
 	st.files["ppt/media/"+mediaName] = body
 	ensureDefaultContentType(st.files, ext, mime)
 	st.rels = appendRelationship(st.rels, rID, relationshipTypeImage, relativeZipTarget("ppt/slides", "ppt/media/"+mediaName))
-	blips := pic.findAll("blip")
-	if len(blips) == 0 {
-		return nil, importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+	oldTag := raw[blip.start:blip.innerStart]
+	newTag := replaceTagAttr(oldTag, "embed", rID)
+	if bytes.Equal(newTag, oldTag) {
+		newTag = appendTagAttr(oldTag, "r:embed", rID)
 	}
-	blip := blips[0]
-	newTag := replaceTagAttr(raw[blip.start:blip.innerStart], "embed", rID)
 	var edits []xmlEdit
 	edits = append(edits, xmlEdit{start: blip.start, end: blip.innerStart, repl: newTag})
+	// Drop any Microsoft SVG extension reference in this picture: it would
+	// otherwise keep pointing at the old SVG part after the raster embed is
+	// replaced, and PowerPoint prefers the SVG when both are present.
+	for _, svg := range pic.findAll("svgBlip") {
+		edits = append(edits, xmlEdit{start: svg.start, end: svg.end})
+	}
 	var srcRect *xElem
 	if rects := pic.findAll("srcRect"); len(rects) > 0 {
 		srcRect = rects[0]
@@ -664,7 +888,7 @@ func (st *richSlideState) injectRemaining(raw []byte, spec ImportedSlideSlot, va
 	}
 	band := region
 	var edits []xmlEdit
-	if len(bodies) > 0 && region.h >= emuIn(1.8) {
+	if len(bodies) > 0 {
 		bandH := region.h * 45 / 100
 		if bandH < emuIn(1.4) {
 			bandH = emuIn(1.4)
@@ -672,20 +896,37 @@ func (st *richSlideState) injectRemaining(raw []byte, spec ImportedSlideSlot, va
 		if bandH > region.h-emuIn(0.6) {
 			bandH = region.h / 2
 		}
+		if bandH < emuIn(0.5) {
+			return nil, fmt.Errorf("pptx_slide_rich_no_room")
+		}
 		band = contentBox{x: region.x, y: region.y + region.h - bandH, w: region.w, h: bandH}
 		gap := emuIn(0.12)
+		shrunk := false
 		for _, b := range bodies {
+			if b.y+b.cy <= band.y-gap {
+				continue // wholly above the band: nothing to shrink
+			}
 			if b.y >= band.y-gap {
-				continue
+				// The body starts inside the band and cannot be shortened
+				// upward without moving it; placing the band here covers it.
+				return nil, fmt.Errorf("pptx_slide_rich_no_room")
 			}
 			newH := band.y - gap - b.y
-			if newH < emuIn(0.45) || newH >= b.cy {
-				continue
+			if newH < emuIn(0.3) || newH >= b.cy {
+				return nil, fmt.Errorf("pptx_slide_rich_no_room")
 			}
-			if extEl := firstTransformExt(b.sp); extEl != nil {
-				newTag := replaceTagAttr(raw[extEl.start:extEl.innerStart], "cy", strconv.FormatInt(newH, 10))
-				edits = append(edits, xmlEdit{start: extEl.start, end: extEl.innerStart, repl: newTag})
+			extEl := firstTransformExt(b.sp)
+			if extEl == nil {
+				return nil, fmt.Errorf("pptx_slide_rich_no_room")
 			}
+			newTag := replaceTagAttr(raw[extEl.start:extEl.innerStart], "cy", strconv.FormatInt(newH, 10))
+			edits = append(edits, xmlEdit{start: extEl.start, end: extEl.innerStart, repl: newTag})
+			shrunk = true
+		}
+		// Without a shrink the band would sit on top of the body text: a
+		// cramped template has no room to inject rich content alongside it.
+		if !shrunk {
+			return nil, fmt.Errorf("pptx_slide_rich_no_room")
 		}
 	}
 	type richItem struct {
@@ -790,10 +1031,16 @@ func (st *richSlideState) donorImageFragment(p string, x, y, maxW, maxH int64) (
 	if err != nil {
 		return nil, err
 	}
-	bw, bh := maxW, maxW*cfgH/cfgW
+	// SVG (and a BMP header without readable dimensions) reports zero size;
+	// fall back to the native writer's 4:3 box instead of dividing by zero.
+	aspectW, aspectH := int64(4), int64(3)
+	if cfgW > 0 && cfgH > 0 {
+		aspectW, aspectH = cfgW, cfgH
+	}
+	bw, bh := maxW, maxW*aspectH/aspectW
 	if bh > maxH {
 		bh = maxH
-		bw = maxH * cfgW / cfgH
+		bw = maxH * aspectW / aspectH
 	}
 	bx := x + (maxW-bw)/2
 	by := y + (maxH-bh)/2
@@ -862,13 +1109,17 @@ type donorRel struct {
 	external    bool
 }
 
-var donorRelAttrRE = regexp.MustCompile(`(?i)[A-Za-z][A-Za-z0-9_]*:(?:id|embed|link)\s*=\s*["']([^"']+)["']`)
+// donorRelAttrRE matches relationship id-bearing attributes in a donor shape
+// fragment (r:id, r:embed, r:link, or the unprefixed forms). The leading
+// boundary keeps attribute names such as "invalid" from matching "id"; the
+// quoted value keeps text runs from matching.
+var donorRelAttrRE = regexp.MustCompile(`(?i)([ \t\r\n</])((?:[A-Za-z_][A-Za-z0-9_.-]*:)?(?:id|embed|link))([ \t\r\n]*=[ \t\r\n]*)(["'])([^"']+)(["'])`)
 
 func referencedRelIDs(frag []byte, rels map[string]donorRel) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, m := range donorRelAttrRE.FindAllSubmatch(frag, -1) {
-		id := string(m[1])
+		id := string(m[5])
 		if seen[id] {
 			continue
 		}
@@ -882,8 +1133,8 @@ func referencedRelIDs(frag []byte, rels map[string]donorRel) []string {
 }
 
 func (st *richSlideState) attachDonorFragment(frag []byte, donor map[string][]byte, rels map[string]donorRel) ([]byte, error) {
-	out := frag
 	visited := map[string]string{}
+	mapping := map[string]string{}
 	for _, oldID := range referencedRelIDs(frag, rels) {
 		rel := rels[oldID]
 		newID := fmt.Sprintf("rId%d", st.nextRel)
@@ -902,10 +1153,85 @@ func (st *richSlideState) attachDonorFragment(frag []byte, donor map[string][]by
 			st.rels = appendRelationship(st.rels, newID, rel.typ, relativeZipTarget("ppt/slides", dest))
 			st.nextRel++
 		}
-		out = bytes.ReplaceAll(out, []byte("\""+oldID+"\""), []byte("\""+newID+"\""))
-		out = bytes.ReplaceAll(out, []byte("'"+oldID+"'"), []byte("'"+newID+"'"))
+		mapping[oldID] = newID
 	}
-	return out, nil
+	return rewriteDonorRelIDs(frag, mapping), nil
+}
+
+// rewriteDonorRelIDs rewrites relationship IDs in one pass and only inside tag
+// attributes. Sequential bytes.ReplaceAll passes could rewrite an ID inserted
+// by an earlier pass when a new ID equals a later old ID, and would also touch
+// text runs that happen to spell an ID.
+func rewriteDonorRelIDs(frag []byte, mapping map[string]string) []byte {
+	if len(mapping) == 0 {
+		return frag
+	}
+	var out bytes.Buffer
+	out.Grow(len(frag))
+	at := 0
+	for i := 0; i < len(frag); {
+		if frag[i] != '<' {
+			i++
+			continue
+		}
+		end := donorTagEnd(frag, i)
+		if end <= i {
+			i++
+			continue
+		}
+		out.Write(frag[at:i])
+		tag := frag[i:end]
+		rewritten := donorRelAttrRE.ReplaceAllFunc(tag, func(m []byte) []byte {
+			parts := donorRelAttrRE.FindSubmatch(m)
+			if parts == nil {
+				return m
+			}
+			newID, ok := mapping[string(parts[5])]
+			if !ok {
+				return m
+			}
+			b := make([]byte, 0, len(m)+len(newID))
+			b = append(b, parts[1]...)
+			b = append(b, parts[2]...)
+			b = append(b, parts[3]...)
+			b = append(b, parts[4]...)
+			b = append(b, newID...)
+			b = append(b, parts[6]...)
+			return b
+		})
+		out.Write(rewritten)
+		at = end
+		i = end
+	}
+	if at < len(frag) {
+		out.Write(frag[at:])
+	}
+	return out.Bytes()
+}
+
+// donorTagEnd returns the index just past the '>' that closes the tag opening
+// at start, respecting quoted attribute values. It returns start when the '<'
+// does not begin a well-formed tag.
+func donorTagEnd(b []byte, start int) int {
+	var quote byte
+	for i := start + 1; i < len(b); i++ {
+		c := b[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '>':
+			return i + 1
+		case '<':
+			return i
+		}
+	}
+	return len(b)
 }
 
 // copyDonorPart copies a donor package part and its non-image relationship
@@ -1080,20 +1406,51 @@ func readOutlineImageFile(p string) (body []byte, cfgW, cfgH int64, ext, mime st
 		return nil, 0, 0, "", "", fmt.Errorf("pptx_slide_image_unreadable: %s: %v", p, err)
 	}
 	cfg, format, cfgErr := image.DecodeConfig(bytes.NewReader(body))
-	if cfgErr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-		return nil, 0, 0, "", "", fmt.Errorf("pptx_slide_image_unreadable: %s: %v", p, cfgErr)
+	if cfgErr == nil && cfg.Width > 0 && cfg.Height > 0 {
+		switch format {
+		case "jpeg":
+			ext, mime = "jpeg", "image/jpeg"
+		case "png":
+			ext, mime = "png", "image/png"
+		case "gif":
+			ext, mime = "gif", "image/gif"
+		default:
+			ext, mime = format, "image/"+format
+		}
+		return body, int64(cfg.Width), int64(cfg.Height), ext, mime, nil
 	}
-	switch format {
-	case "jpeg":
-		ext, mime = "jpeg", "image/jpeg"
-	case "png":
-		ext, mime = "png", "image/png"
-	case "gif":
-		ext, mime = "gif", "image/gif"
-	default:
-		ext, mime = format, "image/"+format
+	// GoPPT also embeds BMP and SVG, which image.DecodeConfig has no decoder
+	// for; sniff their bytes so the imported-template path accepts the same
+	// images the native writer does instead of failing them as unreadable.
+	if ext, mime, w, h, ok := sniffVectorOrBitmapImage(body); ok {
+		return body, w, h, ext, mime, nil
 	}
-	return body, int64(cfg.Width), int64(cfg.Height), ext, mime, nil
+	return nil, 0, 0, "", "", fmt.Errorf("pptx_slide_image_unreadable: %s: %v", p, cfgErr)
+}
+
+// sniffVectorOrBitmapImage recognises BMP and SVG payloads. BMP dimensions
+// come from its header; SVG reports zero so callers pick a 4:3 box and skip
+// cropping (the SVG carries its own viewBox).
+func sniffVectorOrBitmapImage(body []byte) (ext, mime string, w, h int64, ok bool) {
+	if len(body) >= 26 && body[0] == 'B' && body[1] == 'M' {
+		width := int32(binary.LittleEndian.Uint32(body[18:22]))
+		height := int32(binary.LittleEndian.Uint32(body[22:26]))
+		if height < 0 { // top-down BMP stores a negative height
+			height = -height
+		}
+		if width > 0 && height > 0 {
+			return "bmp", "image/bmp", int64(width), int64(height), true
+		}
+		return "bmp", "image/bmp", 0, 0, true
+	}
+	head := bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF})
+	if len(head) > 1024 {
+		head = head[:1024]
+	}
+	if bytes.Contains(bytes.ToLower(head), []byte("<svg")) {
+		return "svg", "image/svg+xml", 0, 0, true
+	}
+	return "", "", 0, 0, false
 }
 
 func nextMediaName(files map[string][]byte, ext string) string {
@@ -1118,12 +1475,13 @@ func nextMediaName(files map[string][]byte, ext string) string {
 			maxN = n
 		}
 	}
-	for n := maxN + 1; ; n++ {
+	for n := maxN + 1; n < maxN+10000; n++ {
 		name := "image" + strconv.Itoa(n) + "." + ext
 		if _, exists := files["ppt/media/"+name]; !exists {
 			return name
 		}
 	}
+	return "image" + strconv.Itoa(maxN+10000) + "." + ext
 }
 
 func ensureDefaultContentType(files map[string][]byte, ext, contentType string) {
@@ -1145,6 +1503,15 @@ func ensureDefaultContentType(files map[string][]byte, ext, contentType string) 
 	out = append(out, entry...)
 	out = append(out, raw[idx:]...)
 	files["[Content_Types].xml"] = out
+}
+
+func firstShapeID(el *xElem) int {
+	for _, nv := range el.findAll("cNvPr") {
+		if n, err := strconv.Atoi(strings.TrimSpace(nv.attr("id"))); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
 }
 
 func maxShapeID(root *xElem) int {
@@ -1226,6 +1593,19 @@ func replaceTagAttr(tag []byte, local, newVal string) []byte {
 		}
 	}
 	return tag
+}
+
+// appendTagAttr adds an attribute to an opening tag that does not carry it
+// yet, inserting before the closing '>' or '/>'.
+func appendTagAttr(tag []byte, name, val string) []byte {
+	s := string(tag)
+	end := len(s)
+	if strings.HasSuffix(s, "/>") {
+		end = len(s) - 2
+	} else if strings.HasSuffix(s, ">") {
+		end = len(s) - 1
+	}
+	return []byte(s[:end] + ` ` + name + `="` + escapeXMLAttr(val) + `"` + s[end:])
 }
 
 func stripTagAttrs(tag []byte, locals ...string) []byte {

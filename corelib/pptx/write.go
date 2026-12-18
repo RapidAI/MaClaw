@@ -260,8 +260,22 @@ func computeSlideContentLayout(spec OutlineSlide, box contentBox) slideContentLa
 			layout.tableH = tableH
 			top := contentBox{x: box.x, y: contentY, w: contentWidth, h: contentHeight - tableH - deckGutter}
 			if top.h < emuIn(1.0) {
-				top.h = contentHeight
+				// Too short for two stacked bands: shrink the table band so
+				// the upper block keeps a usable height and the regions do
+				// not overlap.
+				room := contentHeight - deckGutter - emuIn(1.0)
+				if room < emuIn(0.5) {
+					room = (contentHeight - deckGutter) / 2
+				}
+				if room > 0 {
+					tableH = room
+				}
 				layout.tableY = contentY + contentHeight - tableH
+				layout.tableH = tableH
+				top.h = contentHeight - tableH - deckGutter
+				if top.h < 0 {
+					top.h = 0
+				}
 			}
 			upper := computeSlideContentLayout(OutlineSlide{
 				Title: spec.Title, Bullets: spec.Bullets, Images: spec.Images, Charts: spec.Charts,

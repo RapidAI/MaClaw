@@ -320,7 +320,7 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 		} else {
 			relBytes = []byte(emptyRels)
 		}
-		edited, relBytes, err = applyImportedRichContent(files, slidePart, relName, relBytes, edited, plan.spec, plan.values, pkg)
+		edited, relBytes, err = applyImportedRichContent(files, relBytes, edited, plan.spec, plan.values, pkg)
 		if err != nil {
 			return err
 		}
