@@ -3,6 +3,7 @@ package guiapp
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/goal"
@@ -68,6 +69,37 @@ func TestHandleGoalCreateRemoteUnarmedDefersContinuation(t *testing.T) {
 	g := h.getGoalStore().Get(userID)
 	if g == nil || g.Objective != "ship feature" || g.Status != goal.StatusFailed {
 		t.Fatalf("goal should be stored as failed: %+v", g)
+	}
+}
+
+func TestHandleGoalCreateReleasesOldWaitingQuestion(t *testing.T) {
+	h := &IMMessageHandler{goalStore: goal.NewStore(""), memory: agent.NewConversationMemory()}
+	defer h.memory.Stop()
+	asked := `desktop-user:C:/work/bird2`
+	stored := `desktop-user:C:\work\bird2`
+	history := []agent.ConversationEntry{
+		{Role: "user", Content: "做游戏"},
+		{Role: "assistant", Content: "which file?"},
+	}
+	h.memory.Save(asked, history)
+	h.pendingAskUser.Store(stored, &pendingAskUserState{
+		Question:  "which file?",
+		History:   history,
+		Timestamp: time.Now(),
+	})
+	if !h.freshPendingAskUserAny(asked) {
+		t.Fatal("test fixture should hold a fresh twin-spelling question")
+	}
+
+	resp := h.handleGoalCreate(IMUserMessage{UserID: asked, Text: "/goal build bird"}, "build bird")
+	if resp == nil || resp.Error != "" {
+		t.Fatalf("create resp=%+v", resp)
+	}
+	if _, still := h.pendingAskUser.Load(stored); still {
+		t.Fatal("a new goal must release the previous waiting question")
+	}
+	if g := h.getGoalStore().Get(asked); g == nil || g.Status != goal.StatusActive {
+		t.Fatalf("created goal = %+v", g)
 	}
 }
 

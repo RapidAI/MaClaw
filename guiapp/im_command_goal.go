@@ -302,6 +302,10 @@ func (h *IMMessageHandler) handleGoalCreate(msg IMUserMessage, objective string)
 			"創建目標失敗: %v"), err)}
 	}
 
+	// A new goal replaces any waiting question from the previous task. The
+	// old question would otherwise keep owning the next message and hold the
+	// first continuation in "awaiting" state.
+	h.deletePendingAskUserAny(writeID)
 	// Pure coding: keep session plan banner in sync with /goal objective.
 	h.syncCodingWorkbenchSessionPlanFromGoal(userID, objective)
 	// Ensure sticky pure-coding routing is still armed so the first continuation
