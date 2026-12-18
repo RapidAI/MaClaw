@@ -235,6 +235,9 @@ func (h *IMMessageHandler) handleGoalCommand(msg IMUserMessage, trimmed string) 
 		// a leftover local project path is not an SSH session.
 		if wasPaused {
 			h.ensurePureCodingArmedForGoalContinuation(userID)
+			// Same as the bar's Continue: resuming replaces the old waiting
+			// question, even when the remote guard keeps the goal paused.
+			h.deletePendingAskUserAny(before.id)
 			if text, blocked := h.pauseGoalForUnarmedRemote(userID); blocked {
 				return &IMAgentResponse{Text: "目标仍处于暂停。\n" + text}
 			}

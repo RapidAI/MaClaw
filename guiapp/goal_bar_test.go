@@ -523,6 +523,81 @@ func TestUpdateSessionGoalReleasesWaitingQuestionOnDeadRemote(t *testing.T) {
 	}
 }
 
+func TestGoalSlashResumeReleasesWaitingQuestion(t *testing.T) {
+	app, store, engine := newGoalBarApp(t)
+	const userID = "desktop-user"
+	t.Cleanup(func() { engine.CancelPending(userID) })
+	g, err := store.Set(userID, "keep going")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !store.Pause(userID, g.GoalID) {
+		t.Fatal("pause")
+	}
+	h := app.imHandler
+	h.memory = agent.NewConversationMemory()
+	h.memory.Save(userID, []agent.ConversationEntry{{Role: "assistant", Content: "which file?"}})
+	h.pendingAskUser.Store(userID, &pendingAskUserState{Question: "which file?", Timestamp: time.Now()})
+	if !h.freshPendingAskUser(userID) {
+		t.Fatal("test fixture should be a fresh pending question")
+	}
+
+	resp := h.handleGoalCommand(IMUserMessage{UserID: userID, Platform: "desktop", Text: "/goal resume"}, "/goal resume")
+	if resp == nil || !strings.Contains(resp.Text, "Goal resumed") {
+		t.Fatalf("resume = %+v", resp)
+	}
+	if _, ok := h.pendingAskUser.Load(userID); ok {
+		t.Fatal("/goal resume must release the old waiting question")
+	}
+	got := store.Get(userID)
+	if got == nil || got.Status != goal.StatusActive || !goalBarPending(engine, userID) {
+		t.Fatalf("resumed goal=%+v pending=%v", got, goalBarPending(engine, userID))
+	}
+}
+
+func TestGoalSlashResumeReleasesWaitingQuestionAcrossSlashSpellings(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows slash/backslash session twin")
+	}
+	app, store, engine := newGoalBarApp(t)
+	dir := t.TempDir()
+	stored := "desktop-user:" + strings.ReplaceAll(dir, "/", `\`)
+	asked := "desktop-user:" + strings.ReplaceAll(dir, `\`, "/")
+	if stored == asked {
+		t.Fatal("test fixture needs two slash spellings")
+	}
+	t.Cleanup(func() {
+		engine.CancelPending(stored)
+		engine.CancelPending(asked)
+	})
+	g, err := store.Set(stored, "old command")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !store.Pause(stored, g.GoalID) {
+		t.Fatal("pause")
+	}
+	h := app.imHandler
+	h.memory = agent.NewConversationMemory()
+	h.memory.Save(asked, []agent.ConversationEntry{{Role: "assistant", Content: "which file?"}})
+	h.pendingAskUser.Store(asked, &pendingAskUserState{Question: "which file?", Timestamp: time.Now()})
+	if !h.freshPendingAskUser(asked) {
+		t.Fatal("test fixture should be a fresh pending question")
+	}
+
+	resp := h.handleGoalCommand(IMUserMessage{UserID: asked, Platform: "desktop", Text: "/goal resume"}, "/goal resume")
+	if resp == nil || !strings.Contains(resp.Text, "Goal resumed") {
+		t.Fatalf("resume across spellings = %+v", resp)
+	}
+	if _, ok := h.pendingAskUser.Load(asked); ok {
+		t.Fatal("/goal resume across spellings left the old question owning the next message")
+	}
+	got := store.Get(stored)
+	if got == nil || got.Status != goal.StatusActive || !goalBarPending(engine, stored) {
+		t.Fatalf("resumed goal=%+v pending=%v", got, goalBarPending(engine, stored))
+	}
+}
+
 func TestCancelSessionPausesActiveGoalBetweenTurns(t *testing.T) {
 	for _, withTimer := range []bool{false, true} {
 		name := "no timer"
