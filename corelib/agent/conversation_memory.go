@@ -390,6 +390,10 @@ type conversationSession struct {
 	persistedRawEntries []ConversationEntry
 	entryOrder          map[string]int
 	entriesLoaded       bool
+	// entriesEpoch bumps whenever a direct SQLite write commits for this
+	// session. A concurrent full load compares the epoch it started with so
+	// rows read before that commit are not installed as the current cache.
+	entriesEpoch uint64
 	// clearEntries deletes every stored node for this session on the next
 	// SQLite flush without requiring the old transcript to be loaded first.
 	clearEntries bool

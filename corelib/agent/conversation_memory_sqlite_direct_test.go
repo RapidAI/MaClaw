@@ -42,6 +42,13 @@ func TestConversationSQLiteUnloadedSavePreservesInactiveBranchesWithoutLoad(t *t
 	cm := NewPersistentConversationMemory(path)
 	defer cm.Stop()
 	loaded := recordSessionEntriesLoads(t)
+	var n1UpdatedBefore, n2UpdatedBefore int64
+	if err := cm.sqlite.db.QueryRow(`SELECT updated_at_ns FROM conversation_entries WHERE session_id='desktop-user' AND node_id='n1'`).Scan(&n1UpdatedBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := cm.sqlite.db.QueryRow(`SELECT updated_at_ns FROM conversation_entries WHERE session_id='desktop-user' AND node_id='n2'`).Scan(&n2UpdatedBefore); err != nil {
+		t.Fatal(err)
+	}
 
 	cm.Save("desktop-user", []ConversationEntry{
 		{Role: "user", Content: "root", ID: "n1", Timestamp: 1},
@@ -95,6 +102,16 @@ func TestConversationSQLiteUnloadedSavePreservesInactiveBranchesWithoutLoad(t *t
 		if orders[i] <= orders[i-1] {
 			t.Fatalf("entry orders = %v, want increasing", orders)
 		}
+	}
+	var n1UpdatedAfter, n2UpdatedAfter int64
+	if err := db.QueryRow(`SELECT updated_at_ns FROM conversation_entries WHERE session_id='desktop-user' AND node_id='n1'`).Scan(&n1UpdatedAfter); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT updated_at_ns FROM conversation_entries WHERE session_id='desktop-user' AND node_id='n2'`).Scan(&n2UpdatedAfter); err != nil {
+		t.Fatal(err)
+	}
+	if n1UpdatedAfter != n1UpdatedBefore || n2UpdatedAfter != n2UpdatedBefore {
+		t.Fatalf("unchanged rows were rewritten: n1 %d->%d, n2 %d->%d", n1UpdatedBefore, n1UpdatedAfter, n2UpdatedBefore, n2UpdatedAfter)
 	}
 
 	cm.Stop()

@@ -10,21 +10,51 @@ import (
 	"time"
 )
 
-// directSQLiteEntryPlan sanitizes the resolved entries and compares them with
-// the already-persisted active-branch baseline. Deletes are intentionally
-// dropped: Save/UpdateEntries never remove inactive branches, and the
-// session's stored rows that were not on the active path stay untouched.
+// directSQLiteEntryPlan diffs the resolved entries against the already
+// persisted active-branch baseline. Rows loaded from SQLite are already
+// sanitized, so an unchanged entry is skipped before the sanitize pass; only
+// new or rewritten entries pay for it. Deletes are intentionally dropped:
+// Save/UpdateEntries never remove inactive branches, and the session's stored
+// rows that were not on the active path stay untouched.
 func directSQLiteEntryPlan(allEntries, baseline []ConversationEntry) (sqliteEntryPlan, error) {
-	sanitized := make([]ConversationEntry, len(allEntries))
+	baselineIndex := make(map[string]int, len(baseline))
+	for i := range baseline {
+		if baseline[i].ID == "" {
+			continue
+		}
+		if _, exists := baselineIndex[baseline[i].ID]; !exists {
+			baselineIndex[baseline[i].ID] = i
+		}
+	}
+	var plan sqliteEntryPlan
 	for i := range allEntries {
-		next, _ := sanitizeConversationEntryForPersistence(allEntries[i])
-		sanitized[i] = next
+		entry := allEntries[i]
+		if entry.ID == "" {
+			return sqliteEntryPlan{}, fmt.Errorf("conversation entry is missing a node ID")
+		}
+		if index, ok := baselineIndex[entry.ID]; ok && conversationEntriesEqual(baseline[index], entry) {
+			continue
+		}
+		next, _ := sanitizeConversationEntryForPersistence(entry)
+		if index, ok := baselineIndex[next.ID]; ok && conversationEntriesEqual(baseline[index], next) {
+			continue
+		}
+		payload, err := json.Marshal(next)
+		if err != nil {
+			return sqliteEntryPlan{}, err
+		}
+		plan.upserts = append(plan.upserts, sqlitePlannedEntry{
+			id:          next.ID,
+			parentID:    next.ParentID,
+			payload:     string(payload),
+			created:     next.Timestamp * int64(time.Millisecond),
+			role:        next.Role,
+			toolName:    next.ToolName,
+			toolCallID:  next.ToolCallID,
+			contentText: conversationEntrySearchText(next),
+			tsNS:        next.Timestamp * int64(time.Millisecond),
+		})
 	}
-	plan, err := planSQLiteEntries(sanitized, baseline)
-	if err != nil {
-		return sqliteEntryPlan{}, err
-	}
-	plan.deletes = nil
 	return plan, nil
 }
 
@@ -200,9 +230,14 @@ func writeDirectSQLiteSessionTx(tx *sql.Tx, userID string, session persistedSess
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(entry_order), 0) FROM conversation_entries WHERE session_id=?`, userID).Scan(&maxOrder); err != nil {
 		return err
 	}
+	lookup, err := tx.Prepare(`SELECT entry_order FROM conversation_entries WHERE session_id=? AND node_id=?`)
+	if err != nil {
+		return err
+	}
+	defer lookup.Close()
 	for _, entry := range plan.upserts {
 		var order int
-		err := tx.QueryRow(`SELECT entry_order FROM conversation_entries WHERE session_id=? AND node_id=?`, userID, entry.id).Scan(&order)
+		err := lookup.QueryRow(userID, entry.id).Scan(&order)
 		if err == nil {
 			orders[entry.id] = order
 			continue
@@ -213,7 +248,7 @@ func writeDirectSQLiteSessionTx(tx *sql.Tx, userID string, session persistedSess
 		maxOrder++
 		orders[entry.id] = maxOrder
 	}
-	_, err := writePlannedSQLiteSession(tx, userID, session, detachedPath, plan, orders, true, true)
+	_, err = writePlannedSQLiteSession(tx, userID, session, detachedPath, plan, orders, true, true)
 	return err
 }
 
@@ -235,6 +270,7 @@ func (cm *ConversationMemory) installDirectSQLiteSession(userID string, work *co
 		sh.sessions[userID] = work
 		return
 	}
+	cur.entriesEpoch++
 	if cur.entriesLoaded {
 		cur.entries = nil
 		cur.persistedEntries = nil
@@ -577,16 +613,16 @@ func (s *conversationSQLiteStore) entryCount(userID string) (int, error) {
 func (s *conversationSQLiteStore) branchPoints(userID string) ([]BranchInfo, error) {
 	rows, err := s.db.Query(`
 		SELECT e.parent_id, e.node_id, e.entry_json
-		FROM conversation_entries e
-		JOIN (
-			SELECT parent_id
+		FROM (
+			SELECT session_id, parent_id
 			FROM conversation_entries
 			WHERE session_id=? AND parent_id<>''
-			GROUP BY parent_id
+			GROUP BY session_id, parent_id
 			HAVING COUNT(*) > 1
-		) p ON e.parent_id = p.parent_id
-		WHERE e.session_id=?
-		ORDER BY e.parent_id, e.node_id`, userID, userID)
+		) p
+		JOIN conversation_entries e
+			ON e.session_id = p.session_id AND e.parent_id = p.parent_id
+		ORDER BY e.parent_id, e.node_id`, userID)
 	if err != nil {
 		return nil, err
 	}

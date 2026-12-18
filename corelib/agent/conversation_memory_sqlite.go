@@ -695,45 +695,55 @@ func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) bool {
 		return true
 	}
 	sh := cm.shardNoWait(userID)
-	sh.mu.Lock()
-	s := sh.sessions[userID]
-	if s == nil || s.entriesLoaded {
+	for {
+		sh.mu.Lock()
+		s := sh.sessions[userID]
+		if s == nil || s.entriesLoaded {
+			sh.mu.Unlock()
+			return true
+		}
+		epoch := s.entriesEpoch
+		sh.mu.Unlock()
+		if noteSessionEntriesLoad != nil {
+			noteSessionEntriesLoad(userID)
+		}
+		if blockSessionEntriesLoad != nil && blockSessionEntriesLoad(userID) {
+			return false
+		}
+		entries, orders, err := cm.sqlite.loadEntries(userID)
+		if err != nil {
+			// One session's transcript staying unread is not a partial store.
+			// Flush already skips bodies that are not loaded, so this must not
+			// freeze every other session's save.
+			log.Printf("[ConversationMemory] SQLite entry load failed user=%q err=%v", userID, err)
+			return false
+		}
+		persisted := append([]ConversationEntry(nil), entries...)
+		sh.mu.Lock()
+		s = sh.sessions[userID]
+		if s == nil || s.entriesLoaded {
+			sh.mu.Unlock()
+			return true
+		}
+		if s.entriesEpoch != epoch {
+			// A direct SQLite write committed while these rows were being
+			// read. Retry so a stale transcript is never installed.
+			sh.mu.Unlock()
+			continue
+		}
+		s.entries = entries
+		s.persistedEntries = persisted
+		// Loaded entries are already sanitized on disk. Keep only the sanitized
+		// baseline: sanitizeConversationEntriesWithBaseline falls back to it when
+		// no separate raw snapshot exists, so an untouched session does not hold
+		// a third full slice of structs in memory.
+		s.persistedRawEntries = nil
+		s.entryOrder = orders
+		s.entriesLoaded = true
+		s.entryCacheAt = time.Now()
 		sh.mu.Unlock()
 		return true
 	}
-	sh.mu.Unlock()
-	if noteSessionEntriesLoad != nil {
-		noteSessionEntriesLoad(userID)
-	}
-	if blockSessionEntriesLoad != nil && blockSessionEntriesLoad(userID) {
-		return false
-	}
-	entries, orders, err := cm.sqlite.loadEntries(userID)
-	if err != nil {
-		// One session's transcript staying unread is not a partial store.
-		// Flush already skips bodies that are not loaded, so this must not
-		// freeze every other session's save.
-		log.Printf("[ConversationMemory] SQLite entry load failed user=%q err=%v", userID, err)
-		return false
-	}
-	persisted := append([]ConversationEntry(nil), entries...)
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	s = sh.sessions[userID]
-	if s == nil || s.entriesLoaded {
-		return true
-	}
-	s.entries = entries
-	s.persistedEntries = persisted
-	// Loaded entries are already sanitized on disk. Keep only the sanitized
-	// baseline: sanitizeConversationEntriesWithBaseline falls back to it when
-	// no separate raw snapshot exists, so an untouched session does not hold
-	// a third full slice of structs in memory.
-	s.persistedRawEntries = nil
-	s.entryOrder = orders
-	s.entriesLoaded = true
-	s.entryCacheAt = time.Now()
-	return true
 }
 
 // ReleaseIdleEntries drops the decoded entry cache of clean SQLite-backed
@@ -950,6 +960,7 @@ func (cm *ConversationMemory) noteDirectEntryUpdateSQLite(userID string, now tim
 	if cur := sh.sessions[userID]; cur != nil {
 		cur.lastAccess = now
 		cur.entryCacheAt = now
+		cur.entriesEpoch++
 		if cur.entriesLoaded {
 			cur.entries = nil
 			cur.persistedEntries = nil
