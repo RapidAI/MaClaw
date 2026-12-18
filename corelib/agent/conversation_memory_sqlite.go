@@ -1276,6 +1276,13 @@ func (cm *ConversationMemory) flushSQLiteDirtyForUser(onlyUser string) error {
 		sh := cm.shardNoWait(item.userID)
 		sh.mu.Lock()
 		if session := sh.sessions[item.userID]; session != nil {
+			// The transaction just committed row changes for this session,
+			// so bump the load epoch like the direct-write paths do: a
+			// concurrent ensureSessionEntriesLoaded that read rows before
+			// this commit (clearEntries wholesale delete, or a session
+			// released by ReleaseIdleEntries between snapshot and commit)
+			// must retry instead of installing the stale transcript.
+			session.entriesEpoch++
 			// item owns these slices after the transaction; transferring them
 			// avoids copying the full transcript baseline on every flush.
 			session.persistedEntries = item.session.Entries
