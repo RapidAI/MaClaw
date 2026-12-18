@@ -3500,10 +3500,11 @@ export function BubaoWorkbench({
                     ? undefined
                     : ({ ["--bubao-board-width" as string]: `${boardWidthNow}px` } as React.CSSProperties)}
             >
-                {/* 顶部一条两段：聊天段（布宝身份 + 动作图标左聚拢，尾段是
-                    窗口拖动区）| 任务段（任务栏自己的「任务」行提升入条，
-                    见 BubaoBoardPanel 的 headerExtra/headerBarProps）。下一行
-                    才是「聊天 | 任务栏」两栏。 */}
+                {/* 顶部一条两段：聊天段（布宝身份 + 动作图标右聚拢贴任务列
+                    分隔线，标题与图标之间的中段留白是窗口拖动区）| 任务段
+                    （任务栏自己的「任务」行提升入条，见 BubaoBoardPanel 的
+                    headerExtra/headerBarProps）。下一行才是「聊天 | 任务栏」
+                    两栏。 */}
                 <header
                     className="bubao-chat__bar"
                     {...windowDragHandleProps(true, { userSelect: "none" })}
@@ -3517,79 +3518,81 @@ export function BubaoWorkbench({
                             {localizeText(lang, "Your MaClaw steward", "您的 MaClaw 管家", "您的 MaClaw 管家")}
                         </span>
                     </div>
-                    <span
-                        className="bubao-chat__bug"
-                        data-testid="bubao-bug-report"
-                        {...windowNoDragRegionProps()}
-                        onDoubleClick={stopWindowControlEvent}
-                    >
-                        <BugReportButton lang={lang ?? ""} />
-                    </span>
-                    <button
-                        type="button"
-                        className="bubao-chat__voice"
-                        data-testid="bubao-voice-toggle"
-                        {...windowNoDragRegionProps()}
-                        onDoubleClick={stopWindowControlEvent}
-                        aria-pressed={voiceOn}
-                        aria-label={localizeText(
-                            lang,
-                            voiceOn ? "Voice readback ON - click to disable" : "Voice readback OFF - click to enable",
-                            voiceOn ? "语音播报已开启，点击关闭" : "语音播报已关闭，点击开启",
-                            voiceOn ? "語音播報已開啟，點擊關閉" : "語音播報已關閉，點擊開啟",
-                        )}
-                        title={localizeText(
-                            lang,
-                            voiceOn ? "Voice readback ON - click to disable" : "Voice readback OFF - click to enable",
-                            voiceOn ? "语音播报已开启，点击关闭" : "语音播报已关闭，点击开启",
-                            voiceOn ? "語音播報已開啟，點擊關閉" : "語音播報已關閉，點擊開啟",
-                        )}
-                        onClick={toggleVoice}
-                    >
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-                            <path d="M4 9v6h4l5 4V5L8 9H4z" />
-                            {voiceOn ? (
-                                <>
-                                    <path d="M16.5 8.5a5 5 0 0 1 0 7" />
-                                    <path d="M19.5 6a9 9 0 0 1 0 12" />
-                                </>
-                            ) : (
-                                <path d="M17 9.5l5 5M22 9.5l-5 5" />
+                    <div className="bubao-chat__actions">
+                        <span
+                            className="bubao-chat__bug"
+                            data-testid="bubao-bug-report"
+                            {...windowNoDragRegionProps()}
+                            onDoubleClick={stopWindowControlEvent}
+                        >
+                            <BugReportButton lang={lang ?? ""} />
+                        </span>
+                        <button
+                            type="button"
+                            className="bubao-chat__voice"
+                            data-testid="bubao-voice-toggle"
+                            {...windowNoDragRegionProps()}
+                            onDoubleClick={stopWindowControlEvent}
+                            aria-pressed={voiceOn}
+                            aria-label={localizeText(
+                                lang,
+                                voiceOn ? "Voice readback ON - click to disable" : "Voice readback OFF - click to enable",
+                                voiceOn ? "语音播报已开启，点击关闭" : "语音播报已关闭，点击开启",
+                                voiceOn ? "語音播報已開啟，點擊關閉" : "語音播報已關閉，點擊開啟",
                             )}
-                        </svg>
-                    </button>
-                    <button
-                        type="button"
-                        className="bubao-chat__clear"
-                        data-testid="bubao-sessions"
-                        {...windowNoDragRegionProps()}
-                        onDoubleClick={stopWindowControlEvent}
-                        aria-label={localizeText(lang, "Previous sessions", "上一场", "上一場")}
-                        title={localizeText(lang, "View previous sessions; read-only", "上一场（查看历史场次，只读）", "上一場（查看歷史場次，只讀）")}
-                        onClick={() => setSessionsOpen(true)}
-                    >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-                            <path d="M3 12a9 9 0 1 0 3-6.7" />
-                            <path d="M3 4v5h5" />
-                            <path d="M12 7v5l3 2" />
-                        </svg>
-                    </button>
-                    <button
-                        type="button"
-                        className="bubao-chat__clear"
-                        data-testid="bubao-clear"
-                        {...windowNoDragRegionProps()}
-                        onDoubleClick={stopWindowControlEvent}
-                        aria-label={localizeText(lang, "Start a new session", "新开一场", "新開一場")}
-                        title={localizeText(lang, "Start a new session; tasks and files stay", "新开一场（当前对话先留档，任务与文件不动）", "新開一場（當前對話先留檔，任務與檔案不動）")}
-                        onClick={newChatSession}
-                    >
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
-                            <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
-                            <path d="M22 21H7" />
-                            <path d="m5 11 9 9" />
-                        </svg>
-                    </button>
+                            title={localizeText(
+                                lang,
+                                voiceOn ? "Voice readback ON - click to disable" : "Voice readback OFF - click to enable",
+                                voiceOn ? "语音播报已开启，点击关闭" : "语音播报已关闭，点击开启",
+                                voiceOn ? "語音播報已開啟，點擊關閉" : "語音播報已關閉，點擊開啟",
+                            )}
+                            onClick={toggleVoice}
+                        >
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                                <path d="M4 9v6h4l5 4V5L8 9H4z" />
+                                {voiceOn ? (
+                                    <>
+                                        <path d="M16.5 8.5a5 5 0 0 1 0 7" />
+                                        <path d="M19.5 6a9 9 0 0 1 0 12" />
+                                    </>
+                                ) : (
+                                    <path d="M17 9.5l5 5M22 9.5l-5 5" />
+                                )}
+                            </svg>
+                        </button>
+                        <button
+                            type="button"
+                            className="bubao-chat__clear"
+                            data-testid="bubao-sessions"
+                            {...windowNoDragRegionProps()}
+                            onDoubleClick={stopWindowControlEvent}
+                            aria-label={localizeText(lang, "Previous sessions", "上一场", "上一場")}
+                            title={localizeText(lang, "View previous sessions; read-only", "上一场（查看历史场次，只读）", "上一場（查看歷史場次，只讀）")}
+                            onClick={() => setSessionsOpen(true)}
+                        >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                                <path d="M3 12a9 9 0 1 0 3-6.7" />
+                                <path d="M3 4v5h5" />
+                                <path d="M12 7v5l3 2" />
+                            </svg>
+                        </button>
+                        <button
+                            type="button"
+                            className="bubao-chat__clear"
+                            data-testid="bubao-clear"
+                            {...windowNoDragRegionProps()}
+                            onDoubleClick={stopWindowControlEvent}
+                            aria-label={localizeText(lang, "Start a new session", "新开一场", "新開一場")}
+                            title={localizeText(lang, "Start a new session; tasks and files stay", "新开一场（当前对话先留档，任务与文件不动）", "新開一場（當前對話先留檔，任務與檔案不動）")}
+                            onClick={newChatSession}
+                        >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+                                <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+                                <path d="M22 21H7" />
+                                <path d="m5 11 9 9" />
+                            </svg>
+                        </button>
+                    </div>
                 </header>
                 <div className="bubao-chat">
                     {/* 线程条：哪几条线、现在看的是哪一条。空线 = 全部。

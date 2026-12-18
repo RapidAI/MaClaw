@@ -712,6 +712,13 @@ describe('布宝工作台', () => {
         const wrapper = within(bar as HTMLElement).getByTestId('bubao-bug-report');
         expect(wrapper.contains(bug)).toBe(true);
         expect(isWindowDragArmTarget(bug)).toBe(false);
+        // 四枚动作图标收进同一组：auto 外边距把整组推到条的右缘（贴着任务列
+        // 分隔线）。对齐挂在组上，增删按钮、bug 控件缺席都不散。
+        const actions = bar?.querySelector<HTMLElement>('.bubao-chat__actions');
+        expect(actions).toBeTruthy();
+        for (const testid of ['bubao-bug-report', 'bubao-voice-toggle', 'bubao-sessions', 'bubao-clear']) {
+            expect(actions?.contains(within(bar as HTMLElement).getByTestId(testid))).toBe(true);
+        }
     });
 
     it('splits the top strip into a chat segment and a board segment on one row', async () => {
@@ -739,6 +746,8 @@ describe('布宝工作台', () => {
         // 两段底边线连成一条：同高、同样的下边框。
         expect(css).toMatch(/\.bubao-board__bar\s*\{[^}]*min-height:\s*56px/);
         expect(css).toMatch(/\.bubao-board__bar\s*\{[^}]*border-bottom:\s*1px solid var\(--theme-border/);
+        // 动作图标组贴着分隔线：auto 外边距把整组推到条的右缘（对齐挂在组上）。
+        expect(css).toMatch(/\.bubao-chat__actions\s*\{[^}]*margin-left:\s*auto/);
     });
 
     it('resizes the task board by dragging the divider between chat and board', async () => {

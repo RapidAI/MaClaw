@@ -1207,14 +1207,16 @@
     align-items: center;
     gap: 10px;
     /* 高度收一格（56px + 1px 边框）：左缘与聊天正文对齐（24），右缘贴着
-       任务列的分隔线（12）。动作图标左聚拢之后，尾段留白就是拖动区。 */
+       任务列的分隔线（12）。动作图标右聚拢（见 .bubao-chat__actions）之后，
+       标题与图标之间的中段留白就是拖动区。 */
     padding: 8px 12px 8px 24px;
     border-bottom: 1px solid var(--theme-border, #e6edf5);
 }
 /* Title + the steward tagline read as one block: the tagline follows the
    title on the same line and ellipsizes before the title does. The block
-   takes its natural width — the action chips sit right after it and the
-   rest of the bar stays open drag space. */
+   takes its natural width — the action chips sit at the bar's right edge
+   (against the task divider) and the stretch between them and this block
+   stays open drag space. */
 .bubao-chat__titles {
     display: flex;
     align-items: baseline;
@@ -1406,6 +1408,21 @@
     color: var(--theme-primary, #2e75cb);
 }
 .bubao-chat__voice svg { display: block; }
+/* 动作图标组（bug / 语音 / 场次 / 新开一场）：auto 外边距把整组推到条的
+   右缘，末枚按钮贴着任务列的分隔线（条右缘 12 = 板面头部行右缘 12，与
+   .bubao-board__tools 的 margin-left:auto 同一手势）。对齐挂在组上而不
+   挂在某一枚上：增删按钮、或 bug 控件缺席（散步折返点的兜底选择器
+   BUBAO_STROLL_STOP_SELECTORS 正是为此留了 .bubao-chat__voice）时都不散。
+   宠物散步的折返点按组内第一枚的实时 offsetLeft 量距，图标右移后她自动
+   改走标题与图标之间的中段留白。 */
+.bubao-chat__actions {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    /* 与条的 gap 同拍：组内按钮的间距沿用 10px。 */
+    gap: 10px;
+    margin-left: auto;
+}
 /* Bug report: the shared agent control (BugReportButton), skinned to this
    bar's quiet chips. The wrapper owns the no-drag region — the shared
    button itself knows nothing about window chrome. */
