@@ -222,6 +222,20 @@ func (a *App) eachSameGoal(hit goalBarHit, fn func(store *goal.Store, userID str
 	}
 }
 
+// goalBarAnyTurnBlocksContinuation reports any spelling of this session still
+// owning a live loop, an in-flight turn, or a pending foreground message.
+func (h *IMMessageHandler) goalBarAnyTurnBlocksContinuation(userID string) bool {
+	if h == nil {
+		return false
+	}
+	for _, id := range goalBarCandidateIDs(userID) {
+		if h.ownerTurnBlocksContinuation(id) {
+			return true
+		}
+	}
+	return false
+}
+
 // stopGoalBarLoops stops the turn that is carrying this goal.
 // It does not fence the next chat message. Pause and delete use it so the
 // goal's own continuation does not keep running after the bar has changed
@@ -645,8 +659,11 @@ func (a *App) goalBarSnapshotIn(store *goal.Store, userID string, g *goal.Goal) 
 	}
 }
 
-// UpdateSessionGoal rewrites the goal command. Steps and status stay.
-// An empty command is ignored. Deleting the goal is CancelSessionGoal.
+// UpdateSessionGoal rewrites the goal command and puts the goal back to work:
+// a paused, failed, or budget-stopped goal resumes through the same continue
+// path (including the remote-SSH guard), an active goal with no live or queued
+// turn is armed again, and a live turn receives the new command as a steer.
+// Steps stay. An empty command is ignored. Deleting the goal is CancelSessionGoal.
 func (a *App) UpdateSessionGoal(sessionKey, objective string) map[string]interface{} {
 	hit := a.goalBarHit(sessionKey)
 	userID, store, g := hit.id, hit.store, hit.goal
@@ -677,6 +694,30 @@ func (a *App) UpdateSessionGoal(sessionKey, objective string) map[string]interfa
 	}
 	if previous != objective && a.imHandler != nil {
 		a.imHandler.steerGoalCommand(userID, objective)
+	}
+	if updated != nil && updated.Status != goal.StatusComplete && updated.Status != goal.StatusActive {
+		// Saving an edited command is a command to run it. Reuse Continue so
+		// the clock, remote-SSH guard, and timer rules are the same.
+		return a.ContinueSessionGoal(userID)
+	}
+	if updated != nil && updated.Status == goal.StatusActive && a.imHandler != nil &&
+		!a.imHandler.goalBarAnyTurnBlocksContinuation(userID) {
+		if a.imHandler.freshPendingAskUser(userID) {
+			// Editing replaces the goal that question belonged to. Drop the
+			// old waiting question and run the new command through the same
+			// Continue path (clock hold, remote-SSH guard, timer rules).
+			return a.ContinueSessionGoal(userID)
+		}
+		// No live or pending turn took the steer (for example a previous
+		// continuation was skipped as a user-stop owned session). Arm one so
+		// the running bar cannot sit over an idle agent.
+		for _, id := range goalBarCandidateIDs(userID) {
+			if _, ok := a.imHandler.currentCancelledTaskFence(id); ok {
+				a.imHandler.noteGoalContinuePastUserStop(userID)
+				break
+			}
+		}
+		a.imHandler.scheduleGoalContinuationUnlessLive(userID, updated.GoalID)
 	}
 	if a.goalContinuation != nil && updated != nil {
 		a.goalContinuation.emitGoalStateChanged(userID, updated)

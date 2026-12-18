@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatGoalElapsed, goalBarView, goalElapsedEndMs, goalElapsedFrozen, goalElapsedText } from "../goalQuickBarModel";
+import { formatGoalElapsed, goalBarView, goalDrivesComposerBusy, goalElapsedEndMs, goalElapsedFrozen, goalElapsedText } from "../goalQuickBarModel";
 
 const base = {
     visible: true,
@@ -94,5 +94,24 @@ describe("goalBarView", () => {
         expect(goalBarView({ ...base, status: "complete" }).visible).toBe(false);
         expect(goalBarView({ ...base, status: "cleared", visible: false }).visible).toBe(false);
         expect(goalBarView(null).visible).toBe(false);
+    });
+});
+
+describe("goalDrivesComposerBusy", () => {
+    it("marks the composer busy only while the goal is running", () => {
+        expect(goalDrivesComposerBusy({ ...base, status: "active", phase: "plan" })).toBe(true);
+        expect(goalDrivesComposerBusy({ ...base, status: "active", phase: "execute" })).toBe(true);
+        expect(goalDrivesComposerBusy({ ...base, status: "active", phase: "verify" })).toBe(true);
+        for (const status of ["paused", "failed", "budget_limited", "complete", "cleared", ""]) {
+            expect(goalDrivesComposerBusy({ ...base, status })).toBe(false);
+        }
+        expect(goalDrivesComposerBusy({ ...base, status: "active", visible: false })).toBe(false);
+        expect(goalDrivesComposerBusy({ ...base, status: "active", objective: "", goal_id: "" })).toBe(false);
+        expect(goalDrivesComposerBusy(null)).toBe(false);
+    });
+
+    it("leaves the composer free while the goal waits for the user's answer", () => {
+        expect(goalDrivesComposerBusy({ ...base, status: "active", awaiting_user: true })).toBe(false);
+        expect(goalDrivesComposerBusy({ ...base, status: "paused", awaiting_user: false })).toBe(false);
     });
 });

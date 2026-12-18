@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/goal"
 )
 
 // CancelCurrentSession cancels the currently running chat session.
@@ -100,9 +101,23 @@ func (h *IMMessageHandler) finishUserSessionCancelWithSource(userID string, wait
 	// A fire can already have left the timer and not yet published a loop.
 	// Pause revokes that admit. Stop has to see it too, on every spelling.
 	admitted := h.liveContinuationAdmitted(userID)
-	ownsPause := !h.sessionCancelTouchesATurn(userID) && (loopStopped || timerStopped || admitted)
-	dropTimers := ownsPause || h.sessionCancelTouchesATurn(userID)
-	if ownsPause {
+	touchesTurn := h.sessionCancelTouchesATurn(userID)
+	ownsPause := !touchesTurn && (loopStopped || timerStopped || admitted)
+	pausedIdleGoal := false
+	if !touchesTurn && !ownsPause {
+		// Between continuation turns there is no turn for the dying-turn
+		// path to pause: the goal can be waiting on a scheduled timer, an
+		// ask_user reply, or an active row with no timer at all. The composer
+		// renders its stop control from the goal's running state, so stop
+		// must pause the goal here instead of returning "no active session
+		// to cancel" and leaving the bar running.
+		if h.pauseIdleActiveGoalForUserStop(userID) {
+			pausedIdleGoal = true
+			ownsPause = true
+		}
+	}
+	dropTimers := ownsPause || touchesTurn
+	if ownsPause && !pausedIdleGoal {
 		// Status first, then the admit generation. A fire that mints during
 		// this stop either loses the goal or loses the ticket. This spelling
 		// has no dying turn, so the pause cannot wait for one-id.
@@ -122,7 +137,7 @@ func (h *IMMessageHandler) finishUserSessionCancelWithSource(userID string, wait
 		text, err = h.requestCancelSessionForUserOneExcept(userID, except, source)
 	}
 	if err != nil && ownsPause {
-		log.Printf("[CancelSessionForUser] stopped slash-twin continuation user=%s twin_loop=%v twin_timer=%v admitted=%v", userID, loopStopped, timerStopped, admitted)
+		log.Printf("[CancelSessionForUser] paused goal without a live turn user=%s twin_loop=%v twin_timer=%v admitted=%v paused_idle_goal=%v", userID, loopStopped, timerStopped, admitted, pausedIdleGoal)
 		return twinText, nil
 	}
 	if err == nil && !dropTimers {
@@ -220,6 +235,28 @@ func (h *IMMessageHandler) revokeSessionContinuationAdmit(userID string) {
 // pause. A twin loop already cleared the mark when it was fenced. A timer
 // or an admitted fire alone must not fence the chat: the next message is
 // not a new task.
+// pauseIdleActiveGoalForUserStop pauses this session's active goal when a
+// stop arrives with no live or pending turn. The goal bar drives the
+// composer's running state, so stopping between continuation turns must end
+// that state and drop any scheduled continuation instead of failing with
+// "no active session to cancel".
+func (h *IMMessageHandler) pauseIdleActiveGoalForUserStop(userID string) bool {
+	if h == nil || h.app == nil {
+		return false
+	}
+	hit := h.app.goalBarHit(userID)
+	if hit.goal == nil || hit.goal.Status != goal.StatusActive || strings.TrimSpace(hit.id) == "" {
+		return false
+	}
+	snap := h.app.PauseSessionGoal(hit.id)
+	status, _ := snap["status"].(string)
+	if status != string(goal.StatusPaused) {
+		return false
+	}
+	log.Printf("[CancelSessionForUser] paused active goal with no live turn user=%s goal_id=%s", userID, hit.goal.GoalID)
+	return true
+}
+
 func (h *IMMessageHandler) pauseSlashTwinGoalNow(userID string, loopStopped bool) {
 	if h == nil {
 		return
@@ -456,10 +493,14 @@ func (h *IMMessageHandler) preLoopCancelResponse(msg IMUserMessage, loopCtx *Loo
 	if loopCtx == nil {
 		return nil
 	}
-	if !loopCtx.IsCancelled() && !h.hasCancelledTaskBoundary(msg.UserID) {
-		return nil
-	}
 	if !loopCtx.IsCancelled() {
+		// The stop fence stays for the next ordinary message, but a host
+		// continuation that already re-armed past this exact fence is not a
+		// cancelled turn. Cancelling it here discarded the whole goal step
+		// after the work finished and left the goal active without a timer.
+		if !h.hasCancelledTaskBoundary(msg.UserID) || h.goalContinuationAdmittedPastStop(msg) {
+			return nil
+		}
 		loopCtx.CancelWithSource("pre_loop")
 	}
 	log.Printf("[IM] pre-loop cancelled user=%s request_id=%s source=%s", msg.UserID, imRequestID(msg), loopCtx.CancelSource())

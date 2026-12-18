@@ -13092,3 +13092,65 @@ describe('composer typing cost', () => {
         expect(typingCost).toBeLessThan(panelRenderCost * 0.55);
     });
 });
+
+describe('goal and composer state sync', () => {
+    it('drives the composer stop from a running goal, releases on pause, and runs again after editing', async () => {
+        const previousGo = (window as any).go;
+        const activeSnap = {
+            visible: true,
+            user_id: 'desktop-user',
+            goal_id: 'g-sync',
+            objective: '提升20%',
+            status: 'active',
+            phase: 'execute',
+            turns_used: 1,
+            max_turns: 20,
+            summary: '',
+            awaiting_user: false,
+        };
+        const api = {
+            GetSessionGoalBar: vi.fn().mockResolvedValue(activeSnap),
+            PauseSessionGoal: vi.fn().mockResolvedValue({ ...activeSnap, status: 'paused', summary: '用户已暂停' }),
+            ContinueSessionGoal: vi.fn().mockResolvedValue(activeSnap),
+            UpdateSessionGoal: vi.fn().mockResolvedValue({ ...activeSnap, objective: '改成新的目标', status: 'active' }),
+            CancelSessionGoal: vi.fn().mockResolvedValue({ visible: false, user_id: 'desktop-user', status: 'cleared' }),
+        };
+        (window as any).go = { main: { App: api } };
+        const cancelSession = vi.fn().mockResolvedValue({ canceledText: '' });
+        try {
+            renderPanel({
+                lang: 'zh-Hans',
+                state: {
+                    ...defaultPanelProps().state,
+                    messages: [makeMsg({ id: 'goal-sync-user', role: 'user', content: '提升性能' })],
+                    ready: true,
+                },
+                actions: { cancelSession },
+            });
+            await waitFor(() => expect(screen.getByTestId('goal-quick-bar')).toBeTruthy());
+            await waitFor(() => expect(screen.getByTestId('ai-cancel-progress')).toBeTruthy());
+            expect(screen.queryByTestId('ai-clear-input')).toBeNull();
+
+            // A goal between continuation turns has no tracked round; stop
+            // must still reach the backend and pause it.
+            fireEvent.click(screen.getByTestId('ai-cancel-progress'));
+            await waitFor(() => expect(cancelSession).toHaveBeenCalledWith('desktop-user', true));
+
+            fireEvent.click(screen.getByTestId('goal-bar-pause'));
+            await waitFor(() => expect(screen.getByTestId('goal-bar-label').textContent).toBe('已暂停'));
+            await waitFor(() => expect(screen.queryByTestId('ai-cancel-progress')).toBeNull());
+            expect(screen.getByTestId('ai-clear-input')).toBeTruthy();
+
+            fireEvent.click(screen.getByTestId('goal-bar-edit'));
+            const edit = screen.getByTestId('goal-bar-edit-input') as HTMLInputElement;
+            fireEvent.change(edit, { target: { value: '改成新的目标' } });
+            fireEvent.keyDown(edit, { key: 'Enter' });
+            await waitFor(() => expect(api.UpdateSessionGoal).toHaveBeenCalledWith('desktop-user', '改成新的目标'));
+            await waitFor(() => expect(screen.getByTestId('goal-bar-label').textContent).toBe('进行中'));
+            await waitFor(() => expect(screen.getByTestId('ai-cancel-progress')).toBeTruthy());
+        } finally {
+            cleanup();
+            (window as any).go = previousGo;
+        }
+    });
+});

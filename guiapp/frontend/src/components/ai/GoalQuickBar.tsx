@@ -33,6 +33,12 @@ type Props = {
     onOpenFile?: (path: string) => void;
     /** Reports bar visibility so the plan checklist can hand the files chip over. */
     onVisibilityChange?: (visible: boolean) => void;
+    /**
+     * The bar's committed snapshot for this session, handed to the parent so
+     * the composer's busy/stop state follows the same single source. Null
+     * clears it (mount, session switch, unmount).
+     */
+    onSnapshotChange?: (sessionKey: string, snap: GoalBarSnapshot | null) => void;
 };
 
 type GoalCall = (...args: string[]) => Promise<GoalBarSnapshot>;
@@ -109,12 +115,15 @@ function sameGoalSession(eventUser: unknown, sessionKey: string): boolean {
     return !!left && !!right && left === right;
 }
 
-export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChangesChrome, onOpenFile, onVisibilityChange }: Props) {
+export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChangesChrome, onOpenFile, onVisibilityChange, onSnapshotChange }: Props) {
     const tr = useCallback(
         (en: string, zh: string, zhHant: string = zh) => localizeText(lang, en, zh, zhHant),
         [lang],
     );
-    const [snap, setSnap] = useState<GoalBarSnapshot | null>(null);
+    const [snapState, setSnapState] = useState<{ key: string; snap: GoalBarSnapshot | null }>({ key: sessionKey, snap: null });
+    const snap = snapState.key === sessionKey ? snapState.snap : null;
+    const onSnapshotChangeRef = useRef(onSnapshotChange);
+    onSnapshotChangeRef.current = onSnapshotChange;
     const [busy, setBusy] = useState(false);
     const [confirming, setConfirming] = useState(false);
     const [editing, setEditing] = useState(false);
@@ -130,6 +139,9 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
     const commitFlight = useRef<Promise<boolean> | null>(null);
     sessionKeyRef.current = sessionKey;
     draftRef.current = draft;
+    const setSnap = useCallback((next: GoalBarSnapshot | null, key = sessionKeyRef.current) => {
+        setSnapState({ key, snap: next });
+    }, []);
 
     const refresh = useCallback(async () => {
         const key = sessionKeyRef.current;
@@ -143,11 +155,11 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
         // click can still observe the pre-click goal, so that read is dropped.
         if (actionAtStart !== actionTicket.current || inflightAtStart || actionInflight.current) return;
         if (hideAtStart !== hideEpoch.current) return;
-        if (next.snap) setSnap(next.snap);
-    }, []);
+        if (next.snap) setSnap(next.snap, key);
+    }, [setSnap]);
 
     useEffect(() => {
-        setSnap(null);
+        setSnap(null, sessionKey);
         setConfirming(false);
         editingRef.current = false;
         setEditing(false);
@@ -162,7 +174,7 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
             const status = String(payload?.status || "").toLowerCase();
             if (payload?.visible === false || status === "cleared" || status === "complete") {
                 hideEpoch.current += 1;
-                setSnap({ ...payload, visible: false });
+                setSnap({ ...payload, visible: false }, sessionKeyRef.current);
                 setConfirming(false);
                 editingRef.current = false;
                 setEditing(false);
@@ -178,8 +190,16 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
         return () => {
             stopPolling();
             if (typeof off === "function") off();
+            onSnapshotChangeRef.current?.(sessionKey, null);
         };
-    }, [refresh, sessionKey]);
+    }, [refresh, setSnap, sessionKey]);
+
+    // Hand the parent the same snapshot the bar paints. The state carries the
+    // session key, so an old snapshot can never drive another session's
+    // composer before the session-switch effect resets it.
+    useEffect(() => {
+        onSnapshotChangeRef.current?.(snapState.key, snapState.snap);
+    }, [snapState]);
 
     useEffect(() => {
         if (!confirming) return;
@@ -206,6 +226,7 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
     const failedNotice = () => tr("That action did not take effect. Try again.", "操作未生效，请重试。", "操作未生效，請重試。");
 
     const run = async (name: keyof GoalApp, extra?: string): Promise<GoalRunResult> => {
+        const key = sessionKeyRef.current;
         const action = ++actionTicket.current;
         const hideAtStart = hideEpoch.current;
         actionInflight.current = true;
@@ -213,18 +234,18 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
         setConfirming(false);
         setNotice("");
         try {
-            const next = await callGoal(name, sessionKeyRef.current, extra);
-            if (action !== actionTicket.current || hideAtStart !== hideEpoch.current) return "stale";
+            const next = await callGoal(name, key, extra);
+            if (action !== actionTicket.current || hideAtStart !== hideEpoch.current || key !== sessionKeyRef.current) return "stale";
             if (next.failed || !next.snap) {
                 setNotice(failedNotice());
-                const fetched = await callGoal("GetSessionGoalBar", sessionKeyRef.current);
-                if (action !== actionTicket.current || hideAtStart !== hideEpoch.current) return "stale";
-                if (fetched.snap) setSnap(fetched.snap);
+                const fetched = await callGoal("GetSessionGoalBar", key);
+                if (action !== actionTicket.current || hideAtStart !== hideEpoch.current || key !== sessionKeyRef.current) return "stale";
+                if (fetched.snap) setSnap(fetched.snap, key);
                 return "rejected";
             }
             const applied = goalActionApplied(name, next.snap, extra);
             if (!applied) setNotice(failedNotice());
-            setSnap(next.snap);
+            setSnap(next.snap, key);
             return applied ? "applied" : "rejected";
         } finally {
             if (action === actionTicket.current) {

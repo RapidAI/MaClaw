@@ -161,6 +161,7 @@ import { ComputerUseOperatorPanel } from "./ComputerUseOperatorPanel";
 import { callAgentBrowserClose, callAgentBrowserConfirm, callAgentBrowserFinish, callAgentBrowserInput, callAgentBrowserSetControl, callAgentBrowserSubmitSecret, mergeAgentBrowserStage, type AgentBrowserStageState } from "./AgentBrowserStage";
 import { ComputerUseQuickBar } from "./ComputerUseQuickBar";
 import { GoalQuickBar } from "./GoalQuickBar";
+import { goalDrivesComposerBusy, type GoalBarSnapshot } from "./goalQuickBarModel";
 import { ChatTaskTray } from "./ChatTaskTray";
 import { chatTaskTerminal } from "./chatTaskModel";
 import { useChatTaskActionBridge, useRunChatTaskInBackground } from "./useChatTaskPanelWiring";
@@ -5432,6 +5433,24 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     // While a goal command owns the session, the goal quick bar hosts the
     // changed-files chip in its right half; the plan checklist drops its copy.
     const [goalQuickBarVisible, setGoalQuickBarVisible] = useState(false);
+    // The goal bar owns the goal snapshot. This mirrors only its running
+    // state so the composer shows the same Stop control and returns to Send
+    // the moment the goal pauses, fails, finishes, or waits for a reply.
+    const [goalComposerState, setGoalComposerState] = useState<{ sessionKey: string } | null>(null);
+    const handleGoalSnapshotChange = useCallback((sessionKey: string, snap: GoalBarSnapshot | null) => {
+        if (!goalDrivesComposerBusy(snap)) {
+            setGoalComposerState(prev => (prev === null ? prev : null));
+            return;
+        }
+        setGoalComposerState(prev => (
+            prev && sessionKeysMatch(prev.sessionKey, sessionKey) ? prev : { sessionKey }
+        ));
+    }, []);
+    useEffect(() => {
+        setGoalComposerState(null);
+    }, [activeSessionKey]);
+    const goalComposerRunning = !!goalComposerState
+        && sessionKeysMatch(goalComposerState.sessionKey, activeSessionKey);
     const [cloudGitConnectOpen, setCloudGitConnectOpen] = useState(false);
     const [taskGitConnectOpen, setTaskGitConnectOpen] = useState(false);
     const [taskGitOverride, setTaskGitOverride] = useState<{ path: string; baseKey: string; view: GitConnectView } | null>(null);
@@ -5485,9 +5504,13 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         if (!cancelSession) return { canceledText: '' };
         const target = liveWorkSessionKey && !sessionKeysMatch(liveWorkSessionKey, activeSessionKey)
             ? liveWorkSessionKey
-            : undefined;
-        return cancelSession(target, (activeTaskSnapshotRunning || openChatWork === 'running') && !liveWorkActive);
-    }, [activeSessionKey, activeTaskSnapshotRunning, cancelSession, liveWorkActive, liveWorkSessionKey, openChatWork]);
+            : (goalComposerRunning ? activeSessionKey : undefined);
+        // A running goal between continuation turns has no tracked round to
+        // cancel. Force the backend stop so the goal itself pauses.
+        const forceBackend = goalComposerRunning
+            || ((activeTaskSnapshotRunning || openChatWork === 'running') && !liveWorkActive);
+        return cancelSession(target, forceBackend);
+    }, [activeSessionKey, activeTaskSnapshotRunning, cancelSession, goalComposerRunning, liveWorkActive, liveWorkSessionKey, openChatWork]);
     useEffect(() => {
         if (!workflowFormGeneratingPhaseID) return;
         if (
@@ -5660,8 +5683,8 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const remoteComposerBusy = !!remoteChat
         && !!remoteChat.canSend
         && (remoteChat.busy || (!!remoteChat.live && !remoteChat.live.responded) || !!remoteChat.activity?.stopping);
-    const composerVisualBusy = remoteChat ? remoteComposerBusy : inputVisualBusy;
-    const composerShowBusySpinner = remoteChat ? remoteComposerBusy : showBusySpinner;
+    const composerVisualBusy = remoteChat ? remoteComposerBusy : (inputVisualBusy || goalComposerRunning);
+    const composerShowBusySpinner = remoteChat ? remoteComposerBusy : (showBusySpinner || goalComposerRunning);
     const headerProgressMessages = useMemo<ChatMessage[]>(
         () => progressMessagesForStage(displayProgressMessages, displayMessages, activeSessionKey),
         [activeSessionKey, displayMessages, displayProgressMessages],
@@ -8682,7 +8705,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 {!showWelcomeView && !remoteChat && <ComputerUseReadinessBanner lang={lang} theme={t} />}
                 {!showWelcomeView && !remoteChat && <ComputerUseQuickBar lang={lang} theme={t} themeMode={themeMode} />}
                 {!showWelcomeView && !remoteChat && !isPureCodingEnvironment && !isACPMirrorTabActive && !isExpertTabActive && <ChatTaskTray tasks={chatTasks.filter((task: { sessionKey?: string }) => chatTaskInSession(task.sessionKey, activeSessionKey))} canDispatch={draftTextGate.hasText && !!dispatchChatTask} lang={lang} theme={t} onRunInBackground={handleRunChatTaskInBackground} onCancel={taskID => { void cancelChatTask?.(taskID); }} />}
-                {!showWelcomeView && !remoteChat && !wizardScreen && <GoalQuickBar lang={lang} theme={t} sessionKey={activeSessionKey} fileChanges={isPureCodingEnvironment ? codingTurnFiles.files : undefined} fileChangesChrome={codingBannerChrome} onOpenFile={codingPreviewAllowed ? focusCodeFile : undefined} onVisibilityChange={setGoalQuickBarVisible} />}
+                {!showWelcomeView && !remoteChat && !wizardScreen && <GoalQuickBar lang={lang} theme={t} sessionKey={activeSessionKey} fileChanges={isPureCodingEnvironment ? codingTurnFiles.files : undefined} fileChangesChrome={codingBannerChrome} onOpenFile={codingPreviewAllowed ? focusCodeFile : undefined} onVisibilityChange={setGoalQuickBarVisible} onSnapshotChange={handleGoalSnapshotChange} />}
                 {!showWelcomeView && !remoteChat && !wizardScreen && (
                     <ContextWindowMeter
                         lang={lang}

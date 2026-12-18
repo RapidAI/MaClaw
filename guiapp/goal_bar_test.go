@@ -360,7 +360,7 @@ func TestSessionGoalBarContinuePastBudget(t *testing.T) {
 	}
 }
 
-func TestSessionGoalBarUpdateObjectiveKeepsTheSameGoal(t *testing.T) {
+func TestSessionGoalBarUpdateObjectiveResumesPausedGoal(t *testing.T) {
 	app, store, engine := newGoalBarApp(t)
 	const userID = "desktop-user"
 	g, err := store.Set(userID, "old command")
@@ -370,14 +370,79 @@ func TestSessionGoalBarUpdateObjectiveKeepsTheSameGoal(t *testing.T) {
 	store.Pause(userID, g.GoalID)
 
 	snap := app.UpdateSessionGoal(userID, "  new command  ")
-	if snap["objective"] != "new command" || snap["status"] != string(goal.StatusPaused) || snap["goal_id"] != g.GoalID {
+	if snap["objective"] != "new command" || snap["status"] != string(goal.StatusActive) || snap["goal_id"] != g.GoalID {
 		t.Fatalf("update snap = %#v", snap)
 	}
-	if goalBarPending(engine, userID) {
-		t.Fatal("editing the command must not start a turn")
+	if !goalBarPending(engine, userID) {
+		t.Fatal("saving an edited paused goal command must start running again")
 	}
 	if app.UpdateSessionGoal(userID, " ")["objective"] != "new command" {
 		t.Fatal("an empty command must leave the goal text in place")
+	}
+}
+
+func TestUpdateSessionGoalRunsAfterWaitingQuestion(t *testing.T) {
+	app, store, engine := newGoalBarApp(t)
+	const userID = "desktop-user"
+	g, err := store.Set(userID, "old command")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := app.imHandler
+	h.memory = agent.NewConversationMemory()
+	h.memory.Save(userID, []agent.ConversationEntry{{Role: "assistant", Content: "which file?"}})
+	h.pendingAskUser.Store(userID, &pendingAskUserState{Question: "which file?", Timestamp: time.Now()})
+	if !h.freshPendingAskUser(userID) {
+		t.Fatal("test fixture should be a fresh pending question")
+	}
+
+	snap := app.UpdateSessionGoal(userID, "new command")
+	if snap["objective"] != "new command" || snap["goal_id"] != g.GoalID || snap["status"] != string(goal.StatusActive) {
+		t.Fatalf("update = %#v", snap)
+	}
+	if _, ok := h.pendingAskUser.Load(userID); ok {
+		t.Fatal("editing the goal must release the old question")
+	}
+	if !goalBarPending(engine, userID) {
+		t.Fatal("editing a goal waiting for a reply must run the new command")
+	}
+	got := store.Get(userID)
+	if got == nil || got.Objective != "new command" || got.Status != goal.StatusActive || !got.ShouldContinue() {
+		t.Fatalf("goal after edit = %+v", got)
+	}
+}
+
+func TestCancelSessionPausesActiveGoalBetweenTurns(t *testing.T) {
+	for _, withTimer := range []bool{false, true} {
+		name := "no timer"
+		if withTimer {
+			name = "timer pending"
+		}
+		t.Run(name, func(t *testing.T) {
+			app, store, engine := newGoalBarApp(t)
+			const userID = "desktop-user"
+			g, err := store.Set(userID, "keep going")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if withTimer {
+				engine.scheduleDelayed(userID, g.GoalID)
+				if !goalBarPending(engine, userID) {
+					t.Fatal("test fixture should have a pending continuation")
+				}
+			}
+
+			if _, err := app.imHandler.CancelSessionForUserWithSource(userID, "test.cancel"); err != nil {
+				t.Fatalf("cancel active goal without a live turn: %v", err)
+			}
+			got := store.Get(userID)
+			if got == nil || got.Status != goal.StatusPaused || got.StoppedAt.IsZero() {
+				t.Fatalf("goal should be paused: %+v", got)
+			}
+			if goalBarPending(engine, userID) {
+				t.Fatal("pause must drop the pending continuation timer")
+			}
+		})
 	}
 }
 
@@ -410,8 +475,8 @@ func TestSessionGoalBarUpdateObjectiveKeepsDecomposedPlan(t *testing.T) {
 	if mem := app.imHandler.getStickyCodingWorkbenchMemory(userID); mem.SessionPlan != "custom plan" {
 		t.Fatalf("session plan = %q", mem.SessionPlan)
 	}
-	if goalBarPending(engine, userID) {
-		t.Fatal("editing the command must not start a turn")
+	if !goalBarPending(engine, userID) {
+		t.Fatal("editing an idle active goal must arm the next turn")
 	}
 
 	plainID := stickyTestUserID(t)
@@ -2038,6 +2103,88 @@ func TestCancelSessionGoalStopsTheLiveTurn(t *testing.T) {
 	engine.scheduleDelayed(userID, g.GoalID)
 	if goalBarPending(engine, userID) {
 		t.Fatal("a deleted goal must not accept another turn")
+	}
+}
+
+func TestGoalCreateAfterUserStopAdmitsFirstContinuation(t *testing.T) {
+	app, store, engine := newGoalBarApp(t)
+	const userID = "desktop-user"
+	h := app.imHandler
+	h.markTaskCancelledByUser(userID)
+
+	resp := h.handleGoalCommand(IMUserMessage{UserID: userID, Platform: "desktop", Text: "/goal ship it"}, "/goal ship it")
+	if resp == nil || resp.Error != "" {
+		t.Fatalf("create = %+v", resp)
+	}
+	g := store.Get(userID)
+	if g == nil || g.Status != goal.StatusActive {
+		t.Fatalf("goal = %+v", g)
+	}
+	if !goalBarPending(engine, userID) {
+		t.Fatal("the new goal's first continuation should be scheduled")
+	}
+	if decision := engine.decideContinuationAdmit(userID, g.GoalID, "goal-cont-test-1"); decision != continuationAdmitYes {
+		t.Fatalf("the old stop fence blocked the new goal's first continuation: %v", decision)
+	}
+	engine.finishContinuationAdmit("goal-cont-test-1")
+	if !h.hasCancelledTaskBoundary(userID) {
+		t.Fatal("the stop fence should stay for the next ordinary message")
+	}
+	host := IMUserMessage{UserID: userID, Platform: "goal-continuation", Text: "[系统续接][plan] 先理解并分解目标"}
+	hostCtx := NewLoopContext("goal-continuation", 4, nil)
+	if resp := h.preLoopCancelResponse(host, hostCtx, nil, host.Text); resp != nil {
+		t.Fatalf("the admitted first continuation was cancelled: %+v", resp)
+	}
+	if hostCtx.IsCancelled() {
+		t.Fatal("an admitted continuation must keep running past the old stop fence")
+	}
+
+	h.markTaskCancelledByUser(userID)
+	if decision := engine.decideContinuationAdmit(userID, g.GoalID, "goal-cont-test-2"); decision != continuationAdmitStopped {
+		t.Fatalf("a later user stop must block the continuation again: %v", decision)
+	}
+}
+
+func TestPreLoopCancelResponseKeepsAdmittedGoalContinuation(t *testing.T) {
+	app, store, engine := newGoalBarApp(t)
+	const userID = "desktop-user"
+	g, err := store.Set(userID, "keep going")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.imHandler.markTaskCancelledByUser(userID)
+	if !store.UpdateStatus(userID, g.GoalID, goal.StatusPaused, "用户已暂停") {
+		t.Fatal("pause failed")
+	}
+	if app.ContinueSessionGoal(userID)["status"] != string(goal.StatusActive) || !goalBarPending(engine, userID) {
+		t.Fatal("continue should re-arm the same goal")
+	}
+	host := IMUserMessage{UserID: userID, Platform: "goal-continuation", Text: "[系统续接][execute] next"}
+	hostCtx := NewLoopContext("goal-continuation", 4, nil)
+	if resp := app.imHandler.preLoopCancelResponse(host, hostCtx, nil, host.Text); resp != nil {
+		t.Fatalf("the admitted continuation was cancelled after its work: %+v", resp)
+	}
+	if hostCtx.IsCancelled() {
+		t.Fatal("the old stop fence must not cancel an admitted continuation")
+	}
+
+	ordinary := IMUserMessage{UserID: userID, Platform: "desktop", Text: "hello"}
+	ordinaryCtx := NewLoopContext("chat", 4, nil)
+	if resp := app.imHandler.preLoopCancelResponse(ordinary, ordinaryCtx, nil, ordinary.Text); resp == nil || !strings.Contains(resp.Text, "Task cancelled") {
+		t.Fatalf("ordinary message response = %+v", resp)
+	}
+
+	stoppedCtx := NewLoopContext("goal-continuation", 4, nil)
+	stoppedCtx.MarkUserCancel()
+	stoppedCtx.Cancel()
+	if resp := app.imHandler.preLoopCancelResponse(host, stoppedCtx, nil, host.Text); resp == nil || !strings.Contains(resp.Text, "Task cancelled") {
+		t.Fatalf("a real stop on the continuation must still cancel it: %+v", resp)
+	}
+
+	app.imHandler.markTaskCancelledByUser(userID)
+	freshCtx := NewLoopContext("goal-continuation", 4, nil)
+	if resp := app.imHandler.preLoopCancelResponse(host, freshCtx, nil, host.Text); resp == nil || !strings.Contains(resp.Text, "Task cancelled") {
+		t.Fatalf("a newer stop fence must cancel the continuation: %+v", resp)
 	}
 }
 

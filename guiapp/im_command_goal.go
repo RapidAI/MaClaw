@@ -324,6 +324,18 @@ func (h *IMMessageHandler) handleGoalCreate(msg IMUserMessage, objective string)
 		}
 	}
 
+	// A /goal typed right after the user stopped the previous turn is the
+	// next command. The old stop fence still belongs to the chat transcript,
+	// but it must not block this new goal's own continuation: without this the
+	// timer fired once, was skipped as "user stop owns the session", and the
+	// goal stayed active with no pending turn (bar said running; agent was idle).
+	for _, id := range goalBarCandidateIDs(writeID) {
+		if _, ok := h.currentCancelledTaskFence(id); ok {
+			h.noteGoalContinuePastUserStop(writeID)
+			break
+		}
+	}
+
 	// Schedule the first continuation (after the response is sent to user).
 	// The first turn only decomposes the task. Later turns execute one step.
 	// Continuation re-enters the pure-coding sticky path when armed, so long-running

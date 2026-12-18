@@ -239,6 +239,21 @@ describe("GoalQuickBar", () => {
         await waitFor(() => expect(view.getByTestId("goal-bar-objective").textContent).toBe("改成新的目标"));
     });
 
+    it("shows the goal running after editing a paused command", async () => {
+        const api = installApp({
+            GetSessionGoalBar: vi.fn().mockResolvedValue({ ...active, status: "paused", summary: "Auto-paused: no tool calls" }),
+            UpdateSessionGoal: vi.fn().mockResolvedValue({ ...active, objective: "改成新的目标", status: "active" }),
+        });
+        const view = render(<GoalQuickBar lang="zh-Hans" theme={theme} sessionKey="desktop-user" />);
+        await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("已暂停"));
+        fireEvent.click(view.getByTestId("goal-bar-edit"));
+        const input = view.getByTestId("goal-bar-edit-input") as HTMLInputElement;
+        fireEvent.change(input, { target: { value: "改成新的目标" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(api.UpdateSessionGoal).toHaveBeenCalledWith("desktop-user", "改成新的目标"));
+        await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("进行中"));
+    });
+
     it("keeps a pause when a read that overlapped the click returns the old goal", async () => {
         let releasePause: (snap: typeof active) => void = () => {};
         const pauseHeld = new Promise<typeof active>(resolve => {
@@ -514,5 +529,45 @@ describe("GoalQuickBar", () => {
         await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("远程未连接"));
         expect(view.getByTestId("goal-bar-label").getAttribute("title")).toContain("dev.example");
         expect(view.getByTestId("goal-bar-continue").getAttribute("aria-label")).toBe("继续");
+    });
+
+    it("hands the composer the same snapshot across pause, edit and unmount", async () => {
+        const api = installApp({
+            GetSessionGoalBar: vi.fn().mockResolvedValue({ ...active, status: "paused", summary: "用户已暂停" }),
+            UpdateSessionGoal: vi.fn().mockResolvedValue({ ...active, objective: "改成新的目标", status: "active" }),
+            PauseSessionGoal: vi.fn().mockResolvedValue({ ...active, objective: "改成新的目标", status: "paused", summary: "用户已暂停" }),
+        });
+        const onSnapshotChange = vi.fn();
+        const view = render(
+            <GoalQuickBar
+                lang="zh-Hans"
+                theme={theme}
+                sessionKey="desktop-user"
+                onSnapshotChange={onSnapshotChange}
+            />,
+        );
+        await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("已暂停"));
+        await waitFor(() => expect(onSnapshotChange).toHaveBeenLastCalledWith(
+            "desktop-user",
+            expect.objectContaining({ status: "paused" }),
+        ));
+
+        fireEvent.click(view.getByTestId("goal-bar-edit"));
+        fireEvent.change(view.getByTestId("goal-bar-edit-input"), { target: { value: "改成新的目标" } });
+        fireEvent.keyDown(view.getByTestId("goal-bar-edit-input"), { key: "Enter" });
+        await waitFor(() => expect(api.UpdateSessionGoal).toHaveBeenCalledWith("desktop-user", "改成新的目标"));
+        await waitFor(() => expect(onSnapshotChange).toHaveBeenLastCalledWith(
+            "desktop-user",
+            expect.objectContaining({ status: "active", objective: "改成新的目标" }),
+        ));
+
+        fireEvent.click(view.getByTestId("goal-bar-pause"));
+        await waitFor(() => expect(onSnapshotChange).toHaveBeenLastCalledWith(
+            "desktop-user",
+            expect.objectContaining({ status: "paused" }),
+        ));
+
+        view.unmount();
+        expect(onSnapshotChange).toHaveBeenLastCalledWith("desktop-user", null);
     });
 });

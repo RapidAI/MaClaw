@@ -106,6 +106,19 @@ function pausedLabel(summary: string): GoalBarLabel {
 }
 
 /** What the composer goal bar shows. The transcript checklist is a separate card. */
+/**
+ * Whether a running goal should drive the composer into its busy state.
+ * A waiting goal keeps the composer idle so the user can answer the question;
+ * paused, failed, budget-limited, and finished goals release the composer.
+ * This also covers the gaps between continuation turns, where no round is
+ * streaming but the goal is still running.
+ */
+export function goalDrivesComposerBusy(input: GoalBarSnapshot | null | undefined): boolean {
+    if (!input || input.awaiting_user === true) return false;
+    const view = goalBarView(input);
+    return view.visible && view.running;
+}
+
 export function goalBarView(input: GoalBarSnapshot | null | undefined): GoalBarView {
     const empty: GoalBarView = { visible: false, running: false, label: "paused", reason: "", objective: "", turns: "" };
     if (!input || input.visible === false) return empty;
