@@ -49,7 +49,8 @@ describe('ProgrammingToolsSettingsPanel quality gate', () => {
         const toggle = screen.getByLabelText('质量门') as HTMLInputElement;
         expect(toggle.checked).toBe(false);
         // The help text is matched by its own sentence: the advisor row below
-        // also says the feature is off by default.
+        // carries a different description (and says ITS feature is on by
+        // default).
         expect(screen.getByText(/编程任务结束时会检查探索、验证命令和 git diff/)).toBeTruthy();
     });
 
@@ -69,7 +70,7 @@ describe('ProgrammingToolsSettingsPanel quality gate', () => {
 });
 
 describe('ProgrammingToolsSettingsPanel review-model advisor', () => {
-    it('shows the advisor off by default under coding settings', () => {
+    it('shows the advisor on by default under coding settings', () => {
         render(
             <ProgrammingToolsSettingsPanel
                 config={new corelib.AppConfig({})}
@@ -79,13 +80,40 @@ describe('ProgrammingToolsSettingsPanel review-model advisor', () => {
         );
 
         const toggle = screen.getByLabelText('审查模型顾问') as HTMLInputElement;
+        expect(toggle.checked).toBe(true);
+    });
+
+    it('hydrates an explicit operator opt-out', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({ coding_advisor_enabled: false })}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        const toggle = screen.getByLabelText('审查模型顾问') as HTMLInputElement;
         expect(toggle.checked).toBe(false);
     });
 
-    it('persists turning the advisor on', () => {
+    it('persists turning the advisor off', () => {
         render(
             <ProgrammingToolsSettingsPanel
                 config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        fireEvent.click(screen.getByLabelText('审查模型顾问'));
+
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_advisor_enabled: false });
+    });
+
+    it('persists turning the advisor back on after an opt-out', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({ coding_advisor_enabled: false })}
                 setConfig={vi.fn()}
                 lang="zh-Hans"
             />,

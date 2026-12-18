@@ -80,13 +80,14 @@ func codingStaticAdvisorItem() codingStaticCompatibilityInventoryItem {
 }
 
 // codingAdvisorEnabled reports whether coding turns may consult the review-slot
-// advisor. The product default is off: the advisor spends the review slot, so
-// it stays an explicit operator choice (编程设置 → 审查模型顾问).
+// advisor. The product default is on; an explicit off is the operator's opt-out
+// (编程设置 → 审查模型顾问).
 //
 // Only the published config snap is read. A cold app has no snap, and a cold
 // read here would pull the config file into a path that runs on every model
-// request; failing closed keeps the default off and the path side-effect
-// free.
+// request. An unpublished snap is an UNKNOWN operator choice, and a feature
+// that spends the review slot must not fire on unknown state, so the missing
+// snap keeps failing closed; the side-effect-free peek stays intact.
 func codingAdvisorEnabled(h *IMMessageHandler) bool {
 	if h == nil || h.app == nil {
 		return false

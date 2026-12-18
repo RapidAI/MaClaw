@@ -68,8 +68,9 @@ func (s *codingAdvisorStub) requestBodies() []string {
 	return out
 }
 
-// codingAdvisorTestApp builds an app whose advisor feature is on. The
-// product default is off, so every advisor case has to say so explicitly.
+// codingAdvisorTestApp builds an app whose advisor feature is on. The product
+// default is on too, but the helper pins it explicitly so the advisor cases
+// keep saying what they depend on instead of inheriting the default.
 // The bare app is used on purpose: the memory store keeps a sqlite handle
 // open and makes the Windows TempDir cleanup flaky.
 func codingAdvisorTestApp(t *testing.T) *App {
@@ -135,27 +136,30 @@ func codingAdvisorSurfaceNames(t *testing.T, cb *codingSubAgentCallbacks) []stri
 	return codingSubAgentToolDefinitionNamesForTest(cb.BuildTools("work"))
 }
 
-func TestCodingAdvisorIsOffUntilTheOperatorTurnsItOn(t *testing.T) {
+func TestCodingAdvisorIsOnUntilTheOperatorTurnsItOff(t *testing.T) {
 	app := newTaskLLMTestApp(t)
 	cb := &codingSubAgentCallbacks{
 		subagent: &CodingSubAgent{handler: &IMMessageHandler{app: app}, projectPath: t.TempDir()},
 		task:     &TaskItem{Title: "实现登录", Description: "改代码", RequestKind: codingRequestImplementation},
 	}
-	if names := codingAdvisorSurfaceNames(t, cb); containsStringForTest(names, codingAdvisorToolName) {
-		t.Fatalf("the advisor must stay off by default: %v", names)
+	if names := codingAdvisorSurfaceNames(t, cb); !containsStringForTest(names, codingAdvisorToolName) {
+		t.Fatalf("the advisor must be on by default: %v", names)
 	}
+	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_advisor_enabled": false}); err != nil {
+		t.Fatalf("PatchConfigFields: %v", err)
+	}
+	if names := codingAdvisorSurfaceNames(t, cb); containsStringForTest(names, codingAdvisorToolName) {
+		t.Fatalf("the opted-out advisor must leave the coding surface: %v", names)
+	}
+	// The static prompt builder takes the advisor state through its options,
+	// not the config: with the advisor disabled the rendered prompt must not
+	// name a tool the surface no longer offers.
 	prompt := buildCodingSubAgentSystemPrompt(
 		&TaskItem{Title: "实现登录", Description: "改代码", RequestKind: codingRequestImplementation},
 		t.TempDir(), "", "", nil,
 	)
 	if strings.Contains(prompt, codingAdvisorToolName) {
 		t.Fatal("the prompt must not mention a tool the model cannot call")
-	}
-	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_advisor_enabled": true}); err != nil {
-		t.Fatalf("PatchConfigFields: %v", err)
-	}
-	if names := codingAdvisorSurfaceNames(t, cb); !containsStringForTest(names, codingAdvisorToolName) {
-		t.Fatalf("the enabled advisor must appear on the coding surface: %v", names)
 	}
 }
 
@@ -184,6 +188,11 @@ func TestCodingAdvisorRuntimePromptFollowsThePublishedConfig(t *testing.T) {
 		}
 	})
 
+	// The bare app starts with the product default (advisor on), so the
+	// disabled half of the contract opts out explicitly first.
+	if _, err := app.PatchConfigFields(map[string]interface{}{"coding_advisor_enabled": false}); err != nil {
+		t.Fatalf("PatchConfigFields: %v", err)
+	}
 	if prompt := cb.BuildSystemPrompt("开始", true); strings.Contains(prompt, codingAdvisorToolName) {
 		t.Fatal("a disabled advisor must not be advertised in the runtime prompt")
 	}

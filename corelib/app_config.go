@@ -668,8 +668,9 @@ type AppConfig struct {
 	// Opt in to restore those checks.
 	CodingQualityGateEnabled *bool `json:"coding_quality_gate_enabled,omitempty"`
 	// CodingAdvisorEnabled turns on the review-slot advisor for coding turns.
-	// Nil or false means off: the advisor spends the review slot on a second
-	// model call, so it stays an explicit operator choice.
+	// Nil or true means on (product default since 2026-12); the advisor spends
+	// the review slot on a second model call, so an operator who minds the
+	// spend turns it off explicitly.
 	CodingAdvisorEnabled *bool `json:"coding_advisor_enabled,omitempty"`
 	// CodingFinalReviewEnabled turns on the host-triggered post-turn review on
 	// the review slot. Nil or false means off (gray rollout default). A review
@@ -2726,10 +2727,11 @@ func (c *AppConfig) SetCodingQualityGateEnabled(v bool) {
 }
 
 // IsCodingAdvisorEnabled reports whether coding turns may consult the
-// review-slot advisor. The product default is off.
+// review-slot advisor. The product default is on; an explicit false turns it
+// off.
 func (c *AppConfig) IsCodingAdvisorEnabled() bool {
 	if c == nil || c.CodingAdvisorEnabled == nil {
-		return false
+		return true
 	}
 	return *c.CodingAdvisorEnabled
 }
