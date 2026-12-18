@@ -18,8 +18,37 @@ func testHead(t *testing.T, tau float64) string {
 
 func testHeadScale(t *testing.T, tau, scale float64) string {
 	t.Helper()
+	return testHeadFile(t, testHeadMap(t, tau, scale))
+}
+
+// testHeadMap builds the contents of a tiny but complete head.
+
+// The probe weight decides how sharp the head is: scale 0 makes every
+// action equally likely, which is what the abstention test needs. The
+// favoured actions are the ones whose probe row carries the scale;
+// without any, the first four actions each get it on their own
+// dimension - the shape the older tests were written against.
+func testHeadMap(t *testing.T, tau, scale float64, fav ...int) map[string]any {
+	t.Helper()
 	dim := 4
 	actions := []string{"chat", "new", "status", "supplement", "change", "control", "undecided"}
+	rows := make([][]float64, len(actions))
+	for i := range rows {
+		rows[i] = []float64{0, 0, 0, 0}
+	}
+	if len(fav) == 0 {
+		for i := 0; i < 4 && i < len(rows); i++ {
+			rows[i][i] = scale
+		}
+	} else {
+		for _, a := range fav {
+			if a < 0 || a >= len(rows) {
+				t.Fatalf("favoured action %d out of range", a)
+			}
+			rows[a][0] = scale
+		}
+	}
+	zeros := func(n int) []float64 { return make([]float64, n) }
 	w := map[string]any{
 		"version":          1,
 		"kind":             "intent-decision-pointer",
@@ -35,18 +64,10 @@ func testHeadScale(t *testing.T, tau, scale float64) string {
 		"utterance_role":   "classification",
 		"task_role":        "none",
 		"weight": map[string]any{
-			"actions": [][]float64{
-				{scale, 0, 0, 0},
-				{0, scale, 0, 0},
-				{0, 0, scale, 0},
-				{0, 0, 0, scale},
-				{0, 0, 0, 0},
-				{0, 0, 0, 0},
-				{0, 0, 0, 0},
-			},
+			"actions": rows,
 			"mlp0_w": [][]float64{
-				{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-				{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+				zeros(18),
+				zeros(18),
 			},
 			"mlp0_b": []float64{0, 0},
 			"mlp2_w": []float64{0, 0},
@@ -54,6 +75,12 @@ func testHeadScale(t *testing.T, tau, scale float64) string {
 			"bias":   []float64{0, 0, 0, 0, 0, 0, 0},
 		},
 	}
+	return w
+}
+
+// testHeadFile writes a head to a temporary file and returns its path.
+func testHeadFile(t *testing.T, w map[string]any) string {
+	t.Helper()
 	b, err := json.Marshal(w)
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +91,183 @@ func testHeadScale(t *testing.T, tau, scale float64) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// testEnsembleFile writes an ENSEMBLE head: the members are inlined
+// in the file, exactly the way the shipped ensemble carries them.
+func testEnsembleFile(t *testing.T, tau float64, members ...map[string]any) string {
+	t.Helper()
+	w := map[string]any{
+		"version":          1,
+		"kind":             "intent-decision-pointer",
+		"actions":          []string{"chat", "new", "status", "supplement", "change", "control", "undecided"},
+		"per_task_actions": []string{"supplement", "change", "control"},
+		"abstain":          "undecided",
+		"dim":              4,
+		"feature":          18,
+		"hidden":           2,
+		"temperature":      1.0,
+		"tau":              tau,
+		"encoder":          "qwen3-embedding-0.6b",
+		"heads":            members,
+	}
+	return testHeadFile(t, w)
+}
+
+// The ensemble is what the shipped gate needs: several heads of the
+// same recipe, averaged by probability. The average has to be exactly
+// the mean of the members' distributions, and the gate has to see the
+// AVERAGED confidence - two members that disagree have to end in a
+// confirmation, not in a coin flip.
+func TestEnsembleAveragesTheMembers(t *testing.T) {
+	chat := testHeadMap(t, 0, 10, 0)
+	newTask := testHeadMap(t, 0, 10, 1)
+	ens, err := LoadModel(testEnsembleFile(t, 0.6, chat, newTask))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatModel, err := LoadModel(testHeadFile(t, chat))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newModel, err := LoadModel(testHeadFile(t, newTask))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := []float32{1, 0, 0, 0}
+	v, err := ens.Decide(u, State{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vc, err := chatModel.Decide(u, State{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vn, err := newModel.Decide(u, State{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Probs) != len(vc.Probs) || len(v.Probs) != len(vn.Probs) {
+		t.Fatalf("the ensemble has %d probs, the members %d and %d", len(v.Probs), len(vc.Probs), len(vn.Probs))
+	}
+	for i := range v.Probs {
+		want := (vc.Probs[i] + vn.Probs[i]) / 2
+		if math.Abs(v.Probs[i]-want) > 1e-9 {
+			t.Fatalf("prob %d = %v, want the mean of the members %v", i, v.Probs[i], want)
+		}
+	}
+	// the members disagree, so the averaged confidence is about a half
+	// and the gate has to hold the decision back
+	if !v.Undecided {
+		t.Fatalf("the ensemble answered %q with %v although its members disagree", v.Action, v.Conf)
+	}
+	// with a gate below the averaged confidence the same ensemble answers
+	ens2, err := LoadModel(testEnsembleFile(t, 0.4, chat, newTask))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, err := ens2.Decide(u, State{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v2.Undecided {
+		t.Fatalf("the ensemble abstained although the gate is 0.4 and the confidence is %v", v2.Conf)
+	}
+}
+
+// One member is a legal ensemble: it has to behave exactly like the
+// head it holds.
+func TestEnsembleOfOneMatchesTheSingleHead(t *testing.T) {
+	m := testHeadMap(t, 0, 10, 0)
+	ens, err := LoadModel(testEnsembleFile(t, 0.9, m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	single, err := LoadModel(testHeadFile(t, m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ens.EnsembleMembers()) != 1 {
+		t.Fatalf("the ensemble has %d members", len(ens.EnsembleMembers()))
+	}
+	u := []float32{1, 0.5, 0, 0}
+	v, err := ens.Decide(u, State{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vs, err := single.Decide(u, State{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range v.Probs {
+		if math.Abs(v.Probs[i]-vs.Probs[i]) > 1e-9 {
+			t.Fatalf("prob %d = %v, the single head says %v", i, v.Probs[i], vs.Probs[i])
+		}
+	}
+}
+
+// Members that describe a different decision problem cannot be
+// averaged: their probabilities would be about different slots.
+func TestEnsembleRejectsMembersThatDisagreeOnTheActionSet(t *testing.T) {
+	chat := testHeadMap(t, 0, 10, 0)
+	odd := testHeadMap(t, 0, 10, 1)
+	odd["actions"] = []string{"chat", "new", "status", "supplement", "change", "control", "undecided2"}
+	if _, err := LoadModel(testEnsembleFile(t, 0.9, chat, odd)); err == nil {
+		t.Fatal("the ensemble must reject a member with a different action set")
+	}
+}
+
+func TestEnsembleRejectsMembersWithADifferentDimension(t *testing.T) {
+	a := testHeadMap(t, 0, 10, 0)
+	b := testHeadMap(t, 0, 10, 1)
+	b["dim"] = 8
+	if _, err := LoadModel(testEnsembleFile(t, 0.9, a, b)); err == nil {
+		t.Fatal("the ensemble must reject a member with a different dimension")
+	}
+}
+
+// The shipped ensemble: three seeds of the clean recipe, averaged. The
+// file lives with the experiments, so the test skips when it is not
+// there.
+func TestShippedEnsembleLoadsAndAverages(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "experiments", "intent_decision", "artifacts", "ensemble", "decision_head_ensemble.json")
+	if _, err := os.Stat(path); err != nil {
+		t.Skipf("no shipped ensemble: %v", err)
+	}
+	m, err := LoadModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := m.EnsembleMembers()
+	if len(members) != 3 {
+		t.Fatalf("the shipped ensemble has %d members, want 3", len(members))
+	}
+	u := make([]float32, m.Dim)
+	for i := range u {
+		u[i] = float32((i%13)-6) / 13
+	}
+	v, err := m.Decide(u, State{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mean := make([]float64, len(v.Probs))
+	for _, mem := range members {
+		mv, err := mem.Decide(u, State{}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(mv.Probs) != len(mean) {
+			t.Fatalf("member has %d probs, the ensemble %d", len(mv.Probs), len(mean))
+		}
+		for i := range mv.Probs {
+			mean[i] += mv.Probs[i] / float64(len(members))
+		}
+	}
+	for i := range v.Probs {
+		if math.Abs(v.Probs[i]-mean[i]) > 1e-9 {
+			t.Fatalf("prob %d = %v, want the mean of the members %v", i, v.Probs[i], mean[i])
+		}
+	}
 }
 
 func TestLoadModelRejectsBrokenHeads(t *testing.T) {
@@ -232,7 +436,8 @@ func TestVectorCacheEvictsTheOldest(t *testing.T) {
 // The shipped head must reproduce the Python trainer exactly. The cases
 // were dumped by the trainer; a drift here is a drift in the product.
 func TestShippedHeadMatchesTheTrainer(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("testdata", "parity.json"))
+	path := filepath.Join("testdata", "parity.json")
+	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Skipf("no parity fixture: %v", err)
 	}
@@ -247,6 +452,41 @@ func TestShippedHeadMatchesTheTrainer(t *testing.T) {
 	// the head the fixture was dumped from sits next to the fixture
 	m, err := LoadModel(filepath.Join("testdata", headPath))
 	if err != nil {
+		t.Fatal(err)
+	}
+	assertParityFixture(t, m, path)
+}
+
+// Each member of the shipped ensemble has to reproduce the trainer
+// exactly: the parity fixture of its seed says what the trainer
+// answered for the same vectors. The ensemble is only as good as the
+// members, so this pins all three.
+func TestEnsembleMembersMatchTheTrainer(t *testing.T) {
+	dir := filepath.Join("..", "..", "..", "experiments", "intent_decision", "artifacts", "ensemble")
+	for _, seed := range []int{7, 13, 21} {
+		fixture := filepath.Join(dir, fmt.Sprintf("parity_clean_s%d.json", seed))
+		head := filepath.Join(dir, fmt.Sprintf("head_clean_s%d.json", seed))
+		if _, err := os.Stat(fixture); err != nil {
+			t.Skipf("no parity fixture for seed %d: %v", seed, err)
+		}
+		m, err := LoadModel(head)
+		if err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+		assertParityFixture(t, m, fixture)
+	}
+}
+
+// assertParityFixture replays the cases the trainer dumped and
+// compares what the runtime answers with what the trainer answered.
+func assertParityFixture(t *testing.T, m *Model, path string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture map[string]any
+	if err := json.Unmarshal(b, &fixture); err != nil {
 		t.Fatal(err)
 	}
 	cases, _ := fixture["cases"].([]any)

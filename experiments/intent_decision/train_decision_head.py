@@ -189,7 +189,8 @@ def candidate_slice(state):
 
 
 class Head(nn.Module):
-    def __init__(self, dim, hidden, mean=None, invscale=None, enc_hidden=0, enc_diff=False):
+    def __init__(self, dim, hidden, mean=None, invscale=None, enc_hidden=0, enc_diff=False,
+                 enc_task=False):
         super().__init__()
         self.dim = dim
         self.actions = nn.Parameter(torch.randn(len(ACTIONS), dim) * 0.02)
@@ -223,8 +224,21 @@ class Head(nn.Module):
         # encoder, which is the one place that can read a vector.
         self.enc_diff = bool(enc_diff)
         self.enc_diff_dim = dim
+        # The SLOT-CONDITIONED encoder. A diagnostic, not a deployable
+        # head: the encoder reads the utterance AND the task vector of
+        # the slot it scores, so the head can compare what the words
+        # say with what the running task is about. The Go runtime scores
+        # the encoder ONCE per message and hands the task content in as
+        # six scalars, so a head like this cannot be shipped as it is.
+        # It answers one question: would a runtime change pay off at all?
+        self.enc_task = bool(enc_task)
+        if self.enc_task and self.enc_diff:
+            raise ValueError("enc_task and enc_diff are two different probes")
         if self.enc_hidden > 0:
-            self.enc1 = nn.Linear(dim * (2 if self.enc_diff else 1), self.enc_hidden)
+            enc_in = dim * (2 if self.enc_diff else 1)
+            if self.enc_task:
+                enc_in = dim * 2
+            self.enc1 = nn.Linear(enc_in, self.enc_hidden)
             self.enc2 = nn.Linear(self.enc_hidden, len(ACTIONS))
             # The encoder starts as a small residual: the head begins
             # where the linear probe was and learns away from it.
@@ -264,22 +278,37 @@ class Head(nn.Module):
         f0 = (Use * Wa).sum(-1)                  # [B,K]
         # The encoder reads the utterance ONCE, not once per slot: the
         # utterance does not depend on which action is being scored.
+        # The slot-conditioned probe below is the one exception - it has
+        # to read the task vector of the slot it scores.
         if self.use_enc and self.enc_hidden > 0:
-            if self.enc_diff:
-                # The difference to the previous turn, standardised the
-                # same way as the utterance. A row without a previous
-                # turn has a zero difference - which reads as "nothing
-                # changed", the honest answer for a first message.
-                Ps = (P - self.mean) * self.invscale     # [B,D]
-                Dd = Us - Ps
-                h = F.relu(self.enc1(torch.cat([Us, Dd], dim=1)))   # [B,H]
+            if self.enc_task:
+                # Per slot, so this branch has to be self-contained: the
+                # shared lines further down would overwrite a three
+                # dimensional e with a two dimensional one. The task half
+                # is zero for a slot that names no task, so the task-free
+                # slots read exactly like the runtime's single-message
+                # encoder does.
+                Vm = Vs * has.unsqueeze(-1)                    # [B,K,D]
+                Ux = Use.expand(-1, V.shape[1], -1)            # [B,K,D]
+                h = F.relu(self.enc1(torch.cat([Ux, Vm], dim=-1)))   # [B,K,H]
+                e = self.enc2(h)                               # [B,K,7]
+                f0 = f0 + e.gather(2, A.unsqueeze(-1)).squeeze(-1)   # [B,K]
             else:
-                h = F.relu(self.enc1(Us))            # [B,H]
-            e = self.enc2(h)                     # [B,7]
-            # gather, not e[:, A]: a two dimensional index after a slice
-            # keeps the sliced dimension, so e[:, A] would be [B,B,K]
-            # instead of [B,K].
-            f0 = f0 + e.gather(1, A)             # [B,K]
+                if self.enc_diff:
+                    # The difference to the previous turn, standardised the
+                    # same way as the utterance. A row without a previous
+                    # turn has a zero difference - which reads as "nothing
+                    # changed", the honest answer for a first message.
+                    Ps = (P - self.mean) * self.invscale     # [B,D]
+                    Dd = Us - Ps
+                    h = F.relu(self.enc1(torch.cat([Us, Dd], dim=1)))   # [B,H]
+                else:
+                    h = F.relu(self.enc1(Us))            # [B,H]
+                e = self.enc2(h)                     # [B,7]
+                # gather, not e[:, A]: a two dimensional index after a slice
+                # keeps the sliced dimension, so e[:, A] would be [B,B,K]
+                # instead of [B,K].
+                f0 = f0 + e.gather(1, A)             # [B,K]
         raw1 = (Ue * V).sum(-1)                  # cos(u, task), unmasked
         f1 = raw1 * has
         f2 = (Use * Vs * Wa).sum(-1) * has
@@ -888,6 +917,11 @@ def main():
                     help="1 = the text encoder also reads the DIFFERENCE to "
                          "the previous turn (the human's correction/supplement "
                          "line lives there; 0 = the utterance alone)")
+    ap.add_argument("--enc-task", type=int, default=0,
+                    help="1 = the encoder reads the utterance AND the task "
+                         "vector of the slot it scores (a diagnostic probe: "
+                         "the Go runtime cannot express this head, so no "
+                         "head file is written)")
     ap.add_argument("--balance", type=int, default=1,
                     help="class-balance the teacher corpus in the state stages")
     ap.add_argument("--change-upweight", type=float, default=1.0,
@@ -959,6 +993,7 @@ def main():
         "enc_hidden": args.enc_hidden,
         "enc_lr": args.enc_lr,
         "enc_diff": int(args.enc_diff),
+        "enc_task": int(args.enc_task),
         "no_control": bool(args.no_control),
     }
     folds = args.folds
@@ -970,7 +1005,8 @@ def main():
         # ---- the dynamic model -----------------------------------------
         pk = Packed(stage_items, tvec).to(device)
         model = Head(pk.dim, cfg["hidden"], mean.to(device), invscale.to(device),
-                     enc_hidden=cfg["enc_hidden"], enc_diff=bool(cfg["enc_diff"])).to(device)
+                     enc_hidden=cfg["enc_hidden"], enc_diff=bool(cfg["enc_diff"]),
+                     enc_task=bool(cfg["enc_task"])).to(device)
         stage1(model, fixed_rows, tvec, cfg, mean, invscale, device, cfg["seed"] + f)
         train_stages(model, pk, stage_items, cfg, cfg["seed"] + f, cfg["state_epochs"], cfg["state_lr"])
         train_real(model, pk, stage_items, cfg, cfg["seed"] + f)
@@ -983,7 +1019,8 @@ def main():
         if not cfg["no_control"]:
             pk_f = Packed(stage_items, tvec, fixed=True).to(device)
             fixed = Head(pk_f.dim, cfg["hidden"], mean.to(device), invscale.to(device),
-                         enc_hidden=cfg["enc_hidden"], enc_diff=bool(cfg["enc_diff"])).to(device)
+                         enc_hidden=cfg["enc_hidden"], enc_diff=bool(cfg["enc_diff"]),
+                         enc_task=bool(cfg["enc_task"])).to(device)
             stage1(fixed, fixed_rows, tvec, cfg, mean, invscale, device, cfg["seed"] + f)
             train_stages(fixed, pk_f, stage_items, cfg, cfg["seed"] + f, cfg["state_epochs"], cfg["state_lr"],
                          probe_only=True)
@@ -1157,7 +1194,8 @@ def main():
     stage_items = data + (fixed_rows if cfg["ported_in_state"] else [])
     pk_all = Packed(stage_items, tvec).to(device)
     final = Head(pk_all.dim, cfg["hidden"], mean.to(device), invscale.to(device),
-                  enc_hidden=cfg["enc_hidden"], enc_diff=bool(cfg["enc_diff"])).to(device)
+                  enc_hidden=cfg["enc_hidden"], enc_diff=bool(cfg["enc_diff"]),
+                  enc_task=bool(cfg["enc_task"])).to(device)
     stage1(final, fixed_rows, tvec, cfg, mean, invscale, device, cfg["seed"])
     train_stages(final, pk_all, stage_items, cfg, cfg["seed"], cfg["state_epochs"], cfg["state_lr"])
     train_real(final, pk_all, stage_items, cfg, cfg["seed"])
@@ -1217,11 +1255,24 @@ def main():
         "weight": weights,
         "cv": summary,
     }
-    with io.open(args.out, "w", encoding="utf-8") as f:
-        f.write(json.dumps(head, ensure_ascii=False))
+    if cfg["enc_task"]:
+        # A slot-conditioned encoder cannot be shipped: the Go runtime
+        # reads the encoder ONCE per message and has no way to see the
+        # task vector, so a head like this would quietly score as if
+        # the task half were missing. The head file is NOT written -
+        # this run is a probe, and its artefacts are the report and the
+        # per-row probabilities.
+        print("diagnostic run: no head exported (slot-conditioned encoder)",
+              file=sys.stderr)
+    else:
+        with io.open(args.out, "w", encoding="utf-8") as f:
+            f.write(json.dumps(head, ensure_ascii=False))
     with io.open(args.report, "w", encoding="utf-8") as f:
         f.write(json.dumps(summary, ensure_ascii=False, indent=2))
     print("wrote", args.out, "tau", tau, file=sys.stderr)
+    if cfg["enc_task"]:
+        print("diagnostic run: parity fixture skipped", file=sys.stderr)
+        return 0
 
     # The parity fixture: the Go runtime must reproduce the SHIPPED head.
     # The out-of-fold numbers come from the fold models, but the runtime

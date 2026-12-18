@@ -117,6 +117,10 @@ type Model struct {
 
 	nActions int
 	nState   int
+
+	// members holds the heads of an ensemble. A model without members is
+	// a single head and scores on its own.
+	members []*Model
 }
 
 // headFile is the on-disk format.
@@ -150,12 +154,22 @@ type headFile struct {
 		Enc2W    [][]float64 `json:"enc2_w"`
 		Enc2B    []float64   `json:"enc2_b"`
 	} `json:"weight"`
+	// Heads holds an ENSEMBLE: several heads, averaged by probability.
+	// A file without it is a single head - the format the trainer writes,
+	// and still the default.
+	Heads []headFile `json:"heads"`
 }
 
 // ErrNoModel is returned when the head file is missing.
 var ErrNoModel = errors.New("decision: no model")
 
 // LoadModel reads and validates a decision head.
+//
+// The file is either ONE head - the format the trainer writes - or an
+// ENSEMBLE: a file with a "heads" array whose members are averaged by
+// probability. The ensemble is what the offline evaluation measured
+// (the same recipe, three seeds, equal weights), and its gate is the
+// file's own tau.
 func LoadModel(path string) (*Model, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -165,6 +179,74 @@ func LoadModel(path string) (*Model, error) {
 	if err := json.Unmarshal(b, &f); err != nil {
 		return nil, fmt.Errorf("decision: parse head: %w", err)
 	}
+	if len(f.Heads) > 0 {
+		return loadEnsemble(&f)
+	}
+	return parseHead(&f)
+}
+
+// loadEnsemble builds the ensemble of several heads.
+//
+// The members have to describe the SAME decision problem: the same
+// actions, the same per-task actions, the same abstain slot and the
+// same embedding dimension. Otherwise their probabilities would be
+// about different slots and averaging them would be meaningless.
+func loadEnsemble(f *headFile) (*Model, error) {
+	if f.Kind != "" && f.Kind != "intent-decision-pointer" {
+		return nil, fmt.Errorf("decision: head kind %q is not a decision pointer", f.Kind)
+	}
+	if len(f.Actions) < 3 {
+		return nil, fmt.Errorf("decision: head needs at least 3 actions, got %d", len(f.Actions))
+	}
+	if f.Dim <= 0 {
+		return nil, errors.New("decision: head has no dim")
+	}
+	m := &Model{
+		Actions:        f.Actions,
+		PerTaskActions: f.PerTaskActions,
+		Abstain:        f.Abstain,
+		Dim:            f.Dim,
+		Temperature:    1,
+		Tau:            f.Tau,
+		Encoder:        f.Encoder,
+		nActions:       len(f.Actions),
+	}
+	for i := range f.Heads {
+		mem, err := parseHead(&f.Heads[i])
+		if err != nil {
+			return nil, fmt.Errorf("decision: ensemble member %d: %w", i, err)
+		}
+		if !sameActions(mem.Actions, m.Actions) {
+			return nil, fmt.Errorf("decision: ensemble member %d has a different action set", i)
+		}
+		if !sameActions(mem.PerTaskActions, m.PerTaskActions) {
+			return nil, fmt.Errorf("decision: ensemble member %d has different per-task actions", i)
+		}
+		if mem.Abstain != m.Abstain {
+			return nil, fmt.Errorf("decision: ensemble member %d has a different abstain slot", i)
+		}
+		if mem.Dim != m.Dim {
+			return nil, fmt.Errorf("decision: ensemble member %d has dim %d, want %d", i, mem.Dim, m.Dim)
+		}
+		m.members = append(m.members, mem)
+	}
+	return m, nil
+}
+
+func sameActions(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// parseHead reads ONE head out of the file.
+func parseHead(f *headFile) (*Model, error) {
 	if f.Kind != "" && f.Kind != "intent-decision-pointer" {
 		return nil, fmt.Errorf("decision: head kind %q is not a decision pointer", f.Kind)
 	}
@@ -320,18 +402,71 @@ func (m *Model) Decide(u []float32, state State, taskVecs []TaskVector, prevVec 
 	if len(slots) == 0 {
 		return Verdict{}, errors.New("decision: no candidate slots")
 	}
-	// The standardised utterance and the encoder's opinion on it are
-	// computed ONCE per message: neither depends on which slot is being
-	// scored, and the encoder is the expensive part.
-	us := m.standardize(u)
-	enc := m.encoderScores(us)
+	probs, err := m.probs(u, slots, state, taskVecs, prevVec)
+	if err != nil {
+		return Verdict{}, err
+	}
+	best := 0
+	for i, p := range probs {
+		if p > probs[best] {
+			best = i
+		}
+	}
+	v := Verdict{Action: slots[best].Action, TaskID: slots[best].TaskID, Conf: probs[best], Slots: slots, Probs: probs}
+	if v.Action == ActionUndecided || (m.Abstain != "" && v.Action == m.Abstain) || (m.Tau > 0 && v.Conf < m.Tau) {
+		v.Undecided = true
+		v.Action = ActionUndecided
+		v.TaskID = ""
+	}
+	return v, nil
+}
+
+// probs returns the probability of every candidate slot.
+//
+// A single head answers with its own temperature-scaled softmax. An
+// ENSEMBLE averages the members' distributions slot by slot: the
+// members are the same recipe trained with different seeds, the average
+// is what the offline evaluation measured, and the gate that follows
+// sees the AVERAGED confidence - which is what makes the ensemble safer
+// than the single head it replaces.
+func (m *Model) probs(u []float32, slots []Slot, state State, taskVecs []TaskVector, prevVec []float32) ([]float64, error) {
+	if len(m.members) == 0 {
+		// The standardised utterance and the encoder's opinion on it are
+		// computed ONCE per message: neither depends on which slot is being
+		// scored, and the encoder is the expensive part.
+		us := m.standardize(u)
+		enc := m.encoderScores(us)
+		return m.softmax(u, us, enc, slots, state, taskVecs, prevVec)
+	}
+	acc := make([]float64, len(slots))
+	for _, mem := range m.members {
+		us := mem.standardize(u)
+		enc := mem.encoderScores(us)
+		p, err := mem.softmax(u, us, enc, slots, state, taskVecs, prevVec)
+		if err != nil {
+			return nil, err
+		}
+		for i := range p {
+			acc[i] += p[i]
+		}
+	}
+	n := float64(len(m.members))
+	for i := range acc {
+		acc[i] /= n
+	}
+	return acc, nil
+}
+
+// softmax scores the slice with THIS head and returns its
+// temperature-scaled distribution over the slots.
+func (m *Model) softmax(u []float32, us []float64, enc []float64, slots []Slot, state State, taskVecs []TaskVector, prevVec []float32) ([]float64, error) {
 	probs := make([]float64, len(slots))
 	maxLogit := math.Inf(-1)
 	logits := make([]float64, len(slots))
 	for i, sl := range slots {
 		lg := m.score(u, us, enc, sl, state, taskVecs, prevVec)
 		if math.IsNaN(lg) || math.IsInf(lg, 0) {
-			return Verdict{}, errors.New("decision: non-finite logit")
+			return nil, errors.New("decision: non-finite logit")
 		}
 		logits[i] = lg
 		if lg > maxLogit {
@@ -345,22 +480,19 @@ func (m *Model) Decide(u []float32, state State, taskVecs []TaskVector, prevVec 
 		total += p
 	}
 	if math.IsNaN(total) || math.IsInf(total, 0) || total <= 0 {
-		return Verdict{}, errors.New("decision: degenerate distribution")
+		return nil, errors.New("decision: degenerate distribution")
 	}
-	best := 0
-	for i, p := range probs {
-		probs[i] = p / total
-		if probs[i] > probs[best] {
-			best = i
-		}
+	for i := range probs {
+		probs[i] /= total
 	}
-	v := Verdict{Action: slots[best].Action, TaskID: slots[best].TaskID, Conf: probs[best], Slots: slots, Probs: probs}
-	if v.Action == ActionUndecided || (m.Abstain != "" && v.Action == m.Abstain) || (m.Tau > 0 && v.Conf < m.Tau) {
-		v.Undecided = true
-		v.Action = ActionUndecided
-		v.TaskID = ""
-	}
-	return v, nil
+	return probs, nil
+}
+
+// EnsembleMembers returns the members of an ensemble head, or nil for a
+// single head. A diagnostic can report how many heads are averaged and
+// with which temperatures; a test compares the average against them.
+func (m *Model) EnsembleMembers() []*Model {
+	return m.members
 }
 
 // slots builds the dynamic candidate slice for a state.
