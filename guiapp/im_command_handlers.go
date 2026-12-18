@@ -57,9 +57,11 @@ func (h *IMMessageHandler) handleImmediateIMCommandWithLoop(msg IMUserMessage, t
 		}
 		return historySnapshot
 	}
-	if raw, loaded := h.pendingAskUser.Load(msg.UserID); loaded {
-		_, hasPendingAskUser = pendingAskUserForCurrentHistory(raw, loadHistory())
-	}
+	// A waiting question may be stored under the other slash/drive spelling
+	// of this session, and another handler may already have released it.
+	// Use the same candidate lookup and disk sync as the goal bar so a short
+	// reply such as "好的" is never swallowed as chit-chat.
+	hasPendingAskUser = h.freshPendingAskUserAny(msg.UserID)
 	if !hasPendingAskUser {
 		if raw, loaded := h.pendingRecordAudio.Load(msg.UserID); loaded {
 			_, hasPendingAskUser = pendingRecordAudioForCurrentHistory(raw, loadHistory())

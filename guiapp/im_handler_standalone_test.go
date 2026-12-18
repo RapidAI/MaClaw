@@ -1149,6 +1149,28 @@ func TestHandleIMMessage_StaleAskUserDoesNotSuppressShortChitChat(t *testing.T) 
 		t.Fatal("stale ask_user should not suppress short chit-chat and call LLM")
 	}
 }
+func TestImmediateCommandPendingAskUserWithTwinSpellingDoesNotSwallowShortReply(t *testing.T) {
+	asked := `desktop-user:C:/work/bird2`
+	stored := `desktop-user:C:\work\bird2`
+	history := []agent.ConversationEntry{{Role: "assistant", Content: "半径用 10 还是 20？"}}
+	h := &IMMessageHandler{memory: agent.NewConversationMemory()}
+	defer h.memory.Stop()
+	h.memory.Save(asked, history)
+	h.pendingAskUser.Store(stored, &pendingAskUserState{
+		Question:  "半径用 10 还是 20？",
+		History:   history,
+		Timestamp: time.Now(),
+	})
+	if !h.freshPendingAskUserAny(asked) {
+		t.Fatal("test fixture should see the twin-spelling question")
+	}
+
+	resp, handled := h.handleImmediateIMCommand(IMUserMessage{UserID: asked, Platform: "desktop", Text: "没事", Lang: "zh"}, "没事", nil, nil)
+	if handled {
+		t.Fatalf("twin-spelling pending ask must not swallow the short reply: %+v", resp)
+	}
+}
+
 func TestHandleIMMessage_PlainTextStartAnswerKeepsPreviousTaskContext(t *testing.T) {
 	var requestBody string
 	requestCount := 0
