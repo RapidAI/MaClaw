@@ -2418,7 +2418,7 @@ func (e *GoalContinuationEngine) emitGoalStateChanged(userID string, g *goal.Goa
 	}
 	awaiting := false
 	if e.app.imHandler != nil {
-		awaiting = e.app.imHandler.freshPendingAskUser(userID)
+		awaiting = e.app.imHandler.freshPendingAskUserAny(userID)
 	}
 	e.app.emitEvent("goal-state-changed", map[string]interface{}{
 		"user_id":            userID,
@@ -2635,7 +2635,7 @@ func (h *IMMessageHandler) maybeScheduleGoalContinuationOwned(userID string, res
 	// and must still not queue a second continuation beside that answer.
 	// ownedExpect was captured when this turn ended. A successor may have
 	// noted a new phase while this goroutine was still in side effects.
-	if turnWaitsForAskUser(resp) || h.freshPendingAskUser(userID) {
+	if turnWaitsForAskUser(resp) || h.freshPendingAskUserAny(userID) {
 		log.Printf("[goal-continuation] waiting for ask_user before the next turn user=%s goal_id=%s", userID, g.GoalID)
 		if platform == "goal-continuation" {
 			tokens, seconds := goalContinuationTurnCost(resp)

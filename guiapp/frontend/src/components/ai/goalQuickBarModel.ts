@@ -105,7 +105,6 @@ function pausedLabel(summary: string): GoalBarLabel {
     return "paused";
 }
 
-/** What the composer goal bar shows. The transcript checklist is a separate card. */
 /**
  * Whether a running goal should drive the composer into its busy state.
  * A waiting goal keeps the composer idle so the user can answer the question;
@@ -119,6 +118,7 @@ export function goalDrivesComposerBusy(input: GoalBarSnapshot | null | undefined
     return view.visible && view.running;
 }
 
+/** What the composer goal bar shows. The transcript checklist is a separate card. */
 export function goalBarView(input: GoalBarSnapshot | null | undefined): GoalBarView {
     const empty: GoalBarView = { visible: false, running: false, label: "paused", reason: "", objective: "", turns: "" };
     if (!input || input.visible === false) return empty;
@@ -128,7 +128,9 @@ export function goalBarView(input: GoalBarSnapshot | null | undefined): GoalBarV
     const goalID = goalText(input.goal_id);
     if (!objective && !goalID) return empty;
     const summary = goalText(input.summary);
-    const awaiting = input.awaiting_user === true;
+    // Only an active goal can be waiting for a reply. A paused goal whose
+    // previous turn left an awaiting_user flag must still read as paused.
+    const awaiting = status === "active" && input.awaiting_user === true;
     // Waiting for a reply is still an active goal. Pause must stay available.
     // Continue is only for a goal that has already stopped.
     const running = status === "active";

@@ -516,8 +516,9 @@ func TestMaybeScheduleGoalContinuationArmsTheStoredSlashKey(t *testing.T) {
 		t.Fatal("failed to mark the goal failed")
 	}
 	handler := app.imHandler
-	// Keep the sticky lookup off disk. This id is only a slash spelling.
-	handler.stickyCodingWorkbenchMemory.Store(asked, stickyCodingMemoryMiss{})
+	// Keep the sticky lookup off disk. This id is only a slash spelling;
+	// store under the canonical cache key the lookup uses on every platform.
+	handler.stickyCodingWorkbenchMemory.Store(stickyCodingMemoryKey(asked), stickyCodingMemoryMiss{})
 	// The user turn re-arms the stored row and must not queue a second turn.
 	// Post-loop then calls maybeSchedule with the composer id.
 	handler.releaseStoppedGoalForUserContinue(IMUserMessage{UserID: asked, Platform: "desktop", Text: "继续这个任务"}, stoppedGoalUserTurn{})
@@ -563,8 +564,9 @@ func TestMaybeScheduleGoalContinuationPausesTheStoredSlashTwin(t *testing.T) {
 	engine.mu.Unlock()
 	handler := app.imHandler
 	// In memory only. storeStickyCodingWorkbenchMemory would write this
-	// session's sticky file under the real data directory.
-	handler.stickyCodingWorkbenchMemory.Store(asked, stickyCodingWorkbenchMemory{
+	// session's sticky file under the real data directory. The lookup key is
+	// canonical, so the slash spelling must be stored under stickyCodingMemoryKey.
+	handler.stickyCodingWorkbenchMemory.Store(stickyCodingMemoryKey(asked), stickyCodingWorkbenchMemory{
 		Kind:          "remote",
 		RemoteHost:    "home.rapidaltech",
 		RemoteWorkDir: "/home/ra/bird",

@@ -570,4 +570,101 @@ describe("GoalQuickBar", () => {
         view.unmount();
         expect(onSnapshotChange).toHaveBeenLastCalledWith("desktop-user", null);
     });
+
+    it("reloads the new session when an action from the previous session settles", async () => {
+        let releasePause: (snap: typeof active) => void = () => {};
+        const pauseHeld = new Promise<typeof active>(resolve => {
+            releasePause = resolve;
+        });
+        const other = {
+            ...active,
+            user_id: "other-session",
+            objective: "另一个目标",
+            status: "paused",
+            summary: "用户已暂停",
+        };
+        const api = installApp({
+            GetSessionGoalBar: vi.fn().mockImplementation((key: string) => Promise.resolve(key === "desktop-user" ? active : other)),
+            PauseSessionGoal: vi.fn().mockImplementation(() => pauseHeld),
+        });
+        const view = render(<GoalQuickBar lang="zh-Hans" theme={theme} sessionKey="desktop-user" />);
+        await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("进行中"));
+
+        fireEvent.click(view.getByTestId("goal-bar-pause"));
+        await waitFor(() => expect(api.PauseSessionGoal).toHaveBeenCalledWith("desktop-user"));
+        view.rerender(<GoalQuickBar lang="zh-Hans" theme={theme} sessionKey="other-session" />);
+        // Switching sessions retires the old click: the new session must load
+        // and stay operable before the old request settles.
+        await waitFor(() => expect(view.getByTestId("goal-bar-objective").textContent).toBe("另一个目标"));
+        expect(view.getByTestId("goal-bar-label").textContent).toBe("已暂停");
+        expect((view.getByTestId("goal-bar-continue") as HTMLButtonElement).disabled).toBe(false);
+        await act(async () => {
+            releasePause({ ...active, status: "paused" });
+        });
+        expect(view.getByTestId("goal-bar-objective").textContent).toBe("另一个目标");
+        expect(view.getByTestId("goal-bar-label").textContent).toBe("已暂停");
+    });
+
+    it("edits the new session while the previous session's save is still in flight", async () => {
+        let releaseSave: (snap: typeof active) => void = () => {};
+        const saveHeld = new Promise<typeof active>(resolve => {
+            releaseSave = resolve;
+        });
+        const other = {
+            ...active,
+            user_id: "other-session",
+            objective: "另一个目标",
+        };
+        const api = installApp({
+            GetSessionGoalBar: vi.fn().mockImplementation((key: string) => Promise.resolve(key === "desktop-user" ? active : other)),
+            UpdateSessionGoal: vi.fn().mockImplementation((key: string, objective: string) => (
+                key === "desktop-user"
+                    ? saveHeld
+                    : Promise.resolve({ ...other, objective })
+            )),
+        });
+        const view = render(<GoalQuickBar lang="zh-Hans" theme={theme} sessionKey="desktop-user" />);
+        await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("进行中"));
+
+        fireEvent.click(view.getByTestId("goal-bar-edit"));
+        fireEvent.change(view.getByTestId("goal-bar-edit-input"), { target: { value: "旧会话的新目标" } });
+        fireEvent.keyDown(view.getByTestId("goal-bar-edit-input"), { key: "Enter" });
+        await waitFor(() => expect(api.UpdateSessionGoal).toHaveBeenCalledWith("desktop-user", "旧会话的新目标"));
+
+        view.rerender(<GoalQuickBar lang="zh-Hans" theme={theme} sessionKey="other-session" />);
+        await waitFor(() => expect(view.getByTestId("goal-bar-objective").textContent).toBe("另一个目标"));
+        expect((view.getByTestId("goal-bar-edit") as HTMLButtonElement).disabled).toBe(false);
+        fireEvent.click(view.getByTestId("goal-bar-edit"));
+        fireEvent.change(view.getByTestId("goal-bar-edit-input"), { target: { value: "新会话的目标" } });
+        fireEvent.keyDown(view.getByTestId("goal-bar-edit-input"), { key: "Enter" });
+        await waitFor(() => expect(api.UpdateSessionGoal).toHaveBeenCalledWith("other-session", "新会话的目标"));
+        await waitFor(() => expect(view.getByTestId("goal-bar-objective").textContent).toBe("新会话的目标"));
+
+        await act(async () => {
+            releaseSave({ ...active, objective: "旧会话的新目标" });
+        });
+        expect(view.getByTestId("goal-bar-objective").textContent).toBe("新会话的目标");
+    });
+
+    it("does not read the goal again when an action settles after unmount", async () => {
+        let releasePause: (snap: typeof active) => void = () => {};
+        const pauseHeld = new Promise<typeof active>(resolve => {
+            releasePause = resolve;
+        });
+        const api = installApp({
+            PauseSessionGoal: vi.fn().mockImplementation(() => pauseHeld),
+        });
+        const view = render(<GoalQuickBar lang="zh-Hans" theme={theme} sessionKey="desktop-user" />);
+        await waitFor(() => expect(view.getByTestId("goal-bar-label").textContent).toBe("进行中"));
+
+        fireEvent.click(view.getByTestId("goal-bar-pause"));
+        await waitFor(() => expect(api.PauseSessionGoal).toHaveBeenCalledWith("desktop-user"));
+        const readsBeforeUnmount = api.GetSessionGoalBar.mock.calls.length;
+        view.unmount();
+        await act(async () => {
+            releasePause({ ...active, status: "paused" });
+            await Promise.resolve();
+        });
+        expect(api.GetSessionGoalBar.mock.calls.length).toBe(readsBeforeUnmount);
+    });
 });

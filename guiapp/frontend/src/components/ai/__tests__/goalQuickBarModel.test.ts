@@ -40,6 +40,9 @@ describe("goalBarView", () => {
         for (const status of ["paused", "budget_limited", "failed"]) {
             expect(goalBarView({ ...base, status }).running).toBe(false);
         }
+        const pausedWaiting = goalBarView({ ...base, status: "paused", awaiting_user: true, summary: "用户已暂停" });
+        expect(pausedWaiting.running).toBe(false);
+        expect(pausedWaiting.label).toBe("paused");
     });
 
     it("formats elapsed time like the Codex goal bar", () => {

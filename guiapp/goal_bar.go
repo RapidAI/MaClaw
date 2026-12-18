@@ -222,6 +222,46 @@ func (a *App) eachSameGoal(hit goalBarHit, fn func(store *goal.Store, userID str
 	}
 }
 
+// freshPendingAskUserAny reports a waiting question under any spelling of
+// this session. The goal row and ask_user state can use different slash or
+// drive-letter spellings of the same desktop project.
+func (h *IMMessageHandler) freshPendingAskUserAny(userID string) bool {
+	if h == nil {
+		return false
+	}
+	for _, id := range goalBarCandidateIDs(userID) {
+		if h.freshPendingAskUser(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// deletePendingAskUserAny releases a waiting question under every spelling of
+// this session, so an edited or continued goal cannot leave its twin owning
+// the next user message.
+func (h *IMMessageHandler) deletePendingAskUserAny(userID string) {
+	if h == nil {
+		return
+	}
+	ids := goalBarCandidateIDs(userID)
+	if len(ids) == 0 {
+		ids = []string{strings.TrimSpace(userID)}
+	}
+	if store := h.ensurePendingReplyStore(); store != nil {
+		h.syncPendingReplyStore(store)
+	}
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if _, ok := h.pendingAskUser.Load(id); !ok {
+			continue
+		}
+		h.deletePendingAskUser(id)
+	}
+}
+
 // goalBarAnyTurnBlocksContinuation reports any spelling of this session still
 // owning a live loop, an in-flight turn, or a pending foreground message.
 func (h *IMMessageHandler) goalBarAnyTurnBlocksContinuation(userID string) bool {
@@ -640,7 +680,7 @@ func (a *App) goalBarSnapshotIn(store *goal.Store, userID string, g *goal.Goal) 
 	}
 	awaiting := false
 	if a.imHandler != nil {
-		awaiting = a.imHandler.freshPendingAskUser(userID)
+		awaiting = a.imHandler.freshPendingAskUserAny(userID)
 	}
 	return map[string]interface{}{
 		"visible":            true,
@@ -661,7 +701,8 @@ func (a *App) goalBarSnapshotIn(store *goal.Store, userID string, g *goal.Goal) 
 
 // UpdateSessionGoal rewrites the goal command and puts the goal back to work:
 // a paused, failed, or budget-stopped goal resumes through the same continue
-// path (including the remote-SSH guard), an active goal with no live or queued
+// path (including the remote-SSH guard), a goal waiting on a user question
+// drops that old question and continues, an active goal with no live or queued
 // turn is armed again, and a live turn receives the new command as a steer.
 // Steps stay. An empty command is ignored. Deleting the goal is CancelSessionGoal.
 func (a *App) UpdateSessionGoal(sessionKey, objective string) map[string]interface{} {
@@ -702,7 +743,7 @@ func (a *App) UpdateSessionGoal(sessionKey, objective string) map[string]interfa
 	}
 	if updated != nil && updated.Status == goal.StatusActive && a.imHandler != nil &&
 		!a.imHandler.goalBarAnyTurnBlocksContinuation(userID) {
-		if a.imHandler.freshPendingAskUser(userID) {
+		if a.imHandler.freshPendingAskUserAny(userID) {
 			// Editing replaces the goal that question belonged to. Drop the
 			// old waiting question and run the new command through the same
 			// Continue path (clock hold, remote-SSH guard, timer rules).
@@ -787,10 +828,13 @@ func (a *App) ContinueSessionGoal(sessionKey string) map[string]interface{} {
 	}
 	if h := a.imHandler; h != nil {
 		h.ensurePureCodingArmedForGoalContinuation(userID)
+		// An explicit continue or edit replaces the old waiting question even
+		// when the remote guard keeps the goal paused: otherwise that question
+		// still owns the next message and can run the old work.
+		h.deletePendingAskUserAny(userID)
 		if _, blocked := h.pauseGoalForUnarmedRemote(userID); blocked {
 			return a.goalBarSnapshotIn(store, userID, nil)
 		}
-		h.deletePendingAskUser(userID)
 		// Record the stop fence before the goal becomes active again.
 		// The dying turn then leaves this timer alone.
 		h.noteGoalContinuePastUserStop(userID)

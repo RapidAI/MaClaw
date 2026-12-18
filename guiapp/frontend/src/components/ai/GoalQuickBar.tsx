@@ -159,6 +159,13 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
     }, [setSnap]);
 
     useEffect(() => {
+        // An action or edit belongs to the session it started in. Retire that
+        // flight on a session switch so a slow or stuck call can neither keep
+        // the new session's controls disabled nor block its first edit.
+        actionTicket.current += 1;
+        actionInflight.current = false;
+        commitFlight.current = null;
+        setBusy(false);
         setSnap(null, sessionKey);
         setConfirming(false);
         editingRef.current = false;
@@ -188,6 +195,11 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
         };
         const off = EventsOn(GOAL_BAR_EVENT, onGoal);
         return () => {
+            // The unmounting/previous session no longer owns any in-flight
+            // action or edit; a late settlement must not read or paint again.
+            actionTicket.current += 1;
+            actionInflight.current = false;
+            commitFlight.current = null;
             stopPolling();
             if (typeof off === "function") off();
             onSnapshotChangeRef.current?.(sessionKey, null);
@@ -251,7 +263,7 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
             if (action === actionTicket.current) {
                 actionInflight.current = false;
                 setBusy(false);
-                if (hideAtStart !== hideEpoch.current) void refresh();
+                if (hideAtStart !== hideEpoch.current || key !== sessionKeyRef.current) void refresh();
             }
         }
     };
@@ -282,8 +294,11 @@ export function GoalQuickBar({ lang, theme: t, sessionKey, fileChanges, fileChan
     };
 
     const runAfterEdit = (name: "PauseSessionGoal" | "ContinueSessionGoal") => {
+        const key = sessionKeyRef.current;
         void commitEdit().then(saved => {
-            if (saved) void run(name);
+            // The save can settle after the user moved to another session;
+            // the follow-up click must not land on that other session.
+            if (saved && key === sessionKeyRef.current) void run(name);
         });
     };
 

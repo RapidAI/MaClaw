@@ -235,6 +235,16 @@ func (h *IMMessageHandler) revokeSessionContinuationAdmit(userID string) {
 // pause. A twin loop already cleared the mark when it was fenced. A timer
 // or an admitted fire alone must not fence the chat: the next message is
 // not a new task.
+func (h *IMMessageHandler) pauseSlashTwinGoalNow(userID string, loopStopped bool) {
+	if h == nil {
+		return
+	}
+	if !loopStopped && h.app != nil && h.app.goalContinuation != nil {
+		h.app.goalContinuation.clearContinueRearmed(userID)
+	}
+	h.pauseStillActiveUserStop(userID)
+}
+
 // pauseIdleActiveGoalForUserStop pauses this session's active goal when a
 // stop arrives with no live or pending turn. The goal bar drives the
 // composer's running state, so stopping between continuation turns must end
@@ -255,16 +265,6 @@ func (h *IMMessageHandler) pauseIdleActiveGoalForUserStop(userID string) bool {
 	}
 	log.Printf("[CancelSessionForUser] paused active goal with no live turn user=%s goal_id=%s", userID, hit.goal.GoalID)
 	return true
-}
-
-func (h *IMMessageHandler) pauseSlashTwinGoalNow(userID string, loopStopped bool) {
-	if h == nil {
-		return
-	}
-	if !loopStopped && h.app != nil && h.app.goalContinuation != nil {
-		h.app.goalContinuation.clearContinueRearmed(userID)
-	}
-	h.pauseStillActiveUserStop(userID)
 }
 
 func (h *IMMessageHandler) cancelSessionForUserOne(userID, source string) (string, error) {

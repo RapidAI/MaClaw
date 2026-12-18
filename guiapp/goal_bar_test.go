@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -388,6 +389,11 @@ func TestUpdateSessionGoalRunsAfterWaitingQuestion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SavePlan(userID, g.GoalID, "understand the work", []goal.Step{{
+		Title: "keep this step",
+	}}, []string{"it works"}); err != nil {
+		t.Fatal(err)
+	}
 	h := app.imHandler
 	h.memory = agent.NewConversationMemory()
 	h.memory.Save(userID, []agent.ConversationEntry{{Role: "assistant", Content: "which file?"}})
@@ -400,8 +406,14 @@ func TestUpdateSessionGoalRunsAfterWaitingQuestion(t *testing.T) {
 	if snap["objective"] != "new command" || snap["goal_id"] != g.GoalID || snap["status"] != string(goal.StatusActive) {
 		t.Fatalf("update = %#v", snap)
 	}
+	if snap["awaiting_user"] != false {
+		t.Fatalf("edited goal should no longer wait for the old question: %#v", snap)
+	}
 	if _, ok := h.pendingAskUser.Load(userID); ok {
 		t.Fatal("editing the goal must release the old question")
+	}
+	if raw, ok := h.goalBarSteer.Load(userID); ok {
+		t.Fatalf("editing a goal with no live turn left a stale steer: %v", raw)
 	}
 	if !goalBarPending(engine, userID) {
 		t.Fatal("editing a goal waiting for a reply must run the new command")
@@ -409,6 +421,105 @@ func TestUpdateSessionGoalRunsAfterWaitingQuestion(t *testing.T) {
 	got := store.Get(userID)
 	if got == nil || got.Objective != "new command" || got.Status != goal.StatusActive || !got.ShouldContinue() {
 		t.Fatalf("goal after edit = %+v", got)
+	}
+	if got.Understanding != "understand the work" || len(got.Steps) != 1 || got.Steps[0].Title != "keep this step" {
+		t.Fatalf("editing a waiting goal must keep its plan: %+v", got)
+	}
+	if !got.StoppedAt.IsZero() || got.ComposerClockStopped() || got.ClockHoldSeconds != 0 {
+		t.Fatalf("continuing an active waiting goal must not freeze its clock: %+v", got)
+	}
+}
+
+func TestUpdateSessionGoalRunsAfterWaitingQuestionAcrossSlashSpellings(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows slash/backslash session twin")
+	}
+	app, store, engine := newGoalBarApp(t)
+	dir := t.TempDir()
+	stored := "desktop-user:" + strings.ReplaceAll(dir, "/", `\`)
+	asked := "desktop-user:" + strings.ReplaceAll(dir, `\`, "/")
+	if stored == asked {
+		t.Fatal("test fixture needs two slash spellings")
+	}
+	t.Cleanup(func() {
+		engine.CancelPending(stored)
+		engine.CancelPending(asked)
+	})
+	g, err := store.Set(stored, "old command")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := app.imHandler
+	h.memory = agent.NewConversationMemory()
+	h.memory.Save(asked, []agent.ConversationEntry{{Role: "assistant", Content: "which file?"}})
+	h.pendingAskUser.Store(asked, &pendingAskUserState{Question: "which file?", Timestamp: time.Now()})
+	if !h.freshPendingAskUser(asked) || h.freshPendingAskUser(stored) {
+		t.Fatal("test fixture should hold the question only under the asked spelling")
+	}
+
+	before := app.GetSessionGoalBar(asked)
+	if before["awaiting_user"] != true {
+		t.Fatalf("goal bar missed the twin-spelling question: %#v", before)
+	}
+	snap := app.UpdateSessionGoal(asked, "new command")
+	if snap["objective"] != "new command" || snap["goal_id"] != g.GoalID || snap["status"] != string(goal.StatusActive) {
+		t.Fatalf("update across spellings = %#v", snap)
+	}
+	if snap["awaiting_user"] != false {
+		t.Fatalf("edited goal still sees the old question: %#v", snap)
+	}
+	if _, ok := h.pendingAskUser.Load(asked); ok {
+		t.Fatal("editing across spellings left the old question owning the next message")
+	}
+	if !goalBarPending(engine, stored) {
+		t.Fatal("editing a waiting goal across spellings must arm the stored row")
+	}
+}
+
+func TestUpdateSessionGoalReleasesWaitingQuestionOnDeadRemote(t *testing.T) {
+	app, store, engine := newGoalBarApp(t)
+	userID := stickyTestUserID(t)
+	g, err := store.Set(userID, "remote fix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := app.imHandler
+	h.memory = agent.NewConversationMemory()
+	h.memory.Save(userID, []agent.ConversationEntry{{Role: "assistant", Content: "which file?"}})
+	h.pendingAskUser.Store(userID, &pendingAskUserState{Question: "which file?", Timestamp: time.Now()})
+	if !h.freshPendingAskUser(userID) {
+		t.Fatal("test fixture should be a fresh pending question")
+	}
+	h.storeStickyCodingWorkbenchMemory(userID, stickyCodingWorkbenchMemory{
+		Kind:          "remote",
+		RemoteHost:    "dev.example",
+		RemoteWorkDir: "/src/app",
+	})
+	t.Cleanup(func() {
+		h.clearStickyCodingWorkbenchMemory(userID)
+		engine.CancelPending(userID)
+	})
+
+	snap := app.UpdateSessionGoal(userID, "new remote command")
+	if snap["status"] != string(goal.StatusPaused) || snap["objective"] != "new remote command" || snap["goal_id"] != g.GoalID {
+		t.Fatalf("update on dead remote = %#v", snap)
+	}
+	if snap["awaiting_user"] != false {
+		t.Fatalf("dead remote edit must release the old question: %#v", snap)
+	}
+	summary, _ := snap["summary"].(string)
+	if !strings.Contains(summary, "SSH") && !strings.Contains(summary, "远程") {
+		t.Fatalf("dead remote edit lost the reconnect summary: %q", summary)
+	}
+	if _, ok := h.pendingAskUser.Load(userID); ok {
+		t.Fatal("dead remote edit left the old question owning the next message")
+	}
+	if goalBarPending(engine, userID) {
+		t.Fatal("dead remote edit must not schedule a desktop turn")
+	}
+	got := store.Get(userID)
+	if got == nil || got.Objective != "new remote command" || got.Status != goal.StatusPaused {
+		t.Fatalf("goal after dead remote edit = %+v", got)
 	}
 }
 
@@ -443,6 +554,36 @@ func TestCancelSessionPausesActiveGoalBetweenTurns(t *testing.T) {
 				t.Fatal("pause must drop the pending continuation timer")
 			}
 		})
+	}
+}
+
+func TestCancelSessionPausesActiveGoalWaitingForQuestion(t *testing.T) {
+	app, store, engine := newGoalBarApp(t)
+	const userID = "desktop-user"
+	g, err := store.Set(userID, "keep going")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := app.imHandler
+	h.memory = agent.NewConversationMemory()
+	h.memory.Save(userID, []agent.ConversationEntry{{Role: "assistant", Content: "which file?"}})
+	h.pendingAskUser.Store(userID, &pendingAskUserState{Question: "which file?", Timestamp: time.Now()})
+	if !h.freshPendingAskUser(userID) {
+		t.Fatal("test fixture should be a fresh pending question")
+	}
+
+	if _, err := h.CancelSessionForUserWithSource(userID, "test.cancel_waiting_question"); err != nil {
+		t.Fatalf("cancel active goal waiting for a question: %v", err)
+	}
+	got := store.Get(userID)
+	if got == nil || got.GoalID != g.GoalID || got.Status != goal.StatusPaused || got.StoppedAt.IsZero() {
+		t.Fatalf("goal should be paused: %+v", got)
+	}
+	if _, ok := h.pendingAskUser.Load(userID); ok {
+		t.Fatal("stopping the goal must release the old waiting question")
+	}
+	if goalBarPending(engine, userID) {
+		t.Fatal("pause must drop the pending continuation timer")
 	}
 }
 
