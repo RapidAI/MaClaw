@@ -78,6 +78,15 @@ func WindowOwnedBySelf(id uint64) bool {
 	return windowOwnedBySelf(id)
 }
 
+// FullWindowRect is the window's rectangle from the platform, including
+// frames smaller than the click-target minimum. A zero id has no rectangle.
+func FullWindowRect(id uint64) (WindowBounds, bool) {
+	if id == 0 {
+		return WindowBounds{}, false
+	}
+	return fullWindowRect(id)
+}
+
 // WindowIsHung reports the OS's not-responding verdict for a top-level window.
 // Unsupported platforms and a zero id return false.
 func WindowIsHung(id uint64) bool {

@@ -910,6 +910,27 @@ func (cm *ConversationMemory) updateCompactionEntrySQLite(userID, compactionID, 
 	return true, nil
 }
 
+// noteDirectEntryUpdateSQLite refreshes metadata after a direct SQL entry
+// update and drops any transcript cache a concurrent reader hydrated from the
+// pre-update rows. Callers hold checkpointMu.
+func (cm *ConversationMemory) noteDirectEntryUpdateSQLite(userID string, now time.Time) {
+	sh := cm.shardNoWait(userID)
+	sh.mu.Lock()
+	if cur := sh.sessions[userID]; cur != nil {
+		cur.lastAccess = now
+		cur.entryCacheAt = now
+		if cur.entriesLoaded {
+			cur.entries = nil
+			cur.persistedEntries = nil
+			cur.persistedRawEntries = nil
+			cur.entryOrder = nil
+			cur.entriesLoaded = false
+		}
+	}
+	sh.mu.Unlock()
+	cm.markSessionDirty(userID)
+}
+
 func (cm *ConversationMemory) markSessionDeleted(userID string) {
 	if cm == nil || cm.storePath == "" {
 		return

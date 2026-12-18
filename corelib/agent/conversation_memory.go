@@ -1375,14 +1375,7 @@ func (cm *ConversationMemory) FinishHandoffCompaction(userID, compactionID strin
 				}
 				if changed {
 					updated = true
-					now := time.Now()
-					sh.mu.Lock()
-					if cur := sh.sessions[userID]; cur != nil {
-						cur.lastAccess = now
-						cur.entryCacheAt = now
-					}
-					sh.mu.Unlock()
-					cm.markSessionDirty(userID)
+					cm.noteDirectEntryUpdateSQLite(userID, time.Now())
 				}
 				return
 			}
@@ -1444,14 +1437,7 @@ func (cm *ConversationMemory) ReplaceCompactionPlaceholder(userID, compactionID,
 				}
 				if changed {
 					updated = true
-					now := time.Now()
-					sh.mu.Lock()
-					if cur := sh.sessions[userID]; cur != nil {
-						cur.lastAccess = now
-						cur.entryCacheAt = now
-					}
-					sh.mu.Unlock()
-					cm.markSessionDirty(userID)
+					cm.noteDirectEntryUpdateSQLite(userID, time.Now())
 				}
 				return
 			}

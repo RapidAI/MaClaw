@@ -545,6 +545,23 @@ type winRect struct {
 	Left, Top, Right, Bottom int32
 }
 
+func fullWindowRect(id uint64) (WindowBounds, bool) {
+	if id == 0 {
+		return WindowBounds{}, false
+	}
+	var r winRect
+	ok, _, _ := procGetWindowRect.Call(uintptr(id), uintptr(unsafe.Pointer(&r)))
+	if ok == 0 {
+		return WindowBounds{}, false
+	}
+	return WindowBounds{
+		X:      int(r.Left),
+		Y:      int(r.Top),
+		Width:  int(r.Right - r.Left),
+		Height: int(r.Bottom - r.Top),
+	}, true
+}
+
 func hwndWindowBounds(hwnd uintptr) (WindowBounds, bool) {
 	if hwnd == 0 {
 		return WindowBounds{}, false

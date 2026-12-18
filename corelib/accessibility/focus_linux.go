@@ -212,6 +212,8 @@ func namedWindowID(titleSubstring string) uint64 { return 0 }
 
 func windowOwnedBySelf(id uint64) bool { return false }
 
+func fullWindowRect(uint64) (WindowBounds, bool) { return WindowBounds{}, false }
+
 func windowIsHung(id uint64) bool { return false }
 
 func foregroundAcceptsText() bool { return true }
