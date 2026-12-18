@@ -189,24 +189,35 @@ func desktopEnvHostWindowsFromOS() []desktopEnvHostWindow {
 	raw := accessibility.ListWindows()
 	out := make([]desktopEnvHostWindow, 0, len(raw))
 	for _, item := range raw {
-		if item.ID == 0 || computeruse.TitleBlocked(item.Title) || accessibility.WindowOwnedBySelf(item.ID) {
-			continue
+		if win, ok := desktopEnvHostWindowFromInfo(item); ok {
+			out = append(out, win)
 		}
-		x, y, width, height := item.Bounds.X, item.Bounds.Y, item.Bounds.Width, item.Bounds.Height
-		if rect, ok := accessibility.FullWindowRect(item.ID); ok {
-			x, y, width, height = rect.X, rect.Y, rect.Width, rect.Height
-		}
-		out = append(out, desktopEnvHostWindow{
-			ID:     item.ID,
-			Title:  item.Title,
-			Class:  desktopEnvWindowClassName(desktopEnvProcessImage(item.PID)),
-			PID:    item.PID,
-			X:      x,
-			Y:      y,
-			W:      width,
-			H:      height,
-			Active: item.Foreground,
-		})
 	}
 	return out
+}
+
+// desktopEnvHostWindowFromInfo turns one OS window into a listed window.
+// Hidden frames are skipped: ListWindows keeps them so chat focus can wake
+// a tray app, but a bot would only see stale rectangles and ActivateWindow
+// would SW_SHOW the hidden window. This process and blocked titles stay off
+// the list too.
+func desktopEnvHostWindowFromInfo(item accessibility.WindowInfo) (desktopEnvHostWindow, bool) {
+	if item.ID == 0 || !item.Visible || computeruse.TitleBlocked(item.Title) || accessibility.WindowOwnedBySelf(item.ID) {
+		return desktopEnvHostWindow{}, false
+	}
+	x, y, width, height := item.Bounds.X, item.Bounds.Y, item.Bounds.Width, item.Bounds.Height
+	if rect, ok := accessibility.FullWindowRect(item.ID); ok {
+		x, y, width, height = rect.X, rect.Y, rect.Width, rect.Height
+	}
+	return desktopEnvHostWindow{
+		ID:     item.ID,
+		Title:  item.Title,
+		Class:  desktopEnvWindowClassName(desktopEnvProcessImage(item.PID)),
+		PID:    item.PID,
+		X:      x,
+		Y:      y,
+		W:      width,
+		H:      height,
+		Active: item.Foreground,
+	}, true
 }

@@ -8275,14 +8275,43 @@ func codegraphIndexStatusKeepsDatabase(statusErr, statusCtxErr error) bool {
 // runCodegraphCommand runs one codegraph invocation and stops its process tree
 // when ctx ends. codegraph.cmd starts node; killing only the batch host leaves
 // that child holding the index lock.
+// codegraphCommandOutputLimit bounds what one codegraph CLI invocation keeps
+// in memory. Callers only use the first 24KB (capCodeNavigationOutput) or
+// probe headings, so an oversized dump — a query spread over a generated file,
+// a full symbol map — was previously held in full and then copied again by
+// Buffer.String(). The sink keeps draining the pipe past the limit so the child
+// never blocks on a full pipe.
+const codegraphCommandOutputLimit = 2 << 20
+
+// codegraphOutputSink retains at most max bytes of combined stdout/stderr.
+// It is a pointer type shared by cmd.Stdout and cmd.Stderr: os/exec compares
+// the two writers and serializes writes through one goroutine when equal.
+type codegraphOutputSink struct {
+	buf []byte
+	max int
+}
+
+func (s *codegraphOutputSink) Write(p []byte) (int, error) {
+	if remain := s.max - len(s.buf); remain > 0 {
+		if len(p) > remain {
+			s.buf = append(s.buf, p[:remain]...)
+		} else {
+			s.buf = append(s.buf, p...)
+		}
+	}
+	return len(p), nil
+}
+
+func (s *codegraphOutputSink) String() string { return string(s.buf) }
+
 func runCodegraphCommand(ctx context.Context, bin, root string, args ...string) (string, error) {
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = root
 	hideCommandWindow(cmd)
 	tool.PrepareCommandForTreeKill(cmd)
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+	output := &codegraphOutputSink{max: codegraphCommandOutputLimit}
+	cmd.Stdout = output
+	cmd.Stderr = output
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}

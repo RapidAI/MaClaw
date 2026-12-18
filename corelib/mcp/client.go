@@ -76,8 +76,10 @@ var requestIDCounter atomic.Int64
 //
 // Security (P0-6, 2026-09-08 review):
 //   - The endpoint URL is validated against the SSRF guard (loopback, link-local,
-//     RFC1918, CGNAT, cloud-metadata addresses are rejected) when
-//     config.PublicNetworkOnly is true or unset.
+//     RFC1918, CGNAT, cloud-metadata addresses are rejected) only when
+//     config.PublicNetworkOnly is explicitly true. The default is false so
+//     localhost / private-network MCP servers remain supported. Cloud-metadata
+//     and link-local hosts are always refused regardless of the flag.
 //   - Requests are dispatched through an http.Client without a proxy so the
 //     desktop HTTP_PROXY/HTTPS_PROXY environment cannot be abused to reach
 //     internal services the public-network guard would otherwise have denied.
@@ -475,9 +477,22 @@ func mcpIsRPCReply(raw []byte) bool {
 }
 
 // CallTool runs tools/call and returns the tool text. The result is the
-// tool body, not the JSON-RPC envelope. A stale session is opened again
-// and the call is sent a second time. CallToolOnce is the side-effect path.
+// tool body, not the JSON-RPC envelope.
+//
+// A tools/call is never replayed on a stale session by default: the first
+// request may already have executed on the server, so sending it a second
+// time would repeat a side effect whose outcome was not observed. When the
+// cached session turns out to be dead the call fails with "outcome unknown".
+// Callers that have a provably read-only tool may use CallToolReadOnlyReplay.
 func CallTool(ctx context.Context, config MCPServerConfig, name string, arguments map[string]any) (string, error) {
+	return callTool(ctx, config, name, arguments, false)
+}
+
+// CallToolReadOnlyReplay runs tools/call and, when the cached session is
+// stale, opens a fresh session and sends the call once more. Use it only for
+// tools the caller knows are read-only; a write must go through CallTool or
+// CallToolOnce.
+func CallToolReadOnlyReplay(ctx context.Context, config MCPServerConfig, name string, arguments map[string]any) (string, error) {
 	return callTool(ctx, config, name, arguments, true)
 }
 

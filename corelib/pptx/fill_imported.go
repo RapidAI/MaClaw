@@ -22,12 +22,42 @@ type ImportedSlotMap struct {
 }
 
 // ImportedSlideSlot is one source slide. Index is the digest slide index.
+// Texts point at paragraphs in text shapes; Tables, Charts, and Pictures point
+// at the slide's native tables, chart frames, and pictures (the same order as
+// the import digest). A fill=true rich slot is replaced with the outline
+// page's data; when the outline page has none, that source element is dropped
+// from the output page so sample content never leaks into the deck.
 type ImportedSlideSlot struct {
-	Index      int                `json:"index"`
-	Role       string             `json:"role"`
-	Clone      string             `json:"clone"`
-	Background string             `json:"background,omitempty"`
-	Texts      []ImportedTextSlot `json:"texts"`
+	Index      int                   `json:"index"`
+	Role       string                `json:"role"`
+	Clone      string                `json:"clone"`
+	Background string                `json:"background,omitempty"`
+	Texts      []ImportedTextSlot    `json:"texts"`
+	Tables     []ImportedTableSlot   `json:"tables,omitempty"`
+	Charts     []ImportedChartSlot   `json:"charts,omitempty"`
+	Pictures   []ImportedPictureSlot `json:"pictures,omitempty"`
+}
+
+// ImportedTableSlot marks one source table as a data table.
+type ImportedTableSlot struct {
+	Table  int    `json:"table"`
+	Fill   bool   `json:"fill"`
+	Sample string `json:"sample,omitempty"`
+}
+
+// ImportedChartSlot marks one source chart as a data chart.
+type ImportedChartSlot struct {
+	Chart  int    `json:"chart"`
+	Fill   bool   `json:"fill"`
+	Sample string `json:"sample,omitempty"`
+}
+
+// ImportedPictureSlot marks one source picture as a content photo slot.
+// Logos, QR codes, and layout art stay fill=false (or are omitted).
+type ImportedPictureSlot struct {
+	Picture int    `json:"picture"`
+	Fill    bool   `json:"fill"`
+	Sample  string `json:"sample,omitempty"`
 }
 
 // ImportedTextSlot points at one paragraph in a text shape.
@@ -174,6 +204,34 @@ func ValidateImportedSlotMap(slots ImportedSlotMap, digest ImportDigest) error {
 				}
 			}
 		}
+		seenTable, seenChart, seenPicture := map[int]bool{}, map[int]bool{}, map[int]bool{}
+		for _, table := range slide.Tables {
+			if table.Table < 0 || table.Table >= len(view.Tables) || seenTable[table.Table] {
+				return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+			}
+			seenTable[table.Table] = true
+			if table.Fill {
+				filled = true
+			}
+		}
+		for _, chart := range slide.Charts {
+			if chart.Chart < 0 || chart.Chart >= len(view.Charts) || seenChart[chart.Chart] {
+				return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+			}
+			seenChart[chart.Chart] = true
+			if chart.Fill {
+				filled = true
+			}
+		}
+		for _, picture := range slide.Pictures {
+			if picture.Picture < 0 || picture.Picture >= len(view.Pictures) || seenPicture[picture.Picture] {
+				return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
+			}
+			seenPicture[picture.Picture] = true
+			if picture.Fill {
+				filled = true
+			}
+		}
 	}
 	if cover > 1 || toc > 1 || closing > 1 || content < 1 || !filled {
 		return importErr("slots", "这份 PPT 的版式没能标成可填的模板")
@@ -218,6 +276,9 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 	if err := ValidateImportedSlotMap(slots, digest); err != nil {
 		return err
 	}
+	if err := validateImportedOutlineRich(outline); err != nil {
+		return err
+	}
 	plans := planImportedSlides(slots, outline)
 	if len(plans) == 0 {
 		return importErr("slots", "这份大纲没有能填进模板的页")
@@ -251,14 +312,19 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 			return err
 		}
 		name := fmt.Sprintf("slide%d.xml", i+1)
-		files["ppt/slides/"+name] = edited
-		relName := slideRelsName("ppt/slides/" + name)
+		slidePart := "ppt/slides/" + name
+		relName := slideRelsName(slidePart)
 		var relBytes []byte
 		if raw := pkg.files[pkg.slides[plan.source].rels]; len(raw) > 0 {
 			relBytes = append([]byte(nil), raw...)
 		} else {
 			relBytes = []byte(emptyRels)
 		}
+		edited, relBytes, err = applyImportedRichContent(files, slidePart, relName, relBytes, edited, plan.spec, plan.values, pkg)
+		if err != nil {
+			return err
+		}
+		files[slidePart] = edited
 		files[relName] = duplicateSharedCharts(files, relBytes, claimedCharts)
 		relIDs = append(relIDs, fmt.Sprintf("rId%d", nextRel+i))
 	}
@@ -286,6 +352,7 @@ type fillValues struct {
 	sectionTitle, sectionIndex    string
 	toc                           []string
 	date, speaker, dept           string
+	page                          outlinePage
 }
 
 func planImportedSlides(slots ImportedSlotMap, outline Outline) []importedPlan {
@@ -342,6 +409,7 @@ func planImportedSlides(slots ImportedSlotMap, outline Outline) []importedPlan {
 					values.title = page.title
 					values.kicker = page.kicker
 					values.body = strings.Join(page.bullets, "\n")
+					values.page = page
 					plans = append(plans, importedPlan{source: slide.Index, spec: slide, values: values})
 				}
 				continue
@@ -361,6 +429,9 @@ func planImportedSlides(slots ImportedSlotMap, outline Outline) []importedPlan {
 type outlinePage struct {
 	title, kicker string
 	bullets       []string
+	images        []OutlineImage
+	charts        []OutlineChart
+	tables        []OutlineTable
 }
 
 func classifyOutline(outline Outline) (agenda []string, sections, contents []outlinePage, closing *outlinePage) {
@@ -369,6 +440,9 @@ func classifyOutline(outline Outline) (agenda []string, sections, contents []out
 			title:   strings.TrimSpace(spec.Title),
 			kicker:  strings.TrimSpace(spec.Kicker),
 			bullets: nonemptyBullets(spec.Bullets),
+			images:  append([]OutlineImage(nil), spec.Images...),
+			charts:  append([]OutlineChart(nil), spec.Charts...),
+			tables:  append([]OutlineTable(nil), spec.Tables...),
 		}
 		switch effectiveLayout(spec) {
 		case "section":

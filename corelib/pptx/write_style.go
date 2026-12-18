@@ -844,7 +844,7 @@ func normalizeSlideLayout(raw string) string {
 func effectiveLayout(spec OutlineSlide) string {
 	asked := normalizeSlideLayout(spec.Layout)
 	texts := nonemptyBullets(spec.Bullets)
-	if len(spec.Images) > 0 || len(spec.Charts) > 0 {
+	if len(spec.Images) > 0 || len(spec.Charts) > 0 || len(spec.Tables) > 0 {
 		return "bullets"
 	}
 	switch asked {

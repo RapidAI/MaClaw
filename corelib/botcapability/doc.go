@@ -498,6 +498,12 @@ func cleanServer(s Server) (Server, error) {
 			}
 			args = append(args, a)
 		}
+		if err := mcp.ValidateCommandSyntax(s.Command); err != nil {
+			return Server{}, fmt.Errorf("MCP %s: %w", s.Name, err)
+		}
+		if _, err := mcp.ValidateCommandArgs(args); err != nil {
+			return Server{}, fmt.Errorf("MCP %s: %w", s.Name, err)
+		}
 		s.Args = args
 		s.URL, s.Headers, s.AuthSecret = "", nil, ""
 		env, err := cleanEnv(s.Env)
@@ -532,6 +538,11 @@ func cleanEnv(in map[string]string) (map[string]string, error) {
 	}
 	if len(out) == 0 {
 		return nil, nil
+	}
+	// Shared policy floor: identifier-only keys, loader-injection key
+	// denylist (PATH/NODE_OPTIONS/LD_PRELOAD/...), value size/newline bounds.
+	if _, err := mcp.ValidateEnv(out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

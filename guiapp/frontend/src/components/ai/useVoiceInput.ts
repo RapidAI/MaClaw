@@ -32,10 +32,17 @@ import { normalizeASRText, resolveNormalizedVoiceText, shouldDispatchASRText } f
 export type VoiceInputState = "idle" | "listening" | "transcribing";
 
 let voiceListeningFlag = false;
+let voiceInputStartingFlag = false;
+let voiceInputHoldFlag = false;
 
 /** True while this hook holds the microphone. Skydive refuses to arm then. */
 export function voiceInputIsListening(): boolean {
     return voiceListeningFlag;
+}
+
+/** True while the assistant is opening, listening or holding the mic. */
+export function voiceInputBusy(): boolean {
+    return voiceListeningFlag || voiceInputStartingFlag || voiceInputHoldFlag;
 }
 
 let skydiveHoldsMic = false;
@@ -807,6 +814,12 @@ export function useVoiceInput(
             if (state === "listening") voiceListeningFlag = false;
         };
     }, [state]);
+    useEffect(() => {
+        voiceInputHoldFlag = holdRecording;
+        return () => {
+            if (holdRecording) voiceInputHoldFlag = false;
+        };
+    }, [holdRecording]);
 
     const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const setErrorAuto = useCallback((msg: string | null) => {

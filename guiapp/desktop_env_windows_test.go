@@ -173,3 +173,15 @@ func TestDesktopEnvCtlWindowRefusesMinimizeMaximizeMoveAndClose(t *testing.T) {
 		}
 	}
 }
+
+func TestHostWindowListOmitsHiddenWindows(t *testing.T) {
+	if _, ok := desktopEnvHostWindowFromInfo(accessibility.WindowInfo{ID: 0x10, Title: "托盘应用", Visible: false}); ok {
+		t.Fatal("hidden window is listed")
+	}
+	if _, ok := desktopEnvHostWindowFromInfo(accessibility.WindowInfo{ID: 0x10, Title: "记事本", Visible: true}); !ok {
+		t.Fatal("visible window is not listed")
+	}
+	if _, ok := desktopEnvHostWindowFromInfo(accessibility.WindowInfo{Title: "记事本", Visible: true}); ok {
+		t.Fatal("window without an id is listed")
+	}
+}

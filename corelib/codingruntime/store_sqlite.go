@@ -21,6 +21,7 @@ type SQLiteStore struct {
 	db       *sql.DB
 	path     string
 	retiring atomic.Bool
+	live     *liveWriterState
 }
 
 func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
@@ -40,6 +41,7 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	s.live = newLiveWriterState(s.path)
 	return s, nil
 }
 
@@ -233,7 +235,9 @@ func (s *SQLiteStore) Close() error {
 		return nil
 	}
 	s.RetireForReplacement()
-	return s.db.Close()
+	err := s.db.Close()
+	s.releaseLiveWriterState()
+	return err
 }
 
 func (s *SQLiteStore) CreateTask(task Task) (*Task, error) {
@@ -419,7 +423,7 @@ func (s *SQLiteStore) listActiveTaskStatuses(now time.Time) (map[string]string, 
 	deadChild := map[string]childLease{}
 	stale := false
 	for _, row := range scanned {
-		if row.attemptID == "" || TaskStatus(row.status) != TaskRunning || !runningAttemptDead(fromUnixNanos(row.leaseUntil), now, row.attemptID) {
+		if row.attemptID == "" || TaskStatus(row.status) != TaskRunning || !s.runningAttemptDead(fromUnixNanos(row.leaseUntil), now, row.attemptID) {
 			continue
 		}
 		stale = true
@@ -446,7 +450,7 @@ func (s *SQLiteStore) listActiveTaskStatuses(now time.Time) (map[string]string, 
 		case TaskQueued, TaskWaitingChild, TaskWaitingApproval:
 			liveChild[parentID] = true
 		case TaskRunning:
-			if row.attemptID != "" && !runningAttemptDead(fromUnixNanos(row.leaseUntil), now, row.attemptID) {
+			if row.attemptID != "" && !s.runningAttemptDead(fromUnixNanos(row.leaseUntil), now, row.attemptID) {
 				liveChild[parentID] = true
 			}
 		}
@@ -470,7 +474,7 @@ func (s *SQLiteStore) listActiveTaskStatuses(now time.Time) (map[string]string, 
 		// running here too. Ranking uses the lease end, which is the instant
 		// the sweep writes onto the task. A missing lease has no death time
 		// to rank, so that row keeps the task's own updated_at.
-		if row.attemptID != "" && TaskStatus(status) == TaskRunning && runningAttemptDead(fromUnixNanos(row.leaseUntil), now, row.attemptID) {
+		if row.attemptID != "" && TaskStatus(status) == TaskRunning && s.runningAttemptDead(fromUnixNanos(row.leaseUntil), now, row.attemptID) {
 			status = string(TaskInterrupted)
 			if row.leaseUntil > 0 && row.leaseUntil <= nowUnix {
 				updatedAt = row.leaseUntil
@@ -699,6 +703,30 @@ func (s *SQLiteStore) MarkTaskReadyForRecovery(taskID string, now time.Time) (*T
 }
 
 func (s *SQLiteStore) StartAttempt(taskID, leaseOwner string, leaseFor time.Duration, policy PolicySnapshot, now time.Time) (*Attempt, error) {
+	return s.startAttempt(taskID, leaseOwner, leaseFor, policy, now, "")
+}
+
+// startAttemptForRunner is StartAttempt for a live Runner. The attempt takes
+// its cross-process writer marker before the running row is committed, so a
+// concurrent sweep in another process sharing this ledger cannot mistake the
+// live attempt for an abandoned one. The marker is released when the runner's
+// lease keeper stops (or when the store closes).
+func (s *SQLiteStore) startAttemptForRunner(taskID, leaseOwner string, leaseFor time.Duration, policy PolicySnapshot, now time.Time) (*Attempt, error) {
+	attemptID := uuid.NewString()
+	if s.acquireAttemptLiveLock(attemptID) {
+		attempt, err := s.startAttempt(taskID, leaseOwner, leaseFor, policy, now, attemptID)
+		if err != nil {
+			s.releaseAttemptLiveLock(attemptID)
+			return nil, err
+		}
+		return attempt, nil
+	}
+	// Marker unavailable (unwritable directory): keep the lease-clock
+	// protection rather than refusing to run coding work.
+	return s.startAttempt(taskID, leaseOwner, leaseFor, policy, now, attemptID)
+}
+
+func (s *SQLiteStore) startAttempt(taskID, leaseOwner string, leaseFor time.Duration, policy PolicySnapshot, now time.Time, preassignedAttemptID string) (*Attempt, error) {
 	if leaseOwner == "" || leaseFor <= 0 {
 		return nil, fmt.Errorf("%w: start attempt", ErrInvalidTransition)
 	}
@@ -728,7 +756,7 @@ func (s *SQLiteStore) StartAttempt(taskID, leaseOwner string, leaseFor time.Dura
 		if qerr != nil {
 			return nil, qerr
 		}
-		if attemptID == "" || !runningAttemptDead(fromUnixNanos(leaseUntil), now, attemptID) {
+		if attemptID == "" || !s.runningAttemptDead(fromUnixNanos(leaseUntil), now, attemptID) {
 			return nil, ErrLeaseHeld
 		}
 		if _, err = tx.Exec(`UPDATE coding_runtime_writer_admission_guard SET revision=revision+1 WHERE guard_id=1`); err != nil {
@@ -738,7 +766,7 @@ func (s *SQLiteStore) StartAttempt(taskID, leaseOwner string, leaseFor time.Dura
 		if qerr != nil {
 			return nil, qerr
 		}
-		if attemptID == "" || !runningAttemptDead(fromUnixNanos(leaseUntil), now, attemptID) {
+		if attemptID == "" || !s.runningAttemptDead(fromUnixNanos(leaseUntil), now, attemptID) {
 			return nil, ErrLeaseHeld
 		}
 		interrupted, ierr := s.interruptExpiredAttemptTx(tx, attemptID, now)
@@ -811,7 +839,7 @@ func (s *SQLiteStore) StartAttempt(taskID, leaseOwner string, leaseFor time.Dura
 		if row.taskID == taskID {
 			continue
 		}
-		if runningAttemptDead(fromUnixNanos(row.leaseUntil), now, row.attemptID) {
+		if s.runningAttemptDead(fromUnixNanos(row.leaseUntil), now, row.attemptID) {
 			deadAttempts = append(deadAttempts, deadAttempt{id: row.attemptID, leaseUntil: row.leaseUntil})
 			continue
 		}
@@ -863,7 +891,11 @@ func (s *SQLiteStore) StartAttempt(taskID, leaseOwner string, leaseFor time.Dura
 		return nil, err
 	}
 	policyJSON, _ := json.Marshal(policy)
-	attempt := &Attempt{AttemptID: uuid.NewString(), TaskID: taskID, AttemptNo: no, LeaseOwner: leaseOwner, LeaseUntil: now.Add(leaseFor), Status: TaskRunning, Policy: policy, SideEffectState: SideEffectNone, Version: 1, StartedAt: now}
+	attemptID := strings.TrimSpace(preassignedAttemptID)
+	if attemptID == "" {
+		attemptID = uuid.NewString()
+	}
+	attempt := &Attempt{AttemptID: attemptID, TaskID: taskID, AttemptNo: no, LeaseOwner: leaseOwner, LeaseUntil: now.Add(leaseFor), Status: TaskRunning, Policy: policy, SideEffectState: SideEffectNone, Version: 1, StartedAt: now}
 	_, err = tx.Exec(`INSERT INTO coding_runtime_attempts(attempt_id,task_id,attempt_no,lease_owner,lease_until,status,policy_json,side_effect_state,workspace_before_json,workspace_after_json,error_code,error_summary,started_at,finished_at,version,evidence_digest) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, attempt.AttemptID, attempt.TaskID, attempt.AttemptNo, attempt.LeaseOwner, unixNanos(attempt.LeaseUntil), attempt.Status, string(policyJSON), attempt.SideEffectState, "", "", "", "", unixNanos(now), 0, attempt.Version, "")
 	if err != nil {
 		if isConstraint(err) {
@@ -1491,7 +1523,7 @@ func (s *SQLiteStore) ExpireLeases(now time.Time) ([]*Attempt, error) {
 		}
 		// The process can still be inside an attempt whose stored clock has
 		// passed. That holder stays running; a startup sweep has an empty set.
-		if localWriterLive(id) {
+		if s.attemptWriterLive(id) {
 			continue
 		}
 		ids = append(ids, id)
@@ -1580,7 +1612,7 @@ func (s *SQLiteStore) interruptRuns(now time.Time, includeLocalWriters bool) ([]
 			rows.Close()
 			return nil, err
 		}
-		if !includeLocalWriters && localWriterLive(id) {
+		if !includeLocalWriters && s.attemptWriterLive(id) {
 			continue
 		}
 		attemptIDs = append(attemptIDs, id)
@@ -1591,25 +1623,31 @@ func (s *SQLiteStore) interruptRuns(now time.Time, includeLocalWriters bool) ([]
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
+	// Queued rows and waiting parents have no lease clock and cannot be tied
+	// to one attempt marker. While another live store session has this ledger
+	// open, they may belong to that process and must not be closed here.
+	skipQueued := !includeLocalWriters && s.otherLiveSessionExists()
 	type queuedRow struct{ taskID, parentID string }
 	var queued []queuedRow
-	qrows, err := tx.Query(`SELECT task_id, parent_task_id FROM coding_runtime_tasks WHERE status=?`, TaskQueued)
-	if err != nil {
-		return nil, err
-	}
-	for qrows.Next() {
-		var row queuedRow
-		if err = qrows.Scan(&row.taskID, &row.parentID); err != nil {
-			qrows.Close()
+	if !skipQueued {
+		qrows, err := tx.Query(`SELECT task_id, parent_task_id FROM coding_runtime_tasks WHERE status=?`, TaskQueued)
+		if err != nil {
 			return nil, err
 		}
-		queued = append(queued, row)
-	}
-	if err = qrows.Close(); err != nil {
-		return nil, err
-	}
-	if err = qrows.Err(); err != nil {
-		return nil, err
+		for qrows.Next() {
+			var row queuedRow
+			if err = qrows.Scan(&row.taskID, &row.parentID); err != nil {
+				qrows.Close()
+				return nil, err
+			}
+			queued = append(queued, row)
+		}
+		if err = qrows.Close(); err != nil {
+			return nil, err
+		}
+		if err = qrows.Err(); err != nil {
+			return nil, err
+		}
 	}
 	if len(attemptIDs) == 0 && len(queued) == 0 && !includeLocalWriters {
 		return nil, nil
@@ -1691,6 +1729,11 @@ func (s *SQLiteStore) interruptRuns(now time.Time, includeLocalWriters bool) ([]
 func (s *SQLiteStore) InterruptUnstartedChildren(now time.Time) ([]*Attempt, error) {
 	if s.retired() {
 		return nil, ErrStoreRetired
+	}
+	// Another live process can still dispatch its own queued children. Only
+	// close unstarted dispatches when no other session owns the ledger.
+	if s.otherLiveSessionExists() {
+		return nil, nil
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -1775,10 +1818,10 @@ func (s *SQLiteStore) interruptDeadAttemptTx(tx *sql.Tx, attemptID string, now t
 		return nil, err
 	}
 	leaseTime := fromUnixNanos(leaseUntil)
-	if TaskStatus(status) != TaskRunning || (!includeLocalWriter && localWriterLive(attemptID)) {
+	if TaskStatus(status) != TaskRunning || (!includeLocalWriter && s.attemptWriterLive(attemptID)) {
 		return nil, nil
 	}
-	if requireDeadLease && !runningAttemptDead(leaseTime, now, attemptID) {
+	if requireDeadLease && !s.runningAttemptDead(leaseTime, now, attemptID) {
 		return nil, nil
 	}
 	died := leaseDeathTime(leaseTime, now)

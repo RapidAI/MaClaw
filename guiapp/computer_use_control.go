@@ -23,7 +23,7 @@ func (a *App) ComputerUsePause() error {
 		}
 	}
 	a.emitComputerUseControl("pause")
-	skydiveDisarmFromControl()
+	skydiveDisarmControl(skydiveReasonPaused)
 	return nil
 }
 
@@ -72,7 +72,7 @@ func (a *App) ComputerUseStop() error {
 		// cuSession() allocates a session, so it cannot answer "none".
 		// Acceptance has no computeruse.Session; stop it here and do not
 		// fall through into CancelAIAssistantSession.
-		skydiveDisarmFromControl()
+		skydiveDisarmControl(skydiveReasonStopped)
 		a.emitComputerUseControl("stop")
 		if acceptanceDriving.Load() {
 			acceptanceStopCancel(a)
@@ -83,7 +83,7 @@ func (a *App) ComputerUseStop() error {
 	if n == 0 {
 		cuSession().Stop()
 	}
-	skydiveDisarmFromControl()
+	skydiveDisarmControl(skydiveReasonStopped)
 	a.emitComputerUseControl("stop")
 	// Best-effort: cancel current assistant generation so the loop exits.
 	if a != nil {

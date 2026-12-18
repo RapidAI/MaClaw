@@ -15,6 +15,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	mcputil "github.com/RapidAI/CodeClaw/corelib/mcp"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
@@ -224,8 +225,11 @@ const mcpBackgroundProbeTimeout = 15 * time.Second
 // NewMCPRegistry creates a new client-side MCP registry.
 func NewMCPRegistry(app *App) *MCPRegistry {
 	return &MCPRegistry{
-		app:        app,
-		client:     &http.Client{Timeout: 30 * time.Second},
+		app: app,
+		// Every remote MCP request goes through the shared guarded client:
+		// loopback/RFC1918 stay allowed (default PublicNetworkOnly=false) while
+		// cloud-metadata/link-local targets and cross-host redirects are refused.
+		client:     mcputil.NewPrivateHTTPClient(30 * time.Second),
 		health:     make(map[string]*mcpHealthState),
 		toolsCache: make(map[string][]MCPToolView),
 		sessions:   make(map[string]*mcpSession),
@@ -300,6 +304,9 @@ func (r *MCPRegistry) register(entry corelib.MCPServerEntry, asyncHealthCheck bo
 	if entry.Name == "" || entry.EndpointURL == "" {
 		return "", fmt.Errorf("name and endpoint_url are required")
 	}
+	if err := mcputil.ValidateRemoteEndpoint(entry.EndpointURL); err != nil {
+		return "", fmt.Errorf("endpoint_url rejected: %w", err)
+	}
 	// Auto-generate ID from name if not provided
 	if entry.ID == "" {
 		entry.ID = fmt.Sprintf("%s-%d", sanitizeMCPID(entry.Name), time.Now().UnixMilli())
@@ -352,6 +359,11 @@ func (r *MCPRegistry) Update(entry corelib.MCPServerEntry) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if entry.EndpointURL != "" {
+		if err := mcputil.ValidateRemoteEndpoint(entry.EndpointURL); err != nil {
+			return fmt.Errorf("endpoint_url rejected: %w", err)
+		}
+	}
 	servers := r.loadServers()
 	for i, s := range servers {
 		if s.ID == entry.ID {
@@ -1148,6 +1160,9 @@ func (r *MCPRegistry) RegisterAutoDiscovered(entry corelib.MCPServerEntry, sourc
 	if entry.ID == "" || entry.Name == "" || entry.EndpointURL == "" {
 		return fmt.Errorf("id, name, and endpoint_url are required")
 	}
+	if err := mcputil.ValidateRemoteEndpoint(entry.EndpointURL); err != nil {
+		return fmt.Errorf("endpoint_url rejected: %w", err)
+	}
 
 	servers := r.loadServers()
 	for _, s := range servers {
@@ -1866,6 +1881,13 @@ func (r *MCPRegistry) saveLocalServers(servers []corelib.LocalMCPServerEntry) er
 func (r *MCPRegistry) RegisterLocal(entry corelib.LocalMCPServerEntry) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err := validateLocalMCPEntryPolicy(entry); err != nil {
+		return err
+	}
+	// Registration never auto-starts a local process, and a JSON/prompt
+	// payload cannot opt itself into AutoStart. The dedicated AutoStart toggle
+	// is the only path that flips this flag after registration.
+	entry.AutoStart = false
 	servers := r.loadLocalServers()
 	if entry.ID == "" {
 		entry.ID = fmt.Sprintf("local-%d", time.Now().UnixNano())
@@ -1890,10 +1912,29 @@ func (r *MCPRegistry) RegisterLocal(entry corelib.LocalMCPServerEntry) error {
 	return nil
 }
 
+// validateLocalMCPEntryPolicy applies the shared local-entry policy (command
+// syntax, argv bounds, env key loader-injection denylist). Spawn-time target
+// checks run again in LocalMCPClient.tryStart.
+func validateLocalMCPEntryPolicy(entry corelib.LocalMCPServerEntry) error {
+	if err := mcputil.ValidateCommandSyntax(entry.Command); err != nil {
+		return fmt.Errorf("local MCP command rejected: %w", err)
+	}
+	if _, err := mcputil.ValidateCommandArgs(entry.Args); err != nil {
+		return fmt.Errorf("local MCP args rejected: %w", err)
+	}
+	if _, err := mcputil.ValidateEnv(entry.Env); err != nil {
+		return fmt.Errorf("local MCP env rejected: %w", err)
+	}
+	return nil
+}
+
 // UpdateLocal updates an existing local MCP server entry.
 func (r *MCPRegistry) UpdateLocal(entry corelib.LocalMCPServerEntry) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if err := validateLocalMCPEntryPolicy(entry); err != nil {
+		return err
+	}
 	servers := r.loadLocalServers()
 	for i, s := range servers {
 		if s.ID == entry.ID {
@@ -2062,7 +2103,32 @@ func (a *App) UpdateLocalMCPServer(server corelib.LocalMCPServerEntry) error {
 	if ok, reason := a.enforceHubSecurityAppPolicy("bash", map[string]interface{}{"command": strings.Join(append([]string{server.Command}, server.Args...), " ")}); !ok {
 		return fmt.Errorf("%s", reason)
 	}
-	return a.mcpRegistry.UpdateLocal(server)
+	wasDisabled := true
+	if prev := a.mcpRegistry.findLocalServer(server.ID); prev != nil {
+		wasDisabled = prev.Disabled
+	}
+	if err := a.mcpRegistry.UpdateLocal(server); err != nil {
+		return err
+	}
+	serverID := strings.TrimSpace(server.ID)
+	// Reconcile only the operated entry: disabling stops just this process and
+	// enabling starts just this one, instead of a full sync that would launch
+	// every other enabled local server.
+	if server.Disabled {
+		if a.localMCPManager != nil {
+			a.localMCPManager.StopServer(serverID)
+		}
+		return nil
+	}
+	if wasDisabled && a.localMCPManager != nil {
+		manager := a.localMCPManager
+		go func() {
+			if _, err := manager.startSharedClient(serverID); err != nil {
+				log.Printf("[MCPRegistry] start enabled local MCP %s failed: %v", serverID, err)
+			}
+		}()
+	}
+	return nil
 }
 
 // UnregisterLocalMCPServer removes a local MCP server config by ID (Wails binding).

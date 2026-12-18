@@ -74,6 +74,18 @@ func (g *screenInputGate) blocksSessionAcquire() bool {
 	return g.occupant == screenOccupantChat
 }
 
+// mbotOccupant returns the bot id when an MBot holds the screen. Chat-side
+// helpers that would raise or launch a window use it to stay off the screen
+// an MBot is driving.
+func (g *screenInputGate) mbotOccupant() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if strings.HasPrefix(g.occupant, screenOccupantMbotPref) {
+		return strings.TrimPrefix(g.occupant, screenOccupantMbotPref)
+	}
+	return ""
+}
+
 func (g *screenInputGate) blocksMbot(botID string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()

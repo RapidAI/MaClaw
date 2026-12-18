@@ -39,7 +39,7 @@ func (cm *ConversationMemory) ProducedDocument(userID string) (PersistedProduced
 	if userID == "" {
 		return PersistedProducedDocument{}, false
 	}
-	sh := cm.shard(userID)
+	sh := cm.metadataShard(userID)
 	sh.mu.RLock()
 	defer sh.mu.RUnlock()
 	session := sh.sessions[userID]
@@ -60,7 +60,7 @@ func (cm *ConversationMemory) SetProducedDocument(userID string, doc PersistedPr
 	if userID == "" || !producedDocumentUsable(doc) {
 		return
 	}
-	sh := cm.shard(userID)
+	sh := cm.metadataShard(userID)
 	sh.mu.Lock()
 	session := sh.sessions[userID]
 	if session != nil && session.producedDocument != nil && *session.producedDocument == doc {
@@ -86,7 +86,7 @@ func (cm *ConversationMemory) ClearProducedDocument(userID string) {
 	if userID == "" {
 		return
 	}
-	sh := cm.shard(userID)
+	sh := cm.metadataShard(userID)
 	sh.mu.Lock()
 	session := sh.sessions[userID]
 	cleared := session != nil && session.producedDocument != nil

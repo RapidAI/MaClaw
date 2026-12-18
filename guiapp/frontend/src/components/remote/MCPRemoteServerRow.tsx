@@ -1,41 +1,10 @@
-import type { CSSProperties } from "react";
-import { colors } from "./styles";
-
-type MCPSecretStatus = "configured" | "needs_config" | "optional";
-
-interface MCPToolView {
-    name: string;
-    description: string;
-    input_schema: Record<string, any>;
-}
-
-interface MCPServerCapabilityRef {
-    capability_id: string;
-    version_key?: string;
-    source?: string;
-    global_key?: string;
-}
-
-interface MCPServerView {
-    id: string;
-    name: string;
-    endpoint_url: string;
-    auth_type: "none" | "api_key" | "bearer";
-    auth_secret: string;
-    headers?: Record<string, string>;
-    capability?: MCPServerCapabilityRef;
-    tools: MCPToolView[];
-    health_status: "healthy" | "slow" | "degraded" | "unavailable" | "unknown" | "checking";
-    fail_count: number;
-    last_check_at: string;
-    created_at: string;
-    runtime_sync_status?: "pending" | "needs_review";
-    runtime_sync_attempts?: number;
-    runtime_sync_last_error?: string;
-    runtime_sync_next_retry_at?: string;
-    source?: "manual" | "mdns" | "project" | "marketplace";
-    managed?: boolean;
-}
+import { useMemo, useState } from "react";
+import {
+    healthTone,
+    type MCPSecretStatus,
+    type MCPServerView,
+    type MCPToolView,
+} from "./MCPManagementTypes";
 
 type Props = {
     server: MCPServerView;
@@ -58,6 +27,48 @@ type Props = {
     translate: (key: string) => string;
 };
 
+function HealthGlyph({ status }: { status: string }) {
+    if (status === "checking") {
+        return <span className="mcp-dot mcp-dot--pulse" aria-hidden="true" />;
+    }
+    if (status === "healthy") {
+        return (
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="m8.5 12.5 2.3 2.3 4.7-5" />
+            </svg>
+        );
+    }
+    if (status === "unavailable") {
+        return (
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="m9 9 6 6" />
+                <path d="m15 9-6 6" />
+            </svg>
+        );
+    }
+    if (status === "degraded" || status === "slow") {
+        return (
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m12 3.8 9 16.2H3l9-16.2Z" />
+                <path d="M12 10v4" />
+                <circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none" />
+            </svg>
+        );
+    }
+    return <span className="mcp-dot" aria-hidden="true" />;
+}
+
+function sourceLabel(source: MCPServerView["source"], translate: (key: string) => string): string {
+    switch (source) {
+        case "marketplace": return translate("mcpTabMarketplace");
+        case "mdns": return "mDNS";
+        case "project": return "Project";
+        default: return "";
+    }
+}
+
 export function MCPRemoteServerRow({
     server,
     busy,
@@ -71,160 +82,243 @@ export function MCPRemoteServerRow({
     onHealthCheck,
     onRuntimeRetry,
     onToggleHealthDetail,
-    healthColor,
-    healthBg,
-    healthBorder,
     healthLabel,
     secretStatus,
     translate,
 }: Props) {
+    const [copiedUrl, setCopiedUrl] = useState(false);
+    const [toolQuery, setToolQuery] = useState("");
+
     const isExpanded = expandedServerID === server.id;
     const showHealthDetail = healthDetailID === server.id;
     const toolCount = server.tools ? server.tools.length : 0;
-    const toolCountDisplay = server.health_status === "checking" ? "..." : String(toolCount);
+    const toolCountDisplay = server.health_status === "checking" ? "…" : String(toolCount);
+    const tone = healthTone(server.health_status);
+    const pillToneClass = tone === "neutral" ? "" : ` mcp-pill--${tone}`;
+    const srcTag = sourceLabel(server.source, translate);
+
+    const filteredTools = useMemo(() => {
+        const q = toolQuery.trim().toLowerCase();
+        if (!q) return expandedTools;
+        return expandedTools.filter(
+            (tool) =>
+                (tool.name || "").toLowerCase().includes(q) ||
+                (tool.description || "").toLowerCase().includes(q),
+        );
+    }, [expandedTools, toolQuery]);
+
+    const handleCopyUrl = async () => {
+        if (!server.endpoint_url) return;
+        try {
+            await navigator.clipboard?.writeText(server.endpoint_url);
+            setCopiedUrl(true);
+            window.setTimeout(() => setCopiedUrl(false), 1600);
+        } catch {
+            // Clipboard may be unavailable in headless/test contexts.
+        }
+    };
+
     return (
-        <>
-            <tr style={{ borderTop: `1px solid ${colors.border}` }}>
-                <td style={tdStyle} title={server.endpoint_url}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                        <span style={{ cursor: "default", borderBottom: `1px dashed ${colors.textMuted}`, paddingBottom: "1px" }}>{server.name}</span>
-                        {secretStatus === "needs_config" && <span style={secretNeedsConfigStyle}>{translate("mcpSecretNeedsConfig")}</span>}
-                        {secretStatus === "configured" && <span style={secretConfiguredStyle}>{translate("mcpSecretConfigured")}</span>}
-                        {server.runtime_sync_status && <span style={runtimeNeedsReviewStyle} title={server.runtime_sync_last_error || undefined}>{server.runtime_sync_status === "needs_review" ? translate("mcpRuntimeNeedsReview") : translate("mcpRuntimeSyncPending")}</span>}
+        <div className="mcp-card" data-testid={`mcp-remote-card-${server.id}`}>
+            <div className="mcp-card__head">
+                <div className="mcp-card__identity">
+                    <div className="mcp-card__icon mcp-card__icon--remote" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                            <circle cx="12" cy="12" r="9" />
+                            <path d="M3.5 9h17" />
+                            <path d="M3.5 15h17" />
+                            <path d="M12 3a13.5 13.5 0 0 1 0 18" />
+                            <path d="M12 3a13.5 13.5 0 0 0 0 18" />
+                        </svg>
                     </div>
-                </td>
-                <td style={{ ...tdStyle, textAlign: "right" }}>
-                    <span
-                        style={{
-                            ...statusBadgeStyle,
-                            background: healthBg(server.health_status),
-                            color: healthColor(server.health_status),
-                            border: `1px solid ${healthBorder(server.health_status)}`,
-                            cursor: "pointer",
-                        }}
+                    <div className="mcp-card__info">
+                        <div className="mcp-card__title-row">
+                            <span className="mcp-card__name">{server.name}</span>
+                            {secretStatus === "needs_config" && (
+                                <span className="mcp-pill mcp-pill--warning">{translate("mcpSecretNeedsConfig")}</span>
+                            )}
+                            {secretStatus === "configured" && (
+                                <span className="mcp-pill mcp-pill--success">{translate("mcpSecretConfigured")}</span>
+                            )}
+                            {server.runtime_sync_status && (
+                                <span className="mcp-pill mcp-pill--warning" title={server.runtime_sync_last_error || undefined}>
+                                    {server.runtime_sync_status === "needs_review"
+                                        ? translate("mcpRuntimeNeedsReview")
+                                        : translate("mcpRuntimeSyncPending")}
+                                </span>
+                            )}
+                            {server.managed && (
+                                <span className="mcp-pill" title={translate("mcpCannotDeleteManaged")}>
+                                    {translate("mcpManagedLabel")}
+                                </span>
+                            )}
+                        </div>
+                        {server.endpoint_url && (
+                            <div className="mcp-card__endpoint" title={server.endpoint_url}>
+                                <span className="mcp-card__endpoint-text">{server.endpoint_url}</span>
+                                <button
+                                    type="button"
+                                    className="btn-secondary mcp-icon-btn"
+                                    onClick={handleCopyUrl}
+                                    title={copiedUrl ? translate("mcpCopied") : translate("mcpCopyUrl")}
+                                    aria-label={copiedUrl ? translate("mcpCopied") : translate("mcpCopyUrl")}
+                                >
+                                    {copiedUrl ? (
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="m5 12.5 4.2 4.2L19 7" />
+                                        </svg>
+                                    ) : (
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <rect x="9" y="9" width="11" height="11" rx="2" />
+                                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                        </svg>
+                                    )}
+                                </button>
+                            </div>
+                        )}
+                    </div>
+                </div>
+                <div className="mcp-card__right">
+                    <button
+                        type="button"
+                        className={`mcp-pill${pillToneClass} mcp-pill--btn`}
+                        data-active={showHealthDetail ? "true" : "false"}
                         onClick={onToggleHealthDetail}
                         title={translate("mcpHealthRecord")}
                     >
-                        {server.health_status === "checking" ? "..." : "?"} {healthLabel(server.health_status)}
-                    </span>
-                </td>
-                <td style={{ ...tdStyle, textAlign: "center" }}>{toolCountDisplay}</td>
-                <td style={tdStyle}>
-                    <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", alignItems: "center" }}>
-                        <button className="btn-secondary" style={smallBtnStyle} onClick={onToggleTools} disabled={busy}>
-                            {isExpanded ? translate("mcpCollapse") : translate("mcpTools")}
+                        <HealthGlyph status={server.health_status} />
+                        <span>{healthLabel(server.health_status)}</span>
+                    </button>
+                    <button
+                        type="button"
+                        className="mcp-pill mcp-pill--btn"
+                        data-active={isExpanded ? "true" : "false"}
+                        onClick={onToggleTools}
+                        disabled={busy}
+                    >
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M14.7 6.3a4.5 4.5 0 0 0-6 6l-5.4 5.4a1.8 1.8 0 1 0 2.5 2.5l5.4-5.4a4.5 4.5 0 0 0 6-6l-2.6 2.6-2.5-2.5 2.6-2.6Z" />
+                        </svg>
+                        <span>{translate("mcpToolCountLabel").replace("{n}", toolCountDisplay)}</span>
+                    </button>
+                </div>
+            </div>
+
+            <div className="mcp-card__foot">
+                <div className="mcp-card__foot-left">
+                    {srcTag && <span className="mcp-pill">{srcTag}</span>}
+                    {server.auth_type && server.auth_type !== "none" && (
+                        <span className="mcp-pill">
+                            {translate("mcpAuthSummaryLabel")}: {server.auth_type === "bearer" ? "Bearer" : "API Key"}
+                        </span>
+                    )}
+                    {server.last_check_at && (
+                        <span className="mcp-secret-editor__hint">
+                            {new Date(server.last_check_at).toLocaleString()}
+                        </span>
+                    )}
+                </div>
+                <div className="mcp-card__actions">
+                    <button
+                        type="button"
+                        className="btn-secondary mcp-card-btn"
+                        data-active={isExpanded ? "true" : "false"}
+                        onClick={onToggleTools}
+                        disabled={busy}
+                    >
+                        {isExpanded ? translate("mcpCollapse") : translate("mcpTools")}
+                    </button>
+                    {server.runtime_sync_status && server.source === "marketplace" && server.capability && (
+                        <button type="button" className="btn-secondary mcp-card-btn" onClick={onRuntimeRetry} disabled={busy}>
+                            {translate("mcpRuntimeRetry")}
                         </button>
-                        {server.runtime_sync_status && server.source === "marketplace" && server.capability && <button className="btn-secondary" style={smallBtnStyle} onClick={onRuntimeRetry} disabled={busy}>{translate("mcpRuntimeRetry")}</button>}
-                        <button className={secretStatus === "needs_config" ? "btn-primary" : "btn-secondary"} style={smallBtnStyle} onClick={onEdit} disabled={busy}>{secretStatus === "needs_config" ? translate("mcpConfigureSecret") : translate("mcpEdit")}</button>
-                        {server.managed ? (
-                            <span style={managedBadgeStyle} title={translate("mcpCannotDeleteManaged")}>{translate("mcpManagedLabel")}</span>
-                        ) : (
-                            <button className="btn-secondary btn-danger" style={smallBtnStyle} onClick={onDelete} disabled={busy}>{translate("mcpDelete")}</button>
-                        )}
-                    </div>
-                </td>
-            </tr>
+                    )}
+                    <button
+                        type="button"
+                        className={secretStatus === "needs_config" ? "btn-primary mcp-card-btn" : "btn-secondary mcp-card-btn"}
+                        onClick={onEdit}
+                        disabled={busy}
+                    >
+                        {secretStatus === "needs_config" ? translate("mcpConfigureSecret") : translate("mcpEdit")}
+                    </button>
+                    {!server.managed && (
+                        <button
+                            type="button"
+                            className="btn-secondary mcp-icon-btn mcp-icon-btn--danger"
+                            onClick={onDelete}
+                            disabled={busy}
+                            title={translate("mcpDelete")}
+                            aria-label={translate("mcpDelete")}
+                        >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <polyline points="3 6 5 6 21 6" />
+                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                            </svg>
+                        </button>
+                    )}
+                </div>
+            </div>
+
             {showHealthDetail && (
-                <tr>
-                    <td colSpan={4} style={{ padding: "6px 8px", background: colors.surfaceMuted, borderTop: `1px solid ${colors.border}`, textAlign: "left" }}>
-                        <div style={{ fontSize: "0.72rem", color: colors.textSecondary }}>
-                            <div style={{ fontWeight: 600, marginBottom: "4px" }}>{translate("mcpHealthRecord")}</div>
-                            <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
-                                <span>{translate("mcpHealthStatus")}: <span style={{ color: healthColor(server.health_status), fontWeight: 600 }}>{healthLabel(server.health_status)}</span></span>
-                                <span>/</span>
-                                <span>{translate("mcpFailCount")}: {server.fail_count}</span>
-                                <span>/</span>
-                                <span>{translate("mcpLastCheck")}: {server.last_check_at ? new Date(server.last_check_at).toLocaleString() : "-"}</span>
-                                <button className="btn-secondary" style={{ ...smallBtnStyle, marginLeft: "8px" }} onClick={onHealthCheck} disabled={busy}>
-                                    {translate("mcpCheckNow")}
-                                </button>
-                            </div>
+                <div className="mcp-detail-well">
+                    <div className="mcp-health-strip">
+                        <div className="mcp-health-strip__items">
+                            <strong>{translate("mcpHealthRecord")}</strong>
+                            <span className="mcp-health-strip__sep">|</span>
+                            <span>
+                                {translate("mcpHealthStatus")}:{" "}
+                                <span className={`mcp-pill${pillToneClass}`}>{healthLabel(server.health_status)}</span>
+                            </span>
+                            <span className="mcp-health-strip__sep">|</span>
+                            <span>{translate("mcpFailCount")}: {server.fail_count}</span>
+                            <span className="mcp-health-strip__sep">|</span>
+                            <span>{translate("mcpLastCheck")}: {server.last_check_at ? new Date(server.last_check_at).toLocaleString() : "-"}</span>
                         </div>
-                    </td>
-                </tr>
+                        <button type="button" className="btn-secondary mcp-card-btn" onClick={onHealthCheck} disabled={busy}>
+                            {translate("mcpCheckNow")}
+                        </button>
+                    </div>
+                </div>
             )}
+
             {isExpanded && (
-                <tr>
-                    <td colSpan={4} style={{ padding: "6px 8px", background: colors.surfaceMuted, borderTop: `1px solid ${colors.border}`, textAlign: "left" }}>
-                        {toolsLoading ? (
-                            <div style={{ fontSize: "0.74rem", color: colors.textMuted, padding: "4px 0", textAlign: "left" }}>{translate("mcpLoadingTools")}</div>
-                        ) : expandedTools.length > 0 ? (
-                            <div style={{ display: "flex", flexDirection: "column", gap: "4px", textAlign: "left" }}>
-                                <div style={{ fontSize: "0.72rem", fontWeight: 600, color: colors.textSecondary, marginBottom: "2px", textAlign: "left" }}>
-                                    {translate("mcpToolList")} ({expandedTools.length})
-                                </div>
-                                {expandedTools.map((tool) => (
-                                    <div key={tool.name} style={{ background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: "4px", padding: "6px 8px", textAlign: "left" }}>
-                                        <div style={{ fontSize: "0.74rem", fontWeight: 600, color: colors.text, textAlign: "left" }}>{tool.name}</div>
-                                        <div style={toolDescriptionStyle}>{tool.description || translate("mcpNoDescription")}</div>
-                                    </div>
-                                ))}
+                <div className="mcp-detail-well">
+                    {toolsLoading ? (
+                        <div className="mcp-secret-editor__hint">{translate("mcpLoadingTools")}</div>
+                    ) : expandedTools.length > 0 ? (
+                        <>
+                            <div className="mcp-tools-head">
+                                <span className="mcp-tools-head__title">
+                                    {translate("mcpToolList")} ({filteredTools.length}/{expandedTools.length})
+                                </span>
+                                {expandedTools.length > 6 && (
+                                    <input
+                                        className="form-input mcp-tools-search"
+                                        value={toolQuery}
+                                        onChange={(e) => setToolQuery(e.target.value)}
+                                        placeholder={translate("mcpToolSearchPlaceholder")}
+                                        spellCheck={false}
+                                    />
+                                )}
                             </div>
-                        ) : (
-                            <div style={{ fontSize: "0.74rem", color: colors.textMuted, padding: "4px 0", textAlign: "left" }}>{translate("mcpNoTools")}</div>
-                        )}
-                    </td>
-                </tr>
+                            {filteredTools.length > 0 ? (
+                                <div className="mcp-tools-grid">
+                                    {filteredTools.map((tool) => (
+                                        <div key={tool.name} className="mcp-tool-item">
+                                            <div className="mcp-tool-item__name">{tool.name}</div>
+                                            <div className="mcp-tool-item__desc">{tool.description || translate("mcpNoDescription")}</div>
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <div className="mcp-secret-editor__hint">{translate("mcpNoMatchingTools")}</div>
+                            )}
+                        </>
+                    ) : (
+                        <div className="mcp-secret-editor__hint">{translate("mcpNoTools")}</div>
+                    )}
+                </div>
             )}
-        </>
+        </div>
     );
 }
-
-const tdStyle: CSSProperties = {
-    padding: "6px 8px",
-    fontSize: "0.76rem",
-    color: colors.text,
-    verticalAlign: "top",
-};
-const statusBadgeStyle: CSSProperties = {
-    display: "inline-block",
-    padding: "1px 8px",
-    borderRadius: "999px",
-    fontSize: "0.68rem",
-    fontWeight: 600,
-};
-const secretNeedsConfigStyle: CSSProperties = {
-    ...statusBadgeStyle,
-    color: "var(--theme-primary)",
-    border: "1px solid var(--theme-primary)",
-    background: "var(--theme-info-bg)",
-};
-const secretConfiguredStyle: CSSProperties = {
-    ...statusBadgeStyle,
-    color: "var(--theme-success)",
-    border: "1px solid var(--theme-success)",
-    background: "var(--theme-success-bg)",
-};
-const smallBtnStyle: CSSProperties = {
-    fontSize: "0.72rem",
-    padding: "2px 8px",
-};
-const managedBadgeStyle: CSSProperties = {
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "2px",
-    padding: "1px 8px",
-    borderRadius: "999px",
-    fontSize: "0.68rem",
-    fontWeight: 600,
-    color: colors.textMuted,
-    border: `1px solid ${colors.border}`,
-    background: colors.surfaceMuted,
-    cursor: "default",
-};
-const runtimeNeedsReviewStyle: CSSProperties = {
-    ...statusBadgeStyle,
-    color: "var(--theme-warning)",
-    border: "1px solid var(--theme-warning)",
-    background: "var(--theme-warning-bg)",
-};
-
-const toolDescriptionStyle: CSSProperties = {
-    fontSize: "0.7rem",
-    color: colors.textSecondary,
-    lineHeight: 1.45,
-    marginTop: "2px",
-    textAlign: "left",
-    whiteSpace: "normal",
-    overflowWrap: "anywhere",
-};

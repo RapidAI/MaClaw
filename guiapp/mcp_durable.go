@@ -212,7 +212,10 @@ func (a *App) mcpLoadRunDir(dir string) {
 // retention window. Active rounds, queued tasks and runs awaiting the person
 // are never dropped here; a missing timestamp is treated as fresh.
 func mcpRunRecordExpired(rec *mcpRunRecord, now time.Time) bool {
-	if rec == nil || rec.FinishedAt.IsZero() && rec.progressAt.IsZero() && rec.StartedAt.IsZero() {
+	if rec == nil {
+		return false
+	}
+	if rec.FinishedAt.IsZero() && rec.progressAt.IsZero() && rec.StartedAt.IsZero() {
 		return false
 	}
 	switch strings.TrimSpace(rec.Status) {
@@ -270,8 +273,24 @@ func (a *App) mcpPruneStaleRuns(now time.Time) {
 			}
 		}
 	}
+	// mcpTurnSeq grows one entry per task path and is only used while a turn is
+	// held. Once neither a run nor an archive references the path and no turn is
+	// held, the monotonic sequence is dead weight too.
+	for path := range a.mcpTurnSeq {
+		if a.mcpTurnHeld[path] != 0 {
+			continue
+		}
+		if a.mcpRuns[path] != nil || len(a.mcpRunArchive[path]) > 0 {
+			continue
+		}
+		delete(a.mcpTurnSeq, path)
+		delete(a.mcpTurnHeld, path)
+	}
 	a.mcpRunsMu.Unlock()
 	for _, path := range expiredPaths {
+		if _, ok := a.mcpViewFromRegistry(path); ok {
+			continue
+		}
 		a.mcpMarkTaskExpired(path, now)
 	}
 }
@@ -486,6 +505,9 @@ func (a *App) mcpMarkTaskExpired(path string, at time.Time) {
 	if a.mcpExpired == nil {
 		a.mcpExpired = map[string]time.Time{}
 	}
+	// Recording a tombstone must not wait for a later save/read to drop the
+	// aged ones: a long-running process marks tasks expired in a loop.
+	a.mcpPruneExpiredLocked(time.Now())
 	if prev, ok := a.mcpExpired[path]; ok && !prev.IsZero() && !at.After(prev) {
 		return
 	}

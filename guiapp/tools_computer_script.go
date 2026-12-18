@@ -58,6 +58,13 @@ func cuHandleScript(args map[string]interface{}) string {
 	}
 	skydiveInjectEnter()
 	defer skydiveInjectLeave()
+	// One script is one chat action on this screen. Hold the occupant for
+	// the whole run so an MBot cannot take the screen between two lines.
+	if release, busy := cuLeaseScreenForInput("computer_script"); busy != "" {
+		return busy
+	} else {
+		defer release()
+	}
 	src := guiStrArg(args, "steps", "")
 	if strings.TrimSpace(src) == "" {
 		src = guiStrArg(args, "script", "")

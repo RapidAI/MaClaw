@@ -24,8 +24,11 @@ type Config struct {
 		CacheSizeKB           int    `yaml:"cache_size_kb"`
 		MmapSizeBytes         int64  `yaml:"mmap_size_bytes"`
 		CheckpointIntervalSec int    `yaml:"checkpoint_interval_sec"`
+		CheckpointTruncateEvery int  `yaml:"checkpoint_truncate_every"`
 		CoalesceFlushMS       int    `yaml:"coalesce_flush_ms"`
 		CoalesceMaxBatch      int    `yaml:"coalesce_max_batch"`
+		AutoVacuum            string `yaml:"auto_vacuum"`
+		IncrementalVacuumPages int   `yaml:"incremental_vacuum_pages"`
 	} `yaml:"database"`
 
 	Identity struct {
@@ -168,8 +171,11 @@ func Default() *Config {
 	cfg.Database.CacheSizeKB = 32768
 	cfg.Database.MmapSizeBytes = 268435456
 	cfg.Database.CheckpointIntervalSec = 60
+	cfg.Database.CheckpointTruncateEvery = 10
 	cfg.Database.CoalesceFlushMS = 5000
 	cfg.Database.CoalesceMaxBatch = 512
+	cfg.Database.AutoVacuum = "incremental"
+	cfg.Database.IncrementalVacuumPages = 128
 
 	cfg.Identity.EnrollmentMode = "open"
 	cfg.Identity.AllowSelfEnroll = true

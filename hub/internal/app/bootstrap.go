@@ -62,9 +62,12 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		BatchQueueSize:        cfg.Database.BatchQueueSize,
 		CacheSizeKB:           cfg.Database.CacheSizeKB,
 		MmapSizeBytes:         cfg.Database.MmapSizeBytes,
-		CheckpointIntervalSec: cfg.Database.CheckpointIntervalSec,
-		CoalesceFlushMS:       cfg.Database.CoalesceFlushMS,
-		CoalesceMaxBatch:      cfg.Database.CoalesceMaxBatch,
+		CheckpointIntervalSec:   cfg.Database.CheckpointIntervalSec,
+		CheckpointTruncateEvery: cfg.Database.CheckpointTruncateEvery,
+		CoalesceFlushMS:         cfg.Database.CoalesceFlushMS,
+		CoalesceMaxBatch:        cfg.Database.CoalesceMaxBatch,
+		AutoVacuum:              cfg.Database.AutoVacuum,
+		IncrementalVacuumPages:  cfg.Database.IncrementalVacuumPages,
 	})
 	if err != nil {
 		return nil, err

@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -123,16 +125,32 @@ def scroll(x, y, dx, dy):
     sc = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 2, int(dy), int(dx))
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, sc)
 
-def drag(fx, fy, tx, ty):
-    src = Quartz.CGPointMake(fx, fy)
-    dst = Quartz.CGPointMake(tx, ty)
-    e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, src, Quartz.kCGMouseButtonLeft)
+def move(x, y):
+    p = Quartz.CGPointMake(x, y)
+    e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, p, Quartz.kCGMouseButtonLeft)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
+
+def cursor_pos():
+    e = Quartz.CGEventCreate(None)
+    if e is None:
+        raise RuntimeError("cannot create event")
+    loc = Quartz.CGEventGetLocation(e)
+    return loc.x, loc.y
+
+def drag(points):
+    if len(points) < 2:
+        raise ValueError("drag needs at least two points")
+    def pt(p):
+        return Quartz.CGPointMake(int(p[0]), int(p[1]))
+    e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, pt(points[0]), Quartz.kCGMouseButtonLeft)
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
     time.sleep(0.05)
-    e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDragged, dst, Quartz.kCGMouseButtonLeft)
-    Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
+    for p in points[1:]:
+        e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDragged, pt(p), Quartz.kCGMouseButtonLeft)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
+        time.sleep(0.02)
     time.sleep(0.05)
-    e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseUp, dst, Quartz.kCGMouseButtonLeft)
+    e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseUp, pt(points[-1]), Quartz.kCGMouseButtonLeft)
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
 
 for line in sys.stdin:
@@ -156,8 +174,17 @@ for line in sys.stdin:
         elif op == "scroll":
             scroll(int(req.get("x", 0)), int(req.get("y", 0)), int(req.get("dx", 0)), int(req.get("dy", 0)))
             ok()
+        elif op == "move":
+            move(int(req.get("x", 0)), int(req.get("y", 0)))
+            ok()
+        elif op == "cursor":
+            x, y = cursor_pos()
+            print(json.dumps({"ok": True, "x": x, "y": y}), flush=True)
         elif op == "drag":
-            drag(int(req.get("fx", 0)), int(req.get("fy", 0)), int(req.get("tx", 0)), int(req.get("ty", 0)))
+            pts = req.get("points")
+            if not pts:
+                pts = [[int(req.get("fx", 0)), int(req.get("fy", 0))], [int(req.get("tx", 0)), int(req.get("ty", 0))]]
+            drag(pts)
             ok()
         else:
             err("unknown op: %s" % op)
@@ -224,7 +251,7 @@ func (s *darwinInputSidecar) start() error {
 	s.scanner = bufio.NewScanner(stdout)
 	s.scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
-	if err := s.writeAndReadLocked(map[string]interface{}{"op": "ping"}); err != nil {
+	if _, err := s.writeAndReadLocked(map[string]interface{}{"op": "ping"}); err != nil {
 		s.stop()
 		return err
 	}
@@ -233,52 +260,63 @@ func (s *darwinInputSidecar) start() error {
 	return nil
 }
 
-func (s *darwinInputSidecar) writeAndReadLocked(req map[string]interface{}) error {
+func (s *darwinInputSidecar) writeAndReadLocked(req map[string]interface{}) ([]byte, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := fmt.Fprintf(s.stdin, "%s\n", body); err != nil {
-		return err
+		return nil, err
 	}
 	if !s.scanner.Scan() {
 		if err := s.scanner.Err(); err != nil {
-			return err
+			return nil, err
 		}
-		return fmt.Errorf("darwin input sidecar closed")
+		return nil, fmt.Errorf("darwin input sidecar closed")
 	}
+	line := append([]byte(nil), s.scanner.Bytes()...)
 	var resp struct {
 		OK    bool   `json:"ok"`
 		Error string `json:"error"`
 	}
-	if err := json.Unmarshal(s.scanner.Bytes(), &resp); err != nil {
-		return fmt.Errorf("decode: %w (%q)", err, s.scanner.Text())
+	if err := json.Unmarshal(line, &resp); err != nil {
+		return nil, fmt.Errorf("decode: %w (%q)", err, s.scanner.Text())
 	}
 	if !resp.OK {
-		return fmt.Errorf("%s", resp.Error)
+		return nil, fmt.Errorf("%s", resp.Error)
 	}
-	return nil
+	return line, nil
 }
 
 func (s *darwinInputSidecar) call(req map[string]interface{}) error {
+	_, err := s.request(req)
+	return err
+}
+
+// request sends one sidecar request and returns the response line so callers
+// can read result fields as well as success. A broken pipe or crashed
+// sidecar is retried once after a restart.
+func (s *darwinInputSidecar) request(req map[string]interface{}) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensure(); err != nil {
-		return err
+		return nil, err
 	}
-	if err := s.writeAndReadLocked(req); err != nil {
+	raw, err := s.writeAndReadLocked(req)
+	if err != nil {
 		s.stop()
 		// one retry after restart
 		if err2 := s.ensure(); err2 != nil {
-			return err2
+			return nil, err2
 		}
-		if err2 := s.writeAndReadLocked(req); err2 != nil {
+		raw, err = s.writeAndReadLocked(req)
+		if err != nil {
 			s.stop()
-			return err2
+			return nil, err
 		}
 	}
 	s.resetIdle()
-	return nil
+	return raw, nil
 }
 
 func (d *darwinInputSimulator) callOrFallback(req map[string]interface{}, fallback func() error) error {
@@ -404,7 +442,36 @@ Quartz.CGEventPost(Quartz.kCGHIDEventTap, scroll)
 }
 
 func cursorPosition() (int, int, error) {
-	return 0, 0, fmt.Errorf("%w", ErrUnsupportedPlatform)
+	if raw, err := globalDarwinInput.request(map[string]interface{}{"op": "cursor"}); err == nil {
+		var resp struct {
+			X float64 `json:"x"`
+			Y float64 `json:"y"`
+		}
+		if err := json.Unmarshal(raw, &resp); err == nil {
+			return int(math.Round(resp.X)), int(math.Round(resp.Y)), nil
+		}
+	}
+	// Sidecar unavailable (no python3 / no Quartz) — last resort one-shot.
+	out, err := exec.Command("python3", "-c", `import Quartz
+e = Quartz.CGEventCreate(None)
+if e is None:
+    raise SystemExit("cannot create event")
+loc = Quartz.CGEventGetLocation(e)
+print("%f %f" % (loc.x, loc.y))
+`).Output()
+	if err != nil {
+		return 0, 0, fmt.Errorf("cursor position requires python3+Quartz: %w", err)
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) != 2 {
+		return 0, 0, fmt.Errorf("cursor position: unexpected output %q", strings.TrimSpace(string(out)))
+	}
+	x, errX := strconv.ParseFloat(fields[0], 64)
+	y, errY := strconv.ParseFloat(fields[1], 64)
+	if errX != nil || errY != nil {
+		return 0, 0, fmt.Errorf("cursor position: unexpected output %q", strings.TrimSpace(string(out)))
+	}
+	return int(math.Round(x)), int(math.Round(y)), nil
 }
 
 func (d *darwinInputSimulator) Move(x, y int) error {
@@ -423,28 +490,33 @@ func (d *darwinInputSimulator) DragPath(points [][2]int) error {
 	if len(points) < 2 {
 		return fmt.Errorf("drag path needs at least two points")
 	}
-	fromX, fromY := points[0][0], points[0][1]
-	toX, toY := points[len(points)-1][0], points[len(points)-1][1]
-	return d.DragDrop(fromX, fromY, toX, toY)
-}
-
-func (d *darwinInputSimulator) DragDrop(fromX, fromY, toX, toY int) error {
+	encoded, err := json.Marshal(points)
+	if err != nil {
+		return err
+	}
 	return d.callOrFallback(map[string]interface{}{
-		"op": "drag", "fx": fromX, "fy": fromY, "tx": toX, "ty": toY,
+		"op": "drag", "points": points,
 	}, func() error {
 		script := fmt.Sprintf(`
 import Quartz, time
-src = Quartz.CGPointMake(%d, %d)
-dst = Quartz.CGPointMake(%d, %d)
-e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, src, Quartz.kCGMouseButtonLeft)
+points = %s
+def pt(p):
+    return Quartz.CGPointMake(int(p[0]), int(p[1]))
+e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, pt(points[0]), Quartz.kCGMouseButtonLeft)
 Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
 time.sleep(0.05)
-e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDragged, dst, Quartz.kCGMouseButtonLeft)
-Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
+for p in points[1:]:
+    e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDragged, pt(p), Quartz.kCGMouseButtonLeft)
+    Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
+    time.sleep(0.02)
 time.sleep(0.05)
-e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseUp, dst, Quartz.kCGMouseButtonLeft)
+e = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseUp, pt(points[-1]), Quartz.kCGMouseButtonLeft)
 Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
-`, fromX, fromY, toX, toY)
+`, string(encoded))
 		return runPython(script)
 	})
+}
+
+func (d *darwinInputSimulator) DragDrop(fromX, fromY, toX, toY int) error {
+	return d.DragPath([][2]int{{fromX, fromY}, {toX, toY}})
 }

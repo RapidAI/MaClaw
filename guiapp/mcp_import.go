@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	mcputil "github.com/RapidAI/CodeClaw/corelib/mcp"
 )
 
 type mcpImportTarget string
@@ -90,13 +91,16 @@ func parseMCPImportConfig(raw string, target mcpImportTarget) ([]corelib.LocalMC
 				return nil, nil, fmt.Errorf("local MCP server %q is missing command", name)
 			}
 			localEntries = append(localEntries, corelib.LocalMCPServerEntry{
-				ID:        mcpImportStringField(cfg, "id"),
-				Name:      displayName,
-				Command:   command,
-				Args:      mcpImportStringSliceField(cfg, "args"),
-				Env:       mcpImportStringMapField(cfg, "env"),
-				Disabled:  mcpImportBoolField(cfg, "disabled"),
-				AutoStart: mcpImportBoolField(cfg, "auto_start"),
+				ID:       mcpImportStringField(cfg, "id"),
+				Name:     displayName,
+				Command:  command,
+				Args:     mcpImportStringSliceField(cfg, "args"),
+				Env:      mcpImportStringMapField(cfg, "env"),
+				Disabled: mcpImportBoolField(cfg, "disabled"),
+				// Import never trusts a JSON auto_start flag: an imported local
+				// process must not be launched without an explicit operator
+				// action (AutoStart is only set later via the dedicated toggle).
+				AutoStart: false,
 				Source:    corelib.MCPSourceManual,
 			})
 		case mcpImportTargetRemote:
@@ -244,9 +248,10 @@ func (a *App) ImportMCPServersFromJSON(jsonConfig, targetRaw string) (mcpImportS
 		importedRemoteIDs = append(importedRemoteIDs, entry.ID)
 		summary.Remote = append(summary.Remote, entry.Name)
 	}
-	if len(localEntries) > 0 {
-		_ = a.SyncLocalMCPServers()
-	}
+	// Import only persists config. It must not call SyncLocalMCPServers():
+	// a generic sync starts every enabled local server, so importing one entry
+	// would also launch unrelated AutoStart servers and turn a prompt-injected
+	// JSON blob into a spawn. The operator starts entries explicitly.
 	a.invalidateIMToolCaches()
 	a.warmImportedRemoteMCPServers(importedRemoteIDs)
 	return summary, nil
@@ -257,6 +262,15 @@ func (a *App) validateMCPImportAllowed(localEntries []corelib.LocalMCPServerEntr
 		return fmt.Errorf("MCP registry not initialized")
 	}
 	for _, entry := range localEntries {
+		if err := mcputil.ValidateCommandSyntax(entry.Command); err != nil {
+			return fmt.Errorf("local MCP %q command rejected: %w", entry.Name, err)
+		}
+		if _, err := mcputil.ValidateCommandArgs(entry.Args); err != nil {
+			return fmt.Errorf("local MCP %q args rejected: %w", entry.Name, err)
+		}
+		if _, err := mcputil.ValidateEnv(entry.Env); err != nil {
+			return fmt.Errorf("local MCP %q env rejected: %w", entry.Name, err)
+		}
 		args := map[string]interface{}{"command": localMCPImportCommand(entry), "action": "import_local_mcp", "server_id": entry.ID}
 		if err := a.ensureWorkflowAllowsRemoteToolCall("bash", args); err != nil {
 			return fmt.Errorf("local MCP %q rejected by workflow policy: %w", entry.Name, err)
@@ -266,6 +280,9 @@ func (a *App) validateMCPImportAllowed(localEntries []corelib.LocalMCPServerEntr
 		}
 	}
 	for _, entry := range remoteEntries {
+		if err := mcputil.ValidateRemoteEndpoint(entry.EndpointURL); err != nil {
+			return fmt.Errorf("remote MCP %q endpoint rejected: %w", entry.Name, err)
+		}
 		args := map[string]interface{}{"action": "import_remote_mcp", "server_id": entry.ID, "endpoint_url": entry.EndpointURL}
 		if err := a.ensureWorkflowAllowsRemoteToolCall("call_mcp_tool", args); err != nil {
 			return fmt.Errorf("remote MCP %q rejected by workflow policy: %w", entry.Name, err)

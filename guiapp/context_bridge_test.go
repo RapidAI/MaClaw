@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +109,26 @@ func TestContextBridge_AddNote_MaxLimit(t *testing.T) {
 	ctx := b.GetContext("/project")
 	if len(ctx.Notes) > 50 {
 		t.Errorf("Notes len = %d, want <= 50", len(ctx.Notes))
+	}
+}
+
+func TestContextBridge_BoundsStoredProjects(t *testing.T) {
+	b := NewContextBridge()
+	for i := 0; i < maxProjectContexts+12; i++ {
+		b.AddNote(fmt.Sprintf("/project-%d", i), "note")
+	}
+	b.mu.RLock()
+	stored := len(b.contexts)
+	order := len(b.order)
+	b.mu.RUnlock()
+	if stored != maxProjectContexts || order != maxProjectContexts {
+		t.Fatalf("stored contexts = %d order = %d, want %d", stored, order, maxProjectContexts)
+	}
+	if b.GetContext("/project-0") != nil {
+		t.Fatal("oldest project context was not evicted")
+	}
+	if b.GetContext(fmt.Sprintf("/project-%d", maxProjectContexts+11)) == nil {
+		t.Fatal("newest project context was evicted")
 	}
 }
 

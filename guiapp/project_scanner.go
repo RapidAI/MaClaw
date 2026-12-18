@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/RapidAI/CodeClaw/corelib"
+	mcputil "github.com/RapidAI/CodeClaw/corelib/mcp"
 	"log"
 	"os"
 	"path/filepath"
@@ -65,6 +66,10 @@ func (s *ProjectScanner) ScanProject(projectPath string) ([]corelib.MCPServerEnt
 			AuthSecret:  r.AuthSecret,
 			CreatedAt:   time.Now().Format(time.RFC3339),
 			Source:      corelib.MCPSourceProject,
+		}
+		if err := mcputil.ValidateRemoteEndpoint(entry.EndpointURL); err != nil {
+			log.Printf("[ProjectScanner] skipping rejected endpoint in %s: %v", configPath, err)
+			continue
 		}
 		entries = append(entries, entry)
 

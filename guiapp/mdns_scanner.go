@@ -122,6 +122,9 @@ func (s *MDNSScanner) loop() {
 
 // scanAndReport performs a scan and returns whether any services were found.
 func (s *MDNSScanner) scanAndReport() bool {
+	if !mcpAutoDiscoveryOptIn() {
+		return false
+	}
 	entries, err := s.queryMDNS()
 	if err != nil {
 		return false

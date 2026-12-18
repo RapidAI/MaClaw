@@ -130,7 +130,10 @@ func desktopCapabilityMCP(ctx context.Context, scope agentruntime.Scope, doc bot
 	case "http":
 		callCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
-		text, err = mcp.CallTool(callCtx, mcp.MCPServerConfig{
+		// A model-visible tool call is a side-effect path: never replay it on a
+		// stale MCP session (the first send may already have run). CallToolOnce
+		// fails with "outcome unknown" instead of sending the call twice.
+		text, err = mcp.CallToolOnce(callCtx, mcp.MCPServerConfig{
 			EndpointURL: server.URL,
 			Headers:     server.Headers,
 			APIKey:      server.AuthSecret,

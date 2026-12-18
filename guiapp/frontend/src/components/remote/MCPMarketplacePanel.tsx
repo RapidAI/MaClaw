@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { CSSProperties } from "react";
 import {
     SyncHubManagedCapabilities,
     GetHubRecommendedCapabilities,
@@ -9,7 +8,6 @@ import {
     RequestHubCapabilityInstallIntent,
     LoadConfig,
 } from "../../../wailsjs/go/main/App";
-import { colors } from "./styles";
 
 interface HubCapabilityRecommendation {
     id: string;
@@ -48,6 +46,8 @@ type Props = {
     installedCapabilities?: string[];
 };
 
+const INITIAL_VISIBLE_COUNT = 8;
+
 export function MCPMarketplacePanel({ translate, onChanged, installedCapabilities = [] }: Props) {
     const [recommendations, setRecommendations] = useState<RecommendationView[]>([]);
     const [catalog, setCatalog] = useState<HubCapabilitySummary[]>([]);
@@ -57,6 +57,7 @@ export function MCPMarketplacePanel({ translate, onChanged, installedCapabilitie
     const [error, setError] = useState("");
     const [message, setMessage] = useState("");
     const [policy, setPolicy] = useState<CapabilityMarketPolicyView | null>(null);
+    const [showAll, setShowAll] = useState(false);
     const installedSet = useMemo(() => new Set(installedCapabilities.filter(Boolean)), [installedCapabilities]);
 
     const loadPolicy = useCallback(async () => {
@@ -97,6 +98,7 @@ export function MCPMarketplacePanel({ translate, onChanged, installedCapabilitie
         try {
             const items = await ListHubCapabilities("mcp", keyword);
             setCatalog(Array.isArray(items) ? items : []);
+            setShowAll(false);
         } catch (err) {
             setCatalog([]);
             setError(String(err));
@@ -168,99 +170,222 @@ export function MCPMarketplacePanel({ translate, onChanged, installedCapabilitie
         }
     };
 
-    const visibleCatalog = catalog.slice(0, 8);
+    const visibleCatalog = showAll ? catalog : catalog.slice(0, INITIAL_VISIBLE_COUNT);
+    const remainingCount = Math.max(0, catalog.length - visibleCatalog.length);
 
     return (
-        <div style={panelStyle}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-                <span style={{ fontSize: "0.76rem", fontWeight: 600, color: colors.text }}>{translate("mcpMarketplace")}</span>
-                <button className="btn-secondary" style={smallBtnStyle} onClick={syncRequired} disabled={busy || searching}>
-                    {busy ? translate("mcpMarketplaceSyncing") : translate("mcpMarketplaceSync")}
+        <div className="mcp-market-shell">
+            <div className="mcp-market-head">
+                <div className="mcp-market-head__left">
+                    <span className="mcp-market-head__title">{translate("mcpMarketplace")}</span>
+                    <div className="mcp-policy-row">
+                        <span className="mcp-policy-badge">
+                            {translate(effectiveEnterpriseOnlySearch(policy) ? "mcpMarketplaceSearchHubOnly" : "mcpMarketplaceSearchMerged")}
+                        </span>
+                        <span className="mcp-policy-badge">
+                            {translate(effectiveEnterpriseOnlyInstall(policy) ? "mcpMarketplaceInstallHubOnly" : "mcpMarketplaceInstallExternalAllowed")}
+                        </span>
+                    </div>
+                </div>
+                <button
+                    type="button"
+                    className="btn-secondary mcp-action-btn"
+                    onClick={syncRequired}
+                    disabled={busy || searching}
+                >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                        <path d="M3 3v5h5" />
+                        <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                        <path d="M16 16h5v5" />
+                    </svg>
+                    <span>{busy ? translate("mcpMarketplaceSyncing") : translate("mcpMarketplaceSync")}</span>
                 </button>
             </div>
-            <div style={policyRowStyle}>
-                <span style={policyBadgeStyle}>{translate(effectiveEnterpriseOnlySearch(policy) ? "mcpMarketplaceSearchHubOnly" : "mcpMarketplaceSearchMerged")}</span>
-                <span style={policyBadgeStyle}>{translate(effectiveEnterpriseOnlyInstall(policy) ? "mcpMarketplaceInstallHubOnly" : "mcpMarketplaceInstallExternalAllowed")}</span>
-            </div>
-            <div style={searchRowStyle}>
-                <input
-                    className="form-input"
-                    style={{ height: "30px", fontSize: "0.72rem", flex: 1 }}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Enter") searchCatalog(query); }}
-                    placeholder={translate("mcpMarketplaceSearchPlaceholder")}
-                    spellCheck={false}
-                />
-                <button className="btn-secondary" style={smallBtnStyle} onClick={() => searchCatalog(query)} disabled={busy || searching}>
+
+            <div className="mcp-market-search">
+                <div className="mcp-market-search__field">
+                    <span className="mcp-market-search__icon" aria-hidden="true">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                            <circle cx="11" cy="11" r="7" />
+                            <path d="m20 20-3.5-3.5" />
+                        </svg>
+                    </span>
+                    <input
+                        className="form-input mcp-market-search__input"
+                        value={query}
+                        onChange={(e) => setQuery(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter") searchCatalog(query); }}
+                        placeholder={translate("mcpMarketplaceSearchPlaceholder")}
+                        spellCheck={false}
+                    />
+                    {query && (
+                        <button
+                            type="button"
+                            className="mcp-search-wrap__clear"
+                            onClick={() => { setQuery(""); searchCatalog(""); }}
+                            aria-label={translate("cancel")}
+                        >
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M18 6 6 18" />
+                                <path d="m6 6 12 12" />
+                            </svg>
+                        </button>
+                    )}
+                </div>
+                <button
+                    type="button"
+                    className="btn-secondary mcp-action-btn"
+                    onClick={() => searchCatalog(query)}
+                    disabled={busy || searching}
+                >
                     {searching ? translate("mcpMarketplaceSearching") : translate("mcpMarketplaceSearch")}
                 </button>
             </div>
-            {error && <div style={{ fontSize: "0.72rem", color: colors.danger }}>{error}</div>}
-            {message && <div style={{ fontSize: "0.72rem", color: colors.textSecondary }}>{message}</div>}
+
+            {error && <div className="mcp-alert">{error}</div>}
+            {message && <div className="mcp-info-banner">{message}</div>}
+
             {recommendations.length > 0 && (
-                <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                    {recommendations.slice(0, 3).map((item) => {
-                        const ref = item.capability_ref;
-                        const installed = isCapabilityInstalled(installedSet, item.capability, ref);
-                        return (
-                            <CapabilityRow
-                                key={item.id}
-                                title={`${translate("mcpRecommended")}: ${capabilityTitle(item.capability, ref)}`}
-                                meta={`${capabilityMeta(item.capability, ref)}${item.recommendation_reason ? ` - ${item.recommendation_reason}` : ""}`}
-                                installed={installed}
-                                busy={busy}
-                                translate={translate}
-                                onInstall={() => installCapability(ref, item.capability)}
-                            />
-                        );
-                    })}
+                <div className="mcp-market-section">
+                    <div className="mcp-market-section__head">
+                        <span className="mcp-market-section__title">{translate("mcpMarketplaceRecommendedSection")}</span>
+                        <span className="mcp-market-section__count">{recommendations.slice(0, 3).length}</span>
+                    </div>
+                    <div className="mcp-market-grid">
+                        {recommendations.slice(0, 3).map((item) => {
+                            const ref = item.capability_ref;
+                            const installed = isCapabilityInstalled(installedSet, item.capability, ref);
+                            return (
+                                <CapabilityCard
+                                    key={item.id}
+                                    capability={item.capability}
+                                    fallbackId={ref}
+                                    reason={item.recommendation_reason}
+                                    installed={installed}
+                                    busy={busy}
+                                    translate={translate}
+                                    onInstall={() => installCapability(ref, item.capability)}
+                                />
+                            );
+                        })}
+                    </div>
                 </div>
             )}
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                {visibleCatalog.map((item) => {
-                    const installed = isCapabilityInstalled(installedSet, item, item.id);
-                    return (
-                        <CapabilityRow
-                            key={item.id}
-                            title={capabilityTitle(item, item.id)}
-                            meta={capabilityMeta(item, item.id)}
-                            installed={installed}
-                            busy={busy}
-                            translate={translate}
-                            onInstall={() => installCapability(item.id, item)}
-                        />
-                    );
-                })}
-                {!searching && visibleCatalog.length === 0 && (
-                    <div style={{ fontSize: "0.72rem", color: colors.textMuted }}>{translate("mcpMarketplaceNoResults")}</div>
+
+            <div className="mcp-market-section">
+                <div className="mcp-market-section__head">
+                    <span className="mcp-market-section__title">{translate("mcpMarketplaceCatalog")}</span>
+                    {!searching && catalog.length > 0 && (
+                        <span className="mcp-market-section__count">
+                            {translate("mcpMarketplaceTotalCount").replace("{n}", String(catalog.length))}
+                        </span>
+                    )}
+                </div>
+                {visibleCatalog.length > 0 ? (
+                    <>
+                        <div className="mcp-market-grid">
+                            {visibleCatalog.map((item) => {
+                                const installed = isCapabilityInstalled(installedSet, item, item.id);
+                                return (
+                                    <CapabilityCard
+                                        key={item.id}
+                                        capability={item}
+                                        fallbackId={item.id}
+                                        installed={installed}
+                                        busy={busy}
+                                        translate={translate}
+                                        onInstall={() => installCapability(item.id, item)}
+                                    />
+                                );
+                            })}
+                        </div>
+                        {catalog.length > INITIAL_VISIBLE_COUNT && (
+                            <div className="mcp-card__foot-left">
+                                <button
+                                    type="button"
+                                    className="btn-secondary mcp-card-btn"
+                                    onClick={() => setShowAll((v) => !v)}
+                                >
+                                    {showAll
+                                        ? translate("mcpMarketplaceShowLess")
+                                        : translate("mcpMarketplaceShowMore").replace("{n}", String(remainingCount))}
+                                </button>
+                            </div>
+                        )}
+                    </>
+                ) : (
+                    !searching && (
+                        <div className="mcp-empty">
+                            <div className="mcp-empty__icon" aria-hidden="true">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                                    <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                                    <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                                    <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                                    <path d="M17.5 14v7" />
+                                    <path d="M14 17.5h7" />
+                                </svg>
+                            </div>
+                            <div className="mcp-empty__title">{translate("mcpMarketplaceNoResults")}</div>
+                        </div>
+                    )
                 )}
             </div>
         </div>
     );
 }
 
-function CapabilityRow({ title, meta, installed, busy, translate, onInstall }: {
-    title: string;
-    meta: string;
+function CapabilityCard({
+    capability,
+    fallbackId,
+    reason,
+    installed,
+    busy,
+    translate,
+    onInstall,
+}: {
+    capability?: HubCapabilitySummary;
+    fallbackId: string;
+    reason?: string;
     installed: boolean;
     busy: boolean;
     translate: (key: string) => string;
     onInstall: () => void;
 }) {
+    const title = capabilityTitle(capability, fallbackId);
+    const desc = capability?.description || "";
+    const source = capability?.source || "hub";
+    const version = capability?.current_version_key || "";
+    const pricing = capabilityPricing(capability);
+    const showPricing = pricing && pricing !== "free";
+
     return (
-        <div style={recommendationStyle}>
-            <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: "2px", textAlign: "left", flex: "1 1 auto" }}>
-                <span style={capabilityTitleTextStyle}>{title}</span>
-                <span style={capabilityMetaTextStyle}>{meta}</span>
+        <div className="mcp-market-card">
+            <div className="mcp-market-card__top">
+                <div className="mcp-market-card__name">{title}</div>
             </div>
-            {installed ? (
-                <span style={installedBadgeStyle}>{translate("mcpMarketplaceInstalledState")}</span>
-            ) : (
-                <button className="btn-primary" style={{ ...smallBtnStyle, flexShrink: 0 }} onClick={onInstall} disabled={busy}>
-                    {translate("mcpInstallRecommended")}
-                </button>
+            <div className="mcp-market-card__badges">
+                <span className="mcp-pill">{source}</span>
+                {version && <span className="mcp-pill">v{version}</span>}
+                {showPricing && <span className="mcp-pill mcp-pill--info">{pricing}</span>}
+            </div>
+            {desc && (
+                <div className="mcp-market-card__desc" title={desc}>
+                    {desc}
+                </div>
             )}
+            <div className="mcp-market-card__foot">
+                <span className="mcp-market-card__reason" title={reason || undefined}>
+                    {reason || ""}
+                </span>
+                {installed ? (
+                    <span className="mcp-pill mcp-pill--success">{translate("mcpMarketplaceInstalledState")}</span>
+                ) : (
+                    <button type="button" className="btn-primary mcp-card-btn" onClick={onInstall} disabled={busy}>
+                        {translate("mcpInstallRecommended")}
+                    </button>
+                )}
+            </div>
         </div>
     );
 }
@@ -274,6 +399,7 @@ function isCapabilityInstalled(installedSet: Set<string>, item: HubCapabilitySum
     ];
     return keys.some((key) => !!key && installedSet.has(key));
 }
+
 function effectiveEnterpriseOnlySearch(policy: CapabilityMarketPolicyView | null): boolean {
     return policy?.enterprise_only_search === true;
 }
@@ -284,15 +410,6 @@ function effectiveEnterpriseOnlyInstall(policy: CapabilityMarketPolicyView | nul
 
 function capabilityTitle(item: HubCapabilitySummary | undefined, fallback: string): string {
     return item?.display_name || item?.capability_id || fallback;
-}
-
-function capabilityMeta(item: HubCapabilitySummary | undefined, fallback: string): string {
-    const type = item?.capability_type || "mcp";
-    const source = item?.source || "hub";
-    const version = item?.current_version_key || "";
-    const pricing = capabilityPricing(item);
-    const desc = item?.description || fallback;
-    return [type, source, pricing, version, desc].filter(Boolean).join(" / ");
 }
 
 function capabilityMetadata(item: HubCapabilitySummary | undefined): Record<string, any> {
@@ -335,6 +452,7 @@ function installIntentText(intent: any, translate: (key: string) => string): str
     if (intent.action === "blocked") return `${translate("mcpMarketplaceNeedsAttention")}: ${intent.reason || "blocked"}`;
     return `${translate("mcpMarketplaceRequestSubmitted")}${intent.request_id ? `: ${intent.request_id}` : ""}`;
 }
+
 function syncStatusText(status: any, translate: (key: string) => string): string {
     if (!status || typeof status !== "object") {
         return translate("mcpMarketplaceDone");
@@ -348,81 +466,3 @@ function syncStatusText(status: any, translate: (key: string) => string): string
     }
     return `${translate("mcpMarketplaceDone")}: ${translate("mcpMarketplaceInstalled")} ${installed}, ${translate("mcpMarketplaceUpdated")} ${updated}, ${translate("mcpMarketplaceNeedsConfig")} ${needsConfig}`;
 }
-
-const panelStyle: CSSProperties = {
-    border: `1px solid ${colors.border}`,
-    borderRadius: "6px",
-    padding: "8px",
-    background: colors.surfaceMuted,
-    display: "flex",
-    flexDirection: "column",
-    gap: "6px",
-    textAlign: "left",
-};
-
-const policyRowStyle: CSSProperties = {
-    display: "flex",
-    alignItems: "flex-start",
-    flexWrap: "wrap",
-    gap: "6px",
-};
-
-const policyBadgeStyle: CSSProperties = {
-    color: colors.textSecondary,
-    border: `1px solid ${colors.border}`,
-    borderRadius: "999px",
-    padding: "2px 8px",
-    fontSize: "0.68rem",
-};
-
-const searchRowStyle: CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    gap: "6px",
-};
-
-const recommendationStyle: CSSProperties = {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    gap: "8px",
-    fontSize: "0.72rem",
-    color: colors.textSecondary,
-    textAlign: "left",
-};
-
-const capabilityMetaTextStyle: CSSProperties = {
-    textAlign: "left",
-    lineHeight: 1.45,
-    display: "-webkit-box",
-    WebkitLineClamp: 2,
-    WebkitBoxOrient: "vertical",
-    overflow: "hidden",
-    overflowWrap: "anywhere",
-};
-
-const capabilityTitleTextStyle: CSSProperties = {
-    color: colors.text,
-    textAlign: "left",
-    lineHeight: 1.35,
-    display: "-webkit-box",
-    WebkitLineClamp: 2,
-    WebkitBoxOrient: "vertical",
-    overflow: "hidden",
-    overflowWrap: "anywhere",
-};
-
-const installedBadgeStyle: CSSProperties = {
-    color: colors.textSecondary,
-    border: `1px solid ${colors.border}`,
-    borderRadius: "999px",
-    padding: "2px 8px",
-    fontSize: "0.68rem",
-    flexShrink: 0,
-    whiteSpace: "nowrap",
-};
-
-const smallBtnStyle: CSSProperties = {
-    fontSize: "0.72rem",
-    padding: "2px 8px",
-};

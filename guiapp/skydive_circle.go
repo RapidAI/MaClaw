@@ -40,6 +40,7 @@ var (
 var skydivePlaceCircle = func(x, y int) {}
 
 func skydivePreviewClick(x, y int) {
+	skydiveMarkActionTime()
 	skydiveLandingMu.Lock()
 	skydiveLandingSet = true
 	skydiveLandingX = x
@@ -140,7 +141,6 @@ func skydiveApplyRefresh(meta computeruse.ScreenMeta, pngB64 string) {
 		if skydiveHideCircle != nil {
 			skydiveHideCircle()
 		}
-		skydiveBumpObserveGen()
 	}
 	cuSession().ApplyRefreshCapture(meta, pngB64)
 }

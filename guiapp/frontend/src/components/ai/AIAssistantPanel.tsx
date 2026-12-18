@@ -178,7 +178,7 @@ import { useWorkflowStartingLabel } from "./useWorkflowStartingLabel";
 import { chatExportTurns } from "./chatExport";
 import { useOptionalToast } from "../Toast";
 export { isHistoryDiscussionReadOnly } from "./historyDiscussionUtils";
-import { agentViewHiddenFieldValue, canShowAssistantCodingPreviewForTab, codePreviewEventsEnabled, codePreviewHasTaskResult, codePreviewModeFromState, commitRestoredCodePreview, expertTaskPreviewKey, hasRestorableProjectConversation, isWorkflowPhaseRunningStatus, isWorkflowPhaseTerminalStatus, normalizeRestoredProjectHistoryContent, normalizeWorkflowPhaseStatus, commitHeldProjectTranscript, projectTranscriptBase, readStoredAssistantPreviewState, retainStoredTranscript, shouldApplyRestoredAssistantPreview, shouldReopenTaskResultPreview, shouldShowSourcePreviewForAgentMode, shouldShowSourcePreviewForWorkflow, suppressWorkflowReviewActions, withCodePreviewVisibleIfContent, writeStoredAssistantPreviewState, type ConversationBranchPointLike, type StoredAssistantPreviewState } from "./assistantPreviewState";
+import { agentViewHiddenFieldValue, canShowAssistantCodingPreviewForTab, codePreviewEventsEnabled, codePreviewHasTaskResult, codePreviewModeFromState, commitRestoredCodePreview, expertTaskPreviewKey, hasRestorableProjectConversation, pruneExpertTaskPreviewMap, prunePreviewStateMap, rememberExpertTaskPreview, isWorkflowPhaseRunningStatus, isWorkflowPhaseTerminalStatus, normalizeRestoredProjectHistoryContent, normalizeWorkflowPhaseStatus, commitHeldProjectTranscript, projectTranscriptBase, readStoredAssistantPreviewState, retainStoredTranscript, shouldApplyRestoredAssistantPreview, shouldReopenTaskResultPreview, shouldShowSourcePreviewForAgentMode, shouldShowSourcePreviewForWorkflow, suppressWorkflowReviewActions, withCodePreviewVisibleIfContent, writeStoredAssistantPreviewState, type ConversationBranchPointLike, type StoredAssistantPreviewState } from "./assistantPreviewState";
 import type { SidebarLLMProviderSummary } from "../../types/appShell";
 import { useAssistantPreviewOpenEvents } from "./useAssistantPreviewOpenEvents";
 import { chatImagePreviewIdentity, MarkdownImagePreviewProvider, safeRemoteImageURL } from "./markdownMedia";
@@ -4852,7 +4852,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         // when the same expert tab is rebound to another task.
         if (activeTab.type !== "expert" || prev.tabId !== activeTab.id || prev.path === nextPath) return;
         if (prev.path) {
-            expertTaskPreviewRef.current.set(expertTaskPreviewKey(activeTab.id, prev.path), {
+            rememberExpertTaskPreview(expertTaskPreviewRef.current, expertTaskPreviewKey(activeTab.id, prev.path), {
                 workflow: getWorkflowSnapshot(),
                 code: cloneCodePreviewState(codePreviewStateRef.current),
                 previewMode: codePreviewModeFromState(codePreviewStateRef.current),
@@ -4879,6 +4879,24 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             RefreshWorkflowV2StateForTab(nextPath, [activeTab.id]).catch(() => {});
         }
     }, [activeTab.id, activeTab.projectPath, activeTab.type, getWorkflowSnapshot, resetCodePreviewState, resetWorkflowState, restoreCodePreviewState, restoreWorkflowState]);
+    // Discarded/deleted tabs bypass closeAssistantProjectTab; reconcile the
+    // per-tab preview snapshots (including expert task snapshots keyed by
+    // tabId\0path) so closing tabs drops their workflow/code preview state.
+    useEffect(() => {
+        const liveTabIds = new Set(tabState.tabs.map(tab => tab.id));
+        // A restored preview owner may point at a backend tab that has not
+        // merged into tabState yet (the restore effect runs before this and
+        // keeps the state until that tab arrives). Keep that pending key.
+        const protectedTabIds = new Set(liveTabIds);
+        const restoredOwnerTabId = restoredPreviewStateRef.current?.ownerTabId;
+        if (restoredOwnerTabId) protectedTabIds.add(restoredOwnerTabId);
+        prunePreviewStateMap(previewStateMapRef.current, protectedTabIds);
+        pruneExpertTaskPreviewMap(expertTaskPreviewRef.current, liveTabIds);
+        if (liveTabIds.size > 0 && !protectedTabIds.has(previewOwnerTabRef.current)) {
+            previewOwnerTabRef.current = "local";
+            previewOwnerResetPendingRef.current = true;
+        }
+    }, [tabState.tabs]);
     codePreviewStateRef.current = codePreviewState;
     const currentPreviewModeRef = useRef<"workflow" | "code">("workflow");
     const persistPreviewStateRef = useRef<number | null>(null);

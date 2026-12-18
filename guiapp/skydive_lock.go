@@ -66,6 +66,12 @@ func skydiveChatBusy() string {
 	return ""
 }
 
+// skydiveScreenBusy reports any screen occupation, including an MBot that
+// holds the screen. A wake waits for the gate instead of retrying in a loop.
+func skydiveScreenBusy() bool {
+	return desktopScreenInputGate.chatActive() || desktopScreenInputGate.mbotOccupant() != ""
+}
+
 // skydiveBeforeDesktopInject is the last check before a bot or desktop-env
 // SendInput. The entry check can pass, then a Skydive wake calls beginChat
 // during the model call. This recheck runs after the inject lock is taken.

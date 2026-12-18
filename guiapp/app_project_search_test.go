@@ -3640,6 +3640,28 @@ func TestExpertTabWorkingDirectoryIsPrivateAndFallsBackToMain(t *testing.T) {
 	}
 }
 
+func TestCloseTabSessionDropsRuntimeOwnerBindings(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	const expertTabID = "expert-code-reviewer"
+	expertOwner := expertTaskSessionUserID("code-reviewer", filepath.Join(t.TempDir(), "deck"))
+	app.expertTabSessionOwners.Store(expertTabID, expertOwner)
+	app.assistantSessionWorkingDirs.Store(expertOwner, filepath.Join(t.TempDir(), "work"))
+	app.CloseAssistantTabSession(expertTabID)
+	if _, ok := app.expertTabSessionOwners.Load(expertTabID); ok {
+		t.Fatal("closed expert tab kept its runtime owner binding")
+	}
+	if _, ok := app.assistantSessionWorkingDirs.Load(expertOwner); ok {
+		t.Fatal("closed expert tab kept its session working dir")
+	}
+
+	const projectTabID = "proj-runtime-owner"
+	app.expertTabSessionOwners.Store(projectTabID, expertOwner)
+	app.CloseProjectTabSession(projectTabID)
+	if _, ok := app.expertTabSessionOwners.Load(projectTabID); ok {
+		t.Fatal("closed project tab kept its runtime owner binding")
+	}
+}
+
 func TestUnconfiguredManagedTaskResolvesToWorkspaceSandbox(t *testing.T) {
 	app := newProjectSearchTestApp(t)
 	task := app.CreateRecentTask("paper translate")

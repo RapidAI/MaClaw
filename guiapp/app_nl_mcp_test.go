@@ -853,8 +853,8 @@ func TestParseMCPImportConfigAutoLocalAndRemote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parseMCPImportConfig: %v", err)
 	}
-	if len(local) != 1 || local[0].Name != "playwright" || local[0].Command != "npx" || !local[0].AutoStart {
-		t.Fatalf("local entries = %#v", local)
+	if len(local) != 1 || local[0].Name != "playwright" || local[0].Command != "npx" || local[0].AutoStart {
+		t.Fatalf("local entries = %#v (import must ignore json auto_start and force AutoStart=false)", local)
 	}
 	if got := strings.Join(local[0].Args, " "); got != "-y @playwright/mcp" {
 		t.Fatalf("local args = %q", got)
@@ -957,8 +957,8 @@ func TestToolImportMCPServersRegistersLocalConfig(t *testing.T) {
 		t.Fatalf("toolImportMCPServers output = %s", out)
 	}
 	servers := app.mcpRegistry.ListLocalServers()
-	if len(servers) != 1 || servers[0].Name != "browser" || servers[0].Command != "npx" || !servers[0].AutoStart {
-		t.Fatalf("local servers = %#v", servers)
+	if len(servers) != 1 || servers[0].Name != "browser" || servers[0].Command != "npx" || servers[0].AutoStart {
+		t.Fatalf("local servers = %#v (import must force AutoStart=false)", servers)
 	}
 }
 

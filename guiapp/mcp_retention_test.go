@@ -66,3 +66,58 @@ func TestMCPGetTaskPrunesAgedTerminalRun(t *testing.T) {
 		t.Fatal("mcpGetTask did not prune the aged run")
 	}
 }
+
+func TestMCPPruneStaleRunsDropsIdleTurnSequenceForGoneTasks(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-mcpStateRetention - time.Hour)
+	stale := normalizeProjectSessionPath("turn-stale")
+	busy := normalizeProjectSessionPath("turn-busy")
+	fresh := normalizeProjectSessionPath("turn-fresh")
+	app := &App{
+		mcpRuns: map[string]*mcpRunRecord{
+			stale: {ProjectPath: stale, RunID: "run-stale", Status: mcpStatusCompleted, StartedAt: old, FinishedAt: old},
+			fresh: {ProjectPath: fresh, RunID: "run-fresh", Status: mcpStatusCompleted, StartedAt: now, FinishedAt: now},
+		},
+		mcpTurnSeq: map[string]uint64{
+			stale: 7,
+			busy:  3,
+			fresh: 2,
+		},
+		mcpTurnHeld: map[string]uint64{
+			busy: 3,
+		},
+	}
+	app.mcpPruneStaleRuns(now)
+
+	if _, ok := app.mcpTurnSeq[stale]; ok {
+		t.Fatal("turn sequence for a pruned task was kept")
+	}
+	if _, ok := app.mcpTurnHeld[stale]; ok {
+		t.Fatal("idle held-turn entry for a pruned task was kept")
+	}
+	if app.mcpTurnSeq[busy] != 3 || app.mcpTurnHeld[busy] != 3 {
+		t.Fatalf("held turn changed: seq=%d held=%d, want 3/3", app.mcpTurnSeq[busy], app.mcpTurnHeld[busy])
+	}
+	if app.mcpTurnSeq[fresh] != 2 {
+		t.Fatalf("turn sequence for a fresh task changed: %d, want 2", app.mcpTurnSeq[fresh])
+	}
+}
+
+func TestMCPMarkTaskExpiredPrunesAgedTombstones(t *testing.T) {
+	now := time.Now()
+	oldPath := normalizeProjectSessionPath("expired-old")
+	freshPath := normalizeProjectSessionPath("expired-fresh")
+	app := &App{
+		mcpExpired: map[string]time.Time{
+			oldPath: now.Add(-mcpStateRetention - time.Hour),
+		},
+	}
+	app.mcpMarkTaskExpired(freshPath, now)
+
+	if _, ok := app.mcpExpired[oldPath]; ok {
+		t.Fatal("aged expired tombstone was kept after recording a new one")
+	}
+	if _, ok := app.mcpExpired[freshPath]; !ok {
+		t.Fatal("newly recorded expired tombstone is missing")
+	}
+}

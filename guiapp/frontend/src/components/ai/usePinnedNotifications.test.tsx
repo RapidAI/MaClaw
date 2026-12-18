@@ -308,4 +308,26 @@ describe("usePinnedNotifications", () => {
     });
     await waitFor(() => expect(result.current.visibleMessages.map((message) => message.id)).toEqual(["fail-open-once"]));
   });
+
+  it("bounds the session dismissal set", async () => {
+    const { result } = renderHook(() => usePinnedNotifications());
+    await waitFor(() =>
+      expect((window as any).go.main.App.GetPinnedNotifications).toHaveBeenCalled()
+    );
+    const ids = Array.from({ length: 520 }, (_, index) => `pin-bounded-${index}`);
+    act(() => {
+      emitPinned(ids.map((id) => ({ ...regularPin, id })));
+    });
+    expect(result.current.visibleMessages).toHaveLength(520);
+    act(() => {
+      result.current.dismissAll();
+    });
+    // Only the most recent 512 dismissals stay hidden; the 8 oldest ids
+    // fall out of the bounded set instead of living for the whole process.
+    expect(result.current.visibleMessages.map((message) => message.id)).toEqual(ids.slice(0, 8));
+    act(() => {
+      emitPinned([{ ...regularPin, id: ids[0] }, { ...regularPin, id: ids[519] }]);
+    });
+    expect(result.current.visibleMessages.map((message) => message.id)).toEqual([ids[0]]);
+  });
 });

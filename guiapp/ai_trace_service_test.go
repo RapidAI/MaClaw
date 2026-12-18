@@ -386,3 +386,50 @@ func TestAITraceServiceKeepsActiveRunsWhenPruning(t *testing.T) {
 		t.Fatal("newest active run was evicted")
 	}
 }
+
+func TestAITraceServiceReplaceRunKeepsNewestWindow(t *testing.T) {
+	svc := NewAITraceService()
+	_, run := svc.StartJobRun(TraceJobKindBrowserSession, "Browser replace", "browser", "", "")
+
+	events := make([]TraceEvent, 0, traceEventLimit+40)
+	for i := 0; i < traceEventLimit+40; i++ {
+		events = append(events, TraceEvent{Kind: "browser", Title: "event"})
+	}
+	evidence := make([]EvidenceRecord, 0, traceEvidenceLimit+30)
+	for i := 0; i < traceEvidenceLimit+30; i++ {
+		evidence = append(evidence, EvidenceRecord{SourceKind: "browser_output", Summary: "evidence-" + strings.Repeat("y", i%3)})
+	}
+
+	svc.ReplaceRun(run.RunID, events, evidence)
+
+	view, ok := svc.GetTrace(run.RunID)
+	if !ok {
+		t.Fatal("expected trace view")
+	}
+	if len(view.Events) != traceEventLimit || view.EventCount != traceEventLimit {
+		t.Fatalf("events = %d (count %d), want %d", len(view.Events), view.EventCount, traceEventLimit)
+	}
+	if len(view.Evidence) != traceEvidenceLimit || view.EvidenceCount != traceEvidenceLimit {
+		t.Fatalf("evidence = %d (count %d), want %d", len(view.Evidence), view.EvidenceCount, traceEvidenceLimit)
+	}
+}
+
+func TestAITraceServiceReplaceRunKeepsTailEntries(t *testing.T) {
+	svc := NewAITraceService()
+	_, run := svc.StartJobRun(TraceJobKindBrowserSession, "Browser replace order", "browser", "", "")
+
+	events := make([]TraceEvent, 0, traceEventLimit+1)
+	for i := 0; i < traceEventLimit+1; i++ {
+		events = append(events, TraceEvent{Kind: "browser", Title: "evt-" + strings.Repeat("x", i+1)})
+	}
+	svc.ReplaceRun(run.RunID, events, nil)
+
+	view, _ := svc.GetTrace(run.RunID)
+	if len(view.Events) != traceEventLimit {
+		t.Fatalf("events = %d, want %d", len(view.Events), traceEventLimit)
+	}
+	lastWant := events[len(events)-1].Title
+	if view.Events[len(view.Events)-1].Title != lastWant {
+		t.Fatalf("last event = %q, want newest %q", view.Events[len(view.Events)-1].Title, lastWant)
+	}
+}

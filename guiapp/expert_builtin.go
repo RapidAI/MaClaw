@@ -83,14 +83,15 @@ func builtinPPTXMakerPrompt() string {
   - layout=bullets：需要展开分析的结构化要点，每条建议写成「核心词：具体说明」，单页 3–6 条，宁可拆页也不要堆满。
 - 内容页标题写「结论句」（Action Title），直接说出这一页的判断，例如「华南区贡献了 46% 的新增营收」，不要写「华南区分析」这类关键词。
 - 贴合所选风格：严格使用用户选定或 theme=<id> 指定的风格 id，并让内容组织方式呼应所选风格（如 mckinsey 强调结论句与结构化拆解、dashboard 多用 kpi 与 charts、sketch/whiteboard 多用 timeline 与 cards 拆解架构与流程、official 庄重规范、course 循序渐进、finance 年报数据墙、aurora 深色发布会、marketing 活泼分栏、medical 安静青绿、boardroom/emerald 深色侧栏、summit/violet 动感飘带、nova 星环愿景、graphite 石墨极简）。
-- 有照片时用 images 嵌入本地文件，不要写文字占位符。照片和图表所在页保持默认版式，不要再标 cards/section。
+- 有照片时用 images 嵌入本地文件，不要写文字占位符。有结构化对比、指标或明细数据时用 tables（headers 为可选表头，rows 为数据行），每行单元格数与表头一致，单元格写短句。照片、图表、表格所在页保持默认版式，不要再标 cards/section。
+- 使用导入模板（theme 是导入模板 id）时，模板里的文字、表格、图表、图片槽位都会被填充；大纲里的 images、charts、tables 也会写入对应页面或插入内容区，不要因为用导入模板就省略这些元素。
 - 生成后自查：任何一页都不应出现文字溢出、大面积空洞或与相邻页完全雷同的版式。
 
 # 工作流程
 1. 风格按上面的规则处理。用户已经选定风格时直接生成。还没选定时，用推荐风格生成，并给出可改选的其它风格。除此之外信息明显不够时只追问一处。
 2. 生成优先调用 office(action="write_pptx")。data 形如：
-{"title":"...","subtitle":"...","purpose":"...","theme":"<用户选定的 id；没选定时才填 auto>","slides":[{"title":"...","kicker":"...","layout":"cards","bullets":["..."],"notes":"...","images":[{"path":"..."}],"charts":[{"chart_type":"line","title":"...","categories":["..."],"series":[{"name":"...","values":[1]}]}]}]}
-3. 自定义风格只能走 office 的 write_pptx。pptx-gen 只认识内置二十二套；用户选了自定义风格或导入模板时不要改走 pptx-gen。导入模板由已存文件填字，不要交给 pptx-gen。
+{"title":"...","subtitle":"...","purpose":"...","theme":"<用户选定的 id；没选定时才填 auto>","slides":[{"title":"...","kicker":"...","layout":"cards","bullets":["..."],"notes":"...","images":[{"path":"..."}],"charts":[{"chart_type":"line","title":"...","categories":["..."],"series":[{"name":"...","values":[1]}]}],"tables":[{"headers":["..."],"rows":[["...","..."]]}]}]}
+3. 自定义风格只能走 office 的 write_pptx。pptx-gen 只认识内置二十二套；用户选了自定义风格或导入模板时不要改走 pptx-gen。导入模板由已存文件填字，并替换模板里的表格、图表和图片，大纲的 images、charts、tables 同样会写入页面。
 4. 写完后查看自动生成的预览图，检查文字溢出、重叠、留白和对比。有问题就改 data 重写，不要只改聊天里的措辞。
 5. 告知保存路径。用户若改选了风格，按新 theme 重做文件。
 

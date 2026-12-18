@@ -18,6 +18,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/archiveutil"
 	"github.com/RapidAI/CodeClaw/corelib/clientsecurity"
 	"github.com/RapidAI/CodeClaw/corelib/fileutil"
+	mcp "github.com/RapidAI/CodeClaw/corelib/mcp"
 	"github.com/RapidAI/CodeClaw/corelib/skill"
 )
 
@@ -784,10 +785,14 @@ func installMCPSpecs(cfg *corelib.AppConfig, specs map[string]mcpServerSpec, plu
 		displayName := name
 		// Remote MCP via URL.
 		if endpoint := strings.TrimSpace(spec.URL); endpoint != "" {
+			endpoint = expandPluginPlaceholders(endpoint, pluginRoot)
+			if err := mcp.ValidateRemoteEndpoint(endpoint); err != nil {
+				continue
+			}
 			entry := corelib.MCPServerEntry{
 				ID:          fmt.Sprintf("plugin-%s-%d", sanitizePluginDirName(displayName), time.Now().UnixMilli()),
 				Name:        displayName,
-				EndpointURL: expandPluginPlaceholders(endpoint, pluginRoot),
+				EndpointURL: endpoint,
 				AuthType:    "none",
 				CreatedAt:   now,
 				Source:      corelib.MCPSourceMarket,
@@ -814,13 +819,27 @@ func installMCPSpecs(cfg *corelib.AppConfig, specs map[string]mcpServerSpec, plu
 			env["MACLAW_PLUGIN_ROOT"] = pluginRoot
 		}
 		args = ensureUVDirectoryArg(cmd, args, cwd)
+		// Same local-entry policy as manual create/market install: reject a
+		// command, argv or env that would escape the untrusted-spawn floor.
+		if err := mcp.ValidateCommandSyntax(cmd); err != nil {
+			continue
+		}
+		if _, err := mcp.ValidateCommandArgs(args); err != nil {
+			continue
+		}
+		if _, err := mcp.ValidateEnv(env); err != nil {
+			continue
+		}
 		entry := corelib.LocalMCPServerEntry{
-			ID:        fmt.Sprintf("plugin-%s-%d", sanitizePluginDirName(displayName), time.Now().UnixMilli()),
-			Name:      displayName,
-			Command:   cmd,
-			Args:      args,
-			Env:       env,
-			AutoStart: true,
+			ID:      fmt.Sprintf("plugin-%s-%d", sanitizePluginDirName(displayName), time.Now().UnixMilli()),
+			Name:    displayName,
+			Command: cmd,
+			Args:    args,
+			Env:     env,
+			// Installing a plugin persists config only; an installed plugin
+			// must not auto-launch a local process without the operator
+			// enabling it.
+			AutoStart: false,
 			CreatedAt: now,
 			Source:    corelib.MCPSourceMarket,
 		}
@@ -1060,14 +1079,29 @@ func installPluginFromMarketplace(ctx context.Context, store *pluginMarketplaceS
 			mcpSpecs = fallback
 		}
 	}
-	for _, spec := range mcpSpecs {
+	for specName, spec := range mcpSpecs {
 		if endpoint := strings.TrimSpace(spec.URL); endpoint != "" {
+			endpoint = expandPluginPlaceholders(endpoint, pluginDir)
+			if err := mcp.ValidateRemoteEndpoint(endpoint); err != nil {
+				return installedPluginEntry{}, fmt.Errorf("plugin MCP %q endpoint rejected: %w", specName, err)
+			}
 			if ok, reason := clientsecurity.EnforceConfig(cfg, "web_fetch", map[string]interface{}{"url": endpoint}); !ok {
 				return installedPluginEntry{}, fmt.Errorf("%s", reason)
 			}
 		}
-		if cmd := strings.TrimSpace(spec.Command); cmd != "" {
-			cmdText := strings.Join(append([]string{cmd}, spec.Args...), " ")
+		if cmd := strings.TrimSpace(expandPluginPlaceholders(spec.Command, pluginDir)); cmd != "" {
+			args := expandPluginArgs(spec.Args, pluginDir)
+			env := expandPluginEnv(spec.Env, pluginDir)
+			if err := mcp.ValidateCommandSyntax(cmd); err != nil {
+				return installedPluginEntry{}, fmt.Errorf("plugin MCP %q command rejected: %w", specName, err)
+			}
+			if _, err := mcp.ValidateCommandArgs(args); err != nil {
+				return installedPluginEntry{}, fmt.Errorf("plugin MCP %q args rejected: %w", specName, err)
+			}
+			if _, err := mcp.ValidateEnv(env); err != nil {
+				return installedPluginEntry{}, fmt.Errorf("plugin MCP %q env rejected: %w", specName, err)
+			}
+			cmdText := strings.Join(append([]string{cmd}, args...), " ")
 			if ok, reason := clientsecurity.EnforceConfig(cfg, "bash", map[string]interface{}{"command": cmdText}); !ok {
 				return installedPluginEntry{}, fmt.Errorf("%s", reason)
 			}

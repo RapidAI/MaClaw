@@ -673,6 +673,10 @@ func (cm *ConversationMemory) persistentLoadFinished() bool {
 	return cm.loadOnce == nil || cm.loadFinished.Load()
 }
 
+// shard returns the owner's shard after hydrating its transcript. Only
+// callers that need the entries should use it; metadata-only accessors
+// (semantic residue, parent execution tools, produced document) must use
+// metadataShard so a long transcript is not loaded just to read a field.
 func (cm *ConversationMemory) shard(userID string) *memoryShard {
 	cm.ensureLoaded()
 	cm.ensureSessionEntriesLoaded(userID)

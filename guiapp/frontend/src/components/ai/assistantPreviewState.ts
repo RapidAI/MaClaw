@@ -99,6 +99,48 @@ export function expertTaskPreviewKey(tabId: string, projectPath?: string | null)
     return path ? `${id}\0${path}` : id;
 }
 
+/** Drop per-tab preview snapshots whose tab no longer exists. */
+export function prunePreviewStateMap<T>(map: Map<string, T>, liveTabIds: Set<string>): boolean {
+    let changed = false;
+    for (const key of Array.from(map.keys())) {
+        if (liveTabIds.has(key)) continue;
+        map.delete(key);
+        changed = true;
+    }
+    return changed;
+}
+
+/** Upper bound for per-task preview snapshots kept for the same live expert tab. */
+export const EXPERT_TASK_PREVIEW_LIMIT = 32;
+
+/**
+ * Store one expert-task snapshot and keep the map bounded. Re-inserting an
+ * existing key refreshes it; the oldest entry is evicted once the map exceeds
+ * the limit (a long-lived expert tab may open hundreds of tasks).
+ */
+export function rememberExpertTaskPreview<T>(map: Map<string, T>, key: string, value: T, limit = EXPERT_TASK_PREVIEW_LIMIT): void {
+    map.delete(key);
+    map.set(key, value);
+    while (map.size > limit) {
+        const oldest = map.keys().next().value;
+        if (oldest === undefined || oldest === key) break;
+        map.delete(oldest);
+    }
+}
+
+/** expertTaskPreviewKey is `${tabId}\0${path}`; drop every entry of a closed tab. */
+export function pruneExpertTaskPreviewMap<T>(map: Map<string, T>, liveTabIds: Set<string>): boolean {
+    let changed = false;
+    for (const key of Array.from(map.keys())) {
+        const separator = key.indexOf("\0");
+        const tabId = separator >= 0 ? key.slice(0, separator) : key;
+        if (liveTabIds.has(tabId)) continue;
+        map.delete(key);
+        changed = true;
+    }
+    return changed;
+}
+
 /**
  * Whether a localStorage-restored source/workflow preview snapshot may be painted
  * onto the currently active tab.

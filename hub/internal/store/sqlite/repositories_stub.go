@@ -99,28 +99,28 @@ type knowledgeShareRepo struct {
 
 func NewStore(p *Provider) *store.Store {
 	return &store.Store{
-		Tenants:          &tenantRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		Admins:           &adminRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		System:           &systemRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		AdminAudit:       &adminAuditRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		FailureLogs:      &failureEventLogRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		Users:            &userRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		Enrollments:      &enrollmentRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		EmailBlocks:      &emailBlockRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		InvitationCodes:  &invitationCodeRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		Machines:         &machineRepo{db: p.Write, readDB: p.Read, batch: p.batch, coalesce: p.coalesce},
-		ViewerTokens:     &viewerTokenRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		LoginTokens:      &loginTokenRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		Sessions:         &sessionRepo{db: p.Write, readDB: p.Read, batch: p.batch, coalesce: p.coalesce},
-		EmailInvites:     &emailInviteRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		UserReferrals:    &userReferralRepo{db: p.Write, readDB: p.Read, batch: p.batch},
+		Tenants:          &tenantRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		Admins:           &adminRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		System:           &systemRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		AdminAudit:       &adminAuditRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		FailureLogs:      &failureEventLogRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		Users:            &userRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		Enrollments:      &enrollmentRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		EmailBlocks:      &emailBlockRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		InvitationCodes:  &invitationCodeRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		Machines:         &machineRepo{db: p.Write, readDB: p.Read, batch: p.Batch, coalesce: p.Coalesce},
+		ViewerTokens:     &viewerTokenRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		LoginTokens:      &loginTokenRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		Sessions:         &sessionRepo{db: p.Write, readDB: p.Read, batch: p.Batch, coalesce: p.Coalesce},
+		EmailInvites:     &emailInviteRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		UserReferrals:    &userReferralRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 		WorkflowRepo:     &workflowRepo{db: p.Write, readDB: p.Read},
-		LLMPromptCache:   &llmPromptCacheRepo{db: p.Write, readDB: p.Read, batch: p.batch},
+		LLMPromptCache:   &llmPromptCacheRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 		LLMUsage:         NewLLMUsageRepository(p.Write, p.Read),
 		LLMUsageReports:  NewLLMUsageReportRepository(p.Write, p.Read),
 		LLMBillingLedger: NewLLMBillingLedgerRepository(p.Write, p.Read),
-		KnowledgeShares:  &knowledgeShareRepo{db: p.Write, readDB: p.Read, batch: p.batch},
-		DigitalAssets:    &digitalAssetRepo{db: p.Write, readDB: p.Read, batch: p.batch},
+		KnowledgeShares:  &knowledgeShareRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		DigitalAssets:    &digitalAssetRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 	}
 }
 
@@ -3516,7 +3516,7 @@ func (r *sessionRepo) RecordUserTokenUsageSnapshot(ctx context.Context, tenantID
 	}
 
 	// GUI heartbeats report lifetime cumulative totals. The first observation
-	// for a source is a baseline, not period usage — otherwise a new machine
+	// for a source is a baseline, not period usage 鈥?otherwise a new machine
 	// id or empty snapshot table dumps all-time tokens into "today".
 	delta, writeSnapshot := usageSnapshotDelta(usage, prev, hasPrev)
 	if writeSnapshot {
@@ -3742,7 +3742,7 @@ func (r *sessionRepo) SummarizeUserDurations(ctx context.Context, tenantID strin
 	// Duration is calculated exclusively from machine_heartbeat_log, which only
 	// records entries when LLM token usage increases (see handlers_machine.go).
 	// This ensures the leaderboard shows "AI usage time", not "idle client uptime".
-	// The sessions table is NOT used for duration — it represents connection
+	// The sessions table is NOT used for duration 鈥?it represents connection
 	// status (client connected to Hub), not actual AI interaction.
 	heartbeatRows, err := r.readDB.QueryContext(ctx, `
 		SELECT user_id, heartbeat_at
@@ -4146,7 +4146,7 @@ func (r *sessionRepo) resolveUserEmails(ctx context.Context, tenantID string, us
 	return result
 }
 
-// Legacy helpers — kept for backward compatibility with older data.
+// Legacy helpers 鈥?kept for backward compatibility with older data.
 type usageDurationInterval struct {
 	start time.Time
 	end   time.Time

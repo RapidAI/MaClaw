@@ -481,8 +481,15 @@ func (r Runner) RunWithContinuation(ctx context.Context, task Task, policy Polic
 // the holder finishes or the caller cancels.
 func (r Runner) acquireAttempt(ctx context.Context, taskID string, leaseFor time.Duration, policy PolicySnapshot, now time.Time) (*Attempt, error) {
 	notified := false
+	sqliteStore, isSQLite := r.Store.(*SQLiteStore)
 	for {
-		attempt, err := r.Store.StartAttempt(taskID, r.LeaseOwner, leaseFor, policy, now)
+		var attempt *Attempt
+		var err error
+		if isSQLite {
+			attempt, err = sqliteStore.startAttemptForRunner(taskID, r.LeaseOwner, leaseFor, policy, now)
+		} else {
+			attempt, err = r.Store.StartAttempt(taskID, r.LeaseOwner, leaseFor, policy, now)
+		}
 		if err == nil {
 			return attempt, nil
 		}
@@ -709,6 +716,9 @@ func (r Runner) keepAttemptLease(attemptID string, leaseFor time.Duration) func(
 		once.Do(func() {
 			unmarkLocalLiveWriter(attemptID)
 			close(stop)
+			if sqliteStore, ok := r.Store.(*SQLiteStore); ok {
+				sqliteStore.releaseAttemptLiveLock(attemptID)
+			}
 		})
 	}
 }

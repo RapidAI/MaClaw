@@ -748,7 +748,7 @@
 
 .skills-page,
 .mcp-page {
-  padding: 16px !important;
+  padding: 20px clamp(18px, 3vw, 28px) !important;
   background: var(--theme-surface);
 }
 .skills-page > *,

@@ -964,6 +964,11 @@ func skillDefinitionExists(skillDir string) bool {
 	return findSkillMarkdownDocPath(skillDir) != ""
 }
 
+// maxProcessedAutoSummarySessions bounds the idempotency map. Sessions are
+// keyed by owner|session id and one entry is added per processed session; the
+// pipeline lives for the process lifetime, so the map needs an upper bound.
+const maxProcessedAutoSummarySessions = 512
+
 // SkillAutoSummaryPipeline orchestrates the end-to-end skill auto-summary
 // flow: complexity analysis => draft => validate => quality gate => register.
 type SkillAutoSummaryPipeline struct {
@@ -978,6 +983,19 @@ type SkillAutoSummaryPipeline struct {
 
 	mu        sync.Mutex
 	processed map[string]bool // session_id => already processed (idempotent)
+}
+
+func (p *SkillAutoSummaryPipeline) rememberProcessedLocked(sid string) {
+	if p.processed == nil {
+		p.processed = map[string]bool{}
+	}
+	if !p.processed[sid] && len(p.processed) >= maxProcessedAutoSummarySessions {
+		for old := range p.processed {
+			delete(p.processed, old)
+			break
+		}
+	}
+	p.processed[sid] = true
 }
 
 // NewSkillAutoSummaryPipeline creates a new pipeline with all required dependencies.
@@ -1070,7 +1088,7 @@ func (p *SkillAutoSummaryPipeline) RunPipeline(session *TrajectorySession) {
 		log.Printf("[skill-auto-summary] session %s already processed, skipping", sid)
 		return
 	}
-	p.processed[sid] = true
+	p.rememberProcessedLocked(sid)
 	p.mu.Unlock()
 
 	// Ensure activity is cleared when pipeline exits (success or failure).

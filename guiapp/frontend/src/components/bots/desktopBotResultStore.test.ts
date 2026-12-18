@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { confirmDesktopBotDeliveryIfPersisted, handleDesktopBotReport, handleDesktopBotResult } from './desktopBotResultStore';
+import { confirmDesktopBotDelivery, confirmDesktopBotDeliveryIfPersisted, handleDesktopBotReport, handleDesktopBotResult } from './desktopBotResultStore';
 import { saveBotMessages, messagesForBot, messageNeedsComputerTakeover, resetDesktopBotTranscriptMemoryForTest, type DesktopBotMessage } from './desktopBots';
 
 const speak = vi.hoisted(() => ({ fn: vi.fn((..._args: unknown[]) => Promise.resolve()) }));
@@ -293,5 +293,21 @@ describe('desktop bot delivery correlation and acknowledgement', () => {
         })));
         await new Promise(resolve => window.setTimeout(resolve, 1));
         expect(ack.fn).not.toHaveBeenCalled();
+    });
+});
+
+describe('delivery ack cache retention', () => {
+    it('evicts the oldest acked delivery once the cache reaches its bound', async () => {
+        const total = 513;
+        for (let i = 0; i < total; i++) {
+            confirmDesktopBotDelivery('bot-cache', `run_cache_${i}`, 'alice');
+        }
+        await new Promise(resolve => window.setTimeout(resolve, 1));
+        expect(ack.fn).toHaveBeenCalledTimes(total);
+        // The first key is older than the bounded cache and was evicted, so a
+        // redelivery is acknowledged again instead of being ignored forever.
+        confirmDesktopBotDelivery('bot-cache', 'run_cache_0', 'alice');
+        await new Promise(resolve => window.setTimeout(resolve, 1));
+        expect(ack.fn).toHaveBeenCalledTimes(total + 1);
     });
 });

@@ -33,9 +33,16 @@ type ProjectContext struct {
 
 const maxContextRecords = 100
 
+// maxProjectContexts bounds how many project contexts stay in memory. The
+// bridge lives for the process lifetime and every distinct project path is a
+// new key; keeping the least-recently-written projects bounded prevents an
+// unbounded map while retaining recent project history.
+const maxProjectContexts = 128
+
 // ContextBridge manages cross-session context sharing for projects.
 type ContextBridge struct {
 	contexts map[string]*ProjectContext
+	order    []string // project paths in least-recently-written order
 	mu       sync.RWMutex
 }
 
@@ -46,8 +53,29 @@ func NewContextBridge() *ContextBridge {
 	}
 }
 
+// touchLocked marks projectPath as the most recently written context and
+// drops the oldest projects once the cap is reached. Caller holds b.mu.
+func (b *ContextBridge) touchLocked(projectPath string) {
+	for i, existing := range b.order {
+		if existing != projectPath {
+			continue
+		}
+		b.order = append(b.order[:i], b.order[i+1:]...)
+		break
+	}
+	b.order = append(b.order, projectPath)
+	for len(b.order) > maxProjectContexts {
+		oldest := b.order[0]
+		b.order = b.order[1:]
+		if oldest != projectPath {
+			delete(b.contexts, oldest)
+		}
+	}
+}
+
 // getOrCreate returns the context for a project, creating if needed.
 func (b *ContextBridge) getOrCreate(projectPath string) *ProjectContext {
+	b.touchLocked(projectPath)
 	ctx, ok := b.contexts[projectPath]
 	if !ok {
 		ctx = &ProjectContext{ProjectPath: projectPath}

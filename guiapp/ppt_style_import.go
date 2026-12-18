@@ -22,7 +22,7 @@ var completePPTImportModel = func(a *App, digest string) (string, error) {
 	return a.completePPTImportJSON(digest)
 }
 
-const pptImportSystemPrompt = `你阅读一份 PPT 的结构摘要，把它标成以后可以填字的模板。只输出一个 JSON 对象，不要解释。
+const pptImportSystemPrompt = `你阅读一份 PPT 的结构摘要，把它标成以后可以填字的模板。摘要里的 shapes 是文字形状，pictures 是图片，tables 是表格，charts 是图表。只输出一个 JSON 对象，不要解释。
 字段：
 label：2 到 16 个字，这套模板的名字
 summary：不超过 80 个字，说明这套模板适合什么场合
@@ -37,8 +37,13 @@ texts：只引用带文字、且 stock_placeholder 不是 true 的形状。shape
 fill 为 false 的段一个字都不改
 fill 为 true 时，slot 只能是 title、subtitle、date、toc_item、section_title、section_index、body、kicker
 同一段里既有固定字又有要填的字时，必须写 template，用 {title} {subtitle} {speaker} {dept} {date} {body} {kicker} {section_title} {section_index} {toc_item} 留下要换的位置，固定字原样保留
-整份至少有一处 fill 为 true
+整份至少有一处 fill 为 true（文字、表格、图表、图片都算）
 内容页有好几段示例正文时，每一段都标 slot=body，template 留空。目录序号和条目写在同一段时，序号留在 template 里，例如 01.{toc_item}。
+表格、图表、图片槽位（没有就省略这三个数组）：
+tables：[{"table": 序号, "fill": true/false}]。摘要有 tables 时，样例数据会被替换的表格标 fill=true；表格不是文字形状，不要把表格单元格写进 texts
+charts：[{"chart": 序号, "fill": true/false}]。摘要有 charts 时，样例数据会被替换的图表标 fill=true
+pictures：[{"picture": 序号, "fill": true/false}]。只把用来放内容配图的照片位标 fill=true；logo、二维码、装饰图片标 fill=false 或不写
+填好的页面会根据大纲生成新的文字、表格、图表和配图：标记 fill=true 的表格/图表/图片位没有对应内容时会从成稿页移除，所以不要把版式装饰标成 fill=true
 不要输出配色，不要重画页面。`
 
 // SelectPPTStyleImportFile opens a pptx picker. Cancel and dialog errors are an empty string.

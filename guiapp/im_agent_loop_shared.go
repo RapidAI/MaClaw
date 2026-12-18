@@ -11265,6 +11265,9 @@ func (c *sharedAgentLoopCallbacks) semanticCanonicalArguments(selection tool.Pla
 		if err := semanticOfficeSlideChartCheck(string(canonical.CanonicalJSON)); err != nil {
 			return tool.CanonicalRequest{}, err
 		}
+		if err := semanticOfficeSlideTableCheck(string(canonical.CanonicalJSON)); err != nil {
+			return tool.CanonicalRequest{}, err
+		}
 	}
 	// start_line is schema-legal. A document reader path rejects it inside
 	// the adapter, after Admit. Refusing here keeps the grant and names the

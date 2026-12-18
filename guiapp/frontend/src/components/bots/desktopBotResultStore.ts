@@ -168,8 +168,20 @@ export function askFrom(data: Record<string, unknown>): DesktopBotAsk | undefine
 }
 
 
+const DESKTOP_DELIVERY_ACKED_LIMIT = 512;
 const desktopDeliveryAcked = new Set<string>();
 const desktopDeliveryAcking = new Set<string>();
+
+function rememberDesktopDeliveryAcked(key: string): void {
+    desktopDeliveryAcked.add(key);
+    // Runs stay in memory for the whole desktop session; keep only the most
+    // recently acknowledged deliveries so confirmations cannot grow forever.
+    while (desktopDeliveryAcked.size > DESKTOP_DELIVERY_ACKED_LIMIT) {
+        const oldest = desktopDeliveryAcked.values().next().value;
+        if (oldest === undefined) break;
+        desktopDeliveryAcked.delete(oldest);
+    }
+}
 
 function desktopDeliveryAckKey(userId: string, botId: string, runId: string): string {
     return `${userId.trim()}\0${botId.trim()}\0${runId.trim()}`;
@@ -195,7 +207,7 @@ export function confirmDesktopBotDelivery(botId: string, runId: string, userId =
     desktopDeliveryAcking.add(key);
     noteDeliveryPipeline(botId, 'delivery_ack_send', { run: runId });
     void AckDesktopBotDelivery(botId, runId)
-        .then(() => { desktopDeliveryAcked.add(key); })
+        .then(() => { rememberDesktopDeliveryAcked(key); })
         .catch(err => {
             noteDeliveryPipeline(botId, 'delivery_ack_send', { run: runId, reason: 'binding_failed', detail: String(err || '').slice(0, 120) }, false);
         })

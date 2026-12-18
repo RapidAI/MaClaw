@@ -7810,6 +7810,10 @@ func (a *App) DeleteTask(projectPath string) error {
 	expertID, nextExpertTaskPath, liveExpertTask := a.expertTaskRetirement(projectPath)
 	assistantTabType := a.assistantTabTypeForTaskPath(projectPath)
 	ownerID := projectSessionOwnerID(projectPath)
+	taskExpertUser := ""
+	if taskExpertID := a.expertIDForTaskPath(projectPath); taskExpertID != "" {
+		taskExpertUser = expertTaskSessionUserID(taskExpertID, projectPath)
+	}
 
 	// The tombstone is the only lifecycle work that has to precede the waits.
 	// CancelSessionForUser blocks until the turn unwinds, and the memory rescan
@@ -7933,6 +7937,12 @@ func (a *App) DeleteTask(projectPath string) error {
 		a.assistantSessionWorkingDirs.Delete(expertOwner)
 		a.tabWorkingDirOverrides.Delete(expertTabSessionID(expertID))
 		a.expertSessionTaskPaths.Delete(expertOwner)
+		a.expertTabSessionOwners.Delete(expertTabSessionID(expertID))
+	}
+	if taskExpertUser != "" {
+		a.sessionEventScopeIDs.Delete(taskExpertUser)
+		a.assistantSessionWorkingDirs.Delete(taskExpertUser)
+		a.expertSessionTaskPaths.Delete(taskExpertUser)
 	}
 	a.sessionEventScopeIDs.Delete(ownerID)
 	a.assistantSessionWorkingDirs.Delete(ownerID)
@@ -7943,9 +7953,20 @@ func (a *App) DeleteTask(projectPath string) error {
 		}
 		if id, _ := tabID.(string); id != "" {
 			a.noteDeletingProjectTab(id)
+			a.expertTabSessionOwners.Delete(id)
 		}
 		a.tabProjectPaths.Delete(tabID)
 		a.tabWorkingDirOverrides.Delete(tabID)
+		return true
+	})
+	removedOwners := map[string]struct{}{ownerID: {}, expertOwner: {}, taskExpertUser: {}}
+	a.expertTabSessionOwners.Range(func(key, value any) bool {
+		owner, _ := value.(string)
+		if _, removed := removedOwners[owner]; removed {
+			if tabID, _ := key.(string); tabID != "" {
+				a.expertTabSessionOwners.Delete(tabID)
+			}
+		}
 		return true
 	})
 	a.tabWorkingDirMu.Unlock()
@@ -8931,6 +8952,10 @@ func (a *App) CloseProjectTabSession(tabID string) {
 	if tabID == "" {
 		return
 	}
+	// The runtime-only owner binding dies with the tab. It is keyed by tab id
+	// and never reused after close, so leaving it would retain every closed
+	// tab's task session for the process lifetime.
+	a.expertTabSessionOwners.Delete(tabID)
 	// Serialize lifecycle cleanup with SetTabWorkingDir. A late directory-picker
 	// completion must not publish a live owner override after this tab closed.
 	a.tabWorkingDirMu.Lock()
@@ -9069,6 +9094,7 @@ func (a *App) CloseAssistantTabSession(tabID string) {
 		a.tabWorkingDirMu.Lock()
 		defer a.tabWorkingDirMu.Unlock()
 		ownerID, _ := a.assistantOwnerForTab(tabID)
+		a.expertTabSessionOwners.Delete(tabID)
 		if ownerID != "" {
 			a.assistantSessionWorkingDirs.Delete(ownerID)
 		}

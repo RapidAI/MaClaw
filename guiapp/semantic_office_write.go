@@ -51,7 +51,7 @@ func semanticTrustedOfficeWriteDefinition() map[string]interface{} {
 		"type": "function",
 		"function": map[string]interface{}{
 			"name":        semanticTrustedOfficeWriteAdapter,
-			"description": "Write a spreadsheet or a presentation deck into a workspace path. Spreadsheet: path + sheets. Presentation (.pptx): path + title + optional subtitle/theme/purpose + slides. theme is clean, magazine, eink, dashboard, retro, sketch, whiteboard, handmade, research, mckinsey, official, course, finance, aurora, marketing, medical, boardroom, emerald, summit, violet, nova, graphite, a custom style id, or auto (when the user or prompt specifies a style or theme=<id>, pass that exact id in theme). Each slide takes title, optional kicker, optional layout (auto/bullets/cards/timeline/comparison/section/agenda/kpi/quote/closing), bullets, notes, optional images, and optional native editable charts (bar/column/bar_h/line/radar/pie/area — PowerPoint chart objects, not pictures). Mix layouts across slides (agenda, section, cards, timeline, comparison, kpi, charts, quote, closing) so the deck has visual rhythm and follows the chosen style's motif. Pass either sheets or slides, never both; omit the unused key entirely.",
+			"description": "Write a spreadsheet or a presentation deck into a workspace path. Spreadsheet: path + sheets. Presentation (.pptx): path + title + optional subtitle/theme/purpose + slides. theme is clean, magazine, eink, dashboard, retro, sketch, whiteboard, handmade, research, mckinsey, official, course, finance, aurora, marketing, medical, boardroom, emerald, summit, violet, nova, graphite, a custom style id, or auto (when the user or prompt specifies a style or theme=<id>, pass that exact id in theme). Each slide takes title, optional kicker, optional layout (auto/bullets/cards/timeline/comparison/section/agenda/kpi/quote/closing), bullets, notes, optional images, optional native editable charts (bar/column/bar_h/line/radar/pie/area — PowerPoint chart objects, not pictures), and optional native tables (headers + rows). Mix layouts across slides (agenda, section, cards, timeline, comparison, kpi, charts, quote, closing) so the deck has visual rhythm and follows the chosen style's motif. Pass either sheets or slides, never both; omit the unused key entirely.",
 			"parameters":  semanticTrustedOfficeWriteInvocationSchema(),
 		},
 	}
@@ -85,7 +85,7 @@ func semanticTrustedOfficeWriteInvocationSchema() map[string]interface{} {
 			"subtitle": map[string]interface{}{"type": "string"},
 			"theme": map[string]interface{}{
 				"type":        "string",
-				"description": "Style id: clean, magazine, eink, dashboard, retro, sketch, whiteboard, handmade, research, mckinsey, official, course, finance, aurora, marketing, medical, boardroom, emerald, summit, violet, nova, graphite, any custom style id, or auto. Legacy aliases (business, academic, warm, launch, tech, education, ceremony, minimal, modern, consulting) and Chinese labels also resolve. An explicit id wins; when the user specifies a style or theme=<id>, pass that exact id. 导入模板的 id 由已存文件填字。",
+				"description": "Style id: clean, magazine, eink, dashboard, retro, sketch, whiteboard, handmade, research, mckinsey, official, course, finance, aurora, marketing, medical, boardroom, emerald, summit, violet, nova, graphite, any custom style id, or auto. Legacy aliases (business, academic, warm, launch, tech, education, ceremony, minimal, modern, consulting) and Chinese labels also resolve. An explicit id wins; when the user specifies a style or theme=<id>, pass that exact id. 导入模板的 id 由已存文件填字，并替换模板里的表格、图表和图片。",
 			},
 			"purpose": map[string]interface{}{
 				"type":        "string",
@@ -104,7 +104,7 @@ func semanticTrustedOfficeWriteInvocationSchema() map[string]interface{} {
 						},
 						"layout": map[string]interface{}{
 							"type":        "string",
-							"description": "auto (default), bullets, cards (2-6 points as \"heading：detail\"), timeline (2-6 steps/stages), comparison (2-6 side-by-side contrast points), section, agenda, kpi (bullets as \"value | label\"), quote, or closing. Vary layouts across slides. Photos and charts stay on the bullet layout.",
+							"description": "auto (default), bullets, cards (2-6 points as \"heading：detail\"), timeline (2-6 steps/stages), comparison (2-6 side-by-side contrast points), section, agenda, kpi (bullets as \"value | label\"), quote, or closing. Vary layouts across slides. Photos, charts, and tables stay on the bullet layout.",
 						},
 						"bullets": map[string]interface{}{
 							"type":  "array",
@@ -159,6 +159,33 @@ func semanticTrustedOfficeWriteInvocationSchema() map[string]interface{} {
 									},
 								},
 								"required":             []string{"chart_type", "categories", "series"},
+								"additionalProperties": false,
+							},
+						},
+						"tables": map[string]interface{}{
+							"type":        "array",
+							"description": "Native PowerPoint tables. headers is the optional header row (column names); rows is an array of row arrays of cell strings. Every row must have the same number of cells as headers (or as the first row when headers is omitted). Keep cells short.",
+							"maxItems":    pptx.MaxSlideTables,
+							"items": map[string]interface{}{
+								"type": "object",
+								"properties": map[string]interface{}{
+									"title": map[string]interface{}{"type": "string"},
+									"headers": map[string]interface{}{
+										"type":     "array",
+										"maxItems": pptx.MaxTableCols,
+										"items":    map[string]interface{}{"type": "string"},
+									},
+									"rows": map[string]interface{}{
+										"type":     "array",
+										"maxItems": pptx.MaxTableRows,
+										"items": map[string]interface{}{
+											"type":     "array",
+											"maxItems": pptx.MaxTableCols,
+											"items":    map[string]interface{}{"type": "string"},
+										},
+									},
+								},
+								"required":             []string{"rows"},
 								"additionalProperties": false,
 							},
 						},
@@ -376,6 +403,9 @@ func semanticOfficeWriteInvocationArgs(argsJSON string) string {
 	if semanticOfficeUnwrapSlideCharts(parsed) {
 		changed = true
 	}
+	if semanticOfficeUnwrapSlideTables(parsed) {
+		changed = true
+	}
 	if !changed {
 		return argsJSON
 	}
@@ -428,6 +458,57 @@ func semanticOfficeUnwrapSlideCharts(parsed map[string]interface{}) bool {
 					continue
 				}
 				if semanticOfficeUnwrapJSONArrayField(seriesObj, "values") {
+					changed = true
+				}
+			}
+		}
+	}
+	return changed
+}
+
+// semanticOfficeUnwrapSlideTables parses stringified tables arrays, their
+// headers, and the rows array so a correctable stringify mistake does not burn
+// the one-shot office grant.
+func semanticOfficeUnwrapSlideTables(parsed map[string]interface{}) bool {
+	slides, ok := parsed["slides"].([]interface{})
+	if !ok {
+		return false
+	}
+	changed := false
+	for _, item := range slides {
+		slide, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if semanticOfficeUnwrapJSONArrayField(slide, "tables") {
+			changed = true
+		}
+		tables, ok := slide["tables"].([]interface{})
+		if !ok {
+			continue
+		}
+		for _, rawTable := range tables {
+			table, ok := rawTable.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if semanticOfficeUnwrapJSONArrayField(table, "headers") {
+				changed = true
+			}
+			if semanticOfficeUnwrapJSONArrayField(table, "rows") {
+				changed = true
+			}
+			rows, ok := table["rows"].([]interface{})
+			if !ok {
+				continue
+			}
+			for i, rawRow := range rows {
+				if _, isString := rawRow.(string); !isString {
+					continue
+				}
+				form := semanticOfficeDocumentForm(rawRow, true)
+				if _, isArray := form.value.([]interface{}); isArray {
+					rows[i] = form.value
 					changed = true
 				}
 			}
@@ -704,6 +785,41 @@ func semanticOfficeSlideChartCheck(argsJSON string) error {
 		}
 		if err := pptx.ValidateSlideCharts(charts); err != nil {
 			return &semanticCanonicalDetailedRejection{text: fmt.Sprintf("[system rejected] %s. The call was refused before execution, so the tool remains available: fix the chart payload and call again.", err.Error())}
+		}
+	}
+	return nil
+}
+
+// semanticOfficeSlideTableCheck validates native tables before the office
+// grant is consumed, matching the slide-chart pre-check.
+func semanticOfficeSlideTableCheck(argsJSON string) error {
+	var parsed map[string]interface{}
+	if json.Unmarshal([]byte(argsJSON), &parsed) != nil || parsed == nil {
+		return nil
+	}
+	slides, ok := parsed["slides"].([]interface{})
+	if !ok {
+		return nil
+	}
+	for i, item := range slides {
+		slide, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		raw, ok := slide["tables"]
+		if !ok || raw == nil {
+			continue
+		}
+		body, err := json.Marshal(raw)
+		if err != nil {
+			return &semanticCanonicalDetailedRejection{text: fmt.Sprintf("[system rejected] trusted_office_write_table_malformed: slide %d. The call was refused before execution, so the tool remains available: pass tables as objects with rows, and optional headers.", i+1)}
+		}
+		var tables []pptx.OutlineTable
+		if err := json.Unmarshal(body, &tables); err != nil {
+			return &semanticCanonicalDetailedRejection{text: fmt.Sprintf("[system rejected] trusted_office_write_table_malformed: slide %d. The call was refused before execution, so the tool remains available: headers are strings; rows is an array of string arrays.", i+1)}
+		}
+		if err := pptx.ValidateSlideTables(tables); err != nil {
+			return &semanticCanonicalDetailedRejection{text: fmt.Sprintf("[system rejected] %s. The call was refused before execution, so the tool remains available: fix the table payload and call again.", err.Error())}
 		}
 	}
 	return nil

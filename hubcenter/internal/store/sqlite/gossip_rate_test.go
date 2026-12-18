@@ -31,7 +31,7 @@ func newTestGossipRepo(t *testing.T) *gossipRepo {
 		t.Fatalf("run migrations: %v", err)
 	}
 	t.Cleanup(func() { _ = provider.Close() })
-	return &gossipRepo{db: provider.Write, readDB: provider.Read, batch: provider.batch}
+	return &gossipRepo{db: provider.Write, readDB: provider.Read, batch: provider.Batch}
 }
 
 func seedPost(t *testing.T, repo *gossipRepo, postID string) {
@@ -50,7 +50,7 @@ func seedPost(t *testing.T, repo *gossipRepo, postID string) {
 	}
 }
 
-// 5.1 — First rating succeeds
+// 5.1 鈥?First rating succeeds
 func TestRateComment_FirstRatingSucceeds(t *testing.T) {
 	repo := newTestGossipRepo(t)
 	seedPost(t, repo, "post-1")
@@ -78,7 +78,7 @@ func TestRateComment_FirstRatingSucceeds(t *testing.T) {
 	}
 }
 
-// 5.2 — Duplicate rating returns ErrAlreadyRated
+// 5.2 鈥?Duplicate rating returns ErrAlreadyRated
 func TestRateComment_DuplicateReturnsErrAlreadyRated(t *testing.T) {
 	repo := newTestGossipRepo(t)
 	seedPost(t, repo, "post-1")
@@ -107,7 +107,7 @@ func TestRateComment_DuplicateReturnsErrAlreadyRated(t *testing.T) {
 	}
 }
 
-// 5.4 — Pure comment (rating=0) still works via CreateComment
+// 5.4 鈥?Pure comment (rating=0) still works via CreateComment
 func TestCreateComment_PureCommentUnaffected(t *testing.T) {
 	repo := newTestGossipRepo(t)
 	seedPost(t, repo, "post-1")
@@ -130,7 +130,7 @@ func TestCreateComment_PureCommentUnaffected(t *testing.T) {
 	}
 }
 
-// 5.5 — Different machine_id can rate the same post
+// 5.5 鈥?Different machine_id can rate the same post
 func TestRateComment_DifferentMachinesSucceed(t *testing.T) {
 	repo := newTestGossipRepo(t)
 	seedPost(t, repo, "post-1")
@@ -151,7 +151,7 @@ func TestRateComment_DifferentMachinesSucceed(t *testing.T) {
 	}
 }
 
-// 5.6 — Concurrent rating: only one succeeds for same (post_id, machine_id)
+// 5.6 鈥?Concurrent rating: only one succeeds for same (post_id, machine_id)
 func TestRateComment_ConcurrentSameMachine(t *testing.T) {
 	repo := newTestGossipRepo(t)
 	seedPost(t, repo, "post-1")

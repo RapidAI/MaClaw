@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -42,6 +43,30 @@ func writeCompanionFigurePNG(t *testing.T, path string, width, height int) {
 	}
 	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFileCompanionFigureCacheBoundsDocuments(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	app.seedFileCompanionPaths(nil)
+	dir := t.TempDir()
+	for i := 0; i < fileCompanionFigureCacheLimit+6; i++ {
+		path := filepath.Join(dir, fmt.Sprintf("doc-%d.md", i))
+		if err := os.WriteFile(path, []byte("# doc"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		canonical, err := fileCompanionCanonicalPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.fileCompanionFigures(canonical)
+	}
+	st := app.companionRuntime()
+	st.mu.Lock()
+	cached := len(st.figures)
+	st.mu.Unlock()
+	if cached > fileCompanionFigureCacheLimit {
+		t.Fatalf("cached figure inventories = %d, want <= %d", cached, fileCompanionFigureCacheLimit)
 	}
 }
 

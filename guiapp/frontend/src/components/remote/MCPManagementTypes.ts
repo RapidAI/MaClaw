@@ -1,5 +1,4 @@
-import type { CSSProperties } from "react";
-import { colors } from "./styles";
+import type { MouseEvent as ReactMouseEvent, MutableRefObject } from "react";
 
 export interface MCPToolView {
     name: string;
@@ -53,12 +52,29 @@ export interface LocalMCPServer {
     runtime_sync_next_retry_at?: string;
 }
 
+export interface UnreviewedMCPProvider {
+    server_id: string;
+    server_name?: string;
+    declared_capabilities: string[];
+    namespace: string;
+    ceiling_reviewed: boolean;
+}
+
 export type MCPManagementPanelProps = {
     translate: (key: string) => string;
 };
 
-export type MCPTab = "local" | "market" | "remote";
+export type MCPTab = "local" | "remote" | "marketplace";
 export type MCPSecretStatus = "configured" | "needs_config" | "optional";
+
+export interface MCPOverviewSummary {
+    localCount: number;
+    localRunning: number;
+    localAttention: number;
+    remoteCount: number;
+    remoteHealthy: number;
+    remoteAttention: number;
+}
 
 export const emptyServer: MCPServerView = {
     id: "",
@@ -84,23 +100,52 @@ export const emptyLocalServer: LocalMCPServer = {
     created_at: "",
 };
 
-export const tabStyle: CSSProperties = {
-    flex: 1,
-    padding: "6px 0",
-    fontSize: "0.78rem",
-    fontWeight: 600,
-    cursor: "pointer",
-    textAlign: "center",
-    color: colors.textMuted,
-    background: "none",
-    border: "none",
-    borderBottom: "2px solid transparent",
-    borderRadius: 0,
-    transition: "color 0.15s, border-color 0.15s",
-};
+/**
+ * Returns onMouseDown + onClick props for a modal backdrop.
+ * Only fires `onClose` when the mousedown started on the backdrop itself,
+ * preventing Ctrl+A (select-all) or drag-selections from dismissing the dialog.
+ */
+export function makeBackdropProps(onClose: () => void, ref: MutableRefObject<boolean>) {
+    return {
+        onMouseDown: (e: ReactMouseEvent<HTMLDivElement>) => {
+            ref.current = e.target === e.currentTarget;
+        },
+        onClick: (e: ReactMouseEvent<HTMLDivElement>) => {
+            if (e.target === e.currentTarget && ref.current) {
+                onClose();
+            }
+            ref.current = false;
+        },
+    };
+}
 
-export const tabActiveStyle: CSSProperties = {
-    ...tabStyle,
-    color: "var(--theme-primary)",
-    borderBottom: "2px solid var(--theme-primary)",
-};
+export function normalizeSecretStorage(storage: "hub" | "local", policy?: string): "hub" | "local" {
+    if (policy === "local") return "local";
+    if (policy === "hub") return "hub";
+    return storage;
+}
+
+export function secretStorageAllowed(storage: "hub" | "local", policy?: string): boolean {
+    return normalizeSecretStorage(storage, policy) === storage;
+}
+
+export function healthTone(status: string): "success" | "info" | "warning" | "danger" | "neutral" {
+    switch (status) {
+        case "healthy": return "success";
+        case "slow": return "info";
+        case "degraded": return "warning";
+        case "unavailable": return "danger";
+        default: return "neutral";
+    }
+}
+
+export function healthLabel(status: string, translate: (key: string) => string): string {
+    switch (status) {
+        case "healthy": return translate("mcpHealthy");
+        case "slow": return translate("mcpSlow");
+        case "degraded": return translate("mcpDegraded");
+        case "unavailable": return translate("mcpUnavailable");
+        case "checking": return translate("mcpChecking");
+        default: return translate("mcpNotChecked");
+    }
+}

@@ -45,7 +45,7 @@ func (cm *ConversationMemory) SemanticSessionResidue(userID string) (SemanticSes
 	if userID == "" {
 		return SemanticSessionResidue{}, false
 	}
-	sh := cm.shard(userID)
+	sh := cm.metadataShard(userID)
 	sh.mu.RLock()
 	defer sh.mu.RUnlock()
 	session := sh.sessions[userID]
@@ -64,7 +64,7 @@ func (cm *ConversationMemory) SetSemanticSessionResidue(userID string, residue S
 		return
 	}
 	cloned := cloneSemanticSessionResidue(residue)
-	sh := cm.shard(userID)
+	sh := cm.metadataShard(userID)
 	sh.mu.Lock()
 	session := sh.sessions[userID]
 	if session == nil {
@@ -87,7 +87,7 @@ func (cm *ConversationMemory) ParentExecutionTools(userID string) (names []strin
 	if userID == "" {
 		return nil, false
 	}
-	sh := cm.shard(userID)
+	sh := cm.metadataShard(userID)
 	sh.mu.RLock()
 	defer sh.mu.RUnlock()
 	session := sh.sessions[userID]
@@ -112,7 +112,7 @@ func (cm *ConversationMemory) SetParentExecutionTools(userID string, names []str
 		cm.ClearParentExecutionTools(userID)
 		return
 	}
-	sh := cm.shard(userID)
+	sh := cm.metadataShard(userID)
 	sh.mu.Lock()
 	session := sh.sessions[userID]
 	if session != nil && session.parentExecutionKnown && sameParentExecutionTools(session.parentExecutionTools, cloned) {
@@ -138,7 +138,7 @@ func (cm *ConversationMemory) ClearParentExecutionTools(userID string) {
 	if userID == "" {
 		return
 	}
-	sh := cm.shard(userID)
+	sh := cm.metadataShard(userID)
 	sh.mu.Lock()
 	session := sh.sessions[userID]
 	if session == nil || (session.parentExecutionKnown && len(session.parentExecutionTools) == 0) {
@@ -211,7 +211,7 @@ func (cm *ConversationMemory) ClearSemanticSessionResidue(userID string) {
 	if userID == "" {
 		return
 	}
-	sh := cm.shard(userID)
+	sh := cm.metadataShard(userID)
 	sh.mu.Lock()
 	session := sh.sessions[userID]
 	cleared := session != nil && session.semanticResidue != nil

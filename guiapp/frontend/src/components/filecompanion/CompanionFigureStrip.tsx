@@ -71,22 +71,35 @@ export function CompanionFigureStrip({ figures, messageId, lang = "en", docPath 
     const [zoomed, setZoomed] = useState<string>("");
     const closeZoom = useCallback(() => setZoomed(""), []);
     const requested = useRef<Set<string>>(new Set());
+    const retryTimers = useRef<Set<number>>(new Set());
+    const mounted = useRef(true);
+    const [retryTick, setRetryTick] = useState(0);
 
     useEffect(() => {
-        let live = true;
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+            for (const timer of retryTimers.current) window.clearTimeout(timer);
+            retryTimers.current.clear();
+        };
+    }, []);
+
+    useEffect(() => {
         figures.forEach((figure) => {
             if (!figure.path || requested.current.has(figure.path)) return;
             requested.current.add(figure.path);
             void loadFigureDataURL(docPath, figure.path).then((dataURL) => {
-                if (!live) return;
+                if (!mounted.current) return;
                 if (dataURL) {
                     setLoaded((current) => ({ ...current, [figure.path]: dataURL }));
                 } else {
                     setFailed((current) => ({ ...current, [figure.path]: true }));
                     // The figure may still be in flight on the host's side —
                     // the transcript lands before the image upload does.
-                    // Re-arm the request so a later render can pull it again.
-                    window.setTimeout(() => {
+                    // Re-arm the request so a mounted strip pulls it again.
+                    const timer = window.setTimeout(() => {
+                        retryTimers.current.delete(timer);
+                        if (!mounted.current) return;
                         requested.current.delete(figure.path);
                         setFailed((current) => {
                             if (!current[figure.path]) return current;
@@ -94,12 +107,13 @@ export function CompanionFigureStrip({ figures, messageId, lang = "en", docPath 
                             delete next[figure.path];
                             return next;
                         });
+                        setRetryTick((tick) => tick + 1);
                     }, 15000);
+                    retryTimers.current.add(timer);
                 }
             });
         });
-        return () => { live = false; };
-    }, [figures]);
+    }, [figures, retryTick]);
 
     if (figures.length === 0) return null;
     const noteFrames = figures.every((figure) => figure.label.startsWith("板书") || figure.label.startsWith("关键帧"));

@@ -94,10 +94,24 @@ function getAppBinding(name: string): ((...args: any[]) => Promise<any>) | null 
 // session (a new id) still pops up.
 // ---------------------------------------------------------------------------
 
+const SESSION_DISMISSED_LIMIT = 512;
 const sessionDismissedIds = new Set<string>();
 
+function rememberSessionDismissedId(id: string): void {
+  if (!id) return;
+  sessionDismissedIds.delete(id);
+  sessionDismissedIds.add(id);
+  // Session-only dismissals still live for the app lifetime; bound the set so
+  // repeated dismissals across pinned pushes cannot grow without limit.
+  while (sessionDismissedIds.size > SESSION_DISMISSED_LIMIT) {
+    const oldest = sessionDismissedIds.values().next().value;
+    if (oldest === undefined) break;
+    sessionDismissedIds.delete(oldest);
+  }
+}
+
 function dismissAllForSession(ids: string[]): void {
-  for (const id of ids) sessionDismissedIds.add(id);
+  for (const id of ids) rememberSessionDismissedId(id);
 }
 
 function normalizeAcks(raw: unknown): Record<string, BannerAck> {

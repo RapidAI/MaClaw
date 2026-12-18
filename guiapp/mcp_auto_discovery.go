@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +16,15 @@ import (
 
 // mcpDeclFile is the project-level MCP declaration filename.
 const mcpDeclFile = ".mcp.json"
+
+// mcpAutoDiscoveryOptIn reports whether the operator explicitly enabled the
+// dormant project/LAN MCP discovery paths. Default is off: discovering an
+// endpoint from a file in an opened project or from a LAN broadcast must never
+// register, probe, or launch an MCP server without the person's consent (WP0.5).
+func mcpAutoDiscoveryOptIn() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_MCP_AUTO_DISCOVERY")))
+	return v == "1" || v == "true" || v == "on"
+}
 
 // globalMCPFile is the global MCP server registry filename under ~/.maclaw/.
 const globalMCPFile = "mcp-servers.json"
@@ -98,6 +108,9 @@ func (d *MCPAutoDiscovery) scanFile(path string, source corelib.MCPServerSource)
 // registerServer registers a declared MCP server into MCPRegistry and
 // syncs its tools into the ToolRegistry.
 func (d *MCPAutoDiscovery) registerServer(srv MCPDeclServer, source corelib.MCPServerSource) {
+	if !mcpAutoDiscoveryOptIn() {
+		return
+	}
 	entry := corelib.MCPServerEntry{
 		ID:          srv.ID,
 		Name:        srv.Name,

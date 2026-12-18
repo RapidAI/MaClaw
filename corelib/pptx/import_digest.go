@@ -60,6 +60,8 @@ type ImportDigestSlide struct {
 	Background string                `json:"background,omitempty"`
 	Shapes     []ImportDigestShape   `json:"shapes"`
 	Pictures   []ImportDigestPicture `json:"pictures,omitempty"`
+	Tables     []ImportDigestTable   `json:"tables,omitempty"`
+	Charts     []ImportDigestChart   `json:"charts,omitempty"`
 }
 
 // ImportDigestShape is one shape that contains text, numbered only among
@@ -72,10 +74,35 @@ type ImportDigestShape struct {
 }
 
 // ImportDigestPicture is a picture on the slide. Class is a size heuristic
-// (logo, qr, other), not a pixel measurement.
+// (logo, qr, other), not a pixel measurement. Name is the shape name when the
+// source file carries one.
 type ImportDigestPicture struct {
+	Index int    `json:"index"`
 	Media string `json:"media"`
 	Class string `json:"class"`
+	Name  string `json:"name,omitempty"`
+}
+
+// ImportDigestTable is one native table (p:graphicFrame/a:tbl). Sample is the
+// first rows clipped to a small window so the import model can tell a data
+// table from a layout table.
+type ImportDigestTable struct {
+	Index  int        `json:"index"`
+	Rows   int        `json:"rows"`
+	Cols   int        `json:"cols"`
+	Header bool       `json:"header,omitempty"`
+	Sample [][]string `json:"sample,omitempty"`
+}
+
+// ImportDigestChart is one native chart frame. Kind/Title/Categories/Series
+// are best-effort readings of the chart part's cache; an unreadable or
+// chartEx part still gets an entry so the model can mark it fillable.
+type ImportDigestChart struct {
+	Index      int      `json:"index"`
+	ChartType  string   `json:"chart_type,omitempty"`
+	Title      string   `json:"title,omitempty"`
+	Categories []string `json:"categories,omitempty"`
+	Series     []string `json:"series,omitempty"`
 }
 
 type importPackage struct {
@@ -135,9 +162,38 @@ func digestPackage(pkg *importPackage) (ImportDigest, error) {
 			}
 			cx, cy := pictureExtent(pic)
 			view.Pictures = append(view.Pictures, ImportDigestPicture{
+				Index: len(view.Pictures),
 				Media: media,
 				Class: pictureClass(cx, cy, pkg.width, pkg.height),
+				Name:  pictureName(pic),
 			})
+		}
+		for _, tbl := range slideTableElems(root) {
+			rows, cols, matrix := readImportTable(tbl)
+			item := ImportDigestTable{
+				Index:  len(view.Tables),
+				Rows:   rows,
+				Cols:   cols,
+				Header: tableFirstRowLooksHeader(matrix),
+				Sample: clipTableSample(matrix, 3, 4, 24),
+			}
+			if tableHasReplaceableText(matrix) {
+				replaceable = true
+			}
+			view.Tables = append(view.Tables, item)
+		}
+		for _, ref := range slideChartRefs(root) {
+			item := ImportDigestChart{Index: len(view.Charts)}
+			part := resolvePart("ppt/slides", rels[ref.rid])
+			if raw := pkg.files[part]; len(raw) > 0 {
+				info := readImportChart(raw)
+				item.ChartType, item.Title = info.ChartType, info.Title
+				item.Categories, item.Series = info.Categories, info.Series
+			}
+			if item.ChartType == "" && strings.Contains(strings.ToLower(part), "chartex") {
+				item.ChartType = "chartEx"
+			}
+			view.Charts = append(view.Charts, item)
 		}
 		out.Slides = append(out.Slides, view)
 	}
@@ -439,4 +495,274 @@ func isSlidePartName(name string) bool {
 
 func slideRelsName(part string) string {
 	return filepath.ToSlash(filepath.Dir(part)) + "/_rels/" + filepath.Base(part) + ".rels"
+}
+
+type importChartRef struct {
+	frame *xElem
+	rid   string
+}
+
+// slideChartRefs lists native chart frames in document order. The frame is
+// either the base chart or a chartEx frame; both occupy one digest chart slot.
+func slideChartRefs(root *xElem) []importChartRef {
+	var out []importChartRef
+	for _, gf := range root.findAll("graphicFrame") {
+		data := childByLocal(gf, "graphic")
+		if data == nil {
+			continue
+		}
+		gd := childByLocal(data, "graphicData")
+		if gd == nil {
+			continue
+		}
+		uri := strings.ToLower(strings.TrimSpace(gd.attr("uri")))
+		if !strings.HasSuffix(uri, "/chart") && !strings.HasSuffix(uri, "/chartex") {
+			continue
+		}
+		rid := ""
+		for _, chart := range gf.findAll("chart") {
+			if id := chart.attrPrefixed("id"); id != "" {
+				rid = id
+				break
+			}
+		}
+		out = append(out, importChartRef{frame: gf, rid: rid})
+	}
+	return out
+}
+
+func childByLocal(el *xElem, local string) *xElem {
+	if el == nil {
+		return nil
+	}
+	for _, child := range el.children {
+		if child.local == local {
+			return child
+		}
+	}
+	return nil
+}
+
+// slideTableElems returns every a:tbl in document order. The digest and the
+// filler both use this order so a slot's table index keeps its meaning.
+func slideTableElems(root *xElem) []*xElem {
+	return root.findAll("tbl")
+}
+
+func slidePics(root *xElem) []*xElem {
+	var out []*xElem
+	for _, pic := range root.findAll("pic") {
+		if firstBlipEmbed(pic) != "" {
+			out = append(out, pic)
+		}
+	}
+	return out
+}
+
+func pictureName(pic *xElem) string {
+	for _, nv := range pic.findAll("cNvPr") {
+		if name := strings.TrimSpace(nv.attr("name")); name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+func readImportTable(tbl *xElem) (int, int, [][]string) {
+	var matrix [][]string
+	for _, tr := range tbl.children {
+		if tr.local != "tr" {
+			continue
+		}
+		var row []string
+		for _, tc := range tr.children {
+			if tc.local != "tc" {
+				continue
+			}
+			row = append(row, tableCellText(tc))
+		}
+		matrix = append(matrix, row)
+	}
+	rows := len(matrix)
+	cols := 0
+	for _, row := range matrix {
+		if len(row) > cols {
+			cols = len(row)
+		}
+	}
+	return rows, cols, matrix
+}
+
+func tableCellText(tc *xElem) string {
+	var parts []string
+	for _, p := range tc.findAll("p") {
+		if text := strings.TrimSpace(paragraphText(p)); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func tableHasReplaceableText(matrix [][]string) bool {
+	for _, row := range matrix {
+		for _, cell := range row {
+			if strings.TrimSpace(cell) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func tableFirstRowLooksHeader(matrix [][]string) bool {
+	if len(matrix) < 2 || len(matrix[0]) == 0 {
+		return false
+	}
+	for _, cell := range matrix[0] {
+		if strings.TrimSpace(cell) == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func clipTableSample(matrix [][]string, maxRows, maxCols, maxRunes int) [][]string {
+	if len(matrix) == 0 {
+		return nil
+	}
+	rows := len(matrix)
+	if rows > maxRows {
+		rows = maxRows
+	}
+	out := make([][]string, 0, rows)
+	for r := 0; r < rows; r++ {
+		cols := len(matrix[r])
+		if cols > maxCols {
+			cols = maxCols
+		}
+		row := make([]string, 0, cols)
+		for c := 0; c < cols; c++ {
+			row = append(row, clipRunes(matrix[r][c], maxRunes))
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+type importChartInfo struct {
+	ChartType  string
+	Title      string
+	Categories []string
+	Series     []string
+}
+
+func readImportChart(raw []byte) importChartInfo {
+	root, err := documentElement(raw)
+	if err != nil {
+		return importChartInfo{}
+	}
+	info := importChartInfo{}
+	for _, pa := range root.findAll("plotArea") {
+		for _, child := range pa.children {
+			if typ := chartDigestType(child.local); typ != "" {
+				info.ChartType = typ
+				break
+			}
+		}
+		if info.ChartType != "" {
+			break
+		}
+	}
+	for _, title := range root.findAll("title") {
+		var parts []string
+		for _, t := range title.findAll("t") {
+			if text := strings.TrimSpace(t.text); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		if len(parts) > 0 {
+			info.Title = clipRunes(strings.Join(parts, " "), 60)
+			break
+		}
+	}
+	for _, ser := range root.findAll("ser") {
+		name := ""
+		for _, tx := range ser.findAll("tx") {
+			for _, v := range tx.findAll("v") {
+				if text := strings.TrimSpace(v.text); text != "" {
+					name = text
+					break
+				}
+			}
+			if name == "" {
+				for _, t := range tx.findAll("t") {
+					if text := strings.TrimSpace(t.text); text != "" {
+						name = text
+						break
+					}
+				}
+			}
+			if name != "" {
+				break
+			}
+		}
+		if name != "" && len(info.Series) < 8 {
+			info.Series = append(info.Series, clipRunes(name, 40))
+		}
+		if len(info.Categories) == 0 {
+			for _, cat := range ser.findAll("cat") {
+				for _, v := range cat.findAll("v") {
+					if text := strings.TrimSpace(v.text); text != "" {
+						info.Categories = append(info.Categories, clipRunes(text, 30))
+						if len(info.Categories) >= 10 {
+							break
+						}
+					}
+				}
+				if len(info.Categories) > 0 {
+					break
+				}
+			}
+		}
+		if len(info.Series) >= 8 {
+			break
+		}
+	}
+	return info
+}
+
+func chartDigestType(local string) string {
+	switch local {
+	case "barChart":
+		return "bar"
+	case "bar3DChart":
+		return "bar3d"
+	case "lineChart":
+		return "line"
+	case "line3DChart":
+		return "line3d"
+	case "pieChart":
+		return "pie"
+	case "pie3DChart":
+		return "pie3d"
+	case "doughnutChart":
+		return "doughnut"
+	case "areaChart":
+		return "area"
+	case "area3DChart":
+		return "area3d"
+	case "radarChart":
+		return "radar"
+	case "scatterChart":
+		return "scatter"
+	case "bubbleChart":
+		return "bubble"
+	case "stockChart":
+		return "stock"
+	case "surfaceChart":
+		return "surface"
+	case "surface3DChart":
+		return "surface3d"
+	}
+	return ""
 }

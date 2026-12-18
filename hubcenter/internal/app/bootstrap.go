@@ -42,9 +42,12 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 		BatchQueueSize:         cfg.Database.BatchQueueSize,
 		CacheSizeKB:            cfg.Database.CacheSizeKB,
 		MmapSizeBytes:          cfg.Database.MmapSizeBytes,
-		CheckpointIntervalSec:  cfg.Database.CheckpointIntervalSec,
-		AutoVacuum:             cfg.Database.AutoVacuum,
-		IncrementalVacuumPages: dbmaint.PruneVacuumPages(cfg.Database.Maintenance.Enabled, cfg.Database.Maintenance.IncrementalVacuumPages),
+		CheckpointIntervalSec:   cfg.Database.CheckpointIntervalSec,
+		CheckpointTruncateEvery: cfg.Database.CheckpointTruncateEvery,
+		CoalesceFlushMS:         cfg.Database.CoalesceFlushMS,
+		CoalesceMaxBatch:        cfg.Database.CoalesceMaxBatch,
+		AutoVacuum:              cfg.Database.AutoVacuum,
+		IncrementalVacuumPages:  dbmaint.PruneVacuumPages(cfg.Database.Maintenance.Enabled, cfg.Database.Maintenance.IncrementalVacuumPages),
 	})
 	if err != nil {
 		return nil, err

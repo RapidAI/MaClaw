@@ -7,12 +7,11 @@ import (
 	"log"
 	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/sqlitex"
 )
 
-// maxIncrementalVacuumPages matches dbmaint.MaxIncrementalVacuumPages.
-// The store package does not import the scheduler so a prune can release
-// pages without taking a dependency on the policy types.
-const maxIncrementalVacuumPages = 128
+const maxIncrementalVacuumPages = sqlitex.MaxIncrementalVacuumPages
 
 var incrementalVacuumLogOnce sync.Once
 
@@ -22,7 +21,7 @@ func CountHASyncOps(ctx context.Context, db *sql.DB) (int64, error) {
 		return 0, fmt.Errorf("nil sqlite database")
 	}
 	var n int64
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(1) FROM ha_sync_ops`).Scan(&n); err != nil {
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(1) FROM ha_sync_ops").Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -31,48 +30,21 @@ func CountHASyncOps(ctx context.Context, db *sql.DB) (int64, error) {
 // AutoVacuumMode reads the persistent PRAGMA auto_vacuum value.
 // 0 is NONE, 1 is FULL, 2 is INCREMENTAL.
 func AutoVacuumMode(ctx context.Context, db *sql.DB) (int, error) {
-	if db == nil {
-		return 0, fmt.Errorf("nil sqlite database")
-	}
-	var mode int
-	if err := db.QueryRowContext(ctx, `PRAGMA auto_vacuum`).Scan(&mode); err != nil {
-		return 0, err
-	}
-	return mode, nil
+	return sqlitex.AutoVacuumMode(ctx, db)
 }
 
 // FreelistCount reads PRAGMA freelist_count.
 func FreelistCount(ctx context.Context, db *sql.DB) (int64, error) {
-	if db == nil {
-		return 0, fmt.Errorf("nil sqlite database")
-	}
-	var n int64
-	if err := db.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&n); err != nil {
-		return 0, err
-	}
-	return n, nil
+	return sqlitex.FreelistCount(ctx, db)
 }
 
 // IncrementalVacuum releases up to pages freelist pages back to the OS.
 // The pragma emits one row per moved page, and modernc.org/sqlite only
-// performs the work while that row set is drained, so this uses Query.
-// On a database that is not auto_vacuum=INCREMENTAL the pragma is a no-op.
-// pages is clamped to maxIncrementalVacuumPages.
+// performs the work while that row set is drained. pages is clamped to
+// sqlitex.MaxIncrementalVacuumPages. On a non-incremental database it is a
+// no-op.
 func IncrementalVacuum(ctx context.Context, db *sql.DB, pages int) error {
-	if db == nil || pages <= 0 {
-		return nil
-	}
-	if pages > maxIncrementalVacuumPages {
-		pages = maxIncrementalVacuumPages
-	}
-	rows, err := db.QueryContext(ctx, fmt.Sprintf("PRAGMA incremental_vacuum(%d)", pages))
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-	}
-	return rows.Err()
+	return sqlitex.IncrementalVacuum(ctx, db, pages)
 }
 
 // ReadMaintenanceState returns the local completion record for key.
@@ -82,7 +54,7 @@ func ReadMaintenanceState(ctx context.Context, db *sql.DB, key string) (string, 
 		return "", false, fmt.Errorf("nil sqlite database")
 	}
 	var value string
-	err := db.QueryRowContext(ctx, `SELECT value_json FROM local_maintenance_state WHERE key = ?`, key).Scan(&value)
+	err := db.QueryRowContext(ctx, "SELECT value_json FROM local_maintenance_state WHERE key = ?", key).Scan(&value)
 	if err == sql.ErrNoRows {
 		return "", false, nil
 	}

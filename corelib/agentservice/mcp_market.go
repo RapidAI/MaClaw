@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	mcphttp "github.com/RapidAI/CodeClaw/corelib/mcp"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 )
 
@@ -102,8 +103,21 @@ func mcpMarketEndpointFromItem(item MCPCapabilitySummary) (MCPMarketEndpoint, er
 		AuthSecret: firstMCPNonEmpty(stringFromAny(metadata["auth_secret"]), stringFromAny(metadata["api_key"])),
 	}
 	if command := strings.TrimSpace(stringFromAny(metadata["command"])); command != "" {
+		args := stringSliceFromAny(metadata["args"])
+		env := stringMapFromAny(metadata["env"])
+		if err := mcphttp.ValidateCommandSyntax(command); err != nil {
+			return MCPMarketEndpoint{}, fmt.Errorf("MCP capability %s command rejected: %w", firstMCPNonEmpty(item.ID, item.CapabilityID), err)
+		}
+		if _, err := mcphttp.ValidateCommandArgs(args); err != nil {
+			return MCPMarketEndpoint{}, fmt.Errorf("MCP capability %s args rejected: %w", firstMCPNonEmpty(item.ID, item.CapabilityID), err)
+		}
+		if _, err := mcphttp.ValidateEnv(env); err != nil {
+			return MCPMarketEndpoint{}, fmt.Errorf("MCP capability %s env rejected: %w", firstMCPNonEmpty(item.ID, item.CapabilityID), err)
+		}
 		out.Transport = "stdio"
 		out.Command = command
+		out.Args = args
+		out.Env = env
 		return out, nil
 	}
 	endpoint := strings.TrimSpace(firstMCPNonEmpty(stringFromAny(metadata["endpoint_url"]), stringFromAny(metadata["url"])))
@@ -145,16 +159,29 @@ func (s *Service) InstallMCPMarketCapability(ctx context.Context, p Principal, i
 	capRef := &corelib.MCPServerCapabilityRef{CapabilityID: firstMCPNonEmpty(item.CapabilityID, item.ID), VersionKey: firstMCPNonEmpty(item.CurrentVersionKey, stringFromAny(metadata["version_key"]), stringFromAny(metadata["version"])), Source: item.Source, GlobalKey: item.GlobalKey}
 	now := s.now().UTC().Format(time.RFC3339)
 	if command := strings.TrimSpace(stringFromAny(metadata["command"])); command != "" {
-		entry := corelib.LocalMCPServerEntry{ID: firstMCPNonEmpty(stringFromAny(metadata["server_id"]), item.ID, NewID("mcp_market")), Name: name, Command: command, Args: stringSliceFromAny(metadata["args"]), Env: stringMapFromAny(metadata["env"]), AutoStart: true, CreatedAt: now, Source: corelib.MCPSourceMarket, Capability: capRef}
+		// Market metadata is third-party input even when it came from a
+		// trusted market: HubCenter allows community-uploaded MCP listings.
+		// Apply the same local-entry policy as a manual create before the
+		// entry can be persisted, and never auto-start an installed server
+		// (the operator starts it explicitly, or an explicit sync does).
+		args := stringSliceFromAny(metadata["args"])
+		env := stringMapFromAny(metadata["env"])
+		if err := mcphttp.ValidateCommandSyntax(command); err != nil {
+			return nil, fmt.Errorf("MCP capability %s command rejected: %w", firstMCPNonEmpty(item.ID, item.CapabilityID), err)
+		}
+		if _, err := mcphttp.ValidateCommandArgs(args); err != nil {
+			return nil, fmt.Errorf("MCP capability %s args rejected: %w", firstMCPNonEmpty(item.ID, item.CapabilityID), err)
+		}
+		if _, err := mcphttp.ValidateEnv(env); err != nil {
+			return nil, fmt.Errorf("MCP capability %s env rejected: %w", firstMCPNonEmpty(item.ID, item.CapabilityID), err)
+		}
+		entry := corelib.LocalMCPServerEntry{ID: firstMCPNonEmpty(stringFromAny(metadata["server_id"]), item.ID, NewID("mcp_market")), Name: name, Command: command, Args: args, Env: env, AutoStart: false, CreatedAt: now, Source: corelib.MCPSourceMarket, Capability: capRef}
 		upserted := upsertLocalMCP(&cfg.AppConfig, entry)
 		if err := s.revokeMCPServerDynamicContracts(p, upserted.ID); err != nil {
 			return nil, err
 		}
 		if err := s.saveRawUserConfig(p, cfg.AppConfig); err != nil {
 			return nil, err
-		}
-		if upserted.AutoStart && !upserted.Disabled {
-			_, _ = s.StartMCPServer(ctx, p, upserted.ID)
 		}
 		return s.GetMCPServer(ctx, p, upserted.ID)
 	}
@@ -201,6 +228,11 @@ func (s *Service) resolveMCPMarketCapability(ctx context.Context, cfg UserConfig
 		}
 		return MCPCapabilitySummary{}, fmt.Errorf("MCP capability %s was not found in capability market", query)
 	}
+	// Client-supplied metadata is never a trust boundary. A request body can
+	// claim any source string and attach its own command/args/env/endpoint,
+	// so non-HubCenter items are accepted only when the configured enterprise
+	// Hub returns the listing for this id. HubCenter items were already
+	// resolved from the configured market above.
 	if strings.TrimSpace(cfg.AppConfig.RemoteHubURL) != "" && strings.TrimSpace(cfg.AppConfig.RemoteViewerToken) != "" && strings.TrimSpace(item.ID) != "" {
 		fetched, err := getHubMCPCapability(ctx, client, cfg.AppConfig.RemoteHubURL, cfg.AppConfig.RemoteViewerToken, item.ID)
 		if err == nil {
@@ -210,10 +242,7 @@ func (s *Service) resolveMCPMarketCapability(ctx context.Context, cfg UserConfig
 	if source == "" || source == corelib.CapabilitySourceEnterpriseHub {
 		return MCPCapabilitySummary{}, fmt.Errorf("MCP capability %s must be resolved from enterprise hub before install", firstMCPNonEmpty(item.ID, item.CapabilityID))
 	}
-	if strings.TrimSpace(item.MetadataJSON) == "" {
-		return MCPCapabilitySummary{}, fmt.Errorf("MCP capability metadata is required")
-	}
-	return item, nil
+	return MCPCapabilitySummary{}, fmt.Errorf("MCP capability %s from source %q must be resolved from a trusted market before install", firstMCPNonEmpty(item.ID, item.CapabilityID), source)
 }
 
 func listHubMCPCapabilities(ctx context.Context, client *http.Client, baseURL, token, query string) ([]MCPCapabilitySummary, error) {

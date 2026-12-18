@@ -34,6 +34,9 @@ type Config struct {
 		CacheSizeKB           int    `yaml:"cache_size_kb"`
 		MmapSizeBytes         int64  `yaml:"mmap_size_bytes"`
 		CheckpointIntervalSec int    `yaml:"checkpoint_interval_sec"`
+		CheckpointTruncateEvery int  `yaml:"checkpoint_truncate_every"`
+		CoalesceFlushMS        int   `yaml:"coalesce_flush_ms"`
+		CoalesceMaxBatch       int   `yaml:"coalesce_max_batch"`
 		AutoVacuum            string `yaml:"auto_vacuum"`
 		// Maintenance is the built-in replacement for an external VACUUM timer.
 		Maintenance DatabaseMaintenanceConfig `yaml:"maintenance"`
@@ -171,6 +174,9 @@ func Default() *Config {
 	cfg.Database.CacheSizeKB = 8192
 	cfg.Database.MmapSizeBytes = 64 << 20
 	cfg.Database.CheckpointIntervalSec = 60
+	cfg.Database.CheckpointTruncateEvery = 10
+	cfg.Database.CoalesceFlushMS = 5000
+	cfg.Database.CoalesceMaxBatch = 512
 	// Incremental auto-vacuum lets prune batches and the background
 	// checkpointer hand freed pages back to the OS without an exclusive lock.
 	// Takes effect immediately on an empty database. A legacy file with

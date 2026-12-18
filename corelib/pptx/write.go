@@ -41,6 +41,9 @@ type OutlineSlide struct {
 	Notes   string         `json:"notes,omitempty"`
 	Images  []OutlineImage `json:"images,omitempty"`
 	Charts  []OutlineChart `json:"charts,omitempty"`
+	// Tables are native editable PowerPoint tables (optional header row plus
+	// body rows). Like images and charts they keep the default bullet layout.
+	Tables []OutlineTable `json:"tables,omitempty"`
 	// Kicker is the small eyebrow above the title.
 	Kicker string `json:"kicker,omitempty"`
 	// Layout is auto, bullets, cards, section, agenda, kpi, quote, or closing
@@ -171,6 +174,9 @@ func buildContentSlide(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, pag
 	if err := ValidateSlideCharts(spec.Charts); err != nil {
 		return err
 	}
+	if err := ValidateSlideTables(spec.Tables); err != nil {
+		return err
+	}
 	switch effectiveLayout(spec) {
 	case "section":
 		buildSectionSlide(slide, spec, theme, page, total, section)
@@ -197,6 +203,9 @@ func buildContentSlide(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, pag
 		if err := buildSlideCharts(slide, spec.Charts, region.chartX, region.chartY, region.chartW, region.chartH, theme); err != nil {
 			return err
 		}
+		if err := buildSlideTables(slide, spec.Tables, region.tableX, region.tableY, region.tableW, region.tableH, theme); err != nil {
+			return err
+		}
 	}
 	if notes := sanitizeXMLText(strings.TrimSpace(spec.Notes)); notes != "" {
 		slide.SetNotes(notes)
@@ -211,6 +220,7 @@ type slideContentLayout struct {
 	bulletX, bulletY, bulletW, bulletH int64
 	imageX, imageY, imageW, imageH     int64
 	chartX, chartY, chartW, chartH     int64
+	tableX, tableY, tableW, tableH     int64
 }
 
 func computeSlideContentLayout(spec OutlineSlide, box contentBox) slideContentLayout {
@@ -221,10 +231,47 @@ func computeSlideContentLayout(spec OutlineSlide, box contentBox) slideContentLa
 		bulletX: box.x, bulletY: contentY, bulletW: contentWidth, bulletH: contentHeight,
 		imageX: box.x, imageY: contentY, imageW: contentWidth, imageH: contentHeight,
 		chartX: box.x, chartY: contentY, chartW: contentWidth, chartH: contentHeight,
+		tableX: box.x, tableY: contentY, tableW: contentWidth, tableH: contentHeight,
 	}
 	hasBullets := slideHasTextBullets(spec)
 	hasImages := len(spec.Images) > 0
 	hasCharts := len(spec.Charts) > 0
+	hasTables := len(spec.Tables) > 0
+	if hasTables {
+		switch {
+		case !hasBullets && !hasImages && !hasCharts:
+			return layout
+		case hasBullets && !hasImages && !hasCharts:
+			// The table takes the wider right column; bullets share the left.
+			layout.bulletW = contentWidth * 38 / 100
+			layout.bulletH = contentHeight
+			layout.tableX = box.x + layout.bulletW + deckGutter
+			layout.tableW = contentWidth - layout.bulletW - deckGutter
+			layout.tableH = contentHeight
+			return layout
+		default:
+			// Tables take a bottom band; bullets/photos/charts share the space
+			// above it so every element stays readable.
+			tableH := contentHeight * 44 / 100
+			if tableH < emuIn(1.2) {
+				tableH = contentHeight / 2
+			}
+			layout.tableY = contentY + contentHeight - tableH
+			layout.tableH = tableH
+			top := contentBox{x: box.x, y: contentY, w: contentWidth, h: contentHeight - tableH - deckGutter}
+			if top.h < emuIn(1.0) {
+				top.h = contentHeight
+				layout.tableY = contentY + contentHeight - tableH
+			}
+			upper := computeSlideContentLayout(OutlineSlide{
+				Title: spec.Title, Bullets: spec.Bullets, Images: spec.Images, Charts: spec.Charts,
+			}, top)
+			layout.bulletX, layout.bulletY, layout.bulletW, layout.bulletH = upper.bulletX, upper.bulletY, upper.bulletW, upper.bulletH
+			layout.imageX, layout.imageY, layout.imageW, layout.imageH = upper.imageX, upper.imageY, upper.imageW, upper.imageH
+			layout.chartX, layout.chartY, layout.chartW, layout.chartH = upper.chartX, upper.chartY, upper.chartW, upper.chartH
+			return layout
+		}
+	}
 	switch {
 	case hasCharts && hasBullets:
 		layout.bulletW = contentWidth * 38 / 100
@@ -381,28 +428,41 @@ func buildSlideCharts(slide *ppt.Slide, charts []OutlineChart, x, y, width, heig
 		shape.SetWidth(slot - 2*deckGutter).SetHeight(height)
 		shape.SetOffsetX(x + int64(i)*slot + deckGutter)
 		shape.SetOffsetY(y)
-		if title := sanitizeXMLText(strings.TrimSpace(spec.Title)); title != "" {
-			if ct := shape.GetTitle(); ct != nil {
-				if ct.Font == nil {
-					ct.Font = ppt.NewFont()
-				}
-				ct.SetText(title).SetVisible(true)
-				ct.Font.SetName(defaultDeckFont).SetSize(14).SetBold(true)
-				ct.Font.NameEA = defaultDeckFont
-			}
-		} else if ct := shape.GetTitle(); ct != nil {
-			ct.SetVisible(false)
-		}
-		categories := make([]string, len(spec.Categories))
-		for c, cat := range spec.Categories {
-			categories[c] = sanitizeXMLText(strings.TrimSpace(cat))
-		}
-		chartType, err := newPlotChart(spec, categories, theme)
-		if err != nil {
+		if err := configureOutlineChart(shape, spec, theme); err != nil {
 			return err
 		}
-		shape.GetPlotArea().SetType(chartType)
 	}
+	return nil
+}
+
+// configureOutlineChart applies an OutlineChart (title, categories, series,
+// plot type) to a GoPPT chart shape already positioned by the caller. Shared
+// by the native writer and the imported-template filler.
+func configureOutlineChart(shape *ppt.ChartShape, spec OutlineChart, theme deckTheme) error {
+	if shape == nil {
+		return fmt.Errorf("pptx_chart_shape_required")
+	}
+	if title := sanitizeXMLText(strings.TrimSpace(spec.Title)); title != "" {
+		if ct := shape.GetTitle(); ct != nil {
+			if ct.Font == nil {
+				ct.Font = ppt.NewFont()
+			}
+			ct.SetText(title).SetVisible(true)
+			ct.Font.SetName(defaultDeckFont).SetSize(14).SetBold(true)
+			ct.Font.NameEA = defaultDeckFont
+		}
+	} else if ct := shape.GetTitle(); ct != nil {
+		ct.SetVisible(false)
+	}
+	categories := make([]string, len(spec.Categories))
+	for c, cat := range spec.Categories {
+		categories[c] = sanitizeXMLText(strings.TrimSpace(cat))
+	}
+	chartType, err := newPlotChart(spec, categories, theme)
+	if err != nil {
+		return err
+	}
+	shape.GetPlotArea().SetType(chartType)
 	return nil
 }
 

@@ -1948,6 +1948,13 @@ func (a *App) scheduledTaskManagerForIMHandler() *scheduler.Manager {
 }
 
 func (a *App) ensureMCPAutoDiscovery() {
+	// Dormant discovery stays off unless the operator explicitly opts in:
+	// a .mcp.json in a project directory (or a global mcp-servers.json) must
+	// never register/probe MCP servers without consent. This function is also
+	// not wired into startup; see the MCP review plan WP0.5.
+	if !mcpAutoDiscoveryOptIn() {
+		return
+	}
 	if a.mcpAutoDiscovery != nil {
 		return
 	}
@@ -1981,6 +1988,11 @@ func (a *App) ensureTemplateManager() {
 }
 
 func (a *App) ensureMDNSScanner() {
+	// LAN mDNS discovery is opt-in only: without MACLAW_MCP_AUTO_DISCOVERY=on
+	// no multicast probe runs and nothing is registered (WP0.5).
+	if !mcpAutoDiscoveryOptIn() {
+		return
+	}
 	if a.mdnsScanner != nil {
 		return
 	}
@@ -2450,14 +2462,28 @@ func (a *App) ensureLocalMCPManager() {
 }
 
 func (a *App) autoStartLocalMCPServers(entries []corelib.LocalMCPServerEntry) {
+	// Start only the entries that explicitly opted into AutoStart. A full
+	// SyncFromConfig() (which starts every enabled local server) would let one
+	// AutoStart entry launch an imported/manual entry too; the manager's
+	// "sync starts all enabled" contract stays intact for explicit syncs.
 	for _, server := range entries {
-		if !server.Disabled && server.AutoStart && a.mcpRuntimeSyncAllowsAutomaticStart(server) {
-			a.ensureLocalMCPManager()
-			if a.localMCPManager != nil {
-				go a.localMCPManager.SyncFromConfig()
-			}
+		if server.Disabled || !server.AutoStart || !a.mcpRuntimeSyncAllowsAutomaticStart(server) {
+			continue
+		}
+		a.ensureLocalMCPManager()
+		if a.localMCPManager == nil {
 			return
 		}
+		manager := a.localMCPManager
+		serverID := strings.TrimSpace(server.ID)
+		if serverID == "" {
+			continue
+		}
+		go func() {
+			if _, err := manager.startSharedClient(serverID); err != nil {
+				log.Printf("[LocalMCP] auto-start %s failed: %v", serverID, err)
+			}
+		}()
 	}
 }
 

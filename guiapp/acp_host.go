@@ -65,6 +65,29 @@ func (a *App) stopAIAssistantOwnerRuntime(ownerID string) {
 	}
 }
 
+// releaseSessionWorkingDirs drops the runtime directory bindings created for
+// the ACP sessions on one connection. ACP session ids are minted per
+// session/new and never reused, so keeping them after the client disconnects
+// would retain one map entry per editor session for the process lifetime.
+func (s *acpHostSession) releaseSessionWorkingDirs() {
+	if s == nil || s.app == nil {
+		return
+	}
+	s.mu.Lock()
+	owners := make([]string, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		if sess != nil && strings.TrimSpace(sess.UserID) != "" {
+			owners = append(owners, sess.UserID)
+		}
+	}
+	s.mu.Unlock()
+	for _, ownerID := range owners {
+		s.app.acpSessionWorkingDirs.Delete(ownerID)
+		s.app.assistantSessionWorkingDirs.Delete(ownerID)
+		s.app.stopAIAssistantOwnerRuntime(ownerID)
+	}
+}
+
 // acpHostEndpoint is written to <MaclawBaseDir>/acp/endpoint.json for discovery.
 type acpHostEndpoint struct {
 	URL       string `json:"url"`
@@ -382,6 +405,7 @@ func (h *acpHost) serveConn(ctx context.Context, c net.Conn) {
 	tok := h.token
 	h.mu.Unlock()
 	sess := newACPHostSession(h.app, tok, conn)
+	defer sess.releaseSessionWorkingDirs()
 	for {
 		if ctx.Err() != nil {
 			return

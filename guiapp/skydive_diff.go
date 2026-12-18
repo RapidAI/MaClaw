@@ -19,9 +19,11 @@ var (
 )
 
 // skydiveFrame is one foreground crop. The diff uses pixels only. It does
-// not call cuSession and it does not call a model.
+// not call cuSession and it does not call a model. at is the completion time
+// of the capture and feeds the fresh-frame wait.
 type skydiveFrame struct {
 	pixels []byte
+	at     time.Time
 }
 
 // skydiveCaptureFrame reads the current foreground crop. Tests replace it.
@@ -77,17 +79,24 @@ func skydiveDownsample(img image.Image) []byte {
 var skydiveOnDiffWake func()
 
 var (
-	skydiveHideCircle  = func() {}
-	skydiveShowCircle  = func() {}
-	skydiveActingUntil time.Time
+	skydiveHideCircle = func() {}
+	skydiveShowCircle = func() {}
 )
 
 func skydiveActingNow() bool {
-	return time.Now().Before(skydiveActingUntil)
+	until := skydiveActingUntil.Load()
+	if until == 0 {
+		return false
+	}
+	return skydiveNowFn().UnixNano() < until
 }
 
 func skydiveMarkActing() {
-	skydiveActingUntil = time.Now().Add(2 * time.Second)
+	skydiveActingUntil.Store(skydiveNowFn().Add(skydiveActingWindow).UnixNano())
+}
+
+func skydiveResetActingForTest() {
+	skydiveActingUntil.Store(0)
 }
 
 // skydiveReadForeground hides the on-screen circle before the crop is taken.
@@ -105,7 +114,11 @@ func skydiveReadForeground() (skydiveFrame, error) {
 	if skydiveCaptureFrame == nil {
 		return skydiveFrame{}, errors.New("no capture")
 	}
-	return skydiveCaptureFrame()
+	frame, err := skydiveCaptureFrame()
+	if err == nil {
+		frame.at = skydiveNowFn()
+	}
+	return frame, err
 }
 
 // skydiveFrameKeep is how many recent crops stay in memory while Skydive is
@@ -114,8 +127,14 @@ func skydiveReadForeground() (skydiveFrame, error) {
 const skydiveFrameKeep = 32
 
 func skydiveRememberFrame(frame skydiveFrame) {
+	if frame.at.IsZero() {
+		frame.at = skydiveNowFn()
+	}
 	skydiveRT.mu.Lock()
 	defer skydiveRT.mu.Unlock()
+	if len(frame.pixels) > 0 {
+		skydiveRT.lastFrameAt = frame.at
+	}
 	skydiveRT.frames = append(skydiveRT.frames, frame)
 	extra := len(skydiveRT.frames) - skydiveFrameKeep
 	if extra <= 0 {

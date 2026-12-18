@@ -76,6 +76,11 @@ func NewLocalMCPClient(entry corelib.LocalMCPServerEntry) *LocalMCPClient {
 // handshake and wedge the whole suite.
 var errLocalMCPSpawnSuppressedUnderTest = errors.New("local MCP spawn suppressed under go test")
 
+// errLocalMCPPolicyRejected marks a spawn rejected by the shared MCP policy
+// (spawn target / argv / env). Retrying cannot change the verdict, so Start
+// returns it immediately instead of sleeping through the retry budget.
+var errLocalMCPPolicyRejected = errors.New("local MCP spawn rejected by policy")
+
 func localMCPSpawnSuppressedUnderTest(entry corelib.LocalMCPServerEntry) error {
 	if !testing.Testing() || localMCPCommandIsSelfReexec(entry) {
 		return nil
@@ -127,7 +132,7 @@ func (c *LocalMCPClient) Start(ctx context.Context) error {
 			}
 			return nil
 		}
-		if errors.Is(lastErr, errLocalMCPSpawnSuppressedUnderTest) {
+		if errors.Is(lastErr, errLocalMCPSpawnSuppressedUnderTest) || errors.Is(lastErr, errLocalMCPPolicyRejected) {
 			return lastErr
 		}
 
@@ -163,6 +168,22 @@ func (c *LocalMCPClient) tryStart(ctx context.Context) error {
 	if err := localMCPSpawnSuppressedUnderTest(c.entry); err != nil {
 		c.stateMu.Unlock()
 		return err
+	}
+	// Single spawn chokepoint for every local MCP path (startup sync, on-demand
+	// tool call, readiness reconcile, UI start): re-check the resolved binary
+	// target and argv/env immediately before spawning, even if the config was
+	// written before the policy tightened.
+	if err := mcputil.ValidateSpawnTarget(c.entry.Command); err != nil {
+		c.stateMu.Unlock()
+		return fmt.Errorf("%w: %v", errLocalMCPPolicyRejected, err)
+	}
+	if _, err := mcputil.ValidateCommandArgs(c.entry.Args); err != nil {
+		c.stateMu.Unlock()
+		return fmt.Errorf("%w: %v", errLocalMCPPolicyRejected, err)
+	}
+	if _, err := mcputil.ValidateEnv(c.entry.Env); err != nil {
+		c.stateMu.Unlock()
+		return fmt.Errorf("%w: %v", errLocalMCPPolicyRejected, err)
 	}
 
 	childCtx, cancel := context.WithCancel(ctx)

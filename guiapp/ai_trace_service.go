@@ -308,6 +308,13 @@ func (s *AITraceService) ReplaceRun(runID string, events []TraceEvent, evidence 
 		for i := range events {
 			events[i].Title = truncateTraceText(sanitizeTraceStoredText(events[i].Title), 160)
 			events[i].Summary = truncateTraceText(sanitizeTraceStoredText(events[i].Summary), 400)
+			events[i].RelatedFile = truncateTraceText(events[i].RelatedFile, 260)
+			events[i].Command = truncateTraceText(events[i].Command, 260)
+		}
+		// A browser session streams its whole transcript through ReplaceRun, so
+		// keep only the newest window just like AppendEvent does.
+		if len(events) > traceEventLimit {
+			events = events[len(events)-traceEventLimit:]
 		}
 		s.events[runID] = append([]TraceEvent(nil), events...)
 		run.EventCount = len(events)
@@ -316,6 +323,11 @@ func (s *AITraceService) ReplaceRun(runID string, events []TraceEvent, evidence 
 		for i := range evidence {
 			evidence[i].Summary = truncateTraceText(sanitizeTraceStoredText(evidence[i].Summary), 200)
 			evidence[i].ContentSnippet = truncateTraceText(sanitizeTraceStoredText(evidence[i].ContentSnippet), 600)
+			evidence[i].RelatedFile = truncateTraceText(evidence[i].RelatedFile, 260)
+			evidence[i].Command = truncateTraceText(evidence[i].Command, 260)
+		}
+		if len(evidence) > traceEvidenceLimit {
+			evidence = evidence[len(evidence)-traceEvidenceLimit:]
 		}
 		s.evidence[runID] = append([]EvidenceRecord(nil), evidence...)
 		run.EvidenceCount = len(evidence)

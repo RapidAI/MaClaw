@@ -87,6 +87,12 @@ const labels: Record<string, string> = {
     mcpHealthStatus: "Status",
     mcpHealthy: "Healthy",
     mcpImportJson: "Import JSON",
+    mcpImportJsonDesc: "Paste MCP JSON",
+    mcpImportJsonTitle: "Import MCP JSON",
+    mcpImport: "Import",
+    mcpImporting: "Importing...",
+    mcpJsonFormatError: "JSON format error",
+    mcpJsonStructureError: "MCP JSON structure error",
     mcpInstallRecommended: "Install",
     mcpLastCheck: "Last check",
     mcpLoading: "Loading",
@@ -449,6 +455,27 @@ describe("MCPManagementPanel marketplace integration", () => {
 
         expect(await screen.findByText("Needs secret")).toBeTruthy();
     });
+    it("imports local MCP JSON without triggering a full runtime sync", async () => {
+        render(<MCPManagementPanel translate={t} />);
+        fireEvent.click(await screen.findByText("Local"));
+        fireEvent.click(await screen.findByText("Import JSON"));
+        const textarea = document.querySelector("textarea.form-input") as HTMLTextAreaElement;
+        expect(textarea).toBeTruthy();
+        fireEvent.change(textarea, {
+            target: { value: JSON.stringify({ mcpServers: { browser: { command: "npx", args: ["-y", "@playwright/mcp"], auto_start: true } } }) },
+        });
+        fireEvent.click(screen.getByText("Import"));
+
+        await waitFor(() => expect(RegisterLocalMCPServer).toHaveBeenCalledTimes(1));
+        expect(vi.mocked(RegisterLocalMCPServer).mock.calls[0][0]).toEqual(expect.objectContaining({
+            name: "browser",
+            command: "npx",
+            auto_start: false,
+        }));
+        await waitFor(() => expect(ListLocalMCPServers).toHaveBeenCalled());
+        expect(SyncLocalMCPServers).not.toHaveBeenCalled();
+    });
+
     it("requires confirmation before retrying a managed runtime blocker", async () => {
         servers = [{ ...jiraServer, managed: true, runtime_sync_status: "needs_review" }];
         const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);

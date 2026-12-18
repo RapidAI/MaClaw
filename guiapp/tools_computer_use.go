@@ -817,6 +817,10 @@ func cuRestoreOperatedApp(sess *computeruse.Session, title string, honorHalo boo
 	if paused, stopped := sess.ControlState(); paused || stopped {
 		return false
 	}
+	if holder := desktopScreenInputGate.mbotOccupant(); holder != "" {
+		log.Printf("[computer-use] will not raise %q: the screen is in use by bot %s", title, holder)
+		return false
+	}
 	fg := strings.TrimSpace(cuForegroundTitle())
 	if computeruse.TitleBlocked(fg) || computeruse.TitleBlocked(cuFocusPolicyTitle(title)) {
 		return false
@@ -1416,6 +1420,9 @@ var computerUseRefreshCapture = captureComputerUseRefresh
 
 func cuFinishAction(prefix string, window ...string) string {
 	prefix = cuAppendRaisedNote(prefix)
+	if skydiveBound() {
+		skydiveMarkActionTime()
+	}
 	// A script takes one crop at the end. One crop per action would cost a
 	// screenshot and an OCR pass per line. The switch belongs to the
 	// running session, so another chat tab keeps its own crop.
@@ -1482,7 +1489,13 @@ func cuRefreshForeground(prefix, windowHint string) (out string) {
 		out = cuAppendRaisedNote(out)
 	}()
 	window := cuOperatedWindow(windowHint)
-	if live, ok := skydiveRefreshTarget(window); ok {
+	if live, ok, fresh := skydiveRefreshTarget(window); !fresh {
+		cuSession().InvalidateLabels()
+		cuCancelLabelPrefetch()
+		clearComputerUseModelImages()
+		line := computerUseRememberExperience(computeruse.ExperienceAppID(window), computeruse.NoteRefreshFailed, false)
+		return computerUseAppendExperience(prefix+"\nrefresh failed; call computer_observe again", line)
+	} else if ok {
 		window = live
 	} else if window != "" && !computeruse.CropIsForeground(window, cuForegroundTitle()) {
 		// The shot is the window rectangle. If this app is still behind
@@ -1852,6 +1865,11 @@ func cuHandleFocus(args map[string]interface{}) string {
 	}
 	skydiveInjectEnter()
 	defer skydiveInjectLeave()
+	if release, busy := cuLeaseScreenForInput("computer_focus"); busy != "" {
+		return busy
+	} else {
+		defer release()
+	}
 	window := guiStrArg(args, "window", "")
 	// cuIntArg reads a number that arrived as a string too: a model may
 	// quote the id it got from computer_windows.
@@ -2687,6 +2705,11 @@ func cuHandleSelect(args map[string]interface{}) string {
 	}
 	skydiveInjectEnter()
 	defer skydiveInjectLeave()
+	if release, busy := cuLeaseScreenForInput("computer_select"); busy != "" {
+		return busy
+	} else {
+		defer release()
+	}
 	sess := cuSession()
 	if msg := cuRequireSameWindow(sess); msg != "" {
 		return "computer_select: " + msg
@@ -2759,6 +2782,11 @@ func cuHandleScrollIntoView(args map[string]interface{}) string {
 	}
 	skydiveInjectEnter()
 	defer skydiveInjectLeave()
+	if release, busy := cuLeaseScreenForInput("computer_scroll_into_view"); busy != "" {
+		return busy
+	} else {
+		defer release()
+	}
 	sess := cuSession()
 	if msg := cuRequireSameWindow(sess); msg != "" {
 		return "computer_scroll_into_view: " + msg

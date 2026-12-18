@@ -14,21 +14,84 @@ import (
 const skydiveOwner = "skydive"
 
 // skydiveFreshFrameWait is how long a Skydive refresh waits for a frame
-// newer than the click before it captures. It is not added to the shared
-// post-action settle used by ordinary computer use.
+// newer than the last action before it captures. It is not added to the
+// shared post-action settle used by ordinary computer use.
 var skydiveFreshFrameWait = 400 * time.Millisecond
 
-// skydiveFreshFrameWaitFn is the wait itself. Tests replace it so a refresh
-// decision does not sleep.
-var skydiveFreshFrameWaitFn = func() {
-	if skydiveFreshFrameWait > 0 {
-		time.Sleep(skydiveFreshFrameWait)
+// skydiveFreshFramePoll is how often the refresh wait rechecks the frame
+// completion time. Tests replace skydiveNowFn/skydiveSleepFn instead.
+var skydiveFreshFramePoll = 15 * time.Millisecond
+
+// skydiveNowFn and skydiveSleepFn are the clock seams for fresh-frame waits,
+// utterance TTL, backoff and acting windows. Tests replace them.
+var (
+	skydiveNowFn   = time.Now
+	skydiveSleepFn = func(d time.Duration) {
+		if d > 0 {
+			time.Sleep(d)
+		}
 	}
+)
+
+// Thresholds from the live-desktop plan. They are not an API.
+const (
+	skydiveVoiceTTL            = 60 * time.Second
+	skydiveModelTimeoutWake    = 45 * time.Second
+	skydiveModelTimeoutPartial = 15 * time.Second
+	skydiveBackoffAfter        = 3
+	skydiveBackoffBase         = 30 * time.Second
+	skydiveBackoffMax          = 5 * time.Minute
+	skydiveModelFailLimit      = 6
+	skydiveNoVoiceActionLimit  = 5
+	skydiveActingWindow        = 2 * time.Second
+)
+
+// skydiveStatusDimension is a fixed list of status reasons. Keeping the
+// taxonomy in one place keeps logs and tests aligned.
+const (
+	skydiveReasonDisarmed      = "disarmed"
+	skydiveReasonPaused        = "paused"
+	skydiveReasonStopped       = "stopped"
+	skydiveReasonLeaseLost     = "lease_lost"
+	skydiveReasonStepsExhausted = "steps_exhausted"
+	skydiveReasonWindowHung    = "window_hung"
+	skydiveReasonInputDenied   = "input_denied"
+	skydiveReasonMicFailed     = "mic_failed"
+	skydiveReasonChatBusy      = "chat_busy"
+	skydiveReasonBackoff       = "backoff"
+	skydiveReasonWhitelist     = "whitelist_denied"
+	skydiveReasonStaleObserve  = "stale_observe"
+	skydiveReasonPartialBudget = "partial_budget"
+	skydiveReasonNoVoice       = "no_voice"
+	skydiveReasonDone          = "done"
+	skydiveReasonSecurityWindow = "security_window"
+)
+
+var errSkydiveSecurityWindow = errors.New("skydive: security window")
+var errSkydiveBackoff = errors.New("skydive: model backoff")
+
+// skydivePreflightFn checks the model and speech-recognition prerequisites
+// before arming. Tests replace it.
+var skydivePreflightFn = func(a *App) error {
+	if a == nil {
+		return errors.New("应用尚未就绪")
+	}
+	if !a.IsASRReady() {
+		return errors.New("语音识别还没准备好")
+	}
+	cfg := a.aiAssistantUpstreamLLMConfig()
+	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
+		return errors.New("模型服务还没有配置")
+	}
+	return nil
 }
 
 // skydiveProbeForeground tries one foreground crop before arming. A failure
 // leaves the switch off. Tests replace it; production captures the crop.
 var skydiveProbeForeground = func() error {
+	if computeruse.TitleBlocked(cuForegroundTitle()) {
+		return errSkydiveSecurityWindow
+	}
 	_, err := captureComputerUseScreen(0, "", true)
 	return err
 }
@@ -37,10 +100,11 @@ var skydiveProbeForeground = func() error {
 // that file and does not take the process lease.
 var skydiveLeasePathFn = computerUseLeasePath
 
-// skydiveObservedByG records which goroutine has observed in this wake.
-// A screen wake and a partial can run together. One must not borrow the
-// other's observe, and a pixel click on a goroutine that has not observed
-// must not run MapVisionClick.
+// skydiveObservedByG records the observation generation for the current
+// goroutine. A pixel click on a goroutine that has not observed in this
+// generation must not run MapVisionClick. With a single decision maker only
+// one actor observes at a time; the per-goroutine table still keeps observe
+// and dispatch on the same goroutine honest.
 var (
 	skydiveObservedMu  sync.Mutex
 	skydiveObservedByG = map[uint64]uint64{}
@@ -109,25 +173,58 @@ var skydiveWrote struct {
 // does not emit them.
 var skydiveQuiet atomic.Bool
 
+// skydiveActorMu serialises observe -> model -> commit. A new voice partial
+// preempts a running wake by cancelling its actor context and bumping
+// actorGen; the worker still holds the mutex until it notices the stale beat
+// and releases.
+var skydiveActorMu sync.Mutex
+
 type skydiveRuntime struct {
 	mu             sync.Mutex
 	armed          bool
 	epoch          uint64
+	actorGen       uint64
 	observeGen     uint64
 	sessionKey     string
 	utterance      string
+	utteranceAt    time.Time
 	app            *App
 	cancel         context.CancelFunc
+	actorCancel    context.CancelFunc
 	ctx            context.Context
 	frames         []skydiveFrame
 	lastAction     string
+	lastFrameAt    time.Time
+	actionAt       time.Time
 	inFlightTools  int
 	pendingRelease bool
 	pendingForget  bool
 	pendingEpoch   uint64
+
+	statusSeq   uint64
+	reason      string
+	pendingWake bool
+	wakeRunning bool
+	wakeEpoch   uint64
+	loopDone    chan struct{}
+
+	partialGen         uint64
+	partialText        string
+	partialHas         bool
+	partialWorker      bool
+	partialWorkerEpoch uint64
+	partialCount       int
+	partialLastActed   string
+
+	modelFailures  int
+	backoffUntil   time.Time
+	noVoiceActions int
+	roundRequestID string
 }
 
 var skydiveRT skydiveRuntime
+
+var skydiveActingUntil atomic.Int64
 
 func skydiveRuntimeSnapshot() (armed bool, epoch uint64) {
 	skydiveRT.mu.Lock()
@@ -136,8 +233,9 @@ func skydiveRuntimeSnapshot() (armed bool, epoch uint64) {
 }
 
 func skydiveRuntimeEpochValid(epoch uint64) bool {
-	armed, current := skydiveRuntimeSnapshot()
-	return armed && epoch != 0 && current == epoch
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydiveRT.armed && epoch != 0 && skydiveRT.epoch == epoch
 }
 
 func skydiveModelContext() context.Context {
@@ -147,6 +245,41 @@ func skydiveModelContext() context.Context {
 		return nil
 	}
 	return skydiveRT.ctx
+}
+
+// skydiveBeginActor starts a new decision. It bumps actorGen and derives a
+// cancellable context used for the model call so a voice partial or a disarm
+// can cancel the in-flight request.
+func skydiveBeginActor(epoch uint64) (gen uint64, ctx context.Context, cancel context.CancelFunc) {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	if !skydiveRT.armed || skydiveRT.epoch != epoch || skydiveRT.ctx == nil {
+		return 0, nil, nil
+	}
+	skydiveRT.actorGen++
+	gen = skydiveRT.actorGen
+	ctx, cancel = context.WithCancel(skydiveRT.ctx)
+	skydiveRT.actorCancel = cancel
+	return gen, ctx, cancel
+}
+
+func skydiveEndActor(gen uint64, cancel context.CancelFunc) {
+	if cancel != nil {
+		cancel()
+	}
+	skydiveRT.mu.Lock()
+	if skydiveRT.actorGen == gen {
+		skydiveRT.actorCancel = nil
+	}
+	skydiveRT.mu.Unlock()
+}
+
+func skydiveCancelActorLocked() {
+	skydiveRT.actorGen++
+	if skydiveRT.actorCancel != nil {
+		skydiveRT.actorCancel()
+		skydiveRT.actorCancel = nil
+	}
 }
 
 func skydiveEnterTool() {
@@ -259,91 +392,36 @@ func skydiveWatchLease() bool {
 	if !skydiveForeignLease() && !skydiveLeaseLost() {
 		return false
 	}
-	skydiveDisarmFromControl()
+	skydiveDisarmControl(skydiveReasonLeaseLost)
 	return true
 }
 
-// SkydiveArm turns the live loop on. It does not take the process lease,
-// does not bind the global computer-use owner, and does not create a session
-// in order to skip a pause or a stop.
-func (a *App) SkydiveArm(sessionKey string, voiceListening bool) error {
-	if voiceListening {
-		return errors.New("麦克风正被助手占用")
-	}
-	if !computerUseToolsEnabled() {
-		return errors.New("Computer Use 已关闭，先在设置里打开")
-	}
-	if paused, stopped := skydiveControlLatch(); paused {
-		return errors.New("Computer Use 已暂停，先恢复后再开 Skydive")
-	} else if stopped {
-		return errors.New("Computer Use 已停止，先重置后再开 Skydive")
-	}
-	if skydiveForeignLease() || skydiveLeaseLost() {
-		return errors.New("另一台程序正在操作这台电脑")
-	}
-	if skydiveProbeForeground != nil {
-		if err := skydiveProbeForeground(); err != nil {
-			return errors.New("读不到前台窗口")
-		}
-	}
-	skydiveRT.mu.Lock()
-	if skydiveRT.armed {
-		skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
-		skydiveRT.mu.Unlock()
-		return nil
-	}
-	skydiveRT.mu.Unlock()
-	skydiveResetPartials()
-	skydiveClearAllWakeObserved()
-	skydiveRT.mu.Lock()
-	if skydiveRT.armed {
-		skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
-		skydiveRT.mu.Unlock()
-		return nil
-	}
-	if sess := cuSessionForOwner(skydiveOwner); sess != nil {
-		sess.ResetSteps()
-		sess.ClearInputDenied()
-		sess.ClearWindowHung()
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	skydiveRT.epoch++
-	skydiveRT.armed = true
-	skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
-	skydiveRT.utterance = ""
-	skydiveRT.lastAction = ""
-	skydiveRT.app = a
-	skydiveRT.cancel = cancel
-	skydiveRT.ctx = ctx
-	skydiveRT.pendingRelease = false
-	skydiveRT.pendingForget = false
-	skydiveRT.pendingEpoch = 0
-	skydiveRT.mu.Unlock()
-	go skydiveLoop(ctx)
-	return nil
-}
-
-// SkydiveDisarm stops the loop. A paused or stopped Skydive session stays,
-// so the operator latch is still there on the next arm. This does not cancel
-// the assistant, does not release the process lease, and does not call
-// acceptanceStopCancel.
-func (a *App) SkydiveDisarm() error {
-	skydiveDisarmFromControl()
-	skydiveRT.mu.Lock()
-	if skydiveRT.inFlightTools > 0 && !skydiveRT.armed && skydiveRT.pendingRelease {
-		skydiveRT.pendingForget = true
-		skydiveRT.mu.Unlock()
-		return nil
-	}
-	skydiveRT.mu.Unlock()
-	skydiveForgetSessionIfClean()
-	return nil
-}
-
-// SkydiveStatus is the switch the rail reads. Pressed means the loop is running.
-func (a *App) SkydiveStatus() map[string]any {
+// skydiveVoiceFresh reports whether the operator said something within the
+// freshness TTL. Never spoken or expired speech is not fresh.
+func skydiveVoiceFresh() bool {
 	skydiveRT.mu.Lock()
 	defer skydiveRT.mu.Unlock()
+	return skydiveUtteranceFreshLocked(skydiveNowFn())
+}
+
+func skydiveUtteranceFreshLocked(now time.Time) bool {
+	if strings.TrimSpace(skydiveRT.utterance) == "" || skydiveRT.utteranceAt.IsZero() {
+		return false
+	}
+	return !now.After(skydiveRT.utteranceAt.Add(skydiveVoiceTTL))
+}
+
+func skydiveBackoffBlocked() bool {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydiveBackoffBlockedLocked(skydiveNowFn())
+}
+
+func skydiveBackoffBlockedLocked(now time.Time) bool {
+	return !skydiveRT.backoffUntil.IsZero() && now.Before(skydiveRT.backoffUntil)
+}
+
+func skydiveStatusLocked() map[string]any {
 	phase := "off"
 	if skydiveRT.armed {
 		phase = "on"
@@ -352,22 +430,190 @@ func (a *App) SkydiveStatus() map[string]any {
 		}
 	}
 	return map[string]any{
-		"armed":       skydiveRT.armed,
-		"phase":       phase,
-		"session_key": skydiveRT.sessionKey,
+		"seq":          skydiveRT.statusSeq,
+		"armed":        skydiveRT.armed,
+		"phase":        phase,
+		"reason":       skydiveRT.reason,
+		"pending_wake": skydiveRT.pendingWake,
+		"session_key":  skydiveRT.sessionKey,
 	}
 }
 
-func skydiveDisarmFromControl() {
+func skydiveBumpStatusLocked() map[string]any {
+	skydiveRT.statusSeq++
+	return skydiveStatusLocked()
+}
+
+func skydiveEmitStatusPayload(st map[string]any, app *App) {
+	if st == nil {
+		return
+	}
+	if app == nil {
+		app = skydiveCurrentApp()
+	}
+	if app != nil {
+		app.emitEvent("skydive:status", st)
+	}
+}
+
+// skydivePublishStatus bumps the status sequence and emits skydive:status.
+// It must be called without skydiveRT.mu held.
+func skydivePublishStatus() map[string]any {
+	skydiveRT.mu.Lock()
+	st := skydiveBumpStatusLocked()
+	app := skydiveRT.app
+	skydiveRT.mu.Unlock()
+	skydiveEmitStatusPayload(st, app)
+	return st
+}
+
+// skydiveSetReason records a status reason and emits the new status when it
+// changed. Transient errors while disarmed are ignored.
+func skydiveSetReason(reason string) {
+	skydiveRT.mu.Lock()
+	if !skydiveRT.armed && reason != skydiveReasonDisarmed {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	if skydiveRT.reason == reason {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	skydiveRT.reason = reason
+	st := skydiveBumpStatusLocked()
+	app := skydiveRT.app
+	skydiveRT.mu.Unlock()
+	skydiveEmitStatusPayload(st, app)
+}
+
+func skydiveStatusSnapshot() map[string]any {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydiveStatusLocked()
+}
+
+func skydiveResetPartialsLocked() {
+	skydiveRT.partialGen++
+	skydiveRT.partialText = ""
+	skydiveRT.partialHas = false
+	skydiveRT.partialCount = 0
+	skydiveRT.partialLastActed = ""
+}
+
+func skydiveResetPartials() {
+	skydiveRT.mu.Lock()
+	skydiveResetPartialsLocked()
+	skydiveRT.mu.Unlock()
+}
+
+// SkydiveArm turns the live loop on. It does not take the process lease,
+// does not bind the global computer-use owner, and does not create a session
+// in order to skip a pause or a stop.
+func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any, error) {
+	if voiceListening {
+		return skydiveStatusSnapshot(), errors.New("麦克风正被助手占用")
+	}
+	if !computerUseToolsEnabled() {
+		return skydiveStatusSnapshot(), errors.New("Computer Use 已关闭，先在设置里打开")
+	}
+	if skydivePreflightFn != nil {
+		if err := skydivePreflightFn(a); err != nil {
+			skydiveSetReason(skydiveReasonBackoff)
+			return skydiveStatusSnapshot(), err
+		}
+	}
+	if paused, stopped := skydiveControlLatch(); paused {
+		return skydiveStatusSnapshot(), errors.New("Computer Use 已暂停，先恢复后再开 Skydive")
+	} else if stopped {
+		return skydiveStatusSnapshot(), errors.New("Computer Use 已停止，先重置后再开 Skydive")
+	}
+	if skydiveForeignLease() || skydiveLeaseLost() {
+		return skydiveStatusSnapshot(), errors.New("另一台程序正在操作这台电脑")
+	}
+	if skydiveProbeForeground != nil {
+		if err := skydiveProbeForeground(); err != nil {
+			if errors.Is(err, errSkydiveSecurityWindow) {
+				return skydiveStatusSnapshot(), errors.New("当前是安全窗口，不能开启 Skydive")
+			}
+			return skydiveStatusSnapshot(), errors.New("读不到前台窗口")
+		}
+	}
+	skydiveRT.mu.Lock()
+	if skydiveRT.armed {
+		skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
+		st := skydiveBumpStatusLocked()
+		skydiveRT.mu.Unlock()
+		skydiveEmitStatusPayload(st, a)
+		return st, nil
+	}
+	skydiveResetPartialsLocked()
+	if sess := cuSessionForOwner(skydiveOwner); sess != nil {
+		sess.ResetSteps()
+		sess.ClearInputDenied()
+		sess.ClearWindowHung()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	skydiveRT.epoch++
+	epoch := skydiveRT.epoch
+	skydiveRT.armed = true
+	skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
+	skydiveRT.utterance = ""
+	skydiveRT.utteranceAt = time.Time{}
+	skydiveRT.lastAction = ""
+	skydiveRT.lastFrameAt = time.Time{}
+	skydiveRT.actionAt = time.Time{}
+	skydiveRT.app = a
+	skydiveRT.cancel = cancel
+	skydiveRT.actorCancel = nil
+	skydiveRT.ctx = ctx
+	skydiveRT.pendingRelease = false
+	skydiveRT.pendingForget = false
+	skydiveRT.pendingEpoch = 0
+	skydiveRT.actorGen++
+	skydiveRT.reason = ""
+	skydiveRT.pendingWake = false
+	skydiveRT.wakeRunning = false
+	skydiveRT.wakeEpoch = epoch
+	skydiveRT.partialWorker = false
+	skydiveRT.partialWorkerEpoch = epoch
+	skydiveRT.modelFailures = 0
+	skydiveRT.backoffUntil = time.Time{}
+	skydiveRT.noVoiceActions = 0
+	skydiveRT.roundRequestID = ""
+	done := make(chan struct{})
+	skydiveRT.loopDone = done
+	st := skydiveBumpStatusLocked()
+	skydiveRT.mu.Unlock()
+	skydiveClearAllWakeObserved()
+	skydiveClearLanding()
+	skydiveEmitStatusPayload(st, a)
+	go skydiveLoop(ctx, epoch, done)
+	return st, nil
+}
+
+// skydiveDisarmCore updates the runtime and cancels in-flight work. It does
+// not forget a paused or stopped session.
+func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.mu.Lock()
 	skydiveRT.armed = false
 	skydiveRT.epoch++
+	skydiveCancelActorLocked()
 	cancel := skydiveRT.cancel
 	skydiveRT.cancel = nil
 	skydiveRT.ctx = nil
 	skydiveRT.frames = nil
 	skydiveRT.lastAction = ""
 	skydiveRT.utterance = ""
+	skydiveRT.utteranceAt = time.Time{}
+	skydiveRT.lastFrameAt = time.Time{}
+	skydiveRT.actionAt = time.Time{}
+	skydiveRT.pendingWake = false
+	skydiveRT.reason = reason
+	skydiveResetPartialsLocked()
+	skydiveRT.modelFailures = 0
+	skydiveRT.backoffUntil = time.Time{}
+	skydiveRT.noVoiceActions = 0
+	skydiveRT.roundRequestID = ""
 	inFlight := skydiveRT.inFlightTools
 	skydiveRT.pendingForget = false
 	if inFlight > 0 {
@@ -376,8 +622,11 @@ func skydiveDisarmFromControl() {
 	} else {
 		skydiveRT.pendingRelease = false
 	}
+	if app == nil {
+		app = skydiveRT.app
+	}
+	st := skydiveBumpStatusLocked()
 	skydiveRT.mu.Unlock()
-	skydiveResetPartials()
 	skydiveClearLanding()
 	skydiveClearAllWakeObserved()
 	if skydiveHideCircle != nil {
@@ -386,9 +635,57 @@ func skydiveDisarmFromControl() {
 	if cancel != nil {
 		cancel()
 	}
+	skydiveEmitStatusPayload(st, app)
+	return st, inFlight
+}
+
+func skydiveDisarmControl(reason string) {
+	st, inFlight := skydiveDisarmCore(reason, nil)
+	_ = st
 	if inFlight == 0 {
 		releaseComputerUseSessionForOwner(skydiveOwner)
 	}
+}
+
+func skydiveDisarmFromControl() {
+	skydiveDisarmControl(skydiveReasonDisarmed)
+}
+
+func skydiveDisarmWithReason(a *App, reason string) (map[string]any, error) {
+	st, inFlight := skydiveDisarmCore(reason, a)
+	if inFlight > 0 {
+		skydiveRT.mu.Lock()
+		if !skydiveRT.armed && skydiveRT.pendingRelease {
+			skydiveRT.pendingForget = true
+		}
+		skydiveRT.mu.Unlock()
+		return st, nil
+	}
+	// Model-only and gate-waiting stages release immediately on disarm.
+	releaseComputerUseSessionForOwner(skydiveOwner)
+	skydiveForgetSessionIfClean()
+	return st, nil
+}
+
+// SkydiveDisarm stops the loop. A paused or stopped Skydive session stays,
+// so the operator latch is still there on the next arm. This does not cancel
+// the assistant, does not release the process lease, and does not call
+// acceptanceStopCancel.
+func (a *App) SkydiveDisarm() (map[string]any, error) {
+	return skydiveDisarmWithReason(a, skydiveReasonDisarmed)
+}
+
+// SkydiveMicFailed is called by the rail when the microphone was refused,
+// timed out, or its track ended unexpectedly.
+func (a *App) SkydiveMicFailed() (map[string]any, error) {
+	return skydiveDisarmWithReason(a, skydiveReasonMicFailed)
+}
+
+// SkydiveStatus is the switch the rail reads. Pressed means the loop is running.
+func (a *App) SkydiveStatus() map[string]any {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydiveStatusLocked()
 }
 
 func skydiveForgetSessionIfClean() {
@@ -402,7 +699,30 @@ func skydiveForgetSessionIfClean() {
 	resetComputerUseSessionForOwner(skydiveOwner)
 }
 
-func skydiveLoop(ctx context.Context) {
+func skydiveForegroundBlocked() bool {
+	return computeruse.TitleBlocked(strings.TrimSpace(cuForegroundTitle()))
+}
+
+func skydiveForegroundTitle() string {
+	return strings.TrimSpace(cuForegroundTitle())
+}
+
+// skydiveObserveRefused recognises an observe that could not read the live
+// foreground, including a blocked security window.
+func skydiveObserveRefused(msg string) bool {
+	if strings.Contains(msg, "not in the foreground") || strings.Contains(msg, "could not bring") {
+		return true
+	}
+	if strings.Contains(msg, "skydive: security window") || strings.Contains(msg, "security window") {
+		return true
+	}
+	return false
+}
+
+func skydiveLoop(ctx context.Context, epoch uint64, done chan struct{}) {
+	if done != nil {
+		defer close(done)
+	}
 	tick := skydiveDiffTick
 	if tick <= 0 {
 		tick = 120 * time.Millisecond
@@ -410,13 +730,13 @@ func skydiveLoop(ctx context.Context) {
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	var prev []byte
-	lastWake := time.Now()
+	lastWake := skydiveNowFn()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-ticker.C:
-			if !skydiveArmed() {
+		case <-ticker.C:
+			if !skydiveRuntimeEpochValid(epoch) {
 				return
 			}
 			if skydiveWatchLease() {
@@ -425,22 +745,54 @@ func skydiveLoop(ctx context.Context) {
 			if skydiveYieldToAcceptance() {
 				continue
 			}
+			if skydiveShouldRetryPendingWake(epoch) {
+				go skydiveRunWake(skydiveCurrentApp())
+			}
+			if skydiveForegroundBlocked() {
+				prev = prev[:0]
+				continue
+			}
 			frame, err := skydiveReadForeground()
 			if err != nil || len(frame.pixels) == 0 {
 				continue
 			}
 			skydiveRememberFrame(frame)
+			now := skydiveNowFn()
 			if skydiveDiffWakes(prev, frame.pixels, now.Sub(lastWake), skydiveActingNow()) {
-				lastWake = now
-				if skydiveOnDiffWake != nil {
-					skydiveOnDiffWake()
-				} else {
-					skydiveRunWake(skydiveCurrentApp())
+				if skydiveVoiceFresh() && !skydiveBackoffBlocked() {
+					lastWake = now
+					if skydiveOnDiffWake != nil {
+						skydiveOnDiffWake()
+					} else {
+						go skydiveRunWake(skydiveCurrentApp())
+					}
 				}
 			}
 			prev = append(prev[:0], frame.pixels...)
 		}
 	}
+}
+
+func skydiveShouldRetryPendingWake(epoch uint64) bool {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	if !skydiveRT.armed || skydiveRT.epoch != epoch {
+		return false
+	}
+	if !skydiveRT.pendingWake || skydiveRT.wakeRunning {
+		return false
+	}
+	if skydiveRT.partialHas || skydiveRT.partialWorker {
+		return false
+	}
+	if skydiveBackoffBlockedLocked(skydiveNowFn()) || skydiveScreenBusy() {
+		return false
+	}
+	if !skydiveUtteranceFreshLocked(skydiveNowFn()) {
+		skydiveRT.pendingWake = false
+		return false
+	}
+	return true
 }
 
 // skydiveBeginWake marks the screen as a chat computer-use turn before the
@@ -457,21 +809,71 @@ func skydiveYieldToAcceptance() bool {
 	return acceptanceDriving.Load()
 }
 
-func skydiveWaitFreshFrame() {
-	if skydiveFreshFrameWaitFn != nil {
-		skydiveFreshFrameWaitFn()
+// skydiveLastFrameAt returns the completion time of the newest captured
+// foreground frame.
+func skydiveLastFrameAt() time.Time {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydiveRT.lastFrameAt
+}
+
+// skydiveWaitFreshFrame waits until a frame finished after actionAt, or
+// returns false after skydiveFreshFrameWait.
+func skydiveWaitFreshFrame(actionAt time.Time) bool {
+	if actionAt.IsZero() {
+		actionAt = skydiveNowFn()
+	}
+	deadline := actionAt.Add(skydiveFreshFrameWait)
+	for {
+		if skydiveLastFrameAt().After(actionAt) {
+			return true
+		}
+		now := skydiveNowFn()
+		if !now.Before(deadline) {
+			return false
+		}
+		wait := skydiveFreshFramePoll
+		if rem := deadline.Sub(now); rem < wait {
+			wait = rem
+		}
+		if wait > 0 {
+			skydiveSleepFn(wait)
+		}
 	}
 }
 
 // skydiveRefreshTarget is the window a Skydive refresh crops. It is the live
 // foreground, and the caller must not raise the previous app. Ordinary
-// computer use keeps the operated window and may raise it.
-func skydiveRefreshTarget(operated string) (string, bool) {
+// computer use keeps the operated window and may raise it. freshOK is false
+// when no frame newer than the action arrived within the wait or the
+// foreground is a security window.
+func skydiveRefreshTarget(operated string) (string, bool, bool) {
 	if !skydiveBound() {
-		return operated, false
+		return operated, false, true
 	}
-	skydiveWaitFreshFrame()
-	return strings.TrimSpace(cuForegroundTitle()), true
+	skydiveRT.mu.Lock()
+	actionAt := skydiveRT.actionAt
+	skydiveRT.mu.Unlock()
+	live := skydiveForegroundTitle()
+	if computeruse.TitleBlocked(live) {
+		return live, true, false
+	}
+	if !skydiveWaitFreshFrame(actionAt) {
+		return skydiveForegroundTitle(), true, false
+	}
+	live = skydiveForegroundTitle()
+	if computeruse.TitleBlocked(live) {
+		return live, true, false
+	}
+	return live, true, true
+}
+
+// skydiveMarkActionTime records when this Skydive action started so the
+// post-action refresh waits for a frame captured after it.
+func skydiveMarkActionTime() {
+	skydiveRT.mu.Lock()
+	skydiveRT.actionAt = skydiveNowFn()
+	skydiveRT.mu.Unlock()
 }
 
 type skydiveSnap struct {
@@ -579,26 +981,6 @@ func skydiveBeginToolEpoch(epoch uint64) bool {
 	return true
 }
 
-// skydiveBeginBeatTool atomically verifies the beat's arm epoch and observe
-// generation, then marks one tool in flight. A stop or a newer observation
-// that lands while the caller waits for the inject lock refuses the tool.
-func skydiveBeginBeatTool(beat *skydiveBeat) bool {
-	skydiveRT.mu.Lock()
-	defer skydiveRT.mu.Unlock()
-	if beat != nil && beat.bound() {
-		if !skydiveRT.armed || skydiveRT.epoch != beat.epoch {
-			return false
-		}
-		if beat.observeGen != 0 && beat.observeGen != skydiveRT.observeGen {
-			return false
-		}
-	}
-	skydiveRT.inFlightTools++
-	return true
-}
-
-// skydiveRunToolEpoch waits for the inject lock and then verifies that the
-// arm epoch captured before the wait is still current.
 func skydiveRunToolEpoch(epoch uint64, fn func()) bool {
 	skydiveInjectEnter()
 	defer skydiveInjectLeave()
@@ -607,24 +989,6 @@ func skydiveRunToolEpoch(epoch uint64, fn func()) bool {
 	}
 	skydiveRunToolWithEntered(fn)
 	return true
-}
-
-// skydiveRunToolBeat revalidates a beat after the inject lock is held. The
-// check before lock acquisition is only an early out; a stop that lands while
-// this goroutine waits must still block the tool call.
-func skydiveRunToolBeat(beat *skydiveBeat, fn func()) bool {
-	skydiveInjectEnter()
-	defer skydiveInjectLeave()
-	if !skydiveBeginBeatTool(beat) {
-		return false
-	}
-	skydiveRunToolWithEntered(fn)
-	return true
-}
-
-func skydiveRunToolBody(fn func()) {
-	skydiveEnterTool()
-	skydiveRunToolWithEntered(fn)
 }
 
 func skydiveRunToolWithEntered(fn func()) {
@@ -651,4 +1015,18 @@ func computerUseSessionKeepLocked(owner, keep string) bool {
 	}
 	paused, stopped := sess.ControlState()
 	return paused || stopped
+}
+
+// skydiveIdleForTest reports whether no wake/partial worker or tool is in
+// flight. Tests wait for this before restoring hooks.
+func skydiveIdleForTest() bool {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return !skydiveRT.wakeRunning && !skydiveRT.partialWorker && skydiveRT.inFlightTools == 0
+}
+
+func skydiveLoopDone() <-chan struct{} {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydiveRT.loopDone
 }

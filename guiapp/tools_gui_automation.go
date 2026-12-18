@@ -173,7 +173,15 @@ func registerGUIAutomationTools(registry *ToolRegistry, loopMgr *BackgroundLoopM
 				return string(result)
 			}
 
-			// Fallback: synchronous execution
+			// Fallback: synchronous execution. The replay moves the real
+			// mouse and keyboard, so it holds the screen like chat input.
+			release, busy := cuLeaseScreenForInput("gui_replay")
+			if busy != "" {
+				errResp := map[string]interface{}{"status": "failed", "error": busy}
+				result, _ := json.Marshal(errResp)
+				return string(result)
+			}
+			defer release()
 			state, err := replayer.Replay(flow, overrides)
 			if err != nil {
 				errResp := map[string]interface{}{"status": "failed", "error": err.Error()}
@@ -244,12 +252,17 @@ func registerGUIAutomationTools(registry *ToolRegistry, loopMgr *BackgroundLoopM
 		Handler: func(args map[string]interface{}) string {
 			x := guiIntArg(args, "x", 0)
 			y := guiIntArg(args, "y", 0)
-			return skydiveBeforeGUIInject(func() string {
-				if err := inputSim.Click(x, y); err != nil {
-					return fmt.Sprintf("点击失败: %s", err)
-				}
-				return fmt.Sprintf("已点击坐标 (%d, %d)", x, y)
-			})
+			skydiveInjectEnter()
+			defer skydiveInjectLeave()
+			if release, busy := cuLeaseScreenForInput("gui_click"); busy != "" {
+				return busy
+			} else {
+				defer release()
+			}
+			if err := inputSim.Click(x, y); err != nil {
+				return fmt.Sprintf("点击失败: %s", err)
+			}
+			return fmt.Sprintf("已点击坐标 (%d, %d)", x, y)
 		},
 	})
 
@@ -275,15 +288,20 @@ func registerGUIAutomationTools(registry *ToolRegistry, loopMgr *BackgroundLoopM
 			if text == "" {
 				return "缺少 text 参数"
 			}
-			return skydiveBeforeGUIInject(func() string {
-				if err := inputSim.Click(x, y); err != nil {
-					return fmt.Sprintf("点击失败: %s", err)
-				}
-				if err := inputSim.Type(text); err != nil {
-					return fmt.Sprintf("输入失败: %s", err)
-				}
-				return fmt.Sprintf("已在 (%d, %d) 输入 %d 个字符", x, y, len([]rune(text)))
-			})
+			skydiveInjectEnter()
+			defer skydiveInjectLeave()
+			if release, busy := cuLeaseScreenForInput("gui_type"); busy != "" {
+				return busy
+			} else {
+				defer release()
+			}
+			if err := inputSim.Click(x, y); err != nil {
+				return fmt.Sprintf("点击失败: %s", err)
+			}
+			if err := inputSim.Type(text); err != nil {
+				return fmt.Sprintf("输入失败: %s", err)
+			}
+			return fmt.Sprintf("已在 (%d, %d) 输入 %d 个字符", x, y, len([]rune(text)))
 		},
 	})
 
@@ -540,6 +558,16 @@ func runGUIReplayBackground(
 	startTime := time.Now()
 	flowName := flow.Name
 	totalSteps := len(flow.Steps)
+
+	// A replay moves the same mouse and keyboard as chat Computer Use.
+	// Hold the screen occupant for the whole run so an MBot cannot take it.
+	release, busy := cuLeaseScreenForInput("gui_replay")
+	if busy != "" {
+		log.Printf("[gui-replay-bg] refused: %s", busy)
+		emitGUIReplayStatus(statusC, loopCtx.ID, flowName, time.Since(startTime), false, 0, totalSteps, busy)
+		return
+	}
+	defer release()
 
 	log.Printf("[gui-replay-bg] starting replay: %s (%d steps)", flowName, totalSteps)
 	if activity != nil {

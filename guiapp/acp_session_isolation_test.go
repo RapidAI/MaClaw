@@ -45,6 +45,29 @@ func TestACPHostSessionsUseDistinctOwnersForSameWorkspace(t *testing.T) {
 	}
 }
 
+func TestACPHostReleaseConnectionDropsSessionWorkingDirs(t *testing.T) {
+	app := &App{}
+	host := newACPHostSession(app, "token", nil)
+	for _, cwd := range []string{filepath.Clean(t.TempDir()), filepath.Clean(t.TempDir())} {
+		if _, err := host.onSessionNew(mustJSON(t, map[string]any{"cwd": cwd})); err != nil {
+			t.Fatalf("session/new: %v", err)
+		}
+	}
+	owners := make([]string, 0, len(host.sessions))
+	for _, sess := range host.sessions {
+		owners = append(owners, sess.UserID)
+		if _, ok := app.acpSessionWorkingDirs.Load(sess.UserID); !ok {
+			t.Fatalf("session working dir missing for %q", sess.UserID)
+		}
+	}
+	host.releaseSessionWorkingDirs()
+	for _, owner := range owners {
+		if _, ok := app.acpSessionWorkingDirs.Load(owner); ok {
+			t.Fatalf("connection cleanup kept working dir for %q", owner)
+		}
+	}
+}
+
 func TestNormalizeAIAssistantSessionUserIDAcceptsACPScopedOwner(t *testing.T) {
 	owner := acpAssistantSessionOwnerID("acp_gui_123")
 	if got, err := normalizeAIAssistantSessionUserID(owner); err != nil || got != owner {

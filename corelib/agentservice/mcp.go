@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -459,6 +458,12 @@ func (s *Service) StartMCPServer(ctx context.Context, p Principal, serverID stri
 		if err := validateLocalMCPSpawnTarget(localEntry.Command); err != nil {
 			return nil, fmt.Errorf("local MCP binary rejected: %w", err)
 		}
+		if _, err := validateMCPCommandArgs(localEntry.Args); err != nil {
+			return nil, fmt.Errorf("invalid command args: %w", err)
+		}
+		if _, err := validateMCPEnv(localEntry.Env); err != nil {
+			return nil, fmt.Errorf("invalid command env: %w", err)
+		}
 		if err := runtime.startLocal(ctx, *localEntry); err != nil {
 			return nil, err
 		}
@@ -724,26 +729,7 @@ const mcpMaxArgLen = 4096
 // agentservice runs a second, independent MCP-over-HTTP stack (health probes
 // and tools/call) that never reached that code.
 func validateMCPRemoteEndpoint(raw string) error {
-	endpoint := strings.TrimSpace(raw)
-	if endpoint == "" {
-		return fmt.Errorf("endpoint_url is required")
-	}
-	parsed, err := url.Parse(endpoint)
-	if err != nil {
-		return fmt.Errorf("invalid endpoint_url: %w", err)
-	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return fmt.Errorf("endpoint_url must use http or https")
-	}
-	host := strings.Trim(strings.Trim(parsed.Hostname(), "[]"), ".")
-	if host == "" {
-		return fmt.Errorf("endpoint_url host is required")
-	}
-	if mcphttp.IsAlwaysBlockedMCPHost(host) {
-		return fmt.Errorf("endpoint_url host %q is always blocked (cloud metadata or link-local)", host)
-	}
-	return nil
+	return mcphttp.ValidateRemoteEndpoint(raw)
 }
 
 // validateMCPCommandArgs hardens the argv handed to exec.CommandContext.
@@ -760,23 +746,7 @@ func validateMCPRemoteEndpoint(raw string) error {
 // corrupt the newline-delimited JSON-RPC framing the client reads back over
 // stdio), and oversized argv.
 func validateMCPCommandArgs(in []string) ([]string, error) {
-	if len(in) > mcpMaxCommandArgs {
-		return nil, fmt.Errorf("too many args (limit %d)", mcpMaxCommandArgs)
-	}
-	out := make([]string, 0, len(in))
-	for i, slot := range in {
-		if slot == "" {
-			continue
-		}
-		if strings.ContainsAny(slot, "\r\n\x00") {
-			return nil, fmt.Errorf("arg %d contains a control character", i)
-		}
-		if len(slot) > mcpMaxArgLen {
-			return nil, fmt.Errorf("arg %d too long (limit %d bytes)", i, mcpMaxArgLen)
-		}
-		out = append(out, slot)
-	}
-	return out, nil
+	return mcphttp.ValidateCommandArgs(in)
 }
 
 // mcpEnvBlockedKeys are environment variable names that would let a local
@@ -816,37 +786,7 @@ var mcpEnvBlockedKeys = map[string]struct{}{
 // loader-injection names are present, and that values do not embed newline
 // sequences that bash / cmd would honor.
 func validateMCPEnv(in map[string]string) (map[string]string, error) {
-	if len(in) > 64 {
-		return nil, fmt.Errorf("too many env entries (limit 64)")
-	}
-	if len(in) == 0 {
-		return nil, nil
-	}
-	out := make(map[string]string, len(in))
-	for k, v := range in {
-		key := strings.TrimSpace(k)
-		if key == "" {
-			continue
-		}
-		if !envKeyAllowedRe.MatchString(key) {
-			return nil, fmt.Errorf("env key %q is not a valid POSIX/Win identifier", truncateForErr(key))
-		}
-		normalized := strings.ToLower(key)
-		if _, blocked := mcpEnvBlockedKeys[normalized]; blocked {
-			return nil, fmt.Errorf("env key %q is reserved for runtime safety", key)
-		}
-		if strings.ContainsAny(v, "\r\n\x00") {
-			return nil, fmt.Errorf("env value for %q must not contain newline / NUL", key)
-		}
-		if len(v) > 4096 {
-			return nil, fmt.Errorf("env value for %q too long (limit 4096 bytes)", key)
-		}
-		out[key] = v
-	}
-	if len(out) > 64 {
-		return nil, fmt.Errorf("too many env entries (limit 64)")
-	}
-	return out, nil
+	return mcphttp.ValidateEnv(in)
 }
 
 var envKeyAllowedRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -900,49 +840,7 @@ func untrustedLocalMCPSpawnDirs() []string {
 // directory's binaries "safe". The primary control is that registration never
 // spawns — see CreateMCPServer.
 func validateLocalMCPSpawnTarget(command string) error {
-	command = strings.TrimSpace(command)
-	if command == "" {
-		return fmt.Errorf("empty command")
-	}
-	if strings.ContainsAny(command, "\r\n\x00") {
-		return fmt.Errorf("command contains control characters")
-	}
-	resolved := command
-	// exec.LookPath refuses arguments and only looks at PATH; passing a
-	// fully-qualified path through returns it unchanged.
-	if !strings.ContainsAny(command, `/\`) {
-		lp, err := exec.LookPath(command)
-		if err != nil {
-			return fmt.Errorf("unable to resolve %q on PATH: %w", command, err)
-		}
-		resolved = lp
-	} else {
-		abs, err := filepath.Abs(command)
-		if err != nil {
-			return fmt.Errorf("unable to resolve %q to an absolute path: %w", command, err)
-		}
-		resolved = abs
-	}
-	// Walk symlinks; if the final target lives outside any allowed dir, reject.
-	target, err := filepath.EvalSymlinks(resolved)
-	if err != nil {
-		// Some binaries don't exist yet (rare for MCP servers but possible).
-		// Fall back to the lexical path of `resolved` so we still apply the
-		// directory check.
-		target = resolved
-	}
-	target = filepath.Clean(target)
-	dir := filepath.Clean(filepath.Dir(target))
-	trusted := mcpSpawnTrustedTestDirs()
-	for _, root := range untrustedLocalMCPSpawnDirs() {
-		if pathsEqual(dir, root) || isPathUnder(dir, root) {
-			if trustedDirContains(trusted, dir) {
-				continue
-			}
-			return fmt.Errorf("command resolves to %s, inside untrusted directory %s", truncateForErr(target), root)
-		}
-	}
-	return nil
+	return mcphttp.ValidateSpawnTarget(command)
 }
 
 // MACLAW_MCP_SPAWN_TRUST_DIRS is a test hook: `go test` builds the test
@@ -1465,6 +1363,18 @@ func (c *localMCPClient) Start(ctx context.Context) error {
 	if testing.Testing() && !localMCPCommandIsSelfReexec(c.entry) {
 		c.stateMu.Unlock()
 		return fmt.Errorf("%w: %q", errLocalMCPSpawnSuppressedUnderTest, c.entry.Command)
+	}
+	if err := validateLocalMCPSpawnTarget(c.entry.Command); err != nil {
+		c.stateMu.Unlock()
+		return fmt.Errorf("local MCP binary rejected: %w", err)
+	}
+	if _, err := validateMCPCommandArgs(c.entry.Args); err != nil {
+		c.stateMu.Unlock()
+		return fmt.Errorf("invalid command args: %w", err)
+	}
+	if _, err := validateMCPEnv(c.entry.Env); err != nil {
+		c.stateMu.Unlock()
+		return fmt.Errorf("invalid command env: %w", err)
 	}
 	childCtx, cancel := context.WithCancel(ctx)
 	// Same logon-Path resolution as the desktop local MCP client: a bare

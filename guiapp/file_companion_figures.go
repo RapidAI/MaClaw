@@ -105,6 +105,11 @@ var fileCompanionFigureRefRe = regexp.MustCompile(`(?i)(?:图\s*|figure\s*|fig\.
 var fileCompanionHostFigureRefRe = regexp.MustCompile(`图\s*(\d+)`)
 var fileCompanionSummaryRe = regexp.MustCompile(`(?i)(总结|概括|摘要|概述|主要内容|主要讲|讲的什么|说什么|讲什么|summar|overview|abstract|outline)`)
 
+// fileCompanionFigureCacheLimit bounds the per-document image inventory cache.
+// Inventories are rebuilt from the file when evicted; without a cap every
+// document opened in the companion keeps its parsed figure list forever.
+const fileCompanionFigureCacheLimit = 64
+
 // fileCompanionFigures is the open document's image inventory. The inventory is
 // recomputed only when the file itself changed, so asking several questions
 // about one document does not re-extract it every time.
@@ -145,6 +150,12 @@ func (a *App) fileCompanionFiguresBounded(canonical string, cheapOnly bool) []co
 	st.mu.Lock()
 	if st.figures == nil {
 		st.figures = map[string]*companionFigureInventory{}
+	}
+	if _, exists := st.figures[canonical]; !exists && len(st.figures) >= fileCompanionFigureCacheLimit {
+		for key := range st.figures {
+			delete(st.figures, key)
+			break
+		}
 	}
 	st.figures[canonical] = &companionFigureInventory{size: info.Size(), mod: info.ModTime().UnixNano(), figures: figures, retry: retry}
 	st.mu.Unlock()
