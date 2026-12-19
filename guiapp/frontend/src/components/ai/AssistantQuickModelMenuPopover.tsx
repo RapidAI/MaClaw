@@ -574,20 +574,18 @@ export const AssistantQuickModelMenuPopover = memo(function AssistantQuickModelM
     const reviewMenuLabel = String(codingSection?.reviewMenuLabel || codingSection?.reviewLabel || "").trim();
     const codingMenuLabel = String(codingSection?.codingMenuLabel || codingSection?.sectionLabel || "").trim();
     const reviewRoleDetail = String(codingSection?.followDetail || "").trim();
+    // Coding is the base: this row names the pair the coding slot actually
+    // resolves to — the pin, or the 模型分配's coding model while it follows.
+    // followDetail is the REVIEW pair; showing it here made a follow state
+    // read as "coding = review", so a pick that normalized into a follow
+    // looked like it never landed (2026-12-19 field report: the operator
+    // could not switch the coding model away from the review pair).
     const codingRoleDetail = (() => {
         if (!codingSection) return "";
-        if (codingSection.follows) {
-            // Coding follows the review pair: show the effective pair only.
-            // The 与编码相同/使用模型分配 labels live on the follow rows, and
-            // the same-model advisor hint lives on the review row — repeating
-            // the pairing here said the same fact twice.
-            return String(codingSection.followDetail || "").trim();
-        }
+        const modelId = String(codingSection.currentModel || "").trim();
+        if (!modelId) return "";
         const providerName = presetProviderDisplayName(lang, codingSection.currentProvider?.name);
-        const modelId = String(codingSection.currentModel || "");
-        const modelLabel = modelId
-            ? capabilityModelMenuLabel(modelId, capabilityMultiplierFor(modelId, modelMultipliers), !!codingSection.showCapabilityDefaults)
-            : "";
+        const modelLabel = capabilityModelMenuLabel(modelId, capabilityMultiplierFor(modelId, modelMultipliers), !!codingSection.showCapabilityDefaults);
         return [providerName, modelLabel].filter(Boolean).join(" · ");
     })();
     const showReviewRows = !codingSection || codingLevel === "review";

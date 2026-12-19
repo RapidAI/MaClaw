@@ -114,11 +114,14 @@ describe('open-task model menu', () => {
         expect(reviewRole.textContent).toContain('审查模型');
         expect(reviewRole.textContent).toContain('Devin · swe-2-max');
         expect(codingRole.textContent).toContain('编码模型');
-        // The effective pair only — the 与审查相同 label belongs to the
-        // level-2 follow row, not this detail line.
+        // The coding row names the pair the coding slot resolves to — the
+        // 模型分配's coding model while it follows, never the review pair.
+        // Showing the review pair here made a follow state read as
+        // "coding = review" and a normalized pick look like it never landed
+        // (2026-12-19 field report).
         expect(codingRole.textContent).not.toContain('与审查相同');
-        expect(codingRole.textContent).toContain('Devin · swe-2-max');
-        expect(codingRole.textContent).not.toContain('coder-model');
+        expect(codingRole.textContent).toContain('Devin · coder-model');
+        expect(codingRole.textContent).not.toContain('swe-2-max');
         expect(menu.textContent).toContain('审查模型');
         expect(menu.textContent).toContain('编码模型');
         expect(menu.querySelectorAll('.mc-composer-model-chip').length).toBe(0);

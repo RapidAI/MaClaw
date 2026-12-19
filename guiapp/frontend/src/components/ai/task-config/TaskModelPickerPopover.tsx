@@ -175,162 +175,173 @@ export function TaskModelPickerPopover({
     };
     const browseMarkStyle: CSSProperties = { flexShrink: 0, color: t.textMuted, fontSize: 12, lineHeight: 1 };
 
-    return (
-        <TaskConfigPopoverShell anchor={anchor} theme={t} onClose={onClose} width={344} data-testid="task-model-popover">
-            <div style={popoverListStyle()}>
-                {coding && (
+    // 编码 is the slot users configure first (the task's base); review is the
+    // upgrade read as the second step — same order the opened-task menu uses.
+    const reviewSection = (
+        <>
+            {coding && (
+                <>
+                    <div aria-hidden="true" style={popoverSepStyle(t)} />
                     <div aria-hidden="true" style={sectionHeadStyle}>
                         <span style={sectionTagStyle}>{tailText(lang ?? "", "Review", "审查")}</span>
                         <span style={sectionRuleStyle} />
                     </div>
-                )}
-                <div
-                    role="button"
-                    tabIndex={0}
-                    data-testid="task-model-follow"
-                    onClick={() => { onFollow(); onClose(); }}
-                    onKeyDown={popoverItemKeyDown(() => { onFollow(); onClose(); })}
-                    style={popoverItemStyle(t, { selected: followSelected }).item}
-                >
-                    <span style={{ flex: 1, minWidth: 0 }}>
-                        <span style={popoverItemStyle(t, { selected: followSelected }).meta}>
-                            {coding
-                                ? tailText(lang ?? "", "Same as coding", "与编码相同")
-                                : tailText(lang ?? "", "Use model assignment", "使用模型分配")}
-                        </span>
-                        {(coding
-                            ? [coding.assignment?.providerName, coding.assignment?.model]
-                            : [assignment?.providerName, assignment?.model]
-                        ).filter(Boolean).length > 0 && (
-                            <span style={popoverItemStyle(t, { selected: followSelected }).desc}>
-                                {(coding
-                                    ? [coding.assignment?.providerName, coding.assignment?.model]
-                                    : [assignment?.providerName, assignment?.model]
-                                ).filter(Boolean).join(" · ")}
-                            </span>
-                        )}
+                </>
+            )}
+            <div
+                role="button"
+                tabIndex={0}
+                data-testid="task-model-follow"
+                onClick={() => { onFollow(); onClose(); }}
+                onKeyDown={popoverItemKeyDown(() => { onFollow(); onClose(); })}
+                style={popoverItemStyle(t, { selected: followSelected }).item}
+            >
+                <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={popoverItemStyle(t, { selected: followSelected }).meta}>
+                        {coding
+                            ? tailText(lang ?? "", "Same as coding", "与编码相同")
+                            : tailText(lang ?? "", "Use model assignment", "使用模型分配")}
                     </span>
-                </div>
-                {providers.length > 1 && (
-                    <div aria-hidden="true" style={miniLabelStyle}>{tailText(lang ?? "", "Providers", "服务商")}</div>
-                )}
-                {providers.map((provider) => {
-                    const selected = provider.id === browseId;
-                    const visual = popoverItemStyle(t, { selected });
-                    return (
-                        <div
-                            key={provider.id}
-                            role="button"
-                            tabIndex={0}
-                            data-testid={`task-model-provider-${provider.id}`}
-                            onClick={() => setBrowseId(provider.id)}
-                            onKeyDown={popoverItemKeyDown(() => setBrowseId(provider.id))}
-                            style={visual.item}
-                        >
-                            <span style={visual.meta}>{presetProviderDisplayName(lang, provider.name)}</span>
-                            {selected && <span aria-hidden="true" style={browseMarkStyle}>›</span>}
-                        </div>
-                    );
-                })}
-                {browse && models.length > 0 && (
-                    <div aria-hidden="true" style={miniLabelStyle}>{tailText(lang ?? "", "Models", "模型")}</div>
-                )}
-                {browse && models.map((item) => {
-                    const selected = pinned && browse.id === providerId && taskModelPairEqual(browse.id, item, providerId, model);
-                    const visual = popoverItemStyle(t, { selected });
-                    return (
-                        <div
-                            key={item}
-                            role="button"
-                            tabIndex={0}
-                            data-testid={`task-model-option-${item}`}
-                            onClick={() => pick(browse.id, item)}
-                            onKeyDown={popoverItemKeyDown(() => pick(browse.id, item))}
-                            style={{ ...visual.item, paddingLeft: 22 }}
-                        >
-                            <span style={visual.meta}>{item}</span>
-                        </div>
-                    );
-                })}
-                {browse && loading && models.length === 0 && (
-                    <div style={popoverItemStyle(t, { disabled: true }).item}>
-                        {tailText(lang ?? "", "Loading models…", "正在加载模型…")}
+                    {(coding
+                        ? [coding.assignment?.providerName, coding.assignment?.model]
+                        : [assignment?.providerName, assignment?.model]
+                    ).filter(Boolean).length > 0 && (
+                        <span style={popoverItemStyle(t, { selected: followSelected }).desc}>
+                            {(coding
+                                ? [coding.assignment?.providerName, coding.assignment?.model]
+                                : [assignment?.providerName, assignment?.model]
+                            ).filter(Boolean).join(" · ")}
+                        </span>
+                    )}
+                </span>
+            </div>
+            {providers.length > 1 && (
+                <div aria-hidden="true" style={miniLabelStyle}>{tailText(lang ?? "", "Providers", "服务商")}</div>
+            )}
+            {providers.map((provider) => {
+                const selected = provider.id === browseId;
+                const visual = popoverItemStyle(t, { selected });
+                return (
+                    <div
+                        key={provider.id}
+                        role="button"
+                        tabIndex={0}
+                        data-testid={`task-model-provider-${provider.id}`}
+                        onClick={() => setBrowseId(provider.id)}
+                        onKeyDown={popoverItemKeyDown(() => setBrowseId(provider.id))}
+                        style={visual.item}
+                    >
+                        <span style={visual.meta}>{presetProviderDisplayName(lang, provider.name)}</span>
+                        {selected && <span aria-hidden="true" style={browseMarkStyle}>›</span>}
                     </div>
-                )}
-                {coding && (
-                    <>
-                        <div aria-hidden="true" style={popoverSepStyle(t)} />
-                        <div aria-hidden="true" style={sectionHeadStyle}>
-                            <span style={sectionTagStyle}>{tailText(lang ?? "", "Coding", "编码")}</span>
-                            <span style={sectionRuleStyle} />
-                        </div>
-                        <div
-                            role="button"
-                            tabIndex={0}
-                            data-testid="task-model-coding-follow"
-                            onClick={() => { coding.onFollow(); onClose(); }}
-                            onKeyDown={popoverItemKeyDown(() => { coding.onFollow(); onClose(); })}
-                            style={popoverItemStyle(t, { selected: coding.follows }).item}
-                        >
-                            <span style={{ flex: 1, minWidth: 0 }}>
-                                <span style={popoverItemStyle(t, { selected: coding.follows }).meta}>
-                                    {tailText(lang ?? "", "Use model assignment", "使用模型分配")}
-                                </span>
-                                {(coding.assignment?.providerName || coding.assignment?.model) && (
-                                    <span style={popoverItemStyle(t, { selected: coding.follows }).desc}>
-                                        {[coding.assignment?.providerName, coding.assignment?.model].filter(Boolean).join(" · ")}
-                                    </span>
-                                )}
-                            </span>
-                        </div>
-                        {providers.length > 1 && (
-                            <div aria-hidden="true" style={miniLabelStyle}>{tailText(lang ?? "", "Providers", "服务商")}</div>
-                        )}
-                        {providers.map((provider) => {
-                            const selected = provider.id === codingBrowseId;
-                            const visual = popoverItemStyle(t, { selected });
-                            return (
-                                <div
-                                    key={`coding-${provider.id}`}
-                                    role="button"
-                                    tabIndex={0}
-                                    data-testid={`task-model-coding-provider-${provider.id}`}
-                                    onClick={() => setCodingBrowseId(provider.id)}
-                                    onKeyDown={popoverItemKeyDown(() => setCodingBrowseId(provider.id))}
-                                    style={visual.item}
-                                >
-                                    <span style={visual.meta}>{presetProviderDisplayName(lang, provider.name)}</span>
-                                    {selected && <span aria-hidden="true" style={browseMarkStyle}>›</span>}
-                                </div>
-                            );
-                        })}
-                        {codingBrowse && codingModels.length > 0 && (
-                            <div aria-hidden="true" style={miniLabelStyle}>{tailText(lang ?? "", "Models", "模型")}</div>
-                        )}
-                        {codingBrowse && codingModels.map((item) => {
-                            const selected = !coding.follows && codingBrowse.id === coding.providerId && taskModelPairEqual(codingBrowse.id, item, coding.providerId, coding.model);
-                            const visual = popoverItemStyle(t, { selected });
-                            return (
-                                <div
-                                    key={`coding-model-${item}`}
-                                    role="button"
-                                    tabIndex={0}
-                                    data-testid={`task-model-coding-option-${item}`}
-                                    onClick={() => pickCoding(codingBrowse.id, item)}
-                                    onKeyDown={popoverItemKeyDown(() => pickCoding(codingBrowse.id, item))}
-                                    style={{ ...visual.item, paddingLeft: 22 }}
-                                >
-                                    <span style={visual.meta}>{item}</span>
-                                </div>
-                            );
-                        })}
-                        {codingBrowse && codingLoading && codingModels.length === 0 && (
-                            <div style={popoverItemStyle(t, { disabled: true }).item}>
-                                {tailText(lang ?? "", "Loading models…", "正在加载模型…")}
-                            </div>
-                        )}
-                    </>
-                )}
+                );
+            })}
+            {browse && models.length > 0 && (
+                <div aria-hidden="true" style={miniLabelStyle}>{tailText(lang ?? "", "Models", "模型")}</div>
+            )}
+            {browse && models.map((item) => {
+                const selected = pinned && browse.id === providerId && taskModelPairEqual(browse.id, item, providerId, model);
+                const visual = popoverItemStyle(t, { selected });
+                return (
+                    <div
+                        key={item}
+                        role="button"
+                        tabIndex={0}
+                        data-testid={`task-model-option-${item}`}
+                        onClick={() => pick(browse.id, item)}
+                        onKeyDown={popoverItemKeyDown(() => pick(browse.id, item))}
+                        style={{ ...visual.item, paddingLeft: 22 }}
+                    >
+                        <span style={visual.meta}>{item}</span>
+                    </div>
+                );
+            })}
+            {browse && loading && models.length === 0 && (
+                <div style={popoverItemStyle(t, { disabled: true }).item}>
+                    {tailText(lang ?? "", "Loading models…", "正在加载模型…")}
+                </div>
+            )}
+        </>
+    );
+    const codingSection = coding ? (
+        <>
+            <div aria-hidden="true" style={sectionHeadStyle}>
+                <span style={sectionTagStyle}>{tailText(lang ?? "", "Coding", "编码")}</span>
+                <span style={sectionRuleStyle} />
+            </div>
+            <div
+                role="button"
+                tabIndex={0}
+                data-testid="task-model-coding-follow"
+                onClick={() => { coding.onFollow(); onClose(); }}
+                onKeyDown={popoverItemKeyDown(() => { coding.onFollow(); onClose(); })}
+                style={popoverItemStyle(t, { selected: coding.follows }).item}
+            >
+                <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={popoverItemStyle(t, { selected: coding.follows }).meta}>
+                        {tailText(lang ?? "", "Use model assignment", "使用模型分配")}
+                    </span>
+                    {(coding.assignment?.providerName || coding.assignment?.model) && (
+                        <span style={popoverItemStyle(t, { selected: coding.follows }).desc}>
+                            {[coding.assignment?.providerName, coding.assignment?.model].filter(Boolean).join(" · ")}
+                        </span>
+                    )}
+                </span>
+            </div>
+            {providers.length > 1 && (
+                <div aria-hidden="true" style={miniLabelStyle}>{tailText(lang ?? "", "Providers", "服务商")}</div>
+            )}
+            {providers.map((provider) => {
+                const selected = provider.id === codingBrowseId;
+                const visual = popoverItemStyle(t, { selected });
+                return (
+                    <div
+                        key={`coding-${provider.id}`}
+                        role="button"
+                        tabIndex={0}
+                        data-testid={`task-model-coding-provider-${provider.id}`}
+                        onClick={() => setCodingBrowseId(provider.id)}
+                        onKeyDown={popoverItemKeyDown(() => setCodingBrowseId(provider.id))}
+                        style={visual.item}
+                    >
+                        <span style={visual.meta}>{presetProviderDisplayName(lang, provider.name)}</span>
+                        {selected && <span aria-hidden="true" style={browseMarkStyle}>›</span>}
+                    </div>
+                );
+            })}
+            {codingBrowse && codingModels.length > 0 && (
+                <div aria-hidden="true" style={miniLabelStyle}>{tailText(lang ?? "", "Models", "模型")}</div>
+            )}
+            {codingBrowse && codingModels.map((item) => {
+                const selected = !coding.follows && codingBrowse.id === coding.providerId && taskModelPairEqual(codingBrowse.id, item, coding.providerId, coding.model);
+                const visual = popoverItemStyle(t, { selected });
+                return (
+                    <div
+                        key={`coding-model-${item}`}
+                        role="button"
+                        tabIndex={0}
+                        data-testid={`task-model-coding-option-${item}`}
+                        onClick={() => pickCoding(codingBrowse.id, item)}
+                        onKeyDown={popoverItemKeyDown(() => pickCoding(codingBrowse.id, item))}
+                        style={{ ...visual.item, paddingLeft: 22 }}
+                    >
+                        <span style={visual.meta}>{item}</span>
+                    </div>
+                );
+            })}
+            {codingBrowse && codingLoading && codingModels.length === 0 && (
+                <div style={popoverItemStyle(t, { disabled: true }).item}>
+                    {tailText(lang ?? "", "Loading models…", "正在加载模型…")}
+                </div>
+            )}
+        </>
+    ) : null;
+
+    return (
+        <TaskConfigPopoverShell anchor={anchor} theme={t} onClose={onClose} width={344} data-testid="task-model-popover">
+            <div style={popoverListStyle()}>
+                {codingSection}
+                {reviewSection}
             </div>
         </TaskConfigPopoverShell>
     );

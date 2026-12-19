@@ -30,7 +30,7 @@ export interface UnifiedTaskCreateOptions {
     /** Set together. Omitted when this task follows 模型分配. */
     llmProviderId?: string;
     llmModel?: string;
-    /** Programming task only. Omitted when coding follows the review model. */
+    /** Programming task only. Omitted when coding follows 模型分配's coding model. */
     llmCodingProviderId?: string;
     llmCodingModel?: string;
 }

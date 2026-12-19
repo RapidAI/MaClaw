@@ -496,18 +496,23 @@ export function useOpenTaskModelChoice(args: {
 
     const storeCoding = useCallback((nextProviderId: string, nextModel: string) => {
         if (!path) return;
-        // Equality is the coding pair this task already runs. Matching review
-        // while the assignment coding model is different is a real pin.
-        const effectiveId = String(choice?.codingProviderId || providerId || "").trim();
-        const effectiveModel = String(choice?.codingModel || model || "").trim();
-        if (taskModelPairEqual(nextProviderId, nextModel, effectiveId, effectiveModel)) {
+        // Equality is the coding pair this task already runs, known only when
+        // the read actually reported one. Falling back to the REVIEW pair here
+        // (the old coding-follows-review direction) cleared a pick that should
+        // have been stored, or stored a redundant pin (observed 2026-12-19).
+        // With no reported coding pair the effective model is unknown — write
+        // the explicit pin and let the backend normalize it against the
+        // layers (SetTaskCodingLLMChoice does that authoritatively).
+        const effectiveId = String(choice?.codingProviderId || "").trim();
+        const effectiveModel = String(choice?.codingModel || "").trim();
+        if (effectiveId && effectiveModel && taskModelPairEqual(nextProviderId, nextModel, effectiveId, effectiveModel)) {
             clearCodingPin();
             return;
         }
         pendingCodingPinRef.current = null;
         pinCodingOverride({ providerId: nextProviderId, model: nextModel });
         void remember(path, nextProviderId, nextModel, "coding");
-    }, [choice?.codingModel, choice?.codingProviderId, clearCodingPin, model, path, pinCodingOverride, providerId, remember]);
+    }, [choice?.codingModel, choice?.codingProviderId, clearCodingPin, path, pinCodingOverride, remember]);
 
     const onSwitchCodingProvider = useCallback((nextProviderId: string) => {
         if (!path) return;

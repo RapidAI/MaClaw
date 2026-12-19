@@ -826,7 +826,7 @@ describe('useOpenTaskModelChoice', () => {
         expect(result.current?.label).not.toContain('coder');
     });
 
-    it('stores a coding pin on its own writer and clears it when the pair matches the effective coding model', async () => {
+    it('stores a coding pin on its own writer and never compares against the review pair', async () => {
         vi.mocked(GetTaskLLMChoice).mockResolvedValue({
             providerId: 'devin',
             providerName: 'Devin',
@@ -852,14 +852,16 @@ describe('useOpenTaskModelChoice', () => {
         expect(SetTaskCodingLLMChoice).toHaveBeenCalledWith('D:/tasks/one', 'devin', 'coder-model');
         expect(SetTaskLLMChoice).not.toHaveBeenCalled();
 
+        // No coding pair was reported, so the effective coding model is
+        // unknown: the pick is written as the explicit pin it is and the
+        // backend normalizes a pair equal to the layers. The old review-pair
+        // fallback here cleared a pick that pointed at the review model
+        // instead of comparing it against coding (2026-12-19).
         await act(async () => {
             result.current?.coding?.onSwitchModel('swe-2-max');
         });
-        expect(SetTaskCodingLLMChoice).toHaveBeenLastCalledWith('D:/tasks/one', '', '');
-        expect(showToast).toHaveBeenCalled();
-        // An empty coding pin means the 模型分配's coding model — here the
-        // review pair, but the toast names the assignment, not the review.
-        expect(String(showToast.mock.calls.at(-1)?.[0] || '')).toContain('编码已改回模型分配里的编码模型');
+        expect(SetTaskCodingLLMChoice).toHaveBeenLastCalledWith('D:/tasks/one', 'devin', 'swe-2-max');
+        expect(SetTaskCodingLLMChoice).not.toHaveBeenCalledWith('D:/tasks/one', '', '');
     });
 
     it('keeps the coding pin independent; its follow row clears to the assignment coding model', async () => {

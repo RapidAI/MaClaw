@@ -71,15 +71,20 @@ func (h *IMMessageHandler) resolveAgentLoopConfiguredBaseLLMConfig(ctx *LoopCont
 		}
 	}
 	// A task review pin replaces the role's model for this task only. It does
-	// not rewrite 模型分配. Without a pin, a coding task's review role
-	// follows its coding slot (the base) so the task runs on its coding model;
-	// chat tasks keep the role assignment, including official auto.
+	// not rewrite 模型分配. A CODING task is different: this loop is the
+	// coding work itself, so it runs the coding slot — the task's base. Only
+	// the review surfaces (advisor, plan review, final review) read the
+	// review pin, and they resolve that role on their own paths; letting the
+	// review pin onto THIS path made the main turn call the reviewer the
+	// operator watched on the 正在访问模型 line (2026-12-19 field report).
+	// Chat tasks keep the role assignment, including official auto.
 	if ctx != nil {
-		path := projectPathFromSessionOwnerID(ctx.UserID)
-		if cfg, ok := h.app.taskBoundLLMConfig(path, role); ok && strings.TrimSpace(cfg.Model) != "" {
-			return cfg, true
-		}
-		if cfg, ok := h.app.taskFollowCodingLLMConfig(path, role); ok && strings.TrimSpace(cfg.Model) != "" {
+		path := normalizeProjectSessionPath(projectPathFromSessionOwnerID(ctx.UserID))
+		if h.app.taskAssignmentProfile(path, "") == maclawLLMProfileCoding {
+			if cfg, ok := h.app.taskCodingLoopLLMConfig(path, ctx.UserID, role); ok && strings.TrimSpace(cfg.Model) != "" {
+				return cfg, true
+			}
+		} else if cfg, ok := h.app.taskBoundLLMConfig(path, role); ok && strings.TrimSpace(cfg.Model) != "" {
 			return cfg, true
 		}
 	}

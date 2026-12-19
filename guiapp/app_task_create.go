@@ -49,9 +49,9 @@ type TaskCreateOptions struct {
 	LLMProviderID string `json:"llmProviderId,omitempty"`
 	LLMModel      string `json:"llmModel,omitempty"`
 	// LLMCodingProviderID and LLMCodingModel pin the coding model of a
-	// programming task. Both empty follows the task's review pin, or the
-	// assignment coding model when the task has none. Picking the pair coding
-	// would already use is stored as follow.
+	// programming task — the base the task's own turns run on. Both empty
+	// follows the 模型分配's coding model. Picking the pair coding would
+	// already use is stored as follow.
 	LLMCodingProviderID string `json:"llmCodingProviderId,omitempty"`
 	LLMCodingModel      string `json:"llmCodingModel,omitempty"`
 }

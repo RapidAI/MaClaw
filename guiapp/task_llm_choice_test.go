@@ -151,6 +151,47 @@ func TestPrepareAgentLoopConfigUsesTaskLLMPin(t *testing.T) {
 	}
 }
 
+// TestPrepareAgentLoopConfigRunsTheCodingSlotForCodingTasks pins the loop's
+// model for a CODING task: the agent loop is the coding work itself, so it
+// runs the coding slot. The review pin feeds only the review surfaces — it
+// must not pull the main turn (or the 正在访问模型 line) onto the reviewer.
+func TestPrepareAgentLoopConfigRunsTheCodingSlotForCodingTasks(t *testing.T) {
+	app := newTaskLLMTestApp(t)
+	h := &IMMessageHandler{app: app}
+	created, err := app.CreateTaskUnified(TaskCreateOptions{
+		Name:       "编程任务",
+		Mode:       "coding_dev",
+		WorkingDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := created.ProjectPath
+	userID := projectSessionOwnerID(path)
+
+	// A review pin alone must not move the main turn off the coding base.
+	app.memoryStore.ProjectIndex().SetTaskLLM(path, "local", "pinned-coder")
+	loop := h.prepareAgentLoopConfig(&LoopContext{Kind: LoopKindChat, UserID: userID})
+	if loop.Config.Model != "assistant-model" || loop.Config.Profile != maclawLLMRoleForeground {
+		t.Fatalf("review pin pulled the coding loop = model %q profile %q", loop.Config.Model, loop.Config.Profile)
+	}
+
+	// The coding pin is the base the loop runs, on the loop's own role.
+	app.memoryStore.ProjectIndex().SetTaskCodingLLM(path, "local", "base-coder")
+	loop = h.prepareAgentLoopConfig(&LoopContext{Kind: LoopKindChat, UserID: userID})
+	if loop.Config.Model != "base-coder" || loop.Config.ProviderID != "local" || loop.Config.Profile != maclawLLMRoleForeground {
+		t.Fatalf("coding pin loop = model %q provider %q profile %q", loop.Config.Model, loop.Config.ProviderID, loop.Config.Profile)
+	}
+
+	// A coding pin whose provider is gone falls through the layers to the
+	// assignment's coding model — never sideways onto the review pin.
+	app.memoryStore.ProjectIndex().SetTaskCodingLLM(path, "missing", "gone-coder")
+	loop = h.prepareAgentLoopConfig(&LoopContext{Kind: LoopKindChat, UserID: userID})
+	if loop.Config.Model != "assistant-model" {
+		t.Fatalf("missing coding provider = model %q", loop.Config.Model)
+	}
+}
+
 func TestTaskLLMCodingSessionUsesPin(t *testing.T) {
 	app := newTaskLLMTestApp(t)
 	h := &IMMessageHandler{app: app}

@@ -371,30 +371,25 @@ func (a *App) lookupTaskLLMProvider(providerID string) (corelib.MaclawLLMProvide
 	return resolveMaclawLLMProviderByID(state.Providers, providerID)
 }
 
-// taskFollowCodingLLMConfig resolves the model a coding task's main turn uses
-// when it has no review pin: the review role follows the coding slot (the
-// base), so the task runs on its coding model until the operator upgrades
-// review. role only decides the call surface — the pair is the review role's.
-func (a *App) taskFollowCodingLLMConfig(projectPath, role string) (corelib.MaclawLLMConfig, bool) {
-	if a == nil || a.taskAssignmentProfile(projectPath, "") != maclawLLMProfileCoding {
+// taskCodingLoopLLMConfig is the model a coding task's agent-loop turn uses:
+// the coding slot — the task's base, the nearest layer that sets coding
+// (this MCP round, the task pin, then the assignment). The review pin never
+// reaches this path: the loop IS the coding work, and the review surfaces
+// resolve their own role elsewhere. Profile stays the loop role so usage
+// and the cost route keep the surface they had. path arrives normalized —
+// the caller derives and normalizes it once for both branches.
+func (a *App) taskCodingLoopLLMConfig(path, userID, role string) (corelib.MaclawLLMConfig, bool) {
+	if a == nil {
 		return corelib.MaclawLLMConfig{}, false
 	}
-	resolved := ResolveCodingModel(codingModelRoleReview, a.codingPersistedLayers(projectPath, false)...)
-	if !resolved.Follows {
-		// An explicit review pin — taskBoundLLMConfig handled it.
+	if a.taskAssignmentProfile(path, "") != maclawLLMProfileCoding {
 		return corelib.MaclawLLMConfig{}, false
 	}
-	if strings.TrimSpace(resolved.Provider) == "" || strings.TrimSpace(resolved.Model) == "" {
-		return corelib.MaclawLLMConfig{}, false
-	}
-	provider, ok := a.lookupTaskLLMProvider(resolved.Provider)
-	if !ok {
-		return corelib.MaclawLLMConfig{}, false
-	}
-	cfg := a.materializeMaclawLLMSelection(role, provider, resolved.Model)
+	cfg := a.resolveCodingRoleConfig(codingModelRoleCoding, a.codingSessionLayers(strings.TrimSpace(userID), false))
 	if strings.TrimSpace(cfg.Model) == "" {
 		return corelib.MaclawLLMConfig{}, false
 	}
+	cfg.Profile = role
 	return cfg, true
 }
 
@@ -415,19 +410,9 @@ func (a *App) taskBoundLLMConfig(projectPath, role string) (corelib.MaclawLLMCon
 	return a.taskBoundLLMConfigFromPin(role, providerID, model, pinned)
 }
 
-// taskBoundLLMConfigNoInit is taskBoundLLMConfig for read-only status/prefill
-// paths: it never cold-initializes the memory store. When the store is closed
-// (e.g. during startup or in bare-App tests) the pin is unavailable and the
-// caller falls back to the assignment.
-func (a *App) taskBoundLLMConfigNoInit(projectPath, role string) (corelib.MaclawLLMConfig, bool) {
-	projectPath = normalizeProjectSessionPath(projectPath)
-	if a == nil || projectPath == "" {
-		return corelib.MaclawLLMConfig{}, false
-	}
-	providerID, model, pinned := a.readTaskLLMPinIfStoreOpen(projectPath)
-	return a.taskBoundLLMConfigFromPin(role, providerID, model, pinned)
-}
-
+// taskBoundLLMConfigFromPin materializes a pin pair for role. A missing
+// provider or an empty model returns false and the caller keeps resolving
+// the role.
 func (a *App) taskBoundLLMConfigFromPin(role, providerID, model string, pinned bool) (corelib.MaclawLLMConfig, bool) {
 	if !pinned {
 		return corelib.MaclawLLMConfig{}, false
