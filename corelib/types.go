@@ -433,6 +433,14 @@ type NLSkillEntry struct {
 	SuccessCount       int                 `json:"success_count"`
 	FailureCount       int                 `json:"failure_count"`
 	WorkaroundCount    int                 `json:"workaround_count"`
+	// RederivedCount is how many later successful sessions re-derived a
+	// procedure this skill already covers without running it. It is runtime
+	// registry state like the usage counters (never part of a definition
+	// fingerprint), and it is the learning loop's reuse signal: a skill the
+	// agent keeps re-deriving by hand was wanted, while the usage counters
+	// alone cannot tell it from a skill nobody needs.
+	RederivedCount int    `json:"rederived_count,omitempty"`
+	LastRederivedAt string `json:"last_rederived_at,omitempty"`
 	LastUsedAt         string              `json:"last_used_at,omitempty"`
 	LastError          string              `json:"last_error,omitempty"`
 	RepairAttemptCount int                 `json:"repair_attempt_count,omitempty"`

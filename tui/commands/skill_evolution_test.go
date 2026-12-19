@@ -59,18 +59,30 @@ func TestSharedEvolutionStatusShape(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Setenv("MACLAW_DATA_DIR", dataDir)
 
+	// Evolution is default-on (2026-12-19): a store that never mentions the
+	// switch reports it enabled.
 	st := SharedEvolutionStatus()
-	if st["disabled"] != true {
-		t.Fatalf("disabled = %v, want true", st["disabled"])
+	if st["disabled"] != false {
+		t.Fatalf("disabled = %v, want false (default-on)", st["disabled"])
 	}
-	if st["config_enabled"] != false {
-		t.Fatalf("config_enabled = %v, want false (opt-in)", st["config_enabled"])
+	if st["config_enabled"] != true {
+		t.Fatalf("config_enabled = %v, want true (default-on)", st["config_enabled"])
 	}
-	if st["config_disabled"] != true {
-		t.Fatalf("config_disabled = %v, want true", st["config_disabled"])
+	if st["config_disabled"] != false {
+		t.Fatalf("config_disabled = %v, want false (default-on)", st["config_disabled"])
+	}
+	if st["env_disabled"] != false {
+		t.Fatalf("env_disabled = %v, want false", st["env_disabled"])
 	}
 	if _, ok := st["pipeline_started"]; !ok {
 		t.Fatal("missing pipeline_started")
+	}
+
+	// The environment kill switch overrides the default.
+	t.Setenv("MACLAW_DISABLE_SKILL_EVOLUTION", "1")
+	st = SharedEvolutionStatus()
+	if st["disabled"] != true || st["env_disabled"] != true {
+		t.Fatalf("kill-switched status = %v, want disabled with env_disabled", st)
 	}
 }
 
@@ -145,6 +157,9 @@ func TestNLSkillEvolutionSessionOnlyDisable(t *testing.T) {
 }
 
 func TestNotifySharedSkillEvolution_DoesNotPanic(t *testing.T) {
+	// This case exercises evolution: clear the kill switch TestMain starts the
+	// binary with (see evolution_test_env_test.go).
+	t.Setenv("MACLAW_DISABLE_SKILL_EVOLUTION", "")
 	// Reset once for isolation — only safe in this single test process.
 	// We just verify Notify is non-blocking and queues work.
 	store := &memConfigStore{cfg: corelib.AppConfig{

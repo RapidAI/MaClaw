@@ -52,10 +52,74 @@ func learnedSkillSource(source string) bool {
 	return strings.EqualFold(strings.TrimSpace(source), "learned")
 }
 
+// learnedSkillRequestMarker opens the line of a learned description that
+// carries the request the skill was distilled from. A trajectory summary
+// stores "<one sentence saying what the steps are for>\n当用户说：<request>"
+// (joinLearnedSkillSummary). The request is the skill's identity: the
+// same-task test, the identity triggers and the admission vector all read it,
+// so a model-written sentence may say what the skill is for without displacing
+// it. The marker is written by the host into its own data and read back from
+// stored descriptions only (learnedSkillStoredRequest); it is not a judgment
+// about the words of a request, and it is written the same way whatever
+// language the request is in.
+const learnedSkillRequestMarker = "当用户说："
+
+// splitLearnedSkillSummary splits a description that carries a request marker
+// into the sentence before it and the request after it. Only a marker at the
+// start of a line counts, and the sentence before it is one line
+// (applySkillBrief joins the model's lines), so the first one is the marker
+// this package wrote even when the request itself contains the phrase. A
+// description stored before the marker existed whose second line happens to
+// start with the phrase reads the same way: that skill then carries its
+// second line as its request.
+func splitLearnedSkillSummary(raw string) (summary, request string, ok bool) {
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	marker := "\n" + learnedSkillRequestMarker
+	if strings.HasPrefix(raw, learnedSkillRequestMarker) {
+		return "", strings.TrimSpace(raw[len(learnedSkillRequestMarker):]), true
+	}
+	if i := strings.Index(raw, marker); i >= 0 {
+		return strings.TrimSpace(raw[:i]), strings.TrimSpace(raw[i+len(marker):]), true
+	}
+	return "", "", false
+}
+
+// joinLearnedSkillSummary is the inverse of splitLearnedSkillSummary. The
+// request is kept whole: it is the identity. The sentence before it yields
+// when the two do not fit the description limit together, and is dropped when
+// too little of it would remain to say anything.
+func joinLearnedSkillSummary(summary, request string) string {
+	summary = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(summary, "\r\n", "\n"), "\n", " "))
+	request = strings.TrimSpace(request)
+	if summary == "" {
+		return request
+	}
+	if request == "" {
+		return summary
+	}
+	budget := maxSkillDescriptionBytes - len("\n"+learnedSkillRequestMarker) - len(request)
+	if budget < learnedSkillSummaryMinBytes {
+		return request
+	}
+	if len(summary) > budget {
+		summary = strings.TrimSpace(truncateSkillDescription(summary, budget))
+	}
+	return summary + "\n" + learnedSkillRequestMarker + request
+}
+
+// learnedSkillSummaryMinBytes is the room a summary sentence needs to say
+// anything. With less than that left beside the request it is left out.
+const learnedSkillSummaryMinBytes = 24
+
 // learnedSkillTaskFromHostPrompt returns the task inside a recorded user
 // message. A trajectory stores the prompt the host sent, which wraps the task
 // in plan-step and coding-turn scaffolding. The skill's identity is that task.
 // When the scaffolding is all that remains, there is no task to publish.
+//
+// It reads a recorded message, so it never interprets the request marker: a
+// message of the user's whose second line happens to start with the phrase is
+// one request, and must not be cut to the text after it. The marker is read
+// only from a stored description (learnedSkillStoredRequest).
 func learnedSkillTaskFromHostPrompt(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -67,26 +131,46 @@ func learnedSkillTaskFromHostPrompt(raw string) string {
 	return stripLearnedSkillHostTaskBanner(cutLearnedSkillHostTrailer(raw))
 }
 
-// learnedSkillIdentityTriggers are the stored triggers that name the task.
-// Legacy drafts sliced the host wrapper into triggers, so "##" and the coding
-// banner match an unrelated turn and bind the skill before vector recall.
-// A trigger that does not occur in the task is that wrapper. Stored triggers
-// that do name the task stay. An empty trigger list stays empty: extracting
-// new keywords here would turn a paraphrase into an identity hit.
+// learnedSkillStoredRequest is the request inside a STORED learned
+// description: the text after the request marker when it carries one
+// (joinLearnedSkillSummary), otherwise the task inside the stored text the
+// way a recorded prompt is read. Every place that matches a learned skill
+// against a later request — the same-task test, the identity triggers, the
+// admission vector, the word gates — reads the stored description through
+// this, and nothing else.
+func learnedSkillStoredRequest(description string) string {
+	if _, request, ok := splitLearnedSkillSummary(description); ok {
+		return request
+	}
+	return learnedSkillTaskFromHostPrompt(description)
+}
+
 // learnedSkillScoringText is the identity text of a learned skill. The stored
-// description is often the host wrapper. Matching uses the task inside it,
-// and only the stored triggers that occur in that task. Scaffolding with no
+// description is often the host wrapper. Matching uses the request inside it,
+// and only the stored triggers that occur in that request. Scaffolding with no
 // task contributes nothing, so the wrapper cannot match another turn.
 func learnedSkillScoringText(description string, stored []string) (string, []string) {
-	task := strings.TrimSpace(learnedSkillTaskFromHostPrompt(description))
+	task := strings.TrimSpace(learnedSkillStoredRequest(description))
 	if task == "" {
 		return "", nil
 	}
-	return task, learnedSkillIdentityTriggers(description, stored)
+	return task, learnedSkillTriggersInRequest(task, stored)
 }
 
+// learnedSkillIdentityTriggers are the stored triggers that name the task.
+// Legacy drafts sliced the host wrapper into triggers, so "##" and the coding
+// banner match an unrelated turn and bind the skill before vector recall.
+// A trigger that does not occur in the request is that wrapper. Stored
+// triggers that do name the request stay. An empty trigger list stays empty:
+// extracting new keywords here would turn a paraphrase into an identity hit.
 func learnedSkillIdentityTriggers(description string, stored []string) []string {
-	task := strings.TrimSpace(learnedSkillTaskFromHostPrompt(description))
+	return learnedSkillTriggersInRequest(learnedSkillStoredRequest(description), stored)
+}
+
+// learnedSkillTriggersInRequest keeps the stored triggers that occur in a
+// request that has already been read from its description.
+func learnedSkillTriggersInRequest(request string, stored []string) []string {
+	task := strings.TrimSpace(request)
 	if task == "" || len(stored) == 0 {
 		return nil
 	}
@@ -102,6 +186,89 @@ func learnedSkillIdentityTriggers(description string, stored []string) []string 
 		}
 	}
 	return kept
+}
+
+// registeredSkillDescription is what a prompt line says about a skill. A
+// summarized learned skill is listed by its sentence alone: the request after
+// the marker is the skill's identity for matching (same-task test,
+// learnedSkillRequestStated, admission vector) and every learned skill used
+// to be listed by its request alone, so listing both would about triple the
+// registered-skills section while the learned library grows. Any other skill
+// is listed as stored.
+func registeredSkillDescription(s NLSkillDefinition) string {
+	if !learnedSkillSource(s.Source) {
+		return s.Description
+	}
+	if summary, _, ok := splitLearnedSkillSummary(s.Description); ok && summary != "" {
+		return summary
+	}
+	return s.Description
+}
+
+// listedSkillDescription is a skill's description for a list that prints one
+// skill per line (manage_skill list): a learned skill as its sentence and its
+// request on one line, which is what admission publishes, and any other
+// description with its line breaks folded.
+func listedSkillDescription(s NLSkillDefinition) string {
+	description := s.Description
+	if learnedSkillSource(s.Source) {
+		description = skillAdmissionPublishedDescription(s.Source, description)
+	}
+	return strings.ReplaceAll(strings.TrimSpace(description), "\n", " ")
+}
+
+// learnedSkillIdentityDescription is the text of a skill that stands for the
+// user's own words: the request inside a learned description, and any other
+// description as stored. The legacy word gates — document-type overlap and
+// the generate-vs-query gate — read this, never a learned skill's
+// model-written summary sentence (joinLearnedSkillSummary).
+func learnedSkillIdentityDescription(sk NLSkillDefinition) string {
+	if !learnedSkillSource(sk.Source) {
+		return sk.Description
+	}
+	return learnedSkillStoredRequest(sk.Description)
+}
+
+// learnedSkillRequestMinRunes is how long a request, or a piece of one, must
+// be before stating it is evidence. Shorter text turns up in unrelated
+// messages by chance.
+const learnedSkillRequestMinRunes = 4
+
+// learnedSkillRequestCutRe splits a stored request where something was taken
+// out: an operand the gist redacted, or the cut at the end of a long one.
+var learnedSkillRequestCutRe = regexp.MustCompile(`<[^<>\n]*>|…|\.\.\.`)
+
+// learnedSkillRequestStated reports whether the message states the request a
+// learned skill was distilled from. That request is the skill's identity and
+// the user's own words, so a later message that says it again — in whole, or
+// around an operand that varies — is asking for that skill. It is a
+// comparison of text, not of words: nothing is tokenized and nothing is
+// looked up in a list, so it reads the same in every language. What was
+// redacted from the stored request is not demanded of the message; every
+// remaining piece must be there.
+func learnedSkillRequestStated(description, msgLower string) bool {
+	return learnedSkillRequestTextStated(learnedSkillStoredRequest(description), msgLower)
+}
+
+// learnedSkillRequestTextStated is learnedSkillRequestStated for a request
+// that has already been read from its description.
+func learnedSkillRequestTextStated(request, msgLower string) bool {
+	request = strings.TrimSpace(request)
+	if len([]rune(request)) < learnedSkillRequestMinRunes {
+		return false
+	}
+	stated := false
+	for _, segment := range learnedSkillRequestCutRe.Split(request, -1) {
+		segment = strings.TrimSpace(segment)
+		if len([]rune(segment)) < learnedSkillRequestMinRunes {
+			continue
+		}
+		if !skillDocPhraseOccurs(msgLower, strings.ToLower(segment)) {
+			return false
+		}
+		stated = true
+	}
+	return stated
 }
 
 func joinLearnedSkillTask(title, description string) string {
@@ -274,40 +441,31 @@ func learnedSkillMissingParameterContract(source string, steps []corelib.NLSkill
 // with {{placeholders}} and declares each one as a required parameter.
 // Identical literals share one placeholder. A value that still matches after
 // replacement is not a runnable skill.
+//
+// Each declared parameter says which step and tool argument the operand came
+// from. "path_1: Path supplied when the skill runs" told a later agent nothing
+// about what to pass, and a skill whose inputs cannot be filled in is not
+// reused.
 func bindLearnedSkillOperands(steps []skill.SkillYAMLStep) ([]skill.SkillYAMLStep, []skill.SkillYAMLParam, []string, error) {
 	type hit struct {
 		class   string
 		literal string
 	}
 	var hits []hit
-	var walk func(interface{})
-	walk = func(value interface{}) {
-		switch v := value.(type) {
-		case string:
-			for _, span := range learnedSkillOperandSpans(v) {
-				hits = append(hits, hit{class: span.class, literal: span.literal})
-			}
-		case []interface{}:
-			for _, item := range v {
-				walk(item)
-			}
-		case map[string]interface{}:
-			keys := make([]string, 0, len(v))
-			for key := range v {
-				keys = append(keys, key)
-			}
-			sort.Strings(keys)
-			for _, key := range keys {
-				walk(v[key])
-			}
-		}
-	}
+	uses := map[string][]learnedOperandUse{}
 	for i := range steps {
-		walk(steps[i].Params)
+		collectLearnedSkillOperandUses(steps[i].Params, skill.NormalizeStepActionName(steps[i].Action), i, nil,
+			func(class, literal string, use learnedOperandUse) {
+				if len(uses[literal]) == 0 {
+					hits = append(hits, hit{class: class, literal: literal})
+				}
+				uses[literal] = append(uses[literal], use)
+			})
 	}
 
 	names := make(map[string]string, len(hits))
 	classes := make(map[string]string, len(hits))
+	literals := make(map[string]string, len(hits))
 	var order []string
 	counts := map[string]int{}
 	for _, item := range hits {
@@ -318,6 +476,7 @@ func bindLearnedSkillOperands(steps []skill.SkillYAMLStep) ([]skill.SkillYAMLSte
 		name := fmt.Sprintf("%s_%d", item.class, counts[item.class])
 		names[item.literal] = name
 		classes[name] = item.class
+		literals[name] = item.literal
 		order = append(order, name)
 	}
 	if len(order) == 0 {
@@ -349,10 +508,113 @@ func bindLearnedSkillOperands(steps []skill.SkillYAMLStep) ([]skill.SkillYAMLSte
 			Name:        name,
 			Type:        "string",
 			Required:    true,
-			Description: learnedOperandParamDescription(classes[name]),
+			Description: learnedOperandParamDescription(classes[name], literals[name], uses[literals[name]]),
 		}
 	}
 	return bound, params, required, nil
+}
+
+// learnedOperandUse is one place a session operand occurred in a draft.
+type learnedOperandUse struct {
+	step   int
+	action string
+	key    string // dotted path of the parameter that held the operand
+	whole  bool   // the operand IS that parameter's value, not a part of it
+}
+
+// collectLearnedSkillOperandUses visits every session operand under value in
+// a deterministic order (sorted map keys), so placeholder numbering is stable.
+func collectLearnedSkillOperandUses(value interface{}, action string, stepIdx int, path []string, visit func(class, literal string, use learnedOperandUse)) {
+	switch v := value.(type) {
+	case string:
+		spans := learnedSkillOperandSpans(v)
+		for _, span := range spans {
+			visit(span.class, span.literal, learnedOperandUse{
+				step:   stepIdx,
+				action: action,
+				key:    strings.Join(path, "."),
+				whole:  len(spans) == 1 && strings.TrimSpace(v) == span.literal,
+			})
+		}
+	case []interface{}:
+		for _, item := range v {
+			collectLearnedSkillOperandUses(item, action, stepIdx, path, visit)
+		}
+	case map[string]interface{}:
+		keys := make([]string, 0, len(v))
+		for key := range v {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			collectLearnedSkillOperandUses(v[key], action, stepIdx, append(path, key), visit)
+		}
+	}
+}
+
+// learnedOperandParamDescription says where the operand was used, preferring
+// the use where it is a whole named argument (a directory passed as
+// working_dir) over one where it is only a fragment of a command string, and
+// what kind of value it is. The recorded value itself is deliberately not
+// repeated: it is the session's own path, address or URL, and it survives
+// into every prompt that lists the skill.
+func learnedOperandParamDescription(class, literal string, uses []learnedOperandUse) string {
+	source := ""
+	for _, use := range uses {
+		if use.whole {
+			source = fmt.Sprintf("%s for %s (step %d)", use.key, use.action, use.step+1)
+			break
+		}
+	}
+	if source == "" && len(uses) > 0 {
+		source = fmt.Sprintf("%s inside %s.%s (step %d)", class, uses[0].action, uses[0].key, uses[0].step+1)
+	}
+	shape := learnedOperandShape(class, literal, uses)
+	if source == "" {
+		return shape
+	}
+	return shape + "; " + source
+}
+
+// learnedOperandShape names the kind of value by class and, for a path, by
+// whether it looks like a directory or a file of some extension.
+func learnedOperandShape(class, literal string, uses []learnedOperandUse) string {
+	switch class {
+	case "url":
+		return "a URL"
+	case "email":
+		return "an email address"
+	case "path":
+		for _, use := range uses {
+			switch strings.ToLower(strings.TrimSpace(use.key)) {
+			case "working_dir", "workdir", "cwd", "dir", "directory", "workspace", "output_dir", "target_dir":
+				return "a directory path"
+			}
+		}
+		leaf := literal
+		if idx := strings.LastIndexAny(leaf, `/\`); idx >= 0 {
+			leaf = leaf[idx+1:]
+		}
+		if idx := strings.LastIndexByte(leaf, '.'); idx > 0 && idx < len(leaf)-1 {
+			ext := strings.ToLower(leaf[idx+1:])
+			if len(ext) <= 5 && isASCIIAlphanumeric(ext) {
+				return "a path to a *." + ext + " file"
+			}
+		}
+		return "a file or directory path"
+	default:
+		return "a text value"
+	}
+}
+
+func isASCIIAlphanumeric(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // pruneLearnedSkillUnusedContract drops required arguments that no surviving
@@ -398,17 +660,6 @@ func collectLearnedSkillPlaceholderNames(value interface{}, used map[string]stru
 		for _, item := range v {
 			collectLearnedSkillPlaceholderNames(item, used)
 		}
-	}
-}
-
-func learnedOperandParamDescription(class string) string {
-	switch class {
-	case "url":
-		return "URL supplied when the skill runs"
-	case "email":
-		return "Email address supplied when the skill runs"
-	default:
-		return "Path supplied when the skill runs"
 	}
 }
 

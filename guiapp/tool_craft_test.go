@@ -530,7 +530,7 @@ func TestShouldAutoRegisterCraftRequest(t *testing.T) {
 	}
 }
 
-func TestAutomaticCraftSkillMutationDefaultsToNoWrite(t *testing.T) {
+func TestAutomaticCraftSkillMutationRespectsOptOut(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
 	t.Setenv("USERPROFILE", tempHome)
@@ -539,6 +539,13 @@ func TestAutomaticCraftSkillMutationDefaultsToNoWrite(t *testing.T) {
 
 	app := &App{testHomeDir: tempHome}
 	app.skillExecutor = NewSkillExecutor(app, nil, nil)
+	// Evolution is default-on; the operator's explicit false is what blocks
+	// the automatic registration.
+	if err := app.PatchConfig(func(cfg *corelib.AppConfig) {
+		cfg.SetSkillEvolutionEnabled(false)
+	}); err != nil {
+		t.Fatalf("disable automatic craft mutation: %v", err)
+	}
 	if err := automaticCraftSkillMutationAllowed(app); err == nil || !strings.Contains(err.Error(), "automatic crafted skill mutation is disabled") {
 		t.Fatalf("automaticCraftSkillMutationAllowed() error = %v, want disabled automatic mutation", err)
 	}

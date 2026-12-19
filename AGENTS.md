@@ -1,5 +1,130 @@
 # Build & test notes (guiapp)
 
+## 技能自进化默认开启 + 轨迹学习质量门 (guiapp)
+
+- `skill_evolution_enabled` 默认开启 (2026-12-19): `IsSkillEvolutionEnabled`
+  nil → true (`AppConfigDefaults` seeds an explicit true); an explicit false
+  is the operator's opt-out and survives upgrades. Existing installs are
+  brought over once by `ApplySkillEvolutionDefaultMigration`
+  (`skill_evolution_default_migrated`), run from
+  `migrateSkillEvolutionDefaultOnce` at startup and left pending under
+  `MACLAW_DISABLE_SKILL_EVOLUTION`. Do NOT "fix" the default back to opt-in —
+  the 2026-09-01 opt-in was superseded by the owner's decision once the gate
+  below landed. `skill_auto_upload_enabled` stays opt-in.
+- The migration flips a leftover default, never a choice. A stored false that
+  was written ON ITS OWN after the defaults were seeded is a choice made
+  before the flip (the settings switch, `nlskill evolution disable --persist`,
+  `manage_skill set_evolution_enabled`) and is kept; the migration only
+  records that it ran. `configdb.KeySetAfterSeed` tells the two apart from
+  the store's per-key write stamps: a save upserts only the keys whose value
+  changed and one transaction stamps its upserts alike, so a seeded default —
+  or one a later version seeded in a bulk write — sits at the store's first
+  stamp or shares its stamp with other keys, while a switch flipped by hand
+  sits alone at a later one. Known limits, all in the safe direction: an
+  opt-out saved together with other settings in one transaction, or rewritten
+  by a later full restore, reads as bulk and is flipped; an install whose only
+  later write was a lone seeded default reads as a choice and stays off. A
+  stamp read error leaves the migration pending instead of widening it.
+- A trajectory-learned skill is judged BEFORE anything is written:
+  `assessLearnedSkillDraft` (runner coverage, step count, two-way placeholder
+  contract, literal size, description content). The old gate scored a
+  hard-coded simulated success after the candidate was already on disk, so it
+  approved every draft. `QualityGateResult.Evidence == "trajectory"` marks
+  such a verdict (a replay is not claimed). A draft that keeps <60% of the
+  session's steps after `filterAutoSummaryRunnerSteps` is refused as a
+  fragment — host-tool sessions (web_search / generate_pdf / …) teach no
+  runner-executable skill and are skipped, not published half-finished.
+  The gate also runs BEFORE the brief call (`refuseLearnedSkillDraftBeforeBrief`:
+  every check but the description one, which the brief can supply). A draft
+  the brief cannot rescue then makes no model call — lifting an input only
+  adds a required argument, which lowers the score and never raises it.
+- No word lists in the learning loop. Same task = task-text identity →
+  embedding model (`findSameTaskLearnedSkillByVector`, the same measured
+  space and accept line as runtime skill admission) → the chat model inside
+  the brief call when no embedding model is loaded (its answer is resolved
+  only against the skills it was shown). Do not reintroduce token/bigram
+  overlap or keyword regexes here: they are tied to one language and stop
+  working on the next. A same-task trajectory records `rederived_count` on
+  the installed skill and changes no definition.
+- One model call writes the brief (`skill_brief.go`): name, description,
+  parameter descriptions, and which MCP `arguments` are this session's input.
+  Each field is taken only if it passes the checks a hand-written definition
+  must pass; otherwise the deterministic draft stays. Triggers stay the
+  user's own words — a trigger forces a skill onto a turn, so the model never
+  writes them.
+- **The request stays in the description as the skill's identity.**
+  `joinLearnedSkillSummary` stores `<one sentence>\n当用户说：<request>` and
+  `learnedSkillStoredRequest` reads the request back, so the same-task
+  text test, `learnedSkillIdentityTriggers` and the admission vector
+  (`skillAdmissionDocText`) keep reading the request, and the request that
+  produced a skill is recognized again with no model involved. The marker is
+  one the host writes into its own data and reads back — not a judgment about
+  the user's words, and written the same way in every language. It is read
+  from STORED descriptions only: `learnedSkillTaskFromHostPrompt` reads a
+  recorded message and must never interpret the marker (2026-12-19 review: a
+  request whose second line starts with the phrase was cut to that line). The model's
+  sentence used to replace the description outright (2026-12-19 review): every
+  identity path then read a paraphrase, the stored triggers no longer named
+  the task, and the very request a skill was learned from could fail to bring
+  it back. Do not go back to replacing it. Only the request is embedded, so
+  the measured vector space does not move; the sentence yields when the two
+  do not fit the 500-byte description limit together. The registered-skills
+  prompt line lists a summarized skill by its sentence alone
+  (`registeredSkillDescription`): that section lists EVERY skill and used to
+  carry the request alone, so listing both would about triple it as the
+  learned library grows. `manage_skill list` prints one skill per line
+  (`listedSkillDescription`: sentence and request on one line).
+- **At runtime a learned skill's request, stated again, is identity**
+  (`learnedSkillRequestStated`: +15, below the user naming the skill at +20,
+  above a trigger word at +10). Two learned recipes sharing a trigger word
+  used to tie at +10, the catalog order picked the winner, and admission bound
+  every match at that floor — "restart nginx and check its logs" could bind
+  "check disk logs" beside, or instead of, the right skill. A request made
+  only of words `ExtractTriggerKeywords` drops as generic left no trigger and
+  was never recognized, not even on an exact repeat. It is a comparison of
+  text (the whole request, or every surviving piece around a redacted operand
+  or a clipped gist, each ≥4 runes), not a word list, so it reads the same in
+  every language. It ADDS to the trigger contract; it does not replace it (a
+  part of a request naming a skill is still identity, as
+  `TestLearnedSkillIdentityTriggersDropTheHostWrapper` pins). The word gates
+  (`preferredLocalSkillScore` document-type tokens,
+  `isIntentCategoryCompatibleWithSkill`) read `learnedSkillIdentityDescription`
+  — the request — never the model-written summary sentence: text the model
+  wrote must not add a word to a turn.
+- **A credential never reaches a learned skill.** The pipeline reads the
+  session the model produced, NOT the masked copy that reaches disk
+  (`redactTrajectorySession` masks only the bytes written), and operand
+  binding has classes for paths, URLs and emails only. So the two places a
+  recorded secret would land are closed in the pipeline itself:
+  `redactLearnedSkillText` runs `redactCredentialText` first (the request gist
+  is the skill's identity — stored in skill.yaml, rendered into other agents'
+  prompts, sent with the brief; the same masking runs on every later request,
+  so the same-task test still reads two writings of one request alike), and
+  the quality gate refuses a draft whose step carries a credential
+  (`learnedSkillCredentialRejections`: command text, and an argument named
+  like one read together with its value; a bound `{{placeholder}}` is fine).
+  A credential gets no operand class on purpose: such a procedure is not a
+  reusable skill — the runner cannot supply the secret — so the draft is
+  refused before any model call, not published with a placeholder. A reason
+  names the step index and never the value.
+- Tests: `skill_learning_quality_test.go`, `learned_skill_use_test.go`,
+  `app_config_skill_evolution_test.go`,
+  `skill_evolution_default_migrate_test.go`, `configdb/stamps_test.go`, and
+  the `TestSkillAutoSummaryPipeline*` cases in `skill_auto_summary_test.go`.
+- **TUI test binaries start with `MACLAW_DISABLE_SKILL_EVOLUTION=1`**
+  (`TestMain` in `tui/` and `tui/commands/`, `evolution_test_env_test.go`). The
+  TUI notifies the evolution pipeline after every skill run when
+  `app.appConfig.IsSkillEvolutionEnabled()`, and ~90 TUI tests build their app
+  with a hand-written zero-value AppConfig — default-on made each of those
+  runs start a real pipeline whose usage/audit records landed in whatever
+  config store the process resolved (the real `~/.maclaw` on a dev box) and
+  leaked state into later tests (five ManageSkill run tests failed only in a
+  full batch). A test that exercises evolution clears the switch itself with
+  `t.Setenv("MACLAW_DISABLE_SKILL_EVOLUTION", "")`. The guiapp suite has no
+  such guard: some of its tests resolve the real home, so a run there can
+  append `failed <fixture>` rows to the real `skill_evolution/audit.jsonl` —
+  run heavy suites with an isolated `HOME`/`USERPROFILE`/`MACLAW_DATA_DIR`.
+
 ## Component version protocol (corelib/versioncheck)
 
 - All four binaries (maclaw-gui, maclawsrv, desktopd, maclaw-hub) carry

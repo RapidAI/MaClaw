@@ -31,15 +31,15 @@ export const GeneralSettingsOptionGrid = ({ effectiveConfig, lang, saveConfigPat
             <input
                 type="checkbox"
                 aria-label={textForLang(lang, 'Skill self-evolution', '技能自进化', '技能自進化')}
-                checked={effectiveConfig?.skill_evolution_enabled === true}
+                checked={effectiveConfig?.skill_evolution_enabled !== false}
                 onChange={(e) => saveConfigPatch({ skill_evolution_enabled: e.target.checked })}
             />
             <span>{textForLang(lang, 'Skill self-evolution', '技能自进化', '技能自進化')}</span>
             <small>{textForLang(
                 lang,
-                'After skill runs, automatically attempt self-repair, optimization, and discovery. Manual Repair/Optimize still work when off. Also under Skills → Settings → Evolution.',
-                '技能执行后自动尝试自修复、优化与发现。关闭后仍可手动「立即修复/立即优化」。亦可在 技能 → 设置 → 进化 中配置。',
-                '技能執行後自動嘗試自修復、優化與發現。關閉後仍可手動「立即修復/立即優化」。亦可在 技能 → 設定 → 進化 中配置。',
+                'On by default. After skill runs, automatically attempt self-repair, optimization, and discovery. Manual Repair/Optimize still work when off. Also under Skills → Settings → Evolution.',
+                '默认开启。技能执行后自动尝试自修复、优化与发现；关闭后仍可手动「立即修复/立即优化」。亦可在 技能 → 设置 → 进化 中配置。',
+                '預設開啟。技能執行後自動嘗試自修復、優化與發現；關閉後仍可手動「立即修復/立即優化」。亦可在 技能 → 設定 → 進化 中配置。',
             )}</small>
         </label>
 

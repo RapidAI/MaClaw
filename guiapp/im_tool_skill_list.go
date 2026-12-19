@@ -78,7 +78,7 @@ func (h *IMMessageHandler) toolListSkills() string {
 				if normalizeSkillTypeKind(s.Type).IsKnowledge() {
 					line += " [knowledge]"
 				}
-				line += fmt.Sprintf(" [%s]: %s", s.Status, s.Description)
+				line += fmt.Sprintf(" [%s]: %s", s.Status, listedSkillDescription(s))
 				switch normalizeSkillEntrySource(s.Source) {
 				case skillEntrySourceHub:
 					line += fmt.Sprintf(" (来源: Hub, trust: %s)", s.TrustLevel)

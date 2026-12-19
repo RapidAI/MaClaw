@@ -159,11 +159,14 @@ func admitLearnedSkillByVector(exec *SkillExecutor, userText, domain string, emb
 	return &binding
 }
 
-// skillAdmissionDocText is the task inside a recorded host prompt. A plain
-// description is unchanged. Scaffolding alone, and a task shorter than 4
-// runes, are not embedded.
+// skillAdmissionDocText is the request of a learned skill as stored: the
+// request after the summary marker, or the task inside a recorded host
+// prompt. A plain description is unchanged. Scaffolding alone, and a request
+// shorter than 4 runes, are not embedded. A summarized skill therefore embeds
+// exactly what it did before it had a sentence: the measured space does not
+// move.
 func skillAdmissionDocText(description string) string {
-	task := strings.TrimSpace(learnedSkillTaskFromHostPrompt(description))
+	task := strings.TrimSpace(learnedSkillStoredRequest(description))
 	if len([]rune(task)) < 4 {
 		return ""
 	}
@@ -174,11 +177,17 @@ func skillAdmissionDocText(description string) string {
 // Only a learned skill is cut: its stored text is often the host wrapper.
 // A non-empty task is the tool text even when it is too short to embed.
 // A market or hand-written description is published as stored. Scaffolding
-// with no task keeps the stored text.
+// with no task keeps the stored text. A summarized skill
+// (joinLearnedSkillSummary) is published whole on one line: the sentence says
+// what the steps are for and the request is the example. Only the request is
+// embedded (skillAdmissionDocText), so the vector space is unchanged.
 func skillAdmissionPublishedDescription(source, description string) string {
 	raw := strings.TrimSpace(description)
 	if !learnedSkillSource(source) {
 		return raw
+	}
+	if summary, request, ok := splitLearnedSkillSummary(raw); ok && request != "" {
+		return strings.TrimSpace(summary + " " + learnedSkillRequestMarker + request)
 	}
 	task := strings.TrimSpace(learnedSkillTaskFromHostPrompt(raw))
 	if task == "" {

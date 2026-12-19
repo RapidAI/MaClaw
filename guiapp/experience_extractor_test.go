@@ -168,10 +168,23 @@ func enableAutomaticExperienceSkillMutation(t *testing.T, app *App) {
 	}
 }
 
-func TestExperienceSkillStoreDefaultsToNoAutomaticWrite(t *testing.T) {
+// disableAutomaticExperienceSkillMutation writes the operator's explicit
+// opt-out. Evolution is default-on, so a config that never mentions the
+// switch authorizes the write.
+func disableAutomaticExperienceSkillMutation(t *testing.T, app *App) {
+	t.Helper()
+	if err := app.PatchConfig(func(cfg *corelib.AppConfig) {
+		cfg.SetSkillEvolutionEnabled(false)
+	}); err != nil {
+		t.Fatalf("disable automatic experience skill mutation: %v", err)
+	}
+}
+
+func TestExperienceSkillStoreRespectsOptOutOnRegister(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	executor := NewSkillExecutor(app, nil, nil)
 	app.skillExecutor = executor
+	disableAutomaticExperienceSkillMutation(t, app)
 	store := experienceSkillStore{executor: executor}
 
 	err := store.Register(corelib.NLSkillEntry{
@@ -187,11 +200,11 @@ func TestExperienceSkillStoreDefaultsToNoAutomaticWrite(t *testing.T) {
 		t.Fatalf("LoadConfig() error = %v", loadErr)
 	}
 	if len(cfg.NLSkills) != 0 {
-		t.Fatalf("disabled automatic extraction persisted a skill: %#v", cfg.NLSkills)
+		t.Fatalf("opted-out automatic extraction persisted a skill: %#v", cfg.NLSkills)
 	}
 }
 
-func TestExperienceSkillStoreDefaultsToNoAutomaticUpdate(t *testing.T) {
+func TestExperienceSkillStoreRespectsOptOutOnUpdate(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	executor := NewSkillExecutor(app, nil, nil)
 	app.skillExecutor = executor
@@ -201,6 +214,7 @@ func TestExperienceSkillStoreDefaultsToNoAutomaticUpdate(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed skill Register() error = %v", err)
 	}
+	disableAutomaticExperienceSkillMutation(t, app)
 	store := experienceSkillStore{executor: executor}
 
 	err := store.Update(corelib.NLSkillEntry{
@@ -215,7 +229,7 @@ func TestExperienceSkillStoreDefaultsToNoAutomaticUpdate(t *testing.T) {
 		t.Fatalf("LoadConfig() error = %v", loadErr)
 	}
 	if len(cfg.NLSkills) != 1 || cfg.NLSkills[0].Description != "Run the existing project test suite." || cfg.NLSkills[0].Steps[0].Params["command"] != "go test ./..." {
-		t.Fatalf("disabled automatic extraction changed existing skill: %#v", cfg.NLSkills)
+		t.Fatalf("opted-out automatic extraction changed existing skill: %#v", cfg.NLSkills)
 	}
 }
 

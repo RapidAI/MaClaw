@@ -74,26 +74,27 @@ describe('GeneralSettingsPanel', () => {
         expect((toggle as HTMLInputElement).checked).toBe(true);
     });
 
-    it('shows skill self-evolution disabled by default and persists opt-in', () => {
+    it('shows skill self-evolution enabled by default and persists the opt-out', () => {
         renderPanel({}, 'zh-Hans');
 
         const toggle = screen.getByLabelText('技能自进化') as HTMLInputElement;
-        expect(toggle.checked).toBe(false);
-
-        fireEvent.click(toggle);
-
-        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ skill_evolution_enabled: true });
-    });
-
-    it('persists re-enabling skill self-evolution', () => {
-        renderPanel({ skill_evolution_enabled: true }, 'en');
-
-        const toggle = screen.getByLabelText('Skill self-evolution') as HTMLInputElement;
+        // Nil = on: an absent field is the default, not an opt-out.
         expect(toggle.checked).toBe(true);
 
         fireEvent.click(toggle);
 
         expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ skill_evolution_enabled: false });
+    });
+
+    it('keeps an explicit skill self-evolution opt-out off and persists re-enabling', () => {
+        renderPanel({ skill_evolution_enabled: false }, 'en');
+
+        const toggle = screen.getByLabelText('Skill self-evolution') as HTMLInputElement;
+        expect(toggle.checked).toBe(false);
+
+        fireEvent.click(toggle);
+
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ skill_evolution_enabled: true });
     });
 
     it('shows and persists the MiniAPP entry switch after language', () => {

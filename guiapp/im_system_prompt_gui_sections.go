@@ -385,7 +385,13 @@ func writeRegisteredSkillsSection(b *strings.Builder, skills []NLSkillDefinition
 }
 
 func writeRegisteredSkillLine(b *strings.Builder, s NLSkillDefinition) {
-	b.WriteString(formatRegisteredSkillLine(s.Name, s.Description))
+	b.WriteString(formatRegisteredSkillLine(s.Name, registeredSkillDescription(s)))
+	// A skill that needs arguments is listed with what to pass for each. The
+	// model otherwise sees only "name: description" and cannot fill
+	// manage_skill args for a learned skill whose contract is path_1 / url_1.
+	if hint := requiredSkillArgHint(s); hint != "" {
+		b.WriteString(" 需要参数: " + hint)
+	}
 	if s.UsageCount > 0 {
 		b.WriteString(fmt.Sprintf(" (用过%d次, 成功率%.0f%%)", s.UsageCount, s.SuccessRate*100))
 	}

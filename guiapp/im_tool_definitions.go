@@ -96,7 +96,7 @@ func (h *IMMessageHandler) buildToolDefinitions() []map[string]interface{} {
 				"verification_mode":  map[string]string{"type": "string", "description": "验收模式（可选，如 artifact_required）"},
 				"register_policy":    map[string]string{"type": "string", "description": "注册策略（可选，auto/manual）"},
 				"max_attempts":       map[string]string{"type": "integer", "description": "最大自动修复尝试次数（默认 2，最大 3）"},
-				"save_as_skill":      map[string]string{"type": "boolean", "description": "执行成功后是否请求注册为 Skill（默认 true，但一次性任务会更保守；实际自动写入仍须在设置中显式启用 Skill 自进化且未触发环境 kill switch）"},
+				"save_as_skill":      map[string]string{"type": "boolean", "description": "执行成功后是否请求注册为 Skill（默认 true，但一次性任务会更保守；实际自动写入仍须 Skill 自进化未被关闭（默认开启）且未触发环境 kill switch）"},
 				"skill_name":         map[string]string{"type": "string", "description": "Skill 名称（可选，自动生成）"},
 				"timeout":            map[string]string{"type": "integer", "description": "执行超时秒数（默认 90，最大 300）"},
 			}, []string{"task"}),

@@ -382,7 +382,10 @@ type AppConfig struct {
 	// self-repair LLM attempts for the same skill. 0 = default (1 hour).
 	SkillEvolutionRepairCooldownHours int `json:"skill_evolution_repair_cooldown_hours,omitempty"`
 	// SkillEvolutionEnabled controls whether automatic post-run self-repair /
-	// optimize / promote is active. Nil means disabled. Env kill switch
+	// optimize / promote is active, and whether trajectories may publish
+	// learned skills. Nil means enabled (default-on since 2026-12-19); an
+	// explicit false is the operator's opt-out and survives upgrades (see
+	// ApplySkillEvolutionDefaultMigration). Env kill switch
 	// MACLAW_DISABLE_SKILL_EVOLUTION still overrides when set. Manual
 	// manage_skill trigger_repair/trigger_optimize remain available.
 	SkillEvolutionEnabled *bool `json:"skill_evolution_enabled,omitempty"`
@@ -969,6 +972,16 @@ type AppConfig struct {
 	// will not re-enable the flag if the user later turns it off.
 	// No omitempty for the same default-true reason.
 	SharedAgentLoopMigrated bool `json:"shared_agent_loop_migrated"`
+	// SkillEvolutionDefaultMigrated is set after the one-time upgrade that
+	// turns skill evolution on for installs that predate the default-on flip.
+	// Those installs carry a machine-seeded explicit false (the old default was
+	// persisted on every save), which is indistinguishable from a real opt-out;
+	// the migration flips it once. Once true the migrator never re-enables the
+	// switch if the user later turns it off. It is deliberately NOT seeded in
+	// AppConfigDefaults: UnmarshalJSON applies defaults to absent keys, and a
+	// true seed would mark every legacy install as already migrated.
+	// No omitempty for the same default-true reason.
+	SkillEvolutionDefaultMigrated bool `json:"skill_evolution_default_migrated"`
 	// SharedAgentLoopCanaryPercent is optional sticky canary 0..100 for the
 	// shared agent loop. nil = use env MACLAW_SHARED_AGENT_LOOP_PERCENT or 100.
 	// Env always wins when set. 0 explicitly means 0% (never divert by canary).
@@ -1701,11 +1714,37 @@ func (c AppConfig) EffectiveKnowledgeAutoRecallMinScore() float64 {
 }
 
 // IsSkillEvolutionEnabled returns whether automatic skill evolution after runs
-// is allowed. It is opt-in: a missing field is disabled.
+// is allowed. It is default-on (2026-12-19): a missing field means enabled,
+// and only an explicit false is an opt-out.
 // Does not consult the env kill switch — callers should also check
 // skill.EvolutionEnvDisabled() when applicable.
 func (c AppConfig) IsSkillEvolutionEnabled() bool {
-	return c.SkillEvolutionEnabled != nil && *c.SkillEvolutionEnabled
+	return c.SkillEvolutionEnabled == nil || *c.SkillEvolutionEnabled
+}
+
+// ApplySkillEvolutionDefaultMigration brings an install that predates the
+// default-on flip onto the new default, once.
+//
+// Behavior:
+//   - If SkillEvolutionDefaultMigrated is already true → no-op.
+//   - A stored false is turned on, unless storedChoiceIsExplicit says it was
+//     set on its own after the defaults were seeded (configdb.KeySetAfterSeed):
+//     that is a choice somebody made before the flip (the settings switch, the
+//     TUI's --persist, the manage_skill tool) and is kept.
+//   - An absent key is on either way.
+//   - SkillEvolutionDefaultMigrated is set, so a user who turns the switch
+//     off afterwards keeps that choice.
+//
+// Returns true when cfg changed.
+func ApplySkillEvolutionDefaultMigration(cfg *AppConfig, storedChoiceIsExplicit bool) bool {
+	if cfg == nil || cfg.SkillEvolutionDefaultMigrated {
+		return false
+	}
+	cfg.SkillEvolutionDefaultMigrated = true
+	if cfg.SkillEvolutionEnabled == nil || !storedChoiceIsExplicit {
+		cfg.SetSkillEvolutionEnabled(true)
+	}
+	return true
 }
 
 // SetSkillEvolutionEnabled sets the SkillEvolutionEnabled pointer field.
@@ -2186,10 +2225,11 @@ func AppConfigDefaults() AppConfig {
 		ComputerUseEnabled:         boolPtrValue(true),
 		IMProgressNudgeEnabled:     boolPtrValue(true),
 		KnowledgeAutoRecallEnabled: boolPtrValue(true),
-		// Definition mutation and remote publication are opt-in. Seed explicit
-		// false values so a new config cannot become permissive merely because a
-		// client or an older decoder treats an absent pointer as enabled.
-		SkillEvolutionEnabled:  boolPtrValue(false),
+		// Definition mutation is on by default (2026-12-19); remote
+		// publication stays opt-in. Seed explicit values so a client or an
+		// older decoder cannot change the policy by how it treats an absent
+		// pointer. An operator opt-out (explicit false) still wins on load.
+		SkillEvolutionEnabled:  boolPtrValue(true),
 		SkillAutoUploadEnabled: boolPtrValue(false),
 		// Shared agent loop: new installs divert eligible chat/background turns
 		// to corelib/agent.RunLoop. Existing installs are migrated once via

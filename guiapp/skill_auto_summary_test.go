@@ -439,6 +439,9 @@ func TestSkillAutoSummary_RunQualityGate_RefusesToOverwriteDefinition(t *testing
 	draft.Name = "atomic_quality_gate_" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	draft.Source = "learned"
 	draft.Check = "printf ok"
+	// The gate publishes a learned draft only as a procedure, not as one
+	// command; this test is about the overwrite refusal below.
+	draft.Steps = append(draft.Steps, skill.SkillYAMLStep{Action: "write_file", Params: map[string]interface{}{"path": "b.go", "content": "x"}})
 	first, err := RunQualityGate(draft, nil)
 	if err != nil {
 		t.Fatalf("first RunQualityGate: %v", err)
@@ -522,27 +525,44 @@ func autoSummaryParameterizedPathSession(id string) *TrajectorySession {
 	return session
 }
 
-func TestSkillAutoSummaryPipelineDefaultsToNoDurableMutation(t *testing.T) {
+// Self-evolution is default-on: a config that never mentions the switch
+// authorizes the durable mutation, and only an explicit false blocks it.
+func TestSkillAutoSummaryPipelineDefaultsToDurableMutation(t *testing.T) {
 	app := setupNLSkillTransactionApp(t)
 	if err := app.SaveConfig(corelib.AppConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	p := NewSkillAutoSummaryPipeline(nil, allowAllChecker(), app.skillExecutor, nil)
+	p.RunPipeline(autoSummaryDurableMutationSession("auto-summary-default-on"))
+
+	if loaded := app.skillExecutor.loadSkills(); len(loaded) != 1 || loaded[0].Source != "learned" {
+		t.Fatalf("default-on auto-summary skills=%#v, want one learned definition", loaded)
+	}
+}
+
+func TestSkillAutoSummaryPipelineRespectsExplicitOptOut(t *testing.T) {
+	app := setupNLSkillTransactionApp(t)
+	cfg := corelib.AppConfig{}
+	cfg.SetSkillEvolutionEnabled(false)
+	if err := app.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	p := NewSkillAutoSummaryPipeline(nil, allowAllChecker(), app.skillExecutor, nil)
 	p.RunPipeline(autoSummaryDurableMutationSession("auto-summary-disabled"))
 
-	cfg, err := app.LoadConfig()
+	loaded, err := app.LoadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.NLSkills) != 0 {
-		t.Fatalf("disabled auto-summary registered skills: %#v", cfg.NLSkills)
+	if len(loaded.NLSkills) != 0 {
+		t.Fatalf("opted-out auto-summary registered skills: %#v", loaded.NLSkills)
 	}
 	root, err := app.primarySkillsDir()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(root); err == nil && len(entries) != 0 {
-		t.Fatalf("disabled auto-summary created durable skill entries: %#v", entries)
+		t.Fatalf("opted-out auto-summary created durable skill entries: %#v", entries)
 	} else if err != nil && !os.IsNotExist(err) {
 		t.Fatalf("read primary skills root: %v", err)
 	}
@@ -850,8 +870,10 @@ func TestSkillAutoSummaryPipelineDefersAutomaticReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.NLSkills) != 0 {
-		t.Fatalf("automatic replacement wrote a config overlay: %#v", loaded.NLSkills)
+	// The only registry change is the re-derivation note on the existing
+	// skill: no second skill, and the definition on disk is unchanged.
+	if len(loaded.NLSkills) != 1 || loaded.NLSkills[0].Name != "auto-summary-existing" || loaded.NLSkills[0].RederivedCount != 1 {
+		t.Fatalf("automatic replacement wrote more than the re-derivation note: %#v", loaded.NLSkills)
 	}
 }
 

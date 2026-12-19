@@ -315,7 +315,7 @@ export const mnTailPackE: Record<string, string> = {
   'Evolution': 'Хувьсал',
   'Repair now': 'Одоо засах',
   'Optimize now': 'Одоо оновчлох',
-  'After skill runs, automatically attempt self-repair, optimization, and discovery. Manual Repair/Optimize still work when off. Also under Skills → Settings → Evolution.': 'Чадвар ажилласны дараа автоматаар засвар, оновчлол, нээлт хийнэ. Унтраалттай үед гараар «Одоо засах» / «Одоо оновчлох» хэвээр ажиллана. Мөн Ур чадвар → Тохиргоо → Хувьсал хэсэгт байна.',
+  'On by default. After skill runs, automatically attempt self-repair, optimization, and discovery. Manual Repair/Optimize still work when off. Also under Skills → Settings → Evolution.': 'Өгөгдмөлөөр асаалттай. Чадвар ажилласны дараа автоматаар засвар, оновчлол, нээлт хийнэ. Унтраалттай үед гараар «Одоо засах» / «Одоо оновчлох» хэвээр ажиллана. Мөн Ур чадвар → Тохиргоо → Хувьсал хэсэгт байна.',
   'Record LLM trajectory': 'LLM замыг бүртгэх',
   'Save LLM interaction trajectories for analysis and training.': 'LLM харилцааны замыг шинжилгээ ба сургалтад хадгална.',
   'Detailed logs': 'Дэлгэрэнгүй бүртгэл',

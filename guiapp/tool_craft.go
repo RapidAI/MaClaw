@@ -577,8 +577,9 @@ func shouldAutoRegisterCraftRequest(request craftToolRequest) bool {
 // by a dedicated lifecycle confirmation UI, so save_as_skill=true must not
 // turn into a durable definition write merely because the argument was
 // omitted or inferred.  Keep this aligned with automatic experience
-// extraction: both the persisted opt-in and the process kill switch are
-// checked immediately before registration.
+// extraction: the persisted operator choice (skill evolution is on by
+// default since 2026-12-19; an explicit false is the opt-out) and the process
+// kill switch are checked immediately before registration.
 func automaticCraftSkillMutationAllowed(app *App) error {
 	if app == nil || app.skillExecutor == nil {
 		return fmt.Errorf("automatic crafted skill mutation is not configured")

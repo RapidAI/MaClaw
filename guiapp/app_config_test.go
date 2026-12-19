@@ -2519,16 +2519,34 @@ func TestPatchConfigFieldsSkillEvolutionEnabled(t *testing.T) {
 	if _, err := app.LoadConfig(); err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
-	// Automatic mutation is opt-in.
+	// Automatic mutation is default-on (2026-12-19); only an explicit false
+	// is an opt-out. The promoter stays unavailable either way.
 	st := app.GetSkillEvolutionStatus()
-	if !st.ConfigDisabled || st.ConfigEnabled || !st.Disabled {
+	if st.ConfigDisabled || !st.ConfigEnabled || st.Disabled {
 		t.Fatalf("default config_enabled=%v config_disabled=%v", st.ConfigEnabled, st.ConfigDisabled)
 	}
-	if st.EnableRepair || st.EnableOptimizer || st.EnablePromoter {
-		t.Fatalf("automatic pipeline stages unexpectedly enabled by default: %+v", st)
+	if !st.EnableRepair || !st.EnableOptimizer {
+		t.Fatalf("automatic pipeline stages unexpectedly disabled by default: %+v", st)
+	}
+	if st.EnablePromoter || st.HasPromoter {
+		t.Fatalf("unsafe automatic nudge promotion was wired: %+v", st)
 	}
 
 	patched, err := app.PatchConfigFields(map[string]interface{}{
+		"skill_evolution_enabled": false,
+	})
+	if err != nil {
+		t.Fatalf("disable PatchConfigFields() error = %v", err)
+	}
+	if patched.IsSkillEvolutionEnabled() {
+		t.Fatal("expected skill evolution disabled after patch")
+	}
+	st = app.GetSkillEvolutionStatus()
+	if !st.ConfigDisabled || st.ConfigEnabled || !st.Disabled || st.EnableRepair || st.EnableOptimizer || st.EnablePromoter {
+		t.Fatalf("status after disable: %+v", st)
+	}
+
+	patched, err = app.PatchConfigFields(map[string]interface{}{
 		"skill_evolution_enabled": true,
 	})
 	if err != nil {
@@ -2542,21 +2560,7 @@ func TestPatchConfigFieldsSkillEvolutionEnabled(t *testing.T) {
 		t.Fatalf("status after re-enable: %+v", st)
 	}
 	if st.EnablePromoter || st.HasPromoter {
-		t.Fatalf("unsafe automatic nudge promotion was wired after opt-in: %+v", st)
-	}
-
-	patched, err = app.PatchConfigFields(map[string]interface{}{
-		"skill_evolution_enabled": false,
-	})
-	if err != nil {
-		t.Fatalf("disable PatchConfigFields() error = %v", err)
-	}
-	if patched.IsSkillEvolutionEnabled() {
-		t.Fatal("expected skill evolution disabled after patch")
-	}
-	st = app.GetSkillEvolutionStatus()
-	if !st.ConfigDisabled || st.ConfigEnabled || !st.Disabled || st.EnableRepair || st.EnableOptimizer || st.EnablePromoter {
-		t.Fatalf("status after disable: %+v", st)
+		t.Fatalf("unsafe automatic nudge promotion was wired after re-enable: %+v", st)
 	}
 }
 
@@ -2626,11 +2630,13 @@ func TestGetSkillEvolutionStatus(t *testing.T) {
 	if !st.PipelineStarted {
 		t.Fatal("expected pipeline to start via ensureEvolutionPipeline")
 	}
-	if !st.ConfigDisabled || st.ConfigEnabled || !st.Disabled {
-		t.Fatalf("expected opt-in evolution disabled by default: %+v", st)
+	// Default-on: repair and optimizer follow the switch; the promoter is
+	// never wired in the GUI.
+	if st.ConfigDisabled || !st.ConfigEnabled || st.Disabled || !st.EnableRepair || !st.EnableOptimizer {
+		t.Fatalf("expected default-on evolution with repair and optimizer: %+v", st)
 	}
-	if st.EnableRepair || st.EnableOptimizer || st.EnablePromoter || st.HasPromoter {
-		t.Fatalf("automatic stages unexpectedly enabled by default: %+v", st)
+	if st.EnablePromoter || st.HasPromoter {
+		t.Fatalf("automatic nudge promotion must stay unavailable: %+v", st)
 	}
 	if st.RepairCooldown == "" {
 		t.Fatal("expected non-empty repair_cooldown string")
@@ -2639,12 +2645,12 @@ func TestGetSkillEvolutionStatus(t *testing.T) {
 		t.Fatal("expected empty kill switch")
 	}
 
-	if _, err := app.PatchConfigFields(map[string]interface{}{"skill_evolution_enabled": true}); err != nil {
-		t.Fatalf("PatchConfigFields(enable) error = %v", err)
+	if _, err := app.PatchConfigFields(map[string]interface{}{"skill_evolution_enabled": false}); err != nil {
+		t.Fatalf("PatchConfigFields(disable) error = %v", err)
 	}
 	st = app.GetSkillEvolutionStatus()
-	if st.Disabled || !st.EnableRepair || !st.EnableOptimizer {
-		t.Fatalf("expected enabled repair and optimizer after explicit opt-in: %+v", st)
+	if !st.Disabled || st.EnableRepair || st.EnableOptimizer {
+		t.Fatalf("expected repair and optimizer off after an explicit opt-out: %+v", st)
 	}
 	if st.EnablePromoter || st.HasPromoter {
 		t.Fatalf("automatic nudge promotion must stay unavailable: %+v", st)

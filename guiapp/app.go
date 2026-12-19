@@ -2088,9 +2088,9 @@ func (a *App) ensureEvolutionPipeline() {
 	pipeline := skill.NewEvolutionPipeline()
 	pipeline.UsageTracker = a.usageTracker
 	pipeline.Versioner = &skill.Versioner{}
-	// Automatic definition changes are opt-in. Keep the worker alive for
-	// read-only observation and diagnostics, but do not allow its mutating
-	// stages until both config and the environment permit them.
+	// Automatic definition changes are default-on (2026-12-19); an explicit
+	// skill_evolution_enabled=false or the env kill switch turns the mutating
+	// stages off while the worker stays alive for read-only observation.
 	automaticEvolutionEnabled := false
 	if cfg, err := a.LoadConfig(); err == nil {
 		pipeline.RepairCooldown = skill.RepairCooldownFromHours(cfg.SkillEvolutionRepairCooldownHours)
@@ -2415,12 +2415,16 @@ func (a *App) buildSkillAutoSummaryPipeline() *SkillAutoSummaryPipeline {
 		ShellExec:        SecurityAllow,
 		DatabaseAccess:   SecurityAllow,
 	}, nil)
+	// The pipeline's one model call is the skill brief (name, description and
+	// parameter descriptions); it runs on a background goroutine after a
+	// session, and a stalled endpoint must only delay that one learning, not
+	// hold resources for the default repair timeout.
 	return NewSkillAutoSummaryPipeline(
 		NewTagGenerator(),
 		checker,
 		a.skillExecutor,
 		nil,
-	).WithNamingLLM(NewSkillEvolutionLLMAdapter(a.GetMaclawLLMConfig))
+	).WithNamingLLM(NewSkillEvolutionLLMAdapter(a.GetMaclawLLMConfig).WithTimeout(45 * time.Second)).WithEmbedder(a.skillLearningEmbedder)
 }
 
 func (a *App) ensureAITrace() {
@@ -3252,6 +3256,8 @@ func (a *App) startup(ctx context.Context) {
 	a.MigrateDataDir()
 	// One-time enable shared agent loop for pre-default installs.
 	a.migrateSharedAgentLoopOnce()
+	// One-time turn on skill self-evolution for pre-default installs.
+	a.migrateSkillEvolutionDefaultOnce()
 	// Initialize independent credential store (OAuth tokens separated from config.json).
 	a.credentialStore = oauth.NewFileCredentialStore(oauth.DefaultCredentialStorePath())
 	// A connected GitHub account upgrades every GitHub-backed feature (skill
@@ -8197,7 +8203,8 @@ type SkillEvolutionStatus struct {
 	RepairCooldownHours    int    `json:"repair_cooldown_hours"`
 	// EnvDisabled is true when MACLAW_DISABLE_SKILL_EVOLUTION is set.
 	EnvDisabled bool `json:"env_disabled"`
-	// ConfigEnabled is the persisted skill_evolution_enabled setting (opt-in).
+	// ConfigEnabled is the effective skill_evolution_enabled setting
+	// (default-on; only an explicit false opts out).
 	ConfigEnabled                  bool `json:"config_enabled"`
 	ObservationEnabled             bool `json:"observation_enabled"`
 	MaxConcurrentWorkersConfigured int  `json:"max_concurrent_workers_configured"`

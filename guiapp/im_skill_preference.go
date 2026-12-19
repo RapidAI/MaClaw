@@ -118,10 +118,11 @@ func matchPreferredLocalSkillMode(exec *SkillExecutor, userText, agentDomain str
 		if score <= 0 {
 			continue
 		}
-		// Identity (name/trigger) is the user naming the skill. The generate-vs-query
-		// gate is only for weak document-type overlap, or "看看 book-pdf" would lose
-		// to remote search because the SKILL.md says 生成.
-		if !identity && !isIntentCategoryCompatibleWithSkill(userIntent, sk.Description) {
+		// Identity (name/request/trigger) is the user naming the skill. The
+		// generate-vs-query gate is only for weak document-type overlap, or
+		// "看看 book-pdf" would lose to remote search because the SKILL.md says
+		// 生成.
+		if !identity && !isIntentCategoryCompatibleWithSkill(userIntent, learnedSkillIdentityDescription(sk)) {
 			continue
 		}
 		if !skillMatchOutranks(identityScore, score, guided, bestIdentity, bestScore, bestGuided) {
@@ -143,17 +144,33 @@ func matchPreferredLocalSkillMode(exec *SkillExecutor, userText, agentDomain str
 }
 
 // preferredLocalSkillScore ranks an installed skill against the current turn.
-// Identity (name aliases, then triggers) outranks document-type token overlap
-// so "book-pdf skill" cannot lose to a learned weather-PDF recipe. Agent-guided
-// workflows only score on identity: volunteering them because SKILL.md mentions
-// "pdf" is how an unrelated "生成pdf报告" hijacks Book-PDF.
+// Identity outranks document-type token overlap so "book-pdf skill" cannot
+// lose to a learned weather-PDF recipe. Identity is, in order: the user
+// naming the skill (name aliases), a learned skill's own request stated again
+// (learnedSkillRequestStated), then a trigger. Two learned recipes that share
+// a trigger word used to tie, and the catalog order decided which one the
+// host bound. Agent-guided workflows only score on identity: volunteering
+// them because SKILL.md mentions "pdf" is how an unrelated "生成pdf报告"
+// hijacks Book-PDF.
 func preferredLocalSkillScore(sk NLSkillDefinition, msgLower string) (score int, identity bool, identityScore int) {
 	if skillDocNameAliasOccurs(sk.Name, msgLower) {
 		identityScore += 20
 	}
 	triggers := sk.Triggers
+	description := sk.Description
 	if learnedSkillSource(sk.Source) {
-		triggers = learnedSkillIdentityTriggers(sk.Description, sk.Triggers)
+		// The identity text of a learned skill is the request inside its
+		// stored description; its model-written summary sentence is never
+		// read here, so text the model wrote cannot add a document word. The
+		// request is read once for all three identity tests: this runs for
+		// every learned skill on every admitted turn.
+		request := learnedSkillStoredRequest(sk.Description)
+		triggers = learnedSkillTriggersInRequest(request, sk.Triggers)
+		description = request
+		if learnedSkillRequestTextStated(request, msgLower) {
+			identityScore += 15
+			triggers = nil
+		}
 	}
 	if countTriggerMatches(triggers, msgLower) > 0 {
 		identityScore += 10
@@ -163,7 +180,7 @@ func preferredLocalSkillScore(sk NLSkillDefinition, msgLower string) (score int,
 	if skillDefinitionGuidesAgent(sk) {
 		return score, identity, identityScore
 	}
-	desc := strings.ToLower(strings.TrimSpace(sk.Description))
+	desc := strings.ToLower(strings.TrimSpace(description))
 	if desc == "" {
 		return score, identity, identityScore
 	}

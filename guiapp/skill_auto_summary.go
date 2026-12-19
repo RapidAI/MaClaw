@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/embedding"
 	"github.com/RapidAI/CodeClaw/corelib/fileutil"
 	"github.com/RapidAI/CodeClaw/corelib/security"
 	"github.com/RapidAI/CodeClaw/corelib/skill"
@@ -139,7 +140,6 @@ func DraftSkill(session *TrajectorySession) (*skill.SkillYAMLFile, error) {
 	if err != nil {
 		return nil, err
 	}
-
 	name := tool.GenerateSkillName(description)
 	triggers := tool.ExtractTriggerKeywords(description)
 
@@ -189,10 +189,26 @@ var (
 // identifying parts and cap the length; the remaining gist is what keeps the
 // skill matchable.
 func redactLearnedSkillIntent(intent string) string {
+	return redactLearnedSkillText(intent, learnedSkillIntentMaxRunes)
+}
+
+// redactLearnedSkillText is redactLearnedSkillIntent with a caller-chosen
+// cap. Model-written text that precedes the intent gist (see skill_brief.go)
+// gets more room but the same operand stripping: it is rendered into other
+// agents' prompts exactly like the gist.
+func redactLearnedSkillText(intent string, maxRunes int) string {
 	s := strings.TrimSpace(intent)
 	if s == "" {
 		return ""
 	}
+	// The pipeline reads the session the model produced, not the masked copy
+	// that reaches disk (redactTrajectorySession). A credential the user
+	// typed into the request would otherwise become the skill's identity:
+	// stored in skill.yaml, rendered into other agents' prompts, and sent to
+	// the model with the brief. The same masking runs on the request of every
+	// later session, so the same-task test still reads two writings of one
+	// request alike.
+	s = redactCredentialText(s)
 	// The gist is the skill's identity and is rendered into other agents'
 	// prompts. A spaced path is one operand under the same continuation a
 	// command uses, so the tail cannot become a trigger. Quote-interior
@@ -209,8 +225,8 @@ func redactLearnedSkillIntent(intent string) string {
 	}
 	s = learnedSkillQuotedRe.ReplaceAllString(s, "<文档>")
 	s = strings.TrimSpace(learnedSkillWhitespaceRe.ReplaceAllString(s, " "))
-	if runes := []rune(s); len(runes) > learnedSkillIntentMaxRunes {
-		s = strings.TrimSpace(string(runes[:learnedSkillIntentMaxRunes])) + "…"
+	if runes := []rune(s); len(runes) > maxRunes {
+		s = strings.TrimSpace(string(runes[:maxRunes])) + "…"
 	}
 	return s
 }
@@ -793,7 +809,15 @@ type QualityGateResult struct {
 	Status   string
 	Score    int
 	SkillDir string
+	// Evidence names what the verdict rests on. A learned draft's verdict is
+	// the pre-write assessment of the recorded session; the simulated
+	// execution score of other sources leaves it empty.
+	Evidence string
 }
+
+// qualityGateEvidenceTrajectory marks a gate verdict that rests on the
+// recorded session. It is not a replay: nothing was executed for the gate.
+const qualityGateEvidenceTrajectory = "trajectory"
 
 // RunQualityGate writes a draft directly into the primary skills directory.
 // It is retained for explicit callers and tests. Background auto-summary must
@@ -835,7 +859,7 @@ func RunQualityGate(draft *skill.SkillYAMLFile, tagGen *TagGenerator) (*QualityG
 		}
 	}()
 
-	result, err := runQualityGateInDirectory(draft, tagGen, skillDir)
+	result, err := runQualityGateInDirectory(draft, tagGen, skillDir, autoSummaryDraftEvidence{})
 	if err != nil {
 		return nil, err
 	}
@@ -898,7 +922,11 @@ func refuseLearnedSkillWithoutExitCheck(draft *skill.SkillYAMLFile) error {
 // directory. The caller owns the directory lifecycle. It is deliberately
 // separate from RunQualityGate so automatic producers can generate and scan a
 // candidate while it is staged, never directly under the authoritative root.
-func runQualityGateInDirectory(draft *skill.SkillYAMLFile, tagGen *TagGenerator, skillDir string) (*QualityGateResult, error) {
+//
+// A learned draft is judged before anything is written (see
+// assessLearnedSkillDraft). evidence is what the caller knows about how the
+// draft was produced; a zero value means the draft is taken as complete.
+func runQualityGateInDirectory(draft *skill.SkillYAMLFile, tagGen *TagGenerator, skillDir string, evidence autoSummaryDraftEvidence) (*QualityGateResult, error) {
 	if draft == nil {
 		return nil, fmt.Errorf("quality gate: draft is required")
 	}
@@ -911,6 +939,17 @@ func runQualityGateInDirectory(draft *skill.SkillYAMLFile, tagGen *TagGenerator,
 	}
 	if skillDefinitionExists(skillDir) {
 		return nil, fmt.Errorf("quality gate: skill definition already exists at %s", skillDir)
+	}
+	var learned *autoSummaryAssessment
+	if learnedSkillSource(draft.Source) {
+		if evidence.RunnerStepsBefore == 0 && evidence.RunnerStepsAfter == 0 {
+			evidence = autoSummaryDraftEvidence{RunnerStepsBefore: len(draft.Steps), RunnerStepsAfter: len(draft.Steps)}
+		}
+		verdict := assessLearnedSkillDraft(draft, evidence)
+		if !verdict.Approved {
+			return nil, &ValidationError{Reasons: verdict.Reasons}
+		}
+		learned = &verdict
 	}
 
 	// 1. Format the draft and write skill.yaml.
@@ -935,16 +974,23 @@ func runQualityGateInDirectory(draft *skill.SkillYAMLFile, tagGen *TagGenerator,
 		}
 	}
 
-	// 5. Simulate a successful execution result for scoring.
+	// 5-7. A learned draft's verdict is the pre-write assessment. It rests on
+	// the recorded session, and no replay of the candidate is claimed.
+	if learned != nil {
+		return &QualityGateResult{
+			Status:   string(skillQualityGateStatusApproved),
+			Score:    learned.Score,
+			SkillDir: skillDir,
+			Evidence: qualityGateEvidenceTrajectory,
+		}, nil
+	}
+
+	// Other sources keep the legacy score of a simulated successful execution.
 	result := SkillExecutionResult{
 		Success:       true,
 		OutputQuality: "basic",
 	}
-
-	// 6. Evaluate the skill execution to get a score.
 	score := EvaluateSkillExecution(&result)
-
-	// 7. Determine status based on score threshold.
 	status := skillQualityGateStatusForScore(score)
 
 	return &QualityGateResult{
@@ -981,6 +1027,10 @@ type SkillAutoSummaryPipeline struct {
 	// from the task description and tool sequence. nil => heuristic naming.
 	namingLLM skillNamingLLM
 
+	// embedder, when set and loaded, compares the meaning of a new task
+	// with installed learned skills. nil => task text identity only.
+	embedder func() embedding.Embedder
+
 	mu        sync.Mutex
 	processed map[string]bool // session_id => already processed (idempotent)
 }
@@ -1015,9 +1065,11 @@ func NewSkillAutoSummaryPipeline(
 }
 
 // automaticMutationApp is the fail-closed policy boundary for trajectory
-// summaries. Recording a trajectory is not permission to publish an
-// executable definition: automatic definition writes require an explicit
-// config opt-in and are always overridden by the process-wide kill switch.
+// summaries. Recording a trajectory is not by itself permission to publish an
+// executable definition: the durable write re-reads the switch here (default
+// on since 2026-12-19, an explicit false is the operator's opt-out), an
+// unreadable config still blocks, and the process-wide kill switch always
+// overrides.
 func (p *SkillAutoSummaryPipeline) automaticMutationApp() (*App, error) {
 	if p == nil || p.skillExec == nil || p.skillExec.app == nil {
 		return nil, fmt.Errorf("skill auto-summary is not configured for durable mutation")
@@ -1039,6 +1091,15 @@ func (p *SkillAutoSummaryPipeline) automaticMutationApp() (*App, error) {
 // names. Returns the pipeline for chaining.
 func (p *SkillAutoSummaryPipeline) WithNamingLLM(l skillNamingLLM) *SkillAutoSummaryPipeline {
 	p.namingLLM = l
+	return p
+}
+
+// WithEmbedder attaches a lazy provider of the embedding model used for the
+// same-task comparison. It is read on each use, so a model loaded or unloaded
+// after startup takes effect without rebuilding the pipeline. Returns the
+// pipeline for chaining.
+func (p *SkillAutoSummaryPipeline) WithEmbedder(provider func() embedding.Embedder) *SkillAutoSummaryPipeline {
+	p.embedder = provider
 	return p
 }
 
@@ -1127,11 +1188,25 @@ func (p *SkillAutoSummaryPipeline) RunPipeline(session *TrajectorySession) {
 	// runner would (python->bash, shell aliases->bash, ...) and drop the steps
 	// that still have no runner-executable form. Keeping them produced dead
 	// drafts that failed RunnerCompatibility validation on every turn.
+	stepsBeforeRunnerFilter := len(draft.Steps)
 	draft.Steps = filterAutoSummaryRunnerSteps(draft.Steps)
 	if len(draft.Steps) == 0 {
 		log.Printf("[skill-auto-summary] session=%s no runner-executable steps after adapting host tool calls, skipping", sid)
 		return
 	}
+	// A draft that lost most of the session's steps is a fragment of the task
+	// published under the whole task's name: it cannot produce what the task
+	// asks for, so it fails on its first reuse.
+	if reason := autoSummaryCoverageRejection(stepsBeforeRunnerFilter, len(draft.Steps)); reason != "" {
+		log.Printf("[skill-auto-summary] session=%s skipped: %s", sid, reason)
+		return
+	}
+	evidence := autoSummaryDraftEvidence{
+		RunnerStepsBefore: stepsBeforeRunnerFilter,
+		RunnerStepsAfter:  len(draft.Steps),
+	}
+	log.Printf("[skill-auto-summary] session=%s stage=RunnerCoverage kept=%d of=%d",
+		sid, evidence.RunnerStepsAfter, evidence.RunnerStepsBefore)
 	// Dropping a host-only step must not leave a required argument that no
 	// remaining step consumes. The runner would then demand a value it cannot
 	// place.
@@ -1168,52 +1243,82 @@ func (p *SkillAutoSummaryPipeline) RunPipeline(session *TrajectorySession) {
 		return
 	}
 
-	// Stage 2.5: FindSimilarSkill checks if an existing skill should be updated.
-	existing, simScore := skill.FindSimilarSkill(draft.Description, 0.6)
-	if existing != nil {
-		log.Printf("[skill-auto-summary] session=%s stage=FindSimilarSkill result=matched score=%.2f existing=%s",
-			sid, simScore, existing.Name)
-		if shouldUpdateSkill(draft, existing) {
-			// The former Versioner path rewrote YAML and then independently wrote
-			// the config overlay. It did not cover both operations with the
-			// directory publication transaction, so an index/audit failure could
-			// leave an unregistered or partially updated definition. Do not turn a
-			// successful trajectory into an implicit replacement until that path is
-			// staged and committed as one transaction.
-			log.Printf("[skill-auto-summary] session=%s stage=VersionedUpdate deferred: automatic replacement requires a reviewed staged transaction", sid)
-		} else {
-			log.Printf("[skill-auto-summary] session=%s stage=FindSimilarSkill existing skill is better, skipping iteration", sid)
-		}
-		return // Skip new skill creation; either updated or skipped.
+	// Stage 2.5: the same task as an installed skill. No word list decides
+	// this: the task text is compared for identity, then by the embedding
+	// model, so a restated or translated task is still recognized. The
+	// installed definition is kept (automatic replacement is still deferred)
+	// and the re-derivation is recorded on it, which is the learning loop's
+	// reuse signal.
+	if existing := p.sameTaskSkill(sid, draft.Description, session.ExperienceDomain); existing != nil {
+		p.noteRederivation(app, sid, existing, draft)
+		return
 	}
-	log.Printf("[skill-auto-summary] session=%s stage=FindSimilarSkill result=unmatched score=%.2f", sid, simScore)
 
-	// Stage 2.6: NameSkill — ask the LLM for a semantic name based on the
-	// task description and tool sequence. Falls back to the heuristic name
-	// from DraftSkill when the LLM is unavailable or returns junk.
-	// Runs only on the new-skill path: versioned updates keep the existing
-	// skill's name, so naming there would waste the LLM call.
-	if p.namingLLM != nil {
-		var existingNames map[string]bool
-		if p.skillExec != nil {
-			skills := p.skillExec.loadSkills()
-			existingNames = make(map[string]bool, len(skills)*2)
-			for _, s := range skills {
-				existingNames[s.Name] = true
-				// Directory names are derived via toKebabCase, so include the
-				// kebab form too — a _ vs - difference must still count as a
-				// collision.
-				existingNames[toKebabCase(s.Name)] = true
-			}
-		}
-		name, usedLLM := GenerateSkillNameWithLLM(p.namingLLM, draft.Description, draft.Steps, existingNames)
-		source := "fallback"
-		if usedLLM {
-			source = "llm"
-		}
-		log.Printf("[skill-auto-summary] session=%s stage=NameSkill result=%s name=%s", sid, source, name)
-		draft.Name = name
+	// The quality gate runs before the model call as well as after it. A draft
+	// it refuses here is refused after the brief too (see
+	// refuseLearnedSkillDraftBeforeBrief), so the brief would be a model call
+	// spent on a skill that is never published.
+	if assessment, refused := refuseLearnedSkillDraftBeforeBrief(draft, evidence); refused {
+		log.Printf("[skill-auto-summary] session=%s stage=QualityGate(before-brief) rejected score=%d reasons=%v",
+			sid, assessment.Score, assessment.Reasons)
+		return
 	}
+
+	// Stage 2.6: BriefSkill — one model call supplies the name, a description
+	// of what the recorded steps are for, what to pass for each placeholder,
+	// and which MCP arguments are this session's own input. It runs here,
+	// after every deterministic gate that can refuse has passed, so no model
+	// call is spent on a draft that would be refused anyway. Without a usable
+	// brief the naming-only call remains; with no model at all the heuristic
+	// draft is published as it is.
+	// Runs only on the new-skill path: an installed skill keeps its name.
+	// Without an embedding model the same-task question is asked in this
+	// call: meaning is still judged by a model, not by shared words.
+	if p.namingLLM != nil {
+		candidates := p.skillBriefCandidates(session.ExperienceDomain)
+		if brief, ok := requestSkillBrief(p.namingLLM, draft.Description, draft, candidates); ok {
+			if existing := resolveSkillBriefSameTask(brief, candidates); existing != nil {
+				log.Printf("[skill-auto-summary] session=%s stage=FindSimilarSkill(brief) result=matched existing=%s", sid, existing.Name)
+				p.noteRederivation(app, sid, existing, draft)
+				return
+			}
+			_, _, lifted := applySkillBrief(draft, brief, p.autoSummaryExistingSkillNames())
+			log.Printf("[skill-auto-summary] session=%s stage=BriefSkill result=ok name=%s lifted=%v", sid, draft.Name, lifted)
+		} else {
+			var existingNames map[string]bool
+			if p.skillExec != nil {
+				skills := p.skillExec.loadSkills()
+				existingNames = make(map[string]bool, len(skills)*2)
+				for _, s := range skills {
+					existingNames[s.Name] = true
+					// Directory names are derived via toKebabCase, so include the
+					// kebab form too — a _ vs - difference must still count as a
+					// collision.
+					existingNames[toKebabCase(s.Name)] = true
+				}
+			}
+			name, usedLLM := GenerateSkillNameWithLLM(p.namingLLM, draft.Description, draft.Steps, existingNames)
+			source := "fallback"
+			if usedLLM {
+				source = "llm"
+			}
+			log.Printf("[skill-auto-summary] session=%s stage=NameSkill result=%s name=%s", sid, source, name)
+			draft.Name = name
+		}
+	}
+
+	// Stage 3: the quality gate, again. The pass before the brief left out
+	// the description check, which the brief may satisfy, and lifting an input
+	// can lower the score. What is published is judged as a whole. The former
+	// gate scored a hard-coded simulated success after the candidate had
+	// already been written, so it approved every draft that reached it.
+	assessment := assessLearnedSkillDraft(draft, evidence)
+	if !assessment.Approved {
+		log.Printf("[skill-auto-summary] session=%s stage=QualityGate rejected score=%d reasons=%v",
+			sid, assessment.Score, assessment.Reasons)
+		return
+	}
+	log.Printf("[skill-auto-summary] session=%s stage=QualityGate approved score=%d", sid, assessment.Score)
 
 	// The heuristic fallback does not receive existing names, and the directory
 	// on disk is normalized to kebab case. Reserve a unique name for every new
@@ -1261,7 +1366,7 @@ func (p *SkillAutoSummaryPipeline) RunPipeline(session *TrajectorySession) {
 			skill.CleanupStaging(stagingDir)
 		}
 	}()
-	gateResult, err := runQualityGateInDirectory(draft, p.tagGen, stagingDir)
+	gateResult, err := runQualityGateInDirectory(draft, p.tagGen, stagingDir, evidence)
 	if err != nil {
 		log.Printf("[skill-auto-summary] session=%s stage=RunQualityGate error=%v", sid, err)
 		return
@@ -1434,6 +1539,108 @@ func (p *SkillAutoSummaryPipeline) clearActivity() {
 	if p.activity != nil {
 		p.activity.Clear("skill_summarizing")
 	}
+}
+
+// sameTaskSkill returns the installed learned skill whose task the text
+// states, or nil. It is the learning loop's same-task test, and it consults
+// no word list.
+//
+// First the task text itself: a learned skill whose task text is this text
+// is this task, whatever its status. That also keeps a quarantined recipe
+// from being learned again under a new name. Then, when an embedding model
+// is loaded, the meaning of the text: see findSameTaskLearnedSkillByVector.
+// With neither an embedding model nor a chat model a restated task is not
+// recognized, and the draft is published as a new skill.
+func (p *SkillAutoSummaryPipeline) sameTaskSkill(sid, text, domain string) *corelib.NLSkillEntry {
+	text = strings.TrimSpace(learnedSkillTaskFromHostPrompt(text))
+	if p == nil || p.skillExec == nil || text == "" {
+		return nil
+	}
+	skills := p.skillExec.loadSkills()
+	folded := foldLearnedSkillTaskText(text)
+	for i := range skills {
+		if learnedSkillSource(skills[i].Source) && foldLearnedSkillTaskText(learnedSkillStoredRequest(skills[i].Description)) == folded {
+			log.Printf("[skill-auto-summary] session=%s stage=FindSimilarSkill result=matched by task text existing=%s", sid, skills[i].Name)
+			return &skills[i]
+		}
+	}
+	emb := p.learningEmbedder()
+	if emb == nil {
+		log.Printf("[skill-auto-summary] session=%s stage=FindSimilarSkill result=unmatched (no embedding model; the same-task question goes to the model)", sid)
+		return nil
+	}
+	existing := findSameTaskLearnedSkillByVector(p.skillExec, text, domain, emb)
+	if existing == nil {
+		log.Printf("[skill-auto-summary] session=%s stage=FindSimilarSkill result=unmatched by vector", sid)
+	}
+	return existing
+}
+
+// foldLearnedSkillTaskText makes two writings of one task comparable: case
+// and whitespace do not distinguish tasks.
+func foldLearnedSkillTaskText(text string) string {
+	return strings.ToLower(strings.Join(strings.Fields(text), " "))
+}
+
+// learningEmbedder is the pipeline's embedding model, or nil when none is
+// loaded.
+func (p *SkillAutoSummaryPipeline) learningEmbedder() embedding.Embedder {
+	if p == nil || p.embedder == nil {
+		return nil
+	}
+	emb := p.embedder()
+	if emb == nil || embedding.IsNoop(emb) {
+		return nil
+	}
+	return emb
+}
+
+// skillBriefCandidates are the installed learned skills the model may name
+// as the same task. It is empty when an embedding model answered that
+// question already, so the brief stays small where it can.
+func (p *SkillAutoSummaryPipeline) skillBriefCandidates(domain string) []corelib.NLSkillEntry {
+	if p == nil || p.skillExec == nil || p.learningEmbedder() != nil {
+		return nil
+	}
+	agentDomain := corelib.NormalizeSkillExperienceDomain(domain)
+	var out []corelib.NLSkillEntry
+	for _, entry := range p.skillExec.loadSkills() {
+		if !learnedSkillSource(entry.Source) || strings.TrimSpace(entry.Name) == "" {
+			continue
+		}
+		switch normalizeSkillEntryStatus(entry.Status) {
+		case skillEntryStatusActive, skillEntryStatusUnknown:
+		default:
+			continue
+		}
+		view := admissionSkillView(entry)
+		if agentDomain != corelib.SkillDomainUniversal && !corelib.SkillVisibleInExperienceDomain(view.ExperienceDomain, agentDomain) {
+			continue
+		}
+		out = append(out, entry)
+		if len(out) >= learnedSkillBriefMaxCandidates {
+			break
+		}
+	}
+	return out
+}
+
+// noteRederivation keeps the installed definition and records on it that a
+// later session wanted its task again. This is where a learning used to be
+// silently dropped: a similar trajectory logged "existing skill is better,
+// skipping iteration" and returned, so the loop neither improved the skill
+// nor noted that it had been wanted again.
+func (p *SkillAutoSummaryPipeline) noteRederivation(app *App, sid string, existing *corelib.NLSkillEntry, draft *skill.SkillYAMLFile) {
+	if shouldUpdateSkill(draft, existing) {
+		// The former Versioner path rewrote YAML and then independently wrote
+		// the config overlay. It did not cover both operations with the
+		// directory publication transaction, so an index/audit failure could
+		// leave an unregistered or partially updated definition. Do not turn a
+		// successful trajectory into an implicit replacement until that path is
+		// staged and committed as one transaction.
+		log.Printf("[skill-auto-summary] session=%s stage=VersionedUpdate deferred: automatic replacement requires a reviewed staged transaction", sid)
+	}
+	app.recordLearnedSkillRederivation(existing.Name)
 }
 
 // shouldUpdateSkill permits automatic replacement only when the draft preserves

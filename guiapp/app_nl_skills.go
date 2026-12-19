@@ -1343,6 +1343,8 @@ func diskSkillConfigOverlay(s corelib.NLSkillEntry) corelib.NLSkillEntry {
 		SuccessCount:           s.SuccessCount,
 		FailureCount:           s.FailureCount,
 		WorkaroundCount:        s.WorkaroundCount,
+		RederivedCount:         s.RederivedCount,
+		LastRederivedAt:        s.LastRederivedAt,
 		LastUsedAt:             s.LastUsedAt,
 		LastError:              s.LastError,
 		RepairAttemptCount:     s.RepairAttemptCount,

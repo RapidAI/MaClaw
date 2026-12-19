@@ -69,16 +69,29 @@ func GenerateSkillNameWithLLM(
 		return tool.GenerateSkillName(description), false
 	}
 
+	return resolveLearnedSkillName(base, existingNames), true
+}
+
+// resolveLearnedSkillName turns a sanitized model-produced base name into the
+// published skill name. It always carries the craft_ prefix, so scanner
+// learned-skill classification keeps working.
+//
+// existingNames, when non-nil, is used to avoid collisions by appending a
+// short numeric suffix (_2, _3, ...). For full protection the set should
+// contain each existing skill's raw name and its toKebabCase directory form;
+// matching is done against both.
+func resolveLearnedSkillName(base string, existingNames map[string]bool) string {
 	name := "craft_" + base
-	if existingNames != nil {
-		// Match on both the raw name and its toKebabCase form: the on-disk
-		// directory is derived via toKebabCase, so a name that only differs
-		// by _ vs - would still collide with an existing skill directory.
-		for i := 2; existingNames[name] || existingNames[toKebabCase(name)]; i++ {
-			name = "craft_" + base + "_" + strconv.Itoa(i)
-		}
+	if existingNames == nil {
+		return name
 	}
-	return name, true
+	// Match on both the raw name and its toKebabCase form: the on-disk
+	// directory is derived via toKebabCase, so a name that only differs
+	// by _ vs - would still collide with an existing skill directory.
+	for i := 2; existingNames[name] || existingNames[toKebabCase(name)]; i++ {
+		name = "craft_" + base + "_" + strconv.Itoa(i)
+	}
+	return name
 }
 
 // buildSkillNamingUserMessage assembles the user message for the naming call:
