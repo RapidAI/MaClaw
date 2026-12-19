@@ -3644,6 +3644,72 @@ func TestQuotedOfficialVisionFailoverDialsArrayMember(t *testing.T) {
 	}
 }
 
+func TestQuotedOfficialVisionStreamFailoverDialsArrayMember(t *testing.T) {
+	proxyDispatchWRR.Reset()
+	clearArrayMemberPause("mistral.ai")
+	clearArrayMemberPause(TokenBankMemberID("share-glm", "glm-5.3-flash"))
+	reg, group, _, quote, seedReq := officialVisionFailoverFixture()
+	group.AccessPolicy = AccessPolicyFree
+	var paidCalls, goodCalls atomic.Int32
+	paid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paidCalls.Add(1)
+		http.Error(w, `{"error":{"message":"payment required"}}`, http.StatusPaymentRequired)
+	}))
+	defer paid.Close()
+	var seenModel string
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		goodCalls.Add(1)
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seenModel, _ = body["model"].(string)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"fallback\"},\"index\":0}]}\n\ndata: [DONE]\n\n"))
+	}))
+	defer good.Close()
+	for i := range reg.Providers {
+		switch reg.Providers[i].ID {
+		case "opencode-2", "opencode-2-copy":
+			reg.Providers[i].APIURL = good.URL
+		default:
+			reg.Providers[i].APIURL = paid.URL
+		}
+	}
+	svc := NewService(&mockSystemSettings{})
+	if err := svc.SaveRegistry(context.Background(), &Registry{
+		Providers:      reg.Providers,
+		ProviderArrays: reg.ProviderArrays,
+		ServiceGroups:  []llmpool.ServiceGroup{*group},
+	}); err != nil {
+		t.Fatalf("save registry: %v", err)
+	}
+	seedReq.Body["stream"] = true
+	quote.HubID = "hub"
+	quote.TenantID = "tenant"
+	quote.RequestID = "r-vision-stream"
+	quote.ServiceGroupID = "redeem"
+	quote.Claimed = true
+	quote.Pricing = llmpool.ResolvedTokenPricing{TokenPricing: llmpool.TokenPricing{InputCreditsPer10K: 1, OutputCreditsPer10K: 2}}
+	quote.ExpiresAt = time.Now().Add(time.Minute)
+	cfg := &ProxyConfig{Service: svc, AuthChecker: NewAuthorizationChecker(&mockAuthRepo{}), HTTPClient: http.DefaultClient}
+	writer := newLockedResponseRecorder()
+	if err := HandleProxyStreamRequest(context.Background(), cfg, &ProxyRequest{
+		HubID: "hub", TenantID: "tenant", RequestID: "r-vision-stream",
+		ServiceGroupID: "redeem", Body: seedReq.Body, Quote: quote,
+	}, writer); err != nil {
+		t.Fatalf("HandleProxyStreamRequest() error = %v", err)
+	}
+	out := writer.BodyString()
+	if !strings.Contains(out, "fallback") || strings.Contains(out, "payment required") {
+		t.Fatalf("stream output = %q, want only the opencode fallback", out)
+	}
+	if goodCalls.Load() != 1 || seenModel != "nemotron-3.5-lightning-free" {
+		t.Fatalf("opencode calls = %d model = %q, want the vision member's model once", goodCalls.Load(), seenModel)
+	}
+	if paidCalls.Load() == 0 {
+		t.Fatal("the quoted provider was never dialed")
+	}
+}
+
 func TestHandleProxyStreamRequestCanFailOverAfterHeartbeatOnly(t *testing.T) {
 	proxyDispatchWRR.Reset()
 	var goodHits int
