@@ -329,6 +329,45 @@ export function reportDomSize(source: string): void {
     }
 }
 
+/** Short content-free label for a DOM region: tag, #id, first classes. */
+function domRegionLabel(el: Element): string {
+    const classes = typeof el.className === 'string'
+        ? el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).map((name) => '.' + name).join('')
+        : '';
+    return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + classes;
+}
+
+function domSubtreeNodes(el: Element): number {
+    try {
+        return el.getElementsByTagName('*').length;
+    } catch {
+        return 0;
+    }
+}
+
+/**
+ * Where the DOM nodes actually are: node counts per region, drilling down the
+ * heaviest path (up to five levels), heaviest first within each level. A flat
+ * dom_nodes total says SOMETHING grew; this says where.
+ * During a long coding turn the main renderer grows hundreds of nodes a minute
+ * and the total alone cannot name the accumulating subtree. Labels carry no
+ * page text, so the report stays content-free.
+ */
+export function domRegionBreakdown(): string {
+    if (typeof document === 'undefined' || !document.body) return '';
+    const parts: string[] = [];
+    let frontier: Element[] = Array.from(document.body.children);
+    for (let depth = 0; depth < 5 && frontier.length > 0; depth += 1) {
+        const counted = frontier.map((el) => ({ el, label: domRegionLabel(el), nodes: domSubtreeNodes(el) }));
+        counted.sort((a, b) => b.nodes - a.nodes);
+        for (const entry of counted.slice(0, 3)) {
+            if (entry.nodes > 0) parts.push(entry.label + '=' + entry.nodes);
+        }
+        frontier = counted.length > 0 ? Array.from(counted[0].el.children) : [];
+    }
+    const joined = parts.join(' ');
+    return joined.length > 220 ? joined.slice(0, 220) : joined;
+}
 /**
  * Samples renderer memory and DOM size once a minute.
  *
@@ -352,11 +391,13 @@ export function startRendererMemorySampling(): void {
             // Skip the DOM count on builds where it throws.
         }
         if (!used && !nodes) return;
+        const regions = domRegionBreakdown();
         reportPerf('renderer-memory', {
             metric: 'js-heap',
             value: Math.round(used / 1048576),
             limit_mb: limit ? Math.round(limit / 1048576) : undefined,
             dom_nodes: nodes,
+            dom_regions: regions || undefined,
         });
     };
     setInterval(tick, 60_000);
