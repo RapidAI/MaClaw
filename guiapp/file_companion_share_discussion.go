@@ -182,6 +182,36 @@ type fileCompanionShareDiscussionReadyReply struct {
 	At   time.Time
 }
 
+// pruneFileCompanionShareDiscussionState drops aged in-memory share discussion
+// bookkeeping. These maps are keyed by share token and reader note, and the
+// poll returns early when this account owns no share, so entries for shares
+// that stop being polled would otherwise stay for the process lifetime.
+func pruneFileCompanionShareDiscussionState(now time.Time) {
+	for token, times := range fileCompanionShareDiscussionReplies {
+		kept := times[:0]
+		for _, at := range times {
+			if now.Sub(at) < time.Hour {
+				kept = append(kept, at)
+			}
+		}
+		if len(kept) == 0 {
+			delete(fileCompanionShareDiscussionReplies, token)
+		} else {
+			fileCompanionShareDiscussionReplies[token] = kept
+		}
+	}
+	for key, at := range fileCompanionShareDiscussionFailures {
+		if now.Sub(at) > 24*time.Hour {
+			delete(fileCompanionShareDiscussionFailures, key)
+		}
+	}
+	for key, ready := range fileCompanionShareDiscussionReady {
+		if now.Sub(ready.At) >= fileCompanionShareDiscussionReadyTTL {
+			delete(fileCompanionShareDiscussionReady, key)
+		}
+	}
+}
+
 // startFileCompanionShareDiscussionWatch begins answering reader notes on the
 // shares this machine owns. Calling it twice is harmless.
 func (a *App) startFileCompanionShareDiscussionWatch() {
@@ -316,6 +346,7 @@ func (a *App) pollFileCompanionShareDiscussionsQuiet() int {
 func (a *App) pollFileCompanionShareDiscussions() (int, error) {
 	fileCompanionShareDiscussionPollMu.Lock()
 	defer fileCompanionShareDiscussionPollMu.Unlock()
+	pruneFileCompanionShareDiscussionState(time.Now())
 	if a == nil {
 		return 0, errors.New("app unavailable")
 	}
@@ -363,16 +394,6 @@ func (a *App) pollFileCompanionShareDiscussions() (int, error) {
 		return 0, nil
 	}
 	since := a.fileCompanionShareDiscussionSince(mine, serverTime)
-	for key, at := range fileCompanionShareDiscussionFailures {
-		if time.Since(at) > 24*time.Hour {
-			delete(fileCompanionShareDiscussionFailures, key)
-		}
-	}
-	for key, ready := range fileCompanionShareDiscussionReady {
-		if time.Since(ready.At) >= fileCompanionShareDiscussionReadyTTL {
-			delete(fileCompanionShareDiscussionReady, key)
-		}
-	}
 	answered := 0
 	stoppedEarly := false
 	for _, item := range mine {
@@ -875,7 +896,11 @@ func fileCompanionShareDiscussionBudget(token string, now time.Time) bool {
 			kept = append(kept, at)
 		}
 	}
-	fileCompanionShareDiscussionReplies[token] = kept
+	if len(kept) == 0 {
+		delete(fileCompanionShareDiscussionReplies, token)
+	} else {
+		fileCompanionShareDiscussionReplies[token] = kept
+	}
 	return len(kept) < fileCompanionShareDiscussionPerHour
 }
 

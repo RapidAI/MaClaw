@@ -54,6 +54,15 @@ func fileCompanionShareMessageFigurePaths(messages []FileCompanionMessage) []str
 // already holds, so a chat push only uploads the figures the transcript just
 // introduced. It is a disk sidecar, not library state: losing it only costs
 // one redundant upload.
+// The ledger is best-effort: dropping a token or figure entry only costs one
+// redundant upload, and dropping an unsupported marker only retries one probe.
+// The caps keep a long-lived process bounded as shares come and go.
+const (
+	fileCompanionShareFiguresMaxTokens        = 128
+	fileCompanionShareFiguresMaxNamesPerToken = 256
+	fileCompanionShareFiguresMaxUnsupported   = 256
+)
+
 type fileCompanionShareFiguresLedger struct {
 	mu      sync.Mutex
 	loaded  bool
@@ -193,6 +202,20 @@ func (a *App) noteFileCompanionShareFiguresUnsupported(token string) {
 		st.unsupported = map[string]bool{}
 	}
 	st.unsupported[token] = true
+	for len(st.unsupported) > fileCompanionShareFiguresMaxUnsupported {
+		evicted := false
+		for candidate := range st.unsupported {
+			if candidate == token {
+				continue
+			}
+			delete(st.unsupported, candidate)
+			evicted = true
+			break
+		}
+		if !evicted {
+			break
+		}
+	}
 }
 
 func (a *App) noteFileCompanionShareFigureUploaded(token, name, sha string) {
@@ -204,6 +227,34 @@ func (a *App) noteFileCompanionShareFigureUploaded(token, name, sha string) {
 		st.byToken[token] = map[string]string{}
 	}
 	st.byToken[token][name] = sha
+	for len(st.byToken[token]) > fileCompanionShareFiguresMaxNamesPerToken {
+		evicted := false
+		for candidate := range st.byToken[token] {
+			if candidate == name {
+				continue
+			}
+			delete(st.byToken[token], candidate)
+			evicted = true
+			break
+		}
+		if !evicted {
+			break
+		}
+	}
+	for len(st.byToken) > fileCompanionShareFiguresMaxTokens {
+		evicted := false
+		for candidate := range st.byToken {
+			if candidate == token {
+				continue
+			}
+			delete(st.byToken, candidate)
+			evicted = true
+			break
+		}
+		if !evicted {
+			break
+		}
+	}
 	a.fileCompanionShareFiguresSaveLocked()
 }
 

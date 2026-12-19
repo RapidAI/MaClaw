@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -281,6 +282,48 @@ var knowledgeImportProgressLastEmit sync.Map // map[string]time.Time
 // knowledgeImportToastSent tracks job IDs that already emitted a completion toast
 // so finish + post-work progress cannot double-toast under races.
 var knowledgeImportToastSent sync.Map // map[string]struct{}
+
+// knowledgeImportJobsKeep bounds terminal import job records. Active jobs
+// always stay; the oldest finished ones are dropped together with their toast
+// and progress-throttle bookkeeping.
+const knowledgeImportJobsKeep = 32
+
+func pruneKnowledgeImportJobsLocked() {
+	type terminalJob struct {
+		id      string
+		updated time.Time
+	}
+	total := 0
+	terminal := make([]terminalJob, 0)
+	knowledgeImportJobs.Range(func(key, value any) bool {
+		total++
+		id, _ := key.(string)
+		job, ok := value.(KnowledgeImportJob)
+		if !ok || !knowledgeImportStatusTerminal(job.Status) {
+			return true
+		}
+		terminal = append(terminal, terminalJob{id: id, updated: job.UpdatedAt})
+		return true
+	})
+	if total <= knowledgeImportJobsKeep || len(terminal) == 0 {
+		return
+	}
+	sort.SliceStable(terminal, func(i, j int) bool {
+		if !terminal[i].updated.Equal(terminal[j].updated) {
+			return terminal[i].updated.Before(terminal[j].updated)
+		}
+		return terminal[i].id < terminal[j].id
+	})
+	excess := total - knowledgeImportJobsKeep
+	if excess > len(terminal) {
+		excess = len(terminal)
+	}
+	for _, entry := range terminal[:excess] {
+		knowledgeImportJobs.Delete(entry.id)
+		knowledgeImportToastSent.Delete(entry.id)
+		clearKnowledgeImportProgressThrottle(entry.id)
+	}
+}
 
 const knowledgeImportProgressMinInterval = 500 * time.Millisecond
 
@@ -4087,6 +4130,7 @@ func updateKnowledgeImportJobProgress(a *App, id string, result knowledge.Direct
 func finishKnowledgeImportJob(a *App, id string, result knowledge.DirectoryImportResult, err error) {
 	knowledgeImportJobsMu.Lock()
 	defer knowledgeImportJobsMu.Unlock()
+	defer pruneKnowledgeImportJobsLocked()
 	value, ok := knowledgeImportJobs.Load(id)
 	if !ok {
 		return

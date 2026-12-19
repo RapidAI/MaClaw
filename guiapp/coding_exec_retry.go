@@ -139,8 +139,7 @@ func (h *IMMessageHandler) storeCodingExecCheckpoint(userID string, cp codingExe
 			}
 		}
 	} else {
-		copied := *cp.InteractiveAcceptance
-		codingInteractiveAcceptanceRemembered[userID] = &copied
+		rememberCodingInteractiveAcceptanceLocked(userID, *cp.InteractiveAcceptance)
 	}
 	h.codingExecCheckpoint.Store(userID, cp)
 	persistCodingExecCheckpointToDisk(userID, cp)
@@ -159,6 +158,36 @@ type codingInteractiveAcceptanceRecord struct {
 // checkpoint would not come back. Cleared with the checkpoint.
 var codingInteractiveAcceptanceRemembered = map[string]*codingInteractiveAcceptanceRecord{}
 
+const codingInteractiveAcceptanceMaxEntries = 256
+
+// rememberCodingInteractiveAcceptanceLocked stores one passed-artifact record
+// and keeps the process-wide map bounded. Callers hold
+// codingExecCheckpointEpochMu. Evicting a record only makes an older user's
+// acceptance get re-driven once; it never widens a pass.
+func rememberCodingInteractiveAcceptanceLocked(userID string, rec codingInteractiveAcceptanceRecord) {
+	if userID == "" {
+		return
+	}
+	copied := rec
+	if _, exists := codingInteractiveAcceptanceRemembered[userID]; !exists {
+		for len(codingInteractiveAcceptanceRemembered) >= codingInteractiveAcceptanceMaxEntries {
+			evicted := false
+			for key := range codingInteractiveAcceptanceRemembered {
+				if key == userID {
+					continue
+				}
+				delete(codingInteractiveAcceptanceRemembered, key)
+				evicted = true
+				break
+			}
+			if !evicted {
+				break
+			}
+		}
+	}
+	codingInteractiveAcceptanceRemembered[userID] = &copied
+}
+
 func (h *IMMessageHandler) rememberCodingInteractiveAcceptance(userID string, rec codingInteractiveAcceptanceRecord) {
 	if h == nil {
 		return
@@ -170,7 +199,7 @@ func (h *IMMessageHandler) rememberCodingInteractiveAcceptance(userID string, re
 	codingExecCheckpointEpochMu.Lock()
 	defer codingExecCheckpointEpochMu.Unlock()
 	copied := rec
-	codingInteractiveAcceptanceRemembered[userID] = &copied
+	rememberCodingInteractiveAcceptanceLocked(userID, rec)
 	raw, ok := h.codingExecCheckpoint.Load(userID)
 	if !ok {
 		return

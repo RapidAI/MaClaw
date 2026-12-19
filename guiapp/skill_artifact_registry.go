@@ -142,6 +142,35 @@ func acquireSkillArtifactRegistryDB(dbPath string) (*sql.DB, error) {
 var skillArtifactRegistryWriteFingerprints sync.Map // dbPath+"\x00"+uri -> string
 var skillArtifactRegistryWriteLocks sync.Map        // dbPath+"\x00"+uri -> *sync.Mutex
 
+const skillArtifactRegistryFingerprintCacheMaxEntries = 1024
+
+// rememberSkillArtifactRegistryFingerprint stores one fingerprint and keeps
+// the process-wide cache bounded. Evicting a fingerprint only costs one
+// redundant idempotent upsert the next time that artifact is registered.
+func rememberSkillArtifactRegistryFingerprint(key, fingerprint string) {
+	skillArtifactRegistryWriteFingerprints.Store(key, fingerprint)
+	live := 0
+	skillArtifactRegistryWriteFingerprints.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	for live > skillArtifactRegistryFingerprintCacheMaxEntries {
+		removed := false
+		skillArtifactRegistryWriteFingerprints.Range(func(k, _ any) bool {
+			if k == key {
+				return true
+			}
+			skillArtifactRegistryWriteFingerprints.Delete(k)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			return
+		}
+	}
+}
+
 func skillArtifactRegistryFingerprintKey(dbPath, uri string) string {
 	return dbPath + "\x00" + uri
 }
@@ -305,7 +334,7 @@ func (a *App) registerSkillRunArtifacts(status *SkillRunStatus) {
 				presentation=excluded.presentation,
 				updated_at=excluded.updated_at`,
 			record.URI, record.RunID, record.OwnerID, record.Skill, record.ArtifactID, record.Name, record.Path, record.MimeType, record.SizeBytes, record.RemoteURL, record.Checksum, record.DownloadState, record.Status, record.Presentation, now, record.UpdatedAt); err == nil {
-			skillArtifactRegistryWriteFingerprints.Store(fingerprintKey, fingerprint)
+			rememberSkillArtifactRegistryFingerprint(fingerprintKey, fingerprint)
 		}
 		unlock()
 	}

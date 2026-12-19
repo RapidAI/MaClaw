@@ -62,6 +62,7 @@ func (h *IMMessageHandler) clearPerUserSessionStateOpts(userID string, keepCodin
 	h.deletePendingAskUser(userID)
 	h.clearMCPServerWriteState(userID)
 	h.pendingRecordAudio.Delete(userID)
+	h.mailboxBudgets.Delete(userID)
 	h.clearPendingPostRecording(userID)
 	if _, preservePendingReply := h.suppressPendingUserReplyUpdate.Load(userID); !preservePendingReply {
 		h.deletePendingUserReply(userID)

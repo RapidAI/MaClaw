@@ -8102,7 +8102,10 @@ var (
 	fetchProviderModelsHTTPClientForTest *http.Client
 )
 
-const workBuddyCatalogTTL = 10 * time.Minute
+const (
+	workBuddyCatalogTTL      = 10 * time.Minute
+	workBuddyCatalogCacheCap = 64
+)
 
 type workBuddyCatalogHit struct {
 	at    time.Time
@@ -8113,6 +8116,35 @@ var workBuddyCatalogCache = struct {
 	sync.Mutex
 	items map[string]workBuddyCatalogHit
 }{items: map[string]workBuddyCatalogHit{}}
+
+// pruneWorkBuddyCatalogCacheLocked drops expired catalog lookups and keeps the
+// cache bounded. The key carries the account access token, so credential
+// rotation would otherwise leave one model list per old token for the process
+// lifetime. The caller holds workBuddyCatalogCache.Mutex.
+func pruneWorkBuddyCatalogCacheLocked(now time.Time, keepKey string) {
+	for key, hit := range workBuddyCatalogCache.items {
+		if now.Sub(hit.at) >= workBuddyCatalogTTL {
+			delete(workBuddyCatalogCache.items, key)
+		}
+	}
+	for len(workBuddyCatalogCache.items) >= workBuddyCatalogCacheCap {
+		oldest := ""
+		var oldestAt time.Time
+		for key, hit := range workBuddyCatalogCache.items {
+			if key == keepKey {
+				continue
+			}
+			if oldest == "" || hit.at.Before(oldestAt) {
+				oldest = key
+				oldestAt = hit.at
+			}
+		}
+		if oldest == "" {
+			break
+		}
+		delete(workBuddyCatalogCache.items, oldest)
+	}
+}
 
 func (a *App) workBuddyModelCatalog(profile workbuddy.Profile, apiKey string) []workbuddy.ModelSpec {
 	specs := workbuddy.Allowlist(profile.ID)
@@ -8134,9 +8166,12 @@ func (a *App) workBuddyModelCatalog(profile workbuddy.Profile, apiKey string) []
 	}
 	cacheKey := profile.ID + "\n" + cred.AccessToken
 	workBuddyCatalogCache.Lock()
-	if hit, ok := workBuddyCatalogCache.items[cacheKey]; ok && time.Since(hit.at) < workBuddyCatalogTTL {
-		workBuddyCatalogCache.Unlock()
-		return hit.specs
+	if hit, ok := workBuddyCatalogCache.items[cacheKey]; ok {
+		if time.Since(hit.at) < workBuddyCatalogTTL {
+			workBuddyCatalogCache.Unlock()
+			return hit.specs
+		}
+		delete(workBuddyCatalogCache.items, cacheKey)
 	}
 	workBuddyCatalogCache.Unlock()
 
@@ -8148,8 +8183,13 @@ func (a *App) workBuddyModelCatalog(profile workbuddy.Profile, apiKey string) []
 		return specs
 	}
 	merged := workbuddy.MergeCatalog(profile.ID, upstream)
+	now := time.Now()
 	workBuddyCatalogCache.Lock()
-	workBuddyCatalogCache.items[cacheKey] = workBuddyCatalogHit{at: time.Now(), specs: merged}
+	if workBuddyCatalogCache.items == nil {
+		workBuddyCatalogCache.items = make(map[string]workBuddyCatalogHit)
+	}
+	pruneWorkBuddyCatalogCacheLocked(now, cacheKey)
+	workBuddyCatalogCache.items[cacheKey] = workBuddyCatalogHit{at: now, specs: merged}
 	workBuddyCatalogCache.Unlock()
 	return merged
 }

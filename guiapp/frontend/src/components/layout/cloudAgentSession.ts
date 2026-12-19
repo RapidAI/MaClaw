@@ -10,6 +10,22 @@ import { CodingAgentTrailBuilder, type CodingAgentTimelineItem } from '../ai/cod
 import { emptyViewerState, reduceViewerEvent, type ViewerReduceState } from '../ai/reduceViewerEvent';
 import type { CloudWorkflowState, RemoteWorkbenchState } from './remoteAssistantSession';
 
+// Soft cap for per-task cloud state. A long session opening many cloud tasks
+// must not retain every reduced round, workbench, or workflow forever; the
+// open task is written on every frame, so the most recent keys survive. A
+// later snapshot rebuilds an evicted task's state from the srv snapshot.
+const CLOUD_AGENT_TASK_STATE_MAX = 32;
+
+function rememberCloudAgentState<T>(store: Map<string, T>, key: string, value: T): void {
+    if (store.has(key)) store.delete(key);
+    store.set(key, value);
+    while (store.size > CLOUD_AGENT_TASK_STATE_MAX) {
+        const oldest = store.keys().next().value;
+        if (oldest === undefined) break;
+        store.delete(oldest);
+    }
+}
+
 const rounds = new Map<string, ViewerReduceState>();
 // The workbench (plan checklist) is task state, not round state: it rides
 // workbench_steps frames the round reducer deliberately ignores, and the
@@ -273,7 +289,7 @@ export function cloudAgentWorkbench(key: string): RemoteWorkbenchState | null {
 
 function noteCloudAgentWorkbench(key: string, workbench: unknown) {
     if (workbench && typeof workbench === 'object') {
-        workbenches.set(key, workbench as RemoteWorkbenchState);
+        rememberCloudAgentState(workbenches, key, workbench as RemoteWorkbenchState);
     } else {
         workbenches.delete(key);
     }
@@ -286,7 +302,7 @@ export function cloudAgentWorkflow(key: string): CloudWorkflowState | null {
 
 function noteCloudAgentWorkflow(key: string, workflow: unknown) {
     if (workflow && typeof workflow === 'object') {
-        workflows.set(key, workflow as CloudWorkflowState);
+        rememberCloudAgentState(workflows, key, workflow as CloudWorkflowState);
     } else {
         workflows.delete(key);
     }
@@ -449,7 +465,7 @@ export function applyCloudAgentWatch(grantID: string, sessionKey: string, snapsh
                 event: 'response',
                 terminal,
             });
-            rounds.set(key, round);
+            rememberCloudAgentState(rounds, key, round);
         }
         notifyRounds();
         return key;
@@ -475,7 +491,7 @@ export function applyCloudAgentWatch(grantID: string, sessionKey: string, snapsh
             terminal,
         });
     }
-    rounds.set(key, round);
+    rememberCloudAgentState(rounds, key, round);
     notifyRounds();
     return key;
 }
@@ -510,7 +526,7 @@ export function applyCloudAgentStream(payload: unknown): string {
             if (card.requestId !== next.requestId) card.expired = true;
         }
     }
-    rounds.set(key, next);
+    rememberCloudAgentState(rounds, key, next);
     notifyRounds();
     return key;
 }

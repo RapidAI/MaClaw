@@ -154,6 +154,35 @@ var desktopActionByRequest sync.Map
 // the per-turn request id. An empty value is not stored.
 var desktopAskRunByRequest sync.Map
 
+const desktopRequestRouteMapMaxEntries = 256
+
+// rememberDesktopRequestRoute stores one per-turn request route and keeps the
+// process-wide map bounded. A stale route is only ever read with its own
+// request id, so dropping an old entry cannot affect a new send.
+func rememberDesktopRequestRoute(m *sync.Map, key string, value any) {
+	m.Store(key, value)
+	live := 0
+	m.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	for live > desktopRequestRouteMapMaxEntries {
+		removed := false
+		m.Range(func(k, _ any) bool {
+			if k == key {
+				return true
+			}
+			m.Delete(k)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			return
+		}
+	}
+}
+
 func setDesktopAskRun(requestID, runID string) {
 	requestID = strings.TrimSpace(requestID)
 	if requestID == "" {
@@ -164,7 +193,7 @@ func setDesktopAskRun(requestID, runID string) {
 		desktopAskRunByRequest.Delete(requestID)
 		return
 	}
-	desktopAskRunByRequest.Store(requestID, runID)
+	rememberDesktopRequestRoute(&desktopAskRunByRequest, requestID, runID)
 }
 
 func takeDesktopAskRun(requestID string) string {
@@ -190,7 +219,7 @@ func setDesktopBotAction(requestID, action string) {
 		desktopActionByRequest.Delete(requestID)
 		return
 	}
-	desktopActionByRequest.Store(requestID, action)
+	rememberDesktopRequestRoute(&desktopActionByRequest, requestID, action)
 }
 
 func takeDesktopBotAction(requestID string) string {
@@ -216,7 +245,7 @@ func setDesktopContinueSession(requestID, session string) {
 		desktopContinueByRequest.Delete(requestID)
 		return
 	}
-	desktopContinueByRequest.Store(requestID, session)
+	rememberDesktopRequestRoute(&desktopContinueByRequest, requestID, session)
 }
 
 func takeDesktopContinueSession(requestID string) string {
@@ -3811,6 +3840,40 @@ type cachedDesktopPicture struct {
 
 var desktopAttachmentCache sync.Map // botID + "\x00" + id -> cachedDesktopPicture
 
+const desktopAttachmentCacheMaxEntries = 32
+
+// pruneDesktopAttachmentCache drops pictures past their TTL and keeps the
+// process-wide cache bounded. Expired entries used to be removed only when the
+// same attachment was fetched again, so untouched screenshots stayed in memory.
+func pruneDesktopAttachmentCache(now time.Time) {
+	stale := make([]any, 0)
+	live := 0
+	desktopAttachmentCache.Range(func(key, value any) bool {
+		pic, ok := value.(cachedDesktopPicture)
+		if !ok || pic.at.IsZero() || now.Sub(pic.at) > desktopAttachmentTTL {
+			stale = append(stale, key)
+			return true
+		}
+		live++
+		return true
+	})
+	for _, key := range stale {
+		desktopAttachmentCache.Delete(key)
+	}
+	for live >= desktopAttachmentCacheMaxEntries {
+		removed := false
+		desktopAttachmentCache.Range(func(key, _ any) bool {
+			desktopAttachmentCache.Delete(key)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			break
+		}
+	}
+}
+
 func desktopPictureMIME(raw string) string {
 	mime := strings.ToLower(strings.TrimSpace(raw))
 	if i := strings.IndexByte(mime, ';'); i >= 0 {
@@ -3932,6 +3995,7 @@ func stageDesktopPictures(botID string, images []DesktopBotImage, files []Deskto
 			return
 		}
 		seen[id] = true
+		pruneDesktopAttachmentCache(time.Now())
 		desktopAttachmentCache.Store(botID+"\x00"+id, cachedDesktopPicture{mime: mime, data: data, at: time.Now()})
 		ids = append(ids, id)
 	}
@@ -4107,6 +4171,7 @@ func (a *App) FetchDesktopBotAttachment(botID, id string) (*DesktopBotImage, err
 	if !ok {
 		return nil, fmt.Errorf("screenshot is not on this machine")
 	}
+	pruneDesktopAttachmentCache(time.Now())
 	desktopAttachmentCache.Store(key, cachedDesktopPicture{mime: mime, data: data, at: time.Now()})
 	return &DesktopBotImage{MIME: mime, Data: data, AttachmentID: id}, nil
 }

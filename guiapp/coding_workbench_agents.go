@@ -131,12 +131,37 @@ func formatProjectInstructionsForContext(content string, sources []string) strin
 // agentsInstructionsCache avoids re-reading AGENTS.md every turn when mtimes
 // are unchanged (project path → {sig, content, sources, loadedAt}).
 type agentsInstructionsCacheEntry struct {
-	sig     string
-	content string
-	sources []string
+	sig      string
+	content  string
+	sources  []string
+	cachedAt time.Time
 }
 
-var agentsInstructionsCache sync.Map // projectPath → agentsInstructionsCacheEntry
+const agentsInstructionsCacheMaxEntries = 64
+
+var (
+	agentsInstructionsCacheMu sync.Mutex
+	agentsInstructionsCache   = map[string]agentsInstructionsCacheEntry{} // projectPath → entry
+)
+
+func storeAgentsInstructionsCacheLocked(projectPath string, ent agentsInstructionsCacheEntry) {
+	if len(agentsInstructionsCache) >= agentsInstructionsCacheMaxEntries {
+		oldestKey := ""
+		var oldest time.Time
+		for key, cached := range agentsInstructionsCache {
+			if key == projectPath {
+				continue
+			}
+			if oldestKey == "" || cached.cachedAt.Before(oldest) {
+				oldestKey, oldest = key, cached.cachedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(agentsInstructionsCache, oldestKey)
+		}
+	}
+	agentsInstructionsCache[projectPath] = ent
+}
 
 func agentsInstructionsSig(projectPath string) string {
 	// Hash mtimes of candidate files (cheap Stat, no full read).
@@ -174,19 +199,22 @@ func (h *IMMessageHandler) ensureStickyProjectInstructions(userID, projectPath s
 	var content string
 	var sources []string
 	cacheHit := false
-	if raw, ok := agentsInstructionsCache.Load(projectPath); ok {
-		if ent, ok := raw.(agentsInstructionsCacheEntry); ok && ent.sig == sig {
-			content, sources = ent.content, ent.sources
-			cacheHit = true
-		}
+	agentsInstructionsCacheMu.Lock()
+	if ent, ok := agentsInstructionsCache[projectPath]; ok && ent.sig == sig {
+		content, sources = ent.content, ent.sources
+		cacheHit = true
 	}
+	agentsInstructionsCacheMu.Unlock()
 	if !cacheHit {
 		content, sources = loadCodingWorkbenchProjectInstructions(projectPath)
-		agentsInstructionsCache.Store(projectPath, agentsInstructionsCacheEntry{
-			sig:     sig,
-			content: content,
-			sources: append([]string(nil), sources...),
+		agentsInstructionsCacheMu.Lock()
+		storeAgentsInstructionsCacheLocked(projectPath, agentsInstructionsCacheEntry{
+			sig:      sig,
+			content:  content,
+			sources:  append([]string(nil), sources...),
+			cachedAt: time.Now(),
 		})
+		agentsInstructionsCacheMu.Unlock()
 	}
 
 	// Fast path: unchanged content → no sticky write.

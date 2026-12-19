@@ -998,19 +998,55 @@ func writeCloudWorkspaceListingFile(root string, manifest *cloudWorkspaceManifes
 // each cache. A sync that fetched its manifest before a push, pull, or delete
 // published a newer index must not write that older manifest back: the deleted
 // path would reappear, and opening it would download the object again.
+const cloudWorkspaceListingPublishMaxEntries = 1024
+
 var cloudWorkspaceListingPublish = struct {
 	mu  sync.Mutex
 	gen map[string]uint64
 }{}
+
+// cloudWorkspaceListingPublishSeq hands out process-unique generations. A
+// reused root after eviction gets a fresh generation that cannot collide with
+// a stale sync's captured value, so pruning the table never lets an older
+// manifest look current again.
+var cloudWorkspaceListingPublishSeq uint64
+
+func nextCloudWorkspaceListingPublishGenLocked() uint64 {
+	cloudWorkspaceListingPublishSeq++
+	return cloudWorkspaceListingPublishSeq
+}
+
+func pruneCloudWorkspaceListingPublishLocked(keepRoot string) {
+	for len(cloudWorkspaceListingPublish.gen) > cloudWorkspaceListingPublishMaxEntries {
+		evicted := false
+		for candidate := range cloudWorkspaceListingPublish.gen {
+			if candidate == keepRoot {
+				continue
+			}
+			delete(cloudWorkspaceListingPublish.gen, candidate)
+			evicted = true
+			break
+		}
+		if !evicted {
+			break
+		}
+	}
+}
 
 func cloudWorkspaceListingPublishGen(root string) uint64 {
 	root = normalizeProjectSessionPath(root)
 	cloudWorkspaceListingPublish.mu.Lock()
 	defer cloudWorkspaceListingPublish.mu.Unlock()
 	if cloudWorkspaceListingPublish.gen == nil {
-		return 0
+		cloudWorkspaceListingPublish.gen = map[string]uint64{}
 	}
-	return cloudWorkspaceListingPublish.gen[root]
+	if gen, ok := cloudWorkspaceListingPublish.gen[root]; ok {
+		return gen
+	}
+	gen := nextCloudWorkspaceListingPublishGenLocked()
+	cloudWorkspaceListingPublish.gen[root] = gen
+	pruneCloudWorkspaceListingPublishLocked(root)
+	return gen
 }
 
 func commitCloudWorkspaceListing(root string, seen *uint64, manifest *cloudWorkspaceManifest) (bool, error) {
@@ -1020,13 +1056,19 @@ func commitCloudWorkspaceListing(root string, seen *uint64, manifest *cloudWorks
 	if cloudWorkspaceListingPublish.gen == nil {
 		cloudWorkspaceListingPublish.gen = map[string]uint64{}
 	}
-	if seen != nil && cloudWorkspaceListingPublish.gen[root] != *seen {
+	current, ok := cloudWorkspaceListingPublish.gen[root]
+	if !ok {
+		current = nextCloudWorkspaceListingPublishGenLocked()
+		cloudWorkspaceListingPublish.gen[root] = current
+	}
+	if seen != nil && current != *seen {
 		return false, nil
 	}
 	if err := writeCloudWorkspaceListingFile(root, manifest); err != nil {
 		return false, err
 	}
-	cloudWorkspaceListingPublish.gen[root]++
+	cloudWorkspaceListingPublish.gen[root] = nextCloudWorkspaceListingPublishGenLocked()
+	pruneCloudWorkspaceListingPublishLocked(root)
 	return true, nil
 }
 

@@ -96,12 +96,38 @@ func (h *IMMessageHandler) lastScreenshotAtForScope(key string, scoped bool) tim
 	return time.Time{}
 }
 
+const screenshotCooldownScopesMax = 256
+
 func (h *IMMessageHandler) recordScreenshotAtForScope(key string, scoped bool, ts time.Time) {
 	if h == nil {
 		return
 	}
 	if scoped && strings.TrimSpace(key) != "" {
 		h.screenshotCooldowns.Store(key, ts)
+		// Drop scopes whose cooldown already elapsed, then keep a hard cap so
+		// many short-lived runtime owners cannot accumulate entries forever.
+		live := 0
+		h.screenshotCooldowns.Range(func(candidate, value any) bool {
+			if candidate == key {
+				return true
+			}
+			at, ok := value.(time.Time)
+			if !ok || ts.Sub(at) >= screenshotCooldown {
+				h.screenshotCooldowns.Delete(candidate)
+				return true
+			}
+			live++
+			return true
+		})
+		if live >= screenshotCooldownScopesMax {
+			h.screenshotCooldowns.Range(func(candidate, _ any) bool {
+				if candidate == key {
+					return true
+				}
+				h.screenshotCooldowns.Delete(candidate)
+				return false
+			})
+		}
 		return
 	}
 	h.lastScreenshotAt = ts

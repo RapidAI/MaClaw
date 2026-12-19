@@ -2652,23 +2652,43 @@ func formatConstraintNumber(value float64) string {
 	return text
 }
 
+// agentViewPatternReCacheLimit bounds the compiled-pattern cache; model tool
+// arguments can supply a fresh pattern on every call, and compiled regexps are
+// too heavy to retain for the process lifetime.
+const agentViewPatternReCacheLimit = 256
+
 var (
-	agentViewEmailRe        = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
-	agentViewUUIDRe         = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	agentViewPatternReCache sync.Map // string -> *regexp.Regexp (nil for invalid patterns)
+	agentViewEmailRe          = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
+	agentViewUUIDRe           = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	agentViewPatternReCacheMu sync.Mutex
+	agentViewPatternReCache   = make(map[string]*regexp.Regexp) // nil for invalid patterns
 )
 
 func cachedAgentViewPatternRegexp(pattern string) *regexp.Regexp {
-	if cached, ok := agentViewPatternReCache.Load(pattern); ok {
-		re, _ := cached.(*regexp.Regexp)
-		return re
+	agentViewPatternReCacheMu.Lock()
+	if cached, ok := agentViewPatternReCache[pattern]; ok {
+		agentViewPatternReCacheMu.Unlock()
+		return cached
 	}
+	agentViewPatternReCacheMu.Unlock()
+
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		agentViewPatternReCache.Store(pattern, (*regexp.Regexp)(nil))
-		return nil
+		re = nil
 	}
-	agentViewPatternReCache.Store(pattern, re)
+
+	agentViewPatternReCacheMu.Lock()
+	defer agentViewPatternReCacheMu.Unlock()
+	if cached, ok := agentViewPatternReCache[pattern]; ok {
+		return cached
+	}
+	if len(agentViewPatternReCache) >= agentViewPatternReCacheLimit {
+		for key := range agentViewPatternReCache {
+			delete(agentViewPatternReCache, key)
+			break
+		}
+	}
+	agentViewPatternReCache[pattern] = re
 	return re
 }
 

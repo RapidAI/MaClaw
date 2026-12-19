@@ -100,6 +100,44 @@ var (
 	botFilesCached  map[string]string
 )
 
+const botFilesAttemptMapMaxEntries = 1024
+
+// pruneBotFilesAttemptMapsLocked drops stale attempts and keeps both maps
+// bounded. Caller holds botFilesMu. The busy check only looks at the last
+// minute, so an evicted or stale attempt can only allow one harmless retry.
+func pruneBotFilesAttemptMapsLocked(now time.Time) {
+	for ref, started := range botFilesStarted {
+		if now.Sub(started) > time.Hour {
+			delete(botFilesStarted, ref)
+		}
+	}
+	for len(botFilesStarted) > botFilesAttemptMapMaxEntries {
+		var oldestRef string
+		var oldest time.Time
+		first := true
+		for ref, at := range botFilesStarted {
+			if first || at.Before(oldest) {
+				oldestRef, oldest, first = ref, at, false
+			}
+		}
+		if oldestRef == "" {
+			break
+		}
+		delete(botFilesStarted, oldestRef)
+	}
+	for len(botFilesGivenUp) > botFilesAttemptMapMaxEntries {
+		removed := false
+		for ref := range botFilesGivenUp {
+			delete(botFilesGivenUp, ref)
+			removed = true
+			break
+		}
+		if !removed {
+			break
+		}
+	}
+}
+
 func botFilesIndexPath() string {
 	return filepath.Join(maclawpath.DataDir(), "bot_files_saved.json")
 }
@@ -399,6 +437,7 @@ func (a *App) autoSaveBotFiles(items []BotSaidItem) {
 			if !skip {
 				botFilesStarted[ref] = time.Now()
 			}
+			pruneBotFilesAttemptMapsLocked(time.Now())
 			botFilesMu.Unlock()
 			if skip {
 				continue
@@ -421,6 +460,7 @@ func (a *App) autoSaveBotFiles(items []BotSaidItem) {
 					if code == localrelay.CodeExpired || code == localrelay.CodeNotFound || strings.Contains(err.Error(), "BOT_FILE_EXPIRED") || strings.Contains(err.Error(), "BOT_FILE_NOT_FOUND") {
 						botFilesGivenUp[ref] = true
 					}
+					pruneBotFilesAttemptMapsLocked(time.Now())
 					botFilesMu.Unlock()
 					log.Printf("[bot-files] auto save ref=%s: %v", ref, err)
 				}

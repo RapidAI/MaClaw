@@ -38,6 +38,39 @@ type repoMaintTurnFact struct {
 
 var repoMaintTurnFacts sync.Map
 
+const repoMaintTurnFactsMaxEntries = 128
+
+// rememberRepoMaintTurnFact stores one turn outcome and keeps the process-wide
+// map bounded. A turn's fact is consumed by finishRepoMaintTurn; evicting an
+// old one only makes a stale job report missing facts.
+func rememberRepoMaintTurnFact(userID string, fact repoMaintTurnFact) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return
+	}
+	repoMaintTurnFacts.Store(userID, fact)
+	live := 0
+	repoMaintTurnFacts.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	for live > repoMaintTurnFactsMaxEntries {
+		removed := false
+		repoMaintTurnFacts.Range(func(k, _ any) bool {
+			if k == userID {
+				return true
+			}
+			repoMaintTurnFacts.Delete(k)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			return
+		}
+	}
+}
+
 func repoMaintTestTurnActive(req AIAssistantSendRequest) bool {
 	return req.GitHubRepoMaint && testing.Testing() && repoMaintTestTurn != nil
 }
@@ -338,17 +371,19 @@ func repoMaintWatchTurn(h *IMMessageHandler, userID string, loopCtx *LoopContext
 		if loopCtx != nil {
 			fact.CapHit = loopCtx.repoMaintCapHit
 		}
-		repoMaintTurnFacts.Store(strings.TrimSpace(userID), fact)
+		rememberRepoMaintTurnFact(userID, fact)
 	}
 }
 
 func (a *App) finishRepoMaintTurn(userID string, auto bool, resp *IMAgentResponse) {
 	userID = strings.TrimSpace(userID)
+	// Consume the turn fact before the job lookup: a job that already ended
+	// must not leave this user's fact stranded in the process-wide map.
+	raw, loaded := repoMaintTurnFacts.LoadAndDelete(userID)
 	job, ok := a.repoMaintJobForUser(userID)
 	if !ok {
 		return
 	}
-	raw, loaded := repoMaintTurnFacts.LoadAndDelete(userID)
 	fact, _ := raw.(repoMaintTurnFact)
 	if resp != nil && (resp.userStopped || resp.HardExit) {
 		_ = a.setRepoMaintJobStatus(job, "cancelled", job.TaskProjectPath, "", "")

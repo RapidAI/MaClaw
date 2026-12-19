@@ -1755,6 +1755,35 @@ var stickyConflictPruneAt sync.Map // userID -> time.Time
 
 const stickyConflictPruneStatusInterval = 3 * time.Second
 
+const stickyConflictPruneUserMaxEntries = 256
+
+// rememberStickyConflictPruneAt stores one throttle timestamp and keeps the
+// process-wide map bounded. Evicting a timestamp only lets that user's next
+// status poll prune once more.
+func rememberStickyConflictPruneAt(userID string) {
+	stickyConflictPruneAt.Store(userID, time.Now())
+	live := 0
+	stickyConflictPruneAt.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	for live > stickyConflictPruneUserMaxEntries {
+		removed := false
+		stickyConflictPruneAt.Range(func(k, _ any) bool {
+			if k == userID {
+				return true
+			}
+			stickyConflictPruneAt.Delete(k)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			return
+		}
+	}
+}
+
 // pruneDeadStickyCodingConflicts drops conflict records whose isolation trees
 // no longer exist. Local paths use Stat; remote_isolate is probed over SSH only
 // when probeRemote is true and the sticky session is alive.
@@ -1786,7 +1815,7 @@ func (h *IMMessageHandler) pruneDeadStickyCodingConflictsOpts(userID string, pro
 	}
 	conflicts := h.listStickyCodingConflicts(userID)
 	if len(conflicts) == 0 {
-		stickyConflictPruneAt.Store(userID, time.Now())
+		rememberStickyConflictPruneAt(userID)
 		return 0
 	}
 	// Probe first (may Stat/SSH); then drop all dead in one sticky RMW.
@@ -1798,7 +1827,7 @@ func (h *IMMessageHandler) pruneDeadStickyCodingConflictsOpts(userID string, pro
 		dead = append(dead, c)
 	}
 	if len(dead) == 0 {
-		stickyConflictPruneAt.Store(userID, time.Now())
+		rememberStickyConflictPruneAt(userID)
 		return 0
 	}
 	deadIDs := map[string]struct{}{}
@@ -1851,7 +1880,7 @@ func (h *IMMessageHandler) pruneDeadStickyCodingConflictsOpts(userID string, pro
 			_ = remote.RunGit(gitRoot, "worktree", "prune")
 		}
 	}
-	stickyConflictPruneAt.Store(userID, time.Now())
+	rememberStickyConflictPruneAt(userID)
 	return len(dead)
 }
 

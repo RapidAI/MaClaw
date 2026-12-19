@@ -26,14 +26,66 @@ type codingFrameworkHintEntry struct {
 	frameworks []string
 }
 
-var codingFrameworkHintCache sync.Map
+const codingHintCacheMaxEntries = 256
+
+var (
+	codingHintCacheMu        sync.Mutex
+	codingFrameworkHintCache = map[string]codingFrameworkHintEntry{}
+	codingLanguageHintCache  = map[string]codingLanguageHintEntry{}
+)
+
+func pruneCodingFrameworkHintCacheLocked(now time.Time) {
+	if len(codingFrameworkHintCache) < codingHintCacheMaxEntries {
+		return
+	}
+	for key, entry := range codingFrameworkHintCache {
+		if !now.Before(entry.expiresAt) {
+			delete(codingFrameworkHintCache, key)
+		}
+	}
+	for len(codingFrameworkHintCache) >= codingHintCacheMaxEntries {
+		oldestKey := ""
+		var oldestExpiry time.Time
+		for key, entry := range codingFrameworkHintCache {
+			if oldestKey == "" || entry.expiresAt.Before(oldestExpiry) {
+				oldestKey, oldestExpiry = key, entry.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			return
+		}
+		delete(codingFrameworkHintCache, oldestKey)
+	}
+}
+
+func pruneCodingLanguageHintCacheLocked(now time.Time) {
+	if len(codingLanguageHintCache) < codingHintCacheMaxEntries {
+		return
+	}
+	for key, entry := range codingLanguageHintCache {
+		if !now.Before(entry.expiresAt) {
+			delete(codingLanguageHintCache, key)
+		}
+	}
+	for len(codingLanguageHintCache) >= codingHintCacheMaxEntries {
+		oldestKey := ""
+		var oldestExpiry time.Time
+		for key, entry := range codingLanguageHintCache {
+			if oldestKey == "" || entry.expiresAt.Before(oldestExpiry) {
+				oldestKey, oldestExpiry = key, entry.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			return
+		}
+		delete(codingLanguageHintCache, oldestKey)
+	}
+}
 
 type codingLanguageHintEntry struct {
 	expiresAt time.Time
 	language  string
 }
-
-var codingLanguageHintCache sync.Map
 
 // inferCodingFrameworks reads well-known manifests under projectPath. It is
 // deliberately conservative: it only recognizes explicit dependency names, so
@@ -42,12 +94,16 @@ func inferCodingFrameworks(projectPath string, files []string) []string {
 	projectPath = strings.TrimSpace(projectPath)
 	now := time.Now()
 	if projectPath != "" {
-		if cached, ok := codingFrameworkHintCache.Load(projectPath); ok {
-			if entry, ok := cached.(codingFrameworkHintEntry); ok && now.Before(entry.expiresAt) {
-				return append([]string(nil), entry.frameworks...)
+		codingHintCacheMu.Lock()
+		if entry, ok := codingFrameworkHintCache[projectPath]; ok {
+			if now.Before(entry.expiresAt) {
+				frameworks := append([]string(nil), entry.frameworks...)
+				codingHintCacheMu.Unlock()
+				return frameworks
 			}
-			codingFrameworkHintCache.Delete(projectPath)
+			delete(codingFrameworkHintCache, projectPath)
 		}
+		codingHintCacheMu.Unlock()
 	}
 
 	seen := make(map[string]struct{})
@@ -87,10 +143,13 @@ func inferCodingFrameworks(projectPath string, files []string) []string {
 		out = out[:maxCodingFrameworkHints]
 	}
 	if projectPath != "" {
-		codingFrameworkHintCache.Store(projectPath, codingFrameworkHintEntry{
+		codingHintCacheMu.Lock()
+		pruneCodingFrameworkHintCacheLocked(now)
+		codingFrameworkHintCache[projectPath] = codingFrameworkHintEntry{
 			expiresAt:  now.Add(codingFrameworkHintTTL),
 			frameworks: append([]string(nil), out...),
-		})
+		}
+		codingHintCacheMu.Unlock()
 	}
 	return out
 }
@@ -254,12 +313,16 @@ func inferCodingProjectLanguage(projectPath string) string {
 		return ""
 	}
 	now := time.Now()
-	if cached, ok := codingLanguageHintCache.Load(projectPath); ok {
-		if entry, ok := cached.(codingLanguageHintEntry); ok && now.Before(entry.expiresAt) {
-			return entry.language
+	codingHintCacheMu.Lock()
+	if entry, ok := codingLanguageHintCache[projectPath]; ok {
+		if now.Before(entry.expiresAt) {
+			language := entry.language
+			codingHintCacheMu.Unlock()
+			return language
 		}
-		codingLanguageHintCache.Delete(projectPath)
+		delete(codingLanguageHintCache, projectPath)
 	}
+	codingHintCacheMu.Unlock()
 	hasFile := func(name string) bool {
 		info, err := os.Stat(filepath.Join(projectPath, name))
 		return err == nil && !info.IsDir()
@@ -300,10 +363,13 @@ func inferCodingProjectLanguage(projectPath string) string {
 	if len(languages) == 1 {
 		language = languages[0]
 	}
-	codingLanguageHintCache.Store(projectPath, codingLanguageHintEntry{
+	codingHintCacheMu.Lock()
+	pruneCodingLanguageHintCacheLocked(now)
+	codingLanguageHintCache[projectPath] = codingLanguageHintEntry{
 		expiresAt: now.Add(codingFrameworkHintTTL),
 		language:  language,
-	})
+	}
+	codingHintCacheMu.Unlock()
 	return language
 }
 

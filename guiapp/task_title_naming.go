@@ -51,7 +51,38 @@ var taskTitleInFlight sync.Map
 // expertTitleSettled remembers tasks whose title already came from an
 // instruction or a user rename. Later messages must not read the expert
 // definition again just to decide that the name can stay.
-var expertTitleSettled sync.Map
+const expertTitleSettledMaxEntries = 4096
+
+var (
+	expertTitleSettledMu    sync.Mutex
+	expertTitleSettled      = map[string]struct{}{}
+	expertTitleSettledOrder []string
+)
+
+func expertTitleSettledAlready(projectPath string) bool {
+	expertTitleSettledMu.Lock()
+	_, ok := expertTitleSettled[projectPath]
+	expertTitleSettledMu.Unlock()
+	return ok
+}
+
+func markExpertTitleSettled(projectPath string) {
+	if projectPath == "" {
+		return
+	}
+	expertTitleSettledMu.Lock()
+	defer expertTitleSettledMu.Unlock()
+	if _, ok := expertTitleSettled[projectPath]; !ok {
+		expertTitleSettledOrder = append(expertTitleSettledOrder, projectPath)
+	}
+	expertTitleSettled[projectPath] = struct{}{}
+	for len(expertTitleSettled) > expertTitleSettledMaxEntries && len(expertTitleSettledOrder) > 0 {
+		oldest := expertTitleSettledOrder[0]
+		expertTitleSettledOrder[0] = ""
+		expertTitleSettledOrder = expertTitleSettledOrder[1:]
+		delete(expertTitleSettled, oldest)
+	}
+}
 
 // taskTitleQuoteRunes and taskTitleTrailingPunct bound what the sanitizer
 // strips from the model output. Trimming alternates because models like to
@@ -337,7 +368,7 @@ func (a *App) adoptExpertTaskInstructionTitle(projectPath, expertID, instruction
 	if projectPath == "" || instruction == "" || expertID == "" {
 		return
 	}
-	if _, done := expertTitleSettled.Load(projectPath); done {
+	if expertTitleSettledAlready(projectPath) {
 		return
 	}
 	a.ensureMemoryStore()
@@ -351,7 +382,7 @@ func (a *App) adoptExpertTaskInstructionTitle(projectPath, expertID, instruction
 	// A custom name is a user rename or a title pass that already ran.
 	// Later messages must not replace it with the newest command.
 	if strings.TrimSpace(pi.CustomName(projectPath)) != "" {
-		expertTitleSettled.Store(projectPath, struct{}{})
+		markExpertTitleSettled(projectPath)
 		return
 	}
 	display := strings.TrimSpace(pi.GetDisplayName(projectPath))
@@ -360,7 +391,7 @@ func (a *App) adoptExpertTaskInstructionTitle(projectPath, expertID, instruction
 		expertName = strings.TrimSpace(def.Name)
 	}
 	if !expertTaskTitleNeedsInstruction(display, expertID, expertName, projectPath) {
-		expertTitleSettled.Store(projectPath, struct{}{})
+		markExpertTitleSettled(projectPath)
 		return
 	}
 	// The title is the task's first instruction. A later send such as "继续"
@@ -377,7 +408,7 @@ func (a *App) adoptExpertTaskInstructionTitle(projectPath, expertID, instruction
 			return
 		}
 	}
-	expertTitleSettled.Store(projectPath, struct{}{})
+	markExpertTitleSettled(projectPath)
 	a.scheduleTaskTitleSummarization(projectPath, source)
 }
 

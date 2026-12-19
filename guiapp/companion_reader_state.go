@@ -585,6 +585,34 @@ var (
 	fileCompanionDiscussionNoteCache   sync.Map
 )
 
+// fileCompanionDiscussionNoteCacheCap bounds the per-document discussion
+// snapshots kept in memory. A long-lived process opens many documents and each
+// key carries the document's raw notes JSON.
+const fileCompanionDiscussionNoteCacheCap = 64
+
+func pruneFileCompanionDiscussionNoteCacheLocked(keepKey string) {
+	count := 0
+	fileCompanionDiscussionNoteCache.Range(func(_, _ any) bool {
+		count++
+		return true
+	})
+	excess := count - fileCompanionDiscussionNoteCacheCap
+	if excess <= 0 {
+		return
+	}
+	fileCompanionDiscussionNoteCache.Range(func(key, _ any) bool {
+		if excess <= 0 {
+			return false
+		}
+		if keepKey != "" && key == keepKey {
+			return true
+		}
+		fileCompanionDiscussionNoteCache.Delete(key)
+		excess--
+		return true
+	})
+}
+
 func (a *App) fileCompanionDiscussionNoteCacheKey(docKey string) string {
 	dbPath := ""
 	if a != nil {
@@ -598,7 +626,9 @@ func (a *App) rememberFileCompanionDiscussionNotes(docKey string, notes json.Raw
 		return
 	}
 	fileCompanionDiscussionNoteCacheMu.Lock()
-	fileCompanionDiscussionNoteCache.Store(a.fileCompanionDiscussionNoteCacheKey(docKey), fileCompanionDiscussionNoteCacheHit{notes: notes})
+	key := a.fileCompanionDiscussionNoteCacheKey(docKey)
+	fileCompanionDiscussionNoteCache.Store(key, fileCompanionDiscussionNoteCacheHit{notes: notes})
+	pruneFileCompanionDiscussionNoteCacheLocked(key)
 	fileCompanionDiscussionNoteCacheMu.Unlock()
 }
 
@@ -628,5 +658,6 @@ func (a *App) storeFileCompanionDiscussionNotesIfAbsent(docKey string, notes jso
 		return hit.(fileCompanionDiscussionNoteCacheHit).notes, true
 	}
 	fileCompanionDiscussionNoteCache.Store(key, fileCompanionDiscussionNoteCacheHit{notes: notes})
+	pruneFileCompanionDiscussionNoteCacheLocked(key)
 	return notes, false
 }

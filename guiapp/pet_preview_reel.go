@@ -15,10 +15,36 @@ type PetPreviewReel struct {
 	Frames  []string `json:"frames"`
 }
 
+// previewReelStoreMaxEntries bounds the rendered preview films. Each reel
+// carries base64 PNG data URLs, so a long-lived process that previews many
+// packs/states would otherwise keep every rendered film in memory. A miss only
+// costs one re-render.
+const previewReelStoreMaxEntries = 8
+
 var previewReelStore = struct {
-	mu sync.Mutex
-	m  map[string]PetPreviewReel
+	mu    sync.Mutex
+	m     map[string]PetPreviewReel
+	order []string
 }{m: map[string]PetPreviewReel{}}
+
+// storePreviewReelLocked caches one reel and evicts the oldest entries past
+// the cap. The caller holds previewReelStore.mu.
+func storePreviewReelLocked(key string, reel PetPreviewReel) {
+	if _, exists := previewReelStore.m[key]; exists {
+		previewReelStore.m[key] = reel
+		return
+	}
+	previewReelStore.m[key] = reel
+	previewReelStore.order = append(previewReelStore.order, key)
+	for len(previewReelStore.m) > previewReelStoreMaxEntries && len(previewReelStore.order) > 0 {
+		oldest := previewReelStore.order[0]
+		previewReelStore.order = previewReelStore.order[1:]
+		if _, ok := previewReelStore.m[oldest]; !ok {
+			continue
+		}
+		delete(previewReelStore.m, oldest)
+	}
+}
 
 // GetPetPackPreviewReel renders the selected pack's performance once and
 // reuses it. Idle plays her authored actions (walk, run, jump, bend, sing,
@@ -48,6 +74,6 @@ func (a *App) GetPetPackPreviewReel(packID, state, variant string) PetPreviewRee
 	if len(reel.Frames) < 2 {
 		reel = PetPreviewReel{}
 	}
-	previewReelStore.m[key] = reel
+	storePreviewReelLocked(key, reel)
 	return reel
 }

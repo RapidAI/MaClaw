@@ -25,6 +25,27 @@ import (
 // its deck back to that deck, so a thumbnail read takes the same render lock.
 var pptxExternalPreviewDecks sync.Map // dir key -> deck path
 
+const pptxExternalPreviewDecksMaxEntries = 256
+
+func rememberPptxExternalPreviewDeck(key, deck string) {
+	pptxExternalPreviewDecks.Store(key, deck)
+	count := 0
+	pptxExternalPreviewDecks.Range(func(_, _ any) bool {
+		count++
+		return true
+	})
+	if count <= pptxExternalPreviewDecksMaxEntries {
+		return
+	}
+	pptxExternalPreviewDecks.Range(func(k, _ any) bool {
+		if name, _ := k.(string); name != key {
+			pptxExternalPreviewDecks.Delete(k)
+			count--
+		}
+		return count > pptxExternalPreviewDecksMaxEntries
+	})
+}
+
 // pptxPreviewLocks serializes renders of the same deck so two panes (or a
 // quick close/reopen) cannot render concurrently into the same cache dir.
 var pptxPreviewLocks sync.Map // map[string]*sync.Mutex
@@ -64,7 +85,7 @@ func pptxPreviewOutputDir(deckPath string) string {
 		base = "deck"
 	}
 	dir := filepath.Join(os.TempDir(), "maclaw-cloud-preview", "workspace", base+"_"+hex.EncodeToString(sum[:8]))
-	pptxExternalPreviewDecks.Store(pptxPreviewDirKey(dir), cleaned)
+	rememberPptxExternalPreviewDeck(pptxPreviewDirKey(dir), cleaned)
 	return dir
 }
 

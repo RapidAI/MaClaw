@@ -99,6 +99,10 @@ func projectPathFromExpertTaskUserID(userID string) string {
 // Edits invalidate explicitly; the TTL is only a safety net.
 const expertDefCacheTTL = 10 * time.Second
 
+// expertDefCacheMaxEntries bounds the per-user/expert cache. A TTL alone lets
+// entries from long-gone sessions stay in the map unless the same key is read.
+const expertDefCacheMaxEntries = 256
+
 type expertDefCacheEntry struct {
 	def       *ExpertDefinition
 	expiresAt time.Time
@@ -106,6 +110,39 @@ type expertDefCacheEntry struct {
 
 var expertDefCache sync.Map           // userID -> expertDefCacheEntry
 var assistantBindingByUserID sync.Map // scoped userID -> *assistantBindingTurnScope
+
+func pruneExpertDefCache(now time.Time, keepKey string) {
+	expertDefCache.Range(func(key, value any) bool {
+		if key == keepKey {
+			return true
+		}
+		entry, ok := value.(expertDefCacheEntry)
+		if !ok || !now.Before(entry.expiresAt) {
+			expertDefCache.Delete(key)
+		}
+		return true
+	})
+	live := 0
+	expertDefCache.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	for live > expertDefCacheMaxEntries {
+		removed := false
+		expertDefCache.Range(func(key, _ any) bool {
+			if key == keepKey {
+				return true
+			}
+			expertDefCache.Delete(key)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			return
+		}
+	}
+}
 
 // assistantBindingTurnScope holds immutable, turn-local binding policy. In
 // particular, ExpertDef is resolved before the loop starts. If an administrator
@@ -217,9 +254,11 @@ func expertDefForUserID(userID string) *ExpertDefinition {
 		if entry, ok := v.(expertDefCacheEntry); ok && now.Before(entry.expiresAt) {
 			return entry.def
 		}
+		expertDefCache.Delete(cacheKey)
 	}
 	def := loadExpertDefByID(id)
 	expertDefCache.Store(cacheKey, expertDefCacheEntry{def: def, expiresAt: now.Add(expertDefCacheTTL)})
+	pruneExpertDefCache(now, cacheKey)
 	return def
 }
 

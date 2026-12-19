@@ -47,9 +47,8 @@ type exclusiveCheckout struct {
 }
 
 var (
-	exclusiveCheckouts      sync.Map
-	exclusiveCheckoutLocks  sync.Map
-	exclusiveFallbackLogged sync.Map
+	exclusiveCheckouts     sync.Map
+	exclusiveCheckoutLocks sync.Map
 )
 
 var (
@@ -322,10 +321,61 @@ type gitPathCacheEntry struct {
 // The stamp is the .git file or directory git would walk to. Creating a
 // repository, or adding a worktree, changes the stamp and the next
 // comparison asks git again.
-var (
-	gitPathIDCache   sync.Map
-	gitPathIDByStamp sync.Map
+const (
+	// Both caches are pure performance hints (a miss re-runs git), so bounding
+	// them cannot affect identity decisions. A long-lived process that opens
+	// many project directories would otherwise retain one entry per directory.
+	gitPathIDCacheMaxEntries   = 1024
+	gitPathIDByStampMaxEntries = 512
 )
+
+var (
+	gitPathCacheMu   sync.RWMutex
+	gitPathIDCache   = make(map[string]gitPathCacheEntry)
+	gitPathIDByStamp = make(map[string]gitPathID)
+)
+
+func loadGitPathCacheEntry(key string) (gitPathCacheEntry, bool) {
+	gitPathCacheMu.RLock()
+	entry, ok := gitPathIDCache[key]
+	gitPathCacheMu.RUnlock()
+	return entry, ok
+}
+
+func storeGitPathCacheEntry(key string, entry gitPathCacheEntry) {
+	gitPathCacheMu.Lock()
+	if _, exists := gitPathIDCache[key]; !exists && len(gitPathIDCache) >= gitPathIDCacheMaxEntries {
+		for candidate := range gitPathIDCache {
+			if candidate != key {
+				delete(gitPathIDCache, candidate)
+				break
+			}
+		}
+	}
+	gitPathIDCache[key] = entry
+	gitPathCacheMu.Unlock()
+}
+
+func loadGitPathIDByStamp(stamp string) (gitPathID, bool) {
+	gitPathCacheMu.RLock()
+	id, ok := gitPathIDByStamp[stamp]
+	gitPathCacheMu.RUnlock()
+	return id, ok
+}
+
+func storeGitPathIDByStamp(stamp string, id gitPathID) {
+	gitPathCacheMu.Lock()
+	if _, exists := gitPathIDByStamp[stamp]; !exists && len(gitPathIDByStamp) >= gitPathIDByStampMaxEntries {
+		for candidate := range gitPathIDByStamp {
+			if candidate != stamp {
+				delete(gitPathIDByStamp, candidate)
+				break
+			}
+		}
+	}
+	gitPathIDByStamp[stamp] = id
+	gitPathCacheMu.Unlock()
+}
 
 func gitPathIdentity(path string) gitPathID {
 	probe := directoryForGitProbe(path)
@@ -334,27 +384,23 @@ func gitPathIdentity(path string) gitPathID {
 	}
 	key := normalizeCodingRuntimeRef(probe)
 	stamp := gitProbeStamp(probe)
-	if cached, ok := gitPathIDCache.Load(key); ok {
-		entry, _ := cached.(gitPathCacheEntry)
-		if entry.stamp == stamp {
-			return entry.id
-		}
+	if entry, ok := loadGitPathCacheEntry(key); ok && entry.stamp == stamp {
+		return entry.id
 	}
 	// No .git marker anywhere above this directory. rev-parse would fail
 	// the same way, and the next comparison sees a new marker if one appears.
 	if stamp == "" {
-		gitPathIDCache.Store(key, gitPathCacheEntry{})
+		storeGitPathCacheEntry(key, gitPathCacheEntry{})
 		return gitPathID{}
 	}
-	if cached, ok := gitPathIDByStamp.Load(stamp); ok {
-		id, _ := cached.(gitPathID)
-		gitPathIDCache.Store(key, gitPathCacheEntry{stamp: stamp, id: id})
+	if id, ok := loadGitPathIDByStamp(stamp); ok {
+		storeGitPathCacheEntry(key, gitPathCacheEntry{stamp: stamp, id: id})
 		return id
 	}
 	id := probeGitPathIdentity(probe)
-	gitPathIDCache.Store(key, gitPathCacheEntry{stamp: stamp, id: id})
+	storeGitPathCacheEntry(key, gitPathCacheEntry{stamp: stamp, id: id})
 	if id.top != "" {
-		gitPathIDByStamp.Store(stamp, id)
+		storeGitPathIDByStamp(stamp, id)
 	}
 	return id
 }

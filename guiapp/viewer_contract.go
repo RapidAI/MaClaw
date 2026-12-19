@@ -295,6 +295,37 @@ var (
 	viewerProgressTail sync.Map // session -> string
 )
 
+const viewerProgressTailMaxSessions = 512
+
+// rememberViewerProgressTail records the session's last relayed progress text
+// and reports whether this delivery repeats it. Session keys are bounded so a
+// long-lived process does not retain one entry per project ever opened.
+func rememberViewerProgressTail(session, text string) (duplicate bool) {
+	if tail, ok := viewerProgressTail.Load(session); ok {
+		if current, _ := tail.(string); current == text {
+			return true
+		}
+		viewerProgressTail.Store(session, text)
+		return false
+	}
+	live := 0
+	viewerProgressTail.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	if live >= viewerProgressTailMaxSessions {
+		viewerProgressTail.Range(func(key, _ any) bool {
+			if key == session {
+				return true
+			}
+			viewerProgressTail.Delete(key)
+			return false
+		})
+	}
+	viewerProgressTail.Store(session, text)
+	return false
+}
+
 func viewerEventsFromStream(name string, event AIAssistantStreamEvent) []viewerEvent {
 	session := strings.TrimSpace(event.SessionKey)
 	if session == "" || !viewerStreamAllowed(name) {

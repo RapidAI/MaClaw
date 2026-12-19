@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -583,13 +584,38 @@ func skillHostProcedure(entry corelib.NLSkillEntry) bool {
 }
 
 type skillMarkdownProcedureCacheEntry struct {
-	path    string
-	size    int64
-	modNano int64
-	guided  bool
+	path     string
+	size     int64
+	modNano  int64
+	guided   bool
+	cachedAt time.Time
 }
 
-var skillMarkdownProcedureCache sync.Map
+const skillMarkdownProcedureCacheMaxEntries = 256
+
+var (
+	skillMarkdownProcedureCacheMu sync.Mutex
+	skillMarkdownProcedureCache   = map[string]skillMarkdownProcedureCacheEntry{}
+)
+
+func storeSkillMarkdownProcedureCacheLocked(key string, ent skillMarkdownProcedureCacheEntry) {
+	if len(skillMarkdownProcedureCache) >= skillMarkdownProcedureCacheMaxEntries {
+		oldestKey := ""
+		var oldest time.Time
+		for k, cached := range skillMarkdownProcedureCache {
+			if k == key {
+				continue
+			}
+			if oldestKey == "" || cached.cachedAt.Before(oldest) {
+				oldestKey, oldest = k, cached.cachedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(skillMarkdownProcedureCache, oldestKey)
+		}
+	}
+	skillMarkdownProcedureCache[key] = ent
+}
 
 func cachedSkillMarkdownHostProcedure(skillDir string) (guided bool, ok bool) {
 	skillDir = strings.TrimSpace(skillDir)
@@ -597,8 +623,10 @@ func cachedSkillMarkdownHostProcedure(skillDir string) (guided bool, ok bool) {
 		return false, false
 	}
 	key := filepath.Clean(skillDir)
-	if raw, hit := skillMarkdownProcedureCache.Load(key); hit {
-		ent := raw.(skillMarkdownProcedureCacheEntry)
+	skillMarkdownProcedureCacheMu.Lock()
+	ent, hit := skillMarkdownProcedureCache[key]
+	skillMarkdownProcedureCacheMu.Unlock()
+	if hit {
 		info, err := os.Stat(ent.path)
 		if err == nil && !info.IsDir() && info.Size() == ent.size && info.ModTime().UnixNano() == ent.modNano {
 			return ent.guided, true
@@ -621,9 +649,11 @@ func cachedSkillMarkdownHostProcedure(skillDir string) (guided bool, ok bool) {
 		return false, false
 	}
 	guided = skillMarkdownHostProcedure(content)
-	skillMarkdownProcedureCache.Store(key, skillMarkdownProcedureCacheEntry{
-		path: path, size: info.Size(), modNano: info.ModTime().UnixNano(), guided: guided,
+	skillMarkdownProcedureCacheMu.Lock()
+	storeSkillMarkdownProcedureCacheLocked(key, skillMarkdownProcedureCacheEntry{
+		path: path, size: info.Size(), modNano: info.ModTime().UnixNano(), guided: guided, cachedAt: time.Now(),
 	})
+	skillMarkdownProcedureCacheMu.Unlock()
 	return guided, true
 }
 

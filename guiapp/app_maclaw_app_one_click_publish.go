@@ -35,6 +35,36 @@ var (
 	maclawAppHubTLSCheck          = maclawAppHubTLSPreflight
 )
 
+const maclawAppHubTLSPreflightCacheMaxEntries = 64
+
+// pruneMaclawAppHubTLSPreflightCacheLocked drops expired probe results and
+// caps the cache. Caller holds maclawAppHubTLSPreflightMu. In-flight probes
+// are kept so callers waiting on their done channel still wake up.
+func pruneMaclawAppHubTLSPreflightCacheLocked(now time.Time, keepKey string) {
+	for key, entry := range maclawAppHubTLSPreflightCache {
+		if key == keepKey || entry == nil {
+			continue
+		}
+		if entry.done == nil && !now.Before(entry.expiresAt) {
+			delete(maclawAppHubTLSPreflightCache, key)
+		}
+	}
+	for len(maclawAppHubTLSPreflightCache) > maclawAppHubTLSPreflightCacheMaxEntries {
+		removed := false
+		for key, entry := range maclawAppHubTLSPreflightCache {
+			if key == keepKey || (entry != nil && entry.done != nil) {
+				continue
+			}
+			delete(maclawAppHubTLSPreflightCache, key)
+			removed = true
+			break
+		}
+		if !removed {
+			return
+		}
+	}
+}
+
 // ReviewMaclawAppPackage is the single authority for App Studio's local
 // publish review. It resolves a package's evidence from the durable run store
 // before applying the same governance rules enforced at submission time.
@@ -1064,6 +1094,7 @@ func maclawAppHubTLSPreflightCached(baseURL string) error {
 		}
 		entry = &maclawAppHubTLSPreflightCacheEntry{done: make(chan struct{})}
 		maclawAppHubTLSPreflightCache[key] = entry
+		pruneMaclawAppHubTLSPreflightCacheLocked(now, key)
 		maclawAppHubTLSPreflightMu.Unlock()
 
 		err := maclawAppHubTLSCheck(key)

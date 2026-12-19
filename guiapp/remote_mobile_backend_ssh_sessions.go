@@ -195,6 +195,43 @@ func (c *RemoteHubClient) pollMobileBackendSSHFileOperationsOnce() {
 	c.processMobileBackendSSHFileOperation(*claim.Operation)
 }
 
+const mobileBackendSSHTaskMapMaxEntries = 256
+
+// rememberMobileBackendSSHTask maps a mobile task to its local background task
+// and keeps the process-wide mapping bounded. Old entries are only needed by
+// status polling; an evicted mapping answers "not found" like an unknown task.
+func (c *RemoteHubClient) rememberMobileBackendSSHTask(mobileTaskID, coreTaskID string) {
+	if c == nil {
+		return
+	}
+	mobileTaskID = strings.TrimSpace(mobileTaskID)
+	coreTaskID = strings.TrimSpace(coreTaskID)
+	if mobileTaskID == "" || coreTaskID == "" {
+		return
+	}
+	c.mobileBackendSSHTasks.Store(mobileTaskID, coreTaskID)
+	live := 0
+	c.mobileBackendSSHTasks.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	for live > mobileBackendSSHTaskMapMaxEntries {
+		removed := false
+		c.mobileBackendSSHTasks.Range(func(key, _ any) bool {
+			if key == mobileTaskID {
+				return true
+			}
+			c.mobileBackendSSHTasks.Delete(key)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			return
+		}
+	}
+}
+
 func (c *RemoteHubClient) processMobileBackendSSHTask(task mobileBackendSSHTask) {
 	taskID := strings.TrimSpace(task.TaskID)
 	if taskID == "" {
@@ -313,7 +350,7 @@ func (c *RemoteHubClient) processMobileBackendSSHTask(task mobileBackendSSHTask)
 			})
 			return
 		}
-		c.mobileBackendSSHTasks.Store(taskID, bgTask.TaskID)
+		c.rememberMobileBackendSSHTask(taskID, bgTask.TaskID)
 		result, err := handler.bgTaskMgr.CheckTaskForOwner(bgTask.TaskID, mobileBackendSSHTailLines(task.TailLines), ownerID)
 		if err != nil {
 			_, _ = c.updateMobileBackendSSHTask(taskID, map[string]any{

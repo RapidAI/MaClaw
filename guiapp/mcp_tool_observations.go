@@ -52,6 +52,46 @@ var mcpToolObservationMu sync.Mutex
 // by "remote:<id>" / "local:<id>" -> last kick time.
 var mcpObservationRefreshInFlight sync.Map
 
+const (
+	mcpObservationRefreshMaxEntries = 128
+	mcpObservationRefreshStaleAfter = time.Hour
+)
+
+// pruneMCPObservationRefreshInFlight drops stale server entries and enforces
+// the cap. keepKey is the refresh that just started and is never deleted.
+func pruneMCPObservationRefreshInFlight(now time.Time, keepKey string) {
+	mcpObservationRefreshInFlight.Range(func(key, value any) bool {
+		if key == keepKey {
+			return true
+		}
+		at, ok := value.(time.Time)
+		if !ok || now.Sub(at) >= mcpObservationRefreshStaleAfter {
+			mcpObservationRefreshInFlight.Delete(key)
+		}
+		return true
+	})
+	live := 0
+	mcpObservationRefreshInFlight.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	for live > mcpObservationRefreshMaxEntries {
+		removed := false
+		mcpObservationRefreshInFlight.Range(func(key, _ any) bool {
+			if key == keepKey {
+				return true
+			}
+			mcpObservationRefreshInFlight.Delete(key)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			return
+		}
+	}
+}
+
 func mcpToolObservationPath() string {
 	return filepath.Join(corelib.MaclawBaseDir(), "skill_evolution", "mcp_tool_observations.json")
 }
@@ -267,6 +307,7 @@ func scheduleRemoteMCPObservationRefresh(registry *MCPRegistry, serverID string)
 		}
 		mcpObservationRefreshInFlight.Store(key, now)
 	}
+	pruneMCPObservationRefreshInFlight(now, key)
 	go func() {
 		if err := registry.HealthCheck(serverID); err != nil {
 			log.Printf("[MCP] background observation refresh for %s: %v", serverID, err)

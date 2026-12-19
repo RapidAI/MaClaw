@@ -185,6 +185,56 @@ func (a *App) PullDesktopBotDeliveries() error {
 // keyed by run id/request id, while a lost event must not become a lost result.
 var desktopDeliveryReemitAfter = 45 * time.Second
 
+const desktopRunDeliveryMapMaxEntries = 256
+
+// pruneDesktopRunDeliveryMapsLocked bounds the delivery replay caches. Caller
+// holds activeDesktopRunsMu. Dropping an old marker only lets an evicted run
+// be announced or acked again; it never drops a live one.
+func pruneDesktopRunDeliveryMapsLocked() {
+	for len(shownDesktopRuns) > desktopRunDeliveryMapMaxEntries {
+		var oldestKey string
+		var oldest time.Time
+		first := true
+		for key, at := range shownDesktopRuns {
+			if first || at.Before(oldest) {
+				oldestKey, oldest, first = key, at, false
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(shownDesktopRuns, oldestKey)
+	}
+	for len(ackedDesktopRuns) > desktopRunDeliveryMapMaxEntries {
+		removed := false
+		for key := range ackedDesktopRuns {
+			delete(ackedDesktopRuns, key)
+			removed = true
+			break
+		}
+		if !removed {
+			break
+		}
+	}
+	for len(shownDesktopDeliveryPayloads) > desktopRunDeliveryMapMaxEntries {
+		removed := false
+		for key := range shownDesktopDeliveryPayloads {
+			if _, live := shownDesktopRuns[key]; live {
+				continue
+			}
+			delete(shownDesktopDeliveryPayloads, key)
+			removed = true
+			break
+		}
+		if !removed {
+			for key := range shownDesktopDeliveryPayloads {
+				delete(shownDesktopDeliveryPayloads, key)
+				break
+			}
+		}
+	}
+}
+
 // claimDesktopRunShow reserves one run so concurrent pulls do not emit it at
 // the same time. The reservation expires instead of becoming permanent: only
 // a successful frontend ack retires the Hub delivery.
@@ -206,6 +256,7 @@ func claimDesktopRunShow(botID, runID string) bool {
 		return false
 	}
 	shownDesktopRuns[key] = time.Now()
+	pruneDesktopRunDeliveryMapsLocked()
 	return true
 }
 
@@ -227,6 +278,7 @@ func noteDesktopRunAcked(botID, runID string) {
 	ackedDesktopRuns[key] = struct{}{}
 	delete(shownDesktopRuns, key)
 	delete(shownDesktopDeliveryPayloads, key)
+	pruneDesktopRunDeliveryMapsLocked()
 	activeDesktopRunsMu.Unlock()
 }
 
@@ -237,6 +289,7 @@ func noteDesktopRunShown(botID, runID string) {
 	}
 	activeDesktopRunsMu.Lock()
 	shownDesktopRuns[desktopRunKey(botID, runID)] = time.Now()
+	pruneDesktopRunDeliveryMapsLocked()
 	activeDesktopRunsMu.Unlock()
 }
 
@@ -430,6 +483,7 @@ func (a *App) emitDesktopBotDelivery(owner string, item desktopBotDelivery) bool
 	if cacheKey != "" {
 		activeDesktopRunsMu.Lock()
 		shownDesktopDeliveryPayloads[cacheKey] = shownDesktopDeliveryPayload{Fingerprint: fingerprint, Payload: string(raw)}
+		pruneDesktopRunDeliveryMapsLocked()
 		activeDesktopRunsMu.Unlock()
 	}
 	if desktopBotReportSink != nil {

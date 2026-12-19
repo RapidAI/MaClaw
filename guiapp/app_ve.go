@@ -2016,6 +2016,53 @@ func dedupeNonEmptyStrings(values []string) []string {
 	return cleaned
 }
 
+const veDiscoverableCacheMaxEntries = 64
+
+// rememberDiscoverableVECacheEntry stores one discoverable VE cache entry and
+// keeps the process-wide cache bounded: expired entries are dropped first and
+// surplus live entries are evicted after. A miss only costs one Hub refresh,
+// so eviction never changes results. Replacing the same key counts once.
+func (a *App) rememberDiscoverableVECacheEntry(cacheKey string, entry veDiscoverableCacheEntry) {
+	if a == nil || strings.TrimSpace(cacheKey) == "" {
+		return
+	}
+	now := time.Now()
+	var stale []any
+	live := 0
+	a.veDiscoverableCache.Range(func(key, value any) bool {
+		if key == cacheKey {
+			return true
+		}
+		cur, ok := value.(veDiscoverableCacheEntry)
+		if !ok || !now.Before(cur.expiresAt) {
+			stale = append(stale, key)
+			return true
+		}
+		live++
+		return true
+	})
+	for _, key := range stale {
+		a.veDiscoverableCache.Delete(key)
+	}
+	a.veDiscoverableCache.Store(cacheKey, entry)
+	live++
+	for live > veDiscoverableCacheMaxEntries {
+		removed := false
+		a.veDiscoverableCache.Range(func(key, _ any) bool {
+			if key == cacheKey {
+				return true
+			}
+			a.veDiscoverableCache.Delete(key)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			return
+		}
+	}
+}
+
 func (a *App) loadDiscoverableVEEntries(hubURL, token string) ([]VirtualEmployeeEntry, error) {
 	cfg, cfgErr := a.LoadConfig()
 	if cfgErr != nil {
@@ -2043,7 +2090,7 @@ func (a *App) loadDiscoverableVEEntries(hubURL, token string) ([]VirtualEmployee
 	}
 	employees := filterOnlineVirtualEmployees(filterOwnVirtualEmployees(respEmployees, localID))
 	if cacheable && a.veDiscoverableCacheEpoch.Load() == epoch {
-		a.veDiscoverableCache.Store(cacheKey, veDiscoverableCacheEntry{expiresAt: time.Now().Add(veDiscoverableCacheTTL), employees: cloneVirtualEmployeeEntries(employees)})
+		a.rememberDiscoverableVECacheEntry(cacheKey, veDiscoverableCacheEntry{expiresAt: time.Now().Add(veDiscoverableCacheTTL), employees: cloneVirtualEmployeeEntries(employees)})
 	}
 	return employees, nil
 }
@@ -2106,7 +2153,7 @@ func (a *App) fetchAllDiscoverableVEEntries(hubURL, token, localID, cacheKey str
 	}
 	employees := normalizeDiscoverableVEEntries(filterOwnVirtualEmployees(resp.Employees, localID))
 	if isDiscoverableVECacheable(hubURL, token, localID) && a.veDiscoverableCacheEpoch.Load() == epoch {
-		a.veDiscoverableCache.Store(cacheKey, veDiscoverableCacheEntry{expiresAt: time.Now().Add(veDiscoverableCacheTTL), employees: cloneVirtualEmployeeEntries(employees)})
+		a.rememberDiscoverableVECacheEntry(cacheKey, veDiscoverableCacheEntry{expiresAt: time.Now().Add(veDiscoverableCacheTTL), employees: cloneVirtualEmployeeEntries(employees)})
 	}
 	return employees, nil
 }
@@ -2115,7 +2162,7 @@ func (a *App) storeDiscoverableVEFailure(hubURL, token, localID, cacheKey string
 	if a == nil || !isDiscoverableVECacheable(hubURL, token, localID) || a.veDiscoverableCacheEpoch.Load() != epoch || err == nil || !isTransientVEHubError(err) {
 		return
 	}
-	a.veDiscoverableCache.Store(cacheKey, veDiscoverableCacheEntry{expiresAt: time.Now().Add(veDiscoverableFailureCacheTTL), err: err})
+	a.rememberDiscoverableVECacheEntry(cacheKey, veDiscoverableCacheEntry{expiresAt: time.Now().Add(veDiscoverableFailureCacheTTL), err: err})
 }
 
 func isDiscoverableVECacheable(hubURL, token, localID string) bool {

@@ -45,6 +45,8 @@ type remoteCloudWorkspaceRunStatus struct {
 	LeaseInUse bool
 }
 
+const cloudWorkspacePublishGenMaxEntries = 1024
+
 var (
 	cloudWorkspaceRunMu          sync.Mutex
 	cloudWorkspaceLocalRun       = map[string]cloudWorkspaceRunSnapshot{}
@@ -52,6 +54,7 @@ var (
 	cloudWorkspaceRemoteRun      = map[string]remoteCloudWorkspaceRunStatus{}
 	cloudWorkspaceSentSidecar    = map[string]map[string][]byte{}
 	cloudWorkspacePublishGen     = map[string]uint64{}
+	cloudWorkspacePublishGenSeq  uint64
 	cloudWorkspaceTaskSyncOnce   sync.Once
 	cloudWorkspaceTaskSyncActive atomic.Bool
 )
@@ -71,6 +74,33 @@ func resetCloudWorkspaceRunPublishState() {
 // the lease moves, another machine can change a sidecar, and keeping the old
 // bytes would make the next hold skip a real update. The generation stops a
 // PUT that was already in flight from writing the cache back.
+func pruneCloudWorkspacePublishGenLocked(keepWorkspaceID string) {
+	for len(cloudWorkspacePublishGen) > cloudWorkspacePublishGenMaxEntries {
+		removed := false
+		for id := range cloudWorkspacePublishGen {
+			if id == keepWorkspaceID {
+				continue
+			}
+			delete(cloudWorkspacePublishGen, id)
+			removed = true
+			break
+		}
+		if !removed {
+			return
+		}
+	}
+}
+
+// nextCloudWorkspacePublishGenLocked allocates a process-unique generation
+// for one workspace. Unique values mean an evicted entry can never re-admit an
+// older in-flight sidecar PUT: its captured generation no longer matches.
+func nextCloudWorkspacePublishGenLocked(workspaceID string) uint64 {
+	cloudWorkspacePublishGenSeq++
+	cloudWorkspacePublishGen[workspaceID] = cloudWorkspacePublishGenSeq
+	pruneCloudWorkspacePublishGenLocked(workspaceID)
+	return cloudWorkspacePublishGenSeq
+}
+
 func forgetCloudWorkspaceRunPublish(workspaceID string) {
 	workspaceID = strings.TrimSpace(workspaceID)
 	if workspaceID == "" {
@@ -79,15 +109,21 @@ func forgetCloudWorkspaceRunPublish(workspaceID string) {
 	cloudWorkspaceRunMu.Lock()
 	delete(cloudWorkspacePublishedRun, workspaceID)
 	delete(cloudWorkspaceSentSidecar, workspaceID)
-	cloudWorkspacePublishGen[workspaceID]++
+	nextCloudWorkspacePublishGenLocked(workspaceID)
 	cloudWorkspaceRunMu.Unlock()
 }
 
 func cloudWorkspacePublishGeneration(workspaceID string) uint64 {
 	workspaceID = strings.TrimSpace(workspaceID)
+	if workspaceID == "" {
+		return 0
+	}
 	cloudWorkspaceRunMu.Lock()
 	defer cloudWorkspaceRunMu.Unlock()
-	return cloudWorkspacePublishGen[workspaceID]
+	if gen, ok := cloudWorkspacePublishGen[workspaceID]; ok && gen != 0 {
+		return gen
+	}
+	return nextCloudWorkspacePublishGenLocked(workspaceID)
 }
 
 func cloudWorkspaceSentSidecarMatches(workspaceID, name string, data []byte) bool {
@@ -107,7 +143,7 @@ func rememberCloudWorkspaceSentSidecar(workspaceID, name string, data []byte, ge
 	}
 	cloudWorkspaceRunMu.Lock()
 	defer cloudWorkspaceRunMu.Unlock()
-	if cloudWorkspacePublishGen[workspaceID] != gen {
+	if gen == 0 || cloudWorkspacePublishGen[workspaceID] != gen {
 		return
 	}
 	sent := cloudWorkspaceSentSidecar[workspaceID]

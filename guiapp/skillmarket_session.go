@@ -149,7 +149,13 @@ func decodeSignedSkillMarketClaims(token string) (signedSkillMarketClaims, bool)
 // token then names that row instead of the Hub user id. A signed token that
 // was only loaded from disk is absent here, so a leftover session for
 // someone else is still replaced.
-var skillMarketMintedForHubUser sync.Map // token -> hub user id
+const skillMarketMintedCacheMax = 64
+
+var (
+	skillMarketMintedMu         sync.Mutex
+	skillMarketMintedForHubUser = map[string]string{} // token -> hub user id
+	skillMarketMintedOrder      []string
+)
 
 func rememberSkillMarketMint(hubUserID, token string) {
 	hubUserID = strings.TrimSpace(hubUserID)
@@ -157,7 +163,18 @@ func rememberSkillMarketMint(hubUserID, token string) {
 	if hubUserID == "" || !strings.HasPrefix(token, signedSkillMarketSessionPrefix) {
 		return
 	}
-	skillMarketMintedForHubUser.Store(token, hubUserID)
+	skillMarketMintedMu.Lock()
+	defer skillMarketMintedMu.Unlock()
+	if _, exists := skillMarketMintedForHubUser[token]; !exists {
+		skillMarketMintedOrder = append(skillMarketMintedOrder, token)
+	}
+	skillMarketMintedForHubUser[token] = hubUserID
+	for len(skillMarketMintedForHubUser) > skillMarketMintedCacheMax && len(skillMarketMintedOrder) > 0 {
+		oldest := skillMarketMintedOrder[0]
+		skillMarketMintedOrder[0] = ""
+		skillMarketMintedOrder = skillMarketMintedOrder[1:]
+		delete(skillMarketMintedForHubUser, oldest)
+	}
 }
 
 func skillMarketMintMatchesHubUser(hubUserID, token string) bool {
@@ -166,12 +183,10 @@ func skillMarketMintMatchesHubUser(hubUserID, token string) bool {
 	if hubUserID == "" || token == "" {
 		return false
 	}
-	stored, ok := skillMarketMintedForHubUser.Load(token)
-	if !ok {
-		return false
-	}
-	owner, _ := stored.(string)
-	return owner == hubUserID
+	skillMarketMintedMu.Lock()
+	owner, ok := skillMarketMintedForHubUser[token]
+	skillMarketMintedMu.Unlock()
+	return ok && owner == hubUserID
 }
 
 // skillMarketCachedTokenUsable reports whether the cached token is the

@@ -7831,6 +7831,34 @@ var (
 )
 
 const (
+	codegraphIndexFailedMaxEntries   = 128
+	remoteCodegraphBootstrapCacheMax = 256
+)
+
+// rememberRemoteCodegraphBootstrapDone marks a project as bootstrapped and
+// keeps the per-project set bounded. In-flight "running" claims are never
+// evicted.
+func rememberRemoteCodegraphBootstrapDone(key string) {
+	remoteCodegraphBootstrapTry.Store(key, "done")
+	live := 0
+	remoteCodegraphBootstrapTry.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	if live <= remoteCodegraphBootstrapCacheMax {
+		return
+	}
+	remoteCodegraphBootstrapTry.Range(func(k, v any) bool {
+		if k == key || v == remoteCodegraphBootstrapRunning {
+			return true
+		}
+		remoteCodegraphBootstrapTry.Delete(k)
+		live--
+		return live > remoteCodegraphBootstrapCacheMax
+	})
+}
+
+const (
 	remoteCodegraphBootstrapRunning = "running"
 
 	// codegraphInstallBudget bounds one background npm install. A registry
@@ -7877,7 +7905,7 @@ func (c *remoteCodingCallbacks) claimRemoteCodegraphBootstrap() (bool, func(bool
 			remoteCodegraphBootstrapTry.Delete(key)
 			return
 		}
-		remoteCodegraphBootstrapTry.Store(key, "done")
+		rememberRemoteCodegraphBootstrapDone(key)
 	}
 }
 
@@ -8356,6 +8384,12 @@ func codegraphRememberIndexFailure(root string) {
 		return
 	}
 	codegraphIndexMu.Lock()
+	if _, exists := codegraphIndexFailed[key]; !exists && len(codegraphIndexFailed) >= codegraphIndexFailedMaxEntries {
+		for stale := range codegraphIndexFailed {
+			delete(codegraphIndexFailed, stale)
+			break
+		}
+	}
 	codegraphIndexFailed[key] = true
 	codegraphIndexMu.Unlock()
 }

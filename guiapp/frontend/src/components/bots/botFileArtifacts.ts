@@ -78,7 +78,18 @@ export function saveDesktopDeliveredFile(botId: string, file: { name: string; mi
     return next;
 }
 
+export const SAID_FILE_PATH_CACHE_LIMIT = 256;
+
 const saidPaths = new Map<string, Promise<string>>();
+
+// Keep resolved said-file paths bounded; an old entry is simply fetched again.
+function trimSaidPaths(): void {
+    while (saidPaths.size > SAID_FILE_PATH_CACHE_LIMIT) {
+        const oldest = saidPaths.keys().next().value;
+        if (oldest === undefined) break;
+        saidPaths.delete(oldest);
+    }
+}
 
 // ensureSaidFilePath is the local copy of one file a Hub note carried.
 // A large file is already saved; a small one is written on the first ask.
@@ -98,6 +109,7 @@ export function ensureSaidFilePath(botId: string, noteId: string, name: string):
         throw err;
     });
     saidPaths.set(key, next);
+    trimSaidPaths();
     return next;
 }
 

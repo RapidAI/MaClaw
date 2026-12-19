@@ -1,5 +1,17 @@
-import { describe, expect, it } from 'vitest';
-import { artifactFileSizes, collectBotArtifacts, formatArtifactSize, formatArtifactWhen } from './botFileArtifacts';
+import { describe, expect, it, vi } from 'vitest';
+import {
+    artifactFileSizes,
+    collectBotArtifacts,
+    ensureSaidFilePath,
+    formatArtifactSize,
+    formatArtifactWhen,
+    SAID_FILE_PATH_CACHE_LIMIT,
+} from './botFileArtifacts';
+
+const wails = vi.hoisted(() => ({ fetchDesktopBotMailFile: vi.fn() }));
+vi.mock('../../../wailsjs/go/main/App', () => ({
+    FetchDesktopBotMailFile: wails.fetchDesktopBotMailFile,
+}));
 
 describe('collectBotArtifacts', () => {
     it('lists documents from replies and said notes, newest first, and skips pictures', () => {
@@ -78,6 +90,25 @@ describe('collectBotArtifacts', () => {
         const ms = new Date(2026, 10, 15, 5, 19).getTime();
         expect(formatArtifactWhen(ms)).toBe('2026-11-15 05:19');
         expect(formatArtifactWhen(0)).toBe('');
+    });
+
+    it('keeps the said-file path cache bounded', async () => {
+        wails.fetchDesktopBotMailFile.mockReset();
+        wails.fetchDesktopBotMailFile.mockImplementation(async (noteId: string, name: string) => ({
+            local_path: `C:/tmp/${noteId}/${name}`,
+        }));
+        await Promise.all(
+            Array.from({ length: SAID_FILE_PATH_CACHE_LIMIT + 2 }, (_, i) =>
+                ensureSaidFilePath('bot-said-cache', `note-${i}`, 'report.pdf'),
+            ),
+        );
+        expect(wails.fetchDesktopBotMailFile).toHaveBeenCalledTimes(SAID_FILE_PATH_CACHE_LIMIT + 2);
+
+        await ensureSaidFilePath('bot-said-cache', `note-${SAID_FILE_PATH_CACHE_LIMIT + 1}`, 'report.pdf');
+        expect(wails.fetchDesktopBotMailFile).toHaveBeenCalledTimes(SAID_FILE_PATH_CACHE_LIMIT + 2);
+
+        await ensureSaidFilePath('bot-said-cache', 'note-0', 'report.pdf');
+        expect(wails.fetchDesktopBotMailFile).toHaveBeenCalledTimes(SAID_FILE_PATH_CACHE_LIMIT + 3);
     });
 
     it('keeps a failed size lookup retryable', async () => {

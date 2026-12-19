@@ -214,9 +214,30 @@ func (h *IMMessageHandler) admitMemoryRetractionsForOwner(ownerID string, items 
 	if ownerID != "" {
 		if current, ok := h.memoryRetractionsByOwner.Load(ownerID); ok {
 			retraction, _ := current.(*agent.MemoryRetraction)
-			h.memoryRetractionsByOwner.Store(ownerID, agent.CompactMemoryRetraction(retraction))
+			if compacted := agent.CompactMemoryRetraction(retraction); compacted != nil {
+				h.memoryRetractionsByOwner.Store(ownerID, compacted)
+			} else {
+				h.memoryRetractionsByOwner.CompareAndDelete(ownerID, current)
+			}
 		}
 	}
+	h.pruneMemoryRetractionsByOwnerLocked()
+}
+
+// pruneMemoryRetractionsByOwnerLocked removes per-owner entries whose edits
+// have all expired. The caller holds memoryRetractionMu. Without this sweep a
+// handler that served many IM users would keep one map entry per user forever
+// after the 30-minute retraction TTL elapsed: CompactMemoryRetraction returns
+// nil for an expired entry, and storing that typed nil (or leaving it in place
+// until the owner is loaded again) never frees the key.
+func (h *IMMessageHandler) pruneMemoryRetractionsByOwnerLocked() {
+	h.memoryRetractionsByOwner.Range(func(key, value any) bool {
+		retraction, _ := value.(*agent.MemoryRetraction)
+		if agent.CompactMemoryRetraction(retraction) == nil {
+			h.memoryRetractionsByOwner.CompareAndDelete(key, value)
+		}
+		return true
+	})
 }
 
 func (h *IMMessageHandler) LoadMemoryRetractions() *agent.MemoryRetraction {
@@ -232,14 +253,17 @@ func (h *IMMessageHandler) LoadMemoryRetractionsForUser(userID string) *agent.Me
 	defer h.memoryRetractionMu.Unlock()
 	h.memoryRetractions = agent.CompactMemoryRetraction(h.memoryRetractions)
 	combined := agent.CloneMemoryRetraction(h.memoryRetractions)
+	h.pruneMemoryRetractionsByOwnerLocked()
 	if userID == "" {
 		return combined
 	}
 	if raw, ok := h.memoryRetractionsByOwner.Load(userID); ok {
 		current, _ := raw.(*agent.MemoryRetraction)
 		current = agent.CompactMemoryRetraction(current)
-		h.memoryRetractionsByOwner.Store(userID, current)
-		if current != nil {
+		if current == nil {
+			h.memoryRetractionsByOwner.CompareAndDelete(userID, raw)
+		} else {
+			h.memoryRetractionsByOwner.Store(userID, current)
 			for _, item := range current.Items {
 				combined = agent.AdmitMemoryRetraction(combined, item)
 			}

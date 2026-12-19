@@ -39,6 +39,11 @@ func petIsStockPhrase(text string) bool {
 	return false
 }
 
+// petPhraseMemMaxEntries bounds the in-memory synthesized audio cache. The
+// disk cache under pet_phrase_cache is the durable copy, so evicting an entry
+// only means the next lookup re-reads the file or synthesizes it again.
+const petPhraseMemMaxEntries = 32
+
 var petPhraseMem = struct {
 	mu    sync.Mutex
 	items map[string]string
@@ -54,8 +59,23 @@ func rememberPetPhrase(voice, text, wav string) {
 	if strings.TrimSpace(text) == "" || wav == "" {
 		return
 	}
+	key := petPhraseMemKey(voice, text)
 	petPhraseMem.mu.Lock()
-	petPhraseMem.items[petPhraseMemKey(voice, text)] = wav
+	petPhraseMem.items[key] = wav
+	for len(petPhraseMem.items) > petPhraseMemMaxEntries {
+		evicted := false
+		for candidate := range petPhraseMem.items {
+			if candidate == key {
+				continue
+			}
+			delete(petPhraseMem.items, candidate)
+			evicted = true
+			break
+		}
+		if !evicted {
+			break
+		}
+	}
 	petPhraseMem.mu.Unlock()
 }
 

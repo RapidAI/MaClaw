@@ -343,10 +343,9 @@ func (a *App) relayRemoteStreamEvent(name string, event AIAssistantStreamEvent) 
 		// per delivery, and older phone builds have no reducer-side dedup.
 		// Heartbeats and control lanes pass through untouched.
 		if ev.Event == "progress" && ev.Text != "" && ev.SessionKey != "" {
-			if tail, ok := viewerProgressTail.Load(ev.SessionKey); ok && tail.(string) == ev.Text {
+			if rememberViewerProgressTail(ev.SessionKey, ev.Text) {
 				continue
 			}
-			viewerProgressTail.Store(ev.SessionKey, ev.Text)
 		}
 		ev.CursorFrom = ev.Cursor
 		a.publishViewerEvent(ev)

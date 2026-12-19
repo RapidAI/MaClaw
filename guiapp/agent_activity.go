@@ -48,6 +48,10 @@ func (h *IMMessageHandler) startAgentLoopActivity(ownerID, platform, userText st
 // agentActivityTTL — entries older than this are considered expired.
 const agentActivityTTL = 5 * time.Minute
 
+// agentActivityMaxEntries bounds the owner-scoped activity map, so a loop that
+// ends without running its cleanup cannot retain state forever.
+const agentActivityMaxEntries = 256
+
 // AgentActivityStore is a process-local, thread-safe store for active agent
 // loops. Entries are scoped by source and assistant owner so concurrent project
 // tabs cannot overwrite or clear one another's status.
@@ -75,8 +79,44 @@ func (s *AgentActivityStore) Update(a *AgentActivity) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	copy := *a
-	copy.UpdatedAt = time.Now()
-	s.items[agentActivityKey(copy.Source, copy.OwnerID)] = &copy
+	now := time.Now()
+	copy.UpdatedAt = now
+	key := agentActivityKey(copy.Source, copy.OwnerID)
+	s.items[key] = &copy
+	s.pruneLocked(now, key)
+}
+
+// pruneLocked drops expired entries and keeps the map bounded. keepKey is the
+// entry the caller just refreshed and is never evicted by this call. The
+// caller holds s.mu.
+func (s *AgentActivityStore) pruneLocked(now time.Time, keepKey string) {
+	for key, item := range s.items {
+		if key == keepKey {
+			continue
+		}
+		if item == nil || now.Sub(item.UpdatedAt) > agentActivityTTL {
+			delete(s.items, key)
+		}
+	}
+	for len(s.items) > agentActivityMaxEntries {
+		oldestKey := ""
+		var oldest time.Time
+		for key, item := range s.items {
+			if key == keepKey {
+				continue
+			}
+			if oldestKey == "" || item == nil || item.UpdatedAt.Before(oldest) {
+				oldestKey = key
+				if item != nil {
+					oldest = item.UpdatedAt
+				}
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(s.items, oldestKey)
+	}
 }
 
 // Clear removes the activity for a source channel (loop finished).

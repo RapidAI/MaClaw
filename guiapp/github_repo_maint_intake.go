@@ -37,6 +37,7 @@ var (
 	repoMaintActiveUsers     sync.Map
 	repoMaintPendingWork     sync.Map
 	repoMaintBranchCache     sync.Map
+	repoMaintBranchCacheMu   sync.Mutex
 )
 
 // repoMaintEvent is the desktop copy of the Hub normalized payload.
@@ -92,6 +93,40 @@ type repoMaintPending struct {
 type cachedDefaultBranch struct {
 	Name string
 	At   time.Time
+}
+
+const repoMaintBranchCacheMaxEntries = 256
+
+// pruneRepoMaintBranchCacheLocked drops expired default-branch lookups and
+// keeps the process-wide cache bounded. The caller holds
+// repoMaintBranchCacheMu.
+func pruneRepoMaintBranchCacheLocked(now time.Time, keepKey string) {
+	live := 0
+	repoMaintBranchCache.Range(func(key, value any) bool {
+		cached, ok := value.(cachedDefaultBranch)
+		if !ok || cached.At.IsZero() || now.Sub(cached.At) >= time.Hour {
+			repoMaintBranchCache.Delete(key)
+			return true
+		}
+		live++
+		return true
+	})
+	for live >= repoMaintBranchCacheMaxEntries {
+		removed := false
+		repoMaintBranchCache.Range(func(key, _ any) bool {
+			name, _ := key.(string)
+			if name == keepKey {
+				return true
+			}
+			repoMaintBranchCache.Delete(key)
+			live--
+			removed = true
+			return false
+		})
+		if !removed {
+			break
+		}
+	}
 }
 
 func (a *App) ensureRepoMaintWorker() {
@@ -520,7 +555,11 @@ func (a *App) repoMaintDefaultBranch(owner, repo string) (string, error) {
 	if doc.DefaultBranch == "" {
 		return "", errRepoMaintHoldDelivery
 	}
-	repoMaintBranchCache.Store(key, cachedDefaultBranch{Name: doc.DefaultBranch, At: time.Now()})
+	now := time.Now()
+	repoMaintBranchCacheMu.Lock()
+	pruneRepoMaintBranchCacheLocked(now, key)
+	repoMaintBranchCache.Store(key, cachedDefaultBranch{Name: doc.DefaultBranch, At: now})
+	repoMaintBranchCacheMu.Unlock()
 	return doc.DefaultBranch, nil
 }
 

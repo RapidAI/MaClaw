@@ -19,6 +19,35 @@ var ErrFileTypeIconUnsupported = errors.New("file type icons are provided by the
 // Executables, shortcuts, and icon files keep their own icon, keyed by path.
 var fileTypeIconCache sync.Map
 
+const fileTypeIconCacheMaxEntries = 256
+
+// rememberFileTypeIcon stores one icon and keeps the process-wide cache
+// bounded. Executables, shortcuts, and icon files are keyed by full path, so
+// without a ceiling a long-lived process would retain one data URL per file.
+func rememberFileTypeIcon(key string, entry fileTypeIconEntry) {
+	fileTypeIconCache.Store(key, entry)
+	live := 0
+	fileTypeIconCache.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	for live > fileTypeIconCacheMaxEntries {
+		removed := false
+		fileTypeIconCache.Range(func(k, _ any) bool {
+			if k == key {
+				return true
+			}
+			fileTypeIconCache.Delete(k)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			return
+		}
+	}
+}
+
 // fileTypeIconFlight collapses concurrent lookups of the same key. The owner
 // publishes url/err before closing done.
 var fileTypeIconFlight sync.Map
@@ -177,7 +206,7 @@ func (a *App) fileTypeIcon(path string) (fileTypeIconEntry, error) {
 		url:     "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes),
 		generic: fileTypeIconIsGeneric(pngBytes),
 	}
-	fileTypeIconCache.Store(key, entry)
+	rememberFileTypeIcon(key, entry)
 	call.entry = entry
 	return entry, nil
 }

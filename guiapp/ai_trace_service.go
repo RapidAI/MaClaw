@@ -1,11 +1,11 @@
 package guiapp
 
 import (
-	"crypto/rand"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -18,11 +18,14 @@ const (
 	traceRunRetentionLimit = 128
 )
 
-// generateID produces a unique ID for trace jobs and runs.
+var traceIDSeq atomic.Uint64
+
+// generateID produces a unique ID for trace jobs and runs. The Windows clock
+// can return the same nanosecond for many back-to-back calls, so the 4-hex
+// suffix is a per-process sequence instead of random bytes: two IDs from the
+// same clock tick always differ, and the nanosecond prefix separates ticks.
 func generateID() string {
-	var buf [2]byte
-	_, _ = rand.Read(buf[:])
-	return fmt.Sprintf("%d-%04x", time.Now().UnixNano(), int(buf[0])<<8|int(buf[1]))
+	return fmt.Sprintf("%d-%04x", time.Now().UnixNano(), uint16(traceIDSeq.Add(1)))
 }
 
 type AITraceService struct {

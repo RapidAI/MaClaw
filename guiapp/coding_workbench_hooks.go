@@ -53,6 +53,9 @@ type codingHookRunResult struct {
 // codingHooksCacheTTL bounds status-poll disk reads of .maclaw/hooks.json.
 const codingHooksCacheTTL = 2 * time.Second
 
+// codingHooksCacheMaxEntries bounds the per-project cache across projects.
+const codingHooksCacheMaxEntries = 256
+
 type codingHooksCacheEntry struct {
 	hooks    codingWorkbenchHooks
 	modUnix  int64 // 0 when file missing
@@ -60,7 +63,39 @@ type codingHooksCacheEntry struct {
 	loadedAt time.Time
 }
 
-var codingHooksCache sync.Map // projectPath -> codingHooksCacheEntry
+var (
+	codingHooksCacheMu sync.Mutex
+	codingHooksCache   = map[string]codingHooksCacheEntry{} // projectPath -> entry
+)
+
+func storeCodingHooksCacheEntry(projectPath string, ent codingHooksCacheEntry) {
+	codingHooksCacheMu.Lock()
+	if len(codingHooksCache) >= codingHooksCacheMaxEntries {
+		for key, cached := range codingHooksCache {
+			if key != projectPath && ent.loadedAt.Sub(cached.loadedAt) > codingHooksCacheTTL {
+				delete(codingHooksCache, key)
+			}
+		}
+	}
+	for len(codingHooksCache) >= codingHooksCacheMaxEntries {
+		oldestKey := ""
+		var oldestLoaded time.Time
+		for key, cached := range codingHooksCache {
+			if key == projectPath {
+				continue
+			}
+			if oldestKey == "" || cached.loadedAt.Before(oldestLoaded) {
+				oldestKey, oldestLoaded = key, cached.loadedAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(codingHooksCache, oldestKey)
+	}
+	codingHooksCache[projectPath] = ent
+	codingHooksCacheMu.Unlock()
+}
 
 func loadCodingWorkbenchHooks(projectPath string) codingWorkbenchHooks {
 	projectPath = strings.TrimSpace(projectPath)
@@ -75,35 +110,35 @@ func loadCodingWorkbenchHooks(projectPath string) codingWorkbenchHooks {
 		exists = true
 		modUnix = info.ModTime().UnixNano()
 	}
-	if raw, ok := codingHooksCache.Load(projectPath); ok {
-		ent := raw.(codingHooksCacheEntry)
-		if time.Since(ent.loadedAt) < codingHooksCacheTTL && ent.exists == exists && ent.modUnix == modUnix {
+	now := time.Now()
+	codingHooksCacheMu.Lock()
+	if ent, ok := codingHooksCache[projectPath]; ok {
+		if now.Sub(ent.loadedAt) < codingHooksCacheTTL && ent.exists == exists && ent.modUnix == modUnix {
+			codingHooksCacheMu.Unlock()
 			return ent.hooks
 		}
 	}
+	codingHooksCacheMu.Unlock()
 	if !exists {
-		ent := codingHooksCacheEntry{loadedAt: time.Now(), exists: false}
-		codingHooksCache.Store(projectPath, ent)
+		storeCodingHooksCacheEntry(projectPath, codingHooksCacheEntry{loadedAt: now, exists: false})
 		return codingWorkbenchHooks{}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) == 0 {
-		ent := codingHooksCacheEntry{loadedAt: time.Now(), exists: true, modUnix: modUnix}
-		codingHooksCache.Store(projectPath, ent)
+		storeCodingHooksCacheEntry(projectPath, codingHooksCacheEntry{loadedAt: now, exists: true, modUnix: modUnix})
 		return codingWorkbenchHooks{}
 	}
 	var h codingWorkbenchHooks
 	if err := json.Unmarshal(data, &h); err != nil {
 		log.Printf("[coding-hooks] parse %s: %v", path, err)
-		ent := codingHooksCacheEntry{loadedAt: time.Now(), exists: true, modUnix: modUnix}
-		codingHooksCache.Store(projectPath, ent)
+		storeCodingHooksCacheEntry(projectPath, codingHooksCacheEntry{loadedAt: now, exists: true, modUnix: modUnix})
 		return codingWorkbenchHooks{}
 	}
-	codingHooksCache.Store(projectPath, codingHooksCacheEntry{
+	storeCodingHooksCacheEntry(projectPath, codingHooksCacheEntry{
 		hooks:    h,
 		modUnix:  modUnix,
 		exists:   true,
-		loadedAt: time.Now(),
+		loadedAt: now,
 	})
 	return h
 }

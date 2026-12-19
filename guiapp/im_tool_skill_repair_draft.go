@@ -179,25 +179,53 @@ type repairDraftCacheEntry struct {
 	modTimeNanos int64
 	draft        cskill.RepairDraft
 	err          error
+	cachedAt     time.Time
 }
 
-var repairDraftReadCache sync.Map
+const repairDraftReadCacheMaxEntries = 128
 
-func readRepairDraftFileCached(path string, info os.FileInfo) (cskill.RepairDraft, error) {
-	if cached, ok := repairDraftReadCache.Load(path); ok {
-		entry := cached.(repairDraftCacheEntry)
-		if entry.size == info.Size() && entry.modTimeNanos == info.ModTime().UnixNano() && os.SameFile(entry.info, info) {
-			return entry.draft, entry.err
+var (
+	repairDraftReadCacheMu sync.Mutex
+	repairDraftReadCache   = map[string]repairDraftCacheEntry{}
+)
+
+func storeRepairDraftReadCacheLocked(path string, ent repairDraftCacheEntry) {
+	if len(repairDraftReadCache) >= repairDraftReadCacheMaxEntries {
+		oldestKey := ""
+		var oldest time.Time
+		for key, cached := range repairDraftReadCache {
+			if key == path {
+				continue
+			}
+			if oldestKey == "" || cached.cachedAt.Before(oldest) {
+				oldestKey, oldest = key, cached.cachedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(repairDraftReadCache, oldestKey)
 		}
 	}
+	repairDraftReadCache[path] = ent
+}
+
+func readRepairDraftFileCached(path string, info os.FileInfo) (cskill.RepairDraft, error) {
+	repairDraftReadCacheMu.Lock()
+	entry, ok := repairDraftReadCache[path]
+	repairDraftReadCacheMu.Unlock()
+	if ok && entry.size == info.Size() && entry.modTimeNanos == info.ModTime().UnixNano() && entry.info != nil && os.SameFile(entry.info, info) {
+		return entry.draft, entry.err
+	}
 	draft, err := readRepairDraftFile(path)
-	repairDraftReadCache.Store(path, repairDraftCacheEntry{
+	repairDraftReadCacheMu.Lock()
+	storeRepairDraftReadCacheLocked(path, repairDraftCacheEntry{
 		info:         info,
 		size:         info.Size(),
 		modTimeNanos: info.ModTime().UnixNano(),
 		draft:        draft,
 		err:          err,
+		cachedAt:     time.Now(),
 	})
+	repairDraftReadCacheMu.Unlock()
 	return draft, err
 }
 

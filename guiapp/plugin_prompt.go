@@ -31,24 +31,44 @@ var (
 	pluginPromptTurns = map[string]*pluginPromptTurn{}
 )
 
-func resetPluginPromptGrantsForTest() {
-	pluginPromptMu.Lock()
-	pluginPromptTurns = map[string]*pluginPromptTurn{}
-	pluginPromptMu.Unlock()
-}
+const pluginPromptTurnsMaxEntries = 256
 
+// pluginPromptState returns the per-turn section state, creating it when
+// absent. The process-wide map is capped: dropping an old turn's state only
+// means a re-rendered old prompt would ask its plugin once more.
 func pluginPromptState(turnKey string) *pluginPromptTurn {
 	pluginPromptMu.Lock()
 	defer pluginPromptMu.Unlock()
 	st := pluginPromptTurns[turnKey]
-	if st == nil {
-		st = &pluginPromptTurn{
-			askedSession: map[string]bool{},
-			askedAppend:  map[string]bool{},
-		}
-		pluginPromptTurns[turnKey] = st
+	if st != nil {
+		return st
 	}
+	for len(pluginPromptTurns) >= pluginPromptTurnsMaxEntries {
+		evicted := false
+		for key := range pluginPromptTurns {
+			if key == turnKey {
+				continue
+			}
+			delete(pluginPromptTurns, key)
+			evicted = true
+			break
+		}
+		if !evicted {
+			break
+		}
+	}
+	st = &pluginPromptTurn{
+		askedSession: map[string]bool{},
+		askedAppend:  map[string]bool{},
+	}
+	pluginPromptTurns[turnKey] = st
 	return st
+}
+
+func resetPluginPromptGrantsForTest() {
+	pluginPromptMu.Lock()
+	pluginPromptTurns = map[string]*pluginPromptTurn{}
+	pluginPromptMu.Unlock()
 }
 
 // appendPluginPromptGrants adds accepted plugin sections after the host fences.

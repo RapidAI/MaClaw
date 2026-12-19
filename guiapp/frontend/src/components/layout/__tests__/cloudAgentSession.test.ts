@@ -6,6 +6,8 @@ import {
     cloudAgentRound,
     cloudAgentTrail,
     cloudAgentTrailRequestId,
+    cloudAgentWorkbench,
+    cloudAgentWorkflow,
     retargetCloudAgentLiveTrail,
     codingTimelineFromTurnEvents,
     resetCloudAgentRounds,
@@ -317,5 +319,44 @@ describe('cloudAgentSession trail journal', () => {
         const trail = cloudAgentTrail(`${GRANT}\n${SESSION}`);
         expect(trail).not.toBeNull();
         expect(trail![0].kind).toBe('thinking');
+    });
+});
+
+describe('cloudAgentSession task state cap', () => {
+    beforeEach(() => {
+        resetCloudAgentRounds();
+        cursor = 0;
+    });
+
+    it('evicts the oldest rounds, workbenches, and workflows past 32 tasks', () => {
+        const keyFor = (i: number) => `${GRANT}\ncloud-agent:${INSTANCE}:task-${i}`;
+        for (let i = 0; i < 40; i += 1) {
+            const sessionKey = `cloud-agent:${INSTANCE}:task-${i}`;
+            applyCloudAgentStream(frame('round_started', {
+                session_key: sessionKey,
+                display_text: `〔云端〕任务 ${i}`,
+                workbench: { step_statuses: [{ id: `step-${i}` }] },
+                workflow: { id: `wf-${i}` },
+            }, `r-${i}`));
+            applyCloudAgentStream(frame('workbench_steps', {
+                session_key: sessionKey,
+                workbench: { step_statuses: [{ id: `step-${i}` }] },
+            }, `r-${i}`));
+            applyCloudAgentStream(frame('workflow_state', {
+                session_key: sessionKey,
+                workflow: { id: `wf-${i}` },
+            }, `r-${i}`));
+        }
+        expect(cloudAgentRound(keyFor(0)).requestId).toBe('');
+        expect(cloudAgentWorkbench(keyFor(0))).toBeNull();
+        expect(cloudAgentWorkflow(keyFor(0))).toBeNull();
+        expect(cloudAgentRound(keyFor(39)).requestId).toBe('r-39');
+        expect(cloudAgentWorkbench(keyFor(39))).not.toBeNull();
+        expect(cloudAgentWorkflow(keyFor(39))).not.toBeNull();
+        expect(cloudAgentWorkbench(keyFor(39 - 31))).not.toBeNull();
+        expect(cloudAgentWorkflow(keyFor(39 - 31))).not.toBeNull();
+        expect(cloudAgentWorkbench(keyFor(39 - 32))).toBeNull();
+        expect(cloudAgentWorkflow(keyFor(39 - 32))).toBeNull();
+        expect(cloudAgentRound(keyFor(8)).requestId).toBe('r-8');
     });
 });

@@ -931,7 +931,56 @@ func (h *IMMessageHandler) toolReadFile(args map[string]interface{}) string {
 // taskFileReads remembers the bytes each task last read, keyed by owner and
 // absolute path. A later write_file that finds different bytes is rejected
 // once and shown the current content. The lock is not held across the task.
-var taskFileReads sync.Map
+const taskFileReadsMaxEntries = 2048
+
+type taskFileReadEntry struct {
+	sum string
+	at  time.Time
+}
+
+var (
+	taskFileReadsMu sync.Mutex
+	taskFileReads   = map[string]taskFileReadEntry{}
+)
+
+func storeTaskFileRead(key, sum string, now time.Time) {
+	taskFileReadsMu.Lock()
+	defer taskFileReadsMu.Unlock()
+	if len(taskFileReads) >= taskFileReadsMaxEntries {
+		// Drop entries older than a day first, then the oldest quarter, so a
+		// long-lived process does not re-scan the whole map on every write.
+		for k, ent := range taskFileReads {
+			if k != key && now.Sub(ent.at) > 24*time.Hour {
+				delete(taskFileReads, k)
+			}
+		}
+		target := taskFileReadsMaxEntries - taskFileReadsMaxEntries/4
+		for len(taskFileReads) >= target && len(taskFileReads) > 0 {
+			oldestKey := ""
+			var oldest time.Time
+			for k, ent := range taskFileReads {
+				if k == key {
+					continue
+				}
+				if oldestKey == "" || ent.at.Before(oldest) {
+					oldestKey, oldest = k, ent.at
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(taskFileReads, oldestKey)
+		}
+	}
+	taskFileReads[key] = taskFileReadEntry{sum: sum, at: now}
+}
+
+func lookupTaskFileRead(key string) (string, bool) {
+	taskFileReadsMu.Lock()
+	ent, ok := taskFileReads[key]
+	taskFileReadsMu.Unlock()
+	return ent.sum, ok
+}
 
 func taskFileReadKey(owner, path string) string {
 	return owner + "\x00" + filepath.Clean(path)
@@ -954,18 +1003,18 @@ func noteTaskFileRead(owner, path string) {
 	if err != nil {
 		return
 	}
-	taskFileReads.Store(taskFileReadKey(owner, path), sum)
+	storeTaskFileRead(taskFileReadKey(owner, path), sum, time.Now())
 }
 
 // taskFileReadStale reports that path's bytes differ from the content this
 // task last read. On a mismatch the snapshot moves to the current bytes, so
 // the following write is checked against the content just returned.
 func taskFileReadStale(owner, path string) (stale bool, current string) {
-	value, ok := taskFileReads.Load(taskFileReadKey(owner, path))
+	key := taskFileReadKey(owner, path)
+	seen, ok := lookupTaskFileRead(key)
 	if !ok {
 		return false, ""
 	}
-	seen, _ := value.(string)
 	sum, err := fileContentSum(path)
 	if err != nil || sum == seen {
 		return false, ""
@@ -974,7 +1023,7 @@ func taskFileReadStale(owner, path string) (stale bool, current string) {
 	if err != nil {
 		return false, ""
 	}
-	taskFileReads.Store(taskFileReadKey(owner, path), sum)
+	storeTaskFileRead(key, sum, time.Now())
 	const maxReturn = 32 << 10
 	text := string(body)
 	if len(text) > maxReturn {
