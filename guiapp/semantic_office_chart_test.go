@@ -112,3 +112,27 @@ func TestSemanticOfficeWriteInvocationArgsUnwrapsNestedChartArrays(t *testing.T)
 		t.Fatalf("values not unwrapped: %#v", series["values"])
 	}
 }
+
+func TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedChartObjects(t *testing.T) {
+	in := `{"path":"deck.pptx","slides":[{"title":"t","charts":["{\"chart_type\":\"bar\",\"categories\":[\"a\"],\"series\":[{\"name\":\"s\",\"values\":[1]}]}"]}]}`
+	out := semanticOfficeWriteInvocationArgs(in)
+	var parsed map[string]interface{}
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	slide := parsed["slides"].([]interface{})[0].(map[string]interface{})
+	charts, ok := slide["charts"].([]interface{})
+	if !ok || len(charts) != 1 {
+		t.Fatalf("stringified chart objects not unwrapped: %#v", slide["charts"])
+	}
+	chart, ok := charts[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("chart element is not an object: %#v", charts[0])
+	}
+	if _, ok := chart["series"].([]interface{}); !ok {
+		t.Fatalf("series not an array after chart unwrap: %#v", chart["series"])
+	}
+	if err := semanticOfficeSlideChartCheck(out); err != nil {
+		t.Fatalf("unwrapped chart rejected by pre-check: %v", err)
+	}
+}

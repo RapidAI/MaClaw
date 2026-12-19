@@ -91,3 +91,30 @@ func TestPPTExpertPromptMentionsRichImportedContent(t *testing.T) {
 		t.Fatal("import prompt does not describe table/chart/picture slots")
 	}
 }
+
+func TestSemanticOfficeWriteInvocationArgsUnwrapsStringifiedTableObjects(t *testing.T) {
+	in := `{"path":"deck.pptx","slides":[{"title":"t","tables":["{\"headers\":[\"季度\",\"营收\"],\"rows\":[[\"Q1\",\"120\"]]}"]}]}`
+	out := semanticOfficeWriteInvocationArgs(in)
+	var parsed map[string]interface{}
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	slide := parsed["slides"].([]interface{})[0].(map[string]interface{})
+	tables, ok := slide["tables"].([]interface{})
+	if !ok || len(tables) != 1 {
+		t.Fatalf("stringified table objects not unwrapped: %#v", slide["tables"])
+	}
+	table, ok := tables[0].(map[string]interface{})
+	if !ok {
+		t.Fatalf("table element is not an object: %#v", tables[0])
+	}
+	if _, ok := table["headers"].([]interface{}); !ok {
+		t.Fatalf("headers not an array after table unwrap: %#v", table["headers"])
+	}
+	if _, ok := table["rows"].([]interface{}); !ok {
+		t.Fatalf("rows not an array after table unwrap: %#v", table["rows"])
+	}
+	if err := semanticOfficeSlideTableCheck(out); err != nil {
+		t.Fatalf("unwrapped table rejected by pre-check: %v", err)
+	}
+}

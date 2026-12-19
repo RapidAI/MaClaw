@@ -140,7 +140,7 @@ func digestPackage(pkg *importPackage) (ImportDigest, error) {
 			return ImportDigest{}, importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
 		}
 		rels := relationshipTargets(pkg.files[slide.rels])
-		view := ImportDigestSlide{Index: i, Background: mediaBase(rels[slideBackgroundEmbed(root)])}
+		view := ImportDigestSlide{Index: i, Background: mediaBase(rels[slideBackgroundEmbed(root, rels)])}
 		for _, shape := range textShapes(root) {
 			item := ImportDigestShape{
 				Index:            len(view.Shapes),
@@ -156,7 +156,7 @@ func digestPackage(pkg *importPackage) (ImportDigest, error) {
 			view.Shapes = append(view.Shapes, item)
 		}
 		for _, pic := range slidePics(root, rels) {
-			media := mediaBase(rels[firstBlipEmbed(pic)])
+			media := mediaBase(rels[pictureMediaEmbed(pic, rels)])
 			if media == "" {
 				continue
 			}
@@ -167,6 +167,7 @@ func digestPackage(pkg *importPackage) (ImportDigest, error) {
 				Class: pictureClass(cx, cy, pkg.width, pkg.height),
 				Name:  pictureName(pic),
 			})
+			replaceable = true
 		}
 		for _, tbl := range slideTableElems(root) {
 			rows, cols, matrix := readImportTable(tbl)
@@ -177,9 +178,7 @@ func digestPackage(pkg *importPackage) (ImportDigest, error) {
 				Header: tableFirstRowLooksHeader(matrix),
 				Sample: clipTableSample(matrix, 3, 4, 24),
 			}
-			if tableHasReplaceableText(matrix) {
-				replaceable = true
-			}
+			replaceable = true
 			view.Tables = append(view.Tables, item)
 		}
 		for _, ref := range slideChartRefs(root) {
@@ -194,6 +193,7 @@ func digestPackage(pkg *importPackage) (ImportDigest, error) {
 				item.ChartType = "chartEx"
 			}
 			view.Charts = append(view.Charts, item)
+			replaceable = true
 		}
 		out.Slides = append(out.Slides, view)
 	}
@@ -265,9 +265,9 @@ func paragraphText(p *xElem) string {
 	return b.String()
 }
 
-func slideBackgroundEmbed(root *xElem) string {
+func slideBackgroundEmbed(root *xElem, rels map[string]string) string {
 	for _, bg := range root.findAll("bg") {
-		if id := firstBlipEmbed(bg); id != "" {
+		if id := pictureMediaEmbed(bg, rels); id != "" {
 			return id
 		}
 	}
@@ -563,11 +563,29 @@ func slideTableElems(root *xElem) []*xElem {
 func slidePics(root *xElem, rels map[string]string) []*xElem {
 	var out []*xElem
 	for _, pic := range root.findAll("pic") {
-		if mediaBase(rels[firstBlipEmbed(pic)]) != "" {
+		if mediaBase(rels[pictureMediaEmbed(pic, rels)]) != "" {
 			out = append(out, pic)
 		}
 	}
 	return out
+}
+
+// pictureMediaEmbed resolves the media embed a picture actually points at,
+// preferring a raster <a:blip> reference over the Microsoft SVG extension but
+// skipping a reference whose relationship is missing so a valid svgBlip can
+// still win (matching GoPPT's reader fallback).
+func pictureMediaEmbed(pic *xElem, rels map[string]string) string {
+	for _, blip := range pic.findAll("blip") {
+		if id := blip.attr("embed"); id != "" && mediaBase(rels[id]) != "" {
+			return id
+		}
+	}
+	for _, svg := range pic.findAll("svgBlip") {
+		if id := svg.attr("embed"); id != "" && mediaBase(rels[id]) != "" {
+			return id
+		}
+	}
+	return ""
 }
 
 func pictureName(pic *xElem) string {
@@ -612,17 +630,6 @@ func tableCellText(tc *xElem) string {
 		}
 	}
 	return strings.Join(parts, "\n")
-}
-
-func tableHasReplaceableText(matrix [][]string) bool {
-	for _, row := range matrix {
-		for _, cell := range row {
-			if strings.TrimSpace(cell) != "" {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func tableFirstRowLooksHeader(matrix [][]string) bool {

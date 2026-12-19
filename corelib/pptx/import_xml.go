@@ -130,6 +130,18 @@ func parseChildren(b []byte, i int, parent *xElem) (int, error) {
 		if bytes.HasPrefix(b[i:], []byte("</")) {
 			return i, nil
 		}
+		if bytes.HasPrefix(b[i:], []byte("<![CDATA[")) {
+			// CDATA is literal text content, not markup to skip: a text run
+			// stored in CDATA must still be readable for digest and fill.
+			const cdataOpen = len("<![CDATA[")
+			j := bytes.Index(b[i+cdataOpen:], []byte("]]>"))
+			if j < 0 {
+				return i, fmt.Errorf("pptx_import_xml: unclosed cdata")
+			}
+			parent.text += string(b[i+cdataOpen : i+cdataOpen+j])
+			i += cdataOpen + j + 3
+			continue
+		}
 		next, err := skipXMLNoise(b, i)
 		if err != nil {
 			return i, err

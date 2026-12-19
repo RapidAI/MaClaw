@@ -45,33 +45,92 @@ type richSlideState struct {
 	consumedTables int
 	consumedCharts int
 	consumedImages int
+	orphanParts    []string
 }
 
 // applyImportedRichContent fills the template's native tables, charts, and
 // pictures from the outline page and injects any rich content the template
 // has no slot for. Text was already replaced by fillSlideXML.
-func applyImportedRichContent(files map[string][]byte, rels, slideXML []byte, spec ImportedSlideSlot, values fillValues, pkg *importPackage) ([]byte, []byte, error) {
+func applyImportedRichContent(files map[string][]byte, rels, slideXML []byte, spec ImportedSlideSlot, values fillValues, pkg *importPackage) ([]byte, []byte, []string, error) {
 	st := &richSlideState{
 		files: files, rels: rels, nextRel: nextRelationshipID(rels), pkg: pkg,
 	}
 	raw := slideXML
 	var err error
 	if raw, err = st.fillTables(raw, spec, values); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if raw, err = st.fillCharts(raw, spec, values); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if raw, err = st.fillPictures(raw, spec, values); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if raw, err = st.injectRemaining(raw, spec, values); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if importedRichTouched(spec, values) {
 		raw = ensureSlideNamespaces(raw)
 	}
-	return raw, st.rels, nil
+	return raw, st.rels, st.orphanParts, nil
+}
+
+func (st *richSlideState) noteDroppedRel(id string, relsByID map[string]string) {
+	if id == "" || relsByID[id] == "" {
+		return
+	}
+	if part := resolvePart("ppt/slides", relsByID[id]); part != "" {
+		st.orphanParts = append(st.orphanParts, part)
+	}
+}
+
+// xmlRelIDs lists the relationship ids referenced by attributes of raw
+// (r:id, r:embed, r:link, or their unprefixed forms) that exist in relsByID.
+func xmlRelIDs(raw []byte, relsByID map[string]string) map[string]bool {
+	out := map[string]bool{}
+	if len(raw) == 0 || len(relsByID) == 0 {
+		return out
+	}
+	for _, m := range donorRelAttrRE.FindAllSubmatch(raw, -1) {
+		id := string(m[5])
+		if _, ok := relsByID[id]; ok {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// dropUnusedRels removes relationships that were used only by template
+// elements that were dropped or replaced (for example a table cell's picture
+// fill or a dropped picture's hyperlink). A relationship still referenced by
+// the edited slide, such as media shared with another shape, is kept. The
+// removed targets are recorded so orphan cleanup can prune them afterwards.
+func (st *richSlideState) dropUnusedRels(edited []byte, oldElements [][]byte, relsByID map[string]string) []byte {
+	if len(oldElements) == 0 || len(relsByID) == 0 {
+		return edited
+	}
+	still := xmlRelIDs(edited, relsByID)
+	drop := map[string]bool{}
+	for _, old := range oldElements {
+		for id := range xmlRelIDs(old, relsByID) {
+			if !still[id] {
+				drop[id] = true
+			}
+		}
+	}
+	if len(drop) == 0 {
+		return edited
+	}
+	ids := make([]string, 0, len(drop))
+	for id := range drop {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		st.noteDroppedRel(id, relsByID)
+		st.rels = removeRelationship(st.rels, id)
+	}
+	return edited
 }
 
 // importedRichTouched reports whether a page received any table/chart/picture
@@ -158,6 +217,66 @@ func shapeTransform(el *xElem) (x, y, cx, cy int64) {
 	return 0, 0, 0, 0
 }
 
+// slideShapeTransform reads a shape's transform in slide coordinates. Shapes
+// inside an unrotated group are mapped through each enclosing group's
+// off/ext/chOff/chExt transform; rotated or flipped groups fall back to local
+// coordinates, matching the pre-group behaviour.
+func slideShapeTransform(el *xElem) (x, y, cx, cy int64) {
+	x, y, cx, cy = shapeTransform(el)
+	if cx <= 0 || cy <= 0 {
+		return 0, 0, 0, 0
+	}
+	ox, oy, ocx, ocy := x, y, cx, cy
+	for cur := el; cur != nil; cur = cur.parent {
+		if cur.local != "grpSp" {
+			continue
+		}
+		pr := childByLocal(cur, "grpSpPr")
+		if pr == nil {
+			return ox, oy, ocx, ocy
+		}
+		xfrm := childByLocal(pr, "xfrm")
+		if xfrm == nil {
+			return ox, oy, ocx, ocy
+		}
+		if xfrmTransformed(xfrm) {
+			return ox, oy, ocx, ocy
+		}
+		off := childByLocal(xfrm, "off")
+		ext := childByLocal(xfrm, "ext")
+		chOff := childByLocal(xfrm, "chOff")
+		chExt := childByLocal(xfrm, "chExt")
+		if off == nil || ext == nil || chOff == nil || chExt == nil {
+			return ox, oy, ocx, ocy
+		}
+		offX, offY := parseEMU(off.attr("x")), parseEMU(off.attr("y"))
+		extCX, extCY := parseEMU(ext.attr("cx")), parseEMU(ext.attr("cy"))
+		chOffX, chOffY := parseEMU(chOff.attr("x")), parseEMU(chOff.attr("y"))
+		chExtCX, chExtCY := parseEMU(chExt.attr("cx")), parseEMU(chExt.attr("cy"))
+		if extCX <= 0 || extCY <= 0 || chExtCX <= 0 || chExtCY <= 0 {
+			return ox, oy, ocx, ocy
+		}
+		x = offX + (x-chOffX)*extCX/chExtCX
+		y = offY + (y-chOffY)*extCY/chExtCY
+		cx = cx * extCX / chExtCX
+		cy = cy * extCY / chExtCY
+	}
+	return x, y, cx, cy
+}
+
+func xfrmTransformed(xfrm *xElem) bool {
+	if rot := strings.TrimSpace(xfrm.attr("rot")); rot != "" && rot != "0" {
+		return true
+	}
+	for _, name := range []string{"flipH", "flipV"} {
+		switch strings.ToLower(strings.TrimSpace(xfrm.attr(name))) {
+		case "1", "true":
+			return true
+		}
+	}
+	return false
+}
+
 func (st *richSlideState) fillTables(raw []byte, spec ImportedSlideSlot, values fillValues) ([]byte, error) {
 	if len(spec.Tables) == 0 {
 		return raw, nil
@@ -168,6 +287,7 @@ func (st *richSlideState) fillTables(raw []byte, spec ImportedSlideSlot, values 
 	if err != nil {
 		return nil, importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
 	}
+	relsByID := relationshipTargets(st.rels)
 	tables := slideTableElems(root)
 	type tableOp struct {
 		frame *xElem
@@ -197,21 +317,25 @@ func (st *richSlideState) fillTables(raw []byte, spec ImportedSlideSlot, values 
 		ops = append(ops, op)
 	}
 	var edits []xmlEdit
+	var oldElements [][]byte
 	for _, op := range ops {
 		if !op.fill {
 			continue
 		}
 		if op.data == nil {
+			oldElements = append(oldElements, raw[op.frame.start:op.frame.end])
 			edits = append(edits, xmlEdit{start: op.frame.start, end: op.frame.end})
 			continue
 		}
+		oldElements = append(oldElements, raw[op.tbl.start:op.tbl.end])
 		newTbl, err := rebuildImportedTable(raw, op.frame, op.tbl, *op.data)
 		if err != nil {
 			return nil, err
 		}
 		edits = append(edits, xmlEdit{start: op.tbl.start, end: op.tbl.end, repl: newTbl})
 	}
-	return applyXMLEdits(raw, edits), nil
+	out := applyXMLEdits(raw, edits)
+	return st.dropUnusedRels(out, oldElements, relsByID), nil
 }
 
 // rebuildImportedTable rewrites an a:tbl in place, preserving the template's
@@ -502,6 +626,7 @@ func (st *richSlideState) fillCharts(raw []byte, spec ImportedSlideSlot, values 
 	if err != nil {
 		return nil, importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
 	}
+	relsByID := relationshipTargets(st.rels)
 	refs := slideChartRefs(root)
 	rIdUse := map[string]int{}
 	for _, ref := range refs {
@@ -533,13 +658,16 @@ func (st *richSlideState) fillCharts(raw []byte, spec ImportedSlideSlot, values 
 	}
 	var edits []xmlEdit
 	var dropRelIDs []string
+	var oldElements [][]byte
 	nextShapeID := maxShapeID(root)
 	for _, op := range ops {
 		if !op.fill {
 			continue
 		}
+		oldElements = append(oldElements, raw[op.frame.start:op.frame.end])
 		if op.chart == nil {
 			if id := chartFrameRelID(op.frame); id != "" && rIdUse[id] == 1 {
+				st.noteDroppedRel(id, relsByID)
 				dropRelIDs = append(dropRelIDs, id)
 			}
 			edits = append(edits, xmlEdit{start: op.frame.start, end: op.frame.end})
@@ -565,6 +693,7 @@ func (st *richSlideState) fillCharts(raw []byte, spec ImportedSlideSlot, values 
 		// Only drop a relationship this frame exclusively owns; a shared
 		// chart relationship must stay for any other frame still using it.
 		if id := chartFrameRelID(op.frame); id != "" && rIdUse[id] == 1 {
+			st.noteDroppedRel(id, relsByID)
 			dropRelIDs = append(dropRelIDs, id)
 		}
 		edits = append(edits, xmlEdit{start: op.frame.start, end: op.frame.end, repl: frag})
@@ -572,7 +701,8 @@ func (st *richSlideState) fillCharts(raw []byte, spec ImportedSlideSlot, values 
 	for _, id := range dropRelIDs {
 		st.rels = removeRelationship(st.rels, id)
 	}
-	return applyXMLEdits(raw, edits), nil
+	out := applyXMLEdits(raw, edits)
+	return st.dropUnusedRels(out, oldElements, relsByID), nil
 }
 
 // chartFrameRelID returns the relationship id referenced by a chart frame.
@@ -620,7 +750,8 @@ func (st *richSlideState) fillPictures(raw []byte, spec ImportedSlideSlot, value
 	if err != nil {
 		return nil, importErr("open", "这份 PPT 打不开（可能已加密或已损坏）")
 	}
-	pics := slidePics(root, relationshipTargets(st.rels))
+	relsByID := relationshipTargets(st.rels)
+	pics := slidePics(root, relsByID)
 	// Count every blip reference before editing so a relationship shared with
 	// another picture or a background fill is kept when one picture changes.
 	// The Microsoft SVG extension references its media via asvg:svgBlip too.
@@ -659,12 +790,15 @@ func (st *richSlideState) fillPictures(raw []byte, spec ImportedSlideSlot, value
 	}
 	var edits []xmlEdit
 	var dropRelIDs []string
+	var oldElements [][]byte
 	for _, op := range ops {
 		if !op.fill {
 			continue
 		}
+		oldElements = append(oldElements, raw[op.pic.start:op.pic.end])
 		for _, rid := range pictureBlipRelIDs(op.pic) {
 			if rIdUse[rid] == 1 {
+				st.noteDroppedRel(rid, relsByID)
 				dropRelIDs = append(dropRelIDs, rid)
 			}
 		}
@@ -681,7 +815,8 @@ func (st *richSlideState) fillPictures(raw []byte, spec ImportedSlideSlot, value
 	for _, id := range dropRelIDs {
 		st.rels = removeRelationship(st.rels, id)
 	}
-	return applyXMLEdits(raw, edits), nil
+	out := applyXMLEdits(raw, edits)
+	return st.dropUnusedRels(out, oldElements, relsByID), nil
 }
 
 // pictureBlipRelIDs lists the image relationship ids referenced by a picture,
@@ -744,15 +879,33 @@ func (st *richSlideState) replacePictureEdits(raw []byte, pic *xElem, img Outlin
 	edits = append(edits, xmlEdit{start: blip.start, end: blip.innerStart, repl: newTag})
 	// Drop any Microsoft SVG extension reference in this picture: it would
 	// otherwise keep pointing at the old SVG part after the raster embed is
-	// replaced, and PowerPoint prefers the SVG when both are present.
+	// replaced, and PowerPoint prefers the SVG when both are present. Remove
+	// the enclosing ext/extLst when it exists only to hold the svgBlip so no
+	// empty SVG extension remains.
+	removedExt := map[*xElem]bool{}
 	for _, svg := range pic.findAll("svgBlip") {
+		ext := svg.parent
+		if ext != nil && ext.local == "ext" && len(ext.children) == 1 {
+			if lst := ext.parent; lst != nil && lst.local == "extLst" && len(lst.children) == 1 {
+				if !removedExt[lst] {
+					removedExt[lst] = true
+					edits = append(edits, xmlEdit{start: lst.start, end: lst.end})
+				}
+				continue
+			}
+			if !removedExt[ext] {
+				removedExt[ext] = true
+				edits = append(edits, xmlEdit{start: ext.start, end: ext.end})
+			}
+			continue
+		}
 		edits = append(edits, xmlEdit{start: svg.start, end: svg.end})
 	}
 	var srcRect *xElem
 	if rects := pic.findAll("srcRect"); len(rects) > 0 {
 		srcRect = rects[0]
 	}
-	_, _, boxW, boxH := shapeTransform(pic)
+	_, _, boxW, boxH := slideShapeTransform(pic)
 	l, t, r, b := coverCrop(cfgW, cfgH, boxW, boxH)
 	crop := ""
 	if l+t+r+b > 0 {
@@ -842,18 +995,29 @@ func (st *richSlideState) injectRemaining(raw []byte, spec ImportedSlideSlot, va
 	}
 	type bodyShape struct {
 		sp           *xElem
-		x, y, cx, cy int64
+		x, y, cx, cy int64 // slide-space rect
+		localCY      int64 // original local ext cy (for grouped bodies)
 	}
 	var bodies []bodyShape
+	bodyShapeSkip := map[*xElem]bool{}
 	for idx := range bodyIdx {
 		if idx < 0 || idx >= len(shapes) {
 			continue
 		}
-		x, y, cx, cy := shapeTransform(shapes[idx])
+		bodyShapeSkip[shapes[idx]] = true
+		_, _, _, localCY := shapeTransform(shapes[idx])
+		x, y, cx, cy := slideShapeTransform(shapes[idx])
 		if cx <= 0 || cy <= 0 {
 			continue
 		}
-		bodies = append(bodies, bodyShape{sp: shapes[idx], x: x, y: y, cx: cx, cy: cy})
+		bodies = append(bodies, bodyShape{sp: shapes[idx], x: x, y: y, cx: cx, cy: cy, localCY: localCY})
+	}
+	var sw, sh int64
+	if st.pkg != nil {
+		sw, sh = st.pkg.width, st.pkg.height
+	}
+	if sw <= 0 || sh <= 0 {
+		sw, sh = deckSlideWidth, deckSlideHeight
 	}
 	var region contentBox
 	if len(bodies) > 0 {
@@ -876,16 +1040,22 @@ func (st *richSlideState) injectRemaining(raw []byte, spec ImportedSlideSlot, va
 		region = contentBox{x: minX, y: minY, w: maxX - minX, h: maxY - minY}
 	}
 	if region.w <= 0 || region.h <= 0 {
-		sw, sh := st.pkg.width, st.pkg.height
-		if sw <= 0 || sh <= 0 {
-			sw, sh = deckSlideWidth, deckSlideHeight
-		}
+		// Fallback content area below a typical title band; clamp to the
+		// slide instead of forcing a minimum height that can run off-page.
 		margin := emuIn(0.5)
-		region = contentBox{x: margin, y: emuIn(1.5), w: sw - 2*margin, h: sh - emuIn(2.0)}
-		if region.h < emuIn(1.5) {
-			region.h = emuIn(1.5)
+		top := emuIn(1.5)
+		if top >= sh-margin {
+			top = sh / 4
+		}
+		region = contentBox{x: margin, y: top, w: sw - 2*margin, h: sh - margin - top}
+		if region.w <= 0 || region.h <= 0 {
+			return nil, fmt.Errorf("pptx_slide_rich_no_room")
 		}
 	}
+	// Existing rich elements, non-body text, and content pictures must not be
+	// covered by the injected band. Full-bleed pictures are treated as page
+	// background art and ignored.
+	obstacles := slideOccupiedBoxes(root, sw, sh, bodyShapeSkip)
 	band := region
 	var edits []xmlEdit
 	if len(bodies) > 0 {
@@ -919,7 +1089,17 @@ func (st *richSlideState) injectRemaining(raw []byte, spec ImportedSlideSlot, va
 			if extEl == nil {
 				return nil, fmt.Errorf("pptx_slide_rich_no_room")
 			}
-			newTag := replaceTagAttr(raw[extEl.start:extEl.innerStart], "cy", strconv.FormatInt(newH, 10))
+			newLocalH := newH
+			if b.localCY > 0 && b.localCY != b.cy {
+				// Group scaling maps local ext cy to slide space; shrink the
+				// local extent by the same ratio so the slide-space bottom
+				// clears the injection band.
+				newLocalH = newH * b.localCY / b.cy
+			}
+			if newLocalH < 1 {
+				return nil, fmt.Errorf("pptx_slide_rich_no_room")
+			}
+			newTag := replaceTagAttr(raw[extEl.start:extEl.innerStart], "cy", strconv.FormatInt(newLocalH, 10))
 			edits = append(edits, xmlEdit{start: extEl.start, end: extEl.innerStart, repl: newTag})
 			shrunk = true
 		}
@@ -955,6 +1135,17 @@ func (st *richSlideState) injectRemaining(raw []byte, spec ImportedSlideSlot, va
 		cols = 2
 	}
 	rows := (n + cols - 1) / cols
+	// If the preferred band collides with existing content, relocate the
+	// injection grid into the largest free sub-rectangle of that band that can
+	// still hold cells of the minimum size.
+	if boxOverlapsAny(band, obstacles) {
+		minW := int64(cols)*emuIn(0.5) + int64(cols-1)*gap + 1
+		minH := int64(rows)*emuIn(0.4) + int64(rows-1)*gap + 1
+		band = largestFreeRect(band, obstacles, minW, minH)
+		if band.w <= 0 || band.h <= 0 {
+			return nil, fmt.Errorf("pptx_slide_rich_no_room")
+		}
+	}
 	cellW := (band.w - int64(cols-1)*gap) / int64(cols)
 	cellH := (band.h - int64(rows-1)*gap) / int64(rows)
 	if cellW <= emuIn(0.5) || cellH <= emuIn(0.4) {
@@ -967,6 +1158,9 @@ func (st *richSlideState) injectRemaining(raw []byte, spec ImportedSlideSlot, va
 		c := i % cols
 		cx := band.x + int64(c)*(cellW+gap)
 		cy := band.y + int64(r)*(cellH+gap)
+		if boxOverlapsAny(contentBox{x: cx, y: cy, w: cellW, h: cellH}, obstacles) {
+			return nil, fmt.Errorf("pptx_slide_rich_no_room")
+		}
 		var frag []byte
 		var err error
 		switch item.kind {
@@ -990,6 +1184,140 @@ func (st *richSlideState) injectRemaining(raw []byte, spec ImportedSlideSlot, va
 	}
 	edits = append(edits, xmlEdit{start: trees[0].innerEnd, end: trees[0].innerEnd, repl: bytes.Join(fragments, nil)})
 	return applyXMLEdits(raw, edits), nil
+}
+
+// slideOccupiedBoxes returns bounding boxes of existing content that injected
+// rich material must not cover: tables, charts and other graphic frames, text
+// shapes outside the bodies being shrunk, and content pictures. Full-bleed
+// pictures are page background art and are ignored so a decorative background
+// does not block injection.
+func slideOccupiedBoxes(root *xElem, slideW, slideH int64, skip map[*xElem]bool) []contentBox {
+	var out []contentBox
+	add := func(el *xElem, allowFullBleed bool) {
+		if el == nil || skip[el] {
+			return
+		}
+		x, y, cx, cy := slideShapeTransform(el)
+		if cx <= 0 || cy <= 0 {
+			return
+		}
+		if !allowFullBleed && slideW > 0 && slideH > 0 &&
+			cx >= slideW*9/10 && cy >= slideH*9/10 {
+			return
+		}
+		out = append(out, contentBox{x: x, y: y, w: cx, h: cy})
+	}
+	for _, frame := range root.findAll("graphicFrame") {
+		add(frame, true)
+	}
+	for _, pic := range root.findAll("pic") {
+		add(pic, false)
+	}
+	for _, sp := range textShapes(root) {
+		add(sp, true)
+	}
+	return out
+}
+
+func boxesIntersect(a, b contentBox) bool {
+	return a.w > 0 && a.h > 0 && b.w > 0 && b.h > 0 &&
+		a.x < b.x+b.w && b.x < a.x+a.w &&
+		a.y < b.y+b.h && b.y < a.y+a.h
+}
+
+func boxOverlapsAny(box contentBox, obstacles []contentBox) bool {
+	for _, o := range obstacles {
+		if boxesIntersect(box, o) {
+			return true
+		}
+	}
+	return false
+}
+
+// largestFreeRect finds the largest axis-aligned rectangle inside region that
+// is at least minW x minH and does not intersect any obstacle. Obstacle edges
+// form the candidate grid, so the largest fitting empty rectangle is always
+// among the candidates.
+func largestFreeRect(region contentBox, obstacles []contentBox, minW, minH int64) contentBox {
+	if region.w <= 0 || region.h <= 0 {
+		return contentBox{}
+	}
+	rx2, ry2 := region.x+region.w, region.y+region.h
+	xs := []int64{region.x, rx2}
+	ys := []int64{region.y, ry2}
+	var clipped []contentBox
+	for _, o := range obstacles {
+		if o.w <= 0 || o.h <= 0 {
+			continue
+		}
+		x1, y1 := o.x, o.y
+		x2, y2 := o.x+o.w, o.y+o.h
+		if x1 < region.x {
+			x1 = region.x
+		}
+		if y1 < region.y {
+			y1 = region.y
+		}
+		if x2 > rx2 {
+			x2 = rx2
+		}
+		if y2 > ry2 {
+			y2 = ry2
+		}
+		if x2 <= x1 || y2 <= y1 {
+			continue
+		}
+		clipped = append(clipped, contentBox{x: x1, y: y1, w: x2 - x1, h: y2 - y1})
+		xs = append(xs, x1, x2)
+		ys = append(ys, y1, y2)
+	}
+	if len(clipped) == 0 {
+		return region
+	}
+	xs = uniqueSortedEMU(xs)
+	ys = uniqueSortedEMU(ys)
+	var best contentBox
+	var bestArea int64
+	for i := 0; i < len(xs)-1; i++ {
+		for j := i + 1; j < len(xs); j++ {
+			w := xs[j] - xs[i]
+			if w < minW {
+				continue
+			}
+			for k := 0; k < len(ys)-1; k++ {
+				for l := k + 1; l < len(ys); l++ {
+					h := ys[l] - ys[k]
+					if h < minH {
+						continue
+					}
+					area := w * h
+					if area <= bestArea {
+						continue
+					}
+					cand := contentBox{x: xs[i], y: ys[k], w: w, h: h}
+					if boxOverlapsAny(cand, clipped) {
+						// A superset of an overlapping rect overlaps too; any
+						// larger bottom edge for this x/y-start is blocked.
+						break
+					}
+					best = cand
+					bestArea = area
+				}
+			}
+		}
+	}
+	return best
+}
+
+func uniqueSortedEMU(vals []int64) []int64 {
+	sort.Slice(vals, func(i, j int) bool { return vals[i] < vals[j] })
+	out := vals[:0]
+	for _, v := range vals {
+		if len(out) == 0 || out[len(out)-1] != v {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func firstTransformExt(el *xElem) *xElem {

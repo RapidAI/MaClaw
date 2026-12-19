@@ -406,6 +406,9 @@ func semanticOfficeWriteInvocationArgs(argsJSON string) string {
 	if semanticOfficeUnwrapSlideTables(parsed) {
 		changed = true
 	}
+	if semanticOfficeUnwrapSlideImages(parsed) {
+		changed = true
+	}
 	if !changed {
 		return argsJSON
 	}
@@ -437,7 +440,12 @@ func semanticOfficeUnwrapSlideCharts(parsed map[string]interface{}) bool {
 		if !ok {
 			continue
 		}
-		for _, rawChart := range charts {
+		for ci, rawChart := range charts {
+			if obj, ok := semanticOfficeUnwrapStringifiedObject(rawChart); ok {
+				charts[ci] = obj
+				rawChart = obj
+				changed = true
+			}
 			chart, ok := rawChart.(map[string]interface{})
 			if !ok {
 				continue
@@ -452,7 +460,12 @@ func semanticOfficeUnwrapSlideCharts(parsed map[string]interface{}) bool {
 			if !ok {
 				continue
 			}
-			for _, rawSeries := range series {
+			for si, rawSeries := range series {
+				if obj, ok := semanticOfficeUnwrapStringifiedObject(rawSeries); ok {
+					series[si] = obj
+					rawSeries = obj
+					changed = true
+				}
 				seriesObj, ok := rawSeries.(map[string]interface{})
 				if !ok {
 					continue
@@ -487,7 +500,12 @@ func semanticOfficeUnwrapSlideTables(parsed map[string]interface{}) bool {
 		if !ok {
 			continue
 		}
-		for _, rawTable := range tables {
+		for ti, rawTable := range tables {
+			if obj, ok := semanticOfficeUnwrapStringifiedObject(rawTable); ok {
+				tables[ti] = obj
+				rawTable = obj
+				changed = true
+			}
 			table, ok := rawTable.(map[string]interface{})
 			if !ok {
 				continue
@@ -515,6 +533,53 @@ func semanticOfficeUnwrapSlideTables(parsed map[string]interface{}) bool {
 		}
 	}
 	return changed
+}
+
+// semanticOfficeUnwrapSlideImages parses stringified images arrays and
+// stringified image objects so path resolution and schema validation see the
+// object form instead of losing the one-shot grant to a correctable slip.
+func semanticOfficeUnwrapSlideImages(parsed map[string]interface{}) bool {
+	slides, ok := parsed["slides"].([]interface{})
+	if !ok {
+		return false
+	}
+	changed := false
+	for _, item := range slides {
+		slide, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if semanticOfficeUnwrapJSONArrayField(slide, "images") {
+			changed = true
+		}
+		images, ok := slide["images"].([]interface{})
+		if !ok {
+			continue
+		}
+		for ii, rawImage := range images {
+			if obj, ok := semanticOfficeUnwrapStringifiedObject(rawImage); ok {
+				images[ii] = obj
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// semanticOfficeUnwrapStringifiedObject parses a JSON-string table/chart/image
+// element (a common model slip inside an otherwise valid array) into its
+// object form. Non-object JSON values are left untouched for schema validation.
+func semanticOfficeUnwrapStringifiedObject(raw interface{}) (map[string]interface{}, bool) {
+	text, ok := raw.(string)
+	if !ok {
+		return nil, false
+	}
+	form := semanticOfficeDocumentForm(text, true)
+	obj, ok := form.value.(map[string]interface{})
+	if !ok {
+		return nil, false
+	}
+	return obj, true
 }
 
 func semanticOfficeUnwrapJSONArrayField(obj map[string]interface{}, key string) bool {

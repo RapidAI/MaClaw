@@ -40,9 +40,9 @@ fill 为 true 时，slot 只能是 title、subtitle、date、toc_item、section_
 整份至少有一处 fill 为 true（文字、表格、图表、图片都算）
 内容页有好几段示例正文时，每一段都标 slot=body，template 留空。目录序号和条目写在同一段时，序号留在 template 里，例如 01.{toc_item}。
 表格、图表、图片槽位（没有就省略这三个数组）：
-tables：[{"table": 序号, "fill": true/false}]。摘要有 tables 时，样例数据会被替换的表格标 fill=true；表格不是文字形状，不要把表格单元格写进 texts
-charts：[{"chart": 序号, "fill": true/false}]。摘要有 charts 时，样例数据会被替换的图表标 fill=true
-pictures：[{"picture": 序号, "fill": true/false}]。只把用来放内容配图的照片位标 fill=true；logo、二维码、装饰图片标 fill=false 或不写
+tables：[{"table": 序号, "fill": true/false}]。序号从 0 起，用摘要里 table 的 index；摘要有 tables 时，样例数据会被替换的表格标 fill=true，表格不是文字形状，不要把表格单元格写进 texts
+charts：[{"chart": 序号, "fill": true/false}]。序号从 0 起，用摘要里 chart 的 index；摘要有 charts 时，样例数据会被替换的图表标 fill=true
+pictures：[{"picture": 序号, "fill": true/false}]。序号从 0 起，用摘要里 picture 的 index；只把用来放内容配图的照片位标 fill=true，logo、二维码、装饰图片标 fill=false 或不写
 填好的页面会根据大纲生成新的文字、表格、图表和配图：标记 fill=true 的表格/图表/图片位没有对应内容时会从成稿页移除，所以不要把版式装饰标成 fill=true
 不要输出配色，不要重画页面。`
 

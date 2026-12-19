@@ -305,6 +305,7 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 	relsPath := "ppt/_rels/presentation.xml.rels"
 	nextRel := nextRelationshipID(files[relsPath])
 	claimedCharts := map[string]bool{}
+	var orphanParts []string
 	for i, plan := range plans {
 		part := pkg.slides[plan.source].part
 		edited, err := fillSlideXML(pkg.files[part], plan.spec, plan.values)
@@ -320,10 +321,11 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 		} else {
 			relBytes = []byte(emptyRels)
 		}
-		edited, relBytes, err = applyImportedRichContent(files, relBytes, edited, plan.spec, plan.values, pkg)
+		edited, relBytes, dropped, err := applyImportedRichContent(files, relBytes, edited, plan.spec, plan.values, pkg)
 		if err != nil {
 			return err
 		}
+		orphanParts = append(orphanParts, dropped...)
 		files[slidePart] = edited
 		files[relName] = duplicateSharedCharts(files, relBytes, claimedCharts)
 		relIDs = append(relIDs, fmt.Sprintf("rId%d", nextRel+i))
@@ -331,6 +333,9 @@ func FillImportedDeck(dstPath, masterPath string, slots ImportedSlotMap, outline
 	files[relsPath] = rewriteRelationships(files[relsPath], relIDs)
 	files["ppt/presentation.xml"] = rewriteSlideList(pres, lists[0], sldPrefix, relPrefix, relIDs)
 	files["[Content_Types].xml"] = rewriteContentTypes(files["[Content_Types].xml"], len(plans))
+	if removed := pruneOrphanParts(files, orphanParts); len(removed) > 0 {
+		files["[Content_Types].xml"] = pruneContentTypeOverrides(files["[Content_Types].xml"], removed)
+	}
 	if err := writeZipFile(dstPath, files); err != nil {
 		return err
 	}
@@ -741,7 +746,7 @@ func isGeneratedSlidePart(name string) bool {
 	if strings.HasPrefix(name, "ppt/slides/_rels/") {
 		base := filepath.Base(name)
 		if strings.HasPrefix(base, "slide") && strings.HasSuffix(base, ".xml.rels") {
-			return isSlidePartName(strings.TrimSuffix(base, ".rels"))
+			return isSlidePartName("ppt/slides/" + strings.TrimSuffix(base, ".rels"))
 		}
 		return false
 	}
