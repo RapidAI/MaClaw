@@ -36,7 +36,11 @@ This folder now uses a thin-shell structure.
 - cloud-workspace-tab.js: tenant cloud-workspace settings card and org-tree picker
 - compute-tab.js: compute placeholders
 - llm-provider-tab.js: provider management
-- llm-service-tabs.js: model service groups/cards/defaults
+- llm-service-tabs.js: model service groups/cards/defaults; also owns the
+  tenant Welfare panel (new-user benefits + quota reset vouchers). The panel
+  mounts into the Tenants tab (`#tab-tenants`, before the edge-policy card),
+  is tenant-scoped only (`llmServiceTenantScoped()`), and the lazy loader
+  maps `tenants` to this module, not `system`.
 - usage-stats-tab.js: usage reporting
 - failure-logs-tab.js: failure log search and paging
 - link-health-tab.js: device<->brain link health (GUI online ratio, gui_offline rejections, event delivery)

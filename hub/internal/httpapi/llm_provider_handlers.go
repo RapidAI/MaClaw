@@ -512,6 +512,7 @@ func UpdateLLMServicesAdminHandler(system store.SystemSettingsRepository, securi
 		_, grantsProvided := raw["grants"]
 		_, newUserBenefitModeProvided := raw["default_new_user_benefit_mode"]
 		_, defaultModelRolesProvided := raw["default_model_roles"]
+		_, billingTimezonesProvided := raw["user_billing_timezones"]
 
 		var req llmservice.Registry
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -533,6 +534,23 @@ func UpdateLLMServicesAdminHandler(system store.SystemSettingsRepository, securi
 		}
 		if !grantsProvided && oldReg != nil {
 			req.Grants = append([]llmservice.Grant(nil), oldReg.Grants...)
+		}
+		// Reset vouchers, the billing ledger, and billing reservations are
+		// managed exclusively through their dedicated audited endpoints. The
+		// admin GET response omits them, so no legitimate save payload carries
+		// them: accept-what-was-sent would let a client mint vouchers or erase
+		// append-only settlement evidence, and omit-loses would wipe the same
+		// fields. Always restore the stored state regardless of the body.
+		if oldReg != nil {
+			req.ResetVouchers = append([]llmservice.ResetVoucher(nil), oldReg.ResetVouchers...)
+			req.BillingLedger = append([]llmservice.BillingLedgerEntry(nil), oldReg.BillingLedger...)
+			req.BillingReservations = append([]llmservice.BillingReservation(nil), oldReg.BillingReservations...)
+			// Per-account billing timezones are written by the dedicated
+			// user-side timezone endpoint; restore them unless the payload
+			// explicitly carries the map.
+			if !billingTimezonesProvided {
+				req.UserBillingTimezones = oldReg.UserBillingTimezones
+			}
 		}
 		// Older admin clients send a complete registry without the new benefit
 		// mode field. Preserve the tenant's active programme in that case rather

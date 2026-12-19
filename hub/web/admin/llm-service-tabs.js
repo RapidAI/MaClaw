@@ -49,8 +49,10 @@ const LLM_SERVICE_I18N = {
     saveAll: 'Save Service Config',
     issueCard: 'Issue Service Exchange Card',
     issueCardPlansHint: 'Plan defaults: day 300 credits / 5h 150; week 1200 / 5h 300 / daily 600; month 5000 / 5h 600 / daily 1200 / weekly 2400; quarter 17000 / 5h 1200 / daily 2400 / weekly 4800 / monthly 10000; year 70000 / 5h 2400 / daily 4800 / weekly 9600 / monthly 40000.',
-    systemDefaults: 'New User Benefits',
-    systemDesc: 'Choose one welcome benefit that is issued automatically to every new user.',
+    welfareTitle: 'Welfare',
+    welfareDesc: 'New-user welcome benefits and quota reset vouchers for this tenant.',
+    welfareSectionBenefit: 'New User Benefits',
+    welfareSectionVoucher: 'Quota Reset Vouchers',
     newUserBenefitMode: 'Active welcome benefit',
     newUserBenefitCredits: 'Credits benefit',
     newUserBenefitLimitCard: 'Limit card benefit',
@@ -76,6 +78,7 @@ const LLM_SERVICE_I18N = {
     newUserBenefitIssued: 'Issued benefits for {count} user(s).',
     newUserBenefitRevoked: 'Revoked benefits for {count} user(s).',
     newUserBenefitRevokeConfirm: 'Revoke the new-user benefit card for the selected users?',
+    newUserBenefitNoneEligible: 'No eligible users. Issue targets active accounts without the benefit card; revoke targets accounts that hold it.',
     resetNewUserLimitCard: 'Reset All User Limits',
     resetNewUserLimitCardConfirm: 'Reset all users\' current 5-hour and daily limits to the configured values?',
     resetNewUserLimitCardDone: 'Reset limits for {count} user(s).',
@@ -374,8 +377,10 @@ const LLM_SERVICE_I18N = {
     saveAll: '\u4fdd\u5b58\u670d\u52a1\u914d\u7f6e',
     issueCard: '\u53d1\u884c\u670d\u52a1\u5151\u6362\u5361',
     issueCardPlansHint: '\u9ed8\u8ba4\u89c4\u5219\uff1a\u5929\u5361 300 / 5\u5c0f\u65f6 150\uff1b\u5468\u5361 1200 / 5\u5c0f\u65f6 300 / \u6bcf\u65e5 600\uff1b\u6708\u5361 5000 / 5\u5c0f\u65f6 600 / \u6bcf\u65e5 1200 / \u6bcf\u5468 2400\uff1b\u5b63\u5361 17000 / 5\u5c0f\u65f6 1200 / \u6bcf\u65e5 2400 / \u6bcf\u5468 4800 / \u6bcf\u6708 10000\uff1b\u5e74\u5361 70000 / 5\u5c0f\u65f6 2400 / \u6bcf\u65e5 4800 / \u6bcf\u5468 9600 / \u6bcf\u6708 40000\u3002',
-    systemDefaults: '\u65b0\u7528\u6237\u798f\u5229',
-    systemDesc: '\u4e3a\u6bcf\u4f4d\u65b0\u7528\u6237\u9009\u62e9\u4e00\u79cd\u81ea\u52a8\u53d1\u653e\u7684\u798f\u5229\u3002',
+    welfareTitle: '\u798f\u5229',
+    welfareDesc: '\u672c\u79df\u6237\u7684\u65b0\u7528\u6237\u6b22\u8fce\u798f\u5229\u4e0e\u9650\u989d\u91cd\u7f6e\u5238\u3002',
+    welfareSectionBenefit: '\u65b0\u7528\u6237\u798f\u5229',
+    welfareSectionVoucher: '\u9650\u989d\u91cd\u7f6e\u5238',
     newUserBenefitMode: '\u5f53\u524d\u542f\u7528\u7684\u65b0\u7528\u6237\u798f\u5229',
     newUserBenefitCredits: 'Credits \u798f\u5229',
     newUserBenefitLimitCard: '\u9650\u989d\u5361\u798f\u5229',
@@ -401,6 +406,7 @@ const LLM_SERVICE_I18N = {
     newUserBenefitIssued: '\u5df2\u4e3a {count} \u540d\u7528\u6237\u53d1\u653e\u65b0\u7528\u6237\u798f\u5229\u3002',
     newUserBenefitRevoked: '\u5df2\u4e3a {count} \u540d\u7528\u6237\u64a4\u56de\u65b0\u7528\u6237\u798f\u5229\u3002',
     newUserBenefitRevokeConfirm: '\u786e\u5b9a\u8981\u64a4\u56de\u6240\u9009\u7528\u6237\u7684\u65b0\u7528\u6237\u798f\u5229\u5361\u5417\uff1f',
+    newUserBenefitNoneEligible: '\u6ca1\u6709\u7b26\u5408\u53d1\u653e\u6761\u4ef6\u7684\u7528\u6237\uff1a\u53d1\u653e\u9762\u5411\u672a\u6301\u6709\u798f\u5229\u5361\u7684\u6d3b\u8dc3\u8d26\u53f7\uff0c\u64a4\u56de\u9762\u5411\u5df2\u6301\u6709\u7684\u8d26\u53f7\u3002',
     resetNewUserLimitCard: '\u91cd\u7f6e\u6240\u6709\u7528\u6237\u9650\u989d',
     resetNewUserLimitCardConfirm: '\u786e\u5b9a\u8981\u5c06\u6240\u6709\u7528\u6237\u5f53\u524d\u7684 5 \u5c0f\u65f6\u548c\u6bcf\u65e5\u9650\u989d\u6062\u590d\u4e3a\u8bbe\u7f6e\u7684\u503c\u5417\uff1f',
     resetNewUserLimitCardDone: '\u5df2\u91cd\u7f6e {count} \u4e2a\u7528\u6237\u7684\u9650\u989d\u3002',
@@ -890,6 +896,14 @@ function llmServiceDescribeSecurityGroup(id) {
   };
 }
 function aui() { return window.AdminUI; }
+// Shared custom confirm for destructive LLM-service actions. Never the
+// native browser confirm (MODULES.md): resolves false (abort) when AdminUI
+// is absent.
+async function llmConfirmDanger(message) {
+  var ui = aui();
+  if (!ui || typeof ui.confirmDialog !== 'function') return false;
+  return !!(await ui.confirmDialog(message, { danger: true }));
+}
 function bindLLMServiceDraftInputs() {
   if (bindLLMServiceDraftInputs.done) return;
   ['llmServiceGroupID', 'llmServiceGroupName', 'llmServiceGroupDesc', 'llmServiceGroupModels'].forEach(function(id) {
@@ -1829,7 +1843,7 @@ function renderLLMServiceChainOverview(cache) {
 async function loadLLMServiceAdmin(options) {
   options = options || {};
   ensureLLMServiceAdminUI();
-  ensureLLMServiceSystemUI();
+  ensureLLMTenantWelfareUI();
   renderLLMServiceModelRuntime();
   try {
     await Promise.all([loadLLMServiceProviderOptions(), loadLLMServiceSecurityGroupOptions()]);
@@ -1843,7 +1857,7 @@ async function loadLLMServiceAdmin(options) {
     llmServiceAdminCache = data || { model_service_groups: [], global_service_group_ids: [], group_bindings: [], user_bindings: [], cards: [], grants: [] };
     if (llmServiceSelectedGroupID && !(llmServiceAdminCache.model_service_groups || []).some(function(g) { return g.id === llmServiceSelectedGroupID; })) llmServiceSelectedGroupID = '';
     renderLLMServiceAdmin();
-    renderLLMServiceSystemSettings();
+    renderLLMTenantWelfareSettings();
     return llmServiceAdminCache;
   } catch (err) {
     const msg = lsx('loadFailed', { error: err.message });
@@ -2436,25 +2450,25 @@ async function issueLLMServiceCard() {
 }
 ensureLLMServiceAdminUI();
 
-function ensureLLMServiceSystemUI() {
+function ensureLLMTenantWelfareUI() {
   if (!llmServiceTenantScoped()) {
-    var existing = document.getElementById('llmServiceSystemRoot');
+    var existing = document.getElementById('tenantWelfareRoot');
     if (existing) existing.classList.add('hidden');
     return;
   }
-  var existingTenantRoot = document.getElementById('llmServiceSystemRoot');
+  var existingTenantRoot = document.getElementById('tenantWelfareRoot');
   if (existingTenantRoot) {
     existingTenantRoot.classList.remove('hidden');
     return;
   }
-  const tab = document.getElementById('tab-system');
+  const tab = document.getElementById('tab-tenants');
   if (!tab) return;
   const host = document.createElement('div');
-  host.id = 'llmServiceSystemRoot';
-  host.className = 'item';
-  host.style.marginTop = '18px';
+  host.id = 'tenantWelfareRoot';
+  host.className = 'item tenant-welfare-card';
   host.innerHTML = '' +
-    '<div class="head" style="margin-bottom:8px"><div><div class="item-title" data-icon="gift" id="llmServiceSystemTitle"></div><div class="item-meta" id="llmServiceSystemDesc"></div></div><div class="actions"><button class="btn-primary" onclick="saveLLMServiceSystemSettings()" id="llmServiceSystemSaveBtn"></button></div></div>' +
+    '<div class="head" style="margin-bottom:8px"><div><div class="item-title" data-icon="gift" id="llmServiceSystemTitle"></div><div class="item-meta" id="llmServiceSystemDesc"></div></div><div class="actions"><button class="btn-primary" onclick="saveLLMTenantWelfareSettings()" id="llmServiceSystemSaveBtn"></button></div></div>' +
+    '<div class="tenant-form-section tenant-form-section-first"><div class="tenant-form-section-label" id="llmWelfareBenefitSectionLabel"></div>' +
     '<fieldset class="llm-benefit-mode" id="llmServiceNewUserBenefitMode"><legend class="llm-benefit-mode__label" id="llmServiceNewUserBenefitModeLabel"></legend><div class="llm-benefit-mode__options" role="radiogroup" aria-labelledby="llmServiceNewUserBenefitModeLabel"><label class="llm-benefit-mode__option" data-benefit-mode="credits"><input type="radio" name="llmServiceNewUserBenefitMode" value="credits" onchange="llmServiceSetNewUserBenefitMode(this.value)"><span class="llm-benefit-mode__indicator" aria-hidden="true"></span><span class="llm-benefit-mode__copy"><strong id="llmServiceNewUserBenefitCredits"></strong><small id="llmServiceNewUserBenefitCreditsDesc"></small></span></label><label class="llm-benefit-mode__option" data-benefit-mode="limit_card"><input type="radio" name="llmServiceNewUserBenefitMode" value="limit_card" onchange="llmServiceSetNewUserBenefitMode(this.value)"><span class="llm-benefit-mode__indicator" aria-hidden="true"></span><span class="llm-benefit-mode__copy"><strong id="llmServiceNewUserBenefitLimitCard"></strong><small id="llmServiceNewUserBenefitLimitCardDesc"></small></span></label></div><div class="llm-benefit-mode__note" id="llmServiceNewUserBenefitExclusive"></div></fieldset>' +
     '<fieldset id="llmServiceCreditsBenefitFields" style="border:0;padding:0;margin:0">' +
     '<div class="grid2">' +
@@ -2462,10 +2476,15 @@ function ensureLLMServiceSystemUI() {
     '<div><label id="llmServiceSystemDaysLabel"></label><input id="llmServiceSystemDays" type="number" min="1" value="30"></div>' +
     '</div><div class="grid2" style="margin-top:10px"><div><label id="llmServiceSystemCreditsLabel"></label><input id="llmServiceSystemCredits" type="number" min="1" step="1" value="1000"></div></div></fieldset>' +
     '<div class="item" id="llmServiceLimitCardBenefitPanel" style="margin-top:14px;padding:14px"><div class="head" style="margin-bottom:4px"><div class="item-title" data-icon="card" id="llmServiceLimitCardTitle"></div><div class="actions"><button class="btn" type="button" onclick="openLLMNewUserBenefitDialog(\'issue\')" id="llmServiceBenefitIssueBtn"></button><button class="btn" type="button" onclick="openLLMNewUserBenefitDialog(\'revoke\')" id="llmServiceBenefitRevokeBtn"></button><button class="btn" type="button" onclick="resetLLMServiceNewUserLimitUsage()" id="llmServiceLimitCardResetBtn" aria-label="Reset all user limits"></button></div></div><div class="item-meta" id="llmServiceLimitCardDesc" style="margin:4px 0 10px"></div><fieldset id="llmServiceLimitCardBenefitFields" style="border:0;padding:0;margin:0"><div class="grid2"><div><label id="llmServiceLimitCardGroupsLabel"></label><select id="llmServiceLimitCardGroups" multiple size="4" style="width:100%;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel, #fff);font:inherit;min-height:92px"></select><div class="hint hidden" id="llmServiceLimitCardNoGroups" style="margin-top:6px"></div></div><div><label id="llmServiceLimitCardDaysLabel"></label><input id="llmServiceLimitCardDays" type="number" min="0" step="1" value="0"></div></div><div class="grid2" style="margin-top:10px"><div><label id="llmServiceLimitCardFiveHourLabel"></label><input id="llmServiceLimitCardFiveHour" type="number" min="0" step="1" value="0"></div><div><label id="llmServiceLimitCardDailyLabel"></label><input id="llmServiceLimitCardDaily" type="number" min="0" step="1" value="0"></div></div></fieldset></div>' +
+    '</div>' +
+    '<div class="tenant-form-section"><div class="tenant-form-section-label" id="llmWelfareVoucherSectionLabel"></div>' +
     '<div class="item" id="llmResetVoucherPanel" style="margin-top:14px;padding:14px"><div class="head" style="margin-bottom:4px"><div><div class="item-title" id="llmResetVoucherTitle"></div><div class="item-meta" id="llmResetVoucherDesc"></div></div><button class="btn-primary" type="button" onclick="openLLMResetVoucherDialog()" id="llmResetVoucherIssueBtn"></button></div></div>' +
+    '</div>' +
     '<div class="hint" id="llmServiceSystemHint" style="margin-top:10px"></div>';
-  tab.appendChild(host);
-  applyLLMServiceSystemI18n();
+  const anchor = document.getElementById('tenantEdgePolicy');
+  if (anchor && anchor.parentElement === tab) tab.insertBefore(host, anchor);
+  else tab.appendChild(host);
+  applyLLMTenantWelfareI18n();
   void loadLLMResetVoucherGroups();
 }
 async function loadLLMResetVoucherGroups() {
@@ -2479,10 +2498,12 @@ async function loadLLMResetVoucherGroups() {
   }).catch(function(){ window.llmResetVoucherGroupNodes = []; window.llmResetVoucherGroupsLoaded = false; return []; }).finally(function(){ window.llmResetVoucherGroupsLoading = null; });
   return window.llmResetVoucherGroupsLoading;
 }
-function applyLLMServiceSystemI18n() {
+function applyLLMTenantWelfareI18n() {
   if (!llmServiceTenantScoped()) return;
-  _s('llmServiceSystemTitle', 'textContent', lsx('systemDefaults'));
-  _s('llmServiceSystemDesc', 'textContent', lsx('systemDesc'));
+  _s('llmServiceSystemTitle', 'textContent', lsx('welfareTitle'));
+  _s('llmServiceSystemDesc', 'textContent', lsx('welfareDesc'));
+  _s('llmWelfareBenefitSectionLabel', 'textContent', lsx('welfareSectionBenefit'));
+  _s('llmWelfareVoucherSectionLabel', 'textContent', lsx('welfareSectionVoucher'));
   _s('llmServiceNewUserBenefitModeLabel', 'textContent', lsx('newUserBenefitMode'));
   _s('llmServiceNewUserBenefitCredits', 'textContent', lsx('newUserBenefitCredits'));
   _s('llmServiceNewUserBenefitCreditsDesc', 'textContent', lsx('systemHintCredits'));
@@ -2508,26 +2529,60 @@ function applyLLMServiceSystemI18n() {
   _s('llmResetVoucherDesc', 'textContent', lsx('resetVoucherDesc'));
   _s('llmResetVoucherIssueBtn', 'textContent', lsx('issueResetVouchers'));
 }
+// Shared scaffolding for the welfare issue/revoke dialogs: overlay, close
+// wiring, header, and the actions row. The department multi-select markup is
+// built by the callers (the two dialogs differ in body layout).
+function openLLMWelfareDialogScaffold(config) {
+  var overlay = document.createElement('div');
+  overlay.id = config.overlayId;
+  overlay.className = 'session-modal-overlay show';
+  overlay.innerHTML = '<div class="session-modal" role="dialog" aria-modal="true" aria-labelledby="' + config.titleId + '" style="width:min(620px,calc(100% - 40px));max-height:80vh;overflow:auto">'
+    + '<button class="close-btn" type="button" id="' + config.closeId + '" aria-label="' + escapeHtml(config.cancelLabel) + '">&times;</button>'
+    + '<div class="item-title" id="' + config.titleId + '" style="margin-bottom:8px">' + escapeHtml(config.title) + '</div>'
+    + '<div class="item-meta" style="margin-bottom:14px">' + escapeHtml(config.desc) + '</div>'
+    + config.body
+    + '<div class="actions" style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px"><button class="btn-ghost" type="button" id="' + config.cancelId + '">' + escapeHtml(config.cancelLabel) + '</button><button class="btn-primary" type="button" id="' + config.confirmId + '">' + escapeHtml(config.confirmLabel) + '</button></div>'
+    + '</div>';
+  document.body.appendChild(overlay);
+  var close = function() { overlay.remove(); };
+  overlay.addEventListener('click', function(e) { if (e.target === overlay) close(); });
+  overlay.addEventListener('keydown', function(e) { if (e.key === 'Escape') close(); });
+  overlay.querySelector('#' + config.closeId).addEventListener('click', close);
+  overlay.querySelector('#' + config.cancelId).addEventListener('click', close);
+  return overlay;
+}
+function llmWelfareGroupSelectHtml(selectId, size, minHeight) {
+  var options = (window.llmResetVoucherGroupNodes || []).map(function(n) { return '<option value="' + escapeHtml(n.id) + '">' + escapeHtml(n.name) + '</option>'; }).join('');
+  return '<select id="' + selectId + '" multiple size="' + size + '" style="width:100%;min-height:' + minHeight + 'px">' + options + '</select>';
+}
 async function openLLMNewUserBenefitDialog(action) {
   action = action === 'revoke' ? 'revoke' : 'issue';
   if (document.getElementById('llmNewUserBenefitDialogOverlay') || window.llmNewUserBenefitDialogOpening) return;
   window.llmNewUserBenefitDialogOpening = true;
   try { await loadLLMResetVoucherGroups(); } catch (_) { showToast(lsx('resetVoucherGroupsLoadFailed'), 'error'); window.llmNewUserBenefitDialogOpening = false; return; }
   if (window.llmResetVoucherGroupsLoaded === false) { showToast(lsx('resetVoucherGroupsLoadFailed'), 'error'); window.llmNewUserBenefitDialogOpening = false; return; }
-  var overlay = document.createElement('div'); overlay.id='llmNewUserBenefitDialogOverlay'; overlay.className='session-modal-overlay show';
-  var options=(window.llmResetVoucherGroupNodes||[]).map(function(n){return '<option value="'+escapeHtml(n.id)+'">'+escapeHtml(n.name)+'</option>';}).join('');
-  overlay.innerHTML='<div class="session-modal" role="dialog" aria-modal="true" aria-labelledby="llmNewUserBenefitTitle" style="width:min(620px,calc(100% - 40px));max-height:80vh;overflow:auto"><button class="close-btn" type="button" id="llmNewUserBenefitClose" aria-label="'+escapeHtml(lsx('newUserBenefitCancel'))+'">&times;</button><div class="item-title" id="llmNewUserBenefitTitle" style="margin-bottom:8px">'+escapeHtml(lsx('newUserBenefitDialogTitle'))+'</div><div class="item-meta" style="margin-bottom:14px">'+escapeHtml(lsx('newUserBenefitDialogDesc'))+'</div><label for="llmNewUserBenefitGroups">'+escapeHtml(lsx('newUserBenefitGroups'))+'</label><select id="llmNewUserBenefitGroups" multiple size="8" style="width:100%;min-height:160px">'+options+'</select><div class="actions" style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px"><button class="btn-ghost" type="button" id="llmNewUserBenefitCancel">'+escapeHtml(lsx('newUserBenefitCancel'))+'</button><button class="btn-primary" type="button" id="llmNewUserBenefitConfirm">'+escapeHtml(action==='issue'?lsx('issueNewUserBenefit'):lsx('revokeNewUserBenefit'))+'</button></div></div>';
-  document.body.appendChild(overlay); window.llmNewUserBenefitDialogOpening=false;
-  var close=function(){overlay.remove();}; overlay.addEventListener('click',function(e){if(e.target===overlay)close();}); overlay.addEventListener('keydown',function(e){if(e.key==='Escape')close();}); overlay.querySelector('#llmNewUserBenefitClose').onclick=close; overlay.querySelector('#llmNewUserBenefitCancel').onclick=close;
-  overlay.querySelector('#llmNewUserBenefitConfirm').onclick=function(){void manageLLMNewUserBenefit(action);};
-  var groups=overlay.querySelector('#llmNewUserBenefitGroups'); if(groups) groups.focus();
+  var overlay = openLLMWelfareDialogScaffold({
+    overlayId: 'llmNewUserBenefitDialogOverlay',
+    closeId: 'llmNewUserBenefitClose',
+    titleId: 'llmNewUserBenefitTitle',
+    title: lsx('newUserBenefitDialogTitle'),
+    desc: lsx('newUserBenefitDialogDesc'),
+    body: '<label for="llmNewUserBenefitGroups">' + escapeHtml(lsx('newUserBenefitGroups')) + '</label>' + llmWelfareGroupSelectHtml('llmNewUserBenefitGroups', 8, 160),
+    cancelId: 'llmNewUserBenefitCancel',
+    cancelLabel: lsx('newUserBenefitCancel'),
+    confirmId: 'llmNewUserBenefitConfirm',
+    confirmLabel: action === 'issue' ? lsx('issueNewUserBenefit') : lsx('revokeNewUserBenefit')
+  });
+  window.llmNewUserBenefitDialogOpening = false;
+  overlay.querySelector('#llmNewUserBenefitConfirm').onclick = function() { void manageLLMNewUserBenefit(action); };
+  var groups = overlay.querySelector('#llmNewUserBenefitGroups'); if (groups) groups.focus();
 }
 async function manageLLMNewUserBenefit(action) {
   var groupsEl=document.getElementById('llmNewUserBenefitGroups'); if(!groupsEl)return;
   var groupIDs=Array.prototype.slice.call(groupsEl.options).filter(function(o){return o.selected&&o.value;}).map(function(o){return o.value;});
-  if (action === 'revoke' && (typeof window.confirm !== 'function' || !window.confirm(lsx('newUserBenefitRevokeConfirm')))) return;
+  if (action === 'revoke' && !(await llmConfirmDanger(lsx('newUserBenefitRevokeConfirm')))) return;
   var btn=document.getElementById('llmNewUserBenefitConfirm'); if(btn)btn.disabled=true;
-  try { var data=await api('/api/admin/llm/services/new-user-benefit',{method:'POST',body:JSON.stringify({action:action,group_ids:groupIDs})}); var count=Number(action==='issue'?data.issued:data.revoked)||0; var msg=lsx(action==='issue'?'newUserBenefitIssued':'newUserBenefitRevoked',{count:String(count)}); showToast(msg,'success'); setOutput(msg); var overlay=document.getElementById('llmNewUserBenefitDialogOverlay'); if(overlay)overlay.remove(); }
+  try { var data=await api('/api/admin/llm/services/new-user-benefit',{method:'POST',body:JSON.stringify({action:action,group_ids:groupIDs})}); var count=Number(action==='issue'?data.issued:data.revoked)||0; var hasTargets=count>0; var msg=hasTargets?lsx(action==='issue'?'newUserBenefitIssued':'newUserBenefitRevoked',{count:String(count)}):lsx('newUserBenefitNoneEligible'); showToast(msg,hasTargets?'success':'info'); setOutput(msg); if(hasTargets){var overlay=document.getElementById('llmNewUserBenefitDialogOverlay'); if(overlay)overlay.remove();} }
   catch(err){showToast(String(err.message||err),'error');} finally {if(btn)btn.disabled=false;}
 }
 window.openLLMNewUserBenefitDialog=openLLMNewUserBenefitDialog;
@@ -2566,11 +2621,11 @@ function llmServiceSetNewUserBenefitMode(mode) {
   _s('llmServiceSystemHint', 'textContent', lsx(mode === 'limit_card' ? 'systemHintLimitCard' : 'systemHintCredits'));
 }
 window.llmServiceSetNewUserBenefitMode = llmServiceSetNewUserBenefitMode;
-function renderLLMServiceSystemSettings() {
+function renderLLMTenantWelfareSettings() {
   if (!llmServiceTenantScoped()) return;
-  applyLLMServiceSystemI18n();
+  applyLLMTenantWelfareI18n();
   if (!llmServiceAdminCache) {
-    ensureLLMServiceSystemSettingsLoaded();
+    ensureLLMTenantWelfareSettingsLoaded();
     return;
   }
   renderLLMServiceSystemGroupOptions();
@@ -2591,9 +2646,9 @@ function renderLLMServiceSystemSettings() {
   llmServiceSetNewUserBenefitMode(llmServiceAdminCache.default_new_user_benefit_mode);
   refreshLLMServiceGroupSelectors();
 }
-function ensureLLMServiceSystemSettingsLoaded() {
+function ensureLLMTenantWelfareSettingsLoaded() {
   if (!llmServiceTenantScoped()) return;
-  ensureLLMServiceSystemUI();
+  ensureLLMTenantWelfareUI();
   if (llmServiceAdminCache || llmServiceSystemSettingsLoading) return;
   if (typeof token === 'function' && !token()) return;
   var requestID = ++llmServiceSystemSettingsRequestID;
@@ -2605,18 +2660,20 @@ function ensureLLMServiceSystemSettingsLoaded() {
     if (requestID === llmServiceSystemSettingsRequestID) llmServiceSystemSettingsLoading = false;
   });
 }
-async function saveLLMServiceSystemSettings() {
+async function saveLLMTenantWelfareSettings() {
   if (!llmServiceTenantScoped()) return;
-  ensureLLMServiceSystemUI();
+  ensureLLMTenantWelfareUI();
   if (!llmServiceAdminCache) await loadLLMServiceAdmin({ systemOnly: true });
   if (!llmServiceAdminCache) return;
   llmServiceAdminCache.default_new_user_benefit_mode = llmServiceNewUserBenefitMode();
   var selectedSystemGroups = Array.prototype.slice.call(document.getElementById('llmServiceSystemGroups').options || []).filter(function(option) { return option.selected && option.value; }).map(function(option) { return option.value; });
   llmServiceAdminCache.default_new_user_service_groups = selectedSystemGroups.length ? selectedSystemGroups : [BUILTIN_DEFAULT_LLM_SERVICE_GROUP_ID];
-  llmServiceAdminCache.default_new_user_duration_days = Number(document.getElementById('llmServiceSystemDays').value || 30);
-  if (!(llmServiceAdminCache.default_new_user_duration_days > 0)) llmServiceAdminCache.default_new_user_duration_days = 30;
-  llmServiceAdminCache.default_new_user_credits = Number(document.getElementById('llmServiceSystemCredits').value || 1000);
-  if (!(llmServiceAdminCache.default_new_user_credits > 0)) llmServiceAdminCache.default_new_user_credits = 1000;
+  var welfareDays = Number(document.getElementById('llmServiceSystemDays').value);
+  if (!(welfareDays > 0)) { showToast(lsx('saveFailed', { error: lsx('newUserDays') + ': 1+' }), 'error'); return; }
+  llmServiceAdminCache.default_new_user_duration_days = welfareDays;
+  var welfareCredits = Number(document.getElementById('llmServiceSystemCredits').value);
+  if (!(welfareCredits > 0)) { showToast(lsx('saveFailed', { error: lsx('newUserCredits') + ': 1+' }), 'error'); return; }
+  llmServiceAdminCache.default_new_user_credits = welfareCredits;
   var limitCardGroups = Array.prototype.slice.call(document.getElementById('llmServiceLimitCardGroups').options || []).filter(function(option) { return option.selected && option.value; }).map(function(option) { return option.value; });
   var limitCardDays = Number(document.getElementById('llmServiceLimitCardDays').value || 0);
   var limitCardFiveHour = Number(document.getElementById('llmServiceLimitCardFiveHour').value || 0);
@@ -2633,7 +2690,7 @@ async function saveLLMServiceSystemSettings() {
     llmServiceAdminCache = data || llmServiceAdminCache;
     llmServiceDraftDirty = false;
     renderLLMServiceAdmin();
-    renderLLMServiceSystemSettings();
+    renderLLMTenantWelfareSettings();
     setOutput(lsx('saveDone'));
     showToast(lsx('saveDone'), 'success');
   } catch (err) {
@@ -2644,8 +2701,7 @@ async function saveLLMServiceSystemSettings() {
 }
 async function resetLLMServiceNewUserLimitUsage() {
   if (!llmServiceTenantScoped() || llmServiceLimitResetting) return;
-  var confirmText = lsx('resetNewUserLimitCardConfirm');
-  if (typeof window.confirm !== 'function' || !window.confirm(confirmText)) return;
+  if (!(await llmConfirmDanger(lsx('resetNewUserLimitCardConfirm')))) return;
   llmServiceLimitResetting = true;
   var resetBtn = document.getElementById('llmServiceLimitCardResetBtn');
   if (resetBtn) resetBtn.disabled = true;
@@ -2677,47 +2733,40 @@ async function openLLMResetVoucherDialog() {
     showToast(lsx('resetVoucherGroupsLoadFailed'), 'error');
     return;
   }
-  var overlay = document.createElement('div');
-  overlay.id = 'llmResetVoucherDialogOverlay';
-  overlay.className = 'session-modal-overlay show';
-  var nodes = window.llmResetVoucherGroupNodes || [];
-  var options = nodes.map(function(n) { return '<option value="' + escapeHtml(n.id) + '">' + escapeHtml(n.name) + '</option>'; }).join('');
-  overlay.innerHTML = '<div class="session-modal" role="dialog" aria-modal="true" aria-labelledby="llmResetVoucherDialogTitle" style="width:min(620px,calc(100% - 40px));max-height:80vh;overflow:auto">'
-    + '<button class="close-btn" type="button" id="llmResetVoucherDialogClose" aria-label="' + escapeHtml(lsx('resetVoucherCancel')) + '">&times;</button>'
-    + '<div class="item-title" id="llmResetVoucherDialogTitle" style="margin-bottom:8px">' + escapeHtml(lsx('resetVoucherDialogTitle')) + '</div>'
-    + '<div class="item-meta" style="margin-bottom:14px">' + escapeHtml(lsx('resetVoucherDialogDesc')) + '</div>'
-    + '<div class="grid2"><div><label>' + escapeHtml(lsx('resetVoucherGroups')) + '</label><select id="llmResetVoucherDialogGroups" multiple size="7" style="width:100%;min-height:140px">' + options + '</select></div>'
-    + '<div><label>' + escapeHtml(lsx('resetVoucherDays')) + '</label><input id="llmResetVoucherDialogDays" type="number" min="1" max="3650" step="1" value="7"></div></div>'
-    + '<div class="actions" style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px"><button class="btn-ghost" type="button" id="llmResetVoucherDialogCancel">' + escapeHtml(lsx('resetVoucherCancel')) + '</button><button class="btn-primary" type="button" id="llmResetVoucherDialogConfirm">' + escapeHtml(lsx('resetVoucherConfirm')) + '</button></div>'
-    + '</div>';
-  document.body.appendChild(overlay);
+  var overlay = openLLMWelfareDialogScaffold({
+    overlayId: 'llmResetVoucherDialogOverlay',
+    closeId: 'llmResetVoucherDialogClose',
+    titleId: 'llmResetVoucherDialogTitle',
+    title: lsx('resetVoucherDialogTitle'),
+    desc: lsx('resetVoucherDialogDesc'),
+    body: '<div class="grid2"><div><label>' + escapeHtml(lsx('resetVoucherGroups')) + '</label>' + llmWelfareGroupSelectHtml('llmResetVoucherDialogGroups', 7, 140) + '</div>'
+      + '<div><label>' + escapeHtml(lsx('resetVoucherDays')) + '</label><input id="llmResetVoucherDialogDays" type="number" min="1" max="3650" step="1" value="7"></div></div>',
+    cancelId: 'llmResetVoucherDialogCancel',
+    cancelLabel: lsx('resetVoucherCancel'),
+    confirmId: 'llmResetVoucherDialogConfirm',
+    confirmLabel: lsx('resetVoucherConfirm')
+  });
   window.llmResetVoucherDialogOpening = false;
-  var close = function() { overlay.remove(); };
-  overlay.addEventListener('click', function(e) { if (e.target === overlay) close(); });
-  overlay.addEventListener('keydown', function(e) { if (e.key === 'Escape') close(); });
-  overlay.querySelector('#llmResetVoucherDialogClose').addEventListener('click', close);
-  overlay.querySelector('#llmResetVoucherDialogCancel').addEventListener('click', close);
-  overlay.querySelector('#llmResetVoucherDialogConfirm').addEventListener('click', function() { void issueLLMResetVouchers(true); });
+  overlay.querySelector('#llmResetVoucherDialogConfirm').addEventListener('click', function() { void issueLLMResetVouchers(); });
   var daysEl = overlay.querySelector('#llmResetVoucherDialogDays');
   if (daysEl) daysEl.focus();
 }
-async function issueLLMResetVouchers(fromDialog) {
-  var daysEl = document.getElementById(fromDialog ? 'llmResetVoucherDialogDays' : 'llmResetVoucherDays');
-  var groupsEl = document.getElementById(fromDialog ? 'llmResetVoucherDialogGroups' : 'llmResetVoucherGroups');
+async function issueLLMResetVouchers() {
+  var daysEl = document.getElementById('llmResetVoucherDialogDays');
+  var groupsEl = document.getElementById('llmResetVoucherDialogGroups');
   var days = Number(daysEl?.value || 0);
   if (!(days > 0)) { showToast(lsx('resetVoucherDays') + ': 1+', 'error'); return; }
   if (days > 3650) { showToast(lsx('resetVoucherDays') + ': 3650', 'error'); return; }
   var groupIDs = Array.prototype.slice.call(groupsEl?.options || []).filter(function(o){ return o.selected && o.value; }).map(function(o){ return o.value; });
-  var btn = document.getElementById(fromDialog ? 'llmResetVoucherDialogConfirm' : 'llmResetVoucherIssueBtn'); if (btn) btn.disabled = true;
+  var btn = document.getElementById('llmResetVoucherDialogConfirm'); if (btn) btn.disabled = true;
   var issued = 0;
   try { var data = await api('/api/admin/llm/services/reset-vouchers', { method:'POST', body: JSON.stringify({ group_ids: groupIDs, expires_days: days }) }); issued = Number(data && data.issued || 0); var msg = issued > 0 ? lsx('resetVouchersIssued', { count: String(issued) }) : lsx('resetVouchersNoneEligible'); showToast(msg, issued > 0 ? 'success' : 'info'); setOutput(msg); }
   catch (err) { showToast(String(err.message || err), 'error'); }
-  finally { if (btn) btn.disabled = false; if (fromDialog && issued > 0) { var overlay = document.getElementById('llmResetVoucherDialogOverlay'); if (overlay) overlay.remove(); } }
+  finally { if (btn) btn.disabled = false; if (issued > 0) { var overlay = document.getElementById('llmResetVoucherDialogOverlay'); if (overlay) overlay.remove(); } }
 }
 window.openLLMResetVoucherDialog = openLLMResetVoucherDialog;
-window.issueLLMResetVouchers = issueLLMResetVouchers;
 window.resetLLMServiceNewUserLimitUsage = resetLLMServiceNewUserLimitUsage;
-ensureLLMServiceSystemUI();
+ensureLLMTenantWelfareUI();
 
 
 
@@ -2783,9 +2832,19 @@ function registerLLMServiceTabs() {
     subtitle: function() { return lsx('serviceCardsTabSubtitle'); },
     onOpen: function() { ensureLLMServiceCardsTab(); applyLLMServiceTabI18n(); loadLLMServiceAdmin(); }
   });
+  // Welfare lives on the Tenants tab now. Wrap the onOpen tenant-tab.js
+  // registered (it loads eagerly, this module lazily) instead of replacing
+  // it: registerTab merges definitions, so a bare registration would drop
+  // the existing loadTenants() hook.
+  var tenantsTab = window.AdminTabRegistry.getTab('tenants');
+  var tenantsOnOpen = tenantsTab && typeof tenantsTab.onOpen === 'function' ? tenantsTab.onOpen : null;
   window.AdminTabRegistry.registerTab({
-    id: 'system',
-    onOpen: function() { ensureLLMServiceSystemUI(); if (llmServiceTenantScoped()) { applyLLMServiceSystemI18n(); ensureLLMServiceSystemSettingsLoaded(); } }
+    id: 'tenants',
+    onOpen: function(id) {
+      if (tenantsOnOpen) tenantsOnOpen(id);
+      ensureLLMTenantWelfareUI();
+      if (llmServiceTenantScoped()) { applyLLMTenantWelfareI18n(); ensureLLMTenantWelfareSettingsLoaded(); }
+    }
   });
   window.AdminTabRegistry.registerTab({
     id: 'llmproviders',
@@ -2797,12 +2856,12 @@ if (window.AdminTabRegistry && typeof window.AdminTabRegistry.onLanguageChange =
     ensureLLMServiceAdminUI();
     applyLLMServiceTabI18n();
     applyLLMServiceI18n();
-    applyLLMServiceSystemI18n();
+    applyLLMTenantWelfareI18n();
     ensureLLMServiceCardsTab();
     ensureLLMServiceNewGroupButton();
     if (llmServiceAdminCache) {
       renderLLMServiceAdmin();
-      renderLLMServiceSystemSettings();
+      renderLLMTenantWelfareSettings();
     }
     if (llmServiceGroupDraft) renderLLMServiceGroupDialog();
   });
@@ -4294,7 +4353,7 @@ async function setLLMClassHeadPipeline(mode){
     if(norm(current)==='off'){showToast(llsX('headNeedShadow'),'error');return;}
     if(llsHeadDistributing(window._llsHeadData)&&(norm(current)!=='on'||mode==='on')){showToast(llsX('headNeedDistribute'),'error');return;}
     if(!canPromote){llsShowPromoteForm(mode);return;}
-    if(mode==='on'&&!window.confirm(llsX('confirmLive')))return;
+    if(mode==='on'&&!(await llmConfirmDanger(llsX('confirmLive'))))return;
   }
   llsCancelPromote();
   await llsPostPipeline(mode,'','');

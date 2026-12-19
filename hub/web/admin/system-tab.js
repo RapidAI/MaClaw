@@ -1258,6 +1258,16 @@ async function saveTenantSystemLLMDefaults() {
       await window.openSystemFreeServiceGroup();
       return;
     }
+    // The welfare panel moved to the Tenants tab, so the System tab no longer
+    // loads llm-service-tabs.js eagerly. Pull it in on demand so the deep
+    // link (Model Services focused on system-free) still works from here.
+    if (typeof window !== 'undefined' && typeof window.loadAdminLazyModule === 'function') {
+      await window.loadAdminLazyModule('llm-service-tabs.js');
+      if (typeof window.openSystemFreeServiceGroup === 'function') {
+        await window.openSystemFreeServiceGroup();
+        return;
+      }
+    }
     if (typeof openTab === 'function') openTab('modelservices');
     else if (typeof window !== 'undefined' && typeof window.openTab === 'function') window.openTab('modelservices');
     else throw new Error('openTab unavailable');

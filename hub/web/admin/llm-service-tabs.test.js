@@ -105,6 +105,44 @@ function putBody(context) {
   return JSON.parse(call.opts.body);
 }
 
+// Minimal DOM for the welfare panel tests: two tab sections plus a registry
+// of extra elements the tests can plug in per case (doc._els).
+function makeWelfareDocument() {
+  function makeEl(id) {
+    return {
+      id: id, className: '', innerHTML: '', children: [], options: [], style: {},
+      classList: { add: function() {}, remove: function() {}, toggle: function() {} },
+      appendChild: function(child) { child.parentElement = this; this.children.push(child); },
+      insertBefore: function(child, anchor) {
+        child.parentElement = this;
+        var idx = this.children.indexOf(anchor);
+        if (idx >= 0) this.children.splice(idx, 0, child); else this.children.push(child);
+      },
+      remove: function() {},
+      querySelector: function() { return null; },
+      querySelectorAll: function() { return []; }
+    };
+  }
+  var els = {};
+  var tabTenants = makeEl('tab-tenants');
+  var edge = makeEl('tenantEdgePolicy');
+  edge.parentElement = tabTenants;
+  tabTenants.children.push(edge);
+  els['tab-tenants'] = tabTenants;
+  els['tenantEdgePolicy'] = edge;
+  els['tab-system'] = makeEl('tab-system');
+  var doc = {
+    getElementById: function(id) { return els[id] || null; },
+    createElement: function() { return makeEl(''); },
+    body: makeEl('body'),
+    querySelector: function() { return null; },
+    querySelectorAll: function() { return []; },
+    addEventListener: function() {},
+    _els: els
+  };
+  return doc;
+}
+
 async function runTests() {
   {
     console.log('  Test: role-only users stay out of the service-group list');
@@ -255,6 +293,151 @@ async function runTests() {
     ctx.__setLLMProviderOptions([{ id: 'maclaw_official', name: 'MaClaw 官方' }, { id: 'custom', name: 'MaClaw Official' }]);
     assertEqual(ctx.__llsNormalizeProviderRef('MaClaw Official'), 'custom', 'a custom provider with the same name wins over the alias');
     assertEqual(ctx.__llsNormalizeProviderRef('unknown provider'), 'unknown provider', 'unknown refs pass through untouched');
+  }
+
+  {
+    console.log('  Test: welfare mounts into the Tenants tab before the edge-policy card');
+    var ctx = createContext();
+    ctx.adminProfile = function() { return { scope: 'tenant' }; };
+    var doc = makeWelfareDocument();
+    ctx.document = doc;
+    ctx.ensureLLMTenantWelfareUI();
+    var tenants = doc.getElementById('tab-tenants');
+    var host = tenants.children[0];
+    assertEqual(tenants.children.length, 2, 'welfare card and edge policy are the only children');
+    assertEqual(host.id, 'tenantWelfareRoot', 'welfare card id');
+    assertEqual(host.className, 'item tenant-welfare-card', 'welfare card uses the tenant design language');
+    assertEqual(tenants.children[1].id, 'tenantEdgePolicy', 'welfare card sits before the edge-policy card');
+    assert(host.innerHTML.indexOf('llmWelfareBenefitSectionLabel') >= 0, 'benefit section label present');
+    assert(host.innerHTML.indexOf('llmWelfareVoucherSectionLabel') >= 0, 'voucher section label present');
+    assertEqual(doc.getElementById('tab-system').children.length, 0, 'system tab stays clean');
+  }
+
+  {
+    console.log('  Test: welfare hides for global admins and does not duplicate on reopen');
+    var ctx = createContext();
+    var doc = makeWelfareDocument();
+    ctx.document = doc;
+    ctx.adminProfile = function() { return { scope: 'tenant' }; };
+    ctx.ensureLLMTenantWelfareUI();
+    var host = doc.getElementById('tab-tenants').children[0];
+    doc._els['tenantWelfareRoot'] = host;
+    var hiddenAdds = [];
+    host.classList.add = function(cls) { hiddenAdds.push(cls); };
+    ctx.adminProfile = function() { return { scope: 'global' }; };
+    ctx.ensureLLMTenantWelfareUI();
+    assertEqual(hiddenAdds.join(','), 'hidden', 'global admins get the welfare card hidden');
+    ctx.adminProfile = function() { return { scope: 'tenant' }; };
+    ctx.ensureLLMTenantWelfareUI();
+    assertEqual(doc.getElementById('tab-tenants').children.length, 2, 'reopening the tab does not duplicate the welfare card');
+  }
+
+  {
+    console.log('  Test: zero-target benefit issue reports info and keeps the dialog open');
+    var ctx = createContext();
+    ctx.adminProfile = function() { return { scope: 'tenant' }; };
+    var doc = makeWelfareDocument();
+    var removed = false;
+    doc._els['llmNewUserBenefitGroups'] = { options: [{ value: 'g1', selected: true }, { value: '', selected: true }, { value: 'g2', selected: false }] };
+    doc._els['llmNewUserBenefitConfirm'] = { disabled: false };
+    doc._els['llmNewUserBenefitDialogOverlay'] = { remove: function() { removed = true; } };
+    ctx.document = doc;
+    var toasts = [];
+    ctx.showToast = function(msg, kind) { toasts.push([msg, kind]); };
+    ctx.AdminUI = { confirmDialog: function() { return Promise.resolve(true); } };
+    var posts = [];
+    var baseApi = ctx.api;
+    ctx.api = function(url, opts) {
+      posts.push({ url: url, body: opts && opts.body });
+      if (url === '/api/admin/llm/services/new-user-benefit') return Promise.resolve({ issued: 0, revoked: 0 });
+      return baseApi(url, opts);
+    };
+    await ctx.manageLLMNewUserBenefit('issue');
+    assertEqual(posts.length, 1, 'issue posts once');
+    assertEqual(JSON.parse(posts[0].body).group_ids.join(','), 'g1', 'empty and unselected options are filtered');
+    assertEqual(toasts.length, 1, 'one toast for zero targets');
+    assertEqual(toasts[0][0], ctx.__lsx('newUserBenefitNoneEligible'), 'zero targets use the dedicated message');
+    assertEqual(toasts[0][1], 'info', 'zero targets are reported as info, not success');
+    assert(!removed, 'dialog stays open so the admin can adjust the selection');
+    assertEqual(doc._els['llmNewUserBenefitConfirm'].disabled, false, 'confirm button re-enables');
+  }
+
+  {
+    console.log('  Test: revoke confirms via AdminUI.confirmDialog and success closes the dialog');
+    var ctx = createContext();
+    ctx.adminProfile = function() { return { scope: 'tenant' }; };
+    var doc = makeWelfareDocument();
+    var removed = false;
+    doc._els['llmNewUserBenefitGroups'] = { options: [] };
+    doc._els['llmNewUserBenefitConfirm'] = { disabled: false };
+    doc._els['llmNewUserBenefitDialogOverlay'] = { remove: function() { removed = true; } };
+    ctx.document = doc;
+    var toasts = [];
+    ctx.showToast = function(msg, kind) { toasts.push([msg, kind]); };
+    var confirmCalls = [];
+    ctx.AdminUI = { confirmDialog: function(message, options) { confirmCalls.push([message, options]); return Promise.resolve(false); } };
+    await ctx.manageLLMNewUserBenefit('revoke');
+    assertEqual(confirmCalls.length, 1, 'a declined revoke still asked the custom confirm');
+    assert(!!confirmCalls[0][1] && confirmCalls[0][1].danger === true, 'revoke confirm is marked danger');
+    assertEqual(toasts.length, 0, 'a declined confirm sends nothing');
+    ctx.AdminUI = { confirmDialog: function() { return Promise.resolve(true); } };
+    var baseApi = ctx.api;
+    ctx.api = function(url, opts) {
+      if (url === '/api/admin/llm/services/new-user-benefit') return Promise.resolve({ issued: 2, revoked: 3 });
+      return baseApi(url, opts);
+    };
+    await ctx.manageLLMNewUserBenefit('revoke');
+    assertEqual(toasts.length, 1, 'revoked count reported');
+    assertEqual(toasts[0][1], 'success', 'non-zero revoke is success');
+    assert(removed, 'success closes the dialog');
+  }
+
+  {
+    console.log('  Test: invalid welfare values abort the save instead of silently defaulting');
+    var ctx = createContext();
+    ctx.adminProfile = function() { return { scope: 'tenant' }; };
+    var doc = makeWelfareDocument();
+    doc._els['tenantWelfareRoot'] = { className: '', classList: { add: function() {}, remove: function() {} } };
+    doc._els['llmServiceSystemGroups'] = { options: [] };
+    doc._els['llmServiceSystemDays'] = { value: '' };
+    ctx.document = doc;
+    var toasts = [];
+    ctx.showToast = function(msg, kind) { toasts.push([msg, kind]); };
+    ctx.__setLLMServiceCache(sampleCache());
+    await ctx.saveLLMTenantWelfareSettings();
+    assertEqual(toasts.length, 1, 'invalid days surface an error toast');
+    assertEqual(toasts[0][1], 'error', 'the toast is an error');
+    assertEqual(putBody(ctx), null, 'an invalid save sends no PUT');
+    doc._els['llmServiceSystemDays'] = { value: '14' };
+    doc._els['llmServiceSystemCredits'] = { value: '' };
+    await ctx.saveLLMTenantWelfareSettings();
+    assertEqual(toasts.length, 2, 'invalid credits surface an error too');
+    assertEqual(putBody(ctx), null, 'still no PUT');
+  }
+
+  {
+    console.log('  Test: welfare i18n keys resolve in en and zh');
+    var ctx = createContext();
+    ctx.currentLang = 'en';
+    assertEqual(ctx.__lsx('welfareTitle'), 'Welfare', 'en title');
+    ctx.currentLang = 'zh';
+    assertEqual(ctx.__lsx('welfareTitle'), '\u798f\u5229', 'zh title');
+    assertEqual(ctx.__lsx('welfareSectionVoucher'), '\u9650\u989d\u91cd\u7f6e\u5238', 'zh voucher section label');
+    assert(ctx.__lsx('newUserBenefitNoneEligible') !== 'newUserBenefitNoneEligible', 'zero-target message resolves');
+    ctx.currentLang = 'en';
+  }
+
+  {
+    console.log('  Test: welfare source invariants (mount target, no window.confirm, dialog-only vouchers)');
+    var source = fs.readFileSync(path.join(__dirname, 'llm-service-tabs.js'), 'utf8');
+    assert(!source.includes('window.confirm'), 'no window.confirm anywhere in the welfare module');
+    assert(source.includes('confirmDialog('), 'dangerous welfare actions confirm via AdminUI.confirmDialog');
+    assert(!source.includes('fromDialog'), 'reset voucher issuance has no dead non-dialog branch');
+    assert(!source.includes('window.issueLLMResetVouchers'), 'the dead issueLLMResetVouchers export is gone');
+    assert(source.includes("getElementById('tab-tenants')"), 'welfare mounts into the tenants tab');
+    assert(!source.includes("getElementById('tab-system')"), 'welfare no longer touches the system tab');
+    assert(source.includes('welfareTitle:'), 'welfare title key exists');
+    assert(source.includes('newUserBenefitNoneEligible:'), 'zero-target message key exists');
   }
 }
 

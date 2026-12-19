@@ -177,9 +177,9 @@ func loadCachedLLMServiceRegistryForViewer(ctx context.Context, system store.Sys
 			reg = fresh
 		}
 	}
-	if !llmservice.HasLiveNewUserLimitCard(reg, userID, email) {
-		_ = llmservice.IssueNewUserLimitCards(reg, []llmservice.VoucherUser{{ID: userID, Email: email}}, time.Now().UTC())
-	}
+	// No in-memory re-issue fallback here: EnsureNewUserLimitCardForUserID is
+	// the idempotent, persisting path. Mutating the shared cached registry
+	// without saving produced phantom grants that vanished on the next load.
 	return reg, nil
 }
 

@@ -14,10 +14,10 @@
     // fresh reload straight into Model Services does not leave the list empty.
     modelservices: ['llm-provider-tab.js', 'llm-service-tabs.js'],
     servicecards: 'llm-service-tabs.js',
-    // The tenant System Settings page renders the New User Benefits panel
-    // from this module too. Load it before opening the page so the panel is
-    // available without first visiting Model Services.
-    system: 'llm-service-tabs.js'
+    // The Tenants tab renders the Welfare panel (new-user benefits and quota
+    // reset vouchers) from this module. Load it before opening the page so
+    // the panel is available without first visiting Model Services.
+    tenants: 'llm-service-tabs.js'
   };
   var loads = Object.create(null);
   var navigationRequest = 0;

@@ -104,12 +104,20 @@ async function runTests() {
   assertEqual(runtime.opened.length, 2, 'cached lazy tab should still open normally');
 
   {
+    const tenantsRuntime = createRuntime();
+    vm.runInNewContext(source, tenantsRuntime.global, { filename: 'admin-lazy-module-loader.js' });
+    await tenantsRuntime.global.openTab('tenants');
+    assertEqual(tenantsRuntime.scripts.length, 1, 'the tenants tab should load the LLM welfare module');
+    assertEqual(tenantsRuntime.scripts[0].src, '/admin/llm-service-tabs.js', 'tenant welfare should load the LLM benefits module');
+    assertEqual(tenantsRuntime.opened.length, 1, 'the tenants tab should open after the welfare module loads');
+  }
+
+  {
     const systemRuntime = createRuntime();
     vm.runInNewContext(source, systemRuntime.global, { filename: 'admin-lazy-module-loader.js' });
     await systemRuntime.global.openTab('system');
-    assertEqual(systemRuntime.scripts.length, 1, 'tenant system settings should load the LLM benefits module');
-    assertEqual(systemRuntime.scripts[0].src, '/admin/llm-service-tabs.js', 'system settings should load the LLM benefits module');
-    assertEqual(systemRuntime.opened.length, 1, 'system settings should open after the benefits module loads');
+    assertEqual(systemRuntime.scripts.length, 0, 'system settings no longer need the LLM benefits module');
+    assertEqual(systemRuntime.opened.length, 1, 'system settings should open without a lazy module');
   }
 
   {

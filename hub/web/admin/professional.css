@@ -169,6 +169,9 @@ button{border-radius:8px;min-height:38px;letter-spacing:0}.btn-primary{backgroun
 .tenant-pager button{height:32px;min-height:32px;padding:0 12px}
 #tab-tenants .tenant-edge-card{margin-top:10px;padding:12px 14px}
 .tenant-edge-grid{margin-top:10px}
+/* Welfare card (new-user benefits + quota reset vouchers), mounted by
+   llm-service-tabs.js before the edge-policy card. */
+#tab-tenants .tenant-welfare-card{margin-top:10px;padding:14px 16px}
 .hero{background:linear-gradient(135deg,#eef5ff 0%,#f7fbff 54%,#e9f7f4 100%);border-right:1px solid var(--line)}.hero h1{letter-spacing:0}.form{background:#fff}.login-card{border-radius:10px}.toast{border-radius:10px}
 :focus-visible{outline:3px solid rgba(37,99,235,.34);outline-offset:2px}
 @media (max-width:1100px){#tab-tenants .tenant-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -416,30 +419,30 @@ button{border-radius:8px;min-height:38px;letter-spacing:0}.btn-primary{backgroun
 /* New-user benefit selection: treat the two programs as comparable choices,
    not as a loose pair of radios. The active option stays obvious without
    using color alone, and each option explains its consequence in place. */
-#llmServiceSystemRoot{gap:14px!important}
-#llmServiceSystemRoot>.head{align-items:center;margin-bottom:2px;padding-bottom:14px}
-#llmServiceSystemRoot .llm-benefit-mode{display:grid;gap:8px;margin:0;padding:14px 0 16px;border:0;border-bottom:1px solid var(--line);min-inline-size:0}
-#llmServiceSystemRoot .llm-benefit-mode__label{margin:0;color:#334155;font-size:12px;font-weight:750;letter-spacing:0}
-#llmServiceSystemRoot .llm-benefit-mode__options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-#llmServiceSystemRoot .llm-benefit-mode__option{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;min-height:82px;margin:0;padding:13px 14px;border:1px solid #d9e1ec;border-radius:10px;background:#fff;color:#334155;cursor:pointer;transition:border-color .16s ease,background-color .16s ease,box-shadow .16s ease}
-#llmServiceSystemRoot .llm-benefit-mode__option:hover{border-color:#aabbd2;background:#fbfdff}
-#llmServiceSystemRoot .llm-benefit-mode__option.is-active{border-color:#2563eb;background:#f7faff;box-shadow:inset 0 0 0 1px #2563eb}
-#llmServiceSystemRoot .llm-benefit-mode__option input{position:absolute;inline-size:1px;block-size:1px;opacity:0}
-#llmServiceSystemRoot .llm-benefit-mode__indicator{position:relative;display:block;width:18px;height:18px;margin-top:1px;border:1px solid #94a3b8;border-radius:50%;background:#fff}
-#llmServiceSystemRoot .llm-benefit-mode__option.is-active .llm-benefit-mode__indicator{border-color:#2563eb;background:#2563eb}
-#llmServiceSystemRoot .llm-benefit-mode__option.is-active .llm-benefit-mode__indicator::after{content:"";position:absolute;inset:5px;border-radius:50%;background:#fff}
-#llmServiceSystemRoot .llm-benefit-mode__copy{display:grid;gap:4px;min-width:0}
-#llmServiceSystemRoot .llm-benefit-mode__copy strong{font-size:13px;font-weight:750;line-height:1.35;color:#243244}
-#llmServiceSystemRoot .llm-benefit-mode__copy small{color:#5d6b7d;font-size:11px;line-height:1.45}
-#llmServiceSystemRoot .llm-benefit-mode__option:focus-within{outline:3px solid rgba(37,99,235,.3);outline-offset:2px}
-#llmServiceSystemRoot .llm-benefit-mode__note{display:flex;align-items:flex-start;gap:7px;color:#526174;font-size:11px;line-height:1.45}
-#llmServiceSystemRoot .llm-benefit-mode__note::before{content:"i";display:inline-grid;place-items:center;width:15px;height:15px;flex:0 0 15px;margin-top:1px;border:1px solid #aebdce;border-radius:50%;color:#526174;font-family:Georgia,serif;font-size:11px;font-weight:700}
-#llmServiceSystemRoot #llmServiceCreditsBenefitFields,#llmServiceSystemRoot #llmServiceLimitCardBenefitPanel{transition:opacity .16s ease}
-#llmServiceSystemRoot #llmServiceLimitCardBenefitPanel{margin-top:14px!important;padding:14px!important;border-color:#e1e8f1!important;border-radius:10px!important;box-shadow:none!important}
-#llmServiceSystemRoot #llmServiceLimitCardBenefitPanel .item-title::before{display:none}
-#llmServiceSystemRoot #llmServiceSystemHint{margin-top:0!important;padding:10px 12px;border-color:#dbe7f8;background:#f8fbff;color:#526174}
-@media (max-width:680px){#llmServiceSystemRoot .llm-benefit-mode__options{grid-template-columns:1fr}#llmServiceSystemRoot .llm-benefit-mode__option{min-height:0}}
-@media (prefers-reduced-motion:reduce){#llmServiceSystemRoot .llm-benefit-mode__option,#llmServiceSystemRoot #llmServiceCreditsBenefitFields,#llmServiceSystemRoot #llmServiceLimitCardBenefitPanel{transition:none}}
+#tenantWelfareRoot{gap:14px!important}
+#tenantWelfareRoot>.head{align-items:center;margin-bottom:2px;padding-bottom:14px}
+#tenantWelfareRoot .llm-benefit-mode{display:grid;gap:8px;margin:0;padding:14px 0 16px;border:0;border-bottom:1px solid var(--line);min-inline-size:0}
+#tenantWelfareRoot .llm-benefit-mode__label{margin:0;color:#334155;font-size:12px;font-weight:750;letter-spacing:0}
+#tenantWelfareRoot .llm-benefit-mode__options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#tenantWelfareRoot .llm-benefit-mode__option{position:relative;display:grid;grid-template-columns:18px minmax(0,1fr);gap:10px;align-items:start;min-height:82px;margin:0;padding:13px 14px;border:1px solid #d9e1ec;border-radius:10px;background:#fff;color:#334155;cursor:pointer;transition:border-color .16s ease,background-color .16s ease,box-shadow .16s ease}
+#tenantWelfareRoot .llm-benefit-mode__option:hover{border-color:#aabbd2;background:#fbfdff}
+#tenantWelfareRoot .llm-benefit-mode__option.is-active{border-color:#2563eb;background:#f7faff;box-shadow:inset 0 0 0 1px #2563eb}
+#tenantWelfareRoot .llm-benefit-mode__option input{position:absolute;inline-size:1px;block-size:1px;opacity:0}
+#tenantWelfareRoot .llm-benefit-mode__indicator{position:relative;display:block;width:18px;height:18px;margin-top:1px;border:1px solid #94a3b8;border-radius:50%;background:#fff}
+#tenantWelfareRoot .llm-benefit-mode__option.is-active .llm-benefit-mode__indicator{border-color:#2563eb;background:#2563eb}
+#tenantWelfareRoot .llm-benefit-mode__option.is-active .llm-benefit-mode__indicator::after{content:"";position:absolute;inset:5px;border-radius:50%;background:#fff}
+#tenantWelfareRoot .llm-benefit-mode__copy{display:grid;gap:4px;min-width:0}
+#tenantWelfareRoot .llm-benefit-mode__copy strong{font-size:13px;font-weight:750;line-height:1.35;color:#243244}
+#tenantWelfareRoot .llm-benefit-mode__copy small{color:#5d6b7d;font-size:11px;line-height:1.45}
+#tenantWelfareRoot .llm-benefit-mode__option:focus-within{outline:3px solid rgba(37,99,235,.3);outline-offset:2px}
+#tenantWelfareRoot .llm-benefit-mode__note{display:flex;align-items:flex-start;gap:7px;color:#526174;font-size:11px;line-height:1.45}
+#tenantWelfareRoot .llm-benefit-mode__note::before{content:"i";display:inline-grid;place-items:center;width:15px;height:15px;flex:0 0 15px;margin-top:1px;border:1px solid #aebdce;border-radius:50%;color:#526174;font-family:Georgia,serif;font-size:11px;font-weight:700}
+#tenantWelfareRoot #llmServiceCreditsBenefitFields,#tenantWelfareRoot #llmServiceLimitCardBenefitPanel{transition:opacity .16s ease}
+#tenantWelfareRoot #llmServiceLimitCardBenefitPanel{margin-top:14px!important;padding:14px!important;border-color:#e1e8f1!important;border-radius:10px!important;box-shadow:none!important}
+#tenantWelfareRoot #llmServiceLimitCardBenefitPanel .item-title::before{display:none}
+#tenantWelfareRoot #llmServiceSystemHint{margin-top:0!important;padding:10px 12px;border-color:#dbe7f8;background:#f8fbff;color:#526174}
+@media (max-width:680px){#tenantWelfareRoot .llm-benefit-mode__options{grid-template-columns:1fr}#tenantWelfareRoot .llm-benefit-mode__option{min-height:0}}
+@media (prefers-reduced-motion:reduce){#tenantWelfareRoot .llm-benefit-mode__option,#tenantWelfareRoot #llmServiceCreditsBenefitFields,#tenantWelfareRoot #llmServiceLimitCardBenefitPanel{transition:none}}
 /* Natural press feedback instead of decorative hover lift on every button. */
 button:hover{transform:none}
 button:active{transform:scale(.985)}
@@ -649,7 +652,7 @@ button:active{transform:scale(.985)}
 .page-tab-icon::before{background-size:20px 20px}
 .item-title[data-icon="cloud"]::before{background-color:#eef6ff;border-color:#cfe0ff}
 .item-title[data-icon]+.item-meta{padding-left:38px}
-.registration-sms-section .item-title[data-icon]::before,#llmServiceSystemRoot #llmServiceLimitCardBenefitPanel .item-title[data-icon]::before{display:block}
+.registration-sms-section .item-title[data-icon]::before,#tenantWelfareRoot #llmServiceLimitCardBenefitPanel .item-title[data-icon]::before{display:block}
 .subtab[data-icon]{display:inline-flex;align-items:center;gap:7px}
 .subtab[data-icon]::before{content:"";width:14px;height:14px;flex:0 0 14px;background-color:transparent;background-image:var(--feature-icon);background-repeat:no-repeat;background-position:center;background-size:14px 14px;opacity:.85}
 #tab-llmproviders .item-title[data-icon],#tab-modelservices .item-title[data-icon],#tab-servicecards .item-title[data-icon]{min-height:22px;padding-left:30px}

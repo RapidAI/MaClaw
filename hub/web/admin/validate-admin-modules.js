@@ -679,11 +679,18 @@ function assertScopedRefreshHooks() {
     }
   });
   const llmService = read('llm-service-tabs.js');
-  ['llmServiceTenantScoped', 'if (llmServiceTenantScoped()) { applyLLMServiceSystemI18n(); ensureLLMServiceSystemSettingsLoaded(); }'].forEach(function(marker) {
+  ['llmServiceTenantScoped', 'if (llmServiceTenantScoped()) { applyLLMTenantWelfareI18n(); ensureLLMTenantWelfareSettingsLoaded(); }'].forEach(function(marker) {
     if (!llmService.includes(marker)) {
-      fail('llm-service-tabs.js is missing tenant-scoped system settings marker: ' + marker);
+      fail('llm-service-tabs.js is missing tenant-scoped welfare marker: ' + marker);
     }
   });
+  // The welfare panel mounts into the Tenants tab (never the System tab).
+  if (!llmService.includes("document.getElementById('tab-tenants')") || !llmService.includes('tenantWelfareRoot')) {
+    fail('llm-service-tabs.js must mount the welfare panel into the Tenants tab.');
+  }
+  if (llmService.includes("document.getElementById('tab-system')")) {
+    fail('llm-service-tabs.js must not mount the welfare panel into the System tab.');
+  }
   const html = fs.readFileSync(indexPath, 'utf8');
   const providerConfigIndex = html.indexOf('id="llmProviderConfigSection"');
   const modelServicesIndex = html.indexOf('id="tab-modelservices"');

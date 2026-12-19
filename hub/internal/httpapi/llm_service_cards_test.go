@@ -671,6 +671,59 @@ func TestUpdateLLMServicesAdminHandlerPreservesBenefitModeWhenOmitted(t *testing
 	}
 }
 
+func TestUpdateLLMServicesAdminHandlerCannotMintOrEraseEntitlements(t *testing.T) {
+	ctx := context.Background()
+	system := newTestLLMServiceSystemSettings()
+	now := time.Now().UTC()
+	if err := llmservice.SaveRegistry(ctx, system, &llmservice.Registry{
+		ModelServiceGroups: []llmservice.ModelServiceGroup{{ID: "welcome", Name: "Welcome", AccessPolicy: llmservice.AccessPolicyFree}},
+		ResetVouchers: []llmservice.ResetVoucher{{
+			ID: "reset_voucher_keep", UserID: "u-1", Email: "u-1@example.com",
+			IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(24 * time.Hour),
+		}},
+		BillingLedger: []llmservice.BillingLedgerEntry{{
+			RequestID: "req-1", UserID: "u-1",
+			RequestedCredits: 3, DeductedCredits: 3,
+		}},
+		BillingReservations: []llmservice.BillingReservation{{
+			RequestID: "res-1", UserID: "u-1", Credits: 2,
+			ExpiresAt: now.Add(time.Minute), CreatedAt: now,
+		}},
+		UserBillingTimezones: map[string]string{"u-1": "Asia/Shanghai"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A save payload that mints a reset voucher cannot create it; the omitted
+	// ledger, reservations, and timezones must survive the same save untouched.
+	body := []byte(`{
+		"model_service_groups":[{"id":"welcome","name":"Welcome","access_policy":"free"}],
+		"reset_vouchers":[{"id":"reset_voucher_evil","user_id":"u-evil","email":"evil@example.com"}]
+	}`)
+	req := httptest.NewRequest(http.MethodPut, "/api/admin/llm/services", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	UpdateLLMServicesAdminHandler(system, nil).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	reg, err := llmservice.LoadRegistry(ctx, system)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.ResetVouchers) != 1 || reg.ResetVouchers[0].ID != "reset_voucher_keep" {
+		t.Fatalf("injected reset voucher was accepted: %+v", reg.ResetVouchers)
+	}
+	if len(reg.BillingLedger) != 1 || reg.BillingLedger[0].RequestID != "req-1" {
+		t.Fatalf("billing ledger was erased by an omitted field: %+v", reg.BillingLedger)
+	}
+	if len(reg.BillingReservations) != 1 || reg.BillingReservations[0].RequestID != "res-1" {
+		t.Fatalf("billing reservations were erased by an omitted field: %+v", reg.BillingReservations)
+	}
+	if reg.UserBillingTimezones["u-1"] != "Asia/Shanghai" {
+		t.Fatalf("billing timezones were erased by an omitted field: %+v", reg.UserBillingTimezones)
+	}
+}
+
 func TestCreateLLMServiceCardHandlerAuditsGlobalAdminTenantQuery(t *testing.T) {
 	ctx := context.Background()
 	system := newTestLLMServiceSystemSettings()
