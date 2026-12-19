@@ -1,0 +1,385 @@
+package guiapp
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
+)
+
+func withCodingExecLanguage(t *testing.T, lang string) {
+	t.Helper()
+	prev, _ := agentViewCurrentLang.Load().(string)
+	agentViewCurrentLang.Store(lang)
+	t.Cleanup(func() { agentViewCurrentLang.Store(prev) })
+}
+
+// The read-only note must follow the UI language; the zh-Hans/zh-Hant
+// arguments used to repeat the English sentence.
+func TestRepositoryInquiryNoteIsLocalized(t *testing.T) {
+	results := []v2.TaskRunResult{{Status: v2.TaskPassed, Summary: "分析结果"}}
+
+	withCodingExecLanguage(t, "zh-Hans")
+	hans := formatCodingWorkbenchUserAnswer(codingRequestInquiry, results, false)
+	if !strings.Contains(hans, "只读检查：未修改任何文件。") || strings.Contains(hans, "Read-only check") {
+		t.Fatalf("zh-Hans inquiry note = %q", hans)
+	}
+
+	withCodingExecLanguage(t, "zh-Hant")
+	hant := formatCodingWorkbenchUserAnswer(codingRequestInquiry, results, false)
+	if !strings.Contains(hant, "唯讀檢查：未修改任何檔案。") || strings.Contains(hant, "Read-only check") {
+		t.Fatalf("zh-Hant inquiry note = %q", hant)
+	}
+}
+
+// A stopped step is shown as a localized stop, never as 任务运行错误 or the
+// raw internal "cancelled" token.
+func TestStoppedCodingStepHasLocalizedUserFinish(t *testing.T) {
+	withCodingExecLanguage(t, "zh-Hans")
+	stopped := v2.TaskRunResult{
+		TaskIndex: 1,
+		Title:     "review代码，找出问题",
+		Status:    v2.TaskSkipped,
+		Summary:   "任务已停止 T1，606 轮迭代，607 次工具调用",
+		Error:     "cancelled",
+	}
+	shown := formatCodingAgentUserFinish([]v2.TaskRunResult{stopped}, false)
+	if !strings.Contains(shown, "未完成便已停止。") {
+		t.Fatalf("stopped finish lost its stop line: %q", shown)
+	}
+	for _, banned := range []string{"cancelled", "任务运行错误", "Skipped"} {
+		if strings.Contains(shown, banned) {
+			t.Fatalf("stopped finish leaked %q: %q", banned, shown)
+		}
+	}
+	inquiry := formatCodingWorkbenchUserAnswer(codingRequestInquiry, []v2.TaskRunResult{stopped}, false)
+	if !strings.Contains(inquiry, "只读检查：未修改任何文件。") {
+		t.Fatalf("stopped inquiry answer lost the localized read-only note: %q", inquiry)
+	}
+	if strings.Contains(inquiry, "cancelled") {
+		t.Fatalf("stopped inquiry answer leaked cancelled: %q", inquiry)
+	}
+
+	// A real model progress summary is still the step's result.
+	withSummary := stopped
+	withSummary.Summary = "已检查 corelib/agent 的取消路径，还剩两处需要确认。"
+	if got := formatCodingAgentResultParagraph(withSummary); got != withSummary.Summary {
+		t.Fatalf("stopped step dropped its real summary: %q", got)
+	}
+	// The runtime adapter's stock English cancel sentence is host copy, not
+	// the model's progress. It must be suppressed like the Chinese fallback.
+	adapter := v2.TaskRunResult{
+		TaskIndex: 1,
+		Title:     "review代码，找出问题",
+		Status:    v2.TaskSkipped,
+		Summary:   "Execution cancelled by user; no further tool work will be accepted.",
+		Error:     "task_cancelled",
+	}
+	adapterShown := formatCodingAgentUserFinish([]v2.TaskRunResult{adapter}, false)
+	for _, banned := range []string{"execution cancelled", "task_cancelled", "cancelled"} {
+		if strings.Contains(strings.ToLower(adapterShown), banned) {
+			t.Fatalf("adapter stop leaked %q: %q", banned, adapterShown)
+		}
+	}
+	if !strings.Contains(adapterShown, "未完成便已停止。") {
+		t.Fatalf("adapter stop lost the localized stop line: %q", adapterShown)
+	}
+	// Legacy failure shape with a cancel token is still a stop, not a failure.
+	legacy := v2.TaskRunResult{Status: v2.TaskFailed, Summary: "任务运行错误 T1，606 轮迭代，607 次工具调用", Error: "cancelled"}
+	if got := formatCodingAgentResultParagraph(legacy); got != "" {
+		t.Fatalf("legacy cancelled failure paragraph = %q, want omitted", got)
+	}
+	// A multi-step stop with both legacy failed and skipped shapes must not
+	// claim every step failed.
+	multi := formatCodingAgentUserFinish([]v2.TaskRunResult{legacy, adapter}, false)
+	for _, banned := range []string{"cancelled", "task_cancelled", "任务运行错误", "均失败"} {
+		if strings.Contains(multi, banned) {
+			t.Fatalf("multi-step stop leaked %q: %q", banned, multi)
+		}
+	}
+	if !strings.Contains(multi, "已停止：完成 0/2 个步骤") {
+		t.Fatalf("multi-step stop outcome = %q", multi)
+	}
+	if got := formatCodingAgentVisibleError("cancelled"); got == "cancelled" || got != "已停止。" {
+		t.Fatalf("visible cancel error = %q", got)
+	}
+}
+
+func TestCodingWorkbenchStepOutcomeMapsCancelToInterrupted(t *testing.T) {
+	cases := []struct {
+		result  *CodingSubAgentResult
+		wantErr string
+	}{
+		{&CodingSubAgentResult{Status: TaskExecInterrupted, Error: "cancelled", Summary: "任务已停止 T1，606 轮迭代，607 次工具调用"}, "cancelled"},
+		{&CodingSubAgentResult{Status: TaskExecFailed, Error: "cancelled", Summary: "任务运行错误 T1，606 轮迭代，607 次工具调用"}, "cancelled"},
+		{&CodingSubAgentResult{Status: TaskExecInterrupted, Error: "task_cancelled", Summary: "Execution cancelled by user"}, "task_cancelled"},
+		// An interrupted result with no error token still has to classify as
+		// a stop, not as an ordinary skipped row with an unknown reason.
+		{&CodingSubAgentResult{Status: TaskExecInterrupted}, "cancelled"},
+	}
+	for _, tc := range cases {
+		status, stepStatus, _, resultErr := codingWorkbenchStepOutcome(tc.result)
+		if status != v2.TaskSkipped || stepStatus != codingStepInterrupted {
+			t.Fatalf("cancel result %+v mapped to status=%s step=%s err=%q", tc.result, status, stepStatus, resultErr)
+		}
+		if resultErr != tc.wantErr {
+			t.Fatalf("cancel result err = %q, want %q (%+v)", resultErr, tc.wantErr, tc.result)
+		}
+	}
+	// A crash/stale-attempt interrupt stays an open interrupted row, but it is
+	// not a user stop: its recovery record must not be rewritten to "cancelled".
+	recovery := &CodingSubAgentResult{
+		Status:  TaskExecInterrupted,
+		Summary: "Execution interrupted; read-only recovery probe required",
+	}
+	status, stepStatus, summary, resultErr := codingWorkbenchStepOutcome(recovery)
+	if status != v2.TaskSkipped || stepStatus != codingStepInterrupted {
+		t.Fatalf("recovery interrupt mapped to status=%s step=%s err=%q", status, stepStatus, resultErr)
+	}
+	if resultErr != "" || summary != recovery.Summary {
+		t.Fatalf("recovery interrupt err=%q summary=%q, want the recovery record preserved", resultErr, summary)
+	}
+	runResult := v2.TaskRunResult{TaskIndex: 1, Status: status, Summary: summary, Error: resultErr}
+	if codingRunResultCancelled(runResult) {
+		t.Fatal("crash-recovery interrupted attempt was classified as a user cancel")
+	}
+	if got := localCodingTurnOutcome([]v2.TaskRunResult{runResult}, nil); got == "cancelled" {
+		t.Fatalf("crash-recovery interrupted turn outcome = %q, want not cancelled", got)
+	}
+}
+
+func TestLocalCodingTurnOutcomeRecordsResultCancellation(t *testing.T) {
+	cancelled := v2.TaskRunResult{TaskIndex: 1, Status: v2.TaskSkipped, Error: "cancelled"}
+	if got := localCodingTurnOutcome([]v2.TaskRunResult{cancelled}, nil); got != "cancelled" {
+		t.Fatalf("result cancel outcome = %q, want cancelled", got)
+	}
+	// A failed step still outranks cancellation.
+	failed := v2.TaskRunResult{TaskIndex: 1, Status: v2.TaskFailed, Error: "编译失败"}
+	if got := localCodingTurnOutcome([]v2.TaskRunResult{failed, cancelled}, nil); got != "failed" {
+		t.Fatalf("failed plus cancel outcome = %q, want failed", got)
+	}
+}
+
+func TestStickyCarryDropsCancelledSummaryAndStoresCancelledOutcome(t *testing.T) {
+	if got := stickyCodingCarrySummary("任务已停止 T1，606 轮迭代，607 次工具调用", "cancelled"); got != "" {
+		t.Fatalf("stock stop summary carried forward: %q", got)
+	}
+	if got := stickyCodingCarrySummary("cancelled", "cancelled"); got != "" {
+		t.Fatalf("cancel token carried forward: %q", got)
+	}
+	if got := stickyCodingCarrySummary("cancelled", ""); got != "" {
+		t.Fatalf("bare cancel token without error carried forward: %q", got)
+	}
+	if got := stickyCodingCarrySummary("任务运行错误 T1，606 轮迭代，607 次工具调用", "cancelled"); got != "" {
+		t.Fatalf("stock iteration fallback carried on cancel: %q", got)
+	}
+	if got := stickyCodingCarrySummary("Execution cancelled by user; no further tool work will be accepted.", "task_cancelled"); got != "" {
+		t.Fatalf("stock English cancel summary carried forward: %q", got)
+	}
+	if got := stickyCodingCarrySummary("Execution cancelled by user; no further tool work will be accepted.", ""); got != "" {
+		t.Fatalf("stock English cancel summary without error carried forward: %q", got)
+	}
+	if got := stickyCodingCarrySummary("任务已停止 T1，606 轮迭代，607 次工具调用", ""); got != "" {
+		t.Fatalf("stock stop summary without error carried forward: %q", got)
+	}
+	progress := "已定位取消路径，下一步补测试。"
+	if got := stickyCodingCarrySummary(progress, "cancelled"); got != progress {
+		t.Fatalf("real progress summary dropped: %q", got)
+	}
+
+	projectPath := filepath.ToSlash(t.TempDir())
+	owner := projectSessionOwnerID(projectPath)
+	handler := &IMMessageHandler{}
+	handler.recordStickyLocalCodingTurn(owner, projectPath, "review代码，找出问题", &CodingSubAgentResult{
+		Status:  TaskExecInterrupted,
+		Summary: "任务已停止 T1，606 轮迭代，607 次工具调用",
+		Error:   "cancelled",
+	}, "cancelled")
+	mem := handler.getStickyCodingWorkbenchMemory(owner)
+	if mem.LastOutcome != "cancelled" {
+		t.Fatalf("stopped turn outcome = %q, want cancelled", mem.LastOutcome)
+	}
+	if strings.Contains(mem.LastSummary, "cancelled") || strings.Contains(mem.LastSummary, "任务运行错误") {
+		t.Fatalf("stopped turn stored an error summary: %q", mem.LastSummary)
+	}
+}
+
+func TestFallbackSummaryForInterruptedTask(t *testing.T) {
+	got := fallbackSubAgentTaskSummary(TaskExecInterrupted, &TaskItem{Index: 1}, 606, 607)
+	if !strings.HasPrefix(got, "任务已停止 T1") || !strings.Contains(got, "606 轮迭代") {
+		t.Fatalf("interrupted fallback summary = %q", got)
+	}
+}
+
+func TestCodingLoopCancelTokenClassification(t *testing.T) {
+	for _, token := range []string{
+		"cancelled", "cancelled during LLM retry", "canceled",
+		"task_cancelled", "task_cancelled: stop requested",
+		"context canceled", "context.Canceled",
+		"cancelled\n\n已修改 1 个文件",
+	} {
+		if !codingLoopCancelToken(token) {
+			t.Fatalf("%q was not classified as loop cancel", token)
+		}
+	}
+	for _, text := range []string{
+		"", "cancellation fee", "quality audit failed: cancel check",
+		"context deadline exceeded", "任务运行错误 T1，300 轮迭代，322 次工具调用",
+	} {
+		if codingLoopCancelToken(text) {
+			t.Fatalf("%q was misclassified as loop cancel", text)
+		}
+	}
+}
+
+func TestCodingFinishLocalizationCoversStepOutcomes(t *testing.T) {
+	withCodingExecLanguage(t, "zh-Hans")
+	cases := []struct {
+		result v2.TaskRunResult
+		want   string
+	}{
+		{v2.TaskRunResult{Title: "检查", Status: v2.TaskSkipped, Error: "编译失败"}, "已跳过 检查：编译失败"},
+		{v2.TaskRunResult{Status: v2.TaskSkipped, Error: "编译失败"}, "已跳过 这一步：编译失败"},
+		{v2.TaskRunResult{Status: v2.TaskSkipped}, "已跳过这一步。"},
+		{v2.TaskRunResult{Title: "检查", Status: v2.TaskBlocked, Error: "依赖未完成"}, "未开始 检查：依赖未完成"},
+		{v2.TaskRunResult{Status: v2.TaskBlocked}, "这一步还没有开始。"},
+		{v2.TaskRunResult{Title: "检查", Status: v2.TaskFailed, Error: "编译失败"}, "检查未完成。\n\n编译失败"},
+		{v2.TaskRunResult{Status: v2.TaskFailed, Error: "编译失败"}, "该步骤未完成。\n\n编译失败"},
+		{v2.TaskRunResult{Title: "检查", Status: v2.TaskPassed}, "已完成 检查。"},
+		{v2.TaskRunResult{Status: v2.TaskPassed}, "已完成。"},
+	}
+	for _, tc := range cases {
+		if got := formatCodingAgentResultParagraph(tc.result); got != tc.want {
+			t.Fatalf("paragraph(%+v) = %q, want %q", tc.result, got, tc.want)
+		}
+	}
+	if got := formatCodingAgentVisibleError("coding SubAgent quality audit failed: 1 command(s) failed: go test -> break"); got != "`go test` 执行失败：break" {
+		t.Fatalf("failed command = %q", got)
+	}
+	if got := formatCodingAgentFailedCommand(""); got != "命令执行失败。" {
+		t.Fatalf("empty failed command = %q", got)
+	}
+	// Host file facts appended to a bare cancel token must not make the token
+	// look like a model-written progress summary.
+	stopped := formatCodingAgentResultParagraph(v2.TaskRunResult{
+		Status:        v2.TaskSkipped,
+		Summary:       "cancelled",
+		Error:         "cancelled",
+		FilesModified: []string{"a.go"},
+	})
+	if strings.Contains(strings.ToLower(stopped), "cancelled") {
+		t.Fatalf("cancel token leaked with host file facts: %q", stopped)
+	}
+	if got := codingAgentStepResultHeading(v2.TaskRunResult{}, 1); got != "### 步骤 1" {
+		t.Fatalf("untitled step heading = %q, want no English placeholder", got)
+	}
+	if got := codingAgentStepResultHeading(v2.TaskRunResult{TaskIndex: 2, Title: "检查"}, 1); got != "### 步骤 2：检查" {
+		t.Fatalf("titled step heading = %q", got)
+	}
+}
+
+// A crash or expired-attempt interrupt is an open recovery record, not a
+// stop and not an ordinary skip. Its stock English runtime note must follow
+// the UI language in the report, the visible error, and the sticky row.
+func TestCrashRecoveryInterruptIsLocalizedAndNotCancel(t *testing.T) {
+	withCodingExecLanguage(t, "en")
+	recovery := &CodingSubAgentResult{
+		Status:  TaskExecInterrupted,
+		Summary: "Execution interrupted; read-only recovery probe required",
+	}
+	status, stepStatus, enSummary, resultErr := codingWorkbenchStepOutcome(recovery)
+	if status != v2.TaskSkipped || stepStatus != codingStepInterrupted || resultErr != "" || enSummary != recovery.Summary {
+		t.Fatalf("en recovery outcome = %s/%s %q %q", status, stepStatus, enSummary, resultErr)
+	}
+
+	withCodingExecLanguage(t, "zh-Hans")
+	status, stepStatus, summary, resultErr := codingWorkbenchStepOutcome(recovery)
+	if status != v2.TaskSkipped || stepStatus != codingStepInterrupted || resultErr != "" {
+		t.Fatalf("zh recovery outcome = %s/%s %q", status, stepStatus, resultErr)
+	}
+	if summary != "执行被中断，需要先做只读恢复检查。" || strings.Contains(summary, "recovery probe") {
+		t.Fatalf("zh recovery sticky summary = %q", summary)
+	}
+	runResult := v2.TaskRunResult{TaskIndex: 1, Status: status, Summary: recovery.Summary, Error: resultErr}
+	if got := formatCodingAgentResultParagraph(runResult); got != "执行被中断，需要先做只读恢复检查。" {
+		t.Fatalf("zh recovery paragraph = %q", got)
+	}
+	if got := formatCodingAgentVisibleError(recovery.Summary); got != "执行被中断，需要先做只读恢复检查。" {
+		t.Fatalf("zh recovery visible error = %q", got)
+	}
+	if got := localCodingTurnOutcome([]v2.TaskRunResult{runResult}, nil); got != "interrupted" {
+		t.Fatalf("recovery turn outcome = %q, want interrupted", got)
+	}
+	if codingRunResultCancelled(runResult) {
+		t.Fatal("crash-recovery interrupt classified as user cancel")
+	}
+}
+
+// A stop during executor leaves the runtime's recovery note as the attempt
+// record. The stop path must hide it (the checklist row says cancelled), and
+// sticky carry must not store it as the previous delivery.
+func TestAdapterCancelDuringExecutorHidesRecoveryNote(t *testing.T) {
+	withCodingExecLanguage(t, "zh-Hans")
+	result := &CodingSubAgentResult{
+		Status:  TaskExecInterrupted,
+		Summary: "Execution interrupted; read-only recovery probe required",
+		Error:   "execution cancelled; workspace requires read-only recovery probe",
+	}
+	status, stepStatus, stepSummary, resultErr := codingWorkbenchStepOutcome(result)
+	if status != v2.TaskSkipped || stepStatus != codingStepInterrupted {
+		t.Fatalf("adapter cancel outcome = %s/%s", status, stepStatus)
+	}
+	if stepSummary != "cancelled" {
+		t.Fatalf("adapter cancel sticky summary = %q, want cancelled", stepSummary)
+	}
+	if !strings.Contains(resultErr, "cancelled") {
+		t.Fatalf("adapter cancel kept wrong error: %q", resultErr)
+	}
+	runResult := v2.TaskRunResult{TaskIndex: 1, Title: "review", Status: status, Summary: result.Summary, Error: resultErr}
+	shown := formatCodingAgentUserFinish([]v2.TaskRunResult{runResult}, false)
+	if !strings.Contains(shown, "未完成便已停止。") {
+		t.Fatalf("adapter cancel lost localized stop line: %q", shown)
+	}
+	for _, banned := range []string{"Execution interrupted", "recovery probe", "cancelled", "已跳过"} {
+		if strings.Contains(shown, banned) {
+			t.Fatalf("adapter cancel leaked %q: %q", banned, shown)
+		}
+	}
+	if got := stickyCodingCarrySummary(result.Summary, result.Error); got != "" {
+		t.Fatalf("adapter cancel carried recovery note forward: %q", got)
+	}
+	progress := "已定位取消路径，还剩两处需要确认。"
+	if got := stickyCodingCarrySummary(progress, result.Error); got != progress {
+		t.Fatalf("real progress dropped on cancel: %q", got)
+	}
+}
+
+// The remote adapter reports the same crash/expired-attempt interrupt. It
+// used to fall through to a failed row that stopped the plan and failed the
+// turn; it must match the local open recovery row instead.
+func TestRemoteInterruptedStepStaysOpenRecoveryRow(t *testing.T) {
+	withCodingExecLanguage(t, "zh-Hans")
+	step := &v2.TaskItem{Index: 1, Title: "实现"}
+	result := &RemoteCodingSubAgentResult{
+		Status:  "interrupted",
+		Summary: "Execution interrupted; read-only recovery probe required",
+	}
+	rowStatus, rowSummary, childID := remoteCodingStickyStep(result)
+	if rowStatus != codingStepInterrupted || childID != "" || rowSummary != "执行被中断，需要先做只读恢复检查。" {
+		t.Fatalf("remote interrupted sticky = %s %q %q", rowStatus, rowSummary, childID)
+	}
+	runResult := remoteCodingStepToRunResult(step, result)
+	if runResult.Status != v2.TaskSkipped || codingRunResultCancelled(runResult) {
+		t.Fatalf("remote interrupted run result = %+v", runResult)
+	}
+	if got := formatCodingAgentResultParagraph(runResult); got != "执行被中断，需要先做只读恢复检查。" {
+		t.Fatalf("remote interrupted paragraph = %q", got)
+	}
+	if got := remoteCodingDependentsAfterStop("interrupted", ""); got != "" {
+		t.Fatalf("remote interrupted closed the tail: %q", got)
+	}
+	if remoteCodingTurnNeedsInterrupt(false, result) {
+		t.Fatal("remote crash-recovery interrupt misclassified as user stop")
+	}
+}

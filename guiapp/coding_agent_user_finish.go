@@ -10,6 +10,7 @@ import (
 )
 
 func formatCodingAgentUserFinish(results []v2.TaskRunResult, cancelled bool) string {
+	cancelled = cancelled || codingResultsCancelled(results)
 	if len(results) == 0 {
 		if cancelled {
 			return codingExecText("Stopped before any coding step ran.", "在任何编程步骤运行前已停止。", "在任何編程步驟運行前已停止。")
@@ -37,6 +38,10 @@ func formatCodingAgentUserFinish(results []v2.TaskRunResult, cancelled bool) str
 func codingAgentMultiStepOutcomeLine(results []v2.TaskRunResult, cancelled bool) string {
 	passed, failed, skipped, blocked := 0, 0, 0, 0
 	for _, result := range results {
+		if codingRunResultCancelled(result) {
+			skipped++
+			continue
+		}
 		switch result.Status {
 		case v2.TaskPassed:
 			passed++
@@ -96,7 +101,8 @@ func codingAgentStepResultHeading(result v2.TaskRunResult, ordinal int) string {
 	if number <= 0 {
 		number = ordinal
 	}
-	if title := codingAgentResultTitle(result.Title); title != "" {
+	title := codingAgentResultTitle(result.Title)
+	if !codingAgentResultUntitled(title) {
 		return fmt.Sprintf(codingExecText("### Step %d: %s", "### 步骤 %d：%s", "### 步驟 %d：%s"), number, title)
 	}
 	return fmt.Sprintf(codingExecText("### Step %d", "### 步骤 %d", "### 步驟 %d"), number)
@@ -108,6 +114,16 @@ func formatCodingAgentResultParagraph(result v2.TaskRunResult) string {
 	err := formatCodingAgentVisibleError(result.Error)
 	title := codingAgentResultTitle(result.Title)
 	files := formatCodingAgentTouchedFiles(result.FilesCreated, result.FilesModified)
+	if codingRunResultCancelled(result) {
+		// A stop is not a failed delivery: never surface the internal cancel
+		// token ("cancelled"), the stock "任务运行错误" fallback, or the
+		// runtime's crash-recovery note. Real model progress text still reads
+		// as the step's result.
+		if summary != "" && !codingAgentSummaryIsCancelFallback(summary) && !codingAgentSummaryIsIterationFallback(summary) && !codingAgentSummaryIsRecoveryFallback(summary) {
+			return summary
+		}
+		return ""
+	}
 	switch result.Status {
 	case v2.TaskFailed:
 		if codingGoalTurnStillOpen(result.Error) {
@@ -143,16 +159,26 @@ func formatCodingAgentResultParagraph(result v2.TaskRunResult) string {
 		if files != "" && err != "" {
 			return files + "\n\n" + err
 		}
-		if title == "" {
-			title = codingExecText("The step", "The step", "The step")
+		if codingAgentResultUntitled(title) {
+			title = codingExecText("Untitled task", "该步骤", "該步驟")
 		}
 		if err != "" {
-			return fmt.Sprintf("%s did not finish.\n\n%s", title, err)
+			return fmt.Sprintf(codingExecText("%s did not finish.\n\n%s", "%s未完成。\n\n%s", "%s未完成。\n\n%s"), title, err)
 		}
-		return title + " did not finish."
+		return fmt.Sprintf(codingExecText("%s did not finish.", "%s未完成。", "%s未完成。"), title)
 	case v2.TaskSkipped:
 		if mcpSkipIsReviewHandoff(result.Error) || mcpSkipIsReviewHandoff(summary) || mcpSkipIsReviewHandoff(err) {
 			return mcpReviewHandoffErrorText
+		}
+		if codingAgentSummaryIsRecoveryFallback(summary) || codingAgentSummaryIsRecoveryFallback(result.Error) {
+			// A crash or expired-attempt interrupt is not an ordinary skip.
+			// Say what the workspace needs instead of leaking the runtime's
+			// English recovery note or the generic "已跳过" wording.
+			recovery := codingInterruptedRecoveryText()
+			if err != "" && err != recovery && !codingAgentSummaryIsRecoveryFallback(result.Error) {
+				return recovery + "\n\n" + err
+			}
+			return recovery
 		}
 		if err != "" {
 			// A workspace-probe failure is already one sentence. Prefixing the
@@ -160,31 +186,31 @@ func formatCodingAgentResultParagraph(result v2.TaskRunResult) string {
 			if strings.HasPrefix(err, "工作区检查失败") {
 				return err
 			}
-			if title == "" {
-				title = codingExecText("this step", "this step", "this step")
+			if codingAgentResultUntitled(title) {
+				title = codingExecText("Untitled task", "这一步", "這一步")
 			}
-			return fmt.Sprintf("Skipped %s: %s", title, err)
+			return fmt.Sprintf(codingExecText("Skipped %s: %s", "已跳过 %s：%s", "已跳過 %s：%s"), title, err)
 		}
 		if summary != "" {
 			return summary
 		}
-		if title == "" {
-			return codingExecText("Skipped this step.", "Skipped this step.", "Skipped this step.")
+		if codingAgentResultUntitled(title) {
+			return codingExecText("Skipped Untitled task.", "已跳过这一步。", "已跳過這一步。")
 		}
-		return fmt.Sprintf("Skipped %s.", title)
+		return fmt.Sprintf(codingExecText("Skipped %s.", "已跳过 %s。", "已跳過 %s。"), title)
 	case v2.TaskBlocked:
 		// A blocked step never ran; the report must not call it skipped or
 		// finished. The dependency reason tells the user why it is open.
 		if err != "" {
-			if title == "" {
-				title = codingExecText("this step", "this step", "this step")
+			if codingAgentResultUntitled(title) {
+				title = codingExecText("Untitled task", "这一步", "這一步")
 			}
-			return fmt.Sprintf("Not started %s: %s", title, err)
+			return fmt.Sprintf(codingExecText("Not started %s: %s", "未开始 %s：%s", "未開始 %s：%s"), title, err)
 		}
-		if title == "" {
-			return codingExecText("This step was not started.", "这一步还没有开始。", "這一步還沒有開始。")
+		if codingAgentResultUntitled(title) {
+			return codingExecText("Not started Untitled task.", "这一步还没有开始。", "這一步還沒有開始。")
 		}
-		return fmt.Sprintf("Not started %s.", title)
+		return fmt.Sprintf(codingExecText("Not started %s.", "未开始 %s。", "未開始 %s。"), title)
 	default:
 		if summary != "" {
 			return summary
@@ -192,10 +218,10 @@ func formatCodingAgentResultParagraph(result v2.TaskRunResult) string {
 		if files != "" {
 			return files
 		}
-		if title != "" {
-			return fmt.Sprintf("Finished %s.", title)
+		if codingAgentResultUntitled(title) {
+			return codingExecText("Finished Untitled task.", "已完成。", "已完成。")
 		}
-		return codingExecText("Finished.", "Finished.", "Finished.")
+		return fmt.Sprintf(codingExecText("Finished %s.", "已完成 %s。", "已完成 %s。"), title)
 	}
 }
 
@@ -232,8 +258,9 @@ func codingWorkbenchCarrySteps(results []v2.TaskRunResult) []string {
 	steps := make([]string, 0, len(results))
 	for _, result := range results {
 		// A skip or block notice is host bookkeeping. Keeping it as the
-		// protected tail pushes out the step that actually ran.
-		if result.Status == v2.TaskSkipped || result.Status == v2.TaskBlocked {
+		// protected tail pushes out the step that actually ran. A stopped
+		// step delivered nothing either.
+		if result.Status == v2.TaskSkipped || result.Status == v2.TaskBlocked || codingRunResultCancelled(result) {
 			continue
 		}
 		paragraph := strings.TrimSpace(strings.ReplaceAll(formatCodingAgentResultParagraph(result), codingSubAgentRecoveryMarker, ""))
@@ -557,7 +584,7 @@ func formatCodingWorkbenchUserAnswer(kind codingRequestKind, results []v2.TaskRu
 	if kind != codingRequestInquiry {
 		return finish
 	}
-	note := codingExecText("Read-only check: no files were modified.", "Read-only check: no files were modified.", "Read-only check: no files were modified.")
+	note := codingExecText("Read-only check: no files were modified.", "只读检查：未修改任何文件。", "唯讀檢查：未修改任何檔案。")
 	if finish == "" {
 		return note
 	}
@@ -578,6 +605,69 @@ func emitCodingAgentFinishToken(onToken func(string), report string, results []v
 		return
 	}
 	onToken("\n\n" + report)
+}
+
+// codingRunResultCancelled reports a plan-step result that records a stop
+// rather than a failure. Mirrors codingResultCancelled for the run-result
+// shape used by the finish formatter and sticky outcome.
+func codingRunResultCancelled(result v2.TaskRunResult) bool {
+	errText := strings.TrimSpace(result.Error)
+	lower := strings.ToLower(errText)
+	switch result.Status {
+	case v2.TaskSkipped, v2.TaskBlocked:
+		return strings.Contains(lower, "cancel") || strings.Contains(errText, "取消")
+	case v2.TaskFailed:
+		return codingLoopCancelToken(errText)
+	default:
+		return false
+	}
+}
+
+func codingResultsCancelled(results []v2.TaskRunResult) bool {
+	for _, result := range results {
+		if codingRunResultCancelled(result) {
+			return true
+		}
+	}
+	return false
+}
+
+// codingAgentSummaryIsCancelFallback reports the stock stop summary the host
+// synthesizes when the model returned no final text.
+func codingAgentSummaryIsCancelFallback(summary string) bool {
+	summary = strings.TrimSpace(summary)
+	if summary == "" || codingLoopCancelToken(summary) {
+		return true
+	}
+	lower := strings.ToLower(summary)
+	if strings.HasPrefix(lower, "execution cancelled by user") || strings.HasPrefix(lower, "execution canceled by user") {
+		return true
+	}
+	return strings.HasPrefix(summary, "任务已停止") || strings.HasPrefix(summary, "任务已中断")
+}
+
+// codingAgentSummaryIsRecoveryFallback reports the runtime adapter's stock
+// crash/stale-attempt interrupt note ("read-only recovery probe required").
+// It is host bookkeeping, not model progress, and must be localized at the
+// display boundary rather than shown as the adapter's English sentence.
+func codingAgentSummaryIsRecoveryFallback(summary string) bool {
+	lower := strings.ToLower(strings.TrimSpace(summary))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "read-only recovery probe") ||
+		strings.Contains(lower, "recovery probe required")
+}
+
+// codingInterruptedRecoveryText is the localized recovery instruction for a
+// crash or expired-attempt interrupt. The English branch keeps the runtime
+// adapter's exact sentence so English behavior and classification stay intact.
+func codingInterruptedRecoveryText() string {
+	return codingExecText(
+		"Execution interrupted; read-only recovery probe required",
+		"执行被中断，需要先做只读恢复检查。",
+		"執行被中斷，需要先做唯讀復原檢查。",
+	)
 }
 
 func codingAgentSummaryIsIterationFallback(summary string) bool {
@@ -623,6 +713,16 @@ func codingWorkbenchResultsForReport(results []v2.TaskRunResult, continuing bool
 	return kept
 }
 
+// codingAgentResultUntitled reports whether the step has no real title.
+// codingAgentResultTitle maps an empty title to the English placeholder
+// "Untitled task"; step-outcome paragraphs keep the English wording and swap
+// in a localized step reference for Chinese UIs so "Untitled task" never
+// leaks into a translated report.
+func codingAgentResultUntitled(title string) bool {
+	title = strings.TrimSpace(title)
+	return title == "" || title == "Untitled task"
+}
+
 func codingAgentResultTitle(title string) string {
 	title = strings.TrimSpace(title)
 	if isGoalSystemContinuation(title) {
@@ -644,7 +744,13 @@ func formatCodingAgentVisibleError(err string) string {
 		return formatCodingAgentFailedCommand(detail)
 	}
 	if stripped == "" {
-		return codingExecText("Checks did not pass.", "Checks did not pass.", "Checks did not pass.")
+		return codingExecText("Checks did not pass.", "检查未通过。", "檢查未通過。")
+	}
+	if codingLoopCancelToken(stripped) {
+		return codingExecText("Stopped.", "已停止。", "已停止。")
+	}
+	if codingAgentSummaryIsRecoveryFallback(stripped) {
+		return codingInterruptedRecoveryText()
 	}
 	return stripped
 }
@@ -702,12 +808,12 @@ func formatCodingAgentFailedCommand(detail string) string {
 	cmd = strings.TrimSpace(cmd)
 	diag = strings.TrimSpace(diag)
 	if cmd == "" {
-		return codingExecText("A command failed.", "A command failed.", "A command failed.")
+		return codingExecText("A command failed.", "命令执行失败。", "命令執行失敗。")
 	}
 	if found && diag != "" {
-		return fmt.Sprintf("`%s` failed: %s", cmd, diag)
+		return fmt.Sprintf(codingExecText("`%s` failed: %s", "`%s` 执行失败：%s", "`%s` 執行失敗：%s"), cmd, diag)
 	}
-	return fmt.Sprintf("`%s` failed.", cmd)
+	return fmt.Sprintf(codingExecText("`%s` failed.", "`%s` 执行失败。", "`%s` 執行失敗。"), cmd)
 }
 
 func codingTaskRunFileChangeFacts(changes []v2.TaskFileChange) []codingagent.FinalAnswerFileChangeFact {
@@ -979,6 +1085,12 @@ func remoteCodingStepToRunResult(step *v2.TaskItem, result *RemoteCodingSubAgent
 		if rr.Error == "" {
 			rr.Error = "cancelled"
 		}
+	case "interrupted":
+		// A crash/expired-attempt interrupt is an open recovery record, not
+		// a failed step and not a user stop. Keep its own error fact; the
+		// recovery note is localized at display time.
+		rr.Status = v2.TaskSkipped
+		rr.Error = strings.TrimSpace(result.Error)
 	case "waiting_child":
 		rr.Status = v2.TaskSkipped
 		rr.RuntimeHandoff = true
@@ -1037,6 +1149,14 @@ func remoteCodingStickyStep(result *RemoteCodingSubAgentResult) (stepStatus, sum
 		stepStatus = codingStepRunning
 		summary = stickyCodingCarrySummary(result.Summary, result.Error)
 	}
+	if stepStatus == codingStepFailed && strings.EqualFold(strings.TrimSpace(result.Status), "interrupted") {
+		// Same open interrupted row as a local crash-recovery interrupt. A
+		// stock recovery note is localized; a real attempt record stays.
+		stepStatus = codingStepInterrupted
+		if summary == "" || codingAgentSummaryIsRecoveryFallback(summary) {
+			summary = codingInterruptedRecoveryText()
+		}
+	}
 	// The run result for this status is a cancel skip. The checklist must
 	// use the same row, or the workbench reports a program failure while
 	// the task query reports a user stop. A review handoff keeps its row:
@@ -1070,6 +1190,11 @@ func remoteCodingResultIsUserCancel(status string) bool {
 // leaves them for the next round. A real failure still records the skip.
 func remoteCodingDependentsAfterStop(status, errText string) string {
 	if remoteCodingHostSuccess(status) || remoteCodingResultIsUserCancel(status) || codingLoopIterationExhausted(errText) {
+		return ""
+	}
+	// A crash/expired-attempt interrupt leaves the tail pending, exactly like
+	// a local recovery interrupt. A prior-step skip would close those rows.
+	if strings.EqualFold(strings.TrimSpace(status), "interrupted") {
 		return ""
 	}
 	// A scope-approval pause has not failed the step. Later rows stay open

@@ -379,6 +379,28 @@ func isCodingExecCancelError(err string) bool {
 	return strings.Contains(err, "取消")
 }
 
+// codingLoopCancelToken reports a loop-level cancellation error token. The
+// agent loop returns "cancelled" or "cancelled during LLM retry"; the ledger
+// adapter uses "task_cancelled". A quality-gate sentence that merely mentions
+// a cancel word is not a loop cancellation.
+func codingLoopCancelToken(errText string) bool {
+	lower := strings.ToLower(strings.TrimSpace(errText))
+	for _, token := range []string{"cancelled", "canceled", "task_cancelled", "task_canceled", "context canceled", "context.canceled"} {
+		if lower == token {
+			return true
+		}
+		if !strings.HasPrefix(lower, token) {
+			continue
+		}
+		rest := lower[len(token):]
+		if rest == "" || strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, ":") ||
+			strings.HasPrefix(rest, "\n") || strings.HasPrefix(rest, "\r") {
+			return true
+		}
+	}
+	return false
+}
+
 // parseCodingExecRetryCommand returns retry action for user text, or "".
 // Accepts en / zh-Hans / zh-Hant phrases so action buttons stay parseable.
 func parseCodingExecRetryCommand(text string) string {

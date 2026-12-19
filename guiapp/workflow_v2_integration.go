@@ -3787,6 +3787,28 @@ func codingWorkbenchStepOutcome(v1Result *CodingSubAgentResult) (v2.TaskRunStatu
 	}
 	stepSummary := v1Result.Summary
 	resultErr := v1Result.Error
+	cancelled := codingResultCancelled(v1Result) ||
+		(v1Result.Status == TaskExecInterrupted && !codingResultInterruptedNeedsRecovery(v1Result))
+	if cancelled || v1Result.Status == TaskExecInterrupted {
+		// A stop is not an ordinary skipped row (which counts as closed work)
+		// and not a failure. Keep the checklist row interrupted so resume can
+		// pick it up, and let the turn outcome record "cancelled". A crash or
+		// stale-attempt interrupt also stays open, but its recovery record is
+		// not a user stop.
+		status = v2.TaskSkipped
+		stepStatus = codingStepInterrupted
+		switch {
+		case cancelled:
+			// The checklist note matches the remote path and interruptOpen:
+			// the row is a stop, not the adapter's English stock sentence.
+			stepSummary = "cancelled"
+			if strings.TrimSpace(resultErr) == "" {
+				resultErr = "cancelled"
+			}
+		case codingAgentSummaryIsRecoveryFallback(stepSummary):
+			stepSummary = codingInterruptedRecoveryText()
+		}
+	}
 	if status == v2.TaskFailed && codingLoopIterationExhausted(v1Result.Error) {
 		// The step is still open. Recording it failed paints a failure
 		// the person did not hit. A stock error summary is not progress.
@@ -3835,6 +3857,22 @@ func codingWorkbenchStepOutcome(v1Result *CodingSubAgentResult) (v2.TaskRunStatu
 // waiting_review on the checklist. Copying the runner's skipped status over
 // that row hides the child and makes 继续 treat the review as ordinary
 // unfinished work.
+// codingResultInterruptedNeedsRecovery reports a TaskExecInterrupted result
+// that records a crash/stale-attempt interrupt rather than a user stop. The
+// runtime adapter reports those with the attempt error or the fixed
+// "read-only recovery probe required" note; a cancel carries its canonical
+// token and is already recognized by codingResultCancelled.
+func codingResultInterruptedNeedsRecovery(result *CodingSubAgentResult) bool {
+	if result == nil || result.Status != TaskExecInterrupted || codingResultCancelled(result) {
+		return false
+	}
+	if strings.TrimSpace(result.Error) != "" {
+		return true
+	}
+	summary := strings.ToLower(strings.TrimSpace(result.Summary))
+	return strings.Contains(summary, "recovery probe") || strings.Contains(summary, "read-only recovery")
+}
+
 func codingRunnerSkipNeedsStickyMirror(rr v2.TaskRunResult) bool {
 	if rr.Status != v2.TaskSkipped && rr.Status != v2.TaskBlocked {
 		return false
@@ -4240,11 +4278,15 @@ func goalContinuationFailedStart(userText string, resp *IMAgentResponse) *IMAgen
 // including a parallel wave whose last-finishing step passed; a plan where
 // nothing actually ran records no verdict.
 func localCodingTurnOutcome(results []v2.TaskRunResult, ctx context.Context) string {
-	passed, failed, waitingApproval := 0, 0, 0
+	passed, failed, waitingApproval, cancelledSteps, interruptedSteps := 0, 0, 0, 0, 0
 	for _, rr := range results {
 		switch rr.Status {
 		case v2.TaskFailed:
 			if codingLoopIterationExhausted(rr.Error) {
+				continue
+			}
+			if codingRunResultCancelled(rr) {
+				cancelledSteps++
 				continue
 			}
 			failed++
@@ -4254,16 +4296,32 @@ func localCodingTurnOutcome(results []v2.TaskRunResult, ctx context.Context) str
 			if mcpSkipIsApprovalWait(rr.Error) {
 				waitingApproval++
 			}
+			if codingRunResultCancelled(rr) {
+				cancelledSteps++
+			} else if codingAgentSummaryIsRecoveryFallback(rr.Summary) || codingAgentSummaryIsRecoveryFallback(rr.Error) {
+				// A crash/expired-attempt interrupt is an open recovery record,
+				// not a completed turn and not a user stop.
+				interruptedSteps++
+			}
+		case v2.TaskBlocked:
+			if codingRunResultCancelled(rr) {
+				cancelledSteps++
+			}
 		}
 	}
 	executorOutcome := ""
 	if waitingApproval > 0 && failed == 0 {
 		// Parked on scope approval. Not completed, and not a child review.
 		executorOutcome = "paused"
+	} else if interruptedSteps > 0 && failed == 0 {
+		// Interrupted outranks completed: an earlier passed step does not
+		// close a turn whose later attempt still needs recovery.
+		executorOutcome = "interrupted"
 	} else if passed > 0 && failed == 0 {
 		executorOutcome = "completed"
 	}
-	return codingWorkbenchTurnOutcomeFromPlan(executorOutcome, failed, ctx != nil && ctx.Err() != nil)
+	turnCancelled := (ctx != nil && ctx.Err() != nil) || cancelledSteps > 0
+	return codingWorkbenchTurnOutcomeFromPlan(executorOutcome, failed, turnCancelled)
 }
 
 // runCodingTemplateSubAgent executes the pure-coding workbench turn.
@@ -5083,7 +5141,8 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 	_, continuing := h.continueCodingWorkbenchAfterIterationBudget(loopCtx, userID, userText, runResults, totalToolCalls)
 	_, circuitNotice := h.applyCodingStepCircuitBreaker(planned, userID, resumeIncompletePlan, runResults)
 	reported := codingWorkbenchResultsForReport(runResults, continuing)
-	report := formatCodingWorkbenchUserAnswer(requestKind, reported, runCtx.Err() != nil)
+	turnCancelled := runCtx.Err() != nil || codingResultsCancelled(runResults)
+	report := formatCodingWorkbenchUserAnswer(requestKind, reported, turnCancelled)
 	if circuitNotice != "" {
 		if strings.TrimSpace(report) != "" {
 			report = strings.TrimRight(report, "\n") + "\n\n" + circuitNotice
@@ -5153,7 +5212,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 
 	memForReport := h.getStickyCodingWorkbenchMemory(userID)
 	report = codingRoundConclusion(report, codingDisplayedRoundSteps(memForReport.StepStatuses, memForReport.DisplayedStepRound))
-	if onToken != nil && strings.TrimSpace(report) != "" && codingAgentFinishNeedsToken(report, lastCodingResult, runResults, runCtx.Err() != nil) {
+	if onToken != nil && strings.TrimSpace(report) != "" && codingAgentFinishNeedsToken(report, lastCodingResult, runResults, turnCancelled) {
 		onToken("\n\n" + report)
 	}
 
@@ -5165,7 +5224,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 	memAfter := h.getStickyCodingWorkbenchMemory(userID)
 	body := report
 	if strings.TrimSpace(body) == "" && !continuing {
-		body = codingExecText("No coding steps ran.", "No coding steps ran.", "No coding steps ran.")
+		body = codingExecText("No coding steps ran.", "没有运行任何编程步骤。", "沒有執行任何編程步驟。")
 	}
 	resp := &IMAgentResponse{Text: body}
 	h.setCodingResumeStepOutcomes(resp, resumeIncompletePlan, reported, memAfter.StepStatuses, userID)
@@ -5173,7 +5232,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 		resp.sessionRoundContinue = true
 		resp.ResponseSource = sessionRoundContinuationSource
 	}
-	if errText := goalContinuationCodingHostError(userText, runCtx.Err() != nil, runResults); errText != "" {
+	if errText := goalContinuationCodingHostError(userText, turnCancelled, runResults); errText != "" {
 		resp.Error = errText
 	}
 	h.applyCodingUsageToResponse(userID, resp, totalInTok, totalOutTok, totalCost)
@@ -5908,7 +5967,7 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 	}
 	memAfter := h.getStickyCodingWorkbenchMemory(userID)
 	runResults = appendCodingWorkbenchSkippedResults(runResults, tasks, memAfter.StepStatuses)
-	cancelled := loopCtx != nil && loopCtx.IsCancelled()
+	cancelled := (loopCtx != nil && loopCtx.IsCancelled()) || codingResultsCancelled(runResults)
 	if result == nil && len(runResults) == 0 {
 		note := ""
 		if pending := h.pendingSteerInjectionNote(userID); pending != "" {
@@ -5959,7 +6018,7 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 		h.recordStickyRemoteCodingTurn(userID, recordUserText, result, remoteOutcome)
 	}
 	if strings.TrimSpace(report) == "" && !continuing {
-		report = codingExecText("No coding steps ran.", "No coding steps ran.", "No coding steps ran.")
+		report = codingExecText("No coding steps ran.", "没有运行任何编程步骤。", "沒有執行任何編程步驟。")
 	}
 	// A round that ended early (failed step, nil result) may never have reached
 	// an iteration boundary, leaving the user's mid-run steering queued. Surface

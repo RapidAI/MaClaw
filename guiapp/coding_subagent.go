@@ -911,15 +911,23 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 		log.Printf("[coding-subagent] task T%d stopped with an open checklist: %s", taskDisplayNumber(task), errMsg)
 	} else {
 		if result.Error != "" {
-			status = TaskExecFailed
 			errMsg = compactSubAgentErrorSummary(result.Error)
-			if goalTurn && codingLoopIterationExhausted(result.Error) {
-				log.Printf("[coding-subagent] task T%d goal turn reached the iteration budget without finishing; status=failed", taskDisplayNumber(task))
+			if codingLoopCancelToken(result.Error) {
+				// A stopped/cancelled loop is not a failed task. Keep the
+				// canonical token for internal classification; the finish
+				// formatter localizes the stop for the user.
+				status = TaskExecInterrupted
+				log.Printf("[coding-subagent] task T%d stopped: %s", taskDisplayNumber(task), errMsg)
 			} else {
-				log.Printf("[coding-subagent] task T%d agent loop failed: %s", taskDisplayNumber(task), errMsg)
+				status = TaskExecFailed
+				if goalTurn && codingLoopIterationExhausted(result.Error) {
+					log.Printf("[coding-subagent] task T%d goal turn reached the iteration budget without finishing; status=failed", taskDisplayNumber(task))
+				} else {
+					log.Printf("[coding-subagent] task T%d agent loop failed: %s", taskDisplayNumber(task), errMsg)
+				}
 			}
 		}
-		if result.HardExit {
+		if result.HardExit && status != TaskExecInterrupted {
 			status = TaskExecFailed
 			errMsg = hardExitSubAgentError(errMsg)
 		}
@@ -1001,6 +1009,10 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 		}
 		cb.emitCommandSummaryEvent(allCommandsRun)
 		if !qualityGateEnabled {
+			qualityStatus, qualitySummary, qualityIssueCount = codingSubAgentQualityNotNeeded, "", 0
+		} else if status == TaskExecInterrupted {
+			// A cancelled/inquiry stop did not finish gathering evidence;
+			// that is not an inquiry failure and must not overwrite the stop.
 			qualityStatus, qualitySummary, qualityIssueCount = codingSubAgentQualityNotNeeded, "", 0
 		} else if result.ToolCalls == 0 || (len(allFilesRead) == 0 && len(allSearchesRun) == 0 && len(allCommandsRun) == 0) {
 			status = TaskExecFailed
@@ -1119,7 +1131,7 @@ func (s *CodingSubAgent) ExecuteTask(task *TaskItem, reqCtx, designCtx string, p
 	if result.Error == agent.ErrChecklistUnsettled {
 		summary = appendCodingAgentTodoTurnNote(summary, openTodos)
 	}
-	if goalTurn {
+	if goalTurn && status != TaskExecInterrupted {
 		if blocked, why := codingGoalTurnIncomplete(s, task, reqCtx, result); blocked {
 			status = TaskExecFailed
 			if strings.TrimSpace(errMsg) == "" {
@@ -8063,6 +8075,8 @@ func fallbackSubAgentTaskSummary(status TaskExecStatus, task *TaskItem, iteratio
 		prefix = "任务运行错误"
 	case TaskExecSkipped:
 		prefix = "任务已跳过"
+	case TaskExecInterrupted:
+		prefix = "任务已停止"
 	default:
 		prefix = "任务执行完成"
 	}
@@ -16676,7 +16690,7 @@ func applySubAgentExplorationOutcome(status TaskExecStatus, errMsg string, explo
 }
 
 func applySubAgentGuardrailOutcome(status TaskExecStatus, errMsg string, violations []CodingSubAgentGuardrailViolation) (TaskExecStatus, string) {
-	if len(violations) == 0 {
+	if len(violations) == 0 || status == TaskExecInterrupted {
 		return status, errMsg
 	}
 	entries := aggregateGuardrailViolations(violations)
@@ -16725,7 +16739,7 @@ func applySubAgentDiffOutcome(status TaskExecStatus, errMsg string, diffChecked 
 }
 
 func applySubAgentQualityOutcome(status TaskExecStatus, errMsg string, qualityStatus codingSubAgentQualityStatus, qualitySummary string, qualityIssueCount int) (TaskExecStatus, string) {
-	if qualityStatus != codingSubAgentQualityFailed {
+	if qualityStatus != codingSubAgentQualityFailed || status == TaskExecInterrupted {
 		return status, errMsg
 	}
 	qualitySummary = subAgentQualityFailureDiagnostic(qualitySummary, qualityIssueCount)
@@ -19753,10 +19767,14 @@ func (s *CodingSubAgent) finishInspectionRoleTask(
 		status, errMsg = st, msg
 	} else {
 		if result.Error != "" {
-			status = TaskExecFailed
 			errMsg = compactSubAgentErrorSummary(result.Error)
+			if codingLoopCancelToken(result.Error) {
+				status = TaskExecInterrupted
+			} else {
+				status = TaskExecFailed
+			}
 		}
-		if result.HardExit {
+		if result.HardExit && status != TaskExecInterrupted {
 			status = TaskExecFailed
 			errMsg = hardExitSubAgentError(errMsg)
 		}

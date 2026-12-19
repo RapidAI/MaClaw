@@ -887,6 +887,20 @@ func (h *IMMessageHandler) writeStickyRemoteCodingTurn(userID, userText string, 
 // not carried forward.
 func stickyCodingCarrySummary(summary, errText string) string {
 	summary = strings.TrimSpace(summary)
+	if summary != "" && (codingAgentSummaryIsCancelFallback(summary) || codingAgentSummaryIsRecoveryFallback(summary)) {
+		// A cancel token, stock stop line, or crash-recovery note is host
+		// bookkeeping, never a delivery, with or without an error token
+		// beside it.
+		return ""
+	}
+	if codingLoopCancelToken(errText) || codingAgentSummaryIsRecoveryFallback(errText) {
+		// A stopped turn delivered nothing: keep the previous summary instead
+		// of carrying "cancelled" or the stock stop line into the next round.
+		if summary == "" || codingCarryIsStockIterationHandoff(summary) {
+			return ""
+		}
+		return summary
+	}
 	if !codingLoopIterationExhausted(errText) {
 		if summary == "" {
 			return strings.TrimSpace(errText)

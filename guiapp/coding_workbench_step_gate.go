@@ -322,11 +322,7 @@ func codingResultCancelled(result *CodingSubAgentResult) bool {
 		// The agent loop records a user stop as a failed result whose error
 		// is "cancelled" or "cancelled during LLM retry", not as an
 		// interrupted status. A quality-gate sentence is not that stop.
-		switch lower {
-		case "cancelled", "canceled", "task_cancelled":
-			return true
-		}
-		return strings.HasPrefix(lower, "cancelled ") || strings.HasPrefix(lower, "canceled ")
+		return codingLoopCancelToken(errText)
 	default:
 		return false
 	}

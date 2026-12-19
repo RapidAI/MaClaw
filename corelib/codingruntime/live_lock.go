@@ -144,7 +144,7 @@ func probeLiveLock(path string) (bool, error) {
 		return false, err
 	}
 	defer f.Close()
-	locked, lockErr := tryLockFileExclusive(f)
+	locked, lockErr := tryLockFileShared(f)
 	if lockErr != nil {
 		return false, lockErr
 	}
@@ -162,20 +162,37 @@ func (s *SQLiteStore) acquireAttemptLiveLock(attemptID string) bool {
 	if s == nil || s.live == nil || attemptID == "" || s.liveLockDir() == "" {
 		return false
 	}
+	state := s.live
+	// A marker this store already holds is not re-acquired: opening the same
+	// path again would wait out the acquire retry against our own lock and a
+	// later failure would release the marker an active attempt still owns.
+	state.mu.Lock()
+	held := state.attemptLocks[attemptID] != nil
+	state.mu.Unlock()
+	if held {
+		return false
+	}
 	path := s.attemptLiveLockPath(attemptID)
 	f, err := acquireLiveLock(path)
 	if err != nil {
 		return false
 	}
-	state := s.live
 	state.mu.Lock()
 	if state.attemptLocks == nil {
-		state.attemptLocks = map[string]*os.File{}
+		// The store released its writer state (Close) while this marker was
+		// being acquired. Do not resurrect a retired store's map: drop the
+		// fresh marker instead of leaking it past Close.
+		state.mu.Unlock()
+		releaseLiveLock(f, path)
+		return false
 	}
 	if old := state.attemptLocks[attemptID]; old != nil {
 		state.mu.Unlock()
-		releaseLiveLock(f, path)
-		return true
+		// A concurrent acquire won the map slot; close only the duplicate
+		// handle, never the path the held marker owns.
+		_ = unlockFileExclusive(f)
+		_ = f.Close()
+		return false
 	}
 	state.attemptLocks[attemptID] = f
 	state.mu.Unlock()
