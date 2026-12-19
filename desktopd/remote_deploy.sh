@@ -834,10 +834,24 @@ fi
 set -a
 . "$DESKTOPD_DEPLOY_DIR/.env"
 set +a
-sleep 1
+# The service was just restarted: the listener can take a few seconds to
+# come up (first-boot data-dir init, migrations). A single immediate probe
+# raced that slow bind and failed a whole deploy round over a healthy but
+# not-yet-listening service, so retry within a bounded window instead.
+health_ok=0
 if command -v curl >/dev/null 2>&1; then
-  curl -fsS -H "Authorization: Bearer $DESKTOPD_TOKEN" "http://127.0.0.1:${DESKTOPD_PORT}/v1/health"
-  echo
+  for attempt in $(seq 1 12); do
+    if curl -fsS -m 3 -H "Authorization: Bearer $DESKTOPD_TOKEN" "http://127.0.0.1:${DESKTOPD_PORT}/v1/health"; then
+      health_ok=1
+      echo
+      break
+    fi
+    [ "$attempt" -lt 12 ] && sleep 5
+  done
+  if [ "$health_ok" -eq 0 ]; then
+    echo "[remote] desktopd health probe failed after 12 attempts (~60s); check 'systemctl status maclaw-desktopd' on this host" >&2
+    exit 1
+  fi
 else
   echo "[remote] curl is missing, so the health check did not run. Run apt-get install curl, then curl -fsS -H \"Authorization: Bearer <token from .env>\" http://127.0.0.1:$DESKTOPD_PORT/v1/health."
 fi
