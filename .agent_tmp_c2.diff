@@ -1,0 +1,229 @@
+commit 8296cc9341381d13bed9bd0a94b9d519147ca544
+Author: mayong <mayong@qianxin.com>
+Date:   Fri Dec 18 20:04:09 2026 +0800
+
+    fix(bugreport): macOS 故障报告截图进程内先截自有窗口，免屏幕录制授权
+    
+    screencapture 子进程按责任进程受 TCC 约束，未授权时对自有窗口报 could not create image from window。截屏改为三级阶梯：进程内 CGWindowListCreateImage（自有窗口免授权）→ screencapture -l 回退 → 无权限时一次性授权请求 + System Settings 指引；失败消息决策拆为无标签 plan 函数并补全平台测试。
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 269625a07..6d4787c68 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -4628,6 +4628,27 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）
+   `dispatchEvent` sequences (mousedown/mouseup/click ×2 + dblclick) through
+   `evaluate` are the working substitute for gesture-level assertions.
+ 
++## macOS 故障报告截图：进程内先截自有窗口 (guiapp)
++
++- 故障报告按钮的截图（`CaptureGUIBugReportScreenshot` → `captureBugReportWindowPNG`，
++  `guiapp/bugreport_shot_darwin.go`）先在主线程解析 key/main 窗口的 CGWindowID，
++  然后**进程内** `CGWindowListCreateImage`（dlsym 绕过 macOS 15+ SDK 的
++  API_UNAVAILABLE，与 `screenshot_capture_darwin.go` 同一招）出图；失败才退
++  `/usr/sbin/screencapture -x -o -l <id>`。
++- **为什么进程内优先**：screencapture 是 MaClaw.app 拉起的子进程，TCC「屏幕录制」
++  按责任进程判定——子进程看 MaClaw 自己的窗口属于「别的进程」，没有授权时
++  `CGWindowListCreateImage` 返回 NULL，screencapture 报
++  `could not create image from window`（exit 1）。而**进程内截自有窗口不需要
++  屏幕录制授权**。MaClaw 的 PKG 是自签/ad-hoc 签名（build_maclinux.sh 每次重签
++  都会重置 TCC），用户几乎必然没授权——2026-12-18 现场报错的根因。
++- 两条路径都失败且 `HasScreenRecordingPermission()` 为 false 时：
++  `sync.Once` 触发一次 `RequestScreenRecordingPermission()`，报错文案明说
++  System Settings > Privacy & Security > Screen Recording（与远程截图路径同一约定）。
++- `kCGWindowImageBoundsIgnoreFraming` 去掉窗口阴影，与 screencapture 的 `-o` 对齐；
++  Retina 出图像素尺寸，`validateGUIBugReportScreenshot` 的 16384 上限照旧兜底。
++- 此路径未在真机验证过（远程截图的 macOS 路径同样未验证）；CI build-macos 只编译
++  不截屏。
++
+ ## Markdown document preview (guiapp/frontend)
+ 
+ - `MarkdownPreview` (`src/components/ai/CodePreviewMarkdown.tsx`) renders
+diff --git a/guiapp/bugreport_shot_darwin.go b/guiapp/bugreport_shot_darwin.go
+index 3d1adf1ee..6997988c7 100644
+--- a/guiapp/bugreport_shot_darwin.go
++++ b/guiapp/bugreport_shot_darwin.go
+@@ -4,10 +4,15 @@ package guiapp
+ 
+ /*
+ #cgo darwin CFLAGS: -x objective-c -Wno-deprecated-declarations
+-#cgo darwin LDFLAGS: -framework Cocoa
++#cgo darwin LDFLAGS: -framework Cocoa -framework CoreGraphics -framework ImageIO -framework CoreFoundation
+ 
+ #import <Cocoa/Cocoa.h>
+ #import <dispatch/dispatch.h>
++#import <CoreGraphics/CoreGraphics.h>
++#import <ImageIO/ImageIO.h>
++#import <CoreFoundation/CoreFoundation.h>
++#import <stdlib.h>
++#import <dlfcn.h>
+ 
+ // bugReportResolveWindowNumberOnMain picks the NSWindow to photograph: the
+ // key window (the main window or the file companion the user clicked in)
+@@ -45,16 +50,64 @@ static long bugReportResolveWindowNumber(void *fallbackWindow) {
+ 	}
+ 	return number;
+ }
++
++// bugReportEncodeCGImagePNG encodes a CGImageRef to PNG in a malloc'd buffer.
++// Caller must free the returned pointer. Returns NULL on failure.
++static const void* bugReportEncodeCGImagePNG(CGImageRef image, size_t* outLen) {
++    CFMutableDataRef pngData = CFDataCreateMutable(kCFAllocatorDefault, 0);
++    if (!pngData) return NULL;
++    CGImageDestinationRef dest = CGImageDestinationCreateWithData(pngData, CFSTR("public.png"), 1, NULL);
++    if (!dest) { CFRelease(pngData); return NULL; }
++    CGImageDestinationAddImage(dest, image, NULL);
++    bool ok = CGImageDestinationFinalize(dest);
++    CFRelease(dest);
++    if (!ok) { CFRelease(pngData); return NULL; }
++    CFIndex len = CFDataGetLength(pngData);
++    if (len <= 0) { CFRelease(pngData); return NULL; }
++    void* buf = malloc((size_t)len);
++    if (!buf) { CFRelease(pngData); return NULL; }
++    CFDataGetBytes(pngData, CFRangeMake(0, len), (UInt8*)buf);
++    CFRelease(pngData);
++    *outLen = (size_t)len;
++    return buf;
++}
++
++// bugReportCaptureWindowIDPNG captures one window in-process by its
++// CGWindowID. Own windows are readable without the Screen Recording TCC
++// grant; the /usr/sbin/screencapture child process is not, because it sees
++// the window as another process's — which is why this runs before the
++// screencapture fallback. CGWindowListCreateImage is API_UNAVAILABLE in the
++// macOS 15+ SDK headers but the symbol exists at runtime, so load it via
++// dlsym (same trick as screenshot_capture_darwin.go).
++// kCGWindowImageBoundsIgnoreFraming drops the shadow, matching -o.
++// Caller must free the returned pointer. Returns NULL on failure.
++static const void* bugReportCaptureWindowIDPNG(long windowNumber, size_t* outLen) {
++    *outLen = 0;
++    typedef CGImageRef (*bugReportCGWindowListCreateImageFn)(CGRect, uint32_t, uint32_t, uint32_t);
++    bugReportCGWindowListCreateImageFn fn = (bugReportCGWindowListCreateImageFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
++    if (!fn) return NULL;
++    CGImageRef img = fn(CGRectInfinite, kCGWindowListOptionIncludingWindow, (uint32_t)windowNumber, kCGWindowImageBoundsIgnoreFraming);
++    if (!img) return NULL;
++    if (CGImageGetWidth(img) == 0 || CGImageGetHeight(img) == 0) {
++        CGImageRelease(img);
++        return NULL;
++    }
++    const void* buf = bugReportEncodeCGImagePNG(img, outLen);
++    CGImageRelease(img);
++    return buf;
++}
+ */
+ import "C"
+ 
+ import (
+ 	"context"
+ 	"fmt"
++	"log"
+ 	"os"
+ 	"os/exec"
+ 	"strconv"
+ 	"strings"
++	"sync"
+ 	"time"
+ 	"unsafe"
+ 
+@@ -62,10 +115,13 @@ import (
+ )
+ 
+ // captureBugReportWindowPNG photographs the active MaClaw window before the
+-// report dialog opens. The capture goes through /usr/sbin/screencapture with
+-// the window id (-l): the window is read from its own pixels instead of a
+-// screen crop, so whatever covers it is not in the picture. -o keeps the
+-// window shadow out of the screenshot.
++// report dialog opens. The window belongs to this app, so the capture ladder
++// starts in-process: CGWindowListCreateImage reads own windows without the
++// Screen Recording TCC grant, which a self-signed rebuild keeps losing. The
++// /usr/sbin/screencapture helper (-l window id, -o no shadow) is the fallback
++// for when the in-process path comes up empty; it only sees the window once
++// Screen Recording is granted, so a failure there checks the grant and points
++// the user at System Settings instead of the raw helper error.
+ func captureBugReportWindowPNG() ([]byte, error) {
+ 	var fallback unsafe.Pointer
+ 	if win := wruntime.MainWindow(); win != nil {
+@@ -78,6 +134,12 @@ func captureBugReportWindowPNG() ([]byte, error) {
+ 	if windowNumber == 0 {
+ 		return nil, fmt.Errorf("main window is not visible")
+ 	}
++
++	if data := bugReportCaptureWindowIDPNG(windowNumber); len(data) > 0 {
++		return data, nil
++	}
++	log.Printf("[bug-report] in-process window capture failed; falling back to screencapture (window %d)", windowNumber)
++
+ 	tmpFile, err := os.CreateTemp("", "maclaw-bugreport-*.png")
+ 	if err != nil {
+ 		return nil, fmt.Errorf("prepare main window screenshot: %w", err)
+@@ -92,14 +154,19 @@ func captureBugReportWindowPNG() ([]byte, error) {
+ 	cmd := exec.CommandContext(ctx, "/usr/sbin/screencapture", "-x", "-o", "-l", strconv.FormatInt(windowNumber, 10), tmpPath)
+ 	// Bound the wait if the helper leaves a child holding the output pipe.
+ 	cmd.WaitDelay = 2 * time.Second
+-	if output, err := cmd.CombinedOutput(); err != nil {
++	output, runErr := cmd.CombinedOutput()
++	if runErr != nil {
++		detail := runErr.Error()
+ 		if ctx.Err() == context.DeadlineExceeded {
+-			return nil, fmt.Errorf("main window screenshot timed out")
++			detail = "timed out"
++		} else if msg := strings.TrimSpace(string(output)); msg != "" {
++			detail = fmt.Sprintf("%s (%s)", runErr, msg)
+ 		}
+-		if msg := strings.TrimSpace(string(output)); msg != "" {
+-			return nil, fmt.Errorf("main window screenshot failed: %v (%s)", err, msg)
++		hasPerm := HasScreenRecordingPermission()
++		if !hasPerm {
++			bugReportScreenRecordingPromptOnce.Do(RequestScreenRecordingPermission)
+ 		}
+-		return nil, fmt.Errorf("main window screenshot failed: %v", err)
++		return nil, fmt.Errorf("%s", bugReportCaptureFailureMessage(hasPerm, detail))
+ 	}
+ 	data, err := os.ReadFile(tmpPath)
+ 	if err != nil {
+@@ -110,3 +177,22 @@ func captureBugReportWindowPNG() ([]byte, error) {
+ 	}
+ 	return data, nil
+ }
++
++// bugReportCaptureWindowIDPNG photographs one window in-process by its
++// CGWindowID and returns the PNG bytes. Empty on failure; the caller then
++// falls back to the screencapture helper.
++func bugReportCaptureWindowIDPNG(windowNumber int64) []byte {
++	var outLen C.size_t
++	ptr := C.bugReportCaptureWindowIDPNG(C.long(windowNumber), &outLen)
++	if ptr == nil {
++		return nil
++	}
++	data := C.GoBytes(unsafe.Pointer(ptr), C.int(outLen))
++	C.free(unsafe.Pointer(ptr))
++	return data
++}
++
++// bugReportScreenRecordingPromptOnce shows the system Screen Recording
++// prompt at most once per process, so a failing capture guides the user
++// instead of repeating the same dead end.
++var bugReportScreenRecordingPromptOnce sync.Once
+diff --git a/guiapp/bugreport_shot_darwin_plan.go b/guiapp/bugreport_shot_darwin_plan.go
+new file mode 100644
+index 000000000..502c7a963
+--- /dev/null
++++ b/guiapp/bugreport_shot_darwin_plan.go
+@@ -0,0 +1,18 @@
++package guiapp
++
++import "fmt"
++
++// bugReportCaptureFailureMessage builds the error shown when the macOS
++// capture ladder (in-process CGWindowListCreateImage, then the
++// screencapture helper) came up empty. Without the Screen Recording grant
++// the message points at System Settings — the one-time prompt the capture
++// already fired walks the user there; with the grant, the helper's own
++// detail is the whole story. detail is the screencapture failure text
++// (or "timed out"). Untagged on purpose: the guiapp test jobs run on
++// Windows and Linux, where the darwin cgo file never compiles.
++func bugReportCaptureFailureMessage(hasPermission bool, detail string) string {
++	if !hasPermission {
++		return fmt.Sprintf("main window screenshot failed (%s): macOS Screen Recording permission is missing; grant this app Screen Recording in System Settings > Privacy & Security > Screen Recording, then open the report again", detail)
++	}
++	return fmt.Sprintf("main window screenshot failed: %s", detail)
++}

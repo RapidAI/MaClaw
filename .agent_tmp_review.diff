@@ -1,0 +1,3953 @@
+diff --git a/build_number b/build_number
+index 212a0818c..36c49ebfd 100644
+--- a/build_number
++++ b/build_number
+@@ -1 +1 @@
+-12971
+\ No newline at end of file
++12977
+\ No newline at end of file
+diff --git a/corelib/agent/conversation_memory.go b/corelib/agent/conversation_memory.go
+index 940206f40..6692e14cb 100644
+--- a/corelib/agent/conversation_memory.go
++++ b/corelib/agent/conversation_memory.go
+@@ -29,15 +29,22 @@ import (
+ )
+ 
+ const (
+-	MaxConversationTurns      = 40
+-	MaxMemoryTokenEstimate    = 60_000
+-	MemoryTTL                 = 2 * time.Hour
+-	MemoryCleanupInterval     = 10 * time.Minute
+-	MemoryPersistDebounce     = 150 * time.Millisecond
+-	MemoryPersistSignalBuffer = 1
+-	MemoryShardCount          = 16
+-	InFlightTaskLease         = 30 * time.Minute
+-	InFlightTaskRenewInterval = 2 * time.Minute
++	MaxConversationTurns   = 40
++	MaxMemoryTokenEstimate = 60_000
++	MemoryTTL              = 2 * time.Hour
++	MemoryCleanupInterval  = 10 * time.Minute
++	// MemoryEntryIdleTTL bounds how long an unmodified SQLite-backed session
++	// may keep its decoded transcript in RAM. Session metadata stays resident
++	// (session state, branch tip, recovery slots); the entries are reloaded
++	// from SQLite on demand so idle desktop/project tabs do not accumulate
++	// every transcript in memory.
++	MemoryEntryIdleTTL         = 2 * time.Minute
++	MemoryEntryReleaseInterval = 30 * time.Second
++	MemoryPersistDebounce      = 150 * time.Millisecond
++	MemoryPersistSignalBuffer  = 1
++	MemoryShardCount           = 16
++	InFlightTaskLease          = 30 * time.Minute
++	InFlightTaskRenewInterval  = 2 * time.Minute
+ )
+ 
+ type UnfinishedTaskSlotSource string
+@@ -383,6 +390,13 @@ type conversationSession struct {
+ 	persistedRawEntries []ConversationEntry
+ 	entryOrder          map[string]int
+ 	entriesLoaded       bool
++	// clearEntries deletes every stored node for this session on the next
++	// SQLite flush without requiring the old transcript to be loaded first.
++	clearEntries bool
++	// entryCacheAt is when the decoded entry cache was last loaded or written.
++	// SQLite sessions whose cache is clean and idle past MemoryEntryIdleTTL
++	// release entries/persisted snapshots and reload them from the database.
++	entryCacheAt        time.Time
+ 	activeBranchTipID   string
+ 	lastAccess          time.Time
+ 	unfinishedSlot      *UnfinishedTaskSlot
+@@ -679,11 +693,16 @@ func (cm *ConversationMemory) evictionLoop() {
+ 	defer cm.evictionWG.Done()
+ 	ticker := time.NewTicker(MemoryCleanupInterval)
+ 	defer ticker.Stop()
++	entryTicker := time.NewTicker(MemoryEntryReleaseInterval)
++	defer entryTicker.Stop()
+ 	for {
+ 		select {
+ 		case <-ticker.C:
+ 			cm.ExpireStaleInFlightTasks(time.Now(), InFlightTaskLease)
+ 			cm.EvictExpired()
++			cm.ReleaseIdleEntries(time.Now(), MemoryEntryIdleTTL)
++		case <-entryTicker.C:
++			cm.ReleaseIdleEntries(time.Now(), MemoryEntryIdleTTL)
+ 		case <-cm.evictionStopCh:
+ 			return
+ 		}
+@@ -871,6 +890,8 @@ func (cm *ConversationMemory) persistLoop() {
+ 			timerCh = nil
+ 			if err := cm.flushDirty(); err != nil {
+ 				log.Printf("[conversation_memory] persist failed: %v", err)
++			} else {
++				cm.releaseCleanEntriesAfterFlush()
+ 			}
+ 		case <-cm.persistStopCh:
+ 			if timer != nil {
+@@ -1066,7 +1087,11 @@ func (cm *ConversationMemory) flushDirtyLocked() error {
+ // process may be killed before the async persist loop runs.
+ func (cm *ConversationMemory) FlushNow() error {
+ 	cm.ensureLoaded()
+-	return cm.flushDirty()
++	err := cm.flushDirty()
++	if err == nil {
++		cm.releaseCleanEntriesAfterFlush()
++	}
++	return err
+ }
+ 
+ // FlushUser durably writes one owner's session without rewriting unrelated
+@@ -1078,12 +1103,20 @@ func (cm *ConversationMemory) FlushUser(userID string) error {
+ 	}
+ 	cm.ensureLoaded()
+ 	userID = strings.TrimSpace(userID)
+-	cm.flushMu.Lock()
+-	defer cm.flushMu.Unlock()
+ 	if cm.sqliteActive() {
+-		cm.markSQLiteSessionDirty(userID)
+-		return cm.flushSQLiteDirtyForUser(userID)
++		err := func() error {
++			cm.flushMu.Lock()
++			defer cm.flushMu.Unlock()
++			cm.markSQLiteSessionDirty(userID)
++			return cm.flushSQLiteDirtyForUser(userID)
++		}()
++		if err == nil {
++			cm.releaseCleanEntriesAfterFlush()
++		}
++		return err
+ 	}
++	cm.flushMu.Lock()
++	defer cm.flushMu.Unlock()
+ 	if path, ok := cm.detachedPath(userID); ok && strings.TrimSpace(path) != "" {
+ 		return cm.writeDetachedUser(userID)
+ 	}
+@@ -1143,18 +1176,29 @@ func (cm *ConversationMemory) Load(userID string) []ConversationEntry {
+ 
+ // LoadAll returns every persisted conversation entry, including inactive
+ // branches. Most prompt-building code should use Load/LoadActiveBranch instead.
++// For SQLite sessions that are not currently loaded in memory this reads the
++// rows directly from the database without hydrating the in-memory cache.
+ func (cm *ConversationMemory) LoadAll(userID string) []ConversationEntry {
+ 	cm.ensureLoaded()
+-	cm.ensureSessionEntriesLoaded(userID)
+ 	sh := cm.shardNoWait(userID)
+ 	sh.mu.RLock()
+-	defer sh.mu.RUnlock()
+ 	s := sh.sessions[userID]
+ 	if s == nil {
++		sh.mu.RUnlock()
+ 		return nil
+ 	}
++	if cm.sqliteReadable() && !s.entriesLoaded {
++		sh.mu.RUnlock()
++		entries, _, err := cm.sqlite.loadEntries(userID)
++		if err != nil {
++			log.Printf("[ConversationMemory] SQLite all-entries load failed user=%q err=%v", userID, err)
++			return nil
++		}
++		return entries
++	}
+ 	out := make([]ConversationEntry, len(s.entries))
+ 	copy(out, s.entries)
++	sh.mu.RUnlock()
+ 	return out
+ }
+ 
+@@ -1167,7 +1211,7 @@ func (cm *ConversationMemory) LoadActiveBranch(userID string) []ConversationEntr
+ 		sh.mu.RUnlock()
+ 		return nil
+ 	}
+-	if cm.sqliteActive() && !s.entriesLoaded {
++	if cm.sqliteReadable() && !s.entriesLoaded {
+ 		tipID := s.activeBranchTipID
+ 		sh.mu.RUnlock()
+ 		entries, err := cm.sqlite.loadActiveBranch(userID, tipID)
+@@ -1200,7 +1244,10 @@ func (cm *ConversationMemory) Save(userID string, entries []ConversationEntry) {
+ 	cm.checkpointLockedMutation(func() {
+ 		entries = deduplicateAdjacentAssistantEntriesForActiveBranch(entries)
+ 		now := time.Now()
+-		cm.ensureSessionEntriesLoaded(userID)
++		if !cm.ensureSessionEntriesLoaded(userID) {
++			log.Printf("[ConversationMemory] Save skipped: transcript load failed user=%q", userID)
++			return
++		}
+ 		sh := cm.shardNoWait(userID)
+ 		sh.mu.Lock()
+ 		s := sh.sessions[userID]
+@@ -1263,7 +1310,10 @@ func (cm *ConversationMemory) UpdateEntries(userID string, update func(entries [
+ 		}
+ 		entries := deduplicateAdjacentAssistantEntriesForActiveBranch(next)
+ 		now := time.Now()
+-		cm.ensureSessionEntriesLoaded(userID)
++		if !cm.ensureSessionEntriesLoaded(userID) {
++			log.Printf("[ConversationMemory] UpdateEntries skipped: transcript load failed user=%q", userID)
++			return
++		}
+ 		sh := cm.shardNoWait(userID)
+ 		sh.mu.Lock()
+ 		s := sh.sessions[userID]
+@@ -1292,7 +1342,9 @@ func (cm *ConversationMemory) FinishHandoffCompaction(userID, compactionID strin
+ 	}
+ 	updated := false
+ 	cm.checkpointLockedMutation(func() {
+-		cm.ensureSessionEntriesLoaded(userID)
++		if !cm.ensureSessionEntriesLoaded(userID) {
++			return
++		}
+ 		sh := cm.shardNoWait(userID)
+ 		sh.mu.Lock()
+ 		s := sh.sessions[userID]
+@@ -1311,7 +1363,9 @@ func (cm *ConversationMemory) FinishHandoffCompaction(userID, compactionID strin
+ 			updated = true
+ 		}
+ 		if updated {
+-			s.lastAccess = time.Now()
++			now := time.Now()
++			s.lastAccess = now
++			s.entryCacheAt = now
+ 		}
+ 		sh.mu.Unlock()
+ 		if updated {
+@@ -1331,7 +1385,9 @@ func (cm *ConversationMemory) ReplaceCompactionPlaceholder(userID, compactionID,
+ 	}
+ 	updated := false
+ 	cm.checkpointLockedMutation(func() {
+-		cm.ensureSessionEntriesLoaded(userID)
++		if !cm.ensureSessionEntriesLoaded(userID) {
++			return
++		}
+ 		sh := cm.shardNoWait(userID)
+ 		sh.mu.Lock()
+ 		s := sh.sessions[userID]
+@@ -1353,7 +1409,9 @@ func (cm *ConversationMemory) ReplaceCompactionPlaceholder(userID, compactionID,
+ 			updated = true
+ 		}
+ 		if updated {
+-			s.lastAccess = time.Now()
++			now := time.Now()
++			s.lastAccess = now
++			s.entryCacheAt = now
+ 		}
+ 		sh.mu.Unlock()
+ 		if updated {
+@@ -1399,6 +1457,10 @@ func adoptCompletedCompactionSummaries(stored, incoming []ConversationEntry) []C
+ // saveEntriesLocked is Save's branch-preserving mutation. The caller must
+ // hold the owning user shard write lock.
+ func (cm *ConversationMemory) saveEntriesLocked(s *conversationSession, entries []ConversationEntry, now time.Time) {
++	if s != nil {
++		s.entryCacheAt = now
++		s.entriesLoaded = true
++	}
+ 	if len(entries) == 0 {
+ 		s.entries = nil
+ 		s.activeBranchTipID = ""
+@@ -1460,7 +1522,10 @@ func (cm *ConversationMemory) Append(userID string, entries ...ConversationEntry
+ 			return
+ 		}
+ 		now := time.Now()
+-		cm.ensureSessionEntriesLoaded(userID)
++		if !cm.ensureSessionEntriesLoaded(userID) {
++			log.Printf("[ConversationMemory] Append skipped: transcript load failed user=%q", userID)
++			return
++		}
+ 		sh := cm.shardNoWait(userID)
+ 		sh.mu.Lock()
+ 		s := sh.sessions[userID]
+@@ -1475,6 +1540,8 @@ func (cm *ConversationMemory) Append(userID string, entries ...ConversationEntry
+ 		s.activeBranchTipID = tree.TipID()
+ 		s.entries = tree.AllConversationEntries()
+ 		s.lastAccess = now
++		s.entryCacheAt = now
++		s.entriesLoaded = true
+ 		sh.mu.Unlock()
+ 		cm.markSessionDirty(userID)
+ 	})
+@@ -1492,7 +1559,7 @@ func (cm *ConversationMemory) SetActiveBranchTip(userID, tipID string) bool {
+ 		if s == nil {
+ 			return
+ 		}
+-		if cm.sqliteActive() && !s.entriesLoaded {
++		if cm.sqliteReadable() && !s.entriesLoaded {
+ 			_, found, err := cm.sqlite.loadEntry(userID, tipID)
+ 			if err != nil || !found {
+ 				return
+@@ -1940,10 +2007,12 @@ func (cm *ConversationMemory) ClearConversationButKeepSlot(userID string) {
+ 			sh.mu.Unlock()
+ 			return
+ 		}
+-		s.entries = nil
++		now := time.Now()
++		cm.clearSessionEntriesLocked(s)
+ 		s.activeBranchTipID = ""
+ 		s.activeSlotID = ""
+-		s.lastAccess = time.Now()
++		s.lastAccess = now
++		s.entryCacheAt = now
+ 		sh.mu.Unlock()
+ 		cm.markSessionDirty(userID)
+ 	})
+@@ -1958,17 +2027,34 @@ func (cm *ConversationMemory) ClearConversationAndDismissSlot(userID string) {
+ 			sh.mu.Unlock()
+ 			return
+ 		}
+-		s.entries = nil
++		now := time.Now()
++		cm.clearSessionEntriesLocked(s)
+ 		s.activeBranchTipID = ""
+ 		s.unfinishedSlot = nil
+ 		s.recoverySlots = nil
+ 		s.activeSlotID = ""
+-		s.lastAccess = time.Now()
++		s.lastAccess = now
++		s.entryCacheAt = now
+ 		sh.mu.Unlock()
+ 		cm.markSessionDirty(userID)
+ 	})
+ }
+ 
++// clearSessionEntriesLocked drops the in-memory transcript. On SQLite the
++// flush marks the session for a full node delete, so a lazily loaded session
++// does not have to read the whole transcript back just to clear it. The caller
++// holds the owning shard lock.
++func (cm *ConversationMemory) clearSessionEntriesLocked(s *conversationSession) {
++	s.entries = nil
++	s.persistedEntries = nil
++	s.persistedRawEntries = nil
++	s.entryOrder = nil
++	s.entriesLoaded = true
++	if cm.sqliteActive() {
++		s.clearEntries = true
++	}
++}
++
+ // --- In-flight task marker ---
+ //
+ // The in-flight task marker tracks an agent loop that has produced
+@@ -2044,7 +2130,9 @@ func (cm *ConversationMemory) persistInFlightCheckpointLocked(userID string, ent
+ 		return fmt.Errorf("%w: empty run ID", ErrInFlightCheckpointRunConflict)
+ 	}
+ 	entries = deduplicateAdjacentAssistantEntriesForActiveBranch(entries)
+-	cm.ensureSessionEntriesLoaded(userID)
++	if !cm.ensureSessionEntriesLoaded(userID) {
++		return fmt.Errorf("conversation memory: transcript load failed for %q", userID)
++	}
+ 	sh := cm.shardNoWait(userID)
+ 	sh.mu.Lock()
+ 	s := sh.sessions[userID]
+@@ -2377,7 +2465,9 @@ func (cm *ConversationMemory) SaveAndCompleteInFlightCheckpointForRun(userID, ru
+ 	cm.checkpointMu.Lock()
+ 	defer cm.checkpointMu.Unlock()
+ 
+-	cm.ensureSessionEntriesLoaded(userID)
++	if !cm.ensureSessionEntriesLoaded(userID) {
++		return fmt.Errorf("conversation memory: transcript load failed for %q", userID)
++	}
+ 	sh := cm.shardNoWait(userID)
+ 	sh.mu.Lock()
+ 	s := sh.sessions[userID]
+@@ -2555,8 +2645,11 @@ func (cm *ConversationMemory) RewriteAllSessions(rewrite func(userID string, ent
+ 		return
+ 	}
+ 	cm.checkpointLockedMutation(func() {
+-		cm.ensureAllSessionEntriesLoaded()
+ 		now := time.Now()
++		if cm.sqliteActive() {
++			cm.rewriteAllSQLiteSessions(rewrite, now)
++			return
++		}
+ 		changed := false
+ 		for i := range cm.shards {
+ 			sh := cm.shards[i]
+@@ -2571,6 +2664,7 @@ func (cm *ConversationMemory) RewriteAllSessions(rewrite func(userID string, ent
+ 				}
+ 				s.entries = next
+ 				s.lastAccess = now
++				s.entryCacheAt = now
+ 				changed = true
+ 				cm.markSessionDirty(userID)
+ 			}
+@@ -2582,6 +2676,81 @@ func (cm *ConversationMemory) RewriteAllSessions(rewrite func(userID string, ent
+ 	})
+ }
+ 
++// rewriteAllSQLiteSessions walks one session at a time and flushes it
++// immediately, releasing transcripts that were not already resident before the
++// rewrite. Loading every session first (the old behavior) multiplied the whole
++// store's transcript size in memory at once.
++func (cm *ConversationMemory) rewriteAllSQLiteSessions(rewrite func(userID string, entries []ConversationEntry) []ConversationEntry, now time.Time) {
++	var userIDs []string
++	for _, sh := range cm.shards {
++		sh.mu.RLock()
++		for userID, s := range sh.sessions {
++			if s != nil {
++				userIDs = append(userIDs, userID)
++			}
++		}
++		sh.mu.RUnlock()
++	}
++	releaseLoaded := func(userID string) {
++		cm.flushMu.Lock()
++		sh := cm.shardNoWait(userID)
++		sh.mu.Lock()
++		if cur := sh.sessions[userID]; cur != nil && cur.entriesLoaded {
++			cur.entries = nil
++			cur.persistedEntries = nil
++			cur.persistedRawEntries = nil
++			cur.entryOrder = nil
++			cur.entriesLoaded = false
++			cur.entryCacheAt = time.Time{}
++		}
++		sh.mu.Unlock()
++		cm.flushMu.Unlock()
++	}
++	for _, userID := range userIDs {
++		sh := cm.shardNoWait(userID)
++		sh.mu.RLock()
++		s := sh.sessions[userID]
++		wasLoaded := s != nil && s.entriesLoaded
++		sh.mu.RUnlock()
++		if !wasLoaded {
++			if !cm.ensureSessionEntriesLoaded(userID) {
++				log.Printf("[ConversationMemory] rewrite skipped: transcript load failed user=%q", userID)
++				continue
++			}
++		}
++		sh.mu.Lock()
++		s = sh.sessions[userID]
++		if s == nil || len(s.entries) == 0 {
++			sh.mu.Unlock()
++			if !wasLoaded {
++				releaseLoaded(userID)
++			}
++			continue
++		}
++		next := rewrite(userID, s.entries)
++		if next == nil {
++			sh.mu.Unlock()
++			if !wasLoaded {
++				releaseLoaded(userID)
++			}
++			continue
++		}
++		s.entries = next
++		s.lastAccess = now
++		s.entryCacheAt = now
++		sh.mu.Unlock()
++		if err := cm.FlushUser(userID); err != nil {
++			// Keep the rewritten rows resident so a retry can persist them;
++			// dropping the cache after a failed write would lose the rewrite.
++			log.Printf("[ConversationMemory] rewrite flush failed user=%q err=%v", userID, err)
++			continue
++		}
++		if !wasLoaded {
++			releaseLoaded(userID)
++		}
++	}
++}
++
+ // checkpointLockedMutation serializes a non-checkpoint session mutation with
+ // checkpoint snapshotting. A tool-progress checkpoint must not restore an old
+ // session after a concurrent normal Save/Append/slot update committed while
+@@ -3424,6 +3593,17 @@ func sessionNeedsMailboxLatchHistory(s *conversationSession) bool {
+ 	if s == nil || s.entriesLoaded {
+ 		return false
+ 	}
++	return sessionRequiresLatchHistory(s)
++}
++
++// sessionRequiresLatchHistory reports whether resolving this session's
++// mailbox latch needs the transcript rows, regardless of whether they are
++// currently loaded. Idle release skips these sessions so the next expiry tick
++// does not immediately reload them.
++func sessionRequiresLatchHistory(s *conversationSession) bool {
++	if s == nil {
++		return false
++	}
+ 	if strings.TrimSpace(s.inFlightTask) != "" && mailboxMutationTool(s.inFlightLastTool) && !s.inFlightMailboxUncertainDropped {
+ 		return true
+ 	}
+@@ -4185,6 +4365,12 @@ func sanitizeConversationEntriesWithBaseline(entries, rawBaseline, sanitizedBase
+ 	if len(entries) == 0 {
+ 		return entries
+ 	}
++	if len(rawBaseline) == 0 && len(sanitizedBaseline) > 0 {
++		// Rows loaded from SQLite are already sanitized; the sanitized
++		// baseline doubles as the raw comparison baseline until the next
++		// flush stores an explicit raw snapshot.
++		rawBaseline = sanitizedBaseline
++	}
+ 	rawIndex := make(map[string]int, len(rawBaseline))
+ 	for i, entry := range rawBaseline {
+ 		if entry.ID == "" {
+@@ -4194,17 +4380,53 @@ func sanitizeConversationEntriesWithBaseline(entries, rawBaseline, sanitizedBase
+ 			rawIndex[entry.ID] = i
+ 		}
+ 	}
+-	out := make([]ConversationEntry, len(entries))
++	baselineMatch := func(entry ConversationEntry) (int, bool) {
++		if entry.ID == "" {
++			return 0, false
++		}
++		rawIdx, ok := rawIndex[entry.ID]
++		if !ok || rawIdx >= len(sanitizedBaseline) || !conversationEntriesEqual(rawBaseline[rawIdx], entry) {
++			return 0, false
++		}
++		return rawIdx, true
++	}
++	var out []ConversationEntry
++	aligned := len(entries) == len(sanitizedBaseline)
+ 	for i, entry := range entries {
+-		if entry.ID != "" {
+-			if rawIdx, ok := rawIndex[entry.ID]; ok && rawIdx < len(sanitizedBaseline) && conversationEntriesEqual(rawBaseline[rawIdx], entry) {
++		if rawIdx, ok := baselineMatch(entry); ok {
++			if aligned && rawIdx != i {
++				aligned = false
++			}
++			if out != nil {
+ 				out[i] = sanitizedBaseline[rawIdx]
+-				continue
++			}
++			continue
++		}
++		aligned = false
++		if out == nil {
++			out = make([]ConversationEntry, len(entries))
++			for j := 0; j < i; j++ {
++				if rawIdx, ok := baselineMatch(entries[j]); ok {
++					out[j] = sanitizedBaseline[rawIdx]
++				}
+ 			}
+ 		}
+ 		next, _ := sanitizeConversationEntryForPersistence(entry)
+ 		out[i] = next
+ 	}
++	if out != nil {
++		return out
++	}
++	if aligned {
++		// The whole transcript still matches the sanitized baseline; share it
++		// instead of cloning every struct header on an unchanged flush.
++		return sanitizedBaseline
++	}
++	out = make([]ConversationEntry, len(entries))
++	for i, entry := range entries {
++		rawIdx, _ := baselineMatch(entry)
++		out[i] = sanitizedBaseline[rawIdx]
++	}
+ 	return out
+ }
+ 
+diff --git a/corelib/agent/conversation_memory_sqlite.go b/corelib/agent/conversation_memory_sqlite.go
+index f10cafa1e..c7257234f 100644
+--- a/corelib/agent/conversation_memory_sqlite.go
++++ b/corelib/agent/conversation_memory_sqlite.go
+@@ -490,6 +490,13 @@ func (cm *ConversationMemory) sqliteActive() bool {
+ 	return cm != nil && cm.sqlite != nil && !cm.legacyJSON && conversationSQLitePath(cm.storePath) == cm.sqlite.path
+ }
+ 
++// sqliteReadable reports whether entries can be read from the opened SQLite
++// store. It stays true if a caller changes storePath after opening (legacy
++// fallback tests do this), while writes continue to follow sqliteActive.
++func (cm *ConversationMemory) sqliteReadable() bool {
++	return cm != nil && cm.sqlite != nil && !cm.legacyJSON
++}
++
+ func (cm *ConversationMemory) loadFromSQLite() error {
+ 	rows, err := cm.sqlite.db.Query(`SELECT session_id, detached_path, metadata_json FROM sessions`)
+ 	if err != nil {
+@@ -652,23 +659,23 @@ var noteSessionEntriesLoad func(userID string)
+ // unread. Tests use it for a failed read. Production leaves it nil.
+ var blockSessionEntriesLoad func(userID string) bool
+ 
+-func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) {
+-	if !cm.sqliteActive() {
+-		return
++func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) bool {
++	if !cm.sqliteReadable() {
++		return true
+ 	}
+ 	sh := cm.shardNoWait(userID)
+ 	sh.mu.Lock()
+ 	s := sh.sessions[userID]
+ 	if s == nil || s.entriesLoaded {
+ 		sh.mu.Unlock()
+-		return
++		return true
+ 	}
+ 	sh.mu.Unlock()
+ 	if noteSessionEntriesLoad != nil {
+ 		noteSessionEntriesLoad(userID)
+ 	}
+ 	if blockSessionEntriesLoad != nil && blockSessionEntriesLoad(userID) {
+-		return
++		return false
+ 	}
+ 	entries, orders, err := cm.sqlite.loadEntries(userID)
+ 	if err != nil {
+@@ -676,37 +683,133 @@ func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) {
+ 		// Flush already skips bodies that are not loaded, so this must not
+ 		// freeze every other session's save.
+ 		log.Printf("[ConversationMemory] SQLite entry load failed user=%q err=%v", userID, err)
+-		return
++		return false
+ 	}
+ 	persisted := append([]ConversationEntry(nil), entries...)
+ 	sh.mu.Lock()
+ 	defer sh.mu.Unlock()
+ 	s = sh.sessions[userID]
+ 	if s == nil || s.entriesLoaded {
+-		return
++		return true
+ 	}
+ 	s.entries = entries
+ 	s.persistedEntries = persisted
+-	s.persistedRawEntries = append([]ConversationEntry(nil), entries...)
++	// Loaded entries are already sanitized on disk. Keep only the sanitized
++	// baseline: sanitizeConversationEntriesWithBaseline falls back to it when
++	// no separate raw snapshot exists, so an untouched session does not hold
++	// a third full slice of structs in memory.
++	s.persistedRawEntries = nil
+ 	s.entryOrder = orders
+ 	s.entriesLoaded = true
++	s.entryCacheAt = time.Now()
++	return true
+ }
+ 
+-func (cm *ConversationMemory) ensureAllSessionEntriesLoaded() {
+-	if !cm.sqliteActive() {
++// ReleaseIdleEntries drops the decoded entry cache of clean SQLite-backed
++// sessions that have been idle past idleTTL. Session metadata (branch tip,
++// recovery slots, in-flight markers) stays resident so UI/list features keep
++// working without decoding transcripts; later reads reload entries from the
++// database on demand. Dirty sessions, in-flight turns and mailbox latches that
++// still need history are never released.
++func (cm *ConversationMemory) ReleaseIdleEntries(now time.Time, idleTTL time.Duration) int {
++	if cm == nil || !cm.sqliteActive() {
++		return 0
++	}
++	if now.IsZero() {
++		now = time.Now()
++	}
++	if idleTTL <= 0 {
++		idleTTL = MemoryEntryIdleTTL
++	}
++	cm.ensureLoaded()
++	// Serialize with mutations (checkpointMu) and flushes (flushMu) so an
++	// unload cannot interleave between a Save's entry load and its write.
++	cm.checkpointMu.Lock()
++	defer cm.checkpointMu.Unlock()
++	cm.flushMu.Lock()
++	defer cm.flushMu.Unlock()
++	return cm.releaseLoadedSQLiteEntriesLocked(now, idleTTL, false)
++}
++
++// releaseCleanEntriesAfterFlush releases clean transcripts immediately after a
++// durable flush wrote them. A mutation in progress makes the TryLock fail (and
++// that mutation keeps its session dirty anyway); the periodic idle release
++// handles it later. Callers must not hold checkpointMu or flushMu.
++func (cm *ConversationMemory) releaseCleanEntriesAfterFlush() {
++	if cm == nil || !cm.sqliteActive() || !cm.persistentLoadFinished() {
++		return
++	}
++	if !cm.checkpointMu.TryLock() {
+ 		return
+ 	}
+-	var userIDs []string
++	defer cm.checkpointMu.Unlock()
++	if !cm.flushMu.TryLock() {
++		return
++	}
++	defer cm.flushMu.Unlock()
++	cm.releaseLoadedSQLiteEntriesLocked(time.Now(), 0, true)
++}
++
++func (cm *ConversationMemory) releaseLoadedSQLiteEntriesLocked(now time.Time, idleTTL time.Duration, ignoreAge bool) int {
++	cm.persistStateMu.Lock()
++	globalDirty := cm.dirty && len(cm.dirtySessions) == 0 && len(cm.deletedSessions) == 0
++	dirtySessions := make(map[string]struct{}, len(cm.dirtySessions))
++	for userID := range cm.dirtySessions {
++		dirtySessions[userID] = struct{}{}
++	}
++	cm.persistStateMu.Unlock()
++	if globalDirty {
++		return 0
++	}
++	cm.detachedMu.Lock()
++	detachedPending := make(map[string]struct{}, len(cm.detachedPendingGen))
++	for userID := range cm.detachedPendingGen {
++		detachedPending[userID] = struct{}{}
++	}
++	cm.detachedMu.Unlock()
++
++	released := 0
+ 	for _, sh := range cm.shards {
+-		sh.mu.RLock()
+-		for userID := range sh.sessions {
+-			userIDs = append(userIDs, userID)
++		sh.mu.Lock()
++		for userID, s := range sh.sessions {
++			if s == nil || !s.entriesLoaded {
++				continue
++			}
++			if s.clearEntries {
++				// The visible transcript is empty but the DELETE has not
++				// committed yet; keep the cache until the flush clears the rows.
++				continue
++			}
++			if _, ok := dirtySessions[userID]; ok {
++				continue
++			}
++			if _, ok := detachedPending[userID]; ok {
++				continue
++			}
++			if strings.TrimSpace(s.inFlightTask) != "" {
++				continue
++			}
++			if sessionRequiresLatchHistory(s) {
++				continue
++			}
++			last := s.entryCacheAt
++			if last.IsZero() {
++				last = s.lastAccess
++			}
++			if !ignoreAge && !last.IsZero() && now.Sub(last) < idleTTL {
++				continue
++			}
++			s.entries = nil
++			s.persistedEntries = nil
++			s.persistedRawEntries = nil
++			s.entryOrder = nil
++			s.entriesLoaded = false
++			s.entryCacheAt = time.Time{}
++			released++
+ 		}
+-		sh.mu.RUnlock()
+-	}
+-	for _, userID := range userIDs {
+-		cm.ensureSessionEntriesLoaded(userID)
++		sh.mu.Unlock()
+ 	}
++	return released
+ }
+ 
+ func (cm *ConversationMemory) markSessionDeleted(userID string) {
+@@ -740,6 +843,7 @@ type sqlitePendingSession struct {
+ 	baseline     []ConversationEntry
+ 	rawEntries   []ConversationEntry
+ 	writeEntries bool
++	clearEntries bool
+ 	plan         sqliteEntryPlan
+ 	orders       map[string]int
+ 	ordersKnown  bool
+@@ -931,17 +1035,27 @@ func (cm *ConversationMemory) flushSQLiteDirtyForUser(onlyUser string) error {
+ 		session := sh.sessions[userID]
+ 		if session != nil {
+ 			item := sqlitePendingSession{
+-				userID:       userID,
+-				session:      persistedFromSession(session),
+-				baseline:     append([]ConversationEntry(nil), session.persistedEntries...),
++				userID:  userID,
++				session: persistedFromSession(session),
++				// persistedEntries is only ever replaced as a whole slice (never
++				// mutated in place), so snapshotting the header is enough.
++				baseline:     session.persistedEntries,
+ 				rawEntries:   append([]ConversationEntry(nil), session.entries...),
+-				writeEntries: session.entriesLoaded,
+-				orders:       cloneEntryOrders(session.entryOrder),
++				writeEntries: session.entriesLoaded || session.clearEntries,
++				clearEntries: session.clearEntries,
++				orders:       session.entryOrder,
+ 				ordersKnown:  session.entryOrder != nil,
+ 			}
+ 			if !item.writeEntries {
+ 				item.session.Entries = nil
+ 			}
++			if item.clearEntries {
++				// Existing rows are deleted wholesale in the transaction; plan
++				// only inserts for whatever was saved after the clear.
++				item.baseline = nil
++				item.orders = nil
++				item.ordersKnown = false
++			}
+ 			pending = append(pending, item)
+ 		}
+ 		sh.mu.RUnlock()
+@@ -971,6 +1085,16 @@ func (cm *ConversationMemory) flushSQLiteDirtyForUser(onlyUser string) error {
+ 		}
+ 	}
+ 	for i := range pending {
++		if pending[i].clearEntries {
++			if err := deleteConversationFTSSessionTx(tx, pending[i].userID); err != nil {
++				_ = tx.Rollback()
++				return restore(err)
++			}
++			if _, err := tx.Exec(`DELETE FROM conversation_entries WHERE session_id=?`, pending[i].userID); err != nil {
++				_ = tx.Rollback()
++				return restore(err)
++			}
++		}
+ 		saved, err := writePlannedSQLiteSession(tx, pending[i].userID, pending[i].session, detached[pending[i].userID], pending[i].plan, pending[i].orders, pending[i].ordersKnown, pending[i].writeEntries)
+ 		if err != nil {
+ 			_ = tx.Rollback()
+@@ -988,9 +1112,14 @@ func (cm *ConversationMemory) flushSQLiteDirtyForUser(onlyUser string) error {
+ 		sh := cm.shardNoWait(item.userID)
+ 		sh.mu.Lock()
+ 		if session := sh.sessions[item.userID]; session != nil {
+-			session.persistedEntries = append([]ConversationEntry(nil), item.session.Entries...)
+-			session.persistedRawEntries = append([]ConversationEntry(nil), item.rawEntries...)
+-			if item.savedOrders != nil {
++			// item owns these slices after the transaction; transferring them
++			// avoids copying the full transcript baseline on every flush.
++			session.persistedEntries = item.session.Entries
++			session.persistedRawEntries = item.rawEntries
++			if item.clearEntries {
++				session.entryOrder = item.savedOrders
++				session.clearEntries = false
++			} else if item.savedOrders != nil {
+ 				session.entryOrder = item.savedOrders
+ 			}
+ 		}
+diff --git a/corelib/agent/conversation_memory_sqlite_lazy_test.go b/corelib/agent/conversation_memory_sqlite_lazy_test.go
+new file mode 100644
+index 000000000..c474ade2c
+--- /dev/null
++++ b/corelib/agent/conversation_memory_sqlite_lazy_test.go
+@@ -0,0 +1,361 @@
++package agent
++
++import (
++	"database/sql"
++	"path/filepath"
++	"reflect"
++	"testing"
++	"time"
++)
++
++func TestConversationSQLiteReleaseIdleEntriesReloadsFromDatabase(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "conversation.json")
++	cm := NewPersistentConversationMemory(path)
++	defer cm.Stop()
++	cm.Save("desktop-user", []ConversationEntry{
++		{Role: "user", Content: "root"},
++		{Role: "assistant", Content: "answer"},
++	})
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	sh := cm.metadataShard("desktop-user")
++	sh.mu.Lock()
++	session := sh.sessions["desktop-user"]
++	if session == nil {
++		sh.mu.Unlock()
++		t.Fatal("session metadata is missing after flush")
++	}
++	if session.entriesLoaded {
++		sh.mu.Unlock()
++		t.Fatal("FlushNow kept the decoded transcript resident")
++	}
++	savedTip := session.activeBranchTipID
++	sh.mu.Unlock()
++
++	// Loading explicitly and idling releases the decoded cache while keeping
++	// the session metadata and branch tip.
++	cm.ensureSessionEntriesLoaded("desktop-user")
++	sh.mu.Lock()
++	session = sh.sessions["desktop-user"]
++	if session == nil || !session.entriesLoaded {
++		sh.mu.Unlock()
++		t.Fatalf("session was not loaded: %#v", session)
++	}
++	session.entryCacheAt = time.Now().Add(-MemoryEntryIdleTTL - time.Minute)
++	sh.mu.Unlock()
++
++	if released := cm.ReleaseIdleEntries(time.Now(), MemoryEntryIdleTTL); released != 1 {
++		t.Fatalf("released = %d, want 1", released)
++	}
++	sh.mu.RLock()
++	session = sh.sessions["desktop-user"]
++	if session == nil {
++		sh.mu.RUnlock()
++		t.Fatal("release dropped the session metadata")
++	}
++	if session.entriesLoaded || len(session.entries) != 0 || len(session.persistedEntries) != 0 || len(session.persistedRawEntries) != 0 {
++		sh.mu.RUnlock()
++		t.Fatalf("release kept entry cache resident: loaded=%v entries=%d persisted=%d raw=%d",
++			session.entriesLoaded, len(session.entries), len(session.persistedEntries), len(session.persistedRawEntries))
++	}
++	if session.activeBranchTipID != savedTip {
++		sh.mu.RUnlock()
++		t.Fatalf("release changed branch tip %q -> %q", savedTip, session.activeBranchTipID)
++	}
++	sh.mu.RUnlock()
++
++	// Read paths reload on demand from SQLite without hydrating the cache.
++	active := cm.LoadActiveBranch("desktop-user")
++	if len(active) != 2 || active[1].Content != "answer" {
++		t.Fatalf("active branch = %#v", active)
++	}
++	all := cm.LoadAll("desktop-user")
++	if len(all) != 2 || all[0].Content != "root" {
++		t.Fatalf("all entries = %#v", all)
++	}
++	sh.mu.RLock()
++	if session = sh.sessions["desktop-user"]; session.entriesLoaded {
++		sh.mu.RUnlock()
++		t.Fatal("read path hydrated the cache")
++	}
++	sh.mu.RUnlock()
++
++	// A later mutation reloads, updates, and persists normally.
++	cm.Append("desktop-user", ConversationEntry{Role: "user", Content: "next"})
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	active = cm.LoadActiveBranch("desktop-user")
++	if len(active) != 3 || active[2].Content != "next" {
++		t.Fatalf("active branch after append = %#v", active)
++	}
++}
++
++func TestConversationSQLiteReleaseIdleEntriesSkipsDirtySession(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "conversation.json")
++	cm := NewPersistentConversationMemory(path)
++	defer cm.Stop()
++	cm.Save("desktop-user", []ConversationEntry{{Role: "user", Content: "keep"}})
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	cm.ensureSessionEntriesLoaded("desktop-user")
++	cm.persistStateMu.Lock()
++	cm.dirty = true
++	if cm.dirtySessions == nil {
++		cm.dirtySessions = map[string]struct{}{}
++	}
++	cm.dirtySessions["desktop-user"] = struct{}{}
++	cm.persistStateMu.Unlock()
++	sh := cm.metadataShard("desktop-user")
++	sh.mu.Lock()
++	if session := sh.sessions["desktop-user"]; session != nil {
++		session.entryCacheAt = time.Now().Add(-MemoryEntryIdleTTL - time.Minute)
++	}
++	sh.mu.Unlock()
++
++	if released := cm.ReleaseIdleEntries(time.Now(), MemoryEntryIdleTTL); released != 0 {
++		t.Fatalf("dirty session released: %d", released)
++	}
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	if got := cm.LoadActiveBranch("desktop-user"); len(got) != 1 || got[0].Content != "keep" {
++		t.Fatalf("entries = %#v", got)
++	}
++}
++
++func TestConversationSQLiteLoadAllReadsDatabaseWithoutCaching(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "conversation.json")
++	cm := NewPersistentConversationMemory(path)
++	cm.Save("desktop-user", []ConversationEntry{
++		{Role: "user", Content: "root"},
++		{Role: "assistant", Content: "child"},
++	})
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	cm.Stop()
++
++	reopened := NewPersistentConversationMemory(path)
++	defer reopened.Stop()
++	got := reopened.LoadAll("desktop-user")
++	if len(got) != 2 || got[0].Content != "root" || got[1].Content != "child" {
++		t.Fatalf("LoadAll = %#v", got)
++	}
++	sh := reopened.metadataShard("desktop-user")
++	sh.mu.RLock()
++	loaded := sh.sessions["desktop-user"].entriesLoaded
++	sh.mu.RUnlock()
++	if loaded {
++		t.Fatal("LoadAll retained the full transcript in memory")
++	}
++}
++
++func TestConversationSQLiteRewriteAllSessionsPersistsWithoutKeepingThemResident(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "conversation.json")
++	cm := NewPersistentConversationMemory(path)
++	users := []string{"desktop-user", "desktop-user:D:/project", "weixin:user-1"}
++	for _, userID := range users {
++		cm.Save(userID, []ConversationEntry{
++			{Role: "user", Content: "old " + userID},
++			{Role: "assistant", Content: "reply " + userID},
++		})
++	}
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	cm.Stop()
++
++	reopened := NewPersistentConversationMemory(path)
++	defer reopened.Stop()
++	rewritten := map[string]bool{}
++	reopened.RewriteAllSessions(func(userID string, entries []ConversationEntry) []ConversationEntry {
++		rewritten[userID] = true
++		for i := range entries {
++			if entries[i].Role == "user" {
++				entries[i].Content = "new " + userID
++			}
++		}
++		return entries
++	})
++	if len(rewritten) != len(users) {
++		t.Fatalf("rewritten users = %v", rewritten)
++	}
++	for _, userID := range users {
++		got := reopened.LoadAll(userID)
++		if len(got) != 2 || got[0].Content != "new "+userID {
++			t.Fatalf("session %q after rewrite = %#v", userID, got)
++		}
++		sh := reopened.metadataShard(userID)
++		sh.mu.RLock()
++		loaded := sh.sessions[userID] != nil && sh.sessions[userID].entriesLoaded
++		sh.mu.RUnlock()
++		if loaded {
++			t.Fatalf("session %q stayed resident after streaming rewrite", userID)
++		}
++	}
++	reopened.Stop()
++
++	again := NewPersistentConversationMemory(path)
++	defer again.Stop()
++	for _, userID := range users {
++		got := again.LoadAll(userID)
++		if len(got) != 2 || got[0].Content != "new "+userID {
++			t.Fatalf("session %q after reopen = %#v", userID, got)
++		}
++	}
++}
++
++func TestConversationSQLiteClearConversationWorksOnUnloadedSession(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "conversation.json")
++	cm := NewPersistentConversationMemory(path)
++	cm.Save("desktop-user", []ConversationEntry{
++		{Role: "user", Content: "root"},
++		{Role: "assistant", Content: "child"},
++	})
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	cm.Stop()
++
++	reopened := NewPersistentConversationMemory(path)
++	defer reopened.Stop()
++	var loaded []string
++	prev := noteSessionEntriesLoad
++	noteSessionEntriesLoad = func(userID string) {
++		loaded = append(loaded, userID)
++	}
++	t.Cleanup(func() { noteSessionEntriesLoad = prev })
++
++	reopened.ClearConversationAndDismissSlot("desktop-user")
++	if err := reopened.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	if len(loaded) != 0 {
++		t.Fatalf("clear loaded the full transcript: %v", loaded)
++	}
++	if got := reopened.LoadAll("desktop-user"); len(got) != 0 {
++		t.Fatalf("cleared session still returned %#v", got)
++	}
++	db, err := sql.Open("sqlite", conversationSQLitePath(path))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer db.Close()
++	var count int
++	if err := db.QueryRow(`SELECT count(*) FROM conversation_entries WHERE session_id='desktop-user'`).Scan(&count); err != nil {
++		t.Fatal(err)
++	}
++	if count != 0 {
++		t.Fatalf("cleared session left %d rows in SQLite", count)
++	}
++}
++
++func TestConversationSQLiteClearThenSaveBeforeFlushReplacesRows(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "conversation.json")
++	cm := NewPersistentConversationMemory(path)
++	defer cm.Stop()
++	cm.Save("desktop-user", []ConversationEntry{
++		{Role: "user", Content: "old root"},
++		{Role: "assistant", Content: "old child"},
++	})
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	cm.ClearConversationAndDismissSlot("desktop-user")
++	cm.Save("desktop-user", []ConversationEntry{{Role: "user", Content: "fresh root"}})
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	got := cm.LoadAll("desktop-user")
++	if len(got) != 1 || got[0].Content != "fresh root" {
++		t.Fatalf("entries after clear+save = %#v", got)
++	}
++	cm.Stop()
++	again := NewPersistentConversationMemory(path)
++	defer again.Stop()
++	got = again.LoadAll("desktop-user")
++	if len(got) != 1 || got[0].Content != "fresh root" {
++		t.Fatalf("reopened entries after clear+save = %#v", got)
++	}
++}
++
++func TestConversationSQLiteReleaseIdleEntriesKeepsBranchDataForSave(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "conversation.json")
++	cm := NewPersistentConversationMemory(path)
++	defer cm.Stop()
++	cm.Save("desktop-user", []ConversationEntry{
++		{Role: "user", Content: "root"},
++		{Role: "assistant", Content: "active", ID: "active", ParentID: "root", Timestamp: 2},
++	})
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	sh := cm.metadataShard("desktop-user")
++	sh.mu.Lock()
++	if s := sh.sessions["desktop-user"]; s != nil && s.entriesLoaded {
++		sh.mu.Unlock()
++		t.Fatal("FlushNow kept the transcript resident")
++	}
++	sh.mu.Unlock()
++	cm.ensureSessionEntriesLoaded("desktop-user")
++	sh.mu.Lock()
++	if s := sh.sessions["desktop-user"]; s != nil {
++		s.entryCacheAt = time.Now().Add(-MemoryEntryIdleTTL - time.Minute)
++	}
++	sh.mu.Unlock()
++	if released := cm.ReleaseIdleEntries(time.Now(), MemoryEntryIdleTTL); released != 1 {
++		t.Fatalf("released = %d", released)
++	}
++	want := cm.LoadAll("desktop-user")
++	cm.Save("desktop-user", append(cm.LoadActiveBranch("desktop-user"), ConversationEntry{Role: "user", Content: "next"}))
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	cm.Stop()
++	again := NewPersistentConversationMemory(path)
++	defer again.Stop()
++	got := again.LoadAll("desktop-user")
++	if len(got) != len(want)+1 {
++		t.Fatalf("reopened entries = %#v", got)
++	}
++	if !reflect.DeepEqual(got[len(got)-1].Content, "next") {
++		t.Fatalf("last content = %#v", got[len(got)-1].Content)
++	}
++}
++
++func TestConversationSQLiteMutationsAbortWhenEntriesLoadFails(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "conversation.json")
++	cm := NewPersistentConversationMemory(path)
++	defer cm.Stop()
++	cm.Save("desktop-user", []ConversationEntry{{Role: "user", Content: "durable"}})
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	prev := blockSessionEntriesLoad
++	blockSessionEntriesLoad = func(userID string) bool { return userID == "desktop-user" }
++	t.Cleanup(func() { blockSessionEntriesLoad = prev })
++
++	cm.Save("desktop-user", []ConversationEntry{{Role: "user", Content: "clobbered"}})
++	cm.Append("desktop-user", ConversationEntry{Role: "assistant", Content: "appended"})
++	if changed := cm.UpdateEntries("desktop-user", func(entries []ConversationEntry) ([]ConversationEntry, bool) {
++		return append(entries, ConversationEntry{Role: "user", Content: "updated"}), true
++	}); changed {
++		t.Fatal("UpdateEntries reported success after a failed transcript load")
++	}
++	if entries := cm.LoadAll("desktop-user"); len(entries) != 1 || entries[0].Content != "durable" {
++		t.Fatalf("entries after failed mutations = %#v", entries)
++	}
++
++	blockSessionEntriesLoad = nil
++	cm.Append("desktop-user", ConversationEntry{Role: "assistant", Content: "appended"})
++	if err := cm.FlushNow(); err != nil {
++		t.Fatal(err)
++	}
++	entries := cm.LoadActiveBranch("desktop-user")
++	if len(entries) != 2 || entries[0].Content != "durable" || entries[1].Content != "appended" {
++		t.Fatalf("entries after retry = %#v", entries)
++	}
++}
+diff --git a/corelib/agent/loop.go b/corelib/agent/loop.go
+index 8d69bc01a..a213dc17e 100644
+--- a/corelib/agent/loop.go
++++ b/corelib/agent/loop.go
+@@ -2215,6 +2215,12 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
+ 		if iteration >= maxIter {
+ 			extra := extendSameConversationBudget(cb, iteration, totalToolCalls)
+ 			if extra <= 0 {
++				// A stop that lands on this boundary is a cancel. Falling
++				// through reports "max iterations reached" and asks for a
++				// new message, which starts another agent.
++				if cb.ShouldStop() {
++					return finish(LoopResult{Error: "cancelled", Iterations: iteration, ToolCalls: totalToolCalls})
++				}
+ 				break
+ 			}
+ 			maxIter += extra
+diff --git a/corelib/agent/loop_test.go b/corelib/agent/loop_test.go
+index 8fd18ee19..5c8e13512 100644
+--- a/corelib/agent/loop_test.go
++++ b/corelib/agent/loop_test.go
+@@ -9198,6 +9198,17 @@ func (m *grantBudgetCallbacks) ExtendIterationBudget(usedIterations, toolCalls i
+ 	return grant
+ }
+ 
++// stopOnGrantCallbacks marks the turn stopped at the moment the budget is
++// spent. ShouldStop is still false when the loop asks for the grant.
++type stopOnGrantCallbacks struct {
++	grantBudgetCallbacks
++}
++
++func (m *stopOnGrantCallbacks) ExtendIterationBudget(int, int) int {
++	m.stopped = true
++	return 0
++}
++
+ func TestRunLoop_ExtendsTheSameConversationWhenTheBudgetRunsOut(t *testing.T) {
+ 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 		resp := map[string]interface{}{
+@@ -9297,6 +9308,53 @@ func TestApplyTurnIterationCeilingZeroMeansDoNotStart(t *testing.T) {
+ 	}
+ }
+ 
++func TestRunLoop_StopAtTheBudgetBoundaryStaysACancel(t *testing.T) {
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		resp := map[string]interface{}{
++			"choices": []map[string]interface{}{
++				{
++					"message": map[string]interface{}{
++						"role":    "assistant",
++						"content": "",
++						"tool_calls": []map[string]interface{}{
++							{
++								"id":   fmt.Sprintf("call_%d", callCounter.Add(1)),
++								"type": "function",
++								"function": map[string]interface{}{
++									"name":      "bash",
++									"arguments": `{"command":"echo loop"}`,
++								},
++							},
++						},
++					},
++					"finish_reason": "tool_calls",
++				},
++			},
++		}
++		w.Header().Set("Content-Type", "application/json")
++		json.NewEncoder(w).Encode(resp)
++	}))
++	defer server.Close()
++
++	cb := &stopOnGrantCallbacks{grantBudgetCallbacks: grantBudgetCallbacks{
++		mockCallbacks: mockCallbacks{
++			config: corelib.MaclawLLMConfig{
++				URL:   server.URL,
++				Model: "test",
++				Key:   "test-key",
++			},
++			maxIter:    1,
++			sysPrompt:  "test",
++			toolResult: "ok",
++		},
++	}}
++
++	result := RunLoop(cb, "keep going", nil, nil)
++	if result.Error != "cancelled" {
++		t.Fatalf("error = %q, want a cancel rather than a spent budget", result.Error)
++	}
++}
++
+ func TestExtendSameConversationBudgetRefusesAFreshOrOversizedGrant(t *testing.T) {
+ 	cb := &grantBudgetCallbacks{mockCallbacks: mockCallbacks{maxIter: 3}, extra: 1000}
+ 	if got := extendSameConversationBudget(cb, 3, 0); got != 0 {
+diff --git a/docs/coding-model-role-split-plan-zh.md b/docs/coding-model-role-split-plan-zh.md
+index 3da1d4d94..b1c0637ad 100644
+--- a/docs/coding-model-role-split-plan-zh.md
++++ b/docs/coding-model-role-split-plan-zh.md
+@@ -858,7 +858,7 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
+ - 不让复核阻塞交付，不让复核意见解锁权限，不用复核意见替代 verifier 事实。
+ - 不再在提示词里堆「默认委派」类软约束并指望生效（实测 0/21）。
+ - 同款时不得把复核记成「通过」（制造受审假象）。
+-- 不对 auth/quota 错误盲目重试，不让 300 轮 wave 无限续命。
++- 不对 auth/quota 错误盲目重试。还在调用工具的编码任务用原地续轮数接着做，不因轮次上限结束 agent 再重开。取消、显式停止、压不动的上下文压缩、仓库维护自己的次数上限会收尾；参数每次都不同的工具调用不会单凭轮次停掉。普通聊天续轮仍有次数上限。
+ 
+ 
+ 
+@@ -883,7 +883,7 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
+ - 跨槽兜底：编码槽在实现步骤遇到瞬时 provider 错误且本次尝试无工具/命令/文件副作用时，若两槽物化结果不同则改用 review 槽配置重试 1 次，日志记录 `[coding-role] ... fallback_from=coding fallback_to=review result=retry/ok/failed`，并在结果摘要标记 fallback；同款或已产生副作用的失败保持 `interrupted`/`failed` 不自动重放。
+ - 账本处置 API：`corelib/codingagent` 新增 `MergeReviewDisposition`（采纳/修复/拒绝+理由，拒绝必须带理由；`defer` 与未知动作仍未处理）与 `UnresolvedReviewIssues`，账本指标新增 `unresolved_issues`；`guiapp.recordCodingReviewDisposition` 可更新指定任务/触发的最新账本条目并打 `[coding-review] disposition` 日志。
+ 
+-- 迭代 wave ≤2 硬上限：`codingMaxIterationWaves=2` 覆盖本地/远程编码子代理回调与共享 `LoopContext.claimIterationExtensionForOpenTask` 的 coding 豁免（chat 续轮仍为 50）；第 3 次 refill 被拒并打印 `[agent-loop] coding iteration wave cap reached (2)`，任务按既有 interrupted/failed 语义收尾。
++- 编码续轮只加轮次：本地/远程编码子代理的 `ExtendIterationBudget` 与共享 `LoopContext.claimIterationExtensionForOpenTask` 在任务仍打开时留在同一条 agent 循环里加轮次（2026-12-18 去掉 2 波硬停，那次停机要求用户再发一条消息，等于结束 agent 后重开）。子执行上下文或父循环已取消、这一轮没有工具调用、嵌套 worker、仓库维护自身上限（`githubRepoMaintMaxIterationExtensions`）仍拒绝续轮；普通聊天续轮仍为 50。参数每次都不同的检索不会被轮次上限停成 failed。
+ - 步级熔断：`guiapp/coding_step_circuit.go` 在每轮 runResults 后统一评估，同一步 failed/verify_failed 累计 2 次（`plan_resume` 显式继续后 3 次）置 sticky `PlanPaused` 并在最终报告追加一次性通知（en/zh/zh-TW），passed 清零、显式继续只清暂停标记不清失败计数；日志 `[coding-circuit] ... action=pause_plan`。熔断不阻塞交付、不改任务结果语义。
+ - 账本 provider usage 与按角色成本：`ReviewLedgerEntry` 新增 `input_tokens/output_tokens/cached_input_tokens/cost_rmb`（provider 上报值，缺失为 0 不估算；成本优先按 provider 配置价、未配置时按默认费率卡折算，缓存 token 与主用量同规则钳制）；`SummarizeReviewLedger` 新增总量与 `ByRole`（coding/review）分列；最终复核、需求覆盖核对、计划自审、顾问四类调用经 `callLightweightLLMOnceWithContextUsage`/`codingLLMUsageTotals` 采集 usage 并入账。
+ - 父回合逐条 disposition 回灌：账本追加未处置 issue 时置一次性 `ReviewPromptPending`；下一父回合（本地 prevOutputs 通道与远程步骤提示）以 `## Runtime child-result review` 头注入有界处置提示（≤3 条目/≤6 issue/1800 runes），父回合在 ```maclaw-review-disposition 围栏内逐条回复 JSON，宿主确定性解析入账（reject 必须带理由，未知 issue/散文/未闭合围栏一律不入账），机器块从展示文本剥离；日志 `[coding-review] prompt injected` / `disposition ... source=parent_turn`。
+diff --git a/guiapp/agent_loop_context.go b/guiapp/agent_loop_context.go
+index 8e76662a9..fa2dfe4d2 100644
+--- a/guiapp/agent_loop_context.go
++++ b/guiapp/agent_loop_context.go
+@@ -596,8 +596,8 @@ func (c *LoopContext) codingSessionOpen() bool {
+ 
+ // claimIterationExtension allows one more wave of iterations in this loop.
+ // A turn that never called a tool, a light lookup, and a cancelled turn stop.
+-// An ordinary chat stops after the session wave cap; an unfinished coding
+-// task is capped at codingMaxIterationWaves (2) extra waves (doc §14.7).
++// An ordinary chat stops after the session wave cap. An unfinished coding
++// task stays in this loop and only grows its round count.
+ func (c *LoopContext) claimIterationExtension(toolCalls int) bool {
+ 	return c.claimIterationExtensionForOpenTask(toolCalls, false)
+ }
+@@ -670,18 +670,13 @@ func (c *LoopContext) claimIterationExtensionForOpenTask(toolCalls int, codingSt
+ 	if !codingStillOpen && strings.TrimSpace(c.codeSessionID) != "" {
+ 		codingStillOpen = true
+ 	}
+-	// An unfinished coding task used to bypass the wave cap so a long job could
+-	// keep refilling forever (~300 iterations per wave). Doc §14.7 caps
+-	// iteration waves at 2; reaching that pauses the task instead of silently
+-	// extending the same loop again.
+-	limit := sessionRoundContinuationMaxWaves
+-	if codingStillOpen && codingMaxIterationWaves < limit {
+-		limit = codingMaxIterationWaves
+-	}
+-	if c.iterationExtensions >= limit {
+-		if codingStillOpen {
+-			log.Printf("[agent-loop] coding iteration wave cap reached (%d); pausing task after extension %d", codingMaxIterationWaves, c.iterationExtensions)
+-		}
++	// An open coding task keeps this conversation. Stopping here used to end
++	// the agent and wait for another user message, which starts a new agent
++	// and redoes finished steps. The round count is the only thing that
++	// grows. Chat still stops at the session wave cap. Cancel, an explicit
++	// stop, and a compaction that can no longer shrink the prompt end the
++	// turn. A run of unique tool arguments does not.
++	if !codingStillOpen && c.iterationExtensions >= sessionRoundContinuationMaxWaves {
+ 		return false
+ 	}
+ 	c.iterationExtensions++
+diff --git a/guiapp/ai_assistant_ui_state_sqlite.go b/guiapp/ai_assistant_ui_state_sqlite.go
+index fc0dc255e..3674739f5 100644
+--- a/guiapp/ai_assistant_ui_state_sqlite.go
++++ b/guiapp/ai_assistant_ui_state_sqlite.go
+@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS ai_assistant_ui_message_fields (
+     PRIMARY KEY(location, message_position, field_path)
+ );
+ CREATE INDEX IF NOT EXISTS idx_ai_assistant_ui_message_fields_path ON ai_assistant_ui_message_fields(field_path);
++CREATE INDEX IF NOT EXISTS idx_ai_assistant_ui_message_fields_location_path ON ai_assistant_ui_message_fields(location, field_path);
+ CREATE TABLE IF NOT EXISTS ai_assistant_ui_prompts (
+     position INTEGER PRIMARY KEY,
+     prompt TEXT NOT NULL
+@@ -72,15 +73,11 @@ type aiAssistantUIStateDatabase struct {
+ 	db       *sql.DB
+ 	path     string
+ 	imported bool
+-	// archiveCache holds the decoded archive rows so a UI-state save can merge
+-	// against them without re-reading and decoding the whole archive table on
+-	// every 300ms-quiet save. All archive reads/writes run under
+-	// aiAssistantUIStateMu; writes, clears, imports and DB close invalidate it.
+-	archiveCache      []map[string]interface{}
+-	archiveCacheValid bool
+ 	// messageSignatures keeps the last committed snapshot and signature per
+-	// message so an unchanged history row does not JSON-encode and SHA-256 its
+-	// full body on every 300ms-quiet stream save. Updated only after commit.
++	// hot message so an unchanged history row does not JSON-encode and SHA-256
++	// its full body on every 300ms-quiet stream save. Updated only after
++	// commit. Archive rows are never cached here: the archive can be hundreds
++	// of large messages and must stay in SQLite.
+ 	messageSignatures map[int]map[string]aiAssistantUIMessageSignatureEntry
+ }
+ 
+@@ -224,8 +221,6 @@ func (a *App) importLegacyAIAssistantUIStateLocked(db *sql.DB) error {
+ 		return err
+ 	}
+ 	if store := a.aiAssistantUIStateDB; store != nil {
+-		store.archiveCache = nil
+-		store.archiveCacheValid = false
+ 		store.messageSignatures = nil
+ 	}
+ 	return nil
+@@ -429,8 +424,6 @@ func (a *App) clearAIAssistantUIStateLocked() error {
+ 		return err
+ 	}
+ 	if store := a.aiAssistantUIStateDB; store != nil {
+-		store.archiveCache = nil
+-		store.archiveCacheValid = false
+ 		store.messageSignatures = nil
+ 	}
+ 	return nil
+diff --git a/guiapp/app.go b/guiapp/app.go
+index ef9ca89c3..9d963416f 100644
+--- a/guiapp/app.go
++++ b/guiapp/app.go
+@@ -379,15 +379,20 @@ type App struct {
+ 	// 的读者与写的人之间没有 happens-before，race detector 会报出数据竞争
+ 	// （写方：initEarlyClassifier；读方：newIMMessageHandler 构造 IM 处理器时
+ 	// 抄的那一份）。这把锁给并发读者一条安全的读路，语义不变。
+-	classifierMu             sync.Mutex
+-	embeddingActivated       atomic.Bool  // ensures activateEmbedderAsync runs at most once
+-	intentEmbeddingActive    atomic.Bool  // ensures UIC-only embedding activation runs at most once
+-	frontendDOMReady         atomic.Bool  // set when Wails OnDomReady fires (may be about:blank)
+-	frontendHTMLReady        atomic.Bool  // set when index.html boot-ping arrives
+-	frontendReactReady       atomic.Bool  // set when main.tsx boot-ping arrives
+-	hubVersionToastPending   atomic.Value // map[string]interface{}; replayed in markFrontendReactReady (events before React loads are lost)
+-	frontendEnvCheckDone     atomic.Bool  // set when env-check-done has been emitted
+-	frontendEnvCheckPromoted atomic.Bool  // set when compact splash has been dismissed from Go
++	classifierMu           sync.Mutex
++	embeddingActivated     atomic.Bool  // ensures activateEmbedderAsync runs at most once
++	intentEmbeddingActive  atomic.Bool  // ensures UIC-only embedding activation runs at most once
++	frontendDOMReady       atomic.Bool  // set when Wails OnDomReady fires (may be about:blank)
++	frontendHTMLReady      atomic.Bool  // set when index.html boot-ping arrives
++	frontendReactReady     atomic.Bool  // set when main.tsx boot-ping arrives
++	hubVersionToastPending atomic.Value // map[string]interface{}; replayed in markFrontendReactReady (events before React loads are lost)
++	// pendingForegroundRounds buffers foreground-round-started events emitted
++	// before main.tsx subscribes (startup auto-continuations race the boot
++	// ping); replayed in markFrontendReactReady, same pattern as the toast.
++	pendingForegroundRoundsMu sync.Mutex
++	pendingForegroundRounds   map[string]AIAssistantStreamEvent
++	frontendEnvCheckDone      atomic.Bool // set when env-check-done has been emitted
++	frontendEnvCheckPromoted  atomic.Bool // set when compact splash has been dismissed from Go
+ 	// splashPaintsDuringStartup is set for the normal click launch, where the
+ 	// WebView is created on the UI thread while startup runs. Callers that
+ 	// show the window only after startup returns leave it false: nothing can
+@@ -3737,6 +3742,7 @@ func (a *App) markFrontendReactReady() {
+ 		a.emitEvent("env-check-done")
+ 	}
+ 	a.flushHubVersionToast()
++	a.replayPendingForegroundRounds()
+ 	go a.applyPendingCloudWorkspaceShare()
+ }
+ 
+diff --git a/guiapp/app_wails_bindings.go b/guiapp/app_wails_bindings.go
+index 1688d54f2..98f912a41 100644
+--- a/guiapp/app_wails_bindings.go
++++ b/guiapp/app_wails_bindings.go
+@@ -3909,6 +3909,16 @@ func (a *App) emitAIAssistantStreamEvent(name string, event AIAssistantStreamEve
+ 	// not be gated on the local ctx — a watched turn relays even when the
+ 	// panel surface is not up yet.
+ 	a.relayRemoteStreamEvent(name, event)
++	// A backend-initiated round (startup auto-continuation) can announce its
++	// round before main.tsx subscribes; without a replay the panel never opens
++	// the round and drops every later stream event as unmatched.
++	if name == "ai-assistant-foreground-round-started" {
++		if a.frontendReactReady.Load() {
++			a.forgetPendingForegroundRound(event.RequestID)
++		} else {
++			a.rememberPendingForegroundRound(event)
++		}
++	}
+ 	if a.ctx == nil {
+ 		return
+ 	}
+@@ -3925,6 +3935,42 @@ func (a *App) emitAIAssistantStreamEvent(name string, event AIAssistantStreamEve
+ // tokens/progress arrive. Without it the frontend drops every stream event
+ // whose request_id matches no round. Same event the session-round, goal, and
+ // horizon continuations emit; ACP Mode B does this in mirrorACPToGUI.
++func (a *App) rememberPendingForegroundRound(event AIAssistantStreamEvent) {
++	if a == nil || strings.TrimSpace(event.RequestID) == "" {
++		return
++	}
++	a.pendingForegroundRoundsMu.Lock()
++	defer a.pendingForegroundRoundsMu.Unlock()
++	if a.pendingForegroundRounds == nil {
++		a.pendingForegroundRounds = map[string]AIAssistantStreamEvent{}
++	}
++	a.pendingForegroundRounds[event.RequestID] = event
++}
++
++func (a *App) forgetPendingForegroundRound(requestID string) {
++	if a == nil || strings.TrimSpace(requestID) == "" {
++		return
++	}
++	a.pendingForegroundRoundsMu.Lock()
++	defer a.pendingForegroundRoundsMu.Unlock()
++	delete(a.pendingForegroundRounds, requestID)
++}
++
++// replayPendingForegroundRounds re-announces rounds that started before the
++// frontend subscribed. One-shot via markFrontendReactReady's CompareAndSwap.
++func (a *App) replayPendingForegroundRounds() {
++	if a == nil {
++		return
++	}
++	a.pendingForegroundRoundsMu.Lock()
++	pending := a.pendingForegroundRounds
++	a.pendingForegroundRounds = nil
++	a.pendingForegroundRoundsMu.Unlock()
++	for _, ev := range pending {
++		a.emitAIAssistantStreamEvent("ai-assistant-foreground-round-started", ev)
++	}
++}
++
+ func (a *App) emitAIAssistantForegroundRoundStarted(requestID, sessionKey, prompt, displayText string) {
+ 	if requestID == "" {
+ 		return
+@@ -3951,6 +3997,9 @@ func (a *App) emitAIAssistantResponse(requestID string, resp *IMAgentResponse) (
+ 	if resp == nil {
+ 		resp = &IMAgentResponse{}
+ 	}
++	// The round reached its terminal response; a pending replay of its
++	// round-started event would open a round that never ends.
++	a.forgetPendingForegroundRound(requestID)
+ 	resp.RequestID = requestID
+ 	normalizeArtifactResponseSource(resp)
+ 	if canonicalIMResponseSourceKind(resp.ResponseSource).IsArtifactDelivery() || strings.TrimSpace(resp.LocalFilePath) != "" || hasNonEmptyString(resp.LocalFilePaths) {
+diff --git a/guiapp/coding_subagent.go b/guiapp/coding_subagent.go
+index ca41c364f..5db40919f 100644
+--- a/guiapp/coding_subagent.go
++++ b/guiapp/coding_subagent.go
+@@ -1971,41 +1971,39 @@ func (c *codingSubAgentCallbacks) GetMaxIterations() int {
+ 		}
+ 		return n
+ 	}
+-	// Per-task hard cap: SubAgent executes a single focused task, not an
+-	// open-ended conversation. 80 iterations is generous for any single task
+-	// (typical tasks complete in 10-30 iterations). Without this cap the
+-	// fallback is MaxAgentIterationsCap=300, which allows the SubAgent to
+-	// run for 20+ minutes if it gets stuck in a non-repeating failure loop
+-	// (e.g. repeatedly editing a script with different content then running
+-	// it — each iteration has unique args so drift detection won't trigger).
++	// No loop budget: one wave is the per-task size. ExtendIterationBudget
++	// adds the same wave again in this loop. 80 is not a hard stop.
+ 	return codingSubAgentPerTaskMaxIterations
+ }
+ 
+-// codingMaxIterationWaves bounds how many extra iteration waves one coding
+-// task may claim (doc §14.7: iteration waves are capped at 2). Reaching the
+-// cap pauses the task instead of refilling it forever; the caller's normal
+-// handoff/continuation path reports the pause to the user.
+-const codingMaxIterationWaves = 2
+-
+ // ExtendIterationBudget gives this same coding conversation another wave of
+-// iterations. The task stays in this loop until it finishes. Nested workers
+-// keep their small budget. A cancelled turn and a turn that never called a
+-// tool stop. After codingMaxIterationWaves refills the task pauses.
++// iterations. The task stays in this loop: only the round count grows.
++// Ending the agent and starting another one would drop the tool transcript
++// and redo finished steps. Nested workers keep their small budget. A
++// cancelled turn, a turn that never called a tool, and a repo-maintenance
++// job that already spent its own cap stop. Repeated unique commands do not
++// by themselves end the turn; cancel, an explicit stop, and a compaction
++// that can no longer shrink the prompt do.
+ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int {
+ 	if c == nil || c.subagent == nil || toolCalls <= 0 {
+ 		return 0
+ 	}
+-	if c.subagent.horizonPosture || c.subagent.nestDepth > 0 {
++	if c.subagent.horizonPosture {
+ 		return 0
+ 	}
+-	if c.subagent.loopCtx != nil && c.subagent.loopCtx.IsCancelled() {
++	// Nested children keep their small role budget per wave, but continue in
++	// the same loop without a wave bound, like the root loop: an explorer
++	// dying at 64 mid-research and making the operator re-send 继续 over and
++	// over is the pain these waves replace. A genuine dead loop is still
++	// stopped by the loop's drift detector, cancel, explicit stop, the
++	// repo-maint cap and a turn that never calls a tool.
++	if c.subagent.executionCtx != nil && c.subagent.executionCtx.Err() != nil {
+ 		return 0
+ 	}
+-	if c.repoMaintIterationCapped() {
++	if c.subagent.loopCtx != nil && c.subagent.loopCtx.IsCancelled() {
+ 		return 0
+ 	}
+-	if c.iterationExtensions >= codingMaxIterationWaves {
+-		log.Printf("[coding-subagent] iteration wave cap reached (%d); pausing task after %d iterations", codingMaxIterationWaves, used)
++	if c.repoMaintIterationCapped() {
+ 		return 0
+ 	}
+ 	extra := c.GetMaxIterations()
+@@ -20446,20 +20444,20 @@ const (
+ 	codingSubAgentDynamicSelectionContextMaxRunes     = 240
+ 	codingSubAgentPromptBulletMaxRunes                = 160
+ 
+-	// codingSubAgentPerTaskMaxIterations is the hard iteration cap for a
+-	// single SubAgent task. This prevents the SubAgent from blocking the
+-	// main UI thread indefinitely when it gets stuck in a non-repeating
+-	// failure loop (e.g. repeatedly trying different workarounds for a
+-	// platform-specific issue where each attempt has unique args/results,
+-	// so the built-in drift detector in RunLoop never triggers).
+-	//
+-	// 80 iterations is generous for focused single-task execution (typical
+-	// tasks complete in 10-30 iterations). Beyond 80, the task is almost
+-	// certainly stuck and should be reported as failed.
++	// codingSubAgentPerTaskMaxIterations is one wave when this callback has
++	// no loop budget (tests, and a subagent built without a LoopContext).
++	// A workbench turn uses the loop budget instead, clamped to
++	// MaxAgentIterationsCap. ExtendIterationBudget keeps adding that same
++	// wave in place. Do not treat 80 as a failure: unique tool arguments
++	// do not trip the drift detector, and stopping here ends the agent.
++	// Horizon posture does not use this wave; it returns no extra iterations.
++	// Nested children use it as one wave per claim, without a wave bound
++	// (ExtendIterationBudget keeps adding it in place). RunTaskWithSubAgent
++	// runs on the agent loop, not the UI thread.
+ 	codingSubAgentPerTaskMaxIterations = 80
+ 
+-	// Full coding workbench (create-task pure coding) allows longer multi-step
+-	// exploration + implement + verify cycles, closer to Claude Code sessions.
++	// Full coding workbench with no loop budget uses a longer wave for
++	// explore + implement + verify. A published loop budget replaces it.
+ 	codingSubAgentFullEnvMaxIterations = 120
+ )
+ 
+diff --git a/guiapp/coding_subagent_spawn_test.go b/guiapp/coding_subagent_spawn_test.go
+index 9b1c08b60..3a7324232 100644
+--- a/guiapp/coding_subagent_spawn_test.go
++++ b/guiapp/coding_subagent_spawn_test.go
+@@ -1027,3 +1027,19 @@ func TestRemoteBugInvestigationRootWaitsForReadOnlyChild(t *testing.T) {
+ 		t.Fatalf("remote review edit: %q", edit)
+ 	}
+ }
++
++func TestNestedCodingExtendIterationBudgetContinuesWithoutWaveBound(t *testing.T) {
++	mk := func(ext int) *codingSubAgentCallbacks {
++		return &codingSubAgentCallbacks{
++			subagent:            &CodingSubAgent{nestDepth: 1, role: codingRoleExplorer},
++			iterationExtensions: ext,
++		}
++	}
++	wave := codingSpawnRoleMaxIterations(codingRoleExplorer)
++	if got := mk(0).ExtendIterationBudget(64, 3); got != wave {
++		t.Fatalf("first nested wave = %d, want %d", got, wave)
++	}
++	if got := mk(codingSubAgentPerTaskMaxIterations).ExtendIterationBudget(64, 3); got != wave {
++		t.Fatalf("nested continuation must not be wave-bounded, got %d", got)
++	}
++}
+diff --git a/guiapp/coding_workbench_continuation_test.go b/guiapp/coding_workbench_continuation_test.go
+index 27b62d57d..81e3916cf 100644
+--- a/guiapp/coding_workbench_continuation_test.go
++++ b/guiapp/coding_workbench_continuation_test.go
+@@ -1,6 +1,7 @@
+ package guiapp
+ 
+ import (
++	"context"
+ 	"strings"
+ 	"testing"
+ 	"time"
+@@ -230,13 +231,40 @@ func TestCodingLoopRefillsIterationsInTheSameConversation(t *testing.T) {
+ 	if got := root.ExtendIterationBudget(80, 12); got != codingSubAgentPerTaskMaxIterations {
+ 		t.Fatalf("refill = %d, want another %d iterations of the same task", got, codingSubAgentPerTaskMaxIterations)
+ 	}
+-	root.iterationExtensions = codingMaxIterationWaves - 1
+-	if got := root.ExtendIterationBudget(80, 12); got != codingSubAgentPerTaskMaxIterations {
+-		t.Fatalf("last allowed coding wave was refused: refill = %d", got)
+-	}
+-	root.iterationExtensions = codingMaxIterationWaves
+-	if got := root.ExtendIterationBudget(80, 12); got != 0 {
+-		t.Fatalf("coding wave cap did not pause the task: refill = %d", got)
++	// Past the old two-wave pause the same agent still only grows its round
++	// count. Stopping here would end the agent and wait for another message.
++	root.iterationExtensions = 40
++	if got := root.ExtendIterationBudget(900, 12); got != codingSubAgentPerTaskMaxIterations {
++		t.Fatalf("coding refill paused the same agent: refill = %d", got)
++	}
++	if root.iterationExtensions != 41 {
++		t.Fatalf("iterationExtensions = %d, want 41", root.iterationExtensions)
++	}
++	cancelled := NewLoopContext("coding-cancel", 80, nil)
++	cancelled.Cancel()
++	stopped := &codingSubAgentCallbacks{subagent: &CodingSubAgent{loopCtx: cancelled}}
++	if got := stopped.ExtendIterationBudget(80, 12); got != 0 {
++		t.Fatalf("cancelled coding turn was refilled by %d", got)
++	}
++	childCtx, childCancel := context.WithCancel(context.Background())
++	childCancel()
++	childStopped := &codingSubAgentCallbacks{subagent: &CodingSubAgent{executionCtx: childCtx, loopCtx: NewLoopContext("coding-child-live", 80, nil)}}
++	if got := childStopped.ExtendIterationBudget(80, 12); got != 0 {
++		t.Fatalf("cancelled coding child was refilled by %d", got)
++	}
++	owner := "desktop-user:repo-maint-wave"
++	repoMaintActiveUsers.Store(owner, t.TempDir())
++	t.Cleanup(func() { repoMaintActiveUsers.Delete(owner) })
++	maint := &codingSubAgentCallbacks{subagent: &CodingSubAgent{
++		handler:           &IMMessageHandler{app: &App{}},
++		permissionOwnerID: owner,
++	}}
++	maint.iterationExtensions = githubRepoMaintMaxIterationExtensions - 1
++	if got := maint.ExtendIterationBudget(80, 4); got != codingSubAgentPerTaskMaxIterations {
++		t.Fatalf("repo maint wave under its cap = %d", got)
++	}
++	if got := maint.ExtendIterationBudget(80, 4); got != 0 || maint.iterationExtensions != githubRepoMaintMaxIterationExtensions {
++		t.Fatalf("repo maint past its cap refill=%d extensions=%d", got, maint.iterationExtensions)
+ 	}
+ 
+ 	parent := NewLoopContext("coding-parent", 80, nil)
+@@ -266,13 +294,24 @@ func TestCodingLoopRefillsIterationsInTheSameConversation(t *testing.T) {
+ 	if got := remote.ExtendIterationBudget(300, 20); got != config.MaxAgentIterationsCap {
+ 		t.Fatalf("remote refill = %d, want the root budget", got)
+ 	}
+-	remote.iterationExtensions = codingMaxIterationWaves - 1
+-	if got := remote.ExtendIterationBudget(300, 20); got != config.MaxAgentIterationsCap {
+-		t.Fatalf("last allowed remote coding wave was refused: refill = %d", got)
++	remote.iterationExtensions = 40
++	if got := remote.ExtendIterationBudget(900, 20); got != config.MaxAgentIterationsCap {
++		t.Fatalf("remote coding refill paused the same agent: refill = %d", got)
+ 	}
+-	remote.iterationExtensions = codingMaxIterationWaves
+-	if got := remote.ExtendIterationBudget(300, 20); got != 0 {
+-		t.Fatalf("remote coding wave cap did not pause the task: refill = %d", got)
++	if remote.iterationExtensions != 41 {
++		t.Fatalf("remote iterationExtensions = %d, want 41", remote.iterationExtensions)
++	}
++	remoteCancelled := NewLoopContext("remote-cancel", 80, nil)
++	remoteCancelled.Cancel()
++	remoteStopped := &remoteCodingCallbacks{agent: &RemoteCodingSubAgent{loopCtx: remoteCancelled}}
++	if got := remoteStopped.ExtendIterationBudget(300, 20); got != 0 {
++		t.Fatalf("cancelled remote coding turn was refilled by %d", got)
++	}
++	remoteChild, remoteChildCancel := context.WithCancel(context.Background())
++	remoteChildCancel()
++	remoteChildStopped := &remoteCodingCallbacks{agent: &RemoteCodingSubAgent{executionCtx: remoteChild, loopCtx: NewLoopContext("remote-child-live", 80, nil)}}
++	if got := remoteChildStopped.ExtendIterationBudget(300, 20); got != 0 {
++		t.Fatalf("cancelled remote child was refilled by %d", got)
+ 	}
+ 	remote.agent.nestDepth = 1
+ 	if got := remote.ExtendIterationBudget(300, 20); got != 0 {
+diff --git a/guiapp/conversation_view_archive.go b/guiapp/conversation_view_archive.go
+index c13d61565..3010d3528 100644
+--- a/guiapp/conversation_view_archive.go
++++ b/guiapp/conversation_view_archive.go
+@@ -1,6 +1,7 @@
+ package guiapp
+ 
+ import (
++	"fmt"
+ 	"log"
+ 	"strings"
+ )
+@@ -23,34 +24,38 @@ func (a *App) readAIAssistantUIArchiveMapsLocked() []map[string]interface{} {
+ 	if err != nil {
+ 		return []map[string]interface{}{}
+ 	}
+-	store := a.aiAssistantUIStateDB
+-	if store != nil && store.archiveCacheValid {
+-		return store.archiveCache
+-	}
++	// Do not retain the decoded archive in memory: the archive can hold
++	// hundreds of large messages, and most saves never need their bodies.
+ 	messages, err := loadAIAssistantUIMessageRows(db, aiAssistantUIArchiveLocation)
+ 	if err != nil {
+ 		return []map[string]interface{}{}
+ 	}
+-	if store != nil {
+-		store.archiveCache = messages
+-		store.archiveCacheValid = true
+-	}
+ 	return messages
+ }
+ 
+-func (a *App) readAIAssistantUIArchiveLocked() []interface{} {
+-	return mapsToAny(a.readAIAssistantUIArchiveMapsLocked())
+-}
+-
+ func (a *App) readAIAssistantUIMessagesLocked() []map[string]interface{} {
+ 	if a == nil {
+ 		return nil
+ 	}
+-	state, err := a.loadAIAssistantUIStateLocked()
++	db, err := a.aiAssistantUIStateDBLocked()
++	if err != nil {
++		return nil
++	}
++	messages, err := loadAIAssistantUIMessageRows(db, aiAssistantUIHotLocation)
+ 	if err != nil {
+ 		return nil
+ 	}
+-	return state.Messages
++	out := make([]map[string]interface{}, 0, len(messages))
++	for _, message := range messages {
++		if message == nil {
++			continue
++		}
++		normalizeAIAssistantUIMessage(message)
++		if isPersistableAIAssistantUIMessage(message) {
++			out = append(out, message)
++		}
++	}
++	return out
+ }
+ 
+ func (a *App) writeAIAssistantUIArchiveLocked(messages []interface{}) error {
+@@ -58,33 +63,21 @@ func (a *App) writeAIAssistantUIArchiveLocked(messages []interface{}) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	store := a.aiAssistantUIStateDB
+-	var cache map[string]aiAssistantUIMessageSignatureEntry
+-	if store != nil && store.messageSignatures != nil {
+-		cache = store.messageSignatures[aiAssistantUIArchiveLocation]
+-	}
+ 	tx, err := db.Begin()
+ 	if err != nil {
+ 		return err
+ 	}
+ 	defer func() { _ = tx.Rollback() }()
+-	nextCache, err := writeAIAssistantUIArchiveTxWithCache(tx, messages, cache)
+-	if err != nil {
++	if err := writeAIAssistantUIArchiveTx(tx, messages); err != nil {
+ 		return err
+ 	}
+ 	if err := tx.Commit(); err != nil {
+ 		return err
+ 	}
+-	if store != nil {
+-		if store.messageSignatures == nil {
+-			store.messageSignatures = map[int]map[string]aiAssistantUIMessageSignatureEntry{}
+-		}
+-		store.messageSignatures[aiAssistantUIArchiveLocation] = nextCache
+-		// Drop the decoded cache rather than retaining caller-owned maps. The
+-		// next read reloads once; unchanged archives stay cached across the
+-		// many hot-tail saves that happen while a turn streams.
+-		store.archiveCache = nil
+-		store.archiveCacheValid = false
++	// Never retain a clone of the full archive as a signature cache; only the
++	// small hot tail is worth caching across streaming saves.
++	if store := a.aiAssistantUIStateDB; store != nil && store.messageSignatures != nil {
++		delete(store.messageSignatures, aiAssistantUIArchiveLocation)
+ 	}
+ 	return nil
+ }
+@@ -112,7 +105,212 @@ func (a *App) readAIAssistantUIArchiveCountLocked() int {
+ // The caller holds aiAssistantUIStateMu. Archive rows are written here. Hot
+ // rows are written here only when includeDisk is false and the loaded
+ // transcript was longer than the hot tail.
++//
++// The common path decides the window from a lightweight archive index (ids,
++// roles, stay-hot flags) and reads/writes only the archive rows that move or
++// change. Full message bodies are decoded only for the hot tail and for rows
++// that leave the archive.
+ func (a *App) windowAIAssistantUIStateLocked(state *AIAssistantUIState, includeDisk bool) error {
++	if a == nil || state == nil {
++		return nil
++	}
++	db, err := a.aiAssistantUIStateDBLocked()
++	if err != nil {
++		return err
++	}
++	meta, ok, err := loadAIAssistantUIArchiveMeta(db)
++	if err != nil {
++		return err
++	}
++	if !ok {
++		return a.windowAIAssistantUIStateFullLocked(state, includeDisk)
++	}
++	storedCount := len(state.Messages)
++	newer := append([]map[string]interface{}(nil), state.Messages...)
++	if includeDisk {
++		diskHot := a.readAIAssistantUIMessagesLocked()
++		if aiUIMessagesHaveIDs(diskHot) && aiUIMessagesHaveIDs(newer) {
++			newer = mergeAIMessagesByID(diskHot, newer)
++		} else {
++			newer = mergeConversationViewMaps(diskHot, newer)
++		}
++	}
++	newerByID := make(map[string]int, len(newer))
++	for i, message := range newer {
++		id := conversationMessageID(message)
++		if id == "" {
++			return a.windowAIAssistantUIStateFullLocked(state, includeDisk)
++		}
++		if _, dup := newerByID[id]; dup {
++			return a.windowAIAssistantUIStateFullLocked(state, includeDisk)
++		}
++		newerByID[id] = i
++	}
++	overlapPositions := make([]int, 0)
++	for _, entry := range meta {
++		if _, overridden := newerByID[entry.ID]; overridden {
++			overlapPositions = append(overlapPositions, entry.Position)
++		}
++	}
++	if len(overlapPositions) > 0 {
++		payloads, err := loadAIAssistantUIMessageRowsAtPositions(db, aiAssistantUIArchiveLocation, overlapPositions)
++		if err != nil {
++			return err
++		}
++		for _, entry := range meta {
++			index, overridden := newerByID[entry.ID]
++			if !overridden {
++				continue
++			}
++			archived := payloads[entry.Position]
++			if archived == nil {
++				continue
++			}
++			if timeline := codingTimelineValue(archived); timeline != nil && codingTimelineValue(newer[index]) == nil {
++				if next, ok := messageWithCodingTimeline(newer[index], timeline).(map[string]interface{}); ok {
++					newer[index] = next
++				}
++			}
++		}
++	}
++	records := make([]aiUIRecord, 0, len(meta)+len(newer))
++	for _, entry := range meta {
++		if _, overridden := newerByID[entry.ID]; overridden {
++			continue
++		}
++		records = append(records, aiUIRecord{
++			id:              entry.ID,
++			role:            strings.ToLower(strings.TrimSpace(entry.Role)),
++			stayHot:         entry.StayHot,
++			local:           entry.Local,
++			fromArchive:     true,
++			archivePosition: entry.Position,
++			signature:       entry.Signature,
++		})
++	}
++	for _, message := range newer {
++		role, _ := message["role"].(string)
++		records = append(records, aiUIRecord{
++			id:      conversationMessageID(message),
++			role:    strings.ToLower(strings.TrimSpace(role)),
++			stayHot: conversationViewStayHot(message),
++			local:   conversationViewIsLocal(message),
++			message: message,
++		})
++	}
++	n := len(records)
++	roleAt := func(i int) string {
++		if i < 0 || i >= n {
++			return ""
++		}
++		return records[i].role
++	}
++	stayHotAt := func(i int) bool {
++		if i < 0 || i >= n {
++			return false
++		}
++		return records[i].stayHot
++	}
++	cut := conversationViewCut(n, roleAt, stayHotAt)
++	hotRecords := records[cut:]
++	earlierRecords := records[:cut]
++	if len(earlierRecords) > conversationViewArchiveMax {
++		earlierRecords = earlierRecords[len(earlierRecords)-conversationViewArchiveMax:]
++	}
++	hotArchivePositions := make([]int, 0)
++	for _, record := range hotRecords {
++		if record.fromArchive {
++			hotArchivePositions = append(hotArchivePositions, record.archivePosition)
++		}
++	}
++	hotPayloads := map[int]map[string]interface{}{}
++	if len(hotArchivePositions) > 0 {
++		hotPayloads, err = loadAIAssistantUIMessageRowsAtPositions(db, aiAssistantUIArchiveLocation, hotArchivePositions)
++		if err != nil {
++			return err
++		}
++	}
++	hot := make([]map[string]interface{}, 0, len(hotRecords))
++	for _, record := range hotRecords {
++		if !record.fromArchive {
++			hot = append(hot, record.message)
++			continue
++		}
++		message := hotPayloads[record.archivePosition]
++		if message == nil {
++			return fmt.Errorf("archived message %q at position %d is missing", record.id, record.archivePosition)
++		}
++		hot = append(hot, message)
++	}
++	archivedCount := 0
++	for _, record := range earlierRecords {
++		if record.local {
++			archivedCount++
++		}
++	}
++	state.Messages = hot
++	state.ArchivedCount = archivedCount
++
++	archiveSame := len(earlierRecords) == len(meta)
++	if archiveSame {
++		for i := range earlierRecords {
++			record := earlierRecords[i]
++			old := meta[i]
++			if record.id != old.ID {
++				archiveSame = false
++				break
++			}
++			if record.fromArchive {
++				continue
++			}
++			signature := record.signature
++			if signature == "" {
++				signature, err = aiAssistantUIMessageSignature(record.message)
++				if err != nil {
++					return err
++				}
++				earlierRecords[i].signature = signature
++			}
++			if signature != old.Signature {
++				archiveSame = false
++				break
++			}
++		}
++	}
++	if archiveSame {
++		if includeDisk || storedCount == len(hot) {
++			return nil
++		}
++		// Load path: the archive did not change, but a wider stored hot tail
++		// still needs to be normalized.
++		path := a.aiAssistantUIStateDBPath()
++		state.StoragePath = ""
++		if err := a.saveAIAssistantUIStateLocked(*state); err != nil {
++			return err
++		}
++		log.Printf("[paths] ai_assistant_ui_state windowed path=%q hot=%d archived=%d", path, len(hot), len(earlierRecords))
++		return nil
++	}
++	if err := a.writeAIAssistantUIArchiveRecordsLocked(db, meta, earlierRecords); err != nil {
++		return err
++	}
++	if includeDisk {
++		return nil
++	}
++	path := a.aiAssistantUIStateDBPath()
++	state.StoragePath = ""
++	if err := a.saveAIAssistantUIStateLocked(*state); err != nil {
++		return err
++	}
++	log.Printf("[paths] ai_assistant_ui_state windowed path=%q hot=%d archived=%d", path, len(hot), len(earlierRecords))
++	return nil
++}
++
++// windowAIAssistantUIStateFullLocked is the legacy full-map fallback for
++// archive rows without usable ids (or duplicate ids) that need the rewrite
++// path. It decodes the archive once and writes it through the generic row
++// writer.
++func (a *App) windowAIAssistantUIStateFullLocked(state *AIAssistantUIState, includeDisk bool) error {
+ 	if a == nil || state == nil {
+ 		return nil
+ 	}
+@@ -152,14 +350,25 @@ func (a *App) LoadAIAssistantUIArchive() []map[string]interface{} {
+ 	aiAssistantUIStateMu.Lock()
+ 	defer aiAssistantUIStateMu.Unlock()
+ 
+-	out := make([]map[string]interface{}, 0)
+-	for _, message := range a.readAIAssistantUIArchiveLocked() {
+-		if !conversationViewIsLocal(message) {
++	if a == nil {
++		return []map[string]interface{}{}
++	}
++	db, err := a.aiAssistantUIStateDBLocked()
++	if err != nil {
++		return []map[string]interface{}{}
++	}
++	// Filter in SQL so project-scoped rows sharing the archive table are never
++	// decoded for the desktop archive view.
++	messages, err := loadAIAssistantUILocalMessageRows(db, aiAssistantUIArchiveLocation)
++	if err != nil {
++		return []map[string]interface{}{}
++	}
++	out := make([]map[string]interface{}, 0, len(messages))
++	for _, message := range messages {
++		if message == nil || !conversationViewIsLocal(message) {
+ 			continue
+ 		}
+-		if mapped := conversationViewMap(message); mapped != nil {
+-			out = append(out, mapped)
+-		}
++		out = append(out, message)
+ 	}
+ 	return out
+ }
+diff --git a/guiapp/conversation_view_archive_meta.go b/guiapp/conversation_view_archive_meta.go
+new file mode 100644
+index 000000000..5196ce691
+--- /dev/null
++++ b/guiapp/conversation_view_archive_meta.go
+@@ -0,0 +1,572 @@
++package guiapp
++
++import (
++	"database/sql"
++	"fmt"
++	"strings"
++)
++
++// aiAssistantUIArchiveMeta is the lightweight index of one archived UI-state
++// row. It carries everything the hot/archive window needs to place a row
++// (identity, role, stay-hot flags, local scope) without decoding its content or
++// reasoning fields into maps. Callers load the payload only for rows that
++// actually move or are returned.
++type aiAssistantUIArchiveMeta struct {
++	Position  int
++	ID        string
++	Role      string
++	Local     bool
++	Signature string
++	StayHot   bool
++}
++
++type aiUIArchiveSlotFields struct {
++	unfinishedNonEmpty   bool
++	unfinishedStatus     string
++	confirmationNonEmpty bool
++	confirmationStatus   string
++}
++
++// loadAIAssistantUIArchiveMeta returns the ordered archive row metadata and
++// whether it is safe to use the metadata window path. Rows with a missing or
++// duplicate message id fall back to the full-map path so legacy/rewrite
++// handling stays intact.
++func loadAIAssistantUIArchiveMeta(db *sql.DB) ([]aiAssistantUIArchiveMeta, bool, error) {
++	rows, err := db.Query(`SELECT position, message_id, role, COALESCE(session_key, ''), signature
++		FROM ai_assistant_ui_messages WHERE location=? ORDER BY position`, aiAssistantUIArchiveLocation)
++	if err != nil {
++		return nil, false, err
++	}
++	metas := make([]aiAssistantUIArchiveMeta, 0)
++	seen := map[string]struct{}{}
++	valid := true
++	for rows.Next() {
++		var meta aiAssistantUIArchiveMeta
++		var sessionKey string
++		if err := rows.Scan(&meta.Position, &meta.ID, &meta.Role, &sessionKey, &meta.Signature); err != nil {
++			_ = rows.Close()
++			return nil, false, err
++		}
++		meta.ID = strings.TrimSpace(meta.ID)
++		meta.Local = aiUILocalSessionKey(sessionKey)
++		metas = append(metas, meta)
++	}
++	if err := rows.Err(); err != nil {
++		_ = rows.Close()
++		return nil, false, err
++	}
++	_ = rows.Close()
++	for i := range metas {
++		id := strings.TrimSpace(metas[i].ID)
++		if id == "" {
++			valid = false
++			break
++		}
++		if _, dup := seen[id]; dup {
++			valid = false
++			break
++		}
++		seen[id] = struct{}{}
++	}
++	if !valid {
++		return nil, false, nil
++	}
++	if len(metas) == 0 {
++		return metas, true, nil
++	}
++	fieldsByPosition, err := loadAIAssistantUIArchiveSlotFields(db)
++	if err != nil {
++		return nil, false, err
++	}
++	for i := range metas {
++		fields := fieldsByPosition[metas[i].Position]
++		metas[i].StayHot = aiUIArchiveStayHot(fields)
++	}
++	return metas, true, nil
++}
++
++// loadAIAssistantUIArchiveSlotFields reads only the fields that decide whether
++// a message must stay in the hot window (unfinished task card / confirmation
++// card). Heavy fields (reasoning, codingTimeline, ...) are never decoded here.
++func loadAIAssistantUIArchiveSlotFields(db *sql.DB) (map[int]aiUIArchiveSlotFields, error) {
++	unfinishedPrefix := sqliteMapFieldPath("", "unfinishedSlot")
++	confirmationPrefix := sqliteMapFieldPath("", "confirmation")
++	unfinishedStatusPath := sqliteMapFieldPath(unfinishedPrefix, "status")
++	confirmationStatusPath := sqliteMapFieldPath(confirmationPrefix, "status")
++	// Flattened paths append '/...' to the map prefix (ASCII '/' < '0'), so
++	// a half-open range selects the prefix row and all descendants while
++	// letting SQLite use the (location, field_path) index.
++	rows, err := db.Query(`SELECT message_position, field_path, value_type, value_text
++		FROM ai_assistant_ui_message_fields
++		WHERE location=? AND (
++			(field_path >= ? AND field_path < ?)
++			OR (field_path >= ? AND field_path < ?)
++		)`,
++		aiAssistantUIArchiveLocation,
++		unfinishedPrefix, unfinishedPrefix+"0",
++		confirmationPrefix, confirmationPrefix+"0")
++	if err != nil {
++		return nil, err
++	}
++	defer rows.Close()
++	out := map[int]aiUIArchiveSlotFields{}
++	for rows.Next() {
++		var position int
++		var path, kind string
++		var text sql.NullString
++		if err := rows.Scan(&position, &path, &kind, &text); err != nil {
++			return nil, err
++		}
++		state := out[position]
++		switch {
++		case path == unfinishedPrefix:
++			// An empty map row has no descendants; a non-empty map never
++			// writes the prefix row itself.
++		case strings.HasPrefix(path, unfinishedPrefix+"/"):
++			state.unfinishedNonEmpty = true
++			if path == unfinishedStatusPath && kind == "s" {
++				state.unfinishedStatus = text.String
++			}
++		case path == confirmationPrefix:
++		case strings.HasPrefix(path, confirmationPrefix+"/"):
++			state.confirmationNonEmpty = true
++			if path == confirmationStatusPath && kind == "s" {
++				state.confirmationStatus = text.String
++			}
++		}
++		out[position] = state
++	}
++	if err := rows.Err(); err != nil {
++		return nil, err
++	}
++	return out, nil
++}
++
++func aiUIArchiveStayHot(fields aiUIArchiveSlotFields) bool {
++	if fields.unfinishedNonEmpty {
++		status := strings.ToLower(strings.TrimSpace(fields.unfinishedStatus))
++		switch status {
++		case "completed", "resumed", "dismissed":
++			return false
++		default:
++			return true
++		}
++	}
++	if fields.confirmationNonEmpty {
++		status := strings.ToLower(strings.TrimSpace(fields.confirmationStatus))
++		if status == "" || status == "pending" {
++			return true
++		}
++	}
++	return false
++}
++
++func aiUILocalSessionKey(sessionKey string) bool {
++	key := strings.TrimSpace(sessionKey)
++	return key == "" || strings.EqualFold(key, "desktop-user")
++}
++
++// loadAIAssistantUILocalMessageRows decodes only the local-scoped rows of one
++// UI-state table, preserving their stored order.
++func loadAIAssistantUILocalMessageRows(db aiAssistantUIQueryer, location int) ([]map[string]interface{}, error) {
++	rows, err := db.Query(`SELECT position FROM ai_assistant_ui_messages
++		WHERE location=? AND is_local=1 ORDER BY position`, location)
++	if err != nil {
++		return nil, err
++	}
++	positions := make([]int, 0)
++	for rows.Next() {
++		var position int
++		if err := rows.Scan(&position); err != nil {
++			_ = rows.Close()
++			return nil, err
++		}
++		positions = append(positions, position)
++	}
++	if err := rows.Err(); err != nil {
++		_ = rows.Close()
++		return nil, err
++	}
++	_ = rows.Close()
++	byPosition, err := loadAIAssistantUIMessageRowsAtPositions(db, location, positions)
++	if err != nil {
++		return nil, err
++	}
++	out := make([]map[string]interface{}, 0, len(positions))
++	for _, position := range positions {
++		if message := byPosition[position]; message != nil {
++			out = append(out, message)
++		}
++	}
++	return out, nil
++}
++
++// loadAIAssistantUIMessageRowsAtPositions decodes only the selected rows of one
++// UI-state table. Positions are deduplicated and chunked to respect SQLite's
++// bind-variable limit.
++func loadAIAssistantUIMessageRowsAtPositions(db aiAssistantUIQueryer, location int, positions []int) (map[int]map[string]interface{}, error) {
++	out := make(map[int]map[string]interface{}, len(positions))
++	if len(positions) == 0 {
++		return out, nil
++	}
++	seen := map[int]struct{}{}
++	unique := make([]int, 0, len(positions))
++	for _, position := range positions {
++		if _, ok := seen[position]; ok {
++			continue
++		}
++		seen[position] = struct{}{}
++		unique = append(unique, position)
++	}
++	const chunkSize = 300
++	for start := 0; start < len(unique); start += chunkSize {
++		end := start + chunkSize
++		if end > len(unique) {
++			end = len(unique)
++		}
++		chunk := unique[start:end]
++		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
++		args := make([]any, 0, len(chunk)+1)
++		args = append(args, location)
++		for _, position := range chunk {
++			args = append(args, position)
++		}
++		rows, err := db.Query(`SELECT position, message_id, role, content, session_key, timestamp_ms
++			FROM ai_assistant_ui_messages WHERE location=? AND position IN (`+placeholders+`) ORDER BY position`, args...)
++		if err != nil {
++			return nil, err
++		}
++		positionsInChunk := make([]int, 0, len(chunk))
++		messages := make(map[int]map[string]interface{}, len(chunk))
++		for rows.Next() {
++			var position int
++			var messageID, role string
++			var content, sessionKey sql.NullString
++			var timestamp sql.NullFloat64
++			if err := rows.Scan(&position, &messageID, &role, &content, &sessionKey, &timestamp); err != nil {
++				_ = rows.Close()
++				return nil, err
++			}
++			message := map[string]interface{}{"id": messageID, "role": role}
++			if content.Valid {
++				message["content"] = content.String
++			}
++			if sessionKey.Valid {
++				message["sessionKey"] = sessionKey.String
++			}
++			if timestamp.Valid {
++				message["timestamp"] = timestamp.Float64
++			}
++			positionsInChunk = append(positionsInChunk, position)
++			messages[position] = message
++		}
++		if err := rows.Err(); err != nil {
++			_ = rows.Close()
++			return nil, err
++		}
++		_ = rows.Close()
++
++		fieldArgs := make([]any, 0, len(chunk)+1)
++		fieldArgs = append(fieldArgs, location)
++		for _, position := range chunk {
++			fieldArgs = append(fieldArgs, position)
++		}
++		fieldRows, err := db.Query(`SELECT message_position, field_path, value_type, value_text, value_number, value_bool
++			FROM ai_assistant_ui_message_fields
++			WHERE location=? AND message_position IN (`+placeholders+`)
++			ORDER BY message_position, field_path`, fieldArgs...)
++		if err != nil {
++			return nil, err
++		}
++		fieldsByPosition := make(map[int][]sqliteValueField)
++		for fieldRows.Next() {
++			var position int
++			var field sqliteValueField
++			var text sql.NullString
++			var number sql.NullFloat64
++			var boolean sql.NullBool
++			if err := fieldRows.Scan(&position, &field.Path, &field.Kind, &text, &number, &boolean); err != nil {
++				_ = fieldRows.Close()
++				return nil, err
++			}
++			field.Text = text.String
++			field.Number = number.Float64
++			field.Bool = boolean.Valid && boolean.Bool
++			fieldsByPosition[position] = append(fieldsByPosition[position], field)
++		}
++		if err := fieldRows.Err(); err != nil {
++			_ = fieldRows.Close()
++			return nil, err
++		}
++		_ = fieldRows.Close()
++		for _, position := range positionsInChunk {
++			message := messages[position]
++			if len(fieldsByPosition[position]) > 0 {
++				fields, err := unflattenSQLiteValueFields(fieldsByPosition[position])
++				if err != nil {
++					return nil, err
++				}
++				for key, value := range fields {
++					message[key] = value
++				}
++			}
++			out[position] = message
++		}
++	}
++	return out, nil
++}
++
++// aiUIMessagesHaveIDs reports whether every message carries a non-empty id.
++// When true the loose-key path in mergeConversationSnapshots cannot match
++// anything, so the window can use the id-only merge below without JSON-encoding
++// every hot message on each save.
++func aiUIMessagesHaveIDs(messages []map[string]interface{}) bool {
++	for _, message := range messages {
++		if conversationMessageID(message) == "" {
++			return false
++		}
++	}
++	return true
++}
++
++// mergeAIMessagesByID mirrors mergeConversationSnapshots for message lists
++// whose ids are all non-empty, preserving the archived codingTimeline when the
++// newer copy lost it.
++func mergeAIMessagesByID(older, newer []map[string]interface{}) []map[string]interface{} {
++	newerIDs := make(map[string]struct{}, len(newer))
++	for _, message := range newer {
++		if id := conversationMessageID(message); id != "" {
++			newerIDs[id] = struct{}{}
++		}
++	}
++	timelines := map[string]interface{}{}
++	merged := make([]map[string]interface{}, 0, len(older)+len(newer))
++	for _, message := range older {
++		id := conversationMessageID(message)
++		if id != "" {
++			if _, ok := newerIDs[id]; ok {
++				if _, recorded := timelines[id]; !recorded {
++					if timeline := codingTimelineValue(message); timeline != nil {
++						timelines[id] = timeline
++					}
++				}
++				continue
++			}
++			merged = append(merged, message)
++			continue
++		}
++		merged = append(merged, message)
++	}
++	merged = append(merged, newer...)
++	if len(timelines) == 0 {
++		return merged
++	}
++	for i, message := range merged {
++		id := conversationMessageID(message)
++		if id == "" || codingTimelineValue(message) != nil {
++			continue
++		}
++		timeline, ok := timelines[id]
++		if !ok {
++			continue
++		}
++		if next, ok := messageWithCodingTimeline(message, timeline).(map[string]interface{}); ok {
++			merged[i] = next
++		}
++	}
++	return merged
++}
++
++// aiUIRecord is one entry in the merged archive + hot ordering used by the
++// window. Archive-sourced records carry no payload; newer records carry the
++// caller's map and are written only if they land in the archive.
++type aiUIRecord struct {
++	id              string
++	role            string
++	stayHot         bool
++	local           bool
++	fromArchive     bool
++	archivePosition int
++	signature       string
++	message         map[string]interface{}
++}
++
++func (a *App) writeAIAssistantUIArchiveRecordsLocked(db *sql.DB, meta []aiAssistantUIArchiveMeta, records []aiUIRecord) error {
++	tx, err := db.Begin()
++	if err != nil {
++		return err
++	}
++	defer func() { _ = tx.Rollback() }()
++
++	oldByID := make(map[string]aiAssistantUIArchiveMeta, len(meta))
++	for _, old := range meta {
++		oldByID[old.ID] = old
++	}
++	newIndex := make(map[string]int, len(records))
++	for index, record := range records {
++		if _, dup := newIndex[record.id]; dup {
++			return fmt.Errorf("duplicate archived message id %q", record.id)
++		}
++		newIndex[record.id] = index
++	}
++	keptOld := make(map[string]bool, len(records))
++	for _, old := range meta {
++		index, present := newIndex[old.ID]
++		if !present {
++			if err := deleteAIAssistantUIMessageRow(tx, aiAssistantUIArchiveLocation, old.Position); err != nil {
++				return err
++			}
++			continue
++		}
++		record := records[index]
++		if record.fromArchive {
++			keptOld[old.ID] = true
++			continue
++		}
++		signature := record.signature
++		if signature == "" {
++			signature, err = aiAssistantUIMessageSignature(record.message)
++			if err != nil {
++				return err
++			}
++		}
++		if signature == old.Signature {
++			keptOld[old.ID] = true
++			continue
++		}
++		// The payload changed: drop the old row and insert the new one below.
++		if err := deleteAIAssistantUIMessageRow(tx, aiAssistantUIArchiveLocation, old.Position); err != nil {
++			return err
++		}
++	}
++	oldPositions := make([]int, 0, len(keptOld))
++	uniformDelta := 0
++	uniform := len(keptOld) > 0
++	firstDelta := true
++	anyShift := false
++	for id := range keptOld {
++		oldPosition := oldByID[id].Position
++		oldPositions = append(oldPositions, oldPosition)
++		delta := newIndex[id] - oldPosition
++		if delta != 0 {
++			anyShift = true
++		}
++		if firstDelta {
++			uniformDelta = delta
++			firstDelta = false
++		} else if delta != uniformDelta {
++			uniform = false
++		}
++	}
++	if anyShift {
++		if uniform {
++			// The common trim/appended-prefix case shifts every retained row by
++			// the same delta. Move the whole block out of the target range once,
++			// then translate it back in two statements instead of issuing two
++			// UPDATEs per retained message.
++			offset := 1
++			for _, old := range meta {
++				if old.Position >= offset {
++					offset = old.Position + 1
++				}
++			}
++			if len(records) >= offset {
++				offset = len(records) + 1
++			}
++			if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position = position + ? WHERE location=?`,
++				offset, aiAssistantUIArchiveLocation); err != nil {
++				return err
++			}
++			if err := shiftAIAssistantUIFieldPositions(tx, oldPositions, offset); err != nil {
++				return err
++			}
++			if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position = position - ? + ? WHERE location=?`,
++				offset, uniformDelta, aiAssistantUIArchiveLocation); err != nil {
++				return err
++			}
++			shifted := make([]int, len(oldPositions))
++			for i, position := range oldPositions {
++				shifted[i] = position + offset
++			}
++			if err := shiftAIAssistantUIFieldPositions(tx, shifted, uniformDelta-offset); err != nil {
++				return err
++			}
++		} else {
++			// Arbitrary reordering: move retained positions out of the
++			// non-negative space first so updating them to their new positions
++			// cannot collide on the PK.
++			if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position = -position - 1 WHERE location=?`, aiAssistantUIArchiveLocation); err != nil {
++				return err
++			}
++			if _, err := tx.Exec(`UPDATE ai_assistant_ui_message_fields SET message_position = -message_position - 1 WHERE location=?`, aiAssistantUIArchiveLocation); err != nil {
++				return err
++			}
++			for id := range keptOld {
++				oldPosition := oldByID[id].Position
++				newPosition := newIndex[id]
++				negative := -oldPosition - 1
++				if _, err := tx.Exec(`UPDATE ai_assistant_ui_message_fields SET message_position=? WHERE location=? AND message_position=?`,
++					newPosition, aiAssistantUIArchiveLocation, negative); err != nil {
++					return err
++				}
++				if _, err := tx.Exec(`UPDATE ai_assistant_ui_messages SET position=? WHERE location=? AND position=?`,
++					newPosition, aiAssistantUIArchiveLocation, negative); err != nil {
++					return err
++				}
++			}
++		}
++	}
++	for position, record := range records {
++		if keptOld[record.id] {
++			continue
++		}
++		if record.message == nil {
++			return fmt.Errorf("archived message %q has no payload", record.id)
++		}
++		signature := record.signature
++		if signature == "" {
++			signature, err = aiAssistantUIMessageSignature(record.message)
++			if err != nil {
++				return err
++			}
++		}
++		if err := insertAIAssistantUIMessageRow(tx, aiAssistantUIArchiveLocation, position, record.message, signature); err != nil {
++			return err
++		}
++	}
++	if err := tx.Commit(); err != nil {
++		return err
++	}
++	if store := a.aiAssistantUIStateDB; store != nil && store.messageSignatures != nil {
++		delete(store.messageSignatures, aiAssistantUIArchiveLocation)
++	}
++	return nil
++}
++
++// shiftAIAssistantUIFieldPositions shifts the field rows of the selected
++// message positions in chunks to stay under SQLite's bind-variable limit.
++func shiftAIAssistantUIFieldPositions(tx *sql.Tx, positions []int, delta int) error {
++	if len(positions) == 0 || delta == 0 {
++		return nil
++	}
++	const chunkSize = 300
++	for start := 0; start < len(positions); start += chunkSize {
++		end := start + chunkSize
++		if end > len(positions) {
++			end = len(positions)
++		}
++		chunk := positions[start:end]
++		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
++		args := make([]any, 0, len(chunk)+2)
++		args = append(args, delta, aiAssistantUIArchiveLocation)
++		for _, position := range chunk {
++			args = append(args, position)
++		}
++		if _, err := tx.Exec(`UPDATE ai_assistant_ui_message_fields
++			SET message_position = message_position + ?
++			WHERE location=? AND message_position IN (`+placeholders+`)`, args...); err != nil {
++			return err
++		}
++	}
++	return nil
++}
+diff --git a/guiapp/conversation_view_archive_meta_test.go b/guiapp/conversation_view_archive_meta_test.go
+new file mode 100644
+index 000000000..cc71107a4
+--- /dev/null
++++ b/guiapp/conversation_view_archive_meta_test.go
+@@ -0,0 +1,350 @@
++package guiapp
++
++import (
++	"fmt"
++	"testing"
++)
++
++func uiArchiveTestMessages(n int) []map[string]interface{} {
++	messages := make([]map[string]interface{}, 0, n)
++	for i := 0; i < n; i++ {
++		messages = append(messages, map[string]interface{}{
++			"id":      fmt.Sprintf("m%d", i),
++			"role":    "user",
++			"content": fmt.Sprintf("turn %d", i),
++		})
++	}
++	return messages
++}
++
++func uiArchiveIDsOf(messages []map[string]interface{}) []string {
++	ids := make([]string, len(messages))
++	for i, message := range messages {
++		id, _ := message["id"].(string)
++		ids[i] = id
++	}
++	return ids
++}
++
++func assertIDsEqual(t *testing.T, got, want []string) {
++	t.Helper()
++	if len(got) != len(want) {
++		t.Fatalf("ids len = %d, want %d (got=%v want=%v)", len(got), len(want), got, want)
++	}
++	for i := range got {
++		if got[i] != want[i] {
++			t.Fatalf("ids[%d] = %q, want %q (got=%v want=%v)", i, got[i], want[i], got, want)
++		}
++	}
++}
++
++func TestConversationViewArchiveMetadataWindowMatchesFullSplit(t *testing.T) {
++	app := &App{testHomeDir: t.TempDir()}
++	messages := uiArchiveTestMessages(130)
++	// A pending unfinished-task card in the lookback band must stay hot, and a
++	// project-scoped row in the archive must not count as a local archived row.
++	messages[70]["unfinishedSlot"] = map[string]interface{}{"status": "pending"}
++	messages[80]["sessionKey"] = "tab-other"
++	messages[10]["sessionKey"] = "tab-archived"
++	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: messages}); err != nil {
++		t.Fatal(err)
++	}
++	anyMessages := make([]interface{}, len(messages))
++	for i, message := range messages {
++		anyMessages[i] = message
++	}
++	wantHot, wantEarlier := splitConversationViewAny(anyMessages)
++	wantEarlier = capConversationViewArchive(wantEarlier)
++	wantArchive := make([]interface{}, 0, len(wantEarlier))
++	for _, raw := range wantEarlier {
++		if conversationViewIsLocal(raw) {
++			wantArchive = append(wantArchive, raw)
++		}
++	}
++
++	loaded, err := app.LoadAIAssistantUIState()
++	if err != nil {
++		t.Fatal(err)
++	}
++	assertIDsEqual(t, uiArchiveIDsOf(loaded.Messages), conversationViewIDs(wantHot))
++	archived := app.LoadAIAssistantUIArchive()
++	assertIDsEqual(t, uiArchiveIDsOf(archived), conversationViewIDs(wantArchive))
++	if loaded.ArchivedCount != conversationViewLocalCount(wantEarlier) {
++		t.Fatalf("archived count = %d, want %d", loaded.ArchivedCount, conversationViewLocalCount(wantEarlier))
++	}
++	for i, message := range archived {
++		if message["content"] != wantArchive[i].(map[string]interface{})["content"] {
++			t.Fatalf("archived[%d] content = %#v", i, message["content"])
++		}
++	}
++	// The hot card survived with its extra field intact.
++	foundCard := false
++	for _, message := range loaded.Messages {
++		if slot, ok := message["unfinishedSlot"].(map[string]interface{}); ok && len(slot) > 0 {
++			foundCard = true
++		}
++	}
++	if !foundCard {
++		t.Fatal("pending unfinished-slot card was dropped from the hot tail")
++	}
++}
++
++func TestConversationViewArchiveMetadataHotSavesAppendStably(t *testing.T) {
++	app := &App{testHomeDir: t.TempDir()}
++	total := uiArchiveTestMessages(45)
++	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: total}); err != nil {
++		t.Fatal(err)
++	}
++	for step := 0; step < 6; step++ {
++		loaded, err := app.LoadAIAssistantUIState()
++		if err != nil {
++			t.Fatal(err)
++		}
++		next := map[string]interface{}{
++			"id":      fmt.Sprintf("m%d", len(total)),
++			"role":    "user",
++			"content": fmt.Sprintf("turn %d", len(total)),
++		}
++		total = append(total, next)
++		loaded.Messages = append(loaded.Messages, next)
++		if err := app.SaveAIAssistantUIState(loaded); err != nil {
++			t.Fatal(err)
++		}
++		archived := app.LoadAIAssistantUIArchive()
++		wantArchive := len(total) - conversationViewHotMessages
++		if len(archived) != wantArchive {
++			t.Fatalf("step %d archive = %d, want %d", step, len(archived), wantArchive)
++		}
++		if archived[len(archived)-1]["id"] != fmt.Sprintf("m%d", wantArchive-1) {
++			t.Fatalf("step %d last archived = %v", step, archived[len(archived)-1]["id"])
++		}
++		reloaded, err := app.LoadAIAssistantUIState()
++		if err != nil {
++			t.Fatal(err)
++		}
++		if len(reloaded.Messages) != conversationViewHotMessages || reloaded.ArchivedCount != wantArchive {
++			t.Fatalf("step %d hot=%d archivedCount=%d", step, len(reloaded.Messages), reloaded.ArchivedCount)
++		}
++		if store := app.aiAssistantUIStateDB; store != nil {
++			if _, ok := store.messageSignatures[aiAssistantUIArchiveLocation]; ok {
++				t.Fatal("full archive signature cache was retained in memory")
++			}
++		}
++	}
++	archived := app.LoadAIAssistantUIArchive()
++	for position, message := range archived {
++		if message["id"] != fmt.Sprintf("m%d", position) {
++			t.Fatalf("archive[%d] = %v", position, message["id"])
++		}
++	}
++}
++
++func TestConversationViewArchiveMetadataRestoresCodingTimelineFromArchive(t *testing.T) {
++	app := &App{testHomeDir: t.TempDir()}
++	messages := uiArchiveTestMessages(45)
++	timeline := []interface{}{map[string]interface{}{"step": "understand"}}
++	messages[0]["codingTimeline"] = timeline
++	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: messages}); err != nil {
++		t.Fatal(err)
++	}
++	// Re-send the archived first row without its timeline alongside no other
++	// rows; it moves to the hot tail via the newer snapshot and must recover
++	// the timeline from the archived copy.
++	withoutTimeline := map[string]interface{}{
++		"id":      "m0",
++		"role":    "user",
++		"content": "turn 0",
++	}
++	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: []map[string]interface{}{withoutTimeline}}); err != nil {
++		t.Fatal(err)
++	}
++	loaded, err := app.LoadAIAssistantUIState()
++	if err != nil {
++		t.Fatal(err)
++	}
++	found := false
++	for _, message := range loaded.Messages {
++		if message["id"] != "m0" {
++			continue
++		}
++		found = true
++		got := codingTimelineValue(message)
++		if got == nil || len(got.([]interface{})) != 1 {
++			t.Fatalf("restored timeline = %#v", got)
++		}
++	}
++	if !found {
++		t.Fatal("re-sent row m0 is missing from the hot tail")
++	}
++}
++
++func TestConversationViewArchiveMetadataTrimsOldestRowsAndKeepsPositions(t *testing.T) {
++	app := &App{testHomeDir: t.TempDir()}
++	messages := uiArchiveTestMessages(conversationViewHotMessages + conversationViewArchiveMax + 15)
++	firstArchived := len(messages) - conversationViewHotMessages - conversationViewArchiveMax
++	messages[firstArchived+1]["reasoning"] = "kept-extra-field"
++	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: messages}); err != nil {
++		t.Fatal(err)
++	}
++	archived := app.LoadAIAssistantUIArchive()
++	if len(archived) != conversationViewArchiveMax {
++		t.Fatalf("initial archive = %d, want %d", len(archived), conversationViewArchiveMax)
++	}
++	if archived[0]["id"] != fmt.Sprintf("m%d", firstArchived) {
++		t.Fatalf("initial oldest archived = %v, want m%d", archived[0]["id"], firstArchived)
++	}
++	// One more turn pushes the oldest archived row out and shifts every
++	// retained archive row one position earlier.
++	loaded, err := app.LoadAIAssistantUIState()
++	if err != nil {
++		t.Fatal(err)
++	}
++	next := map[string]interface{}{
++		"id":      fmt.Sprintf("m%d", len(messages)),
++		"role":    "user",
++		"content": fmt.Sprintf("turn %d", len(messages)),
++	}
++	loaded.Messages = append(loaded.Messages, next)
++	if err := app.SaveAIAssistantUIState(loaded); err != nil {
++		t.Fatal(err)
++	}
++	archived = app.LoadAIAssistantUIArchive()
++	if len(archived) != conversationViewArchiveMax {
++		t.Fatalf("archive after trim = %d", len(archived))
++	}
++	if archived[0]["id"] == fmt.Sprintf("m%d", firstArchived) {
++		t.Fatal("oldest archived row was not trimmed")
++	}
++	for i, message := range archived {
++		wantID := fmt.Sprintf("m%d", firstArchived+1+i)
++		if message["id"] != wantID {
++			t.Fatalf("archive[%d] = %v, want %s", i, message["id"], wantID)
++		}
++	}
++	if archived[0]["reasoning"] != "kept-extra-field" {
++		t.Fatalf("shifted row lost extra field: %#v", archived[0]["reasoning"])
++	}
++}
++
++func TestConversationViewArchiveMetadataMovesArchivedRowsBackToHot(t *testing.T) {
++	app := &App{testHomeDir: t.TempDir()}
++	messages := uiArchiveTestMessages(45)
++	messages[0]["reasoning"] = "archived-extra-field"
++	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: messages}); err != nil {
++		t.Fatal(err)
++	}
++	// A short stored hot tail (the load path passes includeDisk=false) folds
++	// every archive row back into the hot window.
++	loadedHot, err := app.LoadAIAssistantUIState()
++	if err != nil {
++		t.Fatal(err)
++	}
++	hotTail := loadedHot.Messages[len(loadedHot.Messages)-3:]
++	aiAssistantUIStateMu.Lock()
++	state := AIAssistantUIState{Messages: append([]map[string]interface{}(nil), hotTail...)}
++	err = app.windowAIAssistantUIStateLocked(&state, false)
++	aiAssistantUIStateMu.Unlock()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(state.Messages) != 8 {
++		t.Fatalf("windowed hot = %d, want 8", len(state.Messages))
++	}
++	archived := app.LoadAIAssistantUIArchive()
++	if len(archived) != 0 {
++		t.Fatalf("archive after fold = %d", len(archived))
++	}
++	loaded, err := app.LoadAIAssistantUIState()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(loaded.Messages) != 8 || loaded.ArchivedCount != 0 {
++		t.Fatalf("loaded hot=%d archived=%d", len(loaded.Messages), loaded.ArchivedCount)
++	}
++	if loaded.Messages[0]["id"] != "m0" || loaded.Messages[0]["reasoning"] != "archived-extra-field" {
++		t.Fatalf("moved row = %#v", loaded.Messages[0])
++	}
++}
++
++func TestConversationViewArchiveMetadataKeepsPendingConfirmationHot(t *testing.T) {
++	app := &App{testHomeDir: t.TempDir()}
++	messages := uiArchiveTestMessages(45)
++	messages[3]["confirmation"] = map[string]interface{}{"status": "pending", "title": "run?"}
++	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: messages}); err != nil {
++		t.Fatal(err)
++	}
++	loaded, err := app.LoadAIAssistantUIState()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(loaded.Messages) != 42 || loaded.ArchivedCount != 3 {
++		t.Fatalf("hot=%d archived=%d, want 42/3", len(loaded.Messages), loaded.ArchivedCount)
++	}
++	if loaded.Messages[0]["id"] != "m3" {
++		t.Fatalf("hot starts at %v, want m3", loaded.Messages[0]["id"])
++	}
++	confirmation, _ := loaded.Messages[0]["confirmation"].(map[string]interface{})
++	if confirmation["status"] != "pending" {
++		t.Fatalf("moved confirmation = %#v", loaded.Messages[0]["confirmation"])
++	}
++}
++
++func TestConversationViewArchiveMetadataHotMergePreservesCodingTimeline(t *testing.T) {
++	app := &App{testHomeDir: t.TempDir()}
++	messages := uiArchiveTestMessages(45)
++	timeline := []interface{}{map[string]interface{}{"step": "verify"}}
++	messages[44]["codingTimeline"] = timeline
++	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: messages}); err != nil {
++		t.Fatal(err)
++	}
++	// Re-save only the last row without its timeline; merging with the stored
++	// hot tail must restore the previous timeline for the same id.
++	stripped := map[string]interface{}{
++		"id":      "m44",
++		"role":    "user",
++		"content": "turn 44",
++	}
++	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: []map[string]interface{}{stripped}}); err != nil {
++		t.Fatal(err)
++	}
++	loaded, err := app.LoadAIAssistantUIState()
++	if err != nil {
++		t.Fatal(err)
++	}
++	last := loaded.Messages[len(loaded.Messages)-1]
++	if last["id"] != "m44" {
++		t.Fatalf("last hot id = %v", last["id"])
++	}
++	got := codingTimelineValue(last)
++	if got == nil || len(got.([]interface{})) != 1 {
++		t.Fatalf("timeline after hot merge = %#v", got)
++	}
++}
++
++func TestConversationViewArchiveMetadataArbitraryReorderKeepsFields(t *testing.T) {
++	app := &App{testHomeDir: t.TempDir()}
++	messages := uiArchiveTestMessages(45)
++	messages[3]["reasoning"] = "m3-extra"
++	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: messages}); err != nil {
++		t.Fatal(err)
++	}
++	// Re-sending an archived row in the middle makes the retained archive
++	// positions shift by mixed deltas (the fallback reorder path).
++	resent := map[string]interface{}{"id": "m2", "role": "user", "content": "turn 2"}
++	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: []map[string]interface{}{resent}}); err != nil {
++		t.Fatal(err)
++	}
++	archived := app.LoadAIAssistantUIArchive()
++	assertIDsEqual(t, uiArchiveIDsOf(archived), []string{"m0", "m1", "m3", "m4", "m5"})
++	if archived[2]["reasoning"] != "m3-extra" {
++		t.Fatalf("reordered row lost extra field: %#v", archived[2]["reasoning"])
++	}
++	loaded, err := app.LoadAIAssistantUIState()
++	if err != nil {
++		t.Fatal(err)
++	}
++	last := loaded.Messages[len(loaded.Messages)-1]
++	if last["id"] != "m2" || last["content"] != "turn 2" {
++		t.Fatalf("resent row = %#v", last)
++	}
++}
+diff --git a/guiapp/frontend/src/components/ai/CodingAgentProcessTimeline.tsx b/guiapp/frontend/src/components/ai/CodingAgentProcessTimeline.tsx
+index 4a9890693..77fcefd1c 100644
+--- a/guiapp/frontend/src/components/ai/CodingAgentProcessTimeline.tsx
++++ b/guiapp/frontend/src/components/ai/CodingAgentProcessTimeline.tsx
+@@ -394,9 +394,12 @@ const CodingAgentProcessDetailRow = memo(function CodingAgentProcessDetailRow({
+  * The live step of a round: what the model is doing right now.
+  *
+  * The round in flight names its running call; a round that is only thinking
+- * names the thought. The aggregate line leads with it so the reader sees the
+- * current step first, and the prefix carries the running call's own kind so
+- * the fragment gets that operation's icon, not the thinking mark.
++ * names the thought too, but that prefix is for the window before the
++ * thought's first token paints — from then on the thought block's own header
++ * carries 正在思考, and the caller skips this prefix (the same words again in
++ * front of the counts read as one run-on line). The prefix carries the
++ * running call's own kind so the fragment gets that operation's icon, not
++ * the thinking mark.
+  */
+ function codingProcessRoundLivePrefix(
+     round: CodingProcessRound,
+@@ -513,6 +516,8 @@ function CodingAgentProcessTimelineImpl({
+      * unknown_mcp"). When present it becomes the in-flight round's summary
+      * prefix, carrying the specific tool name the round's own rows cannot
+      * spell (an unknown tool reads as the generic 正在调用工具 otherwise).
++     * A thinking status yields to the live thought block's header — the
++     * block above the closing line wears the same words.
+      */
+     liveStatusPrefix?: string;
+     /**
+@@ -613,22 +618,39 @@ function CodingAgentProcessTimelineImpl({
+         const partsMap = new Map<string, CodingProcessRoundSummaryPart[]>();
+         // The panel's live status is the more specific prefix: it carries the
+         // tool object ("正在调用工具 unknown_mcp"), which the round's own rows
+-        // cannot spell for an unknown tool. It describes the in-flight round —
+-        // the only one open while live.
++        // cannot spell for an unknown tool.
+         const statusPrefix = (liveStatusPrefix || "").trim() || undefined;
+         for (const round of rounds) {
+             const isOpen = openByKey.get(round.key) === true;
+             let livePrefix: string | undefined;
+             let livePrefixKind: CodingAgentProcessKind | null = null;
+-            if (live && isOpen) {
+-                if (statusPrefix) {
+-                    livePrefix = statusPrefix;
+-                    livePrefixKind = liveStatusPrefixKind ?? "other";
+-                } else {
+-                    const ownPrefix = codingProcessRoundLivePrefix(round, lang, thoughtLive);
+-                    if (ownPrefix.text) {
+-                        livePrefix = ownPrefix.text;
+-                        livePrefixKind = ownPrefix.kind;
++            // The live status describes the in-flight round — the last one,
++            // which auto-open opens. A round the reader opened from history
++            // must not claim it: its closing line would read 正在思考 over
++            // finished work.
++            if (live && isOpen && round.key === lastRoundKey) {
++                // While the model thinks, the live thought block above the
++                // closing line already carries 正在思考 with its live dot —
++                // the same words again in front of the counts read the
++                // thinking and its result as one run-on line (2026-12-18
++                // operator report). Both prefix sources are that live status
++                // (the panel's own label plus object, or the round's own
++                // scan), so both yield to the header. The prefix keeps only
++                // the window before the first token lands: thought blocks
++                // skip blank rows, so with no block painted the closing line
++                // is the trail's only live mark.
++                const liveThoughtPainted = thoughtLive
++                    && (thoughtBlocksByRound.get(round.key) || []).some((block) => block.live);
++                if (!liveThoughtPainted) {
++                    if (statusPrefix) {
++                        livePrefix = statusPrefix;
++                        livePrefixKind = liveStatusPrefixKind ?? "other";
++                    } else {
++                        const ownPrefix = codingProcessRoundLivePrefix(round, lang, thoughtLive);
++                        if (ownPrefix.text) {
++                            livePrefix = ownPrefix.text;
++                            livePrefixKind = ownPrefix.kind;
++                        }
+                     }
+                 }
+             }
+@@ -640,7 +662,7 @@ function CodingAgentProcessTimelineImpl({
+             ));
+         }
+         return partsMap;
+-    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive, liveStatusPrefix, liveStatusPrefixKind]);
++    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive, liveStatusPrefix, liveStatusPrefixKind, lastRoundKey]);
+     const anyOpen = rounds.some((round) => openByKey.get(round.key) === true);
+     return (
+         <div data-testid="coding-agent-interleaved-timeline" data-process-open={anyOpen ? "true" : "false"}>
+diff --git a/guiapp/frontend/src/components/ai/SessionAgentProcessBlock.tsx b/guiapp/frontend/src/components/ai/SessionAgentProcessBlock.tsx
+index 98bc626b4..b3f55289c 100644
+--- a/guiapp/frontend/src/components/ai/SessionAgentProcessBlock.tsx
++++ b/guiapp/frontend/src/components/ai/SessionAgentProcessBlock.tsx
+@@ -288,7 +288,12 @@ export function SessionAgentProcessBlock({
+         callCacheEntry.counts.set(phases.length, counts);
+     }
+     const summaryParts = codingAgentRoundSummaryParts(counts, lang, {
+-        livePrefix: live && open ? activity : undefined,
++        // While the live thought row paints, it wears this activity verbatim
++        // as its header — prefixing the same words in front of the counts
++        // reads as one run-on line (2026-12-18 operator report). A turn whose
++        // thought grows on the goal line paints no row, so the closing line
++        // stays its live mark.
++        livePrefix: live && open && !liveThoughtIsRow ? activity : undefined,
+         livePrefixKind: activityKind,
+     });
+     if (!goal && !body && !phases.length && !rows.length && summaryParts.length === 0) return null;
+diff --git a/guiapp/frontend/src/components/ai/__tests__/CodingAgentProgressStatus.test.tsx b/guiapp/frontend/src/components/ai/__tests__/CodingAgentProgressStatus.test.tsx
+index f431968f1..fe35e92d2 100644
+--- a/guiapp/frontend/src/components/ai/__tests__/CodingAgentProgressStatus.test.tsx
++++ b/guiapp/frontend/src/components/ai/__tests__/CodingAgentProgressStatus.test.tsx
+@@ -3006,7 +3006,7 @@ describe('CodingAgentProgressStatus', () => {
+         expect(summary).toContain('已运行了 1 条命令');
+     });
+ 
+-    it('names the live step on the aggregate line only while that thought is live', () => {
++    it('keeps the live thought name on its own header, not on the closing line', () => {
+         const now = Date.now();
+         const thought = {
+             id: 'think-1',
+@@ -3030,13 +3030,98 @@ describe('CodingAgentProgressStatus', () => {
+         rerender(
+             <CodingAgentProcessTimeline {...props} lastThinkingIndex={0} liveLabel="正在思考" />,
+         );
+-        expect(screen.getByTestId('coding-agent-round-summary').textContent).toContain('正在思考');
++        // The thought block above the closing line wears the live name and
++        // its dot; the line itself closes with the counts only — the same
++        // words again in front of them read the thinking and its result as
++        // one run-on sentence.
++        expect(screen.getByTestId('assistant-reasoning-label').textContent).toBe('正在思考');
++        const summary = screen.getByTestId('coding-agent-round-summary');
++        expect(summary.textContent).toContain('思考 1 次');
++        expect(summary.textContent).not.toContain('正在思考');
+         rerender(
+             <CodingAgentProcessTimeline {...props} lastThinkingIndex={0} liveLabel="正在调用工具" />,
+         );
+         expect(screen.getByTestId('coding-agent-round-summary').textContent).not.toContain('正在思考');
+     });
+ 
++    it('names the thought on the closing line before its first token paints', () => {
++        // Thought blocks skip blank rows, so a thinking round that has not
++        // written anything paints no header — the closing line's prefix is
++        // then the trail's only live mark.
++        render(
++            <CodingAgentProcessTimeline
++                items={[{ id: 'think-blank', sequence: 1, kind: 'thinking', content: '', timestamp: 1_000 }]}
++                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
++                lang="zh-Hans"
++                lastThinkingIndex={0}
++                liveLabel="正在思考"
++                live={true}
++            />,
++        );
++        expect(screen.queryByTestId('coding-agent-thought')).toBeNull();
++        expect(screen.getByTestId('coding-agent-round-summary').textContent).toContain('正在思考');
++    });
++
++    it('yields the panel live status to the painted thought header too', () => {
++        // The workbench passes its live label as liveStatusPrefix, so the
++        // thinking status reaches the closing line through that branch as
++        // well — it must yield to the thought header the same way.
++        const now = Date.now();
++        const thought = {
++            id: 'think-2',
++            sequence: 1,
++            kind: 'thinking' as const,
++            content: 'Look at the build.',
++            timestamp: now,
++            startedAt: now - 2_000,
++        };
++        render(
++            <CodingAgentProcessTimeline
++                items={[thought]}
++                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
++                lang="zh-Hans"
++                goalText="Review the build."
++                lastThinkingIndex={0}
++                liveLabel="正在思考"
++                liveStatusPrefix="正在思考"
++                liveStatusPrefixKind="brain"
++                live={true}
++            />,
++        );
++        expect(screen.getByTestId('assistant-reasoning-label').textContent).toBe('正在思考');
++        const summary = screen.getByTestId('coding-agent-round-summary');
++        expect(summary.textContent).toContain('思考 1 次');
++        expect(summary.textContent).not.toContain('正在思考');
++    });
++
++    it('keeps a tool status prefix while the turn thinks around it', () => {
++        // The panel's tool status carries the specific tool name the rows
++        // cannot spell, so it stays even though a thought block painted —
++        // the yield is for the thinking status only.
++        const now = Date.now();
++        render(
++            <CodingAgentProcessTimeline
++                items={[{
++                    id: 'think-3',
++                    sequence: 1,
++                    kind: 'thinking' as const,
++                    content: 'Look at the build.',
++                    timestamp: now,
++                    startedAt: now - 2_000,
++                }]}
++                theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
++                lang="zh-Hans"
++                goalText="Review the build."
++                lastThinkingIndex={0}
++                liveLabel="正在调用工具"
++                liveStatusPrefix="正在调用工具 unknown_mcp"
++                liveStatusPrefixKind="other"
++                live={true}
++            />,
++        );
++        expect(screen.getByTestId('coding-agent-round-summary').textContent).toContain('正在调用工具 unknown_mcp');
++    });
++
+     it('does not let a blank thought rename the live summary', () => {
+         render(
+             <CodingAgentProcessTimeline
+diff --git a/guiapp/frontend/src/components/ai/__tests__/assistantProcessBlock.test.tsx b/guiapp/frontend/src/components/ai/__tests__/assistantProcessBlock.test.tsx
+index 1728e4e73..2f88bc3d0 100644
+--- a/guiapp/frontend/src/components/ai/__tests__/assistantProcessBlock.test.tsx
++++ b/guiapp/frontend/src/components/ai/__tests__/assistantProcessBlock.test.tsx
+@@ -201,6 +201,44 @@ describe("session process block", () => {
+         expect(summary.querySelector(".caps-process-summary-chevron")).toBeNull();
+     });
+ 
++    it("yields the closing line's live label to the painted thought row", () => {
++        // The cloud mirror names the thinking with its own label, and the
++        // host says thinking separately (liveIsThinking). The painted
++        // thought row wears that label verbatim, so the closing line keeps
++        // just the counts — the same words twice read as one run-on line
++        // (2026-12-18 operator report).
++        const msg: ChatMessage = {
++            id: "session-mirrored-live",
++            role: "assistant",
++            content: `${marker("bash-1")}\n\n先在本机做一次连通性实测，再解释原因。`,
++            reasoning: "DNS 可能是元凶，先看解析。",
++            toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
++            timestamp: Date.now(),
++        };
++        render(<div>{renderMessage(
++            msg,
++            vi.fn(),
++            lightTheme,
++            true,
++            "",
++            "zh-Hans",
++            false,
++            undefined,
++            undefined,
++            false,
++            undefined,
++            "正在云端思考",
++            undefined,
++            true,
++            false,
++            true,
++        )}</div>);
++        expect(screen.getByTestId("assistant-reasoning-label").textContent || "").toContain("正在云端思考");
++        const summary = screen.getByTestId("assistant-process-summary");
++        expect(summary.textContent || "").toContain("思考 1 次");
++        expect(summary.textContent || "").not.toContain("正在云端思考");
++    });
++
+     it("keeps the progress below the goal line", () => {
+         const msg: ChatMessage = {
+             id: "session-live-2",
+diff --git a/guiapp/frontend/src/components/ai/__tests__/codingAgentProcessRoundOrder.test.tsx b/guiapp/frontend/src/components/ai/__tests__/codingAgentProcessRoundOrder.test.tsx
+index 830d6d864..566b2ae46 100644
+--- a/guiapp/frontend/src/components/ai/__tests__/codingAgentProcessRoundOrder.test.tsx
++++ b/guiapp/frontend/src/components/ai/__tests__/codingAgentProcessRoundOrder.test.tsx
+@@ -1,7 +1,7 @@
+ // @vitest-environment jsdom
+ import { readFileSync } from "node:fs";
+ import { join } from "node:path";
+-import { render, screen } from "@testing-library/react";
++import { fireEvent, render, screen } from "@testing-library/react";
+ import { describe, expect, it } from "vitest";
+ import { CodingAgentProcessTimeline } from "../CodingAgentProcessTimeline";
+ 
+@@ -118,6 +118,42 @@ describe("coding round order", () => {
+         expect(summary.querySelector('[data-process-icon="search"]')).toBeTruthy();
+     });
+ 
++    it("keeps the live status off a history round the reader opened", () => {
++        // The live status describes the in-flight round — the last one,
++        // which auto-open opens. A round the reader opened while the turn
++        // runs must not claim it: its closing line would read 正在思考 over
++        // finished work.
++        render(
++            <CodingAgentProcessTimeline
++                items={[
++                    row("r1", event({ round: 1, event: "tool_finished", detail: "bash", outcome: "success", command: "go test ./..." })),
++                    { id: "think-blank", sequence: 2, kind: "thinking", content: "", timestamp: 2_000 },
++                    row("r2", event({ round: 2, event: "tool_started", detail: "bash", command: "go vet ./..." })),
++                ]}
++                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
++                lang="zh-Hans"
++                lastThinkingIndex={1}
++                liveLabel="正在思考"
++                live
++            />,
++        );
++
++        // The in-flight round is auto-opened and carries the live status:
++        // its thought has not written anything yet (no header paints), so
++        // the closing line is the trail's only live mark.
++        const summaries = screen.getAllByTestId("coding-agent-round-summary");
++        expect(summaries).toHaveLength(2);
++        expect(summaries[1].textContent || "").toContain("正在思考");
++
++        // The reader opens the finished round: its closing line keeps the
++        // counts only.
++        fireEvent.click(summaries[0]);
++        const reopened = screen.getAllByTestId("coding-agent-round-summary");
++        expect(reopened[0].textContent || "").toContain("执行 1 条命令");
++        expect(reopened[0].textContent || "").not.toContain("正在思考");
++        expect(reopened[1].textContent || "").toContain("正在思考");
++    });
++
+     it("keeps the switch's chevron on a folded round", () => {
+         const { container } = render(
+             <CodingAgentProcessTimeline
+diff --git a/guiapp/frontend/src/version.ts b/guiapp/frontend/src/version.ts
+index 3bf8f0fd9..2ce582ce9 100644
+--- a/guiapp/frontend/src/version.ts
++++ b/guiapp/frontend/src/version.ts
+@@ -1,2 +1,2 @@
+-﻿export const buildNumber = '12971';
+-export const appVersion = '8.7.0.12971';
++﻿export const buildNumber = '12977';
++export const appVersion = '8.7.0.12977';
+diff --git a/guiapp/goal_bar.go b/guiapp/goal_bar.go
+index 92d80e656..692d9529a 100644
+--- a/guiapp/goal_bar.go
++++ b/guiapp/goal_bar.go
+@@ -887,9 +887,15 @@ func (a *App) CancelSessionGoal(sessionKey string) map[string]interface{} {
+ 	// after that goal stopped. Any active row in either store still owns the
+ 	// checklist the user is dismissing. Decide before the rows are gone.
+ 	activeRow := false
++	exists := false
+ 	for _, store := range a.goalBarStores() {
+ 		for _, id := range ids {
+-			if g := store.Get(id); g != nil && g.Status == goal.StatusActive {
++			g := store.Get(id)
++			if g == nil {
++				continue
++			}
++			exists = true
++			if g.Status == goal.StatusActive {
+ 				activeRow = true
+ 				break
+ 			}
+@@ -898,6 +904,12 @@ func (a *App) CancelSessionGoal(sessionKey string) map[string]interface{} {
+ 			break
+ 		}
+ 	}
++	// No goal exists for this session. A repeated or stale cancel must be a
++	// no-op: the stop below would also drop an unrelated waiting question,
++	// injection, or steer that belongs to the person's own turn.
++	if !exists {
++		return goalBarHidden(userID)
++	}
+ 	if a.goalContinuation != nil {
+ 		a.goalContinuation.clearContinueRearmed(userID)
+ 	}
+diff --git a/guiapp/goal_bar_test.go b/guiapp/goal_bar_test.go
+index 42b0c939f..7f04c4aeb 100644
+--- a/guiapp/goal_bar_test.go
++++ b/guiapp/goal_bar_test.go
+@@ -523,6 +523,64 @@ func TestUpdateSessionGoalReleasesWaitingQuestionOnDeadRemote(t *testing.T) {
+ 	}
+ }
+ 
++func TestGoalSlashCancelWithoutGoalKeepsWaitingQuestion(t *testing.T) {
++	app, _, engine := newGoalBarApp(t)
++	const userID = "desktop-user"
++	h := app.imHandler
++	t.Cleanup(func() { engine.CancelPending(userID) })
++	h.memory = agent.NewConversationMemory()
++	h.memory.Save(userID, []agent.ConversationEntry{{Role: "assistant", Content: "which file?"}})
++	h.pendingAskUser.Store(userID, &pendingAskUserState{Question: "which file?", Timestamp: time.Now()})
++	h.pendingInjection.Store(userID, "injection stays")
++	h.goalBarSteer.Store(userID, "steer stays")
++	if !h.freshPendingAskUser(userID) {
++		t.Fatal("test fixture should be a fresh pending question")
++	}
++
++	resp := h.handleGoalCommand(IMUserMessage{UserID: userID, Platform: "desktop", Text: "/goal cancel"}, "/goal cancel")
++	if resp == nil || resp.Error != "" {
++		t.Fatalf("cancel without a goal = %+v", resp)
++	}
++	if _, ok := h.pendingAskUser.Load(userID); !ok {
++		t.Fatal("/goal cancel without a goal dropped the waiting question")
++	}
++	if raw, _ := h.pendingInjection.Load(userID); raw != "injection stays" {
++		t.Fatalf("/goal cancel without a goal dropped the injection: %v", raw)
++	}
++	if raw, _ := h.goalBarSteer.Load(userID); raw != "steer stays" {
++		t.Fatalf("/goal cancel without a goal dropped the steer: %v", raw)
++	}
++}
++
++func TestCancelSessionGoalWithoutGoalKeepsWaitingQuestion(t *testing.T) {
++	app, _, engine := newGoalBarApp(t)
++	const userID = "desktop-user"
++	h := app.imHandler
++	t.Cleanup(func() { engine.CancelPending(userID) })
++	h.memory = agent.NewConversationMemory()
++	h.memory.Save(userID, []agent.ConversationEntry{{Role: "assistant", Content: "which file?"}})
++	h.pendingAskUser.Store(userID, &pendingAskUserState{Question: "which file?", Timestamp: time.Now()})
++	h.pendingInjection.Store(userID, "injection stays")
++	h.goalBarSteer.Store(userID, "steer stays")
++	if !h.freshPendingAskUser(userID) {
++		t.Fatal("test fixture should be a fresh pending question")
++	}
++
++	snap := app.CancelSessionGoal(userID)
++	if snap["visible"] != false {
++		t.Fatalf("cancel without a goal snap = %#v", snap)
++	}
++	if _, ok := h.pendingAskUser.Load(userID); !ok {
++		t.Fatal("cancel without a goal dropped the waiting question")
++	}
++	if raw, _ := h.pendingInjection.Load(userID); raw != "injection stays" {
++		t.Fatalf("cancel without a goal dropped the injection: %v", raw)
++	}
++	if raw, _ := h.goalBarSteer.Load(userID); raw != "steer stays" {
++		t.Fatalf("cancel without a goal dropped the steer: %v", raw)
++	}
++}
++
+ func TestUpdateSessionGoalActiveOnDeadRemotePausesBeforeArming(t *testing.T) {
+ 	app, store, engine := newGoalBarApp(t)
+ 	userID := stickyTestUserID(t)
+diff --git a/guiapp/im_agent_loop_coding_budget_test.go b/guiapp/im_agent_loop_coding_budget_test.go
+index 6d59a779b..3dae6b78d 100644
+--- a/guiapp/im_agent_loop_coding_budget_test.go
++++ b/guiapp/im_agent_loop_coding_budget_test.go
+@@ -133,7 +133,7 @@ func TestSameLoopRefillsIterationCeiling(t *testing.T) {
+ 	coding := NewLoopContext("coding-open", config.MaxAgentIterationsCap, nil)
+ 	coding.Kind = LoopKindBackground
+ 	coding.codeSessionID = "coding-session"
+-	coding.iterationExtensions = codingMaxIterationWaves
++	coding.iterationExtensions = 40
+ 	codingOpen := h.prepareAgentLoopRound(agentLoopRoundPrepOptions{
+ 		Context:      coding,
+ 		UserID:       "coding-open",
+@@ -142,8 +142,8 @@ func TestSameLoopRefillsIterationCeiling(t *testing.T) {
+ 		ConfigMax:    config.MaxAgentIterationsCap,
+ 		ToolCalls:    4,
+ 	})
+-	if !codingOpen.Stop {
+-		t.Fatalf("unfinished coding task continued past the wave cap: stop=%v effective=%d", codingOpen.Stop, codingOpen.EffectiveMax)
++	if codingOpen.Stop || codingOpen.EffectiveMax != config.MaxAgentIterationsCap*2 || coding.iterationExtensions != 41 {
++		t.Fatalf("unfinished coding task did not stay in the same loop: stop=%v effective=%d extensions=%d", codingOpen.Stop, codingOpen.EffectiveMax, coding.iterationExtensions)
+ 	}
+ 
+ 	shared := &sharedAgentLoopCallbacks{loopCtx: NewLoopContext("chat", 300, nil), maxIter: 300}
+@@ -159,13 +159,17 @@ func TestSameLoopRefillsIterationCeiling(t *testing.T) {
+ 	}
+ 	shared.loopCtx.iterationExtensions = 0
+ 	shared.loopCtx.codeSessionID = "coding-session"
+-	for wave := 1; wave <= codingMaxIterationWaves; wave++ {
++	for wave := 1; wave <= 5; wave++ {
+ 		if got := shared.ExtendIterationBudget(300, 6); got != 300 {
+ 			t.Fatalf("coding wave %d refill = %d, want 300", wave, got)
+ 		}
+ 	}
++	if shared.loopCtx.iterationExtensions != 5 {
++		t.Fatalf("coding extensions = %d, want 5", shared.loopCtx.iterationExtensions)
++	}
++	shared.loopCtx.Cancel()
+ 	if got := shared.ExtendIterationBudget(300, 6); got != 0 {
+-		t.Fatalf("coding refill continued past the wave cap: %d", got)
++		t.Fatalf("cancelled coding refill = %d, want 0", got)
+ 	}
+ 
+ 	raised := &sharedAgentLoopCallbacks{loopCtx: NewLoopContext("raise", 80, nil), maxIter: 80, loopMaxAtStart: 80}
+diff --git a/guiapp/im_command_goal.go b/guiapp/im_command_goal.go
+index bb638b80b..8c47f413b 100644
+--- a/guiapp/im_command_goal.go
++++ b/guiapp/im_command_goal.go
+@@ -302,6 +302,10 @@ func (h *IMMessageHandler) handleGoalCreate(msg IMUserMessage, objective string)
+ 			"創建目標失敗: %v"), err)}
+ 	}
+ 
++	// A new goal replaces any waiting question from the previous task. The
++	// old question would otherwise keep owning the next message and hold the
++	// first continuation in "awaiting" state.
++	h.deletePendingAskUserAny(writeID)
+ 	// Pure coding: keep session plan banner in sync with /goal objective.
+ 	h.syncCodingWorkbenchSessionPlanFromGoal(userID, objective)
+ 	// Ensure sticky pure-coding routing is still armed so the first continuation
+diff --git a/guiapp/im_command_goal_test.go b/guiapp/im_command_goal_test.go
+index be2e49307..13f48ce8f 100644
+--- a/guiapp/im_command_goal_test.go
++++ b/guiapp/im_command_goal_test.go
+@@ -3,6 +3,7 @@ package guiapp
+ import (
+ 	"strings"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/RapidAI/CodeClaw/corelib/agent"
+ 	"github.com/RapidAI/CodeClaw/corelib/goal"
+@@ -71,6 +72,37 @@ func TestHandleGoalCreateRemoteUnarmedDefersContinuation(t *testing.T) {
+ 	}
+ }
+ 
++func TestHandleGoalCreateReleasesOldWaitingQuestion(t *testing.T) {
++	h := &IMMessageHandler{goalStore: goal.NewStore(""), memory: agent.NewConversationMemory()}
++	defer h.memory.Stop()
++	asked := `desktop-user:C:/work/bird2`
++	stored := `desktop-user:C:\work\bird2`
++	history := []agent.ConversationEntry{
++		{Role: "user", Content: "做游戏"},
++		{Role: "assistant", Content: "which file?"},
++	}
++	h.memory.Save(asked, history)
++	h.pendingAskUser.Store(stored, &pendingAskUserState{
++		Question:  "which file?",
++		History:   history,
++		Timestamp: time.Now(),
++	})
++	if !h.freshPendingAskUserAny(asked) {
++		t.Fatal("test fixture should hold a fresh twin-spelling question")
++	}
++
++	resp := h.handleGoalCreate(IMUserMessage{UserID: asked, Text: "/goal build bird"}, "build bird")
++	if resp == nil || resp.Error != "" {
++		t.Fatalf("create resp=%+v", resp)
++	}
++	if _, still := h.pendingAskUser.Load(stored); still {
++		t.Fatal("a new goal must release the previous waiting question")
++	}
++	if g := h.getGoalStore().Get(asked); g == nil || g.Status != goal.StatusActive {
++		t.Fatalf("created goal = %+v", g)
++	}
++}
++
+ func TestHandleGoalCreateDeadRemoteIgnoresLeftoverLocalTemplatePath(t *testing.T) {
+ 	h := &IMMessageHandler{goalStore: goal.NewStore("")}
+ 	userID := stickyTestUserID(t)
+diff --git a/guiapp/im_pending_reply.go b/guiapp/im_pending_reply.go
+index 70693a029..49f5acc41 100644
+--- a/guiapp/im_pending_reply.go
++++ b/guiapp/im_pending_reply.go
+@@ -345,12 +345,12 @@ func (h *IMMessageHandler) bindPendingUserReplyAnswer(msg IMUserMessage, trimmed
+ 	// any pending reply state to avoid blocking on LLM classification (which uses
+ 	// background scheduler priority and can be paused indefinitely after 503 errors).
+ 	if isInternalCommand(trimmed) {
+-		if _, hadPending := h.takePendingUserReply(msg.UserID); hadPending {
++		if _, hadPending := h.takePendingUserReplyForAnswer(msg.UserID, *entries); hadPending {
+ 			log.Printf("[PendingUserReply] discarded by internal command for user=%s cmd_len=%d", msg.UserID, len(trimmed))
+ 		}
+ 		return "", false
+ 	}
+-	raw, ok := h.takePendingUserReply(msg.UserID)
++	raw, ok := h.takePendingUserReplyForAnswer(msg.UserID, *entries)
+ 	if !ok {
+ 		return "", false
+ 	}
+@@ -451,7 +451,7 @@ func (h *IMMessageHandler) consumePendingAskUserAnswer(userID, trimmed string, e
+ 	// be swallowed as a pending ask_user answer — doing so would both lose the
+ 	// command and resume a working state the user never answered.
+ 	if isInternalCommand(trimmed) {
+-		if raw, hadPending := h.takePendingAskUser(userID); hadPending {
++		if raw, hadPending := h.takePendingAskUserForAnswer(userID, entries); hadPending {
+ 			if id := mailboxDraftIDFromPending(raw); id != "" {
+ 				h.dropMailboxDraft(userID, id)
+ 			}
+@@ -459,7 +459,7 @@ func (h *IMMessageHandler) consumePendingAskUserAnswer(userID, trimmed string, e
+ 		}
+ 		return "", nil, false, false
+ 	}
+-	raw, ok := h.takePendingAskUser(userID)
++	raw, ok := h.takePendingAskUserForAnswer(userID, entries)
+ 	if !ok {
+ 		return "", nil, false, false
+ 	}
+@@ -497,6 +497,80 @@ func (h *IMMessageHandler) consumePendingAskUserAnswer(userID, trimmed string, e
+ 	return context, ws, true, mailboxSettled
+ }
+ 
++// takePendingAskUserForAnswer removes the waiting question stored under any
++// slash/drive spelling of this desktop session. A candidate bound to the
++// current history wins; without one the first stored candidate is returned so
++// the caller drops it as stale the same way an exact-key read did.
++func (h *IMMessageHandler) takePendingAskUserForAnswer(userID string, entries []agent.ConversationEntry) (any, bool) {
++	if h == nil {
++		return nil, false
++	}
++	if store := h.ensurePendingReplyStore(); store != nil {
++		h.syncPendingReplyStore(store)
++	}
++	ids := goalBarCandidateIDs(userID)
++	if len(ids) == 0 {
++		if id := strings.TrimSpace(userID); id != "" {
++			ids = []string{id}
++		}
++	}
++	for _, id := range ids {
++		raw, ok := h.pendingAskUser.Load(id)
++		if !ok {
++			continue
++		}
++		if _, fresh := pendingAskUserForCurrentHistory(raw, entries); !fresh {
++			continue
++		}
++		if taken, ok := h.takePendingAskUser(id); ok {
++			return taken, true
++		}
++	}
++	for _, id := range ids {
++		if taken, ok := h.takePendingAskUser(id); ok {
++			return taken, true
++		}
++	}
++	return nil, false
++}
++
++// takePendingUserReplyForAnswer removes the waiting prose question stored under
++// any slash/drive spelling of this desktop session. A candidate bound to the
++// current history wins; without one the first stored candidate is returned so
++// the caller drops it as stale the same way an exact-key read did.
++func (h *IMMessageHandler) takePendingUserReplyForAnswer(userID string, entries []agent.ConversationEntry) (any, bool) {
++	if h == nil {
++		return nil, false
++	}
++	if store := h.ensurePendingReplyStore(); store != nil {
++		h.syncPendingReplyStore(store)
++	}
++	ids := goalBarCandidateIDs(userID)
++	if len(ids) == 0 {
++		if id := strings.TrimSpace(userID); id != "" {
++			ids = []string{id}
++		}
++	}
++	for _, id := range ids {
++		raw, ok := h.pendingUserReply.Load(id)
++		if !ok {
++			continue
++		}
++		if _, fresh := pendingUserReplyForCurrentHistory(raw, entries); !fresh {
++			continue
++		}
++		if taken, ok := h.takePendingUserReply(id); ok {
++			return taken, true
++		}
++	}
++	for _, id := range ids {
++		if taken, ok := h.takePendingUserReply(id); ok {
++			return taken, true
++		}
++	}
++	return nil, false
++}
++
+ // pendingAskOptionAnswer maps a reply that selects a numbered option back to
+ // the label the card printed. "1" and "1. 确认" are the first shown choice.
+ // The index is the channel's action list, not the raw stored options: a
+@@ -543,16 +617,29 @@ func (h *IMMessageHandler) discardStoppedRunQuestion(userID string) bool {
+ 		return false
+ 	}
+ 	discarded := false
+-	if raw, had := h.takePendingAskUser(userID); had {
+-		if id := mailboxDraftIDFromPending(raw); id != "" {
+-			h.dropMailboxDraft(userID, id)
++	if store := h.ensurePendingReplyStore(); store != nil {
++		h.syncPendingReplyStore(store)
++	}
++	ids := goalBarCandidateIDs(userID)
++	if len(ids) == 0 {
++		ids = []string{strings.TrimSpace(userID)}
++	}
++	for _, id := range ids {
++		raw, had := h.takePendingAskUser(id)
++		if !had {
++			continue
++		}
++		if draft := mailboxDraftIDFromPending(raw); draft != "" {
++			h.dropMailboxDraft(userID, draft)
+ 		}
+ 		discarded = true
+-		log.Printf("[AskUser] discarded pending question after stopped run user=%s", userID)
++		log.Printf("[AskUser] discarded pending question after stopped run user=%s", id)
+ 	}
+-	if _, had := h.takePendingUserReply(userID); had {
+-		discarded = true
+-		log.Printf("[PendingUserReply] discarded pending question after stopped run user=%s", userID)
++	for _, id := range ids {
++		if _, had := h.takePendingUserReply(id); had {
++			discarded = true
++			log.Printf("[PendingUserReply] discarded pending question after stopped run user=%s", id)
++		}
+ 	}
+ 	return discarded
+ }
+diff --git a/guiapp/im_pending_reply_store_test.go b/guiapp/im_pending_reply_store_test.go
+index d4200325a..0a3d7baed 100644
+--- a/guiapp/im_pending_reply_store_test.go
++++ b/guiapp/im_pending_reply_store_test.go
+@@ -75,6 +75,51 @@ func TestPendingAskUserSurvivesHandlerRestart(t *testing.T) {
+ 	}
+ }
+ 
++func TestConsumePendingAskUserAnswerAcrossTwinSpellings(t *testing.T) {
++	h := &IMMessageHandler{}
++	asked := `desktop-user:C:/work/bird2`
++	stored := `desktop-user:C:\work\bird2`
++	entries := []agent.ConversationEntry{
++		{Role: "user", Content: "做游戏"},
++		{Role: "assistant", Content: "which file?"},
++	}
++	h.pendingAskUser.Store(stored, &pendingAskUserState{
++		Question:  "which file?",
++		Timestamp: time.Now(),
++	})
++
++	context, _, ok, _ := h.consumePendingAskUserAnswer(asked, "1", entries)
++	if !ok || !strings.Contains(context, "which file?") {
++		t.Fatalf("twin-spelling answer context = %q ok=%v", context, ok)
++	}
++	if _, still := h.pendingAskUser.Load(stored); still {
++		t.Fatal("consumed twin-spelling question must be removed")
++	}
++}
++
++func TestStoppedRunDiscardsTwinSpellingWaitingQuestion(t *testing.T) {
++	h := &IMMessageHandler{}
++	asked := `desktop-user:C:/work/bird2`
++	stored := `desktop-user:C:\work\bird2`
++	entries := []agent.ConversationEntry{
++		{Role: "user", Content: "做游戏"},
++		{Role: "assistant", Content: "which file?"},
++	}
++	h.pendingAskUser.Store(stored, &pendingAskUserState{
++		Question:  "which file?",
++		Timestamp: time.Now(),
++	})
++	h.markTaskCancelledByUser(asked)
++
++	context, _, ok, _ := h.consumePendingAskUserAnswer(asked, "1", entries)
++	if ok || context != "" {
++		t.Fatalf("stopped run must discard the waiting question, got context=%q ok=%v", context, ok)
++	}
++	if _, still := h.pendingAskUser.Load(stored); still {
++		t.Fatal("stopped run left the twin-spelling question behind")
++	}
++}
++
+ func TestPendingUserReplySurvivesHandlerRestart(t *testing.T) {
+ 	app := &App{testHomeDir: t.TempDir()}
+ 	h := &IMMessageHandler{app: app}
+@@ -222,3 +267,57 @@ func TestPendingReplyStoreMigratesLegacyJSONOnce(t *testing.T) {
+ 		t.Fatal("legacy JSON resurrected a consumed pending ask")
+ 	}
+ }
++
++func TestBindPendingUserReplyAnswerAcrossTwinSpellings(t *testing.T) {
++	memory := agent.NewConversationMemory()
++	defer memory.Stop()
++	h := &IMMessageHandler{memory: memory}
++	h.pendingReplyAnswerClassifier = func(question, answer string) (bool, error) { return true, nil }
++	asked := `desktop-user:C:/work/bird2`
++	stored := `desktop-user:C:\work\bird2`
++	entries := []agent.ConversationEntry{
++		{Role: "user", Content: "build a deck"},
++		{Role: "assistant", Content: "which model?"},
++	}
++	h.pendingUserReply.Store(stored, &pendingUserReplyState{
++		Question:  "which model?",
++		History:   entries,
++		Timestamp: time.Now(),
++	})
++
++	var slot *agent.UnfinishedTaskSlot
++	context, ok := h.bindPendingUserReplyAnswer(IMUserMessage{UserID: asked}, "use qwen", &entries, &slot)
++	if !ok || !strings.Contains(context, "which model?") {
++		t.Fatalf("twin-spelling answer context = %q ok=%v", context, ok)
++	}
++	if _, still := h.pendingUserReply.Load(stored); still {
++		t.Fatal("consumed twin-spelling prose question must be removed")
++	}
++}
++
++func TestStoppedRunDiscardsTwinSpellingPendingUserReply(t *testing.T) {
++	memory := agent.NewConversationMemory()
++	defer memory.Stop()
++	h := &IMMessageHandler{memory: memory}
++	asked := `desktop-user:C:/work/bird2`
++	stored := `desktop-user:C:\work\bird2`
++	entries := []agent.ConversationEntry{
++		{Role: "user", Content: "build a deck"},
++		{Role: "assistant", Content: "which model?"},
++	}
++	h.pendingUserReply.Store(stored, &pendingUserReplyState{
++		Question:  "which model?",
++		History:   entries,
++		Timestamp: time.Now(),
++	})
++	h.markTaskCancelledByUser(asked)
++
++	var slot *agent.UnfinishedTaskSlot
++	context, ok := h.bindPendingUserReplyAnswer(IMUserMessage{UserID: asked}, "use qwen", &entries, &slot)
++	if ok || context != "" {
++		t.Fatalf("stopped run must discard the waiting reply, got context=%q ok=%v", context, ok)
++	}
++	if _, still := h.pendingUserReply.Load(stored); still {
++		t.Fatal("stopped run left the twin-spelling pending reply behind")
++	}
++}
+diff --git a/guiapp/im_tool_goal.go b/guiapp/im_tool_goal.go
+index b0842e341..c0b9a8448 100644
+--- a/guiapp/im_tool_goal.go
++++ b/guiapp/im_tool_goal.go
+@@ -596,8 +596,10 @@ func (h *IMMessageHandler) goalClearForUser(userID string) string {
+ 	userID = h.resolveGoalUserID(userID)
+ 	addr := h.goalAddressFor(userID)
+ 	// The bar drops every slash spelling. Clearing only the chat id leaves
+-	// the live row and its timer, and the next fire starts the goal again.
+-	if h.app != nil {
++	// the live row and its timer, and the next fire starts the goal again. With
++	// no goal there is nothing to stop: CancelSessionGoal would also retire the
++	// session's pending question, injection, and steer for no reason.
++	if h.app != nil && addr.goal != nil {
+ 		h.app.CancelSessionGoal(userID)
+ 	}
+ 	if addr.store != nil && addr.store.Get(addr.id) != nil {
+diff --git a/guiapp/pending_foreground_round_test.go b/guiapp/pending_foreground_round_test.go
+new file mode 100644
+index 000000000..4b4f3e566
+--- /dev/null
++++ b/guiapp/pending_foreground_round_test.go
+@@ -0,0 +1,32 @@
++package guiapp
++
++import "testing"
++
++// A startup auto-continuation emits its foreground-round-started before
++// main.tsx subscribes; the panel only opens a round from that event, so the
++// backend buffers it and replays at react-ready (same pattern as the hub
++// version toast). A terminal response must drop the buffered announcement.
++func TestPendingForegroundRoundDefersUntilReactReady(t *testing.T) {
++	a := &App{}
++	ev := AIAssistantStreamEvent{RequestID: "req-1", Text: "go", SessionKey: "desktop-user"}
++
++	a.emitAIAssistantStreamEvent("ai-assistant-foreground-round-started", ev)
++	if len(a.pendingForegroundRounds) != 1 {
++		t.Fatalf("expected round-started buffered before react ready, got %d", len(a.pendingForegroundRounds))
++	}
++
++	a.forgetPendingForegroundRound("req-1")
++	if len(a.pendingForegroundRounds) != 0 {
++		t.Fatalf("expected terminal response to drop the pending round")
++	}
++
++	a.emitAIAssistantStreamEvent("ai-assistant-foreground-round-started", ev)
++	a.emitAIAssistantStreamEvent("ai-assistant-foreground-round-started", AIAssistantStreamEvent{RequestID: "req-2", Text: "go2"})
++	// markFrontendReactReady flips the flag before replaying, so the
++	// re-emitted events go out live instead of being buffered again.
++	a.frontendReactReady.Store(true)
++	a.replayPendingForegroundRounds()
++	if len(a.pendingForegroundRounds) != 0 {
++		t.Fatalf("expected replay to drain the pending map")
++	}
++}
+diff --git a/guiapp/remote_coding_subagent.go b/guiapp/remote_coding_subagent.go
+index e1fa6d797..721587af5 100644
+--- a/guiapp/remote_coding_subagent.go
++++ b/guiapp/remote_coding_subagent.go
+@@ -2778,8 +2778,10 @@ func (c *remoteCodingCallbacks) GetMaxIterations() int {
+ }
+ 
+ // ExtendIterationBudget keeps the remote coding conversation and adds another
+-// iteration wave until that task finishes. A nested worker keeps its own
+-// smaller budget.
++// iteration wave in this same loop. Only the round count grows. A nested
++// worker keeps its own smaller budget. A cancelled child, a cancelled parent
++// loop, and a turn that never called a tool stop. The child context is
++// checked first: a live parent loop must not hide a cancelled child.
+ func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
+ 	if c == nil || c.agent == nil || toolCalls <= 0 {
+ 		return 0
+@@ -2787,11 +2789,10 @@ func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
+ 	if c.agent.nestDepth > 0 {
+ 		return 0
+ 	}
+-	if c.agent.loopCtx != nil && c.agent.loopCtx.IsCancelled() {
++	if c.agent.executionCtx != nil && c.agent.executionCtx.Err() != nil {
+ 		return 0
+ 	}
+-	if c.iterationExtensions >= codingMaxIterationWaves {
+-		log.Printf("[remote-coding] iteration wave cap reached (%d); pausing task after %d iterations", codingMaxIterationWaves, used)
++	if c.agent.loopCtx != nil && c.agent.loopCtx.IsCancelled() {
+ 		return 0
+ 	}
+ 	extra := c.GetMaxIterations()
+diff --git a/guiapp/semantic_tool_routing.go b/guiapp/semantic_tool_routing.go
+index e544984dc..e0f94100a 100644
+--- a/guiapp/semantic_tool_routing.go
++++ b/guiapp/semantic_tool_routing.go
+@@ -2494,7 +2494,12 @@ func (h *IMMessageHandler) semanticCallSurfaceForSharedTurnWithContextAndAttachm
+ 		log.Printf("[semantic-routing] session round keeps the current tool surface user=%q channel=%q platform=%q", userID, channel, loopPlatform)
+ 		return nil, nil, false, nil
+ 	}
+-	if ctx != nil && executionKeepsParentToolSurface(ctx.Runtime.Execution) {
++	// A lookup continuation (short search/page fetch inside an open task)
++	// is a new question the semantic surface must answer: it publishes
++	// web_fetch and carries the parent bash without adopting the full
++	// coding prompt. Only the other keeps-parent reasons stay legacy.
++	if ctx != nil && executionKeepsParentToolSurface(ctx.Runtime.Execution) &&
++		!lookupContinuationProfile(ctx.Runtime.Execution) {
+ 		log.Printf("[semantic-routing] parent continuation keeps the current tool surface user=%q", userID)
+ 		return nil, nil, false, nil
+ 	}
+diff --git a/temp_BUILD_NUM.txt b/temp_BUILD_NUM.txt
+deleted file mode 100644
+index 212a0818c..000000000
+--- a/temp_BUILD_NUM.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-12971
+\ No newline at end of file
+diff --git a/temp_COMPANY_NAME.txt b/temp_COMPANY_NAME.txt
+deleted file mode 100644
+index 0ddfd51ff..000000000
+--- a/temp_COMPANY_NAME.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-RapidAI
+\ No newline at end of file
+diff --git a/temp_COPYRIGHT.txt b/temp_COPYRIGHT.txt
+deleted file mode 100644
+index 770dab01c..000000000
+--- a/temp_COPYRIGHT.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-Copyright (C) 2026 RapidAI
+\ No newline at end of file
+diff --git a/temp_PRODUCT_NAME.txt b/temp_PRODUCT_NAME.txt
+deleted file mode 100644
+index fae076c84..000000000
+--- a/temp_PRODUCT_NAME.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-MaClaw
+\ No newline at end of file
+diff --git a/temp_VERSION.txt b/temp_VERSION.txt
+deleted file mode 100644
+index e3b0b1da5..000000000
+--- a/temp_VERSION.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-8.7.0.12971
+\ No newline at end of file

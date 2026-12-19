@@ -1,0 +1,156 @@
+diff --git a/build_number b/build_number
+index 36c49ebfd..2b130ade8 100644
+--- a/build_number
++++ b/build_number
+@@ -1 +1 @@
+-12977
+\ No newline at end of file
++12978
+\ No newline at end of file
+diff --git a/guiapp/app_wails_bindings.go b/guiapp/app_wails_bindings.go
+index 98f912a41..18ee7e854 100644
+--- a/guiapp/app_wails_bindings.go
++++ b/guiapp/app_wails_bindings.go
+@@ -3627,7 +3627,15 @@ func (a *App) runAIAssistantMessageAsyncForUser(req AIAssistantSendRequest, hubC
+ 			// Heartbeat must reach the frontend to reset the activity timeout
+ 			// timer, but should not be rendered to the user. The frontend's
+ 			// shouldHideProgressText filters it after resetting the timer.
+-			emitEvent("ai-assistant-progress", progressText)
++			// Structured like every other stream event (request_id + session
++			// key): a raw string does not match an open round's progress
++			// routing, so a long coding wave's heartbeats were dropped and
++			// the 600s activity timeout fired mid-run.
++			if !wakeTurn {
++				a.emitAIAssistantStreamEvent("ai-assistant-progress", AIAssistantStreamEvent{
++					RequestID: requestID, Text: progressText, SessionKey: userID,
++				})
++			}
+ 			return
+ 		}
+ 		if !isVisibleAIAssistantProgressText(progressText) {
+diff --git a/guiapp/frontend/src/components/ai/__tests__/useAIAssistant.test.ts b/guiapp/frontend/src/components/ai/__tests__/useAIAssistant.test.ts
+index ea7d9249c..5a61a605b 100644
+--- a/guiapp/frontend/src/components/ai/__tests__/useAIAssistant.test.ts
++++ b/guiapp/frontend/src/components/ai/__tests__/useAIAssistant.test.ts
+@@ -4113,6 +4113,40 @@ describe('useAIAssistant property tests', () => {
+         );
+     });
+ 
++    it('gives workbench project sessions a longer activity timeout floor', async () => {
++        vi.useFakeTimers();
++        try {
++            const pending = deferred<{ text: string; error: string; fields: null; actions: null }>();
++            (SendAIAssistantMessage as any).mockImplementationOnce(() => pending.promise);
++
++            const { result } = renderAssistantHook({ activeSessionKey: 'proj-e786161697e2' });
++
++            await act(async () => {
++                void result.current.sendMessage('long workbench wave');
++                await Promise.resolve();
++            });
++
++            await act(async () => {
++                await vi.advanceTimersByTimeAsync(600_001);
++            });
++            expect(result.current.sending).toBe(true);
++            expect(messageContents(result.current.messages).join('\n')).not.toContain('请求超时');
++
++            await act(async () => {
++                await vi.advanceTimersByTimeAsync(1_199_999);
++            });
++            expect(result.current.sending).toBe(true);
++
++            await act(async () => {
++                await vi.advanceTimersByTimeAsync(2);
++            });
++            expect(result.current.sending).toBe(false);
++            expect(messageContents(result.current.messages).join('\n')).toContain('1800秒无响应');
++        } finally {
++            vi.useRealTimers();
++        }
++    });
++
+     it('does not let a stale request heartbeat reset the active foreground timeout', async () => {
+         await expectProgressPayloadTimeoutBehavior(
+             { request_id: 'stale-request', session_key: 'desktop-user', text: '__heartbeat__' },
+diff --git a/guiapp/frontend/src/components/ai/useAIAssistant.ts b/guiapp/frontend/src/components/ai/useAIAssistant.ts
+index 4b2b55efb..65049f518 100644
+--- a/guiapp/frontend/src/components/ai/useAIAssistant.ts
++++ b/guiapp/frontend/src/components/ai/useAIAssistant.ts
+@@ -4804,6 +4804,15 @@ function inferCriticalConfirmLangFromMessage(message: ChatMessage): string {
+ const MIN_AGENT_TIMEOUT_SEC = 240;
+ const DEFAULT_AGENT_TIMEOUT_SEC = 600;
+ const MAX_AGENT_TIMEOUT_SEC = 600;
++// A workbench wave can run a hundred minutes of tool calls with the panel
++// silent; the 600s activity window killed two of them mid-run. Project-tab
++// rounds get a longer floor; desktop chat keeps the configured window.
++const WORKBENCH_RESPONSE_TIMEOUT_FLOOR_SEC = 1800;
++
++function workbenchResponseTimeoutFloorForSession(sessionKey: string | undefined): number {
++    const key = normalizeRuntimeSessionKey(sessionKey || '');
++    return key.startsWith('proj-') ? WORKBENCH_RESPONSE_TIMEOUT_FLOOR_SEC : 0;
++}
+ const LOCAL_CONFIG_CHANGED_EVENT = 'maclaw-config-changed';
+ 
+ function normalizeAgentTimeoutSeconds(value: unknown): number {
+@@ -5953,9 +5962,13 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
+         resetActiveRound();
+     }, [clearTransientProgress, resetActiveRound]);
+ 
+-    const startResponseTimeout = useCallback((round: { generation: number; assistantMessageId: string; requestId: string; source: string }) => {
++    const startResponseTimeout = useCallback((round: { generation: number; assistantMessageId: string; requestId: string; source: string; sessionKey?: string }) => {
+         stopResponseTimeout(round.requestId);
+-        const activityTimeoutMs = responseActivityTimeoutSec * 1000;
++        const activityTimeoutSec = Math.max(
++            responseActivityTimeoutSec,
++            workbenchResponseTimeoutFloorForSession(round.sessionKey),
++        );
++        const activityTimeoutMs = activityTimeoutSec * 1000;
+         let activityTimer: ReturnType<typeof setTimeout> | null = null;
+ 
+         const stopController = () => {
+@@ -5978,7 +5991,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
+             if (pendingTasksByRequestRef.current.has(activeRequestId)) return;
+             responseTimeoutControllersByRequestRef.current.delete(round.requestId);
+             setMessages(prev => replaceRoundWithError(prev, round.assistantMessageId, activeRequestId,
+-                `请求超时（${responseActivityTimeoutSec}秒无响应），请重试。`, true));
++                `请求超时（${activityTimeoutSec}秒无响应），请重试。`, true));
+             clearTransientProgress(currentRound.sessionKey || 'desktop-user');
+             if (activeRoundRef.current.requestId === activeRequestId) resetActiveRound(round.generation);
+             else forgetInFlightRound(activeRequestId);
+@@ -6145,7 +6158,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
+                 }];
+             return [...base, assistantSeed];
+         });
+-        startResponseTimeout({ generation, assistantMessageId, requestId, source: 'ai:event-round' });
++        startResponseTimeout({ generation, assistantMessageId, requestId, source: 'ai:event-round', sessionKey });
+         return nextRound;
+     }, [activeSessionKeyForEvents, clearTransientProgress, forgetOffscreenLiveRound, goalContinuationDisplayText, rememberInFlightRound, rememberOffscreenLiveRound, replayOffscreenLiveRound, setMessages, setRoundState, startResponseTimeout]);
+ 
+@@ -7531,7 +7544,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
+         // Sliding-window activity timeout: reset whenever the backend shows signs
+         // of life (token, progress, new-round). Only fires when the backend is
+         // completely silent for the configured timeout window - not from the initial send time.
+-        const responseTimeoutController = startResponseTimeout({ generation, assistantMessageId, requestId, source: 'ai' });
++        const responseTimeoutController = startResponseTimeout({ generation, assistantMessageId, requestId, source: 'ai', sessionKey });
+         const clearResponseTimeout = () => {
+             if (responseTimeoutControllersByRequestRef.current.get(requestId) !== responseTimeoutController) return;
+             responseTimeoutControllersByRequestRef.current.delete(requestId);
+@@ -7567,7 +7580,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
+                 replaceInFlightRoundRequestId(requestId, reassignedRound);
+                 setMessages(prev => reassignRoundRequestId(prev, requestId, responseRequestId));
+                 if (response.deferred) {
+-                    startResponseTimeout({ generation, assistantMessageId, requestId: responseRequestId, source: 'ai' });
++                    startResponseTimeout({ generation, assistantMessageId, requestId: responseRequestId, source: 'ai', sessionKey });
+                 }
+                 if (activeStillMatches) setRoundState(reassignedRound);
+             }
+diff --git a/guiapp/frontend/src/version.ts b/guiapp/frontend/src/version.ts
+index 2ce582ce9..c73b8e9e2 100644
+--- a/guiapp/frontend/src/version.ts
++++ b/guiapp/frontend/src/version.ts
+@@ -1,2 +1,2 @@
+-﻿export const buildNumber = '12977';
+-export const appVersion = '8.7.0.12977';
++﻿export const buildNumber = '12978';
++export const appVersion = '8.7.0.12978';

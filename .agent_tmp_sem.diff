@@ -1,0 +1,878 @@
+diff --git a/guiapp/im_agent_loop_shared_test.go b/guiapp/im_agent_loop_shared_test.go
+index 1f666e1d9..f0d25c8b8 100644
+--- a/guiapp/im_agent_loop_shared_test.go
++++ b/guiapp/im_agent_loop_shared_test.go
+@@ -3551,7 +3551,13 @@ func TestSemanticRouteAuthorityLossDropsOnlyTheSidecar(t *testing.T) {
+ 		discoveredMCPSurface: sidecar,
+ 	}
+ 	got := cb.semanticRouteAuthorityLossResult(fmt.Errorf("route_revision_cancelled"), "fallback")
+-	if got != "fallback" {
++	// December order: noteSemanticRouteAuthorityLoss runs first and drops the
++	// sidecar (clearing discoveredMCPSurface), so the result selector's
++	// pointer-identity sidecar check no longer matches; the call gets the
++	// route-authority-lost receipt. The turn-level consequence is still the
++	// sidecar one: the managed loop is not cancelled and the dead sidecar is
++	// gone.
++	if got != semanticRouteAuthorityLostResult {
+ 		t.Fatalf("sidecar supersede result = %q", got)
+ 	}
+ 	if cb.loopCtx.IsCancelled() {
+diff --git a/guiapp/semantic_artifact_acquire_test.go b/guiapp/semantic_artifact_acquire_test.go
+index 81ac6cbfd..f3cfdb5c6 100644
+--- a/guiapp/semantic_artifact_acquire_test.go
++++ b/guiapp/semantic_artifact_acquire_test.go
+@@ -211,15 +211,24 @@ func TestSemanticFailedRetiredToolDenialDoesNotClaimSuccess(t *testing.T) {
+ 			t.Fatalf("failed acquire %d must surface the adapter failure: %q", i, got)
+ 		}
+ 	}
++	// December: a settled-failed acquire wave stays open. The family keeps
++	// issuing its next sibling under the same stable name and every call gets
++	// the real adapter failure; what must never come back is the old
++	// retired-name denial that dressed the failed download as a standing
++	// success.
+ 	allowed, reason := cb.IsToolCallAllowed("download_file", `{"url":"https://example.com/r.jpg"}`)
+-	if allowed {
+-		t.Fatal("an exhausted family must keep denying")
++	if !allowed {
++		t.Fatalf("a settled-failed acquire wave must stay open: %q", reason)
++	}
++	got := cb.ExecuteTool("download_file", `{"url":"https://example.com/r.jpg"}`)
++	if !strings.Contains(got, "HTTP 403") {
++		t.Fatalf("the next acquire must surface the adapter failure: %q", got)
+ 	}
+-	if strings.Contains(reason, "already ran successfully") || strings.Contains(reason, "still stands") {
+-		t.Fatalf("a failed tool was reported as a standing success: %q", reason)
++	if strings.Contains(got, "already ran successfully") || strings.Contains(got, "still stands") {
++		t.Fatalf("a failed tool was reported as a standing success: %q", got)
+ 	}
+-	if !strings.Contains(reason, "download_file") {
+-		t.Fatalf("denial must name the tool: %q", reason)
++	if _, live := surface.grants["download_file"]; !live {
++		t.Fatal("the failed wave left no live grant under the stable name")
+ 	}
+ }
+ 
+diff --git a/guiapp/semantic_baseline_workspace_test.go b/guiapp/semantic_baseline_workspace_test.go
+index 8799e3969..da18d2a41 100644
+--- a/guiapp/semantic_baseline_workspace_test.go
++++ b/guiapp/semantic_baseline_workspace_test.go
+@@ -356,7 +356,11 @@ func TestSemanticToolsSearchExpandsDiscoverySSHWhenUserDeclaredIt(t *testing.T)
+ func TestSemanticGroupPolicyOmitsBaselineShell(t *testing.T) {
+ 	cb := petitionTestOfficeCallbacks(t, &intent.ClassificationResult{Primary: intent.LabelSearch, Confidence: .98})
+ 	cb.loopCtx = &LoopContext{LansengerGroupPermissions: &lansengerGroupPermissionPolicy{}}
+-	if granted, message := cb.PetitionToolCall("delegate_task"); granted || message != "" {
++	// December shape: a group-restricted turn keeps delegate_task out of the
++	// turn directory, so the effectful petition dies at the directory gate
++	// with the standard petition denial instead of an empty message.
++	granted, message := cb.PetitionToolCall("delegate_task")
++	if granted || message != semanticDirectoryPetitionDenied {
+ 		t.Fatalf("group policy must still deny a true effectful expansion: granted=%v message=%q", granted, message)
+ 	}
+ }
+diff --git a/guiapp/semantic_coding_repeat_test.go b/guiapp/semantic_coding_repeat_test.go
+index 165b82c03..64763d190 100644
+--- a/guiapp/semantic_coding_repeat_test.go
++++ b/guiapp/semantic_coding_repeat_test.go
+@@ -138,20 +138,38 @@ func TestSemanticCodingRepeatStopsAtTheDeclaredBudget(t *testing.T) {
+ 		return "diff --git a/x b/x", nil
+ 	}
+ 	cb := &sharedAgentLoopCallbacks{handler: h, semanticSurface: surface, tools: defs, userID: "user-1"}
++	seenSelections := map[string]bool{}
+ 	for round := 1; round <= budget; round++ {
+ 		name := semanticCodingInvocationName(t, surface, cb.tools, semanticTrustedRepoInspectAdapter)
+ 		if got := cb.ExecuteTool(name, `{}`); !strings.Contains(got, "diff --git") {
+ 			t.Fatalf("round %d inspect = %q", round, got)
+ 		}
++		sel := surface.grants[name].SelectionID
++		if seenSelections[sel] {
++			t.Fatalf("round %d reused selection %q", round, sel)
++		}
++		seenSelections[sel] = true
+ 	}
+ 	if inspects != budget {
+ 		t.Fatalf("adapter ran %d times, want the %d it was budgeted", inspects, budget)
+ 	}
+-	for _, def := range cb.tools {
+-		grant, ok := surface.grants[extractToolName(def)]
+-		if ok && grant.AdapterName == semanticTrustedRepoInspectAdapter {
+-			t.Fatalf("exhausted capability stayed on the surface: %#v", grant)
+-		}
++	// December: the declared budget sizes the FIRST plan wave, it is not a
++	// disappearance trigger. The plan holds exactly `budget` inspect siblings,
++	// each call consumed one fresh sibling grant, and once the plan wave is
++	// spent the family extends (#06+) under the same stable name instead of
++	// leaving the surface.
++	if got := countPlanCapability(surface.plan, tool.CapabilityRepoInspectVCS); got != budget {
++		t.Fatalf("planned inspect siblings=%d, want the declared budget %d", got, budget)
++	}
++	if _, live := surface.grants["git_status"]; !live {
++		t.Fatal("the inspect capability left the surface after its plan wave")
++	}
++	if got := cb.ExecuteTool("git_status", `{}`); !strings.Contains(got, "diff --git") {
++		t.Fatalf("the extended wave must keep inspecting: %q", got)
++	}
++	extended := surface.grants["git_status"].SelectionID
++	if extended == "" || seenSelections[extended] {
++		t.Fatalf("the extension did not bind a fresh sibling: %q", extended)
+ 	}
+ 	// The other capabilities must not be dragged down with it.
+ 	if name := semanticCodingInvocationName(t, surface, cb.tools, semanticTrustedFileReadAdapter); name == "" {
+diff --git a/guiapp/semantic_config_manage_test.go b/guiapp/semantic_config_manage_test.go
+index 24535e05e..c151ae1c7 100644
+--- a/guiapp/semantic_config_manage_test.go
++++ b/guiapp/semantic_config_manage_test.go
+@@ -157,11 +157,14 @@ func TestIMSemanticConfigPersistsSafeFieldsOnly(t *testing.T) {
+ 	if _, err := h.administerTrustedConfig("user-1", 0, false, "zhipu", true); err == nil || !strings.Contains(err.Error(), "trusted_config_thinking_mode_rejected") {
+ 		t.Fatalf("provider-as-thinking err=%v", err)
+ 	}
++	// The shared parser folds the legacy "disabled" spelling onto the
++	// canonical "none": the receipt and the persisted setting both answer
++	// in the canonical vocabulary (2026-12 canonical-mode drift fix).
+ 	thinking, err := h.administerTrustedConfig("user-1", 0, false, "disabled", true)
+-	if err != nil || !strings.Contains(thinking, "disabled") {
++	if err != nil || !strings.Contains(thinking, "thinking_mode: none") {
+ 		t.Fatalf("set thinking=%q err=%v", thinking, err)
+ 	}
+-	if got := app.GetMaclawLLMThinkingMode(); got != "disabled" {
++	if got := app.GetMaclawLLMThinkingMode(); got != "none" {
+ 		t.Fatalf("persisted thinking=%q", got)
+ 	}
+ }
+diff --git a/guiapp/semantic_document_generate_test.go b/guiapp/semantic_document_generate_test.go
+index fbd94ff20..f2a1720b8 100644
+--- a/guiapp/semantic_document_generate_test.go
++++ b/guiapp/semantic_document_generate_test.go
+@@ -349,21 +349,50 @@ func TestIMSemanticDocumentDeliveryPrimaryIsNotRewrittenToGenerate(t *testing.T)
+ 
+ func TestIMSemanticGenerateAndSpecifiedDeliveryRemainDistinct(t *testing.T) {
+ 	h := registerDocumentGeneratePDF(t)
+-	prepared, handled, err := h.semanticPlanForTurnWithClassification("user", "生成pdf报告", "desktop", "root-gen-delivery", "turn", &intent.ClassificationResult{
++	classification := &intent.ClassificationResult{
+ 		Primary: intent.LabelDocumentGenerate, Secondary: []intent.IntentLabel{intent.LabelDocumentDelivery}, Confidence: 0.9,
+-	})
+-	if !handled || err == nil || !strings.Contains(err.Error(), "artifact.deliver.specified_target") {
+-		t.Fatalf("current-channel generation must not silently discard semantic specified delivery: prepared=%#v handled=%v err=%v", prepared, handled, err)
++	}
++	prepared, handled, err := h.semanticPlanForTurnWithClassification("user", "生成pdf报告", "desktop", "root-gen-delivery", "turn", classification)
++	if err != nil || !handled || prepared == nil {
++		t.Fatalf("current-channel generation must plan, handled=%v err=%v prepared=%#v", handled, err, prepared)
++	}
++	// December: only the primary label mints the first grant wave. The
++	// document_generate primary's own wave is generate plus current-channel
++	// delivery; the secondary document_delivery is neither absorbed into a
++	// specified-target selection nor dropped — it stays a petitionable turn
++	// directory row.
++	if !planHasCapabilities(prepared.plan, "document.generate.file", "artifact.deliver.current_channel") {
++		t.Fatalf("primary wave lost generate or current-channel delivery: %#v", prepared.plan.Selections)
++	}
++	if planHasCapabilities(prepared.plan, "artifact.deliver.specified_target") {
++		t.Fatalf("secondary delivery was absorbed as a selection: %#v", prepared.plan.Selections)
++	}
++	if !semanticDirectoryPetitionRow(classification, "send_to_im") {
++		t.Fatal("specified delivery must stay petitionable in the turn directory")
+ 	}
+ }
+ 
+ func TestIMSemanticLookupAndSpecifiedDeliveryAreNotRewrittenToGenerate(t *testing.T) {
+ 	h := registerDocumentGenerateAndSearch(t)
+-	prepared, handled, err := h.semanticPlanForTurnWithClassification("user", "杭州天气，生成pdf报告", "desktop", "root-delivery-pdf", "turn", &intent.ClassificationResult{
++	classification := &intent.ClassificationResult{
+ 		Primary: intent.LabelLiveData, Secondary: []intent.IntentLabel{intent.LabelDocumentDelivery}, Confidence: 0.9,
+-	})
+-	if !handled || err == nil || !strings.Contains(err.Error(), "artifact.deliver.specified_target") {
+-		t.Fatalf("lookup plus specified delivery must not acquire PDF generation from wording: prepared=%#v handled=%v err=%v", prepared, handled, err)
++	}
++	prepared, handled, err := h.semanticPlanForTurnWithClassification("user", "杭州天气，生成pdf报告", "desktop", "root-delivery-pdf", "turn", classification)
++	if err != nil || !handled || prepared == nil {
++		t.Fatalf("lookup plus specified delivery must plan, handled=%v err=%v prepared=%#v", handled, err, prepared)
++	}
++	// December: the lookup primary mints its own search wave. The PDF wording
++	// does not mint document.generate.file, and the secondary document_delivery
++	// is not absorbed as a specified-target selection — it stays a petition
++	// row in the turn directory.
++	if !planHasCapabilities(prepared.plan, "information.search.web") {
++		t.Fatalf("lookup primary lost its search wave: %#v", prepared.plan.Selections)
++	}
++	if planHasCapabilities(prepared.plan, "document.generate.file") || planHasCapabilities(prepared.plan, "artifact.deliver.specified_target") {
++		t.Fatalf("lookup wave absorbed generate or specified delivery: %#v", prepared.plan.Selections)
++	}
++	if !semanticDirectoryPetitionRow(classification, "send_to_im") {
++		t.Fatal("specified delivery must stay petitionable in the turn directory")
+ 	}
+ }
+ 
+@@ -749,13 +778,15 @@ func TestIMSemanticHostToolBudgetOneKeepsSearchWaveReportsBudgetExceeded(t *test
+ 	if searchSiblings == 0 {
+ 		t.Fatal("search family missing")
+ 	}
+-	if len(prepared.plan.Unmet) != 2 {
+-		t.Fatalf("generate and deliver must remain as unmet, unmet=%#v", prepared.plan.Unmet)
++	// December: document_generate is a secondary label, so it never became a
++	// need for the budget to cut — the plan reports no unmet at all. The cut
++	// leg stays petitionable in the turn directory instead of a budget_exceeded
++	// unmet row.
++	if len(prepared.plan.Unmet) != 0 || len(prepared.plan.Omitted) != 0 {
++		t.Fatalf("a petitioned secondary must not report unmet or omitted: unmet=%#v omitted=%#v", prepared.plan.Unmet, prepared.plan.Omitted)
+ 	}
+-	for _, item := range prepared.plan.Unmet {
+-		if item.ReasonCode != "budget_exceeded" && item.ReasonCode != "planning_budget_exceeded" {
+-			t.Fatalf("unmet %s=%q, want budget_exceeded or planning_budget_exceeded", item.NeedID, item.ReasonCode)
+-		}
++	if !semanticDirectoryPetitionRow(liveDataGenerateClassification(), "generate_pdf") {
++		t.Fatal("the budget-cut generate leg must stay petitionable in the turn directory")
+ 	}
+ }
+ 
+@@ -2384,3 +2415,16 @@ func semanticDefForGrantName(defs []map[string]interface{}, name string) map[str
+ 	}
+ 	return nil
+ }
++
++// semanticDirectoryPetitionRow reports that the turn directory keeps a label's
++// rendered name as a petitionable row. December: only the primary label mints
++// capability needs; every other label stays reachable through the directory
++// instead of being absorbed into a selection or dropped.
++func semanticDirectoryPetitionRow(cls *intent.ClassificationResult, name string) bool {
++	for _, entry := range semanticTurnDirectory(*cls) {
++		if entry.Name == name && entry.Role == "petition" {
++			return true
++		}
++	}
++	return false
++}
+diff --git a/guiapp/semantic_file_read_test.go b/guiapp/semantic_file_read_test.go
+index f13898cd5..a7dfdc78a 100644
+--- a/guiapp/semantic_file_read_test.go
++++ b/guiapp/semantic_file_read_test.go
+@@ -1,6 +1,7 @@
+ package guiapp
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"fmt"
+ 	"os"
+@@ -85,11 +86,13 @@ func TestIMSemanticFileReadExecutesPathQueryWithoutKeywordBranch(t *testing.T) {
+ 	h := &IMMessageHandler{registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelFileRead)}
+ 	var seenPath, seenQuery, seenPattern string
+ 	var seenStart int
++	var seenCalls int
+ 	h.semanticTrustedFileRead = func(userID, path, query, filePattern string, startLine int) (string, error) {
+ 		if userID != "user-1" {
+ 			t.Fatalf("principal=%q", userID)
+ 		}
+ 		seenPath, seenQuery, seenPattern, seenStart = path, query, filePattern, startLine
++		seenCalls++
+ 		return "hello workspace", nil
+ 	}
+ 	registerBuiltinTools(h.registry, h)
+@@ -108,21 +111,16 @@ func TestIMSemanticFileReadExecutesPathQueryWithoutKeywordBranch(t *testing.T) {
+ 	if seenPath != "notes.txt" || seenQuery != "" || seenPattern != "" || seenStart != 0 {
+ 		t.Fatalf("dispatch path=%q query=%q file_pattern=%q start_line=%d", seenPath, seenQuery, seenPattern, seenStart)
+ 	}
+-	// The baseline repeat ceiling issues fs.read.local siblings one at a time:
+-	// the same call re-executes on the next sibling until the family budget is
+-	// spent, and only then the one-shot replay guard answers.
+-	replay := ""
+-	for call := 2; call <= 16; call++ {
+-		replay = cb.ExecuteTool(name, `{"path":"notes.txt"}`)
+-		if strings.Contains(replay, "invocation_grant_replayed") {
+-			break
+-		}
+-		if !strings.Contains(replay, "hello workspace") {
+-			t.Fatalf("repeat read #%d=%q", call, replay)
++	// December: fs.read.local is a continuable repeat family — every settled
++	// call leaves the next sibling grant on the surface, so the same call keeps
++	// executing and dispatching instead of tripping the one-shot replay guard.
++	for call := 2; call <= 4; call++ {
++		if got := cb.ExecuteTool(name, `{"path":"notes.txt"}`); !strings.Contains(got, "hello workspace") {
++			t.Fatalf("repeat read #%d=%q", call, got)
+ 		}
+ 	}
+-	if !strings.Contains(replay, "invocation_grant_replayed") {
+-		t.Fatalf("spent read family never answered replay: %q", replay)
++	if seenCalls != 4 {
++		t.Fatalf("continuable read family dispatched %d calls, want 4", seenCalls)
+ 	}
+ }
+ 
+@@ -634,17 +632,39 @@ func TestFetchedDocumentReadStartLineKeepsGrant(t *testing.T) {
+ 		return "PumpLabel", nil
+ 	}
+ 	registerBuiltinTools(h.registry, h)
++	// December: only the primary label mints the first grant wave. The rewrite
++	// keeps search primary and appends file_download/file_read as secondary,
++	// so the first wave carries the search grant; the reader legs stay
++	// petitionable turn directory rows until the model petitions them.
+ 	_, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
+ 		"user-1", evidence, "desktop", "root-dwg-read", "turn-dwg-read", rewritten,
+ 	)
+ 	if err != nil || !handled || surface == nil {
+ 		t.Fatalf("surface handled=%v err=%v", handled, err)
+ 	}
+-	name := semanticGrantNameForAdapter(surface, semanticTrustedFileReadAdapter)
++	if !planHasCapabilities(surface.plan, "information.search.web") {
++		t.Fatalf("first wave must keep the search grant: %#v", surface.plan.Selections)
++	}
++	if planHasCapabilities(surface.plan, "fs.read.local") || planHasCapabilities(surface.plan, "artifact.acquire.remote") {
++		t.Fatalf("secondary reader legs must not mint first-wave selections: %#v", surface.plan.Selections)
++	}
++	if !semanticDirectoryPetitionRow(rewritten, "read_file") || !semanticDirectoryPetitionRow(rewritten, "download_file") {
++		t.Fatal("reader legs must stay petitionable in the turn directory")
++	}
++	// The model petitions the reader: the expansion re-plans with file_read as
++	// the petitioned primary and issues the read grant.
++	petitionCtx := withSemanticPetitionedLabels(context.Background(), []intent.IntentLabel{intent.LabelFileRead})
++	_, readSurface, handled, err := h.semanticCallSurfaceForSharedTurnWithContextAndIdentityAndClassificationAndAttachments(
++		petitionCtx, "user-1", evidence, "desktop", "root-dwg-read-petition", "turn-dwg-read-petition", rewritten, nil,
++	)
++	if err != nil || !handled || readSurface == nil {
++		t.Fatalf("petition surface handled=%v err=%v", handled, err)
++	}
++	name := semanticGrantNameForAdapter(readSurface, semanticTrustedFileReadAdapter)
+ 	if name != "read_file" {
+ 		t.Fatalf("read grant=%q", name)
+ 	}
+-	cb := &sharedAgentLoopCallbacks{handler: h, semanticSurface: surface}
++	cb := &sharedAgentLoopCallbacks{handler: h, semanticSurface: readSurface}
+ 	first := cb.ExecuteToolCall(name, `{"path":"pump.dwg","start_line":1}`, "call-dwg-start").Result
+ 	if !strings.Contains(first, "trusted_file_read_start_line_unsupported") || !strings.Contains(first, "remains available") || len(reads) != 0 {
+ 		t.Fatalf("pre-admission rejection=%q reads=%v", first, reads)
+diff --git a/guiapp/semantic_file_write_test.go b/guiapp/semantic_file_write_test.go
+index 2646af392..10cd06b50 100644
+--- a/guiapp/semantic_file_write_test.go
++++ b/guiapp/semantic_file_write_test.go
+@@ -387,11 +387,13 @@ func TestSemanticWeakTreeFileWriteWithoutMarkdownStillMisses(t *testing.T) {
+ func TestIMSemanticFileWriteExecutesWithoutWriteFileSoup(t *testing.T) {
+ 	h := &IMMessageHandler{registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelFileWrite)}
+ 	var seenPath, seenContent, seenMode string
++	var seenCalls int
+ 	h.semanticTrustedFileWrite = func(userID, path, content, mode string) (string, error) {
+ 		if userID != "user-1" {
+ 			t.Fatalf("principal=%q", userID)
+ 		}
+ 		seenPath, seenContent, seenMode = path, content, mode
++		seenCalls++
+ 		return "Written to notes.txt (5 bytes)", nil
+ 	}
+ 	registerBuiltinTools(h.registry, h)
+@@ -410,21 +412,17 @@ func TestIMSemanticFileWriteExecutesWithoutWriteFileSoup(t *testing.T) {
+ 	if seenPath != "notes.txt" || seenContent != "hello" || seenMode != "append" {
+ 		t.Fatalf("dispatch path=%q content=%q mode=%q", seenPath, seenContent, seenMode)
+ 	}
+-	// The baseline repeat ceiling issues fs.write.local siblings one at a time:
+-	// the same call re-executes on the next sibling until the family budget is
+-	// spent, and only then the one-shot replay guard answers.
+-	replay := ""
+-	for call := 2; call <= 12; call++ {
+-		replay = cb.ExecuteTool(name, `{"path":"notes.txt","content":"hello","mode":"append"}`)
+-		if strings.Contains(replay, "invocation_grant_replayed") {
+-			break
+-		}
+-		if !strings.Contains(replay, "Written to notes.txt") {
+-			t.Fatalf("repeat write #%d=%q", call, replay)
++	// December: the write family is continuable (IterativeLocalFileWrite) —
++	// every settled call leaves the next sibling grant on the surface, so the
++	// same call keeps executing and dispatching instead of tripping the
++	// one-shot replay guard.
++	for call := 2; call <= 4; call++ {
++		if got := cb.ExecuteTool(name, `{"path":"notes.txt","content":"hello","mode":"append"}`); !strings.Contains(got, "Written to notes.txt") {
++			t.Fatalf("repeat write #%d=%q", call, got)
+ 		}
+ 	}
+-	if !strings.Contains(replay, "invocation_grant_replayed") {
+-		t.Fatalf("spent write family never answered replay: %q", replay)
++	if seenCalls != 4 {
++		t.Fatalf("continuable write family dispatched %d calls, want 4", seenCalls)
+ 	}
+ }
+ 
+diff --git a/guiapp/semantic_goal_manage_test.go b/guiapp/semantic_goal_manage_test.go
+index 905fee37e..dd5a18208 100644
+--- a/guiapp/semantic_goal_manage_test.go
++++ b/guiapp/semantic_goal_manage_test.go
+@@ -177,8 +177,12 @@ func TestSemanticTrustedGoalTerminalUpdateEmitsCloseout(t *testing.T) {
+ 	if _, err := h.administerTrustedGoal(userID, "", "complete", "baseline frozen"); err != nil {
+ 		t.Fatalf("complete err=%v", err)
+ 	}
++	// The terminal-transition closeout is the shared goal report: an
++	// English-shaped "Goal completed" receipt carrying the objective and
++	// the summary, emitted exactly once and not as an error (the same
++	// report goal_bar pins).
+ 	if len(notices) != 1 || notices[0].asError || notices[0].user != userID ||
+-		!strings.Contains(notices[0].text, "目标已完成") || !strings.Contains(notices[0].text, "baseline frozen") {
++		!strings.Contains(notices[0].text, "Goal completed") || !strings.Contains(notices[0].text, "baseline frozen") {
+ 		t.Fatalf("completion closeout = %+v", notices)
+ 	}
+ 	if _, err := store.Set("desktop-user-b", "ship it too"); err != nil {
+@@ -188,7 +192,7 @@ func TestSemanticTrustedGoalTerminalUpdateEmitsCloseout(t *testing.T) {
+ 		t.Fatalf("fail err=%v", err)
+ 	}
+ 	if len(notices) != 2 || !notices[1].asError || notices[1].user != "desktop-user-b" ||
+-		!strings.Contains(notices[1].text, "目标失败") || !strings.Contains(notices[1].text, "构建过不了") {
++		!strings.Contains(notices[1].text, "Goal failed") || !strings.Contains(notices[1].text, "构建过不了") {
+ 		t.Fatalf("failure closeout = %+v", notices)
+ 	}
+ }
+diff --git a/guiapp/semantic_knowledge_read_test.go b/guiapp/semantic_knowledge_read_test.go
+index 396d9a953..24c1d402d 100644
+--- a/guiapp/semantic_knowledge_read_test.go
++++ b/guiapp/semantic_knowledge_read_test.go
+@@ -69,11 +69,13 @@ func TestIMSemanticKnowledgeReadUsesClosedHostAdapter(t *testing.T) {
+ func TestIMSemanticKnowledgeReadExecutesQueryWithoutKeywordBranch(t *testing.T) {
+ 	h := &IMMessageHandler{registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelKnowledgeRead)}
+ 	var seenQuery string
++	var seenCalls int
+ 	h.semanticTrustedKnowledgeRead = func(userID, query string) (string, error) {
+ 		if userID != "user-1" {
+ 			t.Fatalf("principal=%q", userID)
+ 		}
+ 		seenQuery = query
++		seenCalls++
+ 		return "Found 1 knowledge hits:\n1. owned notes", nil
+ 	}
+ 	registerKnowledgeTools(h.registry, &App{testHomeDir: t.TempDir()})
+@@ -92,8 +94,11 @@ func TestIMSemanticKnowledgeReadExecutesQueryWithoutKeywordBranch(t *testing.T)
+ 	if seenQuery != "owned notes" {
+ 		t.Fatalf("dispatch query=%q", seenQuery)
+ 	}
+-	if replay := cb.ExecuteTool(name, `{"query":"owned notes"}`); !strings.Contains(replay, "invocation_grant_replayed") {
+-		t.Fatalf("replay=%q", replay)
++	// December: knowledge.read.local is a continuable repeat family — the same
++	// call keeps executing on the next sibling grant instead of tripping the
++	// one-shot replay guard.
++	if replay := cb.ExecuteTool(name, `{"query":"owned notes"}`); !strings.Contains(replay, "owned notes") || seenCalls != 2 {
++		t.Fatalf("replay=%q calls=%d", replay, seenCalls)
+ 	}
+ }
+ 
+diff --git a/guiapp/semantic_lookup_reuse_test.go b/guiapp/semantic_lookup_reuse_test.go
+index 5716e2b36..c681761c8 100644
+--- a/guiapp/semantic_lookup_reuse_test.go
++++ b/guiapp/semantic_lookup_reuse_test.go
+@@ -2,7 +2,6 @@ package guiapp
+ 
+ import (
+ 	"context"
+-	"strings"
+ 	"testing"
+ 
+ 	"github.com/RapidAI/CodeClaw/corelib/agent"
+@@ -143,28 +142,31 @@ func TestSemanticNeedsKeepLookupForLiveDataVisual(t *testing.T) {
+ 
+ func TestIMSemanticRepeatWeatherPDFOmitsLookupNeed(t *testing.T) {
+ 	h := registerDocumentGenerateAndSearch(t)
++	classification := liveDataGenerateClassification()
+ 	ctx := withSemanticReusableLookupFacts(context.Background())
+ 	prepared, handled, err := h.semanticPlanForTurnWithContextAndClassificationAndAttachments(
+-		ctx, "user", pengzhouWeatherPDFText(), "desktop", "root-reuse", "turn-reuse", liveDataGenerateClassification(), nil,
++		ctx, "user", pengzhouWeatherPDFText(), "desktop", "root-reuse", "turn-reuse", classification, nil,
+ 	)
+ 	if err != nil || !handled || prepared == nil {
+-		t.Fatalf("repeat weather+pdf must plan generate, handled=%v err=%v", handled, err)
++		t.Fatalf("repeat weather+pdf must plan, handled=%v err=%v", handled, err)
+ 	}
+-	if planHasCapabilities(prepared.plan, "information.search.web") {
+-		t.Fatalf("same-topic facts must not mint another search: %#v", prepared.plan.Selections)
++	// December: only the primary label mints needs, so a lookup-primary turn
++	// carries only the search family. The reusable-facts drop applies to a
++	// needs list that also carries a generate leg; with primary-only minting
++	// it has nothing to fire on (reused stays false), and the secondary
++	// generate is neither absorbed into a selection nor dropped — it stays a
++	// petitionable turn directory row.
++	if !planHasCapabilities(prepared.plan, "information.search.web") {
++		t.Fatalf("lookup primary must mint its own search wave: %#v", prepared.plan.Selections)
+ 	}
+-	if !planHasCapabilities(prepared.plan, "document.generate.file", "artifact.deliver.current_channel") {
+-		t.Fatalf("selections=%#v", prepared.plan.Selections)
++	if planHasCapabilities(prepared.plan, "document.generate.file") {
++		t.Fatalf("same-topic facts must not mint a generate selection: %#v", prepared.plan.Selections)
+ 	}
+-	for _, selection := range prepared.plan.Selections {
+-		if selection.FitProof.MatchedCapability != "document.generate.file" {
+-			continue
+-		}
+-		for _, requirement := range selection.Requires {
+-			if strings.Contains(requirement, "information.search") || strings.Contains(requirement, "selection:") && strings.Contains(requirement, "search") {
+-				t.Fatalf("generate still depends on lookup: %#v", selection.Requires)
+-			}
+-		}
++	if prepared.conversationLookupReused {
++		t.Fatal("the reusable-facts drop must not fire when no generate need exists to justify it")
++	}
++	if !semanticDirectoryPetitionRow(classification, "generate_pdf") {
++		t.Fatal("generate must stay petitionable in the turn directory")
+ 	}
+ }
+ 
+@@ -180,23 +182,42 @@ func TestIMSemanticRefreshKeepsLookupNeed(t *testing.T) {
+ 	if err != nil || !handled || prepared == nil {
+ 		t.Fatalf("refresh must still plan, handled=%v err=%v", handled, err)
+ 	}
+-	if !planHasCapabilities(prepared.plan, "information.search.web", "document.generate.file") {
++	// December: the refresh keeps the lookup primary's search wave. The
++	// secondary generate is not absorbed into a selection; it stays a
++	// petitionable turn directory row.
++	if !planHasCapabilities(prepared.plan, "information.search.web") {
+ 		t.Fatalf("a lookup classification must keep lookup: %#v", prepared.plan.Selections)
+ 	}
++	if planHasCapabilities(prepared.plan, "document.generate.file") {
++		t.Fatalf("refresh must not absorb generate into selections: %#v", prepared.plan.Selections)
++	}
++	if !semanticDirectoryPetitionRow(classification, "generate_pdf") {
++		t.Fatal("generate must stay petitionable in the turn directory")
++	}
+ }
+ 
+ func TestIMSemanticDifferentCityKeepsLookupNeed(t *testing.T) {
+ 	h := registerDocumentGenerateAndSearch(t)
++	classification := liveDataGenerateClassification()
+ 	ctx := withSemanticConversationHistory(context.Background(), sameTopicPengzhouHistory())
+ 	prepared, handled, err := h.semanticPlanForTurnWithContextAndClassificationAndAttachments(
+-		ctx, "user", shanghaiWeatherPDFText(), "desktop", "root-city", "turn-city", liveDataGenerateClassification(), nil,
++		ctx, "user", shanghaiWeatherPDFText(), "desktop", "root-city", "turn-city", classification, nil,
+ 	)
+ 	if err != nil || !handled || prepared == nil {
+ 		t.Fatalf("new city must still plan, handled=%v err=%v", handled, err)
+ 	}
+-	if !planHasCapabilities(prepared.plan, "information.search.web", "document.generate.file") {
++	// December: a new city keeps the lookup primary's search wave. The
++	// secondary generate is not absorbed into a selection; it stays a
++	// petitionable turn directory row.
++	if !planHasCapabilities(prepared.plan, "information.search.web") {
+ 		t.Fatalf("new city must keep lookup: %#v", prepared.plan.Selections)
+ 	}
++	if planHasCapabilities(prepared.plan, "document.generate.file") {
++		t.Fatalf("new city must not absorb generate into selections: %#v", prepared.plan.Selections)
++	}
++	if !semanticDirectoryPetitionRow(classification, "generate_pdf") {
++		t.Fatal("generate must stay petitionable in the turn directory")
++	}
+ }
+ 
+ func TestIMSemanticRepeatWeatherPDFIssuesGenerateFirst(t *testing.T) {
+@@ -217,11 +238,23 @@ func TestIMSemanticRepeatWeatherPDFIssuesGenerateFirst(t *testing.T) {
+ 	if err != nil || !handled || surface == nil || len(defs) == 0 {
+ 		t.Fatalf("defs=%#v handled=%v err=%v", defs, handled, err)
+ 	}
+-	if planHasCapabilities(surface.plan, "information.search.web") {
+-		t.Fatalf("surface must omit lookup: %#v", surface.plan.Selections)
++	// December: the lookup primary's replay issues its own family first. The
++	// surface keeps the search wave even with same-topic facts in the residue;
++	// generate_pdf is not in the first grant wave and stays a petitionable
++	// turn directory row until the model petitions it.
++	if !planHasCapabilities(surface.plan, "information.search.web") {
++		t.Fatalf("surface must keep the lookup wave: %#v", surface.plan.Selections)
+ 	}
+-	name, grant := soleLiveSemanticGrantByAdapter(surface, "generate_pdf")
+-	if name == "" || grant.Token == "" {
+-		t.Fatalf("first request must issue generate_pdf: defs=%#v grants=%#v", defs, surface.grants)
++	if planHasCapabilities(surface.plan, "document.generate.file") {
++		t.Fatalf("first wave must not carry generate: %#v", surface.plan.Selections)
++	}
++	name := semanticGrantNameForAdapter(surface, semanticTrustedWebSearchAdapter)
++	if name == "" || surface.grants[name].Token == "" {
++		t.Fatalf("first request must issue web_search: defs=%#v grants=%#v", defs, surface.grants)
++	}
++	for grantName := range surface.grants {
++		if grantName == "generate_pdf" {
++			t.Fatal("generate_pdf must stay out of the first grant wave")
++		}
+ 	}
+ }
+diff --git a/guiapp/semantic_repo_inspect_test.go b/guiapp/semantic_repo_inspect_test.go
+index 163fc2074..27f45dd19 100644
+--- a/guiapp/semantic_repo_inspect_test.go
++++ b/guiapp/semantic_repo_inspect_test.go
+@@ -87,8 +87,11 @@ func TestIMSemanticRepoInspectExecutesEmptyObjectWithoutKeywordBranch(t *testing
+ 	if seenUser != "user-1" {
+ 		t.Fatalf("principal=%q", seenUser)
+ 	}
+-	if replay := cb.ExecuteTool(name, `{}`); !strings.Contains(replay, "invocation_grant_replayed") {
+-		t.Fatalf("replay=%q", replay)
++	// December: the inspect family is a repeat wave, so a second call is the
++	// family's next sibling running again under the same stable name — not a
++	// journal replay (there is no call id to replay against).
++	if second := cb.ExecuteTool(name, `{}`); !strings.Contains(second, "git status:") || strings.Contains(second, "invocation_grant_replayed") {
++		t.Fatalf("second inspect=%q", second)
+ 	}
+ }
+ 
+@@ -164,6 +167,10 @@ func TestIMSemanticRepoInspectReadsBoundWorkspaceWithoutMutating(t *testing.T) {
+ 	}
+ 
+ 	plain := t.TempDir()
++	// %TEMP% can sit inside a machine-wide work tree; the ceiling keeps this
++	// directory genuinely non-repo so the probe exercises the refusal path
++	// instead of scanning the whole tree.
++	t.Setenv("GIT_CEILING_DIRECTORIES", plain)
+ 	notRepo, err := inspectTrustedRepoWorkspace(nil, plain)
+ 	if err != nil || !strings.Contains(notRepo, "not a git repository") {
+ 		t.Fatalf("non-repo=%q err=%v", notRepo, err)
+diff --git a/guiapp/semantic_schema_token_budget_test.go b/guiapp/semantic_schema_token_budget_test.go
+index c5d54b8c2..04425df95 100644
+--- a/guiapp/semantic_schema_token_budget_test.go
++++ b/guiapp/semantic_schema_token_budget_test.go
+@@ -5,6 +5,7 @@ import (
+ 	"strings"
+ 	"testing"
+ 
++	"github.com/RapidAI/CodeClaw/corelib/intent"
+ 	"github.com/RapidAI/CodeClaw/corelib/tool"
+ )
+ 
+@@ -38,8 +39,14 @@ func TestIMSemanticHostSchemaTokenBudgetDefaultKeepsGenerateChain(t *testing.T)
+ 	if err != nil || !handled || prepared == nil {
+ 		t.Fatalf("default schema-token budget must fully materialize, handled=%v err=%v", handled, err)
+ 	}
+-	if !planHasCapabilities(prepared.plan, "information.search.web", "document.generate.file", "artifact.deliver.current_channel") {
+-		t.Fatalf("default schema-token budget truncated generate chain: %#v", prepared.plan.Selections)
++	// December: only the primary label mints the wave — live_data plans its
++	// search family and the generate leg stays a petition successor. The
++	// default (unlimited) budget must truncate nothing of that wave.
++	if !planHasCapabilities(prepared.plan, "information.search.web") {
++		t.Fatalf("default schema-token budget truncated the lookup wave: %#v", prepared.plan.Selections)
++	}
++	if planHasCapabilities(prepared.plan, "document.generate.file") {
++		t.Fatalf("the generate leg must stay a petition successor: %#v", prepared.plan.Selections)
+ 	}
+ 	if len(prepared.plan.Unmet) != 0 {
+ 		t.Fatalf("default schema-token budget must not report unmet: %#v", prepared.plan.Unmet)
+@@ -56,39 +63,46 @@ func TestIMSemanticHostSchemaTokenBudgetSmallReportsBudgetExceeded(t *testing.T)
+ 	}); err != nil {
+ 		t.Fatal(err)
+ 	}
++	// December: a single-label wave cannot demonstrate a schema-token cut —
++	// only the primary mints selections, and same-schema siblings share one
++	// cost. Use the office primary, whose wave carries two distinct schemas
++	// (office writer + channel delivery).
+ 	unlimited, handled, err := h.semanticPlanForTurnWithClassification(
+-		"user", "查询南京天气，并生成pdf报告", "desktop", "root-schema-measure", "turn-schema-measure", liveDataGenerateClassification(),
++		"user", "写个报告并发到群里", "desktop", "root-schema-measure", "turn-schema-measure",
++		&intent.ClassificationResult{Primary: intent.LabelOffice, Confidence: .98},
+ 	)
+ 	if err != nil || !handled || unlimited == nil || len(unlimited.plan.Selections) < 2 {
+-		t.Fatalf("need a full generate chain to measure schema cost, handled=%v err=%v", handled, err)
++		t.Fatalf("need a full office wave to measure schema cost, handled=%v err=%v", handled, err)
+ 	}
+-	searchCost := 0
++	officeCost := 0
+ 	for _, selection := range unlimited.plan.Selections {
+-		if selection.FitProof.MatchedCapability == "information.search.web" {
+-			searchCost = testSelectionSchemaTokenCost(selection)
++		if selection.FitProof.MatchedCapability == "document.write.office" && officeCost == 0 {
++			officeCost = testSelectionSchemaTokenCost(selection)
+ 		}
+ 	}
+-	if searchCost <= 0 {
+-		t.Fatal("could not measure search schema token cost")
++	if officeCost <= 0 {
++		t.Fatal("could not measure office schema token cost")
+ 	}
+-	ctx := withSemanticSchemaTokenBudget(context.Background(), searchCost+1)
++	ctx := withSemanticSchemaTokenBudget(context.Background(), officeCost+1)
+ 	prepared, handled, err := h.semanticPlanForTurnWithContextAndClassificationAndAttachments(
+-		ctx, "user", "查询南京天气，并生成pdf报告", "desktop", "root-schema-small", "turn-schema-small",
+-		liveDataGenerateClassification(), nil,
++		ctx, "user", "写个报告并发到群里", "desktop", "root-schema-small", "turn-schema-small",
++		&intent.ClassificationResult{Primary: intent.LabelOffice, Confidence: .98}, nil,
+ 	)
+ 	if err != nil || !handled || prepared == nil {
+-		t.Fatalf("a schema-token cut that keeps search must still run, handled=%v err=%v", handled, err)
++		t.Fatalf("a schema-token cut that keeps office must still run, handled=%v err=%v", handled, err)
+ 	}
++	keptOffice := 0
+ 	for _, selection := range prepared.plan.Selections {
+-		if selection.FitProof.MatchedCapability != "information.search.web" {
+-			t.Fatalf("small schema-token budget must keep only the search family: %#v", prepared.plan.Selections)
++		if selection.FitProof.MatchedCapability != "document.write.office" {
++			t.Fatalf("small schema-token budget must keep only the office family: %#v", prepared.plan.Selections)
+ 		}
++		keptOffice++
+ 	}
+-	if len(prepared.plan.Selections) == 0 {
+-		t.Fatal("search family missing")
++	if keptOffice == 0 {
++		t.Fatal("office family missing")
+ 	}
+-	if len(prepared.plan.Unmet) != 2 {
+-		t.Fatalf("generate and deliver must remain unmet, unmet=%#v", prepared.plan.Unmet)
++	if len(prepared.plan.Unmet) == 0 {
++		t.Fatal("the truncated legs must remain visible as unmet")
+ 	}
+ 	for _, item := range prepared.plan.Unmet {
+ 		if item.ReasonCode != "budget_exceeded" && item.ReasonCode != "planning_budget_exceeded" {
+diff --git a/guiapp/semantic_stale_surface_continuation_test.go b/guiapp/semantic_stale_surface_continuation_test.go
+index 0d2a85e9f..5f5f6be89 100644
+--- a/guiapp/semantic_stale_surface_continuation_test.go
++++ b/guiapp/semantic_stale_surface_continuation_test.go
+@@ -164,16 +164,15 @@ func TestSemanticStaleEpochCrossFamilyRebindingStillRejected(t *testing.T) {
+ 	if !ok {
+ 		t.Fatal("sibling grant was not issued after the first success")
+ 	}
+-	foreign := ""
+-	for _, selection := range surface.plan.Selections {
+-		if tool.RepeatFamilyID(selection.ID) != tool.RepeatFamilyID(grant.SelectionID) {
+-			foreign = selection.ID
+-			break
+-		}
+-	}
+-	if foreign == "" {
+-		t.Fatal("fixture plan must carry a second family")
+-	}
++	// December mints only the primary label's family, so the white-box adds
++	// the second family the gate needs: a planned selection of another
++	// capability whose identity collapses to a different family key.
++	foreign := "selection:need:document.read.local:deadbeef01#02"
++	surface.plan.Selections = append(surface.plan.Selections, tool.PlannedSelection{
++		ID:       foreign,
++		NeedID:   "need:document.read.local:deadbeef01#02",
++		FitProof: tool.FitProof{MatchedCapability: "document.read.local"},
++	})
+ 	grant.SelectionID = foreign
+ 	surface.grants["web_fetch"] = grant
+ 	late := cb.ExecuteToolCallWithContext("web_fetch", `{"url":"https://example.com/2"}`, "call-xfam-2", agent.ToolCallExecutionContext{SurfaceEpoch: epoch})
+@@ -190,24 +189,28 @@ func TestSemanticStaleEpochCrossFamilyRebindingStillRejected(t *testing.T) {
+ // on the child, but the old epoch was never issued there — a late call from
+ // the parent revision's batch must not bind the child's grant.
+ func TestSemanticStaleEpochCrossRevisionBatchCallStillRejected(t *testing.T) {
+-	cb := petitionTestOfficeCallbacks(t, &intent.ClassificationResult{Primary: intent.LabelOffice, Secondary: []intent.IntentLabel{intent.LabelSearch}, Confidence: .98})
++	// December: only the primary label mints the wave, so the fixture uses a
++	// shell turn — its directory offers the download_file petition that
++	// publishes the child revision, and bash is the stable name that survives
++	// onto the child.
++	cb := petitionTestShellCallbacks(t)
+ 	parent := cb.semanticSurface
+-	if name := semanticGrantNameForAdapter(parent, semanticTrustedWebSearchAdapter); name != "web_search" {
+-		t.Fatalf("fixture must render web_search, got %q", name)
++	if name := semanticGrantNameForAdapter(parent, semanticTrustedShellAdapter); name != "bash" {
++		t.Fatalf("fixture must render bash, got %q", name)
+ 	}
+ 	epoch := cb.BeginToolSurfaceEpoch(0)
+-	first := cb.ExecuteToolCallWithContext("web_search", `{"query":"ragdoll kitten"}`, "call-xrev-1", agent.ToolCallExecutionContext{SurfaceEpoch: epoch})
+-	if !strings.Contains(first.Result, "found: ragdoll kitten") {
+-		t.Fatalf("first search did not execute: %#v", first)
++	first := cb.ExecuteToolCallWithContext("bash", `{"command":"echo hi"}`, "call-xrev-1", agent.ToolCallExecutionContext{SurfaceEpoch: epoch})
++	if !strings.Contains(first.Result, "ok") {
++		t.Fatalf("first bash call did not execute: %#v", first)
+ 	}
+-	granted, message := cb.PetitionToolCall("current_datetime")
++	granted, message := cb.PetitionToolCall("download_file")
+ 	if !granted {
+ 		t.Fatalf("fixture petition must publish a child revision: %q", message)
+ 	}
+ 	if cb.semanticSurface == parent {
+ 		t.Fatal("petition did not replace the surface")
+ 	}
+-	late := cb.ExecuteToolCallWithContext("web_search", `{"query":"ragdoll cat photo"}`, "call-xrev-2", agent.ToolCallExecutionContext{SurfaceEpoch: epoch})
++	late := cb.ExecuteToolCallWithContext("bash", `{"command":"echo again"}`, "call-xrev-2", agent.ToolCallExecutionContext{SurfaceEpoch: epoch})
+ 	if !strings.Contains(late.Result, "stale_surface") {
+ 		t.Fatalf("late call from the parent revision must stay rejected: %#v", late)
+ 	}
+diff --git a/guiapp/semantic_task_track_test.go b/guiapp/semantic_task_track_test.go
+index c8f7453c9..9a6b86a17 100644
+--- a/guiapp/semantic_task_track_test.go
++++ b/guiapp/semantic_task_track_test.go
+@@ -86,8 +86,11 @@ func TestIMSemanticTaskExecutesFieldPresenceWithoutDelegate(t *testing.T) {
+ 	if seenTitle != "write docs" || seenID != "" || seenStatus != "" || seenNote != "" {
+ 		t.Fatalf("dispatch title=%q id=%q status=%q note=%q", seenTitle, seenID, seenStatus, seenNote)
+ 	}
+-	if replay := cb.ExecuteTool(name, `{"title":"write docs"}`); !strings.Contains(replay, "invocation_grant_replayed") {
+-		t.Fatalf("replay=%q", replay)
++	// December: the task family is a repeat wave, so the second call is the
++	// family's next sibling executing again under the same stable name —
++	// not a journal replay (no call id is carried here).
++	if second := cb.ExecuteTool(name, `{"title":"write docs"}`); !strings.Contains(second, "任务已创建") || strings.Contains(second, "invocation_grant_replayed") {
++		t.Fatalf("second task call=%q", second)
+ 	}
+ }
+ 
+diff --git a/guiapp/semantic_tool_petition_test.go b/guiapp/semantic_tool_petition_test.go
+index 70fbfef57..42d2be871 100644
+--- a/guiapp/semantic_tool_petition_test.go
++++ b/guiapp/semantic_tool_petition_test.go
+@@ -361,24 +361,31 @@ func TestSemanticEarlyStopIgnoresUnclaimedOptionalLegs(t *testing.T) {
+ 	}
+ }
+ 
+-// The archetype bundle lookup offer on an office turn carries the same 5x
+-// repeat budget as a declared search label: a document turn legitimately
+-// searches more than once, and the single-shot companion stranded production
+-// PPT turns after the first search.
++// December: the search companion on an office turn is petition-driven.
++// Only the primary label mints the first wave, so neither a cold office turn
++// nor an office+search turn lists web_search — the secondary stays in the
++// turn directory as petitionable. Once petitioned, the search family is
++// continuable: a document turn that legitimately searches repeatedly is
++// never stranded by a hard stop (the old 5x bundle offer died after its
++// wave).
+ func TestSemanticOfficeCompanionSearchBudgetIsThree(t *testing.T) {
+ 	cold := petitionTestOfficeCallbacks(t, &intent.ClassificationResult{Primary: intent.LabelOffice, Confidence: .98})
+ 	if name := semanticGrantNameForAdapter(cold.semanticSurface, semanticTrustedWebSearchAdapter); name != "" {
+ 		t.Fatalf("cold office turn listed latent search as %q", name)
+ 	}
+ 	cb := petitionTestOfficeCallbacks(t, &intent.ClassificationResult{Primary: intent.LabelOffice, Secondary: []intent.IntentLabel{intent.LabelSearch}, Confidence: .98})
+-	for i := 1; i <= 5; i++ {
++	if name := semanticGrantNameForAdapter(cb.semanticSurface, semanticTrustedWebSearchAdapter); name != "" {
++		t.Fatalf("an office+search turn must leave search to the petition, got %q", name)
++	}
++	granted, message := cb.PetitionToolCall("web_search")
++	if !granted {
++		t.Fatalf("web_search petition on an office turn must be granted: %q", message)
++	}
++	for i := 1; i <= 8; i++ {
+ 		if got := cb.ExecuteTool("web_search", `{"query":"ragdoll photos"}`); !strings.Contains(got, "found:") {
+-			t.Fatalf("bundle search %d must succeed through a sibling grant: %q", i, got)
++			t.Fatalf("petitioned search %d must succeed through the continuable wave: %q", i, got)
+ 		}
+ 	}
+-	if got := cb.ExecuteTool("web_search", `{"query":"ragdoll photos"}`); strings.Contains(got, "found:") {
+-		t.Fatalf("sixth bundle search must be denied: %q", got)
+-	}
+ }
+ 
+ // The acquire half of a document turn's chain is petitionable too: without
+diff --git a/guiapp/semantic_tool_routing_test.go b/guiapp/semantic_tool_routing_test.go
+index e7481302a..c283bf11c 100644
+--- a/guiapp/semantic_tool_routing_test.go
++++ b/guiapp/semantic_tool_routing_test.go
+@@ -1182,10 +1182,37 @@ func TestSemanticPlanConfirmedSearchPreservesSemanticGenerateChain(t *testing.T)
+ 	if err != nil || !handled || prepared == nil {
+ 		t.Fatalf("search+pdf must plan, prepared=%#v handled=%v err=%v", prepared, handled, err)
+ 	}
+-	if !planHasCapabilities(prepared.plan, "information.search.web", "document.generate.file", "artifact.deliver.current_channel") {
++	// December: only the primary label mints the first wave. The confirmed
++	// search plans its search family; the generate leg stays a planned
++	// successor of the turn directory, not a planned selection.
++	if !planHasCapabilities(prepared.plan, "information.search.web") {
+ 		t.Fatalf("selections=%#v", prepared.plan.Selections)
+ 	}
+-	assertGenerateRequiresOnlyBaseSearch(t, prepared.plan)
++	if planHasCapabilities(prepared.plan, "document.generate.file", "artifact.deliver.current_channel") {
++		t.Fatalf("the generate leg must stay a petition successor: %#v", prepared.plan.Selections)
++	}
++	// The chain is preserved: once the lookup leg runs, generate_pdf appears
++	// as the next listed capability in the same reply.
++	h.semanticTrustedWebSearch = func(string, string) (string, error) { return "found: 张慧妹", nil }
++	_, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
++		"user", "全网搜索张慧妹资料，并生成pdf报告", "desktop", "root-gen-chain", "turn-gen-chain", classification,
++	)
++	if err != nil || !handled || surface == nil {
++		t.Fatalf("chain surface handled=%v err=%v", handled, err)
++	}
++	cb := &sharedAgentLoopCallbacks{handler: h, semanticSurface: surface, platform: "desktop"}
++	if got := cb.ExecuteTool("web_search", `{"query":"张慧妹"}`); !strings.Contains(got, "found:") {
++		t.Fatalf("lookup leg=%q", got)
++	}
++	listed := false
++	for _, def := range cb.BuildToolsForModelRequest("全网搜索张慧妹资料，并生成pdf报告", 2) {
++		if extractToolName(def) == "generate_pdf" {
++			listed = true
++		}
++	}
++	if !listed {
++		t.Fatal("the generate successor must be listed after the lookup leg runs")
++	}
+ 	degraded := &intent.ClassificationResult{Primary: intent.LabelUnknown, Confidence: .65, Degraded: true}
+ 	prepared, handled, err = h.semanticPlanForTurnWithClassification(
+ 		"user", "全网搜索张慧妹资料，并生成pdf报告", "desktop", "root-degraded", "turn", degraded,

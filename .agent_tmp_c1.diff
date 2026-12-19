@@ -1,0 +1,84 @@
+commit 400699519cdd102db5f5536086d3c9e31c3cb7e2
+Author: mayong <mayong@qianxin.com>
+Date:   Fri Dec 18 20:36:30 2026 +0800
+
+    fix(guiapp): 面板实时条已显示的活动状态不再重复进回合汇总行
+    
+    进行中回合的汇总行前缀与对话底部的独立实时条渲染同一段状态（如 正在访问模型 … 模型），两行相邻时逐字重复（2026-12-18 操作员报告）。时间线新增 liveStatusShownElsewhere：面板实时条实际渲染时（!remoteChat 且有 standalone 标签），汇总行只保留计数，回合自身的运行中工具前缀同样让位。回归测试覆盖 accessing_model、运行中工具、答案开始后的对象-only 前缀三种状态。
+
+diff --git a/guiapp/frontend/src/components/ai/AIAssistantPanel.tsx b/guiapp/frontend/src/components/ai/AIAssistantPanel.tsx
+index c9b472dd5..0e93b398d 100644
+--- a/guiapp/frontend/src/components/ai/AIAssistantPanel.tsx
++++ b/guiapp/frontend/src/components/ai/AIAssistantPanel.tsx
+@@ -7597,6 +7597,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
+                             thoughtGoalAllowed={!roundThoughtGoalBlocked.has(msg.id)}
+                             liveStatusPrefix={[shownLiveLabel, liveReasoningObject].filter(Boolean).join(" ") || undefined}
+                             liveStatusPrefixKind={liveHeader?.kind ?? null}
++                            liveStatusShownElsewhere={!remoteChat && !!standaloneLiveActivityLabel}
+                         />
+                         {reply}
+                     </Fragment>
+@@ -7691,7 +7692,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
+         });
+         if (coveredNodes.length > 0) coveredOtherNodesRef.current = coveredNodes;
+         return coveredNodes;
+-    }, [transcriptMessages, renderWindowStart, panelExecuteAction, t, lastAssistantIdx, lastAssistantOwnsLiveActivity, savedFileLabel, lang, isBusy, activeSessionHasWork, liveWorkStreaming, liveReasoningKind, liveReasoningLabel, liveReasoningObject, branchPointByDisplayIndex, goalChecklistFloatActive, handleRecordingComplete, isPureCodingEnvironment, activeTab.expertId, taskConfigWiring.wizardOverlay]);
++    }, [transcriptMessages, renderWindowStart, panelExecuteAction, t, lastAssistantIdx, lastAssistantOwnsLiveActivity, savedFileLabel, lang, isBusy, activeSessionHasWork, liveWorkStreaming, liveReasoningKind, liveReasoningLabel, liveReasoningObject, standaloneLiveActivityLabel, remoteChat, branchPointByDisplayIndex, goalChecklistFloatActive, handleRecordingComplete, isPureCodingEnvironment, activeTab.expertId, taskConfigWiring.wizardOverlay]);
+     // Only rows already on the live assistant's timeline leave the feed.
+     // A previous answer's timeline must not hide the next continuation.
+     // retainAssistantProgressText only reads (m.role, m.toolCalls) from
+diff --git a/guiapp/frontend/src/components/ai/CodingAgentProcessTimeline.tsx b/guiapp/frontend/src/components/ai/CodingAgentProcessTimeline.tsx
+index 77fcefd1c..5d41d9e45 100644
+--- a/guiapp/frontend/src/components/ai/CodingAgentProcessTimeline.tsx
++++ b/guiapp/frontend/src/components/ai/CodingAgentProcessTimeline.tsx
+@@ -489,6 +489,7 @@ function CodingAgentProcessTimelineImpl({
+     thoughtGoalAllowed = true,
+     liveStatusPrefix,
+     liveStatusPrefixKind,
++    liveStatusShownElsewhere = false,
+ }: {
+     items: CodingAgentTimelineItem[];
+     theme: Theme;
+@@ -517,7 +518,9 @@ function CodingAgentProcessTimelineImpl({
+      * prefix, carrying the specific tool name the round's own rows cannot
+      * spell (an unknown tool reads as the generic 正在调用工具 otherwise).
+      * A thinking status yields to the live thought block's header — the
+-     * block above the closing line wears the same words.
++     * block above the closing line wears the same words — and a status the
++     * panel's own trailing live bar already shows is skipped too (see
++     * liveStatusShownElsewhere).
+      */
+     liveStatusPrefix?: string;
+     /**
+@@ -526,6 +529,13 @@ function CodingAgentProcessTimelineImpl({
+      * wears that operation's mark instead of the generic tool one.
+      */
+     liveStatusPrefixKind?: CodingAgentProcessKind | null;
++    /**
++     * True when the panel already paints the live status on its own trailing
++     * live bar under the transcript. The closing line then keeps the counts
++     * only: the same status in front of them reads as a duplicate on two
++     * consecutive lines (2026-12-18 operator report).
++     */
++    liveStatusShownElsewhere?: boolean;
+ }): React.ReactElement {
+     const visibility = useCodingProcessTimelineVisibility(items);
+     // The goal names the round and stays put while the rows fold: a folded
+@@ -628,7 +638,7 @@ function CodingAgentProcessTimelineImpl({
+             // which auto-open opens. A round the reader opened from history
+             // must not claim it: its closing line would read 正在思考 over
+             // finished work.
+-            if (live && isOpen && round.key === lastRoundKey) {
++            if (live && isOpen && round.key === lastRoundKey && !liveStatusShownElsewhere) {
+                 // While the model thinks, the live thought block above the
+                 // closing line already carries 正在思考 with its live dot —
+                 // the same words again in front of the counts read the
+@@ -662,7 +672,7 @@ function CodingAgentProcessTimelineImpl({
+             ));
+         }
+         return partsMap;
+-    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive, liveStatusPrefix, liveStatusPrefixKind, lastRoundKey]);
++    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive, liveStatusPrefix, liveStatusPrefixKind, liveStatusShownElsewhere, lastRoundKey]);
+     const anyOpen = rounds.some((round) => openByKey.get(round.key) === true);
+     return (
+         <div data-testid="coding-agent-interleaved-timeline" data-process-open={anyOpen ? "true" : "false"}>

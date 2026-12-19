@@ -1,0 +1,285 @@
+commit c03bb8498b1df70b1dd8228133977abffaed0350
+Author: znsoft <znsoft@163.com>
+Date:   Fri Dec 18 22:23:01 2026 +0800
+
+    perf(memory): 会话存储按需读写，避免整库加载进内存
+
+diff --git a/corelib/agent/conversation_memory.go b/corelib/agent/conversation_memory.go
+index f4aeab098..f2cfd4993 100644
+--- a/corelib/agent/conversation_memory.go
++++ b/corelib/agent/conversation_memory.go
+@@ -390,6 +390,10 @@ type conversationSession struct {
+ 	persistedRawEntries []ConversationEntry
+ 	entryOrder          map[string]int
+ 	entriesLoaded       bool
++	// entriesEpoch bumps whenever a direct SQLite write commits for this
++	// session. A concurrent full load compares the epoch it started with so
++	// rows read before that commit are not installed as the current cache.
++	entriesEpoch uint64
+ 	// clearEntries deletes every stored node for this session on the next
+ 	// SQLite flush without requiring the old transcript to be loaded first.
+ 	clearEntries bool
+diff --git a/corelib/agent/conversation_memory_sqlite.go b/corelib/agent/conversation_memory_sqlite.go
+index e108114f0..ea2bcf08f 100644
+--- a/corelib/agent/conversation_memory_sqlite.go
++++ b/corelib/agent/conversation_memory_sqlite.go
+@@ -695,45 +695,55 @@ func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) bool {
+ 		return true
+ 	}
+ 	sh := cm.shardNoWait(userID)
+-	sh.mu.Lock()
+-	s := sh.sessions[userID]
+-	if s == nil || s.entriesLoaded {
++	for {
++		sh.mu.Lock()
++		s := sh.sessions[userID]
++		if s == nil || s.entriesLoaded {
++			sh.mu.Unlock()
++			return true
++		}
++		epoch := s.entriesEpoch
++		sh.mu.Unlock()
++		if noteSessionEntriesLoad != nil {
++			noteSessionEntriesLoad(userID)
++		}
++		if blockSessionEntriesLoad != nil && blockSessionEntriesLoad(userID) {
++			return false
++		}
++		entries, orders, err := cm.sqlite.loadEntries(userID)
++		if err != nil {
++			// One session's transcript staying unread is not a partial store.
++			// Flush already skips bodies that are not loaded, so this must not
++			// freeze every other session's save.
++			log.Printf("[ConversationMemory] SQLite entry load failed user=%q err=%v", userID, err)
++			return false
++		}
++		persisted := append([]ConversationEntry(nil), entries...)
++		sh.mu.Lock()
++		s = sh.sessions[userID]
++		if s == nil || s.entriesLoaded {
++			sh.mu.Unlock()
++			return true
++		}
++		if s.entriesEpoch != epoch {
++			// A direct SQLite write committed while these rows were being
++			// read. Retry so a stale transcript is never installed.
++			sh.mu.Unlock()
++			continue
++		}
++		s.entries = entries
++		s.persistedEntries = persisted
++		// Loaded entries are already sanitized on disk. Keep only the sanitized
++		// baseline: sanitizeConversationEntriesWithBaseline falls back to it when
++		// no separate raw snapshot exists, so an untouched session does not hold
++		// a third full slice of structs in memory.
++		s.persistedRawEntries = nil
++		s.entryOrder = orders
++		s.entriesLoaded = true
++		s.entryCacheAt = time.Now()
+ 		sh.mu.Unlock()
+ 		return true
+ 	}
+-	sh.mu.Unlock()
+-	if noteSessionEntriesLoad != nil {
+-		noteSessionEntriesLoad(userID)
+-	}
+-	if blockSessionEntriesLoad != nil && blockSessionEntriesLoad(userID) {
+-		return false
+-	}
+-	entries, orders, err := cm.sqlite.loadEntries(userID)
+-	if err != nil {
+-		// One session's transcript staying unread is not a partial store.
+-		// Flush already skips bodies that are not loaded, so this must not
+-		// freeze every other session's save.
+-		log.Printf("[ConversationMemory] SQLite entry load failed user=%q err=%v", userID, err)
+-		return false
+-	}
+-	persisted := append([]ConversationEntry(nil), entries...)
+-	sh.mu.Lock()
+-	defer sh.mu.Unlock()
+-	s = sh.sessions[userID]
+-	if s == nil || s.entriesLoaded {
+-		return true
+-	}
+-	s.entries = entries
+-	s.persistedEntries = persisted
+-	// Loaded entries are already sanitized on disk. Keep only the sanitized
+-	// baseline: sanitizeConversationEntriesWithBaseline falls back to it when
+-	// no separate raw snapshot exists, so an untouched session does not hold
+-	// a third full slice of structs in memory.
+-	s.persistedRawEntries = nil
+-	s.entryOrder = orders
+-	s.entriesLoaded = true
+-	s.entryCacheAt = time.Now()
+-	return true
+ }
+ 
+ // ReleaseIdleEntries drops the decoded entry cache of clean SQLite-backed
+@@ -950,6 +960,7 @@ func (cm *ConversationMemory) noteDirectEntryUpdateSQLite(userID string, now tim
+ 	if cur := sh.sessions[userID]; cur != nil {
+ 		cur.lastAccess = now
+ 		cur.entryCacheAt = now
++		cur.entriesEpoch++
+ 		if cur.entriesLoaded {
+ 			cur.entries = nil
+ 			cur.persistedEntries = nil
+diff --git a/corelib/agent/conversation_memory_sqlite_direct.go b/corelib/agent/conversation_memory_sqlite_direct.go
+index e3a70adb1..8d5ef97cf 100644
+--- a/corelib/agent/conversation_memory_sqlite_direct.go
++++ b/corelib/agent/conversation_memory_sqlite_direct.go
+@@ -10,21 +10,51 @@ import (
+ 	"time"
+ )
+ 
+-// directSQLiteEntryPlan sanitizes the resolved entries and compares them with
+-// the already-persisted active-branch baseline. Deletes are intentionally
+-// dropped: Save/UpdateEntries never remove inactive branches, and the
+-// session's stored rows that were not on the active path stay untouched.
++// directSQLiteEntryPlan diffs the resolved entries against the already
++// persisted active-branch baseline. Rows loaded from SQLite are already
++// sanitized, so an unchanged entry is skipped before the sanitize pass; only
++// new or rewritten entries pay for it. Deletes are intentionally dropped:
++// Save/UpdateEntries never remove inactive branches, and the session's stored
++// rows that were not on the active path stay untouched.
+ func directSQLiteEntryPlan(allEntries, baseline []ConversationEntry) (sqliteEntryPlan, error) {
+-	sanitized := make([]ConversationEntry, len(allEntries))
+-	for i := range allEntries {
+-		next, _ := sanitizeConversationEntryForPersistence(allEntries[i])
+-		sanitized[i] = next
++	baselineIndex := make(map[string]int, len(baseline))
++	for i := range baseline {
++		if baseline[i].ID == "" {
++			continue
++		}
++		if _, exists := baselineIndex[baseline[i].ID]; !exists {
++			baselineIndex[baseline[i].ID] = i
++		}
+ 	}
+-	plan, err := planSQLiteEntries(sanitized, baseline)
+-	if err != nil {
+-		return sqliteEntryPlan{}, err
++	var plan sqliteEntryPlan
++	for i := range allEntries {
++		entry := allEntries[i]
++		if entry.ID == "" {
++			return sqliteEntryPlan{}, fmt.Errorf("conversation entry is missing a node ID")
++		}
++		if index, ok := baselineIndex[entry.ID]; ok && conversationEntriesEqual(baseline[index], entry) {
++			continue
++		}
++		next, _ := sanitizeConversationEntryForPersistence(entry)
++		if index, ok := baselineIndex[next.ID]; ok && conversationEntriesEqual(baseline[index], next) {
++			continue
++		}
++		payload, err := json.Marshal(next)
++		if err != nil {
++			return sqliteEntryPlan{}, err
++		}
++		plan.upserts = append(plan.upserts, sqlitePlannedEntry{
++			id:          next.ID,
++			parentID:    next.ParentID,
++			payload:     string(payload),
++			created:     next.Timestamp * int64(time.Millisecond),
++			role:        next.Role,
++			toolName:    next.ToolName,
++			toolCallID:  next.ToolCallID,
++			contentText: conversationEntrySearchText(next),
++			tsNS:        next.Timestamp * int64(time.Millisecond),
++		})
+ 	}
+-	plan.deletes = nil
+ 	return plan, nil
+ }
+ 
+@@ -200,9 +230,14 @@ func writeDirectSQLiteSessionTx(tx *sql.Tx, userID string, session persistedSess
+ 	if err := tx.QueryRow(`SELECT COALESCE(MAX(entry_order), 0) FROM conversation_entries WHERE session_id=?`, userID).Scan(&maxOrder); err != nil {
+ 		return err
+ 	}
++	lookup, err := tx.Prepare(`SELECT entry_order FROM conversation_entries WHERE session_id=? AND node_id=?`)
++	if err != nil {
++		return err
++	}
++	defer lookup.Close()
+ 	for _, entry := range plan.upserts {
+ 		var order int
+-		err := tx.QueryRow(`SELECT entry_order FROM conversation_entries WHERE session_id=? AND node_id=?`, userID, entry.id).Scan(&order)
++		err := lookup.QueryRow(userID, entry.id).Scan(&order)
+ 		if err == nil {
+ 			orders[entry.id] = order
+ 			continue
+@@ -213,7 +248,7 @@ func writeDirectSQLiteSessionTx(tx *sql.Tx, userID string, session persistedSess
+ 		maxOrder++
+ 		orders[entry.id] = maxOrder
+ 	}
+-	_, err := writePlannedSQLiteSession(tx, userID, session, detachedPath, plan, orders, true, true)
++	_, err = writePlannedSQLiteSession(tx, userID, session, detachedPath, plan, orders, true, true)
+ 	return err
+ }
+ 
+@@ -235,6 +270,7 @@ func (cm *ConversationMemory) installDirectSQLiteSession(userID string, work *co
+ 		sh.sessions[userID] = work
+ 		return
+ 	}
++	cur.entriesEpoch++
+ 	if cur.entriesLoaded {
+ 		cur.entries = nil
+ 		cur.persistedEntries = nil
+@@ -577,16 +613,16 @@ func (s *conversationSQLiteStore) entryCount(userID string) (int, error) {
+ func (s *conversationSQLiteStore) branchPoints(userID string) ([]BranchInfo, error) {
+ 	rows, err := s.db.Query(`
+ 		SELECT e.parent_id, e.node_id, e.entry_json
+-		FROM conversation_entries e
+-		JOIN (
+-			SELECT parent_id
++		FROM (
++			SELECT session_id, parent_id
+ 			FROM conversation_entries
+ 			WHERE session_id=? AND parent_id<>''
+-			GROUP BY parent_id
++			GROUP BY session_id, parent_id
+ 			HAVING COUNT(*) > 1
+-		) p ON e.parent_id = p.parent_id
+-		WHERE e.session_id=?
+-		ORDER BY e.parent_id, e.node_id`, userID, userID)
++		) p
++		JOIN conversation_entries e
++			ON e.session_id = p.session_id AND e.parent_id = p.parent_id
++		ORDER BY e.parent_id, e.node_id`, userID)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/corelib/agent/conversation_memory_sqlite_direct_test.go b/corelib/agent/conversation_memory_sqlite_direct_test.go
+index 00215d208..d1123329e 100644
+--- a/corelib/agent/conversation_memory_sqlite_direct_test.go
++++ b/corelib/agent/conversation_memory_sqlite_direct_test.go
+@@ -42,6 +42,13 @@ func TestConversationSQLiteUnloadedSavePreservesInactiveBranchesWithoutLoad(t *t
+ 	cm := NewPersistentConversationMemory(path)
+ 	defer cm.Stop()
+ 	loaded := recordSessionEntriesLoads(t)
++	var n1UpdatedBefore, n2UpdatedBefore int64
++	if err := cm.sqlite.db.QueryRow(`SELECT updated_at_ns FROM conversation_entries WHERE session_id='desktop-user' AND node_id='n1'`).Scan(&n1UpdatedBefore); err != nil {
++		t.Fatal(err)
++	}
++	if err := cm.sqlite.db.QueryRow(`SELECT updated_at_ns FROM conversation_entries WHERE session_id='desktop-user' AND node_id='n2'`).Scan(&n2UpdatedBefore); err != nil {
++		t.Fatal(err)
++	}
+ 
+ 	cm.Save("desktop-user", []ConversationEntry{
+ 		{Role: "user", Content: "root", ID: "n1", Timestamp: 1},
+@@ -96,6 +103,16 @@ func TestConversationSQLiteUnloadedSavePreservesInactiveBranchesWithoutLoad(t *t
+ 			t.Fatalf("entry orders = %v, want increasing", orders)
+ 		}
+ 	}
++	var n1UpdatedAfter, n2UpdatedAfter int64
++	if err := db.QueryRow(`SELECT updated_at_ns FROM conversation_entries WHERE session_id='desktop-user' AND node_id='n1'`).Scan(&n1UpdatedAfter); err != nil {
++		t.Fatal(err)
++	}
++	if err := db.QueryRow(`SELECT updated_at_ns FROM conversation_entries WHERE session_id='desktop-user' AND node_id='n2'`).Scan(&n2UpdatedAfter); err != nil {
++		t.Fatal(err)
++	}
++	if n1UpdatedAfter != n1UpdatedBefore || n2UpdatedAfter != n2UpdatedBefore {
++		t.Fatalf("unchanged rows were rewritten: n1 %d->%d, n2 %d->%d", n1UpdatedBefore, n1UpdatedAfter, n2UpdatedBefore, n2UpdatedAfter)
++	}
+ 
+ 	cm.Stop()
+ 	reopened := NewPersistentConversationMemory(path)
