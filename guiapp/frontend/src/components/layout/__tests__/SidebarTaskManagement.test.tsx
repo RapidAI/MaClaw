@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { __resetWorkspaceDirectoryCacheForTests } from '../../ai/CodePreviewWorkspace';
 import { __resetCloudAgentWorkspaceDownloadsForTests, downloadCloudAgentProjectWorkspace } from '../../ai/remoteWorkspaceDownload';
-import { abbreviateTaskFolderLabel, cloudWorkspaceNameMapFromEntitlement, countRunningTaskRows, groupTasksByWorkingDirectory, groupTasksIntoFolders, layoutWorkdirEntries, newTaskSeedForWorkdirFolder, TASK_WORKDIR_PIN_STORAGE_KEY, isActiveTaskRow, isProjectTabOpen, localWorkspaceFolderName, normalizeTaskFolderOrder, reorderTaskListFolders, SidebarTaskManagement, sortTaskManagementItems, TASK_ARCHIVE_EXPANDED_STORAGE_KEY, TASK_ARCHIVE_STORAGE_KEY, TASK_FOLDER_COLLAPSE_STORAGE_KEY, TASK_FOLDER_ORDER_STORAGE_KEY, LEGACY_TASK_LIST_ORDER_STORAGE_KEY, TASK_WORKDIR_COLLAPSE_STORAGE_KEY, taskCreationLabel, taskRecentTimeLabel, taskHomeFolderKind, taskListFolderKind, taskListStatusKind, taskOrderKey, taskSecondaryLabelFor, taskStatusBucketFor, taskWorkdirCollapseKey, taskWorkingDirectoryIdentity, workflowStatusForTask, workflowStatusForTaskRow, workdirFolderTaskType } from '../SidebarTaskManagement';
+import { abbreviateTaskFolderLabel, cloudWorkspaceNameMapFromEntitlement, countRunningTaskRows, groupTasksByWorkingDirectory, groupTasksIntoFolders, isStatsTabEngaged, layoutWorkdirEntries, newTaskSeedForWorkdirFolder, TASK_WORKDIR_PIN_STORAGE_KEY, isActiveTaskRow, isProjectTabOpen, localWorkspaceFolderName, normalizeTaskFolderOrder, reorderTaskListFolders, SidebarTaskManagement, sortTaskManagementItems, TASK_ARCHIVE_EXPANDED_STORAGE_KEY, TASK_ARCHIVE_STORAGE_KEY, TASK_FOLDER_COLLAPSE_STORAGE_KEY, TASK_FOLDER_ORDER_STORAGE_KEY, LEGACY_TASK_LIST_ORDER_STORAGE_KEY, TASK_WORKDIR_COLLAPSE_STORAGE_KEY, taskCreationLabel, taskRecentTimeLabel, taskHomeFolderKind, taskListFolderKind, taskListStatusKind, taskOrderKey, taskSecondaryLabelFor, taskStatusBucketFor, taskWorkdirCollapseKey, taskWorkingDirectoryIdentity, workflowStatusForTask, workflowStatusForTaskRow, workdirFolderTaskType } from '../SidebarTaskManagement';
 import { listedTaskTitle } from '../../ai/describeTaskTitle';
 import { draftFromWizardSeed } from '../../ai/task-config/taskDraft';
 import { useState, type ComponentProps, type ReactElement } from 'react';
@@ -229,12 +229,12 @@ async function confirmRemoveDialog(labelText = 'Remove') {
     fireEvent.click(within(dialog).getByRole('button', { name: labelText }));
 }
 
-function reactPropHandler(el: Element, name: string): ((event: { detail?: number; relatedTarget?: EventTarget | null; currentTarget?: { value?: string } }) => void) | null {
+function reactPropHandler(el: Element, name: string): ((event: { detail?: number; relatedTarget?: EventTarget | null; currentTarget?: unknown }) => void) | null {
     const key = Object.keys(el).find(item => item.startsWith('__reactProps$'));
     const props = key ? (el as unknown as Record<string, Record<string, unknown>>)[key] : null;
     const handler = props?.[name];
     return typeof handler === 'function'
-        ? handler as (event: { detail?: number; relatedTarget?: EventTarget | null; currentTarget?: { value?: string } }) => void
+        ? handler as (event: { detail?: number; relatedTarget?: EventTarget | null; currentTarget?: unknown }) => void
         : null;
 }
 
@@ -911,6 +911,249 @@ describe('SidebarTaskManagement', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('verifies :hover at timer fire time so replayed stale events never float or strand the card', () => {
+        vi.useFakeTimers();
+        try {
+            // Arm the verification the way a hover-capable platform reports
+            // ((hover: hover)). jsdom's matches(':hover') is always false, so
+            // the tab element gets a controllable stand-in for the real hover
+            // chain; leaving it false plays "pointer is elsewhere".
+            vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(hover: hover)', media: query }));
+            const runningTask = { ...baseProject, id: 'task-running', name: 'Running task', project_path: 'D:/work/tasks/running-task', active_workflow: { status: 'running' } };
+            renderTaskManagement({ tasks: [runningTask] });
+            const stack = screen.getByTestId('task-filter-all').closest('.mc-task-filter-stack') as HTMLElement;
+            const tab = screen.getByTestId('task-machine-tab-local') as HTMLElement;
+            const realMatches = tab.matches.bind(tab);
+            let tabHovered = false;
+            vi.spyOn(tab, 'matches').mockImplementation(((sel: string) => (sel === ':hover' ? tabHovered : realMatches(sel))) as typeof tab.matches);
+            const mode = () => stack.getAttribute('data-stats-mode');
+
+            // Genuine hover floats the card after the intent delay.
+            tabHovered = true;
+            fireEvent.mouseEnter(tab);
+            act(() => { vi.advanceTimersByTime(140); });
+            expect(mode()).toBe('float');
+
+            // A replayed leave (Chromium re-dispatches boundary events at the
+            // last coordinates after DOM mutations) must not close the card
+            // while the pointer is genuinely still on the tab: the close
+            // chain re-verifies and keeps it.
+            fireEvent.mouseLeave(tab);
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('float');
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('float');
+
+            // Real leave closes after two consecutive absent verifications.
+            tabHovered = false;
+            fireEvent.mouseLeave(tab);
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('float');
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('hidden');
+
+            // THE FIELD BUG: a replayed enter that arrives after the pointer
+            // has left must never float the card again.
+            fireEvent.mouseEnter(tab);
+            act(() => { vi.advanceTimersByTime(300); });
+            expect(mode()).toBe('hidden');
+
+            // A rejected enter must not strand the hover: once the chain
+            // stops lying, a plain mousemove on the tab re-arms the open.
+            tabHovered = true;
+            fireEvent.mouseMove(tab);
+            act(() => { vi.advanceTimersByTime(140); });
+            expect(mode()).toBe('float');
+        } finally {
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        }
+    });
+
+    it('a replayed enter inside the leave-grace window cannot cancel the pending close', () => {
+        vi.useFakeTimers();
+        try {
+            vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(hover: hover)', media: query }));
+            renderTaskManagement();
+            const stack = screen.getByTestId('task-filter-all').closest('.mc-task-filter-stack') as HTMLElement;
+            const tab = screen.getByTestId('task-machine-tab-local') as HTMLElement;
+            const realMatches = tab.matches.bind(tab);
+            let tabHovered = false;
+            vi.spyOn(tab, 'matches').mockImplementation(((sel: string) => (sel === ':hover' ? tabHovered : realMatches(sel))) as typeof tab.matches);
+            const mode = () => stack.getAttribute('data-stats-mode');
+
+            tabHovered = true;
+            fireEvent.mouseEnter(tab);
+            act(() => { vi.advanceTimersByTime(140); });
+            expect(mode()).toBe('float');
+
+            // Pointer leaves (close chain armed); a replayed enter lands
+            // within the grace window and must be dropped at the entry check
+            // instead of resetting the pending close.
+            tabHovered = false;
+            fireEvent.mouseLeave(tab);
+            fireEvent.mouseEnter(tab);
+            act(() => { vi.advanceTimersByTime(100); });
+            expect(mode()).toBe('float');
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('float');
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('hidden');
+        } finally {
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        }
+    });
+
+    it('the safety-net poll closes a card left open with no verification timers', () => {
+        vi.useFakeTimers();
+        try {
+            vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(hover: hover)', media: query }));
+            renderTaskManagement();
+            const stack = screen.getByTestId('task-filter-all').closest('.mc-task-filter-stack') as HTMLElement;
+            const tab = screen.getByTestId('task-machine-tab-local') as HTMLElement;
+            const realMatches = tab.matches.bind(tab);
+            let tabHovered = false;
+            vi.spyOn(tab, 'matches').mockImplementation(((sel: string) => (sel === ':hover' ? tabHovered : realMatches(sel))) as typeof tab.matches);
+            const mode = () => stack.getAttribute('data-stats-mode');
+
+            tabHovered = true;
+            fireEvent.mouseEnter(tab);
+            act(() => { vi.advanceTimersByTime(140); });
+            expect(mode()).toBe('float');
+
+            // Simulate the field-stuck shape: the verification chain died (a
+            // replayed read cancelled it) and no further events arrive. The
+            // poll must still reel the card in after two absent rounds.
+            tabHovered = false;
+            act(() => { vi.advanceTimersByTime(600); });
+            expect(mode()).toBe('float');
+            act(() => { vi.advanceTimersByTime(600); });
+            expect(mode()).toBe('hidden');
+        } finally {
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        }
+    });
+
+    it('keyboard focus opens the card via :focus-visible and blur closes it', () => {
+        vi.useFakeTimers();
+        try {
+            vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(hover: hover)', media: query }));
+            renderTaskManagement();
+            const stack = screen.getByTestId('task-filter-all').closest('.mc-task-filter-stack') as HTMLElement;
+            const tab = screen.getByTestId('task-machine-tab-local') as HTMLElement;
+            const realMatches = tab.matches.bind(tab);
+            let tabFocusVisible = false;
+            vi.spyOn(tab, 'matches').mockImplementation(((sel: string) => (sel === ':focus-visible' ? tabFocusVisible : realMatches(sel))) as typeof tab.matches);
+            const mode = () => stack.getAttribute('data-stats-mode');
+
+            // React delegates onFocus through focusin, so the prop handler is
+            // invoked directly with a minimal event carrying currentTarget.
+            const focus = reactPropHandler(tab, 'onFocus');
+            const blur = reactPropHandler(tab, 'onBlur');
+            expect(focus).not.toBeNull();
+            expect(blur).not.toBeNull();
+
+            tabFocusVisible = true;
+            focus?.({ currentTarget: tab });
+            act(() => { vi.advanceTimersByTime(140); });
+            expect(mode()).toBe('float');
+
+            // Blur re-arms the verified close chain: two absent rounds close.
+            tabFocusVisible = false;
+            blur?.({ currentTarget: tab });
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('float');
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('hidden');
+        } finally {
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        }
+    });
+
+    it('a slow panel crossing is rescued by the close chain and a replayed panel-enter cannot cancel it', () => {
+        vi.useFakeTimers();
+        try {
+            vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(hover: hover)', media: query }));
+            renderTaskManagement();
+            const stack = screen.getByTestId('task-filter-all').closest('.mc-task-filter-stack') as HTMLElement;
+            const tab = screen.getByTestId('task-machine-tab-local') as HTMLElement;
+            const realTabMatches = tab.matches.bind(tab);
+            const realStackMatches = stack.matches.bind(stack);
+            let tabHovered = false;
+            let panelHovered = false;
+            vi.spyOn(tab, 'matches').mockImplementation(((sel: string) => (sel === ':hover' ? tabHovered : realTabMatches(sel))) as typeof tab.matches);
+            vi.spyOn(stack, 'matches').mockImplementation(((sel: string) => (sel === ':hover' ? panelHovered : realStackMatches(sel))) as typeof stack.matches);
+            const mode = () => stack.getAttribute('data-stats-mode');
+
+            tabHovered = true;
+            fireEvent.mouseEnter(tab);
+            act(() => { vi.advanceTimersByTime(140); });
+            expect(mode()).toBe('float');
+
+            // Pointer leaves the tab toward the panel; the first verification
+            // round mid-gap reads absent (streak 1, chain re-arms)...
+            tabHovered = false;
+            fireEvent.mouseLeave(tab);
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('float');
+
+            // ...and a replayed panel-enter with the pointer still in the gap
+            // must not cancel the chain.
+            fireEvent.mouseEnter(stack);
+
+            // The user finally arrives on the panel before the second round:
+            // that round reads present and keeps the card (slow crossing
+            // rescued by the keep branch).
+            panelHovered = true;
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('float');
+
+            // Leaving the panel closes after two absent rounds.
+            panelHovered = false;
+            fireEvent.mouseLeave(stack);
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('float');
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(mode()).toBe('hidden');
+        } finally {
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        }
+    });
+
+    it('isStatsTabEngaged decides from the live hover/focus chain and trusts events where it cannot evaluate', () => {
+        const el = document.createElement('button');
+        document.body.appendChild(el);
+        const realMatches = el.matches.bind(el);
+        const flags = { hover: false, focusVisible: false };
+        vi.spyOn(el, 'matches').mockImplementation(((sel: string) => {
+            if (sel === ':hover') return flags.hover;
+            if (sel === ':focus-visible') return flags.focusVisible;
+            return realMatches(sel);
+        }) as typeof el.matches);
+
+        // Platform cannot evaluate (jsdom, touch): trust the event stream.
+        expect(isStatsTabEngaged(el, false)).toBe(true);
+        expect(isStatsTabEngaged(null, false)).toBe(true);
+
+        // Platform can evaluate: a detached or un-hovered tab is not engaged.
+        expect(isStatsTabEngaged(el, true)).toBe(false);
+        flags.hover = true;
+        expect(isStatsTabEngaged(el, true)).toBe(true);
+        flags.hover = false;
+        flags.focusVisible = true;
+        expect(isStatsTabEngaged(el, true)).toBe(true);
+
+        // A detached node never counts as engaged, even when its flags lie.
+        flags.focusVisible = false;
+        flags.hover = true;
+        el.remove();
+        expect(isStatsTabEngaged(el, true)).toBe(false);
     });
 
     it('keeps the stats panel structurally hidden on the cloud tab (hover leaks and filter pins included)', async () => {

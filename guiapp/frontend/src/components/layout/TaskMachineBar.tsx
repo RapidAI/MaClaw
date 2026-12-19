@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { localizeText } from '../../i18n';
 import type { RemotePermission, useTaskRemoteControl } from './useTaskRemoteControl';
 import { cloudAssistantActive, releaseCloudAssistant } from './cloudAgentAssistant';
@@ -197,12 +197,16 @@ export function TaskMachineBar({
     onSelectCloud?: () => void;
     /** 回到本机或一台远程机器时收起云端管理，并离开当前云端任务。 */
     onLeaveCloud?: () => void;
-    /** 机器页签（本机/远程）的悬停进出：宿主用它开关任务统计浮窗。浮窗内容
-     * 跟随当前选中的列表（visibleTasks 跟随页签），所以本机页签配本机统计、
-     * 远程页签在选中态配远程统计；云端页签除外（chips 不属于云端列表）。 */
-    onMachineTabHover?: (hovering: boolean) => void;
+    /** 机器页签（本机/远程）的悬停进出与页签上的移动：宿主用它开关任务统计
+     * 浮窗。浮窗内容跟随当前选中的列表（visibleTasks 跟随页签），所以本机页
+     * 签配本机统计、远程页签在选中态配远程统计；云端页签除外（chips 不属于
+     * 云端列表）。tab 是事件源页签元素：宿主的开关计时器到点用它复核
+     * :hover/:focus-visible（Chromium 会重放坐标陈旧的边界事件，见
+     * SidebarTaskManagement）；页签内的 mousemove 也以 hovering=true 上报，
+     * 让一次被假读拒绝的 enter 能被指针移动补回来。 */
+    onMachineTabHover?: (hovering: boolean, tab?: HTMLElement | null) => void;
     /** 键盘聚焦（:focus-visible）机器页签时同样弹出统计浮窗；失焦收回。 */
-    onMachineTabFocusVisibleChange?: (active: boolean) => void;
+    onMachineTabFocusVisibleChange?: (active: boolean, tab?: HTMLElement | null) => void;
     /** 统计浮窗的 DOM id，随 aria-controls 挂在机器页签上。 */
     machineTabStatsPanelId?: string;
 }) {
@@ -321,13 +325,21 @@ export function TaskMachineBar({
     // Hover/focus-visible on any machine tab pops the host's stats card.
     // Only keyboard focus counts: a mouse click also fires focus, and
     // clicking a tab to switch must not pin a popover under the pointer.
+    // The handlers hand the source tab to the host so its open/close timers
+    // can re-verify :hover/:focus-visible at fire time — Chromium replays
+    // stale boundary events after DOM mutations, and a replayed enter must
+    // not float the card after the pointer has moved on. onMouseMove re-
+    // arms the open while the pointer travels the tab: a single enter can
+    // be rejected by a transiently lying hover chain, and moving inside the
+    // tab fires no second enter.
     const tabStatsHandlers = {
-        onMouseEnter: () => onMachineTabHover?.(true),
-        onMouseLeave: () => onMachineTabHover?.(false),
+        onMouseEnter: (event: ReactMouseEvent<HTMLButtonElement>) => onMachineTabHover?.(true, event.currentTarget),
+        onMouseMove: (event: ReactMouseEvent<HTMLButtonElement>) => onMachineTabHover?.(true, event.currentTarget),
+        onMouseLeave: (event: ReactMouseEvent<HTMLButtonElement>) => onMachineTabHover?.(false, event.currentTarget),
         onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => {
-            if (event.currentTarget.matches(':focus-visible')) onMachineTabFocusVisibleChange?.(true);
+            if (event.currentTarget.matches(':focus-visible')) onMachineTabFocusVisibleChange?.(true, event.currentTarget);
         },
-        onBlur: () => onMachineTabFocusVisibleChange?.(false),
+        onBlur: (event: ReactFocusEvent<HTMLButtonElement>) => onMachineTabFocusVisibleChange?.(false, event.currentTarget),
     };
     // The tab strip scrolls horizontally with the scrollbar hidden, so the
     // edges fade in wherever more tabs are waiting and the active tab walks

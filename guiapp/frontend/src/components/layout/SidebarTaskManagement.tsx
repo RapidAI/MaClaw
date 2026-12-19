@@ -893,6 +893,15 @@ export function isLiveRunningTaskRow(task: TaskManagementItem, ctx: LiveRunningR
  * rows whose durable workflow snapshot still buckets as running. Counted
  * over the same visible rows the task list renders. The Windows taskbar
  * overlay includes this count. */
+/** 统计浮窗的机器页签此刻是否真的被指针悬停或键盘聚焦。:hover/:focus-visible
+ * 跟随真实光标——重放补发的边界事件不搬悬停链；平台不能评估悬停（jsdom、纯
+ * 触屏）时信任事件流。开启计时器用它先核事件源页签：陈旧重放不得改写请求页
+ * 签，否则关闭链会照着用户早已离开的页签复核、把指针下的卡片收走。 */
+export function isStatsTabEngaged(tab: HTMLElement | null, hoverCheckable: boolean): boolean {
+    if (!hoverCheckable) return true;
+    return !!tab?.isConnected && (tab.matches(':hover') || tab.matches(':focus-visible'));
+}
+
 export function countRunningTaskRows(tasks: TaskManagementItem[], signals?: LiveRunningRowSignals | null): number {
     const livePaths = liveExpertTaskPaths(tasks);
     const ctx: LiveRunningRowContext = {
@@ -3388,35 +3397,122 @@ export const SidebarTaskManagement = memo(({
     // 保持可见、可一键清除（点「全部」后随浮窗一起消失，同样不动布局）。浮窗
     // 进出带意图延迟：hover-intent 140ms 避免鼠标路过页签时闪现，离开宽限
     // 200ms 让指针从页签跨缝隙进入浮窗而不断开。
+    //
+    // 边界事件会被 Chromium 重放：指针静止时 DOM 一变，浏览器按「最后一次坐
+    // 标」补发 mouseenter/leave/over/out/move，坐标全是陈旧的——指针早已离开
+    // 页签，一条迟到的重放 enter 仍会布防开启计时器（或冲掉正在倒计时的关闭），
+    // 浮窗就在指针不在场时弹出且再无事件来关闭（2026-12-19 现场报告：鼠标离开
+    // 「本机」后统计卡片滞留；app-preview 实机复现）。实测 matches(':hover')
+    // 会跟随真实光标，但重放补发的 mousemove 也会瞬时搬动悬停链——单次读数两
+    // 个方向都会撒谎。所以计时器到点都以 :hover/:focus-visible 复核请求元素，
+    // 且关闭是 200ms 一轮的复核链（读到在场就保持，连续两轮不在场才落座），
+    // 外加面板常开期间 500ms 一轮的保险网轮询：任何「开着却没计时器在复核」
+    // 的滞留态（假读取消关闭链）都会在秒级自愈。jsdom 的 matches(':hover')
+    // 恒为 false，复核只在能评估悬停的平台（(hover: hover) 媒体查询）上启用；
+    // 其余环境信任事件流，原语义不变（测试与纯触屏）。
     const [localStatsOpen, setLocalStatsOpen] = useState(false);
     const localStatsOpenRef = useRef(false);
     const statsOpenTimerRef = useRef<number | null>(null);
     const statsCloseTimerRef = useRef<number | null>(null);
+    // 复核对象：最后一次请求浮窗的机器页签（指针或键盘来源），以及浮窗本体。
+    const statsRequestTabRef = useRef<HTMLElement | null>(null);
+    const statsPanelElRef = useRef<HTMLDivElement | null>(null);
+    // 关闭复核里连续「不在场」的轮数：读数本身也可能撒谎（重放会瞬时搬动悬停
+    // 链），连续两轮都读不到在场才落座，单轮假读由下一轮自愈。
+    const statsAbsentStreakRef = useRef(0);
+    // 平台能力是静态的：按实例算一次即可（jsdom 恒 false → 信任事件流）。
+    const [statsHoverCheckable] = useState(() => typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(hover: hover)').matches);
+    /** 指针/焦点此刻是否真的落在请求页签或浮窗上（复核只在支持的平台上生效）。 */
+    const statsPointerOrFocusPresent = useCallback((): boolean => {
+        const tab = statsRequestTabRef.current;
+        const panel = statsPanelElRef.current;
+        return (!!tab?.isConnected && (tab.matches(':hover') || tab.matches(':focus-visible')))
+            || (!!panel?.isConnected && panel.matches(':hover'));
+    }, []);
     const clearLocalStatsTimers = useCallback(() => {
         if (statsOpenTimerRef.current !== null) { window.clearTimeout(statsOpenTimerRef.current); statsOpenTimerRef.current = null; }
         if (statsCloseTimerRef.current !== null) { window.clearTimeout(statsCloseTimerRef.current); statsCloseTimerRef.current = null; }
     }, []);
-    const openLocalStatsSoon = useCallback(() => {
-        if (statsCloseTimerRef.current !== null) { window.clearTimeout(statsCloseTimerRef.current); statsCloseTimerRef.current = null; }
+    const openLocalStatsSoon = useCallback((tab?: HTMLElement | null) => {
+        // 重放的陈旧 enter 在改写请求页签之前就按事件源页签自己的实时悬停/焦点
+        // 状态丢弃——迟到的 A 页签重放不能抢走用户此刻所在的 B 页签，否则关闭
+        // 链会照着 A 复核、把用户指针下的卡片收走。
+        if (!isStatsTabEngaged(tab ?? null, statsHoverCheckable)) return;
+        if (tab) statsRequestTabRef.current = tab;
+        // 面板已开（或开启已在途）时什么都不动：关闭链自己会按在场状态收放，
+        // 这里清掉它反而留下「开着却没计时器」的滞留态。
         if (statsOpenTimerRef.current !== null || localStatsOpenRef.current) return;
+        if (statsCloseTimerRef.current !== null) { window.clearTimeout(statsCloseTimerRef.current); statsCloseTimerRef.current = null; }
         statsOpenTimerRef.current = window.setTimeout(() => {
             statsOpenTimerRef.current = null;
+            // 到点再核一次：指针/焦点不在场（假 enter 布防的）就不落座，浮窗绝
+            // 不因迟到事件自行弹出。
+            if (statsHoverCheckable && !statsPointerOrFocusPresent()) {
+                statsRequestTabRef.current = null;
+                return;
+            }
+            statsAbsentStreakRef.current = 0;
             localStatsOpenRef.current = true;
             setLocalStatsOpen(true);
         }, 140);
-    }, []);
+    }, [statsHoverCheckable]);
     const closeLocalStatsSoon = useCallback(() => {
+        // 重放的陈旧 leave：指针其实还没离开（面板尚未浮出时）就别动开启计时
+        // 器——它到点会再复核，这里清掉反而让悬停不生效。
+        if (statsHoverCheckable && !localStatsOpenRef.current && statsPointerOrFocusPresent()) return;
         if (statsOpenTimerRef.current !== null) { window.clearTimeout(statsOpenTimerRef.current); statsOpenTimerRef.current = null; }
         if (statsCloseTimerRef.current !== null || !localStatsOpenRef.current) return;
-        statsCloseTimerRef.current = window.setTimeout(() => {
+        // 关闭不是一次性计时，而是 200ms 一轮的在场复核链：读到在场（真悬停，
+        // 或一轮重放假读）就保持并继续核；连续两轮读不到在场才落座关闭。
+        const verifyClose = () => {
             statsCloseTimerRef.current = null;
+            // 其它路径（如保险网轮询）已收卡就到此为止，不再空转。
+            if (!localStatsOpenRef.current) return;
+            if (statsHoverCheckable) {
+                if (statsPointerOrFocusPresent()) {
+                    statsAbsentStreakRef.current = 0;
+                    statsCloseTimerRef.current = window.setTimeout(verifyClose, 200);
+                    return;
+                }
+                statsAbsentStreakRef.current += 1;
+                if (statsAbsentStreakRef.current < 2) {
+                    statsCloseTimerRef.current = window.setTimeout(verifyClose, 200);
+                    return;
+                }
+            }
+            statsRequestTabRef.current = null;
             localStatsOpenRef.current = false;
             setLocalStatsOpen(false);
-        }, 200);
-    }, []);
+        };
+        statsCloseTimerRef.current = window.setTimeout(verifyClose, 200);
+    }, [statsHoverCheckable, statsPointerOrFocusPresent]);
     const cancelLocalStatsClose = useCallback(() => {
+        // 重放的陈旧面板 enter 不能取消正在倒计时的关闭：指针真在浮窗上才认。
+        if (statsHoverCheckable && !statsPointerOrFocusPresent()) return;
         if (statsCloseTimerRef.current !== null) { window.clearTimeout(statsCloseTimerRef.current); statsCloseTimerRef.current = null; }
-    }, []);
+    }, [statsHoverCheckable, statsPointerOrFocusPresent]);
+    // 保险网：面板开着却没有任何计时器在复核时（例如一轮假读取消了关闭链），
+    // 500ms 一轮独立复核在场状态，连续两轮不在场就收卡——滞留上限定在秒级。
+    // 平台不能评估悬停时体内容恒空转，直接不挂定时器。
+    useEffect(() => {
+        if (!localStatsOpen || !statsHoverCheckable) return;
+        let misses = 0;
+        const id = window.setInterval(() => {
+            if (!statsPointerOrFocusPresent()) {
+                misses += 1;
+                if (misses >= 2) {
+                    statsRequestTabRef.current = null;
+                    localStatsOpenRef.current = false;
+                    setLocalStatsOpen(false);
+                }
+            } else {
+                misses = 0;
+            }
+        }, 500);
+        return () => window.clearInterval(id);
+    }, [localStatsOpen, statsHoverCheckable, statsPointerOrFocusPresent]);
     useEffect(() => clearLocalStatsTimers, [clearLocalStatsTimers]);
     const localStatsFiltersActive = taskFilter !== 'all' || workspaceFilter !== 'all';
     // 云端页签一律无浮窗：chips 只属于机器列表（云端页签下 visibleTasks 仍是
@@ -6312,6 +6408,7 @@ export const SidebarTaskManagement = memo(({
         <div className="mc-task-machine-zone">
         <div
             id="task-filter-stack-panel"
+            ref={statsPanelElRef}
             className="mc-task-filter-stack"
             data-stats-mode={statsAreaMode}
             onMouseEnter={cancelLocalStatsClose}
@@ -6369,14 +6466,15 @@ export const SidebarTaskManagement = memo(({
                     textForLang(lang, 'Remote control', '远控', '遠控'),
                 ).then(ok => { if (ok) void remote.revoke(grantId); });
             }}
-            onMachineTabHover={hovering => {
+            onMachineTabHover={(hovering, tab) => {
                 // 浮窗内容跟随当前列表（visibleTasks 跟随选中页签），所以哪个
                 // 机器页签被选中，悬停它就显示谁的统计；云端页签一律不开。
-                if (hovering && !cloudTabSelected) openLocalStatsSoon();
+                // tab 是事件源页签，交给计时器到点复核 :hover/:focus-visible。
+                if (hovering && !cloudTabSelected) openLocalStatsSoon(tab);
                 else closeLocalStatsSoon();
             }}
-            onMachineTabFocusVisibleChange={active => {
-                if (active && !cloudTabSelected) openLocalStatsSoon();
+            onMachineTabFocusVisibleChange={(active, tab) => {
+                if (active && !cloudTabSelected) openLocalStatsSoon(tab);
                 else closeLocalStatsSoon();
             }}
             machineTabStatsPanelId="task-filter-stack-panel"
