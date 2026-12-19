@@ -616,6 +616,27 @@ func (e *Chromium) releaseCompositionHost() {
 	}
 }
 
+// ApplyRoundedCornerClip clips the composition root visual to a rounded
+// rectangle covering the client area (width/height/radius in physical pixels,
+// the unit a window-bound composition target uses). It only has an effect on
+// a composition-hosted window: an HWND-hosted controller has no composition
+// host and rounds itself through a window region instead.
+func (e *Chromium) ApplyRoundedCornerClip(width, height, radius float64) error {
+	if e == nil || e.compositionHost == nil {
+		return nil
+	}
+	return e.compositionHost.applyRoundedClip(float32(width), float32(height), float32(radius))
+}
+
+// ClearRoundedCornerClip removes a clip applied by ApplyRoundedCornerClip.
+// Safe to call on an HWND-hosted window.
+func (e *Chromium) ClearRoundedCornerClip() error {
+	if e == nil || e.compositionHost == nil {
+		return nil
+	}
+	return e.compositionHost.clearRoundedClip()
+}
+
 func (e *Chromium) initializeController(controller *ICoreWebView2Controller) uintptr {
 	var err error
 

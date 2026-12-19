@@ -58,12 +58,16 @@ func (g *streamDegenerationGuard) Observe(delta string) bool {
 	// Code blocks legitimately contain repeated lines and structural tokens.
 	// Track fenced blocks across deltas: a fence can be split between two
 	// chunks, so the backtick run carries over instead of counting per delta.
+	// Every fence toggle clears the detection tail, so fenced content never
+	// sits in the tail and a closing fence cannot expose repeated code lines
+	// as an open-air periodic suffix.
 	for _, r := range delta {
 		if r == '`' {
 			g.backtickRun++
 			if g.backtickRun == 3 {
 				g.inCodeBlock = !g.inCodeBlock
 				g.backtickRun = 0
+				g.tail = g.tail[:0]
 			}
 		} else {
 			g.backtickRun = 0
@@ -184,6 +188,68 @@ func (g *streamDegenerationGuard) detectPeriodicSuffix(tail []rune) (period, spa
 	return 0, 0, false
 }
 
+// trimDegenerateSuffixLoose trims a repeated suffix to one period when the
+// caller knows the lane already halted as degenerate. The live guard requires
+// a 512-rune span; a secondary lane (inline <think> reasoning) can hold a
+// shorter repeat because the halting raw lane also carried tags. It only
+// removes a suffix with at least two complete periods and skips homogeneous
+// runs, matching the live detector's exclusions.
+func trimDegenerateSuffixLoose(b *strings.Builder) int {
+	if b == nil || b.Len() == 0 {
+		return 0
+	}
+	runes := []rune(b.String())
+	n := len(runes)
+	if n < 2 {
+		return 0
+	}
+	tail := runes
+	if len(tail) > streamDegenerationWindowRunes {
+		tail = tail[len(tail)-streamDegenerationWindowRunes:]
+	}
+	m := len(tail)
+	last := tail[m-1]
+	homogeneousSuffix := 0
+	for i := m - 1; i >= 0 && tail[i] == last; i-- {
+		homogeneousSuffix++
+	}
+	maxPeriod := m / 2
+	if maxPeriod > streamDegenerationMaxPeriodRunes {
+		maxPeriod = streamDegenerationMaxPeriodRunes
+	}
+	const (
+		looseMinRepeats   = 4
+		looseMinSpanRunes = streamDegenerationCheckFloor
+	)
+	for p := 1; p <= maxPeriod; p++ {
+		if p <= homogeneousSuffix {
+			continue
+		}
+		i := m - 1
+		for i-p >= 0 && tail[i] == tail[i-p] {
+			i--
+		}
+		suffix := m - (i + 1)
+		if suffix >= looseMinRepeats*p && suffix >= looseMinSpanRunes {
+			return trimStreamDegenerationSuffix(b, p)
+		}
+	}
+	return 0
+}
+
+func trimDegenerateTextLoose(s string) string {
+	if s == "" {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	b.WriteString(s)
+	if trimDegenerateSuffixLoose(&b) == 0 {
+		return s
+	}
+	return b.String()
+}
+
 // trimStreamDegenerationSuffix removes the repeated tail from b, keeping one
 // period of the periodic suffix. It walks the real buffer instead of the
 // bounded detection window, so a single large delta cannot leave repeated
@@ -211,4 +277,42 @@ func trimStreamDegenerationSuffix(b *strings.Builder, period int) int {
 	b.Reset()
 	b.WriteString(string(runes[:n-trim]))
 	return trim
+}
+
+// CleanStreamDegenerationText trims a periodic degenerate tail from a fully
+// assembled text. Hosts that parse their own stream or receive a complete
+// fallback body reuse the same detector as the live guard instead of growing
+// a second heuristic. One period of the repeated suffix is kept.
+func CleanStreamDegenerationText(s string) string {
+	if s == "" {
+		return s
+	}
+	guard := newStreamDegenerationGuard()
+	if !guard.Observe(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	b.WriteString(s)
+	trimStreamDegenerationSuffix(&b, guard.PeriodRunes())
+	return b.String()
+}
+
+// StreamDegenerationGuard exposes the periodic-tail detector to hosts that
+// parse their own provider streams (for example the desktop GUI's Responses
+// SSE and WebSocket readers). Reusing the same detector keeps every transport
+// on one halt policy instead of growing a second copy of the heuristic.
+type StreamDegenerationGuard = streamDegenerationGuard
+
+// NewStreamDegenerationGuard returns a guard with no observed history.
+func NewStreamDegenerationGuard() *StreamDegenerationGuard {
+	return newStreamDegenerationGuard()
+}
+
+// TrimStreamDegenerationSuffix removes the repeated tail from b, keeping one
+// period, and returns how many runes were trimmed. Callers that detected a
+// halt with StreamDegenerationGuard pass PeriodRunes() here to cut the buffer
+// they assembled themselves.
+func TrimStreamDegenerationSuffix(b *strings.Builder, period int) int {
+	return trimStreamDegenerationSuffix(b, period)
 }

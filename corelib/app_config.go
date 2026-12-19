@@ -1362,6 +1362,13 @@ type MaclawLLMProfiles struct {
 	// A custom pin is used only while that model is ready; rate-limit or
 	// unavailability falls back to official auto without rewriting this row.
 	Bubao *MaclawLLMProfile `json:"bubao,omitempty"`
+	// Skydive is the voice-control actor's model: it watches the foreground
+	// window and acts on the spoken command. Nil keeps the 会话 assistant
+	// selection live at use time — the chain the rail feature always rode
+	// on — and a pinned pair replaces it while it stays assigned. Unlike
+	// the cloud rows there is no official pin, so any unassigned or
+	// inherit row normalizes back to nil on save.
+	Skydive *MaclawLLMProfile `json:"skydive,omitempty"`
 	// Cloud is the pre-split single cloud default. The read path migrates it
 	// into CloudChat; the next save clears it so the per-kind rows are the
 	// only persisted form.

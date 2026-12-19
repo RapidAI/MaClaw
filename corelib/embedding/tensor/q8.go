@@ -1888,14 +1888,22 @@ func matMulQ8RangeDeqReLU(out, a []float32, b *Q8Tensor, bias []float32, M, N, K
 	hasBias := bias != nil
 	mt := mTileForK(K)
 	useTriple := K == 512
+	useBOuter := hasBias && useTriple && mt >= 8 && M >= 16
+	var tail []float32
+	var tailPool *[]float32
+	var tailUsePool bool
+	var m0, rem int
+	if useBOuter {
+		tail, m0, rem, tailPool, tailUsePool = q8PanelTail(a, M, K)
+	}
 	for n0 := ns; n0 < ne; n0 += nTile {
 		nt := nTile
 		if n0+nt > ne {
 			nt = ne - n0
 		}
 		dequantQ8Panel(b, n0, nt, K, panel, useTriple)
-		if hasBias && useTriple && mt >= 8 && M >= 16 {
-			matMulPanelBOuterReLU8(out, a, panel, bias, M, n0, N, K, nt, &dDual0, &dDual1, &d8, &dTri0, &dTri1)
+		if useBOuter {
+			matMulPanelBOuterReLU8(out, a, panel, bias, M, n0, N, K, nt, &dDual0, &dDual1, &d8, &dTri0, &dTri1, tail, m0, rem)
 		} else {
 			m := 0
 			if mt >= 8 {
@@ -1927,6 +1935,9 @@ func matMulQ8RangeDeqReLU(out, a []float32, b *Q8Tensor, bias []float32, M, N, K
 		}
 	}
 	putQ8DequantBuf(panel, panelPool)
+	if tailUsePool {
+		putQ8DequantBuf(tail, tailPool)
+	}
 }
 
 // matMulQ8RangeDeqPlain: encoder GEMM — dequant + multiDot, pure store (no ReLU/accum).
@@ -1939,14 +1950,22 @@ func matMulQ8RangeDeqPlain(out, a []float32, b *Q8Tensor, bias []float32, M, N, 
 	hasBias := bias != nil
 	mt := mTileForK(K)
 	useTriple := K == 512
+	useBOuter := hasBias && useTriple && mt >= 8 && M >= 16
+	var tail []float32
+	var tailPool *[]float32
+	var tailUsePool bool
+	var m0, rem int
+	if useBOuter {
+		tail, m0, rem, tailPool, tailUsePool = q8PanelTail(a, M, K)
+	}
 	for n0 := ns; n0 < ne; n0 += nTile {
 		nt := nTile
 		if n0+nt > ne {
 			nt = ne - n0
 		}
 		dequantQ8Panel(b, n0, nt, K, panel, useTriple)
-		if hasBias && useTriple && mt >= 8 && M >= 16 {
-			matMulPanelBOuterPlain8(out, a, panel, bias, M, n0, N, K, nt, &dDual0, &dDual1, &d8, &dTri0, &dTri1)
+		if useBOuter {
+			matMulPanelBOuterPlain8(out, a, panel, bias, M, n0, N, K, nt, &dDual0, &dDual1, &d8, &dTri0, &dTri1, tail, m0, rem)
 		} else {
 			m := 0
 			if mt >= 8 {
@@ -1975,6 +1994,9 @@ func matMulQ8RangeDeqPlain(out, a []float32, b *Q8Tensor, bias []float32, M, N, 
 		}
 	}
 	putQ8DequantBuf(panel, panelPool)
+	if tailUsePool {
+		putQ8DequantBuf(tail, tailPool)
+	}
 }
 
 // matMulPanelDualPlain: encoder — triple/dual multiDot, pure store + bias (no flags).
@@ -1984,7 +2006,7 @@ func matMulQ8RangeDeqPlain(out, a []float32, b *Q8Tensor, bias []float32, M, N, 
 // Triple-triple (9 B cols) then dual-triple (6): m-outer s-inner shares each A
 // panel across 3/2 multiDots. dual-m 16 thrash; B-triple-outer/s-outer reloads
 // A 3× and measured worse e2e for typical M.
-func matMulPanelBOuterPlain8(out, a, panel, bias []float32, M, n0, N, K, nt int, dDual0, dDual1, d8 *[8]float32, dTri0, dTri1 *[12]float32) {
+func matMulPanelBOuterPlain8(out, a, panel, bias []float32, M, n0, N, K, nt int, dDual0, dDual1, d8 *[8]float32, dTri0, dTri1 *[12]float32, tail []float32, m0, rem int) {
 	t := 0
 	for ; t+8 < nt; t += 9 {
 		n := n0 + t
@@ -2065,25 +2087,48 @@ func matMulPanelBOuterPlain8(out, a, panel, bias []float32, M, n0, N, K, nt int,
 			storeDot8Plain(out, m, n, N, d8, bn)
 		}
 	}
-	m0 := M - (M % 8)
-	if m0 >= M {
+	if rem <= 0 {
 		return
 	}
-	rem := M - m0
 	if rem <= 4 {
 		// A short tail runs the 4-row kernels: padding 1..3 rows to a 4-row
 		// panel computes at most one wasted row, where an 8-row panel would
-		// waste 4..7 rows on every GEMM call.
-		tail, tailPool, usePool := q8Tail4(a, m0, rem, K)
+		// waste 4..7 rows on every GEMM call. The caller builds the padded
+		// tail once per GEMM call so every B tile reuses it.
 		var d4 [4]float32
+		var d12 [12]float32
 		tt := 0
+		if rem == 1 {
+			// One live tail row: 12 columns per kernel call instead of the
+			// 3-row 6-column kernel computing two zero-padded rows.
+			for ; tt+11 < nt; tt += 12 {
+				if !multiDotRow12B(&d12, tail, panel, tt, K) {
+					break
+				}
+				storeRow12Plain(out, m0, n0+tt, N, &d12, bias)
+			}
+		}
+		for ; tt+5 < nt; tt += 6 {
+			n := n0 + tt
+			b0 := panel[tt*K : (tt+1)*K]
+			b1 := panel[(tt+1)*K : (tt+2)*K]
+			b2 := panel[(tt+2)*K : (tt+3)*K]
+			b3 := panel[(tt+3)*K : (tt+4)*K]
+			b4 := panel[(tt+4)*K : (tt+5)*K]
+			b5 := panel[(tt+5)*K : (tt+6)*K]
+			bn0, bn1, bn2 := bias[n], bias[n+1], bias[n+2]
+			bn3, bn4, bn5 := bias[n+3], bias[n+4], bias[n+5]
+			multiDotTailSixB(dTri0, dTri1, tail, b0, b1, b2, b3, b4, b5, K, rem)
+			storeTriple4PlainRows(out, m0, n, N, dTri0, bn0, bn1, bn2, rem)
+			storeTriple4PlainRows(out, m0, n+3, N, dTri1, bn3, bn4, bn5, rem)
+		}
 		for ; tt+2 < nt; tt += 3 {
 			n := n0 + tt
 			b0 := panel[tt*K : (tt+1)*K]
 			b1 := panel[(tt+1)*K : (tt+2)*K]
 			b2 := panel[(tt+2)*K : (tt+3)*K]
 			bn0, bn1, bn2 := bias[n], bias[n+1], bias[n+2]
-			multiDot4TripleB(dTri0, tail, b0, b1, b2, K)
+			multiDotTailTripleB(dTri0, tail, b0, b1, b2, K, rem)
 			storeTriple4PlainRows(out, m0, n, N, dTri0, bn0, bn1, bn2, rem)
 		}
 		for ; tt+1 < nt; tt += 2 {
@@ -2099,15 +2144,7 @@ func matMulPanelBOuterPlain8(out, a, panel, bias []float32, M, n0, N, K, nt int,
 			multiDot4(&d4, tail, panel[tt*K:(tt+1)*K], K)
 			storeDot4PlainRows(out, m0, n, N, &d4, bias[n], rem)
 		}
-		if usePool {
-			putQ8DequantBuf(tail, tailPool)
-		}
 		return
-	}
-	tail, tailPool := getQ8DequantBuf(8 * K)
-	copy(tail, a[m0*K:M*K])
-	for i := rem * K; i < 8*K; i++ {
-		tail[i] = 0
 	}
 	rows0, rows1 := 4, rem-4
 	tt := 0
@@ -2135,13 +2172,12 @@ func matMulPanelBOuterPlain8(out, a, panel, bias []float32, M, n0, N, K, nt int,
 		multiDot8(d8, tail, panel[tt*K:(tt+1)*K], K)
 		storeDot8PlainRows(out, m0, n, N, d8, bias[n], rem)
 	}
-	putQ8DequantBuf(tail, tailPool)
 }
 
 // matMulPanelBOuterReLU8: B-tile outer for FFN up (N=2048 ReLU store).
 // Triple-triple (9) then dual-triple (6): m-outer s-inner (A reuse).
 // dual-m 16 and B-triple-outer/s-outer both measured e2e regressions.
-func matMulPanelBOuterReLU8(out, a, panel, bias []float32, M, n0, N, K, nt int, dDual0, dDual1, d8 *[8]float32, dTri0, dTri1 *[12]float32) {
+func matMulPanelBOuterReLU8(out, a, panel, bias []float32, M, n0, N, K, nt int, dDual0, dDual1, d8 *[8]float32, dTri0, dTri1 *[12]float32, tail []float32, m0, rem int) {
 	t := 0
 	for ; t+8 < nt; t += 9 {
 		n := n0 + t
@@ -2222,25 +2258,48 @@ func matMulPanelBOuterReLU8(out, a, panel, bias []float32, M, n0, N, K, nt int, 
 			storeDot8ReLU(out, m, n, N, d8, bn)
 		}
 	}
-	m0 := M - (M % 8)
-	if m0 >= M {
+	if rem <= 0 {
 		return
 	}
-	rem := M - m0
 	if rem <= 4 {
 		// A short tail runs the 4-row kernels: padding 1..3 rows to a 4-row
 		// panel computes at most one wasted row, where an 8-row panel would
-		// waste 4..7 rows on every GEMM call.
-		tail, tailPool, usePool := q8Tail4(a, m0, rem, K)
+		// waste 4..7 rows on every GEMM call. The caller builds the padded
+		// tail once per GEMM call so every B tile reuses it.
 		var d4 [4]float32
+		var d12 [12]float32
 		tt := 0
+		if rem == 1 {
+			// One live tail row: 12 columns per kernel call instead of the
+			// 3-row 6-column kernel computing two zero-padded rows.
+			for ; tt+11 < nt; tt += 12 {
+				if !multiDotRow12B(&d12, tail, panel, tt, K) {
+					break
+				}
+				storeRow12ReLU(out, m0, n0+tt, N, &d12, bias)
+			}
+		}
+		for ; tt+5 < nt; tt += 6 {
+			n := n0 + tt
+			b0 := panel[tt*K : (tt+1)*K]
+			b1 := panel[(tt+1)*K : (tt+2)*K]
+			b2 := panel[(tt+2)*K : (tt+3)*K]
+			b3 := panel[(tt+3)*K : (tt+4)*K]
+			b4 := panel[(tt+4)*K : (tt+5)*K]
+			b5 := panel[(tt+5)*K : (tt+6)*K]
+			bn0, bn1, bn2 := bias[n], bias[n+1], bias[n+2]
+			bn3, bn4, bn5 := bias[n+3], bias[n+4], bias[n+5]
+			multiDotTailSixB(dTri0, dTri1, tail, b0, b1, b2, b3, b4, b5, K, rem)
+			storeTriple4ReLURows(out, m0, n, N, dTri0, bn0, bn1, bn2, rem)
+			storeTriple4ReLURows(out, m0, n+3, N, dTri1, bn3, bn4, bn5, rem)
+		}
 		for ; tt+2 < nt; tt += 3 {
 			n := n0 + tt
 			b0 := panel[tt*K : (tt+1)*K]
 			b1 := panel[(tt+1)*K : (tt+2)*K]
 			b2 := panel[(tt+2)*K : (tt+3)*K]
 			bn0, bn1, bn2 := bias[n], bias[n+1], bias[n+2]
-			multiDot4TripleB(dTri0, tail, b0, b1, b2, K)
+			multiDotTailTripleB(dTri0, tail, b0, b1, b2, K, rem)
 			storeTriple4ReLURows(out, m0, n, N, dTri0, bn0, bn1, bn2, rem)
 		}
 		for ; tt+1 < nt; tt += 2 {
@@ -2256,15 +2315,7 @@ func matMulPanelBOuterReLU8(out, a, panel, bias []float32, M, n0, N, K, nt int, 
 			multiDot4(&d4, tail, panel[tt*K:(tt+1)*K], K)
 			storeDot4ReLURows(out, m0, n, N, &d4, bias[n], rem)
 		}
-		if usePool {
-			putQ8DequantBuf(tail, tailPool)
-		}
 		return
-	}
-	tail, tailPool := getQ8DequantBuf(8 * K)
-	copy(tail, a[m0*K:M*K])
-	for i := rem * K; i < 8*K; i++ {
-		tail[i] = 0
 	}
 	rows0, rows1 := 4, rem-4
 	tt := 0
@@ -2292,7 +2343,6 @@ func matMulPanelBOuterReLU8(out, a, panel, bias []float32, M, n0, N, K, nt int, 
 		multiDot8(d8, tail, panel[tt*K:(tt+1)*K], K)
 		storeDot8ReLURows(out, m0, n, N, d8, bias[n], rem)
 	}
-	putQ8DequantBuf(tail, tailPool)
 }
 
 func matMulPanelDualPlain(out, aPanel, panel, bias []float32, m, n0, N, K, nt int, hasBias, useTriple bool, dDual0, dDual1, d8 *[8]float32, dTri0, dTri1 *[12]float32, rows int) {
@@ -2533,10 +2583,18 @@ func matMulQ8RangeDeqAccum(out, a []float32, b *Q8Tensor, bias []float32, M, N, 
 			t := 0
 			if tailRows4 {
 				var d4 [4]float32
+				for ; t+5 < nt; t += 6 {
+					n := n0 + t
+					multiDotTailSixB(&dTri0, &dTri1, tailBuf,
+						panel[t*K:(t+1)*K], panel[(t+1)*K:(t+2)*K], panel[(t+2)*K:(t+3)*K],
+						panel[(t+3)*K:(t+4)*K], panel[(t+4)*K:(t+5)*K], panel[(t+5)*K:(t+6)*K], K, rem)
+					storeTriple4AccumRows(out, m8End, n, N, &dTri0, bias[n], bias[n+1], bias[n+2], rem)
+					storeTriple4AccumRows(out, m8End, n+3, N, &dTri1, bias[n+3], bias[n+4], bias[n+5], rem)
+				}
 				for ; t+2 < nt; t += 3 {
 					n := n0 + t
-					multiDot4TripleB(&dTri0, tailBuf,
-						panel[t*K:(t+1)*K], panel[(t+1)*K:(t+2)*K], panel[(t+2)*K:(t+3)*K], K)
+					multiDotTailTripleB(&dTri0, tailBuf,
+						panel[t*K:(t+1)*K], panel[(t+1)*K:(t+2)*K], panel[(t+2)*K:(t+3)*K], K, rem)
 					storeTriple4AccumRows(out, m8End, n, N, &dTri0, bias[n], bias[n+1], bias[n+2], rem)
 				}
 				for ; t+1 < nt; t += 2 {
@@ -3012,6 +3070,15 @@ func storeDual3Plain(out []float32, m, n, N int, d *[8]float32) {
 
 // storeDual4Plain: encoder pure store (no ReLU/accum). Pair-adjacent columns.
 func storeDual4Plain(out []float32, m, n, N int, d *[8]float32, bn0, bn1 float32) {
+	if N == 1536 {
+		base := m*1536 + n
+		w := out[base : base+3*1536+2]
+		w[0], w[1] = d[0]+bn0, d[4]+bn1
+		w[1536], w[1537] = d[1]+bn0, d[5]+bn1
+		w[3072], w[3073] = d[2]+bn0, d[6]+bn1
+		w[4608], w[4609] = d[3]+bn0, d[7]+bn1
+		return
+	}
 	if N == 512 {
 		base := m*512 + n
 		w := out[base : base+1538]
@@ -3057,6 +3124,16 @@ func storeDual4Plain(out []float32, m, n, N int, d *[8]float32, bn0, bn1 float32
 
 // storeTriple4Plain: encoder pure store, three adjacent columns per row.
 func storeTriple4Plain(out []float32, m, n, N int, d *[12]float32, bn0, bn1, bn2 float32) {
+	if N == 1536 {
+		base := m*1536 + n
+		// QKV projection (3*hidden): constant strides prove bounds once.
+		w := out[base : base+3*1536+3]
+		w[0], w[1], w[2] = d[0]+bn0, d[4]+bn1, d[8]+bn2
+		w[1536], w[1537], w[1538] = d[1]+bn0, d[5]+bn1, d[9]+bn2
+		w[3072], w[3073], w[3074] = d[2]+bn0, d[6]+bn1, d[10]+bn2
+		w[4608], w[4609], w[4610] = d[3]+bn0, d[7]+bn1, d[11]+bn2
+		return
+	}
 	if N == 512 {
 		base := m*512 + n
 		// One constant-length slice proves every offset in bounds and lets the
@@ -3211,6 +3288,26 @@ func storeTriple4ReLURows(out []float32, m, n, N int, d *[12]float32, bn0, bn1, 
 	}
 }
 
+// storeRow12Plain / storeRow12ReLU write one live M-tail row x 12 columns
+// from multiDotRow12B's flat column-order output at row m, columns n..n+11.
+func storeRow12Plain(out []float32, m, n, N int, d *[12]float32, bias []float32) {
+	base := m*N + n
+	w := out[base : base+12]
+	bn := bias[n : n+12]
+	for j := 0; j < 12; j++ {
+		w[j] = d[j] + bn[j]
+	}
+}
+
+func storeRow12ReLU(out []float32, m, n, N int, d *[12]float32, bias []float32) {
+	base := m*N + n
+	w := out[base : base+12]
+	bn := bias[n : n+12]
+	for j := 0; j < 12; j++ {
+		w[j] = reluZero(d[j] + bn[j])
+	}
+}
+
 func storeTriple4AccumRows(out []float32, m, n, N int, d *[12]float32, bn0, bn1, bn2 float32, rows int) {
 	for r := 0; r < rows; r++ {
 		base := (m+r)*N + n
@@ -3291,6 +3388,29 @@ func q8Tail4(a []float32, m0, rem, K int) ([]float32, *[]float32, bool) {
 		tail[i] = 0
 	}
 	return tail, pool, true
+}
+
+// q8PanelTail builds the padded A panel for the M tail once per GEMM call:
+// rem 1..4 uses a 4-row panel (in place for a full remainder, else pooled and
+// zero-padded), rem 5..7 pads to a full 8-row panel. The panel-GEMM loops run
+// many B tiles per call, so building it once removes a per-tile copy/zero pass.
+func q8PanelTail(a []float32, M, K int) (tail []float32, m0, rem int, pool *[]float32, usePool bool) {
+	m0 = M &^ 7
+	rem = M - m0
+	if rem <= 0 {
+		return nil, m0, 0, nil, false
+	}
+	if rem <= 4 {
+		tail, pool, usePool = q8Tail4(a, m0, rem, K)
+		return tail, m0, rem, pool, usePool
+	}
+	tail, pool = getQ8DequantBuf(8 * K)
+	usePool = true
+	copy(tail, a[m0*K:M*K])
+	for i := rem * K; i < 8*K; i++ {
+		tail[i] = 0
+	}
+	return tail, m0, rem, pool, usePool
 }
 
 func matMulQ8SerialMAct(out, a []float32, b *Q8Tensor, bias []float32, M, N, K int, relu, accum bool) {

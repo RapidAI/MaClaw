@@ -48,8 +48,11 @@ func TestFramelessWindowExStyleSkipsLayerWithoutAnActiveCornerClip(t *testing.T)
 }
 
 // Visual hosting puts a DirectComposition target on the HWND. A GDI region
-// on that same HWND kills the process on Windows 10 at the first navigation,
-// so the radius must not turn the window layered and must not clip it.
+// (or WS_EX_LAYERED) on that same HWND kills the process on Windows 10 at the
+// first navigation, so a visual-hosted window rounds itself through a
+// DirectComposition clip on the composition root visual instead: no region
+// clip, no layered style, and no GDI redirection surface covering the cut-out
+// corners.
 func TestFramelessCornerClipYieldsToVisualHosting(t *testing.T) {
 	options := WebviewWindowOptions{Frameless: true}
 	options.Windows.FramelessCornerRadius = 8
@@ -58,16 +61,53 @@ func TestFramelessCornerClipYieldsToVisualHosting(t *testing.T) {
 	if framelessCornerClipActive(options) {
 		t.Fatal("visual hosting must not take a GDI corner clip")
 	}
-	if style := framelessWindowExStyle(options, false); style&uint32(w32.WS_EX_LAYERED) != 0 {
+	if !framelessCornerDCompActive(options) {
+		t.Fatal("visual hosting must round through the DirectComposition clip")
+	}
+	style := framelessWindowExStyle(options, false)
+	if style&uint32(w32.WS_EX_LAYERED) != 0 {
 		t.Fatalf("visual-hosted window must not be layered for corners (style %#x)", style)
+	}
+	if style&uint32(w32.WS_EX_NOREDIRECTIONBITMAP) == 0 {
+		t.Fatalf("visual-hosted rounded window must drop the redirection surface (style %#x)", style)
 	}
 
 	options.Windows.WebView2CompositionHosting = false
 	if !framelessCornerClipActive(options) {
-		t.Fatal("a local frameless window with a radius still clips")
+		t.Fatal("a local frameless window with a radius still clips through a region")
+	}
+	if framelessCornerDCompActive(options) {
+		t.Fatal("a local frameless window must not take the DirectComposition clip")
 	}
 	if style := framelessWindowExStyle(options, false); style&uint32(w32.WS_EX_LAYERED) == 0 {
 		t.Fatal("the same window without visual hosting must stay layered")
+	}
+}
+
+// The DirectComposition corner path only applies to a frameless solid window
+// that actually asked for a radius.
+func TestFramelessCornerDCompRequiresRadiusAndSolidFrameless(t *testing.T) {
+	options := WebviewWindowOptions{Frameless: true}
+	options.Windows.WebView2CompositionHosting = true
+	options.Windows.FramelessCornerRadius = 8
+	if !framelessCornerDCompActive(options) {
+		t.Fatal("frameless solid visual-hosted window with a radius must be clipped")
+	}
+
+	noRadius := options
+	noRadius.Windows.FramelessCornerRadius = 0
+	if framelessCornerDCompActive(noRadius) {
+		t.Fatal("zero radius must not add a composition clip")
+	}
+	notFrameless := options
+	notFrameless.Frameless = false
+	if framelessCornerDCompActive(notFrameless) {
+		t.Fatal("decorated window must not add a composition clip")
+	}
+	transparent := options
+	transparent.BackgroundType = BackgroundTypeTransparent
+	if framelessCornerDCompActive(transparent) {
+		t.Fatal("non-solid window must not add a composition clip")
 	}
 }
 

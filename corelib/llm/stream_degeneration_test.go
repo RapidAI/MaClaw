@@ -18,6 +18,34 @@ func openAISSEContentDelta(content string) string {
 	return "data: " + string(payload) + "\n\n"
 }
 
+func TestStreamDegenerationGuardSingleDeltaFencedBlock(t *testing.T) {
+	guard := newStreamDegenerationGuard()
+	block := "```go\n" + strings.Repeat("    return nil\n", 100) + "```"
+	if guard.Observe(block) {
+		t.Fatal("a complete fenced code block in one delta must not halt")
+	}
+	if guard.Observe("done") {
+		t.Fatal("prose after the fenced block must not halt")
+	}
+}
+
+func TestStreamDegenerationGuardDetectsAfterClosingFenceInSameDelta(t *testing.T) {
+	token := "<|place_holder_mm_span_0442|>"
+	guard := newStreamDegenerationGuard()
+	if guard.Observe("```go\n") {
+		t.Fatal("opening fence halted")
+	}
+	if guard.Observe("code line\n") {
+		t.Fatal("code line halted")
+	}
+	if !guard.Observe("```" + strings.Repeat(token, 30)) {
+		t.Fatal("periodic token after a closing fence in the same delta was not halted")
+	}
+	if guard.PeriodRunes() != len([]rune(token)) {
+		t.Fatalf("period = %d, want %d", guard.PeriodRunes(), len([]rune(token)))
+	}
+}
+
 func TestStreamDegenerationGuardHaltsPeriodicToken(t *testing.T) {
 	token := "<|place_holder_mm_span_0442|>"
 	period := len([]rune(token))
@@ -148,6 +176,41 @@ func TestStreamDegenerationGuardTracksFenceSplitAcrossDeltas(t *testing.T) {
 		if guard.Observe(part) {
 			t.Fatalf("split code fence mis-tracked; halted at part %d", i)
 		}
+	}
+}
+
+func TestParseSSEStreamHaltsDegenerateReasoning(t *testing.T) {
+	unit := "思考片段。"
+	var body strings.Builder
+	for i := 0; i < 150; i++ {
+		body.WriteString("data: {\"id\":\"dp-1\",\"choices\":[{\"delta\":{\"reasoning_content\":\"" + unit + "\"}}]}\n\n")
+	}
+	body.WriteString(openAISSEContentDelta("后文"))
+	body.WriteString("data: {\"id\":\"dp-1\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+	body.WriteString("data: [DONE]\n\n")
+	var streamed, reasoning strings.Builder
+	resp, err := parseSSEStreamWithReasoning(bytes.NewReader([]byte(body.String())), func(delta string) {
+		streamed.WriteString(delta)
+	}, func(delta string) {
+		reasoning.WriteString(delta)
+	})
+	if err != nil {
+		t.Fatalf("parseSSEStreamWithReasoning: %v", err)
+	}
+	if got := resp.Choices[0].Message.ReasoningContent; got != unit {
+		t.Fatalf("final reasoning = %q, want %q", got, unit)
+	}
+	if got := resp.Choices[0].Message.Content; got != "" {
+		t.Fatalf("content after halted reasoning = %q, want empty", got)
+	}
+	if got := streamed.String(); got != "" {
+		t.Fatalf("visible stream = %q, want empty", got)
+	}
+	if got := resp.Choices[0].FinishReason; got != "stop" {
+		t.Fatalf("finish reason = %q, want stop", got)
+	}
+	if reasoningRunes := len([]rune(reasoning.String())); reasoningRunes == 0 || reasoningRunes >= 150*len([]rune(unit)) {
+		t.Fatalf("reasoning stream runes = %d, want a bounded prefix", reasoningRunes)
 	}
 }
 

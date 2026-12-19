@@ -65,13 +65,16 @@ const (
 	skydiveReasonNoVoice        = "no_voice"
 	skydiveReasonDone           = "done"
 	skydiveReasonSecurityWindow = "security_window"
+	skydiveReasonEscalated      = "escalated"
+	skydiveReasonRepeatFailed   = "repeat_failed"
 )
 
 var errSkydiveSecurityWindow = errors.New("skydive: security window")
 var errSkydiveBackoff = errors.New("skydive: model backoff")
 
 // skydivePreflightFn checks the model and speech-recognition prerequisites
-// before arming. Tests replace it.
+// before arming. It reads the same resolved configuration the actor will
+// use (the Skydive assignment row, else the assistant chain). Tests replace it.
 var skydivePreflightFn = func(a *App) error {
 	if a == nil {
 		return errors.New("应用尚未就绪")
@@ -79,7 +82,7 @@ var skydivePreflightFn = func(a *App) error {
 	if !a.IsASRReady() {
 		return errors.New("语音识别还没准备好")
 	}
-	cfg := a.aiAssistantUpstreamLLMConfig()
+	cfg := skydiveLLMConfig(a)
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return errors.New("模型服务还没有配置")
 	}
@@ -207,10 +210,18 @@ type skydiveRuntime struct {
 	pendingWake bool
 	wakeRunning bool
 	wakeEpoch   uint64
-	loopDones   []chan struct{}
+	// wakeCancelSeq is the control cancel sequence the running wake was
+	// claimed at. A cancel-mark phrase or a soft pause that lands before the
+	// worker starts (or while it observes) bumps cancelSeq, so the stale wake
+	// aborts instead of starting a fresh actor.
+	wakeCancelSeq uint64
+	loopDones     []chan struct{}
 
 	voiceRunning     bool
 	voiceWorkerEpoch uint64
+	// voicePartialGen is the partial generation at sentence finish; a newer
+	// partial bumps partialGen and preempts this voice decision.
+	voicePartialGen uint64
 
 	partialGen         uint64
 	partialText        string
@@ -229,6 +240,27 @@ type skydiveRuntime struct {
 	noopStreak      int
 	lastChangedRect skydiveRect
 	lastDiffRatio   float64
+
+	// Bounded decision memory (B3): cleared on Arm and Disarm.
+	recentBeats []skydiveBeatRecord
+	recentSigs  []string
+	failedSigs  map[string]int
+	escalated   bool
+
+	// Diagnostic ring (C3): survives Arm/Disarm, evicts by capacity only.
+	diagRing []skydiveDiagEntry
+
+	// Soft pause (C4a): armed stays true, decisions are dropped.
+	pausedUntil time.Time
+
+	// cancelSeq counts control cancellations (cancel-mark phrase, soft pause,
+	// disarm). A decision snapshots it when it starts; worker paths check the
+	// snapshot before starting an actor and before queueing a replay, so a
+	// cancellation always wins over an in-flight decision. Speech preemption
+	// (a newer partial or a sentence finish) does not bump it; partialGen and
+	// voicePartialGen track that instead. It is never reset on Arm so a stale
+	// snapshot can never alias a newer session.
+	cancelSeq uint64
 }
 
 var skydiveRT skydiveRuntime
@@ -259,9 +291,7 @@ func skydiveModelContext() context.Context {
 // skydiveBeginActor starts a new decision. It bumps actorGen and derives a
 // cancellable context used for the model call so a voice partial or a disarm
 // can cancel the in-flight request.
-func skydiveBeginActor(epoch uint64) (gen uint64, ctx context.Context, cancel context.CancelFunc) {
-	skydiveRT.mu.Lock()
-	defer skydiveRT.mu.Unlock()
+func skydiveBeginActorLocked(epoch uint64) (gen uint64, ctx context.Context, cancel context.CancelFunc) {
 	if !skydiveRT.armed || skydiveRT.epoch != epoch || skydiveRT.ctx == nil {
 		return 0, nil, nil
 	}
@@ -271,6 +301,26 @@ func skydiveBeginActor(epoch uint64) (gen uint64, ctx context.Context, cancel co
 	skydiveRT.actorCancel = cancel
 	skydiveRT.actorCtx = ctx
 	return gen, ctx, cancel
+}
+
+func skydiveBeginActor(epoch uint64) (gen uint64, ctx context.Context, cancel context.CancelFunc) {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydiveBeginActorLocked(epoch)
+}
+
+// skydiveBeginActorSince refuses to start a decision when a control
+// cancellation (cancel-mark phrase, soft pause, disarm) landed after the
+// decision snapshotted its cancel sequence. Without it a cancellation that
+// arrives while the worker observes cancels no actor and the worker would
+// then start a brand-new actor that commitAllowed accepts.
+func skydiveBeginActorSince(epoch, cancelSeq uint64) (gen uint64, ctx context.Context, cancel context.CancelFunc) {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	if skydiveRT.cancelSeq != cancelSeq {
+		return 0, nil, nil
+	}
+	return skydiveBeginActorLocked(epoch)
 }
 
 func skydiveEndActor(gen uint64, cancel context.CancelFunc) {
@@ -292,6 +342,15 @@ func skydiveCancelActorLocked() {
 		skydiveRT.actorCancel = nil
 	}
 	skydiveRT.actorCtx = nil
+}
+
+// skydiveCancelForControlLocked is the control-path cancellation used by the
+// cancel-mark phrase, soft pause and disarm. It cancels the in-flight actor
+// and bumps cancelSeq so a decision that has not started its actor yet also
+// aborts instead of cancelling nothing.
+func skydiveCancelForControlLocked() {
+	skydiveRT.cancelSeq++
+	skydiveCancelActorLocked()
 }
 
 func skydiveEnterTool() {
@@ -433,6 +492,19 @@ func skydiveBackoffBlockedLocked(now time.Time) bool {
 	return !skydiveRT.backoffUntil.IsZero() && now.Before(skydiveRT.backoffUntil)
 }
 
+// skydivePausedLocked reports an active soft pause. A pause keeps the session
+// armed and the microphone listening, but drops partial/diff decisions
+// instead of queueing them.
+func skydivePausedLocked(now time.Time) bool {
+	return !skydiveRT.pausedUntil.IsZero() && now.Before(skydiveRT.pausedUntil)
+}
+
+func skydivePaused() bool {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydivePausedLocked(skydiveNowFn())
+}
+
 func skydiveStatusLocked() map[string]any {
 	phase := "off"
 	if skydiveRT.armed {
@@ -441,6 +513,10 @@ func skydiveStatusLocked() map[string]any {
 			phase = "acting"
 		}
 	}
+	var pausedUntil int64
+	if !skydiveRT.pausedUntil.IsZero() && skydiveNowFn().Before(skydiveRT.pausedUntil) {
+		pausedUntil = skydiveRT.pausedUntil.Unix()
+	}
 	return map[string]any{
 		"seq":          skydiveRT.statusSeq,
 		"armed":        skydiveRT.armed,
@@ -448,6 +524,7 @@ func skydiveStatusLocked() map[string]any {
 		"reason":       skydiveRT.reason,
 		"pending_wake": skydiveRT.pendingWake,
 		"session_key":  skydiveRT.sessionKey,
+		"paused_until": pausedUntil,
 	}
 }
 
@@ -589,6 +666,7 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.wakeEpoch = epoch
 	skydiveRT.voiceRunning = false
 	skydiveRT.voiceWorkerEpoch = epoch
+	skydiveRT.voicePartialGen = 0
 	skydiveRT.partialWorker = false
 	skydiveRT.partialWorkerEpoch = epoch
 	skydiveRT.modelFailures = 0
@@ -599,6 +677,8 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.noopStreak = 0
 	skydiveRT.lastChangedRect = skydiveRect{}
 	skydiveRT.lastDiffRatio = 0
+	skydiveResetMemoryLocked()
+	skydiveRT.pausedUntil = time.Time{}
 	skydiveActingUntil.Store(0)
 	skydivePartialReqSeq.Store(0)
 	done := make(chan struct{})
@@ -623,7 +703,7 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.mu.Lock()
 	skydiveRT.armed = false
 	skydiveRT.epoch++
-	skydiveCancelActorLocked()
+	skydiveCancelForControlLocked()
 	cancel := skydiveRT.cancel
 	skydiveRT.cancel = nil
 	skydiveRT.ctx = nil
@@ -634,6 +714,7 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.lastFrameAt = time.Time{}
 	skydiveRT.actionAt = time.Time{}
 	skydiveRT.pendingWake = false
+	skydiveRT.voicePartialGen = 0
 	skydiveRT.reason = reason
 	skydiveActingUntil.Store(0)
 	skydiveResetPartialsLocked()
@@ -645,6 +726,8 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.noopStreak = 0
 	skydiveRT.lastChangedRect = skydiveRect{}
 	skydiveRT.lastDiffRatio = 0
+	skydiveResetMemoryLocked()
+	skydiveRT.pausedUntil = time.Time{}
 	skydivePartialReqSeq.Store(0)
 	inFlight := skydiveRT.inFlightTools
 	skydiveRT.pendingForget = false
@@ -721,6 +804,49 @@ func (a *App) SkydiveStatus() map[string]any {
 	return skydiveStatusLocked()
 }
 
+// SkydivePause temporarily ignores partial/diff decisions while keeping the
+// session armed and the microphone listening. Decisions during the pause are
+// dropped, not queued: the in-flight actor is cancelled, pendingWake, the
+// partial buffer, and the fresh-voice state are cleared.
+func (a *App) SkydivePause(seconds int) (map[string]any, error) {
+	skydiveRT.mu.Lock()
+	if !skydiveRT.armed {
+		skydiveRT.mu.Unlock()
+		return skydiveStatusSnapshot(), errors.New("skydive is off")
+	}
+	if seconds <= 0 {
+		seconds = 30
+	}
+	if seconds > 3600 {
+		seconds = 3600
+	}
+	skydiveRT.pausedUntil = skydiveNowFn().Add(time.Duration(seconds) * time.Second)
+	skydiveCancelForControlLocked()
+	skydiveRT.pendingWake = false
+	skydiveRT.utterance = ""
+	skydiveRT.utteranceAt = time.Time{}
+	skydiveResetPartialsLocked()
+	st := skydiveBumpStatusLocked()
+	app := skydiveRT.app
+	skydiveRT.mu.Unlock()
+	skydiveDiagRecord(skydiveDiagEntry{Phase: "pause", Reason: "paused"})
+	skydiveEmitStatusPayload(st, app)
+	return st, nil
+}
+
+// SkydiveResume ends a soft pause. Events dropped during the pause are not
+// replayed: the next voice or screen change starts a fresh decision.
+func (a *App) SkydiveResume() (map[string]any, error) {
+	skydiveRT.mu.Lock()
+	skydiveRT.pausedUntil = time.Time{}
+	st := skydiveBumpStatusLocked()
+	app := skydiveRT.app
+	skydiveRT.mu.Unlock()
+	skydiveDiagRecord(skydiveDiagEntry{Phase: "pause", Reason: "resumed"})
+	skydiveEmitStatusPayload(st, app)
+	return st, nil
+}
+
 func skydiveForgetSessionIfClean() {
 	sess := cuSessionForOwner(skydiveOwner)
 	if sess == nil {
@@ -779,6 +905,11 @@ func skydiveLoop(ctx context.Context, epoch uint64, done chan struct{}) {
 			if skydiveYieldToAcceptance() {
 				continue
 			}
+			if skydivePaused() {
+				prev = skydiveFrame{}
+				lastCaptureAt = time.Time{}
+				continue
+			}
 			if ep, ok := skydiveClaimPendingWake(epoch); ok {
 				go skydiveWakeLoop(skydiveCurrentApp(), ep)
 			}
@@ -799,10 +930,8 @@ func skydiveLoop(ctx context.Context, epoch uint64, done chan struct{}) {
 			if err != nil || len(frame.pixels) == 0 {
 				continue
 			}
-			skydiveRememberFrame(frame)
 			streak := skydiveNoopStreak()
-			if wake, ratio, rect := skydiveDiffFrames(prev, frame, now.Sub(lastWake), skydiveActingNow(), streak >= skydiveNoopRaiseAt); wake {
-				skydiveRememberDiff(ratio, rect)
+			if wake, _, _ := skydiveRecordLoopFrameDiff(prev, frame, now.Sub(lastWake), skydiveActingNow(), streak >= skydiveNoopRaiseAt); wake {
 				if skydiveVoiceFresh() && !skydiveBackoffBlocked() {
 					lastWake = now
 					if skydiveOnDiffWake != nil {
@@ -815,6 +944,23 @@ func skydiveLoop(ctx context.Context, epoch uint64, done chan struct{}) {
 			prev = frame
 		}
 	}
+}
+
+// skydiveRecordLoopFrameDiff compares the previous frame with the freshly
+// captured frame, stores the comparison's changed rect/ratio on the frame
+// (B1), remembers the frame in the bounded ring (which B3 reuses as its recent
+// frame source) and, when the threshold is crossed, records the diff in the
+// runtime and diagnostic ring (C3).
+func skydiveRecordLoopFrameDiff(prev, frame skydiveFrame, since time.Duration, acting, raised bool) (bool, float64, skydiveRect) {
+	wake, ratio, rect := skydiveDiffFrames(prev, frame, since, acting, raised)
+	frame.changed = rect
+	frame.changedRatio = ratio
+	skydiveRememberFrame(frame)
+	if wake {
+		skydiveRememberDiff(ratio, rect)
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "diff", DiffRatio: ratio, ChangedRect: skydiveRectString(rect)})
+	}
+	return wake, ratio, rect
 }
 
 // skydiveLoopCaptureGap is the capture interval for this tick: the base tick,
@@ -876,6 +1022,9 @@ func skydiveClaimPendingWake(epoch uint64) (uint64, bool) {
 		return 0, false
 	}
 	now := skydiveNowFn()
+	if skydivePausedLocked(now) {
+		return 0, false
+	}
 	if skydiveBackoffBlockedLocked(now) || skydiveScreenBusy() {
 		return 0, false
 	}
@@ -886,6 +1035,7 @@ func skydiveClaimPendingWake(epoch uint64) (uint64, bool) {
 	skydiveRT.pendingWake = false
 	skydiveRT.wakeRunning = true
 	skydiveRT.wakeEpoch = epoch
+	skydiveRT.wakeCancelSeq = skydiveRT.cancelSeq
 	return epoch, true
 }
 

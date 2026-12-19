@@ -97,6 +97,76 @@ func multiDot4TripleB(out *[12]float32, a, b0, b1, b2 []float32, K int) {
 //go:noescape
 func multiDot4TripleBNEON(out *[12]float32, a, b0, b1, b2 *float32, K int)
 
+// multiDot3TripleBNEON computes 3 A rows against 3 B columns (M-tail rows).
+// out uses the multiDot4TripleB layout for rows 0..2: out[0:3], out[4:7],
+// out[8:11]; the fourth-row slots are left untouched.
+//
+//go:noescape
+func multiDot3TripleBNEON(out *[12]float32, a, b0, b1, b2 *float32, K int)
+
+// multiDotTailTripleB computes the 3 B columns against the padded 4-row M-tail
+// panel, where only rem (1..4) rows are live. rem<=3 runs the 3-row NEON
+// kernel so the zero-padded row is not multiplied; rem==4 uses the 4-row
+// kernel. Output layout matches multiDot4TripleB for rows 0..rem-1.
+func multiDotTailTripleB(out *[12]float32, a, b0, b1, b2 []float32, K, rem int) {
+	if rem <= 3 && K >= 4 && len(a) >= 3*K && len(b0) >= K && len(b1) >= K && len(b2) >= K {
+		multiDot3TripleBNEON(out, &a[0], &b0[0], &b1[0], &b2[0], K)
+		return
+	}
+	multiDot4TripleB(out, a, b0, b1, b2, K)
+}
+
+// multiDot4SixBNEON / multiDot3SixBNEON compute 4 (or 3) A rows against 6 B
+// columns in one NEON pass: out0 = columns 0..2, out1 = columns 3..5, each in
+// the multiDot4TripleB layout.
+//
+//go:noescape
+func multiDot4SixBNEON(out0, out1 *[12]float32, a, b0, b1, b2, b3, b4, b5 *float32, K int)
+
+//go:noescape
+func multiDot3SixBNEON(out0, out1 *[12]float32, a, b0, b1, b2, b3, b4, b5 *float32, K int)
+
+// multiDotTailSixB computes the padded 4-row M-tail panel (rem 1..4 live rows)
+// against 6 B columns as two 3-column groups. rem<=3 runs the 3-row six-column
+// NEON kernel (skipping the zero-padded row), rem==4 the 4-row one; both pair
+// two triples so the 4-cycle FMA latency chain that bounds the 3-column kernel
+// is amortised over twice the work.
+func multiDotTailSixB(out0, out1 *[12]float32, a, b0, b1, b2, b3, b4, b5 []float32, K, rem int) {
+	if K >= 4 && len(a) >= 4*K &&
+		len(b0) >= K && len(b1) >= K && len(b2) >= K &&
+		len(b3) >= K && len(b4) >= K && len(b5) >= K {
+		if rem <= 3 {
+			multiDot3SixBNEON(out0, out1, &a[0], &b0[0], &b1[0], &b2[0], &b3[0], &b4[0], &b5[0], K)
+		} else {
+			multiDot4SixBNEON(out0, out1, &a[0], &b0[0], &b1[0], &b2[0], &b3[0], &b4[0], &b5[0], K)
+		}
+		return
+	}
+	multiDotTailTripleB(out0, a, b0, b1, b2, K, rem)
+	multiDotTailTripleB(out1, a, b3, b4, b5, K, rem)
+}
+
+// multiDotRow12BNEON computes 1 A row against 12 B columns: out[j] =
+// dot(a, b_j) in the same NEON accumulator model as the 6-column tail
+// kernels' row 0, flat in column order. Requires K % 8 == 0.
+//
+//go:noescape
+func multiDotRow12BNEON(out *[12]float32, a, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11 *float32, K int)
+
+// multiDotRow12B runs the 1-row 12-column kernel for a single live M-tail row
+// against 12 consecutive B panel columns starting at t. Returns false when
+// the shape cannot use it (callers fall back to the 6-column tail kernels).
+func multiDotRow12B(out *[12]float32, a, panel []float32, t, K int) bool {
+	if K < 8 || K&7 != 0 || t < 0 || len(a) < K || len(panel) < (t+12)*K {
+		return false
+	}
+	base := panel[t*K:]
+	multiDotRow12BNEON(out, &a[0],
+		&base[0], &base[K], &base[2*K], &base[3*K], &base[4*K], &base[5*K],
+		&base[6*K], &base[7*K], &base[8*K], &base[9*K], &base[10*K], &base[11*K], K)
+	return true
+}
+
 // MultiDot4TripleB is the public API for 4 A x 3 B micro-kernel.
 func MultiDot4TripleB(out *[12]float32, a, b0, b1, b2 []float32, K int) {
 	multiDot4TripleB(out, a, b0, b1, b2, K)

@@ -9096,3 +9096,144 @@ func TestQuietConnectionProbeSkipsXAIReasoningSummary(t *testing.T) {
 		t.Fatalf("flash probe = mode %q effort %q, want enabled/low", flash.ThinkingMode, flash.ReasoningEffort)
 	}
 }
+
+func TestSkydiveLLMProfileFollowsAssistantUntilPinned(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+	app := &App{testHomeDir: tmpHome}
+	if err := app.SaveConfig(corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{
+			{ID: "assistant", Name: "Assistant", URL: "https://assistant.example.test/v1", Key: "assistant-key", Model: "text-model", ConnectionTestPassed: true},
+			{ID: "fast", Name: "Fast", URL: "https://fast.example.test/v1", Key: "fast-key", Model: "fast-model", ConnectionTestPassed: true},
+		},
+		MaclawLLMCurrentProvider: "Assistant",
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "assistant", Model: "text-model"},
+			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		},
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	// Unset: the skydive row resolves to the assistant pair live, and the
+	// actor's config seam rides the same chain it always has.
+	got, err := app.ResolveMaclawLLMProfile(maclawLLMProfileSkydive)
+	if err != nil {
+		t.Fatalf("resolve unset skydive: %v", err)
+	}
+	if got.ProviderID != "assistant" || got.Model != "text-model" {
+		t.Fatalf("unset skydive = %#v, want the assistant pair", got)
+	}
+	if cfg := skydiveLLMConfig(app); cfg.ProviderID != "assistant" {
+		t.Fatalf("unset skydiveLLMConfig = %#v, want the assistant provider", cfg)
+	}
+	state, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("panel: %v", err)
+	}
+	if !state.Skydive.InheritAssistant || state.Skydive.ProviderID != "assistant" || state.Skydive.Model != "text-model" {
+		t.Fatalf("following skydive summary = %#v", state.Skydive)
+	}
+
+	// An explicit follow row survives validation and collapses to nil on
+	// save: nil is the canonical follow form for this row.
+	updated := state.Profiles
+	updated.Skydive = &corelib.MaclawLLMProfile{InheritAssistant: true}
+	if err := app.SaveMaclawLLMProfiles(updated, state.Revision); err != nil {
+		t.Fatalf("SaveMaclawLLMProfiles follow row: %v", err)
+	}
+	saved, err := app.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if saved.MaclawLLMProfiles.Skydive != nil {
+		t.Fatalf("explicit follow row should normalize to nil, got %#v", saved.MaclawLLMProfiles.Skydive)
+	}
+
+	// Pinning a tested provider replaces the assistant pair everywhere: the
+	// resolver, the actor seam, and the panel summary.
+	state, err = app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("panel after follow save: %v", err)
+	}
+	updated = state.Profiles
+	updated.Skydive = &corelib.MaclawLLMProfile{ProviderID: "fast", Model: "fast-model"}
+	if err := app.SaveMaclawLLMProfiles(updated, state.Revision); err != nil {
+		t.Fatalf("SaveMaclawLLMProfiles pin: %v", err)
+	}
+	got, err = app.ResolveMaclawLLMProfile(maclawLLMProfileSkydive)
+	if err != nil {
+		t.Fatalf("resolve pinned skydive: %v", err)
+	}
+	if got.ProviderID != "fast" || got.Model != "fast-model" {
+		t.Fatalf("pinned skydive = %#v, want the fast pair", got)
+	}
+	if cfg := skydiveLLMConfig(app); cfg.ProviderID != "fast" {
+		t.Fatalf("pinned skydiveLLMConfig = %#v, want the fast provider", cfg)
+	}
+	state, err = app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("panel after pin: %v", err)
+	}
+	if state.Skydive.InheritAssistant || state.Skydive.ProviderID != "fast" || state.Skydive.Model != "fast-model" {
+		t.Fatalf("pinned skydive summary = %#v", state.Skydive)
+	}
+
+	// A half-filled non-inherit row normalizes back to follow on save
+	// instead of persisting a pair the resolver would reject.
+	state, err = app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("panel before half row: %v", err)
+	}
+	updated = state.Profiles
+	updated.Skydive = &corelib.MaclawLLMProfile{ProviderID: "fast"}
+	if err := app.SaveMaclawLLMProfiles(updated, state.Revision); err != nil {
+		t.Fatalf("SaveMaclawLLMProfiles half row: %v", err)
+	}
+	saved, err = app.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig after half row: %v", err)
+	}
+	if saved.MaclawLLMProfiles.Skydive != nil {
+		t.Fatalf("half row should normalize to nil, got %#v", saved.MaclawLLMProfiles.Skydive)
+	}
+}
+
+func TestSaveMaclawLLMProfilesRejectsUntestedSkydiveProvider(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("HOME", tmpHome)
+	app := &App{testHomeDir: tmpHome}
+	if err := app.SaveConfig(corelib.AppConfig{
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{
+			{ID: "tested", Name: "Tested provider", URL: "https://tested.example/v1", Key: "key", Model: "tested-model", ConnectionTestPassed: true},
+			{ID: "untested", Name: "Untested provider", URL: "https://untested.example/v1", Key: "key", Model: "untested-model"},
+		},
+		MaclawLLMCurrentProvider: "Tested provider",
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{Version: maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "tested", Model: "tested-model"},
+			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		},
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	state, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatalf("GetMaclawLLMProfilePanelState: %v", err)
+	}
+	profiles := state.Profiles
+	profiles.Skydive = &corelib.MaclawLLMProfile{ProviderID: "untested", Model: "untested-model"}
+	if err := app.SaveMaclawLLMProfiles(profiles, state.Revision); err == nil || !strings.Contains(err.Error(), "has not passed a connection test") {
+		t.Fatalf("SaveMaclawLLMProfiles untested skydive error = %v, want connection-test rejection", err)
+	}
+	saved, err := app.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if saved.MaclawLLMProfiles.Skydive != nil {
+		t.Fatalf("rejected save must not persist a skydive row, got %#v", saved.MaclawLLMProfiles.Skydive)
+	}
+}

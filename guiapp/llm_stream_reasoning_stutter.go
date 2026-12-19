@@ -268,9 +268,14 @@ func reasoningStutterPunctuation(unit string) bool {
 // lines are stripped, Hy3 tool grammar is held out of the panel, then a
 // stutter halt drops a degenerate short-line run.
 type reasoningDisplayStream struct {
-	role    *rolePrefixStreamFilter
-	hy3     *hy3MarkupHold
-	stutter *reasoningStutterFilter
+	protocol           func(string)
+	flushProtocol      func()
+	thinkProtocol      func(string)
+	flushThinkProtocol func()
+	thinkGuard         *llm.StreamDegenerationGuard
+	role               *rolePrefixStreamFilter
+	hy3                *hy3MarkupHold
+	stutter            *reasoningStutterFilter
 }
 
 func newReasoningDisplayStream(onToken llm.TokenCallback, stop func()) *reasoningDisplayStream {
@@ -281,10 +286,44 @@ func newReasoningDisplayStream(onToken llm.TokenCallback, stop func()) *reasonin
 	})
 	stutter.stop = stop
 	hy3 := &hy3MarkupHold{downstream: stutter.Write}
+	role := newRolePrefixStreamFilter(hy3.Write)
+	// Reserved protocol tokens arrive on the reasoning lane as well
+	// (DeepSeek-style templates emit them before the thought or answer).
+	// They are filtered before the role prefix and before the "\x01" lane
+	// marker is attached, so the marker can never split one token across
+	// two deltas and make it unrecognizable.
+	protocol, flushProtocol := llm.FilterModelProtocolTokens(role.Write)
+	// Inline <think> bodies skip the role-prefix line buffer, so they need
+	// their own protocol filter and degeneration guard. A model that loops on
+	// reserved tokens inside <think> would otherwise emit nothing after the
+	// filter and never trip the guard.
+	thinkGuard := llm.NewStreamDegenerationGuard()
+	thinkFilter, flushThinkProtocol := llm.FilterModelProtocolTokens(hy3.Write)
+	thinkProtocol := func(delta string) {
+		if delta == "" || thinkGuard.Halted() {
+			return
+		}
+		// The guard observes the raw <think> delta, before the protocol
+		// filter drops a repeated token, so a hidden-token loop still halts
+		// the upstream stream instead of spinning until the provider stops.
+		if thinkGuard.Observe(delta) {
+			log.Printf("[LLM Stream] degenerate repetition halted (lane=inline-think period=%d)", thinkGuard.PeriodRunes())
+			if stop != nil {
+				stop()
+			}
+			return
+		}
+		thinkFilter(delta)
+	}
 	return &reasoningDisplayStream{
-		stutter: stutter,
-		hy3:     hy3,
-		role:    newRolePrefixStreamFilter(hy3.Write),
+		protocol:           protocol,
+		flushProtocol:      flushProtocol,
+		thinkProtocol:      thinkProtocol,
+		flushThinkProtocol: flushThinkProtocol,
+		thinkGuard:         thinkGuard,
+		stutter:            stutter,
+		hy3:                hy3,
+		role:               role,
 	}
 }
 
@@ -333,7 +372,14 @@ func (f *hy3MarkupHold) Flush() {
 }
 
 func (s *reasoningDisplayStream) Write(delta string) {
-	if s == nil || s.role == nil {
+	if s == nil {
+		return
+	}
+	if s.protocol != nil {
+		s.protocol(delta)
+		return
+	}
+	if s.role == nil {
 		return
 	}
 	s.role.Write(delta)
@@ -342,6 +388,12 @@ func (s *reasoningDisplayStream) Write(delta string) {
 func (s *reasoningDisplayStream) Flush() {
 	if s == nil {
 		return
+	}
+	if s.flushProtocol != nil {
+		s.flushProtocol()
+	}
+	if s.flushThinkProtocol != nil && (s.thinkGuard == nil || !s.thinkGuard.Halted()) {
+		s.flushThinkProtocol()
 	}
 	if s.role != nil {
 		s.role.Flush()
@@ -355,14 +407,22 @@ func (s *reasoningDisplayStream) Flush() {
 }
 
 func (s *reasoningDisplayStream) Halted() bool {
-	return s != nil && s.stutter.Halted()
+	if s == nil {
+		return false
+	}
+	return s.stutter.Halted() || (s.thinkGuard != nil && s.thinkGuard.Halted())
 }
 
 // ThinkCallback receives <think> bodies. They skip the role-prefix line
-// buffer, drop Hy3 tool grammar, and still pass through the stutter halt.
+// buffer, filter reserved protocol tokens (including whole tool-call blocks),
+// halt on periodic degeneration, drop Hy3 tool grammar, and still pass through
+// the stutter halt.
 func (s *reasoningDisplayStream) ThinkCallback() llm.TokenCallback {
 	if s == nil || s.hy3 == nil {
 		return func(string) {}
+	}
+	if s.thinkProtocol != nil {
+		return s.thinkProtocol
 	}
 	return s.hy3.Write
 }

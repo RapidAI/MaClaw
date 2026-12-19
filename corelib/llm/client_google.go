@@ -1301,7 +1301,7 @@ func (s *googleStreamState) addTypedChunk(chunk *googleStreamChunk, onToken Toke
 				trimStreamDegenerationSuffix(&s.reasoning, s.reasoningDegeneration.PeriodRunes())
 				s.degenerationHalted = true
 				log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning period=%d)", s.reasoningDegeneration.PeriodRunes())
-				continue
+				return
 			}
 			if onReasoning != nil {
 				onReasoning(part.Text)
@@ -1319,7 +1319,7 @@ func (s *googleStreamState) addTypedChunk(chunk *googleStreamChunk, onToken Toke
 			trimStreamDegenerationSuffix(&s.text, s.textDegeneration.PeriodRunes())
 			s.degenerationHalted = true
 			log.Printf("[LLM-stream] degenerate repetition halted (lane=content period=%d)", s.textDegeneration.PeriodRunes())
-			continue
+			return
 		}
 		if onToken != nil {
 			onToken(part.Text)

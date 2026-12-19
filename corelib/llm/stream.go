@@ -1192,9 +1192,23 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 	contentProtocol := newReasoningProtocolStreamFilter(contentFilter.Write)
 	contentDegeneration := newStreamDegenerationGuard()
 	reasoningDegeneration := newStreamDegenerationGuard()
+	taggedReasoningDegeneration := newStreamDegenerationGuard()
 	degenerationHalted := false
+	rawHaltedInThink := false
 	var taggedReasoningBuf strings.Builder
 	thinkFilter := newOpenAIThinkTagStreamFilter(contentProtocol.Write, func(delta string) {
+		if delta == "" || degenerationHalted {
+			return
+		}
+		// Inline <think> bodies are forwarded here before the raw content
+		// guard sees them on a later delta. Watch this lane on its own period
+		// so repeated closed think blocks cannot leave a multi-block tail.
+		if taggedReasoningDegeneration.Observe(delta) {
+			trimStreamDegenerationSuffix(&taggedReasoningBuf, taggedReasoningDegeneration.PeriodRunes())
+			degenerationHalted = true
+			log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning-inline period=%d)", taggedReasoningDegeneration.PeriodRunes())
+			return
+		}
 		taggedReasoningBuf.WriteString(delta)
 		if reasoningProtocol != nil {
 			reasoningProtocol.Write(delta)
@@ -1287,11 +1301,15 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 			contentBuf.WriteString(text)
 			if contentDegeneration.Observe(text) {
 				trimStreamDegenerationSuffix(&contentBuf, contentDegeneration.PeriodRunes())
+				rawHaltedInThink = thinkFilter.inside || strings.Contains(text, "<think>") || strings.Contains(text, "&lt;think&gt;")
 				degenerationHalted = true
 				log.Printf("[LLM-stream] degenerate repetition halted (lane=content period=%d)", contentDegeneration.PeriodRunes())
 				break
 			}
 			thinkFilter.Write(text)
+			if degenerationHalted {
+				break
+			}
 		}
 		if reasoning != "" {
 			reasoningBuf.WriteString(reasoning)
@@ -1392,6 +1410,17 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 	if reasoningTokenFilter != nil {
 		reasoningTokenFilter.Flush()
 	}
+	// A raw content guard can halt before the inline-think lane guard saw the
+	// same loop (its period includes the tags). After flushes, re-observe the
+	// assembled reasoning lane so the final response keeps only one period.
+	if taggedReasoningDegeneration.Halted() {
+		trimStreamDegenerationSuffix(&taggedReasoningBuf, taggedReasoningDegeneration.PeriodRunes())
+	} else if rawHaltedInThink {
+		trimDegenerateSuffixLoose(&taggedReasoningBuf)
+	}
+	if reasoningDegeneration.Halted() {
+		trimStreamDegenerationSuffix(&reasoningBuf, reasoningDegeneration.PeriodRunes())
+	}
 	if degenerationHalted && finishReason == "" {
 		finishReason = "stop"
 	}
@@ -1407,6 +1436,9 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 
 	channelReasoning := reasoningBuf.String()
 	taggedReasoning := mergeOpenAIReasoningText(taggedReasoningBuf.String(), trailingTaggedReasoning)
+	if taggedReasoningDegeneration.Halted() || rawHaltedInThink {
+		taggedReasoning = trimDegenerateTextLoose(taggedReasoning)
+	}
 	msg := Message{
 		Role:             "assistant",
 		Content:          StripAllExtra(visibleContent),

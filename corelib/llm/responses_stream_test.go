@@ -1441,6 +1441,80 @@ func TestDoResponsesAPIRequestStreamPeelsThinkTagsFromJSONBody(t *testing.T) {
 	assertResponsesThinkSplit(t, response, "shown", "Check inputs.\nx")
 }
 
+func TestDoResponsesAPIRequestStreamHaltsRawThinkTagLoop(t *testing.T) {
+	repeated := strings.Repeat("<think></think>", 40)
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "delta",
+			body: func() string {
+				var b strings.Builder
+				for i := 0; i < 40; i++ {
+					b.WriteString("event: response.output_text.delta\n")
+					b.WriteString("data: {\"delta\":\"<think></think>\"}\n\n")
+				}
+				b.WriteString("event: response.output_text.delta\n")
+				b.WriteString("data: {\"delta\":\"after-loop\"}\n\n")
+				b.WriteString("event: response.completed\n")
+				b.WriteString("data: {\"response\":{}}\n\n")
+				return b.String()
+			}(),
+		},
+		{
+			name: "done",
+			body: fmt.Sprintf("event: response.output_text.done\n"+
+				"data: {\"text\":%q}\n\n"+
+				"event: response.output_text.delta\n"+
+				"data: {\"delta\":\"after-loop\"}\n\n"+
+				"event: response.completed\n"+
+				"data: {\"response\":{}}\n\n", repeated),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			events, response := doResponsesThinkStream(t, tc.body)
+			if len(events) != 0 {
+				t.Fatalf("events = %v, want none", events)
+			}
+			if response == nil || len(response.Choices) != 1 {
+				t.Fatalf("unexpected response: %#v", response)
+			}
+			msg := response.Choices[0].Message
+			if msg.Content != "" || msg.ReasoningContent != "" {
+				t.Fatalf("halted loop leaked content=%q reasoning=%q", msg.Content, msg.ReasoningContent)
+			}
+		})
+	}
+}
+
+func TestDoResponsesAPIRequestStreamJSONBodyTrimsDegenerateTail(t *testing.T) {
+	content := strings.Repeat("退化片段。", 120)
+	reasoning := strings.Repeat("思考片段。", 120) + "<|place_holder_mm_span_0442|>"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"output":[{"type":"reasoning","summary":[{"type":"summary_text","text":%q}]},{"type":"message","content":[{"type":"output_text","text":%q}]}]}`, reasoning, content)
+	}))
+	defer srv.Close()
+
+	var events []string
+	response, err := DoResponsesAPIRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Model: "test", WireAPI: "responses"},
+		nil, nil, srv.Client(),
+		func(delta string) { events = append(events, "text:"+delta) },
+		func(delta string) { events = append(events, "reasoning:"+delta) },
+	)
+	if err != nil {
+		t.Fatalf("DoResponsesAPIRequestStream: %v", err)
+	}
+	if got, want := strings.Join(events, "|"), "reasoning:思考片段。|text:退化片段。"; got != want {
+		t.Fatalf("events = %q, want %q", got, want)
+	}
+	assertResponsesThinkSplit(t, response, "退化片段。", "思考片段。")
+}
+
 func doResponsesThinkStream(t *testing.T, body string) ([]string, *Response) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

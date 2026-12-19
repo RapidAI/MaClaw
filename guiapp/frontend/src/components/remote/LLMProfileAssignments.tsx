@@ -63,6 +63,10 @@ type PanelState = {
         // Nil means MaClaw official auto. A custom pin is kept, and runtime
         // fallback to official auto does not write this row.
         bubao?: Profile | null;
+        // Skydive (voice-control actor). Nil/inherit follows the chat agent
+        // live; a saved non-inherit pair is a pin. The Go save collapses any
+        // unassigned row back to nil — this row has no official pin.
+        skydive?: Profile | null;
         foreground?: RoleAssignment;
         background?: RoleAssignment;
         computer_use?: RoleAssignment;
@@ -75,6 +79,7 @@ type PanelState = {
     assistant: Summary;
     coding: Summary;
     caption?: Summary;
+    skydive?: Summary;
     // Resolved 云端 Agent defaults (follow shows the parent chain's live pick;
     // an unusable row degrades to the official display). Informational lines
     // for the 云端 Agent settings card; the assignment rows below edit the
@@ -156,6 +161,7 @@ const cloneProfiles = (profiles: PanelState["profiles"]): PanelState["profiles"]
     cloud_coding_review: profiles.cloud_coding_review ? { ...profiles.cloud_coding_review } : undefined,
     cloud_coding_implement: profiles.cloud_coding_implement ? { ...profiles.cloud_coding_implement } : undefined,
     bubao: profiles.bubao ? { ...profiles.bubao } : undefined,
+    skydive: profiles.skydive ? { ...profiles.skydive } : undefined,
     foreground: { ...(profiles.foreground || {}) },
     background: { ...(profiles.background || {}) },
     computer_use: { ...(profiles.computer_use || {}) },
@@ -460,6 +466,13 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const cloudReviewEffectiveProviderId = cloudReviewFollows ? cloudImplementEffectiveProviderId : cloudReview?.provider_id;
     const cloudReviewEffectiveModel = cloudReviewFollows ? cloudImplementEffectiveModel : cloudReview?.model;
     const cloudReviewEffectiveText = cloudPairText(cloudReviewEffectiveProviderId, cloudReviewEffectiveModel);
+    // Skydive follows the assistant until a pair is pinned; the effective text
+    // resolves the unsaved draft the same way the runtime does.
+    const skydive = draft?.skydive;
+    const skydiveFollows = skydive ? skydive.inherit_assistant === true : true;
+    const skydiveEffectiveProviderId = skydiveFollows ? assistant?.provider_id : skydive?.provider_id;
+    const skydiveEffectiveModel = skydiveFollows ? assistant?.model : skydive?.model;
+    const skydiveEffectiveText = cloudPairText(skydiveEffectiveProviderId, skydiveEffectiveModel);
     // Cloud review vs coding same-model check (§11.3 order 1). Like the local
     // advisor hint it compares the materialized identity and folds case, with
     // no capability-band tolerance; cloud profiles carry no endpoint URL here,
@@ -493,6 +506,13 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const cloudChatPreviewPending = cloudChatEffectiveText !== savedChatEffectiveText;
     const cloudReviewPreviewPending = cloudReviewEffectiveText !== savedReviewEffectiveText;
     const cloudImplementPreviewPending = cloudImplementEffectiveText !== savedImplementEffectiveText;
+    // Skydive pending uses the same saved-vs-draft comparison; a nil saved row
+    // (the Go-normalized follow form) follows the saved assistant pair.
+    const savedSkydiveFollows = savedCloudFollows(saved?.skydive);
+    const savedSkydiveProviderId = savedSkydiveFollows ? saved?.assistant?.provider_id : saved?.skydive?.provider_id;
+    const savedSkydiveModel = savedSkydiveFollows ? saved?.assistant?.model : saved?.skydive?.model;
+    const savedSkydiveEffectiveText = cloudPairText(savedSkydiveProviderId, savedSkydiveModel);
+    const skydivePreviewPending = skydiveEffectiveText !== savedSkydiveEffectiveText;
     // While editing, a follow row must reflect the unsaved parent draft, not
     // the last persisted snapshot: 编码 follows the assistant draft and 审查
     // follows the coding draft, so a parent edit shows up in the child row
@@ -660,6 +680,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             codingFollows ? "" : coding?.provider_id,
             implementFollows ? "" : storedImplement?.provider_id,
             caption?.provider_id,
+            skydiveFollows ? "" : skydive?.provider_id,
             cloudChatFollows ? "" : cloudChat?.provider_id,
             cloudReviewFollows ? "" : cloudReview?.provider_id,
             cloudImplementFollows ? "" : cloudImplement?.provider_id,
@@ -671,7 +692,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         for (const id of Array.from(new Set(ids))) {
             void refreshProviderCatalog(id);
         }
-    }, [assistant?.provider_id, caption?.provider_id, coding?.provider_id, codingFollows, implementFollows, storedImplement?.provider_id, cloudChatFollows, cloudChat?.provider_id, cloudReviewFollows, cloudReview?.provider_id, cloudImplementFollows, cloudImplement?.provider_id, draft?.foreground?.provider_id, draft?.background?.provider_id, draft?.computer_use?.provider_id, draft?.grounder?.provider_id, refreshProviderCatalog]);
+    }, [assistant?.provider_id, caption?.provider_id, coding?.provider_id, codingFollows, implementFollows, storedImplement?.provider_id, skydiveFollows, skydive?.provider_id, cloudChatFollows, cloudChat?.provider_id, cloudReviewFollows, cloudReview?.provider_id, cloudImplementFollows, cloudImplement?.provider_id, draft?.foreground?.provider_id, draft?.background?.provider_id, draft?.computer_use?.provider_id, draft?.grounder?.provider_id, refreshProviderCatalog]);
 
     const providerModels = (providerID?: string) => {
         const id = String(providerID || "").trim();
@@ -696,7 +717,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         const provider = providerByID.get(providerLookupKey(providerID));
         return provider?.is_hub_service ? officialModelAlias(raw) : raw;
     };
-    type AssignmentRowKey = "assistant" | "coding" | "caption" | "cloud_chat" | "cloud_coding_review" | "cloud_coding_implement";
+    type AssignmentRowKey = "assistant" | "coding" | "caption" | "skydive" | "cloud_chat" | "cloud_coding_review" | "cloud_coding_implement";
     const cloudRowKeys: AssignmentRowKey[] = ["cloud_chat", "cloud_coding_review", "cloud_coding_implement"];
     const setProvider = (profile: AssignmentRowKey, providerID: string, modelOverride?: string) => {
         const models = providerModels(providerID);
@@ -718,7 +739,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             ...prev,
             [profile]: { ...prev[profile], provider_id: providerID, model: nextModel },
         }) : prev);
-        if (!cloudRowKeys.includes(profile)) {
+        if (profile !== "skydive" && !cloudRowKeys.includes(profile)) {
             invalidateProbeResults(profile as "assistant" | "coding" | "caption", ...(profile === "assistant" && codingFollows ? ["coding" as const] : []));
         }
     };
@@ -778,9 +799,22 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     }, [assistantSwitchHint]);
     const setModel = (profile: AssignmentRowKey, model: string) => {
         updateDraft(prev => prev ? ({ ...prev, [profile]: { ...prev[profile], model } }) : prev);
-        if (!cloudRowKeys.includes(profile)) {
+        if (profile !== "skydive" && !cloudRowKeys.includes(profile)) {
             invalidateProbeResults(profile as "assistant" | "coding" | "caption", ...(profile === "assistant" && codingFollows ? ["coding" as const] : []));
         }
+    };
+    const setSkydiveFollows = (inherit: boolean) => {
+        updateDraft(prev => {
+            if (!prev) return prev;
+            if (inherit) {
+                // Skydive has no official pin: the follow form is an inherit
+                // row (the Go save collapses it to nil, the canonical form).
+                return { ...prev, skydive: { inherit_assistant: true } };
+            }
+            // Unchecking starts from the pair that was in effect — the
+            // assistant, since the row was following it.
+            return { ...prev, skydive: { provider_id: prev.assistant?.provider_id, model: prev.assistant?.model, inherit_assistant: false } };
+        });
     };
     const setCodingFollows = (inherit: boolean) => {
         updateDraft(prev => {
@@ -1043,6 +1077,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         if (profile === "cloud_chat") return kind === "provider" ? t("Cloud chat provider", "云端会话服务商") : t("Cloud chat model", "云端会话模型");
         if (profile === "cloud_coding_review") return kind === "provider" ? t("Cloud coding review provider", "云端编程审查服务商") : t("Cloud coding review model", "云端编程审查模型");
         if (profile === "cloud_coding_implement") return kind === "provider" ? t("Cloud coding provider", "云端编码服务商") : t("Cloud coding model", "云端编码模型");
+        if (profile === "skydive") return kind === "provider" ? t("Skydive provider", "Skydive 服务商") : t("Skydive model", "Skydive 模型");
         return kind === "provider" ? t("Review provider", "审查服务商") : t("Review model", "审查模型");
     };
     const cloudRowProfile = (profile: AssignmentRowKey): boolean => profile === "cloud_chat" || profile === "cloud_coding_review" || profile === "cloud_coding_implement";
@@ -1345,6 +1380,26 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                         </p>
                     )}
                     {renderProbeAction("caption")}
+                </div>
+            </section>
+
+            <section className="llm-profile-band" data-testid="skydive-model-assignment">
+                <div className="llm-profile-band__copy">
+                    <strong className="llm-profile-band__title">{t("Skydive model", "Skydive 模型")}</strong>
+                    <p className="llm-profile-band__desc">{t("Model for the Skydive voice control: it watches the foreground window and acts on spoken commands. Defaults to the Chat Agent model.", "Skydive 语音控制使用的模型：注视前台窗口并按语音指令操作。默认跟随会话 Agent 的模型。")}</p>
+                </div>
+                <div className="llm-profile-band__body">
+                    <label className="llm-profile-follow">
+                        <input type="checkbox" checked={skydiveFollows} disabled={controlsLocked} onChange={e => setSkydiveFollows(e.target.checked)} />
+                        <span className="llm-profile-follow-track" aria-hidden="true" />
+                        {/* Distinct from the coding band's "Follow Chat Agent": a
+                            second identical label text would break every existing
+                            role-name query for that checkbox. */}
+                        <span className="llm-profile-follow-text">{t("Same as Chat Agent", "与会话 Agent 相同")}</span>
+                    </label>
+                    {skydiveFollows
+                        ? <div className="llm-profile-effective" aria-live="polite"><span className="llm-profile-effective__text">{skydivePreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{skydiveEffectiveText}</span></div>
+                        : renderSelectors("skydive", skydive || {})}
                 </div>
             </section>
 

@@ -11,13 +11,34 @@ import (
 
 var procDCompositionCreateDevice2 = windows.NewLazySystemDLL("dcomp.dll").NewProc("DCompositionCreateDevice2")
 
+// iDCompositionDeviceVtbl mirrors IDCompositionDevice's vtable through
+// CreateRectangleClip. Fields are in vtable slot order (see dcomp.h).
 type iDCompositionDeviceVtbl struct {
 	_IUnknownVtbl
-	Commit                  ComProc
-	WaitForCommitCompletion ComProc
-	GetFrameStatistics      ComProc
-	CreateTargetForHwnd     ComProc
-	CreateVisual            ComProc
+	Commit                     ComProc
+	WaitForCommitCompletion    ComProc
+	GetFrameStatistics         ComProc
+	CreateTargetForHwnd        ComProc
+	CreateVisual               ComProc
+	CreateSurface              ComProc
+	CreateVirtualSurface       ComProc
+	CreateSurfaceFromHandle    ComProc
+	CreateSurfaceFromHwnd      ComProc
+	CreateTranslateTransform   ComProc
+	CreateScaleTransform       ComProc
+	CreateRotateTransform      ComProc
+	CreateSkewTransform        ComProc
+	CreateMatrixTransform      ComProc
+	CreateTransformGroup       ComProc
+	CreateTranslateTransform3D ComProc
+	CreateScaleTransform3D     ComProc
+	CreateRotateTransform3D    ComProc
+	CreateMatrixTransform3D    ComProc
+	CreateTransform3DGroup     ComProc
+	CreateEffectGroup          ComProc
+	CreateRectangleClip        ComProc
+	CreateAnimation            ComProc
+	CheckDeviceState           ComProc
 }
 
 type iDCompositionDevice struct {
@@ -75,6 +96,20 @@ func (d *iDCompositionDevice) CreateVisual() (*iDCompositionVisual, error) {
 		return nil, syscall.Errno(hr)
 	}
 	return visual, nil
+}
+
+// CreateRectangleClip creates a clip object whose corners can be rounded via
+// IDCompositionRectangleClip's radius properties.
+func (d *iDCompositionDevice) CreateRectangleClip() (*iDCompositionRectangleClip, error) {
+	var clip *iDCompositionRectangleClip
+	hr, _, _ := d.vtbl.CreateRectangleClip.Call(
+		uintptr(unsafe.Pointer(d)),
+		uintptr(unsafe.Pointer(&clip)),
+	)
+	if windows.Handle(hr) != windows.S_OK {
+		return nil, syscall.Errno(hr)
+	}
+	return clip, nil
 }
 
 func (d *iDCompositionDevice) Commit() error {

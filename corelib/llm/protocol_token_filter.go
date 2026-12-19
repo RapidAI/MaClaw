@@ -18,6 +18,14 @@ const (
 	protocolTokenFullOpen    = "<" + protocolTokenFullBar
 	protocolTokenASCIIClose  = "|>"
 	protocolTokenFullClose   = protocolTokenFullBar + ">"
+
+	// FunctionCallBegin/End delimit a tool-call block the model wrote
+	// inline. The payload between them is tool-call JSON, not answer or
+	// reasoning prose, so stripping the two marker tokens alone would leak
+	// the payload as an empty object or argument text. Both the batch and
+	// stream filters therefore drop the whole block.
+	protocolTokenFunctionCallBegin = "FunctionCallBegin"
+	protocolTokenFunctionCallEnd   = "FunctionCallEnd"
 )
 
 type protocolTokenScanState int
@@ -104,8 +112,22 @@ func scanModelProtocolTokenAt(s string) (int, protocolTokenScanState) {
 	}
 }
 
+// protocolTokenControlName returns the name inside a complete reserved token
+// s[:end] (<|name|> or <｜name｜>). It returns "" for any other shape.
+func protocolTokenControlName(token string) string {
+	if strings.HasPrefix(token, protocolTokenASCIIOpen) && strings.HasSuffix(token, protocolTokenASCIIClose) {
+		return token[len(protocolTokenASCIIOpen) : len(token)-len(protocolTokenASCIIClose)]
+	}
+	if strings.HasPrefix(token, protocolTokenFullOpen) && strings.HasSuffix(token, protocolTokenFullClose) {
+		return token[len(protocolTokenFullOpen) : len(token)-len(protocolTokenFullClose)]
+	}
+	return ""
+}
+
 // StripModelProtocolTokens removes reserved protocol tokens from an assembled
-// string. The scan is a single pass and preserves all surrounding prose.
+// string. A FunctionCallBegin/End block is dropped whole (its payload is a tool
+// call, not prose); every other token is skipped by itself. The scan is a
+// single pass and preserves all surrounding prose.
 func StripModelProtocolTokens(s string) string {
 	if s == "" || !strings.Contains(s, "<") {
 		return s
@@ -116,20 +138,35 @@ func StripModelProtocolTokens(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	changed := false
+	inFunctionCall := false
 	for i := 0; i < len(s); {
 		if s[i] != '<' {
 			j := strings.IndexByte(s[i:], '<')
 			if j < 0 {
-				b.WriteString(s[i:])
+				if !inFunctionCall {
+					b.WriteString(s[i:])
+				} else {
+					changed = true
+				}
 				break
 			}
-			b.WriteString(s[i : i+j])
+			if !inFunctionCall {
+				b.WriteString(s[i : i+j])
+			} else {
+				changed = true
+			}
 			i += j
 			continue
 		}
 		end, state := scanModelProtocolTokenAt(s[i:])
 		switch state {
 		case protocolTokenComplete:
+			switch protocolTokenControlName(s[i : i+end]) {
+			case protocolTokenFunctionCallBegin:
+				inFunctionCall = true
+			case protocolTokenFunctionCallEnd:
+				inFunctionCall = false
+			}
 			i += end
 			changed = true
 		case protocolTokenOpenPrefix:
@@ -138,7 +175,11 @@ func StripModelProtocolTokens(s string) string {
 			changed = true
 			i = len(s)
 		default:
-			b.WriteByte('<')
+			if inFunctionCall {
+				changed = true
+			} else {
+				b.WriteByte('<')
+			}
 			i++
 		}
 	}
@@ -151,8 +192,9 @@ func StripModelProtocolTokens(s string) string {
 // modelProtocolTokenStreamFilter removes reserved protocol tokens while they
 // arrive in deltas, holding a possible token prefix until the next delta.
 type modelProtocolTokenStreamFilter struct {
-	downstream TokenCallback
-	pending    strings.Builder
+	downstream     TokenCallback
+	pending        strings.Builder
+	inFunctionCall bool
 }
 
 func newModelProtocolTokenStreamFilter(downstream TokenCallback) *modelProtocolTokenStreamFilter {
@@ -179,6 +221,7 @@ func (f *modelProtocolTokenStreamFilter) Write(delta string) {
 	}
 	if strings.HasPrefix(delta, "\x02") {
 		f.pending.Reset()
+		f.inFunctionCall = false
 		f.downstream("\x02")
 		rest := delta[1:]
 		if rest != "" {
@@ -186,7 +229,7 @@ func (f *modelProtocolTokenStreamFilter) Write(delta string) {
 		}
 		return
 	}
-	if f.pending.Len() == 0 && strings.IndexByte(delta, '<') < 0 {
+	if f.pending.Len() == 0 && !f.inFunctionCall && strings.IndexByte(delta, '<') < 0 {
 		f.downstream(delta)
 		return
 	}
@@ -218,17 +261,27 @@ func (f *modelProtocolTokenStreamFilter) drain(force bool) {
 	for pos < len(s) {
 		idx := strings.IndexByte(s[pos:], '<')
 		if idx < 0 {
-			f.emit(s[pos:])
+			if !f.inFunctionCall {
+				f.emit(s[pos:])
+			}
 			pos = len(s)
 			break
 		}
 		if idx > 0 {
-			f.emit(s[pos : pos+idx])
+			if !f.inFunctionCall {
+				f.emit(s[pos : pos+idx])
+			}
 			pos += idx
 		}
 		end, state := scanModelProtocolTokenAt(s[pos:])
 		switch state {
 		case protocolTokenComplete:
+			switch protocolTokenControlName(s[pos : pos+end]) {
+			case protocolTokenFunctionCallBegin:
+				f.inFunctionCall = true
+			case protocolTokenFunctionCallEnd:
+				f.inFunctionCall = false
+			}
 			pos += end
 		case protocolTokenOpenPrefix:
 			if !force {
@@ -237,6 +290,7 @@ func (f *modelProtocolTokenStreamFilter) drain(force bool) {
 				return
 			}
 			// End of stream inside a protocol token: drop the fragment.
+			// An open FunctionCall block stays suppressed through its end.
 			pos = len(s)
 		case protocolTokenIncomplete:
 			if !force {
@@ -244,10 +298,14 @@ func (f *modelProtocolTokenStreamFilter) drain(force bool) {
 				f.pending.WriteString(s[pos:])
 				return
 			}
-			f.emit("<")
+			if !f.inFunctionCall {
+				f.emit("<")
+			}
 			pos = len(s)
 		default:
-			f.emit("<")
+			if !f.inFunctionCall {
+				f.emit("<")
+			}
 			pos++
 		}
 	}

@@ -678,9 +678,16 @@ func framelessWindowExStyle(options WebviewWindowOptions, ignoreMouseEvents bool
 	}
 	if framelessCornerClipActive(options) {
 		// Only a window that really gets the region clip is layered. A stray
-		// radius, or visual hosting (which opts out of the clip), must not
-		// set the style.
+		// radius, or visual hosting (which rounds through DirectComposition),
+		// must not set the style.
 		exStyle |= uint32(w32.WS_EX_LAYERED)
+	}
+	if framelessCornerDCompActive(options) {
+		// Visual-hosted corner rounding clips the composition visual instead
+		// of the HWND. Without a GDI redirection surface the cut-out corners
+		// are not painted opaque by the window behind the WebView2 content, so
+		// the desktop shows through them.
+		exStyle |= uint32(w32.WS_EX_NOREDIRECTIONBITMAP)
 	}
 	if options.AlwaysOnTop {
 		exStyle |= uint32(w32.WS_EX_TOPMOST)
@@ -751,8 +758,12 @@ func (w *windowsWebviewWindow) run() {
 
 	var style uint = w32.WS_OVERLAPPEDWINDOW
 	// If the window should be hidden initially, exclude WS_VISIBLE from the style
-	// This prevents the white window flash reported in issue #4611
-	if options.Hidden {
+	// This prevents the white window flash reported in issue #4611.
+	// A visual-hosted rounded window has no redirection surface to paint its
+	// background before WebView2 presents, so it stays hidden until the first
+	// navigation completes (or the fallback timer fires) and appears already
+	// painted with its rounded corners.
+	if options.Hidden || framelessCornerDCompActive(options) {
 		style = style &^ uint(w32.WS_VISIBLE)
 	}
 
@@ -840,6 +851,17 @@ func (w *windowsWebviewWindow) run() {
 		w.updateFramelessCornerRegion()
 	}
 	w.startCornerRegionReconciler()
+	if !options.Hidden && framelessCornerDCompActive(options) {
+		// NavigationCompleted shows the window on first navigation; this
+		// fallback keeps a stalled navigation from leaving the app windowless.
+		time.AfterFunc(3*time.Second, func() {
+			InvokeAsync(func() {
+				if !w.windowShown && w.showRequested && !w.parent.options.Hidden && w32.IsWindow(w.hwnd) {
+					w.parent.Show()
+				}
+			})
+		})
+	}
 
 	// Icon
 	if !options.Windows.DisableIcon {

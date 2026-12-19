@@ -5,7 +5,7 @@
 // func wsumBatched8Add128DualNEON(o0, o1, o2, o3, o4, o5, o6, o7, va, vb, wa, wb *float32)
 //
 // For i in 0..127: o_t[i] += wa[t]*va[i] + wb[t]*vb[i] (t = 0..7).
-// Frame: 12 pointers 鈫?$0-96
+// Frame: 12 pointers -> $0-96
 TEXT ·wsumBatched8Add128DualNEON(SB), NOSPLIT, $0-96
 	MOVD  o0+0(FP), R0
 	MOVD  o1+8(FP), R1
@@ -52,42 +52,66 @@ TEXT ·wsumBatched8Add128DualNEON(SB), NOSPLIT, $0-96
 	FMOVS 28(R11), F15
 	WORD  $0x4E0405EF            // DUP V15.4S, V15.S[0]
 
-	MOVD  $32, R12
+	MOVD  $16, R12
 ws_loop:
-	VLD1.P 16(R8), [V24.S4]
-	VLD1.P 16(R9), [V25.S4]
-	VLD1  (R0), [V26.S4]
-	WORD  $0x4E20CF1A            // FMLA V26, V24, V0 (wa)
-	WORD  $0x4E28CF3A            // FMLA V26, V25, V8 (wb)
-	VST1.P [V26.S4], 16(R0)
-	VLD1  (R1), [V26.S4]
-	WORD  $0x4E21CF1A            // FMLA V26, V24, V1 (wa)
-	WORD  $0x4E29CF3A            // FMLA V26, V25, V9 (wb)
-	VST1.P [V26.S4], 16(R1)
-	VLD1  (R2), [V26.S4]
-	WORD  $0x4E22CF1A            // FMLA V26, V24, V2 (wa)
-	WORD  $0x4E2ACF3A            // FMLA V26, V25, V10 (wb)
-	VST1.P [V26.S4], 16(R2)
-	VLD1  (R3), [V26.S4]
-	WORD  $0x4E23CF1A            // FMLA V26, V24, V3 (wa)
-	WORD  $0x4E2BCF3A            // FMLA V26, V25, V11 (wb)
-	VST1.P [V26.S4], 16(R3)
-	VLD1  (R4), [V26.S4]
-	WORD  $0x4E24CF1A            // FMLA V26, V24, V4 (wa)
-	WORD  $0x4E2CCF3A            // FMLA V26, V25, V12 (wb)
-	VST1.P [V26.S4], 16(R4)
-	VLD1  (R5), [V26.S4]
-	WORD  $0x4E25CF1A            // FMLA V26, V24, V5 (wa)
-	WORD  $0x4E2DCF3A            // FMLA V26, V25, V13 (wb)
-	VST1.P [V26.S4], 16(R5)
-	VLD1  (R6), [V26.S4]
-	WORD  $0x4E26CF1A            // FMLA V26, V24, V6 (wa)
-	WORD  $0x4E2ECF3A            // FMLA V26, V25, V14 (wb)
-	VST1.P [V26.S4], 16(R6)
-	VLD1  (R7), [V26.S4]
-	WORD  $0x4E27CF1A            // FMLA V26, V24, V7 (wa)
-	WORD  $0x4E2FCF3A            // FMLA V26, V25, V15 (wb)
-	VST1.P [V26.S4], 16(R7)
+	VLD1.P 32(R8), [V24.S4, V25.S4]
+	VLD1.P 32(R9), [V26.S4, V27.S4]
+
+	VLD1  (R0), [V28.S4, V29.S4]
+	WORD  $0x4E20CF1C            // FMLA V28, V24, V0 (wa)
+	WORD  $0x4E20CF3D            // FMLA V29, V25, V0 (wa)
+	WORD  $0x4E28CF5C            // FMLA V28, V26, V8 (wb)
+	WORD  $0x4E28CF7D            // FMLA V29, V27, V8 (wb)
+	VST1.P [V28.S4, V29.S4], 32(R0)
+
+	VLD1  (R1), [V28.S4, V29.S4]
+	WORD  $0x4E21CF1C            // FMLA V28, V24, V1 (wa)
+	WORD  $0x4E21CF3D            // FMLA V29, V25, V1 (wa)
+	WORD  $0x4E29CF5C            // FMLA V28, V26, V9 (wb)
+	WORD  $0x4E29CF7D            // FMLA V29, V27, V9 (wb)
+	VST1.P [V28.S4, V29.S4], 32(R1)
+
+	VLD1  (R2), [V28.S4, V29.S4]
+	WORD  $0x4E22CF1C            // FMLA V28, V24, V2 (wa)
+	WORD  $0x4E22CF3D            // FMLA V29, V25, V2 (wa)
+	WORD  $0x4E2ACF5C            // FMLA V28, V26, V10 (wb)
+	WORD  $0x4E2ACF7D            // FMLA V29, V27, V10 (wb)
+	VST1.P [V28.S4, V29.S4], 32(R2)
+
+	VLD1  (R3), [V28.S4, V29.S4]
+	WORD  $0x4E23CF1C            // FMLA V28, V24, V3 (wa)
+	WORD  $0x4E23CF3D            // FMLA V29, V25, V3 (wa)
+	WORD  $0x4E2BCF5C            // FMLA V28, V26, V11 (wb)
+	WORD  $0x4E2BCF7D            // FMLA V29, V27, V11 (wb)
+	VST1.P [V28.S4, V29.S4], 32(R3)
+
+	VLD1  (R4), [V28.S4, V29.S4]
+	WORD  $0x4E24CF1C            // FMLA V28, V24, V4 (wa)
+	WORD  $0x4E24CF3D            // FMLA V29, V25, V4 (wa)
+	WORD  $0x4E2CCF5C            // FMLA V28, V26, V12 (wb)
+	WORD  $0x4E2CCF7D            // FMLA V29, V27, V12 (wb)
+	VST1.P [V28.S4, V29.S4], 32(R4)
+
+	VLD1  (R5), [V28.S4, V29.S4]
+	WORD  $0x4E25CF1C            // FMLA V28, V24, V5 (wa)
+	WORD  $0x4E25CF3D            // FMLA V29, V25, V5 (wa)
+	WORD  $0x4E2DCF5C            // FMLA V28, V26, V13 (wb)
+	WORD  $0x4E2DCF7D            // FMLA V29, V27, V13 (wb)
+	VST1.P [V28.S4, V29.S4], 32(R5)
+
+	VLD1  (R6), [V28.S4, V29.S4]
+	WORD  $0x4E26CF1C            // FMLA V28, V24, V6 (wa)
+	WORD  $0x4E26CF3D            // FMLA V29, V25, V6 (wa)
+	WORD  $0x4E2ECF5C            // FMLA V28, V26, V14 (wb)
+	WORD  $0x4E2ECF7D            // FMLA V29, V27, V14 (wb)
+	VST1.P [V28.S4, V29.S4], 32(R6)
+
+	VLD1  (R7), [V28.S4, V29.S4]
+	WORD  $0x4E27CF1C            // FMLA V28, V24, V7 (wa)
+	WORD  $0x4E27CF3D            // FMLA V29, V25, V7 (wa)
+	WORD  $0x4E2FCF5C            // FMLA V28, V26, V15 (wb)
+	WORD  $0x4E2FCF7D            // FMLA V29, V27, V15 (wb)
+	VST1.P [V28.S4, V29.S4], 32(R7)
 
 	SUB   $1, R12, R12
 	CBNZ  R12, ws_loop
@@ -122,24 +146,21 @@ fme1_loop:
 fme1_done:
 	RET
 
-// func fmaddPlusOneNEON(out, a, b *float32, iters int): out[i] += a[i]*(b[i]+1)
+// func fmaddPlusOneNEON(out, a, b *float32, iters int): out[i] += a[i]*b[i] + a[i]
+// (matches fmaddPlusOneIntoScalar; FmaddPlusOne2/4 use a[i]*(b[i]+1)).
 TEXT ·fmaddPlusOneNEON(SB), NOSPLIT, $0-32
 	MOVD  out+0(FP), R0
 	MOVD  a+8(FP), R4
 	MOVD  b+16(FP), R8
 	MOVD  iters+24(FP), R9
 	CBZ   R9, fme1p_done
-	MOVWU $0x3f800000, R10
-	FMOVS R10, F1
-	WORD  $0x4E040421
 fme1p_loop:
 	VLD1.P 16(R8), [V16.S4]
-	WORD  $0x4E21D60F
 	VLD1.P 16(R4), [V17.S4]
 	VMOV  V17.B16, V18.B16
-	WORD  $0x4E31CDF2
+	WORD  $0x4E30CE32            // FMLA V18, V17, V16: a + a*b (single rounding)
 	VLD1  (R0), [V19.S4]
-	WORD  $0x4E32D673
+	WORD  $0x4E32D673            // FADD V19, V19, V18: out + (a*b + a)
 	VST1.P [V19.S4], 16(R0)
 	SUB   $1, R9, R9
 	CBNZ  R9, fme1p_loop
@@ -201,9 +222,9 @@ TEXT ·fmaddPlusOne2NEON(SB), NOSPLIT, $0-48
 	MOVD  b+32(FP), R8
 	MOVD  iters+40(FP), R9
 	CBZ   R9, f2p_done
-	MOVWU $0x3f800000, R10
+	MOVD  $0x3f800000, R10
 	FMOVS R10, F1
-	WORD  $0x4E040421
+	WORD  $0x4E040421            // DUP V1.4S, V1.S[0] = 1.0
 f2p_loop:
 	VLD1.P 16(R8), [V16.S4]
 	WORD  $0x4E21D60F
@@ -232,23 +253,55 @@ TEXT ·mul4NEON(SB), NOSPLIT, $0-80
 	MOVD  a3+56(FP), R7
 	MOVD  b+64(FP), R8
 	MOVD  iters+72(FP), R9
-	CBZ   R9, m4_done
+	LSR   $2, R9, R10
+	AND   $3, R9, R9
+	CBZ   R10, m4_tail
 m4_loop:
+	VLD1.P 64(R8), [V16.S4, V17.S4, V18.S4, V19.S4]
+	VLD1.P 64(R4), [V20.S4, V21.S4, V22.S4, V23.S4]
+	WORD  $0x6E30DE98
+	WORD  $0x6E31DEB9
+	WORD  $0x6E32DEDA
+	WORD  $0x6E33DEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R0)
+	VLD1.P 64(R5), [V20.S4, V21.S4, V22.S4, V23.S4]
+	WORD  $0x6E30DE98
+	WORD  $0x6E31DEB9
+	WORD  $0x6E32DEDA
+	WORD  $0x6E33DEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R1)
+	VLD1.P 64(R6), [V20.S4, V21.S4, V22.S4, V23.S4]
+	WORD  $0x6E30DE98
+	WORD  $0x6E31DEB9
+	WORD  $0x6E32DEDA
+	WORD  $0x6E33DEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R2)
+	VLD1.P 64(R7), [V20.S4, V21.S4, V22.S4, V23.S4]
+	WORD  $0x6E30DE98
+	WORD  $0x6E31DEB9
+	WORD  $0x6E32DEDA
+	WORD  $0x6E33DEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R3)
+	SUB   $1, R10, R10
+	CBNZ  R10, m4_loop
+m4_tail:
+	CBZ   R9, m4_done
+m4_tail_loop:
 	VLD1.P 16(R8), [V16.S4]
-	VLD1.P 16(R4), [V17.S4]
-	VLD1.P 16(R5), [V19.S4]
-	VLD1.P 16(R6), [V21.S4]
-	VLD1.P 16(R7), [V23.S4]
-	WORD  $0x6E30DE32
-	WORD  $0x6E30DE74
-	WORD  $0x6E30DEB6
-	WORD  $0x6E30DEF8
-	VST1.P [V18.S4], 16(R0)
-	VST1.P [V20.S4], 16(R1)
-	VST1.P [V22.S4], 16(R2)
+	VLD1.P 16(R4), [V20.S4]
+	WORD  $0x6E30DE98
+	VST1.P [V24.S4], 16(R0)
+	VLD1.P 16(R5), [V20.S4]
+	WORD  $0x6E30DE98
+	VST1.P [V24.S4], 16(R1)
+	VLD1.P 16(R6), [V20.S4]
+	WORD  $0x6E30DE98
+	VST1.P [V24.S4], 16(R2)
+	VLD1.P 16(R7), [V20.S4]
+	WORD  $0x6E30DE98
 	VST1.P [V24.S4], 16(R3)
 	SUB   $1, R9, R9
-	CBNZ  R9, m4_loop
+	CBNZ  R9, m4_tail_loop
 m4_done:
 	RET
 
@@ -264,27 +317,63 @@ TEXT ·fmadd4NEON(SB), NOSPLIT, $0-80
 	MOVD  a3+56(FP), R7
 	MOVD  b+64(FP), R8
 	MOVD  iters+72(FP), R9
-	CBZ   R9, f4_done
+	LSR   $2, R9, R10
+	AND   $3, R9, R9
+	CBZ   R10, f4_tail
 f4_loop:
+	VLD1.P 64(R8), [V16.S4, V17.S4, V18.S4, V19.S4]
+	VLD1.P 64(R4), [V20.S4, V21.S4, V22.S4, V23.S4]
+	VLD1  (R0), [V24.S4, V25.S4, V26.S4, V27.S4]
+	WORD  $0x4E30CE98
+	WORD  $0x4E31CEB9
+	WORD  $0x4E32CEDA
+	WORD  $0x4E33CEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R0)
+	VLD1.P 64(R5), [V20.S4, V21.S4, V22.S4, V23.S4]
+	VLD1  (R1), [V24.S4, V25.S4, V26.S4, V27.S4]
+	WORD  $0x4E30CE98
+	WORD  $0x4E31CEB9
+	WORD  $0x4E32CEDA
+	WORD  $0x4E33CEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R1)
+	VLD1.P 64(R6), [V20.S4, V21.S4, V22.S4, V23.S4]
+	VLD1  (R2), [V24.S4, V25.S4, V26.S4, V27.S4]
+	WORD  $0x4E30CE98
+	WORD  $0x4E31CEB9
+	WORD  $0x4E32CEDA
+	WORD  $0x4E33CEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R2)
+	VLD1.P 64(R7), [V20.S4, V21.S4, V22.S4, V23.S4]
+	VLD1  (R3), [V24.S4, V25.S4, V26.S4, V27.S4]
+	WORD  $0x4E30CE98
+	WORD  $0x4E31CEB9
+	WORD  $0x4E32CEDA
+	WORD  $0x4E33CEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R3)
+	SUB   $1, R10, R10
+	CBNZ  R10, f4_loop
+f4_tail:
+	CBZ   R9, f4_done
+f4_tail_loop:
 	VLD1.P 16(R8), [V16.S4]
-	VLD1.P 16(R4), [V17.S4]
-	VLD1  (R0), [V18.S4]
-	VLD1.P 16(R5), [V19.S4]
-	VLD1  (R1), [V20.S4]
-	VLD1.P 16(R6), [V21.S4]
-	VLD1  (R2), [V22.S4]
-	VLD1.P 16(R7), [V23.S4]
+	VLD1.P 16(R4), [V20.S4]
+	VLD1  (R0), [V24.S4]
+	WORD  $0x4E30CE98
+	VST1.P [V24.S4], 16(R0)
+	VLD1.P 16(R5), [V20.S4]
+	VLD1  (R1), [V24.S4]
+	WORD  $0x4E30CE98
+	VST1.P [V24.S4], 16(R1)
+	VLD1.P 16(R6), [V20.S4]
+	VLD1  (R2), [V24.S4]
+	WORD  $0x4E30CE98
+	VST1.P [V24.S4], 16(R2)
+	VLD1.P 16(R7), [V20.S4]
 	VLD1  (R3), [V24.S4]
-	WORD  $0x4E30CE32
-	WORD  $0x4E30CE74
-	WORD  $0x4E30CEB6
-	WORD  $0x4E30CEF8
-	VST1.P [V18.S4], 16(R0)
-	VST1.P [V20.S4], 16(R1)
-	VST1.P [V22.S4], 16(R2)
+	WORD  $0x4E30CE98
 	VST1.P [V24.S4], 16(R3)
 	SUB   $1, R9, R9
-	CBNZ  R9, f4_loop
+	CBNZ  R9, f4_tail_loop
 f4_done:
 	RET
 
@@ -300,31 +389,71 @@ TEXT ·fmaddPlusOne4NEON(SB), NOSPLIT, $0-80
 	MOVD  a3+56(FP), R7
 	MOVD  b+64(FP), R8
 	MOVD  iters+72(FP), R9
-	CBZ   R9, f4p_done
-	MOVWU $0x3f800000, R10
+	MOVD  $0x3f800000, R10
 	FMOVS R10, F1
-	WORD  $0x4E040421
+	WORD  $0x4E040421            // DUP V1.4S, V1.S[0] = 1.0
+	LSR   $2, R9, R10
+	AND   $3, R9, R9
+	CBZ   R10, f4p_tail
 f4p_loop:
+	VLD1.P 64(R8), [V16.S4, V17.S4, V18.S4, V19.S4]
+	WORD  $0x4E21D61C
+	WORD  $0x4E21D63D
+	WORD  $0x4E21D65E
+	WORD  $0x4E21D67F
+	VLD1.P 64(R4), [V20.S4, V21.S4, V22.S4, V23.S4]
+	VLD1  (R0), [V24.S4, V25.S4, V26.S4, V27.S4]
+	WORD  $0x4E3CCE98
+	WORD  $0x4E3DCEB9
+	WORD  $0x4E3ECEDA
+	WORD  $0x4E3FCEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R0)
+	VLD1.P 64(R5), [V20.S4, V21.S4, V22.S4, V23.S4]
+	VLD1  (R1), [V24.S4, V25.S4, V26.S4, V27.S4]
+	WORD  $0x4E3CCE98
+	WORD  $0x4E3DCEB9
+	WORD  $0x4E3ECEDA
+	WORD  $0x4E3FCEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R1)
+	VLD1.P 64(R6), [V20.S4, V21.S4, V22.S4, V23.S4]
+	VLD1  (R2), [V24.S4, V25.S4, V26.S4, V27.S4]
+	WORD  $0x4E3CCE98
+	WORD  $0x4E3DCEB9
+	WORD  $0x4E3ECEDA
+	WORD  $0x4E3FCEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R2)
+	VLD1.P 64(R7), [V20.S4, V21.S4, V22.S4, V23.S4]
+	VLD1  (R3), [V24.S4, V25.S4, V26.S4, V27.S4]
+	WORD  $0x4E3CCE98
+	WORD  $0x4E3DCEB9
+	WORD  $0x4E3ECEDA
+	WORD  $0x4E3FCEFB
+	VST1.P [V24.S4, V25.S4, V26.S4, V27.S4], 64(R3)
+	SUB   $1, R10, R10
+	CBNZ  R10, f4p_loop
+f4p_tail:
+	CBZ   R9, f4p_done
+f4p_tail_loop:
 	VLD1.P 16(R8), [V16.S4]
-	WORD  $0x4E21D60F
-	VLD1.P 16(R4), [V17.S4]
-	VLD1  (R0), [V18.S4]
-	VLD1.P 16(R5), [V19.S4]
-	VLD1  (R1), [V20.S4]
-	VLD1.P 16(R6), [V21.S4]
-	VLD1  (R2), [V22.S4]
-	VLD1.P 16(R7), [V23.S4]
+	WORD  $0x4E21D61C
+	VLD1.P 16(R4), [V20.S4]
+	VLD1  (R0), [V24.S4]
+	WORD  $0x4E3CCE98
+	VST1.P [V24.S4], 16(R0)
+	VLD1.P 16(R5), [V20.S4]
+	VLD1  (R1), [V24.S4]
+	WORD  $0x4E3CCE98
+	VST1.P [V24.S4], 16(R1)
+	VLD1.P 16(R6), [V20.S4]
+	VLD1  (R2), [V24.S4]
+	WORD  $0x4E3CCE98
+	VST1.P [V24.S4], 16(R2)
+	VLD1.P 16(R7), [V20.S4]
 	VLD1  (R3), [V24.S4]
-	WORD  $0x4E2FCE32
-	WORD  $0x4E2FCE74
-	WORD  $0x4E2FCEB6
-	WORD  $0x4E2FCEF8
-	VST1.P [V18.S4], 16(R0)
-	VST1.P [V20.S4], 16(R1)
-	VST1.P [V22.S4], 16(R2)
+	WORD  $0x4E3CCE98
 	VST1.P [V24.S4], 16(R3)
 	SUB   $1, R9, R9
-	CBNZ  R9, f4p_loop
+	CBNZ  R9, f4p_tail_loop
 f4p_done:
 	RET
 

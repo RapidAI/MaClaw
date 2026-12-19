@@ -431,13 +431,13 @@ func TestSkydiveThreeFieldCheckTextIsConsumedNotClicked(t *testing.T) {
 	var askedText atomic.Int64
 	skydiveAskTextModel = func(_ context.Context, _ *App, prompt, observed string, _ string, _, _ int) (string, error) {
 		askedText.Add(1)
-		if !strings.Contains(prompt, "做完了没有") || !strings.Contains(prompt, "要不要继续") {
+		if !strings.Contains(prompt, "\"done\"") || !strings.Contains(prompt, "\"continue\"") || !strings.Contains(prompt, "\"escalate\"") {
 			t.Errorf("check prompt=%q", prompt)
 		}
 		if !strings.Contains(observed, "<untrusted-observe>") {
 			t.Errorf("check observe not marked untrusted: %q", observed)
 		}
-		return "做完了没有：是；要不要继续：不；下一步：无", nil
+		return `{"done":true,"continue":false,"next":"无","escalate":false,"say":"已经保存好了"}`, nil
 	}
 	if _, err := app.SkydiveArm("sess-d3", false); err != nil {
 		t.Fatal(err)
@@ -462,10 +462,13 @@ func TestSkydiveThreeFieldCheckTextIsConsumedNotClicked(t *testing.T) {
 	if !log.hasContaining("show-toast", "看起来已经完成") {
 		t.Fatalf("no done toast: %v", log.all("show-toast"))
 	}
+	if !strings.Contains(token, "已经保存好了") {
+		t.Fatalf("check bubble did not carry say: %q", token)
+	}
 
 	skydiveAskTextModel = func(_ context.Context, _ *App, _, _ string, _ string, _, _ int) (string, error) {
 		askedText.Add(1)
-		return "做完了没有：没有；要不要继续：是；下一步：点保存", nil
+		return `{"done":false,"continue":true,"next":"点保存","escalate":false,"say":"还需要点保存"}`, nil
 	}
 	if _, err := app.SkydiveArm("sess-d3", false); err != nil {
 		t.Fatal(err)
@@ -1349,7 +1352,7 @@ func TestSkydiveStaleCheckDoesNotDisarmAfterPreemption(t *testing.T) {
 		skydiveRT.mu.Lock()
 		skydiveCancelActorLocked()
 		skydiveRT.mu.Unlock()
-		return "做完了没有：是；要不要继续：不；下一步：无", nil
+		return `{"done":true,"continue":false,"next":"无","escalate":false,"say":"完成了"}`, nil
 	}
 	if _, err := app.SkydiveArm("sess-d3", false); err != nil {
 		t.Fatal(err)

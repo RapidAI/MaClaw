@@ -7,6 +7,8 @@ export interface SkydiveStatusPayload {
     reason?: string;
     pending_wake?: boolean;
     session_key?: string;
+    /** Optional soft-pause deadline (Unix seconds, 0 or absent = not paused). */
+    paused_until?: number;
 }
 
 export interface SkydiveState {

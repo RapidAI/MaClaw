@@ -214,7 +214,10 @@ func anthropicSDKBodyWithoutStream(body []byte) []byte {
 // emitAnthropicSDKDeltas forwards one SDK event's text/thinking and reports
 // whether the degeneration guard halted the stream.
 func emitAnthropicSDKDeltas(raw string, onToken TokenCallback, onReasoning TokenCallback, contentGuard, reasoningGuard *streamDegenerationGuard) bool {
-	if onToken == nil && onReasoning == nil {
+	// The degeneration guards must observe the live stream even when the host
+	// wants no callbacks, otherwise a looping reply drains the whole upstream
+	// response before the final parse notices it.
+	if onToken == nil && onReasoning == nil && contentGuard == nil && reasoningGuard == nil {
 		return false
 	}
 	var event struct {
@@ -246,12 +249,14 @@ func emitAnthropicSDKDeltas(raw string, onToken TokenCallback, onReasoning Token
 	if event.Type != "content_block_delta" {
 		return false
 	}
-	if onToken != nil && event.Delta.Type == "text_delta" && event.Delta.Text != "" {
+	if event.Delta.Type == "text_delta" && event.Delta.Text != "" {
 		if contentGuard != nil && contentGuard.Observe(event.Delta.Text) {
 			log.Printf("[LLM-stream] degenerate repetition halted (lane=content period=%d)", contentGuard.PeriodRunes())
 			return true
 		}
-		onToken(event.Delta.Text)
+		if onToken != nil {
+			onToken(event.Delta.Text)
+		}
 	}
 	if thinking := anthropicDeltaThinkingText(event.Delta.Type, event.Delta.Thinking, event.Delta.Text); thinking != "" {
 		if reasoningGuard != nil && reasoningGuard.Observe(thinking) {

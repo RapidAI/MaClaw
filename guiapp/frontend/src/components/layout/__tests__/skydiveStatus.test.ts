@@ -34,6 +34,20 @@ describe('reduceSkydiveStatus', () => {
         expect(next.reason).toBe('chat_busy');
     });
 
+    it('tolerates the optional paused_until field on status payloads', () => {
+        const start = reduceSkydiveStatus(SKYDIVE_INITIAL_STATE, {
+            seq: 5, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess', paused_until: 0,
+        });
+        const paused = reduceSkydiveStatus(start, {
+            seq: 6, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess', paused_until: 1797669000,
+        });
+        expect(paused.seq).toBe(6);
+        expect(paused.phase).toBe('on');
+        expect(paused.armed).toBe(true);
+        expect(paused.sessionKey).toBe('sess');
+        expect(Object.keys(paused).sort()).toEqual(['armed', 'pendingWake', 'phase', 'reason', 'seq', 'sessionKey']);
+    });
+
     it('applies payloads without seq for older bindings and mocks', () => {
         const start = reduceSkydiveStatus(SKYDIVE_INITIAL_STATE, {
             seq: 4, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess',

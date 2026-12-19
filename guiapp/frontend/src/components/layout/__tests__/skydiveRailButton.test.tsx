@@ -4,13 +4,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockState = vi.hoisted(() => {
     const handlers: Array<(payload: unknown) => void> = [];
+    const byName = new Map<string, Array<(payload: unknown) => void>>();
     return {
         handlers,
-        EventsOn: vi.fn((_name: string, cb: (payload: unknown) => void) => {
+        byName,
+        EventsOn: vi.fn((name: string, cb: (payload: unknown) => void) => {
             handlers.push(cb);
+            const list = byName.get(name) ?? [];
+            list.push(cb);
+            byName.set(name, list);
             return () => {
                 const index = handlers.indexOf(cb);
                 if (index >= 0) handlers.splice(index, 1);
+                const named = byName.get(name);
+                if (named) {
+                    const i = named.indexOf(cb);
+                    if (i >= 0) named.splice(i, 1);
+                }
             };
         }),
         IsASRReady: vi.fn(),
@@ -23,6 +33,7 @@ const mockState = vi.hoisted(() => {
         voiceBusy: vi.fn(),
         lastOptions: null as null | {
             onPartial?: (text: string) => void;
+            onCancelMark?: () => void;
             onLevel?: (rms: number) => void;
             onError?: (err: unknown) => void;
             onFatal?: (err: unknown) => void;
@@ -58,8 +69,17 @@ vi.mock('../../ai/skydivePartialClock', () => ({
 
 import { SkydiveRailButton } from '../SkydiveRailButton';
 
+function statusHandler(): ((payload: unknown) => void) | undefined {
+    return mockState.byName.get('skydive:status')?.[0];
+}
+
+function tokenHandler(): ((payload: unknown) => void) | undefined {
+    return mockState.byName.get('ai-assistant-token')?.[0];
+}
+
 beforeEach(() => {
     mockState.handlers.length = 0;
+    mockState.byName.clear();
     mockState.EventsOn.mockClear();
     mockState.IsASRReady.mockReset().mockResolvedValue(true);
     mockState.SkydiveArm.mockReset().mockResolvedValue({
@@ -118,11 +138,12 @@ async function flushTimers() {
 describe('SkydiveRailButton status subscription', () => {
     it('keeps one subscription in StrictMode and accepts only newer seq', async () => {
         const { unmount } = render(<StrictMode><SkydiveRailButton /></StrictMode>);
-        expect(mockState.handlers.length).toBe(1);
+        expect(mockState.byName.get('skydive:status')?.length ?? 0).toBe(1);
+        expect(mockState.byName.get('ai-assistant-token')?.length ?? 0).toBe(1);
         const button = screen.getByTestId('sidebar-skydive-nav');
 
         act(() => {
-            mockState.handlers[0]({
+            statusHandler()!({
                 seq: 5, armed: true, phase: 'acting', reason: '', pending_wake: false, session_key: 'sess-1',
             });
         });
@@ -130,17 +151,17 @@ describe('SkydiveRailButton status subscription', () => {
         expect(button.getAttribute('data-state')).toBe('acting');
 
         act(() => {
-            mockState.handlers[0]({ seq: 4, armed: false, phase: 'off', reason: 'disarmed' });
+            statusHandler()!({ seq: 4, armed: false, phase: 'off', reason: 'disarmed' });
         });
         expect(button.getAttribute('aria-pressed')).toBe('true');
 
         act(() => {
-            mockState.handlers[0]({ seq: 5, armed: false, phase: 'off', reason: 'disarmed' });
+            statusHandler()!({ seq: 5, armed: false, phase: 'off', reason: 'disarmed' });
         });
         expect(button.getAttribute('aria-pressed')).toBe('true');
 
         act(() => {
-            mockState.handlers[0]({
+            statusHandler()!({
                 seq: 6, armed: false, phase: 'off', reason: 'disarmed', pending_wake: false, session_key: 'sess-1',
             });
         });
@@ -149,6 +170,41 @@ describe('SkydiveRailButton status subscription', () => {
 
         unmount();
         expect(mockState.handlers.length).toBe(0);
+        expect(mockState.byName.get('skydive:status')?.length ?? 0).toBe(0);
+        expect(mockState.byName.get('ai-assistant-token')?.length ?? 0).toBe(0);
+    });
+});
+
+describe('SkydiveRailButton action caption', () => {
+    it('shows skydive token captions and ignores ordinary assistant tokens', async () => {
+        const button = await armViaPanel();
+        act(() => {
+            tokenHandler()?.({ request_id: 'chat-1', text: '普通回答' });
+        });
+        expect(screen.queryByTestId('skydive-panel-caption')).toBeNull();
+
+        act(() => {
+            tokenHandler()?.({ request_id: 'skydive-42', text: '点击 保存' });
+        });
+        expect(screen.getByTestId('skydive-panel-caption').textContent).toBe('点击 保存');
+
+        act(() => {
+            statusHandler()?.({ seq: 2, armed: false, phase: 'off', reason: 'disarmed', pending_wake: false, session_key: 'sess-1' });
+        });
+        expect(screen.queryByTestId('skydive-panel-caption')).toBeNull();
+        expect(button.getAttribute('aria-pressed')).toBe('false');
+    });
+
+    it('clears the caption when a cancel-mark phrase is recognized', async () => {
+        await armViaPanel();
+        act(() => {
+            tokenHandler()?.({ request_id: 'skydive-42', text: '点击 保存' });
+        });
+        expect(screen.getByTestId('skydive-panel-caption').textContent).toBe('点击 保存');
+        act(() => {
+            mockState.lastOptions?.onCancelMark?.();
+        });
+        expect(screen.queryByTestId('skydive-panel-caption')).toBeNull();
     });
 });
 
@@ -245,7 +301,7 @@ describe('SkydiveRailButton consent panel', () => {
         expect(partial.textContent).toContain('打开天气');
 
         act(() => {
-            mockState.handlers[0]({
+            statusHandler()!({
                 seq: 2, armed: true, phase: 'acting', reason: '', pending_wake: false, session_key: 'sess-1',
             });
         });
@@ -270,7 +326,7 @@ describe('SkydiveRailButton consent panel', () => {
 
         // The waveform survives the on→acting transition (mic stays open).
         act(() => {
-            mockState.handlers[0]({
+            statusHandler()!({
                 seq: 2, armed: true, phase: 'acting', reason: '', pending_wake: false, session_key: 'sess-1',
             });
         });
@@ -279,7 +335,7 @@ describe('SkydiveRailButton consent panel', () => {
 
         // Stopping resets the trace.
         act(() => {
-            mockState.handlers[0]({
+            statusHandler()!({
                 seq: 3, armed: false, phase: 'off', reason: 'disarmed', pending_wake: false, session_key: 'sess-1',
             });
         });
@@ -319,7 +375,7 @@ describe('SkydiveRailButton arm and capture', () => {
         await waitFor(() => expect(mockState.startCapture).toHaveBeenCalledTimes(1));
 
         act(() => {
-            mockState.handlers[0]({
+            statusHandler()!({
                 seq: 2, armed: true, phase: 'acting', reason: '', pending_wake: false, session_key: 'sess-1',
             });
         });
@@ -327,7 +383,7 @@ describe('SkydiveRailButton arm and capture', () => {
         expect(mockState.captureCleanup).not.toHaveBeenCalled();
 
         act(() => {
-            mockState.handlers[0]({
+            statusHandler()!({
                 seq: 3, armed: false, phase: 'off', reason: 'disarmed', pending_wake: false, session_key: 'sess-1',
             });
         });

@@ -14,15 +14,14 @@ TEXT ·dequantRowScaledNEON(SB), NOSPLIT, $0-72
 	MOVD  rowOff+56(FP), R3
 	MOVD  nBlocks+64(FP), R4
 	ADD   R3, R1, R1
+	ADD   $2, R1, R1              // skip each block's fp16 scale; use prepared f32 scales
 
 	CBZ   R4, qsd_done
 
 qsd_loop:
-	MOVWU (R2), R5
-	FMOVS R5, F1
+	FMOVS (R2), F1
 	WORD  $0x4E040421            // DUP V1.4S, V1.S[0]
-	ADD   $2, R1, R8
-	VLD1  (R8), [V2.B16, V3.B16]
+	VLD1  (R1), [V2.B16, V3.B16]
 	// Widen the 32 int8 bytes into four int16 vectors (V4..V7).
 	WORD  $0x0F08A444            // SSHLL  V4.8H, V2.8B, #0
 	WORD  $0x4F08A445            // SSHLL2 V5.8H, V2.16B, #0
@@ -55,14 +54,8 @@ qsd_loop:
 	WORD  $0x6E2DDC2D            // FMUL V13.4S, V1.4S, V13.4S
 	WORD  $0x6E2EDC2E            // FMUL V14.4S, V1.4S, V14.4S
 	WORD  $0x6E2FDC2F            // FMUL V15.4S, V1.4S, V15.4S
-	VST1.P [V8.S4], 16(R0)
-	VST1.P [V9.S4], 16(R0)
-	VST1.P [V10.S4], 16(R0)
-	VST1.P [V11.S4], 16(R0)
-	VST1.P [V12.S4], 16(R0)
-	VST1.P [V13.S4], 16(R0)
-	VST1.P [V14.S4], 16(R0)
-	VST1.P [V15.S4], 16(R0)
+	VST1.P [V8.S4, V9.S4, V10.S4, V11.S4], 64(R0)
+	VST1.P [V12.S4, V13.S4, V14.S4, V15.S4], 64(R0)
 
 	ADD   $34, R1, R1
 	ADD   $4, R2, R2

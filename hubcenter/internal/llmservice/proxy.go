@@ -3049,6 +3049,60 @@ func forgetLogicalProvider(seen map[string]struct{}, reg *Registry, providerID, 
 	}
 }
 
+// failoverRouteProvider resolves a failover candidate id the same way a
+// dispatch route is dialed: a standalone provider id, or an array id whose
+// live members answer it. findProvider only knows standalone records, so an
+// array id such as opencode-1 or deepseek found nothing and was dropped from
+// every failover list. logicalID is what route.ProviderID must carry;
+// profile is the live member that supplies model and billing metadata.
+func failoverRouteProvider(reg *Registry, providerID string, accept func(*llmpool.ProviderConfig) bool) (string, *llmpool.ProviderConfig, bool) {
+	providerID = strings.TrimSpace(providerID)
+	if reg == nil || providerID == "" {
+		return "", nil, false
+	}
+	if accept == nil {
+		accept = acceptLiveProvider
+	}
+	logicalID, profile, members := lookupProviderArray(reg, providerID, accept)
+	if len(members) == 0 {
+		return "", nil, false
+	}
+	if profile == nil || !accept(profile) {
+		profile = members[0]
+	}
+	if logicalID == "" {
+		logicalID = strings.TrimSpace(profile.ID)
+	}
+	if logicalID == "" {
+		return "", nil, false
+	}
+	return logicalID, profile, true
+}
+
+// failoverRouteProfile is failoverRouteProvider without the live gate: model
+// resolution for sibling comparisons must see a paused provider's catalog too.
+func failoverRouteProfile(reg *Registry, providerID string) *llmpool.ProviderConfig {
+	_, profile, _ := lookupProviderArray(reg, providerID, func(*llmpool.ProviderConfig) bool { return true })
+	return profile
+}
+
+// failoverRouteProfileTags returns profile carrying the capability tags of the
+// array members egress can dial, matching buildDispatchModel. One member's
+// tags can miss a capability a sibling advertises: opencode-1 lists opencode-2
+// first while opencode-2-copy carries vision.
+func failoverRouteProfileTags(reg *Registry, logicalID string, provider *llmpool.ProviderConfig) *llmpool.ProviderConfig {
+	if provider == nil {
+		return nil
+	}
+	tags := routeProviderCapabilityTags(reg, logicalID)
+	if len(tags) == 0 {
+		return provider
+	}
+	copied := *provider
+	copied.CapabilityTags = unionCapabilityTags(provider.CapabilityTags, tags)
+	return &copied
+}
+
 func extraLiveServiceGroupFailoverRoutes(reg *Registry, group *llmpool.ServiceGroup, logicalModel string, routes []llmpool.DispatchProviderRoute, accept func(*llmpool.ProviderConfig) bool) []llmpool.DispatchProviderRoute {
 	if accept == nil {
 		accept = acceptLiveProvider
@@ -3068,19 +3122,18 @@ func extraLiveServiceGroupFailoverRoutes(reg *Registry, group *llmpool.ServiceGr
 		providerIDs = liveFailoverProviderIDs(reg, group, accept)
 	}
 	for _, providerID := range providerIDs {
-		key := providerIDKey(providerID)
-		if key == "" {
+		if providerIDKey(providerID) == "" {
 			continue
 		}
 		if logicalProviderNoted(seen, reg, providerID) {
 			continue
 		}
-		provider := findProvider(reg, providerID)
-		if !accept(provider) {
+		logicalID, provider, ok := failoverRouteProvider(reg, providerID, accept)
+		if !ok {
 			continue
 		}
-		noteLogicalProvider(seen, reg, providerID, "")
-		failoverRoutes := buildServiceGroupFailoverRoutes(routeReg, group, provider, logicalModel)
+		noteLogicalProvider(seen, reg, logicalID, "")
+		failoverRoutes := buildServiceGroupFailoverRoutes(routeReg, reg, group, logicalID, provider, logicalModel)
 		if len(failoverRoutes) == 0 {
 			continue
 		}
@@ -3099,11 +3152,11 @@ func liveFailoverProviderIDs(reg *Registry, group *llmpool.ServiceGroup, accept 
 	var ids []string
 	seen := map[string]struct{}{}
 	add := func(providerID string) {
-		provider := findProvider(reg, providerID)
-		if !accept(provider) {
+		logicalID, _, ok := failoverRouteProvider(reg, providerID, accept)
+		if !ok {
 			return
 		}
-		key := providerIDKey(provider.ID)
+		key := providerIDKey(logicalID)
 		if key == "" {
 			return
 		}
@@ -3111,7 +3164,7 @@ func liveFailoverProviderIDs(reg *Registry, group *llmpool.ServiceGroup, accept 
 			return
 		}
 		seen[key] = struct{}{}
-		ids = append(ids, strings.TrimSpace(provider.ID))
+		ids = append(ids, logicalID)
 	}
 	addFromGroup := func(g *llmpool.ServiceGroup) {
 		if g == nil {
@@ -3145,9 +3198,9 @@ func liveFailoverProviderIDs(reg *Registry, group *llmpool.ServiceGroup, accept 
 	return ids
 }
 
-func buildServiceGroupFailoverRoutes(reg *Registry, group *llmpool.ServiceGroup, provider *llmpool.ProviderConfig, logicalModel string) []llmpool.DispatchProviderRoute {
-	id := ""
-	if provider != nil {
+func buildServiceGroupFailoverRoutes(routeReg, lookupReg *Registry, group *llmpool.ServiceGroup, providerID string, provider *llmpool.ProviderConfig, logicalModel string) []llmpool.DispatchProviderRoute {
+	id := strings.TrimSpace(providerID)
+	if id == "" && provider != nil {
 		id = strings.TrimSpace(provider.ID)
 	}
 	logicalModel = strings.TrimSpace(logicalModel)
@@ -3184,7 +3237,7 @@ func buildServiceGroupFailoverRoutes(reg *Registry, group *llmpool.ServiceGroup,
 					continue
 				}
 				route := llmpool.DispatchProviderRoute{ProviderID: id, Model: strings.TrimSpace(pc.Model)}
-				copyFailoverRoutePolicy(&route, provider, model.CapabilityTags, pc)
+				copyFailoverRoutePolicy(&route, failoverRouteProfileTags(lookupReg, id, provider), model.CapabilityTags, pc)
 				route.Model = proxyUpstreamModelForRoute(route, provider, strings.TrimSpace(model.Name))
 				add(route)
 			}
@@ -3199,7 +3252,7 @@ func buildServiceGroupFailoverRoutes(reg *Registry, group *llmpool.ServiceGroup,
 			if matched := findGroupModelConfig(group, name); matched != nil {
 				modelTags = matched.CapabilityTags
 			}
-			copyFailoverRoutePolicy(&route, provider, modelTags, pc)
+			copyFailoverRoutePolicy(&route, failoverRouteProfileTags(lookupReg, id, provider), modelTags, pc)
 			if model := strings.TrimSpace(pc.Model); model != "" {
 				route.Model = model
 			} else {
@@ -3209,9 +3262,9 @@ func buildServiceGroupFailoverRoutes(reg *Registry, group *llmpool.ServiceGroup,
 		add(route)
 	}
 	addFromGroup(group)
-	if reg != nil {
-		for i := range reg.ServiceGroups {
-			g := &reg.ServiceGroups[i]
+	if routeReg != nil {
+		for i := range routeReg.ServiceGroups {
+			g := &routeReg.ServiceGroups[i]
 			if group != nil && strings.EqualFold(strings.TrimSpace(g.ID), strings.TrimSpace(group.ID)) {
 				continue
 			}
@@ -3288,7 +3341,27 @@ func officialSiblingUpstreamKeys(reg *Registry, group *llmpool.ServiceGroup, sel
 			add(providerID, upstream)
 			add(providerID, tier)
 			route := llmpool.DispatchProviderRoute{ProviderID: providerID, Model: strings.TrimSpace(pc.Model)}
-			add(providerID, proxyUpstreamModelForRoute(route, findProvider(reg, providerID), tier))
+			add(providerID, proxyUpstreamModelForRoute(route, failoverRouteProfile(reg, providerID), tier))
+		}
+	}
+	// A provider the selected tier itself lists is not a sibling of it. The
+	// same vendor can serve two tiers with the same upstream model (agnes-3.0-flash
+	// sits on official-mid and official-low); without this subtraction the
+	// selected tier's own route was dropped as if it belonged to another tier,
+	// and a failed quote had no same-group fallback left.
+	if selectedModel := findGroupModelConfig(group, selected); selectedModel != nil {
+		for _, pc := range modelProviderConfigs(*selectedModel) {
+			providerID := strings.TrimSpace(pc.ProviderID)
+			route := llmpool.DispatchProviderRoute{ProviderID: providerID, Model: strings.TrimSpace(pc.Model)}
+			for _, candidate := range []string{
+				strings.TrimSpace(pc.Model),
+				selected,
+				proxyUpstreamModelForRoute(route, failoverRouteProfile(reg, providerID), selected),
+			} {
+				if key := providerRouteKey(providerID, candidate); key != "" {
+					delete(keys, key)
+				}
+			}
 		}
 	}
 	return keys
@@ -3316,9 +3389,17 @@ func appendOfficialTierAvailabilityRoutes(reg *Registry, dst []llmpool.DispatchP
 	seeing := visionFailoverBands(reg, group, logicalModel, chain, body)
 	holdLow := seeing != nil && llmpool.RequestHasLongContext(body)
 	seen := map[string]struct{}{}
+	providers := map[string]struct{}{}
 	mark := func(routes []llmpool.DispatchProviderRoute) {
 		for _, route := range routes {
-			key := providerRouteKey(route.ProviderID, route.Model)
+			if pkey := providerIDKey(route.ProviderID); pkey != "" {
+				providers[pkey] = struct{}{}
+			}
+			model := strings.TrimSpace(route.Model)
+			if model == "" {
+				model = proxyUpstreamModelForRoute(route, failoverRouteProfile(reg, route.ProviderID), logicalModel)
+			}
+			key := providerRouteKey(route.ProviderID, model)
 			if key != "" {
 				seen[key] = struct{}{}
 			}
@@ -3343,12 +3424,23 @@ func appendOfficialTierAvailabilityRoutes(reg *Registry, dst []llmpool.DispatchP
 			continue
 		}
 		for _, pc := range modelProviderConfigs(*model) {
-			provider := findProvider(reg, pc.ProviderID)
-			if accept != nil && !accept(provider) {
+			logicalID, provider, ok := failoverRouteProvider(reg, pc.ProviderID, accept)
+			if !ok {
 				continue
 			}
-			route := llmpool.DispatchProviderRoute{ProviderID: strings.TrimSpace(pc.ProviderID), Model: strings.TrimSpace(pc.Model)}
-			copyFailoverRoutePolicy(&route, provider, model.CapabilityTags, pc)
+			configuredModel := strings.TrimSpace(pc.Model)
+			// A route naming no concrete upstream model dials the same member
+			// models as this array's route in the band the request started on.
+			// Retrying it under another tier only repeats the provider and can
+			// bill the upper tier for the same model. An explicit pc.Model
+			// remains a distinct route.
+			if configuredModel == "" {
+				if _, present := providers[providerIDKey(logicalID)]; present {
+					continue
+				}
+			}
+			route := llmpool.DispatchProviderRoute{ProviderID: logicalID, Model: configuredModel}
+			copyFailoverRoutePolicy(&route, failoverRouteProfileTags(reg, logicalID, provider), model.CapabilityTags, pc)
 			if upstream := strings.TrimSpace(proxyUpstreamModelForRoute(route, provider, tier)); upstream != "" {
 				route.Model = upstream
 			} else if strings.TrimSpace(route.Model) == "" {
@@ -3362,6 +3454,9 @@ func appendOfficialTierAvailabilityRoutes(reg *Registry, dst []llmpool.DispatchP
 				continue
 			}
 			seen[key] = struct{}{}
+			if pkey := providerIDKey(logicalID); pkey != "" {
+				providers[pkey] = struct{}{}
+			}
 			route.OriginalIndex = len(dst)
 			dst = append(dst, route)
 		}
@@ -3969,20 +4064,21 @@ func sameGroupRateLimitFailoverRoutes(reg *Registry, group *llmpool.ServiceGroup
 	}
 	var extras []llmpool.DispatchProviderRoute
 	addProvider := func(providerID string) {
-		key := providerIDKey(providerID)
+		logicalID, provider, ok := failoverRouteProvider(reg, providerID, accept)
+		if !ok {
+			return
+		}
+		key := providerIDKey(logicalID)
 		if key == "" {
 			return
 		}
 		if _, ok := added[key]; ok {
 			return
 		}
-		provider := findProvider(reg, providerID)
-		if !accept(provider) {
-			return
-		}
 		added[key] = struct{}{}
-		// nil registry keeps failover inside this service group.
-		extras = append(extras, buildServiceGroupFailoverRoutes(nil, group, provider, logicalModel)...)
+		// nil route registry keeps failover inside this service group; the
+		// lookup registry still resolves array member tags and models.
+		extras = append(extras, buildServiceGroupFailoverRoutes(nil, reg, group, logicalID, provider, logicalModel)...)
 	}
 	providerIDs := serviceGroupModelProviderIDs(group, logicalModel)
 	if !officialQualityScopedLogicalModel(group, logicalModel) {
@@ -4295,7 +4391,7 @@ func officialRouteMatchesTier(reg *Registry, group *llmpool.ServiceGroup, route 
 			continue
 		}
 		candidate := llmpool.DispatchProviderRoute{ProviderID: strings.TrimSpace(pc.ProviderID), Model: strings.TrimSpace(pc.Model)}
-		upstream := strings.TrimSpace(proxyUpstreamModelForRoute(candidate, findProvider(reg, pc.ProviderID), tier))
+		upstream := strings.TrimSpace(proxyUpstreamModelForRoute(candidate, failoverRouteProfile(reg, pc.ProviderID), tier))
 		if upstream == "" {
 			upstream = tier
 		}

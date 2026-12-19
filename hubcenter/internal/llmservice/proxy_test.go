@@ -3382,6 +3382,268 @@ func TestAppendUndeliveredQuoteRoutesKeepsOfficialTierInsideGroup(t *testing.T) 
 	}
 }
 
+func officialVisionFailoverFixture() (*Registry, *llmpool.ServiceGroup, []llmpool.DispatchProviderRoute, *ProxyQuote, *ProxyRequest) {
+	tokenBankMember := TokenBankMemberID("share-glm", "glm-5.3-flash")
+	reg := &Registry{
+		Providers: []llmpool.ProviderConfig{
+			{ID: "mistral.ai", ArrayID: "deepseek", APIURL: "https://mistral.example", Models: []string{"deepseek-v4-1-flash-1017"}, CapabilityTags: []string{"vision"}},
+			{ID: "opencode-2", ArrayID: "opencode-1", APIURL: "https://opencode.example", Models: []string{"nemotron-3.5-super-vl-free", "flint-40b-free"}},
+			{ID: "opencode-2-copy", ArrayID: "opencode-1", APIURL: "https://opencode.example", Models: []string{"nemotron-3.5-lightning-free"}, CapabilityTags: []string{"vision"}},
+			{ID: "agnes-ai-year", ArrayID: "agnes-ai-year", APIURL: "https://agnes.example", Models: []string{"agnes-3.0-flash"}},
+			{ID: "agnes", ArrayID: "agnes-ai-year", APIURL: "https://agnes.example", Models: []string{"agnes-3.0-flash"}},
+			{ID: "cheaperinference-copy", ArrayID: "cheaperinference", APIURL: "https://cheaper.example", Models: []string{"glm-5.3-flash"}},
+			{ID: "cheaperinference-copy-2", ArrayID: "cheaperinference", APIURL: "https://cheaper.example", Models: []string{"glm-5.3-flash"}},
+			{ID: tokenBankMember, ArrayID: "token_bank_mid", APIURL: "https://bank.example", Protocol: "anthropic"},
+		},
+		ProviderArrays: []llmpool.ProviderArray{
+			{ID: "deepseek", MemberIDs: []string{"mistral.ai"}},
+			{ID: "opencode-1", MemberIDs: []string{"opencode-2", "opencode-2-copy"}},
+			{ID: "agnes-ai-year", MemberIDs: []string{"agnes-ai-year", "agnes"}},
+			{ID: "cheaperinference", MemberIDs: []string{"cheaperinference-copy", "cheaperinference-copy-2"}},
+			{ID: "token_bank_mid", MemberIDs: []string{tokenBankMember}},
+		},
+	}
+	group := &llmpool.ServiceGroup{
+		ID:   "redeem",
+		Kind: llmpool.ServiceGroupKindDynamic,
+		Models: []llmpool.ModelConfig{
+			{Name: "official-high", ProviderConfigs: []llmpool.ModelProviderConfig{
+				{ProviderID: "deepseek"},
+				{ProviderID: "cheaperinference", Model: "glm-5.3-flash"},
+				{ProviderID: "opencode-1", CapabilityTags: []string{"reasoning", "tools", "code", "search"}},
+			}},
+			{Name: "official-mid", ProviderConfigs: []llmpool.ModelProviderConfig{
+				{ProviderID: "token_bank_mid", CapabilityTags: []string{"reasoning", "tools"}},
+				{ProviderID: "opencode-1", CapabilityTags: []string{"reasoning", "tools", "code", "search"}},
+				{ProviderID: "agnes-ai-year", Model: "agnes-3.0-flash"},
+				{ProviderID: "deepseek"},
+			}},
+			{Name: "official-low", ProviderConfigs: []llmpool.ModelProviderConfig{
+				{ProviderID: "agnes-ai-year"},
+				{ProviderID: "token_bank_mid", CapabilityTags: []string{"reasoning", "tools"}},
+			}},
+		},
+	}
+	current := []llmpool.DispatchProviderRoute{{ProviderID: "deepseek", Model: "deepseek-v4-1-flash-1017"}}
+	quote := &ProxyQuote{ProviderID: "deepseek", UpstreamModel: "deepseek-v4-1-flash-1017", LogicalModel: "official-mid"}
+	req := &ProxyRequest{
+		RequestID: "r-vision",
+		Body: map[string]any{
+			"model": "official-mid",
+			"messages": []any{map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "text", "text": "看看这张图"},
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/jpeg;base64,AAAA"}},
+			}}},
+		},
+	}
+	return reg, group, current, quote, req
+}
+
+func proxyRouteCounts(routes []llmpool.DispatchProviderRoute) map[string]int {
+	counts := map[string]int{}
+	for _, route := range routes {
+		counts[route.ProviderID+"|"+route.Model]++
+	}
+	return counts
+}
+
+func TestAppendUndeliveredQuoteRoutesResolvesArrayProvidersForOfficialVision(t *testing.T) {
+	reg, group, current, quote, req := officialVisionFailoverFixture()
+	got := appendUndeliveredQuoteRoutes(&ProxyConfig{}, reg, req, group, "official-mid", current, quote, true)
+	counts := proxyRouteCounts(got)
+	for _, want := range []string{
+		"deepseek|deepseek-v4-1-flash-1017",
+		"opencode-1|official-mid",
+		"agnes-ai-year|agnes-3.0-flash",
+		"cheaperinference|glm-5.3-flash",
+	} {
+		if counts[want] != 1 {
+			t.Fatalf("routes = %+v, want %s exactly once", got, want)
+		}
+	}
+	if counts["opencode-1|official-high"] != 0 {
+		t.Fatalf("routes = %+v, the opencode-1 array is already listed and must not repeat under another band", got)
+	}
+	for key := range counts {
+		if strings.HasPrefix(key, "token_bank_mid|") {
+			t.Fatalf("routes = %+v, an anthropic token bank is not stream-capable", got)
+		}
+		if strings.HasSuffix(key, "|official-low") {
+			t.Fatalf("routes = %+v, a blind official-low band must stay out of an image failover", got)
+		}
+	}
+}
+
+func TestAppendUndeliveredQuoteRoutesNonStreamKeepsAnthropicArray(t *testing.T) {
+	reg, group, current, quote, req := officialVisionFailoverFixture()
+	req.Body = map[string]any{
+		"model":    "official-mid",
+		"messages": []any{map[string]any{"role": "user", "content": "你好"}},
+	}
+	got := appendUndeliveredQuoteRoutes(&ProxyConfig{}, reg, req, group, "official-mid", current, quote, false)
+	counts := proxyRouteCounts(got)
+	if counts["token_bank_mid|official-mid"] != 1 {
+		t.Fatalf("routes = %+v, want the anthropic token bank array appended for a non-stream request", got)
+	}
+	for _, want := range []string{
+		"opencode-1|official-mid",
+		"agnes-ai-year|agnes-3.0-flash",
+		"cheaperinference|glm-5.3-flash",
+	} {
+		if counts[want] != 1 {
+			t.Fatalf("routes = %+v, want %s once", got, want)
+		}
+	}
+	for key := range counts {
+		if strings.HasSuffix(key, "|official-low") {
+			t.Fatalf("routes = %+v, an array already listed for official-mid must not repeat under official-low", got)
+		}
+	}
+}
+
+func TestSameModelOfficialFailoverRoutesKeepsProviderListedOnSelectedTier(t *testing.T) {
+	reg := &Registry{
+		Providers: []llmpool.ProviderConfig{
+			{ID: "agnes-ai-year", ArrayID: "agnes-ai-year", Models: []string{"agnes-3.0-flash"}},
+			{ID: "agnes", ArrayID: "agnes-ai-year", Models: []string{"agnes-3.0-flash"}},
+			{ID: "low-only", Models: []string{"low-model"}},
+		},
+		ProviderArrays: []llmpool.ProviderArray{{ID: "agnes-ai-year", MemberIDs: []string{"agnes-ai-year", "agnes"}}},
+	}
+	group := &llmpool.ServiceGroup{ID: "redeem", Models: []llmpool.ModelConfig{
+		{Name: "official-mid", ProviderConfigs: []llmpool.ModelProviderConfig{{ProviderID: "agnes-ai-year", Model: "agnes-3.0-flash"}}},
+		{Name: "official-low", ProviderConfigs: []llmpool.ModelProviderConfig{{ProviderID: "agnes-ai-year"}, {ProviderID: "low-only"}}},
+	}}
+	routes := []llmpool.DispatchProviderRoute{
+		{ProviderID: "agnes-ai-year", Model: "agnes-3.0-flash"},
+		{ProviderID: "low-only", Model: "low-model"},
+	}
+	got := sameModelOfficialFailoverRoutes(reg, group, routes, "official-mid")
+	if len(got) != 1 || got[0].ProviderID != "agnes-ai-year" {
+		t.Fatalf("routes = %+v, want agnes-ai-year kept and the other tier's low-only dropped", got)
+	}
+}
+
+func TestBuildServiceGroupFailoverRoutesKeepsArrayMemberTags(t *testing.T) {
+	reg := &Registry{
+		Providers: []llmpool.ProviderConfig{
+			{ID: "m1", ArrayID: "mixed", Models: []string{"m"}},
+			{ID: "m2", ArrayID: "mixed", Models: []string{"m"}, CapabilityTags: []string{"vision"}},
+		},
+		ProviderArrays: []llmpool.ProviderArray{{ID: "mixed", MemberIDs: []string{"m1", "m2"}}},
+	}
+	group := &llmpool.ServiceGroup{
+		ID:   "g",
+		Kind: llmpool.ServiceGroupKindDynamic,
+		Models: []llmpool.ModelConfig{
+			{Name: "m", ProviderConfigs: []llmpool.ModelProviderConfig{{ProviderID: "mixed"}}},
+		},
+	}
+	_, profile, ok := failoverRouteProvider(reg, "mixed", acceptLiveProvider)
+	if !ok {
+		t.Fatal("mixed array did not resolve")
+	}
+	if memberHasVisionTag(profile) {
+		t.Fatalf("profile = %+v, want the first member's own tags", profile)
+	}
+	routes := buildServiceGroupFailoverRoutes(nil, reg, group, "mixed", profile, "m")
+	if len(routes) != 1 || routes[0].ProviderID != "mixed" || routes[0].Model != "m" {
+		t.Fatalf("routes = %+v, want one mixed/m route", routes)
+	}
+	found := false
+	for _, tag := range routes[0].CapabilityTags {
+		if strings.EqualFold(tag, "vision") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("route tags = %#v, want the array member union including vision", routes[0].CapabilityTags)
+	}
+}
+
+func TestOfficialLogicalModelForRouteResolvesArrayUpstreamModel(t *testing.T) {
+	reg := &Registry{
+		Providers: []llmpool.ProviderConfig{
+			{ID: "m1", ArrayID: "vision-pool", Models: []string{"qwen-vl-max"}},
+			{ID: "mid-p", ArrayID: "mid-p", Models: []string{"mid-model"}},
+		},
+		ProviderArrays: []llmpool.ProviderArray{{ID: "vision-pool", MemberIDs: []string{"m1"}}},
+	}
+	group := &llmpool.ServiceGroup{ID: "redeem", Models: []llmpool.ModelConfig{
+		{Name: "official-mid", ProviderConfigs: []llmpool.ModelProviderConfig{{ProviderID: "mid-p", Model: "mid-model"}}},
+		{Name: "official-high", ProviderConfigs: []llmpool.ModelProviderConfig{{ProviderID: "vision-pool"}}},
+	}}
+	route := llmpool.DispatchProviderRoute{ProviderID: "vision-pool", Model: "qwen-vl-max"}
+	if got := officialLogicalModelForRoute(reg, group, route, "official-mid"); got != "official-high" {
+		t.Fatalf("logical model = %q, want official-high for an array route built from that tier", got)
+	}
+}
+
+func TestQuotedOfficialVisionFailoverDialsArrayMember(t *testing.T) {
+	proxyDispatchWRR.Reset()
+	reg, group, _, quote, seedReq := officialVisionFailoverFixture()
+	group.AccessPolicy = AccessPolicyFree
+	var paidCalls, goodCalls atomic.Int32
+	paid := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paidCalls.Add(1)
+		http.Error(w, `{"error":{"message":"payment required"}}`, http.StatusPaymentRequired)
+	}))
+	defer paid.Close()
+	var seenModel string
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		goodCalls.Add(1)
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seenModel, _ = body["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+	}))
+	defer good.Close()
+	for i := range reg.Providers {
+		switch reg.Providers[i].ID {
+		case "opencode-2", "opencode-2-copy":
+			reg.Providers[i].APIURL = good.URL
+		default:
+			reg.Providers[i].APIURL = paid.URL
+		}
+	}
+	svc := NewService(&mockSystemSettings{})
+	if err := svc.SaveRegistry(context.Background(), &Registry{
+		Providers:      reg.Providers,
+		ProviderArrays: reg.ProviderArrays,
+		ServiceGroups:  []llmpool.ServiceGroup{*group},
+	}); err != nil {
+		t.Fatalf("save registry: %v", err)
+	}
+	quote.HubID = "hub"
+	quote.TenantID = "tenant"
+	quote.RequestID = seedReq.RequestID
+	quote.ServiceGroupID = "redeem"
+	quote.Claimed = true
+	quote.Pricing = llmpool.ResolvedTokenPricing{TokenPricing: llmpool.TokenPricing{InputCreditsPer10K: 1, OutputCreditsPer10K: 2}}
+	quote.ExpiresAt = time.Now().Add(time.Minute)
+	cfg := &ProxyConfig{Service: svc, AuthChecker: NewAuthorizationChecker(&mockAuthRepo{}), HTTPClient: http.DefaultClient}
+	resp, err := HandleProxyRequest(context.Background(), cfg, &ProxyRequest{
+		HubID: "hub", TenantID: "tenant", RequestID: seedReq.RequestID,
+		ServiceGroupID: "redeem", Body: seedReq.Body, Quote: quote,
+	})
+	if err != nil {
+		t.Fatalf("HandleProxyRequest() error = %v", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK || resp.ProviderID != "opencode-1" {
+		t.Fatalf("response = %+v, want opencode-1 200 after the quoted provider returned 402", resp)
+	}
+	if !strings.Contains(string(resp.Body), "ok") {
+		t.Fatalf("response body = %q, want the opencode answer", resp.Body)
+	}
+	if goodCalls.Load() != 1 || seenModel != "nemotron-3.5-lightning-free" {
+		t.Fatalf("opencode calls = %d model = %q, want the vision member's model once", goodCalls.Load(), seenModel)
+	}
+	if paidCalls.Load() == 0 {
+		t.Fatal("the quoted provider was never dialed")
+	}
+}
+
 func TestHandleProxyStreamRequestCanFailOverAfterHeartbeatOnly(t *testing.T) {
 	proxyDispatchWRR.Reset()
 	var goodHits int

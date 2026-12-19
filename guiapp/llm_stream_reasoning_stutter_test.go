@@ -65,6 +65,47 @@ func TestReasoningDisplayDropsPartialHy3Marker(t *testing.T) {
 	}
 }
 
+func TestReasoningDisplayThinkCallbackStripsProtocolTokensAndToolBlocks(t *testing.T) {
+	var got strings.Builder
+	stream := newReasoningDisplayStream(func(delta string) { got.WriteString(delta) }, nil)
+	think := stream.ThinkCallback()
+	think("思<|place_holder_")
+	think("mm_span_0442|>考<|FunctionCall")
+	think("Begin|>{\"name\":\"x\"}<|FunctionCallEnd|>完成")
+	stream.Flush()
+	joined := strings.ReplaceAll(got.String(), "\x01", "")
+	if joined != "思考完成" {
+		t.Fatalf("inline think stream = %q, want %q", joined, "思考完成")
+	}
+	if stream.Halted() {
+		t.Fatal("ordinary inline think halted")
+	}
+}
+
+func TestReasoningDisplayThinkCallbackHaltsRepeatedProtocolTokens(t *testing.T) {
+	var got strings.Builder
+	stopped := 0
+	stream := newReasoningDisplayStream(func(delta string) { got.WriteString(delta) }, func() { stopped++ })
+	think := stream.ThinkCallback()
+	// A partial token prefix buffered before the halt must not be flushed
+	// downstream after the guard stops the stream.
+	think("<")
+	token := "<|place_holder_mm_span_0442|>"
+	for i := 0; i < 60; i++ {
+		think(token)
+	}
+	stream.Flush()
+	if !stream.Halted() {
+		t.Fatal("repeated protocol tokens inside inline think did not halt")
+	}
+	if stopped != 1 {
+		t.Fatalf("stop calls = %d, want 1", stopped)
+	}
+	if got.Len() != 0 {
+		t.Fatalf("hidden protocol tokens leaked into inline think panel: %q", got.String())
+	}
+}
+
 func TestReasoningStutterKeepsRealThought(t *testing.T) {
 	var got strings.Builder
 	f := newReasoningStutterFilter(func(delta string) { got.WriteString(delta) })

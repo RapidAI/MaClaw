@@ -68,6 +68,25 @@ func multiDot4TripleB(out *[12]float32, a, b0, b1, b2 []float32, K int) {
 	out[8], out[9], out[10], out[11] = d4[0], d4[1], d4[2], d4[3]
 }
 
+// multiDotTailTripleB computes the M-tail triple (rem 1..4 live rows in the
+// padded 4-row panel). Non-arm64 builds keep the established 4-row kernel.
+func multiDotTailTripleB(out *[12]float32, a, b0, b1, b2 []float32, K, rem int) {
+	multiDot4TripleB(out, a, b0, b1, b2, K)
+}
+
+// multiDotTailSixB pairs two M-tail triples. Non-arm64 builds issue the two
+// 4-row triple kernels back to back, as before.
+func multiDotTailSixB(out0, out1 *[12]float32, a, b0, b1, b2, b3, b4, b5 []float32, K, rem int) {
+	multiDotTailTripleB(out0, a, b0, b1, b2, K, rem)
+	multiDotTailTripleB(out1, a, b3, b4, b5, K, rem)
+}
+
+// multiDotRow12B: the 1-row 12-column NEON tail kernel is arm64-only;
+// non-arm64 builds keep the established 6-column tail kernels.
+func multiDotRow12B(out *[12]float32, a, panel []float32, t, K int) bool {
+	return false
+}
+
 // MultiDot4TripleB is the public API for 4 A x 3 B micro-kernel.
 func MultiDot4TripleB(out *[12]float32, a, b0, b1, b2 []float32, K int) {
 	multiDot4TripleB(out, a, b0, b1, b2, K)

@@ -1060,6 +1060,10 @@ func (h *IMMessageHandler) doLLMRequestStream(
 	if h.app != nil {
 		h.app.observeLLMEndpointResult(cfg, category, reqCtx.Err() != nil, err)
 	}
+	// Final floor for every GUI provider path: reserved protocol tokens and a
+	// repeated periodic tail can never be stored as an assistant message,
+	// even when the live lane filtered a different stream shape.
+	sanitizeGUIStreamResponse(resp)
 	if err != nil || responseHasToolCalls(resp) {
 		tokenBuffer.Discard()
 	} else {

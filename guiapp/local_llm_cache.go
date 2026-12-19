@@ -533,6 +533,11 @@ func localLLMCacheParseResponse(body []byte) (*llm.Response, error) {
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, err
 	}
+	// Every cache read — direct hit, shared-store hit, and the body parsed
+	// right after a miss — comes through this one parser. Applying the final
+	// text floor here keeps a dirty entry written by an older build from
+	// replaying protocol tokens or a periodic loop through any of those paths.
+	sanitizeGUIStreamResponse(&parsed)
 	return &parsed, nil
 }
 

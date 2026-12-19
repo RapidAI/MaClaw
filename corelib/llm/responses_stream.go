@@ -124,6 +124,15 @@ func DoResponsesAPIRequestStreamWithOptions(
 		}
 		parsed, parseErr := ParseNonStreamResponsesAPIBody(raw)
 		if parseErr == nil && len(parsed.Choices) > 0 {
+			// A provider that ignores stream=true still returns one complete
+			// body; apply the shared final degeneration floor so a repeated
+			// loop cannot replay as the answer or reasoning.
+			for i := range parsed.Choices {
+				msg := &parsed.Choices[i].Message
+				msg.Content = CleanStreamDegenerationText(msg.Content)
+				msg.ReasoningContent = CleanStreamDegenerationText(msg.ReasoningContent)
+				msg.ReasoningChannel = CleanStreamDegenerationText(msg.ReasoningChannel)
+			}
 			msg := parsed.Choices[0].Message
 			if msg.ReasoningContent != "" && onReasoning != nil {
 				onReasoning(msg.ReasoningContent)
@@ -169,7 +178,23 @@ func DoResponsesAPIRequestStreamWithOptions(
 	}
 	contentDegeneration := newStreamDegenerationGuard()
 	reasoningDegeneration := newStreamDegenerationGuard()
+	// The visible/reasoning guards run after the inline <think> splitter. A
+	// loop made only of <think> tags is swallowed by that splitter and never
+	// reaches either lane, so the raw output_text delta gets its own guard and
+	// halts the upstream read before it can spend the output budget.
+	rawContentDegeneration := newStreamDegenerationGuard()
 	degenerationHalted := false
+	haltRawContentDegeneration := func() {
+		if degenerationHalted {
+			return
+		}
+		period := rawContentDegeneration.PeriodRunes()
+		trimStreamDegenerationSuffix(&visibleBuf, period)
+		trimStreamDegenerationSuffix(&taggedReasoningBuf, period)
+		trimStreamDegenerationSuffix(&reasoningBuf, period)
+		degenerationHalted = true
+		log.Printf("[LLM-stream] degenerate repetition halted (lane=content-raw period=%d)", period)
+	}
 	emitReasoningSummary := func(summary string) {
 		if degenerationHalted {
 			return
@@ -262,8 +287,15 @@ func DoResponsesAPIRequestStreamWithOptions(
 		return responsesStreamPartialResponse(responseID, visibleBuf.String(), reasoningBuf.String(), taggedReasoningBuf.String(), items, usage, finishReason)
 	}
 	emitTextSummary := func(text string) {
+		if degenerationHalted {
+			return
+		}
 		delta := appendResponsesStreamText(&textBuf, text)
 		if delta != "" {
+			if rawContentDegeneration.Observe(delta) {
+				haltRawContentDegeneration()
+				return
+			}
 			thinkSplit.Write(delta)
 		}
 	}
@@ -351,7 +383,11 @@ func DoResponsesAPIRequestStreamWithOptions(
 			}
 			if json.Unmarshal(payloadBytes, &delta) == nil && delta.Delta != "" {
 				textBuf.WriteString(delta.Delta)
-				thinkSplit.Write(delta.Delta)
+				if rawContentDegeneration.Observe(delta.Delta) {
+					haltRawContentDegeneration()
+				} else {
+					thinkSplit.Write(delta.Delta)
+				}
 			}
 		case "response.output_text.done":
 			var done struct {

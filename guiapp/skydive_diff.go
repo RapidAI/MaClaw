@@ -7,6 +7,8 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/computeruse"
@@ -277,7 +279,9 @@ func skydiveRectsOverlap(a, b skydiveRect) bool {
 
 // skydiveFrameKeep is how many recent crops stay in memory while Skydive is
 // armed. The diff itself only needs the previous tick, which the loop holds.
-// Keeping every tick until disarm retains a full afternoon of crops.
+// Keeping every tick until disarm retains a full afternoon of crops. B3's
+// recent-frame thumbnail reuses the newest entry of this ring (with its
+// source/meta/changed metadata) instead of adding a second ring.
 const skydiveFrameKeep = 32
 
 func skydiveRememberFrame(frame skydiveFrame) {
@@ -374,6 +378,50 @@ func skydiveGridRectToScreen(meta computeruse.ScreenMeta, g skydiveRect) skydive
 // skydiveDiffWakes is the scalar entry kept for callers and tests that pass
 // plain grids without capture metadata. It applies no mask and the normal
 // idle/acting thresholds.
+// skydiveDiffLegacyEnabled honors the documented rollback switch
+// MACLAW_SKYDIVE_DIFF=legacy: the pre-B1 32×32 grid with exact inequality, no
+// masks and no no-op threshold raise. Default is the 64×36 luminance diff.
+func skydiveDiffLegacyEnabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_DIFF")), "legacy")
+}
+
+// skydiveDiffLegacy32 reduces the captured grid to a 32×32 sample set (the
+// old algorithm's grid) so the rollback compares at the old resolution.
+func skydiveDiffLegacy32(pixels []byte) []byte {
+	if len(pixels) != skydiveDiffGridW*skydiveDiffGridH {
+		return pixels
+	}
+	const n = 32
+	out := make([]byte, n*n)
+	for y := 0; y < n; y++ {
+		sy := y * skydiveDiffGridH / n
+		for x := 0; x < n; x++ {
+			sx := x * skydiveDiffGridW / n
+			out[y*n+x] = pixels[sy*skydiveDiffGridW+sx]
+		}
+	}
+	return out
+}
+
+func skydiveDiffFramesLegacy(prev, next skydiveFrame, since time.Duration, acting bool) (bool, float64, skydiveRect) {
+	a := skydiveDiffLegacy32(prev.pixels)
+	b := skydiveDiffLegacy32(next.pixels)
+	if len(a) == 0 || len(b) == 0 || len(a) != len(b) {
+		return false, 0, skydiveRect{}
+	}
+	changed := 0
+	for i := range a {
+		if a[i] != b[i] {
+			changed++
+		}
+	}
+	ratio := float64(changed) / float64(len(a))
+	if acting {
+		return ratio >= skydiveActingChange && since >= skydiveActingGap, ratio, skydiveRect{}
+	}
+	return ratio >= skydiveIdleChange && since >= skydiveIdleGap, ratio, skydiveRect{}
+}
+
 func skydiveDiffWakes(prev, next []byte, since time.Duration, acting bool) bool {
 	changed, total, _ := skydiveDiffTally(prev, next, nil, nil)
 	if total == 0 {
@@ -390,6 +438,9 @@ func skydiveDiffWakes(prev, next []byte, since time.Duration, acting bool) bool 
 // the threshold was crossed, the changed ratio and the changed rect in screen
 // coordinates. raised applies the no-op backoff threshold.
 func skydiveDiffFrames(prev, next skydiveFrame, since time.Duration, acting, raised bool) (bool, float64, skydiveRect) {
+	if skydiveDiffLegacyEnabled() {
+		return skydiveDiffFramesLegacy(prev, next, since, acting)
+	}
 	changed, total, gridRect := skydiveDiffTally(prev.pixels, next.pixels, prev.mask, next.mask)
 	if total == 0 {
 		return false, 0, skydiveRect{}

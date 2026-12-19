@@ -4,6 +4,7 @@ package application
 
 import (
 	"fmt"
+	"log"
 	"syscall"
 	"time"
 
@@ -34,10 +35,29 @@ func framelessCornerClipActive(options WebviewWindowOptions) bool {
 		!options.Windows.WebView2CompositionHosting
 }
 
-// framelessCornersEnabled reports whether this window receives a GDI region
-// clip. The rules live in framelessCornerClipActive.
+// framelessCornerDCompActive reports whether a visual-hosted (WebView2
+// composition hosting) frameless window gets its rounded corners from a
+// DirectComposition clip on the composition root visual.
+//
+// A visual-hosted window must not take the GDI region path: SetWindowRgn on
+// an HWND that carries a DirectComposition target kills the process at first
+// navigation on Windows 10, and WS_EX_LAYERED on the same window is not a
+// safe substitute either. The root visual already hosts the WebView2 content,
+// so clipping it there rounds the rendered content without touching the HWND
+// shape; the window is created without a redirection surface
+// (WS_EX_NOREDIRECTIONBITMAP) so the cut-out pixels show the desktop behind
+// it, like the native Windows 11 DWM corners.
+func framelessCornerDCompActive(options WebviewWindowOptions) bool {
+	return options.Frameless &&
+		options.Windows.FramelessCornerRadius > 0 &&
+		options.BackgroundType == BackgroundTypeSolid &&
+		options.Windows.WebView2CompositionHosting
+}
+
+// framelessCornersEnabled reports whether this window receives corner
+// rounding — either a GDI region clip or the DirectComposition visual clip.
 func (w *windowsWebviewWindow) framelessCornersEnabled() bool {
-	return framelessCornerClipActive(w.parent.options)
+	return framelessCornerClipActive(w.parent.options) || framelessCornerDCompActive(w.parent.options)
 }
 
 // framelessCornerRadiusPhysical scales the configured DIP radius by the
@@ -60,6 +80,10 @@ func (w *windowsWebviewWindow) framelessCornerRadiusPhysical() int {
 // recomputed from live window metrics, so resize, DPI change, maximise and
 // restore all converge through this one entry point.
 func (w *windowsWebviewWindow) updateFramelessCornerRegion() {
+	if framelessCornerDCompActive(w.parent.options) {
+		w.updateFramelessCornerVisual()
+		return
+	}
 	if !w.framelessCornersEnabled() {
 		return
 	}
@@ -125,6 +149,12 @@ func (w *windowsWebviewWindow) refreshLayeredShape() {
 // default rectangular shape.
 func (w *windowsWebviewWindow) clearFramelessCornerRegion() {
 	if w.hwnd == 0 {
+		return
+	}
+	if w.parent.options.Windows.WebView2CompositionHosting {
+		if w.chromium != nil {
+			_ = w.chromium.ClearRoundedCornerClip()
+		}
 		return
 	}
 	w32.SetWindowRgn(w.hwnd, 0, true)
@@ -320,8 +350,56 @@ func (w *windowsWebviewWindow) reconcileFramelessCornerRegion() {
 	if !w.framelessCornersEnabled() || w.hwnd == 0 || !w32.IsWindow(w.hwnd) {
 		return
 	}
+	if framelessCornerDCompActive(w.parent.options) {
+		// The composition clip depends only on the window size, state and
+		// radius; the host tracks the last applied values so repeated ticks
+		// are free. It also re-applies after a WebView2 recovery rebuilt
+		// the composition host.
+		w.updateFramelessCornerVisual()
+		return
+	}
 	if w.cornerClipSignature() == w.cornerRegionSignature {
 		return
 	}
 	w.updateFramelessCornerRegion()
+}
+
+// updateFramelessCornerVisual applies (or clears) the DirectComposition
+// rounded clip on a visual-hosted window. A window-bound composition target
+// works in physical pixels (measured: a DIP-sized clip only covered the
+// top-left 640x480 of a 960x720 client at 150% DPI), so both the client size
+// and the DIP radius are scaled to physical pixels before being applied.
+func (w *windowsWebviewWindow) updateFramelessCornerVisual() {
+	if w.hwnd == 0 || !w32.IsWindow(w.hwnd) || w.chromium == nil {
+		return
+	}
+	if w.isCurrentlyFullscreen || w.isMaximised() {
+		_ = w.chromium.ClearRoundedCornerClip()
+		return
+	}
+	if w.isMinimizing {
+		return
+	}
+	client := w32.GetClientRect(w.hwnd)
+	if client == nil {
+		return
+	}
+	width := float64(client.Right - client.Left)
+	height := float64(client.Bottom - client.Top)
+	if width <= 0 || height <= 0 {
+		return
+	}
+	radius := float64(w.framelessCornerRadiusPhysical())
+	if radius*2 >= width || radius*2 >= height {
+		radius = width / 2
+		if height < width {
+			radius = height / 2
+		}
+	}
+	if radius < 0.5 {
+		radius = 0.5
+	}
+	if err := w.chromium.ApplyRoundedCornerClip(width, height, radius); err != nil {
+		log.Printf("[corner] ApplyRoundedCornerClip w=%v h=%v r=%v failed: %v", width, height, radius, err)
+	}
 }

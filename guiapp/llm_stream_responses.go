@@ -233,7 +233,29 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 	rpfResp := newRolePrefixStreamFilter(filteredOnTokenResp)
 	repfResp := newRepetitionFilter(rpfResp.Write)
 	tcf := newToolCallFilter(repfResp.Write)
-	fcf := newFuncCallFilter(tcf.Callback())
+	// Visible lane order: think/details filter -> inline-think divert ->
+	// function-call tag filter -> protocol-token filter -> periodic guard ->
+	// tool-call filter. The function-call filter must see
+	// <|FunctionCallBegin|>...<|FunctionCallEnd|> before the protocol filter
+	// removes reserved wire tokens, or a legitimate tool call block would be
+	// stripped as protocol vocabulary and its payload would leak as prose.
+	// The token filter still spans event boundaries for tokens split across
+	// deltas, and the guard sees the post-filter visible text.
+	rawContentGuardResp := llm.NewStreamDegenerationGuard()
+	contentGuardResp := llm.NewStreamDegenerationGuard()
+	tcfWriteResp := tcf.Callback()
+	contentFilteredResp := func(delta string) {
+		if delta == "" || contentGuardResp.Halted() {
+			return
+		}
+		if contentGuardResp.Observe(delta) {
+			log.Printf("[LLM Stream Responses] degenerate repetition halted (lane=content period=%d)", contentGuardResp.PeriodRunes())
+			return
+		}
+		tcfWriteResp(delta)
+	}
+	visibleProtocolResp, flushContentProtocolResp := llm.FilterModelProtocolTokens(contentFilteredResp)
+	fcf := newFuncCallFilter(visibleProtocolResp)
 	// Close the body when reasoning collapses. The detached stream context
 	// stays up, so this halt is not reported as the caller's cancel.
 	reasoningDisplayResp := newReasoningDisplayStream(onToken, func() { _ = resp.Body.Close() })
@@ -252,6 +274,21 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 	// path can still return the partially accumulated content/reasoning
 	// alongside the error instead of dropping it.
 	var streamErr error
+	reasoningGuardResp := llm.NewStreamDegenerationGuard()
+	// emitReasoningResp forwards one already-accumulated reasoning chunk.
+	// The caller appends to reasoningBuf first (or appendResponsesReasoningSummary
+	// does); the guard sees the raw lane so its period matches reasoningBuf.
+	emitReasoningResp := func(delta string) bool {
+		if delta == "" {
+			return false
+		}
+		if reasoningGuardResp.Observe(delta) {
+			log.Printf("[LLM Stream Responses] degenerate repetition halted (lane=reasoning period=%d)", reasoningGuardResp.PeriodRunes())
+			return true
+		}
+		reasoningDisplayResp.Write(delta)
+		return reasoningDisplayResp.Halted()
+	}
 
 	// Declared before the JSON compatibility branch so its final goto postLoop
 	// does not jump over variable declarations that postLoop reads.
@@ -298,8 +335,7 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 		reasoningHalted := false
 		if msg.ReasoningContent != "" {
 			if emitted := appendResponsesReasoningSummary(&reasoningBuf, msg.ReasoningContent); emitted != "" {
-				reasoningDisplayResp.Write(emitted)
-				reasoningHalted = reasoningDisplayResp.Halted()
+				reasoningHalted = emitReasoningResp(emitted)
 			}
 		}
 		if !reasoningHalted && msg.Content != "" {
@@ -423,8 +459,21 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 			}
 			if td.Delta != "" {
 				contentBuf.WriteString(td.Delta)
+				// Observe the raw delta before think/protocol filters: a loop
+				// made only of reserved protocol tokens leaves no visible
+				// text for the post-filter guard to see, yet still burns the
+				// provider output budget.
+				if rawContentGuardResp.Observe(td.Delta) {
+					log.Printf("[LLM Stream Responses] degenerate repetition halted (lane=content-raw period=%d)", rawContentGuardResp.PeriodRunes())
+					goto postLoop
+				}
 				tf.Write(td.Delta)
-				// Early-terminate if filters detected degeneration.
+				// Early-terminate when the periodic guard or a token filter
+				// detected degeneration; the post-loop trims the assembled
+				// buffers and closes the upstream body.
+				if contentGuardResp.Halted() {
+					goto postLoop
+				}
 				if repfResp.Halted() || rpfResp.Halted() {
 					finishReason = "stop"
 					goto postLoop
@@ -440,8 +489,7 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 			}
 			if rd.Delta != "" {
 				reasoningBuf.WriteString(rd.Delta)
-				reasoningDisplayResp.Write(rd.Delta)
-				if reasoningDisplayResp.Halted() {
+				if emitReasoningResp(rd.Delta) {
 					goto postLoop
 				}
 			}
@@ -458,8 +506,7 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 			}
 			if json.Unmarshal([]byte(payload), &sp) == nil {
 				if emitted := appendResponsesReasoningSummary(&reasoningBuf, sp.Part.Text); emitted != "" {
-					reasoningDisplayResp.Write(emitted)
-					if reasoningDisplayResp.Halted() {
+					if emitReasoningResp(emitted) {
 						goto postLoop
 					}
 				}
@@ -515,8 +562,7 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 			}
 			if json.Unmarshal([]byte(payload), &done) == nil {
 				if emitted := appendResponsesReasoningSummary(&reasoningBuf, done.Item.DisplaySummary()); emitted != "" {
-					reasoningDisplayResp.Write(emitted)
-					if reasoningDisplayResp.Halted() {
+					if emitReasoningResp(emitted) {
 						goto postLoop
 					}
 				}
@@ -534,8 +580,7 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 			}
 			for _, summary := range responsesCompletedReasoningSummaries([]byte(payload)) {
 				if emitted := appendResponsesReasoningSummary(&reasoningBuf, summary); emitted != "" {
-					reasoningDisplayResp.Write(emitted)
-					if reasoningDisplayResp.Halted() {
+					if emitReasoningResp(emitted) {
 						goto postLoop
 					}
 				}
@@ -598,6 +643,7 @@ postLoop:
 	flushInlineThink()
 	reasoningDisplayResp.Flush()
 	fcf.Flush()
+	flushContentProtocolResp()
 	tcf.Flush()
 	repfResp.Flush()
 	rpfResp.Flush()
@@ -620,9 +666,11 @@ postLoop:
 	} else {
 		content = stripXMLToolCalls(stripFunctionCalls(visibleRaw))
 	}
-	channel := stripRolePrefixReasoningForDisplay(reasoningBuf.String())
+	content = cleanGUIFinalStreamText(content)
+	channel := cleanGUIFinalStreamText(stripRolePrefixReasoningForDisplay(reasoningBuf.String()))
 	reasoning := mergeSealedReasoning(channel, peeledRaw)
 	reasoning = mergeSealedReasoning(reasoning, peeledFiltered)
+	reasoning = cleanGUIFinalStreamText(reasoning)
 	msg := llm.Message{
 		Role:             "assistant",
 		Content:          content,

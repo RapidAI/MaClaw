@@ -389,7 +389,29 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 	rpfWS := newRolePrefixStreamFilter(filteredOnTokenWS)
 	repfWS := newRepetitionFilter(rpfWS.Write)
 	tcf := newToolCallFilter(repfWS.Write)
-	fcf := newFuncCallFilter(tcf.Callback())
+	// Visible lane order: think/details filter -> inline-think divert ->
+	// function-call tag filter -> protocol-token filter -> periodic guard ->
+	// tool-call filter. The function-call filter must see
+	// <|FunctionCallBegin|>...<|FunctionCallEnd|> before the protocol filter
+	// removes reserved wire tokens, or a legitimate tool call block would be
+	// stripped as protocol vocabulary and its payload would leak as prose.
+	// The token filter still spans frame boundaries for tokens split across
+	// frames, and the guard sees the post-filter visible text.
+	rawContentGuardWS := llm.NewStreamDegenerationGuard()
+	contentGuardWS := llm.NewStreamDegenerationGuard()
+	tcfWriteWS := tcf.Callback()
+	contentFilteredWS := func(delta string) {
+		if delta == "" || contentGuardWS.Halted() {
+			return
+		}
+		if contentGuardWS.Observe(delta) {
+			log.Printf("[LLM Stream WS] degenerate repetition halted (lane=content period=%d)", contentGuardWS.PeriodRunes())
+			return
+		}
+		tcfWriteWS(delta)
+	}
+	visibleProtocolWS, flushContentProtocolWS := llm.FilterModelProtocolTokens(contentFilteredWS)
+	fcf := newFuncCallFilter(visibleProtocolWS)
 	// Close the socket when reasoning collapses. Cancelling streamCtx is the
 	// caller's stop, and the post-loop would then discard the turn.
 	reasoningDisplayWS := newReasoningDisplayStream(onToken, func() { _ = conn.Close() })
@@ -408,6 +430,21 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 	// path can still return the partially accumulated content/reasoning
 	// alongside the error instead of dropping it.
 	var streamErr error
+	reasoningGuardWS := llm.NewStreamDegenerationGuard()
+	// emitReasoningWS forwards one already-accumulated reasoning chunk. The
+	// caller appends to reasoningBuf first (or appendResponsesReasoningSummary
+	// does); the guard sees the raw lane so its period matches reasoningBuf.
+	emitReasoningWS := func(delta string) bool {
+		if delta == "" {
+			return false
+		}
+		if reasoningGuardWS.Observe(delta) {
+			log.Printf("[LLM Stream WS] degenerate repetition halted (lane=reasoning period=%d)", reasoningGuardWS.PeriodRunes())
+			return true
+		}
+		reasoningDisplayWS.Write(delta)
+		return reasoningDisplayWS.Halted()
+	}
 	// Preserve only provider-issued response identity observed in the Responses
 	// lifecycle envelope. This is parser evidence, not a WebSocket connection
 	// identity and not a substitute for the Coding S1-C adapter lifecycle.
@@ -583,8 +620,21 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 			}
 			if td.Delta != "" {
 				contentBuf.WriteString(td.Delta)
+				// Observe the raw delta before think/protocol filters: a loop
+				// made only of reserved protocol tokens leaves no visible
+				// text for the post-filter guard to see, yet still burns the
+				// provider output budget.
+				if rawContentGuardWS.Observe(td.Delta) {
+					log.Printf("[LLM Stream WS] degenerate repetition halted (lane=content-raw period=%d)", rawContentGuardWS.PeriodRunes())
+					goto postLoop
+				}
 				tf.Write(td.Delta)
-				// Early-terminate if filters detected degeneration.
+				// Early-terminate when the periodic guard or a token filter
+				// detected degeneration; the post-loop trims the assembled
+				// buffers and the deferred channel close drops the socket.
+				if contentGuardWS.Halted() {
+					goto postLoop
+				}
 				if repfWS.Halted() || rpfWS.Halted() {
 					finishReason = "stop"
 					goto postLoop
@@ -600,8 +650,7 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 			}
 			if rd.Delta != "" {
 				reasoningBuf.WriteString(rd.Delta)
-				reasoningDisplayWS.Write(rd.Delta)
-				if reasoningDisplayWS.Halted() {
+				if emitReasoningWS(rd.Delta) {
 					goto postLoop
 				}
 			}
@@ -618,8 +667,7 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 			}
 			if json.Unmarshal(msgData, &sp) == nil {
 				if emitted := appendResponsesReasoningSummary(&reasoningBuf, sp.Part.Text); emitted != "" {
-					reasoningDisplayWS.Write(emitted)
-					if reasoningDisplayWS.Halted() {
+					if emitReasoningWS(emitted) {
 						goto postLoop
 					}
 				}
@@ -714,8 +762,7 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 			}
 			if json.Unmarshal(msgData, &reasoningDone) == nil {
 				if emitted := appendResponsesReasoningSummary(&reasoningBuf, reasoningDone.Item.DisplaySummary()); emitted != "" {
-					reasoningDisplayWS.Write(emitted)
-					if reasoningDisplayWS.Halted() {
+					if emitReasoningWS(emitted) {
 						goto postLoop
 					}
 				}
@@ -733,8 +780,7 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 			}
 			for _, summary := range responsesCompletedReasoningSummaries(msgData) {
 				if emitted := appendResponsesReasoningSummary(&reasoningBuf, summary); emitted != "" {
-					reasoningDisplayWS.Write(emitted)
-					if reasoningDisplayWS.Halted() {
+					if emitReasoningWS(emitted) {
 						goto postLoop
 					}
 				}
@@ -786,6 +832,7 @@ postLoop:
 	flushInlineThink()
 	reasoningDisplayWS.Flush()
 	fcf.Flush()
+	flushContentProtocolWS()
 	tcf.Flush()
 	repfWS.Flush()
 	rpfWS.Flush()
@@ -808,9 +855,11 @@ postLoop:
 	} else {
 		content = stripXMLToolCalls(stripFunctionCalls(visibleRaw))
 	}
-	reasoningChannel := stripRolePrefixReasoningForDisplay(reasoningBuf.String())
+	content = cleanGUIFinalStreamText(content)
+	reasoningChannel := cleanGUIFinalStreamText(stripRolePrefixReasoningForDisplay(reasoningBuf.String()))
 	reasoning := mergeSealedReasoning(reasoningChannel, peeledRaw)
 	reasoning = mergeSealedReasoning(reasoning, peeledFiltered)
+	reasoning = cleanGUIFinalStreamText(reasoning)
 	msg := llm.Message{
 		Role:             "assistant",
 		Content:          content,

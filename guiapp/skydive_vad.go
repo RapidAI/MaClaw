@@ -10,11 +10,11 @@ import (
 )
 
 const (
-	skydiveVADRate        = 16000
+	skydiveVADRate         = 16000
 	skydiveVADFrameSamples = 512 // 32ms at 16kHz; Silero's minimum window
-	skydiveVADStartMs     = 90
-	skydiveVADHangoverMs  = 400
-	skydiveVADSpeechProb  = 0.5
+	skydiveVADStartMs      = 90
+	skydiveVADHangoverMs   = 400
+	skydiveVADSpeechProb   = 0.5
 )
 
 // skydiveVADModel is the slice of corelib/vad needed by the streaming
@@ -38,13 +38,13 @@ var skydiveVADLoad = func() (skydiveVADModel, error) {
 // silence that follows speech. RMS in the frontend remains the fallback and
 // the waveform source.
 type skydiveVADStream struct {
-	model    skydiveVADModel
-	state    *vad.State
-	rem      []float32
-	active   bool
-	speechMs float64
+	model     skydiveVADModel
+	state     *vad.State
+	rem       []float32
+	active    bool
+	speechMs  float64
 	silenceMs float64
-	frameMs  float64
+	frameMs   float64
 }
 
 func skydiveNewVADStream() (*skydiveVADStream, error) {

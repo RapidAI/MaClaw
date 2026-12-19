@@ -1,0 +1,1 @@
+2026-12-19T15:02:09+08:00 download_file=builtin configured_wd="D:\\AI-learning\\AI-coding\\Skill-Scan" effective_wd="D:\\AI-learning\\AI-coding\\Skill-Scan" skill_temp="D:\\AI-learning\\AI-coding\\Skill-Scan\\.maclaw-tmp"

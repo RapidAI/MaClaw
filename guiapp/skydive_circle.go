@@ -64,12 +64,13 @@ const skydiveCircleWindowSize = 48
 // covers while it is placed. The diff snapshots it before hiding the circle
 // and masks the intersection with the crop.
 func skydiveCircleScreenRect() (x, y, w, h int, ok bool) {
-	if !skydiveCircleIsPlaced() {
-		return 0, 0, 0, 0, false
-	}
 	skydiveLandingMu.Lock()
+	placed := skydiveCirclePlaced
 	lx, ly := skydiveLandingX, skydiveLandingY
 	skydiveLandingMu.Unlock()
+	if !placed {
+		return 0, 0, 0, 0, false
+	}
 	return lx - skydiveCircleWindowSize/2, ly - skydiveCircleWindowSize/2, skydiveCircleWindowSize, skydiveCircleWindowSize, true
 }
 

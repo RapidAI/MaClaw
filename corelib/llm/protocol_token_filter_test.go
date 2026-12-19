@@ -70,3 +70,62 @@ func TestFilterModelProtocolTokensPreservesResetMarker(t *testing.T) {
 		t.Fatalf("stream = %q, want %q", got, want)
 	}
 }
+
+func TestStripModelProtocolTokensDropsFunctionCallBlocks(t *testing.T) {
+	cases := []struct{ input, want string }{
+		{`前文<|FunctionCallBegin|>{"name":"x"}<|FunctionCallEnd|>后文`, "前文后文"},
+		{`a<|FunctionCallBegin|>{}<|place_holder_mm_span_0442|>payload<|FunctionCallEnd|>b`, "ab"},
+		{"x<｜FunctionCallBegin｜>{\"name\":\"x\"}<｜FunctionCallEnd｜>y", "xy"},
+		{`开头<|FunctionCallBegin|>{"name":"cut"`, "开头"},
+		{`开头<|FunctionCallEnd|>后文`, "开头后文"},
+	}
+	for _, tc := range cases {
+		if got := StripModelProtocolTokens(tc.input); got != tc.want {
+			t.Fatalf("StripModelProtocolTokens(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestFilterModelProtocolTokensDropsFunctionCallBlockAcrossDeltas(t *testing.T) {
+	cases := []struct{ name, input, want string }{
+		{"ascii", `before<|FunctionCallBegin|>{"name":"x"}<|FunctionCallEnd|>after`, "beforeafter"},
+		{"fullwidth", `前<｜FunctionCallBegin｜>{"name":"x"}<｜FunctionCallEnd｜>后`, "前后"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			write, flush := FilterModelProtocolTokens(func(delta string) { out.WriteString(delta) })
+			for i := 0; i < len(tc.input); i += 2 {
+				write(tc.input[i:min(i+2, len(tc.input))])
+			}
+			flush()
+			if got := out.String(); got != tc.want {
+				t.Fatalf("stream = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFilterModelProtocolTokensDropsUnclosedFunctionCallAtFlush(t *testing.T) {
+	var out strings.Builder
+	write, flush := FilterModelProtocolTokens(func(delta string) { out.WriteString(delta) })
+	write(`ok<|FunctionCallBegin|>{"name":`)
+	write(`x"}`)
+	flush()
+	if got, want := out.String(), "ok"; got != want {
+		t.Fatalf("stream = %q, want %q", got, want)
+	}
+}
+
+func TestFilterModelProtocolTokensResetClearsFunctionCallBlock(t *testing.T) {
+	var out strings.Builder
+	write, flush := FilterModelProtocolTokens(func(delta string) { out.WriteString(delta) })
+	write("old<|FunctionCallBegin|>partial")
+	write("\x02fresh")
+	flush()
+	// "old" was already shown before the block opened; the reset clears the
+	// block state and the fresh draft streams normally.
+	if got, want := out.String(), "old\x02fresh"; got != want {
+		t.Fatalf("stream = %q, want %q", got, want)
+	}
+}

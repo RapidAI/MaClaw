@@ -96,6 +96,7 @@ export function SkydiveRailButton() {
     const [consentGiven, setConsentGiven] = useState(readStoredConsent);
     const [toast, setToast] = useState('');
     const [partial, setPartial] = useState('');
+    const [caption, setCaption] = useState('');
     const [levels, setLevels] = useState<number[]>([]);
     const [pending, setPending] = useState<'' | 'arm' | 'disarm'>('');
     const lastLevelAtRef = useRef(0);
@@ -137,14 +138,39 @@ export function SkydiveRailButton() {
         };
     }, [applyStatus]);
 
+    // Action captions and check bubbles arrive as skydive-prefixed assistant
+    // tokens. Only those tokens feed the subtitle line; ordinary chat tokens
+    // are ignored.
+    useEffect(() => {
+        let off: (() => void) | undefined;
+        if (typeof EventsOn === 'function') {
+            const cancel = EventsOn('ai-assistant-token', (payload: unknown) => {
+                if (!payload || typeof payload !== 'object') return;
+                const ev = payload as { request_id?: string; text?: string };
+                if (typeof ev.request_id !== 'string' || !ev.request_id.startsWith('skydive-')) return;
+                const text = typeof ev.text === 'string' ? ev.text.trim() : '';
+                if (text) setCaption(text);
+            });
+            if (typeof cancel === 'function') off = cancel;
+        }
+        return () => {
+            off?.();
+        };
+    }, []);
+
     // The live transcript belongs to the listening phase only: entering
     // acting or stopping wipes the stale sentence. The pending direction
-    // clears the moment a real status lands. The waveform history survives
-    // on→acting→on (the mic stays open) and resets whenever Skydive stops.
+    // clears the moment a real status lands. The action caption survives
+    // on→acting (the decision runs while acting) and clears when Skydive
+    // stops. The waveform history survives on→acting→on (the mic stays open)
+    // and resets whenever Skydive stops.
     useEffect(() => {
         if (phase !== 'on') setPartial('');
         if (phase !== 'arming') setPending('');
-        if (phase !== 'on' && phase !== 'acting') setLevels([]);
+        if (phase !== 'on' && phase !== 'acting') {
+            setLevels([]);
+            setCaption('');
+        }
     }, [phase]);
 
     const handleLevel = useCallback((rms: number) => {
@@ -170,6 +196,7 @@ export function SkydiveRailButton() {
         if (!active) return;
         return startSkydivePartialCapture({
             onPartial: (text) => setPartial(text),
+            onCancelMark: () => setCaption(''),
             onLevel: handleLevel,
             onError: (err) => {
                 const msg = errorText(err, 'Skydive 没能识别这句话');
@@ -329,6 +356,7 @@ export function SkydiveRailButton() {
         }
         setToast('');
         setPartial('');
+        setCaption('');
         setLevels([]);
         setPending('arm');
         setSkydive(prev => ({ ...prev, phase: 'arming', armed: false }));
@@ -485,6 +513,14 @@ export function SkydiveRailButton() {
                                             {phase === 'on' && <span className="skydive-panel__partial-label">你说的：</span>}
                                             {phase === 'on' ? (partial || '…') : copy.desc}
                                         </p>
+                                        {caption && (
+                                            <p
+                                                className="skydive-panel__caption"
+                                                data-testid="skydive-panel-caption"
+                                            >
+                                                {caption}
+                                            </p>
+                                        )}
                                     </>
                                 ) : phase === 'arming' ? (
                                     <div className="skydive-panel__loading">

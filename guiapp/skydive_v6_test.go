@@ -1,16 +1,21 @@
 package guiapp
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/computeruse"
@@ -547,6 +552,41 @@ func TestSkydiveVoicePreemptedByNewPartialOrDisarm(t *testing.T) {
 	}
 }
 
+func TestSkydiveVoiceStartsWhileOldPartialWorkerUnwinds(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveForegroundForTest(t, "Notepad")
+	skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
+	var calls atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		calls.Add(1)
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	skydiveRT.mu.Lock()
+	epoch := skydiveRT.epoch
+	// A partial worker from the just-finished sentence is still unwinding
+	// (partialWorker=true) but has been superseded by the finish's partialGen
+	// bump. It must not make the sentence-final voice decision exit early.
+	skydiveRT.partialGen++
+	skydiveRT.partialWorker = true
+	skydiveRT.partialWorkerEpoch = epoch
+	skydiveRT.partialHas = false
+	skydiveRT.voiceRunning = true
+	skydiveRT.voiceWorkerEpoch = epoch
+	skydiveRT.voicePartialGen = skydiveRT.partialGen
+	skydiveRT.mu.Unlock()
+	defer func() {
+		skydiveRT.mu.Lock()
+		skydiveRT.partialWorker = false
+		skydiveRT.voiceRunning = false
+		skydiveRT.mu.Unlock()
+	}()
+	skydiveRunVoiceBeatImpl(app, epoch, "在搜索框输入你好")
+	if calls.Load() != 1 {
+		t.Fatalf("voice decision was dropped by the unwinding old partial worker: model calls=%d", calls.Load())
+	}
+}
+
 func TestSkydiveVoiceStillRejectsUnknownToolAndHonorsGate(t *testing.T) {
 	t.Run("unknown tool", func(t *testing.T) {
 		skydiveV6Arm(t)
@@ -915,6 +955,15 @@ func TestSkydiveCaptionIsReadableAndClampsSay(t *testing.T) {
 			t.Fatalf("caption(%s)=%q want %q", tc.call.Tool, got, tc.want)
 		}
 	}
+	for name, prompt := range map[string]string{
+		"wake":    skydiveWakePrompt(),
+		"voice":   skydiveVoicePrompt("打开设置"),
+		"partial": skydivePartialPrompt(),
+	} {
+		if !strings.Contains(prompt, "\"say\"") {
+			t.Fatalf("%s prompt does not offer the optional say field", name)
+		}
+	}
 }
 
 func TestSkydiveFrameRingKeepsMetadataAndBounds(t *testing.T) {
@@ -941,6 +990,67 @@ func TestSkydiveFrameRingKeepsMetadataAndBounds(t *testing.T) {
 	skydiveRT.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("disarm kept %d frames", n)
+	}
+}
+
+func TestSkydiveLoopRecordsChangedRectInFrameMetadataAndDiag(t *testing.T) {
+	skydiveV6Arm(t)
+	base := skydiveV6UniformGrid(100)
+	var cells [][2]int
+	for gy := 10; gy < 16; gy++ {
+		for gx := 20; gx < 36; gx++ {
+			cells = append(cells, [2]int{gx, gy})
+		}
+	}
+	prev := skydiveFrame{pixels: base}
+	next := skydiveFrame{pixels: skydiveV6SetCells(base, cells...), source: "png"}
+	wake, ratio, rect := skydiveRecordLoopFrameDiff(prev, next, time.Second, false, false)
+	if !wake || ratio < skydiveIdleChange {
+		t.Fatalf("diff did not wake: wake=%v ratio=%v", wake, ratio)
+	}
+	if rect.W < 16 || rect.H < 6 {
+		t.Fatalf("changed rect=%+v (want at least 16x6 grid cells)", rect)
+	}
+	skydiveRT.mu.Lock()
+	if len(skydiveRT.frames) == 0 {
+		skydiveRT.mu.Unlock()
+		t.Fatal("frame ring is empty")
+	}
+	last := skydiveRT.frames[len(skydiveRT.frames)-1]
+	runtimeRect, runtimeRatio := skydiveRT.lastChangedRect, skydiveRT.lastDiffRatio
+	diag := append([]skydiveDiagEntry(nil), skydiveRT.diagRing...)
+	skydiveRT.mu.Unlock()
+	if last.source != "png" || last.changed != rect || last.changedRatio != ratio {
+		t.Fatalf("frame metadata lost diff: source=%q changed=%+v ratio=%v want rect=%+v ratio=%v",
+			last.source, last.changed, last.changedRatio, rect, ratio)
+	}
+	if runtimeRect != rect || runtimeRatio != ratio {
+		t.Fatalf("runtime diff memory=%+v/%v want %+v/%v", runtimeRect, runtimeRatio, rect, ratio)
+	}
+	if len(diag) == 0 || diag[len(diag)-1].Phase != "diff" {
+		t.Fatalf("missing diff diagnostic entry: %+v", diag)
+	}
+	lastDiag := diag[len(diag)-1]
+	if lastDiag.DiffRatio != ratio || lastDiag.ChangedRect != skydiveRectString(rect) || lastDiag.ChangedRect == "" {
+		t.Fatalf("diff diagnostic entry=%+v want ratio=%v rect=%q", lastDiag, ratio, skydiveRectString(rect))
+	}
+	// Below the threshold the frame still records its comparison metadata and
+	// no new diff diagnostic entry is written.
+	small := skydiveFrame{pixels: skydiveV6SetCells(base, [2]int{20, 10}), source: "png"}
+	wake2, ratio2, rect2 := skydiveRecordLoopFrameDiff(prev, small, time.Second, false, false)
+	if wake2 {
+		t.Fatalf("single-cell change woke: ratio=%v", ratio2)
+	}
+	skydiveRT.mu.Lock()
+	last2 := skydiveRT.frames[len(skydiveRT.frames)-1]
+	diagCount := len(skydiveRT.diagRing)
+	skydiveRT.mu.Unlock()
+	if last2.changed != rect2 || last2.changedRatio != ratio2 || last2.changedRatio == 0 {
+		t.Fatalf("sub-threshold frame metadata=%+v/%v want rect=%+v ratio=%v",
+			last2.changed, last2.changedRatio, rect2, ratio2)
+	}
+	if diagCount != len(diag) {
+		t.Fatalf("sub-threshold diff wrote a diagnostic entry")
 	}
 }
 
@@ -1112,7 +1222,7 @@ func TestSkydiveTranscribePCMMatchesWAVAndDropsStaleReq(t *testing.T) {
 	skydivePartialReqSeq.Store(0)
 	pcm := make([]byte, 4)
 	binary.LittleEndian.PutUint16(pcm[0:2], uint16(int16(0x4000)))
-	binary.LittleEndian.PutUint16(pcm[2:4], uint16(int16(-0x4000)))
+	binary.LittleEndian.PutUint16(pcm[2:4], 0xc000)
 	b64 := base64.StdEncoding.EncodeToString(pcm)
 	text, err := (&App{}).SkydiveTranscribePCM(b64, 16000, 1)
 	if err != nil || text != "你好" {
@@ -1147,6 +1257,24 @@ func TestSkydiveTranscribePCMMatchesWAVAndDropsStaleReq(t *testing.T) {
 	if text, err := (&App{}).SkydiveTranscribePCM(b64, 16000, 2); err != nil || text != "你好" || len(got) != before+1 {
 		t.Fatalf("new reqId was not accepted: text=%q err=%v calls=%d", text, err, len(got))
 	}
+	// A newer partial arriving while inference runs supersedes the in-flight
+	// result: the older request returns "" instead of a stale transcript.
+	var inFlight atomic.Int64
+	skydivePartialReqSeq.Store(0)
+	skydiveTranscribeWAVFn = func(*App, []byte) (string, error) {
+		if inFlight.Add(1) == 1 {
+			skydivePartialReqSeq.Add(1)
+		}
+		return "已经过期的结果", nil
+	}
+	if text, err := (&App{}).SkydiveTranscribePCM(b64, 16000, 1); err != nil || text != "" {
+		t.Fatalf("superseded in-flight result was returned: text=%q err=%v", text, err)
+	}
+	skydiveTranscribeWAVFn = func(_ *App, wav []byte) (string, error) {
+		got = append(got, append([]byte(nil), wav...))
+		return "你好", nil
+	}
+	skydivePartialReqSeq.Store(0)
 	if _, err := (&App{}).SkydiveTranscribePCM("!!!", 16000, 3); err == nil {
 		t.Fatal("bad base64 did not error")
 	}
@@ -1266,3 +1394,1281 @@ func TestSkydiveArmPrewarmsASR(t *testing.T) {
 	}
 }
 
+// ---- PR-7 B3: bounded decision memory ----
+
+func TestSkydivePromptIncludesRecentBeatsWithinBudget(t *testing.T) {
+	skydiveV6Arm(t)
+	for i := 0; i < 8; i++ {
+		call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e" + strconv.Itoa(i)}}
+		skydiveRecordBeatOutcome(skydiveSourceWake, "请把这份文档另存为到桌面然后关闭窗口", call, strings.Repeat("窗口标题很长的结果", 8), true)
+	}
+	skydiveRT.mu.Lock()
+	n := len(skydiveRT.recentBeats)
+	skydiveRT.mu.Unlock()
+	if n != skydiveRecentBeatsMax {
+		t.Fatalf("recentBeats=%d want %d", n, skydiveRecentBeatsMax)
+	}
+	block := skydiveRecentBeatsPrompt()
+	if block == "" {
+		t.Fatal("empty recent beats block")
+	}
+	if got := utf8.RuneCountInString(block); got > skydiveRecentBeatsPromptRunes {
+		t.Fatalf("block=%d runes over budget %d", got, skydiveRecentBeatsPromptRunes)
+	}
+	if lines := strings.Count(block, "\n"); lines > skydiveRecentBeatsMax+1 {
+		t.Fatalf("block has too many lines: %d", lines)
+	}
+	for name, prompt := range map[string]string{
+		"wake":    skydiveWakePrompt(),
+		"voice":   skydiveVoicePrompt("打开设置"),
+		"partial": skydivePartialPrompt(),
+	} {
+		if !strings.Contains(prompt, "最近几步") || !strings.Contains(prompt, block) {
+			t.Fatalf("%s prompt missing recent beats block", name)
+		}
+	}
+}
+
+func TestSkydiveRepeatedFailedActionRefused(t *testing.T) {
+	skydiveV6Arm(t)
+	var dispatched atomic.Int64
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched.Add(1)
+		return "computer_click: refused, target missing"
+	}
+	call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e9"}}
+	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
+		t.Fatal("first failed attempt counted as success")
+	}
+	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
+		t.Fatal("second failed attempt counted as success")
+	}
+	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
+		t.Fatal("third attempt was not refused")
+	}
+	if dispatched.Load() != 2 {
+		t.Fatalf("dispatched=%d want 2", dispatched.Load())
+	}
+	if got := skydiveStatusSnapshot()["reason"]; got != skydiveReasonRepeatFailed {
+		t.Fatalf("reason=%v want %s", got, skydiveReasonRepeatFailed)
+	}
+}
+
+func TestSkydiveFailedAttemptThenSuccessClearsFailureCount(t *testing.T) {
+	skydiveV6Arm(t)
+	var dispatched atomic.Int64
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		if dispatched.Add(1) == 1 {
+			return "computer_click: refused, target missing"
+		}
+		return "clicked e9 via ref"
+	}
+	call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e9"}}
+	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
+		t.Fatal("first failed attempt counted as success")
+	}
+	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); !ok {
+		t.Fatal("a single failed attempt blocked the retry")
+	}
+	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
+		t.Fatal("a succeeded action was dispatched twice")
+	}
+	if dispatched.Load() != 2 {
+		t.Fatalf("dispatched=%d want 2", dispatched.Load())
+	}
+	skydiveRT.mu.Lock()
+	failed := skydiveRT.failedSigs[skydiveActionSig(call)]
+	sigs := len(skydiveRT.recentSigs)
+	skydiveRT.mu.Unlock()
+	if failed != 0 || sigs != 1 {
+		t.Fatalf("success did not reset failure bookkeeping: failed=%d recentSigs=%d", failed, sigs)
+	}
+}
+
+func TestSkydiveDisarmClearsRecentBeats(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked e1 via ref" }
+	call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}
+	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); !ok {
+		t.Fatal("commit failed")
+	}
+	skydiveRT.mu.Lock()
+	beats, sigs := len(skydiveRT.recentBeats), len(skydiveRT.recentSigs)
+	skydiveRT.mu.Unlock()
+	if beats == 0 || sigs == 0 {
+		t.Fatalf("memory not recorded: beats=%d sigs=%d", beats, sigs)
+	}
+	if _, err := app.SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	if len(skydiveRT.recentBeats) != 0 || len(skydiveRT.recentSigs) != 0 || len(skydiveRT.failedSigs) != 0 {
+		t.Fatalf("disarm left memory: beats=%d sigs=%d failed=%d",
+			len(skydiveRT.recentBeats), len(skydiveRT.recentSigs), len(skydiveRT.failedSigs))
+	}
+}
+
+func TestSkydiveRecentBeatsExcludeRawScreenText(t *testing.T) {
+	app := skydiveV6Arm(t)
+	const screenSecret = "屏幕机密文本-7721"
+	skydiveObserveForWake = func(string) (string, string, int, int) { return screenSecret, "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}, nil
+	}
+	// Handler output can carry a window title or element label; even then it
+	// must not be copied into the bounded memory, prompts or escalation text.
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		return "clicked e1 via ref\n窗口标题：" + screenSecret
+	}
+	skydiveRunWake(app)
+	skydiveWaitFor(t, 2*time.Second, skydiveIdleForTest, "wake did not finish")
+	skydiveRT.mu.Lock()
+	beats := append([]skydiveBeatRecord(nil), skydiveRT.recentBeats...)
+	skydiveRT.mu.Unlock()
+	rawBeats, _ := json.Marshal(beats)
+	rawDiag, _ := json.Marshal(app.SkydiveDiagnostics())
+	prompt := skydiveWakePrompt()
+	all := string(rawBeats) + prompt + string(rawDiag) + skydiveEscalationText("请接手")
+	if strings.Contains(all, screenSecret) {
+		t.Fatalf("screen text leaked into memory/prompt/diagnostics: %s", all)
+	}
+	if len(beats) != 1 || !strings.Contains(prompt, "最近几步") {
+		t.Fatalf("memory missing after wake: beats=%d", len(beats))
+	}
+}
+
+func TestSkydiveRecentBeatsExcludeTypedText(t *testing.T) {
+	app := skydiveV6Arm(t)
+	const typed = "hunter2-password"
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		return "typed e1 via ref\n" + typed
+	}
+	call := skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": typed}}
+	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceVoice), call); !ok {
+		t.Fatal("type commit failed")
+	}
+	skydiveRT.mu.Lock()
+	beats := append([]skydiveBeatRecord(nil), skydiveRT.recentBeats...)
+	skydiveRT.mu.Unlock()
+	if len(beats) != 1 || beats[0].TextLen != utf8.RuneCountInString(typed) || beats[0].ArgKeys != "text" {
+		t.Fatalf("beat=%+v", beats)
+	}
+	rawBeats, _ := json.Marshal(beats)
+	rawDiag, _ := json.Marshal(app.SkydiveDiagnostics())
+	all := string(rawBeats) + skydiveRecentBeatsPrompt() + skydiveVoicePrompt("") + skydiveWakePrompt() + string(rawDiag)
+	if strings.Contains(all, typed) {
+		t.Fatalf("typed text leaked: %s", all)
+	}
+	entries, _ := app.SkydiveDiagnostics()["entries"].([]map[string]any)
+	found := false
+	for _, e := range entries {
+		if e["phase"] == "commit" {
+			found = true
+			if e["arg_hash"] != "" {
+				t.Fatalf("text argument was hashed: %v", e["arg_hash"])
+			}
+			if e["arg_keys"] == nil {
+				t.Fatalf("commit entry missing arg keys: %v", e)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no commit diagnostic entry")
+	}
+}
+
+// ---- PR-8 C1: structured check ----
+
+func TestSkydiveCheckParsesStructuredVerdicts(t *testing.T) {
+	cases := []struct {
+		name                string
+		raw                 string
+		ok                  bool
+		done, cont, contSet bool
+		escalate            bool
+		say, reason         string
+	}{
+		{"done", `{"done":true,"continue":false,"next":"无","escalate":false,"say":"完成了"}`, true, true, false, true, false, "完成了", ""},
+		{"continue", `{"done":false,"continue":true,"next":"点保存","escalate":false}`, true, false, true, true, false, "", ""},
+		{"fenced", "```json\n{\"done\": true, \"continue\": false, \"say\": \"好了\"}\n```", true, true, false, true, false, "好了", ""},
+		{"loose", `{"done":"是","continue":"否","say":"可以了"}`, true, true, false, true, false, "可以了", ""},
+		{"numbers", `{"done":0,"continue":1,"escalate":"true","reason":"需要确认"}`, true, false, true, true, true, "", "需要确认"},
+		{"missing", `{}`, true, false, false, false, false, "", ""},
+		{"nonjson", "我觉得还没好", false, false, false, false, false, "", ""},
+		{"english", `{"done": false, "continue": true, "say": "click save"}`, true, false, true, true, false, "click save", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v, ok := parseSkydiveCheck(tc.raw)
+			if ok != tc.ok || v.Done != tc.done || v.Continue != tc.cont || v.ContinueSet != tc.contSet ||
+				v.Escalate != tc.escalate || v.Say != tc.say || v.Reason != tc.reason {
+				t.Fatalf("verdict=%+v ok=%v", v, ok)
+			}
+		})
+	}
+}
+
+func TestSkydiveCheckFailureCountsTowardBackoff(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, error) {
+		return "", errors.New("check boom")
+	}
+	beat := skydiveTestBeat(t, skydiveSourceWake)
+	skydiveAskCheck(app, beat, "seen", "", 0, 0)
+	skydiveRT.mu.Lock()
+	failures := skydiveRT.modelFailures
+	backoff := skydiveRT.backoffUntil
+	skydiveRT.mu.Unlock()
+	if failures != 1 || !backoff.IsZero() {
+		t.Fatalf("after one check failure: failures=%d backoff=%v", failures, backoff)
+	}
+	skydiveAskCheck(app, beat, "seen", "", 0, 0)
+	skydiveAskCheck(app, beat, "seen", "", 0, 0)
+	if !skydiveBackoffBlocked() {
+		t.Fatal("third check failure did not enter backoff")
+	}
+	if got := skydiveStatusSnapshot()["reason"]; got != skydiveReasonBackoff {
+		t.Fatalf("reason=%v want backoff", got)
+	}
+}
+
+func TestSkydiveCheckSuccessResetsConsecutiveFailures(t *testing.T) {
+	app := skydiveV6Arm(t)
+	beat := skydiveTestBeat(t, skydiveSourceWake)
+	fail := true
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, error) {
+		if fail {
+			return "", errors.New("check boom")
+		}
+		return `{"done":false,"continue":true,"next":"继续","escalate":false,"say":"还没完"}`, nil
+	}
+	skydiveAskCheck(app, beat, "seen", "", 0, 0)
+	skydiveRT.mu.Lock()
+	failures := skydiveRT.modelFailures
+	skydiveRT.mu.Unlock()
+	if failures != 1 {
+		t.Fatalf("after first check failure: failures=%d want 1", failures)
+	}
+	fail = false
+	skydiveAskCheck(app, beat, "seen", "", 0, 0)
+	skydiveRT.mu.Lock()
+	failures = skydiveRT.modelFailures
+	backoff := skydiveRT.backoffUntil
+	skydiveRT.mu.Unlock()
+	if failures != 0 || !backoff.IsZero() {
+		t.Fatalf("after a successful check: failures=%d backoff=%v, want reset", failures, backoff)
+	}
+	fail = true
+	skydiveAskCheck(app, beat, "seen", "", 0, 0)
+	skydiveAskCheck(app, beat, "seen", "", 0, 0)
+	skydiveRT.mu.Lock()
+	failures = skydiveRT.modelFailures
+	skydiveRT.mu.Unlock()
+	if failures != 2 {
+		t.Fatalf("after reset and two more failures: failures=%d want 2", failures)
+	}
+	if skydiveBackoffBlocked() {
+		t.Fatal("two failures after reset must not reach the three-failure backoff")
+	}
+}
+
+func TestSkydiveConsumeCheckIgnoresStaleAnswerAfterCancel(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveRT.mu.Lock()
+	actorGen := skydiveRT.actorGen
+	observeGen := skydiveRT.observeGen
+	skydiveRT.mu.Unlock()
+	var sent atomic.Int64
+	skydiveSendAssistantMessage = func(*App, string, string) error {
+		sent.Add(1)
+		return nil
+	}
+	// A cancel-mark phrase cancels the in-flight actor before its check
+	// answer is consumed.
+	_ = app.SkydiveHearPartial("取消")
+	if !skydiveArmed() {
+		t.Fatal("cancel phrase disarmed skydive")
+	}
+	skydiveConsumeCheck(app, `{"done":true,"continue":false,"say":"已经保存"}`, actorGen, observeGen)
+	if !skydiveArmed() {
+		t.Fatal("stale done check answer disarmed the live session")
+	}
+	if got := skydiveStatusSnapshot()["reason"]; got == skydiveReasonDone {
+		t.Fatalf("stale done answer set reason=%v", got)
+	}
+	skydiveConsumeCheck(app, `{"escalate":true,"say":"交给你","reason":"需要确认"}`, actorGen, observeGen)
+	if sent.Load() != 0 {
+		t.Fatalf("stale escalate answer handed back %d turns", sent.Load())
+	}
+	if !skydiveArmed() {
+		t.Fatal("stale escalate answer disarmed the live session")
+	}
+}
+
+func TestSkydiveEmptyCheckAnswerRecordsDiagnosticWithoutDisarming(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, error) {
+		return "   ", nil
+	}
+	skydiveAskCheck(app, skydiveTestBeat(t, skydiveSourceWake), "seen", "", 0, 0)
+	if !skydiveArmed() {
+		t.Fatal("empty check answer disarmed the session")
+	}
+	entries, _ := app.SkydiveDiagnostics()["entries"].([]map[string]any)
+	found := false
+	for _, e := range entries {
+		if e["phase"] == "check" && e["check_verdict"] == "empty" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("empty check answer left no diagnostic: %v", entries)
+	}
+}
+
+func TestSkydiveCheckPromptCarriesRecentBeats(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveRecordBeatOutcome(
+		skydiveSourceWake,
+		"保存文档",
+		skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}},
+		"clicked e1 via ref",
+		true,
+	)
+	var gotPrompt string
+	skydiveAskTextModel = func(_ context.Context, _ *App, prompt, _ string, _ string, _, _ int) (string, error) {
+		gotPrompt = prompt
+		return `{"done":false,"continue":true,"next":"继续","escalate":false,"say":"还没完"}`, nil
+	}
+	skydiveAskCheck(app, skydiveTestBeat(t, skydiveSourceWake), "seen", "", 0, 0)
+	if !strings.Contains(gotPrompt, `"done"`) || !strings.Contains(gotPrompt, `"continue"`) {
+		t.Fatalf("check prompt lost JSON contract: %q", gotPrompt)
+	}
+	if !strings.Contains(gotPrompt, "最近几步") || !strings.Contains(gotPrompt, "computer_click") || !strings.Contains(gotPrompt, "成功") {
+		t.Fatalf("check prompt missing recent beats summary: %q", gotPrompt)
+	}
+}
+
+func TestSkydiveCheckShowsSayBubbleAndDisarmsOnDone(t *testing.T) {
+	withSkydiveArmHooks(t)
+	skydiveForegroundForTest(t, "Notepad")
+	log := newSkydiveEventLog()
+	app := &App{ctx: context.Background(), testEmit: log.emit}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+	var clicks atomic.Int64
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		clicks.Add(1)
+		return "clicked"
+	}
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Done: true}, nil
+	}
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, error) {
+		return `{"done":true,"continue":false,"next":"无","escalate":false,"say":"已经保存"}`, nil
+	}
+	if _, err := app.SkydiveArm("sess-c1", false); err != nil {
+		t.Fatal(err)
+	}
+	skydiveRunWake(app)
+	if clicks.Load() != 0 {
+		t.Fatalf("check clicked: %d", clicks.Load())
+	}
+	if skydiveArmed() {
+		t.Fatal("done check left skydive on")
+	}
+	if got := skydiveStatusSnapshot()["reason"]; got != skydiveReasonDone {
+		t.Fatalf("reason=%v want done", got)
+	}
+	token := log.last("ai-assistant-token")
+	if !strings.Contains(token, "Skydive 核对：已经保存") {
+		t.Fatalf("check bubble=%q", token)
+	}
+}
+
+// ---- PR-9 C2: escalate hand-back ----
+
+func TestSkydiveEscalatePostsOneUserTurnAndDisarms(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveRT.mu.Lock()
+	skydiveRT.sessionKey = "desktop-user:D:/proj"
+	skydiveRT.mu.Unlock()
+	type sentMsg struct{ key, text string }
+	sent := make(chan sentMsg, 4)
+	skydiveSendAssistantMessage = func(_ *App, key, text string) error {
+		sent <- sentMsg{key, text}
+		return nil
+	}
+	var dispatched atomic.Int64
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched.Add(1)
+		return "clicked"
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+	var modelCalls atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		return skydiveToolCall{Tool: "escalate", Reason: "需要确认付款", Say: "交给你确认"}, nil
+	}
+	skydiveRunWake(app)
+	skydiveWaitFor(t, 2*time.Second, func() bool { return len(sent) == 1 }, "escalation not sent")
+	msg := <-sent
+	if !strings.Contains(msg.text, "Skydive 需要你接手：需要确认付款") {
+		t.Fatalf("escalation text=%q", msg.text)
+	}
+	if msg.key != "desktop-user:D:/proj" {
+		t.Fatalf("session key=%q", msg.key)
+	}
+	if skydiveArmed() {
+		t.Fatal("escalate did not disarm")
+	}
+	if got := skydiveStatusSnapshot()["reason"]; got != skydiveReasonEscalated {
+		t.Fatalf("reason=%v want escalated", got)
+	}
+	if dispatched.Load() != 0 {
+		t.Fatal("escalate clicked")
+	}
+	if modelCalls.Load() != 1 {
+		t.Fatalf("modelCalls=%d", modelCalls.Load())
+	}
+	skydiveRunWake(app)
+	time.Sleep(10 * time.Millisecond)
+	if modelCalls.Load() != 1 || len(sent) != 0 {
+		t.Fatalf("second wake after escalate ran: model=%d sent=%d", modelCalls.Load(), len(sent))
+	}
+}
+
+func TestSkydiveEscalateKeepsRecentActionsInHandoff(t *testing.T) {
+	app := skydiveV6Arm(t)
+	sent := make(chan string, 2)
+	skydiveSendAssistantMessage = func(_ *App, _, text string) error {
+		sent <- text
+		return nil
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "escalate", Reason: "需要人工确认"}, nil
+	}
+	skydiveRecordBeatOutcome(
+		skydiveSourceWake,
+		"打开设置",
+		skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}},
+		"clicked e1",
+		true,
+	)
+	skydiveRunWake(app)
+	skydiveWaitFor(t, 2*time.Second, func() bool { return len(sent) == 1 }, "escalation not sent")
+	text := <-sent
+	if !strings.Contains(text, "最近动作") || !strings.Contains(text, "computer_click") || !strings.Contains(text, "成功") {
+		t.Fatalf("handoff lost recent actions: %q", text)
+	}
+	if !strings.Contains(text, "当前前台窗口：Notepad") {
+		t.Fatalf("handoff lost foreground title: %q", text)
+	}
+	if skydiveArmed() {
+		t.Fatal("escalate did not disarm")
+	}
+}
+
+func TestSkydiveEscalateRedactsSecretsAndNeverClicks(t *testing.T) {
+	app := skydiveV6Arm(t)
+	sent := make(chan string, 2)
+	skydiveSendAssistantMessage = func(_ *App, _, text string) error {
+		sent <- text
+		return nil
+	}
+	var dispatched atomic.Int64
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched.Add(1)
+		return "clicked"
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "escalate", Reason: "需要登录 api_key=sk-live-SECRET-1234567890"}, nil
+	}
+	skydiveRunWake(app)
+	skydiveWaitFor(t, 2*time.Second, func() bool { return len(sent) == 1 }, "escalation not sent")
+	text := <-sent
+	if strings.Contains(text, "SECRET-1234567890") {
+		t.Fatalf("secret leaked: %q", text)
+	}
+	if !strings.Contains(text, "api_key=***") {
+		t.Fatalf("credential not masked in place: %q", text)
+	}
+	if dispatched.Load() != 0 {
+		t.Fatal("escalate clicked")
+	}
+	if skydiveArmed() {
+		t.Fatal("escalate left skydive armed")
+	}
+}
+
+func TestSkydivePartialCannotEscalate(t *testing.T) {
+	app := skydiveV6Arm(t)
+	var sent, dispatched atomic.Int64
+	skydiveSendAssistantMessage = func(*App, string, string) error {
+		sent.Add(1)
+		return nil
+	}
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched.Add(1)
+		return "clicked"
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "escalate", Reason: "需要接手"}, nil
+	}
+	if err := app.SkydiveHearPartial("帮我处理这个"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveWaitFor(t, 2*time.Second, skydiveIdleForTest, "partial worker did not finish")
+	if sent.Load() != 0 || dispatched.Load() != 0 {
+		t.Fatalf("partial escalated: sent=%d dispatched=%d", sent.Load(), dispatched.Load())
+	}
+	if !skydiveArmed() {
+		t.Fatal("partial escalate disarmed")
+	}
+	if got := skydiveStatusSnapshot()["reason"]; got != skydiveReasonWhitelist {
+		t.Fatalf("reason=%v want whitelist_denied", got)
+	}
+}
+
+func TestSkydiveEscalateDisarmsBeforeSendingAndRunsAsync(t *testing.T) {
+	app := skydiveV6Arm(t)
+	entered := make(chan bool, 1)
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	skydiveSendAssistantMessage = func(*App, string, string) error {
+		entered <- skydiveArmed()
+		<-release
+		close(finished)
+		return nil
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "escalate", Reason: "接手"}, nil
+	}
+	skydiveRunWake(app)
+	select {
+	case armed := <-entered:
+		if armed {
+			t.Fatal("escalation sent before disarming")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("escalation was not sent")
+	}
+	select {
+	case <-finished:
+		t.Fatal("escalation send completed synchronously")
+	default:
+	}
+	close(release)
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("escalation send did not finish after release")
+	}
+}
+
+func TestSkydiveEscalateSendFailureToastsWithoutRetry(t *testing.T) {
+	withSkydiveArmHooks(t)
+	skydiveForegroundForTest(t, "Notepad")
+	log := newSkydiveEventLog()
+	app := &App{ctx: context.Background(), testEmit: log.emit}
+	var sends atomic.Int64
+	skydiveSendAssistantMessage = func(*App, string, string) error {
+		sends.Add(1)
+		return errors.New("assistant busy")
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "escalate", Reason: "需要确认"}, nil
+	}
+	if _, err := app.SkydiveArm("sess-esc-fail", false); err != nil {
+		t.Fatal(err)
+	}
+	skydiveRunWake(app)
+	skydiveWaitFor(t, 2*time.Second, func() bool {
+		return log.hasContaining("show-toast", "没能把问题交给助手")
+	}, "escalation failure toast missing")
+	time.Sleep(20 * time.Millisecond)
+	if sends.Load() != 1 {
+		t.Fatalf("failed escalation retried: sends=%d want 1", sends.Load())
+	}
+	if skydiveArmed() {
+		t.Fatal("failed escalation left skydive armed")
+	}
+	if got := skydiveStatusSnapshot()["reason"]; got != skydiveReasonEscalated {
+		t.Fatalf("reason=%v want %s", got, skydiveReasonEscalated)
+	}
+}
+
+func TestSkydivePartialActionEmitsCaptionToken(t *testing.T) {
+	withSkydiveArmHooks(t)
+	skydiveForegroundForTest(t, "Notepad")
+	log := newSkydiveEventLog()
+	app := &App{ctx: context.Background(), testEmit: log.emit}
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e7"}, Say: "点保存"}, nil
+	}
+	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked e7 via ref" }
+	if _, err := app.SkydiveArm("sess-partial-cap", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SkydiveHearPartial("打开保存按钮"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveWaitFor(t, 2*time.Second, skydiveIdleForTest, "partial worker did not finish")
+	tokens := log.all("ai-assistant-token")
+	if len(tokens) == 0 {
+		t.Fatal("partial action emitted no caption token")
+	}
+	last := log.last("ai-assistant-token")
+	if !strings.Contains(last, "点保存") {
+		t.Fatalf("partial caption token=%q want say caption", last)
+	}
+	if !strings.Contains(last, "\"request_id\":\"skydive-") {
+		t.Fatalf("partial caption token lacks skydive request id: %q", last)
+	}
+}
+
+// ---- PR-10 C3: diagnostic ring ----
+
+func TestSkydiveDiagnosticsRingBoundsAndDefaultNoDirectory(t *testing.T) {
+	withSkydiveArmHooks(t)
+	dir := filepath.Join(t.TempDir(), "skydive-diag")
+	t.Setenv("MACLAW_SKYDIVE_DIAG_DIR", "")
+	for i := 0; i < 100; i++ {
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "test", Tool: "t" + strconv.Itoa(i)})
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("default diag created a directory: %v", err)
+	}
+	diag := (&App{}).SkydiveDiagnostics()
+	if diag["capacity"] != skydiveDiagRingMax || diag["count"] != skydiveDiagRingMax {
+		t.Fatalf("diag shape=%v", diag)
+	}
+	entries, _ := diag["entries"].([]map[string]any)
+	if len(entries) != skydiveDiagRingMax {
+		t.Fatalf("entries=%d", len(entries))
+	}
+	if entries[0]["tool"] != "t36" || entries[len(entries)-1]["tool"] != "t99" {
+		t.Fatalf("eviction order: first=%v last=%v", entries[0]["tool"], entries[len(entries)-1]["tool"])
+	}
+	t.Setenv("MACLAW_SKYDIVE_DIAG_DIR", dir)
+	skydiveDiagRecord(skydiveDiagEntry{Phase: "test", Tool: "file"})
+	raw, err := os.ReadFile(filepath.Join(dir, "skydive-diag.jsonl"))
+	if err != nil {
+		t.Fatalf("opt-in jsonl missing: %v", err)
+	}
+	if !strings.Contains(string(raw), `"tool":"file"`) {
+		t.Fatalf("jsonl=%q", raw)
+	}
+}
+
+func TestSkydiveDiagnosticsRingConcurrentSafe(t *testing.T) {
+	withSkydiveArmHooks(t)
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 40; i++ {
+				skydiveDiagRecord(skydiveDiagEntry{Phase: "concurrent", ModelMs: int64(w*100 + i)})
+				_ = (&App{}).SkydiveDiagnostics()
+			}
+		}(w)
+	}
+	wg.Wait()
+	if got := (&App{}).SkydiveDiagnostics()["count"]; got != skydiveDiagRingMax {
+		t.Fatalf("count=%v want %d", got, skydiveDiagRingMax)
+	}
+}
+
+func TestSkydiveDiagnosticsExposesLatestFrameMetadataWithoutPixels(t *testing.T) {
+	skydiveV6Arm(t)
+	skydiveRT.mu.Lock()
+	skydiveRT.frames = nil
+	skydiveRT.mu.Unlock()
+	skydiveRememberFrame(skydiveFrame{
+		pixels:       []byte{7, 8, 9},
+		source:       "thumb",
+		changed:      skydiveRect{X: 1, Y: 2, W: 3, H: 4},
+		changedRatio: 0.25,
+	})
+	diag := (&App{}).SkydiveDiagnostics()
+	latest, ok := diag["latest_frame"].(map[string]any)
+	if !ok {
+		t.Fatalf("latest_frame missing from diagnostics: %v", diag)
+	}
+	if latest["source"] != "thumb" || latest["changed_rect"] != "1,2,3,4" ||
+		latest["changed_ratio"] != 0.25 || latest["frame_count"] != 1 {
+		t.Fatalf("latest_frame=%v", latest)
+	}
+	raw, _ := json.Marshal(diag)
+	if strings.Contains(string(raw), "pixels") || strings.Contains(string(raw), "BwgJ") {
+		t.Fatalf("latest_frame leaked pixels: %s", raw)
+	}
+}
+
+func TestSkydiveDiagnosticsSurviveArmAndDisarm(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveDiagRecord(skydiveDiagEntry{Phase: "test", Reason: "keep"})
+	if _, err := app.SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.SkydiveDiagnostics()["count"]; got != 1 {
+		t.Fatalf("disarm cleared diagnostics: count=%v", got)
+	}
+	if _, err := app.SkydiveArm("sess-again", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.SkydiveDiagnostics()["count"]; got != 1 {
+		t.Fatalf("arm cleared diagnostics: count=%v", got)
+	}
+}
+
+// ---- PR-11 C4a: stop phrases and soft pause ----
+
+func TestSkydiveStopPhraseInterceptedInHearAndCancelsPendingWake(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveRT.mu.Lock()
+	epoch := skydiveRT.epoch
+	skydiveRT.pendingWake = true
+	skydiveRT.mu.Unlock()
+	_, actx, cancel := skydiveBeginActor(epoch)
+	defer cancel()
+	var modelCalls atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	if err := app.SkydiveHearPartial("停止。"); err != nil {
+		t.Fatal(err)
+	}
+	if skydiveArmed() {
+		t.Fatal("stop phrase did not disarm")
+	}
+	skydiveRT.mu.Lock()
+	pending := skydiveRT.pendingWake
+	skydiveRT.mu.Unlock()
+	if pending {
+		t.Fatal("stop phrase left pendingWake")
+	}
+	if actx.Err() == nil {
+		t.Fatal("stop phrase did not cancel the actor")
+	}
+	if modelCalls.Load() != 0 {
+		t.Fatalf("stop phrase called model %d times", modelCalls.Load())
+	}
+	if got := skydiveStatusSnapshot()["reason"]; got != skydiveReasonDisarmed {
+		t.Fatalf("reason=%v want disarmed", got)
+	}
+
+	app2 := skydiveV6Arm(t)
+	var voiceCalls atomic.Int64
+	skydiveRunVoiceBeat = skydiveV6VoiceStub(&voiceCalls)
+	if err := app2.SkydiveFinishUtterance("stop"); err != nil {
+		t.Fatal(err)
+	}
+	if skydiveArmed() || voiceCalls.Load() != 0 {
+		t.Fatalf("finish stop: armed=%v voice=%d", skydiveArmed(), voiceCalls.Load())
+	}
+
+	// A longer sentence containing a stop word must not disarm.
+	app3 := skydiveV6Arm(t)
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	if err := app3.SkydiveHearPartial("停止滚动"); err != nil {
+		t.Fatal(err)
+	}
+	if !skydiveArmed() {
+		t.Fatal("sentence containing a stop word disarmed skydive")
+	}
+	skydiveWaitFor(t, 2*time.Second, skydiveIdleForTest, "partial worker did not finish")
+}
+
+func TestSkydiveCancelMarkPhraseClearsMarkStaysArmed(t *testing.T) {
+	app := skydiveV6Arm(t)
+	var modelCalls, hides atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	skydiveHideCircle = func() { hides.Add(1) }
+	skydivePreviewClick(120, 240)
+	if !skydiveCircleIsPlaced() {
+		t.Fatal("preview did not place the circle")
+	}
+	if err := app.SkydiveHearPartial("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if !skydiveArmed() {
+		t.Fatal("cancel-mark phrase disarmed skydive")
+	}
+	if skydiveCircleIsPlaced() || hides.Load() == 0 {
+		t.Fatalf("cancel-mark did not clear the mark: placed=%v hides=%d", skydiveCircleIsPlaced(), hides.Load())
+	}
+	if modelCalls.Load() != 0 {
+		t.Fatalf("cancel-mark called model %d times", modelCalls.Load())
+	}
+	skydivePreviewClick(10, 20)
+	if err := app.SkydiveFinishUtterance("清除标注。"); err != nil {
+		t.Fatal(err)
+	}
+	if !skydiveArmed() || skydiveCircleIsPlaced() || modelCalls.Load() != 0 {
+		t.Fatalf("finish cancel-mark: armed=%v placed=%v model=%d", skydiveArmed(), skydiveCircleIsPlaced(), modelCalls.Load())
+	}
+	skydiveWaitFor(t, 2*time.Second, skydiveIdleForTest, "cancel-mark left a worker running")
+}
+
+func TestSkydivePausePreservesMicAndStatusShape(t *testing.T) {
+	app := skydiveV6Arm(t)
+	st, err := app.SkydivePause(30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"seq", "armed", "phase", "reason", "pending_wake", "session_key"} {
+		if _, ok := st[key]; !ok {
+			t.Fatalf("pause status missing %q: %v", key, st)
+		}
+	}
+	if st["armed"] != true || st["phase"] != "on" {
+		t.Fatalf("pause changed arm/phase: %v", st)
+	}
+	until, ok := st["paused_until"].(int64)
+	if !ok || until <= 0 {
+		t.Fatalf("paused_until=%v", st["paused_until"])
+	}
+	if st["session_key"] != "sess-v6" {
+		t.Fatalf("session_key=%v", st["session_key"])
+	}
+	resumed, err := app.SkydiveResume()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed["paused_until"] != int64(0) {
+		t.Fatalf("resume paused_until=%v", resumed["paused_until"])
+	}
+	if resumed["armed"] != true || resumed["phase"] != "on" {
+		t.Fatalf("resume changed arm/phase: %v", resumed)
+	}
+	if _, err := app.SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&App{}).SkydivePause(30); err == nil {
+		t.Fatal("pause while off did not error")
+	}
+}
+
+func TestSkydivePauseBlocksHearFinishCommitAndPendingWake(t *testing.T) {
+	app := skydiveV6Arm(t)
+	var modelCalls, voiceCalls atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	skydiveRunVoiceBeat = skydiveV6VoiceStub(&voiceCalls)
+	var dispatched atomic.Int64
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched.Add(1)
+		return "clicked e1 via ref"
+	}
+	skydiveRT.mu.Lock()
+	epoch := skydiveRT.epoch
+	beforeAt := skydiveRT.utteranceAt
+	skydiveRT.mu.Unlock()
+	if _, err := app.SkydivePause(30); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SkydiveHearPartial("打开记事本"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SkydiveFinishUtterance("打开记事本"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveMarkPendingWake(epoch, app)
+	skydiveRT.mu.Lock()
+	afterAt := skydiveRT.utteranceAt
+	partialHas := skydiveRT.partialHas
+	partialWorker := skydiveRT.partialWorker
+	pending := skydiveRT.pendingWake
+	skydiveRT.mu.Unlock()
+	if !afterAt.Equal(beforeAt) {
+		t.Fatalf("pause refreshed utteranceAt: %v -> %v", beforeAt, afterAt)
+	}
+	if partialHas || partialWorker || pending {
+		t.Fatalf("pause queued work: has=%v worker=%v pending=%v", partialHas, partialWorker, pending)
+	}
+	skydiveRT.mu.Lock()
+	skydiveRT.pendingWake = true
+	skydiveRT.mu.Unlock()
+	if _, ok := skydiveClaimPendingWake(epoch); ok {
+		t.Fatal("paused claim succeeded")
+	}
+	skydiveRT.mu.Lock()
+	skydiveRT.pendingWake = false
+	skydiveRT.mu.Unlock()
+	beat := skydiveTestBeat(t, skydiveSourceWake)
+	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); ok || dispatched.Load() != 0 {
+		t.Fatalf("commit ran during pause: dispatched=%d", dispatched.Load())
+	}
+	skydiveRunWake(app)
+	if modelCalls.Load() != 0 || voiceCalls.Load() != 0 {
+		t.Fatalf("paused decisions ran: model=%d voice=%d", modelCalls.Load(), voiceCalls.Load())
+	}
+}
+
+func TestSkydivePauseStillHonorsStopAndCancelPhrases(t *testing.T) {
+	app := skydiveV6Arm(t)
+	var modelCalls atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	if _, err := app.SkydivePause(30); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.SkydiveHearPartial("停止"); err != nil {
+		t.Fatal(err)
+	}
+	if skydiveArmed() {
+		t.Fatal("stop phrase during pause did not disarm")
+	}
+	if got := skydiveStatusSnapshot()["reason"]; got != skydiveReasonDisarmed {
+		t.Fatalf("stop phrase during pause reason=%v want disarmed", got)
+	}
+
+	app2 := skydiveV6Arm(t)
+	skydivePlaceCircle = func(int, int) {}
+	skydiveShowCircle = func() {}
+	var hides atomic.Int64
+	skydiveHideCircle = func() { hides.Add(1) }
+	skydivePreviewClick(80, 90)
+	if _, err := app2.SkydivePause(30); err != nil {
+		t.Fatal(err)
+	}
+	if err := app2.SkydiveFinishUtterance("取消"); err != nil {
+		t.Fatal(err)
+	}
+	if !skydiveArmed() {
+		t.Fatal("cancel phrase during pause disarmed")
+	}
+	if skydiveCircleIsPlaced() || hides.Load() == 0 {
+		t.Fatalf("cancel phrase during pause did not clear the mark: placed=%v hides=%d", skydiveCircleIsPlaced(), hides.Load())
+	}
+	until, _ := skydiveStatusSnapshot()["paused_until"].(int64)
+	if until <= 0 {
+		t.Fatalf("cancel phrase lifted the pause: paused_until=%v", until)
+	}
+	if modelCalls.Load() != 0 {
+		t.Fatalf("phrase during pause called model %d times", modelCalls.Load())
+	}
+}
+
+func TestSkydivePauseDropsDecisionsWithoutDisarming(t *testing.T) {
+	app := skydiveV6Arm(t)
+	var modelCalls, voiceCalls atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	skydiveRunVoiceBeat = skydiveV6VoiceStub(&voiceCalls)
+	if _, err := app.SkydivePause(30); err != nil {
+		t.Fatal(err)
+	}
+	_ = app.SkydiveHearPartial("打开记事本")
+	_ = app.SkydiveFinishUtterance("打开记事本")
+	if !skydiveArmed() {
+		t.Fatal("pause disarmed")
+	}
+	if got := skydiveStatusSnapshot()["phase"]; got != "on" {
+		t.Fatalf("phase=%v want on", got)
+	}
+	if modelCalls.Load() != 0 || voiceCalls.Load() != 0 {
+		t.Fatalf("dropped decisions ran: model=%d voice=%d", modelCalls.Load(), voiceCalls.Load())
+	}
+}
+
+func TestSkydiveResumeDoesNotReplayPausedEvents(t *testing.T) {
+	app := skydiveV6Arm(t)
+	var modelCalls, voiceCalls atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	skydiveRunVoiceBeat = skydiveV6VoiceStub(&voiceCalls)
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+	if _, err := app.SkydivePause(30); err != nil {
+		t.Fatal(err)
+	}
+	_ = app.SkydiveHearPartial("打开记事本")
+	_ = app.SkydiveFinishUtterance("打开记事本")
+	if _, err := app.SkydiveResume(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if !skydiveArmed() {
+		t.Fatal("resume disarmed")
+	}
+	if modelCalls.Load() != 0 || voiceCalls.Load() != 0 {
+		t.Fatalf("resume replayed paused events: model=%d voice=%d", modelCalls.Load(), voiceCalls.Load())
+	}
+	skydiveRT.mu.Lock()
+	pending := skydiveRT.pendingWake
+	partialHas := skydiveRT.partialHas
+	skydiveRT.mu.Unlock()
+	if pending || partialHas {
+		t.Fatalf("pending=%v partialHas=%v after resume", pending, partialHas)
+	}
+	// Fresh speech after resume still runs normally.
+	if err := app.SkydiveHearPartial("打开记事本"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveWaitFor(t, 2*time.Second, func() bool {
+		return modelCalls.Load() == 1 && skydiveIdleForTest()
+	}, "fresh speech after resume did not run")
+}
+
+func TestSkydiveDiffLegacySwitchRollsBack(t *testing.T) {
+	t.Setenv("MACLAW_SKYDIVE_DIFF", "")
+	prev := skydiveV6UniformGrid(100)
+	next := skydiveV6UniformGrid(101)
+	if wake, ratio, _ := skydiveDiffFrames(skydiveFrame{pixels: prev}, skydiveFrame{pixels: next}, time.Second, false, false); wake {
+		t.Fatalf("default tolerance ignored a ±1 change? ratio=%v", ratio)
+	}
+	t.Setenv("MACLAW_SKYDIVE_DIFF", "legacy")
+	if wake, ratio, _ := skydiveDiffFrames(skydiveFrame{pixels: prev}, skydiveFrame{pixels: next}, time.Second, false, false); !wake || ratio < 0.99 {
+		t.Fatalf("legacy switch did not compare exact inequality: wake=%v ratio=%v", wake, ratio)
+	}
+}
+
+// ---- Review round 6: control-cancel snapshot (cancel-mark / pause race) ----
+
+func TestSkydiveCancelMarkDuringWakeObserveAbortsWithoutModelCall(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel func(*App)
+	}{
+		{
+			name: "cancel phrase",
+			cancel: func(app *App) {
+				skydiveHandleCancelMarkPhraseGo("取消")
+			},
+		},
+		{
+			name: "pause",
+			cancel: func(app *App) {
+				_, _ = app.SkydivePause(30)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := skydiveV6Arm(t)
+			skydiveForegroundForTest(t, "Notepad")
+			var modelCalls, dispatched atomic.Int64
+			skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+				modelCalls.Add(1)
+				return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}, nil
+			}
+			skydiveToolDispatch = func(skydiveToolCall) string {
+				dispatched.Add(1)
+				return "clicked"
+			}
+			skydiveObserveForWake = func(string) (string, string, int, int) {
+				// The cancellation lands while the wake is observing the screen,
+				// after it already claimed the wake and before it starts an actor.
+				tc.cancel(app)
+				return "screen", "", 0, 0
+			}
+			skydiveRT.mu.Lock()
+			skydiveRT.utterance = "打开记事本"
+			skydiveRT.utteranceAt = skydiveNowFn()
+			skydiveRT.mu.Unlock()
+			skydiveRunWake(app)
+			if modelCalls.Load() != 0 || dispatched.Load() != 0 {
+				t.Fatalf("cancelled wake still ran: model=%d dispatched=%d", modelCalls.Load(), dispatched.Load())
+			}
+			if !skydiveArmed() {
+				t.Fatal("cancellation disarmed skydive")
+			}
+			if pending, _ := skydiveStatusSnapshot()["pending_wake"].(bool); pending {
+				t.Fatal("cancelled wake re-queued pending_wake")
+			}
+			skydiveRT.mu.Lock()
+			wakeRunning := skydiveRT.wakeRunning
+			utterance := skydiveRT.utterance
+			utteranceAt := skydiveRT.utteranceAt
+			skydiveRT.mu.Unlock()
+			if wakeRunning {
+				t.Fatal("cancelled wake left wakeRunning set")
+			}
+			if tc.name == "cancel phrase" && (utterance != "" || !utteranceAt.IsZero()) {
+				t.Fatalf("cancel phrase kept stale sentence freshness: utterance=%q at=%v", utterance, utteranceAt)
+			}
+		})
+	}
+}
+
+func TestSkydiveCancelMarkAfterClaimAbortsWakeBeforeObserve(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveForegroundForTest(t, "Notepad")
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+	var modelCalls, dispatched atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}, nil
+	}
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched.Add(1)
+		return "clicked"
+	}
+	_, epoch := skydiveRuntimeSnapshot()
+	skydiveRT.mu.Lock()
+	skydiveRT.utterance = "打开记事本"
+	skydiveRT.utteranceAt = skydiveNowFn()
+	skydiveRT.mu.Unlock()
+	skydiveMarkPendingWake(epoch, app)
+	ep, ok := skydiveClaimPendingWake(epoch)
+	if !ok {
+		t.Fatal("pending wake was not claimed")
+	}
+	// The cancel-mark phrase lands after the claim and before the worker starts.
+	if err := app.SkydiveHearPartial("取消"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveRunWakeBeat(app, ep)
+	skydiveRT.mu.Lock()
+	if skydiveRT.wakeEpoch == epoch {
+		skydiveRT.wakeRunning = false
+	}
+	skydiveRT.mu.Unlock()
+	if modelCalls.Load() != 0 || dispatched.Load() != 0 {
+		t.Fatalf("stale claimed wake still ran: model=%d dispatched=%d", modelCalls.Load(), dispatched.Load())
+	}
+	if pending, _ := skydiveStatusSnapshot()["pending_wake"].(bool); pending {
+		t.Fatal("stale claimed wake queued pending_wake")
+	}
+	if !skydiveArmed() {
+		t.Fatal("cancel phrase disarmed skydive")
+	}
+}
+
+func TestSkydiveCancelMarkDuringVoiceObserveAbortsWithoutModelCall(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveForegroundForTest(t, "Notepad")
+	skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
+	var modelCalls, dispatched atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		return skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": "你好"}}, nil
+	}
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched.Add(1)
+		return "typed"
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) {
+		skydiveHandleCancelMarkPhraseGo("取消")
+		return "screen", "", 0, 0
+	}
+	if err := app.SkydiveFinishUtterance("打开记事本"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveWaitFor(t, 2*time.Second, skydiveIdleForTest, "voice worker did not stop after cancel")
+	if modelCalls.Load() != 0 || dispatched.Load() != 0 {
+		t.Fatalf("cancelled voice still ran: model=%d dispatched=%d", modelCalls.Load(), dispatched.Load())
+	}
+	if !skydiveArmed() {
+		t.Fatal("cancel phrase disarmed skydive")
+	}
+	if pending, _ := skydiveStatusSnapshot()["pending_wake"].(bool); pending {
+		t.Fatal("cancelled voice queued pending_wake")
+	}
+}
+
+func TestSkydiveCancelMarkDuringPartialObserveAbortsWithoutModelCall(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveForegroundForTest(t, "Notepad")
+	var modelCalls, dispatched atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}, nil
+	}
+	skydiveToolDispatch = func(skydiveToolCall) string {
+		dispatched.Add(1)
+		return "clicked"
+	}
+	skydiveObserveForWake = func(string) (string, string, int, int) {
+		skydiveHandleCancelMarkPhraseGo("取消")
+		return "screen", "", 0, 0
+	}
+	if err := app.SkydiveHearPartial("打开记事本"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveWaitFor(t, 2*time.Second, skydiveIdleForTest, "partial worker did not stop after cancel")
+	if modelCalls.Load() != 0 || dispatched.Load() != 0 {
+		t.Fatalf("cancelled partial still ran: model=%d dispatched=%d", modelCalls.Load(), dispatched.Load())
+	}
+	if !skydiveArmed() {
+		t.Fatal("cancel phrase disarmed skydive")
+	}
+	if pending, _ := skydiveStatusSnapshot()["pending_wake"].(bool); pending {
+		t.Fatal("cancelled partial queued pending_wake")
+	}
+}
+
+func TestSkydiveCancelMarkDuringWakeModelCallDoesNotRequeuePendingWake(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error)
+	}{
+		{
+			name: "model error",
+			call: func(_ context.Context, app *App, _, _, _ string, _, _ int) (skydiveToolCall, error) {
+				skydiveHandleCancelMarkPhraseGo("取消")
+				return skydiveToolCall{}, errors.New("model down")
+			},
+		},
+		{
+			name: "action after cancel",
+			call: func(_ context.Context, app *App, _, _, _ string, _, _ int) (skydiveToolCall, error) {
+				skydiveHandleCancelMarkPhraseGo("取消")
+				return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}, nil
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := skydiveV6Arm(t)
+			skydiveForegroundForTest(t, "Notepad")
+			skydiveObserveForWake = func(string) (string, string, int, int) { return "screen", "", 0, 0 }
+			var modelCalls, dispatched atomic.Int64
+			skydiveAskModel = func(ctx context.Context, a *App, sys, user, observe string, w, h int) (skydiveToolCall, error) {
+				modelCalls.Add(1)
+				return tc.call(ctx, a, sys, user, observe, w, h)
+			}
+			skydiveToolDispatch = func(skydiveToolCall) string {
+				dispatched.Add(1)
+				return "clicked"
+			}
+			skydiveRunWake(app)
+			if modelCalls.Load() != 1 || dispatched.Load() != 0 {
+				t.Fatalf("cancelled model call ran unexpectedly: model=%d dispatched=%d", modelCalls.Load(), dispatched.Load())
+			}
+			if !skydiveArmed() {
+				t.Fatal("cancel phrase disarmed skydive")
+			}
+			if pending, _ := skydiveStatusSnapshot()["pending_wake"].(bool); pending {
+				t.Fatal("cancelled wake re-queued pending_wake after the model returned")
+			}
+			skydiveRT.mu.Lock()
+			failures := skydiveRT.modelFailures
+			skydiveRT.mu.Unlock()
+			if failures != 0 {
+				t.Fatalf("cancelled model call counted as a model failure: %d", failures)
+			}
+		})
+	}
+}

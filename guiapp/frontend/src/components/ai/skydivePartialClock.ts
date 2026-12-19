@@ -146,6 +146,8 @@ export interface SkydivePartialClock {
     tick(now: number): Promise<void>;
     end(finalText: string): Promise<void>;
     cancel(): void;
+    /** Drops the current sentence buffer without stopping capture. */
+    discardSentence(): void;
     /** Marks a speech endpoint discovered by the backend VAD. */
     noteSpeechEnd(): void;
 }
@@ -191,6 +193,7 @@ export function createSkydivePartialClock(
     let endpointPending = false;
     let lastHeardText = '';
     let lastPartialKey = '';
+    let sentenceGen = 0;
     const report = (err: unknown) => {
         try {
             handlers.onError?.(err);
@@ -198,7 +201,7 @@ export function createSkydivePartialClock(
             // A failed reporter must not leave an unhandled rejection.
         }
     };
-    const resetSentence = () => {
+    const clearSentence = () => {
         chunks = [];
         totalSamples = 0;
         heardSpeech = false;
@@ -207,15 +210,20 @@ export function createSkydivePartialClock(
         lastHeardText = '';
         lastPartialKey = '';
     };
-    const encodeCurrent = () => {
-        const merged = new Float32Array(totalSamples);
+    const resetSentence = () => {
+        sentenceGen++;
+        clearSentence();
+    };
+    const encodeChunks = (list: Float32Array[], total: number) => {
+        const merged = new Float32Array(total);
         let off = 0;
-        for (const chunk of chunks) {
+        for (const chunk of list) {
             merged.set(chunk, off);
             off += chunk.length;
         }
         return skydiveEncodeWavB64(merged, sampleRate);
     };
+    const encodeCurrent = () => encodeChunks(chunks, totalSamples);
     const tailSamples = (count: number): Float32Array => {
         const n = Math.max(0, Math.min(totalSamples, Math.round(count)));
         const out = new Float32Array(n);
@@ -231,16 +239,25 @@ export function createSkydivePartialClock(
     const finalizeEndpoint = async (now: number) => {
         inflight = true;
         lastTick = now;
+        // Detach the finished sentence before transcribing: audio that arrives
+        // while the endpoint transcribes belongs to the next sentence and must
+        // survive, instead of being wiped when this call finishes.
+        const pendingChunks = chunks;
+        const pendingSamples = totalSamples;
+        const fallbackText = lastHeardText;
+        clearSentence();
+        sentenceGen++;
+        const gen = sentenceGen;
         try {
-            const wav = encodeCurrent();
+            const wav = encodeChunks(pendingChunks, pendingSamples);
             let text = '';
             try {
                 text = (await handlers.transcribe(wav)).trim();
             } catch (err) {
-                report(err);
+                if (gen === sentenceGen) report(err);
             }
-            const finalText = (text || lastHeardText).trim();
-            if (!stopped) {
+            const finalText = (text || fallbackText).trim();
+            if (!stopped && gen === sentenceGen) {
                 try {
                     await handlers.finish(finalText);
                 } catch (err) {
@@ -248,7 +265,6 @@ export function createSkydivePartialClock(
                 }
             }
         } finally {
-            resetSentence();
             inflight = false;
         }
     };
@@ -296,12 +312,21 @@ export function createSkydivePartialClock(
             lastTick = now;
             inflight = true;
             try {
+                // B2 windowing only serves live partials: the request carries
+                // the tail window and its transcript is displayed as-is. The
+                // plan's prefix-merge fallback is the documented degradation
+                // ("退化为只显示窗口文本"); the endpoint path below still
+                // transcribes the whole buffer for finish.
                 const usePcm = typeof handlers.transcribePcm === 'function' && windowSeconds > 0;
+                const gen = sentenceGen;
                 const text = usePcm
                     ? (await handlers.transcribePcm!(tailSamples(sampleRate * windowSeconds), sampleRate)).trim()
                     : (await handlers.transcribe(encodeCurrent())).trim();
+                // A cancel-mark discard that landed while transcribing owns
+                // the sentence now; this older transcript must be dropped.
+                if (stopped || gen !== sentenceGen) return;
                 if (text) lastHeardText = text;
-                if (!stopped && text) {
+                if (text) {
                     const shortcut = skydiveStopPhrase(text) || skydiveCancelMarkPhrase(text);
                     if (shortcut || !skydivePartialTextIsNoise(text)) {
                         const key = skydivePartialTextKey(text);
@@ -330,8 +355,21 @@ export function createSkydivePartialClock(
             stopped = true;
             resetSentence();
         },
+        discardSentence() {
+            // Cancel-mark phrase: drop the cancelled sentence's audio without
+            // stopping capture, so a later endpoint cannot replay it as a
+            // finish (which would start a fresh voice decision for the
+            // cancelled request).
+            if (stopped) return;
+            resetSentence();
+        },
         noteSpeechEnd() {
-            if (!stopped && heardSpeech) endpointPending = true;
+            // A backend VAD endpoint is authoritative: Silero can locate the end
+            // of a quiet utterance whose chunk RMS never crossed our local
+            // threshold. Ignore it when no audio is buffered.
+            if (stopped || totalSamples === 0) return;
+            heardSpeech = true;
+            endpointPending = true;
         },
     };
 }
@@ -341,6 +379,8 @@ export interface SkydivePartialCaptureOptions {
     onFatal?: (err: unknown) => void;
     /** Live partial recognition text; fires alongside SkydiveHearPartial. */
     onPartial?: (text: string) => void;
+    /** Whole-sentence cancel-mark phrase matched: clear any shown subtitle/caption. */
+    onCancelMark?: () => void;
     /** Per-chunk microphone loudness (RMS) for the live waveform. */
     onLevel?: (rms: number) => void;
     /** Test seam mirroring SkydivePartialClockOptions.partialMinMs. */
@@ -370,6 +410,7 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
     let timer: number | null = null;
     let clock: SkydivePartialClock | null = null;
     let stopMic: (() => void) | null = null;
+    let resetVadStream: (() => void) | null = null;
     const stopLocal = () => {
         if (timer !== null) {
             window.clearInterval(timer);
@@ -397,6 +438,7 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
         }
         stopMic?.();
         stopMic = null;
+        resetVadStream = null;
         clock?.cancel();
         clock = null;
     };
@@ -435,6 +477,13 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
             // Disarm is best-effort here; the Go side also intercepts stop phrases.
         }
     };
+    const notifyCancelMark = () => {
+        try {
+            options.onCancelMark?.();
+        } catch {
+            // A failed panel reporter must not break the capture loop.
+        }
+    };
     const handleHear = (text: string) => {
         if (skydiveStopPhrase(text)) {
             clearPartialText();
@@ -444,6 +493,9 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
         }
         if (skydiveCancelMarkPhrase(text)) {
             clearPartialText();
+            notifyCancelMark();
+            clock?.discardSentence();
+            resetVadStream?.();
             return SkydiveHearPartial(text);
         }
         try {
@@ -462,6 +514,7 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
         }
         if (skydiveCancelMarkPhrase(text)) {
             clearPartialText();
+            notifyCancelMark();
         }
         return typeof SkydiveFinishUtterance === 'function' ? SkydiveFinishUtterance(text) : Promise.resolve();
     };
@@ -519,6 +572,17 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                     }
                 });
             };
+            resetVadStream = () => {
+                if (!vadBinding) return;
+                vadChain = vadChain.then(async () => {
+                    if (closed) return;
+                    try {
+                        await vadBinding('', sampleRate, true);
+                    } catch {
+                        // VAD unavailable: the RMS endpoint remains the fallback.
+                    }
+                });
+            };
             clock = createSkydivePartialClock({
                 transcribe: (wav) => TranscribeAudioBase64(wav),
                 transcribePcm,
@@ -563,12 +627,19 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                     url = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
                     await audio.audioWorklet.addModule(url);
                     if (closed) return;
-                    const node = new Ctor('skydive-capture');
+                    // AudioWorkletNode's constructor requires the owning context and the
+                    // processor name; omitting the context throws and silently drops the
+                    // capture path back to the deprecated ScriptProcessor.
+                    const node = new Ctor(audio, 'skydive-capture');
                     node.port.onmessage = (event: MessageEvent) => {
                         const data = event.data;
                         if (data instanceof Float32Array) pushChunk(data);
-                        else if (ArrayBuffer.isView(data)) pushChunk(new Float32Array(data.buffer, data.byteOffset, data.length));
-                        else if (data instanceof ArrayBuffer) pushChunk(new Float32Array(data));
+                        else if (ArrayBuffer.isView(data)) {
+                            const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+                            const floats = new Float32Array(Math.floor(bytes.byteLength / 4));
+                            new Uint8Array(floats.buffer).set(bytes.subarray(0, floats.byteLength));
+                            pushChunk(floats);
+                        } else if (data instanceof ArrayBuffer) pushChunk(new Float32Array(data));
                     };
                     source.connect(node);
                     node.connect(audio.destination);

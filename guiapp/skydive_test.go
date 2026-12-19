@@ -44,6 +44,7 @@ func withSkydiveArmHooks(t *testing.T) string {
 	prevLLMConfig := skydiveLLMConfig
 	prevPrewarm := skydivePrewarmASR
 	prevTranscribeWAV := skydiveTranscribeWAVFn
+	prevSendMessage := skydiveSendAssistantMessage
 	dir := t.TempDir()
 	path := filepath.Join(dir, "lease.json")
 	now := time.Now()
@@ -93,6 +94,7 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveLLMConfig = prevLLMConfig
 		skydivePrewarmASR = prevPrewarm
 		skydiveTranscribeWAVFn = prevTranscribeWAV
+		skydiveSendAssistantMessage = prevSendMessage
 		skydiveResetActingForTest()
 		skydiveRT.mu.Lock()
 		skydiveRT.app = nil
@@ -101,6 +103,7 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveRT.pendingWake = false
 		skydiveRT.voiceRunning = false
 		skydiveRT.voiceWorkerEpoch = 0
+		skydiveRT.voicePartialGen = 0
 		skydiveRT.modelFailures = 0
 		skydiveRT.backoffUntil = time.Time{}
 		skydiveRT.noVoiceActions = 0
@@ -112,6 +115,12 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveRT.lastFrameAt = time.Time{}
 		skydiveRT.actionAt = time.Time{}
 		skydiveRT.loopDones = nil
+		skydiveRT.recentBeats = nil
+		skydiveRT.recentSigs = nil
+		skydiveRT.failedSigs = map[string]int{}
+		skydiveRT.escalated = false
+		skydiveRT.pausedUntil = time.Time{}
+		skydiveRT.diagRing = nil
 		skydiveRT.mu.Unlock()
 		skydiveResetPartials()
 		skydiveQuiet.Store(false)
@@ -1223,7 +1232,7 @@ func TestSkydiveThreeFieldQuestionDoesNotClick(t *testing.T) {
 	if clicks != 0 {
 		t.Fatalf("done question clicked: %d", clicks)
 	}
-	if !strings.Contains(asked, "做完了没有") || !strings.Contains(asked, "要不要继续") || !strings.Contains(asked, "下一步") {
+	if !strings.Contains(asked, "\"done\"") || !strings.Contains(asked, "\"continue\"") || !strings.Contains(asked, "\"next\"") {
 		t.Fatalf("prompt=%q", asked)
 	}
 

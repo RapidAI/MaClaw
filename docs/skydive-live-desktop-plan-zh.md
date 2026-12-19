@@ -196,7 +196,7 @@ SoM 编号框只发给模型。按下之前在目标上画一个圈，人能看�
 
 **6. 核对，和这一轮的图**
 
-新图留给下一次决定。只有模型声称做完，或同一动作来回振荡，才再问一次。这一问不点击。问法固定为三字段：做完了没有、要不要继续、下一步。有 Cua Driver 时，窗口是否存在仍可另走 `computer_verify`，不拿它代替这三字段。
+新图留给下一次决定。只有模型声称做完，或同一动作来回振荡，才再问一次。这一问不点击。C1 起问法固定为纯 JSON `{"done":bool,"continue":bool,"next":"...","escalate":false,"say":"..."}`，解析容忍 fenced block 与宽松布尔（bool/0-1/是-否），并保留旧三字段自然语言的兼容判定；解析失败的按未完成、不解除处理，不自动重问。有 Cua Driver 时，窗口是否存在仍可另走 `computer_verify`，不拿它代替核对。
 
 这一轮的裁剪按时间留在内存里，解除时丢掉，不进知识库，不写长期屏幕档案。助手要说的短句走底部一条字幕，不新开卡片。
 
@@ -222,7 +222,7 @@ SoM 编号框只发给模型。按下之前在目标上画一个圈，人能看�
 - 武装期间 `computer_script` 被拒绝。
 - 刷新图的时间晚于点击，并且就是 session 上 `ApplyRefreshCapture` 记下的那张。等不到 400ms 时结果是刷新失败，不是旧图，也不是另一张未入库的截图。抓取时圈不在图里；圈的出现不使差分过线。
 - `skydive` session 步数用尽、窗口无响应或输入被拒时只停 Skydive，其它 owner 的 session 仍能 `computer_click`。下一次武装在确认没有暂停、没有停止之后调用 `ResetSteps`、`ClearInputDenied`、`ClearWindowHung`，暂停标志还在。`ResetControl` 不被调用。
-- 一次屏幕唤醒里第二个会动前台的工具被拒绝。三字段那一问不产生点击。
+- 一次屏幕唤醒里第二个会动前台的工具被拒绝。核对那一问不产生点击。
 - Skydive 不调用 `setComputerUseTurnVision`。发给这一轮模型的图像素尺寸等于 `VisionWidth`，不是 `ScreenshotB64`。观察返回后，只有槽里仍是这次写下的图时才写回 `pendingModelImage` 和 `lastModelImage`。没有这次观察时，`MapVisionClick` 不换算，`x,y` 不被当成已经对齐的落点。文本模式仍拒绝像素点击。
 - 武装期间助手语音的开始不调用 `getUserMedia`。解除之后可以再开。
 - 一次 Skydive 工具调用返回后，`globalComputerUse.session` 与调用前是同一个指针。`GetComputerUseStatus` 的步数不是 Skydive 这一轮的。
@@ -257,7 +257,7 @@ v5 评审的未确认项全部按推荐默认实现，代码、测试与本节�
 
 ### 状态与提交闸门（PR-1/PR-4）
 
-- 状态结构固定 `{seq, armed, phase, reason, pending_wake, session_key}`；`SkydiveStatus`/`SkydiveArm`/`SkydiveDisarm`/`SkydiveMicFailed` 返回同一结构并发出 `skydive:status` 事件。`reason` 覆盖 `disarmed`、`paused`、`stopped`、`lease_lost`、`steps_exhausted`、`window_hung`、`input_denied`、`mic_failed`、`chat_busy`、`backoff`、`whitelist_denied`、`stale_observe`、`partial_budget`、`no_voice`、`done`、`security_window`。
+- 状态结构固定 `{seq, armed, phase, reason, pending_wake, session_key}`；`SkydiveStatus`/`SkydiveArm`/`SkydiveDisarm`/`SkydiveMicFailed` 返回同一结构并发出 `skydive:status` 事件。`reason` 覆盖 `disarmed`、`paused`、`stopped`、`lease_lost`、`steps_exhausted`、`window_hung`、`input_denied`、`mic_failed`、`chat_busy`、`backoff`、`whitelist_denied`、`stale_observe`、`partial_budget`、`no_voice`、`done`、`security_window`、`escalated`、`repeat_failed`。
 - 单决策者：`skydiveActorMu` 串行 observe→model→commit；partial 到达时 `SkydiveHearPartial` 立即返回、更新代次并在锁内 `skydiveCancelActorLocked` 抢占旧 wake/旧 partial（`actorGen++` + 取消 actor ctx）。wake 单飞 worker + `pendingWake` 合并；partial 活跃时 wake 只置 `pending_wake`，句尾或 partial 队列清空且语音仍新鲜、非退避且屏幕空闲时补跑一次；`skydiveClaimPendingWake`、`SkydiveFinishUtterance` 与 partial worker 都在 `skydiveRT.mu` 内原子认领 `pending_wake`（置 `wakeRunning`），同一请求不会被两个 worker 重复拉起。进入 observe 前先拿 `skydiveActorMu` 再经 `beginSkydiveChat` 获取屏幕：另一轮 chat computer use 或 MBot 占屏都记 `reason=chat_busy` + `pending_wake`，不嵌套、不忙等；观察期间到达的 partial 让位给下一拍，不花旧观察的模型调用。
 - 提交闸门：`skydiveCommitAction` 先做来源白名单/单动作/重复检查，再等 `skydiveInject`，在锁内重查 armed、epoch、actorGen、observeGen、partial 预算、退避、屏幕占用、租约与 `acceptanceDriving`；`inFlightTools` 从 dispatch 前到 `restoreSnap` 后计数。模型/等锁阶段解除立即 release+forget；工具阶段解除 deferred release，重武装后旧 epoch 的 cleanup 不生效。提交成功才写入 `lastAction`、预算、`noVoiceActions`、`observeGen++` 与 `markActing`；中途被解除的工具不算进新一轮状态与 reason。
 - 阈值：模型超时 wake 45s / partial 15s；模型错误从第 3 次起进入退避 30s→60s→120s→上限 5min，连续 6 次 toast“模型连续失败，Skydive 已关闭。”并以 `reason=backoff` 解除；连续 5 次无新鲜语音的成功移动动作 toast“长时间没有新的语音，Skydive 已关闭。”并以 `reason=no_voice` 解除；`SkydiveArm` 预检 ASR 与模型配置，预检失败不改写已武装状态；武装与解除清空 `actingUntil` 窗口。
@@ -271,3 +271,70 @@ v5 评审的未确认项全部按推荐默认实现，代码、测试与本节�
 - 删除死代码 `skydiveStagePartial/skydiveTakePartial/skydivePartialBusy/skydivePartialBeginTranscribe/skydivePartialEndTranscribe`；旧注释“可同时运行”迁移为观察代次/单决策者说明；`TestSkydiveObserveFlagStaysOnTheGoroutineThatObserved` 保留 per-goroutine 观察代次语义。
 - 前端 `useVoiceInput.ts` 导出 `voiceInputBusy()`（starting / listening / holdRecording）；`SkydiveRailButton.tsx` 状态 reducer 只接受更大 `seq`，`EventsOn('skydive:status')` 在 StrictMode 下只保留一个订阅并在 cleanup 取消，捕获 effect 只依赖 active 布尔（on→acting 不重启采集），开启前检查 `IsASRReady`，麦克风致命错误调用 `SkydiveMicFailed`。
 - 测试：Go 新增 `guiapp/skydive_v5_test.go` 覆盖状态契约与 seq 事件、陈旧 actor/observe 代次拒绝、来源白名单、安全窗口不观察、三字段文本消费与不点击、句级 5 次预算连续 6 句、模型退避与 6 次熔断、无语音 5 次解除、最新 utterance 与不可信观察、diff 需新鲜语音、fresh-frame 命中/超时、刷新超时清旧图、模型阶段立即释放、工具阶段 deferred release 与旧 cleanup 失效、MBot 与普通 chat 占屏不忙等及释放后 pending_wake 补跑、pending_wake 原子认领只消费一次、句尾补跑 pending_wake、过期三字段核对不解除新语音会话、preflight 拒绝、解除清空状态；前端新增 `skydiveStatus.test.ts`、`skydivePartialClock.v5.test.ts`、`skydiveRailButton.test.tsx` 并扩展 `skydiveMicrophone.test.tsx`。
+
+
+## 第 6/7 版实施同步（PR-1..PR-11）
+
+按 `docs/skydive-review-improvement-plan-zh.md` 第 7 版实施 Phase A–C（PR-1..PR-11；Phase D 与 C4b 未做）。以下为对既有合同的扩展与同步，实现与 `guiapp/skydive_v6_test.go` 对齐：
+
+- **核对（C1）**：`skydiveCheckPrompt` 只教纯 JSON `{"done":bool,"continue":bool,"next":"...","escalate":false,"say":"..."}`；`parseSkydiveCheck` 容忍 fenced、宽松布尔与「是/否」；非 JSON 走旧自然语言兼容（`skydiveCheckSaysStop`），无法识别时按未完成、不解除并记录一次诊断。气泡文案仍为 `Skydive 核对：<say>`（`say` 经 `skydiveParseSay` 清洗/限 40 字）；`done` 或显式 `continue:false` 时 toast 并以 `reason=done` 解除；核对失败与主模型共用失败计数与退避。
+- **escalate（C2）**：wake/voice（以及核对 JSON 的 `escalate:true`）可返回 `{"tool":"escalate","reason":"...","say":"..."}`；partial 不允许，仍走 `whitelist_denied`。处理顺序固定为：先以 `reason=escalated` 解除 Skydive（取消 actor、清 `pendingWake`、隐藏圆窗、释放屏幕与麦克风），再异步经 `SendAIAssistantMessage`（`HostAuthored:true`，`ProjectPath=projectPathFromSessionOwnerID(sessionKey)`）发送「Skydive 需要你接手：<reason>」+ 当前前台标题 + 最近动作摘要；每句一次，reason 经 `redactCredentialText` 脱敏，永不点击。
+- **状态合同扩展（C4a）**：固定六键 `{seq, armed, phase, reason, pending_wake, session_key}` 不变，新增可选键 `paused_until`（Unix 秒，0 = 未暂停）。`reason` 枚举新增 `escalated`、`repeat_failed`。前端 `skydiveStatus.ts` 对缺省字段兼容。
+- **有界决策记忆（B3）**：内存保留最近 6 步结构化摘要（source、工具名、参数键名、`text` 长度、成功/失败状态、diffRatio；不保存工具输出原文，因为输出可能携带窗口标题/元素标签等屏幕文本；也不含 `args` 原文或 `computer_type` 文本），Arm/Disarm 清空；wake/voice/partial 提示追加「最近几步」块（≤360 rune）。同一动作签名连续失败 2 次后提交闸门以 `reason=repeat_failed` 拒绝。
+- **诊断环（C3）**：`App.SkydiveDiagnostics()` 返回内存快照（64 条上界、并发安全、Arm/Disarm 不清空）；字段仅 `ts/source/phase/reason/diff_ratio/model_ms/image_included/image_dropped_reason/tool/arg_keys/text_len/arg_hash/result_ok/partial_text_len/check_verdict`，另含 diff 可选 `changed_rect`（`x,y,w,h` 坐标串）与 escalate 发送失败条目（`phase=escalate, reason=send_error`）；不存截图、屏幕文本、输入文本与 `args` 原文，含 `text` 的参数不参与哈希。默认不落盘，仅当 `MACLAW_SKYDIVE_DIAG_DIR` 设置时追加 JSONL。
+- **停语与软暂停（C4a）**：整句停语（`停/停止/别动了/别动/停下/停一下/stop`）与取消标注（`取消/清除标注/取消标注/清除标记`）前后端同表，整句匹配（规范化 key ≤6 字符，不做包含匹配）零模型直接处理：停语立即解除并取消 actor/pendingWake/在飞语音；取消语清空落点与圆窗、取消在飞决策但保持武装与麦克风。`SkydivePause(seconds)` 保持 armed/麦克风/阶段枚举不变，丢弃而非排队 partial/diff（不刷新 `utteranceAt`、清 `pendingWake` 与 partial 缓冲），暂停期间停语/取消语仍生效；`SkydiveResume()` 不补跑暂停期间事件。动作可读 caption 与核对气泡经 `ai-assistant-token`（`request_id` 前缀 `skydive-`）在 rail 面板字幕行展示。
+- **回滚开关**：`MACLAW_SKYDIVE_VOICE=off`（关闭句尾 voice 决策）、`MACLAW_SKYDIVE_PARTIAL_FULL=1`（partial 整段转写）、`MACLAW_SKYDIVE_DIFF=legacy`（回到 B1 前 32×32 严格不等差分、无掩码/阈值抬高）、`MACLAW_SKYDIVE_DIAG_DIR`（显式开启 JSONL 诊断落盘，默认关闭）。
+
+### 第 7 版查缺补漏同步（2026-12-19）
+
+对照改进计划逐项核对后的补齐：
+- **C1 核对 prompt**：`skydiveAskCheck` 在 JSON 核对指令后追加与 wake/voice/partial 同一份「最近几步」结构化摘要（`skydiveRecentBeatsPrompt()`），不引入屏幕文本或输入原文；`TestSkydiveCheckPromptCarriesRecentBeats` 固定。
+- **C2 escalate 失败**：发送失败不再静默：写一条 `phase=escalate, reason=send_error` 诊断并 toast「Skydive：没能把问题交给助手。」，不自动重试；`TestSkydiveEscalateSendFailureToastsWithoutRetry` 固定。
+- **B1/B3 changed-rect**：差分结果的 `changed/changedRatio` 写回刚采集的帧元数据（`skydiveRT.frames` 环兼作 B3 最近帧来源）；diff 诊断条目带可选 `changed_rect`（`x,y,w,h` 坐标串），B3 beat 记录同步 `ChangedRect`；`TestSkydiveLoopRecordsChangedRectInFrameMetadataAndDiag` 固定。
+- **B2 滑窗退化与长句**：超过窗口的实时 partial 按计划退化为只显示当前窗口文本（不做前缀合并），只影响 `hear`/字幕；句尾 `finalizeEndpoint` 仍对整段缓冲转写并 `finish`；`TestSkydiveTranscribePCMMatchesWAVAndDropsStaleReq` 增加推理中被新请求覆盖的旧结果丢弃断言，前端 v6 用例固定 >10s 长句整段定稿与短句一致路径。
+- **C4a 取消标注/停语**：新增 Go 用例固定「取消/清除标注」清空落点与圆窗、保持武装且不调模型；前端捕获层新增句尾停语用例（静音端点转写为「停」时直接解除且不调 `SkydiveFinishUtterance`）。停语/取消语在 rail 层由捕获层拦截（rail 单测 mock 了整段采集），语义覆盖落在 `skydivePartialClock.v6.test.ts` 与 `skydive_v6_test.go`。
+- **A5/B3 最近帧读取**：`App.SkydiveDiagnostics()` 增加只读 `latest_frame`（`source/at/changed_ratio/changed_rect/frame_count`，不含像素），使 `skydiveRT.frames` 环在生产代码中正式被读取；新增 `TestSkydiveDiagnosticsExposesLatestFrameMetadataWithoutPixels`。
+- **A4 partial 动作字幕**：partial worker 提交成功且观测非空时也发 `ai-assistant-token` 字幕（`request_id` 复用当前 `skydive-` 轮次或生成 `skydive-partial-*`），`TestSkydivePartialActionEmitsCaptionToken` 固定。
+- **C4a 暂停期间短语**：新增 `TestSkydivePauseStillHonorsStopAndCancelPhrases` 固定暂停中「停止」仍立即解除、「取消」仍清圆窗并保持暂停与武装；前端 `skydiveStatus.test.ts` 增加可选 `paused_until` 载荷兼容用例。
+
+### 第 7 版查缺补漏同步（第二轮）
+
+- **B3 结果摘要隐私**：`skydiveBeatRecord` 不再保存工具输出原文（窗口标题/元素标签可能出现在首行之后或成功文本里），只保留成功/失败状态；提示词、诊断与 `skydiveEscalationText` 都不会带入该文本。`TestSkydiveRecentBeatsExcludeRawScreenText` 与 `TestSkydiveRecentBeatsExcludeTypedText` 改为让工具输出本身含敏感串并断言不泄漏。
+- **A4 say 提示**：wake/partial 提示词补齐 `say` 字段与 40 字说明，与 voice 提示和 `skydiveParseAction`/`skydiveParseSay` 对齐；`TestSkydiveCaptionIsReadableAndClampsSay` 增加三类提示词均包含 `say` 的断言。
+- **reason 文档同步**：状态 `reason` 清单补上实现已有的 `escalated` 与 `repeat_failed`。
+
+### 第 7 版查缺补漏同步（第三轮）
+
+- **A1 定稿 voice 与旧 partial worker 竞态**：voice worker 不再用 `partialWorker` 布尔值判定抢占，而是与定稿瞬间的 `partialGen` 快照 `voicePartialGen` 比较；旧句被取消后尚在收尾的 partial worker 不会让本句定稿语音静默退出，新 partial 到达（`partialGen` 变化或 `partialHas` 为真）仍会抢占。`TestSkydiveVoiceStartsWhileOldPartialWorkerUnwinds` 固定该行为。
+
+### 第 7 版查缺补漏同步（第四轮）
+
+- **A3/C1 连续失败计数**：`skydiveAskCheck` 的模型调用成功后（且结果仍属当前 `armed/actorGen/observeGen`）调用 `skydiveRecordModelSuccess()` 清零 `modelFailures`/退避与 `reason=backoff`，使核对与主模型共用同一「连续失败」阈值语义；过期核对结果仍不触碰新状态。`TestSkydiveCheckSuccessResetsConsecutiveFailures` 固定「失败→成功清零→再失败两次不进第三次退避」。
+
+### 第 7 版查缺补漏同步（第五轮）
+
+- **C2 交接摘要**：`skydiveEscalate` 原先在 `skydiveDisarmWithReason` 之后才调用 `skydiveEscalationText`，而解除会执行 `skydiveResetMemoryLocked()` 清空 `recentBeats`，使计划要求的「最近动作摘要」恒为空。现改为解除前先生成交接文本（含当前前台标题与最近动作摘要），随后仍先解除 Skydive、再异步发送，保持「先解除后交回」顺序与隐私清理不变。`TestSkydiveEscalateKeepsRecentActionsInHandoff` 固定。
+- **B2 VAD 端点**：前端 `noteSpeechEnd()` 不再要求本地 RMS 已过阈值；Silero VAD 给出的端点可直接定稿当前缓冲区（安静语音 RMS 未越线时也能触发），缓冲区为空时忽略。`skydivePartialClock.v6.test.ts` 新增安静语音端点用例。
+- **C1 空核对响应**：`skydiveConsumeCheck` 对空/纯空白核对响应记录一次 `phase=check, check_verdict=empty` 诊断，保持武装、不自动重问；`TestSkydiveEmptyCheckAnswerRecordsDiagnosticWithoutDisarming` 固定。
+
+### 第 7 版查缺补漏同步（第六轮，review/fix/optimize）
+
+- **C4a 控制取消竞态**：取消语（`取消/清除标注` 等）与软暂停原先只取消「已进入 `beginActor` 的 actor」；若 wake/voice/partial 已认领或发起、但还在观察屏幕（尚未 `beginActor`），取消之后它们仍会新建 actor 并提交动作；wake 在模型调用中被取消后，错误路径还会把 `pendingWake` 重新置位并重跑旧句。现 `skydiveRuntime` 增加单调 `cancelSeq`（不随 Arm 复位）：取消语、软暂停与 disarm 走 `skydiveCancelForControlLocked()` 递增它（语音抢占与句尾定稿不递增，仍由 `partialGen`/`voicePartialGen` 及 `pendingWake` 规则处理）；wake 在 `skydiveClaimPendingWake`/`skydiveRunWake`／partial worker 与 `SkydiveFinishUtterance` 的补跑处记录 `wakeCancelSeq` 快照，voice/partial 在发起时记录快照；三路在初始门、观察后检查与 `skydiveBeginActorSince(epoch, 快照)`（同一把 `skydiveRT.mu` 内校验）拒绝过期决策，`skydiveMarkPendingWakeSince` 在取消发生后不再重排 `pendingWake`。取消语同时清空 `utterance/utteranceAt`，旧句在新鲜度 TTL 内不会再被 diff 唤醒发起决策，只有新语音能再次触发。回归：`TestSkydiveCancelMarkDuringWakeObserveAbortsWithoutModelCall`（取消语/暂停两路）、`TestSkydiveCancelMarkAfterClaimAbortsWakeBeforeObserve`、`TestSkydiveCancelMarkDuringVoiceObserveAbortsWithoutModelCall`、`TestSkydiveCancelMarkDuringPartialObserveAbortsWithoutModelCall`、`TestSkydiveCancelMarkDuringWakeModelCallDoesNotRequeuePendingWake`（模型报错/返回动作两路，且取消中断不计模型失败）。
+
+### 第 7 版查缺补漏同步（第七轮，review/fix/optimize）
+
+- **C4a 取消语丢弃当前句音频缓冲**：前端采集时钟命中取消语时原先只清字幕并转给 Go 侧清状态，但时钟仍保留本轮音频；窗口化 partial（6s 尾窗）把「取消」识别为整句后，整段缓冲在静音端点仍会走一次 `finish`（旧句较长时整段转写可能不再是短语，从而对被取消的旧句发起新的 voice 决策），后端 VAD 流也保留旧语音状态。现 `SkydivePartialClock` 新增 `discardSentence()`：丢弃当前句 chunk、识别文本与端点状态并递增句代次（在途 partial 转写结果按代次丢弃），但不变为 stopped、麦克风继续监听；捕获层取消语分支调用 `discardSentence()` 并把后端 VAD 流串行复位（`SkydiveVADFeed('', sampleRate, true)`）。回归：`skydivePartialClock.v6.test.ts` 新增「取消语丢弃整句缓冲后静音端点不触发 finish」「丢弃后在途转写结果不调用 hear」「捕获层取消语清缓冲并复位 VAD、后续静音不 finish」。
+- **B2 前端 AudioWorklet 构造修复**：`AudioWorkletNode` 构造漏传 `AudioContext`（`new Ctor('skydive-capture')`），浏览器中必然抛 `TypeError` 后被 catch 静默回退到已弃用的 `ScriptProcessor`，AudioWorklet 路径实际不可用；现改为 `new Ctor(audio, 'skydive-capture')`，同时修掉通用 `ArrayBufferView` 分支对 `DataView` 读取 `length` 的类型错误（按 `byteLength` 拷贝为 Float32）。新增 AudioWorklet 成功路径用例（断言构造参数为上下文与处理器名、worklet 端口分片能触发转写且不创建 ScriptProcessor），并修复类型检查下测试里 `release` 回调的类型标注；`tsc --noEmit` 现已通过。
+
+### 第 7 版查缺补漏同步（第八轮，review/fix/optimize）
+
+- **C4a 取消语同时清空 rail 动作字幕**：取消/清除标注先前只清 live partial 文本，rail 面板的 `caption`（动作可读气泡/核对气泡）要等离开 on/acting 才消失，不符合计划「清空圆窗/字幕」。现 `SkydivePartialCaptureOptions` 新增 `onCancelMark` 回调，采集层在 partial 与句尾两条取消语分支清 partial 文本后调用它；`SkydiveRailButton` 传入 `() => setCaption('')`，取消语命中即清空字幕且保持武装/监听。回归：`skydiveRailButton.test.tsx` 新增「取消语回调清空 caption」，`skydivePartialClock.v6.test.ts` 捕获用例断言 `onCancelMark` 触发一次。
+- **圆窗矩形原子读取**：`skydiveCircleScreenRect` 原先先查 `skydiveCircleIsPlaced` 再单独加锁读坐标，中间若 `skydiveClearLanding` 清空落点会返回已不存在圆窗的旧矩形，使该帧差分多挖一块掩码；改为同一把 `skydiveLandingMu` 内同时读取 placed 与坐标。
+
+### 第 7 版查缺补漏同步（第九轮，review/fix/optimize）
+
+- **C1 核对回答消费的代次校验**：`skydiveAskCheck` 原先只在调用核对模型前判一次 `stillCurrent`，模型返回后到 `skydiveConsumeCheck` 之间仍有窗口：取消语或软暂停在此时落地会递增 `actorGen`，但旧的 `done`/`escalate`/空回答仍会被消费，可能解除已取消的会话或把过期任务交回助手。现 `skydiveConsumeCheck` 接收发起核对时的 `actorGen/observeGen` 快照，在同一把 `skydiveRT.mu` 内重新校验 `armed/actorGen/observeGen` 后才处理（空响应诊断也在校验之后）；取消后过期的 done 不再解除、escalate 不再发送。回归：`TestSkydiveConsumeCheckIgnoresStaleAnswerAfterCancel` 固定取消语后过期的 done/escalate 回答均被忽略、保持武装。
+
+### 第 7 版查缺补漏同步（第十轮，review/fix/optimize）
+
+- **B2 端点定稿吞掉下一句开头音频**：`finalizeEndpoint` 原先在整段转写与 `finish` 完成后才调用 `resetSentence()` 清空句缓冲；转写期间麦克风仍在采集，用户紧接着说的下一句开头会被这次重置一并清掉。现端点开始即把当前句的 chunk、总采样与回退文本分离出来（`clearSentence()` + `sentenceGen++`），用分离快照编码 WAV；转写期间新到的音频进入新句缓冲，`finally` 只释放 `inflight` 不再清缓冲；取消/丢弃仍通过代次与 `stopped` 生效。回归：`skydivePartialClock.v6.test.ts` 新增「端点转写期间到达的新句音频保留到下一拍并被识别」。
