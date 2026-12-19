@@ -232,8 +232,10 @@ async function main() {
   // ---- maclawsrv Hub identity ---------------------------------------------
   context.adminProfile = function () { return { scope: 'tenant' }; };
   identityItems = [
-    { key: 'public', kind: 'public', id: '', name: '', base_url: 'https://maclawsrv.example', admin_secret_set: true, hub_url: 'https://hub3.maclaw.top', desktop_api_token_set: true, state: 'delivered', reported_hub_url: 'https://hub3.maclaw.top' },
-    { key: 'node-node-a', kind: 'node', id: 'node-a', name: 'node-a', base_url: 'http://srv.node-a.node.invalid', admin_secret_set: true, hub_url: '', desktop_api_token_set: false, state: 'pending', last_error: 'connection refused' }
+    { key: 'public', kind: 'public', id: '', name: '', base_url: 'https://maclawsrv.example', admin_secret_set: true, hub_url: 'https://hub3.maclaw.top', desktop_api_token_set: true, state: 'delivered', reported_hub_url: 'https://old-hub.maclaw.top' },
+    { key: 'node-node-a', kind: 'node', id: 'node-a', name: 'node-a', base_url: 'http://srv.node-a.node.invalid', admin_secret_set: true, hub_url: '', desktop_api_token_set: false, state: 'pending', last_error: 'connection refused' },
+    { key: 'link-b', kind: 'link', id: 'b', name: 'link-b', base_url: 'https://link.example', admin_secret_set: true, hub_url: 'https://hub3.maclaw.top', desktop_api_token_set: true, state: 'delivered', reported_hub_url: 'https://hub3.maclaw.top' },
+    { key: 'link-c', kind: 'link', id: 'c', name: 'link-c', base_url: 'https://unset.example', admin_secret_set: true, hub_url: '', desktop_api_token_set: false, state: '' }
   ];
   ['maclawsrvIdentityCard', 'maclawsrvIdentityList', 'maclawsrvIdentityHubUrl', 'maclawsrvIdentityToken',
     'maclawsrvIdentityNodeToken', 'maclawsrvIdentityRestart', 'maclawsrvIdentitySaveBtn',
@@ -248,20 +250,38 @@ async function main() {
     elements[id].innerHTML = '';
   });
   elements.maclawsrvIdentityRestart.checked = false;
+  // The editor's hidden state is watched through the toggles it receives.
+  const identityFormHidden = [];
+  elements.maclawsrvIdentityForm = element('maclawsrvIdentityForm');
+  elements.maclawsrvIdentityForm.classList = {
+    toggle: function (cls, force) { identityFormHidden.push(force); }
+  };
+  elements.maclawsrvIdentityEditing = element('maclawsrvIdentityEditing');
 
   const identityLoadBefore = calls.length;
   await context.loadMaclawsrvIdentities();
   assert(calls.length === identityLoadBefore + 1, 'the identity list is loaded');
+  assert(identityFormHidden[identityFormHidden.length - 1] === true, 'the editor stays hidden while no row is edited');
   const identityHTML = String(elements.maclawsrvIdentityList.innerHTML);
   assert(identityHTML.indexOf('https://hub3.maclaw.top') !== -1, 'a row shows the Hub address');
   assert(identityHTML.indexOf('connection refused') !== -1, 'a row shows why the push failed');
   assert(identityHTML.indexOf('node-a') !== -1, 'the node row shows its name');
-  assert(identityHTML.indexOf('srv \u56de\u62a5') !== -1, 'the row shows what the srv reported');
+  assert(identityHTML.indexOf('https://old-hub.maclaw.top') !== -1, 'a differing report is called out');
+  assert(identityHTML.split('msrv-id-mismatch').length - 1 === 1, 'an agreeing report renders no mismatch line');
+  assert(identityHTML.indexOf('srv \u56de\u62a5') !== -1, 'the mismatch line names what the srv reported');
+  assert(identityHTML.indexOf('\u516c\u5171\u8fde\u63a5') !== -1, 'an unnamed public row falls back to the kind label');
+  assert(identityHTML.indexOf('\u8282\u70b9 srv') !== -1, 'the node row carries a kind tag');
+  assert(identityHTML.indexOf('srv \u94fe\u63a5') !== -1, 'the link row carries a kind tag');
+  assert(identityHTML.indexOf('\u672a\u914d\u7f6e') !== -1, 'a never-configured srv reads as not configured');
+  assert(identityHTML.indexOf('msrv-id-unset') !== -1, 'a missing Hub address is marked inline');
   assert(identityHTML.indexOf('token-abc') === -1, 'the desktop token is never rendered');
 
   context.editMaclawsrvIdentity('public');
+  assert(identityFormHidden[identityFormHidden.length - 1] === false, 'editing a row shows the editor');
+  assert(String(elements.maclawsrvIdentityEditing.textContent).indexOf('\u6b63\u5728\u7f16\u8f91') !== -1, 'the editor names the srv being edited');
   assert(elements.maclawsrvIdentityHubUrl.value === 'https://hub3.maclaw.top', 'edit fills the Hub address');
   await context.saveMaclawsrvIdentity();
+  assert(identityFormHidden[identityFormHidden.length - 1] === true, 'saving hides the editor');
   const identityPuts = calls.filter(function (c) { return c.opts && c.opts.method === 'PUT' && c.url === '/api/admin/bots/srv-identity'; });
   assert(identityPuts.length === 1, 'saving sends the identity');
   assert(identityPuts[0].url === '/api/admin/bots/srv-identity', 'the save names the route');

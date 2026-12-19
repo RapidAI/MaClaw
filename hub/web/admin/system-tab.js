@@ -1390,8 +1390,8 @@ const MACLAWSRV_I18N = {
     linksConfirmDelete: 'Delete {name}? Running cloud agents on it lose their connection immediately, and assignments that still point at it fail on the next creation.',
     linksDeleteFailed: 'Delete maclawsrv failed: {error}',
     saveFailed: 'Save maclawsrv connection failed: {error}',
-    identityTitle: 'maclawsrv Hub identity',
-    identityHint: 'A maclawsrv that registers with this Hub is told the Hub address and the desktop token automatically. The list below shows what each one has; the address and the token can also be changed here.',
+    identityTitle: 'maclawsrv pairing status',
+    identityHint: 'Each maclawsrv needs the Hub address and a desktop token before bots can serve desktops. Nodes get both automatically when they enroll. A srv stuck on "Waiting to be sent" or "Refused" is usually misaddressed or unreachable; fix it here and send again.',
     identityEmpty: 'No maclawsrv registered yet.',
     identityHubUrlLabel: 'Hub address',
     identityTokenLabel: 'Desktop token',
@@ -1408,10 +1408,13 @@ const MACLAWSRV_I18N = {
     identityStatePending: 'Waiting to be sent',
     identityStateDelivered: 'Sent',
     identityStateFailed: 'Refused',
+    identityStateUnset: 'Not configured',
     identityTokenSet: 'Token saved',
     identityTokenMissing: 'No token',
-    identityHubMissing: 'No Hub address',
-    identityReported: 'The srv reports',
+    identityEditing: 'Editing {name}',
+    identityHubLine: 'Hub address: {url}',
+    identityHubUnset: 'not set',
+    identityMismatch: 'This srv reports {reported}, which differs from the address handed out',
     identityKindPublic: 'Public connection',
     identityKindNode: 'Node srv',
     identityKindLink: 'srv link',
@@ -1468,8 +1471,8 @@ const MACLAWSRV_I18N = {
     linksConfirmDelete: '\u786e\u5b9a\u5220\u9664 {name}\uff1f\u5176\u4e0a\u6b63\u5728\u8fd0\u884c\u7684\u4e91\u7aef\u5b9e\u4f8b\u4f1a\u7acb\u5373\u5931\u8054\uff0c\u4ecd\u6307\u5411\u5b83\u7684\u5f00\u901a\u6307\u5b9a\u4e5f\u4f1a\u5728\u4e0b\u6b21\u521b\u5efa\u65f6\u62a5\u9519\u3002',
     linksDeleteFailed: '\u5220\u9664 maclawsrv \u5931\u8d25\uff1a{error}',
     saveFailed: '\u4fdd\u5b58 maclawsrv \u63a5\u5165\u5931\u8d25\uff1a{error}',
-    identityTitle: 'maclawsrv \u7684 Hub \u8eab\u4efd',
-    identityHint: '\u6ce8\u518c\u8fdb\u672c Hub \u7684 maclawsrv \u4f1a\u81ea\u52a8\u62ff\u5230 Hub \u5730\u5740\u548c\u684c\u9762\u4ee4\u724c\u3002\u4e0b\u9762\u5217\u51fa\u6bcf\u53f0 srv \u5f53\u524d\u7684\u72b6\u6001\uff0c\u5730\u5740\u548c\u4ee4\u724c\u4e5f\u53ef\u4ee5\u5728\u8fd9\u91cc\u4fee\u6539\u3002',
+    identityTitle: 'maclawsrv \u914d\u5bf9\u72b6\u6001',
+    identityHint: '\u6bcf\u53f0 maclawsrv \u8981\u62ff\u5230 Hub \u5730\u5740\u548c\u684c\u9762\u4ee4\u724c\uff0c\u673a\u5668\u4eba\u7684\u684c\u9762\u80fd\u529b\u624d\u53ef\u7528\u3002\u8282\u70b9\u6ce8\u518c\u65f6\u4f1a\u81ea\u52a8\u4e0b\u53d1\uff1b\u4e00\u76f4\u505c\u5728\u300c\u5f85\u4e0b\u53d1\u300d\u6216\u300c\u4e0b\u53d1\u5931\u8d25\u300d\u7684\uff0c\u591a\u534a\u662f\u5730\u5740\u4e0d\u5bf9\u6216\u8fde\u4e0d\u4e0a\uff0c\u53ef\u4ee5\u5728\u8fd9\u91cc\u4fee\u6539\u5e76\u91cd\u65b0\u4e0b\u53d1\u3002',
     identityEmpty: '\u8fd8\u6ca1\u6709\u767b\u8bb0\u7684 maclawsrv\u3002',
     identityHubUrlLabel: 'Hub \u5730\u5740',
     identityTokenLabel: '\u684c\u9762\u4ee4\u724c',
@@ -1486,10 +1489,13 @@ const MACLAWSRV_I18N = {
     identityStatePending: '\u5f85\u4e0b\u53d1',
     identityStateDelivered: '\u5df2\u4e0b\u53d1',
     identityStateFailed: '\u4e0b\u53d1\u5931\u8d25',
+    identityStateUnset: '\u672a\u914d\u7f6e',
     identityTokenSet: '\u4ee4\u724c\u5df2\u8bbe\u7f6e',
     identityTokenMissing: '\u672a\u8bbe\u7f6e\u4ee4\u724c',
-    identityHubMissing: '\u672a\u8bbe\u7f6e Hub \u5730\u5740',
-    identityReported: '\u8fd9\u53f0 srv \u56de\u62a5',
+    identityEditing: '\u6b63\u5728\u7f16\u8f91\uff1a{name}',
+    identityHubLine: 'Hub \u5730\u5740\uff1a{url}',
+    identityHubUnset: '\u672a\u8bbe\u7f6e',
+    identityMismatch: '\u8fd9\u53f0 srv \u56de\u62a5\u7684\u5730\u5740\u662f {reported}\uff0c\u4e0e\u4e0b\u53d1\u7684\u5730\u5740\u4e0d\u4e00\u81f4',
     identityKindPublic: '\u516c\u5171\u8fde\u63a5',
     identityKindNode: '\u8282\u70b9 srv',
     identityKindLink: 'srv \u94fe\u63a5',
@@ -1805,6 +1811,11 @@ async function deleteMaclawsrvLink(id) {
 // desktop token automatically. The list shows what each one has, and the
 // address and the token can be changed here.
 //
+// The rows lead with the state; the srv's own report only renders when it
+// differs from the address the Hub handed out, since an agreeing report is
+// the normal case. The editor below the list stays hidden until a row's
+// edit button picks a srv.
+//
 // The desktop token is write-only: it is written to the srv and never shown
 // again. A token of a node that already registered is copied by the Hub, so
 // it does not travel through the browser.
@@ -1832,6 +1843,16 @@ function applyMaclawsrvIdentityI18n() {
   set('maclawsrvIdentityReloadBtn', t.identityReload);
   const cancel = document.getElementById('maclawsrvIdentityCancelBtn');
   if (cancel) cancel.classList.toggle('hidden', !maclawsrvIdentityEditKey);
+  // The editor only exists while a row is being edited: an always-visible
+  // empty form reads as "fill this in first", and its save button then
+  // answers "pick a maclawsrv first".
+  const form = document.getElementById('maclawsrvIdentityForm');
+  if (form) form.classList.toggle('hidden', !maclawsrvIdentityEditKey);
+  const editing = document.getElementById('maclawsrvIdentityEditing');
+  if (editing) {
+    const row = (maclawsrvIdentityItems || []).filter(function (item) { return item && item.key === maclawsrvIdentityEditKey; })[0];
+    editing.textContent = maclawsrvIdentityEditKey && row ? t.identityEditing.replace('{name}', maclawsrvIdentityName(row)) : '';
+  }
 }
 
 // maclawsrvIdentityToast tells the operator what the save really did.
@@ -1878,7 +1899,18 @@ function maclawsrvIdentityStateText(item) {
   if (state === 'delivered') return t.identityStateDelivered;
   if (state === 'failed') return t.identityStateFailed;
   if (state === 'pending') return t.identityStatePending;
-  return t.identityHubMissing;
+  return t.identityStateUnset;
+}
+
+// maclawsrvIdentityKind is the short tag naming what kind of srv the row
+// is; an unknown kind renders no tag at all.
+function maclawsrvIdentityKind(item) {
+  const t = maclawsrvText();
+  const kind = String(item && item.kind || '');
+  if (kind === 'public') return t.identityKindPublic;
+  if (kind === 'node') return t.identityKindNode;
+  if (kind === 'link') return t.identityKindLink;
+  return '';
 }
 
 function maclawsrvIdentityStateClass(item) {
@@ -1906,19 +1938,41 @@ function renderMaclawsrvIdentities(items) {
     const hub = String(row && row.hub_url || '');
     const token = row && row.desktop_api_token_set ? t.identityTokenSet : t.identityTokenMissing;
     const error = String(row && row.last_error || '');
-    const reported = String(row && row.reported_hub_url || '');
-    return '<div class="item" style="display:flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 12px">'
-      + '<div style="min-width:0;flex:1">'
-      + '<div style="font-weight:700;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(maclawsrvIdentityName(row)) + '</div>'
-      + '<div class="item-meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(String(row && row.base_url || '')) + '</div>'
-      + (error ? '<div class="item-meta" style="color:#b42318">' + escapeHtml(error) + '</div>' : '')
-      + (reported ? '<div class="item-meta">' + escapeHtml(t.identityReported + ': ' + reported) + '</div>' : '')
+    // The srv's own report only matters when it differs from the address the
+    // Hub handed out: that mismatch is the wrong pairing this panel exposes.
+    // An agreeing report is the normal case and renders no line.
+    const reported = String(row && row.reported_hub_url || '').trim().replace(/\/+$/, '');
+    const stored = hub.trim().replace(/\/+$/, '');
+    const kind = maclawsrvIdentityKind(row);
+    const name = maclawsrvIdentityName(row);
+    // An unnamed row's name already falls back to the kind label, so the
+    // tag would only repeat it.
+    const kindTag = kind && name !== kind
+      ? '<span class="msrv-id-kind">' + escapeHtml(kind) + '</span>'
+      : '';
+    return '<div class="msrv-id-row" data-state="' + escapeHtml(String(row && row.state || '')) + '">'
+      + '<div class="msrv-id-main">'
+      + '<div class="msrv-id-name"><span class="msrv-id-title">' + escapeHtml(name) + '</span>'
+      + kindTag
       + '</div>'
-      + '<span class="badge ' + (hub ? 'ok' : 'warn') + '" style="text-transform:none;letter-spacing:0">' + escapeHtml(hub || t.identityHubMissing) + '</span>'
-      + '<span class="badge ' + (row && row.desktop_api_token_set ? 'ok' : 'warn') + '">' + escapeHtml(token) + '</span>'
-      + '<span class="badge ' + maclawsrvIdentityStateClass(row) + '" style="text-transform:none;letter-spacing:0">' + escapeHtml(maclawsrvIdentityStateText(row)) + '</span>'
-      + '<button type="button" class="btn-ghost" style="min-height:30px;height:30px;padding:0 10px;font-size:11px" onclick="pushMaclawsrvIdentity(&quot;' + escapeHtml(key) + '&quot;)">' + escapeHtml(t.identityPush) + '</button>'
-      + '<button type="button" class="btn-ghost" style="min-height:30px;height:30px;padding:0 10px;font-size:11px" onclick="editMaclawsrvIdentity(&quot;' + escapeHtml(key) + '&quot;)">' + escapeHtml(t.identityEdit) + '</button>'
+      + '<div class="msrv-id-meta msrv-id-url">' + escapeHtml(String(row && row.base_url || '')) + '</div>'
+      + '<div class="msrv-id-meta">' + (hub
+        ? escapeHtml(t.identityHubLine.replace('{url}', hub))
+        : '<span class="msrv-id-unset">' + escapeHtml(t.identityHubLine.replace('{url}', t.identityHubUnset)) + '</span>')
+      + '</div>'
+      + (error ? '<div class="msrv-id-meta msrv-id-error">' + escapeHtml(error) + '</div>' : '')
+      + (reported && stored && reported !== stored ? '<div class="msrv-id-meta msrv-id-mismatch">' + escapeHtml(t.identityMismatch.replace('{reported}', reported)) + '</div>' : '')
+      + '</div>'
+      + '<div class="msrv-id-side">'
+      + '<div class="msrv-id-chips">'
+      + '<span class="badge ' + maclawsrvIdentityStateClass(row) + ' msrv-id-pill">' + escapeHtml(maclawsrvIdentityStateText(row)) + '</span>'
+      + '<span class="badge ' + (row && row.desktop_api_token_set ? 'ok' : 'warn') + ' msrv-id-pill">' + escapeHtml(token) + '</span>'
+      + '</div>'
+      + '<div class="msrv-id-actions">'
+      + '<button type="button" class="btn-ghost" onclick="pushMaclawsrvIdentity(&quot;' + escapeHtml(key) + '&quot;)">' + escapeHtml(t.identityPush) + '</button>'
+      + '<button type="button" class="btn-ghost" onclick="editMaclawsrvIdentity(&quot;' + escapeHtml(key) + '&quot;)">' + escapeHtml(t.identityEdit) + '</button>'
+      + '</div>'
+      + '</div>'
       + '</div>';
   }).join('');
 }
