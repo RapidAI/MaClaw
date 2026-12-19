@@ -105,6 +105,10 @@ func multiDot8TriplePlain(out, a, b0, b1, b2 []float32, m, n, N, K int, bn0, bn1
 	return false
 }
 
+func multiDot8TripleAccum(out, a, b0, b1, b2 []float32, m, n, N, K int, bn0, bn1, bn2 float32) bool {
+	return false
+}
+
 func multiDot8TripleArgmax(bestV []float32, bestI []int, a, b0, b1, b2 []float32, n, K int, bn0, bn1, bn2 float32) bool {
 	return false
 }

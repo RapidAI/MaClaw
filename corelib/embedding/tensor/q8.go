@@ -2562,10 +2562,16 @@ func matMulQ8RangeDeqAccum(out, a []float32, b *Q8Tensor, bias []float32, M, N, 
 			t := 0
 			for ; t+2 < nt; t += 3 {
 				n := n0 + t
-				multiDot8TripleB(&dTri0, &dTri1, aPanel,
-					panel[t*K:(t+1)*K], panel[(t+1)*K:(t+2)*K], panel[(t+2)*K:(t+3)*K], K)
-				storeTriple4Accum(out, m, n, N, &dTri0, bias[n], bias[n+1], bias[n+2])
-				storeTriple4Accum(out, m+4, n, N, &dTri1, bias[n], bias[n+1], bias[n+2])
+				b0 := panel[t*K : (t+1)*K]
+				b1 := panel[(t+1)*K : (t+2)*K]
+				b2 := panel[(t+2)*K : (t+3)*K]
+				bn0, bn1, bn2 := bias[n], bias[n+1], bias[n+2]
+				if multiDot8TripleAccum(out, aPanel, b0, b1, b2, m, n, N, K, bn0, bn1, bn2) {
+					continue
+				}
+				multiDot8TripleB(&dTri0, &dTri1, aPanel, b0, b1, b2, K)
+				storeTriple4Accum(out, m, n, N, &dTri0, bn0, bn1, bn2)
+				storeTriple4Accum(out, m+4, n, N, &dTri1, bn0, bn1, bn2)
 			}
 			for ; t+1 < nt; t += 2 {
 				n := n0 + t

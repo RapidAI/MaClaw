@@ -417,6 +417,12 @@ func multiDot8TriplePlain(out, a, b0, b1, b2 []float32, m, n, N, K int, bn0, bn1
 	return false
 }
 
+// multiDot8TripleAccum: residual-accumulate fused triple store is arm64-only;
+// amd64 keeps the multiDot8TripleB + storeTriple4Accum path.
+func multiDot8TripleAccum(out, a, b0, b1, b2 []float32, m, n, N, K int, bn0, bn1, bn2 float32) bool {
+	return false
+}
+
 // multiDot8TripleArgmaxAVX512K512: CTC 8A×3B + bias + argmax into bestV/bestI (len≥8).
 //
 //go:noescape

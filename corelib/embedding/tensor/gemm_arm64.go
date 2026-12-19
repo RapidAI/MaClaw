@@ -186,12 +186,45 @@ func multiDot8TripleB(out0, out1 *[12]float32, a, b0, b1, b2 []float32, K int) {
 	multiDot4TripleB(out1, a[4*K:8*K], b0, b1, b2, K)
 }
 
+// multiDot8TripleStoreNEON is the fused 8-row x 3-column NEON GEMM epilogue:
+// the same 8-wide K accumulation model as multiDot8TripleBNEON, then bias add,
+// epilogue (0 plain, 1 ReLU, 2 residual accumulate) and strided stores in one
+// assembly call. out points at &out[m*N+n]; stride is the row stride in bytes.
+//
+//go:noescape
+func multiDot8TripleStoreNEON(out *float32, a, b0, b1, b2 *float32, stride, K, mode int, bn0, bn1, bn2 float32)
+
+const (
+	tripleStorePlain = iota
+	tripleStoreReLU
+	tripleStoreAccum
+)
+
+// multiDot8TripleFused validates the shape and runs the fused NEON epilogue
+// kernel. The output is bit-identical to multiDot8TripleB followed by the
+// matching storeTriple4* helper (same accumulation order, bias add, rounding).
+func multiDot8TripleFused(out, a, b0, b1, b2 []float32, m, n, N, K int, bn0, bn1, bn2 float32, mode int) bool {
+	if K < 8 || K%8 != 0 || m < 0 || n < 0 || N <= 0 || n+3 > N ||
+		len(a) < 8*K || len(b0) < K || len(b1) < K || len(b2) < K {
+		return false
+	}
+	if len(out) < (m+8)*N {
+		return false
+	}
+	multiDot8TripleStoreNEON(&out[m*N+n], &a[0], &b0[0], &b1[0], &b2[0], N*4, K, mode, bn0, bn1, bn2)
+	return true
+}
+
 func multiDot8TripleReLU(out, a, b0, b1, b2 []float32, m, n, N, K int, bn0, bn1, bn2 float32) bool {
-	return false
+	return multiDot8TripleFused(out, a, b0, b1, b2, m, n, N, K, bn0, bn1, bn2, tripleStoreReLU)
 }
 
 func multiDot8TriplePlain(out, a, b0, b1, b2 []float32, m, n, N, K int, bn0, bn1, bn2 float32) bool {
-	return false
+	return multiDot8TripleFused(out, a, b0, b1, b2, m, n, N, K, bn0, bn1, bn2, tripleStorePlain)
+}
+
+func multiDot8TripleAccum(out, a, b0, b1, b2 []float32, m, n, N, K int, bn0, bn1, bn2 float32) bool {
+	return multiDot8TripleFused(out, a, b0, b1, b2, m, n, N, K, bn0, bn1, bn2, tripleStoreAccum)
 }
 
 func multiDot8TripleArgmax(bestV []float32, bestI []int, a, b0, b1, b2 []float32, n, K int, bn0, bn1, bn2 float32) bool {
