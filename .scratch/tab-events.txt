@@ -1,0 +1,35 @@
+ 15 pointerover    (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+ 16 pointerenter   (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+ 47 mouseover      (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+ 48 mouseover      (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+ 49 mouseenter     (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+ 50 mouseenter     (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+ 51 pointerout     (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+ 52 pointerleave   (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+ 68 mouseout       (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+ 69 mouseout       (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+ 70 mouseleave     (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+ 71 mouseleave     (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+117 pointerover    (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+118 pointerenter   (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+149 mouseover      (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+150 mouseover      (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+151 mouseenter     (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+152 mouseenter     (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+153 pointerout     (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+154 pointerleave   (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+170 mouseout       (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+171 mouseout       (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+172 mouseleave     (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+173 mouseleave     (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+219 pointerover    (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+220 pointerenter   (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+251 mouseover      (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+252 mouseover      (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+253 mouseenter     (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+254 mouseout       (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+255 mouseleave     (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+286 mouseover      (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+287 mouseenter     (150,116) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+288 mouseout       (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
+289 mouseleave     (700,500) button[task-machine-tab-local] | rel: button[welcome-reference-quick-task-clie
