@@ -101,8 +101,9 @@ type postMCPOptions struct {
 	// sendCancel sends a best-effort notifications/cancelled when caller
 	// cancellation or a deadline surfaces while the request is in flight.
 	sendCancel bool
-	// timeout, when positive, bounds this request (including streaming the
-	// response) and replaces the HTTP client's default overall timeout.
+	// timeout, when positive, bounds this request end to end (including
+	// waiting for response headers and streaming the response) and replaces
+	// the HTTP client's default overall timeout and response-header guard.
 	timeout time.Duration
 }
 
@@ -173,13 +174,17 @@ func postMCPWithOptions(ctx context.Context, config MCPServerConfig, method stri
 	// not produce a cancellation notification for a request the server never
 	// saw; any abandonment during or after dispatch is detected below.
 	ctxWasLive := ctx.Err() == nil
-	clientTimeout := 30 * time.Second
+	var client *http.Client
 	if opts.timeout > 0 {
-		// A per-request timeout replaces the client-level cap so the request
-		// (including a long-lived SSE progress stream) can run up to it.
-		clientTimeout = 0
+		// A per-request timeout replaces the client-level cap and the
+		// built-in response-header guard so the request (including a
+		// long-lived SSE progress stream or a synchronous tool that answers
+		// only when it finishes) can run up to it; the context deadline
+		// created above still bounds every phase.
+		client = pickMCPRequestClient(publicOnly)
+	} else {
+		client = pickMCPClientTimeout(publicOnly, 30*time.Second)
 	}
-	client := pickMCPClientTimeout(publicOnly, clientTimeout)
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		if opts.sendCancel && ctxWasLive {
@@ -194,15 +199,15 @@ func postMCPWithOptions(ctx context.Context, config MCPServerConfig, method stri
 		sid = sessionID
 	}
 
-	// A request that advertises progress may be answered with a long-lived
-	// SSE response stream. Read it incrementally so notifications/progress
-	// reach OnProgress while the server is still working instead of after the
-	// whole body buffered. Servers that answer with JSON or without the SSE
-	// content type keep the buffered decoder below (no progress callbacks).
+	// An HTTP 200 SSE response is always read incrementally: progress
+	// notifications reach OnProgress while the server is still working, and
+	// the call returns as soon as the matching reply arrives even when the
+	// server keeps the POST stream open afterwards. onProgress == nil simply
+	// disables callbacks. JSON and other content types keep the buffered
+	// decoder below.
 	var payload []byte
 	streamResponse := !notification &&
 		resp.StatusCode == http.StatusOK &&
-		opts.onProgress != nil &&
 		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 	if streamResponse {
 		payload, err = readMCPSSEStreamPayload(resp.Body, requestID, opts.progressToken, opts.onProgress)

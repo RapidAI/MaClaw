@@ -407,6 +407,8 @@ func (c *Client) OpenNotificationStream(ctx context.Context, onNotification func
 // ensureSession returns the cached session or initializes one through a
 // per-client singleflight. cached is true only when an existing session was
 // reused, which is what permits a 404 to be retried safely under ReplayReadOnly.
+// A 404 on a freshly initialized session still forgets that session so the next
+// call initializes again instead of reusing a rejected one.
 func (c *Client) ensureSession(ctx context.Context) (clientSession, bool, error) {
 	if c == nil {
 		return clientSession{}, false, errors.New("mcp client is nil")
@@ -554,9 +556,9 @@ func (c *Client) invalidateSession(gen uint64) {
 	c.mu.Unlock()
 }
 
-// roundTrip sends one request on the current session. Only an HTTP 404 on a
-// reused session refreshes; replayStale decides whether the request is sent a
-// second time after the refresh.
+// roundTrip sends one request on the current session. An HTTP 404 always
+// forgets the session; replayStale decides whether a request on a reused
+// session is sent a second time after a fresh initialize.
 func (c *Client) roundTrip(ctx context.Context, method string, params any, replayStale bool) (Response, error) {
 	return c.roundTripWithProgress(ctx, method, params, replayStale, nil, nil, 0)
 }
@@ -597,10 +599,17 @@ func (c *Client) roundTripWithProgress(ctx context.Context, method string, param
 	if ctx.Err() != nil {
 		return Response{}, err
 	}
-	if !cached || !mcpClientStaleSession(err) {
+	if !mcpClientStaleSession(err) {
 		return Response{}, err
 	}
+	// Forget the rejected session in both cases: a fresh session the server
+	// already rejects must not stay cached until its TTL expires.
 	c.invalidateSession(sess.gen)
+	if !cached {
+		// Only a reused session proves the request reached a session the
+		// server once accepted, so a fresh session's 404 is never replayed.
+		return Response{}, err
+	}
 	if !replayStale {
 		return Response{}, fmt.Errorf("%w: outcome unknown; not retried", err)
 	}

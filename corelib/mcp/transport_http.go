@@ -69,8 +69,9 @@ func NewHTTPTransport(config MCPServerConfig) *HTTPTransport {
 }
 
 // RoundTrip sends one JSON-RPC request and returns its validated result.
-// With req.OnProgress set, an SSE response is read incrementally so matching
-// notifications/progress reach the callback before the call completes; caller
+// An SSE response is always read incrementally: matching notifications/progress
+// reach req.OnProgress (when set) before the call completes, and a server that
+// keeps the POST stream open after its reply does not block the call. Caller
 // cancellation or a deadline sends a best-effort notifications/cancelled.
 func (t *HTTPTransport) RoundTrip(ctx context.Context, req Request) (Response, error) {
 	raw, sid, err := postMCPWithOptions(ctx, t.Config, req.Method, req.Params, req.SessionID, req.ProtocolVersion, false, postMCPOptions{
@@ -425,8 +426,10 @@ func maybeSendMCPCancellation(ctx context.Context, cause error, config MCPServer
 var errMCPSSEStreamReply = errors.New("mcp: SSE response received")
 
 // readMCPSSEStreamPayload streams one SSE response body, delivering matching
-// notifications/progress to onProgress while reading and returning the
-// JSON-RPC reply payload for wantID. It mirrors decodeMCPSSEPayload's error
+// notifications/progress to onProgress (nil disables callbacks) while reading
+// and returning the JSON-RPC reply payload for wantID. It is used for every
+// HTTP 200 SSE response so a server that keeps the POST stream open after its
+// reply cannot block the call. It mirrors decodeMCPSSEPayload's error
 // classification and keeps the 10 MiB total body cap.
 func readMCPSSEStreamPayload(body io.Reader, wantID int64, token json.RawMessage, onProgress func(ProgressNotification)) ([]byte, error) {
 	tokenKey, tokenOK := progressTokenKey(token)
@@ -782,6 +785,23 @@ func pickMCPClient(publicOnly bool) *http.Client {
 	return pickMCPClientTimeout(publicOnly, 30*time.Second)
 }
 
+// pickMCPRequestClient returns the guarded client for one request that carries
+// an explicit per-request timeout (Request.Timeout / CallOptions.Timeout).
+// The request context already holds that deadline, which bounds the wait for
+// response headers along with the whole call. The guarded clients' built-in
+// response-header guard (15s public, 20s private) is cleared for such a
+// request so a slow synchronous tool that writes its headers only when it
+// finishes can run up to the caller's timeout instead of failing earlier with
+// "timeout awaiting response headers". The dial, TLS, redirect and SSRF guards
+// are unchanged.
+func pickMCPRequestClient(publicOnly bool) *http.Client {
+	client := pickMCPClientTimeout(publicOnly, 0)
+	if tr, ok := client.Transport.(*http.Transport); ok && tr != nil {
+		tr.ResponseHeaderTimeout = 0
+	}
+	return client
+}
+
 // NewPrivateHTTPClient is the exported form of newMCPPrivateClient (2026-09-09
 // re-review). corelib/agentservice maintains a second MCP-over-HTTP stack
 // (health probes and tools/call) that does not go through sendMCPRequest, so it
@@ -805,6 +825,13 @@ func IsAlwaysBlockedMCPHost(host string) bool {
 func AssertDialAllowed(ctx context.Context, host string) error {
 	return assertMCPDialAllowed(ctx, host)
 }
+
+// mcpPrivateResponseHeaderTimeout is the built-in response-header guard of
+// the private guarded client (the public guarded client from websearch keeps
+// its own 15s guard). pickMCPRequestClient clears the guard for requests that
+// carry an explicit per-request timeout. A var so tests can shrink the guard
+// and prove an explicit timeout is not cut short by it.
+var mcpPrivateResponseHeaderTimeout = 20 * time.Second
 
 func newMCPPrivateClient(timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
@@ -835,7 +862,7 @@ func newMCPPrivateClient(timeout time.Duration) *http.Client {
 		MaxIdleConns:          10,
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 20 * time.Second,
+		ResponseHeaderTimeout: mcpPrivateResponseHeaderTimeout,
 		DisableCompression:    true,
 	}
 	return &http.Client{

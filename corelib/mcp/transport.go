@@ -49,9 +49,11 @@ type Request struct {
 	ProtocolVersion string
 	// Timeout, when positive, overrides the transport's default per-request
 	// wait (StdioConfig.CallTimeout for stdio, the 30s HTTP client cap for
-	// HTTPTransport). A positive HTTP timeout replaces that client cap for
-	// the request, including a streamed SSE response; the caller's context
-	// can still cancel earlier. Zero keeps the transport default.
+	// HTTPTransport). A positive HTTP timeout replaces that client cap and
+	// its built-in response-header guard for the request, so a streamed SSE
+	// response or a synchronous tool that answers only when it finishes can
+	// run up to it; the caller's context can still cancel earlier. Zero
+	// keeps the transport default.
 	Timeout time.Duration
 	// ProgressToken is the JSON string or number this request advertised as
 	// params._meta.progressToken. Transports route matching

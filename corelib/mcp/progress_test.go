@@ -907,6 +907,115 @@ func TestStdioTransportSendsCancelOnContextCancel(t *testing.T) {
 	}
 }
 
+func TestHTTPTransportReturnsOnSSEReplyWhileStreamStaysOpen(t *testing.T) {
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"ok\":true}}\n\n", testRPCID(body))
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-stop:
+		}
+	}))
+	defer srv.Close()
+	defer close(stop)
+	tr := NewHTTPTransport(MCPServerConfig{EndpointURL: srv.URL, Transport: "streamable-http"})
+	start := time.Now()
+	resp, err := tr.RoundTrip(context.Background(), Request{Method: "ping"})
+	if err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	if !strings.Contains(string(resp.Result), "\"ok\":true") {
+		t.Fatalf("result = %s", resp.Result)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("RoundTrip waited %s for a stream that stayed open after the reply", elapsed)
+	}
+}
+
+func TestClientCallToolTimeoutCancelsHTTPCall(t *testing.T) {
+	callID := make(chan string, 1)
+	cancelled := make(chan httpCancelledNotice, 1)
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		switch body.Method {
+		case "initialize":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(kernelJSON(map[string]any{"jsonrpc": "2.0", "id": body.ID, "result": map[string]any{"protocolVersion": "2025-11-25"}}))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(kernelJSON(map[string]any{"jsonrpc": "2.0", "id": body.ID, "result": map[string]any{"tools": []map[string]any{{"name": "slow"}}}}))
+		case "tools/call":
+			select {
+			case callID <- strings.TrimSpace(string(body.ID)):
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+			case <-stop:
+			}
+		case mcpCancelledMethod:
+			var params struct {
+				RequestID json.RawMessage `json:"requestId"`
+				Reason    string          `json:"reason"`
+			}
+			_ = json.Unmarshal(body.Params, &params)
+			select {
+			case cancelled <- httpCancelledNotice{
+				requestID: strings.TrimSpace(string(params.RequestID)),
+				reason:    params.Reason,
+			}:
+			default:
+			}
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			http.Error(w, "unexpected method "+body.Method, http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	defer close(stop)
+	client := NewClient(NewHTTPTransport(MCPServerConfig{EndpointURL: srv.URL, Transport: "streamable-http"}), ClientOptions{})
+	start := time.Now()
+	_, err := client.CallTool(context.Background(), "slow", nil, CallOptions{Timeout: 150 * time.Millisecond})
+	if err == nil || (!errors.Is(err, context.DeadlineExceeded) && !strings.Contains(err.Error(), "deadline exceeded")) {
+		t.Fatalf("CallTool error = %v, want deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("CallTool with 150ms timeout took %s", elapsed)
+	}
+	var id string
+	select {
+	case id = <-callID:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive tools/call")
+	}
+	var got httpCancelledNotice
+	select {
+	case got = <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server did not receive notifications/cancelled for CallOptions.Timeout")
+	}
+	if got.requestID != id || !strings.Contains(got.reason, "context deadline exceeded") {
+		t.Fatalf("cancel capture = %+v, want requestId %q and context deadline exceeded", got, id)
+	}
+}
+
 func TestClientCallToolPassesTimeoutOption(t *testing.T) {
 	mock := &kernelMockTransport{}
 	var timeouts []time.Duration
@@ -1035,6 +1144,250 @@ func TestHTTPTransportHonorsRequestTimeout(t *testing.T) {
 	}
 	if got.requestID != id || got.reason != "timeout" {
 		t.Fatalf("cancel capture = %+v, want requestId %q and reason timeout", got, id)
+	}
+}
+
+func TestHTTPTransportTimeoutMidSSEStreamSendsCancel(t *testing.T) {
+	callID := make(chan string, 1)
+	cancelled := make(chan httpCancelledNotice, 1)
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		switch body.Method {
+		case "tools/call":
+			select {
+			case callID <- strings.TrimSpace(string(body.ID)):
+			default:
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, ": working\n\n")
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-stop:
+			}
+		case mcpCancelledMethod:
+			var params struct {
+				RequestID json.RawMessage `json:"requestId"`
+				Reason    string          `json:"reason"`
+			}
+			_ = json.Unmarshal(body.Params, &params)
+			select {
+			case cancelled <- httpCancelledNotice{
+				requestID: strings.TrimSpace(string(params.RequestID)),
+				reason:    params.Reason,
+			}:
+			default:
+			}
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			http.Error(w, "unexpected method "+body.Method, http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	defer close(stop)
+	tr := NewHTTPTransport(MCPServerConfig{EndpointURL: srv.URL, Transport: "streamable-http"})
+	start := time.Now()
+	_, err := tr.RoundTrip(context.Background(), Request{
+		Method:  "tools/call",
+		Params:  map[string]any{"name": "slow"},
+		Timeout: 150 * time.Millisecond,
+	})
+	if err == nil || (!errors.Is(err, context.DeadlineExceeded) && !strings.Contains(err.Error(), "deadline exceeded")) {
+		t.Fatalf("RoundTrip error = %v, want deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("RoundTrip with 150ms timeout took %s while reading an SSE stream", elapsed)
+	}
+	var id string
+	select {
+	case id = <-callID:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive tools/call")
+	}
+	var got httpCancelledNotice
+	select {
+	case got = <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server did not receive notifications/cancelled for an SSE stream timeout")
+	}
+	if got.requestID != id || got.reason != "timeout" {
+		t.Fatalf("cancel capture = %+v, want requestId %q and reason timeout", got, id)
+	}
+}
+
+func TestHTTPTransportExplicitTimeoutNotCutShortByResponseHeaderGuard(t *testing.T) {
+	prev := mcpPrivateResponseHeaderTimeout
+	mcpPrivateResponseHeaderTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { mcpPrivateResponseHeaderTimeout = prev })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		if body.Method == mcpCancelledMethod {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		// A synchronous tool writes its JSON response headers only when the
+		// work is done, after the shrunk built-in header guard has elapsed.
+		time.Sleep(400 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(kernelJSON(map[string]any{"jsonrpc": "2.0", "id": body.ID, "result": map[string]any{"slow": true}}))
+	}))
+	defer srv.Close()
+
+	tr := NewHTTPTransport(MCPServerConfig{EndpointURL: srv.URL, Transport: "streamable-http"})
+	resp, err := tr.RoundTrip(context.Background(), Request{
+		Method:  "tools/call",
+		Params:  map[string]any{"name": "slow"},
+		Timeout: 3 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("RoundTrip with an explicit 3s timeout failed despite a %s header guard: %v", mcpPrivateResponseHeaderTimeout, err)
+	}
+	if !strings.Contains(string(resp.Result), "\"slow\":true") {
+		t.Fatalf("result = %s", resp.Result)
+	}
+
+	// Without an explicit per-request timeout the built-in header guard still
+	// bounds the wait for response headers.
+	start := time.Now()
+	_, err = tr.RoundTrip(context.Background(), Request{
+		Method: "tools/call",
+		Params: map[string]any{"name": "slow"},
+	})
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "timeout") {
+		t.Fatalf("RoundTrip without an explicit timeout error = %v, want response header timeout", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("default header guard took %s", elapsed)
+	}
+}
+
+func TestClientCallToolTimeoutMidSSEStreamSendsCancel(t *testing.T) {
+	callID := make(chan string, 1)
+	cancelled := make(chan httpCancelledNotice, 1)
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		switch body.Method {
+		case "initialize":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(kernelJSON(map[string]any{"jsonrpc": "2.0", "id": body.ID, "result": map[string]any{"protocolVersion": "2025-11-25"}}))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			select {
+			case callID <- strings.TrimSpace(string(body.ID)):
+			default:
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, ": working\n\n")
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-stop:
+			}
+		case mcpCancelledMethod:
+			var params struct {
+				RequestID json.RawMessage `json:"requestId"`
+				Reason    string          `json:"reason"`
+			}
+			_ = json.Unmarshal(body.Params, &params)
+			select {
+			case cancelled <- httpCancelledNotice{
+				requestID: strings.TrimSpace(string(params.RequestID)),
+				reason:    params.Reason,
+			}:
+			default:
+			}
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			http.Error(w, "unexpected method "+body.Method, http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	defer close(stop)
+	client := NewClient(NewHTTPTransport(MCPServerConfig{EndpointURL: srv.URL, Transport: "streamable-http"}), ClientOptions{})
+	start := time.Now()
+	_, err := client.CallTool(context.Background(), "slow", nil, CallOptions{Timeout: 150 * time.Millisecond})
+	if err == nil || (!errors.Is(err, context.DeadlineExceeded) && !strings.Contains(err.Error(), "deadline exceeded")) {
+		t.Fatalf("CallTool error = %v, want deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("CallTool with 150ms timeout took %s while reading an SSE stream", elapsed)
+	}
+	var id string
+	select {
+	case id = <-callID:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive tools/call")
+	}
+	var got httpCancelledNotice
+	select {
+	case got = <-cancelled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server did not receive notifications/cancelled for an SSE stream timeout")
+	}
+	if got.requestID != id || !strings.Contains(got.reason, "context deadline exceeded") {
+		t.Fatalf("cancel capture = %+v, want requestId %q and context deadline exceeded", got, id)
+	}
+}
+
+func TestMCPRequestClientClearsResponseHeaderTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		publicOnly bool
+	}{{"private", false}, {"public", true}} {
+		client := pickMCPRequestClient(tc.publicOnly)
+		if client.Timeout != 0 {
+			t.Fatalf("%s request client Timeout = %v, want 0", tc.name, client.Timeout)
+		}
+		tr, ok := client.Transport.(*http.Transport)
+		if !ok || tr == nil {
+			t.Fatalf("%s request client does not use *http.Transport", tc.name)
+		}
+		if tr.ResponseHeaderTimeout != 0 {
+			t.Fatalf("%s request client ResponseHeaderTimeout = %v, want 0 (context deadline bounds it)", tc.name, tr.ResponseHeaderTimeout)
+		}
+		if tr.Proxy != nil {
+			t.Fatalf("%s request client must not use an environment proxy", tc.name)
+		}
+		if tr.DialContext == nil || client.CheckRedirect == nil {
+			t.Fatalf("%s request client lost its dial/redirect guards", tc.name)
+		}
+		def, ok := pickMCPClient(tc.publicOnly).Transport.(*http.Transport)
+		if !ok || def == nil || def.ResponseHeaderTimeout <= 0 {
+			t.Fatalf("%s default client lost its response-header guard", tc.name)
+		}
 	}
 }
 

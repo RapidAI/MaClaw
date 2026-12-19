@@ -329,6 +329,71 @@ func TestClientReplay404InvalidatesRefreshedSession(t *testing.T) {
 	}
 }
 
+func TestClientFreshSession404InvalidatesWithoutReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opt  CallOptions
+		list bool
+	}{
+		{name: "replay-read-only", opt: CallOptions{Replay: ReplayReadOnly}},
+		{name: "replay-never", opt: CallOptions{}},
+		{name: "list-tools", list: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rejected := errors.New("MCP server returned HTTP 404: unknown session")
+			var initCount, callCount int
+			mock := &kernelMockTransport{}
+			mock.roundTripFn = func(ctx context.Context, req Request) (Response, error) {
+				switch req.Method {
+				case "initialize":
+					initCount++
+					return Response{
+						Result:    kernelJSON(map[string]any{"protocolVersion": "2025-11-25"}),
+						SessionID: fmt.Sprintf("fresh%d", initCount),
+					}, nil
+				case "tools/call", "tools/list":
+					callCount++
+					if req.SessionID != "fresh2" {
+						return Response{}, rejected
+					}
+					return Response{Result: kernelJSON(map[string]any{"content": []map[string]any{{"type": "text", "text": "ok"}}})}, nil
+				default:
+					return Response{}, fmt.Errorf("unexpected method %q", req.Method)
+				}
+			}
+			mock.notifyFn = func(ctx context.Context, note Notification) error { return nil }
+			client := NewClient(mock, ClientOptions{})
+			call := func(v int) error {
+				if tc.list {
+					_, err := client.ListTools(context.Background())
+					return err
+				}
+				res, err := client.CallTool(context.Background(), "write", map[string]any{"v": v}, tc.opt)
+				if err == nil && res.Text != "ok" {
+					return fmt.Errorf("result text = %q, want ok", res.Text)
+				}
+				return err
+			}
+			err := call(1)
+			if !errors.Is(err, rejected) || strings.Contains(err.Error(), "outcome unknown") {
+				t.Fatalf("fresh-session 404 err = %v, want the raw 404 without an outcome-unknown claim", err)
+			}
+			if initCount != 1 || callCount != 1 {
+				t.Fatalf("after fresh-session 404 init=%d call=%d, want 1/1 (no replay)", initCount, callCount)
+			}
+			if sid, _ := client.SessionInfo(); sid != "" {
+				t.Fatalf("session %q still cached after fresh-session 404", sid)
+			}
+			if err := call(2); err != nil {
+				t.Fatalf("call after fresh-session 404: %v", err)
+			}
+			if initCount != 2 || callCount != 2 {
+				t.Fatalf("after reinit init=%d call=%d, want 2/2 (next call must initialize anew)", initCount, callCount)
+			}
+		})
+	}
+}
+
 func TestClientProtocolErrorMentioningHTTP404IsNotStale(t *testing.T) {
 	mock := &kernelMockTransport{}
 	mock.roundTripFn = func(ctx context.Context, req Request) (Response, error) {
