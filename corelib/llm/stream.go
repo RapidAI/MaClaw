@@ -24,6 +24,11 @@ import (
 // Prevents repeating the downgrade probe on subsequent requests for the same model.
 var maxOutputTokensCache sync.Map
 
+// toolOutputRejectionMarker is the machine marker a gateway uses when it
+// refuses a generated tool call. It may arrive in the error code or in the
+// error type; only this marker is promoted into the message text.
+const toolOutputRejectionMarker = "invalid_tool_output"
+
 // UpstreamModelError is a model or gateway rejection carried inside an HTTP 200
 // body (an SSE error frame, or a JSON error object with no choices). It is not
 // a transport failure: callers should show Message instead of treating the
@@ -68,6 +73,7 @@ func openAIUpstreamErrorText(payload []byte) (string, string) {
 		Code    json.RawMessage `json:"code"`
 		Message string          `json:"message"`
 		Msg     string          `json:"msg"`
+		Type    string          `json:"type"`
 		Choices json.RawMessage `json:"choices"`
 		Error   json.RawMessage `json:"error"`
 	}
@@ -96,6 +102,11 @@ func openAIUpstreamErrorText(payload []byte) (string, string) {
 	if code != "" && text != "" && len(bytes.TrimSpace(probe.Choices)) == 0 {
 		return text + " (" + code + ")", code
 	}
+	// The same marker-in-type variant as the error-object shape above.
+	if text != "" && len(bytes.TrimSpace(probe.Choices)) == 0 &&
+		strings.EqualFold(probe.Type, toolOutputRejectionMarker) && !codeAlreadyShown(text, probe.Type) {
+		return text + " (" + probe.Type + ")", code
+	}
 	return "", ""
 }
 
@@ -115,6 +126,7 @@ func openAIErrorFieldText(raw json.RawMessage) (string, string) {
 		Message string          `json:"message"`
 		Msg     string          `json:"msg"`
 		Code    json.RawMessage `json:"code"`
+		Type    string          `json:"type"`
 	}
 	if json.Unmarshal(raw, &probe) != nil {
 		return "", ""
@@ -129,6 +141,13 @@ func openAIErrorFieldText(raw json.RawMessage) (string, string) {
 	code := jsonCodeText(probe.Code)
 	if code != "" && !codeAlreadyShown(msg, code) {
 		msg += " (" + code + ")"
+	}
+	// A gateway may carry the tool-output marker in the error type instead of
+	// the code. Put it in the message so every text-based classifier sees the
+	// marker the code-based path would have provided. Only this one marker is
+	// promoted: the code slot keeps its meaning for every other error class.
+	if strings.EqualFold(probe.Type, toolOutputRejectionMarker) && !codeAlreadyShown(msg, probe.Type) {
+		msg += " (" + probe.Type + ")"
 	}
 	return msg, code
 }

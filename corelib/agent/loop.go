@@ -3401,7 +3401,14 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				}
 				disposeSurface(ToolSurfaceTransportFailure)
 				log.Printf("[agent-loop] LLM call failed iteration=%d: %v", iteration, err)
-				return finish(LoopResult{Text: StripThinkingTags(fallbackLoopText(lastDeliverableContent, lastNonEmptyContent)), Error: fmt.Sprintf("LLM call failed: %s", llm.UserFacingError(err)), Err: err, Iterations: iteration, ToolCalls: totalToolCalls})
+				// A tool-output rejection is a defect of the generated call,
+				// and the upstream sentence names neither the tool the model
+				// reached for nor the tools the request offered. Say both.
+				userFacing := llm.UserFacingError(err)
+				if toolMsg, ok := toolOutputUserFacingMessage(err, tools); ok {
+					userFacing = toolMsg
+				}
+				return finish(LoopResult{Text: StripThinkingTags(fallbackLoopText(lastDeliverableContent, lastNonEmptyContent)), Error: fmt.Sprintf("LLM call failed: %s", userFacing), Err: err, Iterations: iteration, ToolCalls: totalToolCalls})
 			}
 		} else {
 			// Every completed model-request path must provide either a consumable

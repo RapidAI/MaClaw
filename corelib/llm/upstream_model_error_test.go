@@ -6,6 +6,37 @@ import (
 	"testing"
 )
 
+// TestParseSSEStreamSurfacesToolOutputMarkerFromErrorType pins the variant
+// where a gateway carries the tool-output marker in the error type instead of
+// the code. The marker has to reach the message text, or every text-based
+// classifier downstream reads the rejection as an ordinary failure.
+func TestParseSSEStreamSurfacesToolOutputMarkerFromErrorType(t *testing.T) {
+	body := "data: {\"error\":{\"message\":\"tool call rejected\",\"type\":\"invalid_tool_output\"}}\n\n"
+	_, err := parseSSEStreamWithReasoning(strings.NewReader(body), nil, nil)
+	var upstream *UpstreamModelError
+	if !errors.As(err, &upstream) {
+		t.Fatalf("error = %v, want an upstream model error", err)
+	}
+	if !strings.Contains(upstream.Message, "invalid_tool_output") {
+		t.Fatalf("message = %q, want the tool-output marker", upstream.Message)
+	}
+}
+
+// TestParseSSEStreamKeepsOtherErrorTypesUntouched pins the narrow scope of
+// the marker promotion: only the tool-output marker is promoted, every other
+// error type keeps the message it always had.
+func TestParseSSEStreamKeepsOtherErrorTypesUntouched(t *testing.T) {
+	body := "data: {\"error\":{\"message\":\"context length exceeded\",\"type\":\"upstream_error\"}}\n\n"
+	_, err := parseSSEStreamWithReasoning(strings.NewReader(body), nil, nil)
+	var upstream *UpstreamModelError
+	if !errors.As(err, &upstream) {
+		t.Fatalf("error = %v, want an upstream model error", err)
+	}
+	if upstream.Message != "context length exceeded" {
+		t.Fatalf("message = %q, want the untouched upstream sentence", upstream.Message)
+	}
+}
+
 func TestParseSSEStreamSurfacesUpstreamErrorFrame(t *testing.T) {
 	body := "data: {\"error\":{\"message\":\"context length exceeded\",\"type\":\"upstream_error\"}}\n\n"
 	_, err := parseSSEStreamWithReasoning(strings.NewReader(body), nil, nil)

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
@@ -18,7 +19,91 @@ import (
 // produce a valid call still ends with an honest error.
 const maxToolOutputRepairs = 2
 
-var toolOutputRejectedToolNameRE = regexp.MustCompile(`(?i)tool\s+['"]([^'"]+)['"]`)
+// toolOutputRejectedToolNameRE matches a quoted tool name in an upstream
+// message. It is the fallback extraction: it names the tool without saying
+// what was wrong with it ("Tool 'Glob' arguments violate 'required' at /").
+//
+// The name is matched as a single conservative token, not as "anything
+// between the quotes": the quoted text is upstream-controlled and is pasted
+// into an instruction sentence, so a name carrying a line break and a fake
+// system directive must not survive the extraction.
+//
+// The token class is letters and digits in any script, plus the separators
+// tool names use. A Skill or MCP server may publish a tool named in Chinese,
+// and that name has to come back intact.
+var toolOutputRejectedToolNameRE = regexp.MustCompile(`(?i)tool\s+['"]([\p{L}\p{N}_.\-]+)['"]`)
+
+// toolOutputNameRejectionPatterns match the upstream wordings that say the
+// model called a tool the request never declared. Every pattern captures the
+// rejected name.
+//
+// The wording set is deliberately narrow. A request-level "unsupported tool"
+// or "tool capability not enabled" is a different failure — the host asked
+// for something the provider does not offer — and must not become a
+// corrective model round; it would also change the retry decisions that
+// llm_helper.go and loop.go make from the same classification.
+var toolOutputNameRejectionPatterns = []*regexp.Regexp{
+	// "Model called undefined tool 'x'", "unknown tool name 'x'"
+	regexp.MustCompile(`(?i)(?:undefined|unknown|unrecognized|no such)\s+tool(?:\s+name)?\s+['"]([\p{L}\p{N}_.\-]+)['"]`),
+	// "no tool named 'x'"
+	regexp.MustCompile(`(?i)no\s+tool\s+(?:named|called)\s+['"]([\p{L}\p{N}_.\-]+)['"]`),
+	// "invalid tool 'x'"
+	regexp.MustCompile(`(?i)\binvalid\s+tool\s+['"]([\p{L}\p{N}_.\-]+)['"]`),
+	// "invalid tool: x"
+	regexp.MustCompile(`(?i)\binvalid\s+tool\s*[:=]\s*([\p{L}\p{N}_.\-]+)`),
+	// "tool x not found", "Tool 'x' not found", "Tool 'x' was not found"
+	regexp.MustCompile(`(?i)\btool\s+['"]?([\p{L}\p{N}_.\-]+)['"]?\s+(?:(?:is|was|were|are)\s+)?not\s+found`),
+	// "Function 'x' does not exist"
+	regexp.MustCompile(`(?i)\bfunction\s+['"]([\p{L}\p{N}_.\-]+)['"]\s+does\s+not\s+exist`),
+	// "Invalid parameter: 'messages[0].tool_calls[0].function.name': 'x'"
+	regexp.MustCompile(`(?i)function\.name['"]?\s*[:=]\s*['"]([\p{L}\p{N}_.\-]+)['"]`),
+}
+
+// toolOutputArgumentsComplaintRE matches the schema validator's own wording
+// for a tool call whose ARGUMENTS are wrong. It decides which correction the
+// model gets: blaming the arguments when the upstream blamed the name (or
+// the other way round) sends the model down the wrong path, and the model
+// that keeps the bad arguments just gets rejected again.
+var toolOutputArgumentsComplaintRE = regexp.MustCompile(`(?i)arguments\s+violate|invalid\s+arguments|missing\s+required|required\s+argument`)
+
+// toolOutputRejectedTool reads the rejected tool name out of an upstream
+// message and reports whether the upstream rejected the tool NAME itself.
+// The explicit name wordings win over the generic "tool 'x'" match, because
+// only they say the name was the problem.
+func toolOutputRejectedTool(msg string) (name string, nameRejected bool) {
+	for _, re := range toolOutputNameRejectionPatterns {
+		if m := re.FindStringSubmatch(msg); len(m) == 2 {
+			if n := sanitizeToolOutputName(m[1]); n != "" {
+				return n, true
+			}
+		}
+	}
+	if m := toolOutputRejectedToolNameRE.FindStringSubmatch(msg); len(m) == 2 {
+		if n := sanitizeToolOutputName(m[1]); n != "" {
+			return n, false
+		}
+	}
+	return "", false
+}
+
+// toolOutputArgumentsComplaint reports whether the upstream sentence blames
+// the tool call's arguments.
+func toolOutputArgumentsComplaint(msg string) bool {
+	return toolOutputArgumentsComplaintRE.MatchString(msg)
+}
+
+// sanitizeToolOutputName keeps a rejected tool name a single harmless token.
+// The name comes from upstream text and is pasted into an instruction
+// sentence, so line breaks and control characters must not survive it.
+func sanitizeToolOutputName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(name))
+	return clipRunes(name, 64)
+}
 
 // toolOutputSchemaRejection reports whether err is an upstream rejection of
 // the model's generated tool-call output (as opposed to a transport failure,
@@ -75,14 +160,24 @@ func toolOutputRejectionText(code, msg string) bool {
 	// "Tool 'Glob' arguments violate 'required' at /" is the schema
 	// validator's own wording for a generated tool call that misses a
 	// required argument at the root object.
-	return strings.Contains(lower, "arguments violate") &&
-		(strings.Contains(lower, "required") || strings.Contains(lower, "schema"))
+	if strings.Contains(lower, "arguments violate") &&
+		(strings.Contains(lower, "required") || strings.Contains(lower, "schema")) {
+		return true
+	}
+	// "Model called undefined tool 'x'" is the validator rejecting the tool
+	// NAME. A gateway may answer that with a plain numeric code, so the
+	// wording itself has to carry the classification.
+	_, nameRejected := toolOutputRejectedTool(msg)
+	return nameRejected
 }
 
 // toolOutputCorrectionPrompt builds the host correction that is appended to
 // the conversation before the next model attempt. It names the rejected tool
 // and the required arguments the request itself declared for that tool, so the
 // model gets the same schema the validator used instead of a generic "retry".
+// A rejection about the tool NAME — the model called a tool the request never
+// declared — gets its own correction: the arguments were fine, so telling the
+// model to fix them would send it down the wrong path.
 func toolOutputCorrectionPrompt(err error, tools []map[string]interface{}) (string, bool) {
 	rejected, ok := toolOutputSchemaRejection(err)
 	if !ok {
@@ -92,14 +187,57 @@ func toolOutputCorrectionPrompt(err error, tools []map[string]interface{}) (stri
 	// wrapped error can carry a full body. Never paste an unbounded upstream
 	// text into the model prompt.
 	rejected = clipRunes(rejected, 500)
-	toolName := ""
-	if m := toolOutputRejectedToolNameRE.FindStringSubmatch(rejected); len(m) == 2 {
-		toolName = strings.TrimSpace(m[1])
-	}
+	toolName, nameRejectedWording := toolOutputRejectedTool(rejected)
+	// The upstream's own wording decides which defect it is. Only when the
+	// upstream says nothing specific do we infer from the rendered list, and
+	// never against an explicit complaint about the arguments: telling the
+	// model that its arguments were fine when the upstream just said they
+	// were not makes it repeat the same rejected call.
+	argumentsComplaint := toolOutputArgumentsComplaint(rejected)
+	declared := toolName != "" && toolNameDeclared(tools, toolName)
+	nameRejected := nameRejectedWording ||
+		(!argumentsComplaint && len(tools) > 0 && toolName != "" && !declared)
 	var b strings.Builder
 	b.WriteString("[系统] 上一轮模型输出被模型服务端拒绝，任务并未失败：")
 	b.WriteString(rejected)
 	b.WriteString("。\n")
+	if nameRejected {
+		b.WriteString("这表示你调用的工具名 ")
+		b.WriteString(toolName)
+		if len(tools) > 0 && !declared {
+			b.WriteString(" 不在本次请求提供的工具列表里")
+		} else {
+			// The upstream tool set and this host's surface disagree. Do not
+			// claim the name is missing from our list — it is not.
+			b.WriteString(" 上游不接受")
+		}
+		b.WriteString("——这不是 arguments 写法的问题，不需要改参数。\n")
+		listHint := "请只使用本次请求实际提供的工具名重新发起调用。"
+		if names, truncated := declaredToolNames(tools); len(names) > 0 {
+			b.WriteString("本次请求实际提供的工具名：")
+			b.WriteString(strings.Join(names, "、"))
+			if truncated {
+				b.WriteString("（只列出了其中一部分）")
+				listHint = "请只使用上面列出的工具名重新发起调用（列表已截断，取其中与任务最相关的一个）。"
+			} else {
+				listHint = "请只使用上面列出的工具名重新发起调用。"
+			}
+			b.WriteString("。\n")
+		}
+		if base, ok := baseToolNameSuggestion(tools, toolName); ok {
+			b.WriteString("你要找的多半是 ")
+			b.WriteString(base)
+			b.WriteString("：请直接改用这个名字调用。\n")
+		}
+		b.WriteString(listHint)
+		if toolName != "" {
+			b.WriteString("如果不需要再调用 ")
+			b.WriteString(toolName)
+			b.WriteString("，")
+		}
+		b.WriteString("就直接根据已有结果继续或给出结论；不要重复同样不合法的调用。")
+		return b.String(), true
+	}
 	if toolName != "" {
 		b.WriteString("这表示你为工具 ")
 		b.WriteString(toolName)
@@ -131,6 +269,93 @@ func toolOutputCorrectionPrompt(err error, tools []map[string]interface{}) (stri
 	return b.String(), true
 }
 
+// toolNameDeclared reports whether the request actually offered a tool
+// with this name.
+func toolNameDeclared(tools []map[string]interface{}, name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	for _, t := range tools {
+		if strings.EqualFold(toolDefName(t), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// declaredToolNames lists the tool names this request offered. The list is
+// bounded by characters rather than by count: a long catalog must still name
+// the tools the model is most likely to reach for, and a truncated list has
+// to say so instead of looking complete.
+func declaredToolNames(tools []map[string]interface{}) (names []string, truncated bool) {
+	const budget = 600
+	used := 0
+	for _, t := range tools {
+		name := toolDefName(t)
+		if name == "" {
+			continue
+		}
+		if used+len(name) > budget {
+			return names, true
+		}
+		used += len(name)
+		names = append(names, name)
+	}
+	return names, false
+}
+
+// baseToolNameSuggestion maps a qualified name the model invented
+// ("web_fetch.web_fetch") back onto a tool the request really declared
+// ("web_fetch"). Models reach for the namespace.tool form when they expect
+// an MCP-style catalog, so the flat name is usually the one they meant.
+func baseToolNameSuggestion(tools []map[string]interface{}, name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	idx := strings.LastIndex(name, ".")
+	if idx <= 0 || idx == len(name)-1 {
+		return "", false
+	}
+	base := strings.TrimSpace(name[idx+1:])
+	if base == "" || strings.EqualFold(base, name) {
+		return "", false
+	}
+	if !toolNameDeclared(tools, base) {
+		return "", false
+	}
+	return base, true
+}
+
+// toolOutputUserFacingMessage turns the upstream tool-output rejection into
+// a sentence the person can act on: which tool name the model reached for,
+// and which names the request actually offered. The raw upstream text plus
+// the endpoint URL names neither, and the upstream sentence is kept so no
+// detail is lost.
+func toolOutputUserFacingMessage(err error, tools []map[string]interface{}) (string, bool) {
+	rejected, ok := toolOutputSchemaRejection(err)
+	if !ok {
+		return "", false
+	}
+	names, _ := declaredToolNames(tools)
+	if len(names) == 0 {
+		return "", false
+	}
+	name, _ := toolOutputRejectedTool(rejected)
+	var b strings.Builder
+	if name != "" {
+		b.WriteString("模型调用了上游不接受的工具名 ")
+		b.WriteString(name)
+		b.WriteString("。")
+	} else {
+		b.WriteString("上游拒绝了这轮的工具调用。")
+	}
+	b.WriteString("本次请求实际提供的工具名：")
+	b.WriteString(strings.Join(names, "、"))
+	b.WriteString("。（上游原文：")
+	b.WriteString(clipRunes(rejected, 300))
+	b.WriteString("）")
+	return b.String(), true
+}
+
 // toolSchemaRequiredArgs reads the required argument names of the named tool
 // from the tool definitions actually rendered for the request. The second
 // result reports whether the tool was found at all.
@@ -147,8 +372,7 @@ func toolSchemaRequiredArgs(tools []map[string]interface{}, name string) ([]stri
 		if wrapped, ok := t["function"].(map[string]interface{}); ok && wrapped != nil {
 			fn = wrapped
 		}
-		fnName, _ := fn["name"].(string)
-		if !strings.EqualFold(strings.TrimSpace(fnName), name) {
+		if !strings.EqualFold(toolDefName(t), name) {
 			continue
 		}
 		params, _ := fn["parameters"].(map[string]interface{})
