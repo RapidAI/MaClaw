@@ -82,6 +82,8 @@ func TestGoalToolReportedFailureIgnoresPlanProse(t *testing.T) {
 		"目标失败\n原因: 无法收尾",
 		"步骤 1 已完成: 结果已保存，旧方案失败已排除",
 		"步骤 1 已完成: 失败: 旧路径已排除",
+		"目標已創建\n目標: 做遊戲",
+		"計劃已保存\n理解: 上一轮执行失败，日志里有 error: unavailable，只是被复核。\n",
 	} {
 		if GoalToolReportedFailure(success) {
 			t.Fatalf("success classified as failure: %q", success)
@@ -103,14 +105,44 @@ func TestGoalToolReportedFailureIgnoresPlanProse(t *testing.T) {
 	}
 	for _, failure := range []string{
 		"错误: 不能完成目标\n总结未覆盖验收标准：性能提升20%",
+		"错误: 当前没有活跃目标",
+		"错误: 目标已处于终态（failed）",
+		"错误: 目标不在活跃状态（当前: paused），无法暂停。",
+		"错误: 目标不在暂停状态（当前: active），无法恢复。",
+		"错误: 步骤更新后目标丢失",
+		"错误: 缺少 objective 参数（目标描述）",
+		"错误: 没有声明任何步骤",
 		"已有活跃目标（active）：提升20%",
 		"目标不在活跃状态（当前: paused），无法暂停。",
 		"目标不在暂停状态（当前: active），无法恢复。",
 		"goal unavailable: coding session owner is missing",
 		"未知 goal action: pause（支持: create/plan/step/complete/fail/get）",
+		// The handler localizes refusals: Traditional Chinese and English
+		// variants must stay failures, or a refused complete/fail reads as a
+		// landed success and the loop pushes another round at a stopped goal.
+		"錯誤: 不能完成目標\n總結未覆蓋驗收標準：性能提升20%",
+		"錯誤: 當前沒有活躍目標",
+		"錯誤: 目標已處於終態（failed）",
+		"錯誤: 目標不在活躍狀態（當前: paused），無法暫停。",
+		"錯誤: 目標不在暫停狀態（當前: active），無法恢復。",
+		"當前沒有活躍目標。",
+		"目標已處於終態（failed），無需再次完成。",
+		"目標不在活躍狀態（當前: paused），無法暫停。",
+		"目標不在暫停狀態（當前: active），無法恢復。",
+		"創建目標失敗: duplicate goal",
+		"There is no active goal right now.",
+		"The goal is already in a terminal state (failed); no need to complete it again.",
+		"The goal is already in a terminal state (failed).",
+		"The goal is not active (current: paused); cannot pause.",
+		"The goal is not paused (current: active); cannot resume.",
+		"Goal creation failed: duplicate goal",
 	} {
 		if !GoalToolReportedFailure(failure) {
 			t.Fatalf("handler refusal classified as success: %q", failure)
+		}
+		got := GoalToolExecutionResult(failure)
+		if got.Outcome != agent.ToolExecutionOutcomeError || got.EndsGoalTurn {
+			t.Fatalf("handler refusal classification = %+v for %q", got, failure)
 		}
 	}
 	for _, boundary := range []string{

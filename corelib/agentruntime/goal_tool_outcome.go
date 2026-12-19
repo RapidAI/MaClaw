@@ -10,16 +10,34 @@ import (
 // goalToolFailurePrefixes are the first-line contracts emitted by the goal
 // handler when the call did not land. Success text (计划已保存, 步骤已完成,
 // 目标已完成, 目标失败) is absent on purpose: those bodies quote 失败.
+//
+// The handler localizes its refusals, so one refusal reaches the model in
+// Simplified Chinese, Traditional Chinese, or English. Every variant is
+// listed: a variant missing here falls through to the generic text
+// classifier, which reads the refusal as a landed success and lets the
+// working-state done-check push another round at a goal that never moved.
 var goalToolFailurePrefixes = []string{
 	"错误:",
 	"错误：",
+	"錯誤:",
+	"錯誤：",
 	"未知 goal action",
 	"创建目标失败",
+	"創建目標失敗",
 	"已有活跃目标",
 	"目标已处于终态",
+	"目標已處於終態",
 	"当前没有活跃目标",
+	"當前沒有活躍目標",
 	"目标不在活跃状态",
+	"目標不在活躍狀態",
 	"目标不在暂停状态",
+	"目標不在暫停狀態",
+	"There is no active goal right now",
+	"The goal is already in a terminal state",
+	"Goal creation failed",
+	"The goal is not active",
+	"The goal is not paused",
 }
 
 // goalHandlerSuccessPrefixes are first lines the goal handler emits after a
@@ -40,6 +58,8 @@ var goalHandlerSuccessPrefixes = []string{
 	"[OK] 當前目標",
 	"[ERR] 當前目標",
 	"[?] 當前目標",
+	"目標已創建",
+	"計劃已保存",
 	"目標已完成",
 	"目標失敗",
 	"目標已暫停",
