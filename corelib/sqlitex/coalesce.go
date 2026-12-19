@@ -44,6 +44,10 @@ type WriteCoalescer struct {
 
 	mu      sync.Mutex
 	pending map[string]coalesceRecord // key -> latest write
+	// closed is guarded by mu. Close sets it before stopping the flusher so a
+	// concurrent Set can no longer slip an entry into pending after the final
+	// flush has swapped the map (such an entry would never be flushed).
+	closed bool
 
 	flushed  atomic.Uint64
 	dropped  atomic.Uint64
@@ -52,10 +56,8 @@ type WriteCoalescer struct {
 
 	lastLogUnixNano atomic.Int64
 
-	baseCtx context.Context
-	cancel  context.CancelFunc
-	stop    chan struct{}
-	done    chan struct{}
+	stop chan struct{}
+	done chan struct{}
 }
 
 // NewWriteCoalescer creates and starts a write coalescer.
@@ -76,7 +78,6 @@ func NewWriteCoalescer(db *sql.DB, cfg WriteCoalescerConfig) *WriteCoalescer {
 	if maxRetries <= 0 {
 		maxRetries = 3
 	}
-	baseCtx, cancel := context.WithCancel(context.Background())
 	wc := &WriteCoalescer{
 		db:            db,
 		flushInterval: interval,
@@ -85,8 +86,6 @@ func NewWriteCoalescer(db *sql.DB, cfg WriteCoalescerConfig) *WriteCoalescer {
 		maxRetries:    maxRetries,
 		hooks:         hooksOrNop(cfg.Hooks),
 		pending:       make(map[string]coalesceRecord, 256),
-		baseCtx:       baseCtx,
-		cancel:        cancel,
 		stop:          make(chan struct{}),
 		done:          make(chan struct{}),
 	}
@@ -101,34 +100,39 @@ func (c *WriteCoalescer) Set(key string, query string, args ...any) {
 	if c == nil {
 		return
 	}
-	select {
-	case <-c.stop:
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
 		c.dropped.Add(1)
 		return
-	default:
 	}
 	copied := append([]any(nil), args...)
-	c.mu.Lock()
 	c.pending[key] = coalesceRecord{key: key, entry: CoalesceEntry{Query: query, Args: copied}}
 	c.mu.Unlock()
 }
 
 // Close stops the background flusher and synchronously flushes remaining
 // pending entries with a fresh bounded context. Safe to call multiple times.
+// An in-flight periodic flush is allowed to finish under its own timeout
+// instead of being canceled: canceling it mid-transaction turns accepted
+// entries into spurious failures, consumes their bounded retry budget, and
+// can drop healthy entries while a poison batch is being isolated.
 func (c *WriteCoalescer) Close() {
 	if c == nil {
 		return
 	}
-	select {
-	case <-c.stop:
-		return
-	default:
-		close(c.stop)
-		// Cancel an in-flight periodic flush; its entries are requeued and
-		// the final flush below retries them once.
-		c.cancel()
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		// Another caller is closing (or already closed); wait for the final
+		// flush so every Close caller returns only after it is complete.
 		<-c.done
+		return
 	}
+	c.closed = true
+	c.mu.Unlock()
+	close(c.stop)
+	<-c.done
 }
 
 // PendingCount returns the number of coalesced entries waiting to be flushed.
@@ -162,9 +166,13 @@ func (c *WriteCoalescer) run() {
 			ctx, cancel := context.WithTimeout(context.Background(), c.flushTimeout)
 			c.flush(ctx)
 			cancel()
+			// No flusher runs after this point: entries a failed final flush
+			// requeued must not stay pending forever. Count them as dropped so
+			// the stats stay truthful and PendingCount is 0 after Close.
+			c.dropStrandedPending()
 			return
 		case <-ticker.C:
-			c.flush(c.baseCtx)
+			c.flush(context.Background())
 		}
 	}
 }
@@ -303,6 +311,18 @@ func (c *WriteCoalescer) requeue(records []coalesceRecord) {
 		}
 		c.pending[rec.key] = rec
 		c.requeued.Add(1)
+	}
+}
+
+func (c *WriteCoalescer) dropStrandedPending() {
+	c.mu.Lock()
+	n := len(c.pending)
+	if n > 0 {
+		c.pending = make(map[string]coalesceRecord, 256)
+	}
+	c.mu.Unlock()
+	if n > 0 {
+		c.dropped.Add(uint64(n))
 	}
 }
 

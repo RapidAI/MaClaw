@@ -57,6 +57,8 @@ type RankingCache struct {
 	inflightMu sync.Mutex
 
 	refreshInterval time.Duration
+	startOnce       sync.Once
+	stopOnce        sync.Once
 	stopCh          chan struct{}
 	stopped         chan struct{}
 }
@@ -97,17 +99,22 @@ func NewRankingCache(sessions userUsageSummarizer, users store.UserRepository, t
 	}
 }
 
-// Start begins background refresh. Non-blocking.
+// Start begins background refresh. Non-blocking. Repeated calls are no-ops.
 // The initial refresh runs asynchronously. Requests arriving before it completes
 // will be handled by GetOrCompute (on-demand computation with caching).
 func (rc *RankingCache) Start() {
-	go rc.loop()
+	rc.startOnce.Do(func() {
+		go rc.loop()
+	})
 }
 
-// Stop halts background refresh and waits for the goroutine to exit.
+// Stop halts background refresh and waits for the goroutine to exit. Safe to
+// call repeatedly and from several goroutines; Start must be called first.
 // Any in-flight refresh will be interrupted via stopCh (checked between tenants).
 func (rc *RankingCache) Stop() {
-	close(rc.stopCh)
+	rc.stopOnce.Do(func() {
+		close(rc.stopCh)
+	})
 	<-rc.stopped
 }
 
@@ -416,6 +423,18 @@ func (rc *RankingCache) GetOrCompute(ctx context.Context, tenantID, period, labe
 	rc.inflight[key] = inf
 	rc.inflightMu.Unlock()
 
+	// Always unregister and wake waiters, even when computeEntry panics:
+	// otherwise the key stays marked in-flight forever and every later caller
+	// waits on inf.done until its own context ends, never recomputing.
+	defer func() {
+		rc.inflightMu.Lock()
+		if rc.inflight[key] == inf {
+			delete(rc.inflight, key)
+		}
+		rc.inflightMu.Unlock()
+		close(inf.done)
+	}()
+
 	// Compute and store result.
 	now := time.Now().UTC()
 	computed := rc.computeEntry(ctx, tenantID, start, end, now)
@@ -427,12 +446,6 @@ func (rc *RankingCache) GetOrCompute(ctx context.Context, tenantID, period, labe
 		rc.mu.Unlock()
 		inf.result = computed
 	}
-
-	// Unregister inflight and wake waiters.
-	rc.inflightMu.Lock()
-	delete(rc.inflight, key)
-	rc.inflightMu.Unlock()
-	close(inf.done)
 
 	if computed == nil {
 		return nil

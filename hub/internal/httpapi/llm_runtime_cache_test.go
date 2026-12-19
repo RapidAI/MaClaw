@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -470,5 +471,107 @@ func TestCloneLLMServiceRegistryOwnsVoucherAndReservationSlices(t *testing.T) {
 	}
 	if got := source.BillingReservations[0].ServiceGroupIDs[0]; got != "group-a" {
 		t.Fatalf("source reservation service group = %q, want group-a", got)
+	}
+}
+
+// A failed registry load (malformed stored JSON here) used to be written to
+// the runtime cache together with the error, so every request for the next
+// 60s received the cached failure even after storage was repaired. Only
+// successful loads may be cached.
+func TestLLMRuntimeCacheDoesNotPinLoadErrors(t *testing.T) {
+	ctx := context.Background()
+	system := newTestLLMServiceSystemSettings()
+	invalidateLLMRuntimeCaches(system)
+
+	if err := system.Set(ctx, im.LLMProviderRegistryKey, "{not-json"); err != nil {
+		t.Fatalf("seed malformed provider registry: %v", err)
+	}
+	invalidateLLMRuntimeCaches(system)
+	if _, err := loadCachedLLMProviderRegistry(ctx, system); err == nil {
+		t.Fatal("expected provider registry decode error")
+	}
+	providerJSON, err := json.Marshal(&im.LLMProviderRegistry{Providers: []im.LLMProvider{{ID: "recovered", Model: "gpt-test"}}})
+	if err != nil {
+		t.Fatalf("marshal provider registry: %v", err)
+	}
+	if err := system.Set(ctx, im.LLMProviderRegistryKey, string(providerJSON)); err != nil {
+		t.Fatalf("repair provider registry: %v", err)
+	}
+	recovered, err := loadCachedLLMProviderRegistry(ctx, system)
+	if err != nil {
+		t.Fatalf("provider registry stayed failed after repair: %v", err)
+	}
+	if len(recovered.Providers) != 1 || recovered.Providers[0].ID != "recovered" {
+		t.Fatalf("recovered provider registry = %+v", recovered.Providers)
+	}
+
+	if err := system.Set(ctx, llmservice.RegistryKey, "{not-json"); err != nil {
+		t.Fatalf("seed malformed service registry: %v", err)
+	}
+	invalidateLLMRuntimeCaches(system)
+	if _, err := loadCachedLLMServiceRegistryReadOnly(ctx, system); err == nil {
+		t.Fatal("expected service registry decode error")
+	}
+	serviceJSON, err := json.Marshal(&llmservice.Registry{
+		ModelServiceGroups:    []llmservice.ModelServiceGroup{{ID: "group-recovered", Name: "Recovered"}},
+		GlobalServiceGroupIDs: []string{"group-recovered"},
+	})
+	if err != nil {
+		t.Fatalf("marshal service registry: %v", err)
+	}
+	if err := system.Set(ctx, llmservice.RegistryKey, string(serviceJSON)); err != nil {
+		t.Fatalf("repair service registry: %v", err)
+	}
+	repaired, err := loadCachedLLMServiceRegistryReadOnly(ctx, system)
+	if err != nil {
+		t.Fatalf("service registry stayed failed after repair: %v", err)
+	}
+	if repaired.FindModelServiceGroup("group-recovered") == nil {
+		t.Fatalf("recovered service registry missing group: %+v", repaired.ModelServiceGroups)
+	}
+}
+
+// ctxAwarePromptCacheSettings returns the context error instead of reading
+// storage when the caller's context is already done, like the SQLite
+// repository does.
+type ctxAwarePromptCacheSettings struct {
+	store.SystemSettingsRepository
+}
+
+func (s *ctxAwarePromptCacheSettings) Get(ctx context.Context, key string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return s.SystemSettingsRepository.Get(ctx, key)
+}
+
+// A prompt-config read that ended because the caller's context was canceled
+// used to cache the default fallback for the full TTL, overriding the stored
+// tenant settings for every other request until the cache expired.
+func TestLLMRuntimeCacheDoesNotCachePromptConfigForCanceledContext(t *testing.T) {
+	ctx := context.Background()
+	base := newTestLLMServiceSystemSettings()
+	system := &ctxAwarePromptCacheSettings{SystemSettingsRepository: base}
+	invalidateLLMRuntimeCaches(base)
+	if _, err := SaveHubLLMPromptCacheConfig(ctx, base, HubLLMPromptCacheConfig{
+		Enabled:          true,
+		TTLSeconds:       77,
+		MemoryMaxEntries: 13,
+		MemoryMaxBytes:   4096,
+		DiskMaxBytes:     8192,
+	}); err != nil {
+		t.Fatalf("save prompt cache config: %v", err)
+	}
+	invalidateLLMRuntimeCaches(system)
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	fallback := loadCachedHubLLMPromptCacheConfig(canceled, system)
+	if fallback.TTLSeconds == 77 || fallback.MemoryMaxEntries == 13 {
+		t.Fatalf("canceled read returned stored config instead of fallback: %+v", fallback)
+	}
+	got := loadCachedHubLLMPromptCacheConfig(ctx, system)
+	if got.TTLSeconds != 77 || got.MemoryMaxEntries != 13 || !got.Enabled {
+		t.Fatalf("prompt cache config after canceled read = %+v, want stored TTL=77 MemoryMaxEntries=13 Enabled=true", got)
 	}
 }

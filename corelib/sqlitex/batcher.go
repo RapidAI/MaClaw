@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -56,17 +57,21 @@ type WriteBatcher struct {
 	failures   atomic.Uint64
 	retries    atomic.Uint64
 
-	baseCtx context.Context
-	cancel  context.CancelFunc
-	stop    chan struct{}
-	done    chan struct{}
+	stop chan struct{}
+	done chan struct{}
+
+	// closeMu gates enqueue against Close: Close sets closed before stopping
+	// the run loop, so every accepted job is already in a lane when the loop
+	// drains. Without it a job sent right after stop closed could land in a
+	// lane nobody reads and its caller would block in wait until ctx ended.
+	closeMu sync.RWMutex
+	closed  bool
 }
 
 // NewWriteBatcher creates and starts a batcher using cfg. A zero or nil cfg
 // falls back to the sanitized defaults (100ms / 128 / 4096 / 15s).
 func NewWriteBatcher(db *sql.DB, cfg Config) *WriteBatcher {
 	c := cfg.normalize()
-	baseCtx, cancel := context.WithCancel(context.Background())
 	b := &WriteBatcher{
 		db:            db,
 		flushInterval: time.Duration(c.BatchFlushMS) * time.Millisecond,
@@ -77,8 +82,6 @@ func NewWriteBatcher(db *sql.DB, cfg Config) *WriteBatcher {
 		bulk:          make(chan writeBatchJob, c.BatchQueueSize),
 		background:    make(chan writeBatchJob, c.BatchQueueSize),
 		queueCap:      c.BatchQueueSize * 3,
-		baseCtx:       baseCtx,
-		cancel:        cancel,
 		stop:          make(chan struct{}),
 		done:          make(chan struct{}),
 	}
@@ -162,10 +165,14 @@ func (b *WriteBatcher) enqueue(job writeBatchJob) error {
 	if b == nil {
 		return ErrWriteBatcherClosed
 	}
+	b.closeMu.RLock()
+	if b.closed {
+		b.closeMu.RUnlock()
+		return ErrWriteBatcherClosed
+	}
+	defer b.closeMu.RUnlock()
 	lane := b.lane(job.kind)
 	select {
-	case <-b.stop:
-		return ErrWriteBatcherClosed
 	case <-job.ctx.Done():
 		return job.ctx.Err()
 	case lane <- job:
@@ -193,20 +200,26 @@ func (b *WriteBatcher) wait(ctx context.Context, job writeBatchJob) error {
 	}
 }
 
-// Close stops accepting new writes, cancels an in-flight flush context, and
-// synchronously flushes queued jobs with a fresh bounded context.
+// Close stops accepting new writes and synchronously flushes queued jobs with
+// a fresh bounded context. An in-flight flush is allowed to finish under its
+// own timeout instead of being canceled: canceling it mid-transaction turns
+// accepted writes into spurious SQLite interrupt errors.
 func (b *WriteBatcher) Close() {
 	if b == nil {
 		return
 	}
-	select {
-	case <-b.stop:
-		return
-	default:
-		close(b.stop)
-		b.cancel()
+	b.closeMu.Lock()
+	if b.closed {
+		b.closeMu.Unlock()
+		// Another caller is closing (or already closed); wait for the final
+		// drain/flush so every Close caller returns only after it finishes.
 		<-b.done
+		return
 	}
+	b.closed = true
+	b.closeMu.Unlock()
+	close(b.stop)
+	<-b.done
 }
 
 func (b *WriteBatcher) stats() (depth, capacity int, flushed, statements, failures, retries uint64) {
@@ -276,7 +289,7 @@ func (b *WriteBatcher) run() {
 			resetTimer()
 		}
 		if autoFlush && len(pending) >= b.maxBatchSize {
-			flushPending(b.baseCtx)
+			flushPending(context.Background())
 		}
 	}
 	drainLanes := func() {
@@ -326,7 +339,7 @@ func (b *WriteBatcher) run() {
 			cancel()
 			return
 		case <-timerC:
-			flushPending(b.baseCtx)
+			flushPending(context.Background())
 		case job := <-b.interactive:
 			addJob(job, true)
 		case job := <-b.bulk:

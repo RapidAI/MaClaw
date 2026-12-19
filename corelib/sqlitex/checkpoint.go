@@ -3,6 +3,7 @@ package sqlitex
 import (
 	"context"
 	"database/sql"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -22,8 +23,9 @@ type checkpointer struct {
 	total  atomic.Uint64
 	lastMS atomic.Uint64
 
-	stop chan struct{}
-	done chan struct{}
+	stop      chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func newCheckpointer(read *sql.DB, cfg Config, hooks Hooks) *checkpointer {
@@ -47,13 +49,8 @@ func (c *checkpointer) close() {
 	if c == nil {
 		return
 	}
-	select {
-	case <-c.stop:
-		return
-	default:
-		close(c.stop)
-		<-c.done
-	}
+	c.closeOnce.Do(func() { close(c.stop) })
+	<-c.done
 }
 
 func (c *checkpointer) run() {

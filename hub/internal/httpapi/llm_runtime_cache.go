@@ -139,13 +139,11 @@ func llmRuntimeCacheGeneration() uint64 {
 type cachedLLMProviderRegistry struct {
 	loadedAt time.Time
 	value    *im.LLMProviderRegistry
-	err      error
 }
 
 type cachedLLMServiceRegistry struct {
 	loadedAt time.Time
 	value    *llmservice.Registry
-	err      error
 }
 
 type cachedPromptCacheConfig struct {
@@ -189,21 +187,26 @@ func loadCachedLLMProviderRegistryReadOnly(ctx context.Context, system store.Sys
 	if system == nil {
 		return im.LoadLLMProviderRegistry(ctx, system)
 	}
-	if reg, err, ok := peekCachedLLMProviderRegistry(system); ok {
-		return reg, err
+	if reg, ok := peekCachedLLMProviderRegistry(system); ok {
+		return reg, nil
 	}
 	key := llmRuntimeCacheKey(system)
 	result, _, _ := llmProviderRegistryLoadFlight.Do(key, func() (any, error) {
-		if reg, err, ok := peekCachedLLMProviderRegistry(system); ok {
-			return loadedLLMProviderRegistryResult{reg: reg, err: err}, nil
+		if reg, ok := peekCachedLLMProviderRegistry(system); ok {
+			return loadedLLMProviderRegistryResult{reg: reg}, nil
 		}
 		generation := llmRuntimeCacheGeneration()
 		reg, err := im.LoadLLMProviderRegistry(context.WithoutCancel(ctx), system)
-		globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
-			if u.generation() == generation {
-				u.providers()[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: reg, err: err}
-			}
-		})
+		// Only successful loads are cached: a malformed document or a transient
+		// repository error must not be served for the whole TTL after storage
+		// recovers without an explicit invalidation.
+		if err == nil {
+			globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
+				if u.generation() == generation {
+					u.providers()[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: reg}
+				}
+			})
+		}
 		return loadedLLMProviderRegistryResult{reg: reg, err: err}, nil
 	})
 	loaded := result.(loadedLLMProviderRegistryResult)
@@ -214,27 +217,29 @@ func loadCachedLLMProviderRegistry(ctx context.Context, system store.SystemSetti
 	if system == nil {
 		return im.LoadLLMProviderRegistry(ctx, system)
 	}
-	if reg, err, ok := peekCachedLLMProviderRegistry(system); ok {
-		return cloneLLMProviderRegistry(reg), err
+	if reg, ok := peekCachedLLMProviderRegistry(system); ok {
+		return cloneLLMProviderRegistry(reg), nil
 	}
 	key := llmRuntimeCacheKey(system)
 	result, _, _ := llmProviderRegistryLoadFlight.Do(key, func() (any, error) {
-		if reg, err, ok := peekCachedLLMProviderRegistry(system); ok {
-			return loadedLLMProviderRegistryResult{reg: reg, err: err}, nil
+		if reg, ok := peekCachedLLMProviderRegistry(system); ok {
+			return loadedLLMProviderRegistryResult{reg: reg}, nil
 		}
 		generation := llmRuntimeCacheGeneration()
 		// Detach from the requesting context so one caller's cancellation
 		// cannot fail the shared load for every waiter; context values
 		// (e.g. tenant identity) are preserved.
 		reg, err := im.LoadLLMProviderRegistry(context.WithoutCancel(ctx), system)
-		globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
-			if u.generation() == generation {
-				// The cache owns the freshly loaded registry; every caller gets
-				// its own clone below. Cloning once for the cache and again for
-				// the caller doubled the copy cost on every cold load.
-				u.providers()[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: reg, err: err}
-			}
-		})
+		if err == nil {
+			globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
+				if u.generation() == generation {
+					// The cache owns the freshly loaded registry; every caller gets
+					// its own clone below. Cloning once for the cache and again for
+					// the caller doubled the copy cost on every cold load.
+					u.providers()[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: reg}
+				}
+			})
+		}
 		return loadedLLMProviderRegistryResult{reg: reg, err: err}, nil
 	})
 	loaded := result.(loadedLLMProviderRegistryResult)
@@ -243,17 +248,17 @@ func loadCachedLLMProviderRegistry(ctx context.Context, system store.SystemSetti
 
 // peekCachedLLMProviderRegistry returns the cached registry without cloning.
 // Callers must clone before handing it out.
-func peekCachedLLMProviderRegistry(system store.SystemSettingsRepository) (*im.LLMProviderRegistry, error, bool) {
+func peekCachedLLMProviderRegistry(system store.SystemSettingsRepository) (*im.LLMProviderRegistry, bool) {
 	if system == nil {
-		return nil, nil, false
+		return nil, false
 	}
 	key := llmRuntimeCacheKey(system)
 	now := time.Now()
 	entry, ok := globalLLMRuntimeCache.load().providers[key]
 	if !ok || now.Sub(entry.loadedAt) >= llmRuntimeCacheTTL {
-		return nil, nil, false
+		return nil, false
 	}
-	return entry.value, entry.err, true
+	return entry.value, true
 }
 
 func loadCachedLLMServiceRegistryForViewer(ctx context.Context, system store.SystemSettingsRepository, userID, email string) (*llmservice.Registry, error) {
@@ -301,8 +306,8 @@ func loadCachedLLMServiceRegistry(ctx context.Context, system store.SystemSettin
 	if system == nil {
 		return llmservice.LoadRegistry(ctx, system)
 	}
-	if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
-		return cloneLLMServiceRegistry(reg), err
+	if reg, ok := peekCachedLLMServiceRegistry(system); ok {
+		return cloneLLMServiceRegistry(reg), nil
 	}
 	key := llmRuntimeCacheKey(system)
 	// Merge concurrent misses so the shared multi-MB load runs once; the load
@@ -310,13 +315,13 @@ func loadCachedLLMServiceRegistry(ctx context.Context, system store.SystemSettin
 	// fail it for every waiter. The registry lock is inside the flight so a
 	// token-bank pull cannot commit between this load and the cache fill.
 	result, _, _ := llmServiceRegistryLoadFlight.Do(key, func() (any, error) {
-		if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
-			return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil
+		if reg, ok := peekCachedLLMServiceRegistry(system); ok {
+			return loadedLLMServiceRegistryResult{reg: reg}, nil
 		}
 		llmservice.LockServiceRegistryMutation()
 		defer llmservice.UnlockServiceRegistryMutation()
-		if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
-			return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil
+		if reg, ok := peekCachedLLMServiceRegistry(system); ok {
+			return loadedLLMServiceRegistryResult{reg: reg}, nil
 		}
 		return loadLLMServiceRegistryOnce(ctx, system, key)
 	})
@@ -333,18 +338,18 @@ func loadCachedLLMServiceRegistryReadOnly(ctx context.Context, system store.Syst
 	if system == nil {
 		return llmservice.LoadRegistry(ctx, system)
 	}
-	if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
-		return reg, err
+	if reg, ok := peekCachedLLMServiceRegistry(system); ok {
+		return reg, nil
 	}
 	key := llmRuntimeCacheKey(system)
 	result, _, _ := llmServiceRegistryLoadFlight.Do(key, func() (any, error) {
-		if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
-			return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil
+		if reg, ok := peekCachedLLMServiceRegistry(system); ok {
+			return loadedLLMServiceRegistryResult{reg: reg}, nil
 		}
 		llmservice.LockServiceRegistryMutation()
 		defer llmservice.UnlockServiceRegistryMutation()
-		if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
-			return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil
+		if reg, ok := peekCachedLLMServiceRegistry(system); ok {
+			return loadedLLMServiceRegistryResult{reg: reg}, nil
 		}
 		return loadLLMServiceRegistryOnce(ctx, system, key)
 	})
@@ -359,8 +364,8 @@ func loadCachedLLMServiceRegistryLocked(ctx context.Context, system store.System
 	if system == nil {
 		return llmservice.LoadRegistry(ctx, system)
 	}
-	if reg, err, ok := peekCachedLLMServiceRegistry(system); ok {
-		return cloneLLMServiceRegistry(reg), err
+	if reg, ok := peekCachedLLMServiceRegistry(system); ok {
+		return cloneLLMServiceRegistry(reg), nil
 	}
 	loaded, err := loadLLMServiceRegistryOnce(ctx, system, llmRuntimeCacheKey(system))
 	if err != nil {
@@ -371,17 +376,17 @@ func loadCachedLLMServiceRegistryLocked(ctx context.Context, system store.System
 
 // peekCachedLLMServiceRegistry returns the cached registry without cloning.
 // Callers must clone before handing it out.
-func peekCachedLLMServiceRegistry(system store.SystemSettingsRepository) (*llmservice.Registry, error, bool) {
+func peekCachedLLMServiceRegistry(system store.SystemSettingsRepository) (*llmservice.Registry, bool) {
 	if system == nil {
-		return nil, nil, false
+		return nil, false
 	}
 	key := llmRuntimeCacheKey(system)
 	now := time.Now()
 	entry, ok := globalLLMRuntimeCache.load().services[key]
 	if !ok || now.Sub(entry.loadedAt) >= llmRuntimeCacheTTL {
-		return nil, nil, false
+		return nil, false
 	}
-	return entry.value, entry.err, true
+	return entry.value, true
 }
 
 func loadLLMServiceRegistryOnce(ctx context.Context, system store.SystemSettingsRepository, key string) (loadedLLMServiceRegistryResult, error) {
@@ -394,14 +399,19 @@ func loadLLMServiceRegistryOnce(ctx context.Context, system store.SystemSettings
 	// never on the request path.
 	generation := llmRuntimeCacheGeneration()
 	reg, err := llmservice.LoadServiceRegistry(context.WithoutCancel(ctx), system)
-	globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
-		if u.generation() == generation {
-			// The cache owns the freshly loaded registry; every caller gets its
-			// own clone at the load boundary. Avoiding a second clone here halves
-			// the copy cost of a cold multi-MB registry load.
-			u.services()[key] = cachedLLMServiceRegistry{loadedAt: time.Now(), value: reg, err: err}
-		}
-	})
+	// Only successful loads are cached: a malformed document or a transient
+	// repository error must not be served for the whole TTL after storage
+	// recovers without an explicit invalidation.
+	if err == nil {
+		globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
+			if u.generation() == generation {
+				// The cache owns the freshly loaded registry; every caller gets its
+				// own clone at the load boundary. Avoiding a second clone here halves
+				// the copy cost of a cold multi-MB registry load.
+				u.services()[key] = cachedLLMServiceRegistry{loadedAt: time.Now(), value: reg}
+			}
+		})
+	}
 	return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil
 }
 
@@ -417,11 +427,18 @@ func loadCachedHubLLMPromptCacheConfig(ctx context.Context, system store.SystemS
 	}
 	generation := llmRuntimeCacheGeneration()
 	cfg := LoadHubLLMPromptCacheConfig(ctx, system)
-	globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
-		if u.generation() == generation {
-			u.promptConfig()[key] = cachedPromptCacheConfig{loadedAt: now, value: cfg}
-		}
-	})
+	// A read that ended because the caller's context was canceled or timed out
+	// did not observe the stored config: LoadHubLLMPromptCacheConfig falls back
+	// to defaults, and caching that fallback would override the tenant's real
+	// settings for every other request until the TTL expires. Genuine read
+	// errors and unset values keep the existing fallback-caching behavior.
+	if ctx == nil || ctx.Err() == nil {
+		globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
+			if u.generation() == generation {
+				u.promptConfig()[key] = cachedPromptCacheConfig{loadedAt: now, value: cfg}
+			}
+		})
+	}
 	return cfg
 }
 

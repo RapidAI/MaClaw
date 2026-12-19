@@ -260,7 +260,13 @@ func runLoadGen(args []string) error {
 					start := time.Now()
 					resp, doErr := client.Do(httpReq)
 					if doErr != nil {
-						if ctx.Err() != nil && errors.Is(doErr, context.Canceled) {
+						// The phase context owns the warmup/measurement window: a
+						// request still in flight when the deadline expires is
+						// canceled by that deadline (DeadlineExceeded, not
+						// Canceled). Drop it instead of counting a server error,
+						// matching wsload's phase-end handling. A client timeout
+						// while the phase context is still live still counts.
+						if ctx.Err() != nil {
 							return
 						}
 						outcome.total++
@@ -270,6 +276,11 @@ func runLoadGen(args []string) error {
 					}
 					n, copyErr := io.Copy(io.Discard, resp.Body)
 					_ = resp.Body.Close()
+					if copyErr != nil && ctx.Err() != nil {
+						// The phase deadline cut the body read short; same rule as
+						// an aborted dial above: not a completed request, not an error.
+						return
+					}
 					elapsedMS := float64(time.Since(start).Microseconds()) / 1000
 					outcome.total++
 					outcome.bytes += n

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -130,4 +131,66 @@ func TestRankingCacheProbeErrorFallsBackToCompute(t *testing.T) {
 			t.Fatalf("tenant %s duration queries = %d, want 3 after probe failure", tenantID, sessions.durationCalls[tenantID])
 		}
 	}
+}
+
+type panicOnceRankingSessions struct {
+	mu       sync.Mutex
+	panicked bool
+}
+
+func (s *panicOnceRankingSessions) SummarizeUserTokenUsage(_ context.Context, _ string, _, _ time.Time) ([]store.UserTokenSummary, error) {
+	s.mu.Lock()
+	first := !s.panicked
+	s.panicked = true
+	s.mu.Unlock()
+	if first {
+		panic("ranking summary boom")
+	}
+	return []store.UserTokenSummary{{
+		UserID:    "u1",
+		UserEmail: "u1@example.com",
+		Usage:     store.UserTokenUsage{InputTokens: 42},
+	}}, nil
+}
+
+func (s *panicOnceRankingSessions) SummarizeUserDurations(_ context.Context, _ string, _, _, _ time.Time) ([]store.UserDurationSummary, error) {
+	return nil, nil
+}
+
+func TestRankingCacheGetOrComputeRecoversAfterPanic(t *testing.T) {
+	rc := NewRankingCache(&panicOnceRankingSessions{}, nil, nil, time.Hour)
+	now := time.Now().UTC()
+	start := now.Add(-24 * time.Hour)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected first computeEntry to panic")
+			}
+		}()
+		rc.GetOrCompute(context.Background(), "tenant_panic", "daily", "today", start, now)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	entry := rc.GetOrCompute(ctx, "tenant_panic", "daily", "today", start, now)
+	if entry == nil {
+		t.Fatal("ranking key stayed wedged in inflight after computeEntry panicked")
+	}
+	if len(entry.Rows) != 1 || entry.Rows[0].TotalTokens != 42 {
+		t.Fatalf("recovered ranking rows = %+v, want one row with 42 tokens", entry.Rows)
+	}
+}
+
+func TestRankingCacheStopIsIdempotent(t *testing.T) {
+	rc := NewRankingCache(&fakeRankingSessions{}, nil, nil, time.Hour)
+	rc.Start()
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rc.Stop()
+		}()
+	}
+	wg.Wait()
+	rc.Stop()
 }

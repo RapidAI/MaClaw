@@ -771,9 +771,9 @@ go test -run '^$' -bench . -benchmem ./hub/internal/store/sqlite ./hubcenter/int
 | 任务 | 状态 | 说明 |
 |---|---|---|
 | Phase 1 corelib/sqlitex 共用层 | ✅ | `corelib/sqlitex/`（config/metrics/busy/txguard/tx/connector/checkpoint/maintenance/migrate/coalesce/batcher/provider）落地；hub 与 hubcenter 的 `internal/store/sqlite/provider.go` 改为兼容层（类型别名 + 包装），旧 `batcher.go` / `write_coalesce.go` / `provider_pragma_test.go` 已删除；配置新增 `checkpoint_truncate_every`、`auto_vacuum` / `incremental_vacuum_pages`（hub）与 `checkpoint_truncate_every` / `coalesce_flush_ms` / `coalesce_max_batch`（hubcenter）并映射到 Provider。 |
-| P2-1 心跳 coalescer | ✅ | hubcenter `hubRepo.UpdateHeartbeat` 走 coalescer（key `hub_heartbeat:<hubID>`），保留 `heartbeatWriteThrottle` 第一层。 |
+| P2-1 心跳 coalescer | ✅ | hubcenter `hubRepo.UpdateHeartbeat` 走 coalescer（key `hub_heartbeat:<hubID>`），保留 `heartbeatWriteThrottle` 第一层。第二十轮修复共用层 `WriteCoalescer` 关闭语义：`Close` 与 `Set` 的竞态不再把写入落进无人刷写的 `pending`，最后刷写失败的残余条目计入 `dropped` 且 `Close` 返回后 `pending==0`，并发 `Close` 安全等待且不重复关闭 channel；`hubRepo.UpdateHeartbeat` 接线未变。第二十三轮修复在途周期刷写被 `Close` 取消的问题：`Close` 不再调用 cancel 中断正在执行的刷写事务，改为等待其在自身 `flushTimeout` 内完成后对残余 pending 做最终刷写，避免已接受条目被误计失败、消耗重试预算或被丢弃（见 §38）。 |
 | P2-2 批处理失败分类/事务/超时/ExecBatch | ✅ | 共用层 WriteBatcher 已含失败分类重试退避、15s flush 超时、panic 隔离、`ExecBatch` 一次入批、写池 `_txlock=immediate` + `WithImmediateTx`。新增泛型 `sqlitex.DomainBatcher[T,R]`（`corelib/sqlitex/domain_batcher.go`）封装队列、flush 窗口、逐调用方回执、15s flush 超时、panic 隔离与并发 flush 串行化；`BillingWriteBatcher` 改为薄适配层，保留 `WriteBillingBatch(ctx, usages, attempts)` 原契约与 `inserted` 回填、sentinel 错误行为。资金路径事务 `LLMBillingBatchRepo.WriteBillingBatch` 未改动（仍显式 BeginTx/Commit，避免在 commit 返回 busy 时用 `WithImmediateTx` 重试产生写入歧义）。 |
-| P2-3 写队列分级/指标 | ✅ | sqlitex WriteBatcher 三队列（interactive/bulk/background）、队列满背压、已取消 job 入队早退/出队丢弃、`Stats` 暴露队列深度/容量/吞吐/失败/重试；coalescer 暴露 pending/flushed/dropped/requeued。 |
+| P2-3 写队列分级/指标 | ✅ | sqlitex WriteBatcher 三队列（interactive/bulk/background）、队列满背压、已取消 job 入队早退/出队丢弃、`Stats` 暴露队列深度/容量/吞吐/失败/重试；coalescer 暴露 pending/flushed/dropped/requeued。第二十二轮加固关闭语义：`enqueue` 与 `Close` 用 RWMutex + `closed` 门控，关闭后不接受的写入返回 `ErrWriteBatcherClosed`，已入队写入在 `Close` 返回前刷写完成；并发 `Close` 统一等待最终 drain；`Close` 不再取消在途 flush 事务（避免已接受写入得到虚假的 SQLite `interrupted (9)`）；`checkpointer.close` 用 `sync.Once` 保证并发关闭安全。 |
 | P2-4 检查点/auto_vacuum | ✅ | 两服务配置与 Provider 映射完成（见 Phase 1 行），hubcenter 历史清理后按 `incremental_vacuum_pages` 释放页。 |
 | P2-5 读池隔离/查询超时/EXPLAIN 回归 | ✅ | 新增 EXPLAIN 回归 `TestHeartbeatLogTenantTimeIndexUsed` 与 `TestLLMUsageReportAggregateQueriesUseReportIndices`；`sqlitex.Config` 新增 `ReportReadOpenConns/ReportReadIdleConns`，`Provider.Report` 为独立只读报表池（0 禁用并回退 Read 池），hub/hubcenter 配置默认 4/2 与 2/1；新增 `sqlitex.DefaultQueryTimeout=30s` 与 `WithQueryTimeout`（已有 deadline 保持）；报表池每条连接追加 `PRAGMA query_only = ON`（拒绝写入，读取正常）；hub 报表仓库与路由 `usage-report`/`usage-reconciliation`/`cloud-workspaces/audit/export` 使用报表池并统一查询超时；迁移新增 `idx_llm_usage_report_sources_scope (tenant_id, scope, hour)`，entries 命中 `idx_llm_usage_report_entries_scope`、provider/pricing 命中既有 covering key 索引且无 `SCAN llm_usage_report_`。 |
 | P2-6 基线调参 | 🟡 | 调参所需配置项已具备（read 连接数、`report_read_open_conns`/`report_read_idle_conns`、`cache_size_kb`、`mmap_size_bytes`、`checkpoint_interval_sec`/`checkpoint_truncate_every`、`coalesce_flush_ms`/`coalesce_max_batch`、`batch_flush_ms`/`batch_max_size`/`batch_queue_size` 等），`hub/configs/config.example.yaml` 与 `hubcenter/configs/config.example.yaml` 已补充示例值与说明；实际数值仍待 Phase 0 生产基线（RSS 余量、WAL/freelist 趋势、busy 重试、报表延迟）后确定。第十三轮补充调参口径与执行手册（§28）：单连接页缓存预算 = `cache_size_kb × (max_read_open_conns + report_read_open_conns + 1 writer)`，当前示例 hub `32768 × (8+4+1) ≈ 416 MiB`、hubcenter `8192 × (4+2+1) = 56 MiB`；生产取值按 `tools/hubperf baseline` 采集结果填入，本项维持 🟡。第十四轮补充真实本地服务采样与并发读池对比（§29）：本机 hubcenter 空闲 RSS≈1.75 GiB，但 Go heap inuse 仅约 41 MiB，主要来自本地嵌入模型（Qwen3-Embedding-0.6B-Q8_0.gguf，639 MB，进程内已加载），与 SQLite 页缓存预算无关，P2-6 核算应单独计入该项；并发 GetByID 读池 4 vs 8 本地基准 3 次样本噪声大、8 连接未见收益（中位数约 52 µs vs 152 µs），示例配置维持 4，结论仍待生产基线确认。生产数值仍待 Phase 0 生产基线。 |
@@ -781,7 +781,7 @@ go test -run '^$' -bench . -benchmem ./hub/internal/store/sqlite ./hubcenter/int
 | P2-8 HB-2 Token Bank 自动补款 | ✅ | `runPass` 共用一次 `ListUsers`；新增 `ResolveTokenBankServiceGroupFromRegistry` 复用每轮一次注册表解析；序号整张 map 每轮快照读 1 次，确认窗口用 `AdvanceTokenBankAutoSeqCurrent` 单次持锁 CAS；保留“扣款前在新鲜注册表上重判”；新增累计计数、仅在 confirms/debits > 0 时打印 pass 日志。第七轮补齐：新增全局管理员端点 `GET /api/admin/center/token-bank-auto/stats`（`stats`: passes/confirms/debits/registry_loads；`settings`: enabled/max_per_withdraw_micro/service_group_id，与 `/api/admin/center/status` 同用 `requireGlobalAdminAllowTenantQuery`），并补应急关闭说明（系统设置 `token_bank_auto_withdraw` 写入 `{"enabled":false}`，详见 §22）。 |
 | P2-9 HB-3 域路由差量同步 | ✅ | `syncDomainRoutes` 改为 `route.ID` 集合 diff：保留 `hdr_admin_` 管理员前缀路由，既有路由保留 `created_at`，内容未变不写不追加 op，变化才 Upsert/Delete/HA 追加并 `markRoutesDirty`；`recordHubInstance` 指纹去重。含 `heartbeat_diff_test.go` 单测（无变化零写入零 HA op、新增/删除/改名、管理员保留）。路由差量写入改走单事务批处理：`syncDomainRoutes` 先收集删除 ID 与 upsert 列表，通过可选接口 `hubDomainRouteBatchApplier` 调用仓储 `ApplyHubDomainRouteChanges`（`hubDomainRouteRepo` 用单个 `BeginTx` 先删后写；仓储不支持时回退逐行 `DeleteByID`/`Upsert`），HA 的删除/追加 op 仅在事务提交成功后发出；upsert 含 nil/空 ID 时在开事务前拒绝，空批次 no-op。未接入 `sqlitex.WriteBatcher`（其 `ExecContext` 要等 flush 窗口，会在 `tenantAdminInventoryMu` 内放大等待）。新增 `route_batch_test.go` 与 `hub_domain_route_batch_test.go`。 |
 | P3-1 注册表/账务水位与快照 | ✅ | 新增 `store.LLMServiceRegistryWatermarkRepository.HasQueuedMeteredGrants` 及 SQLite 实现（SQL 判断同 owner+group 存在活动窗口 + 未来计量授予；无法在 SQL 判定的时间格式按候选保守处理），`llmservice.HasQueuedMeteredGrants` 供 bootstrap 维护循环先点查水位，无候选租户跳过全量 `LoadServiceRegistry`；无探针的 JSON 文档模式自动回退原路径。测试 `TestHasQueuedMeteredGrantsWatermark` 覆盖偏移时区、单一排队授予、token_bank 来源、过期窗口。第十轮补充官方计费对账水位：`store.BillingReservationWatermarkRepository.HasSentBillingReservations` + SQLite 实现（复用部分索引 `idx_llm_service_billing_reservations_sent`，先 `ensureImported` 再判定 `sent_at <> '' AND status = ''`），`ReconcileSentOfficialBillingReservations` 在无待对账预留时跳过每分钟每租户的 `loadCachedLLMServiceRegistry`；探针错误或无探针仓库仍回退完整加载。第十二轮补齐读路径缓存迁移：新增 `hub/internal/llmservice/registry_cache.go`（`atomic.Value` 持有只读加载器钩子 `SetServiceRegistryReadOnlyLoader` 与 `LoadCachedServiceRegistryReadOnly`，未注册时回退 `LoadServiceRegistry`）并在 `hub/internal/httpapi/llm_runtime_cache.go` 的 `init()` 中把 `store.SystemSettingsRepository` 适配到 `loadCachedLLMServiceRegistryReadOnly`，跨包共享 HTTP 运行时缓存与 `SaveRegistry` 失效；新增无副作用 `llmservice.SystemFreeServiceGroupReady` 并让 `EnsureSystemFreeServiceGroup` 在已就绪时早退；拆分 `collectLLMServiceProviderReferenceIssuesNormalized` 使只读快照路径不再调用 `Normalize()` 就地修改。迁移为只读缓存的请求路径包括：销售卡统计、config agent 的服务组列表/推荐服务组校验/system-free 读取与在线测试、LLM endpoint API key 列表/创建校验、LLM providers GET/销售卡列表/导出/redeem 后能力带发布、在线帮助全局管理员服务组检查与分组列表、平台租户模型组列表/员工服务组校验、用户推荐相关读取、`im/system_free_llm.go` 与 `invitation/service.go` 的注册表读取；`system_free_handlers.go` 新增 `loadSystemFreeRegistryRead`（缓存快照就绪直接返回，未就绪走原新鲜加载+Ensure+保存+失效）。对会就地修改注册表的调用方（`checkin_handlers.go` 经 `EffectiveServiceGroupIDsForUser` 触发 `Normalize`、config agent 的 `EnsureSystemFreeServiceGroup`）改用克隆缓存 `loadCachedLLMServiceRegistry`；写/资金/维护路径（token bank、计费、发卡/兑换写、注册表更新、config agent 写、platform 写、reset voucher、online help 锁内写等）以及要求立即可见任意路径写入的管理校验 `online_help.go:validateOnlineHelpServiceGroup` 有意保留新鲜加载，不纳入共享只读缓存。新增测试：`hub/internal/llmservice/system_free_ready_test.go`、`registry_cache_test.go`、`hub/internal/httpapi/llm_registry_readonly_cache_test.go`（钩子共享/回退、缓存命中、normalized collector 不修改输入等）。 |
-| P3-2 锁分片/运行时缓存原子快照 | ✅ | `globalLLMRuntimeCache` 读路径改为 `atomic.Pointer` 不可变快照（COW 写、无 RLock 读，generation 随快照发布），provider/service registry 与 prompt cache 的读写/失效全部切换；跨包只读注册表缓存复用同一套原子快照与失效（见 P3-1）。`serviceRegistryMu` 按租户分片经评估后按维护者要求明确不实施：保留全局锁以维持既有锁顺序契约（账务 stripe / tokenBankGrantMu / serviceRegistryMu），不引入跨租户锁分片风险，本项按“原子快照已完成、锁分片明确不做”闭环。 |
+| P3-2 锁分片/运行时缓存原子快照 | ✅ | `globalLLMRuntimeCache` 读路径改为 `atomic.Pointer` 不可变快照（COW 写、无 RLock 读，generation 随快照发布），provider/service registry 与 prompt cache 的读写/失效全部切换；跨包只读注册表缓存复用同一套原子快照与失效（见 P3-1）。`serviceRegistryMu` 按租户分片经评估后按维护者要求明确不实施：保留全局锁以维持既有锁顺序契约（账务 stripe / tokenBankGrantMu / serviceRegistryMu），不引入跨租户锁分片风险，本项按“原子快照已完成、锁分片明确不做”闭环。第二十一轮修复加载错误滞留：provider/service 注册表加载失败（存储 JSON 损坏或仓库瞬时错误）不再写入缓存，修复数据后无需失效即可在下次请求恢复；缓存条目移除 `err` 字段，命中时统一返回 `nil` 错误。第二十四轮补齐 prompt 配置缓存：调用方上下文已取消/超时时 `loadCachedHubLLMPromptCacheConfig` 不再把默认回退配置写入 60 秒缓存，避免覆盖租户真实配置直到 TTL 到期；真实存储错误/未设置值仍按既有行为缓存默认回退（见 §39）。 |
 | P3-3 后台循环统一调度 | ✅ | 新增 `corelib/bgsched`：单 goroutine/单 timer 驱动多任务，支持 interval、InitialDelay 错峰、按任务名确定性 Jitter、本地时间窗 `Window`（含跨夜）、`Skip` 空转短路探针、panic 隔离与 `Stats` 计数。接入：hubcenter 应用级循环（expired-cleanup、db-maintenance、route-reconciliation、ha-history-prune）合并进一个 scheduler；hubcenter LLM 绑定清理与 Token Bank 缓存对账合并；hub 应用级（knowledge-share-expiry、billing-outbox-retention）与后台 LLM 循环（official-billing-reconcile、llm-registry-maintenance）合并。长任务下一次触发按完成时间 + Interval 计算（不会耗时超 interval 后背靠背重跑）；Skip 探针 panic 隔离并计数。HA prober/syncer/usage-sync 等事件驱动或自带退避的循环保留各自实现。 |
 | P3-4 HA 自适应拉取/gzip 分档 | ✅ | `Syncer` 按 peer 空闲退避（连续 2 次空拉取后倍增，上限 60s，任何数据/错误复位）；`writeJSONMaybeGzip` 与流式写出均按估计大小分档（<1KiB 明文、<64KiB BestSpeed、≥64KiB Default）；同实体短时变更合并沿用 `replacePendingPushOpLocked` 与 `CoalesceOps`；超大单 op 通过 P3-9 SkillMarket/SkillHub 增量快照与排除会话/token 对象治理（旧版本混跑期全量快照仍可能较大，灰度需先升 follower 再升 leader）。 |
 | P3-5 序列化池/复用 | ✅ | `marshalPayload`/`jsonEncodedSizePooled`/`takePeerPushBatchBySize`/`pushOpsToPeer` 池化 buffer+encoder；gzip 解压复用 reader/buffer 池；`trimOpsToByteBudgetWithSize` 返回保留 ops 的编码字节数，避免二次编码；新增 `writeJSONStreamMaybeGzip`：池化 sink 改为 `io.Writer`，大响应直接流式编码到 response/gzip（32KiB bufio）并按估计大小选 gzip 档位，`HAOpsPullHandler`/`HASnapshotPullHandler` 接入；编码中途失败只记录日志（header 已写）。 |
@@ -791,9 +791,9 @@ go test -run '^$' -bench . -benchmem ./hub/internal/store/sqlite ./hubcenter/int
 | P3-9 DB-10 | ✅ | `ha_repo.ListLatestMetaByEntityTypes` 只选 `seq/entity_type/occurred_at` 不读 `payload_json`；`listAdminSyncDetailOps` 优先使用；`localSyncRecordCounts` 30s 缓存并返回副本。 |
 | P3-9 DB-9 | ✅ | `ApplyRemoteOps` 批路径：`AppliedOpIDs` / `EntityVersions`（IN 分块批量查询）预加载，实体写入仍走 `applyEntityOp` 保留 25 类实体语义，op 日志/版本/applied 标记由 `RecordRemoteBookkeeping` 每批一个 `WithImmediateTx` 写事务落盘；批事务失败转逐 op 写回退，预加载失败整体回退原逐 op 路径；批内过期/重复 op 只记 applied 不写 op 日志。含 `remote_ops_batch_test.go`（4 个路径测试）与 `ha_batch_test.go`（幂等重复记账、批量读取）。 |
 | P3-9 HA-1 | ✅ | 过渡期措施保持（SkillMarket/SkillHub emitSync 300ms debounce+generation、过期清理无删除不 emit、`LoadSnapshot` 全表无变化跳过、`upsertSnapshotUser` 邮箱索引预取）。本轮完成增量与排除：SkillMarket 新增 `sm_ha_changes` 触发器变更日志 + `sm_ha_apply_guard` 抑制回放 + debounce 增量收集/白名单删除（未逐一改 60+ 写调用点，写调用点由触发器中立记录；排除表不装触发器）；SkillHub 快照增加 `Delta`/`Deleted*` 字段，`LoadSnapshot` 走 `applyDeltaSnapshot` 与基线记忆；Snapshot/Dump/Count 排除 `sm_sessions`、`sm_auth_tokens`、`sm_session_revocations`（不复制、不传播删除，旧完整快照仍兼容加载）；仅在 recorder 确认后消费变更日志。灰度依赖先升 follower 再升 leader。 |
-| P3-10 CPU-10 排行榜刷新 | ✅ | 新增迁移索引 `idx_heartbeat_log_tenant_at (tenant_id, heartbeat_at)`；`SummarizeUserDurationsRanges` 一次心跳扫描服务多周期并在内存按周期切分（接口缺失时回退逐周期）；`mergeUserRankingRows` 用 `ListIdentitiesByUsers` 批量拉取全部租户身份并通过 `identityOwnerByAccount` 解析绑定邮箱/手机，消除 N+1（接口缺失时回退逐用户查询）；过期 heartbeat 行清理沿用既有 `RecordHeartbeat` 每 500 次概率删除 90 天前行的逻辑；新增可选探针 `HasUserUsageInRange`（`user_usage_daily` 正用量或 `machine_heartbeat_log` 非空 user 行），刷新跳过无用量租户并写入空周期缓存，探针失败回退原计算；刷新日志包含 computed/total、skipped、queries 与耗时。 |
+| P3-10 CPU-10 排行榜刷新 | ✅ | 新增迁移索引 `idx_heartbeat_log_tenant_at (tenant_id, heartbeat_at)`；`SummarizeUserDurationsRanges` 一次心跳扫描服务多周期并在内存按周期切分（接口缺失时回退逐周期）；`mergeUserRankingRows` 用 `ListIdentitiesByUsers` 批量拉取全部租户身份并通过 `identityOwnerByAccount` 解析绑定邮箱/手机，消除 N+1（接口缺失时回退逐用户查询）；过期 heartbeat 行清理沿用既有 `RecordHeartbeat` 每 500 次概率删除 90 天前行的逻辑；新增可选探针 `HasUserUsageInRange`（`user_usage_daily` 正用量或 `machine_heartbeat_log` 非空 user 行），刷新跳过无用量租户并写入空周期缓存，探针失败回退原计算；刷新日志包含 computed/total、skipped、queries 与耗时。第二十五轮加固 `RankingCache` 生命周期与单飞路径：`GetOrCompute` 计算中 panic 也会在 defer 中注销 inflight 并关闭 done，后续同 key 请求可重新计算而不是等待到自身 ctx 超时返回 nil；`Start`/`Stop` 使用 `sync.Once`，并发/重复调用不再重复关闭 channel 触发 panic（仍要求先 `Start` 再 `Stop`，见 §40）。 |
 | Phase 0 基线/压测脚本/benchstat | 🟡 | P0-3 本机基准部分完成：新增 `hubcenter/internal/store/sqlite/perf_baseline_test.go`（GetByID、200 路由列表、2 删 3 写路由批量事务、500 条 HA op 拉取 200 条、HA op 本地追加）并运行两服务 `go test -count=3 -run '^$' -bench . -benchmem`，原始输出保存于 `docs/benchmarks/hub-hubcenter-local-baseline-2026-12-19.txt`（本机开发机数据，波动明显，非生产阈值，不能冻结 §4.1 指标）。其余仍需生产/独立基准环境：生产 pprof（6060/6061）、RSS/GOMAXPROCS/WAL/维护日志序列、生产环境 benchstat 阈值冻结与生产门禁执行。第九轮补充 3 个 P2-7 用户链接基准（`BenchmarkHubUserLinkListByHubID`/`ListByEmails`/`ApplyChanges`）并重跑刷新基线文件的 hubcenter 段。第十二轮补齐可重复本地工具与脚本：`tools/hubperf`（`benchgate` 比较 `go test -bench` 基准中位数并按阈值 JSON 判 ns/B/allocs 回退、支持每基准阈值/忽略清单/缺失基准开关/JSON 报告；`loadgen` 场景化 HTTP 加权回放，支持 `${VAR}` 展开、body_file、并发/时长/预热/请求数上限、蓄水池延迟分位与阈值；`wsload` 基于 gorilla/websocket 的连接压测，支持消息/间隔/响应等待/自动重连/阈值，读写截止时间受上下文约束）；`corelib/sqlitex/perf_benchmark_test.go` 新增共用层基准（`BenchmarkExecImmediateSingleInsert`、`BenchmarkWriteBatcherExecBatch32`）；`scripts/perf/` 新增 `run-hub-benchmarks.ps1`、`check-hub-benchmark-gate.ps1`、`run-hub-loadgen.ps1`、`run-hub-wsload.ps1`；`docs/benchmarks/` 新增阈值与回放场景示例 JSON。本地已通过 benchgate 对同一基线自比较（30 项比较全 ok）与基准采集脚本冒烟。第十三轮新增 `tools/hubperf baseline` 子命令与 `scripts/perf/collect-hub-baseline.ps1`：可一键采集 hub/hubcenter 的 CPU/heap/allocs/goroutine pprof、SQLite 主库/`-wal`/`-shm` 大小、进程 RSS/私有内存/线程数（Linux `/proc`、Windows PowerShell）并解析 hubcenter 维护日志序列，输出 JSON/Markdown 报告；本地 mock 采集与 `-strict` 路径已测试。第十四轮在真实本地 hub/hubcenter 进程上端到端执行 `hubperf baseline -strict`（8 个 profile 文件、进程指标含 Windows Peak RSS、SQLite 主库/WAL/SHM、维护日志 1 条，0 错误），报告归档于 `docs/benchmarks/hub-hubcenter-local-live-baseline-2026-12-19/`；`wsload` 新增 `-message-file` 支持 JSON 对象/字符串数组按序发送，补 WS 握手+心跳示例与入口解析回放请求。第十五轮示例回放场景补齐 LLM 流式请求（`stream:true`、`Accept: text/event-stream`），`check-hub-benchmark-gate.ps1 -UseBenchstat` 可调用官方 `benchstat` 生成 CSV 供 `benchgate -benchstat-csv` 做统计显著性对照。第十八轮复核修复 `wsload` 未提供消息时空转并误记 `ok` 的问题（`-message`/`-message-file` 至少提供一项，展开为空或消息数组全空直接报错），`run-hub-wsload.ps1`/`run-hub-soak.ps1` 同步必填校验，`run-hub-soak.ps1` 读取损坏/空的子报告改为容错记录并照常输出汇总。仍需生产/独立基准环境实际执行采集与数值冻结：生产 pprof（6060/6061）、RSS/GOMAXPROCS/WAL/维护日志序列、生产 benchstat 阈值冻结与 P2-6 生产数值调参。 |
-| Phase 4 负载验证/CI 门禁/灰度 | 🟡 | 本地 CI 门禁工具链已就绪：`tools/hubperf benchgate` + `scripts/perf/check-hub-benchmark-gate.ps1` 可比较基线与当前基准输出并在 ns/op、B/op、allocs/op 回退超阈值时返回非零退出码，`docs/benchmarks/hub-benchmark-thresholds.example.json` 提供默认/单基准/忽略清单示例（本地门禁同时支持 `benchgate` 中位数比较与官方 `benchstat` 统计对照：`-benchstat-csv` / `check-hub-benchmark-gate.ps1 -UseBenchstat`，样本≥4 采用 benchstat 显著性结论，样本不足回退中位数；生产阈值冻结仍用 benchstat 口径），`run-hub-benchmarks.ps1` 可重采 hub/hubcenter/sqlitex 基准，`run-hub-loadgen.ps1`/`run-hub-wsload.ps1` 提供可重复回放与压测入口（含阈值校验与 JSON 报告）。EXPLAIN 回归与各包回归已通过。第十三轮新增 `scripts/perf/run-hub-soak.ps1`（默认 2h，并行编排 loadgen/wsload、周期采样 RSS/私有内存/线程数与 SQLite db/WAL 字节并汇出 `soak-summary.json`/`soak-summary.md`，子进程失败返回非零退出码）与生产采集/调参/灰度操作手册（§28），本地 4 秒冒烟通过；第十四轮 `run-hub-wsload.ps1` / `run-hub-soak.ps1` 支持消息文件参数，真实本地 baseline 采集链路（pprof/进程/SQLite/维护日志）端到端跑通。第十五轮 `benchgate -benchstat-csv` + `check-hub-benchmark-gate.ps1 -UseBenchstat` 落地官方 benchstat 统计比较门禁（本地 `go run golang.org/x/perf/cmd/benchstat@latest` 可用；合成基线验证显著回退、不显著、样本不足回退三条路径），并在真实本地 hub 服务上完成 20 秒 soak 冒烟（entry-probe 并发 8，62385 请求、8 个收尾取消，5 次采样，报告归档 `docs/benchmarks/hub-hubcenter-local-soak-smoke-2026-12-19/`）。第十六轮新增独立 CI 工作流 `.github/workflows/hub-perf-gate.yml`（PR 路径触发 + `workflow_dispatch`；`explain-regression` job 运行 `corelib/sqlitex` 全量测试与 hub EXPLAIN QUERY PLAN 回归用例；`bench-gate` job 在同一 runner 上以 `git merge-base` 建 base worktree，先 base 后 head 各采 6 个样本运行 hub/hubcenter/sqlitex 关键基准，`benchstat -format csv` 生成统计对照（失败则回退中位数），由 `tools/hubperf benchgate` 按 `docs/benchmarks/hub-benchmark-thresholds.example.json` 判回退，原始输出与门禁报告上传 artifact；本地已通过 YAML 结构校验、bash 语法检查、Linux 交叉编译与内嵌脚本冒烟，GitHub 远端首跑与生产阈值冻结仍待环境执行；第十七轮复核加固：基线解析优先取 PR 合并提交第一父（避免 `pull_request.base.sha` 停留在开 PR 时的旧基线），`run-bench.sh` 按预期基准清单逐个校验确实产出结果（漏跑/改名直接失败），`benchstat` 固定版本 `v0.0.0-20261209194708-331cfee220ce`（工作流与 `check-hub-benchmark-gate.ps1` 同步），PR 触发路径补充 `go.mod`/`go.sum`）。仍需压测环境实际执行 2h soak（写队列不堆积、内存稳定、HA 滞后收敛）、基于生产/独立安静环境的 benchstat 阈值冻结与生产滚动灰度。 |
+| Phase 4 负载验证/CI 门禁/灰度 | 🟡 | 本地 CI 门禁工具链已就绪：`tools/hubperf benchgate` + `scripts/perf/check-hub-benchmark-gate.ps1` 可比较基线与当前基准输出并在 ns/op、B/op、allocs/op 回退超阈值时返回非零退出码，`docs/benchmarks/hub-benchmark-thresholds.example.json` 提供默认/单基准/忽略清单示例（本地门禁同时支持 `benchgate` 中位数比较与官方 `benchstat` 统计对照：`-benchstat-csv` / `check-hub-benchmark-gate.ps1 -UseBenchstat`，样本≥4 采用 benchstat 显著性结论，样本不足回退中位数；生产阈值冻结仍用 benchstat 口径），`run-hub-benchmarks.ps1` 可重采 hub/hubcenter/sqlitex 基准，`run-hub-loadgen.ps1`/`run-hub-wsload.ps1` 提供可重复回放与压测入口（含阈值校验与 JSON 报告）。EXPLAIN 回归与各包回归已通过。第十三轮新增 `scripts/perf/run-hub-soak.ps1`（默认 2h，并行编排 loadgen/wsload、周期采样 RSS/私有内存/线程数与 SQLite db/WAL 字节并汇出 `soak-summary.json`/`soak-summary.md`，子进程失败返回非零退出码）与生产采集/调参/灰度操作手册（§28），本地 4 秒冒烟通过；第十四轮 `run-hub-wsload.ps1` / `run-hub-soak.ps1` 支持消息文件参数，真实本地 baseline 采集链路（pprof/进程/SQLite/维护日志）端到端跑通。第十五轮 `benchgate -benchstat-csv` + `check-hub-benchmark-gate.ps1 -UseBenchstat` 落地官方 benchstat 统计比较门禁（本地 `go run golang.org/x/perf/cmd/benchstat@latest` 可用；合成基线验证显著回退、不显著、样本不足回退三条路径），并在真实本地 hub 服务上完成 20 秒 soak 冒烟（entry-probe 并发 8，62385 请求、8 个收尾取消，5 次采样，报告归档 `docs/benchmarks/hub-hubcenter-local-soak-smoke-2026-12-19/`）。第十六轮新增独立 CI 工作流 `.github/workflows/hub-perf-gate.yml`（PR 路径触发 + `workflow_dispatch`；`explain-regression` job 运行 `corelib/sqlitex` 全量测试与 hub EXPLAIN QUERY PLAN 回归用例；`bench-gate` job 在同一 runner 上以 `git merge-base` 建 base worktree，先 base 后 head 各采 6 个样本运行 hub/hubcenter/sqlitex 关键基准，`benchstat -format csv` 生成统计对照（失败则回退中位数），由 `tools/hubperf benchgate` 按 `docs/benchmarks/hub-benchmark-thresholds.example.json` 判回退，原始输出与门禁报告上传 artifact；本地已通过 YAML 结构校验、bash 语法检查、Linux 交叉编译与内嵌脚本冒烟，GitHub 远端首跑与生产阈值冻结仍待环境执行；第十七轮复核加固：基线解析优先取 PR 合并提交第一父（避免 `pull_request.base.sha` 停留在开 PR 时的旧基线），`run-bench.sh` 按预期基准清单逐个校验确实产出结果（漏跑/改名直接失败），`benchstat` 固定版本 `v0.0.0-20261209194708-331cfee220ce`（工作流与 `check-hub-benchmark-gate.ps1` 同步），PR 触发路径补充 `go.mod`/`go.sum`）。第十九轮修复 `loadgen` 阶段截止取消被误计为错误的问题（`context.WithTimeout` 到期产生的 `DeadlineExceeded` 未按阶段结束丢弃，导致干净回放出现虚假 `error_rate`，§30 本地 soak 冒烟中的 8 个错误与该行为相符；现与 `wsload` 阶段结束口径一致，短回放 errors=0）。仍需压测环境实际执行 2h soak（写队列不堆积、内存稳定、HA 滞后收敛）、基于生产/独立安静环境的 benchstat 阈值冻结与生产滚动灰度。 |
 
 ### 16.2 验证记录（2026-12-19，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
 
@@ -1501,5 +1501,190 @@ go test -run '^$' -bench . -benchmem ./hub/internal/store/sqlite ./hubcenter/int
 
 - tools：`hubperf/{wsload.go,main.go,main_test.go}`。
 - scripts：`perf/{run-hub-wsload.ps1,run-hub-soak.ps1}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 34. 第十九轮推进（2026-12-19，压测工具阶段结束语义修复与复核）
+
+继续对计划内性能改动与压测工具做复核：重新审阅了运行时缓存（`hub/internal/httpapi/llm_runtime_cache.go`、`hub/internal/llmservice/registry_cache.go`）、`corelib/bgsched`、`corelib/sqlitex/domain_batcher.go`、`hub/internal/center/capability_inventory.go` 等生产代码，未发现新缺陷；在 `tools/hubperf/loadgen.go` 发现并修复一处阶段结束统计缺陷。
+
+1. **`loadgen` 把测量截止取消误计为服务端错误（`tools/hubperf/loadgen.go`）**
+   - 现象：干净服务端上的短时回放出现少量 `errors`（§30 本地 soak 冒烟 62385 请求中 8 个错误与该行为相符，当轮记录为测量截止时的收尾取消），`error_rate` 不为 0，严格 `-max-error-rate` 可能误判失败。
+   - 根因：测量阶段由 `context.WithTimeout` 驱动，截止时在途请求被取消，`client.Do` 返回包装 `context.DeadlineExceeded` 的错误；原过滤只写 `ctx.Err() != nil && errors.Is(doErr, context.Canceled)`，而 `WithTimeout` 到期产生的是 `DeadlineExceeded`，该分支对主路径不生效，随后 `total++`/`errors++`（响应体读到一半被截止同样记错）。
+   - 修复：与 `wsload` 阶段结束口径对齐——`client.Do` 出错且阶段上下文已结束（`ctx.Err() != nil`）时直接丢弃该在途请求（不计 `total`/`errors`）；`io.Copy` 读响应体因阶段截止中断也同样丢弃。阶段上下文仍有效时的客户端超时（`-timeout`）、连接失败、HTTP ≥400 仍按错误统计。
+2. **回归测试**
+   - 新增 `TestRunLoadGenPhaseDeadlineIsNotAnError`：本地慢处理器（80ms）保证截止瞬间有在途请求，`-duration 250ms -max-error-rate 0.000001`，断言 `errors==0`、`total>0`、`passed=true`；修复前该用例实测 `total=4 errors=2 error_rate=0.500000` 失败，修复后通过。
+
+### 34.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- 回归用例先红后绿：修复前 `TestRunLoadGenPhaseDeadlineIsNotAnError` 失败（`total=4 errors=2 error_rate=0.500000`）；修复后 `gofmt -l tools/hubperf` 无输出、`go vet ./tools/hubperf/` 通过、`go test -count=1 -timeout 3m ./tools/hubperf/` ok（2.646s），该用例 `-count=10` 连续 10 次通过（3.007s），最终时长调整为 250ms 后复跑通过。
+- 负向冒烟（连接拒绝 `http://127.0.0.1:1`，`-duration 300ms -max-error-rate 0.000001`）：退出码 1，`total=1528 errors=1528 error_rate=1.000000 passed=false`，确认阶段上下文仍有效时的真实连接失败仍被计入错误。
+- 真实 CLI 冒烟（Python 本地慢 HTTP 服务，80ms 处理，`loadgen -concurrency 2 -duration 300ms -max-error-rate 0.000001`）：退出码 0，`total=6 errors=0 error_rate=0.000000 status_codes 200=6 passed=true`。
+- 相关包回归：`go test -count=1 ./corelib/bgsched/ ./corelib/sqlitex/ ./hub/internal/llmservice/ ./hub/internal/center/ ./hub/internal/invitation/ ./hub/internal/im/` 全部 ok（0.2s–22.1s）；`hub/internal/httpapi` 只读注册表缓存 4 个用例（`TestCrossPackageReadOnlyRegistryLoaderSharesHTTPCache`、`TestValidatePlatformEmployeeServiceGroupUsesCachedReadOnlySnapshot`、`TestLoadSystemFreeRegistryReadReusesCachedReadySnapshot`、`TestCollectLLMServiceProviderReferenceIssuesNormalizedDoesNotMutate`）ok（0.201s）。
+- 说明：本轮未修改 hub/hubcenter 业务逻辑、生产配置/凭据、数据库 schema、`go.mod`/`go.sum`；工作流远端首跑、生产/独立环境 2h soak、benchstat 阈值冻结、P2-6 生产数值与生产滚动灰度仍需按 §28 第 3 项手册执行；未 commit/push。
+
+### 34.2 本轮改动文件
+
+- tools：`hubperf/{loadgen.go,main_test.go}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 35. 第二十轮推进（2026-12-19，sqlitex WriteCoalescer 关闭语义修复）
+
+继续复核共用层 `corelib/sqlitex`（P2-1/P2-2/P2-3 的底层实现），修复 `WriteCoalescer` 关闭路径的关联缺陷。
+
+1. **关闭竞态、残余 pending 与并发 Close（`corelib/sqlitex/coalesce.go`）**
+   - 原实现 `Set` 先无锁检查 `stop` 再取 `mu` 写入 `pending`，`Close` 关闭 `stop` 后由后台 goroutine 做最后一次 flush 并退出；`Set` 在检查通过后、取锁前若与 `Close` 交错，会把条目写入最后一次 flush 已换出的新 `pending`，此后无人再刷写、也不计入 `dropped`，`PendingCount()` 永久非零且统计失真。
+   - 最后一次 flush 若失败（如数据库已关闭或 busy），`requeue` 会把条目放回 `pending`，但 flusher 已退出，条目同样永久滞留。
+   - 并发调用 `Close` 时多个调用方都能通过无锁 `select default` 分支，重复 `close(c.stop)` 触发 panic（文档声称可多次调用，仅顺序调用成立）。
+   - 修复：`WriteCoalescer` 增加受 `mu` 保护的 `closed` 标志；`Close` 在锁内检查并置位 `closed`（并发的后续 `Close` 等待 `<-c.done` 后再返回），`Set` 在锁内检查 `closed` 后直接记 `dropped` 不再入队；后台 goroutine 在停止分支的最后一次 flush 之后调用 `dropStrandedPending()`，把失败最后刷写重新排队的残余条目清空并计入 `dropped`，保证 `Close` 返回后 `pending == 0` 且已接受的写入都被刷写或计入丢弃。正常写入、刷写、有界重试与毒条目隔离语义未变。
+2. **回归测试（`corelib/sqlitex/sqlitex_test.go`）**
+   - `TestWriteCoalescerCloseDropsStrandedPendingAndRejectsLaterWrites`：已关闭数据库 + 长刷写间隔 + 高重试预算，断言 `Close` 后 `pending==0`、`requeued>0` 且 `dropped>0`，随后 `Set` 立即计入 `dropped`，再次 `Close` 幂等。
+   - `TestWriteCoalescerCloseIsConcurrencySafe`：8 个 goroutine 同时 `Close` 无 panic。
+
+### 35.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -w corelib/sqlitex` 后 `gofmt -l corelib/sqlitex` 无输出；`go vet ./corelib/sqlitex/` 通过。
+- 定向测试 `go test -count=1 -timeout 3m -run 'TestWriteCoalescer|TestProviderStatsExposeCounters' ./corelib/sqlitex/` ok（1.311s，含两个新增用例）。
+- 全量 `go test -count=1 -timeout 5m ./corelib/sqlitex/` ok（2.404s）；`CGO_ENABLED=1 go test -race -count=1 -timeout 5m -run 'TestWriteCoalescer|TestProviderStatsExposeCounters' ./corelib/sqlitex/` ok（3.435s，无竞态报告）。
+- 说明：本轮未修改 hub/hubcenter 业务逻辑、生产配置/凭据、数据库 schema、`go.mod`/`go.sum`；工作流远端首跑、生产/独立环境 2h soak、benchstat 阈值冻结、P2-6 生产数值与生产滚动灰度仍需按 §28 第 3 项手册执行；未 commit/push。
+
+### 35.2 本轮改动文件
+
+- corelib：`sqlitex/{coalesce.go,sqlitex_test.go}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 36. 第二十一轮推进（2026-12-19，运行时缓存不再缓存加载错误）
+
+继续复核 `hub/internal/httpapi/llm_runtime_cache.go` 的 P3-1/P3-2 运行时缓存，修复加载失败被缓存 60 秒的问题。
+
+1. **加载错误不再进入缓存（`hub/internal/httpapi/llm_runtime_cache.go`）**
+   - 现象：provider/service 注册表加载返回错误时（例如存储的注册表 JSON 损坏或存储层瞬时读取失败），原实现仍把 `err` 与 `loadedAt` 一起写入原子快照缓存；之后 60 秒内同一租户的每次 `loadCachedLLMProviderRegistry*` / `loadCachedLLMServiceRegistry*` 都直接命中缓存并返回这个旧错误，即使存储随后已修复，也仍然失败直到 TTL 到期或被某个写路径失效。
+   - 修复：仅当加载成功（`err == nil`）时才写入 provider/service 缓存；加载失败时直接返回本次错误、不发布缓存条目（并发 miss 仍由各自 singleflight 合并，不会形成重试风暴）。缓存条目结构移除不再需要的 `err` 字段，`peekCachedLLMProviderRegistry`/`peekCachedLLMServiceRegistry` 改为返回 `(value, ok)`，各调用点成功命中时返回 `nil` 错误。有效期、写时失效、generation 防旧值回灌与克隆逻辑不变。
+2. **回归测试（`hub/internal/httpapi/llm_runtime_cache_test.go`）**
+   - 新增 `TestLLMRuntimeCacheDoesNotPinLoadErrors`：先写入畸形 provider 注册表 JSON 并加载得到解码错误，再直接修复存储（不调用失效），下一次 `loadCachedLLMProviderRegistry` 立即恢复成功；service 注册表用 `loadCachedLLMServiceRegistryReadOnly` 验证同一路径。
+
+### 36.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -l hub/internal/httpapi/llm_runtime_cache.go hub/internal/httpapi/llm_runtime_cache_test.go` 无输出；`go vet ./hub/internal/httpapi/` 通过。
+- 定向测试：`go test -count=1 -timeout 5m -run '^(TestLLMRuntimeCache.*|TestSaveHubLLMPromptCacheConfigInvalidatesRuntimeCache|TestTokenBankGrantInvalidatesServiceRegistryCache|TestCloneLLMProviderRegistryOwnsNestedMutableFields|TestCloneLLMServiceRegistryOwnsNestedMutableFields|TestCloneLLMServiceRegistryOwnsVoucherAndReservationSlices|TestCrossPackageReadOnlyRegistryLoaderSharesHTTPCache|TestValidatePlatformEmployeeServiceGroupUsesCachedReadOnlySnapshot|TestLoadSystemFreeRegistryReadReusesCachedReadySnapshot|TestCollectLLMServiceProviderReferenceIssuesNormalizedDoesNotMutate)$' ./hub/internal/httpapi/` ok（0.244s，含新增用例）。
+- 说明：本轮未修改生产配置/凭据、数据库 schema、`go.mod`/`go.sum`，未修改其他 hub/hubcenter 业务逻辑；工作流远端首跑、生产/独立环境 2h soak、benchstat 阈值冻结、P2-6 生产数值与生产滚动灰度仍需按 §28 第 3 项手册执行；未 commit/push。
+
+### 36.2 本轮改动文件
+
+- hub：`internal/httpapi/{llm_runtime_cache.go,llm_runtime_cache_test.go}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 37. 第二十二轮推进（2026-12-19，sqlitex WriteBatcher/checkpointer 关闭语义加固）
+
+继续复核共用层 `corelib/sqlitex` 的关闭路径，修复 `WriteBatcher` 入队与 `Close` 的竞态以及并发 `Close` 问题，并同步加固 `checkpointer.close`。
+
+1. **WriteBatcher 入队/关闭门控与在途 flush 语义（`corelib/sqlitex/batcher.go`）**
+   - 原实现 `enqueue` 的 `select` 同时等待 `lane <- job` 与 `<-b.stop`：`Close` 关闭 `stop` 后、run 循环退出前，恰好在此时入队的 job 可能成功进入 lane 或直接返回零值（误判成功），而 run 循环可能已经完成最后一次 drain，导致调用方在 `wait` 中永久阻塞；`Close` 无保护地重复关闭 `stop` 在并发调用时会 panic。
+   - 修复：`WriteBatcher` 增加 `closeMu sync.RWMutex` 与受其保护的 `closed` 标志。`enqueue` 在 `RLock` 下检查 `closed`（已关闭返回 `ErrWriteBatcherClosed`），并在整个入队 `select` 期间持读锁，去掉 `<-b.stop` 分支；`Close` 在写锁下检查并置位 `closed`，首个调用者关闭 `stop` 并等待 `<-b.done`，其余并发调用者释放锁后同样等待 `<-b.done`，保证所有 `Close` 调用都只在最终 drain/flush 完成后返回。
+   - 在途 flush 不再被 `Close` 取消：原 `Close` 调用 `b.cancel()` 会取消 run 循环周期性/满批 flush 的父上下文 `baseCtx`，正在执行的 `tx.ExecContext`/`tx.Commit` 会以 SQLite `interrupted (9)` 失败，已接受且调用方上下文仍有效的写入因此得到虚假错误。现移除 `baseCtx`/`cancel`，周期性/满批 flush 使用 `context.Background()`，每次 `flushAttempt` 仍受 `flushTimeout`（15s）与 busy 重试退避约束；`Close` 等待在途 flush 结束后，再在停止分支用独立的 `batcherStopFlushWindow`（10s）上下文刷写剩余队列，使已接受写入获得真实结果（成功或真实 SQL 错误）。
+2. **checkpointer 并发关闭（`corelib/sqlitex/checkpoint.go`）**
+   - `checkpointer` 增加 `closeOnce sync.Once`，`close` 只关闭一次 `stop` 并等待 `<-c.done`，并发调用不再重复关闭 channel 触发 panic；正常 tick、PASSIVE/TRUNCATE checkpoint 与 incremental_vacuum 行为不变。
+3. **回归测试（`corelib/sqlitex/sqlitex_test.go`）**
+   - `TestWriteBatcherCloseIsConcurrencySafeAndRejectsLaterWrites`：8 个 goroutine 并发 `Close` 无 panic；关闭前已提交的写入在 `Close` 返回时已落库；关闭后的 `ExecContext` 返回 `ErrWriteBatcherClosed`。
+   - `TestWriteBatcherConcurrentWritesAndCloseDoNotHang`：4 个 worker 各写 50 行（3s 写超时）期间触发 `Close`，所有写入要么成功、要么在关闭后被拒绝（`ErrWriteBatcherClosed`），不得出现挂起或 `interrupted (9)` 等虚假错误，且确有写入被拒绝。
+   - `TestCheckpointerCloseIsConcurrencySafe`：4 个 goroutine 并发 `cp.close()`，随后再次 `cp.close()` 幂等返回。
+
+### 37.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- 修复前实跑失败：在 `Close` 仍调用取消在途 flush 的版本下，`TestWriteBatcherConcurrentWritesAndCloseDoNotHang` 报 `unexpected error after Close race: interrupted (9)` 且 `expected at least one write to be rejected after Close`。
+- 修复后：`gofmt -w corelib/sqlitex` 后 `gofmt -l corelib/sqlitex` 无输出；`go vet ./corelib/sqlitex/` 通过。
+- 定向测试 `go test -count=1 -timeout 3m -run '^(TestWriteBatcher.*|TestWriteCoalescer.*|TestCheckpointer.*|TestProviderStatsExposeCounters)$' ./corelib/sqlitex/` ok（2.223s）。
+- 全量 `go test -count=1 -timeout 5m ./corelib/sqlitex/` ok（2.430s）；`CGO_ENABLED=1 go test -race -count=1 -timeout 5m -run '^(TestWriteBatcher.*|TestWriteCoalescer.*|TestCheckpointer.*|TestProviderStatsExposeCounters)$' ./corelib/sqlitex/` ok（3.439s，无竞态报告）。
+- 新增三个并发关闭用例 `go test -count=20 -timeout 5m -run '^(TestWriteBatcherCloseIsConcurrencySafeAndRejectsLaterWrites|TestWriteBatcherConcurrentWritesAndCloseDoNotHang|TestCheckpointerCloseIsConcurrencySafe)$' ./corelib/sqlitex/` ok（3.517s，20 次连续通过）。
+- 依赖包构建 `go build ./hub/internal/store/sqlite/ ./hubcenter/internal/store/sqlite/ ./hub/internal/httpapi/ ./hubcenter/internal/httpapi/ ./corelib/sqlitex/` 通过。
+- 说明：本轮未修改 hub/hubcenter 业务逻辑、生产配置/凭据、数据库 schema、`go.mod`/`go.sum`；工作流远端首跑、生产/独立环境 2h soak、benchstat 阈值冻结、P2-6 生产数值与生产滚动灰度仍需按 §28 第 3 项手册执行；未 commit/push。
+
+### 37.2 本轮改动文件
+
+- corelib：`sqlitex/{batcher.go,checkpoint.go,sqlitex_test.go}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 38. 第二十三轮推进（2026-12-19，sqlitex WriteCoalescer 不取消在途刷写）
+
+继续复核共用层 `corelib/sqlitex` 的关闭路径。上一轮已让 `WriteBatcher.Close` 不再取消在途 flush，本轮发现同类的 `WriteCoalescer` 仍保留 `c.cancel()` 行为并修复。
+
+1. **在途周期刷写不再被 `Close` 取消（`corelib/sqlitex/coalesce.go`）**
+   - 现象：`WriteCoalescer.Close` 置位 `closed` 并关闭 `stop` 后调用 `c.cancel()`，取消 `baseCtx` —— 而周期性刷写（`run` 的 ticker 分支）正是以 `baseCtx` 作为事务超时的父上下文。若 `Close` 恰好与一次周期刷写重叠，正在执行的 `tx.ExecContext`/`tx.Commit` 会被中断（`interrupted (9)` / `context canceled`），`flushBatch` 把它当作一次真实失败计入 `failures` 并 `requeue`；`requeue` 会递增条目的 `attempts`，从而无谓消耗有限的重试预算。配置 `MaxRetries` 较低（或此前已有真实 busy 失败）时，最终刷写一旦再失败，条目就会因超出重试上限而被丢弃。若中断发生在毒条目隔离（`isolate`）过程中，尚未隔离的健康条目也会被当作失败直接 `dropped`。此外 `tx.Commit` 被取消后重排条目存在提交结果歧义，虽 coalescer 仅用于 latest-writer-wins 更新，仍应避免无谓重放。
+   - 修复：移除 `baseCtx`/`cancel` 字段及 `Close` 中的 `c.cancel()`；ticker 周期刷写改用 `context.Background()` 作为父上下文，每次 `flushBatch` 仍由 `context.WithTimeout(parent, c.flushTimeout)`（默认 15s）有界，busy/失败重试与毒条目隔离逻辑不变。`Close` 等待在途刷写在自身超时内完成，再在停止分支用全新的有界上下文刷写剩余 `pending`，最后 `dropStrandedPending` 清点失败残余并计入 `dropped`。语义与第二十二轮 `WriteBatcher.Close` 对齐：已接受条目得到真实结果，不因关闭产生虚假失败。
+2. **回归测试（`corelib/sqlitex/sqlitex_test.go`）**
+   - 新增 `TestWriteCoalescerCloseDoesNotCancelInflightFlush`：通过 `modernc.org/sqlite` 的 `RegisterScalarFunction` 注册阻塞标量函数 `maclaw_test_block_flush`（在 SQL 执行期间向测试发送已开始信号后等待 release 通道），使用默认驱动 `sql.Open("sqlite", "file:...?_pragma=busy_timeout(3000)")` 建立独立文件库（`newTestProvider` 的 connector 自建 `&sqlite3.Driver{}`，不会加载默认驱动上注册的 UDF）。用例在周期刷写已进入阻塞函数后并发调用 `Close`，等待 50ms 再释放刷写，断言 `requeued==0`、`dropped==0`、`pending==0`、`flushed==1`、`failures==0`，且目标行已落库。
+
+### 38.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- 修复前实跑失败（临时恢复 `Close` 调用 `c.cancel()` 的旧行为，运行上述最终回归用例）：`inflight flush disturbed by Close: pending=0 flushed=0 dropped=1 requeued=1 failures=2`（0.09s）。
+- 修复后：`gofmt -w corelib/sqlitex` 后 `gofmt -l corelib/sqlitex` 无输出；`go vet ./corelib/sqlitex/` 通过。
+- 定向测试 `go test -count=1 -timeout 3m -run '^(TestWriteCoalescer.*|TestWriteBatcher.*|TestCheckpointer.*|TestProviderStatsExposeCounters)$' ./corelib/sqlitex/` ok（1.854s）。
+- 全量 `go test -count=1 -timeout 5m ./corelib/sqlitex/` ok（2.613s）；`CGO_ENABLED=1 go test -race -count=1 -timeout 5m -run '^(TestWriteCoalescer.*|TestWriteBatcher.*|TestCheckpointer.*|TestProviderStatsExposeCounters)$' ./corelib/sqlitex/` ok（3.631s，无竞态报告）。
+- 新增用例重复运行 `go test -count=10 -timeout 3m -run '^TestWriteCoalescerCloseDoesNotCancelInflightFlush$' ./corelib/sqlitex/` ok（2.417s，10 次连续通过）。
+- 依赖包构建 `go build ./hub/internal/store/sqlite/ ./hubcenter/internal/store/sqlite/ ./hub/internal/httpapi/ ./hubcenter/internal/httpapi/ ./corelib/sqlitex/` 通过。
+- 说明：本轮未修改 hub/hubcenter 业务逻辑、生产配置/凭据、数据库 schema、`go.mod`/`go.sum`；工作流远端首跑、生产/独立环境 2h soak、benchstat 阈值冻结、P2-6 生产数值与生产滚动灰度仍需按 §28 第 3 项手册执行；未 commit/push。
+
+### 38.2 本轮改动文件
+
+- corelib：`sqlitex/{coalesce.go,sqlitex_test.go}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 39. 第二十四轮推进（2026-12-19，prompt 配置缓存不缓存取消上下文的回退结果）
+
+继续复核 `hub/internal/httpapi/llm_runtime_cache.go` 的运行时缓存语义，修复 `loadCachedHubLLMPromptCacheConfig` 在调用方上下文已结束时把默认回退写入缓存的问题。
+
+1. **取消/超时上下文的回退配置不再进入 60s 缓存（`hub/internal/httpapi/llm_runtime_cache.go`）**
+   - 现象：`LoadHubLLMPromptCacheConfig(ctx, system)` 在 `system.Get` 返回错误（含 `ctx.Err()`）或值为空时返回默认配置；`loadCachedHubLLMPromptCacheConfig` 对其结果无条件写入运行时缓存 60 秒。若某个请求的 `ctx` 在读取设置时已取消或超时，本次读失败得到的默认回退（`Enabled/TTLSeconds/MemoryMaxEntries/...` 均与租户存储值不同）会被整份缓存，后续其他请求在 TTL 内都拿到默认配置（可能意外关闭 prompt 缓存或重置内存/磁盘限额），直到 60 秒 TTL 到期或被写路径失效。
+   - 修复：`loadCachedHubLLMPromptCacheConfig` 仅在 `ctx == nil || ctx.Err() == nil` 时发布缓存条目；上下文已结束的读取仍返回本次回退配置，但不污染共享缓存。单飞/代际校验不变；真实存储错误或未设置值且上下文仍有效时，继续沿用既有默认回退缓存行为（第二十一轮明确保留的范围）。
+2. **回归测试（`hub/internal/httpapi/llm_runtime_cache_test.go`）**
+   - 新增 `TestLLMRuntimeCacheDoesNotCachePromptConfigForCanceledContext`：用 `ctxAwarePromptCacheSettings` 包装测试设置仓库（ctx 已结束时 `Get` 返回 `ctx.Err()`，模拟 SQLite 仓库行为）；先保存 `Enabled=true TTLSeconds=77 MemoryMaxEntries=13` 的真实配置并失效缓存，再以一个已取消的 `ctx` 调用 `loadCachedHubLLMPromptCacheConfig` 得到回退配置，随后用正常 `ctx` 再次加载，断言返回的是存储值（TTL=77、MemoryMaxEntries=13、Enabled=true）而非被缓存的默认值。
+
+### 39.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- 修复前实跑失败：`TestLLMRuntimeCacheDoesNotCachePromptConfigForCanceledContext` 报 `prompt cache config after canceled read = {Enabled:true TTLSeconds:1800 MemoryMaxEntries:256 ...}, want stored TTL=77 MemoryMaxEntries=13 Enabled=true`。
+- 修复后：`gofmt -w hub/internal/httpapi/llm_runtime_cache.go hub/internal/httpapi/llm_runtime_cache_test.go` 后 `gofmt -l` 无输出；`go vet ./hub/internal/httpapi/` 通过。
+- 新用例 `go test -count=1 -timeout 5m -v -run '^TestLLMRuntimeCacheDoesNotCachePromptConfigForCanceledContext$' ./hub/internal/httpapi/` ok（0.221s）；`-count=10` 连续通过（0.244s）。
+- 运行时缓存定向回归（`TestLLMRuntimeCache.*`、`TestSaveHubLLMPromptCacheConfigInvalidatesRuntimeCache`、`TestTokenBankGrantInvalidatesServiceRegistryCache`、克隆/跨包只读快照等 14 个用例）ok（0.217s）；prompt 缓存配置处理器相关用例（`TestHubLLMPromptCacheConfigHandlers*`、`TestSaveHubLLMPromptCacheConfigInvalidatesRuntimeCache`、`TestLLMRuntimeCacheAvoidsRepeatedSettingsReads`）ok（0.245s）。
+- `go build ./hub/internal/httpapi/` 通过；`git diff --check` 对相关改动文件无告警。
+- 说明：本轮未修改 hubcenter 业务逻辑、生产配置/凭据、数据库 schema、`go.mod`/`go.sum`；工作流远端首跑、生产/独立环境 2h soak、benchstat 阈值冻结、P2-6 生产数值与生产滚动灰度仍需按 §28 第 3 项手册执行；未 commit/push。
+
+### 39.2 本轮改动文件
+
+- hub：`internal/httpapi/{llm_runtime_cache.go,llm_runtime_cache_test.go}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 40. 第二十五轮推进（2026-12-19，RankingCache 单飞清理与启停幂等）
+
+继续复核 P3-10 的 `hub/internal/httpapi/user_rankings_cache.go`，修复排行榜缓存的 inflight 泄漏与启停并发问题。
+
+1. **`GetOrCompute` 在计算 panic 时不再把 key 永久留在 inflight（`hub/internal/httpapi/user_rankings_cache.go`）**
+   - 现象：`GetOrCompute` 注册 `inflight[key]` 后直接调用 `computeEntry`，只在正常返回后删除 inflight 并 `close(inf.done)`。若底层仓库实现发生 panic（handler goroutine 被 net/http 恢复），inflight 条目和未关闭的 `done` 会永久残留：之后同一 key 的请求在缓存未命中时都会进入等待分支，只能等到各自请求 ctx 结束并返回 nil，无法重新计算，直到进程重启或后台刷新恰好覆盖该 key。等待者还可能读取到 `inf.result == nil` 而静默返回空排行。
+   - 修复：注册 inflight 后立即用 `defer` 保证在函数退出（含 panic）时持锁按身份匹配（`rc.inflight[key] == inf`）注销条目并关闭 `inf.done`；正常路径仍先缓存结果并写入 `inf.result` 再返回，关闭 channel 发生在其后，等待者的 happens-before 不变。panic 后同 key 的下一次 `GetOrCompute` 可重新计算。
+2. **`Start`/`Stop` 幂等与并发安全（同一文件）**
+   - 现象：`Start` 每次都 `go rc.loop()`，`Stop` 直接 `close(rc.stopCh)`；并发或多处重复调用 `Stop` 会重复关闭 channel 触发 panic，重复 `Start` 会启动多个 loop 并在退出时重复关闭 `stopped`。
+   - 修复：新增 `startOnce`/`stopOnce sync.Once`，`Start` 只启动一个后台 loop，`Stop` 只关闭一次 `stopCh` 并等待 `<-stopped`。仍按既有文档要求先 `Start` 再 `Stop`。
+3. **回归测试（`hub/internal/httpapi/user_rankings_cache_test.go`）**
+   - 新增 `TestRankingCacheGetOrComputeRecoversAfterPanic`：`panicOnceRankingSessions` 首次 `SummarizeUserTokenUsage` panic、之后返回 42 tokens；第一次 `GetOrCompute` 用 recover 断言确实 panic，第二次带 250ms 超时调用断言在超时前正常返回 1 行 42 tokens（修复前会等到 ctx 超时返回 nil）。
+   - 新增 `TestRankingCacheStopIsIdempotent`：`Start` 后 4 个 goroutine 并发 `Stop`，随后再调用一次 `Stop`，断言无 panic 且全部返回。
+
+### 40.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- 修复前实跑失败：`TestRankingCacheGetOrComputeRecoversAfterPanic` 报 `ranking key stayed wedged in inflight after computeEntry panicked`（0.25s 后超时返回 nil）；`TestRankingCacheStopIsIdempotent` 触发 `panic: close of closed channel`（`user_rankings_cache.go:110`）。
+- 修复后：`gofmt -w hub/internal/httpapi/user_rankings_cache.go hub/internal/httpapi/user_rankings_cache_test.go` 后 `gofmt -l` 无输出；`go vet ./hub/internal/httpapi/` 通过。
+- `TestRankingCache*` 全部通过（`go test -count=1 -timeout 2m -v -run '^TestRankingCache' ./hub/internal/httpapi/` ok，0.224s）；两个新用例 `-count=10` 连续通过（0.228s）。
+- 排行榜相关处理器回归 `go test -count=1 -timeout 5m -run 'Ranking|Rankings' ./hub/internal/httpapi/` ok（0.828s）。
+- `CGO_ENABLED=1 go test -race -count=1 -timeout 5m -run '^TestRankingCache' ./hub/internal/httpapi/` ok（4.726s，无竞态报告）。
+- `go build ./hub/internal/httpapi/` 通过；`git diff --check` 对相关改动文件无告警。
+- 说明：本轮未修改 hubcenter 业务逻辑、生产配置/凭据、数据库 schema、`go.mod`/`go.sum`；工作流远端首跑、生产/独立环境 2h soak、benchstat 阈值冻结、P2-6 生产数值与生产滚动灰度仍需按 §28 第 3 项手册执行；未 commit/push。
+
+### 40.2 本轮改动文件
+
+- hub：`internal/httpapi/{user_rankings_cache.go,user_rankings_cache_test.go}`。
 - docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
 - 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。

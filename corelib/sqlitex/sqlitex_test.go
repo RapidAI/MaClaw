@@ -3,12 +3,16 @@ package sqlitex
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	sqlite "modernc.org/sqlite"
 )
 
 func newTestProvider(t *testing.T, cfg Config) *Provider {
@@ -229,6 +233,151 @@ func TestWriteCoalescerDropsAfterBoundedRetries(t *testing.T) {
 	t.Fatalf("expected dropped entries after bounded retries, pending=%d flushed=%d dropped=%d requeued=%d", pending, flushed, dropped, requeued)
 }
 
+func TestWriteCoalescerCloseDropsStrandedPendingAndRejectsLaterWrites(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	_ = db.Close()
+	// Long flush interval + high retry budget: only the Close final flush runs,
+	// and its failure (closed DB) requeues the entry unless Close drops it.
+	wc := NewWriteCoalescer(db, WriteCoalescerConfig{FlushIntervalMS: 60000, MaxRetries: 1000})
+	wc.Set("k", "UPDATE t SET v = ? WHERE id = 1", "v")
+	wc.Close()
+	pending, _, dropped, requeued := wc.stats()
+	if pending != 0 {
+		t.Fatalf("pending after Close = %d, want 0 (dropped=%d requeued=%d)", pending, dropped, requeued)
+	}
+	if requeued == 0 || dropped == 0 {
+		t.Fatalf("expected failed final flush requeue then drop, requeued=%d dropped=%d", requeued, dropped)
+	}
+	// A write after Close is rejected and counted as dropped.
+	wc.Set("k", "UPDATE t SET v = ? WHERE id = 1", "late")
+	_, _, droppedAfter, _ := wc.stats()
+	if droppedAfter != dropped+1 {
+		t.Fatalf("late write dropped = %d, want %d", droppedAfter, dropped+1)
+	}
+	wc.Close() // sequential Close stays idempotent
+}
+
+func TestWriteCoalescerCloseIsConcurrencySafe(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	_ = db.Close()
+	wc := NewWriteCoalescer(db, WriteCoalescerConfig{FlushIntervalMS: 60000})
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			wc.Close()
+		}()
+	}
+	close(start)
+	wg.Wait()
+}
+
+var (
+	coalesceBlockRegisterOnce sync.Once
+	coalesceBlockRegisterErr  error
+	coalesceBlockStateMu      sync.Mutex
+	coalesceBlockStarted      chan struct{}
+	coalesceBlockRelease      chan struct{}
+)
+
+// registerCoalesceBlockFunction installs a SQLite scalar function that
+// blocks inside the coalescer flush until the test closes the release
+// channel, so a periodic flush can be held in flight deterministically.
+func registerCoalesceBlockFunction(t *testing.T) {
+	t.Helper()
+	coalesceBlockRegisterOnce.Do(func() {
+		coalesceBlockRegisterErr = sqlite.RegisterScalarFunction("maclaw_test_block_flush", 0,
+			func(_ *sqlite.FunctionContext, _ []driver.Value) (driver.Value, error) {
+				coalesceBlockStateMu.Lock()
+				started := coalesceBlockStarted
+				release := coalesceBlockRelease
+				coalesceBlockStateMu.Unlock()
+				if started != nil {
+					select {
+					case started <- struct{}{}:
+					default:
+					}
+				}
+				if release != nil {
+					<-release
+				}
+				return int64(1), nil
+			})
+	})
+	if coalesceBlockRegisterErr != nil {
+		t.Fatalf("register scalar function: %v", coalesceBlockRegisterErr)
+	}
+}
+
+func TestWriteCoalescerCloseDoesNotCancelInflightFlush(t *testing.T) {
+	registerCoalesceBlockFunction(t)
+	started := make(chan struct{}, 4)
+	release := make(chan struct{})
+	coalesceBlockStateMu.Lock()
+	coalesceBlockStarted = started
+	coalesceBlockRelease = release
+	coalesceBlockStateMu.Unlock()
+	t.Cleanup(func() {
+		coalesceBlockStateMu.Lock()
+		coalesceBlockStarted = nil
+		coalesceBlockRelease = nil
+		coalesceBlockStateMu.Unlock()
+	})
+	dbPath := filepath.Join(t.TempDir(), "coalesce-close.db")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?_pragma=busy_timeout(3000)")
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`CREATE TABLE slow_coalesce (id INTEGER PRIMARY KEY, total INTEGER)`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	wc := NewWriteCoalescer(db, WriteCoalescerConfig{FlushIntervalMS: 10, FlushTimeoutMS: 10000, MaxRetries: 1})
+	wc.Set("slow", `INSERT INTO slow_coalesce (id, total) SELECT 1, maclaw_test_block_flush()`)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("periodic flush did not reach the blocking statement")
+	}
+	closed := make(chan struct{})
+	go func() {
+		wc.Close()
+		close(closed)
+	}()
+	// Give Close time to run its stop path while the flush is still blocked:
+	// the old implementation canceled the in-flight flush context here, which
+	// requeued the entry and consumed the only retry.
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return after the in-flight flush was released")
+	}
+	pending, flushed, dropped, requeued := wc.stats()
+	if requeued != 0 || dropped != 0 || pending != 0 || flushed != 1 || wc.failures.Load() != 0 {
+		t.Fatalf("inflight flush disturbed by Close: pending=%d flushed=%d dropped=%d requeued=%d failures=%d",
+			pending, flushed, dropped, requeued, wc.failures.Load())
+	}
+	var total int
+	if err := db.QueryRow(`SELECT total FROM slow_coalesce WHERE id = 1`).Scan(&total); err != nil {
+		t.Fatalf("select flushed row: %v", err)
+	}
+	if total != 1 {
+		t.Fatalf("total = %d, want 1", total)
+	}
+}
+
 func TestWriteBatcherIsolatesConstraintFailure(t *testing.T) {
 	p := newTestProvider(t, Config{WAL: true, BatchFlushMS: 5, BusyTimeoutMS: 3000})
 	ctx := context.Background()
@@ -373,4 +522,94 @@ func TestProviderStatsExposeCounters(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("stats did not update: %+v", p.Stats())
+}
+
+func TestWriteBatcherCloseIsConcurrencySafeAndRejectsLaterWrites(t *testing.T) {
+	p := newTestProvider(t, Config{WAL: true, BatchFlushMS: 5})
+	ctx := context.Background()
+	if _, err := p.Write.ExecContext(ctx, `CREATE TABLE bt (id INTEGER PRIMARY KEY, v TEXT)`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := p.Batch.ExecContext(ctx, `INSERT INTO bt (id, v) VALUES (1, 'before')`); err != nil {
+		t.Fatalf("write before close: %v", err)
+	}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			p.Batch.Close()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	// Accepted writes are drained and flushed before any Close returns.
+	var n int
+	if err := p.Read.QueryRowContext(ctx, `SELECT COUNT(*) FROM bt WHERE id = 1`).Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("rows flushed before Close = %d, want 1", n)
+	}
+	// A write after Close is rejected with the sentinel error.
+	if err := p.Batch.ExecContext(ctx, `INSERT INTO bt (id, v) VALUES (2, 'after')`); !errors.Is(err, ErrWriteBatcherClosed) {
+		t.Fatalf("write after Close err = %v, want ErrWriteBatcherClosed", err)
+	}
+}
+
+func TestWriteBatcherConcurrentWritesAndCloseDoNotHang(t *testing.T) {
+	p := newTestProvider(t, Config{WAL: true, BatchFlushMS: 2})
+	ctx := context.Background()
+	if _, err := p.Write.ExecContext(ctx, `CREATE TABLE bc (id INTEGER PRIMARY KEY, v TEXT)`); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	var wg sync.WaitGroup
+	var rejected atomic.Int64
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 50; i++ {
+				writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				err := p.Batch.ExecContext(writeCtx, `INSERT INTO bc (id, v) VALUES (?, ?)`, id*1000+i, "x")
+				cancel()
+				if err == nil {
+					continue
+				}
+				if errors.Is(err, ErrWriteBatcherClosed) {
+					rejected.Add(1)
+					continue
+				}
+				t.Errorf("write %d/%d: unexpected error after Close race: %v", id, i, err)
+				return
+			}
+		}(w)
+	}
+	time.Sleep(5 * time.Millisecond)
+	p.Batch.Close()
+	wg.Wait()
+	if rejected.Load() == 0 {
+		t.Fatal("expected at least one write to be rejected after Close")
+	}
+}
+
+func TestCheckpointerCloseIsConcurrencySafe(t *testing.T) {
+	p := newTestProvider(t, Config{WAL: true, CheckpointIntervalSec: 3600})
+	cp := newCheckpointer(p.Read, Config{WAL: true, CheckpointIntervalSec: 3600}, nil)
+	cp.start()
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			cp.close()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	cp.close()
 }

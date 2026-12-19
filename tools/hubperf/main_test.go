@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -439,5 +440,47 @@ func TestFinalizeLoadSummaryThresholds(t *testing.T) {
 	}
 	if len(s.Notes) == 0 {
 		t.Fatal("expected threshold notes")
+	}
+}
+
+func TestRunLoadGenPhaseDeadlineIsNotAnError(t *testing.T) {
+	// A slow handler guarantees requests are still in flight when the
+	// measurement window expires. The phase deadline cancels them with
+	// context.DeadlineExceeded; like wsload's phase-end handling, those
+	// cancellations must be dropped instead of counted as server errors
+	// (they used to show up as a small non-zero error_rate on a clean run).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(80 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	scenarioPath := writeTempFile(t, "slow.json", `{"name":"slow","requests":[{"path":"/slow"}]}`)
+	reportPath := filepath.Join(t.TempDir(), "report.json")
+	err := runLoadGen([]string{"-scenario", scenarioPath, "-base-url", srv.URL, "-concurrency", "2",
+		"-duration", "250ms", "-max-error-rate", "0.000001", "-report", reportPath})
+	if err != nil {
+		t.Fatalf("runLoadGen: %v", err)
+	}
+	data, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary loadSummary
+	if err := json.Unmarshal(data, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.Errors != 0 {
+		t.Fatalf("phase-end cancellations counted as errors: %+v", summary)
+	}
+	if summary.Total == 0 {
+		t.Fatalf("expected completed requests before the deadline: %+v", summary)
+	}
+	if !summary.Passed {
+		t.Fatalf("clean run should pass a strict error-rate threshold: %+v", summary)
 	}
 }
