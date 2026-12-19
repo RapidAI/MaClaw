@@ -417,6 +417,31 @@ func TestRuntimeDataDirReplacedRecoveryIsLocalized(t *testing.T) {
 	}
 }
 
+// A sentence that merely mentions a cancel word is not a user stop. The
+// skipped/blocked/interrupted classifiers must require a real cancel marker.
+func TestCancelClassificationRequiresCancelMarker(t *testing.T) {
+	notCancel := "coding SubAgent quality audit failed: cancellation fee note"
+	if codingRunResultCancelled(v2.TaskRunResult{Status: v2.TaskSkipped, Error: notCancel}) {
+		t.Fatal("skipped result mentioning cancellation was classified as cancel")
+	}
+	if codingRunResultCancelled(v2.TaskRunResult{Status: v2.TaskBlocked, Error: notCancel}) {
+		t.Fatal("blocked result mentioning cancellation was classified as cancel")
+	}
+	if codingResultCancelled(&CodingSubAgentResult{Status: TaskExecInterrupted, Error: notCancel}) {
+		t.Fatal("interrupted result mentioning cancellation was classified as cancel")
+	}
+	for _, res := range []v2.TaskRunResult{
+		{Status: v2.TaskSkipped, Error: "cancelled"},
+		{Status: v2.TaskSkipped, Error: "task_cancelled: stop requested"},
+		{Status: v2.TaskSkipped, Error: "context canceled"},
+		{Status: v2.TaskBlocked, Error: "用户取消"},
+	} {
+		if !codingRunResultCancelled(res) {
+			t.Fatalf("real cancel %+v was not classified", res)
+		}
+	}
+}
+
 func TestUnfinishedSlotCodingRuntimePrefixesAreLocalized(t *testing.T) {
 	cases := []struct {
 		lang, in, want string

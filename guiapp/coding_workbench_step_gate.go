@@ -314,10 +314,11 @@ func codingResultCancelled(result *CodingSubAgentResult) bool {
 		return false
 	}
 	errText := strings.TrimSpace(result.Error)
-	lower := strings.ToLower(errText)
 	switch result.Status {
 	case TaskExecSkipped, TaskExecInterrupted:
-		return strings.Contains(lower, "cancel") || strings.Contains(errText, "取消")
+		// Whole cancel markers only: a sentence that merely mentions a word
+		// such as "cancellation" is not a user stop.
+		return isCodingExecCancelError(errText)
 	case TaskExecFailed:
 		// The agent loop records a user stop as a failed result whose error
 		// is "cancelled" or "cancelled during LLM retry", not as an

@@ -612,10 +612,9 @@ func emitCodingAgentFinishToken(onToken func(string), report string, results []v
 // shape used by the finish formatter and sticky outcome.
 func codingRunResultCancelled(result v2.TaskRunResult) bool {
 	errText := strings.TrimSpace(result.Error)
-	lower := strings.ToLower(errText)
 	switch result.Status {
 	case v2.TaskSkipped, v2.TaskBlocked:
-		return strings.Contains(lower, "cancel") || strings.Contains(errText, "取消")
+		return isCodingExecCancelError(errText)
 	case v2.TaskFailed:
 		return codingLoopCancelToken(errText)
 	default:
