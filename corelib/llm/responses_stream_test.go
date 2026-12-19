@@ -1489,6 +1489,35 @@ func TestDoResponsesAPIRequestStreamHaltsRawThinkTagLoop(t *testing.T) {
 	}
 }
 
+func TestDoResponsesAPIRequestStreamTrimsInlineThinkLaneAfterRawHalt(t *testing.T) {
+	var body strings.Builder
+	for i := 0; i < 40; i++ {
+		body.WriteString("event: response.output_text.delta\n")
+		body.WriteString("data: {\"delta\":\"<think>abcd</think>\"}\n\n")
+	}
+	body.WriteString("event: response.output_text.delta\n")
+	body.WriteString("data: {\"delta\":\"after-loop\"}\n\n")
+	body.WriteString("event: response.completed\n")
+	body.WriteString("data: {\"response\":{\"status\":\"completed\"}}\n\n")
+
+	events, response := doResponsesThinkStream(t, body.String())
+	for _, event := range events {
+		if strings.Contains(event, "after-loop") {
+			t.Fatalf("halted inline-think loop kept reading: %v", event)
+		}
+	}
+	if response == nil || len(response.Choices) != 1 {
+		t.Fatalf("unexpected response: %#v", response)
+	}
+	msg := response.Choices[0].Message
+	if msg.Content != "" {
+		t.Fatalf("halted inline-think loop leaked content=%q", msg.Content)
+	}
+	if got := strings.TrimSpace(msg.ReasoningContent); got != "abcd" {
+		t.Fatalf("reasoning = %q, want one trimmed unit %q", msg.ReasoningContent, "abcd")
+	}
+}
+
 func TestDoResponsesAPIRequestStreamJSONBodyTrimsDegenerateTail(t *testing.T) {
 	content := strings.Repeat("退化片段。", 120)
 	reasoning := strings.Repeat("思考片段。", 120) + "<|place_holder_mm_span_0442|>"

@@ -387,6 +387,107 @@ func TestResponsesWSStreamHaltsHiddenProtocolTokenLoop(t *testing.T) {
 	}
 }
 
+func TestResponsesAPIStreamTrimsInlineThinkLaneAfterRawHalt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		for i := 0; i < 40; i++ {
+			if _, err := fmt.Fprint(w, "event: response.output_text.delta\n"); err != nil {
+				return
+			}
+			if _, err := fmt.Fprint(w, "data: {\"delta\":\"<think>abcd</think>\"}\n"); err != nil {
+				return
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		_, _ = fmt.Fprint(w, "event: response.output_text.delta\ndata: {\"delta\":\"after-loop\"}\n")
+		_, _ = fmt.Fprint(w, "event: response.completed\ndata: {\"response\":{\"status\":\"completed\"}}\n")
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	resp, err := (&IMMessageHandler{}).doResponsesAPILLMRequestStream(
+		context.Background(),
+		responsesStreamTestCfg(srv.URL),
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		srv.Client(),
+		func(delta string) { streamed.WriteString(delta) },
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("doResponsesAPILLMRequestStream returned error: %v", err)
+	}
+	if strings.Contains(streamed.String(), "after-loop") {
+		t.Fatalf("halted inline-think loop kept streaming: %q", streamed.String())
+	}
+	if resp == nil || len(resp.Choices) != 1 {
+		t.Fatalf("unexpected response: %#v", resp)
+	}
+	msg := resp.Choices[0].Message
+	if msg.Content != "" {
+		t.Fatalf("halted inline-think loop leaked content=%q", msg.Content)
+	}
+	if got := strings.TrimSpace(msg.ReasoningContent); got != "abcd" {
+		t.Fatalf("reasoning = %q, want one trimmed unit %q", msg.ReasoningContent, "abcd")
+	}
+}
+
+func TestResponsesWSStreamTrimsInlineThinkLaneAfterRawHalt(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+		for i := 0; i < 40; i++ {
+			frame := "{\"type\":\"response.output_text.delta\",\"delta\":\"<think>abcd</think>\"}"
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+				return
+			}
+		}
+		_ = conn.WriteMessage(websocket.TextMessage, []byte("{\"type\":\"response.output_text.delta\",\"delta\":\"after-loop\"}"))
+		_ = conn.WriteMessage(websocket.TextMessage, []byte("{\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}"))
+	}))
+	defer srv.Close()
+
+	cfg := responsesStreamTestCfg(srv.URL)
+	cfg.WireAPI = "responses_ws"
+	var streamed strings.Builder
+	resp, err := (&IMMessageHandler{}).doResponsesWSLLMRequestStream(
+		context.Background(),
+		cfg,
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		srv.Client(),
+		func(delta string) { streamed.WriteString(delta) },
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("doResponsesWSLLMRequestStream returned error: %v", err)
+	}
+	if strings.Contains(streamed.String(), "after-loop") {
+		t.Fatalf("halted WS inline-think loop kept streaming: %q", streamed.String())
+	}
+	if resp == nil || len(resp.Choices) != 1 {
+		t.Fatalf("unexpected response: %#v", resp)
+	}
+	msg := resp.Choices[0].Message
+	if msg.Content != "" {
+		t.Fatalf("halted WS inline-think loop leaked content=%q", msg.Content)
+	}
+	if got := strings.TrimSpace(msg.ReasoningContent); got != "abcd" {
+		t.Fatalf("WS reasoning = %q, want one trimmed unit %q", msg.ReasoningContent, "abcd")
+	}
+}
+
 func TestLocalLLMCacheParseStoredResponseSanitizesDirtyReplay(t *testing.T) {
 	body := fmt.Sprintf(
 		"{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":%q,\"reasoning_content\":\"<｜begin▁of▁sentence｜>思考\"},\"finish_reason\":\"stop\"}]}",
@@ -466,6 +567,44 @@ func TestDoLLMRequestStreamStripsProtocolTokensOnOpenAIPath(t *testing.T) {
 	}
 	if strings.Contains(msg.ReasoningContent, "<｜") || !strings.Contains(msg.ReasoningContent, "思考完成") {
 		t.Fatalf("reasoning = %q, want cleaned reasoning", msg.ReasoningContent)
+	}
+}
+
+func TestDoLLMRequestStreamTrimsTagDilutedVisibleLoopTail(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunk := "data: {\"choices\":[{\"delta\":{\"content\":\"abcd<think>x</think>\"}}]}\n\n"
+		for i := 0; i < 40; i++ {
+			_, _ = fmt.Fprint(w, chunk)
+		}
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"after-loop\"}}]}\n\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	var streamed strings.Builder
+	resp, err := (&IMMessageHandler{}).doLLMRequestStream(
+		context.Background(),
+		streamTestConfig(server.URL),
+		llmEndpointCategoryMainStream,
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		server.Client(),
+		func(delta string) { streamed.WriteString(delta) },
+		&llmStreamMetrics{},
+	)
+	if err != nil {
+		t.Fatalf("doLLMRequestStream: %v", err)
+	}
+	if resp == nil || len(resp.Choices) != 1 {
+		t.Fatalf("unexpected response: %#v", resp)
+	}
+	msg := resp.Choices[0].Message
+	if msg.Content != "abcd" {
+		t.Fatalf("content = %q, want one trimmed unit %q", msg.Content, "abcd")
+	}
+	if strings.Contains(streamed.String(), "after-loop") || strings.Contains(msg.Content, "after-loop") {
+		t.Fatalf("halted loop kept reading: streamed=%q content=%q", streamed.String(), msg.Content)
 	}
 }
 

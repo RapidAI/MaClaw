@@ -1194,7 +1194,7 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 	reasoningDegeneration := newStreamDegenerationGuard()
 	taggedReasoningDegeneration := newStreamDegenerationGuard()
 	degenerationHalted := false
-	rawHaltedInThink := false
+	rawContentHalted := false
 	var taggedReasoningBuf strings.Builder
 	thinkFilter := newOpenAIThinkTagStreamFilter(contentProtocol.Write, func(delta string) {
 		if delta == "" || degenerationHalted {
@@ -1301,7 +1301,7 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 			contentBuf.WriteString(text)
 			if contentDegeneration.Observe(text) {
 				trimStreamDegenerationSuffix(&contentBuf, contentDegeneration.PeriodRunes())
-				rawHaltedInThink = thinkFilter.inside || strings.Contains(text, "<think>") || strings.Contains(text, "&lt;think&gt;")
+				rawContentHalted = true
 				degenerationHalted = true
 				log.Printf("[LLM-stream] degenerate repetition halted (lane=content period=%d)", contentDegeneration.PeriodRunes())
 				break
@@ -1415,7 +1415,7 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 	// assembled reasoning lane so the final response keeps only one period.
 	if taggedReasoningDegeneration.Halted() {
 		trimStreamDegenerationSuffix(&taggedReasoningBuf, taggedReasoningDegeneration.PeriodRunes())
-	} else if rawHaltedInThink {
+	} else if rawContentHalted {
 		trimDegenerateSuffixLoose(&taggedReasoningBuf)
 	}
 	if reasoningDegeneration.Halted() {
@@ -1436,13 +1436,13 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 
 	channelReasoning := reasoningBuf.String()
 	taggedReasoning := mergeOpenAIReasoningText(taggedReasoningBuf.String(), trailingTaggedReasoning)
-	if taggedReasoningDegeneration.Halted() || rawHaltedInThink {
+	if taggedReasoningDegeneration.Halted() || rawContentHalted {
 		taggedReasoning = trimDegenerateTextLoose(taggedReasoning)
 	}
 	msg := Message{
 		Role:             "assistant",
-		Content:          StripAllExtra(visibleContent),
-		ReasoningContent: StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channelReasoning, taggedReasoning))),
+		Content:          CleanStreamDegenerationText(StripAllExtra(visibleContent)),
+		ReasoningContent: CleanStreamDegenerationText(StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channelReasoning, taggedReasoning)))),
 		ThoughtSignature: thoughtSignature,
 	}
 	noteInlineThinkPark(&msg, channelReasoning, taggedReasoning)
@@ -1718,8 +1718,8 @@ func parseAnthropicSSEStreamWithReasoning(body io.Reader, onToken TokenCallback,
 
 	msg := Message{
 		Role:             "assistant",
-		Content:          StripAllExtra(contentBuf.String()),
-		ReasoningContent: StripModelProtocolTokens(StripLeakedReasoningProtocol(reasoningBuf.String())),
+		Content:          CleanStreamDegenerationText(StripAllExtra(contentBuf.String())),
+		ReasoningContent: CleanStreamDegenerationText(StripModelProtocolTokens(StripLeakedReasoningProtocol(reasoningBuf.String()))),
 		ThoughtSignature: strings.TrimSpace(signatureBuf.String()),
 	}
 

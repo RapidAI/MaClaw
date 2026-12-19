@@ -164,8 +164,8 @@ func ParseNonStreamResponsesAPIBody(body []byte) (*Response, error) {
 	// The chat-completions parser peels those into reasoning; a JSON Responses
 	// body has to do the same or the bubble shows the raw thought.
 	channelReasoning := msg.ReasoningContent
-	visible, tagged := splitOpenAIThinkingTags(strings.Join(textParts, ""))
-	msg.Content = StripAllExtra(visible)
+	visible, tagged := splitOpenAIThinkingTags(cleanDegenerationBeforeInlineThinkPeel(strings.Join(textParts, "")))
+	msg.Content = CleanStreamDegenerationText(StripAllExtra(visible))
 	if tagged = strings.TrimSpace(tagged); tagged != "" {
 		if msg.ReasoningContent != "" {
 			msg.ReasoningContent += "\n"
@@ -173,7 +173,7 @@ func ParseNonStreamResponsesAPIBody(body []byte) (*Response, error) {
 		msg.ReasoningContent += tagged
 		noteInlineThinkPark(&msg, channelReasoning, tagged)
 	}
-	msg.ReasoningContent = StripModelProtocolTokens(msg.ReasoningContent)
+	msg.ReasoningContent = CleanStreamDegenerationText(StripModelProtocolTokens(msg.ReasoningContent))
 
 	finishReason := "stop"
 	if len(msg.ToolCalls) > 0 {

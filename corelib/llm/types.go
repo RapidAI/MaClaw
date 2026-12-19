@@ -434,7 +434,10 @@ func projectOpenAIWireResponseWithToolParser(wire openAIWireResponse, contentToo
 	result.Choices = make([]Choice, 0, len(wire.Choices))
 	for _, choice := range wire.Choices {
 		content, blockReasoning, rawContent := normalizeOpenAIMessageContent(choice.Message.Content)
-		visibleContent, taggedReasoning := splitOpenAIThinkingTags(content)
+		// Clean the raw body before the inline <think> peel: a loop of tagged
+		// blocks keeps only a short lane after peeling, below the final guard's
+		// span, while the raw period is already degenerate.
+		visibleContent, taggedReasoning := splitOpenAIThinkingTags(cleanDegenerationBeforeInlineThinkPeel(content))
 		explicitReasoning := openAIReasoningText(choice.Message.ReasoningContent, choice.Message.Reasoning, choice.Message.Thinking)
 		signature := strings.TrimSpace(choice.Message.ThoughtSignature)
 		if signature == "" {
@@ -442,8 +445,8 @@ func projectOpenAIWireResponseWithToolParser(wire openAIWireResponse, contentToo
 		}
 		msg := Message{
 			Role:             choice.Message.Role,
-			Content:          StripAllExtra(visibleContent),
-			ReasoningContent: StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(explicitReasoning, mergeOpenAIReasoningText(blockReasoning, taggedReasoning)))),
+			Content:          CleanStreamDegenerationText(StripAllExtra(visibleContent)),
+			ReasoningContent: CleanStreamDegenerationText(StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(explicitReasoning, mergeOpenAIReasoningText(blockReasoning, taggedReasoning))))),
 			ToolCalls:        choice.Message.ToolCalls,
 			ThoughtSignature: signature,
 			RawContent:       rawContent,

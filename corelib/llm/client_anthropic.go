@@ -206,9 +206,12 @@ func parseAnthropicResponseBody(body []byte) (*Response, error) {
 			})
 		}
 	}
-	msg.Content = StripAllExtra(joinStrings(textParts))
+	// Trim a periodic inline-think body before the final sanitize chain:
+	// removing its think blocks can shorten the visible lane below the guard
+	// span. The outer CleanStreamDegenerationText still covers the result.
+	msg.Content = CleanStreamDegenerationText(StripAllExtra(cleanDegenerationBeforeInlineThinkPeel(joinStrings(textParts))))
 	// Match the stream path: thinking deltas are concatenated, not joined with extra newlines.
-	msg.ReasoningContent = StripModelProtocolTokens(strings.Join(reasoningParts, ""))
+	msg.ReasoningContent = CleanStreamDegenerationText(StripModelProtocolTokens(strings.Join(reasoningParts, "")))
 
 	finishReason := "stop"
 	if raw.StopReason == "tool_use" {

@@ -298,6 +298,32 @@ func CleanStreamDegenerationText(s string) string {
 	return b.String()
 }
 
+// cleanDegenerationBeforeInlineThinkPeel trims a periodic buffered body only
+// when it carries an inline think marker. Peeling a <think> loop can shorten
+// the lane below the final guard's span; ordinary buffered text without think
+// markers keeps its raw boundary and still gets the final lane floor.
+func cleanDegenerationBeforeInlineThinkPeel(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	openIdx, _ := thinkMarkerAt(raw, thinkOpenMarkers)
+	closeIdx, _ := thinkMarkerAt(raw, thinkCloseMarkers)
+	if openIdx < 0 && closeIdx < 0 {
+		return raw
+	}
+	return CleanStreamDegenerationText(raw)
+}
+
+// TrimStreamDegenerationLooseText trims a repeated suffix down to one period
+// when a caller already halted a raw lane whose period differs from the lane
+// it assembled (inline <think> tags shift or dilute the visible/reasoning
+// period). It requires at least four complete periods and a 64-rune span,
+// skipping homogeneous runs, so pass text a live guard already proved
+// degenerate.
+func TrimStreamDegenerationLooseText(s string) string {
+	return trimDegenerateTextLoose(s)
+}
+
 // StreamDegenerationGuard exposes the periodic-tail detector to hosts that
 // parse their own provider streams (for example the desktop GUI's Responses
 // SSE and WebSocket readers). Reusing the same detector keeps every transport

@@ -3541,7 +3541,7 @@ func parseSSEToResponseWithToolParser(body []byte, contentToolParser contentTool
 		return nil, fmt.Errorf("SSE stream read error: %w", err)
 	}
 
-	rawSSEContent := contentBuf.String()
+	rawSSEContent := cleanDegenerationBeforeInlineThinkPeel(contentBuf.String())
 	visibleContent, taggedReasoning := splitOpenAIThinkingTags(rawSSEContent)
 	// Match the legacy think-tag sanitizer without altering a normal answer
 	// whose first character happens to be a backslash.
@@ -3551,8 +3551,8 @@ func parseSSEToResponseWithToolParser(body []byte, contentToolParser contentTool
 	channelReasoning := reasoningBuf.String()
 	msg := Message{
 		Role:             "assistant",
-		Content:          StripAllExtra(visibleContent),
-		ReasoningContent: StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channelReasoning, taggedReasoning))),
+		Content:          CleanStreamDegenerationText(StripAllExtra(visibleContent)),
+		ReasoningContent: CleanStreamDegenerationText(StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channelReasoning, taggedReasoning)))),
 		ThoughtSignature: thoughtSignature,
 	}
 	noteInlineThinkPark(&msg, channelReasoning, taggedReasoning)

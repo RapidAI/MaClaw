@@ -449,7 +449,7 @@ func openAISDKChunkLegacyFunctionCall(raw string) *sseFunctionCallDelta {
 // channel first; this SDK assembly has to do the same, or a model that writes
 // the whole completion inside the block returns an empty body.
 func finishOpenAISDKStreamMessage(rawContent, reasoning string) Message {
-	visibleContent, taggedReasoning := splitOpenAIThinkingTags(rawContent)
+	visibleContent, taggedReasoning := splitOpenAIThinkingTags(cleanDegenerationBeforeInlineThinkPeel(rawContent))
 	if rawContentHasLiteralThinkTag(rawContent) {
 		visibleContent = strings.TrimPrefix(visibleContent, "\\")
 	}

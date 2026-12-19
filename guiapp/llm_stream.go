@@ -674,6 +674,23 @@ func mergeSealedReasoning(existing, peeled string) string {
 // adoptSealedStreamContent stores the visible stream the caller already
 // showed when that buffer is no longer than the parsed body. Either string
 // can still carry a think block. The inside is parked on the reasoning lane.
+// alignStreamedContentWithTrimmedCore adopts the core parser's trimmed reply
+// when the streamed visible lane is only that same reply plus a proven
+// periodic loop tail. A raw content guard can halt on a period that includes
+// inline <think> tags, so the visible lane it already streamed stays below
+// the final 512-rune floor while the core message is already trimmed.
+func alignStreamedContentWithTrimmedCore(content, coreVisible string) string {
+	coreTrim := strings.TrimSpace(coreVisible)
+	if content == "" || coreTrim == "" {
+		return content
+	}
+	candidate := llm.TrimStreamDegenerationLooseText(content)
+	if candidate == content || strings.TrimSpace(candidate) != coreTrim {
+		return content
+	}
+	return candidate
+}
+
 func adoptSealedStreamContent(parsed, filtered, reasoning string) (string, string, bool) {
 	parsedVisible, parsedPeeled := sealStreamedVisible(parsed)
 	filteredVisible, filteredPeeled := sealStreamedVisible(filtered)
@@ -1215,6 +1232,7 @@ func (h *IMMessageHandler) doOpenAILLMRequestStreamSDK(
 	if filteredStr != "" && (strings.TrimSpace(rawContent) != "" || len(msg.ToolCalls) == 0 || tcf.Suppressed()) {
 		content = stripXMLToolCalls(visibleFiltered)
 	}
+	content = alignStreamedContentWithTrimmedCore(content, visibleRaw)
 	BrowserDiagCP5_StreamFilter(
 		rpf.Halted(), rpf.SuppressedRunes(),
 		repf.Halted(), repf.SuppressedRunes(),

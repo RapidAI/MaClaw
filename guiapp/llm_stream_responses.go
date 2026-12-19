@@ -666,11 +666,22 @@ postLoop:
 	} else {
 		content = stripXMLToolCalls(stripFunctionCalls(visibleRaw))
 	}
-	content = cleanGUIFinalStreamText(content)
-	channel := cleanGUIFinalStreamText(stripRolePrefixReasoningForDisplay(reasoningBuf.String()))
+	// A raw content guard can halt on a period that includes inline <think>
+	// tags, which differs from the lane period after peeling. Only when that
+	// halt is proven, trim each assembled lane's own repeated suffix too.
+	rawHaltedResp := rawContentGuardResp.Halted()
+	cleanFinalResp := func(s string) string {
+		s = cleanGUIFinalStreamText(s)
+		if rawHaltedResp {
+			s = llm.TrimStreamDegenerationLooseText(s)
+		}
+		return s
+	}
+	content = cleanFinalResp(content)
+	channel := cleanFinalResp(stripRolePrefixReasoningForDisplay(reasoningBuf.String()))
 	reasoning := mergeSealedReasoning(channel, peeledRaw)
 	reasoning = mergeSealedReasoning(reasoning, peeledFiltered)
-	reasoning = cleanGUIFinalStreamText(reasoning)
+	reasoning = cleanFinalResp(reasoning)
 	msg := llm.Message{
 		Role:             "assistant",
 		Content:          content,

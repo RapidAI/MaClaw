@@ -281,6 +281,14 @@ func DoResponsesAPIRequestStreamWithOptions(
 		if reasoningTokenFilter != nil {
 			reasoningTokenFilter.Flush()
 		}
+		// The raw content guard can halt on a period that includes inline
+		// <think> tags; that period does not divide the lane it peeled into.
+		// With a halt already proven, trim each assembled lane's own repeated
+		// suffix so the final response keeps one unit instead of the loop tail.
+		if rawContentDegeneration.Halted() {
+			trimDegenerateSuffixLoose(&visibleBuf)
+			trimDegenerateSuffixLoose(&taggedReasoningBuf)
+		}
 		if degenerationHalted && finishReason == "" {
 			finishReason = "stop"
 		}
@@ -613,8 +621,8 @@ func responsesStreamResponseIDBytes(payload []byte) string {
 func responsesStreamPartialResponse(responseID, text, channel, tagged string, items map[int]*responsesStreamItem, usage *Usage, finishReason string) *Response {
 	msg := Message{
 		Role:             "assistant",
-		Content:          StripAllExtra(text),
-		ReasoningContent: StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channel, tagged))),
+		Content:          CleanStreamDegenerationText(StripAllExtra(text)),
+		ReasoningContent: CleanStreamDegenerationText(StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channel, tagged)))),
 	}
 	noteInlineThinkPark(&msg, channel, tagged)
 	indices := make([]int, 0, len(items))
