@@ -1,9 +1,11 @@
 package guiapp
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/goal"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
@@ -244,5 +246,111 @@ func TestTrustedGoalStatusVocabulary(t *testing.T) {
 				t.Fatalf("refusal for %q = %v does not mention %q", invented, err, valid)
 			}
 		}
+	}
+}
+
+// TestSemanticTrustedGoalFailedUpdateRetiresChecklistAndEmitsState pins the
+// failure closeout through the trusted goal adapter: the row turns failed with
+// its verdict recorded, the live step checklist is retired, the armed
+// continuation is dropped, and the goal bar receives the state change the
+// masked path used to skip.
+func TestSemanticTrustedGoalFailedUpdateRetiresChecklistAndEmitsState(t *testing.T) {
+	app, store, engine := newGoalBarApp(t)
+	app.ctx = context.WithValue(context.Background(), "events", true)
+	const userID = "desktop-user"
+	h := app.imHandler
+	t.Cleanup(func() { h.clearStickyCodingWorkbenchMemory(userID) })
+	g, err := store.Set(userID, "ship it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePlan(userID, g.GoalID, "freeze the baseline", []goal.Step{{Index: 1, Title: "freeze baseline"}}, []string{"baseline frozen"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateStep(userID, g.GoalID, 1, goal.StepDone, "baseline frozen"); err != nil {
+		t.Fatal(err)
+	}
+	h.storeStickyCodingWorkbenchMemory(userID, stickyCodingWorkbenchMemory{
+		Kind:                   "local",
+		ExecutionPlan:          "### T1: freeze baseline",
+		RequirementRestatement: "ship it",
+		PlanRunStarted:         true,
+		StepStatuses: []codingWorkbenchStepStatus{
+			{Index: 1, Title: "freeze baseline", Status: codingStepPassed},
+		},
+	})
+	var states []map[string]interface{}
+	app.testEmit = func(name string, data ...interface{}) {
+		if name != "goal-state-changed" || len(data) == 0 {
+			return
+		}
+		if payload, ok := data[0].(map[string]interface{}); ok {
+			states = append(states, payload)
+		}
+	}
+	engine.scheduleDelayed(userID, g.GoalID)
+	if _, err := h.administerTrustedGoal(userID, "", "failed", "构建过不了"); err != nil {
+		t.Fatalf("fail err=%v", err)
+	}
+	stored := store.Get(userID)
+	if stored == nil || stored.Status != goal.StatusFailed || stored.LastFailure != "构建过不了" {
+		t.Fatalf("stored = %+v", stored)
+	}
+	mem := h.getStickyCodingWorkbenchMemory(userID)
+	if len(mem.StepStatuses) != 0 || mem.PlanRunStarted || mem.ExecutionPlan != "" || mem.RequirementRestatement != "" {
+		t.Fatalf("failed goal left a live checklist: %+v", mem)
+	}
+	if goalBarPending(engine, userID) {
+		t.Fatal("failed goal kept a continuation timer armed")
+	}
+	if len(states) == 0 {
+		t.Fatal("trusted goal failure emitted no goal-state-changed event")
+	}
+	last := states[len(states)-1]
+	if last["status"] != string(goal.StatusFailed) || last["user_id"] != userID {
+		t.Fatalf("goal-state-changed payload = %#v", last)
+	}
+}
+
+// TestSemanticTrustedGoalLifecycleUpdateEndsGoalTurn pins the structured
+// closeout through the semantic call boundary: a landed complete/failed update
+// ends the goal turn so the working-state done-check cannot push another round
+// at a stopped goal, while a read-only get leaves the turn open.
+func TestSemanticTrustedGoalLifecycleUpdateEndsGoalTurn(t *testing.T) {
+	store := goal.NewStore("")
+	const userID = "user-1"
+	h := &IMMessageHandler{goalStore: store, registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelGoalManage)}
+
+	if _, err := store.Set(userID, "ship the slice"); err != nil {
+		t.Fatal(err)
+	}
+	defs, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
+		userID, "长期目标", "lansenger", "root-goal-update", "turn-goal-update", goalManageClassification(),
+	)
+	if err != nil || !handled || surface == nil || len(defs) < 1 {
+		t.Fatalf("defs=%#v handled=%v surface=%#v err=%v", defs, handled, surface, err)
+	}
+	name := extractToolName(defs[0])
+	cb := &sharedAgentLoopCallbacks{handler: h, semanticSurface: surface}
+	epoch := cb.BeginToolSurfaceEpoch(0)
+	failed := cb.ExecuteToolCallWithContext(name, `{"status":"failed","note":"构建过不了"}`, "call-goal-fail", agent.ToolCallExecutionContext{SurfaceEpoch: epoch})
+	if failed.Outcome != agent.ToolExecutionOutcomeOK || !failed.EndsGoalTurn {
+		t.Fatalf("trusted goal failed update = %+v", failed)
+	}
+
+	if _, err := store.Set("user-2", "ship it"); err != nil {
+		t.Fatal(err)
+	}
+	defs, surface, handled, err = h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
+		"user-2", "长期目标", "lansenger", "root-goal-get", "turn-goal-get", goalManageClassification(),
+	)
+	if err != nil || !handled || surface == nil || len(defs) < 1 {
+		t.Fatalf("read defs=%#v handled=%v surface=%#v err=%v", defs, handled, surface, err)
+	}
+	readCB := &sharedAgentLoopCallbacks{handler: h, semanticSurface: surface}
+	readEpoch := readCB.BeginToolSurfaceEpoch(0)
+	got := readCB.ExecuteToolCallWithContext(extractToolName(defs[0]), `{}`, "call-goal-get", agent.ToolCallExecutionContext{SurfaceEpoch: readEpoch})
+	if got.Outcome != agent.ToolExecutionOutcomeOK || got.EndsGoalTurn {
+		t.Fatalf("trusted goal get = %+v", got)
 	}
 }

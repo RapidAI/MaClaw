@@ -2604,7 +2604,12 @@ type sharedAgentLoopCallbacks struct {
 	// Delivery, not generate, is the only path that may attach file bytes to
 	// the conversation response.
 	semanticDeferFileMaterialize bool
-	inputBreakdown               agent.LoopInputBreakdown
+	// semanticGoalClosedTurn is set by the trusted goal adapter when this call
+	// landed a terminal goal update (complete/failed). The loop reads it into
+	// the structured result so the working-state done-check knows the goal
+	// closed; every semantic call clears it before executing.
+	semanticGoalClosedTurn bool
+	inputBreakdown         agent.LoopInputBreakdown
 	// firstRequestBudgetApplied prevents a latency-oriented history cap from
 	// constraining later tool rounds, which may legitimately need more context.
 	firstRequestBudgetApplied bool
@@ -5997,7 +6002,7 @@ func (c *sharedAgentLoopCallbacks) executeToolCallWithExecutionContext(name, arg
 	} else if c != nil && c.semanticSurface != nil && c.installedMCPSidecarCall(name) {
 		result = semanticAgentToolExecutionResult(c.executeDiscoveredMCPGrant(name, argsJSON, callID, execution.SurfaceEpoch))
 	} else if c != nil && c.semanticSurface != nil {
-		result = semanticAgentToolExecutionResult(c.executeSemanticToolCallWithEpoch(name, argsJSON, callID, execution.SurfaceEpoch))
+		result = c.semanticToolExecutionResult(c.executeSemanticToolCallWithEpoch(name, argsJSON, callID, execution.SurfaceEpoch))
 		c.noteGuidedSkillUseResult(name, result.Result)
 	} else if c != nil && c.discoveredMCPGrantNamed(name) {
 		result = semanticAgentToolExecutionResult(c.executeDiscoveredMCPGrant(name, argsJSON, callID, execution.SurfaceEpoch))
@@ -7036,6 +7041,20 @@ func (c *sharedAgentLoopCallbacks) discoveryExtensionSameResponse(epoch, name st
 
 func semanticAgentToolExecutionResult(text string) agent.ToolExecutionResult {
 	return agentruntime.SemanticToolExecutionResult(text)
+}
+
+// semanticToolExecutionResult projects a semantic call's text and keeps the
+// structured closeout the trusted goal adapter reported for this call. A
+// landed complete/failed update ends the goal turn even though its projection
+// ("目标已更新…") is not one of the legacy goal tool's closing lines, so the
+// working-state done-check must not push another round at a stopped goal.
+func (c *sharedAgentLoopCallbacks) semanticToolExecutionResult(text string) agent.ToolExecutionResult {
+	result := semanticAgentToolExecutionResult(text)
+	if c != nil && c.semanticGoalClosedTurn {
+		c.semanticGoalClosedTurn = false
+		result.EndsGoalTurn = true
+	}
+	return result
 }
 
 // semanticRouteAuthorityError reports a durable-route fencing failure: this
@@ -8077,6 +8096,11 @@ func hostCallAcquireModelText(result tool.SelectionExecutionResult) string {
 }
 
 func (c *sharedAgentLoopCallbacks) executeSemanticToolCallWithEpoch(functionName, argsJSON, callID, surfaceEpoch string) string {
+	if c != nil {
+		// Only the adapter executed below may report a goal closeout for this
+		// call; a signal from an earlier call must never leak into it.
+		c.semanticGoalClosedTurn = false
+	}
 	if text, handled := c.executeContentRetrievalCall(functionName, argsJSON); handled {
 		return text
 	}
@@ -10445,6 +10469,15 @@ func (c *sharedAgentLoopCallbacks) executeTrustedGoal(_ tool.PlannedSelection, c
 	text, err := c.handler.administerTrustedGoal(c.semanticPrincipalID(), objective, status, note)
 	if err != nil {
 		return "[system rejected] " + err.Error()
+	}
+	// A landed lifecycle update (status complete/failed) stopped the goal this
+	// turn was driving. Carry that structured fact back to the loop: the
+	// projection text does not spell a legacy goal closing line, and the goal
+	// is closed even if the projection below is rejected.
+	if c != nil && strings.TrimSpace(objective) == "" && strings.TrimSpace(status) != "" {
+		if _, terminal := semanticTrustedGoalStatus(status); terminal {
+			c.semanticGoalClosedTurn = true
+		}
 	}
 	out, err := semanticTrustedGoalResultProjection(text)
 	if err != nil {

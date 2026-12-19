@@ -151,6 +151,11 @@ func (h *IMMessageHandler) administerTrustedGoal(principalID, objective, status,
 		if err != nil {
 			return "", err
 		}
+		// Same state event as the goal tool's create path, so the bar and the
+		// transcript checklist appear without waiting for the next poll.
+		if h.app != nil && h.app.goalContinuation != nil {
+			h.app.goalContinuation.emitGoalStateChanged(principalID, created)
+		}
 		return semanticTrustedGoalProjection("created", created), nil
 	case "update":
 		parsed, statusOK := semanticTrustedGoalStatus(status)
@@ -171,11 +176,16 @@ func (h *IMMessageHandler) administerTrustedGoal(principalID, objective, status,
 		if updated == nil {
 			return "", fmt.Errorf("trusted_goal_update_failed")
 		}
-		// This path writes the goal row without a goal-state event. Retire the
-		// coding checklist explicitly so a completed goal cannot leave its
-		// passed steps pinned over the composer.
-		if parsed == goal.StatusComplete {
+		// A terminal write stops the goal the way complete/fail do: drop the
+		// armed continuation, retire the live step checklist (failed as well as
+		// completed), and publish the state change so the goal bar and the
+		// transcript checklist stop showing the goal as running.
+		if updated.IsTerminal() {
+			h.cancelGoalContinuation(principalID)
 			h.clearGoalFinishedCodingChecklist(principalID)
+		}
+		if h.app != nil && h.app.goalContinuation != nil {
+			h.app.goalContinuation.emitGoalStateChanged(principalID, updated)
 		}
 		// A terminal write through the trusted surface still owes the
 		// transcript the closeout row the goal_complete/goal_fail tools emit —
