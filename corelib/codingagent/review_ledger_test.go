@@ -152,4 +152,35 @@ func TestMergeReviewDispositionAndUnresolvedIssues(t *testing.T) {
 	if unresolved := UnresolvedReviewIssues(firstDefer); len(unresolved) != 2 {
 		t.Fatalf("first disposition must win (defer stays unresolved): %+v", unresolved)
 	}
+	sum = SummarizeReviewLedger([]ReviewLedgerEntry{firstDefer})
+	if sum.IssuesWithReply != 1 || sum.IssuesAdopted != 0 || sum.UnresolvedIssues != 2 {
+		t.Fatalf("summary must follow the first-row rule: %+v", sum)
+	}
+	// A malformed first row with an empty action still owns the issue: a later
+	// duplicate must not turn it into an answered/adopted one.
+	emptyFirst := entry
+	emptyFirst.Disposition = []ReviewDisposition{
+		{IssueID: "T2-r1", Action: ""},
+		{IssueID: "T2-r1", Action: "adopt"},
+	}
+	if unresolved := UnresolvedReviewIssues(emptyFirst); len(unresolved) != 2 {
+		t.Fatalf("an empty first disposition keeps the issue unresolved: %+v", unresolved)
+	}
+	sum = SummarizeReviewLedger([]ReviewLedgerEntry{emptyFirst})
+	if sum.IssuesWithReply != 0 || sum.IssuesAdopted != 0 || sum.UnresolvedIssues != 2 {
+		t.Fatalf("summary must ignore a duplicate after an empty first row: %+v", sum)
+	}
+	// Merging replaces the first row for an issue and drops later duplicates.
+	duplicated := entry
+	duplicated.Disposition = []ReviewDisposition{
+		{IssueID: "T2-r1", Action: "defer"},
+		{IssueID: "T2-r2", Action: "defer"},
+		{IssueID: "T2-r1", Action: "adopt"},
+	}
+	cleaned, ok := MergeReviewDisposition(duplicated, ReviewDisposition{IssueID: "T2-r1", Action: "fixed", ByTurn: 4})
+	if !ok || len(cleaned.Disposition) != 2 || cleaned.Disposition[0].IssueID != "T2-r1" ||
+		cleaned.Disposition[0].Action != ReviewDispositionFix || cleaned.Disposition[0].ByTurn != 4 ||
+		cleaned.Disposition[1].IssueID != "T2-r2" {
+		t.Fatalf("merge duplicate dispositions = %+v ok=%v", cleaned.Disposition, ok)
+	}
 }

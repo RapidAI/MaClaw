@@ -240,3 +240,27 @@ func TestCodingReviewCardsMarkUnresolvedAndRoleUsage(t *testing.T) {
 		t.Fatalf("payload missing review_summary: %+v", payload)
 	}
 }
+
+// The review card must use the same first-row rule as UnresolvedReviewIssues:
+// a later duplicate disposition can never make an issue look handled while the
+// unresolved count still treats it as unhandled.
+func TestBuildCodingReviewCardsFollowsFirstDispositionRule(t *testing.T) {
+	entry := codingagent.ReviewLedgerEntry{
+		Trigger: codingagent.ReviewTriggerFinalReview,
+		TaskID:  "T1",
+		Verdict: codingagent.ReviewVerdictIssues,
+		Issues:  []codingagent.ReviewIssue{{ID: "T1-r1", Target: "a.go", Change: "补测试"}},
+		Disposition: []codingagent.ReviewDisposition{
+			{IssueID: "T1-r1", Action: "defer"},
+			{IssueID: "T1-r1", Action: "adopt"},
+		},
+	}
+	cards := buildCodingReviewCards([]codingagent.ReviewLedgerEntry{entry}, 5)
+	if len(cards) != 1 || cards[0].UnresolvedCount != 1 || len(cards[0].Issues) != 1 {
+		t.Fatalf("cards = %+v", cards)
+	}
+	view := cards[0].Issues[0]
+	if !view.Unresolved || view.Disposition != codingagent.ReviewDispositionDefer {
+		t.Fatalf("duplicate disposition must follow the first row: %+v", view)
+	}
+}
