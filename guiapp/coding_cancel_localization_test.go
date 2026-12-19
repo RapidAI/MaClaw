@@ -580,3 +580,59 @@ func TestRemoteStopTurnDoesNotStoreInternalStatusSummary(t *testing.T) {
 		}
 	}
 }
+
+// A stopped step stores the canonical "cancelled" token for classification,
+// but the checklist row renders its summary verbatim. The display projection
+// must translate that internal token, and the localized label must still
+// classify as a user stop so the strip/annotation logic does not regress.
+func TestStoppedChecklistStepNoteIsLocalized(t *testing.T) {
+	withCodingExecLanguage(t, "zh-Hans")
+	zh := codingWorkbenchStepsSnapshot([]codingWorkbenchStepStatus{{Index: 2, Title: "实现", Status: codingStepInterrupted, Summary: "cancelled"}})
+	if len(zh) != 1 || zh[0].Summary != "已取消" {
+		t.Fatalf("zh checklist cancel note = %+v", zh)
+	}
+	if strings.Contains(strings.ToLower(zh[0].Summary), "cancelled") {
+		t.Fatalf("internal cancel token leaked into checklist note: %q", zh[0].Summary)
+	}
+	if !isCodingExecCancelError(zh[0].Summary) || !codingStepRoundStillOpen(zh[0]) {
+		t.Fatalf("localized cancel note lost classification: %q", zh[0].Summary)
+	}
+	if status, stop := mcpExecutionFromWorkbench(zh); status != mcpStatusCancelled || stop == nil || stop.Class != mcpStopUser {
+		t.Fatalf("localized cancel row stop = %s %+v", status, stop)
+	}
+	if got := codingWorkbenchStepsSnapshot([]codingWorkbenchStepStatus{{Index: 1, Status: codingStepFailed, Summary: "exit status 1"}}); len(got) != 1 || got[0].Summary != "exit status 1" {
+		t.Fatalf("non-cancel note changed: %+v", got)
+	}
+
+	withCodingExecLanguage(t, "en")
+	en := codingWorkbenchStepsSnapshot([]codingWorkbenchStepStatus{{Index: 2, Status: codingStepInterrupted, Summary: "cancelled"}})
+	if len(en) != 1 || en[0].Summary != "Cancelled" {
+		t.Fatalf("en checklist cancel note = %+v", en)
+	}
+	if !isCodingExecCancelError(en[0].Summary) {
+		t.Fatalf("en cancel note lost classification: %q", en[0].Summary)
+	}
+}
+
+// The multi-step outcome header counts a crashed step as interrupted rather
+// than skipped; a user-stopped step must get the same treatment instead of
+// being tallied as one more skipped row.
+func TestMultiStepStopIsNotCountedAsSkipped(t *testing.T) {
+	withCodingExecLanguage(t, "zh-Hans")
+	results := []v2.TaskRunResult{
+		{TaskIndex: 1, Title: "实现", Status: v2.TaskPassed, Summary: "已完成第一步。"},
+		{TaskIndex: 2, Title: "验证", Status: v2.TaskSkipped, Error: "cancelled"},
+	}
+	shown := formatCodingAgentUserFinish(results, false)
+	if !strings.Contains(shown, "已停止：完成 1/2 个步骤") || !strings.Contains(shown, "1 个已停止") {
+		t.Fatalf("multi-step stop outcome = %q", shown)
+	}
+	if strings.Contains(shown, "跳过") {
+		t.Fatalf("stopped step counted as skipped: %q", shown)
+	}
+	withCodingExecLanguage(t, "en")
+	en := formatCodingAgentUserFinish(results, false)
+	if !strings.Contains(en, "Stopped: finished 1 of 2 steps") || !strings.Contains(en, "1 stopped") {
+		t.Fatalf("en multi-step stop outcome = %q", en)
+	}
+}

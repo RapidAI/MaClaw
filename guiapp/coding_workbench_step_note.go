@@ -54,6 +54,9 @@ func codingStepChecklistNote(summary string) string {
 	if summary == "" {
 		return ""
 	}
+	if label := codingStepNoteInternalCancelLabel(summary); label != "" {
+		return label
+	}
 	inFence := false
 	for _, rawLine := range strings.Split(summary, "\n") {
 		line := strings.TrimSpace(rawLine)
@@ -83,6 +86,19 @@ func codingStepChecklistNote(summary string) string {
 			continue
 		}
 		return truncateCodingStepNote(note)
+	}
+	return ""
+}
+
+// codingStepNoteInternalCancelLabel maps the internal cancel token a stopped
+// step stores into the localized label the checklist row shows. The stored
+// token stays canonical for classification; only the display projection
+// translates it. The localized label keeps the cancel marker ("取消" /
+// "cancelled") so a serialized row still classifies as a user stop.
+func codingStepNoteInternalCancelLabel(summary string) string {
+	switch strings.ToLower(strings.TrimSpace(summary)) {
+	case "cancelled", "canceled", "task_cancelled", "task_canceled":
+		return codingExecText("Cancelled", "已取消", "已取消")
 	}
 	return ""
 }

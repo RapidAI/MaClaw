@@ -36,10 +36,12 @@ func formatCodingAgentUserFinish(results []v2.TaskRunResult, cancelled bool) str
 }
 
 func codingAgentMultiStepOutcomeLine(results []v2.TaskRunResult, cancelled bool) string {
-	passed, failed, skipped, blocked, interrupted := 0, 0, 0, 0, 0
+	passed, failed, skipped, blocked, interrupted, stopped := 0, 0, 0, 0, 0, 0
 	for _, result := range results {
 		if codingRunResultCancelled(result) {
-			skipped++
+			// A stopped step is not an ordinary skip: the header used to
+			// report the user's stop as one more skipped row.
+			stopped++
 			continue
 		}
 		if codingRunResultNeedsRecovery(result) {
@@ -81,6 +83,9 @@ func codingAgentMultiStepOutcomeLine(results []v2.TaskRunResult, cancelled bool)
 	}
 	if interrupted > 0 {
 		details = append(details, fmt.Sprintf(codingExecText("%d interrupted", "%d 个中断待恢复", "%d 個中斷待恢復"), interrupted))
+	}
+	if stopped > 0 {
+		details = append(details, fmt.Sprintf(codingExecText("%d stopped", "%d 个已停止", "%d 個已停止"), stopped))
 	}
 	if skipped > 0 {
 		details = append(details, fmt.Sprintf(codingExecText("%d skipped", "%d 个跳过", "%d 個跳過"), skipped))
