@@ -110,10 +110,14 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 		return resp, status, raw, err
 	}
 	endpoint := BuildOpenAIChatCompletionsEndpoint(corelib.NormalizeGLMCodingPlanOpenAIBaseURL(cfg.URL, cfg.UserAgent()))
-	// The route deadline still bounds time-to-headers. Once an SSE body
-	// starts, it may continue past that deadline. Caller cancellation is
-	// preserved, including a stop that arrives after the deadline.
-	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(ctx)
+	// A caller with no deadline of its own (the desktop chat loop) still needs
+	// the wait for response headers bounded even when its HTTP client has no
+	// header timeout. The owned route deadline is dropped once SSE headers
+	// arrive, so the live body still has no wall-clock cap. Caller
+	// cancellation is preserved, including a stop after the deadline.
+	routeCtx, cancelRoute := StreamRouteContext(ctx, time.Duration(cfg.EffectiveTimeoutSec())*time.Second)
+	defer cancelRoute()
+	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(routeCtx)
 	defer cancelReq()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -139,7 +143,7 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 	status := resp.StatusCode
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 	if status != http.StatusOK {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		raw, _ := readAllWithStreamLiveness(resp.Body, 512*1024)
 		if resp, ferr := openCodeFreeClientFallback(ctx, cfg, body, status, raw); ferr != nil || resp != nil {
 			if ferr != nil {
 				var httpErr *HTTPStatusError
@@ -157,7 +161,10 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 		return nil, status, raw, newHTTPStatusError(status, raw)
 	}
 	if !strings.Contains(contentType, "text/event-stream") {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		raw, readErr := readAllWithStreamLiveness(resp.Body, 512*1024)
+		if readErr != nil {
+			return nil, status, raw, normalizeStreamSetupError(headerDeadline, readErr)
+		}
 		if json.Valid(raw) {
 			result, err := ParseNonStreamOpenAIResponseBody(raw)
 			if err != nil {
@@ -177,7 +184,8 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 		return nil, status, raw, fmt.Errorf("parse openai stream response: expected SSE event stream or JSON body (body_len=%d)", len(raw))
 	}
 	// Only a live event stream outlives the route deadline. Error and JSON
-	// bodies stay on that deadline because they are not token streams.
+	// bodies are not token streams, so they are read under the same
+	// first-byte/idle liveness tiers instead of a wall-clock cap.
 	// Losing the claim means the route timer already canceled this request.
 	if !markHeaders() {
 		return nil, status, nil, context.DeadlineExceeded

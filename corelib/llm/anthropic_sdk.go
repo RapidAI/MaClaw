@@ -266,8 +266,10 @@ func emitAnthropicSDKDeltas(raw string, onToken TokenCallback, onReasoning Token
 // httpClientWithStreamBodyDeadline lets a live Anthropic SSE body outlive the
 // route deadline. markHeaders is called once response headers are in. A 200
 // that loses that claim was already canceled by the route timer. Silence on
-// the body is still cut by SSEIdleTimeout. Non-200 bodies stay on the route
-// deadline because they are not token streams.
+// the body is still cut by SSEIdleTimeout. Non-200 bodies do not claim the
+// live stream, but their error payload is read before the SDK returns, so it
+// gets the same liveness reader: a provider that sends error headers and then
+// stalls cannot hold the call until the route deadline.
 func httpClientWithStreamBodyDeadline(client *http.Client, markHeaders func() bool, limits TieredStreamTimeouts) *http.Client {
 	if client == nil {
 		client = http.DefaultClient
@@ -289,8 +291,12 @@ func (t streamBodyDeadlineTransport) RoundTrip(req *http.Request) (*http.Respons
 		base = http.DefaultTransport
 	}
 	resp, err := base.RoundTrip(req)
-	if err != nil || resp == nil || resp.Body == nil || resp.StatusCode != http.StatusOK {
+	if err != nil || resp == nil || resp.Body == nil {
 		return resp, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body = NewTieredStreamTimeoutReader(resp.Body, t.limits)
+		return resp, nil
 	}
 	if t.markHeaders != nil && !t.markHeaders() {
 		_ = resp.Body.Close()
@@ -307,24 +313,7 @@ func (t streamBodyDeadlineTransport) RoundTrip(req *http.Request) (*http.Respons
 // deadline is marked as owned so streamingRequestContext drops it after
 // headers; an existing host deadline or owned route deadline is left alone.
 func anthropicStreamRouteContext(ctx context.Context, cfg corelib.MaclawLLMConfig) (context.Context, context.CancelFunc) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if _, ok := ctx.Deadline(); ok {
-		return ctx, func() {}
-	}
-	if _, owned := OwnedRouteDeadline(ctx); owned {
-		return ctx, func() {}
-	}
-	timeout := cfg.EffectiveTimeoutSec()
-	if timeout <= 0 {
-		return ctx, func() {}
-	}
-	routeCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-	if deadline, ok := routeCtx.Deadline(); ok {
-		routeCtx = BindRouteStreamDeadline(routeCtx, deadline, ctx)
-	}
-	return routeCtx, cancel
+	return StreamRouteContext(ctx, time.Duration(cfg.EffectiveTimeoutSec())*time.Second)
 }
 
 func anthropicSDKOptions(ctx context.Context, cfg corelib.MaclawLLMConfig, client *http.Client) []anthropicopt.RequestOption {

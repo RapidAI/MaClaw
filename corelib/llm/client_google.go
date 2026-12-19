@@ -1040,7 +1040,12 @@ func DoGoogleRequestStreamWithOptions(ctx context.Context, cfg corelib.MaclawLLM
 	traceFields := RequestTraceLogFields(ctx)
 	log.Printf("[LLM-stream] POST %s model=%s configured_model=%s protocol=google %s", endpoint, cfg.UpstreamModel(), cfg.Model, traceFields)
 	startedAt := time.Now()
-	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(ctx)
+	// Bound only the wait for response headers when the caller has no deadline
+	// of its own; the owned route deadline is dropped once headers arrive so a
+	// live stream has no wall-clock cap.
+	routeCtx, cancelRoute := StreamRouteContext(ctx, time.Duration(cfg.EffectiveTimeoutSec())*time.Second)
+	defer cancelRoute()
+	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(routeCtx)
 	defer cancelReq()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
@@ -1056,7 +1061,7 @@ func DoGoogleRequestStreamWithOptions(ctx context.Context, cfg corelib.MaclawLLM
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, googleErrorBodyLimit))
+		body, _ := readAllWithStreamLiveness(resp.Body, googleErrorBodyLimit)
 		log.Printf("[LLM-stream] done %s model=%s protocol=google status=%d elapsed=%s body_len=%d %s", endpoint, cfg.UpstreamModel(), resp.StatusCode, time.Since(startedAt).Round(time.Millisecond), len(body), traceFields)
 		if se := streamHTTPStatusError(resp.StatusCode, body); se != nil {
 			return nil, se

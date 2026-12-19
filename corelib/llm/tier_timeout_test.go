@@ -126,6 +126,25 @@ func TestTieredReaderTracksProgressNotWallClock(t *testing.T) {
 	}
 }
 
+func TestReadAllWithStreamLivenessIdleTimeout(t *testing.T) {
+	priorIdle := SSEIdleTimeout
+	SSEIdleTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { SSEIdleTimeout = priorIdle })
+
+	body := newStallReadCloser(`{"choices":[`)
+	started := time.Now()
+	raw, err := readAllWithStreamLiveness(body, 1024)
+	if err == nil || !IsTieredStreamTimeoutError(err) {
+		t.Fatalf("err=%v raw=%q, want tiered idle timeout", err, raw)
+	}
+	if string(raw) != `{"choices":[` {
+		t.Fatalf("raw=%q, want the partial body read before the stall", raw)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("elapsed=%s, want idle timeout rather than wall-clock wait", elapsed)
+	}
+}
+
 func TestDefaultTieredStreamTimeoutsAndNextDeadline(t *testing.T) {
 	got := DefaultTieredStreamTimeouts()
 	if got.FirstByte != StreamFirstByteTimeout || got.Idle != StreamIdleTimeoutLimit {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,6 +241,48 @@ func TestAnthropicSDKKeepsBothAuthHeadersForNonBedrock(t *testing.T) {
 	}, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, nil, client)
 	if err == nil {
 		t.Fatal("DoAnthropicRequest() error = nil, want upstream error")
+	}
+}
+
+func TestAnthropicStreamNon200BodyUsesLivenessIdleTimeout(t *testing.T) {
+	body := newStallReadCloser(`{"type":"error","error":{"type":"overloaded_error"`)
+	marked := false
+	transport := streamBodyDeadlineTransport{
+		base: anthropicSDKHeaderRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusInternalServerError,
+				Header:     make(http.Header),
+				Body:       body,
+				Request:    req,
+			}, nil
+		}),
+		markHeaders: func() bool {
+			marked = true
+			return true
+		},
+		limits: TieredStreamTimeouts{FirstByte: time.Second, Idle: 30 * time.Millisecond},
+	}
+	req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	defer resp.Body.Close()
+	if marked {
+		t.Fatal("non-200 error body must not claim headers for a live stream")
+	}
+	if _, err := io.ReadAll(resp.Body); err == nil || !IsTieredStreamTimeoutError(err) {
+		t.Fatalf("err=%v, want tiered timeout on a stalled non-200 body", err)
+	} else {
+		if got := ClassifyLLMError(err); got != LLMErrorStreamIdle {
+			t.Fatalf("class=%q, want stream_idle (err=%v)", got, err)
+		}
+		if !strings.Contains(err.Error(), "llm_timeout") {
+			t.Fatalf("err text missing llm_timeout: %v", err)
+		}
 	}
 }
 

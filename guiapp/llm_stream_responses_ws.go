@@ -357,10 +357,23 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 	if err != nil {
 		return agent.VerifiedToolSurfaceDispatch{Receipt: receipt}, err
 	}
+	// The idle watchdog starts only after this frame is on the wire, so the
+	// initial write needs its own deadline. Without one a peer that stops
+	// reading (or a stalled proxy) can block WriteMessage forever before any
+	// liveness timer exists. Clear it after the frame so the long-lived read
+	// side is still bounded by progress alone.
+	writeTimeout := guiWSWriteTimeout
+	if writeTimeout <= 0 {
+		writeTimeout = time.Duration(cfg.EffectiveTimeoutSec()) * time.Second
+	}
+	if writeTimeout > 0 {
+		_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+	}
 	if err := conn.WriteMessage(websocket.TextMessage, frameData); err != nil {
 		receipt.Handoff = agent.ToolSurfaceHandoffAmbiguous
 		return agent.VerifiedToolSurfaceDispatch{Receipt: receipt}, fmt.Errorf("failed to send response.create frame: %w", err)
 	}
+	_ = conn.SetWriteDeadline(time.Time{})
 	receipt.Handoff = agent.ToolSurfaceHandoffStarted
 
 	// -------------------------------------------------------------------
@@ -408,22 +421,39 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 	// -------------------------------------------------------------------
 	// A live stream is bounded by progress, not wall-clock duration: it ends
 	// when the model finishes, the idle watchdog fires, or the caller cancels.
-	idleTimer := time.NewTimer(guiSSEIdleTimeout)
+	idleFor := guiSSEIdleTimeout
+	var lastWSActivity atomic.Int64
+	lastWSActivity.Store(time.Now().UnixNano())
+	idleTimer := time.NewTimer(idleFor)
 	defer idleTimer.Stop()
 	var wsTimedOut atomic.Bool
 	watchdogDone := make(chan struct{})
 	go func() {
-		select {
-		case <-idleTimer.C:
-			wsTimedOut.Store(true)
-			if metrics != nil {
-				metrics.IdleTimeoutAfterToken = !metrics.FirstTokenAt.IsZero()
+		for {
+			select {
+			case <-idleTimer.C:
+				// A model frame that arrived at the same instant as the
+				// timer ticked must not close a live socket: re-check the
+				// last frame activity before declaring the stream idle. The
+				// watchdog owns the timer so no Reset races an in-flight tick.
+				last := time.Unix(0, lastWSActivity.Load())
+				if remaining := idleFor - time.Since(last); remaining > 0 {
+					idleTimer.Reset(remaining)
+					continue
+				}
+				wsTimedOut.Store(true)
+				if metrics != nil {
+					metrics.IdleTimeoutAfterToken = !metrics.FirstTokenAt.IsZero()
+				}
+				log.Printf("[LLM Stream] Responses API WS idle timeout (%v) — closing connection", idleFor)
+				conn.Close()
+				return
+			case <-watchdogDone:
+				return
+			case <-streamCtx.Done():
+				conn.Close()
+				return
 			}
-			log.Printf("[LLM Stream] Responses API WS idle timeout (%v) — closing connection", guiSSEIdleTimeout)
-			conn.Close()
-		case <-watchdogDone:
-		case <-streamCtx.Done():
-			conn.Close()
 		}
 	}()
 	defer close(watchdogDone)
@@ -452,7 +482,7 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 	// The ping goroutine above provokes a pong from any live socket even when
 	// the model has stopped sending frames. Counting that pong as activity
 	// would mask a stalled upstream forever, so only model frames in the read
-	// loop below reset idleTimer.
+	// loop below refresh the idle activity timestamp.
 
 	// -------------------------------------------------------------------
 	// 11. Read JSON frames loop
@@ -479,7 +509,7 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 				if metrics != nil {
 					metrics.IdleTimeoutCount++
 				}
-				streamErr = fmt.Errorf("WebSocket idle timeout (%v): no data received from %s", guiSSEIdleTimeout, wsURL)
+				streamErr = fmt.Errorf("WebSocket idle timeout (%v): no data received from %s", idleFor, wsURL)
 				if contentBuf.Len() == 0 && reasoningBuf.Len() == 0 && len(itemAccums) == 0 {
 					return agent.VerifiedToolSurfaceDispatch{Receipt: receipt}, streamErr
 				}
@@ -499,8 +529,8 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 			goto postLoop
 		}
 
-		// Reset idle timer on every received frame
-		idleTimer.Reset(guiSSEIdleTimeout)
+		// Model frames are the only activity that refreshes the idle bound.
+		lastWSActivity.Store(time.Now().UnixNano())
 
 		if metrics != nil && metrics.FirstSSEWaitNanos == 0 {
 			metrics.FirstSSEWaitNanos = time.Since(firstFrameWaitStartedAt).Nanoseconds()
@@ -746,7 +776,7 @@ postLoop:
 		if metrics != nil {
 			metrics.IdleTimeoutCount++
 		}
-		return agent.VerifiedToolSurfaceDispatch{Receipt: receipt}, fmt.Errorf("WebSocket idle timeout (%v): no data received from %s", guiSSEIdleTimeout, wsURL)
+		return agent.VerifiedToolSurfaceDispatch{Receipt: receipt}, fmt.Errorf("WebSocket idle timeout (%v): no data received from %s", idleFor, wsURL)
 	}
 
 	// -------------------------------------------------------------------

@@ -291,6 +291,110 @@ func TestStreamingRequestContextLeavesHostDeadlineAttached(t *testing.T) {
 	}
 }
 
+func TestStreamRouteContextBoundsOnlyHeaderWaitWithoutCallerDeadline(t *testing.T) {
+	bg := context.Background()
+	routeCtx, cancel := StreamRouteContext(bg, time.Minute)
+	defer cancel()
+	deadline, ok := routeCtx.Deadline()
+	if !ok {
+		t.Fatal("background stream should get a route deadline for the header wait")
+	}
+	owned, ok := OwnedRouteDeadline(routeCtx)
+	if !ok || !owned.Equal(deadline) {
+		t.Fatalf("owned route deadline = %v, %v; want %v", owned, ok, deadline)
+	}
+	reqCtx, stop, markHeaders, _ := streamingRequestContext(routeCtx)
+	defer stop()
+	if !markHeaders() {
+		t.Fatal("headers did not own the body")
+	}
+	if got, has := reqCtx.Deadline(); has {
+		t.Fatalf("live stream context still bounded by %v", got)
+	}
+
+	// A caller-supplied deadline keeps its existing meaning and is not
+	// converted into a route deadline.
+	hostCtx, hostCancel := context.WithTimeout(bg, time.Minute)
+	defer hostCancel()
+	if got, stopHost := StreamRouteContext(hostCtx, time.Second); got != hostCtx {
+		t.Fatal("caller deadline context should pass through unchanged")
+	} else {
+		stopHost()
+	}
+	if _, owned := OwnedRouteDeadline(hostCtx); owned {
+		t.Fatal("caller deadline must not become an owned route deadline")
+	}
+
+	// An existing route deadline already bounds the header wait.
+	if got, stopAgain := StreamRouteContext(routeCtx, time.Second); got != routeCtx {
+		t.Fatal("existing owned route deadline should pass through unchanged")
+	} else {
+		stopAgain()
+	}
+	if got, stopNone := StreamRouteContext(bg, 0); got != bg {
+		t.Fatal("non-positive timeout should leave the context unchanged")
+	} else {
+		stopNone()
+	}
+
+	// A short route deadline still aborts a request before headers.
+	shortCtx, stopShort := StreamRouteContext(bg, 40*time.Millisecond)
+	defer stopShort()
+	shortReq, stopShortReq, _, _ := streamingRequestContext(shortCtx)
+	defer stopShortReq()
+	select {
+	case <-shortReq.Done():
+	case <-time.After(time.Second):
+		t.Fatal("route deadline did not cancel the request before headers")
+	}
+}
+
+func TestResponsesStreamErrorBodyUsesLivenessIdleTimeout(t *testing.T) {
+	priorIdle := SSEIdleTimeout
+	SSEIdleTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { SSEIdleTimeout = priorIdle })
+
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"error":"partial`)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		server.CloseClientConnections()
+		server.Close()
+	}()
+
+	started := time.Now()
+	_, err := DoResponsesAPIRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: server.URL, Model: "test", WireAPI: "responses"},
+		nil,
+		nil,
+		server.Client(),
+		nil,
+		nil,
+	)
+	var httpErr *HTTPStatusError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("err = %v, want HTTP 500 status error", err)
+	}
+	if !strings.Contains(string(httpErr.Body), `{"error":"partial`) {
+		t.Fatalf("body = %q, want the partial error body read before the stall", httpErr.Body)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("elapsed = %s, want idle timeout rather than indefinite wait", elapsed)
+	}
+}
+
 func TestOpenAIStreamOutlivesRouteDeadlineAfterHeaders(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -473,6 +577,138 @@ func writeAnthropicStreamSuffix(w io.Writer, text string) {
 	_, _ = io.WriteString(w, `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}`+"\n\n")
 	_, _ = io.WriteString(w, "event: message_stop\n")
 	_, _ = io.WriteString(w, `data: {"type":"message_stop"}`+"\n\n")
+}
+
+func TestOpenAIStreamJSONFallbackUsesLivenessIdleTimeout(t *testing.T) {
+	priorIdle := SSEIdleTimeout
+	SSEIdleTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { SSEIdleTimeout = priorIdle })
+
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"hi"}}`)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		server.CloseClientConnections()
+		server.Close()
+	}()
+
+	started := time.Now()
+	_, err := DoOpenAIRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: server.URL, Model: "test-model"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		server.Client(),
+		nil,
+	)
+	if err == nil || !strings.Contains(err.Error(), "llm_timeout") {
+		t.Fatalf("err = %v, want llm_timeout", err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("elapsed = %s, want idle timeout rather than indefinite wait", elapsed)
+	}
+}
+
+func TestOpenAIStreamJSONFallbackRouteDeadlineIsTimeout(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"hi"}}`)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		server.CloseClientConnections()
+		server.Close()
+	}()
+
+	parent, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	deadline, _ := parent.Deadline()
+	parent = WithOwnedRouteDeadline(parent, deadline)
+
+	started := time.Now()
+	_, err := DoOpenAIRequestStream(
+		parent,
+		corelib.MaclawLLMConfig{URL: server.URL, Model: "glm-5.3-flash", Protocol: "openai"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		server.Client(),
+		nil,
+	)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context deadline exceeded", err)
+	}
+	if got := ClassifyLLMError(err); got != LLMErrorStreamTimeout {
+		t.Fatalf("class = %q (err=%v), want stream_timeout", got, err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("elapsed = %s, want the route deadline", elapsed)
+	}
+}
+
+func TestResponsesStreamJSONFallbackRouteDeadlineIsTimeout(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"output":[{"type":"message","content":[{"type":"output_text","text":"hi"}]}`)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		server.CloseClientConnections()
+		server.Close()
+	}()
+
+	parent, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	deadline, _ := parent.Deadline()
+	parent = WithOwnedRouteDeadline(parent, deadline)
+
+	started := time.Now()
+	_, err := DoResponsesAPIRequestStream(
+		parent,
+		corelib.MaclawLLMConfig{URL: server.URL, Model: "test", WireAPI: "responses"},
+		nil,
+		nil,
+		server.Client(),
+		nil,
+		nil,
+	)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context deadline exceeded", err)
+	}
+	if got := ClassifyLLMError(err); got != LLMErrorStreamTimeout {
+		t.Fatalf("class = %q (err=%v), want stream_timeout", got, err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("elapsed = %s, want the route deadline", elapsed)
+	}
 }
 
 func TestOpenAIStreamRouteDeadlineStillBoundsHeaders(t *testing.T) {

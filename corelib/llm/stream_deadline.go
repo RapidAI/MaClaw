@@ -33,6 +33,34 @@ func BindRouteStreamDeadline(ctx context.Context, deadline time.Time, cancelPare
 	return ctx
 }
 
+// StreamRouteContext bounds only the wait for stream response headers when
+// the caller supplied no deadline of its own. A caller without a deadline
+// would otherwise have nothing stopping a hung header wait once stream request
+// timeouts are removed; a caller whose HTTP client also has no header timeout
+// would wait forever. The route deadline is marked owned so
+// streamingRequestContext drops it after headers; an existing host deadline or
+// owned route deadline is left alone. A non-positive timeout returns ctx
+// unchanged.
+func StreamRouteContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if timeout <= 0 {
+		return ctx, func() {}
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	if _, owned := OwnedRouteDeadline(ctx); owned {
+		return ctx, func() {}
+	}
+	routeCtx, cancel := context.WithTimeout(ctx, timeout)
+	if deadline, ok := routeCtx.Deadline(); ok {
+		routeCtx = BindRouteStreamDeadline(routeCtx, deadline, ctx)
+	}
+	return routeCtx, cancel
+}
+
 // OwnedRouteDeadline returns the deadline recorded by WithOwnedRouteDeadline.
 func OwnedRouteDeadline(ctx context.Context) (time.Time, bool) {
 	if ctx == nil {

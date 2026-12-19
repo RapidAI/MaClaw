@@ -3,6 +3,8 @@ package guiapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -1521,6 +1523,139 @@ func TestResponsesWSStreamStopAbortsAfterHeaders(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > time.Second {
 		t.Fatalf("elapsed = %s, want the stop to abort the socket", elapsed)
+	}
+}
+
+// wsBlockingWriteConn passes the WebSocket handshake through and then blocks
+// data writes until gorilla hands down a write deadline, returning the same
+// i/o timeout a real socket write produces.
+type wsBlockingWriteConn struct {
+	net.Conn
+	blockWrites atomic.Bool
+	deadline    atomic.Int64
+	deadlineSet chan struct{}
+}
+
+type wsBlockedWriteTimeoutError struct{}
+
+func (wsBlockedWriteTimeoutError) Error() string   { return "write tcp 127.0.0.1: i/o timeout" }
+func (wsBlockedWriteTimeoutError) Timeout() bool   { return true }
+func (wsBlockedWriteTimeoutError) Temporary() bool { return true }
+
+func newWSBlockingWriteConn(conn net.Conn) *wsBlockingWriteConn {
+	return &wsBlockingWriteConn{Conn: conn, deadlineSet: make(chan struct{}, 1)}
+}
+
+func (c *wsBlockingWriteConn) Write(p []byte) (int, error) {
+	if !c.blockWrites.Load() {
+		return c.Conn.Write(p)
+	}
+	if c.deadline.Load() != 0 {
+		return 0, wsBlockedWriteTimeoutError{}
+	}
+	select {
+	case <-c.deadlineSet:
+		return 0, wsBlockedWriteTimeoutError{}
+	case <-time.After(5 * time.Second):
+		return 0, errors.New("test: websocket write blocked without a deadline")
+	}
+}
+
+func (c *wsBlockingWriteConn) SetWriteDeadline(t time.Time) error {
+	if !c.blockWrites.Load() {
+		return c.Conn.SetWriteDeadline(t)
+	}
+	if !t.IsZero() {
+		c.deadline.Store(t.UnixNano())
+		select {
+		case c.deadlineSet <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+func TestResponsesWSStreamResponseCreateWriteHonorsWriteDeadline(t *testing.T) {
+	oldWrite := guiWSWriteTimeout
+	guiWSWriteTimeout = 80 * time.Millisecond
+	defer func() { guiWSWriteTimeout = oldWrite }()
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	accepted := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		close(accepted)
+		// Never read a frame: the client's initial write must still end on
+		// its write deadline instead of blocking before the idle watchdog
+		// exists.
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := responsesWSEndpoint(srv.URL)
+	var wrapped atomic.Pointer[wsBlockingWriteConn]
+	dialer := websocket.Dialer{
+		NetDialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			blocking := newWSBlockingWriteConn(conn)
+			wrapped.Store(blocking)
+			return blocking, nil
+		},
+	}
+	conn, resp, err := dialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial websocket: %v", err)
+	}
+	channel := &responsesWSRequestChannel{conn: conn, wsURL: wsURL, connectionID: "responses-ws:write-deadline-test"}
+	defer channel.Close()
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	select {
+	case <-accepted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("websocket server did not accept the connection")
+	}
+	blocking := wrapped.Load()
+	if blocking == nil {
+		t.Fatal("custom dialer did not wrap the network connection")
+	}
+	blocking.blockWrites.Store(true)
+
+	started := time.Now()
+	dispatch, err := (&IMMessageHandler{}).streamResponsesWSRequestChannelVerified(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses_ws"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil, nil, nil, channel,
+		agent.ToolSurfacePlanEvidence{},
+		agent.DefaultToolSurfaceInvocationPolicy(agent.ToolSurfaceEnvelopeResponses),
+	)
+	if err == nil || !strings.Contains(err.Error(), "failed to send response.create frame") {
+		t.Fatalf("err = %v, want response.create send failure", err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("write stall took %s, write deadline not enforced", elapsed)
+	}
+	if blocking.deadline.Load() == 0 {
+		t.Fatal("response.create write ran without a write deadline")
+	}
+	if dispatch.Receipt.Handoff != agent.ToolSurfaceHandoffAmbiguous {
+		t.Fatalf("handoff = %q, want ambiguous after an unconfirmed frame write", dispatch.Receipt.Handoff)
+	}
+	if got := llm.ClassifyLLMError(err); got != llm.LLMErrorStreamTimeout {
+		t.Fatalf("class = %q (err=%v), want stream_timeout", got, err)
 	}
 }
 

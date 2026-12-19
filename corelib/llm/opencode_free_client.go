@@ -99,8 +99,8 @@ func openCodeFreePost(ctx context.Context, payload []byte, callbacks ...TokenCal
 	}
 	// A live free-endpoint SSE body outlives the route deadline once headers
 	// arrive, like every other model stream. Header wait stays on the route
-	// deadline, and error/JSON bodies stay on it because they are not token
-	// streams.
+	// deadline; error and JSON bodies are read under the same first-byte/idle
+	// liveness tiers instead of a wall-clock cap.
 	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(ctx)
 	defer cancelReq()
 	sessionID := openCodeFreeSessionID()
@@ -125,7 +125,7 @@ func openCodeFreePost(ctx context.Context, payload []byte, callbacks ...TokenCal
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+		raw, _ := readAllWithStreamLiveness(resp.Body, 512<<10)
 		err := newHTTPStatusError(resp.StatusCode, raw)
 		if httpErr, ok := err.(*HTTPStatusError); ok && httpErr != nil {
 			httpErr.RetryAfter = strings.TrimSpace(resp.Header.Get("Retry-After"))
@@ -143,9 +143,9 @@ func openCodeFreePost(ctx context.Context, payload []byte, callbacks ...TokenCal
 		defer idleBody.Close()
 		return parseSSEStreamWithReasoningToolParserCompactNames(idleBody, onToken, onReasoning, parseOpenCodeFreeContentToolCalls, openCodeFreeCompactToolName)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	raw, err := readAllWithStreamLiveness(resp.Body, 8<<20)
 	if err != nil {
-		return nil, err
+		return nil, normalizeStreamSetupError(headerDeadline, err)
 	}
 	return parseNonStreamOpenAIResponseBodyWithToolParser(raw, parseOpenCodeFreeContentToolCalls)
 }

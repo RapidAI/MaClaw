@@ -3,6 +3,7 @@ package guiapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -917,5 +918,189 @@ func TestResponsesAPIStreamReasoningStutterKeepsParsedToolCall(t *testing.T) {
 	}
 	if len(msg.ToolCalls) != 1 || msg.ToolCalls[0].Function.Name != "bash" || msg.ToolCalls[0].ID != "call_1" {
 		t.Fatalf("tool call = %#v", msg.ToolCalls)
+	}
+}
+
+func TestResponsesAPIStreamJSONCompatFeedsFiltersAndParsesToolCalls(t *testing.T) {
+	body := `{"id":"resp_json","status":"completed","output":[` +
+		`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"JSON answer"}]},` +
+		`{"type":"reasoning","summary":[{"type":"summary_text","text":"JSON thoughts"}]},` +
+		`{"type":"function_call","call_id":"call_json","name":"ssh","arguments":"{\"host\":\"example.com\"}"}` +
+		`],"usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	resp, err := (&IMMessageHandler{}).doResponsesAPILLMRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		srv.Client(),
+		func(delta string) { streamed.WriteString(delta) },
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("doResponsesAPILLMRequestStream: %v", err)
+	}
+	if resp == nil || len(resp.Choices) != 1 {
+		t.Fatalf("response = %#v", resp)
+	}
+	choice := resp.Choices[0]
+	if got := choice.Message.Content; got != "JSON answer" {
+		t.Fatalf("content = %q, want JSON answer", got)
+	}
+	if got := streamed.String(); !strings.Contains(got, "JSON answer") || strings.Contains(got, "resp_json") {
+		t.Fatalf("streamed = %q, want the parsed visible answer only", got)
+	}
+	if !strings.Contains(choice.Message.ReasoningContent, "JSON thoughts") {
+		t.Fatalf("reasoning = %q, want JSON thoughts", choice.Message.ReasoningContent)
+	}
+	if choice.FinishReason != "tool_calls" {
+		t.Fatalf("finish_reason = %q, want tool_calls", choice.FinishReason)
+	}
+	if len(choice.Message.ToolCalls) != 1 {
+		t.Fatalf("tool_calls = %#v", choice.Message.ToolCalls)
+	}
+	call := choice.Message.ToolCalls[0]
+	if call.ID != "call_json" || call.Function.Name != "ssh" || !strings.Contains(call.Function.Arguments, `"host":"example.com"`) {
+		t.Fatalf("tool call = %#v", call)
+	}
+	if resp.Usage == nil || resp.Usage.TotalTokens != 7 {
+		t.Fatalf("usage = %#v, want total_tokens 7", resp.Usage)
+	}
+}
+
+func TestResponsesAPIStreamJSONCompatStalledBodyIdleTimeout(t *testing.T) {
+	prior := responsesSSEIdleTimeout
+	responsesSSEIdleTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { responsesSSEIdleTimeout = prior })
+
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, `{"output":[`)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		srv.CloseClientConnections()
+		srv.Close()
+	}()
+
+	started := time.Now()
+	_, err := (&IMMessageHandler{}).doResponsesAPILLMRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		srv.Client(),
+		nil,
+		nil,
+	)
+	if err == nil || !strings.Contains(err.Error(), "llm_timeout") {
+		t.Fatalf("err = %v, want llm_timeout", err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("elapsed = %s, want the liveness idle timeout rather than an indefinite wait", elapsed)
+	}
+}
+
+func TestResponsesAPIStreamJSONCompatRouteDeadlineIsTimeout(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, `{"output":[`)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		srv.CloseClientConnections()
+		srv.Close()
+	}()
+
+	parent, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	deadline, _ := parent.Deadline()
+	parent = llm.WithOwnedRouteDeadline(parent, deadline)
+
+	started := time.Now()
+	_, err := (&IMMessageHandler{}).doResponsesAPILLMRequestStream(
+		parent,
+		corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		srv.Client(),
+		nil,
+		nil,
+	)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context deadline exceeded", err)
+	}
+	if got := llm.ClassifyLLMError(err); got != llm.LLMErrorStreamTimeout {
+		t.Fatalf("class = %q (err=%v), want stream_timeout", got, err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("elapsed = %s, want the route deadline", elapsed)
+	}
+}
+
+func TestResponsesAPIStreamErrorBodyStalledUsesLiveness(t *testing.T) {
+	prior := responsesSSEIdleTimeout
+	responsesSSEIdleTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { responsesSSEIdleTimeout = prior })
+
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = fmt.Fprint(w, `{"error":"partial`)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer func() {
+		close(release)
+		srv.CloseClientConnections()
+		srv.Close()
+	}()
+
+	started := time.Now()
+	_, err := (&IMMessageHandler{}).doResponsesAPILLMRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "hi"}},
+		nil,
+		srv.Client(),
+		nil,
+		nil,
+	)
+	if err == nil {
+		t.Fatal("stalled HTTP 500 body returned no error")
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("elapsed = %s, want the liveness idle timeout rather than an indefinite wait", elapsed)
 	}
 }

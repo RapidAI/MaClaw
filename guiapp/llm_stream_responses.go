@@ -50,6 +50,24 @@ func (s sseActivityReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// readResponsesBodyWithLiveness reads a bounded non-SSE or error body under
+// the same first-byte and idle liveness bounds as a live Responses stream. A
+// proxy that sends headers and then stalls a JSON or error body must not wait
+// forever when the caller has no deadline and the client has no body timeout.
+func readResponsesBodyWithLiveness(body io.ReadCloser, limit int64) ([]byte, error) {
+	if body == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 256 * 1024
+	}
+	idle := responsesSSEIdleTimeout
+	limits := llm.TieredStreamTimeouts{FirstByte: idle, Idle: idle}
+	idleBody := llm.NewTieredStreamTimeoutReader(body, limits)
+	defer idleBody.Close()
+	return io.ReadAll(io.LimitReader(idleBody, limit))
+}
+
 // classifyResponsesAPIHTTPError maps Responses API HTTP errors to user-facing text.
 // Shared classification comes from corelib; this layer adds Responses-specific
 // bare-status phrasing and attaches endpoint/model for debugging.
@@ -119,7 +137,7 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestWithContext(ctx context.Conte
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, _ := readResponsesBodyWithLiveness(resp.Body, 4096)
 		log.Printf("[LLM] done %s model=%s configured_model=%s wire_api=responses status=%d elapsed=%s body_len=%d %s", endpoint, upstreamModel, cfg.Model, resp.StatusCode, time.Since(startedAt).Round(time.Millisecond), len(body), traceFields)
 		if resp.StatusCode == http.StatusInternalServerError {
 			err := dumpLLMContext(resp.StatusCode, classifyResponsesAPIHTTPError(resp.StatusCode, body, endpoint, upstreamModel, cfg.ProviderName), data, h.getTempDir())
@@ -182,20 +200,23 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 	// HTTP error handling
 	// -----------------------------------------------------------------------
 	if resp.StatusCode == http.StatusNotFound {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		body, _ := readResponsesBodyWithLiveness(resp.Body, 1024)
 		return nil, fmt.Errorf("HTTP 404 (endpoint=%s, model=%s, wire_api=responses, body_len=%d)", endpoint, upstreamModel, len(body))
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusForbidden {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, _ := readResponsesBodyWithLiveness(resp.Body, 4096)
 		return nil, fmt.Errorf("%s", classifyResponsesAPIHTTPError(resp.StatusCode, body, endpoint, upstreamModel, cfg.ProviderName))
 	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, _ := readResponsesBodyWithLiveness(resp.Body, 4096)
 		return nil, fmt.Errorf("%s", classifyResponsesAPIHTTPError(resp.StatusCode, body, endpoint, upstreamModel, cfg.ProviderName))
 	}
-	// A non-200 stays on the route deadline. Losing this claim means that
-	// deadline already canceled the live body.
-	if !markHeaders() {
+	// A non-200 stays on the route deadline. A JSON compatibility body is
+	// also not a token stream, so it stays on the route deadline until the
+	// body has been read. Only a live SSE stream releases it at headers.
+	// Losing this claim means that deadline already canceled the live body.
+	jsonCompatResponse := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json")
+	if !jsonCompatResponse && !markHeaders() {
 		return nil, fmt.Errorf("[%s] %w", endpoint, context.DeadlineExceeded)
 	}
 
@@ -232,6 +253,74 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 	// alongside the error instead of dropping it.
 	var streamErr error
 
+	// Declared before the JSON compatibility branch so its final goto postLoop
+	// does not jump over variable declarations that postLoop reads.
+	var (
+		scanner               *bufio.Scanner
+		idleFor               time.Duration
+		idleTimer             *time.Timer
+		lastSSEActivity       atomic.Int64
+		sseTimedOut           atomic.Bool
+		watchdogDone          chan struct{}
+		firstSSEWaitStartedAt time.Time
+	)
+
+	// A few compatible providers accept stream=true but answer with a regular
+	// JSON Response object. Reading it as SSE yields an empty successful
+	// answer, so parse it under the same liveness bounds and feed it through
+	// the same filter chain instead.
+	if jsonCompatResponse {
+		raw, readErr := readResponsesBodyWithLiveness(resp.Body, 256*1024)
+		if readErr != nil {
+			// A route deadline that fires while the JSON body is still being
+			// read cancels the detached request context; map it back to
+			// DeadlineExceeded so retry classification sees a timeout, not a
+			// user stop.
+			readErr = llm.NormalizeStreamSetupError(headerDeadline, readErr)
+			if metrics != nil && llm.IsTieredStreamTimeoutError(readErr) {
+				metrics.IdleTimeoutCount++
+				metrics.IdleTimeoutAfterToken = !metrics.FirstTokenAt.IsZero()
+			}
+			return nil, fmt.Errorf("[%s] %w", endpoint, readErr)
+		}
+		// The compatibility body is complete; release the owned route
+		// deadline before the local parse/filter path.
+		markHeaders()
+		parsed, parseErr := llm.ParseNonStreamResponsesAPIBody(raw)
+		if parsed == nil || len(parsed.Choices) == 0 {
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			return nil, fmt.Errorf("[%s] parse responses JSON response: missing choices", endpoint)
+		}
+		choice := parsed.Choices[0]
+		msg := choice.Message
+		reasoningHalted := false
+		if msg.ReasoningContent != "" {
+			if emitted := appendResponsesReasoningSummary(&reasoningBuf, msg.ReasoningContent); emitted != "" {
+				reasoningDisplayResp.Write(emitted)
+				reasoningHalted = reasoningDisplayResp.Halted()
+			}
+		}
+		if !reasoningHalted && msg.Content != "" {
+			contentBuf.WriteString(msg.Content)
+			tf.Write(msg.Content)
+		}
+		for i, call := range msg.ToolCalls {
+			acc := &responsesItemAccum{
+				itemType: "function_call",
+				callID:   call.ID,
+				name:     call.Function.Name,
+			}
+			acc.args.WriteString(call.Function.Arguments)
+			itemAccums[i] = acc
+		}
+		finishReason = choice.FinishReason
+		usage = parsed.Usage
+		streamErr = parseErr
+		goto postLoop
+	}
+
 	// -----------------------------------------------------------------------
 	// SSE idle timeout watchdog (same 60s first-byte/idle bound as the
 	// corelib streams). A live stream is bounded by progress, not wall-clock
@@ -241,28 +330,42 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 	// that empty event and fails json.Unmarshal. Resetting only when Scan
 	// returns would treat a live heartbeat as silence.
 	// -----------------------------------------------------------------------
-	idleFor := responsesSSEIdleTimeout
-	idleTimer := time.NewTimer(idleFor)
+	idleFor = responsesSSEIdleTimeout
+	lastSSEActivity.Store(time.Now().UnixNano())
+	idleTimer = time.NewTimer(idleFor)
 	defer idleTimer.Stop()
-	var sseTimedOut atomic.Bool
-	watchdogDone := make(chan struct{})
+	watchdogDone = make(chan struct{})
 	go func() {
-		select {
-		case <-idleTimer.C:
-			sseTimedOut.Store(true)
-			if metrics != nil {
-				metrics.IdleTimeoutAfterToken = !metrics.FirstTokenAt.IsZero()
+		for {
+			select {
+			case <-idleTimer.C:
+				// A body byte that arrived at the same instant as the timer
+				// ticked must not cut a live stream: re-check the last body
+				// activity before declaring silence. The watchdog owns the
+				// timer so no Reset races an in-flight tick.
+				last := time.Unix(0, lastSSEActivity.Load())
+				if remaining := idleFor - time.Since(last); remaining > 0 {
+					idleTimer.Reset(remaining)
+					continue
+				}
+				sseTimedOut.Store(true)
+				if metrics != nil {
+					metrics.IdleTimeoutAfterToken = !metrics.FirstTokenAt.IsZero()
+				}
+				log.Printf("[LLM Stream] Responses API SSE idle timeout (%v) — aborting stalled request", idleFor)
+				resp.Body.Close()
+				return
+			case <-watchdogDone:
+				return
+			case <-streamCtx.Done():
+				return
 			}
-			log.Printf("[LLM Stream] Responses API SSE idle timeout (%v) — aborting stalled request", idleFor)
-			resp.Body.Close()
-		case <-watchdogDone:
-		case <-streamCtx.Done():
 		}
 	}()
 	defer close(watchdogDone)
 
-	scanner := bufio.NewScanner(sseActivityReader{r: resp.Body, onByte: func() {
-		idleTimer.Reset(idleFor)
+	scanner = bufio.NewScanner(sseActivityReader{r: resp.Body, onByte: func() {
+		lastSSEActivity.Store(time.Now().UnixNano())
 	}})
 	scanner.Split(scanResponsesSSEEvent)
 	scanner.Buffer(make([]byte, 0, 64*1024), 256*1024)
@@ -273,10 +376,10 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 	// span several lines, and some compatible gateways omit event: and put the
 	// type in the JSON payload instead.
 	// -----------------------------------------------------------------------
-	firstSSEWaitStartedAt := time.Now()
+	firstSSEWaitStartedAt = time.Now()
 
 	for scanner.Scan() {
-		idleTimer.Reset(idleFor)
+		lastSSEActivity.Store(time.Now().UnixNano())
 		evtType, payload, ok := parseResponsesSSEEvent(scanner.Text())
 		if !ok {
 			continue
@@ -461,22 +564,24 @@ postLoop:
 	// -----------------------------------------------------------------------
 	// Post-loop error checks
 	// -----------------------------------------------------------------------
-	if err := scanner.Err(); err != nil {
-		// A clean end is scanner.Err() == nil. A reset or a cut after the
-		// first event used to fall through with streamErr still nil, so the
-		// partial was returned as a completed answer.
-		readErr := fmt.Errorf("SSE stream read error: %w", err)
-		if sseTimedOut.Load() {
-			if metrics != nil {
-				metrics.IdleTimeoutCount++
+	if scanner != nil {
+		if err := scanner.Err(); err != nil {
+			// A clean end is scanner.Err() == nil. A reset or a cut after the
+			// first event used to fall through with streamErr still nil, so the
+			// partial was returned as a completed answer.
+			readErr := fmt.Errorf("SSE stream read error: %w", err)
+			if sseTimedOut.Load() {
+				if metrics != nil {
+					metrics.IdleTimeoutCount++
+				}
+				readErr = fmt.Errorf("SSE stream idle timeout (%v): no data received from %s", idleFor, endpoint)
 			}
-			readErr = fmt.Errorf("SSE stream idle timeout (%v): no data received from %s", idleFor, endpoint)
-		}
-		if len(itemAccums) == 0 && contentBuf.Len() == 0 && reasoningBuf.Len() == 0 {
-			return nil, readErr
-		}
-		if streamErr == nil {
-			streamErr = readErr
+			if len(itemAccums) == 0 && contentBuf.Len() == 0 && reasoningBuf.Len() == 0 {
+				return nil, readErr
+			}
+			if streamErr == nil {
+				streamErr = readErr
+			}
 		}
 	}
 	if sseTimedOut.Load() && contentBuf.Len() == 0 && reasoningBuf.Len() == 0 && len(itemAccums) == 0 {

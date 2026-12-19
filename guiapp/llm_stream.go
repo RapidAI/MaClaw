@@ -60,6 +60,17 @@ var guiSSEIdleTimeout = llm.StreamIdleTimeoutLimit
 // model-output idle timer, or a stalled model would never be cut.
 var guiWSPingInterval = 30 * time.Second
 
+// guiWSWriteTimeout optionally overrides the Responses WebSocket
+// response.create write bound. Zero derives it from the configured route
+// timeout (cfg.EffectiveTimeoutSec), the same budget that bounds the
+// WebSocket handshake/header wait; tests shrink it. The stream's idle
+// watchdog starts only after this frame is written, so without a write
+// deadline a peer that stops reading could leave the initial WriteMessage
+// blocked forever before any liveness timer exists. It bounds only that
+// setup write, not the live stream: once the frame is sent the socket runs
+// on progress (guiSSEIdleTimeout) with no wall-clock total cap.
+var guiWSWriteTimeout time.Duration
+
 // filterTruncatedToolCalls applies the shared truncation rule. Chat and
 // responses streams both land here after a provider finishes, and the GUI
 // wrapper runs again when the core parser kept the call. A second copy of

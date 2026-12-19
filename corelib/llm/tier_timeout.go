@@ -16,8 +16,9 @@ import (
 // coding turn can stream for many minutes), so a fixed total wall-clock cap
 // would abort healthy streams that are still delivering tokens. A stream ends
 // when the model finishes, the first-byte/idle watchdog fires, or the caller
-// cancels it. The caller's route deadline still bounds time-to-headers, and
-// non-streaming bodies stay on that deadline.
+// cancels it. The caller's route deadline still bounds time-to-headers; a
+// stream request answered with a plain JSON or error body is read under the
+// same liveness tiers instead of a fixed total cap.
 const (
 	StreamFirstByteTimeout = 60 * time.Second
 	StreamIdleTimeoutLimit = 60 * time.Second
@@ -123,6 +124,23 @@ func StreamTierNextDeadline(now, start time.Time, gotPayload bool, lastPayload t
 		return start.Add(limits.FirstByte).Sub(now), StreamTimeoutFirstByte, limits.FirstByte
 	}
 	return lastPayload.Add(limits.Idle).Sub(now), StreamTimeoutIdle, limits.Idle
+}
+
+// readAllWithStreamLiveness reads a bounded non-SSE response body under the
+// same first-byte and idle liveness bounds as a live stream. A provider that
+// answers a stream request with a regular JSON body is not an active token
+// stream, so a stalled transfer must not wait forever when the caller has no
+// deadline. Progress keeps it alive: there is no wall-clock cap.
+func readAllWithStreamLiveness(body io.ReadCloser, limit int64) ([]byte, error) {
+	if body == nil {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 512 * 1024
+	}
+	idleBody := NewTieredStreamTimeoutReader(body, DefaultTieredStreamTimeouts())
+	defer idleBody.Close()
+	return io.ReadAll(io.LimitReader(idleBody, limit))
 }
 
 // tieredTimeoutReader enforces the liveness tiers on a streamed body. It

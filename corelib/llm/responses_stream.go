@@ -12,12 +12,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 )
@@ -90,9 +90,15 @@ func DoResponsesAPIRequestStreamWithOptions(
 	opts.Tools = tools
 	// The route deadline still bounds time-to-headers. Once an event stream
 	// starts, it has no wall-clock cap. Idle silence, a stop, and an earlier
-	// host deadline still abort it. A JSON body is not a token stream and
-	// stays on the route deadline.
-	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(ctx)
+	// host deadline still abort it. A JSON body is not a token stream and is
+	// read under the same first-byte/idle liveness tiers instead of a
+	// wall-clock cap.
+	// Bound only the wait for response headers when the caller has no deadline
+	// of its own; the owned route deadline is dropped once headers arrive so a
+	// live stream has no wall-clock cap.
+	routeCtx, cancelRoute := StreamRouteContext(ctx, time.Duration(cfg.EffectiveTimeoutSec())*time.Second)
+	defer cancelRoute()
+	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(routeCtx)
 	defer cancelReq()
 	req, _, endpoint, err := NewResponsesAPIRequest(reqCtx, cfg, messages, opts)
 	if err != nil {
@@ -105,14 +111,18 @@ func DoResponsesAPIRequestStreamWithOptions(
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		body, _ := readAllWithStreamLiveness(resp.Body, 256*1024)
 		return nil, &HTTPStatusError{StatusCode: resp.StatusCode, Body: append([]byte(nil), body...)}
 	}
 
 	// A few compatible providers accept stream=true but still return a regular
 	// Response object. Preserve compatibility and surface its safe summary.
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
-		parsed, parseErr := ParseNonStreamResponsesAPIResponse(resp)
+		raw, readErr := readAllWithStreamLiveness(resp.Body, 256*1024)
+		if readErr != nil {
+			return nil, normalizeStreamSetupError(headerDeadline, readErr)
+		}
+		parsed, parseErr := ParseNonStreamResponsesAPIBody(raw)
 		if parseErr == nil && len(parsed.Choices) > 0 {
 			msg := parsed.Choices[0].Message
 			if msg.ReasoningContent != "" && onReasoning != nil {
