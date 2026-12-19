@@ -815,16 +815,23 @@
     nil returns E_INVALIDARG, the float overload accepts 0) so either order
     works, and the visual's SetClip slot follows the same probe (13 on the
     animation-first layout, 14 on header order). Float args travel in XMM1
-    — the Go Windows syscall trampoline mirrors the first four words into
-    XMM0-3, so passing `math.Float32bits` as the second word is correct.
+    **on amd64 only**: the Go Windows syscall trampoline mirrors the first
+    four words into XMM0-3 there (`internal/runtime/syscall/windows/
+    asm_windows_amd64.s`), while the arm64 one loads x0-x7 only and leaves
+    s0 as garbage. `framelessCornerDCompActive` therefore gates the whole
+    path on `runtime.GOARCH == "amd64"` (`framelessCornerDCompClipSupported`);
+    Win11 arm64 rounds natively through DWM, and a Win10 arm64 session falls
+    back to square corners rather than a clip built from garbage.
   - Verified locally (Win11 26H2, RDP/visual hosting, probe in .scratch):
     full-window rounded orange content with transparent corners, S_OK on every
-    composition call. **NOT yet verified on a real Windows 10 machine** — the
-    original Win10 RDP crash cannot be reproduced on Win11. If Win10 RDP still
-    misbehaves, `MACLAW_WIN10_ROUNDED_CORNERS=off` drops to square corners
-    (it zeroes the radius, which disables both paths).
+    composition call. **Confirmed on a real Windows 10 RDP session on
+    2026-12-19** (operator ran the built `dist\win10-corner-test\MaClaw.exe`
+    — build 8.8.0.12980 — and reported the rounded corners pass). The fallback
+    remains `MACLAW_WIN10_ROUNDED_CORNERS=off` → square corners (it zeroes
+    the radius, which disables both paths).
   - Tests: `TestFramelessCornerClipYieldsToVisualHosting`,
-    `TestFramelessCornerDCompRequiresRadiusAndSolidFrameless` in
+    `TestFramelessCornerDCompRequiresRadiusAndSolidFrameless`,
+    `TestFramelessCornerDCompClipIsAmd64Only` in
     `webview_window_windows_corners_test.go`.
 - **A region-clipped window MUST be `WS_EX_LAYERED`** (`framelessWindowExStyle`
   in `webview_window_windows.go` adds the style whenever the corner clip is

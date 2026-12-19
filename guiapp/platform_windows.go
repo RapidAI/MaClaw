@@ -2083,16 +2083,19 @@ func createHiddenCmd(name string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-// framelessCornerRadiusForPlatform returns the DIP corner radius applied
-// through window-region clipping. Windows 11 rounds frameless windows
-// natively through DWM, so the manual clip only applies to Windows 10.
+// framelessCornerRadiusForPlatform returns the DIP corner radius that wails3
+// uses to round frameless windows where the OS has no native DWM rounding.
+// Windows 11 rounds frameless windows natively through DWM, so the manual
+// radius is only requested on Windows 10. wails3 applies it as a window
+// region on HWND-hosted windows and as a DirectComposition clip on
+// visual-hosted (RDP) ones; the DirectComposition path is amd64-only
+// (see third_party/wails3/pkg/application/webview_window_windows_corners.go).
 func framelessCornerRadiusForPlatform() int {
-	// Escape hatch: region clipping is hard-edged and depends on the WebView2
-	// widget chain accepting window regions; a driver/GPU combination that
-	// corrupts it can be opted out without a rebuild. "force" opts in even on
-	// Windows 11 — the region path is the only way to exercise the Windows 10
-	// behavior on a Windows 11 machine, since DWM native rounding cannot be
-	// disabled there.
+	// Escape hatch: the manual clip is hard-edged and depends on the WebView2
+	// widget chain cooperating; a driver/GPU combination that corrupts it can
+	// be opted out without a rebuild. "force" opts in even on Windows 11 — it
+	// is the only way to exercise the Windows 10 behavior on a Windows 11
+	// machine, since DWM native rounding cannot be disabled there.
 	switch v := strings.TrimSpace(os.Getenv("MACLAW_WIN10_ROUNDED_CORNERS")); v {
 	case "off", "0", "false":
 		return 0

@@ -111,6 +111,20 @@ func TestFramelessCornerDCompRequiresRadiusAndSolidFrameless(t *testing.T) {
 	}
 }
 
+// Go's syscall.SyscallN passes float arguments in XMM registers on amd64
+// only; the DirectComposition clip setters are float COM calls, so no other
+// architecture may take the DirectComposition corner path.
+func TestFramelessCornerDCompClipIsAmd64Only(t *testing.T) {
+	if !framelessCornerDCompClipSupported("amd64") {
+		t.Fatal("amd64 must support the DirectComposition corner clip")
+	}
+	for _, arch := range []string{"arm64", "386"} {
+		if framelessCornerDCompClipSupported(arch) {
+			t.Fatalf("%s must not take the DirectComposition corner clip (float COM args are not passed in V registers)", arch)
+		}
+	}
+}
+
 // The IgnoreMouseEvents path keeps its own transparent/layered combination,
 // and an explicit ExStyle still wins outright.
 func TestFramelessWindowExStyleKeepsExplicitExStyle(t *testing.T) {

@@ -90,6 +90,12 @@ const (
 // measured on Windows 11 26300 does. 0 means it has not been probed yet.
 var rectClipFloatBase atomic.Int32
 
+// callFloat invokes a float setter through syscall.SyscallN. That relies on
+// the runtime trampoline mirroring the argument words into XMM0-3, which only
+// the amd64 implementation does (internal/runtime/syscall/windows/
+// asm_windows_amd64.s); arm64 loads x0-x7 only and leaves s0 untouched. The
+// caller (application.framelessCornerDCompActive) therefore restricts this
+// path to amd64.
 func (c *iDCompositionRectangleClip) callFloat(slot int, v float32) uintptr {
 	fn := *(*ComProc)(unsafe.Add(unsafe.Pointer(c.vtbl), uintptr(slot)*unsafe.Sizeof(uintptr(0))))
 	hr, _, _ := syscall.SyscallN(uintptr(fn), uintptr(unsafe.Pointer(c)), uintptr(math.Float32bits(v)))

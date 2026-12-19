@@ -1,10 +1,11 @@
-//go:build windows
+//go:build windows && !server
 
 package application
 
 import (
 	"fmt"
 	"log"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -12,13 +13,16 @@ import (
 )
 
 // Frameless corner rounding for Windows versions without native DWM rounding
-// (Windows 10). When the clip is active, the window and its descendant chain
-// are clipped to a rounded-rectangle region. The clip is purely geometric:
-// regions are recomputed on every WM_SIZE, dropped while maximised or
-// fullscreen, and re-applied on restore. Visual hosting opts out entirely
-// (framelessCornerClipActive): a DirectComposition target and a window
-// region cannot share the HWND. All functions in this file run on the
-// window's main thread.
+// (Windows 10). Two mutually exclusive mechanisms:
+//   - HWND-hosted windows get a rounded-rectangle window region applied to
+//     the window and its descendant chain (framelessCornerClipActive).
+//   - Visual-hosted windows (WebView2CompositionHosting) cannot take a
+//     region — a DirectComposition target and SetWindowRgn cannot share the
+//     HWND — so the composition root visual is clipped instead
+//     (framelessCornerDCompActive / updateFramelessCornerVisual).
+// The region is purely geometric: recomputed on every WM_SIZE, dropped while
+// maximised or fullscreen, and re-applied on restore. All functions in this
+// file run on the window's main thread.
 
 // framelessCornerClipActive reports whether this window actually receives a
 // GDI region clip. The radius alone is not enough: a DirectComposition
@@ -26,8 +30,9 @@ import (
 // HWND. Windows 10 remote sessions request both — visual hosting because
 // windowed hosting stalls over RDP, and a region because Win10 has no DWM
 // rounding. SetWindowRgn on that HWND during the first navigation kills the
-// process with no Go panic. Those sessions keep square corners and stay up.
-// A local Windows 10 console has no visual hosting, so it still clips.
+// process with no Go panic. Those sessions round through
+// framelessCornerDCompActive instead; a local Windows 10 console has no
+// visual hosting, so it still clips through a region.
 func framelessCornerClipActive(options WebviewWindowOptions) bool {
 	return options.Frameless &&
 		options.Windows.FramelessCornerRadius > 0 &&
@@ -48,10 +53,28 @@ func framelessCornerClipActive(options WebviewWindowOptions) bool {
 // (WS_EX_NOREDIRECTIONBITMAP) so the cut-out pixels show the desktop behind
 // it, like the native Windows 11 DWM corners.
 func framelessCornerDCompActive(options WebviewWindowOptions) bool {
+	// The clip is driven through float COM setters (see
+	// IDCompositionRectangleClip.go). Go's syscall.SyscallN mirrors argument
+	// words into the floating-point registers on amd64 only
+	// (internal/runtime/syscall/windows/asm_windows_amd64.s); on arm64 the
+	// word stays in an integer register and the callee reads garbage in s0.
+	// Windows 11 (including arm64) rounds natively through DWM and never takes
+	// this path; a Windows 10 arm64 session keeps square corners rather than a
+	// clip built from garbage.
+	if !framelessCornerDCompClipSupported(runtime.GOARCH) {
+		return false
+	}
 	return options.Frameless &&
 		options.Windows.FramelessCornerRadius > 0 &&
 		options.BackgroundType == BackgroundTypeSolid &&
 		options.Windows.WebView2CompositionHosting
+}
+
+// framelessCornerDCompClipSupported reports whether a DirectComposition clip
+// can be applied on this CPU architecture. Only amd64 passes float arguments
+// through syscall.SyscallN correctly.
+func framelessCornerDCompClipSupported(goarch string) bool {
+	return goarch == "amd64"
 }
 
 // framelessCornersEnabled reports whether this window receives corner
@@ -374,7 +397,11 @@ func (w *windowsWebviewWindow) updateFramelessCornerVisual() {
 		return
 	}
 	if w.isCurrentlyFullscreen || w.isMaximised() {
-		_ = w.chromium.ClearRoundedCornerClip()
+		if err := w.chromium.ClearRoundedCornerClip(); err != nil {
+			w.logCornerClipError(fmt.Sprintf("ClearRoundedCornerClip failed: %v", err))
+		} else {
+			w.cornerClipLogErr = ""
+		}
 		return
 	}
 	if w.isMinimizing {
@@ -400,6 +427,21 @@ func (w *windowsWebviewWindow) updateFramelessCornerVisual() {
 		radius = 0.5
 	}
 	if err := w.chromium.ApplyRoundedCornerClip(width, height, radius); err != nil {
-		log.Printf("[corner] ApplyRoundedCornerClip w=%v h=%v r=%v failed: %v", width, height, radius, err)
+		w.logCornerClipError(fmt.Sprintf("ApplyRoundedCornerClip w=%v h=%v r=%v failed: %v", width, height, radius, err))
+	} else {
+		w.cornerClipLogErr = ""
 	}
+}
+
+// logCornerClipError logs a DirectComposition corner-clip failure once. The
+// reconciler retries every 750 ms tick, so an unchanged failure would
+// otherwise repeat two lines per second for the life of the window; callers
+// clear cornerClipLogErr on success so a failure that recurs after recovery
+// is logged again.
+func (w *windowsWebviewWindow) logCornerClipError(msg string) {
+	if w.cornerClipLogErr == msg {
+		return
+	}
+	w.cornerClipLogErr = msg
+	log.Printf("[corner] %s", msg)
 }

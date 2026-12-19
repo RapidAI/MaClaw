@@ -141,6 +141,11 @@ type windowsWebviewWindow struct {
 	// only, so neither field needs locking beyond the stop channel close.
 	cornerReconcileStop   chan struct{}
 	cornerRegionSignature string
+	// cornerClipLogErr is the last DirectComposition corner-clip failure
+	// already logged. The reconciler retries every 750 ms; without this a
+	// persistent failure would repeat the same line twice a second for the
+	// life of the window. Main-thread only, like the other corner fields.
+	cornerClipLogErr string
 }
 
 func (w *windowsWebviewWindow) setMenu(menu *Menu) {

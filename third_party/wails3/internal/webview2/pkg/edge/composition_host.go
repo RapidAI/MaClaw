@@ -13,8 +13,8 @@ type compositionHost struct {
 	visual *iDCompositionVisual
 	clip   *iDCompositionRectangleClip
 
-	// Last rounded clip applied to the root visual (DIPs), so repeated
-	// reconcile ticks do not churn the composition batch.
+	// Last rounded clip applied to the root visual (physical pixels), so
+	// repeated reconcile ticks do not churn the composition batch.
 	clipApplied bool
 	clipWidth   float32
 	clipHeight  float32
@@ -103,7 +103,7 @@ func (h *compositionHost) clearRoundedClip() error {
 	if h == nil || h.device == nil || h.visual == nil {
 		return nil
 	}
-	if !h.clipApplied && h.clip == nil {
+	if !h.clipApplied {
 		return nil
 	}
 	if err := h.visual.SetClip(nil); err != nil {
