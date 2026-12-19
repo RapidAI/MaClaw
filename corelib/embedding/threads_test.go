@@ -18,23 +18,26 @@ func TestResolveEmbedThreads(t *testing.T) {
 		want                    int
 	}{
 		// High-end desktop (the 8745HS the table in threads.go was measured
-		// on): 8 physical cores, but int8 kernels saturate at 4.
-		{"desktop avx512", "", "avx512", 8, 16, 16, 4},
-		{"desktop avx2", "", "avx2", 8, 16, 16, 4},
-		// Low-end dual core: below the knee, so physical cores win.
-		{"2c/4t avx2", "", "avx2", 2, 4, 4, 2},
+		// on): 8 physical cores / 16 logical, int8 path uses logical CPUs up to
+		// the 12-worker pool width.
+		{"desktop avx512", "", "avx512", 8, 16, 16, 12},
+		{"desktop avx2", "", "avx2", 8, 16, 16, 12},
+		// Low-end dual core: below the cap, logical threads win (SMT hides the
+		// memory/L2 latency of the int8 tiles).
+		{"2c/4t avx2", "", "avx2", 2, 4, 4, 4},
 		{"4c/4t avx2", "", "avx2", 4, 4, 4, 4},
-		// No SMT: logical == physical, still capped at the knee.
+		// No SMT: logical == physical.
 		{"4c/4t avx512", "", "avx512", 4, 4, 4, 4},
-		// No int8 GEMM (old Atom/Celeron, or MACLAW_Q8P=0): float kernels keep
-		// scaling, so the cap is 8.
+		// No int8 GEMM (old Atom/Celeron, or MACLAW_Q8P=0): float kernels are
+		// compute-bound, physical cores capped at 8.
 		{"float path 8c", "", "off", 8, 16, 16, 8},
 		{"float path 4c", "", "off", 4, 4, 4, 4},
 		// GOMAXPROCS (container / cgroup limit) is a hard ceiling.
 		{"gomaxprocs 2", "", "avx512", 8, 16, 2, 2},
 		{"gomaxprocs 1", "", "avx512", 8, 16, 1, 1},
-		// Platform cannot report physical cores: fall back to logical.
-		{"unknown phys", "", "avx2", 0, 8, 16, 4},
+		// Platform cannot report physical cores: int8 path falls back to
+		// logical (capped at 12); float path to logical (capped at 8).
+		{"unknown phys", "", "avx2", 0, 8, 16, 8},
 		{"unknown phys float", "", "off", 0, 8, 16, 8},
 		// Nothing known at all: never zero.
 		{"all zero", "", "avx2", 0, 0, 0, 1},
@@ -43,9 +46,9 @@ func TestResolveEmbedThreads(t *testing.T) {
 		{"override low", "1", "off", 8, 16, 16, 1},
 		{"override ignores cap", "12", "avx2", 8, 16, 16, 12},
 		// Malformed / zero override falls through to adaptive.
-		{"bad override", "abc", "avx512", 8, 16, 16, 4},
-		{"zero override", "0", "avx512", 8, 16, 16, 4},
-		{"negative override", "-3", "avx512", 8, 16, 16, 4},
+		{"bad override", "abc", "avx512", 8, 16, 16, 12},
+		{"zero override", "0", "avx512", 8, 16, 16, 12},
+		{"negative override", "-3", "avx512", 8, 16, 16, 12},
 	}
 	for _, c := range cases {
 		got := resolveEmbedThreads(c.env, c.isa, c.phys, c.logical, c.maxprocs)

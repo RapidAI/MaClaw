@@ -332,7 +332,7 @@ func MatMulQ8Argmax(outIDs []int, a []float32, b *Q8Tensor, bias []float32, M, N
 		t.bestV, t.bestI, t.a, t.b, t.bias = p.v[w], p.i[w], a, b, bias
 		t.M, t.N, t.K = M, N, K
 		tasks[w] = t
-		jobQueue <- matmulRangeJob{start: ns, end: ne, task: t, wg: &p.wg}
+		poolSubmit(matmulRangeJob{start: ns, end: ne, task: t, wg: &p.wg})
 	}
 	p.wg.Wait()
 	for w := 0; w < nw; w++ {
@@ -381,7 +381,7 @@ func matMulQ8ArgmaxSmall(outIDs []int, a []float32, b *Q8Tensor, bias []float32,
 		t.bestV, t.bestI, t.a, t.b, t.bias = p.v[w][:M], p.i[w][:M], a, b, bias
 		t.M, t.N, t.K = M, N, K
 		tasks[w] = t
-		jobQueue <- matmulRangeJob{start: ns, end: ne, task: t, wg: &p.wg}
+		poolSubmit(matmulRangeJob{start: ns, end: ne, task: t, wg: &p.wg})
 	}
 	p.wg.Wait()
 	for w := 0; w < nw; w++ {
@@ -3498,7 +3498,7 @@ func matMulQ8ParallelN_MTileAct(out, a []float32, b *Q8Tensor, bias []float32, M
 			t.wg.Done()
 			continue
 		}
-		jobQueue <- matmulRangeJob{start: s, end: e, task: t, wg: &t.wg}
+		poolSubmit(matmulRangeJob{start: s, end: e, task: t, wg: &t.wg})
 	}
 	t.wg.Wait()
 	if t.pre != nil {

@@ -69,7 +69,7 @@ func q8PrebuiltAParallel(a []float32, b *Q8Tensor, M, N, K int, relu, accum bool
 		}
 		wg.Add(1)
 		atomic.AddInt64(&jobEnqueueN, 1)
-		jobQueue <- matmulRangeJob{start: s, end: e, task: job, wg: &wg}
+		poolSubmit(matmulRangeJob{start: s, end: e, task: job, wg: &wg})
 	}
 	wg.Wait()
 	return pre

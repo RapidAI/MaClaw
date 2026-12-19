@@ -162,7 +162,7 @@ func matMulF32ParallelN(out, a, b, bias []float32, M, N, K int, add bool) {
 		if e > N {
 			e = N
 		}
-		jobQueue <- matmulRangeJob{start: s, end: e, task: t, wg: &wg}
+		poolSubmit(matmulRangeJob{start: s, end: e, task: t, wg: &wg})
 	}
 	wg.Wait()
 	t.out, t.a, t.b, t.bias = nil, nil, nil, nil
@@ -518,6 +518,9 @@ func RoPESeq(x []float32, nHeads, headDim, seq int, cosTable, sinTable []float32
 // RMSNormRoPESeq is F5: per-head RMSNorm then RoPE on the same subspace.
 func RMSNormRoPESeq(x, weight, cosTable, sinTable []float32, seq, nHeads, headDim int, eps float32) {
 	if seq <= 0 || nHeads <= 0 || headDim <= 0 {
+		return
+	}
+	if headDim == 128 && rmsNormRopeSeq128AVX512(x, weight, cosTable, sinTable, seq, nHeads, eps) {
 		return
 	}
 	half := headDim / 2

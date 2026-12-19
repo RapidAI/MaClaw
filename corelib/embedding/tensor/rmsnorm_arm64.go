@@ -22,3 +22,9 @@ func rmsNormAsm(out, x, weight []float32, eps float32) bool {
 	scaleMul16NEON(&out[0], &x[0], &weight[0], n, scale)
 	return true
 }
+
+// rmsNormRopeSeq128AVX512 is an amd64-only fused kernel; arm64 keeps the
+// portable RMSNorm + RoPE path (NEON RMSNorm via rmsNormAsm and rope_arm64).
+func rmsNormRopeSeq128AVX512(x, weight, cosTable, sinTable []float32, seq, nHeads int, eps float32) bool {
+	return false
+}

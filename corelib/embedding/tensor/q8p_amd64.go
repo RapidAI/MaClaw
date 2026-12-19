@@ -175,6 +175,55 @@ func q8pTileTailTwoAsm(dst1, dst2 *[128]float32, a1, a2 *Q8Act, w *Q8Packed, m0,
 func q8pAdd32AVX2(dst, src *float32)
 
 //go:noescape
+func q8pAdd32AVX512(dst, src *float32)
+
+//go:noescape
+func q8pTile4x32VNNIStore(out *float32, outStrideBytes int, aq *int8, kStride int, ac *int32, as *float32, nbStride int, qb *byte, sb *float32, nb int)
+
+//go:noescape
+func q8pTile4x32VNNIAdd(out *float32, outStrideBytes int, aq *int8, kStride int, ac *int32, as *float32, nbStride int, qb *byte, sb *float32, nb int)
+
+// q8pTileFusable reports whether the fused 4-row store/add kernels apply.
+func q8pTileFusable(act *Q8Act, w *Q8Packed, m0 int) bool {
+	return q8pISA == q8pISAAVX512 && enableQ8P && act != nil && w != nil &&
+		act.M-m0 >= 4 && !act.X2 && !w.I8MM && !w.Signed
+}
+
+// q8pTileStoreAsm writes a 4-row tile straight into out (plain overwrite).
+func q8pTileStoreAsm(out []float32, act *Q8Act, w *Q8Packed, m0, p, N int) bool {
+	if !q8pTileFusable(act, w, m0) {
+		return false
+	}
+	nb, K := w.NB, w.K
+	_ = out[(m0+3)*N+p*32+31]
+	_ = act.Q[(m0+3)*K+K-1]
+	_ = act.S[(m0+3)*nb+nb-1]
+	_ = act.C[(m0+3)*nb+nb-1]
+	_ = w.QB[(p+1)*nb*1024-1]
+	_ = w.SB[(p+1)*nb*32-1]
+	q8pTile4x32VNNIStore(&out[m0*N+p*32], N*4, &act.Q[m0*K], K,
+		&act.C[m0*nb], &act.S[m0*nb], nb*4, &w.QB[p*nb*1024], &w.SB[p*nb*32], nb)
+	return true
+}
+
+// q8pTileAddAsm adds a 4-row tile into out (second pass / residual accum).
+func q8pTileAddAsm(out []float32, act *Q8Act, w *Q8Packed, m0, p, N int) bool {
+	if !q8pTileFusable(act, w, m0) {
+		return false
+	}
+	nb, K := w.NB, w.K
+	_ = out[(m0+3)*N+p*32+31]
+	_ = act.Q[(m0+3)*K+K-1]
+	_ = act.S[(m0+3)*nb+nb-1]
+	_ = act.C[(m0+3)*nb+nb-1]
+	_ = w.QB[(p+1)*nb*1024-1]
+	_ = w.SB[(p+1)*nb*32-1]
+	q8pTile4x32VNNIAdd(&out[m0*N+p*32], N*4, &act.Q[m0*K], K,
+		&act.C[m0*nb], &act.S[m0*nb], nb*4, &w.QB[p*nb*1024], &w.SB[p*nb*32], nb)
+	return true
+}
+
+//go:noescape
 func q8pEpi32AVX2(dst, src, bias *float32, mode int)
 
 //go:noescape
@@ -208,6 +257,10 @@ func q8pEpi32Asm(dst, src, bias []float32, relu, accum bool) bool {
 func q8pAdd32Asm(dst, src []float32) bool {
 	if !hasAVX2andFMA {
 		return false
+	}
+	if hasAVX512 {
+		q8pAdd32AVX512(&dst[0], &src[0])
+		return true
 	}
 	q8pAdd32AVX2(&dst[0], &src[0])
 	return true

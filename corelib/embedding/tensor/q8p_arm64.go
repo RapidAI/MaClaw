@@ -209,3 +209,8 @@ func attnDots128Asm(out, q, k []float32, n, stride int, scale float32) bool {
 	attnDots128NEON(&out[0], &q[0], &k[0], n, stride*4, scale)
 	return true
 }
+
+// q8pTileStoreAsm / q8pTileAddAsm are amd64 AVX-512 fused write-back kernels.
+func q8pTileStoreAsm(out []float32, act *Q8Act, w *Q8Packed, m0, p, N int) bool { return false }
+
+func q8pTileAddAsm(out []float32, act *Q8Act, w *Q8Packed, m0, p, N int) bool { return false }

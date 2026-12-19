@@ -26,7 +26,6 @@ package tensor
 import (
 	"math"
 	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 )
@@ -139,6 +138,126 @@ func QuantizeQ8Act(dst *Q8Act, a []float32, M, K int) *Q8Act {
 		clear(dst.C[M*nb:])
 	}
 	return dst
+}
+
+// q8pQuantParallelMinBlocks is the smallest row-block count worth handing to
+// the worker pool: one 32-float block quantizes in a few dozen cycles, so
+// below this the fork/join costs more than the blocks it splits.
+const q8pQuantParallelMinBlocks = 256
+
+// QuantizeQ8ActParallel is QuantizeQ8Act with the rows split across up to
+// maxWorkers pool workers. Quantization is row-independent (per-row block
+// scales and offsets), so every output byte matches the serial call. The X2
+// (SMMLA) layout pairs rows and quantizes whole matrices in its own parallel
+// kernel; small matrices stay serial.
+func QuantizeQ8ActParallel(dst *Q8Act, a []float32, M, K, maxWorkers int) *Q8Act {
+	if dst == nil {
+		dst = &Q8Act{}
+	}
+	nb := K / 32
+	if maxWorkers == 1 || M < 4 || q8pX2 || !enableQ8P || M*nb < q8pQuantParallelMinBlocks {
+		return QuantizeQ8Act(dst, a, M, K)
+	}
+	mp := (M + 3) &^ 3
+	dst.M, dst.Mpad, dst.K, dst.NB = M, mp, K, nb
+	if cap(dst.Q) < mp*K {
+		dst.Q = make([]int8, mp*K)
+	}
+	dst.Q = dst.Q[:mp*K]
+	if cap(dst.S) < mp*nb {
+		dst.S = make([]float32, mp*nb)
+		dst.C = make([]int32, mp*nb)
+	}
+	dst.S = dst.S[:mp*nb]
+	dst.C = dst.C[:mp*nb]
+	dst.X2 = false
+	ParallelRangesSteal(M, maxWorkers, func(r0, r1 int) {
+		m := r1 - r0
+		aa := a[r0*K : r1*K]
+		qq := dst.Q[r0*K : r1*K]
+		ss := dst.S[r0*nb : r1*nb]
+		cc := dst.C[r0*nb : r1*nb]
+		part := Q8Act{M: m, K: K, NB: nb, Q: qq, S: ss, C: cc}
+		if !quantizeQ8ActAsm(&part, aa, m, K) {
+			quantizeQ8ActGo(qq, ss, cc, aa, m, K)
+		}
+	})
+	if mp > M {
+		clear(dst.Q[M*K:])
+		clear(dst.S[M*nb:])
+		clear(dst.C[M*nb:])
+	}
+	return dst
+}
+
+// q8pResidualAsmAvailable reports whether the fused residual quantizer is a
+// real kernel on this build (amd64 ISAs only; arm64 reports false and the
+// caller keeps its two-step fallback).
+func q8pResidualAsmAvailable() bool {
+	if !enableQ8P {
+		return false
+	}
+	switch Q8PISAName() {
+	case "avx512", "avxvnni", "avx2":
+		return true
+	}
+	return false
+}
+
+// QuantizeQ8ActResidualParallel is QuantizeQ8ActResidual with the rows split
+// across up to maxWorkers pool workers; bytes match the serial call. False
+// keeps the caller's fallback, exactly like the serial helper.
+func QuantizeQ8ActResidualParallel(dst *Q8Act, a []float32, src *Q8Act, maxWorkers int) bool {
+	if dst == nil || src == nil || src.X2 || src.M <= 0 || src.K <= 0 || src.K%32 != 0 {
+		return false
+	}
+	M, K := src.M, src.K
+	nb := K / 32
+	if len(a) < M*K || len(src.Q) < M*K || len(src.S) < M*nb {
+		return false
+	}
+	if !q8pResidualAsmAvailable() {
+		return false
+	}
+	mp := (M + 3) &^ 3
+	dst.M, dst.Mpad, dst.K, dst.NB = M, mp, K, nb
+	if cap(dst.Q) < mp*K {
+		dst.Q = make([]int8, mp*K)
+	}
+	dst.Q = dst.Q[:mp*K]
+	if cap(dst.S) < mp*nb {
+		dst.S = make([]float32, mp*nb)
+		dst.C = make([]int32, mp*nb)
+	}
+	dst.S = dst.S[:mp*nb]
+	dst.C = dst.C[:mp*nb]
+	dst.X2 = false
+	if maxWorkers == 1 || M*nb < q8pQuantParallelMinBlocks {
+		if !quantizeQ8ResidualAsm(dst, a[:M*K], src) {
+			return false
+		}
+	} else {
+		ParallelRangesSteal(M, maxWorkers, func(r0, r1 int) {
+			m := r1 - r0
+			aa := a[r0*K : r1*K]
+			qq := dst.Q[r0*K : r1*K]
+			ss := dst.S[r0*nb : r1*nb]
+			cc := dst.C[r0*nb : r1*nb]
+			srcPart := Q8Act{M: m, K: K, NB: nb,
+				Q: src.Q[r0*K : r1*K], S: src.S[r0*nb : r1*nb], C: src.C[r0*nb : r1*nb]}
+			part := Q8Act{M: m, K: K, NB: nb, Q: qq, S: ss, C: cc}
+			if !quantizeQ8ResidualAsm(&part, aa, &srcPart) {
+				// Support was checked above, so this cannot fail per range.
+				panic("q8p: residual quantizer rejected a valid row range")
+			}
+		})
+	}
+	if mp > M {
+		clear(dst.Q[M*K:])
+		clear(dst.S[M*nb:])
+		clear(dst.C[M*nb:])
+	}
+	return true
 }
 
 func quantizeQ8ActGo(q []int8, s []float32, c []int32, a []float32, M, K int) {
@@ -265,6 +384,75 @@ func q8pMatMul(out []float32, act, act2 *Q8Act, w *Q8Packed, bias []float32, acc
 	N := w.N
 	pairs := N / 32
 	M := act.M
+	if q8pFlattenEnabled() {
+		// Work units are (column panel, 4-row group) pairs so every worker
+		// gets an equal share even when the panel count is not a multiple
+		// of the worker count. Each unit finishes both activation terms for
+		// its output tile, so the per-element association is unchanged.
+		mg := (M + 3) / 4
+		units := pairs * mg
+		runTile := func(u int) {
+			var tile, tile2 [128]float32
+			p := u / mg
+			m0 := (u - p*mg) * 4
+			rows := M - m0
+			if rows > 4 {
+				rows = 4
+			}
+			var bcol []float32
+			if bias != nil {
+				bcol = bias[p*32 : p*32+32 : p*32+32]
+			}
+			base := p * 32
+			if act2 != nil && (rows == 1 || rows == 2) && q8pTileTailTwoAsm(&tile, &tile2, act, act2, w, m0, p, rows) {
+				q8pWriteTile(out, &tile, m0, rows, N, base, bcol, accum, relu)
+				q8pWriteTile(out, &tile2, m0, rows, N, base, nil, true, false)
+				return
+			}
+			if bcol == nil && !relu && rows == 4 {
+				if accum {
+					if q8pTileAddAsm(out, act, w, m0, p, N) {
+						if act2 != nil && !q8pTileAddAsm(out, act2, w, m0, p, N) {
+							q8pTile(&tile, act2, w, m0, p, rows)
+							q8pWriteTile(out, &tile, m0, rows, N, base, nil, true, false)
+						}
+						return
+					}
+				} else if q8pTileStoreAsm(out, act, w, m0, p, N) {
+					if act2 != nil && !q8pTileAddAsm(out, act2, w, m0, p, N) {
+						q8pTile(&tile, act2, w, m0, p, rows)
+						q8pWriteTile(out, &tile, m0, rows, N, base, nil, true, false)
+					}
+					return
+				}
+			}
+			q8pTile(&tile, act, w, m0, p, rows)
+			q8pWriteTile(out, &tile, m0, rows, N, base, bcol, accum, relu)
+			if act2 != nil {
+				if rows == 4 && q8pTileAddAsm(out, act2, w, m0, p, N) {
+					return
+				}
+				q8pTile(&tile, act2, w, m0, p, rows)
+				q8pWriteTile(out, &tile, m0, rows, N, base, nil, true, false)
+			}
+		}
+		if maxWorkers == 1 || !shouldParallel(M, N, w.K) {
+			for u := 0; u < units; u++ {
+				runTile(u)
+			}
+			return
+		}
+		nw := poolWorkers()
+		if maxWorkers > 1 && nw > maxWorkers {
+			nw = maxWorkers
+		}
+		q8pParallel(units, nw, func(us, ue int) {
+			for u := us; u < ue; u++ {
+				runTile(u)
+			}
+		})
+		return
+	}
 	run := func(ps, pe int) {
 		var tile, tile2 [128]float32
 		for p := ps; p < pe; p++ {
@@ -289,6 +477,15 @@ func q8pMatMul(out []float32, act, act2 *Q8Act, w *Q8Packed, bias []float32, acc
 					fusedTail = true
 					continue
 				}
+				if bcol == nil && !relu && rows == 4 {
+					if accum {
+						if q8pTileAddAsm(out, act, w, m0, p, N) {
+							continue
+						}
+					} else if q8pTileStoreAsm(out, act, w, m0, p, N) {
+						continue
+					}
+				}
 				q8pTile(&tile, act, w, m0, p, rows)
 				q8pWriteTile(out, &tile, m0, rows, N, base, bcol, accum, relu)
 			}
@@ -299,6 +496,9 @@ func q8pMatMul(out []float32, act, act2 *Q8Act, w *Q8Packed, bias []float32, acc
 						rows = 4
 					}
 					if fusedTail && rows < 4 {
+						continue
+					}
+					if rows == 4 && q8pTileAddAsm(out, act2, w, m0, p, N) {
 						continue
 					}
 					q8pTile(&tile, act2, w, m0, p, rows)
@@ -554,6 +754,69 @@ func matMulQ8PMulti(outs [][]float32, act, act2 *Q8Act, ws []*Q8Packed, maxWorke
 	}
 	starts[len(ws)] = total
 	M := act.M
+	if q8pFlattenEnabled() {
+		// Equal-work partition over (matrix, panel, 4-row group) units: the
+		// panel counts of Q/K/V or gate/up rarely divide the worker count,
+		// and with panels as the only unit the last worker idled while the
+		// others carried one extra panel each.
+		mg := (M + 3) / 4
+		var uprefix [9]int
+		for i, w := range ws {
+			uprefix[i+1] = uprefix[i] + (w.N/32)*mg
+		}
+		units := uprefix[len(ws)]
+		runTile := func(u int) {
+			var tile, tile2 [128]float32
+			i := 0
+			for u >= uprefix[i+1] {
+				i++
+			}
+			w, out := ws[i], outs[i]
+			local := u - uprefix[i]
+			N := w.N
+			p := local / mg
+			m0 := (local - p*mg) * 4
+			rows := min(M-m0, 4)
+			base := p * 32
+			if act2 != nil && (rows == 1 || rows == 2) && q8pTileTailTwoAsm(&tile, &tile2, act, act2, w, m0, p, rows) {
+				q8pWriteTile(out, &tile, m0, rows, N, base, nil, false, false)
+				q8pWriteTile(out, &tile2, m0, rows, N, base, nil, true, false)
+				return
+			}
+			if rows == 4 && q8pTileStoreAsm(out, act, w, m0, p, N) {
+				if act2 != nil && !q8pTileAddAsm(out, act2, w, m0, p, N) {
+					q8pTile(&tile, act2, w, m0, p, rows)
+					q8pWriteTile(out, &tile, m0, rows, N, base, nil, true, false)
+				}
+				return
+			}
+			q8pTile(&tile, act, w, m0, p, rows)
+			q8pWriteTile(out, &tile, m0, rows, N, base, nil, false, false)
+			if act2 != nil {
+				if rows == 4 && q8pTileAddAsm(out, act2, w, m0, p, N) {
+					return
+				}
+				q8pTile(&tile, act2, w, m0, p, rows)
+				q8pWriteTile(out, &tile, m0, rows, N, base, nil, true, false)
+			}
+		}
+		if maxWorkers == 1 || !shouldParallel(M, flops, ws[0].K) {
+			for u := 0; u < units; u++ {
+				runTile(u)
+			}
+			return
+		}
+		nw := poolWorkers()
+		if maxWorkers > 1 && nw > maxWorkers {
+			nw = maxWorkers
+		}
+		q8pParallel(units, nw, func(us, ue int) {
+			for u := us; u < ue; u++ {
+				runTile(u)
+			}
+		})
+		return
+	}
 	run := func(ps, pe int) {
 		var tile, tile2 [128]float32
 		for gp := ps; gp < pe; gp++ {
@@ -573,6 +836,9 @@ func matMulQ8PMulti(outs [][]float32, act, act2 *Q8Act, ws []*Q8Packed, maxWorke
 					fusedTail = true
 					continue
 				}
+				if rows == 4 && q8pTileStoreAsm(out, act, w, m0, p, N) {
+					continue
+				}
 				q8pTile(&tile, act, w, m0, p, rows)
 				q8pWriteTile(out, &tile, m0, rows, N, base, nil, false, false)
 			}
@@ -580,6 +846,9 @@ func matMulQ8PMulti(outs [][]float32, act, act2 *Q8Act, ws []*Q8Packed, maxWorke
 				for m0 := 0; m0 < M; m0 += 4 {
 					rows := min(M-m0, 4)
 					if fusedTail && rows < 4 {
+						continue
+					}
+					if rows == 4 && q8pTileAddAsm(out, act2, w, m0, p, N) {
 						continue
 					}
 					q8pTile(&tile, act2, w, m0, p, rows)
@@ -616,10 +885,19 @@ func Q8PSelfTestTile(w *Q8Packed, act *Q8Act, m0, p int) float64 {
 	return maxRel
 }
 
-// q8pDynamic: work-stealing column-pair chunks instead of one equal static
-// range per worker. On heterogeneous CPUs (Apple P+E cores) equal ranges
-// leave the fast cores idle waiting for the slow ones. Default on for arm64
-// (MACLAW_Q8P_DYNAMIC=0 disables; =1 forces it elsewhere).
+// q8pFlat switches the q8p GEMM dispatch to equal-work (panel, 4-row group)
+// units. The panel-only schedule is kept as an opt-out diagnostic knob
+// (MACLAW_Q8P_FLAT=0).
+var q8pFlat = os.Getenv("MACLAW_Q8P_FLAT") != "0"
+
+func q8pFlattenEnabled() bool { return q8pFlat }
+
+// q8pDynamic: work-stealing chunk scheduling instead of one equal static range
+// per worker. On heterogeneous CPUs (Apple P+E cores) equal ranges leave the
+// fast cores idle waiting for the slow ones; the same effect shows up on SMT
+// CPUs (12 pool workers on 8 physical cores), where the sibling worker runs
+// slower and a static split waits for it while solo cores idle. MACLAW_Q8P_DYNAMIC=0
+// disables it.
 var q8pDynamic = q8pDynamicDefault()
 
 func q8pParallel(total, nw int, run func(ps, pe int)) {
@@ -627,7 +905,9 @@ func q8pParallel(total, nw int, run func(ps, pe int)) {
 		parallelRangesWithWorkers(total, nw, run)
 		return
 	}
-	chunk := total / (nw * 4)
+	// Small chunks (total/(nw*64)) keep the tail of the schedule under one
+	// chunk's work; weight panels stay in L2 across neighboring chunks.
+	chunk := total / (nw * 64)
 	if chunk < 1 {
 		chunk = 1
 	}
@@ -645,26 +925,23 @@ func q8pParallel(total, nw int, run func(ps, pe int)) {
 }
 
 func q8pDynamicDefault() bool {
-	switch os.Getenv("MACLAW_Q8P_DYNAMIC") {
-	case "0":
-		return false
-	case "1":
-		return true
-	}
-	return runtime.GOARCH == "arm64"
+	return os.Getenv("MACLAW_Q8P_DYNAMIC") != "0"
 }
 
 // ParallelRangesN runs fn on nw pool workers (the caller runs one) and waits.
 func ParallelRangesN(nw int, fn func()) {
-	ensureMatmulPool()
-	var wg sync.WaitGroup
+	if nw <= 1 {
+		fn()
+		return
+	}
+	grp := newPoolGroup()
+	grp.add(nw - 1)
 	for i := 1; i < nw; i++ {
-		wg.Add(1)
 		atomic.AddInt64(&jobEnqueueN, 1)
-		jobQueue <- matmulRangeJob{run: fn, wg: &wg}
+		poolSubmit(matmulRangeJob{run: fn, grp: grp})
 	}
 	fn()
-	wg.Wait()
+	grp.wait()
 }
 
 // Q8PQuantSelfTest quantizes a[M×K] with the dispatched quantizer and the Go

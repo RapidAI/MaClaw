@@ -1,6 +1,7 @@
 package tensor
 
 import (
+	"math/bits"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -9,6 +10,14 @@ import (
 // Persistent worker pool for matmul parallel sections.
 // Avoids spawning/joining NumCPU goroutines on every MatMul call
 // (~70 layers × 4 matmuls × 16 spawns was a measurable cost).
+//
+// Jobs travel through a bounded lock-free MPMC ring instead of a Go channel,
+// and workers poll the ring for a short budget before parking. A channel
+// parks every worker at each phase boundary: on the Ryzen 7 8745HS a 12-way
+// dispatch cost 2.9 µs with hot workers but 13.6 µs after a 14 µs serial gap,
+// and a Qwen3 layer runs ~10 dispatches with serial stages in between.
+// Completion follows the same spin-then-park rule instead of sync.WaitGroup,
+// whose Wait parks the caller immediately.
 
 type matmulRangeJob struct {
 	start, end int
@@ -17,6 +26,7 @@ type matmulRangeJob struct {
 	task       matmulRangeTask
 	asyncTask  AsyncTask
 	wg         *sync.WaitGroup
+	grp        *poolGroup
 }
 
 type matmulRangeTask interface {
@@ -29,12 +39,135 @@ type AsyncTask interface {
 	RunAsyncTask()
 }
 
+// poolGroup counts outstanding jobs and lets the submitter spin briefly
+// before parking on the completion channel.
+type poolGroup struct {
+	n       atomic.Int64
+	waiters atomic.Int32
+	ch      chan struct{}
+}
+
+func newPoolGroup() *poolGroup {
+	return &poolGroup{ch: make(chan struct{}, 1)}
+}
+
+func (g *poolGroup) add(n int) { g.n.Add(int64(n)) }
+
+func (g *poolGroup) done() {
+	if g.n.Add(-1) == 0 && g.waiters.Load() != 0 {
+		select {
+		case g.ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Spin budgets, in cpuPause iterations (~15 ns each on the 8745HS, so both
+// are ~45 µs). The worker budget is how long an idle worker keeps polling
+// between phases; the wait budget is how long the submitting goroutine polls
+// for the last job before parking itself. 3000/3000 beat 1200 and 2000 on
+// short text by ~2% in an interleaved A/B and tied on long text.
+const (
+	poolSpinBudget = 3000
+	poolWaitSpin   = 3000
+)
+
+func (g *poolGroup) wait() {
+	for i := 0; i < poolWaitSpin; i++ {
+		if g.n.Load() == 0 {
+			return
+		}
+		cpuPause()
+	}
+	g.waiters.Store(1)
+	if g.n.Load() == 0 {
+		g.waiters.Store(0)
+		return
+	}
+	<-g.ch
+	g.waiters.Store(0)
+}
+
+// poolQueueSize must be a power of two and exceed the largest dispatch burst
+// (poolSize-1 ≤ 11) with headroom for concurrent submitters.
+const (
+	poolQueueSize = 64
+	poolQueueMask = poolQueueSize - 1
+	poolMaxSize   = 12
+)
+
+type poolCell struct {
+	seq atomic.Uint64
+	job matmulRangeJob
+}
+
+// poolQueue is a Vyukov bounded MPMC queue: the producer claims a cell by
+// bumping head, writes the job, then publishes it by storing seq = pos+1.
+// A consumer claims the cell by bumping tail and retires it by storing
+// seq = pos+poolQueueSize. Slot ownership keeps writers and readers of a cell
+// disjoint, and the seq atomics order the job fields.
+type poolQueue struct {
+	_     [64]byte
+	cells [poolQueueSize]poolCell
+	head  atomic.Uint64
+	_     [56]byte
+	tail  atomic.Uint64
+	_     [56]byte
+}
+
+func (q *poolQueue) init() {
+	for i := range q.cells {
+		q.cells[i].seq.Store(uint64(i))
+	}
+}
+
+func (q *poolQueue) push(j matmulRangeJob) {
+	for {
+		pos := q.head.Load()
+		c := &q.cells[pos&poolQueueMask]
+		d := int64(c.seq.Load()) - int64(pos)
+		if d == 0 {
+			if q.head.CompareAndSwap(pos, pos+1) {
+				c.job = j
+				c.seq.Store(pos + 1)
+				poolWakeOne()
+				return
+			}
+			continue
+		}
+		if d < 0 {
+			// Full: let workers drain before retrying.
+			cpuPause()
+		}
+	}
+}
+
+func (q *poolQueue) pop() (matmulRangeJob, bool) {
+	pos := q.tail.Load()
+	c := &q.cells[pos&poolQueueMask]
+	if int64(c.seq.Load()) != int64(pos+1) {
+		return matmulRangeJob{}, false
+	}
+	if !q.tail.CompareAndSwap(pos, pos+1) {
+		return matmulRangeJob{}, false
+	}
+	j := c.job
+	c.seq.Store(pos + poolQueueSize)
+	return j, true
+}
+
+type poolWorker struct {
+	wake chan struct{}
+}
+
 var (
-	poolOnce     sync.Once
-	jobQueue     chan matmulRangeJob
-	poolSize     int32
-	poolInited   int32
-	jobEnqueueN  int64
+	poolOnce    sync.Once
+	jobQueue    poolQueue
+	poolSize    int32
+	poolInited  int32
+	jobEnqueueN int64
+	workers     [poolMaxSize]poolWorker
+	parkedMask  atomic.Uint64
 )
 
 // JobEnqueueCount is the number of jobs submitted to the process-wide matmul pool.
@@ -42,6 +175,91 @@ func JobEnqueueCount() int64 { return atomic.LoadInt64(&jobEnqueueN) }
 
 // ResetJobEnqueueCount zeros the enqueue counter (tests).
 func ResetJobEnqueueCount() { atomic.StoreInt64(&jobEnqueueN, 0) }
+
+// poolWakeOne hands a freshly pushed job to one parked worker, if any. Each
+// push wakes at most one worker: jobs and workers are interchangeable, and a
+// parked worker re-checks the queue after registering itself, so no wakeup
+// can be lost.
+func poolWakeOne() {
+	for {
+		m := parkedMask.Load()
+		if m == 0 {
+			return
+		}
+		i := bits.TrailingZeros64(m)
+		if parkedMask.CompareAndSwap(m, m&^(uint64(1)<<uint(i))) {
+			select {
+			case workers[i].wake <- struct{}{}:
+			default:
+			}
+			return
+		}
+	}
+}
+
+func poolClearParked(bit uint64) {
+	for {
+		m := parkedMask.Load()
+		if m&bit == 0 || parkedMask.CompareAndSwap(m, m&^bit) {
+			return
+		}
+	}
+}
+
+func poolRun(j matmulRangeJob) {
+	if j.task != nil {
+		j.task.runRange(j.start, j.end)
+	} else if j.asyncTask != nil {
+		j.asyncTask.RunAsyncTask()
+	} else if j.run != nil {
+		j.run()
+	} else {
+		j.fn(j.start, j.end)
+	}
+	if j.grp != nil {
+		j.grp.done()
+	} else if j.wg != nil {
+		j.wg.Done()
+	}
+}
+
+func poolWorkerLoop(idx int) {
+	w := &workers[idx]
+	bit := uint64(1) << uint(idx)
+	spin := poolSpinBudget
+	for {
+		if jobQueue.tail.Load() != jobQueue.head.Load() {
+			if j, ok := jobQueue.pop(); ok {
+				poolRun(j)
+				spin = 0
+				continue
+			}
+		}
+		if spin < poolSpinBudget {
+			spin++
+			cpuPause()
+			continue
+		}
+		// Publish the parked bit, re-check for work, then block.
+		for {
+			m := parkedMask.Load()
+			if parkedMask.CompareAndSwap(m, m|bit) {
+				break
+			}
+		}
+		if jobQueue.tail.Load() != jobQueue.head.Load() {
+			if j, ok := jobQueue.pop(); ok {
+				poolClearParked(bit)
+				poolRun(j)
+				spin = 0
+				continue
+			}
+		}
+		<-w.wake
+		poolClearParked(bit)
+		spin = 0
+	}
+}
 
 func ensureMatmulPool() {
 	poolOnce.Do(func() {
@@ -51,32 +269,28 @@ func ensureMatmulPool() {
 		n := runtime.GOMAXPROCS(0)
 		// Cap workers: too many thrash L3 on encoder mats; CTC (N≈25k) still
 		// benefits up to ~12 on 16-thread CPUs.
-		if n > 12 {
-			n = 12
+		if n > poolMaxSize {
+			n = poolMaxSize
 		}
 		if n < 1 {
 			n = 1
 		}
+		jobQueue.init()
 		atomic.StoreInt32(&poolSize, int32(n))
-		jobQueue = make(chan matmulRangeJob, n*4)
 		for i := 0; i < n; i++ {
-			go func() {
-				for j := range jobQueue {
-					if j.task != nil {
-						j.task.runRange(j.start, j.end)
-					} else if j.asyncTask != nil {
-						j.asyncTask.RunAsyncTask()
-					} else if j.run != nil {
-						j.run()
-					} else {
-						j.fn(j.start, j.end)
-					}
-					j.wg.Done()
-				}
-			}()
+			workers[i].wake = make(chan struct{}, 1)
+			idx := i
+			go poolWorkerLoop(idx)
 		}
 		atomic.StoreInt32(&poolInited, 1)
 	})
+}
+
+// poolSubmit publishes one job. Safe to call from any goroutine after (or
+// before) pool init; the pool is initialized lazily on first use.
+func poolSubmit(j matmulRangeJob) {
+	ensureMatmulPool()
+	jobQueue.push(j)
 }
 
 // PoolWorkers is the matmul pool width.
@@ -121,26 +335,58 @@ func ParallelRangesCapped(total, maxWorkers int, fn func(start, end int)) {
 	parallelRangesWithWorkers(total, workerCap(maxWorkers), fn)
 }
 
+// ParallelRangesSteal runs fn over disjoint contiguous ranges of [0,total) on
+// up to nw worker-pool goroutines, but the ranges are claimed from a small
+// atomic work queue (chunk = max(1, total/(nw*64))) instead of a static equal
+// split. On SMT CPUs (12 pool workers on 8 physical cores) the sibling worker
+// shares the execution units and runs noticeably slower than a solo core's
+// worker, so a static split leaves the solo cores idle while it finishes its
+// share. Work stealing lets the faster workers claim more of the row/block
+// units. Per-unit results are independent, so the output is unchanged.
+func ParallelRangesSteal(total, maxWorkers int, fn func(r0, r1 int)) {
+	nw := rangeWorkers(total, workerCap(maxWorkers))
+	if nw <= 0 {
+		return
+	}
+	if nw == 1 {
+		fn(0, total)
+		return
+	}
+	chunk := total / (nw * 64)
+	if chunk < 1 {
+		chunk = 1
+	}
+	var next atomic.Int64
+	ParallelRangesN(nw, func() {
+		for {
+			e := int(next.Add(int64(chunk)))
+			s := e - chunk
+			if s >= total {
+				return
+			}
+			if e > total {
+				e = total
+			}
+			fn(s, e)
+		}
+	})
+}
+
 // RunAsyncTask submits a reusable structured task. The caller owns wg and must
 // wait before returning its task to a pool or mutating its fields.
 func RunAsyncTask(task AsyncTask, wg *sync.WaitGroup) {
-	ensureMatmulPool()
 	wg.Add(1)
-	jobQueue <- matmulRangeJob{asyncTask: task, wg: wg}
+	poolSubmit(matmulRangeJob{asyncTask: task, wg: wg})
 }
 
 // RunAsync submits fn to the matmul worker pool and returns a wait func.
 // Prefer this over bare `go fn()` in the encoder (reuses pool goroutines;
 // ~70 SANM layers × go would otherwise thrash the runtime).
 func RunAsync(fn func()) (wait func()) {
-	ensureMatmulPool()
-	var wg sync.WaitGroup
-	wg.Add(1)
-	jobQueue <- matmulRangeJob{
-		run: fn,
-		wg:  &wg,
-	}
-	return wg.Wait
+	grp := newPoolGroup()
+	grp.add(1)
+	poolSubmit(matmulRangeJob{run: fn, grp: grp})
+	return grp.wait
 }
 
 // parallelRanges splits [0, total) into up to nw contiguous ranges and runs
@@ -165,9 +411,13 @@ func parallelRangesWithWorkers(total, nw int, fn func(start, end int)) {
 		fn(0, total)
 		return
 	}
-	ensureMatmulPool()
-	var wg sync.WaitGroup
+	if nw > poolMaxSize {
+		nw = poolMaxSize
+	}
+	grp := newPoolGroup()
 	chunk := (total + nw - 1) / nw
+	var jobs [poolMaxSize]matmulRangeJob
+	n := 0
 	for w := 0; w < nw; w++ {
 		s := w * chunk
 		e := s + chunk
@@ -177,11 +427,18 @@ func parallelRangesWithWorkers(total, nw int, fn func(start, end int)) {
 		if s >= e {
 			break
 		}
-		wg.Add(1)
-		atomic.AddInt64(&jobEnqueueN, 1)
-		jobQueue <- matmulRangeJob{start: s, end: e, fn: fn, wg: &wg}
+		jobs[n] = matmulRangeJob{start: s, end: e, fn: fn, grp: grp}
+		n++
 	}
-	wg.Wait()
+	if n == 0 {
+		return
+	}
+	grp.add(n)
+	for i := 0; i < n; i++ {
+		atomic.AddInt64(&jobEnqueueN, 1)
+		poolSubmit(jobs[i])
+	}
+	grp.wait()
 }
 
 func rangeWorkers(total, nw int) int {

@@ -29,20 +29,23 @@ var (
 // EmbedThreads is the worker count one Qwen3 forward should use.
 //
 // Measured on Ryzen 7 8745HS (8C/16T, AVX-512) with Qwen3-Embedding-0.6B Q8_0,
-// 6-8 token inputs, 3 interleaved rounds (p50 latency | total CPU per embed):
+// 26-token (short) and 377-token (long) inputs, 5 interleaved rounds, median
+// latency per embed (MACLAW_EMBED_THREADS pins the count):
 //
-//	threads   AVX-512            AVX2                float (Q8P off)
-//	1         51.4ms |  74.2ms    92.9ms | 118.4ms   160.4ms | 209.4ms
-//	2         37.1ms |  87.5ms    56.3ms | 132.6ms   107.2ms | 227.7ms
-//	4         29.7ms |  99.2ms    32.3ms | 133.8ms    51.8ms | 218.4ms
-//	8         28.6ms | 114.5ms    28.1ms | 163.4ms    42.2ms | 231.6ms
+//	threads   short      long
+//	4         46.9ms    641.7ms
+//	6         45.1ms    516.7ms
+//	8         38.9ms    522.8ms
+//	12        35.5ms    433.0ms
+//	16        34.2ms    427.9ms
 //
-// The int8 kernels flatten out at 4 threads: 4 -> 8 buys 4% latency for 15%
-// (AVX-512) / 22% (AVX2) more total CPU. The float path still scales (roughly
-// 3x the arithmetic per byte of weights), so it keeps a wider cap. Everything
-// is additionally clamped to the physical core count: SMT siblings share the
-// load/store units the kernels are already saturating, so they add CPU without
-// throughput.
+// The int8 kernels used to flatten at 4 threads; with row-parallel quantize
+// and attention phases, every phase scales further and SMT siblings help hide
+// the L2/memory latency of the Q8P tiles. 12 threads (the worker-pool width)
+// is the knee: 16 buys only ~1% more because the pool itself is capped there.
+// The int8 path therefore uses the logical CPU count, capped at the pool
+// width (12), while the float path (Q8P off) stays on physical cores with its
+// own cap. GOMAXPROCS remains a hard ceiling.
 func EmbedThreads() int {
 	embedThreadsOnce.Do(func() {
 		embedThreads = resolveEmbedThreads(
@@ -66,6 +69,10 @@ func resolveEmbedThreads(env, isa string, phys, logical, maxprocs int) int {
 	// Physical cores are the real compute width; fall back to logical when the
 	// platform cannot report them (phys <= 0).
 	width := phys
+	if embedThreadUsesSMT(isa) {
+		// SMT siblings hide memory/L2 latency in the row-parallel phases.
+		width = logical
+	}
 	if width <= 0 {
 		width = logical
 	}
@@ -84,11 +91,23 @@ func resolveEmbedThreads(env, isa string, phys, logical, maxprocs int) int {
 	return width
 }
 
+// embedThreadUsesSMT reports whether an ISA's kernels are latency-bound
+// enough to profit from SMT siblings (the int8 paths are; the float path is
+// compute-bound).
+func embedThreadUsesSMT(isa string) bool {
+	switch isa {
+	case "avx512", "avxvnni", "avx2", "i8mm", "sdot":
+		return true
+	}
+	return false
+}
+
 // embedThreadCap is the per-ISA latency/cost knee from the table above.
 func embedThreadCap(isa string) int {
 	switch isa {
 	case "avx512", "avxvnni", "avx2", "i8mm", "sdot":
-		return 4
+		// Matches the worker-pool width (12); more workers only queue.
+		return 12
 	case "off":
 		// No int8 GEMM: the float kernels are compute-bound and keep paying
 		// off across more cores.

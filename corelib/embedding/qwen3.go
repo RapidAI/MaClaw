@@ -139,6 +139,7 @@ type qwen3Scratch struct {
 	scores                         []float32
 	act, act2                      tensor.Q8Act // Q8P quantized activations (reused per matmul input)
 	resid                          []float32    // Q8P two-pass residual scratch (lazily grown)
+	kt                             []float32    // transposed-K attention workspace (lazily grown)
 }
 
 // NewQwen3Embedder loads a Qwen3 embedding GGUF. dim<=0 or dim>hidden keeps
@@ -501,8 +502,8 @@ func (q *Qwen3Embedder) Tokenize(text string) []int {
 
 // Embed returns the L2-normalised embedding of text (no prompt applied).
 // Matrix multiplies parallelise internally, up to EmbedThreads() (adaptive:
-// the kernels saturate memory bandwidth around 4 threads, and past that point
-// extra threads cost CPU without buying latency).
+// the int8 path scales to the worker-pool width of 12 threads, see
+// threads.go).
 func (q *Qwen3Embedder) Embed(text string) ([]float32, error) {
 	return q.embed(context.Background(), text, EmbedThreads())
 }
@@ -754,6 +755,13 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 	eps := hp.RMSNormEps
 	if q.q8p {
 		act := &s.act
+		// Rows are quantized on the worker pool: the quantizer is
+		// row-independent, so the bytes match the serial call while the
+		// per-layer quantize phases run in parallel.
+		qw := maxWorkers
+		if !qwen3QuantParallel {
+			qw = 1
+		}
 		// quant quantizes a[seq×K] into act and, when the matmul class is
 		// configured for two-pass activations, its residual into act2.
 		// mr is the number of rows still live: seq, except after the last
@@ -761,13 +769,19 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 		mr := seq
 		quant := func(a []float32, K int, two bool) *tensor.Q8Act {
 			seq := mr
-			tensor.QuantizeQ8Act(act, a, seq, K)
+			// A single read of a yields both int8 terms when the fused
+			// kernel exists; the bytes match the two separate quantizers.
+			if two && qwen3FusedQuant &&
+				tensor.QuantizeQ8ActTwoPassParallel(act, &s.act2, a[:seq*K], seq, K, qw) {
+				return &s.act2
+			}
+			tensor.QuantizeQ8ActParallel(act, a, seq, K, qw)
 			if !two {
 				return nil
 			}
 			// One pass writes the second-term int8. The two-step residual
 			// stays for ISAs without that kernel; both produce the same bytes.
-			if tensor.QuantizeQ8ActResidual(&s.act2, a[:seq*K], act) {
+			if tensor.QuantizeQ8ActResidualParallel(&s.act2, a[:seq*K], act, qw) {
 				return &s.act2
 			}
 			if cap(s.resid) < seq*K {
@@ -775,7 +789,7 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 			}
 			r := s.resid[:seq*K]
 			tensor.Q8ActResidual(r, a, act)
-			return tensor.QuantizeQ8Act(&s.act2, r, seq, K)
+			return tensor.QuantizeQ8ActParallel(&s.act2, r, seq, K, qw)
 		}
 		mm := func(out []float32, a2 *tensor.Q8Act, w *tensor.Q8Packed, accum bool) {
 			if a2 == nil {
@@ -794,11 +808,11 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 		// Row-parallel element-wise ops for long sequences (per-row results
 		// are identical to the serial loop).
 		rows := func(f func(r0, r1 int)) {
-			if maxWorkers == 1 || mr < 64 {
+			if maxWorkers == 1 || mr < qwen3RowParMin {
 				f(0, mr)
 				return
 			}
-			tensor.ParallelRangesCapped(mr, maxWorkers, f)
+			tensor.ParallelRangesSteal(mr, maxWorkers, f)
 		}
 		half := hp.HeadDim / 2
 		for li := range q.layers {
@@ -806,10 +820,18 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 				return nil, ctx.Err()
 			}
 			l := &q.layers[li]
-			rows(func(r0, r1 int) {
-				tensor.RMSNormRows(normed[r0*dim:], x[r0*dim:], l.attnNormW, r1-r0, dim, eps)
-			})
-			a2 := quant(normed, dim, tp.qkv)
+			var a2 *tensor.Q8Act
+			// RMSNorm followed by the two-pass quantizer: the normalized
+			// rows never touch the normed buffer; bytes are unchanged.
+			if tp.qkv && qwen3FusedNorm && qwen3FusedQuant &&
+				tensor.RMSNormQuantTwoPass(act, &s.act2, x, l.attnNormW, mr, dim, eps, qw) {
+				a2 = &s.act2
+			} else {
+				rows(func(r0, r1 int) {
+					tensor.RMSNormRows(normed[r0*dim:], x[r0*dim:], l.attnNormW, r1-r0, dim, eps)
+				})
+				a2 = quant(normed, dim, tp.qkv)
+			}
 			if a2 == nil {
 				tensor.MatMulQ8PMulti([][]float32{qb, kb, vb}, act, []*tensor.Q8Packed{l.pq, l.pk, l.pv}, maxWorkers)
 			} else {
@@ -833,29 +855,45 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 				// feeds the pooled embedding, so attention, Wo and the FFN
 				// run on that row alone (per-row results are unchanged).
 				t := seq - 1
-				qwen3CausalAttention(attn[:qDim], qb[t*qDim:], kAll, vAll, s.scores, 1, P+t, hp.NHeads, hp.NKVHeads, hp.HeadDim, maxWorkers)
+				qwen3RunAttention(s, attn[:qDim], qb[t*qDim:], kAll, vAll, 1, P+t, hp.NHeads, hp.NKVHeads, hp.HeadDim, maxWorkers)
 				mr = 1
 				xl = x[t*dim : seq*dim]
 				attnL, normedL, gateL, upL = attn[:qDim], normed[:dim], gate[:ffDim], up[:ffDim]
 			} else {
-				qwen3CausalAttention(attn, qb, kAll, vAll, s.scores, seq, P, hp.NHeads, hp.NKVHeads, hp.HeadDim, maxWorkers)
+				qwen3RunAttention(s, attn, qb, kAll, vAll, seq, P, hp.NHeads, hp.NKVHeads, hp.HeadDim, maxWorkers)
 			}
 			x, attn, normed, gate, up := xl, attnL, normedL, gateL, upL
 			a2 = quant(attn, qDim, tp.o)
 			mm(x, a2, l.po, true) // x += attn·Wo
-			rows(func(r0, r1 int) {
-				tensor.RMSNormRows(normed[r0*dim:], x[r0*dim:], l.ffNormW, r1-r0, dim, eps)
-			})
-			a2 = quant(normed, dim, tp.gu)
+			if tp.gu && qwen3FusedNorm && qwen3FusedQuant &&
+				tensor.RMSNormQuantTwoPass(act, &s.act2, x, l.ffNormW, mr, dim, eps, qw) {
+				a2 = &s.act2
+			} else {
+				rows(func(r0, r1 int) {
+					tensor.RMSNormRows(normed[r0*dim:], x[r0*dim:], l.ffNormW, r1-r0, dim, eps)
+				})
+				a2 = quant(normed, dim, tp.gu)
+			}
 			if a2 == nil {
 				tensor.MatMulQ8PMulti([][]float32{gate, up}, act, []*tensor.Q8Packed{l.pg, l.pu}, maxWorkers)
 			} else {
 				tensor.MatMulQ8PMultiTwo([][]float32{gate, up}, act, a2, []*tensor.Q8Packed{l.pg, l.pu}, maxWorkers)
 			}
-			rows(func(r0, r1 int) {
-				tensor.SiLUMul(gate[r0*ffDim:r1*ffDim], up[r0*ffDim:r1*ffDim])
-			})
-			a2 = quant(gate, ffDim, tp.down)
+			// Fuse SiLU(g)*up with the activation quantization: the float
+			// product stays in an L1 row buffer instead of being written to the
+			// FFN gate buffer and reread by both quantization passes.
+			if tensor.SiLUMulQuantTwoPass(act, &s.act2, gate, up, mr, ffDim, maxWorkers, tp.down) {
+				if tp.down {
+					a2 = &s.act2
+				} else {
+					a2 = nil
+				}
+			} else {
+				rows(func(r0, r1 int) {
+					tensor.SiLUMul(gate[r0*ffDim:r1*ffDim], up[r0*ffDim:r1*ffDim])
+				})
+				a2 = quant(gate, ffDim, tp.down)
+			}
 			mm(x, a2, l.pd, true) // x += (silu(g)⊙u)·Wd
 		}
 		if rowSum != nil {
@@ -898,7 +936,7 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 			capture.k[li] = append([]float32(nil), kb...)
 			capture.v[li] = append([]float32(nil), vb...)
 		}
-		qwen3CausalAttention(attn, qb, kAll, vAll, s.scores, seq, P, hp.NHeads, hp.NKVHeads, hp.HeadDim, maxWorkers)
+		qwen3RunAttention(s, attn, qb, kAll, vAll, seq, P, hp.NHeads, hp.NKVHeads, hp.HeadDim, maxWorkers)
 		tensor.MatMulQ8N(projM, attnM, &l.wo, mr, dim, qDim, maxWorkers)
 		tensor.Add(x, x, proj)
 		tensor.RMSNormRows(normed, x, l.ffNormW, seq, dim, eps)
@@ -957,6 +995,22 @@ func attnWorkers(maxWorkers int) int {
 		return maxWorkers
 	}
 	return nw
+}
+
+// qwen3RunAttention picks the transposed-K tiled kernel for long query runs
+// and the per-row/tile path otherwise.
+func qwen3RunAttention(s *qwen3Scratch, out, qb, kb, vb []float32, seq, off, nHeads, nKV, headDim, maxWorkers int) {
+	if headDim == 128 && qwen3AttnTile && qwen3AttnTiled && seq >= qwen3AttnTiledMinSeq && tensor.AttnKTAvailable() {
+		need := tensor.AttnKTScratch(off+seq, nKV)
+		if need > 0 {
+			if cap(s.kt) < need {
+				s.kt = make([]float32, need)
+			}
+			tensor.AttnCausalTiledKV(out, qb, kb, vb, s.kt[:need], seq, off, nHeads, nKV, maxWorkers)
+			return
+		}
+	}
+	qwen3CausalAttention(out, qb, kb, vb, s.scores, seq, off, nHeads, nKV, headDim, maxWorkers)
 }
 
 // qwen3CausalAttention: for the seq query rows at positions off..off+seq-1,
@@ -1023,15 +1077,18 @@ func qwen3CausalAttention(out, qb, kb, vb, scores []float32, seq, off, nHeads, n
 		})
 		return
 	}
-	if maxWorkers == 1 || seq < 32 {
+	if maxWorkers == 1 || seq < 8 || (seq < 32 && !qwen3ShortAttnPar) {
 		for h := 0; h < nHeads; h++ {
 			rowsT(h, 0, seq, scores)
 		}
 		return
 	}
-	if qwen3AttnPool {
+	if qwen3AttnPool || seq < 32 {
 		// (head, 16-row block) units handed out dynamically on the matmul
-		// pool: balances causal row cost and P/E core speed.
+		// pool: balances causal row cost and P/E core speed. Short sequences
+		// run their heads here too: one head is a few microseconds, so the
+		// fork/join is paid once per layer and the old serial head loop used
+		// to dominate short embeddings.
 		const tb = 16
 		nTB := (seq + tb - 1) / tb
 		units := nHeads * nTB
@@ -1052,35 +1109,73 @@ func qwen3CausalAttention(out, qb, kb, vb, scores []float32, seq, off, nHeads, n
 		})
 		return
 	}
-	var wg sync.WaitGroup
-	for h := 0; h < nHeads; h++ {
-		wg.Add(1)
-		go func(h int) {
-			defer wg.Done()
-			rowsT(h, 0, seq, make([]float32, off+seq))
-		}(h)
+	if !qwen3ShortAttnPar {
+		// Legacy path for A/B: one goroutine per head, not capped by
+		// maxWorkers.
+		var wg sync.WaitGroup
+		for h := 0; h < nHeads; h++ {
+			wg.Add(1)
+			go func(h int) {
+				defer wg.Done()
+				rowsT(h, 0, seq, make([]float32, off+seq))
+			}(h)
+		}
+		wg.Wait()
+		return
 	}
-	wg.Wait()
+	nw := min(attnWorkers(maxWorkers), nHeads)
+	var next atomic.Int64
+	tensor.ParallelRangesN(nw, func() {
+		sc := make([]float32, off+seq)
+		for {
+			h := int(next.Add(1)) - 1
+			if h >= nHeads {
+				return
+			}
+			rowsT(h, 0, seq, sc)
+		}
+	})
 }
+
+// qwen3RowParMin is the row count from which the element-wise phases
+// (RMSNorm, RoPE, SiLU-mul) fan out over the worker pool in Q8P mode.
+var qwen3RowParMin = 16
+
+// qwen3ShortAttnPar runs short-sequence attention heads on the worker pool
+// (MACLAW_QWEN3_ATTN_PAR=0 keeps the old serial head loop).
+var qwen3ShortAttnPar = os.Getenv("MACLAW_QWEN3_ATTN_PAR") != "0"
+
+// qwen3QuantParallel runs the activation quantizers on the worker pool
+// (MACLAW_QWEN3_QUANT_PARALLEL=0 keeps them on the caller for A/B).
+var qwen3QuantParallel = os.Getenv("MACLAW_QWEN3_QUANT_PARALLEL") != "0"
+
+// qwen3FusedQuant produces both two-pass activation terms from one read of the
+// float activation (MACLAW_QWEN3_FUSE_QUANT=0 keeps the two passes for A/B).
+var qwen3FusedQuant = os.Getenv("MACLAW_QWEN3_FUSE_QUANT") != "0"
+
+// qwen3FusedNorm folds the QKV / gate-up RMSNorm into that quantizer so the
+// normalized rows are not written to the normed buffer
+// (MACLAW_QWEN3_FUSE_NORM=0 keeps the separate phases for A/B). It needs the
+// fused quantizer, so MACLAW_QWEN3_FUSE_QUANT=0 disables both.
+var qwen3FusedNorm = os.Getenv("MACLAW_QWEN3_FUSE_NORM") != "0"
 
 // qwen3PruneLast: compute the last layer's attention output / FFN only for
 // the pooled final row (exact). MACLAW_QWEN3_PRUNE_LAST=0 disables.
 var qwen3PruneLast = os.Getenv("MACLAW_QWEN3_PRUNE_LAST") != "0"
 
+// qwen3AttnTiled: amd64 AVX-512 transposed-K tiled attention for long query
+// runs (MACLAW_QWEN3_ATTN_TILED=0 disables). Short runs keep the per-row path.
+var qwen3AttnTiled = os.Getenv("MACLAW_QWEN3_ATTN_TILED") != "0"
+var qwen3AttnTiledMinSeq = 64
+
 // qwen3AttnTile: 4-query tiled attention where a kernel exists (arm64);
 // MACLAW_QWEN3_ATTN_TILE=0 disables.
 var qwen3AttnTile = os.Getenv("MACLAW_QWEN3_ATTN_TILE") != "0"
 
-// qwen3AttnPool: dynamic pooled attention (default on arm64; set
-// MACLAW_QWEN3_ATTN_POOL=1/0 to force).
+// qwen3AttnPool: dynamic pooled attention (default on; set
+// MACLAW_QWEN3_ATTN_POOL=0 to keep the per-head goroutine path for A/B).
 var qwen3AttnPool = func() bool {
-	switch os.Getenv("MACLAW_QWEN3_ATTN_POOL") {
-	case "1":
-		return true
-	case "0":
-		return false
-	}
-	return runtime.GOARCH == "arm64"
+	return os.Getenv("MACLAW_QWEN3_ATTN_POOL") != "0"
 }()
 
 // qwen3BatchWorkers: EmbedBatch parallelism (texts in flight, each with
