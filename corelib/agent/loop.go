@@ -8773,6 +8773,13 @@ func streamFailureBelongsToOuterRetry(ctx context.Context, resp *llm.Response, e
 	if err == nil {
 		return false
 	}
+	if _, rejected := toolOutputSchemaRejection(err); rejected {
+		// A non-stream resend would repeat the same rejected tool-call
+		// output (an HTTP-status body or a 200 error frame). The rejection
+		// goes back to the loop, whose corrective round feeds the validator
+		// answer back to the model.
+		return true
+	}
 	// An upstream model rejection already names the failure. A non-stream
 	// retry would hide that text behind an empty completion.
 	var upstream *llm.UpstreamModelError

@@ -44,6 +44,15 @@ func (e *UpstreamModelError) Error() string {
 // upstreamModelErrorFromPayload reports a provider error object embedded in
 // one SSE event or a non-stream JSON body. A normal completion chunk has no
 // error field and returns nil.
+// UpstreamModelErrorText extracts a provider error message and machine code
+// from an OpenAI-style error payload (a non-stream error body or one SSE data
+// object). It reports empty strings when the payload carries no error. Unlike
+// upstreamModelErrorFromPayload it neither logs nor wraps, so callers that
+// already hold an HTTPStatusError body can classify it themselves.
+func UpstreamModelErrorText(payload []byte) (string, string) {
+	return openAIUpstreamErrorText(payload)
+}
+
 func upstreamModelErrorFromPayload(payload []byte) error {
 	msg, code := openAIUpstreamErrorText(payload)
 	if msg == "" {

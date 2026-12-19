@@ -384,6 +384,13 @@ func shouldRetrySimpleLLMError(err error) bool {
 	if err == nil || hubDenialForbidsRetry(err) {
 		return false
 	}
+	if _, rejected := toolOutputSchemaRejection(err); rejected {
+		// Resending the same request cannot fix a model-output schema
+		// violation the upstream already rejected. Waiting is wasted (a 5xx
+		// carrying that body would otherwise spin through the transient
+		// outage retries first); the loop's bounded corrective round handles it.
+		return false
+	}
 	if llm.IsTransientTokenValidationError(err) {
 		return true
 	}

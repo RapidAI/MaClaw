@@ -40,6 +40,23 @@ func toolOutputSchemaRejection(err error) (string, bool) {
 		}
 		return "", false
 	}
+	// HTTPStatusError keeps its body out of Error() so logs stay clean. A
+	// gateway that rejects the generated tool call with an HTTP status instead
+	// of a 200 SSE error frame puts the same validator sentence in that body.
+	var statusErr *llm.HTTPStatusError
+	if errors.As(err, &statusErr) && statusErr != nil && len(statusErr.Body) > 0 {
+		msg, code := llm.UpstreamModelErrorText(statusErr.Body)
+		if msg == "" {
+			msg = strings.TrimSpace(string(statusErr.Body))
+		}
+		if toolOutputRejectionText(code, msg) {
+			if strings.TrimSpace(msg) == "" {
+				msg = "invalid_tool_output"
+			}
+			return msg, true
+		}
+		return "", false
+	}
 	text := strings.TrimSpace(err.Error())
 	if toolOutputRejectionText("", text) {
 		return text, true

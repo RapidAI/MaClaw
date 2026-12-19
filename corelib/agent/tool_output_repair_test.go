@@ -185,6 +185,48 @@ func TestRunLoopToolOutputRepairBudgetResetsAfterUsableResponse(t *testing.T) {
 	}
 }
 
+func TestRunLoopRepairsInvalidToolOutputCarriedByHTTPStatusBody(t *testing.T) {
+	for _, status := range []int{http.StatusUnprocessableEntity, http.StatusInternalServerError} {
+		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
+			requests := 0
+			var users []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				body, _ := io.ReadAll(r.Body)
+				users = append(users, lastUserContentFromRequest(body))
+				if requests == 1 {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, `{"error":{"message":"Tool 'Glob' arguments violate 'required' at /","type":"invalid_request_error","code":"invalid_tool_output"}}`)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(textResponse("已按纠错重发并完成。"))
+			}))
+			defer server.Close()
+			cb := &mockCallbacks{
+				config:    corelib.MaclawLLMConfig{URL: server.URL, Model: "glimmer_1_5", Key: "test-key"},
+				maxIter:   6,
+				sysPrompt: "sys",
+				tools:     []map[string]interface{}{globToolDefForRepairTest()},
+			}
+			result := RunLoop(cb, "实现游戏核心逻辑", nil, nil)
+			if result.Error != "" {
+				t.Fatalf("loop failed instead of repairing from the HTTP body: %s", result.Error)
+			}
+			if requests != 2 {
+				t.Fatalf("requests = %d, want 2 (no transient retry before the corrective round)", requests)
+			}
+			if len(users) < 2 || !strings.Contains(users[1], "invalid_tool_output") || !strings.Contains(users[1], "pattern") {
+				t.Fatalf("corrective message did not carry the rejection and the Glob required args: %q", users)
+			}
+			if result.Text != "已按纠错重发并完成。" {
+				t.Fatalf("text = %q", result.Text)
+			}
+		})
+	}
+}
+
 func contentWithToolCallResponse(content, name, args string) map[string]interface{} {
 	resp := toolCallResponse(name, args)
 	choices := resp["choices"].([]map[string]interface{})
