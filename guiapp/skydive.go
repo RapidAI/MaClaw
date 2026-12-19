@@ -207,7 +207,7 @@ type skydiveRuntime struct {
 	pendingWake bool
 	wakeRunning bool
 	wakeEpoch   uint64
-	loopDone    chan struct{}
+	loopDones   []chan struct{}
 
 	partialGen         uint64
 	partialText        string
@@ -586,7 +586,8 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.roundRequestID = ""
 	skydiveActingUntil.Store(0)
 	done := make(chan struct{})
-	skydiveRT.loopDone = done
+	skydivePruneLoopDonesLocked()
+	skydiveRT.loopDones = append(skydiveRT.loopDones, done)
 	st := skydiveBumpStatusLocked()
 	skydiveRT.mu.Unlock()
 	skydiveClearAllWakeObserved()
@@ -1040,8 +1041,30 @@ func skydiveIdleForTest() bool {
 	return !skydiveRT.wakeRunning && !skydiveRT.partialWorker && skydiveRT.inFlightTools == 0
 }
 
-func skydiveLoopDone() <-chan struct{} {
+// skydivePruneLoopDonesLocked drops finished loop channels so a long-lived
+// process does not keep every historical arm's channel forever.
+func skydivePruneLoopDonesLocked() {
+	kept := skydiveRT.loopDones[:0]
+	for _, done := range skydiveRT.loopDones {
+		select {
+		case <-done:
+		default:
+			kept = append(kept, done)
+		}
+	}
+	skydiveRT.loopDones = kept
+}
+
+// skydiveLoopDones returns every loop that has been started and not yet
+// observed finished. A re-arm supersedes the latest slot but the older loop
+// still runs until its context is cancelled and its deferred close lands, so
+// tests must wait for all of them before mutating package hooks.
+func skydiveLoopDones() []<-chan struct{} {
 	skydiveRT.mu.Lock()
 	defer skydiveRT.mu.Unlock()
-	return skydiveRT.loopDone
+	out := make([]<-chan struct{}, len(skydiveRT.loopDones))
+	for i, done := range skydiveRT.loopDones {
+		out[i] = done
+	}
+	return out
 }

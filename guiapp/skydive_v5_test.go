@@ -87,9 +87,27 @@ func skydiveStatusUint(st map[string]any, key string) uint64 {
 
 func skydiveForegroundForTest(t *testing.T, title string) {
 	t.Helper()
+	_ = skydiveForegroundSwitchForTest(t, title)
+}
+
+// skydiveForegroundSwitchForTest installs a foreground-title hook backed by an
+// atomic string so a test can change the title while the Skydive loop is
+// ticking without mutating the hook pointer under the loop. The returned
+// setter is safe to call from the test goroutine at any time.
+func skydiveForegroundSwitchForTest(t *testing.T, title string) func(string) {
+	t.Helper()
+	var current atomic.Value
+	current.Store(title)
 	prev := computerUseForegroundTitleFn
-	computerUseForegroundTitleFn = func() string { return title }
-	t.Cleanup(func() { computerUseForegroundTitleFn = prev })
+	computerUseForegroundTitleFn = func() string {
+		s, _ := current.Load().(string)
+		return s
+	}
+	t.Cleanup(func() {
+		skydiveStopForCleanup(t)
+		computerUseForegroundTitleFn = prev
+	})
+	return func(next string) { current.Store(next) }
 }
 
 func skydiveSetStickyForTest(t *testing.T) *computeruse.Session {
@@ -337,7 +355,7 @@ func TestSkydiveSourceWhitelistRefusesDisallowedActions(t *testing.T) {
 
 func TestSkydiveSecurityWindowBlocksArmObserveAndRefresh(t *testing.T) {
 	withSkydiveArmHooks(t)
-	skydiveForegroundForTest(t, "Notepad")
+	setTitle := skydiveForegroundSwitchForTest(t, "Notepad")
 	app := &App{}
 
 	skydiveProbeForeground = func() error { return errSkydiveSecurityWindow }
@@ -352,7 +370,7 @@ func TestSkydiveSecurityWindowBlocksArmObserveAndRefresh(t *testing.T) {
 	if _, err := app.SkydiveArm("", false); err != nil {
 		t.Fatal(err)
 	}
-	computerUseForegroundTitleFn = func() string { return "Windows Security" }
+	setTitle("Windows Security")
 	var observed, asked atomic.Int64
 	skydiveObserveForWake = func(string) (string, string, int, int) {
 		observed.Add(1)
@@ -379,7 +397,7 @@ func TestSkydiveSecurityWindowBlocksArmObserveAndRefresh(t *testing.T) {
 	}
 
 	// Observe itself reporting a security window is refused too.
-	computerUseForegroundTitleFn = func() string { return "Notepad" }
+	setTitle("Notepad")
 	skydiveObserveForWake = func(string) (string, string, int, int) {
 		observed.Add(1)
 		return "skydive: security window is not observed", "", 0, 0

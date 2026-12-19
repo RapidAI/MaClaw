@@ -91,7 +91,7 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveRT.roundRequestID = ""
 		skydiveRT.lastFrameAt = time.Time{}
 		skydiveRT.actionAt = time.Time{}
-		skydiveRT.loopDone = nil
+		skydiveRT.loopDones = nil
 		skydiveRT.mu.Unlock()
 		skydiveResetPartials()
 		skydiveQuiet.Store(false)
@@ -108,11 +108,15 @@ func withSkydiveArmHooks(t *testing.T) string {
 // a hook while a worker still reads it.
 func skydiveWaitIdleForTest(t *testing.T) {
 	t.Helper()
-	if done := skydiveLoopDone(); done != nil {
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Errorf("skydive loop did not stop")
+	if dones := skydiveLoopDones(); len(dones) > 0 {
+		deadline := time.After(2 * time.Second)
+		for _, done := range dones {
+			select {
+			case <-done:
+			case <-deadline:
+				t.Errorf("skydive loop did not stop")
+				return
+			}
 		}
 	}
 	deadline := time.Now().Add(3 * time.Second)
@@ -123,6 +127,14 @@ func skydiveWaitIdleForTest(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Errorf("skydive workers did not become idle")
+}
+
+// skydiveStopForCleanup disarms and quiesces every Skydive goroutine before a
+// test cleanup restores a package hook those goroutines may read.
+func skydiveStopForCleanup(t *testing.T) {
+	t.Helper()
+	skydiveDisarmFromControl()
+	skydiveWaitIdleForTest(t)
 }
 
 func skydiveWaitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
@@ -213,6 +225,7 @@ func TestSkydiveArmDoesNotCreateTheLeaseOrBindTheOwner(t *testing.T) {
 	computerUseLease = held
 	computerUseLeaseMu.Unlock()
 	t.Cleanup(func() {
+		skydiveStopForCleanup(t)
 		computerUseLeaseMu.Lock()
 		if computerUseLease == held {
 			computerUseLease = prevLease
@@ -590,6 +603,7 @@ func TestSkydiveSameWindowDoesNotRaise(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() {
+		skydiveStopForCleanup(t)
 		computerUseForegroundTitleFn = prevTitle
 		computerUseFocusWindowFn = prevFocus
 	})
@@ -905,7 +919,10 @@ func TestSkydiveWakeObservesThenClicksOnce(t *testing.T) {
 	withSkydiveArmHooks(t)
 	prevTitle := computerUseForegroundTitleFn
 	computerUseForegroundTitleFn = func() string { return "Notepad" }
-	t.Cleanup(func() { computerUseForegroundTitleFn = prevTitle })
+	t.Cleanup(func() {
+		skydiveStopForCleanup(t)
+		computerUseForegroundTitleFn = prevTitle
+	})
 	visionKnown := false
 	globalComputerUse.mu.Lock()
 	visionKnown = globalComputerUse.turnVisionKnown
@@ -959,7 +976,10 @@ func TestSkydiveWakeObservesThenClicksOnce(t *testing.T) {
 		}
 		return "clicked"
 	}
-	t.Cleanup(func() { skydiveToolDispatch = nil })
+	t.Cleanup(func() {
+		skydiveStopForCleanup(t)
+		skydiveToolDispatch = nil
+	})
 
 	if _, err := app.SkydiveArm("", false); err != nil {
 		t.Fatal(err)
@@ -1038,6 +1058,7 @@ func TestSkydiveWakeYieldsWhenAcceptanceStarts(t *testing.T) {
 		return "clicked"
 	}
 	t.Cleanup(func() {
+		skydiveStopForCleanup(t)
 		acceptanceDriving.Store(false)
 		skydiveToolDispatch = nil
 	})
@@ -1247,7 +1268,10 @@ func TestSkydivePartialObserveDoesNotCount(t *testing.T) {
 	}
 	prevTitle := computerUseForegroundTitleFn
 	computerUseForegroundTitleFn = func() string { return "Notepad" }
-	t.Cleanup(func() { computerUseForegroundTitleFn = prevTitle })
+	t.Cleanup(func() {
+		skydiveStopForCleanup(t)
+		computerUseForegroundTitleFn = prevTitle
+	})
 	var window string
 	skydiveObserveForWake = func(w string) (string, string, int, int) {
 		window = w
@@ -1416,7 +1440,10 @@ func TestSkydiveRefreshStoresTheStampedCrop(t *testing.T) {
 	}
 	prevTitle := computerUseForegroundTitleFn
 	computerUseForegroundTitleFn = func() string { return "Notepad" }
-	t.Cleanup(func() { computerUseForegroundTitleFn = prevTitle })
+	t.Cleanup(func() {
+		skydiveStopForCleanup(t)
+		computerUseForegroundTitleFn = prevTitle
+	})
 	skydivePreviewClick(12, 12)
 	clickedAt := time.Now()
 	skydiveRememberFrame(skydiveFrame{pixels: []byte{1}, at: skydiveNowFn().Add(time.Millisecond)})
@@ -1473,7 +1500,10 @@ func TestSkydiveRefreshFailureDropsTheOldPicture(t *testing.T) {
 	}
 	prevTitle := computerUseForegroundTitleFn
 	computerUseForegroundTitleFn = func() string { return "Notepad" }
-	t.Cleanup(func() { computerUseForegroundTitleFn = prevTitle })
+	t.Cleanup(func() {
+		skydiveStopForCleanup(t)
+		computerUseForegroundTitleFn = prevTitle
+	})
 	var out string
 	skydiveRunTool(func() {
 		globalComputerUse.mu.Lock()
