@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 )
@@ -131,6 +132,130 @@ func TestOpenCodeFreeDirectStreamsOnceAndKeepsReasoningFallback(t *testing.T) {
 	}
 	if visible.String() != "" || reasoning.String() != "thinking" {
 		t.Fatalf("reasoning lane visible=%q reasoning=%q", visible.String(), reasoning.String())
+	}
+}
+
+func TestOpenCodeFreeStreamIdleTimeoutKeepsPartial(t *testing.T) {
+	priorIdle := SSEIdleTimeout
+	SSEIdleTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { SSEIdleTimeout = priorIdle })
+
+	oldClient := openCodeFreeHTTP
+	release := make(chan struct{})
+	openCodeFreeHTTP = &http.Client{Transport: openCodeFreeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		pr, pw := io.Pipe()
+		go func() {
+			_, _ = io.WriteString(pw, `data: {"choices":[{"delta":{"content":"hello"}}]}`+"\n\n")
+			<-release
+			_ = pw.Close()
+		}()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       pr,
+			Request:    req,
+		}, nil
+	})}
+	t.Cleanup(func() {
+		openCodeFreeHTTP = oldClient
+		close(release)
+	})
+
+	cfg := corelib.MaclawLLMConfig{URL: "https://opencode.ai/zen/v1", Key: "test-key", Model: "deepseek-v4.1-flash-free"}
+	client := &http.Client{Transport: &http.Transport{}}
+	var streamed strings.Builder
+	started := time.Now()
+	resp, status, _, err, handled := openCodeFreeDirect(context.Background(), cfg, openCodeFreeTestRequestBody(t, "hi"), client, func(delta string) {
+		streamed.WriteString(delta)
+	}, nil)
+	if !handled {
+		t.Fatal("direct OpenCode free call was not handled")
+	}
+	if err == nil || !strings.Contains(err.Error(), "llm_timeout") {
+		t.Fatalf("err = %v, want llm_timeout idle cut", err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("elapsed = %s, want idle timeout rather than indefinite wait", elapsed)
+	}
+	if status != http.StatusOK || resp == nil || len(resp.Choices) == 0 || resp.Choices[0].Message.Content != "hello" {
+		t.Fatalf("partial resp=%#v status=%d streamed=%q", resp, status, streamed.String())
+	}
+	if streamed.String() != "hello" {
+		t.Fatalf("streamed = %q, want hello", streamed.String())
+	}
+}
+
+func TestOpenCodeFreeStreamOutlivesRouteDeadlineAfterHeaders(t *testing.T) {
+	oldClient := openCodeFreeHTTP
+	release := make(chan struct{})
+	openCodeFreeHTTP = &http.Client{Transport: openCodeFreeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		pr, pw := io.Pipe()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if _, err := io.WriteString(pw, `data: {"choices":[{"delta":{"content":"hello "}}]}`+"\n\n"); err != nil {
+				return
+			}
+			select {
+			case <-time.After(300 * time.Millisecond):
+			case <-release:
+				_ = pw.CloseWithError(context.Canceled)
+				return
+			}
+			_, _ = io.WriteString(pw, `data: {"choices":[{"delta":{"content":"there"},"finish_reason":"stop"}]}`+"\n\n")
+			_, _ = io.WriteString(pw, "data: [DONE]\n\n")
+			_ = pw.Close()
+		}()
+		// A real http.Transport closes the response body when the request
+		// context ends. Mirror that so a still-attached route deadline would
+		// cut the pipe, as it would cut a live socket.
+		go func() {
+			select {
+			case <-req.Context().Done():
+				_ = pr.CloseWithError(req.Context().Err())
+			case <-done:
+			}
+		}()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       pr,
+			Request:    req,
+		}, nil
+	})}
+	t.Cleanup(func() {
+		openCodeFreeHTTP = oldClient
+		close(release)
+	})
+
+	parent, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	deadline, _ := parent.Deadline()
+	parent = WithOwnedRouteDeadline(parent, deadline)
+
+	var streamed strings.Builder
+	resp, err := completeOpenCodeFreeClientWithReasoning(parent, openCodeFreeTestRequestBody(t, "hi"), func(delta string) {
+		streamed.WriteString(delta)
+	}, nil)
+	if err != nil {
+		t.Fatalf("stream error = %v, want the body to finish after the route deadline", err)
+	}
+	if streamed.String() != "hello there" {
+		t.Fatalf("streamed = %q, want hello there", streamed.String())
+	}
+	if resp == nil || len(resp.Choices) == 0 || resp.Choices[0].Message.Content != "hello there" {
+		t.Fatalf("response = %#v", resp)
+	}
+}
+
+func TestOpenCodeFreeHTTPTransportBoundsHeaderWait(t *testing.T) {
+	transport, ok := openCodeFreeHTTP.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("openCodeFreeHTTP.Transport = %T, want *http.Transport", openCodeFreeHTTP.Transport)
+	}
+	want := time.Duration(corelib.DefaultLLMTimeoutSec) * time.Second
+	if transport.ResponseHeaderTimeout != want {
+		t.Fatalf("ResponseHeaderTimeout = %v, want %v", transport.ResponseHeaderTimeout, want)
 	}
 }
 

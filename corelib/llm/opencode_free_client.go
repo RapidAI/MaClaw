@@ -49,17 +49,20 @@ var openCodeFetchHello []byte
 
 const openCodeFreeClientUA = "opencode/latest/2.2.0/cli"
 
-// openCodeFreeHTTP has no Client.Timeout. The caller's context is the deadline,
-// so a long free-model reply is not cut off at 60 seconds. The transport is
-// shared so later calls reuse the connection.
+// openCodeFreeHTTP has no Client.Timeout: a live free-model reply is bounded
+// by liveness (first byte / idle), not wall-clock duration. The transport
+// bounds only the wait for response headers at the default provider timeout so
+// an unanswered request cannot hang forever. The transport is shared so later
+// calls reuse the connection.
 var openCodeFreeHTTP = &http.Client{
 	Transport: &http.Transport{
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return dialOpenCodeFetchTLS(ctx, addr)
 		},
-		DisableCompression:  true,
-		MaxIdleConnsPerHost: 4,
-		IdleConnTimeout:     90 * time.Second,
+		DisableCompression:    true,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: time.Duration(corelib.DefaultLLMTimeoutSec) * time.Second,
 	},
 }
 
@@ -94,8 +97,14 @@ func openCodeFreePost(ctx context.Context, payload []byte, callbacks ...TokenCal
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// A live free-endpoint SSE body outlives the route deadline once headers
+	// arrive, like every other model stream. Header wait stays on the route
+	// deadline, and error/JSON bodies stay on it because they are not token
+	// streams.
+	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(ctx)
+	defer cancelReq()
 	sessionID := openCodeFreeSessionID()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://opencode.ai/inference/openai/v1/chat/completions", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "https://opencode.ai/inference/openai/v1/chat/completions", bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +121,7 @@ func openCodeFreePost(ctx context.Context, payload []byte, callbacks ...TokenCal
 
 	resp, err := openCodeFreeHTTP.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, normalizeStreamSetupError(headerDeadline, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -125,7 +134,14 @@ func openCodeFreePost(ctx context.Context, payload []byte, callbacks ...TokenCal
 	}
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(contentType, "text/event-stream") || contentType == "" {
-		return parseSSEStreamWithReasoningToolParserCompactNames(resp.Body, onToken, onReasoning, parseOpenCodeFreeContentToolCalls, openCodeFreeCompactToolName)
+		if !markHeaders() {
+			return nil, context.DeadlineExceeded
+		}
+		// Free-endpoint streams get the same liveness bounds as every other
+		// model stream: first payload byte and idle silence, no wall-clock cap.
+		idleBody := NewTieredStreamTimeoutReader(resp.Body, DefaultTieredStreamTimeouts())
+		defer idleBody.Close()
+		return parseSSEStreamWithReasoningToolParserCompactNames(idleBody, onToken, onReasoning, parseOpenCodeFreeContentToolCalls, openCodeFreeCompactToolName)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
@@ -200,6 +216,11 @@ func openCodeFreeDirect(ctx context.Context, cfg corelib.MaclawLLMConfig, body [
 		var httpErr *HTTPStatusError
 		if errors.As(err, &httpErr) {
 			return nil, httpErr.StatusCode, httpErr.Body, err, true
+		}
+		if resp != nil {
+			// Keep the partial response a cut stream accumulated, matching the
+			// ordinary OpenAI stream path, so a rendered answer is not sent again.
+			return resp, http.StatusOK, nil, err, true
 		}
 		return nil, 0, nil, err, true
 	}
