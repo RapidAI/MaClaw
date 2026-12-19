@@ -264,7 +264,12 @@ func (b *semanticTrustedShellOutputBuffer) Write(p []byte) (int, error) {
 func (b *semanticTrustedShellOutputBuffer) snapshot() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.String(), b.truncated
+	out := b.buf.String()
+	if b.truncated {
+		// A byte limit can split a multi-byte rune (common in CJK output).
+		out = strings.ToValidUTF8(out, "")
+	}
+	return out, b.truncated
 }
 
 func semanticTrustedShellOutput(stdout, stderr *semanticTrustedShellOutputBuffer) string {

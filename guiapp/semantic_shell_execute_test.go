@@ -230,4 +230,12 @@ func TestTrustedShellOutputBufferKeepsAPrefixAndReportsTruncation(t *testing.T) 
 	if got != "abcd" || !truncated {
 		t.Fatalf("second snapshot = %q truncated=%v, want abcd/true", got, truncated)
 	}
+
+	cut := &semanticTrustedShellOutputBuffer{limit: 5}
+	if n, err := cut.Write([]byte("你好")); err != nil || n != 6 {
+		t.Fatalf("rune write n=%d err=%v", n, err)
+	}
+	if got, truncated := cut.snapshot(); got != "你" || !truncated {
+		t.Fatalf("split rune snapshot = %q truncated=%v, want 你/true", got, truncated)
+	}
 }

@@ -586,7 +586,7 @@ func dynamicSemanticDispatchError(binding dynamicSemanticRuntimeBinding, err err
 	if binding.host != nil {
 		var shellTimeout *reviewedHostShellTimeoutError
 		if errors.As(err, &shellTimeout) {
-			result := "[system rejected] host_shell_timeout\n[system] The command started and the host stopped its process tree when timeout_seconds expired. This is an execution timeout, not a rejected timeout argument."
+			result := "[system rejected] host_shell_timeout\n[system] The command started and the host stopped its process tree when timeout_seconds expired. This is an execution timeout, not a rejected timeout argument. If the budget that fired was below the maximum, retry with a larger timeout_seconds; otherwise narrow the command."
 			if out := reviewedHostShellPartialOutput(shellTimeout.Output, "timeout"); out != "" {
 				result += "\n" + out
 			}

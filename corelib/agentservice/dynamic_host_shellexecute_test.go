@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
@@ -323,6 +324,7 @@ func TestReviewedHostShellTimeoutErrorRendersPartialOutput(t *testing.T) {
 	for _, want := range []string{
 		"[system rejected] host_shell_timeout",
 		"execution timeout, not a rejected timeout argument",
+		"retry with a larger timeout_seconds",
 		"partial-line",
 	} {
 		if !strings.Contains(timedOut.Result, want) {
@@ -357,6 +359,42 @@ func TestReviewedHostShellPartialOutputStaysBounded(t *testing.T) {
 	}
 	if len(got) > reviewedHostShellPartialOutputLimit+100 {
 		t.Fatalf("partial output stayed unbounded: %d bytes", len(got))
+	}
+}
+
+func TestReviewedHostShellOutputBufferKeepsAPrefixAndReportsTruncation(t *testing.T) {
+	b := &reviewedHostShellOutputBuffer{limit: 4}
+	n, err := b.Write([]byte("abcdef"))
+	if err != nil || n != 6 {
+		t.Fatalf("n=%d err=%v, want full write length 6", n, err)
+	}
+	got, truncated := b.snapshot()
+	if got != "abcd" || !truncated {
+		t.Fatalf("snapshot = %q truncated=%v, want abcd/true", got, truncated)
+	}
+	if n, err := b.Write([]byte("zz")); err != nil || n != 2 {
+		t.Fatalf("second write n=%d err=%v", n, err)
+	}
+	got, truncated = b.snapshot()
+	if got != "abcd" || !truncated {
+		t.Fatalf("second snapshot = %q truncated=%v, want abcd/true", got, truncated)
+	}
+
+	cut := &reviewedHostShellOutputBuffer{limit: 5}
+	if n, err := cut.Write([]byte("你好")); err != nil || n != 6 {
+		t.Fatalf("rune write n=%d err=%v", n, err)
+	}
+	if got, truncated := cut.snapshot(); got != "你" || !truncated {
+		t.Fatalf("split rune snapshot = %q truncated=%v, want 你/true", got, truncated)
+	}
+}
+
+func TestReviewedHostShellDefaultBudgetMatchesLegacyBash(t *testing.T) {
+	if reviewedHostShellDefaultTimeout != time.Duration(corelib.DefaultAgentTimeoutSec)*time.Second {
+		t.Fatalf("default budget = %s, want legacy bash default %ds", reviewedHostShellDefaultTimeout, corelib.DefaultAgentTimeoutSec)
+	}
+	if _, timeout, err := reviewedHostShellArgsAllowed(map[string]interface{}{"command": "echo hi"}); err != nil || timeout != reviewedHostShellDefaultTimeout {
+		t.Fatalf("omitted timeout = %s err=%v", timeout, err)
 	}
 }
 

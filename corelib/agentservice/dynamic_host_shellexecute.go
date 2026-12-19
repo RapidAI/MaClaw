@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
@@ -22,8 +23,17 @@ const (
 	reviewedHostShellProviderID     = "core-shellexecute"
 	reviewedHostShellImplementation = "local"
 	reviewedHostShellAdapterName    = "host_shell_execute_local"
-	reviewedHostShellDefaultTimeout = 30 * time.Second
+	// The reviewed host shell is the managed replacement for the legacy bash
+	// tool on this host too. Its omitted-timeout budget matches that tool's
+	// command lifetime (corelib.DefaultAgentTimeoutSec); a 30s default killed
+	// ordinary commands before they could finish.
+	reviewedHostShellDefaultTimeout = time.Duration(corelib.DefaultAgentTimeoutSec) * time.Second
 	reviewedHostShellMaxTimeout     = 10 * time.Minute
+	// Output capture stays bounded like the GUI trusted shell and legacy bash:
+	// raising the default budget to ten minutes makes an unbounded buffer a
+	// real memory hazard for a command that keeps printing.
+	reviewedHostShellStdoutLimit = 8192
+	reviewedHostShellStderrLimit = 4096
 	// Partial output carried by a timeout error stays bounded before it is
 	// rendered into a model-facing result.
 	reviewedHostShellPartialOutputLimit = 8192
@@ -201,20 +211,61 @@ func reviewedHostIntArg(raw interface{}) (int, bool) {
 // snapshot: WaitCommandWithContext can return while a survivor still holds
 // the stdio pipes open and its copy goroutine is writing.
 type reviewedHostShellOutputBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
 }
 
 func (b *reviewedHostShellOutputBuffer) Write(p []byte) (int, error) {
+	total := len(p)
+	if total == 0 {
+		return 0, nil
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.Write(p)
+	if b.limit > 0 {
+		if remaining := b.limit - b.buf.Len(); remaining < total {
+			if remaining > 0 {
+				_, _ = b.buf.Write(p[:remaining])
+			}
+			b.truncated = true
+			return total, nil
+		}
+	}
+	_, _ = b.buf.Write(p)
+	return total, nil
 }
 
-func (b *reviewedHostShellOutputBuffer) String() string {
+func (b *reviewedHostShellOutputBuffer) snapshot() (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.buf.String()
+	out := b.buf.String()
+	if b.truncated {
+		// A byte limit can split a multi-byte rune (common in CJK output).
+		out = strings.ToValidUTF8(out, "")
+	}
+	return out, b.truncated
+}
+
+func reviewedHostShellOutput(stdout, stderr *reviewedHostShellOutputBuffer) string {
+	var b strings.Builder
+	if out, truncated := stdout.snapshot(); out != "" {
+		b.WriteString(out)
+		if truncated {
+			b.WriteString("\n... (stdout truncated)")
+		}
+	}
+	if errOut, truncated := stderr.snapshot(); errOut != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(errOut)
+		if truncated {
+			b.WriteString("\n... (stderr truncated)")
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // reviewedHostShellTimeoutError keeps the error text a clean bounded reason
@@ -332,14 +383,15 @@ func (c *coreAgentCallbacks) ExecuteReviewedHostShellCommand(ctx context.Context
 		cmd.Dir = c.workspace
 	}
 	cmd.Env = coretool.AppendUTF8Env(os.Environ())
-	var stdout, stderr reviewedHostShellOutputBuffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	stdout := &reviewedHostShellOutputBuffer{limit: reviewedHostShellStdoutLimit}
+	stderr := &reviewedHostShellOutputBuffer{limit: reviewedHostShellStderrLimit}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	coretool.PrepareCommandForTreeKill(cmd)
 	if err := cmd.Start(); err != nil {
 		return "", -1, false, err
 	}
 	err := coretool.WaitCommandWithContext(runCtx, cmd)
-	out := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+	out := reviewedHostShellOutput(stdout, stderr)
 	// WaitCommandWithContext reports the context error only when the budget
 	// or cancel ended the command; a command that finished first keeps its
 	// own exit result even if the context expires immediately after.
