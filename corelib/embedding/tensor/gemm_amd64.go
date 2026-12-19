@@ -423,6 +423,12 @@ func multiDot8TripleAccum(out, a, b0, b1, b2 []float32, m, n, N, K int, bn0, bn1
 	return false
 }
 
+// multiDot8TripleGroup: the multi-triple run kernel is arm64-only; amd64
+// keeps issuing the per-triple calls.
+func multiDot8TripleGroup(out, a, panel, bias []float32, m, n, N, K, nTrip, mode int) bool {
+	return false
+}
+
 // multiDot8TripleArgmaxAVX512K512: CTC 8A×3B + bias + argmax into bestV/bestI (len≥8).
 //
 //go:noescape

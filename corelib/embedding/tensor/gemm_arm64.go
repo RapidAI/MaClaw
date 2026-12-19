@@ -194,17 +194,22 @@ func multiDot8TripleB(out0, out1 *[12]float32, a, b0, b1, b2 []float32, K int) {
 //go:noescape
 func multiDot8TripleStoreNEON(out *float32, a, b0, b1, b2 *float32, stride, K, mode int, bn0, bn1, bn2 float32)
 
-const (
-	tripleStorePlain = iota
-	tripleStoreReLU
-	tripleStoreAccum
-)
+// multiDot8TripleGroupNEON runs nTrip consecutive 8x3 triples against one
+// 8-row A panel in a single call: per triple the same accumulation model and
+// epilogue as multiDot8TripleStoreNEON, so the output is bit-identical to
+// nTrip calls at columns n, n+3, ... against consecutive panel rows. out
+// points at &out[m*N+n]; panel at the first of 3*nTrip packed B rows; bias
+// at &bias[n]; stride is N*4 bytes; nTrip >= 1.
+//
+//go:noescape
+func multiDot8TripleGroupNEON(out, a, panel, bias *float32, stride, K, nTrip, mode int)
 
 // multiDot8TripleFused validates the shape and runs the fused NEON epilogue
 // kernel. The output is bit-identical to multiDot8TripleB followed by the
 // matching storeTriple4* helper (same accumulation order, bias add, rounding).
+// n >= 0 and n+3 <= N already imply N > 0.
 func multiDot8TripleFused(out, a, b0, b1, b2 []float32, m, n, N, K int, bn0, bn1, bn2 float32, mode int) bool {
-	if K < 8 || K%8 != 0 || m < 0 || n < 0 || N <= 0 || n+3 > N ||
+	if K < 8 || K&7 != 0 || m < 0 || n < 0 || n+3 > N ||
 		len(a) < 8*K || len(b0) < K || len(b1) < K || len(b2) < K {
 		return false
 	}
@@ -212,6 +217,22 @@ func multiDot8TripleFused(out, a, b0, b1, b2 []float32, m, n, N, K int, bn0, bn1
 		return false
 	}
 	multiDot8TripleStoreNEON(&out[m*N+n], &a[0], &b0[0], &b1[0], &b2[0], N*4, K, mode, bn0, bn1, bn2)
+	return true
+}
+
+// multiDot8TripleGroup validates a run of nTrip consecutive triples against
+// one 8-row A panel and runs the multi-triple NEON kernel. panel is the first
+// of the 3*nTrip packed B rows; bias is the full bias slice indexed from n.
+func multiDot8TripleGroup(out, a, panel, bias []float32, m, n, N, K, nTrip, mode int) bool {
+	cols := 3 * nTrip
+	if K < 8 || K&7 != 0 || m < 0 || n < 0 || nTrip < 1 || n+cols > N ||
+		len(a) < 8*K || len(panel) < cols*K || len(bias) < n+cols {
+		return false
+	}
+	if len(out) < (m+8)*N {
+		return false
+	}
+	multiDot8TripleGroupNEON(&out[m*N+n], &a[0], &panel[0], &bias[n], N*4, K, nTrip, mode)
 	return true
 }
 

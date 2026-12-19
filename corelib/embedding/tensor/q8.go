@@ -2010,8 +2010,12 @@ func matMulPanelBOuterPlain8(out, a, panel, bias []float32, M, n0, N, K, nt int,
 	t := 0
 	for ; t+8 < nt; t += 9 {
 		n := n0 + t
+		grp := panel[t*K:]
 		for m := 0; m+7 < M; m += 8 {
 			aPanel := a[m*K : (m+8)*K]
+			if multiDot8TripleGroup(out, aPanel, grp, bias, m, n, N, K, 3, tripleStorePlain) {
+				continue
+			}
 			for s := 0; s < 9; s += 3 {
 				nn := n + s
 				tt := t + s
@@ -2181,8 +2185,12 @@ func matMulPanelBOuterReLU8(out, a, panel, bias []float32, M, n0, N, K, nt int, 
 	t := 0
 	for ; t+8 < nt; t += 9 {
 		n := n0 + t
+		grp := panel[t*K:]
 		for m := 0; m+7 < M; m += 8 {
 			aPanel := a[m*K : (m+8)*K]
+			if multiDot8TripleGroup(out, aPanel, grp, bias, m, n, N, K, 3, tripleStoreReLU) {
+				continue
+			}
 			for s := 0; s < 9; s += 3 {
 				nn := n + s
 				tt := t + s
@@ -2503,9 +2511,17 @@ func matMulQ8RangeDeqGeneric(out, a []float32, b *Q8Tensor, bias []float32, M, N
 }
 
 // q8AccumPanelRows picks the float B panel width for matMulQ8RangeDeqAccum:
-// a multiple of 6 (triple/dual aligned) inside ~48KB.
+// a multiple of 6 (triple/dual aligned) inside ~384KB, capped at 48 columns.
+// The wide-K accum path re-reads every 8-row A panel once per N tile, so a
+// wider B tile cuts the passes over A: at K=2048 the old 48KB tile (6 cols)
+// made 86 passes over A for N=512, while 48 cols (384KB) makes 11. Measured
+// ~4.8% faster at 36 cols and ~5.8% at 48 cols on Apple silicon for the real
+// FFN-down shape (M=97, N=512, K=2048); 12/18/24 cols were slower.
 func q8AccumPanelRows(K int) int {
-	nt := (48 * 1024) / (K * 4)
+	if K <= 0 {
+		return 4
+	}
+	nt := (384 * 1024) / (K * 4)
 	if nt >= 6 {
 		nt -= nt % 6
 	} else if nt >= 4 {
@@ -2514,14 +2530,14 @@ func q8AccumPanelRows(K int) int {
 	if nt < 4 {
 		nt = 4
 	}
-	if nt > 24 {
-		nt = 24
+	if nt > 48 {
+		nt = 48
 	}
 	return nt
 }
 
 // matMulQ8RangeDeqAccum: wide-K residual accumulate (FFN down-proj) that
-// dequantizes each B row once into a small panel and applies the triple/dual
+// dequantizes each B row once into a float panel and applies the triple/dual
 // F32 multiDot kernels to 8-row A panels, then a tail panel (4-row kernels
 // for 1..4 rows, a padded 8-row panel for 5..7).
 // Only reached when q8PanelAccumEligible selects it (arm64, scaled bias accum).

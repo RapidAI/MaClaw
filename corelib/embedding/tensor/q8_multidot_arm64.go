@@ -26,7 +26,7 @@ func q8ScaledRowReady(t *Q8Tensor, row, nBlocks int) bool {
 // q8PanelAccumEligible reports whether the arm64 dequant-once panel path
 // should replace the fused Q8 residual-accumulate path. Scoped to wide K
 // (FFN-down K=2048): the fused 16-row loop re-dequantizes every B row once per
-// A panel (7x at ~103 frames), while a 6-column float panel dequantizes each
+// A panel (7x at ~103 frames), while a wide float panel dequantizes each
 // row once and runs the triple/dual NEON kernels across all A rows.
 func q8PanelAccumEligible(M, N, K, nBlocks int) bool {
 	return M >= 8 && N >= 16 && K > 1024 && K%q8BlockSize == 0 && K == nBlocks*q8BlockSize
