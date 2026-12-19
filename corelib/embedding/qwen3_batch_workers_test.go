@@ -72,7 +72,8 @@ func TestQwen3BatchWorkersSanity(t *testing.T) {
 }
 
 // TestQwen3BatchPlan pins how the worker budget is split: batches that fill
-// the budget run one thread per text, smaller batches share ceil(budget/texts)
+// the budget run one text per worker with two kernel threads each (one when
+// the budget is a single worker), smaller batches share ceil(budget/texts)
 // kernel threads per text.
 func TestQwen3BatchPlan(t *testing.T) {
 	cases := []struct {
@@ -90,13 +91,15 @@ func TestQwen3BatchPlan(t *testing.T) {
 		{"eight of sixteen", 8, 16, 8, 2},
 		{"nine of sixteen", 9, 16, 9, 2},
 		{"fifteen of sixteen", 15, 16, 15, 2},
-		{"at budget", 16, 16, 16, 1},
-		{"above budget", 64, 16, 16, 1},
+		{"at budget", 16, 16, 16, 2},
+		{"above budget", 64, 16, 16, 2},
 		{"four of eight", 4, 8, 4, 2},
 		{"three of eight", 3, 8, 3, 3},
-		{"two of two", 2, 2, 2, 1},
+		{"one of two", 1, 2, 1, 2},
+		{"two of two", 2, 2, 2, 2},
 		{"two of four", 2, 4, 2, 2},
 		{"zero budget clamps", 3, 0, 1, 1},
+		{"single-worker budget", 3, 1, 1, 1},
 	}
 	for _, c := range cases {
 		workers, perText := qwen3BatchPlan(c.texts, c.budget)
@@ -181,10 +184,10 @@ func TestQwen3BatchOrder(t *testing.T) {
 	}
 }
 
-// TestQwen3BatchSmallMatchesSerial exercises both EmbedBatch schedules on the
-// real CPU model: 3 texts below the budget (per-text kernel threads) and 8
-// texts at the budget (one thread per text) must reproduce the single-threaded
-// serial vectors bit for bit.
+// TestQwen3BatchSmallMatchesSerial exercises the EmbedBatch schedules on the
+// real CPU model: 3 texts below the budget (weighted per-text kernel threads),
+// 8 texts at the budget and 10 texts above it (two threads per text) must
+// reproduce the single-threaded serial vectors bit for bit.
 func TestQwen3BatchSmallMatchesSerial(t *testing.T) {
 	t.Setenv("MACLAW_QWEN3_VULKAN", "0")
 	t.Setenv("MACLAW_QWEN3_METAL", "0")
@@ -215,8 +218,8 @@ func TestQwen3BatchSmallMatchesSerial(t *testing.T) {
 		wantPerTextMax int
 	}{
 		{"small", small, 2, 64},
-		{"full", full, 1, 1},
-		{"queued", queued, 1, 1},
+		{"full", full, 2, 2},
+		{"queued", queued, 2, 2},
 	}
 	for _, c := range cases {
 		workers, perText := qwen3BatchPlan(len(c.texts), budget)

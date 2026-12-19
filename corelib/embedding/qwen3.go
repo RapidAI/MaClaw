@@ -577,8 +577,9 @@ func (q *Qwen3Embedder) embed(ctx context.Context, text string, maxWorkers int) 
 // qwen3BatchWorkers and qwen3BatchPlan). A batch smaller than the worker
 // budget splits that budget across its texts in proportion to their length
 // (qwen3BatchThreads; at least one thread each, capped at the kernel pool
-// width). Larger batches keep one thread per text and dispatch the longest
-// texts first (qwen3BatchOrder) to shorten the batch tail.
+// width). Larger batches run one text per worker with two kernel threads each
+// and dispatch the longest texts first (qwen3BatchOrder) to shorten the batch
+// tail.
 func (q *Qwen3Embedder) EmbedBatch(texts []string) ([][]float32, error) {
 	results := make([][]float32, len(texts))
 	if len(texts) <= 1 {
@@ -599,8 +600,15 @@ func (q *Qwen3Embedder) EmbedBatch(texts []string) ([][]float32, error) {
 			return res, nil
 		}
 	}
-	workers, perText := qwen3BatchPlan(len(texts), qwen3BatchWorkers())
-	threads := qwen3BatchThreads(texts, perText, min(EmbedThreads(), tensor.PoolWorkers()))
+	budget := qwen3BatchWorkers()
+	workers, perText := qwen3BatchPlan(len(texts), budget)
+	var threads []int
+	if len(texts) < budget {
+		// Small batch: every text starts at once and the budget is split by
+		// length. Queued batches keep the uniform per-text width instead, so
+		// the tail wave can still use two threads per remaining text.
+		threads = qwen3BatchThreads(texts, perText, min(EmbedThreads(), tensor.PoolWorkers()))
+	}
 	order := qwen3BatchOrder(texts, workers)
 	errs := make([]error, len(texts))
 	next := make(chan int)
@@ -1266,15 +1274,16 @@ var qwen3AttnPool = func() bool {
 }()
 
 // qwen3BatchMaxWorkers caps EmbedBatch text-level parallelism. A batch that
-// fills the budget runs one single-threaded forward per text, so the logical
-// CPU count (SMT siblings included) is the width that feeds every pipeline;
-// past 16 the gain disappears. Smaller batches split this budget across
-// kernel threads per text (qwen3BatchPlan).
+// fills the budget runs one text per worker, so the logical CPU count (SMT
+// siblings included) is the width that feeds every pipeline; past 16 the
+// gain disappears. Each batch text then runs with the kernel-thread width
+// qwen3BatchPlan picks (weighted for small batches, two threads for queued
+// batches).
 const qwen3BatchMaxWorkers = 16
 
 // qwen3BatchWorkers: EmbedBatch text-level parallelism. MACLAW_QWEN3_BATCH_WORKERS
 // overrides; default min(NumCPU, GOMAXPROCS, 16). Batches that fill the budget
-// run single-threaded texts; smaller batches share the budget per text
+// run one text per worker; smaller batches share the budget per text
 // (qwen3BatchPlan).
 //
 // Measured on Ryzen 7 8745HS (8C/16T, AVX-512) with Qwen3-Embedding-0.6B Q8_0,
@@ -1301,6 +1310,12 @@ const qwen3BatchMaxWorkers = 16
 // texts, variable lengths; bit-identical output): 2 texts p=8 -62%/-76%,
 // 4 texts p=4 -46%/-61%, 8 texts p=2 -36%/-31%, 12 texts p=2 -20%/-15%,
 // 15 texts p=2 -16%/-7%.
+//
+// Queued batches (texts >= budget) run two kernel threads per text so the
+// tail wave (fewer texts left than workers) can use the idle CPUs. Measured
+// the same way against the one-thread-per-text schedule: 24 equal 60-word
+// texts -10.5%/-12.5%, 24 mixed short texts -8.8%, 16 mixed medium texts
+// -19.7%, 64 mixed short texts -0.4%, 16 equal short texts +1.3% (neutral).
 func qwen3BatchWorkers() int {
 	return resolveQwen3BatchWorkers(
 		os.Getenv("MACLAW_QWEN3_BATCH_WORKERS"),
@@ -1310,11 +1325,11 @@ func qwen3BatchWorkers() int {
 }
 
 // qwen3BatchPlan splits the EmbedBatch worker budget across a batch of texts.
-// A batch that fills the budget keeps one single-threaded kernel per text;
-// a smaller batch cannot occupy the cores that way (each text forward is
-// latency-bound on the Q8P tiles), so each text gets ceil(budget/texts)
-// kernel threads instead. Returning the plan as a pure function keeps it
-// testable without a model.
+// A batch that fills the budget runs one text per worker with two kernel
+// threads each; a smaller batch cannot occupy the cores that way (each text
+// forward is latency-bound on the Q8P tiles), so each text gets
+// ceil(budget/texts) kernel threads instead. Returning the plan as a pure
+// function keeps it testable without a model.
 func qwen3BatchPlan(texts, budget int) (workers, perText int) {
 	if texts <= 0 {
 		return 0, 1
@@ -1323,6 +1338,14 @@ func qwen3BatchPlan(texts, budget int) (workers, perText int) {
 		budget = 1
 	}
 	if texts >= budget {
+		// A queued batch runs one text per worker. Two kernel threads per
+		// text let the tail wave (fewer texts left than workers) use the
+		// CPUs that would otherwise sit idle, and halve the tail text's
+		// latency; when the batch fills the machine the extra threads cost
+		// nothing measurable (see the table on qwen3BatchWorkers).
+		if budget >= 2 {
+			return budget, 2
+		}
 		return budget, 1
 	}
 	return texts, (budget-1)/texts + 1
