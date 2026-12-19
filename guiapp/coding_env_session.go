@@ -858,7 +858,10 @@ func (h *IMMessageHandler) writeStickyRemoteCodingTurn(userID, userText string, 
 			mem.TurnCount++
 			if rememberUser {
 				summary := stickyCodingCarrySummary(result.Summary, result.Error)
-				if summary == "" && !codingLoopIterationExhausted(result.Error) {
+				// A cancel or recovery interrupt delivers nothing: keep the previous
+				// summary instead of storing an internal "status=... iterations=..."
+				// bookkeeping line the next prompt would quote as a delivery.
+				if summary == "" && remoteCodingHostSuccess(result.Status) && !codingLoopIterationExhausted(result.Error) {
 					summary = fmt.Sprintf("status=%s iterations=%d", result.Status, result.Iterations)
 				}
 				if summary != "" {

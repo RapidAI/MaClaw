@@ -556,3 +556,27 @@ func TestMultiStepRecoveryInterruptIsNotCountedAsSkipped(t *testing.T) {
 		t.Fatalf("ordinary skip outcome = %q", plain)
 	}
 }
+
+// A remote cancel or recovery interrupt delivers nothing. The remote turn
+// writer used to replace the stored delivery with an internal
+// "status=cancelled iterations=0" line that the next prompt then quoted.
+func TestRemoteStopTurnDoesNotStoreInternalStatusSummary(t *testing.T) {
+	withCodingExecLanguage(t, "zh-Hans")
+	h := &IMMessageHandler{}
+	owner := stickyTestUserID(t)
+	h.recordStickyRemoteCodingTurn(owner, "deploy", &RemoteCodingSubAgentResult{Status: "success", Summary: "已部署完成。"}, "completed")
+	stops := []*RemoteCodingSubAgentResult{
+		{Status: "cancelled", Summary: "Execution cancelled by user; no further remote tool work will be accepted.", Error: "task_cancelled"},
+		{Status: "interrupted", Summary: "Execution interrupted; read-only recovery probe required", Error: "execution context ended; side effects require read-only recovery probe"},
+	}
+	for _, res := range stops {
+		h.recordStickyRemoteCodingTurn(owner, "deploy", res, "")
+		mem := h.getStickyCodingWorkbenchMemory(owner)
+		if mem.LastSummary != "已部署完成。" {
+			t.Fatalf("%s overwrote previous delivery with %q", res.Status, mem.LastSummary)
+		}
+		if strings.Contains(mem.LastSummary, "status=") || strings.Contains(strings.ToLower(mem.LastSummary), "cancelled") || strings.Contains(mem.LastSummary, "interrupted") {
+			t.Fatalf("%s stored internal status summary: %q", res.Status, mem.LastSummary)
+		}
+	}
+}
