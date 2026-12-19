@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 )
 
 // ModeBEndpoint is the GUI-hosted ACP discovery record.
@@ -212,18 +213,7 @@ func ServeStdioModeBProxy(r io.Reader, w io.Writer, logger interface {
 	// local session bookkeeping: cancel + per-session prompt serialization
 	var mu sync.Mutex
 	cancels := map[string]context.CancelFunc{}
-	promptMu := map[string]*sync.Mutex{}
-
-	sessionPromptLock := func(sid string) *sync.Mutex {
-		mu.Lock()
-		defer mu.Unlock()
-		m := promptMu[sid]
-		if m == nil {
-			m = &sync.Mutex{}
-			promptMu[sid] = m
-		}
-		return m
-	}
+	var promptLocks keyedlock.Table
 
 	for {
 		msg, err := stdio.ReadMessage()
@@ -286,12 +276,12 @@ func ServeStdioModeBProxy(r io.Reader, w io.Writer, logger interface {
 					return
 				}
 				sid := strings.TrimSpace(params.SessionID)
-				lock := sessionPromptLock(sid)
-				if !lock.TryLock() {
+				unlockPrompt, ok := promptLocks.TryLock(sid)
+				if !ok {
 					_ = stdio.WriteResponse(reqCopy.ID, nil, newRPCError(CodeInvalidParams, "session busy: another prompt is in progress"))
 					return
 				}
-				defer lock.Unlock()
+				defer unlockPrompt()
 
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 				mu.Lock()

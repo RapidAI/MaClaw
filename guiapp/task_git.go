@@ -52,8 +52,7 @@ func (a *App) ConnectTaskGit(projectPath string, body CloudGitConnect) (CloudGit
 	if lifecycle == nil {
 		return CloudGitPublic{}, fmt.Errorf("project path is required")
 	}
-	lifecycle.Lock()
-	defer lifecycle.Unlock()
+	defer lifecycle()
 	if a.projectTaskDeleting(projectPath) {
 		return CloudGitPublic{}, fmt.Errorf("task is deleting")
 	}

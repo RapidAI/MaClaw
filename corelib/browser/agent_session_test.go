@@ -1,8 +1,9 @@
 package browser
 
 import (
-	"sync"
 	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 )
 
 func TestDomainMatchesSupportsSubdomains(t *testing.T) {
@@ -53,20 +54,29 @@ func TestBrowserAgentSessionMatchesRequestRequiresOwnerMatch(t *testing.T) {
 
 func TestBrowserAgentStartLockIsScopedByOwner(t *testing.T) {
 	browserAgentMu.Lock()
-	browserAgentStarts = map[string]*sync.Mutex{}
+	browserAgentStarts = keyedlock.Table{}
 	browserAgentMu.Unlock()
 
-	lockA1 := browserAgentStartLockForRequest("owner-a", "", SessionModePersistent)
-	lockA2 := browserAgentStartLockForRequest("owner-a", "", SessionModePersistent)
-	lockB := browserAgentStartLockForRequest("owner-b", "", SessionModePersistent)
-	if lockA1 == nil || lockA2 == nil || lockB == nil {
-		t.Fatal("expected start locks")
+	unlockA := browserAgentStartLockForRequest("owner-a", "", SessionModePersistent)
+	if unlockA == nil {
+		t.Fatal("expected start lock")
 	}
-	if lockA1 != lockA2 {
+	keyA := browserAgentStartLockKey("owner-a", "", SessionModePersistent)
+	if next, ok := browserAgentStarts.TryLock(keyA); ok {
+		next()
 		t.Fatal("same owner/request should share one start lock")
 	}
-	if lockA1 == lockB {
-		t.Fatal("different owners must not serialize browser-agent startup on the same start lock")
+	unlockB := browserAgentStartLockForRequest("owner-b", "", SessionModePersistent)
+	if unlockB == nil {
+		t.Fatal("expected independent start lock for another owner")
+	}
+	unlockB()
+	if got := browserAgentStarts.Count(); got != 1 {
+		t.Fatalf("different owners must not share or retain a start lock; live=%d want=1", got)
+	}
+	unlockA()
+	if got := browserAgentStarts.Count(); got != 0 {
+		t.Fatalf("released start lock should be dropped; live=%d want=0", got)
 	}
 }
 

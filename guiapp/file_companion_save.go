@@ -151,15 +151,7 @@ func (a *App) fileCompanionOpen(path string, acceptProject bool) (FileCompanionD
 	if acceptProject && strings.EqualFold(filepath.Ext(canonical), ".zip") {
 		return a.fileCompanionOpenProjectZip(display)
 	}
-	fileLock := a.fileCompanionFileLock(canonical)
-	fileLock.Lock()
-	unlocked := false
-	unlockFile := func() {
-		if !unlocked {
-			unlocked = true
-			fileLock.Unlock()
-		}
-	}
+	unlockFile := a.fileCompanionFileLock(canonical)
 	defer unlockFile()
 	grant := &fileCompanionGrant{
 		UserPath:       path,
@@ -565,9 +557,8 @@ func (a *App) fileCompanionWriteText(path, loadedHash, requestID string, mutate 
 	if err != nil {
 		return FileCompanionSaveResult{Error: "path is outside the open file"}, err
 	}
-	fileLock := a.fileCompanionFileLock(canonical)
-	fileLock.Lock()
-	defer fileLock.Unlock()
+	unlockFile := a.fileCompanionFileLock(canonical)
+	defer unlockFile()
 	grant, canonical, err = a.fileCompanionGrant(path)
 	if err != nil {
 		return FileCompanionSaveResult{Error: "path is outside the open file"}, err

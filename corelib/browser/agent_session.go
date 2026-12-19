@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 )
 
 const browserAgentConsoleLimit = 12
@@ -18,7 +20,7 @@ const browserAgentSnapshotLimit = 8
 var (
 	browserAgentMu       sync.Mutex
 	browserAgentSessions = map[string]*BrowserAgentSession{}
-	browserAgentStarts   = map[string]*sync.Mutex{}
+	browserAgentStarts   keyedlock.Table
 )
 
 // StartAgentSession creates or reuses a long-lived browser agent session.
@@ -48,13 +50,12 @@ func StartAgentSessionForOwner(ownerID, addr string, policy BrowserPolicy, reuse
 		return existing, nil
 	}
 
-	startLock := browserAgentStartLockForRequest(ownerID, requestedAddr, mode)
 	lockWaitStart := time.Now()
-	startLock.Lock()
+	unlockStart := browserAgentStartLockForRequest(ownerID, requestedAddr, mode)
 	if waited := time.Since(lockWaitStart); waited > 100*time.Millisecond {
 		log.Printf("[browser] agent start lock waited owner=%q addr=%s mode=%s waited=%s", ownerID, redactUserInfo(requestedAddr), mode, waited.Round(time.Millisecond))
 	}
-	defer startLock.Unlock()
+	defer unlockStart()
 	if existing := reusableBrowserAgentSessionForOwner(ownerID, requestedAddr, mode, policy, reuseExisting); existing != nil {
 		return existing, nil
 	}
@@ -107,16 +108,12 @@ func reusableBrowserAgentSessionForOwner(ownerID, requestedAddr string, mode Ses
 	return nil
 }
 
-func browserAgentStartLockForRequest(ownerID, requestedAddr string, mode SessionMode) *sync.Mutex {
-	key := strings.Join([]string{strings.TrimSpace(ownerID), strings.TrimSpace(requestedAddr), string(mode)}, "\x00")
-	browserAgentMu.Lock()
-	defer browserAgentMu.Unlock()
-	lock := browserAgentStarts[key]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		browserAgentStarts[key] = lock
-	}
-	return lock
+func browserAgentStartLockKey(ownerID, requestedAddr string, mode SessionMode) string {
+	return strings.Join([]string{strings.TrimSpace(ownerID), strings.TrimSpace(requestedAddr), string(mode)}, "\x00")
+}
+
+func browserAgentStartLockForRequest(ownerID, requestedAddr string, mode SessionMode) func() {
+	return browserAgentStarts.Lock(browserAgentStartLockKey(ownerID, requestedAddr, mode))
 }
 
 func startAgentSessionForOwner(ownerID, requestedAddr string, policy BrowserPolicy, reuseExisting bool, mode SessionMode) (*BrowserAgentSession, error) {
@@ -195,9 +192,8 @@ func StartSharedDesktopSession(ownerID, addr string) (*BrowserAgentSession, erro
 		_ = focusAgentDesktopPage(existing)
 		return existing, nil
 	}
-	startLock := browserAgentStartLockForRequest(ownerID, addr, mode)
-	startLock.Lock()
-	defer startLock.Unlock()
+	unlockStart := browserAgentStartLockForRequest(ownerID, addr, mode)
+	defer unlockStart()
 	if existing := liveSharedDesktopSession(ownerID, addr, mode, policy); existing != nil {
 		_ = focusAgentDesktopPage(existing)
 		return existing, nil

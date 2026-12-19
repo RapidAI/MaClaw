@@ -449,7 +449,7 @@ type acpHostSession struct {
 	mu       sync.Mutex
 	sessions map[string]*acpHostAgentSession
 	cancels  map[string]context.CancelFunc
-	promptMu map[string]*sync.Mutex
+	promptMu keyedMutexTable
 
 	// reverse RPC (agent → client): permission etc.
 	nextClientID atomic.Int64
@@ -476,7 +476,6 @@ func newACPHostSession(app *App, token string, conn *acpagent.Conn) *acpHostSess
 		conn:     conn,
 		sessions: map[string]*acpHostAgentSession{},
 		cancels:  map[string]context.CancelFunc{},
-		promptMu: map[string]*sync.Mutex{},
 		pending:  map[string]chan acpagent.Response{},
 	}
 }
@@ -712,7 +711,6 @@ func (s *acpHostSession) onSessionNew(raw json.RawMessage) (any, *acpagent.RPCEr
 		UserID:  userID,
 		Created: time.Now(),
 	}
-	s.promptMu[id] = &sync.Mutex{}
 	s.mu.Unlock()
 	return acpagent.SessionNewResult{SessionID: id}, nil
 }
@@ -797,21 +795,15 @@ func (s *acpHostSession) onSessionPrompt(raw json.RawMessage) (any, *acpagent.RP
 
 	s.mu.Lock()
 	sess := s.sessions[sid]
-	pm := s.promptMu[sid]
 	s.mu.Unlock()
 	if sess == nil {
 		return nil, acpErr(acpagent.CodeInvalidParams, "unknown sessionId")
 	}
-	if pm == nil {
-		pm = &sync.Mutex{}
-		s.mu.Lock()
-		s.promptMu[sid] = pm
-		s.mu.Unlock()
-	}
-	if !pm.TryLock() {
+	unlockPrompt, ok := s.promptMu.tryLock(sid)
+	if !ok {
 		return nil, acpErr(acpagent.CodeInvalidParams, "session busy")
 	}
-	defer pm.Unlock()
+	defer unlockPrompt()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()

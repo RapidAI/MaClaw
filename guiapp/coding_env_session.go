@@ -18,7 +18,7 @@ import (
 
 // stickyCodingUserMu serializes read-modify-write of per-user sticky coding memory
 // so parallel plan steps do not clobber each other's fields (step status, route, …).
-var stickyCodingUserMu sync.Map // userID -> *sync.Mutex
+var stickyCodingUserMu keyedMutexTable
 
 func withStickyCodingUserLock(userID string, fn func()) {
 	userID = stickyCodingMemoryKey(userID)
@@ -28,10 +28,8 @@ func withStickyCodingUserLock(userID string, fn func()) {
 		}
 		return
 	}
-	v, _ := stickyCodingUserMu.LoadOrStore(userID, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := stickyCodingUserMu.lock(userID)
+	defer unlock()
 	fn()
 }
 

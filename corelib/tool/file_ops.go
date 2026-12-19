@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 	"github.com/RapidAI/CodeClaw/corelib/maclawpath"
 )
 
@@ -42,8 +42,9 @@ func noteTextFileMutated(path string) {
 // its target, an extended-length prefix is folded onto that same path, and
 // an existing final symlink is followed to its target. A trailing dot or
 // space stays on the extended spelling, and junctions and 8.3 names after
-// that component still resolve.
-var textFileWriteLocks sync.Map
+// that component still resolve. Each path's mutex is dropped once no caller
+// holds or waits on it.
+var textFileWriteLocks keyedlock.Table
 
 // textFileMutationHook runs after the per-path lock is held and before the
 // read or write. Tests use it to prove the critical section sees the latest
@@ -60,13 +61,12 @@ func WithTextFileMutation(path string, fn func() error) error {
 	return withTextFileWriteLock(path, fn)
 }
 
-func textFileWriteLock(path string) *sync.Mutex {
+func textFileWriteLock(path string) func() {
 	key := textFileWriteLockKey(path)
 	if key == "" {
 		key = "\x00"
 	}
-	actual, _ := textFileWriteLocks.LoadOrStore(key, &sync.Mutex{})
-	return actual.(*sync.Mutex)
+	return textFileWriteLocks.Lock(key)
 }
 
 func textFileWriteLockKey(path string) string {
@@ -499,9 +499,8 @@ func callTextFileMutationHook(path string) {
 }
 
 func withTextFileWriteLock(path string, fn func() error) error {
-	mu := textFileWriteLock(path)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := textFileWriteLock(path)
+	defer unlock()
 	callTextFileMutationHook(path)
 	return fn()
 }

@@ -232,9 +232,8 @@ func TestTextFileWriteLockIsPerPath(t *testing.T) {
 	dir := t.TempDir()
 	held := filepath.Join(dir, "a.txt")
 	other := filepath.Join(dir, "b.txt")
-	heldLock := textFileWriteLock(held)
-	heldLock.Lock()
-	t.Cleanup(heldLock.Unlock)
+	unlockHeld := textFileWriteLock(held)
+	t.Cleanup(unlockHeld)
 	done := make(chan error, 1)
 	go func() {
 		_, err := WriteTextFile(other, "bee", "overwrite")
@@ -278,8 +277,15 @@ func TestTextFileWriteLockKeyStableAcrossCreate(t *testing.T) {
 	if afterNested := textFileWriteLockKey(nested); afterNested != beforeNested {
 		t.Fatalf("lock key changed after creating a parent: before %q after %q", beforeNested, afterNested)
 	}
-	if textFileWriteLock(path) != textFileWriteLock(path) {
-		t.Fatal("same path did not keep its mutex")
+	unlockPath := textFileWriteLock(path)
+	if next, ok := textFileWriteLocks.TryLock(textFileWriteLockKey(path)); ok {
+		next()
+		unlockPath()
+		t.Fatal("same path did not share its mutex")
+	}
+	unlockPath()
+	if got := textFileWriteLocks.Count(); got != 0 {
+		t.Fatalf("released path lock should be dropped; live=%d", got)
 	}
 }
 
@@ -315,8 +321,7 @@ func TestTextFileWriteLockFollowsJunction(t *testing.T) {
 	if got := textFileWriteLockKey(viaReal); got != before {
 		t.Fatalf("junction and target diverged after create: link %q real %q", before, got)
 	}
-	held := textFileWriteLock(viaLink)
-	held.Lock()
+	unlockHeld := textFileWriteLock(viaLink)
 	done := make(chan error, 1)
 	go func() {
 		_, err := WriteTextFile(viaReal, "joined", "overwrite")
@@ -324,11 +329,11 @@ func TestTextFileWriteLockFollowsJunction(t *testing.T) {
 	}()
 	select {
 	case err := <-done:
-		held.Unlock()
+		unlockHeld()
 		t.Fatalf("target path did not share the junction lock: %v", err)
 	case <-time.After(500 * time.Millisecond):
 	}
-	held.Unlock()
+	unlockHeld()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -437,9 +442,13 @@ func TestTextFileWriteLockFollowsExistingSymlink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skip("symlink unavailable: " + err.Error())
 	}
-	if textFileWriteLock(target) != textFileWriteLock(link) {
+	unlockTarget := textFileWriteLock(target)
+	if next, ok := textFileWriteLocks.TryLock(textFileWriteLockKey(link)); ok {
+		next()
+		unlockTarget()
 		t.Fatal("symlink and target did not share a lock")
 	}
+	unlockTarget()
 }
 
 func TestTextFileWriteLockKeyFoldsWindowsCase(t *testing.T) {
@@ -449,9 +458,13 @@ func TestTextFileWriteLockKeyFoldsWindowsCase(t *testing.T) {
 	dir := t.TempDir()
 	lower := filepath.Join(dir, "a.txt")
 	upper := filepath.Join(dir, "A.txt")
-	if textFileWriteLock(lower) != textFileWriteLock(upper) {
+	unlockLower := textFileWriteLock(lower)
+	if next, ok := textFileWriteLocks.TryLock(textFileWriteLockKey(upper)); ok {
+		next()
+		unlockLower()
 		t.Fatal("case-distinct windows paths did not share a lock")
 	}
+	unlockLower()
 }
 
 func TestEditTextFile_NotFound(t *testing.T) {

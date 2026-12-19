@@ -81,11 +81,11 @@ type fileCompanionRuntime struct {
 	seen    map[string]bool
 	emitted [][]string
 	grants  map[string]*fileCompanionGrant
-	fileMu  map[string]*sync.Mutex
+	fileMu  keyedMutexTable
 	// paperBuild serializes one session's paper PDF. The figures directory
 	// is that session's cache, so two builds must not clear it together.
 	// Each attempt still writes its own paper-stage directory.
-	paperBuild map[string]*sync.Mutex
+	paperBuild keyedMutexTable
 	// discussionPaths maps a share-discussion session to the document it
 	// answers for. The host's background agent is not an open tab, so it has no
 	// document session id; this entry lets the PDF tools find the same file.
@@ -205,12 +205,6 @@ func (a *App) companionRuntime() *fileCompanionRuntime {
 	if st.grants == nil {
 		st.grants = map[string]*fileCompanionGrant{}
 	}
-	if st.fileMu == nil {
-		st.fileMu = map[string]*sync.Mutex{}
-	}
-	if st.paperBuild == nil {
-		st.paperBuild = map[string]*sync.Mutex{}
-	}
 	if st.discussionPaths == nil {
 		st.discussionPaths = map[string]string{}
 	}
@@ -228,30 +222,16 @@ func (a *App) companionRuntime() *fileCompanionRuntime {
 
 // fileCompanionFileLock serializes reads and writes of one open file.
 // The grant object is replaced on every open, so the lock cannot live on it.
-func (a *App) fileCompanionFileLock(canonical string) *sync.Mutex {
+func (a *App) fileCompanionFileLock(canonical string) func() {
 	st := a.companionRuntime()
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	mu := st.fileMu[canonical]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		st.fileMu[canonical] = mu
-	}
-	return mu
+	return st.fileMu.lock(canonical)
 }
 
 // fileCompanionPaperBuildLock serializes paper builds for one session.
 // Generation stays outside chatMu. Cancel takes chatMu and does not take this lock.
-func (a *App) fileCompanionPaperBuildLock(sessionID string) *sync.Mutex {
+func (a *App) fileCompanionPaperBuildLock(sessionID string) func() {
 	st := a.companionRuntime()
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	mu := st.paperBuild[sessionID]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		st.paperBuild[sessionID] = mu
-	}
-	return mu
+	return st.paperBuild.lock(sessionID)
 }
 
 // FileCompanionBoot is the first payload the companion window reads.

@@ -140,8 +140,7 @@ type MCPRegistry struct {
 	// MCP session tracking (per-server Streamable HTTP sessions).
 	sessionMu        sync.RWMutex
 	sessions         map[string]*mcpSession
-	sessionInitMu    sync.Mutex
-	sessionInitLocks map[string]*sync.Mutex
+	sessionInitLocks keyedMutexTable
 	// healthLoopOnce starts the process lifecycle at most once.
 	healthLoopOnce sync.Once
 }
@@ -236,22 +235,11 @@ func NewMCPRegistry(app *App) *MCPRegistry {
 	}
 }
 
-func (r *MCPRegistry) sessionInitLockForOwner(serverID, ownerID string) *sync.Mutex {
+func (r *MCPRegistry) sessionInitLockForOwner(serverID, ownerID string) func() {
 	if r == nil {
-		return &sync.Mutex{}
+		return func() {}
 	}
-	key := mcpSessionKey(serverID, ownerID)
-	r.sessionInitMu.Lock()
-	defer r.sessionInitMu.Unlock()
-	if r.sessionInitLocks == nil {
-		r.sessionInitLocks = make(map[string]*sync.Mutex)
-	}
-	lock := r.sessionInitLocks[key]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		r.sessionInitLocks[key] = lock
-	}
-	return lock
+	return r.sessionInitLocks.lock(mcpSessionKey(serverID, ownerID))
 }
 
 // loadServers reads MCP server entries from config.
@@ -765,13 +753,12 @@ func (r *MCPRegistry) ensureSessionContextMode(ctx context.Context, target *core
 		r.deleteSessionForOwner(target.ID, owner)
 	}
 
-	initLock := r.sessionInitLockForOwner(target.ID, owner)
 	lockWaitStart := time.Now()
-	initLock.Lock()
+	unlockInit := r.sessionInitLockForOwner(target.ID, owner)
 	if waited := time.Since(lockWaitStart); waited > 100*time.Millisecond {
 		log.Printf("[MCPRegistry] ensure_session lock_wait server=%s owner=%q waited=%s", target.ID, owner, waited.Round(time.Millisecond))
 	}
-	defer initLock.Unlock()
+	defer unlockInit()
 	if !strict {
 		if sess, ok := r.getSessionForOwner(target.ID, owner); ok && sess.SessionID != "" {
 			if time.Since(sess.CreatedAt) < 30*time.Minute {

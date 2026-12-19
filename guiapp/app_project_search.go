@@ -39,7 +39,7 @@ var (
 	// taskLifecycleLocks serializes task deletion against durable task-state
 	// writers per normalized project path. A global directory lock would make
 	// one task's binding I/O block every other task's directory operations.
-	taskLifecycleLocks sync.Map
+	taskLifecycleLocks keyedMutexTable
 )
 
 const (
@@ -7690,13 +7690,12 @@ func (a *App) HideTask(projectPath string) {
 // stuck behind that cleanup.
 var deleteTaskDurableStarted func()
 
-func taskLifecycleLock(projectPath string) *sync.Mutex {
+func taskLifecycleLock(projectPath string) func() {
 	key := normalizeRecentTaskPathKey(projectPath)
 	if key == "" {
 		return nil
 	}
-	lock, _ := taskLifecycleLocks.LoadOrStore(key, &sync.Mutex{})
-	return lock.(*sync.Mutex)
+	return taskLifecycleLocks.lock(key)
 }
 
 // tabConversationLock returns the stripe that serializes one tab's durable
@@ -7824,8 +7823,7 @@ func (a *App) DeleteTask(projectPath string) error {
 	func() {
 		lifecycle := taskLifecycleLock(projectPath)
 		if lifecycle != nil {
-			lifecycle.Lock()
-			defer lifecycle.Unlock()
+			defer lifecycle()
 		}
 		a.tabWorkingDirMu.Lock()
 		defer a.tabWorkingDirMu.Unlock()

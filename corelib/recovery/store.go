@@ -10,8 +10,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 )
 
 // Recipe is a verified strategy for a surface: declarative parameters only,
@@ -77,7 +78,9 @@ const (
 	maxProvenance       = 6
 )
 
-var pathMu sync.Map // path -> *sync.Mutex (in-process; the file lock covers processes)
+// pathMu serializes in-process updates to one scope file; the file lock covers
+// processes. Each path's lock is dropped once its last update finishes.
+var pathMu keyedlock.Table
 
 func (s *Store) path(scope string) string {
 	sum := sha256.Sum256([]byte("recovery\x00" + scope))
@@ -117,10 +120,8 @@ func (s *Store) update(scope string, fn func(f *scopeFile) (bool, error)) error 
 		return fmt.Errorf("%w: %v", ErrLedger, err)
 	}
 	p := s.path(scope)
-	m, _ := pathMu.LoadOrStore(p, &sync.Mutex{})
-	mu := m.(*sync.Mutex)
-	mu.Lock()
-	defer mu.Unlock()
+	unlockPath := pathMu.Lock(p)
+	defer unlockPath()
 	unlock, err := lockFile(p + ".lock")
 	if err != nil {
 		return fmt.Errorf("%w: lock: %v", ErrLedger, err)

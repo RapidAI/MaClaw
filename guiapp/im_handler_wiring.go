@@ -116,7 +116,7 @@ type IMMessageHandler struct {
 	// outside the lock so a long transcript does not stall a clear; the
 	// publish does not, so a second caller cannot observe a resolved
 	// session with an empty map and treat a restored full task as light.
-	parentExecutionGate sync.Map // map[string]*sync.Mutex
+	parentExecutionGate keyedMutexTable
 	// parentHydrateFlights collapses concurrent restores of one session
 	// onto a single history read.
 	parentHydrateFlights sync.Map // map[string]*parentHydrateFlight

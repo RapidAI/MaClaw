@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/botlog"
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 	"github.com/hashicorp/yamux"
 	"golang.org/x/crypto/ssh"
 )
@@ -171,7 +172,7 @@ type Agent struct {
 
 	mu     sync.Mutex
 	grants map[string]time.Time
-	locks  map[string]*sync.Mutex
+	locks  keyedlock.Table
 }
 
 // onceTTL is how long a "once" answer covers the same class. A path outside
@@ -189,20 +190,6 @@ func (a *Agent) settings() Settings {
 		return Settings{}
 	}
 	return a.Load().Normalize()
-}
-
-func (a *Agent) keyLock(key string) *sync.Mutex {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.locks == nil {
-		a.locks = map[string]*sync.Mutex{}
-	}
-	l := a.locks[key]
-	if l == nil {
-		l = &sync.Mutex{}
-		a.locks[key] = l
-	}
-	return l
 }
 
 func (a *Agent) granted(key string, s Settings) bool {
@@ -243,9 +230,8 @@ func (a *Agent) approve(ctx context.Context, s Settings, caller Caller, kind, bo
 	if a.granted(key, s) || (caller == CallerMBot && a.granted(legacyKey, s)) {
 		return nil
 	}
-	l := a.keyLock(key)
-	l.Lock()
-	defer l.Unlock()
+	unlockApprove := a.locks.Lock(key)
+	defer unlockApprove()
 	fresh := a.settings()
 	if a.accessFor(fresh, caller, kind) == AccessModeDenied {
 		return errCallerDeniedForKind(caller, kind)

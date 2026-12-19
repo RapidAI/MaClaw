@@ -13,6 +13,7 @@ import (
 	"time"
 
 	coreim "github.com/RapidAI/CodeClaw/corelib/im"
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 )
 
 // Metadata keys written by MaClaw GUI third-party gateway for reliable turn ends.
@@ -48,7 +49,7 @@ type Bridge struct {
 	// in-flight prompt cancel channels keyed by sessionId
 	cancels map[string]context.CancelFunc
 	// per-session prompt serialization
-	promptMu map[string]*sync.Mutex
+	promptMu keyedlock.Table
 	ready    bool
 	readyErr error
 }
@@ -92,7 +93,6 @@ func NewBridge(opts BridgeOptions) (*Bridge, error) {
 		log:      lg,
 		sessions: map[string]*bridgeSession{},
 		cancels:  map[string]context.CancelFunc{},
-		promptMu: map[string]*sync.Mutex{},
 	}, nil
 }
 
@@ -237,7 +237,6 @@ func (b *Bridge) onSessionNew(raw json.RawMessage) (any, *RPCError) {
 		Cursor:         "0",
 		CreatedAt:      time.Now(),
 	}
-	b.promptMu[id] = &sync.Mutex{}
 	b.mu.Unlock()
 
 	return SessionNewResult{SessionID: id}, nil
@@ -260,17 +259,6 @@ func (b *Bridge) onSessionCancel(raw json.RawMessage) {
 	}
 }
 
-func (b *Bridge) sessionPromptLock(sid string) *sync.Mutex {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	m := b.promptMu[sid]
-	if m == nil {
-		m = &sync.Mutex{}
-		b.promptMu[sid] = m
-	}
-	return m
-}
-
 func (b *Bridge) onSessionPrompt(raw json.RawMessage) (any, *RPCError) {
 	var params SessionPromptParams
 	if err := json.Unmarshal(raw, &params); err != nil {
@@ -285,11 +273,11 @@ func (b *Bridge) onSessionPrompt(raw json.RawMessage) (any, *RPCError) {
 		return nil, newRPCError(CodeInvalidParams, "prompt has no text content")
 	}
 
-	lock := b.sessionPromptLock(sid)
-	if !lock.TryLock() {
+	unlockPrompt, ok := b.promptMu.TryLock(sid)
+	if !ok {
 		return nil, newRPCError(CodeInvalidParams, "session busy: another prompt is in progress")
 	}
-	defer lock.Unlock()
+	defer unlockPrompt()
 
 	b.mu.Lock()
 	sess := b.sessions[sid]
@@ -358,11 +346,11 @@ func (b *Bridge) onSessionPrompt(raw json.RawMessage) (any, *RPCError) {
 
 func (b *Bridge) pumpOutgoing(ctx context.Context, sessionID, conv, promptMsgID string, cursor *string) (stopReason string, err error) {
 	var (
-		gotFinal      bool
-		gotContent    bool
-		lastActivity  time.Time
-		emptyStreak   int
-		progressOnly  bool
+		gotFinal     bool
+		gotContent   bool
+		lastActivity time.Time
+		emptyStreak  int
+		progressOnly bool
 	)
 	lastActivity = time.Now()
 

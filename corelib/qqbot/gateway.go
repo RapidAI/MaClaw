@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 	"github.com/RapidAI/CodeClaw/corelib/progress"
 	"github.com/gorilla/websocket"
 	silk "github.com/wdvxdr1123/go-silk"
@@ -109,8 +110,8 @@ type Gateway struct {
 
 	// Per-user message processing locks — ensures messages from the same
 	// user are handled sequentially while different users run concurrently.
-	userLocks   map[string]*sync.Mutex
-	userLocksMu sync.Mutex
+	// Lock entries are dropped once their last handler finishes.
+	userLocks keyedlock.Table
 
 	// handlerWg tracks in-flight message handlers. Stop does not wait on it;
 	// an agent turn must not block the caller after the socket is closed.
@@ -137,10 +138,9 @@ type wsPayload struct {
 // NewGateway creates a new QQ Bot gateway.
 func NewGateway(config Config, handler MessageHandler) *Gateway {
 	return &Gateway{
-		config:    config,
-		handler:   handler,
-		client:    &http.Client{Timeout: 60 * time.Second},
-		userLocks: make(map[string]*sync.Mutex),
+		config:  config,
+		handler: handler,
+		client:  &http.Client{Timeout: 60 * time.Second},
 	}
 }
 
@@ -249,18 +249,6 @@ func (g *Gateway) emitStatus(status string) {
 	if g.onStatus != nil {
 		g.onStatus(status)
 	}
-}
-
-// userLock returns a per-user mutex, creating one if it doesn't exist yet.
-func (g *Gateway) userLock(userKey string) *sync.Mutex {
-	g.userLocksMu.Lock()
-	defer g.userLocksMu.Unlock()
-	ul, ok := g.userLocks[userKey]
-	if !ok {
-		ul = &sync.Mutex{}
-		g.userLocks[userKey] = ul
-	}
-	return ul
 }
 
 // UpdateConfig updates the gateway config. Caller should Stop/Start to apply.
@@ -614,11 +602,10 @@ func (g *Gateway) handleC2CMessage(data json.RawMessage) {
 			}
 		}
 
-		ul := g.userLock(openID)
 		g.handlerWg.Add(1)
 		go func() {
 			defer g.handlerWg.Done()
-			locked := ul.TryLock()
+			unlockUser, locked := g.userLocks.TryLock(openID)
 			if !locked {
 				// Try interrupt handler before blocking.
 				if g.interruptHandler != nil && incoming.Text != "" {
@@ -647,9 +634,9 @@ func (g *Gateway) handleC2CMessage(data json.RawMessage) {
 						})
 					}
 				}
-				ul.Lock()
+				unlockUser = g.userLocks.Lock(openID)
 			}
-			defer ul.Unlock()
+			defer unlockUser()
 			g.handler(incoming)
 		}()
 	}

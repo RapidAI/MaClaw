@@ -7824,7 +7824,7 @@ var (
 	codegraphInstallBusy        bool
 	codegraphInstallRetryAt     time.Time
 	codegraphIndexMu            sync.Mutex
-	codegraphIndexLocks         = map[string]*sync.Mutex{}
+	codegraphIndexLocks         keyedMutexTable
 	codegraphIndexBuilding      = map[string]bool{}
 	codegraphIndexFailed        = map[string]bool{}
 	remoteCodegraphBootstrapTry sync.Map
@@ -8154,15 +8154,7 @@ func codegraphLockProject(root string) func() {
 	if key == "" {
 		return func() {}
 	}
-	codegraphIndexMu.Lock()
-	mu := codegraphIndexLocks[key]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		codegraphIndexLocks[key] = mu
-	}
-	codegraphIndexMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
+	return codegraphIndexLocks.lock(key)
 }
 
 func codegraphIndexReady(root string) bool {

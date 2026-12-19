@@ -296,11 +296,10 @@ func releaseCloudWorkspaceProcessLockGuard(guardPath string) {
 }
 
 var (
-	cloudWorkspaceMountMu        sync.Mutex
-	cloudWorkspaceMounts         = map[string]*cloudWorkspaceHeldMount{}
-	cloudWorkspaceByLocal        = map[string]string{}
-	cloudWorkspacePrepareLocksMu sync.Mutex
-	cloudWorkspacePrepareLocks   = map[string]*sync.Mutex{}
+	cloudWorkspaceMountMu      sync.Mutex
+	cloudWorkspaceMounts       = map[string]*cloudWorkspaceHeldMount{}
+	cloudWorkspaceByLocal      = map[string]string{}
+	cloudWorkspacePrepareLocks keyedMutexTable
 
 	cloudWorkspaceBackgroundDisabled     bool
 	cloudWorkspaceConfirmStealFn         func(holder string) bool
@@ -310,15 +309,7 @@ var (
 
 func lockCloudWorkspacePrepare(workspaceID string) func() {
 	workspaceID = strings.TrimSpace(workspaceID)
-	cloudWorkspacePrepareLocksMu.Lock()
-	lock := cloudWorkspacePrepareLocks[workspaceID]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		cloudWorkspacePrepareLocks[workspaceID] = lock
-	}
-	cloudWorkspacePrepareLocksMu.Unlock()
-	lock.Lock()
-	return lock.Unlock
+	return cloudWorkspacePrepareLocks.lock(workspaceID)
 }
 
 func resetCloudWorkspaceMounts() {

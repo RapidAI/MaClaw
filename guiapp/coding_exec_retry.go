@@ -1239,7 +1239,7 @@ func codingChildReviewTargetsReady(store codingruntime.Store, cp codingExecCheck
 // user so two children finishing at once cannot launch duplicate reviews.
 // A manual 「审阅子任务结果」 still races through the durable
 // lease/continuation gates and reports in-progress/consumed, unchanged.
-var codingAutoChildReviewLocks sync.Map // userID → *sync.Mutex
+var codingAutoChildReviewLocks keyedMutexTable
 
 // autoResumeCodingChildReviewIfReady is invoked by each detached read-only
 // child after its bounded result lands. Only the last-finishing child sees a
@@ -1259,10 +1259,8 @@ func autoResumeCodingChildReviewIfReady(h *IMMessageHandler, userID, parentTaskI
 			log.Printf("[coding-child-review] auto resume panic user=%s parent=%s: %v", userID, parentTaskID, rec)
 		}
 	}()
-	lockValue, _ := codingAutoChildReviewLocks.LoadOrStore(userID, &sync.Mutex{})
-	lock := lockValue.(*sync.Mutex)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := codingAutoChildReviewLocks.lock(userID)
+	defer unlock()
 	store := h.app.ensureCodingRuntimeStore()
 	if store == nil {
 		return

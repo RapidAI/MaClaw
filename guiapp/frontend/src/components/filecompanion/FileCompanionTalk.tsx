@@ -202,6 +202,7 @@ export function dropTalkForTokens(tokens: string[]) {
 export function forgetTalkPath(path: string) {
     selectedRoom.delete(path);
     modes.delete(path);
+    pathRooms.delete(path);
     quotes.delete(path);
     offers.delete(path);
     emitTalk();

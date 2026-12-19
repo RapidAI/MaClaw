@@ -5,6 +5,7 @@ import {
     FileCompanionTalkPane,
     mergeTalkTail,
     dropTalkForTokens,
+    forgetTalkPath,
     noteTalkBroadcast,
     noteTalkGroups,
     noteTalkRevision,
@@ -18,6 +19,7 @@ import {
     sendTalkLine,
     talkArrivalCount,
     talkBodyProblem,
+    talkMode,
     talkOriginUnsupported,
     talkRooms,
     talkTail,
@@ -690,6 +692,16 @@ describe("file companion talk", () => {
         });
         expect(talkTail(token)).toBeUndefined();
         expect(screen.queryByText("晚到")).toBeNull();
+    });
+
+    it("forgets path-scoped talk state when the file tab closes", () => {
+        const path = "C:/closed.pdf";
+        const token = "cd_0123456789abcdef0123456789abcdef";
+        setTalkMode(path, "talk");
+        selectedTalkRoom(path, [{ token, mine: true }]);
+        forgetTalkPath(path);
+        expect(talkMode(path)).toBe("discussion");
+        expect(selectedTalkRoom(path, [{ token, mine: true }])).toBe(token);
     });
 
     it("keeps a line typed while the previous send is still in flight", async () => {

@@ -221,9 +221,8 @@ func (a *App) fileCompanionWritePaperPDF(canonical, sessionID, requestID, markdo
 	// One session shares the figures cache. Hold its build lock across the
 	// name pick, embed, generation, and the rename. Two builds must not both
 	// choose the unversioned PDF. chatMu is taken only for the rename.
-	build := a.fileCompanionPaperBuildLock(sessionID)
-	build.Lock()
-	defer build.Unlock()
+	unlockBuild := a.fileCompanionPaperBuildLock(sessionID)
+	defer unlockBuild()
 	output := fileCompanionNextPaperOutput(dir, fileCompanionCoverFileStem(canonical))
 	sourceAbs, _ := filepath.Abs(canonical)
 	outAbs, _ := filepath.Abs(output)

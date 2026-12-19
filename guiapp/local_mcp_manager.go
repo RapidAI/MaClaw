@@ -26,7 +26,7 @@ type LocalMCPManager struct {
 	mu           sync.RWMutex
 	clients      map[string]*LocalMCPClient            // shared clients keyed by server ID
 	ownerClients map[string]map[string]*LocalMCPClient // server ID -> owner ID -> dedicated client
-	startLocks   map[string]*sync.Mutex
+	startLocks   keyedMutexTable
 	ctx          context.Context
 	cancel       context.CancelFunc
 }
@@ -38,7 +38,6 @@ func NewLocalMCPManager(registry *MCPRegistry) *LocalMCPManager {
 		registry:     registry,
 		clients:      make(map[string]*LocalMCPClient),
 		ownerClients: make(map[string]map[string]*LocalMCPClient),
-		startLocks:   make(map[string]*sync.Mutex),
 		ctx:          ctx,
 		cancel:       cancel,
 	}
@@ -355,18 +354,8 @@ func (m *LocalMCPManager) recordRuntimeSyncReady(serverID string) error {
 	return nil
 }
 
-func (m *LocalMCPManager) startLockForKey(key string) *sync.Mutex {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.startLocks == nil {
-		m.startLocks = make(map[string]*sync.Mutex)
-	}
-	lock := m.startLocks[key]
-	if lock == nil {
-		lock = &sync.Mutex{}
-		m.startLocks[key] = lock
-	}
-	return lock
+func (m *LocalMCPManager) startLockForKey(key string) func() {
+	return m.startLocks.lock(key)
 }
 
 // GetAllTools returns tool definitions from all running local MCP servers,
@@ -493,9 +482,8 @@ func (m *LocalMCPManager) startSharedClient(serverID string) (*LocalMCPClient, e
 		return existing, nil
 	}
 
-	startLock := m.startLockForKey(serverID)
-	startLock.Lock()
-	defer startLock.Unlock()
+	unlockStart := m.startLockForKey(serverID)
+	defer unlockStart()
 
 	// Re-check under the start lock: a concurrent sync or owner start may have
 	// produced a live process while this caller waited for the lock.
@@ -581,13 +569,12 @@ func (m *LocalMCPManager) clientForOwner(serverID, ownerID string) (*LocalMCPCli
 	}
 	m.mu.RUnlock()
 
-	startLock := m.startLockForKey(serverID + "\x00" + ownerID)
 	lockWaitStart := time.Now()
-	startLock.Lock()
+	unlockStart := m.startLockForKey(serverID + "\x00" + ownerID)
 	if waited := time.Since(lockWaitStart); waited > 100*time.Millisecond {
 		log.Printf("[LocalMCP] owner start lock waited server=%s owner=%q waited=%s", serverID, ownerID, waited.Round(time.Millisecond))
 	}
-	defer startLock.Unlock()
+	defer unlockStart()
 	m.mu.RLock()
 	if byOwner := m.ownerClients[serverID]; byOwner != nil {
 		if client := byOwner[ownerID]; client != nil && client.IsRunning() {
@@ -690,7 +677,6 @@ func (m *LocalMCPManager) StopAll() {
 	}
 	m.clients = make(map[string]*LocalMCPClient)
 	m.ownerClients = make(map[string]map[string]*LocalMCPClient)
-	m.startLocks = make(map[string]*sync.Mutex)
 }
 
 // StopServer terminates the shared and owner-scoped clients for one server.

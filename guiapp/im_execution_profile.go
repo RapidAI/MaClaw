@@ -5,7 +5,6 @@ import (
 	"log"
 	"regexp"
 	"strings"
-	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -1005,10 +1004,7 @@ func (h *IMMessageHandler) lockParentExecution(userID string) func() {
 	if h == nil || userID == "" {
 		return func() {}
 	}
-	v, _ := h.parentExecutionGate.LoadOrStore(userID, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	return h.parentExecutionGate.lock(userID)
 }
 
 // parentHydrateFlight is one in-progress history read for a session.

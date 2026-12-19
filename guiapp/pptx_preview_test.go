@@ -18,10 +18,24 @@ func TestPptxPreviewLockFoldsWindowsCase(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip()
 	}
-	a := pptxPreviewLock(`D:\Deck\A.pptx`)
-	b := pptxPreviewLock(`d:\deck\a.pptx`)
-	if a != b {
+	unlock := pptxPreviewLock(`D:\Deck\A.pptx`)
+	defer unlock()
+	acquired := make(chan func(), 1)
+	go func() {
+		acquired <- pptxPreviewLock(`d:\deck\a.pptx`)
+	}()
+	select {
+	case second := <-acquired:
+		second()
 		t.Fatal("preview lock split by case")
+	case <-time.After(50 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case second := <-acquired:
+		second()
+	case <-time.After(2 * time.Second):
+		t.Fatal("preview lock was not released")
 	}
 }
 

@@ -502,9 +502,8 @@ func (a *App) fileCompanionWriteTeachingPDFs(canonical, sessionID, requestID, ki
 			return "", nil, errors.New("不能覆盖当前文件")
 		}
 	}
-	build := a.fileCompanionPaperBuildLock(sessionID)
-	build.Lock()
-	defer build.Unlock()
+	unlockBuild := a.fileCompanionPaperBuildLock(sessionID)
+	defer unlockBuild()
 	stage, err := os.MkdirTemp(dir, "teaching-stage-")
 	if err != nil {
 		return "", nil, err

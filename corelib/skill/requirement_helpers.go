@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 	"github.com/RapidAI/CodeClaw/corelib/pyenv"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
@@ -414,22 +415,21 @@ var installNpmPkgInDir = defaultInstallNpmPkgInDir
 // npmDirLocks serializes npm install operations per directory.
 // npm's node_modules management is not concurrency-safe — concurrent
 // installs to the same directory can corrupt package-lock.json and
-// node_modules structure.
-var npmDirLocks sync.Map // map[string]*sync.Mutex
+// node_modules structure. Each directory's lock is dropped once its last
+// install finishes.
+var npmDirLocks keyedlock.Table
 
-func npmDirLock(dir string) *sync.Mutex {
+func npmDirLock(dir string) func() {
 	key := strings.ToLower(filepath.Clean(strings.TrimSpace(dir)))
 	if key == "" {
 		key = "__cwd__"
 	}
-	actual, _ := npmDirLocks.LoadOrStore(key, &sync.Mutex{})
-	return actual.(*sync.Mutex)
+	return npmDirLocks.Lock(key)
 }
 
 func defaultInstallNpmPkgInDir(pkg, dir string) error {
-	mu := npmDirLock(dir)
-	mu.Lock()
-	defer mu.Unlock()
+	unlockNpm := npmDirLock(dir)
+	defer unlockNpm()
 
 	cmd := coretool.Command("npm", "install", "--silent", pkg)
 	if dir != "" {

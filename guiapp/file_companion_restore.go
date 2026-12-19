@@ -25,8 +25,8 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/doclayout"
 	"github.com/RapidAI/CodeClaw/corelib/formula"
 	"github.com/RapidAI/CodeClaw/corelib/tablestruct"
-	gopdf2 "github.com/VantageDataChat/GoPDF2"
 	"github.com/RapidAI/CodeClaw/guiapp/wruntime"
+	gopdf2 "github.com/VantageDataChat/GoPDF2"
 )
 
 // fileCompanionRestoreRecognize replaces PP-OCRv6 in tests. It receives the
@@ -1706,11 +1706,12 @@ func (r *companionConvertRun) waitFor(timeout time.Duration) (FileCompanionConve
 // The goroutine releases that lock before it delivers the result.
 func (a *App) launchCompanionConvert(caller, canonical, dest string, unlock func()) {
 	run := &companionConvertRun{}
-	gate := companionRestoreGateFor(canonical)
+	gate, releaseGate := companionRestoreGates.acquire(canonical)
 	gate.mu.Lock()
 	gate.run = run
 	gate.mu.Unlock()
 	go func() {
+		defer releaseGate()
 		// Release the convert lock before waking waiters. A waiter that goes
 		// on to start the next click must not observe the finished run as busy.
 		unlocked := false
@@ -1765,10 +1766,11 @@ func (a *App) waitFileCompanionConvert(path string, timeout time.Duration) (File
 	if err != nil {
 		return FileCompanionConvertResult{Message: err.Error()}, false
 	}
-	gate := companionRestoreGateFor(canonical)
+	gate, release := companionRestoreGates.acquire(canonical)
 	gate.mu.Lock()
 	run := gate.run
 	gate.mu.Unlock()
+	release()
 	return run.waitFor(timeout)
 }
 
@@ -1783,25 +1785,119 @@ type companionRestoreGate struct {
 	run  *companionConvertRun
 }
 
-var companionRestoreGates sync.Map
+// companionRestoreGateMaxEntries bounds the idle gates kept after their
+// operations finish. A recent finished run stays reachable for
+// waitFileCompanionConvert; the least recently used idle gate is dropped when
+// another document needs a gate. An active gate (a conversion, a batch
+// restore, or a waiter) is never evicted.
+const companionRestoreGateMaxEntries = 64
 
-func companionRestoreGateFor(canonical string) *companionRestoreGate {
-	value, _ := companionRestoreGates.LoadOrStore(canonical, &companionRestoreGate{})
-	return value.(*companionRestoreGate)
+type companionRestoreGateSlot struct {
+	gate     companionRestoreGate
+	refs     int
+	lastUsed uint64
+}
+
+type companionRestoreGateTable struct {
+	mu      sync.Mutex
+	seq     uint64
+	entries map[string]*companionRestoreGateSlot
+}
+
+var companionRestoreGates companionRestoreGateTable
+
+func (t *companionRestoreGateTable) acquire(canonical string) (*companionRestoreGate, func()) {
+	t.mu.Lock()
+	if t.entries == nil {
+		t.entries = make(map[string]*companionRestoreGateSlot)
+	}
+	slot := t.entries[canonical]
+	if slot == nil {
+		// A burst of active gates can push the table over the cap; once they
+		// drain, the next new gate brings it back to the idle cap instead of
+		// leaving the excess in place.
+		for len(t.entries) >= companionRestoreGateMaxEntries {
+			if !t.evictOldestIdleLocked(canonical) {
+				break
+			}
+		}
+		slot = &companionRestoreGateSlot{}
+		t.entries[canonical] = slot
+	}
+	slot.refs++
+	t.seq++
+	slot.lastUsed = t.seq
+	t.mu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			t.mu.Lock()
+			slot.refs--
+			if slot.refs == 0 {
+				// A long conversion is used through its finish, not only when it
+				// started; keep the gate that just finished ahead of older idle ones.
+				t.seq++
+				slot.lastUsed = t.seq
+			}
+			t.mu.Unlock()
+		})
+	}
+	return &slot.gate, release
+}
+
+// evictOldestIdleLocked drops the least recently used unreferenced gate. It
+// returns false when every remaining gate is active.
+func (t *companionRestoreGateTable) evictOldestIdleLocked(keep string) bool {
+	var oldestKey string
+	var oldest *companionRestoreGateSlot
+	for key, slot := range t.entries {
+		if key == keep || slot.refs > 0 {
+			continue
+		}
+		if oldest == nil || slot.lastUsed < oldest.lastUsed {
+			oldest = slot
+			oldestKey = key
+		}
+	}
+	if oldest == nil {
+		return false
+	}
+	delete(t.entries, oldestKey)
+	return true
+}
+
+func (t *companionRestoreGateTable) count() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.entries)
 }
 
 func lockCompanionConvert(canonical string) (func(), bool) {
-	gate := companionRestoreGateFor(canonical)
+	gate, release := companionRestoreGates.acquire(canonical)
 	if !gate.busy.TryLock() {
+		release()
 		return func() {}, false
 	}
-	return gate.busy.Unlock, true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			gate.busy.Unlock()
+			release()
+		})
+	}, true
 }
 
 func lockCompanionRestoreWork(canonical string) func() {
-	gate := companionRestoreGateFor(canonical)
+	gate, release := companionRestoreGates.acquire(canonical)
 	gate.work.Lock()
-	return gate.work.Unlock
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			gate.work.Unlock()
+			release()
+		})
+	}
 }
 
 // convertScannedCompanionPDF recognizes every page of one click. The caller

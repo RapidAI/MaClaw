@@ -4,9 +4,9 @@ import (
 	"context"
 	"log"
 	"strings"
-	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 	"github.com/RapidAI/CodeClaw/corelib/oauth"
 )
 
@@ -14,24 +14,14 @@ import (
 // Concurrent turns share one refresh token; the supported set keeps a
 // non-rotating refresh token, so overlapping refreshes are safe but wasteful
 // — one at a time is enough.
-var oauthRefreshLocks = struct {
-	sync.Mutex
-	byProvider map[string]*sync.Mutex
-}{byProvider: map[string]*sync.Mutex{}}
+var oauthRefreshLocks keyedlock.Table
 
 // refreshProviderTokenForTurn is the test seam for the oauth dispatch.
 var refreshProviderTokenForTurn = oauth.RefreshProviderTokenForTurn
 
-func oauthRefreshLock(provider corelib.MaclawLLMProvider) *sync.Mutex {
+func oauthRefreshLock(provider corelib.MaclawLLMProvider) func() {
 	key := strings.ToLower(strings.TrimSpace(provider.Name))
-	oauthRefreshLocks.Lock()
-	defer oauthRefreshLocks.Unlock()
-	mu, ok := oauthRefreshLocks.byProvider[key]
-	if !ok {
-		mu = &sync.Mutex{}
-		oauthRefreshLocks.byProvider[key] = mu
-	}
-	return mu
+	return oauthRefreshLocks.Lock(key)
 }
 
 // RefreshExpiringOAuthProviderTokens refreshes the OAuth provider rows of cfg
@@ -53,10 +43,9 @@ func RefreshExpiringOAuthProviderTokens(ctx context.Context, cfg corelib.AppConf
 		if !oauth.NeedsRefresh(provider) {
 			continue
 		}
-		mu := oauthRefreshLock(provider)
-		mu.Lock()
+		unlockRefresh := oauthRefreshLock(provider)
 		next, refreshed, refreshErr := refreshProviderTokenForTurn(ctx, provider)
-		mu.Unlock()
+		unlockRefresh()
 		if refreshErr != nil {
 			log.Printf("[llm-oauth] refresh for %s failed: %v", strings.TrimSpace(provider.Name), refreshErr)
 			continue

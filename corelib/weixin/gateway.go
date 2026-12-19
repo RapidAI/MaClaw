@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/i18n"
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 	"github.com/RapidAI/CodeClaw/corelib/maclawpath"
 	"github.com/RapidAI/CodeClaw/corelib/progress"
 	silk "github.com/wdvxdr1123/go-silk"
@@ -466,8 +467,8 @@ type Gateway struct {
 
 	// Per-user message processing locks — ensures messages from the same
 	// user are handled sequentially while different users run concurrently.
-	userLocks   map[string]*sync.Mutex
-	userLocksMu sync.Mutex
+	// Lock entries are dropped once their last handler finishes.
+	userLocks keyedlock.Table
 
 	// Rate-limit queue notifications: at most one per user per 30s.
 	queueNoticeMu    sync.Mutex
@@ -506,7 +507,6 @@ func NewGateway(config Config, handler MessageHandler) *Gateway {
 		client:             &http.Client{},
 		ctxTokens:          newContextTokenCache(),
 		sessionPersistPath: persistPath,
-		userLocks:          make(map[string]*sync.Mutex),
 		queueNoticeTimes:   make(map[string]time.Time),
 		correctionStore:    progress.NewCorrectionStore(),
 	}
@@ -606,9 +606,8 @@ func (g *Gateway) handleCorrectionReply(userID, text, ctxToken string) bool {
 		g.handlerWg.Add(1)
 		go func() {
 			defer g.handlerWg.Done()
-			ul := g.userLock(userID)
-			ul.Lock()
-			defer ul.Unlock()
+			unlockUser := g.userLocks.Lock(userID)
+			defer unlockUser()
 			g.handler(reIncoming)
 		}()
 	}
@@ -645,9 +644,8 @@ func (g *Gateway) scheduleCorrectionFallback(corrID, userID string, msg Incoming
 		g.handlerWg.Add(1)
 		go func() {
 			defer g.handlerWg.Done()
-			ul := g.userLock(userID)
-			ul.Lock()
-			defer ul.Unlock()
+			unlockUser := g.userLocks.Lock(userID)
+			defer unlockUser()
 			g.handler(msg)
 		}()
 	}()
@@ -1000,18 +998,6 @@ func (g *Gateway) pollLoop(ctx context.Context) {
 	}
 }
 
-// userLock returns a per-user mutex, creating one if it doesn't exist yet.
-func (g *Gateway) userLock(userID string) *sync.Mutex {
-	g.userLocksMu.Lock()
-	defer g.userLocksMu.Unlock()
-	ul, ok := g.userLocks[userID]
-	if !ok {
-		ul = &sync.Mutex{}
-		g.userLocks[userID] = ul
-	}
-	return ul
-}
-
 func (g *Gateway) processIncomingMessage(ctx context.Context, msg weixinMessage) {
 	wl := GetWxLog()
 
@@ -1066,7 +1052,6 @@ func (g *Gateway) processIncomingMessage(ctx context.Context, msg weixinMessage)
 	// Dispatch handler in a goroutine so the poll loop is never blocked by
 	// slow handler processing (e.g. LLM calls). A per-user mutex ensures
 	// messages from the same user are still processed sequentially.
-	ul := g.userLock(fromUserID)
 	g.handlerWg.Add(1)
 	go func() {
 		defer g.handlerWg.Done()
@@ -1074,7 +1059,7 @@ func (g *Gateway) processIncomingMessage(ctx context.Context, msg weixinMessage)
 		// Try to acquire the lock with a short deadline. If the lock is
 		// already held (previous message still being processed), send a
 		// one-time queued notification so the user knows the message wasn't lost.
-		locked := ul.TryLock()
+		unlockUser, locked := g.userLocks.TryLock(fromUserID)
 		if !locked {
 			wl.Log("gw.dispatch", "---", fromUserID, "QUEUED lock busy, waiting for previous msg")
 
@@ -1173,9 +1158,9 @@ func (g *Gateway) processIncomingMessage(ctx context.Context, msg weixinMessage)
 				}
 			}
 			// Block until the lock is available.
-			ul.Lock()
+			unlockUser = g.userLocks.Lock(fromUserID)
 		}
-		defer ul.Unlock()
+		defer unlockUser()
 		wl.Log("gw.dispatch", "---", fromUserID, "LOCKED calling handler")
 		g.handler(incoming)
 		wl.Log("gw.dispatch", "---", fromUserID, "DONE handler returned")

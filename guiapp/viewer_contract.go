@@ -61,15 +61,16 @@ var viewerCursors sync.Map // session key -> *atomic.Uint64
 // through wire admission. Two goroutines otherwise allocate cursor 5 then 6,
 // and 6 can be queued or dropped before 5 is admitted; the resync snapshot
 // then moves the reducer past 5 and 5 is discarded.
-var viewerSessionGates sync.Map // session key -> *sync.Mutex
+// Entries exist only while a publisher holds or waits for that session's
+// gate, so a long-lived process does not retain one mutex per session key.
+var viewerSessionGates keyedMutexTable
 
-func viewerSessionLock(sessionKey string) *sync.Mutex {
+func viewerSessionLock(sessionKey string) func() {
 	sessionKey = strings.TrimSpace(sessionKey)
 	if sessionKey == "" {
 		sessionKey = "_"
 	}
-	v, _ := viewerSessionGates.LoadOrStore(sessionKey, &sync.Mutex{})
-	return v.(*sync.Mutex)
+	return viewerSessionGates.lock(sessionKey)
 }
 
 func nextViewerCursor(sessionKey string) uint64 {
@@ -199,9 +200,8 @@ func (a *App) publishViewerEvent(ev viewerEvent) {
 	// and the queue then observe this session in cursor order. The gate is
 	// not r.mu: the writer never takes it, and relayCopy takes r.mu only
 	// after this function has already delivered the local subscriber.
-	gate := viewerSessionLock(ev.SessionKey)
-	gate.Lock()
-	defer gate.Unlock()
+	unlock := viewerSessionLock(ev.SessionKey)
+	defer unlock()
 	if ev.Cursor == 0 {
 		ev.Cursor = nextViewerCursor(ev.SessionKey)
 	}

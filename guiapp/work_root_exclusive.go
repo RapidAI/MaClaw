@@ -46,10 +46,7 @@ type exclusiveCheckout struct {
 	fallback  bool
 }
 
-var (
-	exclusiveCheckouts     sync.Map
-	exclusiveCheckoutLocks sync.Map
-)
+var exclusiveCheckouts sync.Map
 
 var (
 	errExclusiveNotGit           = errors.New("not a git checkout")
@@ -73,13 +70,6 @@ const exclusiveGitWaitDelay = 2 * time.Second
 // runExclusiveGitContext is the process runner behind runExclusiveGit.
 // Tests replace it to force the timeout path.
 var runExclusiveGitContext = execExclusiveGit
-
-func lockExclusiveCheckout(key string) func() {
-	value, _ := exclusiveCheckoutLocks.LoadOrStore(key, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
-}
 
 type liveWorkRootSession struct {
 	taskPath string

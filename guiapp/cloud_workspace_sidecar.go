@@ -162,8 +162,7 @@ var (
 	cloudWorkspaceSidecarMu       sync.Mutex
 	cloudWorkspacePendingSidecars = map[string]cloudWorkspaceSidecarBundle{}
 	cloudWorkspacePendingSessions = map[string]*TabSessionData{}
-	cloudWorkspaceSessionFlushMu  sync.Mutex
-	cloudWorkspaceSessionFlushes  = map[string]*sync.Mutex{}
+	cloudWorkspaceSessionFlushes  keyedMutexTable
 )
 
 func resetCloudWorkspaceSidecarState() {
@@ -171,21 +170,13 @@ func resetCloudWorkspaceSidecarState() {
 	cloudWorkspacePendingSidecars = map[string]cloudWorkspaceSidecarBundle{}
 	cloudWorkspacePendingSessions = map[string]*TabSessionData{}
 	cloudWorkspaceSidecarMu.Unlock()
-	// Keep the lock map intact: replacing it while a flush is waiting could
-	// create two mutexes for the same workspace and reintroduce races.
+	// The keyed lock table is not reset here: replacing it while a flush is
+	// waiting could create two mutexes for the same workspace.
 }
 
 func lockCloudWorkspaceSessionFlush(workspaceID string) func() {
 	workspaceID = strings.TrimSpace(workspaceID)
-	cloudWorkspaceSessionFlushMu.Lock()
-	m := cloudWorkspaceSessionFlushes[workspaceID]
-	if m == nil {
-		m = &sync.Mutex{}
-		cloudWorkspaceSessionFlushes[workspaceID] = m
-	}
-	cloudWorkspaceSessionFlushMu.Unlock()
-	m.Lock()
-	return m.Unlock
+	return cloudWorkspaceSessionFlushes.lock(workspaceID)
 }
 
 func storeCloudWorkspacePendingSidecars(workspaceID string, bundle cloudWorkspaceSidecarBundle) {

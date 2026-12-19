@@ -48,15 +48,15 @@ func rememberPptxExternalPreviewDeck(key, deck string) {
 
 // pptxPreviewLocks serializes renders of the same deck so two panes (or a
 // quick close/reopen) cannot render concurrently into the same cache dir.
-var pptxPreviewLocks sync.Map // map[string]*sync.Mutex
+// An entry exists only while a render (or a reader) holds or waits for it.
+var pptxPreviewLocks keyedMutexTable
 
-func pptxPreviewLock(path string) *sync.Mutex {
+func pptxPreviewLock(path string) func() {
 	path = filepath.Clean(strings.TrimSpace(path))
 	if runtime.GOOS == "windows" {
 		path = strings.ToLower(path)
 	}
-	lock, _ := pptxPreviewLocks.LoadOrStore(path, &sync.Mutex{})
-	return lock.(*sync.Mutex)
+	return pptxPreviewLocks.lock(path)
 }
 
 // pptxPreviewOutputDir is the slide-image cache for a deck. A cloud-workspace
@@ -129,9 +129,8 @@ func (a *App) PptxPreviewEnsure(filePath string) (*pptx.PreviewResult, error) {
 	if !strings.EqualFold(filepath.Ext(cleaned), ".pptx") {
 		return nil, fmt.Errorf("仅支持预览 .pptx 文件: %s", cleaned)
 	}
-	lock := pptxPreviewLock(cleaned)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := pptxPreviewLock(cleaned)
+	defer unlock()
 	// Stat after the lock is held. A mtime taken while waiting would treat a
 	// deck that was just rewritten as still matched by the previous pictures.
 	info, err := os.Stat(cleaned)
@@ -247,9 +246,8 @@ func readStableSlideImage(path string) ([]byte, error) {
 		return os.ReadFile(path)
 	}
 	if deck, ok := deckForSlideImage(path); ok {
-		lock := pptxPreviewLock(deck)
-		lock.Lock()
-		defer lock.Unlock()
+		unlock := pptxPreviewLock(deck)
+		defer unlock()
 		return read()
 	}
 	return read()

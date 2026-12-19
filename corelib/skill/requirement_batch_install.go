@@ -189,9 +189,8 @@ func batchNpmInstallFromPackageJson(violations []Violation, skillDir string, pro
 	log.Printf("[requirement-batch] attempting npm install in %s (%d violations)", skillDir, len(npmViolations))
 
 	// Serialize with per-directory npm lock
-	mu := npmDirLock(skillDir)
-	mu.Lock()
-	defer mu.Unlock()
+	unlockNpm := npmDirLock(skillDir)
+	defer unlockNpm()
 
 	startedAt := time.Now()
 	cmd := coretool.Command("npm", "install", "--omit=dev", "--silent")

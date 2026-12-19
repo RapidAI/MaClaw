@@ -3173,14 +3173,10 @@ func codingParallelLandedKey(landed map[string]bool, path string) bool {
 	return landed[strings.ToLower(filepath.ToSlash(path))]
 }
 
-var codingParallelMergeLocks sync.Map
+var codingParallelMergeLocks keyedMutexTable
 
 func codingParallelMergeLock(gitRoot string) func() {
-	key := normalizeCodingRuntimeRef(gitRoot)
-	value, _ := codingParallelMergeLocks.LoadOrStore(key, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
+	return codingParallelMergeLocks.lock(normalizeCodingRuntimeRef(gitRoot))
 }
 
 // integrateCodingParallelWorktree copies worktree edits onto the primary

@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 	"github.com/RapidAI/CodeClaw/corelib/progress"
 )
 
@@ -86,8 +87,8 @@ type Gateway struct {
 
 	// Per-user message processing locks — ensures messages from the same
 	// user are handled sequentially while different users run concurrently.
-	userLocks   map[string]*sync.Mutex
-	userLocksMu sync.Mutex
+	// Lock entries are dropped once their last handler finishes.
+	userLocks keyedlock.Table
 
 	// handlerWg tracks in-flight handler goroutines so Stop() can wait
 	// for them to finish before returning.
@@ -101,10 +102,9 @@ type Gateway struct {
 // NewGateway creates a new Telegram Bot gateway.
 func NewGateway(config Config, handler MessageHandler) *Gateway {
 	return &Gateway{
-		config:    config,
-		handler:   handler,
-		client:    &http.Client{Timeout: time.Duration(pollTimeout+10) * time.Second},
-		userLocks: make(map[string]*sync.Mutex),
+		config:  config,
+		handler: handler,
+		client:  &http.Client{Timeout: time.Duration(pollTimeout+10) * time.Second},
 	}
 }
 
@@ -170,18 +170,6 @@ func (g *Gateway) emitStatus(status string) {
 	if g.onStatus != nil {
 		g.onStatus(status)
 	}
-}
-
-// userLock returns a per-user mutex, creating one if it doesn't exist yet.
-func (g *Gateway) userLock(userKey string) *sync.Mutex {
-	g.userLocksMu.Lock()
-	defer g.userLocksMu.Unlock()
-	ul, ok := g.userLocks[userKey]
-	if !ok {
-		ul = &sync.Mutex{}
-		g.userLocks[userKey] = ul
-	}
-	return ul
 }
 
 // ---------------------------------------------------------------------------
@@ -289,11 +277,10 @@ func (g *Gateway) pollLoop(ctx context.Context) {
 			}
 
 			userKey := strconv.FormatInt(m.Chat.ID, 10)
-			ul := g.userLock(userKey)
 			g.handlerWg.Add(1)
 			go func() {
 				defer g.handlerWg.Done()
-				locked := ul.TryLock()
+				unlockUser, locked := g.userLocks.TryLock(userKey)
 				if !locked {
 					// Try interrupt handler before blocking.
 					if g.interruptHandler != nil && incoming.Text != "" {
@@ -322,9 +309,9 @@ func (g *Gateway) pollLoop(ctx context.Context) {
 							})
 						}
 					}
-					ul.Lock()
+					unlockUser = g.userLocks.Lock(userKey)
 				}
-				defer ul.Unlock()
+				defer unlockUser()
 				g.handler(incoming)
 			}()
 		}

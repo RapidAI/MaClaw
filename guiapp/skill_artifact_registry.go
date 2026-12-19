@@ -140,7 +140,7 @@ func acquireSkillArtifactRegistryDB(dbPath string) (*sql.DB, error) {
 // artifacts can skip redundant writes. It is in-memory only: after a process
 // restart the first registration writes as before.
 var skillArtifactRegistryWriteFingerprints sync.Map // dbPath+"\x00"+uri -> string
-var skillArtifactRegistryWriteLocks sync.Map        // dbPath+"\x00"+uri -> *sync.Mutex
+var skillArtifactRegistryWriteLocks keyedMutexTable
 
 const skillArtifactRegistryFingerprintCacheMaxEntries = 1024
 
@@ -180,10 +180,7 @@ func skillArtifactRegistryFingerprintKey(dbPath, uri string) string {
 // its mutex is never held while waiting for this lock.
 func lockSkillArtifactRegistryWrite(dbPath, uri string) func() {
 	key := skillArtifactRegistryFingerprintKey(dbPath, uri)
-	gate, _ := skillArtifactRegistryWriteLocks.LoadOrStore(key, &sync.Mutex{})
-	mutex := gate.(*sync.Mutex)
-	mutex.Lock()
-	return mutex.Unlock
+	return skillArtifactRegistryWriteLocks.lock(key)
 }
 
 // skillArtifactRegistryRecordFingerprint hashes every column the upsert would

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/keyedlock"
 )
 
 const (
@@ -78,9 +80,8 @@ type Gateway struct {
 	wg      sync.WaitGroup
 	running bool
 
-	userLocks   map[string]*sync.Mutex
-	userLocksMu sync.Mutex
-	handlerWg   sync.WaitGroup
+	userLocks keyedlock.Table
+	handlerWg sync.WaitGroup
 
 	// cursors are the conversations.history watermark, per conversation.
 	// One global cursor drops a message when a newer conversation advances
@@ -150,7 +151,6 @@ func NewGateway(token, botUserID string, handler MessageHandler) *Gateway {
 		apiBase:         "https://slack.com/api",
 		pollEvery:       3 * time.Second,
 		threadScanEvery: threadScanEvery,
-		userLocks:       make(map[string]*sync.Mutex),
 	}
 }
 
@@ -1046,7 +1046,6 @@ func (g *Gateway) dispatch(msg IncomingMessage) {
 	if g.handler == nil {
 		return
 	}
-	ul := g.userLock(msg.ChannelID)
 	g.handlerWg.Add(1)
 	go func() {
 		defer g.handlerWg.Done()
@@ -1055,21 +1054,10 @@ func (g *Gateway) dispatch(msg IncomingMessage) {
 				log.Printf("[slack/gw] handler panic: %v", rec)
 			}
 		}()
-		ul.Lock()
-		defer ul.Unlock()
+		unlockUser := g.userLocks.Lock(msg.ChannelID)
+		defer unlockUser()
 		g.handler(msg)
 	}()
-}
-
-func (g *Gateway) userLock(key string) *sync.Mutex {
-	g.userLocksMu.Lock()
-	defer g.userLocksMu.Unlock()
-	ul, ok := g.userLocks[key]
-	if !ok {
-		ul = &sync.Mutex{}
-		g.userLocks[key] = ul
-	}
-	return ul
 }
 
 func (g *Gateway) authTest(ctx context.Context) (string, error) {

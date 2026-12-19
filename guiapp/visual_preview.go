@@ -487,9 +487,8 @@ func selectSlidePreviewPaths(paths []string, offset, window int) []string {
 }
 
 func readSlideBlobs(deck string, paths []string) ([][]byte, bool) {
-	lock := pptxPreviewLock(deck)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := pptxPreviewLock(deck)
+	defer unlock()
 	blobs := make([][]byte, 0, len(paths))
 	for _, imagePath := range paths {
 		data, err := os.ReadFile(imagePath)
@@ -602,9 +601,8 @@ func reuseCachedSlidePreview(deck string, slideOffset int) (string, []agent.Tool
 }
 
 func snapshotCachedSlideWindow(deck string, slideOffset int) (names []string, blobs [][]byte, total int, miss string, ok bool) {
-	lock := pptxPreviewLock(deck)
-	lock.Lock()
-	defer lock.Unlock()
+	unlock := pptxPreviewLock(deck)
+	defer unlock()
 	info, err := os.Stat(deck)
 	if err != nil || info.IsDir() {
 		return nil, nil, 0, "", false
