@@ -2029,8 +2029,8 @@ body {
 /* Grayscale the glyph only. The running-task count is a sibling inside
    .sidebar-icon; filtering the wrapper turns that chip gray. The Bot chip
    keeps its theme color, so it is excluded here rather than undone later. */
-.left-nav-item:not(.left-nav-item--ai):not(.left-nav-item--bot) .sidebar-icon > :not(.left-nav-item__badge),
-.left-nav-item:not(.left-nav-item--ai):not(.left-nav-item--bot) img {
+.left-nav-item:not(.left-nav-item--ai):not(.left-nav-item--bot):not(.left-nav-item--skydive) .sidebar-icon > :not(.left-nav-item__badge),
+.left-nav-item:not(.left-nav-item--ai):not(.left-nav-item--bot):not(.left-nav-item--skydive) img {
     filter: grayscale(1) saturate(0) brightness(0.68);
     opacity: 0.96;
 }
@@ -31499,6 +31499,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
    wrapper to 24px makes the badge overflow and paint over the label. */
 .sidebar .left-nav-item--ai .sidebar-icon { width: auto; height: auto; }
 .sidebar .left-nav-item--bot .sidebar-icon { width: auto; height: auto; }
+.sidebar .left-nav-item--skydive .sidebar-icon { width: auto; height: auto; }
 .sidebar .left-nav-item.left-nav-item--bot {
     flex-direction: column;
     justify-content: center;
@@ -31534,6 +31535,23 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .sidebar .left-nav-item.left-nav-item--bot:focus-visible .bot-nav-icon-badge,
 .sidebar .left-nav-item.left-nav-item--bot.active .bot-nav-icon-badge {
     color: var(--theme-primary-strong, var(--theme-primary));
+}
+/* Skydive rail entry: same vertical pill geometry as the Bot entry — bare
+   mark above the label, no chip fill. The generic rail reset above excludes
+   it, so these declarations own its rhythm (min-height 52px / 2px 6px). */
+.sidebar .left-nav-item.left-nav-item--skydive {
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    width: auto;
+    min-height: 52px;
+    margin: 2px 6px;
+    gap: 6px;
+    border-radius: var(--radius-lg);
+    overflow: visible;
+    padding: 6px 0;
+    border: none;
+    text-align: center;
 }
 /* Referral (推荐) rail entry: vertical pill geometry matching the Bot entry —
    bare gift glyph above the label (no chip fill), plus a static attention dot.
