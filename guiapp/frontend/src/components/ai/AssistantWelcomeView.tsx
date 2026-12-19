@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type React from "react";
 import { EventsOn } from "../../../wailsjs/runtime";
-import { EVENT_OPEN_CREATE_CODING_TASK, type OpenCreateCodingTaskDetail } from "../../constants/events";
+import { EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_CREATE_CODING_TASK, type OpenCreateCodingTaskDetail } from "../../constants/events";
+import { getBubaoUnreadCount, subscribeBubaoUnread } from "../layout/bubaoUnread";
+import { getPetSkinOption } from "../petSkins";
 import { resolvePrimaryFilledColors, type Theme } from "./aiAssistantPanelTheme";
 import type { ChatMessage } from "./useAIAssistant";
 import { AssistantInputComposer } from "./AssistantInputComposer";
@@ -234,6 +236,83 @@ function requestCreateCodingTask(
 
 function st(lang: string, en: string, zh: string): string {
     return surfaceText(lang, en, zh);
+}
+
+/** 布宝自己的彩色图标（和标题栏/侧边栏找布宝那个是同一张）。
+ *
+ * 提到模块里：这张图是死的，每次渲染去查一遍只是白费力气。 */
+const BUBAO_WELCOME_ICON = getPetSkinOption("ragdoll").image;
+
+/** 找布宝管家：新任务页标题旁留给布宝的入口。
+ *
+ * 点击把布宝工作台叫到眼前 —— 与标题栏/侧边栏的布宝按钮同一套事件
+ * （EVENT_OPEN_BUBAO_WORKBENCH；打开时未读归零、归家路径收起，都是宿主
+ * 那条监听做的事）。未读角标自己订阅：工作台盖着的时候布宝的汇报只
+ * 重渲染这一个按钮，不拖着整页欢迎视图走。 */
+function WelcomeBubaoEntry({ lang, theme: t }: { lang: string; theme: Theme }) {
+    const unread = useSyncExternalStore(subscribeBubaoUnread, getBubaoUnreadCount, getBubaoUnreadCount);
+    const label = unread > 0
+        ? st(lang, `Bubao, ${unread} unread`, `布宝管家，${unread} 条未读`)
+        : st(lang, "Ask Bubao", "找布宝管家");
+    return (
+        <button
+            type="button"
+            data-testid="welcome-bubao-butler"
+            data-unread={unread > 0 ? "true" : "false"}
+            aria-label={label}
+            title={label}
+            onClick={() => { window.dispatchEvent(new CustomEvent(EVENT_OPEN_BUBAO_WORKBENCH)); }}
+            style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                flexShrink: 0,
+                padding: "4px 12px",
+                borderRadius: 999,
+                border: `1px solid ${t.fieldBorder}`,
+                background: t.fieldBg,
+                color: t.text,
+                fontSize: 12,
+                fontWeight: 500,
+                lineHeight: 1.4,
+                cursor: "pointer",
+                fontFamily: "system-ui, -apple-system, sans-serif",
+            }}
+        >
+            <span aria-hidden="true" style={{ position: "relative", display: "inline-flex", flexShrink: 0 }}>
+                <img
+                    src={BUBAO_WELCOME_ICON}
+                    alt=""
+                    style={{ display: "block", width: 18, height: 18, objectFit: "contain", pointerEvents: "none" }}
+                />
+                {unread > 0 ? (
+                    <span
+                        aria-hidden="true"
+                        style={{
+                            position: "absolute",
+                            top: -4,
+                            right: -5,
+                            minWidth: 14,
+                            height: 14,
+                            padding: "0 3px",
+                            borderRadius: 8,
+                            boxSizing: "border-box",
+                            background: "var(--theme-danger, #b74a4a)",
+                            color: "#fff",
+                            fontSize: 9,
+                            fontWeight: 600,
+                            lineHeight: "14px",
+                            textAlign: "center",
+                            pointerEvents: "none",
+                        }}
+                    >
+                        {unread > 9 ? "9+" : unread}
+                    </span>
+                ) : null}
+            </span>
+            <span>{st(lang, "Ask Bubao", "找布宝管家")}</span>
+        </button>
+    );
 }
 
 /** Multi-path professional icons (24×24) for scenario cards — not single-stroke “AI slop” glyphs. */
@@ -1596,22 +1675,33 @@ export function AssistantWelcomeView({
                 top-clipping when content overflows a short panel. */}
             <div className="mc-welcome-main-content awv-main">
 
-            {/* Workbench headline from the new home design */}
-            <h2 className="mc-welcome__title" style={{
-                margin: 0,
-                fontSize: "13px",
-                fontWeight: 600,
-                color: t.textMuted,
-                textAlign: "center",
-                fontFamily: "system-ui, -apple-system, sans-serif",
-                letterSpacing: "0.01em",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "6px",
-            }}>
-                {st(lang, "What do you want to finish today?", "今天要完成什么？")}
-            </h2>
+            {/* Workbench headline from the new home design.
+                找布宝管家坐在标题旁边一行（外面包一层 flex 行）：按钮不能放进
+                h2 —— 那会改掉 heading 的 accessible name；标题居中由这一行
+                的 justifyContent 接管（awv-main 的 align-items 只管到这一行）。
+                基线对齐：.mc-welcome__title 带着 margin: 28px 0 10px !important
+                （App.css），上下不对称——按盒居中会让按钮比文字光学中心
+                偏高约 9px。基线对齐把图标底边落在标题文字基线上（内联图标
+                的老规矩），按钮的光学中心与文字中心差 ±1px，且不依赖那两个
+                margin 值。 */}
+            <div style={{ width: "100%", display: "flex", alignItems: "baseline", justifyContent: "center", gap: 12 }}>
+                <h2 className="mc-welcome__title" style={{
+                    margin: 0,
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    color: t.textMuted,
+                    textAlign: "center",
+                    fontFamily: "system-ui, -apple-system, sans-serif",
+                    letterSpacing: "0.01em",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "6px",
+                }}>
+                    {st(lang, "What do you want to finish today?", "今天要完成什么？")}
+                </h2>
+                <WelcomeBubaoEntry lang={lang} theme={t} />
+            </div>
 
             {/* Legacy role/clipboard controls stay mounted for existing flows, but
                 are collapsed so the reference home has no toolbar placeholder. */}

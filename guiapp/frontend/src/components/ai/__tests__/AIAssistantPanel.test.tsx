@@ -22,6 +22,7 @@ import { projectSessionKey } from '../aiAssistantPanelSessionUtils';
 import { expertTaskPreviewKey } from '../assistantPreviewState';
 import { noteNonAppendStreamText } from '../streamTextRevision';
 import { noteBubaoReturnCloudTask, noteBubaoReturnTask, resetBubaoReturnTaskForTests } from '../../layout/bubaoReturn';
+import { bumpBubaoUnread, resetBubaoUnreadForTests } from '../../layout/bubaoUnread';
 
 const { openFileOrShowInFolderMock, showItemInFolderMock, openProjectDirectoryMock, loadProjectContextMock, loadProjectConversationHistoryMock, loadProjectTabConversationMock, loadProjectTabIndexMock, createProjectTabSessionMock, cancelSessionForSessionMock, clearAIAssistantHistoryForSessionMock, saveCurrentChatAsTaskMock, suggestCurrentTaskNameMock, renameTaskMock, exportChatPDFMock, listVirtualEmployeesMock, initiateVEConversationMock, addVEToGroupMock, renameGroupDiscussionMock, getConversationBranchPointsMock, patchConfigFieldsMock, getCodingWorkbenchStatusMock, prepareRemoteCodingEnvironmentMock, prepareRemoteOpsDiagnosisEnvironmentMock, setCodingWorkbenchSessionPlanMock, getTabWorkingDirMock, setTabWorkingDirMock, selectWorkingDirMock, startWorkflowTemplateInTabMock, resumeCloudWorkspaceTaskMock, createTaskUnifiedMock, listManagedIndustryExpertsMock, listPendingScopeApprovalsMock, runtimeEventsOnMock, runtimeEventsOffMock } = vi.hoisted(() => ({
     openFileOrShowInFolderMock: vi.fn().mockResolvedValue(undefined),
@@ -1777,6 +1778,42 @@ describe('AIAssistantPanel property tests', () => {
         expect(queryByTestId('welcome-reference-recent-tasks')).toBeNull();
         expect(queryByTestId('welcome-recent-task-list')).toBeNull();
         expect(queryByText('Linux system info tool')).toBeNull();
+    });
+
+    it('offers 找布宝管家 beside the new-task headline; clicking calls Bubao to the workbench', () => {
+        const { getByTestId } = renderPanel({
+            window: { inline: true },
+            state: { messages: [], sending: false, streaming: false, ready: true },
+        });
+
+        // The button is a sibling of the headline, not inside the h2: the
+        // heading's accessible name must stay exactly the question text.
+        expect(screen.getByRole('heading', { level: 2, name: 'What do you want to finish today?' })).toBeTruthy();
+        const button = getByTestId('welcome-bubao-butler');
+        expect(button.getAttribute('title')).toBe('Ask Bubao');
+        expect(button.getAttribute('data-unread')).toBe('false');
+
+        let opened = 0;
+        const onOpen = () => { opened += 1; };
+        window.addEventListener(EVENT_OPEN_BUBAO_WORKBENCH, onOpen);
+        try {
+            fireEvent.click(button);
+            expect(opened).toBe(1);
+
+            // 未读态：盖着工作台时布宝说过的话，按钮以角标报数、label 带条数
+            //（与标题栏那个按钮同一口径）；点击照常把工作台叫过来。
+            act(() => { bumpBubaoUnread(); bumpBubaoUnread(); bumpBubaoUnread(); });
+            expect(button.getAttribute('data-unread')).toBe('true');
+            expect(button.getAttribute('title')).toBe('Bubao, 3 unread');
+            expect(within(button).getByText('3')).toBeTruthy();
+            fireEvent.click(button);
+            expect(opened).toBe(2);
+        } finally {
+            window.removeEventListener(EVENT_OPEN_BUBAO_WORKBENCH, onOpen);
+            // 未读数是模块级 store：不清会串进后面的测试（标题栏按钮清单
+            // 断言的是 'Bubao'，不是 'Bubao, N unread'）。
+            resetBubaoUnreadForTests();
+        }
     });
 
     it('keeps the quick-settings bar on digital-employee (VE) chat tabs', async () => {
