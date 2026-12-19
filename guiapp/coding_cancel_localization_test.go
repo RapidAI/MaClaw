@@ -508,3 +508,51 @@ func TestRemoteCancelSpellingsAndInterruptedCancelRecord(t *testing.T) {
 		t.Fatalf("recovery run result classified as cancel: %+v", rr)
 	}
 }
+
+// A multi-step turn with a crash-recovery interrupt must not count that row
+// as a finished skip: the header said "1 skipped" while the step paragraph
+// asked for a read-only recovery probe and the turn verdict was interrupted.
+func TestMultiStepRecoveryInterruptIsNotCountedAsSkipped(t *testing.T) {
+	withCodingExecLanguage(t, "zh-Hans")
+	results := []v2.TaskRunResult{
+		{TaskIndex: 1, Title: "实现", Status: v2.TaskPassed, Summary: "已完成第一步。"},
+		{TaskIndex: 2, Title: "验证", Status: v2.TaskSkipped, Summary: "Execution interrupted; read-only recovery probe required"},
+	}
+	shown := formatCodingAgentUserFinish(results, false)
+	if !strings.Contains(shown, "完成 1/2 个步骤") || !strings.Contains(shown, "1 个中断待恢复") {
+		t.Fatalf("multi-step recovery outcome = %q", shown)
+	}
+	for _, banned := range []string{"1 个跳过", "recovery probe", "Execution interrupted", "已跳过"} {
+		if strings.Contains(shown, banned) {
+			t.Fatalf("multi-step recovery leaked %q: %q", banned, shown)
+		}
+	}
+	if !strings.Contains(shown, "执行被中断，需要先做只读恢复检查。") {
+		t.Fatalf("multi-step recovery paragraph = %q", shown)
+	}
+	if got := localCodingTurnOutcome(results, nil); got != "interrupted" {
+		t.Fatalf("multi-step recovery turn outcome = %q, want interrupted", got)
+	}
+
+	// A localized recovery summary (e.g. read back from display text) is still
+	// a recovery record, never delivered progress.
+	localized := v2.TaskRunResult{Status: v2.TaskSkipped, Summary: "执行被中断，需要先做只读恢复检查。"}
+	if !codingAgentSummaryIsRecoveryFallback(localized.Summary) || !codingRunResultNeedsRecovery(localized) {
+		t.Fatal("localized recovery summary was not classified as recovery")
+	}
+	if got := localCodingTurnOutcome([]v2.TaskRunResult{localized}, nil); got != "interrupted" {
+		t.Fatalf("localized recovery turn outcome = %q, want interrupted", got)
+	}
+	if got := formatCodingAgentResultParagraph(localized); got != "执行被中断，需要先做只读恢复检查。" {
+		t.Fatalf("localized recovery paragraph = %q", got)
+	}
+
+	// An ordinary skip keeps its skipped label.
+	plain := formatCodingAgentUserFinish([]v2.TaskRunResult{
+		{TaskIndex: 1, Status: v2.TaskPassed, Summary: "done"},
+		{TaskIndex: 2, Status: v2.TaskSkipped, Summary: "skipped"},
+	}, false)
+	if !strings.Contains(plain, "1 个跳过") || strings.Contains(plain, "中断待恢复") {
+		t.Fatalf("ordinary skip outcome = %q", plain)
+	}
+}

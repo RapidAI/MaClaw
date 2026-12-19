@@ -4300,7 +4300,7 @@ func localCodingTurnOutcome(results []v2.TaskRunResult, ctx context.Context) str
 			}
 			if codingRunResultCancelled(rr) {
 				cancelledSteps++
-			} else if codingAgentSummaryIsRecoveryFallback(rr.Summary) || codingAgentSummaryIsRecoveryFallback(rr.Error) {
+			} else if codingRunResultNeedsRecovery(rr) {
 				// A crash/expired-attempt interrupt is an open recovery record,
 				// not a completed turn and not a user stop.
 				interruptedSteps++

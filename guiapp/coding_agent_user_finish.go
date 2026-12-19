@@ -36,10 +36,17 @@ func formatCodingAgentUserFinish(results []v2.TaskRunResult, cancelled bool) str
 }
 
 func codingAgentMultiStepOutcomeLine(results []v2.TaskRunResult, cancelled bool) string {
-	passed, failed, skipped, blocked := 0, 0, 0, 0
+	passed, failed, skipped, blocked, interrupted := 0, 0, 0, 0, 0
 	for _, result := range results {
 		if codingRunResultCancelled(result) {
 			skipped++
+			continue
+		}
+		if codingRunResultNeedsRecovery(result) {
+			// A crash/expired-attempt interrupt is an open recovery record,
+			// not a finished skip; the header must match the step paragraph
+			// and the interrupted turn verdict.
+			interrupted++
 			continue
 		}
 		switch result.Status {
@@ -68,9 +75,12 @@ func codingAgentMultiStepOutcomeLine(results []v2.TaskRunResult, cancelled bool)
 			"未完成：%d 個步驟均失敗。",
 		), total)
 	}
-	details := make([]string, 0, 3)
+	details := make([]string, 0, 4)
 	if failed > 0 {
 		details = append(details, fmt.Sprintf(codingExecText("%d failed", "%d 个失败", "%d 個失敗"), failed))
+	}
+	if interrupted > 0 {
+		details = append(details, fmt.Sprintf(codingExecText("%d interrupted", "%d 个中断待恢复", "%d 個中斷待恢復"), interrupted))
 	}
 	if skipped > 0 {
 		details = append(details, fmt.Sprintf(codingExecText("%d skipped", "%d 个跳过", "%d 個跳過"), skipped))
@@ -631,6 +641,15 @@ func codingResultsCancelled(results []v2.TaskRunResult) bool {
 	return false
 }
 
+// codingRunResultNeedsRecovery reports a skipped row that is an open
+// crash/expired-attempt recovery record rather than an ordinary skip.
+func codingRunResultNeedsRecovery(result v2.TaskRunResult) bool {
+	if result.Status != v2.TaskSkipped || codingRunResultCancelled(result) {
+		return false
+	}
+	return codingAgentSummaryIsRecoveryFallback(result.Summary) || codingAgentSummaryIsRecoveryFallback(result.Error)
+}
+
 // codingAgentSummaryIsCancelFallback reports the stock stop summary the host
 // synthesizes when the model returned no final text.
 func codingAgentSummaryIsCancelFallback(summary string) bool {
@@ -654,9 +673,14 @@ func codingAgentSummaryIsRecoveryFallback(summary string) bool {
 	if lower == "" {
 		return false
 	}
-	return strings.Contains(lower, "read-only recovery probe") ||
+	if strings.Contains(lower, "read-only recovery probe") ||
 		strings.Contains(lower, "recovery probe required") ||
-		strings.Contains(lower, "coding runtime data directory was replaced")
+		strings.Contains(lower, "coding runtime data directory was replaced") {
+		return true
+	}
+	// Display localization must not turn a host recovery record into prose
+	// that later classification reads as the model's delivered progress.
+	return strings.Contains(summary, "只读恢复检查") || strings.Contains(summary, "唯讀復原檢查")
 }
 
 // codingInterruptedRecoveryText is the localized recovery instruction for a
