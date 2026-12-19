@@ -35,7 +35,7 @@ type FinalAnswerFileChangeFact struct {
 // the model's job — but files changed and verifier outcomes are host facts and
 // must not depend on whether the model remembered to mention them.
 func AppendFinalAnswerHostFacts(summary string, filesCreated, filesModified []string, verification []FinalAnswerVerificationFact) string {
-	return appendFinalAnswerHostFacts(summary, filesCreated, filesModified, nil, verification, false)
+	return appendFinalAnswerHostFacts(summary, filesCreated, filesModified, nil, verification, false, nil)
 }
 
 // AppendFinalAnswerHostFactsWithFileChanges is the structured host-fact form
@@ -43,13 +43,25 @@ func AppendFinalAnswerHostFacts(summary string, filesCreated, filesModified []st
 // metadata, never by keyword-scanning model prose; this keeps the mechanism
 // stable across languages and paraphrases.
 func AppendFinalAnswerHostFactsWithFileChanges(summary string, filesCreated, filesModified []string, fileChanges []FinalAnswerFileChangeFact, verification []FinalAnswerVerificationFact) string {
-	return appendFinalAnswerHostFacts(summary, filesCreated, filesModified, fileChanges, verification, true)
+	return appendFinalAnswerHostFacts(summary, filesCreated, filesModified, fileChanges, verification, true, nil)
 }
 
-func appendFinalAnswerHostFacts(summary string, filesCreated, filesModified []string, fileChanges []FinalAnswerFileChangeFact, verification []FinalAnswerVerificationFact, preferTable bool) string {
+// AppendFinalAnswerHostFactsWithFileChangesLang is the same structured
+// host-fact form with an explicit fact language. Callers that know the UI
+// locale use it when the model answer carries no language to infer from (for
+// example an empty summary after a stop or adapter failure), so the host's
+// own file/verification table cannot come out in the wrong language.
+func AppendFinalAnswerHostFactsWithFileChangesLang(summary string, filesCreated, filesModified []string, fileChanges []FinalAnswerFileChangeFact, verification []FinalAnswerVerificationFact, zh bool) string {
+	return appendFinalAnswerHostFacts(summary, filesCreated, filesModified, fileChanges, verification, true, &zh)
+}
+
+func appendFinalAnswerHostFacts(summary string, filesCreated, filesModified []string, fileChanges []FinalAnswerFileChangeFact, verification []FinalAnswerVerificationFact, preferTable bool, factLanguageZh *bool) string {
 	summary = sanitizeFinalAnswerMentionedCommands(strings.TrimSpace(summary), verification)
 	facts := make([]string, 0, 2)
 	zh := finalSummaryMostlyChinese(summary)
+	if factLanguageZh != nil {
+		zh = *factLanguageZh
+	}
 	if fileFact := finalAnswerFileFact(summary, filesCreated, filesModified, fileChanges, zh, preferTable); fileFact != "" {
 		facts = append(facts, fileFact)
 	}

@@ -123,9 +123,21 @@ func codingAgentStepResultHeading(result v2.TaskRunResult, ordinal int) string {
 	return fmt.Sprintf(codingExecText("### Step %d", "### 步骤 %d", "### 步驟 %d"), number)
 }
 
+// codingExecLanguageIsChinese reports a Chinese UI locale (zh-Hans/zh-Hant).
+func codingExecLanguageIsChinese() bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(codingExecCurrentLang())), "zh")
+}
+
 func formatCodingAgentResultParagraph(result v2.TaskRunResult) string {
 	summary := stripCodingAgentAuditSections(result.Summary)
-	summary = codingagent.AppendFinalAnswerHostFactsWithFileChanges(summary, result.FilesCreated, result.FilesModified, codingTaskRunFileChangeFacts(result.FileChanges), codingTaskRunVerificationFacts(result.CommandsRun))
+	if strings.TrimSpace(summary) == "" {
+		// An empty summary gives the host-fact renderer no answer language to
+		// infer from; use the UI locale so a stopped/failed step's file and
+		// verification facts do not come out in the other language.
+		summary = codingagent.AppendFinalAnswerHostFactsWithFileChangesLang(summary, result.FilesCreated, result.FilesModified, codingTaskRunFileChangeFacts(result.FileChanges), codingTaskRunVerificationFacts(result.CommandsRun), codingExecLanguageIsChinese())
+	} else {
+		summary = codingagent.AppendFinalAnswerHostFactsWithFileChanges(summary, result.FilesCreated, result.FilesModified, codingTaskRunFileChangeFacts(result.FileChanges), codingTaskRunVerificationFacts(result.CommandsRun))
+	}
 	err := formatCodingAgentVisibleError(result.Error)
 	title := codingAgentResultTitle(result.Title)
 	files := formatCodingAgentTouchedFiles(result.FilesCreated, result.FilesModified)
@@ -1015,10 +1027,10 @@ func formatCodingAgentTouchedFiles(created, modified []string) string {
 	}
 	parts := make([]string, 0, 2)
 	if len(created) > 0 {
-		parts = append(parts, fmt.Sprintf("Created %s.", compactSubAgentFileList(created, codingSubAgentFileChangeSummaryMax)))
+		parts = append(parts, fmt.Sprintf(codingExecText("Created %s.", "新增 %s。", "新增 %s。"), compactSubAgentFileList(created, codingSubAgentFileChangeSummaryMax)))
 	}
 	if existing := codingAgentExistingModifiedFiles(modified, created); len(existing) > 0 {
-		parts = append(parts, fmt.Sprintf("Updated %s.", compactSubAgentFileList(existing, codingSubAgentFileChangeSummaryMax)))
+		parts = append(parts, fmt.Sprintf(codingExecText("Updated %s.", "更新 %s。", "更新 %s。"), compactSubAgentFileList(existing, codingSubAgentFileChangeSummaryMax)))
 	}
 	return strings.Join(parts, " ")
 }

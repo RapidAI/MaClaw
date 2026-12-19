@@ -636,3 +636,66 @@ func TestMultiStepStopIsNotCountedAsSkipped(t *testing.T) {
 		t.Fatalf("en multi-step stop outcome = %q", en)
 	}
 }
+
+// A failed step that lists its touched files used to print the host's fixed
+// English "Created ..."/"Updated ..." sentences inside a Chinese report.
+func TestFailedStepTouchedFilesFollowUILanguage(t *testing.T) {
+	result := v2.TaskRunResult{
+		Status:       v2.TaskFailed,
+		Summary:      "Completed: created hello_world.cpp and ran it.",
+		Error:        "coding SubAgent quality audit failed: 1 command(s) failed: cl -> break",
+		FilesCreated: []string{"hello_world.cpp"},
+	}
+	withCodingExecLanguage(t, "zh-Hans")
+	zh := formatCodingAgentResultParagraph(result)
+	if !strings.Contains(zh, "新增 hello_world.cpp。") || strings.Contains(zh, "Created hello_world.cpp.") {
+		t.Fatalf("zh failed touched files = %q", zh)
+	}
+	if !strings.Contains(zh, "`cl` 执行失败：break") {
+		t.Fatalf("zh failed error = %q", zh)
+	}
+	withCodingExecLanguage(t, "zh-Hant")
+	hant := formatCodingAgentResultParagraph(result)
+	if !strings.Contains(hant, "新增 hello_world.cpp。") || strings.Contains(hant, "Created hello_world.cpp.") {
+		t.Fatalf("zh-Hant failed touched files = %q", hant)
+	}
+	withCodingExecLanguage(t, "en")
+	en := formatCodingAgentResultParagraph(result)
+	if !strings.Contains(en, "Created hello_world.cpp.") || !strings.Contains(en, "`cl` failed: break") {
+		t.Fatalf("en failed touched files = %q", en)
+	}
+}
+
+// An empty model summary leaves the host-fact table with no answer language
+// to infer; its header used to be English in a Chinese UI.
+func TestEmptySummaryHostFactsFollowUILanguage(t *testing.T) {
+	result := v2.TaskRunResult{Status: v2.TaskPassed, FilesModified: []string{"pkg/fix.go"}}
+	withCodingExecLanguage(t, "zh-Hans")
+	zh := formatCodingAgentResultParagraph(result)
+	if !strings.Contains(zh, "## 文件改动（1 个文件）") || strings.Contains(zh, "## File changes") {
+		t.Fatalf("zh empty-summary host facts = %q", zh)
+	}
+	withCodingExecLanguage(t, "en")
+	en := formatCodingAgentResultParagraph(result)
+	if !strings.Contains(en, "## File changes (1 file)") {
+		t.Fatalf("en empty-summary host facts = %q", en)
+	}
+}
+
+// A legacy checklist snapshot can still hold the adapter's English recovery
+// note as the step note; the display projection localizes it both ways.
+func TestRecoveryChecklistStepNoteIsLocalized(t *testing.T) {
+	withCodingExecLanguage(t, "zh-Hans")
+	zh := codingWorkbenchStepsSnapshot([]codingWorkbenchStepStatus{{Index: 2, Title: "实现", Status: codingStepInterrupted, Summary: "Execution interrupted; read-only recovery probe required"}})
+	if len(zh) != 1 || zh[0].Summary != "执行被中断，需要先做只读恢复检查。" {
+		t.Fatalf("zh recovery checklist note = %+v", zh)
+	}
+	if strings.Contains(zh[0].Summary, "recovery probe") {
+		t.Fatalf("recovery note leaked English: %q", zh[0].Summary)
+	}
+	withCodingExecLanguage(t, "en")
+	en := codingWorkbenchStepsSnapshot([]codingWorkbenchStepStatus{{Index: 2, Status: codingStepInterrupted, Summary: "执行被中断，需要先做只读恢复检查。"}})
+	if len(en) != 1 || en[0].Summary != "Execution interrupted; read-only recovery probe required" {
+		t.Fatalf("en recovery checklist note = %+v", en)
+	}
+}

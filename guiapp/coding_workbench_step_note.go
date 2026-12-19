@@ -57,6 +57,11 @@ func codingStepChecklistNote(summary string) string {
 	if label := codingStepNoteInternalCancelLabel(summary); label != "" {
 		return label
 	}
+	if codingAgentSummaryIsRecoveryFallback(summary) {
+		// A legacy snapshot may still hold the adapter's English recovery
+		// note; the row shows the localized recovery sentence instead.
+		return codingInterruptedRecoveryText()
+	}
 	inFence := false
 	for _, rawLine := range strings.Split(summary, "\n") {
 		line := strings.TrimSpace(rawLine)
