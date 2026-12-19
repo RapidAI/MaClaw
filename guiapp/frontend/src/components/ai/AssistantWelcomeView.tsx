@@ -265,16 +265,23 @@ function WelcomeBubaoEntry({ lang, theme: t }: { lang: string; theme: Theme }) {
             style={{
                 display: "inline-flex",
                 alignItems: "center",
+                justifyContent: "center",
                 gap: 6,
                 flexShrink: 0,
-                padding: "4px 12px",
+                boxSizing: "border-box",
+                // Same height as the heading's font size (shared CSS variable):
+                // the pill tracks the title at every breakpoint instead of
+                // deriving its height from icon + vertical padding.
+                height: "var(--mc-welcome-title-size, 28px)",
+                padding: "0 12px",
                 borderRadius: 999,
                 border: `1px solid ${t.fieldBorder}`,
                 background: t.fieldBg,
                 color: t.text,
                 fontSize: 12,
                 fontWeight: 500,
-                lineHeight: 1.4,
+                lineHeight: 1,
+                whiteSpace: "nowrap",
                 cursor: "pointer",
                 fontFamily: "system-ui, -apple-system, sans-serif",
             }}
@@ -1679,15 +1686,14 @@ export function AssistantWelcomeView({
                 找布宝管家坐在标题旁边一行（外面包一层 flex 行）：按钮不能放进
                 h2 —— 那会改掉 heading 的 accessible name；标题居中由这一行
                 的 justifyContent 接管（awv-main 的 align-items 只管到这一行）。
-                基线对齐：.mc-welcome__title 带着 margin: 28px 0 10px !important
-                （App.css），上下不对称——按盒居中会让按钮比文字光学中心
-                偏高约 9px。基线对齐把图标底边落在标题文字基线上（内联图标
-                的老规矩），按钮的光学中心与文字中心差 ±1px，且不依赖那两个
-                margin 值。 */}
-            <div style={{ width: "100%", display: "flex", alignItems: "baseline", justifyContent: "center", gap: 12 }}>
+                垂直居中而不是基线对齐：按钮高度取 --mc-welcome-title-size（与
+                标题字号同一个变量），居中对齐让药丸的上下沿与标题字身
+                居中重合；标题自带的底边距由 .mc-welcome__title-row 接手，
+                避免不对称 margin 把标题顶偏。 */}
+            <div className="mc-welcome__title-row">
                 <h2 className="mc-welcome__title" style={{
                     margin: 0,
-                    fontSize: "13px",
+                    fontSize: "var(--mc-welcome-title-size, 28px)",
                     fontWeight: 600,
                     color: t.textMuted,
                     textAlign: "center",

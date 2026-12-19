@@ -1792,6 +1792,10 @@ describe('AIAssistantPanel property tests', () => {
         const button = getByTestId('welcome-bubao-butler');
         expect(button.getAttribute('title')).toBe('Ask Bubao');
         expect(button.getAttribute('data-unread')).toBe('false');
+        // 按钮高度直接读标题字号变量，宽屏标题 30px 时药丸不再停在 28px。
+        expect(button.parentElement?.className).toContain('mc-welcome__title-row');
+        expect(button.style.height).toBe('var(--mc-welcome-title-size, 28px)');
+        expect(button.style.boxSizing).toBe('border-box');
 
         let opened = 0;
         const onOpen = () => { opened += 1; };
