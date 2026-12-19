@@ -35,23 +35,30 @@ var guiFuncCallBlock = regexp.MustCompile(`(?s)<\|FunctionCallBegin\|>.*?<\|Func
 var openAICompatibleHTTPStatusRe = regexp.MustCompile(`HTTP\s+(\d+)`)
 
 const (
-	guiThinkOpen          = "<think>"
-	guiThinkClose         = "</think>"
-	guiFuncCallOpen       = "<|FunctionCallBegin|>"
-	guiFuncCallClose      = "<|FunctionCallEnd|>"
-	guiToolCallOpen       = "<tool_call>"
-	guiToolCallClose      = "</tool_call>"
-	guiCodexToolCallOpen  = "<turn: tool_call>"
-	guiCodexToolCallClose = "</turn>"
-	// guiSSEIdleTimeout is the per-read idle watchdog for the guiapp Responses
-	// SSE/WS streams. It matches corelib's tiered stream defaults (§14.7):
-	// 60s to the first body byte and 60s between body bytes. The non-Responses
-	// OpenAI/Anthropic chat streams already run through corelib's tiered
-	// reader, so this leaves every main-chat stream on the same bound; the
-	// hard total cap is guiStreamTotalTimeout (600s).
-	guiSSEIdleTimeout        = llm.StreamIdleTimeoutLimit
+	guiThinkOpen             = "<think>"
+	guiThinkClose            = "</think>"
+	guiFuncCallOpen          = "<|FunctionCallBegin|>"
+	guiFuncCallClose         = "<|FunctionCallEnd|>"
+	guiToolCallOpen          = "<tool_call>"
+	guiToolCallClose         = "</tool_call>"
+	guiCodexToolCallOpen     = "<turn: tool_call>"
+	guiCodexToolCallClose    = "</turn>"
 	guiMaxToolArgumentsBytes = 180 * 1024
 )
+
+// guiSSEIdleTimeout is the liveness watchdog for the guiapp Responses SSE/WS
+// streams, matching corelib's stream liveness defaults: 60s to the first body
+// byte and 60s between body bytes. A live stream is bounded by progress, not
+// wall-clock duration: the non-Responses OpenAI/Anthropic chat streams already
+// run through corelib's liveness reader, so every main-chat stream shares this
+// bound and has no fixed total cap. Tests shrink it; they must not call
+// t.Parallel while it is overridden.
+var guiSSEIdleTimeout = llm.StreamIdleTimeoutLimit
+
+// guiWSPingInterval keeps a quiet Responses WebSocket alive through proxies.
+// The ping only probes the transport: its pong must not refresh the
+// model-output idle timer, or a stalled model would never be cut.
+var guiWSPingInterval = 30 * time.Second
 
 // filterTruncatedToolCalls applies the shared truncation rule. Chat and
 // responses streams both land here after a provider finishes, and the GUI

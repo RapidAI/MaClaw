@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"sort"
@@ -127,7 +128,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 	if !markHeaders() {
 		return nil, context.DeadlineExceeded
 	}
-	idleBody := NewTieredStreamTimeoutReader(resp.Body, StreamTimeoutsForRequest(ctx, cfg.EffectiveTimeoutSec()))
+	idleBody := NewTieredStreamTimeoutReader(resp.Body, DefaultTieredStreamTimeouts())
 	defer idleBody.Close()
 
 	var textBuf strings.Builder
@@ -145,19 +146,51 @@ func DoResponsesAPIRequestStreamWithOptions(
 	responseID := ""
 	seenEvent := false
 
-	emitReasoningSummary := func(summary string) {
-		delta := appendResponsesStreamReasoning(&reasoningBuf, summary)
-		if delta != "" && onReasoning != nil {
-			onReasoning(delta)
-		}
+	var contentTokenFilter, reasoningTokenFilter *modelProtocolTokenStreamFilter
+	visibleTextOut := onText
+	if onText != nil {
+		contentTokenFilter = newModelProtocolTokenStreamFilter(onText)
+		visibleTextOut = contentTokenFilter.Write
 	}
-	emitReasoningDelta := func(delta string) {
+	reasoningTextOut := onReasoning
+	if onReasoning != nil {
+		reasoningTokenFilter = newModelProtocolTokenStreamFilter(onReasoning)
+		reasoningTextOut = reasoningTokenFilter.Write
+	}
+	contentDegeneration := newStreamDegenerationGuard()
+	reasoningDegeneration := newStreamDegenerationGuard()
+	degenerationHalted := false
+	emitReasoningSummary := func(summary string) {
+		if degenerationHalted {
+			return
+		}
+		delta := appendResponsesStreamReasoning(&reasoningBuf, summary)
 		if delta == "" {
 			return
 		}
+		if reasoningDegeneration.Observe(delta) {
+			trimStreamDegenerationSuffix(&reasoningBuf, reasoningDegeneration.PeriodRunes())
+			degenerationHalted = true
+			log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning period=%d)", reasoningDegeneration.PeriodRunes())
+			return
+		}
+		if reasoningTextOut != nil {
+			reasoningTextOut(delta)
+		}
+	}
+	emitReasoningDelta := func(delta string) {
+		if delta == "" || degenerationHalted {
+			return
+		}
 		reasoningBuf.WriteString(delta)
-		if onReasoning != nil {
-			onReasoning(delta)
+		if reasoningDegeneration.Observe(delta) {
+			trimStreamDegenerationSuffix(&reasoningBuf, reasoningDegeneration.PeriodRunes())
+			degenerationHalted = true
+			log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning period=%d)", reasoningDegeneration.PeriodRunes())
+			return
+		}
+		if reasoningTextOut != nil {
+			reasoningTextOut(delta)
 		}
 	}
 	// textBuf keeps the raw snapshot so a later done/completed frame can
@@ -168,7 +201,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 	// summaries call emitReasoningDelta directly and do not set this flag.
 	trimLeadingVisible := false
 	thinkSplit := newOpenAIThinkTagStreamFilter(func(delta string) {
-		if delta == "" {
+		if delta == "" || degenerationHalted {
 			return
 		}
 		if trimLeadingVisible && visibleBuf.Len() == 0 {
@@ -178,23 +211,44 @@ func DoResponsesAPIRequestStreamWithOptions(
 			}
 		}
 		visibleBuf.WriteString(delta)
-		if onText != nil {
-			onText(delta)
+		if contentDegeneration.Observe(delta) {
+			trimStreamDegenerationSuffix(&visibleBuf, contentDegeneration.PeriodRunes())
+			degenerationHalted = true
+			log.Printf("[LLM-stream] degenerate repetition halted (lane=content period=%d)", contentDegeneration.PeriodRunes())
+			return
+		}
+		if visibleTextOut != nil {
+			visibleTextOut(delta)
 		}
 	}, func(delta string) {
 		trimLeadingVisible = true
-		if delta == "" {
+		if delta == "" || degenerationHalted {
 			return
 		}
 		// Official summaries stay in reasoningBuf. A think peel is a separate
 		// lane so an empty answer can promote the channel without the scratchpad.
 		taggedReasoningBuf.WriteString(delta)
-		if onReasoning != nil {
-			onReasoning(delta)
+		if reasoningDegeneration.Observe(delta) {
+			trimStreamDegenerationSuffix(&taggedReasoningBuf, reasoningDegeneration.PeriodRunes())
+			degenerationHalted = true
+			log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning period=%d)", reasoningDegeneration.PeriodRunes())
+			return
+		}
+		if reasoningTextOut != nil {
+			reasoningTextOut(delta)
 		}
 	})
 	finishResponsesStream := func() *Response {
 		thinkSplit.Flush()
+		if contentTokenFilter != nil {
+			contentTokenFilter.Flush()
+		}
+		if reasoningTokenFilter != nil {
+			reasoningTokenFilter.Flush()
+		}
+		if degenerationHalted && finishReason == "" {
+			finishReason = "stop"
+		}
 		return responsesStreamPartialResponse(responseID, visibleBuf.String(), reasoningBuf.String(), taggedReasoningBuf.String(), items, usage, finishReason)
 	}
 	emitTextSummary := func(text string) {
@@ -459,6 +513,9 @@ func DoResponsesAPIRequestStreamWithOptions(
 			// interrupted turn does not silently lose its reasoning trace.
 			return finishResponsesStream(), responsesStreamEventError(payload)
 		}
+		if degenerationHalted {
+			break
+		}
 	}
 
 completed:
@@ -511,7 +568,7 @@ func responsesStreamPartialResponse(responseID, text, channel, tagged string, it
 	msg := Message{
 		Role:             "assistant",
 		Content:          StripAllExtra(text),
-		ReasoningContent: StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channel, tagged)),
+		ReasoningContent: StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channel, tagged))),
 	}
 	noteInlineThinkPark(&msg, channel, tagged)
 	indices := make([]int, 0, len(items))
@@ -1209,8 +1266,8 @@ func UncommittedStreamCutCanRetry(err error) bool {
 	if IsResponsesStreamFailure(err) {
 		return IsTransientResponsesStreamError(err)
 	}
-	// A tiered watchdog cut (first-byte, idle, total soft/hard) closes the
-	// body itself, so the surfaced read error is a closed-network error that
+	// A stream liveness watchdog cut (first-byte or idle) closes the body
+	// itself, so the surfaced read error is a closed-network error that
 	// does not report Timeout(). With no committed answer the same request
 	// can be sent again after backoff.
 	if IsTieredStreamTimeoutError(err) || IsTieredTimeoutText(err.Error()) {

@@ -182,7 +182,7 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 	if !markHeaders() {
 		return nil, status, nil, context.DeadlineExceeded
 	}
-	idleBody := NewTieredStreamTimeoutReader(resp.Body, StreamTimeoutsForRequest(ctx, cfg.EffectiveTimeoutSec()))
+	idleBody := NewTieredStreamTimeoutReader(resp.Body, DefaultTieredStreamTimeouts())
 	defer idleBody.Close()
 	result, err := parseSSEStreamWithReasoningHold(idleBody, onToken, onReasoning, corelib.QwenChatTemplatePrefillsThink(cfg))
 	if err != nil {
@@ -448,7 +448,7 @@ func finishOpenAISDKStreamMessage(rawContent, reasoning string) Message {
 	msg := Message{
 		Role:             "assistant",
 		Content:          StripAllExtra(visibleContent),
-		ReasoningContent: StripLeakedReasoningProtocol(mergeOpenAIReasoningText(reasoning, taggedReasoning)),
+		ReasoningContent: StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(reasoning, taggedReasoning))),
 	}
 	noteInlineThinkPark(&msg, reasoning, taggedReasoning)
 	return msg

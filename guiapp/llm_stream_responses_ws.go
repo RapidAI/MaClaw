@@ -406,15 +406,11 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 	// -------------------------------------------------------------------
 	// 8. Idle timeout watchdog
 	// -------------------------------------------------------------------
+	// A live stream is bounded by progress, not wall-clock duration: it ends
+	// when the model finishes, the idle watchdog fires, or the caller cancels.
 	idleTimer := time.NewTimer(guiSSEIdleTimeout)
 	defer idleTimer.Stop()
-	// Hard total cap (§14.7): the WS body has no wall-clock limit after the
-	// route deadline; this cuts a stream that trickles past the window.
-	totalFor := guiStreamTotalTimeout
-	totalTimer := time.NewTimer(totalFor)
-	defer totalTimer.Stop()
 	var wsTimedOut atomic.Bool
-	var wsTotalTimedOut atomic.Bool
 	watchdogDone := make(chan struct{})
 	go func() {
 		select {
@@ -424,10 +420,6 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 				metrics.IdleTimeoutAfterToken = !metrics.FirstTokenAt.IsZero()
 			}
 			log.Printf("[LLM Stream] Responses API WS idle timeout (%v) — closing connection", guiSSEIdleTimeout)
-			conn.Close()
-		case <-totalTimer.C:
-			wsTotalTimedOut.Store(true)
-			log.Printf("[LLM Stream] Responses API WS total timeout (%v) — closing long stream", totalFor)
 			conn.Close()
 		case <-watchdogDone:
 		case <-streamCtx.Done():
@@ -441,7 +433,7 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 	// -------------------------------------------------------------------
 	pingDone := make(chan struct{})
 	go func() {
-		ticker := time.NewTicker(30 * time.Second)
+		ticker := time.NewTicker(guiWSPingInterval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -455,12 +447,12 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 	defer close(pingDone)
 
 	// -------------------------------------------------------------------
-	// 10. Pong handler — reset idle timer on pong
+	// 10. Transport pongs do not reset the model-output idle timer
 	// -------------------------------------------------------------------
-	conn.SetPongHandler(func(string) error {
-		idleTimer.Reset(guiSSEIdleTimeout)
-		return nil
-	})
+	// The ping goroutine above provokes a pong from any live socket even when
+	// the model has stopped sending frames. Counting that pong as activity
+	// would mask a stalled upstream forever, so only model frames in the read
+	// loop below reset idleTimer.
 
 	// -------------------------------------------------------------------
 	// 11. Read JSON frames loop
@@ -478,16 +470,6 @@ func (h *IMMessageHandler) streamResponsesWSRequestChannelVerified(
 			// post-loop fence so the outcome carries the context error and no
 			// late frame can be mistaken for this reservation's response.
 			if streamCtx.Err() != nil {
-				goto postLoop
-			}
-			// The hard total watchdog closes this socket too. Its close is a
-			// timeout, never a completed answer: cut the stream with the
-			// llm_timeout marker so retries classify it.
-			if wsTotalTimedOut.Load() {
-				streamErr = fmt.Errorf("llm_timeout: Responses API WebSocket total timeout (%v): stream exceeded the hard total window", totalFor)
-				if contentBuf.Len() == 0 && reasoningBuf.Len() == 0 && len(itemAccums) == 0 {
-					return agent.VerifiedToolSurfaceDispatch{Receipt: receipt}, streamErr
-				}
 				goto postLoop
 			}
 			// The idle watchdog closes this socket itself. That close frame is a
@@ -755,12 +737,6 @@ postLoop:
 			Choices:    []llm.Choice{{Message: llm.Message{Role: "assistant"}, FinishReason: "stop"}},
 			Usage:      usage,
 		}, Receipt: receipt}, streamCtx.Err()
-	}
-
-	// A total timeout racing a normal close must still fail the stream
-	// instead of returning the truncated answer as complete.
-	if wsTotalTimedOut.Load() && streamErr == nil {
-		streamErr = fmt.Errorf("llm_timeout: Responses API WebSocket total timeout (%v): stream exceeded the hard total window", totalFor)
 	}
 
 	// -------------------------------------------------------------------

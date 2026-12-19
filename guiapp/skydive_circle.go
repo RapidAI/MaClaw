@@ -55,6 +55,24 @@ func skydivePreviewClick(x, y int) {
 	}
 }
 
+// skydiveCircleWindowSize is the on-screen circle window size in screen
+// pixels. It lives here, not in the Windows-only file, because the diff mask
+// maps the circle screen rectangle on every platform.
+const skydiveCircleWindowSize = 48
+
+// skydiveCircleScreenRect returns the screen rectangle the circle window
+// covers while it is placed. The diff snapshots it before hiding the circle
+// and masks the intersection with the crop.
+func skydiveCircleScreenRect() (x, y, w, h int, ok bool) {
+	if !skydiveCircleIsPlaced() {
+		return 0, 0, 0, 0, false
+	}
+	skydiveLandingMu.Lock()
+	lx, ly := skydiveLandingX, skydiveLandingY
+	skydiveLandingMu.Unlock()
+	return lx - skydiveCircleWindowSize/2, ly - skydiveCircleWindowSize/2, skydiveCircleWindowSize, skydiveCircleWindowSize, true
+}
+
 // skydiveCircleIsPlaced keeps the on-screen circle hidden until a click has
 // actually been previewed. The diff loop hides and shows the circle around
 // every crop, and showing it before a preview created it at (0,0).

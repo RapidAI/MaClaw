@@ -4,22 +4,36 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
 const (
 	semanticTrustedShellAdapter        = "semantic_execute_trusted_shell"
 	semanticTrustedShellImplementation = "trusted-shell-execute-v1"
-	semanticTrustedShellDefaultTimeout = 30 * time.Second
+	// The managed shell replaces the legacy bash tool on managed turns. Its
+	// omitted-timeout budget has to be the command lifetime the model already
+	// knows from that tool (corelib.DefaultAgentTimeoutSec); the 30s default
+	// it used to carry killed ordinary recursive listings and network scans
+	// before they could finish, and the model then misread the timeout as an
+	// argument cap and retried with an even shorter budget.
+	semanticTrustedShellDefaultTimeout = time.Duration(corelib.DefaultAgentTimeoutSec) * time.Second
 	semanticTrustedShellMaxTimeout     = 10 * time.Minute
+	// Output capture stays bounded like the legacy bash tool: a command that
+	// keeps printing under the 10-minute budget must not grow the buffer
+	// without bound, and a timeout now returns the partial output to the model.
+	semanticTrustedShellStdoutLimit = 8192
+	semanticTrustedShellStderrLimit = 4096
 )
 
 func semanticUnpublishedLegacyShellProvider(registered RegisteredTool) bool {
@@ -43,11 +57,22 @@ func semanticTrustedShellDefinition() map[string]interface{} {
 }
 
 func semanticTrustedShellInvocationSchema() map[string]interface{} {
+	defaultSeconds := int(semanticTrustedShellDefaultTimeout / time.Second)
+	maxSeconds := int(semanticTrustedShellMaxTimeout / time.Second)
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"command":         map[string]interface{}{"type": "string"},
-			"timeout_seconds": map[string]interface{}{"type": "integer"},
+			"command": map[string]interface{}{
+				"type":        "string",
+				"description": "Shell command line to run in the bound workspace (cmd.exe on Windows, bash on macOS/Linux).",
+			},
+			"timeout_seconds": map[string]interface{}{
+				"type": "integer",
+				"description": fmt.Sprintf(
+					"Seconds the command may run before the host stops it and its child processes. Defaults to %d; maximum %d. This is an execution budget, not a permission. A command stopped by it keeps its partial output; retry it with a larger timeout_seconds when the budget that fired was below the maximum, or narrow the command.",
+					defaultSeconds, maxSeconds,
+				),
+			},
 		},
 		"required":             []string{"command"},
 		"additionalProperties": false,
@@ -119,10 +144,13 @@ func semanticTrustedShellArgsAllowed(args map[string]interface{}) (command strin
 			if !ok || seconds < 1 {
 				return "", 0, fmt.Errorf("trusted_shell_timeout_rejected")
 			}
-			timeout = time.Duration(seconds) * time.Second
-			if timeout > semanticTrustedShellMaxTimeout {
-				timeout = semanticTrustedShellMaxTimeout
+			// Clamp before multiplying: a huge model value would overflow
+			// time.Duration and wrap negative, expiring the context at once.
+			maxSeconds := int(semanticTrustedShellMaxTimeout / time.Second)
+			if seconds > maxSeconds {
+				seconds = maxSeconds
 			}
+			timeout = time.Duration(seconds) * time.Second
 		default:
 			return "", 0, fmt.Errorf("trusted_shell_arguments_rejected")
 		}
@@ -153,6 +181,14 @@ func semanticIntArg(raw interface{}) (int, bool) {
 }
 
 func (h *IMMessageHandler) executeTrustedShell(principalID, command string, timeout time.Duration) (string, error) {
+	return h.executeTrustedShellContext(context.Background(), principalID, command, timeout)
+}
+
+// executeTrustedShellContext resolves the bound workspace and runs the
+// command under the parent turn's cancellation as well as timeout_seconds.
+// A user stop therefore reaches the process tree instead of leaving a child
+// command running until its budget ends.
+func (h *IMMessageHandler) executeTrustedShellContext(parent context.Context, principalID, command string, timeout time.Duration) (string, error) {
 	if h == nil {
 		return "", effectNotStarted(fmt.Errorf("trusted_shell_unavailable"))
 	}
@@ -192,25 +228,138 @@ func (h *IMMessageHandler) executeTrustedShell(principalID, command string, time
 	if strings.TrimSpace(workspace) == "" {
 		return "", effectNotStarted(fmt.Errorf("trusted_shell_workspace_unavailable"))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	return runTrustedShellCommand(parent, workspace, command, timeout)
+}
+
+// semanticTrustedShellOutputBuffer serializes pipe copies with the timeout
+// snapshot: WaitCommandWithContext can return while a survivor still holds
+// the stdio pipes open and its copy goroutine is writing.
+type semanticTrustedShellOutputBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (b *semanticTrustedShellOutputBuffer) Write(p []byte) (int, error) {
+	total := len(p)
+	if total == 0 {
+		return 0, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.limit > 0 {
+		if remaining := b.limit - b.buf.Len(); remaining < total {
+			if remaining > 0 {
+				_, _ = b.buf.Write(p[:remaining])
+			}
+			b.truncated = true
+			return total, nil
+		}
+	}
+	_, _ = b.buf.Write(p)
+	return total, nil
+}
+
+func (b *semanticTrustedShellOutputBuffer) snapshot() (string, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String(), b.truncated
+}
+
+func semanticTrustedShellOutput(stdout, stderr *semanticTrustedShellOutputBuffer) string {
+	var b strings.Builder
+	if out, truncated := stdout.snapshot(); out != "" {
+		b.WriteString(out)
+		if truncated {
+			b.WriteString("\n... (stdout truncated)")
+		}
+	}
+	if errOut, truncated := stderr.snapshot(); errOut != "" {
+		if b.Len() > 0 {
+			b.WriteString("\n")
+		}
+		b.WriteString(errOut)
+		if truncated {
+			b.WriteString("\n... (stderr truncated)")
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// semanticTrustedShellTimeoutError reports a command that started and was
+// stopped because its budget ended. It is a settled execution outcome rather
+// than a refusal before execution, and it keeps the partial output the
+// command already produced.
+type semanticTrustedShellTimeoutError struct {
+	Waited time.Duration
+	Output string
+}
+
+func (e semanticTrustedShellTimeoutError) Error() string { return "trusted_shell_timeout" }
+
+// semanticTrustedShellCancelledError reports a command stopped because the
+// turn was cancelled. Started separates a command that ran (and may have
+// partial output) from one that never spawned.
+type semanticTrustedShellCancelledError struct {
+	Started bool
+	Output  string
+}
+
+func (e semanticTrustedShellCancelledError) Error() string { return "trusted_shell_cancelled" }
+func (e semanticTrustedShellCancelledError) Unwrap() error { return context.Canceled }
+
+// runTrustedShellCommand is the one bounded local command runner for the
+// managed shell adapter. It shares the legacy bash tool's process-tree
+// mechanism (PrepareCommandForTreeKill + WaitCommandWithContext): killing
+// only the direct cmd.exe leaves grandchildren holding the stdio pipes open,
+// so cmd.Run() can stay blocked long past the deadline and outlive the turn.
+func runTrustedShellCommand(parent context.Context, workspace, command string, timeout time.Duration) (string, error) {
+	if timeout <= 0 {
+		timeout = semanticTrustedShellDefaultTimeout
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	if err := parent.Err(); err != nil {
+		// Do not spawn a process for an already-finished turn.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", fmt.Errorf("trusted_shell_deadline_exceeded_before_start: %w", err)
+		}
+		return "", semanticTrustedShellCancelledError{}
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		// cmd /c via Go argument escaping eats inner quotes and mangles CJK
 		// paths; NewWindowsShellCommand passes the line verbatim. UTF-8 env
 		// keeps child (e.g. Python) stdio out of the GBK console codepage.
-		cmd = tool.NewWindowsShellCommand(ctx, command, workspace)
+		// The deadline is enforced by WaitCommandWithContext below, not by
+		// exec.CommandContext: the latter kills only this direct child.
+		cmd = tool.NewWindowsShellCommand(context.Background(), command, workspace)
 	} else {
-		cmd = exec.CommandContext(ctx, "bash", "-lc", command)
+		cmd = exec.Command("bash", "-lc", command)
 		cmd.Dir = workspace
 	}
 	cmd.Env = tool.AppendUTF8Env(os.Environ())
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	out := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
-	if ctx.Err() == context.DeadlineExceeded {
-		return "", fmt.Errorf("trusted_shell_timeout")
+	stdout := &semanticTrustedShellOutputBuffer{limit: semanticTrustedShellStdoutLimit}
+	stderr := &semanticTrustedShellOutputBuffer{limit: semanticTrustedShellStderrLimit}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	tool.PrepareCommandForTreeKill(cmd)
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+	err := tool.WaitCommandWithContext(ctx, cmd)
+	out := semanticTrustedShellOutput(stdout, stderr)
+	// WaitCommandWithContext returns the context error when the budget or
+	// cancel actually ended the command; a command that finished first
+	// returns its own exit result even if the context expires right after.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "", semanticTrustedShellTimeoutError{Waited: timeout, Output: out}
+	}
+	if errors.Is(err, context.Canceled) {
+		return "", semanticTrustedShellCancelledError{Started: true, Output: out}
 	}
 	if err != nil {
 		if out == "" {
@@ -224,13 +373,77 @@ func (h *IMMessageHandler) executeTrustedShell(principalID, command string, time
 	return out, nil
 }
 
+// semanticTrustedShellTimeoutHint explains an execution timeout the way the
+// remote SSH adapter explains its own: how long the host waited, that the
+// command did start, and how the model can give it a larger budget. Without
+// it the model read the opaque trusted_shell_timeout code as a rejected
+// timeout argument and retried with a smaller value.
+func semanticTrustedShellTimeoutHint(waited time.Duration) string {
+	if waited <= 0 {
+		waited = semanticTrustedShellDefaultTimeout
+	}
+	waitedSeconds := int(waited / time.Second)
+	maxSeconds := int(semanticTrustedShellMaxTimeout / time.Second)
+	if waited >= semanticTrustedShellMaxTimeout {
+		return fmt.Sprintf("\n[system] The command started and the host stopped its process tree after %d seconds, the maximum timeout_seconds. It did not finish: do not retry it unchanged. Narrow the command or use the partial output.", waitedSeconds)
+	}
+	return fmt.Sprintf("\n[system] The command started and the host stopped its process tree after %d seconds because it exceeded timeout_seconds. This is an execution timeout, not a rejected timeout argument or a policy denial. If it needs longer, raise timeout_seconds (maximum %d); otherwise narrow the command.", waitedSeconds, maxSeconds)
+}
+
+// semanticTrustedShellPartialOutput keeps partial output only after the same
+// projection every normal shell result passes. Delivery tokens are withheld
+// here too: a timeout must not become a path around that boundary.
+func semanticTrustedShellPartialOutput(output, reason string) string {
+	output = strings.TrimSpace(output)
+	if output == "" {
+		return ""
+	}
+	out, err := semanticTrustedShellResultProjection(output)
+	if err != nil {
+		return "\n[system] The partial output before " + reason + " was withheld (" + err.Error() + ")."
+	}
+	return "\n[partial output before " + reason + "]\n" + out
+}
+
+// semanticTrustedShellFailure renders a handler error for the model. A
+// timeout or cancellation is settled before the selection completes and keeps
+// the partial output through the projection; every other error keeps the
+// shared rejection mapping.
+func semanticTrustedShellFailure(err error, requested time.Duration) string {
+	var timedOut semanticTrustedShellTimeoutError
+	if errors.As(err, &timedOut) {
+		waited := timedOut.Waited
+		if waited <= 0 {
+			waited = requested
+		}
+		result := withSystemRejectedPrefix("trusted_shell_timeout") + semanticTrustedShellTimeoutHint(waited)
+		result += semanticTrustedShellPartialOutput(timedOut.Output, "timeout")
+		return result
+	}
+	var cancelled semanticTrustedShellCancelledError
+	if errors.As(err, &cancelled) {
+		result := withSystemRejectedPrefix("trusted_shell_cancelled")
+		if cancelled.Started {
+			result += "\n[system] The command started and the host stopped its process tree because the turn was cancelled. This is not a command failure or a rejected argument."
+			result += semanticTrustedShellPartialOutput(cancelled.Output, "cancellation")
+		} else {
+			result += "\n[system] The command was not started because the turn was already cancelled."
+		}
+		return result
+	}
+	return semanticHandlerRejection(err)
+}
+
 func semanticTrustedShellResultProjection(text string) (string, error) {
 	if strings.Contains(text, "[voice_base64") || strings.Contains(text, "[file_base64") {
 		return "", fmt.Errorf("trusted_shell_delivery_token")
 	}
-	if strings.Contains(text, "toolBash") || strings.Contains(text, "\"project_path\"") {
-		return "", fmt.Errorf("trusted_shell_legacy_name")
-	}
+	// No tool-name token scan here. Command output is data: the semantic
+	// router renders the tool list and gates every call, while a literal scan
+	// rejected legitimate output (e.g. reading a config JSON containing
+	// "project_path" returned [system rejected] trusted_shell_legacy_name and
+	// hid the content, making the model retry the read). The same false
+	// rejection was removed from web fetch for the same reason.
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return "", fmt.Errorf("trusted_shell_empty")

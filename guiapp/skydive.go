@@ -209,6 +209,9 @@ type skydiveRuntime struct {
 	wakeEpoch   uint64
 	loopDones   []chan struct{}
 
+	voiceRunning     bool
+	voiceWorkerEpoch uint64
+
 	partialGen         uint64
 	partialText        string
 	partialHas         bool
@@ -216,11 +219,16 @@ type skydiveRuntime struct {
 	partialWorkerEpoch uint64
 	partialCount       int
 	partialLastActed   string
+	partialLastSent    string
 
-	modelFailures  int
-	backoffUntil   time.Time
-	noVoiceActions int
-	roundRequestID string
+	modelFailures   int
+	backoffUntil    time.Time
+	noVoiceActions  int
+	roundRequestID  string
+	imageDropReason string
+	noopStreak      int
+	lastChangedRect skydiveRect
+	lastDiffRatio   float64
 }
 
 var skydiveRT skydiveRuntime
@@ -502,6 +510,7 @@ func skydiveResetPartialsLocked() {
 	skydiveRT.partialHas = false
 	skydiveRT.partialCount = 0
 	skydiveRT.partialLastActed = ""
+	skydiveRT.partialLastSent = ""
 }
 
 func skydiveResetPartials() {
@@ -578,13 +587,20 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.pendingWake = false
 	skydiveRT.wakeRunning = false
 	skydiveRT.wakeEpoch = epoch
+	skydiveRT.voiceRunning = false
+	skydiveRT.voiceWorkerEpoch = epoch
 	skydiveRT.partialWorker = false
 	skydiveRT.partialWorkerEpoch = epoch
 	skydiveRT.modelFailures = 0
 	skydiveRT.backoffUntil = time.Time{}
 	skydiveRT.noVoiceActions = 0
 	skydiveRT.roundRequestID = ""
+	skydiveRT.imageDropReason = ""
+	skydiveRT.noopStreak = 0
+	skydiveRT.lastChangedRect = skydiveRect{}
+	skydiveRT.lastDiffRatio = 0
 	skydiveActingUntil.Store(0)
+	skydivePartialReqSeq.Store(0)
 	done := make(chan struct{})
 	skydivePruneLoopDonesLocked()
 	skydiveRT.loopDones = append(skydiveRT.loopDones, done)
@@ -593,7 +609,11 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveClearAllWakeObserved()
 	skydiveClearLanding()
 	skydiveEmitStatusPayload(st, a)
+	skydiveResetVADStream()
 	go skydiveLoop(ctx, epoch, done)
+	if skydivePrewarmASR != nil {
+		skydivePrewarmASR(a)
+	}
 	return st, nil
 }
 
@@ -621,6 +641,11 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.backoffUntil = time.Time{}
 	skydiveRT.noVoiceActions = 0
 	skydiveRT.roundRequestID = ""
+	skydiveRT.imageDropReason = ""
+	skydiveRT.noopStreak = 0
+	skydiveRT.lastChangedRect = skydiveRect{}
+	skydiveRT.lastDiffRatio = 0
+	skydivePartialReqSeq.Store(0)
 	inFlight := skydiveRT.inFlightTools
 	skydiveRT.pendingForget = false
 	if inFlight > 0 {
@@ -636,6 +661,7 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.mu.Unlock()
 	skydiveClearLanding()
 	skydiveClearAllWakeObserved()
+	skydiveResetVADStream()
 	if skydiveHideCircle != nil {
 		skydiveHideCircle()
 	}
@@ -736,8 +762,9 @@ func skydiveLoop(ctx context.Context, epoch uint64, done chan struct{}) {
 	}
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
-	var prev []byte
+	var prev skydiveFrame
 	lastWake := skydiveNowFn()
+	var lastCaptureAt time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -756,16 +783,26 @@ func skydiveLoop(ctx context.Context, epoch uint64, done chan struct{}) {
 				go skydiveWakeLoop(skydiveCurrentApp(), ep)
 			}
 			if skydiveForegroundBlocked() {
-				prev = prev[:0]
+				prev = skydiveFrame{}
 				continue
 			}
+			// Backoff is a skip-tick decision on the Skydive clock, not a
+			// rebuilt ticker or a sleep: tests drive skydiveNowFn.
+			now := skydiveNowFn()
+			voiceFresh := skydiveVoiceFresh()
+			gap := skydiveLoopCaptureGap(tick, skydiveNoopStreak(), voiceFresh)
+			if !lastCaptureAt.IsZero() && now.Sub(lastCaptureAt) < gap {
+				continue
+			}
+			lastCaptureAt = now
 			frame, err := skydiveReadForeground()
 			if err != nil || len(frame.pixels) == 0 {
 				continue
 			}
 			skydiveRememberFrame(frame)
-			now := skydiveNowFn()
-			if skydiveDiffWakes(prev, frame.pixels, now.Sub(lastWake), skydiveActingNow()) {
+			streak := skydiveNoopStreak()
+			if wake, ratio, rect := skydiveDiffFrames(prev, frame, now.Sub(lastWake), skydiveActingNow(), streak >= skydiveNoopRaiseAt); wake {
+				skydiveRememberDiff(ratio, rect)
 				if skydiveVoiceFresh() && !skydiveBackoffBlocked() {
 					lastWake = now
 					if skydiveOnDiffWake != nil {
@@ -775,9 +812,50 @@ func skydiveLoop(ctx context.Context, epoch uint64, done chan struct{}) {
 					}
 				}
 			}
-			prev = append(prev[:0], frame.pixels...)
+			prev = frame
 		}
 	}
+}
+
+// skydiveLoopCaptureGap is the capture interval for this tick: the base tick,
+// slower without fresh speech, slower again after no-op decisions.
+func skydiveLoopCaptureGap(tick time.Duration, streak int, voiceFresh bool) time.Duration {
+	gap := tick
+	if !voiceFresh && skydiveNoVoiceCaptureGap > gap {
+		gap = skydiveNoVoiceCaptureGap
+	}
+	if streak >= skydiveNoopRaiseAt && skydiveNoopBackoffGap > gap {
+		gap = skydiveNoopBackoffGap
+	}
+	if streak >= skydiveNoopArchiveAt && skydiveArchiveCaptureGap > gap {
+		gap = skydiveArchiveCaptureGap
+	}
+	return gap
+}
+
+func skydiveNoopStreak() int {
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	return skydiveRT.noopStreak
+}
+
+func skydiveRecordNoop() {
+	skydiveRT.mu.Lock()
+	skydiveRT.noopStreak++
+	skydiveRT.mu.Unlock()
+}
+
+func skydiveResetNoop() {
+	skydiveRT.mu.Lock()
+	skydiveRT.noopStreak = 0
+	skydiveRT.mu.Unlock()
+}
+
+func skydiveRememberDiff(ratio float64, rect skydiveRect) {
+	skydiveRT.mu.Lock()
+	skydiveRT.lastDiffRatio = ratio
+	skydiveRT.lastChangedRect = rect
+	skydiveRT.mu.Unlock()
 }
 
 // skydiveClaimPendingWake consumes one pending wake atomically when it can
@@ -794,7 +872,7 @@ func skydiveClaimPendingWake(epoch uint64) (uint64, bool) {
 	if !skydiveRT.pendingWake || skydiveRT.wakeRunning {
 		return 0, false
 	}
-	if skydiveRT.partialHas || skydiveRT.partialWorker {
+	if skydiveRT.partialHas || skydiveRT.partialWorker || skydiveRT.voiceRunning {
 		return 0, false
 	}
 	now := skydiveNowFn()
@@ -1033,12 +1111,12 @@ func computerUseSessionKeepLocked(owner, keep string) bool {
 	return paused || stopped
 }
 
-// skydiveIdleForTest reports whether no wake/partial worker or tool is in
-// flight. Tests wait for this before restoring hooks.
+// skydiveIdleForTest reports whether no wake/partial/voice worker or tool is
+// in flight. Tests wait for this before restoring hooks.
 func skydiveIdleForTest() bool {
 	skydiveRT.mu.Lock()
 	defer skydiveRT.mu.Unlock()
-	return !skydiveRT.wakeRunning && !skydiveRT.partialWorker && skydiveRT.inFlightTools == 0
+	return !skydiveRT.wakeRunning && !skydiveRT.partialWorker && !skydiveRT.voiceRunning && skydiveRT.inFlightTools == 0
 }
 
 // skydivePruneLoopDonesLocked drops finished loop channels so a long-lived

@@ -129,6 +129,40 @@ func captureComputerUseScreen(screenIdx int, windowHint string, cropFocused bool
 	return computerUseCapture{PNG: png, Meta: meta, Width: w, Height: h}, nil
 }
 
+// captureComputerUseThumb captures the same foreground crop as
+// captureComputerUseScreen but returns a gridW×gridH luminance grid. On
+// Windows the GDI path downsamples directly, so the Skydive diff loop does not
+// pay for PNG encode/decode/base64 every tick. ok is false when the crop is
+// not in the foreground or the platform has no fast path; the caller falls
+// back to the PNG capture.
+func captureComputerUseThumb(screenIdx int, windowHint string, cropFocused bool, gridW, gridH int) (pixels []byte, meta computeruse.ScreenMeta, ok bool) {
+	if gridW <= 0 || gridH <= 0 {
+		return nil, computeruse.ScreenMeta{}, false
+	}
+	crop, cropOK := resolveObserveWindowCrop(windowHint, cropFocused && screenIdx >= 0)
+	if cropOK {
+		title := strings.TrimSpace(crop.Title)
+		fg := strings.TrimSpace(cuForegroundTitle())
+		if title != "" && !computeruse.CropIsForeground(title, fg) {
+			return nil, computeruse.ScreenMeta{}, false
+		}
+	}
+	if runtime.GOOS != "windows" {
+		return nil, computeruse.ScreenMeta{}, false
+	}
+	if cropOK {
+		if px, err := nativeScreenshotThumbRect(crop.X, crop.Y, crop.Width, crop.Height, gridW, gridH); err == nil && len(px) == gridW*gridH {
+			m := computeruse.ScreenMeta{ScreenIndex: screenIdx, CropTitle: crop.Title}
+			computeruse.ApplyDisplayGeometry(&m, crop.X, crop.Y, crop.Width, crop.Height, crop.Width, crop.Height)
+			return px, m, true
+		}
+	}
+	if px, w, h, err := nativeScreenshotThumbScreen(gridW, gridH); err == nil && len(px) == gridW*gridH {
+		return px, screenMetaFromCapture(screenIdx, w, h), true
+	}
+	return nil, computeruse.ScreenMeta{}, false
+}
+
 func resolveObserveWindowCrop(windowHint string, cropFocused bool) (accessibility.WindowBounds, bool) {
 	if !cropFocused {
 		return accessibility.WindowBounds{}, false

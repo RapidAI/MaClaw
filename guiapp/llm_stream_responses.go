@@ -34,13 +34,6 @@ type responsesItemAccum struct {
 // bytes. Tests shrink it; they must not call t.Parallel while it is overridden.
 var responsesSSEIdleTimeout = guiSSEIdleTimeout
 
-// guiStreamTotalTimeout is the hard total wall-clock cap for one live model
-// stream (§14.7): after headers the route deadline no longer cancels the body,
-// so without this a stream that keeps trickling bytes could run indefinitely.
-// It matches corelib's tiered default hard total (600s). Tests shrink it; they
-// must not call t.Parallel while it is overridden.
-var guiStreamTotalTimeout = llm.StreamHardTotalTimeout
-
 // sseActivityReader reports every delivered body byte. The Responses scanner
 // only returns a token once an event is complete, and a keepalive comment is
 // not an event.
@@ -241,7 +234,9 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 
 	// -----------------------------------------------------------------------
 	// SSE idle timeout watchdog (same 60s first-byte/idle bound as the
-	// corelib tiered streams). Idle means no body bytes. A comment heartbeat is ": ping\n" with no
+	// corelib streams). A live stream is bounded by progress, not wall-clock
+	// duration: it ends when the model finishes, the idle watchdog fires, or
+	// the caller cancels. Idle means no body bytes. A comment heartbeat is ": ping\n" with no
 	// blank line, so it never completes an SSE event: openai-go dispatches
 	// that empty event and fails json.Unmarshal. Resetting only when Scan
 	// returns would treat a live heartbeat as silence.
@@ -249,13 +244,7 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 	idleFor := responsesSSEIdleTimeout
 	idleTimer := time.NewTimer(idleFor)
 	defer idleTimer.Stop()
-	// Hard total cap (§14.7): a stream that keeps trickling bytes past this
-	// window is cut with the llm_timeout marker so retries classify it.
-	totalFor := guiStreamTotalTimeout
-	totalTimer := time.NewTimer(totalFor)
-	defer totalTimer.Stop()
 	var sseTimedOut atomic.Bool
-	var totalTimedOut atomic.Bool
 	watchdogDone := make(chan struct{})
 	go func() {
 		select {
@@ -265,10 +254,6 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 				metrics.IdleTimeoutAfterToken = !metrics.FirstTokenAt.IsZero()
 			}
 			log.Printf("[LLM Stream] Responses API SSE idle timeout (%v) — aborting stalled request", idleFor)
-			resp.Body.Close()
-		case <-totalTimer.C:
-			totalTimedOut.Store(true)
-			log.Printf("[LLM Stream] Responses API SSE total timeout (%v) — aborting long stream", totalFor)
 			resp.Body.Close()
 		case <-watchdogDone:
 		case <-streamCtx.Done():
@@ -481,9 +466,7 @@ postLoop:
 		// first event used to fall through with streamErr still nil, so the
 		// partial was returned as a completed answer.
 		readErr := fmt.Errorf("SSE stream read error: %w", err)
-		if totalTimedOut.Load() {
-			readErr = fmt.Errorf("llm_timeout: Responses API SSE total timeout (%v): stream exceeded the hard total window: %s", totalFor, endpoint)
-		} else if sseTimedOut.Load() {
+		if sseTimedOut.Load() {
 			if metrics != nil {
 				metrics.IdleTimeoutCount++
 			}

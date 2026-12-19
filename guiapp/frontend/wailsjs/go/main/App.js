@@ -742,6 +742,30 @@ export function SkydiveFinishUtterance(text) {
   return window['go']['main']['App']['SkydiveFinishUtterance'](text);
 }
 
+export function SkydiveTranscribePCM(pcmBase64, sampleRate, reqId) {
+  return window['go']['main']['App']['SkydiveTranscribePCM'](pcmBase64, sampleRate, reqId);
+}
+
+export function SkydivePartialConfig() {
+  return window['go']['main']['App']['SkydivePartialConfig']();
+}
+
+export function SkydiveVADFeed(pcmBase64, sampleRate, reset) {
+  return window['go']['main']['App']['SkydiveVADFeed'](pcmBase64, sampleRate, reset);
+}
+
+export function SkydiveDiagnostics() {
+  return window['go']['main']['App']['SkydiveDiagnostics']();
+}
+
+export function SkydivePause(seconds) {
+  return window['go']['main']['App']['SkydivePause'](seconds);
+}
+
+export function SkydiveResume() {
+  return window['go']['main']['App']['SkydiveResume']();
+}
+
 export function ComputerUseReset() {
   return window['go']['main']['App']['ComputerUseReset']();
 }

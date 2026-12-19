@@ -3552,7 +3552,7 @@ func parseSSEToResponseWithToolParser(body []byte, contentToolParser contentTool
 	msg := Message{
 		Role:             "assistant",
 		Content:          StripAllExtra(visibleContent),
-		ReasoningContent: StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channelReasoning, taggedReasoning)),
+		ReasoningContent: StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channelReasoning, taggedReasoning))),
 		ThoughtSignature: thoughtSignature,
 	}
 	noteInlineThinkPark(&msg, channelReasoning, taggedReasoning)

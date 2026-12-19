@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib/embedding/tensor"
-	"github.com/viterin/vek/vek32"
 )
 
 // encoderBufs holds reusable scratch buffers for encoder layers,
@@ -158,7 +157,7 @@ func conv1dRange(input, kernel, out []float32, s, e, inCh, kSize, outCh, stride 
 			patch := input[inStart : inStart+kSize]
 			for oc := 0; oc < outCh; oc++ {
 				kOff := oc * kSize
-				out[o*outCh+oc] = vek32.Dot(patch, kernel[kOff:kOff+kSize])
+				out[o*outCh+oc] = tensor.Dot(patch, kernel[kOff:kOff+kSize])
 			}
 		} else {
 			for oc := 0; oc < outCh; oc++ {
@@ -281,7 +280,7 @@ func sdpaMultiHeadOpt(q, k, v, out, scores []float32, seqQ, seqK, nHeads, headDi
 			qVec := q[sq*dim+hOff : sq*dim+hOff+headDim]
 			for sk := 0; sk < seqK; sk++ {
 				kOff := sk*dim + hOff
-				scores[sk] = vek32.Dot(qVec, k[kOff:kOff+headDim]) * scale
+				scores[sk] = tensor.Dot(qVec, k[kOff:kOff+headDim]) * scale
 			}
 			outOff := sq*dim + hOff
 			tensor.SoftmaxWeightedSumStrided(out[outOff:outOff+headDim], scores[:seqK], v[hOff:], seqK, dim, headDim)

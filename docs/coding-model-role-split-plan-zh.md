@@ -4,7 +4,7 @@
 > - §13 顾问工具：已落地，**2026-12-18 起默认开启**、可显式关（§13.2b）
 > - §14 v2：已落地角色契约/自审 verdict/步骤 Kind 与 explore 派发/Review Ledger/默认关的产出复核灰度/灰度需求覆盖核对/顾问入账与账本指标/无副作用瞬时失败的跨槽兜底/账本处置 API；§14.12 已落地超时分级/步级熔断/同循环续轮无波数上限（2026-12-18 去掉 2 波硬停）/账本 provider usage 与按角色成本/父回合 disposition 回灌与复核卡片 UI
 > - §15–§18 顾问体验与超时优化及三轮设计审查补充：**已落地（2026-12-19）**——等待态与计时（`consulting_advisor` + `CodingAgentAdvisorWait`）、去掉 2 分钟专属上限并由 `EffectiveTimeoutSec` 总时限兜底、diff 节选（脱敏/范围标注）、有界编号建议历史与提示词闭环、默认配置种子、共享审查预算与 `budget_exhausted`/`stop_reason` 入账、同款短路 `self_check`、后台审查硬超时取消；R1 维持复核门默认关并在设置页与文档明示「顾问默认开 ≠ 产出已复核」，R6 保持 advisory-only（实施记录见 §15.5）
-> - §14.12 收尾与云端对齐（2026-12-19 全部完成）：guiapp Responses SSE/WS 空闲看门狗由 4 分钟收紧到 60s 首字 / 60s 空闲（非 Responses 主聊天流早已走 corelib 分级超时，总硬上限 600s）；编排器行为调整确认为范围说明（审查侧失败隔离之外维持现有 transient/interrupted 路径，无待实施代码改动）；云端 profile 同款提示 + 一键换模型（§11.3 顺位 1）、云端需求覆盖核对前移到确认卡（顺位 2）、云端产出复核（顺位 3）均已落地，见 §11.6。§4.4 产出复核触发器配置/每轮上限/跳过规则、设置页两个灰度开关与生成前端模型补全于同日补齐。仍待产品确认：按角色成本是否计入用户额度展示（§9 第 2 项）
+> - §14.12 收尾与云端对齐（2026-12-19 全部完成）：guiapp Responses SSE/WS 空闲看门狗由 4 分钟收紧到 60s 首字 / 60s 空闲（非 Responses 主聊天流早已走 corelib 同一套进展/空闲时限；活跃流不设固定墙钟总上限）；编排器行为调整确认为范围说明（审查侧失败隔离之外维持现有 transient/interrupted 路径，无待实施代码改动）；云端 profile 同款提示 + 一键换模型（§11.3 顺位 1）、云端需求覆盖核对前移到确认卡（顺位 2）、云端产出复核（顺位 3）均已落地，见 §11.6。§4.4 产出复核触发器配置/每轮上限/跳过规则、设置页两个灰度开关与生成前端模型补全于同日补齐。仍待产品确认：按角色成本是否计入用户额度展示（§9 第 2 项）
 > 日期：2026-12-06（2026-12-17 评审更新，2026-12-18 默认开启与续轮更新，2026-12-19 顾问优化与三轮设计审查补充，2026-12-19 实施落地）
 > 依据：MCode「缺省模型 + 顾问模型」机制调查结论，与 MaClaw 仓库现有实现的逐条比对
 > 涉及代码：guiapp/coding_model_*.go、guiapp/coding_advisor.go、guiapp/coding_subagent_spawn.go、guiapp/im_app_accessors.go、corelib/codingagent/（含 advisor.go、gitdiff.go）、guiapp/mcp_protocol.go、guiapp/coding_final_review.go、guiapp/coding_review_ledger.go、guiapp/coding_env_session.go、guiapp/coding_agent_event.go、guiapp/coding_subagent.go、guiapp/llm_request_helper.go、guiapp/coding_plan_coverage.go、guiapp/coding_plan_dialogue.go、guiapp/workflow_v2_integration.go、corelib/types.go、corelib/codingagent/final_summary.go、corelib/codingagent/review_ledger.go，以及前端 guiapp/frontend/src/components/ai/（assistantLiveActivity.ts、codingProcessRounds.ts、CodingAgentProcessTimeline.tsx、CodingAgentProgressStatus.tsx）
@@ -23,7 +23,7 @@
 | 计划自审 verdict 透出、同款自审降级、Review Ledger、父回合处置回灌、复核卡片与按角色成本 | 已实现 | — | §14.12 |
 | 角色契约（`Role`/`Layer`/`Distinct`）、步骤 `Kind` 与 explore 宿主派发、跨槽兜底、步级熔断、分级超时、同循环续轮（无波数上限） | 已实现 | — | §14.12 |
 | 质量门禁 `coding_quality_gate_*` | 已实现 | 默认关 | §2.3 |
-| guiapp 主聊天流空闲档收紧（Responses SSE/WS 统一 60s 首字 / 60s 空闲）、编排器行为调整（范围说明，维持现有 transient/interrupted 路径）、云端 profile 同款提示 + 一键换模型 | 已实现（2026-12-19） | — | §14.12 / §11.3 |
+| guiapp 主聊天流活跃时限统一（Responses SSE/WS 60s 首字 / 60s 空闲，活跃流无墙钟总上限）、编排器行为调整（范围说明，维持现有 transient/interrupted 路径）、云端 profile 同款提示 + 一键换模型 | 已实现（2026-12-19） | — | §14.12 / §11.3 |
 | 云端需求覆盖核对前移到确认卡（`plan_state.coverage`、确认卡覆盖表、缺项重写 1 次） | 已实现（2026-12-19，云端灰度） | `MACLAW_CLOUD_PLAN_COVERAGE` 默认关（`=on` 开启） | §11.3 / §11.6 |
 | 云端产出复核（成功且改过文件的回合后自动派 reviewer 只读子代理，结论下一轮回灌） | 已实现（2026-12-19，云端灰度） | `MACLAW_CLOUD_OUTPUT_REVIEW` 默认关（`=on` 开启） | §11.3 / §11.6 |
 
@@ -890,7 +890,7 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 ### 14.7 失败与预算策略（落在模型调用层，不在解析层）
 
 - 错误分类：`auth/quota/permission`（不重试）；`rate_limit/server_busy` 退避重试 ≤2（1s/4s）；`network/stream_idle/stream_timeout` 重试 1；`cancelled` 不重试。
-- 超时：首字 60s、流空闲 60s、总超时取 provider 配置（建议编码 300s 软 / 600s 硬）；超时取消请求并标 `llm_timeout`。
+- 超时：首字 60s、流空闲 60s；活跃流按进展判定，不设固定墙钟总上限（provider 配置只约束等待响应头与非流式请求）；超时取消请求并标 `llm_timeout`。
 - 跨槽兜底：仍失败 → 尝试另一槽 1 次，标 `fallback_from/to`；同款时改为换 provider 重试或停下。
 - 步级熔断：同一步累计失败 2 次（`plan_resume` 累计 3 次）→ 暂停计划并通知用户；迭代 wave ≤2（**2026-12-18 已去掉 2 波硬停**：任务仍打开时在同一循环内无波数上限地续轮，见 §14.12），单步 token/时长预算（如 5M input / 30min）达到即停。
 - 审查侧失败隔离：沿用 `SkipRejectedDynamicToolRecord`，账本记 `unreviewed`，不改任务状态。
@@ -966,11 +966,11 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 - 账本 provider usage 与按角色成本：`ReviewLedgerEntry` 新增 `input_tokens/output_tokens/cached_input_tokens/cost_rmb`（provider 上报值，缺失为 0 不估算；成本优先按 provider 配置价、未配置时按默认费率卡折算，缓存 token 与主用量同规则钳制）；`SummarizeReviewLedger` 新增总量与 `ByRole`（coding/review）分列；最终复核、需求覆盖核对、计划自审、顾问四类调用经 `callLightweightLLMOnceWithContextUsage`/`codingLLMUsageTotals` 采集 usage 并入账。
 - 父回合逐条 disposition 回灌：账本追加未处置 issue 时置一次性 `ReviewPromptPending`；下一父回合（本地 prevOutputs 通道与远程步骤提示）以 `## Runtime child-result review` 头注入有界处置提示（≤3 条目/≤6 issue/1800 runes），父回合在 `maclaw-review-disposition` 代码围栏内逐条回复 JSON，宿主确定性解析入账（reject 必须带理由，未知 issue/散文/未闭合围栏一律不入账）；新条目的 issue id 若与账本已有条目冲突（同一任务/计划多次复核会自动生成同名 `T1-r1`/`coding-plan-r1`），追加 `-2`/`-3` 唯一后缀，保证一条回复只命中一个条目、旧未处理 issue 不会被新条目的同名 id 吞掉；机器块从展示文本剥离；日志 `[coding-review] prompt injected` / `disposition ... source=parent_turn`。
 - 复核卡片与按角色成本 UI：`GetCodingWorkbenchStatus` 与 `coding-workbench-steps` 事件新增 `review_entries`（触发原因、复核模型、同款自审徽标、耗时、verdict、逐条 issue 及未处理/处置标记、token/成本）与 `review_summary`（含 ByRole）；前端 `CodingReviewCards` 在编码工作台状态栏渲染复核卡片与「按角色」用量行；`budget_exhausted` verdict 有三语本地化文案，未处理问题总数不依赖按角色用量行是否为空。
-- 分级超时：`corelib/llm` 新增 `TieredStreamTimeouts`（首字 60s / 流空闲 60s / 总 300s 软、600s 硬，provider `EffectiveTimeoutSec` 可收紧硬上限）与 `tieredTimeoutReader`，接入 OpenAI SDK、Responses SSE、Anthropic SDK 与 Google 流；超时错误携带 `llm_timeout` 标记，`ClassifyLLMError` 将 idle 档归 `stream_idle`、首字/总档归 `stream_timeout`（重试上限沿用既有分类）；guiapp Responses SSE/WS 路径另加 600s 总超时硬上限（超时错误同样携带 `llm_timeout`，不从 WS 正常关闭路径漏过）。corelib 主循环流的空闲档由 4 分钟收紧到 60s（`SSEIdleTimeout` 默认即 `StreamIdleTimeoutLimit` 60s，仍可被测试/应急收缩）；guiapp Responses SSE/WS 的空闲看门狗与总硬上限也分别对齐 `llm.StreamIdleTimeoutLimit`（60s）与 `llm.StreamHardTotalTimeout`（600s）。
+- 流活性超时（机制版，2026-12-19 重做）：`corelib/llm` 的 `TieredStreamTimeouts` 只保留进展/活性档（首字 60s / 流空闲 60s）与 `tieredTimeoutReader`，接入 OpenAI SDK、Responses SSE、Anthropic SDK 与 Google 流；活跃流按进展判定，不设固定墙钟总上限（`StreamFirstByteTimeout` / `StreamIdleTimeoutLimit`），流在模型正常结束、首字/空闲看门狗触发或调用方取消时结束；路由/provider 的 `EffectiveTimeoutSec` 只约束等待响应头与非流式请求。超时错误 `TieredTimeoutError` 实现 `net.Error`（`Timeout() == true`）并携带 `llm_timeout` 文本，`ClassifyLLMError` 将 idle 档归 `stream_idle`、首字档归 `stream_timeout`（重试上限沿用既有分类）；`UncommittedStreamCutCanRetry`、`gatewayRejectedLLMFailure`、`shouldRetrySimpleLLMError` 与 `IsNetworkLLMRetryError` 按类型识别该超时，文本 `llm_timeout` 判定保留为跨进程兜底。corelib 主循环流的空闲档由 4 分钟收紧到 60s（`SSEIdleTimeout` 默认即 `StreamIdleTimeoutLimit` 60s，仍可被测试/应急收缩）；guiapp Responses SSE/WS 的空闲看门狗对齐 `llm.StreamIdleTimeoutLimit`（60s），只保留空闲看门狗（无总时限计时器），WS 传输层 pong 不再刷新空闲计时。
 
 已收口（2026-12-19，无剩余待实施代码项）：
 
-- guiapp 主聊天流空闲档收紧：非 Responses 的 OpenAI/Anthropic 主聊天流早已经 corelib `TieredStreamTimeoutsForProvider` 采用 60s 首字 / 60s 空闲 / 300s 软 / 600s 硬；本次把仅剩的 guiapp Responses SSE/WS 路径空闲看门狗由 4 分钟收紧到 60s（首字 60s / 字节间空闲 60s），总硬上限 600s，`guiSSEIdleTimeout` / `responsesSSEIdleTimeout` / `guiStreamTotalTimeout` 对齐 `corelib/llm` 的 `StreamIdleTimeoutLimit` / `StreamHardTotalTimeout`，测试 `TestGuiStreamTimeoutsMatchTieredDefaults` 固定口径；idle 档由 `ClassifyLLMError` 归为 `stream_idle`，重试上限沿用既有分类。
+- guiapp 主聊天流活跃时限统一：非 Responses 的 OpenAI/Anthropic 主聊天流走 corelib 同一套首字 60s / 空闲 60s 活性档（无墙钟总上限）；guiapp Responses SSE/WS 路径的空闲看门狗由 4 分钟收紧到 60s（首字 60s / 字节间空闲 60s），`guiSSEIdleTimeout` / `responsesSSEIdleTimeout` 对齐 `corelib/llm` 的 `StreamIdleTimeoutLimit` / `StreamFirstByteTimeout`，测试 `TestGuiStreamTimeoutsMatchTieredDefaults` 与 `TestResponsesWSStreamActiveFramesOutliveIdleBound` 固定口径；SSE 注释心跳刷新空闲计时（既有语义），WS 只由模型帧刷新；idle 档由 `ClassifyLLMError` 归为 `stream_idle`，重试上限沿用既有分类。
 - 编排器行为调整（范围说明）：审查侧失败隔离（`SkipRejectedDynamicToolRecord` + 账本 `unreviewed`，不改任务状态）之外，编排器仍沿用现有 transient/interrupted 路径；失败分类/退避、跨槽兜底、步级熔断与同循环续轮已在上面落地，本项不含额外代码改动。
 - 顾问体验与超时优化（等待态/计时、去掉专属 2 分钟上限、diff 节选入载荷、提示词闭环、默认配置种子）：2026-12-19 计划，已于同日落地，见 §15.5。
 - 产出复核触发策略与设置页灰度开关（§4.4，2026-12-19）：`coding_final_review_triggers` / `coding_final_review_max_per_turn` 配置与校验（`corelib/app_config.go`、`guiapp/app.go` 的 `PatchConfigFields`）、确定性跳过规则与每轮上限（`guiapp/coding_final_review_trigger.go`）、设置页「编程」卡片产出复核/需求覆盖核对开关（三语）与生成模型字段均已完成；单测见 `guiapp/coding_final_review_trigger_test.go`、`corelib/app_config_coding_advisor_test.go`、`ProgrammingToolsSettingsPanel.test.tsx`。

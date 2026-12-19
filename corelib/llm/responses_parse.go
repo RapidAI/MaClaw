@@ -173,6 +173,7 @@ func ParseNonStreamResponsesAPIBody(body []byte) (*Response, error) {
 		msg.ReasoningContent += tagged
 		noteInlineThinkPark(&msg, channelReasoning, tagged)
 	}
+	msg.ReasoningContent = StripModelProtocolTokens(msg.ReasoningContent)
 
 	finishReason := "stop"
 	if len(msg.ToolCalls) > 0 {

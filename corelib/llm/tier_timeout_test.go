@@ -1,19 +1,16 @@
 package llm
 
 import (
-	"context"
 	"errors"
 	"io"
-	"net/http"
+	"net"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/RapidAI/CodeClaw/corelib"
 )
 
-// stallReadCloser hands out `data` once, then blocks until Close so the
+// stallReadCloser hands out data once, then blocks until Close so the
 // reader's in-flight Read returns the way a closed HTTP body would.
 type stallReadCloser struct {
 	mu   sync.Mutex
@@ -49,9 +46,9 @@ func (s *stallReadCloser) Close() error {
 }
 
 func TestTieredReaderFirstByteTimeout(t *testing.T) {
-	limits := TieredStreamTimeouts{FirstByte: 30 * time.Millisecond, Idle: time.Second, SoftTotal: 5 * time.Second, HardTotal: 10 * time.Second}
+	limits := TieredStreamTimeouts{FirstByte: 30 * time.Millisecond, Idle: time.Second}
 	body := newStallReadCloser("")
-	r := NewTieredStreamTimeoutReader(body, limits).(io.ReadCloser)
+	r := NewTieredStreamTimeoutReader(body, limits)
 	defer r.Close()
 	_, err := r.Read(make([]byte, 16))
 	if err == nil || !IsTieredStreamTimeoutError(err) {
@@ -60,6 +57,10 @@ func TestTieredReaderFirstByteTimeout(t *testing.T) {
 	var tte *TieredTimeoutError
 	if !errors.As(err, &tte) || tte.Reason != StreamTimeoutFirstByte {
 		t.Fatalf("err=%#v, want first_byte", err)
+	}
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("err=%v must satisfy net.Error.Timeout for generic retry gates", err)
 	}
 	if ClassifyLLMError(err) != LLMErrorStreamTimeout {
 		t.Fatalf("class=%q, want stream_timeout", ClassifyLLMError(err))
@@ -70,9 +71,10 @@ func TestTieredReaderFirstByteTimeout(t *testing.T) {
 }
 
 func TestTieredReaderIdleTimeoutAfterPayload(t *testing.T) {
-	limits := TieredStreamTimeouts{FirstByte: time.Second, Idle: 30 * time.Millisecond, SoftTotal: 5 * time.Second, HardTotal: 10 * time.Second}
+	limits := TieredStreamTimeouts{FirstByte: time.Second, Idle: 30 * time.Millisecond}
 	body := newStallReadCloser("data: x\n\n")
-	r := NewTieredStreamTimeoutReader(body, limits).(io.ReadCloser)
+	r := NewTieredStreamTimeoutReader(body, limits)
+	defer r.Close()
 	buf := make([]byte, 64)
 	if _, err := r.Read(buf); err != nil {
 		t.Fatalf("first read: %v", err)
@@ -90,99 +92,68 @@ func TestTieredReaderIdleTimeoutAfterPayload(t *testing.T) {
 	}
 }
 
-func TestTieredReaderSoftTotalTimeout(t *testing.T) {
-	limits := TieredStreamTimeouts{FirstByte: time.Hour, Idle: time.Hour, SoftTotal: 30 * time.Millisecond, HardTotal: 10 * time.Second}
-	body := newStallReadCloser("data: x\n\n")
-	r := NewTieredStreamTimeoutReader(body, limits).(io.ReadCloser)
+func TestTieredReaderTracksProgressNotWallClock(t *testing.T) {
+	pr, pw := io.Pipe()
+	go func() {
+		for i := 0; i < 10; i++ {
+			if _, err := pw.Write([]byte("data: x\n\n")); err != nil {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		_ = pw.Close()
+	}()
+	// The stream runs for ~150ms, more than three idle windows, but each
+	// payload arrives inside the idle bound: an active stream must not be cut
+	// by wall-clock duration.
+	limits := TieredStreamTimeouts{FirstByte: 30 * time.Millisecond, Idle: 45 * time.Millisecond}
+	r := NewTieredStreamTimeoutReader(pr, limits)
+	defer r.Close()
 	buf := make([]byte, 64)
-	if _, err := r.Read(buf); err != nil {
-		t.Fatalf("first read: %v", err)
+	total := 0
+	for {
+		n, err := r.Read(buf)
+		total += n
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("active stream was cut: %v", err)
+		}
 	}
-	time.Sleep(50 * time.Millisecond)
-	_, err := r.Read(buf)
-	if err == nil || !IsTieredStreamTimeoutError(err) {
-		t.Fatalf("err=%v, want tiered timeout", err)
-	}
-	var tte *TieredTimeoutError
-	if !errors.As(err, &tte) || tte.Reason != StreamTimeoutTotalSoft {
-		t.Fatalf("err=%#v, want total_soft", err)
+	if total == 0 {
+		t.Fatal("no payload read")
 	}
 }
 
-func TestTieredStreamTimeoutsForProviderClampsToConfiguredTotal(t *testing.T) {
-	got := TieredStreamTimeoutsForProvider(120)
-	if got.HardTotal != 2*time.Minute || got.SoftTotal != 2*time.Minute {
-		t.Fatalf("provider 120s: soft=%v hard=%v", got.SoftTotal, got.HardTotal)
-	}
-	got = TieredStreamTimeoutsForProvider(0)
-	if got.FirstByte != StreamFirstByteTimeout || got.Idle != StreamIdleTimeoutLimit || got.SoftTotal != StreamSoftTotalTimeout || got.HardTotal != StreamHardTotalTimeout {
+func TestDefaultTieredStreamTimeoutsAndNextDeadline(t *testing.T) {
+	got := DefaultTieredStreamTimeouts()
+	if got.FirstByte != StreamFirstByteTimeout || got.Idle != StreamIdleTimeoutLimit {
 		t.Fatalf("defaults: %+v", got)
 	}
-	remaining, reason, dur := StreamTierNextDeadline(time.Unix(10, 0), time.Unix(0, 0), false, time.Time{}, TieredStreamTimeouts{FirstByte: 60 * time.Second, Idle: 60 * time.Second, SoftTotal: 300 * time.Second, HardTotal: 600 * time.Second})
+	priorIdle := SSEIdleTimeout
+	SSEIdleTimeout = 5 * time.Second
+	got = DefaultTieredStreamTimeouts()
+	SSEIdleTimeout = priorIdle
+	if got.FirstByte != 5*time.Second || got.Idle != 5*time.Second {
+		t.Fatalf("shrunk defaults: %+v", got)
+	}
+	limits := TieredStreamTimeouts{FirstByte: 60 * time.Second, Idle: 60 * time.Second}
+	remaining, reason, dur := StreamTierNextDeadline(time.Unix(10, 0), time.Unix(0, 0), false, time.Time{}, limits)
 	if reason != StreamTimeoutFirstByte || dur != 60*time.Second || remaining != 50*time.Second {
-		t.Fatalf("next deadline: remaining=%v reason=%q dur=%v", remaining, reason, dur)
+		t.Fatalf("first-byte deadline: remaining=%v reason=%q dur=%v", remaining, reason, dur)
 	}
-}
-
-func TestStreamTimeoutsForRequestContextOverride(t *testing.T) {
-	base := StreamTimeoutsForRequest(context.Background(), 600)
-	if base != TieredStreamTimeoutsForProvider(600) {
-		t.Fatalf("no override: %+v", base)
-	}
-	long := TieredStreamTimeouts{
-		FirstByte: 2 * time.Minute,
-		Idle:      2 * time.Minute,
-		SoftTotal: 30 * time.Minute,
-		HardTotal: 60 * time.Minute,
-	}
-	if got := StreamTimeoutsForRequest(WithStreamTimeouts(context.Background(), long), 600); got != long {
-		t.Fatalf("override must win over the provider clamp: %+v", got)
-	}
-	partial := StreamTimeoutsForRequest(WithStreamTimeouts(context.Background(), TieredStreamTimeouts{Idle: 90 * time.Second}), 120)
-	if partial.Idle != 90*time.Second || partial.SoftTotal != 2*time.Minute || partial.HardTotal != 2*time.Minute || partial.FirstByte != StreamFirstByteTimeout {
-		t.Fatalf("partial override = %+v", partial)
-	}
-	clamped := StreamTimeoutsForRequest(WithStreamTimeouts(context.Background(), TieredStreamTimeouts{SoftTotal: time.Hour, HardTotal: 10 * time.Minute}), 600)
-	if clamped.SoftTotal != 10*time.Minute {
-		t.Fatalf("soft above hard must clamp: %+v", clamped)
-	}
-}
-
-func TestDoResponsesAPIRequestStreamAppliesContextTimeoutOverride(t *testing.T) {
-	body := newStallReadCloser("event: response.output_text.delta\ndata: {\"delta\":\"partial\"}\n\n")
-	client := &http.Client{Transport: responsesStreamRoundTripper(func(req *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-			Body:       body,
-			Request:    req,
-		}, nil
-	})}
-	ctx := WithStreamTimeouts(context.Background(), TieredStreamTimeouts{
-		FirstByte: time.Hour,
-		Idle:      40 * time.Millisecond,
-		SoftTotal: time.Hour,
-		HardTotal: 2 * time.Hour,
-	})
-	started := time.Now()
-	response, err := DoResponsesAPIRequestStream(ctx, corelib.MaclawLLMConfig{URL: "https://example.test", Model: "test", WireAPI: "responses"}, nil, nil, client, nil, nil)
-	if err == nil || !IsTieredStreamTimeoutError(err) {
-		t.Fatalf("err = %v, want tiered idle timeout", err)
-	}
-	var tte *TieredTimeoutError
-	if !errors.As(err, &tte) || tte.Reason != StreamTimeoutIdle {
-		t.Fatalf("timeout = %#v, want idle", tte)
-	}
-	if response == nil || len(response.Choices) != 1 || response.Choices[0].Message.Content != "partial" {
-		t.Fatalf("partial response = %#v", response)
-	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("override idle timeout did not apply: elapsed %s", elapsed)
+	remaining, reason, dur = StreamTierNextDeadline(time.Unix(110, 0), time.Unix(0, 0), true, time.Unix(100, 0), limits)
+	if reason != StreamTimeoutIdle || dur != 60*time.Second || remaining != 50*time.Second {
+		t.Fatalf("idle deadline: remaining=%v reason=%q dur=%v", remaining, reason, dur)
 	}
 }
 
 func TestClassifyLLMErrorTextTieredTimeout(t *testing.T) {
-	if got := ClassifyLLMErrorText("llm_timeout: total (hard) timeout after 10m0s: stream exceeded"); got != LLMErrorStreamTimeout {
+	if got := ClassifyLLMErrorText("llm_timeout: first token timeout after 1m0s: read tcp"); got != LLMErrorStreamTimeout {
 		t.Fatalf("class=%q, want stream_timeout", got)
+	}
+	if got := ClassifyLLMErrorText("llm_timeout: stream idle timeout after 1m0s: read tcp"); got != LLMErrorStreamIdle {
+		t.Fatalf("class=%q, want stream_idle", got)
 	}
 }

@@ -105,7 +105,8 @@ func StripXMLToolCalls(s string) string {
 }
 
 func StripAllExtra(s string) string {
-	return StripXMLToolCalls(StripFunctionCalls(StripDetailsBlocks(StripThinkTags(StripLeakedReasoningProtocol(s)))))
+	s = StripXMLToolCalls(StripFunctionCalls(StripDetailsBlocks(StripThinkTags(StripLeakedReasoningProtocol(s)))))
+	return strings.TrimSpace(StripModelProtocolTokens(s))
 }
 
 // StripLeakedReasoningProtocol removes gateway leftovers such as

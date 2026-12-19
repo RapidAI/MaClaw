@@ -149,6 +149,50 @@ func TestAnthropicSDKOptionsOmitsRequestTimeoutOnLiveStream(t *testing.T) {
 	}
 }
 
+func TestAnthropicSDKStreamOptionsOmitRequestTimeout(t *testing.T) {
+	cfg := corelib.MaclawLLMConfig{URL: "https://api.anthropic.com", TimeoutSec: 600}
+	open := anthropicSDKOptions(context.Background(), cfg, http.DefaultClient)
+	stream := anthropicSDKStreamOptions(context.Background(), cfg, http.DefaultClient)
+	if len(open) != len(stream)+1 {
+		t.Fatalf("stream options should omit exactly the SDK request timeout, open=%d stream=%d", len(open), len(stream))
+	}
+}
+
+func TestAnthropicStreamRouteContextBoundsHeaderWaitOnlyWithoutCallerDeadline(t *testing.T) {
+	cfg := corelib.MaclawLLMConfig{URL: "https://api.anthropic.com", TimeoutSec: 600}
+	routeCtx, cancel := anthropicStreamRouteContext(context.Background(), cfg)
+	defer cancel()
+	deadline, ok := routeCtx.Deadline()
+	if !ok {
+		t.Fatal("background stream should get a route deadline for the header wait")
+	}
+	owned, ok := OwnedRouteDeadline(routeCtx)
+	if !ok || !owned.Equal(deadline) {
+		t.Fatalf("owned route deadline = %v, %v; want %v", owned, ok, deadline)
+	}
+	reqCtx, stop, markHeaders, _ := streamingRequestContext(routeCtx)
+	defer stop()
+	if !markHeaders() {
+		t.Fatal("headers did not own the body")
+	}
+	if got, has := reqCtx.Deadline(); has {
+		t.Fatalf("live stream context still bounded by %v", got)
+	}
+
+	// A caller-supplied deadline keeps its existing meaning and is not
+	// converted into a route deadline.
+	hostCtx, hostCancel := context.WithTimeout(context.Background(), time.Minute)
+	defer hostCancel()
+	gotCtx, gotCancel := anthropicStreamRouteContext(hostCtx, cfg)
+	defer gotCancel()
+	if gotCtx != hostCtx {
+		t.Fatal("caller deadline context should pass through unchanged")
+	}
+	if _, owned := OwnedRouteDeadline(gotCtx); owned {
+		t.Fatal("caller deadline must not become an owned route deadline")
+	}
+}
+
 func TestAnthropicSDKOmitsBearerHeaderForAWSBedrock(t *testing.T) {
 	client := &http.Client{Transport: anthropicSDKHeaderRoundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if got := req.Header.Get("x-api-key"); got != "bedrock-key" {

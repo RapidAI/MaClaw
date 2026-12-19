@@ -208,7 +208,7 @@ func parseAnthropicResponseBody(body []byte) (*Response, error) {
 	}
 	msg.Content = StripAllExtra(joinStrings(textParts))
 	// Match the stream path: thinking deltas are concatenated, not joined with extra newlines.
-	msg.ReasoningContent = strings.Join(reasoningParts, "")
+	msg.ReasoningContent = StripModelProtocolTokens(strings.Join(reasoningParts, ""))
 
 	finishReason := "stop"
 	if raw.StopReason == "tool_use" {

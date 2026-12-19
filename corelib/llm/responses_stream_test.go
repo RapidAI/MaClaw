@@ -443,9 +443,9 @@ func TestUncommittedStreamCutCanRetry(t *testing.T) {
 		t.Fatal("a network timeout should be resent")
 	}
 	tiered := fmt.Errorf("Responses API SSE stream read error: %w", &TieredTimeoutError{
-		Reason:  StreamTimeoutTotalSoft,
-		Timeout: 5 * time.Minute,
-		Cause:   errors.New("read tcp 192.0.2.1:1->192.0.2.2:443: use of closed network connection"),
+		Reason: StreamTimeoutIdle,
+		Limit:  StreamIdleTimeoutLimit,
+		Cause:  errors.New("read tcp 192.0.2.1:1->192.0.2.2:443: use of closed network connection"),
 	})
 	if !UncommittedStreamCutCanRetry(tiered) {
 		t.Fatal("a tiered watchdog cut should be resent")

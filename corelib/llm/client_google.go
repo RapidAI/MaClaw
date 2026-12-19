@@ -1047,7 +1047,7 @@ func DoGoogleRequestStreamWithOptions(ctx context.Context, cfg corelib.MaclawLLM
 		return nil, err
 	}
 	setGoogleAPIHeaders(req, cfg)
-	streamClient := httpClientWithStreamBodyDeadline(HTTPClientForRequestContext(ctx, client), markHeaders, StreamTimeoutsForRequest(ctx, cfg.EffectiveTimeoutSec()))
+	streamClient := httpClientWithStreamBodyDeadline(HTTPClientForRequestContext(ctx, client), markHeaders, DefaultTieredStreamTimeouts())
 	resp, err := streamClient.Do(req)
 	if err != nil {
 		err = normalizeStreamSetupError(headerDeadline, err)
@@ -1145,6 +1145,25 @@ func ParseGoogleGenerateContent(body []byte) (*Response, error) {
 }
 
 func parseGoogleGenerateContentStream(r io.Reader, onToken TokenCallback, onReasoning TokenCallback) (*Response, error) {
+	var contentTokenFilter, reasoningTokenFilter *modelProtocolTokenStreamFilter
+	visibleOut := onToken
+	if onToken != nil {
+		contentTokenFilter = newModelProtocolTokenStreamFilter(onToken)
+		visibleOut = contentTokenFilter.Write
+	}
+	reasoningOut := onReasoning
+	if onReasoning != nil {
+		reasoningTokenFilter = newModelProtocolTokenStreamFilter(onReasoning)
+		reasoningOut = reasoningTokenFilter.Write
+	}
+	defer func() {
+		if contentTokenFilter != nil {
+			contentTokenFilter.Flush()
+		}
+		if reasoningTokenFilter != nil {
+			reasoningTokenFilter.Flush()
+		}
+	}()
 	br := bufio.NewReader(r)
 	var skipped []byte
 	for {
@@ -1172,11 +1191,11 @@ func parseGoogleGenerateContentStream(r io.Reader, onToken TokenCallback, onReas
 				return nil, err
 			}
 			if parsed != nil && len(parsed.Choices) > 0 {
-				if onToken != nil && parsed.Choices[0].Message.Content != "" {
-					onToken(parsed.Choices[0].Message.Content)
+				if visibleOut != nil && parsed.Choices[0].Message.Content != "" {
+					visibleOut(parsed.Choices[0].Message.Content)
 				}
-				if onReasoning != nil && parsed.Choices[0].Message.ReasoningContent != "" {
-					onReasoning(parsed.Choices[0].Message.ReasoningContent)
+				if reasoningOut != nil && parsed.Choices[0].Message.ReasoningContent != "" {
+					reasoningOut(parsed.Choices[0].Message.ReasoningContent)
 				}
 			}
 			return parsed, nil
@@ -1185,7 +1204,14 @@ func parseGoogleGenerateContentStream(r io.Reader, onToken TokenCallback, onReas
 	}
 	scanner := bufio.NewScanner(br)
 	scanner.Buffer(make([]byte, 64*1024), googleStreamScanBytes)
-	state := &googleStreamState{seen: map[string]struct{}{}}
+	// Degeneration guards watch the live stream only. A buffered non-stream
+	// response can hold legitimate repeated data (tables, fixtures), so the
+	// non-stream constructor leaves the guards nil.
+	state := &googleStreamState{
+		seen:                  map[string]struct{}{},
+		textDegeneration:      newStreamDegenerationGuard(),
+		reasoningDegeneration: newStreamDegenerationGuard(),
+	}
 	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 || line[0] == ':' || bytesHasASCIIPrefixFold(line, googleSSEEventPrefix) {
@@ -1202,7 +1228,10 @@ func parseGoogleGenerateContentStream(r io.Reader, onToken TokenCallback, onReas
 		if err := json.Unmarshal(payload, &chunk); err != nil {
 			return state.response(), fmt.Errorf("parse google stream chunk: %w", err)
 		}
-		state.addTypedChunk(&chunk, onToken, onReasoning)
+		state.addTypedChunk(&chunk, visibleOut, reasoningOut)
+		if state.degenerationHalted {
+			break
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return state.response(), err
@@ -1211,14 +1240,17 @@ func parseGoogleGenerateContentStream(r io.Reader, onToken TokenCallback, onReas
 }
 
 type googleStreamState struct {
-	text      strings.Builder
-	reasoning strings.Builder
-	calls     []ToolCall
-	seen      map[string]struct{}
-	textSig   string
-	finish    string
-	usage     *Usage
-	id        string
+	text                  strings.Builder
+	reasoning             strings.Builder
+	calls                 []ToolCall
+	seen                  map[string]struct{}
+	textSig               string
+	finish                string
+	textDegeneration      *streamDegenerationGuard
+	reasoningDegeneration *streamDegenerationGuard
+	degenerationHalted    bool
+	usage                 *Usage
+	id                    string
 }
 
 func (s *googleStreamState) addTypedChunk(chunk *googleStreamChunk, onToken TokenCallback, onReasoning TokenCallback) {
@@ -1260,6 +1292,12 @@ func (s *googleStreamState) addTypedChunk(chunk *googleStreamChunk, onToken Toke
 				continue
 			}
 			s.reasoning.WriteString(part.Text)
+			if s.reasoningDegeneration != nil && s.reasoningDegeneration.Observe(part.Text) {
+				trimStreamDegenerationSuffix(&s.reasoning, s.reasoningDegeneration.PeriodRunes())
+				s.degenerationHalted = true
+				log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning period=%d)", s.reasoningDegeneration.PeriodRunes())
+				continue
+			}
 			if onReasoning != nil {
 				onReasoning(part.Text)
 			}
@@ -1272,6 +1310,12 @@ func (s *googleStreamState) addTypedChunk(chunk *googleStreamChunk, onToken Toke
 			continue
 		}
 		s.text.WriteString(part.Text)
+		if s.textDegeneration != nil && s.textDegeneration.Observe(part.Text) {
+			trimStreamDegenerationSuffix(&s.text, s.textDegeneration.PeriodRunes())
+			s.degenerationHalted = true
+			log.Printf("[LLM-stream] degenerate repetition halted (lane=content period=%d)", s.textDegeneration.PeriodRunes())
+			continue
+		}
 		if onToken != nil {
 			onToken(part.Text)
 		}
@@ -1401,8 +1445,8 @@ func (s *googleStreamState) response() *Response {
 	}
 	msg := Message{
 		Role:             "assistant",
-		Content:          s.text.String(),
-		ReasoningContent: s.reasoning.String(),
+		Content:          StripModelProtocolTokens(s.text.String()),
+		ReasoningContent: StripModelProtocolTokens(s.reasoning.String()),
 		ToolCalls:        s.calls,
 		ThoughtSignature: s.textSig,
 	}

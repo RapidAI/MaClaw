@@ -367,6 +367,18 @@ export function SkydiveHearPartial(text: string): Promise<void>;
 
 export function SkydiveFinishUtterance(text: string): Promise<void>;
 
+export function SkydiveTranscribePCM(pcmBase64: string, sampleRate: number, reqId: number): Promise<string>;
+
+export function SkydivePartialConfig(): Promise<Record<string, any>>;
+
+export function SkydiveVADFeed(pcmBase64: string, sampleRate: number, reset: boolean): Promise<Record<string, any>>;
+
+export function SkydiveDiagnostics(): Promise<Record<string, any>>;
+
+export function SkydivePause(seconds: number): Promise<Record<string, any>>;
+
+export function SkydiveResume(): Promise<Record<string, any>>;
+
 export function ComputerUseReset():Promise<void>;
 
 export function ComputerUseResume():Promise<void>;

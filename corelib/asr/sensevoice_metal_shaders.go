@@ -112,12 +112,14 @@ kernel void matmul_t(device const float* A [[buffer(0)]],
         bp[8*TN] = f2.x; bp[9*TN] = f2.y; bp[10*TN] = f2.z; bp[11*TN] = f2.w;
         bp[12*TN] = f3.x; bp[13*TN] = f3.y; bp[14*TN] = f3.z; bp[15*TN] = f3.w;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (int kk = 0; kk < TK; kk += 8) {
-            simdgroup_float8x8 af[2], bf[4];
-            simdgroup_load(af[0], As + (sm + 0) * TK + kk, TK);
-            simdgroup_load(af[1], As + (sm + 8) * TK + kk, TK);
-            for (int j = 0; j < 4; j++) simdgroup_load(bf[j], Bs + kk * TN + sn + j * 8, TN);
-            for (int i = 0; i < 2; i++) for (int j = 0; j < 4; j++) simdgroup_multiply_accumulate(c[i][j], af[i], bf[j], c[i][j]);
+        if (m0 + sm < p.M) {
+            for (int kk = 0; kk < TK; kk += 8) {
+                simdgroup_float8x8 af[2], bf[4];
+                simdgroup_load(af[0], As + (sm + 0) * TK + kk, TK);
+                simdgroup_load(af[1], As + (sm + 8) * TK + kk, TK);
+                for (int j = 0; j < 4; j++) simdgroup_load(bf[j], Bs + kk * TN + sn + j * 8, TN);
+                for (int i = 0; i < 2; i++) for (int j = 0; j < 4; j++) simdgroup_multiply_accumulate(c[i][j], af[i], bf[j], c[i][j]);
+            }
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);

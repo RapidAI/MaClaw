@@ -1224,6 +1224,9 @@ func TestSkydiveDisarmClearsUtteranceFramesAndPartials(t *testing.T) {
 	skydiveRT.mu.Lock()
 	skydiveRT.partialText = "秘密"
 	skydiveRT.partialHas = true
+	skydiveRT.partialCount = 2
+	skydiveRT.partialLastActed = "秘密"
+	skydiveRT.partialLastSent = "秘密"
 	skydiveRT.lastAction = "computer_click {}"
 	skydiveRT.mu.Unlock()
 	if _, err := app.SkydiveDisarm(); err != nil {
@@ -1238,7 +1241,8 @@ func TestSkydiveDisarmClearsUtteranceFramesAndPartials(t *testing.T) {
 		t.Fatalf("disarm kept %d frames", len(skydiveRT.frames))
 	}
 	if skydiveRT.lastAction != "" || skydiveRT.partialHas || skydiveRT.partialText != "" ||
-		skydiveRT.partialWorker || skydiveRT.pendingWake {
+		skydiveRT.partialWorker || skydiveRT.pendingWake ||
+		skydiveRT.partialCount != 0 || skydiveRT.partialLastActed != "" || skydiveRT.partialLastSent != "" {
 		t.Fatalf("disarm kept state: action=%q partialHas=%v text=%q worker=%v pending=%v",
 			skydiveRT.lastAction, skydiveRT.partialHas, skydiveRT.partialText, skydiveRT.partialWorker, skydiveRT.pendingWake)
 	}

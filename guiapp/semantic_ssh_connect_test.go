@@ -322,8 +322,8 @@ func TestSemanticTrustedSSHTimeoutBudget(t *testing.T) {
 	if err != nil || command != "apt-get upgrade -y" || timeout != semanticTrustedSSHCommandTimeout || remotePath != "" || localPath != "" {
 		t.Fatalf("default wait = %s err=%v command=%q remote=%q local=%q", timeout, err, command, remotePath, localPath)
 	}
-	if semanticTrustedSSHCommandTimeout != semanticTrustedShellMaxTimeout || semanticTrustedSSHCommandTimeout == semanticTrustedShellDefaultTimeout {
-		t.Fatalf("remote command lifetime %s must be the safety cap, not the %s stuck-session probe", semanticTrustedSSHCommandTimeout, semanticTrustedShellDefaultTimeout)
+	if semanticTrustedSSHCommandTimeout != semanticTrustedShellMaxTimeout {
+		t.Fatalf("remote command lifetime %s must stay the safety cap %s", semanticTrustedSSHCommandTimeout, semanticTrustedShellMaxTimeout)
 	}
 	_, timeout, _, _, err = semanticTrustedSSHArgsAllowed(map[string]interface{}{
 		"command":         "sleep 45",

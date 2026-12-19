@@ -4,7 +4,6 @@ import (
 	"math"
 
 	"github.com/RapidAI/CodeClaw/corelib/embedding/tensor"
-	"github.com/viterin/vek/vek32"
 )
 
 // enableSenseVoiceQ4FFN remains off until the panel kernel folds scale
@@ -354,7 +353,7 @@ func sdpaSingleOpt(q, k, v, out, scores []float32, seqK, nHeads, headDim int) {
 		hOff := h * headDim
 		qVec := q[hOff : hOff+headDim]
 		for sk := 0; sk < seqK; sk++ {
-			scores[sk] = vek32.Dot(qVec, k[sk*dim+hOff:sk*dim+hOff+headDim]) * scale
+			scores[sk] = tensor.Dot(qVec, k[sk*dim+hOff:sk*dim+hOff+headDim]) * scale
 		}
 		outSlice := out[hOff : hOff+headDim]
 		tensor.SoftmaxWeightedSumStrided(outSlice, scores[:seqK], v[hOff:], seqK, dim, headDim)

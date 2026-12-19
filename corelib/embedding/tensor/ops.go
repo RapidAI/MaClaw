@@ -37,7 +37,7 @@ func MatMulBias(out, a, b, bias []float32, M, N, K int) {
 			if bias != nil {
 				bn = bias[n]
 			}
-			out[n] = vek32.Dot(a[:K], b[n*K:n*K+K]) + bn
+			out[n] = Dot(a[:K], b[n*K:n*K+K]) + bn
 		}
 		return
 	}
@@ -77,7 +77,7 @@ func MatMulArgmax(outIDs []int, a, b, bias []float32, M, N, K int) {
 			bestID := 0
 			bestVal := float32(-1e38)
 			for n := 0; n < N; n++ {
-				s := vek32.Dot(aRow, b[n*K:n*K+K])
+				s := Dot(aRow, b[n*K:n*K+K])
 				if bias != nil {
 					s += bias[n]
 				}
@@ -102,7 +102,7 @@ func matMulParallelN_M1(out, a, b, bias []float32, N, K int) {
 			if bias != nil {
 				bn = bias[n]
 			}
-			out[n] = vek32.Dot(a[:K], b[n*K:n*K+K]) + bn
+			out[n] = Dot(a[:K], b[n*K:n*K+K]) + bn
 		}
 	})
 }
@@ -280,8 +280,8 @@ func matMulRangeDual(out, a, b, bias []float32, M, N, K, ns, ne int) {
 			if bias != nil {
 				bn = bias[n]
 			}
-			out[m*N+n] = vek32.Dot(aPanel[:K], b[n*K:n*K+K]) + bn
-			out[(m+1)*N+n] = vek32.Dot(aPanel[K:], b[n*K:n*K+K]) + bn
+			out[m*N+n] = Dot(aPanel[:K], b[n*K:n*K+K]) + bn
+			out[(m+1)*N+n] = Dot(aPanel[K:], b[n*K:n*K+K]) + bn
 		}
 	}
 	for ; m < M; m++ {
@@ -291,7 +291,7 @@ func matMulRangeDual(out, a, b, bias []float32, M, N, K, ns, ne int) {
 			if bias != nil {
 				bn = bias[n]
 			}
-			out[m*N+n] = vek32.Dot(aRow, b[n*K:n*K+K]) + bn
+			out[m*N+n] = Dot(aRow, b[n*K:n*K+K]) + bn
 		}
 	}
 }
@@ -414,8 +414,8 @@ func matMulRangeDualAdd(out, a, b, bias []float32, M, N, K, ns, ne int) {
 			if bias != nil {
 				bn = bias[n]
 			}
-			out[m*N+n] += vek32.Dot(aPanel[:K], b[n*K:n*K+K]) + bn
-			out[(m+1)*N+n] += vek32.Dot(aPanel[K:], b[n*K:n*K+K]) + bn
+			out[m*N+n] += Dot(aPanel[:K], b[n*K:n*K+K]) + bn
+			out[(m+1)*N+n] += Dot(aPanel[K:], b[n*K:n*K+K]) + bn
 		}
 	}
 	for ; m < M; m++ {
@@ -425,7 +425,7 @@ func matMulRangeDualAdd(out, a, b, bias []float32, M, N, K, ns, ne int) {
 			if bias != nil {
 				bn = bias[n]
 			}
-			out[m*N+n] += vek32.Dot(aRow, b[n*K:n*K+K]) + bn
+			out[m*N+n] += Dot(aRow, b[n*K:n*K+K]) + bn
 		}
 	}
 }
@@ -537,7 +537,7 @@ func RMSNorm(out, x, weight []float32, eps float32) {
 		return
 	}
 	n := len(x)
-	ss := vek32.Dot(x, x) // sum of squares via SIMD dot product
+	ss := Dot(x, x) // sum of squares via SIMD dot product
 	scale := 1.0 / float32(math.Sqrt(float64(ss/float32(n)+eps)))
 
 	// Check if out aliases x (same backing array start).
@@ -779,7 +779,7 @@ func LayerNorm(out, x, weight []float32, eps float32) {
 		return
 	}
 	mean := vek32.Sum(x) / float32(n)
-	variance := vek32.Dot(x, x)/float32(n) - mean*mean
+	variance := Dot(x, x)/float32(n) - mean*mean
 	if variance < 0 {
 		variance = 0
 	}
@@ -802,7 +802,7 @@ func GroupNorm1(data []float32, time, channels int, weight, bias []float32, eps 
 		return
 	}
 	mean := vek32.Sum(data[:n]) / float32(n)
-	variance := vek32.Dot(data[:n], data[:n])/float32(n) - mean*mean
+	variance := Dot(data[:n], data[:n])/float32(n) - mean*mean
 	if variance < 0 {
 		variance = 0
 	}

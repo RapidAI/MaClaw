@@ -18,7 +18,17 @@ func LayerNormBias512(dst, src, w, b []float32) {
 		variance = 0
 	}
 	invStd := invSqrt32LN(variance + eps)
-	lnAffine512Scalar(dst, src, w, b, mean, invStd)
+	lnAffineDispatch(dst, src, w, b, 512, mean, invStd)
+}
+
+// lnAffineDispatch runs the arm64 NEON affine kernel when available
+// (bit-identical to lnAffineNScalar: FSUB, FMUL, FMA(b + t*w)) and falls back
+// to the pure-Go scalar loop otherwise.
+func lnAffineDispatch(dst, src, w, b []float32, dim int, mean, invStd float32) {
+	if lnAffineNEONAsm(dst, src, w, b, dim, mean, invStd) {
+		return
+	}
+	lnAffineNScalar(dst, src, w, b, dim, mean, invStd)
 }
 
 // LayerNormBias512Dual: two frames (generic fallback = two singles).
@@ -43,7 +53,7 @@ func FuseAdd2AndLN512(out, a, b, dst, w, bias []float32) {
 		variance = 0
 	}
 	invStd := invSqrt32LN(variance + eps)
-	lnAffine512Scalar(dst, out, w, bias, mean, invStd)
+	lnAffineDispatch(dst, out, w, bias, 512, mean, invStd)
 }
 
 func FuseAdd2AndLN512Dual(out0, a0, b0, dst0, out1, a1, b1, dst1, w, bias []float32) {
@@ -67,7 +77,7 @@ func FuseAdd1AndLN512(out, a, dst, w, bias []float32) {
 		variance = 0
 	}
 	invStd := invSqrt32LN(variance + eps)
-	lnAffine512Scalar(dst, out, w, bias, mean, invStd)
+	lnAffineDispatch(dst, out, w, bias, 512, mean, invStd)
 }
 
 func FuseAdd1AndLN512Dual(out0, a0, dst0, out1, a1, dst1, w, bias []float32) {
@@ -93,7 +103,7 @@ func LayerNormBias(dst, src, w, b []float32, dim int) {
 		variance = 0
 	}
 	invStd := invSqrt32LN(variance + eps)
-	lnAffineNScalar(dst, src, w, b, dim, mean, invStd)
+	lnAffineDispatch(dst, src, w, b, dim, mean, invStd)
 }
 
 // ScaleAdd: dst[i] = a[i]*scale + b[i].

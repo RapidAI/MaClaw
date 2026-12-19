@@ -1845,6 +1845,15 @@ func matMulQ8RangePre(out, a []float32, b *Q8Tensor, bias []float32, M, N, K, ns
 		return
 	}
 
+	// ARM64 wide-K residual accumulate (FFN down-proj): dequant each B row once
+	// into a small float panel, then run the triple/dual NEON kernels over every
+	// A panel. The fused 16-row loop re-dequantized B per A panel (7x at ~103
+	// frames); other arches keep their established paths (hook returns false).
+	if hasScales && accum && !relu && bias != nil && q8PanelAccumEligible(M, N, K, nBlocks) {
+		matMulQ8RangeDeqAccum(out, a, b, bias, M, N, K, ns, ne)
+		return
+	}
+
 	if !useQ8DequantOnce(M, N, K, hasScales) {
 		// Fused path: dual-B q8 multiDot; uses f32 Scales when available (K=2048 FFN).
 		// FFN down-proj hot case: hasScales + accum residual — fully specialized.
@@ -2060,35 +2069,73 @@ func matMulPanelBOuterPlain8(out, a, panel, bias []float32, M, n0, N, K, nt int,
 	if m0 >= M {
 		return
 	}
-	var d4 [4]float32
-	m := m0
-	for ; m+3 < M; m += 4 {
-		aPanel := a[m*K : (m+4)*K]
+	rem := M - m0
+	if rem <= 4 {
+		// A short tail runs the 4-row kernels: padding 1..3 rows to a 4-row
+		// panel computes at most one wasted row, where an 8-row panel would
+		// waste 4..7 rows on every GEMM call.
+		tail, tailPool, usePool := q8Tail4(a, m0, rem, K)
+		var d4 [4]float32
 		tt := 0
 		for ; tt+2 < nt; tt += 3 {
 			n := n0 + tt
-			multiDot4TripleB(dTri0, aPanel,
-				panel[tt*K:(tt+1)*K], panel[(tt+1)*K:(tt+2)*K], panel[(tt+2)*K:(tt+3)*K], K)
-			storeTriple4Plain(out, m, n, N, dTri0, bias[n], bias[n+1], bias[n+2])
+			b0 := panel[tt*K : (tt+1)*K]
+			b1 := panel[(tt+1)*K : (tt+2)*K]
+			b2 := panel[(tt+2)*K : (tt+3)*K]
+			bn0, bn1, bn2 := bias[n], bias[n+1], bias[n+2]
+			multiDot4TripleB(dTri0, tail, b0, b1, b2, K)
+			storeTriple4PlainRows(out, m0, n, N, dTri0, bn0, bn1, bn2, rem)
 		}
 		for ; tt+1 < nt; tt += 2 {
 			n := n0 + tt
-			multiDot4DualB(dDual0, aPanel, panel[tt*K:(tt+1)*K], panel[(tt+1)*K:(tt+2)*K], K)
-			storeDual4Plain(out, m, n, N, dDual0, bias[n], bias[n+1])
+			b0 := panel[tt*K : (tt+1)*K]
+			b1 := panel[(tt+1)*K : (tt+2)*K]
+			bn0, bn1 := bias[n], bias[n+1]
+			multiDot4DualB(dDual0, tail, b0, b1, K)
+			storeDual4PlainRows(out, m0, n, N, dDual0, bn0, bn1, rem)
 		}
 		for ; tt < nt; tt++ {
 			n := n0 + tt
-			multiDot4(&d4, aPanel, panel[tt*K:(tt+1)*K], K)
-			storeDot4Plain(out, m, n, N, &d4, bias[n])
+			multiDot4(&d4, tail, panel[tt*K:(tt+1)*K], K)
+			storeDot4PlainRows(out, m0, n, N, &d4, bias[n], rem)
 		}
-	}
-	for ; m < M; m++ {
-		aRow := a[m*K : m*K+K]
-		for ti := 0; ti < nt; ti++ {
-			n := n0 + ti
-			out[m*N+n] = Dot(aRow, panel[ti*K:(ti+1)*K]) + bias[n]
+		if usePool {
+			putQ8DequantBuf(tail, tailPool)
 		}
+		return
 	}
+	tail, tailPool := getQ8DequantBuf(8 * K)
+	copy(tail, a[m0*K:M*K])
+	for i := rem * K; i < 8*K; i++ {
+		tail[i] = 0
+	}
+	rows0, rows1 := 4, rem-4
+	tt := 0
+	for ; tt+2 < nt; tt += 3 {
+		n := n0 + tt
+		b0 := panel[tt*K : (tt+1)*K]
+		b1 := panel[(tt+1)*K : (tt+2)*K]
+		b2 := panel[(tt+2)*K : (tt+3)*K]
+		bn0, bn1, bn2 := bias[n], bias[n+1], bias[n+2]
+		multiDot8TripleB(dTri0, dTri1, tail, b0, b1, b2, K)
+		storeTriple4PlainRows(out, m0, n, N, dTri0, bn0, bn1, bn2, rows0)
+		storeTriple4PlainRows(out, m0+4, n, N, dTri1, bn0, bn1, bn2, rows1)
+	}
+	for ; tt+1 < nt; tt += 2 {
+		n := n0 + tt
+		b0 := panel[tt*K : (tt+1)*K]
+		b1 := panel[(tt+1)*K : (tt+2)*K]
+		bn0, bn1 := bias[n], bias[n+1]
+		multiDot8DualB(dDual0, dDual1, tail, b0, b1, K)
+		storeDual4PlainRows(out, m0, n, N, dDual0, bn0, bn1, rows0)
+		storeDual4PlainRows(out, m0+4, n, N, dDual1, bn0, bn1, rows1)
+	}
+	for ; tt < nt; tt++ {
+		n := n0 + tt
+		multiDot8(d8, tail, panel[tt*K:(tt+1)*K], K)
+		storeDot8PlainRows(out, m0, n, N, d8, bias[n], rem)
+	}
+	putQ8DequantBuf(tail, tailPool)
 }
 
 // matMulPanelBOuterReLU8: B-tile outer for FFN up (N=2048 ReLU store).
@@ -2179,39 +2226,73 @@ func matMulPanelBOuterReLU8(out, a, panel, bias []float32, M, n0, N, K, nt int, 
 	if m0 >= M {
 		return
 	}
-	var d4 [4]float32
-	m := m0
-	for ; m+3 < M; m += 4 {
-		aPanel := a[m*K : (m+4)*K]
+	rem := M - m0
+	if rem <= 4 {
+		// A short tail runs the 4-row kernels: padding 1..3 rows to a 4-row
+		// panel computes at most one wasted row, where an 8-row panel would
+		// waste 4..7 rows on every GEMM call.
+		tail, tailPool, usePool := q8Tail4(a, m0, rem, K)
+		var d4 [4]float32
 		tt := 0
 		for ; tt+2 < nt; tt += 3 {
 			n := n0 + tt
-			multiDot4TripleB(dTri0, aPanel,
-				panel[tt*K:(tt+1)*K], panel[(tt+1)*K:(tt+2)*K], panel[(tt+2)*K:(tt+3)*K], K)
-			storeTriple4ReLU(out, m, n, N, dTri0, bias[n], bias[n+1], bias[n+2])
+			b0 := panel[tt*K : (tt+1)*K]
+			b1 := panel[(tt+1)*K : (tt+2)*K]
+			b2 := panel[(tt+2)*K : (tt+3)*K]
+			bn0, bn1, bn2 := bias[n], bias[n+1], bias[n+2]
+			multiDot4TripleB(dTri0, tail, b0, b1, b2, K)
+			storeTriple4ReLURows(out, m0, n, N, dTri0, bn0, bn1, bn2, rem)
 		}
 		for ; tt+1 < nt; tt += 2 {
 			n := n0 + tt
-			multiDot4DualB(dDual0, aPanel, panel[tt*K:(tt+1)*K], panel[(tt+1)*K:(tt+2)*K], K)
-			storeDual4ReLU(out, m, n, N, dDual0, bias[n], bias[n+1])
+			b0 := panel[tt*K : (tt+1)*K]
+			b1 := panel[(tt+1)*K : (tt+2)*K]
+			bn0, bn1 := bias[n], bias[n+1]
+			multiDot4DualB(dDual0, tail, b0, b1, K)
+			storeDual4ReLURows(out, m0, n, N, dDual0, bn0, bn1, rem)
 		}
 		for ; tt < nt; tt++ {
 			n := n0 + tt
-			multiDot4(&d4, aPanel, panel[tt*K:(tt+1)*K], K)
-			storeDot4ReLU(out, m, n, N, &d4, bias[n])
+			multiDot4(&d4, tail, panel[tt*K:(tt+1)*K], K)
+			storeDot4ReLURows(out, m0, n, N, &d4, bias[n], rem)
 		}
-	}
-	for ; m < M; m++ {
-		aRow := a[m*K : m*K+K]
-		for ti := 0; ti < nt; ti++ {
-			n := n0 + ti
-			v := Dot(aRow, panel[ti*K:(ti+1)*K]) + bias[n]
-			if v < 0 {
-				v = 0
-			}
-			out[m*N+n] = v
+		if usePool {
+			putQ8DequantBuf(tail, tailPool)
 		}
+		return
 	}
+	tail, tailPool := getQ8DequantBuf(8 * K)
+	copy(tail, a[m0*K:M*K])
+	for i := rem * K; i < 8*K; i++ {
+		tail[i] = 0
+	}
+	rows0, rows1 := 4, rem-4
+	tt := 0
+	for ; tt+2 < nt; tt += 3 {
+		n := n0 + tt
+		b0 := panel[tt*K : (tt+1)*K]
+		b1 := panel[(tt+1)*K : (tt+2)*K]
+		b2 := panel[(tt+2)*K : (tt+3)*K]
+		bn0, bn1, bn2 := bias[n], bias[n+1], bias[n+2]
+		multiDot8TripleB(dTri0, dTri1, tail, b0, b1, b2, K)
+		storeTriple4ReLURows(out, m0, n, N, dTri0, bn0, bn1, bn2, rows0)
+		storeTriple4ReLURows(out, m0+4, n, N, dTri1, bn0, bn1, bn2, rows1)
+	}
+	for ; tt+1 < nt; tt += 2 {
+		n := n0 + tt
+		b0 := panel[tt*K : (tt+1)*K]
+		b1 := panel[(tt+1)*K : (tt+2)*K]
+		bn0, bn1 := bias[n], bias[n+1]
+		multiDot8DualB(dDual0, dDual1, tail, b0, b1, K)
+		storeDual4ReLURows(out, m0, n, N, dDual0, bn0, bn1, rows0)
+		storeDual4ReLURows(out, m0+4, n, N, dDual1, bn0, bn1, rows1)
+	}
+	for ; tt < nt; tt++ {
+		n := n0 + tt
+		multiDot8(d8, tail, panel[tt*K:(tt+1)*K], K)
+		storeDot8ReLURows(out, m0, n, N, d8, bias[n], rem)
+	}
+	putQ8DequantBuf(tail, tailPool)
 }
 
 func matMulPanelDualPlain(out, aPanel, panel, bias []float32, m, n0, N, K, nt int, hasBias, useTriple bool, dDual0, dDual1, d8 *[8]float32, dTri0, dTri1 *[12]float32, rows int) {
@@ -2367,6 +2448,132 @@ func matMulQ8RangeDeqGeneric(out, a []float32, b *Q8Tensor, bias []float32, M, N
 				}
 			}
 		}
+	}
+	putQ8DequantBuf(panel, panelPool)
+}
+
+// q8AccumPanelRows picks the float B panel width for matMulQ8RangeDeqAccum:
+// a multiple of 6 (triple/dual aligned) inside ~48KB.
+func q8AccumPanelRows(K int) int {
+	nt := (48 * 1024) / (K * 4)
+	if nt >= 6 {
+		nt -= nt % 6
+	} else if nt >= 4 {
+		nt &^= 1
+	}
+	if nt < 4 {
+		nt = 4
+	}
+	if nt > 24 {
+		nt = 24
+	}
+	return nt
+}
+
+// matMulQ8RangeDeqAccum: wide-K residual accumulate (FFN down-proj) that
+// dequantizes each B row once into a small panel and applies the triple/dual
+// F32 multiDot kernels to 8-row A panels, then a tail panel (4-row kernels
+// for 1..4 rows, a padded 8-row panel for 5..7).
+// Only reached when q8PanelAccumEligible selects it (arm64, scaled bias accum).
+func matMulQ8RangeDeqAccum(out, a []float32, b *Q8Tensor, bias []float32, M, N, K, ns, ne int) {
+	nTile := q8AccumPanelRows(K)
+	panel, panelPool := getQ8DequantBuf(nTile * K)
+	var dTri0, dTri1 [12]float32
+	var dDual0, dDual1 [8]float32
+	var d8 [8]float32
+
+	m8End := M &^ 7
+	rem := M - m8End // 1..7 tail rows
+	tailRows4 := rem > 0 && rem <= 4
+	var tailBuf []float32
+	var tailPool *[]float32
+	var tailUsePool bool
+	if rem > 0 {
+		if tailRows4 {
+			tailBuf, tailPool, tailUsePool = q8Tail4(a, m8End, rem, K)
+		} else {
+			tailBuf, tailPool = getQ8DequantBuf(8 * K)
+			tailUsePool = true
+			copy(tailBuf, a[m8End*K:M*K])
+			for i := rem * K; i < 8*K; i++ {
+				tailBuf[i] = 0
+			}
+		}
+	}
+
+	for n0 := ns; n0 < ne; n0 += nTile {
+		nt := nTile
+		if n0+nt > ne {
+			nt = ne - n0
+		}
+		dequantQ8Panel(b, n0, nt, K, panel, false)
+		for m := 0; m < m8End; m += 8 {
+			aPanel := a[m*K : (m+8)*K]
+			t := 0
+			for ; t+2 < nt; t += 3 {
+				n := n0 + t
+				multiDot8TripleB(&dTri0, &dTri1, aPanel,
+					panel[t*K:(t+1)*K], panel[(t+1)*K:(t+2)*K], panel[(t+2)*K:(t+3)*K], K)
+				storeTriple4Accum(out, m, n, N, &dTri0, bias[n], bias[n+1], bias[n+2])
+				storeTriple4Accum(out, m+4, n, N, &dTri1, bias[n], bias[n+1], bias[n+2])
+			}
+			for ; t+1 < nt; t += 2 {
+				n := n0 + t
+				multiDot8DualB(&dDual0, &dDual1, aPanel, panel[t*K:(t+1)*K], panel[(t+1)*K:(t+2)*K], K)
+				storeDual4Accum(out, m, n, N, &dDual0, bias[n], bias[n+1])
+				storeDual4Accum(out, m+4, n, N, &dDual1, bias[n], bias[n+1])
+			}
+			for ; t < nt; t++ {
+				n := n0 + t
+				multiDot8(&d8, aPanel, panel[t*K:(t+1)*K], K)
+				storeDot8Accum(out, m, n, N, &d8, bias[n])
+			}
+		}
+		if rem > 0 {
+			t := 0
+			if tailRows4 {
+				var d4 [4]float32
+				for ; t+2 < nt; t += 3 {
+					n := n0 + t
+					multiDot4TripleB(&dTri0, tailBuf,
+						panel[t*K:(t+1)*K], panel[(t+1)*K:(t+2)*K], panel[(t+2)*K:(t+3)*K], K)
+					storeTriple4AccumRows(out, m8End, n, N, &dTri0, bias[n], bias[n+1], bias[n+2], rem)
+				}
+				for ; t+1 < nt; t += 2 {
+					n := n0 + t
+					multiDot4DualB(&dDual0, tailBuf, panel[t*K:(t+1)*K], panel[(t+1)*K:(t+2)*K], K)
+					storeDual4AccumRows(out, m8End, n, N, &dDual0, bias[n], bias[n+1], rem)
+				}
+				for ; t < nt; t++ {
+					n := n0 + t
+					multiDot4(&d4, tailBuf, panel[t*K:(t+1)*K], K)
+					storeDot4AccumRows(out, m8End, n, N, &d4, bias[n], rem)
+				}
+			} else {
+				rows0, rows1 := 4, rem-4
+				for ; t+2 < nt; t += 3 {
+					n := n0 + t
+					multiDot8TripleB(&dTri0, &dTri1, tailBuf,
+						panel[t*K:(t+1)*K], panel[(t+1)*K:(t+2)*K], panel[(t+2)*K:(t+3)*K], K)
+					storeTriple4AccumRows(out, m8End, n, N, &dTri0, bias[n], bias[n+1], bias[n+2], rows0)
+					storeTriple4AccumRows(out, m8End+4, n, N, &dTri1, bias[n], bias[n+1], bias[n+2], rows1)
+				}
+				for ; t+1 < nt; t += 2 {
+					n := n0 + t
+					multiDot8DualB(&dDual0, &dDual1, tailBuf, panel[t*K:(t+1)*K], panel[(t+1)*K:(t+2)*K], K)
+					storeDual4AccumRows(out, m8End, n, N, &dDual0, bias[n], bias[n+1], rows0)
+					storeDual4AccumRows(out, m8End+4, n, N, &dDual1, bias[n], bias[n+1], rows1)
+				}
+				for ; t < nt; t++ {
+					n := n0 + t
+					multiDot8(&d8, tailBuf, panel[t*K:(t+1)*K], K)
+					storeDot8AccumRows(out, m8End, n, N, &d8, bias[n], rem)
+				}
+			}
+		}
+	}
+	if tailUsePool {
+		putQ8DequantBuf(tailBuf, tailPool)
 	}
 	putQ8DequantBuf(panel, panelPool)
 }
@@ -2663,14 +2870,15 @@ func storeDual4(out []float32, m, n, N int, d *[8]float32, bn0, bn1 float32, rel
 func storeDual4Accum(out []float32, m, n, N int, d *[8]float32, bn0, bn1 float32) {
 	if N == 512 {
 		base := m*512 + n
-		out[base] += d[0] + bn0
-		out[base+1] += d[4] + bn1
-		out[base+512] += d[1] + bn0
-		out[base+513] += d[5] + bn1
-		out[base+1024] += d[2] + bn0
-		out[base+1025] += d[6] + bn1
-		out[base+1536] += d[3] + bn0
-		out[base+1537] += d[7] + bn1
+		w := out[base : base+1538]
+		w[0] += d[0] + bn0
+		w[1] += d[4] + bn1
+		w[512] += d[1] + bn0
+		w[513] += d[5] + bn1
+		w[1024] += d[2] + bn0
+		w[1025] += d[6] + bn1
+		w[1536] += d[3] + bn0
+		w[1537] += d[7] + bn1
 		return
 	}
 	base := m * N
@@ -2687,13 +2895,51 @@ func storeDual4Accum(out []float32, m, n, N int, d *[8]float32, bn0, bn1 float32
 	out[base+n+1] += d[7] + bn1
 }
 
+// storeTriple4Accum: residual accumulate for 4 A rows × 3 B columns, no ReLU.
+func storeTriple4Accum(out []float32, m, n, N int, d *[12]float32, bn0, bn1, bn2 float32) {
+	if N == 512 {
+		base := m*512 + n
+		w := out[base : base+1539]
+		w[0] += d[0] + bn0
+		w[1] += d[4] + bn1
+		w[2] += d[8] + bn2
+		w[512] += d[1] + bn0
+		w[513] += d[5] + bn1
+		w[514] += d[9] + bn2
+		w[1024] += d[2] + bn0
+		w[1025] += d[6] + bn1
+		w[1026] += d[10] + bn2
+		w[1536] += d[3] + bn0
+		w[1537] += d[7] + bn1
+		w[1538] += d[11] + bn2
+		return
+	}
+	base := m * N
+	out[base+n] += d[0] + bn0
+	out[base+n+1] += d[4] + bn1
+	out[base+n+2] += d[8] + bn2
+	base += N
+	out[base+n] += d[1] + bn0
+	out[base+n+1] += d[5] + bn1
+	out[base+n+2] += d[9] + bn2
+	base += N
+	out[base+n] += d[2] + bn0
+	out[base+n+1] += d[6] + bn1
+	out[base+n+2] += d[10] + bn2
+	base += N
+	out[base+n] += d[3] + bn0
+	out[base+n+1] += d[7] + bn1
+	out[base+n+2] += d[11] + bn2
+}
+
 func storeDot4Accum(out []float32, m, n, N int, d *[4]float32, bn float32) {
 	if N == 512 {
 		base := m*512 + n
-		out[base] += d[0] + bn
-		out[base+512] += d[1] + bn
-		out[base+1024] += d[2] + bn
-		out[base+1536] += d[3] + bn
+		w := out[base : base+1537]
+		w[0] += d[0] + bn
+		w[512] += d[1] + bn
+		w[1024] += d[2] + bn
+		w[1536] += d[3] + bn
 		return
 	}
 	out[m*N+n] += d[0] + bn
@@ -2705,14 +2951,15 @@ func storeDot4Accum(out []float32, m, n, N int, d *[4]float32, bn float32) {
 func storeDot8Accum(out []float32, m, n, N int, d *[8]float32, bn float32) {
 	if N == 512 {
 		base := m*512 + n
-		out[base] += d[0] + bn
-		out[base+512] += d[1] + bn
-		out[base+1024] += d[2] + bn
-		out[base+1536] += d[3] + bn
-		out[base+2048] += d[4] + bn
-		out[base+2560] += d[5] + bn
-		out[base+3072] += d[6] + bn
-		out[base+3584] += d[7] + bn
+		w := out[base : base+3585]
+		w[0] += d[0] + bn
+		w[512] += d[1] + bn
+		w[1024] += d[2] + bn
+		w[1536] += d[3] + bn
+		w[2048] += d[4] + bn
+		w[2560] += d[5] + bn
+		w[3072] += d[6] + bn
+		w[3584] += d[7] + bn
 		return
 	}
 	out[m*N+n] += d[0] + bn
@@ -2767,14 +3014,15 @@ func storeDual3Plain(out []float32, m, n, N int, d *[8]float32) {
 func storeDual4Plain(out []float32, m, n, N int, d *[8]float32, bn0, bn1 float32) {
 	if N == 512 {
 		base := m*512 + n
-		out[base] = d[0] + bn0
-		out[base+1] = d[4] + bn1
-		out[base+512] = d[1] + bn0
-		out[base+513] = d[5] + bn1
-		out[base+1024] = d[2] + bn0
-		out[base+1025] = d[6] + bn1
-		out[base+1536] = d[3] + bn0
-		out[base+1537] = d[7] + bn1
+		w := out[base : base+1538]
+		w[0] = d[0] + bn0
+		w[1] = d[4] + bn1
+		w[512] = d[1] + bn0
+		w[513] = d[5] + bn1
+		w[1024] = d[2] + bn0
+		w[1025] = d[6] + bn1
+		w[1536] = d[3] + bn0
+		w[1537] = d[7] + bn1
 		return
 	}
 	switch N {
@@ -2811,10 +3059,13 @@ func storeDual4Plain(out []float32, m, n, N int, d *[8]float32, bn0, bn1 float32
 func storeTriple4Plain(out []float32, m, n, N int, d *[12]float32, bn0, bn1, bn2 float32) {
 	if N == 512 {
 		base := m*512 + n
-		out[base], out[base+1], out[base+2] = d[0]+bn0, d[4]+bn1, d[8]+bn2
-		out[base+512], out[base+513], out[base+514] = d[1]+bn0, d[5]+bn1, d[9]+bn2
-		out[base+1024], out[base+1025], out[base+1026] = d[2]+bn0, d[6]+bn1, d[10]+bn2
-		out[base+1536], out[base+1537], out[base+1538] = d[3]+bn0, d[7]+bn1, d[11]+bn2
+		// One constant-length slice proves every offset in bounds and lets the
+		// stores use immediate displacements instead of per-element checks.
+		w := out[base : base+1539]
+		w[0], w[1], w[2] = d[0]+bn0, d[4]+bn1, d[8]+bn2
+		w[512], w[513], w[514] = d[1]+bn0, d[5]+bn1, d[9]+bn2
+		w[1024], w[1025], w[1026] = d[2]+bn0, d[6]+bn1, d[10]+bn2
+		w[1536], w[1537], w[1538] = d[3]+bn0, d[7]+bn1, d[11]+bn2
 		return
 	}
 	base := m*N + n
@@ -2830,10 +3081,11 @@ func storeTriple4Plain(out []float32, m, n, N int, d *[12]float32, bn0, bn1, bn2
 func storeDot4Plain(out []float32, m, n, N int, d *[4]float32, bn float32) {
 	if N == 512 {
 		base := m*512 + n
-		out[base] = d[0] + bn
-		out[base+512] = d[1] + bn
-		out[base+1024] = d[2] + bn
-		out[base+1536] = d[3] + bn
+		w := out[base : base+1537]
+		w[0] = d[0] + bn
+		w[512] = d[1] + bn
+		w[1024] = d[2] + bn
+		w[1536] = d[3] + bn
 		return
 	}
 	out[m*N+n] = d[0] + bn
@@ -2845,14 +3097,15 @@ func storeDot4Plain(out []float32, m, n, N int, d *[4]float32, bn float32) {
 func storeDot8Plain(out []float32, m, n, N int, d *[8]float32, bn float32) {
 	if N == 512 {
 		base := m*512 + n
-		out[base] = d[0] + bn
-		out[base+512] = d[1] + bn
-		out[base+1024] = d[2] + bn
-		out[base+1536] = d[3] + bn
-		out[base+2048] = d[4] + bn
-		out[base+2560] = d[5] + bn
-		out[base+3072] = d[6] + bn
-		out[base+3584] = d[7] + bn
+		w := out[base : base+3585]
+		w[0] = d[0] + bn
+		w[512] = d[1] + bn
+		w[1024] = d[2] + bn
+		w[1536] = d[3] + bn
+		w[2048] = d[4] + bn
+		w[2560] = d[5] + bn
+		w[3072] = d[6] + bn
+		w[3584] = d[7] + bn
 		return
 	}
 	out[m*N+n] = d[0] + bn
@@ -2870,211 +3123,174 @@ func storeDot8Plain(out []float32, m, n, N int, d *[8]float32, bn float32) {
 func storeDual4ReLU(out []float32, m, n, N int, d *[8]float32, bn0, bn1 float32) {
 	if N == 2048 {
 		base := m*2048 + n
-		v0, v1 := d[0]+bn0, d[4]+bn1
-		if v0 < 0 {
-			v0 = 0
-		}
-		if v1 < 0 {
-			v1 = 0
-		}
-		out[base], out[base+1] = v0, v1
-		v0, v1 = d[1]+bn0, d[5]+bn1
-		if v0 < 0 {
-			v0 = 0
-		}
-		if v1 < 0 {
-			v1 = 0
-		}
-		out[base+2048], out[base+2049] = v0, v1
-		v0, v1 = d[2]+bn0, d[6]+bn1
-		if v0 < 0 {
-			v0 = 0
-		}
-		if v1 < 0 {
-			v1 = 0
-		}
-		out[base+4096], out[base+4097] = v0, v1
-		v0, v1 = d[3]+bn0, d[7]+bn1
-		if v0 < 0 {
-			v0 = 0
-		}
-		if v1 < 0 {
-			v1 = 0
-		}
-		out[base+6144], out[base+6145] = v0, v1
+		w := out[base : base+6146]
+		w[0], w[1] = reluZero(d[0]+bn0), reluZero(d[4]+bn1)
+		w[2048], w[2049] = reluZero(d[1]+bn0), reluZero(d[5]+bn1)
+		w[4096], w[4097] = reluZero(d[2]+bn0), reluZero(d[6]+bn1)
+		w[6144], w[6145] = reluZero(d[3]+bn0), reluZero(d[7]+bn1)
 		return
 	}
 	base := m * N
-	v0 := d[0] + bn0
-	v1 := d[4] + bn1
-	if v0 < 0 {
-		v0 = 0
-	}
-	if v1 < 0 {
-		v1 = 0
-	}
-	out[base+n], out[base+n+1] = v0, v1
+	out[base+n], out[base+1+n] = reluZero(d[0]+bn0), reluZero(d[4]+bn1)
 	base += N
-	v0 = d[1] + bn0
-	v1 = d[5] + bn1
-	if v0 < 0 {
-		v0 = 0
-	}
-	if v1 < 0 {
-		v1 = 0
-	}
-	out[base+n], out[base+n+1] = v0, v1
+	out[base+n], out[base+1+n] = reluZero(d[1]+bn0), reluZero(d[5]+bn1)
 	base += N
-	v0 = d[2] + bn0
-	v1 = d[6] + bn1
-	if v0 < 0 {
-		v0 = 0
-	}
-	if v1 < 0 {
-		v1 = 0
-	}
-	out[base+n], out[base+n+1] = v0, v1
+	out[base+n], out[base+1+n] = reluZero(d[2]+bn0), reluZero(d[6]+bn1)
 	base += N
-	v0 = d[3] + bn0
-	v1 = d[7] + bn1
-	if v0 < 0 {
-		v0 = 0
-	}
-	if v1 < 0 {
-		v1 = 0
-	}
-	out[base+n], out[base+n+1] = v0, v1
+	out[base+n], out[base+1+n] = reluZero(d[3]+bn0), reluZero(d[7]+bn1)
 }
 
 func storeTriple4ReLU(out []float32, m, n, N int, d *[12]float32, bn0, bn1, bn2 float32) {
 	if N == 2048 {
 		base := m*2048 + n
-		v0, v1, v2 := d[0]+bn0, d[4]+bn1, d[8]+bn2
-		if v0 < 0 {
-			v0 = 0
-		}
-		if v1 < 0 {
-			v1 = 0
-		}
-		if v2 < 0 {
-			v2 = 0
-		}
-		out[base], out[base+1], out[base+2] = v0, v1, v2
-		v0, v1, v2 = d[1]+bn0, d[5]+bn1, d[9]+bn2
-		if v0 < 0 {
-			v0 = 0
-		}
-		if v1 < 0 {
-			v1 = 0
-		}
-		if v2 < 0 {
-			v2 = 0
-		}
-		out[base+2048], out[base+2049], out[base+2050] = v0, v1, v2
-		v0, v1, v2 = d[2]+bn0, d[6]+bn1, d[10]+bn2
-		if v0 < 0 {
-			v0 = 0
-		}
-		if v1 < 0 {
-			v1 = 0
-		}
-		if v2 < 0 {
-			v2 = 0
-		}
-		out[base+4096], out[base+4097], out[base+4098] = v0, v1, v2
-		v0, v1, v2 = d[3]+bn0, d[7]+bn1, d[11]+bn2
-		if v0 < 0 {
-			v0 = 0
-		}
-		if v1 < 0 {
-			v1 = 0
-		}
-		if v2 < 0 {
-			v2 = 0
-		}
-		out[base+6144], out[base+6145], out[base+6146] = v0, v1, v2
+		w := out[base : base+6147]
+		w[0], w[1], w[2] = reluZero(d[0]+bn0), reluZero(d[4]+bn1), reluZero(d[8]+bn2)
+		w[2048], w[2049], w[2050] = reluZero(d[1]+bn0), reluZero(d[5]+bn1), reluZero(d[9]+bn2)
+		w[4096], w[4097], w[4098] = reluZero(d[2]+bn0), reluZero(d[6]+bn1), reluZero(d[10]+bn2)
+		w[6144], w[6145], w[6146] = reluZero(d[3]+bn0), reluZero(d[7]+bn1), reluZero(d[11]+bn2)
 		return
 	}
 	base := m*N + n
-	v0, v1, v2 := d[0]+bn0, d[4]+bn1, d[8]+bn2
-	if v0 < 0 {
-		v0 = 0
-	}
-	if v1 < 0 {
-		v1 = 0
-	}
-	if v2 < 0 {
-		v2 = 0
-	}
-	out[base], out[base+1], out[base+2] = v0, v1, v2
+	out[base], out[base+1], out[base+2] = reluZero(d[0]+bn0), reluZero(d[4]+bn1), reluZero(d[8]+bn2)
 	base += N
-	v0, v1, v2 = d[1]+bn0, d[5]+bn1, d[9]+bn2
-	if v0 < 0 {
-		v0 = 0
-	}
-	if v1 < 0 {
-		v1 = 0
-	}
-	if v2 < 0 {
-		v2 = 0
-	}
-	out[base], out[base+1], out[base+2] = v0, v1, v2
+	out[base], out[base+1], out[base+2] = reluZero(d[1]+bn0), reluZero(d[5]+bn1), reluZero(d[9]+bn2)
 	base += N
-	v0, v1, v2 = d[2]+bn0, d[6]+bn1, d[10]+bn2
-	if v0 < 0 {
-		v0 = 0
-	}
-	if v1 < 0 {
-		v1 = 0
-	}
-	if v2 < 0 {
-		v2 = 0
-	}
-	out[base], out[base+1], out[base+2] = v0, v1, v2
+	out[base], out[base+1], out[base+2] = reluZero(d[2]+bn0), reluZero(d[6]+bn1), reluZero(d[10]+bn2)
 	base += N
-	v0, v1, v2 = d[3]+bn0, d[7]+bn1, d[11]+bn2
-	if v0 < 0 {
-		v0 = 0
-	}
-	if v1 < 0 {
-		v1 = 0
-	}
-	if v2 < 0 {
-		v2 = 0
-	}
-	out[base], out[base+1], out[base+2] = v0, v1, v2
+	out[base], out[base+1], out[base+2] = reluZero(d[3]+bn0), reluZero(d[7]+bn1), reluZero(d[11]+bn2)
 }
 
 func storeDot4ReLU(out []float32, m, n, N int, d *[4]float32, bn float32) {
 	if N == 2048 {
 		base := m*2048 + n
-		for t := 0; t < 4; t++ {
-			v := d[t] + bn
-			if v < 0 {
-				v = 0
-			}
-			out[base] = v
-			base += 2048
-		}
+		w := out[base : base+6145]
+		w[0] = reluZero(d[0] + bn)
+		w[2048] = reluZero(d[1] + bn)
+		w[4096] = reluZero(d[2] + bn)
+		w[6144] = reluZero(d[3] + bn)
 		return
 	}
 	for t := 0; t < 4; t++ {
-		v := d[t] + bn
-		if v < 0 {
-			v = 0
-		}
-		out[(m+t)*N+n] = v
+		out[(m+t)*N+n] = reluZero(d[t] + bn)
 	}
 }
 
 func storeDot8ReLU(out []float32, m, n, N int, d *[8]float32, bn float32) {
-	for t := 0; t < 8; t++ {
-		v := d[t] + bn
-		if v < 0 {
-			v = 0
-		}
-		out[(m+t)*N+n] = v
+	if N == 2048 {
+		base := m*2048 + n
+		w := out[base : base+14337]
+		w[0] = reluZero(d[0] + bn)
+		w[2048] = reluZero(d[1] + bn)
+		w[4096] = reluZero(d[2] + bn)
+		w[6144] = reluZero(d[3] + bn)
+		w[8192] = reluZero(d[4] + bn)
+		w[10240] = reluZero(d[5] + bn)
+		w[12288] = reluZero(d[6] + bn)
+		w[14336] = reluZero(d[7] + bn)
+		return
 	}
+	for t := 0; t < 8; t++ {
+		out[(m+t)*N+n] = reluZero(d[t] + bn)
+	}
+}
+
+// Row-count store helpers for the padded 8-row tail of the panel GEMMs: the
+// tail rows are zero-padded into an 8-row panel so one pass of the 8-row
+// kernels covers them, and only the valid rows are written back.
+func storeTriple4PlainRows(out []float32, m, n, N int, d *[12]float32, bn0, bn1, bn2 float32, rows int) {
+	for r := 0; r < rows; r++ {
+		base := (m+r)*N + n
+		out[base], out[base+1], out[base+2] = d[r]+bn0, d[4+r]+bn1, d[8+r]+bn2
+	}
+}
+
+func storeTriple4ReLURows(out []float32, m, n, N int, d *[12]float32, bn0, bn1, bn2 float32, rows int) {
+	for r := 0; r < rows; r++ {
+		base := (m+r)*N + n
+		out[base], out[base+1], out[base+2] = reluZero(d[r]+bn0), reluZero(d[4+r]+bn1), reluZero(d[8+r]+bn2)
+	}
+}
+
+func storeTriple4AccumRows(out []float32, m, n, N int, d *[12]float32, bn0, bn1, bn2 float32, rows int) {
+	for r := 0; r < rows; r++ {
+		base := (m+r)*N + n
+		out[base] += d[r] + bn0
+		out[base+1] += d[4+r] + bn1
+		out[base+2] += d[8+r] + bn2
+	}
+}
+
+func storeDual4PlainRows(out []float32, m, n, N int, d *[8]float32, bn0, bn1 float32, rows int) {
+	for r := 0; r < rows; r++ {
+		base := (m+r)*N + n
+		out[base], out[base+1] = d[r]+bn0, d[4+r]+bn1
+	}
+}
+
+func storeDual4ReLURows(out []float32, m, n, N int, d *[8]float32, bn0, bn1 float32, rows int) {
+	for r := 0; r < rows; r++ {
+		base := (m+r)*N + n
+		out[base], out[base+1] = reluZero(d[r]+bn0), reluZero(d[4+r]+bn1)
+	}
+}
+
+func storeDual4AccumRows(out []float32, m, n, N int, d *[8]float32, bn0, bn1 float32, rows int) {
+	for r := 0; r < rows; r++ {
+		base := (m+r)*N + n
+		out[base] += d[r] + bn0
+		out[base+1] += d[4+r] + bn1
+	}
+}
+
+func storeDot8PlainRows(out []float32, m, n, N int, d *[8]float32, bn float32, rows int) {
+	for r := 0; r < rows; r++ {
+		out[(m+r)*N+n] = d[r] + bn
+	}
+}
+
+func storeDot8ReLURows(out []float32, m, n, N int, d *[8]float32, bn float32, rows int) {
+	for r := 0; r < rows; r++ {
+		out[(m+r)*N+n] = reluZero(d[r] + bn)
+	}
+}
+
+func storeDot8AccumRows(out []float32, m, n, N int, d *[8]float32, bn float32, rows int) {
+	for r := 0; r < rows; r++ {
+		out[(m+r)*N+n] += d[r] + bn
+	}
+}
+
+func storeDot4PlainRows(out []float32, m, n, N int, d *[4]float32, bn float32, rows int) {
+	for r := 0; r < rows; r++ {
+		out[(m+r)*N+n] = d[r] + bn
+	}
+}
+
+func storeDot4ReLURows(out []float32, m, n, N int, d *[4]float32, bn float32, rows int) {
+	for r := 0; r < rows; r++ {
+		out[(m+r)*N+n] = reluZero(d[r] + bn)
+	}
+}
+
+func storeDot4AccumRows(out []float32, m, n, N int, d *[4]float32, bn float32, rows int) {
+	for r := 0; r < rows; r++ {
+		out[(m+r)*N+n] += d[r] + bn
+	}
+}
+
+// q8Tail4 returns a contiguous 4-row A panel for a panel-GEMM tail of 1..4
+// rows. A full 4-row remainder is used in place; a shorter one is zero-padded
+// into a pooled 4*K scratch so the 4-row kernels never read past the input.
+func q8Tail4(a []float32, m0, rem, K int) ([]float32, *[]float32, bool) {
+	if rem == 4 {
+		return a[m0*K : (m0+4)*K], nil, false
+	}
+	tail, pool := getQ8DequantBuf(4 * K)
+	copy(tail, a[m0*K:(m0+rem)*K])
+	for i := rem * K; i < 4*K; i++ {
+		tail[i] = 0
+	}
+	return tail, pool, true
 }
 
 func matMulQ8SerialMAct(out, a []float32, b *Q8Tensor, bias []float32, M, N, K int, relu, accum bool) {

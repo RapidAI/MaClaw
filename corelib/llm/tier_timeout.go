@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,34 +10,31 @@ import (
 	"time"
 )
 
-// Tiered stream timeouts (§14.7). A model stream is bounded on three axes:
-// time to the first payload, idle time between payloads, and total wall-clock
-// time. Provider configuration (EffectiveTimeoutSec) caps the hard total; the
-// suggested coding defaults are 300s soft / 600s hard. A timeout aborts the
-// request and is reported as llm_timeout.
+// Streaming liveness bounds. A live model stream is bounded by progress, not
+// by wall-clock duration: time to the first payload byte and idle time between
+// payload bytes. Output length is unbounded (a full-document handout or a long
+// coding turn can stream for many minutes), so a fixed total wall-clock cap
+// would abort healthy streams that are still delivering tokens. A stream ends
+// when the model finishes, the first-byte/idle watchdog fires, or the caller
+// cancels it. The caller's route deadline still bounds time-to-headers, and
+// non-streaming bodies stay on that deadline.
 const (
 	StreamFirstByteTimeout = 60 * time.Second
 	StreamIdleTimeoutLimit = 60 * time.Second
-	StreamSoftTotalTimeout = 300 * time.Second
-	StreamHardTotalTimeout = 600 * time.Second
 )
 
-// StreamTimeoutReason names which tier fired.
+// StreamTimeoutReason names which liveness tier fired.
 type StreamTimeoutReason string
 
 const (
 	StreamTimeoutFirstByte StreamTimeoutReason = "first_byte"
 	StreamTimeoutIdle      StreamTimeoutReason = "idle"
-	StreamTimeoutTotalSoft StreamTimeoutReason = "total_soft"
-	StreamTimeoutTotalHard StreamTimeoutReason = "total_hard"
 )
 
-// TieredStreamTimeouts holds the resolved tier limits for one request.
+// TieredStreamTimeouts holds the liveness limits for one live stream.
 type TieredStreamTimeouts struct {
 	FirstByte time.Duration
 	Idle      time.Duration
-	SoftTotal time.Duration
-	HardTotal time.Duration
 }
 
 // DefaultTieredStreamTimeouts returns the documented defaults. The legacy
@@ -56,70 +52,7 @@ func DefaultTieredStreamTimeouts() TieredStreamTimeouts {
 	return TieredStreamTimeouts{
 		FirstByte: first,
 		Idle:      idle,
-		SoftTotal: StreamSoftTotalTimeout,
-		HardTotal: StreamHardTotalTimeout,
 	}
-}
-
-// TieredStreamTimeoutsForProvider resolves the tiers for a provider config.
-// EffectiveTimeoutSec (defaults to DefaultLLMTimeoutSec) is the hard total;
-// the soft total stays the 300s tier boundary unless the provider is smaller.
-func TieredStreamTimeoutsForProvider(timeoutSec int) TieredStreamTimeouts {
-	t := DefaultTieredStreamTimeouts()
-	if timeoutSec > 0 {
-		total := time.Duration(timeoutSec) * time.Second
-		if total < t.HardTotal {
-			t.HardTotal = total
-		}
-		if t.HardTotal < t.SoftTotal {
-			t.SoftTotal = t.HardTotal
-		}
-	}
-	return t.normalized()
-}
-
-type streamTimeoutsContextKey struct{}
-
-// WithStreamTimeouts overrides the tiered stream watchdog limits for every
-// streamed model request that carries ctx. Hosts use it for a deliberately
-// long-form turn (a full-document lecture-note or exam generation) whose live
-// stream legitimately runs past the coding defaults. The override is applied
-// after the provider EffectiveTimeoutSec clamp, so a host can widen the total
-// window beyond 300s soft / 600s hard. Zero fields keep the provider value.
-func WithStreamTimeouts(ctx context.Context, limits TieredStreamTimeouts) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, streamTimeoutsContextKey{}, limits)
-}
-
-// StreamTimeoutsForRequest resolves the tier limits for one streamed request:
-// the provider clamp first, then any per-request override carried by ctx.
-func StreamTimeoutsForRequest(ctx context.Context, timeoutSec int) TieredStreamTimeouts {
-	t := TieredStreamTimeoutsForProvider(timeoutSec)
-	if ctx == nil {
-		return t
-	}
-	override, ok := ctx.Value(streamTimeoutsContextKey{}).(TieredStreamTimeouts)
-	if !ok {
-		return t
-	}
-	if override.FirstByte > 0 {
-		t.FirstByte = override.FirstByte
-	}
-	if override.Idle > 0 {
-		t.Idle = override.Idle
-	}
-	if override.SoftTotal > 0 {
-		t.SoftTotal = override.SoftTotal
-	}
-	if override.HardTotal > 0 {
-		t.HardTotal = override.HardTotal
-	}
-	if t.SoftTotal > t.HardTotal {
-		t.SoftTotal = t.HardTotal
-	}
-	return t
 }
 
 func (t TieredStreamTimeouts) normalized() TieredStreamTimeouts {
@@ -129,24 +62,16 @@ func (t TieredStreamTimeouts) normalized() TieredStreamTimeouts {
 	if t.Idle <= 0 {
 		t.Idle = StreamIdleTimeoutLimit
 	}
-	if t.SoftTotal <= 0 {
-		t.SoftTotal = StreamSoftTotalTimeout
-	}
-	if t.HardTotal <= 0 {
-		t.HardTotal = StreamHardTotalTimeout
-	}
-	if t.SoftTotal > t.HardTotal {
-		t.SoftTotal = t.HardTotal
-	}
 	return t
 }
 
-// TieredTimeoutError is returned when a stream tier fires. Its text always
-// carries llm_timeout so retries and logs classify it as a timeout.
+// TieredTimeoutError is returned when a stream liveness tier fires. Its text
+// carries llm_timeout and it implements net.Error, so generic timeout
+// classification and retry gates recognize it without matching error text.
 type TieredTimeoutError struct {
-	Reason  StreamTimeoutReason
-	Timeout time.Duration
-	Cause   error
+	Reason StreamTimeoutReason
+	Limit  time.Duration
+	Cause  error
 }
 
 func (e *TieredTimeoutError) Error() string {
@@ -159,12 +84,11 @@ func (e *TieredTimeoutError) Error() string {
 		label = "first token"
 	case StreamTimeoutIdle:
 		label = "stream idle"
-	case StreamTimeoutTotalSoft:
-		label = "total (soft)"
-	case StreamTimeoutTotalHard:
-		label = "total (hard)"
 	}
-	return fmt.Sprintf("llm_timeout: %s timeout after %v: %v", label, e.Timeout, e.Cause)
+	if e.Cause == nil {
+		return fmt.Sprintf("llm_timeout: %s timeout after %v", label, e.Limit)
+	}
+	return fmt.Sprintf("llm_timeout: %s timeout after %v: %v", label, e.Limit, e.Cause)
 }
 
 func (e *TieredTimeoutError) Unwrap() error {
@@ -174,49 +98,41 @@ func (e *TieredTimeoutError) Unwrap() error {
 	return e.Cause
 }
 
-// IsTieredStreamTimeoutError reports whether err came from a stream tier.
+// Timeout reports true so errors.As(err, &net.Error) treats a watchdog cut as
+// a timeout in every retry classifier, independent of the wrapped read error
+// (closing a body produces a closed-network error whose Timeout() is false).
+func (e *TieredTimeoutError) Timeout() bool { return e != nil }
+
+// Temporary reports true: the same request can be sent again after backoff.
+func (e *TieredTimeoutError) Temporary() bool { return e != nil }
+
+// IsTieredStreamTimeoutError reports whether err came from a stream liveness
+// watchdog.
 func IsTieredStreamTimeoutError(err error) bool {
 	var tte *TieredTimeoutError
 	return errors.As(err, &tte)
 }
 
-// StreamTierNextDeadline returns the time remaining until the earliest tier
+// StreamTierNextDeadline returns the time remaining until the next liveness
 // deadline and which tier owns it. Negative remaining means already expired.
+// There is no total-deadline branch: before the first payload byte the
+// first-byte tier owns the deadline; after it, the idle tier does.
 func StreamTierNextDeadline(now, start time.Time, gotPayload bool, lastPayload time.Time, limits TieredStreamTimeouts) (time.Duration, StreamTimeoutReason, time.Duration) {
 	limits = limits.normalized()
-	best := start.Add(limits.HardTotal)
-	reason := StreamTimeoutTotalHard
-	duration := limits.HardTotal
-	if soft := start.Add(limits.SoftTotal); soft.Before(best) {
-		best = soft
-		reason = StreamTimeoutTotalSoft
-		duration = limits.SoftTotal
-	}
 	if !gotPayload {
-		if fb := start.Add(limits.FirstByte); fb.Before(best) {
-			best = fb
-			reason = StreamTimeoutFirstByte
-			duration = limits.FirstByte
-		}
-	} else {
-		if idle := lastPayload.Add(limits.Idle); idle.Before(best) {
-			best = idle
-			reason = StreamTimeoutIdle
-			duration = limits.Idle
-		}
+		return start.Add(limits.FirstByte).Sub(now), StreamTimeoutFirstByte, limits.FirstByte
 	}
-	return best.Sub(now), reason, duration
+	return lastPayload.Add(limits.Idle).Sub(now), StreamTimeoutIdle, limits.Idle
 }
 
-// tieredTimeoutReader enforces all tiers on an SSE body. It mirrors the
-// idleTimeoutReader supervisor design so a byte arriving exactly at expiry
-// cannot be aborted by an already-due timer.
+// tieredTimeoutReader enforces the liveness tiers on a streamed body. It
+// mirrors the idleTimeoutReader supervisor design so a byte arriving exactly
+// at expiry cannot be aborted by an already-due timer.
 type tieredTimeoutReader struct {
 	body     io.ReadCloser
 	limits   TieredStreamTimeouts
 	start    time.Time
-	gotByte  atomic.Bool
-	last     atomic.Int64
+	last     atomic.Int64 // unix nanos of the last payload byte; 0 = no payload yet
 	resetCh  chan struct{}
 	closeCh  chan struct{}
 	once     sync.Once
@@ -226,8 +142,8 @@ type tieredTimeoutReader struct {
 	timeout  time.Duration
 }
 
-// NewTieredStreamTimeoutReader wraps an SSE body with the tiered watchdog.
-// Close is idempotent and stops the supervisor.
+// NewTieredStreamTimeoutReader wraps a streamed body with the liveness
+// watchdog. Close is idempotent and stops the supervisor.
 func NewTieredStreamTimeoutReader(body io.ReadCloser, limits TieredStreamTimeouts) io.ReadCloser {
 	if body == nil {
 		return nil
@@ -244,12 +160,14 @@ func NewTieredStreamTimeoutReader(body io.ReadCloser, limits TieredStreamTimeout
 }
 
 func (r *tieredTimeoutReader) deadline(now time.Time) (time.Duration, StreamTimeoutReason, time.Duration) {
-	got := r.gotByte.Load()
-	var last time.Time
-	if got {
-		last = time.Unix(0, r.last.Load())
+	// One atomic timestamp decides both "has a payload arrived" and
+	// "when was it". Two separate atomics could be observed half-updated and
+	// cut a stream that had just delivered bytes.
+	lastNano := r.last.Load()
+	if lastNano <= 0 {
+		return StreamTierNextDeadline(now, r.start, false, time.Time{}, r.limits)
 	}
-	return StreamTierNextDeadline(now, r.start, got, last, r.limits)
+	return StreamTierNextDeadline(now, r.start, true, time.Unix(0, lastNano), r.limits)
 }
 
 func (r *tieredTimeoutReader) supervise() {
@@ -296,7 +214,6 @@ func (r *tieredTimeoutReader) supervise() {
 func (r *tieredTimeoutReader) Read(p []byte) (int, error) {
 	n, err := r.body.Read(p)
 	if n > 0 {
-		r.gotByte.Store(true)
 		r.last.Store(time.Now().UnixNano())
 		select {
 		case r.resetCh <- struct{}{}:
@@ -307,7 +224,7 @@ func (r *tieredTimeoutReader) Read(p []byte) (int, error) {
 		r.mu.Lock()
 		reason, dur := r.reason, r.timeout
 		r.mu.Unlock()
-		return n, &TieredTimeoutError{Reason: reason, Timeout: dur, Cause: err}
+		return n, &TieredTimeoutError{Reason: reason, Limit: dur, Cause: err}
 	}
 	return n, err
 }
@@ -317,8 +234,9 @@ func (r *tieredTimeoutReader) Close() error {
 	return r.body.Close()
 }
 
-// TieredTimeoutClass maps a tiered timeout to the retry classification: an
-// idle stall is stream_idle, first-byte and total caps are stream_timeout.
+// TieredTimeoutClass maps a stream liveness timeout to the retry
+// classification: an idle stall is stream_idle, a first-byte timeout is
+// stream_timeout.
 func TieredTimeoutClass(err error) (LLMErrorClass, bool) {
 	var tte *TieredTimeoutError
 	if !errors.As(err, &tte) || tte == nil {

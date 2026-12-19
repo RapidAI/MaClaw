@@ -2,6 +2,8 @@ package agentservice
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -219,6 +221,37 @@ func TestReviewedHostShellAppliesEveryLocalShellGuard(t *testing.T) {
 // The exit code is the measurement the verifying phase grades on, so it must
 // stay out of the command output: folding it in there made the receipt say
 // "exit status 3" twice, once as output and once as the appended status.
+// The deadline must stop the whole process tree, not only the direct
+// cmd.exe; a surviving grandchild can hold the stdio pipes open and keep the
+// wait blocked far past timeout_seconds.
+func TestReviewedHostShellTimeoutStopsTheProcessTree(t *testing.T) {
+	command := "printf 'partial-line\\n'; sleep 20"
+	if runtime.GOOS == "windows" {
+		command = "echo partial-line & ping -n 20 127.0.0.1 >nul"
+	}
+	principal := Principal{TenantID: "t", UserID: "u"}
+	cb := &coreAgentCallbacks{
+		principal: principal, workspace: t.TempDir(),
+		allowLocalBash: true, localBashTrustedSingleUser: true,
+		localBashTenantID: "t", localBashUserID: "u",
+	}
+	start := time.Now()
+	out, _, _, err := cb.ExecuteReviewedHostShellCommand(context.Background(), principal, command, 800*time.Millisecond)
+	if err == nil || err.Error() != "host_shell_timeout" {
+		t.Fatalf("out=%q err=%v, want host_shell_timeout", out, err)
+	}
+	var timeoutErr *reviewedHostShellTimeoutError
+	if !errors.As(err, &timeoutErr) || !strings.Contains(timeoutErr.Output, "partial-line") {
+		t.Fatalf("timeout error lost its partial output: %#v err=%v", timeoutErr, err)
+	}
+	if elapsed := time.Since(start); elapsed > 8*time.Second {
+		t.Fatalf("timeout returned after %s; the process tree was not stopped", elapsed)
+	}
+	if !strings.Contains(out, "partial-line") {
+		t.Fatalf("partial output was discarded on timeout: %q", out)
+	}
+}
+
 func TestReviewedHostShellFailureReceiptStatesTheExitStatusOnce(t *testing.T) {
 	principal := Principal{TenantID: "t", UserID: "u"}
 	cb := &coreAgentCallbacks{
@@ -242,5 +275,102 @@ func TestReviewedHostShellFailureReceiptStatesTheExitStatusOnce(t *testing.T) {
 	}
 	if strings.Count(err.Error(), "exit status") != 1 {
 		t.Fatalf("the receipt must state the exit status once: %q", err.Error())
+	}
+}
+
+func TestReviewedHostShellCancellationStopsTheProcessTree(t *testing.T) {
+	command := "printf 'partial-line\n'; sleep 20"
+	if runtime.GOOS == "windows" {
+		command = "echo partial-line & ping -n 20 127.0.0.1 >nul"
+	}
+	principal := Principal{TenantID: "t", UserID: "u"}
+	cb := &coreAgentCallbacks{
+		principal: principal, workspace: t.TempDir(),
+		allowLocalBash: true, localBashTrustedSingleUser: true,
+		localBashTenantID: "t", localBashUserID: "u",
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		cancel()
+	}()
+	defer cancel()
+	start := time.Now()
+	out, _, ran, err := cb.ExecuteReviewedHostShellCommand(ctx, principal, command, time.Minute)
+	if err == nil || err.Error() != "host_shell_cancelled" {
+		t.Fatalf("out=%q ran=%v err=%v, want host_shell_cancelled", out, ran, err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancellation error lost its cause: %v", err)
+	}
+	if !ran {
+		t.Fatalf("a command that started and was cancelled reported ran=false: %q", out)
+	}
+	if elapsed := time.Since(start); elapsed > 8*time.Second {
+		t.Fatalf("cancelled command returned after %s; the process tree was not stopped", elapsed)
+	}
+	if !strings.Contains(out, "partial-line") {
+		t.Fatalf("partial output was discarded on cancellation: %q", out)
+	}
+}
+
+func TestReviewedHostShellTimeoutErrorRendersPartialOutput(t *testing.T) {
+	binding := dynamicSemanticRuntimeBinding{host: &hostOwnedRuntimeBinding{}}
+	timedOut := dynamicSemanticDispatchError(binding, &reviewedHostShellTimeoutError{Output: "partial-line"})
+	if timedOut.ReasonCode != "host_shell_timeout" {
+		t.Fatalf("timeout reason = %q, want a bounded host_shell_timeout", timedOut.ReasonCode)
+	}
+	for _, want := range []string{
+		"[system rejected] host_shell_timeout",
+		"execution timeout, not a rejected timeout argument",
+		"partial-line",
+	} {
+		if !strings.Contains(timedOut.Result, want) {
+			t.Fatalf("timeout result lacks %q: %q", want, timedOut.Result)
+		}
+	}
+	cancelled := dynamicSemanticDispatchError(binding, &reviewedHostShellCancelledError{
+		Started: true, Output: "partial-line", Cause: context.Canceled,
+	})
+	if cancelled.ReasonCode != "host_shell_cancelled" {
+		t.Fatalf("cancellation reason = %q, want a bounded host_shell_cancelled", cancelled.ReasonCode)
+	}
+	for _, want := range []string{
+		"[system rejected] host_shell_cancelled",
+		"turn was cancelled",
+		"partial-line",
+	} {
+		if !strings.Contains(cancelled.Result, want) {
+			t.Fatalf("cancellation result lacks %q: %q", want, cancelled.Result)
+		}
+	}
+	notStarted := dynamicSemanticDispatchError(binding, &reviewedHostShellCancelledError{Cause: context.Canceled})
+	if !strings.Contains(notStarted.Result, "not started") || strings.Contains(notStarted.Result, "partial-line") {
+		t.Fatalf("pre-start cancellation result = %q", notStarted.Result)
+	}
+}
+
+func TestReviewedHostShellPartialOutputStaysBounded(t *testing.T) {
+	got := reviewedHostShellPartialOutput(strings.Repeat("x", reviewedHostShellPartialOutputLimit+50), "timeout")
+	if !strings.Contains(got, "partial output truncated") {
+		t.Fatalf("long partial output was not marked truncated: %q", got)
+	}
+	if len(got) > reviewedHostShellPartialOutputLimit+100 {
+		t.Fatalf("partial output stayed unbounded: %d bytes", len(got))
+	}
+}
+
+func TestReviewedHostShellSchemaPublishesTimeoutContract(t *testing.T) {
+	props, _ := reviewedHostShellInvocationSchema()["properties"].(map[string]interface{})
+	timeout, _ := props["timeout_seconds"].(map[string]interface{})
+	desc, _ := timeout["description"].(string)
+	for _, want := range []string{
+		fmt.Sprintf("Defaults to %d", int(reviewedHostShellDefaultTimeout/time.Second)),
+		fmt.Sprintf("maximum %d", int(reviewedHostShellMaxTimeout/time.Second)),
+		"when the budget that fired was below the maximum",
+	} {
+		if !strings.Contains(desc, want) {
+			t.Fatalf("schema timeout description lacks %q: %q", want, desc)
+		}
 	}
 }

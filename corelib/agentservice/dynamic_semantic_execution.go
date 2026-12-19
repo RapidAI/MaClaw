@@ -584,6 +584,27 @@ func dynamicSemanticDispatchError(binding dynamicSemanticRuntimeBinding, err err
 		return dynamicSemanticExecutionCancelledResult()
 	}
 	if binding.host != nil {
+		var shellTimeout *reviewedHostShellTimeoutError
+		if errors.As(err, &shellTimeout) {
+			result := "[system rejected] host_shell_timeout\n[system] The command started and the host stopped its process tree when timeout_seconds expired. This is an execution timeout, not a rejected timeout argument."
+			if out := reviewedHostShellPartialOutput(shellTimeout.Output, "timeout"); out != "" {
+				result += "\n" + out
+			}
+			return coretool.SelectionExecutionResult{Result: result, ReasonCode: "host_shell_timeout"}
+		}
+		var shellCancelled *reviewedHostShellCancelledError
+		if errors.As(err, &shellCancelled) {
+			result := "[system rejected] host_shell_cancelled"
+			if shellCancelled.Started {
+				result += "\n[system] The command started and the host stopped its process tree because the turn was cancelled. This is not a command failure or a rejected argument."
+				if out := reviewedHostShellPartialOutput(shellCancelled.Output, "cancellation"); out != "" {
+					result += "\n" + out
+				}
+			} else {
+				result += "\n[system] The command was not started because the turn was already cancelled."
+			}
+			return coretool.SelectionExecutionResult{Result: result, ReasonCode: "host_shell_cancelled"}
+		}
 		code := strings.TrimSpace(err.Error())
 		if code == "" {
 			code = "host_clock_failed"

@@ -17,7 +17,8 @@ describe('Skydive partial clock', () => {
         });
         const hear = vi.fn(async (_text: string) => {});
         const finish = vi.fn(async (_text: string) => {});
-        const clock = createSkydivePartialClock({ transcribe, hear, finish });
+        // Transport fixture: the 300ms partial minimum is covered in skydivePartialClock.v6.test.ts.
+        const clock = createSkydivePartialClock({ transcribe, hear, finish }, { partialMinMs: 0 });
         clock.push(new Float32Array([0.1, -0.2]));
         const first = clock.tick(250);
         clock.push(new Float32Array([0.3]));

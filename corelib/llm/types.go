@@ -443,7 +443,7 @@ func projectOpenAIWireResponseWithToolParser(wire openAIWireResponse, contentToo
 		msg := Message{
 			Role:             choice.Message.Role,
 			Content:          StripAllExtra(visibleContent),
-			ReasoningContent: StripLeakedReasoningProtocol(mergeOpenAIReasoningText(explicitReasoning, mergeOpenAIReasoningText(blockReasoning, taggedReasoning))),
+			ReasoningContent: StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(explicitReasoning, mergeOpenAIReasoningText(blockReasoning, taggedReasoning)))),
 			ToolCalls:        choice.Message.ToolCalls,
 			ThoughtSignature: signature,
 			RawContent:       rawContent,

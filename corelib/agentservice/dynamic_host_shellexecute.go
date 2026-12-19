@@ -11,7 +11,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
@@ -22,6 +24,9 @@ const (
 	reviewedHostShellAdapterName    = "host_shell_execute_local"
 	reviewedHostShellDefaultTimeout = 30 * time.Second
 	reviewedHostShellMaxTimeout     = 10 * time.Minute
+	// Partial output carried by a timeout error stays bounded before it is
+	// rendered into a model-facing result.
+	reviewedHostShellPartialOutputLimit = 8192
 )
 
 type reviewedHostShellExecutor interface {
@@ -29,11 +34,22 @@ type reviewedHostShellExecutor interface {
 }
 
 func reviewedHostShellInvocationSchema() map[string]interface{} {
+	defaultSeconds := int(reviewedHostShellDefaultTimeout / time.Second)
+	maxSeconds := int(reviewedHostShellMaxTimeout / time.Second)
 	return map[string]interface{}{
 		"type": "object",
 		"properties": map[string]interface{}{
-			"command":         map[string]interface{}{"type": "string"},
-			"timeout_seconds": map[string]interface{}{"type": "integer"},
+			"command": map[string]interface{}{
+				"type":        "string",
+				"description": "Shell command line to run in the bound workspace (cmd.exe on Windows, bash on macOS/Linux).",
+			},
+			"timeout_seconds": map[string]interface{}{
+				"type": "integer",
+				"description": fmt.Sprintf(
+					"Seconds the command may run before the host stops it and its child processes. Defaults to %d; maximum %d. This is an execution budget, not a permission. A command stopped by it keeps its partial output; retry it with a larger timeout_seconds when the budget that fired was below the maximum, or narrow the command.",
+					defaultSeconds, maxSeconds,
+				),
+			},
 		},
 		"required":             []string{"command"},
 		"additionalProperties": false,
@@ -141,10 +157,11 @@ func reviewedHostShellArgsAllowed(args map[string]interface{}) (string, time.Dur
 			if !ok || seconds < 1 {
 				return "", 0, fmt.Errorf("host_shell_timeout_rejected")
 			}
-			timeout = time.Duration(seconds) * time.Second
-			if timeout > reviewedHostShellMaxTimeout {
-				timeout = reviewedHostShellMaxTimeout
+			maxSeconds := int(reviewedHostShellMaxTimeout / time.Second)
+			if seconds > maxSeconds {
+				seconds = maxSeconds
 			}
+			timeout = time.Duration(seconds) * time.Second
 		default:
 			return "", 0, fmt.Errorf("host_shell_arguments_rejected")
 		}
@@ -178,6 +195,60 @@ func reviewedHostIntArg(raw interface{}) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// reviewedHostShellOutputBuffer serializes pipe copies with the timeout
+// snapshot: WaitCommandWithContext can return while a survivor still holds
+// the stdio pipes open and its copy goroutine is writing.
+type reviewedHostShellOutputBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *reviewedHostShellOutputBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *reviewedHostShellOutputBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// reviewedHostShellTimeoutError keeps the error text a clean bounded reason
+// code (host_shell_timeout) while carrying the partial output to the renderer.
+type reviewedHostShellTimeoutError struct {
+	Output string
+}
+
+func (e *reviewedHostShellTimeoutError) Error() string { return "host_shell_timeout" }
+
+// reviewedHostShellCancelledError distinguishes a turn cancellation from a
+// start failure without letting the cause text become the reason code.
+type reviewedHostShellCancelledError struct {
+	Started bool
+	Output  string
+	Cause   error
+}
+
+func (e *reviewedHostShellCancelledError) Error() string { return "host_shell_cancelled" }
+func (e *reviewedHostShellCancelledError) Unwrap() error { return e.Cause }
+
+func reviewedHostShellPartialOutput(output, reason string) string {
+	output = strings.TrimSpace(output)
+	if output == "" {
+		return ""
+	}
+	if len(output) > reviewedHostShellPartialOutputLimit {
+		cut := reviewedHostShellPartialOutputLimit
+		for cut > 0 && !utf8.RuneStart(output[cut]) {
+			cut--
+		}
+		output = output[:cut] + "\n... (partial output truncated)"
+	}
+	return "[partial output before " + reason + "]\n" + output
 }
 
 func (c *coreAgentCallbacks) ExecuteReviewedHostShell(ctx context.Context, principal Principal, command string, timeout time.Duration) (string, error) {
@@ -241,23 +312,42 @@ func (c *coreAgentCallbacks) ExecuteReviewedHostShellCommand(ctx context.Context
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if err := runCtx.Err(); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return "", -1, false, &reviewedHostShellCancelledError{Started: false, Cause: err}
+		}
+		return "", -1, false, err
+	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		// cmd /c via Go argument escaping eats inner quotes and mangles CJK
 		// paths; NewWindowsShellCommand passes the line verbatim. UTF-8 env
 		// keeps child (e.g. Python) stdio out of the GBK console codepage.
-		cmd = coretool.NewWindowsShellCommand(runCtx, command, c.workspace)
+		// The deadline is enforced by WaitCommandWithContext below, not by
+		// exec.CommandContext: the latter kills only the direct child and
+		// grandchildren holding the stdio pipes can keep Wait blocked.
+		cmd = coretool.NewWindowsShellCommand(context.Background(), command, c.workspace)
 	} else {
-		cmd = exec.CommandContext(runCtx, "bash", "-lc", command)
+		cmd = exec.Command("bash", "-lc", command)
 		cmd.Dir = c.workspace
 	}
 	cmd.Env = coretool.AppendUTF8Env(os.Environ())
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr reviewedHostShellOutputBuffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	coretool.PrepareCommandForTreeKill(cmd)
+	if err := cmd.Start(); err != nil {
+		return "", -1, false, err
+	}
+	err := coretool.WaitCommandWithContext(runCtx, cmd)
 	out := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
-	if runCtx.Err() == context.DeadlineExceeded {
-		return "", -1, false, fmt.Errorf("host_shell_timeout")
+	// WaitCommandWithContext reports the context error only when the budget
+	// or cancel ended the command; a command that finished first keeps its
+	// own exit result even if the context expires immediately after.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return out, -1, true, &reviewedHostShellTimeoutError{Output: out}
+	}
+	if errors.Is(err, context.Canceled) {
+		return out, -1, true, &reviewedHostShellCancelledError{Started: true, Output: out, Cause: err}
 	}
 	if err != nil {
 		var exitErr *exec.ExitError

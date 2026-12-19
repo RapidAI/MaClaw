@@ -85,7 +85,7 @@ describe('Skydive partial clock VAD and buffers', () => {
             .mockResolvedValueOnce('第二句话');
         const hear = vi.fn().mockResolvedValue(undefined);
         const finish = vi.fn().mockResolvedValue(undefined);
-        const clock = createSkydivePartialClock({ transcribe, hear, finish }, { sampleRate: 100, vadSilenceMs: 80 });
+        const clock = createSkydivePartialClock({ transcribe, hear, finish }, { sampleRate: 100, vadSilenceMs: 80, partialMinMs: 0 });
         clock.push(new Float32Array(10).fill(0.2));
         clock.push(new Float32Array(8));
         await clock.tick(1000);
@@ -108,7 +108,7 @@ describe('Skydive partial clock VAD and buffers', () => {
             .mockResolvedValueOnce('');
         const hear = vi.fn().mockResolvedValue(undefined);
         const finish = vi.fn().mockResolvedValue(undefined);
-        const clock = createSkydivePartialClock({ transcribe, hear, finish }, { sampleRate: 100, vadSilenceMs: 80 });
+        const clock = createSkydivePartialClock({ transcribe, hear, finish }, { sampleRate: 100, vadSilenceMs: 80, partialMinMs: 0 });
         clock.push(new Float32Array(5).fill(0.2));
         await clock.tick(250);
         expect(hear).toHaveBeenCalledWith('打开记事本');
@@ -138,7 +138,7 @@ describe('Skydive partial clock VAD and buffers', () => {
         const transcribe = vi.fn().mockResolvedValue('');
         const clock = createSkydivePartialClock(
             { transcribe, hear: async () => {}, finish: async () => {} },
-            { sampleRate: 44100 },
+            { sampleRate: 44100, partialMinMs: 0 },
         );
         clock.push(new Float32Array([0.2, 0.2]));
         await clock.tick(250);
@@ -150,12 +150,12 @@ describe('Skydive partial clock VAD and buffers', () => {
         const onError = vi.fn();
         const transcribe = vi.fn().mockRejectedValue(new Error('asr failed'));
         const finish = vi.fn().mockRejectedValue(new Error('finish failed'));
-        const clock = createSkydivePartialClock({ transcribe, hear: async () => {}, finish, onError });
+        const clock = createSkydivePartialClock({ transcribe, hear: async () => {}, finish, onError }, { partialMinMs: 0 });
         clock.push(new Float32Array([0.2, 0.2]));
         await expect(clock.tick(250)).resolves.toBeUndefined();
         expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'asr failed' }));
 
-        const cancelClock = createSkydivePartialClock({ transcribe, hear: async () => {}, finish, onError });
+        const cancelClock = createSkydivePartialClock({ transcribe, hear: async () => {}, finish, onError }, { partialMinMs: 0 });
         finish.mockClear();
         cancelClock.push(new Float32Array([0.2]));
         cancelClock.cancel();
@@ -217,7 +217,7 @@ describe('Skydive microphone capture', () => {
         appMocks.SkydiveHearPartial.mockResolvedValue(undefined);
         const onFatal = vi.fn();
         const onError = vi.fn();
-        const cleanup = startSkydivePartialCapture({ onFatal, onError });
+        const cleanup = startSkydivePartialCapture({ onFatal, onError, partialMinMs: 0 });
         await flushMicrotasks();
         expect(processors.length).toBe(1);
         processors[0].onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array([0.2, 0.2]) } });
@@ -247,7 +247,7 @@ describe('Skydive microphone capture', () => {
         appMocks.SkydiveHearPartial.mockRejectedValueOnce(new Error('skydive is off'));
         const onError = vi.fn();
         const onFatal = vi.fn();
-        const cleanup = startSkydivePartialCapture({ onError, onFatal });
+        const cleanup = startSkydivePartialCapture({ onError, onFatal, partialMinMs: 0 });
         await flushMicrotasks();
         expect(processors.length).toBe(1);
         processors[0].onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array([0.2, 0.2]) } });

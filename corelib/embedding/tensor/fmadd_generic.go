@@ -3,39 +3,66 @@
 package tensor
 
 func fmaddInto(out, a, b []float32) {
+	if fmaddIntoAsm(out, a, b) {
+		return
+	}
 	fmaddIntoScalar(out, a, b)
 }
 
 func fmaddPlusOneInto(out, a, b []float32) {
+	if fmaddPlusOneIntoAsm(out, a, b) {
+		return
+	}
 	fmaddPlusOneIntoScalar(out, a, b)
 }
 
 func mul2Into(o0, o1, a0, a1, b []float32) {
+	if mul2IntoAsm(o0, o1, a0, a1, b) {
+		return
+	}
 	mul2IntoScalar(o0, o1, a0, a1, b)
 }
 
 func fmadd2Into(o0, o1, a0, a1, b []float32) {
+	if fmadd2IntoAsm(o0, o1, a0, a1, b) {
+		return
+	}
 	fmadd2IntoScalar(o0, o1, a0, a1, b)
 }
 
 func fmaddPlusOne2Into(o0, o1, a0, a1, b []float32) {
+	if fmaddPlusOne2IntoAsm(o0, o1, a0, a1, b) {
+		return
+	}
 	fmaddPlusOne2IntoScalar(o0, o1, a0, a1, b)
 }
 
 func mul4Into(o0, o1, o2, o3, a0, a1, a2, a3, b []float32) {
+	if mul4IntoAsm(o0, o1, o2, o3, a0, a1, a2, a3, b) {
+		return
+	}
 	mul4IntoScalar(o0, o1, o2, o3, a0, a1, a2, a3, b)
 }
 
 func fmadd4Into(o0, o1, o2, o3, a0, a1, a2, a3, b []float32) {
+	if fmadd4IntoAsm(o0, o1, o2, o3, a0, a1, a2, a3, b) {
+		return
+	}
 	fmadd4IntoScalar(o0, o1, o2, o3, a0, a1, a2, a3, b)
 }
 
 func fmaddPlusOne4Into(o0, o1, o2, o3, a0, a1, a2, a3, b []float32) {
+	if fmaddPlusOne4IntoAsm(o0, o1, o2, o3, a0, a1, a2, a3, b) {
+		return
+	}
 	fmaddPlusOne4IntoScalar(o0, o1, o2, o3, a0, a1, a2, a3, b)
 }
 
 // AddInto: out[i] += a[i].
 func AddInto(out, a []float32) {
+	if addIntoAsm(out, a) {
+		return
+	}
 	n := len(out)
 	if n > len(a) {
 		n = len(a)
@@ -47,6 +74,9 @@ func AddInto(out, a []float32) {
 
 // Add2Into: out[i] += a[i] + b[i].
 func Add2Into(out, a, b []float32) {
+	if add2IntoAsm(out, a, b) {
+		return
+	}
 	n := len(out)
 	if n > len(a) {
 		n = len(a)

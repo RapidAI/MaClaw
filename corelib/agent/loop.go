@@ -8595,9 +8595,21 @@ func forwardVisibleStreamToken(delta string, streamed *strings.Builder) (string,
 	return body, true
 }
 
-func reasoningSentinelCallback(rawOnToken llm.TokenCallback) llm.TokenCallback {
+// reasoningSentinelCallback prefixes reasoning deltas with the sentinel lane
+// marker and filters reserved protocol tokens across delta boundaries. The
+// returned flush drops an unterminated token prefix at end of stream.
+func reasoningSentinelCallback(rawOnToken llm.TokenCallback) (llm.TokenCallback, func()) {
+	if rawOnToken == nil {
+		return nil, func() {}
+	}
+	write, filterFlush := llm.FilterModelProtocolTokens(func(body string) {
+		if body == "" {
+			return
+		}
+		rawOnToken("\x01" + body)
+	})
 	return func(delta string) {
-		if rawOnToken == nil || delta == "" {
+		if delta == "" {
 			return
 		}
 		// The marker is the lane, not part of the thought. Strip any sentinel
@@ -8606,8 +8618,8 @@ func reasoningSentinelCallback(rawOnToken llm.TokenCallback) llm.TokenCallback {
 		if body == "" {
 			return
 		}
-		rawOnToken("\x01" + body)
-	}
+		write(body)
+	}, filterFlush
 }
 
 func parkLLMRetryLease(cb LoopCallbacks) bool {
@@ -8748,13 +8760,23 @@ var errToolSurfaceFallbackSuppressed = errors.New("tool surface fallback suppres
 func doLLMRequestWithToolsStreamWithBeforeFallback(ctx context.Context, cfg corelib.MaclawLLMConfig, conversation []interface{}, tools []map[string]interface{}, policy ToolSurfaceInvocationPolicy, httpClient *http.Client, onToken llm.TokenCallback, beforeFallback func() (toolSurfaceFallbackPreparation, error)) (*llm.Response, error) {
 	rawOnToken := onToken
 	var rolePrefixFilter *rolePrefixStreamFilter
+	var reasoningCB llm.TokenCallback
 	var flushThink func()
+	var flushProtocolTokens func()
+	var flushReasoningTokens func()
 	if onToken != nil {
-		rolePrefixFilter = newRolePrefixStreamFilter(onToken)
+		// Tokenizer control tokens (<|...|>, <｜...｜>) are wire vocabulary,
+		// not answer text. A provider stream normally filters them before the
+		// callback, but this last boundary holds even for a path that does
+		// not, so a host never renders or records one.
+		protocolWrite, protocolFlush := llm.FilterModelProtocolTokens(onToken)
+		flushProtocolTokens = protocolFlush
+		rolePrefixFilter = newRolePrefixStreamFilter(protocolWrite)
+		reasoningCB, flushReasoningTokens = reasoningSentinelCallback(rawOnToken)
 		// Inline <think> blocks are reasoning even when the provider left them
 		// in the content channel. Divert them before the visible writer so a
 		// host cannot publish the scratchpad as the answer.
-		write, flush := llm.DivertInlineThinkTags(rolePrefixFilter.Write, reasoningSentinelCallback(rawOnToken))
+		write, flush := llm.DivertInlineThinkTags(rolePrefixFilter.Write, reasoningCB)
 		flushThink = flush
 		onToken = write
 	}
@@ -8765,6 +8787,12 @@ func doLLMRequestWithToolsStreamWithBeforeFallback(ctx context.Context, cfg core
 		if rolePrefixFilter != nil {
 			rolePrefixFilter.Flush()
 		}
+		if flushProtocolTokens != nil {
+			flushProtocolTokens()
+		}
+		if flushReasoningTokens != nil {
+			flushReasoningTokens()
+		}
 	}
 
 	if cfg.IsResponsesAPI() || cfg.IsResponsesWebSocket() {
@@ -8773,7 +8801,7 @@ func doLLMRequestWithToolsStreamWithBeforeFallback(ctx context.Context, cfg core
 		// display-safe reasoning from ordinary assistant text in the shared host
 		// callback protocol.
 		choice, parallel := toolSurfacePolicyRequestOptions(policy)
-		resp, err := llm.DoResponsesAPIRequestStreamWithOptions(ctx, cfg, conversation, tools, httpClient, onToken, reasoningSentinelCallback(rawOnToken), llm.ResponsesAPIRequestOptions{Stream: true, Tools: tools, ExplicitToolReplacement: true, ToolChoice: choice, ParallelToolCalls: parallel})
+		resp, err := llm.DoResponsesAPIRequestStreamWithOptions(ctx, cfg, conversation, tools, httpClient, onToken, reasoningCB, llm.ResponsesAPIRequestOptions{Stream: true, Tools: tools, ExplicitToolReplacement: true, ToolChoice: choice, ParallelToolCalls: parallel})
 		flushRolePrefixFilter()
 		if err != nil {
 			if streamFailureBelongsToOuterRetry(ctx, resp, err) {
@@ -8809,7 +8837,7 @@ func doLLMRequestWithToolsStreamWithBeforeFallback(ctx context.Context, cfg core
 
 	if cfg.Protocol == "anthropic" {
 		// Anthropic thinking arrives as thinking_delta, not reasoning_content.
-		resp, err := llm.DoAnthropicRequestStreamWithReasoning(ctx, cfg, conversation, tools, httpClient, onToken, reasoningSentinelCallback(rawOnToken))
+		resp, err := llm.DoAnthropicRequestStreamWithReasoning(ctx, cfg, conversation, tools, httpClient, onToken, reasoningCB)
 		flushRolePrefixFilter()
 		if err != nil {
 			if streamFailureBelongsToOuterRetry(ctx, resp, err) {
@@ -8846,7 +8874,7 @@ func doLLMRequestWithToolsStreamWithBeforeFallback(ctx context.Context, cfg core
 	// delta.reasoning_content. Forward it immediately with the same sentinel
 	// used by Responses so hosts can show the thinking panel while busy.
 	choice, parallel := toolSurfacePolicyRequestOptions(policy)
-	resp, err := llm.DoOpenAIRequestStreamWithOptions(ctx, cfg, conversation, tools, httpClient, onToken, reasoningSentinelCallback(rawOnToken), llm.OpenAIChatRequestOptions{Stream: true, Tools: tools, ExplicitToolReplacement: true, ToolChoice: choice, ParallelToolCalls: parallel})
+	resp, err := llm.DoOpenAIRequestStreamWithOptions(ctx, cfg, conversation, tools, httpClient, onToken, reasoningCB, llm.OpenAIChatRequestOptions{Stream: true, Tools: tools, ExplicitToolReplacement: true, ToolChoice: choice, ParallelToolCalls: parallel})
 	flushRolePrefixFilter()
 	if err != nil {
 		if streamFailureBelongsToOuterRetry(ctx, resp, err) {

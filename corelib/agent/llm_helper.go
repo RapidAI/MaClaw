@@ -361,8 +361,8 @@ func gatewayRejectedLLMFailure(resp *llm.Response, err error) bool {
 	if llm.IsUnexpectedStreamEOF(err) || llm.IsStreamIdleStall(err) || llm.IsTransientWebSocketClose(err) {
 		return true
 	}
-	// A tiered stream watchdog cut (first-byte, idle, total soft/hard) closes
-	// the body itself. Its cause is a closed-connection error, not a
+	// A stream liveness watchdog cut (first-byte or idle) closes the body
+	// itself. Its cause is a closed-connection error, not a
 	// net.Error timeout, and with no payload it is a clean rejection.
 	if llm.IsTieredStreamTimeoutError(err) || llm.IsTieredTimeoutText(err.Error()) {
 		return true
@@ -411,8 +411,8 @@ func shouldRetrySimpleLLMError(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	// A tiered stream watchdog cut (first-byte, idle, total soft/hard) closes
-	// the body itself; the surfaced read error is a closed-network error, not
+	// A stream liveness watchdog cut (first-byte or idle) closes the body
+	// itself; the surfaced read error is a closed-network error, not
 	// context.DeadlineExceeded. It waits for the outer backoff instead of an
 	// immediate second request.
 	if llm.IsTieredStreamTimeoutError(err) || llm.IsTieredTimeoutText(err.Error()) {

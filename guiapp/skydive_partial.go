@@ -3,11 +3,52 @@ package guiapp
 import (
 	"errors"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/computeruse"
 )
 
 const skydivePartialMax = 5
+
+// skydivePartialTextKey normalises a transcript for sentence identity: it
+// lowercases, trims, and drops trailing punctuation so "打开记事本。" and
+// "打开记事本" compare equal. Both the partial dedup and the voice side use
+// it.
+func skydivePartialTextKey(text string) string {
+	s := strings.ToLower(strings.TrimSpace(text))
+	s = strings.TrimRight(s, "。，、！？…,.!?;；:：")
+	return strings.TrimSpace(s)
+}
+
+// skydivePartialFillerWords are spoken fillers that carry no request. They
+// are compared against the normalised key so a cough or a hesitation never
+// buys a model call.
+var skydivePartialFillerWords = map[string]bool{
+	"嗯": true, "啊": true, "哦": true, "呃": true, "额": true, "唔": true,
+	"哎": true, "诶": true, "哈": true, "嗯嗯": true, "啊啊": true, "哦哦": true,
+	"呃呃": true, "嗯哼": true, "那个": true, "那么": true, "然后": true,
+	"就是": true, "这个": true, "uh": true, "um": true, "er": true,
+	"ah": true, "eh": true, "hm": true, "hmm": true, "oh": true,
+}
+
+// skydivePartialTextIsNoise reports a normalised key that must not run a
+// decision: empty, shorter than two runes, a filler word, or a string with
+// no letter at all (digits and punctuation only).
+func skydivePartialTextIsNoise(key string) bool {
+	if utf8.RuneCountInString(key) < 2 {
+		return true
+	}
+	if skydivePartialFillerWords[key] {
+		return true
+	}
+	for _, r := range key {
+		if unicode.Is(unicode.Han, r) || unicode.IsLetter(r) {
+			return false
+		}
+	}
+	return true
+}
 
 func skydivePartialWhitelist(tool string) bool {
 	switch tool {
@@ -37,6 +78,15 @@ func (a *App) SkydiveHearPartial(text string) error {
 	}
 	skydiveRT.utterance = text
 	skydiveRT.utteranceAt = skydiveNowFn()
+	skydiveRT.noopStreak = 0
+	key := skydivePartialTextKey(text)
+	// The same sentence again (or a filler / one-character noise) refreshes
+	// the freshness clock but keeps the in-flight actor and the budget: an
+	// unchanged transcript must not preempt its own decision.
+	if key == "" || key == skydiveRT.partialLastSent || skydivePartialTextIsNoise(key) {
+		skydiveRT.mu.Unlock()
+		return nil
+	}
 	if skydiveRT.partialCount >= skydivePartialMax {
 		skydiveRT.mu.Unlock()
 		skydiveSetReason(skydiveReasonPartialBudget)
@@ -45,6 +95,7 @@ func (a *App) SkydiveHearPartial(text string) error {
 	if skydiveRT.reason == skydiveReasonBackoff && !skydiveBackoffBlockedLocked(skydiveNowFn()) {
 		skydiveRT.reason = ""
 	}
+	skydiveRT.partialLastSent = key
 	skydiveRT.partialGen++
 	gen := skydiveRT.partialGen
 	skydiveRT.partialText = text
@@ -219,12 +270,18 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		skydiveRT.utterance = text
 	}
 	skydiveRT.utteranceAt = skydiveNowFn()
+	skydiveRT.noopStreak = 0
+	// Snapshot before the reset below: whether a pending wake already owns the
+	// next decision, and the sentence a partial already acted on.
+	hadPending := skydiveRT.pendingWake
+	actedKey := skydivePartialTextKey(skydiveRT.partialLastActed)
 	skydiveCancelActorLocked()
 	skydiveRT.partialGen++
 	skydiveRT.partialText = ""
 	skydiveRT.partialHas = false
 	skydiveRT.partialCount = 0
 	skydiveRT.partialLastActed = ""
+	skydiveRT.partialLastSent = ""
 	if skydiveRT.reason == skydiveReasonPartialBudget {
 		skydiveRT.reason = ""
 	}
@@ -237,6 +294,27 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		skydiveRT.wakeRunning = true
 		skydiveRT.wakeEpoch = epoch
 	}
+	// Sentence-final voice decision: only when no pending wake owns the next
+	// decision, the text carries a request, the sentence was not already
+	// acted on by a partial, and the rollback switch is not off.
+	finalKey := skydivePartialTextKey(text)
+	voiceFn := skydiveRunVoiceBeat
+	voiceText := ""
+	startVoice := false
+	if !hadPending && text != "" && finalKey != "" && !skydivePartialTextIsNoise(finalKey) &&
+		finalKey != actedKey && voiceFn != nil && skydiveVoiceBeatEnabled() &&
+		!skydiveBackoffBlockedLocked(now) {
+		if skydiveRT.voiceRunning {
+			// A previous sentence's voice worker is still unwinding; let the
+			// diff loop replay one wake for this fresh utterance instead.
+			skydiveRT.pendingWake = true
+		} else {
+			skydiveRT.voiceRunning = true
+			skydiveRT.voiceWorkerEpoch = epoch
+			voiceText = text
+			startVoice = true
+		}
+	}
 	if a == nil {
 		a = skydiveRT.app
 	}
@@ -248,6 +326,9 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	skydiveEmitStatusPayload(st, a)
 	if rerun {
 		go skydiveWakeLoop(a, epoch)
+	}
+	if startVoice {
+		go voiceFn(a, epoch, voiceText)
 	}
 	return nil
 }

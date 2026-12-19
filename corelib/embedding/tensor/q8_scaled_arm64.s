@@ -23,42 +23,46 @@ qsd_loop:
 	WORD  $0x4E040421            // DUP V1.4S, V1.S[0]
 	ADD   $2, R1, R8
 	VLD1  (R8), [V2.B16, V3.B16]
-	WORD  $0x0F08A444         // SSHLL V4.8H, V2.8B, #0
-	WORD  $0x0F10A485         // SSHLL V5.4S, V4.4H, #0
-	WORD  $0x4E21D8A5         // SCVTF V5.4S, V5.4S
-	WORD  $0x6E25DC25         // FMUL V5.4S, V1.4S, V5.4S
-	VST1.P [V5.S4], 16(R0)
-	WORD  $0x4F10A485         // SSHLL2 V5.4S, V4.8H, #0
-	WORD  $0x4E21D8A5         // SCVTF V5.4S, V5.4S
-	WORD  $0x6E25DC25         // FMUL V5.4S, V1.4S, V5.4S
-	VST1.P [V5.S4], 16(R0)
-	WORD  $0x4F08A444         // SSHLL2 V4.8H, V2.16B, #0
-	WORD  $0x0F10A485
-	WORD  $0x4E21D8A5         // SCVTF V5.4S, V5.4S
-	WORD  $0x6E25DC25         // FMUL V5.4S, V1.4S, V5.4S
-	VST1.P [V5.S4], 16(R0)
-	WORD  $0x4F10A485
-	WORD  $0x4E21D8A5         // SCVTF V5.4S, V5.4S
-	WORD  $0x6E25DC25         // FMUL V5.4S, V1.4S, V5.4S
-	VST1.P [V5.S4], 16(R0)
-	WORD  $0x0F08A464         // SSHLL V4.8H, V3.8B, #0
-	WORD  $0x0F10A485
-	WORD  $0x4E21D8A5         // SCVTF V5.4S, V5.4S
-	WORD  $0x6E25DC25         // FMUL V5.4S, V1.4S, V5.4S
-	VST1.P [V5.S4], 16(R0)
-	WORD  $0x4F10A485
-	WORD  $0x4E21D8A5         // SCVTF V5.4S, V5.4S
-	WORD  $0x6E25DC25         // FMUL V5.4S, V1.4S, V5.4S
-	VST1.P [V5.S4], 16(R0)
-	WORD  $0x4F08A464         // SSHLL2 V4.8H, V3.16B, #0
-	WORD  $0x0F10A485
-	WORD  $0x4E21D8A5         // SCVTF V5.4S, V5.4S
-	WORD  $0x6E25DC25         // FMUL V5.4S, V1.4S, V5.4S
-	VST1.P [V5.S4], 16(R0)
-	WORD  $0x4F10A485
-	WORD  $0x4E21D8A5         // SCVTF V5.4S, V5.4S
-	WORD  $0x6E25DC25         // FMUL V5.4S, V1.4S, V5.4S
-	VST1.P [V5.S4], 16(R0)
+	// Widen the 32 int8 bytes into four int16 vectors (V4..V7).
+	WORD  $0x0F08A444            // SSHLL  V4.8H, V2.8B, #0
+	WORD  $0x4F08A445            // SSHLL2 V5.8H, V2.16B, #0
+	WORD  $0x0F08A466            // SSHLL  V6.8H, V3.8B, #0
+	WORD  $0x4F08A467            // SSHLL2 V7.8H, V3.16B, #0
+	// Widen to eight int32 vectors in distinct registers (V8..V15): reusing one
+	// destination serialised the eight conversion chains (~1 elem/cycle).
+	WORD  $0x0F10A488            // SSHLL  V8.4S, V4.4H, #0
+	WORD  $0x4F10A489            // SSHLL2 V9.4S, V4.8H, #0
+	WORD  $0x0F10A4AA            // SSHLL  V10.4S, V5.4H, #0
+	WORD  $0x4F10A4AB            // SSHLL2 V11.4S, V5.8H, #0
+	WORD  $0x0F10A4CC            // SSHLL  V12.4S, V6.4H, #0
+	WORD  $0x4F10A4CD            // SSHLL2 V13.4S, V6.8H, #0
+	WORD  $0x0F10A4EE            // SSHLL  V14.4S, V7.4H, #0
+	WORD  $0x4F10A4EF            // SSHLL2 V15.4S, V7.8H, #0
+	// Convert to float32 and scale.
+	WORD  $0x4E21D908            // SCVTF V8.4S, V8.4S
+	WORD  $0x4E21D929            // SCVTF V9.4S, V9.4S
+	WORD  $0x4E21D94A            // SCVTF V10.4S, V10.4S
+	WORD  $0x4E21D96B            // SCVTF V11.4S, V11.4S
+	WORD  $0x4E21D98C            // SCVTF V12.4S, V12.4S
+	WORD  $0x4E21D9AD            // SCVTF V13.4S, V13.4S
+	WORD  $0x4E21D9CE            // SCVTF V14.4S, V14.4S
+	WORD  $0x4E21D9EF            // SCVTF V15.4S, V15.4S
+	WORD  $0x6E28DC28            // FMUL V8.4S, V1.4S, V8.4S
+	WORD  $0x6E29DC29            // FMUL V9.4S, V1.4S, V9.4S
+	WORD  $0x6E2ADC2A            // FMUL V10.4S, V1.4S, V10.4S
+	WORD  $0x6E2BDC2B            // FMUL V11.4S, V1.4S, V11.4S
+	WORD  $0x6E2CDC2C            // FMUL V12.4S, V1.4S, V12.4S
+	WORD  $0x6E2DDC2D            // FMUL V13.4S, V1.4S, V13.4S
+	WORD  $0x6E2EDC2E            // FMUL V14.4S, V1.4S, V14.4S
+	WORD  $0x6E2FDC2F            // FMUL V15.4S, V1.4S, V15.4S
+	VST1.P [V8.S4], 16(R0)
+	VST1.P [V9.S4], 16(R0)
+	VST1.P [V10.S4], 16(R0)
+	VST1.P [V11.S4], 16(R0)
+	VST1.P [V12.S4], 16(R0)
+	VST1.P [V13.S4], 16(R0)
+	VST1.P [V14.S4], 16(R0)
+	VST1.P [V15.S4], 16(R0)
 
 	ADD   $34, R1, R1
 	ADD   $4, R2, R2

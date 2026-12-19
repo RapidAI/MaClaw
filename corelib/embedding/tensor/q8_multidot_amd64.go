@@ -1305,6 +1305,10 @@ func q8DualMultiDot16T(out00, out01, out10, out11 *[8]float32, a0, a1 []float32,
 	return false
 }
 
+// q8PanelAccumEligible gates the dequant-once panel residual-accumulate path.
+// Only arm64 enables it; other arches keep their established fused paths.
+func q8PanelAccumEligible(M, N, K, nBlocks int) bool { return false }
+
 func dotQ8RowScaledScalar(a []float32, data []byte, scales []float32, rowOff, nBlocks int) float32 {
 	var sum float32
 	for b := 0; b < nBlocks; b++ {

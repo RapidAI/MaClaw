@@ -32,6 +32,7 @@ func withSkydiveArmHooks(t *testing.T) string {
 	prevShow := skydiveShowCircle
 	prevPlace := skydivePlaceCircle
 	prevObserve := skydiveObserveForWake
+	prevObserveRect := skydiveObserveForWakeRect
 	prevAsk := skydiveAskModel
 	prevAskText := skydiveAskTextModel
 	prevCheck := skydiveAskCheck
@@ -39,6 +40,10 @@ func withSkydiveArmHooks(t *testing.T) string {
 	prevPreflight := skydivePreflightFn
 	prevNow := skydiveNowFn
 	prevSleep := skydiveSleepFn
+	prevVoice := skydiveRunVoiceBeat
+	prevLLMConfig := skydiveLLMConfig
+	prevPrewarm := skydivePrewarmASR
+	prevTranscribeWAV := skydiveTranscribeWAVFn
 	dir := t.TempDir()
 	path := filepath.Join(dir, "lease.json")
 	now := time.Now()
@@ -55,6 +60,10 @@ func withSkydiveArmHooks(t *testing.T) string {
 		return skydiveFrame{}, errors.New("test")
 	}
 	skydiveOnDiffWake = nil
+	// Tests that exercise the sentence-final voice decision point this seam at
+	// skydiveRunVoiceBeatImpl themselves; the rest keep the pre-A1 behaviour.
+	skydiveRunVoiceBeat = nil
+	skydivePrewarmASR = func(*App) {}
 	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, error) {
 		return "", nil
 	}
@@ -72,6 +81,7 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveShowCircle = prevShow
 		skydivePlaceCircle = prevPlace
 		skydiveObserveForWake = prevObserve
+		skydiveObserveForWakeRect = prevObserveRect
 		skydiveAskModel = prevAsk
 		skydiveAskTextModel = prevAskText
 		skydiveAskCheck = prevCheck
@@ -79,16 +89,26 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydivePreflightFn = prevPreflight
 		skydiveNowFn = prevNow
 		skydiveSleepFn = prevSleep
+		skydiveRunVoiceBeat = prevVoice
+		skydiveLLMConfig = prevLLMConfig
+		skydivePrewarmASR = prevPrewarm
+		skydiveTranscribeWAVFn = prevTranscribeWAV
 		skydiveResetActingForTest()
 		skydiveRT.mu.Lock()
 		skydiveRT.app = nil
 		skydiveRT.lastAction = ""
 		skydiveRT.reason = ""
 		skydiveRT.pendingWake = false
+		skydiveRT.voiceRunning = false
+		skydiveRT.voiceWorkerEpoch = 0
 		skydiveRT.modelFailures = 0
 		skydiveRT.backoffUntil = time.Time{}
 		skydiveRT.noVoiceActions = 0
 		skydiveRT.roundRequestID = ""
+		skydiveRT.imageDropReason = ""
+		skydiveRT.noopStreak = 0
+		skydiveRT.lastChangedRect = skydiveRect{}
+		skydiveRT.lastDiffRatio = 0
 		skydiveRT.lastFrameAt = time.Time{}
 		skydiveRT.actionAt = time.Time{}
 		skydiveRT.loopDones = nil
@@ -642,10 +662,10 @@ func TestSkydiveDiffBelowThresholdCallsNoModel(t *testing.T) {
 	if skydiveDiffWakes(bytesRepeat(0, 100), slight, time.Second, false) {
 		t.Fatal("one changed byte woke an idle watch")
 	}
-	if skydiveDiffWakes(bytesRepeat(0, 100), bytesRepeat(1, 100), 100*time.Millisecond, false) {
+	if skydiveDiffWakes(bytesRepeat(0, 100), bytesRepeat(20, 100), 100*time.Millisecond, false) {
 		t.Fatal("a fresh change woke before the idle gap")
 	}
-	if !skydiveDiffWakes(bytesRepeat(0, 100), bytesRepeat(1, 100), time.Second, false) {
+	if !skydiveDiffWakes(bytesRepeat(0, 100), bytesRepeat(20, 100), time.Second, false) {
 		t.Fatal("a large idle change did not wake")
 	}
 	withSkydiveArmHooks(t)
@@ -1190,7 +1210,7 @@ func TestSkydiveThreeFieldQuestionDoesNotClick(t *testing.T) {
 		return "clicked"
 	}
 	var asked string
-	skydiveAskCheck = func(a *App, observed, image string, visionW, visionH int) {
+	skydiveAskCheck = func(a *App, _ *skydiveBeat, observed, image string, visionW, visionH int) {
 		asked = skydiveCheckPrompt()
 	}
 	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
@@ -1252,7 +1272,7 @@ func TestSkydiveModelImageMatchesVisionWidth(t *testing.T) {
 	}
 }
 
-func skydiveMessagesHaveImage(messages []interface{}) bool {
+func skydiveMessagesHaveImage(messages []interface{}, _ string) bool {
 	raw, err := json.Marshal(messages)
 	if err != nil {
 		return false
@@ -1386,7 +1406,7 @@ func TestSkydiveCircleIsLayeredAndDoesNotWake(t *testing.T) {
 	if skydiveCircleExStyle()&skydiveExLayered == 0 {
 		t.Fatal("circle window is not layered")
 	}
-	base := make([]byte, 32*32)
+	base := make([]byte, skydiveDiffGridW*skydiveDiffGridH)
 	painted := append([]byte(nil), base...)
 	for i := 0; i < 400; i++ {
 		painted[i] = 255

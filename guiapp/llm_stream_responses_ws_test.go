@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1117,10 +1118,10 @@ func TestResponsesWSStreamUnexpectedCloseKeepsPartialAndError(t *testing.T) {
 	}
 }
 
-func TestResponsesWSStreamTotalTimeoutAborts(t *testing.T) {
-	oldTotal := guiStreamTotalTimeout
-	guiStreamTotalTimeout = 150 * time.Millisecond
-	defer func() { guiStreamTotalTimeout = oldTotal }()
+func TestResponsesWSStreamIdleTimeoutAbortsWithoutFrames(t *testing.T) {
+	oldIdle := guiSSEIdleTimeout
+	guiSSEIdleTimeout = 150 * time.Millisecond
+	defer func() { guiSSEIdleTimeout = oldIdle }()
 
 	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1135,8 +1136,8 @@ func TestResponsesWSStreamTotalTimeoutAborts(t *testing.T) {
 		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"ws partial answer"}`)); err != nil {
 			return
 		}
-		// Stay open without a terminal event: only the hard total window can
-		// end this stream.
+		// Stay open without another frame: the idle watchdog must cut this
+		// stream once the model stops producing output.
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
 				return
@@ -1150,14 +1151,125 @@ func TestResponsesWSStreamTotalTimeoutAborts(t *testing.T) {
 		corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses_ws"},
 		[]interface{}{map[string]interface{}{"role": "user", "content": "test"}}, nil, srv.Client(), nil, nil,
 	)
-	if err == nil || !strings.Contains(err.Error(), "llm_timeout") {
-		t.Fatalf("err = %v, want llm_timeout total timeout", err)
+	if err == nil || !strings.Contains(err.Error(), "WebSocket idle timeout") {
+		t.Fatalf("err = %v, want WebSocket idle timeout", err)
 	}
-	if got := llm.ClassifyLLMError(err); got != llm.LLMErrorStreamTimeout {
-		t.Fatalf("class = %q, want stream_timeout", got)
+	if got := llm.ClassifyLLMError(err); got != llm.LLMErrorStreamIdle {
+		t.Fatalf("class = %q, want stream_idle", got)
 	}
 	if resp == nil || len(resp.Choices) == 0 || resp.Choices[0].Message.Content != "ws partial answer" {
 		t.Fatalf("partial content dropped: %#v", resp)
+	}
+}
+
+func TestResponsesWSStreamActiveFramesOutliveIdleBound(t *testing.T) {
+	oldIdle := guiSSEIdleTimeout
+	guiSSEIdleTimeout = 300 * time.Millisecond
+	defer func() { guiSSEIdleTimeout = oldIdle }()
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+		// The stream runs longer than the idle bound while every gap stays
+		// well inside it: progress resets the watchdog and there is no
+		// wall-clock total cap.
+		for _, delta := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"} {
+			time.Sleep(50 * time.Millisecond)
+			frame := `{"type":"response.output_text.delta","delta":"` + delta + `"}`
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
+				return
+			}
+		}
+		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"status":"completed"}}`))
+	}))
+	defer srv.Close()
+
+	resp, err := (&IMMessageHandler{}).doResponsesWSLLMRequestStream(
+		context.Background(),
+		corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses_ws"},
+		[]interface{}{map[string]interface{}{"role": "user", "content": "test"}}, nil, srv.Client(), nil, nil,
+	)
+	if err != nil {
+		t.Fatalf("err = %v, want an active stream to finish past the idle bound", err)
+	}
+	if resp == nil || len(resp.Choices) == 0 || resp.Choices[0].Message.Content != "abcdefghij" {
+		t.Fatalf("content = %#v, want abcdefghij", resp)
+	}
+}
+
+func TestResponsesWSPongsDoNotMaskIdleTimeout(t *testing.T) {
+	oldIdle := guiSSEIdleTimeout
+	oldPing := guiWSPingInterval
+	guiSSEIdleTimeout = 400 * time.Millisecond
+	guiWSPingInterval = 30 * time.Millisecond
+	defer func() {
+		guiSSEIdleTimeout = oldIdle
+		guiWSPingInterval = oldPing
+	}()
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+	var pingCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.SetPingHandler(func(appData string) error {
+			pingCount.Add(1)
+			return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(time.Second))
+		})
+		if _, _, err := conn.ReadMessage(); err != nil {
+			return
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.output_text.delta","delta":"ws partial"}`)); err != nil {
+			return
+		}
+		// Answer transport pings but never send another model frame. A pong
+		// that reset the idle timer would keep this stalled stream open.
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	type wsStreamResult struct {
+		resp *llm.Response
+		err  error
+	}
+	done := make(chan wsStreamResult, 1)
+	go func() {
+		resp, err := (&IMMessageHandler{}).doResponsesWSLLMRequestStream(
+			context.Background(),
+			corelib.MaclawLLMConfig{URL: srv.URL, Key: "test-key", Model: "test-model", Protocol: "openai", WireAPI: "responses_ws"},
+			[]interface{}{map[string]interface{}{"role": "user", "content": "test"}}, nil, srv.Client(), nil, nil,
+		)
+		done <- wsStreamResult{resp: resp, err: err}
+	}()
+
+	var got wsStreamResult
+	select {
+	case got = <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stalled stream was not cut: transport pongs kept the idle timer alive")
+	}
+	if got.err == nil || !strings.Contains(got.err.Error(), "WebSocket idle timeout") {
+		t.Fatalf("err = %v, want WebSocket idle timeout", got.err)
+	}
+	if pingCount.Load() == 0 {
+		t.Fatal("test did not observe any transport ping/pong; pong handling was not exercised")
+	}
+	if got.resp == nil || len(got.resp.Choices) == 0 || got.resp.Choices[0].Message.Content != "ws partial" {
+		t.Fatalf("partial content dropped: %#v", got.resp)
 	}
 }
 

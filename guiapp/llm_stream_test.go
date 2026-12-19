@@ -20,9 +20,6 @@ func TestGuiStreamTimeoutsMatchTieredDefaults(t *testing.T) {
 	if responsesSSEIdleTimeout != llm.StreamFirstByteTimeout {
 		t.Fatalf("responsesSSEIdleTimeout = %s, want %s", responsesSSEIdleTimeout, llm.StreamFirstByteTimeout)
 	}
-	if guiStreamTotalTimeout != llm.StreamHardTotalTimeout {
-		t.Fatalf("guiStreamTotalTimeout = %s, want %s", guiStreamTotalTimeout, llm.StreamHardTotalTimeout)
-	}
 }
 
 func TestFilterTruncatedToolCallsTreatsEmptyRequiredFieldAsTruncated(t *testing.T) {

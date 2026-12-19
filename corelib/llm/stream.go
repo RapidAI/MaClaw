@@ -1176,9 +1176,23 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 	var usage *Usage
 	var responseID string
 	var thoughtSignature string
-	contentFilter := newContentToolCallDeltaFilterWithCompactNames(onToken, allowCompactName)
+	var contentTokenFilter *modelProtocolTokenStreamFilter
+	var visibleOut TokenCallback
+	if onToken != nil {
+		contentTokenFilter = newModelProtocolTokenStreamFilter(onToken)
+		visibleOut = contentTokenFilter.Write
+	}
+	var reasoningTokenFilter *modelProtocolTokenStreamFilter
+	var reasoningProtocol *reasoningProtocolFilter
+	if onReasoning != nil {
+		reasoningTokenFilter = newModelProtocolTokenStreamFilter(onReasoning)
+		reasoningProtocol = newReasoningProtocolStreamFilter(reasoningTokenFilter.Write)
+	}
+	contentFilter := newContentToolCallDeltaFilterWithCompactNames(visibleOut, allowCompactName)
 	contentProtocol := newReasoningProtocolStreamFilter(contentFilter.Write)
-	reasoningProtocol := newReasoningProtocolStreamFilter(onReasoning)
+	contentDegeneration := newStreamDegenerationGuard()
+	reasoningDegeneration := newStreamDegenerationGuard()
+	degenerationHalted := false
 	var taggedReasoningBuf strings.Builder
 	thinkFilter := newOpenAIThinkTagStreamFilter(contentProtocol.Write, func(delta string) {
 		taggedReasoningBuf.WriteString(delta)
@@ -1271,16 +1285,34 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 		}
 		if text != "" {
 			contentBuf.WriteString(text)
+			if contentDegeneration.Observe(text) {
+				trimStreamDegenerationSuffix(&contentBuf, contentDegeneration.PeriodRunes())
+				degenerationHalted = true
+				log.Printf("[LLM-stream] degenerate repetition halted (lane=content period=%d)", contentDegeneration.PeriodRunes())
+				break
+			}
 			thinkFilter.Write(text)
 		}
 		if reasoning != "" {
 			reasoningBuf.WriteString(reasoning)
+			if reasoningDegeneration.Observe(reasoning) {
+				trimStreamDegenerationSuffix(&reasoningBuf, reasoningDegeneration.PeriodRunes())
+				degenerationHalted = true
+				log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning period=%d)", reasoningDegeneration.PeriodRunes())
+				break
+			}
 			if reasoningProtocol != nil {
 				reasoningProtocol.Write(reasoning)
 			}
 		}
 		if thinking != "" {
 			reasoningBuf.WriteString(thinking)
+			if reasoningDegeneration.Observe(thinking) {
+				trimStreamDegenerationSuffix(&reasoningBuf, reasoningDegeneration.PeriodRunes())
+				degenerationHalted = true
+				log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning period=%d)", reasoningDegeneration.PeriodRunes())
+				break
+			}
 			if reasoningProtocol != nil {
 				reasoningProtocol.Write(thinking)
 			}
@@ -1351,8 +1383,17 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 	thinkFilter.Flush()
 	contentProtocol.Flush()
 	contentFilter.Flush()
+	if contentTokenFilter != nil {
+		contentTokenFilter.Flush()
+	}
 	if reasoningProtocol != nil {
 		reasoningProtocol.Flush()
+	}
+	if reasoningTokenFilter != nil {
+		reasoningTokenFilter.Flush()
+	}
+	if degenerationHalted && finishReason == "" {
+		finishReason = "stop"
 	}
 	rawStreamContent := contentBuf.String()
 	visibleContent, trailingTaggedReasoning := splitOpenAIThinkingTags(rawStreamContent)
@@ -1369,7 +1410,7 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 	msg := Message{
 		Role:             "assistant",
 		Content:          StripAllExtra(visibleContent),
-		ReasoningContent: StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channelReasoning, taggedReasoning)),
+		ReasoningContent: StripModelProtocolTokens(StripLeakedReasoningProtocol(mergeOpenAIReasoningText(channelReasoning, taggedReasoning))),
 		ThoughtSignature: thoughtSignature,
 	}
 	noteInlineThinkPark(&msg, channelReasoning, taggedReasoning)
@@ -1452,7 +1493,22 @@ func parseAnthropicSSEStreamWithReasoning(body io.Reader, onToken TokenCallback,
 	var finishReason string
 	var usage *Usage
 	var responseID string
-	contentFilter := newContentToolCallDeltaFilter(onToken)
+	var contentTokenFilter *modelProtocolTokenStreamFilter
+	var visibleOut TokenCallback
+	if onToken != nil {
+		contentTokenFilter = newModelProtocolTokenStreamFilter(onToken)
+		visibleOut = contentTokenFilter.Write
+	}
+	var reasoningTokenFilter *modelProtocolTokenStreamFilter
+	var reasoningOut TokenCallback
+	if onReasoning != nil {
+		reasoningTokenFilter = newModelProtocolTokenStreamFilter(onReasoning)
+		reasoningOut = reasoningTokenFilter.Write
+	}
+	contentFilter := newContentToolCallDeltaFilter(visibleOut)
+	contentDegeneration := newStreamDegenerationGuard()
+	reasoningDegeneration := newStreamDegenerationGuard()
+	degenerationHalted := false
 
 	type toolCallAcc struct {
 		ID      string
@@ -1524,7 +1580,15 @@ func parseAnthropicSSEStreamWithReasoning(body io.Reader, onToken TokenCallback,
 				case "text":
 					// Text block started, nothing to accumulate yet.
 				case "thinking":
-					appendAnthropicThinking(&reasoningBuf, onReasoning, anthropicThinkingBlockText(event.ContentBlock.Type, event.ContentBlock.Thinking, event.ContentBlock.Text))
+					thinkingText := anthropicThinkingBlockText(event.ContentBlock.Type, event.ContentBlock.Thinking, event.ContentBlock.Text)
+					if reasoningDegeneration.Observe(thinkingText) {
+						reasoningBuf.WriteString(thinkingText)
+						trimStreamDegenerationSuffix(&reasoningBuf, reasoningDegeneration.PeriodRunes())
+						degenerationHalted = true
+						log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning period=%d)", reasoningDegeneration.PeriodRunes())
+					} else {
+						appendAnthropicThinking(&reasoningBuf, reasoningOut, thinkingText)
+					}
 					signatureBuf.WriteString(event.ContentBlock.Signature)
 				case "tool_use":
 					toolCalls = append(toolCalls, toolCallAcc{
@@ -1537,9 +1601,24 @@ func parseAnthropicSSEStreamWithReasoning(body io.Reader, onToken TokenCallback,
 		case "content_block_delta":
 			if event.Delta.Type == "text_delta" && event.Delta.Text != "" {
 				contentBuf.WriteString(event.Delta.Text)
-				contentFilter.Write(event.Delta.Text)
+				if contentDegeneration.Observe(event.Delta.Text) {
+					trimStreamDegenerationSuffix(&contentBuf, contentDegeneration.PeriodRunes())
+					degenerationHalted = true
+					log.Printf("[LLM-stream] degenerate repetition halted (lane=content period=%d)", contentDegeneration.PeriodRunes())
+				} else {
+					contentFilter.Write(event.Delta.Text)
+				}
 			}
-			appendAnthropicThinking(&reasoningBuf, onReasoning, anthropicDeltaThinkingText(event.Delta.Type, event.Delta.Thinking, event.Delta.Text))
+			if thinkingText := anthropicDeltaThinkingText(event.Delta.Type, event.Delta.Thinking, event.Delta.Text); thinkingText != "" {
+				if reasoningDegeneration.Observe(thinkingText) {
+					reasoningBuf.WriteString(thinkingText)
+					trimStreamDegenerationSuffix(&reasoningBuf, reasoningDegeneration.PeriodRunes())
+					degenerationHalted = true
+					log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning period=%d)", reasoningDegeneration.PeriodRunes())
+				} else {
+					appendAnthropicThinking(&reasoningBuf, reasoningOut, thinkingText)
+				}
+			}
 			if event.Delta.Type == "signature_delta" {
 				signatureBuf.WriteString(event.Delta.Signature)
 			}
@@ -1585,6 +1664,9 @@ func parseAnthropicSSEStreamWithReasoning(body io.Reader, onToken TokenCallback,
 			usage.CompletionTokens = event.Usage.OutputTokens
 			usage.TotalTokens = usage.InputTokens + usage.OutputTokens
 		}
+		if degenerationHalted {
+			break
+		}
 	}
 	streamErr := scanner.Err()
 	skippedLine := skippedLines > 0
@@ -1592,11 +1674,20 @@ func parseAnthropicSSEStreamWithReasoning(body io.Reader, onToken TokenCallback,
 		return nil, fmt.Errorf("Anthropic SSE stream read: %w", streamErr)
 	}
 	contentFilter.Flush()
+	if contentTokenFilter != nil {
+		contentTokenFilter.Flush()
+	}
+	if reasoningTokenFilter != nil {
+		reasoningTokenFilter.Flush()
+	}
+	if degenerationHalted && finishReason == "" {
+		finishReason = "stop"
+	}
 
 	msg := Message{
 		Role:             "assistant",
 		Content:          StripAllExtra(contentBuf.String()),
-		ReasoningContent: StripLeakedReasoningProtocol(reasoningBuf.String()),
+		ReasoningContent: StripModelProtocolTokens(StripLeakedReasoningProtocol(reasoningBuf.String())),
 		ThoughtSignature: strings.TrimSpace(signatureBuf.String()),
 	}
 

@@ -23,8 +23,17 @@ func q8ScaledRowReady(t *Q8Tensor, row, nBlocks int) bool {
 	return len(t.Scales) >= (row+1)*nBlocks && len(t.Data) >= (row+1)*nBlocks*q8BlockBytes
 }
 
+// q8PanelAccumEligible reports whether the arm64 dequant-once panel path
+// should replace the fused Q8 residual-accumulate path. Scoped to wide K
+// (FFN-down K=2048): the fused 16-row loop re-dequantizes every B row once per
+// A panel (7x at ~103 frames), while a 6-column float panel dequantizes each
+// row once and runs the triple/dual NEON kernels across all A rows.
+func q8PanelAccumEligible(M, N, K, nBlocks int) bool {
+	return M >= 8 && N >= 16 && K > 1024 && K%q8BlockSize == 0 && K == nBlocks*q8BlockSize
+}
+
 func q8MultiDot4T(out *[4]float32, a []float32, t *Q8Tensor, row, nBlocks, K int) {
-	if K >= 4 && len(a) >= 4*K && q8ScaledRowReady(t, row, nBlocks) {
+	if K >= 4 && K >= nBlocks*q8BlockSize && len(a) >= 4*K && q8ScaledRowReady(t, row, nBlocks) {
 		buf, pooled := getQ8DequantBuf(K)
 		dequantRowScaledASM(buf, t.Data, &t.Scales[row*nBlocks], row*nBlocks*q8BlockBytes, nBlocks)
 		multiDot4NEON(out, &a[0], &buf[0], K)
@@ -49,7 +58,7 @@ func q8MultiDot8(out *[8]float32, a []float32, data []byte, row, nBlocks, K int)
 }
 
 func q8MultiDot8T(out *[8]float32, a []float32, t *Q8Tensor, row, nBlocks, K int) {
-	if K >= 4 && len(a) >= 8*K && q8ScaledRowReady(t, row, nBlocks) {
+	if K >= 4 && K >= nBlocks*q8BlockSize && len(a) >= 8*K && q8ScaledRowReady(t, row, nBlocks) {
 		buf, pooled := getQ8DequantBuf(K)
 		dequantRowScaledASM(buf, t.Data, &t.Scales[row*nBlocks], row*nBlocks*q8BlockBytes, nBlocks)
 		multiDot8NEON(out, &a[0], &buf[0], K)
@@ -82,7 +91,7 @@ func q8DualMultiDot4(out *[8]float32, a []float32, data []byte, row0, row1, nBlo
 }
 
 func q8DualMultiDot4T(out *[8]float32, a []float32, t *Q8Tensor, row0, row1, nBlocks, K int) {
-	if K >= 4 && len(a) >= 4*K && q8ScaledRowReady(t, row0, nBlocks) && q8ScaledRowReady(t, row1, nBlocks) {
+	if K >= 4 && K >= nBlocks*q8BlockSize && len(a) >= 4*K && q8ScaledRowReady(t, row0, nBlocks) && q8ScaledRowReady(t, row1, nBlocks) {
 		buf, pooled := getQ8DequantBuf(2 * K)
 		dequantRowScaledASM(buf[:K], t.Data, &t.Scales[row0*nBlocks], row0*nBlocks*q8BlockBytes, nBlocks)
 		dequantRowScaledASM(buf[K:2*K], t.Data, &t.Scales[row1*nBlocks], row1*nBlocks*q8BlockBytes, nBlocks)
@@ -105,7 +114,7 @@ func q8DualMultiDot8(out0, out1 *[8]float32, a []float32, data []byte, row0, row
 }
 
 func q8DualMultiDot8T(out0, out1 *[8]float32, a []float32, t *Q8Tensor, row0, row1, nBlocks, K int) {
-	if K >= 8 && K%8 == 0 && len(a) >= 8*K && q8ScaledRowReady(t, row0, nBlocks) && q8ScaledRowReady(t, row1, nBlocks) {
+	if K >= 8 && K%8 == 0 && K >= nBlocks*q8BlockSize && len(a) >= 8*K && q8ScaledRowReady(t, row0, nBlocks) && q8ScaledRowReady(t, row1, nBlocks) {
 		// Dequant both B rows once and reuse them for the 8-row A panel.
 		buf, pooled := getQ8DequantBuf(2 * K)
 		dequantRowScaledASM(buf[:K], t.Data, &t.Scales[row0*nBlocks], row0*nBlocks*q8BlockBytes, nBlocks)
@@ -120,7 +129,7 @@ func q8DualMultiDot8T(out0, out1 *[8]float32, a []float32, t *Q8Tensor, row0, ro
 // q8DualMultiDot16T dequantizes two scaled B rows once and applies them to
 // two 8-row A panels (16 A rows total, FFN-down 16-row outer loop).
 func q8DualMultiDot16T(out00, out01, out10, out11 *[8]float32, a0, a1 []float32, t *Q8Tensor, row0, row1, nBlocks, K int) bool {
-	if K < 8 || K%8 != 0 || len(a0) < 8*K || len(a1) < 8*K ||
+	if K < 8 || K%8 != 0 || K < nBlocks*q8BlockSize || len(a0) < 8*K || len(a1) < 8*K ||
 		!q8ScaledRowReady(t, row0, nBlocks) || !q8ScaledRowReady(t, row1, nBlocks) {
 		return false
 	}

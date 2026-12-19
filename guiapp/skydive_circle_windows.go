@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	skydiveCircleSize = 48
+	skydiveCircleSize = skydiveCircleWindowSize
 	skydiveSwHide     = 0
 	skydiveSwShowNA   = 8
 )

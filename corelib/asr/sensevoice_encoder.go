@@ -819,11 +819,11 @@ func svAttnScoresPackedQ(out, qPack, kPack, vSrc, scores []float32, nFrames, hid
 		sc := scores[:nFrames]
 		if noScale {
 			for kf := 0; kf < nFrames; kf++ {
-				sc[kf] = vek32.Dot(qVec, kPack[kf*headDim:(kf+1)*headDim])
+				sc[kf] = tensor.Dot(qVec, kPack[kf*headDim:(kf+1)*headDim])
 			}
 		} else {
 			for kf := 0; kf < nFrames; kf++ {
-				sc[kf] = vek32.Dot(qVec, kPack[kf*headDim:(kf+1)*headDim]) * scale
+				sc[kf] = tensor.Dot(qVec, kPack[kf*headDim:(kf+1)*headDim]) * scale
 			}
 		}
 		oOff := qf*hidden + hOff
@@ -904,11 +904,11 @@ func svAttnScoresPackedQ128NSRange(out, qPack, kPack, vBase, scores []float32, q
 		sc := scores[:nFrames]
 		kf := 0
 		for ; kf+1 < nFrames; kf += 2 {
-			sc[kf] = vek32.Dot(qVec, kPack[kf*128:(kf+1)*128])
-			sc[kf+1] = vek32.Dot(qVec, kPack[(kf+1)*128:(kf+2)*128])
+			sc[kf] = tensor.Dot(qVec, kPack[kf*128:(kf+1)*128])
+			sc[kf+1] = tensor.Dot(qVec, kPack[(kf+1)*128:(kf+2)*128])
 		}
 		for ; kf < nFrames; kf++ {
-			sc[kf] = vek32.Dot(qVec, kPack[kf*128:(kf+1)*128])
+			sc[kf] = tensor.Dot(qVec, kPack[kf*128:(kf+1)*128])
 		}
 		oOff := qf*hidden + hOff
 		tensor.SoftmaxWeightedSumStrided(out[oOff:oOff+128], sc, vBase, nFrames, 128, 128)
@@ -1058,7 +1058,7 @@ func svAttnScoresTiled(out, qSrc, kPack, vSrc, scores, qPanel []float32, nFrames
 		qVec := qSrc[qf*qStride+hOff : qf*qStride+hOff+headDim]
 		sc := scores[:nFrames]
 		for kf := 0; kf < nFrames; kf++ {
-			sc[kf] = vek32.Dot(qVec, kPack[kf*headDim:(kf+1)*headDim]) * scale
+			sc[kf] = tensor.Dot(qVec, kPack[kf*headDim:(kf+1)*headDim]) * scale
 		}
 		oOff := qf*hidden + hOff
 		tensor.SoftmaxWeightedSumStrided(out[oOff:oOff+headDim], sc, vSrc[vBaseOff:], nFrames, vStride, headDim)
@@ -1071,7 +1071,7 @@ func svAttnHead(out, q, k, v, scores []float32, nFrames, hidden, h, headDim int,
 	for qf := 0; qf < nFrames; qf++ {
 		qVec := q[qf*hidden+hOff : qf*hidden+hOff+headDim]
 		for kf := 0; kf < nFrames; kf++ {
-			scores[kf] = vek32.Dot(qVec, k[kf*hidden+hOff:kf*hidden+hOff+headDim]) * scale
+			scores[kf] = tensor.Dot(qVec, k[kf*hidden+hOff:kf*hidden+hOff+headDim]) * scale
 		}
 		oOff := qf*hidden + hOff
 		tensor.SoftmaxWeightedSumStrided(out[oOff:oOff+headDim], scores[:nFrames], v[hOff:], nFrames, hidden, headDim)
@@ -1414,7 +1414,7 @@ func svLayerNormBiasInto(dst, src []float32, nFrames, dim int, w, b []float32) {
 			srow := src[f*dim : (f+1)*dim]
 			drow := dst[f*dim : (f+1)*dim]
 			mean := vek32.Sum(srow) * invDim
-			variance := vek32.Dot(srow, srow)*invDim - mean*mean
+			variance := tensor.Dot(srow, srow)*invDim - mean*mean
 			if variance < 0 {
 				variance = 0
 			}

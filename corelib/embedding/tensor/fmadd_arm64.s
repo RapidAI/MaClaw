@@ -5,7 +5,7 @@
 // func wsumBatched8Add128DualNEON(o0, o1, o2, o3, o4, o5, o6, o7, va, vb, wa, wb *float32)
 //
 // For i in 0..127: o_t[i] += wa[t]*va[i] + wb[t]*vb[i] (t = 0..7).
-// Frame: 12 pointers → $0-96
+// Frame: 12 pointers 鈫?$0-96
 TEXT ·wsumBatched8Add128DualNEON(SB), NOSPLIT, $0-96
 	MOVD  o0+0(FP), R0
 	MOVD  o1+8(FP), R1
@@ -91,4 +91,274 @@ ws_loop:
 
 	SUB   $1, R12, R12
 	CBNZ  R12, ws_loop
+	RET
+
+// ---------------------------------------------------------------------------
+// Elementwise FSMN / residual kernels (NEON).
+//
+// Go on arm64 fuses "o += a*b" into FMADDS, "o += a*(b+1)" into FADDS + FMADDS,
+// "o += a*b + a" into FMADDS(a*b+a) + FADDS, and "(x-mean)*invStd*w+b" into
+// FSUBS + FMULS + FMADDS. The NEON kernels below use the matching
+// FMLA/FADD/FMUL/FSUB sequence, so every lane is bit-identical to the scalar
+// Go code. Callers pass a multiple-of-4 length as iters (= n4/4); the Go
+// wrappers handle the 1..3 element tail.
+// ---------------------------------------------------------------------------
+
+// func fmaddNEON(out, a, b *float32, iters int): out[i] += a[i]*b[i]
+TEXT ·fmaddNEON(SB), NOSPLIT, $0-32
+	MOVD  out+0(FP), R0
+	MOVD  a+8(FP), R4
+	MOVD  b+16(FP), R8
+	MOVD  iters+24(FP), R9
+	CBZ   R9, fme1_done
+fme1_loop:
+	VLD1.P 16(R8), [V16.S4]
+	VLD1.P 16(R4), [V17.S4]
+	VLD1  (R0), [V18.S4]
+	WORD  $0x4E30CE32
+	VST1.P [V18.S4], 16(R0)
+	SUB   $1, R9, R9
+	CBNZ  R9, fme1_loop
+fme1_done:
+	RET
+
+// func fmaddPlusOneNEON(out, a, b *float32, iters int): out[i] += a[i]*(b[i]+1)
+TEXT ·fmaddPlusOneNEON(SB), NOSPLIT, $0-32
+	MOVD  out+0(FP), R0
+	MOVD  a+8(FP), R4
+	MOVD  b+16(FP), R8
+	MOVD  iters+24(FP), R9
+	CBZ   R9, fme1p_done
+	MOVWU $0x3f800000, R10
+	FMOVS R10, F1
+	WORD  $0x4E040421
+fme1p_loop:
+	VLD1.P 16(R8), [V16.S4]
+	WORD  $0x4E21D60F
+	VLD1.P 16(R4), [V17.S4]
+	VMOV  V17.B16, V18.B16
+	WORD  $0x4E31CDF2
+	VLD1  (R0), [V19.S4]
+	WORD  $0x4E32D673
+	VST1.P [V19.S4], 16(R0)
+	SUB   $1, R9, R9
+	CBNZ  R9, fme1p_loop
+fme1p_done:
+	RET
+
+// func mul2NEON(o0, o1, a0, a1, b *float32, iters int)
+TEXT ·mul2NEON(SB), NOSPLIT, $0-48
+	MOVD  o0+0(FP), R0
+	MOVD  o1+8(FP), R1
+	MOVD  a0+16(FP), R4
+	MOVD  a1+24(FP), R5
+	MOVD  b+32(FP), R8
+	MOVD  iters+40(FP), R9
+	CBZ   R9, m2_done
+m2_loop:
+	VLD1.P 16(R8), [V16.S4]
+	VLD1.P 16(R4), [V17.S4]
+	VLD1.P 16(R5), [V19.S4]
+	WORD  $0x6E30DE32
+	WORD  $0x6E30DE74
+	VST1.P [V18.S4], 16(R0)
+	VST1.P [V20.S4], 16(R1)
+	SUB   $1, R9, R9
+	CBNZ  R9, m2_loop
+m2_done:
+	RET
+
+// func fmadd2NEON(o0, o1, a0, a1, b *float32, iters int)
+TEXT ·fmadd2NEON(SB), NOSPLIT, $0-48
+	MOVD  o0+0(FP), R0
+	MOVD  o1+8(FP), R1
+	MOVD  a0+16(FP), R4
+	MOVD  a1+24(FP), R5
+	MOVD  b+32(FP), R8
+	MOVD  iters+40(FP), R9
+	CBZ   R9, f2_done
+f2_loop:
+	VLD1.P 16(R8), [V16.S4]
+	VLD1.P 16(R4), [V17.S4]
+	VLD1  (R0), [V18.S4]
+	VLD1.P 16(R5), [V19.S4]
+	VLD1  (R1), [V20.S4]
+	WORD  $0x4E30CE32
+	WORD  $0x4E30CE74
+	VST1.P [V18.S4], 16(R0)
+	VST1.P [V20.S4], 16(R1)
+	SUB   $1, R9, R9
+	CBNZ  R9, f2_loop
+f2_done:
+	RET
+
+// func fmaddPlusOne2NEON(o0, o1, a0, a1, b *float32, iters int)
+TEXT ·fmaddPlusOne2NEON(SB), NOSPLIT, $0-48
+	MOVD  o0+0(FP), R0
+	MOVD  o1+8(FP), R1
+	MOVD  a0+16(FP), R4
+	MOVD  a1+24(FP), R5
+	MOVD  b+32(FP), R8
+	MOVD  iters+40(FP), R9
+	CBZ   R9, f2p_done
+	MOVWU $0x3f800000, R10
+	FMOVS R10, F1
+	WORD  $0x4E040421
+f2p_loop:
+	VLD1.P 16(R8), [V16.S4]
+	WORD  $0x4E21D60F
+	VLD1.P 16(R4), [V17.S4]
+	VLD1  (R0), [V18.S4]
+	VLD1.P 16(R5), [V19.S4]
+	VLD1  (R1), [V20.S4]
+	WORD  $0x4E2FCE32
+	WORD  $0x4E2FCE74
+	VST1.P [V18.S4], 16(R0)
+	VST1.P [V20.S4], 16(R1)
+	SUB   $1, R9, R9
+	CBNZ  R9, f2p_loop
+f2p_done:
+	RET
+
+// func mul4NEON(o0, o1, o2, o3, a0, a1, a2, a3, b *float32, iters int)
+TEXT ·mul4NEON(SB), NOSPLIT, $0-80
+	MOVD  o0+0(FP), R0
+	MOVD  o1+8(FP), R1
+	MOVD  o2+16(FP), R2
+	MOVD  o3+24(FP), R3
+	MOVD  a0+32(FP), R4
+	MOVD  a1+40(FP), R5
+	MOVD  a2+48(FP), R6
+	MOVD  a3+56(FP), R7
+	MOVD  b+64(FP), R8
+	MOVD  iters+72(FP), R9
+	CBZ   R9, m4_done
+m4_loop:
+	VLD1.P 16(R8), [V16.S4]
+	VLD1.P 16(R4), [V17.S4]
+	VLD1.P 16(R5), [V19.S4]
+	VLD1.P 16(R6), [V21.S4]
+	VLD1.P 16(R7), [V23.S4]
+	WORD  $0x6E30DE32
+	WORD  $0x6E30DE74
+	WORD  $0x6E30DEB6
+	WORD  $0x6E30DEF8
+	VST1.P [V18.S4], 16(R0)
+	VST1.P [V20.S4], 16(R1)
+	VST1.P [V22.S4], 16(R2)
+	VST1.P [V24.S4], 16(R3)
+	SUB   $1, R9, R9
+	CBNZ  R9, m4_loop
+m4_done:
+	RET
+
+// func fmadd4NEON(o0, o1, o2, o3, a0, a1, a2, a3, b *float32, iters int)
+TEXT ·fmadd4NEON(SB), NOSPLIT, $0-80
+	MOVD  o0+0(FP), R0
+	MOVD  o1+8(FP), R1
+	MOVD  o2+16(FP), R2
+	MOVD  o3+24(FP), R3
+	MOVD  a0+32(FP), R4
+	MOVD  a1+40(FP), R5
+	MOVD  a2+48(FP), R6
+	MOVD  a3+56(FP), R7
+	MOVD  b+64(FP), R8
+	MOVD  iters+72(FP), R9
+	CBZ   R9, f4_done
+f4_loop:
+	VLD1.P 16(R8), [V16.S4]
+	VLD1.P 16(R4), [V17.S4]
+	VLD1  (R0), [V18.S4]
+	VLD1.P 16(R5), [V19.S4]
+	VLD1  (R1), [V20.S4]
+	VLD1.P 16(R6), [V21.S4]
+	VLD1  (R2), [V22.S4]
+	VLD1.P 16(R7), [V23.S4]
+	VLD1  (R3), [V24.S4]
+	WORD  $0x4E30CE32
+	WORD  $0x4E30CE74
+	WORD  $0x4E30CEB6
+	WORD  $0x4E30CEF8
+	VST1.P [V18.S4], 16(R0)
+	VST1.P [V20.S4], 16(R1)
+	VST1.P [V22.S4], 16(R2)
+	VST1.P [V24.S4], 16(R3)
+	SUB   $1, R9, R9
+	CBNZ  R9, f4_loop
+f4_done:
+	RET
+
+// func fmaddPlusOne4NEON(o0, o1, o2, o3, a0, a1, a2, a3, b *float32, iters int)
+TEXT ·fmaddPlusOne4NEON(SB), NOSPLIT, $0-80
+	MOVD  o0+0(FP), R0
+	MOVD  o1+8(FP), R1
+	MOVD  o2+16(FP), R2
+	MOVD  o3+24(FP), R3
+	MOVD  a0+32(FP), R4
+	MOVD  a1+40(FP), R5
+	MOVD  a2+48(FP), R6
+	MOVD  a3+56(FP), R7
+	MOVD  b+64(FP), R8
+	MOVD  iters+72(FP), R9
+	CBZ   R9, f4p_done
+	MOVWU $0x3f800000, R10
+	FMOVS R10, F1
+	WORD  $0x4E040421
+f4p_loop:
+	VLD1.P 16(R8), [V16.S4]
+	WORD  $0x4E21D60F
+	VLD1.P 16(R4), [V17.S4]
+	VLD1  (R0), [V18.S4]
+	VLD1.P 16(R5), [V19.S4]
+	VLD1  (R1), [V20.S4]
+	VLD1.P 16(R6), [V21.S4]
+	VLD1  (R2), [V22.S4]
+	VLD1.P 16(R7), [V23.S4]
+	VLD1  (R3), [V24.S4]
+	WORD  $0x4E2FCE32
+	WORD  $0x4E2FCE74
+	WORD  $0x4E2FCEB6
+	WORD  $0x4E2FCEF8
+	VST1.P [V18.S4], 16(R0)
+	VST1.P [V20.S4], 16(R1)
+	VST1.P [V22.S4], 16(R2)
+	VST1.P [V24.S4], 16(R3)
+	SUB   $1, R9, R9
+	CBNZ  R9, f4p_loop
+f4p_done:
+	RET
+
+// func addNEON(out, a *float32, iters int): out[i] += a[i]
+TEXT ·addNEON(SB), NOSPLIT, $0-24
+	MOVD  out+0(FP), R0
+	MOVD  a+8(FP), R4
+	MOVD  iters+16(FP), R9
+	CBZ   R9, ad1_done
+ad1_loop:
+	VLD1.P 16(R4), [V16.S4]
+	VLD1  (R0), [V17.S4]
+	WORD  $0x4E30D631
+	VST1.P [V17.S4], 16(R0)
+	SUB   $1, R9, R9
+	CBNZ  R9, ad1_loop
+ad1_done:
+	RET
+
+// func add2NEON(out, a, b *float32, iters int): out[i] += a[i] + b[i]
+TEXT ·add2NEON(SB), NOSPLIT, $0-32
+	MOVD  out+0(FP), R0
+	MOVD  a+8(FP), R4
+	MOVD  b+16(FP), R8
+	MOVD  iters+24(FP), R9
+	CBZ   R9, ad2_done
+ad2_loop:
+	VLD1.P 16(R4), [V16.S4]
+	VLD1.P 16(R8), [V17.S4]
+	WORD  $0x4E31D612
+	VLD1  (R0), [V19.S4]
+	WORD  $0x4E32D673
+	VST1.P [V19.S4], 16(R0)
+	SUB   $1, R9, R9
+	CBNZ  R9, ad2_loop
+ad2_done:
 	RET

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -94,17 +95,41 @@ func anthropicSDKMessageStream(ctx context.Context, cfg corelib.MaclawLLMConfig,
 	// 10 minutes with context.DeadlineExceeded and surfaced as 请求超时.
 	// After headers the body has no wall-clock cap. Idle silence, a stop,
 	// and an earlier host deadline still abort it.
-	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(ctx)
+	streamRouteCtx, cancelRoute := anthropicStreamRouteContext(ctx, cfg)
+	defer cancelRoute()
+	reqCtx, cancelReq, markHeaders, headerDeadline := streamingRequestContext(streamRouteCtx)
 	defer cancelReq()
 	capture := &openAISDKStreamCapture{limit: 512 * 1024}
 	streamClient := openAISDKClientWithCapture(client, capture)
-	streamClient = httpClientWithStreamBodyDeadline(streamClient, markHeaders, StreamTimeoutsForRequest(ctx, cfg.EffectiveTimeoutSec()))
-	anthropicClient := anthropic.NewClient(anthropicSDKOptions(reqCtx, cfg, streamClient)...)
+	streamClient = httpClientWithStreamBodyDeadline(streamClient, markHeaders, DefaultTieredStreamTimeouts())
+	anthropicClient := anthropic.NewClient(anthropicSDKStreamOptions(reqCtx, cfg, streamClient)...)
 	stream := anthropicClient.Messages.NewStreaming(reqCtx, anthropic.MessageNewParams{}, anthropicopt.WithRequestBody("application/json", body))
 	defer stream.Close()
 
 	var rawSSE strings.Builder
-	contentFilter := newContentToolCallDeltaFilter(onToken)
+	var contentTokenFilter, reasoningTokenFilter *modelProtocolTokenStreamFilter
+	var visibleOut TokenCallback
+	if onToken != nil {
+		contentTokenFilter = newModelProtocolTokenStreamFilter(onToken)
+		visibleOut = contentTokenFilter.Write
+	}
+	reasoningOut := onReasoning
+	if onReasoning != nil {
+		reasoningTokenFilter = newModelProtocolTokenStreamFilter(onReasoning)
+		reasoningOut = reasoningTokenFilter.Write
+	}
+	contentFilter := newContentToolCallDeltaFilter(visibleOut)
+	contentDegeneration := newStreamDegenerationGuard()
+	reasoningDegeneration := newStreamDegenerationGuard()
+	flushTokenFilters := func() {
+		contentFilter.Flush()
+		if contentTokenFilter != nil {
+			contentTokenFilter.Flush()
+		}
+		if reasoningTokenFilter != nil {
+			reasoningTokenFilter.Flush()
+		}
+	}
 	for stream.Next() {
 		event := stream.Current()
 		raw := event.RawJSON()
@@ -114,11 +139,13 @@ func anthropicSDKMessageStream(ctx context.Context, cfg corelib.MaclawLLMConfig,
 		rawSSE.WriteString("data: ")
 		rawSSE.WriteString(raw)
 		rawSSE.WriteString("\n\n")
-		emitAnthropicSDKDeltas(raw, contentFilter.Write, onReasoning)
+		if emitAnthropicSDKDeltas(raw, contentFilter.Write, reasoningOut, contentDegeneration, reasoningDegeneration) {
+			break
+		}
 	}
 	if err := stream.Err(); err != nil {
 		err = normalizeStreamSetupError(headerDeadline, err)
-		contentFilter.Flush()
+		flushTokenFilters()
 		body := capture.body()
 		if len(body) == 0 {
 			if raw := anthropicSDKRawJSON(err); raw != "" {
@@ -130,7 +157,7 @@ func anthropicSDKMessageStream(ctx context.Context, cfg corelib.MaclawLLMConfig,
 		}
 		return nil, capture.statusCode(), body, err
 	}
-	contentFilter.Flush()
+	flushTokenFilters()
 	if raw := rawSSE.String(); strings.TrimSpace(raw) != "" {
 		resp, err := parseAnthropicSSEStream(strings.NewReader(raw), nil)
 		return resp, capture.statusCode(), nil, err
@@ -184,9 +211,11 @@ func anthropicSDKBodyWithoutStream(body []byte) []byte {
 	return body
 }
 
-func emitAnthropicSDKDeltas(raw string, onToken TokenCallback, onReasoning TokenCallback) {
+// emitAnthropicSDKDeltas forwards one SDK event's text/thinking and reports
+// whether the degeneration guard halted the stream.
+func emitAnthropicSDKDeltas(raw string, onToken TokenCallback, onReasoning TokenCallback, contentGuard, reasoningGuard *streamDegenerationGuard) bool {
 	if onToken == nil && onReasoning == nil {
-		return
+		return false
 	}
 	var event struct {
 		Type  string `json:"type"`
@@ -202,19 +231,36 @@ func emitAnthropicSDKDeltas(raw string, onToken TokenCallback, onReasoning Token
 		} `json:"content_block,omitempty"`
 	}
 	if json.Unmarshal([]byte(raw), &event) != nil {
-		return
+		return false
 	}
 	if event.Type == "content_block_start" && event.ContentBlock != nil {
-		appendAnthropicThinking(nil, onReasoning, anthropicThinkingBlockText(event.ContentBlock.Type, event.ContentBlock.Thinking, event.ContentBlock.Text))
-		return
+		if thinking := anthropicThinkingBlockText(event.ContentBlock.Type, event.ContentBlock.Thinking, event.ContentBlock.Text); thinking != "" {
+			if reasoningGuard != nil && reasoningGuard.Observe(thinking) {
+				log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning period=%d)", reasoningGuard.PeriodRunes())
+				return true
+			}
+			appendAnthropicThinking(nil, onReasoning, thinking)
+		}
+		return false
 	}
 	if event.Type != "content_block_delta" {
-		return
+		return false
 	}
 	if onToken != nil && event.Delta.Type == "text_delta" && event.Delta.Text != "" {
+		if contentGuard != nil && contentGuard.Observe(event.Delta.Text) {
+			log.Printf("[LLM-stream] degenerate repetition halted (lane=content period=%d)", contentGuard.PeriodRunes())
+			return true
+		}
 		onToken(event.Delta.Text)
 	}
-	appendAnthropicThinking(nil, onReasoning, anthropicDeltaThinkingText(event.Delta.Type, event.Delta.Thinking, event.Delta.Text))
+	if thinking := anthropicDeltaThinkingText(event.Delta.Type, event.Delta.Thinking, event.Delta.Text); thinking != "" {
+		if reasoningGuard != nil && reasoningGuard.Observe(thinking) {
+			log.Printf("[LLM-stream] degenerate repetition halted (lane=reasoning period=%d)", reasoningGuard.PeriodRunes())
+			return true
+		}
+		appendAnthropicThinking(nil, onReasoning, thinking)
+	}
+	return false
 }
 
 // httpClientWithStreamBodyDeadline lets a live Anthropic SSE body outlive the
@@ -254,7 +300,63 @@ func (t streamBodyDeadlineTransport) RoundTrip(req *http.Request) (*http.Respons
 	return resp, nil
 }
 
+// anthropicStreamRouteContext bounds only the wait for stream response
+// headers when the caller supplied no deadline of its own. A caller without a
+// deadline would otherwise have nothing stopping a hung dial from waiting
+// forever once the SDK request timeout is removed from streams. The route
+// deadline is marked as owned so streamingRequestContext drops it after
+// headers; an existing host deadline or owned route deadline is left alone.
+func anthropicStreamRouteContext(ctx context.Context, cfg corelib.MaclawLLMConfig) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	if _, owned := OwnedRouteDeadline(ctx); owned {
+		return ctx, func() {}
+	}
+	timeout := cfg.EffectiveTimeoutSec()
+	if timeout <= 0 {
+		return ctx, func() {}
+	}
+	routeCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	if deadline, ok := routeCtx.Deadline(); ok {
+		routeCtx = BindRouteStreamDeadline(routeCtx, deadline, ctx)
+	}
+	return routeCtx, cancel
+}
+
 func anthropicSDKOptions(ctx context.Context, cfg corelib.MaclawLLMConfig, client *http.Client) []anthropicopt.RequestOption {
+	opts := anthropicSDKBaseOptions(ctx, cfg, client)
+	// A caller deadline (caption's 6s callCtx, agent-loop timeout) already
+	// bounds the request. Layering WithRequestTimeout (floored at 240s) races
+	// context cancel the same way http.Client.Timeout did. A live SSE body
+	// drops that deadline after headers and keeps the owned route mark.
+	if ctx != nil {
+		if _, ok := ctx.Deadline(); ok {
+			return opts
+		}
+		if _, owned := OwnedRouteDeadline(ctx); owned {
+			return opts
+		}
+	}
+	if timeout := cfg.EffectiveTimeoutSec(); timeout > 0 {
+		opts = append(opts, anthropicopt.WithRequestTimeout(time.Duration(timeout)*time.Second))
+	}
+	return opts
+}
+
+// anthropicSDKStreamOptions builds client options for a streaming request.
+// The SDK's WithRequestTimeout wraps the whole attempt, body included, in
+// context.WithTimeout, so it puts a wall-clock cap back on a live stream.
+// Header wait is bounded by anthropicStreamRouteContext instead; an active
+// body ends only on idle timeout, caller cancellation, or completion.
+func anthropicSDKStreamOptions(ctx context.Context, cfg corelib.MaclawLLMConfig, client *http.Client) []anthropicopt.RequestOption {
+	return anthropicSDKBaseOptions(ctx, cfg, client)
+}
+
+func anthropicSDKBaseOptions(ctx context.Context, cfg corelib.MaclawLLMConfig, client *http.Client) []anthropicopt.RequestOption {
 	cfg = bindOpenCodeSession(ctx, cfg, nil)
 	opts := []anthropicopt.RequestOption{
 		anthropicopt.WithBaseURL(anthropicSDKBaseURL(cfg.URL)),
@@ -277,24 +379,6 @@ func anthropicSDKOptions(ctx context.Context, cfg corelib.MaclawLLMConfig, clien
 	}
 	for key, value := range WorkloadHintHeaderValues(cfg) {
 		opts = append(opts, anthropicopt.WithHeader(key, value))
-	}
-	// A caller deadline (caption's 6s callCtx, agent-loop timeout) already
-	// bounds the request. Layering WithRequestTimeout (floored at 240s) races
-	// context cancel the same way http.Client.Timeout did. A live SSE body
-	// drops that deadline after headers and keeps the owned route mark.
-	// WithRequestTimeout there would put the short SDK timer back on a
-	// stream that runs until the model finishes, the caller stops, or the
-	// connection goes idle.
-	if ctx != nil {
-		if _, ok := ctx.Deadline(); ok {
-			return opts
-		}
-		if _, owned := OwnedRouteDeadline(ctx); owned {
-			return opts
-		}
-	}
-	if timeout := cfg.EffectiveTimeoutSec(); timeout > 0 {
-		opts = append(opts, anthropicopt.WithRequestTimeout(time.Duration(timeout)*time.Second))
 	}
 	return opts
 }

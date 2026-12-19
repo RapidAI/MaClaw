@@ -36,10 +36,9 @@ const (
 	semanticTrustedSSHSelectImplementation = "trusted-ssh-select-v1"
 	// semanticTrustedSSHCommandTimeout is how long one dispatched remote
 	// command may run. The shell prompt ends the wait early, so a short
-	// command still returns immediately. This is the safety cap, not the
-	// 30s local-shell default: that shorter timer is a stuck-session probe,
-	// and using it here sent Ctrl+C into apt and into a sleep that was
-	// only waiting to read a log.
+	// command still returns immediately. This is the safety cap: an earlier
+	// 30s probe sent Ctrl+C into apt and into a sleep that was only waiting
+	// to read a log.
 	semanticTrustedSSHCommandTimeout = semanticTrustedShellMaxTimeout
 	// trustedSSHReconnectSettle is how long a re-dialed shell gets to draw
 	// its login banner before the command baseline is taken, so the banner

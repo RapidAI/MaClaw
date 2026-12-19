@@ -10687,9 +10687,17 @@ func (c *sharedAgentLoopCallbacks) executeTrustedShell(_ tool.PlannedSelection, 
 	if dir := strings.TrimSpace(c.hostProcedureDir); dir != "" {
 		command = bindHostProcedureShellCommand(command, dir, hostShellForTrustedShell())
 	}
-	text, err := c.handler.executeTrustedShell(c.semanticPrincipalID(), command, timeout)
+	// Carry the turn's cancellation into the process tree: a user stop must
+	// end a running shell command instead of waiting for timeout_seconds.
+	var turnCtx context.Context
+	if c.loopCtx != nil {
+		ctx, cancel := c.loopCtx.Context()
+		defer cancel()
+		turnCtx = ctx
+	}
+	text, err := c.handler.executeTrustedShellContext(turnCtx, c.semanticPrincipalID(), command, timeout)
 	if err != nil {
-		return semanticHandlerRejection(err)
+		return semanticTrustedShellFailure(err, timeout)
 	}
 	out, err := semanticTrustedShellResultProjection(text)
 	if err != nil {
@@ -13178,7 +13186,6 @@ func (c *sharedAgentLoopCallbacks) LLMRequestContext(iteration int) (context.Con
 			Iteration: iteration,
 		}
 		ctx = llm.WithRequestTrace(ctx, trace)
-		ctx = withFileCompanionStreamTimeouts(ctx, c.userID, c.loopCtx.Platform)
 		return ctx, func(error) { end() }, nil
 	}
 	return nil, nil, fmt.Errorf("no loop context")
