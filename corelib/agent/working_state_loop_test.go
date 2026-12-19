@@ -453,6 +453,32 @@ func TestWorkingStateBatchGoalClosedClearsNextHint(t *testing.T) {
 	}
 }
 
+// TestWorkingStateBatchGoalClosedStaysClosedAcrossBatches pins the turn-wide
+// carry: a batch created after the goal closed inherits the signal, so a later
+// failed or successful tool cannot write a Next directive back, and an ask_user
+// pause does not mark a continuation either.
+func TestWorkingStateBatchGoalClosedStaysClosedAcrossBatches(t *testing.T) {
+	state := NewWorkingState("交付游戏")
+	closed := workingStateBatch{goalClosed: true}
+	closed.note(state, "bash", `{"command":"false"}`, ToolExecutionOutcomeError)
+	if inject := closed.apply(state); inject != "" {
+		t.Fatalf("later failed batch injected: %q", inject)
+	}
+	if state.Next != "" || state.LastAction != "" {
+		t.Fatalf("later failed batch rewrote a continuation: next=%q action=%q", state.Next, state.LastAction)
+	}
+	closed.note(state, "write_file", `{"path":"main.go","content":"x"}`, ToolExecutionOutcomeOK)
+	if inject := closed.apply(state); inject != "" {
+		t.Fatalf("later successful batch injected: %q", inject)
+	}
+	if state.Next != "" || state.LastAction != "" {
+		t.Fatalf("later successful batch rewrote a continuation: next=%q action=%q", state.Next, state.LastAction)
+	}
+	if got := applyThenSeekUser(state, &closed, "g", 1, ""); got != state || state.LastAction != "" || state.Next != "" {
+		t.Fatalf("ask_user pause after the goal closed marked a continuation: %+v", got)
+	}
+}
+
 // goalClosingCallbacks simulates a host where a failed tool and a landed goal
 // fail arrive in the same round and the model then writes its closing reply.
 type goalClosingCallbacks struct {
@@ -521,6 +547,62 @@ func TestRunLoop_GoalCloseStopsDoneCheckNudge(t *testing.T) {
 	}
 	if result.WorkingState.Next != "" || result.WorkingState.LastAction != "" {
 		t.Fatalf("goal close kept a continuation: next=%q action=%q", result.WorkingState.Next, result.WorkingState.LastAction)
+	}
+}
+
+// TestRunLoop_GoalCloseStopsLaterBatchNudge pins the turn-wide half of the
+// goal-closeout contract: once the goal closed, a later model-driven tool
+// batch in the same turn must not rewrite a Next directive into the
+// working-state overlay or nudge another round.
+func TestRunLoop_GoalCloseStopsLaterBatchNudge(t *testing.T) {
+	requests := 0
+	var thirdSystem string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		body, _ := io.ReadAll(r.Body)
+		if requests == 3 {
+			thirdSystem = systemContentFromRequest(body)
+		}
+		var resp map[string]interface{}
+		switch requests {
+		case 1:
+			resp = toolCallsResponse(
+				[2]string{"bash", `{"command":"echo first"}`},
+				[2]string{"goal", `{"action":"fail","reason":"验收未过"}`},
+			)
+		case 2:
+			resp = toolCallResponse("bash", `{"command":"echo second"}`)
+		default:
+			resp = textResponse("目标失败：验收标准里的 rune-math 包在蓝本中不存在。")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+	cb := &goalClosingCallbacks{mockCallbacks: &mockCallbacks{
+		config:    corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "test-key"},
+		maxIter:   8,
+		sysPrompt: "sys",
+		tools: []map[string]interface{}{
+			tooldef.BuildToolDef("bash", "Run a command", map[string]interface{}{"type": "object"}),
+			tooldef.BuildToolDef("goal", "Goal", map[string]interface{}{"type": "object"}),
+		},
+	}}
+	result := RunLoop(cb, "## 宿主目标阶段\n\n实现目标：交付游戏", nil, nil)
+	if result.Error != "" {
+		t.Fatalf("error: %s", result.Error)
+	}
+	if requests != 3 {
+		t.Fatalf("requests = %d, want 3 (tool batch, later batch, closing reply)", requests)
+	}
+	if strings.Contains(thirdSystem, "下一步：") || strings.Contains(thirdSystem, "诊断 bash") {
+		t.Fatalf("system prompt after the goal closed carried a working-state directive: %q", thirdSystem)
+	}
+	if result.WorkingState == nil {
+		t.Fatal("expected working state")
+	}
+	if result.WorkingState.Next != "" || result.WorkingState.LastAction != "" {
+		t.Fatalf("a later batch rewrote the closed goal's continuation: next=%q action=%q", result.WorkingState.Next, result.WorkingState.LastAction)
 	}
 }
 

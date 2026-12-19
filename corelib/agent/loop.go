@@ -4041,12 +4041,17 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				recoverPrompt := namelessToolCallRecoveryPrompt(lastToolName)
 				if !blankBecauseNameless {
 					recoverPrompt = buildEmptyResponseRecovery(consecutiveEmpty, lastToolName, lastToolOutcome, userText)
-					workingState, _ = applyWorkingStateEmpty(workingState, userText, lastToolName, consecutiveEmpty, executedTools, loopProjectedGoal(cb))
-					// A host directive already names the next call. A stale
-					// working-state hint ("list candidates", "ask the user") must
-					// not override it.
-					if !lastToolOutcome.directive {
-						recoverPrompt = AppendNextHint(recoverPrompt, workingState)
+					// A goal already closed this turn owns no continuation: the
+					// recovery prompt still asks for a reply, but it must not be
+					// handed a working-state hint that pushes work at a stopped goal.
+					if !goalClosedInTurn {
+						workingState, _ = applyWorkingStateEmpty(workingState, userText, lastToolName, consecutiveEmpty, executedTools, loopProjectedGoal(cb))
+						// A host directive already names the next call. A stale
+						// working-state hint ("list candidates", "ask the user") must
+						// not override it.
+						if !lastToolOutcome.directive {
+							recoverPrompt = AppendNextHint(recoverPrompt, workingState)
+						}
 					}
 				}
 				if iteration+1 >= maxIter {
@@ -4521,8 +4526,10 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			}
 		}
 
-		// Execute tool calls.
-		var wsBatch workingStateBatch
+		// Execute tool calls. A goal closed earlier in this turn stays closed for
+		// every later batch: the batch inherits the signal so a later tool
+		// outcome cannot rewrite a Next directive after the goal closed.
+		wsBatch := workingStateBatch{goalClosed: goalClosedInTurn}
 		// A model response is an atomic tool-call batch: no next LLM request can
 		// observe a replacement surface until every call has been paired and the
 		// host has committed the batch.  In particular, semantic hosts may defer

@@ -6,9 +6,9 @@ type workingStateBatch struct {
 	lastFail     *RoundSignal
 	lastOK       *RoundSignal
 	trustedFocus bool
-	// goalClosed records that a host-goal lifecycle call ended the goal this
-	// batch was driving. The goal owns the loop; there is no next step to
-	// continue after it, whatever else failed in the batch.
+	// goalClosed records that a host-goal lifecycle call ended the goal in this
+	// turn. It is sticky for the rest of the turn: a later batch inherits it,
+	// so no tool outcome that follows the close can derive a next step.
 	goalClosed bool
 }
 
@@ -252,6 +252,11 @@ func maybeMarkSeekUser(state *WorkingState, userText string, executedTools int, 
 func applyThenSeekUser(state *WorkingState, batch *workingStateBatch, userText string, executedTools int, projectedGoal string) *WorkingState {
 	if batch != nil {
 		_ = batch.apply(state)
+		if batch.goalClosed {
+			// A closed goal owns no continuation, not even one that asks the
+			// user and then resumes the goal.
+			return state
+		}
 	}
 	return maybeMarkSeekUser(state, userText, executedTools, projectedGoal)
 }
