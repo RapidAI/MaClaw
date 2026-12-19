@@ -73,6 +73,8 @@ export function createSkydivePartialClock(
         hear: (text: string) => Promise<void>;
         finish: (text: string) => Promise<void>;
         onError?: (err: unknown) => void;
+        /** Per-chunk loudness (RMS) for the live waveform; sync, may throw. */
+        onLevel?: (rms: number) => void;
     },
     options: SkydivePartialClockOptions = {},
 ): SkydivePartialClock {
@@ -141,6 +143,11 @@ export function createSkydivePartialClock(
         push(chunk) {
             if (stopped || chunk.length === 0) return;
             const rms = chunkRms(chunk);
+            try {
+                handlers.onLevel?.(rms);
+            } catch {
+                // A failed waveform reporter must not break the capture loop.
+            }
             if (rms >= vadThreshold) {
                 heardSpeech = true;
                 silenceSamples = 0;
@@ -204,6 +211,10 @@ export function createSkydivePartialClock(
 export interface SkydivePartialCaptureOptions {
     onError?: (err: unknown) => void;
     onFatal?: (err: unknown) => void;
+    /** Live partial recognition text; fires alongside SkydiveHearPartial. */
+    onPartial?: (text: string) => void;
+    /** Per-chunk microphone loudness (RMS) for the live waveform. */
+    onLevel?: (rms: number) => void;
 }
 
 function isSkydiveOffError(err: unknown): boolean {
@@ -288,7 +299,21 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
             const sampleRate = audio.sampleRate > 0 ? audio.sampleRate : SKYDIVE_DEFAULT_SAMPLE_RATE;
             clock = createSkydivePartialClock({
                 transcribe: (wav) => TranscribeAudioBase64(wav),
-                hear: (text) => SkydiveHearPartial(text),
+                hear: (text) => {
+                    try {
+                        options.onPartial?.(text);
+                    } catch {
+                        // A failed panel reporter must not break the capture loop.
+                    }
+                    return SkydiveHearPartial(text);
+                },
+                onLevel: (rms) => {
+                    try {
+                        options.onLevel?.(rms);
+                    } catch {
+                        // A failed waveform reporter must not break the capture loop.
+                    }
+                },
                 finish: (text) => (typeof SkydiveFinishUtterance === 'function' ? SkydiveFinishUtterance(text) : Promise.resolve()),
                 onError: reportError,
             }, { sampleRate });

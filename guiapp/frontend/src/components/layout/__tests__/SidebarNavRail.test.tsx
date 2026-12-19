@@ -1451,7 +1451,7 @@ describe('SidebarNavRail scroll wrapper', () => {
         expect(button.getAttribute('aria-pressed')).toBe('false');
 
         fireEvent.click(button);
-        fireEvent.click(screen.getByRole('button', { name: '开启' }));
+        fireEvent.click(screen.getByRole('button', { name: '同意并开启' }));
         await waitFor(() => expect(SkydiveArm).toHaveBeenCalled());
         expect(button.getAttribute('aria-pressed')).toBe('true');
         expect(button.getAttribute('aria-current')).toBeNull();

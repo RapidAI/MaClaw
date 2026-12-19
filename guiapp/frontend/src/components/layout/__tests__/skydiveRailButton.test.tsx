@@ -22,6 +22,8 @@ const mockState = vi.hoisted(() => {
         setHolds: vi.fn(),
         voiceBusy: vi.fn(),
         lastOptions: null as null | {
+            onPartial?: (text: string) => void;
+            onLevel?: (rms: number) => void;
             onError?: (err: unknown) => void;
             onFatal?: (err: unknown) => void;
         },
@@ -91,13 +93,26 @@ function grantConsent() {
     localStorage.setItem('maclaw:skydive-consent', 'yes');
 }
 
-async function armViaClick() {
+/** Opens the panel from the rail button, then arms from the panel button.
+ *  Consent is granted up front so the panel shows the arm action directly;
+ *  the consent-card flow is covered by its own tests below. */
+async function armViaPanel() {
+    grantConsent();
     render(<SkydiveRailButton />);
     const button = screen.getByTestId('sidebar-skydive-nav');
     fireEvent.click(button);
+    // The panel mounts synchronously with the rail click.
+    screen.getByTestId('skydive-rail-panel');
+    fireEvent.click(screen.getByRole('button', { name: '开启 Skydive' }));
     await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
     await waitFor(() => expect(mockState.startCapture).toHaveBeenCalledTimes(1));
     return button;
+}
+
+async function flushTimers() {
+    await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+    });
 }
 
 describe('SkydiveRailButton status subscription', () => {
@@ -137,22 +152,149 @@ describe('SkydiveRailButton status subscription', () => {
     });
 });
 
-describe('SkydiveRailButton arm and capture', () => {
-    it('explains that the foreground screen and window text are uploaded', () => {
+describe('SkydiveRailButton consent panel', () => {
+    it('explains that the foreground screen and window text are uploaded', async () => {
         render(<SkydiveRailButton />);
         fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
-        const dialog = screen.getByRole('dialog', { name: '开启 Skydive' });
+        const dialog = await screen.findByRole('dialog', { name: '开启 Skydive' });
         expect(dialog.textContent).toContain('前台画面和窗口文本');
         expect(dialog.textContent).toContain('模型服务');
         expect(dialog.textContent).toContain('密码和付款不会代填');
+        expect(mockState.SkydiveArm).not.toHaveBeenCalled();
     });
 
+    it('stores consent and arms from the consent card 同意并开启 button', async () => {
+        render(<SkydiveRailButton />);
+        fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
+        const dialog = await screen.findByRole('dialog', { name: '开启 Skydive' });
+        fireEvent.click(screen.getByRole('button', { name: '同意并开启' }));
+        await waitFor(() => expect(mockState.SkydiveArm).toHaveBeenCalledWith('sess-1', false));
+        expect(localStorage.getItem('maclaw:skydive-consent')).toBe('yes');
+        await waitFor(() => expect(dialog.getAttribute('aria-label')).toBe('Skydive'));
+    });
+
+    it('closes on Escape and on an outside mousedown', async () => {
+        render(<SkydiveRailButton />);
+        fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
+        await screen.findByTestId('skydive-rail-panel');
+        await flushTimers();
+
+        fireEvent.keyDown(document, { key: 'Escape' });
+        await waitFor(() => expect(screen.queryByTestId('skydive-rail-panel')).toBeNull());
+
+        fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
+        await screen.findByTestId('skydive-rail-panel');
+        await flushTimers();
+        fireEvent.mouseDown(document.body);
+        await waitFor(() => expect(screen.queryByTestId('skydive-rail-panel')).toBeNull());
+    });
+
+    it('closes when the nav rail scrolls the anchor away', async () => {
+        render(
+            <div className="mc-nav-rail">
+                <div className="mc-nav-rail__scroll">
+                    <SkydiveRailButton />
+                </div>
+            </div>,
+        );
+        fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
+        await screen.findByTestId('skydive-rail-panel');
+        fireEvent.scroll(document.querySelector('.mc-nav-rail__scroll') as Element);
+        await waitFor(() => expect(screen.queryByTestId('skydive-rail-panel')).toBeNull());
+    });
+
+    it('keeps keyboard focus inside the panel across state swaps', async () => {
+        render(<SkydiveRailButton />);
+        fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
+        const panel = await screen.findByTestId('skydive-rail-panel');
+        // Open focus lands on the card.
+        await waitFor(() => expect(document.activeElement).toBe(panel));
+
+        // 同意并开启 replaces the consent content; the focused button is
+        // removed, so the card must re-anchor focus onto itself.
+        fireEvent.click(screen.getByRole('button', { name: '同意并开启' }));
+        await waitFor(() => expect(mockState.SkydiveArm).toHaveBeenCalled());
+        await waitFor(() => {
+            const live = screen.getByTestId('skydive-rail-panel');
+            expect(document.activeElement).toBe(live);
+            expect(live.getAttribute('data-state')).toBe('on');
+        });
+    });
+
+    it('a second rail click while armed stops Skydive and keeps the panel', async () => {
+        const button = await armViaPanel();
+        expect(button.getAttribute('data-state')).toBe('on');
+
+        fireEvent.click(button);
+        await waitFor(() => expect(mockState.SkydiveDisarm).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('false'));
+        expect(screen.getByTestId('skydive-rail-panel')).toBeTruthy();
+    });
+
+    it('shows the live partial transcript while listening and clears it on acting', async () => {
+        const button = await armViaPanel();
+        // The transcript area exists from the first listening moment, showing
+        // the ellipsis until a partial lands.
+        expect(screen.getByTestId('skydive-panel-partial').textContent).toContain('…');
+
+        act(() => {
+            mockState.lastOptions?.onPartial?.('打开天气');
+        });
+        const partial = screen.getByTestId('skydive-panel-partial');
+        expect(partial.textContent).toContain('你说的：');
+        expect(partial.textContent).toContain('打开天气');
+
+        act(() => {
+            mockState.handlers[0]({
+                seq: 2, armed: true, phase: 'acting', reason: '', pending_wake: false, session_key: 'sess-1',
+            });
+        });
+        expect(screen.getByTestId('skydive-panel-partial').textContent).not.toContain('打开天气');
+        expect(button.getAttribute('data-state')).toBe('acting');
+        expect(screen.getByRole('button', { name: '停止 Skydive' })).toBeTruthy();
+    });
+
+    it('drives the waveform from mic loudness and keeps history across acting', async () => {
+        const button = await armViaPanel();
+        // Baseline before any audio: every bar sits at the floor height.
+        const bars = () => document.querySelectorAll<HTMLElement>('.skydive-wave__bar');
+        expect(bars().length).toBe(36);
+        const firstHeight = bars()[bars().length - 1].style.height;
+        expect(firstHeight).toBe('14%');
+
+        act(() => {
+            mockState.lastOptions?.onLevel?.(0.5);
+        });
+        expect(bars()[bars().length - 1].style.height).toBe('100%');
+        expect(bars()[bars().length - 2].style.height).toBe('14%');
+
+        // The waveform survives the on→acting transition (mic stays open).
+        act(() => {
+            mockState.handlers[0]({
+                seq: 2, armed: true, phase: 'acting', reason: '', pending_wake: false, session_key: 'sess-1',
+            });
+        });
+        expect(button.getAttribute('data-state')).toBe('acting');
+        expect(bars()[bars().length - 1].style.height).toBe('100%');
+
+        // Stopping resets the trace.
+        act(() => {
+            mockState.handlers[0]({
+                seq: 3, armed: false, phase: 'off', reason: 'disarmed', pending_wake: false, session_key: 'sess-1',
+            });
+        });
+        expect(screen.queryByTestId('skydive-panel-partial')).toBeNull();
+    });
+});
+
+describe('SkydiveRailButton arm and capture', () => {
     it('refuses to arm when ASR is not ready and passes voiceInputBusy', async () => {
         grantConsent();
         mockState.IsASRReady.mockResolvedValue(false);
         render(<SkydiveRailButton />);
         const button = screen.getByTestId('sidebar-skydive-nav');
         fireEvent.click(button);
+        fireEvent.click(await screen.findByRole('button', { name: '开启 Skydive' }));
         await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('语音识别还没准备好'));
         expect(mockState.SkydiveArm).not.toHaveBeenCalled();
         expect(button.getAttribute('aria-pressed')).toBe('false');
@@ -163,6 +305,7 @@ describe('SkydiveRailButton arm and capture', () => {
         render(<SkydiveRailButton />);
         const secondButton = screen.getByTestId('sidebar-skydive-nav');
         fireEvent.click(secondButton);
+        fireEvent.click(await screen.findByRole('button', { name: '开启 Skydive' }));
         await waitFor(() => expect(mockState.SkydiveArm).toHaveBeenCalledWith('sess-1', true));
     });
 
@@ -171,6 +314,7 @@ describe('SkydiveRailButton arm and capture', () => {
         render(<SkydiveRailButton />);
         const button = screen.getByTestId('sidebar-skydive-nav');
         fireEvent.click(button);
+        fireEvent.click(await screen.findByRole('button', { name: '开启 Skydive' }));
         await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
         await waitFor(() => expect(mockState.startCapture).toHaveBeenCalledTimes(1));
 
@@ -191,8 +335,7 @@ describe('SkydiveRailButton arm and capture', () => {
     });
 
     it('reports mic fatal errors through SkydiveMicFailed and ignores skydive is off', async () => {
-        grantConsent();
-        const button = await armViaClick();
+        const button = await armViaPanel();
         expect(mockState.lastOptions).not.toBeNull();
 
         act(() => {

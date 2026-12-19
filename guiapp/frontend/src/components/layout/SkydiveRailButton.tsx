@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { IsASRReady, SkydiveArm, SkydiveDisarm, SkydiveMicFailed, SkydiveStatus } from '../../../wailsjs/go/main/App';
 import { getActiveSessionKey } from '../ai/useAIAssistant';
 import { startSkydivePartialCapture } from '../ai/skydivePartialClock';
 import { setSkydiveHoldsMicrophone, voiceInputBusy } from '../ai/useVoiceInput';
 import { SkydiveMark } from './SidebarNavIcons';
+import { SkydiveWaveform, SKYDIVE_WAVE_BARS } from './SkydiveWaveform';
+import { Z } from '../ui/zIndex';
+import { SIDEBAR_NAV_RAIL_WIDTH } from './sidebarLayout';
 import {
     reduceSkydiveStatus,
     SKYDIVE_INITIAL_STATE,
@@ -16,20 +19,93 @@ const CONSENT_KEY = 'maclaw:skydive-consent';
 
 const CONSENT_COPY = '开启后会使用麦克风；你说话或前台窗口变化时，Skydive 会读取当前前台画面和窗口文本并发送给你配置的模型服务，然后操作这个窗口。密码和付款不会代填。再按一次 Skydive 即停止。';
 
+const PANEL_WIDTH = 316;
+const TOAST_AUTO_DISMISS_MS = 8000;
+/** React state updates for the waveform are throttled so a faster device
+ *  cannot flood the panel. The standard audio callback (4096 frames at
+ *  48 kHz) ticks every ~85 ms, which must stay ABOVE this gate — at 90 ms
+ *  every other chunk was dropped and the trace ran at half rate. The bar
+ *  transition smooths the remaining steps. */
+const WAVE_LEVEL_MIN_INTERVAL_MS = 80;
+
 function errorText(err: unknown, fallback: string): string {
     const text = err instanceof Error ? err.message : String(err || '');
     return text.trim() || fallback;
 }
 
+function readStoredConsent(): boolean {
+    try {
+        return typeof localStorage !== 'undefined' && localStorage.getItem(CONSENT_KEY) === 'yes';
+    } catch {
+        return false;
+    }
+}
+
+/** State chip line shown in the panel header and the primary action label. */
+function skydivePanelCopy(phase: SkydiveState['phase']): { chip: string; desc: string } {
+    switch (phase) {
+        case 'arming':
+            return { chip: '开启中…', desc: '正在准备语音识别和窗口观察，马上就好。' };
+        case 'on':
+            return { chip: '聆听中', desc: '试试说：「把这份表格另存到桌面」' };
+        case 'acting':
+            return { chip: '执行中', desc: '正在按你刚才说的指令操作前台窗口，完成后自动回到聆听。' };
+        default:
+            return { chip: '未开启', desc: '说出指令，Skydive 替你操作当前窗口' };
+    }
+}
+
+/** Panel-internal glyphs: same line-drawn idiom as the rail icons
+ *  (stroke currentColor), sized for the feature list rows. */
+const PanelMicIcon = () => (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="9" y="3" width="6" height="11" rx="3" />
+        <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+        <path d="M12 17.5V21" />
+    </svg>
+);
+
+const PanelWindowIcon = () => (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3.5" y="4.5" width="17" height="13" rx="2.4" />
+        <path d="M3.5 8.6h17" />
+        <path d="M8 21h8" />
+    </svg>
+);
+
+const PanelShieldIcon = () => (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M12 3.2 5 6v5.4c0 4.4 3 7.6 7 9.4 4-1.8 7-5 7-9.4V6z" />
+        <path d="m9.2 12 2 2 3.6-3.8" />
+    </svg>
+);
+
+const PanelLockIcon = () => (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="5" y="10.5" width="14" height="9.5" rx="2.2" />
+        <path d="M8.2 10.5V7.8a3.8 3.8 0 0 1 7.6 0v2.7" />
+        <circle cx="12" cy="15.2" r="1.2" fill="currentColor" stroke="none" />
+    </svg>
+);
+
 export function SkydiveRailButton() {
     const [skydive, setSkydive] = useState<SkydiveState>(SKYDIVE_INITIAL_STATE);
-    const [confirmOpen, setConfirmOpen] = useState(false);
+    const [panelOpen, setPanelOpen] = useState(false);
+    const [panelPos, setPanelPos] = useState<{ left: number; top: number } | null>(null);
+    const [toastPos, setToastPos] = useState<{ left: number; top: number } | null>(null);
+    const [consentGiven, setConsentGiven] = useState(readStoredConsent);
     const [toast, setToast] = useState('');
+    const [partial, setPartial] = useState('');
+    const [levels, setLevels] = useState<number[]>([]);
+    const [pending, setPending] = useState<'' | 'arm' | 'disarm'>('');
+    const lastLevelAtRef = useRef(0);
     const phase = skydive.phase;
     const pressed = phase === 'on' || phase === 'acting';
     const active = pressed;
     const pressedRef = useRef(false);
     pressedRef.current = pressed;
+    const buttonRef = useRef<HTMLButtonElement | null>(null);
+    const panelRef = useRef<HTMLDivElement | null>(null);
 
     const applyStatus = useCallback((payload: unknown) => {
         if (!payload || typeof payload !== 'object') return;
@@ -61,9 +137,40 @@ export function SkydiveRailButton() {
         };
     }, [applyStatus]);
 
+    // The live transcript belongs to the listening phase only: entering
+    // acting or stopping wipes the stale sentence. The pending direction
+    // clears the moment a real status lands. The waveform history survives
+    // on→acting→on (the mic stays open) and resets whenever Skydive stops.
+    useEffect(() => {
+        if (phase !== 'on') setPartial('');
+        if (phase !== 'arming') setPending('');
+        if (phase !== 'on' && phase !== 'acting') setLevels([]);
+    }, [phase]);
+
+    const handleLevel = useCallback((rms: number) => {
+        const now = Date.now();
+        if (now - lastLevelAtRef.current < WAVE_LEVEL_MIN_INTERVAL_MS) return;
+        lastLevelAtRef.current = now;
+        setLevels(prev => {
+            const next = prev.length >= SKYDIVE_WAVE_BARS ? prev.slice(prev.length - SKYDIVE_WAVE_BARS + 1) : prev.slice();
+            next.push(rms);
+            return next;
+        });
+    }, []);
+
+    // Rail errors surface once: the toast auto-clears so a stale failure does
+    // not sit next to the button forever.
+    useEffect(() => {
+        if (!toast) return;
+        const timer = window.setTimeout(() => setToast(''), TOAST_AUTO_DISMISS_MS);
+        return () => window.clearTimeout(timer);
+    }, [toast]);
+
     useEffect(() => {
         if (!active) return;
         return startSkydivePartialCapture({
+            onPartial: (text) => setPartial(text),
+            onLevel: handleLevel,
             onError: (err) => {
                 const msg = errorText(err, 'Skydive 没能识别这句话');
                 if (/skydive is off/i.test(msg)) return;
@@ -95,9 +202,119 @@ export function SkydiveRailButton() {
         };
     }, []);
 
+    // The panel is position:fixed and must escape the rail's scroll container
+    // (same reasoning as SystemPopupMenu): anchor its left edge to the rail's
+    // laid-out right edge, center it vertically on the button, and clamp both
+    // ends to the viewport. Re-measure while open — the rail resizes on the
+    // compact breakpoints and the card's height follows its content.
+    useLayoutEffect(() => {
+        if (!panelOpen) {
+            setPanelPos(null);
+            return;
+        }
+        const rail = buttonRef.current?.closest('.mc-nav-rail');
+        const measure = () => {
+            const btn = buttonRef.current;
+            const panel = panelRef.current;
+            if (!btn) return;
+            const btnRect = btn.getBoundingClientRect();
+            const railRect = rail instanceof HTMLElement ? rail.getBoundingClientRect() : null;
+            const left = railRect && railRect.right > 0 ? railRect.right : SIDEBAR_NAV_RAIL_WIDTH;
+            const half = (panel?.offsetHeight ?? 0) / 2;
+            const minTop = half + 8;
+            const maxTop = Math.max(minTop, window.innerHeight - half - 8);
+            const top = Math.min(Math.max(btnRect.top + btnRect.height / 2, minTop), maxTop);
+            setPanelPos(prev => (prev && Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5 ? prev : { left, top }));
+        };
+        measure();
+        window.addEventListener('resize', measure);
+        if (typeof ResizeObserver === 'undefined') {
+            return () => window.removeEventListener('resize', measure);
+        }
+        const observer = new ResizeObserver(measure);
+        if (rail instanceof HTMLElement) observer.observe(rail);
+        if (panelRef.current) observer.observe(panelRef.current);
+        return () => {
+            observer.disconnect();
+            window.removeEventListener('resize', measure);
+        };
+    }, [panelOpen]);
+
+    // Rail-side errors (panel closed) toast beside the rail next to the
+    // button, at measured geometry like the panel — a CSS-fixed offset would
+    // detach on the compact rail widths.
+    useLayoutEffect(() => {
+        if (!toast || panelOpen) {
+            setToastPos(null);
+            return;
+        }
+        const measure = () => {
+            const btn = buttonRef.current;
+            if (!btn) return;
+            const btnRect = btn.getBoundingClientRect();
+            const rail = btn.closest('.mc-nav-rail');
+            const railRect = rail instanceof HTMLElement ? rail.getBoundingClientRect() : null;
+            const left = railRect && railRect.right > 0 ? railRect.right + 6 : SIDEBAR_NAV_RAIL_WIDTH + 6;
+            const top = Math.min(Math.max(btnRect.bottom + 8, 8), Math.max(8, window.innerHeight - 72));
+            setToastPos({ left, top });
+        };
+        measure();
+        window.addEventListener('resize', measure);
+        return () => window.removeEventListener('resize', measure);
+    }, [toast, panelOpen]);
+
+    // Rail scroll detaches a fixed card from its anchor — the same reason the
+    // nav closes its popup menus on scroll. The panel's own inner scroll does
+    // not bubble to the rail, so reading a long transcript never closes it.
+    useEffect(() => {
+        if (!panelOpen) return;
+        const scroller = buttonRef.current?.closest('.mc-nav-rail__scroll')
+            ?? buttonRef.current?.closest('.mc-nav-rail');
+        if (!(scroller instanceof HTMLElement)) return;
+        const closeOnScroll = () => setPanelOpen(false);
+        scroller.addEventListener('scroll', closeOnScroll, { passive: true });
+        return () => scroller.removeEventListener('scroll', closeOnScroll);
+    }, [panelOpen]);
+
+    // Keep keyboard focus inside the card while it is open — on open, and
+    // after state swaps (consent → arming → listening) that replace the
+    // focused button and would otherwise drop focus back to <body>.
+    useEffect(() => {
+        if (!panelOpen) return;
+        const panel = panelRef.current;
+        if (!panel) return;
+        if (!panel.contains(document.activeElement)) panel.focus();
+    }, [panelOpen, phase]);
+
+    // Outside mousedown and Escape dismiss the panel (Escape returns focus
+    // to the rail button).
+    useEffect(() => {
+        if (!panelOpen) return;
+        const handleOutside = (e: MouseEvent) => {
+            const target = e.target as Node | null;
+            if (panelRef.current?.contains(target)) return;
+            if (buttonRef.current?.contains(target)) return;
+            setPanelOpen(false);
+        };
+        const handleKey = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape') return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            setPanelOpen(false);
+            buttonRef.current?.focus();
+        };
+        const timer = window.setTimeout(() => document.addEventListener('mousedown', handleOutside), 0);
+        document.addEventListener('keydown', handleKey);
+        return () => {
+            window.clearTimeout(timer);
+            document.removeEventListener('mousedown', handleOutside);
+            document.removeEventListener('keydown', handleKey);
+        };
+    }, [panelOpen]);
+
     const title = pressed
-        ? '正在听，并看着前台窗口。再按一次停止。'
-        : '按下后，边说边操作当前窗口。再按一次停止。';
+        ? '正在听，并看着前台窗口。再按一次 Skydive 停止。'
+        : '点击打开 Skydive 面板；开启后，边说边操作当前窗口。';
 
     const fail = (err: unknown) => {
         setSkydive(prev => ({ ...prev, phase: 'off', armed: false }));
@@ -111,6 +328,9 @@ export function SkydiveRailButton() {
             return;
         }
         setToast('');
+        setPartial('');
+        setLevels([]);
+        setPending('arm');
         setSkydive(prev => ({ ...prev, phase: 'arming', armed: false }));
         if (typeof IsASRReady === 'function') {
             try {
@@ -144,6 +364,7 @@ export function SkydiveRailButton() {
             setSkydiveHoldsMicrophone(false);
             return;
         }
+        setPending('disarm');
         setSkydive(prev => ({ ...prev, phase: 'arming', armed: false }));
         try {
             const result = await SkydiveDisarm();
@@ -157,28 +378,53 @@ export function SkydiveRailButton() {
         }
     };
 
+    const grantConsentAndArm = () => {
+        try {
+            localStorage.setItem(CONSENT_KEY, 'yes');
+        } catch {
+            // A blocked store must not block the feature; the panel just asks
+            // again next time.
+        }
+        setConsentGiven(true);
+        void arm();
+    };
+
     const onClick = () => {
         if (phase === 'arming') return;
+        // One-click stop stays: an armed Skydive stops on the next press and
+        // the panel opens on top to show the settled state.
         if (pressed) {
+            setPanelOpen(true);
             void disarm();
             return;
         }
-        if (typeof localStorage !== 'undefined' && localStorage.getItem(CONSENT_KEY) !== 'yes') {
-            setConfirmOpen(true);
-            return;
-        }
-        void arm();
+        setPanelOpen(open => !open);
+    };
+
+    const copy = skydivePanelCopy(phase);
+    if (phase === 'arming' && pending === 'disarm') copy.chip = '停止中…';
+    const primaryBusy = phase === 'arming';
+    const showConsentCard = !consentGiven;
+
+    // Panel-closed errors toast beside the rail (rendered below); while the
+    // panel is open the error strip lives inside the card.
+    const renderError = () => {
+        if (!toast) return null;
+        return <div role="alert" className="skydive-panel__error">{toast}</div>;
     };
 
     return (
         <>
             <button
+                ref={buttonRef}
                 type="button"
                 className={'sidebar-item left-nav-item left-nav-item--skydive' + (pressed ? ' active' : '')}
                 data-testid="sidebar-skydive-nav"
                 data-state={phase}
                 aria-label="Skydive"
                 aria-pressed={pressed}
+                aria-expanded={panelOpen}
+                aria-controls="skydive-rail-panel"
                 aria-busy={phase === 'arming' || undefined}
                 title={title}
                 onClick={onClick}
@@ -186,16 +432,113 @@ export function SkydiveRailButton() {
                 <span className="sidebar-icon"><span className="bot-nav-icon-badge"><SkydiveMark /></span></span>
                 <span className="bot-nav-label">Skydive</span>
             </button>
-            {toast && <div role="alert" className="skydive-rail-toast">{toast}</div>}
-            {confirmOpen && (
-                <div role="dialog" aria-label="开启 Skydive" className="skydive-rail-confirm">
-                    <p>{CONSENT_COPY}</p>
-                    <button type="button" onClick={() => {
-                        localStorage.setItem(CONSENT_KEY, 'yes');
-                        setConfirmOpen(false);
-                        void arm();
-                    }}>开启</button>
-                    <button type="button" onClick={() => setConfirmOpen(false)}>取消</button>
+            {panelOpen && (
+                <div
+                    ref={panelRef}
+                    id="skydive-rail-panel"
+                    role="dialog"
+                    aria-label={showConsentCard ? '开启 Skydive' : 'Skydive'}
+                    data-testid="skydive-rail-panel"
+                    data-state={phase}
+                    className="skydive-panel"
+                    tabIndex={-1}
+                    style={{
+                        position: 'fixed',
+                        left: `${panelPos?.left ?? SIDEBAR_NAV_RAIL_WIDTH}px`,
+                        top: `${panelPos?.top ?? 0}px`,
+                        transform: 'translateY(-50%)',
+                        width: `${PANEL_WIDTH}px`,
+                        visibility: panelPos ? 'visible' : 'hidden',
+                        zIndex: Z.overlay,
+                    }}
+                >
+                    <header className="skydive-panel__head">
+                        <span className="skydive-panel__mark" aria-hidden="true"><SkydiveMark size={20} /></span>
+                        <span className="skydive-panel__name">Skydive</span>
+                        <span className="skydive-panel__chip" data-state={phase}>{copy.chip}</span>
+                    </header>
+                    {showConsentCard ? (
+                        <div className="skydive-panel__consent">
+                            <div className="skydive-panel__consent-head">
+                                <span className="skydive-panel__consent-icon" aria-hidden="true"><PanelLockIcon /></span>
+                                开启前，先说清楚 Skydive 会做什么
+                            </div>
+                            <p>{CONSENT_COPY}</p>
+                            <div className="skydive-panel__actions skydive-panel__actions--split">
+                                <button type="button" className="skydive-panel__btn skydive-panel__btn--ghost" onClick={() => setPanelOpen(false)}>取消</button>
+                                <button type="button" className="skydive-panel__btn skydive-panel__btn--primary" disabled={primaryBusy} onClick={grantConsentAndArm}>
+                                    {primaryBusy ? '开启中…' : '同意并开启'}
+                                </button>
+                            </div>
+                        </div>
+                    ) : (
+                        <>
+                            <div className="skydive-panel__stage" data-state={phase}>
+                                {pressed ? (
+                                    <>
+                                        <SkydiveWaveform levels={levels} />
+                                        <p
+                                            className="skydive-panel__partial"
+                                            data-testid="skydive-panel-partial"
+                                            data-state={phase}
+                                        >
+                                            {phase === 'on' && <span className="skydive-panel__partial-label">你说的：</span>}
+                                            {phase === 'on' ? (partial || '…') : copy.desc}
+                                        </p>
+                                    </>
+                                ) : phase === 'arming' ? (
+                                    <div className="skydive-panel__loading">
+                                        <span className="skydive-panel__spinner" aria-hidden="true" />
+                                        {copy.desc}
+                                    </div>
+                                ) : (
+                                    <div className="skydive-panel__hero">
+                                        <span className="skydive-panel__hero-mark" aria-hidden="true"><SkydiveMark size={34} /></span>
+                                        <p className="skydive-panel__hero-tagline">{copy.desc}</p>
+                                    </div>
+                                )}
+                            </div>
+                            {phase === 'on' && <p className="skydive-panel__hint">{copy.desc}</p>}
+                            {!pressed && (
+                                <ul className="skydive-panel__features">
+                                    <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelMicIcon /></span>说出指令即可，不用打字</li>
+                                    <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelWindowIcon /></span>读取前台画面与窗口文本，交给你的模型服务</li>
+                                    <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelShieldIcon /></span>密码和付款不会代填</li>
+                                </ul>
+                            )}
+                            <div className="skydive-panel__actions">
+                                {pressed ? (
+                                    <button type="button" className="skydive-panel__btn skydive-panel__btn--stop skydive-panel__btn--block" onClick={() => void disarm()}>停止 Skydive</button>
+                                ) : (
+                                    <button type="button" className="skydive-panel__btn skydive-panel__btn--primary skydive-panel__btn--block" disabled={primaryBusy} onClick={() => void arm()}>
+                                        {primaryBusy ? (pending === 'disarm' ? '停止中…' : '开启中…') : '开启 Skydive'}
+                                    </button>
+                                )}
+                            </div>
+                            {!pressed && (
+                                <p className="skydive-panel__foot">
+                                    <span className="skydive-panel__foot-icon" aria-hidden="true"><PanelLockIcon /></span>
+                                    画面与窗口文本只发给你配置的模型服务
+                                </p>
+                            )}
+                        </>
+                    )}
+                    {renderError()}
+                </div>
+            )}
+            {!panelOpen && toast && (
+                <div
+                    role="alert"
+                    className="skydive-rail-toast"
+                    style={{
+                        position: 'fixed',
+                        left: `${toastPos?.left ?? SIDEBAR_NAV_RAIL_WIDTH + 6}px`,
+                        top: `${toastPos?.top ?? 0}px`,
+                        visibility: toastPos ? 'visible' : 'hidden',
+                        zIndex: Z.overlay,
+                    }}
+                >
+                    {toast}
                 </div>
             )}
         </>

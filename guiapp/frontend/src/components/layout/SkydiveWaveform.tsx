@@ -1,0 +1,37 @@
+import type { ReactElement } from 'react';
+
+/** Live voice waveform for the Skydive panel: a bar trace of recent
+ *  microphone loudness, oldest bar on the left, newest on the right. Levels
+ *  are raw RMS values from the capture clock; heights map through a floor
+ *  and gain so silence still reads as a calm baseline instead of zero. */
+export const SKYDIVE_WAVE_BARS = 36;
+
+/** Silence maps to this fraction of the strip, so the baseline is visible. */
+const LEVEL_FLOOR = 0.14;
+/** Speech RMS sits around 0.03–0.3; this gain fills the strip by ~0.14. */
+const LEVEL_GAIN = 7;
+
+export function skydiveLevelToHeight(rms: number): number {
+    if (!Number.isFinite(rms) || rms <= 0) return LEVEL_FLOOR;
+    const level = Math.min(1, rms * LEVEL_GAIN);
+    return LEVEL_FLOOR + (1 - LEVEL_FLOOR) * level;
+}
+
+export function SkydiveWaveform({ levels, bars = SKYDIVE_WAVE_BARS }: { levels: number[]; bars?: number }) {
+    // The strip always shows the NEWEST window: a longer history drops its
+    // oldest samples off the left edge.
+    const recent = levels.length > bars ? levels.slice(levels.length - bars) : levels;
+    const offset = bars - recent.length;
+    const items: Array<ReactElement> = [];
+    for (let i = 0; i < bars; i++) {
+        const level = i < offset ? 0 : recent[i - offset] ?? 0;
+        items.push(
+            <span
+                key={i}
+                className="skydive-wave__bar"
+                style={{ height: `${Math.round(skydiveLevelToHeight(level) * 100)}%` }}
+            />,
+        );
+    }
+    return <div className="skydive-wave" aria-hidden="true">{items}</div>;
+}

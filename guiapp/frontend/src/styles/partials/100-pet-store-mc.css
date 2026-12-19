@@ -997,6 +997,8 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 
 /* Reference primary navigation rhythm */
 .sidebar .left-nav-item:not(.left-nav-item--bot):not(.left-nav-item--invite):not(.left-nav-item--skydive) { width: calc(100% - 20px) !important; min-height: 52px !important; margin: 2px 10px !important; gap: 6px !important; border-radius: var(--radius-lg) !important; }
+/* The Skydive entry owns its vertical-pill geometry in the skydive block
+   below, exactly like the Bot and invite entries. */
 .sidebar .left-nav-item .sidebar-icon { width: 24px; height: 24px; justify-content: center; }
 /* The workbench entry wraps a 32px badge chip in .sidebar-icon; clamping the
    wrapper to 24px makes the badge overflow and paint over the label. */
@@ -1091,18 +1093,91 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 /* Labels speak the rail's ink (secondary, 600) instead of a permanent blue:
    hover and selection tint them via the rules below. */
 .sidebar .left-nav-item.left-nav-item--bot > .bot-nav-label,
-.sidebar .left-nav-item.left-nav-item--invite > .bot-nav-label {
+.sidebar .left-nav-item.left-nav-item--invite > .bot-nav-label,
+.sidebar .left-nav-item.left-nav-item--skydive > .bot-nav-label {
     color: var(--theme-text-secondary);
     font-size: 12px;
     line-height: 1.2;
     font-weight: 600;
 }
 .sidebar .left-nav-item.left-nav-item--bot:hover > .bot-nav-label,
-.sidebar .left-nav-item.left-nav-item--invite:hover > .bot-nav-label {
+.sidebar .left-nav-item.left-nav-item--invite:hover > .bot-nav-label,
+.sidebar .left-nav-item.left-nav-item--skydive:hover > .bot-nav-label {
     color: var(--theme-primary-strong, var(--theme-primary));
 }
-.sidebar .left-nav-item.left-nav-item--bot.active > .bot-nav-label {
+.sidebar .left-nav-item.left-nav-item--bot.active > .bot-nav-label,
+.sidebar .left-nav-item.left-nav-item--skydive.active > .bot-nav-label,
+.sidebar .left-nav-item.left-nav-item--skydive[data-state='on'] > .bot-nav-label,
+.sidebar .left-nav-item.left-nav-item--skydive[data-state='acting'] > .bot-nav-label {
     color: var(--theme-primary-strong, var(--theme-primary));
+}
+/* Skydive rail entry: the same vertical pill geometry as the Bot entry —
+   bare line glyph (theme accent) above the label, selection via the row
+   wash. Excluded from the generic reset above so none of these declarations
+   have to outrank it, and exempt from the 20-app-shell grayscale for the
+   same reason as MBot. While armed, the component keeps data-state='on'
+   (listening) or 'acting' on the button: a status dot fades in on the badge
+   and the listening state breathes. */
+.sidebar .left-nav-item.left-nav-item--skydive {
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    width: auto;
+    min-height: 52px;
+    margin: 2px 6px;
+    gap: 6px;
+    border-radius: var(--radius-lg);
+    overflow: visible;
+    padding: 6px 0;
+    border: none;
+    text-align: center;
+}
+.sidebar .left-nav-item.left-nav-item--skydive .sidebar-icon { width: auto; height: auto; }
+.sidebar .left-nav-item.left-nav-item--skydive .bot-nav-icon-badge {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    color: var(--theme-primary);
+    background: transparent;
+    box-shadow: none;
+    transition: color var(--transition-fast);
+}
+.sidebar .left-nav-item.left-nav-item--skydive:hover .bot-nav-icon-badge,
+.sidebar .left-nav-item.left-nav-item--skydive:focus-visible .bot-nav-icon-badge,
+.sidebar .left-nav-item.left-nav-item--skydive.active .bot-nav-icon-badge {
+    color: var(--theme-primary-strong, var(--theme-primary));
+}
+.sidebar .left-nav-item.left-nav-item--skydive .bot-nav-icon-badge::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--theme-primary);
+    box-shadow: 0 0 0 2px var(--theme-surface);
+    opacity: 0;
+    transition: opacity var(--transition-fast);
+}
+.sidebar .left-nav-item.left-nav-item--skydive[data-state='on'] .bot-nav-icon-badge::after,
+.sidebar .left-nav-item.left-nav-item--skydive[data-state='acting'] .bot-nav-icon-badge::after {
+    opacity: 1;
+}
+.sidebar .left-nav-item.left-nav-item--skydive[data-state='on'] .bot-nav-icon-badge::after {
+    animation: skydiveListeningPulse 1.6s ease-in-out infinite;
+}
+@keyframes skydiveListeningPulse {
+    0%, 100% { box-shadow: 0 0 0 2px var(--theme-surface), 0 0 0 0 color-mix(in srgb, var(--theme-primary) 45%, transparent); }
+    50% { box-shadow: 0 0 0 2px var(--theme-surface), 0 0 0 5px color-mix(in srgb, var(--theme-primary) 18%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .sidebar .left-nav-item.left-nav-item--skydive[data-state='on'] .bot-nav-icon-badge::after {
+        animation: none;
+    }
 }
 
 /* Reference dashboard quick and recent task areas */

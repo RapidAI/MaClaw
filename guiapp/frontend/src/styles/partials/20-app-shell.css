@@ -187,9 +187,10 @@
 
 /* Grayscale the glyph only. The running-task count is a sibling inside
    .sidebar-icon; filtering the wrapper turns that chip gray. The Bot chip
-   keeps its theme color, so it is excluded here rather than undone later. */
-.left-nav-item:not(.left-nav-item--ai):not(.left-nav-item--bot) .sidebar-icon > :not(.left-nav-item__badge),
-.left-nav-item:not(.left-nav-item--ai):not(.left-nav-item--bot) img {
+   keeps its theme color, so it is excluded here rather than undone later.
+   Skydive is a line glyph in the theme accent like MBot, also exempt. */
+.left-nav-item:not(.left-nav-item--ai):not(.left-nav-item--bot):not(.left-nav-item--skydive) .sidebar-icon > :not(.left-nav-item__badge),
+.left-nav-item:not(.left-nav-item--ai):not(.left-nav-item--bot):not(.left-nav-item--skydive) img {
     filter: grayscale(1) saturate(0) brightness(0.68);
     opacity: 0.96;
 }

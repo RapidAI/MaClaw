@@ -46,6 +46,25 @@ describe('Skydive partial clock', () => {
         expect(finish).toHaveBeenCalledWith('改去浏览器');
     });
 
+    it('reports per-chunk loudness to onLevel while pushing audio', () => {
+        const onLevel = vi.fn();
+        const clock = createSkydivePartialClock({
+            transcribe: async () => '',
+            hear: async () => {},
+            finish: async () => {},
+            onLevel,
+        });
+        // Constant 0.2 amplitude: RMS is 0.2 (float32 precision aside).
+        clock.push(new Float32Array(16).fill(0.2));
+        expect(onLevel).toHaveBeenCalledTimes(1);
+        expect(onLevel.mock.calls[0][0]).toBeCloseTo(0.2, 6);
+        // A silent chunk still reports (baseline).
+        clock.push(new Float32Array(16));
+        clock.push(new Float32Array(8).fill(0.1));
+        expect(onLevel).toHaveBeenCalledTimes(3);
+        expect(onLevel.mock.calls[2][0]).toBeCloseTo(0.1, 6);
+    });
+
     it('encodes a 16-bit mono wav', () => {
         const header = atob(skydiveEncodeWavB64(new Float32Array([0, 1, -1])));
         expect(header.slice(0, 4)).toBe('RIFF');
