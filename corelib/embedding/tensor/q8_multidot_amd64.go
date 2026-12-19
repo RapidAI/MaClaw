@@ -1301,6 +1301,10 @@ func dotQ8RowDualScaled(a []float32, data []byte, scales []float32, row0, row1, 
 	return s0, s1
 }
 
+func q8DualMultiDot16T(out00, out01, out10, out11 *[8]float32, a0, a1 []float32, t *Q8Tensor, row0, row1, nBlocks, K int) bool {
+	return false
+}
+
 func dotQ8RowScaledScalar(a []float32, data []byte, scales []float32, rowOff, nBlocks int) float32 {
 	var sum float32
 	for b := 0; b < nBlocks; b++ {

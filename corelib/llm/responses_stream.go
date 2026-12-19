@@ -127,7 +127,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 	if !markHeaders() {
 		return nil, context.DeadlineExceeded
 	}
-	idleBody := NewTieredStreamTimeoutReader(resp.Body, TieredStreamTimeoutsForProvider(cfg.EffectiveTimeoutSec()))
+	idleBody := NewTieredStreamTimeoutReader(resp.Body, StreamTimeoutsForRequest(ctx, cfg.EffectiveTimeoutSec()))
 	defer idleBody.Close()
 
 	var textBuf strings.Builder
@@ -1208,6 +1208,13 @@ func UncommittedStreamCutCanRetry(err error) bool {
 	}
 	if IsResponsesStreamFailure(err) {
 		return IsTransientResponsesStreamError(err)
+	}
+	// A tiered watchdog cut (first-byte, idle, total soft/hard) closes the
+	// body itself, so the surfaced read error is a closed-network error that
+	// does not report Timeout(). With no committed answer the same request
+	// can be sent again after backoff.
+	if IsTieredStreamTimeoutError(err) || IsTieredTimeoutText(err.Error()) {
+		return true
 	}
 	if IsUnexpectedStreamEOF(err) || IsStreamIdleStall(err) || IsTransientWebSocketClose(err) {
 		return true

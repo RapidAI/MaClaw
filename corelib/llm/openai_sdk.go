@@ -182,7 +182,7 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 	if !markHeaders() {
 		return nil, status, nil, context.DeadlineExceeded
 	}
-	idleBody := NewTieredStreamTimeoutReader(resp.Body, TieredStreamTimeoutsForProvider(cfg.EffectiveTimeoutSec()))
+	idleBody := NewTieredStreamTimeoutReader(resp.Body, StreamTimeoutsForRequest(ctx, cfg.EffectiveTimeoutSec()))
 	defer idleBody.Close()
 	result, err := parseSSEStreamWithReasoningHold(idleBody, onToken, onReasoning, corelib.QwenChatTemplatePrefillsThink(cfg))
 	if err != nil {

@@ -138,6 +138,13 @@ func wsumBatched4SetAdd128Dual(o0, o1, o2, o3, va, vb []float32, wa0, wa1, wa2, 
 }
 
 func wsumBatched8Add128Dual(o0, o1, o2, o3, o4, o5, o6, o7, va, vb []float32, wa, wb *[8]float32) {
+	if wsumBatched8Add128DualAsm(o0, o1, o2, o3, o4, o5, o6, o7, va, vb, wa, wb) {
+		return
+	}
+	wsumBatched8Add128DualScalar(o0, o1, o2, o3, o4, o5, o6, o7, va, vb, wa, wb)
+}
+
+func wsumBatched8Add128DualScalar(o0, o1, o2, o3, o4, o5, o6, o7, va, vb []float32, wa, wb *[8]float32) {
 	for i := 0; i < 128; i++ {
 		a, b := va[i], vb[i]
 		o0[i] += wa[0]*a + wb[0]*b

@@ -48,7 +48,16 @@ func multiDot4DualB(out *[8]float32, a, b0, b1 []float32, K int) {
 //go:noescape
 func multiDot4DualBNEON(out *[8]float32, a, b0, b1 *float32, K int)
 
+// multiDot8DualBNEON computes 8 A rows against 2 B columns in one pass.
+//
+//go:noescape
+func multiDot8DualBNEON(out0, out1 *[8]float32, a, b0, b1 *float32, K int)
+
 func multiDot8DualB(out0, out1 *[8]float32, a, b0, b1 []float32, K int) {
+	if K >= 8 && K%8 == 0 && len(a) >= 8*K && len(b0) >= K && len(b1) >= K {
+		multiDot8DualBNEON(out0, out1, &a[0], &b0[0], &b1[0], K)
+		return
+	}
 	multiDot4DualB(out0, a[:4*K], b0, b1, K)
 	multiDot4DualB(out1, a[4*K:8*K], b0, b1, K)
 }
@@ -93,7 +102,16 @@ func MultiDot4TripleB(out *[12]float32, a, b0, b1, b2 []float32, K int) {
 	multiDot4TripleB(out, a, b0, b1, b2, K)
 }
 
+// multiDot8TripleBNEON computes 8 A rows against 3 B columns in one pass.
+//
+//go:noescape
+func multiDot8TripleBNEON(out0, out1 *[12]float32, a, b0, b1, b2 *float32, K int)
+
 func multiDot8TripleB(out0, out1 *[12]float32, a, b0, b1, b2 []float32, K int) {
+	if K >= 8 && K%8 == 0 && len(a) >= 8*K && len(b0) >= K && len(b1) >= K && len(b2) >= K {
+		multiDot8TripleBNEON(out0, out1, &a[0], &b0[0], &b1[0], &b2[0], K)
+		return
+	}
 	multiDot4TripleB(out0, a[:4*K], b0, b1, b2, K)
 	multiDot4TripleB(out1, a[4*K:8*K], b0, b1, b2, K)
 }

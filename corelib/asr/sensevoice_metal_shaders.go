@@ -10,7 +10,7 @@ using namespace metal;
 
 struct MMParams { int M; int N; int K; int lda; int ldc; int accum; int relu; int hasBias; int splitBlocks; int _pad; long splitStride; };
 struct LNParams { int M; int D; int ldx; int ldo; float eps; };
-struct AttnParams { int M; int nH; float scale; int ld; int kOff; int vOff; int ldo; }
+struct AttnParams { int M; int nH; float scale; int ld; int kOff; int vOff; int ldo; };
 struct ZeroParams { int start; int count; };
 struct FSMNParams { int M; int D; int ld; int vOff; int ks; int residual; };
 struct ReduceParams { int M; int N; int splits; int accum; int relu; int hasBias; long stride; };

@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -75,6 +76,50 @@ func TieredStreamTimeoutsForProvider(timeoutSec int) TieredStreamTimeouts {
 		}
 	}
 	return t.normalized()
+}
+
+type streamTimeoutsContextKey struct{}
+
+// WithStreamTimeouts overrides the tiered stream watchdog limits for every
+// streamed model request that carries ctx. Hosts use it for a deliberately
+// long-form turn (a full-document lecture-note or exam generation) whose live
+// stream legitimately runs past the coding defaults. The override is applied
+// after the provider EffectiveTimeoutSec clamp, so a host can widen the total
+// window beyond 300s soft / 600s hard. Zero fields keep the provider value.
+func WithStreamTimeouts(ctx context.Context, limits TieredStreamTimeouts) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, streamTimeoutsContextKey{}, limits)
+}
+
+// StreamTimeoutsForRequest resolves the tier limits for one streamed request:
+// the provider clamp first, then any per-request override carried by ctx.
+func StreamTimeoutsForRequest(ctx context.Context, timeoutSec int) TieredStreamTimeouts {
+	t := TieredStreamTimeoutsForProvider(timeoutSec)
+	if ctx == nil {
+		return t
+	}
+	override, ok := ctx.Value(streamTimeoutsContextKey{}).(TieredStreamTimeouts)
+	if !ok {
+		return t
+	}
+	if override.FirstByte > 0 {
+		t.FirstByte = override.FirstByte
+	}
+	if override.Idle > 0 {
+		t.Idle = override.Idle
+	}
+	if override.SoftTotal > 0 {
+		t.SoftTotal = override.SoftTotal
+	}
+	if override.HardTotal > 0 {
+		t.HardTotal = override.HardTotal
+	}
+	if t.SoftTotal > t.HardTotal {
+		t.SoftTotal = t.HardTotal
+	}
+	return t
 }
 
 func (t TieredStreamTimeouts) normalized() TieredStreamTimeouts {

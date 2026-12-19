@@ -16,9 +16,23 @@ func dotQ8RowASM(a []float32, data []byte, rowOff, nBlocks int) float32
 //go:noescape
 func dequantRowIntoASM(dst []float32, data []byte, rowOff, nBlocks int)
 
-// dequantRowScaledASM: f32 scale cache path (scalar unrolled; NEON dequant still
-// does f16 convert on the non-scaled ASM entry).
+// dequantRowScaledNEON dequantizes a Q8_0 row with prepared f32 block scales
+// using ARM64 NEON SIMD instructions.
+//
+//go:noescape
+func dequantRowScaledNEON(dst []float32, data []byte, scales *float32, rowOff, nBlocks int)
+
+// dequantRowScaledASM: f32 scale cache path (NEON dequant; scalar fallback
+// when the arguments are out of bounds).
 func dequantRowScaledASM(dst []float32, data []byte, scales *float32, rowOff, nBlocks int) {
+	if nBlocks <= 0 {
+		return
+	}
+	if scales != nil && len(dst) >= nBlocks*q8BlockSize &&
+		rowOff >= 0 && rowOff+nBlocks*q8BlockBytes <= len(data) {
+		dequantRowScaledNEON(dst, data, scales, rowOff, nBlocks)
+		return
+	}
 	sc := unsafe.Slice(scales, nBlocks)
 	dequantRowScaledScalar(dst, data, sc, rowOff, nBlocks)
 }

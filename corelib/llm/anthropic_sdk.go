@@ -98,7 +98,7 @@ func anthropicSDKMessageStream(ctx context.Context, cfg corelib.MaclawLLMConfig,
 	defer cancelReq()
 	capture := &openAISDKStreamCapture{limit: 512 * 1024}
 	streamClient := openAISDKClientWithCapture(client, capture)
-	streamClient = httpClientWithStreamBodyDeadline(streamClient, markHeaders, TieredStreamTimeoutsForProvider(cfg.EffectiveTimeoutSec()))
+	streamClient = httpClientWithStreamBodyDeadline(streamClient, markHeaders, StreamTimeoutsForRequest(ctx, cfg.EffectiveTimeoutSec()))
 	anthropicClient := anthropic.NewClient(anthropicSDKOptions(reqCtx, cfg, streamClient)...)
 	stream := anthropicClient.Messages.NewStreaming(reqCtx, anthropic.MessageNewParams{}, anthropicopt.WithRequestBody("application/json", body))
 	defer stream.Close()

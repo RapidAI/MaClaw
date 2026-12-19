@@ -13178,6 +13178,7 @@ func (c *sharedAgentLoopCallbacks) LLMRequestContext(iteration int) (context.Con
 			Iteration: iteration,
 		}
 		ctx = llm.WithRequestTrace(ctx, trace)
+		ctx = withFileCompanionStreamTimeouts(ctx, c.userID, c.loopCtx.Platform)
 		return ctx, func(error) { end() }, nil
 	}
 	return nil, nil, fmt.Errorf("no loop context")

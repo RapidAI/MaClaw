@@ -432,6 +432,9 @@ func matMulRangeDualAdd(out, a, b, bias []float32, M, N, K, ns, ne int) {
 
 // Dot computes the dot product of two vectors using SIMD acceleration.
 func Dot(a, b []float32) float32 {
+	if v, ok := dotAccel(a, b); ok {
+		return v
+	}
 	n := len(a)
 	if n == 256 && len(b) >= 256 {
 		return dot256(a, b)

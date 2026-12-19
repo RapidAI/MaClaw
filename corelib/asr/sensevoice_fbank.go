@@ -183,31 +183,85 @@ func svMelFilterbank(pcm []float32) []float32 {
 	return out
 }
 
+// Speaker fbank geometry. The Povey window and the mel filters depend only on
+// these fixed values, so they are built once: recomputing them per call cost
+// 400 math.Cos+Pow calls per frame for the window and an 80×256 float64 filter
+// table (thousands of Log/Exp) for every utterance. The cached tables hold
+// exactly the values the per-call code produced, so the features are
+// bit-identical.
+const (
+	speakerFbankWindow = 400
+	speakerFbankHop    = 160
+	speakerFbankFFT    = 512
+	speakerFbankMels   = 80
+)
+
+// speakerMelBand is one mel filter reduced to its non-zero bin range.
+type speakerMelBand struct {
+	start int       // first non-zero bin
+	w     []float64 // weights for bins [start, start+len)
+}
+
+var (
+	speakerFbankOnce sync.Once
+	speakerPoveyWin  [speakerFbankWindow]float64
+	speakerMelSparse [speakerFbankMels]speakerMelBand
+)
+
+func speakerFbankInitTables() {
+	speakerFbankOnce.Do(func() {
+		for i := range speakerPoveyWin {
+			speakerPoveyWin[i] = speakerPoveyWindow(i, speakerFbankWindow)
+		}
+		dense := speakerMelFilters()
+		const bins = speakerFbankFFT / 2
+		for m := 0; m < speakerFbankMels; m++ {
+			row := dense[m*bins : (m+1)*bins]
+			start, end := 0, len(row)
+			for start < len(row) && row[start] == 0 {
+				start++
+			}
+			for end > start && row[end-1] == 0 {
+				end--
+			}
+			if start >= end {
+				continue
+			}
+			w := make([]float64, end-start)
+			copy(w, row[start:end])
+			speakerMelSparse[m] = speakerMelBand{start: start, w: w}
+		}
+	})
+}
+
 // SpeakerFbank returns the 80-bin, 10 ms Kaldi-style log-mel features used by
 // the local speaker-diarization models.  It deliberately does not apply the
 // SenseVoice LFR or CMVN stages: speaker encoders consume one 80-bin vector per
 // frame and perform their own utterance-level normalization.
 //
 // The returned layout is row-major [frames][80].  PCM must be 16 kHz mono.
+// Finite samples are assumed: the sparse mel loop drops 0-weight bins, which is
+// bit-identical to the dense 0·w sum for finite power spectra but would drop a
+// NaN where the dense term propagated it.
 func SpeakerFbank(pcm []float32) []float32 {
 	const (
-		window = 400
-		hop    = 160
-		fft    = 512
-		mels   = 80
+		window = speakerFbankWindow
+		hop    = speakerFbankHop
+		fft    = speakerFbankFFT
+		mels   = speakerFbankMels
 	)
 	if len(pcm) < window {
 		return nil
 	}
 	// Reuse the precomputed real-FFT tables shared by the SenseVoice frontend.
 	svInitFbankTables()
+	speakerFbankInitTables()
 	frames := (len(pcm)-window)/hop + 1
-	filters := speakerMelFilters()
 	out := make([]float32, frames*mels)
-	timeBuf := make([]float32, fft)
-	re := make([]float32, fft/2)
-	im := make([]float32, fft/2)
-	power := make([]float32, fft/2)
+	sc := fftPool.Get().(*fftScratch)
+	timeBuf, re, im, power := sc.time, sc.re, sc.im, sc.power
+	defer fftPool.Put(sc)
+	win := &speakerPoveyWin
 	for frame := 0; frame < frames; frame++ {
 		off := frame * hop
 		var mean float64
@@ -216,25 +270,31 @@ func SpeakerFbank(pcm []float32) []float32 {
 		}
 		mean /= window
 		previous := float64(pcm[off]) - mean
-		timeBuf[0] = float32(previous * 0.03 * speakerPoveyWindow(0, window))
+		timeBuf[0] = float32(previous * 0.03 * win[0])
 		for i := 1; i < window; i++ {
 			current := float64(pcm[off+i]) - mean
-			timeBuf[i] = float32((current - 0.97*previous) * speakerPoveyWindow(i, window))
+			timeBuf[i] = float32((current - 0.97*previous) * win[i])
 			previous = current
 		}
 		for i := window; i < fft; i++ {
 			timeBuf[i] = 0
 		}
 		rfftPower32(timeBuf, re, im, power)
+		base := frame * mels
+		// Sparse mel: only the filter's non-zero bins are accumulated, in the
+		// same ascending bin order as the dense loop. Adding the omitted 0·w
+		// terms to a float64 sum of non-negative products is exact, so the
+		// result is bit-identical for finite power spectra.
 		for mel := 0; mel < mels; mel++ {
+			band := speakerMelSparse[mel]
 			var energy float64
-			for bin := 0; bin < fft/2; bin++ {
-				energy += float64(power[bin]) * filters[mel*(fft/2)+bin]
+			for j, w := range band.w {
+				energy += float64(power[band.start+j]) * w
 			}
 			if energy < 1e-10 {
 				energy = 1e-10
 			}
-			out[frame*mels+mel] = float32(math.Log(energy))
+			out[base+mel] = float32(math.Log(energy))
 		}
 	}
 	return out

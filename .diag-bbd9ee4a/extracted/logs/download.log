@@ -1,0 +1,378 @@
+2026/12/19 05:25:35 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 05:25:35 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=110641 dur=171ms speed=632.4 KB/s saved="" attempts=1 level=0
+2026/12/19 05:26:12 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 05:26:13 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=110297 dur=154ms speed=698.5 KB/s saved="" attempts=1 level=0
+2026/12/19 05:26:13 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 05:26:13 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=110908 dur=126ms speed=861.5 KB/s saved="" attempts=1 level=0
+2026/12/19 05:26:15 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 05:26:15 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=112747 dur=127ms speed=869.9 KB/s saved="" attempts=1 level=0
+2026/12/19 05:26:15 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 05:26:16 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=109974 dur=122ms speed=877.9 KB/s saved="" attempts=1 level=0
+2026/12/19 05:26:33 [browser-search] engine=bing hits=8
+2026/12/19 05:26:33 [fetch] start url="https://www.weather.com.cn/weather/101040100.shtml" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 05:26:33 [fetch] success url="https://www.weather.com.cn/weather/101040100.shtml" final="https://www.weather.com.cn/weather/101040100.shtml" bytes=84823 dur=160ms speed=519.0 KB/s saved="" attempts=1 level=0
+2026/12/19 05:26:37 [fetch] start url="https://tianqi.moji.com/weather/china/chongqing/chongqing" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 05:26:37 [fetch] success url="https://tianqi.moji.com/weather/china/chongqing/chongqing" final="https://tianqi.moji.com/weather/china/chongqing/chongqing" bytes=72912 dur=301ms speed=236.7 KB/s saved="" attempts=1 level=0
+2026/12/19 05:26:37 [fetch] start url="https://www.weather.com.cn/weather1d/101040100.shtml" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 05:26:37 [fetch] success url="https://www.weather.com.cn/weather1d/101040100.shtml" final="https://www.weather.com.cn/weather1d/101040100.shtml" bytes=74887 dur=66ms speed=1.1 MB/s saved="" attempts=1 level=0
+2026/12/19 05:26:37 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 05:26:37 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=110758 dur=126ms speed=855.4 KB/s saved="" attempts=1 level=0
+2026/12/19 07:00:58 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 07:00:59 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=110969 dur=935ms speed=115.9 KB/s saved="" attempts=1 level=0
+2026/12/19 07:00:59 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 07:01:00 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=109867 dur=282ms speed=380.7 KB/s saved="" attempts=1 level=0
+2026/12/19 07:01:32 [fetch] start url="https://tianqi.moji.com/weather/china/beijing/beijing" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 07:01:32 [fetch] success url="https://tianqi.moji.com/weather/china/beijing/beijing" final="https://tianqi.moji.com/weather/china/beijing/beijing" bytes=73827 dur=417ms speed=172.8 KB/s saved="" attempts=1 level=0
+2026/12/19 07:01:35 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 07:01:36 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=116482 dur=566ms speed=200.8 KB/s saved="" attempts=1 level=0
+2026/12/19 07:01:44 [fetch] start url="https://tianqi.moji.com/forecast7/china/beijing/beijing" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 07:01:45 [fetch] success url="https://tianqi.moji.com/forecast7/china/beijing/beijing" final="https://tianqi.moji.com/forecast7/china/beijing/beijing" bytes=53664 dur=294ms speed=178.2 KB/s saved="" attempts=1 level=0
+2026/12/19 07:01:46 [fetch] start url="https://tianqi.moji.com/aqi/china/beijing/beijing" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 07:01:46 [fetch] success url="https://tianqi.moji.com/aqi/china/beijing/beijing" final="https://tianqi.moji.com/aqi/china/beijing/beijing" bytes=13980 dur=203ms speed=67.3 KB/s saved="" attempts=1 level=0
+2026/12/19 07:01:46 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 07:01:47 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=114773 dur=217ms speed=515.4 KB/s saved="" attempts=1 level=0
+2026/12/19 08:35:35 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 08:35:35 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=110863 dur=244ms speed=444.0 KB/s saved="" attempts=1 level=0
+2026/12/19 08:37:27 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 08:37:27 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=112296 dur=163ms speed=671.9 KB/s saved="" attempts=1 level=0
+2026/12/19 10:33:14 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 10:33:14 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=109433 dur=205ms speed=520.3 KB/s saved="" attempts=1 level=0
+2026/12/19 11:55:44 [fetch] start url="https://jianying.com/jianying-pc-mcp.md" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 11:55:45 [fetch] success url="https://jianying.com/jianying-pc-mcp.md" final="https://jianying.com/jianying-pc-mcp.md" bytes=5061 dur=142ms speed=34.8 KB/s saved="" attempts=1 level=0
+2026/12/19 12:12:48 [fetch] start url="https://jianying.com/jianying-pc-mcp.md" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 12:12:48 [fetch] success url="https://jianying.com/jianying-pc-mcp.md" final="https://jianying.com/jianying-pc-mcp.md" bytes=5061 dur=179ms speed=27.6 KB/s saved="" attempts=1 level=0
+2026/12/19 12:14:02 [fetch] start url="https://jianying.com/" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 12:14:02 [fetch] success url="https://jianying.com/" final="https://www.jianying.com" bytes=131739 dur=327ms speed=393.1 KB/s saved="" attempts=1 level=0
+2026/12/19 12:59:40 [fetch] start url="https://jianying.com/jianying-pc-mcp.md" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 12:59:41 [fetch] success url="https://jianying.com/jianying-pc-mcp.md" final="https://jianying.com/jianying-pc-mcp.md" bytes=5061 dur=139ms speed=35.5 KB/s saved="" attempts=1 level=0
+2026/12/19 14:08:33 [fetch] start url="https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:08:35 [fetch] success url="https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" final="https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" bytes=232001 dur=1.92s speed=118.0 KB/s saved="" attempts=1 level=0
+2026/12/19 14:08:35 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:08:35 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=113981 dur=176ms speed=631.5 KB/s saved="" attempts=1 level=0
+2026/12/19 14:08:47 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:08:47 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=113840 dur=128ms speed=865.8 KB/s saved="" attempts=1 level=0
+2026/12/19 14:08:47 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:08:47 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=110907 dur=123ms speed=882.3 KB/s saved="" attempts=1 level=0
+2026/12/19 14:08:47 [fetch] start url="https://huggingface.co/Qwen/Qwen4-35B-A3B" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:08:48 [fetch] success url="https://huggingface.co/Qwen/Qwen4-35B-A3B" final="https://huggingface.co/Qwen/Qwen4-35B-A3B" bytes=349487 dur=708ms speed=482.2 KB/s saved="" attempts=1 level=0
+2026/12/19 14:09:38 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:09:38 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=114386 dur=163ms speed=685.4 KB/s saved="" attempts=1 level=0
+2026/12/19 14:09:42 [fetch] start url="https://www.techpowerup.com/gpu-specs/geforce-rtx-4090.c3889" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:09:44 [fetch] attempt=1 level=0 try=1 failed: HTTP 403: 403 Forbidden (blocked=true retryable=false)
+2026/12/19 14:09:44 [fetch-chain] escalate to L1: browser-like headers url="https://www.techpowerup.com/gpu-specs/geforce-rtx-4090.c3889"
+2026/12/19 14:09:44 [fetch] attempt=2 level=1 try=1 failed: HTTP 403: 403 Forbidden (blocked=true retryable=false)
+2026/12/19 14:09:44 [fetch-chain] escalate to L1.5: chrome TLS fingerprint url="https://www.techpowerup.com/gpu-specs/geforce-rtx-4090.c3889"
+2026/12/19 14:09:44 [fetch] chrome TLS fingerprint client engaged url="https://www.techpowerup.com/gpu-specs/geforce-rtx-4090.c3889"
+2026/12/19 14:09:45 [fetch] success url="https://www.techpowerup.com/gpu-specs/geforce-rtx-4090.c3889" final="https://www.techpowerup.com/gpu-specs/geforce-rtx-4090.c3889" bytes=131853 dur=2.929s speed=44.0 KB/s saved="" attempts=3 level=2
+2026/12/19 14:14:20 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:14:20 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=113504 dur=168ms speed=659.9 KB/s saved="" attempts=1 level=0
+2026/12/19 14:14:20 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:14:20 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=113583 dur=127ms speed=873.4 KB/s saved="" attempts=1 level=0
+2026/12/19 14:14:24 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:14:25 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=113689 dur=128ms speed=865.3 KB/s saved="" attempts=1 level=0
+2026/12/19 14:14:25 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:14:25 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=112926 dur=125ms speed=881.3 KB/s saved="" attempts=1 level=0
+2026/12/19 14:14:27 [fetch] start url="https://huggingface.co/Qwen/Qwen4-35B-A3B/raw/main/config.json" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:14:28 [fetch] success url="https://huggingface.co/Qwen/Qwen4-35B-A3B/raw/main/config.json" final="https://huggingface.co/Qwen/Qwen4-35B-A3B/raw/main/config.json" bytes=3831 dur=1.066s speed=3.5 KB/s saved="" attempts=1 level=0
+2026/12/19 14:14:28 [fetch] start url="https://github.com/ggml-org/llama.cpp/pull/33626" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:14:31 [fetch] success url="https://github.com/ggml-org/llama.cpp/pull/33626" final="https://github.com/ggml-org/llama.cpp/pull/33626" bytes=413117 dur=3.135s speed=128.7 KB/s saved="" attempts=1 level=0
+2026/12/19 14:15:34 [fetch] start url="https://github.com/ggml-org/llama.cpp/commit/74e7f44" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:15:37 [fetch] success url="https://github.com/ggml-org/llama.cpp/commit/74e7f44" final="https://github.com/ggml-org/llama.cpp/commit/74e7f44" bytes=1021182 dur=2.36s speed=422.6 KB/s saved="" attempts=1 level=0
+2026/12/19 14:15:37 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:15:37 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=111637 dur=160ms speed=682.2 KB/s saved="" attempts=1 level=0
+2026/12/19 14:17:31 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:17:31 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=112909 dur=156ms speed=705.4 KB/s saved="" attempts=1 level=0
+2026/12/19 14:17:31 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:17:32 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=113351 dur=126ms speed=876.1 KB/s saved="" attempts=1 level=0
+2026/12/19 14:17:36 [fetch] start url="https://github.com/Niko1221/Strata" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:17:38 [fetch] success url="https://github.com/Niko1221/Strata" final="https://github.com/Niko1221/Strata" bytes=330343 dur=1.922s speed=167.8 KB/s saved="" attempts=1 level=0
+2026/12/19 14:17:38 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:17:39 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=114667 dur=130ms speed=859.2 KB/s saved="" attempts=1 level=0
+2026/12/19 14:17:55 [browser-search] engine=bing hits=8
+2026/12/19 14:17:58 [fetch] start url="https://github.com/Niko1221/Strata/blob/master/docs" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:18:00 [fetch] success url="https://github.com/Niko1221/Strata/blob/master/docs" final="https://github.com/Niko1221/Strata/tree/main/docs" bytes=443313 dur=1.355s speed=319.5 KB/s saved="" attempts=1 level=0
+2026/12/19 14:18:00 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:18:00 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=114623 dur=129ms speed=868.2 KB/s saved="" attempts=1 level=0
+2026/12/19 14:18:17 [browser-search] engine=bing hits=8
+2026/12/19 14:18:20 [fetch] start url="https://github.com/Niko1221/Strata/blob/main/docs/QWEN4_35B.md" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:18:22 [fetch] success url="https://github.com/Niko1221/Strata/blob/main/docs/QWEN4_35B.md" final="https://github.com/Niko1221/Strata/blob/main/docs/QWEN4_35B.md" bytes=573689 dur=1.766s speed=317.3 KB/s saved="" attempts=1 level=0
+2026/12/19 14:18:22 [fetch] start url="https://github.com/Niko1221/Strata/blob/main/docs/CAPABILITIES.md" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:18:23 [fetch] success url="https://github.com/Niko1221/Strata/blob/main/docs/CAPABILITIES.md" final="https://github.com/Niko1221/Strata/blob/main/docs/CAPABILITIES.md" bytes=235004 dur=517ms speed=443.6 KB/s saved="" attempts=1 level=0
+2026/12/19 14:18:25 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:18:25 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=113644 dur=132ms speed=838.8 KB/s saved="" attempts=1 level=0
+2026/12/19 14:18:25 [fetch] start url="https://raw.githubusercontent.com/Niko1221/Strata/main/docs/QWEN4_35B.md" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:18:28 [fetch] success url="https://raw.githubusercontent.com/Niko1221/Strata/main/docs/QWEN4_35B.md" final="https://raw.githubusercontent.com/Niko1221/Strata/main/docs/QWEN4_35B.md" bytes=41498 dur=2.589s speed=15.7 KB/s saved="" attempts=1 level=0
+2026/12/19 14:25:21 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:25:21 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=111130 dur=159ms speed=682.0 KB/s saved="" attempts=1 level=0
+2026/12/19 14:25:24 [browser-search] engine=google hits=8
+2026/12/19 14:25:26 [browser-search] engine=bing hits=8
+2026/12/19 14:25:26 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:25:26 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=113666 dur=132ms speed=843.2 KB/s saved="" attempts=1 level=0
+2026/12/19 14:26:04 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:26:04 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=110201 dur=191ms speed=563.8 KB/s saved="" attempts=1 level=0
+2026/12/19 14:26:04 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:26:05 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=112391 dur=132ms speed=830.4 KB/s saved="" attempts=1 level=0
+2026/12/19 14:26:21 [browser-search] engine=bing hits=8
+2026/12/19 14:39:50 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:39:50 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=111464 dur=329ms speed=331.0 KB/s saved="" attempts=1 level=0
+2026/12/19 14:39:51 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:39:51 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=109729 dur=294ms speed=364.5 KB/s saved="" attempts=1 level=0
+2026/12/19 14:39:52 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:39:52 [search] success url="https://cn.bing.com/search" final="https://cn.bing.com/search" bytes=113828 dur=136ms speed=817.0 KB/s saved="" attempts=1 level=0
+2026/12/19 14:40:07 [browser-search] engine=google hits=8
+2026/12/19 14:40:10 [browser-search] engine=bing hits=8
+2026/12/19 14:40:30 [fetch] start url="https://huggingface.co/api/models" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:40:31 [fetch] success url="https://huggingface.co/api/models" final="https://huggingface.co/api/models" bytes=2 dur=1.395s speed=1 B/s saved="" attempts=1 level=0
+2026/12/19 14:40:31 [fetch] start url="https://huggingface.co/api/models" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:40:32 [fetch] success url="https://huggingface.co/api/models" final="https://huggingface.co/api/models" bytes=16100 dur=268ms speed=58.6 KB/s saved="" attempts=1 level=0
+2026/12/19 14:40:51 [fetch] start url="https://huggingface.co/api/models" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:40:51 [fetch] success url="https://huggingface.co/api/models" final="https://huggingface.co/api/models" bytes=2 dur=257ms speed=8 B/s saved="" attempts=1 level=0
+2026/12/19 14:41:01 [fetch] start url="https://huggingface.co/api/models/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:41:01 [fetch] success url="https://huggingface.co/api/models/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" final="https://huggingface.co/api/models/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF" bytes=7071 dur=268ms speed=25.8 KB/s saved="" attempts=1 level=0
+2026/12/19 14:42:54 [search] start url="http://127.0.0.1:62976" save_path="" max_bytes=2097152 timeout=30s custom_headers=[User-Agent]
+2026/12/19 14:42:54 [search] success url="http://127.0.0.1:62976" final="http://127.0.0.1:62976" bytes=133 dur=46ms speed=2.8 KB/s saved="" attempts=1 level=0
+2026/12/19 14:42:54 [search] start url="http://127.0.0.1:62978/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:42:54 [search] success url="http://127.0.0.1:62978/search" final="http://127.0.0.1:62978/search" bytes=24 dur=2ms speed=12.3 KB/s saved="" attempts=1 level=0
+2026/12/19 14:42:54 [search] start url="http://127.0.0.1:62978/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:42:54 [search] success url="http://127.0.0.1:62978/search" final="http://127.0.0.1:62978/search" bytes=172 dur=1ms speed=316.1 KB/s saved="" attempts=1 level=0
+2026/12/19 14:42:54 [search] start url="http://127.0.0.1:62980/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:42:54 [search] success url="http://127.0.0.1:62980/search" final="http://127.0.0.1:62980/search" bytes=153 dur=1ms speed=112.2 KB/s saved="" attempts=1 level=0
+2026/12/19 14:42:54 [search] start url="http://127.0.0.1:62980/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:42:54 [search] success url="http://127.0.0.1:62980/search" final="http://127.0.0.1:62980/search" bytes=172 dur=0s speed=- saved="" attempts=1 level=0
+2026/12/19 14:42:54 [search] start url="http://127.0.0.1:62982/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:42:54 [search] success url="http://127.0.0.1:62982/search" final="http://127.0.0.1:62982/search" bytes=172 dur=1ms speed=157.0 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:00 [fetch] start url="http://127.0.0.1:49335/t" save_path="" max_bytes=1048576 timeout=10s custom_headers=
+2026/12/19 14:43:00 [fetch] success url="http://127.0.0.1:49335/t" final="http://127.0.0.1:49335/t" bytes=17 dur=403ms speed=42 B/s saved="" attempts=1 level=0
+2026/12/19 14:43:03 [download] start url="http://127.0.0.1:49384/arxiv/pdf/2501.00001" save_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchSavePathWritesUnderWorkdir3033311240\\001\\smoke\\paper.pdf" max_bytes=1048576 timeout=30s custom_headers=
+2026/12/19 14:43:03 [download] success url="http://127.0.0.1:49384/arxiv/pdf/2501.00001" final="http://127.0.0.1:49384/arxiv/pdf/2501.00001" bytes=27 dur=3ms speed=9.8 KB/s saved="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchSavePathWritesUnderWorkdir3033311240\\001\\smoke\\paper.pdf" attempts=1 level=0
+2026/12/19 14:43:03 [fetch] start url="http://127.0.0.1:49386" save_path="" max_bytes=2097152 timeout=15s custom_headers=
+2026/12/19 14:43:03 [fetch] success url="http://127.0.0.1:49386" final="http://127.0.0.1:49386" bytes=255 dur=1ms speed=231.3 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:03 [fetch] start url="http://127.0.0.1:49386" save_path="" max_bytes=2097152 timeout=15s custom_headers=
+2026/12/19 14:43:03 [fetch] success url="http://127.0.0.1:49386" final="http://127.0.0.1:49386" bytes=255 dur=0s speed=- saved="" attempts=1 level=0
+2026/12/19 14:43:03 [fetch] start url="http://127.0.0.1:49388" save_path="" max_bytes=2097152 timeout=15s custom_headers=
+2026/12/19 14:43:03 [fetch] success url="http://127.0.0.1:49388" final="http://127.0.0.1:49388" bytes=14 dur=1ms speed=12.8 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:03 [fetch] start url="http://127.0.0.1:49388" save_path="" max_bytes=2097152 timeout=15s custom_headers=
+2026/12/19 14:43:03 [fetch] success url="http://127.0.0.1:49388" final="http://127.0.0.1:49388" bytes=14 dur=0s speed=- saved="" attempts=1 level=0
+2026/12/19 14:43:03 [download] start url="http://127.0.0.1:49390" save_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchSavePathAllowsLargeMaxBytes3975203694\\001\\big.pdf" max_bytes=52428800 timeout=30s custom_headers=
+2026/12/19 14:43:03 [download] success url="http://127.0.0.1:49390" final="http://127.0.0.1:49390" bytes=1 dur=2ms speed=616 B/s saved="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchSavePathAllowsLargeMaxBytes3975203694\\001\\big.pdf" attempts=1 level=0
+2026/12/19 14:43:03 [download] start url="http://127.0.0.1:49392" save_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestInjectPlusFetchSimulatesSkillTempRedirect4141412358\\001\\.maclaw-tmp\\maclaw-arxiv\\2501_00001.pdf" max_bytes=1024 timeout=15s custom_headers=
+2026/12/19 14:43:03 [download] success url="http://127.0.0.1:49392" final="http://127.0.0.1:49392" bytes=9 dur=2ms speed=4.1 KB/s saved="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestInjectPlusFetchSimulatesSkillTempRedirect4141412358\\001\\.maclaw-tmp\\maclaw-arxiv\\2501_00001.pdf" attempts=1 level=0
+2026/12/19 14:43:03 [download] hub-proxy start url="http://127.0.0.1:49394/paper.pdf" save_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchRoutesThroughHubDownloadWhenEnabled1215444384\\001\\paper.pdf" timeout=180s
+2026/12/19 14:43:03 [download] hub-proxy success url="http://127.0.0.1:49394/paper.pdf" bytes=8 saved="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchRoutesThroughHubDownloadWhenEnabled1215444384\\001\\paper.pdf" attempts=1
+2026/12/19 14:43:04 [download] start url="http://127.0.0.1:49402/paper.pdf" save_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchDownloadsDirectlyWhenHubDisabled3614320990\\001\\paper.pdf" max_bytes=104857600 timeout=30s custom_headers=
+2026/12/19 14:43:04 [download] success url="http://127.0.0.1:49402/paper.pdf" final="http://127.0.0.1:49402/paper.pdf" bytes=11 dur=1ms speed=9.9 KB/s saved="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchDownloadsDirectlyWhenHubDisabled3614320990\\001\\paper.pdf" attempts=1 level=0
+2026/12/19 14:43:04 [download] hub-proxy start url="http://127.0.0.1:49406/secret.bin" save_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchHubDownloadUnauthorizedIsNotAFile1482189959\\001\\secret.bin" timeout=180s
+2026/12/19 14:43:04 [download] hub-proxy attempt=1 failed: MaClaw Hub download returned HTTP 401 (sign in to MaClaw Hub) retryable=false
+2026/12/19 14:43:04 [download] hub-proxy start url="https://example.com/ok.bin" save_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchHubDownloadRetriesTransientThenSucceeds1042677064\\001\\ok.bin" timeout=180s
+2026/12/19 14:43:04 [download] hub-proxy attempt=1 failed: MaClaw Hub download returned HTTP 503: upstream busy retryable=true
+2026/12/19 14:43:04 [download] hub-proxy retry attempt=2 backoff=1s url="https://example.com/ok.bin"
+2026/12/19 14:43:05 [download] hub-proxy success url="https://example.com/ok.bin" bytes=7 saved="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchHubDownloadRetriesTransientThenSucceeds1042677064\\001\\ok.bin" attempts=2
+2026/12/19 14:43:05 [download] hub-proxy start url="https://example.com/page" save_path="" timeout=180s
+2026/12/19 14:43:05 [download] hub-proxy success url="https://example.com/page" bytes=9 saved="" attempts=1
+2026/12/19 14:43:05 [download] hub-proxy start url="http://127.0.0.1:49716/p.bin" save_path="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchWithProviderMaclawHubRoutesDownload3521530317\\001\\p.bin" timeout=180s
+2026/12/19 14:43:05 [download] hub-proxy success url="http://127.0.0.1:49716/p.bin" bytes=13 saved="C:\\Users\\ma139\\AppData\\Local\\Temp\\TestFetchWithProviderMaclawHubRoutesDownload3521530317\\001\\p.bin" attempts=1
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49752" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP 202 but body is an anti-bot challenge page (blocked=true retryable=false)
+2026/12/19 14:43:05 [fetch-chain] escalate to L1: browser-like headers url="http://127.0.0.1:49752"
+2026/12/19 14:43:05 [search] attempt=2 level=1 try=1 failed: HTTP 202 but body is an anti-bot challenge page (blocked=true retryable=false)
+2026/12/19 14:43:05 [fetch-chain] escalate to L1.5: chrome TLS fingerprint url="http://127.0.0.1:49752"
+2026/12/19 14:43:05 [search] chrome TLS fingerprint client engaged url="http://127.0.0.1:49752"
+2026/12/19 14:43:05 [search] attempt=3 level=2 try=1 failed: HTTP 202 but body is an anti-bot challenge page (blocked=true retryable=false)
+2026/12/19 14:43:05 [fetch-chain] L2 skipped: non-https URL, not injecting session cookies
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49752" err=HTTP 202 but body is an anti-bot challenge page dur=9ms
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49757" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] success url="http://127.0.0.1:49757" final="http://127.0.0.1:49757" bytes=45 dur=1ms speed=40.6 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49769" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] success url="http://127.0.0.1:49769" final="http://127.0.0.1:49769" bytes=136 dur=1ms speed=122.4 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49771" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP 503: 503 Service Unavailable (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49771" err=HTTP 503: 503 Service Unavailable dur=2ms
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49771" save_path="" max_bytes=2097152 timeout=30s custom_headers=[User-Agent]
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP 503: 503 Service Unavailable (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49771" err=HTTP 503: 503 Service Unavailable dur=1ms
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49772" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] success url="http://127.0.0.1:49772" final="http://127.0.0.1:49772" bytes=149 dur=1ms speed=117.2 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49775" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP 503: 503 Service Unavailable (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49775" err=HTTP 503: 503 Service Unavailable dur=2ms
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49775" save_path="" max_bytes=2097152 timeout=30s custom_headers=[User-Agent]
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP 503: 503 Service Unavailable (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49775" err=HTTP 503: 503 Service Unavailable dur=2ms
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49776" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] success url="http://127.0.0.1:49776" final="http://127.0.0.1:49776" bytes=163 dur=2ms speed=78.1 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49781" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP 503: 503 Service Unavailable (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49781" err=HTTP 503: 503 Service Unavailable dur=1ms
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49781" save_path="" max_bytes=2097152 timeout=30s custom_headers=[User-Agent]
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP 503: 503 Service Unavailable (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49781" err=HTTP 503: 503 Service Unavailable dur=0s
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49782" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] success url="http://127.0.0.1:49782" final="http://127.0.0.1:49782" bytes=104 dur=1ms speed=100.5 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49787" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP 503: 503 Service Unavailable (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49787" err=HTTP 503: 503 Service Unavailable dur=5ms
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49787" save_path="" max_bytes=2097152 timeout=30s custom_headers=[User-Agent]
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP 503: 503 Service Unavailable (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49787" err=HTTP 503: 503 Service Unavailable dur=0s
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49788" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP request failed: Get "http://127.0.0.1:49788?q=golang": context deadline exceeded (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49788" err=HTTP request failed: Get "http://127.0.0.1:49788?q=golang": context deadline exceeded dur=20ms
+2026/12/19 14:43:05 [search] start url="https://cn.bing.com/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP request failed: Get "https://cn.bing.com/search?count=5&q=golang": context canceled (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="https://cn.bing.com/search" err=HTTP request failed: Get "https://cn.bing.com/search?count=5&q=golang": context canceled dur=0s
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49793" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP 503: 503 Service Unavailable (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49793" err=HTTP 503: 503 Service Unavailable dur=1ms
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49793" save_path="" max_bytes=2097152 timeout=30s custom_headers=[User-Agent]
+2026/12/19 14:43:05 [search] attempt=1 level=0 try=1 failed: HTTP 503: 503 Service Unavailable (blocked=false retryable=true)
+2026/12/19 14:43:05 [search] failed url="http://127.0.0.1:49793" err=HTTP 503: 503 Service Unavailable dur=0s
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49794" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] success url="http://127.0.0.1:49794" final="http://127.0.0.1:49794" bytes=160 dur=1ms speed=145.5 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49799" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] success url="http://127.0.0.1:49799" final="http://127.0.0.1:49799" bytes=143 dur=1ms speed=258.0 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:05 [fetch] start url="http://127.0.0.1:49801" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [fetch] success url="http://127.0.0.1:49801" final="http://127.0.0.1:49801" bytes=86 dur=1ms speed=77.3 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:05 [fetch] start url="http://127.0.0.1:49803" save_path="" max_bytes=9 timeout=30s custom_headers=
+2026/12/19 14:43:05 [fetch] success url="http://127.0.0.1:49803" final="http://127.0.0.1:49803" bytes=9 dur=1ms speed=8.2 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:05 [fetch] start url="http://127.0.0.1:49803" save_path="" max_bytes=6 timeout=30s custom_headers=
+2026/12/19 14:43:05 [fetch] success url="http://127.0.0.1:49803" final="http://127.0.0.1:49803" bytes=4 dur=0s speed=- saved="" attempts=1 level=0
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49820" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] success url="http://127.0.0.1:49820" final="http://127.0.0.1:49820" bytes=132 dur=2ms speed=85.0 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:05 [search] start url="http://127.0.0.1:49822/search" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:05 [search] success url="http://127.0.0.1:49822/search" final="http://127.0.0.1:49822/search" bytes=93 dur=2ms speed=43.5 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:06 [search] start url="http://127.0.0.1:49832" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:06 [search] success url="http://127.0.0.1:49832" final="http://127.0.0.1:49832" bytes=251 dur=1ms speed=225.6 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:06 [search] start url="http://127.0.0.1:49834" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:06 [search] success url="http://127.0.0.1:49834" final="http://127.0.0.1:49834" bytes=204 dur=2ms speed=119.1 KB/s saved="" attempts=1 level=0
+2026/12/19 14:43:06 [search] start url="http://127.0.0.1:49836" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:06 [search] attempt=1 level=0 try=1 failed: HTTP 403: 403 Forbidden (blocked=true retryable=false)
+2026/12/19 14:43:06 [fetch-chain] escalate to L1: browser-like headers url="http://127.0.0.1:49836"
+2026/12/19 14:43:06 [search] attempt=2 level=1 try=1 failed: HTTP 403: 403 Forbidden (blocked=true retryable=false)
+2026/12/19 14:43:06 [fetch-chain] escalate to L1.5: chrome TLS fingerprint url="http://127.0.0.1:49836"
+2026/12/19 14:43:06 [search] chrome TLS fingerprint client engaged url="http://127.0.0.1:49836"
+2026/12/19 14:43:06 [search] attempt=3 level=2 try=1 failed: HTTP 403: 403 Forbidden (blocked=true retryable=false)
+2026/12/19 14:43:06 [fetch-chain] L2 skipped: non-https URL, not injecting session cookies
+2026/12/19 14:43:06 [search] failed url="http://127.0.0.1:49836" err=HTTP 403: 403 Forbidden dur=5ms
+2026/12/19 14:43:06 [search] start url="http://127.0.0.1:49839" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:06 [search] attempt=1 level=0 try=1 failed: HTTP 403: 403 Forbidden (blocked=true retryable=false)
+2026/12/19 14:43:06 [fetch-chain] escalate to L1: browser-like headers url="http://127.0.0.1:49839"
+2026/12/19 14:43:06 [search] attempt=2 level=1 try=1 failed: HTTP 403: 403 Forbidden (blocked=true retryable=false)
+2026/12/19 14:43:06 [fetch-chain] escalate to L1.5: chrome TLS fingerprint url="http://127.0.0.1:49839"
+2026/12/19 14:43:06 [search] chrome TLS fingerprint client engaged url="http://127.0.0.1:49839"
+2026/12/19 14:43:06 [search] attempt=3 level=2 try=1 failed: HTTP 403: 403 Forbidden (blocked=true retryable=false)
+2026/12/19 14:43:06 [fetch-chain] L2 skipped: non-https URL, not injecting session cookies
+2026/12/19 14:43:06 [search] failed url="http://127.0.0.1:49839" err=HTTP 403: 403 Forbidden dur=2ms
+2026/12/19 14:43:06 [search] start url="http://127.0.0.1:49843" save_path="" max_bytes=2097152 timeout=30s custom_headers=
+2026/12/19 14:43:06 [search] attempt=1 level=0 try=1 failed: HTTP 403: 403 Forbidden (blocked=true retryable=false)
+2026/12/19 14:43:06 [fetch-chain] escalate to L1: browser-like headers url="http://127.0.0.1:49843"
+2026/12/19 14:43:06 [search] attempt=2 level=1 try=1 failed: HTTP 403: 403 Forbidden (blocked=true retryable=false)
+2026/12/19 14:43:06 [fetch-chain] escalate to L1.5: chrome TLS fingerprint url="http://127.0.0.1:49843"
+2026/12/19 14:43:06 [search] chrome TLS fingerprint client engaged url="http://127.0.0.1:49843"
+2026/12/19 14:43:06 [search] attempt=3 level=2 try=1 failed: HTTP 403: 403 Forbidden (blocked=true retryable=false)
+2026/12/19 14:43:06 [fetch-chain] L2 skipped: non-https URL, not injecting session cookies
+2026/12/19 14:43:06 [search] failed url="http://127.0.0.1:49843" err=HTTP 403: 403 Forbidden dur=3ms
+2026/12/19 14:43:38 [fetch] start url="https://docs.example.com/api" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:43:40 [fetch] attempt=1 level=0 try=1 failed: HTTP request failed: Get "https://docs.example.com/api": resolve docs.example.com: lookup docs.example.com: no such host (blocked=false retryable=true)
+2026/12/19 14:43:40 [fetch] retry attempt=2 level=0 backoff=1s
+2026/12/19 14:43:41 [fetch] attempt=2 level=0 try=2 failed: HTTP request failed: Get "https://docs.example.com/api": resolve docs.example.com: lookup docs.example.com: no such host (blocked=false retryable=true)
+2026/12/19 14:43:41 [fetch] retry attempt=3 level=0 backoff=2s
+2026/12/19 14:43:43 [fetch] attempt=3 level=0 try=3 failed: HTTP request failed: Get "https://docs.example.com/api": resolve docs.example.com: lookup docs.example.com: no such host (blocked=false retryable=true)
+2026/12/19 14:43:43 [fetch] failed url="https://docs.example.com/api" err=HTTP request failed: Get "https://docs.example.com/api": resolve docs.example.com: lookup docs.example.com: no such host dur=4.296s
+2026/12/19 14:43:43 [fetch] start url="https://example.com/zhzpdfm" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:43:47 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:43:47 [fetch] failed url="https://example.com/zhzpdfm" err=HTTP 404: 404 Not Found dur=4.066s
+2026/12/19 14:43:47 [fetch] start url="https://example.com/lce" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:43:49 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:43:49 [fetch] failed url="https://example.com/lce" err=HTTP 404: 404 Not Found dur=1.938s
+2026/12/19 14:43:49 [fetch] start url="https://example.com/azb" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:43:52 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:43:52 [fetch] failed url="https://example.com/azb" err=HTTP 404: 404 Not Found dur=2.109s
+2026/12/19 14:43:52 [fetch] start url="https://example.com/ydexdnba" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:43:54 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:43:54 [fetch] failed url="https://example.com/ydexdnba" err=HTTP 404: 404 Not Found dur=2.624s
+2026/12/19 14:43:54 [fetch] start url="https://example.com/tif" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:43:56 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:43:56 [fetch] failed url="https://example.com/tif" err=HTTP 404: 404 Not Found dur=1.819s
+2026/12/19 14:43:56 [fetch] start url="https://example.com/dddb" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:43:59 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:43:59 [fetch] failed url="https://example.com/dddb" err=HTTP 404: 404 Not Found dur=2.338s
+2026/12/19 14:43:59 [fetch] start url="https://example.com/pdp" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:01 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:01 [fetch] failed url="https://example.com/pdp" err=HTTP 404: 404 Not Found dur=2.403s
+2026/12/19 14:44:02 [fetch] start url="https://example.com/fbi" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:04 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:04 [fetch] failed url="https://example.com/fbi" err=HTTP 404: 404 Not Found dur=1.863s
+2026/12/19 14:44:04 [fetch] start url="https://example.com/abqdab" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:06 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:06 [fetch] failed url="https://example.com/abqdab" err=HTTP 404: 404 Not Found dur=2.148s
+2026/12/19 14:44:06 [fetch] start url="https://example.com/ibkamcca" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:09 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:09 [fetch] failed url="https://example.com/ibkamcca" err=HTTP 404: 404 Not Found dur=2.541s
+2026/12/19 14:44:09 [fetch] start url="https://example.com/suck" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:10 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:10 [fetch] failed url="https://example.com/suck" err=HTTP 404: 404 Not Found dur=1.592s
+2026/12/19 14:44:11 [fetch] start url="https://example.com/rdt" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:13 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:13 [fetch] failed url="https://example.com/rdt" err=HTTP 404: 404 Not Found dur=2.128s
+2026/12/19 14:44:13 [fetch] start url="https://example.com/idc" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:15 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:15 [fetch] failed url="https://example.com/idc" err=HTTP 404: 404 Not Found dur=1.926s
+2026/12/19 14:44:15 [fetch] start url="https://example.com/fvgaxv" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:20 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:20 [fetch] failed url="https://example.com/fvgaxv" err=HTTP 404: 404 Not Found dur=4.745s
+2026/12/19 14:44:20 [fetch] start url="https://example.com/jvk" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:22 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:22 [fetch] failed url="https://example.com/jvk" err=HTTP 404: 404 Not Found dur=2.104s
+2026/12/19 14:44:22 [fetch] start url="https://example.com/sbyoiaqb" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:24 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:24 [fetch] failed url="https://example.com/sbyoiaqb" err=HTTP 404: 404 Not Found dur=1.894s
+2026/12/19 14:44:24 [fetch] start url="https://example.com/kacdigi" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:27 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:27 [fetch] failed url="https://example.com/kacdigi" err=HTTP 404: 404 Not Found dur=2.8s
+2026/12/19 14:44:27 [fetch] start url="https://example.com/nnzz" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:28 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:28 [fetch] failed url="https://example.com/nnzz" err=HTTP 404: 404 Not Found dur=1.692s
+2026/12/19 14:44:29 [fetch] start url="https://example.com/cfbfahb" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:31 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:31 [fetch] failed url="https://example.com/cfbfahb" err=HTTP 404: 404 Not Found dur=2.448s
+2026/12/19 14:44:31 [fetch] start url="https://example.com/rkdz" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:33 [fetch] start url="https://not-a-url" save_path="" max_bytes=2097152 timeout=600s custom_headers=
+2026/12/19 14:44:34 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:34 [fetch] failed url="https://example.com/rkdz" err=HTTP 404: 404 Not Found dur=2.573s
+2026/12/19 14:44:34 [fetch] start url="https://example.com/drp" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:35 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:35 [fetch] failed url="https://example.com/drp" err=HTTP 404: 404 Not Found dur=1.542s
+2026/12/19 14:44:35 [fetch] start url="https://example.com/pdi" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:36 [fetch] attempt=1 level=0 try=1 failed: HTTP request failed: Get "https://not-a-url": dial tcp: lookup not-a-url: no such host (blocked=false retryable=true)
+2026/12/19 14:44:36 [fetch] retry attempt=2 level=0 backoff=1s
+2026/12/19 14:44:38 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:38 [fetch] failed url="https://example.com/pdi" err=HTTP 404: 404 Not Found dur=2.737s
+2026/12/19 14:44:38 [fetch] start url="https://example.com/kmgodj" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:39 [fetch] attempt=2 level=0 try=2 failed: HTTP request failed: Get "https://not-a-url": dial tcp: lookup not-a-url: no such host (blocked=false retryable=true)
+2026/12/19 14:44:39 [fetch] retry attempt=3 level=0 backoff=2s
+2026/12/19 14:44:40 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:40 [fetch] failed url="https://example.com/kmgodj" err=HTTP 404: 404 Not Found dur=1.714s
+2026/12/19 14:44:40 [fetch] start url="https://example.com/ezfaz" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:42 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:42 [fetch] failed url="https://example.com/ezfaz" err=HTTP 404: 404 Not Found dur=1.917s
+2026/12/19 14:44:42 [fetch] start url="https://example.com/aukk" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:44 [fetch] attempt=3 level=0 try=3 failed: HTTP request failed: Get "https://not-a-url": dial tcp: lookup not-a-url: no such host (blocked=false retryable=true)
+2026/12/19 14:44:44 [fetch] failed url="https://not-a-url" err=HTTP request failed: Get "https://not-a-url": dial tcp: lookup not-a-url: no such host dur=10.685s
+2026/12/19 14:44:44 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:44 [fetch] failed url="https://example.com/aukk" err=HTTP 404: 404 Not Found dur=1.882s
+2026/12/19 14:44:44 [fetch] start url="https://example.com/hjywibsw" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:46 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:46 [fetch] failed url="https://example.com/hjywibsw" err=HTTP 404: 404 Not Found dur=2.076s
+2026/12/19 14:44:46 [fetch] start url="https://example.com/fmapdl" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:48 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:48 [fetch] failed url="https://example.com/fmapdl" err=HTTP 404: 404 Not Found dur=1.89s
+2026/12/19 14:44:48 [fetch] start url="https://example.com/bbrayfhs" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:44:53 [fetch] attempt=1 level=0 try=1 failed: HTTP 404: 404 Not Found (blocked=false retryable=false)
+2026/12/19 14:44:53 [fetch] failed url="https://example.com/bbrayfhs" err=HTTP 404: 404 Not Found dur=4.141s
+2026/12/19 14:45:21 [fetch] start url="https://notaurl" save_path="" max_bytes=5242880 timeout=30s custom_headers=
+2026/12/19 14:45:24 [fetch] attempt=1 level=0 try=1 failed: HTTP request failed: Get "https://notaurl": resolve notaurl: lookup notaurl: no such host (blocked=false retryable=true)
+2026/12/19 14:45:24 [fetch] retry attempt=2 level=0 backoff=1s
+2026/12/19 14:45:27 [fetch] attempt=2 level=0 try=2 failed: HTTP request failed: Get "https://notaurl": resolve notaurl: lookup notaurl: no such host (blocked=false retryable=true)
+2026/12/19 14:45:27 [fetch] retry attempt=3 level=0 backoff=2s
+2026/12/19 14:45:32 [fetch] attempt=3 level=0 try=3 failed: HTTP request failed: Get "https://notaurl": resolve notaurl: lookup notaurl: no such host (blocked=false retryable=true)
+2026/12/19 14:45:32 [fetch] failed url="https://notaurl" err=HTTP request failed: Get "https://notaurl": resolve notaurl: lookup notaurl: no such host dur=10.245s

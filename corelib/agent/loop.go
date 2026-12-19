@@ -3364,6 +3364,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			finishRequest(err)
 			if err != nil {
 				disposeSurface(ToolSurfaceTransportFailure)
+				log.Printf("[agent-loop] LLM call failed iteration=%d: %v", iteration, err)
 				return finish(LoopResult{Text: StripThinkingTags(lastNonEmptyContent), Error: fmt.Sprintf("LLM call failed: %s", llm.UserFacingError(err)), Err: err, Iterations: iteration, ToolCalls: totalToolCalls})
 			}
 		} else {

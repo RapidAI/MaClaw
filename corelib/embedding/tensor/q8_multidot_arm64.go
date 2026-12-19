@@ -15,7 +15,22 @@ func q8MultiDot4(out *[4]float32, a []float32, data []byte, row, nBlocks, K int)
 	q8MultiDot4Scalar(out, a, data, row, nBlocks, K)
 }
 
+// q8ScaledRowReady reports whether t has prepared f32 scales and data for row.
+func q8ScaledRowReady(t *Q8Tensor, row, nBlocks int) bool {
+	if nBlocks <= 0 || row < 0 {
+		return false
+	}
+	return len(t.Scales) >= (row+1)*nBlocks && len(t.Data) >= (row+1)*nBlocks*q8BlockBytes
+}
+
 func q8MultiDot4T(out *[4]float32, a []float32, t *Q8Tensor, row, nBlocks, K int) {
+	if K >= 4 && len(a) >= 4*K && q8ScaledRowReady(t, row, nBlocks) {
+		buf, pooled := getQ8DequantBuf(K)
+		dequantRowScaledASM(buf, t.Data, &t.Scales[row*nBlocks], row*nBlocks*q8BlockBytes, nBlocks)
+		multiDot4NEON(out, &a[0], &buf[0], K)
+		putQ8DequantBuf(buf, pooled)
+		return
+	}
 	q8MultiDot4(out, a, t.Data, row, nBlocks, K)
 }
 
@@ -34,6 +49,13 @@ func q8MultiDot8(out *[8]float32, a []float32, data []byte, row, nBlocks, K int)
 }
 
 func q8MultiDot8T(out *[8]float32, a []float32, t *Q8Tensor, row, nBlocks, K int) {
+	if K >= 4 && len(a) >= 8*K && q8ScaledRowReady(t, row, nBlocks) {
+		buf, pooled := getQ8DequantBuf(K)
+		dequantRowScaledASM(buf, t.Data, &t.Scales[row*nBlocks], row*nBlocks*q8BlockBytes, nBlocks)
+		multiDot8NEON(out, &a[0], &buf[0], K)
+		putQ8DequantBuf(buf, pooled)
+		return
+	}
 	q8MultiDot8(out, a, t.Data, row, nBlocks, K)
 }
 
@@ -60,6 +82,14 @@ func q8DualMultiDot4(out *[8]float32, a []float32, data []byte, row0, row1, nBlo
 }
 
 func q8DualMultiDot4T(out *[8]float32, a []float32, t *Q8Tensor, row0, row1, nBlocks, K int) {
+	if K >= 4 && len(a) >= 4*K && q8ScaledRowReady(t, row0, nBlocks) && q8ScaledRowReady(t, row1, nBlocks) {
+		buf, pooled := getQ8DequantBuf(2 * K)
+		dequantRowScaledASM(buf[:K], t.Data, &t.Scales[row0*nBlocks], row0*nBlocks*q8BlockBytes, nBlocks)
+		dequantRowScaledASM(buf[K:2*K], t.Data, &t.Scales[row1*nBlocks], row1*nBlocks*q8BlockBytes, nBlocks)
+		multiDot4DualBNEON(out, &a[0], &buf[0], &buf[K], K)
+		putQ8DequantBuf(buf, pooled)
+		return
+	}
 	q8DualMultiDot4(out, a, t.Data, row0, row1, nBlocks, K)
 }
 
@@ -75,7 +105,32 @@ func q8DualMultiDot8(out0, out1 *[8]float32, a []float32, data []byte, row0, row
 }
 
 func q8DualMultiDot8T(out0, out1 *[8]float32, a []float32, t *Q8Tensor, row0, row1, nBlocks, K int) {
+	if K >= 8 && K%8 == 0 && len(a) >= 8*K && q8ScaledRowReady(t, row0, nBlocks) && q8ScaledRowReady(t, row1, nBlocks) {
+		// Dequant both B rows once and reuse them for the 8-row A panel.
+		buf, pooled := getQ8DequantBuf(2 * K)
+		dequantRowScaledASM(buf[:K], t.Data, &t.Scales[row0*nBlocks], row0*nBlocks*q8BlockBytes, nBlocks)
+		dequantRowScaledASM(buf[K:2*K], t.Data, &t.Scales[row1*nBlocks], row1*nBlocks*q8BlockBytes, nBlocks)
+		multiDot8DualBNEON(out0, out1, &a[0], &buf[0], &buf[K], K)
+		putQ8DequantBuf(buf, pooled)
+		return
+	}
 	q8DualMultiDot8(out0, out1, a, t.Data, row0, row1, nBlocks, K)
+}
+
+// q8DualMultiDot16T dequantizes two scaled B rows once and applies them to
+// two 8-row A panels (16 A rows total, FFN-down 16-row outer loop).
+func q8DualMultiDot16T(out00, out01, out10, out11 *[8]float32, a0, a1 []float32, t *Q8Tensor, row0, row1, nBlocks, K int) bool {
+	if K < 8 || K%8 != 0 || len(a0) < 8*K || len(a1) < 8*K ||
+		!q8ScaledRowReady(t, row0, nBlocks) || !q8ScaledRowReady(t, row1, nBlocks) {
+		return false
+	}
+	buf, pooled := getQ8DequantBuf(2 * K)
+	dequantRowScaledASM(buf[:K], t.Data, &t.Scales[row0*nBlocks], row0*nBlocks*q8BlockBytes, nBlocks)
+	dequantRowScaledASM(buf[K:2*K], t.Data, &t.Scales[row1*nBlocks], row1*nBlocks*q8BlockBytes, nBlocks)
+	multiDot8DualBNEON(out00, out01, &a0[0], &buf[0], &buf[K], K)
+	multiDot8DualBNEON(out10, out11, &a1[0], &buf[0], &buf[K], K)
+	putQ8DequantBuf(buf, pooled)
+	return true
 }
 
 func dualOutGemmDual8(gate, up, a []float32, wG, wU *Q8Tensor, M, N, K, ns, ne, nBlocks int) int {
@@ -145,11 +200,40 @@ func dotQ8RowDual(a []float32, data []byte, row0, row1, nBlocks int) (float32, f
 	return DotQ8Row(a, data, row0, nBlocks), DotQ8Row(a, data, row1, nBlocks)
 }
 
+// dotQ8RowScaledNEON computes the dot product of a with one Q8 row using
+// prepared f32 block scales.
+//
+//go:noescape
+func dotQ8RowScaledNEON(a []float32, data []byte, scales *float32, rowOff, nBlocks int) float32
+
+// dotQ8RowScaledDualNEON dots a against two Q8 rows, loading a once per block.
+//
+//go:noescape
+func dotQ8RowScaledDualNEON(out *[2]float32, a *float32, data *byte, scales0, scales1 *float32, rowOff0, rowOff1, nBlocks int)
+
 func dotQ8RowScaled(a []float32, data []byte, scales *float32, rowOff, nBlocks int) float32 {
+	if nBlocks > 0 && scales != nil && len(a) >= nBlocks*q8BlockSize &&
+		rowOff >= 0 && rowOff+nBlocks*q8BlockBytes <= len(data) {
+		return dotQ8RowScaledNEON(a, data, scales, rowOff, nBlocks)
+	}
 	return dotQ8RowScaledScalar(a, data, unsafe.Slice(scales, nBlocks), rowOff, nBlocks)
 }
 
 func dotQ8RowDualScaled(a []float32, data []byte, scales []float32, row0, row1, nBlocks int) (float32, float32) {
+	if nBlocks > 0 && row0 >= 0 && row1 >= 0 && len(a) >= nBlocks*q8BlockSize {
+		need := (row0 + 1) * nBlocks
+		if (row1+1)*nBlocks > need {
+			need = (row1 + 1) * nBlocks
+		}
+		rowBytes := nBlocks * q8BlockBytes
+		off0, off1 := row0*rowBytes, row1*rowBytes
+		if len(scales) >= need && off0+rowBytes <= len(data) && off1+rowBytes <= len(data) {
+			var out [2]float32
+			dotQ8RowScaledDualNEON(&out, &a[0], &data[0],
+				&scales[row0*nBlocks], &scales[row1*nBlocks], off0, off1, nBlocks)
+			return out[0], out[1]
+		}
+	}
 	s0 := dotQ8RowScaledScalar(a, data, scales[row0*nBlocks:(row0+1)*nBlocks], row0*nBlocks*q8BlockBytes, nBlocks)
 	s1 := dotQ8RowScaledScalar(a, data, scales[row1*nBlocks:(row1+1)*nBlocks], row1*nBlocks*q8BlockBytes, nBlocks)
 	return s0, s1

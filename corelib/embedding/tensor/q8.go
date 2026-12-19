@@ -1431,7 +1431,7 @@ func matMulQ8RangeFusedAccumScaledBiasPre(out, a []float32, b *Q8Tensor, bias []
 		}
 	}
 	mt := mTileForK(K)
-	var dDual0, dDual1 [8]float32
+	var dDual0, dDual1, dDual2, dDual3 [8]float32
 	var d4 [4]float32
 	var d8 [8]float32
 	// FFN down K=2048: dual-B; dual-4x2 microkernel; dual8-accum for N=512.
@@ -1445,6 +1445,13 @@ func matMulQ8RangeFusedAccumScaledBiasPre(out, a []float32, b *Q8Tensor, bias []
 			n := ns
 			for ; n+1 < ne; n += 2 {
 				bn0, bn1 := bias[n], bias[n+1]
+				if q8DualMultiDot16T(&dDual0, &dDual1, &dDual2, &dDual3, a0, a1, b, n, n+1, nBlocks, K) {
+					storeDual4Accum(out, m, n, N, &dDual0, bn0, bn1)
+					storeDual4Accum(out, m+4, n, N, &dDual1, bn0, bn1)
+					storeDual4Accum(out, m+8, n, N, &dDual2, bn0, bn1)
+					storeDual4Accum(out, m+12, n, N, &dDual3, bn0, bn1)
+					continue
+				}
 				if N == 512 {
 					ok0 := q8TryDual8AccumN512(out, a0, b, m, n, nBlocks, K, bn0, bn1)
 					ok1 := q8TryDual8AccumN512(out, a1, b, m+8, n, nBlocks, K, bn0, bn1)

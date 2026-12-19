@@ -164,6 +164,9 @@ func TestQ8PQuantizeAsmMatchesGo(t *testing.T) {
 	if !Q8PAvailable() {
 		t.Skip("no asm")
 	}
+	oldX2 := q8pX2
+	q8pX2 = false // exercise the single-term quantizer, not the X2 layout
+	defer func() { q8pX2 = oldX2 }()
 	rng := rand.New(rand.NewSource(5))
 	M, K := 9, 1024
 	a := make([]float32, M*K)
@@ -186,8 +189,16 @@ func TestQ8PQuantizeAsmMatchesGo(t *testing.T) {
 		}
 	}
 	for i := range s {
-		if s[i] != act.S[i] || c[i] != act.C[i] {
+		// Signed (arm64 SDOT) activations carry no C correction term.
+		if s[i] != act.S[i] || (!q8pPackSigned && c[i] != act.C[i]) {
 			t.Fatalf("block %d: s %g/%g c %d/%d", i, s[i], act.S[i], c[i], act.C[i])
+		}
+	}
+	if q8pPackSigned {
+		for i := range act.C {
+			if act.C[i] != 0 {
+				t.Fatalf("signed layout C[%d]=%d, want 0", i, act.C[i])
+			}
 		}
 	}
 }

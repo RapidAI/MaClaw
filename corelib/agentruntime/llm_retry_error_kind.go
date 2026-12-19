@@ -67,6 +67,9 @@ func IsNetworkLLMRetryError(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
+	if llm.IsTieredStreamTimeoutError(err) || llm.IsTieredTimeoutText(err.Error()) {
+		return true
+	}
 	if llm.IsUnexpectedStreamEOF(err) {
 		return true
 	}
@@ -89,6 +92,7 @@ func HasLLMNetworkRetryMarker(s string) bool {
 		strings.Contains(s, "timeout awaiting response headers") ||
 		strings.Contains(s, "connection reset") ||
 		strings.Contains(s, "connection refused") ||
+		llm.IsTieredTimeoutText(s) ||
 		llm.IsStreamIdleTimeoutText(s)
 }
 

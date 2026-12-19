@@ -2,6 +2,7 @@ package tensor
 
 import (
 	"math"
+	"runtime"
 	"testing"
 )
 
@@ -78,7 +79,9 @@ func TestGELUMulMatchesMathTanh(t *testing.T) {
 				}
 			}
 		}
-		if len(gate) >= 1000 && differ == 0 {
+		// amd64 runs the AVX2 body, which is a separate approximation from the
+		// scalar fallback; other arches have no vector body (all lanes scalar).
+		if runtime.GOARCH == "amd64" && len(gate) >= 1000 && differ == 0 {
 			t.Fatalf("n=%d avx body matched scalar bits on every lane", len(gate))
 		}
 		if len(gate) >= 1000 {

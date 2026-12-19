@@ -442,6 +442,17 @@ func TestUncommittedStreamCutCanRetry(t *testing.T) {
 	if !UncommittedStreamCutCanRetry(streamCutTimeout{}) {
 		t.Fatal("a network timeout should be resent")
 	}
+	tiered := fmt.Errorf("Responses API SSE stream read error: %w", &TieredTimeoutError{
+		Reason:  StreamTimeoutTotalSoft,
+		Timeout: 5 * time.Minute,
+		Cause:   errors.New("read tcp 192.0.2.1:1->192.0.2.2:443: use of closed network connection"),
+	})
+	if !UncommittedStreamCutCanRetry(tiered) {
+		t.Fatal("a tiered watchdog cut should be resent")
+	}
+	if UncommittedStreamCutCanRetry(errors.New("Responses API stream failed: blocked by content filter (code=content_filter) llm_timeout")) {
+		t.Fatal("a permanent Responses frame that quotes llm_timeout must not be resent")
+	}
 	if UncommittedStreamCutCanRetry(errors.New("connection reset")) {
 		t.Fatal("a copied connection-reset string is not this cut")
 	}
