@@ -440,6 +440,54 @@ describe('Skydive capture stop phrase shortcut', () => {
         cleanup();
     });
 
+    it('resets VAD when a cancel-mark phrase arrives at the sentence endpoint', async () => {
+        vi.useFakeTimers();
+        const finishUtterance = vi.fn().mockResolvedValue(undefined);
+        const transcribeWav = vi.fn().mockResolvedValue('取消');
+        const vadFeed = vi.fn().mockResolvedValue({ ended: false, speech: true });
+        const disarm = vi.fn().mockResolvedValue({ seq: 2, armed: false, phase: 'off' });
+        Object.defineProperty(window, 'go', {
+            configurable: true,
+            value: {
+                main: {
+                    App: {
+                        TranscribeAudioBase64: transcribeWav,
+                        SkydiveHearPartial: vi.fn().mockResolvedValue(undefined),
+                        SkydiveFinishUtterance: finishUtterance,
+                        SkydiveDisarm: disarm,
+                        SkydiveVADFeed: vadFeed,
+                    },
+                },
+            },
+        });
+        const { stream } = fakeStream();
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: vi.fn().mockResolvedValue(stream) },
+        });
+        installFakeAudio(16000);
+        const onPartial = vi.fn();
+        const onCancelMark = vi.fn();
+        // A high partial minimum keeps the regular tick path quiet so the
+        // silence endpoint is the only transcribe call.
+        const cleanup = startSkydivePartialCapture({ onPartial, onCancelMark, partialMinMs: 100000 });
+        for (let i = 0; i < 12; i++) await Promise.resolve();
+        expect(processors.length).toBe(1);
+        processors[0].onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(0.2) } });
+        for (let i = 0; i < 4; i++) {
+            processors[0].onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(4096) } });
+        }
+        await vi.advanceTimersByTimeAsync(250);
+        for (let i = 0; i < 40; i++) await Promise.resolve();
+        expect(transcribeWav).toHaveBeenCalledTimes(1);
+        expect(finishUtterance).toHaveBeenCalledWith('取消');
+        expect(onPartial).not.toHaveBeenCalledWith('取消');
+        expect(onCancelMark).toHaveBeenCalledTimes(1);
+        expect(vadFeed).toHaveBeenCalledWith('', 16000, true);
+        expect(disarm).not.toHaveBeenCalled();
+        cleanup();
+    });
+
     it('disarms on a stop phrase at the sentence endpoint too', async () => {
         vi.useFakeTimers();
         const disarm = vi.fn().mockResolvedValue({ seq: 2, armed: false, phase: 'off' });

@@ -2672,3 +2672,103 @@ func TestSkydiveCancelMarkDuringWakeModelCallDoesNotRequeuePendingWake(t *testin
 		})
 	}
 }
+func TestSkydiveCancelPhraseResetsVADStream(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel func(t *testing.T, app *App)
+	}{
+		{
+			name: "partial",
+			cancel: func(t *testing.T, app *App) {
+				t.Helper()
+				if err := app.SkydiveHearPartial("取消"); err != nil {
+					t.Fatalf("hear cancel: %v", err)
+				}
+			},
+		},
+		{
+			name: "sentence endpoint",
+			cancel: func(t *testing.T, app *App) {
+				t.Helper()
+				if err := app.SkydiveFinishUtterance("取消"); err != nil {
+					t.Fatalf("finish cancel: %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := skydiveV6Arm(t)
+			prev := skydiveVADLoad
+			skydiveVADLoad = func() (skydiveVADModel, error) { return skydiveV6VADModel{}, nil }
+			t.Cleanup(func() {
+				skydiveVADLoad = prev
+				skydiveResetVADStream()
+			})
+			pcm := make([]byte, skydiveVADFrameSamples*2)
+			binary.LittleEndian.PutUint16(pcm[0:2], 0x7fff)
+			b64 := base64.StdEncoding.EncodeToString(pcm)
+			if _, err := (&App{}).SkydiveVADFeed("", 16000, true); err != nil {
+				t.Fatalf("vad reset: %v", err)
+			}
+			for i := 0; i < 3; i++ {
+				res, err := (&App{}).SkydiveVADFeed(b64, 16000, false)
+				if err != nil {
+					t.Fatalf("vad feed frame %d: %v", i, err)
+				}
+				if speech, _ := res["speech"].(bool); speech && i < 2 {
+					t.Fatalf("vad speech started early at frame %d", i)
+				}
+			}
+			skydiveVADGuard.Lock()
+			active := skydiveVADCurrent != nil && skydiveVADCurrent.active
+			skydiveVADGuard.Unlock()
+			if !active {
+				t.Fatal("vad stream was not active before cancel")
+			}
+			tc.cancel(t, app)
+			skydiveVADGuard.Lock()
+			remaining := skydiveVADCurrent
+			skydiveVADGuard.Unlock()
+			if remaining != nil {
+				t.Fatal("cancel phrase left the backend VAD stream state behind")
+			}
+			if !skydiveArmed() {
+				t.Fatal("cancel phrase disarmed skydive")
+			}
+		})
+	}
+}
+
+func TestSkydiveVADResetFailureClearsStaleStream(t *testing.T) {
+	prev := skydiveVADLoad
+	calls := 0
+	skydiveVADLoad = func() (skydiveVADModel, error) {
+		calls++
+		if calls == 1 {
+			return skydiveV6VADModel{}, nil
+		}
+		return nil, errors.New("vad model missing")
+	}
+	t.Cleanup(func() {
+		skydiveVADLoad = prev
+		skydiveResetVADStream()
+	})
+	if _, err := (&App{}).SkydiveVADFeed("", 16000, true); err != nil {
+		t.Fatalf("first reset: %v", err)
+	}
+	skydiveVADGuard.Lock()
+	created := skydiveVADCurrent != nil
+	skydiveVADGuard.Unlock()
+	if !created {
+		t.Fatal("first reset did not create a stream")
+	}
+	if _, err := (&App{}).SkydiveVADFeed("", 16000, true); err == nil {
+		t.Fatal("second reset should report the model load failure")
+	}
+	skydiveVADGuard.Lock()
+	stale := skydiveVADCurrent
+	skydiveVADGuard.Unlock()
+	if stale != nil {
+		t.Fatal("failed reset kept the previous VAD stream")
+	}
+}

@@ -338,3 +338,9 @@ v5 评审的未确认项全部按推荐默认实现，代码、测试与本节�
 ### 第 7 版查缺补漏同步（第十轮，review/fix/optimize）
 
 - **B2 端点定稿吞掉下一句开头音频**：`finalizeEndpoint` 原先在整段转写与 `finish` 完成后才调用 `resetSentence()` 清空句缓冲；转写期间麦克风仍在采集，用户紧接着说的下一句开头会被这次重置一并清掉。现端点开始即把当前句的 chunk、总采样与回退文本分离出来（`clearSentence()` + `sentenceGen++`），用分离快照编码 WAV；转写期间新到的音频进入新句缓冲，`finally` 只释放 `inflight` 不再清缓冲；取消/丢弃仍通过代次与 `stopped` 生效。回归：`skydivePartialClock.v6.test.ts` 新增「端点转写期间到达的新句音频保留到下一拍并被识别」。
+
+### 第 7 版查缺补漏同步（第十一轮，review/fix/optimize）
+
+- **C4a/B2 取消语句尾定稿路径不重置后端 VAD 流**：取消/清除标注命中句尾定稿（端点转写得到的取消语）时，前端 `handleFinish` 只清 partial 文本、清字幕并转给 Go，未像 partial 路径 `handleHear` 那样复位 VAD 流；Go 侧 `skydiveHandleCancelMarkPhraseGo` 也只清落点/圆窗而不复位后端 Silero VAD 流，因此被取消句子遗留的 active 状态会在新句开始后仍按旧句静音计时触发端点。现 `skydiveHandleCancelMarkPhraseGo` 在清理标记时同时调用 `skydiveResetVADStream()`（partial 与句尾两条取消路径共用，前后端同口径）；前端 `handleFinish` 取消语分支补 `resetVadStream?.()`，但因 `finalizeEndpoint` 已提前分离被取消句子、下一句开头音频可能已在缓冲中，不再调用 `discardSentence()`，避免吞掉下一句。回归：`TestSkydiveCancelPhraseResetsVADStream`（partial 与句尾定稿两路：取消前 VAD 流已 active，取消后 `skydiveVADCurrent` 为空且保持武装）、前端 `skydivePartialClock.v6.test.ts` 新增「句尾取消语复位 VAD 流」用例。
+- **B2 VAD 复位失败残留旧流**：`SkydiveVADFeed` 的 `reset` 分支原先在模型加载失败时保留旧的 `skydiveVADCurrent`，下一次 feed/reset 会继续复用被取消句子的 VAD 状态；现 `reset` 先清空当前流再加载，失败后保持无流状态。回归：`TestSkydiveVADResetFailureClearsStaleStream`。
+

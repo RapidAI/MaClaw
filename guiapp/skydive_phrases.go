@@ -89,6 +89,10 @@ func skydiveHandleCancelMarkPhraseGo(text string) bool {
 	}
 	skydiveClearLanding()
 	skydiveForgetPlacedCircle()
+	// Drop the cancelled sentence's backend VAD state here for both the
+	// partial and the sentence-final cancel paths: a stream that was still
+	// active could otherwise report its endpoint after new speech starts.
+	skydiveResetVADStream()
 	if skydiveHideCircle != nil {
 		skydiveHideCircle()
 	}

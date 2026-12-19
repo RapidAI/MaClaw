@@ -515,6 +515,11 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
         if (skydiveCancelMarkPhrase(text)) {
             clearPartialText();
             notifyCancelMark();
+            // finalizeEndpoint already detached the cancelled sentence (audio
+            // for the next sentence may already be arriving), so only reset the
+            // backend VAD stream like the partial-path cancel; discarding the
+            // sentence again would drop the next sentence's opening audio.
+            resetVadStream?.();
         }
         return typeof SkydiveFinishUtterance === 'function' ? SkydiveFinishUtterance(text) : Promise.resolve();
     };

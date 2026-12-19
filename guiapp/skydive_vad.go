@@ -158,7 +158,12 @@ func skydiveResetVADStream() {
 func (a *App) SkydiveVADFeed(pcmBase64 string, sampleRate int, reset bool) (map[string]any, error) {
 	skydiveVADGuard.Lock()
 	defer skydiveVADGuard.Unlock()
-	if reset || skydiveVADCurrent == nil {
+	if reset {
+		// Drop the old stream before loading the model: a reset whose model
+		// load fails must not leave the cancelled sentence's VAD state behind.
+		skydiveVADCurrent = nil
+	}
+	if skydiveVADCurrent == nil {
 		stream, err := skydiveNewVADStream()
 		if err != nil {
 			return nil, err
