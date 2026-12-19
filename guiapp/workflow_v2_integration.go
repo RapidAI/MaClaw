@@ -3870,7 +3870,9 @@ func codingResultInterruptedNeedsRecovery(result *CodingSubAgentResult) bool {
 		return true
 	}
 	summary := strings.ToLower(strings.TrimSpace(result.Summary))
-	return strings.Contains(summary, "recovery probe") || strings.Contains(summary, "read-only recovery")
+	return codingAgentSummaryIsRecoveryFallback(result.Summary) ||
+		strings.Contains(summary, "recovery probe") ||
+		strings.Contains(summary, "read-only recovery")
 }
 
 func codingRunnerSkipNeedsStickyMirror(rr v2.TaskRunResult) bool {

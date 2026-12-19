@@ -383,3 +383,52 @@ func TestRemoteInterruptedStepStaysOpenRecoveryRow(t *testing.T) {
 		t.Fatal("remote crash-recovery interrupt misclassified as user stop")
 	}
 }
+
+// A replaced runtime data directory is the same recovery-interrupt family:
+// its stock English error must be localized in the report and visible error,
+// never carried forward as a delivery, and the turn verdict stays interrupted.
+func TestRuntimeDataDirReplacedRecoveryIsLocalized(t *testing.T) {
+	withCodingExecLanguage(t, "zh-Hans")
+	msg := "coding runtime data directory was replaced; inspect workspace before continuation"
+	if got := formatCodingAgentVisibleError(msg); got != "编程运行数据目录已更换，请先检查工作区再继续。" {
+		t.Fatalf("zh data-dir error = %q", got)
+	}
+	if got := stickyCodingCarrySummary(msg, msg); got != "" {
+		t.Fatalf("data-dir recovery carried forward: %q", got)
+	}
+	result := &CodingSubAgentResult{Status: TaskExecInterrupted, Summary: msg, Error: msg}
+	status, stepStatus, summary, resultErr := codingWorkbenchStepOutcome(result)
+	if status != v2.TaskSkipped || stepStatus != codingStepInterrupted || resultErr != msg {
+		t.Fatalf("data-dir outcome = %s/%s %q", status, stepStatus, resultErr)
+	}
+	if summary != "执行被中断，需要先做只读恢复检查。" {
+		t.Fatalf("data-dir sticky summary = %q", summary)
+	}
+	runResult := v2.TaskRunResult{TaskIndex: 1, Status: status, Summary: msg, Error: resultErr}
+	got := formatCodingAgentResultParagraph(runResult)
+	if !strings.Contains(got, "执行被中断，需要先做只读恢复检查。") || !strings.Contains(got, "编程运行数据目录已更换，请先检查工作区再继续。") {
+		t.Fatalf("data-dir paragraph = %q", got)
+	}
+	if codingRunResultCancelled(runResult) {
+		t.Fatal("data-dir recovery classified as user cancel")
+	}
+	if got := localCodingTurnOutcome([]v2.TaskRunResult{runResult}, nil); got != "interrupted" {
+		t.Fatalf("data-dir turn outcome = %q, want interrupted", got)
+	}
+}
+
+func TestUnfinishedSlotCodingRuntimePrefixesAreLocalized(t *testing.T) {
+	cases := []struct {
+		lang, in, want string
+	}{
+		{"zh-Hans", "coding runtime interrupted; read-only recovery probe required: 已保存进度", "编程运行已中断，需要先做只读恢复检查。：已保存进度"},
+		{"zh-Hant", "coding runtime interrupted; read-only recovery probe required", "編程運行已中斷，需要先做唯讀復原檢查。"},
+		{"zh-Hans", "coding runtime task projection: 已完成 1/2", "编程运行任务投影：已完成 1/2"},
+		{"en", "coding runtime interrupted; read-only recovery probe required: progress", "coding runtime interrupted; read-only recovery probe required: progress"},
+	}
+	for _, tc := range cases {
+		if got := localizedUnfinishedSlotSummary(tc.in, tc.lang); got != tc.want {
+			t.Fatalf("localizedUnfinishedSlotSummary(%q, %q) = %q, want %q", tc.in, tc.lang, got, tc.want)
+		}
+	}
+}

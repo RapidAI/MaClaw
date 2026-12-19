@@ -175,7 +175,7 @@ func formatCodingAgentResultParagraph(result v2.TaskRunResult) string {
 			// Say what the workspace needs instead of leaking the runtime's
 			// English recovery note or the generic "已跳过" wording.
 			recovery := codingInterruptedRecoveryText()
-			if err != "" && err != recovery && !codingAgentSummaryIsRecoveryFallback(result.Error) {
+			if err != "" && err != recovery {
 				return recovery + "\n\n" + err
 			}
 			return recovery
@@ -656,7 +656,8 @@ func codingAgentSummaryIsRecoveryFallback(summary string) bool {
 		return false
 	}
 	return strings.Contains(lower, "read-only recovery probe") ||
-		strings.Contains(lower, "recovery probe required")
+		strings.Contains(lower, "recovery probe required") ||
+		strings.Contains(lower, "coding runtime data directory was replaced")
 }
 
 // codingInterruptedRecoveryText is the localized recovery instruction for a
@@ -748,6 +749,13 @@ func formatCodingAgentVisibleError(err string) string {
 	}
 	if codingLoopCancelToken(stripped) {
 		return codingExecText("Stopped.", "已停止。", "已停止。")
+	}
+	if strings.Contains(strings.ToLower(stripped), "coding runtime data directory was replaced") {
+		return codingExecText(
+			"The coding runtime data directory was replaced. Inspect the workspace before continuing.",
+			"编程运行数据目录已更换，请先检查工作区再继续。",
+			"編程運行資料目錄已更換，請先檢查工作區再繼續。",
+		)
 	}
 	if codingAgentSummaryIsRecoveryFallback(stripped) {
 		return codingInterruptedRecoveryText()

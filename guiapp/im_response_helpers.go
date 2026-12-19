@@ -394,7 +394,26 @@ func buildUnfinishedTaskPayloadWithLang(slot *agent.UnfinishedTaskSlot, lang str
 }
 
 func localizedUnfinishedSlotSummary(summary string, lang string) string {
-	switch strings.TrimSpace(summary) {
+	summary = strings.TrimSpace(summary)
+	const interruptedPrefix = "coding runtime interrupted; read-only recovery probe required"
+	if strings.HasPrefix(summary, interruptedPrefix) {
+		rest := strings.TrimPrefix(summary, interruptedPrefix)
+		localized := unfinishedSlotText(lang,
+			interruptedPrefix,
+			"编程运行已中断，需要先做只读恢复检查。",
+			"編程運行已中斷，需要先做唯讀復原檢查。")
+		return localized + localizedUnfinishedSlotSuffix(rest, lang)
+	}
+	const projectionPrefix = "coding runtime task projection"
+	if strings.HasPrefix(summary, projectionPrefix) {
+		rest := strings.TrimPrefix(summary, projectionPrefix)
+		localized := unfinishedSlotText(lang,
+			projectionPrefix,
+			"编程运行任务投影",
+			"編程運行任務投影")
+		return localized + localizedUnfinishedSlotSuffix(rest, lang)
+	}
+	switch summary {
 	case "Previous task stopped making progress and was moved to recovery.":
 		return unfinishedSlotText(lang,
 			"Previous task stopped making progress and was moved to recovery.",
@@ -408,6 +427,20 @@ func localizedUnfinishedSlotSummary(summary string, lang string) string {
 	default:
 		return summary
 	}
+}
+
+// localizedUnfinishedSlotSuffix keeps the ": <detail>" tail produced by
+// codingRuntimeProjectionSummary, using the CJK full-width colon when the
+// prefix itself was localized.
+func localizedUnfinishedSlotSuffix(rest, lang string) string {
+	if !strings.HasPrefix(rest, ": ") {
+		return rest
+	}
+	sep := ": "
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "zh") {
+		sep = "："
+	}
+	return sep + strings.TrimPrefix(rest, ": ")
 }
 
 func tokenUsageResponseFields(input, output int) []IMResponseField {
