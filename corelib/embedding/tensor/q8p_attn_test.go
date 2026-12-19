@@ -29,6 +29,9 @@ func TestQuantizeQ8ActSpanMatchesWhole(t *testing.T) {
 		if !PrepQ8ActTwoPass(&s1, &s2, M, K) {
 			t.Fatal("PrepQ8ActTwoPass refused")
 		}
+		if PrepQ8ActTwoPass(&s1, &s1, M, K) {
+			t.Fatal("PrepQ8ActTwoPass accepted aliased destinations")
+		}
 		nb := K / 32
 		for row := 0; row < M; row++ {
 			for h := 0; h < heads; h++ {

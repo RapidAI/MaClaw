@@ -75,6 +75,10 @@ type OpenItem struct {
 	Question string
 	SettleBy string
 	ClosedBy string
+	// Label is the normalized focus path a file-mutation open concerns (the
+	// failed tool's path). A sibling file tool only settles it by succeeding
+	// on that same file; empty for opens from tools without a focus path.
+	Label string
 }
 
 // WorkingState is the loop-owned task-turn workspace.
@@ -125,6 +129,23 @@ func NewWorkingState(goal string) *WorkingState {
 func GoalFromUserText(userText string) string {
 	text := strings.TrimSpace(userText)
 	if text == "" {
+		return "当前任务"
+	}
+	// A Markdown heading is a section label of a composed prompt, never a task
+	// statement. Start from the first content line so host scaffolding such as
+	// "## 宿主目标阶段" cannot become the working-state Goal that Next hints
+	// are built from.
+	started := false
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		text = trimmed
+		started = true
+		break
+	}
+	if !started {
 		return "当前任务"
 	}
 	cut := -1

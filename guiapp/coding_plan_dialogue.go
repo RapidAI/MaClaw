@@ -455,6 +455,7 @@ Or {"ok":false,"issues":[{"op":"insert|update|delete","target":"an existing step
 
 Judge the plan, not isolated words. Write change in the same language as the goal.
 Delete only a step the plan itself makes redundant. Do not drop a step the goal still needs.
+Step kind is a host role contract: explore steps run on a shell-free read-only explorer (read/search/list only — no builds, tests, compiler or toolchain checks); review steps are read-only but may run read-only diagnostic shell commands; implement and verify steps can edit files and run commands. If an explore step's description requires running commands, return an update issue that moves that work into a verify, implement or review step.
 The host applies your issues and reviews that updated plan again. Return {"ok":true} only when nothing important is still missing. Do not repeat an issue the current plan already states.
 Do not claim files were changed. No markdown.`
 

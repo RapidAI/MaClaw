@@ -206,6 +206,17 @@ func (s *Store) UpdateStatus(userID, goalID string, status Status, summary strin
 	if summary != "" {
 		g.Summary = summary
 	}
+	switch status {
+	case StatusFailed:
+		// Keep the verdict on the goal itself: continue clears Summary (the
+		// bar stops calling it failed), but the next attempt still needs to
+		// know what failed.
+		if reason := strings.TrimSpace(summary); reason != "" {
+			g.LastFailure = reason
+		}
+	case StatusComplete:
+		g.LastFailure = ""
+	}
 	g.UpdatedAt = now
 	bumpGoalState(g)
 	s.releaseAndPersistState(userID, g)
@@ -354,6 +365,8 @@ func (s *Store) ReleaseForContinue(userID, goalID string) bool {
 	g.Status = StatusActive
 	g.ConsecutiveNoToolTurns = 0
 	g.Summary = ""
+	// LastFailure is not cleared here: a continued failed goal carries the
+	// verdict into its prompts until a new plan or completion answers it.
 	if g.MaxTurns > 0 && g.TurnsUsed >= g.MaxTurns {
 		g.MaxTurns = 0
 	}
@@ -434,6 +447,10 @@ func (s *Store) SavePlanWithVerification(userID, goalID, understanding string, s
 	g.Steps = steps
 	g.AcceptanceCriteria = append([]string(nil), criteria...)
 	g.Phase = PhaseExecute
+	// A new plan answers an earlier failure: that reason no longer describes
+	// the plan the goal is running.
+	g.Summary = ""
+	g.LastFailure = ""
 	// A new plan replaces the old measurement. The gaps and facts of the
 	// previous plan described a plan that no longer exists, and reporting
 	// them beside the new one would be a lie. The round counter survives: a

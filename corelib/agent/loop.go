@@ -299,7 +299,14 @@ type ToolExecutionResult struct {
 	// FailureKind is a structured reason. Empty means an ordinary result.
 	// ToolFailureAdmissionMemory ends the turn.
 	FailureKind string
-	Outcome     ToolExecutionOutcome
+	// EndsGoalTurn marks a host-goal lifecycle result that closed (or stopped)
+	// the goal this turn was driving: complete, failed, paused, cleared, or a
+	// refusal that stopped it (the host's verifying rounds ran out). The
+	// outcome stays OK when the handler call landed and stays an error when
+	// the call was refused; either way the goal is closed, so the
+	// working-state done-check must not invent a continue directive after it.
+	EndsGoalTurn bool
+	Outcome      ToolExecutionOutcome
 	// ModelImages are screenshots (or other images) that should be shown to a
 	// vision-capable chat model on the next LLM round. They are never treated as
 	// user-facing outbound artifacts.
@@ -1859,6 +1866,11 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 	historyDelta = append(historyDelta, ConversationEntry{Role: "user", Content: userContent})
 	var displayReasoning strings.Builder
 	workingState := loadInitialWorkingState(cb)
+	// goalClosedInTurn records that a host-goal lifecycle tool ended the goal
+	// this turn was driving. The model still writes the closing reply; the
+	// working-state done-check nudge (and the Next directive it appends) must
+	// not push another tool round after that outcome.
+	goalClosedInTurn := false
 	sessionFacts := loadInitialSessionFacts(cb)
 	// optionalNotices are informational ask_user notices (requirement=optional).
 	// They are shown to the person and the loop keeps going without pausing.
@@ -1961,6 +1973,15 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 
 	totalToolCalls := 0
 	var lastNonEmptyContent string
+	// lastDeliverableContent is the last tool-free final answer the model
+	// wrote. Text that accompanies tool calls is running commentary: when a
+	// host nudge (done-check, lookup) draws an acknowledgement beside the next
+	// tool call and a later LLM call fails, the fallback answer must still be
+	// the deliverable the person already received, not that meta sentence.
+	var lastDeliverableContent string
+	// toolOutputRepairs counts corrective rounds already spent on upstream
+	// tool-output schema rejections in this loop.
+	toolOutputRepairs := 0
 	verificationProbeRoundUsed := false
 	verificationProbePending := false
 	verificationProbeFinalText := ""
@@ -3358,14 +3379,29 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				// retry has usually done real work in earlier rounds — files
 				// written, commands run — and reporting only the error turns
 				// that into an empty turn the reader cannot pick up from.
-				return finish(LoopResult{Text: StripThinkingTags(lastNonEmptyContent), Error: "cancelled during LLM retry", Err: err, Iterations: iteration, ToolCalls: totalToolCalls})
+				return finish(LoopResult{Text: StripThinkingTags(fallbackLoopText(lastDeliverableContent, lastNonEmptyContent)), Error: "cancelled during LLM retry", Err: err, Iterations: iteration, ToolCalls: totalToolCalls})
 			}
 			hostCanceledBeforeFinish = requestBaseCtx.Err() != nil
 			finishRequest(err)
 			if err != nil {
+				// A model-output schema rejection is a recoverable defect of the
+				// generated tool call, not an outage. Feed the validator's own
+				// answer back so the model can re-emit a valid call; a long coding
+				// task must not die on one malformed call. Bounded so a model that
+				// cannot produce a valid call still ends on the ordinary error.
+				if repairMsg, ok := toolOutputCorrectionPrompt(err, tools); ok && toolOutputRepairs < maxToolOutputRepairs && iteration+1 < maxIter && requestBaseCtx.Err() == nil && !cb.ShouldStop() {
+					toolOutputRepairs++
+					log.Printf("[agent-loop] upstream rejected the model's tool output (repair %d/%d); feeding the rejection back to the model: %v", toolOutputRepairs, maxToolOutputRepairs, err)
+					conversation = append(conversation, map[string]interface{}{
+						"role":    "user",
+						"content": repairMsg,
+					})
+					historyDelta = append(historyDelta, HostUserEntry(repairMsg))
+					continue
+				}
 				disposeSurface(ToolSurfaceTransportFailure)
 				log.Printf("[agent-loop] LLM call failed iteration=%d: %v", iteration, err)
-				return finish(LoopResult{Text: StripThinkingTags(lastNonEmptyContent), Error: fmt.Sprintf("LLM call failed: %s", llm.UserFacingError(err)), Err: err, Iterations: iteration, ToolCalls: totalToolCalls})
+				return finish(LoopResult{Text: StripThinkingTags(fallbackLoopText(lastDeliverableContent, lastNonEmptyContent)), Error: fmt.Sprintf("LLM call failed: %s", llm.UserFacingError(err)), Err: err, Iterations: iteration, ToolCalls: totalToolCalls})
 			}
 		} else {
 			// Every completed model-request path must provide either a consumable
@@ -4038,10 +4074,21 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		}
 		consecutiveEmpty = 0
 		consecutiveTruncatedEmpty = 0
+		// A usable response ends a run of upstream tool-output rejections.
+		// The corrective budget bounds one stuck streak, so a long loop that
+		// meets an occasional malformed call keeps its repair rounds.
+		toolOutputRepairs = 0
 		// A tool turn often copies its thinking into content. That monologue is
 		// not a reply to keep when a later nameless call ends the turn.
 		if answer := visibleAnswerBesideReasoning(visibleContent, reasoningContent); answer != "" {
 			lastNonEmptyContent = answer
+			// Only a tool-free response is a deliverable. Text beside a tool
+			// call (for example the model echoing a host nudge as its plan
+			// before a todo_write) must not replace the answer the person
+			// already received as the loop's fallback text.
+			if len(choice.Message.ToolCalls) == 0 {
+				lastDeliverableContent = answer
+			}
 		}
 
 		// Before committing a final text response, atomically close live-steer
@@ -4350,7 +4397,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				historyDelta = append(historyDelta, HostUserEntry(nudge))
 				continue
 			}
-			if ShouldBlockFinish(workingState, userText, attached) && iteration+1 < maxIter {
+			if !goalClosedInTurn && ShouldBlockFinish(workingState, userText, attached) && iteration+1 < maxIter {
 				disposeSurface(ToolSurfaceResponseSettled)
 				workingState.FinishNudges++
 				nudge := AppendNextHint(FinishNudgeMessage(), workingState)
@@ -4874,6 +4921,10 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			guardRejected := execResult.Outcome != ToolExecutionOutcomeOK && hostGuardRejection(result)
 			if !WorkingStateDisabled() && !replanSkip && !policyRejected && !guardRejected && !commitSkipped && workingState != nil {
 				wsBatch.note(workingState, tc.Function.Name, argsJSON, execResult.Outcome)
+				if execResult.EndsGoalTurn {
+					wsBatch.noteGoalClosed(workingState)
+					goalClosedInTurn = true
+				}
 			}
 			if toolExecuted && !replanSkip && !policyRejected && !guardRejected {
 				var admitted SessionFact
@@ -7975,6 +8026,16 @@ func promoteEmptyContentAnswer(content, reasoning, channel string, toolCalls int
 		return content
 	}
 	return reasoning
+}
+
+// fallbackLoopText picks the text an errored loop reports to its host. The
+// last tool-free deliverable wins over text that merely accompanied a tool
+// call; without one the caller's ordinary last content stands.
+func fallbackLoopText(deliverable, lastNonEmpty string) string {
+	if strings.TrimSpace(deliverable) != "" {
+		return deliverable
+	}
+	return lastNonEmpty
 }
 
 // visibleAnswerBesideReasoning keeps model content that is not a copy of the

@@ -6,6 +6,28 @@ type workingStateBatch struct {
 	lastFail     *RoundSignal
 	lastOK       *RoundSignal
 	trustedFocus bool
+	// goalClosed records that a host-goal lifecycle call ended the goal this
+	// batch was driving. The goal owns the loop; there is no next step to
+	// continue after it, whatever else failed in the batch.
+	goalClosed bool
+}
+
+// noteGoalClosed records a terminal/stopped host-goal result. It retires the
+// batch's progress signals so apply() clears Next instead of deriving a
+// continue directive from the goal tool's OK outcome.
+func (b *workingStateBatch) noteGoalClosed(state *WorkingState) {
+	if b == nil {
+		return
+	}
+	b.goalClosed = true
+	b.lastFail = nil
+	b.lastOK = nil
+	b.trustedFocus = false
+	if state != nil {
+		state.Next = ""
+		state.LastAction = ""
+		state.touch()
+	}
 }
 
 func loopPromptProfile(cb LoopCallbacks) PromptProfile {
@@ -142,6 +164,17 @@ func (b *workingStateBatch) note(state *WorkingState, name, argsJSON string, out
 
 func (b *workingStateBatch) apply(state *WorkingState) string {
 	if state == nil {
+		return ""
+	}
+	if b.goalClosed {
+		// noteGoalClosed already retired the open-loop continuation. Consume
+		// any pending signal so a later apply() cannot restore a Next hint.
+		b.lastFail = nil
+		b.lastOK = nil
+		b.trustedFocus = false
+		state.Next = ""
+		state.LastAction = ""
+		state.touch()
 		return ""
 	}
 	sig := b.lastOK

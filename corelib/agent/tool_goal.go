@@ -244,8 +244,14 @@ func toolGoalStep(store *goal.Store, args map[string]interface{}) string {
 		}
 		if step.Status == goal.StepFailed {
 			reason := fmt.Sprintf("步骤 %d 失败：%s", index, step.Result)
-			store.UpdateStatus("default", g.GoalID, goal.StatusFailed, reason)
-			return "错误: " + reason
+			// Recording the failure landed: the step is marked failed and the
+			// goal stops in the same call. Report it with the same vocabulary
+			// goal(action="fail") uses, so the host loop reads the goal as
+			// closed instead of an error it should retry.
+			if !store.UpdateStatus("default", g.GoalID, goal.StatusFailed, reason) {
+				return goal.GoalReplacedMessage("标记失败")
+			}
+			return toolGoalFailureReport(g, reason)
 		}
 		if step.Status == goal.StepProgress {
 			return fmt.Sprintf("步骤 %d 仍在进行\n下一轮继续这一步，不要开始下一步。", index)
@@ -296,6 +302,13 @@ func toolGoalFail(store *goal.Store, args map[string]interface{}) string {
 	if !store.UpdateStatus("default", g.GoalID, goal.StatusFailed, reason) {
 		return goal.GoalReplacedMessage("标记失败")
 	}
+	return toolGoalFailureReport(g, reason)
+}
+
+// toolGoalFailureReport is the landed failure report shared by the fail action
+// and a failed step report. Its first line is the goal tool's closing
+// contract, so both close the goal turn the same way.
+func toolGoalFailureReport(g *goal.Goal, reason string) string {
 	return fmt.Sprintf("目标失败: %s\n原因: %s", g.Objective, reason)
 }
 

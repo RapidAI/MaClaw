@@ -365,8 +365,12 @@ func (h *IMMessageHandler) goalStepForUser(userID string, args map[string]interf
 		}
 		if step.Status == goal.StepFailed {
 			reason := fmt.Sprintf("步骤 %d 失败：%s", index, step.Result)
-			h.goalFailForUser(userID, map[string]interface{}{"reason": reason})
-			return "错误: " + reason
+			// The failure was recorded and the goal stopped in the same call.
+			// Return goalFailForUser's own report: it is the landed failure
+			// vocabulary goal(action="fail") uses, so the loop reads the goal
+			// as closed, and a stale update still reports replaced instead of
+			// a failure that never landed.
+			return h.goalFailForUser(userID, map[string]interface{}{"reason": reason})
 		}
 		if h.app != nil && h.app.goalContinuation != nil {
 			h.app.goalContinuation.emitGoalStateChanged(userID, updated)
@@ -412,6 +416,11 @@ func (h *IMMessageHandler) goalFailForUser(userID string, args map[string]interf
 		return goal.GoalReplacedMessage("标记失败")
 	}
 	h.cancelGoalContinuation(userID)
+	// A failed goal owns no live step progress either: the finished checklist
+	// beside a failed goal kept the session looking like it was still running.
+	// Same closeout as completion; the handler here is the one that ran the
+	// tool call, so call it directly as well as through the state emit.
+	h.clearGoalFinishedCodingChecklist(userID)
 
 	// Notify frontend of terminal state
 	if h.app != nil && h.app.goalContinuation != nil {
@@ -671,6 +680,13 @@ func (h *IMMessageHandler) cancelGoalContinuation(userID string) {
 // GoalToolExecutionResult so it is not treated as a landed get.
 func goalToolCallFailed(text string) bool {
 	return agentruntime.GoalToolExecutionResult(text).Outcome != agent.ToolExecutionOutcomeOK
+}
+
+// goalToolResultEndsGoalTurn reports a landed goal lifecycle call that closed
+// (or stopped) the goal this turn was driving. The classifier lives in
+// corelib/agentruntime so every host surface reads the same contract.
+func goalToolResultEndsGoalTurn(text string) bool {
+	return agentruntime.GoalToolExecutionResult(text).EndsGoalTurn
 }
 
 func formatGoalPlanSavedText(g *goal.Goal, lang string) string {

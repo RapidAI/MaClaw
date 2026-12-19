@@ -915,13 +915,8 @@ func q8pChunkSize(total, nw int) int {
 	if chunk < 1 {
 		chunk = 1
 	}
-	if chunk < 4 {
-		if mc := total / (nw * 4); chunk < mc {
-			chunk = 4
-			if chunk > mc {
-				chunk = mc
-			}
-		}
+	if mc := total / (nw * 4); chunk < 4 && chunk < mc {
+		chunk = min(4, mc)
 	}
 	return chunk
 }

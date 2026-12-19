@@ -90,3 +90,76 @@ func TestAttnCausalTiledKVMatchesRowPath(t *testing.T) {
 		t.Logf("shape %+v: cos=%.9f maxDiff=%.2e", c, cos, maxDiff)
 	}
 }
+
+// TestAttnQKTailKernelsMatchFullBlock verifies that the 16-key and 32-key QK
+// tail kernels produce bit-identical scores to the 64-key kernel for every
+// key they cover, across every remainder mod 64 and single/multi-block tiles.
+func TestAttnQKTailKernelsMatchFullBlock(t *testing.T) {
+	if !AttnKTAvailable() {
+		t.Skip("no AVX-512 tiled attention on this CPU")
+	}
+	rng := rand.New(rand.NewSource(101))
+	const headDim = 128
+	scale := float32(1.0 / math.Sqrt(float64(headDim)))
+	totals := make([]int, 0, 140)
+	for total := 1; total <= 130; total++ {
+		totals = append(totals, total)
+	}
+	totals = append(totals, 191, 192, 255, 256, 257, 377)
+	for _, total := range totals {
+		nPad := (total + 63) &^ 63
+		nblk := nPad >> 6
+		kt := make([]float32, headDim*nPad)
+		for i := range kt {
+			kt[i] = rng.Float32()*2 - 1
+		}
+		q := make([]float32, 4*headDim)
+		for i := range q {
+			q[i] = rng.Float32()*2 - 1
+		}
+		ldS := nPad
+		full := make([]float32, 4*ldS)
+		for i := range full {
+			full[i] = 12345
+		}
+		attnQK4x64AVX512(&full[0], ldS*4, &q[0], &q[headDim], &q[2*headDim], &q[3*headDim], &kt[0], nPad*4, nblk, scale)
+		nFull := total >> 6
+		rem := total & 63
+		if rem == 0 {
+			continue
+		}
+		for _, tail := range []struct {
+			name string
+			step int
+			fn   func(out []float32, s0 int)
+		}{
+			{"16", 16, func(out []float32, s0 int) {
+				attnQK4x16AVX512(&out[s0], ldS*4, &q[0], &q[headDim], &q[2*headDim], &q[3*headDim], &kt[s0], nPad*4, scale)
+			}},
+			{"32", 32, func(out []float32, s0 int) {
+				attnQK4x32AVX512(&out[s0], ldS*4, &q[0], &q[headDim], &q[2*headDim], &q[3*headDim], &kt[s0], nPad*4, scale)
+			}},
+		} {
+			groups := (rem + tail.step - 1) / tail.step
+			got := make([]float32, 4*ldS)
+			for i := range got {
+				got[i] = 12345
+			}
+			if nFull > 0 {
+				attnQK4x64AVX512(&got[0], ldS*4, &q[0], &q[headDim], &q[2*headDim], &q[3*headDim], &kt[0], nPad*4, nFull, scale)
+			}
+			for g := 0; g < groups; g++ {
+				tail.fn(got, nFull<<6+g*tail.step)
+			}
+			limit := nFull<<6 + groups*tail.step
+			for r := 0; r < 4; r++ {
+				for s := 0; s < limit; s++ {
+					i := r*ldS + s
+					if math.Float32bits(got[i]) != math.Float32bits(full[i]) {
+						t.Fatalf("total=%d kernel=%s r=%d s=%d: tail %g != full %g", total, tail.name, r, s, got[i], full[i])
+					}
+				}
+			}
+		}
+	}
+}

@@ -68,6 +68,16 @@ func TestAttnCausalTiledKVQ8MatchesSeparate(t *testing.T) {
 				!equalI32(g1.C, w1.C) || !equalI32(g2.C, w2.C) {
 				t.Fatalf("shape %+v nw=%d: fused bytes differ from separate phases", c, nw)
 			}
+			if AttnCausalTiledKVQ8(&g1, &g1, qb, kb, vb, kt, c.seq, c.off, c.nHeads, c.nKV, nw) {
+				t.Fatalf("shape %+v nw=%d: aliased destinations accepted", c, nw)
+			}
+			var x1, x2 Q8Act
+			if !PrepQ8ActTwoPass(&x1, &x2, c.seq+1, qStride) {
+				t.Fatal("PrepQ8ActTwoPass refused")
+			}
+			if AttnCausalTiledKVQ8(&x1, &x2, qb, kb, vb, kt, c.seq, c.off, c.nHeads, c.nKV, nw) {
+				t.Fatalf("shape %+v nw=%d: M != seq accepted", c, nw)
+			}
 		}
 	}
 }

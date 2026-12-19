@@ -1878,6 +1878,7 @@ func buildGoalPlanCorrectionDisplay(g *goal.Goal) string {
 func buildGoalPlanPrompt(g *goal.Goal) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("[系统续接][plan] 先理解并分解目标，不要实现。\n\n目标：%s\n\n", g.Objective))
+	b.WriteString(goalFailureVerdictBlock(g))
 	b.WriteString("本轮只做规划：\n")
 	b.WriteString("1. 用你自己的话复述任务，确认你理解要交付的结果。\n")
 	b.WriteString("2. 把任务分解成有序、可独立执行的步骤。\n")
@@ -1911,9 +1912,29 @@ func capGoalPromptTail(s string, max int) string {
 	return "…" + string(runes[len(runes)-max:])
 }
 
+// goalFailureVerdictBlock renders the most recent failure verdict. Continue
+// clears Summary (the bar stops calling the goal failed), but LastFailure
+// stays on the row until a new plan or completion answers it — including
+// across a later pause or budget stop — so the continued turn acts on the
+// reason instead of repeating the same acceptance check.
+func goalFailureVerdictBlock(g *goal.Goal) string {
+	if g == nil {
+		return ""
+	}
+	failure := strings.TrimSpace(g.LastFailure)
+	if failure == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("最近一次失败结论：" + capGoalPromptTail(failure, 600) + "\n")
+	b.WriteString("这是失败后的续接。先判断失败原因：如果步骤或验收标准本身不成立，先用 goal(action=\"plan\", understanding, steps, acceptance_criteria) 修订计划，再按新计划执行；不要原样重复核对同一份验收标准。需要用户决定范围时调用 ask_user 确认。阻塞确实无法解除时再次调用 goal(action=\"fail\", reason) 并停止。\n\n")
+	return b.String()
+}
+
 func buildGoalExecutePrompt(g *goal.Goal) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("[系统续接][execute] 按步骤执行目标：%s\n\n", g.Objective))
+	b.WriteString(goalFailureVerdictBlock(g))
 	step, hasStep := g.CurrentStep()
 	if hasStep {
 		b.WriteString(fmt.Sprintf("本轮只能提交步骤 %d：%s。已完成的步骤不要再调用 goal。\n调用 goal(action=\"step\", index=%d, status=\"progress\" 或 \"done\", result=\"...\")。\n\n", step.Index, step.Title, step.Index))
@@ -2412,11 +2433,13 @@ func (e *GoalContinuationEngine) emitGoalStateChanged(userID string, g *goal.Goa
 	if e == nil || e.app == nil || g == nil {
 		return
 	}
-	// A completed goal no longer owns the live step checklist. Clear it before
-	// the state event so the panel and the goal bar retire together. If the
-	// closing turn writes one last todo, the post-turn terminal emit clears it
-	// again.
-	if g.Status == goal.StatusComplete && e.app.imHandler != nil {
+	// A finished goal no longer owns the live step checklist. Complete, failed,
+	// and a filled budget all stop the goal: leaving every row passed beside a
+	// stopped goal made the session look like it was still executing. Clear it
+	// before the state event so the panel and the goal bar retire together.
+	// If the closing turn writes one last todo, the post-turn terminal emit
+	// clears it again.
+	if g.IsTerminal() && e.app.imHandler != nil {
 		e.app.imHandler.clearGoalFinishedCodingChecklist(userID)
 	}
 	if e.app.ctx == nil {

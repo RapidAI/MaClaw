@@ -3577,10 +3577,11 @@ Rules:
 Preferred JSON schema:
 {"steps":[{"title":"...","description":"...","kind":"explore|implement|verify|review","files":["relative/path.go"],"depends_on":[1]}]}
 kind is the step role contract and is REQUIRED for every step:
-- "explore": read-only reconnaissance (read/search/list only, no edits, no writes)
+- "explore": read-only reconnaissance by a read-only explorer: read/search/list only (no edits, no writes) and NO shell/terminal — it cannot run commands, builds, tests, or compiler/toolchain checks such as g++ --version or cl
 - "implement": write code or files (default when omitted)
-- "verify": run commands/tests/builds to verify behavior (no source edits)
-- "review": read-only review of changes against the request
+- "verify": run commands/tests/builds and environment or toolchain probes to verify behavior (no source edits)
+- "review": read-only review of changes against the request (may run read-only diagnostic shell commands; no file edits)
+The host enforces kind: explore steps run with no shell and no write tools; implement/verify steps can edit files and run commands. Never put command execution (build, test, compiler or toolchain checks) in an explore step — put it in a verify or implement step, or in a review step when a read-only diagnostic check is enough.
 depends_on uses 1-based step indices and is optional.
 files is mandatory for an implement/verify step. It must list every intended
 project-relative file; use a trailing slash only for an explicit directory

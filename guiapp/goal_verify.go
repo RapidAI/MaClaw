@@ -207,6 +207,7 @@ func buildGoalVerifyPrompt(g *goal.Goal) string {
 	}
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("[系统续接][verify] 宿主核验没有通过，请修复后重新提交完成。\n\n目标：%s\n\n", g.Objective))
+	b.WriteString(goalFailureVerdictBlock(g))
 	b.WriteString("宿主自己执行了验证命令，下列验收标准没有通过实测：\n")
 	b.WriteString("<verifier_gaps>\n")
 	if g.Verification != nil {

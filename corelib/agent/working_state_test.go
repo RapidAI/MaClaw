@@ -430,6 +430,19 @@ func TestGoalFromUserText(t *testing.T) {
 	}
 }
 
+// TestGoalFromUserTextSkipsMarkdownHeadings keeps a composed prompt's section
+// label ("## 宿主目标阶段") from becoming the working-state Goal that Next
+// hints are built from.
+func TestGoalFromUserTextSkipsMarkdownHeadings(t *testing.T) {
+	prompt := "## 宿主目标阶段\n\n实现目标：交付 rune-math 包。当前第 7 轮。\n\n## 执行约束\n- 只改 rune-go"
+	if got := GoalFromUserText(prompt); got != "实现目标：交付 rune-math 包" {
+		t.Fatalf("heading became the goal: %q", got)
+	}
+	if got := GoalFromUserText("# 一\n## 二\n### 三"); got != "当前任务" {
+		t.Fatalf("heading-only prompt = %q", got)
+	}
+}
+
 func TestStripWorkingStateFromVisible(t *testing.T) {
 	leaked := "hello\n" + WorkingStateMarker + "\n目标: leaked"
 	got := StripWorkingStateFromVisible(leaked)

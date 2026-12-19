@@ -149,10 +149,16 @@ func TestQuantizeQ8ActTwoPassRejectsBadShapes(t *testing.T) {
 	if QuantizeQ8ActTwoPassParallel(d1, nil, a, 2, 64, 1) {
 		t.Fatal("accepted nil dst2")
 	}
+	if QuantizeQ8ActTwoPassParallel(d1, d1, a, 2, 64, 1) {
+		t.Fatal("accepted aliased destinations")
+	}
 	if RMSNormQuantTwoPass(d1, d2, a[:32], a[:64], 2, 64, 1e-6, 1) {
 		t.Fatal("accepted short x")
 	}
 	if RMSNormQuantTwoPass(d1, d2, a, a[:32], 2, 64, 1e-6, 1) {
 		t.Fatal("accepted short weight")
+	}
+	if RMSNormQuantTwoPass(d1, d1, a, a[:64], 2, 64, 1e-6, 1) {
+		t.Fatal("accepted aliased destinations")
 	}
 }

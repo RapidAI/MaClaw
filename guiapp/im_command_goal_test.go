@@ -296,6 +296,85 @@ func TestCodingGoalToolDefinitionAndExecute(t *testing.T) {
 	}
 }
 
+// TestGoalToolClosePropagatesTurnEnd pins the structured marker through both
+// coding tool boundaries: a landed goal fail ends the goal turn, so the agent
+// loop must not push another tool round after it.
+func TestGoalToolClosePropagatesTurnEnd(t *testing.T) {
+	const userID = "desktop-user:E:/goal-turn-end"
+	h := &IMMessageHandler{goalStore: goal.NewStore("")}
+	if created := h.toolGoalForUser(userID, map[string]interface{}{"action": "create", "objective": "提升推理性能"}); !strings.Contains(created, "目标已创建") {
+		t.Fatalf("create = %q", created)
+	}
+	sa := &CodingSubAgent{
+		handler:         h,
+		fullEnvironment: true,
+		loopCtx:         &LoopContext{UserID: userID},
+		exposeGoalTool:  true,
+	}
+	cb := &codingSubAgentCallbacks{subagent: sa}
+	failed := cb.executeToolStructuredCanonical("goal", `{"action":"fail","reason":"验收未过"}`)
+	if failed.Outcome != agent.ToolExecutionOutcomeOK || !failed.EndsGoalTurn {
+		t.Fatalf("goal fail = %+v", failed)
+	}
+	status := cb.executeToolStructuredCanonical("goal", `{"action":"get"}`)
+	if status.Outcome != agent.ToolExecutionOutcomeOK || status.EndsGoalTurn {
+		t.Fatalf("goal get = %+v", status)
+	}
+
+	remoteUser := "desktop-user:E:/goal-turn-end-remote"
+	if created := h.toolGoalForUser(remoteUser, map[string]interface{}{"action": "create", "objective": "提升推理性能"}); !strings.Contains(created, "目标已创建") {
+		t.Fatalf("remote create = %q", created)
+	}
+	remote := &RemoteCodingSubAgent{handler: h, loopCtx: &LoopContext{UserID: remoteUser}}
+	rcb := &remoteCodingCallbacks{task: "执行目标", agent: remote}
+	remoteFail := rcb.executeRemoteToolStructuredCanonical("goal", `{"action":"fail","reason":"验收未过"}`)
+	if remoteFail.Outcome != agent.ToolExecutionOutcomeOK || !remoteFail.EndsGoalTurn {
+		t.Fatalf("remote goal fail = %+v", remoteFail)
+	}
+	remoteStatus := rcb.executeRemoteToolStructuredCanonical("goal", `{"action":"get"}`)
+	if remoteStatus.Outcome != agent.ToolExecutionOutcomeOK || remoteStatus.EndsGoalTurn {
+		t.Fatalf("remote goal get = %+v", remoteStatus)
+	}
+
+	// A failed step report closes the goal in the same call, so the coding
+	// surface reports it as a landed closeout that ends the turn.
+	stepUser := "desktop-user:E:/goal-turn-end-step"
+	h.toolGoalForUser(stepUser, map[string]interface{}{"action": "create", "objective": "提升推理性能"})
+	stepGoal := h.getGoalStore().Get(stepUser)
+	if err := h.getGoalStore().SavePlan(stepUser, stepGoal.GoalID, "写接口", []goal.Step{{Title: "检查环境"}}, []string{"go test 通过"}); err != nil {
+		t.Fatal(err)
+	}
+	stepSub := &CodingSubAgent{
+		handler:         h,
+		fullEnvironment: true,
+		loopCtx:         &LoopContext{UserID: stepUser},
+		exposeGoalTool:  true,
+	}
+	stepCB := &codingSubAgentCallbacks{subagent: stepSub}
+	stepFail := stepCB.executeToolStructuredCanonical("goal", `{"action":"step","index":1,"status":"failed","result":"没有编译器"}`)
+	if stepFail.Outcome != agent.ToolExecutionOutcomeOK || !stepFail.EndsGoalTurn {
+		t.Fatalf("goal step fail = %+v", stepFail)
+	}
+
+	// A refusal that still stopped the goal (verifying rounds ran out) stays
+	// an error outcome but ends the turn.
+	verifyStore := goal.NewStore("")
+	vg, err := verifyStore.Set("verify-user", "修复构建")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision := goal.CompletionDecision{Gaps: []string{"构建通过"}}
+	for round := 1; round <= goal.MaxVerifyRounds; round++ {
+		goal.EnterVerifyPhase(verifyStore, "verify-user", vg, decision)
+		vg = verifyStore.Get("verify-user")
+	}
+	exhausted := goal.EnterVerifyPhase(verifyStore, "verify-user", vg, decision)
+	if !goalToolCallFailed(exhausted.Message) || !goalToolResultEndsGoalTurn(exhausted.Message) {
+		t.Fatalf("exhausted verify refusal = failed:%v endsTurn:%v text:%q",
+			goalToolCallFailed(exhausted.Message), goalToolResultEndsGoalTurn(exhausted.Message), exhausted.Message)
+	}
+}
+
 func TestGoalPlanWithoutActionKeepsDetailOnlySteps(t *testing.T) {
 	h := &IMMessageHandler{goalStore: goal.NewStore("")}
 	userID := "desktop-user:D:/goal-infer"
@@ -415,9 +494,15 @@ func TestGoalStepFailureFailsTheGoal(t *testing.T) {
 	if !strings.Contains(got, "步骤 1 失败") || !strings.Contains(got, "没有编译器") {
 		t.Fatalf("step fail = %q", got)
 	}
+	if goalToolCallFailed(got) || !goalToolResultEndsGoalTurn(got) {
+		t.Fatalf("failed step report must be a landed closing result: %q", got)
+	}
 	stored := h.getGoalStore().Get(userID)
 	if stored == nil || stored.Status != goal.StatusFailed || !strings.Contains(stored.Summary, "没有编译器") {
 		t.Fatalf("stored = %+v", stored)
+	}
+	if stored.LastFailure == "" || !strings.Contains(stored.LastFailure, "没有编译器") {
+		t.Fatalf("failed step verdict not kept on the goal: %+v", stored)
 	}
 }
 

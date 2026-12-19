@@ -49,6 +49,13 @@ type VerifyOutcome struct {
 	Rounds int
 }
 
+// VerifyRoundsExhaustedNotice closes the refusal returned when a goal spent
+// its verifying rounds without passing. EnterVerifyPhase stops the goal in
+// the same call, so the message carries this fixed line: it is the contract
+// the goal tool result classifier reads to end the host turn instead of
+// pushing another round at a goal that is already stopped.
+const VerifyRoundsExhaustedNotice = "宿主核验轮次已用尽，目标已停止。"
+
 // EnterVerifyPhase records the gaps and puts the goal back into the verifying
 // phase, so the next turn fixes what the host measured and asks to complete
 // again.
@@ -79,7 +86,7 @@ func EnterVerifyPhase(store *Store, userID string, g *Goal, decision CompletionD
 			store.UpdateStatus(userID, g.GoalID, StatusFailed, reason)
 		}
 		return VerifyOutcome{
-			Message: "错误: 不能完成目标\n" + reason + "\n宿主核验轮次已用尽，目标已停止。",
+			Message: "错误: 不能完成目标\n" + reason + "\n" + VerifyRoundsExhaustedNotice,
 			Status:  StatusFailed,
 			Rounds:  rounds,
 		}

@@ -260,6 +260,84 @@ func TestReleaseForContinueKeepsGoingAfterAnyStop(t *testing.T) {
 	}
 }
 
+// TestReleaseForContinueKeepsFailureVerdictUntilNewPlan pins the failure
+// contract: continue clears Summary so the bar stops calling the goal failed,
+// but the verdict stays on LastFailure so the next turn can act on it. A new
+// plan (and a completion) answers the old failure; a pause is not a verdict
+// on the plan and is cleared like before.
+func TestReleaseForContinueKeepsFailureVerdictUntilNewPlan(t *testing.T) {
+	s := NewStore("")
+	g, err := s.Set("user1", "ship it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SavePlan("user1", g.GoalID, "交付", []Step{{Title: "骨架"}}, []string{"能玩"}); err != nil {
+		t.Fatal(err)
+	}
+	const reason = "验收未过：rune-math 不在蓝本中"
+	s.UpdateStatus("user1", g.GoalID, StatusFailed, reason)
+	if !s.ReleaseForContinue("user1", g.GoalID) {
+		t.Fatal("failed goal should continue")
+	}
+	got := s.Get("user1")
+	if got.Status != StatusActive || got.Summary != "" {
+		t.Fatalf("failed continue kept the bar verdict: status=%s summary=%q", got.Status, got.Summary)
+	}
+	if got.LastFailure != reason {
+		t.Fatalf("failed continue dropped the verdict: last_failure=%q", got.LastFailure)
+	}
+	if err := s.SavePlan("user1", g.GoalID, "交付最小可玩版本", []Step{{Title: "收窄范围"}}, []string{"能玩"}); err != nil {
+		t.Fatal(err)
+	}
+	if got = s.Get("user1"); got.Summary != "" || got.LastFailure != "" {
+		t.Fatalf("new plan kept the old failure verdict: summary=%q last_failure=%q", got.Summary, got.LastFailure)
+	}
+	s.UpdateStatus("user1", g.GoalID, StatusPaused, "Auto-paused")
+	if !s.ReleaseForContinue("user1", g.GoalID) {
+		t.Fatal("paused goal should continue")
+	}
+	if got = s.Get("user1"); got.Summary != "" || got.LastFailure != "" {
+		t.Fatalf("paused continue kept a pause note or failure verdict: summary=%q last_failure=%q", got.Summary, got.LastFailure)
+	}
+	s.UpdateStatus("user1", g.GoalID, StatusFailed, "第二次失败")
+	s.UpdateStatus("user1", g.GoalID, StatusComplete, "done")
+	if got = s.Get("user1"); got.LastFailure != "" {
+		t.Fatalf("completion kept the failure verdict: %q", got.LastFailure)
+	}
+}
+
+// TestLastFailureSurvivesRestartUntilNewPlan pins that the verdict a continued
+// failed goal carries lives in the store row, not in process memory: a
+// reopened store still reads it until a new plan answers it.
+func TestLastFailureSurvivesRestartUntilNewPlan(t *testing.T) {
+	dir := t.TempDir()
+	s1 := NewStore(dir)
+	g, err := s1.Set("user1", "ship it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.SavePlan("user1", g.GoalID, "交付", []Step{{Title: "骨架"}}, []string{"能玩"}); err != nil {
+		t.Fatal(err)
+	}
+	const reason = "验收未过：蓝本里没有 rune-math"
+	s1.UpdateStatus("user1", g.GoalID, StatusFailed, reason)
+	if !s1.ReleaseForContinue("user1", g.GoalID) {
+		t.Fatal("failed goal should continue")
+	}
+	s2 := NewStore(dir)
+	got := s2.Get("user1")
+	if got == nil || got.Status != StatusActive || got.Summary != "" || got.LastFailure != reason {
+		t.Fatalf("reopened continued goal = %+v", got)
+	}
+	if err := s2.SavePlan("user1", g.GoalID, "收窄交付", []Step{{Title: "最小实现"}}, []string{"能玩"}); err != nil {
+		t.Fatal(err)
+	}
+	s3 := NewStore(dir)
+	if got = s3.Get("user1"); got == nil || got.LastFailure != "" {
+		t.Fatalf("reopened replanned goal kept the old failure: %+v", got)
+	}
+}
+
 func TestReleaseForContinueTokenWindowIsConstant(t *testing.T) {
 	s := NewStore("")
 	g, err := s.Set("user1", "ship it", WithTokenBudget(100))

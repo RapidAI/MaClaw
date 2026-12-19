@@ -118,6 +118,133 @@ qkt_done:
 	VZEROUPPER
 	RET
 
+// func attnQK4x16AVX512(out *float32, ldSBytes int, q0, q1, q2, q3 *float32, kt *float32, ktStrideBytes int, scale float32)
+//
+// Same out[r*ldS + s] = scale * dot(q_r, k_s) for 4 query rows and ONE group
+// of 16 keys: the tail variant of attnQK4x64AVX512. Each column accumulates
+// over d=0..127 in the identical order as the 64-key kernel, so the scores
+// are bit-identical for the keys it covers; it lets the last partial key
+// block compute only ceil(rem/16) groups instead of a full 64 keys.
+TEXT ·attnQK4x16AVX512(SB), NOSPLIT, $0-68
+	MOVQ out+0(FP), DI
+	MOVQ ldSBytes+8(FP), SI
+	MOVQ q0+16(FP), R8
+	MOVQ q1+24(FP), R9
+	MOVQ q2+32(FP), R10
+	MOVQ q3+40(FP), R11
+	MOVQ kt+48(FP), BX
+	MOVQ ktStrideBytes+56(FP), DX
+	VBROADCASTSS scale+64(FP), Z5
+	VPXORD Z0, Z0, Z0
+	VPXORD Z1, Z1, Z1
+	VPXORD Z2, Z2, Z2
+	VPXORD Z3, Z3, Z3
+	MOVQ $128, AX
+qt16_d:
+	VBROADCASTSS (R8), Z16
+	VBROADCASTSS (R9), Z17
+	VBROADCASTSS (R10), Z18
+	VBROADCASTSS (R11), Z19
+	VMOVUPS (BX), Z4
+	VFMADD231PS Z4, Z16, Z0
+	VFMADD231PS Z4, Z17, Z1
+	VFMADD231PS Z4, Z18, Z2
+	VFMADD231PS Z4, Z19, Z3
+	ADDQ $4, R8
+	ADDQ $4, R9
+	ADDQ $4, R10
+	ADDQ $4, R11
+	ADDQ DX, BX
+	DECQ AX
+	JNZ qt16_d
+	VMULPS Z5, Z0, Z0
+	VMULPS Z5, Z1, Z1
+	VMULPS Z5, Z2, Z2
+	VMULPS Z5, Z3, Z3
+	MOVQ DI, R8
+	LEAQ (R8)(SI*1), R9
+	LEAQ (R9)(SI*1), R10
+	LEAQ (R10)(SI*1), R11
+	VMOVUPS Z0, 0(R8)
+	VMOVUPS Z1, 0(R9)
+	VMOVUPS Z2, 0(R10)
+	VMOVUPS Z3, 0(R11)
+	VZEROUPPER
+	RET
+
+// func attnQK4x32AVX512(out *float32, ldSBytes int, q0, q1, q2, q3 *float32, kt *float32, ktStrideBytes int, scale float32)
+//
+// Tail variant of attnQK4x64AVX512 for ONE group of 32 keys (16-key tail
+// kernel frame): out[r*ldS + s] = scale * dot(q_r, k_s) for 4 query rows and
+// 32 keys, two 16-key column halves per row. Every column accumulates
+// d=0..127 in the identical order as the 64-key kernel, so the scores are
+// bit-identical for the keys it covers. A 32-key call holds eight independent
+// FMA chains (the 16-key kernel only four) and pays the call overhead once
+// per 32 keys instead of twice.
+TEXT ·attnQK4x32AVX512(SB), NOSPLIT, $0-68
+	MOVQ out+0(FP), DI
+	MOVQ ldSBytes+8(FP), SI
+	MOVQ q0+16(FP), R8
+	MOVQ q1+24(FP), R9
+	MOVQ q2+32(FP), R10
+	MOVQ q3+40(FP), R11
+	MOVQ kt+48(FP), BX
+	MOVQ ktStrideBytes+56(FP), DX
+	VBROADCASTSS scale+64(FP), Z24
+	VPXORD Z0, Z0, Z0
+	VPXORD Z1, Z1, Z1
+	VPXORD Z2, Z2, Z2
+	VPXORD Z3, Z3, Z3
+	VPXORD Z4, Z4, Z4
+	VPXORD Z5, Z5, Z5
+	VPXORD Z6, Z6, Z6
+	VPXORD Z7, Z7, Z7
+	MOVQ $128, AX
+qk32_d:
+	VBROADCASTSS (R8), Z20
+	VBROADCASTSS (R9), Z21
+	VBROADCASTSS (R10), Z22
+	VBROADCASTSS (R11), Z23
+	VMOVUPS (BX), Z16
+	VMOVUPS 64(BX), Z17
+	VFMADD231PS Z16, Z20, Z0
+	VFMADD231PS Z17, Z20, Z1
+	VFMADD231PS Z16, Z21, Z2
+	VFMADD231PS Z17, Z21, Z3
+	VFMADD231PS Z16, Z22, Z4
+	VFMADD231PS Z17, Z22, Z5
+	VFMADD231PS Z16, Z23, Z6
+	VFMADD231PS Z17, Z23, Z7
+	ADDQ $4, R8
+	ADDQ $4, R9
+	ADDQ $4, R10
+	ADDQ $4, R11
+	ADDQ DX, BX
+	DECQ AX
+	JNZ qk32_d
+	VMULPS Z24, Z0, Z0
+	VMULPS Z24, Z1, Z1
+	VMULPS Z24, Z2, Z2
+	VMULPS Z24, Z3, Z3
+	VMULPS Z24, Z4, Z4
+	VMULPS Z24, Z5, Z5
+	VMULPS Z24, Z6, Z6
+	VMULPS Z24, Z7, Z7
+	MOVQ DI, R8
+	LEAQ (R8)(SI*1), R9
+	LEAQ (R9)(SI*1), R10
+	LEAQ (R10)(SI*1), R11
+	VMOVUPS Z0, 0(R8)
+	VMOVUPS Z1, 64(R8)
+	VMOVUPS Z2, 0(R9)
+	VMOVUPS Z3, 64(R9)
+	VMOVUPS Z4, 0(R10)
+	VMOVUPS Z5, 64(R10)
+	VMOVUPS Z6, 0(R11)
+	VMOVUPS Z7, 64(R11)
+	VZEROUPPER
+	RET
+
 // func attnPV4x128AVX512(out *float32, outStrideBytes int, p0, p1, p2, p3 *float32, v *float32, vStrideBytes int, n int, invs *float32)
 //
 // out[r][0:128] = invs[r] * sum_{s<n} p_r[s] * v[s][0:128] for four rows.

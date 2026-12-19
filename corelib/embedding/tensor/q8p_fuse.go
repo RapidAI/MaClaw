@@ -33,10 +33,11 @@ func prepQ8ActDims(d *Q8Act, M, K, nb int) {
 // QuantizeQ8ActTwoPassParallel quantizes a[M×K] into dst1 and its residual
 // a − dequant(dst1) into dst2 in one pass over a. Rows split across up to
 // maxWorkers pool workers; the output bytes match
-// QuantizeQ8ActParallel followed by QuantizeQ8ActResidualParallel.
-// False means this build has no fused kernel and the caller keeps two passes.
+// QuantizeQ8ActParallel followed by QuantizeQ8ActResidualParallel. dst1 and
+// dst2 must be distinct buffers. False means this build has no fused kernel
+// (or dst1 aliases dst2) and the caller keeps two passes.
 func QuantizeQ8ActTwoPassParallel(dst1, dst2 *Q8Act, a []float32, M, K, maxWorkers int) bool {
-	if !q8pFuseAvailable() || dst1 == nil || dst2 == nil || M <= 0 || K <= 0 || K%32 != 0 ||
+	if !q8pFuseAvailable() || dst1 == nil || dst2 == nil || dst1 == dst2 || M <= 0 || K <= 0 || K%32 != 0 ||
 		len(a) < M*K {
 		return false
 	}
@@ -68,11 +69,12 @@ func QuantizeQ8ActTwoPassParallel(dst1, dst2 *Q8Act, a []float32, M, K, maxWorke
 
 // RMSNormQuantTwoPass computes out = RMSNorm(x)·weight for M rows of K and
 // quantizes out into dst1 plus its residual into dst2, block by block, without
-// materializing the normalized float rows. x and weight are read-only. The
-// quantized bytes match RMSNormRows followed by the two quantizers.
-// False means this build has no fused kernel; the caller keeps the phases.
+// materializing the normalized float rows. x and weight are read-only and
+// dst1/dst2 must be distinct buffers. The quantized bytes match RMSNormRows
+// followed by the two quantizers. False means this build has no fused kernel
+// (or dst1 aliases dst2); the caller keeps the phases.
 func RMSNormQuantTwoPass(dst1, dst2 *Q8Act, x, weight []float32, M, K int, eps float32, maxWorkers int) bool {
-	if !q8pFuseAvailable() || dst1 == nil || dst2 == nil || M <= 0 || K <= 0 || K%32 != 0 || K%16 != 0 ||
+	if !q8pFuseAvailable() || dst1 == nil || dst2 == nil || dst1 == dst2 || M <= 0 || K <= 0 || K%32 != 0 || K%16 != 0 ||
 		len(x) < M*K || len(weight) < K {
 		return false
 	}

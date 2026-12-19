@@ -511,6 +511,11 @@ const (
 type codingToolExecutionResult struct {
 	Text    string
 	Outcome codingToolOutcome
+	// EndsGoalTurn marks a host-goal lifecycle call that closed (or stopped)
+	// the goal, whether the call landed or was refused after stopping it. It
+	// rides through to the agent loop so the working-state done-check does not
+	// push another tool round after it.
+	EndsGoalTurn bool
 	// Stdout and Stderr are the raw streams of a command-backed tool. The
 	// git diff uses them to present git's own output the way the shared
 	// contract does, instead of the shell wrapper's join.
@@ -1312,6 +1317,27 @@ func collectSubAgentAudit(cb *codingSubAgentCallbacks) codingSubAgentAudit {
 type codingFileLineBaseline struct {
 	Path string
 	Text string
+}
+
+// ActiveWorkingStateGoal projects the host /goal objective for a goal
+// continuation coding task, so the working-state Goal is the objective the
+// host is driving instead of the first line of the phase prompt.
+func (c *codingSubAgentCallbacks) ActiveWorkingStateGoal() string {
+	if c == nil || c.subagent == nil || c.subagent.handler == nil {
+		return ""
+	}
+	if goalContinuationSource(c.task, c.reqCtx) == "" {
+		return ""
+	}
+	h := c.subagent.handler
+	owner := codingRoleSnapshotOwner(c.subagent)
+	if owner == "" {
+		owner = strings.TrimSpace(h.lastUserID)
+	}
+	if g := h.goalAddressFor(owner).goal; g != nil && g.ShouldContinue() {
+		return strings.TrimSpace(g.Objective)
+	}
+	return ""
 }
 
 type codingSubAgentCallbacks struct {
@@ -2966,7 +2992,7 @@ func (c *codingSubAgentCallbacks) executeToolStructuredCanonical(name, argsJSON 
 		outcome = agent.ToolExecutionOutcomeError
 	}
 
-	return agent.ToolExecutionResult{Result: result.Text, Outcome: outcome}
+	return agent.ToolExecutionResult{Result: result.Text, Outcome: outcome, EndsGoalTurn: result.EndsGoalTurn}
 }
 
 func (c *codingSubAgentCallbacks) RepairStoredToolCallArguments(argsJSON string) (string, string, bool) {
@@ -3650,7 +3676,12 @@ func (c *codingSubAgentCallbacks) executeGoalTool(args map[string]interface{}) c
 		// the turn cannot see.
 		c.subagent.noteGoalPhaseReceipt(goalPhaseReceiptForArgs(args))
 	}
-	return codingToolExecutionResult{Text: text, Outcome: outcome}
+	// A refusal can still stop the goal (the host's verifying rounds ran out),
+	// so the end-of-turn marker is read on both outcomes: dropping it beside
+	// the error outcome would let the working-state done-check push another
+	// round at a closed goal.
+	endsGoalTurn := goalToolResultEndsGoalTurn(text)
+	return codingToolExecutionResult{Text: text, Outcome: outcome, EndsGoalTurn: endsGoalTurn}
 }
 
 func rejectInvalidCodingSubAgentToolArgumentTypes(name string, args map[string]interface{}) (codingToolExecutionResult, bool) {
@@ -19943,6 +19974,9 @@ func buildLocalInspectionRoleSystemPrompt(projectPath string, role codingSubAgen
 `)
 	if role == codingRoleReviewer {
 		b.WriteString("- bash：诊断与验证命令（不要用 shell 改写文件或 Git 工作区）\n")
+	}
+	if role == codingRoleExplorer {
+		b.WriteString("- 本角色没有 shell/终端/编译工具：不能运行命令或编译，也无法检测编译器或依赖版本。需要运行命令才能完成的子项（版本检测、编译、测试）不属于只读探查步骤：请在结论里明确标注交给后续 verify/implement 步骤，不要写成已完成\n")
 	}
 	b.WriteString(`
 ## 工作规范

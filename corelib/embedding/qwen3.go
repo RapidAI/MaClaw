@@ -28,6 +28,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -571,8 +572,12 @@ func (q *Qwen3Embedder) embed(ctx context.Context, text string, maxWorkers int) 
 	return out, nil
 }
 
-// EmbedBatch embeds texts in parallel (up to min(NumCPU, 8) goroutines,
-// single-threaded kernels each; all cores on Apple Silicon, see qwen3BatchWorkers).
+// EmbedBatch embeds texts in parallel (up to min(NumCPU, GOMAXPROCS, 16)
+// texts in flight unless MACLAW_QWEN3_BATCH_WORKERS overrides; see
+// qwen3BatchWorkers and qwen3BatchPlan). A batch smaller than the worker
+// budget gives each text ceil(budget/texts) kernel threads instead of
+// leaving cores idle; larger batches keep one thread per text and dispatch
+// the longest texts first (qwen3BatchOrder) to shorten the batch tail.
 func (q *Qwen3Embedder) EmbedBatch(texts []string) ([][]float32, error) {
 	results := make([][]float32, len(texts))
 	if len(texts) <= 1 {
@@ -593,10 +598,8 @@ func (q *Qwen3Embedder) EmbedBatch(texts []string) ([][]float32, error) {
 			return res, nil
 		}
 	}
-	workers := qwen3BatchWorkers()
-	if workers > len(texts) {
-		workers = len(texts)
-	}
+	workers, perText := qwen3BatchPlan(len(texts), qwen3BatchWorkers())
+	order := qwen3BatchOrder(texts, workers)
 	errs := make([]error, len(texts))
 	next := make(chan int)
 	var wg sync.WaitGroup
@@ -605,12 +608,22 @@ func (q *Qwen3Embedder) EmbedBatch(texts []string) ([][]float32, error) {
 		go func() {
 			defer wg.Done()
 			for i := range next {
-				results[i], errs[i] = q.EmbedConcurrent(texts[i])
+				if perText == 1 {
+					results[i], errs[i] = q.EmbedConcurrent(texts[i])
+				} else {
+					results[i], errs[i] = q.embed(context.Background(), texts[i], perText)
+				}
 			}
 		}()
 	}
-	for i := range texts {
-		next <- i
+	if order == nil {
+		for i := range texts {
+			next <- i
+		}
+	} else {
+		for _, i := range order {
+			next <- i
+		}
 	}
 	close(next)
 	wg.Wait()
@@ -820,7 +833,8 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 		// activations when the tiled kernel's fused epilogue exists: the float
 		// attention matrix and the separate quantize phase disappear. The short
 		// per-row path keeps the separate quantizer (measured slower inline).
-		fusedAttnQ := tp.o && qwen3FusedQuant && qwen3FusedAttnQ && seq >= qwen3AttnTiledMinSeq &&
+		fusedAttnQ := tp.o && qwen3FusedQuant && qwen3FusedAttnQ && hp.HeadDim == 128 &&
+			seq >= qwen3AttnTiledMinSeq &&
 			tensor.AttnQ8TwoPassAvailable() && tensor.AttnKTAvailable() &&
 			qwen3AttnTile && qwen3AttnTiled && !tensor.AttnTile4Available()
 		for li := range q.layers {
@@ -894,7 +908,7 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 				})
 				a2 = quant(normed, dim, tp.gu)
 			}
-			if qwen3FusedFFN && tp.gu && tp.down && a2 != nil &&
+			if qwen3FusedFFN && qwen3FusedQuant && tp.gu && tp.down && a2 != nil &&
 				tensor.MatMulQ8PMultiTwoSilu(&s.ffnAct, &s.ffnAct2, act, a2, l.pg, l.pu, maxWorkers) {
 				// The gate/up GEMM drained into the down projection's
 				// activations: the float gate/up buffers stay untouched and
@@ -1215,7 +1229,8 @@ var qwen3FusedNorm = os.Getenv("MACLAW_QWEN3_FUSE_NORM") != "0"
 // qwen3FusedFFN folds the gate/up projections, SiLU(g)*u and the two-pass
 // activation quantization into one dispatch that writes the down-projection
 // activations straight from the 4x32 tiles
-// (MACLAW_QWEN3_FUSE_FFN=0 keeps the separate phases for A/B).
+// (MACLAW_QWEN3_FUSE_FFN=0 keeps the separate phases for A/B). It needs the
+// fused quantizer, so MACLAW_QWEN3_FUSE_QUANT=0 disables both.
 var qwen3FusedFFN = os.Getenv("MACLAW_QWEN3_FUSE_FFN") != "0"
 
 // qwen3FusedAttnQ folds the attention output's two-pass activation
@@ -1244,19 +1259,186 @@ var qwen3AttnPool = func() bool {
 	return os.Getenv("MACLAW_QWEN3_ATTN_POOL") != "0"
 }()
 
-// qwen3BatchWorkers: EmbedBatch parallelism (texts in flight, each with
-// single-threaded kernels). MACLAW_QWEN3_BATCH_WORKERS overrides; default
-// min(NumCPU, 8).
+// qwen3BatchMaxWorkers caps EmbedBatch text-level parallelism. A batch that
+// fills the budget runs one single-threaded forward per text, so the logical
+// CPU count (SMT siblings included) is the width that feeds every pipeline;
+// past 16 the gain disappears. Smaller batches split this budget across
+// kernel threads per text (qwen3BatchPlan).
+const qwen3BatchMaxWorkers = 16
+
+// qwen3BatchWorkers: EmbedBatch text-level parallelism. MACLAW_QWEN3_BATCH_WORKERS
+// overrides; default min(NumCPU, GOMAXPROCS, 16). Batches that fill the budget
+// run single-threaded texts; smaller batches share the budget per text
+// (qwen3BatchPlan).
+//
+// Measured on Ryzen 7 8745HS (8C/16T, AVX-512) with Qwen3-Embedding-0.6B Q8_0,
+// interleaved ABBA blocks, 24 short texts (456 tokens) and 16 medium texts
+// (2124 tokens), median EmbedBatch latency (MACLAW_QWEN3_BATCH_WORKERS pins
+// the text count):
+//
+//	workers   short      medium
+//	8         623.7ms    2794.3ms
+//	12        533.5ms    2736.3ms
+//	16        472.6ms    2179.8ms
+//	20        477.2ms    -
+//
+// The old min(NumCPU, 8) cap left SMT siblings idle while each
+// single-threaded text forward was latency-bound on the Q8P tiles. Apple
+// Silicon already used the 16 cap for the same reason (E-cores add ~10%
+// throughput: M4 4P+6E, 8 workers 20.6 → 10 workers 22.8 items/s); it is
+// now the shared default. GOMAXPROCS is a hard ceiling, matching
+// EmbedThreads.
+//
+// Batches smaller than the budget used to run only len(texts) single-threaded
+// forwards and left the remaining threads idle. On the same host, ABBA blocks
+// with per-text workers from qwen3BatchPlan (24 short / 132-token medium
+// texts, variable lengths; bit-identical output): 2 texts p=8 -62%/-76%,
+// 4 texts p=4 -46%/-61%, 8 texts p=2 -36%/-31%, 12 texts p=2 -20%/-15%,
+// 15 texts p=2 -16%/-7%.
 func qwen3BatchWorkers() int {
-	if v, err := strconv.Atoi(os.Getenv("MACLAW_QWEN3_BATCH_WORKERS")); err == nil && v > 0 {
+	return resolveQwen3BatchWorkers(
+		os.Getenv("MACLAW_QWEN3_BATCH_WORKERS"),
+		runtime.NumCPU(),
+		runtime.GOMAXPROCS(0),
+	)
+}
+
+// qwen3BatchPlan splits the EmbedBatch worker budget across a batch of texts.
+// A batch that fills the budget keeps one single-threaded kernel per text;
+// a smaller batch cannot occupy the cores that way (each text forward is
+// latency-bound on the Q8P tiles), so each text gets ceil(budget/texts)
+// kernel threads instead. Returning the plan as a pure function keeps it
+// testable without a model.
+func qwen3BatchPlan(texts, budget int) (workers, perText int) {
+	if texts <= 0 {
+		return 0, 1
+	}
+	if budget < 1 {
+		budget = 1
+	}
+	if texts >= budget {
+		return budget, 1
+	}
+	return texts, (budget-1)/texts + 1
+}
+
+// qwen3BatchThreads splits a small batch's thread budget (texts*perText, the
+// same total as the equal split) across its texts in proportion to their
+// length, so a long text is not starved by an equal share while short texts
+// finish early. Each text keeps at least one thread and at most maxPer (the
+// kernel worker-pool width); leftover slots go to the largest weight per
+// thread, and minimum-one allocations over budget trim the least valuable
+// threads first. Returns nil when the batch already runs one thread per text.
+func qwen3BatchThreads(texts []string, perText, maxPer int) []int {
+	n := len(texts)
+	if n <= 1 || perText <= 1 {
+		return nil
+	}
+	if maxPer < 1 {
+		maxPer = 1
+	}
+	total := n * perText
+	w := make([]int64, n)
+	var sum int64
+	for i, t := range texts {
+		wi := int64(len(t))
+		if wi < 1 {
+			wi = 1
+		}
+		w[i] = wi
+		sum += wi
+	}
+	ps := make([]int, n)
+	used := 0
+	for i := range ps {
+		p := int(int64(total) * w[i] / sum)
+		if p < 1 {
+			p = 1
+		}
+		if p > maxPer {
+			p = maxPer
+		}
+		ps[i] = p
+		used += p
+	}
+	// Minimum-one shares can overshoot the budget on a very skewed batch:
+	// trim the threads with the smallest weight per thread first.
+	for used > total {
+		worst := -1
+		for i := range ps {
+			if ps[i] <= 1 {
+				continue
+			}
+			if worst < 0 || w[i]*int64(ps[worst]) < w[worst]*int64(ps[i]) {
+				worst = i
+			}
+		}
+		if worst < 0 {
+			break
+		}
+		ps[worst]--
+		used--
+	}
+	// Floor division leaves slots unused: give them to the text with the
+	// largest weight per thread that is still below the per-text cap.
+	for used < total {
+		best := -1
+		for i := range ps {
+			if ps[i] >= maxPer {
+				continue
+			}
+			if best < 0 || w[i]*int64(ps[best]) > w[best]*int64(ps[i]) {
+				best = i
+			}
+		}
+		if best < 0 {
+			break
+		}
+		ps[best]++
+		used++
+	}
+	return ps
+}
+
+// qwen3BatchOrder returns the dispatch order for a batch larger than the
+// worker budget: longest texts first, so a long text never starts in the last
+// round and stretches the tail. It returns nil when the whole batch fits the
+// budget (every text starts at once and ordering cannot change wall time).
+//
+// Measured on Ryzen 7 8745HS with Qwen3-Embedding-0.6B Q8_0, interleaved ABBA
+// blocks on 20..160-word texts, bit-identical output: mixed lengths 32 texts
+// -5.5%, 64 texts -9.4%; ascending lengths 32 texts -11.5%.
+func qwen3BatchOrder(texts []string, workers int) []int {
+	if len(texts) <= 1 || workers >= len(texts) {
+		return nil
+	}
+	order := make([]int, len(texts))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		return len(texts[order[a]]) > len(texts[order[b]])
+	})
+	return order
+}
+
+// resolveQwen3BatchWorkers is the pure policy behind qwen3BatchWorkers
+// (tests call it directly with synthetic CPU shapes).
+func resolveQwen3BatchWorkers(env string, numCPU, maxprocs int) int {
+	if v, err := strconv.Atoi(strings.TrimSpace(env)); err == nil && v > 0 {
 		return v
 	}
-	if runtime.GOARCH == "arm64" && runtime.GOOS == "darwin" {
-		// Apple Silicon: E-cores add ~10% throughput on top of the P-cores
-		// (M4 4P+6E: 8 workers 20.6 → 10 workers 22.8 items/s).
-		return min(runtime.NumCPU(), 16)
+	width := numCPU
+	if maxprocs > 0 && width > maxprocs {
+		width = maxprocs
 	}
-	return min(runtime.NumCPU(), 8)
+	if width > qwen3BatchMaxWorkers {
+		width = qwen3BatchMaxWorkers
+	}
+	if width < 1 {
+		width = 1
+	}
+	return width
 }
 
 // addNormedRows adds RMSNorm(x_r)·outputNorm of rows 0..seq-1 into sum (tmp: dim scratch).

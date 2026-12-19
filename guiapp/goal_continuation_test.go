@@ -1151,6 +1151,41 @@ func TestGoalExecutePromptDoesNotShowAZeroTurnCap(t *testing.T) {
 	}
 }
 
+// TestBuildGoalExecutePromptCarriesFailureVerdict pins the failed-continuation
+// prompt: after the user continues a failed goal, the turn reads the failure
+// reason and has a way out (revise plan, ask the user, fail and stop) instead
+// of repeating the acceptance check that just failed. A new plan answers it.
+func TestBuildGoalExecutePromptCarriesFailureVerdict(t *testing.T) {
+	store := goal.NewStore("")
+	g, err := store.Set("user", "做游戏")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePlan("user", g.GoalID, "交付游戏", []goal.Step{{Title: "骨架"}}, []string{"能玩"}); err != nil {
+		t.Fatal(err)
+	}
+	const reason = "验收未过：蓝本里没有 rune-math"
+	store.UpdateStatus("user", g.GoalID, goal.StatusFailed, reason)
+	if !store.ReleaseForContinue("user", g.GoalID) {
+		t.Fatal("failed goal should continue")
+	}
+	prompt := buildGoalExecutePrompt(store.Get("user"))
+	if !strings.Contains(prompt, "最近一次失败结论") || !strings.Contains(prompt, reason) {
+		t.Fatalf("continued prompt lost the failure verdict: %s", prompt)
+	}
+	for _, want := range []string{`goal(action="plan"`, "ask_user", `goal(action="fail"`} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("continued prompt missing %q: %s", want, prompt)
+		}
+	}
+	if err := store.SavePlan("user", g.GoalID, "收窄交付", []goal.Step{{Title: "最小实现"}}, []string{"能玩"}); err != nil {
+		t.Fatal(err)
+	}
+	if prompt = buildGoalExecutePrompt(store.Get("user")); strings.Contains(prompt, reason) || strings.Contains(prompt, "最近一次失败结论") {
+		t.Fatalf("new plan still carried the old failure: %s", prompt)
+	}
+}
+
 func TestLateRetryableTurnErrorDoesNotReplaceSuccessor(t *testing.T) {
 	userID := "goal-late-retry"
 	store := goal.NewStore("")

@@ -166,6 +166,9 @@ func TestEnterVerifyPhaseStopsAfterMaxRounds(t *testing.T) {
 	if !strings.Contains(outcome.Message, "错误: 不能完成目标") {
 		t.Fatalf("message = %q", outcome.Message)
 	}
+	if !strings.Contains(outcome.Message, VerifyRoundsExhaustedNotice) {
+		t.Fatalf("message must carry the stop notice the tool classifier reads: %q", outcome.Message)
+	}
 }
 
 // TestSavePlanWithVerificationDropsThePreviousMeasurement keeps a re-plan

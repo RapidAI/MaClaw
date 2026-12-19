@@ -11,6 +11,12 @@ import (
 func attnQK4x64AVX512(out *float32, ldSBytes int, q0, q1, q2, q3 *float32, kt *float32, ktStrideBytes int, nblk int, scale float32)
 
 //go:noescape
+func attnQK4x16AVX512(out *float32, ldSBytes int, q0, q1, q2, q3 *float32, kt *float32, ktStrideBytes int, scale float32)
+
+//go:noescape
+func attnQK4x32AVX512(out *float32, ldSBytes int, q0, q1, q2, q3 *float32, kt *float32, ktStrideBytes int, scale float32)
+
+//go:noescape
 func attnPV4x128AVX512(out *float32, outStrideBytes int, p0, p1, p2, p3 *float32, v *float32, vStrideBytes int, n int, invs *float32)
 
 var attnKTAvail = hasAVX512
@@ -22,7 +28,7 @@ var attnKTAvail = hasAVX512
 // of AttnKTScratch(off+seq, nKV) floats.
 //
 // The KV transpose is done once per call (parallel over KV heads and 16-dim
-// blocks); attention units are (KV head, equal-causal-cost row chunk) so a
+// blocks); attention units are (query head, equal-causal-cost row chunk) so a
 // worker keeps one head's K/V in L2 while it walks consecutive 4-row tiles.
 func AttnCausalTiledKV(out, qb, kb, vb, kt []float32, seq, off, nHeads, nKV, maxWorkers int) {
 	attnCausalTiledKV(out, nil, nil, qb, kb, vb, kt, seq, off, nHeads, nKV, maxWorkers)
@@ -32,18 +38,19 @@ func AttnCausalTiledKV(out, qb, kb, vb, kt []float32, seq, off, nHeads, nKV, max
 // quantizer fused into the P·V epilogue: every finished (row, head) outcome is
 // quantized straight into dst1/dst2 (a head is four whole 32-float quantizer
 // blocks) and the float [seq][qDim] output matrix is never written. dst1/dst2
-// come from PrepQ8ActTwoPass with K = nHeads*128. The bytes match
+// come from PrepQ8ActTwoPass with M = seq and K = nHeads*128 (their padded
+// rows stay zeroed); dst1 and dst2 must be distinct buffers. The bytes match
 // AttnCausalTiledKV followed by QuantizeQ8ActTwoPassParallel. False means this
 // build, CPU or shape cannot fuse; the caller keeps the separate phases.
 func AttnCausalTiledKVQ8(dst1, dst2 *Q8Act, qb, kb, vb, kt []float32, seq, off, nHeads, nKV, maxWorkers int) bool {
 	const headDim = 128
-	if !q8pFuseAvailable() || dst1 == nil || dst2 == nil || seq <= 0 || off < 0 ||
+	if !q8pFuseAvailable() || dst1 == nil || dst2 == nil || dst1 == dst2 || seq <= 0 || off < 0 ||
 		nHeads <= 0 || nKV <= 0 || nHeads%nKV != 0 {
 		return false
 	}
 	kDim := nHeads * headDim
 	if dst1.K != kDim || dst2.K != kDim || dst1.NB != nHeads*4 || dst2.NB != nHeads*4 ||
-		dst1.M < seq || dst2.M < seq ||
+		dst1.M != seq || dst2.M != seq ||
 		len(dst1.Q) < seq*kDim || len(dst2.Q) < seq*kDim ||
 		len(dst1.S) < seq*dst1.NB || len(dst2.S) < seq*dst2.NB ||
 		len(dst1.C) < seq*dst1.NB || len(dst2.C) < seq*dst2.NB {
@@ -131,7 +138,10 @@ func attnCausalTiledKV(out []float32, dst1, dst2 *Q8Act, qb, kb, vb, kt []float3
 	// multiplies the unit count by the group size, which keeps the tail of the
 	// work-stealing schedule small while every unit still walks consecutive
 	// 4-row tiles of one head. 16*workers units measured best on the 12-worker
-	// pool (the per-unit tail is ~1/16 of a worker's share).
+	// pool (the per-unit tail is ~1/16 of a worker's share). Grouping the query
+	// heads of one KV head into a single unit (so K/V stay in L2 across the
+	// group) measured 2-4% slower on seq 130-377: the kernel is compute-bound
+	// and the finer chunks only add schedule overhead.
 	const unitFactor = 16
 	nChunks := 1
 	if workers > 1 && seq >= 16 {
@@ -167,9 +177,22 @@ func attnCausalTiledKV(out []float32, dst1, dst2 *Q8Act, qb, kb, vb, kt []float3
 	}
 
 	units := nHeads * nChunks
-	var next atomic.Int64
+	// One slab holds the per-invocation score scratch: the pool runs fn once
+	// per worker, so each concurrent invocation claims a slot (one allocation
+	// per call instead of one per worker).
+	nw := 1
+	if workers > 1 && units > 1 {
+		nw = workers
+		if nw > units {
+			nw = units
+		}
+	}
+	const scStride = 4 // rows per score tile
+	slab := make([]float32, nw*scStride*nPad)
+	var next, slot atomic.Int64
 	worker := func() {
-		sc := make([]float32, 4*nPad)
+		si := int(slot.Add(1)-1) * scStride * nPad
+		sc := slab[si : si+scStride*nPad]
 		var obuf [4 * headDim]float32
 		var invs [4]float32
 		for {
@@ -210,7 +233,37 @@ func attnCausalTiledKV(out []float32, dst1, dst2 *Q8Act, qb, kb, vb, kt []float3
 					if R > 3 {
 						q3 = &qb[(t0+3)*qStride+hOff]
 					}
-					attnQK4x64AVX512(&sc[0], ldS*4, q0, q1, q2, q3, &ktBase[0], nPad*4, nblk, scale)
+					// Only the last partial 64-key block is trimmed. Micro
+					// measurements: 64-key block ~7.2ns/key (458ns), 32-key
+					// ~7.1ns/key (229ns), 16-key ~9.7ns/key (155ns, four FMA
+					// chains only), so a 33..48 tail is 32+16 (384ns) better
+					// than the 64-key block, 17..32 is one 32-key call, 1..16
+					// one 16-key call, and 49..63 stays on the full block
+					// (2x32 = 468ns is not a win).
+					nFull := nMax >> 6
+					rem := nMax & 63
+					switch {
+					case rem > 48:
+						attnQK4x64AVX512(&sc[0], ldS*4, q0, q1, q2, q3, &ktBase[0], nPad*4, nblk, scale)
+					case rem > 32:
+						if nFull > 0 {
+							attnQK4x64AVX512(&sc[0], ldS*4, q0, q1, q2, q3, &ktBase[0], nPad*4, nFull, scale)
+						}
+						attnQK4x32AVX512(&sc[nFull<<6], ldS*4, q0, q1, q2, q3, &ktBase[nFull<<6], nPad*4, scale)
+						attnQK4x16AVX512(&sc[(nFull<<6)+32], ldS*4, q0, q1, q2, q3, &ktBase[(nFull<<6)+32], nPad*4, scale)
+					case rem > 16:
+						if nFull > 0 {
+							attnQK4x64AVX512(&sc[0], ldS*4, q0, q1, q2, q3, &ktBase[0], nPad*4, nFull, scale)
+						}
+						attnQK4x32AVX512(&sc[nFull<<6], ldS*4, q0, q1, q2, q3, &ktBase[nFull<<6], nPad*4, scale)
+					case rem > 0:
+						if nFull > 0 {
+							attnQK4x64AVX512(&sc[0], ldS*4, q0, q1, q2, q3, &ktBase[0], nPad*4, nFull, scale)
+						}
+						attnQK4x16AVX512(&sc[nFull<<6], ldS*4, q0, q1, q2, q3, &ktBase[nFull<<6], nPad*4, scale)
+					default:
+						attnQK4x64AVX512(&sc[0], ldS*4, q0, q1, q2, q3, &ktBase[0], nPad*4, nFull, scale)
+					}
 					for r := 0; r < R; r++ {
 						n := off + t0 + r + 1
 						row := sc[r*ldS : r*ldS+n]
@@ -263,13 +316,9 @@ func attnCausalTiledKV(out []float32, dst1, dst2 *Q8Act, qb, kb, vb, kt []float3
 			}
 		}
 	}
-	if workers <= 1 || units <= 1 {
+	if nw == 1 {
 		worker()
 		return
-	}
-	nw := workers
-	if nw > units {
-		nw = units
 	}
 	ParallelRangesN(nw, worker)
 }

@@ -2724,7 +2724,7 @@ func (c *sharedAgentLoopCallbacks) ActiveWorkingStateGoal() string {
 			return g
 		}
 	}
-	if c.effectivePlatform() == "goal-continuation" {
+	if c.effectivePlatform() == "goal-continuation" || isGoalSystemContinuation(c.userText) {
 		return c.handler.activeContinuationWorkingStateGoal(c.userID)
 	}
 	return ""

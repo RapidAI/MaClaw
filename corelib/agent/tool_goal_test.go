@@ -253,3 +253,34 @@ func TestToolGoalWithoutAHostGradesTheDeliverableAlone(t *testing.T) {
 		t.Fatalf("a goal without a host must still close: %q", out)
 	}
 }
+
+// TestToolGoalFailedStepEndsTheGoalWithTheFailureReport pins the failed step
+// report: recording the failure landed and stopped the goal in the same call,
+// so it uses the same closing failure report as goal(action="fail") instead of
+// a raw error the host loop would treat as retryable.
+func TestToolGoalFailedStepEndsTheGoalWithTheFailureReport(t *testing.T) {
+	store := goal.NewStore("")
+	ToolGoal(store, map[string]interface{}{"action": "create", "objective": "实现登录"})
+	ToolGoal(store, map[string]interface{}{
+		"action":              "plan",
+		"understanding":       "交付登录",
+		"steps":               []interface{}{map[string]interface{}{"title": "检查环境"}},
+		"acceptance_criteria": []interface{}{"go test 通过"},
+	})
+	out := ToolGoal(store, map[string]interface{}{
+		"action": "step", "index": 1, "status": "failed", "result": "没有编译器",
+	})
+	if !strings.HasPrefix(out, "目标失败") {
+		t.Fatalf("failed step report = %q", out)
+	}
+	if !strings.Contains(out, "步骤 1 失败：没有编译器") {
+		t.Fatalf("failed step report lost the reason: %q", out)
+	}
+	stored := store.Get("default")
+	if stored == nil || stored.Status != goal.StatusFailed {
+		t.Fatalf("stored = %+v", stored)
+	}
+	if stored.LastFailure == "" || !strings.Contains(stored.LastFailure, "没有编译器") {
+		t.Fatalf("failed step verdict not kept on the goal: %+v", stored)
+	}
+}

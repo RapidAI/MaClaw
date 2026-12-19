@@ -14,12 +14,12 @@ package tensor
 // on this build/CPU (amd64 AVX-512 fused two-pass quantizer, Q8P active).
 func AttnQ8TwoPassAvailable() bool { return q8pFuseAvailable() }
 
-// PrepQ8ActTwoPass prepares dst1/dst2 for M rows of K columns (K % 32 == 0)
-// and clears the padded rows, leaving the same buffer state that
-// QuantizeQ8ActTwoPassParallel leaves behind. False when the fused quantizer
-// is unavailable.
+// PrepQ8ActTwoPass prepares dst1/dst2 (which must be distinct) for M rows of
+// K columns (K % 32 == 0) and clears the padded rows, leaving the same buffer
+// state that QuantizeQ8ActTwoPassParallel leaves behind. False when the fused
+// quantizer is unavailable or dst1 aliases dst2.
 func PrepQ8ActTwoPass(dst1, dst2 *Q8Act, M, K int) bool {
-	if !q8pFuseAvailable() || dst1 == nil || dst2 == nil || M <= 0 || K <= 0 || K%32 != 0 {
+	if !q8pFuseAvailable() || dst1 == nil || dst2 == nil || dst1 == dst2 || M <= 0 || K <= 0 || K%32 != 0 {
 		return false
 	}
 	nb := K / 32

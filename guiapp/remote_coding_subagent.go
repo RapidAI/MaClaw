@@ -3440,10 +3440,16 @@ func (c *remoteCodingCallbacks) executeRemoteToolStructuredCanonical(name, argsJ
 		return codingReadToolResultExecution(handler, argsJSON)
 	}
 	result := c.executeRemoteTool(name, argsJSON)
+	// A goal lifecycle result carries the same turn-ending contract the local
+	// coding surface does on both outcomes: a refusal can still stop the goal
+	// (the host's verifying rounds ran out), and splitting it into plain text
+	// here would let the working-state done-check push another round after the
+	// goal closed.
+	endsGoalTurn := strings.EqualFold(strings.TrimSpace(name), "goal") && goalToolResultEndsGoalTurn(result)
 	if remoteCodingExecutionOutcome(name, result) != "success" {
-		return agent.ToolExecutionResult{Result: result, Outcome: agent.ToolExecutionOutcomeError}
+		return agent.ToolExecutionResult{Result: result, Outcome: agent.ToolExecutionOutcomeError, EndsGoalTurn: endsGoalTurn}
 	}
-	return agent.ToolExecutionResult{Result: result, Outcome: agent.ToolExecutionOutcomeOK}
+	return agent.ToolExecutionResult{Result: result, Outcome: agent.ToolExecutionOutcomeOK, EndsGoalTurn: endsGoalTurn}
 }
 
 // remoteCodingExecutionOutcome is the single outcome policy shared by the

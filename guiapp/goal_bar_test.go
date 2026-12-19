@@ -2927,6 +2927,43 @@ func TestGoalFailEmitsErrorCloseoutNotice(t *testing.T) {
 	}
 }
 
+// TestGoalFailRetiresCodingChecklist pins the failure closeout: a failed goal
+// owns no live step progress, and leaving every row passed beside it made the
+// session look like it was still executing.
+func TestGoalFailRetiresCodingChecklist(t *testing.T) {
+	app, store, _ := newGoalBarApp(t)
+	const userID = "desktop-user"
+	h := app.imHandler
+	t.Cleanup(func() { h.clearStickyCodingWorkbenchMemory(userID) })
+	g, err := store.Set(userID, "ship it")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePlan(userID, g.GoalID, "freeze the baseline", []goal.Step{{Index: 1, Title: "freeze baseline"}}, []string{"baseline frozen"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdateStep(userID, g.GoalID, 1, goal.StepDone, "baseline frozen"); err != nil {
+		t.Fatal(err)
+	}
+	h.storeStickyCodingWorkbenchMemory(userID, stickyCodingWorkbenchMemory{
+		Kind:                   "local",
+		ExecutionPlan:          "### T1: freeze baseline",
+		RequirementRestatement: "ship it",
+		PlanRunStarted:         true,
+		StepStatuses: []codingWorkbenchStepStatus{
+			{Index: 1, Title: "freeze baseline", Status: codingStepPassed},
+		},
+	})
+
+	if got := h.goalFailForUser(userID, map[string]interface{}{"reason": "验收未过"}); strings.Contains(got, "错误") {
+		t.Fatalf("fail refused: %s", got)
+	}
+	mem := h.getStickyCodingWorkbenchMemory(userID)
+	if len(mem.StepStatuses) != 0 || mem.PlanRunStarted || mem.ExecutionPlan != "" || mem.RequirementRestatement != "" {
+		t.Fatalf("failed goal left a live checklist: %+v", mem)
+	}
+}
+
 func TestGoalStepEventKeepsCodingChecklist(t *testing.T) {
 	app, store, engine := newGoalBarApp(t)
 	const userID = "desktop-user"

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -236,8 +237,22 @@ func nextSettledID(state *WorkingState) string {
 	return "s" + strconv.Itoa(max+1)
 }
 
-// CloseOpenOnTrust closes unclosed opens for toolName.
+// CloseOpenOnTrust closes unclosed opens for toolName and for tools in the
+// same capability family. An open names the tool that failed, but its settle
+// condition is "change approach" (改范围): when the model recovers with a
+// sibling tool that does the same kind of work — edit_file failing on line
+// endings and edit_lines editing the same file fine — the failure is settled.
+// Same-tool-only closure left that open pinned forever and made the one-shot
+// done-check fire on a workflow that had already recovered.
 func CloseOpenOnTrust(state *WorkingState, toolName, settledID string) {
+	closeOpenOnTrust(state, toolName, "", settledID)
+}
+
+// closeOpenOnTrust is CloseOpenOnTrust with the successful tool's focus label.
+// It lets a file-mutation open be settled only by a success on the same file:
+// an unresolved edit of Game.cpp must not be closed because another file was
+// written successfully.
+func closeOpenOnTrust(state *WorkingState, toolName, focusLabel, settledID string) {
 	if state == nil {
 		return
 	}
@@ -248,12 +263,66 @@ func CloseOpenOnTrust(state *WorkingState, toolName, settledID string) {
 	if strings.TrimSpace(settledID) == "" {
 		settledID = "trust:" + toolName
 	}
+	focusLabel = strings.TrimSpace(focusLabel)
+	family := workingStateToolFamily(toolName)
 	for i := range state.Open {
-		if state.Open[i].ClosedBy == "" && state.Open[i].Tool == toolName {
-			state.Open[i].ClosedBy = settledID
+		open := &state.Open[i]
+		if open.ClosedBy != "" {
+			continue
 		}
+		openTool := strings.TrimSpace(open.Tool)
+		if !strings.EqualFold(openTool, toolName) {
+			if family == "" || workingStateToolFamily(openTool) != family {
+				continue
+			}
+			if family == "file-write" && !sameWorkingStateFocusLabel(open.Label, focusLabel) {
+				continue
+			}
+		}
+		open.ClosedBy = settledID
 	}
 	state.touch()
+}
+
+// sameWorkingStateFocusLabel reports whether two focus labels name the same
+// file. One side may be project-relative while the other is absolute; a
+// trailing path segment match covers both. An open recorded before labels
+// existed (empty) keeps the broad family rule.
+func sameWorkingStateFocusLabel(openLabel, focusLabel string) bool {
+	openLabel = strings.TrimSpace(openLabel)
+	if openLabel == "" {
+		return true
+	}
+	focusLabel = strings.TrimSpace(focusLabel)
+	if focusLabel == "" {
+		return false
+	}
+	norm := func(s string) string {
+		s = strings.ReplaceAll(strings.TrimSpace(s), "\\", "/")
+		s = strings.ToLower(strings.TrimPrefix(path.Clean(s), "./"))
+		return s
+	}
+	a, b := norm(openLabel), norm(focusLabel)
+	if a == b {
+		return true
+	}
+	return strings.HasSuffix(a, "/"+b) || strings.HasSuffix(b, "/"+a)
+}
+
+// workingStateToolFamily groups tool names whose success settles the same kind
+// of diagnose open. Names are case-insensitive (the registry spells Glob and
+// FileRead with capitals; models also ask for lowercase aliases). bash/shell
+// stay outside a family: a shell success only closes its own tool's opens, as
+// before, because unrelated commands share that tool name.
+func workingStateToolFamily(toolName string) string {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "write_file", "edit_file", "edit_lines":
+		return "file-write"
+	case "read_file", "fileread", "list_directory", "list_dir", "glob", "ripgrep", "grep",
+		"search_files", "code_search", "code_navigation", "file_symbols", "session_search":
+		return "code-read"
+	}
+	return ""
 }
 
 // AddOpen records an unresolved item. Trust rejects it.
@@ -336,7 +405,7 @@ func ApplyControlAction(state *WorkingState, action ControlAction, sig RoundSign
 				settledID = state.Settled[len(state.Settled)-1].ID
 			}
 		}
-		CloseOpenOnTrust(state, sig.ToolName, settledID)
+		closeOpenOnTrust(state, sig.ToolName, sig.FocusLabel, settledID)
 		state.Next = nextContinue(state, sig.ToolName, sig.FocusLabel)
 		return nil
 	}
@@ -518,15 +587,16 @@ func nextForAction(action ControlAction, sig RoundSignal, goal string) string {
 
 func openForAction(action ControlAction, sig RoundSignal) OpenItem {
 	tool := strings.TrimSpace(sig.ToolName)
+	label := strings.TrimSpace(sig.FocusLabel)
 	switch action {
 	case ActionRetryDiagnose:
-		return OpenItem{Tool: tool, Question: roundKindLabel(sig.Kind), SettleBy: "将改范围"}
+		return OpenItem{Tool: tool, Question: roundKindLabel(sig.Kind), SettleBy: "将改范围", Label: label}
 	case ActionReroute:
-		return OpenItem{Tool: tool, Question: "同签名再次失败", SettleBy: "换参或换工具"}
+		return OpenItem{Tool: tool, Question: "同签名再次失败", SettleBy: "换参或换工具", Label: label}
 	case ActionEmpiric:
-		return OpenItem{Tool: tool, Question: "无新约束", SettleBy: "有限候选并核验"}
+		return OpenItem{Tool: tool, Question: "无新约束", SettleBy: "有限候选并核验", Label: label}
 	default:
-		return OpenItem{Tool: tool, Question: "需要用户", SettleBy: openSettleByUserReply}
+		return OpenItem{Tool: tool, Question: "需要用户", SettleBy: openSettleByUserReply, Label: label}
 	}
 }
 

@@ -1,6 +1,7 @@
 package agentruntime
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
@@ -24,6 +25,46 @@ func TestGoalToolSharedRefusalsStayFailures(t *testing.T) {
 		}
 		if got := GoalToolExecutionResult(refusal); got.Outcome != agent.ToolExecutionOutcomeError {
 			t.Fatalf("outcome = %s for %q", got.Outcome, refusal)
+		}
+	}
+}
+
+// TestGoalToolTerminalResultsEndTheGoalTurn pins the structured end-of-goal
+// marker. A landed closeout, fail, pause or clear ends the goal this turn was
+// driving: the working-state done-check must not invent another tool round
+// after it. The outcome stays OK because the handler call landed.
+func TestGoalToolTerminalResultsEndTheGoalTurn(t *testing.T) {
+	for _, closing := range []string{
+		"目标已完成\n总结: 性能提升20%",
+		"目标失败\n原因: 验收未过，不能收尾",
+		"目标已暂停: 等待用户确认\n使用 goal(action=\"resume\") 或发送 /goal resume 恢复。",
+		"目标已清除。",
+		"目標失敗\n原因: 验收未过",
+		"Goal failed\nGoal: 做游戏\nReason: 验收未过",
+		"Goal completed\nGoal: 做游戏",
+		"Goal paused: 等待用户确认",
+		"Goal cleared.",
+		"目标失败: 读取配置\n原因: 步骤 1 失败：没有编译器",
+		"Goal failed\nGoal: 做游戏\nReason: 步骤 1 失败：没有编译器",
+	} {
+		got := GoalToolExecutionResult(closing)
+		if got.Outcome != agent.ToolExecutionOutcomeOK {
+			t.Fatalf("closing goal outcome = %s for %q", got.Outcome, closing)
+		}
+		if !got.EndsGoalTurn {
+			t.Fatalf("closing goal did not end the turn: %q", closing)
+		}
+	}
+	for _, open := range []string{
+		"计划已保存\n理解: 交付游戏",
+		"步骤 1 已完成: 结果已保存，旧方案失败已排除",
+		"步骤 1 仍在进行：骨架已写",
+		"[ERR] 当前目标 [failed]\n理解: 上一轮执行失败",
+		"目标不在活跃状态（当前: paused），无法暂停。",
+		"错误: 不能完成目标\n总结未覆盖验收标准：性能提升20%",
+	} {
+		if got := GoalToolExecutionResult(open); got.EndsGoalTurn {
+			t.Fatalf("non-closing goal result ended the turn: %q", open)
 		}
 	}
 }
@@ -74,6 +115,7 @@ func TestGoalToolReportedFailureIgnoresPlanProse(t *testing.T) {
 	}
 	for _, boundary := range []string{
 		"[system rejected] tool not permitted",
+		"Error: there is no active goal",
 		"Unknown tool: goal",
 		"Tool execution panicked: boom",
 		"tool execution interrupted: context canceled",
@@ -84,5 +126,40 @@ func TestGoalToolReportedFailureIgnoresPlanProse(t *testing.T) {
 		if got := GoalToolExecutionResult(boundary); got.Outcome != agent.ToolExecutionOutcomeError {
 			t.Fatalf("transport text = %s for %q", got.Outcome, boundary)
 		}
+	}
+}
+
+// TestGoalToolVerifyRoundsExhaustedRefusalEndsTheGoalTurn pins the refusal
+// that still closed the goal: the completion was refused (outcome error) and
+// the same call stopped the goal because the host's verifying rounds ran out,
+// so the turn ends instead of looping on a stopped goal. A refusal that left
+// the goal open keeps pushing.
+func TestGoalToolVerifyRoundsExhaustedRefusalEndsTheGoalTurn(t *testing.T) {
+	store := goal.NewStore("")
+	g, err := store.Set("u", "修复构建")
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision := goal.CompletionDecision{Gaps: []string{"构建通过"}}
+	for round := 1; round <= goal.MaxVerifyRounds; round++ {
+		if outcome := goal.EnterVerifyPhase(store, "u", g, decision); outcome.Status != goal.StatusActive {
+			t.Fatalf("round %d status = %q", round, outcome.Status)
+		}
+		g = store.Get("u")
+	}
+	outcome := goal.EnterVerifyPhase(store, "u", g, decision)
+	if !strings.Contains(outcome.Message, goal.VerifyRoundsExhaustedNotice) {
+		t.Fatalf("message = %q", outcome.Message)
+	}
+	got := GoalToolExecutionResult(outcome.Message)
+	if got.Outcome != agent.ToolExecutionOutcomeError {
+		t.Fatalf("refused completion outcome = %s", got.Outcome)
+	}
+	if !got.EndsGoalTurn {
+		t.Fatalf("a refusal that stopped the goal did not end the turn: %q", outcome.Message)
+	}
+	stillOpen := GoalToolExecutionResult("错误: 不能完成目标\n宿主核验未通过，以下验收标准没有通过主机实测：构建通过")
+	if stillOpen.Outcome != agent.ToolExecutionOutcomeError || stillOpen.EndsGoalTurn {
+		t.Fatalf("a refusal that left the goal open = %+v", stillOpen)
 	}
 }

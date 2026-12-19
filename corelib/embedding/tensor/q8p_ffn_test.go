@@ -111,4 +111,32 @@ func TestMatMulQ8PMultiTwoSiluRejectsBadShapes(t *testing.T) {
 	if MatMulQ8PMultiTwoSilu(&Q8Act{}, &Q8Act{}, &a1, nil, wg, wg, 1) {
 		t.Fatal("nil act2 accepted")
 	}
+	// Valid shapes (N=64, K=64) with aliased or mis-sized arguments.
+	same := &Q8Act{}
+	if MatMulQ8PMultiTwoSilu(same, same, &a1, &a2, wg, wg, 1) {
+		t.Fatal("aliased destinations accepted")
+	}
+	if MatMulQ8PMultiTwoSilu(&a1, &Q8Act{}, &a1, &a2, wg, wg, 1) {
+		t.Fatal("destination aliasing the source activation accepted")
+	}
+	badRows := a2
+	badRows.M = 3
+	if MatMulQ8PMultiTwoSilu(&Q8Act{}, &Q8Act{}, &a1, &badRows, wg, wg, 1) {
+		t.Fatal("mismatched act2 rows accepted")
+	}
+	shortA := a1
+	shortA.Q = a1.Q[:len(a1.Q)-1]
+	if MatMulQ8PMultiTwoSilu(&Q8Act{}, &Q8Act{}, &shortA, &a2, wg, wg, 1) {
+		t.Fatal("truncated activation slice accepted")
+	}
+	badK := *wg
+	badK.K = 96
+	if MatMulQ8PMultiTwoSilu(&Q8Act{}, &Q8Act{}, &a1, &a2, &badK, wg, 1) {
+		t.Fatal("gate K mismatch accepted")
+	}
+	badK = *wg
+	badK.K = 96
+	if MatMulQ8PMultiTwoSilu(&Q8Act{}, &Q8Act{}, &a1, &a2, wg, &badK, 1) {
+		t.Fatal("up K mismatch accepted")
+	}
 }

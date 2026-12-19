@@ -428,6 +428,102 @@ func TestRunLoop_WorkingStateSteerClearsLiveKeepsGoal(t *testing.T) {
 	}
 }
 
+// TestWorkingStateBatchGoalClosedClearsNextHint pins the batch half of the
+// goal-closeout contract: a failed tool beside a landed goal fail must not
+// leave a Next directive behind, and a later apply must not restore one.
+func TestWorkingStateBatchGoalClosedClearsNextHint(t *testing.T) {
+	state := NewWorkingState("交付游戏")
+	state.Next = "根据工具 goal 的 ok 继续完成 ## 宿主目标阶段"
+	state.LastAction = ActionTrust
+	var b workingStateBatch
+	b.note(state, "bash", "{\"command\":\"true\"}", ToolExecutionOutcomeError)
+	b.note(state, "goal", "{\"action\":\"fail\",\"reason\":\"验收未过\"}", ToolExecutionOutcomeOK)
+	b.noteGoalClosed(state)
+	if inject := b.apply(state); inject != "" {
+		t.Fatalf("goal close injected: %q", inject)
+	}
+	if state.Next != "" || state.LastAction != "" {
+		t.Fatalf("goal close kept a continuation: next=%q action=%q", state.Next, state.LastAction)
+	}
+	if got := b.apply(state); got != "" {
+		t.Fatalf("second apply injected: %q", got)
+	}
+	if state.Next != "" || state.LastAction != "" {
+		t.Fatalf("second apply restored a continuation: next=%q action=%q", state.Next, state.LastAction)
+	}
+}
+
+// goalClosingCallbacks simulates a host where a failed tool and a landed goal
+// fail arrive in the same round and the model then writes its closing reply.
+type goalClosingCallbacks struct {
+	*mockCallbacks
+}
+
+func (c *goalClosingCallbacks) ExecuteToolStructured(name, args string) ToolExecutionResult {
+	c.toolCalls = append(c.toolCalls, name)
+	c.toolArgs = append(c.toolArgs, args)
+	if name == "goal" {
+		return ToolExecutionResult{Result: "目标失败\n原因: 验收未过", Outcome: ToolExecutionOutcomeOK, EndsGoalTurn: true}
+	}
+	return ToolExecutionResult{Result: "fail", Outcome: ToolExecutionOutcomeError}
+}
+
+// TestRunLoop_GoalCloseStopsDoneCheckNudge is the end-to-end regression for the
+// reported failure: the goal was marked failed, yet the working-state
+// done-check injected "还有未关闭问题" and pushed further tool rounds. A landed
+// goal closeout must let the model's closing reply finish the turn.
+func TestRunLoop_GoalCloseStopsDoneCheckNudge(t *testing.T) {
+	requests := 0
+	var lastUsers []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		body, _ := io.ReadAll(r.Body)
+		lastUsers = append(lastUsers, lastUserContentFromRequest(body))
+		var resp map[string]interface{}
+		if requests == 1 {
+			resp = toolCallsResponse(
+				[2]string{"bash", "{\"command\":\"true\"}"},
+				[2]string{"goal", "{\"action\":\"fail\",\"reason\":\"验收未过\"}"},
+			)
+		} else {
+			resp = textResponse("目标失败：验收标准里的 rune-math 包在蓝本中不存在。")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer server.Close()
+	cb := &goalClosingCallbacks{mockCallbacks: &mockCallbacks{
+		config:    corelib.MaclawLLMConfig{URL: server.URL, Model: "test", Key: "test-key"},
+		maxIter:   6,
+		sysPrompt: "sys",
+		tools: []map[string]interface{}{
+			tooldef.BuildToolDef("bash", "Run a command", map[string]interface{}{"type": "object"}),
+			tooldef.BuildToolDef("goal", "Goal", map[string]interface{}{"type": "object"}),
+		},
+	}}
+	result := RunLoop(cb, "## 宿主目标阶段\n\n实现目标：交付游戏", nil, nil)
+	if result.Error != "" {
+		t.Fatalf("error: %s", result.Error)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2 (no done-check round after the goal closed)", requests)
+	}
+	for i, user := range lastUsers {
+		if strings.Contains(user, "还有未关闭问题") {
+			t.Fatalf("request %d carried a done-check nudge after the goal closed: %q", i+1, user)
+		}
+	}
+	if !strings.Contains(result.Text, "目标失败：验收标准") {
+		t.Fatalf("text = %q", result.Text)
+	}
+	if result.WorkingState == nil {
+		t.Fatal("expected working state")
+	}
+	if result.WorkingState.Next != "" || result.WorkingState.LastAction != "" {
+		t.Fatalf("goal close kept a continuation: next=%q action=%q", result.WorkingState.Next, result.WorkingState.LastAction)
+	}
+}
+
 func TestRunLoop_WorkingStateDoneCheckNudgesWhenIterationsRemain(t *testing.T) {
 	var thirdUser string
 	callCount := 0

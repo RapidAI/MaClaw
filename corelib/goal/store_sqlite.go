@@ -62,6 +62,7 @@ func ensureGoalColumns(db *sql.DB) error {
 	for _, col := range []struct{ name, stmt string }{
 		{"state_rev", `ALTER TABLE goals ADD COLUMN state_rev INTEGER NOT NULL DEFAULT 0`},
 		{"text_rev", `ALTER TABLE goals ADD COLUMN text_rev INTEGER NOT NULL DEFAULT 0`},
+		{"last_failure", `ALTER TABLE goals ADD COLUMN last_failure TEXT NOT NULL DEFAULT ''`},
 	} {
 		if have[col.name] {
 			continue
@@ -104,6 +105,7 @@ CREATE TABLE IF NOT EXISTS goals (
     clock_hold_seconds INTEGER NOT NULL DEFAULT 0,
     understanding TEXT NOT NULL DEFAULT '',
     summary TEXT NOT NULL DEFAULT '',
+    last_failure TEXT NOT NULL DEFAULT '',
     acceptance_json TEXT NOT NULL DEFAULT '[]',
     steps_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL DEFAULT '',
@@ -142,7 +144,7 @@ CREATE TABLE IF NOT EXISTS goal_verifications (
 func (s *Store) loadFromDB() {
 	rows, err := s.db.Query(`SELECT user_id, goal_id, objective, status, project_path, phase,
 		token_budget, token_window, max_turns, tokens_used, time_used_seconds, turns_used,
-		consecutive_no_tool_turns, clock_hold_seconds, understanding, summary,
+		consecutive_no_tool_turns, clock_hold_seconds, understanding, summary, last_failure,
 		acceptance_json, steps_json, created_at, updated_at, stopped_at, state_rev, text_rev FROM goals`)
 	if err != nil {
 		fmt.Printf("[goal] load: %v\n", err)
@@ -252,7 +254,7 @@ func scanGoal(row goalRow) (*Goal, error) {
 	if err := row.Scan(
 		&g.UserID, &g.GoalID, &g.Objective, &status, &g.ProjectPath, &phase,
 		&g.TokenBudget, &g.TokenWindow, &g.MaxTurns, &g.TokensUsed, &g.TimeUsedSeconds, &g.TurnsUsed,
-		&g.ConsecutiveNoToolTurns, &g.ClockHoldSeconds, &g.Understanding, &g.Summary,
+		&g.ConsecutiveNoToolTurns, &g.ClockHoldSeconds, &g.Understanding, &g.Summary, &g.LastFailure,
 		&acceptance, &steps, &created, &updated, &stopped,
 		&g.StateRev, &g.TextRev,
 	); err != nil {
@@ -316,13 +318,13 @@ func execGoalState(db goalExecer, g *Goal) (bool, error) {
 		return false, nil
 	}
 	res, err := db.Exec(`UPDATE goals SET
-		goal_id=?, status=?, phase=?, summary=?,
+		goal_id=?, status=?, phase=?, summary=?, last_failure=?,
 		token_budget=?, token_window=?, max_turns=?,
 		tokens_used=?, time_used_seconds=?, turns_used=?,
 		consecutive_no_tool_turns=?, clock_hold_seconds=?, updated_at=?, stopped_at=?,
 		state_rev=?
 		WHERE user_id=? AND goal_id=? AND state_rev<=?`,
-		g.GoalID, string(g.Status), string(g.Phase), g.Summary,
+		g.GoalID, string(g.Status), string(g.Phase), g.Summary, g.LastFailure,
 		g.TokenBudget, g.TokenWindow, g.MaxTurns,
 		g.TokensUsed, g.TimeUsedSeconds, g.TurnsUsed, g.ConsecutiveNoToolTurns,
 		g.ClockHoldSeconds, formatGoalTime(g.UpdatedAt), formatGoalTime(g.StoppedAt), g.StateRev,
@@ -440,13 +442,13 @@ func (s *Store) insertGoalIfAbsent(g *Goal) error {
 	_, err := s.db.Exec(`INSERT INTO goals(
 		user_id, goal_id, objective, status, project_path, phase,
 		token_budget, token_window, max_turns, tokens_used, time_used_seconds, turns_used,
-		consecutive_no_tool_turns, clock_hold_seconds, understanding, summary,
+		consecutive_no_tool_turns, clock_hold_seconds, understanding, summary, last_failure,
 		acceptance_json, steps_json, created_at, updated_at, stopped_at, state_rev, text_rev
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(user_id) DO NOTHING`,
 		g.UserID, g.GoalID, g.Objective, string(g.Status), g.ProjectPath, string(g.Phase),
 		g.TokenBudget, g.TokenWindow, g.MaxTurns, g.TokensUsed, g.TimeUsedSeconds, g.TurnsUsed,
-		g.ConsecutiveNoToolTurns, g.ClockHoldSeconds, g.Understanding, g.Summary,
+		g.ConsecutiveNoToolTurns, g.ClockHoldSeconds, g.Understanding, g.Summary, g.LastFailure,
 		acceptance, steps, formatGoalTime(g.CreatedAt), formatGoalTime(g.UpdatedAt), formatGoalTime(g.StoppedAt),
 		g.StateRev, g.TextRev)
 	return err
@@ -481,9 +483,9 @@ func (s *Store) upsertGoal(g *Goal) error {
 	_, err := s.db.Exec(`INSERT INTO goals(
 		user_id, goal_id, objective, status, project_path, phase,
 		token_budget, token_window, max_turns, tokens_used, time_used_seconds, turns_used,
-		consecutive_no_tool_turns, clock_hold_seconds, understanding, summary,
+		consecutive_no_tool_turns, clock_hold_seconds, understanding, summary, last_failure,
 		acceptance_json, steps_json, created_at, updated_at, stopped_at, state_rev, text_rev
-	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	ON CONFLICT(user_id) DO UPDATE SET
 		goal_id=excluded.goal_id, objective=excluded.objective, status=excluded.status,
 		project_path=excluded.project_path, phase=excluded.phase,
@@ -492,14 +494,14 @@ func (s *Store) upsertGoal(g *Goal) error {
 		time_used_seconds=excluded.time_used_seconds, turns_used=excluded.turns_used,
 		consecutive_no_tool_turns=excluded.consecutive_no_tool_turns,
 		clock_hold_seconds=excluded.clock_hold_seconds, understanding=excluded.understanding,
-		summary=excluded.summary, acceptance_json=excluded.acceptance_json,
+		summary=excluded.summary, last_failure=excluded.last_failure, acceptance_json=excluded.acceptance_json,
 		steps_json=excluded.steps_json, created_at=excluded.created_at,
 		updated_at=excluded.updated_at, stopped_at=excluded.stopped_at,
 		state_rev=excluded.state_rev, text_rev=excluded.text_rev
 	WHERE goals.state_rev <= excluded.state_rev AND goals.text_rev <= excluded.text_rev`,
 		g.UserID, g.GoalID, g.Objective, string(g.Status), g.ProjectPath, string(g.Phase),
 		g.TokenBudget, g.TokenWindow, g.MaxTurns, g.TokensUsed, g.TimeUsedSeconds, g.TurnsUsed,
-		g.ConsecutiveNoToolTurns, g.ClockHoldSeconds, g.Understanding, g.Summary,
+		g.ConsecutiveNoToolTurns, g.ClockHoldSeconds, g.Understanding, g.Summary, g.LastFailure,
 		acceptance, steps, formatGoalTime(g.CreatedAt), formatGoalTime(g.UpdatedAt), formatGoalTime(g.StoppedAt),
 		g.StateRev, g.TextRev)
 	return err

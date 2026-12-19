@@ -145,6 +145,11 @@ type Goal struct {
 
 	// Completion/failure metadata
 	Summary string `json:"summary,omitempty"` // set on complete/fail
+	// LastFailure is the verdict of the attempt that ended in failure. Unlike
+	// Summary it survives ReleaseForContinue, so a continued failed goal still
+	// reads why the last attempt stopped until a new plan or completion
+	// answers it.
+	LastFailure string `json:"last_failure,omitempty"`
 
 	// StateRev orders counter, status, and summary writes. TextRev orders the
 	// objective and the plan. The lock bumps the revision before the snapshot
