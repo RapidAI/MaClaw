@@ -539,3 +539,5 @@ docs/go-toolchain-local.md
 /experiments/*/artifacts/
 /experiments/*/__pycache__/
 /reports/
+
+.diag-*/
