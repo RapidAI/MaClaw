@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS plan_state (
 	restatement TEXT NOT NULL DEFAULT '',
 	plan TEXT NOT NULL DEFAULT '',
 	steps TEXT NOT NULL DEFAULT '',
+	coverage TEXT NOT NULL DEFAULT '',
 	revision INTEGER NOT NULL DEFAULT 0,
 	updated_at TEXT NOT NULL
 );
@@ -157,6 +158,11 @@ CREATE INDEX IF NOT EXISTS idx_child_results_task ON child_results(task_id);`)
 	// request_id ties a transcript row to the turn that wrote it. The desktop
 	// retires a live round when the book reports this id, not by comparing text.
 	if _, err := b.db.Exec(`ALTER TABLE messages ADD COLUMN request_id TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return err
+	}
+	// Requirement coverage of a pending plan (pre-approval check). Older dbs
+	// get the column here; a fresh CREATE already has it through the ALTER too.
+	if _, err := b.db.Exec("ALTER TABLE plan_state ADD COLUMN coverage TEXT NOT NULL DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return err
 	}
 	// Task-scoped AI expert persona, shipped from the desktop at create time.

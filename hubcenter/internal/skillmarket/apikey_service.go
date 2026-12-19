@@ -77,6 +77,9 @@ func (s *APIKeyPoolService) migrate() error {
 			return fmt.Errorf("apikey migrate: %w", err)
 		}
 	}
+	if err := s.store.ensureHAChangeJournal(); err != nil {
+		return err
+	}
 	return nil
 }
 

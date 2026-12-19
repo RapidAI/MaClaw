@@ -333,6 +333,22 @@ function messageKey(userId: string, botId: string, id: string) {
     return `${botKey(userId, botId)}\0${id}`;
 }
 
+// Bookkeeping only matters for messages still in the transcript window.
+// Without this trim a long-lived desktop keeps one key per historical message
+// across every bot for the lifetime of the window.
+function pruneBotBookkeeping(userId: string, botId: string, messages: DesktopBotMessage[]) {
+    const prefix = `${botKey(userId, botId)}\0`;
+    const keep = new Set<string>();
+    for (const message of messages) {
+        if (message?.id) keep.add(prefix + message.id);
+    }
+    for (const map of [published, requestByOwnId]) {
+        for (const key of [...map.keys()]) {
+            if (key.startsWith(prefix) && !keep.has(key)) map.delete(key);
+        }
+    }
+}
+
 function offer(userId: string, botId: string, messages: DesktopBotMessage[]) {
     for (const message of messages) {
         const requestId = (message.requestId || '').trim();
@@ -404,6 +420,7 @@ export async function flushDesktopBotSync() {
     for (const job of jobs) {
         const key = botKey(job.userId, job.botId);
         const quiet = suppressTombstones.delete(key);
+        pruneBotBookkeeping(job.userId, job.botId, job.messages);
         const { writes, marks, own } = syncWrites(job.userId, job.botId, job.messages, ownIds.get(key), (k, fp) => published.get(k) === fp, !quiet, requestByOwnId);
         ownIds.set(key, own);
         if (writes.length === 0) continue;
@@ -517,6 +534,7 @@ export function applyDesktopBotSync(payload: unknown) {
     for (const [botId, list] of byBot) {
         const merged = mergeSyncEntries(messagesForBot(owner, botId), list, clearedBefore(owner, botId));
         if (!merged.changed) continue;
+        pruneBotBookkeeping(owner, botId, merged.messages);
         // The others' flags are already in the journal; do not echo them.
         for (const message of merged.messages) {
             if (!message.syncSeq) continue;
@@ -559,6 +577,10 @@ export function startDesktopBotSync() {
 }
 
 // Test seams.
+export function desktopBotSyncTrackedKeysForTest(): string[] {
+    return [...published.keys(), ...requestByOwnId.keys()];
+}
+
 export function resetDesktopBotSyncForTest(publish?: (owner: string, writes: Write[]) => Promise<void>) {
     published.clear();
     requestByOwnId.clear();

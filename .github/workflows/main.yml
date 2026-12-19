@@ -54,6 +54,9 @@ jobs:
       - name: Check shared Runtime architecture
         run: node scripts/check-agent-architecture.mjs
 
+      - name: Check shared MCP core boundary
+        run: node scripts/check-mcp-core.mjs --self-test && node scripts/check-mcp-core.mjs
+
       - uses: actions/setup-go@v6
         with:
           go-version: ${{ env.GO_VERSION }}

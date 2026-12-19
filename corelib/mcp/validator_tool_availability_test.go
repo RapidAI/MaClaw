@@ -21,22 +21,36 @@ func TestCheckToolAvailability_Success(t *testing.T) {
 			return
 		}
 		method, _ := req["method"].(string)
-		if method != "tools/list" {
-			t.Errorf("expected method=tools/list, got %q", method)
-		}
-
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      req["id"],
-			"result": map[string]any{
-				"tools": []map[string]any{
-					{"name": "read_file", "description": "Read a file from disk"},
-					{"name": "write_file", "description": "Write content to a file"},
-					{"name": "list_dir", "description": "List directory contents"},
+		switch method {
+		case "initialize":
+			json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req["id"],
+				"result": map[string]any{
+					"protocolVersion": "2024-11-05",
+					"capabilities":    map[string]any{},
+					"serverInfo":      map[string]any{"name": "tools-mock", "version": "1.0.0"},
 				},
-			},
-		})
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req["id"],
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{"name": "read_file", "description": "Read a file from disk"},
+						{"name": "write_file", "description": "Write content to a file"},
+						{"name": "list_dir", "description": "List directory contents"},
+					},
+				},
+			})
+		default:
+			t.Errorf("unexpected method %q", method)
+			http.Error(w, "unexpected method", http.StatusBadRequest)
+		}
 	}))
 	defer server.Close()
 

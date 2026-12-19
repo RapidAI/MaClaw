@@ -26,22 +26,24 @@ type maintenanceCompletion struct {
 	Vacuumed   bool   `json:"vacuumed"`
 }
 
-// runDBMaintenance is the in-process replacement for an external VACUUM timer.
-// It logs file and history size, releases no pages itself (prune batches do
-// that), and once converts a legacy auto_vacuum=NONE file during the
-// configured local window.
-func runDBMaintenance(ctx context.Context, cfg *config.Config, provider *sqlite.Provider, haSvc *ha.Service) {
+// newDBMaintenanceRunner returns a one-pass maintenance tick closure for the
+// shared background scheduler. It is the in-process replacement for an
+// external VACUUM timer: it logs file and history size, releases no pages
+// itself (prune batches do that), and once converts a legacy
+// auto_vacuum=NONE file during the configured local window. A nil runner
+// means maintenance is disabled or misconfigured.
+func newDBMaintenanceRunner(cfg *config.Config, provider *sqlite.Provider, haSvc *ha.Service) func(context.Context) {
 	if cfg == nil || provider == nil || provider.Write == nil {
-		return
+		return nil
 	}
 	policy, err := dbmaint.Normalize(maintenancePolicy(cfg.Database.Maintenance))
 	if err != nil {
 		log.Printf("[hubcenter][db] maintenance config: %v", err)
-		return
+		return nil
 	}
 	if !policy.Enabled {
 		log.Printf("[hubcenter][db] automatic maintenance disabled")
-		return
+		return nil
 	}
 	nodeID := maintenanceNodeID(cfg)
 	log.Printf("[hubcenter][db] automatic maintenance enabled: incremental_vacuum_pages=%d window=%s-%s local headroom_bytes=%d metrics_every=%s warn_pending_ops=%d warn_db_bytes=%d node=%s",
@@ -49,19 +51,11 @@ func runDBMaintenance(ctx context.Context, cfg *config.Config, provider *sqlite.
 		policy.WindowStart, policy.WindowEnd, policy.FreeHeadroomBytes, policy.MetricsInterval, policy.WarnPendingOps, policy.WarnDBBytes, nodeID)
 
 	state := dbmaint.State{}
-	tick := func() {
-		state = maintenanceTick(ctx, cfg, policy, provider, haSvc, nodeID, state)
-	}
-	tick()
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
+	return func(ctx context.Context) {
+		if ctx != nil && ctx.Err() != nil {
 			return
-		case <-ticker.C:
-			tick()
 		}
+		state = maintenanceTick(ctx, cfg, policy, provider, haSvc, nodeID, state)
 	}
 }
 

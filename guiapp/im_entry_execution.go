@@ -908,7 +908,7 @@ func (h *IMMessageHandler) rememberUnarmedRemoteCodingTurn(msg IMUserMessage, te
 	if h.memory == nil {
 		return
 	}
-	history := append([]agent.ConversationEntry(nil), h.memory.Load(msg.UserID)...)
+	history := h.memory.Load(msg.UserID)
 	history = append(history,
 		agent.ConversationEntry{Role: "user", Content: userText},
 		agent.ConversationEntry{Role: "assistant", Content: text},

@@ -1,0 +1,27 @@
+{
+  "mode": "loadgen",
+  "name": "local-real-entry-probe",
+  "duration_ms": 20000.49,
+  "concurrency": 8,
+  "total": 62385,
+  "errors": 8,
+  "error_rate": 0.000128,
+  "rps": 3119.17,
+  "bytes_read": 15282365,
+  "status_codes": {
+    "200": 62377
+  },
+  "latency": {
+    "p50_ms": 1.069,
+    "p95_ms": 7.625,
+    "p99_ms": 30.749,
+    "max_ms": 495.233,
+    "mean_ms": 2.57
+  },
+  "thresholds": {
+    "max_error_rate": 0,
+    "max_p99_ms": 0,
+    "min_rps": 0
+  },
+  "passed": true
+}

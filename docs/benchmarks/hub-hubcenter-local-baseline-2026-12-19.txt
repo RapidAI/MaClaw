@@ -1,0 +1,70 @@
+# Hub / HubCenter SQLite local benchmark baseline (P0-3, 2026-12-19)
+#
+# Captured on the development box (Windows amd64, AMD Ryzen 7 8745HS, GOMAXPROCS=16).
+# This is a local regression baseline for benchstat comparisons; it is NOT the
+# production baseline and must not be used to freeze the §4.1 target numbers.
+# Re-run on a quiet machine:
+#   go test -count=3 -run '^$' -bench . -benchmem -benchtime=1s ./hub/internal/store/sqlite/
+#   go test -count=3 -run '^$' -bench . -benchmem -benchtime=1s ./hubcenter/internal/store/sqlite/
+
+# 2026-12-19 round 9: added the P2-7 user-link benchmarks and refreshed the hubcenter section.
+goos: windows
+goarch: amd64
+pkg: github.com/RapidAI/CodeClaw/hub/internal/store/sqlite
+cpu: AMD Ryzen 7 8745HS w/ Radeon 780M Graphics
+BenchmarkRecordUserTokenUsageSnapshot_IdleHeartbeat-16    	   97412	     11655 ns/op	     824 B/op	      25 allocs/op
+BenchmarkRecordUserTokenUsageSnapshot_IdleHeartbeat-16    	   98770	     22230 ns/op	     824 B/op	      25 allocs/op
+BenchmarkRecordUserTokenUsageSnapshot_IdleHeartbeat-16    	   48631	     21519 ns/op	     824 B/op	      25 allocs/op
+BenchmarkMutateLLMServiceRegistry_300Grants-16            	     146	   9004084 ns/op	 1774661 B/op	   37053 allocs/op
+BenchmarkMutateLLMServiceRegistry_300Grants-16            	     151	   9639989 ns/op	 1773993 B/op	   37052 allocs/op
+BenchmarkMutateLLMServiceRegistry_300Grants-16            	     133	  10067564 ns/op	 1774079 B/op	   37053 allocs/op
+PASS
+ok  	github.com/RapidAI/CodeClaw/hub/internal/store/sqlite	17.341s
+
+goos: windows
+goarch: amd64
+pkg: github.com/RapidAI/CodeClaw/hubcenter/internal/store/sqlite
+cpu: AMD Ryzen 7 8745HS w/ Radeon 780M Graphics
+BenchmarkHubRepoGetByID-16               	   21756	     51927 ns/op	    3776 B/op	     108 allocs/op
+BenchmarkHubRepoGetByID-16               	   15058	     85251 ns/op	    3776 B/op	     108 allocs/op
+BenchmarkHubRepoGetByID-16               	   12448	     89128 ns/op	    3776 B/op	     108 allocs/op
+BenchmarkHubDomainRouteListByHubID-16    	    1672	    679411 ns/op	  111236 B/op	    4474 allocs/op
+BenchmarkHubDomainRouteListByHubID-16    	    1735	    657048 ns/op	  111235 B/op	    4474 allocs/op
+BenchmarkHubDomainRouteListByHubID-16    	    1644	    671054 ns/op	  111235 B/op	    4474 allocs/op
+BenchmarkHubDomainRouteApplyChanges-16   	    5470	    265244 ns/op	    3340 B/op	      87 allocs/op
+BenchmarkHubDomainRouteApplyChanges-16   	    5935	    269237 ns/op	    3317 B/op	      87 allocs/op
+BenchmarkHubDomainRouteApplyChanges-16   	    5017	    256641 ns/op	    3307 B/op	      87 allocs/op
+BenchmarkHubUserLinkListByHubID-16       	    1394	    840436 ns/op	  110871 B/op	    4429 allocs/op
+BenchmarkHubUserLinkListByHubID-16       	    1448	    826277 ns/op	  110867 B/op	    4429 allocs/op
+BenchmarkHubUserLinkListByHubID-16       	    1423	    735000 ns/op	  110867 B/op	    4429 allocs/op
+BenchmarkHubUserLinkListByEmails-16      	    4803	    224271 ns/op	   30528 B/op	     958 allocs/op
+BenchmarkHubUserLinkListByEmails-16      	    5109	    241518 ns/op	   30528 B/op	     958 allocs/op
+BenchmarkHubUserLinkListByEmails-16      	    4550	    257492 ns/op	   30528 B/op	     958 allocs/op
+BenchmarkHubUserLinkApplyChanges-16      	    5474	    256699 ns/op	    1880 B/op	      47 allocs/op
+BenchmarkHubUserLinkApplyChanges-16      	    5560	    269756 ns/op	    1879 B/op	      47 allocs/op
+BenchmarkHubUserLinkApplyChanges-16      	    6387	    274133 ns/op	    1878 B/op	      47 allocs/op
+BenchmarkHASyncOpRepoListAfterSeq-16     	    1866	    583779 ns/op	  122395 B/op	    5631 allocs/op
+BenchmarkHASyncOpRepoListAfterSeq-16     	    1874	    669217 ns/op	  122395 B/op	    5631 allocs/op
+BenchmarkHASyncOpRepoListAfterSeq-16     	    1522	    729714 ns/op	  122396 B/op	    5631 allocs/op
+BenchmarkHASyncOpRepoAppendLocal-16      	    3174	    494978 ns/op	    5708 B/op	     157 allocs/op
+BenchmarkHASyncOpRepoAppendLocal-16      	    4404	    434836 ns/op	    5712 B/op	     157 allocs/op
+BenchmarkHASyncOpRepoAppendLocal-16      	    4153	    449271 ns/op	    5712 B/op	     157 allocs/op
+PASS
+ok  	github.com/RapidAI/CodeClaw/hubcenter/internal/store/sqlite	57.080s
+
+# 2026-12-19 round 14 (P2-6 local read-pool probe):
+# Concurrent GetByID with hubcenter MaxReadOpenConns 4 vs 8 (Idle = Open), 16 CPUs.
+# Local dev-box numbers only; the 8-connection variant was slower and noisier here,
+# so hubcenter/configs/config.example.yaml stays at 4 until the Phase 0 production baseline decides.
+goas: windows
+goarch: amd64
+pkg: github.com/RapidAI/CodeClaw/hubcenter/internal/store/sqlite
+cpu: AMD Ryzen 7 8745HS w/ Radeon 780M Graphics
+BenchmarkHubRepoGetByIDParallelReadPool/read_conns_4-16         	    9547	     38208 ns/op	    3895 B/op	     109 allocs/op
+BenchmarkHubRepoGetByIDParallelReadPool/read_conns_4-16         	    6264	     60401 ns/op	    3896 B/op	     109 allocs/op
+BenchmarkHubRepoGetByIDParallelReadPool/read_conns_4-16         	    5977	     52528 ns/op	    3896 B/op	     109 allocs/op
+BenchmarkHubRepoGetByIDParallelReadPool/read_conns_8-16         	    5288	    152131 ns/op	    3899 B/op	     109 allocs/op
+BenchmarkHubRepoGetByIDParallelReadPool/read_conns_8-16         	    1838	    270911 ns/op	    3907 B/op	     109 allocs/op
+BenchmarkHubRepoGetByIDParallelReadPool/read_conns_8-16         	    5116	     67535 ns/op	    3893 B/op	     109 allocs/op
+PASS
+ok  	github.com/RapidAI/CodeClaw/hubcenter/internal/store/sqlite	10.079s

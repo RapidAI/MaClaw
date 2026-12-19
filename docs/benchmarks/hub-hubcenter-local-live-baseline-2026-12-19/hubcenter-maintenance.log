@@ -1,0 +1,1 @@
+2026/12/19 13:20:30 [hubcenter][db] maintenance file_bytes=4096 wal_bytes=4461992 freelist_pages=0 auto_vacuum=INCREMENTAL pending_ops=0 ack_known=false ack_seq=0 free_bytes=0 conversion=auto_vacuum is already INCREMENTAL; recording completion without VACUUM

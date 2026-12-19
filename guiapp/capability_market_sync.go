@@ -1547,7 +1547,10 @@ func (a *App) ensureHubMCPInstalledLocal(ctx context.Context, item HubCapability
 	if err != nil {
 		return false, false, err
 	}
-	// Trigger local MCP manager to pick up the new server. A previously
+	// Reconcile only this marketplace entry. A full SyncFromConfigCheckedContext
+	// would also start every other enabled local server (including manual or
+	// imported entries); the checked selection pass preserves the per-entry
+	// start/discovery/readiness contract without that side effect. A previously
 	// committed config with a persisted runtime failure is retried only when
 	// its bounded backoff has elapsed; no-op config reconciliation must not
 	// erase or bypass that admission state.
@@ -1568,10 +1571,17 @@ func (a *App) ensureHubMCPInstalledLocal(ctx context.Context, item HubCapability
 			}
 			return true, false, err
 		}
-		if err := a.localMCPManager.SyncFromConfigCheckedContext(ctx); err != nil {
-			// The config transaction is already committed, so do not claim a
-			// rollback. Surface the runtime-sync failure to keep inventory and
-			// execution admission fail-closed until the manager is reconciled.
+		if err := a.localMCPManager.SyncFromConfigCheckedSelectionContext(ctx, []string{entry.ID}); err != nil {
+			// Caller cancellation/expiry interrupts this attempt; it is not a
+			// finished runtime verdict and must not consume the bounded retry
+			// budget (the reset state already keeps the entry fail-closed and
+			// immediately retryable). The config transaction is already
+			// committed, so do not claim a rollback either way.
+			if ctx != nil && ctx.Err() != nil {
+				return true, false, fmt.Errorf("MCP config committed but local runtime sync interrupted: %w", ctx.Err())
+			}
+			// Surface the runtime-sync failure to keep inventory and execution
+			// admission fail-closed until the manager is reconciled.
 			runtimeErr := fmt.Errorf("MCP config committed but local runtime sync failed: %w", err)
 			if stateErr := a.recordMCPRuntimeSyncFailure(entry.ID, "stdio", "", runtimeErr); stateErr != nil {
 				runtimeErr = fmt.Errorf("%v; persist runtime sync state: %w", runtimeErr, stateErr)
@@ -1651,6 +1661,15 @@ func (a *App) ensureHubMCPInstalledRemote(ctx context.Context, client *capabilit
 			return true, false, err
 		}
 		if err := a.mcpRegistry.HealthCheckStrictContext(ctx, server.ID); err != nil {
+			// Caller cancellation/expiry interrupts this probe; it is not a
+			// finished runtime verdict and must not consume the bounded retry
+			// budget (a newly committed revision already reset the state to
+			// pending and immediately retryable, and an existing retry keeps its
+			// current admission state). The config transaction is already
+			// committed, so do not claim a rollback either way.
+			if ctx != nil && ctx.Err() != nil {
+				return true, false, fmt.Errorf("MCP config committed but remote runtime sync interrupted: %w", ctx.Err())
+			}
 			runtimeErr := fmt.Errorf("MCP config committed but remote runtime sync failed: %w", err)
 			if stateErr := a.recordMCPRuntimeSyncFailure(server.ID, "http", "", runtimeErr); stateErr != nil {
 				runtimeErr = fmt.Errorf("%v; persist runtime sync state: %w", runtimeErr, stateErr)

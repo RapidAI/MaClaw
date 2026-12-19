@@ -11,6 +11,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/config"
 	"github.com/RapidAI/CodeClaw/corelib/database"
 	"github.com/RapidAI/CodeClaw/corelib/mailbox"
+	mcputil "github.com/RapidAI/CodeClaw/corelib/mcp"
 	corememory "github.com/RapidAI/CodeClaw/corelib/memory"
 	"github.com/RapidAI/CodeClaw/corelib/skill"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
@@ -190,6 +191,24 @@ func registerBuiltinTools(registry *ToolRegistry, h *IMMessageHandler) {
 		func(args map[string]interface{}) string { return h.toolCallMCPTool(args) })
 	markSemanticControlPlane(registry, "call_mcp_tool")
 
+	regCtxP("manage_mcp", mcputil.ManageMCPDescription(),
+		ToolCategoryBuiltin, []string{"mcp", "server", "install", "add", "remove", "enable", "disable", "stdio", "config"},
+		map[string]interface{}{
+			"action":      map[string]string{"type": "string", "description": "list/add/remove/enable/disable/set_autostart/health_check/tools 之一"},
+			"name":        map[string]string{"type": "string", "description": "Server 显示名（add 必填；enable/disable 也接受 name）"},
+			"server_id":   map[string]string{"type": "string", "description": "MCP Server 的 ID 或 Name（remove/enable/disable/set_autostart/health_check/tools 必填）"},
+			"url":         map[string]string{"type": "string", "description": "远端 HTTP Server 的 endpoint（add 二选一）"},
+			"command":     map[string]string{"type": "string", "description": "本地 stdio Server 的启动命令（add 二选一，如 npx）"},
+			"args":        map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "command 的参数数组（add 本地可选）"},
+			"env":         map[string]interface{}{"type": "object", "description": "子进程环境变量（add 本地可选）"},
+			"working_dir": map[string]string{"type": "string", "description": "子进程工作目录（add 本地可选）"},
+			"auth_type":   map[string]string{"type": "string", "description": "none/api_key/bearer（add 远端可选，默认 none）"},
+			"auth_secret": map[string]string{"type": "string", "description": "密钥（add 远端可选；不会回显）"},
+			"headers":     map[string]interface{}{"type": "object", "description": "附加 HTTP 头（add 远端可选）"},
+			"enabled":     map[string]string{"type": "boolean", "description": "set_autostart 用：是否随应用自启"},
+		}, []string{"action"},
+		h.toolManageMCP)
+
 	reg("passthrough_task", "管理直通任务注册表。用于帮用户创建、修改、删除、查看可通过 /run 从 AI 助手或 IM 通道直接执行的应急脚本任务；此工具只管理注册表，不执行脚本。保存成功后会返回 /run 运行示例和可发到 IM 的 /runctl save 注册命令。",
 		ToolCategoryBuiltin, []string{"passthrough", "run", "emergency", "recovery", "script"},
 		map[string]interface{}{
@@ -237,6 +256,8 @@ func registerBuiltinTools(registry *ToolRegistry, h *IMMessageHandler) {
 		"auto_run":                  map[string]string{"type": "boolean", "description": "安装成功后是否立即执行（install 时可选，默认 true）"},
 		"env":                       map[string]string{"type": "object", "description": "注入到 skill 子进程的环境变量（run 时可选），例如 {\"LIBTV_ACCESS_KEY\": \"xxx\"}"},
 		"wait_seconds":              map[string]string{"type": "number", "description": "Seconds to wait for a status snapshot."},
+		"zip_path":                  map[string]string{"type": "string", "description": "本地 Skill zip 包路径（install 时传它可走本地安装：解压→安全扫描→事务提交，无需 hub_url/skill_id）"},
+		"dir_path":                  map[string]string{"type": "string", "description": "本地 Skill 目录路径（install 时传它可注册为外部扫描目录，无需 hub_url/skill_id）"},
 		"approved_draft_ids":        map[string]string{"type": "array", "description": "Reviewed skill governance draft ids to execute. Real runs require confirm=true and either approved_draft_ids or approved_actions."},
 		"approved_review_trace_ids": map[string]string{"type": "array", "description": "Completed skill_draft_review trace ids whose stored draft_id should be executed through approved_draft_ids."},
 	})
@@ -692,7 +713,7 @@ func registerBuiltinTools(registry *ToolRegistry, h *IMMessageHandler) {
 	}}, []tool.EffectClass{tool.EffectSensitive})
 
 	// --- Merged tool: manage_config (get/set/batch/schema/export/import) ---
-	reg("manage_config", "配置管理（action: get/set/batch/schema/export/import）。get 获取配置，set 修改单项，batch 批量修改，schema 列出可配置项，export 导出，import 导入。",
+	reg("manage_config", "配置管理（action: get/set/batch/schema/export/import）。get 获取配置，set 修改单项，batch 批量修改，schema 列出可配置项，export 导出，import 导入。MCP 服务器的安装/管理/配置用 manage_mcp，Skill 的安装/管理/运行用 manage_skill；不要直接读写 config.db 或 ~/.maclaw 下的文件来改配置。",
 		ToolCategoryBuiltin, []string{"config", "get", "set", "settings", "batch", "schema", "export", "import"},
 		map[string]interface{}{
 			"action":    map[string]string{"type": "string", "description": "操作: get/set/batch/schema/export/import"},

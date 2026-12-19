@@ -293,11 +293,14 @@ type SkillCapabilityRef struct {
 
 // LocalMCPServerEntry 描述一个本地 MCP 服务器配置（通过命令启动，如 npx）。
 type LocalMCPServerEntry struct {
-	ID         string                  `json:"id"`
-	Name       string                  `json:"name"`
-	Command    string                  `json:"command"`
-	Args       []string                `json:"args,omitempty"`
-	Env        map[string]string       `json:"env,omitempty"`
+	ID      string            `json:"id"`
+	Name    string            `json:"name"`
+	Command string            `json:"command"`
+	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	// WorkingDir is the child process working directory; empty selects a
+	// dedicated directory under the MaClaw data directory.
+	WorkingDir string                  `json:"working_dir,omitempty"`
 	Disabled   bool                    `json:"disabled,omitempty"`
 	AutoStart  bool                    `json:"auto_start,omitempty"` // only start on app launch when true
 	CreatedAt  string                  `json:"created_at"`
@@ -427,20 +430,20 @@ type NLSkillEntry struct {
 	RequiredEnv      []string           `json:"required_env,omitempty"`   // required environment variables (e.g. "API_KEY")
 	// NoLLMAPI declares the skill does not call any OpenAI-compatible LLM API,
 	// so the runner skips starting the local OpenAI proxy (default-on otherwise).
-	NoLLMAPI           bool                `json:"no_llm_api,omitempty"`
-	PreferredShell     string              `json:"preferred_shell,omitempty"` // "bash" or "cmd"; empty = auto-detect
-	UsageCount         int                 `json:"usage_count"`
-	SuccessCount       int                 `json:"success_count"`
-	FailureCount       int                 `json:"failure_count"`
-	WorkaroundCount    int                 `json:"workaround_count"`
+	NoLLMAPI        bool   `json:"no_llm_api,omitempty"`
+	PreferredShell  string `json:"preferred_shell,omitempty"` // "bash" or "cmd"; empty = auto-detect
+	UsageCount      int    `json:"usage_count"`
+	SuccessCount    int    `json:"success_count"`
+	FailureCount    int    `json:"failure_count"`
+	WorkaroundCount int    `json:"workaround_count"`
 	// RederivedCount is how many later successful sessions re-derived a
 	// procedure this skill already covers without running it. It is runtime
 	// registry state like the usage counters (never part of a definition
 	// fingerprint), and it is the learning loop's reuse signal: a skill the
 	// agent keeps re-deriving by hand was wanted, while the usage counters
 	// alone cannot tell it from a skill nobody needs.
-	RederivedCount int    `json:"rederived_count,omitempty"`
-	LastRederivedAt string `json:"last_rederived_at,omitempty"`
+	RederivedCount     int                 `json:"rederived_count,omitempty"`
+	LastRederivedAt    string              `json:"last_rederived_at,omitempty"`
 	LastUsedAt         string              `json:"last_used_at,omitempty"`
 	LastError          string              `json:"last_error,omitempty"`
 	RepairAttemptCount int                 `json:"repair_attempt_count,omitempty"`

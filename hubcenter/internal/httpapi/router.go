@@ -80,6 +80,10 @@ type HubHeartbeatRequest struct {
 	CorporateEmailDomains  []string       `json:"corporate_email_domains,omitempty"`
 	AcceptPublicSignup     *bool          `json:"accept_public_signup,omitempty"`
 	Capabilities           map[string]any `json:"capabilities,omitempty"`
+	// InventoryDigestOnly marks a steady-state slim heartbeat that omits the
+	// heavy inventory lists; HubCenter applies it only when its stored row
+	// confirms the reported digest, otherwise it asks the Hub to resend.
+	InventoryDigestOnly bool `json:"inventory_digest_only,omitempty"`
 }
 
 type HubUserLinkSyncRequest struct {
@@ -234,14 +238,16 @@ func HubHeartbeatHandler(service *hubs.Service, haSvcs ...*ha.Service) http.Hand
 				CorporateEmailDomains: req.CorporateEmailDomains,
 				AcceptPublicSignup:    req.AcceptPublicSignup,
 				Capabilities:          req.Capabilities,
+				InventoryDigestOnly:   req.InventoryDigestOnly,
 			}
 		}
-		if err := service.HeartbeatHubWithSecret(r.Context(), hubID, req.HubSecret, req.InvitationCodeRequired, update); err != nil {
-			if errors.Is(err, hubs.ErrHubNotReadyOnNode) {
+		heartbeatResult, hbErr := service.HeartbeatHubWithSecretResult(r.Context(), hubID, req.HubSecret, req.InvitationCodeRequired, update)
+		if hbErr != nil {
+			if errors.Is(hbErr, hubs.ErrHubNotReadyOnNode) {
 				writeClientAwareError(w, http.StatusConflict, "HUB_NOT_READY_ON_NODE", "Hub metadata is not available on this node yet.", true, true)
 				return
 			}
-			if errors.Is(err, hubs.ErrHubUnauthorized) {
+			if errors.Is(hbErr, hubs.ErrHubUnauthorized) {
 				if haSvc != nil {
 					writeClientAwareError(w, http.StatusUnauthorized, "HUB_UNREGISTERED", "Hub is not registered on this node.", true, true)
 					return
@@ -249,30 +255,54 @@ func HubHeartbeatHandler(service *hubs.Service, haSvcs ...*ha.Service) http.Hand
 				writeError(w, http.StatusUnauthorized, "HUB_UNREGISTERED", "Hub is not registered")
 				return
 			}
-			if errors.Is(err, hubs.ErrHubDisabled) {
+			if errors.Is(hbErr, hubs.ErrHubDisabled) {
 				writeError(w, http.StatusLocked, "HUB_DISABLED", "Hub has been disabled by Hub Center")
 				return
 			}
-			if errors.Is(err, hubs.ErrHubPendingConfirmation) {
+			if errors.Is(hbErr, hubs.ErrHubPendingConfirmation) {
 				writeError(w, http.StatusConflict, "HUB_PENDING_CONFIRMATION", "Hub registration is waiting for email confirmation")
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "HEARTBEAT_FAILED", err.Error())
+			writeError(w, http.StatusInternalServerError, "HEARTBEAT_FAILED", hbErr.Error())
 			return
 		}
+		var heartbeatHub *store.HubInstance
+		if heartbeatResult != nil {
+			heartbeatHub = heartbeatResult.Hub
+		}
 		auths := map[string]*corelib.DigitalEmployeeAuthorization{}
-		if loaded, authErr := service.HubDigitalEmployeeAuthorizations(r.Context(), hubID); authErr == nil && loaded != nil {
+		if heartbeatHub != nil {
+			if loaded, authErr := service.HubDigitalEmployeeAuthorizationsForHub(r.Context(), heartbeatHub); authErr == nil && loaded != nil {
+				auths = loaded
+			}
+		} else if loaded, authErr := service.HubDigitalEmployeeAuthorizations(r.Context(), hubID); authErr == nil && loaded != nil {
 			auths = loaded
 		}
-		resp := map[string]any{"ok": true, "status": "online"}
-		if va, vaErr := service.HubVisibilityAuthority(r.Context(), hubID); vaErr == nil && va != nil {
+		resp := map[string]any{
+			"ok":     true,
+			"status": "online",
+			hubs.HeartbeatResponseInventoryDigestSupportedKey: true,
+		}
+		if heartbeatResult != nil && heartbeatResult.InventoryResendRequired {
+			resp[hubs.HeartbeatResponseInventoryResendRequiredKey] = true
+		}
+		if heartbeatHub != nil {
+			if va := service.HubVisibilityAuthorityForHub(heartbeatHub); va != nil {
+				resp["visibility_lock"] = va
+			}
+		} else if va, vaErr := service.HubVisibilityAuthority(r.Context(), hubID); vaErr == nil && va != nil {
 			resp["visibility_lock"] = va
 		}
 		authPayloads := map[string]any{}
 		if auth := auths[""]; auth != nil {
 			resp["digital_employee_authorization"] = auth
 		}
-		allowExternalProviders := service.HubAllowExternalProviders(r.Context(), hubID)
+		allowExternalProviders := false
+		if heartbeatHub != nil {
+			allowExternalProviders = heartbeatHub.AllowExternalProviders
+		} else {
+			allowExternalProviders = service.HubAllowExternalProviders(r.Context(), hubID)
+		}
 		if len(auths) > 0 {
 			tenantAuths := map[string]*corelib.DigitalEmployeeAuthorization{}
 			for tenantID, auth := range auths {
@@ -949,6 +979,7 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 	mux.HandleFunc("GET /api/hubs/{id}/device-credentials", HubDeviceCredentialBackupHandler(hubService))
 	mux.HandleFunc("PUT /api/hubs/{id}/device-credentials", HubDeviceCredentialBackupHandler(hubService))
 	mux.HandleFunc("POST /api/hubs/{id}/heartbeat", HubHeartbeatHandler(hubService, haSvc))
+	mux.HandleFunc("POST /api/hubs/{id}/inventory", HubInventoryHandler(hubService))
 	mux.HandleFunc("POST /api/hubs/{id}/user-links/sync", HubUserLinkSyncHandler(hubService))
 	mux.HandleFunc("POST /api/hubs/{id}/tenant-admin-links/sync", HubTenantAdminLinkSyncHandler(hubService))
 	mux.HandleFunc("POST /api/hubs/{id}/user-usage/sync", HubUserUsageSyncHandler(hubService, userUsageRepo))

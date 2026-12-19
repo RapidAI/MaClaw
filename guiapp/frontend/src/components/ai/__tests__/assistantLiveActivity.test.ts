@@ -715,4 +715,39 @@ describe('assistantLiveActivity', () => {
         expect(assistantLiveActivityKindForLabel('正在做一件说不清的事')).toBeNull();
         expect(assistantLiveActivityKindForLabel('')).toBeNull();
     });
+
+    it('names the review-slot advisor wait and watches its model only when one is pending', () => {
+        expect(assistantLiveActivityFromToolName('consult_advisor')).toBe('consulting_advisor');
+        expect(assistantLiveActivityLabel('consulting_advisor', 'zh-Hans')).toBe('正在咨询顾问');
+        expect(assistantLiveActivityLabel('consulting_advisor', 'zh-Hant')).toBe('正在諮詢顧問');
+        expect(assistantLiveActivityLabel('consulting_advisor', 'en')).toBe('Consulting advisor');
+        expect(assistantLiveActivityIconKind('consulting_advisor')).toBe('advisor');
+        expect(assistantLiveActivityObject('consulting_advisor', 'zh-Hans', { target: 'MiniMax-M4' })).toBe('MiniMax-M4');
+        expect(parseLiveActivityFromProgressText(
+            'Coding Agent Event: {"agent":"coding","event":"tool_started","detail":"consult_advisor","model":"MiniMax-M4"}',
+        )).toBe('consulting_advisor');
+        expect(parseLiveActivityFromProgressText(
+            'Coding Agent Event: {"agent":"coding","event":"tool_started","detail":"consult_advisor"}',
+        )).toBe('calling_tool');
+        expect(resolveAssistantLiveActivity({
+            streaming: false,
+            busy: true,
+            codingProgress: { event: 'tool_started', detail: 'consult_advisor', model: 'MiniMax-M4' },
+        })).toBe('consulting_advisor');
+        expect(resolveAssistantLiveActivity({
+            streaming: false,
+            busy: true,
+            codingProgress: { event: 'tool_started', detail: 'consult_advisor' },
+        })).toBe('calling_tool');
+        // After the answer starts, the advisor wait stays at the same level
+        // as a generic tool call instead of vanishing.
+        expect(codingShownLiveLabel(true, '正在咨询顾问', 'consulting_advisor', { content: '已开始作答' }))
+            .toBe('正在咨询顾问');
+        expect(codingBubbleHostsLiveTitle({ content: '已开始作答' }, true, true, 'consulting_advisor')).toBe(true);
+        expect(codingTimelineLiveThoughtIndex(
+            [{ kind: 'thinking', content: '先问顾问。' }, { kind: 'progress', content: 'x' }],
+            true,
+            'consulting_advisor',
+        )).toBe(0);
+    });
 });

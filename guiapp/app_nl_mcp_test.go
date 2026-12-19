@@ -321,7 +321,8 @@ func TestRetryMCPRuntimeSyncManagedLocalRearmsCheckedSync(t *testing.T) {
 		Env:  map[string]string{"GO_WANT_HELPER_PROCESS": "1"}, Source: corelib.MCPSourceMarket,
 		Capability: &corelib.MCPServerCapabilityRef{CapabilityID: "cap-local-retry"},
 	}
-	if err := app.SaveConfig(corelib.AppConfig{LocalMCPServers: []corelib.LocalMCPServerEntry{entry}}); err != nil {
+	other := newHelperLocalMCPServerEntry("managed-local-retry-other", false, false)
+	if err := app.SaveConfig(corelib.AppConfig{LocalMCPServers: []corelib.LocalMCPServerEntry{entry, other}}); err != nil {
 		t.Fatal(err)
 	}
 	app.mcpRegistry = NewMCPRegistry(app)
@@ -342,6 +343,9 @@ func TestRetryMCPRuntimeSyncManagedLocalRearmsCheckedSync(t *testing.T) {
 	state, ok := loadMCPRuntimeSyncState(entry.ID)
 	if !ok || state.Status != "ready" || !app.localMCPManager.IsRunning(entry.ID) {
 		t.Fatalf("local retry state=%+v ok=%v running=%v; want ready/running", state, ok, app.localMCPManager.IsRunning(entry.ID))
+	}
+	if app.localMCPManager.IsRunning(other.ID) {
+		t.Fatal("retrying one managed local server started an unrelated enabled entry")
 	}
 }
 

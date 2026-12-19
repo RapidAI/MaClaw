@@ -59,6 +59,28 @@ func TestManageSkillActionNames_Length(t *testing.T) {
 	}
 }
 
+// TestNormalizeManageSkillActionEnableDisable pins the alias funnel for the
+// lifecycle toggle actions (enable/disable). A model saying "on"/"off" or the
+// Chinese verbs must reach the canonical identifiers, not the unknown-action
+// error.
+func TestNormalizeManageSkillActionEnableDisable(t *testing.T) {
+	cases := map[string]string{
+		"Enable":     "enable",
+		"on":         "enable",
+		"activate":   "enable",
+		" 启用 ":       "enable",
+		"Disable":    "disable",
+		"off":        "disable",
+		"deactivate": "disable",
+		" 禁用 ":       "disable",
+	}
+	for input, want := range cases {
+		if got := NormalizeManageSkillAction(input); got != want {
+			t.Errorf("NormalizeManageSkillAction(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestManageSkillUploadDescriptionDocumentsAliases(t *testing.T) {
 	desc := ManageSkillDescription()
 	for _, want := range []string{

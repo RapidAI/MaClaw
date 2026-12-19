@@ -645,7 +645,8 @@ func (a *App) fileCompanionSnapshotChat(userID string) ([]agent.ConversationEntr
 	}
 	var entries []agent.ConversationEntry
 	if a.fileCompanionHandler() != nil && a.fileCompanionHandler().memory != nil {
-		entries = append([]agent.ConversationEntry(nil), a.fileCompanionHandler().memory.Load(userID)...)
+		// Load already returns a slice this caller owns; no second full copy.
+		entries = a.fileCompanionHandler().memory.Load(userID)
 	}
 	return entries, gen, true
 }

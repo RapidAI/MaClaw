@@ -114,11 +114,16 @@ func (s *Store) DeleteAuthToken(ctx context.Context, token string) error {
 
 // DeleteExpiredAuthTokens cleans up expired tokens.
 func (s *Store) DeleteExpiredAuthTokens(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sm_auth_tokens WHERE expires_at < ?`, fmtTime(time.Now()))
-	if err == nil {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sm_auth_tokens WHERE expires_at < ?`, fmtTime(time.Now()))
+	if err != nil {
+		return err
+	}
+	// Nothing deleted means nothing to replicate; emitting anyway made the
+	// cleanup ticker pay a full snapshot dump on every run (HA-1).
+	if n, _ := res.RowsAffected(); n > 0 {
 		s.emitSync(ctx)
 	}
-	return err
+	return nil
 }
 
 // 鈹€鈹€ Sessions 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
@@ -235,12 +240,22 @@ func (s *Store) IsSessionRevoked(ctx context.Context, token string) (bool, error
 
 func (s *Store) DeleteExpiredSessions(ctx context.Context) error {
 	now := fmtTime(time.Now())
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sm_sessions WHERE expires_at < ?`, now)
-	if err == nil {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM sm_session_revocations WHERE expires_at < ?`, now)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM sm_sessions WHERE expires_at < ?`, now)
+	if err != nil {
+		return err
 	}
-	if err == nil {
+	changed := false
+	if n, _ := res.RowsAffected(); n > 0 {
+		changed = true
+	}
+	if revRes, revErr := s.db.ExecContext(ctx, `DELETE FROM sm_session_revocations WHERE expires_at < ?`, now); revErr == nil && revRes != nil {
+		if n, _ := revRes.RowsAffected(); n > 0 {
+			changed = true
+		}
+	}
+	// Only replicate when rows were actually removed (HA-1).
+	if changed {
 		s.emitSync(ctx)
 	}
-	return err
+	return nil
 }

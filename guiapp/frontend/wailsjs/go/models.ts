@@ -2498,6 +2498,10 @@ export namespace corelib {
 	    hardware_allow_custom_pets?: boolean;
 	    coding_quality_gate_enabled?: boolean;
     coding_advisor_enabled?: boolean;
+	    coding_final_review_enabled?: boolean;
+	    coding_final_review_triggers?: string;
+	    coding_final_review_max_per_turn?: number;
+	    coding_plan_coverage_check_enabled?: boolean;
 	    acp_host_enabled?: boolean;
 	    acp_host_port?: number;
 	    acp_host_mirror_ui?: boolean;
@@ -2838,6 +2842,10 @@ export namespace corelib {
 	        this.hardware_allow_custom_pets = source["hardware_allow_custom_pets"];
 	        this.coding_quality_gate_enabled = source["coding_quality_gate_enabled"];
         this.coding_advisor_enabled = source["coding_advisor_enabled"];
+        this.coding_final_review_enabled = source["coding_final_review_enabled"];
+        this.coding_final_review_triggers = source["coding_final_review_triggers"];
+        this.coding_final_review_max_per_turn = source["coding_final_review_max_per_turn"];
+        this.coding_plan_coverage_check_enabled = source["coding_plan_coverage_check_enabled"];
 	        this.acp_host_enabled = source["acp_host_enabled"];
 	        this.acp_host_port = source["acp_host_port"];
 	        this.acp_host_mirror_ui = source["acp_host_mirror_ui"];

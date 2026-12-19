@@ -79,6 +79,10 @@ func TestCodingPlanSelfReviewBannerShowsVerdict(t *testing.T) {
 	if got := codingPlanSelfReviewBanner(pass); got != "" {
 		t.Fatalf("passing distinct review should have no banner: %q", got)
 	}
+	budget := codingPlanSelfReviewOutcome{Verdict: codingReviewVerdictBudgetExhausted}
+	if got := codingPlanSelfReviewBanner(budget); !strings.Contains(got, "预算") || !strings.Contains(got, "不阻塞") {
+		t.Fatalf("budget-exhausted banner = %q", got)
+	}
 }
 
 func TestCodingWorkbenchPlanCarriesAndNormalizesKind(t *testing.T) {
@@ -129,17 +133,41 @@ func TestParseCodingFinalReview(t *testing.T) {
 	if verdict, _, ok := parseCodingFinalReview("not json"); ok || verdict != codingagent.ReviewVerdictUnreviewed {
 		t.Fatalf("invalid parse = %q %v", verdict, ok)
 	}
+	// A trailing explanation that itself contains a closing brace must not
+	// break the slice and record a valid verdict as parse_failed.
+	verdict, issues, ok = parseCodingFinalReview("{\"verdict\":\"pass\",\"issues\":[]}\n说明：结论见 {上面的对象}")
+	if !ok || verdict != codingagent.ReviewVerdictPass || len(issues) != 0 {
+		t.Fatalf("trailing-brace parse = %q %d %v", verdict, len(issues), ok)
+	}
+	// An echoed schema example must not shadow the real answer after it.
+	verdict, issues, ok = parseCodingFinalReview("格式：{\"verdict\":\"pass\",\"issues\":[]}\n最终：{\"verdict\":\"issues\",\"issues\":[{\"target\":\"b.go\",\"change\":\"missing test\"}]}")
+	if !ok || verdict != codingagent.ReviewVerdictIssues || len(issues) != 1 {
+		t.Fatalf("example-first parse = %q %d %v", verdict, len(issues), ok)
+	}
 }
 
 func TestCodingFinalReviewMaterialsUsesDiffAndBounds(t *testing.T) {
+	longPath := strings.Repeat("x", 400) + ".go"
 	materials := codingFinalReviewMaterials(
 		&TaskItem{Index: 1, Title: "修登录", Description: "修好登录失败"},
-		&CodingSubAgentResult{Summary: "改完登录", FilesModified: []string{"login.go"}, GitDiffSummary: "diff --git a/login.go"},
+		&CodingSubAgentResult{
+			Summary:        "改完登录",
+			FilesModified:  []string{"login.go"},
+			GitDiffSummary: "diff --git a/login.go",
+			DiffStat: &SubAgentDiffStat{FilesChanged: 2, FileStats: []SubAgentFileDiffStat{
+				{Path: "login.go", Insertions: 5, HasCounts: true},
+				{Path: "deleted.go", Deletions: 40, Deleted: true, HasCounts: true},
+				{Path: longPath, Insertions: 1, HasCounts: true},
+			}},
+		},
 	)
-	for _, want := range []string{"修登录", "login.go", "改完登录", "diff --git a/login.go"} {
+	for _, want := range []string{"修登录", "login.go", "deleted.go", longPath[:codingFinalReviewMaxMaterialPathRunes], "改完登录", "diff --git a/login.go"} {
 		if !strings.Contains(materials, want) {
 			t.Fatalf("materials missing %q:\n%s", want, materials)
 		}
+	}
+	if strings.Contains(materials, longPath) {
+		t.Fatalf("materials must clip long file paths:\n%s", materials)
 	}
 }
 
@@ -339,6 +367,12 @@ func TestParseCodingPlanCoverageAndBanner(t *testing.T) {
 	}
 	if _, ok := parseCodingPlanCoverage("not json"); ok {
 		t.Fatal("invalid coverage json must not parse")
+	}
+	// An echoed example before the answer and a trailing note containing a
+	// brace must still resolve to the real coverage table.
+	tolerant := "格式：{\"items\":[{\"requirement\":\"示例\",\"step\":\"T1\"}]}\n最终：{\"items\":[{\"requirement\":\"增加导出按钮\",\"step\":\"T2\"}]}\n备注：见 {最终列表}"
+	if got, ok := parseCodingPlanCoverage(tolerant); !ok || len(got.Items) != 1 || got.Items[0].Requirement != "增加导出按钮" {
+		t.Fatalf("tolerant coverage parse = %+v ok=%v", got.Items, ok)
 	}
 	feedback := codingPlanCoverageFeedback(gaps)
 	if !strings.Contains(feedback, "导出失败提示") || !strings.Contains(feedback, "没有错误提示步骤") {
@@ -568,7 +602,7 @@ func TestRunCodingPlanCoverageRewriteUsesPlanModelAndPreservesSteps(t *testing.T
 		gotFeedback = fb
 		return `{"steps":[{"title":"实现导出","description":"加导出按钮","kind":"implement","files":["export.go"]},{"title":"验证导出","description":"跑测试","kind":"verify","files":["export_test.go"]},{"title":"补充错误提示","description":"导出失败时给出提示","kind":"implement","files":["export.go"]}]}`
 	}
-	revised, ok := runCodingPlanCoverageRewrite(&IMMessageHandler{}, "coverage-rewrite-user", "实现导出按钮，导出失败要提示", "", planMarkdown, feedback, tasks)
+	revised, ok, _ := runCodingPlanCoverageRewrite(&IMMessageHandler{}, "coverage-rewrite-user", "实现导出按钮，导出失败要提示", "", planMarkdown, feedback, tasks)
 	if !ok || len(revised) != 3 || gotFeedback != feedback {
 		t.Fatalf("coverage rewrite ok=%v tasks=%d feedback=%q", ok, len(revised), gotFeedback)
 	}
@@ -576,11 +610,97 @@ func TestRunCodingPlanCoverageRewriteUsesPlanModelAndPreservesSteps(t *testing.T
 	codingPlanCoverageRewriteModelCall = func(_ *IMMessageHandler, _, _, _, _, _ string) string {
 		return `{"steps":[{"title":"实现导出","description":"加导出按钮","kind":"implement"},{"title":"补充错误提示","description":"导出失败时给出提示","kind":"implement"}]}`
 	}
-	if same, ok := runCodingPlanCoverageRewrite(&IMMessageHandler{}, "coverage-rewrite-user", "实现导出按钮，导出失败要提示", "", planMarkdown, feedback, tasks); ok {
+	if same, ok, _ := runCodingPlanCoverageRewrite(&IMMessageHandler{}, "coverage-rewrite-user", "实现导出按钮，导出失败要提示", "", planMarkdown, feedback, tasks); ok {
 		dropped = true
 		_ = same
 	}
 	if dropped {
 		t.Fatal("rewrite that drops an existing step must be rejected")
+	}
+}
+
+func TestCodingReviewParseStopReasonClassifiesUnparsedAnswers(t *testing.T) {
+	cases := []struct{ raw, stop, want string }{
+		{"", codingagent.ReviewStopReasonTimeout, codingagent.ReviewStopReasonTimeout},
+		{"partial text", codingagent.ReviewStopReasonTimeout, codingagent.ReviewStopReasonTimeout},
+		{"", codingagent.ReviewStopReasonEmptyResponse, codingagent.ReviewStopReasonEmptyResponse},
+		{"not json", "", codingagent.ReviewStopReasonParseFailed},
+		{"{\"verdict\":\"maybe\"}", "", codingagent.ReviewStopReasonParseFailed},
+		{"", "", codingagent.ReviewStopReasonEmptyResponse},
+	}
+	for _, tc := range cases {
+		if got := codingReviewParseStopReason(tc.raw, tc.stop); got != tc.want {
+			t.Errorf("parseStopReason(raw=%q stop=%q) = %q, want %q", tc.raw, tc.stop, got, tc.want)
+		}
+	}
+}
+
+func TestCodingLightweightHardCallEmptyContentRecordsEmptyResponse(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "", 0)
+	h := &IMMessageHandler{client: stub.server.Client()}
+	cfg := corelib.MaclawLLMConfig{URL: stub.server.URL, Model: "review-model", Protocol: "openai"}
+	raw, _, stop := h.callLightweightLLMWithAttemptsCtxUsageHard(context.Background(), cfg, "sys", "user", 5, 1)
+	if strings.TrimSpace(raw) != "" || stop != codingagent.ReviewStopReasonEmptyResponse {
+		t.Fatalf("empty provider content = raw %q stop %q, want empty_response", raw, stop)
+	}
+}
+
+func TestCodingLightweightHardCallTimeoutDoesNotRetry(t *testing.T) {
+	// A response slower than the per-call wall clock: the first attempt times
+	// out, and the hard budget must be honored instead of being retried into
+	// twice its documented length (20s/45s caps would become 40s/90s).
+	stub := codingAdvisorStubServer(t, "迟到的回答", 3*time.Second)
+	h := &IMMessageHandler{client: stub.server.Client()}
+	cfg := corelib.MaclawLLMConfig{URL: stub.server.URL, Model: "review-model", Protocol: "openai"}
+	start := time.Now()
+	raw, _, stop := h.callLightweightLLMWithAttemptsCtxUsageHard(context.Background(), cfg, "sys", "user", 1, 3)
+	if strings.TrimSpace(raw) != "" || stop != codingagent.ReviewStopReasonTimeout {
+		t.Fatalf("hard timeout = raw %q stop %q, want timeout", raw, stop)
+	}
+	if bodies := stub.requestBodies(); len(bodies) != 1 {
+		t.Fatalf("hard timeout sent %d requests, want 1 (no retry past the wall clock)", len(bodies))
+	}
+	if elapsed := time.Since(start); elapsed > 2500*time.Millisecond {
+		t.Fatalf("hard timeout took %s, want the 1s wall clock honored without retry", elapsed)
+	}
+}
+
+func TestCodingFinalReviewRecordsParseFailedAndEmptyResponse(t *testing.T) {
+	cases := []struct{ name, content, wantStop string }{
+		{"unparsed answer", "not json", codingagent.ReviewStopReasonParseFailed},
+		{"empty answer", "", codingagent.ReviewStopReasonEmptyResponse},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := codingAdvisorStubServer(t, tc.content, 0)
+			cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+			h := cb.subagent.handler
+			t.Cleanup(h.resetCodingReviewBudgets)
+			userID := cb.codingAdvisorOwnerID()
+			job := &codingFinalReviewJob{
+				handler: h,
+				userID:  userID,
+				cfg:     corelib.MaclawLLMConfig{URL: stub.server.URL, Model: "review-model", Protocol: "openai"},
+				layer:   "task",
+				entry: codingagent.ReviewLedgerEntry{
+					TaskID:        codingAdvisorTaskLabel(cb),
+					Trigger:       codingagent.ReviewTriggerFinalReview,
+					ReviewerRole:  codingModelRoleReview,
+					ReviewerModel: "review-model",
+					Verdict:       codingagent.ReviewVerdictUnreviewed,
+				},
+				materials:  "Task:\n修复保存崩溃",
+				timeoutSec: codingFinalReviewTimeoutSec,
+			}
+			job.run()
+			entries := h.codingReviewLedgerEntries(userID)
+			if len(entries) == 0 {
+				t.Fatal("no final review ledger entry recorded")
+			}
+			last := entries[len(entries)-1]
+			if last.Trigger != codingagent.ReviewTriggerFinalReview || last.Verdict != codingagent.ReviewVerdictUnreviewed || last.StopReason != tc.wantStop {
+				t.Fatalf("final review unreviewed ledger = %+v, want stop %q", last, tc.wantStop)
+			}
+		})
 	}
 }

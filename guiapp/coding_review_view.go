@@ -68,11 +68,20 @@ func buildCodingReviewCards(entries []codingagent.ReviewLedgerEntry, max int) []
 			CostRMB:           e.CostRMB,
 			AtUnix:            e.AtUnix,
 		}
+		// First row wins per issue id, the same rule UnresolvedReviewIssues and
+		// SummarizeReviewLedger use. Overwriting with a later duplicate would
+		// show an issue as handled while the count and the prompt still treat
+		// it as unresolved.
 		byIssue := make(map[string]codingagent.ReviewDisposition, len(e.Disposition))
 		for _, d := range e.Disposition {
-			if id := strings.TrimSpace(d.IssueID); id != "" {
-				byIssue[id] = d
+			id := strings.TrimSpace(d.IssueID)
+			if id == "" {
+				continue
 			}
+			if _, exists := byIssue[id]; exists {
+				continue
+			}
+			byIssue[id] = d
 		}
 		for _, issue := range e.Issues {
 			id := strings.TrimSpace(issue.ID)

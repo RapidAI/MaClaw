@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +23,7 @@ func TestListToolsOpensStreamableSession(t *testing.T) {
 			sawInit = true
 			w.Header().Set("Mcp-Session-Id", "sess-1")
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			sawNotice = true
 			if r.Header.Get("Mcp-Session-Id") != "sess-1" {
@@ -36,7 +37,7 @@ func TestListToolsOpensStreamableSession(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"say pong\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\",\"description\":\"words to search\"}},\"required\":[\"q\"]}}]}}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n\n")
+			_, _ = fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"say pong\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\",\"description\":\"words to search\"}},\"required\":[\"q\"]}}]}}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n\n", testRPCID(body))
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}
@@ -65,13 +66,13 @@ func TestListToolsFollowsCursor(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.Contains(text, `"initialize"`):
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			w.WriteHeader(http.StatusAccepted)
 		case strings.Contains(text, "tools/list") && strings.Contains(text, `"cursor"`):
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"second","description":"page two"}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"second","description":"page two"}]}}`, testRPCID(body)))
 		case strings.Contains(text, "tools/list"):
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"first","description":"page one"}],"nextCursor":"p2"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"first","description":"page one"}],"nextCursor":"p2"}}`, testRPCID(body)))
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}
@@ -97,7 +98,7 @@ func TestListToolsReusesSessionAndStopsRepeatedCursor(t *testing.T) {
 		case strings.Contains(text, `"initialize"`):
 			inits++
 			w.Header().Set("Mcp-Session-Id", "sess-keep")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			w.WriteHeader(http.StatusAccepted)
 		case strings.Contains(text, "tools/list"):
@@ -106,7 +107,7 @@ func TestListToolsReusesSessionAndStopsRepeatedCursor(t *testing.T) {
 				http.Error(w, "no session", http.StatusBadRequest)
 				return
 			}
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"once","description":"one"}],"nextCursor":"same"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"once","description":"one"}],"nextCursor":"same"}}`, testRPCID(body)))
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}
@@ -167,7 +168,7 @@ func TestListToolsSessionStaysWithItsCredential(t *testing.T) {
 		case strings.Contains(text, `"initialize"`):
 			inits++
 			w.Header().Set("Mcp-Session-Id", want)
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			if r.Header.Get("Mcp-Session-Id") != want {
 				t.Errorf("notice session %s for %s", r.Header.Get("Mcp-Session-Id"), auth)
@@ -178,7 +179,7 @@ func TestListToolsSessionStaysWithItsCredential(t *testing.T) {
 				http.Error(w, "wrong session", http.StatusBadRequest)
 				return
 			}
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"ok"}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ping","description":"ok"}]}}`, testRPCID(body)))
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}
@@ -205,12 +206,12 @@ func TestListToolsReadsSSEWithoutEventStreamType(t *testing.T) {
 		switch {
 		case strings.Contains(text, `"initialize"`):
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			w.WriteHeader(http.StatusAccepted)
 		default:
 			w.Header().Set("Content-Type", "text/plain")
-			_, _ = io.WriteString(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"plain\",\"description\":\"from sse\"}]}}\n\n")
+			_, _ = fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[{\"name\":\"plain\",\"description\":\"from sse\"}]}}\n\n", testRPCID(body))
 		}
 	}))
 	defer srv.Close()
@@ -229,12 +230,12 @@ func TestHandshakeRetriesUnsupportedProtocol(t *testing.T) {
 		switch {
 		case strings.Contains(text, `"initialize"`):
 			versions = append(versions, text)
-			if strings.Contains(text, "2025-06-18") {
-				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unsupported protocol version"}}`)
+			if strings.Contains(text, "2025-11-25") || strings.Contains(text, "2025-06-18") {
+				_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Unsupported protocol version"}}`, testRPCID(body)))
 				return
 			}
 			w.Header().Set("Mcp-Session-Id", "sess-ok")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			w.WriteHeader(http.StatusAccepted)
 		default:
@@ -242,12 +243,12 @@ func TestHandshakeRetriesUnsupportedProtocol(t *testing.T) {
 				http.Error(w, "no session", http.StatusBadRequest)
 				return
 			}
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"pong"}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ping","description":"pong"}]}}`, testRPCID(body)))
 		}
 	}))
 	defer srv.Close()
 	out, err := ListTools(context.Background(), MCPServerConfig{EndpointURL: srv.URL})
-	if err != nil || !strings.Contains(out, "ping") || len(versions) != 2 || !strings.Contains(versions[0], "2025-06-18") || !strings.Contains(versions[1], "2025-03-26") {
+	if err != nil || !strings.Contains(out, "ping") || len(versions) != 3 || !strings.Contains(versions[0], "2025-11-25") || !strings.Contains(versions[1], "2025-06-18") || !strings.Contains(versions[2], "2025-03-26") {
 		t.Fatalf("retry %q versions=%v err=%v", out, versions, err)
 	}
 }
@@ -260,23 +261,23 @@ func TestHandshakeRetriesProtocolRejectionStatus(t *testing.T) {
 		switch {
 		case strings.Contains(text, `"initialize"`):
 			versions = append(versions, text)
-			if strings.Contains(text, "2025-06-18") {
+			if strings.Contains(text, "2025-11-25") || strings.Contains(text, "2025-06-18") {
 				http.Error(w, `{"error":"unsupported protocol version"}`, http.StatusBadRequest)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Mcp-Session-Id", "sess-ok")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			w.WriteHeader(http.StatusAccepted)
 		default:
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"pong"}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ping","description":"pong"}]}}`, testRPCID(body)))
 		}
 	}))
 	defer srv.Close()
 	out, err := ListTools(context.Background(), MCPServerConfig{EndpointURL: srv.URL})
-	if err != nil || !strings.Contains(out, "ping") || len(versions) != 2 {
+	if err != nil || !strings.Contains(out, "ping") || len(versions) != 3 {
 		t.Fatalf("status retry %q versions=%d err=%v", out, len(versions), err)
 	}
 }
@@ -292,7 +293,7 @@ func TestListToolsWithoutSessionInitializesEveryCall(t *testing.T) {
 		case strings.Contains(text, `"initialize"`):
 			inits++
 			ready = true
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			w.WriteHeader(http.StatusAccepted)
 		case strings.Contains(text, "tools/list"):
@@ -301,7 +302,7 @@ func TestListToolsWithoutSessionInitializesEveryCall(t *testing.T) {
 				return
 			}
 			ready = false
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"pong"}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ping","description":"pong"}]}}`, testRPCID(body)))
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}
@@ -328,7 +329,7 @@ func TestListToolsSendsNegotiatedProtocol(t *testing.T) {
 		switch {
 		case strings.Contains(text, `"initialize"`):
 			w.Header().Set("Mcp-Session-Id", "sess-proto")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			if got := r.Header.Get("MCP-Protocol-Version"); got != "2025-03-26" {
 				t.Errorf("notice protocol %q", got)
@@ -340,7 +341,7 @@ func TestListToolsSendsNegotiatedProtocol(t *testing.T) {
 				http.Error(w, "missing protocol", http.StatusBadRequest)
 				return
 			}
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"pong"}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ping","description":"pong"}]}}`, testRPCID(body)))
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}
@@ -365,7 +366,7 @@ func TestInitializeOmitsProtocolHeader(t *testing.T) {
 				return
 			}
 			w.Header().Set("Mcp-Session-Id", "sess-init")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			if r.Header.Get("MCP-Protocol-Version") != "2025-06-18" {
 				t.Errorf("notice protocol %q", r.Header.Get("MCP-Protocol-Version"))
@@ -377,7 +378,7 @@ func TestInitializeOmitsProtocolHeader(t *testing.T) {
 				http.Error(w, "missing protocol", http.StatusBadRequest)
 				return
 			}
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"ping","description":"pong"}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"ping","description":"pong"}]}}`, testRPCID(body)))
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}

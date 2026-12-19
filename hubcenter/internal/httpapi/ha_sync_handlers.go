@@ -1,15 +1,18 @@
 package httpapi
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/ha"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/store"
@@ -27,7 +30,98 @@ const (
 	// here keeps every response under the client limit; has_more makes the
 	// peer come back for the remainder.
 	haOpsPullResponseByteBudget = 64 << 20
+	// haGzipMinBytes keeps tiny HA responses (idle pull acks are a few
+	// hundred bytes) off the gzip path: compressing them costs more CPU and
+	// bytes than it saves. Payloads above haGzipTierLargeBytes use the
+	// default compression level; medium payloads use BestSpeed.
+	haGzipMinBytes       = 1024
+	haGzipTierLargeBytes = 64 << 10
+	// haPooledBufferMaxCap stops a one-off multi-megabyte response from being
+	// pinned in the pool forever.
+	haPooledBufferMaxCap = 1 << 20
 )
+
+var (
+	haJSONBufferPool = sync.Pool{New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 8192))
+	}}
+	haJSONEncoderPool = sync.Pool{New: func() any {
+		sink := &haJSONEncoderSink{}
+		return &haPooledJSONEncoder{enc: json.NewEncoder(sink), sink: sink}
+	}}
+	haGzipFastWriterPool = sync.Pool{New: func() any {
+		zw, err := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		if err != nil {
+			return gzip.NewWriter(io.Discard)
+		}
+		return zw
+	}}
+	haGzipDefaultWriterPool = sync.Pool{New: func() any {
+		return gzip.NewWriter(io.Discard)
+	}}
+)
+
+func getHAJSONBuffer() *bytes.Buffer {
+	buf := haJSONBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putHAJSONBuffer(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > haPooledBufferMaxCap {
+		return
+	}
+	buf.Reset()
+	haJSONBufferPool.Put(buf)
+}
+
+// haJSONEncoderSink lets a pooled encoding/json Encoder be reused: the
+// stdlib Encoder has no Reset method, but it writes through the io.Writer it
+// was created with, so redirecting that sink retargets the encoder without a
+// fresh allocation. The encoder is only ever used by one goroutine at a time
+// (sync.Pool Get/put bracket), so the mutable buf field is race-free.
+type haJSONEncoderSink struct {
+	w io.Writer
+}
+
+func (s *haJSONEncoderSink) Write(p []byte) (int, error) {
+	if s.w == nil {
+		return len(p), nil
+	}
+	return s.w.Write(p)
+}
+
+type haPooledJSONEncoder struct {
+	enc  *json.Encoder
+	sink *haJSONEncoderSink
+}
+
+func (e *haPooledJSONEncoder) Encode(v any) error {
+	if e == nil || e.enc == nil {
+		return errors.New("ha json encoder is nil")
+	}
+	return e.enc.Encode(v)
+}
+
+func getHAJSONEncoder(buf *bytes.Buffer) *haPooledJSONEncoder {
+	return getHAJSONWriterEncoder(buf)
+}
+
+// getHAJSONWriterEncoder targets any io.Writer (a pooled bytes.Buffer for
+// buffered writes, or the response/gzip stream for streaming responses).
+func getHAJSONWriterEncoder(w io.Writer) *haPooledJSONEncoder {
+	pe := haJSONEncoderPool.Get().(*haPooledJSONEncoder)
+	pe.sink.w = w
+	return pe
+}
+
+func putHAJSONEncoder(pe *haPooledJSONEncoder) {
+	if pe == nil {
+		return
+	}
+	pe.sink.w = nil
+	haJSONEncoderPool.Put(pe)
+}
 
 type haSyncReader interface {
 	NodeID() string
@@ -99,7 +193,7 @@ func HAOpsPullHandler(svc haSyncReader) http.HandlerFunc {
 		// trim runs. In practice the only caller is the peer syncer whose
 		// pull_batch_size is ~100, so the exposure is theoretical; if that
 		// ever changes, move the budget into the store query itself.
-		ops = trimOpsToByteBudget(ops, haOpsPullResponseByteBudget)
+		ops, opsEncodedBytes := trimOpsToByteBudgetWithSize(ops, haOpsPullResponseByteBudget)
 		maxSeq, err := svc.MaxOpSeq(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "HA_PULL_FAILED", err.Error())
@@ -114,7 +208,9 @@ func HAOpsPullHandler(svc haSyncReader) http.HandlerFunc {
 		if len(ops) > 0 {
 			nextAfterSeq = ops[len(ops)-1].Seq
 		}
-		writeJSONMaybeGzip(w, r, http.StatusOK, map[string]any{
+		// The envelope adds ~200 bytes around the ops array; keep the estimate
+		// on the high side so the tier choice matches the buffered encoder.
+		writeJSONStreamMaybeGzip(w, r, http.StatusOK, int(opsEncodedBytes)+256, map[string]any{
 			"node_id":        svc.NodeID(),
 			"ops":            ops,
 			"next_after_seq": nextAfterSeq,
@@ -169,7 +265,14 @@ func HASnapshotPullHandler(svc haSnapshotSource) http.HandlerFunc {
 		if len(ops) > 0 {
 			nextAfterSeq = ops[len(ops)-1].Seq
 		}
-		writeJSONMaybeGzip(w, r, http.StatusOK, map[string]any{
+		// Snapshot catch-up can carry multi-megabyte snapshot heads; stream the
+		// response instead of buffering it. The estimate is a cheap lower bound
+		// (each op contributes its payload length plus envelope overhead).
+		estimated := 256
+		for _, op := range ops {
+			estimated += len(op.PayloadJSON) + 512
+		}
+		writeJSONStreamMaybeGzip(w, r, http.StatusOK, estimated, map[string]any{
 			"node_id":        svc.NodeID(),
 			"ops":            ops,
 			"next_after_seq": nextAfterSeq,
@@ -222,21 +325,99 @@ func acceptsGzip(r *http.Request) bool {
 }
 
 func writeJSONMaybeGzip(w http.ResponseWriter, r *http.Request, status int, data any) {
-	if !acceptsGzip(r) {
-		writeJSON(w, status, data)
-		return
-	}
-	var buf bytes.Buffer
-	if err := json.NewEncoder(&buf).Encode(data); err != nil {
+	buf := getHAJSONBuffer()
+	enc := getHAJSONEncoder(buf)
+	err := enc.Encode(data)
+	putHAJSONEncoder(enc)
+	if err != nil {
+		putHAJSONBuffer(buf)
 		writeError(w, http.StatusInternalServerError, "HA_ENCODE_FAILED", err.Error())
 		return
 	}
+	payload := buf.Bytes()
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Add("Vary", "Accept-Encoding")
+	if !acceptsGzip(r) || len(payload) < haGzipMinBytes {
+		w.WriteHeader(status)
+		_, _ = w.Write(payload)
+		putHAJSONBuffer(buf)
+		return
+	}
+	pool := &haGzipFastWriterPool
+	if len(payload) >= haGzipTierLargeBytes {
+		pool = &haGzipDefaultWriterPool
+	}
+	zw := pool.Get().(*gzip.Writer)
 	w.Header().Set("Content-Encoding", "gzip")
 	w.WriteHeader(status)
-	zw := gzip.NewWriter(w)
-	_, _ = zw.Write(buf.Bytes())
+	zw.Reset(w)
+	_, _ = zw.Write(payload)
 	_ = zw.Close()
+	putHAJSONBuffer(buf)
+	zw.Reset(io.Discard)
+	pool.Put(zw)
+}
+
+// writeJSONStreamMaybeGzip encodes payload directly into the response (or a
+// gzip writer wrapping it) instead of materializing the whole JSON body in a
+// buffer first. estimatedBytes only chooses the compression tier: it must be
+// at least the real encoded size for the tier decision to match the buffered
+// path; header/status are written before encoding, so an encode error mid-
+// stream can only be logged (the payload types here are always encodable).
+func writeJSONStreamMaybeGzip(w http.ResponseWriter, r *http.Request, status int, estimatedBytes int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Add("Vary", "Accept-Encoding")
+	if !acceptsGzip(r) || estimatedBytes < haGzipMinBytes {
+		w.WriteHeader(status)
+		bw := bufio.NewWriterSize(w, 32<<10)
+		enc := getHAJSONWriterEncoder(bw)
+		err := enc.Encode(payload)
+		putHAJSONEncoder(enc)
+		_ = bw.Flush()
+		if err != nil {
+			log.Printf("[hubcenter][ha] stream JSON response: %v", err)
+		}
+		return
+	}
+	pool := &haGzipFastWriterPool
+	if estimatedBytes >= haGzipTierLargeBytes {
+		pool = &haGzipDefaultWriterPool
+	}
+	zw := pool.Get().(*gzip.Writer)
+	w.Header().Set("Content-Encoding", "gzip")
+	w.WriteHeader(status)
+	zw.Reset(w)
+	bw := bufio.NewWriterSize(zw, 32<<10)
+	enc := getHAJSONWriterEncoder(bw)
+	err := enc.Encode(payload)
+	putHAJSONEncoder(enc)
+	if ferr := bw.Flush(); err == nil {
+		err = ferr
+	}
+	if cerr := zw.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		log.Printf("[hubcenter][ha] stream gzip JSON response: %v", err)
+	}
+	zw.Reset(io.Discard)
+	pool.Put(zw)
+}
+
+// jsonEncodedSizePooled returns the length json.Marshal would produce for v
+// without allocating a fresh buffer per op. json.Encoder appends a trailing
+// newline, which is removed here to keep the size identical to json.Marshal.
+func jsonEncodedSizePooled(v any) (int, error) {
+	buf := getHAJSONBuffer()
+	enc := getHAJSONEncoder(buf)
+	err := enc.Encode(v)
+	size := buf.Len()
+	if err == nil && size > 0 {
+		size--
+	}
+	putHAJSONEncoder(enc)
+	putHAJSONBuffer(buf)
+	return size, err
 }
 
 // trimOpsToByteBudget shortens an op batch so its JSON encoding fits within
@@ -246,25 +427,45 @@ func writeJSONMaybeGzip(w http.ResponseWriter, r *http.Request, status int, data
 // At least one op is always kept so a batch of pathologically large ops still
 // makes forward progress instead of deadlocking the cursor at seq boundaries.
 func trimOpsToByteBudget(ops []*store.HASyncOp, budget int64) []*store.HASyncOp {
+	trimmed, _ := trimOpsToByteBudgetWithSize(ops, budget)
+	return trimmed
+}
+
+// trimOpsToByteBudgetWithSize is trimOpsToByteBudget plus the summed encoded
+// size of the kept ops, reused by the streaming response to pick the gzip
+// compression tier without encoding every op a second time.
+func trimOpsToByteBudgetWithSize(ops []*store.HASyncOp, budget int64) ([]*store.HASyncOp, int64) {
 	if len(ops) == 0 || budget <= 0 {
-		return ops
+		return ops, sumOpsEncodedSize(ops)
 	}
 	var total int64
 	for i, op := range ops {
-		encoded, err := json.Marshal(op)
+		encoded, err := jsonEncodedSizePooled(op)
 		if err != nil {
 			// Let the normal response write path surface the encoding error.
-			return ops
+			return ops, 0
 		}
-		total += int64(len(encoded)) + 1 // comma between array elements
+		total += int64(encoded) + 1 // comma between array elements
 		if total > budget {
 			if i == 0 {
-				return ops[:1]
+				return ops[:1], total
 			}
-			return ops[:i]
+			return ops[:i], total - (int64(encoded) + 1)
 		}
 	}
-	return ops
+	return ops, total
+}
+
+func sumOpsEncodedSize(ops []*store.HASyncOp) int64 {
+	var total int64
+	for _, op := range ops {
+		encoded, err := jsonEncodedSizePooled(op)
+		if err != nil {
+			return 0
+		}
+		total += int64(encoded) + 1
+	}
+	return total
 }
 
 func HAOpsApplyHandler(svc haSyncApplier) http.HandlerFunc {

@@ -4,8 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/sqlitex"
 )
 
 var (
@@ -21,20 +22,20 @@ type BillingBatchWriter interface {
 }
 
 const (
-	billingWriteBatchMax     = 64
-	billingWriteQueueSize    = 4096
-	billingWriteFlushWindow  = 3 * time.Millisecond
-	billingWriteFlushTimeout = 15 * time.Second
+	billingWriteBatchMax    = 64
+	billingWriteQueueSize   = 4096
+	billingWriteFlushWindow = 3 * time.Millisecond
 )
 
-type billingWriteJob struct {
+// billingBatchItem is one queued row (usage or attempt) in a billing flush.
+type billingBatchItem struct {
 	usage   *TenantUsageRecord
 	attempt *ProxyBillingAttempt
-	done    chan billingWriteResult
 }
 
-type billingWriteResult struct {
-	err      error
+// billingBatchResult carries the per-item result; only attempt items use
+// inserted (whether the deduplicated attempt row was newly inserted).
+type billingBatchResult struct {
 	inserted bool
 }
 
@@ -43,147 +44,77 @@ type billingWriteResult struct {
 // still wait for their own future before returning, so the stream trailer is
 // never written ahead of the durable attempt (the recovery contract) and a
 // synchronous failure still surfaces to the caller.
+//
+// It is a thin adapter over sqlitex.DomainBatcher, which owns the queue,
+// flush window, per-caller acknowledgement, bounded flush timeout, panic
+// isolation and serialization of concurrent flushes. The money-path writer
+// call itself is unchanged: one WriteBillingBatch transaction per flush.
 type BillingWriteBatcher struct {
-	writer      BillingBatchWriter
-	queue       chan *billingWriteJob
-	maxBatch    int
-	flushWindow time.Duration
-	startOnce   sync.Once
-	// writeMu serializes the writer across the worker goroutine and the
-	// queue-full synchronous fallback, so a burst can never run two SQLite
-	// write transactions against the same pool at once.
-	writeMu sync.Mutex
+	writer BillingBatchWriter
+	core   *sqlitex.DomainBatcher[billingBatchItem, billingBatchResult]
 }
 
 // NewBillingWriteBatcher returns a batcher backed by writer. A nil writer
 // yields a batcher whose submits fail closed with an error rather than
 // pretending the row was persisted.
 func NewBillingWriteBatcher(writer BillingBatchWriter) *BillingWriteBatcher {
-	return &BillingWriteBatcher{
-		writer:      writer,
-		queue:       make(chan *billingWriteJob, billingWriteQueueSize),
-		maxBatch:    billingWriteBatchMax,
-		flushWindow: billingWriteFlushWindow,
-	}
+	batcher := &BillingWriteBatcher{writer: writer}
+	batcher.core = sqlitex.NewDomainBatcher(batcher.runBatch, billingWriteBatchMax, billingWriteFlushWindow, billingWriteQueueSize)
+	return batcher
 }
 
-func (b *BillingWriteBatcher) start() {
-	b.startOnce.Do(func() {
-		go b.run()
-	})
-}
-
-func (b *BillingWriteBatcher) run() {
-	batch := make([]*billingWriteJob, 0, b.maxBatch)
-	for first := range b.queue {
-		batch = append(batch[:0], first)
-		timer := time.NewTimer(b.flushWindow)
-	collect:
-		for len(batch) < b.maxBatch {
-			select {
-			case job, ok := <-b.queue:
-				if !ok {
-					timer.Stop()
-					b.flush(batch)
-					return
-				}
-				batch = append(batch, job)
-			case <-timer.C:
-				break collect
-			}
-		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
-		}
-		b.flush(batch)
-	}
-}
-
-func (b *BillingWriteBatcher) flush(batch []*billingWriteJob) {
-	usages := make([]*TenantUsageRecord, 0, len(batch))
-	attempts := make([]ProxyBillingAttempt, 0, len(batch))
-	for _, job := range batch {
-		if job == nil {
-			continue
-		}
-		if job.usage != nil {
-			usages = append(usages, job.usage)
-		}
-		if job.attempt != nil {
-			attempts = append(attempts, *job.attempt)
-		}
-	}
-	var (
-		inserted []bool
-		err      error
-	)
-	if b.writer == nil {
-		err = errBillingBatchWriterMissing
-	} else {
-		b.writeMu.Lock()
-		ctx, cancel := context.WithTimeout(context.Background(), billingWriteFlushTimeout)
-		inserted, err = b.writeBatchSafely(ctx, usages, attempts)
-		cancel()
-		b.writeMu.Unlock()
-		if err == nil && len(inserted) != len(attempts) {
-			err = errBillingBatchResultMismatch
-		}
-	}
-	attemptIndex := 0
-	for _, job := range batch {
-		if job == nil {
-			continue
-		}
-		result := billingWriteResult{err: err}
-		if job.attempt != nil && err == nil && attemptIndex < len(inserted) {
-			result.inserted = inserted[attemptIndex]
-			attemptIndex++
-		}
-		job.done <- result
-	}
-}
-
-// writeBatchSafely isolates the batch writer so a panic cannot kill the
-// batcher worker and strand every caller waiting on a future.
-func (b *BillingWriteBatcher) writeBatchSafely(ctx context.Context, usages []*TenantUsageRecord, attempts []ProxyBillingAttempt) (inserted []bool, err error) {
+// runBatch is the DomainBatcher callback: it maps the coalesced items onto
+// the unchanged BillingBatchWriter contract and fans the returned inserted
+// flags back to the attempt items that produced them.
+func (b *BillingWriteBatcher) runBatch(ctx context.Context, items []billingBatchItem) (results []billingBatchResult, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			inserted = nil
+			results = nil
 			err = fmt.Errorf("%w: %v", errBillingBatchWriterPanicked, recovered)
 		}
 	}()
-	return b.writer.WriteBillingBatch(ctx, usages, attempts)
-}
-
-// submit enqueues one job and waits for its write result. When the queue is
-// full the job runs synchronously in its own batch instead of blocking the
-// request goroutine on queue space.
-func (b *BillingWriteBatcher) submit(job *billingWriteJob) billingWriteResult {
-	if b == nil {
-		return billingWriteResult{err: errBillingBatchWriterMissing}
+	if b == nil || b.writer == nil {
+		return nil, errBillingBatchWriterMissing
 	}
-	b.start()
-	select {
-	case b.queue <- job:
-		return <-job.done
-	default:
-		batch := []*billingWriteJob{job}
-		b.flush(batch)
-		return <-job.done
+	usages := make([]*TenantUsageRecord, 0, len(items))
+	attempts := make([]ProxyBillingAttempt, 0, len(items))
+	attemptPositions := make([]int, 0, len(items))
+	for i, item := range items {
+		if item.usage != nil {
+			usages = append(usages, item.usage)
+		}
+		if item.attempt != nil {
+			attempts = append(attempts, *item.attempt)
+			attemptPositions = append(attemptPositions, i)
+		}
 	}
+	inserted, err := b.writer.WriteBillingBatch(ctx, usages, attempts)
+	if err != nil {
+		return nil, err
+	}
+	if len(inserted) != len(attempts) {
+		return nil, errBillingBatchResultMismatch
+	}
+	results = make([]billingBatchResult, len(items))
+	for k, pos := range attemptPositions {
+		results[pos].inserted = inserted[k]
+	}
+	return results, nil
 }
 
 func (b *BillingWriteBatcher) writeUsage(record *TenantUsageRecord) error {
-	job := &billingWriteJob{usage: record, done: make(chan billingWriteResult, 1)}
-	return b.submit(job).err
+	if b == nil || b.core == nil {
+		return errBillingBatchWriterMissing
+	}
+	_, err := b.core.Submit(billingBatchItem{usage: record})
+	return err
 }
 
 func (b *BillingWriteBatcher) writeAttempt(attempt ProxyBillingAttempt) (bool, error) {
+	if b == nil || b.core == nil {
+		return false, errBillingBatchWriterMissing
+	}
 	copied := attempt
-	job := &billingWriteJob{attempt: &copied, done: make(chan billingWriteResult, 1)}
-	result := b.submit(job)
-	return result.inserted, result.err
+	result, err := b.core.Submit(billingBatchItem{attempt: &copied})
+	return result.inserted, err
 }

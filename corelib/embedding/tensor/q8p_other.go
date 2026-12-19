@@ -24,6 +24,8 @@ func quantizeQ8ResidualAsm(dst *Q8Act, a []float32, src *Q8Act) bool { return fa
 
 func q8pAdd32Asm(dst, src []float32) bool { return false }
 
+func q8pEpi32Asm(dst, src, bias []float32, relu, accum bool) bool { return false }
+
 func attnWSum128Asm(out, w, v []float32, rows, stride int, scale float32) bool { return false }
 
 func attnDots128Asm(out, q, k []float32, n, stride int, scale float32) bool { return false }

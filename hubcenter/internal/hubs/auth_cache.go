@@ -129,6 +129,11 @@ func (s *Service) InvalidateHubAuth(hubID string) {
 		return
 	}
 	s.authCache.invalidate(hubID)
+	// A hub row changed (including HA-applied changes): forget the last
+	// replicated fingerprint so the next heartbeat re-evaluates and, when
+	// needed, re-appends instead of trusting a snapshot that predates the
+	// change.
+	s.hubInstanceFingerprints.Delete(hubID)
 }
 
 // verifyHubSecretCached returns the cached secret digest and disabled flag,

@@ -791,9 +791,10 @@ func (a *App) reconcileManagedMCPRuntimeSyncOnStartup(parent context.Context) {
 			localIDs = append(localIDs, entry.ID)
 		}
 	}
-	// One checked local sync reconciles the complete desired set; launching one
-	// sync per server would redundantly restart/discover every sibling and race
-	// their retry counters.
+	// One checked selection pass reconciles exactly the due managed local
+	// entries in this batch; launching one sync per server would redundantly
+	// restart/discover every sibling and race their retry counters, while a full
+	// sync would also start unrelated enabled manual/imported local servers.
 	if len(localIDs) > 0 {
 		targets = append(targets, target{transport: "stdio", local: true})
 	}
@@ -820,7 +821,7 @@ func (a *App) reconcileManagedMCPRuntimeSyncOnStartup(parent context.Context) {
 				if a.localMCPManager == nil {
 					probeErr = fmt.Errorf("local MCP manager unavailable")
 				} else {
-					probeErr = a.localMCPManager.SyncFromConfigCheckedContext(ctx)
+					probeErr = a.localMCPManager.SyncFromConfigCheckedSelectionContext(ctx, localIDs)
 				}
 			} else {
 				a.ensureInteractionInfra()

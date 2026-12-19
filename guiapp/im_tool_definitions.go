@@ -189,7 +189,7 @@ func (h *IMMessageHandler) buildToolDefinitions() []map[string]interface{} {
 				"template_name": map[string]string{"type": "string", "description": "模板名称"},
 			}, []string{"template_name"}),
 		// --- 合并工具：配置管理 (get/set/batch/schema/export/import) ---
-		toolDef("manage_config", "配置管理（action: get/set/batch/schema/export/import）。get 获取配置，set 修改单项，batch 批量修改，schema 列出可配置项，export 导出，import 导入。",
+		toolDef("manage_config", "配置管理（action: get/set/batch/schema/export/import）。get 获取配置，set 修改单项，batch 批量修改，schema 列出可配置项，export 导出，import 导入。MCP 服务器的安装/管理/配置用 manage_mcp，Skill 的安装/管理/运行用 manage_skill；不要直接读写 config.db 或 ~/.maclaw 下的文件来改配置。",
 			map[string]interface{}{
 				"action":    map[string]string{"type": "string", "description": "操作: get/set/batch/schema/export/import"},
 				"section":   map[string]string{"type": "string", "description": "配置区域（get/set 时使用，如 claude/codex/remote/projects/maclaw_llm/proxy/general）"},

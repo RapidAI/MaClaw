@@ -20,6 +20,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/brand"
 	"github.com/RapidAI/CodeClaw/corelib/clientsecurity"
 	"github.com/RapidAI/CodeClaw/corelib/i18n"
+	mcputil "github.com/RapidAI/CodeClaw/corelib/mcp"
 	"github.com/RapidAI/CodeClaw/corelib/skill"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
@@ -1000,14 +1001,25 @@ type localMCPToolInfo struct {
 // initialize handshake, calls tools/list, and shuts down. The entire
 // operation is bounded by a 15-second timeout.
 func discoverLocalMCPTools(entry corelib.LocalMCPServerEntry) ([]localMCPToolInfo, error) {
+	if err := mcputil.ValidateSpawnTarget(entry.Command); err != nil {
+		return nil, fmt.Errorf("local MCP command rejected: %w", err)
+	}
+	if _, err := mcputil.ValidateCommandArgs(entry.Args); err != nil {
+		return nil, fmt.Errorf("invalid local MCP args: %w", err)
+	}
+	if _, err := mcputil.ValidateEnv(entry.Env); err != nil {
+		return nil, fmt.Errorf("invalid local MCP env: %w", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, entry.Command, entry.Args...)
-	cmd.Env = os.Environ()
-	for k, v := range entry.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	// Same logon-Path resolution as the other local MCP spawners. Only the
+	// runtime allowlist plus the entry's explicit Env reach the child; host
+	// API keys and tokens are dropped (PATH cannot come from entry.Env).
+	bin, env := coretool.ProgramCommand(entry.Command, mcputil.ChildEnv(os.Environ(), entry.Env), nil)
+	cmd := exec.CommandContext(ctx, bin, entry.Args...)
+	coretool.NoteMissingProgram(cmd, entry.Command)
+	cmd.Env = env
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {

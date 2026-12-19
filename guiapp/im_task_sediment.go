@@ -38,6 +38,7 @@ var productiveTools = map[string]bool{
 	"ssh":                true,
 	"browser":            true,
 	"manage_skill":       true,
+	"manage_mcp":         true,
 	"manage_schedule":    true,
 	"im_message":         true,
 	"manage_template":    true,
@@ -58,6 +59,13 @@ var outputToolActions = map[string]map[string]bool{
 		"run":       true,
 		"uninstall": true,
 		"upload":    true,
+	},
+	"manage_mcp": {
+		"add":          true,
+		"remove":       true,
+		"enable":       true,
+		"disable":      true,
+		"set_autostart": true,
 	},
 	"manage_schedule": {
 		"create": true,

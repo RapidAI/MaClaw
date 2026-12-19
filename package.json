@@ -5,6 +5,7 @@
     "audit:encoding:strict": "node scripts/check-encoding.mjs . --strict-mojibake",
     "check:ui-guards": "node scripts/check-main-ui-guards.mjs --self-test-config-persistence && node scripts/check-main-ui-guards.mjs",
     "check:agent-architecture": "node scripts/check-agent-architecture.mjs",
+    "check:mcp-core": "node scripts/check-mcp-core.mjs --self-test && node scripts/check-mcp-core.mjs",
     "check:ui-guards:selftest": "node scripts/check-main-ui-guards.mjs --self-test-config-persistence",
     "verify:welcome": "node scripts/verify-frontend-welcome.mjs --source",
     "verify:welcome:dist": "node scripts/verify-frontend-welcome.mjs --dist guiapp/frontend/dist",

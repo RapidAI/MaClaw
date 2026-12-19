@@ -57,6 +57,102 @@ func TestViewerTokensTokenHashIndexUsed(t *testing.T) {
 	}
 }
 
+// TestHeartbeatLogTenantTimeIndexUsed pins the CPU-10 index: ranking duration
+// scans filter machine_heartbeat_log by tenant_id and a heartbeat_at range.
+// The planner must use a heartbeat index, never a full table scan.
+func TestHeartbeatLogTenantTimeIndexUsed(t *testing.T) {
+	provider, _ := newPerfProviderAndStore(t)
+	rows, err := provider.Read.Query(`EXPLAIN QUERY PLAN
+		SELECT user_id, heartbeat_at
+		  FROM machine_heartbeat_log
+		 WHERE tenant_id = ?
+		   AND heartbeat_at >= ?
+		   AND heartbeat_at < ?
+		 ORDER BY user_id, heartbeat_at`, "tenant_default", "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z")
+	if err != nil {
+		t.Fatalf("explain query plan: %v", err)
+	}
+	defer rows.Close()
+	var plans []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			t.Fatalf("scan plan: %v", err)
+		}
+		plans = append(plans, detail)
+	}
+	joined := strings.Join(plans, "\n")
+	if !strings.Contains(joined, "idx_heartbeat_log_tenant_at") && !strings.Contains(joined, "idx_heartbeat_log_tenant_user_at") {
+		t.Fatalf("expected query plan to use a heartbeat tenant index, got:\n%s", joined)
+	}
+	if strings.Contains(joined, "SCAN machine_heartbeat_log") {
+		t.Fatalf("heartbeat duration range must not scan the table, got:\n%s", joined)
+	}
+}
+
+// TestLLMUsageReportAggregateQueriesUseReportIndices pins the P2-5 report
+// indices: the per-user aggregation scans only the requested tenant/scope/
+// hour slice instead of every day bucket the tenant retains.
+func TestLLMUsageReportAggregateQueriesUseReportIndices(t *testing.T) {
+	provider, _ := newPerfProviderAndStore(t)
+	cases := []struct {
+		name  string
+		query string
+		index string
+	}{
+		{
+			name: "entries",
+			query: "EXPLAIN QUERY PLAN SELECT entity_key, SUM(total_tokens) FROM llm_usage_report_entries " +
+				"WHERE tenant_id = ? AND scope = ? AND hour = ? AND entity_key = lower(trim(entity_key)) GROUP BY entity_key",
+			index: "idx_llm_usage_report_entries_scope",
+		},
+		{
+			name: "sources",
+			query: "EXPLAIN QUERY PLAN SELECT entity_key, kind, source_key, SUM(value) FROM llm_usage_report_sources " +
+				"WHERE tenant_id = ? AND scope = ? AND hour = ? GROUP BY entity_key, kind, source_key",
+			index: "idx_llm_usage_report_sources_scope",
+		},
+		{
+			name: "provider_multipliers",
+			query: "EXPLAIN QUERY PLAN SELECT DISTINCT entity_key, provider_id FROM llm_usage_report_provider_multipliers " +
+				"WHERE tenant_id = ? AND scope = ? AND hour = ?",
+			index: "idx_llm_usage_report_provider_multipliers_key",
+		},
+		{
+			name: "provider_pricing",
+			query: "EXPLAIN QUERY PLAN SELECT DISTINCT entity_key, provider_id FROM llm_usage_report_provider_pricing " +
+				"WHERE tenant_id = ? AND scope = ? AND hour = ?",
+			index: "idx_llm_usage_report_provider_pricing_key",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := provider.Read.Query(tc.query, "tenant_default", store.LLMUsageReportScopeUser, store.LLMUsageReportHourTotal)
+			if err != nil {
+				t.Fatalf("explain query plan: %v", err)
+			}
+			defer rows.Close()
+			var details []string
+			for rows.Next() {
+				var id, parent, notused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+					t.Fatalf("scan plan: %v", err)
+				}
+				details = append(details, detail)
+			}
+			joined := strings.Join(details, "\n")
+			if !strings.Contains(joined, tc.index) {
+				t.Fatalf("expected query plan to use %s, got:\n%s", tc.index, joined)
+			}
+			if strings.Contains(joined, "SCAN llm_usage_report_") {
+				t.Fatalf("report aggregate must not full-scan the table, got:\n%s", joined)
+			}
+		})
+	}
+}
+
 func BenchmarkRecordUserTokenUsageSnapshot_IdleHeartbeat(b *testing.B) {
 	_, st := newPerfProviderAndStore(b)
 	ctx := store.WithTenant(context.Background(), "tenant_bench")

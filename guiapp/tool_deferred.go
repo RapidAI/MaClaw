@@ -12,6 +12,9 @@ package guiapp
 var DeferredToolNames = []string{
 	// Config management (merged into manage_config)
 	"manage_config",
+	// MCP server management — low frequency, self-contained; discovered
+	// via discover_tool / tools_search like manage_config.
+	"manage_mcp",
 	// Schedule management (merged into manage_schedule)
 	"manage_schedule",
 	// Template management (merged into manage_template)

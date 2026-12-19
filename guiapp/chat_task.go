@@ -2052,6 +2052,14 @@ func (h *IMMessageHandler) chatTaskEarlierUserRequest(sessionKey, current string
 	if sessionKey == "" {
 		return ""
 	}
+	const tailWindow = 64
+	tail := h.memory.LoadActiveBranchTail(sessionKey, tailWindow)
+	if got := chatTaskEarlierUserRequest(tail, current); got != "" {
+		return got
+	}
+	if len(tail) < tailWindow {
+		return ""
+	}
 	return chatTaskEarlierUserRequest(h.memory.Load(sessionKey), current)
 }
 

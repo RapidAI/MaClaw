@@ -1,6 +1,8 @@
 package ha
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -464,5 +466,126 @@ func TestNewHAHTTPClientForcesHTTP1(t *testing.T) {
 	}
 	if client.Timeout != peerPullTimeout {
 		t.Fatalf("client.Timeout = %v, want %v", client.Timeout, peerPullTimeout)
+	}
+}
+
+func TestSyncPeerAdaptiveIdleBackoffAndReset(t *testing.T) {
+	var mu sync.Mutex
+	requests := 0
+	unauthorized := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		fail := unauthorized
+		mu.Unlock()
+		if fail {
+			http.Error(w, "invalid cluster secret", http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(&PullOpsResponse{NodeID: "hc-2", Ops: []*store.HASyncOp{}, NextAfterSeq: 10, HasMore: false, MaxSeq: 10})
+	}))
+	defer server.Close()
+
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	peer := &PeerRuntimeState{NodeID: "hc-2", NodeName: "hc-2", BaseURL: server.URL}
+	svc := &Service{
+		nodeID:  "hc-1",
+		peers:   map[string]*PeerRuntimeState{"hc-2": peer},
+		cursors: &fakeHAPeerCursorRepo{items: map[string]*store.HAPeerCursor{"hc-2": {PeerNodeID: "hc-2", LastPulledSeq: 10}}},
+		ops:     &fakeHASyncOpRepo{},
+	}
+	syncer := NewSyncer(svc, 5*time.Second, 200)
+	syncer.nowFn = func() time.Time { return now }
+
+	syncer.syncPeer(context.Background(), peer)
+	if !syncer.peerSyncDue("hc-2", now) {
+		t.Fatal("peer should remain due after first idle pass")
+	}
+	syncer.syncPeer(context.Background(), peer)
+	if syncer.peerSyncDue("hc-2", now) {
+		t.Fatal("peer should be backed off after second idle pass")
+	}
+	if syncer.peerSyncDue("hc-2", now.Add(10*time.Second-time.Millisecond)) {
+		t.Fatal("peer should not be due just before the backoff window ends")
+	}
+	now = now.Add(10 * time.Second)
+	if !syncer.peerSyncDue("hc-2", now) {
+		t.Fatal("peer should be due when the backoff window ends")
+	}
+	syncer.syncPeer(context.Background(), peer)
+	if syncer.peerSyncDue("hc-2", now.Add(19*time.Second)) {
+		t.Fatal("peer should back off exponentially (second window = 20s)")
+	}
+	if !syncer.peerSyncDue("hc-2", now.Add(20*time.Second)) {
+		t.Fatal("peer should be due after 20s")
+	}
+
+	mu.Lock()
+	before := requests
+	mu.Unlock()
+	syncer.syncAll(context.Background())
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	after := requests
+	mu.Unlock()
+	if after != before {
+		t.Fatalf("syncAll sent %d requests while peer was backed off", after-before)
+	}
+
+	mu.Lock()
+	unauthorized = true
+	mu.Unlock()
+	now = now.Add(20 * time.Second)
+	syncer.syncPeer(context.Background(), peer)
+	if !syncer.peerSyncDue("hc-2", now) {
+		t.Fatal("error should reset the idle backoff to the base interval")
+	}
+}
+
+func TestPullOpsDecompressesGzipAcrossPooledReaders(t *testing.T) {
+	resp := PullOpsResponse{
+		NodeID: "hc-1",
+		Ops:    []*store.HASyncOp{{Seq: 9, EntityType: EntitySystemSetting, EntityID: "llm_service_registry", PayloadJSON: strings.Repeat("x", 4096)}},
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := zw.Write(raw); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(gz.Bytes())
+	}))
+	defer server.Close()
+
+	syncer := NewSyncer(&Service{}, time.Second, 10)
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := syncer.pullOps(context.Background(), &PeerRuntimeState{NodeID: "hc-1", BaseURL: server.URL}, 0)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if got == nil || len(got.Ops) != 1 || got.Ops[0].Seq != 9 {
+				errs <- fmt.Errorf("unexpected response: %#v", got)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }

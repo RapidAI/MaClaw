@@ -72,6 +72,12 @@ type IMMessageHandler struct {
 	// per session for the composer's context-capacity card. It stores
 	// estimates only; emitContextWindowUsage attaches the current sample.
 	contextWindowBreakdown contextWindowBreakdownStore
+	// reviewBudgetMu guards reviewBudgets, the per-(user, task) shared budget
+	// for every review-slot trigger (advisor, final review, plan coverage,
+	// plan self-review). It is process-local: a restart starts a fresh budget
+	// while the persisted review ledger keeps the accounting trail.
+	reviewBudgetMu sync.Mutex
+	reviewBudgets  map[reviewBudgetKey]*reviewBudgetState
 
 	// --- Extracted App dependencies (agent-unification Phase 1) ---
 	// These fields are wired from App at construction time (GUI) or from

@@ -2719,6 +2719,37 @@
     color: var(--theme-text-muted);
 }
 
+/* Cloud review/coding same-model hint + one-click switch (§11.3 order 1). */
+.llm-profile-same-model {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+    padding: 6px 10px;
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-md);
+    background: var(--theme-surface-muted);
+}
+
+.llm-profile-same-model__switch {
+    min-height: 26px;
+    padding: 3px 10px;
+    font-size: 0.7rem;
+    font-weight: 600;
+    border-radius: var(--radius-md);
+    cursor: pointer;
+    background: var(--theme-surface);
+    color: var(--theme-primary-strong);
+    border: 1px solid color-mix(in srgb, var(--theme-primary) 34%, var(--theme-border));
+}
+
+.llm-profile-same-model__switch:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
 .llm-profile-probe {
     display: flex;
     flex-direction: column;

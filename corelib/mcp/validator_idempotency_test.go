@@ -25,7 +25,6 @@ func TestProperty_ValidationIdempotency(t *testing.T) {
 		numTools := rapid.IntRange(0, 5).Draw(t, "numTools")
 		connectivityOK := rapid.Bool().Draw(t, "connectivityOK")
 		toolsListOK := rapid.Bool().Draw(t, "toolsListOK")
-		runtimeHealthOK := rapid.Bool().Draw(t, "runtimeHealthOK")
 
 		// Build deterministic tool definitions.
 		tools := make([]map[string]any, numTools)
@@ -67,7 +66,7 @@ func TestProperty_ValidationIdempotency(t *testing.T) {
 				if !toolsListOK {
 					json.NewEncoder(w).Encode(map[string]any{
 						"jsonrpc": "2.0", "id": req["id"],
-						"error":  map[string]any{"code": -32603, "message": "internal error"},
+						"error": map[string]any{"code": -32603, "message": "internal error"},
 					})
 					return
 				}
@@ -76,18 +75,9 @@ func TestProperty_ValidationIdempotency(t *testing.T) {
 					"result": map[string]any{"tools": tools},
 				})
 			case "tools/call":
-				if !runtimeHealthOK {
-					json.NewEncoder(w).Encode(map[string]any{
-						"jsonrpc": "2.0", "id": req["id"],
-						"error":  map[string]any{"code": -32603, "message": "tool execution failed"},
-					})
-					return
-				}
 				json.NewEncoder(w).Encode(map[string]any{
 					"jsonrpc": "2.0", "id": req["id"],
-					"result": map[string]any{
-						"content": []map[string]any{{"type": "text", "text": "ok"}},
-					},
+					"error": map[string]any{"code": -32601, "message": "tools/call must not be used by validator"},
 				})
 			default:
 				json.NewEncoder(w).Encode(map[string]any{

@@ -30,7 +30,7 @@ func (w *recordingBatchWriter) WriteBillingBatch(_ context.Context, usages []*Te
 func TestBillingWriteBatcherCoalescesConcurrentWrites(t *testing.T) {
 	writer := &recordingBatchWriter{}
 	batcher := NewBillingWriteBatcher(writer)
-	batcher.flushWindow = 100 * time.Millisecond
+	batcher.core.SetFlushWindow(100 * time.Millisecond)
 
 	const usageCount = 8
 	const attemptCount = 6
@@ -121,7 +121,7 @@ func TestBillingWriteBatcherReportsResultMismatch(t *testing.T) {
 func TestBillingWriteBatcherSurvivesWriterPanic(t *testing.T) {
 	writer := &panicBatchWriter{}
 	batcher := NewBillingWriteBatcher(writer)
-	batcher.maxBatch = 1
+	batcher.core.SetMaxBatch(1)
 	for i := 0; i < 3; i++ {
 		if _, err := batcher.writeAttempt(ProxyBillingAttempt{HubID: "h"}); !errors.Is(err, errBillingBatchWriterPanicked) {
 			t.Fatalf("call #%d err = %v, want %v", i, err, errBillingBatchWriterPanicked)
@@ -160,15 +160,15 @@ func (w *overlapTrackingBatchWriter) WriteBillingBatch(_ context.Context, _ []*T
 func TestBillingWriteBatcherSerializesConcurrentFlushes(t *testing.T) {
 	writer := &overlapTrackingBatchWriter{}
 	batcher := NewBillingWriteBatcher(writer)
+	batcher.core.SetFlushWindow(time.Millisecond)
+	batcher.core.SetMaxBatch(1)
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			job := &billingWriteJob{attempt: &ProxyBillingAttempt{HubID: "h", TenantID: "t"}, done: make(chan billingWriteResult, 1)}
-			batcher.flush([]*billingWriteJob{job})
-			if result := <-job.done; result.err != nil {
-				t.Errorf("flush error: %v", result.err)
+			if _, err := batcher.writeAttempt(ProxyBillingAttempt{HubID: "h", TenantID: "t"}); err != nil {
+				t.Errorf("flush error: %v", err)
 			}
 		}()
 	}
@@ -183,7 +183,7 @@ func TestBillingWriteBatcherSerializesConcurrentFlushes(t *testing.T) {
 func TestBillingWriteBatcherPropagatesInsertedFlags(t *testing.T) {
 	writer := &recordingBatchWriter{}
 	batcher := NewBillingWriteBatcher(writer)
-	batcher.maxBatch = 1
+	batcher.core.SetMaxBatch(1)
 	first, err := batcher.writeAttempt(ProxyBillingAttempt{HubID: "h", TenantID: "t"})
 	if err != nil || !first {
 		t.Fatalf("first inserted = %v err=%v, want true", first, err)

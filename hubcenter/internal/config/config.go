@@ -20,24 +20,26 @@ type Config struct {
 	HA HAConfig `yaml:"ha"`
 
 	Database struct {
-		Driver                string `yaml:"driver"`
-		DSN                   string `yaml:"dsn"`
-		WAL                   bool   `yaml:"wal"`
-		BusyTimeoutMS         int    `yaml:"busy_timeout_ms"`
-		MaxReadOpenConns      int    `yaml:"max_read_open_conns"`
-		MaxReadIdleConns      int    `yaml:"max_read_idle_conns"`
-		MaxWriteOpenConns     int    `yaml:"max_write_open_conns"`
-		MaxWriteIdleConns     int    `yaml:"max_write_idle_conns"`
-		BatchFlushMS          int    `yaml:"batch_flush_ms"`
-		BatchMaxSize          int    `yaml:"batch_max_size"`
-		BatchQueueSize        int    `yaml:"batch_queue_size"`
-		CacheSizeKB           int    `yaml:"cache_size_kb"`
-		MmapSizeBytes         int64  `yaml:"mmap_size_bytes"`
-		CheckpointIntervalSec int    `yaml:"checkpoint_interval_sec"`
-		CheckpointTruncateEvery int  `yaml:"checkpoint_truncate_every"`
-		CoalesceFlushMS        int   `yaml:"coalesce_flush_ms"`
-		CoalesceMaxBatch       int   `yaml:"coalesce_max_batch"`
-		AutoVacuum            string `yaml:"auto_vacuum"`
+		Driver                  string `yaml:"driver"`
+		DSN                     string `yaml:"dsn"`
+		WAL                     bool   `yaml:"wal"`
+		BusyTimeoutMS           int    `yaml:"busy_timeout_ms"`
+		MaxReadOpenConns        int    `yaml:"max_read_open_conns"`
+		MaxReadIdleConns        int    `yaml:"max_read_idle_conns"`
+		ReportReadOpenConns     int    `yaml:"report_read_open_conns"`
+		ReportReadIdleConns     int    `yaml:"report_read_idle_conns"`
+		MaxWriteOpenConns       int    `yaml:"max_write_open_conns"`
+		MaxWriteIdleConns       int    `yaml:"max_write_idle_conns"`
+		BatchFlushMS            int    `yaml:"batch_flush_ms"`
+		BatchMaxSize            int    `yaml:"batch_max_size"`
+		BatchQueueSize          int    `yaml:"batch_queue_size"`
+		CacheSizeKB             int    `yaml:"cache_size_kb"`
+		MmapSizeBytes           int64  `yaml:"mmap_size_bytes"`
+		CheckpointIntervalSec   int    `yaml:"checkpoint_interval_sec"`
+		CheckpointTruncateEvery int    `yaml:"checkpoint_truncate_every"`
+		CoalesceFlushMS         int    `yaml:"coalesce_flush_ms"`
+		CoalesceMaxBatch        int    `yaml:"coalesce_max_batch"`
+		AutoVacuum              string `yaml:"auto_vacuum"`
 		// Maintenance is the built-in replacement for an external VACUUM timer.
 		Maintenance DatabaseMaintenanceConfig `yaml:"maintenance"`
 	} `yaml:"database"`
@@ -160,6 +162,8 @@ func Default() *Config {
 	cfg.Database.BusyTimeoutMS = 10000
 	cfg.Database.MaxReadOpenConns = 8
 	cfg.Database.MaxReadIdleConns = 4
+	cfg.Database.ReportReadOpenConns = 2
+	cfg.Database.ReportReadIdleConns = 1
 	// 1 is not just a default: Validate rejects any other value. The token
 	// bank's deferred-BeginTx money paths need a single serialized writer
 	// (F3, see the Validate comment).

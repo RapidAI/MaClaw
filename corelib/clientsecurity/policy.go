@@ -343,7 +343,10 @@ func explicitSkillSource(args map[string]interface{}) bool {
 	if normalizeSkillSource(stringArg(args, "source")) != "" {
 		return true
 	}
-	return strings.TrimSpace(firstStringArg(args, "hub_url", "install_ref", "url", "repo_url", "raw_url", "repo_full_name")) != "" || strings.TrimSpace(stringArg(args, "zip_base64")) != ""
+	return strings.TrimSpace(firstStringArg(args, "hub_url", "install_ref", "url", "repo_url", "raw_url", "repo_full_name")) != "" ||
+		strings.TrimSpace(stringArg(args, "zip_base64")) != "" ||
+		strings.TrimSpace(stringArg(args, "zip_path")) != "" ||
+		strings.TrimSpace(stringArg(args, "dir_path")) != ""
 }
 
 func isSkillInstallTool(name string, args map[string]interface{}) bool {
@@ -371,6 +374,16 @@ func effectiveSkillSource(args map[string]interface{}) string {
 		return source
 	}
 	if strings.TrimSpace(stringArg(args, "zip_base64")) != "" {
+		return "local"
+	}
+	// manage_skill install carries the local file sources the GUI import uses.
+	// They are local channel operations — normalizing them here keeps
+	// skillInstallNeedsNetwork false so a network-restricted policy does not
+	// block a purely local install.
+	if strings.TrimSpace(stringArg(args, "zip_path")) != "" {
+		return "zip"
+	}
+	if strings.TrimSpace(stringArg(args, "dir_path")) != "" {
 		return "local"
 	}
 	if strings.TrimSpace(firstStringArg(args, "repo_url", "raw_url", "repo_full_name")) != "" {

@@ -7,9 +7,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
+	"time"
 )
+
+const syncEmissionDebounce = 300 * time.Millisecond
 
 type SyncRecorder interface {
 	AppendSkillHubSnapshot(ctx context.Context, snapshot *Snapshot)
@@ -20,6 +24,15 @@ type Snapshot struct {
 	Suites        []SkillSuiteFull         `json:"suites,omitempty"`
 	SuiteVersions []SkillSuiteFull         `json:"suite_versions,omitempty"`
 	Ratings       map[string][]SkillRating `json:"ratings"`
+	// Delta marks a partial update (HA-1): only the listed skills/suites/
+	// ratings changed and the Deleted* entries must be removed. A full
+	// snapshot (Delta=false) keeps the historical replace-everything meaning.
+	// Followers must be upgraded before a leader emits delta snapshots.
+	Delta                bool     `json:"delta,omitempty"`
+	DeletedSkills        []string `json:"deleted_skills,omitempty"`
+	DeletedSuites        []string `json:"deleted_suites,omitempty"`
+	DeletedSuiteVersions []string `json:"deleted_suite_versions,omitempty"`
+	DeletedRatings       []string `json:"deleted_ratings,omitempty"`
 }
 
 func (s *SkillStore) SetSyncRecorder(rec SyncRecorder) {
@@ -58,18 +71,20 @@ func (s *SkillStore) currentSyncRecorder() SyncRecorder {
 func (s *SkillStore) beginSyncEmission() bool {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
+	s.syncGen++
 	if s.syncRunning {
 		s.syncPending = true
 		return false
 	}
 	s.syncRunning = true
+	s.syncPending = false
 	return true
 }
 
-func (s *SkillStore) finishOrContinueSyncEmission() bool {
+func (s *SkillStore) finishOrContinueSyncEmission(gen uint64) bool {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
-	if s.syncPending {
+	if s.syncPending || s.syncGen != gen {
 		s.syncPending = false
 		return true
 	}
@@ -85,13 +100,26 @@ func (s *SkillStore) runSyncEmission(ctx context.Context) {
 		}
 	}()
 	for {
-		snap, err := s.DumpSnapshot()
+		// Debounce window: writes arriving here join the same snapshot dump
+		// instead of triggering a back-to-back dump (HA-1).
+		time.Sleep(syncEmissionDebounce)
+		s.syncMu.Lock()
+		gen := s.syncGen
+		s.syncPending = false
+		s.syncMu.Unlock()
+		cur, err := s.DumpSnapshot()
 		if err != nil {
 			log.Printf("[hubcenter][skillhub] dump sync snapshot: %v", err)
 		} else if rec := s.currentSyncRecorder(); rec != nil {
-			rec.AppendSkillHubSnapshot(ctx, snap)
+			// HA-1: the first emission sends the full catalog; later emissions
+			// send only the skills/suites/ratings that changed since the last
+			// accepted snapshot.
+			if snap := s.buildSyncEmissionSnapshot(cur); snap != nil {
+				rec.AppendSkillHubSnapshot(ctx, snap)
+				s.rememberSyncBaseline(cur)
+			}
 		}
-		if !s.finishOrContinueSyncEmission() {
+		if !s.finishOrContinueSyncEmission(gen) {
 			return
 		}
 	}
@@ -115,6 +143,115 @@ func (s *SkillStore) recoverSyncEmission(ctx context.Context) {
 	if restart {
 		go s.runSyncEmission(ctx)
 	}
+}
+
+func (s *SkillStore) buildSyncEmissionSnapshot(cur *Snapshot) *Snapshot {
+	if cur == nil {
+		return nil
+	}
+	s.syncMu.Lock()
+	last := s.lastSyncSnapshot
+	s.syncMu.Unlock()
+	if last == nil {
+		return cur
+	}
+	return diffSkillSnapshots(last, cur)
+}
+
+func (s *SkillStore) rememberSyncBaseline(cur *Snapshot) {
+	if cur == nil {
+		return
+	}
+	s.syncMu.Lock()
+	s.lastSyncSnapshot = cur
+	s.syncMu.Unlock()
+}
+
+// diffSkillSnapshots returns a delta snapshot containing only the entries that
+// differ between last and cur, or nil when nothing changed. Deleted entries are
+// encoded by id (suite versions use id+\x1f+version for the removal key).
+func diffSkillSnapshots(last, cur *Snapshot) *Snapshot {
+	if last == nil || cur == nil {
+		return nil
+	}
+	delta := &Snapshot{Delta: true}
+	lastSkills := make(map[string]HubSkillFull, len(last.Skills))
+	for _, item := range last.Skills {
+		lastSkills[item.ID] = item
+	}
+	curSkills := make(map[string]struct{}, len(cur.Skills))
+	for _, item := range cur.Skills {
+		curSkills[item.ID] = struct{}{}
+		if prev, ok := lastSkills[item.ID]; !ok || !reflect.DeepEqual(prev, item) {
+			delta.Skills = append(delta.Skills, item)
+		}
+	}
+	for id := range lastSkills {
+		if _, ok := curSkills[id]; !ok {
+			delta.DeletedSkills = append(delta.DeletedSkills, id)
+		}
+	}
+	sort.Strings(delta.DeletedSkills)
+
+	lastSuites := make(map[string]SkillSuiteFull, len(last.Suites))
+	for _, item := range last.Suites {
+		lastSuites[item.ID] = item
+	}
+	curSuites := make(map[string]struct{}, len(cur.Suites))
+	for _, item := range cur.Suites {
+		curSuites[item.ID] = struct{}{}
+		if prev, ok := lastSuites[item.ID]; !ok || !reflect.DeepEqual(prev, item) {
+			delta.Suites = append(delta.Suites, item)
+		}
+	}
+	for id := range lastSuites {
+		if _, ok := curSuites[id]; !ok {
+			delta.DeletedSuites = append(delta.DeletedSuites, id)
+		}
+	}
+	sort.Strings(delta.DeletedSuites)
+
+	suiteVersionKeyOf := func(item SkillSuiteFull) string { return item.ID + "\x1f" + item.Version }
+	lastVersions := make(map[string]SkillSuiteFull, len(last.SuiteVersions))
+	for _, item := range last.SuiteVersions {
+		lastVersions[suiteVersionKeyOf(item)] = item
+	}
+	curVersions := make(map[string]struct{}, len(cur.SuiteVersions))
+	for _, item := range cur.SuiteVersions {
+		key := suiteVersionKeyOf(item)
+		curVersions[key] = struct{}{}
+		if prev, ok := lastVersions[key]; !ok || !reflect.DeepEqual(prev, item) {
+			delta.SuiteVersions = append(delta.SuiteVersions, item)
+		}
+	}
+	for key := range lastVersions {
+		if _, ok := curVersions[key]; !ok {
+			delta.DeletedSuiteVersions = append(delta.DeletedSuiteVersions, key)
+		}
+	}
+	sort.Strings(delta.DeletedSuiteVersions)
+
+	for id, items := range cur.Ratings {
+		prev, ok := last.Ratings[id]
+		if !ok || !reflect.DeepEqual(prev, items) {
+			if delta.Ratings == nil {
+				delta.Ratings = make(map[string][]SkillRating)
+			}
+			delta.Ratings[id] = items
+		}
+	}
+	for id := range last.Ratings {
+		if _, ok := cur.Ratings[id]; !ok {
+			delta.DeletedRatings = append(delta.DeletedRatings, id)
+		}
+	}
+	sort.Strings(delta.DeletedRatings)
+
+	if len(delta.Skills) == 0 && len(delta.Suites) == 0 && len(delta.SuiteVersions) == 0 && len(delta.Ratings) == 0 &&
+		len(delta.DeletedSkills) == 0 && len(delta.DeletedSuites) == 0 && len(delta.DeletedSuiteVersions) == 0 && len(delta.DeletedRatings) == 0 {
+		return nil
+	}
+	return delta
 }
 
 func (s *SkillStore) DumpSnapshot() (*Snapshot, error) {
@@ -236,6 +373,9 @@ func (s *SkillStore) LoadSnapshot(snap *Snapshot) error {
 	if s == nil || snap == nil {
 		return nil
 	}
+	if snap.Delta {
+		return s.applyDeltaSnapshot(snap)
+	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return fmt.Errorf("create skill dir: %w", err)
 	}
@@ -316,6 +456,109 @@ func (s *SkillStore) LoadSnapshot(snap *Snapshot) error {
 	return nil
 }
 
+// applyDeltaSnapshot merges a delta snapshot (HA-1) into the skill catalog
+// without wiping entries that are not part of the delta.
+func (s *SkillStore) applyDeltaSnapshot(snap *Snapshot) error {
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return fmt.Errorf("create skill dir: %w", err)
+	}
+	for _, item := range snap.Skills {
+		data, err := json.MarshalIndent(item, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal skill %s: %w", item.ID, err)
+		}
+		if err := os.WriteFile(filepath.Join(s.dir, item.ID+".json"), data, 0o644); err != nil {
+			return fmt.Errorf("write skill %s: %w", item.ID, err)
+		}
+	}
+	for _, id := range snap.DeletedSkills {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		_ = os.Remove(filepath.Join(s.dir, id+".json"))
+	}
+	for _, item := range snap.Suites {
+		if strings.TrimSpace(item.ID) == "" {
+			continue
+		}
+		data, err := json.MarshalIndent(item, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal suite %s: %w", item.ID, err)
+		}
+		if err := os.WriteFile(filepath.Join(s.dir, "suite-"+item.ID+".json"), data, 0o644); err != nil {
+			return fmt.Errorf("write suite %s: %w", item.ID, err)
+		}
+	}
+	for _, id := range snap.DeletedSuites {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		_ = os.Remove(filepath.Join(s.dir, "suite-"+id+".json"))
+	}
+	for _, revision := range snap.SuiteVersions {
+		if revision.ID == "" || revision.Version == "" {
+			continue
+		}
+		if err := s.persistSuiteVersion(revision); err != nil {
+			return fmt.Errorf("write suite version %s@%s: %w", revision.ID, revision.Version, err)
+		}
+	}
+	for _, key := range snap.DeletedSuiteVersions {
+		parts := strings.SplitN(key, "\x1f", 2)
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+			continue
+		}
+		_ = os.Remove(filepath.Join(s.dir, "suite-versions", parts[0], suiteVersionKey(parts[1])+".json"))
+	}
+	for id, items := range snap.Ratings {
+		path := filepath.Join(s.dir, id+"_ratings.json")
+		if len(items) == 0 {
+			_ = os.Remove(path)
+			continue
+		}
+		data, err := json.MarshalIndent(items, "", "  ")
+		if err != nil {
+			return fmt.Errorf("marshal ratings %s: %w", id, err)
+		}
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			return fmt.Errorf("write ratings %s: %w", id, err)
+		}
+	}
+	for _, id := range snap.DeletedRatings {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		_ = os.Remove(filepath.Join(s.dir, id+"_ratings.json"))
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, item := range snap.Skills {
+		cp := item
+		s.skills[item.ID] = &cp
+	}
+	for _, id := range snap.DeletedSkills {
+		delete(s.skills, id)
+	}
+	for _, item := range snap.Suites {
+		cp := item
+		s.suites[item.ID] = &cp
+	}
+	for _, id := range snap.DeletedSuites {
+		delete(s.suites, id)
+	}
+	for id, items := range snap.Ratings {
+		if len(items) == 0 {
+			delete(s.ratings, id)
+			continue
+		}
+		s.ratings[id] = append([]SkillRating(nil), items...)
+	}
+	for _, id := range snap.DeletedRatings {
+		delete(s.ratings, id)
+	}
+	s.rebuildIndexFromSkills()
+	return nil
+}
 func cloneStringMap(in map[string]string) map[string]string {
 	out := make(map[string]string, len(in))
 	for k, v := range in {

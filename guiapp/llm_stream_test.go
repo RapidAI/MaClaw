@@ -7,16 +7,21 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
-func TestGuiSSEIdleTimeoutIsConservative(t *testing.T) {
-	if guiSSEIdleTimeout < 4*time.Minute {
-		t.Fatalf("guiSSEIdleTimeout = %s, want at least 4m", guiSSEIdleTimeout)
+func TestGuiStreamTimeoutsMatchTieredDefaults(t *testing.T) {
+	if guiSSEIdleTimeout != llm.StreamIdleTimeoutLimit {
+		t.Fatalf("guiSSEIdleTimeout = %s, want %s", guiSSEIdleTimeout, llm.StreamIdleTimeoutLimit)
+	}
+	if responsesSSEIdleTimeout != llm.StreamFirstByteTimeout {
+		t.Fatalf("responsesSSEIdleTimeout = %s, want %s", responsesSSEIdleTimeout, llm.StreamFirstByteTimeout)
+	}
+	if guiStreamTotalTimeout != llm.StreamHardTotalTimeout {
+		t.Fatalf("guiStreamTotalTimeout = %s, want %s", guiStreamTotalTimeout, llm.StreamHardTotalTimeout)
 	}
 }
 

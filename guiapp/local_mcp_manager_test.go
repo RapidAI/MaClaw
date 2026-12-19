@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +72,50 @@ func TestLocalMCPManagerSyncFromConfigStartsEnabledServersWithoutAutoStart(t *te
 	}
 	if len(toolSets[0].Tools) != 1 || toolSets[0].Tools[0].Name != "ping" {
 		t.Fatalf("unexpected tools discovered: %#v", toolSets[0].Tools)
+	}
+}
+
+func TestLocalMCPManagerSyncFromConfigKeepsStartedProcessAlive(t *testing.T) {
+	_, manager := newOnDemandManager(t, []corelib.LocalMCPServerEntry{
+		newHelperLocalMCPServerEntry("sync-survives", false, false),
+	})
+
+	manager.SyncFromConfig()
+	if !manager.IsRunning("sync-survives") {
+		t.Fatal("enabled local MCP server was not started by sync")
+	}
+	// The per-sync context is canceled when SyncFromConfig returns. Give the
+	// process watcher time to observe a kill if lifetime were still tied to it.
+	time.Sleep(500 * time.Millisecond)
+	if !manager.IsRunning("sync-survives") {
+		t.Fatal("local MCP process exited after its starting sync returned")
+	}
+	if _, err := manager.CallTool("sync-survives", "ping", nil); err != nil {
+		t.Fatalf("CallTool() after sync returned error = %v", err)
+	}
+}
+
+func TestLocalMCPManagerSyncFromConfigCheckedSelectionOnlyStartsSelected(t *testing.T) {
+	_, manager := newOnDemandManager(t, []corelib.LocalMCPServerEntry{
+		newHelperLocalMCPServerEntry("selection-target", false, false),
+		newHelperLocalMCPServerEntry("selection-unrelated-enabled", false, false),
+	})
+
+	if err := manager.SyncFromConfigCheckedSelectionContext(context.Background(), []string{"selection-target"}); err != nil {
+		t.Fatalf("SyncFromConfigCheckedSelectionContext() error = %v", err)
+	}
+	if !manager.IsRunning("selection-target") {
+		t.Fatal("selected local MCP server was not started")
+	}
+	if manager.IsRunning("selection-unrelated-enabled") {
+		t.Fatal("unrelated enabled local MCP server must not be started by a selection sync")
+	}
+	if manager.configSyncFinished() {
+		t.Fatal("selection sync must not mark the complete config launch set as observed")
+	}
+	time.Sleep(500 * time.Millisecond)
+	if !manager.IsRunning("selection-target") {
+		t.Fatal("selected local MCP process exited after selection sync returned")
 	}
 }
 
@@ -636,6 +681,186 @@ func TestLocalMCPHelperProcess(t *testing.T) {
 	}
 
 	os.Exit(0)
+}
+
+func TestLocalMCPClientStaleGenerationDoesNotClobberReplacementProcess(t *testing.T) {
+	client := &LocalMCPClient{entry: corelib.LocalMCPServerEntry{ID: "gen", Name: "gen"}}
+	pendingCh := make(chan localMCPPendingResponse, 1)
+	client.stateMu.Lock()
+	client.generation = 2
+	client.running = true
+	client.processExited = false
+	client.pending = map[int64]chan localMCPPendingResponse{7: pendingCh}
+	client.stateMu.Unlock()
+
+	// A late exit from the previous failed start attempt must not touch the
+	// replacement generation's state or fail its in-flight request.
+	client.finishProcess(1, errors.New("old attempt exited"))
+	client.stateMu.RLock()
+	running := client.running
+	exited := client.processExited
+	client.stateMu.RUnlock()
+	if !running || exited {
+		t.Fatalf("stale generation exit clobbered replacement process: running=%v processExited=%v", running, exited)
+	}
+	select {
+	case resp := <-pendingCh:
+		t.Fatalf("stale generation failed current pending request: %#v", resp)
+	default:
+	}
+
+	// The current generation's exit still updates state and fails pending work.
+	client.finishProcess(2, errors.New("current exited"))
+	client.stateMu.RLock()
+	running = client.running
+	exited = client.processExited
+	client.stateMu.RUnlock()
+	if running || !exited {
+		t.Fatalf("current generation exit not applied: running=%v processExited=%v", running, exited)
+	}
+	select {
+	case resp := <-pendingCh:
+		if resp.err == nil {
+			t.Fatal("expected pending request failure for current generation exit")
+		}
+	default:
+		t.Fatal("current generation exit did not fail pending request")
+	}
+}
+
+func TestLocalMCPManagerCallToolForOwnerReplacesStaleConfigClient(t *testing.T) {
+	entry := newHelperLocalMCPServerEntry("owner-stale-config", false, false)
+	app, manager := newOnDemandManager(t, []corelib.LocalMCPServerEntry{entry})
+	if _, err := manager.CallToolForOwner("owner-a", entry.ID, "ping", nil); err != nil {
+		t.Fatalf("first CallToolForOwner: %v", err)
+	}
+	manager.mu.RLock()
+	first := manager.ownerClients[entry.ID]["owner-a"]
+	manager.mu.RUnlock()
+	if first == nil {
+		t.Fatal("owner client was not registered")
+	}
+
+	updated := entry
+	updated.Args = append(append([]string(nil), entry.Args...), "--updated")
+	if err := app.SaveConfig(corelib.AppConfig{LocalMCPServers: []corelib.LocalMCPServerEntry{updated}}); err != nil {
+		t.Fatalf("SaveConfig updated entry: %v", err)
+	}
+	if _, err := manager.CallToolForOwner("owner-a", entry.ID, "ping", nil); err != nil {
+		t.Fatalf("second CallToolForOwner: %v", err)
+	}
+	manager.mu.RLock()
+	second := manager.ownerClients[entry.ID]["owner-a"]
+	manager.mu.RUnlock()
+	if second == nil || second == first {
+		t.Fatal("CallToolForOwner reused an owner process launched with stale configuration")
+	}
+	if strings.Join(second.entry.Args, " ") == strings.Join(first.entry.Args, " ") {
+		t.Fatalf("replacement owner process kept stale args: %#v", second.entry.Args)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		first.stateMu.RLock()
+		exited := first.processExited
+		first.stateMu.RUnlock()
+		if exited {
+			break
+		}
+		if time.Now().After(deadline) {
+			first.stateMu.Lock()
+			cancel := first.cancel
+			first.stateMu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			t.Fatal("stale owner process was not terminated after replacement")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestLocalMCPManagerReplacesStaleConfigProcess(t *testing.T) {
+	entry := newHelperLocalMCPServerEntry("stale-config", false, false)
+	app, manager := newOnDemandManager(t, []corelib.LocalMCPServerEntry{entry})
+	if _, err := manager.startSharedClient(entry.ID); err != nil {
+		t.Fatalf("startSharedClient: %v", err)
+	}
+	manager.mu.RLock()
+	first := manager.clients[entry.ID]
+	manager.mu.RUnlock()
+	if first == nil {
+		t.Fatal("shared client was not registered")
+	}
+
+	updated := entry
+	updated.Args = append(append([]string(nil), entry.Args...), "--updated")
+	if err := app.SaveConfig(corelib.AppConfig{LocalMCPServers: []corelib.LocalMCPServerEntry{updated}}); err != nil {
+		t.Fatalf("SaveConfig updated entry: %v", err)
+	}
+	if _, err := manager.startSharedClient(entry.ID); err != nil {
+		t.Fatalf("startSharedClient after config update: %v", err)
+	}
+	manager.mu.RLock()
+	second := manager.clients[entry.ID]
+	manager.mu.RUnlock()
+	if second == nil || second == first {
+		t.Fatal("startSharedClient reused a process launched with stale configuration")
+	}
+	if strings.Join(second.entry.Args, " ") == strings.Join(first.entry.Args, " ") {
+		t.Fatalf("replacement process kept stale args: %#v", second.entry.Args)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		first.stateMu.RLock()
+		exited := first.processExited
+		first.stateMu.RUnlock()
+		if exited {
+			break
+		}
+		if time.Now().After(deadline) {
+			first.stateMu.Lock()
+			cancel := first.cancel
+			first.stateMu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			t.Fatal("stale-config process was not terminated after replacement")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestLocalMCPClientStopTerminatesLiveProcessAfterStdoutEOF(t *testing.T) {
+	entry := newHelperLocalMCPServerEntry("stop-eof", false, false)
+	client := NewLocalMCPClient(entry)
+	if err := client.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// Emulate readLoop's stdout-EOF transition: running is cleared while the
+	// child process is still alive. Stop must still terminate it.
+	client.stateMu.Lock()
+	client.running = false
+	client.stateMu.Unlock()
+	client.Stop()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		client.stateMu.RLock()
+		exited := client.processExited
+		client.stateMu.RUnlock()
+		if exited {
+			return
+		}
+		if time.Now().After(deadline) {
+			client.stateMu.Lock()
+			cancel := client.cancel
+			client.stateMu.Unlock()
+			if cancel != nil {
+				cancel()
+			}
+			t.Fatal("Stop leaked the live child process after stdout EOF cleared running")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 // newOnDemandManager wires an App + manager against an isolated home dir so

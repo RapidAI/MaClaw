@@ -7,7 +7,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
+
+	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
 // Shared MCP admission policy.
@@ -185,6 +188,149 @@ func ValidateEnv(in map[string]string) (map[string]string, error) {
 	return out, nil
 }
 
+// childEnvAllowedKeys is the exact set of parent environment variables a
+// local MCP server child process inherits. Everything else — provider API
+// keys, *_TOKEN secrets, MACLAW_* host state, and loader-injection names the
+// parent happens to carry — stays with the parent. Names are matched
+// case-insensitively because Windows environment names are, and inherited
+// entries keep their original spelling (Windows usually stores "Path").
+var childEnvAllowedKeys = map[string]struct{}{
+	// Executable lookup and OS basics.
+	"path": {}, "pathext": {}, "systemroot": {}, "windir": {}, "systemdrive": {},
+	"comspec": {}, "os": {}, "number_of_processors": {}, "processor_architecture": {},
+	// User/host directories so npx/npm and uvx/uv can find caches and config
+	// without exposing secrets.
+	"home": {}, "homedrive": {}, "homepath": {}, "userprofile": {},
+	"appdata": {}, "localappdata": {}, "programdata": {},
+	"programfiles": {}, "programfiles(x86)": {}, "programw6432": {},
+	"commonprogramfiles": {}, "commonprogramfiles(x86)": {}, "commonprogramw6432": {},
+	"user": {}, "username": {}, "logname": {},
+	"xdg_cache_home": {}, "xdg_config_home": {}, "xdg_data_home": {},
+	// Scratch space and locale.
+	"temp": {}, "tmp": {}, "tmpdir": {},
+	"lang": {}, "lc_all": {}, "lc_ctype": {},
+	// Corporate proxy and CA settings. Both upper/lower spellings match via
+	// the case-insensitive lookup; these are the only network settings a
+	// child needs to reach its tools.
+	"http_proxy": {}, "https_proxy": {}, "all_proxy": {}, "no_proxy": {},
+	"ssl_cert_file": {}, "ssl_cert_dir": {}, "node_extra_ca_certs": {},
+	"requests_ca_bundle": {}, "curl_ca_bundle": {}, "git_ssl_cainfo": {},
+	"aws_ca_bundle": {}, "node_use_system_ca": {},
+}
+
+// ChildEnv builds the minimal environment for a local MCP server child
+// process: the parent runtime allowlist (PATH/PATHEXT/SystemRoot, home and
+// scratch directories, locale, proxy and CA certificate variables) plus the
+// entry's explicit Env overlay. Provider API keys, tokens, MACLAW_* host
+// state and loader-injection variables such as NODE_OPTIONS/LD_PRELOAD that
+// the parent happens to carry are dropped, so an MCP server cannot read host
+// secrets from its inherited environment.
+//
+// Callers pass os.Environ() as parent and the entry's validated Env as
+// overlay. An overlay value replaces an inherited value for the same key;
+// keys are compared case-insensitively (Windows environment names are), and
+// overlay entries are appended in sorted order so the result is
+// deterministic. Overlay entries the policy rejects — invalid identifiers,
+// loader keys in mcpEnvBlockedKeys (PATH, NODE_OPTIONS, LD_PRELOAD, ...),
+// control characters or oversized values — are ignored rather than able to
+// override an inherited runtime variable.
+func ChildEnv(parent []string, overlay map[string]string) []string {
+	type overlayEntry struct {
+		canonical string
+		key       string
+		value     string
+	}
+	entries := make([]overlayEntry, 0, len(overlay))
+	for k, v := range overlay {
+		key := strings.TrimSpace(k)
+		if key == "" || !envKeyAllowedRe.MatchString(key) {
+			continue
+		}
+		canonical := strings.ToLower(key)
+		if _, blocked := mcpEnvBlockedKeys[canonical]; blocked {
+			continue
+		}
+		if strings.ContainsAny(v, "\r\n\x00") || len(v) > MaxEnvValueLen {
+			continue
+		}
+		entries = append(entries, overlayEntry{canonical: canonical, key: key, value: v})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].canonical != entries[j].canonical {
+			return entries[i].canonical < entries[j].canonical
+		}
+		return entries[i].key < entries[j].key
+	})
+	overlayByKey := make(map[string]string, len(entries))
+	for _, e := range entries {
+		if _, dup := overlayByKey[e.canonical]; dup {
+			continue
+		}
+		overlayByKey[e.canonical] = e.key + "=" + e.value
+	}
+
+	out := make([]string, 0, len(parent)+len(overlayByKey))
+	seen := make(map[string]struct{}, len(parent)+len(overlayByKey))
+	for _, entry := range parent {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || key == "" {
+			continue
+		}
+		canonical := strings.ToLower(key)
+		if _, allowed := childEnvAllowedKeys[canonical]; !allowed {
+			continue
+		}
+		if _, overridden := overlayByKey[canonical]; overridden {
+			continue
+		}
+		if _, dup := seen[canonical]; dup {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		out = append(out, entry)
+	}
+	keys := make([]string, 0, len(overlayByKey))
+	for canonical := range overlayByKey {
+		keys = append(keys, canonical)
+	}
+	sort.Strings(keys)
+	for _, canonical := range keys {
+		out = append(out, overlayByKey[canonical])
+	}
+	return out
+}
+
+// ValidateWorkingDir validates an explicit working directory for a local MCP
+// server child process. An empty value is allowed and means the stdio
+// transport picks a dedicated directory under the MaClaw data directory.
+// Control characters and oversized paths are rejected; a relative path is
+// resolved against the current process working directory. Directories under
+// the untrusted spawn roots (temporary directories, Downloads) are rejected
+// like spawn targets, with the same MACLAW_MCP_SPAWN_TRUST_DIRS test hook. The
+// generated default directory under the MaClaw data directory does not pass
+// through this check.
+func ValidateWorkingDir(dir string) (string, error) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(dir, "\r\n\x00") {
+		return "", fmt.Errorf("working dir contains control characters")
+	}
+	if len(dir) > maxCommandLength {
+		return "", fmt.Errorf("working dir too long (limit %d bytes)", maxCommandLength)
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve working dir: %w", err)
+	}
+	clean := filepath.Clean(abs)
+	if dirInUntrustedSpawnDir(clean) {
+		return "", fmt.Errorf("working dir resolves to %s, inside untrusted directory", truncatePolicyForErr(clean))
+	}
+	return clean, nil
+}
+
 // ValidateCommandSyntax rejects empty, over-long or control-character command
 // strings and lexical paths inside an untrusted spawn directory. It does not
 // require the binary to exist or resolve on PATH, so registration can succeed
@@ -286,9 +432,21 @@ func dirInUntrustedSpawnDir(dir string) bool {
 	return false
 }
 
+// resolveSpawnProgram resolves a bare command the way the spawner does.
+// Tests replace it so the logon-Path branch does not depend on this machine's
+// registry.
+var resolveSpawnProgram = coretool.ResolveLogonProgram
+
 // ValidateSpawnTarget rejects commands that resolve into a world-writable /
 // temporary directory, following symlinks. The currently running executable is
 // always allowed (tests re-exec the test binary as a helper MCP server).
+//
+// A bare name is resolved exactly like the spawner does (coretool.ProgramCommand
+// → ResolveLogonProgram): a program installed after this process started lives
+// on the logon Path, which exec.LookPath (the launch PATH) never sees. The
+// path checked here is resolved the same way the launcher resolves it. An
+// unsafe miss's not-yet-existing stand-in path is rejected as unresolved so
+// the caller fails fast with a policy rejection instead of spawn retries.
 func ValidateSpawnTarget(command string) error {
 	if err := ValidateCommandSyntax(command); err != nil {
 		return err
@@ -296,11 +454,26 @@ func ValidateSpawnTarget(command string) error {
 	command = strings.TrimSpace(command)
 	resolved := command
 	if !strings.ContainsAny(command, `/\`) {
-		lp, err := exec.LookPath(command)
-		if err != nil {
-			return fmt.Errorf("unable to resolve %q on PATH: %w", command, err)
+		program, _ := resolveSpawnProgram(command)
+		if program == "" {
+			program = command
 		}
-		resolved = lp
+		if strings.ContainsAny(program, `/\`) {
+			abs, err := filepath.Abs(program)
+			if err != nil {
+				return fmt.Errorf("unable to resolve %q to an absolute path: %w", command, err)
+			}
+			if _, err := os.Stat(abs); err != nil {
+				return fmt.Errorf("unable to resolve %q on PATH: %w", command, err)
+			}
+			resolved = abs
+		} else {
+			lp, err := exec.LookPath(program)
+			if err != nil {
+				return fmt.Errorf("unable to resolve %q on PATH: %w", command, err)
+			}
+			resolved = lp
+		}
 	} else {
 		abs, err := filepath.Abs(command)
 		if err != nil {

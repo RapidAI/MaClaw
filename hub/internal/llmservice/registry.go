@@ -45,13 +45,13 @@ const cardCodeAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 // as rows, so their types live in the store package. The aliases keep every
 // existing call site unchanged.
 type (
-	CreditPeriodLimits  = store.CreditPeriodLimits
-	CreditPeriodUsage   = store.CreditPeriodUsage
-	CreditUsageEvent    = store.CreditUsageEvent
-	GrantUsageWindow    = store.GrantUsageWindow
-	Grant               = store.Grant
-	BillingReservation  = store.BillingReservation
-	BillingLedgerEntry  = store.BillingLedgerEntry
+	CreditPeriodLimits = store.CreditPeriodLimits
+	CreditPeriodUsage  = store.CreditPeriodUsage
+	CreditUsageEvent   = store.CreditUsageEvent
+	GrantUsageWindow   = store.GrantUsageWindow
+	Grant              = store.Grant
+	BillingReservation = store.BillingReservation
+	BillingLedgerEntry = store.BillingLedgerEntry
 )
 
 type SystemSettingsRepository interface {
@@ -348,6 +348,44 @@ type registryRepositoryProvider interface {
 	LLMServiceRegistryRepository() store.LLMServiceRegistryRepository
 }
 
+// HasQueuedMeteredGrants reports whether the tenant may have a queued metered
+// grant that PromoteQueuedMeteredGrants would rewrite (P3-1/CPU-1). supported
+// is false when the settings scope stores the registry as a JSON document or
+// its repository has no watermark probe; callers must then fall back to a full
+// registry load. pending=true may be a false positive.
+func HasQueuedMeteredGrants(ctx context.Context, system SystemSettingsRepository, now time.Time) (supported bool, pending bool, err error) {
+	repo := registryRepositoryOf(system)
+	if repo == nil {
+		return false, true, nil
+	}
+	probe, ok := repo.(store.LLMServiceRegistryWatermarkRepository)
+	if !ok {
+		return false, true, nil
+	}
+	tenantID, settingsKey := registryScope(system)
+	pending, err = probe.HasQueuedMeteredGrants(ctx, tenantID, settingsKey, now)
+	return true, pending, err
+}
+
+// HasSentBillingReservations reports whether the tenant may have a sent
+// billing reservation still awaiting settlement (P3-1/CPU-1). supported is
+// false when the settings scope stores the registry as a JSON document or its
+// repository has no watermark probe; callers must then fall back to a full
+// registry load. pending=true may be a false positive.
+func HasSentBillingReservations(ctx context.Context, system SystemSettingsRepository) (supported bool, pending bool, err error) {
+	repo := registryRepositoryOf(system)
+	if repo == nil {
+		return false, true, nil
+	}
+	probe, ok := repo.(store.BillingReservationWatermarkRepository)
+	if !ok {
+		return false, true, nil
+	}
+	tenantID, settingsKey := registryScope(system)
+	pending, err = probe.HasSentBillingReservations(ctx, tenantID, settingsKey)
+	return true, pending, err
+}
+
 // registryRepositoryOf returns the service-registry repository of a settings
 // scope, or nil when the scope still stores the registry as a JSON document.
 func registryRepositoryOf(system SystemSettingsRepository) store.LLMServiceRegistryRepository {
@@ -642,6 +680,7 @@ func saveRegistryToRepository(ctx context.Context, system SystemSettingsReposito
 	notifyServiceRegistrySave(system)
 	return nil
 }
+
 // mergeStoredTokenBankGrants keeps token-bank grants that the caller never
 // loaded. A pull writes the grant into the store, then a saver holding an
 // older snapshot would otherwise delete it. When both copies have the grant,

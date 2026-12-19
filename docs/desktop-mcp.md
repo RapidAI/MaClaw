@@ -70,6 +70,8 @@ Cursor(`~/.cursor/mcp.json` 或项目 `.cursor/mcp.json`):
 {"mcpServers": {"maclaw-desktop": {"url": "https://hub.maclaw.top/mcp", "headers": {"Authorization": "Bearer ${env:MACLAW_MCP_TOKEN}"}}}}
 ```
 
+> 注：`${env:MACLAW_MCP_TOKEN}` 由 Cursor 等 MCP 客户端自行展开，MaClaw 不改这一写法。就 MaClaw 自己的 JSON 导入器（`guiapp/mcp_import.go`）而言，截至 2026-12-19 尚未展开 `${env:VAR}`：该占位符会被当作字面量保存为 header/auth_secret 值，缺失变量也不会报错（统一占位符展开含 `${env:VAR}` 与 `${secret:name}` 在实施计划 WP1.7 中覆盖，见 `docs/design/mcp-access-capability-review-and-improvement-plan-zh.md` 与 `docs/capability-market-design-zh.md`）。
+
 Claude Code:
 
 ```sh

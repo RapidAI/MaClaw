@@ -1,0 +1,66 @@
+{
+  "name": "hub-hubcenter-replay-example",
+  "base_url": "${HUB_BASE_URL}",
+  "requests": [
+    {
+      "name": "admin-hubs-list",
+      "weight": 3,
+      "method": "GET",
+      "path": "/api/admin/hubs",
+      "headers": {
+        "Authorization": "Bearer ${HUBCENTER_ADMIN_TOKEN}"
+      }
+    },
+    {
+      "name": "llm-admin-services",
+      "weight": 2,
+      "method": "GET",
+      "path": "/api/admin/llm/services?include_cards=false",
+      "headers": {
+        "Authorization": "Bearer ${HUB_ADMIN_TOKEN}"
+      }
+    },
+    {
+      "name": "ha-ops-pull",
+      "weight": 1,
+      "method": "GET",
+      "path": "/api/internal/ha/ops?after_seq=${HA_AFTER_SEQ}",
+      "headers": {
+        "Authorization": "Bearer ${HUBCENTER_INTERNAL_TOKEN}"
+      }
+    },
+    {
+      "name": "entry-probe",
+      "weight": 1,
+      "method": "POST",
+      "path": "/api/entry/probe",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "{\"email\":\"${ENTRY_PROBE_EMAIL}\"}"
+    },
+    {
+      "name": "llm-proxy-chat-replay",
+      "weight": 2,
+      "method": "POST",
+      "path": "/api/llm/v1/chat/completions",
+      "headers": {
+        "Authorization": "Bearer ${HUB_MACHINE_TOKEN}",
+        "Content-Type": "application/json"
+      },
+      "body": "{\"model\":\"${LLM_MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"stream\":false}"
+    },
+    {
+      "name": "llm-proxy-stream-replay",
+      "weight": 1,
+      "method": "POST",
+      "path": "/api/llm/v1/chat/completions",
+      "headers": {
+        "Authorization": "Bearer ${HUB_MACHINE_TOKEN}",
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream"
+      },
+      "body": "{\"model\":\"${LLM_MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"stream\":true}"
+    }
+  ]
+}

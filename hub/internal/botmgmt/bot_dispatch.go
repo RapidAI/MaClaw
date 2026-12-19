@@ -42,7 +42,11 @@ const (
 	// starts a run used to leave that mark set, so the person's line was
 	// not tried again. Three admits, then one visible line in the room.
 	roomAdmitTries = 3
-	sweepEvery     = 2 * time.Minute
+	sweepEvery = 2 * time.Minute
+	// sweepShards spreads idle users across ticks so one tick no longer takes
+	// botmgmt's global lock once per user seen since boot (CPU-9). A user with
+	// an active retry or a queued re-kick is still swept every tick.
+	sweepShards = 8
 	// Older mail and orders are left to a person: Hub does not start work
 	// that was written before it could have started it.
 	dispatchMaxAge = 2 * time.Hour
@@ -58,7 +62,8 @@ type botDispatchState struct {
 	wakes   map[string][]time.Time
 	fails   map[string]int
 	users   map[string][2]string
-	sweep   bool
+	sweep      bool
+	sweepShard int
 	// saved marks tenant|user pairs already on the persisted roster.
 	saved    map[string]bool
 	rosterMu sync.Mutex
@@ -134,15 +139,25 @@ func (s *Service) kickDispatch(tenantID, userID string) {
 	go s.dispatchLoop(tenantID, userID)
 }
 
-// dispatchSweep re-kicks every user seen since boot, so work that lost
-// its kick (a Hub restart, a dropped timer) is still picked up.
+// dispatchSweep re-kicks users seen since boot, so work that lost its kick
+// (a Hub restart, a dropped timer) is still picked up. Idle users are split
+// into sweepShards shards: each tick processes one shard (a full pass per user
+// every sweepShards ticks, well inside dispatchMaxAge) and always includes
+// users with a pending retry or queued re-kick, so the per-tick lock and
+// loadForUser cost no longer scales with the total roster size.
 func (s *Service) dispatchSweep() {
 	t := time.NewTicker(sweepEvery)
 	defer t.Stop()
 	for range t.C {
 		s.dispatch.mu.Lock()
+		s.dispatch.init()
+		shard := s.dispatch.sweepShard
+		s.dispatch.sweepShard = (s.dispatch.sweepShard + 1) % sweepShards
 		users := make([][2]string, 0, len(s.dispatch.users))
-		for _, u := range s.dispatch.users {
+		for key, u := range s.dispatch.users {
+			if dispatchSweepShard(key) != shard && s.dispatch.retries[key] == 0 && !s.dispatch.again[key] {
+				continue
+			}
 			users = append(users, u)
 		}
 		s.dispatch.mu.Unlock()
@@ -150,6 +165,15 @@ func (s *Service) dispatchSweep() {
 			s.kickDispatch(u[0], u[1])
 		}
 	}
+}
+
+func dispatchSweepShard(key string) int {
+	var h uint32 = 2166136261
+	for i := 0; i < len(key); i++ {
+		h ^= uint32(key[i])
+		h *= 16777619
+	}
+	return int(h % sweepShards)
 }
 
 // KickBotDispatch is the boot/ops entry: start a pass for this user.

@@ -1,0 +1,101 @@
+{
+    "started_at":  "2026-12-19T13:30:31.1808647+08:00",
+    "ended_at":  "2026-12-19T13:30:52.8316564+08:00",
+    "duration_seconds":  21.65,
+    "exit_codes":  {
+                       "loadgen":  0
+                   },
+    "sample_count":  5,
+    "samples_file":  "C:\\Users\\ma139\\AppData\\Local\\Temp\\hubperf-live3-b996a5e9\\soak-out\\soak-samples.jsonl",
+    "metrics":  {
+                    "hub_rss_bytes":  {
+                                          "first":  60280832,
+                                          "last":  83546112,
+                                          "min":  60280832,
+                                          "max":  83546112
+                                      },
+                    "hubcenter_rss_bytes":  {
+                                                "first":  1872478208,
+                                                "last":  1872367616,
+                                                "min":  1872322560,
+                                                "max":  1872478208
+                                            },
+                    "hub_private_bytes":  {
+                                              "first":  84795392,
+                                              "last":  106242048,
+                                              "min":  84795392,
+                                              "max":  106242048
+                                          },
+                    "hubcenter_private_bytes":  {
+                                                    "first":  1252302848,
+                                                    "last":  1252339712,
+                                                    "min":  1252302848,
+                                                    "max":  1252339712
+                                                },
+                    "hub_threads":  {
+                                        "first":  20,
+                                        "last":  29,
+                                        "min":  20,
+                                        "max":  29
+                                    },
+                    "hubcenter_threads":  {
+                                              "first":  22,
+                                              "last":  23,
+                                              "min":  22,
+                                              "max":  23
+                                          },
+                    "hub_db_bytes":  {
+                                         "first":  1937408,
+                                         "last":  1937408,
+                                         "min":  1937408,
+                                         "max":  1937408
+                                     },
+                    "hub_wal_bytes":  {
+                                          "first":  8248272,
+                                          "last":  8248272,
+                                          "min":  8248272,
+                                          "max":  8248272
+                                      },
+                    "hubcenter_db_bytes":  {
+                                               "first":  4096,
+                                               "last":  4096,
+                                               "min":  4096,
+                                               "max":  4096
+                                           },
+                    "hubcenter_wal_bytes":  {
+                                                "first":  4470232,
+                                                "last":  4470232,
+                                                "min":  4470232,
+                                                "max":  4470232
+                                            }
+                },
+    "reports":  {
+                    "loadgen":  {
+                                    "mode":  "loadgen",
+                                    "name":  "local-real-entry-probe",
+                                    "duration_ms":  20000.49,
+                                    "concurrency":  8,
+                                    "total":  62385,
+                                    "errors":  8,
+                                    "error_rate":  0.000128,
+                                    "rps":  3119.17,
+                                    "bytes_read":  15282365,
+                                    "status_codes":  {
+                                                         "200":  62377
+                                                     },
+                                    "latency":  {
+                                                    "p50_ms":  1.069,
+                                                    "p95_ms":  7.625,
+                                                    "p99_ms":  30.749,
+                                                    "max_ms":  495.233,
+                                                    "mean_ms":  2.57
+                                                },
+                                    "thresholds":  {
+                                                       "max_error_rate":  0,
+                                                       "max_p99_ms":  0,
+                                                       "min_rps":  0
+                                                   },
+                                    "passed":  true
+                                }
+                }
+}

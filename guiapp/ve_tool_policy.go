@@ -55,6 +55,7 @@ var veBlockedTools = map[string]bool{
 
 	// --- System configuration ---
 	"manage_config":       true,
+	"manage_mcp":          true,
 	"manage_schedule":     true,
 	"im_message":          true,
 	"manage_template":     true,
@@ -121,11 +122,23 @@ var veBlockedToolActions = map[string]map[string]bool{
 		// actions stay blocked here.
 		"install":                  true,
 		"uninstall":                true,
+		"enable":                   true,
+		"disable":                  true,
 		"upload":                   true,
 		"validate":                 true,
 		"patch":                    true,
 		"history":                  true,
 		"execute_maintenance_plan": true,
+	},
+	"manage_mcp": {
+		// list/health_check/tools are read-only. Registry and lifecycle
+		// mutations (including the autostart toggle, which starts a process)
+		// stay blocked on VE sessions — same posture as manage_skill install.
+		"add":           true,
+		"remove":        true,
+		"enable":        true,
+		"disable":       true,
+		"set_autostart": true,
 	},
 }
 

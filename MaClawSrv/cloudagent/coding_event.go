@@ -60,6 +60,10 @@ func cloudToolEventArgs(event map[string]any, name, argsJSON string) {
 		if path := stringArg(args, "path"); path != "" {
 			event["files"] = []string{path}
 		}
+	case "search_files", "grep_search":
+		if pattern := stringArg(args, "pattern"); pattern != "" {
+			event["command"] = collapseToolDetail(pattern)
+		}
 	case "update_plan_step":
 		// Same read the tool applies, so every accepted shape (numeric
 		// string, "T2", alias key) still names its step on the row.

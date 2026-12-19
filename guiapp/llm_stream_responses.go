@@ -37,8 +37,9 @@ var responsesSSEIdleTimeout = guiSSEIdleTimeout
 // guiStreamTotalTimeout is the hard total wall-clock cap for one live model
 // stream (§14.7): after headers the route deadline no longer cancels the body,
 // so without this a stream that keeps trickling bytes could run indefinitely.
-// Tests shrink it; they must not call t.Parallel while it is overridden.
-var guiStreamTotalTimeout = 10 * time.Minute
+// It matches corelib's tiered default hard total (600s). Tests shrink it; they
+// must not call t.Parallel while it is overridden.
+var guiStreamTotalTimeout = llm.StreamHardTotalTimeout
 
 // sseActivityReader reports every delivered body byte. The Responses scanner
 // only returns a token once an event is complete, and a keepalive comment is
@@ -239,8 +240,8 @@ func (h *IMMessageHandler) doResponsesAPILLMRequestStream(
 	var streamErr error
 
 	// -----------------------------------------------------------------------
-	// SSE idle timeout watchdog (same pattern as OpenAI/Anthropic paths).
-	// Idle means no body bytes. A comment heartbeat is ": ping\n" with no
+	// SSE idle timeout watchdog (same 60s first-byte/idle bound as the
+	// corelib tiered streams). Idle means no body bytes. A comment heartbeat is ": ping\n" with no
 	// blank line, so it never completes an SSE event: openai-go dispatches
 	// that empty event and fails json.Unmarshal. Resetting only when Scan
 	// returns would treat a live heartbeat as silence.

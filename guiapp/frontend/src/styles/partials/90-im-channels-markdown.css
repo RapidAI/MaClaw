@@ -4042,6 +4042,15 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
 .capc-body-flow { min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 1px 0 2px; }
 .capc-understanding { padding: 7px 9px; border-radius: 8px; }
 .capc-u-title { font-weight: 600; margin-bottom: 3px; }
+/* Cloud pre-approval coverage table: requirement → step, mirroring the
+   desktop's coverage banner. Sits inside the plan popover body. */
+.capc-coverage { padding: 7px 9px; border-radius: 8px; font-size: 12px; }
+.capc-coverage-meta { font-weight: 400; }
+.capc-coverage-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+.capc-coverage-row { overflow-wrap: anywhere; line-height: 1.45; }
+.capc-coverage-arrow { opacity: 0.65; }
+.capc-coverage-gap { overflow-wrap: anywhere; }
+.capc-coverage-note { margin-top: 4px; }
 .capc-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
 .capc-step { display: flex; gap: 8px; align-items: baseline; padding: 4px 8px; margin: 0 -8px; border-radius: 8px; transition: background-color 0.15s ease; }
 .capc-step:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 4%, transparent); }

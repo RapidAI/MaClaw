@@ -18,6 +18,11 @@ type SyncRecorder interface {
 const (
 	syncEmissionMaxDumpRetries = 3
 	syncEmissionRetryDelay     = 100 * time.Millisecond
+	// syncEmissionDebounce collapses a burst of writes into one snapshot dump:
+	// the worker waits this window before dumping, and writes that land while a
+	// dump or append is in flight schedule one more debounced round instead of
+	// an immediate back-to-back dump (HA-1).
+	syncEmissionDebounce = 300 * time.Millisecond
 )
 
 type SnapshotUser struct {
@@ -56,6 +61,17 @@ type Snapshot struct {
 	NotificationSequences []NotificationSequence   `json:"notification_sequences"`
 	ProblemReports        []ProblemReport          `json:"problem_reports"`
 	ProblemReportDeletes  []ProblemReportTombstone `json:"problem_report_deletes"`
+	// Deletes lists rows removed since the snapshot baseline (HA-1 delta
+	// snapshots). Full snapshots leave it empty.
+	Deletes []SnapshotDelete `json:"deletes,omitempty"`
+}
+
+// SnapshotDelete identifies one deleted row for a delta snapshot. Table is an
+// allow-listed sm_* table and Key is its primary-key encoding (composite keys
+// such as sm_ratings join their parts with \x1f).
+type SnapshotDelete struct {
+	Table string `json:"table"`
+	Key   string `json:"key"`
 }
 
 // SnapshotRedeemCard keeps redemption-card timestamps in the same wire format
@@ -117,13 +133,39 @@ func (s *Store) runSyncEmission(ctx context.Context) {
 		}
 	}()
 	for {
-		snapshot, err := s.dumpSnapshotWithRetry(ctx)
+		// Debounce window: writes arriving here join the same snapshot dump.
+		time.Sleep(syncEmissionDebounce)
+		s.syncMu.Lock()
+		gen := s.syncGen
+		s.syncPending = false
+		s.syncMu.Unlock()
+		// HA-1: emit only the rows that changed since the previous drain
+		// (collected from sm_ha_changes) instead of dumping all 18 tables.
+		snapshot, consumeSeq, hasDelta, err := s.collectSnapshotDeltaWithRetry(ctx)
 		if err == nil {
-			if rec := s.currentSyncRecorder(); rec != nil {
-				rec.AppendSkillMarketSnapshot(ctx, snapshot)
+			if hasDelta {
+				if rec := s.currentSyncRecorder(); rec != nil {
+					if errAppender, ok := rec.(interface {
+						AppendSkillMarketSnapshotError(context.Context, *Snapshot) error
+					}); ok {
+						if appendErr := errAppender.AppendSkillMarketSnapshotError(ctx, snapshot); appendErr != nil {
+							log.Printf("[hubcenter][skillmarket] append delta snapshot: %v", appendErr)
+							consumeSeq = 0
+						}
+					} else {
+						rec.AppendSkillMarketSnapshot(ctx, snapshot)
+					}
+				} else {
+					consumeSeq = 0
+				}
+			}
+			if consumeSeq > 0 {
+				if err := s.consumeSnapshotDelta(ctx, consumeSeq); err != nil {
+					log.Printf("[hubcenter][skillmarket] consume delta journal: %v", err)
+				}
 			}
 		}
-		if !s.finishOrContinueSyncEmission() {
+		if !s.finishOrContinueSyncEmission(gen) {
 			return
 		}
 	}
@@ -180,18 +222,20 @@ func (s *Store) currentSyncRecorder() SyncRecorder {
 func (s *Store) beginSyncEmission() bool {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
+	s.syncGen++
 	if s.syncRunning {
 		s.syncPending = true
 		return false
 	}
 	s.syncRunning = true
+	s.syncPending = false
 	return true
 }
 
-func (s *Store) finishOrContinueSyncEmission() bool {
+func (s *Store) finishOrContinueSyncEmission(gen uint64) bool {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
-	if s.syncPending {
+	if s.syncPending || s.syncGen != gen {
 		s.syncPending = false
 		return true
 	}
@@ -217,9 +261,6 @@ func (s *Store) CountSnapshotRecords(ctx context.Context) (int64, error) {
 		"sm_ratings",
 		"sm_admin_config",
 		"sm_uploader_tiers",
-		"sm_auth_tokens",
-		"sm_sessions",
-		"sm_session_revocations",
 		"sm_api_keys",
 		"sm_pending_key_orders",
 		"sm_notification_sequences",
@@ -276,15 +317,11 @@ func (s *Store) DumpSnapshot(ctx context.Context) (*Snapshot, error) {
 	if snap.Tiers, err = s.dumpTiers(ctx); err != nil {
 		return nil, err
 	}
-	if snap.AuthTokens, err = s.dumpAuthTokens(ctx); err != nil {
-		return nil, err
-	}
-	if snap.Sessions, err = s.dumpSessions(ctx); err != nil {
-		return nil, err
-	}
-	if snap.SessionRevocations, err = s.dumpSessionRevocations(ctx); err != nil {
-		return nil, err
-	}
+	// HA-1: sessions, auth tokens and session revocations are short-lived
+	// high-frequency objects. They are deliberately excluded from snapshots so
+	// a login/logout/expiry sweep no longer rewrites the whole catalog payload;
+	// LoadSnapshot still applies them when an older peer sends a full snapshot
+	// during a rolling upgrade.
 	if snap.APIKeys, err = s.dumpAPIKeys(ctx); err != nil {
 		return nil, err
 	}
@@ -313,9 +350,21 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 	}
 	defer tx.Rollback()
 
+	// HA-1: writes performed while replaying a remote snapshot must not be
+	// recorded back into the local change journal.
+	if _, err := tx.ExecContext(ctx, `UPDATE sm_ha_apply_guard SET applying = 1 WHERE id = 1`); err != nil {
+		return fmt.Errorf("guard snapshot apply: %w", err)
+	}
+	var userIndex *snapshotUserIndex
+	if len(snap.Users) > 0 {
+		userIndex, err = loadSnapshotUserIndex(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("load sm_users index: %w", err)
+		}
+	}
 	userIDAliases := map[string]string{}
 	for _, item := range snap.Users {
-		canonicalID, err := upsertSnapshotUser(ctx, tx, item)
+		canonicalID, err := upsertSnapshotUser(ctx, tx, item, userIndex)
 		if err != nil {
 			return fmt.Errorf("insert sm_users: %w", err)
 		}
@@ -324,7 +373,7 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 		}
 	}
 	for _, item := range snap.Transactions {
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO sm_credits_transactions (id, user_id, type, amount, balance, skill_id, purchase_id, description, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sm_credits_transactions (id, user_id, type, amount, balance, skill_id, purchase_id, description, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET user_id = excluded.user_id, type = excluded.type, amount = excluded.amount, balance = excluded.balance, skill_id = excluded.skill_id, purchase_id = excluded.purchase_id, description = excluded.description, created_at = excluded.created_at WHERE sm_credits_transactions.user_id <> excluded.user_id OR sm_credits_transactions.type <> excluded.type OR sm_credits_transactions.amount <> excluded.amount OR sm_credits_transactions.balance <> excluded.balance OR sm_credits_transactions.skill_id <> excluded.skill_id OR sm_credits_transactions.purchase_id <> excluded.purchase_id OR sm_credits_transactions.description <> excluded.description OR sm_credits_transactions.created_at <> excluded.created_at`,
 			item.ID, canonicalSnapshotUserID(userIDAliases, item.UserID), item.Type, item.Amount, item.Balance, item.SkillID, item.PurchaseID, item.Description, fmtTime(item.CreatedAt),
 		); err != nil {
 			return fmt.Errorf("insert sm_credits_transactions: %w", err)
@@ -348,7 +397,17 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 				error_msg = excluded.error_msg,
 				created_at = excluded.created_at,
 				updated_at = excluded.updated_at
-			WHERE excluded.updated_at >= sm_submissions.updated_at`,
+			WHERE excluded.updated_at > sm_submissions.updated_at
+				OR (excluded.updated_at = sm_submissions.updated_at AND (
+					excluded.email <> sm_submissions.email
+					OR excluded.user_id <> sm_submissions.user_id
+					OR excluded.skill_id <> sm_submissions.skill_id
+					OR excluded.fingerprint <> sm_submissions.fingerprint
+					OR excluded.status <> sm_submissions.status
+					OR excluded.zip_path <> sm_submissions.zip_path
+					OR excluded.error_msg <> sm_submissions.error_msg
+					OR excluded.created_at <> sm_submissions.created_at
+				))`,
 			item.ID, item.Email, canonicalSnapshotUserID(userIDAliases, item.UserID), item.SkillID, item.Fingerprint, item.Status, item.ZipPath, item.ErrorMsg, fmtTime(item.CreatedAt), fmtTime(item.UpdatedAt),
 		); err != nil {
 			return fmt.Errorf("insert sm_submissions: %w", err)
@@ -382,7 +441,22 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 					WHEN sm_purchase_records.status = 'refunded' AND excluded.status != 'refunded' THEN sm_purchase_records.status
 					ELSE excluded.status
 				END,
-				created_at = excluded.created_at`,
+				created_at = excluded.created_at
+			WHERE excluded.hub_id <> sm_purchase_records.hub_id
+				OR excluded.tenant_id <> sm_purchase_records.tenant_id
+				OR excluded.buyer_email <> sm_purchase_records.buyer_email
+				OR excluded.buyer_id <> sm_purchase_records.buyer_id
+				OR excluded.skill_id <> sm_purchase_records.skill_id
+				OR excluded.purchased_version <> sm_purchase_records.purchased_version
+				OR excluded.purchase_type <> sm_purchase_records.purchase_type
+				OR excluded.amount_paid <> sm_purchase_records.amount_paid
+				OR excluded.platform_fee <> sm_purchase_records.platform_fee
+				OR excluded.seller_earning <> sm_purchase_records.seller_earning
+				OR excluded.seller_id <> sm_purchase_records.seller_id
+				OR excluded.key_status <> sm_purchase_records.key_status
+				OR excluded.api_key_id <> sm_purchase_records.api_key_id
+				OR excluded.status <> sm_purchase_records.status
+				OR excluded.created_at <> sm_purchase_records.created_at`,
 			item.ID, item.HubID, item.TenantID, item.BuyerEmail, canonicalSnapshotUserID(userIDAliases, item.BuyerID), item.SkillID, item.PurchasedVersion, item.PurchaseType, item.AmountPaid, item.PlatformFee, item.SellerEarning, canonicalSnapshotUserID(userIDAliases, item.SellerID), item.KeyStatus, item.APIKeyID, item.Status, fmtTime(item.CreatedAt),
 		); err != nil {
 			return fmt.Errorf("insert sm_purchase_records: %w", err)
@@ -390,7 +464,7 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 	}
 	for _, item := range snap.SuitePurchases {
 		members, _ := json.Marshal(item.MemberSkillIDs)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO sm_suite_purchases (id,suite_id,member_skill_ids,buyer_email,buyer_id,amount_paid,version,status,created_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=CASE WHEN sm_suite_purchases.status='refunded' AND excluded.status<>'refunded' THEN sm_suite_purchases.status ELSE excluded.status END`, item.ID, item.SuiteID, string(members), item.BuyerEmail, canonicalSnapshotUserID(userIDAliases, item.BuyerID), item.AmountPaid, item.Version, item.Status, fmtTime(item.CreatedAt)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sm_suite_purchases (id,suite_id,member_skill_ids,buyer_email,buyer_id,amount_paid,version,status,created_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=CASE WHEN sm_suite_purchases.status='refunded' AND excluded.status<>'refunded' THEN sm_suite_purchases.status ELSE excluded.status END WHERE (CASE WHEN sm_suite_purchases.status='refunded' AND excluded.status<>'refunded' THEN sm_suite_purchases.status ELSE excluded.status END) <> sm_suite_purchases.status`, item.ID, item.SuiteID, string(members), item.BuyerEmail, canonicalSnapshotUserID(userIDAliases, item.BuyerID), item.AmountPaid, item.Version, item.Status, fmtTime(item.CreatedAt)); err != nil {
 			return fmt.Errorf("insert sm_suite_purchases: %w", err)
 		}
 	}
@@ -406,7 +480,8 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 				score = excluded.score,
 				created_at = excluded.created_at,
 				updated_at = excluded.updated_at
-			WHERE excluded.updated_at >= sm_ratings.updated_at`,
+			WHERE excluded.updated_at > sm_ratings.updated_at
+				OR (excluded.updated_at = sm_ratings.updated_at AND (excluded.score <> sm_ratings.score OR excluded.created_at <> sm_ratings.created_at))`,
 			item.SkillID, item.Email, item.Score, fmtTime(item.CreatedAt), fmtTime(item.UpdatedAt),
 		); err != nil {
 			return fmt.Errorf("insert sm_ratings: %w", err)
@@ -416,7 +491,7 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 		if item.Key == ProblemReportAgentAPIKey || item.Key == ProblemReportAgentAPIKeyAt {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO sm_admin_config (key, value) VALUES (?, ?)`, item.Key, item.Value); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sm_admin_config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE sm_admin_config.value <> excluded.value`, item.Key, item.Value); err != nil {
 			return fmt.Errorf("insert sm_admin_config: %w", err)
 		}
 	}
@@ -431,28 +506,33 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 				avg_rating = excluded.avg_rating,
 				total_downloads = excluded.total_downloads,
 				updated_at = excluded.updated_at
-			WHERE excluded.updated_at >= sm_uploader_tiers.updated_at`,
+			WHERE excluded.updated_at > sm_uploader_tiers.updated_at
+				OR (excluded.updated_at = sm_uploader_tiers.updated_at AND (
+					excluded.tier <> sm_uploader_tiers.tier
+					OR excluded.published_count <> sm_uploader_tiers.published_count
+					OR excluded.avg_rating <> sm_uploader_tiers.avg_rating
+					OR excluded.total_downloads <> sm_uploader_tiers.total_downloads))`,
 			canonicalSnapshotUserID(userIDAliases, item.UserID), item.Tier, item.PublishedCount, item.AvgRating, item.TotalDownloads, fmtTime(item.UpdatedAt),
 		); err != nil {
 			return fmt.Errorf("insert sm_uploader_tiers: %w", err)
 		}
 	}
 	for _, item := range snap.AuthTokens {
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO sm_auth_tokens (token, user_id, token_type, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sm_auth_tokens (token, user_id, token_type, expires_at, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, token_type = excluded.token_type, expires_at = excluded.expires_at, created_at = excluded.created_at WHERE sm_auth_tokens.user_id <> excluded.user_id OR sm_auth_tokens.token_type <> excluded.token_type OR sm_auth_tokens.expires_at <> excluded.expires_at OR sm_auth_tokens.created_at <> excluded.created_at`,
 			item.Token, canonicalSnapshotUserID(userIDAliases, item.UserID), item.TokenType, fmtTime(item.ExpiresAt), fmtTime(item.CreatedAt),
 		); err != nil {
 			return fmt.Errorf("insert sm_auth_tokens: %w", err)
 		}
 	}
 	for _, item := range snap.Sessions {
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO sm_sessions (token, user_id, email, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sm_sessions (token, user_id, email, expires_at, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, email = excluded.email, expires_at = excluded.expires_at, created_at = excluded.created_at WHERE sm_sessions.user_id <> excluded.user_id OR sm_sessions.email <> excluded.email OR sm_sessions.expires_at <> excluded.expires_at OR sm_sessions.created_at <> excluded.created_at`,
 			item.Token, canonicalSnapshotUserID(userIDAliases, item.UserID), item.Email, fmtTime(item.ExpiresAt), fmtTime(item.CreatedAt),
 		); err != nil {
 			return fmt.Errorf("insert sm_sessions: %w", err)
 		}
 	}
 	for _, item := range snap.SessionRevocations {
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO sm_session_revocations (token, expires_at, revoked_at) VALUES (?, ?, ?)`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sm_session_revocations (token, expires_at, revoked_at) VALUES (?, ?, ?) ON CONFLICT(token) DO UPDATE SET expires_at = excluded.expires_at, revoked_at = excluded.revoked_at WHERE sm_session_revocations.expires_at <> excluded.expires_at OR sm_session_revocations.revoked_at <> excluded.revoked_at`,
 			item.Token, fmtTime(item.ExpiresAt), fmtTime(item.RevokedAt),
 		); err != nil {
 			return fmt.Errorf("insert sm_session_revocations: %w", err)
@@ -477,7 +557,14 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 					WHEN sm_api_keys.status IN ('assigned', 'refunded') AND excluded.status = 'available' THEN sm_api_keys.assigned_at
 					ELSE excluded.assigned_at
 				END,
-				created_at = excluded.created_at`,
+				created_at = excluded.created_at
+			WHERE excluded.skill_id <> sm_api_keys.skill_id
+				OR excluded.env_name <> sm_api_keys.env_name
+				OR excluded.encrypted_key <> sm_api_keys.encrypted_key
+				OR excluded.status <> sm_api_keys.status
+				OR excluded.buyer_email <> sm_api_keys.buyer_email
+				OR excluded.assigned_at <> sm_api_keys.assigned_at
+				OR excluded.created_at <> sm_api_keys.created_at`,
 			item.ID, item.SkillID, item.EnvName, item.EncryptedKey, item.Status, item.BuyerEmail, fmtTime(item.AssignedAt), fmtTime(item.CreatedAt),
 		); err != nil {
 			return fmt.Errorf("insert sm_api_keys: %w", err)
@@ -493,7 +580,14 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 				status = excluded.status,
 				created_at = excluded.created_at,
 				updated_at = excluded.updated_at
-			WHERE excluded.updated_at >= sm_pending_key_orders.updated_at`,
+			WHERE excluded.updated_at > sm_pending_key_orders.updated_at
+				OR (excluded.updated_at = sm_pending_key_orders.updated_at AND (
+					excluded.purchase_record_id <> sm_pending_key_orders.purchase_record_id
+					OR excluded.skill_id <> sm_pending_key_orders.skill_id
+					OR excluded.buyer_email <> sm_pending_key_orders.buyer_email
+					OR excluded.env_name <> sm_pending_key_orders.env_name
+					OR excluded.status <> sm_pending_key_orders.status
+					OR excluded.created_at <> sm_pending_key_orders.created_at))`,
 			item.ID, item.PurchaseRecordID, item.SkillID, item.BuyerEmail, item.EnvName, item.Status, fmtTime(item.CreatedAt), fmtTime(item.UpdatedAt),
 		); err != nil {
 			return fmt.Errorf("insert sm_pending_key_orders: %w", err)
@@ -512,7 +606,17 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 				is_active = excluded.is_active,
 				created_at = excluded.created_at,
 				updated_at = excluded.updated_at
-			WHERE excluded.updated_at >= sm_notification_sequences.updated_at`,
+			WHERE excluded.updated_at > sm_notification_sequences.updated_at
+				OR (excluded.updated_at = sm_notification_sequences.updated_at AND (
+					excluded.notification_type <> sm_notification_sequences.notification_type
+					OR excluded.target_email <> sm_notification_sequences.target_email
+					OR excluded.trigger_context <> sm_notification_sequences.trigger_context
+					OR excluded.subject <> sm_notification_sequences.subject
+					OR excluded.body <> sm_notification_sequences.body
+					OR excluded.sent_count <> sm_notification_sequences.sent_count
+					OR excluded.next_send_at <> sm_notification_sequences.next_send_at
+					OR excluded.is_active <> sm_notification_sequences.is_active
+					OR excluded.created_at <> sm_notification_sequences.created_at))`,
 			item.ID, item.NotificationType, item.TargetEmail, item.TriggerContext, item.Subject, item.Body, item.SentCount, fmtTime(item.NextSendAt), boolToInt(item.IsActive), fmtTime(item.CreatedAt), fmtTime(item.UpdatedAt),
 		); err != nil {
 			return fmt.Errorf("insert sm_notification_sequences: %w", err)
@@ -571,7 +675,7 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 		// Same text-order trap as report revisions: keep the later instant.
 		if tombErr != nil || !parseTime(storedDeleted).After(deletedAt) {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sm_problem_report_tombstones (id, deleted_at) VALUES (?, ?)
-				ON CONFLICT(id) DO UPDATE SET deleted_at=excluded.deleted_at`, item.ID, fmtTime(deletedAt)); err != nil {
+				ON CONFLICT(id) DO UPDATE SET deleted_at=excluded.deleted_at WHERE sm_problem_report_tombstones.deleted_at <> excluded.deleted_at`, item.ID, fmtTime(deletedAt)); err != nil {
 				return fmt.Errorf("insert sm_problem_report tombstone: %w", err)
 			}
 		}
@@ -587,6 +691,14 @@ func (s *Store) LoadSnapshot(ctx context.Context, snap *Snapshot) error {
 			return fmt.Errorf("delete tombstoned problem report: %w", err)
 		}
 	}
+	for _, del := range snap.Deletes {
+		if err := applySnapshotDelete(ctx, tx, del); err != nil {
+			return fmt.Errorf("delete snapshot row %s/%s: %w", del.Table, del.Key, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sm_ha_apply_guard SET applying = 0 WHERE id = 1`); err != nil {
+		return fmt.Errorf("release snapshot apply guard: %w", err)
+	}
 
 	return tx.Commit()
 }
@@ -601,14 +713,106 @@ func canonicalSnapshotUserID(aliases map[string]string, userID string) string {
 	return userID
 }
 
-func upsertSnapshotUser(ctx context.Context, tx *sql.Tx, item SnapshotUser) (string, error) {
-	item.Email = normalizeEmail(item.Email)
-	var existingID, existingUpdatedAt string
-	err := tx.QueryRowContext(ctx, `SELECT id, updated_at FROM sm_users WHERE email = ? COLLATE NOCASE LIMIT 1`, item.Email).Scan(&existingID, &existingUpdatedAt)
-	if err != nil && err != sql.ErrNoRows {
-		return "", err
+type snapshotUserRef struct {
+	id        string
+	email     string
+	updatedAt string
+}
+
+// snapshotUserIndex is the in-memory view of sm_users used while applying a
+// snapshot. LoadSnapshot reads the table once and reconciles same-email
+// aliases from this index instead of issuing one `WHERE email = ? COLLATE
+// NOCASE LIMIT 1` SELECT per snapshot user.
+type snapshotUserIndex struct {
+	byID    map[string]snapshotUserRef
+	byEmail map[string]string
+}
+
+func loadSnapshotUserIndex(ctx context.Context, tx *sql.Tx) (*snapshotUserIndex, error) {
+	idx := &snapshotUserIndex{
+		byID:    map[string]snapshotUserRef{},
+		byEmail: map[string]string{},
 	}
-	if err == nil && existingID != "" && existingID != item.ID {
+	// Same access path as the per-user lookup: the covering index orders by
+	// email (NOCASE) then created_at, so the first row per email is the row
+	// that `... LIMIT 1` returned.
+	rows, err := tx.QueryContext(ctx, "SELECT id, email, updated_at FROM sm_users ORDER BY email COLLATE NOCASE, created_at")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, email, updatedAt string
+		if err := rows.Scan(&id, &email, &updatedAt); err != nil {
+			return nil, err
+		}
+		idx.byID[id] = snapshotUserRef{id: id, email: email, updatedAt: updatedAt}
+		key := normalizeEmail(email)
+		if _, exists := idx.byEmail[key]; !exists {
+			idx.byEmail[key] = id
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return idx, nil
+}
+
+func (idx *snapshotUserIndex) lookupByEmail(email string) (snapshotUserRef, bool) {
+	if idx == nil {
+		return snapshotUserRef{}, false
+	}
+	id, ok := idx.byEmail[normalizeEmail(email)]
+	if !ok {
+		return snapshotUserRef{}, false
+	}
+	ref, ok := idx.byID[id]
+	return ref, ok
+}
+
+func (idx *snapshotUserIndex) remove(id string) {
+	if idx == nil {
+		return
+	}
+	ref, ok := idx.byID[id]
+	if !ok {
+		return
+	}
+	delete(idx.byID, id)
+	key := normalizeEmail(ref.email)
+	if idx.byEmail[key] == id {
+		delete(idx.byEmail, key)
+	}
+}
+
+func (idx *snapshotUserIndex) record(item SnapshotUser) {
+	if idx == nil {
+		return
+	}
+	effectiveUpdatedAt := item.UpdatedAt
+	key := normalizeEmail(item.Email)
+	if prev, ok := idx.byID[item.ID]; ok {
+		// The upsert WHERE keeps the local row when the incoming timestamp is
+		// older, so the index remembers the timestamp that actually stuck.
+		if parseTime(prev.updatedAt).After(parseTime(item.UpdatedAt)) {
+			effectiveUpdatedAt = prev.updatedAt
+		}
+		prevKey := normalizeEmail(prev.email)
+		if prevKey != key && idx.byEmail[prevKey] == item.ID {
+			delete(idx.byEmail, prevKey)
+		}
+	}
+	idx.byID[item.ID] = snapshotUserRef{id: item.ID, email: item.Email, updatedAt: effectiveUpdatedAt}
+	if _, exists := idx.byEmail[key]; !exists {
+		idx.byEmail[key] = item.ID
+	}
+}
+
+func upsertSnapshotUser(ctx context.Context, tx *sql.Tx, item SnapshotUser, index *snapshotUserIndex) (string, error) {
+	item.Email = normalizeEmail(item.Email)
+	existing, found := index.lookupByEmail(item.Email)
+	existingID, existingUpdatedAt := existing.id, existing.updatedAt
+	if found && existingID != "" && existingID != item.ID {
 		if parseTime(item.UpdatedAt).Before(parseTime(existingUpdatedAt)) {
 			return existingID, nil
 		}
@@ -618,8 +822,9 @@ func upsertSnapshotUser(ctx context.Context, tx *sql.Tx, item SnapshotUser) (str
 		if _, err := tx.ExecContext(ctx, `DELETE FROM sm_users WHERE id = ?`, existingID); err != nil {
 			return "", err
 		}
+		index.remove(existingID)
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO sm_users (id, email, status, verify_method, credits, settled_credits, pending_settlement, debt, voucher_count, voucher_expires_at, created_at, updated_at, verified_at, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := tx.ExecContext(ctx, `INSERT INTO sm_users (id, email, status, verify_method, credits, settled_credits, pending_settlement, debt, voucher_count, voucher_expires_at, created_at, updated_at, verified_at, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			email = excluded.email,
 			status = excluded.status,
@@ -634,9 +839,26 @@ func upsertSnapshotUser(ctx context.Context, tx *sql.Tx, item SnapshotUser) (str
 			updated_at = excluded.updated_at,
 			verified_at = excluded.verified_at,
 			password_hash = excluded.password_hash
-		WHERE excluded.updated_at >= sm_users.updated_at`,
+		WHERE excluded.updated_at > sm_users.updated_at
+			OR (excluded.updated_at = sm_users.updated_at AND (
+				excluded.email <> sm_users.email
+				OR excluded.status <> sm_users.status
+				OR excluded.verify_method <> sm_users.verify_method
+				OR excluded.credits <> sm_users.credits
+				OR excluded.settled_credits <> sm_users.settled_credits
+				OR excluded.pending_settlement <> sm_users.pending_settlement
+				OR excluded.debt <> sm_users.debt
+				OR excluded.voucher_count <> sm_users.voucher_count
+				OR excluded.voucher_expires_at <> sm_users.voucher_expires_at
+				OR excluded.created_at <> sm_users.created_at
+				OR excluded.verified_at <> sm_users.verified_at
+				OR excluded.password_hash <> sm_users.password_hash
+			))`,
 		item.ID, item.Email, item.Status, item.VerifyMethod, item.Credits, item.SettledCredits, item.PendingSettlement, item.Debt, item.VoucherCount, item.VoucherExpiresAt, item.CreatedAt, item.UpdatedAt, item.VerifiedAt, item.PasswordHash,
 	)
+	if err == nil {
+		index.record(item)
+	}
 	return item.ID, err
 }
 
@@ -719,61 +941,53 @@ func (s *Store) dumpRedeemCards(ctx context.Context) ([]SnapshotRedeemCard, erro
 	return out, rows.Err()
 }
 
+// upsertSnapshotRedeemCard applies one snapshot card with a single
+// INSERT ... ON CONFLICT(id) DO UPDATE statement (HA-1), replacing the former
+// per-row SELECT + INSERT/UPDATE. The WHERE clause is equivalent to the old
+// read-compare-write logic: a terminal local card is never downgraded to
+// active, a terminal incoming card always wins, and otherwise the higher
+// version (max of issued/exported/redeemed/revoked timestamps) wins with a
+// deterministic tie-break over status and audit fields.
 func upsertSnapshotRedeemCard(ctx context.Context, tx *sql.Tx, item SnapshotRedeemCard) error {
-	var local SnapshotRedeemCard
-	err := tx.QueryRowContext(ctx, `SELECT `+creditRedeemCardColumns+` FROM sm_credit_redeem_cards WHERE id=?`, item.ID).Scan(
-		&local.ID, &local.Code, &local.Credits, &local.Status, &local.ExportedAt, &local.ExportedBy,
-		&local.IssuedBy, &local.IssuedAt, &local.RedeemedByUserID, &local.RedeemedByEmail, &local.RedeemedAt,
-		&local.RevokedBy, &local.RevokedAt,
-	)
-	if err != nil && err != sql.ErrNoRows {
-		return err
-	}
-	if err == nil && !shouldApplySnapshotRedeemCard(local, item) {
-		return nil
-	}
-	if err == sql.ErrNoRows {
-		_, err = tx.ExecContext(ctx, `INSERT INTO sm_credit_redeem_cards (`+creditRedeemCardColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			item.ID, item.Code, item.Credits, item.Status, item.ExportedAt, item.ExportedBy, item.IssuedBy, item.IssuedAt,
-			item.RedeemedByUserID, item.RedeemedByEmail, item.RedeemedAt, item.RevokedBy, item.RevokedAt,
-		)
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE sm_credit_redeem_cards SET code=?, credits=?, status=?, exported_at=?, exported_by=?, issued_by=?, issued_at=?, redeemed_by_user_id=?, redeemed_by_email=?, redeemed_at=?, revoked_by=?, revoked_at=? WHERE id=?`,
-		item.Code, item.Credits, item.Status, item.ExportedAt, item.ExportedBy, item.IssuedBy, item.IssuedAt,
-		item.RedeemedByUserID, item.RedeemedByEmail, item.RedeemedAt, item.RevokedBy, item.RevokedAt, item.ID,
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO sm_credit_redeem_cards (id, code, credits, status, exported_at, exported_by, issued_by, issued_at, redeemed_by_user_id, redeemed_by_email, redeemed_at, revoked_by, revoked_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			code = excluded.code,
+			credits = excluded.credits,
+			status = excluded.status,
+			exported_at = excluded.exported_at,
+			exported_by = excluded.exported_by,
+			issued_by = excluded.issued_by,
+			issued_at = excluded.issued_at,
+			redeemed_by_user_id = excluded.redeemed_by_user_id,
+			redeemed_by_email = excluded.redeemed_by_email,
+			redeemed_at = excluded.redeemed_at,
+			revoked_by = excluded.revoked_by,
+			revoked_at = excluded.revoked_at
+		WHERE (
+			sm_credit_redeem_cards.status NOT IN ('redeemed', 'revoked')
+			AND excluded.status IN ('redeemed', 'revoked')
+		) OR (
+			(sm_credit_redeem_cards.status IN ('redeemed', 'revoked')) = (excluded.status IN ('redeemed', 'revoked'))
+			AND (
+				MAX(excluded.issued_at, excluded.exported_at, excluded.redeemed_at, excluded.revoked_at) >
+					MAX(sm_credit_redeem_cards.issued_at, sm_credit_redeem_cards.exported_at, sm_credit_redeem_cards.redeemed_at, sm_credit_redeem_cards.revoked_at)
+				OR (
+					MAX(excluded.issued_at, excluded.exported_at, excluded.redeemed_at, excluded.revoked_at) =
+						MAX(sm_credit_redeem_cards.issued_at, sm_credit_redeem_cards.exported_at, sm_credit_redeem_cards.redeemed_at, sm_credit_redeem_cards.revoked_at)
+					AND (
+						excluded.status || char(0) || excluded.exported_at || char(0) || excluded.exported_by || char(0) || excluded.redeemed_at || char(0) || excluded.redeemed_by_user_id || char(0) || excluded.revoked_at || char(0) || excluded.revoked_by
+					) > (
+						sm_credit_redeem_cards.status || char(0) || sm_credit_redeem_cards.exported_at || char(0) || sm_credit_redeem_cards.exported_by || char(0) || sm_credit_redeem_cards.redeemed_at || char(0) || sm_credit_redeem_cards.redeemed_by_user_id || char(0) || sm_credit_redeem_cards.revoked_at || char(0) || sm_credit_redeem_cards.revoked_by
+					)
+				)
+			)
+		)`,
+		item.ID, item.Code, item.Credits, item.Status, item.ExportedAt, item.ExportedBy, item.IssuedBy, item.IssuedAt,
+		item.RedeemedByUserID, item.RedeemedByEmail, item.RedeemedAt, item.RevokedBy, item.RevokedAt,
 	)
 	return err
-}
-
-func shouldApplySnapshotRedeemCard(local, incoming SnapshotRedeemCard) bool {
-	localTerminal := local.Status == "redeemed" || local.Status == "revoked"
-	incomingTerminal := incoming.Status == "redeemed" || incoming.Status == "revoked"
-	if localTerminal && !incomingTerminal {
-		return false
-	}
-	if !localTerminal && incomingTerminal {
-		return true
-	}
-	incomingVersion, localVersion := redeemCardSnapshotVersion(incoming), redeemCardSnapshotVersion(local)
-	if incomingVersion != localVersion {
-		return incomingVersion > localVersion
-	}
-	return redeemCardSnapshotTieBreak(incoming) > redeemCardSnapshotTieBreak(local)
-}
-
-func redeemCardSnapshotVersion(item SnapshotRedeemCard) string {
-	latest := item.IssuedAt
-	for _, value := range []string{item.ExportedAt, item.RedeemedAt, item.RevokedAt} {
-		if value > latest {
-			latest = value
-		}
-	}
-	return latest
-}
-
-func redeemCardSnapshotTieBreak(item SnapshotRedeemCard) string {
-	return item.Status + "\x00" + item.ExportedAt + "\x00" + item.ExportedBy + "\x00" + item.RedeemedAt + "\x00" + item.RedeemedByUserID + "\x00" + item.RevokedAt + "\x00" + item.RevokedBy
 }
 
 func (s *Store) dumpSubmissions(ctx context.Context) ([]SkillSubmission, error) {

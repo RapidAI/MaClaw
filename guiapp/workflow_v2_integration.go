@@ -3,6 +3,7 @@ package guiapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -6339,6 +6340,118 @@ func (h *IMMessageHandler) callLightweightLLMWithAttemptsCtxUsage(baseCtx contex
 		return content, totals
 	}
 	return "", totals
+}
+
+// callLightweightLLMWithAttemptsCtxUsageHard is the review-trigger variant of
+// callLightweightLLMWithAttemptsCtxUsage that uses a hard wall-clock budget:
+// the per-attempt context carries the timeout and the request runs with
+// AwaitResponse + YieldSlotOnPreempt, so a schedule-slot release or preemption
+// does not let an abandoned backend read keep spending tokens. It returns the
+// stop reason (see codingagent.ReviewStopReason*) so the ledger records why a
+// call produced no verdict instead of a silent timeout.
+func (h *IMMessageHandler) callLightweightLLMWithAttemptsCtxUsageHard(baseCtx context.Context, cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec, maxAttempts int) (string, codingLLMUsageTotals, string) {
+	var totals codingLLMUsageTotals
+	if h == nil || h.client == nil {
+		return "", totals, "unavailable"
+	}
+	messages := []interface{}{
+		map[string]string{"role": "system", "content": systemPrompt},
+		map[string]string{"role": "user", "content": userText},
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	contentRetryLimit := maxAttempts
+	if contentRetryLimit > 2 {
+		contentRetryLimit = 2
+	}
+	stopReason := ""
+	classify := func(ctxErr, err error) string {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctxErr, context.DeadlineExceeded) {
+			return "timeout"
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(ctxErr, context.Canceled) {
+			return "cancelled"
+		}
+		if isLLMBudgetFiredError(err) {
+			return "timeout"
+		}
+		return "upstream_error"
+	}
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		ctx := baseCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if _, ok := llm.RequestTraceFromContext(ctx); !ok {
+			ctx = llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "workflow-v2-lightweight"})
+		}
+		attemptCtx := ctx
+		cancel := func() {}
+		if timeoutSec > 0 {
+			attemptCtx, cancel = context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
+		}
+		resp, err := doSimpleLLMRequestWithOptions(attemptCtx, cfg, messages, h.client, time.Duration(timeoutSec)*time.Second, simpleLLMRequestOptions{
+			AwaitResponse:      true,
+			YieldSlotOnPreempt: true,
+		})
+		ctxErr := attemptCtx.Err()
+		cancel()
+		if err != nil {
+			stopReason = classify(ctxErr, err)
+			// A cancelled parent or a hard timeout ends the call: retrying
+			// after the wall clock or a user stop would only burn more time.
+			// "timeout" is this call's own wall clock (attemptCtx deadline,
+			// the request budget, or a fired shared LLM budget) — retrying it
+			// would turn the documented 20s/45s/120s cap into a multiple of
+			// itself instead of honoring it.
+			if stopReason == "cancelled" || errors.Is(ctx.Err(), context.Canceled) {
+				return "", totals, "cancelled"
+			}
+			if stopReason == "timeout" {
+				return "", totals, stopReason
+			}
+			class := llm.ClassifyLLMError(err)
+			limit := llm.LLMErrorAttemptLimit(class)
+			if limit > maxAttempts {
+				limit = maxAttempts
+			}
+			log.Printf("[workflow-v2] callLightweightLLMHard: attempt %d/%d class=%s stop=%s failed: %v", attempt, limit, class, stopReason, err)
+			if attempt < limit {
+				if !sleepLightweightRetry(ctx, llm.LLMErrorBackoff(class, attempt)) {
+					return "", totals, "cancelled"
+				}
+				continue
+			}
+			return "", totals, stopReason
+		}
+		if resp == nil {
+			stopReason = "empty_response"
+			if attempt < contentRetryLimit {
+				if !sleepLightweightRetry(ctx, 2*time.Second) {
+					return "", totals, "cancelled"
+				}
+				continue
+			}
+			return "", totals, stopReason
+		}
+		totals.add(cfg, resp.Usage)
+		content := strings.TrimSpace(resp.Content)
+		if content == "" {
+			stopReason = "empty_response"
+			if attempt < contentRetryLimit {
+				if !sleepLightweightRetry(ctx, 2*time.Second) {
+					return "", totals, "cancelled"
+				}
+				continue
+			}
+			// The provider answered with an empty body on the final allowed
+			// attempt: report why no verdict exists instead of an empty reason.
+			return "", totals, stopReason
+		}
+		return content, totals, ""
+	}
+	return "", totals, stopReason
 }
 
 // sleepLightweightRetry waits before a retry and aborts as soon as the caller

@@ -44,12 +44,13 @@ type SchemaError struct {
 }
 
 // RuntimeHealthResult holds the result of a runtime health check performed
-// by invoking a safe tool on the MCP Server. A nil Healthy pointer indicates
-// the check was skipped (e.g., no safe tool available).
+// with initialize + tools/list on the MCP Server. The probe never invokes a
+// tool, so ToolUsed stays empty (the field is kept for JSON compatibility).
+// A nil Healthy pointer indicates the check was skipped (no tools exposed).
 type RuntimeHealthResult struct {
-	Healthy    *bool  `json:"healthy"`              // nil = skipped
+	Healthy    *bool  `json:"healthy"` // nil = skipped
 	ResponseMs int64  `json:"response_ms,omitempty"`
-	ToolUsed   string `json:"tool_used,omitempty"`
+	ToolUsed   string `json:"tool_used,omitempty"` // deprecated: no tool is invoked
 	Error      string `json:"error,omitempty"`
 	Note       string `json:"note,omitempty"`
 }

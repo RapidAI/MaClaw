@@ -140,9 +140,9 @@ func TestUpdateWithoutCredentialKeepsLoginToken(t *testing.T) {
 func TestStaticKeyUpdateDropsVendorAccount(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
-		name  string
-		seed  llmpool.ProviderConfig
-		kind  string
+		name string
+		seed llmpool.ProviderConfig
+		kind string
 	}{
 		{
 			name: "qoder",

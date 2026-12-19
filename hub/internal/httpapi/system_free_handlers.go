@@ -49,11 +49,22 @@ func loadSystemFreeRegistry(r *http.Request, system store.SystemSettingsReposito
 	return reg, nil
 }
 
+// loadSystemFreeRegistryRead serves read-only callers: the cached snapshot is
+// returned when system-free is already configured, and the ensuring write path
+// (fresh load + save) runs only when the group must be created or repaired.
+func loadSystemFreeRegistryRead(r *http.Request, system store.SystemSettingsRepository) (*llmservice.Registry, error) {
+	reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), system)
+	if err == nil && reg != nil && llmservice.SystemFreeServiceGroupReady(reg) {
+		return reg, nil
+	}
+	return loadSystemFreeRegistry(r, system)
+}
+
 // GetSystemFreeLLMHandler returns the reserved system-free group status.
 func GetSystemFreeLLMHandler(system store.SystemSettingsRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		system := scopedSystemSettingsForRequest(r, system)
-		reg, err := loadSystemFreeRegistry(r, system)
+		reg, err := loadSystemFreeRegistryRead(r, system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_LOAD_FAILED", err.Error())
 			return
@@ -149,7 +160,7 @@ func UpdateSystemFreeLLMHandler(system store.SystemSettingsRepository, audits ..
 func TestSystemFreeLLMHandler(system store.SystemSettingsRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		system := scopedSystemSettingsForRequest(r, system)
-		reg, err := loadSystemFreeRegistry(r, system)
+		reg, err := loadSystemFreeRegistryRead(r, system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_LOAD_FAILED", err.Error())
 			return

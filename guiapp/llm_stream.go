@@ -43,11 +43,13 @@ const (
 	guiToolCallClose      = "</tool_call>"
 	guiCodexToolCallOpen  = "<turn: tool_call>"
 	guiCodexToolCallClose = "</turn>"
-	// Keep the stream watchdog conservative: remote LLM gateways can stay
-	// silent for minutes during long reasoning/tool-planning phases while the
-	// upstream request is still healthy. A short 90s idle window caused false
-	// "upstream is slow" failures for otherwise usable providers.
-	guiSSEIdleTimeout        = 4 * time.Minute
+	// guiSSEIdleTimeout is the per-read idle watchdog for the guiapp Responses
+	// SSE/WS streams. It matches corelib's tiered stream defaults (§14.7):
+	// 60s to the first body byte and 60s between body bytes. The non-Responses
+	// OpenAI/Anthropic chat streams already run through corelib's tiered
+	// reader, so this leaves every main-chat stream on the same bound; the
+	// hard total cap is guiStreamTotalTimeout (600s).
+	guiSSEIdleTimeout        = llm.StreamIdleTimeoutLimit
 	guiMaxToolArgumentsBytes = 180 * 1024
 )
 

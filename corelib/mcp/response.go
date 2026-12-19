@@ -110,6 +110,22 @@ func (e *JSONRPCProtocolError) Error() string {
 	return fmt.Sprintf("JSON-RPC error %d: %s", e.Code, e.Message)
 }
 
+// mcpRPCProtocolError carries the JSON-RPC error produced by the legacy HTTP
+// postMCP path. Its Error text stays identical to the historical formatted
+// string, while Unwrap lets errors.As recover the structured protocol error so
+// Client.CallTool can project it to ToolCallError.
+type mcpRPCProtocolError struct {
+	protocol JSONRPCProtocolError
+}
+
+func (e *mcpRPCProtocolError) Error() string {
+	return fmt.Sprintf("MCP JSON-RPC error (code %d): %s", e.protocol.Code, e.protocol.Message)
+}
+
+func (e *mcpRPCProtocolError) Unwrap() error {
+	return &e.protocol
+}
+
 // AsToolCallError projects the protocol error the same way ToolCallContent
 // does for an intact envelope. An empty message becomes "mcp tool call failed".
 func (e *JSONRPCProtocolError) AsToolCallError() *ToolCallError {

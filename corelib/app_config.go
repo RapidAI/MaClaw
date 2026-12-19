@@ -3,6 +3,7 @@ package corelib
 // AppConfig is the complete application configuration for MaClaw.
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/RapidAI/CodeClaw/corelib/database"
 	"github.com/RapidAI/CodeClaw/corelib/mailbox"
 	"net"
@@ -688,6 +689,14 @@ type AppConfig struct {
 	// each requirement's step or gap. Nil or false means off (gray rollout).
 	// A check that cannot run is recorded as coverage_unchecked and never blocks.
 	CodingPlanCoverageCheckEnabled *bool `json:"coding_plan_coverage_check_enabled,omitempty"`
+	// CodingFinalReviewTriggers lists which finished-work changes trigger a
+	// post-turn final review when CodingFinalReviewEnabled is on. Comma-
+	// separated ids from CodingFinalReviewValidTriggers; nil or empty means the
+	// default set ("multi_file,bugfix,requirement_multi").
+	CodingFinalReviewTriggers *string `json:"coding_final_review_triggers,omitempty"`
+	// CodingFinalReviewMaxPerTurn caps how many post-turn final reviews one turn
+	// may launch. Nil or <= 0 means 1; values above the limit are capped.
+	CodingFinalReviewMaxPerTurn *int `json:"coding_final_review_max_per_turn,omitempty"`
 	// ACP Mode B: GUI hosts industry ACP so VS Code programming agents use the
 	// desktop AI assistant. Nil means default enabled. Port 0 = ephemeral bind.
 	AcpHostEnabled *bool `json:"acp_host_enabled,omitempty"`
@@ -2231,6 +2240,10 @@ func AppConfigDefaults() AppConfig {
 		// pointer. An operator opt-out (explicit false) still wins on load.
 		SkillEvolutionEnabled:  boolPtrValue(true),
 		SkillAutoUploadEnabled: boolPtrValue(false),
+		// The review-slot advisor is on by default (2026-12-18). Seeding the
+		// pointer explicitly mirrors IsCodingAdvisorEnabled's nil->true read
+		// semantics; an operator's explicit false still wins on load.
+		CodingAdvisorEnabled: boolPtrValue(true),
 		// Shared agent loop: new installs divert eligible chat/background turns
 		// to corelib/agent.RunLoop. Existing installs are migrated once via
 		// ApplySharedAgentLoopMigration (sets SharedAgentLoopMigrated).
@@ -2783,6 +2796,113 @@ func (c *AppConfig) IsCodingAdvisorEnabled() bool {
 // SetCodingAdvisorEnabled sets the CodingAdvisorEnabled pointer field.
 func (c *AppConfig) SetCodingAdvisorEnabled(v bool) {
 	c.CodingAdvisorEnabled = &v
+}
+
+const (
+	// CodingFinalReviewTriggerMultiFile triggers a final review for a finished
+	// task that changed two or more files.
+	CodingFinalReviewTriggerMultiFile = "multi_file"
+	// CodingFinalReviewTriggerBugfix triggers a final review when the task title
+	// or description names a bug fix.
+	CodingFinalReviewTriggerBugfix = "bugfix"
+	// CodingFinalReviewTriggerRequirementMulti triggers a final review when the
+	// task description or acceptance criteria list two or more requirement items.
+	CodingFinalReviewTriggerRequirementMulti = "requirement_multi"
+	// CodingFinalReviewMaxPerTurnDefault is how many post-turn final reviews one
+	// turn runs when the operator has not configured a limit.
+	CodingFinalReviewMaxPerTurnDefault = 1
+	// CodingFinalReviewMaxPerTurnLimit caps the configurable per-turn limit.
+	CodingFinalReviewMaxPerTurnLimit = 10
+)
+
+// CodingFinalReviewValidTriggers returns the supported trigger ids in the
+// canonical order they are stored and evaluated.
+func CodingFinalReviewValidTriggers() []string {
+	return []string{
+		CodingFinalReviewTriggerMultiFile,
+		CodingFinalReviewTriggerBugfix,
+		CodingFinalReviewTriggerRequirementMulti,
+	}
+}
+
+// DefaultCodingFinalReviewTriggers returns the default trigger list as it is
+// stored in config.
+func DefaultCodingFinalReviewTriggers() string {
+	return strings.Join(CodingFinalReviewValidTriggers(), ",")
+}
+
+// NormalizeCodingFinalReviewTriggers parses a comma-separated trigger list,
+// lowercases and de-duplicates it, and writes it in canonical order. Unknown
+// ids and an empty list are rejected so a typo never silently turns review off.
+func NormalizeCodingFinalReviewTriggers(raw string) (string, error) {
+	valid := map[string]bool{}
+	for _, id := range CodingFinalReviewValidTriggers() {
+		valid[id] = true
+	}
+	seen := map[string]bool{}
+	var unknown []string
+	for _, part := range strings.Split(raw, ",") {
+		id := strings.ToLower(strings.TrimSpace(part))
+		if id == "" {
+			continue
+		}
+		if !valid[id] {
+			unknown = append(unknown, id)
+			continue
+		}
+		seen[id] = true
+	}
+	if len(unknown) > 0 {
+		return "", fmt.Errorf("coding_final_review_triggers has unknown trigger(s): %s (valid: %s)", strings.Join(unknown, ", "), DefaultCodingFinalReviewTriggers())
+	}
+	var ordered []string
+	for _, id := range CodingFinalReviewValidTriggers() {
+		if seen[id] {
+			ordered = append(ordered, id)
+		}
+	}
+	if len(ordered) == 0 {
+		return "", fmt.Errorf("coding_final_review_triggers must list at least one trigger (valid: %s)", DefaultCodingFinalReviewTriggers())
+	}
+	return strings.Join(ordered, ","), nil
+}
+
+// CodingFinalReviewTriggerList returns the effective trigger list. An unset or
+// unreadable stored value falls back to the defaults instead of silently
+// disabling review.
+func (c *AppConfig) CodingFinalReviewTriggerList() []string {
+	if c != nil && c.CodingFinalReviewTriggers != nil {
+		if normalized, err := NormalizeCodingFinalReviewTriggers(*c.CodingFinalReviewTriggers); err == nil {
+			return strings.Split(normalized, ",")
+		}
+	}
+	return CodingFinalReviewValidTriggers()
+}
+
+// SetCodingFinalReviewTriggers sets the CodingFinalReviewTriggers pointer field.
+func (c *AppConfig) SetCodingFinalReviewTriggers(v string) {
+	c.CodingFinalReviewTriggers = &v
+}
+
+// CodingFinalReviewMaxPerTurnValue returns the effective per-turn cap: unset,
+// zero or negative means the default 1, and values above the limit are capped.
+func (c *AppConfig) CodingFinalReviewMaxPerTurnValue() int {
+	if c == nil || c.CodingFinalReviewMaxPerTurn == nil {
+		return CodingFinalReviewMaxPerTurnDefault
+	}
+	v := *c.CodingFinalReviewMaxPerTurn
+	if v <= 0 {
+		return CodingFinalReviewMaxPerTurnDefault
+	}
+	if v > CodingFinalReviewMaxPerTurnLimit {
+		return CodingFinalReviewMaxPerTurnLimit
+	}
+	return v
+}
+
+// SetCodingFinalReviewMaxPerTurn sets the CodingFinalReviewMaxPerTurn pointer field.
+func (c *AppConfig) SetCodingFinalReviewMaxPerTurn(v int) {
+	c.CodingFinalReviewMaxPerTurn = &v
 }
 
 // IsCodingFinalReviewEnabled reports whether finished coding turns may run a

@@ -2,7 +2,6 @@ package guiapp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"strings"
@@ -14,6 +13,11 @@ import (
 )
 
 const codingFinalReviewTimeoutSec = 120
+
+const (
+	codingFinalReviewMaxMaterialFiles     = 60
+	codingFinalReviewMaxMaterialPathRunes = 300
+)
 
 const codingFinalReviewSystemPrompt = "You are a read-only reviewer of finished coding work. Review the task contract, the changed files, the diff summary and the worker summary. Do not claim files were changed. Return JSON only.\n\n" +
 	"Schema: {\"verdict\":\"pass\",\"issues\":[]}\n" +
@@ -30,24 +34,16 @@ func codingFinalReviewMaterials(task *TaskItem, result *CodingSubAgentResult) st
 		b.WriteString("\n")
 	}
 	if result != nil {
-		if len(result.FilesModified)+len(result.FilesCreated) > 0 {
+		if files := codingFinalReviewChangedFiles(result); len(files) > 0 {
 			b.WriteString("\nChanged files:\n")
-			seen := map[string]bool{}
-			count := 0
-			for _, f := range append(append([]string(nil), result.FilesModified...), result.FilesCreated...) {
-				f = strings.TrimSpace(f)
-				if f == "" || seen[f] {
-					continue
-				}
-				seen[f] = true
-				if count >= 60 {
+			for i, f := range files {
+				if i >= codingFinalReviewMaxMaterialFiles {
 					b.WriteString("- (more files omitted)\n")
 					break
 				}
 				b.WriteString("- ")
-				b.WriteString(f)
+				b.WriteString(truncateRunesV2(f, codingFinalReviewMaxMaterialPathRunes))
 				b.WriteString("\n")
-				count++
 			}
 		}
 		if s := strings.TrimSpace(result.Summary); s != "" {
@@ -79,13 +75,10 @@ func parseCodingFinalReview(raw string) (codingagent.ReviewVerdict, []codingagen
 	if raw == "" {
 		return codingagent.ReviewVerdictUnreviewed, nil, false
 	}
-	i := strings.Index(raw, "{")
-	j := strings.LastIndex(raw, "}")
-	if i < 0 || j <= i {
-		return codingagent.ReviewVerdictUnreviewed, nil, false
-	}
-	var payload codingFinalReviewPayload
-	if err := json.Unmarshal([]byte(raw[i:j+1]), &payload); err != nil {
+	payload, ok := codingDecodeLastJSONObject(raw, func(p codingFinalReviewPayload) bool {
+		return strings.TrimSpace(p.Verdict) != "" || len(p.Issues) > 0
+	})
+	if !ok {
 		return codingagent.ReviewVerdictUnreviewed, nil, false
 	}
 	verdict := strings.ToLower(strings.TrimSpace(payload.Verdict))
@@ -139,18 +132,41 @@ func (j *codingFinalReviewJob) run() {
 			j.entry.TaskID, j.layer, j.entry.SameModel, "coding-final-review")
 	}
 	started := time.Now()
+	entry := j.entry
 	raw := ""
 	var usage codingLLMUsageTotals
+	stopReason := codingagent.ReviewStopReasonUnavailable
 	if strings.TrimSpace(j.cfg.URL) != "" && model != "" && j.materials != "" {
+		// The shared budget is reserved when the background job actually
+		// starts, after the trigger fired; a skip is recorded as
+		// budget_exhausted instead of silently vanishing.
+		if reason := j.handler.reserveCodingReviewCall(j.userID, entry.TaskID, codingagent.ReviewTriggerFinalReview, len([]rune(j.materials))); reason != "" {
+			entry.Verdict = codingagent.ReviewVerdictBudgetExhausted
+			entry.BudgetExhausted = true
+			entry.BudgetReason = reason
+			entry.StopReason = codingagent.ReviewStopReasonBudgetExhaust
+			j.handler.appendCodingReviewLedger(j.userID, entry)
+			log.Printf("[coding-review] final_review skipped task=%s reason=budget_exhausted(%s)", entry.TaskID, reason)
+			return
+		}
 		ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{
 			Caller:  "coding-final-review",
 			OwnerID: j.userID,
 			Role:    codingModelRoleReview,
 			Layer:   j.layer,
 		})
-		raw, usage = j.handler.callLightweightLLMOnceWithContextUsage(ctx, j.cfg, codingFinalReviewSystemPrompt, j.materials, j.timeoutSec)
+		// Hard wall-clock budget (codingFinalReviewTimeoutSec = 120s): the
+		// per-attempt ctx deadline cancels the backend read at the limit, so a
+		// timed-out review never keeps spending tokens in the background.
+		raw, usage, stopReason = j.handler.callLightweightLLMWithAttemptsCtxUsageHard(ctx, j.cfg, codingFinalReviewSystemPrompt, j.materials, j.timeoutSec, 1)
 	}
-	finalEntry := usage.applyToLedger(applyCodingFinalReviewRaw(j.entry, raw, time.Since(started)))
+	finalEntry := usage.applyToLedger(applyCodingFinalReviewRaw(entry, raw, time.Since(started)))
+	if finalEntry.Verdict == codingagent.ReviewVerdictUnreviewed {
+		// Record why the call produced no verdict: timeout/cancelled/upstream
+		// error/empty response from the call, or parse_failed when the model
+		// answered with text that was not the review JSON.
+		finalEntry.StopReason = codingReviewParseStopReason(raw, stopReason)
+	}
 	j.handler.appendCodingReviewLedger(j.userID, finalEntry)
 }
 
@@ -180,9 +196,21 @@ func (r *SubAgentTaskRunner) maybeRunCodingFinalReview(task *TaskItem, result *C
 	if result.Status != TaskExecPassed {
 		return
 	}
-	if len(result.FilesModified) == 0 && len(result.FilesCreated) == 0 {
+	taskLabel := "-"
+	if n := taskDisplayNumber(task); n > 0 {
+		taskLabel = fmt.Sprintf("T%d", n)
+	}
+	triggers, maxPerTurn := codingFinalReviewPolicy(r.handler)
+	decision := codingFinalReviewDecisionFor(task, result, triggers)
+	if decision.SkipReason != "" {
+		log.Printf("[coding-review] final_review skipped task=%s reason=%s", taskLabel, decision.SkipReason)
 		return
 	}
+	if !r.reserveFinalReviewSlot(maxPerTurn) {
+		log.Printf("[coding-review] final_review skipped task=%s reason=per_turn_cap(%d)", taskLabel, maxPerTurn)
+		return
+	}
+	log.Printf("[coding-review] final_review trigger=%s task=%s", decision.Trigger, taskLabel)
 	userID := ""
 	if r.loopCtx != nil {
 		userID = strings.TrimSpace(r.loopCtx.UserID)
@@ -190,12 +218,8 @@ func (r *SubAgentTaskRunner) maybeRunCodingFinalReview(task *TaskItem, result *C
 			userID = strings.TrimSpace(r.loopCtx.Runtime.PolicyOwnerID)
 		}
 	}
-	taskLabel := "-"
-	if n := taskDisplayNumber(task); n > 0 {
-		taskLabel = fmt.Sprintf("T%d", n)
-	}
 	materials := codingFinalReviewMaterials(task, result)
-	files := append(append([]string(nil), result.FilesModified...), result.FilesCreated...)
+	files := codingFinalReviewChangedFiles(result)
 	entry := codingagent.ReviewLedgerEntry{
 		TaskID:          taskLabel,
 		Trigger:         codingagent.ReviewTriggerFinalReview,

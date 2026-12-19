@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/sqlitex"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
@@ -61,7 +62,12 @@ type llmUsageReportRepo struct {
 }
 
 // NewLLMUsageReportRepository returns the SQLite-backed usage-report store.
-func NewLLMUsageReportRepository(db, readDB *sql.DB) store.LLMUsageReportRepository {
+// reportDB, when non-nil, is the dedicated read-only pool for report loads;
+// it falls back to readDB (and readDB to db).
+func NewLLMUsageReportRepository(db, readDB *sql.DB, reportDB ...*sql.DB) store.LLMUsageReportRepository {
+	if len(reportDB) > 0 && reportDB[0] != nil {
+		readDB = reportDB[0]
+	}
 	if readDB == nil {
 		readDB = db
 	}
@@ -327,6 +333,8 @@ func (r *llmUsageReportRepo) LLMUsageReportImported(ctx context.Context, tenantI
 	if r == nil || r.readDB == nil {
 		return false, errors.New("usage report repository is not available")
 	}
+	ctx, cancel := sqlitex.WithQueryTimeout(ctx, sqlitex.DefaultQueryTimeout)
+	defer cancel()
 	var sourceKey string
 	err := r.readDB.QueryRowContext(ctx,
 		"SELECT source_key FROM llm_usage_report_imports WHERE tenant_id = ?",
@@ -399,6 +407,8 @@ func (r *llmUsageReportRepo) LoadLLMUsageReportRows(ctx context.Context, tenantI
 	if r == nil || r.readDB == nil {
 		return nil, errors.New("usage report repository is not available")
 	}
+	ctx, cancel := sqlitex.WithQueryTimeout(ctx, sqlitex.DefaultQueryTimeout)
+	defer cancel()
 	return loadLLMUsageReportRowsOn(ctx, r.readDB, normalizeTenantID(tenantID), llmUsageReportFilter{
 		days:      normalizeLLMUsageReportDayKeys(filter.Days),
 		dayPrefix: filter.DayPrefix,
@@ -454,6 +464,8 @@ func (r *llmUsageReportRepo) AggregateLLMUsageUserTotals(ctx context.Context, te
 	if r == nil || r.readDB == nil {
 		return nil, errors.New("usage report repository is not available")
 	}
+	ctx, cancel := sqlitex.WithQueryTimeout(ctx, sqlitex.DefaultQueryTimeout)
+	defer cancel()
 	tenantID = normalizeTenantID(tenantID)
 	out := map[string]store.LLMUsageCounters{}
 	sums := make([]string, 0, len(llmUsageReportEntryColumns))
@@ -889,4 +901,3 @@ func insertLLMUsageReportRows(ctx context.Context, q llmUsageReportQueryer, tena
 	}
 	return nil
 }
-

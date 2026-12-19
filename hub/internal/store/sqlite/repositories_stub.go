@@ -27,6 +27,7 @@ type adminRepo struct {
 }
 type systemRepo struct {
 	db, readDB *sql.DB
+	reportDB   *sql.DB
 	batch      *writeBatcher
 }
 type adminAuditRepo struct {
@@ -101,7 +102,7 @@ func NewStore(p *Provider) *store.Store {
 	return &store.Store{
 		Tenants:          &tenantRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 		Admins:           &adminRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
-		System:           &systemRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		System:           &systemRepo{db: p.Write, readDB: p.Read, reportDB: p.Report, batch: p.Batch},
 		AdminAudit:       &adminAuditRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 		FailureLogs:      &failureEventLogRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 		Users:            &userRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
@@ -117,7 +118,7 @@ func NewStore(p *Provider) *store.Store {
 		WorkflowRepo:     &workflowRepo{db: p.Write, readDB: p.Read},
 		LLMPromptCache:   &llmPromptCacheRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 		LLMUsage:         NewLLMUsageRepository(p.Write, p.Read),
-		LLMUsageReports:  NewLLMUsageReportRepository(p.Write, p.Read),
+		LLMUsageReports:  NewLLMUsageReportRepository(p.Write, p.Read, p.Report),
 		LLMBillingLedger: NewLLMBillingLedgerRepository(p.Write, p.Read),
 		KnowledgeShares:  &knowledgeShareRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 		DigitalAssets:    &digitalAssetRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
@@ -387,7 +388,7 @@ func (r *systemRepo) LLMServiceRegistryRepository() store.LLMServiceRegistryRepo
 // dead: the flush keeps writing the legacy JSON document and the report
 // handlers keep reading it instead of the tables.
 func (r *systemRepo) LLMUsageReportRepository() store.LLMUsageReportRepository {
-	return NewLLMUsageReportRepository(r.db, r.readDB)
+	return NewLLMUsageReportRepository(r.db, r.readDB, r.reportDB)
 }
 
 // LLMEndpointAccessLogRepository returns the repository that stores the LLM
@@ -3656,6 +3657,40 @@ func (r *sessionRepo) SummarizeUserTokenUsage(ctx context.Context, tenantID stri
 	return out, nil
 }
 
+// HasUserUsageInRange reports whether the tenant has any positive token usage
+// row or non-empty heartbeat point inside [start, end). RankingCache uses this
+// optional probe to skip idle tenants entirely (CPU-10).
+func (r *sessionRepo) HasUserUsageInRange(ctx context.Context, tenantID string, start, end time.Time) (bool, error) {
+	tenantID = normalizeTenantID(tenantID)
+	if tenantID == "" {
+		tenantID = store.DefaultTenantID
+	}
+	if end.Before(start) || end.Equal(start) {
+		return false, nil
+	}
+	startDay := start.UTC().Format("2006-01-02")
+	endDay := end.UTC().Add(-time.Nanosecond).Format("2006-01-02")
+	var used int
+	err := r.readDB.QueryRowContext(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM user_usage_daily
+			 WHERE tenant_id = ?
+			   AND day >= ?
+			   AND day <= ?
+			   AND (input_tokens + output_tokens + cached_input_tokens + cache_write_tokens) > 0
+		) OR EXISTS(
+			SELECT 1 FROM machine_heartbeat_log
+			 WHERE tenant_id = ?
+			   AND heartbeat_at >= ?
+			   AND heartbeat_at < ?
+			   AND TRIM(user_id) <> ''
+		)`, tenantID, startDay, endDay, tenantID, start.Format(time.RFC3339), end.Format(time.RFC3339)).Scan(&used)
+	if err != nil {
+		return false, err
+	}
+	return used != 0, nil
+}
+
 const lifetimeResetRatioDen int64 = 10
 
 func usageSnapshotDelta(current, previous store.UserTokenUsage, hasPrevious bool) (delta store.UserTokenUsage, writeSnapshot bool) {
@@ -3703,9 +3738,140 @@ func (r *sessionRepo) SummarizeUserDurations(ctx context.Context, tenantID strin
 		return []store.UserDurationSummary{}, nil
 	}
 
-	// Duration is calculated exclusively from machine_heartbeat_log.
-	// See comment below at the heartbeat query for rationale.
+	// Duration is calculated exclusively from machine_heartbeat_log, which only
+	// records entries when LLM token usage increases (see handlers_machine.go).
+	// This ensures the leaderboard shows "AI usage time", not "idle client uptime".
+	// The sessions table is NOT used for duration; it represents connection
+	// status (client connected to Hub), not actual AI interaction.
+	points, err := r.loadHeartbeatPoints(ctx, tenantID, start, end)
+	if err != nil {
+		return nil, err
+	}
+	durationByUserID := userDurationsFromPoints(points, start, end)
 
+	userIDs := make([]string, 0, len(durationByUserID))
+	for uid := range durationByUserID {
+		userIDs = append(userIDs, uid)
+	}
+	emailByUserID := r.resolveUserEmails(ctx, tenantID, userIDs)
+	onlineByUserID := r.summarizeOnlineSeconds(ctx, tenantID, start, end, now)
+	return buildUserDurationSummaries(durationByUserID, emailByUserID, onlineByUserID), nil
+}
+
+// SummarizeUserDurationsRanges computes duration summaries for several
+// disjoint periods with a single machine_heartbeat_log scan. The ranking cache
+// uses it to fill daily/weekly/monthly from one query per tenant (CPU-10).
+func (r *sessionRepo) SummarizeUserDurationsRanges(ctx context.Context, tenantID string, ranges []store.UserDurationRange, now time.Time) ([][]store.UserDurationSummary, error) {
+	out := make([][]store.UserDurationSummary, len(ranges))
+	if len(ranges) == 0 {
+		return out, nil
+	}
+	tenantID = normalizeTenantID(tenantID)
+	if tenantID == "" {
+		tenantID = store.DefaultTenantID
+	}
+	valid := make([]bool, len(ranges))
+	var minStart, maxEnd time.Time
+	for i, rg := range ranges {
+		if !rg.End.After(rg.Start) {
+			out[i] = []store.UserDurationSummary{}
+			continue
+		}
+		valid[i] = true
+		if minStart.IsZero() || rg.Start.Before(minStart) {
+			minStart = rg.Start
+		}
+		if maxEnd.IsZero() || rg.End.After(maxEnd) {
+			maxEnd = rg.End
+		}
+	}
+	if minStart.IsZero() {
+		return out, nil
+	}
+	points, err := r.loadHeartbeatPoints(ctx, tenantID, minStart, maxEnd)
+	if err != nil {
+		return nil, err
+	}
+	byRange := make([]map[string]int64, len(ranges))
+	allUserIDs := map[string]struct{}{}
+	for i, rg := range ranges {
+		if !valid[i] {
+			continue
+		}
+		filtered := make([]heartbeatPoint, 0, len(points))
+		for _, point := range points {
+			if point.at.Before(rg.Start) || !point.at.Before(rg.End) {
+				continue
+			}
+			filtered = append(filtered, point)
+		}
+		durations := userDurationsFromPoints(filtered, rg.Start, rg.End)
+		byRange[i] = durations
+		for userID := range durations {
+			allUserIDs[userID] = struct{}{}
+		}
+	}
+	userIDList := make([]string, 0, len(allUserIDs))
+	for userID := range allUserIDs {
+		userIDList = append(userIDList, userID)
+	}
+	emailByUserID := r.resolveUserEmails(ctx, tenantID, userIDList)
+	for i, rg := range ranges {
+		if !valid[i] {
+			continue
+		}
+		onlineByUserID := r.summarizeOnlineSeconds(ctx, tenantID, rg.Start, rg.End, now)
+		out[i] = buildUserDurationSummaries(byRange[i], emailByUserID, onlineByUserID)
+	}
+	return out, nil
+}
+
+type heartbeatPoint struct {
+	userID string
+	at     time.Time
+}
+
+func (r *sessionRepo) loadHeartbeatPoints(ctx context.Context, tenantID string, start, end time.Time) ([]heartbeatPoint, error) {
+	rows, err := r.readDB.QueryContext(ctx, `
+		SELECT user_id, heartbeat_at
+		  FROM machine_heartbeat_log
+		 WHERE tenant_id = ?
+		   AND heartbeat_at >= ?
+		   AND heartbeat_at < ?
+		 ORDER BY user_id, heartbeat_at`,
+		tenantID, start.Format(time.RFC3339), end.Format(time.RFC3339))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	points := make([]heartbeatPoint, 0)
+	for rows.Next() {
+		var userID string
+		var atRaw string
+		if err := rows.Scan(&userID, &atRaw); err != nil {
+			return nil, err
+		}
+		userID = strings.TrimSpace(userID)
+		if userID == "" {
+			continue
+		}
+		atRaw = strings.TrimSpace(atRaw)
+		if atRaw == "" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339, atRaw)
+		if err != nil {
+			continue
+		}
+		points = append(points, heartbeatPoint{userID: userID, at: at})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return points, nil
+}
+
+func userDurationsFromPoints(points []heartbeatPoint, start, end time.Time) map[string]int64 {
 	type durationInterval struct {
 		start time.Time
 		end   time.Time
@@ -3726,40 +3892,8 @@ func (r *sessionRepo) SummarizeUserDurations(ctx context.Context, tenantID strin
 			byUserID[userID] = append(byUserID[userID], durationInterval{start: intervalStart, end: intervalEnd})
 		}
 	}
-
-	parseTime := func(raw string) (time.Time, bool) {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			return time.Time{}, false
-		}
-		parsed, err := time.Parse(time.RFC3339, raw)
-		if err != nil {
-			return time.Time{}, false
-		}
-		return parsed, true
-	}
-
-	// Duration is calculated exclusively from machine_heartbeat_log, which only
-	// records entries when LLM token usage increases (see handlers_machine.go).
-	// This ensures the leaderboard shows "AI usage time", not "idle client uptime".
-	// The sessions table is NOT used for duration 鈥?it represents connection
-	// status (client connected to Hub), not actual AI interaction.
-	heartbeatRows, err := r.readDB.QueryContext(ctx, `
-		SELECT user_id, heartbeat_at
-		  FROM machine_heartbeat_log
-		 WHERE tenant_id = ?
-		   AND heartbeat_at >= ?
-		   AND heartbeat_at < ?
-		 ORDER BY user_id, heartbeat_at`,
-		tenantID, start.Format(time.RFC3339), end.Format(time.RFC3339))
-	if err != nil {
-		return nil, err
-	}
-	defer heartbeatRows.Close()
-
 	const maxHeartbeatGap = 5 * time.Minute
 	const baseHeartbeatDuration = time.Minute
-
 	var currentUser string
 	var heartbeatStart, heartbeatEnd time.Time
 	flushHeartbeat := func() {
@@ -3772,18 +3906,10 @@ func (r *sessionRepo) SummarizeUserDurations(ctx context.Context, tenantID strin
 		}
 		addInterval(currentUser, heartbeatStart, intervalEnd)
 	}
-	for heartbeatRows.Next() {
-		var userID string
-		var atRaw string
-		if err := heartbeatRows.Scan(&userID, &atRaw); err != nil {
-			return nil, err
-		}
-		userID = strings.TrimSpace(userID)
+	for _, point := range points {
+		userID := point.userID
+		at := point.at
 		if userID == "" {
-			continue
-		}
-		at, ok := parseTime(atRaw)
-		if !ok {
 			continue
 		}
 		if currentUser == "" {
@@ -3800,9 +3926,6 @@ func (r *sessionRepo) SummarizeUserDurations(ctx context.Context, tenantID strin
 			heartbeatStart = at
 			heartbeatEnd = at
 		}
-	}
-	if err := heartbeatRows.Err(); err != nil {
-		return nil, err
 	}
 	flushHeartbeat()
 
@@ -3839,13 +3962,10 @@ func (r *sessionRepo) SummarizeUserDurations(ctx context.Context, tenantID strin
 			durationByUserID[userID] = total
 		}
 	}
+	return durationByUserID
+}
 
-	userIDs := make([]string, 0, len(durationByUserID))
-	for uid := range durationByUserID {
-		userIDs = append(userIDs, uid)
-	}
-	emailByUserID := r.resolveUserEmails(ctx, tenantID, userIDs)
-
+func buildUserDurationSummaries(durationByUserID map[string]int64, emailByUserID map[string]string, onlineByUserID map[string]int64) []store.UserDurationSummary {
 	type durationTotals struct {
 		userEmail       string
 		durationSeconds int64
@@ -3866,27 +3986,22 @@ func (r *sessionRepo) SummarizeUserDurations(ctx context.Context, tenantID strin
 		total.durationSeconds += seconds
 		durationTotalsByUserID[userID] = total
 	}
-
 	out := make([]store.UserDurationSummary, 0, len(durationTotalsByUserID))
 	for userID, total := range durationTotalsByUserID {
 		if total.durationSeconds <= 0 {
 			continue
 		}
-		out = append(out, store.UserDurationSummary{UserID: userID, UserEmail: total.userEmail, DurationSeconds: total.durationSeconds})
+		out = append(out, store.UserDurationSummary{
+			UserID:          userID,
+			UserEmail:       total.userEmail,
+			DurationSeconds: total.durationSeconds,
+			OnlineSeconds:   onlineByUserID[userID],
+		})
 	}
-
-	// Calculate online time from sessions table as tie-breaker for ranking.
-	// Online time = total connection uptime (client connected to Hub), distinct
-	// from usage time (actual LLM interaction measured by heartbeats above).
-	onlineByUserID := r.summarizeOnlineSeconds(ctx, tenantID, start, end, now)
-	for i := range out {
-		out[i].OnlineSeconds = onlineByUserID[out[i].UserID]
-	}
-
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].UserEmail < out[j].UserEmail
 	})
-	return out, nil
+	return out
 }
 
 // summarizeOnlineSeconds calculates connection uptime from sessions table.
@@ -4613,6 +4728,44 @@ func (r *failureEventLogRepo) Create(ctx context.Context, log *store.FailureEven
 		log.CreatedAt.Format(time.RFC3339),
 	)
 	return err
+}
+
+// CreateBatch inserts a batch of failure events in one transaction. It
+// satisfies diagnostics.FailureEventBatchCreator so the recorder can fold a
+// burst of diagnostic records into a single write.
+func (r *failureEventLogRepo) CreateBatch(ctx context.Context, logs []*store.FailureEventLog) error {
+	if len(logs) == 0 {
+		return nil
+	}
+	return WithImmediateTx(ctx, r.db, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO failure_event_logs (id, tenant_id, category, event_code, message, entity_id, email, client_ip, details_json, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, log := range logs {
+			if log == nil {
+				continue
+			}
+			if _, err := stmt.ExecContext(
+				ctx,
+				log.ID,
+				normalizeTenantID(log.TenantID),
+				log.Category,
+				log.EventCode,
+				log.Message,
+				log.EntityID,
+				log.Email,
+				log.ClientIP,
+				log.DetailsJSON,
+				log.CreatedAt.Format(time.RFC3339),
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (r *failureEventLogRepo) List(ctx context.Context, filter store.FailureEventLogFilter) ([]*store.FailureEventLog, int, error) {

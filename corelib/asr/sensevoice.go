@@ -363,7 +363,14 @@ func (m *SenseVoiceModel) loadWeights(mf *gguf.MmapFile) error {
 		d, _ := mf.TensorF32(name)
 		return d
 	}
-	getLinear := func(name string, rows, cols int) linearWeight {
+	// wantStripped: build the scale-stripped Q8Z sidecar now. Only the
+	// tensors whose enabled kernel reads it should set this (fused QKV and
+	// FFN-up): out-proj (Q8Z off, DeqPlain reads the Q8_0 rows), FFN-down
+	// (raw-block u8 VNNI), separate Q/K/V and the CTC head (q8RowScale
+	// repack) never touch the stripped copy, so prewarming them only costs a
+	// full extra copy and RSS (~105 MB on SenseVoice-small). If a gate turns
+	// on later, q8StrippedFor still builds the sidecar lazily.
+	getLinear := func(name string, rows, cols int, wantStripped bool) linearWeight {
 		raw, ti, err := mf.TensorRawBytes(name)
 		if err != nil {
 			d, _ := getF32(name)
@@ -376,7 +383,9 @@ func (m *SenseVoiceModel) loadWeights(mf *gguf.MmapFile) error {
 					return linearWeight{f32: d, rows: rows}
 				}
 				q := tensor.QuantizeToQ8(d, rows, cols)
-				tensor.PrewarmQ8Stripped(q) // first frame skips the VNNI sidecar copy
+				if wantStripped {
+					tensor.PrewarmQ8Stripped(q) // first frame skips the VNNI sidecar copy
+				}
 				return packSenseVoiceQ8(linearWeight{q8: q, rows: rows})
 			}
 			return linearWeight{}
@@ -389,7 +398,9 @@ func (m *SenseVoiceModel) loadWeights(mf *gguf.MmapFile) error {
 		if ti.Type == gguf.TypeQ8_0 {
 			q := &tensor.Q8Tensor{Data: raw, Rows: rows, Cols: cols}
 			q.PrepareScales() // f16→f32 once at load; hot dequant skips conversion
-			tensor.PrewarmQ8Stripped(q)
+			if wantStripped {
+				tensor.PrewarmQ8Stripped(q)
+			}
 			return packSenseVoiceQ8(linearWeight{q8: q, rows: rows})
 		}
 		d, _ := getF32(name)
@@ -402,7 +413,9 @@ func (m *SenseVoiceModel) loadWeights(mf *gguf.MmapFile) error {
 				return linearWeight{f32: d, rows: rows}
 			}
 			q := tensor.QuantizeToQ8(d, rows, cols)
-			tensor.PrewarmQ8Stripped(q)
+			if wantStripped {
+				tensor.PrewarmQ8Stripped(q)
+			}
 			return packSenseVoiceQ8(linearWeight{q8: q, rows: rows})
 		}
 		return linearWeight{}
@@ -415,7 +428,7 @@ func (m *SenseVoiceModel) loadWeights(mf *gguf.MmapFile) error {
 		if _, _, err := mf.TensorRawBytes(fusedQKVName); err == nil {
 			// Fused QKV: [inDim, 3*hidden] — we load as one and split later
 			l.fusedQKV = true
-			l.qW = getLinear(fusedQKVName, 3*hidden, -1) // special: fused
+			l.qW = getLinear(fusedQKVName, 3*hidden, -1, true) // special: fused
 			l.qB = linearWeight{f32: tryF32(prefix + ".self_attn.linear_q_k_v.bias"), rows: 1}
 			// Mark k/v as empty — they come from the fused weight
 			l.kW = linearWeight{}
@@ -423,19 +436,19 @@ func (m *SenseVoiceModel) loadWeights(mf *gguf.MmapFile) error {
 			l.vW = linearWeight{}
 			l.vB = linearWeight{}
 		} else {
-			l.qW = getLinear(prefix+".self_attn.linear_q.weight", hidden, hidden)
+			l.qW = getLinear(prefix+".self_attn.linear_q.weight", hidden, hidden, false)
 			l.qB = linearWeight{f32: tryF32(prefix + ".self_attn.linear_q.bias"), rows: 1}
-			l.kW = getLinear(prefix+".self_attn.linear_k.weight", hidden, hidden)
+			l.kW = getLinear(prefix+".self_attn.linear_k.weight", hidden, hidden, false)
 			l.kB = linearWeight{f32: tryF32(prefix + ".self_attn.linear_k.bias"), rows: 1}
-			l.vW = getLinear(prefix+".self_attn.linear_v.weight", hidden, hidden)
+			l.vW = getLinear(prefix+".self_attn.linear_v.weight", hidden, hidden, false)
 			l.vB = linearWeight{f32: tryF32(prefix + ".self_attn.linear_v.bias"), rows: 1}
 		}
-		l.outW = getLinear(prefix+".self_attn.linear_out.weight", hidden, hidden)
+		l.outW = getLinear(prefix+".self_attn.linear_out.weight", hidden, hidden, false)
 		l.outB = linearWeight{f32: tryF32(prefix + ".self_attn.linear_out.bias"), rows: 1}
 		l.fsmnW = tryF32(prefix + ".self_attn.fsmn_block.weight")
-		l.ff1W = getLinear(prefix+".feed_forward.w_1.weight", ffDim, hidden)
+		l.ff1W = getLinear(prefix+".feed_forward.w_1.weight", ffDim, hidden, true)
 		l.ff1B = linearWeight{f32: tryF32(prefix + ".feed_forward.w_1.bias"), rows: 1}
-		l.ff2W = getLinear(prefix+".feed_forward.w_2.weight", hidden, ffDim)
+		l.ff2W = getLinear(prefix+".feed_forward.w_2.weight", hidden, ffDim, false)
 		// FFN down is the only Q4 experimental target: [512, 2048] receives
 		// nonnegative ReLU activations and has a dedicated 8×2 VNNI panel path.
 		// The Q4 conversion is pure load-time cost while the panel path is off.
@@ -492,7 +505,7 @@ func (m *SenseVoiceModel) loadWeights(mf *gguf.MmapFile) error {
 	m.w.tpNormB = tryF32("encoder.tp_norm.bias")
 
 	// CTC head
-	m.w.ctcW = getLinear("ctc.ctc_lo.weight", hp.VocabSize, hidden)
+	m.w.ctcW = getLinear("ctc.ctc_lo.weight", hp.VocabSize, hidden, false)
 	m.w.ctcB = tryF32("ctc.ctc_lo.bias")
 
 	return nil

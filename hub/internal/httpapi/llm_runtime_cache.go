@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -25,12 +26,106 @@ import (
 // changes written through paths that missed invalidation wiring.
 const llmRuntimeCacheTTL = 60 * time.Second
 
-type llmRuntimeCacheState struct {
-	mu           sync.RWMutex
+// llmRuntimeCacheSnapshot is an immutable view of the runtime caches. Readers
+// load the current pointer and never take a lock; writers publish a fresh
+// copy-on-write snapshot under mu (P3-2 / CC-3), so a reader can never observe
+// a map being mutated.
+type llmRuntimeCacheSnapshot struct {
 	generation   uint64
 	providers    map[string]cachedLLMProviderRegistry
 	services     map[string]cachedLLMServiceRegistry
 	promptConfig map[string]cachedPromptCacheConfig
+}
+
+type llmRuntimeCacheState struct {
+	mu   sync.Mutex // serializes writers only
+	snap atomic.Pointer[llmRuntimeCacheSnapshot]
+}
+
+func (c *llmRuntimeCacheState) load() *llmRuntimeCacheSnapshot {
+	if snap := c.snap.Load(); snap != nil {
+		return snap
+	}
+	return &llmRuntimeCacheSnapshot{}
+}
+
+// llmRuntimeCacheUpdate carries one copy-on-write update of the runtime cache
+// snapshot. Maps are cloned lazily: an update that only touches one cache
+// (invalidating one tenant's provider entry, for example) shares the other
+// maps with the previous snapshot instead of copying every tenant's entries
+// (P3-2 follow-up).
+type llmRuntimeCacheUpdate struct {
+	snap              *llmRuntimeCacheSnapshot
+	gen               uint64
+	ownedProviders    bool
+	ownedServices     bool
+	ownedPromptConfig bool
+	dirty             bool
+}
+
+func (c *llmRuntimeCacheState) update(mutate func(u *llmRuntimeCacheUpdate)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur := c.load()
+	u := &llmRuntimeCacheUpdate{
+		snap: &llmRuntimeCacheSnapshot{
+			generation:   cur.generation,
+			providers:    cur.providers,
+			services:     cur.services,
+			promptConfig: cur.promptConfig,
+		},
+		gen: cur.generation,
+	}
+	mutate(u)
+	if u.dirty {
+		c.snap.Store(u.snap)
+	}
+}
+
+// generation reports the generation captured before this mutation. Writers
+// compare it against the generation captured before an in-flight load so a
+// load that raced an invalidation does not resurrect a stale entry.
+func (u *llmRuntimeCacheUpdate) generation() uint64 { return u.gen }
+
+func (u *llmRuntimeCacheUpdate) advanceGeneration() {
+	u.gen++
+	u.snap.generation = u.gen
+	u.dirty = true
+}
+
+func (u *llmRuntimeCacheUpdate) providers() map[string]cachedLLMProviderRegistry {
+	if !u.ownedProviders {
+		u.snap.providers = cloneLLMRuntimeCacheMap(u.snap.providers, 1)
+		u.ownedProviders = true
+		u.dirty = true
+	}
+	return u.snap.providers
+}
+
+func (u *llmRuntimeCacheUpdate) services() map[string]cachedLLMServiceRegistry {
+	if !u.ownedServices {
+		u.snap.services = cloneLLMRuntimeCacheMap(u.snap.services, 1)
+		u.ownedServices = true
+		u.dirty = true
+	}
+	return u.snap.services
+}
+
+func (u *llmRuntimeCacheUpdate) promptConfig() map[string]cachedPromptCacheConfig {
+	if !u.ownedPromptConfig {
+		u.snap.promptConfig = cloneLLMRuntimeCacheMap(u.snap.promptConfig, 1)
+		u.ownedPromptConfig = true
+		u.dirty = true
+	}
+	return u.snap.promptConfig
+}
+
+func cloneLLMRuntimeCacheMap[K comparable, V any](src map[K]V, extra int) map[K]V {
+	dst := make(map[K]V, len(src)+extra)
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }
 
 // llmRuntimeCacheGeneration returns the invalidation generation. A load
@@ -38,10 +133,7 @@ type llmRuntimeCacheState struct {
 // generation is still the same, so an invalidation that lands while the load
 // is in flight cannot be undone by the load writing a stale value afterwards.
 func llmRuntimeCacheGeneration() uint64 {
-	globalLLMRuntimeCache.mu.RLock()
-	generation := globalLLMRuntimeCache.generation
-	globalLLMRuntimeCache.mu.RUnlock()
-	return generation
+	return globalLLMRuntimeCache.load().generation
 }
 
 type cachedLLMProviderRegistry struct {
@@ -61,11 +153,15 @@ type cachedPromptCacheConfig struct {
 	value    HubLLMPromptCacheConfig
 }
 
-var globalLLMRuntimeCache = &llmRuntimeCacheState{
-	providers:    map[string]cachedLLMProviderRegistry{},
-	services:     map[string]cachedLLMServiceRegistry{},
-	promptConfig: map[string]cachedPromptCacheConfig{},
-}
+var globalLLMRuntimeCache = func() *llmRuntimeCacheState {
+	st := &llmRuntimeCacheState{}
+	st.snap.Store(&llmRuntimeCacheSnapshot{
+		providers:    map[string]cachedLLMProviderRegistry{},
+		services:     map[string]cachedLLMServiceRegistry{},
+		promptConfig: map[string]cachedPromptCacheConfig{},
+	})
+	return st
+}()
 
 // llmRegistryLoadFlights merges concurrent cache misses so a burst of
 // requests for the same tenant loads and unmarshals the multi-MB registry
@@ -103,11 +199,11 @@ func loadCachedLLMProviderRegistryReadOnly(ctx context.Context, system store.Sys
 		}
 		generation := llmRuntimeCacheGeneration()
 		reg, err := im.LoadLLMProviderRegistry(context.WithoutCancel(ctx), system)
-		globalLLMRuntimeCache.mu.Lock()
-		if globalLLMRuntimeCache.generation == generation {
-			globalLLMRuntimeCache.providers[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: reg, err: err}
-		}
-		globalLLMRuntimeCache.mu.Unlock()
+		globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
+			if u.generation() == generation {
+				u.providers()[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: reg, err: err}
+			}
+		})
 		return loadedLLMProviderRegistryResult{reg: reg, err: err}, nil
 	})
 	loaded := result.(loadedLLMProviderRegistryResult)
@@ -131,14 +227,14 @@ func loadCachedLLMProviderRegistry(ctx context.Context, system store.SystemSetti
 		// cannot fail the shared load for every waiter; context values
 		// (e.g. tenant identity) are preserved.
 		reg, err := im.LoadLLMProviderRegistry(context.WithoutCancel(ctx), system)
-		globalLLMRuntimeCache.mu.Lock()
-		if globalLLMRuntimeCache.generation == generation {
-			// The cache owns the freshly loaded registry; every caller gets
-			// its own clone below. Cloning once for the cache and again for
-			// the caller doubled the copy cost on every cold load.
-			globalLLMRuntimeCache.providers[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: reg, err: err}
-		}
-		globalLLMRuntimeCache.mu.Unlock()
+		globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
+			if u.generation() == generation {
+				// The cache owns the freshly loaded registry; every caller gets
+				// its own clone below. Cloning once for the cache and again for
+				// the caller doubled the copy cost on every cold load.
+				u.providers()[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: reg, err: err}
+			}
+		})
 		return loadedLLMProviderRegistryResult{reg: reg, err: err}, nil
 	})
 	loaded := result.(loadedLLMProviderRegistryResult)
@@ -153,9 +249,7 @@ func peekCachedLLMProviderRegistry(system store.SystemSettingsRepository) (*im.L
 	}
 	key := llmRuntimeCacheKey(system)
 	now := time.Now()
-	globalLLMRuntimeCache.mu.RLock()
-	entry, ok := globalLLMRuntimeCache.providers[key]
-	globalLLMRuntimeCache.mu.RUnlock()
+	entry, ok := globalLLMRuntimeCache.load().providers[key]
 	if !ok || now.Sub(entry.loadedAt) >= llmRuntimeCacheTTL {
 		return nil, nil, false
 	}
@@ -190,6 +284,16 @@ func init() {
 			return
 		}
 		invalidateLLMRuntimeCaches(repo)
+	})
+	// Share the read-only snapshot with packages that cannot import httpapi
+	// (IM system-free resolution, invitation code generation) so they hit the
+	// same cache entries and the same save-time invalidation (P3-1).
+	llmservice.SetServiceRegistryReadOnlyLoader(func(ctx context.Context, system llmservice.SystemSettingsRepository) (*llmservice.Registry, error) {
+		repo, ok := system.(store.SystemSettingsRepository)
+		if !ok || repo == nil {
+			return llmservice.LoadServiceRegistry(ctx, system)
+		}
+		return loadCachedLLMServiceRegistryReadOnly(ctx, repo)
 	})
 }
 
@@ -273,9 +377,7 @@ func peekCachedLLMServiceRegistry(system store.SystemSettingsRepository) (*llmse
 	}
 	key := llmRuntimeCacheKey(system)
 	now := time.Now()
-	globalLLMRuntimeCache.mu.RLock()
-	entry, ok := globalLLMRuntimeCache.services[key]
-	globalLLMRuntimeCache.mu.RUnlock()
+	entry, ok := globalLLMRuntimeCache.load().services[key]
 	if !ok || now.Sub(entry.loadedAt) >= llmRuntimeCacheTTL {
 		return nil, nil, false
 	}
@@ -292,14 +394,14 @@ func loadLLMServiceRegistryOnce(ctx context.Context, system store.SystemSettings
 	// never on the request path.
 	generation := llmRuntimeCacheGeneration()
 	reg, err := llmservice.LoadServiceRegistry(context.WithoutCancel(ctx), system)
-	globalLLMRuntimeCache.mu.Lock()
-	if globalLLMRuntimeCache.generation == generation {
-		// The cache owns the freshly loaded registry; every caller gets its
-		// own clone at the load boundary. Avoiding a second clone here halves
-		// the copy cost of a cold multi-MB registry load.
-		globalLLMRuntimeCache.services[key] = cachedLLMServiceRegistry{loadedAt: time.Now(), value: reg, err: err}
-	}
-	globalLLMRuntimeCache.mu.Unlock()
+	globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
+		if u.generation() == generation {
+			// The cache owns the freshly loaded registry; every caller gets its
+			// own clone at the load boundary. Avoiding a second clone here halves
+			// the copy cost of a cold multi-MB registry load.
+			u.services()[key] = cachedLLMServiceRegistry{loadedAt: time.Now(), value: reg, err: err}
+		}
+	})
 	return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil
 }
 
@@ -309,19 +411,17 @@ func loadCachedHubLLMPromptCacheConfig(ctx context.Context, system store.SystemS
 	}
 	key := llmRuntimeCacheKey(system)
 	now := time.Now()
-	globalLLMRuntimeCache.mu.RLock()
-	entry, ok := globalLLMRuntimeCache.promptConfig[key]
-	globalLLMRuntimeCache.mu.RUnlock()
+	entry, ok := globalLLMRuntimeCache.load().promptConfig[key]
 	if ok && now.Sub(entry.loadedAt) < llmRuntimeCacheTTL {
 		return entry.value
 	}
 	generation := llmRuntimeCacheGeneration()
 	cfg := LoadHubLLMPromptCacheConfig(ctx, system)
-	globalLLMRuntimeCache.mu.Lock()
-	if globalLLMRuntimeCache.generation == generation {
-		globalLLMRuntimeCache.promptConfig[key] = cachedPromptCacheConfig{loadedAt: now, value: cfg}
-	}
-	globalLLMRuntimeCache.mu.Unlock()
+	globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
+		if u.generation() == generation {
+			u.promptConfig()[key] = cachedPromptCacheConfig{loadedAt: now, value: cfg}
+		}
+	})
 	return cfg
 }
 
@@ -330,12 +430,12 @@ func invalidateLLMRuntimeCaches(system store.SystemSettingsRepository) {
 		return
 	}
 	key := llmRuntimeCacheKey(system)
-	globalLLMRuntimeCache.mu.Lock()
-	globalLLMRuntimeCache.generation++
-	delete(globalLLMRuntimeCache.providers, key)
-	delete(globalLLMRuntimeCache.services, key)
-	delete(globalLLMRuntimeCache.promptConfig, key)
-	globalLLMRuntimeCache.mu.Unlock()
+	globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
+		u.advanceGeneration()
+		delete(u.providers(), key)
+		delete(u.services(), key)
+		delete(u.promptConfig(), key)
+	})
 }
 
 func invalidateLLMEntitlementCaches(system store.SystemSettingsRepository) {
@@ -343,11 +443,11 @@ func invalidateLLMEntitlementCaches(system store.SystemSettingsRepository) {
 		return
 	}
 	key := llmRuntimeCacheKey(system)
-	globalLLMRuntimeCache.mu.Lock()
-	globalLLMRuntimeCache.generation++
-	delete(globalLLMRuntimeCache.providers, key)
-	delete(globalLLMRuntimeCache.services, key)
-	globalLLMRuntimeCache.mu.Unlock()
+	globalLLMRuntimeCache.update(func(u *llmRuntimeCacheUpdate) {
+		u.advanceGeneration()
+		delete(u.providers(), key)
+		delete(u.services(), key)
+	})
 }
 
 // llmRuntimeCacheKey returns a stable identity for a settings repository.

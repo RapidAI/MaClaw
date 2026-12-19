@@ -117,6 +117,13 @@ type Service struct {
 	// enable after every peer has been confirmed to send V2.
 	requireSignatureV2 atomic.Bool
 
+	// local sync record counts are stable over seconds; admin status polling
+	// reuses this short cache instead of re-running 20+ COUNT(*) queries
+	// per request (DB-10).
+	countsCacheMu sync.Mutex
+	countsCache   map[string]int64
+	countsCacheAt time.Time
+
 	ops                           store.HASyncOpRepository
 	cursors                       store.HAPeerCursorRepository
 	versions                      store.HAEntityVersionRepository
@@ -211,6 +218,15 @@ type localOpForceAppender interface {
 
 type remoteOpRecorder interface {
 	AppendRemoteIfMissing(ctx context.Context, op *store.HASyncOp) error
+}
+
+// remoteOpBatchStore is the optional batch capability ApplyRemoteOps uses
+// (DB-9): bulk applied/version lookups plus one metadata write transaction per
+// pulled batch. Repositories without it keep the per-op path.
+type remoteOpBatchStore interface {
+	AppliedOpIDs(ctx context.Context, opIDs []string) (map[string]bool, error)
+	EntityVersions(ctx context.Context, refs []store.HAEntityKey) (map[store.HAEntityKey]*store.HAEntityVersion, error)
+	RecordRemoteBookkeeping(ctx context.Context, ops []*store.HASyncOp, versions []*store.HAEntityVersion, applied []*store.HAAppliedOp) error
 }
 
 type hubInstanceConflictReplacer interface {
@@ -1163,6 +1179,13 @@ type latestEntityTypeOpsLister interface {
 	ListLatestByEntityTypes(ctx context.Context, entityTypes []string) ([]*store.HASyncOp, error)
 }
 
+// latestEntityTypeMetaLister is the payload-free variant of
+// latestEntityTypeOpsLister (DB-10). The admin status only reads Seq,
+// EntityType and OccurredAt.
+type latestEntityTypeMetaLister interface {
+	ListLatestMetaByEntityTypes(ctx context.Context, entityTypes []string) ([]*store.HASyncOp, error)
+}
+
 type entityTypeOpsChecker interface {
 	HasEntityTypeOps(ctx context.Context, entityTypes []string) (bool, error)
 }
@@ -1205,11 +1228,23 @@ func countSkillMarketSnapshotRecords(snap *skillmarket.Snapshot) int64 {
 	return int64(len(snap.Users) + len(snap.Transactions) + len(snap.Submissions) + len(snap.Purchases) + len(snap.Ratings) + len(snap.Configs) + len(snap.Tiers) + len(snap.AuthTokens) + len(snap.Sessions) + len(snap.SessionRevocations) + len(snap.APIKeys) + len(snap.PendingKeyOrders) + len(snap.NotificationSequences))
 }
 
+const localSyncCountsCacheTTL = 30 * time.Second
+
 func (s *Service) localSyncRecordCounts(ctx context.Context) map[string]int64 {
-	counts := map[string]int64{}
 	if s == nil {
-		return counts
+		return map[string]int64{}
 	}
+	s.countsCacheMu.Lock()
+	if s.countsCache != nil && time.Since(s.countsCacheAt) < localSyncCountsCacheTTL {
+		cached := make(map[string]int64, len(s.countsCache))
+		for key, value := range s.countsCache {
+			cached[key] = value
+		}
+		s.countsCacheMu.Unlock()
+		return cached
+	}
+	s.countsCacheMu.Unlock()
+	counts := map[string]int64{}
 	if s.hubs != nil {
 		if counter, ok := s.hubs.(localRecordCounter); ok {
 			if count, err := counter.Count(ctx); err == nil {
@@ -1323,6 +1358,14 @@ func (s *Service) localSyncRecordCounts(ctx context.Context) map[string]int64 {
 			counts["notifications"] += int64(total)
 		}
 	}
+	s.countsCacheMu.Lock()
+	cached := make(map[string]int64, len(counts))
+	for key, value := range counts {
+		cached[key] = value
+	}
+	s.countsCache = cached
+	s.countsCacheAt = time.Now()
+	s.countsCacheMu.Unlock()
 	return counts
 }
 
@@ -1416,6 +1459,9 @@ func adminSyncDetailEntityTypes() []string {
 func (s *Service) listAdminSyncDetailOps(ctx context.Context) ([]*store.HASyncOp, error) {
 	if s == nil || s.ops == nil {
 		return nil, nil
+	}
+	if lister, ok := s.ops.(latestEntityTypeMetaLister); ok {
+		return lister.ListLatestMetaByEntityTypes(ctx, adminSyncDetailEntityTypes())
 	}
 	if lister, ok := s.ops.(latestEntityTypeOpsLister); ok {
 		return lister.ListLatestByEntityTypes(ctx, adminSyncDetailEntityTypes())
@@ -1737,6 +1783,27 @@ func (s *Service) appendOp(ctx context.Context, entityType, entityID, opType str
 	if err != nil {
 		return err
 	}
+	return s.appendOpPrepared(ctx, entityType, entityID, opType, payloadJSON, payloadHash, updatedAt, force)
+}
+
+// appendOpPrepared is appendOp for callers that already serialized and hashed
+// the payload (snapshot paths), so the bytes are not marshaled a second time.
+func (s *Service) appendOpPrepared(ctx context.Context, entityType, entityID, opType, payloadJSON, payloadHash string, updatedAt time.Time, force bool) error {
+	if s == nil {
+		return fmt.Errorf("ha service is nil")
+	}
+	if s.ops == nil || s.versions == nil {
+		if force {
+			return fmt.Errorf("ha sync store not configured")
+		}
+		return nil
+	}
+	if strings.TrimSpace(entityType) == "" || strings.TrimSpace(entityID) == "" {
+		return fmt.Errorf("entity type and entity id are required")
+	}
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
 	op := &store.HASyncOp{OpID: newOpID(s.nodeID, entityType, entityID, updatedAt), SourceNodeID: s.nodeID, EntityType: entityType, EntityID: entityID, OpType: opType, OccurredAt: updatedAt, PayloadJSON: payloadJSON, PayloadHash: payloadHash}
 	if err := validateLocalOp(op); err != nil {
 		return err
@@ -2005,10 +2072,12 @@ func (s *Service) takePeerPushBatchBySize(nodeID string, maxBytes int) ([]*store
 	out := make([]*store.HASyncOp, 0, len(pending))
 	used := 0
 	for i, op := range pending {
-		size := 0
-		if raw, err := json.Marshal(op); err == nil {
-			size = len(raw)
-		}
+		// Exact marshalled size, matching the original json.Marshal sizing.
+		// A len(PayloadJSON) proxy underestimates because the nested JSON
+		// string is escaped again, which let batches exceed the signed body
+		// budget and made pushOpsToPeer drop the oldest op. The encoder and
+		// buffer come from sync.Pool so sizing no longer allocates per op.
+		size := jsonEncodedSizePooled(op)
 		if i > 0 && used+size > maxBytes {
 			break
 		}
@@ -2041,10 +2110,25 @@ func (s *Service) pushOpsToPeer(peer *PeerRuntimeState, ops []*store.HASyncOp) b
 	if coalesced, _ := CoalesceOps(ops); len(coalesced) > 0 {
 		ops = coalesced
 	}
-	payload, err := json.Marshal(map[string]any{"ops": ops})
+	// Serialize through the pooled buffer/encoder instead of allocating a
+	// map plus a full payload copy for every push batch (P3-5). The struct
+	// encoder produces the same {"ops":[...]} bytes as the old map literal.
+	buf := haMarshalBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := getHAPooledMarshalEncoder(buf)
+	err := enc.Encode(struct {
+		Ops []*store.HASyncOp `json:"ops"`
+	}{Ops: ops})
+	putHAPooledMarshalEncoder(enc)
 	if err != nil {
+		putHAMarshalBuffer(buf)
 		return false
 	}
+	payload := buf.Bytes()
+	if n := len(payload); n > 0 && payload[n-1] == '\n' {
+		payload = payload[:n-1]
+	}
+	defer putHAMarshalBuffer(buf)
 	if int64(len(payload)) > haMaxSignedBodyBytes {
 		// A batch over the signed-body ceiling would be rejected on every
 		// retry and loop forever; the byte-budgeted take normally prevents
@@ -2170,6 +2254,23 @@ func (s *Service) ApplyRemoteOps(ctx context.Context, ops []*store.HASyncOp) err
 			return err
 		}
 	}
+	if len(ops) == 0 {
+		return nil
+	}
+	if s != nil && s.ops != nil && s.versions != nil {
+		if batch, ok := s.ops.(remoteOpBatchStore); ok {
+			needsRouteRebuild, handled, err := s.applyRemoteOpsBatch(ctx, batch, ops)
+			if handled {
+				if err != nil {
+					return err
+				}
+				if needsRouteRebuild && s.refresher != nil {
+					_ = s.refresher.Rebuild(ctx)
+				}
+				return nil
+			}
+		}
+	}
 	needsRouteRebuild := false
 	for _, op := range ops {
 		applied, err := s.applyRemoteOp(ctx, op, false)
@@ -2182,6 +2283,95 @@ func (s *Service) ApplyRemoteOps(ctx context.Context, ops []*store.HASyncOp) err
 		_ = s.refresher.Rebuild(ctx)
 	}
 	return nil
+}
+
+// applyRemoteOpsBatch applies one pulled batch with bulk applied/version
+// lookups and one metadata write transaction (DB-9). It returns handled=false
+// when the bulk lookups fail, so the caller can fall back to the original
+// per-op path. Entity writes still go through applyEntityOp so each entity
+// type keeps its existing mutation semantics.
+func (s *Service) applyRemoteOpsBatch(ctx context.Context, batch remoteOpBatchStore, ops []*store.HASyncOp) (needsRouteRebuild bool, handled bool, err error) {
+	opIDs := make([]string, 0, len(ops))
+	refs := make([]store.HAEntityKey, 0, len(ops))
+	for _, op := range ops {
+		opIDs = append(opIDs, op.OpID)
+		refs = append(refs, store.HAEntityKey{EntityType: op.EntityType, EntityID: op.EntityID})
+	}
+	appliedSet, lookupErr := batch.AppliedOpIDs(ctx, opIDs)
+	if lookupErr != nil {
+		return false, false, nil
+	}
+	versions, lookupErr := batch.EntityVersions(ctx, refs)
+	if lookupErr != nil {
+		return false, false, nil
+	}
+	appliedLocal := make(map[string]bool, len(ops))
+	var (
+		opRows      []*store.HASyncOp
+		verRows     []*store.HAEntityVersion
+		appliedRows []*store.HAAppliedOp
+	)
+	flush := func() error {
+		if len(opRows) == 0 && len(verRows) == 0 && len(appliedRows) == 0 {
+			return nil
+		}
+		if batchErr := batch.RecordRemoteBookkeeping(ctx, opRows, verRows, appliedRows); batchErr == nil {
+			opRows, verRows, appliedRows = nil, nil, nil
+			return nil
+		}
+		// The batch transaction failed: persist the same bookkeeping with the
+		// per-op write methods so entity mutations that already landed are not
+		// reported as unapplied (doc risk mitigation for DB-9).
+		if recorder, ok := s.ops.(remoteOpRecorder); ok {
+			for _, op := range opRows {
+				if err := recorder.AppendRemoteIfMissing(ctx, op); err != nil {
+					return err
+				}
+			}
+		}
+		for _, item := range verRows {
+			if err := s.versions.Upsert(ctx, item); err != nil {
+				return err
+			}
+		}
+		for _, item := range appliedRows {
+			if err := s.ops.MarkApplied(ctx, item); err != nil {
+				return err
+			}
+		}
+		opRows, verRows, appliedRows = nil, nil, nil
+		return nil
+	}
+	for _, op := range ops {
+		if appliedLocal[op.OpID] || appliedSet[op.OpID] {
+			continue
+		}
+		key := store.HAEntityKey{EntityType: op.EntityType, EntityID: op.EntityID}
+		if current := versions[key]; current != nil && !shouldApplyRemoteVersion(current, op) {
+			// Obsolete or duplicate: record the applied marker only, never the
+			// op log row (same contract as applyRemoteOp).
+			appliedLocal[op.OpID] = true
+			appliedRows = append(appliedRows, &store.HAAppliedOp{OpID: op.OpID, SourceNodeID: op.SourceNodeID, EntityType: op.EntityType, EntityID: op.EntityID, AppliedAt: time.Now().UTC()})
+			continue
+		}
+		if err := s.applyEntityOp(ctx, op); err != nil {
+			if flushErr := flush(); flushErr != nil {
+				return false, true, flushErr
+			}
+			return false, true, err
+		}
+		appliedLocal[op.OpID] = true
+		version := &store.HAEntityVersion{EntityType: op.EntityType, EntityID: op.EntityID, Version: op.EntityVersion, UpdatedAt: op.OccurredAt, UpdatedByNodeID: op.SourceNodeID}
+		versions[key] = version
+		opRows = append(opRows, op)
+		verRows = append(verRows, version)
+		appliedRows = append(appliedRows, &store.HAAppliedOp{OpID: op.OpID, SourceNodeID: op.SourceNodeID, EntityType: op.EntityType, EntityID: op.EntityID, AppliedAt: time.Now().UTC()})
+		needsRouteRebuild = needsRouteRebuild || entityAffectsRouteSnapshot(op.EntityType)
+	}
+	if err := flush(); err != nil {
+		return false, true, err
+	}
+	return needsRouteRebuild, true, nil
 }
 
 func (s *Service) ApplyRemoteOp(ctx context.Context, op *store.HASyncOp) error {
@@ -3283,13 +3473,22 @@ func (s *Service) DeleteNotification(ctx context.Context, id string) {
 }
 
 func (s *Service) AppendHubInstance(ctx context.Context, item *store.HubInstance) {
+	_ = s.AppendHubInstanceError(ctx, item)
+}
+
+// AppendHubInstanceError is AppendHubInstance for callers that only suppress
+// a repeated op after a successful append, so a failed append must be visible
+// to them.
+func (s *Service) AppendHubInstanceError(ctx context.Context, item *store.HubInstance) error {
 	if item == nil {
-		return
+		return nil
 	}
 	if err := s.AppendUpsert(ctx, EntityHubInstance, item.ID, item, item.UpdatedAt); err != nil {
 		log.Printf("[hubcenter][ha] append hub instance: %v", err)
 		s.recordFailure(ctx, "ha_sync", "append_hub_instance_failed", err.Error(), item.ID, nil)
+		return err
 	}
+	return nil
 }
 
 func (s *Service) DeleteHubInstance(ctx context.Context, hubID string) {
@@ -3458,7 +3657,7 @@ func (s *Service) appendSnapshotUpsertIfChanged(ctx context.Context, entityType,
 	}
 	s.snapshotHashes[key] = hash
 	s.snapshotMu.Unlock()
-	if err := s.AppendUpsert(ctx, entityType, entityID, payload, time.Now().UTC()); err != nil {
+	if err := s.appendOpPrepared(ctx, entityType, entityID, OpUpsert, string(data), hash, time.Now().UTC(), false); err != nil {
 		s.snapshotMu.Lock()
 		if s.snapshotHashes[key] == hash {
 			delete(s.snapshotHashes, key)
@@ -3555,12 +3754,19 @@ func (s *Service) ForceBroadcastLatexTemplateSnapshot(ctx context.Context) (int,
 }
 
 func (s *Service) AppendSkillMarketSnapshot(ctx context.Context, snap *skillmarket.Snapshot) {
-	if snap == nil {
-		return
-	}
-	if err := s.appendSnapshotUpsertIfChanged(ctx, EntitySkillMarketSnapshot, "skillmarket", snap); err != nil {
+	if err := s.AppendSkillMarketSnapshotError(ctx, snap); err != nil {
 		log.Printf("[hubcenter][ha] append skillmarket snapshot: %v", err)
 	}
+}
+
+// AppendSkillMarketSnapshotError is AppendSkillMarketSnapshot with an error
+// result, used by the SkillMarket delta emitter so journal rows are only
+// discarded after the op was persisted (HA-1).
+func (s *Service) AppendSkillMarketSnapshotError(ctx context.Context, snap *skillmarket.Snapshot) error {
+	if snap == nil {
+		return nil
+	}
+	return s.appendSnapshotUpsertIfChanged(ctx, EntitySkillMarketSnapshot, "skillmarket", snap)
 }
 
 // AppendPetStoreSnapshot sends listing metadata, lifetime entitlements, and
@@ -3796,13 +4002,103 @@ func computeQuality(totalNodes int, reachablePeers int, maxLagSeconds int64, max
 	}
 }
 
-func marshalPayload(payload any) (string, string, error) {
-	data, err := json.Marshal(payload)
+const haMarshalBufferMaxPoolCap = 1 << 20
+
+var (
+	haMarshalBufferPool = sync.Pool{New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	}}
+	haMarshalEncoderPool = sync.Pool{New: func() any {
+		sink := &haMarshalEncoderSink{}
+		return &haPooledMarshalEncoder{enc: json.NewEncoder(sink), sink: sink}
+	}}
+)
+
+// haMarshalEncoderSink retargets a pooled encoding/json Encoder (which has no
+// Reset method) at whatever buffer the caller is currently using.
+type haMarshalEncoderSink struct {
+	buf *bytes.Buffer
+}
+
+func (s *haMarshalEncoderSink) Write(p []byte) (int, error) {
+	if s.buf == nil {
+		return len(p), nil
+	}
+	return s.buf.Write(p)
+}
+
+type haPooledMarshalEncoder struct {
+	enc  *json.Encoder
+	sink *haMarshalEncoderSink
+}
+
+func (e *haPooledMarshalEncoder) Encode(v any) error {
+	if e == nil || e.enc == nil {
+		return fmt.Errorf("ha marshal encoder is nil")
+	}
+	return e.enc.Encode(v)
+}
+
+func getHAPooledMarshalEncoder(buf *bytes.Buffer) *haPooledMarshalEncoder {
+	pe := haMarshalEncoderPool.Get().(*haPooledMarshalEncoder)
+	pe.sink.buf = buf
+	return pe
+}
+
+func putHAPooledMarshalEncoder(pe *haPooledMarshalEncoder) {
+	if pe == nil {
+		return
+	}
+	pe.sink.buf = nil
+	haMarshalEncoderPool.Put(pe)
+}
+
+func putHAMarshalBuffer(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > haMarshalBufferMaxPoolCap {
+		return
+	}
+	buf.Reset()
+	haMarshalBufferPool.Put(buf)
+}
+
+// jsonEncodedSizePooled returns the exact length json.Marshal would produce
+// for v without the per-call allocation. json.Encoder appends a trailing
+// newline, which is removed to match json.Marshal's byte count.
+func jsonEncodedSizePooled(v any) int {
+	buf := haMarshalBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := getHAPooledMarshalEncoder(buf)
+	err := enc.Encode(v)
+	putHAPooledMarshalEncoder(enc)
+	size := buf.Len()
+	if err == nil && size > 0 {
+		size--
+	}
+	putHAMarshalBuffer(buf)
 	if err != nil {
+		return 0
+	}
+	return size
+}
+
+func marshalPayload(payload any) (string, string, error) {
+	buf := haMarshalBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	enc := getHAPooledMarshalEncoder(buf)
+	err := enc.Encode(payload)
+	putHAPooledMarshalEncoder(enc)
+	if err != nil {
+		putHAMarshalBuffer(buf)
 		return "", "", err
 	}
+	data := buf.Bytes()
+	if n := len(data); n > 0 && data[n-1] == '\n' {
+		data = data[:n-1]
+	}
 	sum := sha256.Sum256(data)
-	return string(data), hex.EncodeToString(sum[:]), nil
+	payloadJSON := string(data)
+	putHAMarshalBuffer(buf)
+	return payloadJSON, hex.EncodeToString(sum[:]), nil
 }
 
 func newOpID(nodeID, entityType, entityID string, occurredAt time.Time) string {

@@ -136,6 +136,29 @@ func quantizeQ8ResidualAsm(dst *Q8Act, a []float32, src *Q8Act) bool { return fa
 
 func q8pAdd32Asm(dst, src []float32) bool { return false }
 
+//go:noescape
+func q8pEpi32NEON(dst, src, bias *float32, mode int)
+
+// q8pEpi32Asm runs the 32-wide bias/ReLU/accumulate store on NEON. mode bit0 =
+// relu, bit1 = accum (dst+src); bias is always non-nil here.
+func q8pEpi32Asm(dst, src, bias []float32, relu, accum bool) bool {
+	if len(dst) < 32 || len(src) < 32 || len(bias) < 32 {
+		return false
+	}
+	_ = dst[31]
+	_ = src[31]
+	_ = bias[31]
+	mode := 0
+	if relu {
+		mode |= 1
+	}
+	if accum {
+		mode |= 2
+	}
+	q8pEpi32NEON(&dst[0], &src[0], &bias[0], mode)
+	return true
+}
+
 func q8pTileTailAsm(out *[128]float32, act *Q8Act, w *Q8Packed, m0, p, rows int) bool {
 	return false
 }

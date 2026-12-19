@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { lightCodePreviewTheme } from '../CodePreviewPanel';
-import { LatexPreviewPanel, clearLatexEditorStateForTests, latexProgressMatches } from '../LatexPreviewPanel';
+import { LatexPreviewPanel, __latexCacheSnapshotForTests, __noteLatexSavedForTests, clearLatexEditorStateForTests, latexProgressMatches } from '../LatexPreviewPanel';
 
 const mocks = vi.hoisted(() => ({
     compile: vi.fn(),
@@ -31,6 +31,13 @@ describe('LatexPreviewPanel', () => {
         await act(async () => { await Promise.resolve(); });
         clearLatexEditorStateForTests();
         vi.clearAllMocks();
+    });
+
+    it('bounds remembered saved-content baselines per edited file', () => {
+        for (let i = 0; i < 90; i += 1) {
+            __noteLatexSavedForTests(`D:/paper\0file-${i}.tex`, `content-${i}`);
+        }
+        expect(__latexCacheSnapshotForTests().saved).toBeLessThanOrEqual(64);
     });
 
     it('compiles on open and shows the PDF', async () => {

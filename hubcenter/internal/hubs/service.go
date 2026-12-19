@@ -6,10 +6,12 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"log"
 	"net/http"
@@ -134,6 +136,20 @@ type hubUserLinkByHubLister interface {
 	ListByHubID(ctx context.Context, hubID string) ([]*store.HubUserLink, error)
 }
 
+// hubUserLinkBatchApplier applies a user-link diff in one transaction (P2-7):
+// an inventory sync that adds or removes several links must not open one
+// write transaction per link while holding the inventory lock.
+type hubUserLinkBatchApplier interface {
+	ApplyHubUserLinkChanges(ctx context.Context, deleteIDs []string, upserts []*store.HubUserLink) error
+}
+
+// hubUserLinkBatchEmailLister loads every link of many emails in one query so
+// the per-email administrator-managed check does not scale with inventory
+// size.
+type hubUserLinkBatchEmailLister interface {
+	ListByEmails(ctx context.Context, emails []string) ([]*store.HubUserLink, error)
+}
+
 type hubDomainRouteByHubLister interface {
 	ListByHubID(ctx context.Context, hubID string) ([]*store.HubDomainRoute, error)
 }
@@ -225,6 +241,10 @@ type HeartbeatHubUpdate struct {
 	CorporateEmailDomains []string
 	AcceptPublicSignup    *bool
 	Capabilities          map[string]any
+	// InventoryDigestOnly marks a steady-state slim heartbeat that omits the
+	// heavy inventory lists because the Hub's digest is unchanged since the
+	// last full inventory this endpoint acknowledged.
+	InventoryDigestOnly bool
 }
 
 // ViewerMachinePrincipal is the Hub-authenticated identity used when
@@ -381,6 +401,11 @@ type Service struct {
 	// routesDirty signals that hub routing data has changed and the in-memory
 	// route table should be rebuilt. When false, refreshRoutes is a no-op.
 	routesDirty atomic.Bool
+
+	// hubInstanceFingerprints caches the last non-timestamp fingerprint sent
+	// to HA for each hub, so a heartbeat that only refreshes last_seen_at does
+	// not append an empty BEGIN IMMEDIATE op on every tick.
+	hubInstanceFingerprints sync.Map // map[hubID string]string
 
 	// authCache caches hub secret digests and disabled flags for VerifyHubSecret.
 	// Writes and HA-applied hub changes invalidate entries via InvalidateHubAuth.
@@ -1038,109 +1063,160 @@ func (s *Service) AuthenticateViewerMachine(ctx context.Context, hubID, viewerTo
 	return &principal, nil
 }
 
+// HeartbeatResult carries per-heartbeat instructions HubCenter sends back to
+// the Hub alongside the normal response fields.
+type HeartbeatResult struct {
+	InventoryResendRequired bool
+	// Hub is the row read/updated by this heartbeat. The HTTP handler reuses
+	// it for the response blocks (digital employee authorization, visibility
+	// lock, allow_external_providers) instead of re-reading the same row (and
+	// its potentially large CapabilitiesJSON) three more times. Treat as
+	// read-only.
+	Hub *store.HubInstance
+}
+
 func (s *Service) HeartbeatHubWithSecret(ctx context.Context, hubID, rawSecret string, invitationCodeRequired *bool, update *HeartbeatHubUpdate) error {
-	hub, err := s.registerHeartbeatHub(ctx, hubID, rawSecret, invitationCodeRequired, update)
+	_, err := s.HeartbeatHubWithSecretResult(ctx, hubID, rawSecret, invitationCodeRequired, update)
+	return err
+}
+
+// HeartbeatHubWithSecretResult is HeartbeatHubWithSecret plus the response
+// instructions derived from the heartbeat update.
+func (s *Service) HeartbeatHubWithSecretResult(ctx context.Context, hubID, rawSecret string, invitationCodeRequired *bool, update *HeartbeatHubUpdate) (*HeartbeatResult, error) {
+	hub, resendInventory, err := s.registerHeartbeatHub(ctx, hubID, rawSecret, invitationCodeRequired, update)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if hub.IsDisabled || hub.Status == "disabled" {
-		return ErrHubDisabled
+		return nil, ErrHubDisabled
 	}
 	if s.sync != nil {
 		s.sync.SyncHubHeartbeat(ctx, hub)
 	}
 	s.refreshRoutes(ctx)
-	return nil
+	return &HeartbeatResult{InventoryResendRequired: resendInventory, Hub: hub}, nil
 }
 
 // registerHeartbeatHub authenticates the hub and folds the heartbeat update
 // into storage. tenantAdminInventoryMu serializes the capabilities
 // read-modify-write and the inventory reconciliation with direct administrator
 // updates (see SyncHubTenantAdminLink); HA replication and route refresh run
-// outside the lock in HeartbeatHubWithSecret.
-func (s *Service) registerHeartbeatHub(ctx context.Context, hubID, rawSecret string, invitationCodeRequired *bool, update *HeartbeatHubUpdate) (*store.HubInstance, error) {
-	s.tenantAdminInventoryMu.Lock()
-	defer s.tenantAdminInventoryMu.Unlock()
+// outside the lock in HeartbeatHubWithSecret. The second result asks the Hub
+// to resend its full inventory on the next heartbeat.
+func (s *Service) registerHeartbeatHub(ctx context.Context, hubID, rawSecret string, invitationCodeRequired *bool, update *HeartbeatHubUpdate) (*store.HubInstance, bool, error) {
+	// Read and authenticate outside the inventory lock. The steady-state fast
+	// path (registration fields and capabilities unchanged) never touches
+	// tenant inventory, so it must not serialize on the process-wide lock.
 	hub, err := s.hubs.GetByID(ctx, hubID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if hub == nil {
 		if s.sync != nil {
-			return nil, ErrHubNotReadyOnNode
+			return nil, false, ErrHubNotReadyOnNode
 		}
-		return nil, ErrHubUnauthorized
+		return nil, false, ErrHubUnauthorized
 	}
 	// P0 (2026-09-09 review): the previous guard short-circuited on an empty
-	// secret, so a heartbeat that simply omitted `hub_secret` was treated as
+	// secret, so a heartbeat that simply omitted hub_secret was treated as
 	// authenticated. That let an unauthenticated caller rewrite the hub
 	// registration (base_url/host/port/visibility) and have the real hub's
 	// viewer tokens POSTed to an attacker-controlled URL. Align with the
 	// other call sites: an empty secret is always unauthorized.
 	if rawSecret == "" || hub.HubSecretHash != hashToken(rawSecret) {
-		return nil, ErrHubUnauthorized
+		return nil, false, ErrHubUnauthorized
 	}
 	if hub.Status == "pending_confirmation" {
-		return nil, ErrHubPendingConfirmation
+		return nil, false, ErrHubPendingConfirmation
 	}
 
 	now := time.Now()
 	if update != nil {
-		var capabilities map[string]any
-		corporateEmailDomains := normalizeCorporateEmailDomains(update.CorporateEmailDomains)
-		corporateEmailDomain := normalizeCorporateEmailDomain(update.CorporateEmailDomain)
-		if len(corporateEmailDomains) == 0 && corporateEmailDomain != "" {
-			corporateEmailDomains = []string{corporateEmailDomain}
+		candidate := *hub
+		plan, err := applyHeartbeatUpdateToHub(&candidate, update, now)
+		if err != nil {
+			return nil, false, err
 		}
-		if len(corporateEmailDomains) > 0 {
-			corporateEmailDomain = corporateEmailDomains[0]
-		}
-		acceptPublicSignup := hub.AcceptPublicSignup
-		if update.AcceptPublicSignup != nil {
-			acceptPublicSignup = *update.AcceptPublicSignup
-		}
-		hub.BaseURL = strings.TrimRight(strings.TrimSpace(update.BaseURL), "/")
-		hub.Host = strings.TrimSpace(update.Host)
-		hub.Port = update.Port
-		applyReportedVisibility(hub, update.Visibility)
-		hub.EnrollmentMode = normalizeEnrollmentMode(update.EnrollmentMode)
-		hub.CorporateEmailDomain = corporateEmailDomain
-		hub.AcceptPublicSignup = acceptPublicSignup
-		applyTenantAdminInventory := false
-		if update.Capabilities != nil {
-			capabilities = capabilitiesWithCorporateEmailDomains(update.Capabilities, corporateEmailDomains, corporateEmailDomain)
-			existingCapabilities := hubCapabilities(hub)
-			applyTenantAdminInventory = shouldApplyTenantAdminInventory(existingCapabilities, capabilities)
-			if !applyTenantAdminInventory {
-				preserveTenantAdminInventoryCapabilities(capabilities, existingCapabilities)
-			}
-			capJSON, err := json.Marshal(capabilities)
+		if sameHubRegistration(hub, &candidate) {
+			// The unlocked read above may already be stale: a concurrent
+			// administrator update or registration write holds the inventory
+			// lock and can change the row before the route/HA side effects
+			// run. Re-read once; only if the row is still identical may the
+			// fast path act on it, otherwise fall through to the locked slow
+			// path, which re-applies the update on the current row.
+			latest, err := s.hubs.GetByID(ctx, hubID)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			hub.CapabilitiesJSON = string(capJSON)
+			if latest == nil {
+				if s.sync != nil {
+					return nil, false, ErrHubNotReadyOnNode
+				}
+				return nil, false, ErrHubUnauthorized
+			}
+			if rawSecret == "" || latest.HubSecretHash != hashToken(rawSecret) {
+				return nil, false, ErrHubUnauthorized
+			}
+			if latest.Status == "pending_confirmation" {
+				return nil, false, ErrHubPendingConfirmation
+			}
+			if sameHubRegistration(latest, hub) {
+				finished, err := s.finishUnchangedHeartbeat(ctx, latest, plan, invitationCodeRequired, now)
+				if err != nil {
+					return nil, false, err
+				}
+				return finished, plan != nil && plan.inventoryResendRequired, nil
+			}
 		}
-		hub.LastSeenAt = &now
-		hub.UpdatedAt = now
-		if hub.IsDisabled || hub.Status == "disabled" {
-			hub.Status = "disabled"
-		} else {
-			hub.Status = "online"
+	}
+
+	// Registration or capability state changed: serialize the read-modify-
+	// write and the inventory reconciliation with direct administrator updates
+	// (see SyncHubTenantAdminLink).
+	s.tenantAdminInventoryMu.Lock()
+	defer s.tenantAdminInventoryMu.Unlock()
+	hub, err = s.hubs.GetByID(ctx, hubID)
+	if err != nil {
+		return nil, false, err
+	}
+	if hub == nil {
+		if s.sync != nil {
+			return nil, false, ErrHubNotReadyOnNode
 		}
+		return nil, false, ErrHubUnauthorized
+	}
+	if rawSecret == "" || hub.HubSecretHash != hashToken(rawSecret) {
+		return nil, false, ErrHubUnauthorized
+	}
+	if hub.Status == "pending_confirmation" {
+		return nil, false, ErrHubPendingConfirmation
+	}
+
+	now = time.Now()
+	resendInventory := false
+	if update != nil {
+		originalCapabilitiesJSON := hub.CapabilitiesJSON
+		plan, err := applyHeartbeatUpdateToHub(hub, update, now)
+		if err != nil {
+			return nil, false, err
+		}
+		resendInventory = plan.inventoryResendRequired
 		if err := s.updateHubRegistration(ctx, hub); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		s.recordHubInstance(ctx, hub)
-		if err := s.syncDomainRoutes(ctx, hub, corporateEmailDomains, now); err != nil {
-			return nil, err
+		if err := s.syncDomainRoutesWithCapabilities(ctx, hub, plan.corporateEmailDomains, now, plan.capabilitiesForDomains); err != nil {
+			return nil, false, err
 		}
-		if update.Capabilities != nil {
-			if applyTenantAdminInventory {
-				if err := s.syncHubUserInventoriesFromCapabilities(ctx, hub.ID, capabilities, now); err != nil {
-					return nil, err
+		// Identical capability JSON means the reported inventories did not
+		// change; skip the per-email reconciliation (the expensive path).
+		if update.Capabilities != nil && hub.CapabilitiesJSON != originalCapabilitiesJSON && !plan.skipInventorySync {
+			if plan.applyTenantAdminInventory {
+				if err := s.syncHubUserInventoriesFromCapabilities(ctx, hub.ID, plan.capabilities, now); err != nil {
+					return nil, false, err
 				}
-			} else if err := s.syncHubTenantUserEmailInventory(ctx, hub.ID, tenantUserEmailCapabilityMap(capabilities), now); err != nil {
-				return nil, err
+			} else if err := s.syncHubTenantUserEmailInventory(ctx, hub.ID, tenantUserEmailCapabilityMap(plan.capabilities), now); err != nil {
+				return nil, false, err
 			}
 		}
 	}
@@ -1150,7 +1226,7 @@ func (s *Service) registerHeartbeatHub(ctx context.Context, hubID, rawSecret str
 	// so the next update==nil heartbeat won't write again immediately.
 	if update == nil && s.shouldWriteHeartbeat(hubID) {
 		if err := s.hubs.UpdateHeartbeat(ctx, hubID, now); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		hub.LastSeenAt = &now
 	} else if update != nil {
@@ -1160,10 +1236,198 @@ func (s *Service) registerHeartbeatHub(ctx context.Context, hubID, rawSecret str
 	}
 	if invitationCodeRequired != nil {
 		if err := s.hubs.UpdateInvitationCodeRequired(ctx, hubID, *invitationCodeRequired, now); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	if err := s.ensureDefaultHubRegistrationPolicy(ctx, hubID); err != nil {
+		return nil, false, err
+	}
+	return hub, resendInventory, nil
+}
+
+// heartbeatUpdatePlan carries the derived fields of a heartbeat update so the
+// local write, route sync and inventory reconciliation agree on them.
+type heartbeatUpdatePlan struct {
+	corporateEmailDomains []string
+	// capabilities is populated only when the stored CapabilitiesJSON is
+	// actually rewritten (or needs reconciliation). It stays nil when the
+	// stored row is unchanged (the slim digest path leaves heavy lists
+	// undecoded) and when a resend is requested; the unchanged-row branch
+	// never reads it.
+	capabilities              map[string]any
+	applyTenantAdminInventory bool
+	skipInventorySync         bool
+	inventoryResendRequired   bool
+	// capabilitiesForDomains is the capabilities view route maintenance
+	// needs (tenant_domains/tenant_domain_source). Digest-only heartbeats
+	// already parsed the non-inventory keys and changed capabilities reuse
+	// the freshly applied map, so syncDomainRoutes does not parse the stored
+	// JSON again (and never expands the heavy email lists on a steady-state
+	// heartbeat). Nil means the route sync parses the stored row itself.
+	capabilitiesForDomains map[string]any
+}
+
+// applyHeartbeatUpdateToHub folds a heartbeat update into hub without any
+// I/O. The fast path runs it on a copy to detect an unchanged heartbeat; the
+// slow path runs it on the locked row.
+func applyHeartbeatUpdateToHub(hub *store.HubInstance, update *HeartbeatHubUpdate, now time.Time) (*heartbeatUpdatePlan, error) {
+	plan := &heartbeatUpdatePlan{}
+	if update == nil || hub == nil {
+		return plan, nil
+	}
+	corporateEmailDomains := normalizeCorporateEmailDomains(update.CorporateEmailDomains)
+	corporateEmailDomain := normalizeCorporateEmailDomain(update.CorporateEmailDomain)
+	if len(corporateEmailDomains) == 0 && corporateEmailDomain != "" {
+		corporateEmailDomains = []string{corporateEmailDomain}
+	}
+	if len(corporateEmailDomains) > 0 {
+		corporateEmailDomain = corporateEmailDomains[0]
+	}
+	plan.corporateEmailDomains = corporateEmailDomains
+	acceptPublicSignup := hub.AcceptPublicSignup
+	if update.AcceptPublicSignup != nil {
+		acceptPublicSignup = *update.AcceptPublicSignup
+	}
+	hub.BaseURL = strings.TrimRight(strings.TrimSpace(update.BaseURL), "/")
+	hub.Host = strings.TrimSpace(update.Host)
+	hub.Port = update.Port
+	applyReportedVisibility(hub, update.Visibility)
+	hub.EnrollmentMode = normalizeEnrollmentMode(update.EnrollmentMode)
+	hub.CorporateEmailDomain = corporateEmailDomain
+	hub.AcceptPublicSignup = acceptPublicSignup
+	if update.Capabilities != nil {
+		incomingCapabilities := update.Capabilities
+		digestOnly := update.InventoryDigestOnly
+		handledSlim := false
+		if digestOnly {
+			// Steady-state digest-only heartbeats carry no heavy lists. Match
+			// them against the stored row without decoding the stored lists;
+			// only a non-heavy difference falls through to the full path.
+			switch tryApplyDigestOnlyCapabilities(hub.CapabilitiesJSON, incomingCapabilities, corporateEmailDomains, corporateEmailDomain, plan) {
+			case digestOnlyUnchanged, digestOnlyResend:
+				handledSlim = true
+			}
+		}
+		if !handledSlim {
+			existingCapabilities := hubCapabilities(hub)
+			sharded, _ := incomingCapabilities[InventoryShardedCapabilityKey].(bool)
+			applyCapabilities := true
+			if digestOnly && !digestOnlyInventoryMatches(existingCapabilities, incomingCapabilities) {
+				// The Hub referenced a digest this node cannot confirm against its
+				// stored row (mixed-version failover, lost inventory upload, ...).
+				// Leave the stored capabilities untouched and ask the Hub to resend
+				// the full inventory on its next heartbeat rather than applying a
+				// slim payload whose lists are absent.
+				applyCapabilities = false
+				plan.skipInventorySync = true
+				plan.inventoryResendRequired = true
+			} else if digestOnly || sharded {
+				merged, hasInventory := mergeShardedHeartbeatCapabilities(incomingCapabilities, existingCapabilities)
+				incomingCapabilities = merged
+				if !hasInventory {
+					// The chunked inventory upload has not landed yet. Never treat
+					// the omitted lists as an empty authoritative inventory.
+					plan.skipInventorySync = true
+					plan.inventoryResendRequired = true
+				}
+			}
+			if applyCapabilities {
+				capabilities := capabilitiesWithCorporateEmailDomains(incomingCapabilities, corporateEmailDomains, corporateEmailDomain)
+				applyTenantAdminInventory := shouldApplyTenantAdminInventory(existingCapabilities, capabilities)
+				if !applyTenantAdminInventory {
+					preserveTenantAdminInventoryCapabilities(capabilities, existingCapabilities)
+				}
+				// The steady-state heartbeat usually reports capabilities that are
+				// semantically identical to the stored row (digest-only slim
+				// heartbeats always do). Keep the stored JSON string in that case
+				// instead of re-encoding the full inventory on every heartbeat.
+				if strings.TrimSpace(hub.CapabilitiesJSON) == "" || !capabilitiesJSONEqual(existingCapabilities, capabilities) {
+					capJSON, err := json.Marshal(capabilities)
+					if err != nil {
+						return nil, err
+					}
+					hub.CapabilitiesJSON = string(capJSON)
+				}
+				plan.capabilities = capabilities
+				plan.applyTenantAdminInventory = applyTenantAdminInventory
+				plan.capabilitiesForDomains = capabilities
+			}
+		}
+	}
+	hub.LastSeenAt = &now
+	hub.UpdatedAt = now
+	if hub.IsDisabled || hub.Status == "disabled" {
+		hub.Status = "disabled"
+	} else {
+		hub.Status = "online"
+	}
+	return plan, nil
+}
+
+// sameHubRegistration compares the fields a heartbeat update can change,
+// ignoring the timestamps every heartbeat refreshes.
+func sameHubRegistration(a, b *store.HubInstance) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	left, right := *a, *b
+	left.LastSeenAt, right.LastSeenAt = nil, nil
+	left.UpdatedAt, right.UpdatedAt = time.Time{}, time.Time{}
+	// Two independent reads of the same stored row can yield distinct
+	// *time.Location values for the same instant, so compare the remaining
+	// timestamps by instant and clear them before the structural compare.
+	if !left.CreatedAt.Equal(right.CreatedAt) {
+		return false
+	}
+	left.CreatedAt, right.CreatedAt = time.Time{}, time.Time{}
+	if !sameOptionalTime(left.DigitalEmployeeAuthorizationExpiresAt, right.DigitalEmployeeAuthorizationExpiresAt) {
+		return false
+	}
+	left.DigitalEmployeeAuthorizationExpiresAt, right.DigitalEmployeeAuthorizationExpiresAt = nil, nil
+	// Comparing the structs directly avoids encoding (and escaping) the whole
+	// registration row, including a potentially large CapabilitiesJSON string,
+	// on every steady-state heartbeat.
+	return reflect.DeepEqual(&left, &right)
+}
+
+func sameOptionalTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
+}
+
+// finishUnchangedHeartbeat handles a heartbeat that does not alter any
+// registration field: it only refreshes last_seen_at (throttled, coalesced),
+// applies a changed invitation-code flag, and runs the zero-write fast paths
+// for the hub instance op and domain routes.
+func (s *Service) finishUnchangedHeartbeat(ctx context.Context, hub *store.HubInstance, plan *heartbeatUpdatePlan, invitationCodeRequired *bool, now time.Time) (*store.HubInstance, error) {
+	if hub == nil {
+		return nil, ErrHubUnauthorized
+	}
+	if s.shouldWriteHeartbeat(hub.ID) {
+		if err := s.hubs.UpdateHeartbeat(ctx, hub.ID, now); err != nil {
+			return nil, err
+		}
+		hub.LastSeenAt = &now
+	}
+	if invitationCodeRequired != nil && hub.InvitationCodeRequired != *invitationCodeRequired {
+		if err := s.hubs.UpdateInvitationCodeRequired(ctx, hub.ID, *invitationCodeRequired, now); err != nil {
+			return nil, err
+		}
+		hub.InvitationCodeRequired = *invitationCodeRequired
+	}
+	s.recordHubInstance(ctx, hub)
+	var domains []string
+	var domainCapabilities map[string]any
+	if plan != nil {
+		domains = plan.corporateEmailDomains
+		domainCapabilities = plan.capabilitiesForDomains
+	}
+	if err := s.syncDomainRoutesWithCapabilities(ctx, hub, domains, now, domainCapabilities); err != nil {
+		return nil, err
+	}
+	if err := s.ensureDefaultHubRegistrationPolicy(ctx, hub.ID); err != nil {
 		return nil, err
 	}
 	return hub, nil
@@ -1274,7 +1538,7 @@ func (s *Service) ResolveHubTenantDisplayNames(ctx context.Context, hubID, tenan
 	if hubName == "" {
 		hubName = strings.TrimSpace(hub.ID)
 	}
-	return hubName, tenantDashboardName(hubCapabilities(hub), tenantID)
+	return hubName, tenantDashboardName(hubCapabilitiesSlimOrFull(hub), tenantID)
 }
 
 func (s *Service) ListEnterpriseMailDomains(ctx context.Context) ([]EnterpriseMailDomainItem, error) {
@@ -1346,7 +1610,7 @@ func (s *Service) dashboardRouteDomains(ctx context.Context, hubs []*store.HubIn
 			continue
 		}
 		hubID := strings.TrimSpace(hub.ID)
-		capsByHub[hubID] = hubCapabilities(hub)
+		capsByHub[hubID] = hubCapabilitiesSlimOrFull(hub)
 		hubByID[hubID] = hub
 	}
 	routes, err := s.routes.ListAll(ctx)
@@ -2799,6 +3063,20 @@ func (s *Service) HubDigitalEmployeeAuthorizations(ctx context.Context, hubID st
 	if hub == nil {
 		return nil, ErrHubNotFound
 	}
+	return s.hubDigitalEmployeeAuthorizations(ctx, hubID, hub)
+}
+
+// HubDigitalEmployeeAuthorizationsForHub builds the heartbeat authorization
+// block from an already loaded hub row (see HeartbeatResult.Hub), avoiding a
+// second row read and capabilities JSON parse on every heartbeat.
+func (s *Service) HubDigitalEmployeeAuthorizationsForHub(ctx context.Context, hub *store.HubInstance) (map[string]*corelib.DigitalEmployeeAuthorization, error) {
+	if hub == nil {
+		return nil, ErrHubNotFound
+	}
+	return s.hubDigitalEmployeeAuthorizations(ctx, hub.ID, hub)
+}
+
+func (s *Service) hubDigitalEmployeeAuthorizations(ctx context.Context, hubID string, hub *store.HubInstance) (map[string]*corelib.DigitalEmployeeAuthorization, error) {
 	out := map[string]*corelib.DigitalEmployeeAuthorization{}
 	now := time.Now().UTC()
 	// If authorization was never configured on this node (all fields at default),
@@ -3022,11 +3300,20 @@ func (s *Service) HubVisibilityAuthority(ctx context.Context, hubID string) (*Hu
 	if err != nil || hub == nil {
 		return nil, err
 	}
+	return s.HubVisibilityAuthorityForHub(hub), nil
+}
+
+// HubVisibilityAuthorityForHub builds the heartbeat visibility block from an
+// already loaded hub row.
+func (s *Service) HubVisibilityAuthorityForHub(hub *store.HubInstance) *HubVisibilityAuthority {
+	if hub == nil {
+		return nil
+	}
 	out := &HubVisibilityAuthority{Visibility: hub.Visibility, Locked: hub.VisibilityLocked}
 	if hub.VisibilityLocked {
 		out.LockedBy = hub.VisibilityLockedBy
 	}
-	return out, nil
+	return out
 }
 
 func (s *Service) UpdateVisibility(ctx context.Context, hubID, visibility, lockedBy string) error {
@@ -3274,6 +3561,13 @@ func listHubUserLinksByHub(ctx context.Context, repo store.HubUserLinkRepository
 		}
 	}
 	return out, nil
+}
+
+// hubDomainRouteBatchApplier is implemented by route repositories that can
+// apply a set of deletes and upserts in one transaction (P2-9). Callers fall
+// back to per-row writes when the repository does not implement it.
+type hubDomainRouteBatchApplier interface {
+	ApplyHubDomainRouteChanges(ctx context.Context, deleteIDs []string, upserts []*store.HubDomainRoute) error
 }
 
 func listHubDomainRoutesByHub(ctx context.Context, repo store.HubDomainRouteRepository, hubID string) ([]*store.HubDomainRoute, error) {
@@ -3948,8 +4242,24 @@ func (s *Service) syncHubTenantUserEmailInventory(ctx context.Context, hubID str
 	if err != nil {
 		return err
 	}
+	// P2-7: load the hub's links once and diff against the desired inventory
+	// instead of ListByEmail + Upsert + HA append for every email on every
+	// capability change.
+	existingLinks, err := listHubUserLinksByHub(ctx, s.links, hubID)
+	if err != nil {
+		return err
+	}
+	existingByID := make(map[string]*store.HubUserLink, len(existingLinks))
+	for _, item := range existingLinks {
+		if item != nil {
+			existingByID[item.ID] = item
+		}
+	}
 	seen := map[string]struct{}{}
 	seenByTenant := map[string]map[string]struct{}{}
+	desiredIDs := map[string]struct{}{}
+	candidates := make([]*store.HubUserLink, 0)
+	removedIDs := map[string]struct{}{}
 	for tenantID, emails := range tenantEmails {
 		tenantID = normalizeHubSyncTenantID(tenantID)
 		if seenByTenant[tenantID] == nil {
@@ -3962,13 +4272,17 @@ func (s *Service) syncHubTenantUserEmailInventory(ctx context.Context, hubID str
 			}
 			allowed := routeChecker.allowed(hubID, tenantID, email)
 			if !allowed {
-				if removed, err := s.deleteHubUserLinksByScope(ctx, hubID, tenantID, email); err != nil {
+				removed, err := s.deleteHubUserLinksByScope(ctx, hubID, tenantID, email)
+				if err != nil {
 					return err
-				} else if s.sync != nil {
-					for _, item := range removed {
-						if item != nil {
-							s.sync.DeleteHubUserLink(ctx, item.ID)
-						}
+				}
+				for _, item := range removed {
+					if item == nil {
+						continue
+					}
+					removedIDs[item.ID] = struct{}{}
+					if s.sync != nil {
+						s.sync.DeleteHubUserLink(ctx, item.ID)
 					}
 				}
 				continue
@@ -3980,44 +4294,52 @@ func (s *Service) syncHubTenantUserEmailInventory(ctx context.Context, hubID str
 			seen[seenKey] = struct{}{}
 			seenByTenant[tenantID][email] = struct{}{}
 
-			items, err := s.links.ListByEmail(ctx, email)
-			if err != nil {
-				return err
-			}
-			adminManaged := false
-			for _, item := range items {
-				if isAdminMigrationUserLink(item) {
-					adminManaged = true
-					break
+			linkID := primaryUserLinkIDForTenant(hubID, tenantID, email)
+			desiredIDs[linkID] = struct{}{}
+			want := &store.HubUserLink{ID: linkID, HubID: hubID, TenantID: tenantID, Email: email, IsDefault: false, CreatedAt: now, UpdatedAt: now}
+			if current := existingByID[linkID]; current != nil {
+				if hubUserLinkMatchesInventory(current, want) {
+					continue
 				}
-				if item != nil && isAdminUserLink(item) && normalizeHubSyncTenantID(item.TenantID) == tenantID {
-					adminManaged = true
-					break
-				}
+				want.CreatedAt = current.CreatedAt
 			}
-			if adminManaged {
-				continue
-			}
+			candidates = append(candidates, want)
+		}
+	}
 
-			link := &store.HubUserLink{ID: primaryUserLinkIDForTenant(hubID, tenantID, email), HubID: hubID, TenantID: tenantID, Email: email, IsDefault: false, CreatedAt: now, UpdatedAt: now}
-			if err := s.links.Upsert(ctx, link); err != nil {
-				return err
-			}
-			if s.sync != nil {
-				s.sync.AppendHubUserLink(ctx, link)
+	upserts := candidates
+	if len(candidates) > 0 {
+		migrationEmails, adminTenantEmails, err := s.adminManagedUserLinkEmails(ctx, candidates)
+		if err != nil {
+			return err
+		}
+		if len(migrationEmails) > 0 || len(adminTenantEmails) > 0 {
+			upserts = make([]*store.HubUserLink, 0, len(candidates))
+			for _, want := range candidates {
+				email := normalizeEmail(want.Email)
+				if _, blocked := migrationEmails[email]; blocked {
+					continue
+				}
+				if _, blocked := adminTenantEmails[normalizeHubSyncTenantID(want.TenantID)+"\x00"+email]; blocked {
+					continue
+				}
+				upserts = append(upserts, want)
 			}
 		}
 	}
 
-	items, err := listHubUserLinksByHub(ctx, s.links, hubID)
-	if err != nil {
-		return err
-	}
-	for _, item := range items {
+	deleteIDs := make([]string, 0)
+	for _, item := range existingLinks {
 		if item == nil || strings.TrimSpace(item.HubID) != strings.TrimSpace(hubID) || isOwnerLink(item) || isAdminUserLink(item) {
 			continue
 		}
 		if !strings.HasPrefix(strings.TrimSpace(item.ID), "hul_user_"+strings.TrimSpace(hubID)+"_") {
+			continue
+		}
+		if _, ok := removedIDs[item.ID]; ok {
+			continue
+		}
+		if _, ok := desiredIDs[item.ID]; ok {
 			continue
 		}
 		tenantID := normalizeHubSyncTenantID(item.TenantID)
@@ -4028,14 +4350,9 @@ func (s *Service) syncHubTenantUserEmailInventory(ctx context.Context, hubID str
 		if _, ok := seenEmails[normalizeEmail(item.Email)]; ok {
 			continue
 		}
-		if err := s.links.DeleteByID(ctx, item.ID); err != nil {
-			return err
-		}
-		if s.sync != nil {
-			s.sync.DeleteHubUserLink(ctx, item.ID)
-		}
+		deleteIDs = append(deleteIDs, item.ID)
 	}
-	return nil
+	return s.applyHubUserLinkChanges(ctx, deleteIDs, upserts)
 }
 
 // syncHubTenantAdminEmailInventory records Hub-reported tenant administrators
@@ -4051,7 +4368,20 @@ func (s *Service) syncHubTenantAdminEmailInventory(ctx context.Context, hubID st
 	if s.links == nil || strings.TrimSpace(hubID) == "" {
 		return nil
 	}
+	existingLinks, err := listHubUserLinksByHub(ctx, s.links, hubID)
+	if err != nil {
+		return err
+	}
+	existingByID := make(map[string]*store.HubUserLink, len(existingLinks))
+	for _, item := range existingLinks {
+		if item != nil {
+			existingByID[item.ID] = item
+		}
+	}
 	seenByTenant := map[string]map[string]struct{}{}
+	upserts := make([]*store.HubUserLink, 0)
+	legacyDeletes := map[string]struct{}{}
+	deleteIDs := make([]string, 0)
 	for tenantID, emails := range tenantAdmins {
 		tenantID = normalizeHubSyncTenantID(tenantID)
 		if seenByTenant[tenantID] == nil {
@@ -4062,32 +4392,34 @@ func (s *Service) syncHubTenantAdminEmailInventory(ctx context.Context, hubID st
 			if email == "" {
 				continue
 			}
-			seenByTenant[tenantID][email] = struct{}{}
-			link := &store.HubUserLink{ID: hubTenantAdminLinkIDForTenant(hubID, tenantID, email), HubID: hubID, TenantID: tenantID, Email: email, IsDefault: false, CreatedAt: now, UpdatedAt: now}
-			if err := s.links.Upsert(ctx, link); err != nil {
-				return err
+			if _, duplicate := seenByTenant[tenantID][email]; duplicate {
+				continue
 			}
-			if s.sync != nil {
-				s.sync.AppendHubUserLink(ctx, link)
+			seenByTenant[tenantID][email] = struct{}{}
+			want := &store.HubUserLink{ID: hubTenantAdminLinkIDForTenant(hubID, tenantID, email), HubID: hubID, TenantID: tenantID, Email: email, IsDefault: false, CreatedAt: now, UpdatedAt: now}
+			if current := existingByID[want.ID]; current != nil {
+				if !hubUserLinkMatchesInventory(current, want) {
+					want.CreatedAt = current.CreatedAt
+					upserts = append(upserts, want)
+				}
+			} else {
+				upserts = append(upserts, want)
 			}
 			if containsNormalizedEmail(tenantUsers[tenantID], email) {
 				continue
 			}
 			legacyID := primaryUserLinkIDForTenant(hubID, tenantID, email)
-			if err := s.links.DeleteByID(ctx, legacyID); err != nil {
-				return err
+			if _, exists := existingByID[legacyID]; !exists {
+				continue
 			}
-			if s.sync != nil {
-				s.sync.DeleteHubUserLink(ctx, legacyID)
+			if _, queued := legacyDeletes[legacyID]; queued {
+				continue
 			}
+			legacyDeletes[legacyID] = struct{}{}
+			deleteIDs = append(deleteIDs, legacyID)
 		}
 	}
-
-	items, err := listHubUserLinksByHub(ctx, s.links, hubID)
-	if err != nil {
-		return err
-	}
-	for _, item := range items {
+	for _, item := range existingLinks {
 		if item == nil || strings.TrimSpace(item.HubID) != strings.TrimSpace(hubID) || !isHubTenantAdminLink(item) {
 			continue
 		}
@@ -4095,11 +4427,113 @@ func (s *Service) syncHubTenantAdminEmailInventory(ctx context.Context, hubID st
 		if _, ok := seenByTenant[tenantID][normalizeEmail(item.Email)]; ok {
 			continue
 		}
-		if err := s.links.DeleteByID(ctx, item.ID); err != nil {
+		if _, queued := legacyDeletes[item.ID]; queued {
+			continue
+		}
+		deleteIDs = append(deleteIDs, item.ID)
+	}
+	return s.applyHubUserLinkChanges(ctx, deleteIDs, upserts)
+}
+func hubUserLinkMatchesInventory(current, want *store.HubUserLink) bool {
+	if current == nil || want == nil {
+		return current == want
+	}
+	return strings.TrimSpace(current.HubID) == strings.TrimSpace(want.HubID) &&
+		normalizeHubSyncTenantID(current.TenantID) == normalizeHubSyncTenantID(want.TenantID) &&
+		normalizeEmail(current.Email) == normalizeEmail(want.Email) &&
+		current.IsDefault == want.IsDefault
+}
+
+// adminManagedUserLinkEmails resolves the administrator-managed links of the
+// candidate emails with one batch query when the repository supports it, and
+// falls back to ListByEmail otherwise. The result mirrors the previous
+// per-email checks: an admin migration link blocks every tenant, an admin user
+// link blocks only its own tenant.
+func (s *Service) adminManagedUserLinkEmails(ctx context.Context, candidates []*store.HubUserLink) (map[string]struct{}, map[string]struct{}, error) {
+	migrationEmails := map[string]struct{}{}
+	adminTenantEmails := map[string]struct{}{}
+	if len(candidates) == 0 {
+		return migrationEmails, adminTenantEmails, nil
+	}
+	seenEmails := map[string]struct{}{}
+	emails := make([]string, 0, len(candidates))
+	for _, want := range candidates {
+		if want == nil {
+			continue
+		}
+		email := normalizeEmail(want.Email)
+		if email == "" {
+			continue
+		}
+		if _, ok := seenEmails[email]; ok {
+			continue
+		}
+		seenEmails[email] = struct{}{}
+		emails = append(emails, email)
+	}
+	var items []*store.HubUserLink
+	if lister, ok := s.links.(hubUserLinkBatchEmailLister); ok {
+		batch, err := lister.ListByEmails(ctx, emails)
+		if err != nil {
+			return nil, nil, err
+		}
+		items = batch
+	} else {
+		for _, email := range emails {
+			batch, err := s.links.ListByEmail(ctx, email)
+			if err != nil {
+				return nil, nil, err
+			}
+			items = append(items, batch...)
+		}
+	}
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		email := normalizeEmail(item.Email)
+		if email == "" {
+			continue
+		}
+		if isAdminMigrationUserLink(item) {
+			migrationEmails[email] = struct{}{}
+			continue
+		}
+		if isAdminUserLink(item) {
+			adminTenantEmails[normalizeHubSyncTenantID(item.TenantID)+"\x00"+email] = struct{}{}
+		}
+	}
+	return migrationEmails, adminTenantEmails, nil
+}
+
+// applyHubUserLinkChanges commits the link diff in one transaction when the
+// repository supports it and emits HA ops only after the rows committed.
+func (s *Service) applyHubUserLinkChanges(ctx context.Context, deleteIDs []string, upserts []*store.HubUserLink) error {
+	if len(deleteIDs) == 0 && len(upserts) == 0 {
+		return nil
+	}
+	if batch, ok := s.links.(hubUserLinkBatchApplier); ok {
+		if err := batch.ApplyHubUserLinkChanges(ctx, deleteIDs, upserts); err != nil {
 			return err
 		}
-		if s.sync != nil {
-			s.sync.DeleteHubUserLink(ctx, item.ID)
+	} else {
+		for _, link := range upserts {
+			if err := s.links.Upsert(ctx, link); err != nil {
+				return err
+			}
+		}
+		for _, id := range deleteIDs {
+			if err := s.links.DeleteByID(ctx, id); err != nil {
+				return err
+			}
+		}
+	}
+	if s.sync != nil {
+		for _, link := range upserts {
+			s.sync.AppendHubUserLink(ctx, link)
+		}
+		for _, id := range deleteIDs {
+			s.sync.DeleteHubUserLink(ctx, id)
 		}
 	}
 	return nil
@@ -4396,6 +4830,32 @@ func hubCapabilities(hub *store.HubInstance) map[string]any {
 	return caps
 }
 
+// hubCapabilitiesSlim decodes only the non-inventory capability keys of the
+// stored row (see parseStoredCapabilitiesSlim). ok is false for empty or
+// malformed documents so the caller can fall back to the full decoder and
+// keep its exact behavior.
+func hubCapabilitiesSlim(hub *store.HubInstance) (map[string]any, bool) {
+	if hub == nil || strings.TrimSpace(hub.CapabilitiesJSON) == "" {
+		return nil, false
+	}
+	stored, ok := parseStoredCapabilitiesSlim(hub.CapabilitiesJSON)
+	if !ok {
+		return nil, false
+	}
+	return stored.values, true
+}
+
+// hubCapabilitiesSlimOrFull prefers the selective parser so read-only callers
+// that only need non-inventory keys (branding, domain routes, tenant names,
+// counts) do not expand the heavy email lists of a healthy stored row. Empty
+// or malformed JSON falls back to hubCapabilities, preserving its behavior.
+func hubCapabilitiesSlimOrFull(hub *store.HubInstance) map[string]any {
+	if slim, ok := hubCapabilitiesSlim(hub); ok {
+		return slim
+	}
+	return hubCapabilities(hub)
+}
+
 func dashboardTenantIDs(caps map[string]any, fallback map[string]int) []string {
 	seen := map[string]struct{}{}
 	for tenantID := range tenantUserEmailCapabilityMap(caps) {
@@ -4531,26 +4991,22 @@ func firstString(items []string) string {
 }
 
 func (s *Service) syncDomainRoutes(ctx context.Context, hub *store.HubInstance, domains []string, now time.Time) error {
+	return s.syncDomainRoutesWithCapabilities(ctx, hub, domains, now, nil)
+}
+
+// syncDomainRoutesWithCapabilities is syncDomainRoutes with an optional
+// already decoded capabilities view (see heartbeatUpdatePlan). When caps is
+// nil the stored row is parsed without expanding the heavy inventory lists so
+// route maintenance stays cheap on steady-state heartbeats; malformed JSON
+// falls back to the full decoder to preserve the previous behavior.
+func (s *Service) syncDomainRoutesWithCapabilities(ctx context.Context, hub *store.HubInstance, domains []string, now time.Time, caps map[string]any) error {
 	if s.routes == nil || hub == nil {
 		return nil
 	}
-	tenantDomains := tenantDomainCapabilityMap(hubCapabilities(hub))
-	preservedAdminRoutes := make([]*store.HubDomainRoute, 0)
-	removedRouteIDs := make([]string, 0)
-	existingRoutesListed := false
-	if existing, err := listHubDomainRoutesByHub(ctx, s.routes, hub.ID); err == nil {
-		existingRoutesListed = true
-		for _, route := range existing {
-			if route == nil || strings.TrimSpace(route.HubID) != strings.TrimSpace(hub.ID) {
-				continue
-			}
-			if strings.HasPrefix(strings.TrimSpace(route.ID), adminDomainRoutePrefix) {
-				preservedAdminRoutes = append(preservedAdminRoutes, route)
-				continue
-			}
-			removedRouteIDs = append(removedRouteIDs, route.ID)
-		}
+	if caps == nil {
+		caps = hubCapabilitiesSlimOrFull(hub)
 	}
+	tenantDomains := tenantDomainCapabilityMap(caps)
 	domains = normalizeCorporateEmailDomains(domains)
 	if len(domains) == 0 {
 		legacy := normalizeCorporateEmailDomain(hub.CorporateEmailDomain)
@@ -4558,20 +5014,143 @@ func (s *Service) syncDomainRoutes(ctx context.Context, hub *store.HubInstance, 
 			domains = []string{legacy}
 		}
 	}
+
+	// Desired non-admin routes keyed by route ID. The same IDs as before mean
+	// an unchanged heartbeat maps 1:1 onto the existing rows and produces zero
+	// writes and zero HA ops.
+	desired := make(map[string]*store.HubDomainRoute, len(domains)+4)
+	order := make([]string, 0, len(domains)+4)
+	addDesired := func(route *store.HubDomainRoute) {
+		if _, exists := desired[route.ID]; !exists {
+			order = append(order, route.ID)
+		}
+		desired[route.ID] = route
+	}
+	for idx, domain := range domains {
+		addDesired(&store.HubDomainRoute{ID: domainRouteID(hub.ID, idx), HubID: hub.ID, Domain: domain, Enabled: true, Priority: 100 + idx})
+	}
+	tenantIDs := make([]string, 0, len(tenantDomains))
+	for tenantID := range tenantDomains {
+		tenantIDs = append(tenantIDs, tenantID)
+	}
+	sort.Strings(tenantIDs)
+	for _, tenantID := range tenantIDs {
+		values := tenantDomains[tenantID]
+		tenantID = strings.TrimSpace(tenantID)
+		if tenantID == "" || len(values) == 0 {
+			continue
+		}
+		for idx, domain := range values {
+			addDesired(&store.HubDomainRoute{ID: tenantDomainRouteID(hub.ID, tenantID, idx), HubID: hub.ID, TenantID: tenantID, Domain: domain, Enabled: true, Priority: 200 + idx})
+		}
+	}
+
+	existing, err := listHubDomainRoutesByHub(ctx, s.routes, hub.ID)
+	if err != nil {
+		// Listing failed: fall back to the old conservative full replace so a
+		// transient read error cannot silently skip route maintenance.
+		return s.replaceDomainRoutesFallback(ctx, hub, domains, tenantDomains, now)
+	}
+	existingByID := make(map[string]*store.HubDomainRoute, len(existing))
+	existingOrder := make([]string, 0, len(existing))
+	for _, route := range existing {
+		if route == nil || strings.TrimSpace(route.HubID) != strings.TrimSpace(hub.ID) {
+			continue
+		}
+		// Administrator-owned routes are preserved untouched: no rewrite, no
+		// updated_at bump and no HA op for an unchanged heartbeat.
+		if strings.HasPrefix(strings.TrimSpace(route.ID), adminDomainRoutePrefix) {
+			continue
+		}
+		existingByID[route.ID] = route
+		existingOrder = append(existingOrder, route.ID)
+	}
+
+	deleteIDs := make([]string, 0)
+	for _, id := range existingOrder {
+		if _, ok := desired[id]; ok {
+			continue
+		}
+		deleteIDs = append(deleteIDs, id)
+	}
+	upserts := make([]*store.HubDomainRoute, 0)
+	for _, id := range order {
+		want := desired[id]
+		if want == nil {
+			continue
+		}
+		current := existingByID[id]
+		if current != nil && sameDomainRouteDefinition(current, want) {
+			continue
+		}
+		route := *want
+		if current != nil {
+			// Keep created_at stable across updates.
+			route.CreatedAt = current.CreatedAt
+		} else {
+			route.CreatedAt = now
+		}
+		route.UpdatedAt = now
+		upserts = append(upserts, &route)
+	}
+	if len(deleteIDs) > 0 || len(upserts) > 0 {
+		// P2-9: apply the whole diff in one write transaction when the route
+		// repository supports it, so a heartbeat that changes several routes
+		// no longer opens one write transaction per row under
+		// tenantAdminInventoryMu. HA ops are appended only after the rows
+		// committed.
+		if batch, ok := s.routes.(hubDomainRouteBatchApplier); ok {
+			if err := batch.ApplyHubDomainRouteChanges(ctx, deleteIDs, upserts); err != nil {
+				return err
+			}
+		} else {
+			for _, id := range deleteIDs {
+				if err := s.routes.DeleteByID(ctx, id); err != nil {
+					return err
+				}
+			}
+			for _, route := range upserts {
+				if err := s.routes.Upsert(ctx, route); err != nil {
+					return err
+				}
+			}
+		}
+		if s.sync != nil {
+			for _, id := range deleteIDs {
+				s.sync.DeleteHubDomainRoute(ctx, id)
+			}
+			for _, route := range upserts {
+				s.sync.AppendHubDomainRoute(ctx, route)
+			}
+		}
+		s.markRoutesDirty()
+	}
+	return nil
+}
+
+func sameDomainRouteDefinition(current, want *store.HubDomainRoute) bool {
+	if current == nil || want == nil {
+		return current == want
+	}
+	return strings.TrimSpace(current.HubID) == strings.TrimSpace(want.HubID) &&
+		normalizeHubSyncTenantID(current.TenantID) == normalizeHubSyncTenantID(want.TenantID) &&
+		normalizeCorporateEmailDomain(current.Domain) == normalizeCorporateEmailDomain(want.Domain) &&
+		current.Enabled == want.Enabled &&
+		current.Priority == want.Priority
+}
+
+// replaceDomainRoutesFallback is the pre-diff behavior used only when the
+// existing routes cannot be listed: delete everything for the hub and rebuild.
+func (s *Service) replaceDomainRoutesFallback(ctx context.Context, hub *store.HubInstance, domains []string, tenantDomains map[string][]string, now time.Time) error {
 	if err := s.routes.DeleteByHubID(ctx, hub.ID); err != nil {
 		return err
 	}
 	if s.sync != nil {
-		if existingRoutesListed {
-			for _, routeID := range removedRouteIDs {
-				s.sync.DeleteHubDomainRoute(ctx, routeID)
-			}
-		} else {
-			for idx := 0; idx < 16; idx++ {
-				s.sync.DeleteHubDomainRoute(ctx, domainRouteID(hub.ID, idx))
-			}
+		for idx := 0; idx < 16; idx++ {
+			s.sync.DeleteHubDomainRoute(ctx, domainRouteID(hub.ID, idx))
 		}
 	}
+	changed := false
 	for idx, domain := range domains {
 		route := &store.HubDomainRoute{ID: domainRouteID(hub.ID, idx), HubID: hub.ID, Domain: domain, Enabled: true, Priority: 100 + idx, CreatedAt: now, UpdatedAt: now}
 		if err := s.routes.Upsert(ctx, route); err != nil {
@@ -4580,6 +5159,7 @@ func (s *Service) syncDomainRoutes(ctx context.Context, hub *store.HubInstance, 
 		if s.sync != nil {
 			s.sync.AppendHubDomainRoute(ctx, route)
 		}
+		changed = true
 	}
 	for tenantID, values := range tenantDomains {
 		tenantID = strings.TrimSpace(tenantID)
@@ -4594,16 +5174,11 @@ func (s *Service) syncDomainRoutes(ctx context.Context, hub *store.HubInstance, 
 			if s.sync != nil {
 				s.sync.AppendHubDomainRoute(ctx, route)
 			}
+			changed = true
 		}
 	}
-	for _, route := range preservedAdminRoutes {
-		route.UpdatedAt = now
-		if err := s.routes.Upsert(ctx, route); err != nil {
-			return err
-		}
-		if s.sync != nil {
-			s.sync.AppendHubDomainRoute(ctx, route)
-		}
+	if changed {
+		s.markRoutesDirty()
 	}
 	return nil
 }
@@ -4621,7 +5196,162 @@ func (s *Service) recordHubInstance(ctx context.Context, hub *store.HubInstance)
 	if s.sync == nil || hub == nil {
 		return
 	}
-	s.sync.AppendHubInstance(ctx, hub)
+	fp := hubInstanceSyncFingerprint(hub)
+	if fp != "" {
+		if cached, ok := s.hubInstanceFingerprints.Load(hub.ID); ok && cached.(string) == fp {
+			return
+		}
+	}
+	if appender, ok := s.sync.(hubInstanceErrorAppender); ok {
+		if err := appender.AppendHubInstanceError(ctx, hub); err != nil {
+			// Leave the fingerprint unset so the next heartbeat retries
+			// instead of suppressing the op until the hub changes again.
+			return
+		}
+	} else {
+		s.sync.AppendHubInstance(ctx, hub)
+	}
+	if fp != "" {
+		s.hubInstanceFingerprints.Store(hub.ID, fp)
+	}
+}
+
+// hubInstanceErrorAppender is implemented by sync recorders that report
+// whether the HA append was persisted.
+type hubInstanceErrorAppender interface {
+	AppendHubInstanceError(ctx context.Context, item *store.HubInstance) error
+}
+
+var (
+	hubFingerprintSeedA = maphash.MakeSeed()
+	hubFingerprintSeedB = maphash.MakeSeed()
+)
+
+// dualHashWriter feeds two independently seeded keyed hashes at once so the
+// fingerprint keeps a 128-bit collision margin while hashing strings (notably
+// the potentially large CapabilitiesJSON) without allocating or JSON-escaping
+// them.
+type dualHashWriter struct {
+	first  maphash.Hash
+	second maphash.Hash
+}
+
+func (w *dualHashWriter) write(p []byte) {
+	_, _ = w.first.Write(p)
+	_, _ = w.second.Write(p)
+}
+
+func (w *dualHashWriter) writeString(s string) {
+	_, _ = w.first.WriteString(s)
+	_, _ = w.second.WriteString(s)
+}
+
+func (w *dualHashWriter) writeByte(b byte) {
+	_ = w.first.WriteByte(b)
+	_ = w.second.WriteByte(b)
+}
+
+func (w *dualHashWriter) writeLength(n int) {
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], uint64(n))
+	w.write(buf[:])
+}
+
+// hubInstanceSyncFingerprint hashes the hub fields HA replicates, ignoring
+// the timestamps that change on every heartbeat (HA deduplicates the same
+// three fields in normalizedNoisyHAPayload). Fields are hashed directly in
+// struct order with length prefixes instead of json.Marshal on every
+// heartbeat; an unknown field type falls back to JSON so a new HubInstance
+// field can never be silently omitted from the fingerprint.
+func hubInstanceSyncFingerprint(hub *store.HubInstance) string {
+	if hub == nil {
+		return ""
+	}
+	copyHub := *hub
+	copyHub.LastSeenAt = nil
+	copyHub.CreatedAt = time.Time{}
+	copyHub.UpdatedAt = time.Time{}
+	var w dualHashWriter
+	w.first.SetSeed(hubFingerprintSeedA)
+	w.second.SetSeed(hubFingerprintSeedB)
+	writeHubFingerprintFields(&w, &copyHub)
+	var sum [16]byte
+	binary.BigEndian.PutUint64(sum[0:8], w.first.Sum64())
+	binary.BigEndian.PutUint64(sum[8:16], w.second.Sum64())
+	return hex.EncodeToString(sum[:])
+}
+
+func writeHubFingerprintFields(w *dualHashWriter, hub *store.HubInstance) {
+	value := reflect.ValueOf(hub).Elem()
+	typ := value.Type()
+	for i := 0; i < value.NumField(); i++ {
+		field := typ.Field(i)
+		if field.PkgPath != "" { // unexported fields are not replicated
+			continue
+		}
+		w.writeString(field.Name)
+		w.writeByte(0)
+		writeHubFingerprintValue(w, value.Field(i))
+	}
+}
+
+func writeHubFingerprintValue(w *dualHashWriter, value reflect.Value) {
+	switch value.Kind() {
+	case reflect.String:
+		s := value.String()
+		w.writeLength(len(s))
+		w.writeString(s)
+	case reflect.Bool:
+		if value.Bool() {
+			w.writeByte(1)
+		} else {
+			w.writeByte(0)
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		var buf [8]byte
+		binary.BigEndian.PutUint64(buf[:], uint64(value.Int()))
+		w.write(buf[:])
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		var buf [8]byte
+		binary.BigEndian.PutUint64(buf[:], value.Uint())
+		w.write(buf[:])
+	case reflect.Pointer:
+		if value.IsNil() {
+			w.writeByte(0)
+			return
+		}
+		w.writeByte(1)
+		elem := value.Elem()
+		if t, ok := elem.Interface().(time.Time); ok {
+			writeHubFingerprintTime(w, t)
+			return
+		}
+		writeHubFingerprintFallback(w, value.Interface())
+	case reflect.Struct:
+		if t, ok := value.Interface().(time.Time); ok {
+			writeHubFingerprintTime(w, t)
+			return
+		}
+		writeHubFingerprintFallback(w, value.Interface())
+	default:
+		writeHubFingerprintFallback(w, value.Interface())
+	}
+}
+
+func writeHubFingerprintTime(w *dualHashWriter, t time.Time) {
+	var buf [12]byte
+	binary.BigEndian.PutUint64(buf[0:8], uint64(t.Unix()))
+	binary.BigEndian.PutUint32(buf[8:12], uint32(t.Nanosecond()))
+	w.write(buf[:])
+}
+
+func writeHubFingerprintFallback(w *dualHashWriter, value any) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		encoded = []byte(fmt.Sprintf("%T:%v", value, value))
+	}
+	w.writeLength(len(encoded))
+	w.write(encoded)
 }
 
 func (s *Service) checkEmailAllowed(ctx context.Context, email string) error {
@@ -4831,7 +5561,7 @@ func hubCorporateDomains(hub *store.HubInstance) []string {
 		return nil
 	}
 	values := []string{hub.CorporateEmailDomain}
-	caps := hubCapabilities(hub)
+	caps := hubCapabilitiesSlimOrFull(hub)
 	if corporateDomainCapabilitiesAreConfigured(caps) {
 		values = append(values, capabilityStringList(caps["corporate_email_domains"])...)
 		if single := strings.TrimSpace(fmt.Sprint(caps["corporate_email_domain"])); single != "" {
@@ -4844,6 +5574,9 @@ func hubCorporateDomains(hub *store.HubInstance) []string {
 func hubMachineCount(hub *store.HubInstance) int {
 	if hub == nil || strings.TrimSpace(hub.CapabilitiesJSON) == "" {
 		return 0
+	}
+	if slim, ok := hubCapabilitiesSlim(hub); ok {
+		return hubMachineCountFromCapabilities(slim)
 	}
 	var caps map[string]any
 	if err := json.Unmarshal([]byte(hub.CapabilitiesJSON), &caps); err != nil {
@@ -4864,6 +5597,9 @@ func hubMachineCountFromCapabilities(caps map[string]any) int {
 func hubUserCount(hub *store.HubInstance, fallback int) int {
 	if hub == nil || strings.TrimSpace(hub.CapabilitiesJSON) == "" {
 		return fallback
+	}
+	if slim, ok := hubCapabilitiesSlim(hub); ok {
+		return hubUserCountFromCapabilities(slim, fallback)
 	}
 	var caps map[string]any
 	if err := json.Unmarshal([]byte(hub.CapabilitiesJSON), &caps); err != nil {

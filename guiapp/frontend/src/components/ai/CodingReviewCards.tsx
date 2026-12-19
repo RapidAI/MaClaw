@@ -72,6 +72,8 @@ export function codingReviewVerdictLabel(lang: string | null | undefined, verdic
             return localizeText(lang, "advised", "已建议", "已建議");
         case "skipped":
             return localizeText(lang, "skipped", "跳过", "跳過");
+        case "budget_exhausted":
+            return localizeText(lang, "budget exhausted", "预算用尽", "預算用盡");
         default:
             return String(verdict || "").trim() || "-";
     }
@@ -126,7 +128,8 @@ export default function CodingReviewCards(props: {
     const { lang, cards, summary, muted } = props;
     const list = Array.isArray(cards) ? cards.slice(0, 5) : [];
     const roleRows = codingRoleUsageRows(summary);
-    if (list.length === 0 && roleRows.length === 0) return null;
+    const unresolvedTotal = Number(summary?.unresolved_issues) || 0;
+    if (list.length === 0 && roleRows.length === 0 && unresolvedTotal <= 0) return null;
     return (
         <div data-testid="coding-review-cards" style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6, fontSize: 11, color: muted || undefined }}>
             {list.map((card, idx) => {
@@ -184,18 +187,18 @@ export default function CodingReviewCards(props: {
                     </div>
                 );
             })}
-            {roleRows.length > 0 ? (
+            {roleRows.length > 0 || unresolvedTotal > 0 ? (
                 <div data-testid="coding-role-cost" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                    <span>{localizeText(lang, "By role", "按角色", "按角色")}:</span>
+                    {roleRows.length > 0 ? <span>{localizeText(lang, "By role", "按角色", "按角色")}:</span> : null}
                     {roleRows.map((row) => (
                         <span key={row.role} data-testid={"coding-role-cost-" + row.role}>
                             {row.role}: in={Number(row.usage.input_tokens) || 0} out={Number(row.usage.output_tokens) || 0}
                             {(Number(row.usage.cost_rmb) || 0) > 0 ? " · ¥" + (Number(row.usage.cost_rmb) || 0).toFixed(4) : ""}
                         </span>
                     ))}
-                    {Number(summary?.unresolved_issues) > 0 ? (
+                    {unresolvedTotal > 0 ? (
                         <span data-testid="coding-review-unresolved-total">
-                            {localizeText(lang, "Unhandled issues", "未处理问题", "未處理問題")}: {Number(summary?.unresolved_issues)}
+                            {localizeText(lang, "Unhandled issues", "未处理问题", "未處理問題")}: {unresolvedTotal}
                         </span>
                     ) : null}
                 </div>

@@ -342,6 +342,10 @@ func q8pWrite32(dst, src, bias []float32, accum, relu bool) {
 			}
 			dst[i] = v
 		}
+	case q8pEpi32Asm(dst, src, bias, relu, accum):
+		// Vectorized 32-wide epilogue (AVX-512/AVX2 or NEON). Same per-element
+		// association as the scalar arms below; the asm test pins it bit for bit.
+		return
 	case !relu:
 		for i := 0; i < 32; i++ {
 			if accum {

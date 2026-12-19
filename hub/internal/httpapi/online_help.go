@@ -461,6 +461,9 @@ func validateOnlineHelpServiceGroup(ctx context.Context, system store.SystemSett
 	if llmservice.IsSystemFreeServiceGroup(groupID) {
 		return nil
 	}
+	// Read the registry directly: this validation runs on administrative
+	// online-help updates, and the surrounding contract is that a group
+	// written by any path is seen immediately.
 	reg, err := llmservice.LoadRegistry(ctx, system)
 	if err != nil {
 		return err

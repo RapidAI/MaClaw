@@ -1,0 +1,154 @@
+{
+  "captured_at": "2026-12-19T05:20:32Z",
+  "hostname": "znsoftpc",
+  "os": "windows",
+  "arch": "amd64",
+  "num_cpu": 16,
+  "profile_seconds": 2,
+  "out_dir": "C:\\Users\\ma139\\AppData\\Local\\Temp\\hubperf-live2-c4a6137e\\baseline-out",
+  "profiles": [
+    {
+      "service": "hub",
+      "kind": "cpu",
+      "url": "http://127.0.0.1:6060/debug/pprof/profile?seconds=2",
+      "file": "hub-cpu.pb.gz",
+      "bytes": 2516
+    },
+    {
+      "service": "hub",
+      "kind": "heap",
+      "url": "http://127.0.0.1:6060/debug/pprof/heap",
+      "file": "hub-heap.pb.gz",
+      "bytes": 11799
+    },
+    {
+      "service": "hub",
+      "kind": "allocs",
+      "url": "http://127.0.0.1:6060/debug/pprof/allocs",
+      "file": "hub-allocs.pb.gz",
+      "bytes": 12217
+    },
+    {
+      "service": "hub",
+      "kind": "goroutine",
+      "url": "http://127.0.0.1:6060/debug/pprof/goroutine?debug=2",
+      "file": "hub-goroutine.txt",
+      "bytes": 24665
+    },
+    {
+      "service": "hubcenter",
+      "kind": "cpu",
+      "url": "http://127.0.0.1:6061/debug/pprof/profile?seconds=2",
+      "file": "hubcenter-cpu.pb.gz",
+      "bytes": 8388
+    },
+    {
+      "service": "hubcenter",
+      "kind": "heap",
+      "url": "http://127.0.0.1:6061/debug/pprof/heap",
+      "file": "hubcenter-heap.pb.gz",
+      "bytes": 9798
+    },
+    {
+      "service": "hubcenter",
+      "kind": "allocs",
+      "url": "http://127.0.0.1:6061/debug/pprof/allocs",
+      "file": "hubcenter-allocs.pb.gz",
+      "bytes": 9799
+    },
+    {
+      "service": "hubcenter",
+      "kind": "goroutine",
+      "url": "http://127.0.0.1:6061/debug/pprof/goroutine?debug=2",
+      "file": "hubcenter-goroutine.txt",
+      "bytes": 17721
+    }
+  ],
+  "processes": {
+    "hub": {
+      "pid": 28396,
+      "source": "powershell",
+      "rss_bytes": 63279104,
+      "peak_rss_bytes": 63279104,
+      "private_bytes": 89821184,
+      "threads": 20
+    },
+    "hubcenter": {
+      "pid": 4152,
+      "source": "powershell",
+      "rss_bytes": 1875251200,
+      "peak_rss_bytes": 1875251200,
+      "private_bytes": 1264787456,
+      "threads": 26
+    }
+  },
+  "databases": {
+    "hub": {
+      "path": "C:\\Users\\ma139\\AppData\\Local\\Temp\\hubperf-live2-c4a6137e\\hub.db",
+      "exists": true,
+      "bytes": 1937408,
+      "wal_exists": true,
+      "wal_bytes": 8248272,
+      "shm_exists": true,
+      "shm_bytes": 32768
+    },
+    "hubcenter": {
+      "path": "C:\\Users\\ma139\\AppData\\Local\\Temp\\hubperf-live2-c4a6137e\\hubcenter.db",
+      "exists": true,
+      "bytes": 4096,
+      "wal_exists": true,
+      "wal_bytes": 4470232,
+      "shm_exists": true,
+      "shm_bytes": 32768
+    }
+  },
+  "maintenance": {
+    "log_path": "C:\\Users\\ma139\\AppData\\Local\\Temp\\hubperf-live2-c4a6137e\\hc-stderr.log",
+    "raw_lines_file": "C:\\Users\\ma139\\AppData\\Local\\Temp\\hubperf-live2-c4a6137e\\baseline-out\\hubcenter-maintenance.log",
+    "matched_lines": 1,
+    "parsed_samples": 1,
+    "malformed_lines": 0,
+    "first": {
+      "timestamp": "2026/12/19 13:20:30",
+      "file_bytes": 4096,
+      "wal_bytes": 4461992,
+      "freelist_pages": 0,
+      "auto_vacuum": "INCREMENTAL",
+      "pending_ops": 0,
+      "ack_known": false,
+      "ack_seq": 0,
+      "free_bytes": 0,
+      "conversion": "auto_vacuum is already INCREMENTAL; recording completion without VACUUM"
+    },
+    "last": {
+      "timestamp": "2026/12/19 13:20:30",
+      "file_bytes": 4096,
+      "wal_bytes": 4461992,
+      "freelist_pages": 0,
+      "auto_vacuum": "INCREMENTAL",
+      "pending_ops": 0,
+      "ack_known": false,
+      "ack_seq": 0,
+      "free_bytes": 0,
+      "conversion": "auto_vacuum is already INCREMENTAL; recording completion without VACUUM"
+    },
+    "samples": [
+      {
+        "timestamp": "2026/12/19 13:20:30",
+        "file_bytes": 4096,
+        "wal_bytes": 4461992,
+        "freelist_pages": 0,
+        "auto_vacuum": "INCREMENTAL",
+        "pending_ops": 0,
+        "ack_known": false,
+        "ack_seq": 0,
+        "free_bytes": 0,
+        "conversion": "auto_vacuum is already INCREMENTAL; recording completion without VACUUM"
+      }
+    ]
+  },
+  "notes": [
+    "Target process GOMAXPROCS is recorded from /proc/\u003cpid\u003e/environ on Linux when present; otherwise the Go default equals host NumCPU (record the operator override manually if set by a service manager).",
+    "On Windows, RSS is WorkingSet64 and includes resident memory-mapped pages (for example a local embedding-model GGUF mmap in hubcenter); compare it with the heap profile before attributing the working set to the Go heap."
+  ]
+}

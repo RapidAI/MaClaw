@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	coreintent "github.com/RapidAI/CodeClaw/corelib/intent"
 )
 
@@ -114,22 +115,34 @@ func (h *IMMessageHandler) recentConversationHasBrowserPublicationContext(ownerI
 	if h == nil || h.memory == nil || strings.TrimSpace(ownerID) == "" {
 		return false
 	}
-	entries := h.memory.Load(ownerID)
-	seen := 0
-	for i := len(entries) - 1; i >= 0 && seen < 8; i-- {
-		if entries[i].Role != "user" {
-			continue
+	const tailWindow = 256
+	scan := func(entries []agent.ConversationEntry) (bool, int) {
+		seen := 0
+		for i := len(entries) - 1; i >= 0 && seen < 8; i-- {
+			if entries[i].Role != "user" {
+				continue
+			}
+			seen++
+			text, ok := entries[i].Content.(string)
+			if !ok {
+				continue
+			}
+			if browserPublicationExecutionContext(text) {
+				return true, seen
+			}
 		}
-		seen++
-		text, ok := entries[i].Content.(string)
-		if !ok {
-			continue
-		}
-		if browserPublicationExecutionContext(text) {
-			return true
-		}
+		return false, seen
 	}
-	return false
+	// Eight user lines usually sit well inside the tail; fall back to the
+	// whole branch only when tool output pushed them past the window.
+	tail := h.memory.LoadActiveBranchTail(ownerID, tailWindow)
+	if hit, seen := scan(tail); hit {
+		return true
+	} else if len(tail) < tailWindow || seen >= 8 {
+		return false
+	}
+	hit, _ := scan(h.memory.Load(ownerID))
+	return hit
 }
 
 func projectPathHasExistingCodeEvidence(projectPath string) bool {

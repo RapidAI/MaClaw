@@ -23,6 +23,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/brand"
+	"github.com/RapidAI/CodeClaw/corelib/lograte"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/hub/internal/config"
 	"github.com/RapidAI/CodeClaw/hub/internal/device"
@@ -30,6 +31,11 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/industryexpert"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
+
+// centerLogLimiter throttles diagnostics that repeat on every heartbeat or
+// retry while a condition persists (P3-6). Failure records still go to the
+// diagnostic store; only the per-tick log lines are sampled.
+var centerLogLimiter = lograte.NewLimiter()
 
 const (
 	systemKeyCenterBaseURL            = "center_base_url"
@@ -106,20 +112,23 @@ type RegistrationState struct {
 }
 
 type registrationRecord struct {
-	Registered                    bool                                             `json:"registered"`
-	PendingConfirmation           bool                                             `json:"pending_confirmation"`
-	Disabled                      bool                                             `json:"disabled"`
-	HubID                         string                                           `json:"hub_id,omitempty"`
-	HubSecret                     string                                           `json:"hub_secret,omitempty"`
-	DisabledReason                string                                           `json:"disabled_reason,omitempty"`
-	LastError                     string                                           `json:"last_error,omitempty"`
-	LastBaseURL                   string                                           `json:"last_base_url,omitempty"`
-	LastRegisteredAt              int64                                            `json:"last_registered_at,omitempty"`
-	DigitalEmployeeAuthorization  *corelib.DigitalEmployeeAuthorization            `json:"digital_employee_authorization,omitempty"`
-	DigitalEmployeeAuthorizations map[string]*corelib.DigitalEmployeeAuthorization `json:"digital_employee_authorizations,omitempty"`
-	AllowExternalProviders        bool                                             `json:"allow_external_providers"`
-	Authorizations                map[string]json.RawMessage                       `json:"authorizations,omitempty"`
-	VisibilityLock                *VisibilityLockInfo                              `json:"visibility_lock,omitempty"`
+	Registered                      bool                                             `json:"registered"`
+	PendingConfirmation             bool                                             `json:"pending_confirmation"`
+	Disabled                        bool                                             `json:"disabled"`
+	HubID                           string                                           `json:"hub_id,omitempty"`
+	HubSecret                       string                                           `json:"hub_secret,omitempty"`
+	DisabledReason                  string                                           `json:"disabled_reason,omitempty"`
+	LastError                       string                                           `json:"last_error,omitempty"`
+	LastBaseURL                     string                                           `json:"last_base_url,omitempty"`
+	LastRegisteredAt                int64                                            `json:"last_registered_at,omitempty"`
+	InventoryDigestSupportedBaseURL string                                           `json:"inventory_digest_supported_base_url,omitempty"`
+	InventoryDigestDeliveredBaseURL string                                           `json:"inventory_digest_delivered_base_url,omitempty"`
+	InventoryDigestDelivered        string                                           `json:"inventory_digest_delivered,omitempty"`
+	DigitalEmployeeAuthorization    *corelib.DigitalEmployeeAuthorization            `json:"digital_employee_authorization,omitempty"`
+	DigitalEmployeeAuthorizations   map[string]*corelib.DigitalEmployeeAuthorization `json:"digital_employee_authorizations,omitempty"`
+	AllowExternalProviders          bool                                             `json:"allow_external_providers"`
+	Authorizations                  map[string]json.RawMessage                       `json:"authorizations,omitempty"`
+	VisibilityLock                  *VisibilityLockInfo                              `json:"visibility_lock,omitempty"`
 }
 
 type centerQualityProbe struct {
@@ -314,6 +323,13 @@ type Service struct {
 	invitationAckMu    sync.Mutex
 	invitationAcks     map[string]invitationCodeAck
 	invitationURLFails map[string]time.Time
+
+	adminRevision adminInventoryRevisionTracker
+	tokenBankAuto tokenBankAutoCounters
+
+	heartbeatOKLogMu  sync.Mutex
+	heartbeatOKLogSig string
+	heartbeatOKLogAt  time.Time
 }
 
 type invitationCodeAck struct {
@@ -322,6 +338,39 @@ type invitationCodeAck struct {
 }
 
 const invitationReconcileInterval = 2 * time.Minute
+
+// heartbeatOKLogInterval bounds how often an unchanged heartbeat success
+// diagnostic is written. Heartbeats run every 30s per Hub; authorization or
+// visibility changes still log immediately through the signature comparison.
+const heartbeatOKLogInterval = 10 * time.Minute
+
+// heartbeatOKLogDue reports whether logHeartbeatOK should emit a line.
+func heartbeatOKLogDue(lastSig, sig string, lastAt, now time.Time) bool {
+	if lastAt.IsZero() || sig != lastSig {
+		return true
+	}
+	return now.Sub(lastAt) >= heartbeatOKLogInterval
+}
+
+// logHeartbeatOK records a heartbeat success only when the
+// authorization-bearing response signature changed or heartbeatOKLogInterval
+// elapsed since the previous line (P3-6).
+func (s *Service) logHeartbeatOK(baseURL, signature string, body []byte) {
+	now := time.Now()
+	s.heartbeatOKLogMu.Lock()
+	if !heartbeatOKLogDue(s.heartbeatOKLogSig, signature, s.heartbeatOKLogAt, now) {
+		s.heartbeatOKLogMu.Unlock()
+		return
+	}
+	s.heartbeatOKLogSig = signature
+	s.heartbeatOKLogAt = now
+	s.heartbeatOKLogMu.Unlock()
+	bodySnippet := string(body)
+	if len(bodySnippet) > 800 {
+		bodySnippet = bodySnippet[:800] + "..."
+	}
+	log.Printf("[center] heartbeat OK from %s: %s body_snippet=%s", baseURL, signature, bodySnippet)
+}
 
 // SetInvitationCodeReconciler installs the heartbeat retry for invitation-code
 // routes. Codes created by a tenant are useless for registration until HubCenter
@@ -1754,11 +1803,19 @@ func (s *Service) startHeartbeatLoop() {
 		// must not stop later heartbeats. Sharing this helper keeps the
 		// startup pass and the ticker from drifting apart.
 		runPass := func() {
-			_ = s.sendHeartbeat(ctx)
+			// One user scan serves both the capability inventory and the
+			// token-bank pass; HB-1/HB-2 used to list users twice per tick.
+			var users []*store.User
+			if s.users != nil {
+				if listed, err := s.users.ListUsers(ctx); err == nil {
+					users = listed
+				}
+			}
+			_ = s.sendHeartbeatWithUsers(ctx, users)
 			// Confirm an automatic grant that is already local, and withdraw
 			// one share when spendable credits are under 100. Waiting for the
 			// first tick would leave that confirm outstanding for a full interval.
-			if err := s.RunTokenBankAutoOnce(ctx); err != nil {
+			if err := s.runTokenBankAutoOnce(ctx, users); err != nil {
 				log.Printf("[center] token bank auto withdraw: %v", err)
 			}
 		}
@@ -1979,7 +2036,7 @@ func (s *Service) reconcileInvitationCodes(ctx context.Context) {
 		reconcileCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
 		err := reconciler.ReconcileInvitationCodes(reconcileCtx)
-		if err != nil {
+		if err != nil && centerLogLimiter.Allow("invitation-reconcile", 5*time.Minute) {
 			log.Printf("[center] invitation code reconcile failed: %v", err)
 		}
 		s.invitationReconcileMu.Lock()
@@ -2181,7 +2238,9 @@ func (s *Service) postInvitationCodeSync(ctx context.Context, method, tenantID, 
 			message = fmt.Sprintf("hub center invitation-code sync failed with status %d", resp.StatusCode)
 		}
 		lastErr = errors.New(message)
-		log.Printf("[center] invitation-code sync %s %s failed: %s", method, baseURL, message)
+		if centerLogLimiter.Allow("invitation-sync:"+method+":"+baseURL, 5*time.Minute) {
+			log.Printf("[center] invitation-code sync %s %s failed: %s", method, baseURL, message)
+		}
 	}
 	if synced == len(baseURLs) {
 		return true, fingerprint, nil
@@ -2607,6 +2666,10 @@ func (s *Service) DeleteUserRoute(ctx context.Context, email string, tenantIDOpt
 }
 
 func (s *Service) registrationCapabilities(ctx context.Context) map[string]any {
+	return s.registrationCapabilitiesWithUsers(ctx, nil)
+}
+
+func (s *Service) registrationCapabilitiesWithUsers(ctx context.Context, preloadedUsers []*store.User) map[string]any {
 	caps := map[string]any{
 		"supports_remote_control":      true,
 		"supports_tools":               brandTools(),
@@ -2614,7 +2677,13 @@ func (s *Service) registrationCapabilities(ctx context.Context) map[string]any {
 		"brand":                        brand.Current().DisplayName,
 	}
 	if s != nil && s.users != nil {
-		if users, err := s.users.ListUsers(ctx); err == nil {
+		users := preloadedUsers
+		if users == nil {
+			if loaded, err := s.users.ListUsers(ctx); err == nil {
+				users = loaded
+			}
+		}
+		if users != nil {
 			seen := map[string]struct{}{}
 			tenantSeen := map[string]map[string]struct{}{}
 			for _, user := range users {
@@ -2683,7 +2752,7 @@ func (s *Service) registrationCapabilities(ctx context.Context) map[string]any {
 			}
 			caps["tenant_admin_emails"] = tenantAdminEmails
 			caps["tenant_admin_counts"] = tenantAdminCounts
-			caps["tenant_admin_inventory_revision"] = s.tenantAdminInventoryRevision(ctx)
+			caps["tenant_admin_inventory_revision"] = s.adminRevision.revisionFor(tenantAdminEmails)
 		}
 	}
 	if s != nil && s.tenants != nil {
@@ -2738,17 +2807,37 @@ func (s *Service) registrationCapabilities(ctx context.Context) map[string]any {
 			caps["tenant_machine_counts"] = tenantMachineCounts
 		}
 	}
+	caps[capabilityInventoryDigestKey] = capabilityInventoryDigest(caps)
 	return caps
 }
 
 // tenantAdminInventoryRevision timestamps construction of an authoritative
 // tenant-administrator inventory message. HubCenter uses it to reject delayed
-// sync calls and heartbeats that describe an older administrator set.
+// sync calls and heartbeats that describe an older administrator set. The
+// value only advances when the administrator inventory changes; a revision
+// derived from time.Now on every call made unchanged heartbeats look changed.
 func (s *Service) tenantAdminInventoryRevision(ctx context.Context) string {
-	return time.Now().UTC().Format(time.RFC3339Nano)
+	if s == nil {
+		return time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	if s.admins == nil {
+		return s.adminRevision.current()
+	}
+	adminEmails, ok := s.tenantAdminEmailsByTenant(ctx)
+	if !ok {
+		// Keep the last issued revision and digest: a transient read failure
+		// is not an authoritative inventory change and must not advance the
+		// revision (or make unchanged heartbeats look changed).
+		return s.adminRevision.current()
+	}
+	return s.adminRevision.revisionFor(adminEmails)
 }
 
 func (s *Service) sendHeartbeat(ctx context.Context) error {
+	return s.sendHeartbeatWithUsers(ctx, nil)
+}
+
+func (s *Service) sendHeartbeatWithUsers(ctx context.Context, preloadedUsers []*store.User) error {
 	record, err := s.loadRegistration(ctx)
 	if err != nil {
 		return err
@@ -2777,21 +2866,92 @@ func (s *Service) sendHeartbeat(ctx context.Context) error {
 		advertisedPort = 0
 	}
 
-	payload, err := json.Marshal(map[string]any{
-		"hub_secret":               record.HubSecret,
-		"invitation_code_required": invCodeRequired,
-		"base_url":                 advertisedBaseURL,
-		"host":                     advertisedHost,
-		"port":                     advertisedPort,
-		"visibility":               visibility,
-		"enrollment_mode":          enrollmentMode,
-		"corporate_email_domain":   corporateEmailDomain,
-		"corporate_email_domains":  corporateEmailDomains,
-		"accept_public_signup":     acceptPublicSignup,
-		"capabilities":             s.registrationCapabilities(ctx),
-	})
-	if err != nil {
-		return err
+	capabilities := s.registrationCapabilitiesWithUsers(ctx, preloadedUsers)
+	buildHeartbeatPayload := func(caps map[string]any, digestOnly bool) ([]byte, error) {
+		payload := map[string]any{
+			"hub_secret":               record.HubSecret,
+			"invitation_code_required": invCodeRequired,
+			"base_url":                 advertisedBaseURL,
+			"host":                     advertisedHost,
+			"port":                     advertisedPort,
+			"visibility":               visibility,
+			"enrollment_mode":          enrollmentMode,
+			"corporate_email_domain":   corporateEmailDomain,
+			"corporate_email_domains":  corporateEmailDomains,
+			"accept_public_signup":     acceptPublicSignup,
+			"capabilities":             caps,
+		}
+		if digestOnly {
+			// Top-level marker: older HubCenter nodes ignore this unknown field
+			// and still merge the stored lists through the inventory_sharded
+			// capability marker, so nothing unknown is persisted in capabilities.
+			payload["inventory_digest_only"] = true
+		}
+		return json.Marshal(payload)
+	}
+	inventoryDigest, _ := capabilities[capabilityInventoryDigestKey].(string)
+	inventoryDigest = strings.TrimSpace(inventoryDigest)
+	digestSupportedBaseURL := strings.TrimRight(strings.TrimSpace(record.InventoryDigestSupportedBaseURL), "/")
+	digestDeliveredBaseURL := strings.TrimRight(strings.TrimSpace(record.InventoryDigestDeliveredBaseURL), "/")
+	digestDelivered := strings.TrimSpace(record.InventoryDigestDelivered)
+	// Payloads and the inventory-size decision are built lazily per mode: in
+	// digest-only steady state the Hub never marshals the full capabilities
+	// envelope or the sharded variant it does not send.
+	var (
+		slimCapabilities      map[string]any
+		legacyPayload         []byte
+		shardedSlimPayload    []byte
+		digestOnlySlimPayload []byte
+		shardedInventory      bool
+		inventoryModeResolved bool
+	)
+	getSlimCapabilities := func() map[string]any {
+		if slimCapabilities == nil {
+			slimCapabilities = shardedCapabilities(capabilities)
+		}
+		return slimCapabilities
+	}
+	buildLegacyPayload := func() ([]byte, error) {
+		if legacyPayload == nil {
+			built, err := buildHeartbeatPayload(capabilities, false)
+			if err != nil {
+				return nil, err
+			}
+			legacyPayload = built
+		}
+		return legacyPayload, nil
+	}
+	buildShardedSlimPayload := func() ([]byte, error) {
+		if shardedSlimPayload == nil {
+			built, err := buildHeartbeatPayload(getSlimCapabilities(), false)
+			if err != nil {
+				return nil, err
+			}
+			shardedSlimPayload = built
+		}
+		return shardedSlimPayload, nil
+	}
+	buildDigestOnlySlimPayload := func() ([]byte, error) {
+		if digestOnlySlimPayload == nil {
+			built, err := buildHeartbeatPayload(getSlimCapabilities(), true)
+			if err != nil {
+				return nil, err
+			}
+			digestOnlySlimPayload = built
+		}
+		return digestOnlySlimPayload, nil
+	}
+	resolveInventoryMode := func() (bool, error) {
+		if inventoryModeResolved {
+			return shardedInventory, nil
+		}
+		raw, err := json.Marshal(capabilities)
+		if err != nil {
+			return false, err
+		}
+		shardedInventory = len(raw) > hubInventoryInlineMaxBytes
+		inventoryModeResolved = true
+		return shardedInventory, nil
 	}
 
 	var lastErr error
@@ -2800,7 +2960,34 @@ func (s *Service) sendHeartbeat(ctx context.Context) error {
 	notReadyCount := 0
 	for _, baseURL := range baseURLs {
 		attempts++
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/hubs/"+record.HubID+"/heartbeat", bytes.NewReader(payload))
+		normalizedBaseURL := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+		digestOnlyEligible := inventoryDigest != "" && digestDelivered != "" && digestDelivered == inventoryDigest &&
+			digestSupportedBaseURL == normalizedBaseURL && digestDeliveredBaseURL == normalizedBaseURL
+		var requestPayload []byte
+		var buildErr error
+		if digestOnlyEligible {
+			// Steady state: this exact HubCenter endpoint acknowledged the
+			// current inventory digest, so reference it instead of resending
+			// the heavy lists (or re-uploading inventory shards).
+			requestPayload, buildErr = buildDigestOnlySlimPayload()
+		} else {
+			var sharded bool
+			if sharded, buildErr = resolveInventoryMode(); buildErr == nil {
+				if sharded {
+					if uploadErr := s.uploadInventoryShards(ctx, baseURL, record.HubID, record.HubSecret, capabilities); uploadErr == nil {
+						requestPayload, buildErr = buildShardedSlimPayload()
+					} else {
+						requestPayload, buildErr = buildLegacyPayload()
+					}
+				} else {
+					requestPayload, buildErr = buildLegacyPayload()
+				}
+			}
+		}
+		if buildErr != nil {
+			return buildErr
+		}
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/hubs/"+record.HubID+"/heartbeat", bytes.NewReader(requestPayload))
 		if err != nil {
 			lastErr = err
 			continue
@@ -2826,6 +3013,8 @@ func (s *Service) sendHeartbeat(ctx context.Context) error {
 				AllowExternalProviders        *bool                                            `json:"allow_external_providers"`
 				Authorizations                map[string]json.RawMessage                       `json:"authorizations"`
 				VisibilityLock                *VisibilityLockInfo                              `json:"visibility_lock"`
+				InventoryDigestSupported      *bool                                            `json:"inventory_digest_supported"`
+				InventoryResendRequired       bool                                             `json:"inventory_resend_required"`
 			}
 			_ = json.Unmarshal(body, &okResp)
 			if okResp.AllowExternalProviders != nil {
@@ -2835,7 +3024,7 @@ func (s *Service) sendHeartbeat(ctx context.Context) error {
 				auth := corelib.NormalizeDigitalEmployeeAuthorization(*okResp.DigitalEmployeeAuthorization, time.Now().UTC())
 				if shouldAcceptAuthorizationUpdate(record.DigitalEmployeeAuthorization, &auth) {
 					record.DigitalEmployeeAuthorization = &auth
-				} else {
+				} else if centerLogLimiter.Allow("ve-auth-downgrade:"+baseURL, 10*time.Minute) {
 					log.Printf("[center] heartbeat: rejected ve authorization downgrade from %s (incoming quota=%d active=%v, local quota=%d active=%v)",
 						baseURL, auth.Quota, auth.Active, record.DigitalEmployeeAuthorization.Quota, record.DigitalEmployeeAuthorization.Active)
 				}
@@ -2844,22 +3033,31 @@ func (s *Service) sendHeartbeat(ctx context.Context) error {
 			mergeAuthorizationPayloads(&record, okResp.Authorizations)
 			record.VisibilityLock = okResp.VisibilityLock
 
-			// Diagnostic: log what authorizations were received from HubCenter heartbeat
-			{
-				deAuthReceived := okResp.DigitalEmployeeAuthorization != nil
-				deAuthMapCount := len(okResp.DigitalEmployeeAuthorizations)
-				var authKeys []string
-				for k := range okResp.Authorizations {
-					authKeys = append(authKeys, k)
+			// Diagnostic: log what authorizations were received from HubCenter
+			// heartbeat, but only when the authorization-bearing response changed
+			// or the periodic window elapsed. The heartbeat runs every 30s per
+			// Hub; logging every pass with an 800-byte body snippet floods the
+			// Hub log (P3-6).
+			deAuthRaw := "nil"
+			if okResp.DigitalEmployeeAuthorization != nil {
+				if raw, marshalErr := json.Marshal(okResp.DigitalEmployeeAuthorization); marshalErr == nil {
+					deAuthRaw = string(raw)
 				}
-				// Log raw body snippet for debugging sync issues
-				bodySnippet := string(body)
-				if len(bodySnippet) > 800 {
-					bodySnippet = bodySnippet[:800] + "..."
-				}
-				log.Printf("[center] heartbeat OK from %s: de_auth=%v de_auth_map_tenants=%d authorization_keys=%v body_snippet=%s",
-					baseURL, deAuthReceived, deAuthMapCount, authKeys, bodySnippet)
 			}
+			authKeys := make([]string, 0, len(okResp.Authorizations))
+			for k := range okResp.Authorizations {
+				authKeys = append(authKeys, k)
+			}
+			sort.Strings(authKeys)
+			visibilityRaw := ""
+			if okResp.VisibilityLock != nil {
+				if raw, marshalErr := json.Marshal(okResp.VisibilityLock); marshalErr == nil {
+					visibilityRaw = string(raw)
+				}
+			}
+			sig := fmt.Sprintf("de_auth=%s de_auth_map_tenants=%d authorization_keys=%v visibility=%s",
+				deAuthRaw, len(okResp.DigitalEmployeeAuthorizations), authKeys, visibilityRaw)
+			s.logHeartbeatOK(baseURL, sig, body)
 			record.Registered = true
 			record.PendingConfirmation = false
 			record.Disabled = false
@@ -2867,8 +3065,26 @@ func (s *Service) sendHeartbeat(ctx context.Context) error {
 			record.LastError = ""
 			record.LastBaseURL = baseURL
 			record.LastRegisteredAt = time.Now().Unix()
+			digestSupported := okResp.InventoryDigestSupported != nil && *okResp.InventoryDigestSupported
+			switch {
+			case digestSupported && !okResp.InventoryResendRequired && inventoryDigest != "":
+				record.InventoryDigestSupportedBaseURL = normalizedBaseURL
+				record.InventoryDigestDeliveredBaseURL = normalizedBaseURL
+				record.InventoryDigestDelivered = inventoryDigest
+			case digestSupported:
+				// HubCenter wants the full inventory again (missing or stale
+				// stored row): keep the negotiated support, drop the delivered
+				// digest so the next heartbeat resends it.
+				record.InventoryDigestSupportedBaseURL = normalizedBaseURL
+				record.InventoryDigestDeliveredBaseURL = ""
+				record.InventoryDigestDelivered = ""
+			default:
+				record.InventoryDigestSupportedBaseURL = ""
+				record.InventoryDigestDeliveredBaseURL = ""
+				record.InventoryDigestDelivered = ""
+			}
 
-			if err := s.syncUserUsage(ctx, baseURL, record); err != nil {
+			if err := s.syncUserUsage(ctx, baseURL, record); err != nil && centerLogLimiter.Allow("usage-sync:"+baseURL, 5*time.Minute) {
 				log.Printf("[center] user usage sync failed: %v", err)
 			}
 			s.mu.Lock()
@@ -2943,6 +3159,9 @@ func (s *Service) sendHeartbeat(ctx context.Context) error {
 		record.LastError = msg
 		record.LastBaseURL = ""
 		record.LastRegisteredAt = 0
+		record.InventoryDigestSupportedBaseURL = ""
+		record.InventoryDigestDeliveredBaseURL = ""
+		record.InventoryDigestDelivered = ""
 		return s.saveRegistration(context.Background(), record)
 	}
 	if notReadyCount > 0 {

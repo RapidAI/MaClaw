@@ -404,6 +404,9 @@ func TestSweepRecordsGCFailed(t *testing.T) {
 	if err != nil || used != put.SizeBytes {
 		t.Fatalf("quota dropped after blob failure used=%d err=%v", used, err)
 	}
+	if err := svc.Failures.Flush(ctx); err != nil {
+		t.Fatalf("flush failure events: %v", err)
+	}
 	items, _, err := hub.FailureLogs.List(ctx, store.FailureEventLogFilter{Category: FailureCategory, Limit: 20})
 	if err != nil {
 		t.Fatal(err)
@@ -439,6 +442,9 @@ func TestRecordSyncFailed(t *testing.T) {
 	svc, _, hub := newGCService(t)
 	ctx := context.Background()
 	svc.RecordSyncFailed(ctx, "t1", "cws_x", "push failed")
+	if err := svc.Failures.Flush(ctx); err != nil {
+		t.Fatalf("flush failure events: %v", err)
+	}
 	items, _, err := hub.FailureLogs.List(ctx, store.FailureEventLogFilter{Category: FailureCategory, Limit: 20})
 	if err != nil {
 		t.Fatal(err)

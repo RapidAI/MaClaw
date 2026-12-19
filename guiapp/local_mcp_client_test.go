@@ -23,7 +23,7 @@ func TestLocalMCPClientConcurrentRequestsDoNotSerializeOnResponse(t *testing.T) 
 	client.pending = make(map[int64]chan localMCPPendingResponse)
 	client.running = true
 
-	go client.readLoop()
+	go client.readLoop(client.generation)
 	t.Cleanup(func() {
 		client.Stop()
 		_ = reqReader.Close()
@@ -97,7 +97,7 @@ func TestLocalMCPCallToolProtocolErrorIsToolCallError(t *testing.T) {
 	client.stdout = bufio.NewReader(respReader)
 	client.pending = make(map[int64]chan localMCPPendingResponse)
 	client.running = true
-	go client.readLoop()
+	go client.readLoop(client.generation)
 	t.Cleanup(func() {
 		client.Stop()
 		_ = reqReader.Close()

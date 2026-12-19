@@ -372,7 +372,7 @@ Windows 侧 `NewWindowsShellCommand` 用 `SysProcAttr.CmdLine` 逐字传递，**
 
 ### 6.4 MCP / A2A
 
-- **MCP 用户自助接入，无需管理员审批**。`MCPServerCreateInput` 支持 `AuthSecret`/`Headers`/`Env`/`Command`/`Args`，凭据随用户配置落盘。本地 `kind:"local"`：**命令无 allowlist**（仅拒绝 temp/世界可写/Downloads 等不可信目录，`corelib/mcp/policy.go` 统一策略），Create/Update 做 command 语法、argv 数量/长度/控制字符与 env 键黑名单（LD_PRELOAD/DYLD_*/NODE_OPTIONS/PYTHONPATH/PATH/PATHEXT/SystemRoot 等）校验并强制 `AutoStart=false`；**注册不 spawn**，只有显式 Start/Sync/按需调用或 readiness 时才在 `localMCPClient.Start` 重新执行 spawn 目标 + argv/env 校验后启动。**残余缺口（2026-12-19）**：市场/导入/模型可写入口已统一走同一策略并取消安装即启动；模型可见的 `import_mcp_servers` 仍保留（导入只落库、不拉起进程，确认/移除见计划 WP2.8）；仅 API 出参用 `sanitizeMCPServerViewForAPI` 脱敏。
+- **MCP 用户自助接入，无需管理员审批**。`MCPServerCreateInput` 支持 `AuthSecret`/`Headers`/`Env`/`Command`/`Args`，凭据随用户配置落盘。本地 `kind:"local"`：**命令无 allowlist**（仅拒绝 temp/世界可写/Downloads 等不可信目录，`corelib/mcp/policy.go` 统一策略），Create/Update 做 command 语法、argv 数量/长度/控制字符与 env 键黑名单（LD_PRELOAD/DYLD_*/NODE_OPTIONS/PYTHONPATH/PATH/PATHEXT/SystemRoot 等）校验并强制 `AutoStart=false`；**注册不 spawn**，只有显式 Start/Sync/按需调用或 readiness 时才在 `localMCPClient.Start` 重新执行 spawn 目标 + argv/env 校验后启动。**残余缺口（2026-12-19）**：市场/导入/模型可写入口已统一走同一策略并取消安装即启动；模型可见的 `import_mcp_servers` 仍保留（导入只落库、不拉起进程，确认/移除见计划 WP2.8）；仅 API 出参用 `sanitizeMCPServerViewForAPI` 脱敏。完整信任边界、共享策略与各入口现状见 `docs/mcp-access-security-model.md`。
 - **A2A 信任模型最弱**：单一静态 Bearer，身份仅为字符串 ID，`AuthorID` 为自声明字段，无请求签名、无 mTLS、无 nonce/时间戳。
 
 ### 6.5 Skill 供应链

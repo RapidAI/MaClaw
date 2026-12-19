@@ -387,6 +387,17 @@ func TestAITraceServiceKeepsActiveRunsWhenPruning(t *testing.T) {
 	}
 }
 
+func TestGenerateIDIsUniqueForRapidCalls(t *testing.T) {
+	seen := make(map[string]struct{}, 512)
+	for i := 0; i < 512; i++ {
+		id := generateID()
+		if _, ok := seen[id]; ok {
+			t.Fatalf("duplicate generated id %q at call %d", id, i)
+		}
+		seen[id] = struct{}{}
+	}
+}
+
 func TestAITraceServiceReplaceRunKeepsNewestWindow(t *testing.T) {
 	svc := NewAITraceService()
 	_, run := svc.StartJobRun(TraceJobKindBrowserSession, "Browser replace", "browser", "", "")

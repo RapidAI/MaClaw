@@ -33,6 +33,7 @@ type failureEventLogRepo struct {
 type hubRepo struct {
 	db, readDB *sql.DB
 	batch      *writeBatcher
+	coalesce   *WriteCoalescer
 }
 type hubUserLinkRepo struct {
 	db, readDB *sql.DB
@@ -105,7 +106,7 @@ func NewStore(p *Provider) *store.Store {
 		System:               &systemRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 		AdminAudit:           &adminAuditRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 		FailureLogs:          &failureEventLogRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
-		Hubs:                 &hubRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
+		Hubs:                 &hubRepo{db: p.Write, readDB: p.Read, batch: p.Batch, coalesce: p.Coalesce},
 		HubUserLinks:         &hubUserLinkRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 		HubDomainRoutes:      &hubDomainRouteRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
 		BlockedEmails:        &blockedEmailRepo{db: p.Write, readDB: p.Read, batch: p.Batch},
@@ -818,12 +819,21 @@ func (r *hubRepo) getOneHubByEndpointClause(ctx context.Context, clause string, 
 }
 
 func (r *hubRepo) UpdateHeartbeat(ctx context.Context, hubID string, at time.Time) error {
-	return execWrite(ctx, r.batch, r.db, `
+	const query = `
 		UPDATE hub_instances
 		SET status = CASE WHEN is_disabled = 1 THEN 'disabled' ELSE 'online' END,
 		    last_seen_at = ?, updated_at = ?
 		WHERE id = ?
-	`, at.Format(time.RFC3339), at.Format(time.RFC3339), hubID)
+	`
+	// Last-value columns: coalescing merges the periodic heartbeat writes per
+	// hub into one transaction per flush window. heartbeatWriteThrottle in the
+	// service remains the first throttle layer; critical hub fields never use
+	// the coalescer.
+	if r.coalesce != nil {
+		r.coalesce.Set("hub_heartbeat:"+hubID, query, at.Format(time.RFC3339), at.Format(time.RFC3339), hubID)
+		return nil
+	}
+	return execWrite(ctx, r.batch, r.db, query, at.Format(time.RFC3339), at.Format(time.RFC3339), hubID)
 }
 func (r *hubRepo) ListByEmail(ctx context.Context, email string) ([]*store.HubInstance, error) {
 	rows, err := r.readDB.QueryContext(ctx, `
@@ -1064,6 +1074,63 @@ func (r *hubUserLinkRepo) ListByEmail(ctx context.Context, email string) ([]*sto
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// ListByEmails loads every link of the given emails in chunked IN queries so
+// the inventory sync's administrator-managed check does not run one query per
+// email (P2-7).
+func (r *hubUserLinkRepo) ListByEmails(ctx context.Context, emails []string) ([]*store.HubUserLink, error) {
+	seen := make(map[string]struct{}, len(emails))
+	cleaned := make([]string, 0, len(emails))
+	for _, raw := range emails {
+		email := strings.ToLower(strings.TrimSpace(raw))
+		if email == "" {
+			continue
+		}
+		if _, ok := seen[email]; ok {
+			continue
+		}
+		seen[email] = struct{}{}
+		cleaned = append(cleaned, email)
+	}
+	var out []*store.HubUserLink
+	const chunk = 400
+	for start := 0; start < len(cleaned); start += chunk {
+		end := start + chunk
+		if end > len(cleaned) {
+			end = len(cleaned)
+		}
+		batch := cleaned[start:end]
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for i, email := range batch {
+			placeholders[i] = "?"
+			args[i] = email
+		}
+		rows, err := r.readDB.QueryContext(ctx, `
+			SELECT id, hub_id, tenant_id, email, is_default, created_at, updated_at
+			FROM hub_user_links
+			WHERE lower(email) IN (`+strings.Join(placeholders, ",")+`)
+			ORDER BY is_default DESC, updated_at DESC
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			item, err := scanHubUserLink(rows)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out = append(out, item)
+		}
+		rowErr := rows.Err()
+		rows.Close()
+		if rowErr != nil {
+			return nil, rowErr
+		}
+	}
+	return out, nil
 }
 
 func (r *hubUserLinkRepo) ListByHubID(ctx context.Context, hubID string) ([]*store.HubUserLink, error) {
@@ -1308,6 +1375,47 @@ func (r *hubUserLinkRepo) Upsert(ctx context.Context, link *store.HubUserLink) e
 		link.UpdatedAt.Format(time.RFC3339),
 	)
 	return err
+}
+
+// ApplyHubUserLinkChanges applies a user-link diff in one transaction (P2-7).
+// Invalid upserts are rejected before the transaction starts so a bad batch
+// never deletes existing links; HA ops are emitted by the caller after commit.
+func (r *hubUserLinkRepo) ApplyHubUserLinkChanges(ctx context.Context, deleteIDs []string, upserts []*store.HubUserLink) error {
+	for _, link := range upserts {
+		if link == nil || strings.TrimSpace(link.ID) == "" {
+			return errors.New("invalid hub user link upsert")
+		}
+	}
+	if len(deleteIDs) == 0 && len(upserts) == 0 {
+		return nil
+	}
+	return WithImmediateTx(ctx, r.db, func(tx *sql.Tx) error {
+		for _, id := range deleteIDs {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM hub_user_links WHERE id = ?`, id); err != nil {
+				return err
+			}
+		}
+		for _, link := range upserts {
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO hub_user_links (id, hub_id, tenant_id, email, is_default, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(id) DO UPDATE SET
+					hub_id = excluded.hub_id,
+					tenant_id = excluded.tenant_id,
+					email = excluded.email,
+					is_default = excluded.is_default,
+					updated_at = excluded.updated_at
+			`, link.ID, link.HubID, normalizeStoreTenantID(link.TenantID), link.Email, boolToInt(link.IsDefault),
+				link.CreatedAt.Format(time.RFC3339), link.UpdatedAt.Format(time.RFC3339)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (r *hubUserLinkRepo) GetDefaultByEmail(ctx context.Context, email string) (*store.HubUserLink, error) {
@@ -1615,6 +1723,62 @@ func (r *hubDomainRouteRepo) Upsert(ctx context.Context, route *store.HubDomainR
 		route.UpdatedAt.Format(time.RFC3339),
 	)
 	return err
+}
+
+// ApplyHubDomainRouteChanges applies a route diff (deletes, then upserts) in
+// one write transaction so a heartbeat that changes several routes does not
+// open one transaction per row (P2-9). Invalid upserts are rejected before
+// the transaction starts, so a bad batch never deletes existing routes.
+func (r *hubDomainRouteRepo) ApplyHubDomainRouteChanges(ctx context.Context, deleteIDs []string, upserts []*store.HubDomainRoute) error {
+	for _, route := range upserts {
+		if route == nil || strings.TrimSpace(route.ID) == "" {
+			return errors.New("invalid hub domain route upsert")
+		}
+	}
+	if len(deleteIDs) == 0 && len(upserts) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	for _, id := range deleteIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM hub_domain_routes WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	for _, route := range upserts {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO hub_domain_routes (id, hub_id, tenant_id, domain, enabled, priority, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				hub_id = excluded.hub_id,
+				tenant_id = excluded.tenant_id,
+				domain = excluded.domain,
+				enabled = excluded.enabled,
+				priority = excluded.priority,
+				created_at = excluded.created_at,
+				updated_at = excluded.updated_at
+		`, route.ID, route.HubID, normalizeStoreTenantID(route.TenantID), route.Domain, boolToInt(route.Enabled), route.Priority,
+			route.CreatedAt.Format(time.RFC3339), route.UpdatedAt.Format(time.RFC3339)); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 func (r *hubDomainRouteRepo) ListAll(ctx context.Context) ([]*store.HubDomainRoute, error) {
@@ -2623,6 +2787,32 @@ func (r *failureEventLogRepo) Create(ctx context.Context, log *store.FailureEven
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, log.ID, normalizeStoreTenantID(log.TenantID), log.Category, log.EventCode, log.Message, log.EntityID, log.Email, log.ClientIP, log.DetailsJSON, log.CreatedAt.Format(time.RFC3339))
 	return err
+}
+
+// CreateBatch inserts a batch of failure events in one transaction. It
+// satisfies diagnostics.FailureEventBatchCreator so the recorder can fold a
+// burst of diagnostic records into a single write.
+func (r *failureEventLogRepo) CreateBatch(ctx context.Context, logs []*store.FailureEventLog) error {
+	if len(logs) == 0 {
+		return nil
+	}
+	return WithImmediateTx(ctx, r.db, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO failure_event_logs (id, tenant_id, category, event_code, message, entity_id, email, client_ip, details_json, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, log := range logs {
+			if log == nil {
+				continue
+			}
+			if _, err := stmt.ExecContext(ctx, log.ID, normalizeStoreTenantID(log.TenantID), log.Category, log.EventCode, log.Message, log.EntityID, log.Email, log.ClientIP, log.DetailsJSON, log.CreatedAt.Format(time.RFC3339)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (r *failureEventLogRepo) List(ctx context.Context, filter store.FailureEventLogFilter) ([]*store.FailureEventLog, int, error) {

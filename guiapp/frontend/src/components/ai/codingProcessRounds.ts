@@ -54,8 +54,26 @@ export interface CodingProcessRound {
      * note the host emitted (a writer wait, an acceptance check).
      */
     notes: Array<{ index: number; text: string; kind: "diff_check" | "phase" }>;
-    /** The advisor model the round consulted, when it consulted one. */
+    /** The advisor model the round consulted, when a consultation finished. */
     advisor?: string;
+    /**
+     * A consultation that is still waiting for the advisor model. It is NOT
+     * the finished marker: while this is set the row reads 正在咨询顾问 and
+     * its elapsed timer runs; the model’s name is unknown until tool_finished
+     * decides whether a marker may be drawn.
+     */
+    advisorWait?: CodingProcessRoundAdvisorWait;
+}
+
+export interface CodingProcessRoundAdvisorWait {
+    /** Advisor model the pending call runs on. */
+    model: string;
+    /** Event timestamp (RFC3339) used as the timer start when present. */
+    timestamp?: string;
+    /** Local receive time, the timer fallback when no event ts exists. */
+    startedAtMs?: number;
+    /** Trail index of the tool_started row. */
+    index: number;
 }
 
 /** The counts an aggregate line names. */
@@ -133,17 +151,14 @@ function codingProcessRoundNumber(progress: CodingAgentProgress): number {
     return typeof progress.round === "number" && progress.round > 0 ? progress.round : 0;
 }
 
-/**
- * The advisor marker of an event, when the event is an advisor consultation.
- *
- * The TOOL decides that: the advisor is the review-slot model, and its row
- * is a marker instead of a tool row. The model field only says WHICH model
- * was consulted — a row that merely carries a model name is still a tool
- * row.
- */
-function codingProcessAdvisorModel(progress: CodingAgentProgress): string {
-    if (codingAgentToolNameText(progress) !== "Advisor") return "";
-    return (progress.model || "").trim();
+/** True when the row is the review-slot advisor consultation. */
+function codingProcessAdvisorIsTool(progress: CodingAgentProgress): boolean {
+    return codingAgentToolNameText(progress) === "Advisor";
+}
+
+function codingProcessAdvisorIsRunning(progress: CodingAgentProgress): boolean {
+    if (!codingProcessAdvisorIsTool(progress)) return false;
+    return (progress.event || "").trim().toLowerCase() === "tool_started" && !!(progress.model || "").trim();
 }
 
 /**
@@ -278,14 +293,31 @@ export function buildCodingProcessRounds(
             // through the note map, and a passed one has nothing to paint.
             continue;
         }
-        const advisor = codingProcessAdvisorModel(progress);
-        if (advisor) {
+        if (codingProcessAdvisorIsTool(progress)) {
             // The advisor is a tool of its round: it opens that round when the
             // round has not started yet, and it takes the thinking that was
-            // waiting for it. Without the take, the round that follows would
-            // inherit this round's thought and count it as its own.
+            // waiting for it. A started call with a resolved model is a
+            // WAITING state (timer + model), never the finished marker; a
+            // finished call with a model folds into “已咨询顾问 · model”;
+            // a finished call without a model (failure / cancel / same-model
+            // self-check) stays an ordinary tool row so its diagnostic shows.
             const round = roundFor(progress, index, item);
-            round.advisor = advisor;
+            const event = (progress.event || "").trim().toLowerCase();
+            const model = (progress.model || "").trim();
+            if (codingProcessAdvisorIsRunning(progress)) {
+                round.advisorWait = {
+                    model,
+                    timestamp: (progress.timestamp || "").trim() || undefined,
+                    startedAtMs: item.startedAt || item.timestamp || undefined,
+                    index,
+                };
+            } else if (event === "tool_finished" && model) {
+                round.advisor = model;
+                round.advisorWait = undefined;
+            } else {
+                round.tools.push({ index, item, progress });
+                if (event === "tool_finished") round.advisorWait = undefined;
+            }
             takePending(round);
             continue;
         }
@@ -319,6 +351,9 @@ function codingProcessRowFile(progress: CodingAgentProgress): string {
 function codingProcessAdvisorCallFailed(progress: CodingAgentProgress | null): boolean {
     if (!progress) return false;
     if (codingAgentToolNameText(progress) !== "Advisor") return false;
+    // Only a FINISHED consultation without a model is the failed/blocked
+    // row. A running row is waiting, never failed.
+    if ((progress.event || "").trim().toLowerCase() !== "tool_finished") return false;
     return !(progress.model || "").trim();
 }
 
@@ -550,6 +585,11 @@ export function codingAgentRoundCounts(
         // nothing. The aggregate must not claim the turn modified a file it
         // only looked at.
         if (progress && codingAgentToolNameText(progress) === "Diff") {
+            continue;
+        }
+        // The advisor is a consultation, not a workspace tool: it never adds
+        // to “使用 N 个工具”, including its failed row.
+        if (progress && codingAgentToolNameText(progress) === "Advisor") {
             continue;
         }
         if (event === "diff_updated") {

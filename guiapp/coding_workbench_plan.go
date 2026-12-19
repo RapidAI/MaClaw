@@ -3488,6 +3488,9 @@ func codingTaskIsReadOnlyKind(task *TaskItem) bool {
 // verdict. A same-model pass is only a self check; a review that did not pass
 // is shown instead of silently releasing the plan as if it had passed.
 func codingPlanSelfReviewBanner(out codingPlanSelfReviewOutcome) string {
+	if out.Verdict == codingReviewVerdictBudgetExhausted {
+		return "> 计划自审已跳过：共享审查预算已用尽，不阻塞确认。"
+	}
 	if out.SameModel && out.Verdict == codingReviewVerdictSelfCheck {
 		model := strings.TrimSpace(out.Model)
 		if model == "" {

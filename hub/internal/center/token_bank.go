@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/llmpool"
 	"github.com/RapidAI/CodeClaw/hub/internal/llmservice"
+	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
 // Token Bank pull client. The hub debits HubCenter with its machine secret,
@@ -187,14 +189,30 @@ func (s *Service) tokenBankCenterOnce(ctx context.Context, method, rawURL, secre
 // that id would replay the debit. The stored sequence moves only after that
 // confirm. A request that still cannot start uses the next open id.
 func (s *Service) RunTokenBankAutoOnce(ctx context.Context) error {
+	return s.runTokenBankAutoOnce(ctx, nil)
+}
+
+func (s *Service) runTokenBankAutoOnce(ctx context.Context, preloadedUsers []*store.User) error {
 	if s == nil || s.settings == nil || s.users == nil {
 		return nil
 	}
+	s.tokenBankAuto.passes.Add(1)
 	cfg, err := llmservice.LoadTokenBankAutoSettings(ctx, s.settings)
 	if err != nil || !cfg.Enabled {
 		return err
 	}
-	groupID, err := llmservice.ResolveTokenBankServiceGroup(ctx, s.settings, cfg.ServiceGroupID)
+	// One parsed registry serves the whole pass: group resolution and the
+	// per-user snapshot share it. It is a multi-MB JSON row, and parsing it
+	// twice per user made one pass cost more CPU than the heartbeat interval
+	// (papers: 208 users x 2.3 MB, hub pinned at ~100%). The snapshot is
+	// reloaded only when this pass may have changed it (a confirm round trip)
+	// and always right before a debit, so the debit still decides on fresh data.
+	reg, err := llmservice.LoadServiceRegistry(ctx, s.settings)
+	s.tokenBankAuto.registryLoads.Add(1)
+	if err != nil {
+		return err
+	}
+	groupID, err := llmservice.ResolveTokenBankServiceGroupFromRegistry(reg, cfg.ServiceGroupID)
 	if err != nil || groupID == "" {
 		return err
 	}
@@ -202,21 +220,21 @@ func (s *Service) RunTokenBankAutoOnce(ctx context.Context) error {
 	if err != nil || strings.TrimSpace(record.HubID) == "" {
 		return err
 	}
-	users, err := s.users.ListUsers(ctx)
+	users := preloadedUsers
+	if users == nil {
+		users, err = s.users.ListUsers(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	// The stored sequence map is read once per pass under the grant lock; this
+	// pass keeps its own copy current as entries advance.
+	autoSeqs, err := llmservice.TokenBankAutoSeqSnapshot(ctx, s.settings)
 	if err != nil {
 		return err
 	}
 	var errs []error
-	// One parsed registry serves the whole pass. It is a multi-MB JSON row,
-	// and parsing it twice per user made one pass cost more CPU than the
-	// heartbeat interval (papers: 208 users x 2.3 MB, hub pinned at ~100%).
-	// The snapshot is reloaded only when this pass may have changed it (a
-	// confirm round trip) and always right before a debit, so the debit still
-	// decides on fresh data.
-	reg, err := llmservice.LoadServiceRegistry(ctx, s.settings)
-	if err != nil {
-		return err
-	}
+	passConfirms, passDebits := 0, 0
 	for _, user := range users {
 		if user == nil || strings.TrimSpace(user.Email) == "" {
 			continue
@@ -227,19 +245,26 @@ func (s *Service) RunTokenBankAutoOnce(ctx context.Context) error {
 		if llmservice.IsSystemLLMUser(user.ID, user.Email) {
 			continue
 		}
-		// The confirm call can take a round trip. The sequence is read again
-		// inside that call. Reload the registry and the clock afterwards: the
-		// snapshot and timestamp from before the call still say this user has
-		// nothing to spend, so the fresh head would withdraw another share.
-		seq, confirmed, ackErr := s.ackDeliveredAutoSeqsTouched(ctx, reg, record.HubID, user.Email, groupID)
+		// The confirm call can take a round trip. Reload the registry afterwards:
+		// the snapshot from before the call still says this user has nothing to
+		// spend, so the fresh head would withdraw another share.
+		seqKey := llmservice.TokenBankAutoSeqKey(user.Email, groupID)
+		seq := autoSeqs[seqKey]
+		seq, confirmed, ackErr := s.ackDeliveredAutoSeqsFrom(ctx, reg, record.HubID, user.Email, groupID, seq)
 		if ackErr != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", user.Email, ackErr))
 		}
 		if confirmed {
+			passConfirms++
+			s.tokenBankAuto.confirms.Add(1)
+			if seq >= 0 {
+				autoSeqs[seqKey] = seq
+			}
 			if reg, err = llmservice.LoadServiceRegistry(ctx, s.settings); err != nil {
 				errs = append(errs, err)
 				return errors.Join(errs...)
 			}
+			s.tokenBankAuto.registryLoads.Add(1)
 		}
 		if seq < 0 {
 			continue
@@ -252,6 +277,7 @@ func (s *Service) RunTokenBankAutoOnce(ctx context.Context) error {
 			errs = append(errs, err)
 			return errors.Join(errs...)
 		}
+		s.tokenBankAuto.registryLoads.Add(1)
 		if !llmservice.UserNeedsTokenBankAutoTopUp(ctx, reg, user.ID, user.Email, time.Now().UTC()) {
 			continue
 		}
@@ -266,10 +292,15 @@ func (s *Service) RunTokenBankAutoOnce(ctx context.Context) error {
 		if !errors.Is(pullErr, llmservice.ErrTokenBankNothingToWithdraw) && !errors.Is(pullErr, llmservice.ErrTokenBankInsufficient) {
 			if fresh, loadErr := llmservice.LoadServiceRegistry(ctx, s.settings); loadErr == nil {
 				reg = fresh
+				s.tokenBankAuto.registryLoads.Add(1)
 			} else {
 				errs = append(errs, loadErr)
 				return errors.Join(errs...)
 			}
+		}
+		if pullErr == nil {
+			passDebits++
+			s.tokenBankAuto.debits.Add(1)
 		}
 		if pullErr != nil {
 			if !errors.Is(pullErr, llmservice.ErrTokenBankNothingToWithdraw) {
@@ -283,8 +314,13 @@ func (s *Service) RunTokenBankAutoOnce(ctx context.Context) error {
 		if openSeq == seq {
 			if err := llmservice.AdvanceTokenBankAutoSeq(ctx, s.settings, user.Email, groupID, seq); err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", user.Email, err))
+			} else {
+				autoSeqs[seqKey] = seq + 1
 			}
 		}
+	}
+	if passConfirms > 0 || passDebits > 0 {
+		log.Printf("[center] token bank auto pass users=%d confirms=%d debits=%d registry_loads=%d", len(users), passConfirms, passDebits, s.tokenBankAuto.registryLoads.Load())
 	}
 	return errors.Join(errs...)
 }
@@ -321,12 +357,22 @@ func (s *Service) ackDeliveredAutoSeqs(ctx context.Context, reg *llmservice.Regi
 // ackDeliveredAutoSeqsTouched is ackDeliveredAutoSeqs that also reports
 // whether it made a confirm call, i.e. whether the registry may have changed.
 func (s *Service) ackDeliveredAutoSeqsTouched(ctx context.Context, reg *llmservice.Registry, hubID, email, groupID string) (int64, bool, error) {
-	touched := false
 	seq, err := llmservice.TokenBankAutoSeq(ctx, s.settings, email, groupID)
 	if err != nil {
 		// Negative means the head is unknown. Callers must not fund seq 0.
 		return -1, false, err
 	}
+	return s.ackDeliveredAutoSeqsFrom(ctx, reg, hubID, email, groupID, seq)
+}
+
+// ackDeliveredAutoSeqsFrom walks the stored head starting from seq. A caller
+// that already read the pass snapshot passes that sequence in, so the settings
+// row is read again only when an advance actually moves the head.
+func (s *Service) ackDeliveredAutoSeqsFrom(ctx context.Context, reg *llmservice.Registry, hubID, email, groupID string, seq int64) (int64, bool, error) {
+	if seq < 0 {
+		return -1, false, nil
+	}
+	touched := false
 	var errs []error
 	for n := 0; n < tokenBankAutoAckWindow; n++ {
 		requestID := llmservice.TokenBankAutoRequestID(hubID, email, groupID, seq)
@@ -339,12 +385,13 @@ func (s *Service) ackDeliveredAutoSeqsTouched(ctx context.Context, reg *llmservi
 			errs = append(errs, fmt.Errorf("confirm %s: %w", requestID, err))
 			break
 		}
-		if err := llmservice.AdvanceTokenBankAutoSeq(ctx, s.settings, email, groupID, seq); err != nil {
-			return seq, touched, err
-		}
-		stored, err := llmservice.TokenBankAutoSeq(ctx, s.settings, email, groupID)
+		stored, err := llmservice.AdvanceTokenBankAutoSeqCurrent(ctx, s.settings, email, groupID, seq)
 		if err != nil {
-			return -1, touched, err
+			errs = append(errs, err)
+			// The head could not be advanced (or re-read): treat it as
+			// unknown for this pass so the caller does not debit further
+			// sequences on the strength of a stale snapshot.
+			return -1, touched, errors.Join(errs...)
 		}
 		if stored == seq {
 			break

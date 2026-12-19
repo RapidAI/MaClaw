@@ -104,6 +104,10 @@ var semanticToolsSearchInventory = []semanticToolsSearchEntry{
 	{"session_search", "Search session history and audit records.", "session.search"},
 	{"manage_template", "Manage session templates.", "template.manage"},
 	{"manage_config", "Read or update assistant configuration.", "config.manage"},
+	{"manage_skill", "列出/安装/启用/禁用/运行本机 Skill。", "skill.manage"},
+	{"manage_mcp", "安装/管理/配置 MCP Server（add/remove/enable/disable/健康检查）。", "mcp.manage"},
+	{"list_mcp_tools", "列出已注册 MCP Server 及其工具。", "mcp.inspect"},
+	{"import_mcp_servers", "从 JSON 配置批量导入 MCP Server。", "mcp.import"},
 	{"manage_user_model", "View, correct, reset, or remove items from the user profile.", tool.CapabilityProfileManageUser},
 	{"send_to_im", "Deliver a file to a specified IM target.", "artifact.deliver.specified_target"},
 	{"send_im_text", "Send a text message to a specified IM target.", tool.CapabilityMessageSendIM},
@@ -115,6 +119,15 @@ var semanticToolsSearchInventory = []semanticToolsSearchEntry{
 	{"mailbox_send", "Send, reply, or forward through a configured mailbox after confirmation.", tool.CapabilityMessageSendMailbox},
 	{"mailbox_configure", "Save a mailbox from the connection details the user provided. Does not send.", tool.CapabilityMessageConfigureMailbox},
 	{"mailbox_delete", "Delete mail in a configured mailbox after confirmation.", tool.CapabilityMessageDeleteMailbox},
+}
+
+// semanticToolsSearchNeverAdvertised lists registry names that must never
+// appear in the tools_search directory. call_mcp_tool is the semantic
+// control plane: its arguments select the provider, so it is never emitted
+// as a callable definition, and a directory row would only invite a call the
+// surface must reject.
+var semanticToolsSearchNeverAdvertised = map[string]bool{
+	"call_mcp_tool": true,
 }
 
 // semanticToolsSearchPlanCapabilities maps display names onto the capability
@@ -2699,6 +2712,29 @@ func semanticToolsSearchCatalog(cb *sharedAgentLoopCallbacks) []semanticToolsSea
 				entry.summary = "Provider admitted by the current task scope."
 			}
 			byName[name] = entry
+		}
+	}
+	// Host registry rows keep the directory complete: a registered tool with
+	// no static inventory row and no plan selection used to be invisible, and
+	// the model declared it absent (2026-12-19: manage_skill and every MCP
+	// management tool were missing while a task hacked config.db directly).
+	// A row here is explainability metadata only — the live scope/plan below
+	// still decides listed/petitionable/unavailable, and never-advertised
+	// control-plane names stay out.
+	if cb != nil && cb.handler != nil && cb.handler.registry != nil {
+		for _, registered := range cb.handler.registry.List() {
+			name := strings.TrimSpace(registered.Name)
+			if name == "" || semanticToolsSearchNeverAdvertised[name] {
+				continue
+			}
+			if _, ok := byName[name]; ok {
+				continue
+			}
+			summary := strings.TrimSpace(registered.Description)
+			if summary == "" {
+				summary = "本机已注册的工具。"
+			}
+			byName[name] = semanticToolsSearchEntry{name: name, summary: summary}
 		}
 	}
 	entries := make([]semanticToolsSearchEntry, 0, len(byName))

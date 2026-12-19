@@ -10,11 +10,13 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	mcputil "github.com/RapidAI/CodeClaw/corelib/mcp"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
@@ -91,21 +93,45 @@ func (a *LocalMCPPluginAdapter) Init(cfg PluginConfig) error {
 		}
 	}
 
+	if err := mcputil.ValidateCommandSyntax(a.resolvedCommand()); err != nil {
+		return fmt.Errorf("local_mcp plugin %q: invalid command: %w", a.manifest.Name, err)
+	}
+	if _, err := mcputil.ValidateCommandArgs(a.args); err != nil {
+		return fmt.Errorf("local_mcp plugin %q: invalid args: %w", a.manifest.Name, err)
+	}
+	if _, err := mcputil.ValidateEnv(a.env); err != nil {
+		return fmt.Errorf("local_mcp plugin %q: invalid env: %w", a.manifest.Name, err)
+	}
+
 	return nil
 }
 
+// resolvedCommand resolves a relative path command against the plugin
+// directory (cmd.Dir) so policy checks and the spawned binary target agree.
+// Bare names stay bare for logon-Path / PATH resolution.
+func (a *LocalMCPPluginAdapter) resolvedCommand() string {
+	if a.manifest.Dir == "" || filepath.IsAbs(a.command) || !strings.ContainsAny(a.command, `/\`) {
+		return a.command
+	}
+	return filepath.Join(a.manifest.Dir, a.command)
+}
+
 func (a *LocalMCPPluginAdapter) Start(ctx context.Context) error {
-	// Same logon-Path resolution as the other local MCP spawners. The child
-	// environment is scrubbed; configured env is added explicitly.
-	bin, _ := coretool.ProgramCommand(a.command, os.Environ(), a.env)
+	// Same spawn gate and logon-Path resolution as the other local MCP
+	// spawners; the child gets the shared minimal environment policy.
+	command := a.resolvedCommand()
+	if err := mcputil.ValidateSpawnTarget(command); err != nil {
+		return fmt.Errorf("local_mcp plugin %q: command rejected: %w", a.manifest.Name, err)
+	}
+	bin, env := pluginChildCommand(command, a.env)
 	cmd := exec.CommandContext(ctx, bin, a.args...)
-	coretool.NoteMissingProgram(cmd, a.command)
+	coretool.NoteMissingProgram(cmd, command)
 	coretool.PrepareCommandForTreeKill(cmd)
 	cmd.Cancel = func() error {
 		coretool.TerminateCommandTree(cmd)
 		return nil
 	}
-	cmd.Env = scrubbedPluginEnv(a.env)
+	cmd.Env = env
 	if a.manifest.Dir != "" {
 		cmd.Dir = a.manifest.Dir
 	}

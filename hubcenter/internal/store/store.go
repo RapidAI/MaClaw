@@ -260,6 +260,12 @@ type HAEntityVersion struct {
 	UpdatedByNodeID string    `json:"updated_by_node_id"`
 }
 
+// HAEntityKey identifies one HA entity in bulk version lookups (DB-9).
+type HAEntityKey struct {
+	EntityType string
+	EntityID   string
+}
+
 type HAHeartbeatSyncState struct {
 	HubID            string     `json:"hub_id"`
 	LastSyncedSeenAt *time.Time `json:"last_synced_seen_at,omitempty"`

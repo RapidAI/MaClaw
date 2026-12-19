@@ -30,6 +30,7 @@ var expertToolMetaByName = map[string]expertToolMeta{
 	"search_and_install_skill": {Category: "interaction", Risk: "elevated", LabelZh: "搜索并安装技能", LabelEn: "Search & install skill"},
 	"manage_template":          {Category: "interaction", Risk: "safe", LabelZh: "管理模板", LabelEn: "Manage template"},
 	"manage_config":            {Category: "interaction", Risk: "elevated", LabelZh: "管理配置", LabelEn: "Manage config"},
+	"manage_mcp":               {Category: "interaction", Risk: "elevated", LabelZh: "管理 MCP 服务器", LabelEn: "Manage MCP servers"},
 	"manage_schedule":          {Category: "interaction", Risk: "elevated", LabelZh: "管理定时任务", LabelEn: "Manage schedule"},
 	"im_message":               {Category: "interaction", Risk: "elevated", LabelZh: "IM 消息", LabelEn: "IM message"},
 	"list_skills":              {Category: "interaction", Risk: "safe", LabelZh: "列出技能", LabelEn: "List skills"},

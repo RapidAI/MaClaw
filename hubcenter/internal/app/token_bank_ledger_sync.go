@@ -233,43 +233,27 @@ const (
 // Repairs are logged individually rather than counted silently. Drift is not
 // expected to be routine, so a rising log volume is a signal about replication,
 // not about this job being busy.
-func runTokenBankCacheReconcile(ctx context.Context, repo *sqlite.TokenBankRepo) {
+// runTokenBankCacheReconcileOnce rebuilds cached balances that have stopped
+// matching the ledger and returns how many accounts were repaired. The shared
+// background scheduler runs it at startup (before the first request reads a
+// balance) and every tokenBankCacheReconcileInterval afterwards.
+func runTokenBankCacheReconcileOnce(ctx context.Context, repo *sqlite.TokenBankRepo) int {
 	if repo == nil {
-		return
+		return 0
 	}
-	reconcile := func() int {
-		users, err := repo.FindDriftedAccounts(ctx, tokenBankCacheReconcilePageSize)
-		if err != nil {
-			log.Printf("[llm-init] token bank cache reconcile: find drifted accounts failed: %v", err)
-			return 0
+	users, err := repo.FindDriftedAccounts(ctx, tokenBankCacheReconcilePageSize)
+	if err != nil {
+		log.Printf("[llm-init] token bank cache reconcile: find drifted accounts failed: %v", err)
+		return 0
+	}
+	repaired := 0
+	for _, userID := range users {
+		if err := repo.RebuildAccount(ctx, userID); err != nil {
+			log.Printf("[llm-init] token bank cache reconcile: rebuild failed: user=%s err=%v", userID, err)
+			continue
 		}
-		repaired := 0
-		for _, userID := range users {
-			if err := repo.RebuildAccount(ctx, userID); err != nil {
-				log.Printf("[llm-init] token bank cache reconcile: rebuild failed: user=%s err=%v", userID, err)
-				continue
-			}
-			repaired++
-			log.Printf("[llm-init] token bank cache reconcile: rebuilt drifted account user=%s", userID)
-		}
-		return repaired
+		repaired++
+		log.Printf("[llm-init] token bank cache reconcile: rebuilt drifted account user=%s", userID)
 	}
-	// One pass at startup, before the first request reads a balance: drift left
-	// behind by an earlier crash or by a replication gap should not be visible
-	// to a user who happens to load their card first.
-	if n := reconcile(); n > 0 {
-		log.Printf("[llm-init] token bank cache reconcile: startup pass repaired %d account(s)", n)
-	}
-	ticker := time.NewTicker(tokenBankCacheReconcileInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if n := reconcile(); n > 0 {
-				log.Printf("[llm-init] token bank cache reconcile: repaired %d account(s)", n)
-			}
-		}
-	}
+	return repaired
 }

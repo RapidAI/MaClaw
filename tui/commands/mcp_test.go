@@ -10,6 +10,22 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 )
 
+func TestDiscoverLocalMCPToolsRejectsPolicyViolations(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil || strings.TrimSpace(self) == "" {
+		t.Skip("os.Executable unavailable")
+	}
+	if _, err := discoverLocalMCPTools(corelib.LocalMCPServerEntry{Command: "npx\nsh"}); err == nil || !strings.Contains(err.Error(), "command rejected") {
+		t.Fatalf("control-character command error = %v, want command rejected", err)
+	}
+	if _, err := discoverLocalMCPTools(corelib.LocalMCPServerEntry{Command: self, Args: []string{"bad\narg"}}); err == nil || !strings.Contains(err.Error(), "invalid local MCP args") {
+		t.Fatalf("control-character arg error = %v, want invalid args", err)
+	}
+	if _, err := discoverLocalMCPTools(corelib.LocalMCPServerEntry{Command: self, Env: map[string]string{"NODE_OPTIONS": "--require /tmp/evil.js"}}); err == nil || !strings.Contains(err.Error(), "invalid local MCP env") {
+		t.Fatalf("blocked env key error = %v, want invalid env", err)
+	}
+}
+
 func TestMCPListEmptyGuidesToTUITemplates(t *testing.T) {
 	// The product default language is en; this test asserts the zh copy.
 	dataDir := t.TempDir()

@@ -10,7 +10,8 @@ using namespace metal;
 
 struct MMParams { int M; int N; int K; int lda; int ldc; int accum; int relu; int hasBias; int splitBlocks; int _pad; long splitStride; };
 struct LNParams { int M; int D; int ldx; int ldo; float eps; };
-struct AttnParams { int M; int nH; float scale; int ld; int kOff; int vOff; int ldo; };
+struct AttnParams { int M; int nH; float scale; int ld; int kOff; int vOff; int ldo; }
+struct ZeroParams { int start; int count; };
 struct FSMNParams { int M; int D; int ld; int vOff; int ks; int residual; };
 struct ReduceParams { int M; int N; int splits; int accum; int relu; int hasBias; long stride; };
 
@@ -158,6 +159,16 @@ kernel void mm_reduce(device const float* P [[buffer(0)]],
     C[o] = v;
 }
 
+// Zero a contiguous range of floats (qkv padding rows past T). Those rows
+// hold uninitialized/stale memory that attention multiplies by zero softmax
+// weights; 0 * NaN would poison the real rows' weighted sum.
+kernel void zero_rows(device float* buf [[buffer(0)]],
+                      constant ZeroParams& p [[buffer(1)]],
+                      uint gid [[thread_position_in_grid]]) {
+    if (gid >= (uint)p.count) return;
+    buf[p.start + gid] = 0.0f;
+}
+
 // out[f][c] += sum_k V[f+k-pad][c]*w[k][c] + V[f][c] (+ x[f][c] if residual).
 kernel void fsmn_add(device const float* qkv [[buffer(0)]],
                      device const float* w [[buffer(1)]],
@@ -182,9 +193,12 @@ kernel void fsmn_add(device const float* qkv [[buffer(0)]],
 
 // Full (bidirectional) multi-head attention, head_dim 128, simdgroup-tiled:
 // one simdgroup per (8-query block, head); 4 heads per threadgroup.
+// Scores are cached in the global scratch during the max pass so the softmax
+// pass does not recompute Q·K (the old code ran the 16-product K loop twice).
 kernel void attention_full(device const float* qkv [[buffer(0)]],
                            device float* out [[buffer(1)]],
                            constant AttnParams& p [[buffer(2)]],
+                           device float* scores [[buffer(3)]],
                            uint2 tg [[threadgroup_position_in_grid]],
                            uint sg [[simdgroup_index_in_threadgroup]],
                            uint ln [[thread_index_in_simdgroup]]) {
@@ -200,6 +214,7 @@ kernel void attention_full(device const float* qkv [[buffer(0)]],
     device const float* qb = qkv + (long)r0 * p.ld + h * 128;
     device const float* kb = qkv + p.kOff + h * 128;
     device const float* vb = qkv + p.vOff + h * 128;
+    device float* sc = scores + ((long)h * nkb + tg.x) * 8 * p.M + (long)lr * p.M;
     threadgroup float* S = Ss[sg];
     simdgroup_float8x8 qf[16];
     for (int c = 0; c < 16; c++) simdgroup_load(qf[c], qb + c * 8, p.ld);
@@ -216,7 +231,12 @@ kernel void attention_full(device const float* qkv [[buffer(0)]],
         simdgroup_store(acc, S, 8);
         simdgroup_barrier(mem_flags::mem_threadgroup);
         for (int j = 0; j < 2; j++) {
-            if (s0 + lc + j < p.M) m = max(m, S[lr * 8 + lc + j] * p.scale);
+            int key = s0 + lc + j;
+            if (key < p.M) {
+                float sv = S[lr * 8 + lc + j];
+                sc[key] = sv;
+                m = max(m, sv * p.scale);
+            }
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
     }
@@ -227,14 +247,10 @@ kernel void attention_full(device const float* qkv [[buffer(0)]],
     float l = 0.0f;
     for (int b = 0; b < nkb; b++) {
         const int s0 = b * 8;
-        simdgroup_float8x8 acc = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-        device const float* kp = kb + (long)s0 * p.ld;
-        for (int c = 0; c < 16; c++) {
-            simdgroup_float8x8 kt;
-            simdgroup_load(kt, kp + c * 8, p.ld, ulong2(0, 0), true);
-            simdgroup_multiply_accumulate(acc, qf[c], kt, acc);
+        for (int j = 0; j < 2; j++) {
+            int key = s0 + lc + j;
+            S[lr * 8 + lc + j] = (key < p.M) ? sc[key] : 0.0f;
         }
-        simdgroup_store(acc, S, 8);
         simdgroup_barrier(mem_flags::mem_threadgroup);
         for (int j = 0; j < 2; j++) {
             float e = 0.0f;

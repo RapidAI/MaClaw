@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +20,7 @@ func TestCallToolOnceDoesNotReplayAStaleSession(t *testing.T) {
 		switch {
 		case strings.Contains(text, `"initialize"`):
 			w.Header().Set("Mcp-Session-Id", "sess-once")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			w.WriteHeader(http.StatusAccepted)
 		case strings.Contains(text, "tools/call"):
@@ -28,7 +29,7 @@ func TestCallToolOnceDoesNotReplayAStaleSession(t *testing.T) {
 				http.Error(w, "gone", http.StatusNotFound)
 				return
 			}
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"pong"}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"pong"}]}}`, testRPCID(body)))
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}
@@ -61,7 +62,7 @@ func TestCallToolDefaultsToNoReplayOnStaleSession(t *testing.T) {
 		case strings.Contains(text, `"initialize"`):
 			inits++
 			w.Header().Set("Mcp-Session-Id", "sess-default-once")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			w.WriteHeader(http.StatusAccepted)
 		case strings.Contains(text, "tools/call"):
@@ -70,7 +71,7 @@ func TestCallToolDefaultsToNoReplayOnStaleSession(t *testing.T) {
 				http.Error(w, "gone", http.StatusNotFound)
 				return
 			}
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"pong"}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"pong"}]}}`, testRPCID(body)))
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}
@@ -105,7 +106,7 @@ func TestCallToolReadOnlyReplayRetriesOnce(t *testing.T) {
 		switch {
 		case strings.Contains(text, `"initialize"`):
 			w.Header().Set("Mcp-Session-Id", "sess-replay")
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			w.WriteHeader(http.StatusAccepted)
 		case strings.Contains(text, "tools/call"):
@@ -114,7 +115,7 @@ func TestCallToolReadOnlyReplayRetriesOnce(t *testing.T) {
 				http.Error(w, "gone", http.StatusNotFound)
 				return
 			}
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"pong"}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"pong"}]}}`, testRPCID(body)))
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}
@@ -149,13 +150,13 @@ func TestSessionScopeDoesNotShareASession(t *testing.T) {
 				sid = "sess-b"
 			}
 			w.Header().Set("Mcp-Session-Id", sid)
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26"}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26"}}`, testRPCID(body)))
 		case strings.Contains(text, "notifications/initialized"):
 			w.WriteHeader(http.StatusAccepted)
 		case strings.Contains(text, "tools/list"):
 			sid := r.Header.Get("Mcp-Session-Id")
 			seen[sid] = true
-			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"lookup","inputSchema":{"type":"object","properties":{}}}]}}`)
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"lookup","inputSchema":{"type":"object","properties":{}}}]}}`, testRPCID(body)))
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}

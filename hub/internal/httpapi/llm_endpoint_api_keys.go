@@ -284,7 +284,7 @@ func ListLLMEndpointAPIKeysHandler(system store.SystemSettingsRepository) http.H
 			return
 		}
 		keys = filterLLMEndpointAPIKeysByTenant(keys, tenantID)
-		reg, err := llmservice.LoadRegistry(r.Context(), tenantSystem)
+		reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), tenantSystem)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_LOAD_FAILED", err.Error())
 			return
@@ -312,7 +312,7 @@ func CreateLLMEndpointAPIKeyHandler(identity *auth.IdentityService, system store
 			return
 		}
 		tenantSystem := scopedSystemSettingsForTenant(tenantID, system)
-		reg, err := llmservice.LoadRegistry(r.Context(), tenantSystem)
+		reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), tenantSystem)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_LOAD_FAILED", err.Error())
 			return

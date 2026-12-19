@@ -1585,8 +1585,53 @@
   `RenameTask`、`UpdateScheduledTask`… 不另写一份业务逻辑，也不另造一套
   「布宝专属的删除」—— 布宝改的和用户在面板上改的是同一件事，走的是同一段
   代码。
-- **配置只认白名单**（落到 `PatchConfigFields`）：布宝带来的键由后端白名单裁决，
-  白名单外的键改不了。
+- **配置字段来自 Schema**（`guiapp/config_schema_patch.go` + `corelib/config.AppConfigSchema`）：
+  `PatchConfigFields` 的显式 switch 仍先命中（保留各自的校验和副作用），switch 没写的
+  字段走 `applySchemaConfigField` 按反射 Schema 写入。不在 Schema、在保护名单
+  （`schemaConfigFieldPatchDenied`：`data_dir` / `answer_cache` / 迁移标记 / 机器身份 /
+  运行时缓存）或只读的键一律拒绝（文案仍是 `unsupported config patch field`）。
+  **结构化字段（object / array）默认不走通用写入**（fail closed）：只有
+  `schemaConfigStructuredSwitchKeys` 里登记的、在 `PatchConfigFields` 有显式 switch
+  分支的字段（如 `office_read_formats` / `model_routes` / `claude`）才标可改；数据库/邮箱/
+  模型供应商/SSH/MCP/技能源等有专门保存入口的大块配置不能被整块 JSON 绕过，新复杂字段
+  要走专用 API 或补显式 case 再登记。
+  配置域新增 `config.schema`（字段表：类型、所属面板、是否可改、是否密钥）；
+  `config.read` 递归脱敏密钥并支持 `query` 过滤顶层键（免把整份设置灌给模型）。
+  脱敏不只认字段名：`bubaoConfigSecretKey` 额外把 `acp_agent_env` / `acp_agent_auth_params`
+  与 authorization/cookie/passwd 类键当密钥；`headers` / `env` / `auth_params` 这类
+  凭据容器的每个非空值都遮掉（保留键名）；URL 类字段里的 `user:pass@` 也遮掉。
+- **改配置要读回核对**（`bubaoDataConfigPatchVerified`，`bubao_data_manage_ext.go`）：
+  写前快照 → `PatchConfigFields` → 写后快照 → 按请求键逐个比对（容忍后端归一化：
+  裁剪空白/大小写/数字/列表前导点与去重）→ 不一致的键用快照值回滚 → 记
+  `config_patch_failed` 异常并返回明确错误。不能嘴上说改好了而面板没变。
+  `bubaoConfigPatchApplyFn` 是测试接缝。
+- **密钥类配置改动要人确认**：`config.patch` 动作本身不标 `RequiresConfirm`（普通设置
+  直接改），但 `BubaoDataWrite` 按请求字段检查 `bubaoConfigSecretKey`，碰到密钥且未
+  `Confirm` 就拒绝 —— 确认位只能由人给。
+- **任务恢复动作**：`task.retry`（失败/停滞任务按上一轮原因再跑一遍；还在跑就拒绝）、
+  `task.improve`（拿用户当初的要求量结果，落到 `BubaoImproveTask`）。
+- **异常台账**（`guiapp/bubao_incident.go`）：`<data_dir>/bubao_incidents.json`；同
+  `kind|target` 的未处理异常只累加 `attempts`，处理完标 `resolved` 留时间不删历史。
+  watcher 在失败/停滞最终上报时记 `task_failed`/`task_stalled`，completed 时结案；
+  配置写失败记 `config_patch_failed`；运维动作失败记 `ops_action_failed`。数据面新增
+  `incident` 域（`incident.list` / `incident.read` / `incident.resolve`）。
+  台账字段有长度上限（target 500 / title 200 / detail 2000 runes），`incident.list` 支持
+  `all`/留空读全部、非法状态直接报错、limit 默认 50 上限 500。
+- **布宝运维执行循环**（`guiapp/bubao_ops.go`，借鉴 Bunny）：`BubaoOpsTurn` 是有界
+  ReAct 循环（最多 5 轮、每轮 6 个动作、全程 12 个动作）。系统提示由
+  `BubaoDataCatalog()` 现拼，模型只输出严格 JSON `{handled, reply, actions}`，动作只
+  认目录里登记过的；读动作宿主直接读并回填观察，写动作宿主执行（配置带读回校验与
+  回滚），失败写异常台账；碰到 `RequiresConfirm` 或 `config.patch` 的密钥字段就停下
+  生成 `pending_token`（10 分钟 TTL、单次使用、进程内），**模型自己写的 confirm
+  不算数**；`BubaoOpsConfirm` 执行人点过头的待确认动作。回给前端的
+  `PendingActions` 是脱敏副本（真实值只留在进程内提案里）；动作预算用完/轮数用尽走
+  `bubaoOpsConcludeInterrupted`（已执行动作全成功算完成并总结，否则如实失败并记异常）。
+  模型不可用/没接手返回 `not_handled`，前端回退老路径。模型调用有
+  `bubaoOpsLLMConfigFn` / `bubaoOpsAskLLM` 测试接缝。
+- **工作台接线**：`config` 意图先走 `BubaoOpsTurn`（`bubaoOps.ts` 安全读绑定；老宿主
+  或测试部分 mock 访问缺失导出会抛错，所以探测必须 try/catch，拿不到就返回 null
+  回退）；`needs_confirm` 用既有确认框显示、确认时调用 `BubaoOpsConfirm`
+  （`StewardPlan.opsToken`），不再建任务。`secret` 等其它意图保持原来的确认门路径。
 - **整组生效的字段不能只送一半**：模型那对（服务商 + 模型）和远端目标那组
   （主机 + 用户 + 端口 + 远程目录）是**一起生效**的东西。半对半错要么被
   后端当成「清掉」（`SetTaskLLMChoice` 空的那半就是清空这任务钉的模型），
@@ -1641,7 +1686,10 @@
   一起改、远端目标缺的部分从现状补、没说的分类和标签留着原来的、知识库的
   kind 不是分类）、`bubaoDataManage.test.ts`（目录读成好用的形状、按组求差）、
   `bubaoTaskEdit.test.tsx`（点开编辑先读回来、只送改过的字段、只改端口也整组送、
-  换了服务商要重选模型、没做成不说成做成了）。
+  换了服务商要重选模型、没做成不说成做成了）、`guiapp/bubao_ops_test.go`（配置
+  Schema/脱敏/写后读回回滚、密钥确认门、运维循环、确认门单次使用、异常台账落盘
+  与解决）、`bubaoOps.test.ts` / `bubaoOpsMissing.test.ts`（绑定安全探测与回退）、
+  `bubaoWorkbench.test.tsx`（config 意图走运维循环不派活、确认门后调确认绑定）。
 
 ## 布宝的回话：不能是模板 (guiapp)
 
@@ -5680,6 +5728,29 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   review=outgoing pair, coding=new pair).
 
 
+## 编程任务的模型分工：review 槽 vs coding 槽（guiapp + MaClawSrv/cloudagent）
+
+完整契约、评审与落地记录见 `docs/coding-model-role-split-plan-zh.md`（§14.12 落地清单、§15.5 顾问优化、§11.6 云端对齐、§12 共享子代理/git_diff 契约）。这里只是索引：
+
+| 职责 | 模型槽 | 入口/实现 |
+|---|---|---|
+| 需求分类/复述（轻量衍生） | review | guiapp/im_app_accessors.go codingLightweightConfigForSession |
+| 撰写/修订计划、计划自审、计划后台复核 | review | codingPlanLLMConfigForSession |
+| 需求覆盖核对前移（默认关） | coding 核对 review 写的计划 | guiapp/coding_plan_coverage.go |
+| 实现、改文件 | coding（未配则跟随 review） | codingLLMConfigForSession |
+| 只读 explorer/reviewer 子代理、BUG 归因 | review（reviewModelLocked） | guiapp/coding_subagent_spawn.go |
+| 产出复核（默认关 `coding_final_review_enabled`） | review | guiapp/coding_final_review.go、corelib/codingagent/review_ledger.go |
+| 模型发起的顾问 `consult_advisor`（默认开） | review | guiapp/coding_advisor.go、corelib/codingagent/advisor.go |
+| 云端计划 | review（maclawCfg） | MaClawSrv/cloudagent/coding.go |
+| 云端实现回合 | implementCfg（缺 implement 行则 review） | MaClawSrv/cloudagent/coding.go |
+| 云端需求覆盖核对 / 产出复核（各默认关 env） | coding 核对 / review 复核 | MaClawSrv/cloudagent/plan_coverage.go、coding_output_review.go |
+| 云端只读子代理 | review（maclawCfg） | MaClawSrv/cloudagent/coding_child.go |
+
+- 解析三层钉选 round → task → assignment；某层只设 review 时 coding 跟随该层并停止下钻；审查侧 RouteSource=coding-review 且被 reviewModelLocked 锁住。
+- 红线（§5/§11.4）：不新增第三模型槽；同款（Distinct=false）复核只能 self_check、不计通过；复核意见是建议不是授权，不替代 verifier；云端复核永不使用 implement 模型、子代理拒绝 worker；云端两项复核默认关（`MACLAW_CLOUD_PLAN_COVERAGE=on` / `MACLAW_CLOUD_OUTPUT_REVIEW=on` 开启）。
+- 共享审查账本与指标：corelib/codingagent/review_ledger.go、review_metrics.go；共享审查预算：guiapp/coding_review_budget.go；云端子代理结论走 book.child_results 一次性交接（takePendingChildReview）。
+
+
 ## WebView renderer OOM (frontend stream hot path)
 
 - 2026-… incident: WebView2 renderer grew 773MB→3.5GB over ~15min of a coding
@@ -9216,10 +9287,23 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   文本块 `assistant-process-text`、目标行 `assistant-process-goal`、正文
   `assistant-process-body`、调用行 `assistant-process-call`、汇总行
   `assistant-process-summary`。
-- **思考逐条成行**（`sessionProcessThinkingItems`）：按空行把思考切成一个念头
-  一行，逐条用 `CodingAgentThinkingTimelineItem` 画 —— **不再是一整块面板**。
-  围栏内不切；只有规则/空白的段落不算念头（`codingThoughtTextIsBlank`），
-  汇总行的「思考 N 次」必须与行数一致。
+- **思考按「阶段」成块**（2026-12-15 定案，**推翻本节早先的「逐条成行」和当天
+  上午的「整轮并成一块」**）：`sessionProcessThinkingPlan`（`assistantProcessBlock.ts`）
+  把思考分成阶段 —— **一个阶段 = 中间没有工具调用的连续思考**。流式阶段来自
+  `pendingCodingThoughts`（传输事件把阶段隔开：工具调用消耗一个序号，
+  `appendAdjacentCodingThought` 只在序号连续时合并，所以阶段天然不跨调用）；
+  阶段内的段落合成一块 思考过程，被调用隔开的阶段**各自成块**。没有流式项的
+  回合（历史恢复）回退成一整块 —— blob 里没有调用边界，拆不出能证明的纯度。
+  离屏回合采纳/落定走 `replayOffscreenRoundOntoMessage`，回放器自己分发序号
+  （工具消耗一个），边界在回放后仍在。汇总行的「思考 N 次」= 画出的块数
+  （被目标提升收走的段落不算）。围栏内不切；只有规则/空白的段落不算念头
+  （`codingThoughtTextIsBlank`）。
+- **活标记只挂在最后一个阶段**；轮次还在跑、当前跑的是工具调用时，最后一块
+  思考用 `stayOpen` 保持展开（`useAssistantReasoningFold(live || stayOpen)`），
+  但不带实时标题/活点 —— 正在跑的动作仍由实时条独占。落定后过程块整个收走，
+  只留答案（不变）。成为目标的那条思考不再作为行出现，也不进「思考 N 次」；
+  它是当轮最后一段时 `liveRowOnGoal` 为真 —— 活思考长在目标行上，没有任何行
+  冒充它。
 - **调用行现在存在了**（2026-12-10 改，**推翻了 2026-12-09 的「之前的调用不成
   行」**）：会话块按编程轨迹的形状列出**每一次调用**
   （`sessionProcessCallRows`，文案走 `codingAgentRoundDetailLabel`：
@@ -9238,6 +9322,14 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 - **编码轨迹每一轮**：目的（白色）→ 思考过程 → 工具行 → 顾问标记 → 注记 →
   **汇总行收尾**。汇总行从轮次顶部移到了轮次末尾，它同时是展开/收起的开关，
   展开时箭头朝上（`rotate(-90deg)`）。
+- **目标行兜底提升**（2026-12-15）：请求（`goalText`）和任务名（task_status
+  标题）都缺、且轨迹**没有叙述行**（assistant_note 带轮号 —— 那时目的已经
+  在屏幕上，不得再来一行）时，`sessionThoughtGoalPick` 把**第一条能当目标的
+  思考段落**提升到目标行：原行保留余下内容（围栏与后面的段落），整段都是
+  目标的行从块里消失，「思考 N 次」跟着少一。**宿主自开的轮次不提升**
+  （`codingRoundThoughtGoalBlocked`，和 `codingRoundGoalTexts` 同一遍走查）：
+  部署/运维卡片上面已经写明这轮是什么，目标行是给「人的请求」留的 ——
+  远程镜像的三个契约测试钉的就是这条。
 - **样式走 CSS 类，不走内联 style**：`check-css-discipline.mjs` 的 TSX 内联
   style 预算已到上限，新增样式一律进
   `src/styles/partials/90-im-channels-markdown.css`，并用
@@ -10511,16 +10603,6 @@ bot 卡片上的「电脑使用」（远程桌面累计开启）和「bot 使用
   checkout gate 和带 approval id 的那个提问代表。
 - **自由文本入口永远留着**：任务行里选项旁边那一个「其他回复」是兜底口子，问开放式问题
   （「把 mini 的 IP 告诉我」）时它就是唯一的入口。
-- **没走过 ask_user 的等待也要有提示与选项**（2026-12-16）：桌面被人占用（person_busy）等
-  原因停下的承诺没有 pending_ask 记录，任务面板只剩「等待回复」和一个空输入框。承诺投影
-  `attachCommitmentPendingAsk` 在 open_question 与会话 pending ask 都为空时，从会话最新一条
-  `send_to_user`/显式问句恢复问题（`newestAssistantQuestion`，与 intake 的
-  `commitmentOpenQuestionFromChat` 共用一份读法）；仍为空时给固定提示
-  `commitmentWaitingHint`；并按已知等待原因补建议选项（桌面被占/已交还的句子 →
-  「我已经用完桌面了，请继续」，连不上机器的句子 → 「机器已经开着了，你再试一次」，
-  input_type=choice）。建议选项只放能当「继续干活」的真实回答，暂停/取消仍走任务行自己的
-  按钮。GUI 任务行在既无 open_question 又无 pending question 时也显示 `taskAnswerHint`，
-  回复弹窗带占位文案 `taskAnswerPlaceholder`。
 
 ## MBot 接管要有声音：提醒音与「通知提醒」页签 (guiapp + corelib)
 

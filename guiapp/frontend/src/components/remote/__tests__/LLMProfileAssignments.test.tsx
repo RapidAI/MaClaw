@@ -1216,6 +1216,57 @@ describe("LLMProfileAssignments", () => {
             // every cloud row preview flip with it.
             expect(screen.getAllByText("Effective after save: OpenAI · gpt-5-mini").length).toBe(4);
         });
+
+        it("warns when cloud review and coding are the same model and switches review to a different one in one click", async () => {
+            getState.mockResolvedValue(cloudState);
+            render(<LLMProfileAssignments lang="en" showCloudAgent />);
+
+            await screen.findByText("Cloud coding", { selector: "strong" });
+            const band = cloudBand("Cloud coding");
+            const hint = "Cloud review and coding use the same model: review cannot add an independent view.";
+            expect(band.getByText(hint)).toBeTruthy();
+
+            fireEvent.click(band.getByRole("button", { name: "Switch review model" }));
+
+            // The review row stops following and lands on the next listed
+            // model of the coding provider, so the hint clears.
+            expect((screen.getByLabelText("Cloud coding review model") as HTMLInputElement).value).toBe("gpt-5-mini");
+            expect((band.getByRole("checkbox", { name: "Same as coding" }) as HTMLInputElement).checked).toBe(false);
+            expect(band.queryByText(hint)).toBeNull();
+        });
+
+        it("keeps the cloud same-model hint when a pinned review model differs only by case", async () => {
+            getState.mockResolvedValue({
+                ...cloudState,
+                profiles: {
+                    ...cloudState.profiles,
+                    cloud_coding_implement: { provider_id: "assistant", model: "gpt-5", inherit_assistant: false },
+                    cloud_coding_review: { provider_id: "assistant", model: "GPT-5", inherit_assistant: false },
+                },
+            });
+            render(<LLMProfileAssignments lang="en" showCloudAgent />);
+
+            await screen.findByText("Cloud coding", { selector: "strong" });
+            const band = cloudBand("Cloud coding");
+            expect(band.getByText("Cloud review and coding use the same model: review cannot add an independent view.")).toBeTruthy();
+        });
+
+        it("hides the cloud same-model hint when review pins a different model", async () => {
+            getState.mockResolvedValue({
+                ...cloudState,
+                profiles: {
+                    ...cloudState.profiles,
+                    cloud_coding_implement: { provider_id: "assistant", model: "gpt-5", inherit_assistant: false },
+                    cloud_coding_review: { provider_id: "assistant", model: "gpt-5-mini", inherit_assistant: false },
+                },
+            });
+            render(<LLMProfileAssignments lang="en" showCloudAgent />);
+
+            await screen.findByText("Cloud coding", { selector: "strong" });
+            const band = cloudBand("Cloud coding");
+            expect(band.queryByText("Cloud review and coding use the same model: review cannot add an independent view.")).toBeNull();
+            expect(band.queryByRole("button", { name: "Switch review model" })).toBeNull();
+        });
     });
 
     it("renders a migrated legacy coding pick as the primary 编码 model with review following it", async () => {

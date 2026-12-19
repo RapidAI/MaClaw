@@ -3,6 +3,7 @@ package guiapp
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -118,7 +119,7 @@ func TestAutoStartLocalMCPServersStartsOnlyExplicitAutoStartEntries(t *testing.T
 			app.localMCPManager.StopAll()
 		}
 	})
-	waitForLocalMCPRunning(t, app.localMCPManager, "auto-on", true)
+	waitForLocalMCPRunningWithin(t, app.localMCPManager, "auto-on", true, 20*time.Second)
 	deadline := time.Now().Add(300 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if app.localMCPManager.IsRunning("auto-off") {
@@ -126,6 +127,203 @@ func TestAutoStartLocalMCPServersStartsOnlyExplicitAutoStartEntries(t *testing.T
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+func TestUpdateLocalMCPServerRestartsRunningEntryOnly(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
+	t.Setenv("AppData", filepath.Join(tempHome, "AppData", "Roaming"))
+
+	app := &App{testHomeDir: tempHome}
+	defer app.closeSemanticInvocationStore()
+	app.mcpRegistry = NewMCPRegistry(app)
+	running := newHelperLocalMCPServerEntry("reconcile-running", false, false)
+	idle := newHelperLocalMCPServerEntry("reconcile-idle", false, false)
+	if err := app.SaveConfig(corelib.AppConfig{LocalMCPServers: []corelib.LocalMCPServerEntry{running, idle}}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	manager := NewLocalMCPManager(app.mcpRegistry)
+	app.localMCPManager = manager
+	t.Cleanup(manager.StopAll)
+	if _, err := manager.startSharedClient("reconcile-running"); err != nil {
+		t.Fatalf("startSharedClient: %v", err)
+	}
+
+	updated := running
+	updated.Args = append(append([]string(nil), running.Args...), "--updated")
+	if err := app.UpdateLocalMCPServer(updated); err != nil {
+		t.Fatalf("UpdateLocalMCPServer: %v", err)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		manager.mu.RLock()
+		client := manager.clients["reconcile-running"]
+		manager.mu.RUnlock()
+		if client != nil && client.IsRunning() && reflect.DeepEqual(client.entry.Args, updated.Args) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("running entry was not restarted with the updated args")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if manager.IsRunning("reconcile-idle") {
+		t.Fatal("updating one entry must not start an unrelated enabled entry")
+	}
+}
+
+func TestUnregisterLocalMCPServerStopsRunningProcess(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
+	t.Setenv("AppData", filepath.Join(tempHome, "AppData", "Roaming"))
+
+	app := &App{testHomeDir: tempHome}
+	defer app.closeSemanticInvocationStore()
+	app.mcpRegistry = NewMCPRegistry(app)
+	entry := newHelperLocalMCPServerEntry("unregister-running", false, false)
+	if err := app.SaveConfig(corelib.AppConfig{LocalMCPServers: []corelib.LocalMCPServerEntry{entry}}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	manager := NewLocalMCPManager(app.mcpRegistry)
+	app.localMCPManager = manager
+	t.Cleanup(manager.StopAll)
+	if _, err := manager.startSharedClient("unregister-running"); err != nil {
+		t.Fatalf("startSharedClient: %v", err)
+	}
+
+	if err := app.UnregisterLocalMCPServer("unregister-running"); err != nil {
+		t.Fatalf("UnregisterLocalMCPServer: %v", err)
+	}
+	if manager.IsRunning("unregister-running") {
+		t.Fatal("unregistering a local MCP server left its process running")
+	}
+	if got := app.mcpRegistry.ListLocalServers(); len(got) != 0 {
+		t.Fatalf("unregistered entry still persisted: %#v", got)
+	}
+}
+
+func TestSetLocalMCPAutoStartStartsOnlyToggledServer(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
+	t.Setenv("AppData", filepath.Join(tempHome, "AppData", "Roaming"))
+
+	app := &App{testHomeDir: tempHome}
+	defer app.closeSemanticInvocationStore()
+	app.mcpRegistry = NewMCPRegistry(app)
+	target := newHelperLocalMCPServerEntry("autostart-target", false, false)
+	other := newHelperLocalMCPServerEntry("autostart-other", false, false)
+	if err := app.SaveConfig(corelib.AppConfig{LocalMCPServers: []corelib.LocalMCPServerEntry{target, other}}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	manager := NewLocalMCPManager(app.mcpRegistry)
+	app.localMCPManager = manager
+	t.Cleanup(manager.StopAll)
+
+	if err := app.SetLocalMCPAutoStart("autostart-target", true); err != nil {
+		t.Fatalf("SetLocalMCPAutoStart: %v", err)
+	}
+	waitForLocalMCPRunningWithin(t, manager, "autostart-target", true, 20*time.Second)
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if manager.IsRunning("autostart-other") {
+			t.Fatal("toggling AutoStart on one entry started an unrelated enabled entry")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, entry := range app.mcpRegistry.ListLocalServers() {
+		switch entry.ID {
+		case "autostart-target":
+			if !entry.AutoStart {
+				t.Fatal("toggled entry AutoStart was not persisted")
+			}
+		case "autostart-other":
+			if entry.AutoStart {
+				t.Fatal("unrelated entry AutoStart changed")
+			}
+		}
+	}
+}
+
+func TestSyncLocalMCPServersInvalidatesIMToolCaches(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	defer app.closeSemanticInvocationStore()
+	app.mcpRegistry = NewMCPRegistry(app)
+	app.imHandler = &IMMessageHandler{app: app}
+	app.imHandler.toolsMu.Lock()
+	app.imHandler.cachedTools = []map[string]interface{}{{"name": "stale-tool"}}
+	app.imHandler.toolsCacheTime = time.Now()
+	app.imHandler.toolsMu.Unlock()
+
+	if err := app.SyncLocalMCPServers(); err != nil {
+		t.Fatalf("SyncLocalMCPServers: %v", err)
+	}
+	app.imHandler.toolsMu.RLock()
+	gotTools := app.imHandler.cachedTools
+	gotTime := app.imHandler.toolsCacheTime
+	app.imHandler.toolsMu.RUnlock()
+	if len(gotTools) != 0 || !gotTime.IsZero() {
+		t.Fatalf("cached tools were not invalidated: %#v time=%v", gotTools, gotTime)
+	}
+}
+
+func TestAutoStartLocalMCPServersInvalidatesIMToolCaches(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
+	t.Setenv("AppData", filepath.Join(tempHome, "AppData", "Roaming"))
+
+	app := &App{testHomeDir: tempHome}
+	defer app.closeSemanticInvocationStore()
+	app.mcpRegistry = NewMCPRegistry(app)
+	entry := newHelperLocalMCPServerEntry("autostart-cache", false, true)
+	if err := app.SaveConfig(corelib.AppConfig{LocalMCPServers: []corelib.LocalMCPServerEntry{entry}}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	app.imHandler = &IMMessageHandler{app: app}
+	app.imHandler.toolsMu.Lock()
+	app.imHandler.cachedTools = []map[string]interface{}{{"name": "stale-tool"}}
+	app.imHandler.toolsCacheTime = time.Now()
+	app.imHandler.toolsMu.Unlock()
+
+	app.autoStartLocalMCPServers([]corelib.LocalMCPServerEntry{entry})
+	t.Cleanup(func() {
+		if app.localMCPManager != nil {
+			app.localMCPManager.StopAll()
+		}
+	})
+	waitForLocalMCPRunningWithin(t, app.localMCPManager, entry.ID, true, 20*time.Second)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		app.imHandler.toolsMu.RLock()
+		gotTools := app.imHandler.cachedTools
+		gotTime := app.imHandler.toolsCacheTime
+		app.imHandler.toolsMu.RUnlock()
+		if len(gotTools) == 0 && gotTime.IsZero() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("auto-started local MCP left stale IM tool cache: %#v time=%v", gotTools, gotTime)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func waitForLocalMCPRunningWithin(t *testing.T, manager *LocalMCPManager, serverID string, want bool, timeout time.Duration) {
+	t.Helper()
+	if manager == nil {
+		t.Fatalf("local MCP manager was not initialized")
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if manager.IsRunning(serverID) == want {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("local MCP server %s running = %v, want %v (within %s)", serverID, manager.IsRunning(serverID), want, timeout)
 }
 
 func TestMCPAutoDiscoveryDoesNotRegisterWithoutConsent(t *testing.T) {

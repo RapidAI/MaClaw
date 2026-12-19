@@ -2110,7 +2110,6 @@ func TestTokenBankSubViewsLeaveHiddenClass(t *testing.T) {
 	}
 }
 
-
 func TestAdminPageLLMProviderUserAgentField(t *testing.T) {
 	js := readAdminAsset(t, "admin/assets/js/llm-service-tab.js")
 	html := readAdminPageHTML(t)

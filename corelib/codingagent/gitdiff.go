@@ -257,6 +257,62 @@ func GitDiffUniqueFiles(files []string) []string {
 	return out
 }
 
+// GitDiffUnquotePath decodes git's C-style quoted path: a leading/trailing
+// double quote around backslash escapes, where octal \NNN escapes encode each
+// byte of a non-ASCII name (\344\270\255 -> 中). Git applies this quoting
+// (core.quotepath, on by default) to non-ASCII names in diff headers and in
+// `git ls-files` output, so every consumer of GitDiffInspect's text needs it
+// before comparing paths. A path that is not wrapped in double quotes is
+// returned with surrounding whitespace trimmed.
+func GitDiffUnquotePath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) < 2 || s[0] != '"' {
+		return s
+	}
+	if strings.HasSuffix(s, `"`) {
+		s = s[1 : len(s)-1]
+	} else {
+		s = s[1:]
+	}
+	var out []byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c != '\\' || i+1 >= len(s) {
+			out = append(out, c)
+			continue
+		}
+		i++
+		switch next := s[i]; next {
+		case 'a':
+			out = append(out, '\a')
+		case 'b':
+			out = append(out, '\b')
+		case 'f':
+			out = append(out, '\f')
+		case 'n':
+			out = append(out, '\n')
+		case 'r':
+			out = append(out, '\r')
+		case 't':
+			out = append(out, '\t')
+		case 'v':
+			out = append(out, '\v')
+		case '\\', '"':
+			out = append(out, next)
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			value := int(next - '0')
+			for digits := 1; digits < 3 && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '7'; digits++ {
+				i++
+				value = value*8 + int(s[i]-'0')
+			}
+			out = append(out, byte(value))
+		default:
+			out = append(out, next)
+		}
+	}
+	return string(out)
+}
+
 // GitDiffTruncate keeps the head of a diff and marks the rest omitted.
 func GitDiffTruncate(result string) string {
 	lines := strings.Split(result, "\n")

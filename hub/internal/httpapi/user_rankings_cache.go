@@ -18,6 +18,15 @@ type rankingCacheEntry struct {
 	GeneratedAt time.Time
 }
 
+// rankingPeriodWindow is one ranking period window refreshed together so a
+// tenant's daily, weekly and monthly rows share one heartbeat scan.
+type rankingPeriodWindow struct {
+	period string
+	start  time.Time
+	end    time.Time
+	label  string
+}
+
 // tenantLister is the subset of store.TenantRepository used by the cache.
 type tenantLister interface {
 	List(ctx context.Context) ([]*store.Tenant, error)
@@ -50,6 +59,18 @@ type RankingCache struct {
 	refreshInterval time.Duration
 	stopCh          chan struct{}
 	stopped         chan struct{}
+}
+
+type userDurationRangeSummarizer interface {
+	SummarizeUserDurationsRanges(ctx context.Context, tenantID string, ranges []store.UserDurationRange, now time.Time) ([][]store.UserDurationSummary, error)
+}
+
+// userUsagePresenceProbe is an optional probe implemented by the session
+// repository. When present, the refresh skips tenants with no token usage and
+// no heartbeat points in the widest ranking window instead of running three
+// period aggregations for them (CPU-10).
+type userUsagePresenceProbe interface {
+	HasUserUsageInRange(ctx context.Context, tenantID string, start, end time.Time) (bool, error)
 }
 
 type inflightEntry struct {
@@ -119,36 +140,57 @@ func (rc *RankingCache) refresh() {
 	// Collect all tenant IDs to pre-compute.
 	tenantIDs := rc.collectTenantIDs()
 
-	type rankingPeriod struct {
-		period string
-		start  time.Time
-		end    time.Time
-		label  string
-	}
-	periods := make([]rankingPeriod, 0, 3)
+	periods := make([]rankingPeriodWindow, 0, 3)
+	var probeStart, probeEnd time.Time
 	for _, period := range []string{"daily", "weekly", "monthly"} {
 		start, end, label := userRankingRange(nil, period, now)
-		periods = append(periods, rankingPeriod{period: period, start: start, end: end, label: label})
+		periods = append(periods, rankingPeriodWindow{period: period, start: start, end: end, label: label})
+		if probeStart.IsZero() || start.Before(probeStart) {
+			probeStart = start
+		}
+		if probeEnd.IsZero() || end.After(probeEnd) {
+			probeEnd = end
+		}
 	}
+	probe, hasProbe := rc.sessions.(userUsagePresenceProbe)
 
 	newCache := make(map[string]*rankingCacheEntry, len(tenantIDs)*len(periods))
 	interrupted := false
+	skipped := 0
+	computed := 0
+	queries := 0
 
 	for _, tid := range tenantIDs {
 		// Check for shutdown between tenants (early exit).
 		select {
 		case <-rc.stopCh:
 			interrupted = true
-			log.Printf("[ranking-cache] refresh interrupted by shutdown after %d/%d tenants", len(newCache)/len(periods), len(tenantIDs))
+			log.Printf("[ranking-cache] refresh interrupted by shutdown after %d/%d tenants", computed+skipped, len(tenantIDs))
 			goto commit
 		default:
 		}
-		for _, p := range periods {
-			entry := rc.computeEntry(ctx, tid, p.start, p.end, now)
-			if entry != nil {
-				key := tid + "|" + p.period + "|" + p.label
-				newCache[key] = entry
+		if hasProbe && probe != nil {
+			queries++
+			active, err := probe.HasUserUsageInRange(ctx, tid, probeStart, probeEnd)
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Printf("[ranking-cache] usage probe failed (tenant=%s): %v (computing anyway)", tid, err)
+				}
+			} else if !active {
+				skipped++
+				// Cache the empty ranking so requests for an idle tenant stay
+				// instant instead of falling back to on-demand aggregation.
+				for _, p := range periods {
+					newCache[tid+"|"+p.period+"|"+p.label] = &rankingCacheEntry{Rows: []userRankingRow{}, GeneratedAt: now}
+				}
+				continue
 			}
+		}
+		entries, tenantQueries := rc.computeEntries(ctx, tid, periods, now)
+		queries += tenantQueries
+		computed++
+		for key, entry := range entries {
+			newCache[tid+"|"+key] = entry
 		}
 	}
 
@@ -163,7 +205,7 @@ commit:
 
 	elapsed := time.Since(started)
 	if !interrupted {
-		log.Printf("[ranking-cache] refreshed %d entries for %d tenants in %v", len(newCache), len(tenantIDs), elapsed.Round(time.Millisecond))
+		log.Printf("[ranking-cache] refreshed %d entries for %d/%d tenants (skipped %d idle, %d queries) in %v", len(newCache), computed, len(tenantIDs), skipped, queries, elapsed.Round(time.Millisecond))
 	}
 }
 
@@ -237,6 +279,84 @@ func (rc *RankingCache) computeEntry(ctx context.Context, tenantID string, start
 		Rows:        merged,
 		GeneratedAt: now,
 	}
+}
+
+// computeEntries fills every period of one tenant. Token usage is read per
+// period from the indexed daily table; durations share one heartbeat scan via
+// SummarizeUserDurationsRanges when the repository supports it.
+func (rc *RankingCache) computeEntries(ctx context.Context, tenantID string, periods []rankingPeriodWindow, now time.Time) (map[string]*rankingCacheEntry, int) {
+	entries := map[string]*rankingCacheEntry{}
+	queries := 0
+	if rc.sessions == nil || len(periods) == 0 {
+		return entries, queries
+	}
+	ctxTenant := store.WithTenant(ctx, tenantID)
+	tokenRowsByPeriod := make([][]store.UserTokenSummary, len(periods))
+	for i, p := range periods {
+		queries++
+		rows, err := rc.sessions.SummarizeUserTokenUsage(ctxTenant, tenantID, p.start, p.end)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Printf("[ranking-cache] SummarizeUserTokenUsage failed (tenant=%s): %v", tenantID, err)
+			}
+			return entries, queries
+		}
+		tokenRowsByPeriod[i] = rows
+	}
+	durationRowsByPeriod := make([][]store.UserDurationSummary, len(periods))
+	if rangeSummarizer, ok := rc.sessions.(userDurationRangeSummarizer); ok {
+		ranges := make([]store.UserDurationRange, len(periods))
+		for i, p := range periods {
+			ranges[i] = store.UserDurationRange{Start: p.start, End: p.end}
+		}
+		queries++
+		rowsByRange, err := rangeSummarizer.SummarizeUserDurationsRanges(ctxTenant, tenantID, ranges, now)
+		if err == nil && len(rowsByRange) == len(periods) {
+			for i := range periods {
+				durationRowsByPeriod[i] = rowsByRange[i]
+			}
+		} else {
+			if err != nil && ctx.Err() == nil {
+				log.Printf("[ranking-cache] SummarizeUserDurationsRanges failed (tenant=%s): %v", tenantID, err)
+			}
+			for i, p := range periods {
+				queries++
+				rows, loadErr := rc.sessions.SummarizeUserDurations(ctxTenant, tenantID, p.start, p.end, now)
+				if loadErr != nil {
+					if ctx.Err() == nil {
+						log.Printf("[ranking-cache] SummarizeUserDurations failed (tenant=%s): %v", tenantID, loadErr)
+					}
+					return entries, queries
+				}
+				durationRowsByPeriod[i] = rows
+			}
+		}
+	} else {
+		for i, p := range periods {
+			queries++
+			rows, err := rc.sessions.SummarizeUserDurations(ctxTenant, tenantID, p.start, p.end, now)
+			if err != nil {
+				if ctx.Err() == nil {
+					log.Printf("[ranking-cache] SummarizeUserDurations failed (tenant=%s): %v", tenantID, err)
+				}
+				return entries, queries
+			}
+			durationRowsByPeriod[i] = rows
+		}
+	}
+	for i, p := range periods {
+		if rc.users != nil {
+			// mergeUserRankingRows preloads tenant users and their identities.
+			queries += 2
+		}
+		merged := mergeUserRankingRows(ctxTenant, tenantID, rc.users, tokenRowsByPeriod[i], durationRowsByPeriod[i])
+		assignUserRankingRanks(merged)
+		sort.SliceStable(merged, func(a, b int) bool {
+			return merged[a].TotalTokens > merged[b].TotalTokens
+		})
+		entries[p.period+"|"+p.label] = &rankingCacheEntry{Rows: merged, GeneratedAt: now}
+	}
+	return entries, queries
 }
 
 // Get retrieves a snapshot copy of cached ranking rows for the given parameters.

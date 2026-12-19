@@ -599,9 +599,15 @@ func TestStoreEmitSyncCoalescesConcurrentSnapshots(t *testing.T) {
 	}
 	store.SetSyncRecorder(rec)
 
+	seedChangeJournal(t, store)
 	store.emitSync(ctx)
 	<-rec.entered
 
+	// A second write while the first emission is blocked must coalesce into
+	// exactly one follow-up delta emission.
+	if _, err := store.db.Exec(`UPDATE sm_admin_config SET value = 'v2' WHERE key = 'sync_probe_key'`); err != nil {
+		t.Fatalf("second write: %v", err)
+	}
 	const concurrent = 8
 	var wg sync.WaitGroup
 	for i := 0; i < concurrent; i++ {
@@ -630,6 +636,7 @@ func TestStoreEmitSyncIgnoresRequestCancellation(t *testing.T) {
 	rec := &countingSyncRecorder{}
 	store.SetSyncRecorder(rec)
 
+	seedChangeJournal(t, store)
 	store.emitSync(ctx)
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -650,6 +657,7 @@ func TestStoreEmitSyncReturnsWithoutBlockingOnSnapshotAppend(t *testing.T) {
 	}
 	store.SetSyncRecorder(rec)
 
+	seedChangeJournal(t, store)
 	done := make(chan struct{})
 	go func() {
 		store.emitSync(ctx)
@@ -674,6 +682,7 @@ func TestStoreSyncRecorderCanBeClearedDuringAsyncEmission(t *testing.T) {
 	}
 	store.SetSyncRecorder(rec)
 
+	seedChangeJournal(t, store)
 	store.emitSync(ctx)
 	<-rec.entered
 	store.SetSyncRecorder(nil)
@@ -698,6 +707,7 @@ func TestStoreSyncEmissionRecoversAndResetsAfterRecorderPanic(t *testing.T) {
 	rec := &panicSyncRecorder{}
 	store.SetSyncRecorder(rec)
 
+	seedChangeJournal(t, store)
 	store.emitSync(ctx)
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -722,6 +732,7 @@ func TestStoreSyncEmissionRetriesPendingAfterRecorderPanic(t *testing.T) {
 	}
 	store.SetSyncRecorder(panicRec)
 
+	seedChangeJournal(t, store)
 	store.emitSync(ctx)
 	<-panicRec.entered
 	store.emitSync(ctx)
@@ -743,6 +754,7 @@ func TestStoreSyncEmissionResetsAfterSnapshotDumpFailure(t *testing.T) {
 	store := newTestStore(t)
 	rec := &countingSyncRecorder{}
 	store.SetSyncRecorder(rec)
+	seedChangeJournal(t, store)
 	if err := store.readDB.Close(); err != nil {
 		t.Fatalf("close read db: %v", err)
 	}
@@ -763,6 +775,13 @@ func TestStoreSyncEmissionResetsAfterSnapshotDumpFailure(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("sync emission did not reset after snapshot dump failure")
+}
+
+func seedChangeJournal(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.db.Exec(`INSERT OR REPLACE INTO sm_admin_config (key, value) VALUES ('sync_probe_key', 'v1')`); err != nil {
+		t.Fatalf("seed change journal: %v", err)
+	}
 }
 
 type blockingSyncRecorder struct {

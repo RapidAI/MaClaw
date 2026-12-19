@@ -393,12 +393,21 @@ func ResolveTokenBankServiceGroup(ctx context.Context, system SystemSettingsRepo
 	if err != nil {
 		return "", err
 	}
+	return ResolveTokenBankServiceGroupFromRegistry(reg, configured)
+}
+
+// ResolveTokenBankServiceGroupFromRegistry resolves the group from an already
+// loaded registry snapshot so one pass can share a single parsed registry.
+func ResolveTokenBankServiceGroupFromRegistry(reg *Registry, configured string) (string, error) {
 	configured = strings.TrimSpace(configured)
 	if configured != "" {
-		if reg.FindModelServiceGroup(configured) == nil {
+		if reg == nil || reg.FindModelServiceGroup(configured) == nil {
 			return "", fmt.Errorf("%w: %s", ErrTokenBankServiceGroupMissing, configured)
 		}
 		return configured, nil
+	}
+	if reg == nil {
+		return "", nil
 	}
 	ids := make([]string, 0, 1)
 	for _, group := range reg.ModelServiceGroups {
@@ -592,6 +601,20 @@ func TokenBankAutoRequestID(hubID, email, serviceGroupID string, seq int64) stri
 	return fmt.Sprintf("tbk-auto:%s:%s:%s:%d", strings.TrimSpace(hubID), normalizeEmail(email), strings.TrimSpace(serviceGroupID), seq)
 }
 
+// TokenBankAutoSeqKey is the map key of one user and group automatic sequence.
+func TokenBankAutoSeqKey(email, serviceGroupID string) string {
+	return tokenBankAutoSeqMapKey(email, serviceGroupID)
+}
+
+// TokenBankAutoSeqSnapshot reads the whole automatic sequence map once under
+// the grant lock. A heartbeat pass reads this once instead of loading and
+// decoding the settings row for every user.
+func TokenBankAutoSeqSnapshot(ctx context.Context, system SystemSettingsRepository) (map[string]int64, error) {
+	tokenBankGrantMu.Lock()
+	defer tokenBankGrantMu.Unlock()
+	return loadTokenBankAutoSeq(ctx, system)
+}
+
 // TokenBankAutoSeq is the next automatic request sequence for this user and group.
 func TokenBankAutoSeq(ctx context.Context, system SystemSettingsRepository, email, serviceGroupID string) (int64, error) {
 	tokenBankGrantMu.Lock()
@@ -606,22 +629,33 @@ func TokenBankAutoSeq(ctx context.Context, system SystemSettingsRepository, emai
 // AdvanceTokenBankAutoSeq moves the sequence forward only from the value the
 // caller just used. A stale caller does not skip an in-flight id.
 func AdvanceTokenBankAutoSeq(ctx context.Context, system SystemSettingsRepository, email, serviceGroupID string, from int64) error {
+	_, err := AdvanceTokenBankAutoSeqCurrent(ctx, system, email, serviceGroupID, from)
+	return err
+}
+
+// AdvanceTokenBankAutoSeqCurrent is AdvanceTokenBankAutoSeq that also returns
+// the stored sequence after the compare-and-set, so a caller walking a confirm
+// window does not need a second locked settings read to see if it moved.
+func AdvanceTokenBankAutoSeqCurrent(ctx context.Context, system SystemSettingsRepository, email, serviceGroupID string, from int64) (int64, error) {
 	tokenBankGrantMu.Lock()
 	defer tokenBankGrantMu.Unlock()
 	doc, err := loadTokenBankAutoSeq(ctx, system)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	key := tokenBankAutoSeqMapKey(email, serviceGroupID)
 	if doc[key] != from {
-		return nil
+		return doc[key], nil
 	}
 	doc[key] = from + 1
 	raw, err := json.Marshal(doc)
 	if err != nil {
-		return err
+		return from, err
 	}
-	return system.Set(ctx, tokenBankAutoSeqKey, string(raw))
+	if err := system.Set(ctx, tokenBankAutoSeqKey, string(raw)); err != nil {
+		return from, err
+	}
+	return doc[key], nil
 }
 
 func tokenBankAutoSeqMapKey(email, serviceGroupID string) string {

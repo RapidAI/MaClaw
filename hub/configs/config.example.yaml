@@ -21,10 +21,30 @@ database:
   dsn: ./data/maclaw-hub.db
   wal: true
   busy_timeout_ms: 5000
+  # P2-6: starting points for single-writer SQLite; recalibrate against the
+  # Phase 0 production baseline (RSS headroom, WAL/freelist trend, busy
+  # retries, report latency). max_write_open_conns must stay 1.
   max_read_open_conns: 8
   max_read_idle_conns: 4
+  # Dedicated read-only pool for usage reports/exports (0 disables and falls
+  # back to the normal read pool).
+  report_read_open_conns: 4
+  report_read_idle_conns: 2
   max_write_open_conns: 1
   max_write_idle_conns: 1
+  # Background write batcher (ms / rows / queue depth).
+  batch_flush_ms: 100
+  batch_max_size: 128
+  batch_queue_size: 1024
+  # Per-connection SQLite page cache and mmap window.
+  cache_size_kb: 32768
+  mmap_size_bytes: 268435456
+  # Passive checkpoint each interval; every Nth uses TRUNCATE.
+  checkpoint_interval_sec: 60
+  checkpoint_truncate_every: 10
+  # Last-value write coalescer window and keys per flush.
+  coalesce_flush_ms: 5000
+  coalesce_max_batch: 512
 
 identity:
   enrollment_mode: open

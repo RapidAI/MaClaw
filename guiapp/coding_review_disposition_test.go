@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,63 @@ func TestCodingReviewDispositionDoesNotLandOnIssueFreeEntry(t *testing.T) {
 	entries := h.codingReviewLedgerEntries(userID)
 	if len(entries) != 2 || len(entries[0].Disposition) != 0 || len(entries[1].Disposition) != 0 {
 		t.Fatalf("ledger changed: %+v", entries)
+	}
+}
+
+func TestCodingReviewDispositionIssueIDsStayUniqueAcrossEntries(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	h := &IMMessageHandler{app: app}
+	userID := "review-dup-id-user:" + time.Now().Format("150405.000000000")
+	h.appendCodingReviewLedger(userID, codingagent.ReviewLedgerEntry{
+		Trigger: codingagent.ReviewTriggerPlanSelfReview,
+		TaskID:  "coding-plan",
+		Verdict: codingagent.ReviewVerdictIssues,
+		Issues:  []codingagent.ReviewIssue{{Target: "T1", Change: "补测试"}},
+	})
+	h.appendCodingReviewLedger(userID, codingagent.ReviewLedgerEntry{
+		Trigger: codingagent.ReviewTriggerRequirementCoverage,
+		TaskID:  "coding-plan",
+		Verdict: codingagent.ReviewVerdictIssues,
+		Issues:  []codingagent.ReviewIssue{{Target: "T2", Change: "补校验"}},
+	})
+	entries := h.codingReviewLedgerEntries(userID)
+	if len(entries) != 2 {
+		t.Fatalf("ledger entries = %d, want 2", len(entries))
+	}
+	firstID := entries[0].Issues[0].ID
+	secondID := entries[1].Issues[0].ID
+	if firstID != "coding-plan-r1" || secondID != "coding-plan-r1-2" {
+		t.Fatalf("issue ids = %q, %q, want coding-plan-r1 and coding-plan-r1-2", firstID, secondID)
+	}
+	context := h.takeCodingPendingReviewContext(userID)
+	for _, want := range []string{"issue_id=" + firstID, "issue_id=" + secondID, "trigger=plan_self_review", "trigger=requirement_coverage"} {
+		if !strings.Contains(context, want) {
+			t.Fatalf("review context missing %q: %s", want, context)
+		}
+	}
+	reply := func(issueID string) *IMAgentResponse {
+		body := fmt.Sprintf("{\"issue_id\":\"%s\",\"action\":\"adopt\"}", issueID)
+		return &IMAgentResponse{Text: "\x60\x60\x60" + codingReviewDispositionFence + "\n" + body + "\n\x60\x60\x60"}
+	}
+	if applied := h.applyCodingReviewDispositionsFromResponse(userID, reply(secondID), 5); applied != 1 {
+		t.Fatalf("second disposition applied = %d, want 1", applied)
+	}
+	entries = h.codingReviewLedgerEntries(userID)
+	if len(entries[0].Disposition) != 0 || len(entries[1].Disposition) != 1 {
+		t.Fatalf("disposition landed on the wrong entry: %+v", entries)
+	}
+	if got := codingagent.UnresolvedReviewIssues(entries[0]); len(got) != 1 {
+		t.Fatalf("older unresolved issue must stay unresolved: %+v", got)
+	}
+	if got := codingagent.UnresolvedReviewIssues(entries[1]); len(got) != 0 {
+		t.Fatalf("newer issue must be resolved, got %+v", got)
+	}
+	if applied := h.applyCodingReviewDispositionsFromResponse(userID, reply(firstID), 6); applied != 1 {
+		t.Fatalf("first disposition applied = %d, want 1", applied)
+	}
+	entries = h.codingReviewLedgerEntries(userID)
+	if got := codingagent.UnresolvedReviewIssues(entries[0]); len(got) != 0 {
+		t.Fatalf("older issue must resolve by its own id, got %+v", got)
 	}
 }
 

@@ -215,3 +215,30 @@ func TokenBankAutoSettingsHandler(identity *auth.IdentityService, system store.S
 		writeTokenBankAutoSettings(w, cfg)
 	}
 }
+
+// GetCenterTokenBankAutoStatsHandler exports the background Token Bank
+// auto-withdraw loop diagnostics (P2-8): pass/confirm/debit counters and how
+// often the service registry had to be loaded, plus the effective settings so
+// an operator can confirm the emergency switch state. The switch itself is the
+// token_bank_auto_withdraw system setting holding {"enabled":false}.
+func GetCenterTokenBankAutoStatsHandler(centerSvc *center.Service, system store.SystemSettingsRepository) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if centerSvc == nil {
+			writeError(w, http.StatusServiceUnavailable, "CENTER_UNAVAILABLE", "center service is not available")
+			return
+		}
+		cfg, err := llmservice.LoadTokenBankAutoSettings(r.Context(), system)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "TOKEN_BANK_SETTINGS", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"stats": centerSvc.TokenBankAutoStats(),
+			"settings": map[string]any{
+				"enabled":                cfg.Enabled,
+				"max_per_withdraw_micro": cfg.MaxPerWithdrawMicro,
+				"service_group_id":       cfg.ServiceGroupID,
+			},
+		})
+	}
+}

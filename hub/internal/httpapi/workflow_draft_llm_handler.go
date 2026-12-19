@@ -216,15 +216,12 @@ func generateWorkflowDraftWithLLM(r *http.Request, system store.SystemSettingsRe
 	if err != nil {
 		return nil, err
 	}
-	serviceReg, err := llmservice.LoadRegistry(r.Context(), system)
+	// Server-side LLM always uses the reserved free system group. Read the
+	// cached snapshot when system-free is ready; only a missing/repaired group
+	// takes the ensuring write path.
+	serviceReg, err := loadSystemFreeRegistryRead(r, system)
 	if err != nil {
 		return nil, err
-	}
-	// Server-side LLM always uses the reserved free system group.
-	if llmservice.EnsureSystemFreeServiceGroup(serviceReg) {
-		if saveErr := llmservice.SaveRegistry(r.Context(), system, serviceReg); saveErr != nil {
-			log.Printf("[workflow-draft] ensure system-free save failed: %v", saveErr)
-		}
 	}
 	serviceGroupID := serviceReg.SystemDefaultServiceGroupIDOrFree()
 	if serviceReg.FindModelServiceGroup(serviceGroupID) == nil {

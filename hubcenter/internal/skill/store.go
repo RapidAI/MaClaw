@@ -30,6 +30,10 @@ type SkillStore struct {
 	sync        SyncRecorder
 	syncRunning bool
 	syncPending bool
+	syncGen     uint64
+	// lastSyncSnapshot is the baseline the next delta emission diffs
+	// against (HA-1); nil until the first full snapshot was emitted.
+	lastSyncSnapshot *Snapshot
 }
 
 func NewSkillStore(dir string) *SkillStore {

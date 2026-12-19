@@ -125,13 +125,13 @@ func GetLLMProvidersHandler(system store.SystemSettingsRepository, accessCtrl *l
 			writeError(w, http.StatusInternalServerError, "LLM_PROVIDER_LOAD_FAILED", err.Error())
 			return
 		}
-		serviceReg, err := llmservice.LoadRegistry(r.Context(), system)
+		serviceReg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_LOAD_FAILED", err.Error())
 			return
 		}
 		visibleReg := filterLLMProviderRegistryForRequest(r, currentMaClawAccessControl(accessCtrl), reg)
-		writeJSON(w, http.StatusOK, registryResponse(r, visibleReg, serviceReg, collectLLMServiceProviderReferenceIssues(serviceReg, visibleReg)))
+		writeJSON(w, http.StatusOK, registryResponse(r, visibleReg, serviceReg, collectLLMServiceProviderReferenceIssuesNormalized(serviceReg, visibleReg)))
 	}
 }
 
@@ -874,7 +874,7 @@ func CreateLLMServiceCardHandler(system store.SystemSettingsRepository, audit st
 func ListLLMServiceCardsHandler(system store.SystemSettingsRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		system := scopedSystemSettingsForRequest(r, system)
-		reg, err := llmservice.LoadRegistry(r.Context(), system)
+		reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_LOAD_FAILED", err.Error())
 			return
@@ -959,7 +959,7 @@ func ExportSelectedLLMServiceCardsHandler(system store.SystemSettingsRepository)
 		if format == "" {
 			format = "txt"
 		}
-		reg, err := llmservice.LoadRegistry(r.Context(), system)
+		reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_LOAD_FAILED", err.Error())
 			return
@@ -988,7 +988,7 @@ func ExportSelectedLLMServiceCardsHandler(system store.SystemSettingsRepository)
 func ExportLLMServiceCardsHandler(system store.SystemSettingsRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		system := scopedSystemSettingsForRequest(r, system)
-		reg, err := llmservice.LoadRegistry(r.Context(), system)
+		reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_LOAD_FAILED", err.Error())
 			return
@@ -1350,7 +1350,7 @@ func RedeemLLMServiceCardHandler(identity *auth.IdentityService, system store.Sy
 		status, filtered := filterAuthorizedModelsByProviderRegistry(status, status.AuthorizedModels, providerReg)
 		if status != nil {
 			status.InactiveReasons = explainFilteredServiceStatusIssues(status, filtered, providerReg)
-			if serviceReg, regErr := llmservice.LoadRegistry(ctx, system); regErr == nil {
+			if serviceReg, regErr := loadCachedLLMServiceRegistryReadOnly(ctx, system); regErr == nil {
 				llmservice.PublishStatusCapabilityBands(status, serviceReg)
 			}
 		}

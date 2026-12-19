@@ -39,7 +39,15 @@ type LocalMCPClient struct {
 	nextID    atomic.Int64
 	tools     []MCPToolView
 	running   bool
-	cancel    context.CancelFunc
+	// processExited tracks watchProcess's Wait completion. running alone is
+	// not enough: readLoop clears it on stdout EOF while the child process may
+	// still be alive, and Stop must still terminate that process.
+	processExited bool
+	// generation fences goroutines from an older start attempt so a late
+	// watchProcess/readLoop exit cannot clear a replacement process's state or
+	// fail the new attempt's pending requests.
+	generation uint64
+	cancel     context.CancelFunc
 }
 
 type localMCPPendingResponse struct {
@@ -123,9 +131,27 @@ const startRetryBaseDelay = 2 * time.Second
 // It retries up to startMaxRetries times with exponential backoff when the
 // process starts but the initialize handshake fails (e.g. server not ready).
 func (c *LocalMCPClient) Start(ctx context.Context) error {
+	return c.StartWithLifetime(ctx, ctx)
+}
+
+// StartWithLifetime launches the child process with a lifetime context that is
+// separate from the startup request context. startCtx bounds retries, the
+// initialize handshake and caller cancellation; lifeCtx owns the spawned
+// process until Stop cancels it.
+//
+// LocalMCPManager.syncFromConfig must split the two: its per-pass runCtx is
+// canceled when the sync returns, and deriving exec.CommandContext from that
+// context killed every process the sync had just started.
+func (c *LocalMCPClient) StartWithLifetime(startCtx, lifeCtx context.Context) error {
+	if startCtx == nil {
+		startCtx = context.Background()
+	}
+	if lifeCtx == nil {
+		lifeCtx = startCtx
+	}
 	var lastErr error
 	for attempt := 1; attempt <= startMaxRetries; attempt++ {
-		lastErr = c.tryStart(ctx)
+		lastErr = c.tryStart(startCtx, lifeCtx)
 		if lastErr == nil {
 			if attempt > 1 {
 				log.Printf("[LocalMCP] %s started successfully on attempt %d", c.entry.Name, attempt)
@@ -141,8 +167,8 @@ func (c *LocalMCPClient) Start(ctx context.Context) error {
 		if attempt < startMaxRetries {
 			delay := startRetryBaseDelay * time.Duration(attempt)
 			select {
-			case <-ctx.Done():
-				return fmt.Errorf("context cancelled during retry: %w", ctx.Err())
+			case <-startCtx.Done():
+				return fmt.Errorf("context cancelled during retry: %w", startCtx.Err())
 			case <-time.After(delay):
 			}
 		}
@@ -153,11 +179,14 @@ func (c *LocalMCPClient) Start(ctx context.Context) error {
 // tryStart performs a single attempt to launch the process and complete the
 // MCP initialize handshake. On failure it cleans up so the next attempt
 // starts fresh.
-func (c *LocalMCPClient) tryStart(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
+func (c *LocalMCPClient) tryStart(startCtx, lifeCtx context.Context) error {
+	if startCtx == nil {
+		startCtx = context.Background()
 	}
-	if err := ctx.Err(); err != nil {
+	if lifeCtx == nil {
+		lifeCtx = startCtx
+	}
+	if err := startCtx.Err(); err != nil {
 		return err
 	}
 	c.stateMu.Lock()
@@ -186,12 +215,14 @@ func (c *LocalMCPClient) tryStart(ctx context.Context) error {
 		return fmt.Errorf("%w: %v", errLocalMCPPolicyRejected, err)
 	}
 
-	childCtx, cancel := context.WithCancel(ctx)
+	childCtx, cancel := context.WithCancel(lifeCtx)
 
 	// LookPath only sees the PATH from process launch. uv/npx installers
 	// write the new directory into the logon Path, so a bare "uvx" is
-	// resolved there and that directory is prepended for the child.
-	bin, env := coretool.ProgramCommand(c.entry.Command, os.Environ(), c.entry.Env)
+	// resolved there and that directory is prepended for the child. The child
+	// inherits only the runtime allowlist plus this entry's explicit Env —
+	// host API keys and tokens are dropped (PATH itself cannot come from Env).
+	bin, env := coretool.ProgramCommand(c.entry.Command, mcputil.ChildEnv(os.Environ(), c.entry.Env), nil)
 	cmd := exec.CommandContext(childCtx, bin, c.entry.Args...)
 	coretool.NoteMissingProgram(cmd, c.entry.Command)
 	coretool.PrepareCommandForTreeKill(cmd)
@@ -226,16 +257,27 @@ func (c *LocalMCPClient) tryStart(ctx context.Context) error {
 	c.stdin = stdinPipe
 	c.stdout = bufio.NewReaderSize(stdoutPipe, 256*1024)
 	c.cancel = cancel
+	// Reset the pending table under pendingMu as well: readLoop and
+	// sendRequestContext access c.pending under pendingMu only, so the
+	// replacement map must not be published under stateMu alone.
+	c.pendingMu.Lock()
 	c.pending = make(map[int64]chan localMCPPendingResponse)
+	c.pendingMu.Unlock()
 	c.running = true
+	c.processExited = false
+	c.generation++
+	gen := c.generation
 	c.stateMu.Unlock()
 
-	// Monitor process exit in background to update running state.
-	go c.watchProcess()
-	go c.readLoop()
+	// Monitor process exit in background to update running state. Both
+	// goroutines are fenced by this attempt's generation so a late exit from a
+	// previous failed attempt cannot mutate the replacement process.
+	go c.watchProcess(gen, cmd)
+	go c.readLoop(gen)
 
-	// Perform MCP initialize handshake.
-	if err := c.initializeContext(ctx); err != nil {
+	// Perform MCP initialize handshake. The request context bounds only this
+	// startup attempt: after success the process is owned by lifeCtx/Stop.
+	if err := c.initializeContext(startCtx); err != nil {
 		c.Stop()
 		return fmt.Errorf("MCP initialize: %w", err)
 	}
@@ -245,38 +287,73 @@ func (c *LocalMCPClient) tryStart(ctx context.Context) error {
 
 // watchProcess waits for the child process to exit and marks the client
 // as not running. This prevents stale "running" state when a process crashes.
-func (c *LocalMCPClient) watchProcess() {
-	if c.cmd == nil {
+func (c *LocalMCPClient) watchProcess(gen uint64, cmd *exec.Cmd) {
+	if cmd == nil {
 		return
 	}
-	err := c.cmd.Wait()
+	err := cmd.Wait()
 	if err != nil {
 		log.Printf("[LocalMCP] process %s exited: %v", c.entry.Name, err)
 	}
-	c.stateMu.Lock()
-	c.running = false
-	c.stateMu.Unlock()
-	c.failPending(fmt.Errorf("process exited: %v", err))
+	c.finishProcess(gen, err)
 }
 
-func (c *LocalMCPClient) readLoop() {
-	for {
-		c.stateMu.RLock()
-		alive := c.running
-		reader := c.stdout
-		c.stateMu.RUnlock()
-		if !alive || reader == nil {
-			return
-		}
+// finishProcess applies a process exit only when it belongs to the client's
+// current generation. A late exit from an earlier failed start attempt must
+// not clear the replacement process's running state or fail its requests.
+func (c *LocalMCPClient) finishProcess(gen uint64, err error) {
+	c.stateMu.Lock()
+	if c.generation != gen {
+		c.stateMu.Unlock()
+		return
+	}
+	c.running = false
+	c.processExited = true
+	pending := c.takePendingLocked()
+	c.stateMu.Unlock()
+	failPendingChannels(pending, fmt.Errorf("process exited: %v", err))
+}
 
+// handleReadError handles stdout closure for one generation. A stale reader
+// from a replaced process is ignored; the live generation clears running and
+// cancels its lifetime context so the process tree is terminated rather than
+// orphaned with no reader.
+func (c *LocalMCPClient) handleReadError(gen uint64, readErr error) {
+	c.stateMu.Lock()
+	if c.generation != gen {
+		c.stateMu.Unlock()
+		return
+	}
+	if c.running {
+		c.running = false
+	}
+	cancel := c.cancel
+	pending := c.takePendingLocked()
+	c.stateMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	failPendingChannels(pending, fmt.Errorf("read response: %w", readErr))
+}
+
+func (c *LocalMCPClient) readLoop(gen uint64) {
+	c.stateMu.RLock()
+	reader := c.stdout
+	alive := c.running && c.generation == gen
+	c.stateMu.RUnlock()
+	if !alive || reader == nil {
+		return
+	}
+	for {
 		line, readErr := reader.ReadString('\n')
 		if readErr != nil {
-			c.stateMu.Lock()
-			if c.running {
-				c.running = false
-			}
-			c.stateMu.Unlock()
-			c.failPending(fmt.Errorf("read response: %w", readErr))
+			c.handleReadError(gen, readErr)
+			return
+		}
+		c.stateMu.RLock()
+		alive := c.running && c.generation == gen
+		c.stateMu.RUnlock()
+		if !alive {
 			return
 		}
 		line = strings.TrimSpace(line)
@@ -315,6 +392,24 @@ func (c *LocalMCPClient) failPending(err error) {
 	pending := c.pending
 	c.pending = make(map[int64]chan localMCPPendingResponse)
 	c.pendingMu.Unlock()
+	failPendingChannels(pending, err)
+}
+
+// takePendingLocked detaches the current pending request table so a generation
+// exit and a replacement start cannot interleave between the generation check
+// and failing the old attempt's requests. The caller must hold stateMu.
+func (c *LocalMCPClient) takePendingLocked() map[int64]chan localMCPPendingResponse {
+	c.pendingMu.Lock()
+	pending := c.pending
+	c.pending = make(map[int64]chan localMCPPendingResponse)
+	c.pendingMu.Unlock()
+	return pending
+}
+
+func failPendingChannels(pending map[int64]chan localMCPPendingResponse, err error) {
+	if err == nil {
+		err = fmt.Errorf("local MCP client stopped")
+	}
 	for _, ch := range pending {
 		ch <- localMCPPendingResponse{err: err}
 	}
@@ -541,12 +636,15 @@ func (c *LocalMCPClient) IsRunning() bool {
 // Stop terminates the child process.
 func (c *LocalMCPClient) Stop() {
 	c.stateMu.Lock()
-	wasRunning := c.running
 	c.running = false
+	// A client whose stdout hit EOF (or was force-marked not running) can
+	// still own a live child process. Only a reaped process — or one that was
+	// never started at all — must skip termination, or the child is leaked.
+	processGone := c.processExited || c.cmd == nil
 	c.stateMu.Unlock()
 	c.failPending(fmt.Errorf("local MCP client stopped"))
 
-	if !wasRunning {
+	if processGone {
 		return
 	}
 

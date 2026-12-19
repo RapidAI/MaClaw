@@ -99,6 +99,58 @@ func TestReconcileManagedMCPRuntimeSyncLocalFailureDoesNotDoubleCount(t *testing
 	t.Fatalf("failed local runtime state was not persisted: %+v", first)
 }
 
+func TestReconcileManagedMCPRuntimeSyncOnStartupOnlyStartsDueManagedLocal(t *testing.T) {
+	base := t.TempDir()
+	oldBase := corelib.MaclawBaseDir()
+	corelib.SetMaclawBaseDir(base)
+	t.Cleanup(func() { corelib.SetMaclawBaseDir(oldBase) })
+	t.Setenv("HOME", base)
+	t.Setenv("USERPROFILE", base)
+	t.Setenv("AppData", filepath.Join(base, "AppData", "Roaming"))
+
+	app := &App{testHomeDir: base}
+	managed := newHelperLocalMCPServerEntry("startup-managed-local", false, true)
+	managed.Source = corelib.MCPSourceMarket
+	managed.Capability = &corelib.MCPServerCapabilityRef{CapabilityID: "cap-startup-local"}
+	unrelated := newHelperLocalMCPServerEntry("startup-unrelated-local", false, false)
+	if err := app.SaveConfig(corelib.AppConfig{LocalMCPServers: []corelib.LocalMCPServerEntry{managed, unrelated}}); err != nil {
+		t.Fatal(err)
+	}
+	app.mcpRegistry = NewMCPRegistry(app)
+	if err := app.resetMCPRuntimeSyncPending(managed.ID, "stdio"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if app.localMCPManager != nil {
+			app.localMCPManager.StopAll()
+		}
+	})
+
+	app.reconcileManagedMCPRuntimeSyncOnStartup(context.Background())
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if app.localMCPManager != nil && app.localMCPManager.IsRunning(managed.ID) {
+			if state, ok := loadMCPRuntimeSyncState(managed.ID); ok && state.Status == "ready" {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if app.localMCPManager == nil || !app.localMCPManager.IsRunning(managed.ID) {
+		t.Fatal("due managed local MCP server was not started by startup reconciliation")
+	}
+	if state, ok := loadMCPRuntimeSyncState(managed.ID); !ok || state.Status != "ready" {
+		t.Fatalf("managed runtime state = %+v ok=%v, want ready", state, ok)
+	}
+	if app.localMCPManager.IsRunning(unrelated.ID) {
+		t.Fatal("startup reconciliation started an unrelated enabled local MCP server")
+	}
+	time.Sleep(500 * time.Millisecond)
+	if !app.localMCPManager.IsRunning(managed.ID) {
+		t.Fatal("managed local MCP process exited after startup reconciliation returned")
+	}
+}
+
 func TestMCPRuntimeSyncFailurePersistsBoundedReviewState(t *testing.T) {
 	base := t.TempDir()
 	oldBase := corelib.MaclawBaseDir()
@@ -423,6 +475,40 @@ func TestSyncLocalMCPServersReportsBlockedManagedRuntime(t *testing.T) {
 	}
 	if state, ok := loadMCPRuntimeSyncState(entry.ID); !ok || state.Status != "pending" {
 		t.Fatalf("runtime state = %+v, ok=%v; checked sync must not mark blocked runtime ready", state, ok)
+	}
+}
+
+func TestLocalMCPManagerListToolsHonorsDurableRuntimeGate(t *testing.T) {
+	base := t.TempDir()
+	oldBase := corelib.MaclawBaseDir()
+	corelib.SetMaclawBaseDir(base)
+	t.Cleanup(func() { corelib.SetMaclawBaseDir(oldBase) })
+	app := &App{testHomeDir: base}
+	app.mcpRegistry = NewMCPRegistry(app)
+	entry := corelib.LocalMCPServerEntry{
+		ID: "managed-list-blocked", Name: "Managed list blocked", Command: "missing-command",
+		Source: corelib.MCPSourceMarket, Capability: &corelib.MCPServerCapabilityRef{CapabilityID: "cap-list-blocked"},
+		AutoStart: true,
+	}
+	if err := app.SaveConfig(corelib.AppConfig{LocalMCPServers: []corelib.LocalMCPServerEntry{entry}}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	for i := 0; i < mcpRuntimeSyncMaxAttempts; i++ {
+		if err := app.recordMCPRuntimeSyncFailure(entry.ID, "stdio", "req", context.DeadlineExceeded); err != nil {
+			t.Fatalf("recordMCPRuntimeSyncFailure: %v", err)
+		}
+	}
+	state, ok := loadMCPRuntimeSyncState(entry.ID)
+	if !ok || state.Status != "needs_review" {
+		t.Fatalf("runtime state = %+v, ok=%v; want needs_review", state, ok)
+	}
+	manager := NewLocalMCPManager(app.mcpRegistry)
+	t.Cleanup(manager.StopAll)
+	if _, err := manager.ListTools(entry.ID); err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Fatalf("ListTools() error = %v, want durable runtime gate refusal", err)
+	}
+	if manager.IsRunning(entry.ID) {
+		t.Fatal("ListTools started a managed server blocked by durable runtime state")
 	}
 }
 

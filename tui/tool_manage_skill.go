@@ -60,6 +60,10 @@ func newManageSkillHandler(app *TUIApp) func(args map[string]interface{}) string
 			return skillInstall(app, args)
 		case "uninstall":
 			return skillUninstall(app, args)
+		case "enable":
+			return skillSetStatus(app, args, "active")
+		case "disable":
+			return skillSetStatus(app, args, "disabled")
 		case "run":
 			return skillRun(app, args)
 		case "status":
@@ -96,6 +100,81 @@ func newManageSkillHandler(app *TUIApp) func(args map[string]interface{}) string
 			return skill.ManageSkillUnknownActionError(action)
 		}
 	}
+}
+
+// skillInstallLocalDir registers an external skill scan root from the TUI —
+// the same validate + builtin-root reject + dedupe + config append the GUI
+// AddExternalSkillDir binding performs. The directory is scanned in place,
+// never copied.
+func skillInstallLocalDir(app *TUIApp, dirPath string) string {
+	if app == nil {
+		return "TUI app 未初始化"
+	}
+	dir := filepath.Clean(strings.TrimSpace(dirPath))
+	for _, builtin := range skill.SkillScanRoots() {
+		if filepath.Clean(builtin) == dir {
+			return "该目录是内置 Skill 目录，无需注册。"
+		}
+	}
+	count, err := skill.ValidateExternalSkillDir(dir)
+	if err != nil {
+		return fmt.Sprintf("注册本地 Skill 目录失败: %v", err)
+	}
+	store := commands.NewFileConfigStore(commands.ResolveDataDir())
+	tuiSkillMutationMu.Lock()
+	defer tuiSkillMutationMu.Unlock()
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		return fmt.Sprintf("加载配置失败: %v", err)
+	}
+	for _, d := range cfg.ExternalSkillDirs {
+		if filepath.Clean(d) == dir {
+			return "该目录已在注册列表中。"
+		}
+	}
+	cfg.ExternalSkillDirs = append(append([]string(nil), cfg.ExternalSkillDirs...), dir)
+	if err := store.SaveConfig(cfg); err != nil {
+		return fmt.Sprintf("保存配置失败: %v", err)
+	}
+	app.appConfig = cfg
+	return fmt.Sprintf("已注册外部 Skill 目录 %s（含 %d 个 Skill）。扫描后可用 action=\"list\" 查看。", dir, count)
+}
+
+// skillSetStatus flips a skill's lifecycle status in the TUI config store —
+// the same config-only flip nlskill enable|disable performs. File-backed
+// status overlays are the GUI's richer governance path; TUI keeps the legacy
+// registry semantics of its own store.
+func skillSetStatus(app *TUIApp, args map[string]interface{}, status string) string {
+	name := sval(args, "name")
+	if name == "" {
+		return "缺少 name 参数（要启用/禁用的 Skill 名称，可先 action=\"list\" 查看）"
+	}
+	if app == nil {
+		return "TUI app 未初始化"
+	}
+	store := commands.NewFileConfigStore(commands.ResolveDataDir())
+	tuiSkillMutationMu.Lock()
+	defer tuiSkillMutationMu.Unlock()
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		return fmt.Sprintf("加载配置失败: %v", err)
+	}
+	found := false
+	for i, s := range cfg.NLSkills {
+		if s.MatchesName(name) {
+			cfg.NLSkills[i].Status = status
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Sprintf("Skill '%s' 不存在", name)
+	}
+	if err := store.SaveConfig(cfg); err != nil {
+		return fmt.Sprintf("保存配置失败: %v", err)
+	}
+	app.appConfig = cfg
+	return fmt.Sprintf("Skill '%s' 状态已设为 %s。", name, status)
 }
 
 // skillEvolutionCompensations returns safe metadata only. TUI has no live
@@ -1146,6 +1225,15 @@ func installTUISkillTransactional(app *TUIApp, effectiveSource, skillID, install
 }
 
 func skillInstall(app *TUIApp, args map[string]interface{}) string {
+	// The full local-zip chain (extract → security scan → compensating
+	// commit) lives in the GUI tool surface. The TUI CLI `skill import` is the
+	// human path here; pointing at it keeps the catalog promise honest.
+	if zp := strings.TrimSpace(sval(args, "zip_path")); zp != "" {
+		return "manage_skill 的本地 zip 安装仅在 GUI 工具面提供（解压→安全扫描→事务提交链）。TUI 请改用 CLI：maclaw-tui skill import <zip>。"
+	}
+	if dp := strings.TrimSpace(sval(args, "dir_path")); dp != "" {
+		return skillInstallLocalDir(app, dp)
+	}
 	skillID := sval(args, "skill_id")
 	if skillID == "" {
 		return "缺少 skill_id 参数"

@@ -1,0 +1,21 @@
+{
+  "default": {
+    "ns_per_op_max_regress_pct": 15,
+    "bytes_per_op_max_regress_pct": 15,
+    "allocs_per_op_max_regress_pct": 10,
+    "min_abs_ns_per_op": 100,
+    "min_abs_bytes_per_op": 64,
+    "min_abs_allocs_per_op": 1
+  },
+  "benchmarks": {
+    "BenchmarkHubRepoGetByID": {
+      "ns_per_op_max_regress_pct": 20,
+      "min_abs_ns_per_op": 5000
+    },
+    "BenchmarkWriteBatcherExecBatch32": {
+      "ns_per_op_max_regress_pct": 20,
+      "min_abs_ns_per_op": 2000
+    }
+  },
+  "ignore": []
+}

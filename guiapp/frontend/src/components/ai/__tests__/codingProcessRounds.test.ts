@@ -452,3 +452,113 @@ describe('codingAgentRoundSummaryParts', () => {
             .toBe('正在调用工具 unknown_mcp, 思考 1 次, 查看 2 个文件, 执行 1 条命令, 使用 3 个工具');
     });
 });
+
+describe('coding advisor consultation rows', () => {
+    const ts = '2026-12-19T00:00:00.000Z';
+
+    it('keeps a started consultation with a model as a waiting state, not a tool row', () => {
+        const rounds = buildCodingProcessRounds(
+            [
+                row('a1', 1, event({
+                    event: 'tool_started',
+                    round: 1,
+                    task_id: 'T1',
+                    detail: 'consult_advisor',
+                    model: 'MiniMax-M4',
+                    ts,
+                })),
+            ],
+            noVisibility.hidden,
+            noVisibility.notes,
+        );
+        expect(rounds).toHaveLength(1);
+        expect(rounds[0].advisor).toBeUndefined();
+        expect(rounds[0].tools).toHaveLength(0);
+        expect(rounds[0].advisorWait).toMatchObject({ model: 'MiniMax-M4', timestamp: ts });
+        // The consultation is not a workspace tool: it never counts as one.
+        expect(codingAgentRoundSummaryText(codingAgentRoundCounts(rounds[0]), 'zh-Hans')).toBe('');
+        expect(codingAgentRoundDetailRows(rounds[0], 'zh-Hans')).toHaveLength(0);
+    });
+
+    it('has no waiting state without a distinct model (same-model self-check)', () => {
+        const rounds = buildCodingProcessRounds(
+            [
+                row('a1', 1, event({
+                    event: 'tool_started',
+                    round: 1,
+                    task_id: 'T1',
+                    detail: 'consult_advisor',
+                })),
+            ],
+            noVisibility.hidden,
+            noVisibility.notes,
+        );
+        expect(rounds[0].advisorWait).toBeUndefined();
+        expect(rounds[0].advisor).toBeUndefined();
+        // A started row without a model stays a tool row so the failed call
+        // still explains itself, but it never inflates the tool count.
+        expect(rounds[0].tools).toHaveLength(1);
+        expect(codingAgentRoundSummaryText(codingAgentRoundCounts(rounds[0]), 'zh-Hans')).toBe('');
+    });
+
+    it('folds a finished consultation with a model into the consulted marker', () => {
+        const rounds = buildCodingProcessRounds(
+            [
+                row('a1', 1, event({
+                    event: 'tool_started',
+                    round: 1,
+                    task_id: 'T1',
+                    detail: 'consult_advisor',
+                    model: 'MiniMax-M4',
+                    ts,
+                })),
+                row('a2', 2, event({
+                    event: 'tool_finished',
+                    round: 1,
+                    task_id: 'T1',
+                    detail: 'consult_advisor',
+                    outcome: 'success',
+                    model: 'MiniMax-M4',
+                })),
+            ],
+            noVisibility.hidden,
+            noVisibility.notes,
+        );
+        expect(rounds[0].advisor).toBe('MiniMax-M4');
+        expect(rounds[0].advisorWait).toBeUndefined();
+        expect(rounds[0].tools).toHaveLength(0);
+        expect(codingAgentRoundSummaryText(codingAgentRoundCounts(rounds[0]), 'zh-Hans')).toBe('');
+    });
+
+    it('clears the waiting state on a failed terminal event and keeps the diagnostic row', () => {
+        const rounds = buildCodingProcessRounds(
+            [
+                row('a1', 1, event({
+                    event: 'tool_started',
+                    round: 1,
+                    task_id: 'T1',
+                    detail: 'consult_advisor',
+                    model: 'MiniMax-M4',
+                    ts,
+                })),
+                row('a2', 2, event({
+                    event: 'tool_finished',
+                    round: 1,
+                    task_id: 'T1',
+                    detail: 'consult_advisor',
+                    outcome: 'failed',
+                    summary: '顾问未复核：等待超过总时限',
+                })),
+            ],
+            noVisibility.hidden,
+            noVisibility.notes,
+        );
+        expect(rounds[0].advisor).toBeUndefined();
+        expect(rounds[0].advisorWait).toBeUndefined();
+        expect(rounds[0].tools).toHaveLength(1);
+        const details = codingAgentRoundDetailRows(rounds[0], 'zh-Hans');
+        expect(details[0].failed).toBe(true);
+        expect(details[0].label).toBe('已调用工具');
+        expect(codingAgentRoundSummaryText(codingAgentRoundCounts(rounds[0]), 'zh-Hans')).toBe('');
+    });
+});

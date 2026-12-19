@@ -969,6 +969,13 @@ func (r *MCPRegistry) healthCheckContextMode(ctx context.Context, serverID strin
 	elapsed := time.Since(start)
 
 	if err != nil {
+		// Caller cancellation/expiry interrupts the probe; it is not a server
+		// health verdict and must not inflate FailCount or flip the observed
+		// status. The durable runtime budget is left to the caller's own
+		// interruption handling.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("health check failed: %w", ctxErr)
+		}
 		r.recordFailure(serverID)
 		return fmt.Errorf("health check failed: %w", err)
 	}
@@ -1682,7 +1689,10 @@ func (a *App) RetryMCPRuntimeSync(serverID string, confirm bool) error {
 	// Force a fresh process/handshake so an already-running stale client cannot
 	// satisfy the newly re-armed readiness cycle without checked discovery.
 	a.localMCPManager.StopServer(serverID)
-	syncErr := a.localMCPManager.SyncFromConfigChecked()
+	// Retry only this managed server: SyncFromConfigChecked would also start
+	// every other enabled local entry, including manual/imported ones.
+	_, syncErr := a.localMCPManager.StartServerChecked(serverID)
+	a.invalidateIMToolCaches()
 	if a.localMCPManager.IsRunning(serverID) {
 		if state, ok := loadMCPRuntimeSyncState(serverID); ok && state.Status == "ready" {
 			return nil
@@ -2090,31 +2100,56 @@ func (a *App) UpdateLocalMCPServer(server corelib.LocalMCPServerEntry) error {
 	if ok, reason := a.enforceHubSecurityAppPolicy("bash", map[string]interface{}{"command": strings.Join(append([]string{server.Command}, server.Args...), " ")}); !ok {
 		return fmt.Errorf("%s", reason)
 	}
+	serverID := strings.TrimSpace(server.ID)
+	prev := a.mcpRegistry.findLocalServer(server.ID)
 	wasDisabled := true
-	if prev := a.mcpRegistry.findLocalServer(server.ID); prev != nil {
+	wasRunning := false
+	if prev != nil {
 		wasDisabled = prev.Disabled
+		if a.localMCPManager != nil && serverID != "" {
+			wasRunning = a.localMCPManager.IsRunning(serverID)
+		}
 	}
 	if err := a.mcpRegistry.UpdateLocal(server); err != nil {
 		return err
 	}
-	serverID := strings.TrimSpace(server.ID)
-	// Reconcile only the operated entry: disabling stops just this process and
-	// enabling starts just this one, instead of a full sync that would launch
-	// every other enabled local server.
+	a.invalidateIMToolCaches()
+	if prev == nil {
+		return nil
+	}
+	// Reconcile only the operated entry: disabling stops just this process,
+	// enabling starts just this one, and editing the spawn fields of a running
+	// entry restarts it with the new config — instead of a full sync that would
+	// launch every other enabled local server.
 	if server.Disabled {
-		if a.localMCPManager != nil {
+		if a.localMCPManager != nil && serverID != "" {
 			a.localMCPManager.StopServer(serverID)
 		}
 		return nil
 	}
-	if wasDisabled && a.localMCPManager != nil {
-		manager := a.localMCPManager
-		go func() {
-			if _, err := manager.startSharedClient(serverID); err != nil {
-				log.Printf("[MCPRegistry] start enabled local MCP %s failed: %v", serverID, err)
-			}
-		}()
+	manager := a.localMCPManager
+	if manager == nil || serverID == "" {
+		return nil
 	}
+	spawnConfigChanged := prev.Command != server.Command ||
+		!reflect.DeepEqual(prev.Args, server.Args) ||
+		!reflect.DeepEqual(prev.Env, server.Env)
+	if !wasDisabled && (!wasRunning || !spawnConfigChanged) {
+		return nil
+	}
+	if wasRunning {
+		manager.StopServer(serverID)
+	}
+	go func() {
+		// Use the checked single-server start (3 discovery attempts + durable
+		// readiness bookkeeping) and invalidate IM tool caches only after the
+		// new process and its tools are actually available.
+		if _, err := manager.StartServerChecked(serverID); err != nil {
+			log.Printf("[MCPRegistry] start enabled local MCP %s failed: %v", serverID, err)
+			return
+		}
+		a.invalidateIMToolCaches()
+	}()
 	return nil
 }
 
@@ -2135,7 +2170,14 @@ func (a *App) UnregisterLocalMCPServer(serverID string) error {
 	if err := a.mcpRegistry.UnregisterLocal(serverID); err != nil {
 		return err
 	}
+	// Deleting the entry must also retire a process that is still running for
+	// it. Phase 0 removed the implicit full SyncLocalMCPServers() after UI
+	// deletes, so nothing else would stop the orphaned child.
+	if a.localMCPManager != nil {
+		a.localMCPManager.StopServer(serverID)
+	}
 	clearMCPToolObservation("local", serverID)
+	a.invalidateIMToolCaches()
 	return nil
 }
 
@@ -2149,6 +2191,9 @@ func (a *App) SyncLocalMCPServers() error {
 	if a.localMCPManager == nil {
 		return fmt.Errorf("local MCP manager not initialized")
 	}
+	// A sync may start or stop processes even when it returns a partial error;
+	// IM tool caches must reflect the reconciled runtime on every exit path.
+	defer a.invalidateIMToolCaches()
 	// This is a foreground Wails operation: surface startup/discovery failure
 	// instead of reporting success while the configured runtime is unavailable.
 	if err := a.localMCPManager.SyncFromConfigChecked(); err != nil {
@@ -2182,13 +2227,13 @@ func (a *App) SyncLocalMCPServers() error {
 	return nil
 }
 
-// SetLocalMCPAutoStart sets the AutoStart flag for a local MCP server and
-// triggers a sync. When enabled=true the server starts immediately and will
-// auto-start on future app launches. When enabled=false the server stays
-// governed by Disabled for the current run, but will not auto-start on the
-// next app launch.
+// SetLocalMCPAutoStart sets the AutoStart flag for a local MCP server. When
+// enabled=true the server starts immediately and will auto-start on future
+// app launches. When enabled=false the server stays governed by Disabled for
+// the current run, but will not auto-start on the next app launch.
 func (a *App) SetLocalMCPAutoStart(serverID string, enabled bool) error {
-	if err := a.ensureWorkflowAllowsRemoteToolCall("bash", map[string]interface{}{"command": "set local mcp autostart " + strings.TrimSpace(serverID), "action": "set_local_mcp_autostart", "server_id": serverID, "enabled": enabled}); err != nil {
+	serverID = strings.TrimSpace(serverID)
+	if err := a.ensureWorkflowAllowsRemoteToolCall("bash", map[string]interface{}{"command": "set local mcp autostart " + serverID, "action": "set_local_mcp_autostart", "server_id": serverID, "enabled": enabled}); err != nil {
 		return err
 	}
 	if a.mcpRegistry == nil {
@@ -2197,13 +2242,24 @@ func (a *App) SetLocalMCPAutoStart(serverID string, enabled bool) error {
 	if err := a.mcpRegistry.SetLocalAutoStart(serverID, enabled); err != nil {
 		return err
 	}
-	// Sync immediately so the server starts/stops now.
-	a.ensureLocalMCPManager()
-	if a.localMCPManager != nil {
-		if err := a.localMCPManager.SyncFromConfigChecked(); err != nil {
-			return fmt.Errorf("local MCP runtime sync failed: %w", err)
-		}
+	if !enabled {
+		return nil
 	}
+	// Reconcile only the toggled entry: a full SyncFromConfigChecked would
+	// start every other enabled local server, including manual/imported ones
+	// that never opted into AutoStart.
+	entry := a.mcpRegistry.findLocalServer(serverID)
+	if entry == nil || entry.Disabled {
+		return nil
+	}
+	a.ensureLocalMCPManager()
+	if a.localMCPManager == nil {
+		return fmt.Errorf("local MCP manager not initialized")
+	}
+	if _, err := a.localMCPManager.StartServerChecked(serverID); err != nil {
+		return fmt.Errorf("local MCP runtime sync failed: %w", err)
+	}
+	a.invalidateIMToolCaches()
 	return nil
 }
 

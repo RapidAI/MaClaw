@@ -14,7 +14,7 @@
 // FADDP  Sd, Vn.2S            = 0x7E30D800 | Rn<<5 | Rd
 
 // func dotQ8RowASM(a []float32, data []byte, rowOff, nBlocks int) float32
-TEXT ·dotQ8RowASM(SB), NOSPLIT, $0-72
+TEXT ·dotQ8RowASM(SB), NOSPLIT, $0-68
 	MOVD  a+0(FP), R0         // R0 = &a[0]
 	MOVD  data+24(FP), R1     // R1 = &data[0]
 	MOVD  rowOff+48(FP), R2   // R2 = rowOff

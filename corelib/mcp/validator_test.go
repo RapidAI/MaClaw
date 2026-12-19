@@ -5,16 +5,19 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 func TestCheckConnectivity_Success(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
 			"jsonrpc": "2.0",
-			"id":      1,
+			"id":      req["id"],
 			"result": map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{},
@@ -72,17 +75,34 @@ func TestCheckConnectivity_InvalidURL(t *testing.T) {
 
 func TestCheckToolAvailability_WithTools(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"result": map[string]any{
-				"tools": []map[string]any{
-					{"name": "get_weather", "description": "Get weather info"},
-					{"name": "search", "description": "Search the web"},
+		switch req["method"] {
+		case "initialize":
+			json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req["id"],
+				"result": map[string]any{
+					"protocolVersion": "2024-11-05",
+					"capabilities":    map[string]any{},
+					"serverInfo":      map[string]any{"name": "test-server", "version": "1.0"},
 				},
-			},
-		})
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req["id"],
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{"name": "get_weather", "description": "Get weather info"},
+						{"name": "search", "description": "Search the web"},
+					},
+				},
+			})
+		}
 	}))
 	defer server.Close()
 
@@ -103,12 +123,29 @@ func TestCheckToolAvailability_WithTools(t *testing.T) {
 
 func TestCheckToolAvailability_EmptyList(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"result":  map[string]any{"tools": []any{}},
-		})
+		switch req["method"] {
+		case "initialize":
+			json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req["id"],
+				"result": map[string]any{
+					"protocolVersion": "2024-11-05",
+					"capabilities":    map[string]any{},
+					"serverInfo":      map[string]any{"name": "test-server", "version": "1.0"},
+				},
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req["id"],
+				"result":  map[string]any{"tools": []any{}},
+			})
+		}
 	}))
 	defer server.Close()
 
@@ -179,35 +216,8 @@ func TestCheckRuntimeHealth_NoTools(t *testing.T) {
 	if result.Healthy != nil {
 		t.Fatal("expected healthy=nil when no tools available")
 	}
-	if result.Note == "" {
-		t.Fatal("expected note explaining why health check was skipped")
-	}
-}
-
-func TestSelectSafeHealthCheckTool_PrefersNoRequired(t *testing.T) {
-	tools := []ToolEntry{
-		{
-			ToolName: "complex_tool",
-			InputSchema: map[string]interface{}{
-				"type": "object",
-				"properties": map[string]interface{}{
-					"data": map[string]interface{}{"type": "object"},
-				},
-				"required": []interface{}{"data"},
-			},
-		},
-		{
-			ToolName:    "simple_tool",
-			InputSchema: map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
-		},
-	}
-
-	selected := selectSafeHealthCheckTool(tools)
-	if selected == nil {
-		t.Fatal("expected a tool to be selected")
-	}
-	if selected.ToolName != "simple_tool" {
-		t.Fatalf("expected simple_tool (no required), got %s", selected.ToolName)
+	if result.Note != "no tools exposed; runtime health probe skipped" {
+		t.Fatalf("unexpected skip note: %q", result.Note)
 	}
 }
 
@@ -235,6 +245,7 @@ func TestValidate_ShortCircuitsOnConnectivityFailure(t *testing.T) {
 }
 
 func TestValidate_FullPass(t *testing.T) {
+	var toolsCallCount atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]any
 		json.NewDecoder(r.Body).Decode(&req)
@@ -268,11 +279,10 @@ func TestValidate_FullPass(t *testing.T) {
 				},
 			})
 		case "tools/call":
+			toolsCallCount.Add(1)
 			json.NewEncoder(w).Encode(map[string]any{
 				"jsonrpc": "2.0", "id": req["id"],
-				"result": map[string]any{
-					"content": []map[string]any{{"type": "text", "text": "ok"}},
-				},
+				"error": map[string]any{"code": -32601, "message": "tools/call must not be used by validator"},
 			})
 		default:
 			json.NewEncoder(w).Encode(map[string]any{
@@ -304,6 +314,12 @@ func TestValidate_FullPass(t *testing.T) {
 	}
 	if report.RuntimeHealth == nil || report.RuntimeHealth.Healthy == nil || !*report.RuntimeHealth.Healthy {
 		t.Fatal("expected runtime health pass")
+	}
+	if report.RuntimeHealth.ToolUsed != "" {
+		t.Fatalf("expected runtime health to report no tool invocation, got %q", report.RuntimeHealth.ToolUsed)
+	}
+	if toolsCallCount.Load() != 0 {
+		t.Fatalf("validator invoked tools/call %d times", toolsCallCount.Load())
 	}
 	if report.DurationMs <= 0 {
 		t.Fatal("expected positive duration")

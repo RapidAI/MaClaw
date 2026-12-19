@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/intent/decision"
 )
 
@@ -200,22 +201,36 @@ func agentIntakeShadowPrevText(h *IMMessageHandler, sessionKey string) (prev str
 			prev = ""
 		}
 	}()
-	if h == nil || h.memory == nil || strings.TrimSpace(sessionKey) == "" {
+	key := strings.TrimSpace(sessionKey)
+	if h == nil || h.memory == nil || key == "" {
 		return ""
 	}
-	entries := h.memory.Load(strings.TrimSpace(sessionKey))
-	for i := len(entries) - 1; i >= 0; i-- {
-		entry := entries[i]
-		if strings.ToLower(strings.TrimSpace(entry.Role)) != "user" {
-			continue
-		}
-		if text, ok := entry.Content.(string); ok {
-			if trimmed := strings.TrimSpace(text); trimmed != "" {
-				return trimmed
+	const tailWindow = 128
+	scan := func(entries []agent.ConversationEntry) string {
+		for i := len(entries) - 1; i >= 0; i-- {
+			entry := entries[i]
+			if strings.ToLower(strings.TrimSpace(entry.Role)) != "user" {
+				continue
+			}
+			if text, ok := entry.Content.(string); ok {
+				if trimmed := strings.TrimSpace(text); trimmed != "" {
+					return trimmed
+				}
 			}
 		}
+		return ""
 	}
-	return ""
+	// The previous user line is almost always inside the tail; only a long
+	// tool-heavy turn pushes it past the window, and then the full branch
+	// remains the fallback.
+	tail := h.memory.LoadActiveBranchTail(key, tailWindow)
+	if prev := scan(tail); prev != "" {
+		return prev
+	}
+	if len(tail) < tailWindow {
+		return ""
+	}
+	return scan(h.memory.Load(key))
 }
 
 // agentIntakeShadowComplete maps the real handling outcome and enqueues the

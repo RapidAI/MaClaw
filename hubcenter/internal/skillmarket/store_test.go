@@ -16,6 +16,10 @@ func newTestStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A plain :memory: SQLite database is per connection; the async delta
+	// emitter and the test share one *sql.DB, so pin the pool to a single
+	// connection to keep them on the same in-memory database.
+	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
 	store, err := NewStore(db, db)
 	if err != nil {

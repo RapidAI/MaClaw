@@ -1330,14 +1330,15 @@ type codingSubAgentCallbacks struct {
 	// acceptanceBrief is the record-only script from submit_interactive_acceptance.
 	// Nil means the model did not submit one. A console target still uses the default keys.
 	acceptanceBrief *codingAcceptanceBrief
-	// advisorCalls counts the advisor consultations this turn already spent.
-	// advisorLastAdvice keeps the newest answer so the next consultation can
-	// ask the advisor to follow up on it. Both are guarded by advisorMu: the
-	// model loop runs the tool from one goroutine, but a cancelled turn can
-	// still race the call.
-	advisorMu         sync.Mutex
-	advisorCalls      int
-	advisorLastAdvice string
+	// advisorAdviceHistory keeps the bounded recent answers the main model
+	// received (oldest to newest, at most AdvisorMaxAdviceEntries) so a later
+	// consultation can ask the advisor to follow up on each numbered entry.
+	// The budget counters live on the handler (shared review budget), not
+	// here, so they survive a rebuilt callbacks object. advisorMu also guards
+	// advisorModel: the model loop runs the tool from one goroutine, but a
+	// cancelled turn can still race the call.
+	advisorMu            sync.Mutex
+	advisorAdviceHistory []string
 	// advisorModel names the model the last resolved advisor call ran on. The
 	// trail shows it beside the advisor marker ("已咨询顾问 · M4").
 	advisorModel string
@@ -7926,6 +7927,14 @@ func untrackedSubAgentDiffFiles(diff string) []string {
 			break
 		}
 		file := strings.TrimSpace(strings.TrimPrefix(line, "-"))
+		if file == "["+codingagent.GitDiffUntrackedTruncated+"]" {
+			continue
+		}
+		// git ls-files C-quotes non-ASCII names ("a/\346\226\260..."): decode
+		// them or a newly created Chinese-named file never matches
+		// filesCreated/filesModified and the final diff check rejects the
+		// task's own change as an unrelated untracked file.
+		file = codingagent.GitDiffUnquotePath(file)
 		if file != "" {
 			files = append(files, filepath.ToSlash(file))
 		}
@@ -17024,6 +17033,13 @@ func (c *codingSubAgentCallbacks) emitToolStartedEvent(name, argsJSON string) {
 	event.Command = codingToolEventCommand(name, argsJSON)
 	event.Target = codingToolEventTarget(name, argsJSON, c.projectPath())
 	event.Files = codingToolEventFiles(name, argsJSON, c.projectPath())
+	// The advisor is the only tool whose waiting state names a model and the
+	// round it belongs to. The pending model is resolved read-only here: a
+	// same-model pair short-circuits (R5) and never shows a waiting state.
+	if canonicalCodingSubAgentToolName(name) == codingAdvisorToolName {
+		event.Round = c.codingCurrentRound()
+		event.Model = c.codingAdvisorPendingModel()
+	}
 	emitCodingAgentEvent(c.subagent.onProgress, event)
 }
 

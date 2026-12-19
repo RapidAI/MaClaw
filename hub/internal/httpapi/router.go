@@ -130,7 +130,7 @@ func NewRouter(
 ) http.Handler {
 	return NewRouterWithReadDB(
 		admins, identity, centerSvc, mailer, gateway, deviceSvc, sessionSvc,
-		invitationSvc, emailInviteRepo, system, hubDB, hubDB, llmPromptCache,
+		invitationSvc, emailInviteRepo, system, hubDB, hubDB, nil, llmPromptCache,
 		adminAudit, failureLogs, feishuNotifier, feishuPlugin, qqbotPlugin,
 		wecomPlugin, dingtalkPlugin, hubLLMStatusFn, convStatsFn, chatStore,
 		chatChannelSvc, chatMessageSvc, chatFileSvc, chatReadReceiptSvc,
@@ -153,6 +153,7 @@ func NewRouterWithReadDB(
 	system store.SystemSettingsRepository,
 	hubDB *sql.DB,
 	hubReadDB *sql.DB,
+	hubReportDB *sql.DB,
 	llmPromptCache *llmcache.Cache,
 	adminAudit store.AdminAuditRepository,
 	failureLogs store.FailureEventLogRepository,
@@ -182,6 +183,9 @@ func NewRouterWithReadDB(
 	if hubReadDB == nil {
 		hubReadDB = hubDB
 	}
+	if hubReportDB == nil {
+		hubReportDB = hubReadDB
+	}
 	var tenantRepo store.TenantRepository
 	if len(tenantRepoOpt) > 0 {
 		tenantRepo = tenantRepoOpt[0]
@@ -197,7 +201,7 @@ func NewRouterWithReadDB(
 	var userReferralRepo store.UserReferralRepository
 	if hubDB != nil && identity != nil && tenantRepo != nil {
 		userReferralRepo = storesqlite.NewUserReferralRepository(hubDB, hubReadDB)
-		system = userReferralMetricSystemSettings{SystemSettingsRepository: system, repo: userReferralRepo, usage: storesqlite.NewLLMUsageRepository(hubDB, hubReadDB), billing: storesqlite.NewLLMBillingLedgerRepository(hubDB, hubReadDB), reports: storesqlite.NewLLMUsageReportRepository(hubDB, hubReadDB)}
+		system = userReferralMetricSystemSettings{SystemSettingsRepository: system, repo: userReferralRepo, usage: storesqlite.NewLLMUsageRepository(hubDB, hubReadDB), billing: storesqlite.NewLLMBillingLedgerRepository(hubDB, hubReadDB), reports: storesqlite.NewLLMUsageReportRepository(hubDB, hubReadDB, hubReportDB)}
 	}
 	if identity != nil {
 		userLookup = identity.UsersRepo()
@@ -482,7 +486,7 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("GET /api/admin/cloud-workspaces/settings", requireTenantAdmin(GetCloudWorkspaceSettingsAdminHandler(cloudWorkspaceSvc)))
 	mux.HandleFunc("PUT /api/admin/cloud-workspaces/settings", requireTenantAdmin(PutCloudWorkspaceSettingsAdminHandler(cloudWorkspaceSvc, adminAudit)))
 	mux.HandleFunc("GET /api/admin/cloud-workspaces/metrics", requireTenantAdmin(GetCloudWorkspaceMetricsAdminHandler(cloudWorkspaceSvc)))
-	mux.HandleFunc("GET /api/admin/cloud-workspaces/audit/export", requireTenantAdmin(GetCloudWorkspaceAuditExportAdminHandler(cloudWorkspaceSvc)))
+	mux.HandleFunc("GET /api/admin/cloud-workspaces/audit/export", requireTenantAdmin(withQueryTimeout(GetCloudWorkspaceAuditExportAdminHandler(cloudWorkspaceSvc), 0)))
 	botSvc := botmgmt.NewService(system)
 	botSvc.ProbeVision = llm.ProbeVision
 	// Hub starts delegated work and wakes idle bots itself; off only when
@@ -1150,6 +1154,7 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("GET /api/admin/pending-logins", requireAdmin(ListPendingLoginsHandler(identity)))
 	mux.HandleFunc("POST /api/admin/pending-logins/confirm", requireAdmin(AdminConfirmLoginHandler(identity)))
 	mux.HandleFunc("GET /api/admin/center/status", requireGlobalAdminAllowTenantQuery(GetCenterStatusHandler(centerSvc)))
+	mux.HandleFunc("GET /api/admin/center/token-bank-auto/stats", requireGlobalAdminAllowTenantQuery(GetCenterTokenBankAutoStatsHandler(centerSvc, system)))
 	mux.HandleFunc("POST /api/center/user-migration/export", CenterUserMigrationExportHandler(centerSvc, identity, deviceSvc))
 	mux.HandleFunc("POST /api/center/user-migration/import", CenterUserMigrationImportHandler(centerSvc, identity, deviceSvc))
 	mux.HandleFunc("POST /api/center/user-migration/delete", CenterUserMigrationDeleteHandler(centerSvc, identity, deviceSvc, invitationSvc, feishuNotifier, imCleaners, userPurger))
@@ -1237,8 +1242,8 @@ func NewRouterWithReadDB(
 	mux.HandleFunc("DELETE /api/admin/llm/service-cards/{id}", requireTenantAdmin(DeleteLLMServiceCardHandler(system, adminAudit)))
 	mux.HandleFunc("POST /api/admin/llm/service-cards/delete-batch", requireTenantAdmin(DeleteLLMServiceCardsBatchHandler(system, adminAudit)))
 	mux.HandleFunc("DELETE /api/admin/llm/service-grants/{id}", requireTenantAdmin(DeleteLLMServiceGrantHandler(system, adminAudit)))
-	mux.HandleFunc("GET /api/admin/llm/usage-report", requireTenantAdmin(GetLLMUsageReportHandler(system, securitySvc)))
-	mux.HandleFunc("GET /api/admin/llm/usage-reconciliation", requireTenantAdmin(GetLLMUsageReconciliationHandler(system)))
+	mux.HandleFunc("GET /api/admin/llm/usage-report", requireTenantAdmin(withQueryTimeout(GetLLMUsageReportHandler(system, securitySvc), 0)))
+	mux.HandleFunc("GET /api/admin/llm/usage-reconciliation", requireTenantAdmin(withQueryTimeout(GetLLMUsageReconciliationHandler(system), 0)))
 	mux.HandleFunc("GET /api/admin/llm/class-traffic", requireTenantAdmin(GetLLMClassTrafficHandler(system)))
 	mux.HandleFunc("POST /api/admin/llm/classify-preview", requireTenantAdmin(PostLLMClassifyPreviewHandler(system)))
 	bindClassHeadSettings(system)

@@ -994,7 +994,7 @@ func startLocalCodegraphProxy(root, bin string) (codegraphMCPPipe, error) {
 			_, err := stdin.Write(p)
 			return err
 		},
-		read: func() (string, error) { return reader.ReadString('\n') },
+		read: func() (string, error) { return readCodegraphMCPLine(reader, codegraphMCPResponseLimit) },
 		close: func() {
 			_ = stdin.Close()
 		},
@@ -1284,6 +1284,31 @@ func (s *codegraphMCPSession) noteLine(line string) {
 	s.writeMu.Unlock()
 }
 
+// codegraphMCPResponseLimit bounds one JSON-RPC line read from the local
+// codegraph proxy. bufio.Reader.ReadString grows its buffer to the whole line;
+// a runaway tool result would allocate without bound. Navigation output is
+// projected to 64KB, so a line past this ceiling is a broken response, not a
+// result worth keeping.
+const codegraphMCPResponseLimit = 8 << 20
+
+// readCodegraphMCPLine reads one '\n'-terminated line without letting a
+// single line exceed limit bytes. It matches ReadString's contract: the
+// fragment read before a terminal error is returned with that error.
+func readCodegraphMCPLine(r *bufio.Reader, limit int) (string, error) {
+	var b strings.Builder
+	for {
+		frag, err := r.ReadSlice('\n')
+		if b.Len()+len(frag) > limit {
+			return "", fmt.Errorf("codegraph mcp response exceeds %d bytes", limit)
+		}
+		b.Write(frag)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		return b.String(), err
+	}
+}
+
 func (s *codegraphMCPSession) readLoop() {
 	for s.alive.Load() {
 		line, err := s.pipe.read()
@@ -1307,7 +1332,7 @@ func (s *codegraphMCPSession) readLoop() {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if json.Unmarshal([]byte(line), &msg) != nil {
+		if json.NewDecoder(strings.NewReader(line)).Decode(&msg) != nil {
 			s.noteLine(line)
 			continue
 		}

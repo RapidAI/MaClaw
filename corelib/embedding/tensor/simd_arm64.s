@@ -15,7 +15,7 @@
 // func siluMulASM(gate, up []float32)
 TEXT ·siluMulASM(SB), NOSPLIT, $0-48
 	MOVD  gate+0(FP), R0      // R0 = &gate[0]
-	MOVD  gate+8(FP), R1      // R1 = len(gate)
+	MOVD  gate_len+8(FP), R1  // R1 = len(gate)
 	MOVD  up+24(FP), R2       // R2 = &up[0]
 
 	CBZ   R1, silu_done

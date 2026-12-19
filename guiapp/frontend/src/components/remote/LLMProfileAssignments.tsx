@@ -6,6 +6,7 @@ import { SuggestCombobox } from "../ui/SuggestCombobox";
 import { capabilityBandName, hubOfficialModelAliases, officialModelAlias } from "../../utils/capabilityModelLabel";
 import { panelText } from "../../i18n/mnPanel";
 import { presetProviderDisplayName } from "./presetProviderLabel";
+import { taskModelSamePair } from "../ai/task-config/taskModelChoice";
 import { isQoderProvider } from "./providerLogos";
 import type { AgentProviderSwitchTarget } from "./agentProviderSwitchOffer";
 import { BubaoModelAssignment } from "./BubaoModelAssignment";
@@ -459,6 +460,14 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const cloudReviewEffectiveProviderId = cloudReviewFollows ? cloudImplementEffectiveProviderId : cloudReview?.provider_id;
     const cloudReviewEffectiveModel = cloudReviewFollows ? cloudImplementEffectiveModel : cloudReview?.model;
     const cloudReviewEffectiveText = cloudPairText(cloudReviewEffectiveProviderId, cloudReviewEffectiveModel);
+    // Cloud review vs coding same-model check (§11.3 order 1). Like the local
+    // advisor hint it compares the materialized identity and folds case, with
+    // no capability-band tolerance; cloud profiles carry no endpoint URL here,
+    // so the provider id is the identity fallback taskModelSamePair uses.
+    const cloudCodingSameModel = taskModelSamePair(
+        "", cloudImplementEffectiveProviderId, cloudImplementEffectiveModel,
+        "", cloudReviewEffectiveProviderId, cloudReviewEffectiveModel,
+    );
     // Pending compares the draft's effective pair with the saved snapshot's,
     // so a follow row shows 保存后生效 only when the chain's resolution would
     // actually change after save.
@@ -851,6 +860,41 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                 }
             }
             return { ...prev, [key]: current };
+        });
+    };
+    // One-click "switch to a different model" for the cloud same-model hint:
+    // prefer another listed model of the coding provider, then any other
+    // non-Hub provider with a listed model, and fall back to revealing the
+    // review selectors so the operator can type a model.
+    const switchCloudReviewToDifferentModel = () => {
+        const implProviderId = String(cloudImplementEffectiveProviderId || "").trim();
+        const implModel = String(cloudImplementEffectiveModel || "").trim();
+        const implProvider = providerByID.get(providerLookupKey(implProviderId));
+        const differsFromImplement = (providerId: string, model: string) =>
+            !taskModelSamePair("", implProviderId, implModel, "", providerId, model);
+        let nextProviderId = "";
+        let nextModel = "";
+        if (implProvider && !implProvider.is_hub_service) {
+            nextModel = providerModels(implProviderId).find(model => differsFromImplement(implProviderId, model)) || "";
+            if (nextModel) nextProviderId = implProviderId;
+        }
+        if (!nextModel) {
+            for (const provider of providers) {
+                if (provider.is_hub_service) continue;
+                const candidate = providerModels(provider.id).find(model => differsFromImplement(provider.id, model));
+                if (candidate) {
+                    nextProviderId = provider.id;
+                    nextModel = candidate;
+                    break;
+                }
+            }
+        }
+        updateDraft(prev => {
+            if (!prev) return prev;
+            if (nextProviderId && nextModel) {
+                return { ...prev, cloud_coding_review: { provider_id: nextProviderId, model: nextModel, inherit_assistant: false } };
+            }
+            return { ...prev, cloud_coding_review: { ...(prev.cloud_coding_review || {}), inherit_assistant: false } };
         });
     };
     const save = async (): Promise<boolean> => {
@@ -1375,6 +1419,18 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                                 ? <div className="llm-profile-effective" aria-live="polite"><span className="llm-profile-effective__text">{cloudReviewPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{cloudReviewEffectiveText}</span></div>
                                 : renderSelectors("cloud_coding_review", cloudReview || {})}
                         </div>
+                        {cloudCodingSameModel && (
+                            <div className="llm-profile-note llm-profile-same-model" role="note">
+                                <span>{t(
+                                    "Cloud review and coding use the same model: review cannot add an independent view.",
+                                    "云端审查与编码同款：云端复核无法提供独立视角。",
+                                    "雲端審查與編碼同款：雲端複核無法提供獨立視角。",
+                                )}</span>
+                                <button type="button" className="llm-profile-same-model__switch" disabled={controlsLocked} onClick={switchCloudReviewToDifferentModel}>
+                                    {t("Switch review model", "换一个审查模型", "換一個審查模型")}
+                                </button>
+                            </div>
+                        )}
                     </div>
                 </section>
             )}

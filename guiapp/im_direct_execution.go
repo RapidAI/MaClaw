@@ -136,7 +136,7 @@ func (h *IMMessageHandler) tryImmediateScheduleActionDirect(msg IMUserMessage, a
 		ResponseSource: "direct_execution",
 	}
 	if h.memory != nil && strings.TrimSpace(msg.UserID) != "" {
-		history := append([]agent.ConversationEntry(nil), h.memory.Load(msg.UserID)...)
+		history := h.memory.Load(msg.UserID)
 		history = append(history,
 			agent.ConversationEntry{Role: "user", Content: msg.Text},
 			agent.ConversationEntry{Role: "assistant", Content: text},

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/bgsched"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/center"
@@ -50,18 +51,20 @@ func Bootstrap(cfg *config.Config, configPath string) (*App, error) {
 
 func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapOptions) (*App, error) {
 	provider, err := sqlite.NewProvider(sqlite.Config{
-		DSN:                   cfg.Database.DSN,
-		WAL:                   cfg.Database.WAL,
-		BusyTimeoutMS:         cfg.Database.BusyTimeoutMS,
-		MaxReadOpenConns:      cfg.Database.MaxReadOpenConns,
-		MaxReadIdleConns:      cfg.Database.MaxReadIdleConns,
-		MaxWriteOpenConns:     cfg.Database.MaxWriteOpenConns,
-		MaxWriteIdleConns:     cfg.Database.MaxWriteIdleConns,
-		BatchFlushMS:          cfg.Database.BatchFlushMS,
-		BatchMaxSize:          cfg.Database.BatchMaxSize,
-		BatchQueueSize:        cfg.Database.BatchQueueSize,
-		CacheSizeKB:           cfg.Database.CacheSizeKB,
-		MmapSizeBytes:         cfg.Database.MmapSizeBytes,
+		DSN:                     cfg.Database.DSN,
+		WAL:                     cfg.Database.WAL,
+		BusyTimeoutMS:           cfg.Database.BusyTimeoutMS,
+		MaxReadOpenConns:        cfg.Database.MaxReadOpenConns,
+		MaxReadIdleConns:        cfg.Database.MaxReadIdleConns,
+		ReportReadOpenConns:     cfg.Database.ReportReadOpenConns,
+		ReportReadIdleConns:     cfg.Database.ReportReadIdleConns,
+		MaxWriteOpenConns:       cfg.Database.MaxWriteOpenConns,
+		MaxWriteIdleConns:       cfg.Database.MaxWriteIdleConns,
+		BatchFlushMS:            cfg.Database.BatchFlushMS,
+		BatchMaxSize:            cfg.Database.BatchMaxSize,
+		BatchQueueSize:          cfg.Database.BatchQueueSize,
+		CacheSizeKB:             cfg.Database.CacheSizeKB,
+		MmapSizeBytes:           cfg.Database.MmapSizeBytes,
 		CheckpointIntervalSec:   cfg.Database.CheckpointIntervalSec,
 		CheckpointTruncateEvery: cfg.Database.CheckpointTruncateEvery,
 		CoalesceFlushMS:         cfg.Database.CoalesceFlushMS,
@@ -82,6 +85,7 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	// repositories the settlement mirror, usage records and outbox require.
 	// Without them those durable mirrors silently degrade to no-ops.
 	backgroundSystem := httpapi.WrapSystemSettingsWithLLMRepositories(st.System, st.UserReferrals, st.LLMUsage, st.LLMBillingLedger, st.LLMUsageReports)
+	bgSched := bgsched.New("hub-background")
 	promptCacheCfg := httpapi.LoadHubLLMPromptCacheConfig(context.Background(), st.System)
 	promptCache := llmcache.New(st.LLMPromptCache, llmcache.Config{MemoryMaxEntries: promptCacheCfg.MemoryMaxEntries, MemoryMaxBytes: promptCacheCfg.MemoryMaxBytes})
 	adminService := auth.NewAdminService(st.Admins, st.System, st.AdminAudit)
@@ -673,7 +677,18 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		// is lost. Reconcile those sent holds independently of future user traffic,
 		// so users who do not make another request are still settled from
 		// HubCenter's authenticated, final usage snapshot.
-		go runOfficialBillingReconciliationLoop(backgroundSystem, st.Tenants)
+		if err := bgSched.Add(bgsched.Task{
+			Name:         "official-billing-reconcile",
+			Interval:     time.Minute,
+			RunOnStart:   true,
+			InitialDelay: 4 * time.Second,
+			Jitter:       2 * time.Second,
+			Run: func(ctx context.Context) {
+				runOfficialBillingReconciliationOnce(ctx, backgroundSystem, st.Tenants)
+			},
+		}); err != nil {
+			log.Printf("[bgsched] register official-billing-reconcile: %v", err)
+		}
 	}
 	ensureLLMRegistryBuiltinsForAllTenants(context.Background(), st.System, st.Tenants)
 	// The usage reports move from one JSON document per tenant into
@@ -688,7 +703,19 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	// run inside every cache miss on the request path (and persisted a registry
 	// save from there). Run it periodically in the background instead, after
 	// the registry migration so the first pass sees the imported rows.
-	go runLLMServiceRegistryMaintenanceLoop(backgroundSystem, st.Tenants)
+	if err := bgSched.Add(bgsched.Task{
+		Name:         "llm-registry-maintenance",
+		Interval:     5 * time.Minute,
+		RunOnStart:   true,
+		InitialDelay: 9 * time.Second,
+		Jitter:       2 * time.Second,
+		Run: func(ctx context.Context) {
+			runLLMServiceRegistryMaintenanceOnce(ctx, backgroundSystem, st.Tenants)
+		},
+	}); err != nil {
+		log.Printf("[bgsched] register llm-registry-maintenance: %v", err)
+	}
+	go bgSched.Run(context.Background())
 	// The LLM endpoint access log moves from one JSON document per tenant
 	// into relational rows. The repository is registered once: the settings
 	// scope carries it into every tenant scope, so a flush only writes the
@@ -747,6 +774,7 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		st.System,
 		provider.Write,
 		provider.Read,
+		provider.Report,
 		promptCache,
 		st.AdminAudit,
 		st.FailureLogs,
@@ -787,6 +815,7 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		HTTPHandler:     router,
 		KnowledgeShares: st.KnowledgeShares,
 		LLMBilling:      st.LLMBillingLedger,
+		FailureRecorder: failureRecorder,
 
 		// Agent Passthrough IM modules
 		MessageRouter:  messageRouter,
@@ -1031,111 +1060,108 @@ func ensureLLMRegistryBuiltinsForAllTenants(ctx context.Context, system store.Sy
 	}
 }
 
-func runOfficialBillingReconciliationLoop(system store.SystemSettingsRepository, tenants store.TenantRepository) {
-	runOnce := func() {
-		tenantIDs := []string{store.DefaultTenantID}
-		if tenants != nil {
-			items, err := tenants.List(context.Background())
-			if err != nil {
-				log.Printf("[llm-billing] official reconciliation tenant list failed: %v", err)
-				return
-			}
-			for _, tenant := range items {
-				if tenant == nil || tenant.DeletedAt != nil || !strings.EqualFold(strings.TrimSpace(tenant.Status), "active") {
-					continue
-				}
-				tenantID := strings.TrimSpace(tenant.ID)
-				if tenantID == "" || tenantID == store.DefaultTenantID {
-					continue
-				}
-				tenantIDs = append(tenantIDs, tenantID)
-			}
+func runOfficialBillingReconciliationOnce(ctx context.Context, system store.SystemSettingsRepository, tenants store.TenantRepository) {
+	tenantIDs := []string{store.DefaultTenantID}
+	if tenants != nil {
+		items, err := tenants.List(ctx)
+		if err != nil {
+			log.Printf("[llm-billing] official reconciliation tenant list failed: %v", err)
+			return
 		}
-		for _, tenantID := range tenantIDs {
-			ctx, cancel := context.WithTimeout(store.WithTenant(context.Background(), tenantID), 20*time.Second)
-			result, err := httpapi.ReconcileSentOfficialBillingReservations(ctx, scopedSystemSettingsForTenant(tenantID, system))
-			cancel()
-			if err != nil {
-				log.Printf("[llm-billing] official reconciliation failed: tenant=%s err=%v", tenantID, err)
+		for _, tenant := range items {
+			if tenant == nil || tenant.DeletedAt != nil || !strings.EqualFold(strings.TrimSpace(tenant.Status), "active") {
 				continue
 			}
-			if result.Scanned > 0 {
-				log.Printf("[llm-billing] official reconciliation: tenant=%s scanned=%d settled=%d pending=%d failed=%d", tenantID, result.Scanned, result.Settled, result.Pending, result.Failed)
+			tenantID := strings.TrimSpace(tenant.ID)
+			if tenantID == "" || tenantID == store.DefaultTenantID {
+				continue
 			}
+			tenantIDs = append(tenantIDs, tenantID)
 		}
 	}
-
-	runOnce()
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-	for range ticker.C {
-		runOnce()
+	for _, tenantID := range tenantIDs {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		tCtx, cancel := context.WithTimeout(store.WithTenant(ctx, tenantID), 20*time.Second)
+		result, err := httpapi.ReconcileSentOfficialBillingReservations(tCtx, scopedSystemSettingsForTenant(tenantID, system))
+		cancel()
+		if err != nil {
+			log.Printf("[llm-billing] official reconciliation failed: tenant=%s err=%v", tenantID, err)
+			continue
+		}
+		if result.Scanned > 0 {
+			log.Printf("[llm-billing] official reconciliation: tenant=%s scanned=%d settled=%d pending=%d failed=%d", tenantID, result.Scanned, result.Settled, result.Pending, result.Failed)
+		}
 	}
 }
 
-func runLLMServiceRegistryMaintenanceLoop(system store.SystemSettingsRepository, tenants store.TenantRepository) {
-	runOnce := func() {
-		tenantIDs := []string{store.DefaultTenantID}
-		if tenants != nil {
-			items, err := tenants.List(context.Background())
-			if err != nil {
-				log.Printf("[llm-registry] maintenance tenant list failed: %v", err)
-				return
-			}
-			for _, tenant := range items {
-				if tenant == nil || tenant.DeletedAt != nil || !strings.EqualFold(strings.TrimSpace(tenant.Status), "active") {
-					continue
-				}
-				tenantID := strings.TrimSpace(tenant.ID)
-				if tenantID == "" || tenantID == store.DefaultTenantID {
-					continue
-				}
-				tenantIDs = append(tenantIDs, tenantID)
-			}
+func runLLMServiceRegistryMaintenanceOnce(ctx context.Context, system store.SystemSettingsRepository, tenants store.TenantRepository) {
+	tenantIDs := []string{store.DefaultTenantID}
+	if tenants != nil {
+		items, err := tenants.List(ctx)
+		if err != nil {
+			log.Printf("[llm-registry] maintenance tenant list failed: %v", err)
+			return
 		}
-		for _, tenantID := range tenantIDs {
-			scoped := scopedSystemSettingsForTenant(tenantID, system)
-			// Unlocked probe first: promotion is a one-shot repair, and taking
-			// the registry mutation lock for every tenant every 5 minutes
-			// would stall request-path billing even when nothing qualifies.
-			probeCtx, probeCancel := context.WithTimeout(store.WithTenant(context.Background(), tenantID), 15*time.Second)
-			probe, probeErr := llmservice.LoadServiceRegistry(probeCtx, scoped)
-			probeCancel()
-			if probeErr != nil {
-				log.Printf("[llm-registry] maintenance probe failed: tenant=%s err=%v", tenantID, probeErr)
+		for _, tenant := range items {
+			if tenant == nil || tenant.DeletedAt != nil || !strings.EqualFold(strings.TrimSpace(tenant.Status), "active") {
 				continue
 			}
-			if probe == nil || llmservice.PromoteQueuedMeteredGrants(probe, time.Now().UTC()) == 0 {
+			tenantID := strings.TrimSpace(tenant.ID)
+			if tenantID == "" || tenantID == store.DefaultTenantID {
 				continue
 			}
-			ctx, cancel := context.WithTimeout(store.WithTenant(context.Background(), tenantID), 30*time.Second)
-			// Re-read and save under the registry mutation lock: reading
-			// outside it and saving later would clobber a concurrent billing
-			// flush that landed between the load and the save.
-			err := llmservice.WithServiceRegistryMutation(func() error {
-				reg, err := llmservice.LoadServiceRegistry(ctx, scoped)
-				if err != nil {
-					return fmt.Errorf("load: %w", err)
-				}
-				if reg == nil || llmservice.PromoteQueuedMeteredGrants(reg, time.Now().UTC()) == 0 {
-					return nil
-				}
-				if err := llmservice.SaveRegistry(ctx, scoped, reg); err != nil {
-					return fmt.Errorf("promote queued metered grants: %w", err)
-				}
-				return nil
-			})
-			cancel()
-			if err != nil {
-				log.Printf("[llm-registry] maintenance failed: tenant=%s err=%v", tenantID, err)
-			}
+			tenantIDs = append(tenantIDs, tenantID)
 		}
 	}
-	runOnce()
-	ticker := time.NewTicker(5 * time.Minute)
-	defer ticker.Stop()
-	for range ticker.C {
-		runOnce()
+	for _, tenantID := range tenantIDs {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		scoped := scopedSystemSettingsForTenant(tenantID, system)
+		// Unlocked probe first: promotion is a one-shot repair, and taking
+		// the registry mutation lock for every tenant every 5 minutes
+		// would stall request-path billing even when nothing qualifies.
+		probeCtx, probeCancel := context.WithTimeout(store.WithTenant(ctx, tenantID), 15*time.Second)
+		// Watermark first (P3-1/CPU-1): one SQL probe tells us whether a
+		// queued metered grant could qualify at all, avoiding a full
+		// document+grants+reservations load for idle tenants. Stores
+		// without the probe fall through to the existing full load.
+		if supported, pending, watermarkErr := llmservice.HasQueuedMeteredGrants(probeCtx, scoped, time.Now().UTC()); supported && watermarkErr == nil && !pending {
+			probeCancel()
+			continue
+		}
+		probe, probeErr := llmservice.LoadServiceRegistry(probeCtx, scoped)
+		probeCancel()
+		if probeErr != nil {
+			log.Printf("[llm-registry] maintenance probe failed: tenant=%s err=%v", tenantID, probeErr)
+			continue
+		}
+		if probe == nil || llmservice.PromoteQueuedMeteredGrants(probe, time.Now().UTC()) == 0 {
+			continue
+		}
+		promoteCtx, cancel := context.WithTimeout(store.WithTenant(ctx, tenantID), 30*time.Second)
+		// Re-read and save under the registry mutation lock: reading
+		// outside it and saving later would clobber a concurrent billing
+		// flush that landed between the load and the save.
+		err := llmservice.WithServiceRegistryMutation(func() error {
+			reg, err := llmservice.LoadServiceRegistry(promoteCtx, scoped)
+			if err != nil {
+				return fmt.Errorf("load: %w", err)
+			}
+			if reg == nil || llmservice.PromoteQueuedMeteredGrants(reg, time.Now().UTC()) == 0 {
+				return nil
+			}
+			if err := llmservice.SaveRegistry(promoteCtx, scoped, reg); err != nil {
+				return fmt.Errorf("promote queued metered grants: %w", err)
+			}
+			return nil
+		})
+		cancel()
+		if err != nil {
+			log.Printf("[llm-registry] maintenance failed: tenant=%s err=%v", tenantID, err)
+		}
 	}
 }
 

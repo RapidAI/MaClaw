@@ -62,7 +62,7 @@ func (m *LocalMCPManager) configSyncFinished() bool {
 // clients as needed. Enabled servers are started whenever a sync happens.
 // App startup decides whether to trigger the initial sync based on AutoStart.
 func (m *LocalMCPManager) SyncFromConfig() {
-	if err := m.syncFromConfig(context.Background()); err != nil {
+	if err := m.syncFromConfigSelection(context.Background(), nil); err != nil {
 		log.Printf("[LocalMCP] config sync completed with errors: %v", err)
 	}
 }
@@ -76,7 +76,7 @@ func (m *LocalMCPManager) SyncFromConfigChecked() error {
 	if m == nil || m.registry == nil {
 		return fmt.Errorf("local MCP manager is not initialized")
 	}
-	return m.syncFromConfig(context.Background())
+	return m.syncFromConfigSelection(context.Background(), nil)
 }
 
 // SyncFromConfigCheckedContext is the cancellation-aware checked boundary
@@ -90,10 +90,43 @@ func (m *LocalMCPManager) SyncFromConfigCheckedContext(ctx context.Context) erro
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return m.syncFromConfig(ctx)
+	return m.syncFromConfigSelection(ctx, nil)
 }
 
+// SyncFromConfigCheckedSelectionContext reconciles only the named local
+// servers in one checked pass. Managed installation and startup
+// reconciliation use it so starting one due/failed server cannot launch every
+// other enabled local entry; the full desired-set contract stays with
+// SyncFromConfigCheckedContext.
+func (m *LocalMCPManager) SyncFromConfigCheckedSelectionContext(ctx context.Context, serverIDs []string) error {
+	if m == nil || m.registry == nil {
+		return fmt.Errorf("local MCP manager is not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	only := make(map[string]bool, len(serverIDs))
+	for _, id := range serverIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			only[id] = true
+		}
+	}
+	if len(only) == 0 {
+		return nil
+	}
+	return m.syncFromConfigSelection(ctx, only)
+}
+
+// syncFromConfig is the historical full-config entry point retained for
+// same-package callers and tests.
 func (m *LocalMCPManager) syncFromConfig(parent context.Context) error {
+	return m.syncFromConfigSelection(parent, nil)
+}
+
+// syncFromConfigSelection reconciles the desired local server set. A nil only
+// map keeps the historical full-config contract (every enabled entry); a
+// non-nil map restricts both stops and starts to the named server IDs.
+func (m *LocalMCPManager) syncFromConfigSelection(parent context.Context, only map[string]bool) error {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -104,7 +137,10 @@ func (m *LocalMCPManager) syncFromConfig(parent context.Context) error {
 	m.syncInFlight.Add(1)
 	finished := false
 	defer func() {
-		if finished {
+		// syncFinished tells semantic inventory that the complete launch set
+		// has been observed. A selection pass only touches named servers, so
+		// it must not close the startup-observation window for all siblings.
+		if finished && only == nil {
 			m.syncFinished.Store(true)
 		}
 		m.syncInFlight.Add(-1)
@@ -141,7 +177,11 @@ func (m *LocalMCPManager) syncFromConfig(parent context.Context) error {
 	// Build a set of desired server IDs
 	desired := make(map[string]corelib.LocalMCPServerEntry, len(entries))
 	blocked := make(map[string]bool)
+	selected := func(id string) bool { return only == nil || only[id] }
 	for _, e := range entries {
+		if !selected(e.ID) {
+			continue
+		}
 		if !e.Disabled {
 			desired[e.ID] = e
 			// A generic sync must honor the same durable runtime gate as
@@ -165,6 +205,9 @@ func (m *LocalMCPManager) syncFromConfig(parent context.Context) error {
 
 	// Stop clients that are no longer in config or are disabled
 	for id, client := range m.clients {
+		if !selected(id) {
+			continue
+		}
 		entry, ok := desired[id]
 		// A managed update can retain the same ID while changing command,
 		// arguments, environment, or capability metadata. Reuse is unsafe in
@@ -175,6 +218,9 @@ func (m *LocalMCPManager) syncFromConfig(parent context.Context) error {
 		}
 	}
 	for id, byOwner := range m.ownerClients {
+		if !selected(id) {
+			continue
+		}
 		entry, ok := desired[id]
 		if ok && !blocked[id] {
 			for owner, ownerClient := range byOwner {
@@ -198,12 +244,18 @@ func (m *LocalMCPManager) syncFromConfig(parent context.Context) error {
 
 	// Also remove clients whose processes have crashed
 	for id, client := range m.clients {
+		if !selected(id) {
+			continue
+		}
 		if !client.IsRunning() {
 			delete(m.clients, id)
 			toStop = append(toStop, clientToStop{id: id, client: client})
 		}
 	}
 	for id, byOwner := range m.ownerClients {
+		if !selected(id) {
+			continue
+		}
 		for owner, client := range byOwner {
 			if !client.IsRunning() {
 				delete(byOwner, owner)
@@ -239,7 +291,9 @@ func (m *LocalMCPManager) syncFromConfig(parent context.Context) error {
 			return err
 		}
 		client := NewLocalMCPClient(entry)
-		if err := client.Start(runCtx); err != nil {
+		// runCtx is canceled when this sync returns; the manager lifetime
+		// context (m.ctx) owns the child process so it survives that return.
+		if err := client.StartWithLifetime(runCtx, m.ctx); err != nil {
 			log.Printf("[LocalMCP] failed to start %s (%s): %v", entry.Name, entry.Command, err)
 			startErr := fmt.Errorf("start local MCP %s: %w", entry.ID, err)
 			if interrupt := localMCPSyncInterrupted(parent, m.ctx); interrupt != nil {
@@ -384,6 +438,15 @@ func (m *LocalMCPManager) GetAllTools() []LocalMCPToolSet {
 // ListTools starts the server if needed and returns its tool names.
 func (m *LocalMCPManager) ListTools(serverID string) ([]MCPToolView, error) {
 	serverID = strings.TrimSpace(serverID)
+	// Listing is a discovery path that can expose a managed server's tools to
+	// callers. Re-check the same durable execution gate the call path uses so
+	// a needs_review or backoff-blocked managed runtime is not advertised from
+	// an already-running shared process either.
+	if m != nil && m.registry != nil && m.registry.app != nil {
+		if blocked, reason := m.registry.app.mcpRuntimeSyncGate(serverID); blocked {
+			return nil, fmt.Errorf("local MCP runtime for %q is not ready: %s", serverID, reason)
+		}
+	}
 	m.mu.RLock()
 	client, ok := m.clients[serverID]
 	m.mu.RUnlock()
@@ -463,6 +526,19 @@ func (m *LocalMCPManager) CallToolForOwner(ownerID, serverID, toolName string, a
 //     needs_review or backoff-blocked managed server cannot be started by a
 //     caller that slipped past the call gate.
 func (m *LocalMCPManager) startSharedClient(serverID string) (*LocalMCPClient, error) {
+	return m.startSharedClientWithDiscovery(serverID, false)
+}
+
+// StartServerChecked starts exactly one configured local server with the same
+// start, tools-discovery retry and durable readiness bookkeeping as a full
+// config sync, without reconciling any other entry. Explicit single-server
+// actions (AutoStart toggle, managed runtime retry, catalog activation) use it
+// instead of SyncFromConfig, which would launch every other enabled server.
+func (m *LocalMCPManager) StartServerChecked(serverID string) (*LocalMCPClient, error) {
+	return m.startSharedClientWithDiscovery(serverID, true)
+}
+
+func (m *LocalMCPManager) startSharedClientWithDiscovery(serverID string, discoveryRetry bool) (*LocalMCPClient, error) {
 	serverID = strings.TrimSpace(serverID)
 	startedAt := time.Now()
 	entry, ok := m.localServerEntry(serverID)
@@ -478,7 +554,10 @@ func (m *LocalMCPManager) startSharedClient(serverID string) (*LocalMCPClient, e
 	m.mu.RLock()
 	existing, exists := m.clients[serverID]
 	m.mu.RUnlock()
-	if exists && existing.IsRunning() {
+	// Reuse only a live process that still matches the configured entry. A
+	// config update can land while a caller is on this path; returning a
+	// process launched with the old command/args/env would serve stale config.
+	if exists && existing.IsRunning() && reflect.DeepEqual(existing.entry, entry) {
 		return existing, nil
 	}
 
@@ -490,7 +569,7 @@ func (m *LocalMCPManager) startSharedClient(serverID string) (*LocalMCPClient, e
 	m.mu.RLock()
 	existing, exists = m.clients[serverID]
 	m.mu.RUnlock()
-	if exists && existing.IsRunning() {
+	if exists && existing.IsRunning() && reflect.DeepEqual(existing.entry, entry) {
 		return existing, nil
 	}
 	// The durable verdict can also have moved while this caller waited — a
@@ -501,9 +580,12 @@ func (m *LocalMCPManager) startSharedClient(serverID string) (*LocalMCPClient, e
 		return nil, fmt.Errorf("local MCP runtime for %s is not ready; runtime synchronization requires reconciliation", serverID)
 	}
 	if exists {
-		// A dead client is still registered. Drop it before starting a
-		// replacement so the map cannot hold two entries for one server and
-		// the stale handle is not returned to a later caller.
+		// A dead or stale-version client is still registered. Stop it first —
+		// Stop also terminates a live child whose stdout hit EOF before
+		// watchProcess reaped it — then drop it before starting a replacement
+		// so the map cannot hold two entries for one server and the stale
+		// handle is not returned to a later caller.
+		existing.Stop()
 		m.mu.Lock()
 		if cur, curOK := m.clients[serverID]; curOK && cur == existing {
 			delete(m.clients, serverID)
@@ -519,7 +601,7 @@ func (m *LocalMCPManager) startSharedClient(serverID string) (*LocalMCPClient, e
 		}
 		return nil, startErr
 	}
-	if _, err := client.DiscoverTools(); err != nil {
+	if err := m.discoverSharedClientTools(client, discoveryRetry); err != nil {
 		client.Stop()
 		discoverErr := fmt.Errorf("discover local MCP %s: %w", serverID, err)
 		if stateErr := m.recordRuntimeSyncFailure(serverID, "stdio", discoverErr); stateErr != nil {
@@ -547,6 +629,36 @@ func (m *LocalMCPManager) startSharedClient(serverID string) (*LocalMCPClient, e
 	return client, nil
 }
 
+// discoverSharedClientTools mirrors the full sync's tools/list retry: some
+// servers need a moment after the handshake before the list is ready. The
+// plain on-demand path keeps its single attempt; the checked single-server
+// path retries three times with the same 1s/2s backoff and honors shutdown.
+func (m *LocalMCPManager) discoverSharedClientTools(client *LocalMCPClient, retry bool) error {
+	attempts := 1
+	if retry {
+		attempts = 3
+	}
+	var done <-chan struct{}
+	if m != nil && m.ctx != nil {
+		done = m.ctx.Done()
+	}
+	var err error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if _, err = client.DiscoverTools(); err == nil {
+			return nil
+		}
+		if attempt >= attempts {
+			break
+		}
+		select {
+		case <-done:
+			return m.ctx.Err()
+		case <-time.After(time.Duration(attempt) * time.Second):
+		}
+	}
+	return err
+}
+
 func (m *LocalMCPManager) clientForOwner(serverID, ownerID string) (*LocalMCPClient, error) {
 	serverID = strings.TrimSpace(serverID)
 	ownerID = strings.TrimSpace(ownerID)
@@ -562,7 +674,7 @@ func (m *LocalMCPManager) clientForOwner(serverID, ownerID string) (*LocalMCPCli
 	}
 	m.mu.RLock()
 	if byOwner := m.ownerClients[serverID]; byOwner != nil {
-		if client := byOwner[ownerID]; client != nil && client.IsRunning() {
+		if client := byOwner[ownerID]; client != nil && client.IsRunning() && reflect.DeepEqual(client.entry, entry) {
 			m.mu.RUnlock()
 			return client, nil
 		}
@@ -577,7 +689,7 @@ func (m *LocalMCPManager) clientForOwner(serverID, ownerID string) (*LocalMCPCli
 	defer unlockStart()
 	m.mu.RLock()
 	if byOwner := m.ownerClients[serverID]; byOwner != nil {
-		if client := byOwner[ownerID]; client != nil && client.IsRunning() {
+		if client := byOwner[ownerID]; client != nil && client.IsRunning() && reflect.DeepEqual(client.entry, entry) {
 			m.mu.RUnlock()
 			return client, nil
 		}
@@ -618,13 +730,19 @@ func (m *LocalMCPManager) clientForOwner(serverID, ownerID string) (*LocalMCPCli
 	if m.ownerClients[serverID] == nil {
 		m.ownerClients[serverID] = make(map[string]*LocalMCPClient)
 	}
-	if existing := m.ownerClients[serverID][ownerID]; existing != nil && existing.IsRunning() {
+	existing := m.ownerClients[serverID][ownerID]
+	if existing != nil && existing.IsRunning() && reflect.DeepEqual(existing.entry, entry) {
 		m.mu.Unlock()
 		client.Stop()
 		return existing, nil
 	}
 	m.ownerClients[serverID][ownerID] = client
 	m.mu.Unlock()
+	if existing != nil {
+		// Replace a dead or stale-config owner process; Stop is a no-op once
+		// the process is reaped and terminates a stdout-EOF orphan otherwise.
+		existing.Stop()
+	}
 	// Successful checked startup + tools discovery is durable readiness
 	// evidence for a managed server, including when it was first started only
 	// for this owner-scoped call.

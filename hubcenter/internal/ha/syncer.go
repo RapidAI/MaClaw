@@ -17,16 +17,67 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/lograte"
 	"github.com/RapidAI/CodeClaw/corelib/remote"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/store"
 )
+
+// haSyncLogLimiter samples repeated pull/apply diagnostics (P3-6): a stuck
+// peer retries every sync interval and would otherwise print the same gap or
+// apply failure line forever.
+var haSyncLogLimiter = lograte.NewLimiter()
 
 const (
 	pullOpsResponseBodyLimit = 128 << 20
 	maxPullBatchSize         = 50000
 	maxConcurrentPeerSyncs   = 16
 	peerPullTimeout          = 120 * time.Second
+	// idlePullBackoffAfter is the number of consecutive empty pull passes
+	// before the syncer skips ticks for an idle peer. The first idle pass
+	// keeps the base cadence so a peer that just became quiet is not slowed
+	// down early; every further idle pass doubles the delay up to
+	// maxIdlePullInterval. Any pulled op or error resets to the base interval.
+	idlePullBackoffAfter   = 2
+	maxIdlePullInterval    = 60 * time.Second
+	haPullBufferMaxPoolCap = 4 << 20
 )
+
+type pooledGzipReader struct {
+	zr *gzip.Reader
+}
+
+var (
+	haGzipReaderPool = sync.Pool{New: func() any { return &pooledGzipReader{} }}
+	haPullBufferPool = sync.Pool{New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 32<<10))
+	}}
+)
+
+func (p *pooledGzipReader) reset(r io.Reader) error {
+	if p.zr == nil {
+		zr, err := gzip.NewReader(r)
+		if err != nil {
+			return err
+		}
+		p.zr = zr
+		return nil
+	}
+	return p.zr.Reset(r)
+}
+
+func getHAPullBuffer() *bytes.Buffer {
+	buf := haPullBufferPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putHAPullBuffer(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > haPullBufferMaxPoolCap {
+		return
+	}
+	buf.Reset()
+	haPullBufferPool.Put(buf)
+}
 
 // errPullResponseBodyTooLarge reports that the pull response body reached the
 // client's read limit, so the JSON payload is truncated and undecodable. The
@@ -55,6 +106,11 @@ type PullOpsResponse struct {
 	Protocol int `json:"protocol,omitempty"`
 }
 
+type peerIdleState struct {
+	streak int
+	nextAt time.Time
+}
+
 type Syncer struct {
 	svc       *Service
 	client    *http.Client
@@ -64,6 +120,10 @@ type Syncer struct {
 	slots     chan struct{}
 	mu        sync.Mutex
 	running   map[string]bool
+
+	stateMu  sync.Mutex
+	peerIdle map[string]*peerIdleState
+	nowFn    func() time.Time
 }
 
 // newHAHTTPClient builds an HTTP client that cannot wedge on a half-dead
@@ -133,6 +193,8 @@ func NewSyncer(svc *Service, interval time.Duration, limit int) *Syncer {
 		bodyLimit: pullOpsResponseBodyLimit,
 		slots:     make(chan struct{}, maxConcurrentPeerSyncs),
 		running:   make(map[string]bool),
+		peerIdle:  make(map[string]*peerIdleState),
+		nowFn:     time.Now,
 	}
 }
 
@@ -154,8 +216,12 @@ func (s *Syncer) Run(ctx context.Context) {
 }
 
 func (s *Syncer) syncAll(ctx context.Context) {
+	now := s.nowTime()
 	for _, peer := range s.svc.listPeerStates() {
 		peer := peer
+		if peer == nil || !s.peerSyncDue(peer.NodeID, now) {
+			continue
+		}
 		if !s.acquireSyncSlot() {
 			continue
 		}
@@ -219,13 +285,87 @@ func (s *Syncer) endPeerSync(nodeID string) {
 	delete(s.running, nodeID)
 }
 
+func (s *Syncer) nowTime() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+// peerSyncDue reports whether the peer's adaptive pull schedule allows another
+// pass at now. Idle peers back off to at most maxIdlePullInterval; any pulled
+// op or error resets the schedule to the base interval.
+func (s *Syncer) peerSyncDue(nodeID string, now time.Time) bool {
+	nodeID = strings.TrimSpace(nodeID)
+	if s == nil || nodeID == "" {
+		return false
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	st := s.peerIdle[nodeID]
+	if st == nil || st.nextAt.IsZero() {
+		return true
+	}
+	return !now.Before(st.nextAt)
+}
+
+func (s *Syncer) notePeerSyncOutcome(nodeID string, idle bool) {
+	nodeID = strings.TrimSpace(nodeID)
+	if s == nil || nodeID == "" {
+		return
+	}
+	now := s.nowTime()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.peerIdle == nil {
+		s.peerIdle = make(map[string]*peerIdleState)
+	}
+	st := s.peerIdle[nodeID]
+	if st == nil {
+		st = &peerIdleState{}
+		s.peerIdle[nodeID] = st
+	}
+	if !idle {
+		st.streak = 0
+		st.nextAt = time.Time{}
+		return
+	}
+	st.streak++
+	if st.streak < idlePullBackoffAfter {
+		st.nextAt = time.Time{}
+		return
+	}
+	base := s.interval
+	if base <= 0 {
+		base = 3 * time.Second
+	}
+	delay := base
+	for i := 0; i < st.streak-idlePullBackoffAfter+1 && delay < maxIdlePullInterval; i++ {
+		delay *= 2
+	}
+	if delay > maxIdlePullInterval {
+		delay = maxIdlePullInterval
+	}
+	if delay < base {
+		delay = base
+	}
+	st.nextAt = now.Add(delay)
+}
+
 func (s *Syncer) syncPeer(ctx context.Context, peer *PeerRuntimeState) {
+	var nodeID string
+	if peer != nil {
+		nodeID = strings.TrimSpace(peer.NodeID)
+	}
+	idle := false
+	progressed := false
 	defer func() {
-		if peer != nil {
-			s.endPeerSync(peer.NodeID)
+		if nodeID != "" {
+			s.endPeerSync(nodeID)
 		}
+		s.notePeerSyncOutcome(nodeID, idle)
 	}()
-	if peer == nil || strings.TrimSpace(peer.NodeID) == "" || peerTransportURL(peer) == "" {
+	if peer == nil || nodeID == "" || peerTransportURL(peer) == "" {
 		return
 	}
 	cursor, err := s.svc.cursors.Get(ctx, peer.NodeID)
@@ -247,20 +387,27 @@ func (s *Syncer) syncPeer(ctx context.Context, peer *PeerRuntimeState) {
 		}
 		now := time.Now().UTC()
 		if afterSeq+1 < resp.MinSeq {
-			log.Printf("[hubcenter][ha] peer %s op log gap: after_seq=%d min_seq=%d; trying snapshot catch-up", peer.NodeID, afterSeq, resp.MinSeq)
+			if haSyncLogLimiter.Allow(fmt.Sprintf("gap:%s:%d:%d", peer.NodeID, afterSeq, resp.MinSeq), 5*time.Minute) {
+				log.Printf("[hubcenter][ha] peer %s op log gap: after_seq=%d min_seq=%d; trying snapshot catch-up", peer.NodeID, afterSeq, resp.MinSeq)
+			}
 			next, err := s.catchUpFromSnapshot(ctx, peer, afterSeq)
 			if err != nil {
 				s.svc.markPeerError(peer.NodeID, err.Error())
 				s.recordPeerCursorError(ctx, peer.NodeID, afterSeq, cursor, err.Error())
-				log.Printf("[hubcenter][ha] snapshot catch-up from %s after_seq=%d: %v", peer.NodeID, afterSeq, err)
+				if haSyncLogLimiter.Allow(fmt.Sprintf("snap-catchup:%s:%d", peer.NodeID, afterSeq), 5*time.Minute) {
+					log.Printf("[hubcenter][ha] snapshot catch-up from %s after_seq=%d: %v", peer.NodeID, afterSeq, err)
+				}
 				return
 			}
 			if next > afterSeq {
+				progressed = true
 				afterSeq = next
 				cursor, _ = s.svc.cursors.Get(ctx, peer.NodeID)
 				continue
 			}
-			log.Printf("[hubcenter][ha] peer %s has no snapshot heads for gap after_seq=%d min_seq=%d (last-write-wins state still converges from retained newest ops; append-only ops inside the gap are not replayed)", peer.NodeID, afterSeq, resp.MinSeq)
+			if haSyncLogLimiter.Allow(fmt.Sprintf("no-heads:%s:%d:%d", peer.NodeID, afterSeq, resp.MinSeq), 5*time.Minute) {
+				log.Printf("[hubcenter][ha] peer %s has no snapshot heads for gap after_seq=%d min_seq=%d (last-write-wins state still converges from retained newest ops; append-only ops inside the gap are not replayed)", peer.NodeID, afterSeq, resp.MinSeq)
+			}
 		}
 		if len(resp.Ops) == 0 {
 			nextSeq := resp.NextAfterSeq
@@ -277,6 +424,7 @@ func (s *Syncer) syncPeer(ctx context.Context, peer *PeerRuntimeState) {
 				s.svc.updatePeerSync(peer.NodeID, backlog)
 				if backlog == 0 {
 					s.svc.notePeerDispatchSynced(peer.NodeID)
+					idle = !progressed
 				}
 				return
 			}
@@ -288,6 +436,7 @@ func (s *Syncer) syncPeer(ctx context.Context, peer *PeerRuntimeState) {
 			s.svc.updatePeerSync(peer.NodeID, backlog)
 			if backlog == 0 {
 				s.svc.notePeerDispatchSynced(peer.NodeID)
+				idle = !progressed
 			}
 			return
 		}
@@ -297,9 +446,12 @@ func (s *Syncer) syncPeer(ctx context.Context, peer *PeerRuntimeState) {
 			// behind forever (hc-1 sat ~51k ops / ~10h behind for days).
 			s.svc.markPeerError(peer.NodeID, err.Error())
 			s.recordPeerCursorError(ctx, peer.NodeID, afterSeq, cursor, err.Error())
-			log.Printf("[hubcenter][ha] apply pulled ops from %s after_seq=%d count=%d: %v", peer.NodeID, afterSeq, len(resp.Ops), err)
+			if haSyncLogLimiter.Allow("apply:"+peer.NodeID, time.Minute) {
+				log.Printf("[hubcenter][ha] apply pulled ops from %s after_seq=%d count=%d: %v", peer.NodeID, afterSeq, len(resp.Ops), err)
+			}
 			return
 		}
+		progressed = true
 		lastSeq := resp.Ops[len(resp.Ops)-1].Seq
 		if err := s.svc.cursors.Upsert(ctx, &store.HAPeerCursor{PeerNodeID: peer.NodeID, LastPulledSeq: lastSeq, LastPulledAt: &now, LastSuccessAt: &now, LastError: ""}); err != nil {
 			s.svc.markPeerError(peer.NodeID, err.Error())
@@ -369,7 +521,7 @@ func (s *Syncer) pullOps(ctx context.Context, peer *PeerRuntimeState, afterSeq i
 		if next < 1 {
 			next = 1
 		}
-		if errors.Is(err, errPullResponseBodyTooLarge) {
+		if errors.Is(err, errPullResponseBodyTooLarge) && haSyncLogLimiter.Allow(fmt.Sprintf("body-too-large:%s:%d", peer.NodeID, limit), 5*time.Minute) {
 			log.Printf("[hubcenter][ha] pull from %s response body too large (batch limit=%d), shrinking to %d", peer.NodeID, limit, next)
 		}
 		limit = next
@@ -437,19 +589,28 @@ func (s *Syncer) pullPath(ctx context.Context, peer *PeerRuntimeState, path stri
 	if truncated {
 		return nil, fmt.Errorf("%w: limit=%d batch=%d", errPullResponseBodyTooLarge, s.pullBodyLimit(), limit)
 	}
-	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
-		zr, err := gzip.NewReader(bytes.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		decoded, err := io.ReadAll(zr)
-		_ = zr.Close()
-		if err != nil {
-			return nil, err
-		}
-		body = decoded
-	}
 	var out PullOpsResponse
+	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+		pr := haGzipReaderPool.Get().(*pooledGzipReader)
+		if err := pr.reset(bytes.NewReader(body)); err != nil {
+			haGzipReaderPool.Put(pr)
+			return nil, err
+		}
+		outBuf := getHAPullBuffer()
+		_, readErr := outBuf.ReadFrom(pr.zr)
+		_ = pr.zr.Close()
+		haGzipReaderPool.Put(pr)
+		if readErr != nil {
+			putHAPullBuffer(outBuf)
+			return nil, readErr
+		}
+		decodeErr := json.Unmarshal(outBuf.Bytes(), &out)
+		putHAPullBuffer(outBuf)
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		return &out, nil
+	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, err
 	}

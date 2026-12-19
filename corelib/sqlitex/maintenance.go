@@ -77,10 +77,10 @@ func LogIncrementalVacuumFailureOnce(pages int, err error) {
 
 // FileSizeSnapshot is a small diagnostic helper for maintenance logging.
 type FileSizeSnapshot struct {
-	Path      string
-	Bytes     int64
-	WALBytes  int64
-	ModTime   time.Time
-	Freelist  int64
+	Path       string
+	Bytes      int64
+	WALBytes   int64
+	ModTime    time.Time
+	Freelist   int64
 	AutoVacuum int
 }

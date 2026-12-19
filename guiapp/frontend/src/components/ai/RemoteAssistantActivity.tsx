@@ -126,6 +126,8 @@ export function RemoteCodingPlanChecklist({ session, lang, theme: t, onOpenFile 
             chrome={buildCodingBannerChrome({ isDark: !!t.isDark, remote: true, theme: t })}
             steps={retired ? [] : steps}
             understanding={retired ? "" : understanding}
+            planCoverage={retired ? undefined : session.workbench?.plan_coverage}
+            planCoverageMeta={retired ? undefined : session.workbench?.plan_coverage_meta}
             pendingApproval={retired ? false : !!session.cloud && gateOpen}
             executionLive={working}
             executionStatusLabel={heldLabel}

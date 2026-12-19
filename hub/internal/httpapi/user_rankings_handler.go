@@ -133,21 +133,132 @@ func mergeUserRankingRows(ctx context.Context, tenantID string, users store.User
 		account string
 	}
 	displayAccountByUserID := map[string]string{}
-	resolve := func(userID, account string) rankingIdentity {
+	// Preload tenant users and their identities in batches so merging records
+	// no longer runs one GetByTenantIdentity/ListIdentitiesByUser query per
+	// user (CPU-10 N+1). ListByTenant failing keeps the old per-row lookups.
+	userByID := map[string]*store.User{}
+	userByAccount := map[string]*store.User{}
+	tenantUsersLoaded := false
+	if users != nil {
+		if tenantUsers, err := users.ListByTenant(ctx, tenantID); err == nil {
+			tenantUsersLoaded = true
+			for _, user := range tenantUsers {
+				if user == nil {
+					continue
+				}
+				if id := strings.TrimSpace(user.ID); id != "" {
+					userByID[id] = user
+				}
+				if account := strings.ToLower(strings.TrimSpace(user.Email)); account != "" {
+					userByAccount[account] = user
+				}
+			}
+		}
+	}
+	batchIdentities := map[string][]*store.UserIdentity{}
+	identityOwnerByAccount := map[string]string{}
+	batchIdentitiesLoaded := false
+	if batch, ok := users.(interface {
+		ListIdentitiesByUsers(ctx context.Context, tenantID string, userIDs []string) (map[string][]*store.UserIdentity, error)
+	}); ok && len(userByID) > 0 {
+		userIDs := make([]string, 0, len(userByID))
+		for id := range userByID {
+			userIDs = append(userIDs, id)
+		}
+		if loaded, err := batch.ListIdentitiesByUsers(ctx, tenantID, userIDs); err == nil {
+			batchIdentitiesLoaded = true
+			batchIdentities = loaded
+			for id, identities := range loaded {
+				for _, identity := range identities {
+					if identity == nil {
+						continue
+					}
+					switch strings.ToLower(strings.TrimSpace(identity.Type)) {
+					case "email":
+						if account := strings.ToLower(strings.TrimSpace(identity.Value)); isUserRankingAccount(account) {
+							identityOwnerByAccount[account] = id
+						}
+					case "phone":
+						if account := userRankingPhoneAccount(identity.Value); isUserRankingAccount(account) {
+							identityOwnerByAccount[account] = id
+						}
+					}
+				}
+			}
+		}
+	}
+	resolveRowUserID := func(userID, account string) string {
 		userID = strings.TrimSpace(userID)
+		if userID != "" {
+			return userID
+		}
+		account = strings.ToLower(strings.TrimSpace(account))
+		if user := userByAccount[account]; user != nil {
+			return strings.TrimSpace(user.ID)
+		}
+		if owner := identityOwnerByAccount[account]; owner != "" {
+			return owner
+		}
+		return ""
+	}
+	displayFromIdentities := func(identities []*store.UserIdentity) string {
+		for _, identity := range identities {
+			if identity == nil || !strings.EqualFold(strings.TrimSpace(identity.Type), "email") {
+				continue
+			}
+			value := strings.ToLower(strings.TrimSpace(identity.Value))
+			if isUserRankingEmail(value) {
+				return value
+			}
+		}
+		for _, identity := range identities {
+			if identity == nil || !strings.EqualFold(strings.TrimSpace(identity.Type), "phone") {
+				continue
+			}
+			if account := userRankingPhoneAccount(identity.Value); isUserRankingPhone(account) {
+				return account
+			}
+		}
+		return ""
+	}
+	displayForUser := func(userID, fallback string) string {
+		userID = strings.TrimSpace(userID)
+		if userID == "" {
+			return strings.ToLower(strings.TrimSpace(fallback))
+		}
+		if display := displayAccountByUserID[userID]; display != "" {
+			return display
+		}
+		if identities, ok := batchIdentities[userID]; ok {
+			display := displayFromIdentities(identities)
+			if display == "" {
+				if user := userByID[userID]; user != nil {
+					account := strings.ToLower(strings.TrimSpace(user.Email))
+					if isUserRankingAccount(account) {
+						display = preferredUserRankingAccount(account, fallback)
+					}
+				}
+			}
+			if display == "" {
+				display = strings.ToLower(strings.TrimSpace(fallback))
+			}
+			displayAccountByUserID[userID] = display
+			return display
+		}
+		display := rankingDisplayAccountForUser(ctx, tenantID, users, userID, fallback)
+		displayAccountByUserID[userID] = display
+		return display
+	}
+	resolve := func(userID, account string) rankingIdentity {
+		userID = resolveRowUserID(userID, account)
 		account = strings.ToLower(strings.TrimSpace(account))
 		if userID != "" {
-			display := displayAccountByUserID[userID]
-			if display == "" {
-				display = rankingDisplayAccountForUser(ctx, tenantID, users, userID, account)
-				displayAccountByUserID[userID] = display
-			}
-			return rankingIdentity{key: "user:" + userID, userID: userID, account: display}
+			return rankingIdentity{key: "user:" + userID, userID: userID, account: displayForUser(userID, account)}
 		}
 		if !isUserRankingAccount(account) {
 			return rankingIdentity{}
 		}
-		if users != nil {
+		if users != nil && (!tenantUsersLoaded || !batchIdentitiesLoaded) {
 			identityType := "email"
 			identityValue := account
 			if isUserRankingPhone(account) {
@@ -155,13 +266,8 @@ func mergeUserRankingRows(ctx context.Context, tenantID string, users store.User
 				identityValue = strings.TrimPrefix(account, "phone:")
 			}
 			if user, err := users.GetByTenantIdentity(ctx, tenantID, identityType, identityValue); err == nil && user != nil && strings.TrimSpace(user.ID) != "" {
-				userID = strings.TrimSpace(user.ID)
-				display := displayAccountByUserID[userID]
-				if display == "" {
-					display = rankingDisplayAccountForUser(ctx, tenantID, users, userID, account)
-					displayAccountByUserID[userID] = display
-				}
-				return rankingIdentity{key: "user:" + userID, userID: userID, account: display}
+				resolved := strings.TrimSpace(user.ID)
+				return rankingIdentity{key: "user:" + resolved, userID: resolved, account: displayForUser(resolved, account)}
 			}
 		}
 		return rankingIdentity{key: "account:" + account, account: account}
@@ -224,9 +330,8 @@ func rankingDisplayAccountForUser(ctx context.Context, tenantID string, users st
 			if identity == nil || !strings.EqualFold(strings.TrimSpace(identity.Type), "phone") {
 				continue
 			}
-			value := strings.TrimSpace(identity.Value)
-			if value != "" && isUserRankingPhone("phone:"+value) {
-				return "phone:" + value
+			if account := userRankingPhoneAccount(identity.Value); isUserRankingPhone(account) {
+				return account
 			}
 		}
 	}
@@ -346,6 +451,16 @@ func isUserRankingAccount(account string) bool {
 func isUserRankingEmail(email string) bool {
 	email = strings.TrimSpace(email)
 	return strings.Count(email, "@") == 1 && !strings.ContainsAny(email, " \t\r\n") && !strings.HasPrefix(email, "@") && !strings.HasSuffix(email, "@")
+}
+
+// userRankingPhoneAccount normalizes a stored phone identity value into the
+// ranking account key, tolerating a stored "phone:" prefix.
+func userRankingPhoneAccount(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	return "phone:" + strings.TrimPrefix(value, "phone:")
 }
 
 func isUserRankingPhone(account string) bool {

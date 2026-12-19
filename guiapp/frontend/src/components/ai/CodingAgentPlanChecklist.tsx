@@ -30,6 +30,11 @@ import {
  *  stylesheet owns the cascade (hover states) without inline battles. */
 type GateStyle = CSSProperties & { "--capc-gate-bg"?: string; "--capc-gate-fg"?: string; "--capc-gate-bd"?: string };
 
+/** One requirement → step row of the cloud pre-approval coverage table. */
+export type CodingPlanCoverageRow = { requirement?: string; step?: string; gap?: string };
+/** Who ran the cloud coverage check and how it must be read. */
+export type CodingPlanCoverageMeta = { model?: string; same_model?: boolean; rewritten?: boolean; unchecked?: boolean };
+
 export type CodingAgentPlanChecklistProps = {
     lang?: string;
     theme: Theme;
@@ -37,6 +42,9 @@ export type CodingAgentPlanChecklistProps = {
     steps: CodingStepStatus[];
     fileChanges?: CodingAgentFileChange[];
     understanding?: string;
+    /** Cloud pre-approval requirement coverage table (requirement → step). */
+    planCoverage?: CodingPlanCoverageRow[];
+    planCoverageMeta?: CodingPlanCoverageMeta;
     pendingApproval?: boolean;
     ready?: boolean;
     /**
@@ -115,6 +123,8 @@ export function CodingAgentPlanChecklist({
     steps,
     fileChanges = [],
     understanding = "",
+    planCoverage = [],
+    planCoverageMeta,
     pendingApproval = false,
     ready = true,
     executionLive = true,
@@ -144,6 +154,13 @@ export function CodingAgentPlanChecklist({
     const restatement = (understanding || "").trim();
     const hasList = steps.length > 0 || !!restatement;
     const hasFiles = fileChanges.length > 0;
+    const coverageRows = planCoverage || [];
+    const coverageUnchecked = !!planCoverageMeta?.unchecked;
+    const showCoverage = coverageUnchecked || coverageRows.length > 0;
+    const coverageMode = planCoverageMeta?.same_model
+        ? localizeText(lang, "same model — lint only, not an independent review", "同款仅 lint，不计独立复核", "同款僅 lint，不計獨立複核")
+        : localizeText(lang, "coding model checked the review-written plan", "编码模型核对 review 模型计划", "編碼模型核對 review 模型計畫");
+    const coverageMetaText = [String(planCoverageMeta?.model || "").trim(), coverageMode].filter(Boolean).join(" · ");
     useEffect(() => () => {
         if (closeTimer.current != null) window.clearTimeout(closeTimer.current);
     }, []);
@@ -429,6 +446,48 @@ export function CodingAgentPlanChecklist({
                                     );
                                 })}
                             </ol>
+                            ) : null}
+                            {showCoverage ? (
+                                <div
+                                    data-testid="coding-agent-plan-coverage"
+                                    className="capc-coverage"
+                                    style={{ border: `1px solid ${chrome.border}`, background: chrome.insetBg }}
+                                >
+                                    <div className="capc-u-title" style={{ color: chrome.accentStrong }}>
+                                        {localizeText(lang, "Requirement coverage", "需求覆盖核对", "需求覆蓋核對")}
+                                        {coverageMetaText ? (
+                                            <span data-testid="coding-agent-plan-coverage-meta" className="capc-coverage-meta" style={{ color: chrome.muted, fontWeight: 400 }}>
+                                                {` · ${coverageMetaText}`}
+                                            </span>
+                                        ) : null}
+                                    </div>
+                                    {coverageUnchecked ? (
+                                        <div data-testid="coding-agent-plan-coverage-unchecked" className="capc-coverage-row" style={{ color: chrome.muted }}>
+                                            {localizeText(lang, "Not checked (coverage_unchecked) — does not block approval.", "未核对（coverage_unchecked），不阻塞确认。", "未核對（coverage_unchecked），不阻塞確認。")}
+                                        </div>
+                                    ) : (
+                                        <ul className="capc-coverage-list">
+                                            {coverageRows.map((row, index) => (
+                                                <li key={index} data-testid={`coding-agent-plan-coverage-row-${index}`} className="capc-coverage-row">
+                                                    <span className="capc-coverage-req">{row.requirement}</span>
+                                                    <span aria-hidden="true" className="capc-coverage-arrow"> → </span>
+                                                    {row.gap ? (
+                                                        <span className="capc-coverage-gap" style={{ color: chrome.stepFailedFg }}>
+                                                            {(row.step ? `${row.step} · ` : "") + localizeText(lang, "gap: ", "缺口：", "缺口：") + row.gap}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="capc-coverage-step">{row.step}</span>
+                                                    )}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    )}
+                                    {planCoverageMeta?.rewritten && !coverageUnchecked ? (
+                                        <div data-testid="coding-agent-plan-coverage-rewritten" className="capc-coverage-note" style={{ color: chrome.muted }}>
+                                            {localizeText(lang, "Gaps were closed by one plan rewrite.", "缺项已由计划模型重写 1 次。", "缺項已由計畫模型重寫 1 次。")}
+                                        </div>
+                                    ) : null}
+                                </div>
                             ) : null}
                         </div>
                     </div>

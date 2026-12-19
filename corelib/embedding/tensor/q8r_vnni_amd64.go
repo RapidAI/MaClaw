@@ -4,7 +4,9 @@ package tensor
 
 import (
 	"math"
+	"runtime"
 	"sync"
+	"weak"
 )
 
 // Q8R: per-row-scale int-accumulate VNNI path for the K=512 SenseVoice
@@ -30,12 +32,34 @@ type q8RowScale struct {
 	sum128 []float32 // N: float32(128 * sum(q row)), post-hsum compensation
 }
 
-var q8RowScaleCache sync.Map // *Q8Tensor → *q8RowScale
+// q8RowScaleCache maps weak.Pointer[Q8Tensor] → *q8RowScale. Weak keys and
+// the cleanup pair keep unloading a model from retaining a full extra copy of
+// every Q8 weight (the CTC head alone is ~12 MB); a strong key leaked it.
+var q8RowScaleCache sync.Map
+
+// q8RowScaleBuildMu serializes lazy builds. The CTC argmax dispatches one
+// argmaxK512VNNI call per worker pool range, so on the first transcription all
+// workers reached q8RowScaleFor(ctcW) at once and each built its own copy of
+// the 25k×512 repack. The double check after the lock keeps it to one build.
+var q8RowScaleBuildMu sync.Mutex
+
+// Bit constants for the branchless round-half-away-from-zero used when
+// requantizing a Q8_0 row against its per-row max scale.
+const (
+	q8rsHalfBits = 0x3FE0000000000000 // float64 bits of 0.5
+	q8rsSignBit  = uint64(1) << 63
+)
 
 // q8RowScaleFor returns the repacked per-row-scale cache for t, building it
 // lazily once per tensor. Requires prepared f32 Scales and nBlocks = K/32.
 func q8RowScaleFor(t *Q8Tensor, nBlocks int) *q8RowScale {
-	if v, ok := q8RowScaleCache.Load(t); ok {
+	key := weak.Make(t)
+	if v, ok := q8RowScaleCache.Load(key); ok {
+		return v.(*q8RowScale)
+	}
+	q8RowScaleBuildMu.Lock()
+	defer q8RowScaleBuildMu.Unlock()
+	if v, ok := q8RowScaleCache.Load(key); ok {
 		return v.(*q8RowScale)
 	}
 	n, k := t.Rows, t.Cols
@@ -54,23 +78,45 @@ func q8RowScaleFor(t *Q8Tensor, nBlocks int) *q8RowScale {
 		}
 		rs.scale[row] = smax
 		rowOff := row * nBlocks * q8BlockBytes
+		rowQ := rs.q[row*k : row*k+nBlocks*q8BlockSize]
 		var sum int32
 		for b := 0; b < nBlocks; b++ {
 			ratio := float32(1)
 			if smax > 0 {
 				ratio = sb[b] / smax
 			}
-			base := b * q8BlockSize
 			qOff := rowOff + b*q8BlockBytes + 2
-			for i := 0; i < q8BlockSize; i++ {
-				q := int8(math.Round(float64(int8(t.Data[qOff+i])) * float64(ratio)))
-				rs.q[row*k+base+int(i)] = q
-				sum += int32(q)
+			src := t.Data[qOff : qOff+q8BlockSize]
+			dst := rowQ[b*q8BlockSize : b*q8BlockSize+q8BlockSize]
+			// math.Round(x) for finite |x| < 2^52 is trunc(x + copysign(0.5, x)).
+			// branchless on the float64 sign bit: the data-dependent `p < 0`
+			// branch mispredicted ~half the time and made the one-time repack
+			// ~5x slower (measured 97 ms -> 20 ms for the 25k-row CTC head).
+			// ±0.0 is handled too: the scalar form added +0.5 to -0.0, the
+			// bit form adds -0.5 — both truncate to 0.
+			r64 := float64(ratio)
+			var s0, s1, s2, s3 int32
+			for i := 0; i < q8BlockSize; i += 4 {
+				d0 := float64(int8(src[i])) * r64
+				d1 := float64(int8(src[i+1])) * r64
+				d2 := float64(int8(src[i+2])) * r64
+				d3 := float64(int8(src[i+3])) * r64
+				q0 := int8(d0 + math.Float64frombits(math.Float64bits(d0)&q8rsSignBit|q8rsHalfBits))
+				q1 := int8(d1 + math.Float64frombits(math.Float64bits(d1)&q8rsSignBit|q8rsHalfBits))
+				q2 := int8(d2 + math.Float64frombits(math.Float64bits(d2)&q8rsSignBit|q8rsHalfBits))
+				q3 := int8(d3 + math.Float64frombits(math.Float64bits(d3)&q8rsSignBit|q8rsHalfBits))
+				dst[i], dst[i+1], dst[i+2], dst[i+3] = q0, q1, q2, q3
+				s0 += int32(q0)
+				s1 += int32(q1)
+				s2 += int32(q2)
+				s3 += int32(q3)
 			}
+			sum += s0 + s1 + s2 + s3
 		}
 		rs.sum128[row] = float32(sum * 128)
 	}
-	q8RowScaleCache.Store(t, rs)
+	q8RowScaleCache.Store(key, rs)
+	runtime.AddCleanup(t, func(k weak.Pointer[Q8Tensor]) { q8RowScaleCache.Delete(k) }, key)
 	return rs
 }
 

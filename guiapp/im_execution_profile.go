@@ -1066,9 +1066,9 @@ func (h *IMMessageHandler) hydrateParentExecution(userID string) {
 	missing := !known || companionOnly || explicitClear || disjoint
 	var fromHistory []string
 	if !known && len(obligation) == 0 {
-		fromHistory = parentExecutionNamesFromHistory(h.memory.Load(userID), nil)
+		fromHistory = parentExecutionNamesFromHistory(h.parentExecutionHistory(userID), nil)
 	} else if len(obligation) > 0 && missing {
-		fromHistory = parentExecutionNamesFromHistory(h.memory.Load(userID), obligation)
+		fromHistory = parentExecutionNamesFromHistory(h.parentExecutionHistory(userID), obligation)
 	}
 	unlock := h.lockParentExecution(userID)
 	defer unlock()
@@ -1137,6 +1137,19 @@ func (h *IMMessageHandler) openExecutionObligation(userID string) map[tool.Capab
 		return nil
 	}
 	return out
+}
+
+// parentExecutionHistory returns the active branch entries for the parent
+// execution lookup. The walk stops at the newest turn that called a tool, so a
+// tail window covers the common case; the full branch is loaded only when the
+// window is full and no tool call was found in it.
+func (h *IMMessageHandler) parentExecutionHistory(userID string) []agent.ConversationEntry {
+	const tailWindow = 128
+	tail := h.memory.LoadActiveBranchTail(userID, tailWindow)
+	if len(tail) < tailWindow {
+		return tail
+	}
+	return h.memory.Load(userID)
 }
 
 func parentExecutionNamesFromHistory(entries []agent.ConversationEntry, obligation map[tool.CapabilityID]bool) []string {

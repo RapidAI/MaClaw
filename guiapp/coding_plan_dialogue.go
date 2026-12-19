@@ -473,6 +473,9 @@ const (
 	codingReviewVerdictNotPassed  = "not_passed"
 	codingReviewVerdictUnreviewed = "unreviewed"
 	codingReviewVerdictSkipped    = "skipped"
+	// codingReviewVerdictBudgetExhausted mirrors the ledger verdict: the
+	// shared review budget refused the call, so no review ran.
+	codingReviewVerdictBudgetExhausted = "budget_exhausted"
 )
 
 // codingPlanSelfReviewOutcome is one plan self-review's recorded verdict.
@@ -540,12 +543,22 @@ func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPat
 	var issueItems []codingagent.ReviewIssue
 	lastParsed := false
 	lastClean := false
+	budgetReason := ""
+	lastStopReason := ""
+	lastRaw := ""
 	reviewed, note, passed := reviewCodingPlanUntilClean(goal, tasks, codingPlanSelfReviewMaxRounds, func(current []*v2.TaskItem) (string, bool) {
 		if reviewSeq != 0 && h.getStickyCodingWorkbenchMemory(userID).PlanReviewSeq != reviewSeq {
 			return "", false
 		}
+		payloadRunes := len([]rune(goal)) + len([]rune(formatCodingPlanStepsMarkdown(current)))
+		if reason := h.reserveCodingReviewCall(userID, codingPlanBudgetTaskID(goal, projectPath), codingagent.ReviewTriggerPlanSelfReview, payloadRunes); reason != "" {
+			budgetReason = reason
+			return "", false
+		}
 		rounds++
-		raw, used := h.callCodingPlanSelfReview(userID, goal, projectPath, current)
+		raw, used, stopReason := h.callCodingPlanSelfReview(userID, goal, projectPath, current)
+		lastRaw = raw
+		lastStopReason = stopReason
 		reviewUsage.merge(used)
 		if okReview, roundIssues, parsed := parseCodingPlanSelfReview(raw); parsed {
 			lastParsed = true
@@ -567,6 +580,9 @@ func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPat
 	outcome.Issues = issues
 	outcome.DurationMS = time.Since(started).Milliseconds()
 	outcome.Verdict = codingPlanSelfReviewVerdict(rounds, passed, outcome.SameModel, lastParsed, lastClean)
+	if budgetReason != "" && rounds == 0 {
+		outcome.Verdict = codingReviewVerdictBudgetExhausted
+	}
 	if strings.TrimSpace(userID) != "" {
 		h.updateIfCodingPlanReview(userID, reviewSeq, func(m *stickyCodingWorkbenchMemory) {
 			m.PlanSelfReviewVerdict = outcome.Verdict
@@ -583,6 +599,12 @@ func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPat
 		log.Printf("[coding-plan] self-review rounds=%d steps=%d passed=%t verdict=%s same_model=%t",
 			rounds, len(reviewed), passed, outcome.Verdict, outcome.SameModel)
 	}
+	stopReason := lastStopReason
+	if outcome.Verdict == codingReviewVerdictUnreviewed && rounds > 0 {
+		// A review round ran but produced nothing usable: keep the call's own
+		// stop reason, or mark an unparseable answer as parse_failed.
+		stopReason = codingReviewParseStopReason(lastRaw, lastStopReason)
+	}
 	entry := codingagent.ReviewLedgerEntry{
 		TaskID:          "coding-plan",
 		Trigger:         codingagent.ReviewTriggerPlanSelfReview,
@@ -593,8 +615,14 @@ func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPat
 		MaterialsDigest: codingagent.ReviewMaterialsDigest(goal, formatCodingPlanStepsMarkdown(reviewed)),
 		Verdict:         codingagent.ReviewVerdict(outcome.Verdict),
 		Issues:          issueItems,
+		StopReason:      stopReason,
 	}
-	h.appendCodingReviewLedger(userID, reviewUsage.applyToLedger(entry))
+	if budgetReason != "" {
+		entry.BudgetExhausted = true
+		entry.BudgetReason = budgetReason
+		entry.StopReason = codingagent.ReviewStopReasonBudgetExhaust
+	}
+	h.appendCodingReviewLedgerWithBudgetKey(userID, codingPlanBudgetTaskID(goal, projectPath), reviewUsage.applyToLedger(entry))
 	return reviewed, note, outcome
 }
 
@@ -699,13 +727,13 @@ func applyCodingPlanReviewIssues(tasks []*v2.TaskItem, issues []codingPlanReview
 	return next
 }
 
-func (h *IMMessageHandler) callCodingPlanSelfReview(userID, goal, projectPath string, tasks []*v2.TaskItem) (string, codingLLMUsageTotals) {
+func (h *IMMessageHandler) callCodingPlanSelfReview(userID, goal, projectPath string, tasks []*v2.TaskItem) (string, codingLLMUsageTotals, string) {
 	if h == nil || len(tasks) == 0 {
-		return "", codingLLMUsageTotals{}
+		return "", codingLLMUsageTotals{}, codingagent.ReviewStopReasonUnavailable
 	}
 	cfg := h.codingPlanLLMConfigForSession(userID)
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
-		return "", codingLLMUsageTotals{}
+		return "", codingLLMUsageTotals{}, codingagent.ReviewStopReasonUnavailable
 	}
 	var b strings.Builder
 	b.WriteString("Goal:\n")
@@ -726,7 +754,9 @@ func (h *IMMessageHandler) callCodingPlanSelfReview(userID, goal, projectPath st
 		Role:    codingModelRoleReview,
 		Layer:   layer,
 	})
-	return h.callLightweightLLMWithAttemptsCtxUsage(ctx, cfg, codingPlanSelfReviewSystemPrompt, b.String(), 20, 3)
+	// Hard 20s budget: a timed-out plan self-review cancels its backend read.
+	raw, usage, stopReason := h.callLightweightLLMWithAttemptsCtxUsageHard(ctx, cfg, codingPlanSelfReviewSystemPrompt, b.String(), 20, 3)
+	return raw, usage, stopReason
 }
 
 func codingPlanHasTitle(tasks []*v2.TaskItem, title string) bool {

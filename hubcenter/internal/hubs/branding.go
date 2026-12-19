@@ -128,7 +128,7 @@ func hubBrandingFromCapabilities(hub *store.HubInstance) Branding {
 	if hub == nil {
 		return Branding{}
 	}
-	caps := hubCapabilities(hub)
+	caps := hubCapabilitiesSlimOrFull(hub)
 	logos := hubStringCapabilityMap(caps["tenant_logos"])
 	if len(logos) == 0 {
 		return Branding{}

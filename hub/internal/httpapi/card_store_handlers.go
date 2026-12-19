@@ -538,7 +538,7 @@ func GetCardStoreSalesStatsHandler(system store.SystemSettingsRepository) http.H
 		settings := scopedSystemSettingsForRequest(r, system)
 		orders := loadCardStoreOrders(r.Context(), settings)
 		rows, totalOrders, totalRevenue, totalCards := buildCardStoreSalesStats(orders.Orders, period, limit)
-		reg, _ := llmservice.LoadRegistry(r.Context(), settings)
+		reg, _ := loadCachedLLMServiceRegistryReadOnly(r.Context(), settings)
 		soldCards := buildCardStoreSoldCards(orders.Orders, loadCardStoreConfig(r.Context(), settings), reg)
 		writeJSON(w, http.StatusOK, map[string]any{"period": period, "limit": limit, "total_orders": totalOrders, "total_revenue": roundMoney(totalRevenue), "total_cards": totalCards, "rows": rows, "cards": soldCards})
 	}

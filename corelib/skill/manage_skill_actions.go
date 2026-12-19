@@ -24,8 +24,10 @@ var ManageSkillActions = []ManageSkillAction{
 	{"list", "列出本地已注册 Skill（无 Skill 时展示 Hub 推荐；行内附带 params 摘要）"},
 	{"info", "查看指定 Skill 的参数契约（完整 params + JSON Schema；run 前建议先 inspect）"},
 	{"search", "在 SkillHub 搜索可用 Skill"},
-	{"install", "从 Hub 安装 Skill 到本地"},
+	{"install", "安装 Skill 到本地：Hub 源传 skill_id + hub_url/source；本地 zip 传 zip_path；本地目录传 dir_path"},
 	{"uninstall", "卸载/移除本地已安装的 Skill（删除目录和配置）"},
+	{"enable", "启用一个已安装的 Skill（name 必填；staged/needs_review 的条目启用时会重跑安全扫描）"},
+	{"disable", "禁用一个已安装的 Skill（name 必填；配置与文件保留，之后可用 enable 恢复）"},
 	{"run", "执行指定 Skill"},
 	{"status", "查询运行状态（run 返回 run_id 后继续观察进度）"},
 	{"upload", "上传/发布本地 Skill 到 SkillMarket/HubCenter/能力市场（publish/pub/submit/发布/上架 都使用 action=\"upload\"；上传前自动检查并修正绝对路径、补全缺失文件等可移植性问题）"},
@@ -106,6 +108,10 @@ func NormalizeManageSkillAction(action string) string {
 		return "upload_suite"
 	case "info", "inspect", "show", "describe", "get", "detail", "schema", "params":
 		return "info"
+	case "enable", "enable_skill", "on", "activate", "启用", "开启":
+		return "enable"
+	case "disable", "disable_skill", "off", "deactivate", "禁用", "停用":
+		return "disable"
 	case "evolution", "evol_status", "self_repair_status", "optimize_status":
 		return "evolution_status"
 	case "compensations", "recovery_queue", "audit_pending":

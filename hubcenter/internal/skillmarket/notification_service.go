@@ -57,6 +57,9 @@ func (s *NotificationService) migrate() error {
 	}
 	_, _ = s.store.db.Exec(`CREATE INDEX IF NOT EXISTS idx_sm_notif_active ON sm_notification_sequences(is_active, next_send_at)`)
 	_, _ = s.store.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_sm_notif_type_ctx ON sm_notification_sequences(notification_type, trigger_context) WHERE is_active = 1`)
+	if err := s.store.ensureHAChangeJournal(); err != nil {
+		return err
+	}
 	return nil
 }
 

@@ -123,6 +123,112 @@ describe('ProgrammingToolsSettingsPanel review-model advisor', () => {
 
         expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_advisor_enabled: true });
     });
+
+    it('states that the advisor being on by default does not mean the work was reviewed', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        expect(screen.getByText(/顾问默认开启不等于产出已经过独立复核/)).toBeTruthy();
+        expect(screen.getByText(/需求覆盖核对与产出复核仍默认关闭/)).toBeTruthy();
+    });
+
+    it('states the same distinction in the English help text', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="en"
+            />,
+        );
+
+        expect(screen.getByText(/an advisor that is on by default does not mean the work has been independently reviewed/)).toBeTruthy();
+    });
+});
+
+describe('ProgrammingToolsSettingsPanel gray review gates', () => {
+    it('shows final review and coverage check off by default', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        expect((screen.getByLabelText('产出复核') as HTMLInputElement).checked).toBe(false);
+        expect((screen.getByLabelText('需求覆盖核对') as HTMLInputElement).checked).toBe(false);
+    });
+
+    it('persists turning final review on and off', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        fireEvent.click(screen.getByLabelText('产出复核'));
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_final_review_enabled: true });
+
+        cleanup();
+        PatchConfigFieldsMock.mockClear();
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({ coding_final_review_enabled: true })}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+        const toggle = screen.getByLabelText('产出复核') as HTMLInputElement;
+        expect(toggle.checked).toBe(true);
+        fireEvent.click(toggle);
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_final_review_enabled: false });
+    });
+
+    it('persists turning the coverage check on and hydrates an explicit opt-in', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        fireEvent.click(screen.getByLabelText('需求覆盖核对'));
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_plan_coverage_check_enabled: true });
+
+        cleanup();
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({ coding_plan_coverage_check_enabled: true })}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+        expect((screen.getByLabelText('需求覆盖核对') as HTMLInputElement).checked).toBe(true);
+        expect(screen.getByText(/coverage_unchecked/)).toBeTruthy();
+    });
+
+    it('describes both gray gates in English', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="en"
+            />,
+        );
+
+        expect(screen.getByLabelText('Final review')).toBeTruthy();
+        expect(screen.getByLabelText('Requirement coverage check')).toBeTruthy();
+        expect(screen.getByText(/it never blocks delivery or grants permission/)).toBeTruthy();
+        expect(screen.getByText(/recorded as coverage_unchecked and never blocks/)).toBeTruthy();
+    });
 });
 
 describe('ProgrammingToolsSettingsPanel external ACP agent', () => {

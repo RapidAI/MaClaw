@@ -23,6 +23,7 @@ type ReviewLedgerSummary struct {
 	SameModel            int                        `json:"same_model"`
 	SameModelRate        float64                    `json:"same_model_rate"`
 	Unreviewed           int                        `json:"unreviewed"`
+	BudgetExhausted      int                        `json:"budget_exhausted"`
 	Fallback             int                        `json:"fallback"`
 	FallbackRate         float64                    `json:"fallback_rate"`
 	Issues               int                        `json:"issues"`
@@ -103,6 +104,9 @@ func SummarizeReviewLedger(entries []ReviewLedgerEntry) ReviewLedgerSummary {
 		case ReviewVerdictUnreviewed:
 			sum.Unreviewed++
 		}
+		if e.BudgetExhausted || e.Verdict == ReviewVerdictBudgetExhausted {
+			sum.BudgetExhausted++
+		}
 		if len(e.Issues) > 0 {
 			sum.IssueEntries++
 			sum.Issues += len(e.Issues)
@@ -112,18 +116,26 @@ func SummarizeReviewLedger(entries []ReviewLedgerEntry) ReviewLedgerSummary {
 					ids[id] = true
 				}
 			}
-			answered := map[string]bool{}
+			// First row wins per issue, matching UnresolvedReviewIssues and the
+			// review card. A malformed first row with an empty action still
+			// consumes the issue, so a later duplicate cannot turn it into an
+			// answered/adopted one.
+			first := map[string]string{}
+			seen := map[string]bool{}
 			for _, d := range e.Disposition {
 				id := strings.TrimSpace(d.IssueID)
-				if id == "" || !ids[id] || answered[id] {
+				if id == "" || !ids[id] || seen[id] {
 					continue
 				}
-				if strings.TrimSpace(d.Action) == "" {
+				seen[id] = true
+				first[id] = strings.TrimSpace(d.Action)
+			}
+			for _, action := range first {
+				if action == "" {
 					continue
 				}
-				answered[id] = true
 				sum.IssuesWithReply++
-				if reviewDispositionIsAdopt(d.Action) {
+				if reviewDispositionIsAdopt(action) {
 					sum.IssuesAdopted++
 				}
 			}

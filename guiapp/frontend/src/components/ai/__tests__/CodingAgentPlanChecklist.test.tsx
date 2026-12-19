@@ -985,3 +985,70 @@ describe("CodingAgentPlanChecklist", () => {
         }
     });
 });
+
+describe("cloud requirement coverage table", () => {
+    it("renders requirement → step rows with gaps and the rewrite note", () => {
+        const { getByTestId } = render(
+            <CodingAgentPlanChecklist
+                lang="zh-Hans"
+                theme={theme}
+                chrome={chrome}
+                steps={[{ index: 1, title: "搭骨架", status: "pending" }, { index: 2, title: "写逻辑", status: "pending" }]}
+                planCoverage={[
+                    { requirement: "做一个页面", step: "T1" },
+                    { requirement: "导出 PDF", step: "T2", gap: "没有导出步骤" },
+                ]}
+                planCoverageMeta={{ model: "implement-model", same_model: false, rewritten: true }}
+            />,
+        );
+        const box = getByTestId("coding-agent-plan-coverage");
+        expect(box.textContent).toContain("需求覆盖核对");
+        expect(getByTestId("coding-agent-plan-coverage-meta").textContent).toContain("implement-model");
+        expect(getByTestId("coding-agent-plan-coverage-meta").textContent).toContain("编码模型核对 review 模型计划");
+        expect(getByTestId("coding-agent-plan-coverage-row-0").textContent).toContain("做一个页面");
+        expect(getByTestId("coding-agent-plan-coverage-row-0").textContent).toContain("T1");
+        const gapRow = getByTestId("coding-agent-plan-coverage-row-1").textContent || "";
+        expect(gapRow).toContain("导出 PDF");
+        expect(gapRow).toContain("缺口：没有导出步骤");
+        expect(getByTestId("coding-agent-plan-coverage-rewritten").textContent).toContain("重写 1 次");
+    });
+
+    it("marks a same-model check as lint only and localizes to en", () => {
+        const { getByTestId } = render(
+            <CodingAgentPlanChecklist
+                lang="en"
+                theme={theme}
+                chrome={chrome}
+                steps={[{ index: 1, title: "Build", status: "pending" }]}
+                planCoverage={[{ requirement: "Build a page", step: "T1" }]}
+                planCoverageMeta={{ model: "same-model", same_model: true }}
+            />,
+        );
+        expect(getByTestId("coding-agent-plan-coverage").textContent).toContain("Requirement coverage");
+        expect(getByTestId("coding-agent-plan-coverage-meta").textContent).toContain("same model — lint only");
+        expect(getByTestId("coding-agent-plan-coverage-row-0").textContent).toContain("Build a page");
+    });
+
+    it("renders an unchecked check as non-blocking and omits the table without data", () => {
+        const { getByTestId, queryByTestId, rerender } = render(
+            <CodingAgentPlanChecklist
+                lang="zh-Hant"
+                theme={theme}
+                chrome={chrome}
+                steps={[{ index: 1, title: "搭骨架", status: "pending" }]}
+                planCoverageMeta={{ model: "implement-model", unchecked: true }}
+            />,
+        );
+        expect(getByTestId("coding-agent-plan-coverage-unchecked").textContent).toContain("coverage_unchecked");
+        expect(getByTestId("coding-agent-plan-coverage-unchecked").textContent).toContain("不阻塞確認");
+        rerender(
+            <CodingAgentPlanChecklist
+                lang="zh-Hant"
+                theme={theme}
+                chrome={chrome}
+                steps={[{ index: 1, title: "搭骨架", status: "pending" }]}
+            />,
+        );
+        expect(queryByTestId("coding-agent-plan-coverage")).toBeNull();
+    });
+});

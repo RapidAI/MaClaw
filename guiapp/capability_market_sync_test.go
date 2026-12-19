@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,6 +54,166 @@ func TestCommitMarketplaceMCPConfigPreservesConcurrentUnrelatedConfig(t *testing
 		t.Fatalf("ListEvolutionCompensationSummaries: %v", err)
 	} else if len(records) != 0 {
 		t.Fatalf("successful MCP commit left compensation records: %#v", records)
+	}
+}
+
+func TestEnsureHubMCPInstalledLocalOnlyStartsInstalledEntry(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("AppData", filepath.Join(tmpHome, "AppData", "Roaming"))
+	oldBase := corelib.MaclawBaseDir()
+	corelib.SetMaclawBaseDir(filepath.Join(tmpHome, ".maclaw"))
+	t.Cleanup(func() { corelib.SetMaclawBaseDir(oldBase) })
+
+	app := &App{testHomeDir: tmpHome}
+	unrelated := newHelperLocalMCPServerEntry("hub-unrelated-enabled", false, false)
+	if err := app.SaveConfig(corelib.AppConfig{LocalMCPServers: []corelib.LocalMCPServerEntry{unrelated}}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	app.mcpRegistry = NewMCPRegistry(app)
+	t.Cleanup(func() {
+		if app.localMCPManager != nil {
+			app.localMCPManager.StopAll()
+		}
+	})
+
+	item := HubCapabilitySummary{ID: "hub-mcp-cap", CapabilityID: "hub-mcp-cap", DisplayName: "Hub MCP"}
+	metadata := map[string]any{
+		"server_id": "hub-installed-local",
+		"name":      "Hub installed local",
+		"args":      []interface{}{"-test.run=TestLocalMCPHelperProcess", "--", "helper-mcp"},
+		"env":       map[string]interface{}{"GO_WANT_HELPER_PROCESS": "1"},
+	}
+	installed, needsReview, err := app.ensureHubMCPInstalledLocal(context.Background(), item, metadata, "v1", os.Args[0])
+	if err != nil || !installed || needsReview {
+		t.Fatalf("ensureHubMCPInstalledLocal() = (%v, %v, %v)", installed, needsReview, err)
+	}
+	if app.localMCPManager == nil {
+		t.Fatal("local MCP manager was not initialized")
+	}
+	if !app.localMCPManager.IsRunning("hub-installed-local") {
+		t.Fatal("installed hub MCP entry was not started")
+	}
+	if app.localMCPManager.IsRunning(unrelated.ID) {
+		t.Fatal("installing a hub MCP entry started an unrelated enabled local MCP server")
+	}
+	time.Sleep(500 * time.Millisecond)
+	if !app.localMCPManager.IsRunning("hub-installed-local") {
+		t.Fatal("installed hub MCP process exited after installation returned")
+	}
+}
+
+func TestEnsureHubMCPInstalledRemoteCancelledProbeKeepsRetryBudget(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	t.Setenv("AppData", filepath.Join(tmpHome, "AppData", "Roaming"))
+	oldBase := corelib.MaclawBaseDir()
+	corelib.SetMaclawBaseDir(filepath.Join(tmpHome, ".maclaw"))
+	t.Cleanup(func() { corelib.SetMaclawBaseDir(oldBase) })
+
+	hit := make(chan struct{}, 4)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID     int64  `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.Unmarshal(body, &req)
+		if req.Method == "initialize" {
+			// Complete the initialize handshake so cancellation lands on the
+			// tools/list round trip, which is the branch that records health
+			// failures on ordinary transport errors.
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": "2025-03-26",
+					"capabilities":    map[string]any{},
+					"serverInfo":      map[string]any{"name": "blocking-remote", "version": "1.0.0"},
+				},
+			})
+			return
+		}
+		select {
+		case hit <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+
+	app := &App{testHomeDir: tmpHome}
+	if err := app.SaveConfig(corelib.AppConfig{Language: "zh-CN"}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	app.mcpRegistry = NewMCPRegistry(app)
+
+	item := HubCapabilitySummary{ID: "hub-mcp-remote-cap", CapabilityID: "hub-mcp-remote-cap", DisplayName: "Hub Remote MCP"}
+	metadata := map[string]any{
+		"server_id":    "hub-installed-remote",
+		"name":         "Hub installed remote",
+		"endpoint_url": server.URL,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type installResult struct {
+		installed bool
+		needs     bool
+		err       error
+	}
+	resultCh := make(chan installResult, 1)
+	go func() {
+		installed, needs, err := app.ensureHubMCPInstalledRemote(ctx, nil, item, metadata, "v1", server.URL)
+		resultCh <- installResult{installed: installed, needs: needs, err: err}
+	}()
+
+	select {
+	case <-hit:
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatal("remote MCP probe never reached the test server")
+	}
+	cancel()
+
+	var res installResult
+	select {
+	case res = <-resultCh:
+	case <-time.After(10 * time.Second):
+		t.Fatal("ensureHubMCPInstalledRemote did not return after cancellation")
+	}
+	if res.err == nil || !strings.Contains(res.err.Error(), "interrupted") || !strings.Contains(res.err.Error(), "context canceled") {
+		t.Fatalf("ensureHubMCPInstalledRemote() error = %v, want cancellation interruption", res.err)
+	}
+	if !res.installed || res.needs {
+		t.Fatalf("ensureHubMCPInstalledRemote() = (%v, %v, %v), want (true, false, interrupted)", res.installed, res.needs, res.err)
+	}
+	const serverID = "hub-installed-remote"
+	state, ok := loadMCPRuntimeSyncState(serverID)
+	if !ok {
+		t.Fatal("cancelled remote probe left no durable runtime sync state")
+	}
+	if state.Status != "pending" || state.Attempts != 0 || state.NextRetryAt != "" {
+		t.Fatalf("cancelled remote probe consumed retry budget: %#v", state)
+	}
+	if !app.mcpRuntimeSyncPending(serverID) {
+		t.Fatal("cancelled remote probe must stay fail-closed pending")
+	}
+	if !app.mcpRuntimeSyncShouldRetry(serverID) {
+		t.Fatal("cancelled remote probe must remain immediately retryable")
+	}
+	app.mcpRegistry.mu.RLock()
+	health := app.mcpRegistry.health[serverID]
+	app.mcpRegistry.mu.RUnlock()
+	if health != nil && health.FailCount != 0 {
+		t.Fatalf("cancelled remote probe recorded a health failure: %#v", health)
 	}
 }
 

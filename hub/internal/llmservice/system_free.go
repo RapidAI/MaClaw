@@ -41,11 +41,48 @@ func SystemFreeTemplate() ModelServiceGroup {
 	}
 }
 
+// SystemFreeServiceGroupReady reports whether EnsureSystemFreeServiceGroup
+// would leave reg unchanged. It never mutates reg, so a shared read-only
+// registry snapshot can be checked before handing it to Ensure (which is only
+// safe on a mutable clone or a fresh load).
+func SystemFreeServiceGroupReady(reg *Registry) bool {
+	if reg == nil {
+		return true
+	}
+	idx := -1
+	for i := range reg.ModelServiceGroups {
+		if IsSystemFreeServiceGroup(reg.ModelServiceGroups[i].ID) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	g := &reg.ModelServiceGroups[idx]
+	if strings.TrimSpace(g.ID) != SystemFreeServiceGroupID {
+		return false
+	}
+	if strings.TrimSpace(g.Name) == "" {
+		return false
+	}
+	if NormalizeAccessPolicy(g.AccessPolicy) != AccessPolicyFree {
+		return false
+	}
+	if !systemFreeHasUsableModel(g) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(reg.SystemDefaultServiceGroupID), SystemFreeServiceGroupID)
+}
+
 // EnsureSystemFreeServiceGroup guarantees system-free exists, is free, has at
 // least one model route, and is pinned as SystemDefaultServiceGroupID.
 // Returns true when the registry was modified.
 func EnsureSystemFreeServiceGroup(reg *Registry) bool {
 	if reg == nil {
+		return false
+	}
+	if SystemFreeServiceGroupReady(reg) {
 		return false
 	}
 	changed := false

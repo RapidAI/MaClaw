@@ -2484,9 +2484,11 @@ func (a *App) autoStartLocalMCPServers(entries []corelib.LocalMCPServerEntry) {
 			continue
 		}
 		go func() {
-			if _, err := manager.startSharedClient(serverID); err != nil {
+			if _, err := manager.StartServerChecked(serverID); err != nil {
 				log.Printf("[LocalMCP] auto-start %s failed: %v", serverID, err)
+				return
 			}
+			a.invalidateIMToolCaches()
 		}()
 	}
 }
@@ -9948,6 +9950,25 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.SetCodingPlanCoverageCheckEnabled(v)
+		case "coding_final_review_triggers":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			normalized, err := corelib.NormalizeCodingFinalReviewTriggers(v)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.SetCodingFinalReviewTriggers(normalized)
+		case "coding_final_review_max_per_turn":
+			v, err := intField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			if v < corelib.CodingFinalReviewMaxPerTurnDefault || v > corelib.CodingFinalReviewMaxPerTurnLimit {
+				return corelib.AppConfig{}, fmt.Errorf("coding_final_review_max_per_turn must be between %d and %d", corelib.CodingFinalReviewMaxPerTurnDefault, corelib.CodingFinalReviewMaxPerTurnLimit)
+			}
+			cfg.SetCodingFinalReviewMaxPerTurn(v)
 		case "acp_host_enabled":
 			v, err := boolField(key, value)
 			if err != nil {

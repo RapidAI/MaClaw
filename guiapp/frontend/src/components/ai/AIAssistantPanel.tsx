@@ -4780,6 +4780,11 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     }, [cancelTaskResultPreview, closeAllCodeFilesRaw, previewWorkspacePath]);
     useEffect(() => {
         if (!previewOwnerResetPendingRef.current) return;
+        // A pending reset was armed while the previous owner tab died. If the
+        // tab-switch effect already moved the owner to a live preview-capable
+        // tab (and restored that tab's own snapshot), the local reset must
+        // not clobber it.
+        if (previewOwnerTabRef.current !== "local") return;
         previewOwnerResetPendingRef.current = false;
         const state = previewStateMapRef.current.get("local");
         if (state) {
@@ -5897,7 +5902,9 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         // uses the pin. Until this task's choice is read, name nothing.
         const toolName = extractInFlightToolName({ codingProgress: liveCodingProgress, progressMessages: headerProgressMessages, reasoningText: liveAssistantCue.reasoningText, latestToolCall: liveAssistantCue.embeddedToolCall });
         const workTarget = (liveCodingProgress?.event || "").trim().toLowerCase() === "tool_started"
-            ? codingAgentToolOperandText(liveCodingProgress, lang, 72)
+            ? (liveReasoningKind === "consulting_advisor"
+                ? (liveCodingProgress?.model || "").trim() || undefined
+                : codingAgentToolOperandText(liveCodingProgress, lang, 72))
             : undefined;
         const object = assistantLiveActivityObject(liveReasoningKind, lang, { providerName: liveModel.providerName, modelId: liveModel.modelId, isHubService: liveModel.isHubService, toolName, target: workTarget });
         return { label: assistantLiveActivityLabel(liveReasoningKind, lang, toolName), object: object || undefined, kind: assistantLiveActivityIconKind(liveReasoningKind) };

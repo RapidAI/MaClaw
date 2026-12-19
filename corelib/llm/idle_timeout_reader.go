@@ -10,21 +10,19 @@ import (
 	"time"
 )
 
-// SSEIdleTimeout bounds how long the corelib stream path waits between bytes
-// from the server before treating the connection as stalled and aborting it.
-// It mirrors guiapp's guiSSEIdleTimeout (llm_stream.go): reasoning models may
-// legitimately pause for minutes before the first token, so the bound is
-// generous, but a connection that delivers nothing at all for longer than
-// this will not recover on its own — without the bound it hangs until the OS
-// TCP timeout (many minutes), blocking the whole agent loop. Exported as a
-// var so tests can shrink it (package tests must not run in parallel while
-// overriding it).
+// SSEIdleTimeout is the legacy form of the idle bound. The tiered stream
+// defaults carry the documented 60s first-byte/idle bound (§14.7); this var
+// can only shrink those tiers for tests and emergency overrides. A connection
+// that delivers nothing at all for longer than the bound will not recover on
+// its own — without it a stalled body hangs until the OS TCP timeout (many
+// minutes), blocking the whole agent loop. Exported as a var so tests can
+// shrink it (package tests must not run in parallel while overriding it).
 //
 // Scope: the OpenAI-compatible HTTP stream, the Anthropic SDK stream, and
 // the Responses API SSE stream. Each wraps a 200 event-stream body with this
 // reader after headers, so a stalled body has the same idle bound. A live
 // body still outlives the route deadline via streamingRequestContext.
-var SSEIdleTimeout = 4 * time.Minute
+var SSEIdleTimeout = StreamIdleTimeoutLimit
 
 // idleTimeoutReader aborts reads on body when no byte arrives within timeout.
 // Every successful read signals the supervisor goroutine to push the deadline

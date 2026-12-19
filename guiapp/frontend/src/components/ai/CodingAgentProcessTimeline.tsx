@@ -4,6 +4,7 @@ import { cutAtRune } from "../../utils/textClip";
 import { renderInlineMarkdown } from "./aiAssistantMarkdown";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { codingThoughtTextIsBlank } from "./assistantLiveActivity";
+import { CodingAgentAdvisorWait } from "./CodingAgentAdvisorWait";
 import { CodingAgentThinkingTimelineItem } from "./CodingAgentThinkingTimelineItem";
 import { CodingAgentProcessChevron, CodingAgentProcessIcon, type CodingAgentProcessKind } from "./CodingAgentProcessIcon";
 import { isTranscriptToolCallText } from "./assistantToolCall";
@@ -409,6 +410,9 @@ function codingProcessRoundLivePrefix(
     if (thoughtLive) {
         return { text: localizeText(lang, "Thinking", "正在思考", "正在思考"), kind: "brain" };
     }
+    if (round.advisorWait) {
+        return { text: localizeText(lang, "Consulting advisor", "正在咨询顾问", "正在諮詢顧問"), kind: "advisor" };
+    }
     for (let index = round.tools.length - 1; index >= 0; index--) {
         const toolRow = round.tools[index];
         const progress = toolRow.progress !== undefined ? toolRow.progress : parseCodingAgentProgress(toolRow.item.content || "");
@@ -777,6 +781,9 @@ function CodingAgentProcessTimelineImpl({
                             <CodingAgentProcessNarration narration={round.narration} theme={theme} />
                         ) : null}
                         {processNodes}
+                        {live && round.key === lastRoundKey && round.advisorWait
+                            ? <CodingAgentAdvisorWait wait={round.advisorWait} lang={lang} />
+                            : null}
                         {round.advisor ? <CodingAgentProcessAdvisorMarker model={round.advisor} lang={lang} /> : null}
                         {round.notes.map((note) => (
                             <div

@@ -137,7 +137,7 @@ func (s *Service) GenerateCodesForTenantWithOptions(ctx context.Context, tenantI
 		if s == nil || s.settings == nil {
 			return nil, ErrInvalidLLMGrant
 		}
-		reg, err := llmservice.LoadRegistry(ctx, s.settings)
+		reg, err := llmservice.LoadCachedServiceRegistryReadOnly(ctx, s.settings)
 		if err != nil {
 			return nil, err
 		}

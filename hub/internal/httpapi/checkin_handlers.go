@@ -351,7 +351,10 @@ func PostLLMServiceCheckinHandler(identity *auth.IdentityService, system store.S
 			writeError(w, http.StatusBadRequest, "CHECKIN_DISABLED", "Check-in is not enabled")
 			return
 		}
-		reg, err := llmservice.LoadRegistry(ctx, system)
+		// Clone from the cached snapshot: checkinGrantGroupIDs calls
+		// EffectiveServiceGroupIDsForUser, which normalizes the registry in
+		// place, so the shared read-only snapshot cannot be used here.
+		reg, err := loadCachedLLMServiceRegistry(ctx, system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_STATUS_FAILED", err.Error())
 			return

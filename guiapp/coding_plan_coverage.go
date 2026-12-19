@@ -2,7 +2,6 @@ package guiapp
 
 import (
 	"context"
-	"encoding/json"
 	"log"
 	"strings"
 	"time"
@@ -56,20 +55,20 @@ func codingPlanCoverageCheckEnabled(h *IMMessageHandler) bool {
 // tests supply a deterministic coverage answer without a live coding provider.
 var codingPlanCoverageModelCall func(h *IMMessageHandler, userID, goal, planMarkdown string) (string, corelib.MaclawLLMConfig)
 
-func (h *IMMessageHandler) callCodingPlanCoverageModel(userID, goal, planMarkdown string) (string, corelib.MaclawLLMConfig, codingLLMUsageTotals) {
+func (h *IMMessageHandler) callCodingPlanCoverageModel(userID, goal, planMarkdown string) (string, corelib.MaclawLLMConfig, codingLLMUsageTotals, string) {
 	if codingPlanCoverageModelCall != nil {
 		raw, cfg := codingPlanCoverageModelCall(h, userID, goal, planMarkdown)
-		return raw, cfg, codingLLMUsageTotals{}
+		return raw, cfg, codingLLMUsageTotals{}, ""
 	}
 	if h == nil {
-		return "", corelib.MaclawLLMConfig{}, codingLLMUsageTotals{}
+		return "", corelib.MaclawLLMConfig{}, codingLLMUsageTotals{}, codingagent.ReviewStopReasonUnavailable
 	}
 	cfg := h.resolveCodingSessionRole(userID, codingModelRoleCoding, false)
 	model := strings.TrimSpace(cfg.Model)
 	sameModel := !h.codingRolesDistinct(userID)
 	if strings.TrimSpace(cfg.URL) == "" || model == "" {
 		log.Printf("[coding-role] task=- kind=plan_coverage role=coding layer= model= same_model=%t caller=%q result=unavailable", sameModel, "coding-plan-coverage")
-		return "", cfg, codingLLMUsageTotals{}
+		return "", cfg, codingLLMUsageTotals{}, codingagent.ReviewStopReasonUnavailable
 	}
 	layer := h.codingRoleLayer(userID, codingModelRoleCoding)
 	log.Printf("[coding-role] task=- kind=plan_coverage role=coding layer=%s model=%s same_model=%t caller=%q result=ok", layer, model, sameModel, "coding-plan-coverage")
@@ -80,8 +79,18 @@ func (h *IMMessageHandler) callCodingPlanCoverageModel(userID, goal, planMarkdow
 		Layer:   layer,
 	})
 	payload := codingPlanCoveragePayload(goal, planMarkdown)
-	raw, usage := h.callLightweightLLMWithAttemptsCtxUsage(ctx, cfg, codingPlanCoverageSystemPrompt, payload, 20, 3)
-	return raw, cfg, usage
+	// Hard 20s budget: a timed-out coverage check cancels its backend read.
+	raw, usage, stopReason := h.callLightweightLLMWithAttemptsCtxUsageHard(ctx, cfg, codingPlanCoverageSystemPrompt, payload, 20, 3)
+	return raw, cfg, usage, stopReason
+}
+
+// codingPlanCoverageResolvedModel resolves the coverage role model for the
+// pre-call budget entry without invoking the model hook.
+func (h *IMMessageHandler) codingPlanCoverageResolvedModel(userID string) string {
+	if h == nil || codingPlanCoverageModelCall != nil {
+		return ""
+	}
+	return strings.TrimSpace(h.resolveCodingSessionRole(userID, codingModelRoleCoding, false).Model)
 }
 
 // codingPlanCoverageRewrite is a test hook (nil in production) for the one
@@ -101,17 +110,17 @@ Rules:
 // the one allowed plan-model rewrite call.
 var codingPlanCoverageRewriteModelCall func(h *IMMessageHandler, userID, goal, projectPath, planMarkdown, feedback string) string
 
-func (h *IMMessageHandler) callCodingPlanCoverageRewriteModel(userID, goal, projectPath, planMarkdown, feedback string) string {
+func (h *IMMessageHandler) callCodingPlanCoverageRewriteModel(userID, goal, projectPath, planMarkdown, feedback string) (string, codingLLMUsageTotals) {
 	if codingPlanCoverageRewriteModelCall != nil {
-		return codingPlanCoverageRewriteModelCall(h, userID, goal, projectPath, planMarkdown, feedback)
+		return codingPlanCoverageRewriteModelCall(h, userID, goal, projectPath, planMarkdown, feedback), codingLLMUsageTotals{}
 	}
 	if h == nil {
-		return ""
+		return "", codingLLMUsageTotals{}
 	}
 	cfg := h.codingPlanLLMConfigForSession(userID)
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		log.Printf("[coding-role] task=- kind=plan_coverage_rewrite role=review layer= model= same_model=%t caller=%q result=unavailable", !h.codingRolesDistinct(userID), "coding-plan-coverage-rewrite")
-		return ""
+		return "", codingLLMUsageTotals{}
 	}
 	var b strings.Builder
 	b.WriteString("User request:\n")
@@ -127,29 +136,52 @@ func (h *IMMessageHandler) callCodingPlanCoverageRewriteModel(userID, goal, proj
 	layer := h.codingRoleLayer(userID, codingModelRoleReview)
 	log.Printf("[coding-role] task=- kind=plan_coverage_rewrite role=review layer=%s model=%s same_model=%t caller=%q result=ok",
 		layer, strings.TrimSpace(cfg.Model), !h.codingRolesDistinct(userID), "coding-plan-coverage-rewrite")
+	payload := b.String()
+	budgetKey := codingPlanBudgetTaskID(goal, projectPath)
+	if reason := h.reserveCodingReviewCall(userID, budgetKey, codingagent.ReviewTriggerRequirementCoverage, len([]rune(payload))); reason != "" {
+		h.appendCodingReviewLedgerWithBudgetKey(userID, budgetKey, codingagent.ReviewLedgerEntry{
+			TaskID:          "coding-plan",
+			Trigger:         codingagent.ReviewTriggerRequirementCoverage,
+			ReviewerRole:    codingModelRoleReview,
+			ReviewerModel:   strings.TrimSpace(cfg.Model),
+			SameModel:       !h.codingRolesDistinct(userID),
+			Verdict:         codingagent.ReviewVerdictBudgetExhausted,
+			BudgetExhausted: true,
+			BudgetReason:    reason,
+			StopReason:      codingagent.ReviewStopReasonBudgetExhaust,
+			MaterialsDigest: codingagent.ReviewMaterialsDigest(goal, planMarkdown, feedback),
+		})
+		log.Printf("[coding-plan] coverage rewrite skipped user=%s reason=budget_exhausted(%s)", userID, reason)
+		return "", codingLLMUsageTotals{}
+	}
 	ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{
 		Caller:  "coding-plan-coverage-rewrite",
 		OwnerID: strings.TrimSpace(userID),
 		Role:    codingModelRoleReview,
 		Layer:   layer,
 	})
-	return h.callLightweightLLMWithAttemptsCtx(ctx, cfg, codingPlanCoverageRewriteSystemPrompt, b.String(), 45, 3)
+	raw, usage, _ := h.callLightweightLLMWithAttemptsCtxUsageHard(ctx, cfg, codingPlanCoverageRewriteSystemPrompt, payload, 45, 3)
+	return raw, usage
 }
 
-func runCodingPlanCoverageRewrite(h *IMMessageHandler, userID, goal, projectPath, planMarkdown, feedback string, tasks []*v2.TaskItem) ([]*v2.TaskItem, bool) {
+// runCodingPlanCoverageRewrite returns the rewrite's provider usage even when
+// the candidate is rejected, so the coverage ledger entry can account for the
+// tokens actually spent on the same plan budget.
+func runCodingPlanCoverageRewrite(h *IMMessageHandler, userID, goal, projectPath, planMarkdown, feedback string, tasks []*v2.TaskItem) ([]*v2.TaskItem, bool, codingLLMUsageTotals) {
 	if codingPlanCoverageRewrite != nil {
-		return codingPlanCoverageRewrite(h, userID, goal, projectPath, planMarkdown, feedback, tasks)
+		tasks, ok := codingPlanCoverageRewrite(h, userID, goal, projectPath, planMarkdown, feedback, tasks)
+		return tasks, ok, codingLLMUsageTotals{}
 	}
 	if h == nil {
-		return tasks, false
+		return tasks, false, codingLLMUsageTotals{}
 	}
-	raw := h.callCodingPlanCoverageRewriteModel(userID, goal, projectPath, planMarkdown, feedback)
+	raw, usage := h.callCodingPlanCoverageRewriteModel(userID, goal, projectPath, planMarkdown, feedback)
 	if strings.TrimSpace(raw) == "" {
-		return tasks, false
+		return tasks, false, usage
 	}
 	revised := parseCodingWorkbenchPlan(raw)
 	if len(revised) < codingWorkbenchPlanMinTasks {
-		return tasks, false
+		return tasks, false, usage
 	}
 	revised = finalizeCodingWorkbenchTasks(revised, goal)
 	revised = softenExploreOnlyPlanDeps(revised)
@@ -162,13 +194,13 @@ func runCodingPlanCoverageRewrite(h *IMMessageHandler, userID, goal, projectPath
 		revised = revised[:codingWorkbenchPlanMaxTasks]
 	}
 	if len(revised) < codingWorkbenchPlanMinTasks || codingPlanTasksSame(tasks, revised) {
-		return tasks, false
+		return tasks, false, usage
 	}
 	if codingPlanRevisionDropsSteps(tasks, revised, "") {
 		log.Printf("[coding-plan] coverage rewrite dropped an existing step; kept original plan")
-		return tasks, false
+		return tasks, false, usage
 	}
-	return revised, true
+	return revised, true, usage
 }
 
 func codingPlanCoveragePayload(goal, planMarkdown string) string {
@@ -206,16 +238,14 @@ func parseCodingPlanCoverage(raw string) (codingPlanCoverageResult, bool) {
 	if raw == "" {
 		return codingPlanCoverageResult{}, false
 	}
-	i := strings.Index(raw, "{")
-	j := strings.LastIndex(raw, "}")
-	if i < 0 || j <= i {
-		return codingPlanCoverageResult{}, false
-	}
-	var payload struct {
+	type payloadShape struct {
 		Items        []codingPlanCoverageItem `json:"items"`
 		Requirements []codingPlanCoverageItem `json:"requirements"`
 	}
-	if err := json.Unmarshal([]byte(raw[i:j+1]), &payload); err != nil {
+	payload, ok := codingDecodeLastJSONObject(raw, func(p payloadShape) bool {
+		return len(p.Items) > 0 || len(p.Requirements) > 0
+	})
+	if !ok {
 		return codingPlanCoverageResult{}, false
 	}
 	items := payload.Items
@@ -314,10 +344,32 @@ func (h *IMMessageHandler) applyCodingPlanCoverageCheck(userID, goal, projectPat
 	}
 	started := time.Now()
 	planMarkdown := formatCodingWorkbenchPlanMarkdown(goal, tasks)
-	raw, cfg, planUsage := h.callCodingPlanCoverageModel(userID, goal, planMarkdown)
-	elapsed := time.Since(started).Milliseconds()
-	model := strings.TrimSpace(cfg.Model)
+	model := h.codingPlanCoverageResolvedModel(userID)
 	sameModel := !h.codingRolesDistinct(userID)
+	budgetKey := codingPlanBudgetTaskID(goal, projectPath)
+	if reason := h.reserveCodingReviewCall(userID, budgetKey, codingagent.ReviewTriggerRequirementCoverage, len([]rune(goal))+len([]rune(planMarkdown))); reason != "" {
+		h.appendCodingReviewLedgerWithBudgetKey(userID, budgetKey, codingagent.ReviewLedgerEntry{
+			TaskID:          "coding-plan",
+			Trigger:         codingagent.ReviewTriggerRequirementCoverage,
+			ReviewerRole:    codingModelRoleCoding,
+			ReviewerModel:   model,
+			SameModel:       sameModel,
+			Verdict:         codingagent.ReviewVerdictBudgetExhausted,
+			BudgetExhausted: true,
+			BudgetReason:    reason,
+			StopReason:      codingagent.ReviewStopReasonBudgetExhaust,
+			MaterialsDigest: codingagent.ReviewMaterialsDigest(goal, planMarkdown),
+		})
+		log.Printf("[coding-plan] coverage skipped user=%s reason=budget_exhausted(%s)", userID, reason)
+		return tasks, codingPlanCoverageBanner(codingPlanCoverageResult{}, model, sameModel, false, true)
+	}
+	raw, cfg, planUsage, stopReason := h.callCodingPlanCoverageModel(userID, goal, planMarkdown)
+	elapsed := time.Since(started).Milliseconds()
+	model = strings.TrimSpace(cfg.Model)
+	if model == "" && codingPlanCoverageModelCall == nil {
+		model = h.codingPlanCoverageResolvedModel(userID)
+	}
+	sameModel = !h.codingRolesDistinct(userID)
 	entry := codingagent.ReviewLedgerEntry{
 		TaskID:          "coding-plan",
 		Trigger:         codingagent.ReviewTriggerRequirementCoverage,
@@ -331,8 +383,15 @@ func (h *IMMessageHandler) applyCodingPlanCoverageCheck(userID, goal, projectPat
 	res, parsed := parseCodingPlanCoverage(raw)
 	if strings.TrimSpace(raw) == "" || model == "" || !parsed {
 		entry.Verdict = codingagent.ReviewVerdictUnreviewed
-		h.appendCodingReviewLedger(userID, entry)
-		log.Printf("[coding-plan] coverage unchecked user=%s model=%s reason=unavailable_or_unparsed", userID, model)
+		if stopReason != "" {
+			entry.StopReason = stopReason
+		} else if strings.TrimSpace(raw) != "" && !parsed {
+			entry.StopReason = codingagent.ReviewStopReasonParseFailed
+		} else if model == "" {
+			entry.StopReason = codingagent.ReviewStopReasonUnavailable
+		}
+		h.appendCodingReviewLedgerWithBudgetKey(userID, budgetKey, entry)
+		log.Printf("[coding-plan] coverage unchecked user=%s model=%s reason=unavailable_or_unparsed stop=%s", userID, model, entry.StopReason)
 		return tasks, codingPlanCoverageBanner(codingPlanCoverageResult{}, model, sameModel, false, true)
 	}
 	gaps := codingPlanCoverageGaps(res)
@@ -354,13 +413,16 @@ func (h *IMMessageHandler) applyCodingPlanCoverageCheck(userID, goal, projectPat
 	rewritten := false
 	if len(gaps) > 0 {
 		entry.Verdict = codingagent.ReviewVerdictIssues
-		if revised, ok := runCodingPlanCoverageRewrite(h, userID, goal, projectPath, planMarkdown, codingPlanCoverageFeedback(gaps), tasks); ok {
+		revised, ok, rewriteUsage := runCodingPlanCoverageRewrite(h, userID, goal, projectPath, planMarkdown, codingPlanCoverageFeedback(gaps), tasks)
+		planUsage.merge(rewriteUsage)
+		entry = planUsage.applyToLedger(entry)
+		if ok {
 			outTasks, rewritten = revised, true
 		}
 	} else {
 		entry.Verdict = codingagent.ReviewVerdictPass
 	}
-	h.appendCodingReviewLedger(userID, entry)
+	h.appendCodingReviewLedgerWithBudgetKey(userID, budgetKey, entry)
 	log.Printf("[coding-plan] coverage checked user=%s items=%d gaps=%d same_model=%t rewritten=%t", userID, len(codingPlanCoverageItems(res)), len(gaps), sameModel, rewritten)
 	return outTasks, codingPlanCoverageBanner(res, model, sameModel, rewritten, false)
 }

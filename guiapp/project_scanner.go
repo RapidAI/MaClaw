@@ -73,7 +73,9 @@ func (s *ProjectScanner) ScanProject(projectPath string) ([]corelib.MCPServerEnt
 		}
 		entries = append(entries, entry)
 
-		if s.registry != nil {
+		// Registration still needs the explicit discovery opt-in; parsing the
+		// file alone never grants consent (WP0.5).
+		if s.registry != nil && mcpAutoDiscoveryOptIn() {
 			if err := s.registry.RegisterAutoDiscovered(entry, corelib.MCPSourceProject); err != nil {
 				log.Printf("[ProjectScanner] failed to register %s: %v", r.ID, err)
 			}

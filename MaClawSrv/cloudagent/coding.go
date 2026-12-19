@@ -290,12 +290,21 @@ func (rt *Runtime) codingResult(ctx context.Context, inst *instance, taskID, req
 			return "", true, nil
 		}
 		if decision.NeedsPlan {
+			steps := decision.Steps
+			var coverage *planCoverageRecord
+			if cloudPlanCoverageEnabled() {
+				steps, coverage = rt.applyCloudPlanCoverage(ctx, inst, cfg, rt.implementCfg(inst), input, steps)
+				if ctx.Err() != nil {
+					return "", true, nil
+				}
+			}
 			rec := &planRecord{
 				State:       planStatePending,
 				Request:     input,
 				Restatement: decision.Restatement,
-				Plan:        planTextOf(decision.Steps),
-				Steps:       decision.Steps,
+				Plan:        planTextOf(steps),
+				Steps:       steps,
+				Coverage:    coverage,
 				Revision:    1,
 			}
 			if err := inst.book.planSave(taskID, rec); err == nil {
@@ -375,6 +384,23 @@ func (rt *Runtime) codingResult(ctx context.Context, inst *instance, taskID, req
 	})
 	if phaseRan {
 		rt.workflowRecordOutput(inst, taskID, finalText)
+	} else {
+		// Advisory post-turn review: only a finished coding turn that changed
+		// files admits one read-only reviewer child; the conclusion reaches the
+		// next turn through the shared child-result handover.
+		planText := ""
+		if plan != nil {
+			planText = planTextOf(plan.Steps)
+		}
+		rt.maybeLaunchCloudOutputReview(inst, taskID, requestID, cloudOutputReviewInput{
+			Goal:         input,
+			FinalText:    finalText,
+			PlanText:     planText,
+			Created:      filesCreated,
+			Modified:     filesModified,
+			Changes:      host.fileChangeFacts(),
+			Verification: host.verificationFacts(),
+		})
 	}
 	return finalText, false, files
 }
@@ -887,6 +913,31 @@ func (h *agentHost) workspaceTools() []map[string]interface{} {
 		}),
 	)
 	tools = append(tools,
+		fnTool("grep_search", "在工作区里按正则表达式搜索文件内容（只读）。返回 路径:行号: 行文本。pattern 默认按正则解析，literal=true 时按字面量匹配；path 是相对工作区根目录的文件或目录，省略或填 . 表示根目录；glob 可按文件名过滤（如 *.go）。", map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"pattern":     map[string]interface{}{"type": "string", "description": "要搜索的正则表达式或字面量"},
+				"path":        map[string]interface{}{"type": "string", "description": "相对工作区根目录的文件或目录路径，省略表示根目录"},
+				"glob":        map[string]interface{}{"type": "string", "description": "文件名通配符，如 *.go，可选"},
+				"literal":     map[string]interface{}{"type": "boolean", "description": "true 表示按字面量匹配，可选"},
+				"ignore_case": map[string]interface{}{"type": "boolean", "description": "是否忽略大小写，可选"},
+				"max_results": map[string]interface{}{"type": "integer", "description": "最多返回多少条匹配，默认 50，上限 200"},
+			},
+			"required": []string{"pattern"},
+		}),
+	)
+	tools = append(tools,
+		fnTool("search_files", "按文件名通配符查找工作区里的文件（只读），返回相对工作区根目录的文件路径。pattern 如 *.go；path 是相对工作区根目录的文件或目录，省略或填 . 表示根目录。", map[string]interface{}{
+			"type": "object",
+			"properties": map[string]interface{}{
+				"pattern":     map[string]interface{}{"type": "string", "description": "文件名或相对路径通配符，如 *.go"},
+				"path":        map[string]interface{}{"type": "string", "description": "相对工作区根目录的目录路径，省略表示根目录"},
+				"max_results": map[string]interface{}{"type": "integer", "description": "最多返回多少个文件，默认 100，上限 500"},
+			},
+			"required": []string{"pattern"},
+		}),
+	)
+	tools = append(tools,
 		fnTool("git_diff", "查看当前 Git 工作区 diff，用于完成前自检改动范围。只读，不会修改文件。path 是相对工作区根目录的目录路径，省略或填 . 表示根目录；只能是目录，指向文件会被拒绝。", map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
@@ -1205,6 +1256,10 @@ func (h *agentHost) runTool(name, argsJSON string) (string, bool) {
 		return h.rt.execUpdatePlanStep(h.inst, h.task, h.request, argsJSON)
 	case "list_directory":
 		return h.rt.execListDirectory(h.inst, h.root, argsJSON)
+	case "grep_search":
+		return h.rt.execGrepSearch(h.root, argsJSON)
+	case "search_files":
+		return h.rt.execSearchFiles(h.root, argsJSON)
 	case "git_diff":
 		return h.rt.execGitDiff(h.turn, h.root, argsJSON)
 	case "spawn_coding_agent":

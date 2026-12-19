@@ -13,10 +13,23 @@ func collectLLMServiceProviderReferenceIssues(serviceReg *llmservice.Registry, p
 	if serviceReg == nil {
 		serviceReg = &llmservice.Registry{}
 	}
+	// Fresh loads are normalized by llmservice and may still be mutated by a
+	// caller; keep the historical normalization for those callers.
+	serviceReg.Normalize()
+	return collectLLMServiceProviderReferenceIssuesNormalized(serviceReg, providerReg)
+}
+
+// collectLLMServiceProviderReferenceIssuesNormalized is
+// collectLLMServiceProviderReferenceIssues for a registry already normalized
+// by the loader (for example the read-only runtime cache). It never mutates
+// serviceReg, so a shared cache snapshot is safe.
+func collectLLMServiceProviderReferenceIssuesNormalized(serviceReg *llmservice.Registry, providerReg *im.LLMProviderRegistry) []string {
+	if serviceReg == nil {
+		serviceReg = &llmservice.Registry{}
+	}
 	if providerReg == nil {
 		providerReg = &im.LLMProviderRegistry{}
 	}
-	serviceReg.Normalize()
 	configuredProviders := map[string]struct{}{}
 	for _, provider := range providerReg.Providers {
 		id := strings.ToLower(strings.TrimSpace(provider.ID))

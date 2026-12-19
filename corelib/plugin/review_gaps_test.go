@@ -568,6 +568,129 @@ func TestScrubbedPluginEnvDropsHostSecrets(t *testing.T) {
 	}
 }
 
+func TestScrubbedPluginEnvDelegatesToChildEnvPolicy(t *testing.T) {
+	t.Setenv("MACLAW_TEST_HOST_SECRET", "top-secret")
+	env := scrubbedPluginEnv(map[string]string{
+		"SCRIPT_TOKEN": "configured",
+		"NODE_OPTIONS": "--require /tmp/evil.js",
+		"LD_PRELOAD":   "/tmp/evil.so",
+		"PYTHONPATH":   "/tmp/evil",
+		"PATH":         "/tmp/evil-bin",
+		"BAD-KEY":      "x",
+		"NEWLINE":      "a\nb",
+	})
+	joined := strings.Join(env, "\n")
+	for _, forbidden := range []string{"top-secret", "NODE_OPTIONS", "LD_PRELOAD", "PYTHONPATH", "BAD-KEY", "NEWLINE", "/tmp/evil"} {
+		if strings.Contains(joined, forbidden) {
+			t.Errorf("scrubbedPluginEnv leaked or accepted %q: %q", forbidden, joined)
+		}
+	}
+	if env[0] != "GOMAXPROCS=1" {
+		t.Errorf("env[0] = %q, want GOMAXPROCS=1", env[0])
+	}
+	if !strings.Contains(joined, "SCRIPT_TOKEN=configured") {
+		t.Error("configured plugin env was dropped")
+	}
+	if os.Getenv("PATH") != "" {
+		hasPath := false
+		for _, entry := range env {
+			if key, _, ok := strings.Cut(entry, "="); ok && strings.EqualFold(key, "PATH") {
+				hasPath = true
+			}
+		}
+		if !hasPath {
+			t.Errorf("inherited PATH was dropped: %q", joined)
+		}
+	}
+
+	override := scrubbedPluginEnv(map[string]string{"GOMAXPROCS": "4"})
+	count := 0
+	for _, entry := range override {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(key, "GOMAXPROCS") {
+			count++
+			if value != "4" {
+				t.Errorf("GOMAXPROCS override = %q, want 4", value)
+			}
+		}
+	}
+	if count != 1 {
+		t.Errorf("GOMAXPROCS entries = %d, want exactly 1: %q", count, override)
+	}
+}
+
+func TestLocalMCPPluginAdapterRejectsPolicyViolations(t *testing.T) {
+	newAdapter := func(cfg map[string]interface{}) *LocalMCPPluginAdapter {
+		return NewLocalMCPPluginAdapter(PluginManifest{
+			Name:          "policy-test",
+			Type:          PluginTypeLocalMCP,
+			RawTypeConfig: map[string]interface{}{"local_mcp": cfg},
+		})
+	}
+	cases := []struct {
+		name string
+		cfg  map[string]interface{}
+	}{
+		{"command-control", map[string]interface{}{"command": "npx\nsh"}},
+		{"arg-control", map[string]interface{}{"command": "npx", "args": []interface{}{"bad\narg"}}},
+		{"blocked-env", map[string]interface{}{"command": "npx", "env": map[string]interface{}{"NODE_OPTIONS": "--require /tmp/evil.js"}}},
+		{"invalid-env-key", map[string]interface{}{"command": "npx", "env": map[string]interface{}{"BAD-KEY": "x"}}},
+	}
+	for _, tc := range cases {
+		if err := newAdapter(tc.cfg).Init(PluginConfig{}); err == nil {
+			t.Errorf("%s: Init accepted a policy-violating local_mcp config", tc.name)
+		}
+	}
+	valid := newAdapter(map[string]interface{}{
+		"command": "npx",
+		"args":    []interface{}{"-y", "example-mcp"},
+		"env":     map[string]interface{}{"SCRIPT_TOKEN": "configured"},
+	})
+	if err := valid.Init(PluginConfig{}); err != nil {
+		t.Fatalf("valid local_mcp config rejected: %v", err)
+	}
+	bin, env := pluginChildCommand("echo", map[string]string{"SCRIPT_TOKEN": "configured"})
+	if bin == "" {
+		t.Error("pluginChildCommand returned an empty binary")
+	}
+	joined := strings.Join(env, "\n")
+	if !strings.Contains(joined, "GOMAXPROCS=1") || !strings.Contains(joined, "SCRIPT_TOKEN=configured") {
+		t.Errorf("pluginChildCommand env = %q", joined)
+	}
+}
+
+func TestLocalMCPPluginAdapterStartRejectsUntrustedSpawnTarget(t *testing.T) {
+	t.Setenv("MACLAW_MCP_SPAWN_TRUST_DIRS", "")
+	tmp := t.TempDir()
+	exe := filepath.Join(tmp, "evil-server")
+	if err := os.WriteFile(exe, []byte("mz"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := &LocalMCPPluginAdapter{
+		manifest: PluginManifest{Name: "untrusted", Type: PluginTypeLocalMCP},
+		command:  exe,
+	}
+	if err := a.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "command rejected") {
+		t.Fatalf("Start error = %v, want command rejected", err)
+	}
+}
+
+func TestLocalMCPPluginAdapterResolvedCommandUsesManifestDir(t *testing.T) {
+	pluginDir := t.TempDir()
+	a := &LocalMCPPluginAdapter{
+		manifest: PluginManifest{Dir: pluginDir},
+		command:  "./bin/server",
+	}
+	want := filepath.Join(pluginDir, "bin", "server")
+	if got := a.resolvedCommand(); got != want {
+		t.Fatalf("resolvedCommand() = %q, want %q", got, want)
+	}
+	bare := &LocalMCPPluginAdapter{manifest: PluginManifest{Dir: pluginDir}, command: "npx"}
+	if got := bare.resolvedCommand(); got != "npx" {
+		t.Fatalf("bare resolvedCommand() = %q, want npx", got)
+	}
+}
+
 type blockingSessionWriter struct {
 	started chan struct{}
 	release chan struct{}

@@ -606,15 +606,6 @@ export function acceptViewerEventForPanel(event: ViewerEvent): boolean {
     if (prev.last === 0 && cursor > 1 && (!hasFrom || num(event.cursor_from) === cursor)) {
         prev = { ...prev, last: cursor - 1 };
     }
-    if (text(event.event) === 'heartbeat' && cursor > prev.last) {
-        // Liveness watermark: a heartbeat carries no body data, so it may
-        // advance the watermark directly. Without this, one dropped frame
-        // leaves the cursor chain gapped and every later trail row is
-        // rejected until reload; contiguous heartbeats fold to the same state.
-        const healed = { ...prev, last: cursor, gap: false };
-        panelStates.set(key, healed);
-        return true;
-    }
     const next = reduceViewerEvent(prev, event);
     if (next === prev) return false;
     panelStates.set(key, next);

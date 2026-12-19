@@ -79,6 +79,7 @@ export function latexProgressMatches(eventPath: string, absPath: string, relativ
 
 type LatexBuffer = { text: string; updatedAt: number };
 
+const LATEX_SAVED_CACHE_MAX = 64;
 const latexDrafts = new Map<string, LatexBuffer>();
 const latexSaved = new Map<string, string>();
 const latexBlocked = new Set<string>();
@@ -91,8 +92,16 @@ function latexDraftKey(projectPath: string, relativePath: string) {
 }
 
 function noteLatexSaved(key: string, content: string) {
+    latexSaved.delete(key);
     latexSaved.set(key, content);
     if (latexDrafts.get(key)?.text === content) latexDrafts.delete(key);
+    // Keep the saved-content baseline map bounded: it is keyed by project/file
+    // and holds whole document contents for the lifetime of the window.
+    while (latexSaved.size > LATEX_SAVED_CACHE_MAX) {
+        const oldest = latexSaved.keys().next().value;
+        if (oldest === undefined || oldest === key) break;
+        latexSaved.delete(oldest);
+    }
 }
 
 function changeLatexInflight(key: string, delta: number) {
@@ -130,6 +139,10 @@ function enqueueLatexSave(key: string, projectPath: string, relativePath: string
         }
     });
     latexSaveTails.set(key, job);
+    const clearTail = () => {
+        if (latexSaveTails.get(key) === job) latexSaveTails.delete(key);
+    };
+    job.then(clearTail, clearTail);
     return job;
 }
 
@@ -147,6 +160,14 @@ export function clearLatexEditorStateForTests() {
     latexSaveTails.clear();
     latexSaveInflight.clear();
     latexSaveIdleListeners.clear();
+}
+
+export function __latexCacheSnapshotForTests(): { saved: number; tails: number } {
+    return { saved: latexSaved.size, tails: latexSaveTails.size };
+}
+
+export function __noteLatexSavedForTests(key: string, content: string) {
+    noteLatexSaved(key, content);
 }
 
 function listenLatexProgress(handler: (data: ProgressEvent) => void): () => void {

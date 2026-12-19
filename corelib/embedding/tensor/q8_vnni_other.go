@@ -54,6 +54,11 @@ func q8K512ZPanels4For(a []float32, M int) []*q8APanel4K512Z { return nil }
 
 func q8K2048PanelsFor(a []float32, M int) []*q8APanel8 { return nil }
 
+// Distributed prebuild is amd64-only: no kernels consume panels off amd64.
+func q8PrebuiltAParallel(a []float32, b *Q8Tensor, M, N, K int, relu, accum bool, nw int) *q8PrebuiltA {
+	return nil
+}
+
 // PrewarmQ8Stripped builds the scale-stripped VNNI sidecar at model load so the
 // first frame does not pay the copy inline. Off amd64 there is no VNNI path to
 // feed, so this is a no-op (see corelib/asr, which calls it on every Q8 weight).

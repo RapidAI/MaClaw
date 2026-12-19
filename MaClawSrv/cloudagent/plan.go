@@ -44,20 +44,29 @@ type planRecord struct {
 	Restatement string     `json:"restatement"`
 	Plan        string     `json:"plan"`
 	Steps       []planStep `json:"steps"`
-	Revision    int        `json:"revision"`
+	// Coverage is the pre-approval requirement coverage table (nil when the
+	// cloud coverage gate is off or never ran for this plan).
+	Coverage *planCoverageRecord `json:"coverage,omitempty"`
+	Revision int                 `json:"revision"`
 }
 
 // --- book persistence ---
 
 func (b *book) planLoad(taskID string) (*planRecord, error) {
 	var rec planRecord
-	var steps string
-	err := b.db.QueryRow(`SELECT state, request, restatement, plan, steps, revision FROM plan_state WHERE task_id = ?`, taskID).
-		Scan(&rec.State, &rec.Request, &rec.Restatement, &rec.Plan, &steps, &rec.Revision)
+	var steps, coverage string
+	err := b.db.QueryRow(`SELECT state, request, restatement, plan, steps, coverage, revision FROM plan_state WHERE task_id = ?`, taskID).
+		Scan(&rec.State, &rec.Request, &rec.Restatement, &rec.Plan, &steps, &coverage, &rec.Revision)
 	if err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(steps), &rec.Steps)
+	if strings.TrimSpace(coverage) != "" {
+		var cov planCoverageRecord
+		if json.Unmarshal([]byte(coverage), &cov) == nil {
+			rec.Coverage = &cov
+		}
+	}
 	return &rec, nil
 }
 
@@ -74,12 +83,20 @@ func (b *book) planSave(taskID string, rec *planRecord) error {
 	if err != nil {
 		return err
 	}
-	_, err = b.db.Exec(`INSERT INTO plan_state (task_id, state, request, restatement, plan, steps, revision, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	coverage := ""
+	if rec.Coverage != nil {
+		raw, cerr := json.Marshal(rec.Coverage)
+		if cerr != nil {
+			return cerr
+		}
+		coverage = string(raw)
+	}
+	_, err = b.db.Exec(`INSERT INTO plan_state (task_id, state, request, restatement, plan, steps, coverage, revision, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(task_id) DO UPDATE SET state = excluded.state, request = excluded.request,
 			restatement = excluded.restatement, plan = excluded.plan, steps = excluded.steps,
-			revision = excluded.revision, updated_at = excluded.updated_at`,
-		taskID, rec.State, rec.Request, rec.Restatement, rec.Plan, string(steps), rec.Revision, formatTS(time.Now()))
+			coverage = excluded.coverage, revision = excluded.revision, updated_at = excluded.updated_at`,
+		taskID, rec.State, rec.Request, rec.Restatement, rec.Plan, string(steps), coverage, rec.Revision, formatTS(time.Now()))
 	return err
 }
 
@@ -235,24 +252,50 @@ func responseText(resp *llm.Response) string {
 	return ""
 }
 
+// cloudDecodeLastJSONObject scans raw for JSON objects that decode into T and
+// satisfy accept, returning the LAST accepted one. Slicing from the first "{"/
+// to the last "}" failed whenever a trailing explanation contained a brace
+// (the slice spanned prose and a valid answer was dropped) and could take an
+// echoed example object over the real answer. The answer comes last in both
+// shapes, so the last accepted object is the one to trust.
+func cloudDecodeLastJSONObject[T any](raw string, accept func(T) bool) (T, bool) {
+	var best T
+	found := false
+	rest := strings.TrimSpace(raw)
+	for rest != "" {
+		i := strings.Index(rest, "{")
+		if i < 0 {
+			break
+		}
+		var candidate T
+		dec := json.NewDecoder(strings.NewReader(rest[i:]))
+		if err := dec.Decode(&candidate); err == nil && (accept == nil || accept(candidate)) {
+			best, found = candidate, true
+		}
+		rest = rest[i+1:]
+	}
+	return best, found
+}
+
+type planDecisionPayload struct {
+	Restatement   string `json:"restatement"`
+	Understanding string `json:"understanding"`
+	NeedsPlan     *bool  `json:"needs_plan"`
+	Steps         []struct {
+		Title   string `json:"title"`
+		Summary string `json:"summary"`
+	} `json:"steps"`
+}
+
 // parsePlanDecision tolerates the model wrapping the object in prose or a
-// code fence: it takes the outermost {…} span and accepts a few key aliases.
+// code fence and accepts a few key aliases. It scans every "{" and keeps the
+// last object carrying a recognized field, so trailing prose with braces or a
+// leading schema example cannot break the answer.
 func parsePlanDecision(text string) planDecision {
-	start := strings.Index(text, "{")
-	end := strings.LastIndex(text, "}")
-	if start < 0 || end <= start {
-		return planDecision{}
-	}
-	var raw struct {
-		Restatement   string `json:"restatement"`
-		Understanding string `json:"understanding"`
-		NeedsPlan     *bool  `json:"needs_plan"`
-		Steps         []struct {
-			Title   string `json:"title"`
-			Summary string `json:"summary"`
-		} `json:"steps"`
-	}
-	if err := json.Unmarshal([]byte(text[start:end+1]), &raw); err != nil {
+	raw, ok := cloudDecodeLastJSONObject(text, func(p planDecisionPayload) bool {
+		return strings.TrimSpace(p.Restatement) != "" || strings.TrimSpace(p.Understanding) != "" || p.NeedsPlan != nil || len(p.Steps) > 0
+	})
+	if !ok {
 		return planDecision{}
 	}
 	decision := planDecision{Restatement: strings.TrimSpace(raw.Restatement)}
@@ -317,10 +360,31 @@ func workbenchPayload(rec *planRecord) map[string]any {
 	if rec == nil {
 		return payload
 	}
-	payload["execution_plan"] = rec.Plan
+	executionPlan := rec.Plan
+	if banner := cloudPlanCoverageBanner(rec.Coverage); banner != "" {
+		executionPlan = banner + "\n\n" + executionPlan
+	}
+	payload["execution_plan"] = executionPlan
 	payload["requirement_restatement"] = rec.Restatement
 	payload["pending_approval"] = rec.State == planStatePending
 	payload["steps_revision"] = rec.Revision
+	if rec.Coverage != nil {
+		rows := make([]map[string]any, 0, len(rec.Coverage.Items))
+		for _, item := range rec.Coverage.Items {
+			rows = append(rows, map[string]any{
+				"requirement": item.Requirement,
+				"step":        item.Step,
+				"gap":         item.Gap,
+			})
+		}
+		payload["plan_coverage"] = rows
+		payload["plan_coverage_meta"] = map[string]any{
+			"model":      rec.Coverage.Model,
+			"same_model": rec.Coverage.SameModel,
+			"rewritten":  rec.Coverage.Rewritten,
+			"unchecked":  rec.Coverage.Unchecked,
+		}
+	}
 	switch rec.State {
 	case planStateRunning:
 		payload["execution_status"] = "running"

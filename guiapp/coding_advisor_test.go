@@ -110,9 +110,10 @@ func codingAdvisorTestCallbacks(t *testing.T, stub *codingAdvisorStub, advisorMo
 	})
 	return &codingSubAgentCallbacks{
 		subagent: &CodingSubAgent{
-			handler:     handler,
-			projectPath: t.TempDir(),
-			httpClient:  stub.server.Client(),
+			handler:           handler,
+			projectPath:       t.TempDir(),
+			httpClient:        stub.server.Client(),
+			permissionOwnerID: "owner-test",
 			// The advisor lives on the correlated desktop surface: the
 			// request that carries transport correlation. A request without
 			// it keeps the read-only compatibility subset, which has no
@@ -407,21 +408,183 @@ func TestCodingAdvisorRefusesWhenTheFeatureIsOff(t *testing.T) {
 	}
 }
 
+// R5 short-circuit: a same-model pair does not call the review model, shows
+// no waiting state (pending model is empty), spends no per-task call budget
+// and records self_check only — never advised.
 func TestCodingAdvisorFlagsTheSameModelPair(t *testing.T) {
 	stub := codingAdvisorStubServer(t, "建议", 0)
 	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
-	cb.subagent.cfg = corelib.MaclawLLMConfig{URL: stub.server.URL, Model: "review-model"}
+	cb.subagent.cfg = corelib.MaclawLLMConfig{URL: stub.server.URL, Model: "REVIEW-MODEL"}
 
+	if pending := cb.codingAdvisorPendingModel(); pending != "" {
+		t.Fatalf("a same-model pair must not show a waiting model, got %q", pending)
+	}
 	result := cb.executeConsultAdvisor(`{"question":"同一个模型吗"}`)
-	if result.Outcome != codingToolOutcomeSuccess {
-		t.Fatalf("advisor result = %#v", result)
+	if result.Outcome == codingToolOutcomeSuccess {
+		t.Fatalf("a same-model short-circuit must report not-reviewed: %#v", result)
 	}
-	if !strings.Contains(result.Text, "同一个模型") {
-		t.Fatalf("a same-model advisor must be flagged: %q", result.Text)
+	if !strings.Contains(result.Text, "未复核") || !strings.Contains(result.Text, "同一个模型") {
+		t.Fatalf("the short-circuit must say it did not independently review: %q", result.Text)
 	}
-	body := stub.requestBodies()[0]
-	if !strings.Contains(body, "互补价值较弱") {
-		t.Fatalf("the advisor must be told that it complements weakly: %s", body)
+	if !result.SkipRejectedDynamicToolRecord {
+		t.Fatal("a same-model short-circuit must not count as a rejected dynamic tool")
+	}
+	if bodies := stub.requestBodies(); len(bodies) != 0 {
+		t.Fatalf("a same-model pair must not call the provider: %d call(s)", len(bodies))
+	}
+	if calls, _, _, _ := cb.subagent.handler.reviewBudgetUsageSnapshot(cb.codingAdvisorOwnerID(), codingAdvisorTaskLabel(cb)); calls != 0 {
+		t.Fatalf("a same-model short-circuit must not spend the advisor cap, calls=%d", calls)
+	}
+	entries := cb.subagent.handler.codingReviewLedgerEntries(cb.codingAdvisorOwnerID())
+	if len(entries) != 1 || entries[0].Verdict != codingagent.ReviewVerdictSelfCheck || !entries[0].SameModel || entries[0].StopReason != codingagent.ReviewStopReasonSelfCheck {
+		t.Fatalf("same-model ledger = %+v", entries)
+	}
+}
+
+func TestCodingAdvisorTimeoutSecBoundaries(t *testing.T) {
+	cases := []struct {
+		in   int
+		want int
+	}{
+		{0, 600}, {-5, 600}, {1, 240}, {239, 240}, {240, 240}, {600, 600}, {900, 900}, {1200, 900},
+	}
+	for _, tc := range cases {
+		cfg := corelib.MaclawLLMConfig{TimeoutSec: tc.in}
+		if got := codingAdvisorTimeoutSec(cfg); got != tc.want {
+			t.Fatalf("codingAdvisorTimeoutSec(TimeoutSec=%d) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestCodingAdvisorTimeoutAndCancelHaveDistinctMessages(t *testing.T) {
+	prev := codingAdvisorTimeoutForCall
+	codingAdvisorTimeoutForCall = func(corelib.MaclawLLMConfig) time.Duration { return 150 * time.Millisecond }
+	t.Cleanup(func() { codingAdvisorTimeoutForCall = prev })
+
+	t.Run("timeout", func(t *testing.T) {
+		stub := codingAdvisorStubServer(t, "建议", 3*time.Second)
+		cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+		result := cb.executeConsultAdvisor(`{"question":"核对一下"}`)
+		if result.Outcome != codingToolOutcomeFailed || !strings.Contains(result.Text, "等待超过总时限") {
+			t.Fatalf("deadline must report the total-limit timeout: %#v", result)
+		}
+		if strings.Contains(result.Text, "本回合已取消") {
+			t.Fatalf("timeout text must not read as a user cancellation: %q", result.Text)
+		}
+		entries := cb.subagent.handler.codingReviewLedgerEntries(cb.codingAdvisorOwnerID())
+		if len(entries) == 0 || entries[0].StopReason != codingagent.ReviewStopReasonTimeout {
+			t.Fatalf("timeout ledger stop reason = %+v", entries)
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		stub := codingAdvisorStubServer(t, "建议", 3*time.Second)
+		cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+		ctx, cancel := context.WithCancel(context.Background())
+		cb.subagent.executionCtx = ctx
+		go func() {
+			time.Sleep(60 * time.Millisecond)
+			cancel()
+		}()
+		result := cb.executeConsultAdvisor(`{"question":"核对一下"}`)
+		if result.Outcome != codingToolOutcomeFailed || !strings.Contains(result.Text, "本回合已取消") {
+			t.Fatalf("a user cancel must report cancellation: %#v", result)
+		}
+		entries := cb.subagent.handler.codingReviewLedgerEntries(cb.codingAdvisorOwnerID())
+		if len(entries) == 0 || entries[0].StopReason != codingagent.ReviewStopReasonCancelled {
+			t.Fatalf("cancel ledger stop reason = %+v", entries)
+		}
+	})
+}
+
+func TestCodingAdvisorBudgetExhaustionRecordsLedgerEntry(t *testing.T) {
+	prev := reviewBudgetMaxCalls
+	reviewBudgetMaxCalls = 1
+	t.Cleanup(func() { reviewBudgetMaxCalls = prev })
+
+	stub := codingAdvisorStubServer(t, "建议", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	if result := cb.executeConsultAdvisor(`{"question":"第一次"}`); result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("first consult = %#v", result)
+	}
+	result := cb.executeConsultAdvisor(`{"question":"第二次"}`)
+	if result.Outcome != codingToolOutcomeBlocked || !strings.Contains(result.Text, "共享审查预算") {
+		t.Fatalf("budget-exhausted consult must be skipped: %#v", result)
+	}
+	if len(stub.requestBodies()) != 1 {
+		t.Fatalf("a budget-exhausted consult must not call the provider, got %d", len(stub.requestBodies()))
+	}
+	entries := cb.subagent.handler.codingReviewLedgerEntries(cb.codingAdvisorOwnerID())
+	if len(entries) != 2 {
+		t.Fatalf("ledger entries = %d, want 2", len(entries))
+	}
+	last := entries[len(entries)-1]
+	if last.Verdict != codingagent.ReviewVerdictBudgetExhausted || !last.BudgetExhausted || last.BudgetReason == "" {
+		t.Fatalf("budget-exhausted ledger = %+v", last)
+	}
+}
+
+func TestCodingAdvisorAdviceHistoryIsBoundedNumberedAndRestored(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "第一条建议", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	if result := cb.executeConsultAdvisor(`{"question":"一"}`); result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("consult 1 = %#v", result)
+	}
+	// Switch the stub advice by calling through a second endpoint is
+	// overkill; calling twice with the same advice still exercises numbering.
+	if result := cb.executeConsultAdvisor(`{"question":"二"}`); result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("consult 2 = %#v", result)
+	}
+	secondBody := stub.requestBodies()[1]
+	if !strings.Contains(secondBody, "### 建议 1") || !strings.Contains(secondBody, "第一条建议") {
+		t.Fatalf("the second consultation must see the numbered earlier advice: %s", secondBody)
+	}
+	entries := cb.subagent.handler.codingReviewLedgerEntries(cb.codingAdvisorOwnerID())
+	if len(entries) != 2 || entries[0].AdviceID == "" || entries[0].AdviceSummary != "第一条建议" || entries[1].AdviceID == entries[0].AdviceID {
+		t.Fatalf("advice ledger = %+v", entries)
+	}
+	// A rebuilt callbacks object (resume/retry) restores the history from the
+	// persisted ledger.
+	rebuilt := &codingSubAgentCallbacks{
+		subagent: cb.subagent,
+		task:     cb.task,
+	}
+	history := rebuilt.codingAdvisorAdviceHistory()
+	if len(history) != 2 || history[0] != "第一条建议" {
+		t.Fatalf("restored history = %#v", history)
+	}
+	if got := rebuilt.codingAdvisorPreviousAdvice(); got != "第一条建议" {
+		t.Fatalf("restored previous advice = %q", got)
+	}
+}
+
+func TestCodingAdvisorNextAdviceIDDoesNotRepeatAfterLedgerEviction(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	label := codingAdvisorTaskLabel(cb)
+	owner := cb.codingAdvisorOwnerID()
+	// Simulate a capped ledger whose earlier a1/a2 rows were evicted: a
+	// count-based id would restart at a3 and collide with the retained row.
+	for _, id := range []string{label + "-a3", label + "-a4"} {
+		cb.subagent.handler.appendCodingReviewLedger(owner, codingagent.ReviewLedgerEntry{
+			TaskID:        label,
+			Trigger:       codingagent.ReviewTriggerAdvisor,
+			Verdict:       codingagent.ReviewVerdictAdvised,
+			AdviceID:      id,
+			AdviceSummary: "建议",
+		})
+	}
+	rebuilt := &codingSubAgentCallbacks{subagent: cb.subagent, task: cb.task}
+	if got := rebuilt.codingAdvisorNextAdviceID(); got != label+"-a5" {
+		t.Fatalf("next advice id = %q, want %q", got, label+"-a5")
+	}
+}
+
+func TestCodingAdvisorPendingModelNamesDistinctAdvisor(t *testing.T) {
+	stub := codingAdvisorStubServer(t, "建议", 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+	if got := cb.codingAdvisorPendingModel(); got != "review-model" {
+		t.Fatalf("pending model = %q, want review-model", got)
 	}
 }
 
@@ -660,6 +823,25 @@ func TestCodingAdvisorRetainsOnlyTheAdviceTheModelSaw(t *testing.T) {
 		t.Fatalf("the retained advice kept %d words, want at most %d", fields, codingagent.AdvisorMaxWords)
 	}
 	if retained != result.Text {
+		t.Fatal("the retained advice must be exactly what the main model received")
+	}
+}
+
+// A Chinese advice containing whitespace must still be bounded end to end:
+// the tool result and the retained history keep exactly the capped text.
+func TestCodingAdvisorRetainsBoundedMixedChineseAdvice(t *testing.T) {
+	long := strings.Repeat("建", 500) + " " + strings.Repeat("议", 500)
+	stub := codingAdvisorStubServer(t, long, 0)
+	cb := codingAdvisorTestCallbacks(t, stub, "review-model")
+
+	result := cb.executeConsultAdvisor(`{"question":"核对一下"}`)
+	if result.Outcome != codingToolOutcomeSuccess {
+		t.Fatalf("advisor result = %#v", result)
+	}
+	if runes := len([]rune(result.Text)); runes > codingagent.AdvisorMaxWords*2+1 {
+		t.Fatalf("advice kept %d runes, want bounded by the advice budget", runes)
+	}
+	if retained := cb.codingAdvisorPreviousAdvice(); retained != result.Text {
 		t.Fatal("the retained advice must be exactly what the main model received")
 	}
 }

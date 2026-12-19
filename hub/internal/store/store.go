@@ -666,6 +666,13 @@ type UserDurationSummary struct {
 	OnlineSeconds   int64 // connection uptime from sessions (tie-breaker for ranking)
 }
 
+// UserDurationRange is one [Start, End) interval passed to a multi-range
+// duration summary so one heartbeat scan can serve several ranking periods.
+type UserDurationRange struct {
+	Start time.Time
+	End   time.Time
+}
+
 type UserTokenUsage struct {
 	InputTokens       int64
 	OutputTokens      int64

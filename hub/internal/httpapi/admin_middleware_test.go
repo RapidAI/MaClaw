@@ -1246,6 +1246,7 @@ func TestTenantAdminSystemSettingsAreTenantScoped(t *testing.T) {
 		body   any
 	}{
 		{http.MethodGet, "/api/admin/center/status", nil},
+		{http.MethodGet, "/api/admin/center/token-bank-auto/stats", nil},
 		{http.MethodGet, "/api/admin/mail/config", nil},
 		{http.MethodPost, "/api/admin/mail/config", map[string]any{"enabled": true}},
 		{http.MethodPost, "/api/admin/mail/test", map[string]any{"email": "ops@example.com"}},

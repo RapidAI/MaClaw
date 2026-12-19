@@ -8,6 +8,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/auth"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/config"
+	"github.com/RapidAI/CodeClaw/hubcenter/internal/diagnostics"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/entry"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/hubs"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/mail"
@@ -24,6 +25,10 @@ type App struct {
 	EntryService *entry.Service
 	Mailer       *mail.Service
 	HTTPHandler  http.Handler
+
+	// FailureRecorder buffers diagnostic failure events; Close flushes it
+	// before the database provider shuts down.
+	FailureRecorder *diagnostics.FailureEventRecorder
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -65,6 +70,11 @@ func (a *App) Close() error {
 		select {
 		case <-done:
 		case <-timer.C:
+		}
+		if a.FailureRecorder != nil {
+			flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = a.FailureRecorder.Close(flushCtx)
+			cancel()
 		}
 		if a.Provider != nil {
 			a.closeErr = a.Provider.Close()

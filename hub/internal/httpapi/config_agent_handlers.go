@@ -52,7 +52,9 @@ func ConfigAgentPlanHandler(deps ConfigAgentDeps) http.HandlerFunc {
 			return
 		}
 
-		serviceReg, err := llmservice.LoadRegistry(r.Context(), system)
+		// Clone from the cached snapshot: EnsureSystemFreeServiceGroup
+		// mutates the registry in place, so the shared snapshot is not safe.
+		serviceReg, err := loadCachedLLMServiceRegistry(r.Context(), system)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_LOAD_FAILED", err.Error())
 			return
@@ -361,7 +363,7 @@ func configAgentUnmetDependencies(step configAgentStep, completed map[string]boo
 func executeConfigAgentStep(r *http.Request, deps ConfigAgentDeps, system, baseSystem store.SystemSettingsRepository, step configAgentStep) (any, error) {
 	switch step.Tool {
 	case "system_free.get":
-		reg, err := loadSystemFreeRegistry(r, system)
+		reg, err := loadSystemFreeRegistryRead(r, system)
 		if err != nil {
 			return nil, err
 		}
@@ -749,7 +751,7 @@ func execInvitationCodesRequiredUpdate(r *http.Request, deps ConfigAgentDeps, ar
 
 func execLLMServicesList(r *http.Request, system store.SystemSettingsRepository) (any, error) {
 	system = scopedSystemSettingsForRequest(r, system)
-	reg, err := llmservice.LoadRegistry(r.Context(), system)
+	reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), system)
 	if err != nil {
 		return nil, err
 	}
@@ -2258,7 +2260,7 @@ func execReferralConfigUpdate(r *http.Request, system store.SystemSettingsReposi
 		return nil, fmt.Errorf("service_group_id required when referral credits are enabled")
 	}
 	if cfg.InviterCredits > 0 || cfg.InviteeCredits > 0 {
-		registry, loadErr := llmservice.LoadRegistry(r.Context(), ScopedSystemSettingsForTenant(tenantID, system))
+		registry, loadErr := loadCachedLLMServiceRegistryReadOnly(r.Context(), ScopedSystemSettingsForTenant(tenantID, system))
 		if loadErr != nil {
 			return nil, loadErr
 		}
@@ -2822,7 +2824,7 @@ func upsertProviderFromPlanArgs(r *http.Request, system store.SystemSettingsRepo
 }
 
 func liveTestSystemFree(r *http.Request, system store.SystemSettingsRepository) (any, error) {
-	reg, err := loadSystemFreeRegistry(r, system)
+	reg, err := loadSystemFreeRegistryRead(r, system)
 	if err != nil {
 		return nil, err
 	}

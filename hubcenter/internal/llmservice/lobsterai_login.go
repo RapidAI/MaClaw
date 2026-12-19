@@ -36,11 +36,11 @@ type LobsterAIModel struct {
 
 // LobsterAILoginStatus is safe to return to the admin UI. It never includes tokens.
 type LobsterAILoginStatus struct {
-	Status         string          `json:"status"`
-	AuthURL        string          `json:"auth_url,omitempty"`
+	Status         string           `json:"status"`
+	AuthURL        string           `json:"auth_url,omitempty"`
 	Models         []LobsterAIModel `json:"models,omitempty"`
-	Error          string          `json:"error,omitempty"`
-	CatalogWarning string          `json:"catalog_warning,omitempty"`
+	Error          string           `json:"error,omitempty"`
+	CatalogWarning string           `json:"catalog_warning,omitempty"`
 }
 
 type lobsterAILogin struct {

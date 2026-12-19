@@ -62,6 +62,86 @@ func (r *llmServiceRegistryRepo) LoadLLMServiceRegistry(ctx context.Context, ten
 	return r.loadRegistryState(ctx, tenantID, settingsKey, true)
 }
 
+// HasQueuedMeteredGrants is the maintenance-loop watermark (P3-1/CPU-1): one
+// query answers whether PromoteQueuedMeteredGrants could rewrite anything in
+// this tenant, so the 5-minute loop does not load and unmarshal every active
+// tenant's registry when nothing can qualify. Any condition that cannot be
+// evaluated in SQL is treated as a candidate (over-inclusive), never skipped.
+func (r *llmServiceRegistryRepo) HasQueuedMeteredGrants(ctx context.Context, tenantID, settingsKey string, now time.Time) (bool, error) {
+	if r == nil || r.readDB == nil {
+		return false, errors.New("service registry repository is not available")
+	}
+	tenantID = store.NormalizeTenantID(tenantID)
+	if err := r.ensureImported(ctx, tenantID, settingsKey); err != nil {
+		return false, err
+	}
+	nowText := now.UTC().Format(time.RFC3339Nano)
+	var exists int
+	err := r.readDB.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM llm_service_grants g
+			WHERE g.tenant_id = ?
+			  AND g.frozen = 0
+			  AND g.credits_total > 0
+			  AND (g.credits_total - g.credits_used) > 0
+			  AND trim(g.service_group_id) <> ''
+			  AND (trim(g.user_id) <> '' OR trim(g.email) <> '')
+			  AND (julianday(g.starts_at) IS NULL OR julianday(g.starts_at) > julianday(?))
+			  AND EXISTS (
+				SELECT 1
+				FROM llm_service_grants a
+				WHERE a.tenant_id = g.tenant_id
+				  AND a.seq <> g.seq
+				  AND a.frozen = 0
+				  AND lower(trim(a.service_group_id)) = lower(trim(g.service_group_id))
+				  AND lower(trim(a.source)) <> 'token_bank'
+				  AND (julianday(a.starts_at) IS NULL OR julianday(a.starts_at) <= julianday(?))
+				  AND (a.permanent <> 0 OR julianday(a.expires_at) IS NULL OR julianday(a.expires_at) > julianday(?))
+				  AND (
+					(trim(g.user_id) <> '' AND lower(trim(a.user_id)) = lower(trim(g.user_id)))
+					OR (trim(g.email) <> '' AND lower(trim(a.email)) = lower(trim(g.email)))
+				  )
+			  )
+		)
+	`, tenantID, nowText, nowText, nowText).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists != 0, nil
+}
+
+// HasSentBillingReservations is the official-reconciliation watermark
+// (P3-1/CPU-1): one indexed EXISTS answers whether any sent reservation is
+// still awaiting settlement, so the per-minute loop does not load and unmarshal
+// every active tenant's registry when nothing is pending. The predicate matches
+// the partial index idx_llm_service_billing_reservations_sent and the
+// SentBillingReservations filter (sent_at non-empty, status empty); a malformed
+// row that loads as unsent is only a false positive.
+func (r *llmServiceRegistryRepo) HasSentBillingReservations(ctx context.Context, tenantID, settingsKey string) (bool, error) {
+	if r == nil || r.readDB == nil {
+		return false, errors.New("service registry repository is not available")
+	}
+	tenantID = store.NormalizeTenantID(tenantID)
+	if err := r.ensureImported(ctx, tenantID, settingsKey); err != nil {
+		return false, err
+	}
+	var exists int
+	err := r.readDB.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM llm_service_billing_reservations
+			WHERE tenant_id = ?
+			  AND sent_at <> ''
+			  AND status = ''
+		)
+	`, tenantID).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists != 0, nil
+}
+
 // LoadLLMServiceRegistryConfig returns the registry of one tenant without
 // the settlement ledger.
 func (r *llmServiceRegistryRepo) LoadLLMServiceRegistryConfig(ctx context.Context, tenantID, settingsKey string) (*store.LLMServiceRegistryState, error) {
@@ -1181,7 +1261,6 @@ func (r *llmServiceRegistryRepo) loadLedger(ctx context.Context, q llmServiceReg
 	}
 	return entries, nil
 }
-
 
 // ensureLLMServiceRegistryImported moves a legacy registry document into the
 // tables inside the caller transaction.

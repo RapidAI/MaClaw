@@ -57,7 +57,7 @@ func (f *fakeHASyncReader) ApplyRemoteOps(_ context.Context, ops []*store.HASync
 	return nil
 }
 
-func TestHAOpsPullCoalescesSameEntityAndGzip(t *testing.T) {
+func TestHAOpsPullCoalescesSameEntityAndSkipsGzipForSmallPayload(t *testing.T) {
 	now := time.Now().UTC()
 	svc := &fakeHASyncReader{
 		nodeID: "hc-a",
@@ -76,20 +76,15 @@ func TestHAOpsPullCoalescesSameEntityAndGzip(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
 	}
-	if rr.Header().Get("Content-Encoding") != "gzip" {
-		t.Fatalf("content-encoding = %q", rr.Header().Get("Content-Encoding"))
+	if got := rr.Header().Get("Content-Encoding"); got != "" {
+		t.Fatalf("content-encoding = %q, want plain JSON for a tiny payload (< haGzipMinBytes)", got)
 	}
-	zr, err := gzip.NewReader(rr.Body)
-	if err != nil {
-		t.Fatalf("gzip: %v", err)
-	}
-	defer zr.Close()
 	var payload struct {
 		Ops          []*store.HASyncOp `json:"ops"`
 		NextAfterSeq int64             `json:"next_after_seq"`
 		Protocol     int               `json:"protocol"`
 	}
-	if err := json.NewDecoder(zr).Decode(&payload); err != nil {
+	if err := json.NewDecoder(rr.Body).Decode(&payload); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
 	if payload.Protocol != ha.ProtocolVersion || payload.NextAfterSeq != 8 || len(payload.Ops) != 2 {
@@ -97,6 +92,54 @@ func TestHAOpsPullCoalescesSameEntityAndGzip(t *testing.T) {
 	}
 	if payload.Ops[0].Seq != 7 || payload.Ops[1].EntityType != "llm_usage_batch" {
 		t.Fatalf("ops = %+v", payload.Ops)
+	}
+}
+
+func TestHAOpsPullGzipsLargePayloadBySizeTier(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		payloadLen int
+	}{
+		{name: "medium_best_speed", payloadLen: 2048},
+		{name: "large_default_level", payloadLen: 80 << 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			svc := &fakeHASyncReader{
+				nodeID: "hc-a",
+				authFn: func(r *http.Request) error { return nil },
+				maxSeq: 1,
+				ops: []*store.HASyncOp{{
+					Seq: 1, OpID: "op-1", SourceNodeID: "hc-b", EntityType: "news_article", EntityID: "n-1",
+					OpType: "upsert", EntityVersion: 1, OccurredAt: now,
+					PayloadJSON: `{"body":"` + strings.Repeat("x", tc.payloadLen) + `"}`, PayloadHash: "h1",
+				}},
+			}
+			rr := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/internal/ha/ops?after_seq=0&limit=10", nil)
+			req.Header.Set("Accept-Encoding", "gzip")
+			HAOpsPullHandler(svc).ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d body=%s", rr.Code, rr.Body.String())
+			}
+			if got := rr.Header().Get("Content-Encoding"); got != "gzip" {
+				t.Fatalf("content-encoding = %q, want gzip for %d-byte payload", got, tc.payloadLen)
+			}
+			zr, err := gzip.NewReader(rr.Body)
+			if err != nil {
+				t.Fatalf("gzip: %v", err)
+			}
+			defer zr.Close()
+			var payload struct {
+				Ops []*store.HASyncOp `json:"ops"`
+			}
+			if err := json.NewDecoder(zr).Decode(&payload); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if len(payload.Ops) != 1 || len(payload.Ops[0].PayloadJSON) < tc.payloadLen {
+				t.Fatalf("decoded ops = %d payload=%d", len(payload.Ops), len(payload.Ops[0].PayloadJSON))
+			}
+		})
 	}
 }
 

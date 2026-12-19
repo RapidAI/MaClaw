@@ -759,3 +759,747 @@ go test -run '^$' -bench . -benchmem ./hub/internal/store/sqlite ./hubcenter/int
 4. **计划更新**：§8 新增 HB-3（P0，Phase 2，2–3 人日，与 HB-1 同函数同锁建议同批改动）；Phase 2 新增 P2-9；§7 增加差量同步漏删/误删风险与单测要求；§4.2 增加路由快照 Rebuild 指标；§9.1 补充证据索引。
 5. **正面对照（不立项）**：hub LLM 用量累加器（20s flush）与访问日志累加器（5s flush）采用缓冲 swap + 失败 requeue，访问日志表路径只追加本批条目与计数（`llm_usage_buffer.go:376-404`、`llm_endpoint_access_logs.go:133-160,366-388`）；仅记录两点次要观察（后台 flush 用 `context.Background()` 无单次超时；ticker 循环不监听退出信号）。
 6. **未改动**：HB-1、HB-2、HA-1 与其余问题编号、结论及 Phase 0/1/3/4 任务不变。HB-3 是 HB-1 同一临界区内的直接放大项，建议 P2-7 与 P2-9 一起实施、一起验收（无变化心跳的 SQLite 写事务与 HA op 均为 0）。
+
+---
+
+## 16. 实现进展与验证记录（2026-12-19）
+
+状态图例：✅ 完成；🟡 部分完成（已说明剩余项）；⬜ 未做。
+
+### 16.1 分项状态
+
+| 任务 | 状态 | 说明 |
+|---|---|---|
+| Phase 1 corelib/sqlitex 共用层 | ✅ | `corelib/sqlitex/`（config/metrics/busy/txguard/tx/connector/checkpoint/maintenance/migrate/coalesce/batcher/provider）落地；hub 与 hubcenter 的 `internal/store/sqlite/provider.go` 改为兼容层（类型别名 + 包装），旧 `batcher.go` / `write_coalesce.go` / `provider_pragma_test.go` 已删除；配置新增 `checkpoint_truncate_every`、`auto_vacuum` / `incremental_vacuum_pages`（hub）与 `checkpoint_truncate_every` / `coalesce_flush_ms` / `coalesce_max_batch`（hubcenter）并映射到 Provider。 |
+| P2-1 心跳 coalescer | ✅ | hubcenter `hubRepo.UpdateHeartbeat` 走 coalescer（key `hub_heartbeat:<hubID>`），保留 `heartbeatWriteThrottle` 第一层。 |
+| P2-2 批处理失败分类/事务/超时/ExecBatch | ✅ | 共用层 WriteBatcher 已含失败分类重试退避、15s flush 超时、panic 隔离、`ExecBatch` 一次入批、写池 `_txlock=immediate` + `WithImmediateTx`。新增泛型 `sqlitex.DomainBatcher[T,R]`（`corelib/sqlitex/domain_batcher.go`）封装队列、flush 窗口、逐调用方回执、15s flush 超时、panic 隔离与并发 flush 串行化；`BillingWriteBatcher` 改为薄适配层，保留 `WriteBillingBatch(ctx, usages, attempts)` 原契约与 `inserted` 回填、sentinel 错误行为。资金路径事务 `LLMBillingBatchRepo.WriteBillingBatch` 未改动（仍显式 BeginTx/Commit，避免在 commit 返回 busy 时用 `WithImmediateTx` 重试产生写入歧义）。 |
+| P2-3 写队列分级/指标 | ✅ | sqlitex WriteBatcher 三队列（interactive/bulk/background）、队列满背压、已取消 job 入队早退/出队丢弃、`Stats` 暴露队列深度/容量/吞吐/失败/重试；coalescer 暴露 pending/flushed/dropped/requeued。 |
+| P2-4 检查点/auto_vacuum | ✅ | 两服务配置与 Provider 映射完成（见 Phase 1 行），hubcenter 历史清理后按 `incremental_vacuum_pages` 释放页。 |
+| P2-5 读池隔离/查询超时/EXPLAIN 回归 | ✅ | 新增 EXPLAIN 回归 `TestHeartbeatLogTenantTimeIndexUsed` 与 `TestLLMUsageReportAggregateQueriesUseReportIndices`；`sqlitex.Config` 新增 `ReportReadOpenConns/ReportReadIdleConns`，`Provider.Report` 为独立只读报表池（0 禁用并回退 Read 池），hub/hubcenter 配置默认 4/2 与 2/1；新增 `sqlitex.DefaultQueryTimeout=30s` 与 `WithQueryTimeout`（已有 deadline 保持）；报表池每条连接追加 `PRAGMA query_only = ON`（拒绝写入，读取正常）；hub 报表仓库与路由 `usage-report`/`usage-reconciliation`/`cloud-workspaces/audit/export` 使用报表池并统一查询超时；迁移新增 `idx_llm_usage_report_sources_scope (tenant_id, scope, hour)`，entries 命中 `idx_llm_usage_report_entries_scope`、provider/pricing 命中既有 covering key 索引且无 `SCAN llm_usage_report_`。 |
+| P2-6 基线调参 | 🟡 | 调参所需配置项已具备（read 连接数、`report_read_open_conns`/`report_read_idle_conns`、`cache_size_kb`、`mmap_size_bytes`、`checkpoint_interval_sec`/`checkpoint_truncate_every`、`coalesce_flush_ms`/`coalesce_max_batch`、`batch_flush_ms`/`batch_max_size`/`batch_queue_size` 等），`hub/configs/config.example.yaml` 与 `hubcenter/configs/config.example.yaml` 已补充示例值与说明；实际数值仍待 Phase 0 生产基线（RSS 余量、WAL/freelist 趋势、busy 重试、报表延迟）后确定。第十三轮补充调参口径与执行手册（§28）：单连接页缓存预算 = `cache_size_kb × (max_read_open_conns + report_read_open_conns + 1 writer)`，当前示例 hub `32768 × (8+4+1) ≈ 416 MiB`、hubcenter `8192 × (4+2+1) = 56 MiB`；生产取值按 `tools/hubperf baseline` 采集结果填入，本项维持 🟡。第十四轮补充真实本地服务采样与并发读池对比（§29）：本机 hubcenter 空闲 RSS≈1.75 GiB，但 Go heap inuse 仅约 41 MiB，主要来自本地嵌入模型（Qwen3-Embedding-0.6B-Q8_0.gguf，639 MB，进程内已加载），与 SQLite 页缓存预算无关，P2-6 核算应单独计入该项；并发 GetByID 读池 4 vs 8 本地基准 3 次样本噪声大、8 连接未见收益（中位数约 52 µs vs 152 µs），示例配置维持 4，结论仍待生产基线确认。生产数值仍待 Phase 0 生产基线。 |
+| P2-7 HB-1 心跳清单/注册快照 | ✅ | hub 侧：`capability_inventory.go` 管理员清单内容摘要、revision 仅内容变化才推进、`capabilities_digest` 与旧全量字段双写；`runPass` 每轮只调一次 `ListUsers` 共享心跳与 Token Bank；心跳载荷 >32KiB 时先向 `POST /api/hubs/{id}/inventory` 上传 gzip+base64 分片（digest 校验），成功后发送带 `inventory_sharded:true` 的瘦身心跳，上传失败回退完整 legacy payload 兼容旧 hubcenter。hubcenter 侧：`registerHeartbeatHub` 锁外快速路径、实例指纹去重、摘要相同跳过同步；新增分片暂存/校验/重组与 `ApplyHubInventory`（幂等 digest、锁内重新鉴权、完整 caps 落库）；瘦心跳合并 stored inventory，缺库存时 `skipInventorySync` 防止误删。第八轮补齐验证：`hubcenter/internal/httpapi/hub_inventory_handler_test.go` 走真实路由+SQLite+hubs.Service 覆盖两片 gzip 上传→`received`/`applied`→落库内容与 digest、重放幂等，以及错密钥/未知 Hub 401、digest 不匹配/坏 gzip/坏 JSON 400、非法分片字段/坏 base64 400、待确认 409、禁用 401（鉴权缓存命中后禁用 423）与 nil 服务 503；两侧 `inventory_shard_test.go` 新增相同输入的固定摘要向量（`19f290…2c93`），钉住 Hub 与 HubCenter 独立实现的 digest 一致性。第九轮补齐差量批量：`syncHubTenantUserEmailInventory` 与 `syncHubTenantAdminEmailInventory` 改为每次同步只 `listHubUserLinksByHub` 读一次、与期望清单 diff，仅对新增/变化/删除的链接写库与发 HA op；用户清单候选邮箱的管理员链接检查走批量 `ListByEmails`（可选接口，缺省回退逐邮箱 `ListByEmail`）；仓储提供 `ApplyHubUserLinkChanges` 时删除与 upsert 在同一 `WithImmediateTx` 事务提交，提交成功后才发 HA op，不支持时逐行回退；结果相同清单重复同步零写入、零 HA op。遗留（第九轮复核发现）：hub 侧 `sendHeartbeatWithUsers` 每轮仍无条件调用 `registrationCapabilitiesWithUsers`；载荷 ≤32KiB 时发送完整清单、>32KiB 时每轮重新分片上传（未按 `capabilities_digest` 跳过），稳态心跳体仍可能 >4KiB 且大 Hub 每 30s 重传库存。第十一轮补齐（跨版本协商摘要瘦心跳）：hubcenter 心跳响应新增 `inventory_digest_supported:true` 与按需 `inventory_resend_required:true`；hub 注册记录按 baseURL 记住已协商支持与已投递 digest（仅成功心跳且响应明确声明支持时记录，baseURL 变化或响应未声明即回落完整清单）。同一 baseURL 且 digest 未变时发送带顶层字段 `inventory_digest_only:true` 的瘦心跳（省略 `user_emails`/`tenant_user_emails`/`tenant_admin_emails`，capabilities 内保留 `inventory_sharded:true` 兼容标记、不再写入 `inventory_digest_only` 能力键，且不再每轮上传分片；载荷与大小判定按模式惰性构建）；hubcenter 仅在 stored capabilities 的 `capabilities_digest` 与传入 digest 相同且存有重清单时合并存储清单并走原 fast path，否则保持存储行不变、跳过同步并要求重传；`inventory_sharded` 瘦心跳缺 stored 库存时同样要求重传。旧 hubcenter 不返回支持字段时新 hub 始终走完整/分片 legacy 路径；旧 hub 不带新标记时新 hubcenter 行为不变；混合版本负载均衡下 digest 瘦心跳携带 `inventory_sharded` 标记可被上一版支持分片的 hubcenter 安全合并，仍存在轮询到更旧（不支持分片）节点的残留风险，需按 §7 灰度先升 hubcenter 再升 hub。第三轮复核进一步将 hubcenter 稳态心跳的注册快照比较改为结构体 `reflect.DeepEqual`（不再整份编码 `CapabilitiesJSON`），并在 capabilities 语义相等时保留原存储字符串、跳过整份清单的 `json.Marshal`（语义比较安全回退编码）。第四轮复核让心跳 HTTP 响应复用服务层已读的 hub 行（每稳态心跳少 3 次 `GetByID`，即少读 3 次含大 `CapabilitiesJSON` 的整行），并将 HA 实例指纹由整对象 `json.Marshal` 改为双 `maphash` 流式字段哈希（字符串零分配且不转义，未识别字段类型回退 JSON）。第五轮补齐残留：digest-only 稳态心跳对存储 capabilities 走无状态选择性解析（`parseStoredCapabilitiesSlim`/`tryApplyDigestOnlyCapabilities`），跳过 `user_emails`/`tenant_user_emails`/`tenant_admin_emails` 重清单的展开解码与每邮箱分配，非重键语义一致时保留原 JSON；摘要不匹配/缺库存直接要求重传；非重字段、派生 corporate domain 或管理员 revision 规则不一致时回退完整解码合并路径，行为等价且不引入跨请求缓存。第六轮复核修复路由同步路径的全文解码回退：稳态心跳末尾 `finishUnchangedHeartbeat → syncDomainRoutes` 原仍以 `hubCapabilities(hub)` 解码整份存储 capabilities（含重清单），抵消上一轮选择性解析；现改为 `hubCapabilitiesSlim`（`parseStoredCapabilitiesSlim` 瘦视图，空/坏 JSON 回退完整解码），并由 `heartbeatUpdatePlan.capabilitiesForDomains` 复用 digest-only 解析结果或本轮新 capabilities，经 `syncDomainRoutesWithCapabilities` 传入，每心跳不再二次解析、也不再展开重清单。第七轮复核优化：`parseStoredCapabilitiesSlim` 跳过重清单改用零拷贝丢弃型 `UnmarshalJSON`（不再把整段重清单复制进 `json.RawMessage`，仍由 encoding/json 完整校验语法，畸形值回退）；新增 `hubCapabilitiesSlimOrFull`，让只读路径 `PublicBranding`/`hubBrandingFromCapabilities`、`dashboardRouteDomains`、`ResolveHubTenantDisplayNames`、`hubCorporateDomains`、`hubUserCount`/`hubMachineCount` 只解析非重键（畸形 JSON 保留各自原回退行为）。测试与验证见 §26。 |
+| P2-8 HB-2 Token Bank 自动补款 | ✅ | `runPass` 共用一次 `ListUsers`；新增 `ResolveTokenBankServiceGroupFromRegistry` 复用每轮一次注册表解析；序号整张 map 每轮快照读 1 次，确认窗口用 `AdvanceTokenBankAutoSeqCurrent` 单次持锁 CAS；保留“扣款前在新鲜注册表上重判”；新增累计计数、仅在 confirms/debits > 0 时打印 pass 日志。第七轮补齐：新增全局管理员端点 `GET /api/admin/center/token-bank-auto/stats`（`stats`: passes/confirms/debits/registry_loads；`settings`: enabled/max_per_withdraw_micro/service_group_id，与 `/api/admin/center/status` 同用 `requireGlobalAdminAllowTenantQuery`），并补应急关闭说明（系统设置 `token_bank_auto_withdraw` 写入 `{"enabled":false}`，详见 §22）。 |
+| P2-9 HB-3 域路由差量同步 | ✅ | `syncDomainRoutes` 改为 `route.ID` 集合 diff：保留 `hdr_admin_` 管理员前缀路由，既有路由保留 `created_at`，内容未变不写不追加 op，变化才 Upsert/Delete/HA 追加并 `markRoutesDirty`；`recordHubInstance` 指纹去重。含 `heartbeat_diff_test.go` 单测（无变化零写入零 HA op、新增/删除/改名、管理员保留）。路由差量写入改走单事务批处理：`syncDomainRoutes` 先收集删除 ID 与 upsert 列表，通过可选接口 `hubDomainRouteBatchApplier` 调用仓储 `ApplyHubDomainRouteChanges`（`hubDomainRouteRepo` 用单个 `BeginTx` 先删后写；仓储不支持时回退逐行 `DeleteByID`/`Upsert`），HA 的删除/追加 op 仅在事务提交成功后发出；upsert 含 nil/空 ID 时在开事务前拒绝，空批次 no-op。未接入 `sqlitex.WriteBatcher`（其 `ExecContext` 要等 flush 窗口，会在 `tenantAdminInventoryMu` 内放大等待）。新增 `route_batch_test.go` 与 `hub_domain_route_batch_test.go`。 |
+| P3-1 注册表/账务水位与快照 | ✅ | 新增 `store.LLMServiceRegistryWatermarkRepository.HasQueuedMeteredGrants` 及 SQLite 实现（SQL 判断同 owner+group 存在活动窗口 + 未来计量授予；无法在 SQL 判定的时间格式按候选保守处理），`llmservice.HasQueuedMeteredGrants` 供 bootstrap 维护循环先点查水位，无候选租户跳过全量 `LoadServiceRegistry`；无探针的 JSON 文档模式自动回退原路径。测试 `TestHasQueuedMeteredGrantsWatermark` 覆盖偏移时区、单一排队授予、token_bank 来源、过期窗口。第十轮补充官方计费对账水位：`store.BillingReservationWatermarkRepository.HasSentBillingReservations` + SQLite 实现（复用部分索引 `idx_llm_service_billing_reservations_sent`，先 `ensureImported` 再判定 `sent_at <> '' AND status = ''`），`ReconcileSentOfficialBillingReservations` 在无待对账预留时跳过每分钟每租户的 `loadCachedLLMServiceRegistry`；探针错误或无探针仓库仍回退完整加载。第十二轮补齐读路径缓存迁移：新增 `hub/internal/llmservice/registry_cache.go`（`atomic.Value` 持有只读加载器钩子 `SetServiceRegistryReadOnlyLoader` 与 `LoadCachedServiceRegistryReadOnly`，未注册时回退 `LoadServiceRegistry`）并在 `hub/internal/httpapi/llm_runtime_cache.go` 的 `init()` 中把 `store.SystemSettingsRepository` 适配到 `loadCachedLLMServiceRegistryReadOnly`，跨包共享 HTTP 运行时缓存与 `SaveRegistry` 失效；新增无副作用 `llmservice.SystemFreeServiceGroupReady` 并让 `EnsureSystemFreeServiceGroup` 在已就绪时早退；拆分 `collectLLMServiceProviderReferenceIssuesNormalized` 使只读快照路径不再调用 `Normalize()` 就地修改。迁移为只读缓存的请求路径包括：销售卡统计、config agent 的服务组列表/推荐服务组校验/system-free 读取与在线测试、LLM endpoint API key 列表/创建校验、LLM providers GET/销售卡列表/导出/redeem 后能力带发布、在线帮助全局管理员服务组检查与分组列表、平台租户模型组列表/员工服务组校验、用户推荐相关读取、`im/system_free_llm.go` 与 `invitation/service.go` 的注册表读取；`system_free_handlers.go` 新增 `loadSystemFreeRegistryRead`（缓存快照就绪直接返回，未就绪走原新鲜加载+Ensure+保存+失效）。对会就地修改注册表的调用方（`checkin_handlers.go` 经 `EffectiveServiceGroupIDsForUser` 触发 `Normalize`、config agent 的 `EnsureSystemFreeServiceGroup`）改用克隆缓存 `loadCachedLLMServiceRegistry`；写/资金/维护路径（token bank、计费、发卡/兑换写、注册表更新、config agent 写、platform 写、reset voucher、online help 锁内写等）以及要求立即可见任意路径写入的管理校验 `online_help.go:validateOnlineHelpServiceGroup` 有意保留新鲜加载，不纳入共享只读缓存。新增测试：`hub/internal/llmservice/system_free_ready_test.go`、`registry_cache_test.go`、`hub/internal/httpapi/llm_registry_readonly_cache_test.go`（钩子共享/回退、缓存命中、normalized collector 不修改输入等）。 |
+| P3-2 锁分片/运行时缓存原子快照 | ✅ | `globalLLMRuntimeCache` 读路径改为 `atomic.Pointer` 不可变快照（COW 写、无 RLock 读，generation 随快照发布），provider/service registry 与 prompt cache 的读写/失效全部切换；跨包只读注册表缓存复用同一套原子快照与失效（见 P3-1）。`serviceRegistryMu` 按租户分片经评估后按维护者要求明确不实施：保留全局锁以维持既有锁顺序契约（账务 stripe / tokenBankGrantMu / serviceRegistryMu），不引入跨租户锁分片风险，本项按“原子快照已完成、锁分片明确不做”闭环。 |
+| P3-3 后台循环统一调度 | ✅ | 新增 `corelib/bgsched`：单 goroutine/单 timer 驱动多任务，支持 interval、InitialDelay 错峰、按任务名确定性 Jitter、本地时间窗 `Window`（含跨夜）、`Skip` 空转短路探针、panic 隔离与 `Stats` 计数。接入：hubcenter 应用级循环（expired-cleanup、db-maintenance、route-reconciliation、ha-history-prune）合并进一个 scheduler；hubcenter LLM 绑定清理与 Token Bank 缓存对账合并；hub 应用级（knowledge-share-expiry、billing-outbox-retention）与后台 LLM 循环（official-billing-reconcile、llm-registry-maintenance）合并。长任务下一次触发按完成时间 + Interval 计算（不会耗时超 interval 后背靠背重跑）；Skip 探针 panic 隔离并计数。HA prober/syncer/usage-sync 等事件驱动或自带退避的循环保留各自实现。 |
+| P3-4 HA 自适应拉取/gzip 分档 | ✅ | `Syncer` 按 peer 空闲退避（连续 2 次空拉取后倍增，上限 60s，任何数据/错误复位）；`writeJSONMaybeGzip` 与流式写出均按估计大小分档（<1KiB 明文、<64KiB BestSpeed、≥64KiB Default）；同实体短时变更合并沿用 `replacePendingPushOpLocked` 与 `CoalesceOps`；超大单 op 通过 P3-9 SkillMarket/SkillHub 增量快照与排除会话/token 对象治理（旧版本混跑期全量快照仍可能较大，灰度需先升 follower 再升 leader）。 |
+| P3-5 序列化池/复用 | ✅ | `marshalPayload`/`jsonEncodedSizePooled`/`takePeerPushBatchBySize`/`pushOpsToPeer` 池化 buffer+encoder；gzip 解压复用 reader/buffer 池；`trimOpsToByteBudgetWithSize` 返回保留 ops 的编码字节数，避免二次编码；新增 `writeJSONStreamMaybeGzip`：池化 sink 改为 `io.Writer`，大响应直接流式编码到 response/gzip（32KiB bufio）并按估计大小选 gzip 档位，`HAOpsPullHandler`/`HASnapshotPullHandler` 接入；编码中途失败只记录日志（header 已写）。 |
+| P3-6 日志与诊断降级 | ✅ | 既有：HB-2 pass 仅在确认/扣款时输出、coalescer 失败 1 分钟节流、清理零删除不 emit、hub 心跳成功日志按授权签名变化或 10 分钟节流、ws 机器心跳按会话数/间隔变化或周期日志。第六轮新增 `corelib/lograte` 按 key 限频：hub center 的 ve 授权降级拒绝/用量同步失败/邀请码 reconcile 与 sync 失败，hubcenter HA syncer 的 op log gap/快照追平/无快照头/apply 失败/响应过大反复日志均采样节流。第七轮完成诊断 failure event 批写：`FailureEventRecorder.Record` 250ms 窗口/256 条分块缓冲，SQLite `CreateBatch` 单事务多行插入，失败批次保留重试、限频错误日志、队列上限 4096 溢出计数；`RecordSync` 供一次性调用（推荐奖励失败路径）；`Flush`/`Close`/`Stats`；hub `App.Close()`（由 `cmd/hub/main.go` 在 HTTP Shutdown 后调用）与 hubcenter `App.Close()`（关闭 provider 前）刷写缓冲；router 内 cloudworkspace 记录器由定时器自行刷写（详见 §22）。 |
+| P3-7 驱动评估 | ✅ | 在独立临时模块用相同 schema/索引/pragma 对比 `modernc.org/sqlite v1.46.1` 与 `github.com/mattn/go-sqlite3 v1.14.47`（本机 Windows amd64 + gcc，CGO_ENABLED=1，50k 行种子，300ms×2）：PointSelect modernc≈13.9–14.0µs vs cgo≈10.6–11.1µs；SingleUpdate≈13.0–13.4µs vs 9.6–9.7µs；RangeAggregate≈2.41–2.74ms vs 1.93–2.39ms；BatchInsert≈3.03–3.45ms vs 2.49ms（另一次离群 571ms）。结论：cgo 仅约 10%–30% 优势且范围/批量波动大，不值得承担 CGO 工具链、Windows 构建与安全面成本；主线保持 modernc，如 Phase 0 生产 pprof 证实 SQLite CPU 主导再按 benchstat 基线评估 cgo 灰度。 |
+| P3-8 CPU-9/DB-8 | ✅ | CPU-9：`botmgmt.dispatchSweep` 按 8 分片 sweep（重试/again=true 用户始终包含，空闲用户每 8 tick ≈16min 扫一次，远小于 `dispatchMaxAge=2h`）。DB-8：`device.Runtime` 缓存每设备上次用量快照，`handleMachineHeartbeat` 先比缓存跳过 `RecordUserTokenUsageSnapshot`，写入成功才更新缓存、失败重试不丢。 |
+| P3-9 DB-10 | ✅ | `ha_repo.ListLatestMetaByEntityTypes` 只选 `seq/entity_type/occurred_at` 不读 `payload_json`；`listAdminSyncDetailOps` 优先使用；`localSyncRecordCounts` 30s 缓存并返回副本。 |
+| P3-9 DB-9 | ✅ | `ApplyRemoteOps` 批路径：`AppliedOpIDs` / `EntityVersions`（IN 分块批量查询）预加载，实体写入仍走 `applyEntityOp` 保留 25 类实体语义，op 日志/版本/applied 标记由 `RecordRemoteBookkeeping` 每批一个 `WithImmediateTx` 写事务落盘；批事务失败转逐 op 写回退，预加载失败整体回退原逐 op 路径；批内过期/重复 op 只记 applied 不写 op 日志。含 `remote_ops_batch_test.go`（4 个路径测试）与 `ha_batch_test.go`（幂等重复记账、批量读取）。 |
+| P3-9 HA-1 | ✅ | 过渡期措施保持（SkillMarket/SkillHub emitSync 300ms debounce+generation、过期清理无删除不 emit、`LoadSnapshot` 全表无变化跳过、`upsertSnapshotUser` 邮箱索引预取）。本轮完成增量与排除：SkillMarket 新增 `sm_ha_changes` 触发器变更日志 + `sm_ha_apply_guard` 抑制回放 + debounce 增量收集/白名单删除（未逐一改 60+ 写调用点，写调用点由触发器中立记录；排除表不装触发器）；SkillHub 快照增加 `Delta`/`Deleted*` 字段，`LoadSnapshot` 走 `applyDeltaSnapshot` 与基线记忆；Snapshot/Dump/Count 排除 `sm_sessions`、`sm_auth_tokens`、`sm_session_revocations`（不复制、不传播删除，旧完整快照仍兼容加载）；仅在 recorder 确认后消费变更日志。灰度依赖先升 follower 再升 leader。 |
+| P3-10 CPU-10 排行榜刷新 | ✅ | 新增迁移索引 `idx_heartbeat_log_tenant_at (tenant_id, heartbeat_at)`；`SummarizeUserDurationsRanges` 一次心跳扫描服务多周期并在内存按周期切分（接口缺失时回退逐周期）；`mergeUserRankingRows` 用 `ListIdentitiesByUsers` 批量拉取全部租户身份并通过 `identityOwnerByAccount` 解析绑定邮箱/手机，消除 N+1（接口缺失时回退逐用户查询）；过期 heartbeat 行清理沿用既有 `RecordHeartbeat` 每 500 次概率删除 90 天前行的逻辑；新增可选探针 `HasUserUsageInRange`（`user_usage_daily` 正用量或 `machine_heartbeat_log` 非空 user 行），刷新跳过无用量租户并写入空周期缓存，探针失败回退原计算；刷新日志包含 computed/total、skipped、queries 与耗时。 |
+| Phase 0 基线/压测脚本/benchstat | 🟡 | P0-3 本机基准部分完成：新增 `hubcenter/internal/store/sqlite/perf_baseline_test.go`（GetByID、200 路由列表、2 删 3 写路由批量事务、500 条 HA op 拉取 200 条、HA op 本地追加）并运行两服务 `go test -count=3 -run '^$' -bench . -benchmem`，原始输出保存于 `docs/benchmarks/hub-hubcenter-local-baseline-2026-12-19.txt`（本机开发机数据，波动明显，非生产阈值，不能冻结 §4.1 指标）。其余仍需生产/独立基准环境：生产 pprof（6060/6061）、RSS/GOMAXPROCS/WAL/维护日志序列、生产环境 benchstat 阈值冻结与生产门禁执行。第九轮补充 3 个 P2-7 用户链接基准（`BenchmarkHubUserLinkListByHubID`/`ListByEmails`/`ApplyChanges`）并重跑刷新基线文件的 hubcenter 段。第十二轮补齐可重复本地工具与脚本：`tools/hubperf`（`benchgate` 比较 `go test -bench` 基准中位数并按阈值 JSON 判 ns/B/allocs 回退、支持每基准阈值/忽略清单/缺失基准开关/JSON 报告；`loadgen` 场景化 HTTP 加权回放，支持 `${VAR}` 展开、body_file、并发/时长/预热/请求数上限、蓄水池延迟分位与阈值；`wsload` 基于 gorilla/websocket 的连接压测，支持消息/间隔/响应等待/自动重连/阈值，读写截止时间受上下文约束）；`corelib/sqlitex/perf_benchmark_test.go` 新增共用层基准（`BenchmarkExecImmediateSingleInsert`、`BenchmarkWriteBatcherExecBatch32`）；`scripts/perf/` 新增 `run-hub-benchmarks.ps1`、`check-hub-benchmark-gate.ps1`、`run-hub-loadgen.ps1`、`run-hub-wsload.ps1`；`docs/benchmarks/` 新增阈值与回放场景示例 JSON。本地已通过 benchgate 对同一基线自比较（30 项比较全 ok）与基准采集脚本冒烟。第十三轮新增 `tools/hubperf baseline` 子命令与 `scripts/perf/collect-hub-baseline.ps1`：可一键采集 hub/hubcenter 的 CPU/heap/allocs/goroutine pprof、SQLite 主库/`-wal`/`-shm` 大小、进程 RSS/私有内存/线程数（Linux `/proc`、Windows PowerShell）并解析 hubcenter 维护日志序列，输出 JSON/Markdown 报告；本地 mock 采集与 `-strict` 路径已测试。第十四轮在真实本地 hub/hubcenter 进程上端到端执行 `hubperf baseline -strict`（8 个 profile 文件、进程指标含 Windows Peak RSS、SQLite 主库/WAL/SHM、维护日志 1 条，0 错误），报告归档于 `docs/benchmarks/hub-hubcenter-local-live-baseline-2026-12-19/`；`wsload` 新增 `-message-file` 支持 JSON 对象/字符串数组按序发送，补 WS 握手+心跳示例与入口解析回放请求。第十五轮示例回放场景补齐 LLM 流式请求（`stream:true`、`Accept: text/event-stream`），`check-hub-benchmark-gate.ps1 -UseBenchstat` 可调用官方 `benchstat` 生成 CSV 供 `benchgate -benchstat-csv` 做统计显著性对照。第十八轮复核修复 `wsload` 未提供消息时空转并误记 `ok` 的问题（`-message`/`-message-file` 至少提供一项，展开为空或消息数组全空直接报错），`run-hub-wsload.ps1`/`run-hub-soak.ps1` 同步必填校验，`run-hub-soak.ps1` 读取损坏/空的子报告改为容错记录并照常输出汇总。仍需生产/独立基准环境实际执行采集与数值冻结：生产 pprof（6060/6061）、RSS/GOMAXPROCS/WAL/维护日志序列、生产 benchstat 阈值冻结与 P2-6 生产数值调参。 |
+| Phase 4 负载验证/CI 门禁/灰度 | 🟡 | 本地 CI 门禁工具链已就绪：`tools/hubperf benchgate` + `scripts/perf/check-hub-benchmark-gate.ps1` 可比较基线与当前基准输出并在 ns/op、B/op、allocs/op 回退超阈值时返回非零退出码，`docs/benchmarks/hub-benchmark-thresholds.example.json` 提供默认/单基准/忽略清单示例（本地门禁同时支持 `benchgate` 中位数比较与官方 `benchstat` 统计对照：`-benchstat-csv` / `check-hub-benchmark-gate.ps1 -UseBenchstat`，样本≥4 采用 benchstat 显著性结论，样本不足回退中位数；生产阈值冻结仍用 benchstat 口径），`run-hub-benchmarks.ps1` 可重采 hub/hubcenter/sqlitex 基准，`run-hub-loadgen.ps1`/`run-hub-wsload.ps1` 提供可重复回放与压测入口（含阈值校验与 JSON 报告）。EXPLAIN 回归与各包回归已通过。第十三轮新增 `scripts/perf/run-hub-soak.ps1`（默认 2h，并行编排 loadgen/wsload、周期采样 RSS/私有内存/线程数与 SQLite db/WAL 字节并汇出 `soak-summary.json`/`soak-summary.md`，子进程失败返回非零退出码）与生产采集/调参/灰度操作手册（§28），本地 4 秒冒烟通过；第十四轮 `run-hub-wsload.ps1` / `run-hub-soak.ps1` 支持消息文件参数，真实本地 baseline 采集链路（pprof/进程/SQLite/维护日志）端到端跑通。第十五轮 `benchgate -benchstat-csv` + `check-hub-benchmark-gate.ps1 -UseBenchstat` 落地官方 benchstat 统计比较门禁（本地 `go run golang.org/x/perf/cmd/benchstat@latest` 可用；合成基线验证显著回退、不显著、样本不足回退三条路径），并在真实本地 hub 服务上完成 20 秒 soak 冒烟（entry-probe 并发 8，62385 请求、8 个收尾取消，5 次采样，报告归档 `docs/benchmarks/hub-hubcenter-local-soak-smoke-2026-12-19/`）。第十六轮新增独立 CI 工作流 `.github/workflows/hub-perf-gate.yml`（PR 路径触发 + `workflow_dispatch`；`explain-regression` job 运行 `corelib/sqlitex` 全量测试与 hub EXPLAIN QUERY PLAN 回归用例；`bench-gate` job 在同一 runner 上以 `git merge-base` 建 base worktree，先 base 后 head 各采 6 个样本运行 hub/hubcenter/sqlitex 关键基准，`benchstat -format csv` 生成统计对照（失败则回退中位数），由 `tools/hubperf benchgate` 按 `docs/benchmarks/hub-benchmark-thresholds.example.json` 判回退，原始输出与门禁报告上传 artifact；本地已通过 YAML 结构校验、bash 语法检查、Linux 交叉编译与内嵌脚本冒烟，GitHub 远端首跑与生产阈值冻结仍待环境执行；第十七轮复核加固：基线解析优先取 PR 合并提交第一父（避免 `pull_request.base.sha` 停留在开 PR 时的旧基线），`run-bench.sh` 按预期基准清单逐个校验确实产出结果（漏跑/改名直接失败），`benchstat` 固定版本 `v0.0.0-20261209194708-331cfee220ce`（工作流与 `check-hub-benchmark-gate.ps1` 同步），PR 触发路径补充 `go.mod`/`go.sum`）。仍需压测环境实际执行 2h soak（写队列不堆积、内存稳定、HA 滞后收敛）、基于生产/独立安静环境的 benchstat 阈值冻结与生产滚动灰度。 |
+
+### 16.2 验证记录（2026-12-19，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `go test -count=1 ./corelib/sqlitex/`：ok（19.6s，Phase 1 阶段运行）。
+- hub/hubcenter `internal/store/sqlite` 全量非 stress 测试（Phase 1 阶段）：hub 222.480s exit 0；hubcenter 457.469s exit 0（跳过 10K/50K/100K 压力用例）。
+- `go test -count=1 -timeout 15m ./hub/internal/center/ ./hub/internal/llmservice/`：ok（2.623s / 5.440s，HB-1/HB-2）。
+- `go test -count=1 -timeout 8m -run "Ranking|Rankings" ./hub/internal/httpapi/`：ok（3.076s，CPU-10）。
+- `go test -count=1 -timeout 8m -run "Duration|Heartbeat|UserUsage|Ranking|Summarize" ./hub/internal/store/sqlite/`：ok（54.854s，CPU-10）。
+- `go test -count=1 -timeout 8m -run "TestHeartbeatLogTenantTimeIndexUsed" ./hub/internal/store/sqlite/`：ok（0.724s，P2-5 EXPLAIN 回归）。
+- `go test -count=1 -timeout 8m -run "TestHasQueuedMeteredGrantsWatermark" ./hub/internal/store/sqlite/`：ok（1.576s，P3-1 水位）。
+- `go test -count=1 -timeout 8m -run "Dispatch|Sweep" ./hub/internal/botmgmt/`：ok（1.006s，CPU-9）；`go test -count=1 -timeout 5m -run "Heartbeat" ./hub/internal/ws/`：ok（1.540s，DB-8）。
+- `go test -count=1 -timeout 8m -run "TestLLMRuntimeCache|TestSaveHubLLMPromptCacheConfigInvalidatesRuntimeCache|TestClearHubLLMPromptCacheHandlerPurgesRuntimeCache" ./hub/internal/httpapi/`：ok（73.790s，P3-2）。
+- `go test -count=1 -timeout 10m ./hubcenter/internal/ha/`：ok（3.156s，DB-9/HA-1/DB-10 回归）；`go test -count=1 -timeout 10m ./hubcenter/internal/hubs/`：ok（83.715s，HB-1/HB-3 回归）。
+- `go test -count=1 -timeout 8m -run "Sync|EmitSync|Cleanup|Expired" ./hubcenter/internal/skillmarket/`：ok（3.454s，HA-1 debounce/清理短路）。
+- `go test -count=1 -timeout 8m -run "TestHASyncOpRepo" ./hubcenter/internal/store/sqlite/`：ok（70.128s，DB-9/DB-10）；`go test -count=1 -timeout 8m -run "TestHASyncOpRepoRemoteBookkeepingBatch|TestHASyncOpRepoAppendRemoteIfMissing" ./hubcenter/internal/store/sqlite/`：ok（23.172s）。
+- 说明：期间一次 `go test ./hub/internal/httpapi/` 因工作区无关并发改动 `corelib/pptx/import_rich.go` 语法错误失败，该文件恢复后重跑通过；本次未修改该文件。
+
+### 16.3 本轮主要改动文件
+
+- hub：`internal/center/{service.go,token_bank.go,capability_inventory.go}`、`internal/llmservice/{registry.go,token_bank_grant.go}`、`internal/httpapi/{llm_runtime_cache.go,user_rankings_cache.go,user_rankings_handler.go}`、`internal/store/{store.go,llm_service_registry.go}`、`internal/store/sqlite/{migrations.go,repositories_stub.go,llm_service_registry.go,perf_regression_test.go,llm_service_registry_watermark_test.go}`、`internal/device/runtime.go`、`internal/ws/handlers_machine.go`、`internal/botmgmt/bot_dispatch.go`、`internal/app/bootstrap.go`。
+- hubcenter：`internal/hubs/{service.go,service_test.go,heartbeat_diff_test.go}`、`internal/ha/{service.go,remote_ops_batch_test.go}`、`internal/skillmarket/{ha_sync.go,store.go,store_auth.go}`、`internal/store/store.go`、`internal/store/sqlite/{ha_repo.go,repositories_stub.go,ha_batch_test.go}`。
+- 共用层 `corelib/sqlitex/` 与两服务 `provider.go` 兼容层已在工作区就绪（Phase 1 提交内容包括它们）。
+
+---
+
+## 17. 第二轮审查与修复记录（2026-12-19 `review/fix/optimize`）
+
+对 §16 未提交改动逐文件复审后，修复以下问题并补充回归测试：
+
+1. **接口注释错位**：`hub/internal/store/llm_service_registry.go` 中新增的 `LLMServiceRegistryWatermarkRepository` 原插在 `LLMServiceRegistryRepository` 文档注释与接口定义之间，导致原注释绑到 Watermark 接口、Repository 无注释；已把 Watermark 接口移到 Repository 接口之后并恢复注释归属。
+2. **心跳快速路径并发竞态（HB-1/HB-3）**：`registerHeartbeatHub` 的锁外快速路径原直接使用锁外读取的旧 `hub` 快照执行 `recordHubInstance`/`syncDomainRoutes`，并发管理员写或注册更新（含 HA 应用）后可能回写旧路由/旧 HA 快照或绕过禁用检查。现快速路径判定无变化后再 `GetByID` 复读一次：若行已变化或凭据/状态不再满足（secret 轮换、pending、disabled）则落回 `tenantAdminInventoryMu` 加锁慢路径，未变化才用最新行进入 `finishUnchangedHeartbeat`。同时修复注释中误写入的反斜杠转义。
+3. **HA 实例指纹缓存健壮性**：`recordHubInstance` 原来在 `AppendHubInstance`（void）失败后仍缓存指纹，且 `hubInstanceSyncFingerprint` 失败返回空串也会被缓存，导致 HA 追加失败后直到下次字段变化才重试。现新增可选接口 `hubInstanceErrorAppender`（`ha.Service.AppendHubInstanceError` 返回错误，原 void 方法保留兼容），仅追加成功后写缓存；空指纹不缓存。另在 `InvalidateHubAuth` 中清掉该 hub 的指纹，覆盖 HA 应用与本地写导致的陈旧快照/回退内容场景。
+4. **Token Bank 序号推进错误语义（HB-2）**：`ackDeliveredAutoSeqsFrom` 在 `AdvanceTokenBankAutoSeqCurrent` 失败时按“head 未知”处理返回 `-1`（不再返回旧正序号），并增加负序号入口保护；`runTokenBankAutoOnce` 仅在 `seq >= 0` 时更新本轮本地 `autoSeqs`，避免在未知 head 上继续扣款。
+5. **运行时缓存 COW 写放大（P3-2 优化）**：`llm_runtime_cache.go` 原每次写/失效都克隆 providers/services/promptConfig 三张 map；改为 `llmRuntimeCacheUpdate` 按需克隆（只克隆本次访问的 map，其余 map 与上一快照共享），保持 `atomic.Pointer` 无锁读语义。
+6. **排行榜批量身份解析回退（CPU-10）**：`mergeUserRankingRows` 增加 `batchIdentitiesLoaded` 标记，只有 `ListIdentitiesByUsers` 成功时才跳过 `GetByTenantIdentity` 回退（避免批量身份查询失败时漏解析绑定邮箱/手机）；手机账号统一用 `userRankingPhoneAccount` 归一化（容忍存储值带 `phone:` 前缀），与批量索引键保持一致。
+7. **HA 追加入口防御**：`appendOpPrepared` 补上 `entityType`/`entityID` 非空校验（原只有 `appendOp` 有）。
+8. **管理员清单 revision 稳定性（HB-1）**：`tenantAdminEmailsByTenant` 改为返回 `(map, ok)`；`tenantAdminInventoryRevision` 在 `ListAllTenantAdmins` 失败时返回 `adminRevision.current()`，不推进 revision/digest，避免瞬时读失败让无变化心跳看起来发生变化。
+
+### 17.1 新增测试
+
+- `hubcenter/internal/hubs/heartbeat_diff_test.go`：
+  - `TestHeartbeatFastPathFallsBackWhenRowChangedAfterUnlockedRead`：模拟首次解锁读取拿到旧行、复读拿到并发写入后的新行，验证心跳落到加锁慢路径并把更新写到最新行。
+  - `TestRecordHubInstanceFingerprintCache`：验证 HA 追加失败不缓存、成功后缓存复用、`InvalidateHubAuth` 后重新追加。
+
+### 17.2 验证记录（本轮）
+
+- `go vet ./hub/internal/store/ ./hub/internal/center/ ./hub/internal/httpapi/ ./hubcenter/internal/hubs/ ./hubcenter/internal/ha/`：通过。
+- `go test -count=1 -timeout 12m ./hubcenter/internal/hubs/`：ok（11.859s，全包，含新增 2 个测试）。
+- `go test -count=1 -timeout 10m ./hubcenter/internal/ha/`：ok（1.532s）。
+- `go test -count=1 -timeout 10m ./hub/internal/center/ ./hub/internal/llmservice/`：ok（1.784s / 2.070s）。
+- `go test -count=1 -timeout 15m ./hub/internal/httpapi/`：ok（892.709s，全包，确认排行榜/运行时缓存改动无其他回归）。
+- `go test -count=1 -timeout 15m ./hub/internal/httpapi/ -run 'TestPublicUserRankings|TestMyRanking|TestLLMRuntimeCache|TestSaveHubLLMPromptCacheConfigInvalidatesRuntimeCache|TestClearHubLLMPromptCacheHandlerPurgesRuntimeCache|TestUserRanking|TestSortUserRanking|TestAssignUserRanking|TestNormalizeUserRanking|TestGetUserRankings|TestLLMUsageReportPinsSystemUserOutsideRanking'`：ok（4.613s）。
+- `go test -count=1 -timeout 10m ./hub/internal/store/sqlite/ -run 'TestHasQueuedMeteredGrantsWatermark|TestHeartbeatLogTenantTimeIndexUsed'`：ok（0.721s）。
+- `go test -count=1 -timeout 10m ./hubcenter/internal/skillmarket/ -run 'Sync|EmitSync|Cleanup|Expired'`：ok（3.428s）。
+
+### 17.3 本轮额外改动文件
+
+- 除 §16.3 已列文件外：`hubcenter/internal/hubs/auth_cache.go`（`InvalidateHubAuth` 清理 hub 实例 HA 指纹）；`hubcenter/internal/hubs/heartbeat_diff_test.go`（新增回归测试）。
+
+---
+
+## 18. 第三轮推进（2026-12-19 继续完成未完成任务）
+
+按文档剩余项落地 P3-4（部分）、P3-5（部分）、P3-10（完成）：
+
+1. **P3-4 HA 自适应拉取间隔**：`hubcenter/internal/ha/syncer.go` 新增 `peerIdleState{streak, nextAt}` 与 `stateMu`/`nowFn`。`syncPeer` 仅在完整一轮未拉取到任何 op/快照且 backlog=0 时记为 idle（错误路径复位）；首次 idle 保持基础节奏，第 2 次起按 `interval` 倍增设置 `nextAt`（上限 `maxIdlePullInterval=60s`，原基础间隔 5s 生效为 10s→20s→40s→60s）；`syncAll` 通过 `peerSyncDue` 跳过未到期 peer；有 op 应用、快照追平或错误立即清零 streak 与 `nextAt`。
+2. **P3-4 载荷大小分档 gzip**：`hubcenter/internal/httpapi/ha_sync_handlers.go` 的 `writeJSONMaybeGzip` 改为：`< haGzipMinBytes(1KB)` 直接明文（含 `Vary: Accept-Encoding`）；`1KB–64KB` 使用 `gzip.BestSpeed`；`≥64KB` 使用默认压缩级别；gzip writer 按档位分池复用。原有小载荷 gzip 测试已改为断言小载荷不压缩，并新增中/大载荷 gzip 分档用例。
+3. **P3-4 同实体短时变更合并现状确认**：发送侧 `replacePendingPushOpLocked` 在入队时按 `(entity_type, entity_id)` 用更高版本 op 替换待发 op，`pushOpsToPeer` 发送前与 `HAOpsPullHandler` 响应前均调用 `CoalesceOps`（仅 LWW 实体、保留 append-only），本轮未改动语义，仅在文档中明确覆盖；超大单 op 的根本治理（SkillMarket 整库快照）仍属 P3-9 未完成项。
+4. **P3-5 序列化/解压/压缩池化**：
+   - `hubcenter/internal/ha/service.go`：`marshalPayload` 改用 `sync.Pool` 的 `bytes.Buffer` 与可重定向 sink 的池化 `json.Encoder`（去掉末尾换行保持与原 `json.Marshal` 字节一致），按 `haMarshalBufferMaxPoolCap(1MB)` 限制回池容量；`takePeerPushBatchBySize` 用同一套池化 encoder 的 `jsonEncodedSizePooled` 做精确计长（保留原 `json.Marshal` 语义与批大小上限，去掉 `pushMu` 临界区内的逐 op 分配）。
+   - `hubcenter/internal/httpapi/ha_sync_handlers.go`：池化 `bytes.Buffer`、`json.Encoder`（标准库 Encoder 无 `Reset`，新增 `haJSONEncoderSink` 重定向目标 buffer 实现复用）、`gzip.Writer`（BestSpeed/Default 两池）；`trimOpsToByteBudget` 使用 `jsonEncodedSizePooled`（`json.Marshal` 等价长度，不逐 op 分配新切片）。
+   - `hubcenter/internal/ha/syncer.go`：gzip 解压复用 `gzip.Reader`（`pooledGzipReader.reset`）与 `bytes.Buffer`（解压后 `json.Unmarshal`，保留原错误语义）。
+   - JSON 序列化均发生在写事务与锁外（`appendOp`/`appendSnapshotUpsertIfChanged` 先序列化再调用 `appendOpPrepared`/`AppendLocalWithVersion`）；大响应流式化未做。
+5. **P3-10 排行榜跳过无用量租户与刷新日志**：`RankingCache` 通过可选接口 `userUsagePresenceProbe.HasUserUsageInRange` 以最宽窗口（monthly）一次性探测租户是否有正 token 用量行或非空 user 心跳；无用量租户跳过 3 个周期的聚合，并直接写入空的 daily/weekly/monthly 缓存条目（请求不再落到按需计算）；探针出错时打印日志并回退原计算路径。`computeEntries` 返回查询计数，刷新日志输出 `refreshed entries for computed/total tenants (skipped idle, queries) in elapsed`。SQLite 实现 `sessionRepo.HasUserUsageInRange`：`user_usage_daily` 四类 token 合计 > 0 或 `machine_heartbeat_log` 在 `[start,end)` 有 `TRIM(user_id) <> ''` 的行。
+
+### 18.1 新增/更新测试
+
+- `hubcenter/internal/httpapi/ha_sync_handlers_test.go`：小载荷不压缩断言（原 gzip 用例调整）；新增 `TestHAOpsPullGzipsLargePayloadBySizeTier`（2KB/80KB 分档 gzip 并解码校验）。
+- `hubcenter/internal/ha/syncer_test.go`：`TestSyncPeerAdaptiveIdleBackoffAndReset`（首次不降频、第 2 次 2×→20s、`syncAll` 倒退期内零请求、错误复位）；`TestPullOpsDecompressesGzipAcrossPooledReaders`（8 并发复用解压池）。
+- `hubcenter/internal/ha/ha_serialization_test.go`：`TestMarshalPayloadMatchesJSONMarshalBytes`（含 HTML/引号/换行/中文载荷的字节与 hash 与 `json.Marshal` 一致）；`TestTakePeerPushBatchBySizeCountsEscapedPayloadJSON`（嵌套 JSON 引号/换行转义后精确计长，批不超预算且队列不丢 op）。
+- `hub/internal/httpapi/user_rankings_cache_test.go`：`TestRankingCacheSkipsIdleTenants`（空闲租户零聚合调用且写入 3 条空缓存）、`TestRankingCacheProbeErrorFallsBackToCompute`。
+- `hub/internal/store/sqlite/ranking_usage_probe_test.go`：`TestSessionRepositoryHasUserUsageInRange`（空租户、心跳窗口内外、跨租户、仅 token 增量用量）。
+
+### 18.2 验证记录（本轮）
+
+- `go vet ./hubcenter/internal/ha/ ./hubcenter/internal/httpapi/ ./hub/internal/httpapi/ ./hub/internal/store/sqlite/`：通过。
+- `go test -count=1 -timeout 5m -run "TestHAOpsPull|TestTrimOpsToByteBudget|TestHASnapshot" ./hubcenter/internal/httpapi/`：ok（0.855s）。
+- `go test -count=1 -timeout 5m -run "TestSyncPeerAdaptive|TestPullOpsDecompresses|TestTakePeerPushBatchBySize|TestEnqueuePushOp" ./hubcenter/internal/ha/`：ok（0.397s）。
+- `go test -count=1 -timeout 10m ./hubcenter/internal/ha/`：ok（2.963s，全包）；修正计长后复跑 `-run "TestMarshalPayloadMatches|TestTakePeerPushBatchBySize|TestSyncPeerAdaptive|TestPullOpsDecompresses"`：ok（0.463s）。
+- `go test -count=1 -timeout 10m -run "TestRankingCache|TestPublicUserRankings|TestMyRanking" ./hub/internal/httpapi/`：ok（1.328s）。
+- `go test -count=1 -timeout 10m -run "TestPublicUserRankings|TestMyRanking|TestUserRanking|TestSortUserRanking|TestAssignUserRanking|TestNormalizeUserRanking|TestGetUserRankings|TestRankingCache|TestLLMUsageReportPinsSystemUserOutsideRanking|TestLLMRuntimeCache" ./hub/internal/httpapi/`：ok（11.641s）。
+- `go test -count=1 -timeout 10m -run "TestSessionRepositoryHasUserUsageInRange|TestHeartbeatLogTenantTimeIndexUsed|TestSessionRepositorySummarizeUserDurations" ./hub/internal/store/sqlite/`：ok（19.502s）。
+- `go test -count=1 -timeout 10m ./hubcenter/internal/httpapi/`：全包仅 `TestAdminPageKeepsStyleAndScriptSplit` / `TestAdminPageSplitScriptOrder` 失败（两者读取 `hubcenter/web/admin/index.html` 与静态资源校验脚本/CSS 拆分契约；本轮改动文件与其无交集，未改动这些文件，其基线状态未进一步核实）；HA 相关用例均通过。
+
+### 18.3 本轮改动文件
+
+- `hubcenter/internal/ha/syncer.go`、`hubcenter/internal/ha/syncer_test.go`、`hubcenter/internal/ha/service.go`、`hubcenter/internal/ha/ha_serialization_test.go`。
+- `hubcenter/internal/httpapi/ha_sync_handlers.go`、`hubcenter/internal/httpapi/ha_sync_handlers_test.go`。
+- `hub/internal/httpapi/user_rankings_cache.go`、`hub/internal/httpapi/user_rankings_cache_test.go`。
+- `hub/internal/store/sqlite/repositories_stub.go`、`hub/internal/store/sqlite/ranking_usage_probe_test.go`。
+
+---
+
+## 19. 第四轮推进（2026-12-19 继续推进）
+
+1. **P3-9 HA-1 SkillHub 快照发射防抖**：`hubcenter/internal/skill/ha_sync.go` 的 `emitSync`/`runSyncEmission` 按 SkillMarket 同构加入 300ms 合并窗口与 `syncGen` generation 去重（`SkillStore.syncGen`），持续写入不再背靠背执行整份内存目录 dump；保留 panic 恢复与 pending 续跑语义。新增 `TestSkillHubEmitSyncDebouncesRapidWrites`（5 次突发 emit 只产生 1 次快照），既有 `TestSkillHubEmitSyncCoalescesConcurrentSnapshots` 通过。
+2. **P3-9 HA-1 `LoadSnapshot` 兑换卡改 ON CONFLICT upsert**：`upsertSnapshotRedeemCard` 改为单条 `INSERT INTO sm_credit_redeem_cards ... ON CONFLICT(id) DO UPDATE SET ... WHERE <等价条件>`，条件用 SQL 表达原 `shouldApplySnapshotRedeemCard` 语义：本地终态不可降级为 active、来包终态总是获胜、其余按 `MAX(issued_at, exported_at, redeemed_at, revoked_at)` 比较版本，版本相同用 `status || char(0) || exported_at || ...` 做平局比较；删除逐行 SELECT 与 Go 侧比对辅助函数。新增 `TestLoadSnapshotRedeemCardUpsertSemantics` 覆盖版本高低、终态不可降级、终态新覆盖、版本相同按状态/`exported_by` 平局裁决等 8 个用例。
+3. **P3-9 HA-1 `LoadSnapshot` 无变化写入跳过**：
+   - `sm_credits_transactions` 由 `INSERT OR REPLACE` 改为 `INSERT ... ON CONFLICT(id) DO UPDATE SET ... WHERE 任一字段 <> excluded`：所有字段 `NOT NULL DEFAULT ''` 故无 NULL 比较陷阱；既保留原 REPLACE 的覆盖语义（存在更新路径时仍能纠正），又让内容相同的行不再删除重插，避免每份快照把全部历史流水整行重写。
+   - `sm_admin_config`、`sm_auth_tokens`、`sm_sessions`、`sm_session_revocations` 由 `INSERT OR REPLACE` 改为 `ON CONFLICT DO UPDATE ... WHERE` 字段有差异才更新。
+   - `sm_users` 的 upsert `WHERE` 从 `excluded.updated_at >= sm_users.updated_at` 扩展为「严格更新，或时间戳相等且任一字段变化」，时间戳相等且内容相同不再重写整行。
+   - 新增 `TestLoadSnapshotNoopReloadSkipsWrites`：在 `sm_users`/`sm_credits_transactions`/`sm_admin_config`/`sm_credit_redeem_cards` 上挂触发器写计数，断言首次加载有写入、第二次相同快照重放 0 行写入。
+
+### 19.1 验证记录（本轮）
+
+- `go vet ./hubcenter/internal/skillmarket/ ./hubcenter/internal/skill/`：通过。
+- `go test -count=1 -timeout 5m -run "TestLoadSnapshotNoopReloadSkipsWrites|TestLoadSnapshotRedeemCardUpsertSemantics|TestCreditRedeem|TestSkillMarketLoadSnapshot" ./hubcenter/internal/skillmarket/`：ok（0.840s）。
+- `go test -count=1 -timeout 10m ./hubcenter/internal/skillmarket/`：ok（98.437s，全包）。
+- `go test -count=5 -timeout 5m -run TestSkillHubEmitSync ./hubcenter/internal/skill/`：ok（7.414s，5 次稳定）。
+- `go test -count=1 -timeout 5m ./hubcenter/internal/skill/`：ok（1.829s，全包，含 debounce 新测试）。
+- `go build ./hubcenter/...`：通过。
+- 流水表 SQL 由 `DO NOTHING` 调整为条件 `DO UPDATE ... WHERE` 后复跑：`go vet ./hubcenter/internal/skillmarket/ ./hubcenter/internal/skill/` 通过；定向用例（`TestLoadSnapshotNoopReloadSkipsWrites|TestLoadSnapshotRedeemCardUpsertSemantics`）ok（1.408s）；最终代码状态下复跑全包：`./hubcenter/internal/skillmarket/` ok（27.090s）、`./hubcenter/internal/skill/` ok（1.767s）、`go build ./hubcenter/...` 通过。
+
+### 19.2 本轮改动文件
+
+- `hubcenter/internal/skill/ha_sync.go`、`hubcenter/internal/skill/store.go`、`hubcenter/internal/skill/ha_sync_test.go`。
+- `hubcenter/internal/skillmarket/ha_sync.go`、`hubcenter/internal/skillmarket/redeem_card_snapshot_test.go`、`hubcenter/internal/skillmarket/snapshot_noop_test.go`。
+
+---
+
+## 20. 第五轮推进（2026-12-19 继续推进）
+
+1. **P3-9 HA-1 `LoadSnapshot` 其余表跳过无变化写入**：`hubcenter/internal/skillmarket/ha_sync.go`
+   - `sm_submissions`、`sm_ratings`、`sm_uploader_tiers`、`sm_pending_key_orders`、`sm_notification_sequences` 的 `ON CONFLICT ... WHERE excluded.updated_at >= local.updated_at` 扩展为「严格更新，或时间戳相等且任一业务字段不同」，相同快照重放不再重写。
+   - `sm_purchase_records`、`sm_api_keys` 原本无 `WHERE` 的表补「任一列与 `excluded` 不同」条件（对 `key_status`/`status`/`api_key_id`/`buyer_email`/`assigned_at` 的保护性 `CASE` 保持不变；仅当来包字段确有差异时才执行 UPDATE）。
+   - `sm_suite_purchases` 用 `CASE` 的有效新状态与本地状态比较，保护 `refunded` 不被回退的同时跳过无变化写入；`sm_problem_report_tombstones` 仅在 `deleted_at` 不同时更新。
+   - 新增/扩展 `snapshot_noop_test.go`：对 16 张表挂 INSERT/UPDATE/DELETE 触发器计数，断言首次加载有写入、相同快照重放 0 行写入；并新增 `TestLoadSnapshotUserEmailAliasIndex` 验证同邮箱（大小写不敏感）不同 id 的新旧裁决与别名映射。
+2. **P3-9 HA-1 `upsertSnapshotUser` 邮箱索引预取**：`LoadSnapshot` 开始处用一次 `SELECT id, email, updated_at FROM sm_users ORDER BY email COLLATE NOCASE, created_at` 构建 `snapshotUserIndex`（`email → id`，`id → {email, updated_at}`），替代每个快照用户一次的 `WHERE email = ? COLLATE NOCASE LIMIT 1`；同一事务内按写入/删除维护索引（新用户行可被后续行看到，被判旧的来包保留本地时间戳）。同邮箱别名接管、引用迁移、删除旧行、`userIDAliases` 映射语义不变。
+3. **P3-6 hub 心跳成功日志节流**：`hub/internal/center/service.go` 的 `sendHeartbeatWithUsers` 每次成功心跳原先无条件 `log.Printf("[center] heartbeat OK ... body_snippet=...")`（每 30 秒一次 + 最长 800 字节响应体）。现构造授权相关响应签名（`DigitalEmployeeAuthorization`、`DigitalEmployeeAuthorizations` 数量、排序后的 `Authorizations` key、`VisibilityLock`），仅当签名变化或距上次输出满 `heartbeatOKLogInterval = 10m` 时输出；新增纯函数 `heartbeatOKLogDue` 与 `TestHeartbeatOKLogDue`、`TestLogHeartbeatOKThrottlesUnchangedResponse`。
+4. **P3-5 HA 推送批次池化序列化**：`hubcenter/internal/ha/service.go` 的 `pushOpsToPeer` 将 `json.Marshal(map[string]any{"ops": ops})` 改为池化 `bytes.Buffer` + 池化 `json.Encoder` 编码结构体（单字段 `ops`，去掉编码器尾部换行；`defer putHAMarshalBuffer` 在请求完成返回后归还）。新增 `TestPushOpsToPeerSerializesPooledBodyLikeJSONMarshal` 用 `httptest` 捕获请求体，断言与旧 `json.Marshal` 输出逐字节一致且鉴权头保持。
+
+### 20.1 验证记录（本轮）
+
+- `gofmt -l`（本轮改动文件）：无输出。
+- `go build ./hubcenter/... ./hub/...`：通过。
+- `go vet ./hubcenter/internal/ha/ ./hubcenter/internal/skillmarket/ ./hub/internal/center/`：通过。
+- `go test -count=1 -timeout 10m ./hubcenter/internal/ha/`：ok（1.486s；加入新推送测试后复跑 2.325s）。
+- `go test -count=1 -timeout 10m ./hub/internal/center/`：ok（1.928s，全包）。
+- `go test -count=1 -timeout 10m ./hubcenter/internal/skillmarket/`：ok（47.115s，全包）。
+- 重复稳定性：`go test -count=3 -run "TestHeartbeatOKLogDue|TestLogHeartbeatOKThrottlesUnchangedResponse" ./hub/internal/center/` ok（0.328s）；`go test -count=3 -run "TestLoadSnapshotNoopReloadSkipsWrites|TestLoadSnapshotUserEmailAliasIndex|TestLoadSnapshotRedeemCardUpsertSemantics" ./hubcenter/internal/skillmarket/` ok（0.541s）。
+
+### 20.2 本轮改动文件
+
+- `hubcenter/internal/skillmarket/ha_sync.go`、`hubcenter/internal/skillmarket/snapshot_noop_test.go`。
+- `hub/internal/center/service.go`、`hub/internal/center/heartbeat_log_test.go`。
+- `hubcenter/internal/ha/service.go`、`hubcenter/internal/ha/ha_serialization_test.go`。
+
+---
+
+## 21. 第六轮推进（2026-12-19，推进剩余项）
+
+本轮按用户要求推进剩余任务：P3-9 HA-1 增量与排除、P3-4/P3-5 大响应流式化与超大单 op 瘦身、P2-2 薄适配、P2-5 报表读池/查询超时、P2-6 配置示例、P2-7 分片清单接口、P3-3 后台调度、P3-6 高频日志采样、P3-7 驱动评估；P3-2 按用户要求暂不动 `serviceRegistryMu`。
+
+1. **P3-9 HA-1 SkillMarket 实体增量与排除表**（`hubcenter/internal/skillmarket/ha_delta.go`、`ha_sync.go`、`store.go`、`apikey_service.go`、`notification_service.go`）
+   - 新增 `sm_ha_changes` 变更日志表：由各实体表上的 AFTER INSERT/UPDATE/DELETE 触发器写入 `(entity_type, entity_id, op, seq)`；回放期间通过 `sm_ha_apply_guard` 抑制触发器写入，避免应用远端快照产生回声；`LoadSnapshot` 补齐触发器/日志表初始化并兼容已存在数据库。
+   - 增量采用 debounce 窗口内收集变更日志生成部分快照（`collectSnapshotDelta`）与白名单删除（`applySnapshotDelete`），保持原 `EntitySkillMarketSnapshot` 类型与版本顺序；仅在 recorder 成功确认后消费变更日志（`AppendSkillMarketSnapshotError`），失败保留日志待下次重试。
+   - `Snapshot`/`DumpSnapshot`/`CountSnapshotRecords` 明确排除 `sm_sessions`、`sm_auth_tokens`、`sm_session_revocations`：这三类高频小对象不跨节点复制，增量跳过、删除不传播；`LoadSnapshot` 仍兼容旧完整快照（旧快照里的这些表仍可加载或被忽略）。
+   - 此前轮次的 `LoadSnapshot` 全表无变化跳过与 `upsertSnapshotUser` 邮箱索引预取继续生效；测试 `auth_service_test.go` 在测试库补种子变更日志、`store_test.go` 测试库 `SetMaxOpenConns(1)` 避免 `:memory:` 多连接各自独立库；新增 `ha_delta_test.go`。
+2. **P3-9 HA-1 SkillHub 增量快照**（`hubcenter/internal/skill/ha_sync.go`、`store.go`）
+   - `Snapshot` 增加 `Delta`、`DeletedSkills`、`DeletedSuites`、`DeletedSuiteVersions`、`DeletedRatings`；新增 `diffSkillSnapshots`/`applyDeltaSnapshot`/`rememberSyncBaseline`，`LoadSnapshot` 对带 `Delta` 的快照走增量应用，对旧完整快照保持原路径；新增 `ha_delta_test.go`。
+   - 兼容风险：新旧协议混跑期间 leader 若先升级可能发送旧 follower 不认识的字段/增量语义；灰度顺序为**先升级所有 follower，再升级 leader**（与 §7 一致）。
+3. **P3-4/P3-5 大响应流式化与超大单 op 瘦身**（`hubcenter/internal/httpapi/ha_sync_handlers.go`）
+   - 池化 `json.Encoder` 的 sink 由 `*bytes.Buffer` 改为 `io.Writer`，新增 `getHAJSONWriterEncoder`；保留 `getHAJSONEncoder` 兼容。
+   - 新增 `writeJSONStreamMaybeGzip(w, r, status, estimatedBytes, payload)`：直接以 `json.Encoder` 流式写到 response/gzip（`bufio` 32KiB），按估计大小选 `<1KiB` 明文、`<64KiB` `BestSpeed`、`>=64KiB` Default 池；编码错误只记录日志（header 已写）。
+   - `trimOpsToByteBudgetWithSize` 返回保留 ops 的编码字节总数（`trimOpsToByteBudget` 委托保持测试兼容）；`HAOpsPullHandler` 用 `opsEncodedBytes+256`、`HASnapshotPullHandler` 用 `len(PayloadJSON)+512` 估计大小选择流式 gzip 档位。
+   - 超大单 op 瘦身由 HA-1 增量快照与排除会话/token 对象共同实现（SkillHub 增量 + SkillMarket 增量白名单）；旧版本混跑期首次全量快照仍可能较大，依赖灰度顺序。
+4. **P2-2 BillingWriteBatcher 薄适配**（`corelib/sqlitex/domain_batcher.go`、`hubcenter/internal/llmservice/write_batcher.go`、`write_batcher_test.go`）
+   - 新增泛型 `sqlitex.DomainBatcher[T,R]`/`DomainBatchFunc`：队列/flush 窗口聚合/逐调用方结果回执/15s flush 超时/`writeMu` 并发串行化/队列满同步回退/panic 隔离与结果数量不匹配错误；`defaultFlushTimeout` 复用同包 `batcher.go` 常量。
+   - `BillingWriteBatcher` 只保留 `writer` 与 `core`：`runBatch` 维持 `WriteBillingBatch(ctx, usages, attempts)` 原契约，`inserted` 按 attempt 位置回填，保留 `errBillingBatchWriterMissing`/`errBillingBatchResultMismatch`/`errBillingBatchWriterPanicked`；`writeUsage`/`writeAttempt` 签名与 nil 行为不变。
+   - 资金路径谨慎：`hubcenter/internal/store/sqlite/llm_billing_batch_repo.go` 的 `WriteBillingBatch` 事务/重试语义未改（仍显式 BeginTx/Commit），避免 `WithImmediateTx` 在 commit 返回 busy 时重试带来资金写入歧义。
+5. **P2-5 报表独立只读池与统一查询超时**
+   - `corelib/sqlitex/config.go` 新增 `ReportReadOpenConns`/`ReportReadIdleConns`（默认 idle 跟随 open；`MemoryBudgetBytes` 计入 report 连接）；`provider.go` 新增 `Provider.Report *sql.DB`（仅 `ReportReadOpenConns>0` 时打开，`Close` 关闭）。
+   - 新增 `corelib/sqlitex/query_timeout.go`：`DefaultQueryTimeout=30s`、`WithQueryTimeout(ctx, timeout)`（已有 deadline 保持）。hub 配置默认 `report_read_open_conns=4`/`idle=2`，hubcenter 默认 2/1，bootstrap 均传入 Provider。
+   - hub `LLMUsageReportRepository` 使用报表池作为读连接并对 `LLMUsageReportImported`/`LoadLLMUsageReportRows`/`AggregateLLMUsageUserTotals` 加 `WithQueryTimeout`；`NewRouterWithReadDB` 新增 `hubReportDB` 参数（`NewRouter` 传 nil，bootstrap 传 `provider.Report`），router fallback 到 `hubReadDB`；新增 `hub/internal/httpapi/query_timeout.go` 包裹 `usage-report`/`usage-reconciliation`/`cloud-workspaces/audit/export`。
+   - 迁移新增 `idx_llm_usage_report_sources_scope ON llm_usage_report_sources(tenant_id, scope, hour)`；entries 走既有 `idx_llm_usage_report_entries_scope`，provider_multipliers/pricing 走既有 covering key 索引（尝试新增的未被 SQLite 查询计划选用的索引已移除）；新增 `TestLLMUsageReportAggregateQueriesUseReportIndices` 断言无 `SCAN llm_usage_report_`。
+6. **P2-7 HB-1 分片清单接口**
+   - hub 新增 `hub/internal/center/inventory_shard.go`：`inventory_sharded` 标记、`shardedCapabilities`（去掉 3 个 email 列表 + marker）、`inventoryShardChunks`（JSON→gzip BestSpeed→base64 切 512KiB 片，digest 取 caps 内或重算）、`uploadInventoryShards` 顺序 POST。`sendHeartbeatWithUsers` 在心跳载荷 >32KiB 时先上传分片，全部 2xx 后发送瘦身心跳；任何上传失败回退完整 legacy payload，保证旧 hubcenter 兼容。
+   - hubcenter 新增 `POST /api/hubs/{id}/inventory`（`hubcenter/internal/httpapi/hub_inventory_handler.go`）：先 `VerifyHubSecret`，分片暂存（4MiB body、512KiB chunk、64 片、16MiB compressed、64MiB raw、10 分钟过期清理），齐片后拼接/可选 gzip 解压/JSON 解析/`ApplyHubInventory`；路由在心跳路由后注册。
+   - hubcenter `hubcenter/internal/hubs/inventory_shard.go`：`CapabilityInventoryDigest` 与 hub 同算法；`ApplyHubInventory` 校验 digest、锁内重新鉴权、管理员 revision 规则、完整 caps 落库、必要时同步用户/管理员清单、相同 JSON 幂等返回；`mergeShardedHeartbeatCapabilities` 合并 stored inventory、剥离 marker、恢复 email 列表与缺失的 count/revision；若 stored 缺 inventory 则 `skipInventorySync=true` 防止误删。新增两侧 `inventory_shard_test.go`。
+7. **P3-3 后台循环统一调度**
+   - 新增 `corelib/bgsched`：`Scheduler` 单 goroutine+单 timer 驱动任务，支持 `Interval`、`InitialDelay` 错峰、按任务名确定性 `Jitter`、`Window` 本地时间窗（含跨夜与 `NextOpen`）、`Skip` 空转短路探针、panic 隔离、`Stats`；`Run(ctx)` 随 ctx 退出。新增 `scheduler_test.go`。
+   - hubcenter：`background_scheduler.go` 将 expired-cleanup（5m）、db-maintenance（1m，启动后延迟 3s 错峰）、route-reconciliation（6h，延迟 2m）、ha-history-prune（配置 interval，延迟 5s）合并为一个 scheduler；`llm_init.go` 将 token-bank-cache-reconcile（启动执行+30m）与 llm-binding-cleanup（1m）合并为一个 scheduler，删除旧 ticker goroutine。
+   - hub：`app.go` 将 knowledge-share-expiry（1h）与 billing-outbox-retention（24h，延迟 2m+jitter）合并；`bootstrap.go` 将 official-billing-reconcile（1m，延迟 4s）与 llm-registry-maintenance（5m，延迟 9s）合并进一个 scheduler。
+   - 评审保留的循环：HA prober/syncer、llm usage/token bank ledger flush、provider monitor、ranking cache 等具有独立退避/事件通知/状态机，未强行合并。
+8. **P3-6 高频日志采样/节流**
+   - 新增 `corelib/lograte`：`Limiter.Allow(key, interval)` 首条必出、窗口内重复丢弃、按 key 过期清理与条目上限；新增 `limiter_test.go`。
+   - hub `internal/center/service.go`：ve 授权降级拒绝（10m/baseURL）、user usage sync 失败（5m/baseURL）、邀请码 reconcile 失败（5m）、邀请码 sync 失败（5m/method+baseURL）改为限频日志。
+   - hubcenter `internal/ha/syncer.go`：op log gap、快照追平失败、无快照头、apply pulled ops 失败、响应体过大反复日志按节点/序列/limit 限频。
+   - 既有节流继续生效：hub 心跳成功日志、ws 机器心跳日志、HB-2 pass 日志、coalescer 失败日志。
+   - P3-6 仍标 🟡 的唯一剩余项：诊断 failure event 仍同步 `Create`（写量低、失败需立即可见，未改为批写）。
+9. **P2-6 配置示例**
+   - `hub/configs/config.example.yaml` 与 `hubcenter/configs/config.example.yaml` 的 `database` 段补充 `report_read_open_conns`/`report_read_idle_conns`、`batch_flush_ms`/`batch_max_size`/`batch_queue_size`、`cache_size_kb`/`mmap_size_bytes`、`checkpoint_interval_sec`/`checkpoint_truncate_every`、`coalesce_flush_ms`/`coalesce_max_batch` 示例值与 P2-6 说明注释（仅示例文件，未改生产 `config.yaml`）。数值待 Phase 0 生产基线后定参。
+10. **P3-7 驱动评估结论**
+    - 在独立临时模块（不修改主模块 `go.mod`/`go.sum`）用相同表结构、索引与 pragma（WAL、synchronous=NORMAL、cache_size=-16384、max open conns=1，50k 行种子）对比 `modernc.org/sqlite v1.46.1` 与 `github.com/mattn/go-sqlite3 v1.14.47`（Windows amd64、gcc、CGO_ENABLED=1、`-benchtime=300ms -count=2`）：
+
+| 基准（每次操作） | modernc | cgo (go-sqlite3) | 观察 |
+|---|---|---|---|
+| PointSelect（主键点查） | 13.89–13.99µs | 10.56–11.08µs | cgo 快约 20% |
+| SingleUpdate（单行 UPDATE） | 13.01–13.39µs | 9.60–9.65µs | cgo 快约 28% |
+| RangeAggregate（索引范围 GROUP BY） | 2.41–2.74ms | 1.93–2.39ms | 波动较大，cgo 约 10%–25% 快 |
+| BatchInsert（50 行事务批写） | 3.03–3.45ms | 2.49ms（另一次离群 571ms） | 噪声大，cgo 无明显数量级优势 |
+
+    - 结论：主基准下 cgo 仅约 10%–30% 优势，范围/批写受 WAL/磁盘/AV 抖动影响显著，未达到替换 modernc 纯 Go 驱动的收益门槛；反而需要承担 CGO 工具链、Windows 交叉编译、`gcc` 构建与安全维护成本。**主线继续使用 `modernc.org/sqlite`，不切换**；若 Phase 0 生产 pprof 显示 SQLite CPU 为绝对主导，再在独立环境用 benchstat 冻结基线并评估 cgo 条件构建的灰度方案（不在主线直接替换）。
+11. **P3-2**：按用户要求保持现状（`serviceRegistryMu` 不按租户分片，避免破坏锁顺序契约：账务 stripe / `tokenBankGrantMu` / `serviceRegistryMu`）；`globalLLMRuntimeCache` 原子快照已在上一阶段完成。
+12. **Phase 0/4**：生产 pprof、2h soak、benchstat 门禁与滚动灰度仍需生产/独立基准环境，本机无法完成（用户已确认）。
+
+### 21.1 新增/更新测试
+
+- `corelib/bgsched/scheduler_test.go`：任务运行、panic 隔离、Skip 空转短路、参数校验、时间窗 Contains/NextOpen、确定性 Jitter。
+- `corelib/lograte/limiter_test.go`：首条放行、窗口内丢弃、独立 key、时钟推进、nil/零间隔、条目上限。
+- `hubcenter/internal/skillmarket/ha_delta_test.go`、`hubcenter/internal/skill/ha_delta_test.go`：增量快照、删除白名单、排除表与兼容加载。
+- `hubcenter/internal/hubs/inventory_shard_test.go`、`hub/internal/center/inventory_shard_test.go`：完整清单落库/瘦心跳合并、digest 不匹配拒绝、缺库存标记、分片 gzip+base64 往返与上传校验。
+- `hubcenter/internal/llmservice/write_batcher_test.go` 更新为通过 `sqlitex.DomainBatcher` 控制窗口/批大小，并保留并发 flush 使用 `writeAttempt`。
+- `hub/internal/store/sqlite/perf_regression_test.go` 新增 `TestLLMUsageReportAggregateQueriesUseReportIndices`。
+
+### 21.2 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt`（本轮修改目录/文件）：无输出。
+- `go build ./corelib/bgsched/ ./corelib/lograte/ ./corelib/sqlitex/ ./hub/... ./hubcenter/...`：通过。
+- `go vet ./corelib/bgsched/ ./corelib/lograte/ ./corelib/sqlitex/ ./hub/internal/app/ ./hub/internal/center/ ./hub/internal/config/ ./hub/internal/httpapi/ ./hubcenter/internal/app/ ./hubcenter/internal/config/ ./hubcenter/internal/ha/ ./hubcenter/internal/hubs/ ./hubcenter/internal/httpapi/ ./hubcenter/internal/llmservice/`：通过。
+- `go test -count=1 -timeout 12m ./corelib/bgsched/ ./corelib/lograte/ ./hubcenter/internal/app/ ./hub/internal/app/ ./hub/internal/center/ ./hubcenter/internal/ha/ ./hub/internal/config/ ./hubcenter/internal/config/ ./hubcenter/internal/llmservice/`：ok（0.717s / 1.224s / 171.961s / 1.070s / 2.054s / 1.679s / no test files / 0.918s / 22.375s）。
+- `go test -count=0 ./hub/internal/httpapi/ ./hubcenter/internal/httpapi/ ./hub/internal/store/sqlite/ ./hubcenter/internal/store/sqlite/ ./hub/internal/ws/ ./hub/internal/device/`：全部测试二进制编译通过。
+- `go test -count=1 -timeout 10m ./hubcenter/internal/httpapi/ -run 'TestHAOpsPull|TestHASnapshotPull|TestTrimOpsToByteBudget|TestHAOpsApply|TestHubInventory|TestHubHeartbeat|TestHAInventory'`：ok（1.200s）。
+- `go test -count=1 -timeout 10m ./hubcenter/internal/hubs/ -run 'TestApplyHubInventory|TestMergeSharded|TestInventoryShard|TestHeartbeat|TestSyncHub'`：ok（2.131s）；此前 `-run 'TestHeartbeat|TestCapabilities|TestSyncHub'` 全量 ok（58.528s）。
+- `go test -count=1 -timeout 10m ./hub/internal/ws/ ./hub/internal/device/ -run 'TestHeartbeat|TestTokenUsage|TestUpsert|TestMarkOnline'`：ok（0.307s / 0.308s）。
+- `go test -count=1 -timeout 5m ./hub/internal/httpapi/ -run 'TestLLMUsageReport|TestUsageReconciliation|TestAdminCloudWorkspaceAuditExport'`：ok（2.006s）。
+- 收尾修复后复跑：`go test -count=1 -timeout 8m ./corelib/bgsched/ ./corelib/lograte/ ./corelib/sqlitex/` ok（0.749s / 0.746s / 2.831s，含新增 `TestReportPoolIsQueryOnlyAndServesReads` 与 scheduler Skip panic 用例）；`go test -count=1 -timeout 8m ./hubcenter/internal/skillmarket/ -run 'TestDumpSnapshotExcludes|TestEmitSyncEmitsOnlyChangedRows|TestLoadSnapshotAppliesDeletes|TestDeltaSnapshot|TestLoadSnapshotNoop|TestLoadSnapshotUserEmailAliasIndex'` ok（1.908s）；`go build ./corelib/... ./hubcenter/internal/skillmarket/` 通过。
+- 本轮功能包定向测试：`./hubcenter/internal/skillmarket/` 全包 ok（63.387s）；`./hubcenter/internal/skill/` 全包 ok（2.726s）；`./corelib/sqlitex/ -run TestWithImmediateTxRetriesWhileBusy` ok（4.033s）；`./hubcenter/internal/llmservice/ -run TestBillingWriteBatcher` ok（0.469s）；`./hubcenter/internal/store/sqlite/ -run TestWriteBillingBatch` ok（14.925s）；`./hub/internal/store/sqlite/ -run 'TestLLMUsageReport|TestLLMUsageUserTotals|TestHeartbeatLogTenantTimeIndexUsed|TestViewerTokensTokenHashIndexUsed'` ok（14.209s）；`./hubcenter/internal/ha/` 全包 ok（1.544s）；`./hub/internal/center/` 全包 ok（2.600s）。
+- 说明：本机 `corelib/sqlitex` 的 `TestWithImmediateTxRetriesWhileBusy` 属既有 timing 敏感用例，曾偶发超时一次，重跑通过；`hubcenter/internal/httpapi` 全包仍存在与本计划无交集的静态拆分契约用例失败（基线未核实），本轮未改动相关静态资源。
+
+### 21.3 本轮改动文件
+
+- 新增：`corelib/bgsched/scheduler.go`、`corelib/bgsched/scheduler_test.go`、`corelib/lograte/limiter.go`、`corelib/lograte/limiter_test.go`、`corelib/sqlitex/domain_batcher.go`、`corelib/sqlitex/query_timeout.go`、`corelib/sqlitex/report_pool_test.go`、`hub/internal/center/inventory_shard.go`、`hub/internal/center/inventory_shard_test.go`、`hub/internal/httpapi/query_timeout.go`、`hubcenter/internal/hubs/inventory_shard.go`、`hubcenter/internal/hubs/inventory_shard_test.go`、`hubcenter/internal/httpapi/hub_inventory_handler.go`、`hubcenter/internal/app/background_scheduler.go`、`hubcenter/internal/skillmarket/ha_delta.go`、`hubcenter/internal/skillmarket/ha_delta_test.go`、`hubcenter/internal/skill/ha_delta_test.go`、`hubcenter/internal/hubs/heartbeat_diff_test.go` 等。
+- 修改：`corelib/sqlitex/{config.go,provider.go}`；`hub/internal/config/config.go`、`hub/internal/app/{bootstrap.go,app.go}`、`hub/internal/httpapi/router.go`、`hub/internal/store/sqlite/{llm_usage_reports.go,repositories_stub.go,migrations.go,perf_regression_test.go}`、`hub/internal/center/service.go`、`hub/internal/center/capability_inventory.go`、`hubcenter/internal/config/config.go`、`hubcenter/internal/app/{bootstrap.go,llm_init.go,token_bank_ledger_sync.go,db_maintenance.go}`、`hubcenter/internal/hubs/service.go`、`hubcenter/internal/httpapi/{router.go,ha_sync_handlers.go}`、`hubcenter/internal/llmservice/{write_batcher.go,write_batcher_test.go}`、`hubcenter/internal/ha/{service.go,syncer.go}`、`hubcenter/internal/skillmarket/{ha_sync.go,store.go,apikey_service.go,notification_service.go,auth_service_test.go,store_test.go}`、`hubcenter/internal/skill/{ha_sync.go,store.go,ha_sync_test.go}`、`hub/configs/config.example.yaml`、`hubcenter/configs/config.example.yaml`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动（guiapp、corelib/pptx、hubcenter/web 等）；未修改生产 `config.yaml` 与任何生产凭据。
+
+## 22. 第七轮推进（2026-12-19，收尾 P3-6 与 P2-8 剩余项）
+
+本轮完成第六轮遗留的两项收尾；P3-2 仍按用户要求未动 `serviceRegistryMu`，P2-6 数值调参仍待 Phase 0 生产基线，Phase 0/4 受环境限制未做。已知边界仍在文档中保留：HA 单个 op 超过 `haMaxSignedBodyBytes`（128MiB）的推送/拉取上限依赖 HA-1 增量快照避免，本轮未新增分块传输。
+
+1. **P3-6 诊断 failure event 改批写**（`hub/internal/diagnostics/failure_logs.go`、`hubcenter/internal/diagnostics/failure_logs.go`、两服务 `internal/store/sqlite/repositories_stub.go`）
+   - `FailureEventRecorder.Record` 不再同步 `Create`：事件进入内存队列，250ms 窗口（`failureEventBatchWindow`）触发定时刷写，单次事务按 256 条分块（`failureEventBatchChunk`）；调用方不等待 SQLite，突发失败事件合并成批量写事务。
+   - 新增 `FailureEventBatchCreator` 可选接口，两服务 SQLite `failureEventLogRepo.CreateBatch` 在单个 `WithImmediateTx` 事务内用 prepared statement 批量插入 `failure_event_logs`（整批原子，任何一行失败整批回滚）；仓储未实现该接口时回退逐行 `Create`，失败时只重试失败行及其后行，避免已写入行主键重复。
+   - 失败批次保留在队列中、2s 后重试（`failureEventRetryDelay`）；写失败日志用 `lograte` 按 30s 限频；队列上限 4096（溢出丢弃并计数，1 分钟限频告警）；新增 `Stats()`（recorded/pending/batches/flushed/failed_batches/dropped）。
+   - `RecordSync` 保留同步写入供一次性 recorder 使用（`hub/internal/httpapi/user_referral_handlers.go` 的推荐奖励失败记录改用 `RecordSync`，语义仍是请求内立即落库）；`Flush(ctx)` 供显式刷写与测试；`Close(ctx)` 停止定时器并刷写（之后 `Record` 回退同步写）。
+   - 优雅退出：hub `App.Close()` 在 `hub/cmd/hub/main.go` HTTP `Shutdown` 后调用以刷写缓冲；hubcenter `App.Close()` 在关闭 `Provider` 前调用 `FailureEventRecorder.Close`。`hub/internal/httpapi/router.go` 为 cloudworkspace 单独构造的记录器未接入 `App.Close()`，优雅退出与非优雅退出均依赖 250ms 定时器刷写，进程退出时最多损失最后一个窗口（中心服务记录器已由 `App.Close()` 刷写）；若与定时器刷写并发，`Close` 的 `flushMu` 串行化保证仍有最后一次重试机会。
+   - event ID 改为进程内严格递增（`nextFailureEventID` CAS），避免同一时钟刻度生成重复主键导致整批事务反复失败；`DetailsJSON` 仍缺省为 `{}`。
+2. **P2-8 独立诊断指标导出与应急关闭说明**
+   - 新增全局管理员端点 `GET /api/admin/center/token-bank-auto/stats`（`hub/internal/httpapi/token_bank_handlers.go` 的 `GetCenterTokenBankAutoStatsHandler`，路由与 `/api/admin/center/status` 同样使用 `requireGlobalAdminAllowTenantQuery`），返回：
+     - `stats`: `passes` / `confirms` / `debits` / `registry_loads`（`center.Service.TokenBankAutoStats()` 已有计数首次获得 HTTP 导出）；
+     - `settings`: `enabled` / `max_per_withdraw_micro` / `service_group_id`（与 `GET /api/token-bank/auto` 同口径的当前生效值，含缺省值）。
+   - 应急关闭开关说明：
+     - 开关文档为系统设置 key `token_bank_auto_withdraw`（`system_settings` 表，值存于 `value_json` 列）。应急关闭写入 `{"enabled":false}`（保留其它既有字段，如 `service_group_id`），例如：
+       `INSERT INTO system_settings (key, value_json, updated_at) VALUES ('token_bank_auto_withdraw', '{"enabled":false}', strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at;`
+       写入后可通过新端点确认 `settings.enabled=false`。
+     - 生效范围：下一轮心跳后台 `runTokenBankAutoOnce` 与准入缺口 `PullTokenBankForAdmissionShortfall` 都会读取该设置并在 `enabled=false` 时跳过自动补款/自动补足（设置读取或解析失败时自动路径同样不执行）；已经发起的 HubCenter 确认/扣款不被中断；手动提取 `POST /api/token-bank/withdraw` 不检查该开关、仍可用。
+     - 恢复：把文档改回 `{"enabled":true,...}`（或删除该行，缺省文档默认开启；仅缺 `enabled` 字段会被解析为关闭，恢复时需显式写 `true`）。
+     - 辅助限流：`PUT /api/token-bank/auto` 只修改本机单次自动提现上限 `max_per_withdraw_micro` 并保留文档其它字段（不会改变 `enabled`），不是应急关闭开关。
+
+### 22.1 新增/更新测试
+
+- `hub/internal/diagnostics/failure_logs_test.go`、`hubcenter/internal/diagnostics/failure_logs_test.go`：40 条事件合并为 1 次事务（`batches=1`）；300 条事件跨 256 分块（2 批）且 ID 唯一；定时窗口自动刷写（3 条 1 批）；批次失败保留 5 条等待重试且成功后不重复写入；无批量接口仓储逐行回退（第 2 行失败后只重试剩余 3 行、无重复）；`RecordSync` 立即写与 `Close` 后 `Record` 回退同步写。
+- `hub/internal/store/sqlite/failure_logs_batch_test.go`、`hubcenter/internal/store/sqlite/failure_logs_batch_test.go`：`CreateBatch` 批量插入 3 行（跳过 nil、空批 no-op）；重复主键整批回滚不留部分行。
+- `hub/internal/httpapi/token_bank_auto_stats_test.go`：stats 含 4 个计数键；`settings.enabled=false` 与上限/分组回显；切换 `enabled=true` 后回显更新；nil centerSvc 返回 503。
+- `hub/internal/httpapi/admin_middleware_test.go`：管理员路由矩阵补充 `GET /api/admin/center/token-bank-auto/stats`（租户管理员 403）。
+- 更新 `hub/internal/cloudworkspace/gc_test.go`：调用 `svc.Failures.Flush(ctx)` 后再断言 failure log 行（原先依赖同步落库）。
+
+### 22.2 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -l`（本轮改动 Go 文件）：无输出（已格式化）。
+- `go build ./hub/... ./hubcenter/...`：通过。
+- `go vet ./hub/internal/diagnostics/ ./hub/internal/store/sqlite/ ./hub/internal/httpapi/ ./hub/internal/cloudworkspace/ ./hub/internal/app/ ./hub/cmd/hub/ ./hubcenter/internal/diagnostics/ ./hubcenter/internal/store/sqlite/ ./hubcenter/internal/app/`：通过。
+- `go test -count=1 -timeout 5m ./hub/internal/diagnostics/ ./hubcenter/internal/diagnostics/`：ok（1.197s / 0.745s）。
+- `go test -count=1 -timeout 5m -run 'TestFailureEventLogRepoCreateBatch' ./hub/internal/store/sqlite/`：ok（0.518s）；`./hubcenter/internal/store/sqlite/`：ok（0.337s）。
+- `go test -count=1 -timeout 8m ./hub/internal/cloudworkspace/`：ok（40.388s）。
+- `go test -count=1 -timeout 8m -run 'TestCenterTokenBankAutoStats' ./hub/internal/httpapi/`：ok（4.174s）。
+- `go test -count=1 -timeout 10m -run 'TestTenantAdminSystemSettingsAreTenantScoped' ./hub/internal/httpapi/`：ok（1.461s）。
+- `go test -count=1 -timeout 5m ./hub/internal/app/`：ok（0.836s）；`go test -count=1 -timeout 12m ./hubcenter/internal/app/`：ok（38.514s，全包）；`go test -count=1 -timeout 8m ./hubcenter/internal/ha/`：ok（1.578s）。
+- `go test -count=1 -timeout 10m -run 'TestReconcileUserReferralRewards|TestWriteReferral' ./hub/internal/httpapi/`：ok（1.750s）；`go test -count=1 -timeout 5m -run 'TestReferralRegistrationKeepsSuccessWhenRewardProcessingFails' ./hub/internal/httpapi/`：ok（1.236s）；`go test -count=1 -timeout 10m -run 'TestCloudWorkspace|TestAdminCloudWorkspace|TestUserReferral' ./hub/internal/httpapi/`：ok（23.502s）。
+- 说明：本轮未跑 `hub/internal/httpapi` 与 `hubcenter/internal/httpapi` 全包（前者全量约 15 分钟，后者存在与本计划无关的静态拆分契约用例失败且基线未变）；未重跑两服务 `internal/store/sqlite` 全量（约 4–8 分钟）。
+
+### 22.3 本轮改动文件
+
+- hub：`internal/diagnostics/{failure_logs.go,failure_logs_test.go}`、`internal/store/sqlite/{repositories_stub.go,failure_logs_batch_test.go}`、`internal/httpapi/{token_bank_handlers.go,router.go,user_referral_handlers.go,token_bank_auto_stats_test.go,admin_middleware_test.go}`、`internal/cloudworkspace/gc_test.go`、`internal/app/{app.go,bootstrap.go}`、`cmd/hub/main.go`。
+- hubcenter：`internal/diagnostics/{failure_logs.go,failure_logs_test.go}`、`internal/store/sqlite/{repositories_stub.go,failure_logs_batch_test.go}`、`internal/app/{app.go,bootstrap.go}`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产 `config.yaml` 与任何生产凭据；`go.mod`/`go.sum` 未改动。
+
+## 23. 第八轮推进（2026-12-19，P2-9 路由批量写入、HB-1 端到端验证与 P0-3 本机基准）
+
+本轮完成三项：补齐 P2-9 中“路由表写入改走批处理”的缺口；为 P2-7 的分片清单接口补 HTTP 端到端测试与两侧摘要固定向量；按 Phase 0 P0-3 采集本机 SQLite 基准。P3-2 仍按用户要求未动 `serviceRegistryMu`；P3-1 读路径不可变快照因返回对象会被计费/资金路径原地修改后保存，本轮未引入共享缓存；Phase 0 其余生产项（pprof/RSS/WAL/回放脚本）与 Phase 4 仍受环境限制。
+
+1. **P2-9 路由差量写入单事务批处理**
+   - `hubcenter/internal/hubs/service.go`：`syncDomainRoutes` 先收集 `deleteIDs`（按既有列表顺序，结果确定）与 `upserts`，当路由仓储实现可选接口 `hubDomainRouteBatchApplier`（`ApplyHubDomainRouteChanges(ctx, deleteIDs, upserts) error`）时一次提交；未实现时回退逐行 `DeleteByID` / `Upsert`。HA 的 `DeleteHubDomainRoute` / `AppendHubDomainRoute` 改为在数据库事务提交成功之后才追加，数据库写失败不再留下部分 HA op；无变化心跳仍然零写入、零 op。
+   - `hubcenter/internal/store/sqlite/repositories_stub.go`：`hubDomainRouteRepo.ApplyHubDomainRouteChanges` 在单个 `BeginTx` 事务内先执行 DELETE、再批量 Upsert（`normalizeStoreTenantID` 与原 `Upsert` 一致）；upsert 列表含 nil 或空 ID 时在开启事务前拒绝，避免坏批次先删除既有路由；空批次直接返回 nil。
+   - 未把路由写入接入 `sqlitex.WriteBatcher`：其 `ExecContext` 要等待 flush 窗口（默认 100ms），而路由写入位于 `tenantAdminInventoryMu` 临界区内；显式单事务既合并同一次心跳的多行变更，又不引入额外等待。
+2. **P2-7 分片清单接口端到端测试与跨包摘要固定向量**
+   - 新增 `hubcenter/internal/httpapi/hub_inventory_handler_test.go`：走真实路由 + SQLite `hubs.Service`，覆盖两片 gzip+base64 上传（第一片 `received:1/count:2`，第二片 `applied:true/count:2`）、落库 `user_emails` 与 `capabilities_digest`、重放同一上传保持落库内容不变；拒绝分支覆盖错密钥 401 `HUB_UNREGISTERED`、未知 Hub 401、digest 不匹配 400 `INVALID_INVENTORY`、坏 gzip 400、坏明文 JSON 400、非法分片字段 400 `INVALID_INVENTORY_CHUNK`、坏 base64 400、待确认 Hub 409 `HUB_PENDING_CONFIRMATION`、禁用 Hub 401（`verifyHubSecret` 将禁用 Hub 视为未授权）、鉴权缓存预热后直接经仓储禁用返回 423 `HUB_DISABLED`、nil service 返回 503。
+   - 两侧 `inventory_shard_test.go` 增加同一份输入与同一硬编码期望值（`19f2903440e46739b7339d76a1d47a035c5b7149a9a876905cc63e68394a2c93`）的 `TestCapabilityInventoryDigestMatchesSharedVector`，验证 `capabilities_digest` 键被忽略且 Hub 侧 `inventoryShardChunks` 在缺 digest 时重算得到同一值；两个包不能互相 import，固定向量用于防止任一侧重构后 digest 漂移。
+3. **Phase 0 P0-3 本机基准（部分完成）**
+   - 新增 `hubcenter/internal/store/sqlite/perf_baseline_test.go`：`BenchmarkHubRepoGetByID`、`BenchmarkHubDomainRouteListByHubID`（200 条路由）、`BenchmarkHubDomainRouteApplyChanges`（2 删 3 写单事务）、`BenchmarkHASyncOpRepoListAfterSeq`（500 条 op，取 200 条）、`BenchmarkHASyncOpRepoAppendLocal`。
+   - 运行 `go test -count=3 -run '^$' -bench . -benchmem -benchtime=1s`（两服务 `internal/store/sqlite`），原始输出保存为 `docs/benchmarks/hub-hubcenter-local-baseline-2026-12-19.txt`。本机（Windows amd64，AMD Ryzen 7 8745HS，GOMAXPROCS=16）观测：hub `BenchmarkRecordUserTokenUsageSnapshot_IdleHeartbeat` 约 11.7–22.2µs/op、`BenchmarkMutateLLMServiceRegistry_300Grants` 约 9.0–10.1ms/op；hubcenter `BenchmarkHubRepoGetByID` 约 45–85µs/op、`BenchmarkHubDomainRouteListByHubID` 约 0.77–0.85ms/op、`BenchmarkHubDomainRouteApplyChanges` 约 0.28–0.35ms/op、`BenchmarkHASyncOpRepoListAfterSeq` 约 0.34–0.87ms/op、`BenchmarkHASyncOpRepoAppendLocal` 约 0.39–0.47ms/op。数据仅作本机回归对比，波动明显，不是生产阈值。
+
+### 23.1 新增/更新测试
+
+- `hubcenter/internal/hubs/route_batch_test.go`：批量路径初始同步 1 次事务 3 upsert、无变化 0 次写入、改名+删除 1 批 1 删 1 写并正确发出 HA op 与落库；批量失败时不落库且不发 HA op。
+- `hubcenter/internal/store/sqlite/hub_domain_route_batch_test.go`：同一事务内删除、更新（保留 created_at、写入 tenant_id）与新增路由；含 nil upsert 的批在开事务前被拒绝且不删除既有行；空批次 no-op。
+- `hubcenter/internal/httpapi/hub_inventory_handler_test.go`：分片上传端到端、幂等重放、401/409/423/400/503 拒绝分支。
+- `hub/internal/center/inventory_shard_test.go`、`hubcenter/internal/hubs/inventory_shard_test.go`：两侧共享固定摘要向量。
+- `hubcenter/internal/store/sqlite/perf_baseline_test.go`：hubcenter SQLite 5 个高频路径基准。
+
+### 23.2 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -w` 本轮改动 Go 文件后无格式差异。
+- `go vet ./hubcenter/internal/hubs/ ./hubcenter/internal/store/sqlite/ ./hubcenter/internal/httpapi/ ./hub/internal/center/`：通过。
+- `go test -count=1 -timeout 12m ./hubcenter/internal/hubs/`：ok（11.360s，全包）。
+- `go test -count=1 -timeout 8m ./hub/internal/center/`：ok（2.841s，全包）。
+- `go test -count=1 -timeout 8m -run 'TestHubDomainRouteRepoApplyChanges' ./hubcenter/internal/store/sqlite/`：ok（0.325s）。
+- `go test -count=1 -timeout 8m -run 'TestHubInventoryHandler' ./hubcenter/internal/httpapi/`：ok（0.521s）；`-run 'TestHAOpsPull|TestHASnapshotPull|TestTrimOpsToByteBudget|TestHAOpsApply|TestHubInventory|TestHubHeartbeat|TestHAInventory|TestRegisterHub'`：ok（1.157s）。
+- `go test -count=1 -timeout 8m -run 'TestHeartbeat|TestSyncDomainRoutes' ./hubcenter/internal/hubs/`：ok（1.384s）。
+- `go test -count=0 ./hubcenter/internal/store/sqlite/ ./hubcenter/internal/httpapi/`：测试二进制编译通过。
+- 基准运行：`go test -count=3 -run '^$' -bench . -benchmem -benchtime=1s ./hub/internal/store/sqlite/` ok（17.341s）；`./hubcenter/internal/store/sqlite/` ok（37.598s）；结果已写入 `docs/benchmarks/hub-hubcenter-local-baseline-2026-12-19.txt`。
+- 说明：未跑两服务 `internal/httpapi` 与 `internal/store/sqlite` 全量包（前述原因与耗时）；本轮未改动 HA、计费与生产配置。
+
+### 23.3 本轮改动文件
+
+- hub：`internal/center/inventory_shard_test.go`。
+- hubcenter：`internal/hubs/{service.go,route_batch_test.go,inventory_shard_test.go}`、`internal/store/sqlite/{repositories_stub.go,hub_domain_route_batch_test.go,perf_baseline_test.go}`、`internal/httpapi/hub_inventory_handler_test.go`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`、`docs/benchmarks/hub-hubcenter-local-baseline-2026-12-19.txt`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动（guiapp、corelib/pptx、hubcenter/web 等）；未修改生产 `config.yaml` 与任何生产凭据；`go.mod`/`go.sum` 未改动。
+## 24. 第九轮推进（2026-12-19，P2-7 用户/管理员清单差量批量同步）
+
+本轮补齐第八轮复核时发现的 P2-7 残留缺口：能力清单摘要变化后，`syncHubTenantUserEmailInventory` 仍对清单内每个邮箱逐个 `ListByEmail` + `Upsert` + HA append，`syncHubTenantAdminEmailInventory` 也对每个管理员邮箱逐个 `Upsert`（且无条件删除不存在的 legacy 用户链接并发出 HA delete）。本轮改为一次读全量链接 + 期望清单 diff + 单事务批量应用。P3-2 仍按用户要求未动 `serviceRegistryMu`；P3-1 读路径不可变快照与 P2-6 生产调参、Phase 0 其余生产项、Phase 4 仍受环境或风险约束未推进。
+
+1. **用户邮箱清单差量 + 单事务批量**
+   - `hubcenter/internal/hubs/service.go`：`syncHubTenantUserEmailInventory` 先 `listHubUserLinksByHub` 读一次构建 `existingByID`，按归一化 tenant/email 去重并保留 `routeChecker.allowed` 过滤（不允许的邮箱仍走既有按范围删除 `deleteHubUserLinksByScope`，记录 `removedIDs` 防止本轮清理重复删除与重复 HA delete）；期望链接用 `primaryUserLinkIDForTenant`，`hubUserLinkMatchesInventory` 判定已一致的链接直接跳过（不写库、不发 HA op、不改 `created_at`/`updated_at`）；仅对新增或变化的候选调用 `adminManagedUserLinkEmails` 检查管理员托管链接（migration 链接跨租户阻止、admin user 链接仅同租户阻止，语义与旧逐邮箱检查一致）。
+   - 新增可选接口 `hubUserLinkBatchEmailLister.ListByEmails(ctx, emails)`：候选邮箱一次批量查询管理员链接；仓储未实现时回退逐邮箱 `ListByEmail`。候选为空时零查询。
+   - 新增可选接口 `hubUserLinkBatchApplier.ApplyHubUserLinkChanges(ctx, deleteIDs, upserts)` 与辅助 `applyHubUserLinkChanges`：仓储实现时删除与 upsert 在单事务提交，HA 的 `DeleteHubUserLink`/`AppendHubUserLink` 仅在数据库提交成功后发出（先 upsert 后 delete，与旧调用顺序一致）；未实现时回退逐行 `Upsert`/`DeleteByID`；无变化直接返回，不写库不发 op。
+2. **管理员邮箱清单差量 + 单事务批量**
+   - `syncHubTenantAdminEmailInventory` 同样一次 `listHubUserLinksByHub` 读全量链接，对管理员邮箱去重并仅写入新增/变化的管理员链接；仅当该邮箱不是普通用户且 `existingByID` 中确实存在 legacy `hul_user_` 链接时才删除（旧实现对不存在的 ID 也执行 DeleteByID 并发 HA delete，现不再产生空操作）；清理不再出现在清单中的管理员链接后统一走 `applyHubUserLinkChanges`。
+3. **SQLite 仓储批量读取与单事务应用**
+   - `hubcenter/internal/store/sqlite/repositories_stub.go`：`hubUserLinkRepo.ListByEmails` 对邮箱 trim+lower 去重、跳过空串，按 400 分块执行 `WHERE lower(email) IN (...)`（`readDB`，排序 `is_default DESC, updated_at DESC`）。
+   - `hubUserLinkRepo.ApplyHubUserLinkChanges` 在开启事务前拒绝含 nil 或空 ID 的 upsert（坏批次不会先删除既有行），空批次 no-op；`WithImmediateTx` 内先 DELETE 再批量 Upsert（`normalizeStoreTenantID`、`boolToInt`，`ON CONFLICT(id)` 更新 hub_id/tenant_id/email/is_default/updated_at 而不改 created_at，与既有 `Upsert` 一致）。未接入 `sqlitex.WriteBatcher`，原因与 P2-9 路由批处理相同：flush 窗口等待会被放大到 `tenantAdminInventoryMu` 临界区。
+4. **P0-3 本机基准补充**
+   - `hubcenter/internal/store/sqlite/perf_baseline_test.go` 新增 `BenchmarkHubUserLinkListByHubID`（200 条链接）、`BenchmarkHubUserLinkListByEmails`（40 个邮箱）、`BenchmarkHubUserLinkApplyChanges`（1 删 1 写单事务）。
+   - 重跑 `go test -count=3 -run '^$' -bench . -benchmem -benchtime=1s ./hubcenter/internal/store/sqlite/`（ok 57.080s）并刷新 `docs/benchmarks/hub-hubcenter-local-baseline-2026-12-19.txt` 的 hubcenter 段（hub 段保留先前采样）。本机观测：`HubUserLinkListByHubID` 约 0.735–0.840ms/op、`HubUserLinkListByEmails` 约 0.224–0.257ms/op、`HubUserLinkApplyChanges` 约 0.257–0.274ms/op；其余条目同机复测：GetByID 约 52–89µs/op、RouteList 约 0.657–0.679ms/op、RouteApply 约 0.257–0.269ms/op、HASyncOpListAfterSeq 约 0.584–0.730ms/op、HASyncOpAppendLocal 约 0.435–0.495ms/op。数据仍是本机回归基线，波动明显，不是生产阈值。
+
+### 24.1 新增/更新测试
+
+- `hubcenter/internal/store/sqlite/hub_user_link_batch_test.go`：`TestHubUserLinkRepoListByEmails` 覆盖大小写/重复/空串/缺失邮箱与 `nil` 输入；`TestHubUserLinkRepoApplyChanges` 覆盖同一事务删除 + 更新（保留 `created_at`）+ 新增、nil upsert 在事务前被拒绝且不删除既有行、空批次 no-op。
+- `hubcenter/internal/hubs/inventory_sync_test.go`：`TestSyncHubTenantUserEmailInventoryDiffsInOneBatch`（40 邮箱首次一次批量 40 upsert、`ListByEmail` 0 次、`ListByEmails` 1 次查 40 邮箱、HA append 40；相同清单再次同步零写入/零 HA/零管理员链接查询且既有链接 `updated_at` 不变；删 1 加 1 时 1 次批量 1 写 1 删、`ListByEmails` 仅查 1 个新邮箱、HA 1 append + 1 delete 并验证落库）；`TestSyncHubUserInventoriesRespectsAdminManagedLinks`（另一 Hub 的 admin 链接与 migration 链接阻止创建普通用户链接，仅未被阻止邮箱被写入）；`TestSyncHubUserInventoriesAdminInventoryDiffs`（首次 `batchUpserts=2` 含用户与管理员，二次同清单零写入/零 HA，移除管理员后 1 次批量 1 删且 HA delete 为管理员链接 ID、DB 确认删除）；`TestSyncHubTenantUserEmailInventoryBatchFailureLeavesRowsUntouched`（批量失败返回错误、无 HA op、无链接落库）。
+- `hubcenter/internal/store/sqlite/perf_baseline_test.go`：新增 3 个用户链接同步路径基准。
+
+### 24.2 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -w` 本轮改动 Go 文件后 `gofmt -l` 无输出。
+- `go vet ./hubcenter/internal/hubs/ ./hubcenter/internal/store/sqlite/ ./hubcenter/internal/httpapi/ ./hub/internal/center/`：通过。
+- `go test -count=1 -timeout 5m -run 'TestHubUserLinkRepoListByEmails|TestHubUserLinkRepoApplyChanges' ./hubcenter/internal/store/sqlite/`：ok（0.833s）。
+- `go test -count=1 -timeout 8m -run 'TestSyncHubTenantUserEmailInventory|TestSyncHubUserInventories' ./hubcenter/internal/hubs/`：ok（0.738s）。
+- `go test -count=1 -timeout 12m ./hubcenter/internal/hubs/`：ok（11.072s，全包）。
+- `go test -count=1 -timeout 10m -run 'TestHAOpsPull|TestHASnapshotPull|TestTrimOpsToByteBudget|TestHAOpsApply|TestHubInventory|TestHubHeartbeat|TestHAInventory|TestRegisterHub' ./hubcenter/internal/httpapi/`：ok（1.146s）。
+- `go build ./hub/... ./hubcenter/...`：通过。
+- 基准：`go test -count=3 -run '^$' -bench . -benchmem -benchtime=1s ./hubcenter/internal/store/sqlite/`：ok（57.080s），输出已写入 `docs/benchmarks/hub-hubcenter-local-baseline-2026-12-19.txt`（确认制表符为真实字符、无字面量 `\t`）。
+- 说明：未跑两服务 `internal/httpapi` 与 `internal/store/sqlite` 全量包（耗时较长，且 hubcenter httpapi 存在与本计划无关的静态拆分契约基线失败）；本轮未改动 HA 协议、计费事务语义与生产配置。
+
+### 24.3 本轮改动文件
+
+- hubcenter：`internal/hubs/{service.go,inventory_sync_test.go}`、`internal/store/sqlite/{repositories_stub.go,hub_user_link_batch_test.go,perf_baseline_test.go}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`、`docs/benchmarks/hub-hubcenter-local-baseline-2026-12-19.txt`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产 `config.yaml` 与任何生产凭据；`go.mod`/`go.sum` 未改动。
+## 25. 第十轮推进（2026-12-19，P3-1 官方计费对账水位短路；P2-7 残留复核）
+
+本轮完成 P3-1 中官方计费后台对账的读放大治理：`runOfficialBillingReconciliationOnce` 每分钟遍历活跃租户调用 `ReconcileSentOfficialBillingReservations`，此前每个租户都会先 `loadCachedLLMServiceRegistry` 加载并解析注册表（document + grants + reservations，60s TTL 与 1 分钟循环叠加后基本每分钟全量加载一次），即使没有任何“已发送、待对账”的预留。本轮在加载前增加一次索引水位探针，无待对账预留时直接返回。同轮复核发现 P2-7 仍有 hub 侧心跳载荷未按摘要跳过的残留，已在状态表改为 🟡 并记录，未在本轮实现。
+
+1. **官方计费对账水位探针（P3-1/CPU-1）**
+   - `hub/internal/store/llm_service_registry.go`：新增可选接口 `BillingReservationWatermarkRepository.HasSentBillingReservations(ctx, tenantID, settingsKey) (bool, error)`；契约与 `LLMServiceRegistryWatermarkRepository` 相同：必须对 `SentBillingReservations(reg)` 可能非空的情况返回 true（可存在假阳性，不能有假阴性）。
+   - `hub/internal/store/sqlite/llm_service_registry.go`：`llmServiceRegistryRepo.HasSentBillingReservations` 先执行 `ensureImported(ctx, tenantID, settingsKey)`（与既有水位探针一致，避免尚未导入的 legacy JSON 文档被漏判），再用 `SELECT EXISTS (... WHERE tenant_id = ? AND sent_at <> '' AND status = '')` 判定；谓词与部分索引 `idx_llm_service_billing_reservations_sent (tenant_id, sent_at, status) WHERE sent_at <> '' AND status = ''` 及 `SentBillingReservations` 的过滤条件（`!SentAt.IsZero()` 且状态为空）一致。畸形时间行最多造成假阳性，不会跳过真实待对账预留。
+   - `hub/internal/llmservice/registry.go`：新增 `HasSentBillingReservations(ctx, system)`，当设置仓库仍为 JSON 文档模式或仓储未实现探针时返回 `supported=false, pending=true`，调用方回退完整加载。
+   - `hub/internal/httpapi/llm_credit_billing.go`：`ReconcileSentOfficialBillingReservations` 在 `loadCachedLLMServiceRegistry` 前调用探针；仅当 `supported && err == nil && !pending` 时直接返回零结果。探针返回错误时不跳过（落入原有完整加载与对账路径），保持掉线响应的恢复语义不变。
+2. **P2-7 残留复核（未实现，留待下一轮）**
+   - hub 侧 `sendHeartbeatWithUsers` 每轮无条件调用 `registrationCapabilitiesWithUsers` 计算完整清单；`capabilitiesJSON` ≤32KiB 时发送完整清单（心跳体随用户数增长，稳态可超过 §3.4 验收的 4KiB），>32KiB 时每轮调用 `uploadInventoryShards` 重新压缩、分片上传完整库存，未按 `capabilities_digest` 判断清单是否变化。
+   - 补齐需要跨版本兼容设计（例如由 hubcenter 在心跳响应/注册能力中声明支持摘要引用，hub 仅在对方支持且周期校验时发送不带清单的瘦心跳；旧 hubcenter 继续收到完整清单）。本轮不改动该协议，状态表 P2-7 调整为 🟡。
+
+### 25.1 新增/更新测试
+
+- `hub/internal/store/sqlite/llm_service_registry_watermark_test.go`：新增 `TestHasSentBillingReservationsWatermark` 覆盖空租户、仅未发送预留、已发送待对账预留、终态 `usage_unresolved` 证据行、终态与待对账混合五种情形；新增 `TestHasSentBillingReservationsWatermarkUsesPartialIndex` 用 `EXPLAIN QUERY PLAN` 断言使用 `idx_llm_service_billing_reservations_sent`。
+- `hub/internal/httpapi/llm_billing_reconcile_probe_test.go`：`TestReconcileOfficialBillingReservationsSkipsLoadWithoutSentReservation`（探针 false 时零注册表加载、零结果）、`...LoadsWhenProbeReportsPending`（探针 true 时加载注册表）、`...FallsBackWhenProbeFails`（探针报错时仍回退加载，保证恢复不被跳过）。
+
+### 25.2 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -w` 本轮改动 Go 文件后 `gofmt -l` 无输出。
+- `go vet ./hub/internal/store/ ./hub/internal/store/sqlite/ ./hub/internal/llmservice/ ./hub/internal/httpapi/ ./hub/internal/app/`：通过。
+- `go test -count=1 -timeout 5m -run 'TestHasSentBillingReservationsWatermark|TestHasQueuedMeteredGrantsWatermark' ./hub/internal/store/sqlite/`：ok（0.720s）。
+- `go test -count=1 -timeout 8m -run 'TestReconcileOfficialBillingReservations' ./hub/internal/httpapi/`：ok（0.286s，含既有 JSON 文档模式对账用例与新增探针用例）。
+- `go test -count=1 -timeout 10m ./hub/internal/llmservice/`：ok（1.396s，全包）。
+- `go test -count=1 -timeout 10m ./hub/internal/app/`：ok（0.769s，全包）。
+- `go build ./hub/...`：通过。
+- 说明：未跑 `hub/internal/httpapi` 与 `hub/internal/store/sqlite` 全量包（耗时较长，且周期内已运行相关定向用例与受影响包全量）；本轮未改动计费事务语义、生产配置或数据库 schema（直接复用既有部分索引）。
+
+### 25.3 本轮改动文件
+
+- hub：`internal/store/llm_service_registry.go`、`internal/store/sqlite/{llm_service_registry.go,llm_service_registry_watermark_test.go}`、`internal/llmservice/registry.go`、`internal/httpapi/{llm_credit_billing.go,llm_billing_reconcile_probe_test.go}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产 `config.yaml` 与任何生产凭据；`go.mod`/`go.sum` 未改动。
+## 26. 第十一轮推进（2026-12-19，P2-7 闭环：hub 侧稳态摘要瘦心跳与跨版本协商）
+
+本轮闭环 P2-7 遗留的 hub 侧稳态心跳重传问题：此前 `sendHeartbeatWithUsers` 每轮都发送完整清单（≤32KiB）或重新分片上传（>32KiB）。本轮在心跳响应上增加显式能力协商，hub 仅在同一个已确认支持的 hubcenter 地址上、且当前 `capabilities_digest` 与上次成功投递一致时，发送不带重清单的顶层 `inventory_digest_only:true` 瘦心跳；hubcenter 仅在其存储行能确认该摘要与库存时复用存储清单，否则保持行不变并要求重传。P2-7 状态表改回 ✅。
+
+1. **hub 端：心跳摘要协商与瘦心跳（`hub/internal/center/{inventory_shard.go,service.go}`）**
+   - `shardedCapabilities` 统一构造瘦清单（去掉 `user_emails`/`tenant_user_emails`/`tenant_admin_emails`，保留 `inventory_sharded:true`），同时服务分片上传与 digest 稳态两种瘦心跳；digest 标记改由心跳顶层字段 `inventory_digest_only:true` 携带（由 `buildHeartbeatPayload(caps, digestOnly)` 写入），不进入 capabilities，旧 hubcenter 未知顶层字段直接忽略且不会把未知能力键写进存储行。`inventory_sharded:true` 仍保留，供混合版本负载均衡下上一版支持分片的 hubcenter 合并 stored inventory。
+   - `registrationRecord` 新增 `inventory_digest_supported_base_url` / `inventory_digest_delivered_base_url` / `inventory_digest_delivered`；心跳 200 响应解析 `inventory_digest_supported` 与 `inventory_resend_required`：仅当响应明确声明支持且未要求重传时记录该 baseURL 已投递当前 digest；要求重传时保留支持地址但清空已投递 digest（下一次发完整清单/分片）；响应未声明支持则全部清空（旧 hubcenter 继续收到完整清单）；hubcenter 判定 `HUB_UNREGISTERED` 清空注册记录时一并清空这三个协商字段，避免残留旧摘要状态。
+   - `sendHeartbeatWithUsers` 按每次尝试的 baseURL 选择载荷：同一 baseURL 支持且已投递 digest 等于当前 digest 时直接发 digest 瘦心跳（不再上传分片）；否则沿用原路径（≤32KiB 完整 legacy payload；>32KiB 先上传分片，成功才发 `inventory_sharded` 瘦心跳，失败回退完整 payload）。`orderedCenterBaseURLs` 切换到另一节点时因支持/投递地址不匹配自动回退完整清单。载荷（legacy 完整 / sharded 瘦 / digest 瘦）与 32KiB 大小判定全部按模式惰性构建并缓存：digest 稳态不再为发送端构建完整 capabilities 信封与用不到的分片条目。
+2. **hubcenter 端：摘要校验、安全合并与重传指令（`hubcenter/internal/hubs/{inventory_shard.go,service.go}`、`internal/httpapi/router.go`）**
+   - 新增响应常量 `HeartbeatResponseInventoryDigestSupportedKey = "inventory_digest_supported"`、`HeartbeatResponseInventoryResendRequiredKey = "inventory_resend_required"`；`HubHeartbeatRequest`/`HeartbeatHubUpdate` 新增顶层 `InventoryDigestOnly` 字段（不进入 capabilities；复核修正为不纳入 `heartbeatHasRegistrationUpdate`，仅带该标记而无 capabilities 的请求不改写注册字段）；`mergeShardedHeartbeatCapabilities` 剥离 `inventory_sharded`，并抽出 `hasStoredInventoryCapabilities`。
+   - 新增 `digestOnlyInventoryMatches(existing, incoming)`：要求传入 `capabilities_digest` 非空、与存储行 `capabilities_digest` 完全一致，且存储行仍带 `user_emails`/`tenant_user_emails` 重清单（hubcenter 会在存储后叠加 corporate email domain 与管理员 revision 保留，不能重算 digest）。
+   - `applyHeartbeatUpdateToHub`：`update.InventoryDigestOnly` 为真时不匹配时不改写 `hub.CapabilitiesJSON`（保留原库存），置 `plan.skipInventorySync=true` 与 `plan.inventoryResendRequired=true`；匹配时按分片瘦心跳同一逻辑合并 stored inventory；`inventory_sharded` 瘦心跳若 `hasInventory=false` 也置 `inventoryResendRequired=true`（并继续 skipInventorySync）。
+   - `registerHeartbeatHub` 返回重传标记（锁外快速路径与锁内慢路径均传递 `plan.inventoryResendRequired`）；新增 `HeartbeatResult{InventoryResendRequired}` 与 `HeartbeatHubWithSecretResult`，原 `HeartbeatHubWithSecret` 保持签名不变。
+   - `HubHeartbeatHandler` 200 响应始终带 `inventory_digest_supported:true`，仅在需要重传时附加 `inventory_resend_required:true`；其余授权/可见性响应字段不变。
+   - `heartbeatHasRegistrationUpdate` 不为单独的 `inventory_digest_only` 标记触发注册字段更新：该标记必须与 `capabilities` 一起到达才生效，避免缺少 capabilities 的请求把 `base_url`/`host`/`port` 等字段改写为空。
+3. **兼容矩阵**
+   - 新 hub → 旧 hubcenter（不返回 `inventory_digest_supported`）：hub 不进入 digest-only，继续发送完整清单；>32KiB 时仍先试分片接口，旧节点无该接口则上传失败回退完整 payload。响应缺字段会清空记录的协商状态。
+   - 旧 hub → 新 hubcenter：不带 `inventory_digest_only`，按原完整/分片路径处理，行为不变；仅多收到一个被旧 hub 忽略的响应字段。
+   - 混合版本负载均衡：digest 瘦心跳携带 `inventory_sharded:true`，上一版支持分片的 hubcenter 也可安全合并 stored inventory：它忽略未知的顶层 `inventory_digest_only` 字段，capabilities 内只有它认识的 `inventory_sharded` 标记（合并时剥离、不落库），不会在存储行留下未知能力键；其响应不含支持字段，hub 下一次自动回落完整清单。若轮询到更老的不支持分片的节点仍可能把缺失清单视为空，属于灰度残留风险（§7：先升 hubcenter 再升 hub，避免新旧分片协议节点混跑）。
+4. **测试与验证**
+   - hub 新增 `hub/internal/center/inventory_digest_heartbeat_test.go`：`TestSendHeartbeatNegotiatesDigestOnlySlimHeartbeat`（首次完整 → 协商后第二次顶层 `inventory_digest_only:true` 瘦心跳、capabilities 内仅保留 `inventory_sharded` 且不含 `inventory_digest_only` 键、无分片/清单上传、体 ≤4KiB 且明显小于完整体）、`TestSendHeartbeatSkipsInventoryUploadForUnchangedLargeInventory`（1200 用户清单 >32KiB：首次分片上传 + `inventory_sharded` 瘦心跳，第二次直接顶层 digest 瘦心跳（capabilities 保留 `inventory_sharded` 标记、无 digest 能力键）、`/inventory` 上传次数不增且体 ≤4KiB）、`TestSendHeartbeatKeepsInventoryInlineWithoutDigestNegotiation`（旧响应无支持字段保持完整）、`TestSendHeartbeatResendsFullInventoryWhenHubCenterRequiresResend`（收到重传要求清空已投递 digest、下一次完整）、`TestSendHeartbeatSendsFullInventoryWhenDigestChanges`（清单变化重新完整发送并推进 digest）、`TestSendHeartbeatFallsBackToFullInventoryOnOtherBaseURL`（主节点 409 回退到另一节点先发完整、被确认后才发 digest 瘦心跳）、`TestSendHeartbeatClearsDigestNegotiationWhenHubIsUnregistered`（`HUB_UNREGISTERED` 清空注册记录时同步清空协商字段）。
+   - hubcenter 新增 `hubcenter/internal/hubs/inventory_shard_test.go` 用例：`TestDigestOnlyHeartbeatRestoresStoredInventoryAndReportsSupport`（合并 stored 清单、不改写存储 JSON、不落库标记、无需重传）、`TestDigestOnlyHeartbeatRequestsResendWhenStoredInventoryMissingOrStale`（无库存与摘要不匹配均要求重传且不改写存储行，覆盖快速路径）、`TestShardedHeartbeatWithoutStoredInventoryRequestsResend`（旧分片瘦心跳缺 stored 库存同样要求重传）；`hubcenter/internal/httpapi/hub_heartbeat_digest_test.go`：`TestHubHeartbeatNegotiatesDigestOnlyAndRequestsResend`（真实路由：完整心跳响应 `inventory_digest_supported=true` → 顶层 digest-only 保持库存 → 过期摘要返回 `inventory_resend_required=true` 且不改写存储）、`TestHeartbeatDigestFlagAloneDoesNotRewriteRegistration`（只带顶层摘要标记、无 capabilities 的心跳不改写 `base_url`/`host`/`port`/capabilities）。
+   - 验证：见 §26.1。
+5. **复核修复与 hubcenter 心跳热路径优化（第三轮 review/fix/optimize）**
+   - 复核修复（前两次）：digest 标记改为心跳顶层字段（旧 hubcenter 忽略未知顶层字段、不会污染存储 capabilities）；`heartbeatHasRegistrationUpdate` 移除 `InventoryDigestOnly` 条件；hub 收到 `HUB_UNREGISTERED` 时同步清空 `inventory_digest_supported_base_url`/`inventory_digest_delivered_base_url`/`inventory_digest_delivered`；对应回归用例见 §26 测试项。
+   - 热路径一（`hubcenter/internal/hubs/service.go`）：`sameHubRegistration` 由“对两份 `HubInstance` 各做一次 `json.Marshal`（整份 `CapabilitiesJSON` 会被重新转义编码）再比较字符串”改为 `reflect.DeepEqual` 比较去掉心跳时间戳后的结构体副本；`LastSeenAt`/`UpdatedAt` 仍忽略，`CreatedAt` 与 `DigitalEmployeeAuthorizationExpiresAt` 改用 `time.Time.Equal`（`sameOptionalTime`）比较瞬时并清零，避免两次独立 SQLite 读取因同一时刻的 `*time.Location` 不同而误判为变更。稳态心跳的注册快照比较不再编码大清单，共享同一底层字符串的 `CapabilitiesJSON` 比较为 O(1)。
+   - 热路径二（`hubcenter/internal/hubs/{inventory_shard.go,service.go}`）：`applyHeartbeatUpdateToHub` 写入 capabilities 前先做语义相等判定 `capabilitiesJSONEqual(existingCapabilities, capabilities)`：逐键递归比较字符串/布尔/`[]any`/`[]string`/`map[string]any`/整数与浮点（跨整型-浮点仅在 ±2^53 精确整数范围内比较，超界返回 false 回退编码）；分片/digest 合并直接引用 stored 切片时，同型切片首元素地址相同即判定相等（稳态不必遍历大清单）；未识别类型（如 `map[string]int`、结构体等）一律返回 false 走原 `json.Marshal` 路径，不会漏更新。语义相等时保留存储行原 `CapabilitiesJSON` 字符串（包括非规范空白）并跳过整份清单的重新编码；存储行原值为空时仍按旧行为编码为 `{}`。只有语义变化才改写 `CapabilitiesJSON` 并触发慢路径清单核对；稳态心跳整份清单不变时既不编码也不写库，仍走 `finishUnchangedHeartbeat`。
+   - 新增测试（补在既有 `hubcenter/internal/hubs/inventory_shard_test.go`）：`TestCapabilitiesJSONEqual`（同型/跨型切片、整型与解码 float 相等、±2^53 外大整数不误判、缺键/多键、嵌套 map、非字符串列表、未识别 `map[string]int` 回退、共享切片）、`TestSameHubRegistrationIgnoresHeartbeatTimestamps`（忽略 `LastSeenAt`/`UpdatedAt`、同瞬时跨时区相等、`BaseURL`/`CapabilitiesJSON`/授权过期变化可检出、nil 处理）、`TestHeartbeatSemanticallyEqualCapabilitiesPreservesStoredJSON`（非规范空白 JSON 在语义相等心跳后逐字节保留、两次真实 `GetByID` 读取 `sameHubRegistration` 相等、清单变化仍改写落库）。
+   - 残留（已在第 7 项补齐）：hubcenter 稳态 digest 心跳曾需整份解码存储行 `CapabilitiesJSON` 以校验摘要并合并重清单；后续复核改为无状态选择性解析，不引入跨请求解码缓存。
+6. **第四轮复核：心跳响应行复用与 HA 指纹零编码哈希**
+   - 响应行复用：`HeartbeatResult` 新增只读字段 `Hub *store.HubInstance`（`HeartbeatHubWithSecretResult` 返回本次心跳读取/更新后的行）；`HubHeartbeatHandler` 的数字员工授权、可见性锁、`allow_external_providers` 三个响应块改为直接基于该行构建，不再各调用一次 `GetByID`（这些调用会再次读取整行、含大 `CapabilitiesJSON`）。服务层新增 `HubDigitalEmployeeAuthorizationsForHub` 与 `HubVisibilityAuthorityForHub`，原 `HubDigitalEmployeeAuthorizations`/`HubVisibilityAuthority` 保留并复用同一实现；`hubcenter/internal/httpapi/hub_heartbeat_digest_test.go` 新增 `TestHubHeartbeatReusesHubRowForResponseFields`（计数包装 `store.HubRepository` 断言稳态心跳 `GetByID` 恰为 2 次：心跳服务自身解锁探测 + 重读/慢路径当前行，并验证响应仍返回锁定可见性）。
+   - HA 指纹：`hubInstanceSyncFingerprint` 不再每次心跳 `json.Marshal(&copyHub)`（会把整份 `CapabilitiesJSON` 转义并分配大缓冲），改为双 `maphash`（两个进程级随机种子合成 128 位指纹）按结构体字段顺序流式写入：字符串经 `WriteString` 带长度前缀零分配、时间按 `Unix/Nanosecond`（同瞬时跨时区一致）、未识别字段类型回退 JSON 以保证未来新增字段不会被指纹漏掉；忽略 `LastSeenAt`/`CreatedAt`/`UpdatedAt` 的语义不变。新增 `hubcenter/internal/hubs/hub_fingerprint_test.go`：`TestHubInstanceSyncFingerprintIgnoresHeartbeatTimestamps`（确定性、忽略心跳时间戳与跨时区同瞬时、`CapabilitiesJSON`/`BaseURL`/`authorization expires` 变化可检出、nil 返回空）与 `TestHubInstanceSyncFingerprintCoversReplicatedFields`（反射遍历所有非忽略字段逐一变更，确保每个 HA 复制字段都改变指纹）。指纹仅存于进程内 `sync.Map` 缓存、不持久化，随机种子不影响跨进程/跨节点判断；未改变心跳响应字段、摘要协商协议、HA 复制内容或数据库 schema。
+
+7. **第五轮补齐残留：digest-only 稳态无重清单解码快速路径（`hubcenter/internal/hubs/{inventory_shard.go,service.go}`）**
+   - `parseStoredCapabilitiesSlim`：用 `json.Decoder` 顶层 token 流遍历存储 capabilities；非重键按正常 `any` 解码（与 `json.Unmarshal` 同类型：float64/[]any/map[string]any），`user_emails`/`tenant_user_emails`/`tenant_admin_emails` 只校验并跳过（复用单个 `json.RawMessage` 缓冲，不展开每邮箱字符串/map），仅记录存在性；空串、`null`、非对象、语法错误、尾部多余数据均返回 `ok=false`，调用方回退原完整解码路径，行为保持完全一致。
+   - `tryApplyDigestOnlyCapabilities`：入参含任何重键即回退完整路径；否则按与 `digestOnlyInventoryMatches` 相同规则校验 digest 与库存存在性（不匹配直接 `skipInventorySync` + `inventoryResendRequired`，行保持不变）；匹配后在不含重键的视图上重放 `mergeShardedHeartbeatCapabilities` 的计数/revision 回填、`capabilitiesWithCorporateEmailDomains` 叠加与管理员 revision 保留规则（重清单按构造与存储行相同，无需解码），再用 `capabilitiesJSONEqual` 比较非重键；语义一致返回 `digestOnlyUnchanged`（保留存储原 JSON 字符串，`plan.capabilities` 保持 nil，未变化行不会进入清单核对）；非重键或派生字段不一致返回 `digestOnlyFallback`，由完整解码/合并/编码路径写回并同步清单。
+   - `applyHeartbeatUpdateToHub`：`update.InventoryDigestOnly` 为真时先走上述快速路径，仅 `digestOnlyFallback` 才执行 `hubCapabilities(hub)` 整份解码；原 `digestOnlyInventoryMatches`/`mergeShardedHeartbeatCapabilities` 仍保留用于分片瘦心跳与回退路径，分片上传兼容协议不变。
+   - 新增测试：`TestParseStoredCapabilitiesSlimSkipsHeavyLists`（重清单不进入 `values`、重键存在性记录、非重键类型与 `json.Unmarshal` 一致、空对象有效、空串/`null`/坏 JSON/数组/尾部垃圾均回退）、`TestTryApplyDigestOnlyCapabilitiesHandlesSteadyStateResendAndFallback`（稳态 unchanged 且 `plan.capabilities`/标志位正确、已存 corporate domain 语义一致、新 domain 或入参重键回退、旧管理员 revision 保留且 `applyTenantAdminInventory=false`、过期 digest/缺库存 resend、坏 JSON 回退）、`TestDigestOnlyHeartbeatAppliesCorporateDomainChangePreservingInventory`（域名变更回退完整路径写回并保留 `user_emails`/`tenant_admin_emails`，随后稳态心跳不再改写 JSON）、`TestApplyHeartbeatUpdateToHubUsesSlimDigestPathWithoutDecodingHeavyLists`（白盒断言 `applyHeartbeatUpdateToHub` 在 digest-only 稳态下 `plan.capabilities` 为 nil、存储 JSON 不变且 `applyTenantAdminInventory=true`）；`digestOnlyTestCapabilities` 改为 JSON 解码类型（float64/map[string]any），使既有 digest 服务测试与 HTTP 测试实际覆盖快速路径。
+8. **第六轮复核修复：路由同步不再整份解码存储清单（`hubcenter/internal/hubs/{inventory_shard.go,service.go,inventory_shard_test.go}`）**
+   - 问题：第五轮让 digest-only 稳态心跳在注册快照阶段跳过重清单解码，但同一心跳末尾 `finishUnchangedHeartbeat → syncDomainRoutes` 仍调用 `hubCapabilities(hub)` 对存储 capabilities 做完整 `json.Unmarshal`（含 `user_emails`/`tenant_user_emails`/`tenant_admin_emails` 重清单），且 `syncDomainRoutes` 在稳态心跳每次都会执行，等于把上一轮省下的重清单展开又做了回来。
+   - 修复：新增 `hubCapabilitiesSlim(hub)`，复用 `parseStoredCapabilitiesSlim` 只解码非重键，空串/`null`/坏 JSON 返回 `ok=false` 由调用方回退 `hubCapabilities` 保持原行为；`syncDomainRoutes` 拆为薄包装与 `syncDomainRoutesWithCapabilities(ctx, hub, domains, now, caps)`，`caps==nil` 时优先瘦解析（回退完整解析），否则直接使用调用方已解码视图。`heartbeatUpdatePlan` 新增 `capabilitiesForDomains`：digest-only 快速路径（unchanged/resend，存储行不改写）复用 `stored.values`，完整合并路径复用本轮新 `capabilities`；`finishUnchangedHeartbeat` 与 `registerHeartbeatHub` 慢路径传入该视图，`tryApplyDigestOnlyCapabilities` 回退完整路径时不写入该字段（避免使用改写前的旧视图）。
+   - 语义保持：`parseStoredCapabilitiesSlim` 遇到空/坏 JSON 回退完整解码，与旧 `hubCapabilities` 行为一致；`capabilitiesForDomains` 仅在存储 JSON 未改写（digest 快速路径）或已生成新 `capabilities`（完整路径）时设置，其他路径传 nil 由路由同步自行瘦解析；路由 diff、管理员路由保留、单事务批写与 HA 语义未改，心跳协议与响应字段未变。
+   - 新增测试（`hubcenter/internal/hubs/inventory_shard_test.go`）：`TestHubCapabilitiesSlimRoutesViewWithoutHeavyLists`（瘦视图保留 `tenant_domains`/`tenant_domain_source`、不含三个重键，坏 JSON 与空文档返回 false）、`TestSyncDomainRoutesUsesSlimStoredCapabilitiesAndReusesPlanView`（无预计算视图时通过瘦解析创建租户域路由、不把重清单当路由；传入预计算视图时以该视图为准，证明未再解析存储行）、`TestDigestOnlyHeartbeatSyncsTenantDomainRoutesFromSlimView`（`ApplyHubInventory` 后 digest-only 稳态心跳不改写存储 JSON，路由同步按瘦视图创建租户域路由）；并扩展现有 `TestApplyHeartbeatUpdateToHubUsesSlimDigestPathWithoutDecodingHeavyLists`，断言 `plan.capabilitiesForDomains` 非空且不含重键。
+9. **第七轮复核优化：零拷贝跳过重清单与只读路径瘦解析（`hubcenter/internal/hubs/{inventory_shard.go,service.go,branding.go,capabilities_slim_test.go}`）**
+   - 零拷贝跳过：`parseStoredCapabilitiesSlim` 原先把每个重清单值 `Decode` 进复用的 `json.RawMessage`，虽然不解析每封邮箱字符串，但仍把最大重清单的整段 JSON 复制进额外缓冲；现改用 `skippedCapabilityValue`（`UnmarshalJSON([]byte) error` 直接丢弃，encoding/json 在调用前完整扫描并校验语法），去掉该复制，畸形重清单值仍返回 `ok=false` 回退完整路径。
+   - 只读路径瘦解析：新增 `hubCapabilitiesSlimOrFull`（优先选择性解析，空/坏 JSON 回退 `hubCapabilities`）。切换为只解析非重键的调用点：`hubBrandingFromCapabilities`（`PublicBranding` 公共页面请求原先逐 Hub 完整解码大清单仅取 `tenant_logos`/`tenant_names`）、`dashboardRouteDomains`、`ResolveHubTenantDisplayNames`、`hubCorporateDomains`、`hubUserCount`/`hubMachineCount`（这两个保持“坏 JSON 返回 fallback/0”的原语义：仅瘦解析成功时走瘦视图，否则走原完整解码逻辑）；`syncDomainRoutesWithCapabilities` 的 nil 视图也改用该 helper。需要重清单的路径（`ApplyHubInventory`、完整心跳合并、`ListUserDashboard`、`ListEnterpriseMailDomains` 的租户发现等）保持完整解码不变。
+   - 新增测试（`hubcenter/internal/hubs/capabilities_slim_test.go`）：`TestParseStoredCapabilitiesSlimStillRejectsMalformedHeavyValues`（重清单内部畸形 JSON 仍被拒绝、合法重清单只记录存在性不进入 values、数值仍为 float64）、`TestReadOnlyCapabilityReadersSkipHeavyLists`（含重清单的存储行下品牌、企业域名、用户/机器计数、租户域名均正确；畸形 JSON 下品牌为空、计数回退、企业域名为空，保持原行为）。
+
+### 26.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -w` 本轮改动 Go 文件后 `gofmt -l` 无输出。
+- `go vet ./hub/internal/center/ ./hubcenter/internal/hubs/ ./hubcenter/internal/httpapi/`：通过。
+- `go test -count=1 -timeout 5m -run 'TestParseStoredCapabilitiesSlim|TestTryApplyDigestOnlyCapabilities|TestDigestOnlyHeartbeat|TestHubInstanceSyncFingerprint|TestCapabilitiesJSONEqual|TestSameHubRegistrationIgnoresHeartbeatTimestamps|TestHeartbeatSemanticallyEqualCapabilitiesPreservesStoredJSON' ./hubcenter/internal/hubs/`：ok（0.764s，选择性解析/摘要/热路径定向用例全通过）；新增白盒用例 `TestApplyHeartbeatUpdateToHubUsesSlimDigestPathWithoutDecodingHeavyLists` 单独运行：ok（0.696s，改用独立临时 GOCACHE 以避开共享构建缓存瞬时缺失文件错误）。
+- `go test -count=1 -timeout 5m -run 'TestHubHeartbeatReusesHubRowForResponseFields|TestHubHeartbeatNegotiatesDigestOnlyAndRequestsResend|TestHeartbeatDigestFlagAloneDoesNotRewriteRegistration|TestHeartbeatResponseReportsVisibilityLock' ./hubcenter/internal/httpapi/`：ok（0.643s）。
+- `go test -count=1 -timeout 10m ./hub/internal/center/`：ok（1.882s，全包，含新增 7 个心跳摘要用例）。
+- `go test -count=1 -timeout 12m ./hubcenter/internal/hubs/`：ok（16.540s，全包，含新增 11 个摘要/分片/热路径/指纹/选择性解析用例；耗时随机器负载波动）。
+- `go test -count=1 -timeout 10m -run 'Heartbeat|RegisterHub|HubInventory' ./hubcenter/internal/httpapi/`：ok（2.340s，含新增 `TestHubHeartbeatNegotiatesDigestOnlyAndRequestsResend`（HTTP 顶层 `inventory_digest_only` 标记）、`TestHeartbeatDigestFlagAloneDoesNotRewriteRegistration`、`TestHubHeartbeatReusesHubRowForResponseFields` 与既有 `TestHeartbeatResponseReportsVisibilityLock`、`TestHubInventoryHandler*`）。
+- `go build ./hub/... ./hubcenter/...`：通过；`git diff --check`：通过（仅输出工作区无关文件 `scripts/check-main-ui-guards.mjs` 的 LF/CRLF 提示，退出码 0）。
+- 第六轮复核（路由同步瘦视图）：`gofmt -l` 改动文件无输出；`go vet ./hubcenter/internal/hubs/` 通过；定向用例 `go test -count=1 -timeout 5m -run 'TestHubCapabilitiesSlimRoutesViewWithoutHeavyLists|TestSyncDomainRoutesUsesSlimStoredCapabilitiesAndReusesPlanView|TestDigestOnlyHeartbeatSyncsTenantDomainRoutesFromSlimView|TestApplyHeartbeatUpdateToHubUsesSlimDigestPathWithoutDecodingHeavyLists|TestDigestOnlyHeartbeat|TestTryApplyDigestOnlyCapabilities' ./hubcenter/internal/hubs/`：ok（0.800s）；全量回归 `go test -count=1 -timeout 12m ./hubcenter/internal/hubs/`：ok（12.903s）；`go test -count=1 -timeout 10m ./hub/internal/center/`：ok（2.200s）；`go test -count=1 -timeout 10m -run 'Heartbeat|RegisterHub|HubInventory' ./hubcenter/internal/httpapi/`：ok（2.306s）；`go build ./hub/... ./hubcenter/...`：通过；`git diff --check` 通过（仅无关文件 LF/CRLF 提示）。
+- 第七轮复核（零拷贝跳过与只读路径瘦解析）：`gofmt -l` 无输出；`go vet ./hubcenter/internal/hubs/` 通过；定向用例 `go test -count=1 -timeout 5m -run 'TestParseStoredCapabilitiesSlim|TestReadOnlyCapabilityReadersSkipHeavyLists|TestHubCapabilitiesSlimRoutesViewWithoutHeavyLists|TestSyncDomainRoutesUsesSlimStoredCapabilitiesAndReusesPlanView|TestDigestOnlyHeartbeatSyncsTenantDomainRoutesFromSlimView' ./hubcenter/internal/hubs/`：ok（0.444s）；全量回归 `go test -count=1 -timeout 12m ./hubcenter/internal/hubs/`：ok（9.061s）；`go test -count=1 -timeout 10m ./hub/internal/center/`：ok（1.819s）；`go test -count=1 -timeout 10m -run 'Heartbeat|RegisterHub|HubInventory|Branding' ./hubcenter/internal/httpapi/`：ok（3.371s）；`go build ./hub/... ./hubcenter/...`：通过；`git diff --check` 通过（仅无关文件 LF/CRLF 提示）。
+- 说明：未跑 `hubcenter/internal/httpapi` 全量包（存在与计划无关的静态拆分契约基线失败，耗时亦长）；本轮未修改数据库 schema、生产配置或凭据。
+
+### 26.2 本轮改动文件
+
+- hub：`internal/center/{inventory_shard.go,service.go,inventory_digest_heartbeat_test.go}`。
+- hubcenter：`internal/hubs/{inventory_shard.go,service.go,branding.go,capabilities_slim_test.go,inventory_shard_test.go,hub_fingerprint_test.go}`、`internal/httpapi/{router.go,hub_heartbeat_digest_test.go}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产 `config.yaml` 与任何生产凭据；`go.mod`/`go.sum` 未改动。
+
+## 27. 第十二轮推进（2026-12-19，P3-1 读路径缓存闭环与 Phase 0/4 工具脚本）
+
+本轮完成计划中本机可落地的剩余项：P3-1 请求只读路径迁移到共享注册表缓存快照、Phase 0 的本地基准/回放/门禁工具与脚本、Phase 4 的本地 CI 门禁入口；并按维护者此前要求明确 P3-2 的 `serviceRegistryMu` 保留全局锁、不做分片。
+
+1. **P3-1 注册表读路径缓存（`hub/internal/llmservice`、`hub/internal/httpapi`、`hub/internal/im`、`hub/internal/invitation`）**
+   - 新增 `llmservice/registry_cache.go`：`SetServiceRegistryReadOnlyLoader` 以 `atomic.Value` 注册跨包只读加载器，`LoadCachedServiceRegistryReadOnly` 在已注册时复用 HTTP 运行时缓存快照、未注册时回退 `LoadServiceRegistry`，避免在 `llmservice` 引入 `httpapi` 依赖环。
+   - `httpapi/llm_runtime_cache.go` 的 `init()` 注册加载器（基于 `store.SystemSettingsRepository` 调用 `loadCachedLLMServiceRegistryReadOnly`），与 IM、邀请码等跨包路径共享同一快照与 `SaveRegistry` 失效。
+   - `llmservice/system_free.go` 新增无副作用 `SystemFreeServiceGroupReady`（镜像 `EnsureSystemFreeServiceGroup` 的全部条件），`EnsureSystemFreeServiceGroup` 就绪时直接返回，供只读路径判断缓存快照是否可直接使用；未就绪时由系统免费读取路径加载新鲜可写副本执行 Ensure 并保存失效。
+   - `httpapi/llm_service_provider_linkage.go` 拆出 `collectLLMServiceProviderReferenceIssuesNormalized`，只读快照路径不再调用 `Normalize()` 修改共享对象；旧包装函数保持原语义。
+   - 请求读路径迁移：`card_store_handlers.go`（销售卡统计）、`config_agent_handlers.go`（服务组列表、推荐服务组校验、system-free 读取与在线测试）、`llm_endpoint_api_keys.go`（列表与创建校验）、`llm_provider_handlers.go`（providers GET、销售卡列表/导出、redeem 后能力带发布）、`online_help_global_admin.go`（全局服务组判定与分组列表）、`platform_handlers.go`（租户模型组列表与员工服务组校验）、`user_referral_handlers.go`、`system_free_handlers.go`（新增只读辅助 `loadSystemFreeRegistryRead`）、`workflow_draft_llm_handler.go`、`im/system_free_llm.go`（`ResolveHubLLMConfig`/`systemFreeUsesMaClaw`）、`invitation/service.go`。
+   - 保持新鲜加载的路径：会就地修改注册表的调用方改用克隆缓存 `loadCachedLLMServiceRegistry`（`checkin_handlers.go`、config agent 的 Ensure 路径）；写/资金/维护路径（token bank、计费回写、发卡兑换写、注册表更新、system-free 更新、platform/reset voucher 写等）保持原新鲜加载；`online_help.go:validateOnlineHelpServiceGroup` 因既有契约要求任意路径写库后立即可见（测试直接 `scoped.Set` 绕过缓存失效）而恢复新鲜读取并加注释。
+   - 新增测试：`hub/internal/llmservice/system_free_ready_test.go`（Ready/Ensure 条件一致、Ready 时 Ensure 不改 JSON）、`registry_cache_test.go`（注册加载器使用与回退）、`hub/internal/httpapi/llm_registry_readonly_cache_test.go`（跨包钩子共享缓存、平台服务组校验命中只读快照、系统免费读取复用就绪快照、normalized collector 不修改输入）。
+2. **Phase 0/4 本地工具与脚本（`tools/hubperf`、`corelib/sqlitex`、`scripts/perf`、`docs/benchmarks`）**
+   - `tools/hubperf/main.go`：CLI 入口，子命令 `benchgate`、`loadgen`、`wsload`。
+   - `tools/hubperf/benchgate.go`：解析 `go test -bench` 输出（`pkg:` 分区、`-16` 等 GOMAXPROCS 后缀归一化、带 `MB/s` 的 `SetBytes` 输出行），取中位数比较 `ns/op`、`B/op`、`allocs/op`；支持阈值 JSON（默认 + 单基准覆盖 + `ignore` + `min_abs_*`）、缺失基准默认判回退（`-allow-missing` 可关闭）、新增基准仅记录、文本/JSON 报告与 `-report` 落盘；失败返回错误使退出码为 1。
+   - `tools/hubperf/loadstats.go` 与 `loadgen.go`：蓄水池采样延迟分位数（p50/p95/p99/max/mean）、错误率/状态码/RPS 汇总与阈值校验；HTTP 回放场景 JSON 支持 `base_url`、加权请求、`${VAR}` 环境变量展开（缺变量报变量名）、`body_file`（相对路径按场景文件所在目录解析）、并发/时长/预热/请求数上限/单请求超时、失败计入网络错误与 `>=400`。
+   - `tools/hubperf/wsload.go`：基于 `github.com/gorilla/websocket` 的 WS 连接压测，支持消息载荷、间隔、等待响应、断线重连与阈值校验；读写截止时间受上下文 deadline 约束，收尾时上下文到期的等待不误计为错误。
+   - `corelib/sqlitex/perf_benchmark_test.go`：新增 `BenchmarkExecImmediateSingleInsert` 与 `BenchmarkWriteBatcherExecBatch32`（单写者、WAL、`ExecBatch` 32 条更新），补齐全共用层基准。
+   - `scripts/perf/`：`run-hub-benchmarks.ps1`（重采 hub/hubcenter，`-IncludeSqlitex` 可选 sqlitex，UTF-8 无 BOM 输出注释/结果）、`check-hub-benchmark-gate.ps1`（调用 `go run ./tools/hubperf benchgate` 并透传退出码）、`run-hub-loadgen.ps1`、`run-hub-wsload.ps1`。
+   - `docs/benchmarks/hub-benchmark-thresholds.example.json`（默认 15%/15%/10% 与最小绝对回退、单基准覆盖示例）、`hub-hubcenter-replay-scenario.example.json`（管理列表、LLM 管理服务、HA ops 拉取、LLM 代理回放；全部使用 `${ENV}` 占位符，不含真实凭据）。
+
+### 27.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -l` 本轮改动 Go 文件无输出；`go vet ./tools/hubperf/ ./corelib/sqlitex/ ./hub/internal/llmservice/ ./hub/internal/httpapi/ ./hub/internal/im/ ./hub/internal/invitation/` 通过。
+- `go build ./hub/... ./hubcenter/...`：通过；`git diff --check`：退出码 0（仅输出工作区无关文件的 CRLF 提示）。
+- `go test -count=1 -timeout 3m ./tools/hubperf/`：ok（2.506s；解析/门禁通过/回退/缺失/阈值覆盖、MB/s 输出解析、环境变量展开与缺失、body_file 相对场景目录解析、loadgen 20 请求无错误、wsload echo 服务器无错误、阈值汇总）。
+- `go test -count=1 -timeout 5m ./corelib/sqlitex/`：ok（3.811s 全包）。
+- `go test -count=1 -run '^$' -bench 'BenchmarkExecImmediateSingleInsert|BenchmarkWriteBatcherExecBatch32' -benchmem -benchtime=200ms ./corelib/sqlitex/`：ok（3.088s；本机冒烟约 `94513 ns/op` / `506800 ns/op`，仅作工具冒烟，不作为冻结阈值）。
+- 脚本与示例校验：四个 `.ps1` 通过 PowerShell Parser 语法检查；两个示例 JSON 通过 `ConvertFrom-Json`；`scripts/perf/check-hub-benchmark-gate.ps1` 以 `docs/benchmarks/hub-hubcenter-local-baseline-2026-12-19.txt` 自比较通过（30 项比较全部 ok，退出码 0）；`scripts/perf/run-hub-benchmarks.ps1 -Filter '^BenchmarkHubRepoGetByID$' -Count 1 -BenchTime 1x -OutFile <temp>` 冒烟写出成功（退出码 0）；`scripts/perf/run-hub-loadgen.ps1` 以示例场景对本地临时 HTTP 服务跑 5 请求成功（total=5 errors=0 passed=true，退出码 0，报告落盘）；`scripts/perf/run-hub-wsload.ps1` 指向不可达地址冒烟确认参数透传与失败退出码（报告 total=1 errors=1 passed=false，退出码 1，符合阈值失败预期）。
+- P3-1 回归：`go test -count=1 -timeout 8m ./hub/internal/llmservice/` ok（2.946s，全包）；`go test -count=1 -timeout 10m -run <llm_runtime_cache_test.go 与 admin_users_registry_load_test.go 全部 Test 函数正则> ./hub/internal/httpapi/` ok（3.216s）；`go test -count=1 ./hub/internal/im/ ./hub/internal/invitation/` 先前 ok（26.049s / 0.263s）；受影响测试文件（checkin_handlers/card_store/config_agent/llm_endpoint_api_keys/online_help/platform/user_referral/供应商与卡密/workflow+system_free+新缓存用例）先前均已通过。
+- 说明：生产 pprof/RSS/GOMAXPROCS/WAL/维护日志、2h soak 实际执行、生产 benchstat 阈值冻结、P2-6 生产数值调参与生产滚动灰度仍受环境限制未执行；`hubcenter/internal/httpapi` 全量包未跑（存在与计划无关的静态拆分契约基线失败且耗时较长）；未改生产配置/凭据，未改 `go.mod`/`go.sum`，未 commit/push。
+
+### 27.2 本轮改动文件
+
+- hub：`internal/llmservice/{registry_cache.go,registry_cache_test.go,system_free.go,system_free_ready_test.go}`；`internal/httpapi/{llm_runtime_cache.go,llm_service_provider_linkage.go,card_store_handlers.go,checkin_handlers.go,config_agent_handlers.go,llm_endpoint_api_keys.go,llm_provider_handlers.go,online_help.go,online_help_global_admin.go,platform_handlers.go,user_referral_handlers.go,system_free_handlers.go,workflow_draft_llm_handler.go,llm_registry_readonly_cache_test.go}`；`internal/im/system_free_llm.go`；`internal/invitation/service.go`。
+- corelib：`sqlitex/perf_benchmark_test.go`。
+- tools：`hubperf/{main.go,benchgate.go,loadstats.go,loadgen.go,wsload.go,main_test.go}`。
+- scripts：`perf/{run-hub-benchmarks.ps1,check-hub-benchmark-gate.ps1,run-hub-loadgen.ps1,run-hub-wsload.ps1}`。
+- docs：`docs/benchmarks/{hub-benchmark-thresholds.example.json,hub-hubcenter-replay-scenario.example.json}`、`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产 `config.yaml` 与任何生产凭据；`go.mod`/`go.sum` 未改动；未 commit/push。
+
+## 28. 第十三轮推进（2026-12-19，Phase 0/4 生产采集与 soak 编排补齐）
+
+本轮继续清理文档未完成项中本机可实现的部分：补齐生产基线一键采集工具（P0-1）、2 小时 soak 采样编排脚本（Phase 4）以及生产采集/调参/灰度操作手册；实际生产 pprof/RSS/WAL 采集、2h soak 执行、生产 benchstat 阈值冻结、P2-6 数值与生产滚动灰度仍受环境限制（需要生产或独立压测环境）。
+
+1. **P0-1 生产基线采集（`tools/hubperf/{baseline.go,baseline_test.go,main.go}`、`scripts/perf/collect-hub-baseline.ps1`）**
+   - 新增 `hubperf baseline` 子命令：默认从 `http://127.0.0.1:6060` 与 `6061` 下载 CPU profile（`profile?seconds=N`）、heap、allocs、goroutine（`debug=2`），保存为 `hub-*`/`hubcenter-*` 文件并记录字节数与错误；支持 `-skip-profiles`/`-skip-hub`/`-skip-hubcenter`。
+   - 同时采集 SQLite 主库/`-wal`/`-shm` 大小（`-hub-db`/`-hubcenter-db`）、进程 RSS/Peak RSS/私有内存/线程数（Linux 读取 `/proc/<pid>/status` 并尽量从 `/proc/<pid>/environ` 读取 `GOMAXPROCS`；Windows 通过 PowerShell `Get-Process` 获取 WorkingSet/Private/Threads，不读取目标进程的 `GOMAXPROCS` 环境值，报告记录宿主 NumCPU 与说明）、以及从 hubcenter 日志按行提取 `[hubcenter][db] maintenance file_bytes=...` 序列（正则解析全部字段，保留首末样本与最近 1000 条，原始匹配行写入 `hubcenter-maintenance.log`）。
+   - 输出 `baseline-report.json` 与可读 `baseline-summary.md`（profiles/进程/SQLite/维护日志/错误/说明）；`-strict` 在任一请求失败时返回非零退出码。`scripts/perf/collect-hub-baseline.ps1` 为 Windows 侧参数包装。
+   - 测试 `baseline_test.go`：维护日志解析（含畸形行/尾随 conversion 文本）、`/proc` status 解析、SQLite 文件尺寸、mock pprof 服务器集成（8 个文件与 JSON/Markdown 报告、维护首末样本、raw 文件）、`-strict` 失败路径与当前进程 RSS 采集。
+2. **Phase 4 soak 编排（`scripts/perf/run-hub-soak.ps1`）**
+   - 默认 `Duration=2h`、`Warmup=30s`、`SampleIntervalSec=60`；构建 `tools/hubperf` 后按需以并行后台任务启动 `loadgen`（场景回放）与 `wsload`（WS 压测），按采样周期把进程 RSS/私有内存/线程数与 SQLite db/WAL 字节写入 `soak-samples.jsonl`，采集子进程退出码与日志，并把 loadgen/wsload 报告的 total/errors/passed/p99/rps 汇入 `soak-summary.json`/`soak-summary.md`，任一子进程失败时脚本退出码非零。
+   - 本地 4 秒冒烟（临时 HTTP 服务 + `-SkipWsload`）：退出码 0、`sample_count=6`、`loadgen_exit=0`、`loadgen_total=1524`、`passed=True`，汇总文件正常生成。
+   - 说明：该脚本采样进程 RSS/私有内存/线程数、SQLite db/WAL 字节与 loadgen/wsload 报告，不直接采集写队列深度与 HA 复制滞后；这两项需在 soak 期间通过诊断接口/日志按第 3 项验收。
+3. **剩余生产项操作手册（本机不可执行，供运维按序执行）**
+   - 生产基线：在目标主机（pprof 仅 loopback）执行 `go run ./tools/hubperf baseline -out baseline-capture/<date> -profile-seconds 30 -hub-db <hub.db> -hubcenter-db <hubcenter.db> -hubcenter-log <hubcenter.log> -hub-pid <hub-pid> -hubcenter-pid <hc-pid> -strict`（Windows 可改用 `scripts/perf/collect-hub-baseline.ps1 -OutDir <dir> -HubDbPath <hub.db> -HubCenterDbPath <hubcenter.db> -HubCenterLogPath <hubcenter.log> -HubPid <hub-pid> -HubCenterPid <hc-pid> -Strict`，该脚本参数为 PowerShell 命名风格），随后用 `go tool pprof -top` 查看 CPU/heap，并将 `baseline-summary.md` 与 §4.1 指标对照；在业务高峰与低谷各采样一次可得到基线与差值。
+   - 基准冻结：在安静/独立环境运行 `scripts/perf/run-hub-benchmarks.ps1 -Count 3` 生成基线，再对新版本输出运行 `scripts/perf/check-hub-benchmark-gate.ps1 -Baseline ... -Current ... -Thresholds ...`；需要 benchstat 口径时可直接用 `go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261209194708-331cfee220ce -format csv <baseline> <current>`（或已安装 `benchstat`；工作流与 `check-hub-benchmark-gate.ps1` 已固定该版本，避免上游更新改变 CSV 格式），也可给门禁加 `-UseBenchstat` 让 `check-hub-benchmark-gate.ps1` 生成 CSV 并传给 `benchgate -benchstat-csv` 做统计显著性比较（样本≥4 采用 benchstat 结论，样本不足回退中位数；建议基准采集用 `-Count 6` 以上以满足 benchstat 的置信区间口径）；冻结阈值仍以安静环境的 benchstat 结果为准。
+   - 负载与 2h soak：`powershell -File scripts/perf/run-hub-soak.ps1 -Scenario docs/benchmarks/hub-hubcenter-replay-scenario.example.json -BaseUrl <url> -WsUrl <ws-url> -WsMessageFile docs/benchmarks/ws-heartbeat-messages.example.json -Duration 2h -Warmup 30s -SampleIntervalSec 60 -HubProcessId <pid> -HubCenterProcessId <pid> -HubDbPath <hub.db> -HubCenterDbPath <hubcenter.db> -OutDir soak-results`；验收：`loadgen/wsload passed=true`、错误率不升、p99 不劣化、`soak-summary.md` 中 RSS/WAL 无持续单调增长、HA 复制滞后回到稳态；可在 soak 前后各执行一次 `tools/hubperf baseline` 做 pprof/heap 对照。
+   - 生产灰度：按 §6 Phase 4 顺序 hub 先灰一台、hubcenter 按 hc-3 → hc-2 → hc-1；每步观察 pprof CPU、WAL/file/freelist/pending_ops、busy 重试与写队列、接口 p95/p99、HA 复制滞后；回滚触发器：`SQLITE_BUSY`/重试持续上升、p99 回退超阈值、WAL/文件持续增长不回落、HA lag 不收敛或错误率上升。
+   - P2-6 调参口径（待基线数据填表）：单连接页缓存预算 = `cache_size_kb × (max_read_open_conns + report_read_open_conns + 1 writer)`；当前示例 hub `32768 × (8 + 4 + 1) ≈ 416 MiB`，hubcenter `8192 × (4 + 2 + 1) = 56 MiB`（`mmap_size` 另计地址空间/页驻留）。仅在 RSS 余量充足且报表/列表 p99 高、读连接等待明显时把 hubcenter `max_read_open_conns` 4→8；WAL/freelist 或检查点耗时升高时优先调 `checkpoint_interval_sec`/`checkpoint_truncate_every` 与 `coalesce_flush_ms`/`batch_flush_ms`，`max_write_open_conns` 始终为 1。
+
+### 28.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -l tools/hubperf` 无输出；`go build ./tools/hubperf/`、`go vet ./tools/hubperf/` 通过；`go test -count=1 -timeout 3m ./tools/hubperf/` ok（2.583s，含本轮新增 baseline 测试）。
+- baseline 定向测试（`-run 'Baseline|Maintenance|ProcStatus|SQLiteFiles|ProcessMetrics'`）ok（3.817s）；其中 mock pprof 集成生成 8 个 profile 文件、JSON/Markdown 报告与 3 条维护日志匹配（2 条解析成功、1 条畸形），`-strict` 返回错误、非严格模式继续产出报告。
+- 脚本：`collect-hub-baseline.ps1` 与 `run-hub-soak.ps1` 通过 PowerShell Parser 语法检查；`collect-hub-baseline.ps1 -SkipProfiles -OutDir <temp>` 退出码 0 且生成 `baseline-report.json`；`run-hub-soak.ps1` 本地 4 秒冒烟（HTTP 200 临时服务，`-SkipWsload`，`MaxErrorRate=1`）退出码 0，`soak-summary.json` 生成且 `sample_count=6`、`loadgen_exit=0`、`loadgen_total=1524`、`passed=true`。
+- 说明：生产/独立环境上的真实 pprof/RSS/GOMAXPROCS/WAL/维护日志采集、2h soak 实际执行、生产 benchstat 阈值冻结、P2-6 生产数值与生产滚动灰度仍需按 §28 第 3 项手册执行；本轮未修改 hub/hubcenter 业务代码或生产配置/凭据，未改 `go.mod`/`go.sum`，未 commit/push。
+
+### 28.2 本轮改动文件
+
+- tools：`hubperf/{baseline.go,baseline_test.go,main.go}`。
+- scripts：`perf/{collect-hub-baseline.ps1,run-hub-soak.ps1}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 29. 第十四轮推进（2026-12-19，真实本地服务端到端基线 + 回放场景补全 + P2-6 本地读池对比）
+
+本轮继续清理文档未完成项中本机可执行的部分：在真实启动的本地 hub/hubcenter 进程上端到端运行基线采集工具并归档报告；补齐 P0-2 回放缺口（WS 握手+心跳序列、入口解析请求）；对 P2-6 做一次本地并发读池对比。生产 pprof/RSS/GOMAXPROCS/WAL/维护日志采集、2h soak 实际执行、生产 benchstat 阈值冻结、P2-6 生产数值与生产滚动灰度仍需生产或独立压测环境（§28 第 3 项手册保持有效）。
+
+1. **真实本地服务端到端基线（Phase 0 本地验证）**
+   - 用临时配置启动本机真实 `hub`（pprof 127.0.0.1:6060）与 `hubcenter`（pprof 127.0.0.1:6061），执行 `hubperf baseline -strict -profile-seconds 2`：8 个 profile（CPU/heap/allocs/goroutine × 2 服务）全部下载成功，0 错误；采集到进程 RSS/Peak RSS/Private/Threads（Windows 由 PowerShell `Get-Process` 读取，新增 `PeakWorkingSet64` 填 `peak_rss_bytes`）、SQLite 主库/`-wal`/`-shm` 大小，并从 hubcenter 日志解析出 1 条 `[hubcenter][db] maintenance file_bytes=...`（`auto_vacuum=INCREMENTAL pending_ops=0`）。
+   - 归档：`docs/benchmarks/hub-hubcenter-local-live-baseline-2026-12-19/{baseline-report.json,baseline-summary.md,hubcenter-maintenance.log}`（二进制 profile 未入库）。
+   - 观察：本机 hub RSS≈60 MiB；hubcenter RSS≈1.75 GiB 而 heap inuse 仅约 41 MiB（heap profile top 为 `corelib/embedding` 的 `Qwen3Embedder`/`Q8Tensor.PrepareScales`），本地 `~/.maclaw/models/Qwen3-Embedding-0.6B-Q8_0.gguf`（639 MB）在启动时经 `hubcenter/internal/app/llm_init.go` 的 `EnsureEmbeddingModelDownload` → `warmSharedEmbeddingModel` 加载进进程（`HUBCENTER_EMBEDDING_AUTO=off` 仍会预热本地共享模型），说明进程 RSS 受嵌入模型运行时主导、不能直接当作 SQLite 页缓存基线；`baseline` 的 Notes 已补充“Windows RSS 为 WorkingSet64，包含常驻 mmap 页，需与 heap profile 对照”的说明；`hubcenter/configs/config.example.yaml` 的 P2-6 注释也补充“进程 RSS 还包含本地嵌入模型（mmap），与本项页缓存预算分开核算”。
+   - 限制：该报告是本机开发机（Windows amd64，NumCPU=16）真实进程数据，仅证明采集链路在真实 pprof/日志/文件上端到端可用，**不能**当作 §4.1 生产阈值或冻结生产 benchstat 基线；生产采集仍按 §28 第 3 项手册在目标主机执行。`free_bytes=0` 出现在 Windows 本地维护日志中（`dbmaint.FreeBytes` 平台实现），Linux 生产主机应返回真实磁盘余量。
+
+2. **P0-2 回放场景补全（`tools/hubperf/wsload.go`、`docs/benchmarks/`、`scripts/perf/`）**
+   - `wsload` 新增 `-message-file`：支持 JSON 数组（对象按紧凑 JSON 发送、字符串原样发送）或纯文本，按顺序在一次迭代内发送多条消息（如先 `auth.machine` 再 `machine.heartbeat`），`${VAR}` 占位符在加载时展开；与 `-message` 互斥；空数组/非法 JSON 报错。
+   - 新增 `docs/benchmarks/ws-heartbeat-messages.example.json`（`auth.machine` + `machine.heartbeat`，使用 `${HUB_MACHINE_ID}`/`${HUB_MACHINE_TOKEN}`）；`docs/benchmarks/hub-hubcenter-replay-scenario.example.json` 增加 `entry-probe` 请求（`POST /api/entry/probe`，body `{"email":"${ENTRY_PROBE_EMAIL}"}`）；未绑定邮箱返回 200 与 `not_found`（不计入 loadgen 错误），多租户下未带 `tenant_id` 的同名邮箱会返回 400，压测时占位邮箱应选已绑定或全局唯一地址。
+   - HA op 追加说明：hubcenter 未提供直接 HTTP 追加端点（仅 `GET /api/internal/ha/ops`、`GET /api/internal/ha/snapshot`、`POST /api/internal/ha/ops/apply`、`GET /api/internal/ha/public-key`），HA 追加由真实写路径/WS 机器心跳产生；soak 回放时 `loadgen` 的写请求与 `wsload` 心跳序列会驱动本地写与 HA op，验证 HA lag 需按 §28 手册在 hubcenter 诊断/日志观察。
+   - `scripts/perf/run-hub-wsload.ps1` 新增 `-MessageFile`，`scripts/perf/run-hub-soak.ps1` 新增 `-WsMessageFile` 并透传 `-message-file`。
+
+3. **P2-6 本地并发读池对比（`hubcenter/internal/store/sqlite/perf_baseline_test.go`）**
+   - 新增 `BenchmarkHubRepoGetByIDParallelReadPool`（子基准 `read_conns_4`/`read_conns_8`，`RunParallel` 并发读同一 hub 行），本地 `-benchtime=300ms -count=3`：4 连接 38208/60401/52528 ns/op，8 连接 152131/270911/67535 ns/op，分配均为 3895–3907 B/op、109 allocs/op。本机 3 次样本噪声较大（8 连接单次区间 67–271 µs），8 连接未见收益；暂不改示例 `max_read_open_conns: 4`，该对比仅作本地参考，生产取值仍待 Phase 0 生产基线（§28 调参口径）。
+   - 结果已追加到 `docs/benchmarks/hub-hubcenter-local-baseline-2026-12-19.txt`。
+
+### 29.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -l tools/hubperf hubcenter/internal/store/sqlite/perf_baseline_test.go` 无输出；`go build ./tools/hubperf/`、`go vet ./tools/hubperf/` 通过。
+- `go test -count=1 -timeout 3m ./tools/hubperf/`：ok（2.158s；含 `-message-file` 对象数组回放 echo 服务器测试、互斥/空数组/坏 JSON/纯文本占位符用例，以及 Windows 进程指标解析用例）。
+- `go test -run '^$' -bench '^BenchmarkHubRepoGetByIDParallelReadPool$' -benchmem -benchtime=300ms -count=3 ./hubcenter/internal/store/sqlite/`：ok（10.079s，结果见上文）。
+- 真实本地服务端到端：临时配置启动 `hub.exe`/`hubcenter.exe`，`hubperf baseline -strict -profile-seconds 2` 退出码 0，`profiles=8 errors=0`，报告归档于 `docs/benchmarks/hub-hubcenter-local-live-baseline-2026-12-19/`。
+- 脚本与示例：`run-hub-wsload.ps1`、`run-hub-soak.ps1` 通过 PowerShell Parser 语法检查（0 错误）；三个示例 JSON 通过 `ConvertFrom-Json`；`run-hub-wsload.ps1 -MessageFile docs/benchmarks/ws-heartbeat-messages.example.json` 与 `run-hub-soak.ps1 -SkipLoadgen -WsMessageFile ...` 冒烟退出码 0（不可达 WS URL 下 `MaxErrorRate=1` 通过，soak 汇总 `sample_count=3`、`wsload_exit=0`、`has_ws_report=true`），确认参数透传与消息文件解析。
+- 说明：生产/独立环境上的真实采集、2h soak 执行、生产 benchstat 阈值冻结、P2-6 生产数值与生产滚动灰度仍需按 §28 第 3 项手册执行；本轮未修改 hub/hubcenter 业务代码逻辑、生产配置/凭据、数据库 schema、`go.mod`/`go.sum`，未 commit/push。
+
+### 29.2 本轮改动文件
+
+- tools：`hubperf/{wsload.go,main.go,baseline.go,main_test.go,baseline_test.go}`。
+- hubcenter：`internal/store/sqlite/perf_baseline_test.go`、`configs/config.example.yaml`（仅注释）。
+- scripts：`perf/{run-hub-wsload.ps1,run-hub-soak.ps1}`。
+- docs：`docs/benchmarks/{hub-hubcenter-replay-scenario.example.json,ws-heartbeat-messages.example.json,hub-hubcenter-local-baseline-2026-12-19.txt}`、`docs/benchmarks/hub-hubcenter-local-live-baseline-2026-12-19/{baseline-report.json,baseline-summary.md,hubcenter-maintenance.log}`、`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 30. 第十五轮推进（2026-12-19，benchstat 统计门禁 + 流式回放示例 + 真实本地短时 soak）
+
+本轮继续把剩余项中本机可执行的部分收口：为 CI 门禁补上官方 `benchstat` 统计比较路径（此前仅有中位数 `benchgate` 替代），补齐 P0-2 的 LLM 流式回放示例，并在真实本地 hub 服务上完成一次短时 soak 冒烟。剩余的生产 pprof/RSS/WAL 采集、benchstat 生产阈值冻结、P2-6 生产数值与 2 小时长稳/生产灰度仍受环境限制（§28 第 3 项手册保持有效）。
+
+1. **benchstat 统计门禁（`tools/hubperf/benchgate.go`、`scripts/perf/check-hub-benchmark-gate.ps1`）**
+   - `benchgate` 新增 `-benchstat-csv FILE`：解析 `benchstat -format csv` 输出（按 `pkg:` 分段、`sec/op`→`ns/op`、跳过 `geomean`、从 `p=... n=...` 解析样本数），对样本数 ≥4 的行采用 benchstat 的统计显著性结论（`vs base` 为 `~` 视为无显著变化；显著回退再与阈值 JSON 的百分比/绝对回退比较，报告 `source:"benchstat"`）；样本不足 4 或 CSV 缺行时回退到原中位数比较（`source:"median-fallback"`），保证 `-count=3` 的旧基线仍可用，同时建议 CI 采 `-count>=6`（benchstat 置信区间与 p 值口径）。
+   - `check-hub-benchmark-gate.ps1` 新增 `-UseBenchstat`（可选 `-Benchstat` 指定可执行文件、`-Alpha` 默认 0.05）：本机无 benchstat 时自动 `go run golang.org/x/perf/cmd/benchstat@latest -format csv` 生成临时 CSV 传入 `benchgate -benchstat-csv`，结束后清理临时文件；`docs/benchmarks/hub-benchmark-thresholds.example.json` 继续作为阈值配置。
+   - 本地验证：现有 3 样本基线自比较 36 项比较全部 `ok`（脚本走 median fallback，退出码 0）；8 样本合成基线 `+19.93%` 回退被 benchstat 判为显著并被门禁拒绝（`source=benchstat status=regressed`，退出码 1）；不显著场景（`~`）即使原始中位数翻倍也通过；`n=3` 的 `~` 回退中位数后抓出回退（符合设计）。
+2. **P0-2 流式回放示例（`docs/benchmarks/hub-hubcenter-replay-scenario.example.json`）**
+   - 新增 `llm-proxy-stream-replay` 请求（`/api/llm/v1/chat/completions`，`stream:true`，`Accept: text/event-stream`）；`loadgen` 读完整个 SSE 响应并计入延迟/状态码，补齐“LLM 代理流式回放”的示例覆盖（流式首字节延迟未单列，p95/p99 为完整流耗时）。
+3. **真实本地服务短时 soak 冒烟（Phase 4 编排验证）**
+   - 用临时配置启动真实 `hub.exe`/`hubcenter.exe`，以 `POST /api/entry/probe`（未绑定邮箱返回 200 `not_found`）构造场景，经 `scripts/perf/run-hub-soak.ps1 -Concurrency 8 -Duration 20s -SampleIntervalSec 5` 执行：`loadgen` 完成 62385 请求、200 状态 62377、错误 8（均为测量截止时的收尾取消，`error_rate=0.000128`）、rps≈3119、p50/p95/p99=1.07/7.63/30.75ms，`loadgen_exit=0`；5 次采样记录 hub RSS 60.3→83.5 MiB、hubcenter RSS 1.87 GiB 稳定、hub WAL 8.25 MB、hubcenter 维护库 WAL 4.47 MB 不变；报告归档于 `docs/benchmarks/hub-hubcenter-local-soak-smoke-2026-12-19/{soak-summary.json,soak-summary.md,loadgen-report.json}`。
+   - 边界：该冒烟只覆盖入口解析读路径与编排/采样链路，未覆盖认证管理接口、WS 心跳、LLM 代理与 HA 跨节点复制，也不能替代 2 小时长稳与生产灰度验收；`MaxErrorRate=0` 在 `loadgen` 中是“禁用错误率阈值”，严格验收应设具体阈值（如 `0.01`）。
+
+### 30.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -l tools/hubperf` 无输出；`go vet ./tools/hubperf/` 通过；`go test -count=1 -timeout 3m ./tools/hubperf/` ok（2.634s，含新增 `TestParseBenchstatCSV`、`TestRunBenchGateUsesBenchstatCSV`）。
+- `check-hub-benchmark-gate.ps1`、`run-hub-wsload.ps1`、`run-hub-soak.ps1` PowerShell Parser 检查 0 错误；`hub-hubcenter-replay-scenario.example.json` 通过 `ConvertFrom-Json`。
+- benchstat 门禁实测：`-UseBenchstat` 自比较 36 项 `ok`（退出码 0）；8 样本合成 `+19.93%` 显著回退被拒（退出码 1，`report.comparisons[0].source=benchstat`）；不显著与 `n=3` 回退路径符合预期。
+- 真实本地 soak：20 秒运行退出码 0，`soak-summary.json/md` 与 `loadgen-report.json` 已归档；`loadgen total=62385 errors=8 p99=30.749ms rps=3119.17`。
+- 说明：生产/独立压测环境上的真实 2h soak、生产 benchstat 阈值冻结、P2-6 生产数值与生产滚动灰度仍需按 §28 第 3 项手册执行；本轮未修改 hub/hubcenter 业务逻辑、生产配置/凭据、数据库 schema、`go.mod`/`go.sum`，未 commit/push。
+
+### 30.2 本轮改动文件
+
+- tools：`hubperf/{benchgate.go,main.go,main_test.go}`。
+- scripts：`perf/check-hub-benchmark-gate.ps1`。
+- docs：`docs/benchmarks/{hub-hubcenter-replay-scenario.example.json,hub-hubcenter-local-soak-smoke-2026-12-19/{soak-summary.json,soak-summary.md,loadgen-report.json}}`、`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 31. 第十六轮推进（2026-12-19，hub 性能 CI 门禁工作流）
+
+本轮落地 Phase 4 的 CI 门禁部分：新增独立工作流 `.github/workflows/hub-perf-gate.yml`，在 PR 改动 hub/hubcenter/sqlitex/基准工具/脚本/基准文档时自动运行 EXPLAIN 回归与 benchstat 统计基准门禁；实际远端 PR 首跑、生产/独立安静环境阈值冻结与生产滚动灰度仍需环境执行（§28 第 3 项手册保持有效）。
+
+1. **工作流触发与权限**
+   - `on.pull_request.paths`：`hub/**`、`hubcenter/**`、`corelib/sqlitex/**`、`tools/hubperf/**`、`scripts/perf/**`、`docs/benchmarks/**`、`.github/workflows/hub-perf-gate.yml`；另支持 `workflow_dispatch`（此时基准以 HEAD 自身为基线）。
+   - `permissions: contents: read`，不使用 secrets、部署或 `pull_request_target`；`concurrency` 按 `pr-check` 同样口径按键取消旧运行。
+2. **`explain-regression` job（ubuntu-latest，15 分钟超时）**
+   - `go test -count=1 -timeout 5m ./corelib/sqlitex/`；`go test -count=1 -timeout 5m -run '^(TestHeartbeatLogTenantTimeIndexUsed|TestLLMUsageReportAggregateQueriesUseReportIndices)$' ./hub/internal/store/sqlite/`。
+3. **`bench-gate` job（ubuntu-latest，45 分钟超时，`GOMAXPROCS=2`）**
+   - `fetch-depth: 0` 检出后用 `git merge-base "$EVENT_BASE_SHA" HEAD` 解析对比基线（失败回退 HEAD，并以 `git cat-file -e` 校验），`git worktree add --detach` 建 base worktree；先在同一 runner 上跑 base 再跑 head，避免跨机器噪声。
+   - 内嵌 `run-bench.sh` 对三包各跑 `-count=6 -run '^$' -bench '<选定基准>' -benchmem -benchtime=300ms`：hub `BenchmarkRecordUserTokenUsageSnapshot_IdleHeartbeat`/`BenchmarkMutateLLMServiceRegistry_300Grants`；hubcenter `BenchmarkHubRepoGetByID`/`BenchmarkHubDomainRouteApplyChanges`/`BenchmarkHASyncOpRepoAppendLocal`/`BenchmarkHubUserLinkApplyChanges`；sqlitex `BenchmarkExecImmediateSingleInsert`/`BenchmarkWriteBatcherExecBatch32`。
+   - `go run golang.org/x/perf/cmd/benchstat@latest -format csv base.txt head.txt` 生成统计对照（失败或空输出则回退中位数），随后 `go run ./tools/hubperf benchgate -baseline ... -current ... -thresholds docs/benchmarks/hub-benchmark-thresholds.example.json -report ...`，有 CSV 时追加 `-benchstat-csv`；原始基准输出、`benchstat.csv`、`benchstat.err` 与 `gate-report.json` 通过 `actions/upload-artifact@v7` 上传（`if: always()`、`if-no-files-found: ignore`）。
+
+### 31.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `python scripts/check-workflow-yaml.py .github/workflows/hub-perf-gate.yml`：`ok`，`all workflow files valid`（PyYAML 6.0.3；无 tab、LF 换行）。
+- 将工作流 6 个多行 `run:` 块导出为临时脚本后 `bash -n` 全部退出码 0；内嵌 `run-bench.sh` 提取后 `bash -n` 退出码 0。
+- `go test -list` 三包基准正则：分别列出 2/4/2 个基准，与正则完全一致；`GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c` 三包交叉编译测试二进制退出码均为 0。
+- 内嵌 `run-bench.sh` 以 `-count=1 -benchtime=10ms` 替换后实跑：退出码 0，输出包含 3 个 `# package:` 段与 8 个基准行；`go run ./tools/hubperf benchgate` 以该输出自比较：`passed=true regressions=0 comparisons=24 missing=0 new=0`，退出码 0。
+- 说明：工作流尚未在 GitHub Actions 远端实际运行（本地无法触发）；生产/独立安静环境 benchstat 阈值冻结、2h soak 与生产滚动灰度仍需按 §28 第 3 项手册执行；本轮未修改 hub/hubcenter 业务逻辑、生产配置/凭据、数据库 schema、`go.mod`/`go.sum`，未 commit/push。
+
+### 31.2 本轮改动文件
+
+- ci：`.github/workflows/hub-perf-gate.yml`（新增）。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 32. 第十七轮推进（2026-12-19，CI 门禁复核与加固）
+
+对第十六轮新增的性能门禁做了一次复核，修复了基线选择与基准漏跑两个隐患，并固定 benchstat 版本、补充依赖变更触发路径。
+
+1. **基线解析修复（`Resolve comparison base`）**
+   - 原实现只用 `git merge-base "$EVENT_BASE_SHA" HEAD`：`pull_request.base.sha` 可能是开 PR 时的旧基线，而 checkout 的 HEAD 是 GitHub 把 PR 合并到当前 base tip 的合并提交，merge-base 会退回旧基线，把主分支后来的无关提交算进本次对比。改为与 `pr-check.yml` 同口径：`HEAD` 有 ≥2 个父提交时取第一父（实际合入的 base），单父提交时回退 `merge-base(EVENT_BASE_SHA, HEAD)`，仍失败则取 HEAD（`workflow_dispatch` 自比较），并用 `git cat-file -e` 校验对象存在。
+   - 本地用临时 git 仓库验证了三种情形：合并提交 + 旧 `EVENT_BASE_SHA` 取第一父、单父 PR head 取 `merge-base`、`workflow_dispatch` 空 base 取 HEAD，均符合预期。
+2. **基准发射校验（内嵌 `run-bench.sh`）**
+   - 原脚本只跑 `go test -bench`，若基准改名/正则不匹配，`go test` 退出码仍为 0 且无 Benchmark 行（新加基准场景下两边都缺会静默放过）。改为 `run_section` 按清单传入预期基准名：自动拼 `^(A|B)$` 正则、只在该段输出中检查每个预期基准都实际出现（按 `-N` 后缀归一化），缺失即非零退出；`set -euo pipefail` 保证套件失败直接中断。
+   - 本地冒烟：短参数（`-count=1 -benchtime=10ms`）实跑退出码 0、8 个基准全部出现；把其中一个预期名替换为不存在的名称后退出码 1，stderr 含 `did not emit`。
+3. **benchstat 版本固定**
+   - 工作流 job 环境变量 `BENCHSTAT_VERSION: v0.0.0-20261209194708-331cfee220ce`，`benchstat` 调用改为 `go run "golang.org/x/perf/cmd/benchstat@${BENCHSTAT_VERSION}"`，避免上游 `@latest` 更新悄悄改变 `-format csv` 列格式；`scripts/perf/check-hub-benchmark-gate.ps1` 同步新增 `-BenchstatVersion`（同默认值），仍可用 `-Benchstat` 指向本机可执行文件。
+   - 本地以固定版本运行 `check-hub-benchmark-gate.ps1 -UseBenchstat` 自比较现有 3 样本基线：36 项比较全部 `ok`，退出码 0，报告记录 `benchstat_csv`。
+4. **触发路径补齐**
+   - `on.pull_request.paths` 增加 `go.mod`、`go.sum`，依赖变更（可能影响 SQLite/JSON 性能）也进入性能门禁。
+
+### 32.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `python scripts/check-workflow-yaml.py .github/workflows/hub-perf-gate.yml`：`ok`；更新后 6 个多行 `run:` 块与内嵌 `run-bench.sh` 提取后 `bash -n` 全部退出码 0。
+- 内嵌 `run-bench.sh` 短参数实跑：退出码 0、3 个 `# package:` 段与 8 个基准行；负例（替换一个预期基准名）退出码 1 且报 `did not emit`。
+- 临时 git 仓库基线解析验证：合并提交+旧 base SHA → 第一父；单父 PR head → merge-base；单父+空 `EVENT_BASE_SHA`（dispatch）→ HEAD；均通过且 `git cat-file -e` 校验生效。
+- `check-hub-benchmark-gate.ps1` PowerShell Parser 0 错误；`-UseBenchstat` 固定版本自比较 36 项 `ok`，退出码 0。
+- 说明：工作流仍未在 GitHub Actions 远端实际运行；生产/独立安静环境阈值冻结、2h soak 与生产滚动灰度仍需按 §28 第 3 项手册执行；本轮未修改 hub/hubcenter 业务逻辑、生产配置/凭据、数据库 schema、`go.mod`/`go.sum`，未 commit/push。
+
+### 32.2 本轮改动文件
+
+- ci：`.github/workflows/hub-perf-gate.yml`。
+- scripts：`perf/check-hub-benchmark-gate.ps1`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。
+
+## 33. 第十八轮推进（2026-12-19，压测工具链复核与修复）
+
+继续对 `tools/hubperf` 与 `scripts/perf` 做复核，修复了 `wsload` 空消息空转误记成功与 soak 汇总对损坏子报告不健壮两个问题。
+
+1. **`wsload` 空消息空转（`tools/hubperf/wsload.go`）**
+   - 原实现在既未传 `-message` 也未传 `-message-file` 时 `messages` 为空，发送循环一次不执行却每次迭代都 `total++`、记 `ok` 与近零延迟，产生看似高 RPS 的虚假报告；`-message "${EMPTY}"` 展开为空或消息数组全为空串时同样会空转。
+   - 修复：`runWSLoad` 要求消息列表非空（错误 `either -message or -message-file is required`）；`loadWSMessages` 跳过展开后为空的数组元素、全部为空时报错，`-message` 展开为空也报错；`main.go` usage 标注 `(-message STR|-message-file FILE)` 必选。
+   - 回归测试 `TestRunWSLoadRequiresMessage`（缺消息、全空数组、空展开三条路径）。
+2. **脚本必填校验与 soak 报告容错（`scripts/perf/`）**
+   - `run-hub-wsload.ps1` 与 `run-hub-soak.ps1`（未 `-SkipWsload` 时）校验 `-Message`/`-MessageFile`、`-WsMessage`/`-WsMessageFile` 至少提供一项，避免压测脚本静默跑出无意义结果。
+   - `run-hub-soak.ps1` 读取 `loadgen-report.json`/`wsload-report.json` 改为逐项 `try/catch`：报告为空或损坏时在汇总中记录 `report unreadable: ...` 并继续写出 `soak-summary.json`/`soak-summary.md`，不再中途抛错丢失整段采样与退出码。
+   - 计划文档 §28 第 3 项 soak 命令补充 `-WsMessageFile docs/benchmarks/ws-heartbeat-messages.example.json`。
+
+### 33.1 验证记录（本轮，Windows / PowerShell，工作区 `D:\workprj\aicoder`）
+
+- `gofmt -l tools/hubperf` 无输出；`go vet ./tools/hubperf/` 通过；`go test -count=1 -timeout 3m ./tools/hubperf/` ok（2.696s，含新增 `TestRunWSLoadRequiresMessage`）。
+- `scripts/perf/*.ps1` 六个脚本 PowerShell Parser 全部 0 错误。
+- 错误路径冒烟：`go run ./tools/hubperf wsload -url ... -duration 100ms` 退出码 1 且提示 `either -message or -message-file is required`；`run-hub-wsload.ps1 -Url ...` 与 `run-hub-soak.ps1 -Scenario ... -WsUrl ...` 均退出码 1 并提示缺少消息参数。
+- `run-hub-soak.ps1 -SkipLoadgen -WsUrl ws://127.0.0.1:1/ws -WsMessage ping -Duration 1s -MaxErrorRate 1` 短冒烟退出码 0，`soak-summary.json` 生成（`samples=4`、`wsload_exit=0`、`has_report=True`）。
+- 说明：本轮未修改 hub/hubcenter 业务逻辑、生产配置/凭据、数据库 schema、`go.mod`/`go.sum`；未 commit/push。
+
+### 33.2 本轮改动文件
+
+- tools：`hubperf/{wsload.go,main.go,main_test.go}`。
+- scripts：`perf/{run-hub-wsload.ps1,run-hub-soak.ps1}`。
+- docs：`docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md`。
+- 说明：本轮未触碰工作区中与计划无关的并发改动；未修改生产配置、数据库 schema 或凭据；未 commit/push。

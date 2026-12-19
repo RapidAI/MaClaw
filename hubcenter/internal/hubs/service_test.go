@@ -3874,14 +3874,25 @@ func TestSyncDomainRoutesUsesScopedRouteLookup(t *testing.T) {
 	if len(sync.deletedHubRoutes) != 1 || sync.deletedHubRoutes[0] != staleID {
 		t.Fatalf("deleted routes = %+v, want %s", sync.deletedHubRoutes, staleID)
 	}
+	// HB-3: an unchanged admin route is preserved untouched — it stays in the
+	// table (not deleted) and is not re-appended to HA on every heartbeat.
+	allRoutes, err := st.HubDomainRoutes.ListAll(ctx)
+	if err != nil {
+		t.Fatalf("ListAll routes: %v", err)
+	}
 	foundAdmin := false
-	for _, route := range sync.appendedHubRoutes {
+	for _, route := range allRoutes {
 		if route != nil && route.ID == adminID {
 			foundAdmin = true
 		}
 	}
 	if !foundAdmin {
-		t.Fatalf("admin route was not preserved/appended, got %+v", sync.appendedHubRoutes)
+		t.Fatalf("admin route was not preserved: %+v", allRoutes)
+	}
+	for _, route := range sync.appendedHubRoutes {
+		if route != nil && route.ID == adminID {
+			t.Fatalf("unchanged admin route must not be re-appended to HA: %+v", sync.appendedHubRoutes)
+		}
 	}
 }
 

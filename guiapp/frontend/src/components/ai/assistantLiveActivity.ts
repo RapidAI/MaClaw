@@ -13,6 +13,7 @@ export type AssistantLiveActivityKind =
     | "analyzing"
     | "accessing_model"
     | "calling_tool"
+    | "consulting_advisor"
     | "running_command"
     | "reading_file"
     | "writing_file"
@@ -91,6 +92,7 @@ const TOOL_KIND_BY_NAME: Record<string, AssistantLiveActivityKind> = {
     open: "opening",
     delegate_task: "delegating",
     spawn_coding_agent: "delegating",
+    consult_advisor: "consulting_advisor",
 };
 
 const ACTION_PHRASE_KIND: Array<[RegExp, AssistantLiveActivityKind]> = [
@@ -128,6 +130,7 @@ const RUNNING_SKILL_OR_SHELL_LINE = /^(?:\u6b63\u5728\u6267\u884c|\u6b63\u5728\u
 const MODEL_ACTIVITY_KINDS: ReadonlySet<AssistantLiveActivityKind> = new Set(["accessing_model"]);
 const TOOL_ACTIVITY_KINDS: ReadonlySet<AssistantLiveActivityKind> = new Set([
     "calling_tool",
+    "consulting_advisor",
     "running_command",
     "reading_file",
     "writing_file",
@@ -218,6 +221,8 @@ export function assistantLiveActivityLabel(kind: AssistantLiveActivityKind, lang
             return localizeText(lang, "Waiting for the directory", "正在等待目录写入", "正在等待目錄寫入");
         case "verifying_ui":
             return localizeText(lang, "Verifying the interface", "正在验证界面", "正在驗證界面");
+        case "consulting_advisor":
+            return localizeText(lang, "Consulting advisor", "正在咨询顾问", "正在諮詢顧問");
         case "calling_tool":
         default:
             return localizeText(lang, "Calling tools", "正在调用工具", "正在呼叫工具");
@@ -251,6 +256,7 @@ export function assistantLiveActivityIconKind(kind: AssistantLiveActivityKind): 
         case "fetching_page":
         case "using_browser": return "web";
         case "delegating": return "agent";
+        case "consulting_advisor": return "advisor";
         default: return "other";
     }
 }
@@ -284,6 +290,9 @@ export function assistantLiveActivityObject(
     },
 ): string {
     if (!kind) return "";
+    if (kind === "consulting_advisor") {
+        return String(ctx?.target || "").trim();
+    }
     if (MODEL_ACTIVITY_KINDS.has(kind)) {
         return formatLiveModelObject(lang, ctx?.providerName, ctx?.modelId, ctx?.isHubService);
     }
@@ -555,7 +564,7 @@ export function resolveAssistantLiveActivity(opts: {
     hasReasoning?: boolean;
     reasoningText?: string;
     progressMessages?: Array<{ content?: string }>;
-    codingProgress?: { event?: string; phase?: string; detail?: string; command?: string; target?: string } | null;
+    codingProgress?: { event?: string; phase?: string; detail?: string; command?: string; target?: string; model?: string; timestamp?: string; round?: number } | null;
     /** Latest call already written into the assistant transcript. */
     latestToolCall?: { name?: string; action?: string } | null;
     /**
@@ -575,7 +584,7 @@ export function resolveAssistantLiveActivity(opts: {
     const codingEvent = (opts.codingProgress?.event || "").trim().toLowerCase();
     // An in-flight tool wins even if a few reasoning tokens are still flushing.
     if (codingEvent === "tool_started") {
-        return liveActivityFromCodingEvent(codingEvent, opts.codingProgress?.detail || "", opts.codingProgress?.command, opts.codingProgress?.target);
+        return liveActivityFromCodingEvent(codingEvent, opts.codingProgress?.detail || "", opts.codingProgress?.command, opts.codingProgress?.target, opts.codingProgress?.model);
     }
     // The directory writer gate is a turn phase. No model request has started,
     // so the header must not fall through to "contacting the model".
@@ -762,7 +771,7 @@ export function codingBubbleHostsLiveTitle(
 ): boolean {
     if (!ownsLive || !hasVisibleBody || !msg || (msg.codingTimeline?.length ?? 0) > 0) return false;
     // Named steps such as editing keep a trailing bar. Generic thinking folds.
-    if (codingLiveAnswerStarted(msg) && liveKind !== "calling_tool") return false;
+    if (codingLiveAnswerStarted(msg) && liveKind !== "calling_tool" && liveKind !== "consulting_advisor") return false;
     return true;
 }
 
@@ -826,7 +835,7 @@ export function codingShownLiveLabel(
     msg: { reasoningLive?: boolean; content?: string } | undefined,
 ): string | undefined {
     if (!ownsLive || !liveLabel) return undefined;
-    if (codingLiveAnswerStarted(msg) && liveKind !== "calling_tool") return undefined;
+    if (codingLiveAnswerStarted(msg) && liveKind !== "calling_tool" && liveKind !== "consulting_advisor") return undefined;
     return liveLabel;
 }
 
@@ -986,7 +995,7 @@ export function codingTimelineLiveThoughtIndex(
     // owned here (no second standalone bar) — but the thought's TITLE stays
     // static 思考过程 (the trail gates the live title on actual thinking) and
     // the running status paints on the round's aggregate line instead.
-    if (liveKind === "calling_tool") return codingTimelineLastThoughtIndex(timeline);
+    if (liveKind === "calling_tool" || liveKind === "consulting_advisor") return codingTimelineLastThoughtIndex(timeline);
     return -1;
 }
 
@@ -1076,7 +1085,7 @@ export function parseLiveActivityFromProgressText(text: string): AssistantLiveAc
     const trimmed = (text || "").trim();
     if (!trimmed) return null;
     const coding = parseCodingToolEvent(trimmed);
-    if (coding) return liveActivityFromCodingEvent(coding.event, coding.detail, coding.command, coding.target);
+    if (coding) return liveActivityFromCodingEvent(coding.event, coding.detail, coding.command, coding.target, coding.model);
     const firstLine = stripLeadingEmojiCluster((trimmed.split(/\r?\n/)[0] || "")).trim();
     const runningTools = parseRunningToolsLine(firstLine);
     if (runningTools) return runningTools;
@@ -1109,7 +1118,7 @@ function parseRunningToolsLine(firstLine: string): AssistantLiveActivityKind | n
     return named?.[1] ? assistantLiveActivityFromToolName(named[1]) : "calling_tool";
 }
 
-function parseCodingToolEvent(text: string): { event: string; detail: string; command: string; target: string } | null {
+function parseCodingToolEvent(text: string): { event: string; detail: string; command: string; target: string; model: string } | null {
     if (!text.startsWith(CODING_EVENT_PREFIX)) return null;
     try {
         const raw = JSON.parse(text.slice(CODING_EVENT_PREFIX.length).trim()) as Record<string, unknown>;
@@ -1119,6 +1128,7 @@ function parseCodingToolEvent(text: string): { event: string; detail: string; co
             detail: typeof raw.detail === "string" ? raw.detail : "",
             command: typeof raw.command === "string" ? raw.command : "",
             target: typeof raw.target === "string" ? raw.target : "",
+            model: typeof raw.model === "string" ? raw.model : "",
         };
     } catch {
         return null;
@@ -1136,11 +1146,18 @@ function codingShellExploresSource(detail?: string, command?: string, target?: s
     });
 }
 
-function liveActivityFromCodingEvent(event: string, detail: string, command?: string, target?: string): AssistantLiveActivityKind | null {
+function liveActivityFromCodingEvent(event: string, detail: string, command?: string, target?: string, model?: string): AssistantLiveActivityKind | null {
     const normalized = (event || "").trim().toLowerCase();
     if (normalized === "tool_started" && codingAgentShellSearchTarget({ phase: "running", title: "", event: "tool_started", detail, command, target })) return "searching_content";
     if (normalized === "tool_started" && codingShellExploresSource(detail, command, target)) return "exploring_source";
-    if (normalized === "tool_started") return assistantLiveActivityFromToolName(detail);
+    if (normalized === "tool_started") {
+        const kind = assistantLiveActivityFromToolName(detail);
+        // Waiting state for the review-slot advisor only appears when a
+        // distinct model is actually pending; a same-model short-circuit
+        // (R5) has no model in the started event and shows no wait.
+        if (kind === "consulting_advisor") return (model || "").trim() ? "consulting_advisor" : "calling_tool";
+        return kind;
+    }
     if (normalized === "tool_finished") return "thinking";
     return null;
 }

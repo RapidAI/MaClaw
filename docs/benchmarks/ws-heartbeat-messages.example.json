@@ -1,0 +1,16 @@
+[
+  {
+    "type": "auth.machine",
+    "payload": {
+      "machine_id": "${HUB_MACHINE_ID}",
+      "machine_token": "${HUB_MACHINE_TOKEN}"
+    }
+  },
+  {
+    "type": "machine.heartbeat",
+    "payload": {
+      "active_sessions": 1,
+      "heartbeat_interval_sec": 30
+    }
+  }
+]

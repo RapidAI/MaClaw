@@ -219,6 +219,23 @@ type LLMServiceRegistryRepository interface {
 	MutateLLMServiceRegistry(ctx context.Context, tenantID, settingsKey string, mutate func(state *LLMServiceRegistryState) (*LLMServiceRegistryUpdate, error)) error
 }
 
+// LLMServiceRegistryWatermarkRepository is the optional lightweight probe the
+// maintenance loop uses before loading a full registry (P3-1/CPU-1).
+// HasQueuedMeteredGrants must return true whenever PromoteQueuedMeteredGrants
+// could rewrite a grant; a false positive only costs one full load.
+type LLMServiceRegistryWatermarkRepository interface {
+	HasQueuedMeteredGrants(ctx context.Context, tenantID, settingsKey string, now time.Time) (bool, error)
+}
+
+// BillingReservationWatermarkRepository is the optional lightweight probe the
+// official billing reconciliation loop uses before loading a full registry
+// (P3-1/CPU-1). HasSentBillingReservations must return true whenever
+// SentBillingReservations could return a reservation; a false positive only
+// costs one full load.
+type BillingReservationWatermarkRepository interface {
+	HasSentBillingReservations(ctx context.Context, tenantID, settingsKey string) (bool, error)
+}
+
 // LLMServiceRegistryLedgerKeep is the number of settlement entries one tenant
 // keeps in its ledger.
 //

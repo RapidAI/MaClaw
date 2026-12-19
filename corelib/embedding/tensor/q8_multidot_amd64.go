@@ -1063,8 +1063,18 @@ var q8AccumScratchPool = sync.Pool{New: func() any {
 func q8K2048PanelsFor(a []float32, M int) []*q8APanel8 {
 	n := (M + 7) / 8
 	panels := make([]*q8APanel8, n)
-	for i := 0; i < n; i++ {
-		ap := q8APanelPool.Get().(*q8APanel8)
+	for i := range panels {
+		panels[i] = q8APanelPool.Get().(*q8APanel8)
+	}
+	q8K2048PanelsFill(panels, a, M, 0, n)
+	return panels
+}
+
+// q8K2048PanelsFill quantizes panels [i0,i1) into dst (panels already taken
+// from the pool). The last panel is zero-padded to 8 rows.
+func q8K2048PanelsFill(dst []*q8APanel8, a []float32, M, i0, i1 int) {
+	for i := i0; i < i1; i++ {
+		ap := dst[i]
 		m0 := i * 8
 		if m0+8 <= M {
 			quantizePanel8Q8U(ap, a[m0*2048:(m0+8)*2048])
@@ -1074,9 +1084,7 @@ func q8K2048PanelsFor(a []float32, M int) []*q8APanel8 {
 			clear(aPad[(M-m0)*2048:])
 			quantizePanel8Q8U(ap, aPad[:])
 		}
-		panels[i] = ap
 	}
-	return panels
 }
 
 func tryFusedAccumVNNI(out, a []float32, b *Q8Tensor, bias []float32, M, ns, ne, nBlocks int) bool {

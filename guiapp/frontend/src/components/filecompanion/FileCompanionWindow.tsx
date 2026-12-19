@@ -95,6 +95,7 @@ import { CompanionFileCard, type CompanionFile } from "./CompanionFileCard";
 import { NoteResultCard } from "./NoteResultCard";
 import { FILE_COMPANION_OPEN_HINT, companionVideoNotePhrase, looksLikeArxivReference, looksLikeCompanionShare, looksLikeDirectFileURL, noteStampAtLineStart, type NoteStampLine } from "./companionNoteSeek";
 import { companionDiskPreviewRevision, companionPreviewEpochOnReopen } from "./companionPreviewEpoch";
+import { rememberCompanionRequestEpoch, rememberCompanionRequestId } from "./companionRequestRetention";
 import { isWindowDragArmTarget, windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
 import { AssistantTitleBarNotifications } from "../ai/AssistantTitleBarNotifications";
 import { BugReportButton } from "../ai/BugReportButton";
@@ -4037,6 +4038,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             if (!parsed) return;
             if (!companionEventCurrent(chatEpochRef.current, requestEpochRef.current, parsed.sessionId, parsed.requestID)) return;
             // The turn is over; its steer record has said everything it needs to.
+            requestEpochRef.current.delete(parsed.requestID);
             steeredRequestsRef.current.delete(parsed.requestID);
             tokenCoalescer.flush(`${parsed.sessionId}\0${parsed.requestID}`);
             const text = eventString(parsed.body, "text", "Text");
@@ -5405,7 +5407,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         const requestID = sendingOwnerRef.current.get(path) || latestRequestRef.current.get(path) || "";
         const busy = sendingPathsRef.current.has(path) || tab.status.trim() !== "";
         if (!busy && !requestID) return;
-        if (requestID) cancelledRequestsRef.current.add(requestID);
+        if (requestID) rememberCompanionRequestId(cancelledRequestsRef.current, requestID);
         // 停止 stops the pipeline. A waiting line waits for the next turn the
         // reader starts instead of starting one behind their back.
         drainPausedRef.current.add(path);
@@ -5655,7 +5657,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     };
 
     const bindCompanionRequest = (sessionId: string, requestID: string) => {
-        requestEpochRef.current.set(requestID, chatEpochRef.current.get(sessionId) ?? 0);
+        rememberCompanionRequestEpoch(requestEpochRef.current, requestID, chatEpochRef.current.get(sessionId) ?? 0);
     };
 
     // /clear, /new, and /reset empty this file's chat. They are not questions.
@@ -6048,7 +6050,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                 // the next turn of the fresh conversation instead.
                 if (!companionEventCurrent(chatEpochRef.current, requestEpochRef.current, tab.sessionId, requestID)) return;
                 if (!removeQueuedInput(id)) return;
-                steeredRequestsRef.current.add(requestID);
+                rememberCompanionRequestId(steeredRequestsRef.current, requestID);
                 const message: ChatMessage = { id: `injected-${entry.id}`, role: "user", text: entry.text, injected: true };
                 const assistantID = `${requestID}:assistant`;
                 setTabs((current) => current.map((item) => {

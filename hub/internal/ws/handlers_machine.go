@@ -1324,8 +1324,20 @@ func (g *Gateway) handleMachineHeartbeat(ctx *ConnContext, msg Envelope) error {
 			CachedInputTokens: payload.LLMTokenUsage.CachedInputTokens,
 			CacheWriteTokens:  payload.LLMTokenUsage.CacheWriteTokens,
 		}
-		if err := g.Sessions.RecordUserTokenUsageSnapshot(store.WithTenant(context.Background(), ctx.TenantID), ctx.TenantID, "gui:"+ctx.MachineID, ctx.UserID, usage, time.Now()); err != nil {
-			log.Printf("[ws] handleMachineHeartbeat: record llm token usage FAILED for machine_id=%s: %v", ctx.MachineID, err)
+		persisted := false
+		if tracker, ok := g.Devices.(interface {
+			TokenUsageSnapshotUnchanged(machineID string, usage store.UserTokenUsage) bool
+		}); ok && tracker.TokenUsageSnapshotUnchanged(ctx.MachineID, usage) {
+			persisted = true
+		}
+		if !persisted {
+			if err := g.Sessions.RecordUserTokenUsageSnapshot(store.WithTenant(context.Background(), ctx.TenantID), ctx.TenantID, "gui:"+ctx.MachineID, ctx.UserID, usage, time.Now()); err != nil {
+				log.Printf("[ws] handleMachineHeartbeat: record llm token usage FAILED for machine_id=%s: %v", ctx.MachineID, err)
+			} else if tracker, ok := g.Devices.(interface {
+				NoteTokenUsageSnapshot(machineID string, usage store.UserTokenUsage)
+			}); ok {
+				tracker.NoteTokenUsageSnapshot(ctx.MachineID, usage)
+			}
 		}
 		// Record heartbeat to duration log only when LLM token total has
 		// increased since the last heartbeat. This ensures "usage duration"

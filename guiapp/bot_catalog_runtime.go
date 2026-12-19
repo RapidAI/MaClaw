@@ -3,6 +3,7 @@ package guiapp
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -53,11 +54,15 @@ func (a *App) ensureCatalogMCPActivated(mcpID string) error {
 	// Patch only the local MCP entries this bot assigned. Saving the whole
 	// config snapshot loaded above races a concurrent field save; the patch
 	// protocol serializes the read-modify-write and skips a no-op.
+	var matchedIDs []string
 	changed, err := a.PatchConfigIfChanged(func(cfg *corelib.AppConfig) bool {
 		changed := false
 		for i := range cfg.LocalMCPServers {
 			entry := &cfg.LocalMCPServers[i]
 			if strings.EqualFold(strings.TrimSpace(entry.ID), mcpID) || strings.EqualFold(strings.TrimSpace(entry.Name), mcpID) {
+				if id := strings.TrimSpace(entry.ID); id != "" {
+					matchedIDs = append(matchedIDs, id)
+				}
 				if entry.Disabled {
 					entry.Disabled = false
 					changed = true
@@ -73,13 +78,21 @@ func (a *App) ensureCatalogMCPActivated(mcpID string) error {
 	if err != nil {
 		return nil
 	}
-	if !changed {
+	if !changed && len(matchedIDs) == 0 {
 		return nil
 	}
-	if a.imHandler != nil {
-		if mgr := a.imHandler.getLocalMCPManager(); mgr != nil {
-			mgr.SyncFromConfig()
+	// Activation must not depend on a chat handler having been constructed:
+	// Wails install/activate calls can land before the IM pipeline exists.
+	// Ensure the lifecycle manager directly and start only the matched IDs
+	// (SyncFromConfig would launch every other enabled local server).
+	a.ensureLocalMCPManager()
+	if mgr := a.localMCPManager; mgr != nil {
+		for _, id := range matchedIDs {
+			if _, err := mgr.StartServerChecked(id); err != nil {
+				log.Printf("[BotCatalog] start assigned local MCP %s failed: %v", id, err)
+			}
 		}
+		a.invalidateIMToolCaches()
 	}
 	return nil
 }

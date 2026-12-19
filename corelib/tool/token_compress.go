@@ -42,6 +42,7 @@ var PerToolResultCap = map[string]int{
 	"list_directory":     1500,
 	"screenshot":         600,
 	"manage_skill":       2500,
+	"manage_mcp":         2500,
 	"get_session_output": 4000,
 	"memory":             1500,
 	"browser":            3000,

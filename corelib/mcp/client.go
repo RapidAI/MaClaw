@@ -6,17 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
-
-	"github.com/RapidAI/CodeClaw/corelib/websearch"
 )
 
 // MCPServerConfig holds the configuration for connecting to an MCP server.
@@ -92,47 +88,45 @@ func sendMCPRequest(ctx context.Context, config MCPServerConfig, method string, 
 // A notification has no id; HTTP 202 and an empty body are success.
 // The returned session id is the response header when the server set one.
 func postMCP(ctx context.Context, config MCPServerConfig, method string, params any, sessionID, protocol string, notification bool) (json.RawMessage, string, error) {
-	// Validate transport type.
-	switch config.Transport {
-	case "sse", "streamable-http", "":
-		// Supported HTTP-based transports.
-	default:
-		return nil, "", fmt.Errorf("unsupported MCP transport: %q (only \"sse\" and \"streamable-http\" are supported for server-side validation)", config.Transport)
-	}
+	return postMCPWithOptions(ctx, config, method, params, sessionID, protocol, notification, postMCPOptions{})
+}
 
-	// Default is false, i.e. preserve the pre-hardening behaviour of allowing
-	// loopback and private-network endpoints. MCP servers served over HTTP from
-	// localhost are a legitimate and widely used deployment (and are covered by
-	// this package's own tests), so flipping the default to public-only would
-	// break supported setups rather than fix a vulnerability.
-	//
-	// The catastrophic SSRF class — cloud instance metadata — is blocked
-	// unconditionally further down and cannot be re-enabled here.
-	publicOnly := config.PublicNetworkOnly != nil && *config.PublicNetworkOnly
+// postMCPOptions adds the MCP progress, cancellation and per-request timeout
+// hooks used by HTTPTransport.RoundTrip on top of the legacy postMCP contract.
+// The zero value keeps postMCP's buffered behavior, 30s client timeout and
+// error text unchanged.
+type postMCPOptions struct {
+	progressToken json.RawMessage
+	onProgress    func(ProgressNotification)
+	// sendCancel sends a best-effort notifications/cancelled when caller
+	// cancellation or a deadline surfaces while the request is in flight.
+	sendCancel bool
+	// timeout, when positive, bounds this request (including streaming the
+	// response) and replaces the HTTP client's default overall timeout.
+	timeout time.Duration
+}
 
-	// Validate endpoint URL.
-	if config.EndpointURL == "" {
-		return nil, "", fmt.Errorf("MCP server endpoint URL is empty")
+func postMCPWithOptions(ctx context.Context, config MCPServerConfig, method string, params any, sessionID, protocol string, notification bool, opts postMCPOptions) (json.RawMessage, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if _, err := url.ParseRequestURI(config.EndpointURL); err != nil {
-		return nil, "", fmt.Errorf("invalid MCP server endpoint URL: %w", err)
+	callerCtx := ctx
+	if opts.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, opts.timeout)
+		defer cancel()
 	}
-	if publicOnly {
-		if _, err := websearch.ValidatePublicHTTPURL(config.EndpointURL); err != nil {
-			return nil, "", fmt.Errorf("MCP endpoint URL rejected by SSRF guard: %w", err)
-		}
-	}
-	// Always-on guard, independent of PublicNetworkOnly: cloud-metadata and
-	// link-local destinations are refused even for operators who deliberately
-	// opted into private-network MCP servers. A single JSON-RPC round trip to
-	// 169.254.169.254 hands back cloud STS credentials, so this class is
-	// blocked unconditionally rather than left to configuration.
-	if host, err := mcpEndpointHost(config.EndpointURL); err == nil && isAlwaysBlockedMCPHost(host) {
-		return nil, "", fmt.Errorf("MCP endpoint host %q is always blocked (cloud metadata or link-local)", host)
+	// Shared transport/URL/SSRF/always-blocked-host validation (see
+	// validateMCPRemoteConfig). PublicNetworkOnly defaults to false so
+	// loopback and private-network MCP servers keep working; the
+	// cloud-metadata guard applies regardless of that setting.
+	publicOnly, err := validateMCPRemoteConfig(config)
+	if err != nil {
+		return nil, "", err
 	}
 
 	var body []byte
-	var err error
+	var requestID int64
 	if notification {
 		note := map[string]any{"jsonrpc": "2.0", "method": method}
 		if params != nil {
@@ -140,9 +134,10 @@ func postMCP(ctx context.Context, config MCPServerConfig, method string, params 
 		}
 		body, err = json.Marshal(note)
 	} else {
+		requestID = requestIDCounter.Add(1)
 		body, err = json.Marshal(jsonRPCRequest{
 			JSONRPC: "2.0",
-			ID:      requestIDCounter.Add(1),
+			ID:      requestID,
 			Method:  method,
 			Params:  params,
 		})
@@ -174,46 +169,90 @@ func postMCP(ctx context.Context, config MCPServerConfig, method string, params 
 		httpReq.Header.Set("Authorization", "Bearer "+config.APIKey)
 	}
 
-	// Send HTTP request.
-	client := pickMCPClient(publicOnly)
+	// Send HTTP request. A context that is already dead before dispatch must
+	// not produce a cancellation notification for a request the server never
+	// saw; any abandonment during or after dispatch is detected below.
+	ctxWasLive := ctx.Err() == nil
+	clientTimeout := 30 * time.Second
+	if opts.timeout > 0 {
+		// A per-request timeout replaces the client-level cap so the request
+		// (including a long-lived SSE progress stream) can run up to it.
+		clientTimeout = 0
+	}
+	client := pickMCPClientTimeout(publicOnly, clientTimeout)
 	resp, err := client.Do(httpReq)
 	if err != nil {
+		if opts.sendCancel && ctxWasLive {
+			maybeSendMCPCancellation(callerCtx, err, config, method, requestID, sessionID, protocol)
+		}
 		return nil, "", fmt.Errorf("MCP HTTP request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
-	// Read response body (limit to 10MB to prevent OOM from malicious servers).
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to read MCP response body: %w", err)
-	}
 	sid := resp.Header.Get("Mcp-Session-Id")
 	if sid == "" {
 		sid = sessionID
 	}
-	if notification && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent) {
-		return nil, sid, nil
-	}
 
-	// Check HTTP status.
-	if resp.StatusCode != http.StatusOK {
-		err := fmt.Errorf("MCP server returned HTTP %d: body_len=%d", resp.StatusCode, len(respBody))
-		if method == "initialize" && mcpBodyRejectsProtocol(respBody) {
-			err = fmt.Errorf("%w: protocol rejected", err)
+	// A request that advertises progress may be answered with a long-lived
+	// SSE response stream. Read it incrementally so notifications/progress
+	// reach OnProgress while the server is still working instead of after the
+	// whole body buffered. Servers that answer with JSON or without the SSE
+	// content type keep the buffered decoder below (no progress callbacks).
+	var payload []byte
+	streamResponse := !notification &&
+		resp.StatusCode == http.StatusOK &&
+		opts.onProgress != nil &&
+		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	if streamResponse {
+		payload, err = readMCPSSEStreamPayload(resp.Body, requestID, opts.progressToken, opts.onProgress)
+		if err != nil {
+			if opts.sendCancel && ctxWasLive {
+				maybeSendMCPCancellation(callerCtx, err, config, method, requestID, sessionID, protocol)
+			}
+			return nil, sid, err
 		}
-		return nil, sid, err
+	} else {
+		// Read response body (limit to 10MB to prevent OOM from malicious servers).
+		respBody, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+		if err != nil {
+			if opts.sendCancel && ctxWasLive {
+				maybeSendMCPCancellation(callerCtx, err, config, method, requestID, sessionID, protocol)
+			}
+			return nil, "", fmt.Errorf("failed to read MCP response body: %w", err)
+		}
+		if notification && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent) {
+			return nil, sid, nil
+		}
+
+		// Check HTTP status.
+		if resp.StatusCode != http.StatusOK {
+			err := fmt.Errorf("MCP server returned HTTP %d: body_len=%d", resp.StatusCode, len(respBody))
+			if method == "initialize" && mcpBodyRejectsProtocol(respBody) {
+				err = fmt.Errorf("%w: protocol rejected", err)
+			}
+			return nil, sid, err
+		}
+
+		// Parse JSON-RPC response. Streamable HTTP may answer with SSE frames,
+		// including when a proxy replaces the event-stream content type. The shared
+		// decoder skips notification events and requires the reply id to match the
+		// request id; a mismatched id is an error, not a result.
+		var decodeErr error
+		payload, decodeErr = decodeMCPResponsePayload(resp.Header.Get("Content-Type"), respBody, &requestID)
+		if decodeErr != nil {
+			return nil, sid, fmt.Errorf("failed to parse MCP JSON-RPC response: %w", decodeErr)
+		}
 	}
 
-	// Parse JSON-RPC response. Streamable HTTP may answer with SSE frames,
-	// including when a proxy replaces the event-stream content type.
 	var rpcResp jsonRPCResponse
-	if err := json.Unmarshal(mcpResponsePayload(resp.Header.Get("Content-Type"), respBody), &rpcResp); err != nil {
+	if err := json.Unmarshal(payload, &rpcResp); err != nil {
 		return nil, sid, fmt.Errorf("failed to parse MCP JSON-RPC response: %w", err)
 	}
 
 	// Check for JSON-RPC error.
 	if rpcResp.Error != nil {
-		return nil, sid, fmt.Errorf("MCP JSON-RPC error (code %d): %s", rpcResp.Error.Code, rpcResp.Error.Message)
+		return nil, sid, &mcpRPCProtocolError{protocol: JSONRPCProtocolError{Code: rpcResp.Error.Code, Message: rpcResp.Error.Message}}
 	}
 
 	return rpcResp.Result, sid, nil
@@ -288,28 +327,21 @@ func rememberMCPSession(key, id, protocol string) {
 	mcpSessionCache.Store(key, mcpCachedSession{id: id, protocol: protocol, expires: now.Add(2 * time.Minute)})
 }
 
-func mcpNegotiatedVersion(raw json.RawMessage, requested string) string {
-	var body struct {
-		ProtocolVersion string `json:"protocolVersion"`
-	}
-	if err := json.Unmarshal(raw, &body); err == nil {
-		if version := strings.TrimSpace(body.ProtocolVersion); version != "" {
-			return version
-		}
-	}
-	return requested
-}
-
 func mcpHandshake(ctx context.Context, config MCPServerConfig) (string, string, bool, error) {
-	for _, version := range []string{"2025-06-18", "2025-03-26", "2024-11-05"} {
+	for _, version := range mcpSupportedProtocolVersions {
 		raw, sid, err := postMCP(ctx, config, "initialize", map[string]any{
 			"protocolVersion": version,
 			"capabilities":    map[string]any{},
 			"clientInfo":      map[string]any{"name": "maclaw", "version": "1.0.0"},
 		}, "", "", false)
 		if err == nil {
-			negotiated := mcpNegotiatedVersion(raw, version)
-			_, _, _ = postMCP(ctx, config, "notifications/initialized", map[string]any{}, sid, negotiated, true)
+			negotiated, verr := mcpNegotiatedVersion(raw, version)
+			if verr != nil {
+				return "", "", false, verr
+			}
+			if _, _, nerr := postMCP(ctx, config, "notifications/initialized", map[string]any{}, sid, negotiated, true); nerr != nil {
+				return "", "", false, fmt.Errorf("MCP notifications/initialized failed: %w", nerr)
+			}
 			return sid, negotiated, true, nil
 		}
 		if ctx.Err() != nil || mcpAuthError(err) {
@@ -406,74 +438,6 @@ func postMCPCallRetry(ctx context.Context, config MCPServerConfig, method string
 		rememberMCPSession(key, got, protocol)
 	}
 	return raw, err
-}
-
-func mcpResponsePayload(contentType string, raw []byte) []byte {
-	ct := strings.ToLower(contentType)
-	if strings.Contains(ct, "text/event-stream") {
-		return mcpJSONBody("text/event-stream", raw)
-	}
-	if strings.Contains(ct, "application/json") {
-		return raw
-	}
-	trimmed := strings.TrimSpace(string(raw))
-	if strings.HasPrefix(trimmed, "data:") || strings.HasPrefix(trimmed, "event:") {
-		return mcpJSONBody("text/event-stream", raw)
-	}
-	return raw
-}
-
-func mcpJSONBody(contentType string, raw []byte) []byte {
-	if !strings.Contains(strings.ToLower(contentType), "text/event-stream") {
-		return raw
-	}
-	var current []string
-	var last []byte
-	var lastReply []byte
-	flush := func() {
-		if len(current) == 0 {
-			return
-		}
-		joined := []byte(strings.Join(current, "\n"))
-		current = nil
-		if len(strings.TrimSpace(string(joined))) == 0 {
-			return
-		}
-		last = joined
-		if mcpIsRPCReply(joined) {
-			lastReply = joined
-		}
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimRight(line, "\r")
-		if line == "" {
-			flush()
-			continue
-		}
-		if strings.HasPrefix(line, "data:") {
-			current = append(current, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
-		}
-	}
-	flush()
-	if lastReply != nil {
-		return lastReply
-	}
-	if last != nil {
-		return last
-	}
-	return raw
-}
-
-func mcpIsRPCReply(raw []byte) bool {
-	var msg struct {
-		ID     json.RawMessage `json:"id"`
-		Result json.RawMessage `json:"result"`
-		Error  json.RawMessage `json:"error"`
-	}
-	if err := json.Unmarshal(raw, &msg); err != nil || len(msg.ID) == 0 || string(msg.ID) == "null" {
-		return false
-	}
-	return len(msg.Result) > 0 || len(msg.Error) > 0
 }
 
 // CallTool runs tools/call and returns the tool text. The result is the
@@ -787,208 +751,4 @@ func joinSchemaTypes(kinds []any) string {
 		return ""
 	}
 	return b.String()
-}
-
-// mcpAlwaysBlockedHosts are hosts that must never be used as an MCP endpoint,
-// regardless of PublicNetworkOnly. They are either cloud instance-metadata
-// services or link-local addresses whose only purpose is infrastructure
-// discovery.
-var mcpAlwaysBlockedHosts = map[string]struct{}{
-	"metadata":                 {},
-	"metadata.google.internal": {},
-	"metadata.goog":            {},
-	"169.254.169.254":          {}, // AWS / Azure / OpenStack / DigitalOcean
-	"100.100.100.200":          {}, // Alibaba Cloud
-	"fd00:ec2::254":            {}, // AWS over IPv6
-	"fd00:ec2::253":            {},
-}
-
-func mcpEndpointHost(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return "", err
-	}
-	return u.Hostname(), nil
-}
-
-// isAlwaysBlockedMCPHost reports whether host is a cloud-metadata or link-local
-// destination. Applied to every MCP remote request as a floor that
-// PublicNetworkOnly=false cannot lower.
-func isAlwaysBlockedMCPHost(host string) bool {
-	h := strings.ToLower(strings.Trim(strings.Trim(host, "[]"), "."))
-	if h == "" {
-		return true
-	}
-	if _, ok := mcpAlwaysBlockedHosts[h]; ok {
-		return true
-	}
-	if strings.HasPrefix(h, "metadata.") && strings.HasSuffix(h, ".internal") {
-		return true
-	}
-	ip := net.ParseIP(h)
-	if ip == nil {
-		// A DNS name is not blocked on its own; resolveMCPDialAddrs rejects it
-		// if it resolves to a metadata address.
-		return false
-	}
-	return isAlwaysBlockedMCPIP(ip)
-}
-
-// isAlwaysBlockedMCPIP reports whether a resolved address is a cloud-metadata
-// or link-local destination. Loopback is deliberately allowed so that
-// localhost MCP sidecars keep working.
-func isAlwaysBlockedMCPIP(ip net.IP) bool {
-	if ip == nil {
-		return false
-	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-		return true
-	}
-	if ip4 := ip.To4(); ip4 != nil {
-		// 100.64.0.0/10 — CGNAT, which is where Alibaba Cloud metadata lives
-		// (100.100.100.200) alongside 169.254.169.254 (link-local above).
-		return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
-	}
-	// IPv6 unique-local (fc00::/7) — fd00:ec2::254 style endpoints.
-	return ip.IsPrivate()
-}
-
-// resolveMCPDialAddrs resolves host into dialable addresses, refusing any
-// cloud-metadata or link-local destination. Literal addresses are returned
-// as-is. IPs are returned so callers can dial exactly what was validated,
-// closing the DNS-rebinding window between check and connect.
-func resolveMCPDialAddrs(ctx context.Context, host string) ([]net.IP, error) {
-	h := strings.ToLower(strings.Trim(strings.Trim(host, "[]"), "."))
-	if h == "" {
-		return nil, fmt.Errorf("MCP endpoint host is empty")
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		if isAlwaysBlockedMCPIP(ip) {
-			return nil, fmt.Errorf("MCP host %s is always blocked (cloud metadata or link-local)", h)
-		}
-		return []net.IP{ip}, nil
-	}
-	if isAlwaysBlockedMCPHost(h) {
-		return nil, fmt.Errorf("MCP host %q is always blocked (cloud metadata)", h)
-	}
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, h)
-	if err != nil {
-		return nil, fmt.Errorf("resolve %s: %w", h, err)
-	}
-	if len(addrs) == 0 {
-		return nil, fmt.Errorf("resolve %s: no addresses", h)
-	}
-	ips := make([]net.IP, 0, len(addrs))
-	for _, addr := range addrs {
-		if isAlwaysBlockedMCPIP(addr.IP) {
-			return nil, fmt.Errorf("MCP host %q resolves to blocked address %s", h, addr.IP)
-		}
-		ips = append(ips, addr.IP)
-	}
-	return ips, nil
-}
-
-// assertMCPDialAllowed is the guard used by the private-network MCP transport
-// and by its redirect policy.
-func assertMCPDialAllowed(ctx context.Context, host string) error {
-	_, err := resolveMCPDialAddrs(ctx, host)
-	return err
-}
-
-// pickMCPClient returns the SSRF-safe client when the caller asks for public
-// network only, and an isolated private-network client otherwise.
-//
-// The private-network mode still allows loopback / RFC1918 destinations
-// (localhost MCP sidecars are a supported deployment) but it is NOT an
-// unguarded http.Client:
-//
-//   - the environment proxy is ignored, so HTTP(S)_PROXY cannot be used to
-//     reach an internal service the guard would otherwise have denied;
-//   - every redirect target is re-validated;
-//   - the dialer resolves the host itself and refuses cloud-metadata /
-//     link-local / CGNAT addresses, then dials exactly the validated IP.
-//
-// Without the last two, the "always blocked" check on the initial URL alone
-// was bypassable with a single 307 to 169.254.169.254 (found on 2026-09-09
-// while re-reviewing the P0-6 fix).
-func pickMCPClient(publicOnly bool) *http.Client {
-	if publicOnly {
-		return websearch.NewPublicHTTPClient(30 * time.Second)
-	}
-	return newMCPPrivateClient(30 * time.Second)
-}
-
-// NewPrivateHTTPClient is the exported form of newMCPPrivateClient (2026-09-09
-// re-review). corelib/agentservice maintains a second MCP-over-HTTP stack
-// (health probes and tools/call) that does not go through sendMCPRequest, so it
-// must share this transport instead of building its own http.Client — otherwise
-// the metadata guard only covers one of the two remote MCP code paths.
-func NewPrivateHTTPClient(timeout time.Duration) *http.Client {
-	return newMCPPrivateClient(timeout)
-}
-
-// IsAlwaysBlockedMCPHost is the exported form of isAlwaysBlockedMCPHost. It is
-// a purely syntactic check: it never resolves DNS, so it is safe to call on
-// every admission and every request. Name-to-address binding is enforced
-// separately at dial time by newMCPPrivateClient.
-func IsAlwaysBlockedMCPHost(host string) bool {
-	return isAlwaysBlockedMCPHost(host)
-}
-
-// AssertDialAllowed is the exported form of assertMCPDialAllowed, so callers
-// can pre-flight a user-supplied endpoint before issuing a request. It
-// performs a DNS lookup; do not put it on a hot path.
-func AssertDialAllowed(ctx context.Context, host string) error {
-	return assertMCPDialAllowed(ctx, host)
-}
-
-func newMCPPrivateClient(timeout time.Duration) *http.Client {
-	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	transport := &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := resolveMCPDialAddrs(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			var lastErr error
-			for _, ip := range ips {
-				conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-				if err == nil {
-					return conn, nil
-				}
-				lastErr = err
-			}
-			if lastErr != nil {
-				return nil, lastErr
-			}
-			return nil, fmt.Errorf("no dialable address for MCP host %s", host)
-		},
-		MaxIdleConns:          10,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 20 * time.Second,
-		DisableCompression:    true,
-	}
-	return &http.Client{
-		Timeout:   timeout,
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return fmt.Errorf("too many redirects")
-			}
-			host := req.URL.Hostname()
-			if host == "" {
-				return fmt.Errorf("MCP redirect target has no host")
-			}
-			if err := assertMCPDialAllowed(req.Context(), host); err != nil {
-				return fmt.Errorf("refusing MCP redirect: %w", err)
-			}
-			return nil
-		},
-	}
 }

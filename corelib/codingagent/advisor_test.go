@@ -148,6 +148,34 @@ func TestTruncateAdvisorAdviceCapsTheLength(t *testing.T) {
 	if runes := len([]rune(gotChinese)); runes != AdvisorMaxWords*2+1 {
 		t.Fatalf("chinese advice kept %d runes", runes)
 	}
+	english := strings.TrimSpace(strings.Repeat("word ", 200))
+	if gotEnglish := TruncateAdvisorAdvice(english); gotEnglish != english {
+		t.Fatalf("an advice inside 300 words must stay unchanged: %q", gotEnglish)
+	}
+}
+
+// A Chinese answer that contains whitespace (a space or a numbered list) is
+// still bounded: counting only whitespace-delimited words treated it as a
+// couple of words and kept the whole raw answer in the tool result and ledger.
+func TestTruncateAdvisorAdviceCapsMixedChineseWithWhitespace(t *testing.T) {
+	mixed := strings.Repeat("建", 500) + " " + strings.Repeat("议", 500)
+	got := TruncateAdvisorAdvice(mixed)
+	if !strings.HasSuffix(got, "…") {
+		t.Fatalf("a capped mixed advice must show the cut: %q", got)
+	}
+	if runes := len([]rune(got)); runes > AdvisorMaxWords*2+1 {
+		t.Fatalf("mixed chinese advice kept %d runes, want <= %d", runes, AdvisorMaxWords*2+1)
+	}
+	bullets := "1) 需求核对：" + strings.Repeat("已满足", 400) + "\n2) 风险：" + strings.Repeat("需要验证", 300)
+	gotBullets := TruncateAdvisorAdvice(bullets)
+	if !strings.HasSuffix(gotBullets, "…") || len([]rune(gotBullets)) > AdvisorMaxWords*2+1 {
+		t.Fatalf("bulleted chinese advice kept %d runes, want capped", len([]rune(gotBullets)))
+	}
+	englishWithChinese := "check: " + strings.Repeat("验证", 400)
+	gotMixed := TruncateAdvisorAdvice(englishWithChinese)
+	if !strings.HasSuffix(gotMixed, "…") || advisorAdviceCost(gotMixed) > AdvisorMaxWords*2 {
+		t.Fatalf("mixed-language advice kept %d units, want capped at %d", advisorAdviceCost(gotMixed), AdvisorMaxWords*2)
+	}
 }
 
 // The host's own material is not the user's message. The advisor contract

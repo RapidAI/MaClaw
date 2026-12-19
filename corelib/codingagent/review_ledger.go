@@ -38,6 +38,27 @@ const (
 	ReviewVerdictAdvised ReviewVerdict = "advised"
 	// ReviewVerdictSkipped means the trigger was considered and not run.
 	ReviewVerdictSkipped ReviewVerdict = "skipped"
+	// ReviewVerdictBudgetExhausted means the trigger was skipped because the
+	// shared review budget for this task was already spent. It is never a
+	// pass and never masks the actual cause.
+	ReviewVerdictBudgetExhausted ReviewVerdict = "budget_exhausted"
+)
+
+// Review stop reasons. They tell the ledger WHY a review produced no usable
+// verdict, so a timeout, a user cancellation, a preempted request, a detached
+// background read and a budget skip stay distinguishable.
+const (
+	ReviewStopReasonTimeout        = "timeout"
+	ReviewStopReasonCancelled      = "cancelled"
+	ReviewStopReasonPreempted      = "preempted"
+	ReviewStopReasonDetached       = "detached"
+	ReviewStopReasonBudgetExhaust  = "budget_exhausted"
+	ReviewStopReasonUpstreamError  = "upstream_error"
+	ReviewStopReasonEmptyResponse  = "empty_response"
+	ReviewStopReasonSelfCheck      = "self_check"
+	ReviewStopReasonUnavailable    = "unavailable"
+	ReviewStopReasonParseFailed    = "parse_failed"
+	ReviewStopReasonUnparsedAnswer = "unparsed"
 )
 
 // ReviewIssue is one actionable finding from a review.
@@ -121,6 +142,19 @@ type ReviewLedgerEntry struct {
 	Disposition     []ReviewDisposition `json:"disposition,omitempty"`
 	FallbackFrom    string              `json:"fallback_from,omitempty"`
 	FallbackTo      string              `json:"fallback_to,omitempty"`
+	// BudgetExhausted reports that the shared review budget skipped this
+	// trigger. BudgetReason names the dimension that ran out (calls, elapsed,
+	// advisor_cap, ...). StopReason records why a call that did run produced
+	// no verdict, and MaterialsScope records what material range the digest
+	// covered (for an advisor diff excerpt, the filtered scope).
+	BudgetExhausted bool   `json:"budget_exhausted,omitempty"`
+	BudgetReason    string `json:"budget_reason,omitempty"`
+	StopReason      string `json:"stop_reason,omitempty"`
+	MaterialsScope  string `json:"materials_scope,omitempty"`
+	// AdviceID and AdviceSummary make an advisory answer traceable: which
+	// consultation produced it and a bounded copy of what the main model saw.
+	AdviceID      string `json:"advice_id,omitempty"`
+	AdviceSummary string `json:"advice_summary,omitempty"`
 	// Provider-reported usage for this review call. Missing values stay zero;
 	// the host never estimates a provider leg that was not reported.
 	InputTokens       int     `json:"input_tokens,omitempty"`
@@ -162,7 +196,7 @@ func (e ReviewLedgerEntry) Normalize() ReviewLedgerEntry {
 	switch e.Verdict {
 	case ReviewVerdictPass, ReviewVerdictSelfCheck, ReviewVerdictIssues,
 		ReviewVerdictNotPassed, ReviewVerdictUnreviewed, ReviewVerdictSkipped,
-		ReviewVerdictAdvised:
+		ReviewVerdictAdvised, ReviewVerdictBudgetExhausted:
 	default:
 		if e.Verdict == "" {
 			e.Verdict = ReviewVerdictSkipped
@@ -173,6 +207,17 @@ func (e ReviewLedgerEntry) Normalize() ReviewLedgerEntry {
 	if e.SameModel && e.Verdict == ReviewVerdictPass {
 		e.Verdict = ReviewVerdictSelfCheck
 	}
+	if e.Verdict == ReviewVerdictBudgetExhausted {
+		e.BudgetExhausted = true
+		if strings.TrimSpace(e.BudgetReason) == "" {
+			e.BudgetReason = "budget_exhausted"
+		}
+	}
+	e.BudgetReason = strings.TrimSpace(e.BudgetReason)
+	e.StopReason = strings.TrimSpace(e.StopReason)
+	e.MaterialsScope = strings.TrimSpace(e.MaterialsScope)
+	e.AdviceID = strings.TrimSpace(e.AdviceID)
+	e.AdviceSummary = strings.TrimSpace(e.AdviceSummary)
 	for i := range e.Issues {
 		e.Issues[i].ID = strings.TrimSpace(e.Issues[i].ID)
 		if e.Issues[i].ID == "" {
@@ -223,19 +268,34 @@ func MergeReviewDisposition(entry ReviewLedgerEntry, d ReviewDisposition) (Revie
 	if d.Action == ReviewDispositionReject && d.Reason == "" {
 		return entry, false
 	}
-	for i := range entry.Disposition {
-		if strings.TrimSpace(entry.Disposition[i].IssueID) == d.IssueID {
-			entry.Disposition[i] = d
-			return entry, true
+	// Replace the first row for this issue and drop any later duplicates: the
+	// ledger keeps one current decision per issue, and the first-row rule below
+	// can never be shadowed by a stale copy.
+	out := make([]ReviewDisposition, 0, len(entry.Disposition)+1)
+	placed := false
+	for _, existing := range entry.Disposition {
+		if strings.TrimSpace(existing.IssueID) == d.IssueID {
+			if !placed {
+				out = append(out, d)
+				placed = true
+			}
+			continue
 		}
+		out = append(out, existing)
 	}
-	entry.Disposition = append(entry.Disposition, d)
+	if !placed {
+		out = append(out, d)
+	}
+	entry.Disposition = out
 	return entry, true
 }
 
 // UnresolvedReviewIssues returns the issues that have no terminal disposition
 // (adopt/fix/reject), including deferred issues. The UI marks these as
-// unhandled; they are never dropped from the ledger.
+// unhandled; they are never dropped from the ledger. When a legacy ledger
+// holds duplicate rows for one issue, the FIRST row wins (a later duplicate
+// can never silently resolve an issue that was first answered as defer); the
+// review card and SummarizeReviewLedger follow the same rule.
 func UnresolvedReviewIssues(entry ReviewLedgerEntry) []ReviewIssue {
 	e := entry.Normalize()
 	if len(e.Issues) == 0 {

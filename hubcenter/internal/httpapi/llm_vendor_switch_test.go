@@ -254,4 +254,3 @@ func TestAdminUpdateLLMProviderWithoutAuthKindKeepsAccount(t *testing.T) {
 		t.Fatalf("device identity = %#v", stored)
 	}
 }
-

@@ -185,7 +185,6 @@ func TestForwardLobsterAIUsesChatHost(t *testing.T) {
 	}
 }
 
-
 // The availability test wraps its client through QoderHTTPClient and
 // TraeHTTPClient so it exercises the same wire the chat forward path does.
 // The bare corelib wrappers resolve their identity from a desktop credential
@@ -223,14 +222,14 @@ func TestVendorHTTPClientsMatchForwardPath(t *testing.T) {
 func traeMaclawConfigForTest() corelib.MaclawLLMConfig {
 	profile := trae.CNProfile()
 	cfg := corelib.MaclawLLMConfig{
-		URL:            trae.CanonicalChatURL(profile, profile.ChatHost),
-		Key:            "access-token",
-		Model:          "glm-5.2",
-		Protocol:       "openai",
-		ProviderName:   profile.Name,
-		TraeMachineID:  "machine-1",
-		TraeDeviceID:   "device-1",
-		TraeUserID:     "uid-1",
+		URL:              trae.CanonicalChatURL(profile, profile.ChatHost),
+		Key:              "access-token",
+		Model:            "glm-5.2",
+		Protocol:         "openai",
+		ProviderName:     profile.Name,
+		TraeMachineID:    "machine-1",
+		TraeDeviceID:     "device-1",
+		TraeUserID:       "uid-1",
 		TraeRefreshToken: "refresh-token",
 	}
 	cfg.AuthType = "oauth"

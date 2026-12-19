@@ -410,7 +410,7 @@ func globalOnlineHelpServiceGroupKnown(ctx context.Context, system store.SystemS
 	for _, tenantID := range onlineHelpTenantIDs(ctx, tenants) {
 		seenTenant = true
 		scoped := scopedSystemSettingsForTenant(tenantID, system)
-		reg, err := llmservice.LoadRegistry(ctx, scoped)
+		reg, err := loadCachedLLMServiceRegistryReadOnly(ctx, scoped)
 		if err == nil && reg != nil && reg.FindModelServiceGroup(groupID) != nil {
 			return true
 		}
@@ -418,7 +418,7 @@ func globalOnlineHelpServiceGroupKnown(ctx context.Context, system store.SystemS
 	if seenTenant {
 		return false
 	}
-	reg, err := llmservice.LoadRegistry(ctx, globalSystemSettings(system))
+	reg, err := loadCachedLLMServiceRegistryReadOnly(ctx, globalSystemSettings(system))
 	return err == nil && reg != nil && reg.FindModelServiceGroup(groupID) != nil
 }
 
@@ -697,13 +697,13 @@ func GetOnlineHelpGlobalServiceGroupsHandler(system store.SystemSettingsReposito
 		}
 		tenantIDs := onlineHelpTenantIDs(r.Context(), tenants)
 		if len(tenantIDs) == 0 {
-			if reg, err := llmservice.LoadRegistry(r.Context(), globalSystemSettings(system)); err == nil {
+			if reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), globalSystemSettings(system)); err == nil {
 				add(reg)
 			}
 		} else {
 			for _, tenantID := range tenantIDs {
 				scoped := scopedSystemSettingsForTenant(tenantID, system)
-				if reg, err := llmservice.LoadRegistry(r.Context(), scoped); err == nil {
+				if reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), scoped); err == nil {
 					add(reg)
 				}
 			}

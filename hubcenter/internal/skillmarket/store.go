@@ -23,6 +23,7 @@ type Store struct {
 	syncMu      sync.Mutex
 	syncRunning bool
 	syncPending bool
+	syncGen     uint64
 }
 
 // NewStore 鍒涘缓 SkillMarket 瀛樺偍灞傚苟鎵ц杩佺Щ銆?
@@ -192,6 +193,11 @@ func (s *Store) migrate() error {
 	// Skill ID ownership tables (ownership binding + version history)
 	if err := s.migrateSkillIDOwnership(); err != nil {
 		return fmt.Errorf("skill_id_ownership migrate: %w", err)
+	}
+	// HA-1 change journal and triggers (tables owned by other service
+	// migrations get their triggers when those services migrate).
+	if err := s.ensureHAChangeJournal(); err != nil {
+		return err
 	}
 	return nil
 }

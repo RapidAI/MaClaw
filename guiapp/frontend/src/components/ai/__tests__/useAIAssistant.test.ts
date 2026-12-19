@@ -55,8 +55,6 @@ vi.mock('../../../../wailsjs/runtime', () => ({
 }));
 
 import { useAIAssistant, applyBufferedStreamParts, applyIncomingStreamDelta, buildOutgoingMessage, buildOutgoingMessageMulti, buildGuideReferenceRejectedNotice, sanitizeAIAssistantStreamText, visibleAppendedChatText, mergeReasoningText, AI_ASSISTANT_HISTORY_STORAGE_KEY, AI_ASSISTANT_PROMPT_HISTORY_STORAGE_KEY, CANCELED_BY_USER_LINE, isImageFilePath, isPinnedNewsMessage, forgetAIAssistantSessionRounds, setActiveSessionKey, type ChatAction } from '../useAIAssistant';
-import { setViewerReducerEnabled } from '../viewerReducerFlag';
-import { resetViewerPanelStates } from '../reduceViewerEvent';
 import { ClearAIAssistantHistory, ClearAIAssistantHistoryForSession, ClearAIAssistantUIState, SendAIAssistantMessage, SendBtwQuery, CancelAIAssistantSession, CancelAIAssistantSessionForSession, CancelAIAssistantTask, StartAIAssistantBackgroundTask, FetchNews, SelectAIAssistantFiles, GetAIAssistantInitStatus, GetTrialReflectEnabled, GetAIAssistantTrace, IsAIAssistantReady, LoadAIAssistantUIState, LoadConfig, ListRemoteSessionSummaries, InjectAIAssistantSupplementary, InjectAIAssistantSupplementaryForSession, InjectAIAssistantGuideReference, InjectAIAssistantGuideReferenceForSession, InjectAIAssistantGuideReferenceForSessionWithID, HasAIAssistantGuideReferenceForSessionWithID, SaveAIAssistantUIState, SubmitAgentView, DismissAgentView } from '../../../../wailsjs/go/main/App';
 
 function renderAssistantHook(options?: Parameters<typeof useAIAssistant>[0]) {
@@ -4141,95 +4139,6 @@ describe('useAIAssistant property tests', () => {
             expect(result.current.sending).toBe(false);
             expect(messageContents(result.current.messages).join('\n')).toContain('1800秒无响应');
         } finally {
-            vi.useRealTimers();
-        }
-    });
-
-    // A workbench wave can execute for an hour with the chat panel silent; the
-    // only liveness signal is the hidden heartbeat. It travels on two lanes
-    // (raw ai-assistant-progress and the cursor-chained viewer-event), and
-    // production lost both: the viewer lane gaps forever after one dropped
-    // frame, and the raw lane was gated out once the viewer reducer is on.
-    it('keeps a workbench round alive when the viewer cursor chain gaps', async () => {
-        setViewerReducerEnabled(true);
-        resetViewerPanelStates();
-        vi.useFakeTimers();
-        try {
-            const pending = deferred<{ text: string; error: string; fields: null; actions: null }>();
-            (SendAIAssistantMessage as any).mockImplementationOnce(() => pending.promise);
-            const { result } = renderAssistantHook({ activeSessionKey: 'desktop-user:D:/work/bird2' });
-            await act(async () => {
-                void result.current.sendMessage('/plan approve', { project_path: 'D:/work/bird2' });
-                await Promise.resolve();
-            });
-            const req = requestEvent();
-            const sessionKey = 'desktop-user:D:/work/bird2';
-            let cursor = 1;
-            emitRuntimeEvent('viewer-event', { session_key: sessionKey, request_id: req.request_id, event: 'heartbeat', lane: 'control', cursor, cursor_from: cursor });
-            for (let tick = 0; tick < 80; tick++) {
-                await act(async () => {
-                    await vi.advanceTimersByTimeAsync(30_000);
-                    // Every frame skips a cursor: the reducer gaps and rejects
-                    // each heartbeat from here on.
-                    cursor += 2;
-                    emitRuntimeEvent('viewer-event', { session_key: sessionKey, request_id: req.request_id, event: 'heartbeat', lane: 'control', cursor, cursor_from: cursor });
-                });
-            }
-            expect(result.current.sending).toBe(true);
-            expect(messageContents(result.current.messages).join('\n')).not.toContain('请求超时');
-            // The healed watermark lets the next contiguous frame back in, so
-            // the trail recovers instead of staying dead until reload.
-            await act(async () => {
-                emitRuntimeEvent('viewer-event', { session_key: sessionKey, request_id: req.request_id, event: 'progress', lane: 'progress', cursor: cursor + 1, cursor_from: cursor + 1, text: 'T3/6: 修复可处理的已知问题' });
-            });
-            expect(result.current.progressMessages.length).toBeGreaterThan(0);
-            // The terminal sentence rides the same gapped chain: it must land
-            // even though the cursor skipped, otherwise the deferred binding
-            // leaves the outcome lost and the input locked forever.
-            await act(async () => {
-                emitRuntimeEvent('viewer-event', { session_key: sessionKey, request_id: req.request_id, event: 'response', lane: 'control', cursor: cursor + 3, cursor_from: cursor + 3, terminal: { text: '封装完成，72 步全部通过' } });
-            });
-            expect(messageContents(result.current.messages).join('\n')).toContain('封装完成，72 步全部通过');
-            expect(result.current.sending).toBe(false);
-            await act(async () => {
-                pending.resolve({ text: 'done', error: '', fields: null, actions: null });
-                await pending.promise;
-            });
-        } finally {
-            setViewerReducerEnabled(false);
-            resetViewerPanelStates();
-            vi.useRealTimers();
-        }
-    });
-
-    it('keeps a workbench round alive on raw heartbeats while the viewer reducer is on', async () => {
-        setViewerReducerEnabled(true);
-        resetViewerPanelStates();
-        vi.useFakeTimers();
-        try {
-            const pending = deferred<{ text: string; error: string; fields: null; actions: null }>();
-            (SendAIAssistantMessage as any).mockImplementationOnce(() => pending.promise);
-            const { result } = renderAssistantHook({ activeSessionKey: 'desktop-user:D:/work/bird2' });
-            await act(async () => {
-                void result.current.sendMessage('/plan approve', { project_path: 'D:/work/bird2' });
-                await Promise.resolve();
-            });
-            const req = requestEvent();
-            for (let tick = 0; tick < 80; tick++) {
-                await act(async () => {
-                    await vi.advanceTimersByTimeAsync(30_000);
-                    emitRuntimeEvent('ai-assistant-progress', { request_id: req.request_id, session_key: 'desktop-user:D:/work/bird2', text: '__heartbeat__' });
-                });
-            }
-            expect(result.current.sending).toBe(true);
-            expect(messageContents(result.current.messages).join('\n')).not.toContain('请求超时');
-            await act(async () => {
-                pending.resolve({ text: 'done', error: '', fields: null, actions: null });
-                await pending.promise;
-            });
-        } finally {
-            setViewerReducerEnabled(false);
-            resetViewerPanelStates();
             vi.useRealTimers();
         }
     });

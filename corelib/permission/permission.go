@@ -370,6 +370,7 @@ var builtinKinds = map[string]AccessKind{
 	"knowledge_save_text": KindMutate,
 	"download_file":       KindMutate,
 	"manage_skill":        KindMutate,
+	"manage_mcp":          KindMutate,
 	"set_nickname":        KindMutate,
 	// execute
 	"bash":          KindExecute,

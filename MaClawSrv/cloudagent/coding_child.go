@@ -60,12 +60,13 @@ func (rt *Runtime) cloudChildCfg(inst *instance) corelib.MaclawLLMConfig {
 }
 
 // cloudChildToolCategories maps the shared capability classes onto the
-// cloud instance's own tool names. The cloud coding surface has no search
-// and no web tools, so those classes contribute nothing; a reviewer child
-// may run the read-only validation vocabulary.
+// cloud instance's own tool names. The cloud coding surface has no web
+// tools, so that class contributes nothing; search is git_diff plus the
+// read-only workspace search tool; a reviewer child may run the read-only
+// validation vocabulary.
 var cloudChildToolCategories = map[codingagent.ToolCategory][]string{
 	codingagent.CategoryRead:   {"read_file", "list_directory"},
-	codingagent.CategorySearch: {"git_diff"},
+	codingagent.CategorySearch: {"git_diff", "grep_search", "search_files"},
 	codingagent.CategoryShell:  {"bash"},
 }
 

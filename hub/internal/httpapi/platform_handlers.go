@@ -306,7 +306,7 @@ func PlatformLLMOptionsHandler(system store.SystemSettingsRepository, tenants st
 			writeError(w, http.StatusNotFound, "TENANT_NOT_FOUND", "Hub tenant not found")
 			return
 		}
-		reg, err := llmservice.LoadRegistry(r.Context(), scopedSystemSettingsForTenant(tenantID, system))
+		reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), scopedSystemSettingsForTenant(tenantID, system))
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "LLM_SERVICE_LOAD_FAILED", err.Error())
 			return
@@ -1567,7 +1567,7 @@ func validatePlatformEmployeeLLMServiceGroup(ctx context.Context, tenantSystem l
 	if serviceGroupID == "" || strings.EqualFold(serviceGroupID, llmservice.DefaultModelServiceGroupID) {
 		return nil
 	}
-	reg, err := llmservice.LoadRegistry(ctx, tenantSystem)
+	reg, err := loadCachedLLMServiceRegistryReadOnly(ctx, tenantSystem)
 	if err != nil {
 		return err
 	}

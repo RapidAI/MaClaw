@@ -1,0 +1,162 @@
+# Performance gate for the hub / hubcenter runtime optimization plan
+# (docs/hub-hubcenter-runtime-performance-optimization-plan-2026-12-19-zh.md, Phase 4).
+# Read-only: no secrets, no deployment, no pull_request_target.
+# The pull request base and head benchmarks run back to back on the same
+# runner; benchstat decides significance and tools/hubperf benchgate enforces
+# the regression thresholds.
+
+name: Hub perf gate
+
+on:
+  pull_request:
+    paths:
+      - "hub/**"
+      - "hubcenter/**"
+      - "corelib/sqlitex/**"
+      - "tools/hubperf/**"
+      - "scripts/perf/**"
+      - "docs/benchmarks/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/hub-perf-gate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hub-perf-gate-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  explain-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: sqlitex shared-layer tests
+        run: go test -count=1 -timeout 5m ./corelib/sqlitex/
+      - name: EXPLAIN QUERY PLAN regressions
+        run: go test -count=1 -timeout 5m -run '^(TestHeartbeatLogTenantTimeIndexUsed|TestLLMUsageReportAggregateQueriesUseReportIndices)$' ./hub/internal/store/sqlite/
+
+  bench-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GOMAXPROCS: "2"
+      # Pinned so a newer upstream benchstat release cannot silently change
+      # the -format csv columns this gate parses.
+      BENCHSTAT_VERSION: "v0.0.0-20261209194708-331cfee220ce"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Resolve comparison base
+        id: base
+        env:
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -eu
+          # Checkout on pull_request is GitHub's merge of this PR into the
+          # current base tip; its first parent is the base actually merged.
+          # pull_request.base.sha can name the tip from when the PR opened, so
+          # a later base commit would otherwise count as part of this change.
+          parents=$(git cat-file -p HEAD | awk '/^parent /{print $2}')
+          count=$(printf '%s\n' "$parents" | grep -c . || true)
+          if [ "$count" -ge 2 ]; then
+            base=$(printf '%s\n' "$parents" | head -n 1)
+          else
+            base=$(git merge-base "$EVENT_BASE_SHA" HEAD 2>/dev/null || true)
+            if [ -z "$base" ]; then base=$(git rev-parse HEAD); fi
+          fi
+          git cat-file -e "$base^{commit}"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - name: Prepare base worktree
+        env:
+          BASE_SHA: ${{ steps.base.outputs.base }}
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/perf"
+          mkdir -p "$dir"
+          git worktree add --detach "$dir/base" "$BASE_SHA"
+      - name: Write benchmark runner
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/perf"
+          cat > "$dir/run-bench.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          repo="$1"
+          out="$2"
+          cd "$repo"
+          : > "$out"
+          run_section() {
+            local pkg="$1"
+            shift
+            local names=("$@")
+            local pattern="^($(IFS='|'; echo "${names[*]}"))$"
+            local start name
+            start=$(( $(wc -l < "$out") + 1 ))
+            echo "# package: $pkg" >> "$out"
+            go test -count=6 -run '^$' -bench "$pattern" -benchmem -benchtime=300ms "$pkg" >> "$out" 2>&1
+            for name in "${names[@]}"; do
+              if ! tail -n +"$start" "$out" | awk -v n="$name" '/^Benchmark/ {base=$1; sub(/-[0-9]+$/, "", base); if (base == n) found=1} END {exit(found ? 0 : 1)}'; then
+                echo "run-bench: $pkg did not emit $name" >&2
+                exit 1
+              fi
+            done
+          }
+          run_section ./hub/internal/store/sqlite/ BenchmarkRecordUserTokenUsageSnapshot_IdleHeartbeat BenchmarkMutateLLMServiceRegistry_300Grants
+          run_section ./hubcenter/internal/store/sqlite/ BenchmarkHubRepoGetByID BenchmarkHubDomainRouteApplyChanges BenchmarkHASyncOpRepoAppendLocal BenchmarkHubUserLinkApplyChanges
+          run_section ./corelib/sqlitex/ BenchmarkExecImmediateSingleInsert BenchmarkWriteBatcherExecBatch32
+          EOF
+          chmod +x "$dir/run-bench.sh"
+      - name: Run benchmarks on base and head
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/perf"
+          bash "$dir/run-bench.sh" "$dir/base" "$dir/base.txt"
+          bash "$dir/run-bench.sh" "$PWD" "$dir/head.txt"
+      - name: Benchstat comparison
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/perf"
+          if go run "golang.org/x/perf/cmd/benchstat@${BENCHSTAT_VERSION}" -format csv "$dir/base.txt" "$dir/head.txt" > "$dir/benchstat.csv" 2> "$dir/benchstat.err"; then
+            if [ ! -s "$dir/benchstat.csv" ]; then rm -f "$dir/benchstat.csv"; fi
+          else
+            echo "benchstat unavailable; falling back to median comparison" >&2
+            cat "$dir/benchstat.err" >&2 || true
+            rm -f "$dir/benchstat.csv"
+          fi
+      - name: Enforce benchmark thresholds
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/perf"
+          cmd=(go run ./tools/hubperf benchgate -baseline "$dir/base.txt" -current "$dir/head.txt" -thresholds docs/benchmarks/hub-benchmark-thresholds.example.json -report "$dir/gate-report.json")
+          if [ -s "$dir/benchstat.csv" ]; then
+            cmd+=(-benchstat-csv "$dir/benchstat.csv")
+          fi
+          "${cmd[@]}"
+      - name: Upload gate artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hub-perf-gate
+          path: |
+            ${{ runner.temp }}/perf/base.txt
+            ${{ runner.temp }}/perf/head.txt
+            ${{ runner.temp }}/perf/benchstat.csv
+            ${{ runner.temp }}/perf/benchstat.err
+            ${{ runner.temp }}/perf/gate-report.json
+          if-no-files-found: ignore

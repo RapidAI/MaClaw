@@ -37,8 +37,8 @@ type svGPU struct {
 	vocab      int
 	WeightSize int
 
-	capRows                                       int
-	feats, a, b, nrm, qkv, att, ffb, logits, part *mtl.Buffer
+	capRows                                               int
+	feats, a, b, nrm, qkv, att, ffb, logits, part, scores *mtl.Buffer
 }
 
 type svGMat struct {
@@ -57,7 +57,7 @@ type svGLayer struct {
 	inDim              int
 }
 
-var svMetalKernels = []string{"layernorm_rows", "matmul_q8", "matmul_f32", "mm_reduce", "fsmn_add", "attention_full"}
+var svMetalKernels = []string{"layernorm_rows", "matmul_q8", "matmul_f32", "mm_reduce", "fsmn_add", "attention_full", "zero_rows"}
 
 // svUploader lays weights out in two passes: a dry run (q, f nil) only
 // advances the cursors to size the Metal buffers, the second pass writes
@@ -290,6 +290,11 @@ func (g *svGPU) ensureRows(n int) error {
 	if err == nil {
 		g.part, err = g.dev.NewBuffer(svMetalMaxSplit * svMetalSplitMaxM * max(g.ff, 3*g.hidden) * 4)
 	}
+	if err == nil {
+		// Score cache for attention_full: nH × ceil(T/8) × 8 × T floats. n
+		// already carries the +8 row headroom, and T ≤ n, so this bound holds.
+		g.scores, err = g.dev.NewBuffer(g.nHeads * (((n + 7) / 8) * 8) * n * 4)
+	}
 	if err != nil {
 		g.releaseActs()
 		return err
@@ -299,7 +304,7 @@ func (g *svGPU) ensureRows(n int) error {
 }
 
 func (g *svGPU) releaseActs() {
-	for _, b := range []*mtl.Buffer{g.feats, g.a, g.b, g.nrm, g.att, g.qkv, g.ffb, g.logits, g.part} {
+	for _, b := range []*mtl.Buffer{g.feats, g.a, g.b, g.nrm, g.att, g.qkv, g.ffb, g.logits, g.part, g.scores} {
 		b.Release()
 	}
 	g.capRows = 0
@@ -316,7 +321,7 @@ func (g *svGPU) release() {
 
 // ActBytes reports the activation buffer footprint.
 func (g *svGPU) ActBytes() int {
-	return g.capRows * 4 * (g.featsPad + 4*g.hidden + 3*g.hidden + g.ff + g.ctc.Npad)
+	return g.capRows * 4 * (g.featsPad + 4*g.hidden + 3*g.hidden + g.ff + g.ctc.Npad + g.nHeads*((g.capRows+7)/8*8))
 }
 
 type svMMParams struct {
@@ -338,6 +343,7 @@ type svAttnParams struct {
 	VOff, Ldo int32
 }
 type svFSMNParams struct{ M, D, Ld, VOff, Ks, Residual int32 }
+type svZeroParams struct{ Start, Count int32 }
 
 // encode runs the encoder on feats (T rows × FeatsDim, already scaled and
 // position-encoded) and returns logits [T × ctc.Npad] (GPU buffer view).
@@ -353,6 +359,14 @@ func (g *svGPU) encode(feats []float32, T, featsDim int) ([]float32, error) {
 	}
 	e := g.dev.Begin()
 	M := int32(T)
+	// Zero qkv's 8 headroom rows once: matmul never writes rows ≥ T, so they
+	// stay zero through every layer, and attention's padded V rows cannot turn
+	// into 0 * NaN in the weighted sum.
+	zp := svZeroParams{Start: int32(T * 3 * g.hidden), Count: int32(8 * 3 * g.hidden)}
+	e.SetPipeline(g.pipe["zero_rows"])
+	e.SetBuffer(g.qkv, 0, 0)
+	e.SetBytes(unsafe.Pointer(&zp), int(unsafe.Sizeof(zp)), 1)
+	e.Dispatch((int(zp.Count)+127)/128, 1, 1, 128, 1, 1)
 	ln := func(x *mtl.Buffer, ldx int, w [2]int, out *mtl.Buffer, ldo, D int) {
 		p := svLNParams{M: M, D: int32(D), Ldx: int32(ldx), Ldo: int32(ldo), Eps: 1e-5}
 		e.SetPipeline(g.pipe["layernorm_rows"])
@@ -424,6 +438,7 @@ func (g *svGPU) encode(feats []float32, T, featsDim int) ([]float32, error) {
 		e.SetBuffer(g.qkv, 0, 0)
 		e.SetBuffer(g.att, 0, 1)
 		e.SetBytes(unsafe.Pointer(&ap), int(unsafe.Sizeof(ap)), 2)
+		e.SetBuffer(g.scores, 0, 3)
 		e.Dispatch((T+7)/8, (g.nHeads+3)/4, 1, 128, 1, 1)
 		mm(g.att, l.out, out, false, false)
 		fp := svFSMNParams{M: M, D: int32(H), Ld: int32(3 * H), VOff: int32(2 * H), Ks: int32(g.fsmnK)}

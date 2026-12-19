@@ -260,15 +260,52 @@ func TestSemanticToolsSearchMatchesEnglishQueries(t *testing.T) {
 // plan scheduled that very capability (2026-08-27 birthday-deck turn: office
 // was planned, the agent asked by name, panicked, and burned the discovery
 // budget). Pin every entry against its own name so a keyword edit can never
-// re-blind discovery.
+// re-blind discovery. The directory is byte-budgeted, not row-counted: since
+// the host registry feeds the directory too (2026-12-19), a cut page lists
+// the remaining names verbatim and continues via next_page_token, so the pin
+// walks pages instead of assuming everything fits on page one.
 func TestSemanticToolsSearchMatchesEveryEntryByItsOwnName(t *testing.T) {
 	cb := petitionTestOfficeCallbacks(t, &intent.ClassificationResult{Primary: intent.LabelOffice, Confidence: .98})
 	for _, entry := range semanticToolsSearchInventory {
-		got := semanticToolsSearchRun(cb, `{"query":`+strconv.Quote(entry.name)+`}`)
-		if !strings.Contains(got, "- "+entry.name+" — ") {
-			t.Fatalf("entry %q must be found by its own name: %s", entry.name, got)
+		if !semanticToolsSearchPagedRunFindsEntryRow(cb, entry.name) {
+			t.Fatalf("entry %q must be found by its own name within the paged directory", entry.name)
 		}
 	}
+}
+
+// semanticToolsSearchPagedRunFindsEntryRow runs the search for one entry name
+// and follows next_page_token (with the scope identity echoed back) until the
+// entry's full row renders or the directory ends.
+func semanticToolsSearchPagedRunFindsEntryRow(cb *sharedAgentLoopCallbacks, name string) bool {
+	args := `{"query":` + strconv.Quote(name) + `}`
+	for page := 0; page < 16; page++ {
+		got := semanticToolsSearchRun(cb, args)
+		if strings.Contains(got, "- "+name+" — ") {
+			return true
+		}
+		token := semanticToolsSearchOutputHeaderField(got, "next_page_token")
+		if token == "" {
+			return false
+		}
+		args = `{"query":` + strconv.Quote(name) +
+			`,"scope_id":` + strconv.Quote(semanticToolsSearchOutputHeaderField(got, "scope_id")) +
+			`,"catalog_digest":` + strconv.Quote(semanticToolsSearchOutputHeaderField(got, "catalog_digest")) +
+			`,"page_token":` + strconv.Quote(token) + `}`
+	}
+	return false
+}
+
+// semanticToolsSearchOutputHeaderField reads key=value out of the result
+// header/footer lines (scope_id=… catalog_digest=… next_page_token=…).
+func semanticToolsSearchOutputHeaderField(out, field string) string {
+	for _, line := range strings.Split(out, "\n") {
+		for _, part := range strings.Fields(line) {
+			if strings.HasPrefix(part, field+"=") {
+				return strings.TrimPrefix(part, field+"=")
+			}
+		}
+	}
+	return ""
 }
 
 // Statuses must be honest about THIS turn. A petitionable name the turn never

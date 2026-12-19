@@ -1,5 +1,7 @@
 # Implementation Plan: MCP Service Enhancement
 
+> **已废弃（Superseded，2026-12-19）**：本规格的前提之一"把 `call_mcp_tool` / `list_mcp_tools` 暴露给模型"已不再成立——开放网关 `call_mcp_tool` 被明确封锁在模型工具面之外。`corelib/mcp` 的校验、格式化、响应归一与过滤能力已作为共享内核保留，但后续演进以 `docs/design/mcp-access-capability-review-and-improvement-plan-zh.md`（v8）为准。**不要按本规格恢复 `call_mcp_tool` / `list_mcp_tools` 模型入口。**
+
 ## Overview
 
 Implement shared MCP service logic in `corelib/mcp/` (validation, formatting, response normalization, error classification, filtering), fix `buildParametersFromSchema` schema preservation, then integrate into GUI and TUI handlers. Tasks are ordered by dependency: corelib package first, then schema fix, then GUI/TUI integration, then tool definitions, then tests.

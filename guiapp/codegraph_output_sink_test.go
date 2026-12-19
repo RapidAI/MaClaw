@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"bufio"
 	"bytes"
 	"strings"
 	"testing"
@@ -41,5 +42,26 @@ func TestCodegraphOutputSinkBoundsRetention(t *testing.T) {
 func TestCodegraphCommandOutputLimitLeavesNavigationCapHeadroom(t *testing.T) {
 	if codegraphCommandOutputLimit < 24000*4 {
 		t.Fatalf("codegraphCommandOutputLimit = %d, want >= %d", codegraphCommandOutputLimit, 24000*4)
+	}
+}
+
+// TestReadCodegraphMCPLineBoundsOneLine pins the MCP proxy line reader: a line
+// that crosses the small reader buffer still assembles correctly, the next
+// line starts clean, and an oversized line fails instead of growing forever.
+func TestReadCodegraphMCPLineBoundsOneLine(t *testing.T) {
+	first := strings.Repeat("a", 40) + "\n"
+	r := bufio.NewReaderSize(strings.NewReader(first+"second\n"), 8)
+	line, err := readCodegraphMCPLine(r, 64)
+	if err != nil || line != first {
+		t.Fatalf("first line = (%q, %v), want (%q, nil)", line, err, first)
+	}
+	line, err = readCodegraphMCPLine(r, 64)
+	if err != nil || line != "second\n" {
+		t.Fatalf("second line = (%q, %v), want (%q, nil)", line, err, "second\n")
+	}
+
+	big := bufio.NewReaderSize(strings.NewReader(strings.Repeat("b", 100)+"\n"), 16)
+	if _, err := readCodegraphMCPLine(big, 32); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("oversized line err = %v, want exceeds error", err)
 	}
 }

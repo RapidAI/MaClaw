@@ -352,6 +352,7 @@ func RunMigrations(db *sql.DB) error {
 			cache_write_rmb_per_10k REAL NOT NULL DEFAULT 0
 		);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_usage_report_provider_pricing_key ON llm_usage_report_provider_pricing(tenant_id, day, scope, entity_key, hour, provider_id, input_credits_per_10k, output_credits_per_10k, cache_read_credits_per_10k, cache_write_credits_per_10k, input_rmb_per_10k, output_rmb_per_10k, cache_read_rmb_per_10k, cache_write_rmb_per_10k);`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_usage_report_sources_scope ON llm_usage_report_sources(tenant_id, scope, hour);`,
 		// The import marker makes the migration from the legacy JSON document
 		// idempotent: a tenant that was imported is never imported twice.
 		`CREATE TABLE IF NOT EXISTS llm_usage_report_imports (
@@ -1576,6 +1577,7 @@ func RunMigrations(db *sql.DB) error {
 		UNIQUE(tenant_id, machine_id, heartbeat_at)
 	)`)
 	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_heartbeat_log_tenant_user_at ON machine_heartbeat_log(tenant_id, user_id, heartbeat_at)`)
+	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_heartbeat_log_tenant_at ON machine_heartbeat_log(tenant_id, heartbeat_at)`)
 	alterStmts = append(alterStmts, `CREATE INDEX IF NOT EXISTS idx_heartbeat_log_cleanup ON machine_heartbeat_log(heartbeat_at)`)
 	alterStmts = append(alterStmts, `ALTER TABLE digital_asset_libraries ADD COLUMN library_kind TEXT NOT NULL DEFAULT 'business'`)
 	alterStmts = append(alterStmts, `ALTER TABLE digital_asset_libraries ADD COLUMN accepts_submissions INTEGER NOT NULL DEFAULT 1`)

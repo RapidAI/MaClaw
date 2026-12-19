@@ -780,14 +780,6 @@ function isHeartbeatProgressText(progressText: unknown): boolean {
     return String(progressText || '').trim() === HEARTBEAT_PROGRESS_TEXT;
 }
 
-/**
- * Raw-lane heartbeat detector for the viewer-mode gate. The payload arrives as
- * an object or as a Wails JSON string; normalizeStreamEvent folds both shapes.
- */
-function rawProgressPayloadIsHeartbeat(payload: unknown): boolean {
-    return isHeartbeatProgressText(normalizeStreamEvent(payload).text);
-}
-
 function stripProgressStatusLabel(text: string): string {
     return text
         .replace(/^\[Status\]\s*/i, "")
@@ -8318,13 +8310,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         };
         viewerPaintRef.current.progress = handler;
         const offProgress = subscribeEvent(PROGRESS_EVENT, (payload: unknown) => {
-            // Viewer mode ignores the raw lane so the panel does not double-paint,
-            // but a hidden heartbeat paints nothing and is the lossless liveness
-            // signal: keep it even here. Without it, one dropped viewer frame
-            // gaps the reducer's cursor chain and silences the activity watchdog
-            // for the rest of the session (a workbench wave then reports
-            // 请求超时 mid-run while the backend is still executing).
-            if (viewerOwnsRaw(payload) && !rawProgressPayloadIsHeartbeat(payload)) return;
+            if (viewerOwnsRaw(payload)) return;
             handler(payload);
         });
         return () => {
@@ -8336,19 +8322,9 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         const off = subscribeEvent('viewer-event', (payload: unknown) => {
             if (!isViewerReducerEnabled()) return;
             const event = parseViewerEvent(payload);
-            if (!event) return;
-            const accepted = acceptViewerEventForPanel(event);
+            if (!event || !acceptViewerEventForPanel(event)) return;
             const legacy = legacyFromViewerEvent(event);
             if (!legacy || legacy.kind === 'workbench') return;
-            // A gapped heartbeat still resets the watchdog and a gapped
-            // response still lands the terminal sentence: the binding returns
-            // deferred immediately, so that one frame is the only carrier of
-            // the outcome and must not depend on the cursor chain staying
-            // contiguous. Every other kind keeps the acceptance gate so a
-            // stale frame is not repainted.
-            const livenessOrTerminal = legacy.kind === 'response'
-                || (legacy.kind === 'progress' && isHeartbeatProgressText(legacy.payload.text));
-            if (!accepted && !livenessOrTerminal) return;
             const paint = viewerPaintRef.current;
             if (legacy.kind === 'token') {
                 const requestId = String(legacy.payload.request_id || '');

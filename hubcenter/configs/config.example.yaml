@@ -43,10 +43,33 @@ database:
     warn_pending_ops: 20000
     warn_db_bytes: 1073741824
   busy_timeout_ms: 10000
+  # P2-6: starting points for single-writer SQLite; recalibrate against the
+  # Phase 0 production baseline. Raising max_read_open_conns 4 -> 8 is only
+  # worthwhile when RSS headroom and per-connection cache allow it; a local
+  # concurrent-read probe did not show a gain at 8. Process RSS also includes
+  # the local embedding model (mmap), which is separate from this cache budget.
+  # max_write_open_conns must stay 1.
   max_read_open_conns: 4
   max_read_idle_conns: 4
+  # Dedicated read-only pool for usage reports/exports (0 disables and falls
+  # back to the normal read pool).
+  report_read_open_conns: 2
+  report_read_idle_conns: 1
   max_write_open_conns: 1
   max_write_idle_conns: 1
+  # Background write batcher (ms / rows / queue depth).
+  batch_flush_ms: 100
+  batch_max_size: 128
+  batch_queue_size: 1024
+  # Per-connection SQLite page cache and mmap window.
+  cache_size_kb: 8192
+  mmap_size_bytes: 67108864
+  # Passive checkpoint each interval; every Nth uses TRUNCATE.
+  checkpoint_interval_sec: 60
+  checkpoint_truncate_every: 10
+  # Last-value write coalescer window and keys per flush.
+  coalesce_flush_ms: 5000
+  coalesce_max_batch: 512
 
 mail:
   enabled: false

@@ -30,18 +30,20 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 		applySoftMemoryLimit(cfg.Runtime.SoftMemoryLimitMB)
 	}
 	provider, err := sqlite.NewProvider(sqlite.Config{
-		DSN:                    cfg.Database.DSN,
-		WAL:                    cfg.Database.WAL,
-		BusyTimeoutMS:          cfg.Database.BusyTimeoutMS,
-		MaxReadOpenConns:       cfg.Database.MaxReadOpenConns,
-		MaxReadIdleConns:       cfg.Database.MaxReadIdleConns,
-		MaxWriteOpenConns:      cfg.Database.MaxWriteOpenConns,
-		MaxWriteIdleConns:      cfg.Database.MaxWriteIdleConns,
-		BatchFlushMS:           cfg.Database.BatchFlushMS,
-		BatchMaxSize:           cfg.Database.BatchMaxSize,
-		BatchQueueSize:         cfg.Database.BatchQueueSize,
-		CacheSizeKB:            cfg.Database.CacheSizeKB,
-		MmapSizeBytes:          cfg.Database.MmapSizeBytes,
+		DSN:                     cfg.Database.DSN,
+		WAL:                     cfg.Database.WAL,
+		BusyTimeoutMS:           cfg.Database.BusyTimeoutMS,
+		MaxReadOpenConns:        cfg.Database.MaxReadOpenConns,
+		MaxReadIdleConns:        cfg.Database.MaxReadIdleConns,
+		ReportReadOpenConns:     cfg.Database.ReportReadOpenConns,
+		ReportReadIdleConns:     cfg.Database.ReportReadIdleConns,
+		MaxWriteOpenConns:       cfg.Database.MaxWriteOpenConns,
+		MaxWriteIdleConns:       cfg.Database.MaxWriteIdleConns,
+		BatchFlushMS:            cfg.Database.BatchFlushMS,
+		BatchMaxSize:            cfg.Database.BatchMaxSize,
+		BatchQueueSize:          cfg.Database.BatchQueueSize,
+		CacheSizeKB:             cfg.Database.CacheSizeKB,
+		MmapSizeBytes:           cfg.Database.MmapSizeBytes,
 		CheckpointIntervalSec:   cfg.Database.CheckpointIntervalSec,
 		CheckpointTruncateEvery: cfg.Database.CheckpointTruncateEvery,
 		CoalesceFlushMS:         cfg.Database.CoalesceFlushMS,
@@ -81,6 +83,7 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 
 	st := sqlite.NewStore(provider)
 	failureRecorder := diagnostics.NewFailureEventRecorder(st.FailureLogs)
+	app.FailureRecorder = failureRecorder
 	dataDir := filepath.Dir(cfg.Database.DSN)
 	haConfigSvc := ha.NewConfigService(cfg.HA, st.System)
 	effectiveHA, err := haConfigSvc.CurrentConfig(context.Background())
@@ -235,20 +238,11 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 	app.goBackground(processor.Run)
 	app.goBackground(func(ctx context.Context) { httpapi.RunProblemReportArchiver(ctx, smStore) })
 
-	app.goBackground(func(ctx context.Context) {
-		ticker := time.NewTicker(5 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-			_ = notifSvc.ProcessPendingNotifications(ctx)
-			trialMgr.ProcessExpiredTrials(ctx)
-			_ = smStore.DeleteExpiredAuthTokens(ctx)
-			_ = smStore.DeleteExpiredSessions(ctx)
-		}
+	sched := buildHubcenterAppScheduler(cfg, provider, haSvc, hubService, func(ctx context.Context) {
+		_ = notifSvc.ProcessPendingNotifications(ctx)
+		trialMgr.ProcessExpiredTrials(ctx)
+		_ = smStore.DeleteExpiredAuthTokens(ctx)
+		_ = smStore.DeleteExpiredSessions(ctx)
 	})
 
 	// --- Notification Service Module ---
@@ -277,15 +271,9 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 		app.goBackground(func(ctx context.Context) {
 			seedInitialHASnapshots(ctx, haSvc, entryService, st.Hubs, st.HubUserLinks, st.HubDomainRoutes, st.System, st.Gossip, st.News, notifStore, skillStore, smStore)
 		})
-		app.goBackground(func(ctx context.Context) {
-			runHAHistoryPruner(ctx, haSvc, cfg.HA.HistoryRetentionDays, cfg.HA.HistoryMaxRetainedOps, cfg.HA.HistoryPruneIntervalMinutes, cfg.HA.HistoryPruneBatchSize)
-		})
 		app.goBackground(ha.NewProber(haSvc, time.Duration(cfg.HA.SyncIntervalSeconds)*time.Second).Run)
 	}
-	app.goBackground(func(ctx context.Context) {
-		runDBMaintenance(ctx, cfg, provider, haSvc)
-	})
-	app.goBackground(func(ctx context.Context) { runRouteReconciliationLoop(ctx, hubService) })
+	app.goBackground(sched.Run)
 
 	// --- LLM Service Module ---
 	nodeID := ""
@@ -454,43 +442,28 @@ func Bootstrap(cfg *config.Config) (*App, error) {
 // explicitly confirms the user is absent from that tenant. Every HubCenter node
 // may run this loop: deletion is scoped and idempotent, so HA replicas remain
 // safe even if they overlap during a failover.
-func runRouteReconciliationLoop(ctx context.Context, service *hubs.Service) {
+func reconcileStaleUserRoutesOnce(ctx context.Context, service *hubs.Service) {
 	if service == nil {
 		return
 	}
-	initial := time.NewTimer(2 * time.Minute)
-	defer initial.Stop()
-	select {
-	case <-ctx.Done():
+	result, err := service.ReconcileStaleUserRoutes(ctx)
+	if err != nil {
+		log.Printf("[routing] stale-route reconciliation failed: %v", err)
 		return
-	case <-initial.C:
 	}
-
-	run := func() {
-		result, err := service.ReconcileStaleUserRoutes(ctx)
-		if err != nil {
-			log.Printf("[routing] stale-route reconciliation failed: %v", err)
-			return
-		}
-		if result.Cleaned > 0 || result.Failed > 0 {
-			log.Printf("[routing] stale-route reconciliation checked=%d cleaned=%d skipped=%d failed=%d", result.Checked, result.Cleaned, result.Skipped, result.Failed)
-		}
-	}
-	run()
-
-	ticker := time.NewTicker(6 * time.Hour)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			run()
-		}
+	if result.Cleaned > 0 || result.Failed > 0 {
+		log.Printf("[routing] stale-route reconciliation checked=%d cleaned=%d skipped=%d failed=%d", result.Checked, result.Cleaned, result.Skipped, result.Failed)
 	}
 }
 
-func runHAHistoryPruner(ctx context.Context, haSvc *ha.Service, retentionDays float64, maxRetainedOps, intervalMinutes, batchSize int) {
+func haHistoryPruneInterval(intervalMinutes int) time.Duration {
+	if intervalMinutes <= 0 {
+		intervalMinutes = 10
+	}
+	return time.Duration(intervalMinutes) * time.Minute
+}
+
+func pruneHAHistoryOnce(ctx context.Context, haSvc *ha.Service, retentionDays float64, maxRetainedOps, batchSize int) {
 	if haSvc == nil {
 		return
 	}
@@ -500,34 +473,18 @@ func runHAHistoryPruner(ctx context.Context, haSvc *ha.Service, retentionDays fl
 	if maxRetainedOps <= 0 {
 		maxRetainedOps = 4000
 	}
-	if intervalMinutes <= 0 {
-		intervalMinutes = 10
-	}
 	if batchSize <= 0 {
 		batchSize = 1000
 	}
 	retention := time.Duration(retentionDays * float64(24*time.Hour))
-	prune := func() {
-		result, err := haSvc.PruneHistory(ctx, retention, int64(maxRetainedOps), int64(batchSize))
-		if err != nil {
-			log.Printf("[hubcenter][ha] prune history: %v", err)
-			return
-		}
-		if result != nil && (result.DeletedOps > 0 || result.DeletedAppliedOps > 0) {
-			log.Printf("[hubcenter][ha] pruned history: ops=%d applied_ops=%d remaining_ops=%d max_seq=%d ack_seq=%d ack_known=%t checkpointed_heads=%d", result.DeletedOps, result.DeletedAppliedOps, result.RemainingOps, result.MaxSeq, result.AckSeq, result.AckKnown, result.CheckpointedHeads)
-		} else if result != nil && int64(maxRetainedOps) > 0 && result.RemainingOps > int64(maxRetainedOps) && !result.AckKnown {
-			log.Printf("[hubcenter][ha] prune kept remaining_ops=%d above cap=%d max_seq=%d: peer acks are incomplete, so newest ops stay until every peer reports an ack", result.RemainingOps, maxRetainedOps, result.MaxSeq)
-		}
+	result, err := haSvc.PruneHistory(ctx, retention, int64(maxRetainedOps), int64(batchSize))
+	if err != nil {
+		log.Printf("[hubcenter][ha] prune history: %v", err)
+		return
 	}
-	prune()
-	ticker := time.NewTicker(time.Duration(intervalMinutes) * time.Minute)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			prune()
-		}
+	if result != nil && (result.DeletedOps > 0 || result.DeletedAppliedOps > 0) {
+		log.Printf("[hubcenter][ha] pruned history: ops=%d applied_ops=%d remaining_ops=%d max_seq=%d ack_seq=%d ack_known=%t checkpointed_heads=%d", result.DeletedOps, result.DeletedAppliedOps, result.RemainingOps, result.MaxSeq, result.AckSeq, result.AckKnown, result.CheckpointedHeads)
+	} else if result != nil && int64(maxRetainedOps) > 0 && result.RemainingOps > int64(maxRetainedOps) && !result.AckKnown {
+		log.Printf("[hubcenter][ha] prune kept remaining_ops=%d above cap=%d max_seq=%d: peer acks are incomplete, so newest ops stay until every peer reports an ack", result.RemainingOps, maxRetainedOps, result.MaxSeq)
 	}
 }

@@ -15342,6 +15342,38 @@ func TestCodingSubAgentFinalGitDiffIncludesUntrackedCreatedFiles(t *testing.T) {
 		t.Fatalf("final diff summary should include untracked file evidence, got %q", summary)
 	}
 }
+func TestCodingSubAgentFinalGitDiffAcceptsQuotedUntrackedNonASCIIFile(t *testing.T) {
+	repo := filepath.Join(t.TempDir(), "repo")
+	runGitForTest(t, "", "init", repo)
+	runGitForTest(t, repo, "config", "core.quotepath", "true")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("base\n"), 0644); err != nil {
+		t.Fatalf("write repo file: %v", err)
+	}
+	runGitForTest(t, repo, "add", "README.md")
+	runGitForTest(t, repo, "-c", "user.email=a@b.test", "-c", "user.name=test", "commit", "-m", "init")
+	const name = "新增文件.go"
+	if err := os.WriteFile(filepath.Join(repo, name), []byte("package main\n"), 0644); err != nil {
+		t.Fatalf("write untracked non-ASCII file: %v", err)
+	}
+
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{handler: &IMMessageHandler{}, projectPath: repo},
+		task:     &TaskItem{Index: 9, Title: "diff untracked non-ASCII file"},
+	}
+	checked, summary := cb.ensureFinalGitDiff([]string{name}, []string{name})
+	if !checked {
+		t.Fatalf("a newly created non-ASCII file must satisfy the final diff self-check even though git ls-files quotes it, summary=%q", summary)
+	}
+	files := untrackedSubAgentDiffFiles(summary)
+	if len(files) != 1 || files[0] != name {
+		t.Fatalf("quoted untracked path must be decoded to %q, got %#v", name, files)
+	}
+	withMarker := "Untracked files:\n- plain.txt\n[(untracked list truncated)]"
+	if got := untrackedSubAgentDiffFiles(withMarker); len(got) != 1 || got[0] != "plain.txt" {
+		t.Fatalf("truncation marker is not a file, got %#v", got)
+	}
+}
+
 func TestCodingSubAgentGitDiffSupportsGitFileWorktree(t *testing.T) {
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")

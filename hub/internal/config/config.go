@@ -10,25 +10,27 @@ type Config struct {
 	} `yaml:"server"`
 
 	Database struct {
-		Driver                string `yaml:"driver"`
-		DSN                   string `yaml:"dsn"`
-		WAL                   bool   `yaml:"wal"`
-		BusyTimeoutMS         int    `yaml:"busy_timeout_ms"`
-		MaxReadOpenConns      int    `yaml:"max_read_open_conns"`
-		MaxReadIdleConns      int    `yaml:"max_read_idle_conns"`
-		MaxWriteOpenConns     int    `yaml:"max_write_open_conns"`
-		MaxWriteIdleConns     int    `yaml:"max_write_idle_conns"`
-		BatchFlushMS          int    `yaml:"batch_flush_ms"`
-		BatchMaxSize          int    `yaml:"batch_max_size"`
-		BatchQueueSize        int    `yaml:"batch_queue_size"`
-		CacheSizeKB           int    `yaml:"cache_size_kb"`
-		MmapSizeBytes         int64  `yaml:"mmap_size_bytes"`
-		CheckpointIntervalSec int    `yaml:"checkpoint_interval_sec"`
-		CheckpointTruncateEvery int  `yaml:"checkpoint_truncate_every"`
-		CoalesceFlushMS       int    `yaml:"coalesce_flush_ms"`
-		CoalesceMaxBatch      int    `yaml:"coalesce_max_batch"`
-		AutoVacuum            string `yaml:"auto_vacuum"`
-		IncrementalVacuumPages int   `yaml:"incremental_vacuum_pages"`
+		Driver                  string `yaml:"driver"`
+		DSN                     string `yaml:"dsn"`
+		WAL                     bool   `yaml:"wal"`
+		BusyTimeoutMS           int    `yaml:"busy_timeout_ms"`
+		MaxReadOpenConns        int    `yaml:"max_read_open_conns"`
+		MaxReadIdleConns        int    `yaml:"max_read_idle_conns"`
+		ReportReadOpenConns     int    `yaml:"report_read_open_conns"`
+		ReportReadIdleConns     int    `yaml:"report_read_idle_conns"`
+		MaxWriteOpenConns       int    `yaml:"max_write_open_conns"`
+		MaxWriteIdleConns       int    `yaml:"max_write_idle_conns"`
+		BatchFlushMS            int    `yaml:"batch_flush_ms"`
+		BatchMaxSize            int    `yaml:"batch_max_size"`
+		BatchQueueSize          int    `yaml:"batch_queue_size"`
+		CacheSizeKB             int    `yaml:"cache_size_kb"`
+		MmapSizeBytes           int64  `yaml:"mmap_size_bytes"`
+		CheckpointIntervalSec   int    `yaml:"checkpoint_interval_sec"`
+		CheckpointTruncateEvery int    `yaml:"checkpoint_truncate_every"`
+		CoalesceFlushMS         int    `yaml:"coalesce_flush_ms"`
+		CoalesceMaxBatch        int    `yaml:"coalesce_max_batch"`
+		AutoVacuum              string `yaml:"auto_vacuum"`
+		IncrementalVacuumPages  int    `yaml:"incremental_vacuum_pages"`
 	} `yaml:"database"`
 
 	Identity struct {
@@ -163,6 +165,10 @@ func Default() *Config {
 	cfg.Database.BusyTimeoutMS = 10000
 	cfg.Database.MaxReadOpenConns = 16
 	cfg.Database.MaxReadIdleConns = 8
+	// Reports/exports get their own small read-only pool so a heavy
+	// aggregation cannot pin every shared reader.
+	cfg.Database.ReportReadOpenConns = 4
+	cfg.Database.ReportReadIdleConns = 2
 	cfg.Database.MaxWriteOpenConns = 1
 	cfg.Database.MaxWriteIdleConns = 1
 	cfg.Database.BatchFlushMS = 100

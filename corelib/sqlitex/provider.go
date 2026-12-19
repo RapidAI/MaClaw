@@ -11,8 +11,11 @@ import (
 // and WAL checkpointer. Close order: checkpointer, coalescer (final flush),
 // batcher (final flush), then the pools.
 type Provider struct {
-	Write    *sql.DB
-	Read     *sql.DB
+	Write *sql.DB
+	Read  *sql.DB
+	// Report is an optional dedicated read-only pool for report/export
+	// queries (nil unless ReportReadOpenConns is configured).
+	Report   *sql.DB
 	Batch    *WriteBatcher
 	Coalesce *WriteCoalescer
 	Hooks    Hooks
@@ -57,12 +60,21 @@ func NewProvider(cfg Config) (*Provider, error) {
 		return nil, err
 	}
 	readDB := openSQLiteDB(cfg.DSN, pragmas, bestEffort, cfg.MaxReadOpenConns, cfg.MaxReadIdleConns)
+	var reportDB *sql.DB
+	if cfg.ReportReadOpenConns > 0 {
+		// query_only is per connection, so append it to the connector pragmas
+		// (not a one-off Exec) to make every pooled report connection reject
+		// writes while still serving consistent reads.
+		reportPragmas := append(append([]string(nil), pragmas...), "PRAGMA query_only = ON;")
+		reportDB = openSQLiteDB(cfg.DSN, reportPragmas, bestEffort, cfg.ReportReadOpenConns, cfg.ReportReadIdleConns)
+	}
 
 	hooks := hooksOrNop(cfg.Hooks)
 	cfg.Hooks = hooks
 	p := &Provider{
 		Write:                  writeDB,
 		Read:                   readDB,
+		Report:                 reportDB,
 		Hooks:                  hooks,
 		IncrementalVacuumPages: cfg.IncrementalVacuumPages,
 		IncrementalAutoVacuum:  cfg.incrementalVacuumEnabled(),
@@ -98,6 +110,9 @@ func (p *Provider) Close() error {
 	}
 	if p.Batch != nil {
 		p.Batch.Close()
+	}
+	if p.Report != nil {
+		_ = p.Report.Close()
 	}
 	if p.Read != nil {
 		_ = p.Read.Close()

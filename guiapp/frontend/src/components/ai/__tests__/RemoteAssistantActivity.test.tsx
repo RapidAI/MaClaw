@@ -159,6 +159,33 @@ describe('RemoteAssistantActivity', () => {
         expect(bar.queryByTestId('coding-agent-plan-approve')).toBeNull();
     });
 
+    it('shows the cloud coverage table on the approval card for a pending cloud plan', () => {
+        const value = session({
+            cloud: true,
+            busy: false,
+            workbench: {
+                pending_approval: true,
+                requirement_restatement: '做一个页面',
+                step_statuses: [
+                    { index: 1, title: '搭骨架', status: 'pending' },
+                    { index: 2, title: '写逻辑', status: 'pending' },
+                ],
+                plan_coverage: [
+                    { requirement: '做一个页面', step: 'T1' },
+                    { requirement: '导出 PDF', gap: '没有导出步骤' },
+                ],
+                plan_coverage_meta: { model: 'implement-model', same_model: false, rewritten: true },
+            },
+            activity: { workflow: { status: 'active', phase: 'plan' } },
+        });
+        const bar = render(<RemoteCodingPlanChecklist session={value} lang="zh-Hans" theme={overlayTheme} />);
+        const coverage = bar.getByTestId('coding-agent-plan-coverage');
+        expect(coverage.textContent).toContain('做一个页面');
+        expect(coverage.textContent).toContain('导出 PDF');
+        expect(coverage.textContent).toContain('缺口：没有导出步骤');
+        expect(coverage.textContent).toContain('重写 1 次');
+    });
+
     it('keeps mirrored coding events off this surface — the bubble timeline owns them', () => {
         renderActivity(session({
             live: {

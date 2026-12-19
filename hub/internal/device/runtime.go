@@ -52,7 +52,11 @@ type Runtime struct {
 	// lastMetadataWrite mirrors the metadata last persisted by the
 	// heartbeat/online paths so unchanged heartbeats can skip the DB write.
 	lastMetadataWrite map[string]store.MachineMetadata
-	events            []MachineEvent
+	// lastTokenUsage mirrors the last LLM token usage snapshot persisted for
+	// a machine, so repeated heartbeats carrying the same cumulative counters
+	// skip the RecordUserTokenUsageSnapshot precheck query (DB-8).
+	lastTokenUsage map[string]store.UserTokenUsage
+	events         []MachineEvent
 }
 
 type Service struct {
@@ -84,6 +88,29 @@ func (s *Service) notifyRepoMaintOnline(machineID string) {
 		return
 	}
 	go s.repoMaintPush(machineID)
+}
+
+// TokenUsageSnapshotUnchanged reports whether the last snapshot persisted for
+// this machine already equals usage. The WS heartbeat path uses it to skip the
+// RecordUserTokenUsageSnapshot read-before-write check on idle heartbeats.
+func (s *Service) TokenUsageSnapshotUnchanged(machineID string, usage store.UserTokenUsage) bool {
+	if s == nil || s.runtime == nil || machineID == "" {
+		return false
+	}
+	s.runtime.mu.RLock()
+	last, ok := s.runtime.lastTokenUsage[machineID]
+	s.runtime.mu.RUnlock()
+	return ok && last == usage
+}
+
+// NoteTokenUsageSnapshot records the snapshot now known to be persisted.
+func (s *Service) NoteTokenUsageSnapshot(machineID string, usage store.UserTokenUsage) {
+	if s == nil || s.runtime == nil || machineID == "" {
+		return
+	}
+	s.runtime.mu.Lock()
+	s.runtime.lastTokenUsage[machineID] = usage
+	s.runtime.mu.Unlock()
 }
 
 func (s *Service) IsMachineOnline(machineID string) bool {
@@ -131,6 +158,7 @@ func NewRuntime() *Runtime {
 		metadataByMachine: map[string]MachineRuntimeInfo{},
 		lastHeartbeatAt:   map[string]time.Time{},
 		lastMetadataWrite: map[string]store.MachineMetadata{},
+		lastTokenUsage:    map[string]store.UserTokenUsage{},
 		events:            make([]MachineEvent, 0, 128),
 	}
 }

@@ -13,25 +13,30 @@ import (
 // rely on it); readers use a separate pool. Configuration defaults in
 // normalize() are applied to zero values so a zero Config with a DSN works.
 type Config struct {
-	DSN                    string
-	WAL                    bool
-	BusyTimeoutMS          int
-	MaxReadOpenConns       int
-	MaxReadIdleConns       int
-	MaxWriteOpenConns      int
-	MaxWriteIdleConns      int
-	BatchFlushMS           int
-	BatchMaxSize           int
-	BatchQueueSize         int
-	CoalesceFlushMS        int
-	CoalesceMaxBatch       int
-	CacheSizeKB            int
-	MmapSizeBytes          int64
-	CheckpointIntervalSec  int
+	DSN              string
+	WAL              bool
+	BusyTimeoutMS    int
+	MaxReadOpenConns int
+	MaxReadIdleConns int
+	// ReportReadOpenConns/ReportReadIdleConns open a separate read-only pool
+	// for report and export queries. 0 leaves Provider.Report nil so those
+	// repositories fall back to the shared read pool.
+	ReportReadOpenConns     int
+	ReportReadIdleConns     int
+	MaxWriteOpenConns       int
+	MaxWriteIdleConns       int
+	BatchFlushMS            int
+	BatchMaxSize            int
+	BatchQueueSize          int
+	CoalesceFlushMS         int
+	CoalesceMaxBatch        int
+	CacheSizeKB             int
+	MmapSizeBytes           int64
+	CheckpointIntervalSec   int
 	CheckpointTruncateEvery int
-	IncrementalVacuumPages int
-	AutoVacuum             string
-	DisableCheckpointer    bool
+	IncrementalVacuumPages  int
+	AutoVacuum              string
+	DisableCheckpointer     bool
 	// Hooks receives write-path metrics. Nil uses a no-op implementation.
 	Hooks Hooks
 	// RequireSingleWriter makes Validate reject any MaxWriteOpenConns != 1.
@@ -53,6 +58,9 @@ func (cfg Config) normalize() Config {
 	}
 	if cfg.MaxReadIdleConns <= 0 && cfg.MaxReadOpenConns > 0 {
 		cfg.MaxReadIdleConns = cfg.MaxReadOpenConns
+	}
+	if cfg.ReportReadIdleConns <= 0 && cfg.ReportReadOpenConns > 0 {
+		cfg.ReportReadIdleConns = cfg.ReportReadOpenConns
 	}
 	if cfg.BatchFlushMS <= 0 {
 		cfg.BatchFlushMS = 100
@@ -111,6 +119,7 @@ func (cfg Config) MemoryBudgetBytes() int64 {
 	if readers <= 0 {
 		readers = 1
 	}
+	readers += c.ReportReadOpenConns
 	return int64(readers+c.MaxWriteOpenConns) * int64(c.CacheSizeKB) * 1024
 }
 

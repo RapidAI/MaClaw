@@ -826,7 +826,7 @@ func UpdateUserReferralConfigHandler(system store.SystemSettingsRepository, audi
 		}
 		tenantID := RequestTenantID(r)
 		if cfg.InviterCredits > 0 || cfg.InviteeCredits > 0 {
-			registry, registryErr := llmservice.LoadRegistry(r.Context(), ScopedSystemSettingsForTenant(tenantID, system))
+			registry, registryErr := loadCachedLLMServiceRegistryReadOnly(r.Context(), ScopedSystemSettingsForTenant(tenantID, system))
 			if registryErr != nil {
 				writeError(w, 500, "SERVICE_GROUP_LOAD_FAILED", "Unable to validate service group")
 				return
@@ -1248,7 +1248,7 @@ func ListUserReferralInvitersHandler(repo store.UserReferralRepository, system s
 			return
 		}
 		out := make([]map[string]any, 0, len(items))
-		registry, _ := llmservice.LoadRegistry(r.Context(), ScopedSystemSettingsForTenant(RequestTenantID(r), system))
+		registry, _ := loadCachedLLMServiceRegistryReadOnly(r.Context(), ScopedSystemSettingsForTenant(RequestTenantID(r), system))
 		for _, x := range items {
 			ledger := userReferralGrantLedgerSnapshot(registry, x.InviterGrantIDs, time.Now().UTC())
 			out = append(out, map[string]any{"inviter_user_id": x.InviterUserID, "inviter_contact": x.InviterEmail, "invitee_count": x.InviteeCount, "credits_granted": ledger.Granted, "credits_consumed": ledger.Consumed, "credits_available": ledger.Available, "credits_expired": ledger.Expired, "last_registered_at": x.LastRegisteredAt})
@@ -1278,7 +1278,7 @@ func GetUserReferralMetricsHandler(repo store.UserReferralRepository, system sto
 		// across refreshes and process restarts while preserving the grant's real
 		// expiry date as the metric date.
 		if system != nil {
-			if registry, loadErr := llmservice.LoadRegistry(r.Context(), ScopedSystemSettingsForTenant(tenantID, system)); loadErr == nil && registry != nil {
+			if registry, loadErr := loadCachedLLMServiceRegistryReadOnly(r.Context(), ScopedSystemSettingsForTenant(tenantID, system)); loadErr == nil && registry != nil {
 				for _, grant := range registry.Grants {
 					if grant.Source != "user_referral" || grant.Frozen || grant.ID == "" || now.Before(grant.ExpiresAt) {
 						continue
@@ -1383,7 +1383,7 @@ func ListUserReferralInviteesHandler(repo store.UserReferralRepository, systems 
 			return
 		}
 		out := make([]map[string]any, 0, len(items))
-		registry, _ := llmservice.LoadRegistry(r.Context(), ScopedSystemSettingsForTenant(RequestTenantID(r), system))
+		registry, _ := loadCachedLLMServiceRegistryReadOnly(r.Context(), ScopedSystemSettingsForTenant(RequestTenantID(r), system))
 		for _, item := range items {
 			history, historyErr := repo.ListStatusHistory(r.Context(), RequestTenantID(r), item.ReferralID)
 			if historyErr != nil {
@@ -1485,7 +1485,7 @@ func recordUserReferralRewardFailure(ctx context.Context, failureLogs []store.Fa
 	if len(failureLogs) > 0 {
 		failureLog = failureLogs[0]
 	}
-	diagnostics.NewFailureEventRecorder(failureLog).Record(ctx, diagnostics.FailureEventInput{
+	diagnostics.NewFailureEventRecorder(failureLog).RecordSync(ctx, diagnostics.FailureEventInput{
 		TenantID:  tenantID,
 		Category:  "user_referral",
 		EventCode: "reward_failed",
@@ -2916,7 +2916,7 @@ func grantUserReferralRewards(ctx context.Context, repo store.UserReferralReposi
 	tenantSystem := ScopedSystemSettingsForTenant(referral.TenantID, system)
 	serviceGroupID := strings.TrimSpace(referral.ServiceGroupID)
 	if referral.InviterCredits > 0 || referral.InviteeCredits > 0 {
-		registry, registryErr := llmservice.LoadRegistry(ctx, tenantSystem)
+		registry, registryErr := loadCachedLLMServiceRegistryReadOnly(ctx, tenantSystem)
 		if registryErr != nil {
 			_ = repo.UpdateRewardGrants(ctx, referral.TenantID, referral.ID, "reward_failed", referral.InviterGrantID, referral.InviteeGrantID, time.Now().UTC())
 			return registryErr

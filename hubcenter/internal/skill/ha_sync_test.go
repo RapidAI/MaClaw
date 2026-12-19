@@ -50,6 +50,47 @@ func TestCountSnapshotRecordsAvoidsDumpingSnapshot(t *testing.T) {
 	}
 }
 
+type countingSkillSyncRecorder struct {
+	mu    sync.Mutex
+	count int
+	done  chan struct{}
+}
+
+func (r *countingSkillSyncRecorder) AppendSkillHubSnapshot(context.Context, *Snapshot) {
+	r.mu.Lock()
+	r.count++
+	r.mu.Unlock()
+	select {
+	case r.done <- struct{}{}:
+	default:
+	}
+}
+
+func (r *countingSkillSyncRecorder) Count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.count
+}
+
+func TestSkillHubEmitSyncDebouncesRapidWrites(t *testing.T) {
+	store := NewSkillStore(t.TempDir())
+	recorder := &countingSkillSyncRecorder{done: make(chan struct{}, 4)}
+	store.SetSyncRecorder(recorder)
+
+	for i := 0; i < 5; i++ {
+		store.emitSync(context.Background())
+	}
+	select {
+	case <-recorder.done:
+	case <-time.After(time.Second):
+		t.Fatal("debounced sync emission did not run")
+	}
+	time.Sleep(400 * time.Millisecond)
+	if got := recorder.Count(); got != 1 {
+		t.Fatalf("rapid writes produced %d snapshots, want 1 (debounced)", got)
+	}
+}
+
 func TestSkillHubEmitSyncCoalescesConcurrentSnapshots(t *testing.T) {
 	store := NewSkillStore(t.TempDir())
 	recorder := &blockingSkillSyncRecorder{
@@ -65,6 +106,14 @@ func TestSkillHubEmitSyncCoalescesConcurrentSnapshots(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("first sync emission did not start")
 	}
+	// A changed catalog produces a delta emission; unchanged emits are skipped
+	// (HA-1), so make one real change between the two emissions.
+	store.mu.Lock()
+	sk := HubSkillFull{}
+	sk.ID = "s1"
+	sk.Name = "Skill One"
+	store.skills["s1"] = &sk
+	store.mu.Unlock()
 	store.emitSync(context.Background())
 	store.emitSync(context.Background())
 

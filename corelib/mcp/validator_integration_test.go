@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,7 +28,9 @@ type mockMCPServerConfig struct {
 	// SchemaWarnings: if true, one tool has a schema with a required param
 	// that has no corresponding property definition (triggers "warn").
 	SchemaWarnings bool
-	// RuntimeHealthOK: if true, tools/call returns success. If false, returns error.
+	// RuntimeHealthOK: if true, the runtime-health tools/list probe succeeds. If
+	// false, the probe tools/list call (the third tools/list request) returns an
+	// error. The validator never invokes tools/call.
 	RuntimeHealthOK bool
 	// Latency: artificial delay per request.
 	Latency time.Duration
@@ -41,6 +44,7 @@ type mockTool struct {
 
 func newMockMCPServer(cfg mockMCPServerConfig) *httptest.Server {
 	var callCount atomic.Int64
+	var toolsListCalls atomic.Int64
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if cfg.Latency > 0 {
 			time.Sleep(cfg.Latency)
@@ -72,11 +76,20 @@ func newMockMCPServer(cfg mockMCPServerConfig) *httptest.Server {
 
 		case "tools/list":
 			callCount.Add(1)
+			toolsListCalls.Add(1)
 			if cfg.Tools == nil {
 				json.NewEncoder(w).Encode(map[string]interface{}{
 					"jsonrpc": "2.0",
 					"id":      reqID,
 					"error":   map[string]interface{}{"code": -32000, "message": "tools unavailable"},
+				})
+				return
+			}
+			if !cfg.RuntimeHealthOK && len(cfg.Tools) > 0 && toolsListCalls.Load() >= 3 {
+				json.NewEncoder(w).Encode(map[string]interface{}{
+					"jsonrpc": "2.0",
+					"id":      reqID,
+					"error":   map[string]interface{}{"code": -32000, "message": "runtime health probe failed"},
 				})
 				return
 			}
@@ -113,20 +126,10 @@ func newMockMCPServer(cfg mockMCPServerConfig) *httptest.Server {
 			})
 
 		case "tools/call":
-			if !cfg.RuntimeHealthOK {
-				json.NewEncoder(w).Encode(map[string]interface{}{
-					"jsonrpc": "2.0",
-					"id":      reqID,
-					"error":   map[string]interface{}{"code": -32000, "message": "tool execution failed"},
-				})
-				return
-			}
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"jsonrpc": "2.0",
 				"id":      reqID,
-				"result": map[string]interface{}{
-					"content": []map[string]interface{}{{"type": "text", "text": "health check ok"}},
-				},
+				"error":   map[string]interface{}{"code": -32000, "message": "tools/call must not be used by validator"},
 			})
 
 		default:
@@ -226,6 +229,69 @@ func TestIntegration_FullValidation_AllPass(t *testing.T) {
 	// Duration should be positive.
 	if report.DurationMs <= 0 {
 		t.Error("expected positive duration_ms")
+	}
+}
+
+// TestIntegration_ValidatorNeverCallsTools verifies the entire Validate flow
+// only sends initialize, notifications/initialized and tools/list.
+func TestIntegration_ValidatorNeverCallsTools(t *testing.T) {
+	var methods sync.Map
+	var toolsCalls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]interface{}
+		json.NewDecoder(r.Body).Decode(&req)
+		method, _ := req["method"].(string)
+		methods.Store(method, true)
+		if method == "tools/call" {
+			toolsCalls.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch method {
+		case "initialize":
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"jsonrpc": "2.0", "id": req["id"],
+				"result": map[string]interface{}{
+					"protocolVersion": "2024-11-05",
+					"capabilities":    map[string]interface{}{},
+					"serverInfo":      map[string]interface{}{"name": "validate-mock", "version": "1.0.0"},
+				},
+			})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"jsonrpc": "2.0", "id": req["id"],
+				"result": map[string]interface{}{
+					"tools": []map[string]interface{}{{
+						"name":        "echo",
+						"description": "Echo input",
+						"inputSchema": map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
+					}},
+				},
+			})
+		default:
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"jsonrpc": "2.0", "id": req["id"],
+				"error": map[string]interface{}{"code": -32601, "message": "unexpected method"},
+			})
+		}
+	}))
+	defer server.Close()
+
+	v := NewValidator()
+	config := MCPServerConfig{EndpointURL: server.URL, Transport: "streamable-http"}
+	report, err := v.Validate(context.Background(), config)
+	if err != nil {
+		t.Fatalf("Validate returned unexpected error: %v", err)
+	}
+	if report.OverallStatus != "pass" {
+		t.Fatalf("expected overall_status=pass, got %q", report.OverallStatus)
+	}
+	if toolsCalls.Load() != 0 {
+		t.Fatalf("validator invoked tools/call %d times", toolsCalls.Load())
+	}
+	if _, seen := methods.Load("tools/call"); seen {
+		t.Fatal("server observed a tools/call request during validation")
 	}
 }
 
@@ -357,13 +423,13 @@ func TestIntegration_OverallStatus_SchemaWarnings(t *testing.T) {
 }
 
 // TestIntegration_OverallStatus_RuntimeHealthFailure verifies that runtime health
-// failure results in overall_status="warn".
+// failure (the health tools/list probe) results in overall_status="warn".
 func TestIntegration_OverallStatus_RuntimeHealthFailure(t *testing.T) {
 	server := newMockMCPServer(mockMCPServerConfig{
 		ConnectivityOK:  true,
 		Tools:           defaultTools(),
 		SchemaWarnings:  false,
-		RuntimeHealthOK: false, // tools/call returns error
+		RuntimeHealthOK: false, // runtime health tools/list probe returns error
 	})
 	defer server.Close()
 

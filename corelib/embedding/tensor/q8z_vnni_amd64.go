@@ -5,8 +5,8 @@ package tensor
 import (
 	"runtime"
 	"sync"
-	"weak"
 	"unsafe"
+	"weak"
 )
 
 // Q8Z: ZMM per-block VNNI for the K=512 SenseVoice encoder layers (QKV N=1536,
@@ -34,8 +34,8 @@ func SetQ8ZRowTailForTest(enabled bool) { q8zRowTail = enabled }
 // q8_vnni_k512_amd64.go) — any int8 activation quantization perturbs encoder
 // logits by ~1e-6..1e-3 and flips that token.
 var (
-	enableQ8ZK512FFNUp = true // ReLU N=2048 (safe in pair with QKV: bisected)
-	enableQ8ZK512QKV   = true // plain N=1536 (safe in pair with FFN-up)
+	enableQ8ZK512FFNUp = true  // ReLU N=2048 (safe in pair with QKV: bisected)
+	enableQ8ZK512QKV   = true  // plain N=1536 (safe in pair with FFN-up)
 	enableQ8ZK512Out   = false // plain/accum N=512 — off: all-three-on flips the near-tie CTC token
 )
 
@@ -68,15 +68,54 @@ func q8StrippedFor(t *Q8Tensor, nBlocks int) *q8Stripped {
 	}
 	n, k := t.Rows, t.Cols
 	s := &q8Stripped{q: make([]byte, n*k)}
-	for row := 0; row < n; row++ {
-		rowOff := row * nBlocks * q8BlockBytes
-		for b := 0; b < nBlocks; b++ {
-			src := rowOff + b*q8BlockBytes + 2
-			dst := row*k + b*q8BlockSize
-			dst32 := (*[q8BlockSize]byte)(unsafe.Pointer(&s.q[dst]))
-			src32 := (*[q8BlockSize]byte)(unsafe.Pointer(&t.Data[src]))
-			*dst32 = *src32
+	rowBytes := nBlocks * q8BlockBytes
+	copyRows := func(r0, r1 int) {
+		for row := r0; row < r1; row++ {
+			rowOff := row * rowBytes
+			srcRow := t.Data[rowOff : rowOff+rowBytes]
+			dstRow := s.q[row*k : (row+1)*k]
+			for b := 0; b < nBlocks; b++ {
+				dst := b * q8BlockSize
+				dst32 := (*[q8BlockSize]byte)(unsafe.Pointer(&dstRow[dst]))
+				src32 := (*[q8BlockSize]byte)(unsafe.Pointer(&srcRow[b*q8BlockBytes+2]))
+				*dst32 = *src32
+			}
 		}
+	}
+	// Large sidecars (the ~1 MB QKV/FFN-up weights of every SenseVoice layer)
+	// are copied on up to 8 workers: model load measured ~20 ms of serial
+	// memmove here before the split (and the copy still runs once per model).
+	workers := 1
+	if n*k >= 256<<10 {
+		workers = runtime.GOMAXPROCS(0)
+		if workers > 8 {
+			workers = 8
+		}
+		if workers > n {
+			workers = n
+		}
+	}
+	if workers <= 1 {
+		copyRows(0, n)
+	} else {
+		var wg sync.WaitGroup
+		chunk := (n + workers - 1) / workers
+		for w := 0; w < workers; w++ {
+			r0 := w * chunk
+			r1 := r0 + chunk
+			if r1 > n {
+				r1 = n
+			}
+			if r0 >= r1 {
+				break
+			}
+			wg.Add(1)
+			go func(r0, r1 int) {
+				defer wg.Done()
+				copyRows(r0, r1)
+			}(r0, r1)
+		}
+		wg.Wait()
 	}
 	q8StrippedCache.Store(key, s)
 	runtime.AddCleanup(t, func(k weak.Pointer[Q8Tensor]) { q8StrippedCache.Delete(k) }, key)
@@ -137,6 +176,7 @@ func q8zDual8ReLUVNNIK512N2048(out *float32, aQ *int8, aS *float32, qB *byte, sB
 
 // q8zRowDualVNNIK512 computes ONE A row × 2 B rows (adjacent n, n+1) from a
 // q8APanel8K512Z panel; aQ/aS must be pre-offset to the row (aQ+r*64, aS+r).
+//
 //go:noescape
 func q8zRowDualVNNIK512(out *float32, aQ *int8, aS *float32, qB *byte, sB0, sB1 *float32, off0, off1 int, bn0, bn1 float32, relu bool)
 
@@ -208,8 +248,19 @@ func tryFusedK512ZmmVNNI(out, a []float32, b *Q8Tensor, bias []float32, M, N, K,
 func q8K512ZPanelsFor(a []float32, M int) []*q8APanel8K512Z {
 	n := (M + 7) / 8
 	panels := make([]*q8APanel8K512Z, n)
-	for i := 0; i < n; i++ {
-		ap := q8APanel8K512ZPool.Get().(*q8APanel8K512Z)
+	for i := range panels {
+		panels[i] = q8APanel8K512ZPool.Get().(*q8APanel8K512Z)
+	}
+	q8K512ZPanelsFill(panels, a, M, 0, n)
+	return panels
+}
+
+// q8K512ZPanelsFill quantizes panels [i0,i1) into dst (panels already taken
+// from the pool). The last panel is zero-padded to 8 rows, so a partial tail
+// panel is safe to feed the 8-row kernels and only its valid rows are stored.
+func q8K512ZPanelsFill(dst []*q8APanel8K512Z, a []float32, M, i0, i1 int) {
+	for i := i0; i < i1; i++ {
+		ap := dst[i]
 		m0 := i * 8
 		if m0+8 <= M {
 			quantizePanel8Q8SK512Zmm(ap, a[m0*512:(m0+8)*512])
@@ -219,9 +270,7 @@ func q8K512ZPanelsFor(a []float32, M int) []*q8APanel8K512Z {
 			clear(aPad[(M-m0)*512:])
 			quantizePanel8Q8SK512Zmm(ap, aPad[:])
 		}
-		panels[i] = ap
 	}
-	return panels
 }
 
 func fusedK512ZmmVNNI(out, a []float32, b *Q8Tensor, bias []float32, M, N, K, ns, ne int, relu, accum bool, panels []*q8APanel8K512Z) bool {
@@ -475,7 +524,6 @@ func tryFusedK2048ZmmVNNI(out, a []float32, b *Q8Tensor, bias []float32, M, ns, 
 	}
 	return true
 }
-
 
 // --- 4×4-tile kernels (4-row panels × 4-col groups) --------------------------
 //

@@ -40,6 +40,28 @@ describe("CodingReviewCards", () => {
         expect(screen.getByTestId("coding-review-unresolved-total").textContent).toContain("未处理问题");
     });
 
+    it("localizes the budget-exhausted verdict", () => {
+        render(<CodingReviewCards lang="zh" cards={[{ trigger: "final_review", verdict: "budget_exhausted" }]} />);
+        expect(screen.getByTestId("coding-review-verdict").textContent).toContain("预算用尽");
+    });
+
+    it("renders the unresolved total even when role usage rows are empty", () => {
+        render(
+            <CodingReviewCards
+                lang="zh"
+                cards={[{
+                    trigger: "plan_self_review",
+                    verdict: "issues",
+                    issues: [{ id: "coding-plan-r1", change: "补测试", unresolved: true }],
+                }]}
+                summary={{ unresolved_issues: 2, by_role: { review: {} } }}
+            />,
+        );
+        expect(screen.queryByTestId("coding-role-cost-review")).toBeNull();
+        expect(screen.getByTestId("coding-review-unresolved-total").textContent).toContain("未处理问题");
+        expect(screen.getByTestId("coding-review-unresolved-total").textContent).toContain("2");
+    });
+
     it("normalizes backend snapshot fields", () => {
         const snap = codingReviewSnapshotFrom({
             review_entries: [{ trigger: "advisor", verdict: "advised" }],

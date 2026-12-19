@@ -1804,6 +1804,13 @@ func ReconcileSentOfficialBillingReservations(ctx context.Context, system store.
 	if system == nil {
 		return OfficialBillingReconciliationResult{}, nil
 	}
+	// P3-1/CPU-1: one indexed watermark probe replaces the full registry load
+	// when no sent reservation awaits reconciliation. A probe error falls
+	// through to the existing full load so a store without the probe (or a
+	// transient error) keeps its recovery behavior.
+	if supported, pending, probeErr := llmservice.HasSentBillingReservations(ctx, system); supported && probeErr == nil && !pending {
+		return OfficialBillingReconciliationResult{}, nil
+	}
 	reg, err := loadCachedLLMServiceRegistry(ctx, system)
 	if err != nil {
 		return OfficialBillingReconciliationResult{}, err

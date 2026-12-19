@@ -296,11 +296,65 @@ func (h *IMMessageHandler) toolSearchSkillHub(args map[string]interface{}) strin
 	return b.String()
 }
 
+// toolInstallSkillZipPath installs a skill from a local zip through the same
+// dialog-free import core ImportNLSkillZip uses: unzip → security scan →
+// compensating commit. No network download is involved.
+func (h *IMMessageHandler) toolInstallSkillZipPath(zipPath string) string {
+	if h == nil || h.app == nil {
+		return "manage_skill failed: app not initialized"
+	}
+	if _, err := os.Stat(zipPath); err != nil {
+		return fmt.Sprintf("zip 文件不存在: %s", zipPath)
+	}
+	if err := h.app.ensureWorkflowAllowsRemoteToolCall("manage_skill", map[string]interface{}{"action": "install", "source": "zip", "zip_path": zipPath}); err != nil {
+		return err.Error()
+	}
+	name, err := h.app.importNLSkillZipPath(zipPath)
+	if err != nil {
+		return fmt.Sprintf("本地 zip 安装失败: %s", err.Error())
+	}
+	if strings.TrimSpace(name) == "" {
+		return "本地 zip 安装未返回 Skill 名称，请用 action=\"list\" 确认结果。"
+	}
+	return fmt.Sprintf("已从本地 zip 安装 Skill %q（来源: %s）。可用 action=\"info\" 查看参数契约。", name, filepath.Base(zipPath))
+}
+
+// toolInstallSkillDirPath registers a local directory as an external skill
+// scan root after validation — the same binding the settings panel uses.
+// The directory itself is never copied; skills load from it in place.
+func (h *IMMessageHandler) toolInstallSkillDirPath(dirPath string) string {
+	if h == nil || h.app == nil {
+		return "manage_skill failed: app not initialized"
+	}
+	if err := h.app.ensureWorkflowAllowsRemoteToolCall("manage_skill", map[string]interface{}{"action": "install", "source": "local", "dir_path": dirPath}); err != nil {
+		return err.Error()
+	}
+	count, err := h.app.AddExternalSkillDir(dirPath)
+	if err != nil {
+		return fmt.Sprintf("注册本地 Skill 目录失败: %s", err.Error())
+	}
+	return fmt.Sprintf("已注册外部 Skill 目录 %s（含 %d 个 Skill）。扫描后可用 action=\"list\" 查看。", dirPath, count)
+}
+
 func (h *IMMessageHandler) toolInstallSkillHub(args map[string]interface{}) string {
+	// Local sources short-circuit the hub flow: a local zip goes through the
+	// same unzip → scan → compensating commit transaction ImportNLSkillZip
+	// uses, a local directory is registered as an external scan root. Both
+	// normalize to the "local" source in clientsecurity (no network involved).
+	zipPath := strings.TrimSpace(stringVal(args, "zip_path"))
+	if zipPath != "" {
+		args["source"] = "zip"
+		return h.toolInstallSkillZipPath(zipPath)
+	}
+	dirPath := strings.TrimSpace(stringVal(args, "dir_path"))
+	if dirPath != "" {
+		args["source"] = "local"
+		return h.toolInstallSkillDirPath(dirPath)
+	}
 	skillID, _ := args["skill_id"].(string)
 	hubURL, _ := args["hub_url"].(string)
 	if skillID == "" {
-		return "缺少 skill_id 参数"
+		return "缺少 skill_id 参数（Hub 安装传 skill_id + hub_url/source；本地安装传 zip_path 或 dir_path）"
 	}
 	if hubURL == "" {
 		return "缺少 hub_url 参数"

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/bgsched"
 	corecardstore "github.com/RapidAI/CodeClaw/corelib/cardstore"
 	"github.com/RapidAI/CodeClaw/corelib/llmpool"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/auth"
@@ -175,21 +176,38 @@ func InitLLMModule(provider *sqlite.Provider, system store.SystemSettingsReposit
 		// needs a re-delete (the sink logs it loudly).
 		go seedTokenBankPriceBookHAOps(context.Background(), haSvc, TokenBankRepo)
 	}
-	// The cached balance is a mirror of the ledger, and nothing else schedules
-	// its repair — without this, drift is permanent. This runs with or without
-	// HA: a single node can drift too (a bump that lost a race with a replay).
-	go runTokenBankCacheReconcile(context.Background(), TokenBankRepo)
 	bindingMgr := ha.NewLLMBindingManager(nodeID, bindingRepo)
-	// Expired leases and release tombstones otherwise stay in the table
-	// forever: nothing else calls CleanupExpired, and every HA node applies
-	// every peer's binding ops.
-	go func() {
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
-		for range ticker.C {
-			bindingMgr.CleanupExpired(context.Background())
+	// Expired leases/release tombstones and the Token Bank cache mirror share
+	// one scheduler: the reconcile pass still runs at startup before the first
+	// request reads a balance, while the 1-minute binding cleanup is staggered
+	// off the same minute boundary as the app-level maintenance loops.
+	llmSched := bgsched.New("hubcenter-llm")
+	if TokenBankRepo != nil {
+		if err := llmSched.Add(bgsched.Task{
+			Name:         "token-bank-cache-reconcile",
+			Interval:     tokenBankCacheReconcileInterval,
+			RunOnStart:   true,
+			InitialDelay: 2 * time.Second,
+			Run: func(ctx context.Context) {
+				if n := runTokenBankCacheReconcileOnce(ctx, TokenBankRepo); n > 0 {
+					log.Printf("[llm-init] token bank cache reconcile: repaired %d account(s)", n)
+				}
+			},
+		}); err != nil {
+			log.Printf("[llm-init] register token bank cache reconcile: %v", err)
 		}
-	}()
+	}
+	if err := llmSched.Add(bgsched.Task{
+		Name:         "llm-binding-cleanup",
+		Interval:     time.Minute,
+		InitialDelay: 7 * time.Second,
+		Run: func(ctx context.Context) {
+			bindingMgr.CleanupExpired(ctx)
+		},
+	}); err != nil {
+		log.Printf("[llm-init] register llm binding cleanup: %v", err)
+	}
+	go llmSched.Run(context.Background())
 	if haSvc != nil {
 		bindingMgr.SetSyncBinding(haSvc.AppendLLMNodeBinding)
 		// A binding op replicated from a peer (e.g. a release tombstone)

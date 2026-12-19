@@ -98,6 +98,21 @@ export type RemoteWorkbenchStep = {
     verify_ok?: boolean;
 };
 
+/** One requirement → step row of the cloud pre-approval coverage table. */
+export type RemotePlanCoverageItem = {
+    requirement?: string;
+    step?: string;
+    gap?: string;
+};
+
+/** Who ran the cloud coverage check and how it must be read. */
+export type RemotePlanCoverageMeta = {
+    model?: string;
+    same_model?: boolean;
+    rewritten?: boolean;
+    unchecked?: boolean;
+};
+
 /** Session-level coding workbench state mirrored over remote_control.stream. */
 export type RemoteWorkbenchState = {
     step_statuses?: RemoteWorkbenchStep[];
@@ -106,6 +121,8 @@ export type RemoteWorkbenchState = {
     pending_approval?: boolean;
     plan_dialogue?: boolean;
     steps_revision?: number;
+    plan_coverage?: RemotePlanCoverageItem[];
+    plan_coverage_meta?: RemotePlanCoverageMeta;
 };
 
 /** One phase row of a cloud workflow (MaClawSrv/cloudagent V2 machine). */

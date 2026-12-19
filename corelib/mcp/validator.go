@@ -28,8 +28,10 @@ type MCPValidator interface {
 	// definitions.
 	CheckSchemaCorrectness(ctx context.Context, tools []ToolEntry) *SchemaCorrectnessResult
 
-	// CheckRuntimeHealth performs a lightweight tool invocation on the MCP
-	// Server to verify it is functioning correctly.
+	// CheckRuntimeHealth verifies the MCP Server answers initialize + tools/list
+	// over the shared HTTP session. It never invokes tools/call. The tools
+	// argument is retained for API compatibility and only gates the skip path
+	// when the server exposed no tools.
 	CheckRuntimeHealth(ctx context.Context, config MCPServerConfig, tools []ToolEntry) *RuntimeHealthResult
 }
 
@@ -102,10 +104,7 @@ func (v *Validator) Validate(ctx context.Context, config MCPServerConfig) (*Vali
 		return report, nil
 	}
 
-	// 4. Runtime health check (reuse tools fetched above).
-	if tools == nil {
-		tools = v.fetchToolsWithSchema(ctx, config)
-	}
+	// 4. Runtime health check (initialize + tools/list only; never tools/call).
 	report.RuntimeHealth = v.CheckRuntimeHealth(ctx, config, tools)
 
 	report.OverallStatus = computeOverallStatus(report)
@@ -143,13 +142,12 @@ func (v *Validator) CheckToolAvailability(ctx context.Context, config MCPServerC
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	result, err := sendMCPRequest(ctx, config, "tools/list", nil)
+	// Use the shared session-aware tools/list path so stateful servers receive
+	// Mcp-Session-Id and MCP-Protocol-Version headers after initialize.
+	tools, err := ListToolEntries(ctx, config)
 	if err != nil {
 		return &ToolAvailabilityResult{Available: false, Error: err.Error()}
 	}
-
-	// Parse the tools list from the result.
-	tools := parseMCPToolsList(result)
 	if len(tools) == 0 {
 		return &ToolAvailabilityResult{Available: true, Warning: "no tools exposed by this MCP server"}
 	}
@@ -210,31 +208,28 @@ func (v *Validator) CheckSchemaCorrectness(ctx context.Context, tools []ToolEntr
 	return &SchemaCorrectnessResult{Valid: len(errors) == 0, Errors: errors}
 }
 
-// CheckRuntimeHealth performs a lightweight tool invocation on the MCP Server
-// using a safe, read-only tool. Returns nil Healthy if no safe tool is available.
+// CheckRuntimeHealth probes the MCP Server with initialize + tools/list over
+// the shared session-aware HTTP path. It never invokes tools/call: a server
+// health probe must not execute a tool (which may have side effects) just to
+// measure liveness. Returns nil Healthy when the server exposed no tools.
 func (v *Validator) CheckRuntimeHealth(ctx context.Context, config MCPServerConfig, tools []ToolEntry) *RuntimeHealthResult {
-	tool := selectSafeHealthCheckTool(tools)
-	if tool == nil {
-		return &RuntimeHealthResult{Healthy: nil, Note: "no safe tool found for testing"}
+	if len(tools) == 0 {
+		return &RuntimeHealthResult{Healthy: nil, Note: "no tools exposed; runtime health probe skipped"}
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
-	args := constructMinimalArgs(tool.InputSchema)
 	start := time.Now()
-	_, err := sendMCPRequest(ctx, config, "tools/call", map[string]any{
-		"name":      tool.ToolName,
-		"arguments": args,
-	})
+	_, err := ListToolEntries(ctx, config)
 	responseMs := positiveElapsedMs(start)
 
 	if err != nil {
 		healthy := false
-		return &RuntimeHealthResult{Healthy: &healthy, Error: err.Error(), ToolUsed: tool.ToolName, ResponseMs: responseMs}
+		return &RuntimeHealthResult{Healthy: &healthy, Error: err.Error(), ResponseMs: responseMs}
 	}
 	healthy := true
-	return &RuntimeHealthResult{Healthy: &healthy, ResponseMs: responseMs, ToolUsed: tool.ToolName}
+	return &RuntimeHealthResult{Healthy: &healthy, ResponseMs: responseMs, Note: "probed via initialize and tools/list; no tool invoked"}
 }
 
 // positiveElapsedMs returns elapsed wall time in whole milliseconds, floored at 1.
@@ -284,66 +279,11 @@ func parseMCPToolsList(result json.RawMessage) []ToolEntry {
 
 // fetchToolsWithSchema fetches the full tool list with schemas from the MCP server.
 func (v *Validator) fetchToolsWithSchema(ctx context.Context, config MCPServerConfig) []ToolEntry {
-	result, err := sendMCPRequest(ctx, config, "tools/list", nil)
+	tools, err := ListToolEntries(ctx, config)
 	if err != nil {
 		return nil
 	}
-	return parseMCPToolsList(result)
-}
-
-// selectSafeHealthCheckTool selects the safest tool for health checking.
-// Priority: tools with no required params → tools with only string params → first tool.
-func selectSafeHealthCheckTool(tools []ToolEntry) *ToolEntry {
-	if len(tools) == 0 {
-		return nil
-	}
-
-	// Priority 1: tools with no required parameters.
-	for i := range tools {
-		schema := tools[i].InputSchema
-		if schema == nil {
-			return &tools[i]
-		}
-		reqRaw, hasReq := schema["required"]
-		if !hasReq {
-			return &tools[i]
-		}
-		if reqSlice, ok := reqRaw.([]interface{}); ok && len(reqSlice) == 0 {
-			return &tools[i]
-		}
-	}
-
-	// Priority 2: tools with only string parameters.
-	for i := range tools {
-		if hasOnlyStringParams(tools[i].InputSchema) {
-			return &tools[i]
-		}
-	}
-
-	// Priority 3: first tool in the list.
-	return &tools[0]
-}
-
-// hasOnlyStringParams checks if all properties in the schema are of type "string".
-func hasOnlyStringParams(schema map[string]interface{}) bool {
-	if schema == nil {
-		return true
-	}
-	properties, ok := schema["properties"].(map[string]interface{})
-	if !ok || len(properties) == 0 {
-		return true
-	}
-	for _, propRaw := range properties {
-		propDef, ok := propRaw.(map[string]interface{})
-		if !ok {
-			return false
-		}
-		propType, _ := propDef["type"].(string)
-		if propType != "string" {
-			return false
-		}
-	}
-	return true
+	return tools
 }
 
 // constructSampleArgs generates sample arguments from a JSON Schema's property definitions.
@@ -378,11 +318,6 @@ func constructSampleArgs(schema map[string]interface{}) map[string]interface{} {
 		args[name] = sampleValueForType(propDef)
 	}
 	return args
-}
-
-// constructMinimalArgs generates minimal arguments for a tool call (health check).
-func constructMinimalArgs(schema map[string]interface{}) map[string]interface{} {
-	return constructSampleArgs(schema)
 }
 
 // sampleValueForType generates a sample value based on the JSON Schema type definition.

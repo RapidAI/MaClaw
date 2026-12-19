@@ -804,7 +804,7 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 			"query":                  map[string]string{"type": "string", "description": "搜索关键词（search 时必填）"},
 			"skill_id":               map[string]string{"type": "string", "description": "Skill ID（install 时必填，从 search 结果中获取）"},
 			"hub_url":                map[string]string{"type": "string", "description": "来源 Hub URL（install 时可选）"},
-			"name":                   map[string]string{"type": "string", "description": "Skill 名称（run/upload/validate 时必填）"},
+			"name":                   map[string]string{"type": "string", "description": "Skill 名称（run/info/enable/disable/upload/validate 时必填）"},
 			"skill_name":             map[string]string{"type": "string", "description": "Skill 名称（patch/history 时必填）"},
 			"find":                   map[string]string{"type": "string", "description": "要查找的原始文本（patch 时必填，必须精确匹配唯一一处）"},
 			"replace":                map[string]string{"type": "string", "description": "替换后的新文本（patch 时必填）"},

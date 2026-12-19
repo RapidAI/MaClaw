@@ -3105,11 +3105,17 @@ func matMulQ8ParallelN_MTileAct(out, a []float32, b *Q8Tensor, bias []float32, M
 	t := q8RangeTaskPool.Get().(*q8RangeTask)
 	t.out, t.a, t.bias, t.b = out, a, bias, b
 	t.M, t.N, t.K, t.relu, t.accum = M, N, K, relu, accum
-	// Prequantize A panels ONCE for the whole dispatch: each worker's VNNI
-	// path would otherwise re-quantize the full A per N range (~16× redundant
-	// quantize work per GEMM).
-	t.pre = prebuiltAFor(a, b, M, N, K, relu, accum)
 	t.wg.Add(nw)
+	// Panels quantized once for the whole dispatch: each worker's VNNI path
+	// would otherwise re-quantize the full A per N range (~12× redundant
+	// quantize work per GEMM). The serial prebuild is opt-in; the distributed
+	// one spreads the panels over the same pool workers that then run the
+	// ranges, so it costs no serial critical-path time.
+	ensureMatmulPool()
+	t.pre = prebuiltAFor(a, b, M, N, K, relu, accum)
+	if t.pre == nil && bias != nil && len(bias) >= N {
+		t.pre = q8PrebuiltAParallel(a, b, M, N, K, relu, accum, nw)
+	}
 	// Even chunk keeps every worker range dual-B pair-aligned (the K=512/2048
 	// VNNI kernels process n in pairs; an odd-width range would push a trailing
 	// odd column onto the slow multiDot remainder path per worker).
@@ -3117,7 +3123,6 @@ func matMulQ8ParallelN_MTileAct(out, a []float32, b *Q8Tensor, bias []float32, M
 	if q8EvenChunk {
 		chunk = (chunk + 1) &^ 1
 	}
-	ensureMatmulPool()
 	for w := 0; w < nw; w++ {
 		s := w * chunk
 		e := s + chunk
@@ -3144,43 +3149,68 @@ func matMulQ8ParallelN_MTileAct(out, a []float32, b *Q8Tensor, bias []float32, M
 // interleaved A/B (TestRound2AB) shows the prebuild serializes ~40µs/GEMM onto
 // the dispatch critical path while the redundant per-worker quantize overlaps
 // for free on idle workers — wall-neutral to slightly negative (it remains a
-// CPU-efficiency option for power-constrained deployments).
+// CPU-efficiency option for power-constrained deployments). The K=2048
+// FFN-down shape does not use this flag: its panels are built by the
+// distributed pool prebuild (q8PrebuiltAParallel, default on).
 var q8PrebuiltAPanels = false
 
 // SetQ8PrebuiltAPanelsForTest toggles one-shot A panel quantization (benchmarks).
 func SetQ8PrebuiltAPanelsForTest(enabled bool) { q8PrebuiltAPanels = enabled }
 
-// prebuiltAFor decides whether the VNNI paths will consume this GEMM and, if
-// so, quantizes the A panels once. Returns nil when the shape won't take a
-// prebuilt-panel path (callers then fall back to per-worker quantize).
-func prebuiltAFor(a []float32, b *Q8Tensor, M, N, K int, relu, accum bool) *q8PrebuiltA {
-	if !q8PrebuiltAPanels || !hasAVX512VNNI || M < 8 || b == nil {
-		return nil
+// Prebuilt-panel layouts a parallel dispatch can fill (q8PrebuiltKind).
+const (
+	q8PrebuiltNone = iota
+	q8PrebuiltK512Z
+	q8PrebuiltK512Z4
+	q8PrebuiltK2048
+)
+
+// q8PrebuiltKind classifies which prebuilt A-panel layout the kernel dispatch
+// for this GEMM will consume, using the same gates as fusedK512ZmmVNNI /
+// fusedAccumVNNI. n is the panel count (4-row panels for the 4×4 path, 8-row
+// panels otherwise). Returns q8PrebuiltNone when no kernel takes panels.
+func q8PrebuiltKind(a []float32, b *Q8Tensor, M, N, K int, relu, accum bool) (kind, n int) {
+	if !hasAVX512VNNI || M < 8 || b == nil {
+		return q8PrebuiltNone, 0
 	}
 	nBlocks := K / q8BlockSize
 	if nBlocks == 0 || len(b.Scales) < b.Rows*nBlocks {
-		return nil
+		return q8PrebuiltNone, 0
 	}
-	n := (M + 7) / 8
 	switch {
 	case K == 512 && !accum && len(a) >= M*512 &&
 		((relu && N == 2048 && enableQ8ZK512FFNUp) || (!relu && ((N == 1536 && enableQ8ZK512QKV) || (N == 512 && enableQ8ZK512Out)))):
-		// Mirrors the q8z kernel selection inside fusedK512ZmmVNNI. The 4×4
-		// path takes 4-row panels; dual8 takes 8-row panels.
 		if enableQ8ZK5124x4 {
-			n4 := (M + 3) / 4
-			pre := q8PrebuiltAGet(0, 0, n4)
-			copy(pre.k512x4, q8K512ZPanels4For(a, M))
-			return pre
+			return q8PrebuiltK512Z4, (M + 3) / 4
 		}
-		pre := q8PrebuiltAGet(n, 0, 0)
-		panels := q8K512ZPanelsFor(a, M)
-		copy(pre.k512, panels)
-		return pre
+		return q8PrebuiltK512Z, (M + 7) / 8
 	case K == 2048 && accum && !relu && N == 512 && nBlocks == 64 && len(a) >= M*2048 && enableFusedAccumVNNI:
+		return q8PrebuiltK2048, (M + 7) / 8
+	}
+	return q8PrebuiltNone, 0
+}
+
+// prebuiltAFor decides whether the VNNI paths will consume this GEMM and, if
+// so, quantizes the A panels once (serially, on the dispatching goroutine).
+// Returns nil when the shape won't take a prebuilt-panel path (callers then
+// fall back to per-worker quantize or the distributed prebuild).
+func prebuiltAFor(a []float32, b *Q8Tensor, M, N, K int, relu, accum bool) *q8PrebuiltA {
+	if !q8PrebuiltAPanels {
+		return nil
+	}
+	kind, n := q8PrebuiltKind(a, b, M, N, K, relu, accum)
+	switch kind {
+	case q8PrebuiltK512Z4:
+		pre := q8PrebuiltAGet(0, 0, n)
+		copy(pre.k512x4, q8K512ZPanels4For(a, M))
+		return pre
+	case q8PrebuiltK512Z:
+		pre := q8PrebuiltAGet(n, 0, 0)
+		copy(pre.k512, q8K512ZPanelsFor(a, M))
+		return pre
+	case q8PrebuiltK2048:
 		pre := q8PrebuiltAGet(0, n, 0)
-		panels := q8K2048PanelsFor(a, M)
-		copy(pre.k2048, panels)
+		copy(pre.k2048, q8K2048PanelsFor(a, M))
 		return pre
 	}
 	return nil

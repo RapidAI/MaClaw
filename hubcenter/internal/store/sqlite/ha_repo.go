@@ -222,6 +222,172 @@ func (r *haSyncOpRepo) AppendRemoteIfMissing(ctx context.Context, op *store.HASy
 	return nil
 }
 
+// AppliedOpIDs loads which op ids were already applied in one query per chunk
+// so ApplyRemoteOps can check a whole pulled batch without one SELECT per op
+// (DB-9). Unknown ids are simply absent from the returned set.
+func (r *haSyncOpRepo) AppliedOpIDs(ctx context.Context, opIDs []string) (map[string]bool, error) {
+	out := make(map[string]bool, len(opIDs))
+	seen := make(map[string]struct{}, len(opIDs))
+	ids := make([]string, 0, len(opIDs))
+	for _, id := range opIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	const chunk = 400
+	for start := 0; start < len(ids); start += chunk {
+		end := start + chunk
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[start:end]
+		placeholders := make([]string, len(batch))
+		args := make([]any, len(batch))
+		for i, id := range batch {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		rows, err := r.readDB.QueryContext(ctx, `SELECT op_id FROM ha_applied_ops WHERE op_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = true
+		}
+		rowErr := rows.Err()
+		rows.Close()
+		if rowErr != nil {
+			return nil, rowErr
+		}
+	}
+	return out, nil
+}
+
+// EntityVersions loads the current versions for many entities at once (DB-9).
+func (r *haSyncOpRepo) EntityVersions(ctx context.Context, refs []store.HAEntityKey) (map[store.HAEntityKey]*store.HAEntityVersion, error) {
+	out := make(map[store.HAEntityKey]*store.HAEntityVersion, len(refs))
+	seen := make(map[store.HAEntityKey]struct{}, len(refs))
+	keys := make([]store.HAEntityKey, 0, len(refs))
+	for _, ref := range refs {
+		if ref.EntityType == "" || ref.EntityID == "" {
+			continue
+		}
+		if _, ok := seen[ref]; ok {
+			continue
+		}
+		seen[ref] = struct{}{}
+		keys = append(keys, ref)
+	}
+	const chunk = 150
+	for start := 0; start < len(keys); start += chunk {
+		end := start + chunk
+		if end > len(keys) {
+			end = len(keys)
+		}
+		batch := keys[start:end]
+		placeholders := make([]string, len(batch))
+		args := make([]any, 0, len(batch)*2)
+		for i, ref := range batch {
+			placeholders[i] = "(?, ?)"
+			args = append(args, ref.EntityType, ref.EntityID)
+		}
+		rows, err := r.readDB.QueryContext(ctx, `
+			SELECT entity_type, entity_id, version, updated_at, updated_by_node_id
+			FROM ha_entity_versions
+			WHERE (entity_type, entity_id) IN (`+strings.Join(placeholders, ",")+`)
+		`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var item store.HAEntityVersion
+			var updatedAt string
+			if err := rows.Scan(&item.EntityType, &item.EntityID, &item.Version, &updatedAt, &item.UpdatedByNodeID); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			item.UpdatedAt = mustParseTime(updatedAt)
+			key := store.HAEntityKey{EntityType: item.EntityType, EntityID: item.EntityID}
+			copyItem := item
+			out[key] = &copyItem
+		}
+		rowErr := rows.Err()
+		rows.Close()
+		if rowErr != nil {
+			return nil, rowErr
+		}
+	}
+	return out, nil
+}
+
+// RecordRemoteBookkeeping persists the op-log rows, entity versions and
+// applied markers of one pulled batch in a single write transaction (DB-9).
+// Entity mutations already happened through applyEntityOp; this only records
+// their progress. On failure the transaction rolls back and the caller falls
+// back to the per-op write methods.
+func (r *haSyncOpRepo) RecordRemoteBookkeeping(ctx context.Context, ops []*store.HASyncOp, versions []*store.HAEntityVersion, applied []*store.HAAppliedOp) error {
+	if r == nil || r.db == nil {
+		return errors.New("nil sqlite database")
+	}
+	if len(ops) == 0 && len(versions) == 0 && len(applied) == 0 {
+		return nil
+	}
+	return WithImmediateTx(ctx, r.db, func(tx *sql.Tx) error {
+		for _, op := range ops {
+			if op == nil {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT OR IGNORE INTO ha_sync_ops (
+					op_id, source_node_id, entity_type, entity_id, op_type,
+					entity_version, occurred_at, payload_json, payload_hash
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`, op.OpID, op.SourceNodeID, op.EntityType, op.EntityID, op.OpType, op.EntityVersion, formatHAOccuredAt(op.OccurredAt), op.PayloadJSON, op.PayloadHash); err != nil {
+				return err
+			}
+		}
+		for _, item := range versions {
+			if item == nil {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO ha_entity_versions (entity_type, entity_id, version, updated_at, updated_by_node_id)
+				VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT(entity_type, entity_id) DO UPDATE SET
+					version = excluded.version,
+					updated_at = excluded.updated_at,
+					updated_by_node_id = excluded.updated_by_node_id
+			`, item.EntityType, item.EntityID, item.Version, item.UpdatedAt.Format(time.RFC3339), item.UpdatedByNodeID); err != nil {
+				return err
+			}
+		}
+		for _, item := range applied {
+			if item == nil {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO ha_applied_ops (op_id, source_node_id, entity_type, entity_id, applied_at)
+				VALUES (?, ?, ?, ?, ?)
+				ON CONFLICT(op_id) DO NOTHING
+			`, item.OpID, item.SourceNodeID, item.EntityType, item.EntityID, item.AppliedAt.Format(time.RFC3339)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (r *haSyncOpRepo) ListAfterSeq(ctx context.Context, afterSeq int64, limit int) ([]*store.HASyncOp, error) {
 	query := `
 		SELECT seq, op_id, source_node_id, entity_type, entity_id, op_type, entity_version, occurred_at, payload_json, payload_hash
@@ -287,6 +453,52 @@ func (r *haSyncOpRepo) ListLatestByEntityTypes(ctx context.Context, entityTypes 
 		var item store.HASyncOp
 		var occurredAt string
 		if err := rows.Scan(&item.Seq, &item.OpID, &item.SourceNodeID, &item.EntityType, &item.EntityID, &item.OpType, &item.EntityVersion, &occurredAt, &item.PayloadJSON, &item.PayloadHash); err != nil {
+			return nil, err
+		}
+		item.OccurredAt = mustParseTime(occurredAt)
+		out = append(out, &item)
+	}
+	return out, rows.Err()
+}
+
+// ListLatestMetaByEntityTypes returns the newest op of each entity type with
+// only the metadata the admin sync view needs. Unlike ListLatestByEntityTypes
+// it never selects payload_json, so a SkillMarket/SkillHub whole-catalog
+// snapshot payload is not loaded and discarded per status request (DB-10).
+func (r *haSyncOpRepo) ListLatestMetaByEntityTypes(ctx context.Context, entityTypes []string) ([]*store.HASyncOp, error) {
+	cleaned := cleanEntityTypes(entityTypes)
+	if len(cleaned) == 0 {
+		return nil, nil
+	}
+	placeholders := make([]string, len(cleaned))
+	args := make([]any, 0, len(cleaned)*2)
+	for i, entityType := range cleaned {
+		placeholders[i] = "?"
+		args = append(args, entityType)
+	}
+	args = append(args, args...)
+	query := `
+		SELECT seq, entity_type, occurred_at
+		FROM ha_sync_ops
+		WHERE entity_type IN (` + strings.Join(placeholders, ",") + `)
+		  AND seq IN (
+			SELECT MAX(seq)
+			FROM ha_sync_ops
+			WHERE entity_type IN (` + strings.Join(placeholders, ",") + `)
+			GROUP BY entity_type
+		  )
+		ORDER BY seq ASC`
+	rows, err := r.readDB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*store.HASyncOp
+	for rows.Next() {
+		var item store.HASyncOp
+		var occurredAt string
+		if err := rows.Scan(&item.Seq, &item.EntityType, &occurredAt); err != nil {
 			return nil, err
 		}
 		item.OccurredAt = mustParseTime(occurredAt)

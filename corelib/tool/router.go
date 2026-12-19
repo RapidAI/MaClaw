@@ -207,6 +207,7 @@ var BuiltinToolNames = map[string]bool{
 	"send_input":        true,
 	"interrupt_session": true, "kill_session": true,
 	"list_mcp_tools": true,
+	"manage_mcp":     true,
 	"manage_skill":   true,
 	"list_skills":    true, "run_skill": true, "get_skill_run": true,
 	"search_skill_hub": true, "install_skill_hub": true,

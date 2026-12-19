@@ -3,6 +3,8 @@
 日期：2026-10-12　仓库：`D:\workprj\aicoder`
 前置调查：`.workbuddy/outputs/mcp-install-exec-path-2026-10-12.md`
 
+> 实施状态（2026-12-19）：本方案的 P0-1a / P0-2 已实施；P0-3、P0-4、P1-1、P1-2、P2 仍未实施。后续修复进展、安全模型与残余缺口见 [mcp-access-capability-review-and-improvement-plan-zh.md](mcp-access-capability-review-and-improvement-plan-zh.md)（v8）与 [../mcp-access-security-model.md](../mcp-access-security-model.md)。本文件保留为原始设计依据。
+
 ---
 
 ## 0. 一句话结论

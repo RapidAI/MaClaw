@@ -291,7 +291,10 @@ func argmaxK512VNNI(bestV []float32, bestI []int, a []float32, b *Q8Tensor, bias
 
 	thr := float32(2 * q8ArgmaxPruneErr)
 	oddCol := (ne-ns)%2 == 1
-	candBuf := make([]int, 0, 16)
+	var candBufs [8][]int
+	for i := range candBufs {
+		candBufs[i] = make([]int, 0, 16)
+	}
 
 	rs := q8RowScaleFor(b, 16)
 	ap0 := q8APanel8K512RowPool.Get().(*q8APanel8K512Row)
@@ -304,17 +307,27 @@ func argmaxK512VNNI(bestV []float32, bestI []int, a []float32, b *Q8Tensor, bias
 		quantizePanel8Q8SRowK512(ap0, a[m*512:(m+8)*512])
 		quantizePanel8Q8SRowK512(ap1, a[(m+8)*512:(m+16)*512])
 		logitsK512Dual8Range(vals, ap0, rs, b, bias, ns, pairs)
-		argmaxK512Stage2(bestV, bestI, a, b, bias, vals, m, ns, ne, pairs, thr, oddCol, candBuf)
+		argmaxK512Stage2(bestV, bestI, a, b, bias, vals, m, 8, ns, ne, pairs, thr, oddCol, &candBufs)
 		logitsK512Dual8Range(vals, ap1, rs, b, bias, ns, pairs)
-		argmaxK512Stage2(bestV, bestI, a, b, bias, vals, m+8, ns, ne, pairs, thr, oddCol, candBuf)
+		argmaxK512Stage2(bestV, bestI, a, b, bias, vals, m+8, 8, ns, ne, pairs, thr, oddCol, &candBufs)
 	}
 	for ; m+7 < M; m += 8 {
 		quantizePanel8Q8SRowK512(ap0, a[m*512:(m+8)*512])
 		logitsK512Dual8Range(vals, ap0, rs, b, bias, ns, pairs)
-		argmaxK512Stage2(bestV, bestI, a, b, bias, vals, m, ns, ne, pairs, thr, oddCol, candBuf)
+		argmaxK512Stage2(bestV, bestI, a, b, bias, vals, m, 8, ns, ne, pairs, thr, oddCol, &candBufs)
 	}
-	for ; m < M; m++ {
-		argmaxK512RowExact(bestV, bestI, a, b, bias, m, ns, ne)
+	if m < M {
+		// Tail rows: zero-pad to a full 8-row panel and run the same stage-1
+		// VNNI logits kernel; only the valid rows are reduced in stage 2. The
+		// old per-row exact scan re-ran a full 512-wide dot per column per row
+		// (a whole vocabulary pass for at most 7 rows).
+		rows := M - m
+		var aPad [8 * 512]float32
+		copy(aPad[:rows*512], a[m*512:M*512])
+		clear(aPad[rows*512:])
+		quantizePanel8Q8SRowK512(ap0, aPad[:])
+		logitsK512Dual8Range(vals, ap0, rs, b, bias, ns, pairs)
+		argmaxK512Stage2(bestV, bestI, a, b, bias, vals, m, rows, ns, ne, pairs, thr, oddCol, &candBufs)
 	}
 	q8APanel8K512RowPool.Put(ap0)
 	if ap1 != nil {
@@ -328,29 +341,138 @@ func argmaxK512VNNI(bestV []float32, bestI []int, a []float32, b *Q8Tensor, bias
 // max from vals (panel-local rows 0..7) and re-scores them exactly. The error
 // bound makes the exact argmax provably a candidate, so the result equals the
 // full F32 scan (ascending columns, leftmost-max ties).
-func argmaxK512Stage2(bestV []float32, bestI []int, a []float32, b *Q8Tensor, bias, vals []float32, m, ns, ne, pairs int, thr float32, oddCol bool, candBuf []int) {
-	for lr := 0; lr < 8; lr++ {
-		base := lr * 2
-		vmax := float32(-math.MaxFloat32)
-		for p := 0; p < pairs; p++ {
-			if v := vals[p*16+base]; v > vmax {
-				vmax = v
-			}
-			if v := vals[p*16+base+1]; v > vmax {
-				vmax = v
-			}
+//
+// Both scans sweep vals once for the whole 8-row panel: vals is pair-major
+// (16 floats per column pair = 8 rows × 2 columns), so the old per-row scan
+// re-read the whole 25k-vocabulary buffer eight times (~13 MB of traffic per 8
+// CTC frames at the SenseVoice vocab, now ~1.6 MB; measured ~2× on the scan
+// microbenchmark). Each row still visits its pairs in ascending order, so the
+// comparisons — and therefore the candidate lists and ties — are identical.
+func argmaxK512Stage2(bestV []float32, bestI []int, a []float32, b *Q8Tensor, bias, vals []float32, m, rows, ns, ne, pairs int, thr float32, oddCol bool, candBufs *[8][]int) {
+	if rows > 8 {
+		rows = 8
+	}
+	// Unrolled over the 8 panel rows: every lane is scanned with constant
+	// indices so the inner loop has no bounds checks and the running maxima
+	// stay in registers. Lanes >= rows are masked out (cut = +Inf) and never
+	// rescored.
+	neg := float32(-math.MaxFloat32)
+	m0, m1, m2, m3, m4, m5, m6, m7 := neg, neg, neg, neg, neg, neg, neg, neg
+	v := vals[:pairs*16]
+	for p := 0; p < pairs; p++ {
+		seg := v[p*16 : p*16+16]
+		if x := seg[0]; x > m0 {
+			m0 = x
 		}
-		cut := vmax - thr
-		candBuf = candBuf[:0]
-		for p := 0; p < pairs; p++ {
-			n0 := ns + 2*p
-			if vals[p*16+base] >= cut {
-				candBuf = append(candBuf, n0)
-			}
-			if vals[p*16+base+1] >= cut {
-				candBuf = append(candBuf, n0+1)
-			}
+		if x := seg[1]; x > m0 {
+			m0 = x
 		}
+		if x := seg[2]; x > m1 {
+			m1 = x
+		}
+		if x := seg[3]; x > m1 {
+			m1 = x
+		}
+		if x := seg[4]; x > m2 {
+			m2 = x
+		}
+		if x := seg[5]; x > m2 {
+			m2 = x
+		}
+		if x := seg[6]; x > m3 {
+			m3 = x
+		}
+		if x := seg[7]; x > m3 {
+			m3 = x
+		}
+		if x := seg[8]; x > m4 {
+			m4 = x
+		}
+		if x := seg[9]; x > m4 {
+			m4 = x
+		}
+		if x := seg[10]; x > m5 {
+			m5 = x
+		}
+		if x := seg[11]; x > m5 {
+			m5 = x
+		}
+		if x := seg[12]; x > m6 {
+			m6 = x
+		}
+		if x := seg[13]; x > m6 {
+			m6 = x
+		}
+		if x := seg[14]; x > m7 {
+			m7 = x
+		}
+		if x := seg[15]; x > m7 {
+			m7 = x
+		}
+	}
+	cut := [8]float32{m0 - thr, m1 - thr, m2 - thr, m3 - thr, m4 - thr, m5 - thr, m6 - thr, m7 - thr}
+	for r := rows; r < 8; r++ {
+		cut[r] = float32(math.Inf(1))
+	}
+	for r := 0; r < rows; r++ {
+		candBufs[r] = candBufs[r][:0]
+	}
+	c0, c1, c2, c3 := cut[0], cut[1], cut[2], cut[3]
+	c4, c5, c6, c7 := cut[4], cut[5], cut[6], cut[7]
+	for p := 0; p < pairs; p++ {
+		seg := v[p*16 : p*16+16]
+		n0 := ns + 2*p
+		if seg[0] >= c0 {
+			candBufs[0] = append(candBufs[0], n0)
+		}
+		if seg[1] >= c0 {
+			candBufs[0] = append(candBufs[0], n0+1)
+		}
+		if seg[2] >= c1 {
+			candBufs[1] = append(candBufs[1], n0)
+		}
+		if seg[3] >= c1 {
+			candBufs[1] = append(candBufs[1], n0+1)
+		}
+		if seg[4] >= c2 {
+			candBufs[2] = append(candBufs[2], n0)
+		}
+		if seg[5] >= c2 {
+			candBufs[2] = append(candBufs[2], n0+1)
+		}
+		if seg[6] >= c3 {
+			candBufs[3] = append(candBufs[3], n0)
+		}
+		if seg[7] >= c3 {
+			candBufs[3] = append(candBufs[3], n0+1)
+		}
+		if seg[8] >= c4 {
+			candBufs[4] = append(candBufs[4], n0)
+		}
+		if seg[9] >= c4 {
+			candBufs[4] = append(candBufs[4], n0+1)
+		}
+		if seg[10] >= c5 {
+			candBufs[5] = append(candBufs[5], n0)
+		}
+		if seg[11] >= c5 {
+			candBufs[5] = append(candBufs[5], n0+1)
+		}
+		if seg[12] >= c6 {
+			candBufs[6] = append(candBufs[6], n0)
+		}
+		if seg[13] >= c6 {
+			candBufs[6] = append(candBufs[6], n0+1)
+		}
+		if seg[14] >= c7 {
+			candBufs[7] = append(candBufs[7], n0)
+		}
+		if seg[15] >= c7 {
+			candBufs[7] = append(candBufs[7], n0+1)
+		}
+	}
+	for lr := 0; lr < rows; lr++ {
+		candBuf := candBufs[lr]
 		if oddCol {
 			candBuf = append(candBuf, ne-1)
 		}

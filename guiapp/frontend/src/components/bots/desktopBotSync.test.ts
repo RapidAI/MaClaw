@@ -11,6 +11,7 @@ import {
     flushDesktopBotSync,
     mergeSyncEntries,
     noteDesktopBotCleared,
+    desktopBotSyncTrackedKeysForTest,
     resetDesktopBotSyncForTest,
     syncProjection,
     syncWrites,
@@ -425,6 +426,23 @@ describe('sync through the stored transcript', () => {
         saveBotMessages('alice', 'bot_1', messagesForBot('alice', 'bot_1'));
         await flushDesktopBotSync();
         expect(writes).toHaveLength(1);
+    });
+
+    it('trims per-message sync bookkeeping to the current transcript window', async () => {
+        saveBotMessages('alice', 'bot_1', [
+            { id: 'm-old', role: 'user', content: 'old', requestId: 'desktop-bot-old' },
+            { id: 'm-keep', role: 'user', content: 'keep' },
+        ]);
+        await flushDesktopBotSync();
+        expect(desktopBotSyncTrackedKeysForTest().some(key => key.endsWith('\0m-old'))).toBe(true);
+        saveBotMessages('alice', 'bot_1', [
+            { id: 'm-keep', role: 'user', content: 'keep' },
+            { id: 'm-new', role: 'user', content: 'new' },
+        ]);
+        await flushDesktopBotSync();
+        const tracked = desktopBotSyncTrackedKeysForTest();
+        expect(tracked.some(key => key.endsWith('\0m-old'))).toBe(false);
+        expect(tracked.some(key => key.endsWith('\0m-keep'))).toBe(true);
     });
 
     it('still publishes and reads the transcript when localStorage is over quota', async () => {

@@ -33,11 +33,20 @@ func (r *SystemLLMResolver) ResolveHubLLMConfig(ctx context.Context) *HubLLMConf
 		return nil
 	}
 	system := r.scoped(ctx)
-	serviceReg, err := llmservice.LoadRegistry(ctx, system)
+	serviceReg, err := llmservice.LoadCachedServiceRegistryReadOnly(ctx, system)
 	if err != nil || serviceReg == nil {
 		return nil
 	}
-	_ = llmservice.EnsureSystemFreeServiceGroup(serviceReg)
+	if !llmservice.SystemFreeServiceGroupReady(serviceReg) {
+		// Shared snapshots are read-only: repair a fresh mutable copy only
+		// when system-free is missing or stale.
+		fresh, loadErr := llmservice.LoadRegistry(ctx, system)
+		if loadErr != nil || fresh == nil {
+			return nil
+		}
+		_ = llmservice.EnsureSystemFreeServiceGroup(fresh)
+		serviceReg = fresh
+	}
 
 	providerReg, err := LoadLLMProviderRegistry(ctx, system)
 	if err != nil || providerReg == nil {
@@ -94,11 +103,18 @@ func (r *SystemLLMResolver) HasSystemFreeRoute(ctx context.Context) bool {
 
 func (r *SystemLLMResolver) systemFreeUsesMaClaw(ctx context.Context) bool {
 	system := r.scoped(ctx)
-	serviceReg, err := llmservice.LoadRegistry(ctx, system)
+	serviceReg, err := llmservice.LoadCachedServiceRegistryReadOnly(ctx, system)
 	if err != nil || serviceReg == nil {
 		return false
 	}
-	_ = llmservice.EnsureSystemFreeServiceGroup(serviceReg)
+	if !llmservice.SystemFreeServiceGroupReady(serviceReg) {
+		fresh, loadErr := llmservice.LoadRegistry(ctx, system)
+		if loadErr != nil || fresh == nil {
+			return false
+		}
+		_ = llmservice.EnsureSystemFreeServiceGroup(fresh)
+		serviceReg = fresh
+	}
 	group := serviceReg.FindModelServiceGroup(llmservice.SystemFreeServiceGroupID)
 	if group == nil {
 		return false

@@ -3,6 +3,7 @@ package guiapp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	cskill "github.com/RapidAI/CodeClaw/corelib/skill"
@@ -18,6 +19,8 @@ const (
 	manageSkillActionSearch                 manageSkillAction = "search"
 	manageSkillActionInstall                manageSkillAction = "install"
 	manageSkillActionUninstall              manageSkillAction = "uninstall"
+	manageSkillActionEnable                 manageSkillAction = "enable"
+	manageSkillActionDisable                manageSkillAction = "disable"
 	manageSkillActionRun                    manageSkillAction = "run"
 	manageSkillActionStatus                 manageSkillAction = "status"
 	manageSkillActionUpload                 manageSkillAction = "upload"
@@ -51,6 +54,10 @@ func classifyManageSkillAction(action string) manageSkillAction {
 		return manageSkillActionInstall
 	case manageSkillActionUninstall:
 		return manageSkillActionUninstall
+	case manageSkillActionEnable:
+		return manageSkillActionEnable
+	case manageSkillActionDisable:
+		return manageSkillActionDisable
 	case manageSkillActionRun:
 		return manageSkillActionRun
 	case manageSkillActionStatus:
@@ -182,6 +189,10 @@ func (h *IMMessageHandler) toolManageSkill(ctx context.Context, args map[string]
 		return h.toolInstallSkillHub(args)
 	case manageSkillActionUninstall:
 		return h.toolUninstallSkill(args)
+	case manageSkillActionEnable:
+		return h.toolSetNLSkillEnabled(args, true)
+	case manageSkillActionDisable:
+		return h.toolSetNLSkillEnabled(args, false)
 	case manageSkillActionRun:
 		return h.toolRunSkill(ctx, args, onProgress)
 	case manageSkillActionStatus:
@@ -223,4 +234,31 @@ func (h *IMMessageHandler) toolManageSkill(ctx context.Context, args map[string]
 	default:
 		return cskill.ManageSkillUnknownActionError(action)
 	}
+}
+
+// toolSetNLSkillEnabled flips the lifecycle status of an installed skill
+// through the same governance write the settings panel uses
+// (App.SetNLSkillStatus): the workflow gate, the staged→active re-scan and
+// the compensation-queue health check all stay inside that binding.
+func (h *IMMessageHandler) toolSetNLSkillEnabled(args map[string]interface{}, enable bool) string {
+	name := strings.TrimSpace(stringVal(args, "name"))
+	if name == "" {
+		return "缺少 name 参数（要启用/禁用的 Skill 名称，可先 action=\"list\" 查看）"
+	}
+	if h == nil || h.app == nil {
+		return "manage_skill failed: app not initialized"
+	}
+	status := "disabled"
+	word := "禁用"
+	if enable {
+		status = "active"
+		word = "启用"
+	}
+	if err := h.app.SetNLSkillStatus(name, status); err != nil {
+		return fmt.Sprintf("Skill %s失败: %s", word, err.Error())
+	}
+	if enable {
+		return fmt.Sprintf("Skill %q 已启用（status=active）。", name)
+	}
+	return fmt.Sprintf("Skill %q 已禁用（status=disabled）：配置与文件保留，之后可用 action=\"enable\" 恢复。", name)
 }

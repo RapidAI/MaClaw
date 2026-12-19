@@ -1474,7 +1474,7 @@ func (h *IMMessageHandler) appendPostRecordingHostHistory(
 	// released, so concurrent turns may have landed after priorHistory was snapshotted.
 	var history []agent.ConversationEntry
 	if h.memory != nil {
-		history = cloneConversationEntries(h.memory.Load(userID))
+		history = h.memory.Load(userID)
 	}
 	if len(history) == 0 {
 		history = cloneConversationEntries(priorHistory)

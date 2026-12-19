@@ -1,6 +1,7 @@
 package corelib
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -126,5 +127,28 @@ func TestParseSSEMessageData_NoTrailingBlankLine(t *testing.T) {
 	}
 	if string(parsed) != `{"ok":true}` {
 		t.Errorf("expected {\"ok\":true}, got %s", string(parsed))
+	}
+}
+
+func TestParseSSEMessageData_LargeDataLine(t *testing.T) {
+	large := strings.Repeat("a", 128*1024)
+	raw := []byte("event: message\ndata: {\"value\":\"" + large + "\"}\n\n")
+	parsed, err := ParseSSEMessageData(raw)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(parsed) <= 128*1024 {
+		t.Fatalf("large SSE data truncated: len=%d", len(parsed))
+	}
+	if !json.Valid(parsed) {
+		t.Fatal("parsed large SSE data is not valid JSON")
+	}
+}
+
+func TestParseMCPResponseRejectsOversizedBody(t *testing.T) {
+	body := "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"text\":\"" + strings.Repeat("a", 2048) + "\"}}"
+	_, err := ParseMCPResponse(strings.NewReader(body), "application/json", 512)
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected oversize error, got %v", err)
 	}
 }

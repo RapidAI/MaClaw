@@ -2,7 +2,6 @@ package tensor
 
 import (
 	"fmt"
-	"math/rand"
 	"math"
 	"testing"
 )
@@ -373,8 +372,24 @@ func TestMultiDot8DualK560(t *testing.T) {
 	}
 	var got0, got1, ref0, ref1 [8]float32
 	multiDot8DualB(&got0, &got1, a, b0, b1, K)
-	multiDot4DualBScalar(&ref0, a[:4*K], b0, b1, K)
-	multiDot4DualBScalar(&ref1, a[4*K:8*K], b0, b1, K)
+	for r := 0; r < 4; r++ {
+		var s0, s1 float32
+		for k := 0; k < K; k++ {
+			x := a[r*K+k]
+			s0 += x * b0[k]
+			s1 += x * b1[k]
+		}
+		ref0[r], ref0[4+r] = s0, s1
+	}
+	for r := 0; r < 4; r++ {
+		var s0, s1 float32
+		for k := 0; k < K; k++ {
+			x := a[4*K+r*K+k]
+			s0 += x * b0[k]
+			s1 += x * b1[k]
+		}
+		ref1[r], ref1[4+r] = s0, s1
+	}
 	for i := 0; i < 8; i++ {
 		if abs32(got0[i]-ref0[i]) > 2e-3 || abs32(got1[i]-ref1[i]) > 2e-3 {
 			t.Fatalf("i=%d got %v/%v want %v/%v", i, got0[i], got1[i], ref0[i], ref1[i])
@@ -738,52 +753,6 @@ func TestMatMulQ8BiasAdd_FFNDown(t *testing.T) {
 			t.Fatalf("idx %d (m=%d n=%d): got %v want %v", i, i/N, i%N, out[i], ref[i])
 		}
 	}
-}
-
-// BenchmarkQKDotTile4 compares the attention Q·K inner loop shapes at
-// headDim=256: 4 independent dots (old gqaHead loop) vs one multiDot4
-// (B loaded once). On AVX2-only machines Dot resolves to dot256AVX2.
-func BenchmarkQKDotTile4(b *testing.B) {
-	const K = 256
-	rng := rand.New(rand.NewSource(7))
-	q := make([]float32, 4*K)
-	kv := make([]float32, 512*K)
-	for i := range q {
-		q[i] = rng.Float32()*2 - 1
-	}
-	for i := range kv {
-		kv[i] = rng.Float32()*2 - 1
-	}
-	var d4 [4]float32
-	b.Run("old_4x_dot256AVX2", func(b *testing.B) {
-		var s float32
-		for i := 0; i < b.N; i++ {
-			for r := 0; r < 512; r++ {
-				for t := 0; t < 4; t++ {
-					s += dot256AVX2(&q[t*K], &kv[r*K])
-				}
-			}
-		}
-		_ = s
-	})
-	b.Run("old_4x_dot256AVX512", func(b *testing.B) {
-		var s float32
-		for i := 0; i < b.N; i++ {
-			for r := 0; r < 512; r++ {
-				for t := 0; t < 4; t++ {
-					s += dot256AVX512(&q[t*K], &kv[r*K])
-				}
-			}
-		}
-		_ = s
-	})
-	b.Run("multiDot4", func(b *testing.B) {
-		for i := 0; i < b.N; i++ {
-			for r := 0; r < 512; r++ {
-				multiDot4(&d4, q, kv[r*K:(r+1)*K], K)
-			}
-		}
-	})
 }
 
 // BenchmarkMultiDot4DualB measures the dual GEMM kernel across small-K

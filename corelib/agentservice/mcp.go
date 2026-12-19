@@ -1379,7 +1379,9 @@ func (c *localMCPClient) Start(ctx context.Context) error {
 	childCtx, cancel := context.WithCancel(ctx)
 	// Same logon-Path resolution as the desktop local MCP client: a bare
 	// command installed after this process started is not on the launch PATH.
-	bin, env := coretool.ProgramCommand(c.entry.Command, os.Environ(), c.entry.Env)
+	// The child inherits only the runtime allowlist plus the entry's explicit
+	// Env, so host API keys and tokens never reach the server process.
+	bin, env := coretool.ProgramCommand(c.entry.Command, mcphttp.ChildEnv(os.Environ(), c.entry.Env), nil)
 	cmd := exec.CommandContext(childCtx, bin, c.entry.Args...)
 	coretool.NoteMissingProgram(cmd, c.entry.Command)
 	coretool.PrepareCommandForTreeKill(cmd)

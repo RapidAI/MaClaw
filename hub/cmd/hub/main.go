@@ -176,6 +176,9 @@ func runServer(args []string) error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("[hub] graceful shutdown error: %v", err)
 	}
+	if err := a.Close(); err != nil {
+		log.Printf("[hub] shutdown flush failed: %v", err)
+	}
 	log.Printf("[hub] shutdown complete")
 	return nil
 }
