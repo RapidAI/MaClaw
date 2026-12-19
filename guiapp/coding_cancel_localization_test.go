@@ -457,3 +457,54 @@ func TestUnfinishedSlotCodingRuntimePrefixesAreLocalized(t *testing.T) {
 		}
 	}
 }
+
+// Remote wire results spell a user stop "cancelled" or "canceled". The
+// run-result mapper only knew the double-l form, so "canceled" became a
+// failure while the checklist row already said cancelled. An interrupted
+// closed-attempt record carrying the cancel marker is the same user stop.
+func TestRemoteCancelSpellingsAndInterruptedCancelRecord(t *testing.T) {
+	withCodingExecLanguage(t, "zh-Hans")
+	step := &v2.TaskItem{Index: 1, Title: "实现"}
+	for _, status := range []string{"cancelled", "canceled"} {
+		res := &RemoteCodingSubAgentResult{Status: status}
+		rr := remoteCodingStepToRunResult(step, res)
+		if rr.Status != v2.TaskSkipped || rr.Error != "cancelled" || !codingRunResultCancelled(rr) {
+			t.Fatalf("%s run result = %+v, want cancelled skip", status, rr)
+		}
+		if got := formatCodingAgentResultParagraph(rr); got != "" {
+			t.Fatalf("%s paragraph = %q, want omitted", status, got)
+		}
+		rowStatus, rowSummary, _ := remoteCodingStickyStep(res)
+		if rowStatus != codingStepInterrupted || rowSummary != "cancelled" {
+			t.Fatalf("%s sticky = %s %q", status, rowStatus, rowSummary)
+		}
+		if !remoteCodingTurnNeedsInterrupt(false, res) || !remoteResultCancelled(res) {
+			t.Fatalf("%s was not classified as a user stop", status)
+		}
+	}
+
+	cancelRecord := &RemoteCodingSubAgentResult{Status: "interrupted", Summary: "task_cancelled", Error: "task_cancelled"}
+	rr := remoteCodingStepToRunResult(step, cancelRecord)
+	if rr.Status != v2.TaskSkipped || !codingRunResultCancelled(rr) {
+		t.Fatalf("interrupted cancel record run result = %+v", rr)
+	}
+	rowStatus, rowSummary, _ := remoteCodingStickyStep(cancelRecord)
+	if rowStatus != codingStepInterrupted || rowSummary != "cancelled" {
+		t.Fatalf("interrupted cancel record sticky = %s %q", rowStatus, rowSummary)
+	}
+	if !remoteCodingTurnNeedsInterrupt(false, cancelRecord) || !remoteResultCancelled(cancelRecord) {
+		t.Fatal("interrupted cancel record was not classified as a user stop")
+	}
+
+	recovery := &RemoteCodingSubAgentResult{Status: "interrupted", Summary: "Execution interrupted; read-only recovery probe required", Error: "execution context ended; side effects require read-only recovery probe"}
+	if remoteCodingResultIsCancel(recovery) || remoteCodingTurnNeedsInterrupt(false, recovery) {
+		t.Fatal("recovery interrupt with uncertain side effects was classified as a user stop")
+	}
+	rowStatus, rowSummary, _ = remoteCodingStickyStep(recovery)
+	if rowStatus != codingStepInterrupted || rowSummary != "执行被中断，需要先做只读恢复检查。" {
+		t.Fatalf("recovery sticky = %s %q", rowStatus, rowSummary)
+	}
+	if rr := remoteCodingStepToRunResult(step, recovery); codingRunResultCancelled(rr) {
+		t.Fatalf("recovery run result classified as cancel: %+v", rr)
+	}
+}

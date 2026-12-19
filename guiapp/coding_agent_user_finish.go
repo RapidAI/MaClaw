@@ -1086,7 +1086,9 @@ func remoteCodingStepToRunResult(step *v2.TaskItem, result *RemoteCodingSubAgent
 	switch result.Status {
 	case "success":
 		rr.Status = v2.TaskPassed
-	case "cancelled":
+	case "cancelled", "canceled":
+		// Both wire spellings are the same user stop; "canceled" used to fall
+		// through to TaskFailed and turn a stop into a failure.
 		rr.Status = v2.TaskSkipped
 		rr.Error = strings.TrimSpace(result.Error)
 		if rr.Error == "" {
@@ -1168,7 +1170,7 @@ func remoteCodingStickyStep(result *RemoteCodingSubAgentResult) (stepStatus, sum
 	// use the same row, or the workbench reports a program failure while
 	// the task query reports a user stop. A review handoff keeps its row:
 	// the run result prefers that handoff over the cancel spelling.
-	if stepStatus != mcpStepWaiting && remoteCodingResultIsUserCancel(result.Status) {
+	if stepStatus != mcpStepWaiting && remoteCodingResultIsCancel(result) {
 		stepStatus = codingStepInterrupted
 		summary = "cancelled"
 	} else if stepStatus == codingStepFailed {
@@ -1189,6 +1191,19 @@ func remoteCodingResultIsUserCancel(status string) bool {
 	default:
 		return false
 	}
+}
+
+// remoteCodingResultIsCancel covers both the explicit cancel status and an
+// interrupted closed-attempt record whose error carries the cancel marker
+// (the remote twin of the local TaskExecInterrupted + "task_cancelled" shape).
+func remoteCodingResultIsCancel(result *RemoteCodingSubAgentResult) bool {
+	if result == nil {
+		return false
+	}
+	if remoteCodingResultIsUserCancel(result.Status) {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(result.Status), "interrupted") && isCodingExecCancelError(result.Error)
 }
 
 // remoteCodingDependentsAfterStop is the note for steps that did not start
@@ -1219,7 +1234,7 @@ func remoteCodingTurnNeedsInterrupt(loopCancelled bool, result *RemoteCodingSubA
 	if loopCancelled {
 		return true
 	}
-	return result != nil && remoteCodingResultIsUserCancel(result.Status)
+	return remoteCodingResultIsCancel(result)
 }
 
 func appendCodingWorkbenchSkippedResults(results []v2.TaskRunResult, tasks []*v2.TaskItem, steps []codingWorkbenchStepStatus) []v2.TaskRunResult {

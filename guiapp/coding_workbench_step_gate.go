@@ -330,10 +330,7 @@ func codingResultCancelled(result *CodingSubAgentResult) bool {
 }
 
 func remoteResultCancelled(result *RemoteCodingSubAgentResult) bool {
-	if result == nil {
-		return false
-	}
-	return remoteCodingResultIsUserCancel(result.Status)
+	return remoteCodingResultIsCancel(result)
 }
 
 func activeSubAgentTaskFunc() subAgentTaskFunc {
