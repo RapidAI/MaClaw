@@ -579,11 +579,12 @@ export function useOpenTaskModelChoice(args: {
 
     const providerName = presetProviderDisplayName(lang, currentProvider?.name || choice?.providerName || "");
     const pair = [providerName, model].filter(Boolean).join(" · ");
-    const reviewLabel = !choice && !override
-        ? localizeText(lang, "Model assignment", "模型分配", "模型分配")
-        : follows
-            ? (pair || localizeText(lang, "Model assignment", "模型分配", "模型分配"))
-            : `${localizeText(lang, "This task", "本任务", "本任務")}${pair ? ` · ${pair}` : ""}`;
+    const assignmentText = localizeText(lang, "Model assignment", "模型分配", "模型分配");
+    // The review pair with no status mark; 模型分配 stands in for an empty one.
+    const reviewPairText = pair || assignmentText;
+    const reviewLabel = follows
+        ? reviewPairText
+        : `${localizeText(lang, "This task", "本任务", "本任務")}${pair ? ` · ${pair}` : ""}`;
     const codingVisible = settled && (!!codingOverride || !!choice?.codingFollows || !!choice?.codingProviderId || !!choice?.codingModel);
     const codingDiffers = !!codingModel && !taskModelPairEqual(codingProviderId, codingModel, providerId, model);
     // The advisor runs on the review slot. A coding pair that equals the
@@ -607,7 +608,14 @@ export function useOpenTaskModelChoice(args: {
         codingModel,
         providerId,
     );
-    const label = codingVisible && codingDiffers ? [reviewLabel, codingSuffix].filter(Boolean).join(" · ") : reviewLabel;
+    // The coding slot leads the chip text and its tooltip: it is the model
+    // the task's own turns run on, and the row users configure first
+    // (2026-12-20 request). Review reads second; the 本任务 mark still opens
+    // the string when the task holds a pin.
+    const taskMark = follows ? "" : localizeText(lang, "This task", "本任务", "本任務");
+    const label = codingVisible && codingDiffers
+        ? [taskMark, codingSuffix, reviewPairText].filter(Boolean).join(" · ")
+        : reviewLabel;
     const coding = codingVisible ? {
         follows: codingFollows,
         sameAsReview: codingSameAsReview,

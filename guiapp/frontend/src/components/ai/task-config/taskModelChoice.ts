@@ -221,7 +221,9 @@ export function newTaskModelChipValue(
         const codingText = codingChipSuffix(codingId, codingName, codingModel, reviewId);
         const same = !codingText || taskModelPairEqual(codingId, codingModel, reviewId, reviewModel);
         const pinned = taskModelPinned(draft) || codingPinned;
-        if (!same) return { text: [base, codingText].filter(Boolean).join(" · "), pinned, remote: false };
+        // Coding leads the chip: it is the model the task's own turns run on
+        // (2026-12-20 request); review reads second.
+        if (!same) return { text: [codingText, base].filter(Boolean).join(" · "), pinned, remote: false };
         if (pinned) return { text: base, pinned: true, remote: false };
     }
     if (taskModelPinned(draft)) {

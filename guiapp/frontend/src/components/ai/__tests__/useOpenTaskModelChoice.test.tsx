@@ -885,8 +885,10 @@ describe('useOpenTaskModelChoice', () => {
         }));
         await waitFor(() => expect(result.current?.coding?.model).toBe('coder-model'));
         expect(result.current?.coding?.follows).toBe(false);
-        expect(result.current?.label).toBe('Devin · swe-2-max · coder-model');
-        expect(result.current?.title).toContain('Devin · swe-2-max · coder-model');
+        // Coding leads the chip: the task's own turns run on it; review reads
+        // second (2026-12-20 request).
+        expect(result.current?.label).toBe('coder-model · Devin · swe-2-max');
+        expect(result.current?.title).toContain('coder-model · Devin · swe-2-max');
         expect(result.current?.title).toContain('默认来自模型分配');
 
         await act(async () => {
@@ -905,5 +907,27 @@ describe('useOpenTaskModelChoice', () => {
         });
         expect(SetTaskCodingLLMChoice).toHaveBeenLastCalledWith('D:/tasks/one', '', '');
         expect(String(showToast.mock.calls.at(-1)?.[0] || '')).toContain('编码已改回模型分配里的编码模型');
+    });
+
+    it('keeps the 本任务 mark first when both slots are pinned: coding second, review third', async () => {
+        vi.mocked(GetTaskLLMChoice).mockResolvedValue({
+            providerId: 'devin',
+            providerName: 'Devin',
+            model: 'swe-2-max',
+            followsAssignment: false,
+            codingProviderId: 'devin',
+            codingProviderName: 'Devin',
+            codingModel: 'coder-model',
+            codingFollows: false,
+        });
+        const { result } = renderHook(() => useOpenTaskModelChoice({
+            projectPath: 'D:/tasks/one',
+            providers,
+            lang: 'zh',
+        }));
+        // The status mark opens the string, the coding pair (the model the
+        // task's own turns run on) reads second, review last.
+        await waitFor(() => expect(result.current?.label).toBe('本任务 · coder-model · Devin · swe-2-max'));
+        expect(result.current?.title).toContain('本任务 · coder-model · Devin · swe-2-max');
     });
 });

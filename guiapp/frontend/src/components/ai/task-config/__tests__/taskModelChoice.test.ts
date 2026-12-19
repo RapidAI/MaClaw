@@ -116,8 +116,9 @@ describe('taskModelChoice', () => {
             model: 'coder-model',
         });
         const followed = newTaskModelChipValue(codingDraft, catalog.providers, catalog.coding, effectiveCodingAssignment(catalog));
+        // Coding leads the chip (2026-12-20): the task's own turns run on it.
         expect(followed).toEqual({
-            text: 'Local · review-model · Devin · coder-model',
+            text: 'Devin · coder-model · Local · review-model',
             pinned: false,
             remote: false,
         });
@@ -126,12 +127,12 @@ describe('taskModelChoice', () => {
         const samePin = withTaskCodingModel(codingDraft, 'devin', 'coder-model');
         const collapsed = newTaskModelChipValue(samePin, catalog.providers, catalog.coding, effectiveCodingAssignment(catalog));
         expect(collapsed.pinned).toBe(true);
-        expect(collapsed.text).toBe('Local · review-model · Devin · coder-model');
+        expect(collapsed.text).toBe('Devin · coder-model · Local · review-model');
 
         const distinct = withTaskCodingModel(codingDraft, 'local', 'other-coder');
         const both = newTaskModelChipValue(distinct, catalog.providers, catalog.coding, effectiveCodingAssignment(catalog));
         expect(both.pinned).toBe(true);
-        expect(both.text).toBe('Local · review-model · other-coder');
+        expect(both.text).toBe('other-coder · Local · review-model');
         expect(codingChipSuffix('devin', '', 'coder-model', 'local')).toBe('devin · coder-model');
         expect(codingChipSuffix('local', '', 'other-coder', 'local')).toBe('other-coder');
     });
