@@ -448,13 +448,49 @@ func TestHostOpenStartsNotepadAndRefusesAShell(t *testing.T) {
 		t.Fatalf("bash reached the starter: %v", started)
 	}
 
+	// OpenArgv trims around the name; the starter must receive that checked
+	// name, not the raw field from the request body.
+	paddedReq := httptest.NewRequest(http.MethodPost, "/v1/desktops/open", strings.NewReader(`{"user_id":"alice::desk::bot-1","program":" notepad ","display":":gui"}`))
+	paddedRec := httptest.NewRecorder()
+	svc.handleOpen(paddedRec, paddedReq)
+	if paddedRec.Code != http.StatusOK || !strings.Contains(paddedRec.Body.String(), `"output":"opened notepad"`) {
+		t.Fatalf("padded open %d %s", paddedRec.Code, paddedRec.Body.String())
+	}
+	if len(started) != 2 || started[1] != "notepad" {
+		t.Fatalf("started %v", started)
+	}
+
 	sim := svc.device(iosSimTargetKind)
 	simReq := httptest.NewRequest(http.MethodPost, "/v1/desktops/open", strings.NewReader(`{"user_id":"alice::desk::bot-1","program":"notepad","display":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"}`))
 	simReq = simReq.WithContext(context.WithValue(simReq.Context(), desktopEnvDeviceKey{}, sim))
 	simRec := httptest.NewRecorder()
 	svc.handleOpen(simRec, simReq)
-	if !strings.Contains(simRec.Body.String(), `"ok":false`) || len(started) != 1 {
+	if !strings.Contains(simRec.Body.String(), `"ok":false`) || len(started) != 2 {
 		t.Fatalf("simulator open %d %s started %v", simRec.Code, simRec.Body.String(), started)
+	}
+}
+
+func TestHostOpenRefusesWhileChatUsesScreen(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	t.Cleanup(resetScreenInputGateForTest)
+	desktopEnvCtlHold(t, svc)
+	release, busy := desktopScreenInputGate.beginChat()
+	if busy != "" {
+		t.Fatal(busy)
+	}
+	t.Cleanup(release)
+	started := 0
+	previous := desktopEnvStartProgram
+	desktopEnvStartProgram = func(string, []string) error {
+		started++
+		return nil
+	}
+	t.Cleanup(func() { desktopEnvStartProgram = previous })
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/open", strings.NewReader(`{"user_id":"alice::desk::bot-1","program":"notepad","display":":gui"}`))
+	rec := httptest.NewRecorder()
+	svc.handleOpen(rec, req)
+	if rec.Code == http.StatusOK || started != 0 || !strings.Contains(rec.Body.String(), "chat") || !strings.Contains(rec.Body.String(), `"ok":false`) {
+		t.Fatalf("open while chat occupies the screen: %d %s started %d", rec.Code, rec.Body.String(), started)
 	}
 }
 

@@ -19,6 +19,11 @@ func TestDesktopEnvWindowClassKeepsNotepadAndStripsBrowsers(t *testing.T) {
 	if got := desktopEnvWindowClassName(`msedge.exe`); got != "msedge" {
 		t.Fatalf("edge class %q", got)
 	}
+	for _, browser := range []string{"chromium.exe", "google-chrome.exe", "microsoft-edge.exe", "firefox-esr.exe"} {
+		if got := desktopEnvWindowClassName(browser); got != strings.TrimSuffix(browser, ".exe") {
+			t.Fatalf("%s class %q", browser, got)
+		}
+	}
 	if got := desktopEnvWindowClassName(""); got != "" {
 		t.Fatalf("empty class %q", got)
 	}

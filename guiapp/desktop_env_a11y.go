@@ -10,7 +10,10 @@ import (
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/accessibility"
+	"github.com/RapidAI/CodeClaw/corelib/desktop/computeruse"
 )
+
+const desktopEnvA11yBrowserRefusal = "this is a browser window; the accessibility tree does not drive web pages"
 
 // desktopEnvA11yEl is one numbered control from the last probe of one bot.
 type desktopEnvA11yEl struct {
@@ -116,6 +119,10 @@ func (s *desktopEnvService) ctlA11yProbe(w http.ResponseWriter, r *http.Request,
 		desktopEnvCtlFail(w, err.Error())
 		return
 	}
+	if win, listed := desktopEnvFindHostWindow(windowID); listed && computeruse.WindowIsBrowser(win.Class) {
+		desktopEnvCtlFail(w, desktopEnvA11yBrowserRefusal)
+		return
+	}
 	depth := desktopEnvA11yDepth(request)
 	maxNodes := desktopEnvA11yMaxNodes(request)
 	nodes, err := desktopEnvEnumByHandle(windowID, depth)
@@ -171,8 +178,13 @@ func (s *desktopEnvService) ctlA11yAct(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	cx, cy := el.X+el.W/2, el.Y+el.H/2
-	if _, listed := desktopEnvFindHostWindow(el.WindowID); !listed {
+	win, listed := desktopEnvFindHostWindow(el.WindowID)
+	if !listed {
 		desktopEnvCtlFail(w, "that window is not in the current list")
+		return
+	}
+	if computeruse.WindowIsBrowser(win.Class) {
+		desktopEnvCtlFail(w, desktopEnvA11yBrowserRefusal)
 		return
 	}
 	method := ""

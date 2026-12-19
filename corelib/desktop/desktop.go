@@ -418,16 +418,31 @@ var openProgramName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 // openProgramBlocked is the basename app_open refuses. A shell or an
 // interpreter would be a headless command. A package tool belongs to
 // action=install. A browser has to stay the supervised Chromium, which
-// the browser steps already drive.
+// the browser steps already drive. The Windows names are listed beside
+// the POSIX ones because the same rule runs on a host screen, and the
+// .exe suffix must not step around the list (powershell.exe, python.exe).
+// Windows drops trailing dots from a file name, so powershell.exe. still
+// resolves to powershell.exe through LookPath; strip them before the
+// suffix and name checks.
 func openProgramBlocked(base string) bool {
-	switch strings.ToLower(base) {
+	lower := strings.ToLower(strings.TrimSpace(base))
+	lower = strings.TrimRight(lower, ". ")
+	if strings.HasSuffix(lower, ".bat") || strings.HasSuffix(lower, ".cmd") {
+		return true
+	}
+	lower = strings.TrimSuffix(lower, ".exe")
+	lower = strings.TrimRight(lower, ". ")
+	switch lower {
 	case "sh", "bash", "dash", "ash", "zsh", "ksh", "mksh", "csh", "tcsh", "fish", "busybox", "rbash",
 		"env", "nice", "nohup", "setsid", "timeout", "stdbuf", "xargs", "sudo", "su", "doas", "pkexec",
-		"python", "python2", "python3", "perl", "ruby", "node", "nodejs", "lua", "php",
+		"python", "python2", "python3", "pythonw", "py", "pyw", "perl", "ruby", "node", "nodejs", "lua", "php",
 		"apt", "apt-get", "dpkg",
 		"xdg-open", "gio", "gtk-launch",
 		"chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome",
-		"firefox", "firefox-esr", "maclaw-browser", "x-www-browser", "sensible-browser":
+		"firefox", "firefox-esr", "maclaw-browser", "x-www-browser", "sensible-browser",
+		"cmd", "powershell", "powershell_ise", "pwsh", "wsl", "conhost",
+		"wscript", "cscript", "mshta", "rundll32", "regsvr32", "explorer",
+		"msedge", "microsoft-edge":
 		return true
 	default:
 		return false

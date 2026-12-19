@@ -20,6 +20,14 @@ func TestDesktopBrowserOpenAsNavigate(t *testing.T) {
 	if !desktopIsBrowserProgram("/usr/bin/google-chrome") || desktopIsBrowserProgram("bash") {
 		t.Fatal("browser detection")
 	}
+	for _, program := range []string{"chrome.exe", "CHROME.EXE", "firefox.exe", "chromium.exe", "chrome.exe."} {
+		if !desktopIsBrowserProgram(program) {
+			t.Fatalf("%q should be a browser program", program)
+		}
+	}
+	if got, ok := desktopBrowserOpenAsNavigate(map[string]any{"action": "app_open", "program": "chrome.exe", "args": []any{"https://maclaw.top/docs"}}); !ok || got["action"] != "navigate" {
+		t.Fatalf("chrome.exe did not become navigate: %v %#v", ok, got)
+	}
 }
 
 func TestDesktopDeliverSizeHint(t *testing.T) {

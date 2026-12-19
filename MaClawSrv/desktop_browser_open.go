@@ -15,9 +15,14 @@ import (
 
 func desktopIsBrowserProgram(program string) bool {
 	base := strings.ToLower(strings.TrimSpace(program))
-	if i := strings.LastIndex(base, "/"); i >= 0 {
+	if i := strings.LastIndexAny(base, "/\\"); i >= 0 {
 		base = base[i+1:]
 	}
+	// The Windows name carries .exe; the same browser must be recognized
+	// whether the model wrote chrome or chrome.exe.
+	// Windows drops trailing dots, so chrome.exe. is still chrome.exe.
+	base = strings.TrimRight(base, ". ")
+	base = strings.TrimSuffix(base, ".exe")
 	switch base {
 	case "chromium", "chromium-browser", "google-chrome", "google-chrome-stable", "chrome",
 		"firefox", "firefox-esr", "maclaw-browser", "x-www-browser", "sensible-browser", "browser":

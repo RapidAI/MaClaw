@@ -866,7 +866,8 @@ func (s *desktopEnvService) handleOpen(w http.ResponseWriter, r *http.Request) {
 		writeDesktopJSONStatus(w, http.StatusConflict, map[string]any{"ok": false, "error": "this computer's screen is display :gui"})
 		return
 	}
-	if _, err := desktop.OpenArgv(in.Program, in.Args); err != nil {
+	argv, err := desktop.OpenArgv(in.Program, in.Args)
+	if err != nil {
 		writeDesktopJSONStatus(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -881,11 +882,15 @@ func (s *desktopEnvService) handleOpen(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
 		return
 	}
-	if err := desktopEnvStartProgram(in.Program, in.Args); err != nil {
+	if msg := desktopScreenInputGate.blocksMbot(botID); msg != "" {
+		writeDesktopJSONStatus(w, http.StatusConflict, map[string]any{"ok": false, "error": msg})
+		return
+	}
+	if err := desktopEnvStartProgram(argv[0], argv[1:]); err != nil {
 		writeDesktopJSONStatus(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	writeDesktopJSON(w, map[string]string{"output": desktop.OpenedText(in.Program)})
+	writeDesktopJSON(w, map[string]string{"output": desktop.OpenedText(argv[0])})
 }
 
 // screenshotAllowedFor reports whether the request may photograph this

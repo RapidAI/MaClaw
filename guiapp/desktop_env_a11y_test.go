@@ -575,6 +575,41 @@ func TestA11yProbeRefusesEveryWindowAndATie(t *testing.T) {
 	}
 }
 
+func TestA11yProbeAndActRefuseABrowserWindow(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	calls := installA11ySeams(t, notepadA11yTree())
+	oldWindows := desktopEnvHostWindows
+	desktopEnvHostWindows = func() []desktopEnvHostWindow {
+		return []desktopEnvHostWindow{
+			{ID: 0x11, Title: "Untitled - Notepad", Class: "notepad.exe", X: 0, Y: 0, W: 800, H: 600},
+			{ID: 0x21, Title: "Browser", Class: "chrome", X: 0, Y: 0, W: 800, H: 600, Active: true},
+		}
+	}
+	t.Cleanup(func() { desktopEnvHostWindows = oldWindows })
+	desktopEnvA11yByBot.Store("bot-1", &desktopEnvA11ySnap{
+		windowID: 0x21,
+		elems: map[int]desktopEnvA11yEl{
+			2: {ID: 2, Role: "Edit", Name: "Search", WindowID: 0x21, X: 10, Y: 10, W: 100, H: 20},
+		},
+	})
+	t.Cleanup(func() { desktopEnvA11yByBot.Delete("bot-1") })
+	probed := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yProbe, "window": "Browser"},
+	})
+	if reason, _ := probed["error"].(string); probed["ok"] != false || !strings.Contains(reason, "browser") || calls.enum != 0 {
+		t.Fatalf("browser probe %#v enum %d", probed, calls.enum)
+	}
+	clicked := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlA11yAct, "do": "click", "id": float64(2)},
+	})
+	if reason, _ := clicked["error"].(string); clicked["ok"] != false || !strings.Contains(reason, "browser") || calls.invoke != 0 {
+		t.Fatalf("browser act %#v invoke %d", clicked, calls.invoke)
+	}
+}
+
 func TestA11yActDoesNotClickWhenTheCenterIsOutsideOrActivateFails(t *testing.T) {
 	svc := desktopEnvCtlTestService(t)
 	desktopEnvCtlHold(t, svc)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/accessibility"
 	"github.com/RapidAI/CodeClaw/corelib/computeruse"
+	desktopcomputeruse "github.com/RapidAI/CodeClaw/corelib/desktop/computeruse"
 )
 
 // desktopEnvHostWindow is one top-level window in EnumWindows order
@@ -34,12 +35,14 @@ func desktopEnvWindowClassName(image string) string {
 		return ""
 	}
 	base := filepath.Base(image)
-	switch strings.ToLower(base) {
-	case "chrome.exe", "msedge.exe", "firefox.exe":
-		return strings.TrimSuffix(strings.ToLower(base), ".exe")
-	default:
-		return base
+	// WindowIsBrowser matches the class without .exe. Normalize every
+	// browser executable it knows, not just chrome/msedge/firefox, so
+	// chromium.exe and google-chrome.exe cannot slip past PixelRefusal.
+	lower := strings.ToLower(base)
+	if trimmed := strings.TrimSuffix(lower, ".exe"); desktopcomputeruse.WindowIsBrowser(trimmed) {
+		return trimmed
 	}
+	return base
 }
 
 func desktopEnvWindowHex(id uint64) string {

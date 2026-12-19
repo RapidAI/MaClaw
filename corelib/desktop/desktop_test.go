@@ -308,9 +308,21 @@ func TestOpenArgvStartsAWindowAndRejectsAShell(t *testing.T) {
 			t.Fatalf("launch used a shell: %v", command)
 		}
 	}
-	for _, program := range []string{"bash", "/bin/bash", "sh", "python3", "chromium", "chromium-browser", "apt-get", "xdg-open", "../xterm", "bin/xterm", "-e", "xterm;rm", "", "xterm foo", `C:\Windows\notepad.exe`, `notepad\notepad.exe`} {
+	for _, program := range []string{"bash", "/bin/bash", "sh", "python3", "chromium", "chromium-browser", "apt-get", "xdg-open", "../xterm", "bin/xterm", "-e", "xterm;rm", "", "xterm foo", `C:\Windows\notepad.exe`, `notepad\notepad.exe`,
+		"cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh.exe", "wsl.exe", "wscript.exe", "cscript.exe", "mshta.exe", "rundll32.exe", "regsvr32.exe", "explorer.exe",
+		"bash.exe", "python.exe", "pythonw.exe", "py.exe", "pyw.exe", "node.exe", "chrome.exe", "msedge", "msedge.exe", "microsoft-edge", "firefox.exe",
+		"powershell_ise.exe",
+		// Windows drops trailing dots, so a trailing dot still resolves to the shell.
+		"cmd.exe.", "cmd.exe..", "powershell.exe.", "powershell.exe...", "pwsh.exe.", "bash.exe.", "python.exe.",
+		"chrome.exe.", "msedge.exe.", "explorer.exe.", "run.bat.", "run.cmd.",
+		"run.bat", "run.cmd"} {
 		if _, err := OpenArgv(program, nil); err == nil {
 			t.Fatalf("accepted %q", program)
+		}
+	}
+	for _, program := range []string{"notepad", "notepad.exe", "NOTEPAD.EXE", "calc.exe", "wt.exe"} {
+		if _, err := OpenArgv(program, nil); err != nil {
+			t.Fatalf("rejected %q: %v", program, err)
 		}
 	}
 	if _, err := OpenArgv("xterm", []string{"-e", "ok", "a", "b", "c", "d", "e", "f", "g"}); err == nil || !strings.Contains(err.Error(), "too many") {
