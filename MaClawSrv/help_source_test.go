@@ -586,6 +586,89 @@ func TestHelpSyncClassPrefersConnectionReset(t *testing.T) {
 	}
 }
 
+// A fresh deployment without a git token never creates help-shared/secrets
+// before the first clone. The free-disk preflight must still measure the
+// volume through the parent that exists instead of reporting low disk.
+func TestHelpDiskCheckProbesExistingAncestorWhenSecretsDirIsMissing(t *testing.T) {
+	restoreHelpSeams(t)
+	_, svc, inst := newHelpSourceServer(t)
+	dataRoot := svc.DataRoot()
+	if err := saveHelpSchedule(helpSharedSchedulePath(dataRoot), &helpScheduleFile{
+		HubTenantID: helpSharedScheduleID,
+		InstanceID:  inst.ID,
+		GitURL:      "https://help-mirror.invalid/maclaw.git",
+		GitBranch:   "main",
+		Armed:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runtimeDir := helpSharedSecretsDir(dataRoot)
+	if _, err := os.Stat(runtimeDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("secrets dir already exists before a token was saved: %v", err)
+	}
+	var probes []string
+	helpDiskAvailable = func(path string) (int64, error) {
+		probes = append(probes, path)
+		if filepath.Clean(path) == filepath.Clean(runtimeDir) {
+			return 0, os.ErrNotExist
+		}
+		return 4 << 30, nil
+	}
+	work, st, done, err := beginHelpSync(context.Background(), dataRoot, helpSharedScheduleID)
+	if err != nil || done || work == nil {
+		t.Fatalf("beginHelpSync with missing secrets dir: work=%v st=%+v done=%v err=%v", work, st, done, err)
+	}
+	if len(probes) < 2 || filepath.Clean(probes[1]) != filepath.Clean(helpSharedRoot(dataRoot)) {
+		t.Fatalf("disk probes = %v, want fallback to %s", probes, helpSharedRoot(dataRoot))
+	}
+	if st.LastError != "" {
+		t.Fatalf("preflight left an error: %q", st.LastError)
+	}
+}
+
+func TestHelpDiskAvailableForPathStopsAtVolumeRoot(t *testing.T) {
+	restoreHelpSeams(t)
+	probes := 0
+	helpDiskAvailable = func(string) (int64, error) {
+		probes++
+		return 0, os.ErrNotExist
+	}
+	start := filepath.Join(t.TempDir(), "a", "b", "c")
+	_, err := helpDiskAvailableForPath(start)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("err = %v, want ErrNotExist", err)
+	}
+	if probes < 2 || probes > 64 {
+		t.Fatalf("probed %d paths, want a bounded walk up to the volume root", probes)
+	}
+}
+
+func TestHelpDiskCheckFailureIsNotReportedAsLowDisk(t *testing.T) {
+	restoreHelpSeams(t)
+	_, svc, inst := newHelpSourceServer(t)
+	dataRoot := svc.DataRoot()
+	if err := saveHelpSchedule(helpSharedSchedulePath(dataRoot), &helpScheduleFile{
+		HubTenantID: helpSharedScheduleID,
+		InstanceID:  inst.ID,
+		GitURL:      "https://help-mirror.invalid/maclaw.git",
+		GitBranch:   "main",
+		Armed:       true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	helpDiskAvailable = func(string) (int64, error) { return 0, errors.New("permission denied") }
+	_, st, done, err := beginHelpSync(context.Background(), dataRoot, helpSharedScheduleID)
+	if err == nil || !done || st == nil {
+		t.Fatalf("beginHelpSync = st:%+v done:%v err:%v", st, done, err)
+	}
+	if strings.Contains(st.LastError, "2GB") || !strings.Contains(st.LastError, "free disk check failed") {
+		t.Fatalf("disk probe failure was misreported: %q", st.LastError)
+	}
+	if got := helpSyncClass(st.LastError); got != "disk" {
+		t.Fatalf("disk probe failure class = %s", got)
+	}
+}
+
 func TestHelpDocsTokenFollowsTheHost(t *testing.T) {
 	// The docs mirror reuses the source token only on the same host; a token
 	// must never travel to a different server.
@@ -2506,6 +2589,11 @@ func runHelpGitBlockHelper() int {
 			_ = os.WriteFile(tree, []byte("published-over\n"), 0o644)
 		}
 		return 0
+	case "config":
+		// The fixture mirror has no config. Real git exits 1 for a missing
+		// key; exiting 0 with empty output makes the mirror look like a
+		// different remote and gets it retired before the fetch blocks.
+		return 1
 	default:
 		return 0
 	}

@@ -796,6 +796,29 @@ func (g helpSyncGit) drop() {
 	}
 }
 
+// helpDiskAvailableForPath reports free bytes on the volume that holds path.
+// The leaf is often a directory that does not exist yet (help-shared/secrets
+// is only created when a git token or askpass file is written). unix statfs
+// fails with ENOENT on a missing path, so walk up to the nearest existing
+// ancestor instead of mistaking an uncreated directory for a full disk.
+func helpDiskAvailableForPath(path string) (int64, error) {
+	probe := filepath.Clean(path)
+	for {
+		free, err := helpDiskAvailable(probe)
+		if err == nil {
+			return free, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return 0, err
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return 0, err
+		}
+		probe = parent
+	}
+}
+
 func beginHelpSync(ctx context.Context, dataRoot, hubTenantID string) (*helpSyncWork, *helpScheduleFile, bool, error) {
 	path, st, err := findHelpSchedule(dataRoot, hubTenantID)
 	if err != nil {
@@ -833,8 +856,16 @@ func beginHelpSync(ctx context.Context, dataRoot, hubTenantID string) (*helpSync
 	}
 	head, hasHead := helpPublishedHEAD(ctx, mirror, tokenPath, token)
 	if !hasHead {
-		free, diskErr := helpDiskAvailable(runtimeDir)
-		if diskErr != nil || free < helpMinFreeBytes {
+		// runtimeDir is help-shared/secrets, which a fresh tokenless
+		// deployment never creates before the first clone. Probing the
+		// volume through the nearest existing ancestor keeps a missing
+		// leaf from being reported as a full disk.
+		free, diskErr := helpDiskAvailableForPath(runtimeDir)
+		if diskErr != nil {
+			st.LastError = "同步未能开始: free disk check failed: " + diskErr.Error()
+			return finishEarly(&helpNeverStartedError{msg: st.LastError})
+		}
+		if free < helpMinFreeBytes {
 			st.LastError = "同步未能开始: free disk is below 2GB"
 			return finishEarly(&helpNeverStartedError{msg: st.LastError})
 		}

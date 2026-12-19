@@ -36,6 +36,14 @@ func TestOnlineHelpSyncClassPrefersConnectionReset(t *testing.T) {
 	if got := onlineHelpSyncClass("同步未能开始: git not found"); got != "no_git" {
 		t.Fatalf("missing git class = %s", got)
 	}
+	if got := onlineHelpSyncClass("同步未能开始: free disk is below 2GB"); got != "disk" {
+		t.Fatalf("low disk class = %s", got)
+	}
+	// MaClawSrv reports a probe failure separately from low disk; Hub must
+	// still file it under disk rather than network.
+	if got := onlineHelpSyncClass("同步未能开始: free disk check failed: permission denied"); got != "disk" {
+		t.Fatalf("disk probe failure class = %s", got)
+	}
 }
 
 // TestOnlineHelpDocStateOnlyFromAServerThatReportsIt pins the compatibility
