@@ -3,7 +3,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from "@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DialogProvider } from "../CustomDialog";
 import { resetCloudDriveSystemIconCacheForTests } from "../layout/cloudDriveSystemIcons";
-import { CompanionLibraryView, CompanionPlaceDialog, companionLibraryDocTitle, companionLibraryDragType } from "./FileCompanionLibrary";
+import { CompanionLibraryView, CompanionPlaceDialog, companionLibraryDocTitle } from "./FileCompanionLibrary";
 
 const listLibrary = vi.fn();
 const listCatalog = vi.fn();
@@ -366,31 +366,25 @@ describe("companion library folders and file-name filter", () => {
         const handle = screen.getByTestId("file-companion-library-drag-local:b");
         const meta = screen.getByTestId("file-companion-library-meta-local:b");
         expect(card.hasAttribute("draggable")).toBe(false);
-        expect(handle.getAttribute("draggable")).toBe("true");
+        expect(handle.getAttribute("draggable")).toBeNull();
         expect(handle.getAttribute("title")).toBe("拖到左侧文件夹以分类");
         expect(meta.getAttribute("draggable")).not.toBe("true");
         expect(screen.getByTestId("file-companion-library-item-local:b").hasAttribute("draggable")).toBe(false);
-        const data = libraryDragTransfer();
-        card.getBoundingClientRect = () => ({ top: 100, left: 40, bottom: 160, right: 340, width: 300, height: 60, x: 40, y: 100, toJSON: () => ({}) });
-        const start = createEvent.dragStart(handle, { dataTransfer: data });
-        Object.defineProperty(start, "clientX", { configurable: true, value: 70 });
-        Object.defineProperty(start, "clientY", { configurable: true, value: 128 });
-        fireEvent(handle, start);
-        expect(data.imageX).toBe(30);
-        expect(data.imageY).toBe(28);
-        expect(card.style.contentVisibility).toBe("visible");
-        expect(document.querySelector(".file-companion-library-dialog")?.getAttribute("data-library-drag")).toBe("true");
-        await act(async () => {
-            await Promise.resolve();
-        });
-        expect(data.getData(companionLibraryDragType)).toBe("local:b");
+
+        // The drag arms only after the pointer crosses the threshold.
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 40, clientY: 100 });
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 42, clientY: 102 });
+        expect(card.getAttribute("data-dragging")).toBeNull();
+        expect(card.style.contentVisibility).toBe("");
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 70, clientY: 128 });
         expect(card.getAttribute("data-dragging")).toBe("true");
         expect(card.style.contentVisibility).toBe("visible");
+        expect(document.querySelector(".file-companion-library-dialog")?.getAttribute("data-library-drag")).toBe("true");
 
         const paper = folderRow("file-companion-folder-fld_paper");
-        fireEvent.dragOver(paper, { dataTransfer: data });
+        fireEvent.pointerMove(paper, { pointerId: 1, clientX: 30, clientY: 20 });
         expect(paper.getAttribute("data-drop")).toBe("over");
-        fireEvent.drop(paper, { dataTransfer: data });
+        fireEvent.pointerUp(paper, { pointerId: 1, clientX: 30, clientY: 20 });
         await waitFor(() => expect(moveItem).toHaveBeenCalledWith("local:b", "C:/notes/beta.md", "fld_paper"));
         expect(paper.getAttribute("data-drop")).toBeNull();
         expect(card.style.contentVisibility).toBe("");
@@ -403,18 +397,14 @@ describe("companion library folders and file-name filter", () => {
             folders: [{ id: "fld_paper", name: "论文" }],
             placements: { "item:local:b": "fld_paper" },
         });
-        const back = libraryDragTransfer();
         const handleA = screen.getByTestId("file-companion-library-drag-local:a");
-        fireEvent.dragStart(handleA, { dataTransfer: back });
-        await act(async () => {
-            await Promise.resolve();
-        });
-        expect(back.getData(companionLibraryDragType)).toBe("local:a");
+        fireEvent.pointerDown(handleA, { button: 0, pointerId: 2, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(handleA, { pointerId: 2, clientX: 40, clientY: 40 });
         expect(screen.getByTestId("file-companion-library-card-local:a").getAttribute("data-dragging")).toBe("true");
         const none = folderRow("file-companion-folder-none");
-        fireEvent.dragOver(none, { dataTransfer: back });
+        fireEvent.pointerMove(none, { pointerId: 2, clientX: 30, clientY: 30 });
         expect(none.getAttribute("data-drop")).toBe("over");
-        fireEvent.drop(none, { dataTransfer: back });
+        fireEvent.pointerUp(none, { pointerId: 2, clientX: 30, clientY: 30 });
         await waitFor(() => expect(moveItem).toHaveBeenCalledWith("local:a", "C:/notes/alpha.md", ""));
     });
 
@@ -426,28 +416,34 @@ describe("companion library folders and file-name filter", () => {
         });
         renderLibrary();
         await screen.findByTestId("file-companion-library-drag-local:a");
-        const data = libraryDragTransfer();
-        fireEvent.dragStart(screen.getByTestId("file-companion-library-drag-local:a"), { dataTransfer: data });
+
+        // The current folder is refused so the row does not light up.
+        fireEvent.pointerDown(screen.getByTestId("file-companion-library-drag-local:a"), { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(screen.getByTestId("file-companion-library-drag-local:a"), { pointerId: 1, clientX: 40, clientY: 40 });
         const paper = folderRow("file-companion-folder-fld_paper");
-        fireEvent.dragOver(paper, { dataTransfer: data });
+        fireEvent.pointerMove(paper, { pointerId: 1, clientX: 30, clientY: 20 });
         expect(paper.getAttribute("data-drop")).toBeNull();
-        fireEvent.drop(paper, { dataTransfer: data });
+        fireEvent.pointerUp(paper, { pointerId: 1, clientX: 30, clientY: 20 });
         expect(moveItem).not.toHaveBeenCalled();
 
+        // 全部 is not a drop target.
+        fireEvent.pointerDown(screen.getByTestId("file-companion-library-drag-local:a"), { button: 0, pointerId: 2, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(screen.getByTestId("file-companion-library-drag-local:a"), { pointerId: 2, clientX: 40, clientY: 40 });
         const all = folderRow("file-companion-folder-all");
-        fireEvent.dragOver(all, { dataTransfer: data });
-        fireEvent.drop(all, { dataTransfer: data });
+        fireEvent.pointerMove(all, { pointerId: 2, clientX: 30, clientY: 20 });
+        fireEvent.pointerUp(all, { pointerId: 2, clientX: 30, clientY: 20 });
         expect(all.getAttribute("data-drop")).toBeNull();
         expect(moveItem).not.toHaveBeenCalled();
 
-        const blocked = libraryDragTransfer();
-        fireEvent.dragStart(screen.getByTestId("file-companion-library-item-local:b"), { dataTransfer: blocked });
-        fireEvent.dragStart(screen.getByTestId("file-companion-library-delete-local:b"), { dataTransfer: blocked });
-        expect(blocked.getData(companionLibraryDragType)).toBe("");
+        // Only the handle arms a drag; the title and action buttons never do.
+        fireEvent.pointerDown(screen.getByTestId("file-companion-library-item-local:b"), { button: 0, pointerId: 3, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(screen.getByTestId("file-companion-library-item-local:b"), { pointerId: 3, clientX: 40, clientY: 40 });
+        fireEvent.pointerDown(screen.getByTestId("file-companion-library-delete-local:b"), { button: 0, pointerId: 4, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(screen.getByTestId("file-companion-library-delete-local:b"), { pointerId: 4, clientX: 40, clientY: 40 });
         expect(screen.getByTestId("file-companion-library-card-local:b").getAttribute("data-dragging")).toBeNull();
     });
 
-    it("does not paste a library drag into the search box or a new folder name", async () => {
+    it("does not react to a pointer drag over text fields", async () => {
         listCatalog.mockResolvedValue({
             rev: 2,
             folders: [{ id: "fld_paper", name: "论文" }],
@@ -455,21 +451,15 @@ describe("companion library folders and file-name filter", () => {
         });
         renderLibrary();
         const handle = await screen.findByTestId("file-companion-library-drag-local:b");
-        const data = libraryDragTransfer();
-        data.dropEffect = "copy";
-        fireEvent.dragStart(handle, { dataTransfer: data });
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 40, clientY: 40 });
         const filter = screen.getByTestId("file-companion-library-filter") as HTMLInputElement;
-        fireEvent.dragOver(filter, { dataTransfer: data });
-        expect(data.dropEffect).toBe("none");
-        const dropped = createEvent.drop(filter, { dataTransfer: data });
-        fireEvent(filter, dropped);
-        expect(dropped.defaultPrevented).toBe(true);
+        fireEvent.pointerMove(filter, { pointerId: 1, clientX: 60, clientY: 60 });
         expect(filter.value).toBe("");
+        expect(document.querySelector('[data-drop="over"]')).toBeNull();
+        fireEvent.pointerUp(filter, { pointerId: 1, clientX: 60, clientY: 60 });
         expect(moveItem).not.toHaveBeenCalled();
         const name = screen.getByTestId("file-companion-folder-name") as HTMLInputElement;
-        const named = createEvent.drop(name, { dataTransfer: data });
-        fireEvent(name, named);
-        expect(named.defaultPrevented).toBe(true);
         expect(name.value).toBe("");
         expect(moveItem).not.toHaveBeenCalled();
     });
@@ -491,26 +481,23 @@ describe("companion library folders and file-name filter", () => {
         });
         renderLibrary();
         const handle = await screen.findByTestId("file-companion-library-drag-local:b");
-        const data = libraryDragTransfer();
-        fireEvent.dragStart(handle, { dataTransfer: data });
         const rail = screen.getByTestId("file-companion-library-folders");
         vi.spyOn(rail, "scrollHeight", "get").mockReturnValue(400);
         vi.spyOn(rail, "clientHeight", "get").mockReturnValue(100);
         rail.getBoundingClientRect = () => ({ top: 0, bottom: 100, left: 0, right: 80, width: 80, height: 100, x: 0, y: 0, toJSON: () => ({}) });
         rail.scrollTop = 20;
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 40, clientY: 40 });
         const paper = folderRow("file-companion-folder-fld_paper");
-        dragOverAt(paper, data, 90);
+        pointerMoveAt(paper, 90);
         expect(rail.scrollTop).toBe(20);
-        dragOverAt(rail, data, 96);
+        pointerMoveAt(rail, 96);
         expect(rail.scrollTop).toBe(28);
-        dragOverAt(rail, data, 4);
+        pointerMoveAt(rail, 4);
         expect(rail.scrollTop).toBe(20);
-        fireEvent.dragEnd(handle);
-        await act(async () => {
-            await Promise.resolve();
-        });
+        fireEvent.pointerUp(rail, { pointerId: 1, clientX: 30, clientY: 96 });
         rail.scrollTop = 20;
-        dragOverAt(rail, data, 96);
+        pointerMoveAt(rail, 96);
         expect(rail.scrollTop).toBe(20);
     });
 
@@ -526,18 +513,16 @@ describe("companion library folders and file-name filter", () => {
             placements: { "item:local:b": "fld_paper" },
         });
         renderLibrary();
-        const handle = await screen.findByTestId("file-companion-library-drag-local:b");
-        const card = screen.getByTestId("file-companion-library-card-local:b");
-        const data = libraryDragTransfer();
-        fireEvent.dragStart(handle, { dataTransfer: data });
-        expect(card.style.contentVisibility).toBe("visible");
-        fireEvent.dragEnd(handle);
-        expect(card.style.contentVisibility).toBe("");
-        fireEvent.drop(folderRow("file-companion-folder-fld_paper"), { dataTransfer: data });
+        await screen.findByTestId("file-companion-library-drag-local:b");
+        // A pointer drag commits on release; a release outside a folder row
+        // cancels without filing anything.
+        fireEvent.pointerDown(screen.getByTestId("file-companion-library-drag-local:b"), { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(screen.getByTestId("file-companion-library-drag-local:b"), { pointerId: 1, clientX: 40, clientY: 40 });
+        fireEvent.pointerUp(folderRow("file-companion-folder-fld_paper"), { pointerId: 1, clientX: 30, clientY: 20 });
         await waitFor(() => expect(moveItem).toHaveBeenCalledWith("local:b", "C:/notes/beta.md", "fld_paper"));
     });
 
-    it("clears a library drag when dragend reaches the window", async () => {
+    it("clears a library drag when the window loses focus", async () => {
         listCatalog.mockResolvedValue({
             rev: 2,
             folders: [{ id: "fld_paper", name: "论文" }],
@@ -546,9 +531,10 @@ describe("companion library folders and file-name filter", () => {
         renderLibrary();
         const handle = await screen.findByTestId("file-companion-library-drag-local:b");
         const card = screen.getByTestId("file-companion-library-card-local:b");
-        fireEvent.dragStart(handle, { dataTransfer: libraryDragTransfer() });
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(handle, { pointerId: 1, clientX: 40, clientY: 40 });
         expect(card.style.contentVisibility).toBe("visible");
-        window.dispatchEvent(new Event("dragend"));
+        window.dispatchEvent(new Event("blur"));
         expect(card.style.contentVisibility).toBe("");
         expect(document.querySelector(".file-companion-library-dialog")?.hasAttribute("data-library-drag")).toBe(false);
     });
@@ -1034,28 +1020,8 @@ function folderRow(testId: string): HTMLElement {
     return node;
 }
 
-function dragOverAt(node: HTMLElement, data: ReturnType<typeof libraryDragTransfer>, clientY: number) {
-    const event = createEvent.dragOver(node, { clientY, dataTransfer: data });
+function pointerMoveAt(node: HTMLElement, clientY: number) {
+    const event = createEvent.pointerMove(node, { clientY, pointerId: 1 });
     Object.defineProperty(event, "clientY", { configurable: true, value: clientY });
     fireEvent(node, event);
-}
-
-function libraryDragTransfer() {
-    const store = new Map<string, string>();
-    return {
-        effectAllowed: "all",
-        dropEffect: "none",
-        imageX: 0,
-        imageY: 0,
-        setData(type: string, value: string) {
-            store.set(type, value);
-        },
-        getData(type: string) {
-            return store.get(type) ?? "";
-        },
-        setDragImage(_image: unknown, x: number, y: number) {
-            this.imageX = x;
-            this.imageY = y;
-        },
-    };
 }

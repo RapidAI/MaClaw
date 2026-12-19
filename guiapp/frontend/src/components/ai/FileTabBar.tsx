@@ -257,6 +257,11 @@ export function computeDropIndex(
 }
 
 /**
+ * Pointer-drag start threshold for tab reordering: a plain click must not drag.
+ */
+const TAB_DRAG_THRESHOLD_PX = 6;
+
+/**
  * Estimated width per file tab when deciding how many fit.
  * Tabs use maxWidth 180 + badge/close chrome; 150 is a conservative
  * middle ground so we collapse into the overflow control before clipping.
@@ -749,6 +754,7 @@ const FileTabButton = React.memo(function FileTabButton({
     dragOverSide,
     onDragStateChange,
     onDropOnTab,
+    onTabPointerDown,
     cloudMode = false,
 }: {
     filePath: string;
@@ -763,6 +769,7 @@ const FileTabButton = React.memo(function FileTabButton({
     dragOverSide: 'before' | 'after' | null;
     onDragStateChange: (overPath: string | null, placeAfter: boolean) => void;
     onDropOnTab?: (fromPath: string, overPath: string, placeAfter: boolean) => void;
+    onTabPointerDown?: (filePath: string, event: React.PointerEvent<HTMLButtonElement>) => void;
     cloudMode?: boolean;
 }) {
     const [hovered, setHovered] = useState(false);
@@ -791,10 +798,12 @@ const FileTabButton = React.memo(function FileTabButton({
             data-pinned={isPinned ? 'true' : 'false'}
             data-dirty={dirty ? 'true' : 'false'}
             data-drag-over={dragOverSide || undefined}
-            draggable={canDrag}
             title={tabTitle}
             aria-selected={isActive}
             onClick={() => onSelectFile(filePath)}
+            onPointerDown={(e) => {
+                if (onTabPointerDown) onTabPointerDown(filePath, e);
+            }}
             onMouseDown={(e) => {
                 // Middle-click closes the tab (VS Code).
                 // Handle on mousedown so it works across browsers/jsdom reliably.
@@ -803,12 +812,6 @@ const FileTabButton = React.memo(function FileTabButton({
                     e.stopPropagation();
                     onCloseFile(filePath);
                 }
-            }}
-            onDragStart={(e) => {
-                if (!canDrag) return;
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', filePath);
-                e.dataTransfer.setData('application/x-file-tab-path', filePath);
             }}
             onDragOver={(e) => {
                 if (!canDrag) return;
@@ -1167,6 +1170,91 @@ export function FileTabBar({
         setDragOver(null);
     }, [filePaths, onMoveFile]);
 
+    // Internal tab reordering uses pointer events, not HTML5 drag-and-drop: the
+    // HTML5 pipeline runs the OS drag loop, which does not deliver dragover/drop
+    // back to the page inside the app window (see AGENTS.md). The HTML5 dragover/
+    // drop handlers on each tab stay only for drags from OUTSIDE the page —
+    // those traverse the OS loop and do arrive.
+    const tabDragRef = useRef<{ fromPath: string; pointerId: number; startX: number; startY: number; started: boolean } | null>(null);
+    const tabDragCancelRef = useRef<(() => void) | null>(null);
+    // A pointer drag that releases over its own tab still produces a DOM click
+    // (the HTML5 drag never did); swallow exactly that one selection.
+    const suppressTabClickRef = useRef(false);
+    const handleTabSelect = useCallback((selectPath: string) => {
+        if (suppressTabClickRef.current) return;
+        onSelectFile(selectPath);
+    }, [onSelectFile]);
+
+    const beginTabDrag = useCallback((fromPath: string, event: React.PointerEvent<HTMLButtonElement>) => {
+        if (!onMoveFile || event.button !== 0 || tabDragRef.current) return;
+        if (event.target instanceof Element && event.target.closest('[data-testid="file-tab-close"]')) return;
+        const pointerId = event.pointerId;
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const state = { fromPath, pointerId, startX, startY, started: false };
+        const resolveHover = (ev: PointerEvent): { path: string; placeAfter: boolean } | null => {
+            const sideOf = (tab: Element): { path: string; placeAfter: boolean } | null => {
+                const path = tab.getAttribute('data-file-path');
+                if (!path) return null;
+                const rect = tab.getBoundingClientRect();
+                return { path, placeAfter: ev.clientX > rect.left + rect.width / 2 };
+            };
+            const direct = ev.target instanceof Element ? ev.target.closest('[data-file-path]') : null;
+            if (direct) return sideOf(direct);
+            const probe = document.elementFromPoint?.(ev.clientX, ev.clientY) ?? null;
+            const viaPoint = probe instanceof Element ? probe.closest('[data-file-path]') : null;
+            return viaPoint ? sideOf(viaPoint) : null;
+        };
+        const teardown = () => {
+            if (tabDragRef.current === state) tabDragRef.current = null;
+            tabDragCancelRef.current = null;
+            document.body.classList.remove('ftb--dragging');
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onCancel);
+            window.removeEventListener('blur', onCancel);
+            window.removeEventListener('keydown', onKeyDown, true);
+        };
+        const onMove = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return;
+            if (!state.started) {
+                if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) < TAB_DRAG_THRESHOLD_PX) return;
+                state.started = true;
+                document.body.classList.add('ftb--dragging');
+            }
+            const hover = resolveHover(ev);
+            handleDragStateChange(hover ? hover.path : null, hover ? hover.placeAfter : false);
+        };
+        const onUp = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return;
+            teardown();
+            if (state.started) {
+                suppressTabClickRef.current = true;
+                window.setTimeout(() => { suppressTabClickRef.current = false; }, 0);
+                const hover = resolveHover(ev);
+                if (hover && hover.path !== fromPath) handleDropOnTab(fromPath, hover.path, hover.placeAfter);
+            }
+            handleDragStateChange(null, false);
+        };
+        const onCancel = () => {
+            teardown();
+            handleDragStateChange(null, false);
+        };
+        const onKeyDown = (ev: KeyboardEvent) => {
+            if (ev.key !== 'Escape') return;
+            onCancel();
+        };
+        tabDragRef.current = state;
+        tabDragCancelRef.current = onCancel;
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+        window.addEventListener('blur', onCancel);
+        window.addEventListener('keydown', onKeyDown, true);
+    }, [handleDragStateChange, handleDropOnTab, onMoveFile]);
+
+    useEffect(() => () => { tabDragCancelRef.current?.(); }, []);
+
     const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
         if (filePaths.length === 0) return;
 
@@ -1350,13 +1438,14 @@ export function FileTabBar({
                                 isActive={highlightActiveFile && filePath === activeFilePath}
                                 isPinned={pinnedSet.has(filePath)}
                                 theme={theme}
-                                onSelectFile={onSelectFile}
+                                onSelectFile={handleTabSelect}
                                 onCloseFile={onCloseFile}
                                 onContextMenu={handleContextMenu}
                                 canDrag={Boolean(onMoveFile)}
                                 dragOverSide={overSide}
                                 onDragStateChange={handleDragStateChange}
                                 onDropOnTab={onMoveFile ? handleDropOnTab : undefined}
+                                onTabPointerDown={onMoveFile ? beginTabDrag : undefined}
                                 cloudMode={cloudMode}
                             />
                         );

@@ -936,6 +936,9 @@ export function normalizeTaskFolderOrder(order: readonly unknown[]): MovableTask
     return next;
 }
 
+/** Pointer-drag start threshold for folder reordering: a plain click must not drag. */
+export const FOLDER_DRAG_THRESHOLD_PX = 6;
+
 /** Move one folder onto another. Archive stays last and cannot be reordered. */
 export function reorderTaskListFolders(
     order: readonly TaskListFolderKind[],
@@ -3891,6 +3894,9 @@ export const SidebarTaskManagement = memo(({
     const folderDragKindRef = useRef<TaskListFolderKind | null>(null);
     const folderDidDragRef = useRef(false);
     const folderDropTargetRef = useRef<HTMLElement | null>(null);
+    const folderPointerDragRef = useRef<{ from: TaskListFolderKind; pointerId: number; startX: number; startY: number; started: boolean } | null>(null);
+    const folderPointerCancelRef = useRef<(() => void) | null>(null);
+    useEffect(() => () => { folderPointerCancelRef.current?.(); }, []);
     const clearFolderDropMarks = () => {
         folderDropTargetRef.current?.removeAttribute('data-folder-drop-target');
         folderDropTargetRef.current = null;
@@ -3909,6 +3915,89 @@ export const SidebarTaskManagement = memo(({
             writeTaskFolderOrder(next);
             return next;
         });
+    };
+    // Folder reordering uses pointer events, not HTML5 drag-and-drop: the HTML5
+    // pipeline runs the OS drag loop, which does not deliver dragover/drop back
+    // to the page inside the app window (see AGENTS.md).
+    const beginFolderDrag = (from: TaskListFolderKind | 'recent', event: React.PointerEvent<HTMLElement>) => {
+        if (remoteRef.current.selected || event.button !== 0 || folderPointerDragRef.current) return;
+        if (from === 'archive' || from === 'recent' || taskFolders.filter(item => item.kind !== 'archive').length <= 1) return;
+        const pointerId = event.pointerId;
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const state = { from, pointerId, startX, startY, started: false };
+        const canDropOn = (kind: TaskListFolderKind | 'recent'): kind is TaskListFolderKind =>
+            kind !== 'archive' && kind !== 'recent' && from !== kind;
+        const resolveTarget = (ev: PointerEvent): { kind: TaskListFolderKind | 'recent'; el: Element } | null => {
+            const direct = ev.target instanceof Element ? ev.target.closest('[data-folder-kind]') : null;
+            const probeEl = direct ?? (document.elementFromPoint
+                ? (document.elementFromPoint(ev.clientX, ev.clientY) as Element | null)?.closest('[data-folder-kind]') ?? null
+                : null);
+            if (!(probeEl instanceof Element)) return null;
+            // The recent pseudo-folder also stamps data-folder-kind; canDropOn
+            // rejects it before any commit.
+            const kind = probeEl.getAttribute('data-folder-kind') as (TaskListFolderKind | 'recent') | null;
+            return kind ? { kind, el: probeEl } : null;
+        };
+        const teardown = () => {
+            if (folderPointerDragRef.current === state) folderPointerDragRef.current = null;
+            folderPointerCancelRef.current = null;
+            document.body.classList.remove('stsm--dragging');
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onCancel);
+            window.removeEventListener('blur', onCancel);
+            window.removeEventListener('keydown', onKeyDown, true);
+        };
+        const onMove = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return;
+            if (!state.started) {
+                if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) < FOLDER_DRAG_THRESHOLD_PX) return;
+                state.started = true;
+                document.body.classList.add('stsm--dragging');
+                folderDragKindRef.current = state.from;
+                // Swallow the trailing click of this gesture (toggleVisibleTaskFolder).
+                folderDidDragRef.current = true;
+            }
+            const hover = resolveTarget(ev);
+            if (hover && canDropOn(hover.kind)) {
+                // canDropOn already passed, so hover.kind is movable; the wide
+                // order view only widens what indexOf may look up.
+                const order = taskFolderOrder as readonly TaskListFolderKind[];
+                const edge = order.indexOf(from) < order.indexOf(hover.kind) ? 'after' : 'before';
+                markFolderDropTarget(hover.el as HTMLElement, edge);
+            } else {
+                clearFolderDropMarks();
+            }
+        };
+        const onUp = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return;
+            teardown();
+            const settleClick = () => { window.setTimeout(() => { folderDidDragRef.current = false; }, 0); };
+            if (!state.started) return;
+            const hover = resolveTarget(ev);
+            if (hover && canDropOn(hover.kind)) commitFolderDrag(state.from, hover.kind);
+            folderDragKindRef.current = null;
+            clearFolderDropMarks();
+            settleClick();
+        };
+        const onCancel = () => {
+            teardown();
+            folderDragKindRef.current = null;
+            clearFolderDropMarks();
+            window.setTimeout(() => { folderDidDragRef.current = false; }, 0);
+        };
+        const onKeyDown = (ev: KeyboardEvent) => {
+            if (ev.key !== 'Escape') return;
+            onCancel();
+        };
+        folderPointerDragRef.current = state;
+        folderPointerCancelRef.current = onCancel;
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+        window.addEventListener('blur', onCancel);
+        window.addEventListener('keydown', onKeyDown, true);
     };
     const pinWorkdirFolder = (kind: TaskListFolderKind, directoryKey: string) => {
         if (remoteRef.current.selected) {
@@ -6460,55 +6549,19 @@ export const SidebarTaskManagement = memo(({
                 key={folder.kind}
                 className="stsm-task-folder"
                 data-testid={`task-folder-${folder.kind}`}
+                data-folder-kind={folder.kind}
                 data-expanded={folderExpanded ? 'true' : 'false'}
                 aria-label={folderLabel}
-                onDragOver={e => {
-                    const from = folderDragKindRef.current;
-                    if (!from || from === 'archive' || folder.kind === 'archive' || folder.kind === 'recent' || from === folder.kind) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-                    const edge = taskFolderOrder.indexOf(from) < taskFolderOrder.indexOf(folder.kind) ? 'after' : 'before';
-                    markFolderDropTarget(e.currentTarget, edge);
-                }}
-                onDragLeave={e => {
-                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
-                    if (folderDropTargetRef.current === e.currentTarget) clearFolderDropMarks();
-                }}
-                onDrop={e => {
-                    const from = folderDragKindRef.current;
-                    if (!from || from === 'archive' || folder.kind === 'archive' || folder.kind === 'recent') return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    folderDragKindRef.current = null;
-                    clearFolderDropMarks();
-                    commitFolderDrag(from, folder.kind);
-                }}
             >
             <div
                 role="button"
                 tabIndex={0}
                 className={`stsm-task-folder__head stsm-task-folder__toggle${folderCanDrag ? ' is-draggable' : ''}`}
                 data-testid={`task-folder-toggle-${folder.kind}`}
-                draggable={folderCanDrag}
                 aria-expanded={folderExpanded}
                 aria-controls={`task-folder-items-${folder.kind}`}
                 title={folderTitle}
-                onDragStart={e => {
-                    if (!folderCanDrag || folder.kind === 'recent') { e.preventDefault(); return; }
-                    e.stopPropagation();
-                    folderDidDragRef.current = true;
-                    folderDragKindRef.current = folder.kind;
-                    if (e.dataTransfer) {
-                        e.dataTransfer.effectAllowed = 'move';
-                        try { e.dataTransfer.setData('text/plain', `folder:${folder.kind}`); } catch { /* Some hosts reject custom payloads. */ }
-                    }
-                }}
-                onDragEnd={() => {
-                    folderDragKindRef.current = null;
-                    clearFolderDropMarks();
-                    window.setTimeout(() => { folderDidDragRef.current = false; }, 0);
-                }}
+                onPointerDown={e => beginFolderDrag(folder.kind, e)}
                 onClick={() => { if (folder.kind === 'recent') toggleRecentFolder(); else toggleVisibleTaskFolder(folder.kind); }}
                 onKeyDown={e => {
                     if (e.key !== 'Enter' && e.key !== ' ') return;

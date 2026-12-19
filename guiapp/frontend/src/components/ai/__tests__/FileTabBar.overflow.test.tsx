@@ -551,6 +551,117 @@ describe('FileTabBar overflow management', () => {
         expect(typeof toIndex).toBe('number');
     });
 
+    it('reorders tabs with a pointer drag', () => {
+        mockResizeObserver(800);
+
+        const onMove = vi.fn();
+        render(
+            <FileTabBar
+                files={makeFiles(['/src/a.ts', '/src/b.ts', '/src/c.ts'])}
+                activeFilePath="/src/a.ts"
+                onSelectFile={vi.fn()}
+                onMoveFile={onMove}
+                theme={lightTheme}
+            />,
+        );
+
+        const tabs = screen.getAllByTestId('file-tab');
+        const source = tabs[0];
+        const target = tabs[2];
+        const rect = { left: 100, width: 100, top: 0, height: 30, right: 200, bottom: 30, x: 100, y: 0, toJSON: () => ({}) };
+        vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(rect as DOMRect);
+
+        fireEvent.pointerDown(source, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(target, { pointerId: 1, clientX: 180, clientY: 10 });
+        expect(target.getAttribute('data-drag-over')).toBe('after');
+
+        fireEvent.pointerUp(target, { pointerId: 1, clientX: 180, clientY: 10 });
+
+        expect(onMove).toHaveBeenCalledTimes(1);
+        const [fromPath, toIndex] = onMove.mock.calls[0];
+        expect(fromPath).toBe('/src/a.ts');
+        expect(typeof toIndex).toBe('number');
+        expect(document.body.classList.contains('ftb--dragging')).toBe(false);
+        expect(document.querySelector('[data-drag-over]')).toBeNull();
+    });
+
+    it('keeps a plain tab click from dragging or moving', () => {
+        mockResizeObserver(800);
+
+        const onMove = vi.fn();
+        const onSelect = vi.fn();
+        render(
+            <FileTabBar
+                files={makeFiles(['/src/a.ts', '/src/b.ts'])}
+                activeFilePath="/src/a.ts"
+                onSelectFile={onSelect}
+                onMoveFile={onMove}
+                theme={lightTheme}
+            />,
+        );
+
+        const tab = screen.getAllByTestId('file-tab')[1];
+        fireEvent.pointerDown(tab, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerUp(tab, { pointerId: 1, clientX: 9, clientY: 9 });
+
+        expect(onMove).not.toHaveBeenCalled();
+        // The click that follows a plain press still selects the tab.
+        fireEvent.click(tab);
+        expect(onSelect).toHaveBeenCalledWith('/src/b.ts');
+    });
+
+    it('suppresses the click that follows a released drag on its own tab', () => {
+        mockResizeObserver(800);
+
+        const onMove = vi.fn();
+        const onSelect = vi.fn();
+        render(
+            <FileTabBar
+                files={makeFiles(['/src/a.ts', '/src/b.ts'])}
+                activeFilePath="/src/a.ts"
+                onSelectFile={onSelect}
+                onMoveFile={onMove}
+                theme={lightTheme}
+            />,
+        );
+
+        const tab = screen.getAllByTestId('file-tab')[0];
+        fireEvent.pointerDown(tab, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(tab, { pointerId: 1, clientX: 30, clientY: 40 });
+        fireEvent.pointerUp(tab, { pointerId: 1, clientX: 30, clientY: 40 });
+
+        expect(onMove).not.toHaveBeenCalled();
+        // The drag released over the source tab: the trailing DOM click must
+        // not select it (an HTML5 drag never produced a click either).
+        fireEvent.click(tab);
+        expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it('cancels a tab drag on Escape', () => {
+        mockResizeObserver(800);
+
+        const onMove = vi.fn();
+        render(
+            <FileTabBar
+                files={makeFiles(['/src/a.ts', '/src/b.ts', '/src/c.ts'])}
+                activeFilePath="/src/a.ts"
+                onSelectFile={vi.fn()}
+                onMoveFile={onMove}
+                theme={lightTheme}
+            />,
+        );
+
+        const tabs = screen.getAllByTestId('file-tab');
+        fireEvent.pointerDown(tabs[0], { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(tabs[2], { pointerId: 1, clientX: 180, clientY: 10 });
+        fireEvent.keyDown(window, { key: 'Escape' });
+
+        expect(document.querySelector('[data-drag-over]')).toBeNull();
+        fireEvent.pointerUp(tabs[2], { pointerId: 1, clientX: 180, clientY: 10 });
+        expect(onMove).not.toHaveBeenCalled();
+        expect(document.body.classList.contains('ftb--dragging')).toBe(false);
+    });
+
     it('context menu exposes close others / to the right / all', () => {
         mockResizeObserver(800);
 

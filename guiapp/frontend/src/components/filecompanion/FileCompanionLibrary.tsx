@@ -865,27 +865,8 @@ export function companionLibraryNameMatch(name: string, query: string): boolean 
 // 未分类. Folder ids are fld_ plus hex, so this value cannot be a folder.
 const companionFolderUncategorized = "none";
 
-// companionLibraryDragType is the payload of a document card dragged onto a
-// folder. text/plain carries the same id with a prefix so an OS file drop,
-// which is also text, is not treated as a library row.
-export const companionLibraryDragType = "application/x-maclaw-library-item";
-const companionLibraryDragTextPrefix = "maclaw-library:";
-
-function companionDragItemID(transfer: DataTransfer | null): string {
-    if (!transfer) return "";
-    const typed = transfer.getData(companionLibraryDragType);
-    if (typed) return typed;
-    const plain = transfer.getData("text/plain");
-    return plain.startsWith(companionLibraryDragTextPrefix) ? plain.slice(companionLibraryDragTextPrefix.length) : "";
-}
-
-// A library drag is text/plain. A text field would otherwise insert that
-// payload. Fields inside a folder row are left to the row: the row files
-// the document, and the drop cancels the insert.
-function companionDragTextField(target: EventTarget | null): HTMLInputElement | HTMLTextAreaElement | null {
-    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return target;
-    return null;
-}
+// Pointer-drag start threshold for library cards: a plain click must not drag.
+const LIBRARY_DRAG_THRESHOLD_PX = 6;
 
 // companionFolderPathCandidates lists the spellings a catalog path key may
 // use. Go stores the Windows canonical path: backslashes and a lowercased
@@ -1977,6 +1958,11 @@ export function CompanionLibraryView({
     // The dialog that owns the in-progress drag. Text fields and folder
     // controls under it ignore the pointer until the drag ends.
     const dragRootRef = useRef<HTMLElement | null>(null);
+    // The pointer session behind the drag (see beginLibraryDrag).
+    const libraryPointerDragRef = useRef<{ id: string; pointerId: number; startX: number; startY: number; started: boolean } | null>(null);
+    const libraryPointerCancelRef = useRef<(() => void) | null>(null);
+    // The folder rail element, for the drag's edge auto-scroll.
+    const folderRailRef = useRef<HTMLDivElement | null>(null);
     // Where this gesture started. A click far from it is a text selection.
     const cardPressRef = useRef<{ x: number; y: number } | null>(null);
     // Set while a rename submit is in flight. Blur fires before the click that
@@ -2623,19 +2609,16 @@ export function CompanionLibraryView({
         dragCardRef.current = null;
         dragRootRef.current?.removeAttribute("data-library-drag");
         dragRootRef.current = null;
+        document.body.classList.remove("fcl--dragging");
     };
     // Unmount clears a drag that is still in flight. The ref follows the
-    // latest clearer, and that clearer only touches the drag refs. dragend
-    // on the window still runs when the source node is already gone, so the
-    // text fields do not stay click-through.
+    // latest clearer, and that clearer only touches the drag refs.
     const endLibraryDragRef = useRef(endLibraryDrag);
     endLibraryDragRef.current = endLibraryDrag;
     useEffect(() => {
-        const end = () => endLibraryDragRef.current();
-        window.addEventListener("dragend", end);
         return () => {
-            window.removeEventListener("dragend", end);
-            end();
+            libraryPointerCancelRef.current?.();
+            endLibraryDragRef.current();
         };
     }, []);
 
@@ -2657,48 +2640,44 @@ export function CompanionLibraryView({
         dropRowRef.current = row;
     };
 
-    const folderDrop = (key: string) => ({
-        onDragEnter: (event: React.DragEvent<HTMLDivElement>) => {
-            if (!acceptFolderDrop(key)) return;
-            event.preventDefault();
-            paintDropRow(event.currentTarget);
-        },
-        onDragOver: (event: React.DragEvent<HTMLDivElement>) => {
-            if (!acceptFolderDrop(key)) {
-                if (dropRowRef.current === event.currentTarget) paintDropRow(null);
-                return;
-            }
-            event.preventDefault();
-            event.dataTransfer.dropEffect = "move";
-            paintDropRow(event.currentTarget);
-        },
-        onDragLeave: (event: React.DragEvent<HTMLDivElement>) => {
-            const next = event.relatedTarget;
-            if (next instanceof Node && event.currentTarget.contains(next)) return;
-            if (dropRowRef.current === event.currentTarget) paintDropRow(null);
-        },
-        onDrop: (event: React.DragEvent<HTMLDivElement>) => {
-            // The payload survives dragend. A host that ends the drag before
-            // the drop still files the document.
-            const id = companionDragItemID(event.dataTransfer) || dragItemIDRef.current;
-            const next = key === "none" ? "" : key;
-            const item = id ? items.find((row) => row.id === id) : undefined;
-            const known = next === "" || folders.some((folder) => folder.id === next);
-            if (!item || !known || folderBusyRef.current || placedOf(item) === next) {
-                if (dropRowRef.current === event.currentTarget) paintDropRow(null);
-                return;
-            }
-            event.preventDefault();
-            endLibraryDrag();
-            void moveItem(item, next);
-        },
-    });
+    // Card → folder moving uses pointer events, not HTML5 drag-and-drop: the
+    // HTML5 pipeline runs the OS drag loop, which does not deliver dragover/
+    // drop back to the page inside the app window (see AGENTS.md).
+    const resolveFolderHover = (ev: {
+        target: EventTarget | null;
+        clientX: number;
+        clientY: number;
+    }): { key: string; el: HTMLElement } | null => {
+        // Mouse pointers have no implicit capture, so the move lands on the
+        // element under the cursor; elementFromPoint covers hosts that capture.
+        const direct = ev.target instanceof Element ? ev.target.closest<HTMLElement>("[data-folder-key]") : null;
+        const row = direct ?? (() => {
+            const probe = document.elementFromPoint?.(ev.clientX, ev.clientY) ?? null;
+            return probe instanceof Element ? probe.closest<HTMLElement>("[data-folder-key]") : null;
+        })();
+        if (!row) return null;
+        const key = row.getAttribute("data-folder-key");
+        return key === null ? null : { key, el: row };
+    };
 
-    // The rail scrolls on its own. Only the outer strip moves, and a folder
-    // under the pointer stays put so the drop can land on it.
-    const onFolderRailDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-        if (!dragItemIDRef.current) return;
-        const rail = event.currentTarget;
+    const commitFolderHover = (key: string) => {
+        const id = dragItemIDRef.current;
+        const next = key === "none" ? "" : key;
+        const item = id ? items.find((row) => row.id === id) : undefined;
+        const known = next === "" || folders.some((folder) => folder.id === next);
+        if (!item || !known || folderBusyRef.current || placedOf(item) === next) {
+            paintDropRow(null);
+            return;
+        }
+        endLibraryDrag();
+        void moveItem(item, next);
+    };
+
+    // The rail scrolls on its own while a drag hovers its top/bottom edge. A
+    // folder row under the pointer keeps the pointer above it (drop lands).
+    const scrollLibraryRail = (clientY: number, overRow: boolean) => {
+        const rail = folderRailRef.current;
+        if (!rail || !dragItemIDRef.current) return;
         let box = dragRailBoxRef.current;
         if (!box) {
             if (rail.scrollHeight <= rail.clientHeight + 1) {
@@ -2710,77 +2689,98 @@ export function CompanionLibraryView({
             dragRailBoxRef.current = box;
         }
         if (box === "short") return;
-        const fromTop = event.clientY - box.top;
-        const fromBottom = box.bottom - event.clientY;
+        const fromTop = clientY - box.top;
+        const fromBottom = box.bottom - clientY;
         const edge = 18;
         let dir = 0;
         if (fromTop >= 0 && fromTop < edge) dir = -1;
         else if (fromBottom >= 0 && fromBottom < edge) dir = 1;
         if (!dir) return;
-        const overRow = event.target instanceof Element && !!event.target.closest(".file-companion-folder-row");
         if (overRow && (dir < 0 ? fromTop > 8 : fromBottom > 8)) return;
-        const now = event.timeStamp || performance.now();
+        const now = performance.now();
         const prev = dragScrollRef.current;
         if (prev.dir === dir && now - prev.at < 70) return;
         dragScrollRef.current = { at: now, dir };
         rail.scrollTop += dir * 8;
     };
-    // Blink takes the drag-image bitmap when dragstart returns. The card stays
-    // painted through that snapshot. The fade waits until the next turn, and
-    // the inline visibility is cleared when the drag ends.
+
     const beginLibraryDrag = (
-        event: React.DragEvent<HTMLElement>,
+        event: React.PointerEvent<HTMLElement>,
         item: CompanionLibraryItem,
         canDrag: boolean,
     ) => {
-        if (!canDrag) {
-            event.preventDefault();
-            return;
-        }
-        // text/plain is the payload every webview accepts.
-        // The custom type is optional and is what drop reads first.
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", companionLibraryDragTextPrefix + item.id);
-        try {
-            event.dataTransfer.setData(companionLibraryDragType, item.id);
-        } catch {
-            // A host that rejects a custom type still has the prefixed text.
-        }
-        dragItemIDRef.current = item.id;
-        dragFolderRef.current = placedOf(item);
-        const card = event.currentTarget.closest(".file-companion-project");
-        if (!(card instanceof HTMLElement)) return;
-        const previous = dragCardRef.current;
-        if (previous && previous !== card) {
-            previous.removeAttribute("data-dragging");
-            previous.style.contentVisibility = "";
-        }
-        dragCardRef.current = card;
-        card.style.contentVisibility = "visible";
-        const root = event.currentTarget.closest(".file-companion-library-dialog");
-        if (root instanceof HTMLElement) {
-            dragRootRef.current = root;
-            root.setAttribute("data-library-drag", "true");
-        }
-        const rect = card.getBoundingClientRect();
-        const rawX = event.clientX - rect.left;
-        const rawY = event.clientY - rect.top;
-        const hotX = Number.isFinite(rawX) ? rawX : 16;
-        const hotY = Number.isFinite(rawY) ? rawY : 16;
-        try {
-            // The hotspot is where the pointer grabbed the card. A fixed
-            // corner makes the ghost jump up to the title.
-            event.dataTransfer.setDragImage(
-                card,
-                Math.max(0, Math.min(rect.width > 0 ? rect.width : hotX, hotX)),
-                Math.max(0, Math.min(rect.height > 0 ? rect.height : hotY, hotY)),
-            );
-        } catch {
-            // The dragged node stays the ghost.
-        }
-        queueMicrotask(() => {
-            if (dragCardRef.current === card) card.setAttribute("data-dragging", "true");
-        });
+        if (!canDrag || event.button !== 0 || libraryPointerDragRef.current) return;
+        const pointerId = event.pointerId;
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const state = { id: item.id, pointerId, startX, startY, started: false };
+        const handle = event.currentTarget;
+        const teardown = () => {
+            if (libraryPointerDragRef.current === state) libraryPointerDragRef.current = null;
+            libraryPointerCancelRef.current = null;
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onCancel);
+            window.removeEventListener("blur", onCancel);
+            window.removeEventListener("keydown", onKeyDown, true);
+        };
+        const onMove = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return;
+            if (!state.started) {
+                if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) < LIBRARY_DRAG_THRESHOLD_PX) return;
+                state.started = true;
+                document.body.classList.add("fcl--dragging");
+                dragItemIDRef.current = item.id;
+                dragFolderRef.current = placedOf(item);
+                const card = handle.closest(".file-companion-project");
+                if (card instanceof HTMLElement) {
+                    const previous = dragCardRef.current;
+                    if (previous && previous !== card) {
+                        previous.removeAttribute("data-dragging");
+                        previous.style.contentVisibility = "";
+                    }
+                    dragCardRef.current = card;
+                    card.style.contentVisibility = "visible";
+                    card.setAttribute("data-dragging", "true");
+                }
+                const root = handle.closest(".file-companion-library-dialog");
+                if (root instanceof HTMLElement) {
+                    dragRootRef.current = root;
+                    root.setAttribute("data-library-drag", "true");
+                }
+            }
+            const hover = resolveFolderHover(ev);
+            if (hover && acceptFolderDrop(hover.key)) paintDropRow(hover.el);
+            else paintDropRow(null);
+            scrollLibraryRail(ev.clientY, !!hover);
+        };
+        const onUp = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return;
+            const started = state.started;
+            teardown();
+            if (!started) return;
+            const hover = resolveFolderHover(ev);
+            if (hover && acceptFolderDrop(hover.key)) {
+                commitFolderHover(hover.key);
+                return;
+            }
+            endLibraryDrag();
+        };
+        const onCancel = () => {
+            teardown();
+            endLibraryDrag();
+        };
+        const onKeyDown = (ev: KeyboardEvent) => {
+            if (ev.key !== "Escape") return;
+            onCancel();
+        };
+        libraryPointerDragRef.current = state;
+        libraryPointerCancelRef.current = onCancel;
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onCancel);
+        window.addEventListener("blur", onCancel);
+        window.addEventListener("keydown", onKeyDown, true);
     };
     // Live shares this person still publishes, grouped by file. A second
     // audience is another link, so one path can hold more than one row.
@@ -2875,10 +2875,9 @@ export function CompanionLibraryView({
                     <div
                         className="file-companion-project-drag"
                         data-testid={`file-companion-library-drag-${item.id}`}
-                        draggable={canDrag}
+                        data-can-drag={canDrag ? undefined : "false"}
                         title={cs("拖到左侧文件夹以分类")}
-                        onDragStart={(event) => beginLibraryDrag(event, item, canDrag)}
-                        onDragEnd={() => endLibraryDragRef.current()}
+                        onPointerDown={(event) => beginLibraryDrag(event, item, canDrag)}
                     >
                         <span className="file-companion-project-grip" aria-hidden="true" />
                         {kind}
@@ -3069,19 +3068,6 @@ export function CompanionLibraryView({
             <div
                 className="file-companion-dialog-card file-companion-library-dialog"
                 ref={cardRef}
-                onDragOver={(event) => {
-                    const field = companionDragTextField(event.target);
-                    if (!field || field.closest(".file-companion-folder-row")) return;
-                    if (!dragItemIDRef.current && !companionDragItemID(event.dataTransfer)) return;
-                    event.preventDefault();
-                    event.dataTransfer.dropEffect = "none";
-                }}
-                onDrop={(event) => {
-                    const field = companionDragTextField(event.target);
-                    if (!field) return;
-                    if (!dragItemIDRef.current && !companionDragItemID(event.dataTransfer)) return;
-                    event.preventDefault();
-                }}
             >
                 <header className="file-companion-dialog-head">
                     <div className="file-companion-dialog-heading">
@@ -3161,10 +3147,11 @@ export function CompanionLibraryView({
                             role="tree"
                             aria-label={cs("文件夹")}
                             data-testid="file-companion-library-folders"
-                            onDragOver={onFolderRailDragOver}
+                            ref={folderRailRef}
                         >
                             <FolderTreeRow
                                 testId="file-companion-folder-all"
+                                folderKey=""
                                 label={cs("全部")}
                                 count={countOf("")}
                                 selected={selectedFolder === ""}
@@ -3172,15 +3159,15 @@ export function CompanionLibraryView({
                             />
                             <FolderTreeRow
                                 testId="file-companion-folder-none"
+                                folderKey="none"
                                 label={cs("未分类")}
                                 count={countOf("none")}
                                 selected={selectedFolder === "none"}
                                 onSelect={() => setSelectedFolder("none")}
-                                drop={folderDrop("none")}
                                 trail={defaultButton("", "file-companion-folder-default-none")}
                             />
                             {folders.map((folder) => (
-                                <div key={folder.id} className="file-companion-folder-row" role="treeitem" aria-selected={selectedFolder === folder.id} aria-level={1} {...folderDrop(folder.id)}>
+                                <div key={folder.id} className="file-companion-folder-row" role="treeitem" aria-selected={selectedFolder === folder.id} aria-level={1} data-folder-key={folder.id}>
                                     {editingID === folder.id ? (
                                         <form
                                             className="file-companion-folder-rename"
@@ -3382,28 +3369,24 @@ function companionLibraryEmptyLabel(query: string, selectedFolder: string, sourc
 
 function FolderTreeRow({
     testId,
+    folderKey,
     label,
     count,
     selected,
     onSelect,
-    drop,
     trail,
 }: {
     testId: string;
+    /** "" for 全部, "none" for 未分类, or the folder id. The pointer drag resolves rows by it. */
+    folderKey: string;
     label: string;
     count: number;
     selected: boolean;
     onSelect: () => void;
     trail?: React.ReactNode;
-    drop?: {
-        onDragEnter: (event: React.DragEvent<HTMLDivElement>) => void;
-        onDragOver: (event: React.DragEvent<HTMLDivElement>) => void;
-        onDragLeave: (event: React.DragEvent<HTMLDivElement>) => void;
-        onDrop: (event: React.DragEvent<HTMLDivElement>) => void;
-    };
 }) {
     return (
-        <div className="file-companion-folder-row" role="treeitem" aria-selected={selected} aria-level={1} {...drop}>
+        <div className="file-companion-folder-row" role="treeitem" aria-selected={selected} aria-level={1} data-folder-key={folderKey}>
             <button type="button" className="file-companion-folder-name" data-testid={testId} onClick={onSelect}>
                 <span>{label}</span>
             </button>

@@ -7617,7 +7617,7 @@ describe('task list folders', () => {
         expect(within(codingFolder).getByText('Remote fix')).toBeTruthy();
         expect(session.querySelector('.stsm-task-folder__icon')).toBeTruthy();
         expect(session.querySelector('.stsm-task-folder__grip')).toBeNull();
-        expect(screen.getByTestId('task-folder-toggle-session').getAttribute('draggable')).toBe('true');
+        expect(screen.getByTestId('task-folder-toggle-session').classList.contains('is-draggable')).toBe(true);
         const folderCss = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
         expect(folderCss).not.toMatch(/\.stsm-task-folder__grip/);
         expect(folderCss).toMatch(/\[data-folder-drop-target='before'\] > \.stsm-task-folder__head \{[^}]*box-shadow: inset 0 2px 0/);
@@ -7640,10 +7640,10 @@ describe('task list folders', () => {
         renderTaskManagement({ tasks: [chat, coding] });
         expect(folderOrder()).toEqual(['task-folder-session', 'task-folder-coding']);
 
-        fireEvent.dragStart(screen.getByTestId('task-folder-toggle-coding'));
-        fireEvent.dragOver(screen.getByTestId('task-folder-session'));
+        fireEvent.pointerDown(screen.getByTestId('task-folder-toggle-coding'), { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(screen.getByTestId('task-folder-session'), { pointerId: 1, clientX: 30, clientY: 60 });
         expect(screen.getByTestId('task-folder-session').getAttribute('data-folder-drop-target')).toBe('before');
-        fireEvent.drop(screen.getByTestId('task-folder-session'));
+        fireEvent.pointerUp(screen.getByTestId('task-folder-session'), { pointerId: 1, clientX: 30, clientY: 60 });
 
         expect(folderOrder()).toEqual(['task-folder-coding', 'task-folder-session']);
         expect(screen.getByTestId('task-folder-coding').getAttribute('data-expanded')).toBe('true');
@@ -7657,10 +7657,23 @@ describe('task list folders', () => {
         expect(folderOrder()).toEqual(['task-folder-coding', 'task-folder-session']);
     });
 
+    it('keeps a plain click on a folder head from dragging or reordering', () => {
+        renderTaskManagement({ tasks: [chat, coding] });
+
+        const toggle = screen.getByTestId('task-folder-toggle-coding');
+        fireEvent.pointerDown(toggle, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerUp(toggle, { pointerId: 1, clientX: 9, clientY: 9 });
+        fireEvent.click(toggle);
+
+        expect(folderOrder()).toEqual(['task-folder-session', 'task-folder-coding']);
+        // A plain click toggles the folder (the drag never armed).
+        expect(screen.getByTestId('task-folder-coding').getAttribute('data-expanded')).toBe('false');
+    });
+
     it('does not drag a folder when it is the only one', () => {
         renderTaskManagement({ tasks: [chat] });
         expect(screen.queryByTestId('task-folder-coding')).toBeNull();
-        expect(screen.getByTestId('task-folder-toggle-session').getAttribute('draggable')).toBe('false');
+        expect(screen.getByTestId('task-folder-toggle-session').classList.contains('is-draggable')).toBe(false);
         expect(screen.getByTestId('task-folder-toggle-session').querySelector('.stsm-task-folder__grip')).toBeNull();
         fireEvent.keyDown(screen.getByTestId('task-folder-toggle-session'), { key: 'Enter' });
         expect(screen.getByTestId('task-folder-session').getAttribute('data-expanded')).toBe('false');
@@ -7720,8 +7733,8 @@ describe('task list folders', () => {
 
     it('marks a downward folder drop on the far side of the target', () => {
         renderTaskManagement({ tasks: [chat, coding] });
-        fireEvent.dragStart(screen.getByTestId('task-folder-toggle-session'));
-        fireEvent.dragOver(screen.getByTestId('task-folder-coding'));
+        fireEvent.pointerDown(screen.getByTestId('task-folder-toggle-session'), { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(screen.getByTestId('task-folder-coding'), { pointerId: 1, clientX: 30, clientY: 60 });
         expect(screen.getByTestId('task-folder-coding').getAttribute('data-folder-drop-target')).toBe('after');
     });
 
@@ -8076,7 +8089,7 @@ describe('task list folders', () => {
         expect(within(archive).getByText('归档')).toBeTruthy();
         expect(archive.querySelector('.stsm-task-folder__count')?.textContent).toBe('1');
         expect(folderOrder()).toEqual(['task-folder-session', 'task-folder-coding', 'task-folder-archive']);
-        expect(screen.getByTestId('task-folder-toggle-archive').getAttribute('draggable')).toBe('false');
+        expect(screen.getByTestId('task-folder-toggle-archive').classList.contains('is-draggable')).toBe(false);
         expect(JSON.parse(localStorage.getItem(TASK_ARCHIVE_STORAGE_KEY) || '[]')).toEqual([taskOrderKey(coding)]);
         expect(JSON.parse(localStorage.getItem(TASK_FOLDER_ORDER_STORAGE_KEY) || '[]')).toEqual([]);
 
@@ -8106,8 +8119,8 @@ describe('task list folders', () => {
         expect(folderOrder()).toEqual(['task-folder-session', 'task-folder-coding', 'task-folder-archive']);
         expect(screen.getByTestId('task-folder-archive').getAttribute('data-expanded')).toBe('false');
         expect(screen.queryByText('Design a site')).toBeNull();
-        expect(screen.getByTestId('task-folder-toggle-archive').getAttribute('draggable')).toBe('false');
-        expect(screen.getByTestId('task-folder-toggle-session').getAttribute('draggable')).toBe('true');
+        expect(screen.getByTestId('task-folder-toggle-archive').classList.contains('is-draggable')).toBe(false);
+        expect(screen.getByTestId('task-folder-toggle-session').classList.contains('is-draggable')).toBe(true);
 
         fireEvent.click(screen.getByTestId('task-folder-toggle-archive'));
         const archivedRow = within(screen.getByTestId('task-folder-archive')).getByText('Design a site').closest('.sidebar-task-row') as HTMLElement;
@@ -8125,20 +8138,20 @@ describe('task list folders', () => {
             orderKey: taskOrderKey(extra),
         }));
 
-        fireEvent.dragStart(screen.getByTestId('task-folder-toggle-archive'));
-        fireEvent.dragOver(screen.getByTestId('task-folder-session'));
-        fireEvent.drop(screen.getByTestId('task-folder-session'));
+        fireEvent.pointerDown(screen.getByTestId('task-folder-toggle-archive'), { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(screen.getByTestId('task-folder-session'), { pointerId: 1, clientX: 30, clientY: 60 });
+        fireEvent.pointerUp(screen.getByTestId('task-folder-session'), { pointerId: 1, clientX: 30, clientY: 60 });
         expect(folderOrder()).toEqual(['task-folder-session', 'task-folder-coding', 'task-folder-archive']);
 
-        fireEvent.dragStart(screen.getByTestId('task-folder-toggle-coding'));
-        fireEvent.dragOver(screen.getByTestId('task-folder-archive'));
+        fireEvent.pointerDown(screen.getByTestId('task-folder-toggle-coding'), { button: 0, pointerId: 2, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(screen.getByTestId('task-folder-archive'), { pointerId: 2, clientX: 30, clientY: 60 });
         expect(screen.getByTestId('task-folder-archive').hasAttribute('data-folder-drop-target')).toBe(false);
-        fireEvent.drop(screen.getByTestId('task-folder-archive'));
+        fireEvent.pointerUp(screen.getByTestId('task-folder-archive'), { pointerId: 2, clientX: 30, clientY: 60 });
         expect(folderOrder()).toEqual(['task-folder-session', 'task-folder-coding', 'task-folder-archive']);
 
-        fireEvent.dragStart(screen.getByTestId('task-folder-toggle-coding'));
-        fireEvent.dragOver(screen.getByTestId('task-folder-session'));
-        fireEvent.drop(screen.getByTestId('task-folder-session'));
+        fireEvent.pointerDown(screen.getByTestId('task-folder-toggle-coding'), { button: 0, pointerId: 3, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(screen.getByTestId('task-folder-session'), { pointerId: 3, clientX: 30, clientY: 60 });
+        fireEvent.pointerUp(screen.getByTestId('task-folder-session'), { pointerId: 3, clientX: 30, clientY: 60 });
         expect(folderOrder()).toEqual(['task-folder-coding', 'task-folder-session', 'task-folder-archive']);
         expect(JSON.parse(localStorage.getItem(TASK_FOLDER_ORDER_STORAGE_KEY) || '[]')).toEqual(['coding', 'session']);
     });

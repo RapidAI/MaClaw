@@ -29006,6 +29006,8 @@ body.web-search-config--dragging { user-select: none; cursor: grabbing; }
 .ftb-diff-stat { display: inline-flex; gap: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 16px; flex-shrink: 0; }
 .ftb-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .ftb-strip { display: flex; flex: 1; min-width: 0; overflow: hidden; align-items: stretch; }
+/* Pointer-driven tab reorder (no HTML5 drag): keep text selection out of the gesture. */
+body.ftb--dragging { user-select: none; cursor: grabbing; }
 .ftb-overflow-list { overflow-y: auto; max-height: 280px; padding: 4px 0; }
 .ftb-pin-marker { font-size: 10px; flex-shrink: 0; opacity: 0.9; }
 .ftb-ovr-textcol { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -40647,6 +40649,8 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 .stsm-task-folder[data-folder-drop-target='after'] > .stsm-task-folder__head {
   box-shadow: inset 0 -2px 0 var(--theme-primary);
 }
+/* Pointer-driven folder reorder (no HTML5 drag): keep text selection out of the gesture. */
+body.stsm--dragging { user-select: none; cursor: grabbing; }
 .stsm-task-folder__chevron {
   display: block;
   flex-shrink: 0;
@@ -44751,15 +44755,20 @@ body.companion-pdf-translation-dragging * {
   cursor: grab;
   user-select: none;
 }
-.file-companion-project-drag[draggable="false"] {
+/* The library drag handle no longer carries draggable (pointer-event drag):
+   the grab cursor comes from the class; data-can-drag="false" (an operation
+   is in flight) downgrades it to the old not-draggable cursor. */
+.file-companion-project-drag {
+  cursor: grab;
+}
+.file-companion-project-drag[data-can-drag="false"] {
   cursor: default;
 }
-.file-companion-project-drag[draggable="true"] {
-  -webkit-user-drag: element;
-}
-.file-companion-project-drag[draggable="true"]:active {
+.file-companion-project-drag:active {
   cursor: grabbing;
 }
+/* Pointer-driven library drag (no HTML5 drag): keep text selection out of the gesture. */
+body.fcl--dragging { user-select: none; cursor: grabbing; }
 .file-companion-project-grip {
   flex: 0 0 auto;
   width: 10px;

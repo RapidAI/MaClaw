@@ -3827,6 +3827,8 @@
 .ftb-diff-stat { display: inline-flex; gap: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 16px; flex-shrink: 0; }
 .ftb-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .ftb-strip { display: flex; flex: 1; min-width: 0; overflow: hidden; align-items: stretch; }
+/* Pointer-driven tab reorder (no HTML5 drag): keep text selection out of the gesture. */
+body.ftb--dragging { user-select: none; cursor: grabbing; }
 .ftb-overflow-list { overflow-y: auto; max-height: 280px; padding: 4px 0; }
 .ftb-pin-marker { font-size: 10px; flex-shrink: 0; opacity: 0.9; }
 .ftb-ovr-textcol { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }

@@ -4440,6 +4440,18 @@
   color: var(--theme-text-secondary);
   font-weight: 600;
 }
+.skydive-panel__caption {
+  margin: 0;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--theme-primary-strong, var(--theme-primary));
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .skydive-panel__hint {
   margin: -4px 0 0;
   text-align: center;
@@ -8237,6 +8249,8 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 .stsm-task-folder[data-folder-drop-target='after'] > .stsm-task-folder__head {
   box-shadow: inset 0 -2px 0 var(--theme-primary);
 }
+/* Pointer-driven folder reorder (no HTML5 drag): keep text selection out of the gesture. */
+body.stsm--dragging { user-select: none; cursor: grabbing; }
 .stsm-task-folder__chevron {
   display: block;
   flex-shrink: 0;
@@ -12341,15 +12355,20 @@ body.companion-pdf-translation-dragging * {
   cursor: grab;
   user-select: none;
 }
-.file-companion-project-drag[draggable="false"] {
+/* The library drag handle no longer carries draggable (pointer-event drag):
+   the grab cursor comes from the class; data-can-drag="false" (an operation
+   is in flight) downgrades it to the old not-draggable cursor. */
+.file-companion-project-drag {
+  cursor: grab;
+}
+.file-companion-project-drag[data-can-drag="false"] {
   cursor: default;
 }
-.file-companion-project-drag[draggable="true"] {
-  -webkit-user-drag: element;
-}
-.file-companion-project-drag[draggable="true"]:active {
+.file-companion-project-drag:active {
   cursor: grabbing;
 }
+/* Pointer-driven library drag (no HTML5 drag): keep text selection out of the gesture. */
+body.fcl--dragging { user-select: none; cursor: grabbing; }
 .file-companion-project-grip {
   flex: 0 0 auto;
   width: 10px;

@@ -202,10 +202,16 @@
   handle's arrow keys move the row (keyboard parity — `moveEngine` decides
   movability from the ref BEFORE `markEdited`, so an edge no-op must not
   dirty the saved state). The HTML5-DnD
-  holdouts (`FileTabBar` tabs, sidebar folder drag, file-companion library
-  tiles) are equally suspect in the app window; migrate them the same way when
-  a "拖动没反应" report arrives, and verify with the preview page before
-  trusting a jsdom-only pass (jsdom cannot exercise the drag pipeline).
+  holdouts are migrated to the same pointer pattern (2026-12-19):
+  `FileTabBar` tab reorder (`beginTabDrag`; the click that follows a released
+  drag is suppressed via `suppressTabClickRef`; the tabs' HTML5
+  `onDragOver/onDrop` stay ONLY for drags from OUTSIDE the page), sidebar
+  folder reorder (`beginFolderDrag` in `SidebarTaskManagement`; the trailing
+  click is swallowed through the existing `folderDidDragRef`), and
+  file-companion library cards (`beginLibraryDrag` in `FileCompanionLibrary`;
+  folder rows resolved by `data-folder-key`, rail edge-auto-scroll folded
+  into the pointer session). Verify with the preview page before trusting a
+  jsdom-only pass (jsdom cannot exercise the real drag pipeline).
 
 ## Vendored Wails runtime JS
 
@@ -761,14 +767,65 @@
   with no Go panic — Windows 10 over RDP started and immediately exited
   (2026-12-18, `e:\.maclaw`: `visualHosting=true`, assets 200, then silence).
   `framelessCornerClipActive` refuses the clip and the layered style when
-  composition hosting is on; those sessions stay square and stay up. A local
-  Win10 console has no visual hosting, so it still clips. The first-navigation
-  Hide/Show toggle must not call `handleFatalError`: production builds discard
-  that logger and then `os.Exit`, which is the same silent quit. Log the
-  HRESULT and continue. Monitor-scale detection must follow the per-window
+  composition hosting is on. Since 2026-12-19 such a window rounds itself
+  through a **DirectComposition clip on the composition root visual**
+  instead (`framelessCornerDCompActive` in the same file —
+  `IDCompositionRectangleClip` set on the root `IDCompositionVisual`,
+  `compositionHost.applyRoundedClip`), so visual-hosted sessions get
+  rounded corners back without an HWND region: no SetWindowRgn, no
+  WS_EX_LAYERED. A local Win10 console has no visual hosting, so it still
+  clips. The first-navigation Hide/Show toggle must not call
+  `handleFatalError`: production builds discard that logger and then
+  `os.Exit`, which is the same silent quit. Log the HRESULT and continue.
+  Monitor-scale detection must follow the per-window
   `WebView2CompositionHosting` flag, not only the unused app-level
   `UseVisualHosting`: leaving Edge detection on for a composition window is
   the two-writer scale path.
+- **Visual-hosted rounding (DirectComposition clip, 2026-12-19).** Applies to
+  frameless, solid-background windows with `FramelessCornerRadius > 0` when
+  `WebView2CompositionHosting` is on (guiapp passes radius 8 on Win10 and
+  visual hosting on RDP, so Win10 RDP is the path's main consumer):
+  - The window gets `WS_EX_NOREDIRECTIONBITMAP` (`framelessWindowExStyle`)
+    instead of `WS_EX_LAYERED`. With no GDI redirection surface the pixels
+    outside the clip have nothing painting them and the desktop shows through,
+    like Win11's native DWM corners.
+  - Such a window is created **without `WS_VISIBLE`** (`run()`): an
+    unredirected window visible before WebView2 presents is an empty
+    transparent hole. It is shown by the existing first-`NavigationCompleted`
+    `parent.Show()`, backed by a 3 s fallback timer in `run()` so a stalled
+    navigation cannot leave the app windowless. Only non-`Hidden` windows arm
+    the fallback.
+  - `updateFramelessCornerVisual` applies the clip in **physical pixels**
+    (client rect + `framelessCornerRadiusPhysical`); measured on a 150% DPI
+    window: a DIP-sized clip only covered the top-left 640x480 of a 960x720
+    client. Maximised/fullscreen clears the clip, minimise leaves it, restore
+    and resize converge through the same 750 ms reconciler
+    (`reconcileFramelessCornerRegion` → `updateFramelessCornerVisual`;
+    `compositionHost` de-dupes unchanged sizes; `clearRoundedClip` resets
+    the cache so a restore re-applies).
+  - **dcomp.dll overload order is NOT the SDK header's MSVC C++ order.**
+    Measured on Windows 11 26300 (and documented by mingw-w64's plain-C
+    branch of dcomp.h): every float/animation property pair has the
+    animation overload FIRST (slots 3/4 = SetOffsetX(anim)/SetOffsetX(float)
+    etc.), and on `IDCompositionVisual` `SetClip(IDCompositionClip*)` is
+    slot 13 while `SetClip(D2D_RECT_F&)` is slot 14 (the reverse of the SDK
+    header). Calling slot 14 with the clip pointer reads the clip object as a
+    rect and leaves the window blank. `IDCompositionRectangleClip` probes its
+    float base once per process (3 vs 4: calling the animation overload with
+    nil returns E_INVALIDARG, the float overload accepts 0) so either order
+    works, and the visual's SetClip slot follows the same probe (13 on the
+    animation-first layout, 14 on header order). Float args travel in XMM1
+    — the Go Windows syscall trampoline mirrors the first four words into
+    XMM0-3, so passing `math.Float32bits` as the second word is correct.
+  - Verified locally (Win11 26H2, RDP/visual hosting, probe in .scratch):
+    full-window rounded orange content with transparent corners, S_OK on every
+    composition call. **NOT yet verified on a real Windows 10 machine** — the
+    original Win10 RDP crash cannot be reproduced on Win11. If Win10 RDP still
+    misbehaves, `MACLAW_WIN10_ROUNDED_CORNERS=off` drops to square corners
+    (it zeroes the radius, which disables both paths).
+  - Tests: `TestFramelessCornerClipYieldsToVisualHosting`,
+    `TestFramelessCornerDCompRequiresRadiusAndSolidFrameless` in
+    `webview_window_windows_corners_test.go`.
 - **A region-clipped window MUST be `WS_EX_LAYERED`** (`framelessWindowExStyle`
   in `webview_window_windows.go` adds the style whenever the corner clip is
   active — frameless, solid background and `FramelessCornerRadius > 0`).
