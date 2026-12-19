@@ -25,12 +25,52 @@ var attnKTAvail = hasAVX512
 // blocks); attention units are (KV head, equal-causal-cost row chunk) so a
 // worker keeps one head's K/V in L2 while it walks consecutive 4-row tiles.
 func AttnCausalTiledKV(out, qb, kb, vb, kt []float32, seq, off, nHeads, nKV, maxWorkers int) {
+	attnCausalTiledKV(out, nil, nil, qb, kb, vb, kt, seq, off, nHeads, nKV, maxWorkers)
+}
+
+// AttnCausalTiledKVQ8 is AttnCausalTiledKV with the two-pass activation
+// quantizer fused into the P·V epilogue: every finished (row, head) outcome is
+// quantized straight into dst1/dst2 (a head is four whole 32-float quantizer
+// blocks) and the float [seq][qDim] output matrix is never written. dst1/dst2
+// come from PrepQ8ActTwoPass with K = nHeads*128. The bytes match
+// AttnCausalTiledKV followed by QuantizeQ8ActTwoPassParallel. False means this
+// build, CPU or shape cannot fuse; the caller keeps the separate phases.
+func AttnCausalTiledKVQ8(dst1, dst2 *Q8Act, qb, kb, vb, kt []float32, seq, off, nHeads, nKV, maxWorkers int) bool {
+	const headDim = 128
+	if !q8pFuseAvailable() || dst1 == nil || dst2 == nil || seq <= 0 || off < 0 ||
+		nHeads <= 0 || nKV <= 0 || nHeads%nKV != 0 {
+		return false
+	}
+	kDim := nHeads * headDim
+	if dst1.K != kDim || dst2.K != kDim || dst1.NB != nHeads*4 || dst2.NB != nHeads*4 ||
+		dst1.M < seq || dst2.M < seq ||
+		len(dst1.Q) < seq*kDim || len(dst2.Q) < seq*kDim ||
+		len(dst1.S) < seq*dst1.NB || len(dst2.S) < seq*dst2.NB ||
+		len(dst1.C) < seq*dst1.NB || len(dst2.C) < seq*dst2.NB {
+		return false
+	}
+	nPad := (off + seq + 63) &^ 63
+	if len(kt) < nKV*headDim*nPad {
+		return false
+	}
+	attnCausalTiledKV(nil, dst1, dst2, qb, kb, vb, kt, seq, off, nHeads, nKV, maxWorkers)
+	return true
+}
+
+// attnCausalTiledKV is the shared body. When dst1 is non-nil the output goes
+// through the fused Q8 two-pass quantizer and out is unused.
+func attnCausalTiledKV(out []float32, dst1, dst2 *Q8Act, qb, kb, vb, kt []float32, seq, off, nHeads, nKV, maxWorkers int) {
 	if seq <= 0 || nHeads <= 0 || nKV <= 0 || nHeads%nKV != 0 {
 		return
 	}
 	const headDim = 128
 	total := off + seq
 	qStride := nHeads * headDim
+	kDim := qStride
+	nbQ := 0
+	if dst1 != nil {
+		nbQ = dst1.NB
+	}
 	kvDim := nKV * headDim
 	group := nHeads / nKV
 	nPad := (total + 63) &^ 63
@@ -197,6 +237,21 @@ func AttnCausalTiledKV(out, qb, kb, vb, kt []float32, seq, off, nHeads, nKV, max
 						case 3:
 							p3 = p2
 						}
+					}
+					if dst1 != nil {
+						// Fused two-pass quantized epilogue: stage the R rows in
+						// obuf and write each (row, head) as four 32-float blocks.
+						attnPV4x128AVX512(&obuf[0], headDim*4, p0, p1, p2, p3, &vHead[0], kvDim*4, nMax, &invs[0])
+						for r := 0; r < R; r++ {
+							row := t0 + r
+							qOff := row*kDim + hOff
+							sOff := row*nbQ + hAll*4
+							q8pQuantizeTwoPassAVX512(&dst1.Q[qOff], &dst1.S[sOff], &dst1.C[sOff],
+								&dst2.Q[qOff], &dst2.S[sOff], &dst2.C[sOff], &obuf[r*headDim], 4)
+						}
+						continue
+					}
+					if R < 4 {
 						attnPV4x128AVX512(&obuf[0], headDim*4, p0, p1, p2, p3, &vHead[0], kvDim*4, nMax, &invs[0])
 						for r := 0; r < R; r++ {
 							copy(out[(t0+r)*qStride+hOff:(t0+r)*qStride+hOff+headDim], obuf[r*headDim:r*headDim+headDim])

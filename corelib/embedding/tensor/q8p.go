@@ -900,17 +900,41 @@ func q8pFlattenEnabled() bool { return q8pFlat }
 // disables it.
 var q8pDynamic = q8pDynamicDefault()
 
+// q8pChunkSize picks how many consecutive flat units one steal claims.
+// Consecutive units in every flat schedule are the row groups of one
+// 32-column panel (u = panel*mg + rowGroup), so a chunk of several units
+// keeps that panel's weights in L1/L2 across the row groups instead of
+// re-reading them from L3 for every unit. Short inputs fell to chunk=1 under
+// total/(nw*64) and re-read each 32-96 KiB weight panel from L3 for every
+// row group; raising a small chunk to 4 cut short-text median latency by
+// ~10% in an interleaved same-process A/B with byte-identical output. The
+// total/(nw*4) cap keeps at least four chunks per worker so the split stays
+// balanced (chunk 5+ measured slower again).
+func q8pChunkSize(total, nw int) int {
+	chunk := total / (nw * 64)
+	if chunk < 1 {
+		chunk = 1
+	}
+	if chunk < 4 {
+		if mc := total / (nw * 4); chunk < mc {
+			chunk = 4
+			if chunk > mc {
+				chunk = mc
+			}
+		}
+	}
+	return chunk
+}
+
 func q8pParallel(total, nw int, run func(ps, pe int)) {
 	if !q8pDynamic || nw <= 1 || total < 2*nw {
 		parallelRangesWithWorkers(total, nw, run)
 		return
 	}
-	// Small chunks (total/(nw*64)) keep the tail of the schedule under one
-	// chunk's work; weight panels stay in L2 across neighboring chunks.
-	chunk := total / (nw * 64)
-	if chunk < 1 {
-		chunk = 1
-	}
+	// q8pChunkSize keeps the schedule tail under one chunk while giving
+	// short inputs a few row groups per steal so a weight panel stays in
+	// L1/L2 across them.
+	chunk := q8pChunkSize(total, nw)
 	var next atomic.Int64
 	ParallelRangesN(nw, func() {
 		for {

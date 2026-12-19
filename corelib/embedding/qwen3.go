@@ -138,6 +138,7 @@ type qwen3Scratch struct {
 	gate, up                       []float32
 	scores                         []float32
 	act, act2                      tensor.Q8Act // Q8P quantized activations (reused per matmul input)
+	ffnAct, ffnAct2                tensor.Q8Act // Q8P FFN output activations (fused gate/up+SiLU block)
 	resid                          []float32    // Q8P two-pass residual scratch (lazily grown)
 	kt                             []float32    // transposed-K attention workspace (lazily grown)
 }
@@ -815,6 +816,13 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 			tensor.ParallelRangesSteal(mr, maxWorkers, f)
 		}
 		half := hp.HeadDim / 2
+		// Long query runs write the attention output straight as two-pass
+		// activations when the tiled kernel's fused epilogue exists: the float
+		// attention matrix and the separate quantize phase disappear. The short
+		// per-row path keeps the separate quantizer (measured slower inline).
+		fusedAttnQ := tp.o && qwen3FusedQuant && qwen3FusedAttnQ && seq >= qwen3AttnTiledMinSeq &&
+			tensor.AttnQ8TwoPassAvailable() && tensor.AttnKTAvailable() &&
+			qwen3AttnTile && qwen3AttnTiled && !tensor.AttnTile4Available()
 		for li := range q.layers {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -850,20 +858,32 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 				capture.v[li] = append([]float32(nil), vb...)
 			}
 			xl, attnL, normedL, gateL, upL := x, attn, normed, gate, up
-			if li == len(q.layers)-1 && seq > 1 && qwen3PruneLast && rowSum == nil {
-				// Last layer: K/V of every row are done; only the final row
-				// feeds the pooled embedding, so attention, Wo and the FFN
-				// run on that row alone (per-row results are unchanged).
-				t := seq - 1
-				qwen3RunAttention(s, attn[:qDim], qb[t*qDim:], kAll, vAll, 1, P+t, hp.NHeads, hp.NKVHeads, hp.HeadDim, maxWorkers)
-				mr = 1
-				xl = x[t*dim : seq*dim]
-				attnL, normedL, gateL, upL = attn[:qDim], normed[:dim], gate[:ffDim], up[:ffDim]
-			} else {
-				qwen3RunAttention(s, attn, qb, kAll, vAll, seq, P, hp.NHeads, hp.NKVHeads, hp.HeadDim, maxWorkers)
+			pruneLast := li == len(q.layers)-1 && seq > 1 && qwen3PruneLast && rowSum == nil
+			var a2o *tensor.Q8Act
+			if fusedAttnQ && !pruneLast &&
+				tensor.PrepQ8ActTwoPass(act, &s.act2, seq, qDim) &&
+				qwen3RunAttentionQ8(s, act, &s.act2, qb, kAll, vAll, seq, P, hp.NHeads, hp.NKVHeads, hp.HeadDim, maxWorkers) {
+				a2o = &s.act2
+			}
+			if a2o == nil {
+				if pruneLast {
+					// Last layer: K/V of every row are done; only the final row
+					// feeds the pooled embedding, so attention, Wo and the FFN
+					// run on that row alone (per-row results are unchanged).
+					t := seq - 1
+					qwen3RunAttention(s, attn[:qDim], qb[t*qDim:], kAll, vAll, 1, P+t, hp.NHeads, hp.NKVHeads, hp.HeadDim, maxWorkers)
+					mr = 1
+					xl = x[t*dim : seq*dim]
+					attnL, normedL, gateL, upL = attn[:qDim], normed[:dim], gate[:ffDim], up[:ffDim]
+				} else {
+					qwen3RunAttention(s, attn, qb, kAll, vAll, seq, P, hp.NHeads, hp.NKVHeads, hp.HeadDim, maxWorkers)
+				}
 			}
 			x, attn, normed, gate, up := xl, attnL, normedL, gateL, upL
-			a2 = quant(attn, qDim, tp.o)
+			if a2o == nil {
+				a2o = quant(attn, qDim, tp.o)
+			}
+			a2 = a2o
 			mm(x, a2, l.po, true) // x += attn·Wo
 			if tp.gu && qwen3FusedNorm && qwen3FusedQuant &&
 				tensor.RMSNormQuantTwoPass(act, &s.act2, x, l.ffNormW, mr, dim, eps, qw) {
@@ -874,27 +894,37 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 				})
 				a2 = quant(normed, dim, tp.gu)
 			}
-			if a2 == nil {
-				tensor.MatMulQ8PMulti([][]float32{gate, up}, act, []*tensor.Q8Packed{l.pg, l.pu}, maxWorkers)
+			if qwen3FusedFFN && tp.gu && tp.down && a2 != nil &&
+				tensor.MatMulQ8PMultiTwoSilu(&s.ffnAct, &s.ffnAct2, act, a2, l.pg, l.pu, maxWorkers) {
+				// The gate/up GEMM drained into the down projection's
+				// activations: the float gate/up buffers stay untouched and
+				// the separate SiLU+quantize phase is skipped. Its output
+				// activations live in their own buffers because act/s.act2
+				// were the GEMM inputs.
+				tensor.MatMulQ8PTwo(x, &s.ffnAct, &s.ffnAct2, l.pd, true, maxWorkers)
 			} else {
-				tensor.MatMulQ8PMultiTwo([][]float32{gate, up}, act, a2, []*tensor.Q8Packed{l.pg, l.pu}, maxWorkers)
-			}
-			// Fuse SiLU(g)*up with the activation quantization: the float
-			// product stays in an L1 row buffer instead of being written to the
-			// FFN gate buffer and reread by both quantization passes.
-			if tensor.SiLUMulQuantTwoPass(act, &s.act2, gate, up, mr, ffDim, maxWorkers, tp.down) {
-				if tp.down {
-					a2 = &s.act2
+				if a2 == nil {
+					tensor.MatMulQ8PMulti([][]float32{gate, up}, act, []*tensor.Q8Packed{l.pg, l.pu}, maxWorkers)
 				} else {
-					a2 = nil
+					tensor.MatMulQ8PMultiTwo([][]float32{gate, up}, act, a2, []*tensor.Q8Packed{l.pg, l.pu}, maxWorkers)
 				}
-			} else {
-				rows(func(r0, r1 int) {
-					tensor.SiLUMul(gate[r0*ffDim:r1*ffDim], up[r0*ffDim:r1*ffDim])
-				})
-				a2 = quant(gate, ffDim, tp.down)
+				// Fuse SiLU(g)*up with the activation quantization: the float
+				// product stays in an L1 row buffer instead of being written to the
+				// FFN gate buffer and reread by both quantization passes.
+				if tensor.SiLUMulQuantTwoPass(act, &s.act2, gate, up, mr, ffDim, maxWorkers, tp.down) {
+					if tp.down {
+						a2 = &s.act2
+					} else {
+						a2 = nil
+					}
+				} else {
+					rows(func(r0, r1 int) {
+						tensor.SiLUMul(gate[r0*ffDim:r1*ffDim], up[r0*ffDim:r1*ffDim])
+					})
+					a2 = quant(gate, ffDim, tp.down)
+				}
+				mm(x, a2, l.pd, true) // x += (silu(g)⊙u)·Wd
 			}
-			mm(x, a2, l.pd, true) // x += (silu(g)⊙u)·Wd
 		}
 		if rowSum != nil {
 			q.addNormedRows(rowSum, x, seq, normed[:dim], eps)
@@ -1011,6 +1041,29 @@ func qwen3RunAttention(s *qwen3Scratch, out, qb, kb, vb []float32, seq, off, nHe
 		}
 	}
 	qwen3CausalAttention(out, qb, kb, vb, s.scores, seq, off, nHeads, nKV, headDim, maxWorkers)
+}
+
+// qwen3RunAttentionQ8 writes the attention output straight as the two-pass
+// Q8P activations dst1 + dst2 instead of a float [seq][qDim] matrix: the tiled
+// kernel quantizes in its P·V epilogue, so the float attention matrix and the
+// separate quantize phase disappear. dst1/dst2 come from
+// tensor.PrepQ8ActTwoPass with K = nHeads*headDim. Only the tiled long-query
+// path fuses; the short per-row path measured slower inline and keeps the
+// separate quantizer. False means this build, CPU or shape cannot fuse; the
+// caller runs qwen3RunAttention and quantizes separately.
+func qwen3RunAttentionQ8(s *qwen3Scratch, dst1, dst2 *tensor.Q8Act, qb, kb, vb []float32, seq, off, nHeads, nKV, headDim, maxWorkers int) bool {
+	if headDim != 128 || !qwen3AttnTile || !qwen3AttnTiled || seq < qwen3AttnTiledMinSeq ||
+		!tensor.AttnKTAvailable() || !tensor.AttnQ8TwoPassAvailable() {
+		return false
+	}
+	need := tensor.AttnKTScratch(off+seq, nKV)
+	if need <= 0 {
+		return false
+	}
+	if cap(s.kt) < need {
+		s.kt = make([]float32, need)
+	}
+	return tensor.AttnCausalTiledKVQ8(dst1, dst2, qb, kb, vb, s.kt[:need], seq, off, nHeads, nKV, maxWorkers)
 }
 
 // qwen3CausalAttention: for the seq query rows at positions off..off+seq-1,
@@ -1158,6 +1211,19 @@ var qwen3FusedQuant = os.Getenv("MACLAW_QWEN3_FUSE_QUANT") != "0"
 // (MACLAW_QWEN3_FUSE_NORM=0 keeps the separate phases for A/B). It needs the
 // fused quantizer, so MACLAW_QWEN3_FUSE_QUANT=0 disables both.
 var qwen3FusedNorm = os.Getenv("MACLAW_QWEN3_FUSE_NORM") != "0"
+
+// qwen3FusedFFN folds the gate/up projections, SiLU(g)*u and the two-pass
+// activation quantization into one dispatch that writes the down-projection
+// activations straight from the 4x32 tiles
+// (MACLAW_QWEN3_FUSE_FFN=0 keeps the separate phases for A/B).
+var qwen3FusedFFN = os.Getenv("MACLAW_QWEN3_FUSE_FFN") != "0"
+
+// qwen3FusedAttnQ folds the attention output's two-pass activation
+// quantization into the attention epilogue, so the float [seq][qDim]
+// attention buffer and the separate quantize phase disappear
+// (MACLAW_QWEN3_FUSE_ATTNQ=0 keeps the separate phases for A/B). It needs the
+// fused quantizer.
+var qwen3FusedAttnQ = os.Getenv("MACLAW_QWEN3_FUSE_ATTNQ") != "0"
 
 // qwen3PruneLast: compute the last layer's attention output / FFN only for
 // the pooled final row (exact). MACLAW_QWEN3_PRUNE_LAST=0 disables.
