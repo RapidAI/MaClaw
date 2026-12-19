@@ -673,11 +673,11 @@ func (r *failHubsResolver) AllHubs(context.Context) ([]HubEndpoint, error) {
 	return nil, errors.New("resolver down")
 }
 
-func (failHubsResolver) HubsByIDs(context.Context, []string) ([]HubEndpoint, error) {
+func (r *failHubsResolver) HubsByIDs(context.Context, []string) ([]HubEndpoint, error) {
 	return nil, nil
 }
 
-func (failHubsResolver) HubsByTenantPairs(context.Context, []string) ([]HubEndpoint, error) {
+func (r *failHubsResolver) HubsByTenantPairs(context.Context, []string) ([]HubEndpoint, error) {
 	return nil, nil
 }
 
