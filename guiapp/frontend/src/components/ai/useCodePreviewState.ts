@@ -26,6 +26,12 @@ export interface CodeFile {
     latexWorkbench?: boolean;
     /** Set when the source could not be read. The editor stays locked. */
     latexReadError?: string;
+    /**
+     * Virtual coding-plan document awaiting approval. The preview pane renders
+     * its markdown content and shows the plan approval bar above it; never
+     * read from or written to disk.
+     */
+    planDocument?: boolean;
     /** Tab identity that produced this file (not the remote SSH display path). */
     projectPath?: string;
     /** Create or rewrite that is this task's result, not a coding-source edit. */

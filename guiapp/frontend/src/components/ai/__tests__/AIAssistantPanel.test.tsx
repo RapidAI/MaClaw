@@ -9831,6 +9831,175 @@ describe('AIAssistantPanel property tests', () => {
         expect(queryByTestId('coding-agent-plan-reject')).toBeNull();
     });
 
+    it('opens the pending plan as a markdown document in the preview pane and approves from there', async () => {
+        const projectPath = 'D:/tasks/plan-document-preview-approve';
+        const planMarkdown = '**目标**: 开发登录页\n\n### T1: 搭建页面骨架\n\n描述: 创建 index.html\n\n### T2: 校验表单\n\n描述: 写表单校验与测试';
+        const baseStatus = {
+            kind: 'local',
+            armed: true,
+            needs_reconnect: false,
+            turn_count: 1,
+            pending_approval: true,
+            execution_plan: planMarkdown,
+            requirement_restatement: '开发登录页。',
+            step_statuses: [
+                { index: 1, title: '搭建页面骨架', status: 'pending' },
+                { index: 2, title: '校验表单', status: 'pending' },
+            ],
+        };
+        getCodingWorkbenchStatusMock.mockResolvedValue(baseStatus);
+        const sendMessage = vi.fn().mockResolvedValue(true);
+        const onHandled = vi.fn();
+        renderPanel({
+            lang: 'zh-Hans',
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: '登录页计划',
+                autoSend: false,
+                prepareMode: 'new-agent',
+                agentMode: 'coding_dev',
+            },
+            onPendingProjectTabOpenHandled: onHandled,
+            state: { messages: [], sending: false, streaming: false, ready: true },
+            actions: { sendMessage },
+        });
+
+        await waitFor(() => expect(onHandled).toHaveBeenCalled(), { timeout: 4000 });
+        const approve = await waitFor(() => screen.getByTestId('coding-plan-preview-approve'), { timeout: 4000 });
+        await waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false), { timeout: 4000 });
+        expect(screen.getByTestId('coding-plan-preview-cancel')).toBeTruthy();
+        // The preview pane opened the plan as a rendered markdown document, not raw source.
+        await waitFor(() => {
+            const blocks = Array.from(document.querySelectorAll('[data-testid="code-preview-md-block"]')).map((el) => el.textContent || '').join('\n');
+            expect(blocks).toContain('搭建页面骨架');
+            expect(blocks).toContain('校验表单');
+        }, { timeout: 4000 });
+        const planTab = Array.from(document.querySelectorAll('[data-testid="file-tab"]')).find((el) => (el.textContent || '').includes('plan.md'));
+        expect(planTab).toBeTruthy();
+
+        fireEvent.click(approve);
+        await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('/plan approve', expect.objectContaining({ project_path: projectPath, hostAuthored: true })));
+
+        // Once the gate closes the approval bar leaves the preview; the document stays readable.
+        const stepsHandler = runtimeEventsOnMock.mock.calls
+            .filter(([eventName]) => eventName === 'coding-workbench-steps')
+            .at(-1)?.[1] as ((payload: unknown) => void) | undefined;
+        expect(stepsHandler).toEqual(expect.any(Function));
+        act(() => {
+            stepsHandler?.({
+                project_path: projectPath,
+                pending_approval: false,
+                step_statuses: [
+                    { index: 1, title: '搭建页面骨架', status: 'running' },
+                    { index: 2, title: '校验表单', status: 'pending' },
+                ],
+            });
+        });
+        await waitFor(() => expect(screen.queryByTestId('coding-plan-preview-bar')).toBeNull());
+        expect(document.body.textContent || '').toContain('搭建页面骨架');
+    }, 20000);
+
+    it('cancels the pending plan from the preview pane bar and removes the plan document', async () => {
+        const projectPath = 'D:/tasks/plan-document-preview-cancel';
+        const planMarkdown = '**目标**: 开发登录页\n\n### T1: 搭建页面骨架\n\n### T2: 校验表单';
+        const baseStatus = {
+            kind: 'local',
+            armed: true,
+            needs_reconnect: false,
+            turn_count: 1,
+            pending_approval: true,
+            execution_plan: planMarkdown,
+            requirement_restatement: '开发登录页。',
+            step_statuses: [
+                { index: 1, title: '搭建页面骨架', status: 'pending' },
+                { index: 2, title: '校验表单', status: 'pending' },
+            ],
+        };
+        const sendMessage = vi.fn().mockResolvedValue(true);
+        getCodingWorkbenchStatusMock.mockImplementation(async () => {
+            const rejected = sendMessage.mock.calls.some(([cmd]) => cmd === '/plan reject');
+            return rejected
+                ? { ...baseStatus, pending_approval: false, execution_plan: '', step_statuses: [] }
+                : baseStatus;
+        });
+        const onHandled = vi.fn();
+        renderPanel({
+            lang: 'zh-Hans',
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: '登录页计划取消',
+                autoSend: false,
+                prepareMode: 'new-agent',
+                agentMode: 'coding_dev',
+            },
+            onPendingProjectTabOpenHandled: onHandled,
+            state: { messages: [], sending: false, streaming: false, ready: true },
+            actions: { sendMessage },
+        });
+
+        await waitFor(() => expect(onHandled).toHaveBeenCalled(), { timeout: 4000 });
+        const cancel = await waitFor(() => screen.getByTestId('coding-plan-preview-cancel'), { timeout: 4000 });
+        await waitFor(() => expect((cancel as HTMLButtonElement).disabled).toBe(false), { timeout: 4000 });
+        fireEvent.click(cancel);
+        await waitFor(() => expect(sendMessage).toHaveBeenCalledWith('/plan reject', expect.objectContaining({ project_path: projectPath, hostAuthored: true })));
+        await waitFor(() => expect(screen.queryByTestId('coding-plan-preview-bar')).toBeNull());
+        await waitFor(() => {
+            const planTab = Array.from(document.querySelectorAll('[data-testid="file-tab"]')).find((el) => (el.textContent || '').includes('plan.md'));
+            expect(planTab).toBeFalsy();
+        });
+    }, 20000);
+
+    it('opens the plan document when a live steps snapshot enters the approval gate', async () => {
+        const projectPath = 'D:/tasks/plan-document-live-event';
+        const planMarkdown = '**目标**: 修复登录超时\n\n### T1: 定位超时原因\n\n### T2: 补回归测试';
+        getCodingWorkbenchStatusMock.mockResolvedValue({
+            kind: 'local',
+            armed: true,
+            needs_reconnect: false,
+            turn_count: 0,
+            step_statuses: [],
+        });
+        const onHandled = vi.fn();
+        renderPanel({
+            lang: 'zh-Hans',
+            pendingProjectTabOpen: {
+                projectPath,
+                taskTitle: '登录超时修复',
+                autoSend: false,
+                prepareMode: 'new-agent',
+                agentMode: 'coding_dev',
+            },
+            onPendingProjectTabOpenHandled: onHandled,
+            state: { messages: [], sending: false, streaming: false, ready: true },
+        });
+        await waitFor(() => expect(onHandled).toHaveBeenCalled(), { timeout: 4000 });
+        const stepsHandler = runtimeEventsOnMock.mock.calls
+            .filter(([eventName]) => eventName === 'coding-workbench-steps')
+            .at(-1)?.[1] as ((payload: unknown) => void) | undefined;
+        expect(stepsHandler).toEqual(expect.any(Function));
+        act(() => {
+            stepsHandler?.({
+                project_path: projectPath,
+                pending_approval: true,
+                execution_plan: planMarkdown,
+                requirement_restatement: '修复登录超时。',
+                step_statuses: [
+                    { index: 1, title: '定位超时原因', status: 'pending' },
+                    { index: 2, title: '补回归测试', status: 'pending' },
+                ],
+            });
+        });
+
+        const approve = await waitFor(() => screen.getByTestId('coding-plan-preview-approve'), { timeout: 4000 });
+        await waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false), { timeout: 4000 });
+        await waitFor(() => {
+            const blocks = Array.from(document.querySelectorAll('[data-testid="code-preview-md-block"]')).map((el) => el.textContent || '').join('\n');
+            expect(blocks).toContain('定位超时原因');
+        }, { timeout: 4000 });
+        expect(screen.getByTestId('coding-plan-preview-cancel')).toBeTruthy();
+        expect(screen.getByTestId('coding-plan-view-document')).toBeTruthy();
+    }, 20000);
+
     it('retires the coding plan checklist once every step is done', async () => {
         const projectPath = 'D:/tasks/finished-coding-plan';
         getCodingWorkbenchStatusMock.mockResolvedValue({
@@ -12906,6 +13075,71 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         expect(screen.getByTestId('buffer-queue-panel').textContent).not.toContain('初稿指令');
         expect(send).not.toHaveBeenCalled();
     });
+
+    it('opens a pending cloud plan as a markdown document with approve/cancel in the preview pane', async () => {
+        const send = vi.fn(async () => true);
+        const cloudSession = {
+            grantId: 'grant-cloud-1',
+            machineName: '云端',
+            projectPath: 'cloud-agent:inst-1',
+            taskName: '演唱会策划书',
+            cloud: true,
+            cloudKind: 'coding',
+            serverLabel: '官方云端服务',
+            canSend: true,
+            offline: false,
+            error: '',
+            busy: false,
+            messages: [
+                { role: 'user' as const, content: '做一份 演唱会策划书' },
+                { role: 'assistant' as const, content: '已经为你创建了一份完整的演唱会策划书。' },
+            ],
+        };
+        renderPanel({ lang: 'zh-Hans', state: { messages: [], sending: false, streaming: false, ready: true } });
+        openCloudView(send);
+        act(() => {
+            publishRemoteAssistantSession({
+                ...cloudSession,
+                workbench: {
+                    pending_approval: true,
+                    execution_plan: '**目标**: 云端登录页\n\n### T1: 搭建页面骨架\n\n### T2: 校验表单',
+                    requirement_restatement: '开发云端登录页。',
+                    step_statuses: [
+                        { index: 1, title: '搭建页面骨架', status: 'pending' },
+                        { index: 2, title: '校验表单', status: 'pending' },
+                    ],
+                },
+            });
+        });
+
+        const approve = await waitFor(() => screen.getByTestId('coding-plan-preview-approve'), { timeout: 4000 });
+        await waitFor(() => expect((approve as HTMLButtonElement).disabled).toBe(false), { timeout: 4000 });
+        expect(screen.getByTestId('coding-plan-preview-cancel')).toBeTruthy();
+        await waitFor(() => {
+            const blocks = Array.from(document.querySelectorAll('[data-testid="code-preview-md-block"]')).map((el) => el.textContent || '').join('\n');
+            expect(blocks).toContain('搭建页面骨架');
+        }, { timeout: 4000 });
+
+        fireEvent.click(approve);
+        await waitFor(() => expect(send).toHaveBeenCalledWith('按计划开始'));
+
+        // The cloud gate clearing takes the bar away while the document stays.
+        act(() => {
+            publishRemoteAssistantSession({
+                ...cloudSession,
+                workbench: {
+                    pending_approval: false,
+                    execution_plan: '**目标**: 云端登录页\n\n### T1: 搭建页面骨架\n\n### T2: 校验表单',
+                    step_statuses: [
+                        { index: 1, title: '搭建页面骨架', status: 'running' },
+                        { index: 2, title: '校验表单', status: 'pending' },
+                    ],
+                },
+            });
+        });
+        await waitFor(() => expect(screen.queryByTestId('coding-plan-preview-bar')).toBeNull());
+        expect(document.body.textContent || '').toContain('搭建页面骨架');
+    }, 20000);
 });
 
 describe('plan gate auto-approve countdown', () => {

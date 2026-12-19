@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CodePreviewPanel, createCodePreviewTheme, LIGHT_EDITOR_CHROME_BORDER, maximumContrastInkOnFill, type CodePreviewTheme } from "./CodePreviewPanel";
+import { CodingPlanPreviewApprovalBar } from "./CodingPlanPreviewApprovalBar";
 import { WorkflowDocPreview } from "./WorkflowDocPreview";
 import { contrastingInkOnFill, type Theme } from "./aiAssistantPanelTheme";
 import { mermaidAccentHex } from "./mermaidDiagramStyle";
@@ -15,6 +16,13 @@ import type { WorkflowUIState } from "./useWorkflowState";
 import { chromeText } from "../../i18n/chromeText";
 import { OPEN_PLUGIN_PREVIEW_EVENT, pluginPreviewURL, type PluginPreviewPage } from "../plugins/pluginPreview";
 
+
+export type CodingPlanPreviewApproval = {
+    ready: boolean;
+    countdownSecs?: number | null;
+    onApprove: () => void;
+    onCancel: () => void;
+};
 
 interface AssistantPreviewPaneProps {
     agentView?: AgentView | null;
@@ -76,6 +84,8 @@ interface AssistantPreviewPaneProps {
     concealed?: boolean;
     /** Loopback pages of trusted running plugins that declared a UI. */
     pluginPages?: PluginPreviewPage[];
+    /** Pending coding plan: renders approve/cancel above the plan markdown tab. */
+    planApproval?: CodingPlanPreviewApproval | null;
 }
 
 type PreviewPaneMode = "workflow" | "code" | "agent" | "conflict" | "browser" | "plugin";
@@ -375,6 +385,7 @@ function AssistantPreviewPaneImpl({
     cloudDownloadName = '',
     concealed = false,
     pluginPages = [],
+    planApproval = null,
 }: AssistantPreviewPaneProps) {
     const [activeMode, setActiveMode] = useState<PreviewPaneMode>("workflow");
     const [pluginHidden, setPluginHidden] = useState(false);
@@ -506,6 +517,18 @@ function AssistantPreviewPaneImpl({
     }), [theme]);
 
     const codeTheme = useMemo(() => createCodePreviewTheme(theme), [theme]);
+    const activeCodeFile = codePreviewState.files.get(codePreviewState.activeFilePath);
+    const planApprovalBar = planApproval && activeCodeFile?.planDocument ? (
+        <CodingPlanPreviewApprovalBar
+            lang={lang}
+            theme={theme}
+            codeTheme={codeTheme}
+            ready={planApproval.ready}
+            countdownSecs={planApproval.countdownSecs ?? null}
+            onApprove={planApproval.onApprove}
+            onCancel={planApproval.onCancel}
+        />
+    ) : null;
 
     // AgentTaskPanel is now integrated into the tab system (no longer exclusive)
     // Determine which modes are available
@@ -751,6 +774,7 @@ function AssistantPreviewPaneImpl({
                         fileFocusNonce={fileFocusNonce}
                         treeFocusNonce={treeFocusNonce}
                         onOpenRepoWikiPage={onOpenRepoWikiPage}
+                        planApprovalBar={planApprovalBar}
                         hideHeaderClose
                         previewExpanded={previewExpanded}
                         onTogglePreviewExpand={() => setPreviewExpanded(v => !v)}

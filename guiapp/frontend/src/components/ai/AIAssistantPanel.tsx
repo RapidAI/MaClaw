@@ -136,6 +136,9 @@ import { useExpertOptimize } from "./useExpertOptimize";
 import { AdoptBaseCodingWorkbenchConflict, AdoptCodingWorkbenchConflict, ApplyCodingWorkbenchConflictPreviewSide, CancelAIAssistantSessionForSession, ClearAIAssistantHistoryForSession, ClearCodingWorkbenchConflictLog, ComputerUseStop, CreateTaskUnified, DiscardAllCodingWorkbenchConflicts, DiscardCodingWorkbenchConflict, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, ExportCodingWorkbenchConflictLog, GetCodingWorkbenchCheckpointSidecarStats, GetCodingWorkbenchConflictDiffs, GetCodingWorkbenchConflictFilePreview, GetCodingWorkbenchConflictFileTriple, GetCodingWorkbenchPermission, GetCodingWorkbenchPlanMode, GetCodingWorkbenchRoutePref, GetCodingWorkbenchStatus, GetCodingWorkbenchWorktreeMode, GetComputerUseStatus, GetConversationBranchPoints, GroupDiscussionRenameConsultation, KeepMainCodingWorkbenchConflict, ListCodingWorkbenchCheckpoints, ListCodingWorkbenchConflicts, ListPendingScopeApprovals, ListWorkflowTemplateSummaries, LoadConfig, OpenCodingWorkbenchConflictFile, PatchConfigFields, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, PruneCodingWorkbenchCheckpoints, RefreshWorkflowV2StateForTab, RenameTask, ResolveCodingWorkbenchConflict, RestoreCodingWorkbenchCheckpointByLabel, RestoreCodingWorkbenchCheckpointEx, ResumeCloudWorkspaceTask, RunCodingWorkbenchBackgroundVerify, SaveCodingWorkbenchCheckpoint, SelectProjectDir, SetCodingWorkbenchConflictUIState, SetCodingWorkbenchPermission, SetCodingWorkbenchPlanMode, SetCodingWorkbenchRoutePref, SetCodingWorkbenchSessionPlan, SetCodingWorkbenchWorktreeMode, UpdateCodingWorkbenchPendingPlan, WriteCodingWorkbenchConflictFileContent } from "../../../wailsjs/go/main/App";
 import { formatGoalSessionPlan, suggestSessionPlanFromMessages } from "./codingSessionPlanUtils";
 import { CodingAgentPlanChecklist, codingPlanDoneCount } from "./CodingAgentPlanChecklist";
+import { CodingPlanGateRow } from "./CodingPlanGateRow";
+import { CODING_PLAN_DOCUMENT_PATH } from "./codingPlanDocument";
+import { useCodingPlanPreviewDocument } from "./useCodingPlanPreviewDocument";
 import { CodingSubAgentsChip } from "./CodingSubAgentsChip";
 import CodingReviewCards, { codingReviewSnapshotFrom, type CodingReviewCard, type CodingReviewSummaryView } from "./CodingReviewCards";
 import { openSubagentPreviewTab } from "./subagentPreviewNav";
@@ -5590,6 +5593,25 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         remoteNeedsReconnect: remoteCodingNeedsReconnect,
     });
     const codingTaskReadyForIntents = canDispatchCodingIntent(codingTaskPhase);
+    const cloudWorkbench = remoteChat?.workbench;
+    const cloudPlanMarkdown = String(cloudWorkbench?.execution_plan || "").trim();
+    const cloudPlanGateOpen = !!(cloudAgentCover && cloudWorkbench?.pending_approval && codingPlanAwaitingStart(codingWorkbenchStepsFromPayload(cloudWorkbench.step_statuses)));
+    // Pending plans open as a markdown document in the preview pane; the same
+    // gate state feeds the approve/cancel bar rendered above that tab.
+    const planDoc = useCodingPlanPreviewDocument(cloudAgentCover ? {
+        enabled: true, gateOpen: cloudPlanGateOpen, markdown: cloudPlanMarkdown, projectPath: remoteChat?.projectPath || "",
+        scopeKey: `cloud:${remoteChat?.projectPath || ""}`, lang, hasPlanDocumentTab: paneCodePreviewState.files.has(CODING_PLAN_DOCUMENT_PATH),
+        adoptPreviewFile: cloudAgentPreview.openRepoWikiFile, closeCodeFile: cloudAgentPreview.closeFile, focusFileBody: () => {},
+    } : {
+        enabled: isPureCodingEnvironment && !remoteChat && codingPreviewAllowed, gateOpen: codingPlanGateOpen, markdown: codingExecutionPlan,
+        projectPath: activeTab?.type === "project" ? (activeTab.projectPath || "") : "", scopeKey: activeTab?.id || "", lang,
+        hasPlanDocumentTab: codePreviewState.files.has(CODING_PLAN_DOCUMENT_PATH), adoptPreviewFile, closeCodeFile,
+        focusFileBody: () => { focusAgentFileWriteRef.current?.(); },
+    });
+    const planApproval = useMemo(() => {
+        if (cloudAgentCover) return cloudPlanGateOpen ? { ready: !!remoteChat?.canSend, countdownSecs: null, onApprove: () => { void remoteAssistantSend("按计划开始"); }, onCancel: () => { void remoteAssistantSend("取消这个计划"); } } : null;
+        return codingPlanGateOpen ? { ready: codingTaskReadyForIntents, countdownSecs: codingGateCountdownSecs, onApprove: () => { void handleCodingPlanGate("approve"); }, onCancel: () => { void handleCodingPlanGate("reject"); } } : null;
+    }, [cloudAgentCover, cloudPlanGateOpen, remoteChat?.canSend, codingPlanGateOpen, codingTaskReadyForIntents, codingGateCountdownSecs, handleCodingPlanGate]);
     // Plan-gate auto-approve: the local workbench gate starts a countdown when
     // it opens; with no explicit approve/skip/reject by expiry it fires the
     // same handler a 开始实施 click uses (lifecycle guards + status resync
@@ -8115,65 +8137,23 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                                                 </div>
                                             </div>
                                             {codingPlanGateOpen && (
-                                                <div className="aap-pending-approval" data-testid="coding-pending-approval">
-                                                    <span style={{ color: codingBannerChrome.accentStrong, fontWeight: 600 }}>
-                                                        {localizeText(lang, "Plan awaiting approval", "计划待批准", "計畫待批准")}
-                                                    </span>
-                                                    {codingTaskReadyForIntents && !wizardScreen && typeof codingGateCountdownSecs === "number" && (
-                                                        <span
-                                                            data-testid="coding-plan-gate-countdown"
-                                                            title={localizeText(lang, `auto-start in ${codingGateCountdownSecs}s`, `${codingGateCountdownSecs}s 后自动开始`, `${codingGateCountdownSecs}s 後自動開始`)}
-                                                            style={{ color: codingBannerChrome.muted, fontWeight: 600, fontVariantNumeric: "tabular-nums" }}
-                                                        >
-                                                            {localizeText(lang, `auto-start in ${codingGateCountdownSecs}s`, `${codingGateCountdownSecs}s 后自动开始`, `${codingGateCountdownSecs}s 後自動開始`)}
-                                                        </span>
-                                                    )}
-                                                    <button
-                                                        type="button"
-                                                        data-testid="coding-plan-edit"
-                                                        className={`aap-seg-btn${codingPendingPlanEditing ? " is-active" : ""}`}
-                                                        aria-pressed={codingPendingPlanEditing}
-                                                        onClick={() => {
-                                                            setCodingPendingPlanDraft(codingExecutionPlan || codingPendingPlanDraft);
-                                                            setCodingPendingPlanEditing((v) => !v);
-                                                        }}
-                                                        title={localizeText(lang, "Edit pending plan steps before approve", "批准前编辑待批步骤", "批准前編輯待批步驟")}
-                                                    >
-                                                        {codingPendingPlanEditing
-                                                            ? localizeText(lang, "Hide editor", "收起编辑", "收起編輯")
-                                                            : localizeText(lang, "Edit plan", "编辑计划", "編輯計畫")}
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        data-testid="coding-plan-approve"
-                                                        className="aap-seg-btn aap-seg-btn--primary"
-                                                        onClick={() => { void handleCodingPlanGate("approve"); }}
-                                                        disabled={!codingTaskReadyForIntents}
-                                                        title={localizeText(lang, "Start the confirmed multi-step plan", "开始实施多步计划", "開始實施多步計畫")}
-                                                    >
-                                                        {localizeText(lang, "Start", "开始实施", "開始實施")}
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        data-testid="coding-plan-skip"
-                                                        className="aap-seg-btn"
-                                                        onClick={() => { void handleCodingPlanGate("skip"); }}
-                                                        disabled={!codingTaskReadyForIntents}
-                                                        title={localizeText(lang, "Skip multi-step plan; run original request as one step", "跳过多步规划，按原请求单步执行", "跳過多步規劃，按原請求單步執行")}
-                                                    >
-                                                        {localizeText(lang, "Skip plan", "跳过规划", "跳過規劃")}
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        data-testid="coding-plan-reject"
-                                                        className="aap-seg-btn aap-seg-btn--danger"
-                                                        onClick={() => { void handleCodingPlanGate("reject"); }}
-                                                        disabled={!codingTaskReadyForIntents}
-                                                        title={localizeText(lang, "Reject and clear pending plan", "拒绝并清除待批计划", "拒絕並清除待批計畫")}
-                                                    >
-                                                        {localizeText(lang, "Reject", "拒绝", "拒絕")}
-                                                    </button>
-                                                </div>
+                                                <CodingPlanGateRow
+                                                    lang={lang}
+                                                    chrome={codingBannerChrome}
+                                                    countdownSecs={codingGateCountdownSecs}
+                                                    ready={codingTaskReadyForIntents}
+                                                    wizardScreen={wizardScreen}
+                                                    pendingPlanEditing={codingPendingPlanEditing}
+                                                    canViewPlan={!!codingExecutionPlan.trim()}
+                                                    onToggleEdit={() => {
+                                                        setCodingPendingPlanDraft(codingExecutionPlan || codingPendingPlanDraft);
+                                                        setCodingPendingPlanEditing((v) => !v);
+                                                    }}
+                                                    onViewPlan={planDoc.openPlanDocument}
+                                                    onApprove={() => { void handleCodingPlanGate("approve"); }}
+                                                    onSkip={() => { void handleCodingPlanGate("skip"); }}
+                                                    onReject={() => { void handleCodingPlanGate("reject"); }}
+                                                />
                                             )}
                                         </div>
                                         {codingChecklistSteps.length > 0 && (
@@ -8456,17 +8436,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                                             />
                                         ) : null}
                                         {codingExecutionPlan || (codingPendingApproval && codingPendingPlanEditing) ? (
-                                            <CodingExecutionPlanCard
-                                                executionPlan={codingExecutionPlan}
-                                                pendingApproval={codingPlanGateOpen}
-                                                pendingPlanEditing={codingPendingPlanEditing}
-                                                pendingPlanSaving={codingPendingPlanSaving}
-                                                pendingPlanDraft={codingPendingPlanDraft}
-                                                setPendingPlanDraft={setCodingPendingPlanDraft}
-                                                onSavePlanEdit={() => { void handleSavePendingPlanEdit(); }}
-                                                lang={lang}
-                                                t={t}
-                                            />
+                                            <CodingExecutionPlanCard executionPlan={codingExecutionPlan} pendingApproval={codingPlanGateOpen} pendingPlanEditing={codingPendingPlanEditing} pendingPlanSaving={codingPendingPlanSaving} pendingPlanDraft={codingPendingPlanDraft} setPendingPlanDraft={setCodingPendingPlanDraft} onSavePlanEdit={() => { void handleSavePendingPlanEdit(); }} lang={lang} t={t} />
                                         ) : null}
                                     </>
                                 )}
@@ -8834,6 +8804,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                         treeFocusNonce={treeFocusNonce}
                         repoWikiFocusNonce={repoWikiFocusNonce}
                         onOpenRepoWikiPage={repoWiki.openPage}
+                        planApproval={planApproval}
                         openWorkspaceFile={paneOpenWorkspaceFile}
                         replaceWorkspaceFileContent={paneReplaceWorkspaceFileContent}
                         submitAgentView={panelSubmitAgentView}

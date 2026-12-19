@@ -261,6 +261,8 @@ export interface CodePreviewPanelProps {
     onTogglePreviewExpand?: () => void;
     /** Repo Wiki pages are read-only Markdown documents with relative links. */
     onOpenRepoWikiPage?: (pagePath: string, anchor: string) => void;
+    /** Optional action strip (coding-plan approve/cancel) above the preview body. */
+    planApprovalBar?: React.ReactNode;
 }
 
 /** Skip maximize when double-clicking interactive header controls / tab bar. */
@@ -979,6 +981,7 @@ function CodePreviewPanelImpl({
     fileFocusNonce = 0,
     treeFocusNonce = 0,
     onOpenRepoWikiPage,
+    planApprovalBar,
 }: CodePreviewPanelProps) {
     const cloudWorkspaceId = cloudMode ? cloudWorkspaceIdFromPath(projectPath) : '';
     const cloudAgentDownloadId = cloudMode ? cloudAgentInstanceIdFromProjectPath(projectPath) : '';
@@ -2088,6 +2091,7 @@ function CodePreviewPanelImpl({
                 </div>
             ) : null}
 
+            {planApprovalBar}
             {/* Active file path breadcrumb (VS Code-style status under tabs) */}
             {!embedded && !workspaceActive && activeFile && (
                 <div

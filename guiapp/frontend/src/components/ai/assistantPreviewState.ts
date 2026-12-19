@@ -228,18 +228,28 @@ function decodeCodeStateFromStorage(raw: any): CodePreviewUIState | null {
         for (const entry of raw.files) {
             if (!Array.isArray(entry) || typeof entry[0] !== "string" || !entry[1] || typeof entry[1] !== "object") continue;
             const file = entry[1] as CodeFile;
+            // The pending-plan document is rebuilt from the live workbench
+            // status; a restored copy can be stale and must not come back.
+            if (file.planDocument) continue;
             files.set(entry[0], isCloudWorkspacePath(file.absPath) ? { ...file, absPath: undefined } : file);
         }
     }
+    let activeFilePath = typeof raw.activeFilePath === "string" ? raw.activeFilePath : "";
+    if (activeFilePath && !files.has(activeFilePath)) {
+        activeFilePath = files.keys().next().value || "";
+    }
+    const kept = (value: unknown): string[] => (
+        Array.isArray(value) ? value.map(String).filter((item) => files.has(item)) : []
+    );
     return {
         active: raw.active === true,
         files,
-        activeFilePath: typeof raw.activeFilePath === "string" ? raw.activeFilePath : "",
+        activeFilePath,
         sessionID: typeof raw.sessionID === "string" ? raw.sessionID : "",
         sessionActive: raw.sessionActive === true,
         userClosed: raw.userClosed === true,
-        pinnedPaths: Array.isArray(raw.pinnedPaths) ? raw.pinnedPaths.map(String) : [],
-        mruOrder: Array.isArray(raw.mruOrder) ? raw.mruOrder.map(String) : [],
+        pinnedPaths: kept(raw.pinnedPaths),
+        mruOrder: kept(raw.mruOrder),
     };
 }
 
