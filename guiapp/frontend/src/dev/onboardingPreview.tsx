@@ -23,7 +23,11 @@ const canned: Record<string, unknown> = {
     },
     GetRemoteRegistrationAuth: { method: 'email', email_verification_required: true, code_length: 6 },
     GetHubLLMServiceStatus: undefined,
-    ProbeRemoteHub: undefined,
+    // A brand-new identity is the preview's default: the invitation/redeem
+    // fields show and the send-time confirmation fires. A bound status would
+    // skip the registration form entirely.
+    ResolveRemoteRegistrationTarget: { hub_url: 'https://hub.example.com', hub_id: 'hub-preview', method: 'email', code_length: 6 },
+    ProbeRemoteHub: { status: 'not_found', invitation_code_required: false },
 }
 
 const wailsShim = new Proxy({}, {

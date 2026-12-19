@@ -626,6 +626,104 @@ describe('OnboardingWizard registration', () => {
         expect(await screen.findByLabelText('Email verification code')).toBeTruthy();
     });
 
+    it('jumps straight to email verification for an identity the hub already knows', async () => {
+        ProbeRemoteHubMock.mockResolvedValue({ status: 'bound', tenant_id: 'tenant-known' });
+
+        render(<OnboardingWizard {...baseProps} />);
+        await continueRegistrationIdentity('known@example.com');
+
+        expect(ProbeRemoteHubMock).toHaveBeenCalledWith('http://hub.example.com', 'known@example.com');
+        // A returning user skips the registration form entirely: no invitation
+        // reminder, no manual Register click — the dialog opens and the code
+        // goes out for sign-in on the tenant that already owns the account.
+        expect(screen.queryByText(/An invitation code is optional/i)).toBeNull();
+        await waitFor(() => {
+            expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledWith('http://hub.example.com', 'known@example.com', '', '');
+        });
+        expect(await screen.findByLabelText('Email verification code')).toBeTruthy();
+    });
+
+    it('sends the SMS code directly for a phone number the hub already knows', async () => {
+        mockPhoneRegistrationTarget();
+        ProbeRemoteHubMock.mockResolvedValue({ status: 'bound', tenant_id: 'tenant-phone' });
+
+        render(<OnboardingWizard {...baseProps} />);
+        await continueRegistrationIdentity('13800138000');
+
+        // First-time-only fields are hidden for an account the hub knows, the
+        // form copy reads as a sign-in, and the SMS send stays an explicit
+        // click so a mistyped number cannot burn quota.
+        expect(screen.queryByPlaceholderText('Enter invitation code (optional)')).toBeNull();
+        expect(screen.queryByPlaceholderText('Enter service redeem code (optional)')).toBeNull();
+        expect(screen.getByText('This phone number is already registered. Verify to sign in directly.')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Code' }));
+        expect(screen.queryByText(/An invitation code is optional/i)).toBeNull();
+        await waitFor(() => {
+            expect(SendRemoteRegistrationSMSMock).toHaveBeenCalledWith('http://hub.example.com', '13800138000', 'tenant-phone');
+        });
+    });
+
+    it('still asks about an invitation code for an identity no hub knows', async () => {
+        ProbeRemoteHubMock.mockResolvedValue({ status: 'not_found' });
+
+        render(<OnboardingWizard {...baseProps} />);
+        await continueRegistrationIdentity('new@example.com');
+
+        // A first-time registration keeps the invitation and redeem fields.
+        expect(screen.getByPlaceholderText('Enter invitation code (optional)')).toBeTruthy();
+        expect(screen.getByPlaceholderText('Enter service redeem code (optional)')).toBeTruthy();
+        clickRegisterExpectingInvitationPrompt();
+        expect(SendRemoteRegistrationEmailMock).not.toHaveBeenCalled();
+        expect(SendRemoteRegistrationSMSMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps a pending-approval account on the manual form without first-time fields', async () => {
+        ProbeRemoteHubMock.mockResolvedValue({ status: 'pending_approval' });
+
+        render(<OnboardingWizard {...baseProps} />);
+        await continueRegistrationIdentity('pending@example.com');
+
+        // Existing but not yet activatable: the invitation/redeem fields are
+        // hidden, yet the verification dialog is not auto-opened — the send
+        // would only produce the approval error.
+        expect(screen.queryByPlaceholderText('Enter invitation code (optional)')).toBeNull();
+        expect(screen.queryByPlaceholderText('Enter service redeem code (optional)')).toBeNull();
+        expect(screen.queryByLabelText('Email verification code')).toBeNull();
+        expect(SendRemoteRegistrationEmailMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps the invitation reminder when the account probe is inconclusive', async () => {
+        ProbeRemoteHubMock.mockResolvedValue({ invitation_code_required: false });
+
+        render(<OnboardingWizard {...baseProps} />);
+        await continueRegistrationIdentity('unknown@example.com');
+
+        clickRegisterExpectingInvitationPrompt();
+        expect(SendRemoteRegistrationEmailMock).not.toHaveBeenCalled();
+    });
+
+    it('drops a leftover invitation code when the new identity is already registered', async () => {
+        ProbeRemoteHubMock
+            .mockResolvedValueOnce({ status: 'not_found' })
+            .mockResolvedValue({ status: 'bound' });
+
+        render(<OnboardingWizard {...baseProps} />);
+        await continueRegistrationIdentity('newbie@example.com');
+        fireEvent.change(screen.getByPlaceholderText('Enter invitation code (optional)'), { target: { value: 'invite-1' } });
+
+        fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+        await continueRegistrationIdentity('known@example.com');
+
+        // The hidden field must not leave the stale code riding along: the
+        // returning user's sign-in goes to their own tenant, not the
+        // invitation's.
+        expect(screen.queryByPlaceholderText('Enter invitation code (optional)')).toBeNull();
+        await waitFor(() => {
+            expect(ResolveRemoteRegistrationTargetWithInvitationMock).not.toHaveBeenCalled();
+            expect(SendRemoteRegistrationEmailMock).toHaveBeenCalledWith('http://hub.example.com', 'known@example.com', '', '');
+        });
+    });
+
     it('checks the entered invitation code before sending an SMS code', async () => {
         mockPhoneRegistrationTarget();
         ResolveRemoteRegistrationTargetWithInvitationMock.mockRejectedValue(new Error('INVALID_INVITATION_CODE: invitation code not found'));

@@ -72,6 +72,11 @@ type ParsedRegistrationRoute = {
     emailVerificationRequired: boolean;
 };
 
+// The account-existence probe must never hold the identity step open: a Hub
+// that answers slower than this keeps the registration form on the
+// unknown-status path (fields visible, invitation reminder armed).
+const registrationAccountProbeCapMs = 4000;
+
 /* ── Inline status / step glyphs ──
    Purely decorative (aria-hidden); the accessible text lives in sr-only spans
    and aria-labels. Replaces the old literal "OK"/"WARN"/"ERR" text markers. */
@@ -213,6 +218,21 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     const [smsTargetPhone, setSmsTargetPhone] = useState("");
     const [smsPurpose, setSmsPurpose] = useState<"registration" | "verify_bound_phone">("registration");
     const [verificationInvitationCode, setVerificationInvitationCode] = useState("");
+    // Hub-side account existence for the entered identity, probed once the
+    // route resolves. "" = unknown (probe failed, too slow, or not run);
+    // "not_found" marks a user no hub knows, "bound"/"pending_approval"/
+    // "blocked" an existing account. The invitation-code reminder before a
+    // code send only applies to a user the hub does not know: an existing
+    // account signs in on its own tenant, so its code goes out directly.
+    const [registrationAccountStatus, setRegistrationAccountStatus] = useState("");
+    // A returning email user skips the registration form: the identity
+    // continue auto-opens the verification dialog and sends the code. The send
+    // must run after the resolved-route state has committed, so the continue
+    // handler only arms this flag and the effect below fires once on the next
+    // render; the ref keeps the effect on the latest send closure without
+    // re-running on every render.
+    const [autoEmailVerifyPending, setAutoEmailVerifyPending] = useState(false);
+    const autoEmailVerifySendRef = useRef<() => void>(() => {});
     const smsCodeRequestRef = useRef(0);
     const registrationTargetVersionRef = useRef(0);
     // Invitation routing is asynchronous. Keep a separate generation so an
@@ -739,6 +759,8 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         });
         setRegistrationStage("identity");
         setRegistrationIdentityKind(null);
+        setRegistrationAccountStatus("");
+        setAutoEmailVerifyPending(false);
         setRegResult(null);
         setRegistrationTargetResolving(false);
         setSmsPurpose("registration");
@@ -756,6 +778,28 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         return t("手机号格式不正确，请检查后重试", "The phone number is not valid. Check it and try again.", "手機號格式不正確，請檢查後重試");
     }, [registrationPrefixedIdentityText, t]);
 
+    // Ask the routed Hub whether it already knows this identity. A hung or
+    // ambiguous Hub must not stall the identity step, so the probe is raced
+    // against a short cap and every failure degrades to "unknown", which keeps
+    // the invitation-code reminder (the pre-existing behavior).
+    const probeHubAccountStatus = useCallback(async (probeHubURL: string, identity: string): Promise<string> => {
+        const endpoint = String(probeHubURL || "").trim();
+        if (!endpoint) return "";
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const probe = await Promise.race([
+                ProbeRemoteHub(endpoint, identity) as Promise<any>,
+                new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), registrationAccountProbeCapMs); }),
+            ]);
+            const status = String(probe?.status || probe?.Status || "").toLowerCase();
+            return status === "not_found" || status === "bound" || status === "pending_approval" || status === "blocked" ? status : "";
+        } catch {
+            return "";
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    }, []);
+
     const handleRegistrationIdentityContinue = useCallback(async () => {
         if (registrationTargetResolving) return;
         if (!trimmedRegistrationIdentity) {
@@ -772,6 +816,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         }
         setRegResult(null);
         setRegistrationTargetResolving(true);
+        setRegistrationAccountStatus("");
         const targetVersion = registrationTargetVersionRef.current + 1;
         registrationTargetVersionRef.current = targetVersion;
         try {
@@ -814,7 +859,31 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                 setRegResult({ ok: false, msg: t("路由已命中该租户，但该租户当前验证方式是邮箱注册，请在 Hub 租户系统设置中切换为手机号注册后再继续", "The route matched this tenant, but its current verification method is email registration. Switch this Hub tenant to phone registration in System Settings, then continue.") });
                 return;
             }
+            // Decide new-user vs returning sign-in while the step is still
+            // loading, so the registration form appears with the reminder
+            // decision already made rather than racing a fast first click.
+            const accountStatus = await probeHubAccountStatus(targetHubURL || registrationHubUrl || hubUrl, trimmedRegistrationIdentity);
+            if (targetVersion !== registrationTargetVersionRef.current) return;
+            const accountIsExisting = !!accountStatus && accountStatus !== "not_found";
+            setRegistrationAccountStatus(accountStatus);
+            // A code typed for a previous attempt must not silently re-route a
+            // returning user's sign-in onto the invitation's tenant: the field
+            // is hidden for an existing account, so a leftover code would ride
+            // along as invisible state.
+            if (accountIsExisting) {
+                setInvCode("");
+                setInvError("");
+            }
             setRegistrationStage("details");
+            // A returning email user goes straight to the verification dialog:
+            // the form between identity and code entry adds nothing to a
+            // sign-in that cannot change tenant. Phone users keep the explicit
+            // send click — SMS costs quota, and a mistyped number must not
+            // burn one. pending_approval/blocked stay on the form too: their
+            // code send would only produce an error the form explains.
+            if (accountStatus === "bound" && !registrationIdentityLooksPhone) {
+                setAutoEmailVerifyPending(true);
+            }
         } catch (e) {
             if (targetVersion !== registrationTargetVersionRef.current) return;
             const errMsg = onboardingErrorText(e);
@@ -828,7 +897,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         } finally {
             if (targetVersion === registrationTargetVersionRef.current) setRegistrationTargetResolving(false);
         }
-    }, [registrationIdentityDigits, registrationIdentityLooksPhone, registrationIdentityProblemText, registrationTargetResolving, t, trimmedRegistrationIdentity]);
+    }, [probeHubAccountStatus, registrationIdentityDigits, registrationIdentityLooksPhone, registrationIdentityProblemText, registrationTargetResolving, t, trimmedRegistrationIdentity]);
 
     const updateField = useCallback((field: keyof LLMProvider, value: string) => {
         if (selectedIdx === null) return;
@@ -1041,12 +1110,17 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         [lang],
     );
 
-    // Both channels ask the same question before every code send: an
-    // invitation code must be typed in first, because the send resolves the
-    // hub/tenant through it and a later edit invalidates the code that was
-    // already sent. Referral handoffs already carry their invitation context,
-    // so they skip the question.
-    const invitationCodePromptNeeded = !referralActive && !invCode.trim();
+    // Both channels ask the same question before every code send — but only
+    // for an identity the routed Hub does not know yet. A returning user signs
+    // in on the tenant that owns the account, so their code goes out directly
+    // without the invitation reminder; a new user still answers it because the
+    // invitation code chooses the hub/tenant the code is sent through, and a
+    // later edit invalidates the code that was already sent
+    // (resetVerificationForInvitationChange). Referral handoffs already carry
+    // their invitation context, so they skip the question. An unknown status
+    // (probe lost the race or failed) keeps the reminder.
+    const registrationAccountIsExisting = registrationAccountStatus === "bound" || registrationAccountStatus === "pending_approval" || registrationAccountStatus === "blocked";
+    const invitationCodePromptNeeded = !referralActive && !invCode.trim() && !registrationAccountIsExisting;
 
     const handleRequestSMSCode = () => {
         if (smsSending || smsCountdown > 0) return;
@@ -1339,11 +1413,29 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
         }
     };
 
+    // Refreshed every render so the auto-open effect always sends with the
+    // latest closure (same pattern as onCloseRef above).
+    autoEmailVerifySendRef.current = () => { void handleSendEmailCode(); };
+
     const localizeEmailVerificationError = (error: unknown, hubURL = "") => {
         let hubHost = "";
         try { hubHost = new URL(hubURL).host; } catch { hubHost = hubURL.replace(/^https?:\/\//i, "").replace(/\/$/, ""); }
         return localizeOnboardingRegistrationError(error, lang, { hubLabel: hubHost ? ` (${hubHost})` : "" });
     };
+
+    // Armed by the identity continue for a returning email user. Fires once
+    // the resolved route state has committed: open the verification dialog and
+    // send the code, the same thing a Register click would do, without asking
+    // the user to find that button first. The flag is always consumed here so
+    // a stale arm can never fire later, and offline mode never opens a Hub
+    // dialog.
+    useEffect(() => {
+        if (!autoEmailVerifyPending) return;
+        setAutoEmailVerifyPending(false);
+        if (offlineMode) return;
+        setShowConfirm(true);
+        autoEmailVerifySendRef.current();
+    }, [autoEmailVerifyPending, offlineMode]);
 
     const formatMigrationBytes = (value: number) => {
         if (!Number.isFinite(value) || value <= 0) return "-";
@@ -2029,8 +2121,8 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                         {offlineMode
                                             ? t("选择离网模式后，将跳过 Hub 注册并进入 LLM 配置。", "Offline mode skips Hub registration and continues to LLM setup.", "選擇離網模式後，將跳過 Hub 註冊並進入 LLM 配置。")
                                             : registrationUsesPhone
-                                                ? (referralRegistrationCompleted ? t("账号已完成推荐注册，正在绑定此设备。", "Your account is registered. Bind this device to continue.") : t("使用手机号短信验证并注册到 Hub 后即可使用所有功能。", "Verify your phone number and register it to the Hub to unlock all features.", "完成手機號簡訊驗證並註冊到 Hub 後即可使用所有功能。"))
-                                                : (referralRegistrationCompleted ? t("账号已完成推荐注册，正在绑定此设备。", "Your account is registered. Bind this device to continue.") : t("使用真实用户ID注册到 Hub 后即可使用所有功能。", "Register your real user ID to the Hub to unlock all features.", "使用真實使用者ID註冊到 Hub 後即可使用所有功能。"))}
+                                                ? (referralRegistrationCompleted ? t("账号已完成推荐注册，正在绑定此设备。", "Your account is registered. Bind this device to continue.") : registrationAccountStatus === "bound" ? t("手机号已注册，验证通过后直接登录。", "This phone number is already registered. Verify to sign in directly.", "手機號已註冊，驗證通過後直接登入。") : t("使用手机号短信验证并注册到 Hub 后即可使用所有功能。", "Verify your phone number and register it to the Hub to unlock all features.", "完成手機號簡訊驗證並註冊到 Hub 後即可使用所有功能。"))
+                                                : (referralRegistrationCompleted ? t("账号已完成推荐注册，正在绑定此设备。", "Your account is registered. Bind this device to continue.") : registrationAccountStatus === "bound" ? t("账号已注册，验证通过后直接登录。", "This account is already registered. Verify to sign in directly.", "賬號已註冊，驗證通過後直接登入。") : t("使用真实用户ID注册到 Hub 后即可使用所有功能。", "Register your real user ID to the Hub to unlock all features.", "使用真實使用者ID註冊到 Hub 後即可使用所有功能。"))}
                                     </p>
                                     {registrationStage === "details" && !regDone && !referralRegistrationCompleted && (
                                         <button type="button" onClick={returnToRegistrationIdentity} className={wizardButtonClass("ghost")} style={{ ...wizardGhostButtonStyle, padding: "6px 10px", marginBottom: 10, fontSize: "0.74rem" }}>
@@ -2083,7 +2175,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                         placeholder={t("邮箱或手机号", "Email or phone")} spellCheck={false} />
                                                 </div>
                                             )}
-                                            {!referralRegistrationCompleted && <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+                                            {!referralRegistrationCompleted && !registrationAccountIsExisting && <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
                                                 <label style={{ ...labelStyle, marginBottom: 0, flex: "0 0 112px", whiteSpace: "nowrap" }}>
                                                     {t("邀请码", "Invitation Code")} {" "}
                                                     <span style={{ fontSize: "0.68rem", color: colors.textMuted }}>({t("可选", "optional")})</span>
@@ -2110,7 +2202,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                     {invError && <div style={{ fontSize: "0.72rem", color: colors.danger, marginTop: 4 }}>{invError}</div>}
                                                 </div>
                                             </div>}
-                                            <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+                                            {!registrationAccountIsExisting && <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
                                                 <label style={{ ...labelStyle, marginBottom: 0, flex: "0 0 112px", whiteSpace: "nowrap" }}>
                                                     {t("服务兑换码", "Service redeem code", "服務兌換碼")} {" "}
                                                     <span style={{ fontSize: "0.68rem", color: colors.textMuted }}>({t("可选", "optional", "可選")})</span>
@@ -2120,7 +2212,7 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
                                                     onChange={e => setRedeemCode(e.target.value.trim().toUpperCase())}
                                                     placeholder={t("请输入服务兑换码（可选）", "Enter service redeem code (optional)", "請輸入服務兌換碼（可選）")}
                                                     spellCheck={false} />
-                                            </div>
+                                            </div>}
                                             <button onClick={handleRegisterClick} disabled={registerActionDisabled}
                                                 className={wizardButtonClass((regDone && !hubConnecting) ? "success" : registerActionDisabled ? "muted" : "primary")} style={{
                                                 ...((regDone && !hubConnecting) ? wizardSuccessButtonStyle : registerActionDisabled ? wizardDisabledButtonStyle : wizardPrimaryButtonStyle),
