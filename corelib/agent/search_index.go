@@ -19,27 +19,35 @@ import (
 const (
 	maxSearchIndexCacheRoot = 4
 	searchIndexCacheTTL     = 10 * time.Minute
-	maxDirtySearchFiles     = 1000
-	maxDirtySearchRatio     = 0.25
-	maxDirtySearchScanTime  = 3 * time.Second
+	// searchIndexIdleTTL releases an index that no query has used for this
+	// long. The reconciler refreshes builtAt every reconcile (freshness), so
+	// without an idle bound a once-used index and its postings stay resident
+	// and the reconciler keeps walking the repository for the whole process.
+	searchIndexIdleTTL     = 10 * time.Minute
+	maxDirtySearchFiles    = 1000
+	maxDirtySearchRatio    = 0.25
+	maxDirtySearchScanTime = 3 * time.Second
 )
 
 var maxIndexedSearchFiles = 100000
 
 type localSearchIndex struct {
-	key          string
-	root         string
-	glob         string
-	exclude      string
-	fileType     string
-	hidden       bool
-	builtAt      time.Time
-	usedAt       time.Time
-	files        []string
-	fileSet      map[string]bool
-	fileIDs      map[string]int
-	fileMeta     map[string]localSearchFileMeta
-	postings     map[string][]int
+	key      string
+	root     string
+	glob     string
+	exclude  string
+	fileType string
+	hidden   bool
+	builtAt  time.Time
+	usedAt   time.Time
+	files    []string
+	fileSet  map[string]bool
+	fileIDs  map[string]int
+	fileMeta map[string]localSearchFileMeta
+	// postings stores file ids as int32: a corpus holds at most
+	// maxIndexedSearchFiles (100k) files, so int ids only doubled the
+	// resident posting bytes (19M ids in a 32k-file corpus: 152MB vs 76MB).
+	postings     map[string][]int32
 	complete     bool
 	kind         string
 	reconciledAt time.Time
@@ -596,10 +604,11 @@ func postingClauseHasID(idx *localSearchIndex, trigrams []string, id int) bool {
 	if len(trigrams) > 1 {
 		ordered = orderTrigramsByPosting(idx, trigrams)
 	}
+	target := int32(id)
 	for _, trigram := range ordered {
 		ids := idx.postings[trigram]
-		i := sort.SearchInts(ids, id)
-		if i >= len(ids) || ids[i] != id {
+		i := sort.Search(len(ids), func(i int) bool { return ids[i] >= target })
+		if i >= len(ids) || ids[i] != target {
 			return false
 		}
 	}
@@ -703,7 +712,11 @@ func indexedCandidatesFromTrigrams(idx *localSearchIndex, queryTrigrams []string
 		}
 		return ids
 	}
-	candidates := append([]int(nil), idx.postings[queryTrigrams[0]]...)
+	first := idx.postings[queryTrigrams[0]]
+	candidates := make([]int, len(first))
+	for i, id := range first {
+		candidates[i] = int(id)
+	}
 	for _, trigram := range queryTrigrams[1:] {
 		candidates = intersectSortedSearchIDs(candidates, idx.postings[trigram])
 		if len(candidates) == 0 {
@@ -713,16 +726,19 @@ func indexedCandidatesFromTrigrams(idx *localSearchIndex, queryTrigrams []string
 	return candidates
 }
 
-func intersectSortedSearchIDs(a, b []int) []int {
+// intersectSortedSearchIDs keeps the ids of a ([]int, query order) that also
+// appear in the compact int32 posting list b.
+func intersectSortedSearchIDs(a []int, b []int32) []int {
 	out := a[:0]
 	i, j := 0, 0
 	for i < len(a) && j < len(b) {
+		bv := int(b[j])
 		switch {
-		case a[i] == b[j]:
+		case a[i] == bv:
 			out = append(out, a[i])
 			i++
 			j++
-		case a[i] < b[j]:
+		case a[i] < bv:
 			i++
 		default:
 			j++
@@ -808,7 +824,7 @@ func buildLocalSearchIndexCtx(ctx context.Context, root, globPattern, excludePat
 		usedAt:   now,
 		fileSet:  make(map[string]bool),
 		fileMeta: make(map[string]localSearchFileMeta),
-		postings: make(map[string][]int),
+		postings: make(map[string][]int32),
 	}
 	truncated := false
 	var blocked []string
@@ -908,7 +924,7 @@ func buildLocalSearchIndexCtx(ctx context.Context, root, globPattern, excludePat
 		idx.fileSet[path] = true
 		idx.fileMeta[path] = localSearchFileMeta{size: info.Size(), modTime: info.ModTime(), signature: searchContentSignature(data)}
 		forEachContentTrigramBytes(data, func(trigram string) {
-			idx.postings[trigram] = append(idx.postings[trigram], id)
+			idx.postings[trigram] = append(idx.postings[trigram], int32(id))
 		})
 		return nil
 	})
@@ -1184,7 +1200,9 @@ func indexedSearchFileCount(idx *localSearchIndex) int {
 
 func pruneSearchIndexCacheLocked(now time.Time) {
 	for key, idx := range searchIndexCache.byRoot {
-		if now.Sub(idx.builtAt) > searchIndexCacheTTL {
+		expired := idx == nil || now.Sub(idx.builtAt) > searchIndexCacheTTL
+		idle := idx != nil && !idx.usedAt.IsZero() && now.Sub(idx.usedAt) > searchIndexIdleTTL
+		if expired || idle {
 			delete(searchIndexCache.byRoot, key)
 			stopSearchIndexReconciler(key)
 			forgetSearchBuildSlot(key)

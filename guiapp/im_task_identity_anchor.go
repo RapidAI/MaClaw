@@ -390,37 +390,60 @@ func (h *IMMessageHandler) recoverOriginalTaskRequest(userID string) string {
 	if got := firstSubstantiveTaskRequest(h.memory.LoadActiveBranch(userID)); got != "" {
 		return got
 	}
-	return firstSubstantiveTaskRequest(h.memory.LoadEntriesByRole(userID, "user"))
+	// The fallback spans every branch. Walk role rows instead of materializing
+	// them: a long session with duplicated branch history can hold tens of
+	// megabytes of user payloads across all branches, and only the earliest
+	// substantive request is kept.
+	var scan substantiveTaskRequestScan
+	h.memory.WalkEntriesByRole(userID, "user", func(entry agent.ConversationEntry) bool {
+		scan.observe(entry)
+		return false
+	})
+	return scan.result()
+}
+
+// substantiveTaskRequestScan keeps the earliest timed substantive user request
+// (or the first untimed one when no request carries a timestamp).
+type substantiveTaskRequestScan struct {
+	bestTimed    string
+	bestTimedTS  int64
+	firstUntimed string
+}
+
+func (s *substantiveTaskRequestScan) observe(entry agent.ConversationEntry) {
+	if entry.Role != "user" {
+		return
+	}
+	text := strings.TrimSpace(stripTaskAnchorDocumentBodies(conversationEntryText(entry.Content)))
+	if !isSubstantiveTaskRequest(text) {
+		return
+	}
+	text = truncateRunes(text, 500)
+	if ts := entry.Timestamp; ts > 0 {
+		if s.bestTimed == "" || ts < s.bestTimedTS {
+			s.bestTimed = text
+			s.bestTimedTS = ts
+		}
+		return
+	}
+	if s.firstUntimed == "" {
+		s.firstUntimed = text
+	}
+}
+
+func (s *substantiveTaskRequestScan) result() string {
+	if s.bestTimed != "" {
+		return s.bestTimed
+	}
+	return s.firstUntimed
 }
 
 func firstSubstantiveTaskRequest(entries []agent.ConversationEntry) string {
-	var bestTimed string
-	var bestTimedTS int64
-	var firstUntimed string
+	var scan substantiveTaskRequestScan
 	for _, entry := range entries {
-		if entry.Role != "user" {
-			continue
-		}
-		text := strings.TrimSpace(stripTaskAnchorDocumentBodies(conversationEntryText(entry.Content)))
-		if !isSubstantiveTaskRequest(text) {
-			continue
-		}
-		text = truncateRunes(text, 500)
-		if ts := entry.Timestamp; ts > 0 {
-			if bestTimed == "" || ts < bestTimedTS {
-				bestTimed = text
-				bestTimedTS = ts
-			}
-			continue
-		}
-		if firstUntimed == "" {
-			firstUntimed = text
-		}
+		scan.observe(entry)
 	}
-	if bestTimed != "" {
-		return bestTimed
-	}
-	return firstUntimed
+	return scan.result()
 }
 
 func isSubstantiveTaskRequest(text string) bool {

@@ -1,10 +1,11 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/gob"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -25,8 +26,11 @@ const (
 	searchIndexScopedKind = "scoped"
 	// Version 2 folds letters on the regexp simple-fold cycle. Version 1 used
 	// unicode.ToLower, which keeps U+017F distinct from s, so those corpora
-	// cannot answer a case-insensitive query and must be rebuilt.
-	searchIndexDiskVersion         = 2
+	// cannot answer a case-insensitive query and must be rebuilt. Version 3
+	// replaces gob with a compact streaming binary encoding (see
+	// encodeSearchIndexFile): gob encoding a large corpus allocated hundreds
+	// of megabytes on every persist.
+	searchIndexDiskVersion         = 3
 	searchIndexBackgroundBuildTime = 5 * time.Minute
 	searchIndexBuildRetry          = 10 * time.Minute
 	// External (non-tool) edits can wait; 30s full-tree WalkDir+stat loops were
@@ -141,6 +145,9 @@ func lookupSearchIndex(root, globPattern, excludePattern, fileType string, inclu
 	now := time.Now()
 	searchIndexCache.Lock()
 	defer searchIndexCache.Unlock()
+	// Drop expired and idle indexes on the read path too, so a cache that
+	// receives no further publishes still releases memory after its last use.
+	pruneSearchIndexCacheLocked(now)
 	if idx := searchIndexCache.byRoot[searchIndexCorpusKey(root, excludePattern, includeHidden)]; idx != nil && idx.complete {
 		if reason, usable := searchIndexUsable(idx, now); usable {
 			idx.usedAt = now
@@ -190,6 +197,12 @@ type searchBuildSlot struct {
 	failedAt  time.Time
 	truncated bool
 }
+
+// maxSearchBuildSlots bounds the per-root build bookkeeping. A failed build
+// (a missing or unreadable directory) left its slot in the map forever,
+// because only published cache entries were ever forgotten, so an agent that
+// tried many roots accumulated slots for the process lifetime.
+const maxSearchBuildSlots = 256
 
 var searchBuildMu sync.Mutex
 var searchBuildSlots = map[string]*searchBuildSlot{}
@@ -247,7 +260,30 @@ func tryStartSearchBuild(key string) bool {
 	slot.running = true
 	slot.failedAt = time.Time{}
 	slot.truncated = false
+	pruneSearchBuildSlotsLocked()
 	return true
+}
+
+// pruneSearchBuildSlotsLocked keeps the build-slot map bounded by dropping
+// the oldest idle slots first. Running builds are never dropped. Callers
+// hold searchBuildMu.
+func pruneSearchBuildSlotsLocked() {
+	for len(searchBuildSlots) > maxSearchBuildSlots {
+		oldestKey := ""
+		var oldestAt time.Time
+		for key, slot := range searchBuildSlots {
+			if slot == nil || slot.running {
+				continue
+			}
+			if oldestKey == "" || slot.failedAt.Before(oldestAt) {
+				oldestKey, oldestAt = key, slot.failedAt
+			}
+		}
+		if oldestKey == "" {
+			return
+		}
+		delete(searchBuildSlots, oldestKey)
+	}
 }
 
 func finishSearchBuild(key string, truncated, failed bool) {
@@ -338,7 +374,15 @@ func publishSearchIndexMaybe(key string, prev, idx *localSearchIndex, kind strin
 	idx.kind = kind
 	idx.key = key
 	idx.builtAt = now
-	idx.usedAt = now
+	if requireCurrent && prev != nil && !prev.usedAt.IsZero() {
+		// A reconciler publish is not a query use. Keep the last query
+		// timestamp so an index nobody searches still goes idle after
+		// searchIndexIdleTTL instead of being kept resident (and kept under a
+		// whole-repository reconcile loop) just because files keep changing.
+		idx.usedAt = prev.usedAt
+	} else {
+		idx.usedAt = now
+	}
 	idx.reconciledAt = now
 	searchIndexCache.Lock()
 	if requireCurrent && searchIndexCache.byRoot[key] != prev {
@@ -347,7 +391,13 @@ func publishSearchIndexMaybe(key string, prev, idx *localSearchIndex, kind strin
 	}
 	searchIndexCache.byRoot[key] = idx
 	pruneSearchIndexCacheLocked(now)
+	kept := searchIndexCache.byRoot[key] == idx
 	searchIndexCache.Unlock()
+	if !kept {
+		// The published index was already past the idle window and prune
+		// released it; do not persist or restart a reconciler for it.
+		return false
+	}
 	clearSearchBuildFailure(key)
 	if kind == searchIndexCorpusKind && searchIndexPersistEnabled {
 		if dir := searchIndexDiskRoot(); dir != "" {
@@ -858,7 +908,7 @@ func mergeUnlistedSearchFiles(next, prev *localSearchIndex, blocked []string) *l
 		next.fileMeta = map[string]localSearchFileMeta{}
 	}
 	if next.postings == nil {
-		next.postings = map[string][]int{}
+		next.postings = map[string][]int32{}
 	}
 	appended := false
 	for path := range prev.fileSet {
@@ -883,12 +933,13 @@ func mergeUnlistedSearchFiles(next, prev *localSearchIndex, blocked []string) *l
 		}
 		present[searchPathKey(path)] = struct{}{}
 		appended = true
+		old := int32(oldID)
 		for trigram, ids := range prev.postings {
-			i := sort.SearchInts(ids, oldID)
-			if i >= len(ids) || ids[i] != oldID {
+			i := sort.Search(len(ids), func(i int) bool { return ids[i] >= old })
+			if i >= len(ids) || ids[i] != old {
 				continue
 			}
-			next.postings[trigram] = append(next.postings[trigram], id)
+			next.postings[trigram] = append(next.postings[trigram], int32(id))
 		}
 	}
 	if appended {
@@ -1269,13 +1320,24 @@ func reconcilePublishedSearchIndex(key string) bool {
 	if searchBuildInFlight(key) {
 		return false
 	}
+	now := time.Now()
 	searchIndexCache.Lock()
 	idx := searchIndexCache.byRoot[key]
-	searchIndexCache.Unlock()
 	if idx == nil || !idx.complete {
+		searchIndexCache.Unlock()
 		return false
 	}
-	started := time.Now()
+	// No query has used this index for the idle window: release its postings
+	// and stop this reconciler instead of walking the repository forever.
+	if !idx.usedAt.IsZero() && now.Sub(idx.usedAt) > searchIndexIdleTTL {
+		delete(searchIndexCache.byRoot, key)
+		searchIndexCache.Unlock()
+		stopSearchIndexReconciler(key)
+		forgetSearchBuildSlot(key)
+		return false
+	}
+	searchIndexCache.Unlock()
+	started := now
 	noteSnap := snapshotNotedSearchStamps(idx.root)
 	delta, ok := collectSearchIndexDelta(idx)
 	if !ok {
@@ -1729,7 +1791,7 @@ func cloneSearchIndexShell(idx *localSearchIndex) *localSearchIndex {
 	for path, meta := range idx.fileMeta {
 		next.fileMeta[path] = meta
 	}
-	next.postings = make(map[string][]int, len(idx.postings))
+	next.postings = make(map[string][]int32, len(idx.postings))
 	for trigram, ids := range idx.postings {
 		next.postings[trigram] = ids
 	}
@@ -1738,15 +1800,16 @@ func cloneSearchIndexShell(idx *localSearchIndex) *localSearchIndex {
 	return &next
 }
 
-func removeSearchPosting(postings map[string][]int, id int, cow bool) {
+func removeSearchPosting(postings map[string][]int32, id int, cow bool) {
+	target := int32(id)
 	for trigram, ids := range postings {
-		i := sort.SearchInts(ids, id)
-		if i >= len(ids) || ids[i] != id {
+		i := sort.Search(len(ids), func(i int) bool { return ids[i] >= target })
+		if i >= len(ids) || ids[i] != target {
 			continue
 		}
-		var next []int
+		var next []int32
 		if cow {
-			next = make([]int, 0, len(ids)-1)
+			next = make([]int32, 0, len(ids)-1)
 			next = append(next, ids[:i]...)
 			next = append(next, ids[i+1:]...)
 		} else {
@@ -1760,22 +1823,23 @@ func removeSearchPosting(postings map[string][]int, id int, cow bool) {
 	}
 }
 
-func addSearchPosting(postings map[string][]int, trigram string, id int, cow bool) {
+func addSearchPosting(postings map[string][]int32, trigram string, id int, cow bool) {
 	ids := postings[trigram]
 	if cow {
-		ids = append([]int(nil), ids...)
+		ids = append([]int32(nil), ids...)
 	}
 	postings[trigram] = insertSortedSearchID(ids, id)
 }
 
-func insertSortedSearchID(ids []int, id int) []int {
-	i := sort.SearchInts(ids, id)
-	if i < len(ids) && ids[i] == id {
+func insertSortedSearchID(ids []int32, id int) []int32 {
+	target := int32(id)
+	i := sort.Search(len(ids), func(i int) bool { return ids[i] >= target })
+	if i < len(ids) && ids[i] == target {
 		return ids
 	}
 	ids = append(ids, 0)
 	copy(ids[i+1:], ids[i:])
-	ids[i] = id
+	ids[i] = target
 	return ids
 }
 
@@ -1790,26 +1854,366 @@ func searchIndexDiskRoot() string {
 	return filepath.Join(home, ".maclaw", "cache", "search-index")
 }
 
-type storedSearchIndex struct {
-	Version     int
+// Search index cache files use a compact streaming binary encoding instead of
+// gob. A large corpus holds hundreds of thousands of trigrams and millions of
+// posting ids: gob encoding that table allocated hundreds of megabytes on every
+// persist (measured 408 MB for one 66 MB cache file), and a defensive deep
+// clone of the postings table added another ~200 MB. The writer streams the
+// postings directly from the published index (copy-on-write and never mutated
+// after publish) through a small buffer, so persistence allocates almost
+// nothing beyond the file itself.
+const (
+	searchIndexDiskMagic          = "MACLAWSI"
+	searchIndexPersistBufSize     = 64 * 1024
+	searchIndexPersistMaxStrings  = 1 << 20
+	searchIndexPersistMaxFiles    = 1_000_000
+	searchIndexPersistMaxPostings = 50_000_000
+	searchIndexPersistMaxIDs      = 100_000_000
+	searchIndexPersistMaxTrigram  = 64
+)
+
+type searchIndexDiskHeader struct {
 	Key         string
 	Root        string
 	Exclude     string
 	Hidden      bool
 	MaxFileSize int64
 	Kind        string
-	Files       []string
-	Sizes       []int64
-	ModUnixNano []int64
-	Signatures  []uint64
-	Postings    map[string][]int
-	Unlisted    []string
-	Unread      []string
+}
+
+func (h searchIndexDiskHeader) matches(key, root, exclude string, hidden bool) bool {
+	if h.Key == "" || h.Key != key || h.Root != root || h.Exclude != exclude || h.Hidden != hidden {
+		return false
+	}
+	return h.MaxFileSize == MaxSearchFileSize
 }
 
 func searchIndexDiskPath(dir, key string) string {
 	sum := sha256.Sum256([]byte(key))
+	// Keep the historical .gob suffix so a version-2 cache file is replaced or
+	// removed in place by this version instead of being orphaned on disk.
 	return filepath.Join(dir, hex.EncodeToString(sum[:])+".gob")
+}
+
+// These writers emit the varint bytes through WriteByte. Passing the stack
+// buffer to bufio.Writer.Write as a slice makes it escape to the heap on every
+// call (Write can hand the slice to the underlying writer), which adds up to
+// millions of tiny allocations when encoding a large corpus.
+func writeSearchPersistUvarint(w *bufio.Writer, v uint64) error {
+	var buf [binary.MaxVarintLen64]byte
+	n := binary.PutUvarint(buf[:], v)
+	for _, b := range buf[:n] {
+		if err := w.WriteByte(b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeSearchPersistVarint(w *bufio.Writer, v int64) error {
+	var buf [binary.MaxVarintLen64]byte
+	n := binary.PutVarint(buf[:], v)
+	for _, b := range buf[:n] {
+		if err := w.WriteByte(b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeSearchPersistString(w *bufio.Writer, s string) error {
+	if err := writeSearchPersistUvarint(w, uint64(len(s))); err != nil {
+		return err
+	}
+	_, err := w.WriteString(s)
+	return err
+}
+
+func encodeSearchIndexFile(w io.Writer, idx *localSearchIndex) error {
+	if idx == nil || !idx.complete {
+		return fmt.Errorf("search index is not complete")
+	}
+	bw := bufio.NewWriterSize(w, searchIndexPersistBufSize)
+	if _, err := bw.WriteString(searchIndexDiskMagic); err != nil {
+		return err
+	}
+	if err := writeSearchPersistUvarint(bw, searchIndexDiskVersion); err != nil {
+		return err
+	}
+	if err := writeSearchPersistString(bw, idx.key); err != nil {
+		return err
+	}
+	if err := writeSearchPersistString(bw, idx.root); err != nil {
+		return err
+	}
+	if err := writeSearchPersistString(bw, idx.exclude); err != nil {
+		return err
+	}
+	hidden := byte(0)
+	if idx.hidden {
+		hidden = 1
+	}
+	if err := bw.WriteByte(hidden); err != nil {
+		return err
+	}
+	if err := writeSearchPersistVarint(bw, MaxSearchFileSize); err != nil {
+		return err
+	}
+	if err := writeSearchPersistString(bw, idx.kind); err != nil {
+		return err
+	}
+	if err := writeSearchPersistUvarint(bw, uint64(len(idx.files))); err != nil {
+		return err
+	}
+	for _, path := range idx.files {
+		if err := writeSearchPersistString(bw, path); err != nil {
+			return err
+		}
+		meta := idx.fileMeta[path]
+		if err := writeSearchPersistVarint(bw, meta.size); err != nil {
+			return err
+		}
+		if err := writeSearchPersistVarint(bw, meta.modTime.UnixNano()); err != nil {
+			return err
+		}
+		if err := writeSearchPersistUvarint(bw, meta.signature); err != nil {
+			return err
+		}
+	}
+	for _, list := range [][]string{idx.unlisted, idx.unread} {
+		if err := writeSearchPersistUvarint(bw, uint64(len(list))); err != nil {
+			return err
+		}
+		for _, item := range list {
+			if err := writeSearchPersistString(bw, item); err != nil {
+				return err
+			}
+		}
+	}
+	if err := writeSearchPersistUvarint(bw, uint64(len(idx.postings))); err != nil {
+		return err
+	}
+	for trigram, ids := range idx.postings {
+		if err := writeSearchPersistString(bw, trigram); err != nil {
+			return err
+		}
+		if err := writeSearchPersistUvarint(bw, uint64(len(ids))); err != nil {
+			return err
+		}
+		prev := int32(0)
+		for i, id := range ids {
+			if id < 0 {
+				return fmt.Errorf("search index posting id %d is negative", id)
+			}
+			delta := id
+			if i > 0 {
+				if id < prev {
+					return fmt.Errorf("search index postings for %q are not sorted", trigram)
+				}
+				delta = id - prev
+			}
+			if err := writeSearchPersistUvarint(bw, uint64(delta)); err != nil {
+				return err
+			}
+			prev = id
+		}
+	}
+	return bw.Flush()
+}
+
+func readSearchPersistUvarint(r *bufio.Reader, limit uint64) (uint64, error) {
+	v, err := binary.ReadUvarint(r)
+	if err != nil {
+		return 0, err
+	}
+	if v > limit {
+		return 0, fmt.Errorf("search index cache value %d exceeds limit %d", v, limit)
+	}
+	return v, nil
+}
+
+func readSearchPersistString(r *bufio.Reader, limit uint64) (string, error) {
+	n, err := readSearchPersistUvarint(r, limit)
+	if err != nil {
+		return "", err
+	}
+	if n == 0 {
+		return "", nil
+	}
+	buf := make([]byte, int(n))
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return "", err
+	}
+	return string(buf), nil
+}
+
+func readSearchPersistStrings(r *bufio.Reader, maxCount uint64) ([]string, error) {
+	n, err := readSearchPersistUvarint(r, maxCount)
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	list := make([]string, int(n))
+	for i := range list {
+		if list[i], err = readSearchPersistString(r, searchIndexPersistMaxStrings); err != nil {
+			return nil, err
+		}
+	}
+	return list, nil
+}
+
+func decodeSearchIndexHeader(r *bufio.Reader) (searchIndexDiskHeader, error) {
+	var h searchIndexDiskHeader
+	magic := make([]byte, len(searchIndexDiskMagic))
+	if _, err := io.ReadFull(r, magic); err != nil {
+		return h, err
+	}
+	if string(magic) != searchIndexDiskMagic {
+		return h, fmt.Errorf("not a search index cache file")
+	}
+	version, err := readSearchPersistUvarint(r, 1<<16)
+	if err != nil {
+		return h, err
+	}
+	if version != searchIndexDiskVersion {
+		return h, fmt.Errorf("search index cache version %d, want %d", version, searchIndexDiskVersion)
+	}
+	if h.Key, err = readSearchPersistString(r, searchIndexPersistMaxStrings); err != nil {
+		return h, err
+	}
+	if h.Key == "" {
+		return h, fmt.Errorf("search index cache key is empty")
+	}
+	if h.Root, err = readSearchPersistString(r, searchIndexPersistMaxStrings); err != nil {
+		return h, err
+	}
+	if h.Exclude, err = readSearchPersistString(r, searchIndexPersistMaxStrings); err != nil {
+		return h, err
+	}
+	hidden, err := r.ReadByte()
+	if err != nil {
+		return h, err
+	}
+	if hidden > 1 {
+		return h, fmt.Errorf("search index cache hidden flag %d is invalid", hidden)
+	}
+	h.Hidden = hidden == 1
+	if h.MaxFileSize, err = binary.ReadVarint(r); err != nil {
+		return h, err
+	}
+	if h.Kind, err = readSearchPersistString(r, 256); err != nil {
+		return h, err
+	}
+	return h, nil
+}
+
+func decodeSearchIndexBody(r *bufio.Reader, h searchIndexDiskHeader) (*localSearchIndex, error) {
+	fileCount, err := readSearchPersistUvarint(r, searchIndexPersistMaxFiles)
+	if err != nil {
+		return nil, err
+	}
+	if fileCount == 0 {
+		return nil, fmt.Errorf("search index cache has no files")
+	}
+	files := make([]string, int(fileCount))
+	fileSet := make(map[string]bool, int(fileCount))
+	fileMeta := make(map[string]localSearchFileMeta, int(fileCount))
+	for i := range files {
+		path, err := readSearchPersistString(r, searchIndexPersistMaxStrings)
+		if err != nil {
+			return nil, err
+		}
+		size, err := binary.ReadVarint(r)
+		if err != nil {
+			return nil, err
+		}
+		modNanos, err := binary.ReadVarint(r)
+		if err != nil {
+			return nil, err
+		}
+		signature, err := readSearchPersistUvarint(r, ^uint64(0))
+		if err != nil {
+			return nil, err
+		}
+		files[i] = path
+		if path == "" {
+			continue
+		}
+		fileSet[path] = true
+		fileMeta[path] = localSearchFileMeta{
+			size:      size,
+			modTime:   time.Unix(0, modNanos),
+			signature: signature,
+		}
+	}
+	unlisted, err := readSearchPersistStrings(r, searchIndexPersistMaxFiles)
+	if err != nil {
+		return nil, err
+	}
+	unread, err := readSearchPersistStrings(r, searchIndexPersistMaxFiles)
+	if err != nil {
+		return nil, err
+	}
+	postingCount, err := readSearchPersistUvarint(r, searchIndexPersistMaxPostings)
+	if err != nil {
+		return nil, err
+	}
+	if postingCount == 0 {
+		return nil, fmt.Errorf("search index cache has no postings")
+	}
+	postings := make(map[string][]int32, int(postingCount))
+	totalIDs := uint64(0)
+	maxID := fileCount - 1
+	for i := uint64(0); i < postingCount; i++ {
+		trigram, err := readSearchPersistString(r, searchIndexPersistMaxTrigram)
+		if err != nil {
+			return nil, err
+		}
+		idCount, err := readSearchPersistUvarint(r, fileCount)
+		if err != nil {
+			return nil, err
+		}
+		totalIDs += idCount
+		if totalIDs > searchIndexPersistMaxIDs {
+			return nil, fmt.Errorf("search index cache exceeds posting id limit")
+		}
+		ids := make([]int32, int(idCount))
+		var prev uint64
+		for j := range ids {
+			raw, err := readSearchPersistUvarint(r, maxID)
+			if err != nil {
+				return nil, err
+			}
+			id := raw
+			if j > 0 {
+				id = prev + raw
+				if id > maxID {
+					return nil, fmt.Errorf("search index cache posting id %d out of range", id)
+				}
+			}
+			ids[j] = int32(id)
+			prev = id
+		}
+		postings[trigram] = ids
+	}
+	idx := &localSearchIndex{
+		key:      h.Key,
+		root:     h.Root,
+		exclude:  h.Exclude,
+		hidden:   h.Hidden,
+		kind:     h.Kind,
+		complete: true,
+		files:    files,
+		fileSet:  fileSet,
+		fileMeta: fileMeta,
+		postings: postings,
+		unlisted: cleanSearchUnlisted(unlisted),
+		unread:   cleanSearchUnread(unread),
+	}
+	idx.fileIDs = searchFileIDsFromSlice(idx.files)
+	return idx, nil
 }
 
 func writeSearchIndexFile(dir string, idx *localSearchIndex) error {
@@ -1819,35 +2223,13 @@ func writeSearchIndexFile(dir string, idx *localSearchIndex) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	stored := storedSearchIndex{
-		Version:     searchIndexDiskVersion,
-		Key:         idx.key,
-		Root:        idx.root,
-		Exclude:     idx.exclude,
-		Hidden:      idx.hidden,
-		MaxFileSize: MaxSearchFileSize,
-		Kind:        idx.kind,
-		Files:       append([]string(nil), idx.files...),
-		Sizes:       make([]int64, len(idx.files)),
-		ModUnixNano: make([]int64, len(idx.files)),
-		Signatures:  make([]uint64, len(idx.files)),
-		Postings:    cloneSearchPostings(idx.postings),
-		Unlisted:    append([]string(nil), idx.unlisted...),
-		Unread:      append([]string(nil), idx.unread...),
-	}
-	for i, path := range idx.files {
-		meta := idx.fileMeta[path]
-		stored.Sizes[i] = meta.size
-		stored.ModUnixNano[i] = meta.modTime.UnixNano()
-		stored.Signatures[i] = meta.signature
-	}
 	path := searchIndexDiskPath(dir, idx.key)
 	tmp := path + ".tmp"
 	file, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	if err := gob.NewEncoder(file).Encode(&stored); err != nil {
+	if err := encodeSearchIndexFile(file, idx); err != nil {
 		file.Close()
 		os.Remove(tmp)
 		return err
@@ -1869,71 +2251,25 @@ func loadSearchIndexFile(dir, key, root, exclude string, hidden bool) (*localSea
 	if err != nil {
 		return nil, false
 	}
-	var stored storedSearchIndex
-	decodeErr := gob.NewDecoder(file).Decode(&stored)
-	file.Close()
-	if decodeErr != nil || stored.Key == "" {
+	reader := bufio.NewReaderSize(file, searchIndexPersistBufSize)
+	header, err := decodeSearchIndexHeader(reader)
+	if err != nil {
+		file.Close()
 		os.Remove(path)
 		return nil, false
 	}
-	if !storedSearchIndexMatches(&stored, key, root, exclude, hidden) {
-		if stored.Key == key {
+	if !header.matches(key, root, exclude, hidden) {
+		file.Close()
+		if header.Key == key {
 			os.Remove(path)
 		}
 		return nil, false
 	}
-	idx := &localSearchIndex{
-		key:      key,
-		root:     stored.Root,
-		exclude:  stored.Exclude,
-		hidden:   stored.Hidden,
-		kind:     stored.Kind,
-		complete: true,
-		files:    stored.Files,
-		fileSet:  make(map[string]bool, len(stored.Files)),
-		fileMeta: make(map[string]localSearchFileMeta, len(stored.Files)),
-		postings: stored.Postings,
-		unlisted: cleanSearchUnlisted(stored.Unlisted),
-		unread:   cleanSearchUnread(stored.Unread),
+	idx, err := decodeSearchIndexBody(reader, header)
+	file.Close()
+	if err != nil {
+		os.Remove(path)
+		return nil, false
 	}
-	for i, filePath := range stored.Files {
-		if filePath == "" {
-			continue
-		}
-		idx.fileSet[filePath] = true
-		idx.fileMeta[filePath] = localSearchFileMeta{
-			size:      stored.Sizes[i],
-			modTime:   time.Unix(0, stored.ModUnixNano[i]),
-			signature: stored.Signatures[i],
-		}
-	}
-	idx.fileIDs = searchFileIDsFromSlice(idx.files)
 	return idx, true
-}
-
-func storedSearchIndexMatches(stored *storedSearchIndex, key, root, exclude string, hidden bool) bool {
-	if stored == nil || stored.Version != searchIndexDiskVersion {
-		return false
-	}
-	if stored.Key != key || stored.Root != root || stored.Exclude != exclude || stored.Hidden != hidden {
-		return false
-	}
-	if stored.MaxFileSize != MaxSearchFileSize {
-		return false
-	}
-	if len(stored.Files) == 0 || len(stored.Files) != len(stored.Sizes) || len(stored.Files) != len(stored.ModUnixNano) || len(stored.Files) != len(stored.Signatures) {
-		return false
-	}
-	if len(stored.Postings) == 0 {
-		return false
-	}
-	return true
-}
-
-func cloneSearchPostings(in map[string][]int) map[string][]int {
-	out := make(map[string][]int, len(in))
-	for key, ids := range in {
-		out[key] = append([]int(nil), ids...)
-	}
-	return out
 }

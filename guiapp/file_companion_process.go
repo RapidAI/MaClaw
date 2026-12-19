@@ -164,6 +164,11 @@ type fileCompanionRuntime struct {
 	// webSessions maps a web playback session id to its normalized page URL.
 	// Those tabs have no filesystem grant.
 	webSessions map[string]string
+	// webTouch and webTouchSeq order the bounded web session and page caches
+	// (least recently used smallest) so the next eviction is deterministic
+	// even when two opens land in the same clock tick. Guarded by mu.
+	webTouch    map[string]uint64
+	webTouchSeq uint64
 	// webPages caches the readable body of each web tab, keyed by the same
 	// session id. The chat reads this text the way a file turn reads the open
 	// document. Entries are prefetched at open so the first question does not
@@ -588,6 +593,10 @@ func (a *App) enqueueFileCompanionPaths(paths []string) {
 	a.enqueueFileCompanionOpen(paths, false)
 }
 
+// fileCompanionEmittedLimit keeps the last few open events for tests and
+// diagnostics without retaining every path ever opened.
+const fileCompanionEmittedLimit = 32
+
 func (a *App) enqueueFileCompanionOpen(paths []string, place bool) {
 	if a == nil || len(paths) == 0 {
 		return
@@ -615,7 +624,9 @@ func (a *App) enqueueFileCompanionOpen(paths []string, place bool) {
 			}
 			continue
 		}
-		st.seen[key] = true
+		// seen only dedupes opens queued before the window subscribed. After
+		// uiReady nothing reads it, so storing every opened path here just
+		// grew the map for the rest of the process lifetime.
 		fresh = append(fresh, path)
 		if place {
 			st.place = companionRememberPlace(st.place, path)
@@ -625,6 +636,11 @@ func (a *App) enqueueFileCompanionOpen(paths []string, place bool) {
 		copied := append([]string(nil), fresh...)
 		ask := takeCompanionPlace(&st.place, copied)
 		st.emitted = append(st.emitted, copied)
+		if len(st.emitted) > fileCompanionEmittedLimit {
+			// Production keeps this recording list too; without a cap every
+			// open event stayed in memory for the whole process lifetime.
+			st.emitted = append([][]string(nil), st.emitted[len(st.emitted)-fileCompanionEmittedLimit:]...)
+		}
 		st.mu.Unlock()
 		a.emitEvent("file-companion:open", copied)
 		if len(ask) > 0 {
@@ -790,6 +806,12 @@ func (a *App) notifyFileCompanionShow() {
 	a.emitEvent("file-companion:show", nil)
 }
 
+// fileCompanionNoticeLimit keeps the last few paper-notice codes. Production
+// has no reader for them (it renders the emitted code); the list exists for
+// diagnostics and tests, so it must not retain every notice for the whole
+// process lifetime.
+const fileCompanionNoticeLimit = 32
+
 // presentCompanionPaperNotice shows one of the six failure sentences.
 // It reveals the companion and does not open the 打开 panel.
 func (a *App) presentCompanionPaperNotice(code string) {
@@ -799,6 +821,9 @@ func (a *App) presentCompanionPaperNotice(code string) {
 	st := a.companionRuntime()
 	st.mu.Lock()
 	st.notices = append(st.notices, code)
+	if len(st.notices) > fileCompanionNoticeLimit {
+		st.notices = append([]string(nil), st.notices[len(st.notices)-fileCompanionNoticeLimit:]...)
+	}
 	ready := st.uiReady
 	if !ready {
 		st.notice = code

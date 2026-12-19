@@ -115,11 +115,46 @@ func hasBranchMetadataEntries(entries []ConversationEntry) bool {
 // what the persistence diff needs; inactive branches stay in SQLite untouched.
 // ok is false when the legacy linear replacement case needs the full loaded
 // path to delete the old transcript.
-func resolveDirectSQLiteSave(previousActive []ConversationEntry, previousTip string, entries []ConversationEntry, now time.Time) (allEntries, activeBranch []ConversationEntry, tipID string, ok bool) {
+//
+// The active-branch slice is intentionally not built here: only the mailbox
+// latch checks look at it, so callers materialize it with
+// activeBranchFromEntries when those checks can actually fire. Building it on
+// every tool-batch checkpoint cost a second full-transcript slice plus
+// ConversationEntryWithBranchMetadata work for ordinary tools.
+func resolveDirectSQLiteSave(previousActive []ConversationEntry, previousTip string, entries []ConversationEntry, now time.Time) (allEntries []ConversationEntry, tipID string, ok bool) {
 	if hasBranchMetadataEntries(entries) {
 		tree := NewConversationTreeWithTip(previousActive, previousTip)
+		// Children already persisted on the previous active branch. The
+		// checkpoint history carries the persisted prefix with node IDs but
+		// leaves the current turn's entries without IDs; matching those
+		// against the existing children keeps every tool-batch checkpoint on
+		// the same chain instead of branching another duplicate copy per save.
+		children := make(map[string][]string, len(previousActive))
+		for i := range previousActive {
+			parent := previousActive[i].ParentID
+			id := previousActive[i].ID
+			if parent != "" && id != "" {
+				children[parent] = append(children[parent], id)
+			}
+		}
+		reused := make(map[string]bool, len(previousActive))
 		for _, entry := range entries {
 			if entry.ID == "" {
+				if id := matchPersistedActiveChild(tree, children, reused, entry); id != "" {
+					reused[id] = true
+					tree.tipID = id
+					if node := tree.entries[id]; node != nil {
+						// match mergeLinearEntriesIntoExistingTree: a reused
+						// node keeps the terminal outcome this save carries.
+						if class := strings.TrimSpace(entry.TerminalClass); class != "" && node.TerminalClass != class {
+							node.TerminalClass = class
+						}
+						if source := strings.TrimSpace(entry.CancelSource); source != "" && node.CancelSource != source {
+							node.CancelSource = source
+						}
+					}
+					continue
+				}
 				tree.Append(entry)
 				continue
 			}
@@ -133,25 +168,68 @@ func resolveDirectSQLiteSave(previousActive []ConversationEntry, previousTip str
 			}
 			tree.tipID = branchEntry.ID
 		}
-		return tree.AllConversationEntries(), tree.ActiveBranch(), tree.TipID(), true
+		return tree.AllConversationEntries(), tree.TipID(), true
 	}
 	if len(entries) == 0 {
 		if len(previousActive) == 0 {
-			return nil, nil, "", true
+			return nil, "", true
 		}
 		// Clearing an existing transcript must delete rows; use the full path.
-		return nil, nil, "", false
+		return nil, "", false
 	}
 	if len(previousActive) == 0 {
 		tree := NewConversationTree(entries)
-		return tree.AllConversationEntries(), tree.ActiveBranch(), tree.TipID(), true
+		return tree.AllConversationEntries(), tree.TipID(), true
 	}
 	all, tip, merged := mergeLinearEntriesIntoExistingTree(previousActive, previousTip, entries)
 	if !merged {
-		return nil, nil, "", false
+		return nil, "", false
 	}
-	tree := NewConversationTreeWithTip(all, tip)
-	return all, tree.ActiveBranch(), tip, true
+	return all, tip, true
+}
+
+// matchPersistedActiveChild returns the persisted child of the tree's current
+// tip whose model payload matches entry. The incoming entry may still hold
+// in-process typed tool calls or unsanitized content, so a raw compare that
+// fails falls back to the persisted (sanitized, JSON-normalized) form.
+func matchPersistedActiveChild(tree *ConversationTree, children map[string][]string, reused map[string]bool, entry ConversationEntry) string {
+	if tree == nil || tree.tipID == "" {
+		return ""
+	}
+	candidates := children[tree.tipID]
+	if len(candidates) == 0 {
+		return ""
+	}
+	var sanitized *ConversationEntry
+	for _, id := range candidates {
+		if reused[id] {
+			continue
+		}
+		node := tree.entries[id]
+		if node == nil {
+			continue
+		}
+		if sameConversationEntryPayload(node.ConversationEntry, entry) {
+			return id
+		}
+		if sanitized == nil {
+			next, _ := sanitizeConversationEntryForPersistence(entry)
+			sanitized = &next
+		}
+		if sameConversationEntryPayload(node.ConversationEntry, *sanitized) {
+			return id
+		}
+	}
+	return ""
+}
+
+// activeBranchFromEntries builds the active branch slice on demand for the
+// few direct-SQLite save paths whose mailbox latch checks need it.
+func activeBranchFromEntries(entries []ConversationEntry, tipID string) []ConversationEntry {
+	if len(entries) == 0 || strings.TrimSpace(tipID) == "" {
+		return nil
+	}
+	return NewConversationTreeWithTip(entries, tipID).ActiveBranch()
 }
 
 // adoptCompactionSummariesSQLite mirrors adoptCompletedCompactionSummaries
@@ -375,7 +453,7 @@ func (cm *ConversationMemory) saveEntriesSQLiteUnloaded(userID string, entries, 
 	}
 
 	entries = cm.adoptCompactionSummariesSQLite(userID, entries)
-	allEntries, activeBranch, newTip, ok := resolveDirectSQLiteSave(previousActive, tipID, entries, now)
+	allEntries, newTip, ok := resolveDirectSQLiteSave(previousActive, tipID, entries, now)
 	if !ok {
 		return false, nil
 	}
@@ -389,6 +467,13 @@ func (cm *ConversationMemory) saveEntriesSQLiteUnloaded(userID string, entries, 
 	work.entriesLoaded = true
 	work.lastAccess = now
 	work.entryCacheAt = now
+	// Only a latched mailbox send counts results on the active branch; every
+	// other save skips the branch slice copy and just clears the baseline.
+	var activeBranch []ConversationEntry
+	if strings.TrimSpace(work.inFlightTask) != "" && !work.inFlightMailboxUncertainDropped &&
+		mailboxMutationTool(work.inFlightLastTool) && ExternalSendCheckpointEvidence(work.inFlightLastTool, work.inFlightSideEffect) {
+		activeBranch = activeBranchFromEntries(allEntries, newTip)
+	}
 	applyHistorySaveMailboxBaseline(work, activeBranch)
 
 	if err := cm.commitDirectSQLiteSession(userID, work, previousActive, now); err != nil {
@@ -487,7 +572,7 @@ func (cm *ConversationMemory) persistInFlightCheckpointSQLiteUnloaded(userID str
 		return true, fmt.Errorf("%w: user=%q checkpoint_run=%q owner_run=%q", ErrInFlightCheckpointRunConflict, userID, runID, strings.TrimSpace(snapshot.inFlightRunID))
 	}
 	now := time.Now()
-	allEntries, currentActive, newTip, resolved := resolveDirectSQLiteSave(previousActive, tipID, entries, now)
+	allEntries, newTip, resolved := resolveDirectSQLiteSave(previousActive, tipID, entries, now)
 	if !resolved {
 		return false, nil
 	}
@@ -511,6 +596,13 @@ func (cm *ConversationMemory) persistInFlightCheckpointSQLiteUnloaded(userID str
 	}
 	if sameRunSlot && work.unfinishedSlot.MailboxUncertainDropped {
 		work.inFlightMailboxUncertainDropped = true
+	}
+	// The mailbox latch checks below only inspect the active branch for a
+	// mailbox send or a send_file attach latch. Ordinary tools skip the
+	// full active-branch slice copy for this checkpoint.
+	var currentActive []ConversationEntry
+	if mailboxMutationTool(lastTool) || ExternalSendCheckpointEvidence(lastTool, sideEffect) {
+		currentActive = activeBranchFromEntries(allEntries, newTip)
 	}
 	if mailboxUncertainLeftActiveBranch(lastTool, previousActive, currentActive) {
 		work.inFlightMailboxUncertainDropped = true
@@ -564,7 +656,7 @@ func (cm *ConversationMemory) saveAndCompleteInFlightCheckpointSQLiteUnloaded(us
 		return true, fmt.Errorf("%w: user=%q completion_run=%q owner_run=%q", ErrInFlightCheckpointRunConflict, userID, runID, strings.TrimSpace(snapshot.inFlightRunID))
 	}
 	now := time.Now()
-	allEntries, _, newTip, resolved := resolveDirectSQLiteSave(previousActive, tipID, entries, now)
+	allEntries, newTip, resolved := resolveDirectSQLiteSave(previousActive, tipID, entries, now)
 	if !resolved {
 		return false, nil
 	}
@@ -703,6 +795,127 @@ func (cm *ConversationMemory) BranchPointsForUser(userID string) map[string]Bran
 	return out
 }
 
+// branchCountsForEntries counts, per requested branch parent, how many
+// children it has, keeping only parents with more than one child. Each chunk
+// looks parents up through the (session_id, parent_id) covering index and
+// never reads entry_json, so counting the branch points on one active branch
+// avoids scanning the session's other history rows.
+func (s *conversationSQLiteStore) branchCountsForEntries(userID string, entryIDs []string) (map[string]int, error) {
+	out := map[string]int{}
+	const batchSize = 400
+	for start := 0; start < len(entryIDs); start += batchSize {
+		end := start + batchSize
+		if end > len(entryIDs) {
+			end = len(entryIDs)
+		}
+		chunk := entryIDs[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, userID)
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		rows, err := s.db.Query(`
+			SELECT parent_id, COUNT(*)
+			FROM conversation_entries
+			WHERE session_id=? AND parent_id<>'' AND parent_id IN (`+placeholders+`)
+			GROUP BY parent_id
+			HAVING COUNT(*) > 1`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var parentID string
+			var count int
+			if err := rows.Scan(&parentID, &count); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[parentID] = count
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// BranchCountsForEntries returns, for the given entry IDs, how many children
+// each entry has when it has more than one child. It matches
+// len(BranchPointsForUser(userID)[entryID].BranchIDs) without decoding branch
+// child payloads or building labels: an unloaded SQLite session counts rows
+// through the parent index, and a loaded session counts the in-memory
+// transcript's children. Pass the entries of the active branch to avoid
+// counting branch points the caller will never look up.
+func (cm *ConversationMemory) BranchCountsForEntries(userID string, entryIDs []string) map[string]int {
+	out := map[string]int{}
+	if cm == nil || len(entryIDs) == 0 {
+		return out
+	}
+	wanted := make(map[string]struct{}, len(entryIDs))
+	ids := make([]string, 0, len(entryIDs))
+	for _, id := range entryIDs {
+		if strings.TrimSpace(id) == "" {
+			continue
+		}
+		if _, dup := wanted[id]; dup {
+			continue
+		}
+		wanted[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return out
+	}
+	cm.ensureLoaded()
+	sh := cm.shardNoWait(userID)
+	sh.mu.RLock()
+	s := sh.sessions[userID]
+	if s == nil {
+		sh.mu.RUnlock()
+		return out
+	}
+	if cm.sqliteReadable() && !s.entriesLoaded {
+		sh.mu.RUnlock()
+		counts, err := cm.sqlite.branchCountsForEntries(userID, ids)
+		if err != nil {
+			log.Printf("[ConversationMemory] SQLite branch counts read failed user=%q err=%v", userID, err)
+			return out
+		}
+		return counts
+	}
+	// Mirror the tree map: duplicate IDs collapse to one node.
+	seen := make(map[string]struct{}, len(s.entries))
+	children := map[string]int{}
+	for i := range s.entries {
+		entry := s.entries[i]
+		if entry.ID == "" {
+			continue
+		}
+		if _, dup := seen[entry.ID]; dup {
+			continue
+		}
+		seen[entry.ID] = struct{}{}
+		if entry.ParentID == "" {
+			continue
+		}
+		if _, ok := wanted[entry.ParentID]; ok {
+			children[entry.ParentID]++
+		}
+	}
+	sh.mu.RUnlock()
+	for parentID, count := range children {
+		if count > 1 {
+			out[parentID] = count
+		}
+	}
+	return out
+}
+
 // EntryCount returns the total number of stored entries across every branch.
 // For an unloaded SQLite session it counts rows directly without decoding the
 // transcript.
@@ -781,4 +994,61 @@ func (cm *ConversationMemory) LoadEntriesByRole(userID, role string) []Conversat
 		}
 	}
 	return out
+}
+
+// WalkEntriesByRole visits entries of one role in the same order that
+// LoadEntriesByRole returns them without retaining the decoded rows. A caller
+// that scans a long history for one matching entry (for example the session's
+// first substantive user request) would otherwise materialize a slice of
+// every role entry across all branches. Returning true from fn stops the walk.
+// fn must not call back into cm: the loaded path holds the shard read lock
+// while visiting entries.
+func (cm *ConversationMemory) WalkEntriesByRole(userID, role string, fn func(ConversationEntry) bool) {
+	if cm == nil || fn == nil || strings.TrimSpace(role) == "" {
+		return
+	}
+	role = strings.ToLower(strings.TrimSpace(role))
+	cm.ensureLoaded()
+	sh := cm.shardNoWait(userID)
+	sh.mu.RLock()
+	s := sh.sessions[userID]
+	if s == nil {
+		sh.mu.RUnlock()
+		return
+	}
+	if cm.sqliteReadable() && !s.entriesLoaded {
+		sh.mu.RUnlock()
+		rows, err := cm.sqlite.db.Query(`SELECT entry_json FROM conversation_entries
+			WHERE session_id=? AND LOWER(role)=?
+			ORDER BY ts_ns ASC, entry_order ASC, node_id ASC`, userID, role)
+		if err != nil {
+			log.Printf("[ConversationMemory] SQLite role-entries walk failed user=%q role=%q err=%v", userID, role, err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var payload string
+			if err := rows.Scan(&payload); err != nil {
+				continue
+			}
+			var entry ConversationEntry
+			if err := json.Unmarshal([]byte(payload), &entry); err != nil {
+				continue
+			}
+			if fn(entry) {
+				return
+			}
+		}
+		return
+	}
+	defer sh.mu.RUnlock()
+	for i := range s.entries {
+		entry := s.entries[i]
+		if !strings.EqualFold(strings.TrimSpace(entry.Role), role) {
+			continue
+		}
+		if fn(entry) {
+			return
+		}
+	}
 }

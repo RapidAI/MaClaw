@@ -2,12 +2,14 @@ package agent
 
 import (
 	"context"
-	"encoding/gob"
+	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -367,7 +369,7 @@ func TestPersistedCorpusLoadsWithoutRereadingContent(t *testing.T) {
 	if !ok {
 		t.Fatal("persisted index did not load")
 	}
-	loaded.postings = map[string][]int{"xxx": {0}}
+	loaded.postings = map[string][]int32{"xxx": {0}}
 	if err := writeSearchIndexFile(disk, loaded); err != nil {
 		t.Fatal(err)
 	}
@@ -1021,7 +1023,7 @@ func TestSearchIndexReconcilePatchesSmallChange(t *testing.T) {
 	key := searchIndexCorpusKey(root, "", false)
 	searchIndexCache.Lock()
 	idx := searchIndexCache.byRoot[key]
-	before := []int(nil)
+	before := []int32(nil)
 	if idx != nil {
 		before = idx.postings["qqq"]
 	}
@@ -1037,7 +1039,7 @@ func TestSearchIndexReconcilePatchesSmallChange(t *testing.T) {
 	}
 	searchIndexCache.Lock()
 	next := searchIndexCache.byRoot[key]
-	after := []int(nil)
+	after := []int32(nil)
 	if next != nil {
 		after = next.postings["qqq"]
 	}
@@ -1082,7 +1084,7 @@ func TestSearchIndexReconcileDropsDeletedFile(t *testing.T) {
 	key := searchIndexCorpusKey(root, "", false)
 	searchIndexCache.Lock()
 	idx := searchIndexCache.byRoot[key]
-	before := []int(nil)
+	before := []int32(nil)
 	if idx != nil {
 		before = idx.postings["qqq"]
 	}
@@ -1098,7 +1100,7 @@ func TestSearchIndexReconcileDropsDeletedFile(t *testing.T) {
 	}
 	searchIndexCache.Lock()
 	next := searchIndexCache.byRoot[key]
-	after := []int(nil)
+	after := []int32(nil)
 	if next != nil {
 		after = next.postings["qqq"]
 	}
@@ -1262,7 +1264,7 @@ func TestSearchIndexReconcileKeepsFilesInUnlistedDir(t *testing.T) {
 	key := searchIndexCorpusKey(root, "", false)
 	searchIndexCache.Lock()
 	idx := searchIndexCache.byRoot[key]
-	before := []int(nil)
+	before := []int32(nil)
 	keptIndexed := false
 	if idx != nil {
 		before = idx.postings["qqq"]
@@ -1320,7 +1322,7 @@ func TestSearchIndexReconcileKeepsFilesInUnlistedDir(t *testing.T) {
 	}
 	searchIndexCache.Lock()
 	next := searchIndexCache.byRoot[key]
-	after := []int(nil)
+	after := []int32(nil)
 	stillKept := false
 	if next != nil {
 		after = next.postings["qqq"]
@@ -1430,7 +1432,7 @@ func TestSearchIndexRebuildKeepsUnlistedFiles(t *testing.T) {
 	key := searchIndexCorpusKey(root, "", false)
 	searchIndexCache.Lock()
 	before := searchIndexCache.byRoot[key]
-	beforeOther := []int(nil)
+	beforeOther := []int32(nil)
 	if before != nil {
 		beforeOther = before.postings["oth"]
 	}
@@ -1609,7 +1611,7 @@ func TestSearchIndexLoadedTombstoneIsNotAFile(t *testing.T) {
 			"a.go": {size: 1, signature: 1},
 			"b.go": {size: 1, signature: 2},
 		},
-		postings: map[string][]int{"abc": {0, 2}},
+		postings: map[string][]int32{"abc": {0, 2}},
 	}
 	if err := writeSearchIndexFile(disk, idx); err != nil {
 		t.Fatal(err)
@@ -1649,7 +1651,7 @@ func searchPostingHasFile(idx *localSearchIndex, trigram, path string) bool {
 		return false
 	}
 	for _, id := range idx.postings[trigram] {
-		if id >= 0 && id < len(idx.files) && searchPathEqual(idx.files[id], path) {
+		if id >= 0 && int(id) < len(idx.files) && searchPathEqual(idx.files[id], path) {
 			return true
 		}
 	}
@@ -1671,7 +1673,7 @@ func TestPublishSearchIndexIfCurrentDoesNotClobberReplacement(t *testing.T) {
 		searchIndexCache.Unlock()
 		stopSearchIndexReconciler(key)
 	})
-	rebuilt := &localSearchIndex{files: []string{"stale"}, fileSet: map[string]bool{"stale": true}, postings: map[string][]int{"abc": {0}}}
+	rebuilt := &localSearchIndex{files: []string{"stale"}, fileSet: map[string]bool{"stale": true}, postings: map[string][]int32{"abc": {0}}}
 	if publishSearchIndexIfCurrent(key, prev, rebuilt, searchIndexCorpusKind) {
 		t.Fatal("stale reconcile replaced a newer index")
 	}
@@ -1727,24 +1729,22 @@ func TestSearchIndexReconcileUnpublishesWhenCoverageWouldTruncate(t *testing.T) 
 func TestPersistedSearchIndexKeepsForeignKey(t *testing.T) {
 	disk := t.TempDir()
 	key := "corpus-key-a"
-	foreign := storedSearchIndex{
-		Version:     searchIndexDiskVersion,
-		Key:         "corpus-key-b",
-		Root:        "R",
-		MaxFileSize: MaxSearchFileSize,
-		Kind:        searchIndexCorpusKind,
-		Files:       []string{"a.go"},
-		Sizes:       []int64{1},
-		ModUnixNano: []int64{1},
-		Signatures:  []uint64{1},
-		Postings:    map[string][]int{"abc": {0}},
+	foreign := &localSearchIndex{
+		key:      "corpus-key-b",
+		root:     "R",
+		kind:     searchIndexCorpusKind,
+		complete: true,
+		files:    []string{"a.go"},
+		fileSet:  map[string]bool{"a.go": true},
+		fileMeta: map[string]localSearchFileMeta{"a.go": {size: 1, modTime: time.Unix(0, 1), signature: 1}},
+		postings: map[string][]int32{"abc": {0}},
 	}
 	path := searchIndexDiskPath(disk, key)
 	file, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := gob.NewEncoder(file).Encode(&foreign); err != nil {
+	if err := encodeSearchIndexFile(file, foreign); err != nil {
 		file.Close()
 		t.Fatal(err)
 	}
@@ -1756,5 +1756,374 @@ func TestPersistedSearchIndexKeepsForeignKey(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("foreign cache file was deleted: %v", err)
+	}
+}
+
+func TestSearchIndexCachePrunesIdleIndexes(t *testing.T) {
+	now := time.Now()
+	searchIndexCache.Lock()
+	original := searchIndexCache.byRoot
+	searchIndexCache.byRoot = map[string]*localSearchIndex{
+		"idle":      {root: "idle", complete: true, builtAt: now, usedAt: now.Add(-searchIndexIdleTTL - time.Second)},
+		"active":    {root: "active", complete: true, builtAt: now, usedAt: now.Add(-time.Minute)},
+		"untracked": {root: "untracked", complete: true, builtAt: now},
+	}
+	pruneSearchIndexCacheLocked(now)
+	got := searchIndexCache.byRoot
+	searchIndexCache.Unlock()
+	defer func() {
+		searchIndexCache.Lock()
+		searchIndexCache.byRoot = original
+		searchIndexCache.Unlock()
+	}()
+	if _, ok := got["idle"]; ok {
+		t.Fatalf("idle index was not pruned: %#v", got)
+	}
+	for _, key := range []string{"active", "untracked"} {
+		if _, ok := got[key]; !ok {
+			t.Fatalf("expected %q to remain after idle pruning: %#v", key, got)
+		}
+	}
+}
+
+func TestSearchIndexLookupReleasesIdleIndex(t *testing.T) {
+	now := time.Now()
+	root := filepath.Clean(t.TempDir())
+	key := searchIndexCorpusKey(root, "", false)
+	searchIndexCache.Lock()
+	original := searchIndexCache.byRoot
+	searchIndexCache.byRoot = map[string]*localSearchIndex{
+		key: {key: key, root: root, complete: true, builtAt: now, usedAt: now.Add(-searchIndexIdleTTL - time.Second)},
+	}
+	searchIndexCache.Unlock()
+	defer func() {
+		searchIndexCache.Lock()
+		searchIndexCache.byRoot = original
+		searchIndexCache.Unlock()
+	}()
+	idx, reason := lookupSearchIndex(root, "", "", "", false)
+	if idx != nil || reason != "" {
+		t.Fatalf("lookup of idle index = idx=%v reason=%q, want miss", idx, reason)
+	}
+	searchIndexCache.Lock()
+	_, cached := searchIndexCache.byRoot[key]
+	searchIndexCache.Unlock()
+	if cached {
+		t.Fatal("lookup kept the idle index in cache")
+	}
+}
+
+func TestSearchIndexReconcileReleasesIdleIndexAndStopsReconciler(t *testing.T) {
+	now := time.Now()
+	const key = "test-idle-reconcile-key"
+	stop := make(chan struct{})
+	searchReconcileMu.Lock()
+	searchReconcileStop[key] = stop
+	searchReconcileMu.Unlock()
+	t.Cleanup(func() {
+		searchReconcileMu.Lock()
+		if ch, ok := searchReconcileStop[key]; ok {
+			delete(searchReconcileStop, key)
+			close(ch)
+		}
+		searchReconcileMu.Unlock()
+	})
+	searchIndexCache.Lock()
+	original := searchIndexCache.byRoot
+	next := make(map[string]*localSearchIndex, len(original)+1)
+	for k, v := range original {
+		next[k] = v
+	}
+	next[key] = &localSearchIndex{
+		key:      key,
+		root:     "idle-root",
+		complete: true,
+		builtAt:  now,
+		usedAt:   now.Add(-searchIndexIdleTTL - time.Second),
+	}
+	searchIndexCache.byRoot = next
+	searchIndexCache.Unlock()
+	defer func() {
+		searchIndexCache.Lock()
+		searchIndexCache.byRoot = original
+		searchIndexCache.Unlock()
+	}()
+	if reconcilePublishedSearchIndex(key) {
+		t.Fatal("idle index was reconciled")
+	}
+	searchIndexCache.Lock()
+	_, cached := searchIndexCache.byRoot[key]
+	searchIndexCache.Unlock()
+	if cached {
+		t.Fatal("idle index stayed in cache after reconcile")
+	}
+	select {
+	case <-stop:
+	default:
+		t.Fatal("reconciler stop channel was not closed")
+	}
+	searchReconcileMu.Lock()
+	_, running := searchReconcileStop[key]
+	searchReconcileMu.Unlock()
+	if running {
+		t.Fatal("reconciler registration was not removed")
+	}
+}
+
+func TestEncodeSearchIndexFileStreamsPostingsWithoutCopy(t *testing.T) {
+	const (
+		fileCount     = 4096
+		postingCount  = 2048
+		idsPerPosting = 256
+	)
+	files := make([]string, fileCount)
+	fileSet := make(map[string]bool, fileCount)
+	fileMeta := make(map[string]localSearchFileMeta, fileCount)
+	for i := range files {
+		path := fmt.Sprintf("dir/file-%d.go", i)
+		files[i] = path
+		fileSet[path] = true
+		fileMeta[path] = localSearchFileMeta{size: 1, signature: uint64(i)}
+	}
+	postings := make(map[string][]int32, postingCount)
+	for p := 0; p < postingCount; p++ {
+		ids := make([]int32, idsPerPosting)
+		for j := range ids {
+			ids[j] = int32((p*7 + j*13) % fileCount)
+		}
+		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+		postings[fmt.Sprintf("t%04d", p)] = ids
+	}
+	idx := &localSearchIndex{
+		key:      "streaming-write-key",
+		root:     "root",
+		complete: true,
+		kind:     searchIndexCorpusKind,
+		files:    files,
+		fileSet:  fileSet,
+		fileMeta: fileMeta,
+		postings: postings,
+	}
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if err := encodeSearchIndexFile(io.Discard, idx); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	// The posting ids alone are 2048*256*8 = 4 MiB. Gob encoding or a deep
+	// clone of this table allocated megabytes; the streaming writer must stay
+	// well below the size of the table it is writing.
+	tableBytes := uint64(postingCount * idsPerPosting * 8)
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc >= tableBytes/2 {
+		t.Fatalf("encode allocated %d bytes for a %d-byte posting table; want streaming", alloc, tableBytes)
+	}
+}
+
+func TestPersistedSearchIndexRejectsTruncatedFile(t *testing.T) {
+	disk := t.TempDir()
+	idx := &localSearchIndex{
+		key:      "truncated-binary-key",
+		root:     "R",
+		complete: true,
+		kind:     searchIndexCorpusKind,
+		files:    []string{"a.go"},
+		fileSet:  map[string]bool{"a.go": true},
+		fileMeta: map[string]localSearchFileMeta{"a.go": {size: 1, signature: 1}},
+		postings: map[string][]int32{"abc": {0}},
+	}
+	if err := writeSearchIndexFile(disk, idx); err != nil {
+		t.Fatal(err)
+	}
+	path := searchIndexDiskPath(disk, idx.key)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) < 2 {
+		t.Fatalf("written cache too small: %d bytes", len(data))
+	}
+	if err := os.WriteFile(path, data[:len(data)/2], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loadSearchIndexFile(disk, idx.key, "R", "", false); ok {
+		t.Fatal("truncated search index cache was accepted")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("truncated cache file should be removed: %v", err)
+	}
+}
+
+func TestSearchIndexReconcilePublishKeepsLastQueryUsedAt(t *testing.T) {
+	key := "reconcile-preserve-used"
+	oldUse := time.Now().Add(-5 * time.Minute)
+	prev := &localSearchIndex{
+		key:      key,
+		root:     "root",
+		complete: true,
+		kind:     searchIndexCorpusKind,
+		builtAt:  time.Now(),
+		usedAt:   oldUse,
+		files:    []string{"a.go"},
+		fileSet:  map[string]bool{"a.go": true},
+		fileMeta: map[string]localSearchFileMeta{"a.go": {size: 1, signature: 1}},
+		postings: map[string][]int32{"abc": {0}},
+	}
+	searchIndexCache.Lock()
+	original := searchIndexCache.byRoot
+	next := make(map[string]*localSearchIndex, len(original)+1)
+	for k, v := range original {
+		next[k] = v
+	}
+	next[key] = prev
+	searchIndexCache.byRoot = next
+	searchIndexCache.Unlock()
+	t.Cleanup(func() {
+		searchIndexCache.Lock()
+		searchIndexCache.byRoot = original
+		searchIndexCache.Unlock()
+		stopSearchIndexReconciler(key)
+		forgetSearchBuildSlot(key)
+	})
+	patched := &localSearchIndex{
+		key:      key,
+		root:     "root",
+		complete: true,
+		kind:     searchIndexCorpusKind,
+		files:    []string{"a.go", "b.go"},
+		fileSet:  map[string]bool{"a.go": true, "b.go": true},
+		fileMeta: map[string]localSearchFileMeta{"a.go": {size: 1, signature: 1}, "b.go": {size: 1, signature: 2}},
+		postings: map[string][]int32{"abc": {0, 1}},
+	}
+	if !publishSearchIndexIfCurrent(key, prev, patched, searchIndexCorpusKind) {
+		t.Fatal("reconcile publish was refused")
+	}
+	searchIndexCache.Lock()
+	got := searchIndexCache.byRoot[key]
+	searchIndexCache.Unlock()
+	if got != patched {
+		t.Fatalf("cache entry = %p, want published patch %p", got, patched)
+	}
+	if !got.usedAt.Equal(oldUse) {
+		t.Fatalf("reconcile publish refreshed usedAt: got %v want %v", got.usedAt, oldUse)
+	}
+	// A zero usedAt must not survive a reconcile publish: prune ignores zero
+	// values, so it would keep the index resident forever.
+	searchIndexCache.Lock()
+	patched.usedAt = time.Time{}
+	searchIndexCache.Unlock()
+	stamped := &localSearchIndex{
+		key:      key,
+		root:     "root",
+		complete: true,
+		kind:     searchIndexCorpusKind,
+		files:    []string{"a.go"},
+		fileSet:  map[string]bool{"a.go": true},
+		fileMeta: map[string]localSearchFileMeta{"a.go": {size: 1, signature: 1}},
+		postings: map[string][]int32{"abc": {0}},
+	}
+	before := time.Now()
+	if !publishSearchIndexIfCurrent(key, patched, stamped, searchIndexCorpusKind) {
+		t.Fatal("reconcile publish with zero usedAt was refused")
+	}
+	if stamped.usedAt.IsZero() || stamped.usedAt.Before(before) {
+		t.Fatalf("zero usedAt was carried over: got %v", stamped.usedAt)
+	}
+}
+
+func TestSearchIndexReconcileKeepsLastQueryUsedAt(t *testing.T) {
+	dir := t.TempDir()
+	writeIndexedGoFile(t, dir, "a.go", "UsedAtKeepA")
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = filepath.Clean(root)
+	key := searchIndexCorpusKey(root, "", false)
+	idx, ok := buildLocalSearchIndex(root, "", "", "", false)
+	if !ok {
+		t.Fatal("buildLocalSearchIndex failed")
+	}
+	idx.complete = true
+	publishSearchIndex(key, idx, searchIndexCorpusKind)
+	t.Cleanup(func() {
+		searchIndexCache.Lock()
+		delete(searchIndexCache.byRoot, key)
+		searchIndexCache.Unlock()
+		stopSearchIndexReconciler(key)
+		forgetSearchBuildSlot(key)
+	})
+	oldUse := time.Now().Add(-5 * time.Minute)
+	searchIndexCache.Lock()
+	idx.usedAt = oldUse
+	searchIndexCache.Unlock()
+	writeIndexedGoFile(t, dir, "b.go", "UsedAtKeepB")
+	if !reconcilePublishedCorpus(root, "", false) {
+		t.Fatal("reconcile did not publish the added file")
+	}
+	searchIndexCache.Lock()
+	next := searchIndexCache.byRoot[key]
+	searchIndexCache.Unlock()
+	if next == nil || next == idx {
+		t.Fatal("reconcile did not publish a new index")
+	}
+	if !next.usedAt.Equal(oldUse) {
+		t.Fatalf("reconcile refreshed usedAt: got %v want %v", next.usedAt, oldUse)
+	}
+	searchIndexCache.Lock()
+	next.usedAt = time.Now().Add(-searchIndexIdleTTL - time.Second)
+	searchIndexCache.Unlock()
+	if reconcilePublishedCorpus(root, "", false) {
+		t.Fatal("idle index was reconciled after the idle window")
+	}
+	searchIndexCache.Lock()
+	_, cached := searchIndexCache.byRoot[key]
+	searchIndexCache.Unlock()
+	if cached {
+		t.Fatal("idle reconciled index stayed cached")
+	}
+}
+
+func TestSearchBuildSlotsStayBounded(t *testing.T) {
+	searchBuildMu.Lock()
+	originalSlots := searchBuildSlots
+	next := make(map[string]*searchBuildSlot, len(originalSlots)+maxSearchBuildSlots+1)
+	for key, slot := range originalSlots {
+		next[key] = slot
+	}
+	searchBuildSlots = next
+	searchBuildMu.Unlock()
+	t.Cleanup(func() {
+		searchBuildMu.Lock()
+		searchBuildSlots = originalSlots
+		searchBuildMu.Unlock()
+	})
+	searchBuildMu.Lock()
+	searchBuildSlots["running-build"] = &searchBuildSlot{running: true}
+	searchBuildMu.Unlock()
+	for i := 0; i < maxSearchBuildSlots+2; i++ {
+		key := fmt.Sprintf("failed-build-%d", i)
+		if !tryStartSearchBuild(key) {
+			t.Fatalf("tryStartSearchBuild(%s) refused", key)
+		}
+		finishSearchBuild(key, false, true)
+		searchBuildMu.Lock()
+		searchBuildSlots[key].failedAt = time.Now().Add(time.Duration(i) * time.Second)
+		searchBuildMu.Unlock()
+	}
+	searchBuildMu.Lock()
+	total := len(searchBuildSlots)
+	_, running := searchBuildSlots["running-build"]
+	_, hasFirst := searchBuildSlots["failed-build-0"]
+	_, hasSecond := searchBuildSlots["failed-build-1"]
+	searchBuildMu.Unlock()
+	if total > maxSearchBuildSlots {
+		t.Fatalf("searchBuildSlots grew to %d, limit %d", total, maxSearchBuildSlots)
+	}
+	if !running {
+		t.Fatal("running build slot was evicted")
+	}
+	if hasFirst || hasSecond {
+		t.Fatalf("oldest failed slots survived: first=%v second=%v", hasFirst, hasSecond)
 	}
 }

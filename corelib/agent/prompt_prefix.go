@@ -119,6 +119,12 @@ type PromptPrefixPin struct {
 const (
 	promptPrefixPinTTL           = 24 * time.Hour
 	promptPrefixPinSweepInterval = 5 * time.Minute
+	// promptPrefixPinMaxEntries bounds the pinned prompt bytes held in memory.
+	// Each pin keeps Tools/System/MemorySnapshot/FirstMessage/History, so an
+	// unbounded set of conversations (IM bots and groups especially) retained
+	// large strings for the whole 24h TTL. Least recently used pins are dropped
+	// first; an evicted conversation re-pins fresh on its next turn.
+	promptPrefixPinMaxEntries = 256
 )
 
 type promptPrefixPinEntry struct {
@@ -136,20 +142,40 @@ func (s *promptPrefixPinStore) getOrCreate(key string, meta PromptPrefixMeta, no
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sweepLocked(now)
-	if entry, ok := s.pins[key]; ok && now.Before(entry.lastAccess.Add(promptPrefixPinTTL)) {
-		entry.lastAccess = now
-		return entry.pin
+	if entry, ok := s.pins[key]; ok {
+		if now.Before(entry.lastAccess.Add(promptPrefixPinTTL)) {
+			entry.lastAccess = now
+			return entry.pin
+		}
+		delete(s.pins, key)
+	}
+	if s.pins == nil {
+		s.pins = make(map[string]*promptPrefixPinEntry)
+	}
+	if len(s.pins) >= promptPrefixPinMaxEntries {
+		s.evictOldestLocked()
 	}
 	pin := &PromptPrefixPin{
 		ConversationID: meta.ConversationID,
 		BotID:          meta.BotID,
 		Order:          promptPrefixOrder(),
 	}
-	if s.pins == nil {
-		s.pins = make(map[string]*promptPrefixPinEntry)
-	}
 	s.pins[key] = &promptPrefixPinEntry{pin: pin, lastAccess: now}
 	return pin
+}
+
+func (s *promptPrefixPinStore) evictOldestLocked() {
+	oldestKey := ""
+	var oldestAccess time.Time
+	for key, entry := range s.pins {
+		if oldestKey == "" || entry.lastAccess.Before(oldestAccess) {
+			oldestKey = key
+			oldestAccess = entry.lastAccess
+		}
+	}
+	if oldestKey != "" {
+		delete(s.pins, oldestKey)
+	}
 }
 
 func (s *promptPrefixPinStore) lookup(key string, now time.Time) (*PromptPrefixPin, bool) {

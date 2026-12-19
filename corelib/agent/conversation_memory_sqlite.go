@@ -681,6 +681,89 @@ func (s *conversationSQLiteStore) loadBranchFromTip(userID, tipID string) ([]Con
 	return path, nil
 }
 
+// conversationBranchTailFromTipSQL walks the parent chain from the tip for at
+// most limit rows. The depth bound makes the recursive term finite on a
+// malformed cycle without a UNION dedup over the whole branch, and only the
+// rows in the requested window are decoded.
+const conversationBranchTailFromTipSQL = `
+WITH RECURSIVE tail(node_id, parent_id, depth) AS (
+    SELECT node_id, parent_id, 0
+    FROM conversation_entries INDEXED BY conversation_entries_walk
+    WHERE session_id=? AND node_id=?
+    UNION ALL
+    SELECT e.node_id, e.parent_id, tail.depth+1
+    FROM conversation_entries e INDEXED BY conversation_entries_walk
+    JOIN tail ON e.session_id=? AND e.node_id=tail.parent_id
+    WHERE tail.parent_id<>'' AND tail.depth+1 < ?
+)
+SELECT tail.node_id, tail.parent_id, e.entry_json
+FROM tail
+JOIN conversation_entries e ON e.session_id=? AND e.node_id=tail.node_id
+ORDER BY tail.depth ASC`
+
+// loadActiveBranchTail returns the last limit entries of the active branch in
+// chronological order without decoding the rest of the transcript. A caller
+// that only inspects the recent end of a long conversation (last user line,
+// recent turns) would otherwise allocate the whole branch on every call.
+func (s *conversationSQLiteStore) loadActiveBranchTail(userID, tipID string, limit int) ([]ConversationEntry, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	if tipID == "" {
+		latest, err := s.latestEntryID(userID)
+		if err != nil || latest == "" {
+			return nil, err
+		}
+		tipID = latest
+	}
+	entries, err := s.loadBranchTailFromTip(userID, tipID, limit)
+	if err != nil || len(entries) > 0 {
+		return entries, err
+	}
+	latest, err := s.latestEntryID(userID)
+	if err != nil || latest == "" || latest == tipID {
+		return nil, err
+	}
+	return s.loadBranchTailFromTip(userID, latest, limit)
+}
+
+func (s *conversationSQLiteStore) loadBranchTailFromTip(userID, tipID string, limit int) ([]ConversationEntry, error) {
+	if strings.TrimSpace(tipID) == "" || limit <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(conversationBranchTailFromTipSQL, userID, tipID, userID, limit, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	// Rows arrive tip-first. A cycle would repeat node ids inside the depth
+	// window; skip the repeat so the tail holds each entry once.
+	var rev []ConversationEntry
+	seen := make(map[string]struct{}, limit)
+	for rows.Next() {
+		var nodeID, parentID, payload string
+		if err := rows.Scan(&nodeID, &parentID, &payload); err != nil {
+			return nil, err
+		}
+		if _, dup := seen[nodeID]; dup {
+			continue
+		}
+		seen[nodeID] = struct{}{}
+		var entry ConversationEntry
+		if err := json.Unmarshal([]byte(payload), &entry); err != nil {
+			return nil, err
+		}
+		rev = append(rev, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for left, right := 0, len(rev)-1; left < right; left, right = left+1, right-1 {
+		rev[left], rev[right] = rev[right], rev[left]
+	}
+	return rev, nil
+}
+
 // noteSessionEntriesLoad counts a transcript read. Tests set it. Production
 // leaves it nil, and a session whose entries are already in memory does not
 // call it.
@@ -718,7 +801,6 @@ func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) bool {
 			log.Printf("[ConversationMemory] SQLite entry load failed user=%q err=%v", userID, err)
 			return false
 		}
-		persisted := append([]ConversationEntry(nil), entries...)
 		sh.mu.Lock()
 		s = sh.sessions[userID]
 		if s == nil || s.entriesLoaded {
@@ -731,8 +813,13 @@ func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) bool {
 			sh.mu.Unlock()
 			continue
 		}
+		// Loaded rows are already sanitized on disk, so the sanitized
+		// baseline starts as the same slice instead of a second full copy of
+		// the transcript. Every in-place edit clones first (the compaction
+		// rewrites and RewriteAllSessions callbacks); every other mutation
+		// replaces s.entries wholesale, so the baseline stays intact.
 		s.entries = entries
-		s.persistedEntries = persisted
+		s.persistedEntries = entries
 		// Loaded entries are already sanitized on disk. Keep only the sanitized
 		// baseline: sanitizeConversationEntriesWithBaseline falls back to it when
 		// no separate raw snapshot exists, so an untouched session does not hold

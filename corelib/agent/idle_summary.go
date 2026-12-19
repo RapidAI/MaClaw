@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -124,6 +125,7 @@ type idleTask struct {
 	returned       bool
 	built          bool
 	gen            uint64
+	touched        atomic.Uint64
 
 	tools, system, memory, first, history string
 	instruction                           string
@@ -133,8 +135,21 @@ type idleTask struct {
 	prewarms []PrefixPrewarm
 }
 
+// idleTaskLimit bounds the per-conversation idle summary tasks. A task holds
+// the conversation's copied prompt until it reaches a terminal state, and the
+// map otherwise kept one entry per conversation for the whole process
+// lifetime. Eviction drops the least recently used task only past this limit;
+// terminal tasks go first.
+const idleTaskLimit = 256
+
+var idleTasks = struct {
+	mu    sync.Mutex
+	byKey map[string]*idleTask
+}{byKey: map[string]*idleTask{}}
+
+var idleTaskTouchSeq atomic.Uint64
+
 var (
-	idleTasks      sync.Map // bot + NUL + conversation -> *idleTask
 	promptCacheTTL sync.Map // provider -> time.Duration
 	idleRefresh    sync.Map // bot + NUL + conversation -> func() string
 )
@@ -191,16 +206,19 @@ func SetIdleSummaryMemoryRefresh(botID, conversationID string, fn func() string)
 
 // ResetIdleSummaries clears tasks, windows, and refresh callbacks.
 func ResetIdleSummaries() {
-	idleTasks.Range(func(key, value any) bool {
-		if t, ok := value.(*idleTask); ok {
-			t.mu.Lock()
-			t.gen++
-			t.state = ""
-			t.mu.Unlock()
-		}
-		idleTasks.Delete(key)
-		return true
-	})
+	idleTasks.mu.Lock()
+	tasks := make([]*idleTask, 0, len(idleTasks.byKey))
+	for _, t := range idleTasks.byKey {
+		tasks = append(tasks, t)
+	}
+	idleTasks.byKey = map[string]*idleTask{}
+	idleTasks.mu.Unlock()
+	for _, t := range tasks {
+		t.mu.Lock()
+		t.gen++
+		t.state = ""
+		t.mu.Unlock()
+	}
 	promptCacheTTL.Range(func(key, _ any) bool {
 		promptCacheTTL.Delete(key)
 		return true
@@ -226,8 +244,9 @@ func NoteUserReturned(botID, conversationID string, at time.Time) {
 		t.returned = true
 		t.state = idleAborted
 		t.reason = "user_returned"
-		t.built = false
 		t.gen++
+		t.releaseBuiltLocked()
+		idleRefresh.Delete(idleKey(t.botID, t.conversationID))
 		log.Printf("prompt_summary_aborted reason=user_returned conversation_id=%s bot_id=%s", t.conversationID, t.botID)
 	case idleSummarizing:
 		t.returned = true
@@ -357,7 +376,8 @@ func TickIdleSummary(botID, conversationID string, now time.Time) IdleSummarySta
 			t.reason = "cache_expired"
 			log.Printf("prompt_summary_skipped reason=cache_expired conversation_id=%s bot_id=%s", t.conversationID, t.botID)
 		}
-		t.built = false
+		t.releaseBuiltLocked()
+		idleRefresh.Delete(idleKey(t.botID, t.conversationID))
 		t.gen++
 		st := t.snapshot()
 		t.mu.Unlock()
@@ -376,8 +396,9 @@ func TickIdleSummary(botID, conversationID string, now time.Time) IdleSummarySta
 	if t.returned || !pinned {
 		t.state = idleAborted
 		t.reason = "user_returned"
-		t.built = false
 		t.gen++
+		t.releaseBuiltLocked()
+		idleRefresh.Delete(idleKey(t.botID, t.conversationID))
 		log.Printf("prompt_summary_aborted reason=user_returned conversation_id=%s bot_id=%s", t.conversationID, t.botID)
 		return t.snapshot()
 	}
@@ -425,6 +446,8 @@ func CommitIdleSummary(botID, conversationID string, in IdleSummaryCommit) IdleS
 		t.state = idleAborted
 		t.reason = "history_mismatch"
 		t.gen++
+		t.releaseBuiltLocked()
+		idleRefresh.Delete(idleKey(bot, conv))
 		st := t.snapshot()
 		t.mu.Unlock()
 		log.Printf("prompt_summary_aborted reason=history_mismatch conversation_id=%s bot_id=%s", conv, bot)
@@ -476,6 +499,10 @@ func CommitIdleSummary(botID, conversationID string, in IdleSummaryCommit) IdleS
 	t.state = idleCommitted
 	t.reason = ""
 	t.prewarms = appendLimitedPrewarm(t.prewarms, warm)
+	// The summary is installed in the pin; the copied prompt segments and
+	// the excerpt refresh closure are no longer needed for this task.
+	t.releaseBuiltLocked()
+	idleRefresh.Delete(idleKey(bot, conv))
 	return t.snapshot()
 }
 
@@ -525,6 +552,12 @@ func idleSummaryInstruction(now time.Time) string {
 		now.UTC().Format("2006-01-02 15:04"))
 }
 
+// idleSummaryPrewarmLimit keeps only the newest prewarm records for one
+// conversation. The list is deduped against the previous entry, but each
+// summary changes the prefix hash, so without a cap it grew with every
+// committed summary.
+const idleSummaryPrewarmLimit = 8
+
 func appendLimitedPrewarm(have []PrefixPrewarm, warm PrefixPrewarm) []PrefixPrewarm {
 	if n := len(have); n > 0 {
 		last := have[n-1]
@@ -532,7 +565,22 @@ func appendLimitedPrewarm(have []PrefixPrewarm, warm PrefixPrewarm) []PrefixPrew
 			return have
 		}
 	}
-	return append(have, warm)
+	have = append(have, warm)
+	if len(have) > idleSummaryPrewarmLimit {
+		have = append([]PrefixPrewarm(nil), have[len(have)-idleSummaryPrewarmLimit:]...)
+	}
+	return have
+}
+
+// releaseBuiltLocked drops the prompt-sized copy a finished task no longer
+// commits. Without it a terminal task kept a full prompt copy per
+// conversation for the rest of the process lifetime.
+func (t *idleTask) releaseBuiltLocked() {
+	t.tools, t.system, t.memory, t.first, t.history = "", "", "", "", ""
+	t.instruction = ""
+	t.toolsHash, t.systemHash, t.memoryHash = "", "", ""
+	t.firstHash, t.historyHash, t.prefixHash = "", "", ""
+	t.built = false
 }
 
 func (t *idleTask) arm(gen uint64, runAt time.Time) {
@@ -590,25 +638,74 @@ func idleKey(botID, conversationID string) string {
 	return strings.TrimSpace(botID) + "\x00" + strings.TrimSpace(conversationID)
 }
 
-func existingIdleTask(botID, conversationID string) *idleTask {
-	v, ok := idleTasks.Load(idleKey(botID, conversationID))
-	if !ok {
-		return nil
+func touchIdleTask(t *idleTask) {
+	if t != nil {
+		t.touched.Store(idleTaskTouchSeq.Add(1))
 	}
-	t, _ := v.(*idleTask)
+}
+
+func idleTaskIsTerminal(t *idleTask) bool {
+	t.mu.Lock()
+	state := t.state
+	t.mu.Unlock()
+	return state == idleCommitted || state == idleAborted || state == idleSkipped
+}
+
+// pruneIdleTasksLocked drops entries until the map is back within the limit.
+// Terminal tasks go first, then the least recently touched active task.
+// Callers hold idleTasks.mu.
+func pruneIdleTasksLocked() {
+	for len(idleTasks.byKey) > idleTaskLimit {
+		var victimKey string
+		var victim *idleTask
+		victimTerminal := false
+		for key, t := range idleTasks.byKey {
+			terminal := idleTaskIsTerminal(t)
+			if victim == nil {
+				victimKey, victim, victimTerminal = key, t, terminal
+				continue
+			}
+			if terminal != victimTerminal {
+				if terminal {
+					victimKey, victim, victimTerminal = key, t, terminal
+				}
+				continue
+			}
+			if t.touched.Load() < victim.touched.Load() {
+				victimKey, victim = key, t
+			}
+		}
+		if victim == nil {
+			return
+		}
+		delete(idleTasks.byKey, victimKey)
+	}
+}
+
+func existingIdleTask(botID, conversationID string) *idleTask {
+	idleTasks.mu.Lock()
+	t := idleTasks.byKey[idleKey(botID, conversationID)]
+	idleTasks.mu.Unlock()
+	touchIdleTask(t)
 	return t
 }
 
 func loadIdleTask(botID, conversationID string) *idleTask {
 	key := idleKey(botID, conversationID)
-	if v, ok := idleTasks.Load(key); ok {
-		if t, ok := v.(*idleTask); ok {
-			return t
-		}
+	idleTasks.mu.Lock()
+	if t := idleTasks.byKey[key]; t != nil {
+		idleTasks.mu.Unlock()
+		touchIdleTask(t)
+		return t
 	}
 	t := &idleTask{botID: strings.TrimSpace(botID), conversationID: strings.TrimSpace(conversationID)}
-	actual, _ := idleTasks.LoadOrStore(key, t)
-	return actual.(*idleTask)
+	t.touched.Store(idleTaskTouchSeq.Add(1))
+	idleTasks.byKey[key] = t
+	if len(idleTasks.byKey) > idleTaskLimit {
+		pruneIdleTasksLocked()
+	}
+	idleTasks.mu.Unlock()
+	return t
 }
 
 func idleRefreshFn(botID, conversationID string) func() string {

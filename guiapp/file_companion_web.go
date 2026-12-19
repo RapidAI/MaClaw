@@ -111,7 +111,10 @@ func (a *App) FileCompanionOpenReference(input string) (FileCompanionOpenResult,
 			st.webSessions = map[string]string{}
 		}
 		st.webSessions[sessionID] = frame
+		st.touchWebLocked(sessionID)
+		evicted := st.pruneWebCachesLocked()
 		st.mu.Unlock()
+		a.dropEvictedWebSessions(evicted)
 		a.fileCompanionPrefetchWebPage(sessionID, frame)
 	}
 	return FileCompanionOpenResult{Kind: "web", URL: frame, FrameURL: frame, SessionID: sessionID}, nil
@@ -291,7 +294,10 @@ func (a *App) FileCompanionWebNote(req FileCompanionWebNoteRequest) error {
 		st.webSessions = map[string]string{}
 	}
 	st.webSessions[sessionID] = frame
+	st.touchWebLocked(sessionID)
+	evicted := st.pruneWebCachesLocked()
 	st.mu.Unlock()
+	a.dropEvictedWebSessions(evicted)
 
 	parent := a.ctx
 	if parent == nil {
@@ -508,7 +514,10 @@ func (a *App) FileCompanionOpenWebPage(raw string) (FileCompanionOpenResult, err
 			st.webSessions = map[string]string{}
 		}
 		st.webSessions[sessionID] = frame
+		st.touchWebLocked(sessionID)
+		evicted := st.pruneWebCachesLocked()
 		st.mu.Unlock()
+		a.dropEvictedWebSessions(evicted)
 		a.fileCompanionPrefetchWebPage(sessionID, frame)
 	}
 	return FileCompanionOpenResult{Kind: "web", URL: frame, FrameURL: frame, SessionID: sessionID}, nil
@@ -538,6 +547,14 @@ const (
 	fileCompanionWebPageWait = 30 * time.Second
 	// A failed read gets one retry total, not one per question.
 	fileCompanionWebPageMaxTries = 2
+	// fileCompanionWebPageLimit bounds the cached page bodies. Each entry can
+	// hold fileCompanionWebPageMaxRunes of text, and before this cap every URL
+	// ever opened kept its body in the map for the whole process lifetime.
+	fileCompanionWebPageLimit = 32
+	// fileCompanionWebSessionLimit bounds the web tab registry. Entries are
+	// small, but closing a tab never removed one, so the map grew with every
+	// page ever opened. An evicted tab answers like a closed one.
+	fileCompanionWebSessionLimit = 256
 )
 
 // fileCompanionWebPageLabel marks the fetched page body inside a user turn.
@@ -562,6 +579,119 @@ func (a *App) fileCompanionPrefetchWebPage(sessionID, frame string) {
 	a.fileCompanionWebPageEntry(sessionID, frame)
 }
 
+// touchWebLocked stamps a web session as recently used. Callers hold st.mu.
+func (st *fileCompanionRuntime) touchWebLocked(sessionID string) {
+	if st == nil || sessionID == "" {
+		return
+	}
+	if st.webTouch == nil {
+		st.webTouch = map[string]uint64{}
+	}
+	st.webTouchSeq++
+	st.webTouch[sessionID] = st.webTouchSeq
+}
+
+// pruneWebCachesLocked drops least recently used web sessions and page
+// bodies so both maps stay bounded however many pages are opened over the
+// process lifetime. It returns the evicted session ids; the caller drops
+// their note bookkeeping after releasing mu, because note state has its own
+// lock. Callers hold st.mu.
+func (st *fileCompanionRuntime) pruneWebCachesLocked() []string {
+	var evicted []string
+	for len(st.webSessions) > fileCompanionWebSessionLimit {
+		oldest := ""
+		var oldestTouch uint64
+		for id := range st.webSessions {
+			touch := st.webTouch[id]
+			if oldest == "" || touch < oldestTouch {
+				oldest, oldestTouch = id, touch
+			}
+		}
+		if oldest == "" {
+			break
+		}
+		delete(st.webSessions, oldest)
+		delete(st.webPages, oldest)
+		delete(st.webTouch, oldest)
+		evicted = append(evicted, oldest)
+	}
+	for len(st.webPages) > fileCompanionWebPageLimit {
+		oldest := ""
+		var oldestTouch uint64
+		for id, page := range st.webPages {
+			if page == nil {
+				delete(st.webPages, id)
+				continue
+			}
+			touch := st.webTouch[id]
+			if oldest == "" || touch < oldestTouch {
+				oldest, oldestTouch = id, touch
+			}
+		}
+		if oldest == "" {
+			break
+		}
+		delete(st.webPages, oldest)
+		if _, stillOpen := st.webSessions[oldest]; !stillOpen {
+			delete(st.webTouch, oldest)
+		}
+	}
+	return evicted
+}
+
+// dropEvictedWebSessions forgets stop, note and chat bookkeeping for web
+// sessions evicted from the bounded registry. The runtime lock is taken again
+// so a session reopened before this runs keeps its fresh state. A session
+// with a live capture or note keeps its state too, so an in-flight recording
+// is never disturbed by an eviction. Chat state is keyed by
+// "file-companion:<session>"; it is cleared under the same lock order the
+// chat path uses (chatMu, then mu). Callers must not hold mu or noteMu.
+func (a *App) dropEvictedWebSessions(ids []string) {
+	if a == nil || len(ids) == 0 {
+		return
+	}
+	st := a.companionRuntime()
+	st.mu.Lock()
+	st.noteMu.Lock()
+	var stale []string
+	for _, id := range ids {
+		if st.webSessions != nil && st.webSessions[id] != "" {
+			continue
+		}
+		if st.webStop != nil && st.webStop[id] != nil {
+			continue
+		}
+		if st.webNotePhase != nil && st.webNotePhase[id] != webNotePhaseIdle {
+			continue
+		}
+		stale = append(stale, id)
+		delete(st.webStopID, id)
+		delete(st.webStopGen, id)
+		delete(st.webStopAt, id)
+		delete(st.noteStopped, id)
+	}
+	st.noteMu.Unlock()
+	st.mu.Unlock()
+	if len(stale) == 0 {
+		return
+	}
+	st.chatMu.Lock()
+	st.mu.Lock()
+	for _, id := range stale {
+		if st.webSessions != nil && st.webSessions[id] != "" {
+			continue
+		}
+		userID := "file-companion:" + id
+		delete(st.chatGen, userID)
+		delete(st.chatDiscard, userID)
+		delete(st.turnFigures, userID)
+		delete(st.figureLedger, userID)
+		delete(st.turnFiles, userID)
+	}
+	st.mu.Unlock()
+	st.chatMu.Unlock()
+}
+
 // fileCompanionWebPageEntry returns the cached page for this session or
 // registers a new fetch for it. A reopened URL replaces the entry.
 func (a *App) fileCompanionWebPageEntry(sessionID, frame string) *fileCompanionWebPage {
@@ -570,15 +700,20 @@ func (a *App) fileCompanionWebPageEntry(sessionID, frame string) *fileCompanionW
 	}
 	st := a.companionRuntime()
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	if st.webPages == nil {
 		st.webPages = map[string]*fileCompanionWebPage{}
 	}
 	if page := st.webPages[sessionID]; page != nil && page.url == frame {
+		st.touchWebLocked(sessionID)
+		st.mu.Unlock()
 		return page
 	}
 	page := &fileCompanionWebPage{url: frame, tries: 1, done: make(chan struct{})}
 	st.webPages[sessionID] = page
+	st.touchWebLocked(sessionID)
+	evicted := st.pruneWebCachesLocked()
+	st.mu.Unlock()
+	a.dropEvictedWebSessions(evicted)
 	go a.fileCompanionFetchWebPage(page)
 	return page
 }
@@ -621,13 +756,17 @@ func (a *App) fileCompanionWebPageRetry(sessionID string, prev *fileCompanionWeb
 	}
 	st := a.companionRuntime()
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	if st.webPages[sessionID] != prev {
 		// Another turn already replaced it; read that entry instead.
+		st.mu.Unlock()
 		return true
 	}
 	page := &fileCompanionWebPage{url: prev.url, tries: prev.tries + 1, done: make(chan struct{})}
 	st.webPages[sessionID] = page
+	st.touchWebLocked(sessionID)
+	evicted := st.pruneWebCachesLocked()
+	st.mu.Unlock()
+	a.dropEvictedWebSessions(evicted)
 	go a.fileCompanionFetchWebPage(page)
 	return true
 }
@@ -786,7 +925,14 @@ func (a *App) fileCompanionWebFrame(sessionID string) string {
 	if st.webSessions == nil {
 		return ""
 	}
-	return st.webSessions[sessionID]
+	frame := st.webSessions[sessionID]
+	if frame == "" {
+		return ""
+	}
+	// A tab that keeps asking questions stays recently used, so a burst of
+	// other tabs opened meanwhile evicts the idle ones first.
+	st.touchWebLocked(sessionID)
+	return frame
 }
 
 // SendFileCompanionWebMessage runs a turn for a registered web tab.

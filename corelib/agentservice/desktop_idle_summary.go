@@ -26,9 +26,13 @@ func (c *coreAgentCallbacks) noteDesktopIdleSummary(result agent.LoopResult) {
 	}
 	botID := c.botID
 	convID := c.session.ID
-	agent.SetIdleSummaryMemoryRefresh(botID, convID, func() string {
-		return memory.DesktopBook(owner).RefreshExcerpt()
-	})
+	// Only a turn over the summary threshold can create a task, so a normal
+	// turn must not leave an excerpt-refresh closure for its conversation.
+	if tokens > agent.PromptSummaryMinTokens {
+		agent.SetIdleSummaryMemoryRefresh(botID, convID, func() string {
+			return memory.DesktopBook(owner).RefreshExcerpt()
+		})
+	}
 	agent.NoteIdleTurn(agent.IdleTurnNote{
 		ConversationID:  convID,
 		BotID:           botID,

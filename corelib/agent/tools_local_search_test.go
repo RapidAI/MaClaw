@@ -66,7 +66,7 @@ func ripgrepWhenIndexed(t *testing.T, args map[string]interface{}) string {
 }
 
 func TestIntersectSortedSearchIDs(t *testing.T) {
-	got := intersectSortedSearchIDs([]int{1, 3, 4, 8, 9}, []int{0, 3, 7, 8, 10})
+	got := intersectSortedSearchIDs([]int{1, 3, 4, 8, 9}, []int32{0, 3, 7, 8, 10})
 	want := []int{3, 8}
 	if len(got) != len(want) {
 		t.Fatalf("intersectSortedSearchIDs length = %d, want %d: %#v", len(got), len(want), got)
@@ -6728,12 +6728,12 @@ func TestTrigramCandidatesIncludeChecksOnePosting(t *testing.T) {
 	}
 	idx := &localSearchIndex{
 		files:    make([]string, len(texts)),
-		postings: map[string][]int{},
+		postings: map[string][]int32{},
 	}
 	for id, text := range texts {
 		idx.files[id] = "file-" + string(rune('a'+id))
 		for tri := range contentTrigrams(text) {
-			idx.postings[tri] = append(idx.postings[tri], id)
+			idx.postings[tri] = append(idx.postings[tri], int32(id))
 		}
 	}
 	for _, pattern := range []string{"GameOverToken", "GameOverToken|return", "AbsentNoteToken", "draw"} {

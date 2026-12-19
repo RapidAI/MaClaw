@@ -22,7 +22,7 @@ type ConversationBranchPoint struct {
 	Role     string   `json:"role"`
 	Preview  string   `json:"preview"`  // first 80 chars of content
 	Branches int      `json:"branches"` // number of branches from this point
-	Labels   []string `json:"labels"`   // preview of each branch's first message
+	Labels   []string `json:"labels"`   // legacy field; branch labels are no longer decoded
 }
 
 // ConversationBranchResult is returned after a branch operation.
@@ -120,7 +120,16 @@ func (a *App) GetConversationBranchPoints() ([]ConversationBranchPoint, error) {
 	if len(activeBranch) < 2 {
 		return nil, nil // Need at least 2 messages to branch
 	}
-	branchInfo := mem.BranchPointsForUser(userID)
+	// Only the number of paths leaving each active-branch message is
+	// rendered. Counting children for those IDs avoids decoding branch child
+	// payloads and sending per-branch labels that no consumer reads.
+	branchIDs := make([]string, 0, len(activeBranch))
+	for _, entry := range activeBranch {
+		if entry.ID != "" {
+			branchIDs = append(branchIDs, entry.ID)
+		}
+	}
+	branchCounts := mem.BranchCountsForEntries(userID, branchIDs)
 
 	// Return user messages as potential branch points (you branch from decisions).
 	var points []ConversationBranchPoint
@@ -129,14 +138,12 @@ func (a *App) GetConversationBranchPoints() ([]ConversationBranchPoint, error) {
 			continue
 		}
 		preview := entryContentPreview(entry, 80)
-		info := branchInfo[entry.ID]
 		points = append(points, ConversationBranchPoint{
 			Index:    i,
 			EntryID:  entry.ID,
 			Role:     entry.Role,
 			Preview:  preview,
-			Branches: len(info.BranchIDs),
-			Labels:   info.Labels,
+			Branches: branchCounts[entry.ID],
 		})
 	}
 	return points, nil

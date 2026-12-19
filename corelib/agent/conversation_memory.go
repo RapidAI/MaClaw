@@ -1176,7 +1176,9 @@ func (cm *ConversationMemory) Stop() {
 	})
 }
 
-// Load returns a copy of the active branch entries for a user.
+// Load returns a freshly allocated copy of the active branch entries for a
+// user (both the loaded-tree and the direct SQLite path build a new slice),
+// so callers that append to it do not need to clone it first.
 func (cm *ConversationMemory) Load(userID string) []ConversationEntry {
 	return cm.LoadActiveBranch(userID)
 }
@@ -1230,6 +1232,39 @@ func (cm *ConversationMemory) LoadActiveBranch(userID string) []ConversationEntr
 	}
 	entries := NewConversationTreeWithTip(s.entries, s.activeBranchTipID).ActiveBranch()
 	sh.mu.RUnlock()
+	return entries
+}
+
+// LoadActiveBranchTail returns at most the last limit entries of the active
+// branch, oldest first. Callers that only scan the recent end of a transcript
+// avoid decoding the whole branch: an unloaded SQLite session walks at most
+// limit parent links instead of reading every row.
+func (cm *ConversationMemory) LoadActiveBranchTail(userID string, limit int) []ConversationEntry {
+	if limit <= 0 {
+		return nil
+	}
+	sh := cm.metadataShard(userID)
+	sh.mu.RLock()
+	s := sh.sessions[userID]
+	if s == nil {
+		sh.mu.RUnlock()
+		return nil
+	}
+	if cm.sqliteReadable() && !s.entriesLoaded {
+		tipID := s.activeBranchTipID
+		sh.mu.RUnlock()
+		entries, err := cm.sqlite.loadActiveBranchTail(userID, tipID, limit)
+		if err != nil {
+			log.Printf("[ConversationMemory] SQLite active-branch tail load failed user=%q err=%v", userID, err)
+			return nil
+		}
+		return entries
+	}
+	entries := NewConversationTreeWithTip(s.entries, s.activeBranchTipID).ActiveBranch()
+	sh.mu.RUnlock()
+	if len(entries) > limit {
+		entries = entries[len(entries)-limit:]
+	}
 	return entries
 }
 
@@ -1418,12 +1453,20 @@ func (cm *ConversationMemory) FinishHandoffCompaction(userID, compactionID strin
 			sh.mu.Unlock()
 			return
 		}
+		cloned := false
 		for i := range s.entries {
 			if s.entries[i].CompactionID != compactionID {
 				continue
 			}
 			if strings.TrimSpace(s.entries[i].CompactionSource) == "" {
 				continue
+			}
+			// s.entries and persistedEntries share one slice after a lazy
+			// load; clone before the first in-place edit so the next flush
+			// diff still sees this rewrite as a change.
+			if !cloned {
+				s.entries = append([]ConversationEntry(nil), s.entries...)
+				cloned = true
 			}
 			s.entries[i].CompactionSource = ""
 			updated = true
@@ -1480,12 +1523,19 @@ func (cm *ConversationMemory) ReplaceCompactionPlaceholder(userID, compactionID,
 			sh.mu.Unlock()
 			return
 		}
+		cloned := false
 		for i := range s.entries {
 			if s.entries[i].CompactionID != compactionID {
 				continue
 			}
 			if strings.TrimSpace(s.entries[i].CompactionSource) == "" {
 				continue
+			}
+			// See FinishHandoffCompaction: clone before the first in-place
+			// edit while the persisted baseline shares this slice.
+			if !cloned {
+				s.entries = append([]ConversationEntry(nil), s.entries...)
+				cloned = true
 			}
 			if strings.TrimSpace(content) != "" {
 				s.entries[i].Content = content
@@ -2761,7 +2811,9 @@ func (cm *ConversationMemory) RewriteAllSessions(rewrite func(userID string, ent
 				if s == nil || len(s.entries) == 0 {
 					continue
 				}
-				next := rewrite(userID, s.entries)
+				// rewrite may edit the slice in place; hand it a copy so the
+				// persisted baseline sharing s.entries still detects the change.
+				next := rewrite(userID, append([]ConversationEntry(nil), s.entries...))
 				if next == nil {
 					continue
 				}
@@ -2830,7 +2882,9 @@ func (cm *ConversationMemory) rewriteAllSQLiteSessions(rewrite func(userID strin
 			}
 			continue
 		}
-		next := rewrite(userID, s.entries)
+		// rewrite may edit the slice in place; hand it a copy so the
+		// persisted baseline sharing s.entries still detects the change.
+		next := rewrite(userID, append([]ConversationEntry(nil), s.entries...))
 		if next == nil {
 			sh.mu.Unlock()
 			if !wasLoaded {
@@ -4473,6 +4527,23 @@ func sanitizeConversationEntriesWithBaseline(entries, rawBaseline, sanitizedBase
 		// baseline doubles as the raw comparison baseline until the next
 		// flush stores an explicit raw snapshot.
 		rawBaseline = sanitizedBaseline
+	}
+	// Fast path: an untouched transcript is the common flush. Comparing it
+	// position by position avoids allocating the whole rawIndex map for
+	// entries that are about to be shared as the sanitized baseline. A
+	// duplicate or empty ID falls through to the map path so alignment keeps
+	// its original meaning.
+	if len(entries) == len(rawBaseline) && len(entries) == len(sanitizedBaseline) {
+		aligned := true
+		for i := range entries {
+			if entries[i].ID == "" || entries[i].ID != rawBaseline[i].ID || !conversationEntriesEqual(entries[i], rawBaseline[i]) {
+				aligned = false
+				break
+			}
+		}
+		if aligned {
+			return sanitizedBaseline
+		}
 	}
 	rawIndex := make(map[string]int, len(rawBaseline))
 	for i, entry := range rawBaseline {

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -357,4 +358,199 @@ func mustSummaryDuration(t *testing.T, text string) time.Duration {
 		t.Fatal(err)
 	}
 	return got
+}
+
+func TestIdleSummaryTerminalReleasesPromptCopy(t *testing.T) {
+	reset := func(t *testing.T) {
+		ResetPromptPrefixPins()
+		ResetIdleSummaries()
+		t.Cleanup(func() {
+			ResetPromptPrefixPins()
+			ResetIdleSummaries()
+		})
+	}
+	turnAt := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	start := func(t *testing.T, conv string) (PromptPrefixMeta, *idleTask) {
+		t.Helper()
+		reset(t)
+		meta := PromptPrefixMeta{ConversationID: conv, BotID: "bot-release", Provider: "openai", Model: "case"}
+		PrepareConversationPrefix(meta, fullPrefixInput("tools-big", "系统规则-big", "记忆-big", "user:first", "assistant:history-big"))
+		SetIdleSummaryMemoryRefresh(meta.BotID, meta.ConversationID, func() string { return "刷新" })
+		NoteIdleTurn(IdleTurnNote{
+			ConversationID: meta.ConversationID,
+			BotID:          meta.BotID,
+			Provider:       "openai",
+			Model:          "case",
+			PromptTokens:   PromptSummaryMinTokens + 1,
+			TurnEnded:      true,
+			At:             turnAt,
+			CacheTTL:       5 * time.Minute,
+		})
+		got := TickIdleSummary(meta.BotID, meta.ConversationID, turnAt.Add(2*time.Minute))
+		if !got.Built || got.Request == nil {
+			t.Fatalf("built = %+v", got)
+		}
+		task := existingIdleTask(meta.BotID, meta.ConversationID)
+		if task == nil {
+			t.Fatal("task missing")
+		}
+		return meta, task
+	}
+	assertReleased := func(t *testing.T, meta PromptPrefixMeta, task *idleTask) {
+		t.Helper()
+		task.mu.Lock()
+		held := []string{
+			task.tools, task.system, task.memory, task.first, task.history, task.instruction,
+			task.toolsHash, task.systemHash, task.memoryHash, task.firstHash, task.historyHash, task.prefixHash,
+		}
+		built := task.built
+		task.mu.Unlock()
+		for i, s := range held {
+			if s != "" {
+				t.Fatalf("field %d retained %q after terminal state", i, s)
+			}
+		}
+		if built {
+			t.Fatal("built stayed true after terminal state")
+		}
+		if idleRefreshFn(meta.BotID, meta.ConversationID) != nil {
+			t.Fatal("refresh closure retained after terminal state")
+		}
+	}
+	t.Run("commit", func(t *testing.T) {
+		meta, task := start(t, "release-commit")
+		committed := CommitIdleSummary(meta.BotID, meta.ConversationID, IdleSummaryCommit{Summary: "短摘要", NextTools: "tools-next"})
+		if committed.State != idleCommitted || len(committed.Prewarms) != 1 || committed.Built {
+			t.Fatalf("commit = %+v", committed)
+		}
+		assertReleased(t, meta, task)
+	})
+	t.Run("history_mismatch", func(t *testing.T) {
+		meta, task := start(t, "release-mismatch")
+		PrepareConversationPrefix(meta, fullPrefixInput("tools-big", "系统规则-big", "记忆-big", "user:first", "assistant:history-moved"))
+		dropped := CommitIdleSummary(meta.BotID, meta.ConversationID, IdleSummaryCommit{Summary: "不该装"})
+		if dropped.State != idleAborted || dropped.Reason != "history_mismatch" {
+			t.Fatalf("drop = %+v", dropped)
+		}
+		assertReleased(t, meta, task)
+	})
+	t.Run("user_returned_while_due", func(t *testing.T) {
+		reset(t)
+		meta := PromptPrefixMeta{ConversationID: "release-return", BotID: "bot-release", Provider: "openai", Model: "case"}
+		PrepareConversationPrefix(meta, fullPrefixInput("tools", "sys", "mem", "first", "hist"))
+		SetIdleSummaryMemoryRefresh(meta.BotID, meta.ConversationID, func() string { return "刷新" })
+		NoteIdleTurn(IdleTurnNote{
+			ConversationID: meta.ConversationID,
+			BotID:          meta.BotID,
+			PromptTokens:   PromptSummaryMinTokens + 1,
+			TurnEnded:      true,
+			At:             turnAt,
+			CacheTTL:       5 * time.Minute,
+		})
+		NoteUserReturned(meta.BotID, meta.ConversationID, turnAt.Add(time.Second))
+		if idleRefreshFn(meta.BotID, meta.ConversationID) != nil {
+			t.Fatal("refresh closure retained after user return")
+		}
+	})
+	t.Run("cache_expired", func(t *testing.T) {
+		reset(t)
+		meta := PromptPrefixMeta{ConversationID: "release-expired", BotID: "bot-release", Provider: "openai", Model: "case"}
+		PrepareConversationPrefix(meta, fullPrefixInput("tools", "sys", "mem", "first", "hist"))
+		SetIdleSummaryMemoryRefresh(meta.BotID, meta.ConversationID, func() string { return "刷新" })
+		NoteIdleTurn(IdleTurnNote{
+			ConversationID: meta.ConversationID,
+			BotID:          meta.BotID,
+			PromptTokens:   PromptSummaryMinTokens + 1,
+			TurnEnded:      true,
+			At:             turnAt,
+			CacheTTL:       5 * time.Minute,
+		})
+		got := TickIdleSummary(meta.BotID, meta.ConversationID, turnAt.Add(time.Hour))
+		if got.State != idleSkipped || got.Reason != "cache_expired" {
+			t.Fatalf("expired = %+v", got)
+		}
+		if idleRefreshFn(meta.BotID, meta.ConversationID) != nil {
+			t.Fatal("refresh closure retained after cache expiry")
+		}
+	})
+}
+
+func TestIdleSummaryPrewarmsStayBounded(t *testing.T) {
+	var have []PrefixPrewarm
+	total := idleSummaryPrewarmLimit + 4
+	for i := 0; i < total; i++ {
+		have = appendLimitedPrewarm(have, PrefixPrewarm{
+			ConversationID: "conv",
+			Reason:         "after_summary",
+			PrefixHash:     fmt.Sprintf("hash-%d", i),
+		})
+	}
+	if len(have) != idleSummaryPrewarmLimit {
+		t.Fatalf("prewarms = %d, want %d", len(have), idleSummaryPrewarmLimit)
+	}
+	if got, want := have[0].PrefixHash, fmt.Sprintf("hash-%d", total-idleSummaryPrewarmLimit); got != want {
+		t.Fatalf("oldest prewarm = %q, want %q", got, want)
+	}
+	if got, want := have[len(have)-1].PrefixHash, fmt.Sprintf("hash-%d", total-1); got != want {
+		t.Fatalf("newest prewarm = %q, want %q", got, want)
+	}
+}
+
+func TestIdleTasksStayBounded(t *testing.T) {
+	ResetPromptPrefixPins()
+	ResetIdleSummaries()
+	t.Cleanup(func() {
+		ResetPromptPrefixPins()
+		ResetIdleSummaries()
+	})
+	turnAt := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	add := func(i int) PromptPrefixMeta {
+		t.Helper()
+		meta := PromptPrefixMeta{ConversationID: fmt.Sprintf("cap-%d", i), BotID: "bot-cap", Provider: "openai", Model: "case"}
+		PrepareConversationPrefix(meta, fullPrefixInput("tools", "sys", "mem", "user:first", ""))
+		NoteIdleTurn(IdleTurnNote{
+			ConversationID: meta.ConversationID,
+			BotID:          meta.BotID,
+			PromptTokens:   PromptSummaryMinTokens + 1,
+			TurnEnded:      true,
+			At:             turnAt,
+			CacheTTL:       5 * time.Minute,
+		})
+		return meta
+	}
+	first := add(0)
+	for i := 1; i < idleTaskLimit; i++ {
+		add(i)
+	}
+	// Reading the first task moves it to the most recently used position, so
+	// the next insert must evict the next oldest task instead.
+	if existingIdleTask(first.BotID, first.ConversationID) == nil {
+		t.Fatal("first task missing before prune")
+	}
+	extra := add(idleTaskLimit)
+	idleTasks.mu.Lock()
+	count := len(idleTasks.byKey)
+	_, firstThere := idleTasks.byKey[idleKey(first.BotID, first.ConversationID)]
+	_, secondThere := idleTasks.byKey[idleKey("bot-cap", "cap-1")]
+	_, extraThere := idleTasks.byKey[idleKey(extra.BotID, extra.ConversationID)]
+	idleTasks.mu.Unlock()
+	if count != idleTaskLimit {
+		t.Fatalf("idle tasks = %d, want %d", count, idleTaskLimit)
+	}
+	if !firstThere {
+		t.Fatal("recently used idle task was evicted")
+	}
+	if secondThere {
+		t.Fatal("least recently used idle task survived eviction")
+	}
+	if !extraThere {
+		t.Fatal("newest idle task was not stored")
+	}
+	ResetIdleSummaries()
+	idleTasks.mu.Lock()
+	remaining := len(idleTasks.byKey)
+	idleTasks.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("reset left %d idle tasks", remaining)
+	}
 }

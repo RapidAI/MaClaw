@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -193,6 +194,61 @@ func TestDesktopModeChangeRewritesThePinnedPrompt(t *testing.T) {
 	again := PrepareConversationPrefix(meta, fullPrefixInput("chat-tools", "you have no computer", "memory", "第一句", "user:旧"))
 	if again.Fresh || again.Send.System != "you have no computer" {
 		t.Fatalf("none pin did not stick: fresh=%v system=%q", again.Fresh, again.Send.System)
+	}
+}
+
+func TestPromptPrefixPinsStayBounded(t *testing.T) {
+	ResetPromptPrefixPins()
+	t.Cleanup(ResetPromptPrefixPins)
+	const bot = "bot-bounded"
+	for i := 0; i < promptPrefixPinMaxEntries; i++ {
+		meta := PromptPrefixMeta{ConversationID: fmt.Sprintf("conv-%04d", i), BotID: bot}
+		PrepareConversationPrefix(meta, fullPrefixInput("tools", "system", "memory", "first", ""))
+	}
+	base := time.Now()
+	promptPrefixPins.mu.Lock()
+	if got := len(promptPrefixPins.pins); got != promptPrefixPinMaxEntries {
+		promptPrefixPins.mu.Unlock()
+		t.Fatalf("pins len = %d, want %d", got, promptPrefixPinMaxEntries)
+	}
+	for i := 0; i < promptPrefixPinMaxEntries; i++ {
+		key := bot + "\x00" + fmt.Sprintf("conv-%04d", i)
+		promptPrefixPins.pins[key].lastAccess = base.Add(time.Duration(i) * time.Second)
+	}
+	promptPrefixPins.mu.Unlock()
+
+	overflow := PromptPrefixMeta{ConversationID: "conv-overflow", BotID: bot}
+	PrepareConversationPrefix(overflow, fullPrefixInput("tools", "system", "memory", "first", ""))
+	promptPrefixPins.mu.Lock()
+	n := len(promptPrefixPins.pins)
+	_, oldestKept := promptPrefixPins.pins[bot+"\x00conv-0000"]
+	_, secondKept := promptPrefixPins.pins[bot+"\x00conv-0001"]
+	_, newestKept := promptPrefixPins.pins[bot+"\x00conv-overflow"]
+	promptPrefixPins.mu.Unlock()
+	if n != promptPrefixPinMaxEntries {
+		t.Fatalf("pins len after overflow = %d, want %d", n, promptPrefixPinMaxEntries)
+	}
+	if oldestKept {
+		t.Fatal("least recently used pin was not evicted")
+	}
+	if !secondKept || !newestKept {
+		t.Fatalf("eviction dropped the wrong pin: second=%v newest=%v", secondKept, newestKept)
+	}
+
+	// An expired entry for the same conversation is replaced in place rather
+	// than forcing an unrelated conversation out.
+	promptPrefixPins.mu.Lock()
+	expiredKey := bot + "\x00conv-0001"
+	promptPrefixPins.pins[expiredKey].lastAccess = time.Now().Add(-2 * promptPrefixPinTTL)
+	promptPrefixPins.mu.Unlock()
+	PrepareConversationPrefix(PromptPrefixMeta{ConversationID: "conv-0001", BotID: bot}, fullPrefixInput("tools", "system", "memory", "first", ""))
+	promptPrefixPins.mu.Lock()
+	n = len(promptPrefixPins.pins)
+	_, newestStill := promptPrefixPins.pins[bot+"\x00conv-overflow"]
+	_, refreshed := promptPrefixPins.pins[expiredKey]
+	promptPrefixPins.mu.Unlock()
+	if n != promptPrefixPinMaxEntries || !newestStill || !refreshed {
+		t.Fatalf("expired replacement evicted another pin: len=%d newest=%v refreshed=%v", n, newestStill, refreshed)
 	}
 }
 
