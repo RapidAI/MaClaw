@@ -5,14 +5,36 @@ import { EventsOn } from '../../../wailsjs/runtime';
 import { EVENT_CONFIG_CHANGED, EVENT_CONFIG_UPDATED, EVENT_MACLAW_CONFIG_CHANGED, EVENT_SKILL_AUTO_DISCOVERED, EVENT_SKILL_EVOLUTION_CANCELLED, EVENT_SKILL_EVOLUTION_ROLLED_BACK, EVENT_SKILL_EVOLUTION_TIMED_OUT, EVENT_SKILL_EXECUTION_FAILED, EVENT_SKILL_INDEX_REFRESHED, EVENT_SKILL_OPTIMIZED, EVENT_SKILL_REPAIRED, EVENT_SKILL_USAGE_UPDATED } from '../../constants/events';
 import { SkillInstallProgressPanel } from './SkillInstallProgressPanel';
 import { SkillRepairDraftsPanel } from './SkillRepairDraftsPanel';
+import { SkillCard } from './SkillCard';
+import { SkillDetailModal } from './SkillDetailModal';
+import { SkillEditModal } from './SkillEditModal';
+import { useModalEscapeClose } from './useModalEscapeClose';
 import { MaclawAppMarketPreview } from './MaclawAppMarketPreview';
 import { HubRecommendationCatalog } from './HubRecommendationCatalog';
 import { SkillProductBadge, isMaclawAppSearchResult } from './SkillProductBadge';
 import { SkillSourceBadge } from './SkillSourceBadge';
 import { formatInstalledOpenPanelMessage, localizeMiniAppPack, miniAppLabels } from '../../i18n/maclawMiniAppLabels';
 import { StatusGlyph } from '../ai/WorkbenchIcons';
-import { displayHubVersion, executionClassBadgeStyle, hasHubSourceBadges, hubCatalogActionStyle, hubCatalogDescStyle, hubCatalogDetailStyle, hubCatalogGithubStyle, hubCatalogLinkStyle, hubCatalogMetaLineStyle, hubCatalogNameLineStyle, hubCatalogNoteStyle, hubCatalogPathStyle, hubCatalogRowBits, hubCatalogTrailStyle, hubCatalogVersionStyle, hubMarketFilterStyle, hubMarketToolbarStyle, settingsControlStyle, settingsFootStyle, settingsNumberStyle, settingsSaveBtnStyle, SKILL_CARD_COLUMNS, SKILL_CARD_PAGE_SIZE, settingsSegmentBtnActiveStyle, settingsSegmentBtnStyle, settingsSegmentStyle, shouldShowTrustBadge, statusDotStyle, trustBadgeStyle, trustLevelLabel, uploadBtnStyle } from './skillsManagementUtils';
-import { colors, consoleInsetHeadStyle, consoleMetricCellStyle, consoleMetricGridStyle, consoleMetricLabelStyle, consoleMetricValueStyle, consolePropRowStyle, consoleSectionHeadStyle, consoleSectionStyle, remoteCardStyle, remoteCodeBlockStyle, remoteEmptyStateStyle, remoteErrorStateStyle, remoteInfoPanelStyle, remoteLoadingStateStyle, remoteStatusBadgeStyle, remoteTableCellStyle, remoteTableHeaderCellStyle, remoteTagStyle } from './styles';
+import {
+    getLearnedSkillDescriptionPreview,
+    hasHubSourceBadges,
+    hubCatalogActionStyle,
+    hubCatalogGithubStyle,
+    hubCatalogLinkStyle,
+    hubCatalogPathStyle,
+    hubCatalogRowBits,
+    settingsControlStyle,
+    settingsFootStyle,
+    settingsNumberStyle,
+    settingsSaveBtnStyle,
+    SKILL_CARD_COLUMNS,
+    SKILL_CARD_PAGE_SIZE,
+    shouldShowTrustBadge,
+    skillDescriptionTooltip,
+    trustPillClass,
+    trustLevelLabel,
+} from './skillsManagementUtils';
+import { colors, consoleInsetHeadStyle, consoleMetricCellStyle, consoleMetricGridStyle, consoleMetricLabelStyle, consoleMetricValueStyle, consolePropRowStyle, consoleSectionHeadStyle, consoleSectionStyle, remoteCodeBlockStyle, remoteErrorStateStyle, remoteInfoPanelStyle, remoteLoadingStateStyle } from './styles';
 import { AddExternalSkillDir, ApplySkillMaintenanceAction, BatchSetNLSkillStatus, CancelSkillEvolution, CheckHubSkillUpdates, ClearSkillEvolutionCompensation, CreateNLSkill, DeleteNLSkill, DiagnoseSkillFiles, DownloadSkillSuiteZip, ExportLearnedSkillsZip, ExportTextFile, GetExperienceAuditHealth, GetHubRecommendations, GetSkillEvolutionStatus, ImportLearnedSkillsZip, ImportNLSkillZip, InstallMixedSkill, InstallSkillSuite, ListExperienceAudit, ListExternalSkillDirsDetailed, ListNLSkills, ListSkillEvolutionAudit, ListSkillEvolutionCompensations, ListSkillMaintenanceDrafts, ListSkillSuites, ListSkillYAMLBackups, LoadConfig, OpenFileOrShowInFolder, OpenSystemUrl, PatchConfigFields, PurchaseSkillSuite, RemoveExternalSkillDir, RenameNLSkill, ResolveCriticalConfirm, RestoreSkillYAMLBackup, RetrySkillEvolutionCompensation, SearchMixedSkills, SelectProjectDir, SetNLSkillStatus, TriggerSkillOptimize, TriggerSkillSelfRepair, UpdateHubSkill, UpdateNLSkill, UploadNLSkillToMarket, UploadSkillSuite, VerifyAndActivateNLSkillWithArgs } from '../../../wailsjs/go/main/App';
 import { corelib } from '../../../wailsjs/go/models';
 import { openSettingsTab } from '../../utils/settingsNavigation';
@@ -624,54 +646,27 @@ export function hubSourceFilterMatches(source: string, filter: HubSourceFilter):
     }
 }
 
-function getStatusBadgeVariant(status: string): CSSProperties {
-    switch (status) {
-        case "active":
-            return { background: colors.successBg, color: colors.success, border: `1px solid ${colors.success}` };
-        case "disabled":
-            return { background: colors.surfaceMuted, color: colors.textMuted, border: `1px solid ${colors.border}` };
-        case "needs_setup":
-            return { background: colors.infoBg, color: colors.primaryDark, border: `1px solid ${colors.primary}` };
-        case "needs_review":
-            return { background: colors.infoBg, color: colors.primaryDark, border: `1px solid ${colors.primary}` };
-        case "staged":
-            return { background: colors.warningBg, color: colors.warning, border: `1px solid ${colors.warning}` };
-        default:
-            return { background: colors.surfaceMuted, color: colors.textMuted, border: `1px solid ${colors.border}` };
-    }
-}
-
-function learnedSourceIcon(source: string): string {
-    if (source === "learned") return "REF";
-    if (source === "crafted") return "TOOL";
-    return "DIR";
-}
-
-const LEARNED_DESCRIPTION_PREVIEW_CHARS = 20;
-// Card-catalog geometry now lives in skillsManagementUtils (shared with the
-// extracted HubRecommendationCatalog); re-exported for existing importers.
-export { SKILL_CARD_COLUMNS, SKILL_CARD_PAGE_SIZE } from "./skillsManagementUtils";
+export {
+    SKILL_CARD_COLUMNS,
+    SKILL_CARD_PAGE_SIZE,
+    getLearnedSkillDescriptionPreview,
+    skillDescriptionTooltip,
+} from "./skillsManagementUtils";
 import type { MixedSkillSearchResult } from "./skillsManagementUtils";
 
-function previewSkillDescription(description: string, maxChars = LEARNED_DESCRIPTION_PREVIEW_CHARS, emptyText = "-"): { preview: string; tooltip?: string } {
-    const normalized = description.trim().replace(/\s+/g, " ");
-    if (!normalized) return { preview: emptyText };
-    const chars = Array.from(normalized);
-    return chars.length <= maxChars ? { preview: normalized } : { preview: chars.slice(0, maxChars).join("") + "...", tooltip: normalized };
-}
-
-export function getLearnedSkillDescriptionPreview(description: string, maxChars = LEARNED_DESCRIPTION_PREVIEW_CHARS, emptyText = "-"): string {
-    return previewSkillDescription(description, maxChars, emptyText).preview;
-}
-
-export function skillDescriptionTooltip(description: string, maxChars = LEARNED_DESCRIPTION_PREVIEW_CHARS): string | undefined {
-    return previewSkillDescription(description, maxChars, "").tooltip;
-}
-
-function renderSkillDescriptionPreview(description: string, extraStyle?: CSSProperties) {
-    const { preview, tooltip } = previewSkillDescription(description, LEARNED_DESCRIPTION_PREVIEW_CHARS, "—");
-    return <div style={{ ...localSkillsDescriptionPreviewStyle, ...(tooltip ? { cursor: "help" as const } : {}), ...extraStyle }} title={tooltip}>{preview}</div>;
-}
+const skillNameLinkStyle: CSSProperties = {
+    background: "none",
+    border: "none",
+    padding: 0,
+    color: colors.primary,
+    cursor: "pointer",
+    fontWeight: 500,
+    fontSize: "0.76rem",
+    textAlign: "left",
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+};
 
 function skillReviewReason(skill: NLSkillDefinition, localizeText: Props["localizeText"]): string {
 	const reason = String(skill.review_reason || skill.last_error || "").trim();
@@ -710,7 +705,6 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             default: return status || "—";
         }
     };
-    const backdropMouseDownRef = useRef(false);
     const skillsTabScrollRef = useRef<HTMLDivElement>(null);
     const hubCatalogScrollRef = useRef<HTMLDivElement>(null);
     const [activeTab, setActiveTab] = useState<"local" | "maclaw_app" | "hub" | "learned" | "extdirs" | "evolution">("local");
@@ -718,6 +712,8 @@ export function SkillsManagementPanel({ localizeText }: Props) {
     const isMySkillsTabActive = activeTab === "local" || activeTab === "maclaw_app" || activeTab === "learned";
     const isSettingsTabActive = activeTab === "extdirs" || activeTab === "evolution";
     const [skillCardPage, setSkillCardPage] = useState(1);
+    const [localSearchQuery, setLocalSearchQuery] = useState("");
+    const [localStatusFilter, setLocalStatusFilter] = useState<string>("all");
     const [skills, setSkills] = useState<NLSkillDefinition[]>([]);
     const [suiteSelected, setSuiteSelected] = useState<Set<string>>(new Set());
     const [loading, setLoading] = useState(false);
@@ -1753,7 +1749,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
 
     const handleHubSearch = useCallback(async () => {
         const q = hubSearchQuery.trim();
-        if (!q) return;
+        if (!q || hubSearching) return;
         if (hubCatalogScrollRef.current) hubCatalogScrollRef.current.scrollTop = 0;
         setHubSearching(true);
         setHubError("");
@@ -1775,7 +1771,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
         } finally {
             setHubSearching(false);
         }
-    }, [hubSearchQuery, localizeHubError]);
+    }, [hubSearchQuery, hubSearching, localizeHubError]);
 
     // Check for Hub Skill updates
     const checkUpdates = useCallback(async () => {
@@ -1875,9 +1871,10 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             const cfg = await LoadConfig();
             const hours = Number((cfg as any)?.skill_evolution_repair_cooldown_hours ?? 0);
             setRepairCooldownHours(hours > 0 ? hours : 1);
-            // Automatic definition changes are opt-in.
+            // Automatic definition changes are on by default; only an explicit
+            // false is the operator's opt-out (mirrors IsSkillEvolutionEnabled).
             const en = (cfg as any)?.skill_evolution_enabled;
-            setEvolutionEnabled(en === true);
+            setEvolutionEnabled(en !== false);
             const obs = (cfg as any)?.skill_maintenance_observation_enabled;
             setObservationEnabled(obs === undefined || obs === null ? true : Boolean(obs));
             const workers = Number((cfg as any)?.skill_evolution_max_concurrent_workers ?? 2);
@@ -2341,15 +2338,37 @@ export function SkillsManagementPanel({ localizeText }: Props) {
         );
     };
 
+    const handleToggleSkillStatus = async (skill: NLSkillDefinition) => {
+        const nextStatus = String(skill.status || "").toLowerCase() === "active" ? "disabled" : "active";
+        setBusy(true);
+        try {
+            await SetNLSkillStatus(skill.name, nextStatus);
+            if (detailSkill?.name === skill.name) {
+                setDetailSkill({ ...detailSkill, status: nextStatus });
+            }
+            await loadData();
+            showToast(
+                nextStatus === "active"
+                    ? localizeText(`Enabled skill "${skill.name}"`, `已启用技能「${skill.name}」`, `已啟用技能「${skill.name}」`)
+                    : localizeText(`Disabled skill "${skill.name}"`, `已停用技能「${skill.name}」`, `已停用技能「${skill.name}」`),
+                "success",
+            );
+        } catch (err) {
+            setError(localizeHubError(String(err)));
+        } finally {
+            setBusy(false);
+        }
+    };
+
     // Derived display bits shared by the catalog row and card renderers.
     const renderHubCatalogBadges = (skill: MixedSkillSearchResult) => {
         if (!hasHubSourceBadges(skill)) return null;
         return (
-            <div style={hubCatalogBadgeLineStyle}>
+            <div className="sk-hub-card__badges">
                 <SkillSourceBadge skill={skill} localizeText={localizeText} />
                 <SkillProductBadge skill={skill} localizeText={localizeText} />
                 {shouldShowTrustBadge(skill.trust_level) && (
-                    <span style={trustBadgeStyle(skill.trust_level!)}>
+                    <span className={`sk-pill ${trustPillClass(skill.trust_level!)}`}>
                         {trustLevelLabel(skill.trust_level!, localizeText)}
                     </span>
                 )}
@@ -2360,20 +2379,20 @@ export function SkillsManagementPanel({ localizeText }: Props) {
     const renderHubCatalogRow = (skill: MixedSkillSearchResult, index: number) => {
         const { descTitle, metaParts, showSourceBadges } = hubCatalogRowBits(skill, localizeText);
         return (
-            <div key={`${skill.source || "skill"}-${skill.id || skill.name}-${index}`} style={{ ...hubSkillRowStyle, borderTop: index > 0 ? `1px solid ${colors.borderLight}` : "none" }}>
-                <div style={hubCatalogIdentityStyle}>
-                    <div style={hubCatalogNameLineStyle}>
-                        <span style={hubCatalogNameStyle}>{skill.name}</span>
-                        {skill.version && <span style={hubCatalogVersionStyle}>v{skill.version}</span>}
+            <div key={`${skill.source || "skill"}-${skill.id || skill.name}-${index}`} className="sk-hub-result-row">
+                <div className="sk-card__head-body">
+                    <div className="sk-hub-card__head">
+                        <span className="sk-hub-card__name" title={skill.name}>{skill.name}</span>
+                        {skill.version && <span className="sk-hub-card__version">v{skill.version}</span>}
                     </div>
                     {showSourceBadges && renderHubCatalogBadges(skill)}
                 </div>
-                <div style={hubCatalogDetailStyle}>
-                    <div style={hubCatalogDescStyle} title={descTitle || undefined}>
+                <div className="sk-card__head-body">
+                    <div className="sk-hub-card__desc" title={descTitle || undefined}>
                         {skill.description || localizeText("No description", "暂无描述", "暫無描述")}
                     </div>
                     {metaParts.length > 0 && (
-                        <div style={hubCatalogMetaLineStyle} title={metaParts.join(" · ")}>{metaParts.join(" · ")}</div>
+                        <div className="sk-hub-card__meta" title={metaParts.join(" · ")}>{metaParts.join(" · ")}</div>
                     )}
                     {skill.source === "github" && (skill.repo_url || skill.file_path) && (
                         <div style={hubCatalogGithubStyle}>
@@ -2392,7 +2411,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                     )}
                     <MaclawAppMarketPreview skill={skill} localizeText={localizeText} />
                 </div>
-                <div style={hubCatalogTrailStyle}>
+                <div className="sk-hub-card__foot">
                     {renderHubActionButton(skill)}
                 </div>
             </div>
@@ -2665,12 +2684,53 @@ export function SkillsManagementPanel({ localizeText }: Props) {
         [skills]
     );
 
-    // Filtered list for "My Skills" tab based on active sub-filter
+    const activeSkillCount = useMemo(
+        () => skills.filter((s) => String(s.status || "").toLowerCase() === "active").length,
+        [skills]
+    );
+
+    const attentionSkillCount = useMemo(
+        () => skills.filter((s) => {
+            const st = String(s.status || "").toLowerCase();
+            return st === "needs_review" || st === "needs_setup" || st === "staged";
+        }).length,
+        [skills]
+    );
+
+    // Filtered list for "My Skills" tab based on active category, status filter, and search query
     const filteredSkillsForMyTab = useMemo(() => {
-        if (activeTab === "maclaw_app") return maclawAppSkills;
-        if (activeTab === "learned") return learnedSkills;
-        return skills; // "local" shows all
-    }, [activeTab, skills, maclawAppSkills, learnedSkills]);
+        let list = skills;
+        if (activeTab === "maclaw_app") list = maclawAppSkills;
+        else if (activeTab === "learned") list = learnedSkills;
+
+        if (localStatusFilter !== "all") {
+            if (localStatusFilter === "attention") {
+                list = list.filter((s) => {
+                    const st = String(s.status || "").toLowerCase();
+                    return st === "needs_review" || st === "needs_setup" || st === "staged";
+                });
+            } else {
+                list = list.filter((s) => String(s.status || "").toLowerCase() === localStatusFilter);
+            }
+        }
+        const q = localSearchQuery.trim().toLowerCase();
+        if (q) {
+            list = list.filter((s) => {
+                const hay = [s.name, s.description, s.source, ...(s.triggers || [])]
+                    .filter(Boolean)
+                    .join(" ")
+                    .toLowerCase();
+                return hay.includes(q);
+            });
+        }
+        return list;
+    }, [activeTab, skills, maclawAppSkills, learnedSkills, localStatusFilter, localSearchQuery]);
+
+    useEffect(() => {
+        setSkillCardPage(1);
+    }, [activeTab, localStatusFilter, localSearchQuery]);
+
+    useModalEscapeClose(Boolean(suiteSelection), () => setSuiteSelection(null), busy || installingSuite !== null);
 
     const skillCardPageCount = Math.max(1, Math.ceil(filteredSkillsForMyTab.length / SKILL_CARD_PAGE_SIZE));
     if (skillCardPage > skillCardPageCount) {
@@ -3270,48 +3330,96 @@ export function SkillsManagementPanel({ localizeText }: Props) {
     };
 
     return (
-        <div style={skillsPanelShellStyle}>
+        <div className="sk-panel">
+            <div className="sk-header">
+                <div className="sk-header__lead">
+                    <div className="sk-header__icon" aria-hidden="true">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="m12 3 2.2 5.2L20 10l-5.8 1.8L12 17l-2.2-5.2L4 10l5.8-1.8L12 3Z" />
+                            <path d="M19 16l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8.8-2Z" />
+                        </svg>
+                    </div>
+                    <div className="sk-header__text">
+                        <div className="sk-header__title-row">
+                            <h2 className="sk-header__title">{localizeText("Skills Management", "技能管理", "技能管理")}</h2>
+                            <div className="sk-summary-pills">
+                                {skills.length > 0 && (
+                                    <span className="sk-summary-pill sk-summary-pill--ok">
+                                        <span className="sk-summary-pill__dot" />
+                                        {localizeSkillStatus("active")} {activeSkillCount}/{skills.length}
+                                    </span>
+                                )}
+                                {attentionSkillCount > 0 && (
+                                    <button
+                                        type="button"
+                                        className="sk-summary-pill sk-summary-pill--warn sk-summary-pill--btn"
+                                        onClick={() => {
+                                            setActiveTab("local");
+                                            setLocalStatusFilter("attention");
+                                        }}
+                                        title={localizeText("Filter skills needing attention", "筛选待处理技能", "篩選待處理技能")}
+                                    >
+                                        <span className="sk-summary-pill__dot" />
+                                        {localizeText("Needs attention", "待处理", "待處理")} {attentionSkillCount}
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                        <p className="sk-header__desc">
+                            {localizeText(
+                                "Manage installed, mini-app, and learned skills, browse the capability market, or tune self-evolution.",
+                                "统一管理已安装技能、小应用与自学习技能，探索能力市场并配置自进化策略。",
+                                "統一管理已安裝技能、小應用與自學習技能，探索能力市場並設定自進化策略。",
+                            )}
+                        </p>
+                    </div>
+                </div>
+            </div>
+
             {/* Keep tabs outside the scroll container so the vertical scrollbar starts below them. */}
-            <div style={skillsTabBarStyle}>
-                <button
-                    style={{
-                        ...tabBtnStyle,
-                        ...(isMySkillsTabActive ? tabBtnActiveStyle : {}),
-                    }}
-                    onClick={() => openMySkillsCategory("local")}
-                >
-                    {localizeText("My Skills", "我的技能", "我的技能")}
-                </button>
-                <button
-                    style={{
-                        ...tabBtnStyle,
-                        ...(activeTab === "hub" ? tabBtnActiveStyle : {}),
-                    }}
-                    onClick={() => setActiveTab("hub")}
-                >
-                    {localizeText("Capability Market", "能力市场", "能力市場")}
-                </button>
-                <button
-                    style={{
-                        ...tabBtnStyle,
-                        ...(isSettingsTabActive ? tabBtnActiveStyle : {}),
-                    }}
-                    onClick={() => setActiveTab("evolution")}
-                >
-                    {localizeText("Settings", "设置", "設定")}
-                </button>
+            <div className="sk-nav-row">
+                <div className="sk-seg-tabs" role="group" aria-label={localizeText("Skills navigation", "技能管理视图", "技能管理檢視")}>
+                    <button
+                        type="button"
+                        aria-current={isMySkillsTabActive ? "page" : undefined}
+                        data-active={isMySkillsTabActive ? "true" : "false"}
+                        className="sk-seg-tab"
+                        onClick={() => openMySkillsCategory("local")}
+                    >
+                        <span>{localizeText("My Skills", "我的技能", "我的技能")}</span>
+                        <span className="sk-seg-tab__count">{skills.length}</span>
+                    </button>
+                    <button
+                        type="button"
+                        aria-current={activeTab === "hub" ? "page" : undefined}
+                        data-active={activeTab === "hub" ? "true" : "false"}
+                        className="sk-seg-tab"
+                        onClick={() => setActiveTab("hub")}
+                    >
+                        <span>{localizeText("Capability Market", "能力市场", "能力市場")}</span>
+                    </button>
+                    <button
+                        type="button"
+                        aria-current={isSettingsTabActive ? "page" : undefined}
+                        data-active={isSettingsTabActive ? "true" : "false"}
+                        className="sk-seg-tab"
+                        onClick={() => setActiveTab("evolution")}
+                    >
+                        <span>{localizeText("Settings", "设置", "設定")}</span>
+                    </button>
+                </div>
             </div>
 
             {/* Settings tabs stay outside the scroller. Inside it they are flex
                 items with overflow:hidden, so they shrink to a sliver and the
                 column never overflows — no scrollbar, and the labels vanish. */}
             {isSettingsTabActive && (
-                <div style={settingsSegmentStyle} role="tablist" aria-label={localizeText("Skill settings", "技能设置", "技能設定")}>
+                <div className="sk-settings-seg" role="tablist" aria-label={localizeText("Skill settings", "技能设置", "技能設定")}>
                     <button
                         type="button"
                         role="tab"
+                        className="sk-settings-seg__btn"
                         aria-selected={activeTab === "evolution"}
-                        style={{ ...settingsSegmentBtnStyle, ...(activeTab === "evolution" ? settingsSegmentBtnActiveStyle : {}) }}
                         onClick={() => setActiveTab("evolution")}
                     >
                         {localizeText("Evolution", "自进化", "自進化")}
@@ -3319,8 +3427,8 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                     <button
                         type="button"
                         role="tab"
+                        className="sk-settings-seg__btn"
                         aria-selected={activeTab === "extdirs"}
-                        style={{ ...settingsSegmentBtnStyle, ...(activeTab === "extdirs" ? settingsSegmentBtnActiveStyle : {}), borderLeft: `1px solid ${colors.border}` }}
                         onClick={() => setActiveTab("extdirs")}
                     >
                         {localizeText("External dirs", "外部目录", "外部目錄")}
@@ -3328,56 +3436,144 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                 </div>
             )}
 
-            <div ref={skillsTabScrollRef} className="skills-tab-scroll" data-testid="skills-tab-scroll" style={activeTab === "hub" ? hubMarketScrollerStyle : skillsTabContentStyle}>
+            <div
+                ref={skillsTabScrollRef}
+                className="skills-tab-scroll sk-tab-body"
+                data-testid="skills-tab-scroll"
+                style={activeTab === "hub" ? SKILLS_TAB_BODY_HUB_SCROLL_STYLE : SKILLS_TAB_BODY_SCROLL_STYLE}
+            >
             {/* === My Skills Tab (merged: installed + app + learned) === */}
             {isMySkillsTabActive && (
                 <>
-                    {/* Sub-filter chips */}
-                    <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>
-                        <button style={{ ...chipStyle, ...(activeTab === "local" ? chipActiveStyle : {}) }} onClick={() => openMySkillsCategory("local")}>
-                            {localizeText("All", "全部", "全部")} ({skills.length})
-                        </button>
-                        <button style={{ ...chipStyle, ...(activeTab === "maclaw_app" ? chipActiveStyle : {}) }} onClick={() => openMySkillsCategory("maclaw_app")}>
-                            {miniAppShort} ({maclawAppSkills.length})
-                        </button>
-                        <button style={{ ...chipStyle, ...(activeTab === "learned" ? chipActiveStyle : {}) }} onClick={() => openMySkillsCategory("learned")}>
-                            {localizeText("Learned", "自学习", "自學習")} ({learnedSkills.length})
-                        </button>
-                        <div style={{ marginLeft: "auto", display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                            <button className="btn-secondary btn--sm" onClick={() => { loadData(); setDiagEntries(null); }} disabled={loading}>
+                    <div className="sk-command-bar">
+                        <div className="sk-command-bar__filters">
+                            <div className="sk-cat-group">
+                                <button
+                                    type="button"
+                                    className="sk-cat-pill"
+                                    data-active={activeTab === "local" ? "true" : "false"}
+                                    onClick={() => openMySkillsCategory("local")}
+                                >
+                                    <span>{localizeText("All", "全部", "全部")}</span>{" "}
+                                    <span className="sk-cat-pill__num">({skills.length})</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="sk-cat-pill"
+                                    data-active={activeTab === "maclaw_app" ? "true" : "false"}
+                                    onClick={() => openMySkillsCategory("maclaw_app")}
+                                >
+                                    <span>{miniAppShort}</span>{" "}
+                                    <span className="sk-cat-pill__num">({maclawAppSkills.length})</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    className="sk-cat-pill"
+                                    data-active={activeTab === "learned" ? "true" : "false"}
+                                    onClick={() => openMySkillsCategory("learned")}
+                                >
+                                    <span>{localizeText("Learned", "自学习", "自學習")}</span>{" "}
+                                    <span className="sk-cat-pill__num">({learnedSkills.length})</span>
+                                </button>
+                            </div>
+                            <div className="sk-search-wrap">
+                                <span className="sk-search-wrap__icon" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                                        <circle cx="11" cy="11" r="7" />
+                                        <path d="m20 20-3.5-3.5" />
+                                    </svg>
+                                </span>
+                                <input
+                                    className="form-input sk-search-wrap__input"
+                                    value={localSearchQuery}
+                                    onChange={(e) => setLocalSearchQuery(e.target.value)}
+                                    placeholder={localizeText("Search skills...", "搜索技能名称、描述或触发词...", "搜尋技能名稱、描述或觸發詞...")}
+                                    aria-label={localizeText("Search installed skills", "搜索已安装技能", "搜尋已安裝技能")}
+                                    spellCheck={false}
+                                />
+                                {localSearchQuery && (
+                                    <button
+                                        type="button"
+                                        className="sk-search-wrap__clear"
+                                        onClick={() => setLocalSearchQuery("")}
+                                        aria-label={localizeText("Clear search", "清空搜索", "清空搜尋")}
+                                    >
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                            <path d="M18 6 6 18" />
+                                            <path d="m6 6 12 12" />
+                                        </svg>
+                                    </button>
+                                )}
+                            </div>
+                            <select
+                                className="form-input sk-status-select"
+                                value={localStatusFilter}
+                                onChange={(e) => setLocalStatusFilter(e.target.value)}
+                                aria-label={localizeText("Filter by status", "按状态筛选", "依狀態篩選")}
+                            >
+                                <option value="all">{localizeText("All statuses", "全部状态", "全部狀態")}</option>
+                                <option value="attention">{localizeText("Needs attention", "待处理", "待處理")}</option>
+                                <option value="active">{localizeText("Active", "启用", "啟用")}</option>
+                                <option value="needs_review">{localizeText("Needs Review", "待审核", "待審核")}</option>
+                                <option value="needs_setup">{localizeText("Needs Setup", "待配置", "待配置")}</option>
+                                <option value="staged">{localizeText("Staged · verify", "待验证", "待驗證")}</option>
+                                <option value="disabled">{localizeText("Disabled", "已禁用", "已停用")}</option>
+                            </select>
+                        </div>
+                        <div className="sk-command-bar__actions">
+                            <button type="button" className="btn-secondary sk-action-btn" onClick={() => { loadData(); setDiagEntries(null); }} disabled={loading}>
                                 {loading ? "..." : localizeText("Refresh", "刷新", "重新整理")}
                             </button>
-                            <button className="btn-secondary btn--sm" onClick={handleImportZip} disabled={busy || importing}>
+                            <button type="button" className="btn-secondary sk-action-btn" onClick={handleImportZip} disabled={busy || importing}>
                                 {localizeText("Import", "导入", "匯入")}
                             </button>
-                            <button className="btn-secondary btn--sm" onClick={() => { void handleUploadSuite(); }} disabled={suiteSelected.size < 2 || uploadingSuite || busy}>
+                            <button type="button" className="btn-secondary sk-action-btn" onClick={() => { void handleUploadSuite(); }} disabled={suiteSelected.size < 2 || uploadingSuite || busy}>
                                 {uploadingSuite ? "..." : localizeText("Upload Suite", "上传 Suite", "上傳 Suite")} {suiteSelected.size >= 2 ? `(${suiteSelected.size})` : ""}
                             </button>
-                            <button className="btn-primary btn--sm" onClick={openCreateForm} disabled={busy}>
+                            <button type="button" className="btn-primary sk-action-btn" onClick={openCreateForm} disabled={busy}>
                                 + {localizeText("New", "新建", "新建")}
                             </button>
                         </div>
                     </div>
 
+                    {suiteSelected.size > 0 && (
+                        <div className="sk-suite-bar">
+                            <span>
+                                {localizeText(
+                                    `${suiteSelected.size} skill(s) selected for Suite`,
+                                    `已选择 ${suiteSelected.size} 个技能用于 Suite 打包`,
+                                    `已選擇 ${suiteSelected.size} 個技能用於 Suite 打包`,
+                                )}
+                            </span>
+                            <div className="sk-suite-bar__actions">
+                                <button type="button" className="btn-secondary btn--xs" onClick={() => setSuiteSelected(new Set())}>
+                                    {localizeText("Clear selection", "清空选择", "清空選擇")}
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
                     <SkillInstallProgressPanel active={importing || installingSkills.size > 0 || (busy && showForm)} localizeText={localizeText} />
                     {/* Diagnose results */}
                     {diagEntries && diagEntries.length > 0 && (
-                        <div style={{ ...remoteInfoPanelStyle, fontSize: "0.76rem" }}>
-                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
-                                <span style={{ fontWeight: 500, color: colors.text }}>{localizeText("Skill Directory Diagnosis", "Skill 目录诊断结果", "Skill 目錄診斷結果")}</span>
-                                <button className="btn-secondary btn--xs" onClick={() => setDiagEntries(null)}>{localizeText("Close", "关闭", "關閉")}</button>
+                        <div className="sk-console-section">
+                            <div className="sk-console-head">
+                                <span>{localizeText("Skill Directory Diagnosis", "Skill 目录诊断结果", "Skill 目錄診斷結果")}</span>
+                                <button type="button" className="btn-secondary btn--xs" onClick={() => setDiagEntries(null)}>{localizeText("Close", "关闭", "關閉")}</button>
                             </div>
-                            {diagEntries.map((d, i) => (
-                                <div key={i} style={{ display: "flex", gap: "6px", alignItems: "baseline", padding: "3px 0", borderTop: i > 0 ? `1px solid ${colors.borderLight}` : undefined }}>
-                                    <span>{d.ok ? "OK" : "ERR"}</span>
-                                    <span style={{ fontWeight: 500, minWidth: "100px" }}>{d.dir}</span>
-                                    {d.ok ? (
-                                        <span style={{ color: colors.success }}>{localizeText("Loaded", "加载成功", "載入成功")}{d.name ? ` → ${d.name}` : ""}</span>
-                                    ) : (
-                                        <span style={{ color: colors.danger }}>{d.reason}</span>
-                                    )}
-                                </div>
-                            ))}
+                            <div className="sk-console-body">
+                                {diagEntries.map((d, i) => (
+                                    <div key={i} className="sk-diag-row">
+                                        <span className={`sk-pill ${d.ok ? "sk-pill--active" : "sk-pill--danger"}`}>{d.ok ? "OK" : "ERR"}</span>
+                                        <span>{d.dir}</span>
+                                        {d.ok ? (
+                                            <span className="sk-pill sk-pill--active">{localizeText("Loaded", "加载成功", "載入成功")}{d.name ? ` → ${d.name}` : ""}</span>
+                                        ) : (
+                                            <span className="sk-pill sk-pill--danger">{d.reason}</span>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
                         </div>
                     )}
 
@@ -3390,154 +3586,120 @@ export function SkillsManagementPanel({ localizeText }: Props) {
 
                     {/* Error */}
                     {error && (
-                        <div style={remoteErrorStateStyle}>
+                        <div className="sk-alert">
                             {error}
                         </div>
                     )}
 
-                    {/* Installed skills: four cards per row, twenty per page. */}
+                    {/* Installed skills: four cards per row on desktop, twenty per page. */}
                     {filteredSkillsForMyTab.length > 0 && (
                         <>
-                            <div data-testid="skill-card-grid" style={skillCardGridStyle}>
+                            <div data-testid="skill-card-grid" className="sk-card-grid" data-columns={SKILL_CARD_COLUMNS}>
                                 {pagedSkillsForMyTab.map((s) => (
-                                    <div key={s.name} data-testid="skill-card" style={skillCatalogCardStyle}>
-                                            <div style={{ minWidth: 0, flex: "1 1 auto" }}>
-                                                <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
-                                                    <input type="checkbox" checked={suiteSelected.has(s.name)} onChange={() => setSuiteSelected((prev) => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next; })} aria-label={localizeText(`Select ${s.name} for Suite`, `将 ${s.name} 加入 Suite`, `將 ${s.name} 加入 Suite`)} style={skillCardCheckStyle} />
-                                                    <span role="button" tabIndex={0} style={skillCardNameStyle} onClick={() => setDetailSkill(s)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setDetailSkill(s); } }} title={s.name}>{s.name}</span>
-                                                </div>
-                                                <div style={skillCardBadgeRowStyle}>
-                                                    {s.is_maclaw_app && <span style={appBadgeStyle}>{miniAppShort}</span>}
-                                                    {isLearnedSource(s.source ?? "") && <span style={learnedBadgeStyle}>{localizeText("Learned", "自学习", "自學習")}</span>}
-                                                    <span style={{ ...statusBadgeStyle, ...getStatusBadgeVariant(s.status) }} title={s.status === "needs_review" ? skillReviewReason(s, localizeText) : localizeSkillStatus(s.status)}>{localizeSkillStatus(s.status)}</span>
-                                                </div>
-                                                {renderSkillDescriptionPreview(s.description || "", { marginTop: "4px" })}
-                                                {(s.status === "needs_setup" || s.status === "needs_review") && (
-                                                    <div style={{ fontSize: "0.7rem", color: colors.warning, marginTop: "3px" }}>
-                                                        {s.status === "needs_setup"
-                                                            ? localizeText("Needs configuration before use", "需要配置后才能使用", "需要配置後才能使用")
-                                                            : localizeText("Needs review before use", "需要审核后才能使用", "需要審核後才能使用")}
-                                                    </div>
-                                                )}
-                                                {s.status === "needs_review" && skillReviewReason(s, localizeText) && (
-                                                    <div style={skillCardReasonStyle} title={skillReviewReason(s, localizeText)}>
-                                                        {localizeText("Review reason", "\u5ba1\u6838\u539f\u56e0", "\u5be9\u6838\u539f\u56e0")}: {getLearnedSkillDescriptionPreview(skillReviewReason(s, localizeText))}
-                                                    </div>
-                                                )}
-                                                <div style={skillCardMetaRowStyle}>
-                                                    {s.execution_class ? (
-                                                        <span style={localSkillsTypeBadgeStyle} title={getExecutionClassTitle(s)}>{getExecutionClassLabel(s.execution_class)}</span>
-                                                    ) : (
-                                                        <span style={{ fontSize: "0.72rem", color: colors.textMuted }}>—</span>
-                                                    )}
-                                                    {displayHubVersion(s.hub_version) && <span style={localSkillsMetaTextStyle}>v{displayHubVersion(s.hub_version)}</span>}
-                                                    <span style={{ ...localSkillsMetaTextStyle, color: (s.usage_count ?? 0) > 0 ? colors.textSecondary : colors.textMuted }}>
-                                                        {(s.usage_count ?? 0) > 0
-                                                            ? `${s.usage_count}${localizeText("x", "次", "次")} / ${Math.round((s.success_rate ?? 0) * 100)}%`
-                                                            : localizeText("Unused", "未使用", "未使用")}
-                                                    </span>
-                                                </div>
-                                            </div>
-                                            <div style={skillCardActionsStyle}>
-                                                {s.status === "staged" && (
-                                                    <button className="btn-primary" style={skillCardTextBtnStyle} onClick={() => { void handleVerifyAndActivate(s); }} disabled={busy} title={localizeText("Replay with arguments, verify, and activate", "使用参数重放、验证并激活", "使用參數重放、驗證並啟用")} aria-label={localizeText("Verify and activate", "验证并激活", "驗證並啟用")}>
-                                                        {localizeText("Verify", "验证", "驗證")}
-                                                    </button>
-                                                )}
-                                                {s.status === "needs_setup" && (
-                                                    <button className="btn-primary" style={skillCardTextBtnStyle} onClick={() => openEditForm(s, true)} disabled={busy} title={localizeText("Configure and enable", "配置并启用", "設定並啟用")} aria-label={localizeText("Configure and enable", "配置并启用", "設定並啟用")}>
-                                                        {localizeText("Configure", "配置", "設定")}
-                                                    </button>
-                                                )}
-                                                {s.status === "needs_review" && (
-                                                    <button className="btn-secondary" style={skillCardTextBtnStyle} onClick={() => handleApproveSkillReview(s)} disabled={busy} title={localizeText("Review and enable", "\u5ba1\u6838\u5e76\u542f\u7528", "\u5be9\u6838\u4e26\u555f\u7528")} aria-label={localizeText("Review and enable", "\u5ba1\u6838\u5e76\u542f\u7528", "\u5be9\u6838\u4e26\u555f\u7528")}>{localizeText("OK", "通过", "通過")}</button>
-                                                )}
-                                                {!!s.last_error && !isAgentGuidedWorkflow(s) && (
-                                                    <button
-                                                        className="btn-secondary"
-                                                        style={{ ...skillCardTextBtnStyle, color: "var(--theme-warning, #b45309)" }}
-                                                        onClick={() => { void handleTriggerSelfRepair(s); }}
-                                                        disabled={busy || detailActionBusy !== null}
-                                                        title={localizeText("Repair now", "立即修复", "立即修復")}
-                                                        aria-label={localizeText("Repair now", "立即修复", "立即修復")}
-                                                    >
-                                                        {localizeText("Fix", "修复", "修復")}
-                                                    </button>
-                                                )}
-                                                {!isAgentGuidedWorkflow(s) && !s.last_error && (s.usage_count ?? 0) >= 3 && (() => {
-                                                    const rate = typeof s.success_rate === "number" ? s.success_rate : 0;
-                                                    return rate >= 0.5 && rate <= 0.85;
-                                                })() && (
-                                                    <button
-                                                        className="btn-secondary"
-                                                        style={skillCardTextBtnStyle}
-                                                        onClick={() => { void handleTriggerOptimize(s); }}
-                                                        disabled={busy || detailActionBusy !== null}
-                                                        title={localizeText("Optimize now", "立即优化", "立即優化")}
-                                                        aria-label={localizeText("Optimize now", "立即优化", "立即優化")}
-                                                    >
-                                                        {localizeText("Opt", "优化", "優化")}
-                                                    </button>
-                                                )}
-                                                {isAgentGuidedWorkflow(s) ? (
-                                                    <button className="btn-primary" style={skillCardTextBtnStyle} onClick={() => handleStartAgentGuidedWorkflow(s.name)} disabled={busy || s.status !== "active"} title={localizeText("Open an AI-agent project task for this workflow", "在 AI 助手中启动此工作流任务", "在 AI 助手中啟動此工作流程任務")} aria-label={localizeText("Start with AI Agent", "用 AI 助手启动", "用 AI 助手啟動")}>{localizeText("Start", "启动", "啟動")}</button>
-                                                ) : (
-                                                    <button className="btn-primary" style={skillCardTextBtnStyle} onClick={() => handleRunSkill(s.name)} disabled={busy || s.status !== "active"} title={localizeText("Run", "运行", "執行")} aria-label={localizeText("Run", "运行", "執行")}>{localizeText("Run", "运行", "執行")}</button>
-                                                )}
-                                                <button className="btn-secondary" style={skillCardTextBtnStyle} onClick={() => openEditForm(s)} disabled={busy} title={localizeText("Edit", "编辑", "編輯")} aria-label={localizeText("Edit", "编辑", "編輯")}>{localizeText("Edit", "编辑", "編輯")}</button>
-                                                <button className="btn-secondary" style={skillCardIconBtnStyle} onClick={() => handleDelete(s.name)} disabled={busy} title={localizeText("Delete", "删除", "刪除")} aria-label={localizeText("Delete", "删除", "刪除")}>
-                                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></svg>
-                                                </button>
-                                            </div>
-                                    </div>
+                                    <SkillCard
+                                        key={s.name}
+                                        skill={s}
+                                        selected={suiteSelected.has(s.name)}
+                                        busy={busy}
+                                        detailActionBusy={detailActionBusy}
+                                        miniAppShort={miniAppShort}
+                                        isLearned={isLearnedSource(s.source ?? "")}
+                                        isAgentGuidedWorkflow={isAgentGuidedWorkflow(s)}
+                                        statusLabel={localizeSkillStatus(s.status)}
+                                        executionClassLabel={s.execution_class ? getExecutionClassLabel(s.execution_class) : ""}
+                                        executionClassTitle={s.execution_class ? getExecutionClassTitle(s) : ""}
+                                        reviewReason={skillReviewReason(s, localizeText)}
+                                        localizeText={localizeText}
+                                        onToggleSelect={() => setSuiteSelected((prev) => {
+                                            const next = new Set(prev);
+                                            if (next.has(s.name)) next.delete(s.name);
+                                            else next.add(s.name);
+                                            return next;
+                                        })}
+                                        onOpenDetail={() => setDetailSkill(s)}
+                                        onVerify={() => { void handleVerifyAndActivate(s); }}
+                                        onConfigure={() => { void openEditForm(s, true); }}
+                                        onApproveReview={() => { void handleApproveSkillReview(s); }}
+                                        onSelfRepair={() => { void handleTriggerSelfRepair(s); }}
+                                        onOptimize={() => { void handleTriggerOptimize(s); }}
+                                        onRun={() => {
+                                            if (isAgentGuidedWorkflow(s)) handleStartAgentGuidedWorkflow(s.name);
+                                            else handleRunSkill(s.name);
+                                        }}
+                                        onEdit={() => { void openEditForm(s); }}
+                                        onDelete={() => { void handleDelete(s.name); }}
+                                        onToggleStatus={() => { void handleToggleSkillStatus(s); }}
+                                    />
                                 ))}
                             </div>
-                            {skillCardPageCount > 1 && <div style={skillCardPagerStyle}>
-                                <span style={skillCardPagerMetaStyle}>
-                                    {localizeText(
-                                        `${skillCardRangeStart}–${skillCardRangeEnd} of ${filteredSkillsForMyTab.length}`,
-                                        `第 ${skillCardRangeStart}–${skillCardRangeEnd} 个，共 ${filteredSkillsForMyTab.length} 个`,
-                                        `第 ${skillCardRangeStart}–${skillCardRangeEnd} 個，共 ${filteredSkillsForMyTab.length} 個`,
-                                    )}
-                                </span>
-                                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                                    <button
-                                        type="button"
-                                        className="btn-secondary"
-                                        style={skillCardPageBtnStyle}
-                                        disabled={skillCardPageSafe <= 1}
-                                        onClick={() => setSkillCardPage(skillCardPageSafe - 1)}
-                                    >
-                                        {localizeText("Previous", "上一页", "上一頁")}
-                                    </button>
-                                    <span style={skillCardPagerMetaStyle}>
+                            {skillCardPageCount > 1 && (
+                                <div className="sk-pager">
+                                    <span className="sk-pager__meta">
                                         {localizeText(
-                                            `Page ${skillCardPageSafe} / ${skillCardPageCount}`,
-                                            `第 ${skillCardPageSafe} / ${skillCardPageCount} 页`,
-                                            `第 ${skillCardPageSafe} / ${skillCardPageCount} 頁`,
+                                            `${skillCardRangeStart}–${skillCardRangeEnd} of ${filteredSkillsForMyTab.length}`,
+                                            `第 ${skillCardRangeStart}–${skillCardRangeEnd} 个，共 ${filteredSkillsForMyTab.length} 个`,
+                                            `第 ${skillCardRangeStart}–${skillCardRangeEnd} 個，共 ${filteredSkillsForMyTab.length} 個`,
                                         )}
                                     </span>
-                                    <button
-                                        type="button"
-                                        className="btn-secondary"
-                                        style={skillCardPageBtnStyle}
-                                        disabled={skillCardPageSafe >= skillCardPageCount}
-                                        onClick={() => setSkillCardPage(skillCardPageSafe + 1)}
-                                    >
-                                        {localizeText("Next", "下一页", "下一頁")}
-                                    </button>
+                                    <div className="sk-pager__controls">
+                                        <button
+                                            type="button"
+                                            className="btn-secondary sk-pager__btn"
+                                            disabled={skillCardPageSafe <= 1}
+                                            onClick={() => setSkillCardPage(skillCardPageSafe - 1)}
+                                        >
+                                            {localizeText("Previous", "上一页", "上一頁")}
+                                        </button>
+                                        <span className="sk-pager__meta">
+                                            {localizeText(
+                                                `Page ${skillCardPageSafe} / ${skillCardPageCount}`,
+                                                `第 ${skillCardPageSafe} / ${skillCardPageCount} 页`,
+                                                `第 ${skillCardPageSafe} / ${skillCardPageCount} 頁`,
+                                            )}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="btn-secondary sk-pager__btn"
+                                            disabled={skillCardPageSafe >= skillCardPageCount}
+                                            onClick={() => setSkillCardPage(skillCardPageSafe + 1)}
+                                        >
+                                            {localizeText("Next", "下一页", "下一頁")}
+                                        </button>
+                                    </div>
                                 </div>
-                            </div>}
+                            )}
                         </>
                     )}
 
                     {filteredSkillsForMyTab.length === 0 && !error && !(loading && skills.length === 0) && (
-                        <div style={skillsEmptyStateStyle}>
-                            {activeTab === "learned"
-                                ? localizeText("No learned skills yet. MaClaw automatically learns and generates skills during use.", "暂无自学习技能。MaClaw 在使用过程中会自动学习并生成技能。", "暫無自學習技能。MaClaw 在使用過程中會自動學習並生成技能。")
-                                : activeTab === "maclaw_app"
-                                    ? localizeMiniAppPack(localizeText, miniAppLabels.emptyMarketBrowse)
-                                    : localizeText("No registered Skills yet", "暂无已注册的 Skill", "暫無已註冊的 Skill")}
+                        <div className="sk-empty">
+                            <div className="sk-empty__icon" aria-hidden="true">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="m12 3 2.2 5.2L20 10l-5.8 1.8L12 17l-2.2-5.2L4 10l5.8-1.8L12 3Z" />
+                                </svg>
+                            </div>
+                            <div className="sk-empty__title">
+                                {localSearchQuery.trim() || localStatusFilter !== "all"
+                                    ? localizeText("No matching skills", "没有匹配的技能", "沒有符合的技能")
+                                    : activeTab === "learned"
+                                        ? localizeText("No learned skills yet", "暂无自学习技能", "暫無自學習技能")
+                                        : activeTab === "maclaw_app"
+                                            ? localizeMiniAppPack(localizeText, miniAppLabels.emptyMarketBrowse)
+                                            : localizeText("No registered Skills yet", "暂无已注册的 Skill", "暫無已註冊的 Skill")}
+                            </div>
+                            {localSearchQuery.trim() || localStatusFilter !== "all" ? (
+                                <button
+                                    type="button"
+                                    className="btn-secondary sk-action-btn"
+                                    onClick={() => { setLocalSearchQuery(""); setLocalStatusFilter("all"); }}
+                                >
+                                    {localizeText("Reset filters", "重置筛选", "重設篩選")}
+                                </button>
+                            ) : activeTab === "learned" ? (
+                                <div className="sk-empty__hint">
+                                    {localizeText("MaClaw automatically learns and generates skills during use.", "MaClaw 在使用过程中会自动学习并生成技能。", "MaClaw 在使用過程中會自動學習並生成技能。")}
+                                </div>
+                            ) : null}
                         </div>
                     )}
                 </>
@@ -3547,182 +3709,225 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             {activeTab === "hub" && (
                 <>
                     {(hubSuitesLoading || hubSuites.length > 0) && (
-                        <div style={consoleSectionStyle}>
-                            <div style={{ ...consoleSectionHeadStyle, borderBottom: "none" }}>
-                                <span>{localizeText("Skill Suites", "Skill 套件", "Skill 套件")}</span>
-                                {hubSuitesLoading && <span style={{ marginLeft: "auto", fontWeight: 500, color: colors.textMuted }}>{localizeText("Loading suites...", "正在加载套件…", "正在載入套件…")}</span>}
-                                {!hubSuitesLoading && <span style={{ marginLeft: "auto", fontWeight: 500, color: colors.textMuted, fontVariantNumeric: "tabular-nums" }}>{hubSuites.length}</span>}
+                        <div className="sk-market-suites">
+                            <div className="sk-market-suites__head">
+                                <span className="sk-market-suites__title">{localizeText("Skill Suites", "Skill 套件", "Skill 套件")}</span>
+                                {hubSuitesLoading && <span className="sk-pager__meta">{localizeText("Loading suites...", "正在加载套件…", "正在載入套件…")}</span>}
+                                {!hubSuitesLoading && <span className="sk-pager__meta">{hubSuites.length}</span>}
                             </div>
                             {hubSuites.map((suite) => (
-                                <div key={suite.id} style={{ ...hubCatalogRowStyle, alignItems: "flex-start" }}>
-                                    <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", alignItems: "center", flex: "1 1 auto", minWidth: 0 }}>
-                                        <div style={{ minWidth: 0 }}>
-                                            <div style={{ fontWeight: 600, fontSize: "0.8rem" }}>{suite.name} <span style={{ color: colors.textMuted, fontWeight: 400 }}>({(suite.members || []).length})</span></div>
-                                            <div style={{ fontSize: "0.7rem", color: colors.textSecondary }}>{suite.description || localizeText("Related Skills", "相关 Skill", "相關 Skill")}</div>
-                                            {(suite.version_history || []).length > 0 && <div style={{ fontSize: "0.66rem", color: colors.textMuted }}>{localizeText("Previous versions", "历史版本", "歷史版本")}: {(suite.version_history || []).map((v) => v.version).filter(Boolean).join(", ")}</div>}
-                                            {(suite.permissions || []).length > 0 && <div style={{ fontSize: "0.66rem", color: colors.textMuted, marginTop: "2px" }}>{localizeText("Permissions", "权限", "權限")}: {(suite.permissions || []).join(", ")}</div>}
-                                            {(suite.members || []).length > 0 && (
-                                                <details style={{ marginTop: "4px", fontSize: "0.68rem" }}>
-                                                    <summary style={{ cursor: "pointer", color: colors.textMuted }}>{localizeText("View members", "查看成员", "查看成員")}</summary>
-                                                    <div style={{ display: "flex", flexDirection: "column", gap: "2px", marginTop: "3px" }}>
-                                                        {(suite.members || []).map((member, index) => (
-                                                            <span key={`${member.skill_id || member.skill_ref || member.name || "member"}-${index}`} style={{ color: colors.textSecondary }}>
-                                                                {member.name || member.skill_id || member.skill_ref || "Skill"}{member.version ? ` @ ${member.version}` : ""} {member.required ? "· required" : "· optional"}
-                                                            </span>
-                                                        ))}
-                                                    </div>
-                                                </details>
-                                            )}
-                                            {suiteInstallResults[suite.id] && <div style={{ fontSize: "0.68rem", color: colors.textSecondary, marginTop: "5px" }}>
+                                <div key={suite.id} className="sk-suite-card">
+                                    <div className="sk-suite-card__main">
+                                        <div className="sk-suite-card__title">
+                                            {suite.name} <span className="sk-pager__meta">({(suite.members || []).length})</span>
+                                        </div>
+                                        <div className="sk-suite-card__desc">{suite.description || localizeText("Related Skills", "相关 Skill", "相關 Skill")}</div>
+                                        {(suite.version_history || []).length > 0 && (
+                                            <div className="sk-hub-card__meta">
+                                                {localizeText("Previous versions", "历史版本", "歷史版本")}: {(suite.version_history || []).map((v) => v.version).filter(Boolean).join(", ")}
+                                            </div>
+                                        )}
+                                        {(suite.permissions || []).length > 0 && (
+                                            <div className="sk-hub-card__meta">
+                                                {localizeText("Permissions", "权限", "權限")}: {(suite.permissions || []).join(", ")}
+                                            </div>
+                                        )}
+                                        {(suite.members || []).length > 0 && (
+                                            <details className="sk-hub-card__meta">
+                                                <summary className="sk-suite-details-summary">{localizeText("View members", "查看成员", "查看成員")}</summary>
+                                                <div className="sk-tab-section">
+                                                    {(suite.members || []).map((member, index) => (
+                                                        <span key={`${member.skill_id || member.skill_ref || member.name || "member"}-${index}`}>
+                                                            {member.name || member.skill_id || member.skill_ref || "Skill"}{member.version ? ` @ ${member.version}` : ""} {member.required ? "· required" : "· optional"}
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            </details>
+                                        )}
+                                        {suiteInstallResults[suite.id] && (
+                                            <div className="sk-info-banner">
                                                 {localizeText("Result", "结果", "結果")}: {String(suiteInstallResults[suite.id].state || "-")} · {localizeText("installed", "已安装", "已安裝")} {(suiteInstallResults[suite.id].installed || []).join(", ") || "-"} · {localizeText("skipped", "已跳过", "已略過")} {(suiteInstallResults[suite.id].skipped || []).join(", ") || "-"}
                                                 {(suiteInstallResults[suite.id].failed || []).length > 0 && <> · {localizeText("failed", "失败", "失敗")} {suiteInstallResults[suite.id].failed.join(", ")}</>}
-                                            </div>}
-                                        </div>
-                                        <div style={{ display: "flex", gap: "4px", flexShrink: 0 }}>
-                                            <button className="btn-secondary btn--xs" onClick={() => { setSuiteSelectedMembers(new Set((suite.members || []).filter((m) => m.required).map((m) => m.name || m.skill_id || m.skill_ref || "").filter(Boolean))); setSuiteSelection(suite); }}>{localizeText("Details", "详情", "詳情")}</button>
-                                            <button className="btn-secondary btn--xs" onClick={() => { void handleDownloadSuite(suite); }}>{localizeText("Download", "下载", "下載")}</button>
-                                            <button className="btn-primary btn--sm" disabled={installingSuite === suite.id} onClick={() => { void handleInstallSuite(suite); }}>
-                                                {installingSuite === suite.id ? "..." : localizeText("Install Suite", "安装套件", "安裝套件")}
-                                            </button>
-                                        </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                    <div className="sk-suite-card__actions">
+                                        <button type="button" className="btn-secondary btn--xs" onClick={() => { setSuiteSelectedMembers(new Set((suite.members || []).filter((m) => m.required).map((m) => m.name || m.skill_id || m.skill_ref || "").filter(Boolean))); setSuiteSelection(suite); }}>{localizeText("Details", "详情", "詳情")}</button>
+                                        <button type="button" className="btn-secondary btn--xs" onClick={() => { void handleDownloadSuite(suite); }}>{localizeText("Download", "下载", "下載")}</button>
+                                        <button type="button" className="btn-primary btn--sm" disabled={installingSuite === suite.id} onClick={() => { void handleInstallSuite(suite); }}>
+                                            {installingSuite === suite.id ? "..." : localizeText("Install Suite", "安装套件", "安裝套件")}
+                                        </button>
                                     </div>
                                 </div>
                             ))}
                         </div>
                     )}
-                    <div style={hubCatalogStyle}>
-                    {/* Search input */}
-                    <div style={hubMarketToolbarStyle}>
-                        <input
-                            className="form-input"
-                            value={hubSearchQuery}
-                            onChange={(e) => setHubSearchQuery(e.target.value)}
-                            onKeyDown={(e) => { if (e.key === "Enter") handleHubSearch(); }}
-                            placeholder={localizeText("Search Hub Skills...", "搜索 Hub Skill...", "搜尋 Hub Skill...")}
-                            spellCheck={false}
-                            style={{ flex: "1 1 0%", width: 0, minWidth: 96, fontSize: "0.75rem" }}
-                        />
-                        <button
-                            className="btn-primary btn--sm"
-                            style={{ flexShrink: 0 }}
-                            disabled={!hubSearchQuery.trim() || hubSearching}
-                            onClick={handleHubSearch}
-                        >
-                            {hubSearching ? localizeText("Searching...", "搜索中...", "搜尋中...") : localizeText("Search", "搜索", "搜尋")}
-                        </button>
-                        {hubSearched && (
-                            <button
-                                className="btn-secondary btn--sm"
-                                style={{ flexShrink: 0 }}
-                                onClick={async () => {
-                                    setHubSearchQuery("");
-                                    setHubResults([]);
-                                    setHubSearched(false);
-                                    if (hubCatalogScrollRef.current) hubCatalogScrollRef.current.scrollTop = 0;
-                                    setHubError("");
-                                    void loadHubSuites();
-                                    // Always refresh recommendations to pick up installed state changes
-                                    setHubRecsLoading(true);
-                                    try {
-                                        const recs = await GetHubRecommendations();
-                                        setHubRecommendations(Array.isArray(recs) ? recs : []);
-                                    } catch { /* ignore */ }
-                                    finally { setHubRecsLoading(false); }
-                                }}
-                            >
-                                {localizeText("Recommended", "推荐", "推薦")}
-                            </button>
-                        )}
-                    </div>
-
-                    {/* Filter & Sort (shown when results exist) */}
-                    {hubSearched && hubResults.length > 0 && (
-                        <div style={hubMarketFilterStyle}>
-                            <select aria-label="Market source" className="form-input" style={{ fontSize: "0.72rem", padding: "2px 6px", width: "auto", minWidth: "112px" }} value={hubFilterSource} onChange={(e) => setHubFilterSource(e.target.value as HubSourceFilter)}>
-                                <option value="all">{localizeText("All Sources", "全部来源", "全部來源")}</option>
-                                <option value="hubcenter">Hub / HubCenter</option>
-                                <option value="clawhub">ClawHub</option>
-                                <option value="github">GitHub</option>
-                            </select>
-                            <select className="form-input" style={{ fontSize: "0.72rem", padding: "2px 6px", width: "auto", minWidth: "80px" }} value={hubFilterTrust} onChange={(e) => setHubFilterTrust(e.target.value)}>
-                                <option value="all">{localizeText("All Trust", "全部信任", "全部信任")}</option>
-                                <option value="official">{localizeText("Official", "官方", "官方")}</option>
-                                <option value="trusted">{localizeText("Trusted", "可信", "可信")}</option>
-                                <option value="community">{localizeText("Community", "社区", "社區")}</option>
-                            </select>
-                            <select className="form-input" style={{ fontSize: "0.72rem", padding: "2px 6px", width: "auto", minWidth: "80px" }} value={hubSortBy} onChange={(e) => setHubSortBy(e.target.value)}>
-                                <option value="relevance">{localizeText("Relevance", "相关度", "相關度")}</option>
-                                <option value="downloads">{localizeText("Downloads", "下载量", "下載量")}</option>
-                                <option value="rating">{localizeText("Rating", "评分", "評分")}</option>
-                                <option value="newest">{localizeText("Newest", "最新", "最新")}</option>
-                            </select>
-                            <span style={{ color: colors.textMuted, marginLeft: "auto" }}>
-                                {filteredHubResults.length}/{hubResults.length} {localizeText("results", "个结果", "個結果")}
-                            </span>
-                        </div>
-                    )}
-
-                    {!hubSearching && !hubSearched && !hubError && !hubRecsLoading && hubRecommendations.length > 0 && (
-                        <div style={hubCatalogCaptionStyle}>
-                            <span>{localizeText("Popular Skills", "热门 Skill", "熱門 Skill")}</span>
-                            <span style={{ marginLeft: "auto", fontWeight: 500, color: colors.textMuted, fontVariantNumeric: "tabular-nums" }}>{hubRecommendations.length}</span>
-                        </div>
-                    )}
-
-                    <div ref={hubCatalogScrollRef} className="skills-tab-scroll" data-testid="hub-catalog-scroll" style={hubCatalogListStyle}>
-                    {/* Hub error */}
-                    {hubError && (
-                        <div style={{ ...remoteErrorStateStyle, margin: "8px 10px" }}>
-                            {hubError}
-                        </div>
-                    )}
-
-                    {/* Loading state */}
-                    {hubSearching && (
-                        <div style={hubCatalogNoteStyle}>
-                            {localizeText("Searching Capability Market...", "正在搜索能力市场...", "正在搜尋能力市場...")}
-                        </div>
-                    )}
-
-                    {/* Results */}
-                    {!hubSearching && hubSearched && filteredHubResults.length === 0 && !hubError && (
-                        <div style={hubCatalogNoteStyle}>
-                            {hubResults.length === 0
-                                ? localizeText("No results found", "无搜索结果", "無搜尋結果")
-                                : localizeText("No results match current filters", "当前筛选条件下无结果", "目前篩選條件下無結果")}
-                        </div>
-                    )}
-
-                    {!hubSearching && filteredHubResults.length > 0 && (
-                        <div data-testid="hub-result-catalog">
-                            {filteredHubResults.map((skill, index) => renderHubCatalogRow(skill, index))}
-                        </div>
-                    )}
-
-                    {/* Initial state — no search performed yet: show recommendations */}
-                    {!hubSearching && !hubSearched && !hubError && (
-                        <>
-                            {hubRecsLoading && (
-                                <div style={hubCatalogNoteStyle}>
-                                    {localizeText("Loading recommendations...", "加载推荐中...", "載入推薦中...")}
-                                </div>
-                            )}
-                            {!hubRecsLoading && hubRecommendations.length > 0 && (
-                                <HubRecommendationCatalog
-                                    skills={hubRecommendations}
-                                    localizeText={localizeText}
-                                    renderBadges={renderHubCatalogBadges}
-                                    renderAction={renderHubActionButton}
+                    <div
+                        className="sk-market-shell"
+                        style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            flexGrow: 1,
+                            flexShrink: 1,
+                            flexBasis: "0%",
+                            minHeight: 180,
+                            minWidth: 0,
+                        }}
+                    >
+                        {/* Search input */}
+                        <div className="sk-market-toolbar">
+                            <div className="sk-market-toolbar__search">
+                                <span className="sk-market-toolbar__search-icon" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                                        <circle cx="11" cy="11" r="7" />
+                                        <path d="m20 20-3.5-3.5" />
+                                    </svg>
+                                </span>
+                                <input
+                                    className="form-input sk-market-toolbar__input"
+                                    value={hubSearchQuery}
+                                    onChange={(e) => setHubSearchQuery(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === "Enter" && !hubSearching) handleHubSearch(); }}
+                                    placeholder={localizeText("Search Hub Skills...", "搜索 Hub Skill...", "搜尋 Hub Skill...")}
+                                    spellCheck={false}
                                 />
+                            </div>
+                            <button
+                                type="button"
+                                className="btn-primary sk-action-btn"
+                                disabled={!hubSearchQuery.trim() || hubSearching}
+                                onClick={handleHubSearch}
+                            >
+                                {hubSearching ? localizeText("Searching...", "搜索中...", "搜尋中...") : localizeText("Search", "搜索", "搜尋")}
+                            </button>
+                            {hubSearched && (
+                                <button
+                                    type="button"
+                                    className="btn-secondary sk-action-btn"
+                                    onClick={async () => {
+                                        setHubSearchQuery("");
+                                        setHubResults([]);
+                                        setHubSearched(false);
+                                        if (hubCatalogScrollRef.current) hubCatalogScrollRef.current.scrollTop = 0;
+                                        setHubError("");
+                                        void loadHubSuites();
+                                        setHubRecsLoading(true);
+                                        try {
+                                            const recs = await GetHubRecommendations();
+                                            setHubRecommendations(Array.isArray(recs) ? recs : []);
+                                        } catch { /* ignore */ }
+                                        finally { setHubRecsLoading(false); }
+                                    }}
+                                >
+                                    {localizeText("Recommended", "推荐", "推薦")}
+                                </button>
                             )}
-                            {!hubRecsLoading && hubRecommendations.length === 0 && (
-                                <div style={hubCatalogNoteStyle}>
-                                    {localizeText("Enter keywords to search the Capability Market", "输入关键词搜索能力市场上的 Skill", "輸入關鍵詞搜尋能力市場上的 Skill")}
+                        </div>
+
+                        {/* Filter & Sort (shown when results exist) */}
+                        {hubSearched && hubResults.length > 0 && (
+                            <div className="sk-market-filters">
+                                <select aria-label="Market source" className="form-input" value={hubFilterSource} onChange={(e) => setHubFilterSource(e.target.value as HubSourceFilter)}>
+                                    <option value="all">{localizeText("All Sources", "全部来源", "全部來源")}</option>
+                                    <option value="hubcenter">Hub / HubCenter</option>
+                                    <option value="clawhub">ClawHub</option>
+                                    <option value="github">GitHub</option>
+                                </select>
+                                <select className="form-input" value={hubFilterTrust} onChange={(e) => setHubFilterTrust(e.target.value)}>
+                                    <option value="all">{localizeText("All Trust", "全部信任", "全部信任")}</option>
+                                    <option value="official">{localizeText("Official", "官方", "官方")}</option>
+                                    <option value="trusted">{localizeText("Trusted", "可信", "可信")}</option>
+                                    <option value="community">{localizeText("Community", "社区", "社區")}</option>
+                                </select>
+                                <select className="form-input" value={hubSortBy} onChange={(e) => setHubSortBy(e.target.value)}>
+                                    <option value="relevance">{localizeText("Relevance", "相关度", "相關度")}</option>
+                                    <option value="downloads">{localizeText("Downloads", "下载量", "下載量")}</option>
+                                    <option value="rating">{localizeText("Rating", "评分", "評分")}</option>
+                                    <option value="newest">{localizeText("Newest", "最新", "最新")}</option>
+                                </select>
+                                <span className="sk-market-filters__count">
+                                    {filteredHubResults.length}/{hubResults.length} {localizeText("results", "个结果", "個結果")}
+                                </span>
+                            </div>
+                        )}
+
+                        {!hubSearching && !hubSearched && !hubError && !hubRecsLoading && hubRecommendations.length > 0 && (
+                            <div className="sk-market-caption">
+                                <span>{localizeText("Popular Skills", "热门 Skill", "熱門 Skill")}</span>
+                                <span className="sk-market-caption__count">{hubRecommendations.length}</span>
+                            </div>
+                        )}
+
+                        <div
+                            ref={hubCatalogScrollRef}
+                            className="skills-tab-scroll sk-market-scroll"
+                            data-testid="hub-catalog-scroll"
+                            style={{
+                                flexGrow: 1,
+                                flexShrink: 1,
+                                flexBasis: "0%",
+                                minHeight: 0,
+                                minWidth: 0,
+                                overflowY: "scroll",
+                                overflowX: "hidden",
+                                scrollbarWidth: "auto",
+                                scrollbarColor: "auto",
+                                scrollbarGutter: "stable",
+                            }}
+                        >
+                            {/* Hub error */}
+                            {hubError && (
+                                <div className="sk-alert">
+                                    {hubError}
                                 </div>
                             )}
-                        </>
-                    )}
-                    </div>
+
+                            {/* Loading state */}
+                            {hubSearching && (
+                                <div className="sk-market-note">
+                                    {localizeText("Searching Capability Market...", "正在搜索能力市场...", "正在搜尋能力市場...")}
+                                </div>
+                            )}
+
+                            {/* Results */}
+                            {!hubSearching && hubSearched && filteredHubResults.length === 0 && !hubError && (
+                                <div className="sk-market-note">
+                                    {hubResults.length === 0
+                                        ? localizeText("No results found", "无搜索结果", "無搜尋結果")
+                                        : localizeText("No results match current filters", "当前筛选条件下无结果", "目前篩選條件下無結果")}
+                                </div>
+                            )}
+
+                            {!hubSearching && filteredHubResults.length > 0 && (
+                                <div data-testid="hub-result-catalog">
+                                    {filteredHubResults.map((skill, index) => renderHubCatalogRow(skill, index))}
+                                </div>
+                            )}
+
+                            {/* Initial state — no search performed yet: show recommendations */}
+                            {!hubSearching && !hubSearched && !hubError && (
+                                <>
+                                    {hubRecsLoading && (
+                                        <div className="sk-market-note">
+                                            {localizeText("Loading recommendations...", "加载推荐中...", "載入推薦中...")}
+                                        </div>
+                                    )}
+                                    {!hubRecsLoading && hubRecommendations.length > 0 && (
+                                        <HubRecommendationCatalog
+                                            skills={hubRecommendations}
+                                            localizeText={localizeText}
+                                            renderBadges={renderHubCatalogBadges}
+                                            renderAction={renderHubActionButton}
+                                        />
+                                    )}
+                                    {!hubRecsLoading && hubRecommendations.length === 0 && (
+                                        <div className="sk-market-note">
+                                            {localizeText("Enter keywords to search the Capability Market", "输入关键词搜索能力市场上的 Skill", "輸入關鍵詞搜尋能力市場上的 Skill")}
+                                        </div>
+                                    )}
+                                </>
+                            )}
+                        </div>
                     </div>
                 </>
             )}
@@ -3885,13 +4090,12 @@ export function SkillsManagementPanel({ localizeText }: Props) {
 
             {activeTab === "evolution" && (
                 <>
-                    <div style={consoleSectionStyle}>
-                        <div style={{ ...consoleSectionHeadStyle, borderBottom: evolutionHelpOpen ? undefined : "none" }}>
-                            <span>{localizeText("Operator quick guide", "运维速查", "運維速查")}</span>
+                    <div className="sk-console-section">
+                        <div className={`sk-console-head${evolutionHelpOpen ? "" : " sk-console-head--plain"}`}>
+                            <span className="sk-console-head__title">{localizeText("Operator quick guide", "运维速查", "運維速查")}</span>
                             <button
                                 type="button"
-                                className="btn-secondary"
-                                style={{ fontSize: "0.68rem", padding: "1px 8px", marginLeft: "auto" }}
+                                className="btn-secondary btn--xs"
                                 onClick={() => setEvolutionHelpOpen((v) => !v)}
                             >
                                 {evolutionHelpOpen
@@ -3957,29 +4161,28 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                     </div>
 
                     {(evolutionStatus?.env_disabled) ? (
-                        <div style={{ ...consoleSectionStyle, borderLeft: "3px solid var(--theme-warning, #b45309)" }}>
-                            <div style={{ ...consoleSectionHeadStyle, borderBottom: "none", background: "transparent" }}>
+                        <div className="sk-console-section sk-console-section--warn">
+                            <div className="sk-console-head sk-console-head--plain">
                                 <span title={localizeText(
                                     "MACLAW_DISABLE_SKILL_EVOLUTION is set. Automatic repair/optimize/promote after skill runs is suppressed. Manual Repair now / Optimize now still work.",
                                     "已设置环境变量 MACLAW_DISABLE_SKILL_EVOLUTION。技能执行后的自动修复/优化/发现会被跳过；详情页「立即修复/立即优化」仍可手动触发。",
                                     "已設定環境變數 MACLAW_DISABLE_SKILL_EVOLUTION。技能執行後的自動修復/優化/發現會被跳過；詳情頁「立即修復/立即優化」仍可手動觸發。",
                                 )}>{localizeText("Evolution disabled by environment", "自进化已被环境变量关闭", "自進化已被環境變數關閉")}</span>
-                                <span style={{ marginLeft: "auto", fontWeight: 500, color: colors.textMuted }}>MACLAW_DISABLE_SKILL_EVOLUTION</span>
+                                <span className="sk-chip">MACLAW_DISABLE_SKILL_EVOLUTION</span>
                             </div>
                         </div>
                     ) : null}
 
-                    <div style={consoleSectionStyle} data-testid="skill-evolution-settings">
-                        <div style={consoleSectionHeadStyle}>
-                            <span title={localizeText(
+                    <div className="sk-console-section" data-testid="skill-evolution-settings">
+                        <div className="sk-console-head">
+                            <span className="sk-console-head__title" title={localizeText(
                                 "After runs, Maclaw may auto-repair, optimize, or discover skills in the background. 0 cooldown hours means the default of 1 hour.",
                                 "技能执行后，系统可能在后台自动修复、优化或发现技能。冷却填 0 表示默认 1 小时。",
                                 "技能執行後，系統可能在背景自動修復、優化或發現技能。冷卻填 0 表示預設 1 小時。",
                             )}>{localizeText("Skill self-repair & evolution", "技能自修复与进化", "技能自修復與進化")}</span>
                             <button
                                 type="button"
-                                className="btn-secondary"
-                                style={{ fontSize: "0.68rem", padding: "1px 8px", marginLeft: "auto" }}
+                                className="btn-secondary btn--xs"
                                 onClick={() => { openSettingsTab('general'); }}
                             >
                                 {localizeText("Open General Settings", "打开通用设置", "開啟通用設定")}
@@ -4359,12 +4562,11 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                                                         border: focused
                                                             ? `1px solid ${colors.primary}`
                                                             : `1px solid ${colors.warning || colors.primary || colors.border}`,
-                                                        borderLeft: `3px solid ${focused ? colors.primary : (colors.warning || colors.primary || "#d97706")}`,
-                                                        borderRadius: 6,
-                                                        padding: "6px 8px",
+                                                        borderRadius: 8,
+                                                        padding: "8px 10px",
                                                         background: focused
-                                                            ? "rgba(59, 130, 246, 0.12)"
-                                                            : "rgba(217, 119, 6, 0.06)",
+                                                            ? colors.infoBg
+                                                            : colors.warningBg,
                                                         boxShadow: focused ? `0 0 0 1px ${colors.primary}` : undefined,
                                                     }}
                                                 >
@@ -5508,144 +5710,136 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             )}
 
             {activeTab === "extdirs" && (
-                <div style={consoleSectionStyle}>
-                    <div style={consoleSectionHeadStyle}>
+                <div className="sk-console-section">
+                    <div className="sk-console-head">
                         <span title={localizeText(
                             "Add external directories that contain skill subdirectories (each with skill.md or skill.yaml).",
                             "添加包含技能子目录的外部目录（每个子目录需包含 skill.md 或 skill.yaml）。",
                             "添加包含技能子目錄的外部目錄（每個子目錄需包含 skill.md 或 skill.yaml）。",
                         )}>{localizeText("External directories", "外部技能目录", "外部技能目錄")}</span>
                     </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: "8px 10px" }}>
-                    <div style={{ fontSize: "0.7rem", color: colors.textMuted, lineHeight: 1.4 }}>
-                        {localizeText(
-                            "Each subdirectory needs skill.md or skill.yaml.",
-                            "每个子目录需包含 skill.md 或 skill.yaml。",
-                            "每個子目錄需包含 skill.md 或 skill.yaml。",
+                    <div className="sk-console-body">
+                        <div className="sk-hint">
+                            {localizeText(
+                                "Each subdirectory needs skill.md or skill.yaml.",
+                                "每个子目录需包含 skill.md 或 skill.yaml。",
+                                "每個子目錄需包含 skill.md 或 skill.yaml。",
+                            )}
+                        </div>
+
+                        {/* Add directory input */}
+                        <div className="sk-extdir-bar">
+                            <input
+                                className="form-input sk-extdir-bar__input"
+                                value={extDirInput}
+                                onChange={(e) => setExtDirInput(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === "Enter" && extDirInput.trim()) {
+                                        e.preventDefault();
+                                        handleAddExtDir();
+                                    }
+                                }}
+                                placeholder={localizeText("Enter directory path...", "输入目录路径...", "輸入目錄路徑...")}
+                                spellCheck={false}
+                                disabled={extDirAdding}
+                            />
+                            <button
+                                type="button"
+                                className="btn-secondary sk-action-btn"
+                                disabled={extDirAdding}
+                                onClick={async () => {
+                                    setExtDirError("");
+                                    try {
+                                        const selected = await SelectProjectDir();
+                                        if (selected) setExtDirInput(selected);
+                                    } catch (err) {
+                                        setExtDirError(localizeHubError(String(err)));
+                                    }
+                                }}
+                                title={localizeText("Browse for directory", "浏览目录", "瀏覽目錄")}
+                            >
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z" />
+                                </svg>
+                                <span>{localizeText("Browse", "浏览", "瀏覽")}</span>
+                            </button>
+                            <button
+                                type="button"
+                                className="btn-primary sk-action-btn"
+                                disabled={!extDirInput.trim() || extDirAdding}
+                                onClick={handleAddExtDir}
+                            >
+                                {extDirAdding ? localizeText("Adding...", "添加中...", "添加中...") : localizeText("+ Add", "+ 添加", "+ 添加")}
+                            </button>
+                            <button
+                                type="button"
+                                className="btn-secondary sk-action-btn"
+                                onClick={loadExtDirs}
+                                disabled={extDirsLoading}
+                            >
+                                {extDirsLoading ? localizeText("Refreshing...", "刷新中...", "重新整理中...") : localizeText("Refresh", "刷新", "重新整理")}
+                            </button>
+                        </div>
+
+                        {/* Error */}
+                        {extDirError && (
+                            <div className="sk-alert">
+                                {extDirError}
+                            </div>
+                        )}
+
+                        {/* Loading */}
+                        {extDirsLoading && (
+                            <div style={remoteLoadingStateStyle}>
+                                {localizeText("Loading...", "加载中...", "載入中...")}
+                            </div>
+                        )}
+
+                        {!extDirsLoading && extDirs.length === 0 && !extDirError && (
+                            <div className="sk-empty">
+                                <div className="sk-empty__hint">
+                                    {localizeText(
+                                        "No external skill directories configured. Add a directory above to scan for skills.",
+                                        "暂无外部技能目录。在上方添加目录以扫描技能。",
+                                        "暫無外部技能目錄。在上方添加目錄以掃描技能。",
+                                    )}
+                                </div>
+                            </div>
                         )}
                     </div>
 
-                    {/* Add directory input */}
-                    <div style={{ display: "flex", gap: "6px", minWidth: 0 }}>
-                        <input
-                            className="form-input"
-                            value={extDirInput}
-                            onChange={(e) => setExtDirInput(e.target.value)}
-                            onKeyDown={(e) => {
-                                if (e.key === "Enter" && extDirInput.trim()) {
-                                    e.preventDefault();
-                                    handleAddExtDir();
-                                }
-                            }}
-                            placeholder={localizeText("Enter directory path...", "输入目录路径...", "輸入目錄路徑...")}
-                            spellCheck={false}
-                            style={{ flex: "1 1 0%", width: 0, minWidth: 96, fontSize: "0.78rem" }}
-                            disabled={extDirAdding}
-                        />
-                        <button
-                            className="btn-secondary"
-                            style={{ fontSize: "0.78rem", padding: "4px 10px", flexShrink: 0 }}
-                            disabled={extDirAdding}
-                            onClick={async () => {
-                                setExtDirError("");
-                                try {
-                                    const selected = await SelectProjectDir();
-                                    if (selected) setExtDirInput(selected);
-                                } catch (err) {
-                                    setExtDirError(localizeHubError(String(err)));
-                                }
-                            }}
-                            title={localizeText("Browse for directory", "浏览目录", "瀏覽目錄")}
-                        >
-                            ...
-                        </button>
-                        <button
-                            className="btn-primary"
-                            style={{ fontSize: "0.78rem", padding: "4px 12px", flexShrink: 0 }}
-                            disabled={!extDirInput.trim() || extDirAdding}
-                            onClick={handleAddExtDir}
-                        >
-                            {extDirAdding ? localizeText("Adding...", "添加中...", "添加中...") : localizeText("+ Add", "+ 添加", "+ 添加")}
-                        </button>
-                        <button
-                            className="btn-secondary"
-                            style={{ fontSize: "0.78rem", padding: "4px 12px", flexShrink: 0 }}
-                            onClick={loadExtDirs}
-                            disabled={extDirsLoading}
-                        >
-                            {extDirsLoading ? localizeText("Refreshing...", "刷新中...", "重新整理中...") : localizeText("Refresh", "刷新", "重新整理")}
-                        </button>
-                    </div>
-
-                    {/* Error */}
-                    {extDirError && (
-                        <div style={remoteErrorStateStyle}>
-                            {extDirError}
-                        </div>
-                    )}
-
-                    {/* Loading */}
-                    {extDirsLoading && (
-                        <div style={remoteLoadingStateStyle}>
-                            {localizeText("Loading...", "加载中...", "載入中...")}
-                        </div>
-                    )}
-
-                    {!extDirsLoading && extDirs.length === 0 && !extDirError && (
-                        <div style={{ ...skillsEmptyStateStyle, padding: "8px 0" }}>
-                            {localizeText(
-                                "No external skill directories configured. Add a directory above to scan for skills.",
-                                "暂无外部技能目录。在上方添加目录以扫描技能。",
-                                "暫無外部技能目錄。在上方添加目錄以掃描技能。"
-                            )}
-                        </div>
-                    )}
-                    </div>
-
                     {!extDirsLoading && extDirs.length > 0 && (
-                        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.76rem", borderTop: `1px solid ${colors.borderLight}` }}>
-                                <thead>
-                                    <tr style={{ background: colors.surfaceMuted }}>
-                                        <th style={extDirThStyle}>{localizeText("Directory Path", "目录路径", "目錄路徑")}</th>
-                                        <th style={{ ...extDirThStyle, width: "100px" }}>{localizeText("Skills Found", "技能数量", "技能數量")}</th>
-                                        <th style={{ ...extDirThStyle, width: "120px" }}>{localizeText("Status", "状态", "狀態")}</th>
-                                        <th style={{ ...extDirThStyle, width: "80px" }}>{localizeText("Actions", "操作", "操作")}</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {extDirs.map((d) => (
-                                        <tr key={d.path} style={{ borderTop: `1px solid ${colors.border}` }}>
-                                            <td style={tdStyle}>
-                                                <span style={{ fontFamily: "monospace", fontSize: "0.74rem", wordBreak: "break-all" }}>{d.path}</span>
-                                            </td>
-                                            <td style={{ ...tdStyle, textAlign: "center" }}>{d.skill_count}</td>
-                                            <td style={tdStyle}>
-                                                {d.error ? (
-                                                    <span style={{ color: colors.danger, fontSize: "0.72rem", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                                                        <StatusGlyph kind="error" size={12} />
-                                                        {d.error}
-                                                    </span>
-                                                ) : (
-                                                    <span style={{ color: colors.success, fontSize: "0.72rem", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                                                        <StatusGlyph kind="ok" size={12} />
-                                                        {localizeText("OK", "正常", "正常")}
-                                                    </span>
-                                                )}
-                                            </td>
-                                            <td style={tdStyle}>
-                                                <button
-                                                    className="btn-secondary btn-danger"
-                                                    style={smallBtnStyle}
-                                                    onClick={() => handleRemoveExtDir(d.path)}
-                                                    disabled={extDirRemoving}
-                                                >
-                                                    {localizeText("Remove", "移除", "移除")}
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
+                        <div className="sk-extdir-list">
+                            {extDirs.map((d) => (
+                                <div key={d.path} className="sk-extdir-row">
+                                    <span className="sk-extdir-row__path">{d.path}</span>
+                                    <div className="sk-extdir-row__meta">
+                                        <span className="sk-pill">
+                                            {localizeText("Skills Found", "技能数量", "技能數量")}: {d.skill_count}
+                                        </span>
+                                        {d.error ? (
+                                            <span className="sk-pill sk-pill--danger">
+                                                <StatusGlyph kind="error" size={12} />
+                                                {d.error}
+                                            </span>
+                                        ) : (
+                                            <span className="sk-pill sk-pill--active">
+                                                <StatusGlyph kind="ok" size={12} />
+                                                {localizeText("OK", "正常", "正常")}
+                                            </span>
+                                        )}
+                                        <button
+                                            type="button"
+                                            className="btn-secondary btn-danger btn--xs"
+                                            onClick={() => handleRemoveExtDir(d.path)}
+                                            disabled={extDirRemoving}
+                                        >
+                                            {localizeText("Remove", "移除", "移除")}
+                                        </button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
                     )}
                 </div>
             )}
@@ -5653,439 +5847,106 @@ export function SkillsManagementPanel({ localizeText }: Props) {
 
             {/* position:fixed is clipped by the scrollport. Keep this picker with the other modals. */}
             {suiteSelection && (
-                <div role="dialog" aria-modal="true" style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.35)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: Z.surfacePopover }}>
-                    <div style={{ ...hubCardStyle, width: "min(420px, calc(100vw - 32px))", maxHeight: "80vh", overflow: "auto", padding: "16px" }}>
-                        <div style={{ fontWeight: 700, marginBottom: "4px" }}>{suiteSelection.name}</div>
-                        <div style={{ fontSize: "0.72rem", color: colors.textSecondary, marginBottom: "10px" }}>{suiteSelection.description || localizeText("Select Suite members", "选择 Suite 成员", "選擇 Suite 成員")}</div>
-                        <div style={{ display: "flex", gap: "6px", marginBottom: "8px" }}>
-                            <button className="btn-secondary" type="button" onClick={() => setSuiteSelectedMembers(new Set((suiteSelection.members || []).map((m) => m.name || m.skill_id || m.skill_ref || "").filter(Boolean)))}>{localizeText("Select all", "全选", "全選")}</button>
-                            <button className="btn-secondary" type="button" onClick={() => setSuiteSelectedMembers(new Set((suiteSelection.members || []).filter((m) => m.required).map((m) => m.name || m.skill_id || m.skill_ref || "").filter(Boolean)))}>{localizeText("Required only", "仅必需成员", "僅必要成員")}</button>
+                <div role="dialog" aria-modal="true" className="modal-backdrop" style={{ zIndex: Z.surfacePopover }}>
+                    <div className="modal-content sk-modal sk-modal--sm" onClick={(e) => e.stopPropagation()}>
+                        <div className="modal-header">
+                            <h3 className="sk-modal__title">{suiteSelection.name}</h3>
+                            <button type="button" className="btn-close sk-modal__close" onClick={() => setSuiteSelection(null)} aria-label={localizeText("Close", "关闭", "關閉")}>
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                    <path d="M18 6 6 18" />
+                                    <path d="m6 6 12 12" />
+                                </svg>
+                            </button>
                         </div>
-                        <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                            {(suiteSelection.members || []).map((member, index) => {
-                                const id = member.name || member.skill_id || member.skill_ref || `member-${index}`;
-                                const checked = suiteSelectedMembers.has(id);
-                                return <label key={`${id}-${index}`} style={{ display: "flex", gap: "8px", alignItems: "center", fontSize: "0.76rem" }}>
-                                    <input type="checkbox" checked={checked} disabled={!!member.required} onChange={() => setSuiteSelectedMembers((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; })} />
-                                    <span>{member.name || member.skill_id || member.skill_ref || "Skill"} {member.version ? `@ ${member.version}` : ""} {member.required ? "· required" : "· optional"}</span>
-                                </label>;
-                            })}
+                        <div className="modal-body sk-tab-section">
+                            <div className="sk-hint">{suiteSelection.description || localizeText("Select Suite members", "选择 Suite 成员", "選擇 Suite 成員")}</div>
+                            <div className="sk-inline-actions">
+                                <button type="button" className="btn-secondary btn--xs" onClick={() => setSuiteSelectedMembers(new Set((suiteSelection.members || []).map((m) => m.name || m.skill_id || m.skill_ref || "").filter(Boolean)))}>{localizeText("Select all", "全选", "全選")}</button>
+                                <button type="button" className="btn-secondary btn--xs" onClick={() => setSuiteSelectedMembers(new Set((suiteSelection.members || []).filter((m) => m.required).map((m) => m.name || m.skill_id || m.skill_ref || "").filter(Boolean)))}>{localizeText("Required only", "仅必需成员", "僅必要成員")}</button>
+                            </div>
+                            <div className="sk-tab-section">
+                                {(suiteSelection.members || []).map((member, index) => {
+                                    const id = member.name || member.skill_id || member.skill_ref || `member-${index}`;
+                                    const checked = suiteSelectedMembers.has(id);
+                                    return (
+                                        <label key={`${id}-${index}`} className="sk-check-row">
+                                            <input type="checkbox" checked={checked} disabled={!!member.required} onChange={() => setSuiteSelectedMembers((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; })} />
+                                            <span>{member.name || member.skill_id || member.skill_ref || "Skill"} {member.version ? `@ ${member.version}` : ""} {member.required ? "· required" : "· optional"}</span>
+                                        </label>
+                                    );
+                                })}
+                            </div>
                         </div>
-                        <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "14px" }}>
-                            <button className="btn-secondary" type="button" onClick={() => setSuiteSelection(null)}>{localizeText("Cancel", "取消", "取消")}</button>
-                            <button className="btn-primary" type="button" disabled={suiteSelectedMembers.size === 0} onClick={() => { void confirmInstallSuite(); }}>{localizeText("Install", "安装", "安裝")}</button>
+                        <div className="modal-footer">
+                            <button type="button" className="btn-secondary" onClick={() => setSuiteSelection(null)}>{localizeText("Cancel", "取消", "取消")}</button>
+                            <button type="button" className="btn-primary" disabled={suiteSelectedMembers.size === 0} onClick={() => { void confirmInstallSuite(); }}>{localizeText("Install", "安装", "安裝")}</button>
                         </div>
                     </div>
                 </div>
             )}
 
             {detailSkill && (
-                <div className="modal-backdrop" onMouseDown={(e) => {
-                    backdropMouseDownRef.current = e.target === e.currentTarget;
-                }} onClick={(e) => {
-                    if (backdropMouseDownRef.current && e.target === e.currentTarget) {
+                <SkillDetailModal
+                    skill={detailSkill}
+                    busy={busy}
+                    detailActionBusy={detailActionBusy}
+                    statusLabel={localizeSkillStatus(detailSkill.status)}
+                    executionClassLabel={detailSkill.execution_class ? getExecutionClassLabel(detailSkill.execution_class) : ""}
+                    reviewReason={skillReviewReason(detailSkill, localizeText)}
+                    isAgentGuidedWorkflow={isAgentGuidedWorkflow(detailSkill)}
+                    formatStepText={formatStepText}
+                    localizeText={localizeText}
+                    onClose={() => setDetailSkill(null)}
+                    onVerify={() => { void handleVerifyAndActivate(detailSkill); }}
+                    onConfigure={() => { void openEditForm(detailSkill, true); setDetailSkill(null); }}
+                    onApproveReview={() => { void handleApproveSkillReview(detailSkill); }}
+                    onSelfRepair={() => { void handleTriggerSelfRepair(detailSkill); }}
+                    onOptimize={() => { void handleTriggerOptimize(detailSkill); }}
+                    onRun={() => {
+                        if (isAgentGuidedWorkflow(detailSkill)) handleStartAgentGuidedWorkflow(detailSkill.name);
+                        else handleRunSkill(detailSkill.name);
                         setDetailSkill(null);
-                    }
-                    backdropMouseDownRef.current = false;
-                }}>
-                    <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ width: "min(560px, 92vw)", textAlign: "left" }}>
-                        <div className="modal-header">
-                            <h3 style={{ fontSize: "0.88rem", margin: 0 }}>{localizeText("Skill Details", "技能详情", "技能詳情")}</h3>
-                            <button className="btn-close" onClick={() => setDetailSkill(null)}>X</button>
-                        </div>
-                        <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: "10px", maxHeight: "70vh", overflowY: "auto" }}>
-                            <div style={detailGridStyle}>
-                                <div><strong>{localizeText("Name", "名称", "名稱")}</strong><div>{detailSkill.name}</div></div>
-                                <div><strong>{localizeText("Source", "来源", "來源")}</strong><div>{detailSkill.source || "—"}</div></div>
-                                <div><strong>{localizeText("Status", "状态", "狀態")}</strong><div>{localizeSkillStatus(detailSkill.status)}</div></div>
-                                <div><strong>{localizeText("Execution", "执行类型", "執行類型")}</strong><div>{getExecutionClassLabel(detailSkill.execution_class) || "—"}</div></div>
-                                <div><strong>{localizeText("Created", "创建时间", "建立時間")}</strong><div>{detailSkill.created_at ? new Date(detailSkill.created_at).toLocaleString() : "—"}</div></div>
-                                <div><strong>{localizeText("Usage", "使用统计", "使用統計")}</strong><div>{(detailSkill.usage_count ?? 0) > 0 ? `${detailSkill.usage_count}${localizeText("x", "次", "次")} / ${Math.round((detailSkill.success_rate ?? 0) * 100)}%` : localizeText("Unused", "未使用", "未使用")}</div></div>
-                            </div>
-                            <div>
-                                <strong>{localizeText("Description", "描述", "描述")}</strong>
-                                <div style={detailTextBlockStyle}>{detailSkill.description || "—"}</div>
-                            </div>
-                            <div>
-                                <strong>{localizeText("Triggers", "触发短语", "觸發短語")}</strong>
-                                <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px" }}>
-                                    {(detailSkill.triggers || []).length > 0
-                                        ? detailSkill.triggers.map((trigger, index) => <span key={index} style={tagStyle}>{trigger}</span>)
-                                        : <span style={{ fontSize: "0.74rem", color: colors.textMuted }}>—</span>}
-                                </div>
-                            </div>
-                            {/* Parameters */}
-                            {((detailSkill.params && detailSkill.params.length > 0) || (detailSkill.required_args && detailSkill.required_args.length > 0)) && (
-                                <div>
-                                    <strong>{localizeText("Parameters", "参数", "參數")}</strong>
-                                    <div style={{ marginTop: "4px", fontSize: "0.76rem" }}>
-                                        {detailSkill.params && detailSkill.params.length > 0 ? (
-                                            <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-                                                {detailSkill.params.map((p, i) => (
-                                                    <div key={i} style={{ display: "flex", gap: "6px", alignItems: "baseline" }}>
-                                                        <code style={{ fontSize: "0.74rem", color: colors.primary }}>{p.name}</code>
-                                                        {p.required && <span style={{ fontSize: "0.66rem", color: colors.danger }}>*</span>}
-                                                        {p.description && <span style={{ color: colors.textSecondary }}>{p.description}</span>}
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        ) : (
-                                            <div style={{ display: "flex", flexWrap: "wrap", gap: "4px" }}>
-                                                {(detailSkill.required_args || []).map((arg, i) => (
-                                                    <span key={i} style={{ ...tagStyle, borderColor: colors.primary, color: colors.primary }}>{arg} *</span>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </div>
-                                </div>
-                            )}
-                            <div>
-                                <strong>{localizeText("Steps", "操作步骤", "操作步驟")}</strong>
-                                <pre style={detailPreStyle}>{formatStepText(detailSkill.steps || [])}</pre>
-                            </div>
-                            <div style={detailGridStyle}>
-                                <div><strong>{localizeText("Source Project", "来源项目", "來源項目")}</strong><div>{detailSkill.source_project || "—"}</div></div>
-                                <div><strong>{localizeText("Hub Skill ID", "市场技能ID", "市場技能ID")}</strong><div>{detailSkill.hub_skill_id || "—"}</div></div>
-                                <div><strong>{localizeText("Last Used", "最近使用", "最近使用")}</strong><div>{detailSkill.last_used_at ? new Date(detailSkill.last_used_at).toLocaleString() : "—"}</div></div>
-                                <div><strong>{localizeText("Last Error", "最近错误", "最近錯誤")}</strong><div>{detailSkill.last_error || "—"}</div></div>
-                                <div><strong>{localizeText("Repair attempts", "修复次数", "修復次數")}</strong><div>{detailSkill.repair_attempt_count ?? 0}</div></div>
-                                <div><strong>{localizeText("Last repair", "最近修复", "最近修復")}</strong><div>{detailSkill.last_repair_at ? new Date(detailSkill.last_repair_at).toLocaleString() : "—"}</div></div>
-                                <div><strong>{localizeText("Optimizations", "优化次数", "優化次數")}</strong><div>{detailSkill.optimization_count ?? 0}</div></div>
-                                <div><strong>{localizeText("Last optimized", "最近优化", "最近優化")}</strong><div>{detailSkill.last_optimized_at ? new Date(detailSkill.last_optimized_at).toLocaleString() : "—"}</div></div>
-                                {detailSkill.status === "staged" && (
-                                    <>
-                                        <div><strong>{localizeText("Verification", "验证状态", "驗證狀態")}</strong><div>{detailSkill.verification_gate_status || localizeText("Pending", "待验证", "待驗證")}</div></div>
-                                        <div><strong>{localizeText("Verification run", "验证运行 ID", "驗證執行 ID")}</strong><div style={{ overflowWrap: "anywhere" }}>{detailSkill.verification_run_id || "—"}</div></div>
-                                    </>
-                                )}
-                            </div>
-                            {(detailSkill.repair_history && detailSkill.repair_history.length > 0) && (
-                                <div>
-                                    <strong>{localizeText("Repair history", "修复历史", "修復歷史")}</strong>
-                                    <div style={{ marginTop: "6px", display: "flex", flexDirection: "column", gap: "6px" }}>
-                                        {detailSkill.repair_history.map((rec, i) => (
-                                            <div
-                                                key={`${rec.timestamp || "r"}-${i}`}
-                                                style={{
-                                                    ...remoteInfoPanelStyle,
-                                                    padding: "8px 10px",
-                                                    fontSize: "0.74rem",
-                                                    borderLeft: rec.success
-                                                        ? "3px solid var(--theme-success, #11813a)"
-                                                        : "3px solid var(--theme-warning, #aa5d05)",
-                                                }}
-                                            >
-                                                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
-                                                    <span>{rec.timestamp ? new Date(rec.timestamp).toLocaleString() : "—"}</span>
-                                                    {rec.error_class && (
-                                                        <code style={{ color: colors.primary }}>{rec.error_class}</code>
-                                                    )}
-                                                    <span style={{ marginLeft: "auto", color: colors.textSecondary }}>
-                                                        {rec.success
-                                                            ? localizeText("verified", "已验证", "已驗證")
-                                                            : localizeText("attempted", "已尝试", "已嘗試")}
-                                                    </span>
-                                                </div>
-                                                <div style={{ color: colors.textSecondary, whiteSpace: "pre-wrap" }}>
-                                                    {rec.explanation || "—"}
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-                        {detailSkill.status === "needs_review" && (
-                            <div style={{ ...remoteInfoPanelStyle, fontSize: "0.78rem" }}>
-                                <strong>{localizeText("Review reason", "\u5ba1\u6838\u539f\u56e0", "\u5be9\u6838\u539f\u56e0")}</strong>
-                                <div style={{ marginTop: 4, whiteSpace: "pre-wrap" }}>{skillReviewReason(detailSkill, localizeText)}</div>
-                            </div>
-                        )}
-                        <div className="modal-footer">
-                            {detailSkill.status === "staged" && (
-                                <button className="btn-primary btn--sm" onClick={() => { void handleVerifyAndActivate(detailSkill); }} disabled={busy}>
-                                    {localizeText("Verify and activate", "验证并激活", "驗證並啟用")}
-                                </button>
-                            )}
-                            {detailSkill.status === "needs_setup" && (
-                                <button className="btn-primary btn--sm" onClick={() => { openEditForm(detailSkill, true); setDetailSkill(null); }}>
-                                    {localizeText("Configure and enable", "配置并启用", "設定並啟用")}
-                                </button>
-                            )}
-                            {detailSkill.status === "needs_review" && (
-                                <button className="btn-primary btn--sm" onClick={() => handleApproveSkillReview(detailSkill)}>
-                                    {localizeText("Approve and Enable", "\u5ba1\u6838\u901a\u8fc7\u5e76\u542f\u7528", "\u5be9\u6838\u901a\u904e\u4e26\u555f\u7528")}
-                                </button>
-                            )}
-                            {!!detailSkill.last_error && !isAgentGuidedWorkflow(detailSkill) && (
-                                <button
-                                    className="btn-secondary"
-                                    style={{ fontSize: "0.78rem", padding: "4px 14px" }}
-                                    onClick={() => { void handleTriggerSelfRepair(detailSkill); }}
-                                    disabled={busy || detailActionBusy !== null}
-                                    title={localizeText(
-                                        "Run LLM self-repair now (force, skips usage-rate threshold)",
-                                        "立即用 LLM 尝试自修复（强制，跳过使用率门槛）",
-                                        "立即用 LLM 嘗試自修復（強制，跳過使用率門檻）",
-                                    )}
-                                >
-                                    {detailActionBusy === "repair"
-                                        ? localizeText("Repairing…", "修复中…", "修復中…")
-                                        : localizeText("Repair now", "立即修复", "立即修復")}
-                                </button>
-                            )}
-                            {(detailSkill.status === "active" || detailSkill.status === "needs_review") && !isAgentGuidedWorkflow(detailSkill) && (
-                                <button
-                                    className="btn-secondary"
-                                    style={{ fontSize: "0.78rem", padding: "4px 14px" }}
-                                    onClick={() => { void handleTriggerOptimize(detailSkill); }}
-                                    disabled={busy || detailActionBusy !== null}
-                                    title={localizeText(
-                                        "Run LLM optimization now (force, skips auto thresholds and 24h throttle)",
-                                        "立即用 LLM 尝试优化（强制，跳过自动门槛与 24h 节流）",
-                                        "立即用 LLM 嘗試優化（強制，跳過自動門檻與 24h 節流）",
-                                    )}
-                                >
-                                    {detailActionBusy === "optimize"
-                                        ? localizeText("Optimizing…", "优化中…", "優化中…")
-                                        : localizeText("Optimize now", "立即优化", "立即優化")}
-                                </button>
-                            )}
-                            {isAgentGuidedWorkflow(detailSkill) ? (
-                                <button className="btn-primary btn--sm" onClick={() => { handleStartAgentGuidedWorkflow(detailSkill.name); setDetailSkill(null); }} disabled={detailSkill.status !== "active"}>
-                                    {localizeText("Start with AI Agent", "用 AI 助手启动", "用 AI 助手啟動")}
-                                </button>
-                            ) : (
-                                <button className="btn-primary btn--sm" onClick={() => { handleRunSkill(detailSkill.name); setDetailSkill(null); }} disabled={detailSkill.status !== "active"}>
-                                    {localizeText("Run", "运行", "執行")}
-                                </button>
-                            )}
-                            <button className="btn-secondary" onClick={() => { openEditForm(detailSkill); setDetailSkill(null); }}>
-                                {localizeText("Edit", "编辑", "編輯")}
-                            </button>
-                            <button className="btn-secondary" onClick={() => setDetailSkill(null)}>{localizeText("Close", "关闭", "關閉")}</button>
-                        </div>
-                    </div>
-                </div>
+                    }}
+                    onEdit={() => { void openEditForm(detailSkill); setDetailSkill(null); }}
+                />
             )}
 
             {/* Create/Edit form dialog */}
             {showForm && (
-                <div className="modal-backdrop" onMouseDown={(e) => {
-                    backdropMouseDownRef.current = e.target === e.currentTarget;
-                }} onClick={(e) => {
-                    if (backdropMouseDownRef.current && e.target === e.currentTarget) {
-                        closeForm();
-                    }
-                    backdropMouseDownRef.current = false;
-                }}>
-                    <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ width: "min(420px, 95vw)", textAlign: "left" }}>
-                        <div className="modal-header">
-                            <h3 style={{ fontSize: "0.88rem", margin: 0 }}>{isConfiguringSkill ? localizeText("Configure Skill", "配置 Skill", "設定 Skill") : editingSkill ? localizeText("Edit Skill", "编辑 Skill", "編輯 Skill") : localizeText("New Skill", "新建 Skill", "新建 Skill")}</h3>
-                            <button className="btn-close" onClick={closeForm}>X</button>
-                        </div>
-                        <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                                <label className="form-label">{localizeText("Name", "名称", "名稱")}</label>
-                                <input
-                                    className="form-input"
-                                    value={formData.name}
-                                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                                    placeholder="skill-name"
-                                    disabled={!!editingSkill}
-                                    spellCheck={false}
-                                />
-                            </div>
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                                <label className="form-label">{localizeText("Description", "描述", "描述")}</label>
-                                <input
-                                    className="form-input"
-                                    value={formData.description}
-                                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                                    placeholder={localizeText("Skill description", "Skill 功能描述", "Skill 功能描述")}
-                                    spellCheck={false}
-                                />
-                            </div>
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                                <label className="form-label">{localizeText("Triggers", "触发短语", "觸發短語")}</label>
-                                <div style={{ display: "flex", flexWrap: "wrap", gap: "4px", marginBottom: "4px" }}>
-                                    {formData.triggers.map((t, i) => (
-                                        <span key={i} style={{ ...tagStyle, cursor: "pointer" }} onClick={() => removeTrigger(i)}>
-                                            {t} DEL
-                                        </span>
-                                    ))}
-                                </div>
-                                <div style={{ display: "flex", gap: "4px" }}>
-                                    <input
-                                        className="form-input"
-                                        value={triggerInput}
-                                        onChange={(e) => setTriggerInput(e.target.value)}
-                                        onKeyDown={handleTriggerKeyDown}
-                                        placeholder={localizeText("Type and press Enter to add", "输入后按 Enter 添加", "輸入後按 Enter 添加")}
-                                        spellCheck={false}
-                                        style={{ flex: 1 }}
-                                    />
-                                    <button className="btn-secondary btn--sm" style={{ flexShrink: 0 }} onClick={addTrigger} type="button">
-                                        {localizeText("Add", "添加", "添加")}
-                                    </button>
-                                </div>
-                            </div>
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                                <label className="form-label">{localizeText("Steps (YAML)", "操作步骤 (YAML)", "操作步驟 (YAML)")}</label>
-                                <textarea
-                                    className="form-input"
-                                    value={stepsYaml}
-                                    onChange={(e) => setStepsYaml(e.target.value)}
-                                    placeholder={'- action: "bash"\n  params:\n    command: "echo hello"\n  on_error: "stop"'}
-                                    spellCheck={false}
-                                    style={{ minHeight: "120px", fontFamily: "monospace", fontSize: "0.76rem", resize: "vertical" }}
-                                />
-                            </div>
-                            {formError && (
-                                <div style={{ ...remoteErrorStateStyle, fontSize: "0.76rem", padding: "4px 8px" }}>
-                                    {formError}
-                                </div>
-                            )}
-                        </div>
-                        <div className="modal-footer">
-                            <button className="btn-secondary" onClick={closeForm} disabled={busy}>{localizeText("Cancel", "取消", "取消")}</button>
-                            <button className="btn-primary btn--sm" onClick={handleSubmit} disabled={busy}>
-                                {busy ? localizeText("Submitting...", "提交中...", "提交中...") : isConfiguringSkill ? localizeText("Save and enable", "保存并启用", "儲存並啟用") : editingSkill ? localizeText("Save", "保存", "儲存") : localizeText("Create", "创建", "建立")}
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                <SkillEditModal
+                    isConfiguring={isConfiguringSkill}
+                    isEditing={!!editingSkill}
+                    busy={busy}
+                    name={formData.name}
+                    description={formData.description}
+                    triggers={formData.triggers}
+                    triggerInput={triggerInput}
+                    stepsYaml={stepsYaml}
+                    formError={formError}
+                    localizeText={localizeText}
+                    onNameChange={(value) => setFormData({ ...formData, name: value })}
+                    onDescriptionChange={(value) => setFormData({ ...formData, description: value })}
+                    onTriggerInputChange={setTriggerInput}
+                    onAddTrigger={addTrigger}
+                    onRemoveTrigger={removeTrigger}
+                    onTriggerKeyDown={handleTriggerKeyDown}
+                    onStepsYamlChange={setStepsYaml}
+                    onSubmit={() => { void handleSubmit(); }}
+                    onClose={closeForm}
+                />
             )}
         </div>
     );
 }
 
-/* Inline style constants */
-const thStyle: CSSProperties = {
-    ...remoteTableHeaderCellStyle,
-};
-
-const extDirThStyle: CSSProperties = {
-    ...thStyle,
-    borderBottom: "none",
-};
-
-const tdStyle: CSSProperties = {
-    ...remoteTableCellStyle,
-};
-
-const descCellStyle: CSSProperties = {
-    maxWidth: "100%",
-    overflow: "hidden",
-    display: "-webkit-box",
-    WebkitLineClamp: 2,
-    WebkitBoxOrient: "vertical",
-    textAlign: "left",
-    lineHeight: 1.45,
-    overflowWrap: "anywhere",
-};
-
-const localSkillsDescriptionPreviewStyle: CSSProperties = {
-    ...descCellStyle,
-    fontSize: "0.74rem",
-    color: colors.textSecondary,
-};
-
-const localSkillsTypeBadgeStyle: CSSProperties = {
-    ...executionClassBadgeStyle,
-    maxWidth: "100%",
-    minWidth: 0,
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-};
-
-const localSkillsMetaTextStyle: CSSProperties = {
-    minWidth: 0,
-    maxWidth: "100%",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-    fontSize: "0.72rem",
-    color: colors.textSecondary,
-    lineHeight: 1.4,
-};
-
-const tagStyle: CSSProperties = {
-    ...remoteTagStyle,
-};
-
-const statusBadgeStyle: CSSProperties = {
-    ...remoteStatusBadgeStyle,
-};
-
-const smallBtnStyle: CSSProperties = {
-    fontSize: "0.72rem",
-    padding: "2px 8px",
-};
-
-const iconBtnStyle: CSSProperties = {
-    width: "28px",
-    height: "28px",
-    padding: 0,
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    fontSize: "0.78rem",
-    lineHeight: 1,
-};
-
-const deleteIconBtnStyle: CSSProperties = {
-    ...iconBtnStyle,
-    color: colors.textMuted,
-};
-
-const detailGridStyle: CSSProperties = {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(min(180px, 100%), 1fr))",
-    gap: "10px 14px",
-    fontSize: "0.76rem",
-    color: colors.text,
-    overflowWrap: "anywhere",
-};
-
-const detailTextBlockStyle: CSSProperties = {
-    marginTop: "4px",
-    fontSize: "0.76rem",
-    color: colors.text,
-    whiteSpace: "pre-wrap",
-    wordBreak: "break-word",
-    lineHeight: 1.5,
-    textAlign: "left",
-};
-
-const detailPreStyle: CSSProperties = {
-    ...remoteCodeBlockStyle,
-};
-
 const auditWrapLineStyle: CSSProperties = { fontSize: "0.72rem", marginTop: "3px", lineHeight: 1.45, textAlign: "left", overflowWrap: "anywhere" };
 
-const skillsPanelShellStyle: CSSProperties = {
-    display: "flex",
-    flexDirection: "column",
-    gap: "8px",
-    flex: "1 1 auto",
-    minHeight: 0,
-    minWidth: 0,
-    textAlign: "left",
-};
-
-const skillsTabBarStyle: CSSProperties = {
-    display: "flex",
-    gap: "2px",
-    borderBottom: `1px solid ${colors.border}`,
-    backgroundColor: colors.bg,
-    flexShrink: 0,
-    padding: "2px 0 0 0",
-    overflowX: "auto",
-    overflowY: "hidden",
-};
-
-const skillsTabContentStyle: CSSProperties = {
+// Tab-body scroll chrome. The Market tab shares the shell with the search
+// toolbar, so its gutter hides (auto) and the list below carries the stable
+// one; every other tab owns the only scrollbar and keeps the gutter stable.
+// These stay as inline styles because SkillsManagementPanel.test pins
+// style.overflowY / scrollbarGutter on the element itself.
+const SKILLS_TAB_BODY_SCROLL_STYLE: CSSProperties = {
     display: "flex",
     flexDirection: "column",
     gap: "8px",
@@ -6101,259 +5962,10 @@ const skillsTabContentStyle: CSSProperties = {
     textAlign: "left",
 };
 
-const localSkillsToolbarStyle: CSSProperties = {
-    display: "grid",
-    gridTemplateColumns: "minmax(140px, 1fr) auto",
-    gap: "12px",
-    alignItems: "center",
-};
-const localSkillsActionBarStyle: CSSProperties = {
-    display: "flex",
-    gap: "8px",
-    justifyContent: "flex-end",
-    alignItems: "center",
-    flexWrap: "wrap",
-};
-const localSkillsHintStyle: CSSProperties = {
-    fontSize: "0.74rem",
-    color: colors.textMuted,
-    textAlign: "left",
-    lineHeight: 1.5,
-    margin: "2px 0 4px",
-    maxWidth: "72ch",
-};
-const skillsEmptyStateStyle: CSSProperties = {
-    ...remoteEmptyStateStyle,
-    textAlign: "left",
-    lineHeight: 1.5,
-};
-const skillCardGridStyle: CSSProperties = {
-    display: "grid",
-    gridTemplateColumns: `repeat(${SKILL_CARD_COLUMNS}, minmax(0, 1fr))`,
-    gap: "10px",
-    alignItems: "stretch",
-};
-
-const skillCatalogCardStyle: CSSProperties = {
-    ...remoteCardStyle,
-    display: "flex",
-    flexDirection: "column",
-    gap: 0,
-    minWidth: 0,
-    minHeight: "168px",
-    padding: "12px",
-    boxSizing: "border-box",
-};
-
-const skillCardCheckStyle: CSSProperties = {
-    flex: "0 0 auto",
-    margin: 0,
-};
-
-const skillCardReasonStyle: CSSProperties = {
-    marginTop: "3px",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-    fontSize: "0.7rem",
-    color: colors.textSecondary,
-};
-
-const skillCardBadgeRowStyle: CSSProperties = {
-    display: "flex",
-    gap: "6px",
-    flexWrap: "wrap",
-    alignItems: "center",
-    marginTop: "6px",
-    minWidth: 0,
-};
-
-const skillCardMetaRowStyle: CSSProperties = {
-    display: "flex",
-    gap: "8px",
-    marginTop: "8px",
-    flexWrap: "wrap",
-    alignItems: "center",
-    minWidth: 0,
-};
-
-const skillCardNameStyle: CSSProperties = {
-    flex: "1 1 auto",
-    minWidth: 0,
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-    fontWeight: 600,
-    fontSize: "0.84rem",
-    color: colors.text,
-    cursor: "pointer",
-    letterSpacing: "-0.01em",
-};
-
-const skillCardActionsStyle: CSSProperties = {
-    display: "flex",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: "4px",
-    marginTop: "auto",
-    paddingTop: "8px",
-    borderTop: `1px solid ${colors.borderLight}`,
-};
-
-const skillCardTextBtnStyle: CSSProperties = {
-    width: "auto",
-    height: "26px",
-    padding: "0 8px",
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    flex: "0 0 auto",
-    fontSize: "0.72rem",
-    lineHeight: 1,
-    whiteSpace: "nowrap",
-    boxSizing: "border-box",
-};
-
-const skillCardIconBtnStyle: CSSProperties = {
-    ...deleteIconBtnStyle,
-    width: "26px",
-    height: "26px",
-    flex: "0 0 auto",
-    boxSizing: "border-box",
-};
-
-const skillCardPagerStyle: CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "12px",
-    flexWrap: "wrap",
-    padding: "2px 2px 0",
-};
-
-const skillCardPagerMetaStyle: CSSProperties = {
-    fontSize: "0.74rem",
-    color: colors.textSecondary,
-    fontVariantNumeric: "tabular-nums",
-};
-
-const skillCardPageBtnStyle: CSSProperties = {
-    fontSize: "0.74rem",
-    padding: "3px 10px",
-};
-
-const tabBtnStyle: CSSProperties = {
-    background: "none",
-    border: "none",
-    borderBottom: "2px solid transparent",
-    padding: "6px 14px",
-    fontSize: "0.78rem",
-    color: colors.textSecondary,
-    cursor: "pointer",
-    fontWeight: 500,
-    transition: "color 0.15s, border-color 0.15s",
-};
-
-const tabBtnActiveStyle: CSSProperties = {
-    color: colors.primary,
-    borderBottom: `2px solid ${colors.primary}`,
-    fontWeight: 600,
-};
-
-const hubCardStyle: CSSProperties = {
-    ...remoteCardStyle,
-};
-
-const hubMarketScrollerStyle: CSSProperties = {
-    ...skillsTabContentStyle,
-    // The catalog fills this pane and scrolls its rows. An always-on track
-    // here would sit beside the search field as a second scrollbar.
+const SKILLS_TAB_BODY_HUB_SCROLL_STYLE: CSSProperties = {
+    ...SKILLS_TAB_BODY_SCROLL_STYLE,
     overflowY: "auto",
     scrollbarGutter: "auto",
-};
-
-const hubCatalogStyle: CSSProperties = {
-    ...consoleSectionStyle,
-    display: "flex",
-    flexDirection: "column",
-    flexGrow: 1,
-    // Longhands, not the flex shorthand: the shorthand would reset flexShrink.
-    // Basis 0 fills the pane. Basis auto is the row height, so the list never
-    // overflows and the card clips it with no thumb.
-    flexShrink: 1,
-    flexBasis: "0%",
-    // Keeps a usable list when skill suites are taller than the card.
-    minHeight: 180,
-    minWidth: 0,
-};
-
-const hubCatalogListStyle: CSSProperties = {
-    flexGrow: 1,
-    flexShrink: 1,
-    flexBasis: "0%",
-    minHeight: 0,
-    minWidth: 0,
-    overflowY: "scroll",
-    overflowX: "hidden",
-    scrollbarWidth: "auto",
-    scrollbarColor: "auto",
-    scrollbarGutter: "stable",
-};
-
-const hubCatalogRowStyle: CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    gap: "10px",
-    padding: "5px 10px",
-    borderTop: `1px solid ${colors.borderLight}`,
-    minHeight: "36px",
-    minWidth: 0,
-};
-
-const hubSkillRowStyle: CSSProperties = {
-    display: "grid",
-    gridTemplateColumns: "minmax(0, 1.05fr) minmax(0, 1.7fr) max-content",
-    columnGap: "10px",
-    alignItems: "stretch",
-    padding: "6px 10px",
-    minHeight: "36px",
-    minWidth: 0,
-};
-
-const hubCatalogCaptionStyle: CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    flexShrink: 0,
-    gap: "8px",
-    minHeight: "26px",
-    padding: "2px 10px",
-    borderBottom: `1px solid ${colors.borderLight}`,
-    fontSize: "0.68rem",
-    fontWeight: 600,
-    color: colors.textSecondary,
-};
-
-const hubCatalogIdentityStyle: CSSProperties = {
-    flex: "0 1 280px",
-    minWidth: 0,
-};
-
-const hubCatalogNameStyle: CSSProperties = {
-    fontWeight: 600,
-    fontSize: "0.78rem",
-    color: colors.text,
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-};
-
-const hubCatalogBadgeLineStyle: CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    gap: "4px",
-    marginTop: "2px",
-    minWidth: 0,
-    flexWrap: "wrap",
 };
 
 function metricCount(value: unknown, fallback = 0): number {
@@ -6383,49 +5995,3 @@ const sourceTextStyle: CSSProperties = {
     whiteSpace: "nowrap",
 };
 
-// Style utilities and formatters extracted to skillsManagementUtils.ts
-
-const chipStyle: CSSProperties = {
-    background: colors.surface,
-    border: `1px solid ${colors.border}`,
-    borderRadius: "12px",
-    padding: "3px 10px",
-    fontSize: "0.72rem",
-    color: colors.textSecondary,
-    cursor: "pointer",
-    fontWeight: 500,
-    transition: "all 0.15s",
-};
-
-const chipActiveStyle: CSSProperties = {
-    background: colors.infoBg,
-    border: `1px solid ${colors.primary}`,
-    color: colors.primary,
-    fontWeight: 600,
-};
-
-const appBadgeStyle: CSSProperties = {
-    fontSize: "0.66rem",
-    padding: "1px 6px",
-    borderRadius: "8px",
-    background: colors.infoBg,
-    color: colors.primaryDark,
-    fontWeight: 500,
-};
-
-const learnedBadgeStyle: CSSProperties = {
-    fontSize: "0.66rem",
-    padding: "1px 6px",
-    borderRadius: "8px",
-    background: colors.surfaceMuted,
-    color: colors.textSecondary,
-    fontWeight: 500,
-    flex: "0 0 auto",
-};
-
-const skillNameLinkStyle: CSSProperties = {
-    fontWeight: 600,
-    fontSize: "0.8rem",
-    color: colors.primary,
-    cursor: "pointer",
-};

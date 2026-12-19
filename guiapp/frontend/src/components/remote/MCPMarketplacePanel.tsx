@@ -52,6 +52,7 @@ export function MCPMarketplacePanel({ translate, onChanged, installedCapabilitie
     const [recommendations, setRecommendations] = useState<RecommendationView[]>([]);
     const [catalog, setCatalog] = useState<HubCapabilitySummary[]>([]);
     const [query, setQuery] = useState("");
+    const [lastSearchedQuery, setLastSearchedQuery] = useState("");
     const [busy, setBusy] = useState(false);
     const [searching, setSearching] = useState(false);
     const [error, setError] = useState("");
@@ -98,6 +99,7 @@ export function MCPMarketplacePanel({ translate, onChanged, installedCapabilitie
         try {
             const items = await ListHubCapabilities("mcp", keyword);
             setCatalog(Array.isArray(items) ? items : []);
+            setLastSearchedQuery(keyword);
             setShowAll(false);
         } catch (err) {
             setCatalog([]);
@@ -214,8 +216,16 @@ export function MCPMarketplacePanel({ translate, onChanged, installedCapabilitie
                     <input
                         className="form-input mcp-market-search__input"
                         value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === "Enter") searchCatalog(query); }}
+                        onChange={(e) => {
+                            const next = e.target.value;
+                            setQuery(next);
+                            if (!next && lastSearchedQuery) {
+                                void searchCatalog("");
+                            }
+                        }}
+                        onKeyDown={(e) => {
+                            if (e.key === "Enter" && !busy && !searching) searchCatalog(query);
+                        }}
                         placeholder={translate("mcpMarketplaceSearchPlaceholder")}
                         spellCheck={false}
                     />

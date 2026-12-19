@@ -3,56 +3,20 @@ import { colors } from "./styles";
 import { getSkillSourceLabel } from "./SkillSourceBadge";
 import { isMaclawAppSearchResult } from "./SkillProductBadge";
 
-export const executionClassBadgeStyle: CSSProperties = {
-    display: "inline-block",
-    padding: "1px 8px",
-    borderRadius: "999px",
-    fontSize: "0.68rem",
-    fontWeight: 600,
-    color: colors.text,
-    background: colors.surfaceMuted,
-    border: `1px solid ${colors.border}`,
-    whiteSpace: "nowrap",
-};
-
-export const statusDotStyle = (active: boolean): CSSProperties => ({
-    display: "inline-flex",
-    alignItems: "center",
-    gap: "5px",
-    fontSize: "0.72rem",
-    color: active ? colors.success : colors.textMuted,
-    whiteSpace: "nowrap",
-});
-
-export const uploadBtnStyle: CSSProperties = {
-    fontSize: "0.7rem",
-    padding: "2px 10px",
-    whiteSpace: "nowrap",
-    minWidth: "60px",
-    textAlign: "center",
-};
-
-export const trustBadgeStyle = (level: string): CSSProperties => {
-    const levelColors: Record<string, { bg: string; color: string; border: string }> = {
-        official: { bg: colors.successBg, color: colors.success, border: colors.success },
-        builtin: { bg: colors.successBg, color: colors.success, border: colors.success },
-        trusted: { bg: colors.successBg, color: colors.success, border: colors.success },
-        enterprise: { bg: colors.successBg, color: colors.success, border: colors.success },
-        community: { bg: colors.infoBg, color: colors.primary, border: colors.primary },
-        "agent-created": { bg: colors.surfaceMuted, color: colors.textMuted, border: colors.border },
-    };
-    const c = levelColors[level] || levelColors.community;
-    return {
-        display: "inline-block",
-        padding: "0px 6px",
-        borderRadius: "999px",
-        fontSize: "0.66rem",
-        fontWeight: 600,
-        background: c.bg,
-        color: c.color,
-        border: `1px solid ${c.border}`,
-    };
-};
+/** Pill modifier for a trust level; unknown levels read as community. */
+export function trustPillClass(level: string): string {
+    switch (level) {
+        case "official":
+        case "builtin":
+        case "trusted":
+        case "enterprise":
+            return "sk-pill--trust-official";
+        case "agent-created":
+            return "sk-pill--disabled";
+        default:
+            return "sk-pill--trust-community";
+    }
+}
 
 export function trustLevelLabel(level: string, localizeText: (en: string, zhHans: string, zhHant: string) => string): string {
     switch (level) {
@@ -107,20 +71,6 @@ export function renderStars(avg: number): string {
     return `Rating ${avg.toFixed(1)}`;
 }
 
-export const hubCatalogDetailStyle: CSSProperties = {
-    flex: "1 1 auto",
-    minWidth: 0,
-};
-
-export const hubCatalogDescStyle: CSSProperties = {
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-    fontSize: "0.72rem",
-    color: colors.textSecondary,
-    lineHeight: 1.35,
-};
-
 export const hubCatalogGithubStyle: CSSProperties = {
     display: "flex",
     gap: "8px",
@@ -156,98 +106,11 @@ export const hubCatalogPathStyle: CSSProperties = {
     whiteSpace: "nowrap",
 };
 
-export const hubCatalogTrailStyle: CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "flex-end",
-    gap: "8px",
-    flexShrink: 0,
-};
-
-export const hubCatalogNoteStyle: CSSProperties = {
-    padding: "8px 10px",
-    fontSize: "0.72rem",
-    color: colors.textMuted,
-    lineHeight: 1.4,
-};
-
-export const hubCatalogMetaLineStyle: CSSProperties = {
-    marginTop: "1px",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-    whiteSpace: "nowrap",
-    color: colors.textMuted,
-    fontSize: "0.66rem",
-    fontVariantNumeric: "tabular-nums",
-};
-
-export const hubCatalogNameLineStyle: CSSProperties = {
-    display: "flex",
-    alignItems: "baseline",
-    gap: "6px",
-    minWidth: 0,
-};
-
-export const hubCatalogVersionStyle: CSSProperties = {
-    flex: "0 0 auto",
-    fontSize: "0.66rem",
-    color: colors.textMuted,
-    fontVariantNumeric: "tabular-nums",
-};
-
 export const hubCatalogActionStyle: CSSProperties = {
     fontSize: "0.72rem",
     padding: "2px 10px",
     flexShrink: 0,
     alignSelf: "center",
-};
-
-export const hubMarketToolbarStyle: CSSProperties = {
-    display: "flex",
-    gap: "6px",
-    alignItems: "center",
-    flexShrink: 0,
-    padding: "6px 8px",
-    background: colors.surfaceMuted,
-    borderBottom: `1px solid ${colors.borderLight}`,
-};
-
-export const hubMarketFilterStyle: CSSProperties = {
-    display: "flex",
-    gap: "6px",
-    alignItems: "center",
-    flexWrap: "wrap",
-    flexShrink: 0,
-    fontSize: "0.72rem",
-    padding: "4px 8px",
-    background: colors.surface,
-    borderBottom: `1px solid ${colors.borderLight}`,
-};
-
-export const settingsSegmentStyle: CSSProperties = {
-    display: "inline-flex",
-    alignSelf: "flex-start",
-    flexShrink: 0,
-    border: `1px solid ${colors.border}`,
-    borderRadius: "6px",
-    overflow: "hidden",
-    background: colors.surfaceMuted,
-};
-
-export const settingsSegmentBtnStyle: CSSProperties = {
-    border: "none",
-    background: "transparent",
-    color: colors.textSecondary,
-    fontSize: "0.72rem",
-    fontWeight: 600,
-    padding: "4px 12px",
-    cursor: "pointer",
-};
-
-export const settingsSegmentBtnActiveStyle: CSSProperties = {
-    background: colors.surface,
-    color: colors.text,
-    boxShadow: `inset 0 -2px 0 ${colors.primary}`,
 };
 
 export const settingsControlStyle: CSSProperties = {
@@ -365,3 +228,21 @@ export function hubCatalogRowBits(skill: MixedSkillSearchResult, localizeText: L
     ].filter((part): part is string => Boolean(part));
     return { descTitle, metaParts, showSourceBadges: hasHubSourceBadges(skill) };
 }
+
+export const LEARNED_DESCRIPTION_PREVIEW_CHARS = 20;
+
+function previewSkillDescription(description: string, maxChars = LEARNED_DESCRIPTION_PREVIEW_CHARS, emptyText = "-"): { preview: string; tooltip?: string } {
+    const normalized = description.trim().replace(/\s+/g, " ");
+    if (!normalized) return { preview: emptyText };
+    const chars = Array.from(normalized);
+    return chars.length <= maxChars ? { preview: normalized } : { preview: chars.slice(0, maxChars).join("") + "...", tooltip: normalized };
+}
+
+export function getLearnedSkillDescriptionPreview(description: string, maxChars = LEARNED_DESCRIPTION_PREVIEW_CHARS, emptyText = "-"): string {
+    return previewSkillDescription(description, maxChars, emptyText).preview;
+}
+
+export function skillDescriptionTooltip(description: string, maxChars = LEARNED_DESCRIPTION_PREVIEW_CHARS): string | undefined {
+    return previewSkillDescription(description, maxChars, "").tooltip;
+}
+

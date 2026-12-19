@@ -16,6 +16,7 @@ import {
     makeBackdropProps,
     type LocalMCPServer,
 } from "./MCPManagementTypes";
+import { useModalEscapeClose } from "./useModalEscapeClose";
 
 type StatusFilter = "all" | "running" | "stopped" | "disabled";
 
@@ -38,6 +39,7 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
     const [searchQuery, setSearchQuery] = useState("");
     const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
     const [copiedId, setCopiedId] = useState<string | null>(null);
+    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [showForm, setShowForm] = useState(false);
     const [editingServer, setEditingServer] = useState<LocalMCPServer | null>(null);
@@ -132,6 +134,7 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
     useEffect(() => {
         return () => {
             if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
         };
     }, []);
 
@@ -182,6 +185,10 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
         setEditingServer(null);
         setFormError("");
     };
+
+    useModalEscapeClose(showJsonImport, () => setShowJsonImport(false), busy);
+    useModalEscapeClose(Boolean(deleteTarget), () => setDeleteTarget(null), busy);
+    useModalEscapeClose(showForm, closeForm, busy);
 
     const handleSubmit = async () => {
         if (!formData.name.trim()) { setFormError(translate("mcpNameRequired")); return; }
@@ -272,8 +279,12 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
             return;
         }
         // Accept both standard "mcpServers" wrapper and Kiro/kitesurf-style "mcp" wrapper.
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            setJsonError(translate("mcpJsonStructureError"));
+            return;
+        }
         const mcpServers = parsed.mcpServers || parsed.mcp || parsed;
-        if (typeof mcpServers !== "object" || Array.isArray(mcpServers)) {
+        if (!mcpServers || typeof mcpServers !== "object" || Array.isArray(mcpServers)) {
             setJsonError(translate("mcpJsonStructureError"));
             return;
         }
@@ -285,6 +296,9 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
         setBusy(true);
         try {
             for (const [name, cfg] of entries) {
+                if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
+                    throw new Error(translate("mcpJsonStructureError"));
+                }
                 let command = "";
                 let args: string[] = [];
                 if (Array.isArray(cfg.command)) {
@@ -326,7 +340,8 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
         try {
             await navigator.clipboard?.writeText(cmd);
             setCopiedId(server.id);
-            window.setTimeout(() => setCopiedId((curr) => (curr === server.id ? null : curr)), 1600);
+            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+            copyTimerRef.current = setTimeout(() => setCopiedId((curr) => (curr === server.id ? null : curr)), 1600);
         } catch {
             // Clipboard unavailable
         }
@@ -355,7 +370,7 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
                                 type="button"
                                 className="mcp-search-wrap__clear"
                                 onClick={() => setSearchQuery("")}
-                                aria-label={translate("cancel")}
+                                aria-label={translate("mcpClearSearch")}
                             >
                                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                     <path d="M18 6 6 18" />
@@ -379,7 +394,7 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
                                     data-active={statusFilter === id ? "true" : "false"}
                                     onClick={() => setStatusFilter(id)}
                                 >
-                                    <span>{label}</span>
+                                    <span>{label}</span>{" "}
                                     <span className="mcp-seg-tab__count">{count}</span>
                                 </button>
                             ))}
@@ -470,6 +485,7 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
                                         <label className={`mcp-switch${busy ? " mcp-switch--disabled" : ""}`}>
                                             <input
                                                 type="checkbox"
+                                                role="switch"
                                                 className="mcp-switch__input"
                                                 checked={!s.disabled}
                                                 disabled={busy}
@@ -514,6 +530,7 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
                                         >
                                             <input
                                                 type="checkbox"
+                                                role="switch"
                                                 className="mcp-switch__input"
                                                 checked={!!s.auto_start}
                                                 disabled={busy || s.disabled}
@@ -523,10 +540,10 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
                                             <span className="mcp-switch__track">
                                                 <span className="mcp-switch__thumb" />
                                             </span>
-                                            <span>{s.auto_start ? translate("mcpAutoStartOn") : translate("mcpAutoStartOff")}</span>
+                                            <span>{translate("mcpAutoStartOn")}</span>
                                         </label>
                                         {envKeys.length > 0 && (
-                                            <div className="mcp-env-chips" title={`${translate("mcpEnvVars")}: ${envKeys.join(", ")}`}>
+                                            <div className="mcp-env-keys" title={`${translate("mcpEnvVars")}: ${envKeys.join(", ")}`}>
                                                 {envKeys.slice(0, 4).map((key) => (
                                                     <span key={key} className="mcp-env-chip">{key}</span>
                                                 ))}
@@ -571,6 +588,15 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
             {!loading && servers.length > 0 && filteredServers.length === 0 && !error && (
                 <div className="mcp-empty">
                     <div className="mcp-empty__title">{translate("mcpNoMatchingServers")}</div>
+                    {(searchQuery.trim() || statusFilter !== "all") && (
+                        <button
+                            type="button"
+                            className="btn-secondary mcp-action-btn"
+                            onClick={() => { setSearchQuery(""); setStatusFilter("all"); }}
+                        >
+                            {translate("mcpResetFilters")}
+                        </button>
+                    )}
                 </div>
             )}
 
@@ -596,11 +622,17 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
             )}
 
             {deleteTarget && (
-                <div className="modal-backdrop" {...makeBackdropProps(() => setDeleteTarget(null), backdropRef)}>
+                <div
+                    className="modal-backdrop"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={translate("mcpConfirmDelete")}
+                    {...makeBackdropProps(() => setDeleteTarget(null), backdropRef)}
+                >
                     <div className="modal-content mcp-modal mcp-modal--sm" onClick={(e) => e.stopPropagation()}>
                         <div className="modal-header">
                             <h3 className="mcp-modal__title">{translate("mcpConfirmDelete")}</h3>
-                            <button type="button" className="btn-close mcp-modal__close" onClick={() => setDeleteTarget(null)} aria-label={translate("cancel")}>
+                            <button type="button" className="btn-close mcp-modal__close" onClick={() => setDeleteTarget(null)} aria-label={translate("close")}>
                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                     <path d="M18 6 6 18" />
                                     <path d="m6 6 12 12" />
@@ -637,11 +669,17 @@ export function MCPLocalPanel({ translate, onSummaryChange, onMutated }: Props) 
             )}
 
             {showForm && (
-                <div className="modal-backdrop" {...makeBackdropProps(closeForm, backdropRef)}>
+                <div
+                    className="modal-backdrop"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={editingServer ? translate("mcpEditLocalServer") : translate("mcpAddLocalServer")}
+                    {...makeBackdropProps(closeForm, backdropRef)}
+                >
                     <div className="modal-content mcp-modal" onClick={(e) => e.stopPropagation()}>
                         <div className="modal-header">
                             <h3 className="mcp-modal__title">{editingServer ? translate("mcpEditLocalServer") : translate("mcpAddLocalServer")}</h3>
-                            <button type="button" className="btn-close mcp-modal__close" onClick={closeForm} aria-label={translate("cancel")}>
+                            <button type="button" className="btn-close mcp-modal__close" onClick={closeForm} aria-label={translate("close")}>
                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                     <path d="M18 6 6 18" />
                                     <path d="m6 6 12 12" />

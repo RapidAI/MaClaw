@@ -409,7 +409,8 @@ describe('SkillsManagementPanel execution class', () => {
 
         await waitFor(() => expect(screen.getByText('skill_0')).toBeTruthy());
         const grid = screen.getByTestId('skill-card-grid');
-        expect(grid.style.gridTemplateColumns).toBe(`repeat(${SKILL_CARD_COLUMNS}, minmax(0, 1fr))`);
+        expect(grid.classList.contains('sk-card-grid')).toBe(true);
+        expect(grid.getAttribute('data-columns')).toBe(String(SKILL_CARD_COLUMNS));
         expect(screen.getAllByTestId('skill-card')).toHaveLength(SKILL_CARD_PAGE_SIZE);
         expect(screen.queryByText('skill_20')).toBeNull();
 
@@ -928,3 +929,104 @@ describe('learned skill description preview', () => {
         expect(skillDescriptionTooltip(`  ${full}  `)).toBe(full);
     });
 });
+
+describe('My Skills local search, status filter, and direct toggle', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        ListNLSkillsMock.mockResolvedValue([
+            {
+                name: 'github_pr_helper',
+                description: 'Summarize pull requests and checks',
+                triggers: ['pr', 'github'],
+                steps: [{ action: 'run_skill', params: {}, on_error: 'stop' }],
+                status: 'active',
+                created_at: '2026-04-09T00:00:00Z',
+                source: 'manual',
+                execution_class: 'native_skill',
+                usage_count: 5,
+                success_rate: 1,
+            },
+            {
+                name: 'sql_migration_draft',
+                description: 'Draft schema migrations for review',
+                triggers: ['sql'],
+                steps: [{ action: 'run_skill', params: {}, on_error: 'stop' }],
+                status: 'disabled',
+                created_at: '2026-04-09T00:00:00Z',
+                source: 'learned',
+                execution_class: 'learned',
+                usage_count: 0,
+                success_rate: 0,
+            },
+        ]);
+        SetNLSkillStatusMock.mockResolvedValue(undefined);
+        ListSkillSuitesMock.mockResolvedValue([]);
+        GetHubRecommendationsMock.mockResolvedValue([]);
+        SearchMixedSkillsMock.mockResolvedValue([]);
+        ListExternalSkillDirsDetailedMock.mockResolvedValue([]);
+    });
+
+    it('filters installed skills by search query and status, and toggles status directly from the card', async () => {
+        renderPanel();
+
+        await waitFor(() => expect(screen.getByText('github_pr_helper')).toBeTruthy());
+        expect(screen.getByText('sql_migration_draft')).toBeTruthy();
+
+        // Filter by Disabled status
+        const statusSelect = screen.getByLabelText('按状态筛选');
+        fireEvent.change(statusSelect, { target: { value: 'disabled' } });
+        expect(screen.queryByText('github_pr_helper')).toBeNull();
+        expect(screen.getByText('sql_migration_draft')).toBeTruthy();
+
+        // Reset status filter and search by trigger keyword
+        fireEvent.change(statusSelect, { target: { value: 'all' } });
+        const searchInput = screen.getByPlaceholderText(/搜索技能名称/);
+        fireEvent.change(searchInput, { target: { value: 'github' } });
+        expect(screen.getByText('github_pr_helper')).toBeTruthy();
+        expect(screen.queryByText('sql_migration_draft')).toBeNull();
+
+        // Click direct quick toggle button on active card -> calls SetNLSkillStatus(..., 'disabled')
+        fireEvent.click(screen.getByRole('button', { name: '停用技能' }));
+        await waitFor(() => {
+            expect(SetNLSkillStatusMock).toHaveBeenCalledWith('github_pr_helper', 'disabled');
+        });
+    });
+
+    it('routes the attention pill to every needs-attention status, not only needs review', async () => {
+        ListNLSkillsMock.mockResolvedValue([
+            {
+                name: 'release_notes',
+                description: 'drafts the weekly release notes',
+                triggers: ['release'],
+                steps: [],
+                status: 'needs_setup',
+                created_at: '2026-04-09T00:00:00Z',
+                source: 'manual',
+                execution_class: 'native_skill',
+                usage_count: 0,
+                success_rate: 0,
+            },
+            {
+                name: 'clause_compare',
+                description: 'compares contract clauses',
+                triggers: ['contract'],
+                steps: [],
+                status: 'staged',
+                created_at: '2026-04-09T00:00:00Z',
+                source: 'learned',
+                execution_class: 'learned',
+                usage_count: 0,
+                success_rate: 0,
+            },
+        ]);
+        renderPanel();
+
+        await waitFor(() => expect(screen.getByText('release_notes')).toBeTruthy());
+        fireEvent.click(screen.getByRole('button', { name: '待处理 2' }));
+
+        expect((screen.getByLabelText('按状态筛选') as HTMLSelectElement).value).toBe('attention');
+        expect(screen.getByText('release_notes')).toBeTruthy();
+        expect(screen.getByText('clause_compare')).toBeTruthy();
+    });
+});
+

@@ -127,10 +127,15 @@ export function MCPManagementPanel({ translate }: MCPManagementPanelProps) {
                                     </span>
                                 )}
                                 {totalAttention > 0 && (
-                                    <span className="mcp-summary-pill mcp-summary-pill--warn">
+                                    <button
+                                        type="button"
+                                        className="mcp-summary-pill mcp-summary-pill--warn mcp-summary-pill--btn"
+                                        onClick={() => setActiveTab(remoteAttention > 0 ? "remote" : "local")}
+                                        title={translate("mcpFilterAttention")}
+                                    >
                                         <span className="mcp-summary-pill__dot" />
                                         {translate("mcpSummaryAttention")} {totalAttention}
-                                    </span>
+                                    </button>
                                 )}
                             </div>
                         </div>
@@ -156,7 +161,7 @@ export function MCPManagementPanel({ translate }: MCPManagementPanelProps) {
                             <path d="M12 3a13.5 13.5 0 0 1 0 18" />
                             <path d="M12 3a13.5 13.5 0 0 0 0 18" />
                         </svg>
-                        <span>{translate("mcpTabRemote")}</span>
+                        <span>{translate("mcpTabRemote")}</span>{" "}
                         <span className="mcp-seg-tab__count">{remoteCount}</span>
                     </button>
                     <button
@@ -171,7 +176,7 @@ export function MCPManagementPanel({ translate }: MCPManagementPanelProps) {
                             <polyline points="4 17 10 11 4 5" />
                             <line x1="12" y1="19" x2="20" y2="19" />
                         </svg>
-                        <span>{translate("mcpTabLocal")}</span>
+                        <span>{translate("mcpTabLocal")}</span>{" "}
                         <span className="mcp-seg-tab__count">{localCount}</span>
                     </button>
                     <button
@@ -206,11 +211,11 @@ export function MCPManagementPanel({ translate }: MCPManagementPanelProps) {
                         <div className="mcp-governance-notice__title">
                             {translate("mcpUnreviewedTitle").replace("{n}", String(unreviewedProviders.length))}
                         </div>
-                        <div className="mcp-governance-notice__chips">
+                        <div className="mcp-governance-notice__providers">
                             {unreviewedProviders.map((p) => (
-                                <span key={p.server_id} className="mcp-governance-chip">
-                                    <span className="mcp-governance-chip__name">{p.server_name || p.server_id}</span>
-                                    <span className="mcp-governance-chip__meta">
+                                <span key={p.server_id} className="mcp-governance-provider">
+                                    <span className="mcp-governance-provider__name">{p.server_name || p.server_id}</span>
+                                    <span className="mcp-governance-provider__meta">
                                         {translate("mcpUnreviewedBadge")}
                                         {Array.isArray(p.declared_capabilities) && p.declared_capabilities.length > 0
                                             ? ` · ${p.declared_capabilities.length} ${translate("mcpUnreviewedTools")}`

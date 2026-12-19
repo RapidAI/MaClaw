@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
     healthTone,
     type MCPSecretStatus,
@@ -19,9 +19,6 @@ type Props = {
     onHealthCheck: () => void;
     onRuntimeRetry: () => void;
     onToggleHealthDetail: () => void;
-    healthColor: (s: string) => string;
-    healthBg: (s: string) => string;
-    healthBorder: (s: string) => string;
     healthLabel: (s: string) => string;
     secretStatus?: MCPSecretStatus;
     translate: (key: string) => string;
@@ -88,9 +85,20 @@ export function MCPRemoteServerRow({
 }: Props) {
     const [copiedUrl, setCopiedUrl] = useState(false);
     const [toolQuery, setToolQuery] = useState("");
-
+    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const isExpanded = expandedServerID === server.id;
     const showHealthDetail = healthDetailID === server.id;
+
+    useEffect(() => {
+        return () => {
+            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!isExpanded) setToolQuery("");
+    }, [isExpanded, server.id]);
+
     const toolCount = server.tools ? server.tools.length : 0;
     const toolCountDisplay = server.health_status === "checking" ? "…" : String(toolCount);
     const tone = healthTone(server.health_status);
@@ -112,7 +120,8 @@ export function MCPRemoteServerRow({
         try {
             await navigator.clipboard?.writeText(server.endpoint_url);
             setCopiedUrl(true);
-            window.setTimeout(() => setCopiedUrl(false), 1600);
+            if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+            copyTimerRef.current = setTimeout(() => setCopiedUrl(false), 1600);
         } catch {
             // Clipboard may be unavailable in headless/test contexts.
         }
@@ -183,6 +192,7 @@ export function MCPRemoteServerRow({
                         type="button"
                         className={`mcp-pill${pillToneClass} mcp-pill--btn`}
                         data-active={showHealthDetail ? "true" : "false"}
+                        aria-pressed={showHealthDetail}
                         onClick={onToggleHealthDetail}
                         title={translate("mcpHealthRecord")}
                     >
@@ -193,6 +203,7 @@ export function MCPRemoteServerRow({
                         type="button"
                         className="mcp-pill mcp-pill--btn"
                         data-active={isExpanded ? "true" : "false"}
+                        aria-pressed={isExpanded}
                         onClick={onToggleTools}
                         disabled={busy}
                     >

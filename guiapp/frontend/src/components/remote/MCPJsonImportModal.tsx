@@ -1,5 +1,6 @@
 import { useMemo, useRef } from "react";
 import { parseRelaxedJson } from "./MCPJsonImportParser";
+// Escape is handled by the owning panel (one subscriber per open modal).
 import { makeBackdropProps } from "./MCPManagementTypes";
 
 export type MCPJsonImportMode = "local" | "remote";
@@ -16,11 +17,15 @@ type Props = {
     translate: (key: string) => string;
 };
 
-const LOCAL_EXAMPLE = `{"mcpServers": {"server-name": {
-  "command": "npx",
-  "args": ["-y", "@scope/package"],
-  "env": {"KEY": "value"}
-}}}`;
+const LOCAL_EXAMPLE = `{
+  "mcpServers": {
+    "server-name": {
+      "command": "npx",
+      "args": ["-y", "@scope/package"],
+      "env": { "KEY": "value" }
+    }
+  }
+}`;
 
 const REMOTE_EXAMPLE = `{
   "mcpServers": {
@@ -40,9 +45,12 @@ function detectServerNames(mode: MCPJsonImportMode, raw: string): { names: strin
     try {
         const parsed = parseRelaxedJson(trimmed);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-        const container = mode === "local" ? (parsed.mcpServers || parsed.mcp || parsed) : (parsed.mcpServers || parsed);
+        const container = parsed.mcpServers || parsed.mcp || parsed;
         if (!container || typeof container !== "object" || Array.isArray(container)) return null;
-        const names = Object.keys(container).filter(Boolean);
+        const names = Object.keys(container).filter((key) => {
+            const entry = (container as Record<string, unknown>)[key];
+            return Boolean(key) && Boolean(entry) && typeof entry === "object" && !Array.isArray(entry);
+        });
         if (names.length === 0) return null;
         return { names, formatted: JSON.stringify(parsed, null, 2) };
     } catch {
@@ -63,6 +71,7 @@ export function MCPJsonImportModal({
 }: Props) {
     const backdropRef = useRef(false);
     const example = mode === "local" ? LOCAL_EXAMPLE : REMOTE_EXAMPLE;
+    const title = mode === "local" ? translate("mcpImportJsonTitle") : translate("mcpRemoteImportJsonTitle");
     const detected = useMemo(() => detectServerNames(mode, jsonText), [mode, jsonText]);
 
     const handleFormat = () => {
@@ -72,13 +81,17 @@ export function MCPJsonImportModal({
     };
 
     return (
-        <div className="modal-backdrop" {...makeBackdropProps(onClose, backdropRef)}>
+        <div
+            className="modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={title}
+            {...makeBackdropProps(onClose, backdropRef)}
+        >
             <div className="modal-content mcp-modal mcp-modal--wide" onClick={(e) => e.stopPropagation()}>
                 <div className="modal-header">
-                    <h3 className="mcp-modal__title">
-                        {mode === "local" ? translate("mcpImportJsonTitle") : translate("mcpRemoteImportJsonTitle")}
-                    </h3>
-                    <button type="button" className="btn-close mcp-modal__close" onClick={onClose} aria-label={translate("cancel")}>
+                    <h3 className="mcp-modal__title">{title}</h3>
+                    <button type="button" className="btn-close mcp-modal__close" onClick={onClose} aria-label={translate("close")}>
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <path d="M18 6 6 18" />
                             <path d="m6 6 12 12" />

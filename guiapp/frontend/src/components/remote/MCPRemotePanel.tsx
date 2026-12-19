@@ -29,6 +29,7 @@ import {
     type MCPServerView,
     type MCPToolView,
 } from "./MCPManagementTypes";
+import { useModalEscapeClose } from "./useModalEscapeClose";
 
 type StatusFilter = "all" | "healthy" | "unhealthy" | "needs_secret";
 
@@ -501,7 +502,8 @@ export function MCPRemotePanel({ translate, onSummaryChange, onMutated }: Props)
             return;
         }
         const mcpServers = parsed.mcpServers || parsed;
-        if (typeof mcpServers !== "object" || Array.isArray(mcpServers)) {
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
+            || !mcpServers || typeof mcpServers !== "object" || Array.isArray(mcpServers)) {
             setJsonError(translate("mcpRemoteJsonStructureError"));
             return;
         }
@@ -515,6 +517,9 @@ export function MCPRemotePanel({ translate, onSummaryChange, onMutated }: Props)
             const baseTime = Date.now().toString(36);
             for (let i = 0; i < entries.length; i++) {
                 const [name, cfg] = entries[i];
+                if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
+                    throw new Error(translate("mcpRemoteJsonStructureError"));
+                }
                 let authType: MCPServerView["auth_type"] = "none";
                 let authSecret = "";
                 const headers = typeof cfg.headers === "object" && cfg.headers ? cfg.headers : {};
@@ -568,6 +573,10 @@ export function MCPRemotePanel({ translate, onSummaryChange, onMutated }: Props)
 
     const resolveHealthLabel = useCallback((status: string) => healthLabel(status, translate), [translate]);
 
+    useModalEscapeClose(showJsonImport, () => setShowJsonImport(false), busy);
+    useModalEscapeClose(Boolean(deleteTarget), () => setDeleteTarget(null), busy);
+    useModalEscapeClose(showForm, closeForm, busy);
+
     return (
         <div className="mcp-tab-section">
             <div className="mcp-toolbar">
@@ -591,7 +600,7 @@ export function MCPRemotePanel({ translate, onSummaryChange, onMutated }: Props)
                                 type="button"
                                 className="mcp-search-wrap__clear"
                                 onClick={() => setSearchQuery("")}
-                                aria-label={translate("cancel")}
+                                aria-label={translate("mcpClearSearch")}
                             >
                                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                     <path d="M18 6 6 18" />
@@ -617,7 +626,7 @@ export function MCPRemotePanel({ translate, onSummaryChange, onMutated }: Props)
                                     data-active={statusFilter === id ? "true" : "false"}
                                     onClick={() => setStatusFilter(id)}
                                 >
-                                    <span>{label}</span>
+                                    <span>{label}</span>{" "}
                                     <span className="mcp-seg-tab__count">{count}</span>
                                 </button>
                             ))}
@@ -670,9 +679,6 @@ export function MCPRemotePanel({ translate, onSummaryChange, onMutated }: Props)
                             onHealthCheck={() => { void handleHealthCheck(s.id); }}
                             onRuntimeRetry={() => { void handleRuntimeRetry(s); }}
                             onToggleHealthDetail={() => toggleHealthDetail(s.id)}
-                            healthColor={() => ""}
-                            healthBg={() => ""}
-                            healthBorder={() => ""}
                             healthLabel={resolveHealthLabel}
                             secretStatus={secretStatusMap[s.id]}
                             translate={translate}
@@ -684,6 +690,15 @@ export function MCPRemotePanel({ translate, onSummaryChange, onMutated }: Props)
             {!loading && servers.length > 0 && filteredServers.length === 0 && !error && (
                 <div className="mcp-empty">
                     <div className="mcp-empty__title">{translate("mcpNoMatchingServers")}</div>
+                    {(searchQuery.trim() || statusFilter !== "all") && (
+                        <button
+                            type="button"
+                            className="btn-secondary mcp-action-btn"
+                            onClick={() => { setSearchQuery(""); setStatusFilter("all"); }}
+                        >
+                            {translate("mcpResetFilters")}
+                        </button>
+                    )}
                 </div>
             )}
 
@@ -712,11 +727,17 @@ export function MCPRemotePanel({ translate, onSummaryChange, onMutated }: Props)
             )}
 
             {deleteTarget && (
-                <div className="modal-backdrop" {...makeBackdropProps(() => setDeleteTarget(null), backdropRef)}>
+                <div
+                    className="modal-backdrop"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={translate("mcpConfirmDelete")}
+                    {...makeBackdropProps(() => setDeleteTarget(null), backdropRef)}
+                >
                     <div className="modal-content mcp-modal mcp-modal--sm" onClick={(e) => e.stopPropagation()}>
                         <div className="modal-header">
                             <h3 className="mcp-modal__title">{translate("mcpConfirmDelete")}</h3>
-                            <button type="button" className="btn-close mcp-modal__close" onClick={() => setDeleteTarget(null)} aria-label={translate("cancel")}>
+                            <button type="button" className="btn-close mcp-modal__close" onClick={() => setDeleteTarget(null)} aria-label={translate("close")}>
                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                     <path d="M18 6 6 18" />
                                     <path d="m6 6 12 12" />
@@ -739,11 +760,17 @@ export function MCPRemotePanel({ translate, onSummaryChange, onMutated }: Props)
             )}
 
             {showForm && (
-                <div className="modal-backdrop" {...makeBackdropProps(closeForm, backdropRef)}>
+                <div
+                    className="modal-backdrop"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={editingServer ? translate("mcpEditServer") : translate("mcpRegisterServerTitle")}
+                    {...makeBackdropProps(closeForm, backdropRef)}
+                >
                     <div className="modal-content mcp-modal" onClick={(e) => e.stopPropagation()}>
                         <div className="modal-header">
                             <h3 className="mcp-modal__title">{editingServer ? translate("mcpEditServer") : translate("mcpRegisterServerTitle")}</h3>
-                            <button type="button" className="btn-close mcp-modal__close" onClick={closeForm} aria-label={translate("cancel")}>
+                            <button type="button" className="btn-close mcp-modal__close" onClick={closeForm} aria-label={translate("close")}>
                                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                                     <path d="M18 6 6 18" />
                                     <path d="m6 6 12 12" />

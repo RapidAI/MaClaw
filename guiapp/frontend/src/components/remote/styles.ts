@@ -177,36 +177,6 @@ export const remoteTableRowStyle: CSSProperties = {
     borderTop: `1px solid ${colors.border}`,
 };
 
-export const remoteTagStyle: CSSProperties = {
-    display: "inline-block",
-    background: colors.surfaceMuted,
-    border: `1px solid ${colors.border}`,
-    borderRadius: radius.pill,
-    padding: "1px 8px",
-    fontSize: "0.7rem",
-    color: colors.textSecondary,
-};
-
-export const remoteStatusBadgeStyle: CSSProperties = {
-    display: "inline-block",
-    padding: "1px 8px",
-    borderRadius: radius.pill,
-    fontSize: "0.68rem",
-    fontWeight: 600,
-};
-
-export const remoteSuccessBadgeStyle: CSSProperties = {
-    background: colors.successBg,
-    color: colors.success,
-    border: `1px solid ${colors.success}`,
-};
-
-export const remoteDisabledBadgeStyle: CSSProperties = {
-    background: colors.surfaceMuted,
-    color: colors.textMuted,
-    border: `1px solid ${colors.border}`,
-};
-
 export const remoteEmptyStateStyle: CSSProperties = {
     textAlign: "center",
     padding: "20px",
