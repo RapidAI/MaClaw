@@ -171,6 +171,16 @@ func Main(v string) {
 	// --- Program log for programming tool output ---
 	programLogger.Init()
 
+	// The toast-identity worker patches the Start Menu shortcut's AUMID in a
+	// child process so a neutered shell-link COM environment can only kill the
+	// child. Must exit before NewApp, the dictionary prewarm and the window.
+	if isToastIdentityWorkerCommand(args) {
+		// COM STA is per-thread and the runtime may migrate the goroutine;
+		// pin the thread before the ShellLink apartment is initialized.
+		goruntime.LockOSThread()
+		os.Exit(runToastIdentityWorker(args[2:]))
+	}
+
 	if isCompanionPaperHostArgv(args) {
 		os.Exit(runCompanionPaperHost(args))
 	}

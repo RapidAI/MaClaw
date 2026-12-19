@@ -355,7 +355,17 @@
   bytes — a present-but-unreadable shortcut must not be replaced through the
   create backdoor. The helper runs on its own `LockOSThread` goroutine (COM
   STA is per-thread), so a hung ShellLink call delays the toast name, never
-  the tray start.
+  the tray start. A Win10 RDP session (2026-12-19 field report) is worse than
+  neutered HRESULTs: `CoCreateInstance` succeeds and the vtable reads, but
+  method slots hold values like `0x1` — calling through one is an instant
+  `0xc0000005` on the tray goroutine and takes the whole process down before
+  the window ever paints. `comIface.call`/`release` now validate the
+  interface, vtable and slot pointers as canonical user-mode addresses and
+  return a failure HRESULT otherwise, so the launch degrades to exe-name
+  toast attribution instead of crashing. The patch also runs in a
+  `--toast-identity-worker` child process (spawned from the tray goroutine,
+  in-process only as spawn-failure fallback), so an AV inside shell32/ole32
+  kills only the child.
 
 - **Repo-wide static guards (`write_path_policy_test.go` and any new guard that
   walks `repoRoot`) must skip dot-prefixed directories.** The repo root is

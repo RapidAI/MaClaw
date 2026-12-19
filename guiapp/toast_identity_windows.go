@@ -5,6 +5,7 @@ package guiapp
 import (
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -33,12 +34,16 @@ import (
 // every failure is logged and swallowed so the balloon keeps working with the
 // exe-name attribution it had before.
 func ensureToastAppIdentity(appID, displayName string) {
-	if appID == "" || displayName == "" || testing.Testing() {
-		return
-	}
 	exePath, err := os.Executable()
 	if err != nil {
 		log.Printf("[tray] toast identity: executable path: %v", err)
+		return
+	}
+	ensureToastAppIdentityFor(exePath, appID, displayName)
+}
+
+func ensureToastAppIdentityFor(exePath, appID, displayName string) {
+	if appID == "" || displayName == "" || testing.Testing() {
 		return
 	}
 	name := strings.TrimSpace(displayName)
@@ -137,9 +142,35 @@ type comIface struct {
 	ptr unsafe.Pointer
 }
 
+// canonicalCOMPtr reports whether p is a plausible user-mode address. A
+// neutered or half-initialized ShellLink activation (seen on Windows 10 RDP
+// sessions) hands back an object whose vtable slots hold values like 0x1;
+// calling through such a slot is an instant 0xc0000005 that kills the whole
+// process — and this helper runs on the tray goroutine, before the tray is
+// even up. Every raw vtable dereference in this file validates first.
+func canonicalCOMPtr(p uintptr) bool {
+	return p >= 0x10000 && p < 0x00007FFFFFFFFFFF
+}
+
+// comCallBadIface is the failure HRESULT returned when a vtable slot looked
+// uncallable; int32(<0) so the existing check sites treat it as an error.
+const comCallBadIface = 0x80004005
+
+// comReleaseSlot is IUnknown::Release, the third vtable slot.
+const comReleaseSlot = 2
+
 func (c comIface) call(index int, args ...uintptr) uintptr {
+	if !canonicalCOMPtr(uintptr(c.ptr)) {
+		return comCallBadIface
+	}
 	vtable := *(*uintptr)(c.ptr)
+	if !canonicalCOMPtr(vtable) {
+		return comCallBadIface
+	}
 	method := *(*uintptr)(unsafe.Pointer(vtable + uintptr(index)*unsafe.Sizeof(vtable)))
+	if !canonicalCOMPtr(method) {
+		return comCallBadIface
+	}
 	hr, _, _ := syscall.SyscallN(method, append([]uintptr{uintptr(c.ptr)}, args...)...)
 	return hr
 }
@@ -153,8 +184,8 @@ func (c comIface) queryInterface(iid *ole.GUID) (comIface, error) {
 }
 
 func (c comIface) release() {
-	if c.ptr != nil {
-		comRelease(uintptr(c.ptr))
+	if canonicalCOMPtr(uintptr(c.ptr)) {
+		c.call(comReleaseSlot)
 	}
 }
 
@@ -169,7 +200,46 @@ func coCreateShellLink() (comIface, error) {
 	if hr != 0 {
 		return comIface{}, ole.NewError(hr)
 	}
+	if !canonicalCOMPtr(uintptr(link.ptr)) {
+		return comIface{}, ole.NewError(comCallBadIface)
+	}
 	return link, nil
+}
+
+// toastIdentityWorkerFlag re-execs this binary so the ShellLink COM patch
+// runs in a child process. A neutered shell-link COM environment (the
+// Windows 10 RDP class) can raise an access violation inside shell32/ole32
+// that no Go recover() catches; in the tray process that takes the whole
+// launch down (0xc0000005 on the tray goroutine). In a child, only the child
+// dies and the tray keeps its exe-name attribution.
+const toastIdentityWorkerFlag = "--toast-identity-worker"
+
+func isToastIdentityWorkerCommand(args []string) bool {
+	return len(args) > 1 && args[1] == toastIdentityWorkerFlag
+}
+
+func runToastIdentityWorker(args []string) int {
+	if len(args) < 3 {
+		return 2
+	}
+	ensureToastAppIdentityFor(args[0], args[1], args[2])
+	return 0
+}
+
+func spawnToastIdentityWorker(appID, displayName string) bool {
+	exePath, err := os.Executable()
+	if err != nil {
+		log.Printf("[tray] toast identity: executable path: %v", err)
+		return false
+	}
+	cmd := exec.Command(exePath, toastIdentityWorkerFlag, exePath, appID, displayName)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Start(); err != nil {
+		log.Printf("[tray] toast identity worker spawn failed (%v); running in-process", err)
+		return false
+	}
+	go cmd.Wait()
+	return true
 }
 
 type shellLinkSession struct {

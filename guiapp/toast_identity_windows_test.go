@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unsafe"
 )
 
 // The shortcut written by ensureToastAppIdentityAt must carry the AUMID
@@ -15,6 +16,52 @@ import (
 // products neuter shell-link APIs for spawned processes the helper refuses to
 // write (and reports false) instead of clobbering a shortcut it cannot read,
 // so the test skips there and verifies fully on normal machines.
+// Windows 10 RDP sessions hand back half-initialized ShellLink objects whose
+// vtable method slots hold values like 0x1. comIface.call must reject such
+// slots with a failure HRESULT instead of calling through them — an AV on the
+// tray goroutine takes the whole process down (0xc0000005 at PC=0x1).
+func TestToastIdentityWorkerFlagDispatch(t *testing.T) {
+	if !isToastIdentityWorkerCommand([]string{"exe", "--toast-identity-worker", "a", "b", "c"}) {
+		t.Fatal("flag not recognized")
+	}
+	if isToastIdentityWorkerCommand([]string{"exe"}) || isToastIdentityWorkerCommand([]string{"exe", "open-file"}) {
+		t.Fatal("false positive on other argv")
+	}
+	if code := runToastIdentityWorker([]string{"exePath", "appID", "Name"}); code != 0 {
+		t.Fatalf("worker exit code %d", code)
+	}
+	if code := runToastIdentityWorker([]string{"exePath"}); code != 2 {
+		t.Fatalf("short argv exit code %d", code)
+	}
+}
+
+func TestComIfaceCallRejectsGarbageVtableSlots(t *testing.T) {
+	mem := make([]uintptr, 64)
+	objPtr := uintptr(unsafe.Pointer(&mem[0]))
+	mem[0] = objPtr + 8*32 // vtable region inside the same allocation
+
+	vtbl := mem[32:]
+	vtbl[shellLinkSetPath] = 0x1
+	vtbl[comReleaseSlot] = 0x2
+
+	c := comIface{ptr: unsafe.Pointer(objPtr)}
+	if hr := c.call(shellLinkSetPath); int32(hr) >= 0 {
+		t.Fatalf("garbage method slot returned hr=%#x", hr)
+	}
+	if hr := c.call(comReleaseSlot); int32(hr) >= 0 {
+		t.Fatalf("garbage release slot returned hr=%#x", hr)
+	}
+
+	// A wholly bogus interface pointer (dereferencing it would AV) is
+	// rejected before any read, and release on both objects stays silent.
+	bad := comIface{ptr: unsafe.Pointer(uintptr(0x1))}
+	if hr := bad.call(shellLinkSetPath); int32(hr) >= 0 {
+		t.Fatalf("bogus iface pointer returned hr=%#x", hr)
+	}
+	bad.release()
+	c.release()
+}
+
 func TestEnsureToastAppIdentityWritesShortcutWithAUMID(t *testing.T) {
 	dir := t.TempDir()
 	lnkPath := filepath.Join(dir, "MaClaw.lnk")

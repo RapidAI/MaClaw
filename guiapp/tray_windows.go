@@ -31,12 +31,16 @@ func startSystray(app *App) {
 			systray.SetAppUserModelID(aumid)
 			// The toast attribution shows the product name only when a Start
 			// Menu shortcut carries the AUMID property; otherwise the shell
-			// falls back to the exe file name. Runs on its own locked thread:
-			// COM STA is per-thread, and a hardening product that makes a
-			// ShellLink call hang must delay the tray, not the whole tray start.
+			// falls back to the exe file name. The COM patch runs in a child
+			// process (see toastIdentityWorkerFlag) so a neutered shell-link
+			// COM environment kills only the child; the in-process fallback
+			// stays for spawn failures, on its own locked thread because COM
+			// STA is per-thread.
 			go func() {
 				stdruntime.LockOSThread()
-				ensureToastAppIdentity(aumid, brand.Current().DisplayName)
+				if !spawnToastIdentityWorker(aumid, brand.Current().DisplayName) {
+					ensureToastAppIdentity(aumid, brand.Current().DisplayName)
+				}
 			}()
 
 			systray.Run(func() {
