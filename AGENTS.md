@@ -183,6 +183,30 @@
   `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -tags purego ./guiapp/`
   （不带 `purego` 标签时 vendored wails3 的 buildguard 先报错，根本走不到 guiapp 这一层）。
 
+## In-page drag-reorder uses pointer events, not HTML5 DnD (guiapp)
+
+- HTML5 drag-and-drop inside the app window does not deliver `dragover`/`drop`
+  back to the page: the gesture leaves the renderer for the OS drag loop
+  (Windows `DoDragDrop` + the WebView2 drop-target path), and in the MaClaw
+  window that loop never returns the events, so a `draggable` handle silently
+  does nothing. Verified 2026-12-19 with the 搜索引擎 order drag: the identical
+  component reorders fine when its page runs in a plain Chromium browser
+  (`web-search-config-preview.html` via vite dev, driven with a real pointer
+  drag) and fails in the app window. Do NOT build in-page reorder on
+  `draggable`/`onDragStart`/`onDrop` — use pointer events, which never leave
+  the page. `beginEngineDrag` in `WebSearchConfigPanel.tsx` is the reference:
+  press on the handle → 6px threshold (a plain click must not reorder) → live
+  `data-drag-over` highlight → commit on `pointerup`, Escape/`pointercancel`/
+  window `blur` cancels, body class `web-search-config--dragging` kills text
+  selection, `touch-action: none` on the handle for touch, and the focused
+  handle's arrow keys move the row (keyboard parity — `moveEngine` decides
+  movability from the ref BEFORE `markEdited`, so an edge no-op must not
+  dirty the saved state). The HTML5-DnD
+  holdouts (`FileTabBar` tabs, sidebar folder drag, file-companion library
+  tiles) are equally suspect in the app window; migrate them the same way when
+  a "拖动没反应" report arrives, and verify with the preview page before
+  trusting a jsdom-only pass (jsdom cannot exercise the drag pipeline).
+
 ## Vendored Wails runtime JS
 
 - After editing `third_party/wails/internal/frontend/runtime/desktop/*.js`,

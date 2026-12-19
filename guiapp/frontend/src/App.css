@@ -18527,6 +18527,12 @@ button.tbk-pill {
 .web-search-config__engine[data-enabled='false'] { opacity: .68; }
 .web-search-config__engine:focus-within { border-color: var(--theme-primary); }
 .web-search-config__engine[data-dragging='true'] { border-color: var(--theme-primary); background: var(--theme-primary-soft); opacity: .62; }
+/* Drop target: border+tint only — a ::after insertion line would be a new
+   grid item and grow the hovered card, shifting every row below mid-drag. */
+.web-search-config__engine[data-drag-over='true'] { border-color: var(--theme-primary); background: var(--theme-primary-soft); }
+/* Pointer-driven reorder (no HTML5 drag): keep text selection out of the
+   gesture while the pointer is held. */
+body.web-search-config--dragging { user-select: none; cursor: grabbing; }
 
 .web-search-config__rank {
     display: grid;
@@ -18546,7 +18552,7 @@ button.tbk-pill {
 .web-search-config__move { display: grid; gap: 2px; justify-items: center; }
 .web-search-config__move button { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border-color: transparent; background: transparent; color: var(--theme-text-secondary); font-size: .75rem; line-height: 1; }
 .web-search-config__move button:hover:not(:disabled) { border-color: var(--theme-border); }
-.web-search-config__move .web-search-config__drag-handle { cursor: grab; color: var(--theme-text-secondary); }
+.web-search-config__move .web-search-config__drag-handle { cursor: grab; color: var(--theme-text-secondary); touch-action: none; }
 .web-search-config__drag-handle svg { width: 13px; height: 13px; fill: currentColor; }
 .web-search-config__move .web-search-config__drag-handle:active { cursor: grabbing; }
 
@@ -36831,6 +36837,18 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .skydive-panel__partial-label {
   color: var(--theme-text-secondary);
   font-weight: 600;
+}
+.skydive-panel__caption {
+  margin: 0;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--theme-primary-strong, var(--theme-primary));
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .skydive-panel__hint {
   margin: -4px 0 0;

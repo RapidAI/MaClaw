@@ -622,14 +622,136 @@ describe("WebSearchConfigPanel", () => {
         expect(saveMock.mock.calls[0][0].preset).toBe("international");
     });
 
-    it("makes only the drag handle draggable", async () => {
+    it("reorders engines by dragging the handle", async () => {
+        render(<WebSearchConfigPanel lang="en" />);
+        await screen.findByRole("button", { name: "Move Google up" });
+
+        const handle = screen.getByRole("button", { name: "Drag Bing to reorder" });
+        const targetRow = screen.getByRole("button", { name: "Move Google up" }).closest("li")!;
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(targetRow, { pointerId: 1, clientX: 8, clientY: 200 });
+        expect(targetRow.getAttribute("data-drag-over")).toBe("true");
+
+        fireEvent.pointerUp(targetRow, { pointerId: 1, clientX: 8, clientY: 200 });
+
+        const rowNames = () => Array.from(document.querySelectorAll(".web-search-config__engine strong")).map(el => el.textContent);
+        await waitFor(() => expect(rowNames()).toEqual(["百度", "Google", "Bing", "Brave Search API"]));
+        expect(document.querySelector('[data-dragging="true"]')).toBeNull();
+        expect(document.body.classList.contains("web-search-config--dragging")).toBe(false);
+    });
+
+    it("persists the dragged order when saving", async () => {
+        render(<WebSearchConfigPanel lang="en" />);
+        await screen.findByRole("button", { name: "Move Google up" });
+
+        const handle = screen.getByRole("button", { name: "Drag Bing to reorder" });
+        const targetRow = screen.getByRole("button", { name: "Move Google up" }).closest("li")!;
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(targetRow, { pointerId: 1, clientX: 8, clientY: 200 });
+        fireEvent.pointerUp(targetRow, { pointerId: 1, clientX: 8, clientY: 200 });
+        await waitFor(() => expect(
+            Array.from(document.querySelectorAll(".web-search-config__engine strong")).map(el => el.textContent),
+        ).toEqual(["百度", "Google", "Bing", "Brave Search API"]));
+
+        fireEvent.click(screen.getByRole("button", { name: "Save strategy" }));
+        await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1));
+        expect(saveMock.mock.calls[0][0].engines.map((engine: any) => engine.id)).toEqual([
+            "baidu", "google", "bing_cn", "brave",
+        ]);
+        expect(saveMock.mock.calls[0][0].engines.map((engine: any) => engine.priority)).toEqual([1, 2, 3, 4]);
+        expect(saveMock.mock.calls[0][0].preset).toBe("custom");
+    });
+
+    it("moves the row from the focused handle with the arrow keys", async () => {
+        render(<WebSearchConfigPanel lang="en" />);
+        await screen.findByRole("button", { name: "Move Google up" });
+
+        const handle = screen.getByRole("button", { name: "Drag Bing to reorder" });
+        fireEvent.keyDown(handle, { key: "ArrowDown" });
+
+        const names = Array.from(document.querySelectorAll(".web-search-config__engine strong")).map(el => el.textContent);
+        expect(names).toEqual(["百度", "Bing", "Google", "Brave Search API"]);
+    });
+
+    it("does not dirty the strategy when an arrow move is a no-op at the edge", async () => {
+        render(<WebSearchConfigPanel lang="en" />);
+        await screen.findByRole("button", { name: "Move Google up" });
+
+        const handle = screen.getByRole("button", { name: "Drag Bing to reorder" });
+        fireEvent.keyDown(handle, { key: "ArrowUp" });
+
+        const names = Array.from(document.querySelectorAll(".web-search-config__engine strong")).map(el => el.textContent);
+        expect(names).toEqual(["Bing", "百度", "Google", "Brave Search API"]);
+
+        fireEvent.click(screen.getByRole("button", { name: "Save strategy" }));
+        await waitFor(() => expect(saveMock).toHaveBeenCalledTimes(1));
+        expect(saveMock.mock.calls[0][0].engines.map((engine: any) => engine.id)).toEqual([
+            "bing_cn", "baidu", "google", "brave",
+        ]);
+        expect(saveMock.mock.calls[0][0].preset).toBe("mainland");
+    });
+
+    it("locks the drag handle while a save is pending", async () => {
+        let finishSave!: () => void;
+        saveMock.mockImplementation(() => new Promise<void>(resolve => { finishSave = resolve; }));
+        render(<WebSearchConfigPanel lang="en" />);
+        await screen.findByRole("button", { name: "Save strategy" });
+
+        fireEvent.click(screen.getByRole("button", { name: "Save strategy" }));
+        await screen.findByRole("button", { name: "Saving…" });
+
+        const handle = screen.getByRole("button", { name: "Drag Bing to reorder" });
+        expect((handle as HTMLButtonElement).disabled).toBe(true);
+        const targetRow = screen.getByRole("button", { name: "Move Google up" }).closest("li")!;
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(targetRow, { pointerId: 1, clientX: 8, clientY: 200 });
+        fireEvent.pointerUp(targetRow, { pointerId: 1, clientX: 8, clientY: 200 });
+
+        const names = Array.from(document.querySelectorAll(".web-search-config__engine strong")).map(el => el.textContent);
+        expect(names).toEqual(["Bing", "百度", "Google", "Brave Search API"]);
+        finishSave();
+        await screen.findByRole("button", { name: "Saved" });
+    });
+
+    it("keeps a plain click on the handle from reordering", async () => {
+        render(<WebSearchConfigPanel lang="en" />);
+        await screen.findByRole("button", { name: "Move Google up" });
+
+        const handle = screen.getByRole("button", { name: "Drag Bing to reorder" });
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerUp(handle, { pointerId: 1, clientX: 10, clientY: 10 });
+
+        const names = Array.from(document.querySelectorAll(".web-search-config__engine strong")).map(el => el.textContent);
+        expect(names).toEqual(["Bing", "百度", "Google", "Brave Search API"]);
+        expect(document.body.classList.contains("web-search-config--dragging")).toBe(false);
+    });
+
+    it("cancels the drag on Escape", async () => {
+        render(<WebSearchConfigPanel lang="en" />);
+        await screen.findByRole("button", { name: "Move Google up" });
+
+        const handle = screen.getByRole("button", { name: "Drag Bing to reorder" });
+        const targetRow = screen.getByRole("button", { name: "Move Google up" }).closest("li")!;
+        fireEvent.pointerDown(handle, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+        fireEvent.pointerMove(targetRow, { pointerId: 1, clientX: 8, clientY: 200 });
+        fireEvent.keyDown(window, { key: "Escape" });
+
+        expect(document.querySelector('[data-dragging="true"]')).toBeNull();
+        fireEvent.pointerUp(targetRow, { pointerId: 1, clientX: 8, clientY: 200 });
+
+        const names = Array.from(document.querySelectorAll(".web-search-config__engine strong")).map(el => el.textContent);
+        expect(names).toEqual(["Bing", "百度", "Google", "Brave Search API"]);
+    });
+
+    it("keeps the drag gesture off HTML5 drag-and-drop", async () => {
         const { container } = render(<WebSearchConfigPanel lang="en" />);
         await screen.findByRole("button", { name: "Move Google up" });
 
         const row = screen.getByRole("button", { name: "Move Google up" }).closest("li")!;
         const handle = screen.getByRole("button", { name: "Drag Google to reorder" });
         expect(row.getAttribute("draggable")).toBeNull();
-        expect(handle.getAttribute("draggable")).toBe("true");
+        expect(row.getAttribute("data-engine-id")).toBe("google");
+        expect(handle.getAttribute("draggable")).toBeNull();
         expect(container.querySelectorAll(".web-search-config__drag-handle").length).toBe(strategy.engines.length);
     });
 

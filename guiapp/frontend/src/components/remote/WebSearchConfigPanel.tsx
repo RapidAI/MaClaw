@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { BrowserOpenURL } from "../../../wailsjs/runtime";
 import { GetWebSearchStrategy, ResetWebSearchStrategy, SaveWebSearchStrategy, TestWebSearchEngine } from '../../../wailsjs/go/main/App';
 import { main } from '../../../wailsjs/go/models';
@@ -52,6 +52,8 @@ const PRESET_ORDER: Record<Exclude<Preset, "custom">, string[]> = {
 };
 const ALLOW_ENABLED_WITHOUT_KEY = new Set(["yuanbao"]);
 const YUANBAO_API_KEY_URL = "https://console.cloud.tencent.com/wsapi/index?tab=apikey";
+// Pointer-drag start threshold: a plain click on the handle must not reorder.
+const ENGINE_DRAG_THRESHOLD_PX = 6;
 const RETIRED_ENGINE_IDS = new Set(["mojeek"]);
 const MACLAW_HUB_TEST_QUERY = "golang http server";
 
@@ -142,6 +144,9 @@ export function WebSearchConfigPanel({ lang }: Props) {
 	const [hubTestQuery, setHubTestQuery] = useState(MACLAW_HUB_TEST_QUERY);
 	const [clearedAPIKeyEngineIDs, setClearedAPIKeyEngineIDs] = useState<Set<string>>(() => new Set());
     const [draggedEngineID, setDraggedEngineID] = useState<string | null>(null);
+    const [dropTargetEngineID, setDropTargetEngineID] = useState<string | null>(null);
+    const engineDragRef = useRef<{ id: string; pointerId: number; startX: number; startY: number; started: boolean } | null>(null);
+    const engineDragCancelRef = useRef<(() => void) | null>(null);
     const savedTimer = useRef<number | null>(null);
 	const mounted = useRef(true);
 	const strategyRef = useRef<SearchStrategy | null>(null);
@@ -195,6 +200,7 @@ export function WebSearchConfigPanel({ lang }: Props) {
 					resetConfirmationInFlight.current = false;
 				loadRequestVersion.current += 1;
 				loadInFlightVersion.current = null;
+			engineDragCancelRef.current?.();
 			if (savedTimer.current !== null) window.clearTimeout(savedTimer.current);
 		};
 	}, [load]);
@@ -271,25 +277,29 @@ export function WebSearchConfigPanel({ lang }: Props) {
 
     const moveEngine = useCallback((id: string, direction: -1 | 1) => {
 		if (busy || mutationInFlight.current) return;
+		// Decide movability from the ref BEFORE markEdited: a no-op move at the
+		// list edge must not dirty the saved state.
+		const current = strategyRef.current;
+		if (!current) return;
+		const index = current.engines.findIndex(engine => engine.id === id);
+		const target = index + direction;
+		if (index < 0 || target < 0 || target >= current.engines.length) return;
 		markEdited();
-		applyStrategyUpdate(current => {
-            if (!current) return current;
-            const index = current.engines.findIndex(engine => engine.id === id);
-            const target = index + direction;
-            if (index < 0 || target < 0 || target >= current.engines.length) return current;
-            const engines = [...current.engines];
+		applyStrategyUpdate(cur => {
+            if (!cur) return cur;
+            const engines = [...cur.engines];
             [engines[index], engines[target]] = [engines[target], engines[index]];
-            return markCustom({ ...current, engines: engines.map((engine, i) => ({ ...engine, priority: i + 1 })) });
+            return markCustom({ ...cur, engines: engines.map((engine, i) => ({ ...engine, priority: i + 1 })) });
         });
 	}, [applyStrategyUpdate, busy, markCustom, markEdited]);
 
-    const dropEngine = useCallback((targetID: string) => {
+    const dropEngine = useCallback((sourceID: string, targetID: string) => {
 		if (busy || mutationInFlight.current) return;
-        if (!draggedEngineID || draggedEngineID === targetID) return;
+        if (!sourceID || !targetID || sourceID === targetID) return;
 		markEdited();
 		applyStrategyUpdate(current => {
             if (!current) return current;
-            const from = current.engines.findIndex(engine => engine.id === draggedEngineID);
+            const from = current.engines.findIndex(engine => engine.id === sourceID);
             const to = current.engines.findIndex(engine => engine.id === targetID);
             if (from < 0 || to < 0) return current;
             const engines = [...current.engines];
@@ -297,8 +307,80 @@ export function WebSearchConfigPanel({ lang }: Props) {
             engines.splice(to, 0, moved);
             return markCustom({ ...current, engines: engines.map((engine, index) => ({ ...engine, priority: index + 1 })) });
         });
+	}, [applyStrategyUpdate, busy, markCustom, markEdited]);
+
+    const endEngineDrag = useCallback(() => {
         setDraggedEngineID(null);
-	}, [applyStrategyUpdate, busy, draggedEngineID, markCustom, markEdited]);
+        setDropTargetEngineID(null);
+    }, []);
+
+    // Reorder dragging uses pointer events, not HTML5 drag-and-drop: the HTML5
+    // pipeline runs the OS drag loop (DoDragDrop + the WebView2 drop target),
+    // which does not deliver dragover/drop back to the page inside the app
+    // window, so the old draggable handle silently did nothing there. Pointer
+    // events stay inside the page and work in every host.
+    const beginEngineDrag = useCallback((id: string) => (event: ReactPointerEvent<HTMLButtonElement>) => {
+        if (busy || event.button !== 0 || engineDragRef.current) return;
+        const pointerId = event.pointerId;
+        const startX = event.clientX;
+        const startY = event.clientY;
+        const state = { id, pointerId, startX, startY, started: false };
+        const resolveDropTarget = (ev: PointerEvent): string | null => {
+            // Mouse pointers have no implicit capture, so the events land on the
+            // element under the cursor. elementFromPoint covers hosts that do
+            // capture (or synthetic events whose target is the handle itself).
+            const direct = ev.target instanceof Element
+                ? ev.target.closest<HTMLElement>("[data-engine-id]")
+                : null;
+            if (direct?.dataset.engineId) return direct.dataset.engineId;
+            const el = document.elementFromPoint?.(ev.clientX, ev.clientY) ?? null;
+            return el instanceof Element
+                ? el.closest<HTMLElement>("[data-engine-id]")?.dataset.engineId || null
+                : null;
+        };
+        const teardown = () => {
+            if (engineDragRef.current === state) engineDragRef.current = null;
+            engineDragCancelRef.current = null;
+            document.body.classList.remove("web-search-config--dragging");
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onCancel);
+            window.removeEventListener("blur", onCancel);
+            window.removeEventListener("keydown", onKeyDown, true);
+        };
+        const onMove = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return;
+            if (!state.started) {
+                if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) < ENGINE_DRAG_THRESHOLD_PX) return;
+                state.started = true;
+                document.body.classList.add("web-search-config--dragging");
+                setDraggedEngineID(id);
+            }
+            setDropTargetEngineID(resolveDropTarget(ev));
+        };
+        const onUp = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return;
+            teardown();
+            const target = state.started ? resolveDropTarget(ev) : null;
+            if (target) dropEngine(id, target);
+            endEngineDrag();
+        };
+        const onCancel = () => {
+            teardown();
+            endEngineDrag();
+        };
+        const onKeyDown = (ev: KeyboardEvent) => {
+            if (ev.key !== "Escape") return;
+            onCancel();
+        };
+        engineDragRef.current = state;
+        engineDragCancelRef.current = onCancel;
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onCancel);
+        window.addEventListener("blur", onCancel);
+        window.addEventListener("keydown", onKeyDown, true);
+    }, [busy, dropEngine, endEngineDrag]);
 
     const selectPreset = useCallback((preset: Preset) => {
 		if (busy || mutationInFlight.current) return;
@@ -553,11 +635,10 @@ export function WebSearchConfigPanel({ lang }: Props) {
                             <li
                                 key={engine.id}
                                 className="web-search-config__engine"
+                                data-engine-id={engine.id}
                                 data-enabled={engine.enabled ? "true" : "false"}
                                 data-dragging={draggedEngineID === engine.id ? "true" : "false"}
-                                onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; }}
-                                onDrop={event => { event.preventDefault(); dropEngine(engine.id); }}
-                                onDragEnd={() => setDraggedEngineID(null)}
+                                data-drag-over={draggedEngineID !== null && dropTargetEngineID === engine.id && draggedEngineID !== engine.id ? "true" : "false"}
                             >
                                 <div className="web-search-config__rank" aria-label={t("Priority {n}", "优先级 {n}").replaceAll("{n}", String(index + 1))}>
                                     <span>{index + 1}</span>
@@ -567,12 +648,16 @@ export function WebSearchConfigPanel({ lang }: Props) {
                                     <button
                                         type="button"
                                         className="web-search-config__drag-handle"
-                                        draggable
 										disabled={busy}
                                         aria-label={t("Drag {name} to reorder", "拖拽 {name} 调整顺序").replaceAll("{name}", engine.name)}
                                         title={t("Drag to reorder", "拖拽调整顺序")}
-                                        onDragStart={event => { event.dataTransfer.effectAllowed = "move"; setDraggedEngineID(engine.id); }}
-                                        onDragEnd={() => setDraggedEngineID(null)}
+                                        onPointerDown={beginEngineDrag(engine.id)}
+                                        onKeyDown={event => {
+                                            // Keyboard parity for the drag gesture: the
+                                            // arrow keys move the row like the ↑/↓ buttons.
+                                            if (event.key === "ArrowUp") { event.preventDefault(); moveEngine(engine.id, -1); }
+                                            else if (event.key === "ArrowDown") { event.preventDefault(); moveEngine(engine.id, 1); }
+                                        }}
                                     >
                                         <svg viewBox="0 0 16 16" aria-hidden="true">
                                             <circle cx="5" cy="3" r="1" /><circle cx="11" cy="3" r="1" />

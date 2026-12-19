@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Web search config (搜索引擎) preview</title>
+    <style>
+      html, body, #root { margin: 0; width: 100%; height: 100%; background-color: var(--theme-page-bg, #f7f9fc); }
+      /* Preview-only stage: stands in for the settings content column. */
+      .wsc-stage { box-sizing: border-box; width: 100%; min-height: 100%; padding: 24px clamp(16px, 4vw, 48px) 48px; max-width: 1500px; margin: 0 auto; }
+      .wsc-note { margin: 0 0 14px; color: var(--theme-text-muted, #5b6b80); font-size: 12px; }
+    </style>
+</head>
+<body>
+<script>
+  window.__MACLAW_LAST_ERROR = '';
+  window.addEventListener('error', function (ev) {
+    window.__MACLAW_LAST_ERROR = String((ev && ev.message) || ev);
+  });
+</script>
+<div id="root"></div>
+<script src="./src/dev/webSearchConfigPreview.tsx" type="module"></script>
+</body>
+</html>
