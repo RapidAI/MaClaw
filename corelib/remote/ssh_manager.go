@@ -312,19 +312,23 @@ func (m *SSHSessionManager) DoExclusiveConnect(ownerID, hostID, label, requested
 // exists. An open session whose PTY is alive is that shell. A terminal
 // session, or a PTY whose transport is dead, is a new shell on the same id:
 // the SSH connection stays in the pool when it is still usable. A failed
-// replacement retires the session and reports RetiredID and the error that
-// retired it: the caller must report that error, not dial again with the
-// same credentials — a second dial would fail the same way and count as a
-// second authentication failure against the server. A nil session with a
-// nil error is the only signal that the caller may dial. Call it from
-// DoExclusiveConnect so two connects cannot both replace or both dial.
-func (m *SSHSessionManager) AttachOpenSession(hostID, label, ownerID, requestedPin string, capture bool) (session *SSHManagedSession, reconnected bool, retiredID string, reconnectErr error) {
+// replacement retires the session and reports RetiredID, the retired
+// session's HostConfig, and the error that retired it: the replacement
+// attempted the endpoint with those stored credentials, so the caller must
+// report that error (and hint at those credentials) rather than dial again —
+// a second dial with the same credentials would fail the same way and
+// count as a second authentication failure against the server. The next
+// connect, with the record gone, dials fresh with the caller's credentials.
+// A nil session with a nil error is the only signal that the caller may
+// dial. Call it from DoExclusiveConnect so two connects cannot both replace
+// or both dial.
+func (m *SSHSessionManager) AttachOpenSession(hostID, label, ownerID, requestedPin string, capture bool) (session *SSHManagedSession, reconnected bool, retiredID string, retiredCfg SSHHostConfig, reconnectErr error) {
 	if m == nil {
-		return nil, false, "", nil
+		return nil, false, "", SSHHostConfig{}, nil
 	}
 	existing := SelectReusableSSHSession(m.List(), hostID, label, ownerID, requestedPin, capture)
 	if existing == nil {
-		return nil, false, "", nil
+		return nil, false, "", SSHHostConfig{}, nil
 	}
 	summary := existing.GetSummary()
 	handle := existing.PTY()
@@ -334,13 +338,14 @@ func (m *SSHSessionManager) AttachOpenSession(hostID, label, ownerID, requestedP
 	// so the open handle that was probed has to still be the current shell.
 	if SessionStatus(summary.Status).IsOpen() && handle != nil && handle.TransportLive() &&
 		SessionStatus(existing.GetSummary().Status).IsOpen() && existing.PTY() == handle {
-		return existing, false, "", nil
+		return existing, false, "", SSHHostConfig{}, nil
 	}
 	if err := m.ReconnectByID(existing.ID); err == nil {
-		return existing, true, "", nil
+		return existing, true, "", SSHHostConfig{}, nil
 	} else {
+		retiredCfg = existing.HostConfig()
 		m.RemoveSession(existing.ID)
-		return nil, false, existing.ID, err
+		return nil, false, existing.ID, retiredCfg, err
 	}
 }
 

@@ -112,18 +112,18 @@ func SSHConnect(deps SSHToolDeps, args map[string]interface{}) string {
 	var result string
 	mgr.DoExclusiveConnect(ownerID, targetID, label, cfg.HostKeyFingerprint, capturing, func() {
 		if !forceNew {
-			existing, reconnected, retiredID, reconnectErr := mgr.AttachOpenSession(targetID, label, ownerID, cfg.HostKeyFingerprint, capturing)
+			existing, reconnected, retiredID, retiredCfg, reconnectErr := mgr.AttachOpenSession(targetID, label, ownerID, cfg.HostKeyFingerprint, capturing)
 			if retiredID != "" && deps.OnClosed != nil {
 				deps.OnClosed(retiredID)
 			}
 			if reconnectErr != nil {
 				// The replacement already attempted this endpoint with the
-				// stored credentials. Dialing again with the caller's
-				// credentials would fail the same way and count as a second
-				// authentication failure against the server; report the one
-				// attempt instead. The hint uses this call's cfg so a wrong
-				// password supplied now is named, not the stored one.
-				result = sshConnectFailureMessage(cfg, reconnectErr)
+				// retired session's stored credentials. Dialing again here
+				// would attempt the endpoint a second time in one call;
+				// report the one attempt, hinting at the stored credentials
+				// that failed. The next connect dials fresh with this
+				// call's credentials.
+				result = sshConnectFailureMessage(retiredCfg, reconnectErr)
 				return
 			}
 			if existing != nil {

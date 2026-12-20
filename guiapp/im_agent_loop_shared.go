@@ -10910,9 +10910,7 @@ func (c *sharedAgentLoopCallbacks) executeTrustedSSH(selection tool.PlannedSelec
 			}
 			return semanticSSHGovernedConnectResult(result)
 		}
-		// The dial did not leave a session. Completing the rejection would
-		// consume the grant, so a corrected host or password could not connect.
-		return semanticUnexecutedRejection(fmt.Errorf("%s", strings.TrimSpace(result)))
+		return semanticSSHConnectDialFailure(result)
 	}
 	command, timeout, remotePath, localPath, err := semanticTrustedSSHArgsAllowed(args)
 	if err != nil {

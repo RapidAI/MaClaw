@@ -20,6 +20,38 @@ import (
 // publish exactly when there is no runtime binding and no live session, so a
 // turn that needs to open a connection always has a provider to plan or
 // petition against.
+// A dial that was refused for credentials is an executed attempt: it
+// must not be reported as arguments_rejected, which would invite the
+// model to re-issue the same password. Argument problems stay unexecuted
+// so a corrected retry within the turn still works.
+func TestSemanticSSHConnectDialFailureClassifiesAuthAsExecuted(t *testing.T) {
+	auth := semanticSSHConnectDialFailure("SSH 连接失败: acquire ssh connection: ssh dial znsoft@192.168.1.201:22: ssh handshake to 192.168.1.201:22: ssh: handshake failed: ssh: unable to authenticate, attempted methods [none password], no supported methods remain")
+	if !strings.HasPrefix(auth, "[system rejected] trusted_ssh_auth_failed") {
+		t.Fatalf("auth dial failure = %q, want executed trusted_ssh_auth_failed", auth)
+	}
+	if tool.ArgumentRejectionWithoutEffect(tool.SelectionExecutionResult{Result: auth}) {
+		t.Fatalf("auth dial failure must consume the grant: %q", auth)
+	}
+	for _, authText := range []string{
+		"SSH 连接失败: ssh dial znsoft@192.168.1.201:22: ssh handshake to 192.168.1.201:22: ssh: handshake failed",
+		"SSH 连接失败: ssh dial znsoft@192.168.1.201:22: ssh: handshake failed: ssh: Permission denied (password)",
+		"SSH 连接失败: ssh reconnect znsoft@192.168.1.201:22: ssh: handshake failed: ssh: unable to authenticate",
+	} {
+		if got := semanticSSHConnectDialFailure(authText); !strings.HasPrefix(got, "[system rejected] trusted_ssh_auth_failed") {
+			t.Fatalf("auth dial failure %q = %q, want executed trusted_ssh_auth_failed", authText, got)
+		}
+	}
+	for _, unexecuted := range []string{
+		"错误: connect 需要 host 和 user 参数（或通过 label 引用已配置主机）",
+		"SSH 连接失败: dial tcp 127.0.0.1:1: connect: connection refused",
+	} {
+		got := semanticSSHConnectDialFailure(unexecuted)
+		if !tool.ArgumentRejectionWithoutEffect(tool.SelectionExecutionResult{Result: got}) {
+			t.Fatalf("dial failure %q = %q, want unexecuted arguments_rejected", unexecuted, got)
+		}
+	}
+}
+
 func TestCompactSSHPtyOutputDropsPaddingAndANSI(t *testing.T) {
 	raw := "\x1b[?2004l\r=== UPTIME ===\n 03:35:30 up 18 min\n" +
 		"tcp   LISTEN 0      511          0.0.0.0:80         0.0.0.0:*    users:((\"nginx\",pid=969,fd=21))                                                                                             \n" +

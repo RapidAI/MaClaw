@@ -439,9 +439,48 @@ func TestDoExclusiveConnectUnrelatedRequestRunsBesideTheMatchedSession(t *testin
 	wg.Wait()
 }
 
+// A replacement that cannot redial retires the record and reports the
+// error, so the caller does not dial a second time with the same
+// credentials.
+func TestAttachOpenSessionReportsFailedReplacement(t *testing.T) {
+	cfg := SSHHostConfig{Host: "127.0.0.1", User: "root", Port: 1, AuthMethod: "password", Password: "secret", ConnectTimeout: time.Second}
+	cfg.Defaults()
+	mgr := NewSSHSessionManager(nil)
+	session := &SSHManagedSession{
+		ID:     "ssh_dead",
+		Status: SessionExited,
+		Spec:   SSHSessionSpec{HostConfig: cfg},
+		Summary: SSHSessionSummary{
+			SessionID: "ssh_dead",
+			HostID:    cfg.SSHHostID(),
+			Status:    string(SessionExited),
+		},
+		Handle: &SSHPTYSession{
+			started:  true,
+			outputCh: make(chan []byte, 1),
+			exitCh:   make(chan PTYExit, 1),
+			stopKA:   make(chan struct{}),
+		},
+	}
+	mgr.mu.Lock()
+	mgr.sessions[session.ID] = session
+	mgr.mu.Unlock()
+
+	got, reconnected, retired, retiredCfg, reconnectErr := mgr.AttachOpenSession(cfg.SSHHostID(), "", "", "", false)
+	if got != nil || reconnected || retired != session.ID || reconnectErr == nil || retiredCfg.Password != "secret" || retiredCfg.Host != cfg.Host {
+		t.Fatalf("failed replacement = session %v reconnected %v retired %q cfg %+v err %v", got, reconnected, retired, retiredCfg, reconnectErr)
+	}
+	if _, ok := mgr.Get(session.ID); ok {
+		t.Fatal("failed replacement must retire the record")
+	}
+}
+
 func TestAttachOpenSessionMissIsTheDialSignal(t *testing.T) {
 	mgr := NewSSHSessionManager(nil)
-	session, reconnected, retired := mgr.AttachOpenSession("root@10.0.0.8:8040", "", "task", "", true)
+	session, reconnected, retired, _, reconnectErr := mgr.AttachOpenSession("root@10.0.0.8:8040", "", "task", "", true)
+	if reconnectErr != nil {
+		t.Fatalf("miss reconnectErr = %v", reconnectErr)
+	}
 	if session != nil || reconnected || retired != "" {
 		t.Fatalf("miss = session %#v reconnected %v retired %q", session, reconnected, retired)
 	}

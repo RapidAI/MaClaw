@@ -1405,19 +1405,44 @@ func semanticSSHAuthRejected(err error) bool {
 	if err == nil {
 		return false
 	}
-	message := strings.ToLower(err.Error())
+	return semanticSSHAuthRejectedText(err.Error())
+}
+
+// semanticSSHAuthRejectedText reports whether a text — an error or a
+// connect result — describes a credential refusal. The marker set mirrors
+// sshtool.classifySSHError, the dial-side classifier: a handshake
+// failure and a bare permission-denied are authentication refusals in
+// x/crypto/ssh, and a reconnect error reaches this check through
+// trustedSSHCommandResult too.
+func semanticSSHAuthRejectedText(message string) bool {
+	lower := strings.ToLower(message)
 	for _, marker := range []string{
 		"no supported methods remain",
 		"unable to authenticate",
 		"authentication failed",
 		"auth failed",
-		"permission denied (publickey",
+		"handshake failed",
+		"permission denied",
 	} {
-		if strings.Contains(message, marker) {
+		if strings.Contains(lower, marker) {
 			return true
 		}
 	}
 	return false
+}
+
+// semanticSSHConnectDialFailure classifies a connect result that left no
+// session. An argument problem (a missing user) never reached the wire:
+// completing the rejection would consume the grant, so a corrected host
+// or password could not connect. An authentication refusal did reach the
+// wire and was executed: reporting it as unexecuted invites the model to
+// re-issue the same credential, which fails the same way and can trip
+// server-side throttling. Classify it as the exec path does.
+func semanticSSHConnectDialFailure(result string) string {
+	if semanticSSHAuthRejectedText(result) {
+		return semanticPrefixedRejection(fmt.Errorf("trusted_ssh_auth_failed")) + remoteSSHAuthHint()
+	}
+	return semanticUnexecutedRejection(fmt.Errorf("%s", strings.TrimSpace(result)))
 }
 
 // remoteSSHAuthHint tells the operator what to check when the remote host

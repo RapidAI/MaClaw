@@ -536,7 +536,10 @@ func TestSSHReconnectReusesThePooledConnection(t *testing.T) {
 	mgr.mu.Unlock()
 	exitedShell := session.Handle
 
-	got, reconnected, retired := mgr.AttachOpenSession(cfg.SSHHostID(), "", "", "", false)
+	got, reconnected, retired, _, reconnectErr := mgr.AttachOpenSession(cfg.SSHHostID(), "", "", "", false)
+	if reconnectErr != nil {
+		t.Fatalf("attach reconnectErr = %v", reconnectErr)
+	}
 	if retired != "" || got != session || !reconnected {
 		t.Fatalf("attach = %v reconnected=%v retired=%s", got, reconnected, retired)
 	}
@@ -555,7 +558,10 @@ func TestSSHReconnectReusesThePooledConnection(t *testing.T) {
 	}
 
 	handle := got.PTY()
-	again, againReconnected, againRetired := mgr.AttachOpenSession(cfg.SSHHostID(), "", "", "", false)
+	again, againReconnected, againRetired, _, againErr := mgr.AttachOpenSession(cfg.SSHHostID(), "", "", "", false)
+	if againErr != nil {
+		t.Fatalf("live attach reconnectErr = %v", againErr)
+	}
 	if againRetired != "" || again != session || againReconnected || again.PTY() != handle {
 		t.Fatalf("live shell attach = reconnected=%v retired=%s handle=%v", againReconnected, againRetired, again.PTY())
 	}
