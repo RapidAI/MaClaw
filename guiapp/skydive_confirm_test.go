@@ -150,6 +150,26 @@ func TestSkydiveConfirmExpiredParkConsumesPhrase(t *testing.T) {
 	}
 }
 
+// A confirm phrase during a pause must not consume the park: the commit
+// gate would refuse the release anyway, so the action stays parked until
+// the pause ends instead of being silently dropped.
+func TestSkydiveConfirmPhraseDuringPauseKeepsPark(t *testing.T) {
+	skydiveV6Arm(t)
+	skydiveParkPendingConfirm(skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}, "sig")
+	skydiveRT.mu.Lock()
+	skydiveRT.pausedUntil = skydiveNowFn().Add(time.Minute)
+	skydiveRT.mu.Unlock()
+	if !skydiveHandleConfirmPhraseGo(nil, "确认") {
+		t.Fatal("paused confirm phrase not consumed")
+	}
+	skydiveRT.mu.Lock()
+	parked := skydiveRT.pendingConfirm != nil
+	skydiveRT.mu.Unlock()
+	if !parked {
+		t.Fatal("pause consumed the parked confirm")
+	}
+}
+
 func TestSkydiveDisarmClearsPendingConfirm(t *testing.T) {
 	app := skydiveV6Arm(t)
 	skydiveParkPendingConfirm(skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}, "sig")
