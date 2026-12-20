@@ -80,10 +80,12 @@ func (s *unparsableRegistrySettings) Get(ctx context.Context, key string) (strin
 	return "{", nil
 }
 
-// A registry that cannot be parsed must not turn one page load into one
-// multi-MB read per user. The failure is cached like any other load, so the
-// tenant still costs a single read, and the user list itself must survive it.
-func TestListUsersHandlerReadsTheRegistryOnceEvenWhenItCannotBeParsed(t *testing.T) {
+// A registry that cannot be parsed must not break the user list. A failed
+// load is not cached anywhere: the runtime cache only pins successful loads
+// (a storage recovery takes effect immediately), and ListUsersHandler does
+// not memoize the failure for the tenant either, so the next user retries
+// instead of losing service status for the rest of the page.
+func TestListUsersHandlerRetriesFailedRegistryLoadPerUser(t *testing.T) {
 	identity, _, _ := newHTTPAPITestServices(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -118,7 +120,7 @@ func TestListUsersHandlerReadsTheRegistryOnceEvenWhenItCannotBeParsed(t *testing
 	if body := rec.Body.String(); !containsAll(body, "registry-retry-0@example.com", "registry-retry-2@example.com") {
 		t.Fatalf("expected every seeded user in the list, body=%s", body)
 	}
-	if got := system.reads.Load(); got != 1 {
-		t.Fatalf("service registry read %d times for %d users, want 1", got, userCount)
+	if got := system.reads.Load(); got != userCount {
+		t.Fatalf("service registry read %d times for %d users, want %d (a failed load is not cached, every user retries)", got, userCount, userCount)
 	}
 }
