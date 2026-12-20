@@ -32,8 +32,8 @@ func reviewedHostGoalInvocationSchema() map[string]interface{} {
 			// how the browser adapter started refusing "open" (2026-10-10). The
 			// canonicalizer does not read enum, so the check in the update path
 			// stays the boundary and this is documentation for the model.
-			"status":    map[string]interface{}{"type": "string", "enum": goal.StatusOptions()},
-			"note":      map[string]interface{}{"type": "string"},
+			"status": map[string]interface{}{"type": "string", "enum": goal.StatusOptions()},
+			"note":   map[string]interface{}{"type": "string"},
 		},
 		"required":             []string{},
 		"additionalProperties": false,
@@ -230,6 +230,13 @@ func (c *coreAgentCallbacks) ManageReviewedHostGoal(ctx context.Context, princip
 		updated := c.goals.Get(ownerID)
 		if updated == nil {
 			return "", fmt.Errorf("host_goal_update_failed")
+		}
+		// A landed complete/failed update stopped the goal this turn was
+		// driving. The tool result reads this into EndsGoalTurn so the
+		// working-state done-check cannot push another round at a stopped
+		// goal; create and get never set it.
+		if updated.IsTerminal() {
+			c.dynamicGoalClosedTurn = true
 		}
 		return reviewedHostGoalProjection("updated", updated), nil
 	default:

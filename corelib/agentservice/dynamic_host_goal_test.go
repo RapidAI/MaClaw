@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/goal"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
@@ -230,5 +231,52 @@ func TestReviewedHostGoalStatusVocabulary(t *testing.T) {
 				t.Fatalf("refusal for %q = %v does not mention %q", invented, err, valid)
 			}
 		}
+	}
+}
+
+// TestReviewedHostGoalTerminalUpdateEndsDynamicGoalTurn pins the closeout
+// carried from the trusted host goal adapter to the agent loop: a landed
+// complete/failed update ends the goal turn, while create and get do not, and
+// the signal is consumed once per dynamic call.
+func TestReviewedHostGoalTerminalUpdateEndsDynamicGoalTurn(t *testing.T) {
+	principal := Principal{TenantID: "tenant", UserID: "user"}
+	store := goal.NewStore("")
+	cb := &coreAgentCallbacks{principal: principal, goals: store}
+	if _, err := cb.ManageReviewedHostGoal(context.Background(), principal, "ship the slice", "", ""); err != nil {
+		t.Fatalf("create err=%v", err)
+	}
+	if cb.dynamicGoalClosedTurn {
+		t.Fatal("create must not end the goal turn")
+	}
+	updated, err := cb.ManageReviewedHostGoal(context.Background(), principal, "", "failed", "构建过不了")
+	if err != nil {
+		t.Fatalf("fail err=%v", err)
+	}
+	failed := cb.dynamicSemanticToolResult(coretool.SelectionExecutionResult{Result: updated, Succeeded: true})
+	if failed.Outcome != agent.ToolExecutionOutcomeOK || !failed.EndsGoalTurn {
+		t.Fatalf("failed update result = %+v", failed)
+	}
+	if cb.dynamicGoalClosedTurn {
+		t.Fatal("closeout signal must be consumed once")
+	}
+	get, err := cb.ManageReviewedHostGoal(context.Background(), principal, "", "", "")
+	if err != nil {
+		t.Fatalf("get err=%v", err)
+	}
+	if got := cb.dynamicSemanticToolResult(coretool.SelectionExecutionResult{Result: get, Succeeded: true}); got.EndsGoalTurn {
+		t.Fatalf("get must not end the goal turn: %+v", got)
+	}
+
+	// A completed update closes the turn as well.
+	done := &coreAgentCallbacks{principal: principal, goals: goal.NewStore("")}
+	if _, err := done.ManageReviewedHostGoal(context.Background(), principal, "ship the slice", "", ""); err != nil {
+		t.Fatalf("second create err=%v", err)
+	}
+	completed, err := done.ManageReviewedHostGoal(context.Background(), principal, "", "complete", "shipped")
+	if err != nil {
+		t.Fatalf("complete err=%v", err)
+	}
+	if res := done.dynamicSemanticToolResult(coretool.SelectionExecutionResult{Result: completed, Succeeded: true}); !res.EndsGoalTurn || res.Outcome != agent.ToolExecutionOutcomeOK {
+		t.Fatalf("completed update result = %+v", res)
 	}
 }

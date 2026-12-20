@@ -547,14 +547,19 @@ type coreAgentCallbacks struct {
 	dynamicSemanticSurface     *coreDynamicSemanticSurface
 	dynamicSemanticInitialized bool
 	dynamicSemanticManaged     bool
-	loopID                     string
-	botID                      string
-	connectorGate              *desktopbot.ConnectorGate
-	connectorAsk               desktopbot.ConnectorAsk
-	botRound                   int32
-	onToken                    func(string)
-	onToolCall                 func(string)
-	onToolResult               func(name, result string)
+	// dynamicGoalClosedTurn is set by the trusted host goal adapter when its
+	// call landed a terminal goal update (complete/failed). The tool result
+	// carries it as EndsGoalTurn so the working-state done-check does not push
+	// another round at a stopped goal; every dynamic call clears it at entry.
+	dynamicGoalClosedTurn bool
+	loopID                string
+	botID                 string
+	connectorGate         *desktopbot.ConnectorGate
+	connectorAsk          desktopbot.ConnectorAsk
+	botRound              int32
+	onToken               func(string)
+	onToolCall            func(string)
+	onToolResult          func(name, result string)
 	// toolArgsMu guards the ACP target note shared between OnToolArguments
 	// and OnToolCall/OnToolResult.
 	toolArgsMu           sync.Mutex
@@ -3285,6 +3290,9 @@ func (c *coreAgentCallbacks) executeToolCallLegacy(name, argsJSON, callID string
 		return c.ExecuteToolStructured(name, argsJSON)
 	}
 	if c != nil && c.dynamicSemanticManaged && c.dynamicSemanticSurface != nil {
+		// Only the dynamic adapter executed below may report a goal closeout
+		// for this call; a signal from an earlier call must not leak into it.
+		c.dynamicGoalClosedTurn = false
 		if result, handled := c.dynamicSemanticSurface.Execute(c.ctx, c.principal, c.mcpProvider, c.skillProvider, strings.TrimSpace(name), argsJSON, callID); handled {
 			c.markSessionGovernedAfterDynamicResult(result)
 			if !result.Succeeded && coretool.ReplanFailureEligible(result.ReasonCode) {
@@ -3292,15 +3300,28 @@ func (c *coreAgentCallbacks) executeToolCallLegacy(name, argsJSON, callID string
 					c.dynamicSemanticSurface = child
 				}
 			}
-			outcome := agent.ToolExecutionOutcomeOK
-			if !result.Succeeded {
-				outcome = agent.ToolExecutionOutcomeError
-			}
-			return agent.ToolExecutionResult{Result: result.Result, Outcome: outcome}
+			return c.dynamicSemanticToolResult(result)
 		}
 		return agent.ToolExecutionResult{Result: fmt.Sprintf("Error: unknown semantic tool %s", name), Outcome: agent.ToolExecutionOutcomeError}
 	}
 	return c.ExecuteToolStructured(name, argsJSON)
+}
+
+// dynamicSemanticToolResult projects one dynamic semantic call's result and
+// keeps the closeout the trusted host goal adapter reported for it: a landed
+// complete/failed update ends the goal turn, while create, get, or any other
+// adapter leaves the field false. The signal is consumed once per call.
+func (c *coreAgentCallbacks) dynamicSemanticToolResult(result coretool.SelectionExecutionResult) agent.ToolExecutionResult {
+	outcome := agent.ToolExecutionOutcomeOK
+	if !result.Succeeded {
+		outcome = agent.ToolExecutionOutcomeError
+	}
+	endsGoalTurn := false
+	if c != nil {
+		endsGoalTurn = c.dynamicGoalClosedTurn
+		c.dynamicGoalClosedTurn = false
+	}
+	return agent.ToolExecutionResult{Result: result.Result, Outcome: outcome, EndsGoalTurn: endsGoalTurn}
 }
 
 // replayDoneDesktopStep returns a completed side effect without running it.
