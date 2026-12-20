@@ -3308,11 +3308,15 @@ type sseChunk struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage   *Usage          `json:"usage,omitempty"`
-	Error   json.RawMessage `json:"error,omitempty"`
-	Code    json.RawMessage `json:"code,omitempty"`
-	Message string          `json:"message,omitempty"`
-	Msg     string          `json:"msg,omitempty"`
+	Usage *Usage          `json:"usage,omitempty"`
+	Error json.RawMessage `json:"error,omitempty"`
+	Code  json.RawMessage `json:"code,omitempty"`
+	// Type is the frame-level error type. A gateway that refuses a
+	// generated tool call may carry the tool-output marker there instead of
+	// in the code.
+	Type    string `json:"type,omitempty"`
+	Message string `json:"message,omitempty"`
+	Msg     string `json:"msg,omitempty"`
 }
 
 // unknownOpenAIBlockTypesSeen dedupes the unknown-block-type log line per

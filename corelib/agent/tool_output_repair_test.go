@@ -642,6 +642,204 @@ func TestRunLoopRepairsInvalidToolOutputCarriedByHTTPStatusBody(t *testing.T) {
 	}
 }
 
+// TestToolOutputNameShapesBeyondTheOldTokenClass pins the decoupling between
+// "the upstream rejected the tool NAME" and "the host could read the name".
+// The old token class only accepted letters, digits, '_', '.' and '-', so a
+// name like "fs/read" or "web_fetch()" made the whole wording set fail to
+// match: the rejection was not even classified, the corrective round never
+// opened, and the turn died with the original symptom.
+func TestToolOutputNameShapesBeyondTheOldTokenClass(t *testing.T) {
+	for _, tc := range []struct {
+		wording string
+		want    string
+	}{
+		{wording: "Model called undefined tool 'fs/read'", want: "fs/read"},
+		{wording: "Model called undefined tool 'web_fetch()'", want: "web_fetch"},
+		{wording: "Model called undefined tool 'web fetch'", want: "web fetch"},
+	} {
+		name, nameRejected := toolOutputRejectedTool(tc.wording)
+		if !nameRejected {
+			t.Errorf("wording %q was not read as a rejected tool NAME", tc.wording)
+			continue
+		}
+		if name != tc.want {
+			t.Errorf("wording %q => name %q, want %q", tc.wording, name, tc.want)
+		}
+		// The rejection must also reach the repair path, or the turn still
+		// dies on it.
+		err := fmt.Errorf("[http://192.168.1.120:8080/v1/chat/completions] %w", &llm.UpstreamModelError{
+			Message: tc.wording,
+			Code:    "400",
+		})
+		if _, ok := toolOutputSchemaRejection(err); !ok {
+			t.Errorf("wording %q was not classified as a repairable tool-output rejection", tc.wording)
+		}
+		msg, ok := toolOutputCorrectionPrompt(err, []map[string]interface{}{webFetchToolDefForRepairTest()})
+		if !ok {
+			t.Errorf("wording %q produced no correction", tc.wording)
+			continue
+		}
+		if !strings.Contains(msg, "不需要改参数") {
+			t.Errorf("wording %q did not take the name branch: %q", tc.wording, msg)
+		}
+	}
+}
+
+// TestToolOutputUserFacingMessageSeparatesNameFromArguments pins the
+// user-facing sentence for an ARGUMENTS rejection. It used to say "the model
+// called a tool name the upstream does not accept" — the upstream had said
+// nothing of the kind — so an operator read the failure the wrong way round.
+func TestToolOutputUserFacingMessageSeparatesNameFromArguments(t *testing.T) {
+	err := fmt.Errorf("[http://192.168.1.120:8080/v1/chat/completions] %w", &llm.UpstreamModelError{
+		Message: "Tool 'Glob' arguments violate 'required' at / (invalid_tool_output)",
+		Code:    "invalid_tool_output",
+	})
+	msg, ok := toolOutputUserFacingMessage(err, []map[string]interface{}{globToolDefForRepairTest()})
+	if !ok {
+		t.Fatal("no user-facing message for an arguments rejection")
+	}
+	if !strings.Contains(msg, "参数未被上游接受") {
+		t.Fatalf("user-facing message %q must say the ARGUMENTS were rejected", msg)
+	}
+	if strings.Contains(msg, "上游不接受的工具名") {
+		t.Fatalf("user-facing message %q blames the tool NAME for an arguments rejection", msg)
+	}
+	// The upstream sentence stays in the message, so nothing is lost.
+	if !strings.Contains(msg, "arguments violate") {
+		t.Fatalf("user-facing message %q must keep the upstream sentence", msg)
+	}
+}
+
+// TestToolOutputUserFacingMessageKeepsNameRejectionWording pins the other
+// side of the same split: a NAME rejection still says the name was refused.
+func TestToolOutputUserFacingMessageKeepsNameRejectionWording(t *testing.T) {
+	err := fmt.Errorf("[http://192.168.1.120:8080/v1/chat/completions] %w", &llm.UpstreamModelError{
+		Message: "Model called undefined tool 'web_fetch.web_fetch' (invalid_tool_output)",
+		Code:    "invalid_tool_output",
+	})
+	msg, ok := toolOutputUserFacingMessage(err, []map[string]interface{}{webFetchToolDefForRepairTest()})
+	if !ok {
+		t.Fatal("no user-facing message for a name rejection")
+	}
+	if !strings.Contains(msg, "上游不接受的工具名") || !strings.Contains(msg, "web_fetch.web_fetch") {
+		t.Fatalf("user-facing message %q must blame the rejected tool NAME", msg)
+	}
+}
+
+// TestToolOutputRequestLevelDeclarationErrorIsNotAModelRejection pins that a
+// request-level declaration error is not the model's output. The upstream
+// said "Invalid parameter: 'tools[0].function.name': 'web_fetch'" — the
+// REQUEST carried a bad tool name — and treating it as a model-output
+// rejection made the host blame the model for its own declaration and list
+// the tool it had just named as one it offered.
+func TestToolOutputRequestLevelDeclarationErrorIsNotAModelRejection(t *testing.T) {
+	wording := "Invalid parameter: 'tools[0].function.name': 'web_fetch'"
+	// The marker may sit in the code even when the complaint is about the
+	// REQUEST's own tool declaration: the model's output was never reached,
+	// so a corrective round would only send it back to the same call.
+	for _, code := range []string{"400", "invalid_tool_output"} {
+		err := fmt.Errorf("[http://192.168.1.120:8080/v1/chat/completions] %w", &llm.UpstreamModelError{
+			Message: wording,
+			Code:    code,
+		})
+		if _, ok := toolOutputSchemaRejection(err); ok {
+			t.Fatalf("a request-level tool declaration error (code %q) must not be classified as a model-output rejection", code)
+		}
+		if _, ok := toolOutputCorrectionPrompt(err, []map[string]interface{}{webFetchToolDefForRepairTest()}); ok {
+			t.Fatalf("a request-level tool declaration error (code %q) must not produce a corrective round", code)
+		}
+	}
+}
+
+// TestToolOutputToolCallFunctionNameIsAModelRejection pins the other side:
+// the same field under tool_calls IS the model's output, so it must still be
+// classified and repaired.
+func TestToolOutputToolCallFunctionNameIsAModelRejection(t *testing.T) {
+	wording := "Invalid parameter: 'messages[0].tool_calls[0].function.name': 'web_fetch.web_fetch'. Please choose from: ['web_fetch']"
+	err := fmt.Errorf("[http://192.168.1.120:8080/v1/chat/completions] %w", &llm.UpstreamModelError{
+		Message: wording,
+		Code:    "400",
+	})
+	if _, ok := toolOutputSchemaRejection(err); !ok {
+		t.Fatal("a tool_calls function.name rejection must be classified as a model-output rejection")
+	}
+	name, nameRejected := toolOutputRejectedTool(wording)
+	if !nameRejected || name != "web_fetch.web_fetch" {
+		t.Fatalf("tool_calls function.name => (%q, %v), want the rejected name", name, nameRejected)
+	}
+}
+
+// TestToolOutputArgumentsComplaintForUndeclaredToolKeepsTheComplaint pins the
+// branch rule for a complaint that names a tool this request never declared.
+// "Tool 'web_fetch.web_fetch' arguments violate 'required'" blames the
+// ARGUMENTS, so the correction must not claim the upstream refused the NAME:
+// that contradicts the upstream and sends the model down the wrong path. It
+// carries both facts instead — the upstream's own complaint, and the fact
+// that this request never offered that tool, because fixing the arguments of
+// a tool the host cannot call only reproduces the rejected call.
+func TestToolOutputArgumentsComplaintForUndeclaredToolKeepsTheComplaint(t *testing.T) {
+	err := fmt.Errorf("[http://192.168.1.120:8080/v1/chat/completions] %w", &llm.UpstreamModelError{
+		Message: "Tool 'web_fetch.web_fetch' arguments violate 'required' at / (invalid_tool_output)",
+		Code:    "invalid_tool_output",
+	})
+	msg, ok := toolOutputCorrectionPrompt(err, []map[string]interface{}{webFetchToolDefForRepairTest()})
+	if !ok {
+		t.Fatal("no correction produced")
+	}
+	if !strings.Contains(msg, "web_fetch.web_fetch") {
+		t.Fatalf("correction %q must name the rejected tool", msg)
+	}
+	// The upstream blamed the arguments, so the correction must not tell the
+	// model that its arguments were fine.
+	if strings.Contains(msg, "不需要改参数") {
+		t.Fatalf("correction %q must not claim the arguments were fine", msg)
+	}
+	if !strings.Contains(msg, "arguments 不是该工具 JSON Schema") {
+		t.Fatalf("correction %q must keep the upstream's arguments complaint", msg)
+	}
+	// The tool is not one this request offered: the correction has to say so
+	// instead of asking the model to satisfy a schema it never saw.
+	if !strings.Contains(msg, "本次请求的 tools 列表里没有名为 web_fetch.web_fetch 的工具") {
+		t.Fatalf("correction %q must say the tool was never offered", msg)
+	}
+	if !strings.Contains(msg, "你要找的多半是 web_fetch") {
+		t.Fatalf("correction %q must suggest the tool this request offered", msg)
+	}
+	// The contradictory instruction — make the model satisfy the schema of a
+	// tool it was never offered — is exactly what made the old correction
+	// unusable.
+	if strings.Contains(msg, "补齐该工具声明的全部必填字段") {
+		t.Fatalf("correction %q asks the model to satisfy a schema of a tool it was never offered", msg)
+	}
+	// The operator sees the same fact in the failure receipt.
+	facing, ok := toolOutputUserFacingMessage(err, []map[string]interface{}{webFetchToolDefForRepairTest()})
+	if !ok {
+		t.Fatal("no user-facing message for the rejection")
+	}
+	if !strings.Contains(facing, "该工具不在本次请求实际提供的工具名中") {
+		t.Fatalf("user-facing message %q must say the tool was never offered", facing)
+	}
+}
+
+// TestToolOutputRegistrySentenceIsNotARejectedTool pins the narrow wording
+// set: "The tool registry was not found" complains about the registry, not
+// about a tool the model called. Reading it as a rejected tool name made the
+// host tell the model it had called a tool named "registry".
+func TestToolOutputRegistrySentenceIsNotARejectedTool(t *testing.T) {
+	wording := "The tool registry was not found"
+	name, nameRejected := toolOutputRejectedTool(wording)
+	if nameRejected {
+		t.Fatalf("wording %q was read as a rejected tool NAME (%q)", wording, name)
+	}
+	err := fmt.Errorf("[http://192.168.1.120:8080/v1/chat/completions] %w", &llm.UpstreamModelError{
+		Message: wording,
+		Code:    "400",
+	})
+	if _, ok := toolOutputSchemaRejection(err); ok {
+		t.Fatal("a registry sentence must not be classified as a model-output rejection")
+	}
+}
+
 func contentWithToolCallResponse(content, name, args string) map[string]interface{} {
 	resp := toolCallResponse(name, args)
 	choices := resp["choices"].([]map[string]interface{})

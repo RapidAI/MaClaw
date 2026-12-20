@@ -87,6 +87,13 @@ func openAIUpstreamErrorText(payload []byte) (string, string) {
 		if code != "" && !codeAlreadyShown(msg, code) {
 			msg += " (" + code + ")"
 		}
+		// The marker may sit at the TOP level while the error object keeps
+		// its own type. The error branch returns first, so without this the
+		// marker never reaches the message and every text-based classifier
+		// downstream reads the rejection as an ordinary failure.
+		if strings.EqualFold(probe.Type, toolOutputRejectionMarker) && !codeAlreadyShown(msg, probe.Type) {
+			msg += " (" + probe.Type + ")"
+		}
 		return msg, code
 	}
 	// Qoder rejections that never became an error frame: {"code","message"}
@@ -99,11 +106,11 @@ func openAIUpstreamErrorText(payload []byte) (string, string) {
 	if text == "" {
 		text = strings.TrimSpace(probe.Msg)
 	}
-	if code != "" && text != "" && len(bytes.TrimSpace(probe.Choices)) == 0 {
+	if code != "" && text != "" && jsonFieldAbsent(probe.Choices) {
 		return text + " (" + code + ")", code
 	}
 	// The same marker-in-type variant as the error-object shape above.
-	if text != "" && len(bytes.TrimSpace(probe.Choices)) == 0 &&
+	if text != "" && jsonFieldAbsent(probe.Choices) &&
 		strings.EqualFold(probe.Type, toolOutputRejectionMarker) && !codeAlreadyShown(text, probe.Type) {
 		return text + " (" + probe.Type + ")", code
 	}
@@ -150,6 +157,15 @@ func openAIErrorFieldText(raw json.RawMessage) (string, string) {
 		msg += " (" + probe.Type + ")"
 	}
 	return msg, code
+}
+
+// jsonFieldAbsent reports whether a JSON field carries no usable value: it
+// was missing, empty, or an explicit null. A gateway that answers a
+// rejected tool call with "choices":null is the same shape as one that
+// omits choices, and treating null as present hides the rejection.
+func jsonFieldAbsent(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) == 0 || bytes.Equal(raw, []byte("null"))
 }
 
 // jsonCodeText reads a JSON string or number code. A number must not fail the
@@ -1293,7 +1309,9 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 			}
 			continue
 		}
-		if len(chunk.Error) > 0 || (len(chunk.Code) > 0 && len(chunk.Choices) == 0 && (chunk.Message != "" || chunk.Msg != "")) {
+		if len(chunk.Error) > 0 ||
+			(len(chunk.Choices) == 0 && (chunk.Message != "" || chunk.Msg != "") &&
+				(len(chunk.Code) > 0 || strings.EqualFold(chunk.Type, toolOutputRejectionMarker))) {
 			if upstreamErr := upstreamModelErrorFromPayload(payload); upstreamErr != nil {
 				return nil, upstreamErr
 			}

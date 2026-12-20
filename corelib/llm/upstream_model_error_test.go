@@ -37,6 +37,39 @@ func TestParseSSEStreamKeepsOtherErrorTypesUntouched(t *testing.T) {
 	}
 }
 
+// TestParseSSEStreamSurfacesToolOutputMarkerFromTopLevelType pins the
+// gateway shape that carries the tool-output marker in the TOP-LEVEL type
+// while the error object keeps its own type. The error branch returns first,
+// so without the promotion the marker never reached the message and every
+// text-based classifier downstream read the rejection as an ordinary failure.
+func TestParseSSEStreamSurfacesToolOutputMarkerFromTopLevelType(t *testing.T) {
+	body := "data: {\"type\":\"invalid_tool_output\",\"error\":{\"message\":\"tool call rejected\",\"type\":\"invalid_request_error\"}}\n\n"
+	_, err := parseSSEStreamWithReasoning(strings.NewReader(body), nil, nil)
+	var upstream *UpstreamModelError
+	if !errors.As(err, &upstream) {
+		t.Fatalf("error = %v, want an upstream model error", err)
+	}
+	if !strings.Contains(upstream.Message, "invalid_tool_output") {
+		t.Fatalf("message = %q, want the tool-output marker", upstream.Message)
+	}
+}
+
+// TestParseSSEStreamSurfacesToolOutputMarkerWithNullChoices pins the shape
+// where the gateway sends an explicit null choices array. "choices":null is
+// an absent choices list, not a present one: treating null as present hid
+// the rejection entirely.
+func TestParseSSEStreamSurfacesToolOutputMarkerWithNullChoices(t *testing.T) {
+	body := "data: {\"choices\":null,\"message\":\"tool call rejected\",\"type\":\"invalid_tool_output\"}\n\n"
+	_, err := parseSSEStreamWithReasoning(strings.NewReader(body), nil, nil)
+	var upstream *UpstreamModelError
+	if !errors.As(err, &upstream) {
+		t.Fatalf("error = %v, want an upstream model error", err)
+	}
+	if !strings.Contains(upstream.Message, "invalid_tool_output") {
+		t.Fatalf("message = %q, want the tool-output marker", upstream.Message)
+	}
+}
+
 func TestParseSSEStreamSurfacesUpstreamErrorFrame(t *testing.T) {
 	body := "data: {\"error\":{\"message\":\"context length exceeded\",\"type\":\"upstream_error\"}}\n\n"
 	_, err := parseSSEStreamWithReasoning(strings.NewReader(body), nil, nil)
