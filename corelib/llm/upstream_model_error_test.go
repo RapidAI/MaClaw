@@ -70,6 +70,38 @@ func TestParseSSEStreamSurfacesToolOutputMarkerWithNullChoices(t *testing.T) {
 	}
 }
 
+// TestParseSSEStreamKeepsContentWhenTopLevelTypeIsNotAString pins the
+// tolerance the frame-level type needs. A gateway that sends "type" as an
+// object must not make the whole chunk fail to unmarshal: the chunk carries
+// the model's output, and a dropped frame loses the answer silently.
+func TestParseSSEStreamKeepsContentWhenTopLevelTypeIsNotAString(t *testing.T) {
+	body := "data: {\"type\":{\"unexpected\":true},\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"
+	var got strings.Builder
+	if _, err := parseSSEStreamWithReasoning(strings.NewReader(body), func(delta string) {
+		got.WriteString(delta)
+	}, nil); err != nil {
+		t.Fatalf("stream failed: %v", err)
+	}
+	if got.String() != "hello" {
+		t.Fatalf("content = %q, want the chunk to survive a non-string type", got.String())
+	}
+}
+
+// TestParseSSEStreamKeepsErrorMessageWhenErrorTypeIsNotAString pins the same
+// tolerance for the error object: a gateway that types the error as an
+// object must not make the upstream sentence disappear.
+func TestParseSSEStreamKeepsErrorMessageWhenErrorTypeIsNotAString(t *testing.T) {
+	body := "data: {\"error\":{\"message\":\"tool call rejected\",\"type\":{\"code\":1}}}\n\n"
+	_, err := parseSSEStreamWithReasoning(strings.NewReader(body), nil, nil)
+	var upstream *UpstreamModelError
+	if !errors.As(err, &upstream) {
+		t.Fatalf("error = %v, want an upstream model error", err)
+	}
+	if !strings.Contains(upstream.Message, "tool call rejected") {
+		t.Fatalf("message = %q, want the upstream sentence", upstream.Message)
+	}
+}
+
 func TestParseSSEStreamSurfacesUpstreamErrorFrame(t *testing.T) {
 	body := "data: {\"error\":{\"message\":\"context length exceeded\",\"type\":\"upstream_error\"}}\n\n"
 	_, err := parseSSEStreamWithReasoning(strings.NewReader(body), nil, nil)

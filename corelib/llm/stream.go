@@ -73,7 +73,7 @@ func openAIUpstreamErrorText(payload []byte) (string, string) {
 		Code    json.RawMessage `json:"code"`
 		Message string          `json:"message"`
 		Msg     string          `json:"msg"`
-		Type    string          `json:"type"`
+		Type    jsonString      `json:"type"`
 		Choices json.RawMessage `json:"choices"`
 		Error   json.RawMessage `json:"error"`
 	}
@@ -91,8 +91,8 @@ func openAIUpstreamErrorText(payload []byte) (string, string) {
 		// its own type. The error branch returns first, so without this the
 		// marker never reaches the message and every text-based classifier
 		// downstream reads the rejection as an ordinary failure.
-		if strings.EqualFold(probe.Type, toolOutputRejectionMarker) && !codeAlreadyShown(msg, probe.Type) {
-			msg += " (" + probe.Type + ")"
+		if strings.EqualFold(string(probe.Type), toolOutputRejectionMarker) && !codeAlreadyShown(msg, string(probe.Type)) {
+			msg += " (" + string(probe.Type) + ")"
 		}
 		return msg, code
 	}
@@ -111,8 +111,8 @@ func openAIUpstreamErrorText(payload []byte) (string, string) {
 	}
 	// The same marker-in-type variant as the error-object shape above.
 	if text != "" && jsonFieldAbsent(probe.Choices) &&
-		strings.EqualFold(probe.Type, toolOutputRejectionMarker) && !codeAlreadyShown(text, probe.Type) {
-		return text + " (" + probe.Type + ")", code
+		strings.EqualFold(string(probe.Type), toolOutputRejectionMarker) && !codeAlreadyShown(text, string(probe.Type)) {
+		return text + " (" + string(probe.Type) + ")", code
 	}
 	return "", ""
 }
@@ -133,7 +133,7 @@ func openAIErrorFieldText(raw json.RawMessage) (string, string) {
 		Message string          `json:"message"`
 		Msg     string          `json:"msg"`
 		Code    json.RawMessage `json:"code"`
-		Type    string          `json:"type"`
+		Type    jsonString      `json:"type"`
 	}
 	if json.Unmarshal(raw, &probe) != nil {
 		return "", ""
@@ -153,10 +153,33 @@ func openAIErrorFieldText(raw json.RawMessage) (string, string) {
 	// the code. Put it in the message so every text-based classifier sees the
 	// marker the code-based path would have provided. Only this one marker is
 	// promoted: the code slot keeps its meaning for every other error class.
-	if strings.EqualFold(probe.Type, toolOutputRejectionMarker) && !codeAlreadyShown(msg, probe.Type) {
-		msg += " (" + probe.Type + ")"
+	if strings.EqualFold(string(probe.Type), toolOutputRejectionMarker) && !codeAlreadyShown(msg, string(probe.Type)) {
+		msg += " (" + string(probe.Type) + ")"
 	}
 	return msg, code
+}
+
+// jsonString is a JSON string field that tolerates any other JSON value.
+//
+// The frame-level "type" is the field the tool-output marker rides on, and a
+// gateway that sends it as an object or an array must not make the whole
+// payload fail to unmarshal: a failed unmarshal drops the frame, and with it
+// the model's output or the upstream's error sentence.
+type jsonString string
+
+func (s *jsonString) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '"' {
+		*s = ""
+		return nil
+	}
+	var v string
+	if err := json.Unmarshal(trimmed, &v); err != nil {
+		*s = ""
+		return nil
+	}
+	*s = jsonString(v)
+	return nil
 }
 
 // jsonFieldAbsent reports whether a JSON field carries no usable value: it
@@ -1311,7 +1334,7 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 		}
 		if len(chunk.Error) > 0 ||
 			(len(chunk.Choices) == 0 && (chunk.Message != "" || chunk.Msg != "") &&
-				(len(chunk.Code) > 0 || strings.EqualFold(chunk.Type, toolOutputRejectionMarker))) {
+				(len(chunk.Code) > 0 || strings.EqualFold(string(chunk.Type), toolOutputRejectionMarker))) {
 			if upstreamErr := upstreamModelErrorFromPayload(payload); upstreamErr != nil {
 				return nil, upstreamErr
 			}
