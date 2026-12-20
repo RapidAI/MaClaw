@@ -70,6 +70,14 @@ func TestHandleGoalCreateRemoteUnarmedDefersContinuation(t *testing.T) {
 	if g == nil || g.Objective != "ship feature" || g.Status != goal.StatusFailed {
 		t.Fatalf("goal should be stored as failed: %+v", g)
 	}
+	// The reply keeps the 目标失败 prefix, but the stored verdict must not
+	// repeat it: the checklist card and closeout report add that prefix.
+	if !strings.HasPrefix(resp.Error, "目标失败：") {
+		t.Fatalf("reply = %q", resp.Error)
+	}
+	if strings.HasPrefix(strings.TrimSpace(g.Summary), "目标失败") || strings.HasPrefix(strings.TrimSpace(g.LastFailure), "目标失败") {
+		t.Fatalf("stored failure verdict repeated the prefix: %+v", g)
+	}
 }
 
 func TestHandleGoalCreateReleasesOldWaitingQuestion(t *testing.T) {

@@ -318,10 +318,13 @@ func (h *IMMessageHandler) handleGoalCreate(msg IMUserMessage, objective string)
 	if h.isPureCodingWorkbenchSession(userID) && !h.remoteCodingSSHEnginePending(userID) {
 		mem := h.getStickyCodingWorkbenchMemory(userID)
 		if strings.TrimSpace(mem.Kind) == "remote" {
+			// Store the reason without the "目标失败：" prefix: the checklist card
+			// and closeout report add that prefix themselves, and a prefixed
+			// summary was rendered as "目标失败：目标失败：…".
 			reason := askUserHintPick(h.imUILang(),
-				"Goal failed: the remote SSH is not connected. Reconnect the remote coding environment, then send /goal again.",
-				"目标失败：远程 SSH 未连接。请先重连远程编程环境，再重新发送 /goal。",
-				"目標失敗：遠端 SSH 未連接。請先重連遠端编程環境，再重新發送 /goal。")
+				"the remote SSH is not connected. Reconnect the remote coding environment, then send /goal again.",
+				"远程 SSH 未连接。请先重连远程编程环境，再重新发送 /goal。",
+				"遠端 SSH 未連接。請先重連遠端編程環境，再重新發送 /goal。")
 			store.UpdateStatus(writeID, g.GoalID, goal.StatusFailed, reason)
 			if h.app != nil && h.app.goalContinuation != nil {
 				h.app.cancelGoalBarTimers(writeID)
@@ -329,7 +332,8 @@ func (h *IMMessageHandler) handleGoalCreate(msg IMUserMessage, objective string)
 					h.app.goalContinuation.emitGoalStateChanged(writeID, updated)
 				}
 			}
-			return &IMAgentResponse{Error: reason}
+			prefix := askUserHintPick(h.imUILang(), "Goal failed: ", "目标失败：", "目標失敗：")
+			return &IMAgentResponse{Error: prefix + reason}
 		}
 	}
 

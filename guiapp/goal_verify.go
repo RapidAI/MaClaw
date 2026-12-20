@@ -152,6 +152,12 @@ func (h *IMMessageHandler) enterGoalVerifyPhase(userID string, g *goal.Goal, dec
 	if h.app != nil && h.app.goalContinuation != nil {
 		if updated := store.Get(userID); updated != nil {
 			h.app.goalContinuation.emitGoalStateChanged(userID, updated)
+			// Exhausting the verifying rounds stopped the goal mid-turn: the
+			// post-loop announce never sees a terminal goal, so the transcript
+			// closeout row is emitted at the transition, like complete/fail.
+			if outcome.Status == goal.StatusFailed {
+				h.app.goalContinuation.emitGoalNotice(userID, goalFailureReport(updated, updated.Summary, h.imUILang()), true)
+			}
 		}
 	}
 	return outcome.Message

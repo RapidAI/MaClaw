@@ -1186,6 +1186,41 @@ func TestBuildGoalExecutePromptCarriesFailureVerdict(t *testing.T) {
 	}
 }
 
+// TestFailureVerdictReachesPlanAndVerifyPrompts pins the failure verdict on
+// every continued phase, not only execute: a failed goal that is continued
+// before a plan exists (plan phase) or while the host is asking for a verify
+// fix must read the same reason and the same way out.
+func TestFailureVerdictReachesPlanAndVerifyPrompts(t *testing.T) {
+	store := goal.NewStore("")
+	g, err := store.Set("user", "做游戏")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reason = "验收未过：蓝本里没有 rune-math"
+	store.UpdateStatus("user", g.GoalID, goal.StatusFailed, reason)
+	if !store.ReleaseForContinue("user", g.GoalID) {
+		t.Fatal("failed goal should continue")
+	}
+	if prompt := buildGoalPlanPrompt(store.Get("user")); !strings.Contains(prompt, "最近一次失败结论") || !strings.Contains(prompt, reason) {
+		t.Fatalf("plan prompt lost the failure verdict: %s", prompt)
+	}
+	if err := store.SavePlan("user", g.GoalID, "交付游戏", []goal.Step{{Title: "骨架"}}, []string{"能玩"}); err != nil {
+		t.Fatal(err)
+	}
+	// A new plan answers the earlier failure; seed the verify-phase failure
+	// the continuation actually sees after the host rejects a completion.
+	store.UpdateStatus("user", g.GoalID, goal.StatusFailed, reason)
+	if !store.ReleaseForContinue("user", g.GoalID) {
+		t.Fatal("goal should continue again")
+	}
+	if !store.SetPhase("user", g.GoalID, goal.PhaseVerify) {
+		t.Fatal("goal did not enter the verify phase")
+	}
+	if prompt := buildGoalVerifyPrompt(store.Get("user")); !strings.Contains(prompt, "最近一次失败结论") || !strings.Contains(prompt, reason) {
+		t.Fatalf("verify prompt lost the failure verdict: %s", prompt)
+	}
+}
+
 func TestLateRetryableTurnErrorDoesNotReplaceSuccessor(t *testing.T) {
 	userID := "goal-late-retry"
 	store := goal.NewStore("")

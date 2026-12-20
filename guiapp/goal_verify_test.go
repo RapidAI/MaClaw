@@ -609,6 +609,50 @@ func TestGoalVerificationBudgetExhaustionIsNotAFailure(t *testing.T) {
 	}
 }
 
+// TestGoalVerifyExhaustionEmitsFailureCloseout pins the exhausted-rounds
+// closeout: the host stops the goal mid-turn, so the transcript gets the same
+// error notice row the complete/fail tool paths emit, with the verdict the
+// model and the checklist record share.
+func TestGoalVerifyExhaustionEmitsFailureCloseout(t *testing.T) {
+	app, store, engine := newGoalBarApp(t)
+	const userID = "desktop-user"
+	h := app.imHandler
+	t.Cleanup(func() { h.clearStickyCodingWorkbenchMemory(userID) })
+	dir := t.TempDir()
+	goalWithVerificationPlan(t, h, userID, dir, "exit 1")
+
+	var notices []struct {
+		text    string
+		asError bool
+	}
+	engine.noticeObserver = func(_, text string, asError bool) {
+		notices = append(notices, struct {
+			text    string
+			asError bool
+		}{text, asError})
+	}
+
+	var out string
+	for round := 1; round <= goal.MaxVerifyRounds+1; round++ {
+		out = h.goalCompleteForUser(userID, map[string]interface{}{"summary": "构建通过"})
+	}
+	if !strings.Contains(out, goal.VerifyRoundsExhaustedNotice) {
+		t.Fatalf("exhausted rounds reply = %q", out)
+	}
+	stored := store.Get(userID)
+	if stored == nil || stored.Status != goal.StatusFailed || !strings.Contains(stored.LastFailure, "宿主核验连续") {
+		t.Fatalf("stored = %+v", stored)
+	}
+	if len(notices) != 1 || !notices[0].asError {
+		t.Fatalf("exhausted verify should emit exactly one error closeout: %+v", notices)
+	}
+	for _, want := range []string{"Goal failed", "让构建通过", "宿主核验连续"} {
+		if !strings.Contains(notices[0].text, want) {
+			t.Fatalf("closeout text missing %q: %q", want, notices[0].text)
+		}
+	}
+}
+
 func TestSanitizeGoalVerifyTextDropsControlCharacters(t *testing.T) {
 	got := sanitizeGoalVerifyText("a\u0000b\nc\td")
 	if strings.ContainsAny(got, "\x00\n\t") {
