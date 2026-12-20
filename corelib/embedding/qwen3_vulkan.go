@@ -132,9 +132,28 @@ func (q *Qwen3Embedder) initVulkan() bool {
 			}
 		}
 	}
+	// The probe is serialised process-wide and its verdict is cached: see
+	// vulkan_probe.go for the measured cost and the reason. A test hook that
+	// deliberately corrupts the probe output must always see a real probe,
+	// and the verdict it produces must never be cached.
+	key := vulkanModelKey(q)
+	hooked := qwen3VKProbeHook != nil
+	vkProbeMu.Lock()
+	defer vkProbeMu.Unlock()
+	if !hooked {
+		if v, ok := vkProbeCache[key]; ok {
+			q.setGPUReason(v.reason)
+			q.setGPUGate(v.gate)
+			return false
+		}
+	}
+	vkProbeRuns++
 	g, err := newQwen3VKGPU(q)
 	if err != nil {
 		q.setGPUReason(err.Error())
+		if !hooked {
+			vkProbeCache[key] = vulkanVerdict{reason: err.Error()}
+		}
 		return false
 	}
 	// One probe covers both gates: the same timed rounds produce the vectors
@@ -148,6 +167,9 @@ func (q *Qwen3Embedder) initVulkan() bool {
 	if err != nil {
 		g.release()
 		q.setGPUReason("probe: " + err.Error())
+		if !hooked {
+			vkProbeCache[key] = vulkanVerdict{reason: q.GPUReason()}
+		}
 		return false
 	}
 	// Correctness before speed: a fast backend that computes the wrong vector
@@ -159,6 +181,9 @@ func (q *Qwen3Embedder) initVulkan() bool {
 			Reason: fmt.Sprintf("numeric check: worst cos %.6f", minCos)})
 		q.setGPUReason(fmt.Sprintf("numeric check: worst cos %.6f < %.4f (probe text %d)",
 			minCos, qwen3VKSelfCheckMinCos, worst))
+		if !hooked {
+			vkProbeCache[key] = vulkanVerdict{reason: q.GPUReason(), gate: q.GPUGateInfo()}
+		}
 		log.Printf("qwen3: Vulkan disabled — %s", q.GPUReason())
 		return false
 	}
@@ -169,6 +194,9 @@ func (q *Qwen3Embedder) initVulkan() bool {
 			Reason: fmt.Sprintf("gpu too slow: %.2fx", ratio)})
 		q.setGPUReason(fmt.Sprintf("gpu too slow: %.2fx of CPU (need %.2fx); cpu %.1fms, vulkan %.1fms",
 			ratio, qwen3VKMinSpeedRatio(), ms(cpuDur), ms(gpuDur)))
+		if !hooked {
+			vkProbeCache[key] = vulkanVerdict{reason: q.GPUReason(), gate: q.GPUGateInfo()}
+		}
 		log.Printf("qwen3: Vulkan disabled — %s", q.GPUReason())
 		return false
 	}

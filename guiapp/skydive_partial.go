@@ -287,12 +287,13 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 	defer skydiveEndActor(actorGen, cancel)
 	observeGen := skydiveMarkWakeObserved()
 	beat := &skydiveBeat{
-		epoch:      epoch,
-		actorGen:   actorGen,
-		observeGen: observeGen,
-		source:     skydiveSourcePartial,
-		ownsChat:   true,
-		text:       text,
+		epoch:          epoch,
+		actorGen:       actorGen,
+		observeGen:     observeGen,
+		source:         skydiveSourcePartial,
+		ownsChat:       true,
+		text:           text,
+		foregroundRoot: skydiveForegroundRoot(),
 	}
 	call, err := skydiveCallModel(beat, ctx, a, skydiveSourcePartial, skydivePartialPrompt(), skydiveUntrustedObserve(observed)+"\n"+text, image, visionW, visionH)
 	if err != nil {
@@ -336,6 +337,11 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 func (a *App) SkydiveFinishUtterance(text string) error {
 	text = strings.TrimSpace(text)
 	if skydiveHandleStopPhraseGo(a, text) || skydiveHandleCancelMarkPhraseGo(text) {
+		return nil
+	}
+	// A14: a confirm/cancel phrase while an action is parked releases or
+	// drops it instead of starting a fresh voice decision.
+	if skydiveHandleConfirmPhraseGo(a, text) {
 		return nil
 	}
 	// A6: computed before the lock, because the match reads the scroll

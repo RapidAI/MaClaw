@@ -156,6 +156,15 @@ const (
 	// order randomized per block): the dispatch is not the cost that
 	// matters, the latency of SEEING the job is.
 	//
+	// The poll also starts with a tail/head pre-check, and that stays too.
+	// Dropping it (pop() alone, two fewer contended cache-line loads per
+	// iteration) was measured with the arm order randomized per block: 48
+	// paired blocks gave -0.99% on a 24-text batch (30 of 48 pairs
+	// faster) and -0.30% on a single text (25 of 48), and a second,
+	// batch-only run of 40 blocks came out at +0.27% (19 of 40 faster).
+	// The sign flips between runs, so the effect is noise: the spin cost
+	// is real but it is not what the forward waits on.
+	//
 	// Note for the next measurement: this host's time.Now() cannot
 	// resolve intervals below about 100us (400 trivial deltas read 0,
 	// and a 20000-iteration busy loop reads 0.00us), so every number

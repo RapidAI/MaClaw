@@ -348,8 +348,12 @@ func skydiveWorkSetShown(shown bool) bool {
 	return true
 }
 
-// centerSkydiveWorkWindowOverMain re-centers the card over the main window's
-// current rect. Both windows report DIP, so no DPI conversion is needed.
+// centerSkydiveWorkWindowOverMain re-centers the card over the ENTIRE main
+// window's rect — the whole GUI window, not the central content column.
+// Both windows report DIP, so no DPI conversion is needed. The card size is
+// the configured constant: nothing ever resizes the card window, and a
+// Size() read on a never-shown window is not a reliable input for the first
+// show's placement.
 func centerSkydiveWorkWindowOverMain() {
 	skydiveWorkMu.Lock()
 	win := skydiveWorkWin
@@ -368,19 +372,10 @@ func centerSkydiveWorkWindowOverMain() {
 	}
 	mx, my := mainWin.Position()
 	mw, mh := mainWin.Size()
-	cw, ch := win.Size()
-	// Before the first layout Size can report zero; the configured card
-	// size is what the window will get.
-	if cw <= 0 {
-		cw = skydiveWorkCardWidth
-	}
-	if ch <= 0 {
-		ch = skydiveWorkCardHeight
-	}
 	if mw <= 0 || mh <= 0 {
 		return
 	}
-	x, y := skydiveWorkOrigin(mx, my, mw, mh, cw, ch)
+	x, y := skydiveWorkOrigin(mx, my, mw, mh, skydiveWorkCardWidth, skydiveWorkCardHeight)
 	win.SetPosition(x, y)
 }
 

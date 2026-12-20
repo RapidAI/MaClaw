@@ -311,9 +311,10 @@ func (q *Qwen3Embedder) ApplyAccel(enabled bool) {
 		return
 	}
 	// Re-run the same chain the loader used: NPU, then the platform GPU, then
-	// CPU SIMD (device_select.go). The cached NPU verdict is dropped first: the
+	// CPU SIMD (device_select.go). The cached verdicts are dropped first: the
 	// toggle being switched on is the user's way to retry after a driver update.
 	ResetNPUProbe()
+	ResetVulkanProbe()
 	q.initBackends()
 	// Close may have run while the backend was being built; it would have
 	// swapped an empty slot, so release anything we just created.

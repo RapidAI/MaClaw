@@ -102,6 +102,8 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveRT.goal = ""
 		skydiveRT.taskActive = false
 		skydiveRT.actionCount = 0
+		skydiveRT.lastModelImageAt = time.Time{}
+		skydiveRT.lastModelImageHash = ""
 		skydiveRT.lastLocalScrollDX = 0
 		skydiveRT.lastLocalScrollDY = 0
 		skydiveRT.lastLocalScrollAt = time.Time{}

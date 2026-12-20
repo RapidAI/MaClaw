@@ -750,6 +750,10 @@ export function SkydiveTranscribePCMEarly(pcmBase64, sampleRate, reqId) {
   return window['go']['main']['App']['SkydiveTranscribePCMEarly'](pcmBase64, sampleRate, reqId);
 }
 
+export function SkydiveReportVoiceMetric(endpointSource, decodeCount, decodeMs, decodeAudioSec, onsetAt, firstCaptionMs) {
+  return window['go']['main']['App']['SkydiveReportVoiceMetric'](endpointSource, decodeCount, decodeMs, decodeAudioSec, onsetAt, firstCaptionMs);
+}
+
 export function SkydivePartialConfig() {
   return window['go']['main']['App']['SkydivePartialConfig']();
 }

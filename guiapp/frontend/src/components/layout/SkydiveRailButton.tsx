@@ -5,6 +5,7 @@ import { getActiveSessionKey } from '../ai/useAIAssistant';
 import { startSkydivePartialCapture } from '../ai/skydivePartialClock';
 import { setSkydiveHoldsMicrophone, voiceInputBusy } from '../ai/useVoiceInput';
 import { SkydiveMark } from './SidebarNavIcons';
+import { SkydiveDiagnosticsPanel } from '../skydive/SkydiveDiagnosticsPanel';
 import { appendSkydiveWaveLevel, SkydiveWaveform } from './SkydiveWaveform';
 import { Z } from '../ui/zIndex';
 import { SIDEBAR_NAV_RAIL_WIDTH } from './sidebarLayout';
@@ -578,6 +579,7 @@ export function SkydiveRailButton() {
                             )}
                         </>
                     )}
+                    <SkydiveDiagnosticsPanel />
                     {renderError()}
                     {!pressed && phase !== 'arming' && lastError && (
                         <div role="alert" className="skydive-panel__error" data-testid="skydive-panel-last-error">

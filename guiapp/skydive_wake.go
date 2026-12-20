@@ -42,6 +42,12 @@ type skydiveBeat struct {
 	source     string
 	ownsChat   bool
 	text       string
+	// A13: top-level window observed for this beat; 0 when unknown.
+	foregroundRoot uintptr
+	// A14: confirmed marks a beat re-submitted after the operator's voice
+	// confirmation released a parked action; the confirm gate skips it so
+	// the release cannot re-park forever.
+	confirmed bool
 }
 
 // bound reports that the beat carries a concrete arm epoch. Unit tests that
@@ -172,12 +178,20 @@ var skydiveLLMConfig = func(a *App) corelib.MaclawLLMConfig {
 // The playbook is already in the prompt. Tests replace it. A missing model
 // configuration or a nil response is an explicit error so the failure
 // counter and backoff see it instead of spinning on "none".
-var skydiveAskModelProd = func(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int) (skydiveToolCall, error) {
+// skydiveAskModelRequest is the production request behind the action-model
+// seams. A non-empty reference attaches a second, referenceOnly image.
+func skydiveAskModelRequest(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int, reference string) (skydiveToolCall, error) {
 	cfg := skydiveLLMConfig(a)
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return skydiveToolCall{}, errSkydiveModelNotConfigured
 	}
-	messages, drop := skydiveModelMessages(prompt, observeText, image, visionW, visionH)
+	var messages []interface{}
+	var drop string
+	if reference != "" {
+		messages, drop = skydiveModelMessagesWithReference(prompt, observeText, image, visionW, visionH, reference)
+	} else {
+		messages, drop = skydiveModelMessages(prompt, observeText, image, visionW, visionH)
+	}
 	skydiveRecordImageDrop(drop)
 	callCtx, cancel := context.WithTimeout(ctx, skydiveModelTimeoutWake)
 	defer cancel()
@@ -189,6 +203,17 @@ var skydiveAskModelProd = func(ctx context.Context, a *App, prompt, observeText,
 		return skydiveToolCall{}, errSkydiveEmptyResponse
 	}
 	return skydiveParseAction(resp.Content), nil
+}
+
+var skydiveAskModelProd = func(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int) (skydiveToolCall, error) {
+	return skydiveAskModelRequest(ctx, a, prompt, observeText, image, visionW, visionH, "")
+}
+
+// skydiveAskModelWithReference is the A5 seam: same request as
+// skydiveAskModel, plus the previous beat's image as a referenceOnly
+// second image. Tests replace it to observe attachment without a model.
+var skydiveAskModelWithReference = func(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int, reference string) (skydiveToolCall, error) {
+	return skydiveAskModelRequest(ctx, a, prompt, observeText, image, visionW, visionH, reference)
 }
 
 // skydiveAskModel is the action-model seam. Tests replace it.
@@ -748,6 +773,20 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 		skydiveTakeoverHandle(takeoverReason)
 		return "", false, false, takeoverReason
 	}
+	// A13: a coordinate action must still land on the observed window.
+	if !skydiveScopeCheck(beat, call) {
+		return "", false, false, skydiveReasonWindowChanged
+	}
+	// A14: voice-source grading: destructive typed input is denied,
+	// Enter/delete keys park until the operator confirms by voice.
+	switch skydiveConfirmGate(beat, call) {
+	case "deny":
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "commit", Reason: skydiveReasonDestructive, Tool: call.Tool})
+		return "", false, false, skydiveReasonDestructive
+	case "confirm":
+		skydiveParkPendingConfirm(call, sig)
+		return "", false, false, skydiveReasonConfirmPending
+	}
 	// Register the key codes this action presses so the human-input probe
 	// does not read Skydive's own keystrokes as a takeover.
 	injectedKeys := skydiveInjectedKeyCodesFor(call)
@@ -856,7 +895,20 @@ func skydiveCallModel(beat *skydiveBeat, parent context.Context, a *App, source,
 	defer cancel()
 	skydiveRecordImageDrop("")
 	started := skydiveNowFn()
-	call, err := skydiveAskModel(ctx, a, prompt, observeText, image, visionW, visionH)
+	// A5: attach the previous beat's image as a referenceOnly frame when
+	// its fingerprint still matches the shared slot and it is fresh. The
+	// current image becomes the next reference candidate either way.
+	reference := skydiveReferenceFrame(image)
+	if image != "" {
+		skydiveNoteModelImageSent(image)
+	}
+	var call skydiveToolCall
+	var err error
+	if reference != "" {
+		call, err = skydiveAskModelWithReference(ctx, a, prompt, observeText, image, visionW, visionH, reference)
+	} else {
+		call, err = skydiveAskModel(ctx, a, prompt, observeText, image, visionW, visionH)
+	}
 	elapsed := skydiveNowFn().Sub(started)
 	if elapsed < 0 {
 		elapsed = 0
@@ -1112,12 +1164,13 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 	defer skydiveEndActor(actorGen, cancel)
 	observeGen := skydiveMarkWakeObserved()
 	beat := &skydiveBeat{
-		epoch:      epoch,
-		actorGen:   actorGen,
-		observeGen: observeGen,
-		source:     skydiveSourceVoice,
-		ownsChat:   true,
-		text:       text,
+		epoch:          epoch,
+		actorGen:       actorGen,
+		observeGen:     observeGen,
+		source:         skydiveSourceVoice,
+		ownsChat:       true,
+		text:           text,
+		foregroundRoot: skydiveForegroundRoot(),
 	}
 	call, err := skydiveCallModel(beat, ctx, a, skydiveSourceVoice, skydiveVoicePrompt(text), skydiveUntrustedObserve(observed), image, visionW, visionH)
 	if err != nil {
@@ -1372,11 +1425,12 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 	defer skydiveEndActor(actorGen, cancel)
 	observeGen := skydiveMarkWakeObserved()
 	beat := &skydiveBeat{
-		epoch:      epoch,
-		actorGen:   actorGen,
-		observeGen: observeGen,
-		source:     skydiveSourceWake,
-		ownsChat:   true,
+		epoch:          epoch,
+		actorGen:       actorGen,
+		observeGen:     observeGen,
+		source:         skydiveSourceWake,
+		ownsChat:       true,
+		foregroundRoot: skydiveForegroundRoot(),
 	}
 	call, err := skydiveCallModel(beat, ctx, a, skydiveSourceWake, skydiveWakePrompt(), skydiveUntrustedObserve(observed), image, visionW, visionH)
 	if err != nil {

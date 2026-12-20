@@ -143,8 +143,28 @@ func skydiveTakeoverEnvInt(name string, def int) int {
 
 // skydiveTakeoverMovePx is the pointer travel that counts as the operator
 // taking over. It is calibrated in logical pixels (§6.2 of the plan).
+// skydiveTakeoverMode names the A12 execution tier. Only environment
+// variables preset it (no new Go config field): autonomous tolerates
+// larger pointer drift (16px, upstream controller), sensitive trips on
+// small drift (5px), and anything else keeps the 8px default. An
+// explicit MACLAW_SKYDIVE_TAKEOVER_MOVE always wins over the mode.
+func skydiveTakeoverMode() string {
+	return strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_TAKEOVER_MODE")))
+}
+
 func skydiveTakeoverMovePx() int {
-	return skydiveTakeoverEnvInt("MACLAW_SKYDIVE_TAKEOVER_MOVE", skydiveTakeoverDefaultMovePx)
+	if raw := strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_TAKEOVER_MOVE")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	switch skydiveTakeoverMode() {
+	case "autonomous":
+		return 16
+	case "sensitive":
+		return 5
+	}
+	return skydiveTakeoverDefaultMovePx
 }
 
 // skydiveTakeoverPauseSeconds is how long a hard takeover pauses the session.

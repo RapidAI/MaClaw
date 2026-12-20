@@ -70,6 +70,9 @@ const (
 	skydiveReasonTakeover       = "human_takeover"
 	skydiveReasonPointerMoved   = "pointer_moved"
 	skydiveReasonNoEffect       = "no_visible_effect"
+	skydiveReasonWindowChanged  = "window_changed"
+	skydiveReasonConfirmPending = "confirm_pending"
+	skydiveReasonDestructive    = "destructive_denied"
 )
 
 var errSkydiveSecurityWindow = errors.New("skydive: security window")
@@ -207,6 +210,12 @@ type skydiveRuntime struct {
 	goal        string
 	taskActive  bool
 	actionCount int
+	// A5: fingerprint and time of the last image Skydive itself sent to
+	// the model. The picture stays in globalComputerUse.lastModelImage;
+	// only this metadata is skydive's. Disarm clears the metadata, never
+	// the picture (snap/restore owns it).
+	lastModelImageAt   time.Time
+	lastModelImageHash string
 	// A6: the last successful local scroll, reusable by contextual repeats
 	// for skydiveLocalScrollMemory. Cleared on Arm, Disarm and by any other
 	// local command.
@@ -274,6 +283,10 @@ type skydiveRuntime struct {
 
 	// Soft pause (C4a): armed stays true, decisions are dropped.
 	pausedUntil time.Time
+
+	// A14: a voice action parked for confirmation (Enter/delete keys).
+	// Consumed by a confirm phrase or dropped on expiry.
+	pendingConfirm *skydivePendingConfirm
 
 	// A1 human takeover: consecutive hard takeovers, and the pointer
 	// anchor the displacement check compares against. The anchor is the
@@ -695,6 +708,8 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.goal = ""
 	skydiveRT.taskActive = false
 	skydiveRT.actionCount = 0
+	skydiveRT.lastModelImageAt = time.Time{}
+	skydiveRT.lastModelImageHash = ""
 	skydiveRT.lastLocalScrollDX = 0
 	skydiveRT.lastLocalScrollDY = 0
 	skydiveRT.lastLocalScrollAt = time.Time{}
@@ -729,6 +744,7 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.lastDiffRatio = 0
 	skydiveResetMemoryLocked()
 	skydiveRT.pausedUntil = time.Time{}
+	skydiveRT.pendingConfirm = nil
 	skydiveRT.takeoverStreak = 0
 	skydiveRT.pointerBaseSet = false
 	skydiveActingUntil.Store(0)
@@ -766,6 +782,8 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.goal = ""
 	skydiveRT.taskActive = false
 	skydiveRT.actionCount = 0
+	skydiveRT.lastModelImageAt = time.Time{}
+	skydiveRT.lastModelImageHash = ""
 	skydiveRT.lastLocalScrollDX = 0
 	skydiveRT.lastLocalScrollDY = 0
 	skydiveRT.lastLocalScrollAt = time.Time{}
@@ -786,6 +804,7 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.lastDiffRatio = 0
 	skydiveResetMemoryLocked()
 	skydiveRT.pausedUntil = time.Time{}
+	skydiveRT.pendingConfirm = nil
 	skydiveRT.takeoverStreak = 0
 	skydiveRT.pointerBaseSet = false
 	skydivePartialReqSeq.Store(0)

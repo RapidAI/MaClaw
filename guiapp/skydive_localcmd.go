@@ -279,6 +279,7 @@ func skydiveRunLocalDecision(a *App, epoch uint64, text string, call skydiveTool
 		source:     source,
 		ownsChat:   true,
 		text:       text,
+		foregroundRoot: skydiveForegroundRoot(),
 	}
 	if !beat.commitAllowed() {
 		return

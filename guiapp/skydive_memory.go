@@ -20,7 +20,11 @@ import (
 // carries structured fields.
 
 const (
-	skydiveRecentBeatsMax         = 6
+	// Storage keeps 12 beats so the prompt can degrade older ones to a
+	// tool-name summary instead of dropping them outright (A9). Only the
+	// newest skydiveRecentBeatsPromptMax beats are shown in full.
+	skydiveRecentBeatsMax         = 12
+	skydiveRecentBeatsPromptMax   = 6
 	skydiveRecentSigsMax          = 6
 	skydiveRecentBeatTextMaxRunes = 80
 	skydiveRecentBeatsPromptRunes = 360
@@ -64,16 +68,16 @@ type skydiveDiagEntry struct {
 	// milliseconds (the front-end performance clock) and must never be
 	// mixed with the absolute TS of the other fields.
 	Actions        int     `json:"actions,omitempty"`
-	Effect         string   `json:"effect,omitempty"`
-	LocalHit       bool     `json:"local_hit,omitempty"`
-	HumanIdleMs    int64    `json:"human_idle_ms,omitempty"`
-	Disposition    string   `json:"disposition,omitempty"`
-	OnsetAt        int64    `json:"onset_at,omitempty"`
-	FirstCaptionMs int64    `json:"first_caption_ms,omitempty"`
-	EndpointSource string   `json:"endpoint_source,omitempty"`
-	DecodeCount    int      `json:"decode_count,omitempty"`
-	DecodeMs       int64    `json:"decode_ms,omitempty"`
-	DecodeAudioSec float64  `json:"decode_audio_sec,omitempty"`
+	Effect         string  `json:"effect,omitempty"`
+	LocalHit       bool    `json:"local_hit,omitempty"`
+	HumanIdleMs    int64   `json:"human_idle_ms,omitempty"`
+	Disposition    string  `json:"disposition,omitempty"`
+	OnsetAt        int64   `json:"onset_at,omitempty"`
+	FirstCaptionMs int64   `json:"first_caption_ms,omitempty"`
+	EndpointSource string  `json:"endpoint_source,omitempty"`
+	DecodeCount    int     `json:"decode_count,omitempty"`
+	DecodeMs       int64   `json:"decode_ms,omitempty"`
+	DecodeAudioSec float64 `json:"decode_audio_sec,omitempty"`
 }
 
 // skydiveRectString renders a nonzero changed rect as "x,y,w,h" for the
@@ -271,17 +275,58 @@ func skydiveRecentBeatLine(i int, rec skydiveBeatRecord) string {
 	return skydiveTruncateRunes(b.String(), 76)
 }
 
-// skydiveRecentBeatsPrompt builds the bounded "最近几步" prompt block. It is
-// empty before any action. Every line is a structured summary: no screen
-// text and no typed text ever enters it.
+// skydiveGoalEnabled reports whether the goal sentence enters the prompt
+// (A9). MACLAW_SKYDIVE_GOAL=off rolls back to beats-only prompts.
+func skydiveGoalEnabled() bool {
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_GOAL")), "off")
+}
+
+// skydiveDegradedBeatsLine compresses beats older than the full-display
+// window into one tool-name-only summary: action shape, never arguments
+// or the operator's words. Only successful beats qualify; at most four
+// distinct tool names, newest first in display order.
+func skydiveDegradedBeatsLine(older []skydiveBeatRecord) string {
+	seen := map[string]bool{}
+	var names []string
+	for i := len(older) - 1; i >= 0 && len(names) < 4; i-- {
+		if !older[i].ResultOK || older[i].Tool == "" || seen[older[i].Tool] {
+			continue
+		}
+		seen[older[i].Tool] = true
+		names = append(names, older[i].Tool)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	for i, j := 0, len(names)-1; i < j; i, j = i+1, j-1 {
+		names[i], names[j] = names[j], names[i]
+	}
+	return "更早做过：" + strings.Join(names, "、")
+}
+
+// skydiveRecentBeatsPrompt builds the bounded "最近几步" prompt block.
+// The goal sentence (A9) leads it, the newest few beats follow in full,
+// and older successful beats degrade to a tool-name-only line. Every part
+// counts toward the same 360-rune budget. Lines are structured summaries:
+// no screen text and no typed text ever enters it.
 func skydiveRecentBeatsPrompt() string {
 	skydiveRT.mu.Lock()
 	beats := append([]skydiveBeatRecord(nil), skydiveRT.recentBeats...)
 	noEffect := skydiveRT.lastNoEffect
+	goal := skydiveRT.goal
 	skydiveRT.mu.Unlock()
 	header := "\n最近几步（结构化摘要，只供参考，不要重复已失败的动作）：\n"
 	used := utf8.RuneCountInString(header)
 	var parts []string
+	goalOnly := false
+	if skydiveGoalEnabled() && strings.TrimSpace(goal) != "" {
+		line := "本轮目标：" + skydiveTruncateRunes(strings.TrimSpace(goal), 200)
+		if n := utf8.RuneCountInString(line) + 1; used+n <= skydiveRecentBeatsPromptRunes {
+			parts = append(parts, line)
+			used += n
+			goalOnly = len(beats) == 0
+		}
+	}
 	// A2: tell the model the last action left the screen unchanged, so it
 	// changes approach instead of re-issuing the same input. The fact
 	// counts toward the same 360-rune budget as the beat lines.
@@ -289,15 +334,26 @@ func skydiveRecentBeatsPrompt() string {
 	if noEffect && used+utf8.RuneCountInString(noEffectFact)+1 <= skydiveRecentBeatsPromptRunes {
 		parts = append(parts, noEffectFact)
 		used += utf8.RuneCountInString(noEffectFact) + 1
+		goalOnly = false
 	}
 	if len(beats) == 0 {
 		if len(parts) == 0 {
 			return ""
 		}
+		if goalOnly {
+			// The goal alone needs no "最近几步" header.
+			return parts[0]
+		}
 		return header + strings.Join(parts, "\n")
 	}
+	full := beats
+	var older []skydiveBeatRecord
+	if len(beats) > skydiveRecentBeatsPromptMax {
+		older = beats[:len(beats)-skydiveRecentBeatsPromptMax]
+		full = beats[len(beats)-skydiveRecentBeatsPromptMax:]
+	}
 	var lines []string
-	for i, rec := range beats {
+	for i, rec := range full {
 		line := skydiveRecentBeatLine(i, rec)
 		n := utf8.RuneCountInString(line) + 1
 		if used+n > skydiveRecentBeatsPromptRunes && len(lines) > 0 {
@@ -307,6 +363,10 @@ func skydiveRecentBeatsPrompt() string {
 		used += n
 	}
 	parts = append(parts, lines...)
+	if degraded := skydiveDegradedBeatsLine(older); degraded != "" &&
+		used+utf8.RuneCountInString(degraded)+1 <= skydiveRecentBeatsPromptRunes {
+		parts = append(parts, degraded)
+	}
 	if len(parts) == 0 {
 		return ""
 	}

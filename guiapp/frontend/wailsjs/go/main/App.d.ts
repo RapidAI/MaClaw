@@ -371,6 +371,8 @@ export function SkydiveTranscribePCM(pcmBase64: string, sampleRate: number, reqI
 
 export function SkydiveTranscribePCMEarly(pcmBase64: string, sampleRate: number, reqId: number): Promise<string>;
 
+export function SkydiveReportVoiceMetric(endpointSource: string, decodeCount: number, decodeMs: number, decodeAudioSec: number, onsetAt: number, firstCaptionMs: number): Promise<void>;
+
 export function SkydivePartialConfig(): Promise<Record<string, any>>;
 
 export function SkydiveVADFeed(pcmBase64: string, sampleRate: number, reset: boolean): Promise<Record<string, any>>;

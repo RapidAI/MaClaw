@@ -33,6 +33,25 @@ func TestSkydiveWorkCardOriginCentersOverMain(t *testing.T) {
 	}
 }
 
+// The card centers on the WHOLE GUI window, not on the central content
+// column: with a 64px rail + 339px task sidebar on the left, the card's
+// center must still be the window's geometric center — centering on the
+// content column alone would sit half a sidebar to the right of it.
+func TestSkydiveWorkCardOriginCentersOnWholeWindowNotContentColumn(t *testing.T) {
+	const (
+		mainX, mainY = 120, 60
+		mainW, mainH = 1600, 900
+		cardW, cardH = 360, 216
+	)
+	x, y := skydiveWorkOrigin(mainX, mainY, mainW, mainH, cardW, cardH)
+	if cardCenterX, want := x+cardW/2, mainX+mainW/2; cardCenterX != want {
+		t.Fatalf("card center x = %d, want whole-window center %d", cardCenterX, want)
+	}
+	if cardCenterY, want := y+cardH/2, mainY+mainH/2; cardCenterY != want {
+		t.Fatalf("card center y = %d, want whole-window center %d", cardCenterY, want)
+	}
+}
+
 func TestSkydiveWorkCardFollowsWorkingPhasesOnly(t *testing.T) {
 	for _, tc := range []struct {
 		phase string

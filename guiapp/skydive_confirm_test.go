@@ -1,0 +1,165 @@
+package guiapp
+
+import (
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// A12: the takeover pointer threshold is preset by the execution tier, and an
+// explicit MACLAW_SKYDIVE_TAKEOVER_MOVE always wins over the tier.
+func TestSkydiveTakeoverModeThresholds(t *testing.T) {
+	t.Setenv("MACLAW_SKYDIVE_TAKEOVER_MODE", "")
+	t.Setenv("MACLAW_SKYDIVE_TAKEOVER_MOVE", "")
+	if got := skydiveTakeoverMovePx(); got != skydiveTakeoverDefaultMovePx {
+		t.Fatalf("default threshold = %d, want %d", got, skydiveTakeoverDefaultMovePx)
+	}
+	t.Setenv("MACLAW_SKYDIVE_TAKEOVER_MODE", "autonomous")
+	if got := skydiveTakeoverMovePx(); got != 16 {
+		t.Fatalf("autonomous threshold = %d, want 16", got)
+	}
+	t.Setenv("MACLAW_SKYDIVE_TAKEOVER_MODE", "Sensitive")
+	if got := skydiveTakeoverMovePx(); got != 5 {
+		t.Fatalf("sensitive threshold = %d, want 5", got)
+	}
+	t.Setenv("MACLAW_SKYDIVE_TAKEOVER_MOVE", "42")
+	if got := skydiveTakeoverMovePx(); got != 42 {
+		t.Fatalf("explicit threshold = %d, want 42", got)
+	}
+	t.Setenv("MACLAW_SKYDIVE_TAKEOVER_MODE", "unknown")
+	t.Setenv("MACLAW_SKYDIVE_TAKEOVER_MOVE", "")
+	if got := skydiveTakeoverMovePx(); got != skydiveTakeoverDefaultMovePx {
+		t.Fatalf("unknown mode threshold = %d, want default", got)
+	}
+}
+
+func TestSkydiveConfirmGateGrading(t *testing.T) {
+	voice := &skydiveBeat{source: skydiveSourceVoice}
+	if got := skydiveConfirmGate(voice, skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": "rm -rf /tmp/x"}}); got != "deny" {
+		t.Fatalf("destructive type gate = %q, want deny", got)
+	}
+	if got := skydiveConfirmGate(voice, skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": "hello"}}); got != "" {
+		t.Fatalf("benign type gate = %q, want empty", got)
+	}
+	if got := skydiveConfirmGate(voice, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}); got != "confirm" {
+		t.Fatalf("enter key gate = %q, want confirm", got)
+	}
+	if got := skydiveConfirmGate(voice, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "ctrl+c"}}); got != "" {
+		t.Fatalf("ctrl+c gate = %q, want empty", got)
+	}
+	if got := skydiveConfirmGate(&skydiveBeat{source: skydiveSourceVoice, confirmed: true}, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}); got != "" {
+		t.Fatalf("confirmed beat gate = %q, want empty (no re-park)", got)
+	}
+	if got := skydiveConfirmGate(&skydiveBeat{source: skydiveSourcePartial}, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}); got != "" {
+		t.Fatalf("partial gate = %q, want empty", got)
+	}
+	if got := skydiveConfirmGate(voice, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}, Local: true}); got != "" {
+		t.Fatalf("local gate = %q, want empty", got)
+	}
+}
+
+func TestSkydiveConfirmGateOff(t *testing.T) {
+	t.Setenv("MACLAW_SKYDIVE_CONFIRM", "off")
+	if got := skydiveConfirmGate(&skydiveBeat{source: skydiveSourceVoice}, skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": "rm -rf /"}}); got != "" {
+		t.Fatalf("CONFIRM=off gate = %q, want empty", got)
+	}
+}
+
+// A voice Enter key is parked, not dispatched; a confirm phrase releases
+// it exactly once and the release does not re-park.
+func TestSkydiveConfirmParksThenReleasesOnPhrase(t *testing.T) {
+	skydiveV6Arm(t)
+	var dispatched atomic.Int64
+	skydiveToolDispatch = func(skydiveToolCall) string { dispatched.Add(1); return "pressed enter" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+
+	beat := skydiveTestBeat(t, skydiveSourceVoice)
+	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}); ok {
+		t.Fatal("enter committed without confirmation")
+	}
+	if dispatched.Load() != 0 {
+		t.Fatal("parked enter dispatched")
+	}
+	skydiveRT.mu.Lock()
+	parked := skydiveRT.pendingConfirm != nil
+	skydiveRT.mu.Unlock()
+	if !parked {
+		t.Fatal("enter was not parked")
+	}
+	if !skydiveHandleConfirmPhraseGo(nil, "确认") {
+		t.Fatal("confirm phrase not consumed")
+	}
+	if dispatched.Load() != 1 {
+		t.Fatalf("dispatched = %d, want 1 after confirm", dispatched.Load())
+	}
+	skydiveRT.mu.Lock()
+	stillParked := skydiveRT.pendingConfirm != nil
+	skydiveRT.mu.Unlock()
+	if stillParked {
+		t.Fatal("parked action re-parked after release")
+	}
+}
+
+func TestSkydiveConfirmCancelPhraseDropsPark(t *testing.T) {
+	skydiveV6Arm(t)
+	var dispatched atomic.Int64
+	skydiveToolDispatch = func(skydiveToolCall) string { dispatched.Add(1); return "pressed enter" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+	beat := skydiveTestBeat(t, skydiveSourceVoice)
+	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}); ok {
+		t.Fatal("enter committed without confirmation")
+	}
+	if !skydiveHandleConfirmPhraseGo(nil, "算了") {
+		t.Fatal("cancel phrase not consumed")
+	}
+	if dispatched.Load() != 0 {
+		t.Fatal("cancelled action dispatched")
+	}
+	skydiveRT.mu.Lock()
+	parked := skydiveRT.pendingConfirm != nil
+	skydiveRT.mu.Unlock()
+	if parked {
+		t.Fatal("cancelled park still present")
+	}
+}
+
+func TestSkydiveConfirmPhraseWithoutParkFallsThrough(t *testing.T) {
+	skydiveV6Arm(t)
+	if skydiveHandleConfirmPhraseGo(nil, "确认") {
+		t.Fatal("confirm phrase consumed with nothing parked")
+	}
+	if skydiveHandleConfirmPhraseGo(nil, "帮我打开记事本") {
+		t.Fatal("ordinary speech consumed as confirm phrase")
+	}
+}
+
+func TestSkydiveConfirmExpiredParkConsumesPhrase(t *testing.T) {
+	skydiveV6Arm(t)
+	skydiveParkPendingConfirm(skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}, "sig")
+	skydiveRT.mu.Lock()
+	skydiveRT.pendingConfirm.expiresAt = skydiveNowFn().Add(-time.Second)
+	skydiveRT.mu.Unlock()
+	if !skydiveHandleConfirmPhraseGo(nil, "确认") {
+		t.Fatal("expired park phrase not consumed")
+	}
+	skydiveRT.mu.Lock()
+	parked := skydiveRT.pendingConfirm != nil
+	skydiveRT.mu.Unlock()
+	if parked {
+		t.Fatal("expired park still present")
+	}
+}
+
+func TestSkydiveDisarmClearsPendingConfirm(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveParkPendingConfirm(skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}, "sig")
+	if _, err := app.SkydiveDisarm(); err != nil {
+		t.Fatalf("disarm: %v", err)
+	}
+	skydiveRT.mu.Lock()
+	parked := skydiveRT.pendingConfirm != nil
+	skydiveRT.mu.Unlock()
+	if parked {
+		t.Fatal("disarm left a parked confirm")
+	}
+}

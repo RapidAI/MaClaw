@@ -200,6 +200,15 @@ export interface SkydivePartialClock {
     noteSpeechEnd(): void;
 }
 
+export interface SkydiveVoiceMetric {
+    endpointSource: 'rms' | 'vad';
+    decodeCount: number;
+    decodeMs: number;
+    decodeAudioSec: number;
+    onsetAt: number;
+    firstCaptionMs: number;
+}
+
 export interface SkydivePartialClockOptions {
     sampleRate?: number;
     maxBufferSeconds?: number;
@@ -227,6 +236,10 @@ export function createSkydivePartialClock(
         onError?: (err: unknown) => void;
         /** Per-chunk loudness (RMS) for the live waveform; sync, may throw. */
         onLevel?: (rms: number) => void;
+        /** Fires once per finalized endpoint with the source that declared it. */
+        onEndpoint?: (source: 'rms' | 'vad') => void;
+        /** One aggregated voice metric entry per finalized sentence (A7). */
+        onVoiceMetric?: (metric: SkydiveVoiceMetric) => void;
     },
     options: SkydivePartialClockOptions = {},
 ): SkydivePartialClock {
@@ -238,6 +251,7 @@ export function createSkydivePartialClock(
     const minPartialSamples = Math.max(0, Math.ceil((sampleRate * partialMinMs) / 1000));
     const windowSeconds = options.windowSeconds ?? SKYDIVE_PARTIAL_WINDOW_SECONDS;
     const earlyAsr = options.earlyAsr ?? true;
+    const mergeMs = options.mergeMs ?? 0;
     const earlyLeadSamples = Math.max(1, Math.round(sampleRate * 0.25));
     let chunks: Float32Array[] = [];
     let totalSamples = 0;
@@ -247,10 +261,24 @@ export function createSkydivePartialClock(
     let heardSpeech = false;
     let silenceSamples = 0;
     let endpointPending = false;
+    // A8: which detector declared the pending endpoint, and the merge-window
+    // deadline (tick-stamped; 0 = not stamped yet). The window is a
+    // revocable pending state, not an event: loud audio in push() revokes it.
+    let endpointSource: 'rms' | 'vad' = 'rms';
+    let mergeUntil = 0;
+    // A7 per-sentence voice metrics: decode counts and wall-clock, decoded
+    // audio seconds, sentence onset (Date.now) and first-caption latency.
+    let metric = { decodeCount: 0, decodeMs: 0, decodeAudioSec: 0, onsetAt: 0, firstCaptionMs: 0 };
+    const noteDecode = (ms: number, samples: number) => {
+        metric.decodeCount += 1;
+        metric.decodeMs += Math.max(0, Math.round(ms));
+        metric.decodeAudioSec += samples / sampleRate;
+    };
     // A3 early recognition: one pre-endpoint transcript of the buffer as
     // of the trigger, reused at the endpoint when little audio grew after it.
     let pendingEarly: { text: string; atSamples: number } | null = null;
     let earlyInflight = false;
+    let earlyPromise: Promise<void> | null = null;
     let earlyFired = false;
     let lastHeardText = '';
     let lastPartialKey = '';
@@ -268,13 +296,24 @@ export function createSkydivePartialClock(
         heardSpeech = false;
         silenceSamples = 0;
         endpointPending = false;
+        endpointSource = 'rms';
+        mergeUntil = 0;
         pendingEarly = null;
         earlyFired = false;
         lastHeardText = '';
         lastPartialKey = '';
     };
+    const resetMetric = () => {
+        metric.decodeCount = 0;
+        metric.decodeMs = 0;
+        metric.decodeAudioSec = 0;
+        metric.onsetAt = 0;
+        metric.firstCaptionMs = 0;
+    };
     const resetSentence = () => {
         sentenceGen++;
+        resetMetric();
+        earlyPromise = null;
         clearSentence();
     };
     const encodeChunks = (list: Float32Array[], total: number) => {
@@ -318,7 +357,18 @@ export function createSkydivePartialClock(
         const pendingSamples = totalSamples;
         const fallbackText = lastHeardText;
         const early = pendingEarly;
+        const source = endpointSource;
+        // Reference, not a copy: decode counting for the full-buffer
+        // transcribe below still lands in this object before reporting.
+        const sentMetric = metric;
         clearSentence();
+        // Settle an in-flight early recognition before the generation
+        // bump, so its accounting lands in this sentence's metric and
+        // the reuse branch below can see its transcript.
+        if (earlyPromise) {
+            await earlyPromise;
+            earlyPromise = null;
+        }
         sentenceGen++;
         const gen = sentenceGen;
         try {
@@ -333,13 +383,29 @@ export function createSkydivePartialClock(
                 text = early.text;
             } else {
                 const wav = encodeChunks(pendingChunks, pendingSamples);
+                const decodeStarted = Date.now();
                 try {
                     text = (await handlers.transcribe(wav)).trim();
                 } catch (err) {
                     if (gen === sentenceGen) report(err);
+                } finally {
+                    noteDecode(Date.now() - decodeStarted, pendingSamples);
                 }
             }
             const finalText = (text || fallbackText).trim();
+            if (sentMetric.decodeCount > 0 || sentMetric.onsetAt > 0) {
+                try {
+                    handlers.onVoiceMetric?.({ ...sentMetric, endpointSource: source });
+                } catch {
+                    // A failed metric reporter must not lose the sentence.
+                }
+            }
+            resetMetric();
+            try {
+                handlers.onEndpoint?.(source);
+            } catch {
+                // A failed endpoint reporter must not lose the sentence.
+            }
             if (!stopped && gen === sentenceGen) {
                 try {
                     await handlers.finish(finalText);
@@ -354,6 +420,9 @@ export function createSkydivePartialClock(
     return {
         push(chunk) {
             if (stopped || chunk.length === 0) return;
+            if (totalSamples === 0 && !heardSpeech && metric.onsetAt === 0) {
+                metric.onsetAt = Date.now();
+            }
             const rms = chunkRms(chunk);
             try {
                 handlers.onLevel?.(rms);
@@ -364,8 +433,11 @@ export function createSkydivePartialClock(
                 heardSpeech = true;
                 silenceSamples = 0;
                 // Speech resumed: any pre-endpoint recognition no longer
-                // describes the sentence.
+                // describes the sentence, and the pending endpoint itself is
+                // revoked: the sentence continues in the same buffer.
                 pendingEarly = null;
+                endpointPending = false;
+                mergeUntil = 0;
             } else if (heardSpeech) {
                 silenceSamples += chunk.length;
                 // A3 early recognition: about 250ms before the RMS
@@ -387,7 +459,8 @@ export function createSkydivePartialClock(
                     snapshot.set(prior, 0);
                     snapshot.set(chunk, prior.length);
                     const atSamples = totalSamples + chunk.length;
-                    void Promise.resolve(handlers.transcribeEarlyPcm(snapshot, sampleRate)).then((text) => {
+                    const earlyStarted = Date.now();
+                    earlyPromise = Promise.resolve(handlers.transcribeEarlyPcm(snapshot, sampleRate)).then((text) => {
                         if (gen === sentenceGen && !pendingEarly && !stopped) {
                             const trimmed = String(text ?? '').trim();
                             if (trimmed) pendingEarly = { text: trimmed, atSamples };
@@ -396,10 +469,18 @@ export function createSkydivePartialClock(
                         // Early recognition is an optimisation; the
                         // endpoint falls back to the whole buffer.
                     }).finally(() => {
+                        // Only count accounting for the sentence that triggered
+                        // it; a cancel bumped the generation already.
+                        if (gen === sentenceGen) {
+                            noteDecode(Date.now() - earlyStarted, snapshot.length);
+                        }
                         earlyInflight = false;
                     });
                 }
-                if (silenceSamples >= vadSilenceSamples) endpointPending = true;
+                if (silenceSamples >= vadSilenceSamples) {
+                    endpointPending = true;
+                    endpointSource = 'rms';
+                }
             }
             chunks.push(chunk.slice());
             totalSamples += chunk.length;
@@ -421,6 +502,19 @@ export function createSkydivePartialClock(
             if (stopped) return;
             if (endpointPending) {
                 if (inflight || totalSamples === 0) return;
+                // A8 merge window: hold the endpoint as a revocable pending
+                // state until the deadline stamped on the first tick that sees
+                // it. The 250ms tick is the only scheduling quantum, so the
+                // effective delay lands in 0..250ms past the nominal window;
+                // speech resumption revokes the state in push() before this
+                // branch can fire.
+                if (mergeMs > 0) {
+                    if (mergeUntil === 0) {
+                        mergeUntil = now + mergeMs;
+                        return;
+                    }
+                    if (now < mergeUntil) return;
+                }
                 await finalizeEndpoint(now);
                 return;
             }
@@ -436,9 +530,20 @@ export function createSkydivePartialClock(
                 // transcribes the whole buffer for finish.
                 const usePcm = typeof handlers.transcribePcm === 'function' && windowSeconds > 0;
                 const gen = sentenceGen;
-                const text = usePcm
-                    ? (await handlers.transcribePcm!(tailSamples(sampleRate * windowSeconds), sampleRate)).trim()
-                    : (await handlers.transcribe(encodeCurrent())).trim();
+                const decodeStarted = Date.now();
+                let decodedSamples = totalSamples;
+                let text: string;
+                try {
+                    if (usePcm) {
+                        const tail = tailSamples(sampleRate * windowSeconds);
+                        decodedSamples = tail.length;
+                        text = (await handlers.transcribePcm!(tail, sampleRate)).trim();
+                    } else {
+                        text = (await handlers.transcribe(encodeCurrent())).trim();
+                    }
+                } finally {
+                    noteDecode(Date.now() - decodeStarted, decodedSamples);
+                }
                 // A cancel-mark discard that landed while transcribing owns
                 // the sentence now; this older transcript must be dropped.
                 if (stopped || gen !== sentenceGen) return;
@@ -449,6 +554,9 @@ export function createSkydivePartialClock(
                         const key = skydivePartialTextKey(text);
                         if (key !== lastPartialKey) {
                             lastPartialKey = key;
+                            if (metric.firstCaptionMs === 0 && metric.onsetAt > 0) {
+                                metric.firstCaptionMs = Date.now() - metric.onsetAt;
+                            }
                             await handlers.hear(text);
                         }
                     }
@@ -487,6 +595,7 @@ export function createSkydivePartialClock(
             if (stopped || totalSamples === 0) return;
             heardSpeech = true;
             endpointPending = true;
+            endpointSource = 'vad';
         },
     };
 }
@@ -896,10 +1005,18 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                     }
                 });
             };
+            const metricBinding = skydiveBinding('SkydiveReportVoiceMetric');
             clock = createSkydivePartialClock({
                 transcribe: (wav) => TranscribeAudioBase64(wav),
                 transcribePcm,
                 transcribeEarlyPcm,
+                onVoiceMetric: metricBinding
+                    ? (metric) => {
+                        void Promise.resolve(metricBinding(metric.endpointSource, metric.decodeCount, metric.decodeMs, metric.decodeAudioSec, metric.onsetAt, metric.firstCaptionMs)).catch(() => {
+                            // Metric reporting is best-effort; the sentence already finalized.
+                        });
+                    }
+                    : undefined,
                 hear: handleHear,
                 onLevel: (rms) => {
                     try {

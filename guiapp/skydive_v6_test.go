@@ -94,7 +94,9 @@ func TestSkydiveForegroundDocumentChangedRefusalCountsAsFailure(t *testing.T) {
 		},
 		{
 			tool: "computer_key",
-			args: map[string]interface{}{"key": "enter"},
+			// A14 parks voice Enter keys for confirmation; use a plain key
+			// so this case still exercises the dispatch-refusal path.
+			args: map[string]interface{}{"key": "pagedown"},
 			raw:  `computer_key: foreground document changed (observed "old.md"); call computer_observe again`,
 		},
 	} {
@@ -1398,7 +1400,7 @@ func TestSkydiveArmPrewarmsASR(t *testing.T) {
 
 func TestSkydivePromptIncludesRecentBeatsWithinBudget(t *testing.T) {
 	skydiveV6Arm(t)
-	for i := 0; i < 8; i++ {
+	for i := 0; i < skydiveRecentBeatsMax+2; i++ {
 		call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e" + strconv.Itoa(i)}}
 		skydiveRecordBeatOutcome(skydiveSourceWake, "请把这份文档另存为到桌面然后关闭窗口", call, strings.Repeat("窗口标题很长的结果", 8), true)
 	}
