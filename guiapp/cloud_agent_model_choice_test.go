@@ -469,7 +469,7 @@ func TestCloudAgentModelPinsSchemaRegistration(t *testing.T) {
 	}
 }
 
-func TestClearCloudAgentCodingModelDropsImplementSlot(t *testing.T) {
+func TestCloudAgentModelClearCodingSlotDropsImplement(t *testing.T) {
 	var llmBody map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -546,5 +546,36 @@ func TestGetCloudAgentModelChoicePinWinsOverHubRow(t *testing.T) {
 	if choice.ProviderID != "prov-review" || choice.Model != "deepseek-v3" ||
 		choice.CodingProviderID != "prov-impl" || choice.CodingModel != "qwen-coder" {
 		t.Fatalf("choice=%+v, want the pinned pairs", choice)
+	}
+}
+
+func TestCloudAgentModelDeleteClearsPin(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodDelete && r.URL.Path == "/api/v1/cloud-agents/cag_gone" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		t.Errorf("unexpected hub call %s %s", r.Method, r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	app := cloudAgentModelChoiceTestApp(t, server, nil, map[string]corelib.CloudAgentModelPin{
+		"cag_gone": {ProviderID: "prov-review", ProviderName: "DeepSeek", Model: "deepseek-v3"},
+		"cag_kept": {ProviderID: "prov-impl", ProviderName: "Qwen", Model: "qwen-coder"},
+	})
+	if err := app.DeleteCloudAgent("cag_gone"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := app.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, gone := cfg.CloudAgentModelPins["cag_gone"]; gone {
+		t.Fatalf("deleted instance kept its pin: %+v", cfg.CloudAgentModelPins)
+	}
+	if kept := cfg.CloudAgentModelPins["cag_kept"]; kept.ProviderID != "prov-impl" {
+		t.Fatalf("unrelated pin was disturbed: %+v", cfg.CloudAgentModelPins)
 	}
 }

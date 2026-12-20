@@ -278,6 +278,35 @@ func (a *App) saveCloudAgentModelPin(instanceID string, pin corelib.CloudAgentMo
 	return err
 }
 
+// clearCloudAgentModelPin drops one instance's pin — called when the instance
+// itself is deleted, so a dead id never lingers in the config. A no-op when
+// nothing is pinned; a failed write leaves the pin rather than masking the
+// delete that already succeeded.
+func (a *App) clearCloudAgentModelPin(instanceID string) {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return
+	}
+	cfg, err := a.LoadConfig()
+	if err != nil || len(cfg.CloudAgentModelPins) == 0 {
+		return
+	}
+	if _, ok := cfg.CloudAgentModelPins[instanceID]; !ok {
+		return
+	}
+	pins := make(map[string]corelib.CloudAgentModelPin, len(cfg.CloudAgentModelPins))
+	for id, pin := range cfg.CloudAgentModelPins {
+		if id != instanceID {
+			pins[id] = pin
+		}
+	}
+	var value interface{} = pins
+	if len(pins) == 0 {
+		value = nil // an empty map clears the field in applyCloudAgentModelPinsPatch
+	}
+	_, _ = a.PatchConfigFields(map[string]interface{}{"cloud_agent_model_pins": value})
+}
+
 // cloudAgentModelProvider resolves a switcher provider id to a usable push
 // row: materialized OAuth keys included, the same usability rule the cloud
 // default selection applies (no hub-service rows, real endpoint, real key).

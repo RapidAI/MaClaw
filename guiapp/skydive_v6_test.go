@@ -1278,7 +1278,7 @@ func TestSkydiveTranscribePCMMatchesWAVAndDropsStaleReq(t *testing.T) {
 	if _, err := (&App{}).SkydiveTranscribePCM("!!!", 16000, 3); err == nil {
 		t.Fatal("bad base64 did not error")
 	}
-	if cfg := (&App{}).SkydivePartialConfig(); cfg["use_pcm"] != true || cfg["window_seconds"] != 6 {
+	if cfg := (&App{}).SkydivePartialConfig(); cfg["use_pcm"] != true || cfg["window_seconds"] != 2 {
 		t.Fatalf("default config=%v", cfg)
 	}
 	t.Setenv("MACLAW_SKYDIVE_PARTIAL_FULL", "1")

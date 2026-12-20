@@ -746,6 +746,10 @@ export function SkydiveTranscribePCM(pcmBase64, sampleRate, reqId) {
   return window['go']['main']['App']['SkydiveTranscribePCM'](pcmBase64, sampleRate, reqId);
 }
 
+export function SkydiveTranscribePCMEarly(pcmBase64, sampleRate, reqId) {
+  return window['go']['main']['App']['SkydiveTranscribePCMEarly'](pcmBase64, sampleRate, reqId);
+}
+
 export function SkydivePartialConfig() {
   return window['go']['main']['App']['SkydivePartialConfig']();
 }

@@ -472,6 +472,8 @@ func (a *App) DeleteCloudAgent(instanceID string) error {
 		cloudAgentGrantCache.Lock()
 		delete(cloudAgentGrantCache.byID, instanceID)
 		cloudAgentGrantCache.Unlock()
+		// The instance is gone; its desktop-side model pin goes with it.
+		a.clearCloudAgentModelPin(instanceID)
 	}
 	return err
 }

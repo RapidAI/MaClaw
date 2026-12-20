@@ -4316,6 +4316,55 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   unchanged; the quick chip role label is 会话/Chat (the coding-inherits
   read-only chip says 编程 · 跟随会话).
 
+## 云端任务页的逐实例模型切换 (guiapp)
+
+- The cloud task page header carries a model chip
+  (`CloudAgentModelSwitcher`, mounted in `AIAssistantPanel`'s `remoteChat.cloud`
+  branch after `CloudAgentFilesButton`). It pushes through the existing
+  `SetCloudAgentLLM`/`ResetCloudAgentLLM` chain only — hub and MaClawSrv are
+  untouched — and the srv re-reads `llm.json` per turn, so a switch takes
+  effect on the next turn, never mid-turn. The chip is `AssistantQuickModelSwitcher`
+  driven by props: the main chip is the review slot on a coding instance
+  (session instances have one slot), `codingSection` is the implement slot,
+  and the follow rows mean 官方模型 (root, `ResetCloudAgentModelChoice`) and
+  与审查相同 (coding, `ClearCloudAgentCodingModel`) via the switcher's
+  `followAssignmentLabel`/`codingFollowLabel` overrides.
+- The choice state lives desktop-side in `AppConfig.CloudAgentModelPins`
+  (`cloud_agent_model_pins`, structured `PatchConfigFields` case, hidden from
+  MaClawSrv/user-web in the schema tables). The Hub row only carries display
+  `llm_label`/`llm_model` of the outer set — the coding split is never stored
+  there — so every switch writes the full choice back as a pin, and pins store
+  provider names/models only, never credentials. `GetCloudAgentModelChoice`
+  prefers the pin; without one it falls back to the Hub row, but an official
+  row must NOT surface the stale `llm_label`/`llm_model` the Hub keeps after a
+  reset. `SwitchCloudAgentModel` always pushes BOTH slots in one write on a
+  coding instance: the switched slot takes the new pair, the other is rebuilt
+  pin → 云端默认 → dropped (the srv then serves the outer model for every
+  phase); an implement switch with no resolvable review pair records the new
+  model on both slots instead. `DeleteCloudAgent` clears the instance's pin.
+- Pinned instances are skipped by the `applyCloudAgentLLMDefaultAfterProfilesChange`
+  fan-out (checked against the fresh config load at the top of that function);
+  unpinned instances keep the existing default behaviour. An official pin
+  counts as pinned too.
+- Frontend invariants: `menuProviders` prepends a synthetic `__cloud_official__`
+  row while the instance runs the official model, because
+  `resolveQuickModelMenuSections` treats `providers[0]` as context-only and
+  would otherwise freeze the first real provider; the synthetic row is a no-op
+  on click (handlers look the id up in the real catalog). While coding follows
+  review (no coding pair), the coding level must still list the effective
+  (review) provider's models — `codingModelOptions`/`modelsLoading` use the
+  effective provider id, not the empty coding id — and picking one pins the
+  implement slot explicitly. Writes are serialized through a `writeRef` queue
+  that replaces the queued job instead of racing; dismissing the menu bumps the
+  staged-provider fetch tokens so a late first-model fetch cannot push after
+  close.
+- Tests: `guiapp/cloud_agent_model_choice_test.go` (the plan's
+  `-run 'CloudAgentModel'` selector covers the whole set, including
+  `TestCloudAgentModelClearCodingSlot` and `TestCloudAgentModelDeleteClearsPin`)
+  and `CloudAgentModelSwitcher.test.tsx` (session switch + official reset +
+  official-state provider switching, coding two-level switching, coding-follows
+  model list).
+
 ## 模型分配的自动保存 (guiapp/frontend)
 
 - `LLMProfileAssignments` 没有保存按钮：所有草稿修改都走 `updateDraft`（8 处

@@ -76,6 +76,10 @@ func (a *App) SkydiveHearPartial(text string) error {
 	if skydiveHandleStopPhraseGo(a, text) || skydiveHandleCancelMarkPhraseGo(text) {
 		return nil
 	}
+	// A6: computed before the lock, because the match reads the scroll
+	// memory under skydiveRT.mu. It is only honoured below once the
+	// armed/pause/dedup/budget checks have passed.
+	localCall, localHit := skydiveMatchLocalCommand(text, skydiveSourcePartial)
 	skydiveRT.mu.Lock()
 	if !skydiveRT.armed {
 		skydiveRT.mu.Unlock()
@@ -114,6 +118,26 @@ func (a *App) SkydiveHearPartial(text string) error {
 	}
 	if skydiveRT.reason == skydiveReasonBackoff && !skydiveBackoffBlockedLocked(skydiveNowFn()) {
 		skydiveRT.reason = ""
+	}
+	if localHit {
+		// A6: a partial-safe local command (scroll only) runs without a
+		// model call. Claim the partial worker slot so a concurrent wake
+		// cannot claim the screen, then run the shared observe -> bound
+		// beat -> commit sequence.
+		skydiveRT.partialLastSent = key
+		skydiveRT.partialGen++
+		epoch := skydiveRT.epoch
+		skydiveRT.partialWorker = true
+		skydiveRT.partialWorkerEpoch = epoch
+		st := skydiveBumpStatusLocked()
+		skydiveRT.mu.Unlock()
+		if a == nil {
+			a = skydiveCurrentApp()
+		}
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "partial", Source: skydiveSourcePartial, PartialTextLen: utf8.RuneCountInString(text)})
+		skydiveEmitStatusPayload(st, a)
+		go a.skydiveRunLocalPartial(epoch, text, localCall)
+		return nil
 	}
 	skydiveRT.partialLastSent = key
 	skydiveRT.partialGen++
@@ -314,6 +338,10 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	if skydiveHandleStopPhraseGo(a, text) || skydiveHandleCancelMarkPhraseGo(text) {
 		return nil
 	}
+	// A6: computed before the lock, because the match reads the scroll
+	// memory under skydiveRT.mu. It is only honoured below once the
+	// armed/pause checks have passed, and it never writes the goal.
+	localCall, localHit := skydiveMatchLocalCommand(text, skydiveSourceVoice)
 	skydiveRT.mu.Lock()
 	if !skydiveRT.armed {
 		skydiveResetPartialsLocked()
@@ -329,6 +357,13 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	}
 	if text != "" {
 		skydiveRT.utterance = text
+		// A4: a finalized instruction becomes the round's goal. Questions
+		// and partials never write it: a question is about the running task,
+		// and partial text is speculative. Local one-off commands (PR-6)
+		// skip this write at their own interception point.
+		if !localHit && skydiveQuestionIntent(text) == skydiveQuestionNone {
+			skydiveRT.goal = skydiveTruncateRunes(text, 200)
+		}
 	}
 	skydiveRT.utteranceAt = skydiveNowFn()
 	skydiveRT.noopStreak = 0
@@ -363,7 +398,18 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	voiceFn := skydiveRunVoiceBeat
 	voiceText := ""
 	startVoice := false
-	if !hadPending && text != "" && finalKey != "" && !skydivePartialTextIsNoise(finalKey) &&
+	// A6: a local command takes the voice slot instead of the model
+	// decision. If a previous voice worker is still unwinding, fall
+	// through to the pendingWake path like an ordinary sentence.
+	startLocal := localHit && !hadPending && text != "" && finalKey != "" &&
+		!skydivePartialTextIsNoise(finalKey) && finalKey != actedKey &&
+		voiceFn != nil && skydiveVoiceBeatEnabled() && !skydiveBackoffBlockedLocked(now) &&
+		!skydiveRT.voiceRunning
+	if startLocal {
+		skydiveRT.voiceRunning = true
+		skydiveRT.voiceWorkerEpoch = epoch
+		skydiveRT.voicePartialGen = skydiveRT.partialGen
+	} else if !hadPending && text != "" && finalKey != "" && !skydivePartialTextIsNoise(finalKey) &&
 		finalKey != actedKey && voiceFn != nil && skydiveVoiceBeatEnabled() &&
 		!skydiveBackoffBlockedLocked(now) {
 		if skydiveRT.voiceRunning {
@@ -392,6 +438,9 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 	}
 	if startVoice {
 		go voiceFn(a, epoch, voiceText)
+	}
+	if startLocal {
+		go a.skydiveRunLocalVoice(epoch, text, localCall)
 	}
 	return nil
 }

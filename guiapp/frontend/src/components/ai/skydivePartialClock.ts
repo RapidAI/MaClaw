@@ -209,6 +209,10 @@ export interface SkydivePartialClockOptions {
     partialMinMs?: number;
     /** Tail window (seconds) a partial PCM request carries; 0 or less keeps the whole buffer. */
     windowSeconds?: number;
+    /** Pre-endpoint early recognition (A3); off unless a transcribeEarlyPcm handler is wired. */
+    earlyAsr?: boolean;
+    /** Post-endpoint merge window in ms (A8); 0 disables it. */
+    mergeMs?: number;
 }
 
 export function createSkydivePartialClock(
@@ -216,6 +220,8 @@ export function createSkydivePartialClock(
         transcribe: (wavB64: string) => Promise<string>;
         /** Optional windowed PCM partial path; the endpoint still uses the full WAV buffer. */
         transcribePcm?: (pcm: Float32Array, sampleRate: number) => Promise<string>;
+        /** Optional pre-endpoint early recognition on its own request sequence (A3). */
+        transcribeEarlyPcm?: (pcm: Float32Array, sampleRate: number) => Promise<string>;
         hear: (text: string) => Promise<void>;
         finish: (text: string) => Promise<void>;
         onError?: (err: unknown) => void;
@@ -231,6 +237,8 @@ export function createSkydivePartialClock(
     const partialMinMs = options.partialMinMs ?? SKYDIVE_PARTIAL_MIN_MS;
     const minPartialSamples = Math.max(0, Math.ceil((sampleRate * partialMinMs) / 1000));
     const windowSeconds = options.windowSeconds ?? SKYDIVE_PARTIAL_WINDOW_SECONDS;
+    const earlyAsr = options.earlyAsr ?? true;
+    const earlyLeadSamples = Math.max(1, Math.round(sampleRate * 0.25));
     let chunks: Float32Array[] = [];
     let totalSamples = 0;
     let inflight = false;
@@ -239,6 +247,11 @@ export function createSkydivePartialClock(
     let heardSpeech = false;
     let silenceSamples = 0;
     let endpointPending = false;
+    // A3 early recognition: one pre-endpoint transcript of the buffer as
+    // of the trigger, reused at the endpoint when little audio grew after it.
+    let pendingEarly: { text: string; atSamples: number } | null = null;
+    let earlyInflight = false;
+    let earlyFired = false;
     let lastHeardText = '';
     let lastPartialKey = '';
     let sentenceGen = 0;
@@ -255,6 +268,8 @@ export function createSkydivePartialClock(
         heardSpeech = false;
         silenceSamples = 0;
         endpointPending = false;
+        pendingEarly = null;
+        earlyFired = false;
         lastHeardText = '';
         lastPartialKey = '';
     };
@@ -284,6 +299,15 @@ export function createSkydivePartialClock(
         }
         return out;
     };
+    const mergedSamples = (): Float32Array => {
+        const merged = new Float32Array(totalSamples);
+        let off = 0;
+        for (const chunk of chunks) {
+            merged.set(chunk, off);
+            off += chunk.length;
+        }
+        return merged;
+    };
     const finalizeEndpoint = async (now: number) => {
         inflight = true;
         lastTick = now;
@@ -293,16 +317,27 @@ export function createSkydivePartialClock(
         const pendingChunks = chunks;
         const pendingSamples = totalSamples;
         const fallbackText = lastHeardText;
+        const early = pendingEarly;
         clearSentence();
         sentenceGen++;
         const gen = sentenceGen;
         try {
-            const wav = encodeChunks(pendingChunks, pendingSamples);
             let text = '';
-            try {
-                text = (await handlers.transcribe(wav)).trim();
-            } catch (err) {
-                if (gen === sentenceGen) report(err);
+            // A3: reuse the pre-endpoint recognition when the audio that
+            // arrived after the trigger is small in absolute terms (<=400ms)
+            // or relative terms (<=15% of what was recognised) — whichever
+            // is wider, so short utterances are not forced back to a full
+            // transcription. Anything else falls back to the whole buffer.
+            const growth = pendingSamples - (early?.atSamples ?? 0);
+            if (early && early.text && (growth <= sampleRate * 0.4 || growth <= 0.15 * early.atSamples)) {
+                text = early.text;
+            } else {
+                const wav = encodeChunks(pendingChunks, pendingSamples);
+                try {
+                    text = (await handlers.transcribe(wav)).trim();
+                } catch (err) {
+                    if (gen === sentenceGen) report(err);
+                }
             }
             const finalText = (text || fallbackText).trim();
             if (!stopped && gen === sentenceGen) {
@@ -328,8 +363,42 @@ export function createSkydivePartialClock(
             if (rms >= vadThreshold) {
                 heardSpeech = true;
                 silenceSamples = 0;
+                // Speech resumed: any pre-endpoint recognition no longer
+                // describes the sentence.
+                pendingEarly = null;
             } else if (heardSpeech) {
                 silenceSamples += chunk.length;
+                // A3 early recognition: about 250ms before the RMS
+                // endpoint, transcribe the buffer once on its own request
+                // sequence so the endpoint can reuse it. The backend VAD
+                // path has no predictable lead and keeps the full buffer.
+                if (earlyAsr && handlers.transcribeEarlyPcm && !earlyFired && !earlyInflight &&
+                    totalSamples >= minPartialSamples && silenceSamples >= vadSilenceSamples - earlyLeadSamples &&
+                    silenceSamples < vadSilenceSamples) {
+                    earlyFired = true;
+                    earlyInflight = true;
+                    const gen = sentenceGen;
+                    // The triggering chunk is part of the buffer being
+                    // recognised (silenceSamples already counts it), so the
+                    // snapshot and atSamples must include it; the chunk is
+                    // only appended to chunks below.
+                    const prior = mergedSamples();
+                    const snapshot = new Float32Array(prior.length + chunk.length);
+                    snapshot.set(prior, 0);
+                    snapshot.set(chunk, prior.length);
+                    const atSamples = totalSamples + chunk.length;
+                    void Promise.resolve(handlers.transcribeEarlyPcm(snapshot, sampleRate)).then((text) => {
+                        if (gen === sentenceGen && !pendingEarly && !stopped) {
+                            const trimmed = String(text ?? '').trim();
+                            if (trimmed) pendingEarly = { text: trimmed, atSamples };
+                        }
+                    }).catch(() => {
+                        // Early recognition is an optimisation; the
+                        // endpoint falls back to the whole buffer.
+                    }).finally(() => {
+                        earlyInflight = false;
+                    });
+                }
                 if (silenceSamples >= vadSilenceSamples) endpointPending = true;
             }
             chunks.push(chunk.slice());
@@ -767,15 +836,20 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
             noteStage('audio-context', `state=${String(audio.state)}, rate=${sampleRate}`);
             let windowSeconds = 0;
             let transcribePcm: ((pcm: Float32Array, sampleRate: number) => Promise<string>) | undefined;
+            let transcribeEarlyPcm: ((pcm: Float32Array, sampleRate: number) => Promise<string>) | undefined;
+            let earlyAsr = true;
+            let mergeMs = 0;
             const configBinding = skydiveBinding('SkydivePartialConfig');
             if (configBinding) {
-                let cfg: { use_pcm?: unknown; window_seconds?: unknown } | null = null;
+                let cfg: { use_pcm?: unknown; window_seconds?: unknown; early_asr?: unknown; merge_ms?: unknown } | null = null;
                 try {
-                    cfg = (await skydiveStageTimeout(Promise.resolve(configBinding()), 'partial config')) as { use_pcm?: unknown; window_seconds?: unknown } | null;
+                    cfg = (await skydiveStageTimeout(Promise.resolve(configBinding()), 'partial config')) as { use_pcm?: unknown; window_seconds?: unknown; early_asr?: unknown; merge_ms?: unknown } | null;
                 } catch {
                     cfg = null;
                 }
                 if (closed) return;
+                if (cfg && cfg.early_asr === false) earlyAsr = false;
+                if (cfg && typeof cfg.merge_ms === 'number' && cfg.merge_ms >= 0) mergeMs = cfg.merge_ms;
                 const pcmBinding = skydiveBinding('SkydiveTranscribePCM');
                 if (cfg && cfg.use_pcm === true && pcmBinding) {
                     const ws = typeof cfg.window_seconds === 'number' ? cfg.window_seconds : SKYDIVE_PARTIAL_WINDOW_SECONDS;
@@ -783,6 +857,14 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                         windowSeconds = ws;
                         transcribePcm = createSkydivePCMTranscriber(
                             (pcmBase64, rate, reqId) => Promise.resolve(pcmBinding(pcmBase64, rate, reqId)).then((v) => String(v ?? '')),
+                        );
+                    }
+                }
+                if (earlyAsr) {
+                    const earlyBinding = skydiveWindowBinding('SkydiveTranscribePCMEarly') ?? skydiveBinding('SkydiveTranscribePCMEarly');
+                    if (earlyBinding) {
+                        transcribeEarlyPcm = createSkydivePCMTranscriber(
+                            (pcmBase64, rate, reqId) => Promise.resolve(earlyBinding(pcmBase64, rate, reqId)).then((v) => String(v ?? '')),
                         );
                     }
                 }
@@ -817,6 +899,7 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
             clock = createSkydivePartialClock({
                 transcribe: (wav) => TranscribeAudioBase64(wav),
                 transcribePcm,
+                transcribeEarlyPcm,
                 hear: handleHear,
                 onLevel: (rms) => {
                     try {
@@ -827,7 +910,7 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                 },
                 finish: handleFinish,
                 onError: reportError,
-            }, { sampleRate, partialMinMs: options.partialMinMs, windowSeconds });
+            }, { sampleRate, partialMinMs: options.partialMinMs, windowSeconds, earlyAsr, mergeMs });
             sourceNode = audio.createMediaStreamSource(stream);
             const Ctor = (window as unknown as { AudioWorkletNode?: typeof AudioWorkletNode }).AudioWorkletNode;
             if (audio.audioWorklet && typeof audio.audioWorklet.addModule === 'function' && Ctor) {

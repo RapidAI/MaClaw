@@ -141,6 +141,7 @@ export function CloudAgentModelSwitcher({ instanceId, cloudKind, lang, theme, sh
     const [codingLoadingId, setCodingLoadingId] = useState("");
     const [savePending, setSavePending] = useState(false);
     const seqRef = useRef(0);
+    const providersSeqRef = useRef(0);
     const reviewTokenRef = useRef(0);
     const codingTokenRef = useRef(0);
     const writeRef = useRef<{ slot: Slot; providerId: string; model: string } | null>(null);
@@ -173,6 +174,9 @@ export function CloudAgentModelSwitcher({ instanceId, cloudKind, lang, theme, sh
 
     const loadProviders = useCallback(async (): Promise<SidebarLLMProviderSummary[]> => {
         if (typeof GetMaclawLLMProfilePanelState !== "function") return [];
+        // Only the newest load may publish: a mount load and an event load
+        // racing would otherwise let the slower, older snapshot win.
+        const token = ++providersSeqRef.current;
         try {
             const state = (await GetMaclawLLMProfilePanelState()) as unknown as { providers?: Provider[] };
             const list: SidebarLLMProviderSummary[] = [];
@@ -190,7 +194,7 @@ export function CloudAgentModelSwitcher({ instanceId, cloudKind, lang, theme, sh
                     supportsVision: provider?.supports_vision === true,
                 });
             }
-            setProviders(list);
+            if (token === providersSeqRef.current) setProviders(list);
             return list;
         } catch {
             return [];
@@ -208,9 +212,9 @@ export function CloudAgentModelSwitcher({ instanceId, cloudKind, lang, theme, sh
         let off: unknown;
         try {
             // A 大模型配置 save re-fans the cloud default onto unpinned
-            // instances; this chip follows the same change stream the local
-            // chips listen on.
-            off = EventsOn("llm-profiles-changed", () => { void reload(id); });
+            // instances and may add/remove providers; refresh both the choice
+            // and this chip's self-loaded catalog, like the local chips do.
+            off = EventsOn("llm-profiles-changed", () => { void loadProviders(); void reload(id); });
         } catch {
             off = undefined;
         }

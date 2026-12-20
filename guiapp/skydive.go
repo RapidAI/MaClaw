@@ -193,27 +193,39 @@ var skydiveQuiet atomic.Bool
 var skydiveActorMu sync.Mutex
 
 type skydiveRuntime struct {
-	mu             sync.Mutex
-	armed          bool
-	epoch          uint64
-	actorGen       uint64
-	observeGen     uint64
-	sessionKey     string
-	utterance      string
-	utteranceAt    time.Time
-	app            *App
-	cancel         context.CancelFunc
-	actorCancel    context.CancelFunc
-	actorCtx       context.Context
-	ctx            context.Context
-	frames         []skydiveFrame
-	lastAction     string
-	lastFrameAt    time.Time
-	actionAt       time.Time
-	inFlightTools  int
-	pendingRelease bool
-	pendingForget  bool
-	pendingEpoch   uint64
+	mu          sync.Mutex
+	armed       bool
+	epoch       uint64
+	actorGen    uint64
+	observeGen  uint64
+	sessionKey  string
+	utterance   string
+	utteranceAt time.Time
+	// A4: this round's target sentence (finalized instructions only; partials
+	// never write it) and whether a foreground action has committed, so a
+	// mid-task question is answered read-only instead of becoming a command.
+	goal        string
+	taskActive  bool
+	actionCount int
+	// A6: the last successful local scroll, reusable by contextual repeats
+	// for skydiveLocalScrollMemory. Cleared on Arm, Disarm and by any other
+	// local command.
+	lastLocalScrollDX int
+	lastLocalScrollDY int
+	lastLocalScrollAt time.Time
+	app               *App
+	cancel            context.CancelFunc
+	actorCancel       context.CancelFunc
+	actorCtx          context.Context
+	ctx               context.Context
+	frames            []skydiveFrame
+	lastAction        string
+	lastFrameAt       time.Time
+	actionAt          time.Time
+	inFlightTools     int
+	pendingRelease    bool
+	pendingForget     bool
+	pendingEpoch      uint64
 
 	statusSeq   uint64
 	reason      string
@@ -273,13 +285,13 @@ type skydiveRuntime struct {
 	// only (skydiveMarkWakeObserved). No-effect marks live until the
 	// next round; a successful commit bumps observeGen, never this.
 	observeRound        uint64
-	noEffectSigs       map[string]int
-	noEffectStreak     int
+	noEffectSigs        map[string]int
+	noEffectStreak      int
 	localNoEffectStreak int
-	lastNoEffect       bool
-	pointerBaseX   int
-	pointerBaseY   int
-	pointerBaseSet bool
+	lastNoEffect        bool
+	pointerBaseX        int
+	pointerBaseY        int
+	pointerBaseSet      bool
 
 	// cancelSeq counts control cancellations (cancel-mark phrase, soft pause,
 	// disarm). A decision snapshots it when it starts; worker paths check the
@@ -680,6 +692,12 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
 	skydiveRT.utterance = ""
 	skydiveRT.utteranceAt = time.Time{}
+	skydiveRT.goal = ""
+	skydiveRT.taskActive = false
+	skydiveRT.actionCount = 0
+	skydiveRT.lastLocalScrollDX = 0
+	skydiveRT.lastLocalScrollDY = 0
+	skydiveRT.lastLocalScrollAt = time.Time{}
 	skydiveRT.lastAction = ""
 	skydiveRT.lastFrameAt = time.Time{}
 	skydiveRT.actionAt = time.Time{}
@@ -745,6 +763,12 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.lastAction = ""
 	skydiveRT.utterance = ""
 	skydiveRT.utteranceAt = time.Time{}
+	skydiveRT.goal = ""
+	skydiveRT.taskActive = false
+	skydiveRT.actionCount = 0
+	skydiveRT.lastLocalScrollDX = 0
+	skydiveRT.lastLocalScrollDY = 0
+	skydiveRT.lastLocalScrollAt = time.Time{}
 	skydiveRT.lastFrameAt = time.Time{}
 	skydiveRT.actionAt = time.Time{}
 	skydiveRT.pendingWake = false

@@ -118,6 +118,48 @@ const (
 	// 16: the 16-worker pool won 6 of 8 paired blocks, paired median -3.1%
 	// and overall median 1540.5ms -> 1467.0ms (-4.8%). The default width
 	// stays 12, so the extra workers are parked unless a batch needs them.
+	//
+	// The width is also the whole pipeline's sweet spot on this CPU.
+	// Measured 2026-12-21 with the same model, single-text embed and
+	// 24-text batch, paired A/B inside one process with the arm order
+	// randomized per block:
+	//
+	//   width 8   short +10.5% (15 of 96 pairs faster), batch +0.6%
+	//   width 12  the default
+	//   width 16  short +2.8% (16 of 40 pairs) with the whole forward at
+	//              16, +1.5% (24 of 48) with only the matmul at 16
+	//
+	// 16 threads look better for one matmul in isolation (the same
+	// 26x1024x3072 tile runs 50us at 16 workers against 75us at 12: with
+	// every core doubled the SMT siblings balance, while 12 workers
+	// leave 4 cores with one thread and 4 with two), but the forward does
+	// not take it: widening only the matmul still lost 1.5%, so the loss
+	// is not in the other phases either. The idle workers spin while they
+	// wait (they burn about 40% of the CPU of a single-text embed), and
+	// this host's run-to-run drift is larger than the effect: an earlier
+	// 20-pair run of the same A/B came out with the opposite sign (-7.0%),
+	// so only the larger randomized runs are quoted here.
+	//
+	// What a dispatch costs, measured in the same process: a hot one
+	// (the workers are still spinning) is 1.75us at 4 workers and 3.52us
+	// at 12; a cold one (the workers parked, so the wake goes through
+	// the scheduler) is 14.7us and 33.0us. A single-text embed dispatches
+	// 221 times and runs 2431 worker jobs; the workers park 352 times in
+	// that embed, and the submitter never parks (its wait budget is
+	// enough) and spends 2.05ms per embed waiting for the last job.
+	//
+	// The queue is polled on every spin iteration on purpose. Polling
+	// every 4th/8th/16th iteration cuts the dispatch cost (12 workers:
+	// 2.62us -> 2.15 -> 1.72 -> 1.54us) because the worker stops
+	// fighting the producer for the queue's cache line, but the
+	// end-to-end forward gets 3.8-4.1% SLOWER (44 paired blocks, arm
+	// order randomized per block): the dispatch is not the cost that
+	// matters, the latency of SEEING the job is.
+	//
+	// Note for the next measurement: this host's time.Now() cannot
+	// resolve intervals below about 100us (400 trivial deltas read 0,
+	// and a 20000-iteration busy loop reads 0.00us), so every number
+	// above is an aggregate over many iterations.
 	poolMaxSize = 16
 	poolWidth   = 12
 )

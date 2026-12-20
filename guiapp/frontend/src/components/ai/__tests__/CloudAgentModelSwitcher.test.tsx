@@ -144,6 +144,19 @@ describe('CloudAgentModelSwitcher', () => {
         await waitFor(() => {
             expect(screen.getByTestId('cloud-agent-model-chip').textContent).toContain('官方模型');
         });
+
+        // Back on the official model there is no custom provider to mark
+        // current: the synthetic official row keeps every real provider a
+        // switch target instead of freezing the first one as "current".
+        fireEvent.click(screen.getByTestId('cloud-agent-model-chip'));
+        const officialMenu = await screen.findByTestId('qs-model-menu');
+        const qwenAgain = Array.from(officialMenu.querySelectorAll('[role="option"]'))
+            .find((row) => row.textContent?.includes('Qwen'));
+        expect(qwenAgain).toBeTruthy();
+        fireEvent.click(qwenAgain!);
+        await waitFor(() => {
+            expect(SwitchCloudAgentModel).toHaveBeenLastCalledWith('cag1', '', 'prov-qw', 'qwen-coder');
+        });
     });
 
     it('opens a two-level menu on a coding instance and switches 编码/审查 independently', async () => {

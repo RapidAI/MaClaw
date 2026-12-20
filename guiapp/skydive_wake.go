@@ -807,6 +807,10 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 	}
 	skydiveRT.lastAction = sig
 	skydiveRT.noopStreak = 0
+	// A4: a successful foreground commit means the task is running; a
+	// mid-task question now answers read-only instead of becoming a command.
+	skydiveRT.taskActive = true
+	skydiveRT.actionCount++
 	if beat != nil {
 		beat.actions++
 		if beat.source == skydiveSourcePartial {
@@ -1084,6 +1088,12 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		return
 	}
 	if !skydiveRuntimeEpochValid(epoch) {
+		return
+	}
+	// A4: a finalized question about the running task is answered read-only
+	// and the task keeps running. It runs before the actor starts so a
+	// question never bumps actorGen or spends the action budget.
+	if skydiveAnswerUserQuestion(a, requestID, text, observed, image, visionW, visionH) {
 		return
 	}
 	// A partial that arrived while observing owns the next decision. A

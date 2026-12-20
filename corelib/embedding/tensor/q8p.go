@@ -24,6 +24,7 @@ package tensor
 // arm64 uses a signed s8 weight layout + SDOT (see q8p_arm64*).
 
 import (
+	"encoding/binary"
 	"math"
 	"os"
 	"sync"
@@ -101,12 +102,97 @@ func packQ8PTo(t *Q8Tensor, qb []byte, sb []float32) *Q8Packed {
 	// chunks - no false sharing - and gives it a sequential run over the
 	// source. The model load spends most of its time in this copy, so it
 	// runs on the worker pool.
-	if pairs := N / 32; pairs >= q8pPackMinPairs {
+	//
+	// The panel-gather copy below does the same transpose with a
+	// contiguous destination write and is much faster; it needs whole
+	// 32-row panels and the non-SMMLA layout, so the row-at-a-time path
+	// stays for the other cases.
+	if !i8mm && N%32 == 0 && K%32 == 0 {
+		packQ8PPanels(t, qb, sb, signed)
+		return p
+	}
+	pairs := N / 32
+	if pairs >= q8pPackMinPairs {
 		ParallelRanges(pairs, func(lo, hi int) { packRows(lo*32, hi*32) })
 	} else {
 		packRows(0, N)
 	}
 	return p
+}
+
+// packQ8PPanels packs the Q8_0 weights into the VNNI panel layout, one
+// 32-row panel at a time.
+//
+// The panel layout stores, for each 32-row panel and each K block, eight
+// 128-byte chunks (one per 4-byte group of the block), and inside a chunk
+// the 32 rows' 4-byte groups sit next to each other. Writing it row by row
+// therefore scatters 32 four-byte stores across 8 chunks for every source
+// block - each store lands on its own cache line and the destination lines
+// are revisited once per row.
+//
+// Gathering a panel into a stack buffer first turns that into one
+// contiguous 1KB store per (panel, block): the 32 source rows are read once
+// (they sit next to each other in the source), and the destination is
+// written exactly once, in order. The packed bytes are identical to the
+// row-at-a-time copy (TestPackQ8PPanelMatchesRowPack).
+//
+// Measured on the worker pool: 54-71% faster than the row-at-a-time copy on
+// 2048x1024 and 1024x3072 matrices, 41-54% on the real Qwen3-Embedding-0.6B
+// layer weights. The end-to-end model load gains much less than that: the
+// pack phase is ~100ms of a ~600ms load, and the rest of the load is
+// dominated by the Vulkan probe and by faulting in the 600MB of mmap'd
+// weights, so a cross-process A/B of the whole load shows the pack phase
+// dropping from ~115ms to ~101ms and the load from ~178ms to ~167ms.
+//
+// Variants that were measured and are NOT faster: staging the source per
+// row (61-106% slower), tiling the source in blocks of 2/4/8/16 blocks
+// (52-133% slower), writing the destination directly without the staging
+// buffer (26-28% slower) and grouping eight rows into 32-byte destination
+// stores (20-58% slower).
+//
+// The arm64 SMMLA layout (i8mm) has its own interleaving and keeps the
+// row-at-a-time path; a row count that is not a multiple of 32 has no
+// whole panel to gather and keeps it as well.
+func packQ8PPanels(t *Q8Tensor, qb []byte, sb []float32, signed bool) {
+	N, K := t.Rows, t.Cols
+	nb := K / 32
+	packPanels := func(lo, hi int) {
+		// The buffers live inside the closure: ParallelRanges runs the
+		// ranges concurrently, so a shared buffer would be a data race.
+		var buf [1024]byte
+		var sbuf [32]float32
+		for pair := lo; pair < hi; pair++ {
+			n0 := pair * 32
+			for b := 0; b < nb; b++ {
+				for nn := 0; nn < 32; nn++ {
+					n := n0 + nn
+					blk := t.Data[(n*nb+b)*q8BlockBytes : (n*nb+b+1)*q8BlockBytes]
+					// float16to32Fast is bit-identical to float16to32 for
+					// every one of the 65536 half-precision patterns.
+					sbuf[nn] = float16to32Fast(uint16(blk[0]) | uint16(blk[1])<<8)
+					for j := 0; j < 4; j++ {
+						// One 8-byte load covers two 4-byte groups; on
+						// amd64 the int8 values carry a +128 offset, which
+						// is an XOR of 0x80 per byte.
+						v := binary.LittleEndian.Uint64(blk[2+j*8 : 2+j*8+8])
+						if !signed {
+							v ^= 0x8080808080808080
+						}
+						o := j*256 + nn*4
+						binary.LittleEndian.PutUint32(buf[o:o+4], uint32(v))
+						binary.LittleEndian.PutUint32(buf[o+128:o+132], uint32(v>>32))
+					}
+				}
+				copy(qb[(pair*nb+b)*1024:(pair*nb+b+1)*1024], buf[:])
+				copy(sb[(pair*nb+b)*32:(pair*nb+b+1)*32], sbuf[:])
+			}
+		}
+	}
+	if pairs := N / 32; pairs >= q8pPackMinPairs {
+		ParallelRanges(pairs, packPanels)
+	} else {
+		packPanels(0, N/32)
+	}
 }
 
 // q8pPackMinPairs is the number of 32-row panels a matrix needs before the
@@ -427,22 +513,26 @@ func q8pMatMul(out []float32, act, act2 *Q8Act, w *Q8Packed, bias []float32, acc
 		// reference machine (Ryzen 7 8745HS, 8C/16T, AVX-512 VNNI) with
 		// the shapes the model runs:
 		//
-		//   tight VPDPBUSD zmm loop   298 Gint8MAC/s per core,
-		//                               2141 Gint8MAC/s over 16 threads
-		//   4x32 tile, this kernel      ~250 Gint8MAC/s per core
-		//   4x32 tile, epilogue removed ~403 Gint8MAC/s per core
+		//   4x32 tile, this kernel      208-231 Gint8MAC/s per core
+		//   4x32 tile, epilogue removed 275 Gint8MAC/s per core
 		//
-		// (The third line is a probe build of the same tile with the
+		// (The second line is a probe build of the same tile with the
 		// per-K-block float epilogue deleted; it is not shipped.) The gap
-		// between the last two lines is that epilogue: 8 VCVTDQ2PS,
+		// between the two lines is that epilogue: 8 VCVTDQ2PS,
 		// 8 VMULPS and 8 VFMADD231PS per 32-K block, three float ops per
 		// 16 output elements per block. The float pipes and the VNNI pipe
-		// are the same pipes, so the epilogue takes about a third of the
-		// kernel. It cannot be hoisted out of the K loop: every 32-K
-		// block carries its own weight scale (sb) and activation scale
-		// (sa), the product sa*sb is rounded in float32 before it
-		// multiplies the block sum, and any other order changes the
-		// result.
+		// are the same pipes, so the epilogue takes about a quarter of
+		// the kernel (208.5 against 274.8 Gint8MAC/s per core in one
+		// process, 2026-12-21). It cannot be hoisted out of the K loop:
+		// every 32-K block carries its own weight scale (sb) and
+		// activation scale (sa), the product sa*sb is rounded in float32
+		// before it multiplies the block sum, and any other order
+		// changes the result.
+		//
+		// An earlier note here put the epilogue-free tile at ~403
+		// Gint8MAC/s per core, above this CPU's VNNI ceiling (the same
+		// note put the tight VNNI loop at 298), so that figure was never
+		// a measurement. The two numbers above replace it.
 		//
 		// The tile shape follows from the same counts. A wider tile
 		// (8 rows x 32 columns) needs 16 zmm of int32 accumulators and

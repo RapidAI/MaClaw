@@ -99,6 +99,12 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveRT.mu.Lock()
 		skydiveRT.app = nil
 		skydiveRT.lastAction = ""
+		skydiveRT.goal = ""
+		skydiveRT.taskActive = false
+		skydiveRT.actionCount = 0
+		skydiveRT.lastLocalScrollDX = 0
+		skydiveRT.lastLocalScrollDY = 0
+		skydiveRT.lastLocalScrollAt = time.Time{}
 		skydiveRT.reason = ""
 		skydiveRT.pendingWake = false
 		skydiveRT.voiceRunning = false
