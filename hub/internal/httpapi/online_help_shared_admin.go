@@ -456,3 +456,47 @@ func StartOnlineHelpReconcileLoop(system store.SystemSettingsRepository, tenants
 		}
 	}()
 }
+
+// onlineHelpStartupSyncDelay keeps the startup mirror sync off the critical
+// boot path: MaClawSrv connections are durable records, but the settings
+// store and HTTP clients settle for a moment after the process starts.
+var onlineHelpStartupSyncDelay = 15 * time.Second
+
+// StartOnlineHelpStartupSync refreshes the shared source and documentation
+// mirrors once in the background after Hub starts, so every tenant's help
+// employee answers from a current tree without waiting for an operator to
+// press Sync now. The fetch runs on MaClawSrv; a still-running fetch is
+// reported as sync_pending and the admin view settles it from the server
+// rows, exactly like a manual sync. Skipped when the feature switch is off
+// or no tenant has a recorded MaClawSrv connection.
+func StartOnlineHelpStartupSync(system store.SystemSettingsRepository, tenants store.TenantRepository) {
+	if system == nil || tenants == nil {
+		return
+	}
+	// Read the test knob before the goroutine: tests restore the previous
+	// value via t.Cleanup, and a read inside the goroutine would race that
+	// write when a leftover goroutine starts after the cleanup.
+	delay := onlineHelpStartupSyncDelay
+	go func() {
+		time.Sleep(delay)
+		ctx := context.Background()
+		baseSystem := globalSystemSettings(system)
+		// The first-run fallback counts a tenant-enabled deployment as on, so
+		// a pre-global-switch install keeps getting fresh mirrors too.
+		if !effectiveOnlineHelpGlobalSettings(ctx, baseSystem, tenants).Enabled {
+			return
+		}
+		if len(distinctHelpServers(ctx, onlineHelpBotService(baseSystem), tenants)) == 0 {
+			return
+		}
+		ok, lastError, _, err := syncOnlineHelpSharedMirrors(ctx, system, tenants)
+		switch {
+		case err != nil:
+			log.Printf("[online-help] startup mirror sync aborted: %v", err)
+		case !ok:
+			log.Printf("[online-help] startup mirror sync requested with server errors: %s", lastError)
+		default:
+			log.Printf("[online-help] startup mirror sync requested")
+		}
+	}()
+}

@@ -602,16 +602,16 @@ func GetOnlineHelpAdminHandler(system store.SystemSettingsRepository) http.Handl
 		err := svc.GateOnlineHelp(r.Context(), botTenantID(r))
 		if err == nil {
 			ready = true
-		} else if !writeOnlineHelpGateErrorWouldHide(err) {
-			if writeOnlineHelpGateError(w, err) {
-				return
-			}
-			writeError(w, http.StatusBadGateway, "MACLAWSRV_REQUEST_FAILED", botmgmt.SrvRejectionMessage(err))
-			return
 		} else {
+			// Every failure degrades into the view: the tenant page loads its
+			// identity form from this GET, and stored settings are editable
+			// while MaClawSrv is down. Gate errors carry their own sentence;
+			// everything else is a connection rejection.
 			var gate *botmgmt.OnlineHelpGateError
 			if errors.As(err, &gate) {
 				message = gate.Error()
+			} else {
+				message = botmgmt.SrvRejectionMessage(err)
 			}
 		}
 		view := onlineHelpView(r.Context(), scoped, settings, ready, message, onlineHelpToolsReady(r.Context(), system, botTenantID(r), ready))
@@ -693,14 +693,6 @@ func onlineHelpStateReportsDocs(live botmgmt.HelpSyncState) bool {
 		strings.TrimSpace(live.DocLastError) != "" ||
 		strings.TrimSpace(live.DocLastSuccessRevision) != "" ||
 		strings.TrimSpace(live.DocLastSyncAt) != ""
-}
-
-// writeOnlineHelpGateErrorWouldHide is true when GET should still return the
-// settings and put the gate text in message. A dead settings store is not
-// that case: the caller cannot read the record at all.
-func writeOnlineHelpGateErrorWouldHide(err error) bool {
-	var gate *botmgmt.OnlineHelpGateError
-	return errors.As(err, &gate)
 }
 
 // PutOnlineHelpAdminHandler PUT /api/admin/online-help
@@ -874,8 +866,8 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 			emitOnlineHelpListUpdate(sender, botTenantID(r), entry)
 		}
 		// Repository addresses live on the global admin page. A tenant save
-		// updates this employee's description, avatar, and service group.
-		// It does not write the shared git schedule.
+		// updates this employee's name, description, avatar, and service
+		// group. It does not write the shared git schedule.
 		_ = gitChanged
 		_ = docGitChanged
 		_ = tokenTouched

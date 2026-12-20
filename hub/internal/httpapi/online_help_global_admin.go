@@ -537,6 +537,46 @@ func PostOnlineHelpGlobalDisableHandler(system store.SystemSettingsRepository, t
 	}
 }
 
+// syncOnlineHelpSharedMirrors is the shared half of "sync now": persist the
+// effective remotes, push the schedule to every distinct help server, and
+// fetch the shared source and docs mirrors now. The fetch itself runs on
+// MaClawSrv and can keep running after this returns; the saved sync state
+// carries sync_pending and the admin view settles it from the server rows.
+// ok is false when at least one server reported an error; err is a settings
+// store failure that aborted the run.
+func syncOnlineHelpSharedMirrors(ctx context.Context, system store.SystemSettingsRepository, tenants store.TenantRepository) (ok bool, lastError string, state onlineHelpGlobalSyncState, err error) {
+	baseSystem := globalSystemSettings(system)
+	shared := loadHelpSharedSource(ctx, baseSystem)
+	gitURL, gitBranch, docURL, docBranch := helpSharedSourceEffective(shared)
+	changed := strings.TrimSpace(shared.GitURL) == "" || strings.TrimSpace(shared.GitBranch) == "" ||
+		strings.TrimSpace(shared.DocGitURL) == "" || strings.TrimSpace(shared.DocGitBranch) == ""
+	shared.GitURL = gitURL
+	shared.GitBranch = gitBranch
+	shared.DocGitURL = docURL
+	shared.DocGitBranch = docBranch
+	if changed {
+		if err = saveHelpSharedSource(ctx, baseSystem, shared); err != nil {
+			return false, "", state, err
+		}
+	}
+	rows := pushHelpSharedSource(ctx, baseSystem, tenants, shared, true, false, false)
+	state = onlineHelpGlobalSyncStateFromRows(rows)
+	ok = true
+	for _, row := range rows {
+		if row.LastError != "" {
+			ok = false
+			if lastError == "" {
+				lastError = row.LastError
+			}
+		}
+	}
+	if prev, hasPrev := loadOnlineHelpGlobalSyncState(ctx, baseSystem); hasPrev {
+		state = mergeOnlineHelpGlobalSyncState(prev, state, !ok)
+	}
+	_ = saveOnlineHelpGlobalSyncState(ctx, baseSystem, state)
+	return ok, lastError, state, nil
+}
+
 // PostOnlineHelpGlobalSyncHandler fetches the shared source and docs mirrors
 // now. Defaults are persisted so the same remotes appear after the first save.
 func PostOnlineHelpGlobalSyncHandler(system store.SystemSettingsRepository, tenants store.TenantRepository) http.HandlerFunc {
@@ -545,37 +585,11 @@ func PostOnlineHelpGlobalSyncHandler(system store.SystemSettingsRepository, tena
 			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST")
 			return
 		}
-		baseSystem := globalSystemSettings(system)
-		shared := loadHelpSharedSource(r.Context(), baseSystem)
-		gitURL, gitBranch, docURL, docBranch := helpSharedSourceEffective(shared)
-		changed := strings.TrimSpace(shared.GitURL) == "" || strings.TrimSpace(shared.GitBranch) == "" ||
-			strings.TrimSpace(shared.DocGitURL) == "" || strings.TrimSpace(shared.DocGitBranch) == ""
-		shared.GitURL = gitURL
-		shared.GitBranch = gitBranch
-		shared.DocGitURL = docURL
-		shared.DocGitBranch = docBranch
-		if changed {
-			if err := saveHelpSharedSource(r.Context(), baseSystem, shared); err != nil {
-				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "settings store is unavailable")
-				return
-			}
+		ok, lastError, state, err := syncOnlineHelpSharedMirrors(r.Context(), system, tenants)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "settings store is unavailable")
+			return
 		}
-		rows := pushHelpSharedSource(r.Context(), baseSystem, tenants, shared, true, false, false)
-		state := onlineHelpGlobalSyncStateFromRows(rows)
-		ok := true
-		lastError := ""
-		for _, row := range rows {
-			if row.LastError != "" {
-				ok = false
-				if lastError == "" {
-					lastError = row.LastError
-				}
-			}
-		}
-		if prev, hasPrev := loadOnlineHelpGlobalSyncState(r.Context(), baseSystem); hasPrev {
-			state = mergeOnlineHelpGlobalSyncState(prev, state, !ok)
-		}
-		_ = saveOnlineHelpGlobalSyncState(r.Context(), baseSystem, state)
 		payload := map[string]any{
 			"ok":                        ok,
 			"sync_pending":              state.SyncPending,

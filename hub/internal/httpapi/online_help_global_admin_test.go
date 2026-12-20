@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
@@ -207,6 +208,60 @@ func TestOnlineHelpGlobalEnableAndDisableApplyToTenants(t *testing.T) {
 	}
 	if loadHelpSettings(settings, "tenant-a").Enabled {
 		t.Fatal("global disable left tenant switch on")
+	}
+}
+
+func TestOnlineHelpStartupSyncFetchesSharedMirror(t *testing.T) {
+	settings := &testSystemSettingsRepo{}
+	fake, srv := newHelpFake(t, false)
+	seedBotRecord(t, settings, "tenant-a", srv.URL, onlineHelpTestAdminSecret)
+	tenants := helpTenantList{items: []*store.Tenant{{ID: "tenant-a"}}}
+	if err := saveOnlineHelpGlobalSettings(context.Background(), settings, onlineHelpGlobalSettings{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	prevDelay := onlineHelpStartupSyncDelay
+	onlineHelpStartupSyncDelay = time.Millisecond
+	t.Cleanup(func() { onlineHelpStartupSyncDelay = prevDelay })
+
+	StartOnlineHelpStartupSync(settings, tenants)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && helpFakeCount(fake, http.MethodPost, "/api/v1/admin/help-source/shared/sync") == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if helpFakeCount(fake, http.MethodPost, "/api/v1/admin/help-source/shared/sync") != 1 {
+		t.Fatal("startup sync did not fetch the shared mirror")
+	}
+	puts := fake.schedulePutBodies()
+	if len(puts) != 1 || !strings.Contains(puts[0], onlineHelpDefaultGitURL) || !strings.Contains(puts[0], `"sync":false`) {
+		t.Fatalf("startup schedule put = %v", puts)
+	}
+	if state, _ := loadOnlineHelpGlobalSyncState(context.Background(), settings); !state.Initialized {
+		t.Fatal("startup sync did not save the shared sync state")
+	}
+}
+
+func TestOnlineHelpStartupSyncSkipsWhenDisabled(t *testing.T) {
+	settings := &testSystemSettingsRepo{}
+	fake, srv := newHelpFake(t, false)
+	seedBotRecord(t, settings, "tenant-a", srv.URL, onlineHelpTestAdminSecret)
+	tenants := helpTenantList{items: []*store.Tenant{{ID: "tenant-a"}}}
+	prevDelay := onlineHelpStartupSyncDelay
+	onlineHelpStartupSyncDelay = time.Millisecond
+	t.Cleanup(func() { onlineHelpStartupSyncDelay = prevDelay })
+
+	// No global record and no enabled tenant: the switch is effectively off.
+	// Wait a fixed settle window instead of a single sleep so a slow scheduler
+	// cannot race the assertion.
+	StartOnlineHelpStartupSync(settings, tenants)
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if helpFakeCount(fake, http.MethodPost, "/api/v1/admin/help-source/shared/sync") != 0 {
+			t.Fatal("startup sync ran while the feature switch was off")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if helpFakeCount(fake, http.MethodPost, "/api/v1/admin/help-source/shared/sync") != 0 {
+		t.Fatal("startup sync ran while the feature switch was off")
 	}
 }
 

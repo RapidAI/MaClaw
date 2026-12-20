@@ -805,6 +805,47 @@ func TestOnlineHelpRelockCarriesCustomDisplayName(t *testing.T) {
 	}
 }
 
+// The tenant page loads its identity form from this GET, so a MaClawSrv
+// outage must not hide the stored settings: they degrade into the view the
+// same way the gate errors do.
+func TestOnlineHelpGetDegradesWhenServerIsDown(t *testing.T) {
+	settings := &testSystemSettingsRepo{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream down", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	seedBotRecord(t, settings, "tenant-a", srv.URL, onlineHelpTestAdminSecret)
+	scoped := scopedSystemSettingsForTenant("tenant-a", settings)
+	stored := loadHelpSettings(settings, "tenant-a")
+	stored.DisplayName = "客服帮手"
+	stored.Description = "answers questions"
+	stored.touch(onlineHelpTouchDisplayName | onlineHelpTouchDescription)
+	if err := saveOnlineHelpSettings(context.Background(), scoped, &stored); err != nil {
+		t.Fatal(err)
+	}
+
+	got := doTenantAdminJSON(t, GetOnlineHelpAdminHandler(settings), http.MethodGet, "/api/admin/online-help", "tenant-a", nil)
+	if got.Code != http.StatusOK {
+		t.Fatalf("outage must degrade, not fail: %d %s", got.Code, got.Body.String())
+	}
+	var view struct {
+		DisplayName    string `json:"display_name"`
+		Description    string `json:"description"`
+		MaclawsrvReady bool   `json:"maclawsrv_ready"`
+		Message        string `json:"message"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.DisplayName != "客服帮手" || view.Description != "answers questions" {
+		t.Fatalf("stored identity missing during outage: %+v", view)
+	}
+	if view.MaclawsrvReady || view.Message == "" {
+		t.Fatalf("outage not reported in the view: %+v", view)
+	}
+	assertNoOnlineHelpSecrets(t, got.Body.String())
+}
+
 type helpFakeCall struct {
 	Method string
 	Path   string
