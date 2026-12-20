@@ -696,6 +696,115 @@ func TestOnlineHelpServiceGroup(t *testing.T) {
 	assertNoOnlineHelpSecrets(t, chosen.Body.String())
 }
 
+func TestOnlineHelpTenantSaveWritesDisplayName(t *testing.T) {
+	settings := &testSystemSettingsRepo{}
+	_, srv := newHelpFake(t, false)
+	seedBotRecord(t, settings, "tenant-a", srv.URL, onlineHelpTestAdminSecret)
+	put := func(body map[string]any) *httptest.ResponseRecorder {
+		return doTenantAdminJSON(t, PutOnlineHelpAdminHandler(settings, nil, nil), http.MethodPut, "/api/admin/online-help", "tenant-a", body)
+	}
+
+	// A blank stored name resolves to the default in the view.
+	get := doTenantAdminJSON(t, GetOnlineHelpAdminHandler(settings), http.MethodGet, "/api/admin/online-help", "tenant-a", nil)
+	var def struct {
+		DisplayName string `json:"display_name"`
+	}
+	if get.Code != http.StatusOK || json.Unmarshal(get.Body.Bytes(), &def) != nil || def.DisplayName != botmgmt.OnlineHelpDisplayName {
+		t.Fatalf("default view: %d %s %+v", get.Code, get.Body.String(), def)
+	}
+
+	saved := put(map[string]any{"display_name": "  技术支持小助手  ", "description": "help desk"})
+	var savedView struct {
+		DisplayName string `json:"display_name"`
+	}
+	if saved.Code != http.StatusOK || json.Unmarshal(saved.Body.Bytes(), &savedView) != nil || savedView.DisplayName != "技术支持小助手" {
+		t.Fatalf("save name: %d %s %+v", saved.Code, saved.Body.String(), savedView)
+	}
+	if got := loadHelpSettings(settings, "tenant-a"); got.DisplayName != "技术支持小助手" {
+		t.Fatalf("stored name: %+v", got)
+	}
+
+	// An older client that does not send the field keeps the stored name.
+	legacy := put(map[string]any{"description": "help desk again"})
+	var legacyView struct {
+		DisplayName string `json:"display_name"`
+	}
+	if legacy.Code != http.StatusOK || json.Unmarshal(legacy.Body.Bytes(), &legacyView) != nil || legacyView.DisplayName != "技术支持小助手" {
+		t.Fatalf("legacy save kept name: %d %s %+v", legacy.Code, legacy.Body.String(), legacyView)
+	}
+	if got := loadHelpSettings(settings, "tenant-a"); got.DisplayName != "技术支持小助手" {
+		t.Fatalf("legacy save changed stored name: %+v", got)
+	}
+
+	// An explicit empty string resets the public name to the default.
+	reset := put(map[string]any{"display_name": "", "description": "help desk"})
+	var resetView struct {
+		DisplayName string `json:"display_name"`
+	}
+	if reset.Code != http.StatusOK || json.Unmarshal(reset.Body.Bytes(), &resetView) != nil || resetView.DisplayName != botmgmt.OnlineHelpDisplayName {
+		t.Fatalf("reset name: %d %s %+v", reset.Code, reset.Body.String(), resetView)
+	}
+	if got := loadHelpSettings(settings, "tenant-a"); got.DisplayName != "" {
+		t.Fatalf("reset stored name: %+v", got)
+	}
+
+	// A too-long name is refused before anything is written.
+	long := strings.Repeat("名", botmgmt.OnlineHelpDisplayNameMaxRunes+1)
+	rejected := put(map[string]any{"display_name": long})
+	code, _ := decodeAPIError(t, rejected)
+	if rejected.Code != http.StatusBadRequest || code != "INVALID_DISPLAY_NAME" {
+		t.Fatalf("long name: %d %s", rejected.Code, rejected.Body.String())
+	}
+	assertNoOnlineHelpSecrets(t, saved.Body.String())
+}
+
+func TestOnlineHelpRelockCarriesCustomDisplayName(t *testing.T) {
+	settings := &testSystemSettingsRepo{}
+	_, srv := newHelpFake(t, false)
+	seedBotRecord(t, settings, "tenant-a", srv.URL, onlineHelpTestAdminSecret)
+	scoped := scopedSystemSettingsForTenant("tenant-a", settings)
+	// An existing help row makes the tenant PUT relock and push the update.
+	registry := digitalEmployeeRegistry{Employees: []digitalEmployeeEntry{{ID: onlineHelpEmployeeID, EmployeeType: veEmployeeTypeVirtual, Status: veStatusActive, Name: botmgmt.OnlineHelpDisplayName}}}
+	if err := saveVERegistry(context.Background(), scoped, registry); err != nil {
+		t.Fatal(err)
+	}
+	stored := loadHelpSettings(settings, "tenant-a")
+	stored.DisplayName = "客服帮手"
+	stored.Description = "answers questions"
+	stored.touch(onlineHelpTouchDisplayName | onlineHelpTouchDescription)
+	if err := saveOnlineHelpSettings(context.Background(), scoped, &stored); err != nil {
+		t.Fatal(err)
+	}
+
+	saved := doTenantAdminJSON(t, PutOnlineHelpAdminHandler(settings, nil, nil), http.MethodPut, "/api/admin/online-help", "tenant-a", map[string]any{
+		"display_name": "客服帮手",
+		"description":  "answers questions",
+	})
+	if saved.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", saved.Code, saved.Body.String())
+	}
+	row, ok := helpRegistryRow(settings, "tenant-a")
+	if !ok {
+		t.Fatal("help row vanished")
+	}
+	if row.Name != "客服帮手" || row.SkillDescription != "answers questions" {
+		t.Fatalf("help row identity = %+v", row)
+	}
+
+	// Resetting the name relocks the row back onto the default.
+	reset := doTenantAdminJSON(t, PutOnlineHelpAdminHandler(settings, nil, nil), http.MethodPut, "/api/admin/online-help", "tenant-a", map[string]any{
+		"display_name": "",
+		"description":  "answers questions",
+	})
+	if reset.Code != http.StatusOK {
+		t.Fatalf("reset: %d %s", reset.Code, reset.Body.String())
+	}
+	row, _ = helpRegistryRow(settings, "tenant-a")
+	if row.Name != botmgmt.OnlineHelpDisplayName {
+		t.Fatalf("reset row name = %q", row.Name)
+	}
+}
+
 type helpFakeCall struct {
 	Method string
 	Path   string

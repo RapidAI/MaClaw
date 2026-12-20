@@ -648,11 +648,10 @@ func NewRouterWithReadDB(
 		}
 	}
 	mux.HandleFunc("GET /api/admin/online-help", requireAdmin(onlineHelpAdminDispatch(GetOnlineHelpGlobalAdminHandler(system, tenantRepo), GetOnlineHelpAdminHandler(system))))
-	mux.HandleFunc("PUT /api/admin/online-help", requireAdmin(onlineHelpAdminDispatch(PutOnlineHelpGlobalAdminHandler(system, tenantRepo, deviceSvc, helpLLM), PutOnlineHelpAdminHandler(system, deviceSvc, helpLLM))))
+	mux.HandleFunc("PUT /api/admin/online-help", requireAdmin(onlineHelpAdminDispatch(PutOnlineHelpGlobalAdminHandler(system, tenantRepo), PutOnlineHelpAdminHandler(system, deviceSvc, helpLLM))))
 	mux.HandleFunc("POST /api/admin/online-help/enable", requireAdmin(onlineHelpAdminDispatch(PostOnlineHelpGlobalEnableHandler(system, tenantRepo, deviceSvc, helpLLM), PostOnlineHelpEnableHandler(system, deviceSvc, helpLLM))))
 	mux.HandleFunc("POST /api/admin/online-help/disable", requireAdmin(onlineHelpAdminDispatch(PostOnlineHelpGlobalDisableHandler(system, tenantRepo), PostOnlineHelpDisableHandler(system, deviceSvc))))
 	mux.HandleFunc("POST /api/admin/online-help/sync", requireAdmin(onlineHelpAdminDispatch(PostOnlineHelpGlobalSyncHandler(system, tenantRepo), PostOnlineHelpSyncHandler(system, helpLLM))))
-	mux.HandleFunc("GET /api/admin/online-help/service-groups", requireGlobalAdmin(GetOnlineHelpGlobalServiceGroupsHandler(system, tenantRepo)))
 	mux.HandleFunc("GET /api/admin/online-help/knowledge", requireTenantAdmin(GetOnlineHelpKnowledgeHandler(system)))
 	mux.HandleFunc("POST /api/admin/online-help/knowledge", requireTenantAdmin(PostOnlineHelpKnowledgeHandler(system)))
 	mux.HandleFunc("DELETE /api/admin/online-help/knowledge/{id}", requireTenantAdmin(DeleteOnlineHelpKnowledgeHandler(system)))

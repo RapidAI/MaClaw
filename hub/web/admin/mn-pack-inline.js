@@ -512,4 +512,13 @@
     digitalAssetsKindBadgeBusiness: 'бизнес',
     digitalAssetsKindBadgeTechnical: 'техник'
   });
+
+  fill('ONLINE_HELP', {
+    'Name': 'Нэр',
+    'Shown to customers. Leave empty to use the default MaClaw Help.': 'Үйлчлүүлэгчид харагдана. Хоосон үед анхдагч MaClaw Help ашиглана.',
+    'Personalize this tenant\'s MaClaw Help digital employee and manage its knowledge base. Shared source and documentation are configured by the global administrator.': 'Энэ түрээслэгчийн MaClaw Help тоон ажилтныг хувьчлан тохируулж, мэдлэгийн санг нь удирдана. Хуваалцсан эх болон баримт бичгийг глобал админ тохируулна.',
+    'Turn MaClaw Help on for every tenant and publish the shared source and documentation repositories. Each tenant personalizes its own digital employee.': 'MaClaw Help-ийг бүх түрээслэгчид асааж, хуваалцсан эх код болон баримт бичгийн сангуудыг нийтлэнэ. Түрээслэгч бүр өөрийн тоон ажилтнаа хувьчилан тохируулна.',
+    'The name, description, avatar, and model service group customers see for this tenant\'s digital employee.': 'Үйлчлүүлэгчид харах энэ түрээслэгчийн тоон ажилтны нэр, тайлбар, аватар болон загварын үйлчилгээний бүлэг.',
+    'Repositories are published once for every tenant. Each tenant personalizes its own digital employee on its own page.': 'Сангуудыг глобал админ бүх түрээслэгчид нэг удаа нийтэлнэ. Түрээслэгч бүр өөрийн хуудсан дээр тоон ажилтнаа хувьчилан тохируулна.'
+  });
 })(window);

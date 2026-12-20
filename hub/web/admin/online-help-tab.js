@@ -48,10 +48,14 @@
     var panel = $id('tab-onlinehelp');
     if (panel && typeof panel.setAttribute === 'function') panel.setAttribute('data-scope', tenant ? 'tenant' : 'global');
     setVisible('onlineHelpRuntime', !tenant);
-    setVisible('onlineHelpConfigCard', !tenant);
+    setVisible('onlineHelpSync', !tenant);
+    // Identity (name, description, avatar, service group) is the tenant's
+    // own; the shared repositories belong to the global administrator. The
+    // save button below serves whichever half is on screen.
+    setVisible('onlineHelpConfigCard', true);
+    setVisible('onlineHelpIdentityFields', tenant);
     setVisible('onlineHelpSourceFields', !tenant);
     setVisible('onlineHelpKnowledgeCard', tenant);
-    setVisible('onlineHelpSync', !tenant);
   }
 
   // Enable and sync can legitimately take tens of seconds (the Hub waits for
@@ -86,9 +90,9 @@
     setText('navOnlineHelpDesc', zh('Customer help and knowledge', '\u5ba2\u670d\u4e0e\u77e5\u8bc6\u5e93'));
     setText('onlineHelpTitle', zh('Online help', '\u8054\u673a\u5e2e\u52a9'));
     if (isTenantScope()) {
-      setText('onlineHelpSubtitle', zh('Manage this tenant\'s MaClaw Help knowledge base. Shared source and documentation are configured by the global administrator.', '\u7ba1\u7406\u672c\u79df\u6237 MaClaw Help \u6570\u5b57\u5458\u5de5\u7684\u77e5\u8bc6\u5e93\u3002\u5171\u4eab\u6e90\u7801\u4e0e\u6587\u6863\u7531\u5168\u5c40\u7ba1\u7406\u5458\u914d\u7f6e\u3002'));
+      setText('onlineHelpSubtitle', zh('Personalize this tenant\'s MaClaw Help digital employee and manage its knowledge base. Shared source and documentation are configured by the global administrator.', '\u4e2a\u6027\u5316\u672c\u79df\u6237\u7684 MaClaw Help \u6570\u5b57\u5458\u5de5\uff0c\u5e76\u7ba1\u7406\u5b83\u7684\u77e5\u8bc6\u5e93\u3002\u5171\u4eab\u6e90\u7801\u4e0e\u6587\u6863\u7531\u5168\u5c40\u7ba1\u7406\u5458\u914d\u7f6e\u3002'));
     } else {
-      setText('onlineHelpSubtitle', zh('Configure MaClaw Help for every tenant and the shared source and documentation repositories. Each tenant keeps its own knowledge base.', '\u4e3a\u5168\u90e8\u79df\u6237\u914d\u7f6e MaClaw Help\uff0c\u4ee5\u53ca\u5171\u4eab\u7684\u6e90\u7801\u548c\u6587\u6863\u4ed3\u5e93\u3002\u5404\u79df\u6237\u4fdd\u7559\u81ea\u5df1\u7684\u77e5\u8bc6\u5e93\u3002'));
+      setText('onlineHelpSubtitle', zh('Turn MaClaw Help on for every tenant and publish the shared source and documentation repositories. Each tenant personalizes its own digital employee.', '\u4e3a\u5168\u90e8\u79df\u6237\u5f00\u542f MaClaw Help\uff0c\u5e76\u53d1\u5e03\u5171\u4eab\u7684\u6e90\u7801\u548c\u6587\u6863\u4ed3\u5e93\u3002\u5404\u79df\u6237\u4e2a\u6027\u5316\u81ea\u5df1\u7684\u6570\u5b57\u5458\u5de5\u3002'));
     }
     setText('onlineHelpEnabledLabel', zh('Enable online help', '\u5f00\u542f\u8054\u673a\u5e2e\u52a9'));
     setText('onlineHelpServiceGroupLabel', zh('Service group', '\u670d\u52a1\u7ec4'));
@@ -117,7 +121,13 @@
     setText('onlineHelpStatusLabel', zh('Runtime status', '\u8fd0\u884c\u72b6\u6001'));
     setText('onlineHelpEnabledHint', zh('MaClaw Help answers customer questions from the knowledge base while enabled.', '\u5f00\u542f\u540e\uff0cMaClaw Help \u4f9d\u636e\u77e5\u8bc6\u5e93\u56de\u7b54\u5ba2\u6237\u54a8\u8be2\u3002'));
     setText('onlineHelpConfigTitle', zh('Configuration', '\u670d\u52a1\u914d\u7f6e'));
-    setText('onlineHelpConfigDesc', zh('Identity shown to customers and the model service group. Repositories are published once for every tenant.', '\u5ba2\u6237\u53ef\u89c1\u7684\u8eab\u4efd\u4fe1\u606f\u548c\u6a21\u578b\u670d\u52a1\u7ec4\u3002\u4ed3\u5e93\u7531\u5168\u5c40\u7ba1\u7406\u5458\u4e3a\u5168\u90e8\u79df\u6237\u53d1\u5e03\u4e00\u6b21\u3002'));
+    if (isTenantScope()) {
+      setText('onlineHelpConfigDesc', zh('The name, description, avatar, and model service group customers see for this tenant\'s digital employee.', '\u5ba2\u6237\u770b\u5230\u7684\u672c\u79df\u6237\u6570\u5b57\u5458\u5de5\u540d\u5b57\u3001\u8bf4\u660e\u3001\u5934\u50cf\u4e0e\u6a21\u578b\u670d\u52a1\u7ec4\u3002'));
+    } else {
+      setText('onlineHelpConfigDesc', zh('Repositories are published once for every tenant. Each tenant personalizes its own digital employee on its own page.', '\u4ed3\u5e93\u7531\u5168\u5c40\u7ba1\u7406\u5458\u4e3a\u5168\u90e8\u79df\u6237\u53d1\u5e03\u4e00\u6b21\u3002\u5404\u79df\u6237\u5728\u81ea\u5df1\u7684\u9875\u9762\u4e2a\u6027\u5316\u81ea\u5df1\u7684\u6570\u5b57\u5458\u5de5\u3002'));
+    }
+    setText('onlineHelpNameLabel', zh('Name', '\u540d\u5b57'));
+    setText('onlineHelpNameHint', zh('Shown to customers. Leave empty to use the default MaClaw Help.', '\u5ba2\u6237\u53ef\u89c1\u7684\u540d\u5b57\u3002\u7559\u7a7a\u4f7f\u7528\u9ed8\u8ba4\u7684 MaClaw Help\u3002'));
     setText('onlineHelpKnowledgeDesc', zh('Text notes and documents MaClaw Help answers from.', 'MaClaw Help \u56de\u7b54\u65f6\u4f9d\u636e\u7684\u6587\u672c\u4e0e\u6587\u6863\u3002'));
     setText('onlineHelpUploadHint', zh('Formats from the knowledge ingest whitelist, up to 50 MB per file.', '\u652f\u6301\u77e5\u8bc6\u5165\u5e93\u767d\u540d\u5355\u7684\u6587\u6863\u683c\u5f0f\uff0c\u5355\u4e2a\u6587\u4ef6\u6700\u5927 50 MB\u3002'));
     applyScopeUI();
@@ -209,6 +219,7 @@
       if (view.maclawsrv_ready) gate.textContent = '';
       else gate.textContent = String(view.message || '');
     }
+    paintValue($id('onlineHelpName'), 'display_name', view.display_name, forceFields);
     paintValue($id('onlineHelpDescription'), 'description', view.description, forceFields);
     paintValue($id('onlineHelpGitURL'), 'git_url', view.git_url, forceFields);
     paintValue($id('onlineHelpGitBranch'), 'git_branch', view.git_branch, forceFields);
@@ -422,8 +433,9 @@
   }
 
   function loadServiceGroups() {
-    var path = isTenantScope() ? '/api/admin/llm/services?include_cards=false' : '/api/admin/online-help/service-groups';
-    return api(path).then(function(data) {
+    // Only the tenant page offers the selector, and it reads the tenant's
+    // own LLM registry; the global page no longer picks a group.
+    return api('/api/admin/llm/services?include_cards=false').then(function(data) {
       state.groups = normalizeGroups(data);
       renderGroups();
     }).catch(function() {
@@ -451,25 +463,32 @@
   function savePayload() {
     // Cleared wins over a pending file, a pending file wins over the saved
     // avatar, and an untouched form resends the saved value so the save
-    // never drops the stored image.
+    // never drops the stored image. The name follows the same rule: an
+    // untouched field resends the stored value, an emptied one resets the
+    // public name to the default on the server.
     var avatar = String((state.view && state.view.avatar_data_url) || '').trim();
     if (state.pendingAvatar) avatar = state.pendingAvatar;
     if (state.avatarCleared) avatar = '';
-    var payload = {
-      description: valueOf('onlineHelpDescription').trim(),
-      avatar_data_url: avatar,
-      service_group_id: valueOf('onlineHelpServiceGroup').trim() || 'system-free'
-    };
-    if (!isTenantScope()) {
-      payload.git_url = valueOf('onlineHelpGitURL').trim();
-      payload.git_branch = valueOf('onlineHelpGitBranch').trim();
-      payload.doc_git_url = valueOf('onlineHelpDocGitURL').trim();
-      payload.doc_git_branch = valueOf('onlineHelpDocGitBranch').trim();
-      var token = valueOf('onlineHelpGitToken').trim();
-      var docToken = valueOf('onlineHelpDocGitToken').trim();
-      if (token) payload.git_token = token;
-      if (docToken) payload.doc_git_token = docToken;
+    if (isTenantScope()) {
+      return {
+        display_name: valueOf('onlineHelpName').trim(),
+        description: valueOf('onlineHelpDescription').trim(),
+        avatar_data_url: avatar,
+        service_group_id: valueOf('onlineHelpServiceGroup').trim() || 'system-free'
+      };
     }
+    // The global page owns the shared repositories only. Identity fields are
+    // not sent: each tenant configures its own.
+    var payload = {
+      git_url: valueOf('onlineHelpGitURL').trim(),
+      git_branch: valueOf('onlineHelpGitBranch').trim(),
+      doc_git_url: valueOf('onlineHelpDocGitURL').trim(),
+      doc_git_branch: valueOf('onlineHelpDocGitBranch').trim()
+    };
+    var token = valueOf('onlineHelpGitToken').trim();
+    var docToken = valueOf('onlineHelpDocGitToken').trim();
+    if (token) payload.git_token = token;
+    if (docToken) payload.doc_git_token = docToken;
     return payload;
   }
 
@@ -650,14 +669,17 @@
     applyText();
     applyScopeUI();
     if (isTenantScope()) {
-      return loadKnowledge().catch(function(err) {
+      // The tenant page personalizes its employee (settings) and manages its
+      // knowledge library; both halves reload together.
+      return Promise.all([
+        loadSettings(),
+        loadServiceGroups(),
+        loadKnowledge()
+      ]).catch(function(err) {
         notify(err && err.message, 'error');
       });
     }
-    return Promise.all([
-      loadSettings(),
-      loadServiceGroups()
-    ]).catch(function(err) {
+    return loadSettings().catch(function(err) {
       notify(err && err.message, 'error');
     });
   };

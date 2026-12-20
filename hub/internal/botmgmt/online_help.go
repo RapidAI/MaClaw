@@ -21,13 +21,28 @@ const (
 	// OnlineHelpEmployeeID is the stable digital-employee id for MaClaw Help.
 	// One Hub tenant has one row with this id. It is not a MaClawSrv user id.
 	OnlineHelpEmployeeID = "maclaw-help"
-	// OnlineHelpDisplayName is locked. Admins change the description, not this name.
+	// OnlineHelpDisplayName is the default public name of the help employee.
+	// A tenant can rename its help employee on the online-help page; a blank
+	// stored name falls back to this default.
 	OnlineHelpDisplayName = "MaClaw Help"
+	// OnlineHelpDisplayNameMaxRunes bounds a tenant-customized help name so
+	// the digital-employee list and the chat header keep a workable width.
+	OnlineHelpDisplayNameMaxRunes = 64
 	// OnlineHelpDefaultServiceGroupID is Hub's reserved free group. A blank
 	// or legacy ve-service choice uses it. Admins switch the group on the
 	// online-help page; this value is not a secret.
 	OnlineHelpDefaultServiceGroupID = "system-free"
 )
+
+// OnlineHelpDisplayNameOrDefault resolves the public name of a tenant's help
+// employee: a blank stored name is the default, not an empty title.
+func OnlineHelpDisplayNameOrDefault(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return OnlineHelpDisplayName
+	}
+	return name
+}
 
 // NormalizeOnlineHelpServiceGroup maps an empty, legacy ve-service, or
 // differently cased system-free id onto the reserved free group. Any other

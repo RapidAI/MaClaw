@@ -329,6 +329,11 @@ func toolGoalGet(store *goal.Store) string {
 	if g.Summary != "" {
 		b.WriteString(fmt.Sprintf("\n备注: %s", g.Summary))
 	}
+	// A continued failed goal keeps the verdict here after Continue clears
+	// Summary, so a status read still names why the last attempt stopped.
+	if failure := strings.TrimSpace(g.LastFailure); failure != "" && failure != strings.TrimSpace(g.Summary) {
+		b.WriteString(fmt.Sprintf("\n上次失败: %s", failure))
+	}
 	return b.String()
 }
 

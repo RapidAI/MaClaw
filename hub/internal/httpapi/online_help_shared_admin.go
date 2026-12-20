@@ -346,11 +346,10 @@ func AttachOnlineHelpEmployee(ctx context.Context, system store.SystemSettingsRe
 	settings := loadOnlineHelpSettings(ctx, scoped)
 	global, hasGlobal := loadOnlineHelpGlobalSettings(ctx, system)
 	if hasGlobal {
-		settings.Description = global.Description
-		settings.AvatarDataURL = global.AvatarDataURL
-		settings.ServiceGroupID = botmgmt.NormalizeOnlineHelpServiceGroup(global.ServiceGroupID)
+		// The feature switch follows the global page. Identity (name,
+		// description, avatar) and the service group stay the tenant's own.
 		settings.Enabled = global.Enabled
-		settings.touch(onlineHelpTouchDescription | onlineHelpTouchAvatar | onlineHelpTouchServiceGroup | onlineHelpTouchEnabled)
+		settings.touch(onlineHelpTouchEnabled)
 	}
 	hasIdentity := strings.TrimSpace(settings.HelpUserID) != "" && strings.TrimSpace(settings.HelpInstanceID) != ""
 	if hasIdentity && (settings.Enabled || hasGlobal) {

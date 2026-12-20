@@ -1038,12 +1038,17 @@
               </div>
             </div>
             <div class="oh-field-grid">
-              <div><label id="onlineHelpServiceGroupLabel" for="onlineHelpServiceGroup">Service group</label><select id="onlineHelpServiceGroup"></select><div class="hint" id="onlineHelpServiceGroupHint"></div></div>
-              <div><label id="onlineHelpDescriptionLabel" for="onlineHelpDescription">Description</label><input id="onlineHelpDescription" type="text"></div>
-              <div class="oh-span2"><label id="onlineHelpAvatarLabel" for="onlineHelpAvatarFile">Avatar image</label>
-                <div class="oh-avatar-row"><input id="onlineHelpAvatarFile" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"><div class="oh-avatar-preview" id="onlineHelpAvatarPreview" hidden></div></div>
-                <div class="oh-avatar-actions"><button class="btn-ghost" type="button" id="onlineHelpAvatarClear" onclick="clearOnlineHelpAvatar()">Clear avatar</button></div>
-                <div class="hint" id="onlineHelpAvatarHint"></div>
+              <div id="onlineHelpIdentityFields" class="oh-span2">
+                <div class="oh-field-grid">
+                  <div><label id="onlineHelpNameLabel" for="onlineHelpName">Name</label><input id="onlineHelpName" type="text" placeholder="MaClaw Help"><div class="hint" id="onlineHelpNameHint"></div></div>
+                  <div><label id="onlineHelpServiceGroupLabel" for="onlineHelpServiceGroup">Service group</label><select id="onlineHelpServiceGroup"></select><div class="hint" id="onlineHelpServiceGroupHint"></div></div>
+                  <div class="oh-span2"><label id="onlineHelpDescriptionLabel" for="onlineHelpDescription">Description</label><input id="onlineHelpDescription" type="text"></div>
+                  <div class="oh-span2"><label id="onlineHelpAvatarLabel" for="onlineHelpAvatarFile">Avatar image</label>
+                    <div class="oh-avatar-row"><input id="onlineHelpAvatarFile" type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"><div class="oh-avatar-preview" id="onlineHelpAvatarPreview" hidden></div></div>
+                    <div class="oh-avatar-actions"><button class="btn-ghost" type="button" id="onlineHelpAvatarClear" onclick="clearOnlineHelpAvatar()">Clear avatar</button></div>
+                    <div class="hint" id="onlineHelpAvatarHint"></div>
+                  </div>
+                </div>
               </div>
               <div id="onlineHelpSourceFields" class="oh-span2">
                 <div class="oh-field-grid">
@@ -1843,7 +1848,7 @@
 <script src="/admin/admin-lang.js?v=mn-20261029"></script>
 <script src="/admin/mn-pack-core.js?v=mn-20261127"></script>
 <script src="/admin/mn-pack-rest.js?v=notif-sched-20261130-2"></script>
-<script src="/admin/mn-pack-inline.js?v=mn-20261029"></script>
+<script src="/admin/mn-pack-inline.js?v=mn-20261220"></script>
 <script defer src="/admin/admin.js?v=tenant-logo-20261217"></script>
 <script defer src="/admin/admin-tabs.js"></script>
 <script defer src="/admin/admin-lazy-module-loader.js"></script>
@@ -1860,7 +1865,7 @@
 <script defer src="/admin/invitation-tab.js"></script>
 <script defer src="/admin/user-referrals-tab.js"></script>
 <script defer src="/admin/system-tab.js"></script>
-<script defer src="/admin/online-help-tab.js?v=online-help-ui-20261218-1"></script>
+<script defer src="/admin/online-help-tab.js?v=online-help-tenant-identity-20261220-1"></script>
 <script defer src="/admin/cloud-agent-quota.js"></script>
 <script defer src="/admin/cloud-workspace-tab.js?v=cws-preview-20260828-1"></script>
 <script defer src="/admin/bot-tab.js?v=bot-admin-20261218-usage-meters"></script>

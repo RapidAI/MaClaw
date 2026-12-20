@@ -503,6 +503,12 @@ func (h *IMMessageHandler) goalGetForUser(userID string) string {
 	if g.Summary != "" {
 		b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Note: %s\n", "备注: %s\n", "備註: %s\n"), g.Summary))
 	}
+	// A continued failed goal clears Summary but keeps LastFailure until a new
+	// plan or completion answers it. Show the verdict without repeating the
+	// note that already carries it.
+	if failure := strings.TrimSpace(g.LastFailure); failure != "" && failure != strings.TrimSpace(g.Summary) {
+		b.WriteString(fmt.Sprintf(askUserHintPick(lang, "Last failure: %s\n", "上次失败: %s\n", "上次失敗: %s\n"), failure))
+	}
 	return b.String()
 }
 

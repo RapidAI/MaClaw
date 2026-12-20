@@ -38,6 +38,37 @@ func TestClassifyImmediateIMCommandGoalCaseInsensitive(t *testing.T) {
 	}
 }
 
+// TestGoalGetShowsLastFailureAfterContinue pins the persisted verdict on the
+// model's status read: Continue clears Summary (the bar stops calling the goal
+// failed), so get must still show LastFailure until a new plan answers it.
+func TestGoalGetShowsLastFailureAfterContinue(t *testing.T) {
+	store := goal.NewStore("")
+	h := &IMMessageHandler{goalStore: store}
+	const userID = "user-get-last-failure"
+	g, err := store.Set(userID, "做游戏")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SavePlan(userID, g.GoalID, "交付游戏", []goal.Step{{Title: "骨架"}}, []string{"能玩"}); err != nil {
+		t.Fatal(err)
+	}
+	const reason = "验收未过：蓝本里没有 rune-math"
+	store.UpdateStatus(userID, g.GoalID, goal.StatusFailed, reason)
+	if got := h.goalGetForUser(userID); strings.Contains(got, "上次失败") {
+		t.Fatalf("the failed state already shows the verdict as the note: %q", got)
+	}
+	if !store.ReleaseForContinue(userID, g.GoalID) {
+		t.Fatal("failed goal should continue")
+	}
+	got := h.goalGetForUser(userID)
+	if !strings.Contains(got, "上次失败: "+reason) {
+		t.Fatalf("continued goal lost the last failure: %q", got)
+	}
+	if strings.Contains(got, "备注: "+reason) {
+		t.Fatalf("continued goal still repeated the note: %q", got)
+	}
+}
+
 func TestHandleGoalCreateRejectsEmptyUserID(t *testing.T) {
 	h := &IMMessageHandler{goalStore: goal.NewStore("")}
 	resp := h.handleGoalCreate(IMUserMessage{UserID: "", Text: "/goal x"}, "x")

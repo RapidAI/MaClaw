@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
-	"github.com/RapidAI/CodeClaw/hub/internal/llmservice"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
@@ -104,14 +103,13 @@ func mergeOnlineHelpGlobalSyncState(prev, next onlineHelpGlobalSyncState, hadErr
 	return next
 }
 
-// onlineHelpGlobalSettings is the global half of MaClaw Help configuration.
-// Employee identity fields are shared by every tenant's help employee; each
-// tenant still owns its knowledge library and its MaClawSrv connection.
+// onlineHelpGlobalSettings is the global half of MaClaw Help configuration:
+// the feature switch. Employee identity (name, description, avatar) and the
+// model service group belong to each tenant; every tenant configures its own
+// help employee on its online-help page, together with its own knowledge
+// library and MaClawSrv connection.
 type onlineHelpGlobalSettings struct {
-	Enabled        bool   `json:"enabled"`
-	Description    string `json:"description"`
-	AvatarDataURL  string `json:"avatar_data_url"`
-	ServiceGroupID string `json:"service_group_id,omitempty"`
+	Enabled bool `json:"enabled"`
 }
 
 func loadOnlineHelpGlobalSettings(ctx context.Context, system store.SystemSettingsRepository) (onlineHelpGlobalSettings, bool) {
@@ -127,7 +125,6 @@ func loadOnlineHelpGlobalSettings(ctx context.Context, system store.SystemSettin
 	if err := json.Unmarshal([]byte(raw), &settings); err != nil {
 		return onlineHelpGlobalSettings{}, false
 	}
-	settings.ServiceGroupID = botmgmt.NormalizeOnlineHelpServiceGroup(settings.ServiceGroupID)
 	return settings, true
 }
 
@@ -136,7 +133,6 @@ func saveOnlineHelpGlobalSettings(ctx context.Context, system store.SystemSettin
 	if system == nil {
 		return botmgmt.ErrSettingsUnavailable
 	}
-	settings.ServiceGroupID = botmgmt.NormalizeOnlineHelpServiceGroup(settings.ServiceGroupID)
 	raw, err := json.Marshal(settings)
 	if err != nil {
 		return err
@@ -176,26 +172,19 @@ func effectiveOnlineHelpGlobalSettings(ctx context.Context, system store.SystemS
 	if ok {
 		return settings
 	}
-	// First run after the global tab was introduced: preserve an existing
-	// tenant's identity fields instead of wiping them on the first global save.
+	// First run after the global switch was introduced: keep the feature on
+	// when any tenant's help employee is enabled instead of flipping the
+	// switch off on the first global save. Identity fields are not harvested
+	// here — they were always tenant-owned copies.
 	out := onlineHelpGlobalSettings{}
 	for _, tenantID := range onlineHelpTenantIDs(ctx, tenants) {
 		scoped := scopedSystemSettingsForTenant(tenantID, system)
 		tenant := loadOnlineHelpSettings(ctx, scoped)
 		if tenant.Enabled {
 			out.Enabled = true
-		}
-		if out.Description == "" {
-			out.Description = strings.TrimSpace(tenant.Description)
-		}
-		if out.AvatarDataURL == "" {
-			out.AvatarDataURL = strings.TrimSpace(tenant.AvatarDataURL)
-		}
-		if out.ServiceGroupID == "" {
-			out.ServiceGroupID = strings.TrimSpace(tenant.ServiceGroupID)
+			break
 		}
 	}
-	out.ServiceGroupID = botmgmt.NormalizeOnlineHelpServiceGroup(out.ServiceGroupID)
 	return out
 }
 
@@ -267,9 +256,6 @@ func onlineHelpGlobalView(ctx context.Context, system store.SystemSettingsReposi
 
 	view := map[string]any{
 		"enabled":               global.Enabled,
-		"description":           global.Description,
-		"avatar_data_url":       global.AvatarDataURL,
-		"service_group_id":      botmgmt.NormalizeOnlineHelpServiceGroup(global.ServiceGroupID),
 		"git_url":               gitURL,
 		"git_branch":            gitBranch,
 		"doc_git_url":           docURL,
@@ -305,10 +291,12 @@ func GetOnlineHelpGlobalAdminHandler(system store.SystemSettingsRepository, tena
 	}
 }
 
-// PutOnlineHelpGlobalAdminHandler saves the global online-help identity and
-// the shared source/documentation repository settings, then fans the identity
-// fields out to every tenant's help employee.
-func PutOnlineHelpGlobalAdminHandler(system store.SystemSettingsRepository, tenants store.TenantRepository, sender veMachineEventSender, issuer onlineHelpLLMIssuer) http.HandlerFunc {
+// PutOnlineHelpGlobalAdminHandler saves the shared source/documentation
+// repository settings and the feature switch. Employee identity fields in the
+// body (description, avatar, display name, service group) are ignored: they
+// belong to each tenant's own online-help page. No machine events or LLM
+// binds run here — nothing in the shared half touches an employee.
+func PutOnlineHelpGlobalAdminHandler(system store.SystemSettingsRepository, tenants store.TenantRepository) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
 			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use PUT")
@@ -319,10 +307,6 @@ func PutOnlineHelpGlobalAdminHandler(system store.SystemSettingsRepository, tena
 		decoder := json.NewDecoder(r.Body)
 		if err := decoder.Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
-			return
-		}
-		if err := validateOnlineHelpAvatar(in.AvatarDataURL); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_AVATAR", err.Error())
 			return
 		}
 		previousShared := loadHelpSharedSource(r.Context(), system)
@@ -348,18 +332,6 @@ func PutOnlineHelpGlobalAdminHandler(system store.SystemSettingsRepository, tena
 			return
 		}
 		global := effectiveOnlineHelpGlobalSettings(r.Context(), system, tenants)
-		if in.ServiceGroupID != nil {
-			nextGroup := botmgmt.NormalizeOnlineHelpServiceGroup(*in.ServiceGroupID)
-			if !globalOnlineHelpServiceGroupKnown(r.Context(), system, tenants, nextGroup) {
-				writeError(w, http.StatusBadRequest, "INVALID_SERVICE_GROUP", "unknown service group")
-				return
-			}
-			global.ServiceGroupID = nextGroup
-		} else {
-			global.ServiceGroupID = botmgmt.NormalizeOnlineHelpServiceGroup(global.ServiceGroupID)
-		}
-		global.Description = strings.TrimSpace(in.Description)
-		global.AvatarDataURL = strings.TrimSpace(in.AvatarDataURL)
 		if err := saveOnlineHelpGlobalSettings(r.Context(), system, global); err != nil {
 			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "settings store is unavailable")
 			return
@@ -395,82 +367,31 @@ func PutOnlineHelpGlobalAdminHandler(system store.SystemSettingsRepository, tena
 		}
 		if sharedChanged {
 			_ = pushHelpSharedSource(r.Context(), baseSystem, tenants, shared, false, in.GitToken != nil, in.DocGitToken != nil)
+			// The tenant-side copies mirror the shared schedule for the form.
+			// A save that changed no shared value leaves them alone.
+			applyGlobalOnlineHelpToTenants(r.Context(), baseSystem, tenants, shared)
 		}
-
-		applyGlobalOnlineHelpToTenants(r.Context(), baseSystem, tenants, global, shared, sender, issuer)
 		writeJSON(w, http.StatusOK, onlineHelpGlobalView(r.Context(), baseSystem, tenants))
 	}
 }
 
-func globalOnlineHelpServiceGroupKnown(ctx context.Context, system store.SystemSettingsRepository, tenants store.TenantRepository, groupID string) bool {
-	if llmservice.IsSystemFreeServiceGroup(groupID) {
-		return true
-	}
-	seenTenant := false
-	for _, tenantID := range onlineHelpTenantIDs(ctx, tenants) {
-		seenTenant = true
-		scoped := scopedSystemSettingsForTenant(tenantID, system)
-		reg, err := loadCachedLLMServiceRegistryReadOnly(ctx, scoped)
-		if err == nil && reg != nil && reg.FindModelServiceGroup(groupID) != nil {
-			return true
-		}
-	}
-	if seenTenant {
-		return false
-	}
-	reg, err := loadCachedLLMServiceRegistryReadOnly(ctx, globalSystemSettings(system))
-	return err == nil && reg != nil && reg.FindModelServiceGroup(groupID) != nil
-}
-
-func applyGlobalOnlineHelpToTenants(ctx context.Context, baseSystem store.SystemSettingsRepository, tenants store.TenantRepository, global onlineHelpGlobalSettings, shared helpSharedSourceSettings, sender veMachineEventSender, issuer onlineHelpLLMIssuer) {
-	svc := onlineHelpBotService(baseSystem)
+func applyGlobalOnlineHelpToTenants(ctx context.Context, baseSystem store.SystemSettingsRepository, tenants store.TenantRepository, shared helpSharedSourceSettings) {
+	// Only the shared mirrors fan out here. Identity fields stay untouched:
+	// each tenant's help employee carries its own name, description, avatar,
+	// and service group now.
 	for _, tenantID := range onlineHelpTenantIDs(ctx, tenants) {
 		scoped := scopedSystemSettingsForTenant(tenantID, baseSystem)
 		settings := loadOnlineHelpSettings(ctx, scoped)
-		prevGroup := botmgmt.NormalizeOnlineHelpServiceGroup(settings.ServiceGroupID)
-		nextGroup := botmgmt.NormalizeOnlineHelpServiceGroup(global.ServiceGroupID)
-		if nextGroup == "" {
-			nextGroup = prevGroup
-		}
-		settings.Description = global.Description
-		settings.AvatarDataURL = global.AvatarDataURL
-		settings.ServiceGroupID = nextGroup
 		settings.GitURL = shared.GitURL
 		settings.GitBranch = shared.GitBranch
 		settings.DocGitURL = shared.DocGitURL
 		settings.DocGitBranch = shared.DocGitBranch
 		settings.GitTokenSet = loadHelpSharedToken(ctx, baseSystem, helpSharedGitTokenKey) != ""
 		settings.DocGitTokenSet = loadHelpSharedToken(ctx, baseSystem, helpSharedDocGitTokenKey) != ""
-		settings.touch(onlineHelpTouchDescription | onlineHelpTouchAvatar | onlineHelpTouchServiceGroup |
-			onlineHelpTouchGitURL | onlineHelpTouchGitBranch | onlineHelpTouchDocGitURL | onlineHelpTouchDocGitBranch |
+		settings.touch(onlineHelpTouchGitURL | onlineHelpTouchGitBranch | onlineHelpTouchDocGitURL | onlineHelpTouchDocGitBranch |
 			onlineHelpTouchGitTokenSet | onlineHelpTouchDocGitTokenSet)
 		if err := saveOnlineHelpSettings(ctx, scoped, &settings); err != nil {
 			log.Printf("[online-help] global config save failed hub_tenant_id=%s", tenantID)
-			continue
-		}
-		if registry := loadVERegistry(ctx, scoped); registry.findByID(onlineHelpEmployeeID) >= 0 {
-			if entry, err := relockOnlineHelpEmployee(ctx, scoped, settings); err == nil {
-				emitOnlineHelpListUpdate(sender, tenantID, entry)
-			}
-		}
-		if nextGroup == prevGroup {
-			continue
-		}
-		userID := strings.TrimSpace(settings.HelpUserID)
-		if userID == "" || svc == nil {
-			continue
-		}
-		cred := loadOnlineHelpCredential(ctx, scoped)
-		user := botmgmt.HelpUserResult{UserID: userID, APIKey: cred.APIKey, APISecret: cred.APISecret}
-		if strings.TrimSpace(settings.HelpInstanceID) != "" {
-			if err := svc.PatchHelpInstanceServiceGroup(ctx, tenantID, user, settings.HelpInstanceID, nextGroup); err != nil {
-				log.Printf("[online-help] global service group patch failed hub_tenant_id=%s", tenantID)
-			}
-		}
-		if issuer != nil {
-			if err := bindOnlineHelpLLM(ctx, svc, scoped, tenantID, user, nextGroup, issuer); err != nil {
-				log.Printf("[online-help] global llm bind failed hub_tenant_id=%s group=%s", tenantID, nextGroup)
-			}
 		}
 	}
 }
@@ -495,7 +416,7 @@ func PostOnlineHelpGlobalEnableHandler(system store.SystemSettingsRepository, te
 		}
 		shared := loadHelpSharedSource(r.Context(), baseSystem)
 		for _, tenantID := range onlineHelpTenantIDs(r.Context(), tenants) {
-			if err := enableOnlineHelpForTenant(r.Context(), baseSystem, sender, issuer, tenantID, global, shared); err != nil {
+			if err := enableOnlineHelpForTenant(r.Context(), baseSystem, sender, issuer, tenantID, shared); err != nil {
 				log.Printf("[online-help] global enable skipped hub_tenant_id=%s: %v", tenantID, err)
 			}
 		}
@@ -503,7 +424,7 @@ func PostOnlineHelpGlobalEnableHandler(system store.SystemSettingsRepository, te
 	}
 }
 
-func enableOnlineHelpForTenant(ctx context.Context, baseSystem store.SystemSettingsRepository, sender veMachineEventSender, issuer onlineHelpLLMIssuer, tenantID string, global onlineHelpGlobalSettings, shared helpSharedSourceSettings) error {
+func enableOnlineHelpForTenant(ctx context.Context, baseSystem store.SystemSettingsRepository, sender veMachineEventSender, issuer onlineHelpLLMIssuer, tenantID string, shared helpSharedSourceSettings) error {
 	svc := onlineHelpBotService(baseSystem)
 	recorded, err := svc.HelpConnectionRecorded(ctx, tenantID)
 	if err != nil {
@@ -520,15 +441,15 @@ func enableOnlineHelpForTenant(ctx context.Context, baseSystem store.SystemSetti
 	previousUserID := strings.TrimSpace(settings.HelpUserID)
 	previousBase := settings.HelpBaseURL
 	cred := loadOnlineHelpCredential(ctx, scoped)
-	settings.Description = global.Description
-	settings.AvatarDataURL = global.AvatarDataURL
-	settings.ServiceGroupID = botmgmt.NormalizeOnlineHelpServiceGroup(global.ServiceGroupID)
+	// Identity (name, description, avatar) and the service group stay the
+	// tenant's own. A blank group is the reserved free group.
+	settings.ServiceGroupID = botmgmt.NormalizeOnlineHelpServiceGroup(settings.ServiceGroupID)
 	gitURL, gitBranch, docURL, docBranch := helpSharedSourceEffective(shared)
 	settings.GitURL = gitURL
 	settings.GitBranch = gitBranch
 	settings.DocGitURL = docURL
 	settings.DocGitBranch = docBranch
-	settings.touch(onlineHelpTouchDescription | onlineHelpTouchAvatar | onlineHelpTouchServiceGroup |
+	settings.touch(onlineHelpTouchServiceGroup |
 		onlineHelpTouchGitURL | onlineHelpTouchGitBranch | onlineHelpTouchDocGitURL | onlineHelpTouchDocGitBranch)
 	user, err := svc.EnsureHelpUser(ctx, tenantID, previousUserID, cred)
 	markHelpKnowledgeDetached(&settings, previousUserID, user.Created)
@@ -666,48 +587,5 @@ func PostOnlineHelpGlobalSyncHandler(system store.SystemSettingsRepository, tena
 			payload["last_error"] = ""
 		}
 		writeJSON(w, http.StatusOK, payload)
-	}
-}
-
-// GetOnlineHelpGlobalServiceGroupsHandler lists the union of model service
-// groups available across tenants so the global selector can offer a group id.
-func GetOnlineHelpGlobalServiceGroupsHandler(system store.SystemSettingsRepository, tenants store.TenantRepository) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use GET")
-			return
-		}
-		seen := map[string]struct{}{}
-		groups := make([]map[string]string, 0)
-		add := func(reg *llmservice.Registry) {
-			if reg == nil {
-				return
-			}
-			for _, group := range reg.ModelServiceGroups {
-				key := strings.ToLower(strings.TrimSpace(group.ID))
-				if key == "" {
-					continue
-				}
-				if _, ok := seen[key]; ok {
-					continue
-				}
-				seen[key] = struct{}{}
-				groups = append(groups, map[string]string{"id": group.ID, "name": group.Name})
-			}
-		}
-		tenantIDs := onlineHelpTenantIDs(r.Context(), tenants)
-		if len(tenantIDs) == 0 {
-			if reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), globalSystemSettings(system)); err == nil {
-				add(reg)
-			}
-		} else {
-			for _, tenantID := range tenantIDs {
-				scoped := scopedSystemSettingsForTenant(tenantID, system)
-				if reg, err := loadCachedLLMServiceRegistryReadOnly(r.Context(), scoped); err == nil {
-					add(reg)
-				}
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"model_service_groups": groups})
 	}
 }

@@ -78,12 +78,21 @@ function makeMock(scope) {
   var calls = [];
   var groups = { model_service_groups: [{ id: 'ops-pro', name: 'Ops' }] };
   var view = scope === 'tenant'
-    ? { enabled: true, knowledge_detached: false }
-    : {
-      enabled: false,
+    ? {
+      enabled: true,
+      display_name: 'MaClaw Help',
       description: '',
       avatar_data_url: '',
       service_group_id: 'system-free',
+      knowledge_detached: false,
+      maclawsrv_ready: true,
+      tools_ready: false,
+      mirror_ready: false,
+      sync_pending: false,
+      last_error: ''
+    }
+    : {
+      enabled: false,
       git_url: 'https://github.com/RapidAI/MaClaw.git',
       git_branch: 'main',
       doc_git_url: 'https://github.com/rapidai/maclaw-doc',
@@ -173,13 +182,14 @@ async function testGlobalMode() {
 
   var calls = state.calls;
   assert(calls.some(function(c) { return c.url === '/api/admin/online-help' && (!c.opts.method || c.opts.method === 'GET'); }), 'Global page loads shared settings');
-  assert(calls.some(function(c) { return c.url === '/api/admin/online-help/service-groups'; }), 'Global page loads tenant service groups');
+  assert(!calls.some(function(c) { return c.url === '/api/admin/online-help/service-groups'; }), 'Global page no longer loads service groups for a removed selector');
   assert(!calls.some(function(c) { return c.url === '/api/admin/online-help/knowledge'; }), 'Global page does not load tenant knowledge');
 
   var panel = mock.document.getElementById('tab-onlinehelp');
   assert(panel.attributes['data-scope'] === 'global', 'Global page marks the tab scope');
   assert(mock.document.getElementById('onlineHelpRuntime').hidden === false, 'Global page shows runtime controls');
   assert(mock.document.getElementById('onlineHelpConfigCard').hidden === false, 'Global page shows configuration');
+  assert(mock.document.getElementById('onlineHelpIdentityFields').hidden === true, 'Global page hides the tenant identity fields');
   assert(mock.document.getElementById('onlineHelpSourceFields').hidden === false, 'Global page shows shared source and docs fields');
   assert(mock.document.getElementById('onlineHelpKnowledgeCard').hidden === true, 'Global page hides tenant knowledge');
   assert(mock.document.getElementById('onlineHelpSync').hidden === false, 'Global page shows sync now');
@@ -188,11 +198,8 @@ async function testGlobalMode() {
   assert(mock.document.getElementById('onlineHelpGitBranch').value === 'main', 'Default source branch is painted');
   assert(mock.document.getElementById('onlineHelpDocGitURL').value === 'https://github.com/rapidai/maclaw-doc', 'Default docs repository URL is painted');
   assert(mock.document.getElementById('onlineHelpDocGitBranch').value === 'main', 'Default docs branch is painted');
-  assertIncludes(mock.document.getElementById('onlineHelpServiceGroup').innerHTML, 'value="ops-pro"', 'Global page offers tenant service groups');
   assertIncludes(mock.document.getElementById('onlineHelpGitTokenState').textContent, 'Public repositories clone without one', 'Token hint explains public repositories');
 
-  mock.document.getElementById('onlineHelpDescription').value = 'shared helper';
-  mock.document.getElementById('onlineHelpServiceGroup').value = 'ops-pro';
   mock.document.getElementById('onlineHelpGitURL').value = 'https://example.com/help.git';
   mock.document.getElementById('onlineHelpGitBranch').value = 'release';
   mock.document.getElementById('onlineHelpGitToken').value = 'secret-token';
@@ -204,8 +211,10 @@ async function testGlobalMode() {
   var put = calls.filter(function(c) { return c.url === '/api/admin/online-help' && c.opts.method === 'PUT'; }).pop();
   assert(!!put, 'Global save posts the online help settings');
   var body = put ? JSON.parse(put.opts.body) : {};
-  assert(body.description === 'shared helper', 'Save sends the shared description');
-  assert(body.service_group_id === 'ops-pro', 'Save sends the selected service group');
+  assert(!Object.prototype.hasOwnProperty.call(body, 'description'), 'Global save no longer sends a description');
+  assert(!Object.prototype.hasOwnProperty.call(body, 'service_group_id'), 'Global save no longer sends a service group');
+  assert(!Object.prototype.hasOwnProperty.call(body, 'display_name'), 'Global save no longer sends a name');
+  assert(!Object.prototype.hasOwnProperty.call(body, 'avatar_data_url'), 'Global save no longer sends an avatar');
   assert(body.git_url === 'https://example.com/help.git', 'Save sends the source repository');
   assert(body.git_branch === 'release', 'Save sends the source branch');
   assert(body.doc_git_url === 'https://example.com/docs.git', 'Save sends the documentation repository');
@@ -240,7 +249,66 @@ async function testGlobalMode() {
   await flush();
   await flush();
   assert(syncBtn.disabled === false && syncBtn.className.indexOf('is-busy') < 0, 'Sync button re-enables after the fetch settles');
+}
 
+async function testTenantMode() {
+  var state = makeMock('tenant');
+  var mock = state.mock;
+  state.setKnowledge({ items: [{ id: 'k1', title: 'Tenant note', kind: 'text' }], knowledge_detached: true });
+  var ctx = loadTab(mock);
+  await ctx.loadOnlineHelpTab();
+  await flush();
+
+  var calls = state.calls;
+  // The tenant page personalizes its own employee: it loads the tenant
+  // settings (same admin endpoint, tenant scope) and its knowledge library,
+  // and the service groups come from the tenant LLM registry endpoint.
+  assert(calls.some(function(c) { return c.url === '/api/admin/online-help' && (!c.opts.method || c.opts.method === 'GET'); }), 'Tenant page loads its own settings');
+  assert(!calls.some(function(c) { return c.url.indexOf('/api/admin/online-help/service-groups') === 0; }), 'Tenant page does not load global service groups');
+  assert(calls.some(function(c) { return String(c.url).indexOf('/api/admin/llm/services') === 0; }), 'Tenant page loads service groups from the tenant LLM endpoint');
+  assert(calls.some(function(c) { return c.url === '/api/admin/online-help/knowledge'; }), 'Tenant page loads its knowledge library');
+  assert(mock.document.getElementById('onlineHelpKnowledgeCard').hidden === false, 'Tenant page shows knowledge');
+  assert(mock.document.getElementById('onlineHelpRuntime').hidden === true, 'Tenant page hides global runtime controls');
+  assert(mock.document.getElementById('onlineHelpConfigCard').hidden === false, 'Tenant page shows its configuration card');
+  assert(mock.document.getElementById('onlineHelpIdentityFields').hidden === false, 'Tenant page shows the identity fields');
+  assert(mock.document.getElementById('onlineHelpSourceFields').hidden === true, 'Tenant page hides shared repository fields');
+  assert(mock.document.getElementById('onlineHelpSync').hidden === true, 'Tenant page hides shared sync');
+  assertIncludes(mock.document.getElementById('onlineHelpKnowledgeList').innerHTML, 'Tenant note', 'Tenant knowledge list renders its own items');
+  assertIncludes(mock.document.getElementById('onlineHelpKnowledgeNotice').textContent, 'Upload it again', 'Detached knowledge notice shows for the tenant');
+  assertIncludes(mock.document.getElementById('onlineHelpServiceGroup').innerHTML, 'value="ops-pro"', 'Tenant service group dropdown offers its own groups');
+
+  // The public name paints from the stored view.
+  assert(mock.document.getElementById('onlineHelpName').value === 'MaClaw Help', 'The default name is painted');
+  state.setView(Object.assign({}, state.view(), { display_name: '客服小帮手' }));
+  ctx.loadOnlineHelpTab();
+  await flush();
+  assert(mock.document.getElementById('onlineHelpName').value === '客服小帮手', 'A customized name is painted');
+
+  mock.document.getElementById('onlineHelpName').value = '技术支持助手';
+  mock.document.getElementById('onlineHelpDescription').value = 'tenant identity';
+  mock.document.getElementById('onlineHelpServiceGroup').value = 'ops-pro';
+  ctx.saveOnlineHelp();
+  await flush();
+  await flush();
+  var put = calls.filter(function(c) { return c.url === '/api/admin/online-help' && c.opts.method === 'PUT'; }).pop();
+  assert(!!put, 'Tenant save posts its settings');
+  var body = put ? JSON.parse(put.opts.body) : {};
+  assert(body.display_name === '技术支持助手', 'Save sends the customized name');
+  assert(body.description === 'tenant identity', 'Save sends the description');
+  assert(body.service_group_id === 'ops-pro', 'Save sends the selected service group');
+  assert(!Object.prototype.hasOwnProperty.call(body, 'git_url'), 'Tenant save does not send the shared source repository');
+  assert(!Object.prototype.hasOwnProperty.call(body, 'doc_git_url'), 'Tenant save does not send the shared docs repository');
+  assert(state.view().display_name === '技术支持助手', 'Save response repaints the saved name');
+
+  // An emptied name field resets the public name on the server.
+  mock.document.getElementById('onlineHelpName').value = '';
+  ctx.saveOnlineHelp();
+  await flush();
+  await flush();
+  var resetPut = calls.filter(function(c) { return c.url === '/api/admin/online-help' && c.opts.method === 'PUT'; }).pop();
+  assert(resetPut && JSON.parse(resetPut.opts.body).display_name === '', 'An emptied name field sends an explicit reset');
+
+  // The avatar lives on the tenant page now.
   var avatarInput = mock.document.getElementById('onlineHelpAvatarFile');
   state.toasts.length = 0;
   avatarInput.files = [{ type: 'image/gif', size: 10 }];
@@ -255,33 +323,12 @@ async function testGlobalMode() {
   };
   avatarInput.files = [{ type: 'image/webp', size: 2048 }];
   ctx.changeOnlineHelpAvatar();
-  mock.document.getElementById('onlineHelpDescription').value = 'draft description';
   ctx.saveOnlineHelp();
   await flush();
   await flush();
   var lastPut = calls.filter(function(c) { return c.url === '/api/admin/online-help' && c.opts.method === 'PUT'; }).pop();
   assert(lastPut && JSON.parse(lastPut.opts.body).avatar_data_url === 'data:image/png;base64,NEW', 'Picked avatar is sent on save');
-  assert(!Object.prototype.hasOwnProperty.call(JSON.parse(lastPut.opts.body), 'git_token'), 'Empty token is omitted so the saved token is kept');
-}
-
-async function testTenantMode() {
-  var state = makeMock('tenant');
-  var mock = state.mock;
-  state.setKnowledge({ items: [{ id: 'k1', title: 'Tenant note', kind: 'text' }], knowledge_detached: true });
-  var ctx = loadTab(mock);
-  await ctx.loadOnlineHelpTab();
-  await flush();
-
-  var calls = state.calls;
-  assert(!calls.some(function(c) { return c.url === '/api/admin/online-help' || c.url.indexOf('/api/admin/online-help?') === 0; }), 'Tenant page does not load global settings');
-  assert(!calls.some(function(c) { return c.url.indexOf('/api/admin/online-help/service-groups') === 0; }), 'Tenant page does not load global service groups');
-  assert(calls.some(function(c) { return c.url === '/api/admin/online-help/knowledge'; }), 'Tenant page loads its knowledge library');
-  assert(mock.document.getElementById('onlineHelpKnowledgeCard').hidden === false, 'Tenant page shows knowledge');
-  assert(mock.document.getElementById('onlineHelpRuntime').hidden === true, 'Tenant page hides global runtime controls');
-  assert(mock.document.getElementById('onlineHelpConfigCard').hidden === true, 'Tenant page hides global configuration');
-  assert(mock.document.getElementById('onlineHelpSync').hidden === true, 'Tenant page hides shared sync');
-  assertIncludes(mock.document.getElementById('onlineHelpKnowledgeList').innerHTML, 'Tenant note', 'Tenant knowledge list renders its own items');
-  assertIncludes(mock.document.getElementById('onlineHelpKnowledgeNotice').textContent, 'Upload it again', 'Detached knowledge notice shows for the tenant');
+  assert(state.view().avatar_data_url === 'data:image/png;base64,NEW', 'Saved avatar repaints the preview source');
 
   mock.document.getElementById('onlineHelpKnowledgeText').value = 'tenant answer';
   ctx.addOnlineHelpText();
@@ -303,6 +350,8 @@ function testStaticHTML() {
   assert(page.indexOf('id="helpSourceServers"') < 0, 'The MaClawSrv server list is not on the global page');
   assert(page.indexOf('id="onlineHelpGitURL"') >= 0, 'The global online help tab owns the source repository field');
   assert(page.indexOf('id="onlineHelpDocGitURL"') >= 0, 'The global online help tab owns the documentation repository field');
+  assert(page.indexOf('id="onlineHelpIdentityFields"') >= 0, 'The tenant identity fields have their own scope block');
+  assert(page.indexOf('id="onlineHelpName"') >= 0, 'The digital employee name field exists');
   assert(page.indexOf('id="onlineHelpKnowledgeText"') >= 0, 'The tenant knowledge text field remains');
   assert(page.indexOf('id="onlineHelpKnowledgeText" type="text"') < 0, 'Knowledge text is multiline');
   assert(page.indexOf('id="onlineHelpAvatarFile" type="file"') >= 0, 'The avatar is a file picker');

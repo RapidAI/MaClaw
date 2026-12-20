@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/knowledge"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
@@ -37,7 +39,10 @@ var onlineHelpSyncWait = 30 * time.Second
 // onlineHelpSettings is the tenant record. The git token and the help-user
 // credential live in their own keys and are never copied into this JSON.
 type onlineHelpSettings struct {
-	Enabled             bool   `json:"enabled"`
+	Enabled bool `json:"enabled"`
+	// DisplayName is the tenant-customized public name of the help employee.
+	// A blank value means the default (botmgmt.OnlineHelpDisplayName).
+	DisplayName         string `json:"display_name,omitempty"`
 	Description         string `json:"description"`
 	AvatarDataURL       string `json:"avatar_data_url"`
 	GitURL              string `json:"git_url"`
@@ -69,6 +74,7 @@ type onlineHelpDirty uint32
 
 const (
 	onlineHelpTouchEnabled onlineHelpDirty = 1 << iota
+	onlineHelpTouchDisplayName
 	onlineHelpTouchDescription
 	onlineHelpTouchAvatar
 	onlineHelpTouchGitURL
@@ -101,6 +107,9 @@ func (dst *onlineHelpSettings) applyTouched(src *onlineHelpSettings) {
 	}
 	if src.dirty&onlineHelpTouchEnabled != 0 {
 		dst.Enabled = src.Enabled
+	}
+	if src.dirty&onlineHelpTouchDisplayName != 0 {
+		dst.DisplayName = src.DisplayName
 	}
 	if src.dirty&onlineHelpTouchDescription != 0 {
 		dst.Description = src.Description
@@ -161,6 +170,10 @@ type onlineHelpStoredCredential struct {
 }
 
 type onlineHelpPutRequest struct {
+	// DisplayName is a pointer so an older client that does not send the
+	// field keeps the stored name; an explicit empty string resets the name
+	// to the default (botmgmt.OnlineHelpDisplayName).
+	DisplayName    *string `json:"display_name"`
 	Description    string  `json:"description"`
 	AvatarDataURL  string  `json:"avatar_data_url"`
 	GitURL         string  `json:"git_url"`
@@ -481,6 +494,7 @@ func onlineHelpView(ctx context.Context, system store.SystemSettingsRepository, 
 	docGitURL, docGitBranch := onlineHelpEffectiveDocGit(settings)
 	return map[string]any{
 		"enabled":               settings.Enabled,
+		"display_name":          botmgmt.OnlineHelpDisplayNameOrDefault(settings.DisplayName),
 		"description":           settings.Description,
 		"avatar_data_url":       settings.AvatarDataURL,
 		"git_url":               gitURL,
@@ -736,8 +750,18 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 			writeError(w, http.StatusBadRequest, "INVALID_AVATAR", err.Error())
 			return
 		}
+		if in.DisplayName != nil && utf8.RuneCountInString(strings.TrimSpace(*in.DisplayName)) > botmgmt.OnlineHelpDisplayNameMaxRunes {
+			writeError(w, http.StatusBadRequest, "INVALID_DISPLAY_NAME",
+				fmt.Sprintf("display name is limited to %d characters", botmgmt.OnlineHelpDisplayNameMaxRunes))
+			return
+		}
 		scoped := veSystemSettingsForRequest(r, system)
 		settings := loadOnlineHelpSettings(r.Context(), scoped)
+		if in.DisplayName != nil {
+			// An explicit empty string resets the public name to the default.
+			settings.DisplayName = strings.TrimSpace(*in.DisplayName)
+			settings.touch(onlineHelpTouchDisplayName)
+		}
 		// The form always paints the effective remote. Compare that, not the
 		// stored empty string, or every save would look like a remote change.
 		prevURL, prevBranch := onlineHelpEffectiveGit(settings)
@@ -1368,7 +1392,7 @@ func relockOnlineHelpEmployee(ctx context.Context, system store.SystemSettingsRe
 	entry.PlatformID = maclawSrvRuntimePlatformID
 	entry.PlatformEmployeeID = onlineHelpEmployeeID
 	entry.RuntimeProviderID = maclawSrvRuntimePlatformID
-	entry.Name = botmgmt.OnlineHelpDisplayName
+	entry.Name = botmgmt.OnlineHelpDisplayNameOrDefault(settings.DisplayName)
 	entry.SkillDescription = settings.Description
 	entry.AvatarDataURL = settings.AvatarDataURL
 	entry.AccessPolicy = "public"

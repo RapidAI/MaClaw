@@ -41,6 +41,9 @@ func TestOnlineHelpGlobalGetShowsDefaultsWithoutServerProbe(t *testing.T) {
 	var view struct {
 		Enabled        bool   `json:"enabled"`
 		ServiceGroupID string `json:"service_group_id"`
+		Description    string `json:"description"`
+		AvatarDataURL  string `json:"avatar_data_url"`
+		DisplayName    string `json:"display_name"`
 		GitURL         string `json:"git_url"`
 		GitBranch      string `json:"git_branch"`
 		DocGitURL      string `json:"doc_git_url"`
@@ -51,8 +54,13 @@ func TestOnlineHelpGlobalGetShowsDefaultsWithoutServerProbe(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &view); err != nil {
 		t.Fatal(err)
 	}
-	if view.Enabled || view.ServiceGroupID != "system-free" {
+	if view.Enabled {
 		t.Fatalf("defaults = %+v", view)
+	}
+	// Identity moved to the tenant page: the global view carries no employee
+	// fields at all.
+	if view.ServiceGroupID != "" || view.Description != "" || view.AvatarDataURL != "" || view.DisplayName != "" {
+		t.Fatalf("global view still carries employee identity: %+v", view)
 	}
 	if view.GitURL != onlineHelpDefaultGitURL || view.GitBranch != onlineHelpDefaultGitBranch ||
 		view.DocGitURL != onlineHelpDefaultDocGitURL || view.DocGitBranch != onlineHelpDefaultDocGitBranch {
@@ -73,7 +81,17 @@ func TestOnlineHelpGlobalPutSavesSharedConfigAndPropagatesToTenants(t *testing.T
 	fake, srv := newHelpFake(t, false)
 	seedBotRecord(t, settings, "tenant-a", srv.URL, onlineHelpTestAdminSecret)
 	tenants := helpTenantList{items: []*store.Tenant{{ID: "tenant-a"}}}
-	handler := PutOnlineHelpGlobalAdminHandler(settings, tenants, nil, nil)
+	// The tenant already owns its identity. A global save must leave it alone.
+	seeded := loadHelpSettings(settings, "tenant-a")
+	seeded.DisplayName = "定制助手"
+	seeded.Description = "tenant owned"
+	seeded.AvatarDataURL = "data:image/png;base64,AAA"
+	seeded.ServiceGroupID = "tenant-group"
+	seeded.touch(onlineHelpTouchDisplayName | onlineHelpTouchDescription | onlineHelpTouchAvatar | onlineHelpTouchServiceGroup)
+	if err := saveOnlineHelpSettings(context.Background(), scopedSystemSettingsForTenant("tenant-a", settings), &seeded); err != nil {
+		t.Fatal(err)
+	}
+	handler := PutOnlineHelpGlobalAdminHandler(settings, tenants)
 
 	first := doGlobalAdminJSON(t, handler, http.MethodPut, "/api/admin/online-help", map[string]any{
 		"description":      "shared helper",
@@ -118,33 +136,36 @@ func TestOnlineHelpGlobalPutSavesSharedConfigAndPropagatesToTenants(t *testing.T
 	if got := settings.values[helpSharedGitTokenKey]; got != token {
 		t.Fatalf("global source token = %q", got)
 	}
+	// The shared remotes fan out; the identity stays the tenant's own.
 	gotTenant := loadHelpSettings(settings, "tenant-a")
-	if gotTenant.Description != "updated helper" || gotTenant.GitURL != remote || gotTenant.GitBranch != "release" ||
+	if gotTenant.GitURL != remote || gotTenant.GitBranch != "release" ||
 		gotTenant.DocGitURL != docsRemote || gotTenant.DocGitBranch != "docs-main" {
 		t.Fatalf("tenant copy not updated: %+v", gotTenant)
+	}
+	if gotTenant.DisplayName != "定制助手" || gotTenant.Description != "tenant owned" ||
+		gotTenant.AvatarDataURL != "data:image/png;base64,AAA" || gotTenant.ServiceGroupID != "tenant-group" {
+		t.Fatalf("global save overwrote tenant identity: %+v", gotTenant)
 	}
 	puts := fake.schedulePutBodies()
 	if len(puts) != 2 || !strings.Contains(puts[1], remote) || !strings.Contains(puts[1], docsRemote) || !strings.Contains(puts[1], `"sync":false`) {
 		t.Fatalf("shared schedule put = %v", puts)
 	}
-	// Editing identity fields alone must not push the schedule again.
+	// A save that changes no shared value must not push the schedule again.
 	quiet := doGlobalAdminJSON(t, handler, http.MethodPut, "/api/admin/online-help", map[string]any{
-		"description":      "updated helper again",
-		"avatar_data_url":  "",
-		"service_group_id": "system-free",
-		"git_url":          remote,
-		"git_branch":       "release",
-		"doc_git_url":      docsRemote,
-		"doc_git_branch":   "docs-main",
+		"description":    "ignored by the global page",
+		"git_url":        remote,
+		"git_branch":     "release",
+		"doc_git_url":    docsRemote,
+		"doc_git_branch": "docs-main",
 	})
 	if quiet.Code != http.StatusOK {
-		t.Fatalf("identity-only save: %d %s", quiet.Code, quiet.Body.String())
+		t.Fatalf("quiet save: %d %s", quiet.Code, quiet.Body.String())
 	}
 	if len(fake.schedulePutBodies()) != len(puts) {
-		t.Fatalf("identity-only save pushed the schedule: %v", fake.schedulePutBodies())
+		t.Fatalf("quiet save pushed the schedule: %v", fake.schedulePutBodies())
 	}
 	global, ok := loadOnlineHelpGlobalSettings(context.Background(), settings)
-	if !ok || global.Description != "updated helper again" {
+	if !ok || global.Enabled {
 		t.Fatalf("global settings = %+v ok=%v", global, ok)
 	}
 }
@@ -208,19 +229,6 @@ func TestOnlineHelpGlobalSyncPersistsDefaultsAndFetchesSharedMirror(t *testing.T
 	stored := loadHelpSharedSource(context.Background(), settings)
 	if stored.GitURL != onlineHelpDefaultGitURL || stored.DocGitURL != onlineHelpDefaultDocGitURL {
 		t.Fatalf("default sync did not persist defaults: %+v", stored)
-	}
-}
-
-func TestOnlineHelpGlobalServiceGroupsListsTenantGroups(t *testing.T) {
-	settings := &testSystemSettingsRepo{}
-	tenants := helpTenantList{items: []*store.Tenant{{ID: "tenant-a"}}}
-	scoped := scopedSystemSettingsForTenant("tenant-a", settings)
-	if err := scoped.Set(context.Background(), "llm_service_registry", `{"model_service_groups":[{"id":"ops-pro","name":"Ops"}]}`); err != nil {
-		t.Fatal(err)
-	}
-	rr := doGlobalAdminJSON(t, GetOnlineHelpGlobalServiceGroupsHandler(settings, tenants), http.MethodGet, "/api/admin/online-help/service-groups", nil)
-	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"id":"ops-pro"`) {
-		t.Fatalf("groups: %d %s", rr.Code, rr.Body.String())
 	}
 }
 
@@ -299,10 +307,16 @@ func TestAttachOnlineHelpEmployeeBindsLLMWhenGlobalEnabled(t *testing.T) {
 	fake, srv := newHelpFake(t, false)
 	seedBotRecord(t, settings, "tenant-a", srv.URL, onlineHelpTestAdminSecret)
 	if err := saveOnlineHelpGlobalSettings(context.Background(), settings, onlineHelpGlobalSettings{
-		Enabled:        true,
-		Description:    "shared helper",
-		ServiceGroupID: "system-free",
+		Enabled: true,
 	}); err != nil {
+		t.Fatal(err)
+	}
+	// The tenant's own identity survives the background attach.
+	seeded := loadHelpSettings(settings, "tenant-a")
+	seeded.DisplayName = "定制助手"
+	seeded.Description = "tenant owned"
+	seeded.touch(onlineHelpTouchDisplayName | onlineHelpTouchDescription)
+	if err := saveOnlineHelpSettings(context.Background(), scopedSystemSettingsForTenant("tenant-a", settings), &seeded); err != nil {
 		t.Fatal(err)
 	}
 	const token = "sk-attach-system-free"
@@ -317,10 +331,15 @@ func TestAttachOnlineHelpEmployeeBindsLLMWhenGlobalEnabled(t *testing.T) {
 	if got.HelpUserID == "" || got.HelpInstanceID == "" || !got.Enabled {
 		t.Fatalf("attach did not provision enabled employee: %+v", got)
 	}
+	if got.DisplayName != "定制助手" || got.Description != "tenant owned" {
+		t.Fatalf("attach overwrote tenant identity: %+v", got)
+	}
 	if !strings.Contains(fake.configPutBody(), token) {
 		t.Fatalf("attach did not bind LLM config: %q", fake.configPutBody())
 	}
-	if _, ok := helpRegistryRow(settings, "tenant-a"); !ok {
+	if row, ok := helpRegistryRow(settings, "tenant-a"); !ok {
 		t.Fatal("attach did not create the help employee row")
+	} else if row.Name != "定制助手" {
+		t.Fatalf("help employee row name = %q", row.Name)
 	}
 }

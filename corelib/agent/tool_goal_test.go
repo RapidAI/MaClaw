@@ -254,6 +254,43 @@ func TestToolGoalWithoutAHostGradesTheDeliverableAlone(t *testing.T) {
 	}
 }
 
+// TestToolGoalGetShowsLastFailureAfterContinue pins the persisted verdict on
+// the portable status read: Continue clears Summary, so get still names the
+// last failure until a new plan answers it.
+func TestToolGoalGetShowsLastFailureAfterContinue(t *testing.T) {
+	store := goal.NewStore("")
+	ToolGoal(store, map[string]interface{}{"action": "create", "objective": "实现登录"})
+	ToolGoal(store, map[string]interface{}{
+		"action":              "plan",
+		"understanding":       "交付登录",
+		"steps":               []interface{}{map[string]interface{}{"title": "检查环境"}},
+		"acceptance_criteria": []interface{}{"go test 通过"},
+	})
+	out := ToolGoal(store, map[string]interface{}{
+		"action": "step", "index": 1, "status": "failed", "result": "没有编译器",
+	})
+	if !strings.HasPrefix(out, "目标失败") {
+		t.Fatalf("failed step report = %q", out)
+	}
+	g := store.Get("default")
+	if g == nil {
+		t.Fatal("goal missing")
+	}
+	if got := ToolGoal(store, map[string]interface{}{"action": "get"}); strings.Contains(got, "上次失败") {
+		t.Fatalf("failed state already shows the verdict as the note: %q", got)
+	}
+	if !store.ReleaseForContinue("default", g.GoalID) {
+		t.Fatal("failed goal should continue")
+	}
+	got := ToolGoal(store, map[string]interface{}{"action": "get"})
+	if !strings.Contains(got, "上次失败: 步骤 1 失败：没有编译器") {
+		t.Fatalf("continued goal lost the last failure: %q", got)
+	}
+	if strings.Contains(got, "备注:") {
+		t.Fatalf("continued goal still carried a note: %q", got)
+	}
+}
+
 // TestToolGoalFailedStepEndsTheGoalWithTheFailureReport pins the failed step
 // report: recording the failure landed and stopped the goal in the same call,
 // so it uses the same closing failure report as goal(action="fail") instead of
