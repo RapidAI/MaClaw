@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/embedding/tensor"
 )
 
 // TestResolveQwen3BatchWorkers covers the CPU shapes the EmbedBatch policy
@@ -72,9 +74,10 @@ func TestQwen3BatchWorkersSanity(t *testing.T) {
 }
 
 // TestQwen3BatchPlan pins how the worker budget is split: batches that fill
-// the budget run one text per worker with two kernel threads each (one when
-// the budget is a single worker), smaller batches share ceil(budget/texts)
-// kernel threads per text.
+// the budget run one text per worker with qwen3QueuedWidth kernel threads
+// each (one when the budget is a single worker), smaller batches share
+// ceil(budget/texts) kernel threads per text, never fewer than
+// qwen3SmallWidth.
 func TestQwen3BatchPlan(t *testing.T) {
 	cases := []struct {
 		name                     string
@@ -88,16 +91,16 @@ func TestQwen3BatchPlan(t *testing.T) {
 		{"four of sixteen", 4, 16, 4, 4},
 		{"five of sixteen", 5, 16, 5, 4},
 		{"six of sixteen", 6, 16, 6, 3},
-		{"eight of sixteen", 8, 16, 8, 2},
-		{"nine of sixteen", 9, 16, 9, 2},
-		{"fifteen of sixteen", 15, 16, 15, 2},
-		{"at budget", 16, 16, 16, 2},
-		{"above budget", 64, 16, 16, 2},
-		{"four of eight", 4, 8, 4, 2},
+		{"eight of sixteen", 8, 16, 8, 3},
+		{"nine of sixteen", 9, 16, 9, 3},
+		{"fifteen of sixteen", 15, 16, 15, 3},
+		{"at budget", 16, 16, 16, 3},
+		{"above budget", 64, 16, 16, 3},
+		{"four of eight", 4, 8, 4, 3},
 		{"three of eight", 3, 8, 3, 3},
 		{"one of two", 1, 2, 1, 2},
-		{"two of two", 2, 2, 2, 2},
-		{"two of four", 2, 4, 2, 2},
+		{"two of two", 2, 2, 2, 3},
+		{"two of four", 2, 4, 2, 3},
 		{"zero budget clamps", 3, 0, 1, 1},
 		{"single-worker budget", 3, 1, 1, 1},
 	}
@@ -113,6 +116,34 @@ func TestQwen3BatchPlan(t *testing.T) {
 	if workers, perText := qwen3BatchPlan(2, maxInt); workers != 2 || perText != maxInt/2+1 {
 		t.Errorf("huge budget: qwen3BatchPlan(2, maxInt) = (%d, %d), want (2, %d)",
 			workers, perText, maxInt/2+1)
+	}
+}
+
+// TestQwen3QueuedPerText pins the queued-batch kernel width: a batch that
+// fills the budget gives every text qwen3QueuedWidth threads, narrowed when
+// the pool's job queue could not hold the outstanding jobs of such a batch,
+// and never below two threads (the width that the one-thread schedule is
+// measured against).
+func TestQwen3QueuedPerText(t *testing.T) {
+	capacity := tensor.PoolJobCapacity()
+	cases := []struct {
+		name   string
+		budget int
+		want   int
+	}{
+		{"zero budget", 0, 1},
+		{"single worker", 1, 1},
+		{"two texts", 2, qwen3QueuedWidth},
+		{"half the queue", capacity / 2, 2},
+		{"queue width", capacity / qwen3QueuedWidth, qwen3QueuedWidth},
+		{"just over the queue width", capacity/qwen3QueuedWidth + 1, 2},
+		{"twice the queue", 2 * capacity, 2},
+	}
+	for _, c := range cases {
+		if got := qwen3QueuedPerText(c.budget); got != c.want {
+			t.Errorf("%s: qwen3QueuedPerText(%d) = %d, want %d",
+				c.name, c.budget, got, c.want)
+		}
 	}
 }
 
@@ -211,6 +242,9 @@ func TestQwen3BatchSmallMatchesSerial(t *testing.T) {
 		"请把设置页面打开", "open the door now",
 	}
 	queued := append(append([]string{}, full...), "extra one", "extra two")
+	// The queued width comes from the policy (qwen3QueuedPerText), so the
+	// expectation follows it instead of a fixed number.
+	queuedPerText := qwen3QueuedPerText(budget)
 	cases := []struct {
 		name           string
 		texts          []string
@@ -218,8 +252,8 @@ func TestQwen3BatchSmallMatchesSerial(t *testing.T) {
 		wantPerTextMax int
 	}{
 		{"small", small, 2, 64},
-		{"full", full, 2, 2},
-		{"queued", queued, 2, 2},
+		{"full", full, queuedPerText, queuedPerText},
+		{"queued", queued, queuedPerText, queuedPerText},
 	}
 	for _, c := range cases {
 		workers, perText := qwen3BatchPlan(len(c.texts), budget)

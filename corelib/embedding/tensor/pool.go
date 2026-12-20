@@ -67,6 +67,18 @@ func (g *poolGroup) done() {
 // between phases; the wait budget is how long the submitting goroutine polls
 // for the last job before parking itself. 3000/3000 beat 1200 and 2000 on
 // short text by ~2% in an interleaved A/B and tied on long text.
+//
+// Re-measured on the 16-worker pool: a smaller worker budget is worse, so
+// the spinning idle workers are not stealing throughput from the threads
+// that work (interleaved ABBA, paired medians against 3000, one 258-token
+// and one 50-token embed per block):
+//
+//	budget   long      short
+//	1000     +3.03%    +1.91%
+//	200      +3.81%    +8.70%
+//
+// Parking sooner costs more in dispatch latency than the spinning costs in
+// shared execution slots.
 const (
 	poolSpinBudget = 3000
 	poolWaitSpin   = 3000
@@ -89,11 +101,25 @@ func (g *poolGroup) wait() {
 }
 
 // poolQueueSize must be a power of two and exceed the largest dispatch burst
-// (poolSize-1 ≤ 11) with headroom for concurrent submitters.
+// (poolSize-1 ≤ 15) with headroom for concurrent submitters.
 const (
 	poolQueueSize = 64
 	poolQueueMask = poolQueueSize - 1
-	poolMaxSize   = 12
+	// poolMaxSize bounds the spawned pool workers; poolWidth is the
+	// parallelism the matmul path asks for. The pool holds more workers
+	// than the width so a batch of texts can give every text more than one
+	// kernel thread without those threads queueing behind the width: a
+	// queued batch of 16 texts at three threads each submits 32 jobs, and a
+	// 12-worker pool can only run 12 of them at a time.
+	//
+	// Measured on Ryzen 7 8745HS (8C/16T) with Qwen3-Embedding-0.6B Q8_0,
+	// interleaved ABBA blocks of the queued batch (17 mixed 20..160-word
+	// texts) across two builds, one with 12 spawned workers and one with
+	// 16: the 16-worker pool won 6 of 8 paired blocks, paired median -3.1%
+	// and overall median 1540.5ms -> 1467.0ms (-4.8%). The default width
+	// stays 12, so the extra workers are parked unless a batch needs them.
+	poolMaxSize = 16
+	poolWidth   = 12
 )
 
 type poolCell struct {
@@ -296,17 +322,27 @@ func poolSubmit(j matmulRangeJob) {
 // PoolWorkers is the matmul pool width.
 func PoolWorkers() int { return poolWorkers() }
 
+// PoolJobCapacity reports how many jobs the pool queue holds at once. A
+// batch of texts that gives every text more than one kernel thread submits
+// one job per extra thread and waits for it, so the batch's per-text width
+// must stay inside this capacity: more outstanding jobs than the ring can
+// hold make the submitter spin on a full queue.
+func PoolJobCapacity() int { return poolQueueSize }
+
 func poolWorkers() int {
 	ensureMatmulPool()
+	ps := int(atomic.LoadInt32(&poolSize))
 	n := int(atomic.LoadInt32(&matMulMaxParallel))
 	if n > 0 {
-		ps := int(atomic.LoadInt32(&poolSize))
 		if n > ps {
 			return ps
 		}
 		return n
 	}
-	return int(atomic.LoadInt32(&poolSize))
+	if ps > poolWidth {
+		return poolWidth
+	}
+	return ps
 }
 
 // matMulWorkersFor limits only small encoder projections. For these shapes the
@@ -411,8 +447,8 @@ func parallelRangesWithWorkers(total, nw int, fn func(start, end int)) {
 		fn(0, total)
 		return
 	}
-	if nw > poolMaxSize {
-		nw = poolMaxSize
+	if nw > poolWidth {
+		nw = poolWidth
 	}
 	grp := newPoolGroup()
 	chunk := (total + nw - 1) / nw

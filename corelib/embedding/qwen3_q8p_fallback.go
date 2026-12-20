@@ -77,6 +77,11 @@ func (q *Qwen3Embedder) packQ8P(mf *gguf.MmapFile) (err error) {
 	}
 	if len(q.layers) > 0 {
 		l := &q.layers[0]
+		// The self-check compares the packed kernel against the float Q8
+		// matmul, which reads the f32 scale cache: prepare it for the two
+		// checked tensors (the load path skips it for the packed path).
+		l.wq.PrepareScales()
+		l.wDown.PrepareScales()
 		if err := qwen3Q8PSelfCheckFn(&l.wq, l.pq); err != nil {
 			return fmt.Errorf("q8p self-check attn_q: %w", err)
 		}

@@ -67,30 +67,52 @@ func packQ8PTo(t *Q8Tensor, qb []byte, sb []float32) *Q8Packed {
 	}
 	nb := K / 32
 	p := &Q8Packed{N: N, K: K, NB: nb, QB: qb[:N*K], SB: sb[:N*nb], Signed: q8pPackSigned || q8pX2, I8MM: q8pX2}
-	for n := 0; n < N; n++ {
-		pair, nn := n/32, n%32
-		for b := 0; b < nb; b++ {
-			blk := t.Data[(n*nb+b)*q8BlockBytes : (n*nb+b+1)*q8BlockBytes]
-			p.SB[(pair*nb+b)*32+nn] = float16to32(uint16(blk[0]) | uint16(blk[1])<<8)
-			base := (pair*nb + b) * 8 * 128
-			if p.I8MM {
-				packI8MMBlock(p.QB, base, nn, blk)
-				continue
-			}
-			for j := 0; j < 8; j++ {
-				o := base + j*128 + nn*4
-				for e := 0; e < 4; e++ {
-					if p.Signed {
-						p.QB[o+e] = blk[2+j*4+e] // plain s8 for SDOT
+	// Hoisted out of the copy: p is a pointer and the byte stores may
+	// alias it, so the compiler has to reload these fields per byte.
+	signed, i8mm := p.Signed, p.I8MM
+	packRows := func(lo, hi int) {
+		for n := lo; n < hi; n++ {
+			pair, nn := n/32, n%32
+			for b := 0; b < nb; b++ {
+				blk := t.Data[(n*nb+b)*q8BlockBytes : (n*nb+b+1)*q8BlockBytes]
+				p.SB[(pair*nb+b)*32+nn] = float16to32(uint16(blk[0]) | uint16(blk[1])<<8)
+				base := (pair*nb + b) * 8 * 128
+				if i8mm {
+					packI8MMBlock(p.QB, base, nn, blk)
+					continue
+				}
+				for j := 0; j < 8; j++ {
+					o := base + j*128 + nn*4
+					if signed {
+						copy(p.QB[o:o+4], blk[2+j*4:2+j*4+4]) // plain s8 for SDOT
 					} else {
-						p.QB[o+e] = blk[2+j*4+e] + 128 // int8 → u8 offset
+						p.QB[o] = blk[2+j*4] + 128 // int8 → u8 offset
+						p.QB[o+1] = blk[2+j*4+1] + 128
+						p.QB[o+2] = blk[2+j*4+2] + 128
+						p.QB[o+3] = blk[2+j*4+3] + 128
 					}
 				}
 			}
 		}
 	}
+	// The copy is a byte transpose: the source rows are strided by nb
+	// blocks, the destination chunks by 128 bytes. Splitting the rows on
+	// panel boundaries (32 rows) hands every worker its own destination
+	// chunks - no false sharing - and gives it a sequential run over the
+	// source. The model load spends most of its time in this copy, so it
+	// runs on the worker pool.
+	if pairs := N / 32; pairs >= q8pPackMinPairs {
+		ParallelRanges(pairs, func(lo, hi int) { packRows(lo*32, hi*32) })
+	} else {
+		packRows(0, N)
+	}
 	return p
 }
+
+// q8pPackMinPairs is the number of 32-row panels a matrix needs before the
+// pack copy is worth splitting across the pool: below it the dispatch costs
+// more than the copy.
+const q8pPackMinPairs = 4
 
 // Q8Act is a block-quantized activation matrix (rows padded to a multiple of
 // 4 with zeros so the 4-row tile never reads garbage).
@@ -391,6 +413,53 @@ func q8pMatMul(out []float32, act, act2 *Q8Act, w *Q8Packed, bias []float32, acc
 		// its output tile, so the per-element association is unchanged.
 		mg := (M + 3) / 4
 		units := pairs * mg
+		// The store and add tile kernels are instruction-identical apart
+		// from the epilogue (Store writes the float rows, Add reads them
+		// back and adds), so the Add-heavy split in a CPU profile is call
+		// count, not a slower kernel: a projection that accumulates into a
+		// residual (the attention output projection and the FFN down
+		// projection) runs Add for both activation terms, so a profile of
+		// an encoder layer shows about twice as much time in Add as in
+		// Store even though the two kernels cost the same per call.
+		//
+		// The two terms are deliberately not fused into a single tile
+		// kernel, and the 4x32 shape is deliberate too. Measured on the
+		// reference machine (Ryzen 7 8745HS, 8C/16T, AVX-512 VNNI) with
+		// the shapes the model runs:
+		//
+		//   tight VPDPBUSD zmm loop   298 Gint8MAC/s per core,
+		//                               2141 Gint8MAC/s over 16 threads
+		//   4x32 tile, this kernel      ~250 Gint8MAC/s per core
+		//   4x32 tile, epilogue removed ~403 Gint8MAC/s per core
+		//
+		// (The third line is a probe build of the same tile with the
+		// per-K-block float epilogue deleted; it is not shipped.) The gap
+		// between the last two lines is that epilogue: 8 VCVTDQ2PS,
+		// 8 VMULPS and 8 VFMADD231PS per 32-K block, three float ops per
+		// 16 output elements per block. The float pipes and the VNNI pipe
+		// are the same pipes, so the epilogue takes about a third of the
+		// kernel. It cannot be hoisted out of the K loop: every 32-K
+		// block carries its own weight scale (sb) and activation scale
+		// (sa), the product sa*sb is rounded in float32 before it
+		// multiplies the block sum, and any other order changes the
+		// result.
+		//
+		// The tile shape follows from the same counts. A wider tile
+		// (8 rows x 32 columns) needs 16 zmm of int32 accumulators and
+		// 16 of float accumulators, which does not fit beside the weights
+		// and the epilogue temps in the 32 registers. A narrower one
+		// (4 rows x 16 columns) fits, but every activation byte is
+		// broadcast into 16 columns, so halving the columns doubles the
+		// broadcast loads and the epilogue per MAC. The 4x32 tile is the
+		// only shape that keeps both ratios at their minimum.
+		//
+		// Fusing the two activation terms into one kernel would need a
+		// second set of int32 and float accumulators (40 zmm together
+		// with the weights and the epilogue temps), and it would also
+		// change the float association: today the first term's blocks
+		// are summed and added to the output before the second term's
+		// blocks are summed, while a fused kernel would add the two block
+		// sums pairwise.
 		runTile := func(u int) {
 			var tile, tile2 [128]float32
 			p := u / mg
