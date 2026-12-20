@@ -10924,8 +10924,11 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   （停止 = 语音「停止」短语或侧栏面板，卡片提示行写明）；物理分发缝
   （`skydiveRunToolWithEntered`）也随之不需要——穿透后不存在拦截，只留截屏缝
   防像素污染。
-- **居中跟随主窗口**：wails3 的 Position/Size 在 Windows 上全是 DIP，两个窗口
-  直接做算术（`skydiveWorkOrigin`，带 clamp；Size 未布局返回 0 时回退到常量）。
+- **居中跟随主窗口**：居中对象是**整个 `main` 窗口的矩形**，不是中间的内容
+  列（几何中心落在聊天区是左轨+侧栏的自然结果，不等于"按内容列居中"）。
+  wails3 的 Position/Size 在 Windows 上全是 DIP，直接做算术（`skydiveWorkOrigin`，
+  带 clamp）。卡片尺寸用**配置常量**（360x216），不用 `win.Size()` 读数——
+  窗口从未被任何代码 resize，首次显示时未 show 过的窗口读数不可靠。
   主窗口 `WindowDidMove/WindowDidResize` 时若卡片可见就重新居中——事件是
   WM_MOVE 风暴，按 trailing 150ms 防抖后入串行队列；主窗口**最小化**时不重居中
   （iconic 位置是 -32000，卡片会飞出屏幕）。
