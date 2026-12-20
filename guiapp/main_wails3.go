@@ -392,6 +392,10 @@ func Main(v string) {
 	win := v3app.Window.NewWithOptions(winOpts)
 	wruntime.SetMainWindow(win)
 	setWails3MainWindow(win)
+	// The skydive work card stays centered over the workbench while it is
+	// on screen; these hooks re-center it when the main window moves or
+	// resizes mid-session.
+	skydiveWatchMainWindowForWorkCard(win)
 	if mainPending {
 		win.SetURL("/?maclaw-window=main-pending")
 	}

@@ -10832,3 +10832,63 @@ bot 卡片上的「电脑使用」（远程桌面累计开启）和「bot 使用
     「完成 4:00」）。测试：`CodingSubAgentPreviewViews.test.tsx`。
   - 测试：`CodingSubAgentsChip.test.tsx`（失败行措辞、error 行、坏徽章、
     活跃脉冲、胶囊 CSS 双层 pin）。
+
+## Skydive 工作卡片窗口 (guiapp, 2026-12-20)
+
+Skydive 的工作对象是**别的程序的前台窗口**：开启后操作者切到 Excel/记事本说话，
+MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标圆圈一个反馈。
+工作卡片是一个小的无边框**置顶窗口**（`skydive_work_window.go`，名 `skydive-work`，
+360×216 DIP），以主窗口为中心居中，镜像面板状态（chip/波形/你说的/字幕/停止按钮），
+操作者切到别的程序也能看到。闲置与同意态不建窗口——侧栏面板拥有它们。
+
+- **卡片是纯 HUD，全点击穿透**：`WS_EX_LAYERED | WS_EX_TRANSPARENT |
+  WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`（`skydivePolishWorkCard`，layered 属性
+  钉 alpha=255 保证可见），显示走 `ShowWindow(SW_SHOWNA)`
+  （`skydiveShowWorkCard`）而不是 wails `Show()`（会激活）。与光标圆圈
+  （`skydiveExTransparent`）同一契约：卡片悬在目标应用或工作台作曲器正上方，
+  可交互的卡片会把打向下方的点击全部吃掉——点到「停止」细条还会**静默停掉
+  会话**（2026-12-20 二次 review 修出）。卡片因此**不渲染任何交互控件**
+  （停止 = 语音「停止」短语或侧栏面板，卡片提示行写明）；物理分发缝
+  （`skydiveRunToolWithEntered`）也随之不需要——穿透后不存在拦截，只留截屏缝
+  防像素污染。
+- **居中跟随主窗口**：wails3 的 Position/Size 在 Windows 上全是 DIP，两个窗口
+  直接做算术（`skydiveWorkOrigin`，带 clamp；Size 未布局返回 0 时回退到常量）。
+  主窗口 `WindowDidMove/WindowDidResize` 时若卡片可见就重新居中——事件是
+  WM_MOVE 风暴，按 trailing 150ms 防抖后入串行队列；主窗口**最小化**时不重居中
+  （iconic 位置是 -32000，卡片会飞出屏幕）。
+- **显隐漏斗只有一处 + 串行队列**：`skydiveEmitStatusPayload` →
+  `skydiveWorkWindowSyncStatus`，phase `on`/`acting` 显示、`off` 隐藏。去重
+  比较**意图** `skydiveWorkCardWanted`（随 status 流同步写），绝不是 shown
+  标记——快速 停→开（双击侧栏）时 hide 任务还在队列里，按 shown 去重会把
+  status(on) 丢掉，hide 随后执行，安静的聆听期不再有 status 把卡片找回来
+  （2026-12-20 二次 review 修出）。所有窗口 op 跑在单 worker 串行队列上
+  （`skydiveWorkQueue`）——show/hide 任务绝不交错：hide 插进 show 的「写标记
+  → 原生显示」之间，会留下一张盖在已停止会话上的卡片。show 任务执行时
+  **复查 `skydiveRT.armed`**（创建要几秒，期间可能已停止）。首次显示以
+  `WindowRuntimeReady` 门控（`skydiveWorkCardPending`）：未导航完的无边框
+  窗口弹出来是一块空白灰卡。测试里的哑窗口不能碰 wails 全局（`Show` 读
+  `globalApplication` 会空指针），wails 调用走 `skydiveWorkShowWindowFn/
+  HideWindowFn` 缝；`skydiveWorkCardShown` 只由执行的任务在锁内写。
+- **截屏时必须隐藏**（`skydiveHideWorkCardForScreenWork`/
+  `skydiveRestoreWorkCardAfterScreenWork`，挂在 `captureComputerUseScreen`
+  里圆圈的同一条缝）：nativeScreenshot 把置顶窗口也拍进去，卡片像素会混进
+  模型看到的「目标窗口画面」。hide 记住 `skydiveWorkCardShown`，restore 不
+  复活已经停止的卡片。
+- **卡片不拥有麦克风**：主窗口 rail 按钮继续持有采集（AudioWorklet/ScriptProcessor
+  的音频线程回调不受前台窗口被遮挡影响），电平经 `skydive:levels` 事件广播
+  （80ms 节流沿用），部分转写经 `skydive:partial`（`SkydiveHearPartial` 的
+  defer 里发——EventsEmit 绝不持 `skydiveRT.mu`）。status payload 新增
+  `utterance`（最新听到的句子），卡片挂载在聆听中途也能立刻有字。
+  字幕沿用 `ai-assistant-token` 的 `skydive-` 请求道，事件总线是全窗口广播。
+- **boot 标记注入与伴读窗口同一个坑**：`injectSkydiveWorkBootFlag` 的幂等守卫
+  必须匹配 ASSIGNMENT（`skydiveWorkBootFlagMarker` =
+  `window.__MACLAW_SKYDIVE_WORK__=true</script>`），绝不是裸 token——
+  index.html 自己读裸 token（静态片头用它跳过品牌视频），token 形状的守卫会把
+  每一份真 shell 当成「已注入」，卡片窗口于是启动整个工作台。注入顺带带一条
+  `#maclaw-boot-splash{display:none!important}`（卡片不是环境检查界面）；
+  `main.tsx` 按标记挂 `SkydiveWorkWindow`，perf 里程碑把这类辅助窗口标成
+  companion 类，不许满足主窗口启动就绪。复用 `.skydive-panel` 全套类
+  （110-mc-app-shell.css 末尾的 `.skydive-work` 块只管填满窗口）。
+- 测试：`skydive_work_window_test.go`（居中算术、相位漏斗、截屏缝、
+  partial 事件、status utterance、真 shell 注入与中间件分支）、
+  `SkydiveWorkWindow.test.tsx`、`skydiveRailButton.test.tsx` 的电平广播 pin。

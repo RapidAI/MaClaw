@@ -525,6 +525,9 @@ func skydiveStatusLocked() map[string]any {
 		"pending_wake": skydiveRT.pendingWake,
 		"session_key":  skydiveRT.sessionKey,
 		"paused_until": pausedUntil,
+		// The freshest heard text, so the work card renders it without
+		// waiting for a skydive:partial event (it mounts mid-listening).
+		"utterance": skydiveRT.utterance,
 	}
 }
 
@@ -542,6 +545,7 @@ func skydiveEmitStatusPayload(st map[string]any, app *App) {
 	}
 	if app != nil {
 		app.emitEvent("skydive:status", st)
+		app.skydiveWorkWindowSyncStatus(st)
 	}
 }
 

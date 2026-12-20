@@ -28,6 +28,7 @@ const mockState = vi.hoisted(() => {
         SkydiveDisarm: vi.fn(),
         SkydiveMicFailed: vi.fn(),
         SkydiveStatus: vi.fn(),
+        EventsEmit: vi.fn(),
         startCapture: vi.fn(),
         setHolds: vi.fn(),
         voiceBusy: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
 
 vi.mock('../../../../wailsjs/runtime', () => ({
     EventsOn: mockState.EventsOn,
+    EventsEmit: mockState.EventsEmit,
 }));
 
 vi.mock('../../ai/useAIAssistant', () => ({
@@ -94,6 +96,7 @@ beforeEach(() => {
     mockState.SkydiveStatus.mockReset().mockResolvedValue({
         seq: 0, armed: false, phase: 'off', reason: '', pending_wake: false, session_key: '',
     });
+    mockState.EventsEmit.mockReset();
     mockState.voiceBusy.mockReset().mockReturnValue(false);
     mockState.setHolds.mockReset();
     mockState.captureCleanup = vi.fn();
@@ -323,6 +326,9 @@ describe('SkydiveRailButton consent panel', () => {
         });
         expect(bars()[bars().length - 1].style.height).toBe('100%');
         expect(bars()[bars().length - 2].style.height).toBe('14%');
+        // The work-card window draws its own trace from this broadcast: it
+        // owns no microphone, the main window's capture is the one source.
+        expect(mockState.EventsEmit).toHaveBeenCalledWith('skydive:levels', 0.5);
 
         // The waveform survives the on→acting transition (mic stays open).
         act(() => {

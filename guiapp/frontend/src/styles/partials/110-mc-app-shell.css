@@ -4605,6 +4605,40 @@
   line-height: 1.5;
   word-break: break-word;
 }
+/* The Skydive work-card window (boot flag __MACLAW_SKYDIVE_WORK__): a
+   frameless always-on-top window centered over the main window, reusing the
+   rail panel's classes. The card fills its window and never scrolls — the
+   window is sized to the card's tallest state. */
+.skydive-work {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  box-sizing: border-box;
+  background: transparent;
+  overflow: hidden;
+}
+.skydive-work__card {
+  width: 100%;
+  max-height: 100%;
+  max-width: 420px;
+  overflow-y: hidden;
+  padding: 12px 14px;
+  gap: 8px;
+  box-shadow: 0 8px 28px -6px rgba(15, 23, 42, 0.35);
+}
+/* The card is a click-through HUD (WS_EX_TRANSPARENT on the window): it
+   renders no interactive controls, so the hint teaches the two stop
+   gestures instead of offering a dead button. */
+.skydive-work__hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--theme-text-secondary);
+  text-align: center;
+}
 /* Rail-side toast for errors that land while the panel is closed: a fixed
    card beside the rail, positioned inline by the component at measured
    geometry (a static offset would detach on the compact rail widths). */

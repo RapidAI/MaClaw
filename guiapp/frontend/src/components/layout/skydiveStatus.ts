@@ -9,6 +9,8 @@ export interface SkydiveStatusPayload {
     session_key?: string;
     /** Optional soft-pause deadline (Unix seconds, 0 or absent = not paused). */
     paused_until?: number;
+    /** The freshest heard text (work-card seed; absent on older payloads). */
+    utterance?: string;
 }
 
 export interface SkydiveState {

@@ -4,6 +4,7 @@ import {createRoot} from 'react-dom/client'
 import './style.css'
 import './App.css'
 import { readFileCompanionBootFlag, applyCompanionBootTheme, publishStoredUIAppearance } from './components/filecompanion/fileCompanionBootFlag'
+import { readSkydiveWorkBootFlag } from './components/skydive/skydiveWorkBootFlag'
 import { hydrateCompanionReaderState } from './components/filecompanion/companionReaderState'
 import { applyHostPlatformAttributes } from './utils/hostPlatform'
 import { DialogProvider } from './components/CustomDialog'
@@ -16,16 +17,24 @@ import { normalizeLang } from './i18n/langSelect'
 
 const App = React.lazy(() => import('./App'))
 const FileCompanionWindow = React.lazy(() => import('./components/filecompanion/FileCompanionWindow'))
+const SkydiveWorkWindow = React.lazy(() => import('./components/skydive/SkydiveWorkWindow'))
 const isFileCompanionWindow = readFileCompanionBootFlag()
+// The Skydive work card shares the bundle; its boot flag picks the compact
+// always-on-top surface instead of the workbench.
+const isSkydiveWorkWindow = readSkydiveWorkBootFlag()
+const isAuxiliaryWindow = isFileCompanionWindow || isSkydiveWorkWindow
 // macOS windows use native AppKit traffic lights; stamp the host before any
 // React paint so CSS can hide the Windows-style caption buttons and reserve
 // the traffic-light gutter in every top bar.
 applyHostPlatformAttributes()
 // The lazy companion window is behind a loading shell. Stamp the theme first
 // so that shell inherits dark tokens instead of light text on a dark page.
-// The main window publishes the same stored choice now, before its own bundle
-// loads, so a companion opened during that gap does not keep the previous file.
-if (isFileCompanionWindow) applyCompanionBootTheme()
+// Auxiliary windows take the localStorage-only theme path (the Go middleware
+// mirrors the stored choice into localStorage before this runs), so their
+// boot publishes no config write of its own. The main window publishes the
+// same stored choice now, before its own bundle loads, so a companion opened
+// during that gap does not keep the previous file.
+if (isFileCompanionWindow || isSkydiveWorkWindow) applyCompanionBootTheme()
 else publishStoredUIAppearance()
 
 installWindowDragHandler()
@@ -37,9 +46,10 @@ void import('./components/ai/mermaidPdfRaster')
     .then(({ installMermaidPdfRaster }) => installMermaidPdfRaster())
     .catch(() => { /* diagram raster stays unavailable; Go keeps fence source */ })
 // Install before the first render so the paint observer is buffered and the
-// first contentful paint is not missed. The companion tags its milestones so
-// the backend never treats them as main-window startup readiness.
-installPerfReporting({ companionWindow: isFileCompanionWindow })
+// first contentful paint is not missed. Auxiliary windows (companion,
+// skydive card) tag their milestones so the backend never treats them as
+// main-window startup readiness.
+installPerfReporting({ companionWindow: isAuxiliaryWindow })
 try { void fetch('/maclaw-boot/ping?stage=react'); } catch { /* WebView may not have fetch during tests */ }
 
 // Cancel the browser default for external file drags as early as possible.
@@ -151,7 +161,9 @@ function renderApp() {
                                     </div>
                                 </div>
                             }>
-                                {isFileCompanionWindow ? <FileCompanionWindow /> : <App />}
+                                {isFileCompanionWindow
+                                    ? <FileCompanionWindow />
+                                    : isSkydiveWorkWindow ? <SkydiveWorkWindow /> : <App />}
                             </React.Suspense>
                         </DialogProvider>
                     </KnowledgeImportProvider>

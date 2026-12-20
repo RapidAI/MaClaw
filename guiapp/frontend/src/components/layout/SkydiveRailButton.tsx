@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { EventsOn } from '../../../wailsjs/runtime';
+import { EventsOn, EventsEmit } from '../../../wailsjs/runtime';
 import { IsASRReady, SkydiveArm, SkydiveDisarm, SkydiveMicFailed, SkydiveStatus } from '../../../wailsjs/go/main/App';
 import { getActiveSessionKey } from '../ai/useAIAssistant';
 import { startSkydivePartialCapture } from '../ai/skydivePartialClock';
 import { setSkydiveHoldsMicrophone, voiceInputBusy } from '../ai/useVoiceInput';
 import { SkydiveMark } from './SidebarNavIcons';
-import { SkydiveWaveform, SKYDIVE_WAVE_BARS } from './SkydiveWaveform';
+import { appendSkydiveWaveLevel, SkydiveWaveform } from './SkydiveWaveform';
 import { Z } from '../ui/zIndex';
 import { SIDEBAR_NAV_RAIL_WIDTH } from './sidebarLayout';
 import {
@@ -177,11 +177,13 @@ export function SkydiveRailButton() {
         const now = Date.now();
         if (now - lastLevelAtRef.current < WAVE_LEVEL_MIN_INTERVAL_MS) return;
         lastLevelAtRef.current = now;
-        setLevels(prev => {
-            const next = prev.length >= SKYDIVE_WAVE_BARS ? prev.slice(prev.length - SKYDIVE_WAVE_BARS + 1) : prev.slice();
-            next.push(rms);
-            return next;
-        });
+        setLevels(prev => appendSkydiveWaveLevel(prev, rms));
+        // The work-card window has no microphone of its own — the main
+        // window owns the capture — so it draws its trace from this
+        // broadcast on the same event bus.
+        if (typeof EventsEmit === 'function') {
+            try { EventsEmit('skydive:levels', rms); } catch { /* event bus unavailable */ }
+        }
     }, []);
 
     // Rail errors surface once: the toast auto-clears so a stale failure does

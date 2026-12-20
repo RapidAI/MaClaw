@@ -129,7 +129,7 @@
           (function () {
             var v = document.getElementById('boot-intro');
             if (!v) return;
-            if (window.__MACLAW_FILE_COMPANION__) {
+            if (window.__MACLAW_FILE_COMPANION__ || window.__MACLAW_SKYDIVE_WORK__) {
               var source = v.querySelector('source');
               if (source) source.remove();
               v.removeAttribute('src');

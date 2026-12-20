@@ -88,6 +88,17 @@ func (a *App) SkydiveHearPartial(text string) error {
 	skydiveRT.utterance = text
 	skydiveRT.utteranceAt = skydiveNowFn()
 	skydiveRT.noopStreak = 0
+	// The work card mirrors the heard text as it streams; it does not run
+	// its own capture, so every heard partial is broadcast. The panel keeps
+	// its own state — this event only feeds the extra window. The emission
+	// waits for the return so EventsEmit never runs under skydiveRT.mu
+	// (tests observe it through the a.testEmit hook).
+	heard := a != nil
+	defer func() {
+		if heard {
+			a.emitEvent("skydive:partial", map[string]any{"text": text})
+		}
+	}()
 	key := skydivePartialTextKey(text)
 	// The same sentence again (or a filler / one-character noise) refreshes
 	// the freshness clock but keeps the in-flight actor and the budget: an

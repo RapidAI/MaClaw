@@ -1,0 +1,159 @@
+import { StrictMode } from 'react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mockState = vi.hoisted(() => {
+    const byName = new Map<string, Array<(payload: unknown) => void>>();
+    return {
+        byName,
+        EventsOn: vi.fn((name: string, cb: (payload: unknown) => void) => {
+            const list = byName.get(name) ?? [];
+            list.push(cb);
+            byName.set(name, list);
+            return () => {
+                const named = byName.get(name);
+                if (!named) return;
+                const i = named.indexOf(cb);
+                if (i >= 0) named.splice(i, 1);
+            };
+        }),
+        SkydiveStatus: vi.fn(),
+    };
+});
+
+vi.mock('../../../../wailsjs/go/main/App', () => ({
+    SkydiveStatus: mockState.SkydiveStatus,
+}));
+
+vi.mock('../../../../wailsjs/runtime', () => ({
+    EventsOn: mockState.EventsOn,
+}));
+
+import SkydiveWorkWindow from '../SkydiveWorkWindow';
+import { SKYDIVE_INITIAL_STATE } from '../../layout/skydiveStatus';
+
+function emit(name: string, payload: unknown) {
+    const handlers = mockState.byName.get(name) ?? [];
+    for (const handler of handlers) handler(payload);
+}
+
+function card(): HTMLElement {
+    return screen.getByTestId('skydive-work-card');
+}
+
+function workRoot(): HTMLElement {
+    return document.querySelector('.skydive-work') as HTMLElement;
+}
+
+beforeEach(() => {
+    mockState.byName.clear();
+    mockState.EventsOn.mockClear();
+    mockState.SkydiveStatus.mockReset();
+    mockState.SkydiveStatus.mockResolvedValue({ ...SKYDIVE_INITIAL_STATE, seq: 1 });
+});
+
+afterEach(() => {
+    cleanup();
+});
+
+describe('SkydiveWorkWindow', () => {
+    it('renders the listening state with the partial text from events', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on' });
+            emit('skydive:partial', { text: '把这份表格另存到桌面' });
+        });
+        expect(screen.getByTestId('skydive-work-partial').textContent).toContain('把这份表格另存到桌面');
+        expect(screen.getByText('聆听中')).toBeDefined();
+        expect(workRoot().getAttribute('data-state')).toBe('on');
+    });
+
+    it('is a pure HUD: no interactive controls, the hint teaches the stop gestures', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on' });
+        });
+        // The window is WS_EX_TRANSPARENT click-through — a rendered button
+        // would be dead and a lie. The stop gestures live in the hint.
+        expect(document.querySelectorAll('button').length).toBe(0);
+        expect(screen.getByTestId('skydive-work-hint').textContent).toContain('「停止」');
+        expect(screen.getByTestId('skydive-work-hint').textContent).toContain('侧栏');
+    });
+
+    it('seeds the transcript line from the status utterance when it mounts mid-listening', async () => {
+        mockState.SkydiveStatus.mockResolvedValue({
+            seq: 3,
+            armed: true,
+            phase: 'on',
+            utterance: '先点保存按钮',
+        });
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => {
+            expect(screen.getByTestId('skydive-work-partial').textContent).toContain('先点保存按钮');
+        });
+    });
+
+    it('does not seed the transcript from a stale utterance on an off status', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on' });
+            emit('skydive:partial', { text: '当前的句子' });
+            emit('skydive:status', { seq: 3, armed: false, phase: 'off', utterance: '上一轮的旧句子' });
+        });
+        const partial = screen.queryByTestId('skydive-work-partial');
+        if (partial) {
+            expect(partial.textContent).not.toContain('上一轮的旧句子');
+        }
+    });
+
+    it('switches to acting copy and clears the partial, keeping the caption', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on' });
+            emit('skydive:partial', { text: '关闭这个窗口' });
+            emit('ai-assistant-token', { request_id: 'skydive-1', text: '正在点击关闭按钮' });
+        });
+        act(() => {
+            emit('skydive:status', { seq: 3, armed: true, phase: 'acting' });
+        });
+        expect(workRoot().getAttribute('data-state')).toBe('acting');
+        const partial = screen.getByTestId('skydive-work-partial').textContent ?? '';
+        expect(partial).not.toContain('关闭这个窗口');
+        expect(screen.getByTestId('skydive-work-caption').textContent).toBe('正在点击关闭按钮');
+        expect(screen.getByText('执行中')).toBeDefined();
+    });
+
+    it('ignores assistant tokens that are not skydive captions', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on' });
+            emit('ai-assistant-token', { request_id: 'req-9', text: '普通聊天回复' });
+        });
+        expect(screen.queryByTestId('skydive-work-caption')).toBeNull();
+    });
+
+    it('draws the waveform from forwarded microphone levels', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on' });
+        });
+        act(() => {
+            for (let i = 0; i < 40; i++) emit('skydive:levels', 0.05 + (i % 5) * 0.05);
+        });
+        const bars = document.querySelectorAll('.skydive-wave__bar');
+        expect(bars.length).toBeGreaterThan(0);
+        // At least one bar must rise above the silence floor: the levels
+        // arrived and mapped through the shared height curve.
+        const rising = Array.from(bars).some((bar) => {
+            const height = Number.parseFloat((bar as HTMLElement).style.height);
+            return Number.isFinite(height) && height > 20;
+        });
+        expect(rising).toBe(true);
+    });
+});

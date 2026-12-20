@@ -85,6 +85,14 @@ func captureComputerUseScreen(screenIdx int, windowHint string, cropFocused bool
 			}
 		}()
 	}
+	// The work card floats above the operated window; a capture that keeps
+	// it visible would feed its pixels to the model as if they were part of
+	// the target app (same reason the circle hides). Hidden state is
+	// remembered so a card stopped mid-action is not resurrected.
+	if skydiveBound() {
+		skydiveHideWorkCardForScreenWork()
+		defer skydiveRestoreWorkCardAfterScreenWork()
+	}
 	crop, cropOK := resolveObserveWindowCrop(windowHint, cropFocused && screenIdx >= 0)
 	if cropOK {
 		// NativeScreenshotRect photographs whatever is painted at the window

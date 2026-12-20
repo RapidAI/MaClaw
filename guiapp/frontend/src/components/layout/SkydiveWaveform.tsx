@@ -17,6 +17,15 @@ export function skydiveLevelToHeight(rms: number): number {
     return LEVEL_FLOOR + (1 - LEVEL_FLOOR) * level;
 }
 
+/** Ring push shared by the rail panel and the work-card window: the newest
+ *  window of SKYDIVE_WAVE_BARS levels, oldest dropped off the left. Both
+ *  surfaces must use this one implementation so their traces cannot drift. */
+export function appendSkydiveWaveLevel(prev: number[], rms: number): number[] {
+    const next = prev.length >= SKYDIVE_WAVE_BARS ? prev.slice(prev.length - SKYDIVE_WAVE_BARS + 1) : prev.slice();
+    next.push(rms);
+    return next;
+}
+
 export function SkydiveWaveform({ levels, bars = SKYDIVE_WAVE_BARS }: { levels: number[]; bars?: number }) {
     // The strip always shows the NEWEST window: a longer history drops its
     // oldest samples off the left edge.

@@ -1,0 +1,159 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { EventsOn } from '../../../wailsjs/runtime';
+import { SkydiveStatus } from '../../../wailsjs/go/main/App';
+import {
+    reduceSkydiveStatus,
+    SKYDIVE_INITIAL_STATE,
+    type SkydiveState,
+    type SkydiveStatusPayload,
+} from '../layout/skydiveStatus';
+import { appendSkydiveWaveLevel, SkydiveWaveform } from '../layout/SkydiveWaveform';
+
+const WAVE_LEVEL_MIN_INTERVAL_MS = 80;
+
+/** Panel-internal copy, mirroring the rail panel's chip states. The work
+ *  card has no idle/consent states: it exists only while Skydive works. */
+function skydiveWorkCopy(phase: SkydiveState['phase']): { chip: string; desc: string } {
+    switch (phase) {
+        case 'arming':
+            return { chip: '开启中…', desc: '正在准备语音识别和窗口观察，马上就好。' };
+        case 'on':
+            return { chip: '聆听中', desc: '试试说：「把这份表格另存到桌面」' };
+        case 'acting':
+            return { chip: '执行中', desc: '正在按你刚才说的指令操作前台窗口，完成后自动回到聆听。' };
+        default:
+            return { chip: '未开启', desc: '' };
+    }
+}
+
+/** The always-on-top Skydive work card. It runs in its own frameless window
+ *  (boot flag `__MACLAW_SKYDIVE_WORK__`) centered over the main window, so
+ *  the operator keeps the heard text and the action caption visible while
+ *  Skydive operates ANOTHER app's window.
+ *
+ *  The card is a pure HUD: the window is WS_EX_TRANSPARENT click-through
+ *  (the same contract as the skydive circle), so it never eats a click
+ *  aimed at the app below it — including the workbench composer when the
+ *  operator keeps MaClaw in front. It renders NO interactive controls;
+ *  stopping lives on the rail panel and in the voice stop phrase. It owns
+ *  no microphone either: the main window's rail button keeps the capture
+ *  and broadcasts `skydive:levels`; heard text arrives on `skydive:partial`. */
+export default function SkydiveWorkWindow() {
+    const [skydive, setSkydive] = useState<SkydiveState>(SKYDIVE_INITIAL_STATE);
+    const [partial, setPartial] = useState('');
+    const [caption, setCaption] = useState('');
+    const [levels, setLevels] = useState<number[]>([]);
+    const lastLevelAtRef = useRef(0);
+    const phase = skydive.phase;
+    const pressed = phase === 'on' || phase === 'acting';
+
+    const applyStatus = useCallback((payload: unknown) => {
+        if (!payload || typeof payload !== 'object') return;
+        const status = payload as SkydiveStatusPayload;
+        setSkydive(prev => reduceSkydiveStatus(prev, status));
+        // A status that carries the freshest heard text seeds the line —
+        // the card mounts mid-listening and must not start blank. Only a
+        // listening status seeds it: an off-status would repaint a stale
+        // sentence from the previous session for one frame.
+        const utterance = typeof status.utterance === 'string' ? status.utterance.trim() : '';
+        if (utterance && status.phase === 'on') setPartial(utterance);
+    }, []);
+
+    useEffect(() => {
+        let offInitial: (() => void) | undefined;
+        let offPartial: (() => void) | undefined;
+        let offLevels: (() => void) | undefined;
+        let offTokens: (() => void) | undefined;
+        let stop = false;
+        if (typeof EventsOn === 'function') {
+            const offStatus = EventsOn('skydive:status', (payload: unknown) => applyStatus(payload));
+            if (typeof offStatus === 'function') offInitial = offStatus;
+            const cancelPartial = EventsOn('skydive:partial', (payload: unknown) => {
+                if (!payload || typeof payload !== 'object') return;
+                const text = (payload as { text?: unknown }).text;
+                if (typeof text === 'string' && text.trim()) setPartial(text.trim());
+            });
+            if (typeof cancelPartial === 'function') offPartial = cancelPartial;
+            const cancelLevels = EventsOn('skydive:levels', (rms: unknown) => {
+                if (typeof rms !== 'number' || !Number.isFinite(rms)) return;
+                const now = Date.now();
+                if (now - lastLevelAtRef.current < WAVE_LEVEL_MIN_INTERVAL_MS) return;
+                lastLevelAtRef.current = now;
+                setLevels(prev => appendSkydiveWaveLevel(prev, rms));
+            });
+            if (typeof cancelLevels === 'function') offLevels = cancelLevels;
+            // Action captions ride the skydive- request lane, exactly like
+            // the rail panel's subtitle.
+            const cancelTokens = EventsOn('ai-assistant-token', (payload: unknown) => {
+                if (!payload || typeof payload !== 'object') return;
+                const ev = payload as { request_id?: string; text?: string };
+                if (typeof ev.request_id !== 'string' || !ev.request_id.startsWith('skydive-')) return;
+                const text = typeof ev.text === 'string' ? ev.text.trim() : '';
+                if (text) setCaption(text);
+            });
+            if (typeof cancelTokens === 'function') offTokens = cancelTokens;
+        }
+        if (typeof SkydiveStatus === 'function') {
+            void Promise.resolve(SkydiveStatus()).then(status => {
+                if (!stop) applyStatus(status);
+            }).catch(() => {});
+        }
+        return () => {
+            stop = true;
+            offInitial?.();
+            offPartial?.();
+            offLevels?.();
+            offTokens?.();
+        };
+    }, [applyStatus]);
+
+    // The live transcript belongs to the listening phase only — the same
+    // contract as the rail panel. The caption survives on→acting (the
+    // decision runs while acting) and clears when Skydive stops.
+    useEffect(() => {
+        if (phase !== 'on') setPartial('');
+        if (phase !== 'on' && phase !== 'acting') {
+            setLevels([]);
+            setCaption('');
+        }
+    }, [phase]);
+
+    const copy = skydiveWorkCopy(phase);
+
+    return (
+        <div className="skydive-work" data-state={phase}>
+            <div className="skydive-panel skydive-work__card" data-testid="skydive-work-card" tabIndex={-1}>
+                <header className="skydive-panel__head">
+                    <span className="skydive-panel__name">Skydive</span>
+                    <span className="skydive-panel__chip" data-state={phase}>{copy.chip}</span>
+                </header>
+                <div className="skydive-panel__stage" data-state={phase}>
+                    {pressed ? (
+                        <>
+                            <SkydiveWaveform levels={levels} />
+                            <p className="skydive-panel__partial" data-testid="skydive-work-partial" data-state={phase}>
+                                {phase === 'on' && <span className="skydive-panel__partial-label">你说的：</span>}
+                                {phase === 'on' ? (partial || '…') : copy.desc}
+                            </p>
+                            {caption && (
+                                <p className="skydive-panel__caption" data-testid="skydive-work-caption">
+                                    {caption}
+                                </p>
+                            )}
+                        </>
+                    ) : (
+                        <div className="skydive-panel__loading">
+                            <span className="skydive-panel__spinner" aria-hidden="true" />
+                            {copy.desc || 'Skydive 已停止，可以关闭这个窗口。'}
+                        </div>
+                    )}
+                </div>
+                {pressed && (
+                    <p className="skydive-work__hint" data-testid="skydive-work-hint">
+                        说「停止」即可停止 · 也可回布宝侧栏关闭
+                    </p>
+                )}
+            </div>
+        </div>
+    );
+}
