@@ -77,21 +77,14 @@ type computerUseCapture struct {
 }
 
 func captureComputerUseScreen(screenIdx int, windowHint string, cropFocused bool) (computerUseCapture, error) {
-	if skydiveBound() && skydiveHideCircle != nil {
-		skydiveHideCircle()
-		defer func() {
-			if skydiveShowCircle != nil {
-				skydiveShowCircle()
-			}
-		}()
-	}
-	// The work card floats above the operated window; a capture that keeps
-	// it visible would feed its pixels to the model as if they were part of
-	// the target app (same reason the circle hides). Hidden state is
+	// Hide the circle and the work card for the capture through the same
+	// refcounted exclusion skydiveReadForeground uses: this path can run
+	// nested inside an outer exclusion (the PNG fallback), and only the
+	// outermost capture may restore the overlays. Hidden state is
 	// remembered so a card stopped mid-action is not resurrected.
 	if skydiveBound() {
-		skydiveHideWorkCardForScreenWork()
-		defer skydiveRestoreWorkCardAfterScreenWork()
+		skydiveCaptureExclusionEnter()
+		defer skydiveCaptureExclusionLeave()
 	}
 	crop, cropOK := resolveObserveWindowCrop(windowHint, cropFocused && screenIdx >= 0)
 	if cropOK {

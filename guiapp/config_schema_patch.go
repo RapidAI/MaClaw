@@ -85,6 +85,7 @@ var schemaConfigStructuredSwitchKeys = map[string]bool{
 	"office_read_formats":                    true,
 	"bubao_model_pairing":                    true,
 	"bubao_patrol_config":                    true,
+	"cloud_agent_model_pins":                 true,
 	"model_routes":                           true,
 	"favorite_employees":                     true,
 	"favorite_employee_names":                true,

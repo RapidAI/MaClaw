@@ -35,6 +35,7 @@ import { SidebarToggleCluster, type SidebarTogglesState } from "../layout/Sideba
 import { CodingConflictLogStrip, CodingExecutionPlanCard } from "./aiCodingWorkbenchMiniPanels";
 import { ProjectSearchPanel, useProjectSearch } from "./ProjectSearchPanel";
 import { AgentVoiceToggle } from "./AgentVoiceToggle";
+import { CloudAgentModelSwitcher } from "./CloudAgentModelSwitcher";
 import { useTTSReadback } from "./useTTSReadback";
 import { useAIAssistantVoiceControls } from "./useAIAssistantVoiceControls";
 import { useAssistantOutputScroll } from "./useAssistantOutputScroll";
@@ -8497,6 +8498,9 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                         {/* 布宝归家：云端会话也是从布宝那边跳过来的，顶栏同样留一条回去的路。 */}
                         <AssistantBubaoReturn lang={lang} activeCloudInstancePath={remoteChat.cloud ? remoteChat.projectPath : ""} />
                         {cloudAgentCover ? <CloudAgentFilesButton lang={lang} onOpen={() => { setPreviewPaneEverOpened(true); cloudAgentPreview.openFiles(); window.dispatchEvent(new CustomEvent(FOCUS_CLOUD_WORKSPACE_TREE_EVENT)); }} /> : null}
+                        {/* 云端实例的模型切换芯片：会话实例单级菜单，编程实例
+                            分 编码/审查 两级；选择只影响这个实例的下一轮。 */}
+                        {remoteChat.cloud ? <CloudAgentModelSwitcher instanceId={remoteChat.projectPath} cloudKind={remoteChat.cloudKind || ""} lang={lang} theme={t} showToast={(message, tone, durationMs) => toast?.showToast(message, tone, durationMs)} /> : null}
                         <button className="task-pause-btn task-icon-btn" data-action="cancel" type="button" onClick={() => { void handleCancel(); }} disabled={!remoteChat.canSend || !!remoteChat.activity?.stopping} aria-busy={!!remoteChat.activity?.stopping} aria-label={localizeText(lang, remoteChat.activity?.stopping ? "Stopping…" : "Pause task", remoteChat.activity?.stopping ? "正在停止…" : "暂停任务", remoteChat.activity?.stopping ? "正在停止…" : "暫停任務")} title={localizeText(lang, remoteChat.activity?.stopping ? "Stopping…" : "Pause task", remoteChat.activity?.stopping ? "正在停止…" : "暂停任务", remoteChat.activity?.stopping ? "正在停止…" : "暫停任務")}>{remoteChat.activity?.stopping ? <IconHourglass size={16} /> : <IconPause size={16} />}</button>
                         {/* Leaving the covered view lives in the switcher (tab activation retires it). */}
                         <TaskTabSwitcher tabs={tabState.tabs} activeTabId={tabState.activeTabId} lang={lang} onActivate={activateSwitchingTab} onClose={closeTabWithProjectCleanup} tasks={taskListProp} onOpenTask={onOpenTaskProp} />

@@ -766,6 +766,10 @@ export function SkydiveResume() {
   return window['go']['main']['App']['SkydiveResume']();
 }
 
+export function SkydiveCaptureStage(stage, detail) {
+  return window['go']['main']['App']['SkydiveCaptureStage'](stage, detail);
+}
+
 export function ComputerUseReset() {
   return window['go']['main']['App']['ComputerUseReset']();
 }
@@ -7738,6 +7742,22 @@ export function SetCloudAgentLLMToken(arg1, arg2) {
 
 export function ResetCloudAgentLLM(arg1) {
   return window['go']['main']['App']['ResetCloudAgentLLM'](arg1);
+}
+
+export function GetCloudAgentModelChoice(arg1) {
+  return window['go']['main']['App']['GetCloudAgentModelChoice'](arg1);
+}
+
+export function SwitchCloudAgentModel(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SwitchCloudAgentModel'](arg1, arg2, arg3, arg4);
+}
+
+export function ResetCloudAgentModelChoice(arg1) {
+  return window['go']['main']['App']['ResetCloudAgentModelChoice'](arg1);
+}
+
+export function ClearCloudAgentCodingModel(arg1) {
+  return window['go']['main']['App']['ClearCloudAgentCodingModel'](arg1);
 }
 
 export function RenameCloudAgent(arg1, arg2) {

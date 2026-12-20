@@ -24,7 +24,7 @@ This directory contains architecture notes, design records, and operational guid
 
 ## MaClaw Help
 
-- [共享源码与文档](maclaw-help-shared-mirror-design-zh.md)：全局管理员维护一份检出，每个租户仍用自己的帮助员工去读。文档索引用知识库那套中文分词，没有可用命中再查源码。已落地（全局「联机帮助」tab 配置员工与共享仓库，租户页只管理本租户知识库）。
+- [共享源码与文档](maclaw-help-shared-mirror-design-zh.md)：全局管理员维护一份检出与开关，每个租户仍用自己的帮助员工去读。文档索引用知识库那套中文分词，没有可用命中再查源码。已落地（全局「联机帮助」tab 只管开关、共享仓库与同步；租户页配置本租户员工身份（名字/说明/头像/服务组）并管理知识库；Hub 启动自动同步共享镜像）。
 
 ## Hub 用户邀请与奖励
 

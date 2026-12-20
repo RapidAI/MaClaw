@@ -182,20 +182,11 @@ func skydiveResetActingForTest() {
 // snapshotted before the hide and masked out of the grid as a backstop in
 // case the hide is late or fails.
 func skydiveReadForeground() (skydiveFrame, error) {
-	var circle skydiveRect
-	circleOK := false
-	if x, y, w, h, ok := skydiveCircleScreenRect(); ok {
-		circle = skydiveRect{X: x, Y: y, W: w, H: h}
-		circleOK = true
-	}
-	if skydiveHideCircle != nil {
-		skydiveHideCircle()
-	}
-	defer func() {
-		if skydiveShowCircle != nil {
-			skydiveShowCircle()
-		}
-	}()
+	// The refcounted exclusion hides the circle and the work card for the
+	// whole capture (including the PNG fallback inside skydiveCaptureFrame)
+	// and returns the circle snapshot taken before the hide.
+	circle, circleOK := skydiveCaptureExclusionEnter()
+	defer skydiveCaptureExclusionLeave()
 	if skydiveCaptureFrame == nil {
 		return skydiveFrame{}, errors.New("no capture")
 	}

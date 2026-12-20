@@ -321,6 +321,12 @@ type AppConfig struct {
 	// this is a legacy single-profile config and must be resolved lazily without
 	// changing it during reads.
 	MaclawLLMProfiles *MaclawLLMProfiles `json:"maclaw_llm_profiles,omitempty"`
+	// CloudAgentModelPins is the per-instance model choice for cloud agents,
+	// keyed by instance id (settings on the cloud task page). A pinned
+	// instance is the operator's explicit choice: the 云端 Agent default
+	// fan-out skips it. No credentials live here — only what the switcher
+	// displays and what a partial re-push rebuilds the other slot from.
+	CloudAgentModelPins map[string]CloudAgentModelPin `json:"cloud_agent_model_pins,omitempty"`
 	// HubRoleModels is the last Hub service-status role_models snapshot.
 	// Role rows that follow Hub read it. A local pin does not change it.
 	HubRoleModels MaclawLLMHubRoleModels `json:"hub_role_models,omitempty"`
@@ -1242,6 +1248,31 @@ type MaclawLLMProfile struct {
 	ProviderID       string `json:"provider_id,omitempty"`
 	Model            string `json:"model,omitempty"`
 	InheritAssistant bool   `json:"inherit_assistant,omitempty"`
+}
+
+// CloudAgentModelPin is ONE cloud instance's per-instance model choice,
+// written when the operator switches models from the cloud task page. It is
+// a desktop-side record only: the hub keeps just the display label/model of
+// the outer set and never the coding split, so this pin is what the switcher
+// reads back and what re-pushes build the missing slot from. A pinned
+// instance also stops the 云端 Agent default fan-out
+// (applyCloudAgentLLMDefaultAfterProfilesChange) from overwriting it — an
+// explicit choice must survive unrelated assignment saves.
+//
+// The outer ProviderID/Model pair is the review slot on a coding instance
+// (the main turn) and the only slot on a session instance. The Coding* pair
+// is the implement (编码) slot and is empty on session instances. Official
+// marks a deliberate return to the Hub official model; the zero value (no
+// pin at all) means the instance still follows the global 云端 Agent default.
+type CloudAgentModelPin struct {
+	Official           bool   `json:"official,omitempty"`
+	ProviderID         string `json:"provider_id,omitempty"`
+	ProviderName       string `json:"provider_name,omitempty"`
+	Model              string `json:"model,omitempty"`
+	CodingProviderID   string `json:"coding_provider_id,omitempty"`
+	CodingProviderName string `json:"coding_provider_name,omitempty"`
+	CodingModel        string `json:"coding_model,omitempty"`
+	UpdatedAt          int64  `json:"updated_at,omitempty"`
 }
 
 // MaclawLLMRoleAssignment is one desktop loop's model.

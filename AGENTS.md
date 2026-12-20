@@ -8567,8 +8567,9 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   部署覆盖）。**以后动 maclawsrv 的写预算，要同步改这个值**，否则换个方向再被砍一次。
 
 - MaClaw Help（`ve_employee_id = maclaw-help`）仍是每个 Hub 租户自己的数字员工
-  （自己的用户、实例、知识库；头像、说明、服务组由全局「联机帮助」配置统一
-  下发）。源码和文档在一台
+  （自己的用户、实例、知识库、身份与模型服务组——名字、说明、头像、服务组在
+  租户自己的「联机帮助」页配置；名字留空回落到默认 `MaClaw Help`）。源码和
+  文档在一台
   MaClawSrv 上只检出一份，锚点是进程启动时 `SetOnlineHelpSharedRoot(DataRoot())`
   写下的 `{DataRoot}/help-shared/`，不是 `Instance.DataDir`，也不是实例
   `RuntimeDir`。布局是 `current.json`、`secrets/`、`git/{source,docs}`、
@@ -8606,18 +8607,41 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
   不再排队开下一次 clone。schedule lock 必须空着，让真正的 DELETE 能在
   clone 途中 disarm。拿到锁的那一次先检查 ctx，已取消的请求不再开始新的
   clone。
-- 全局管理员有唯一的 `onlinehelp` 页（不再有独立的 `helpsource` tab）：
-  开关、说明、头像、服务组、源码/文档仓库地址与分支（默认值在这页预填）、
-  令牌和立即同步都在这一页；设置键是不带 `tenant:` 前缀的
-  `online_help_global` / `help_shared_source` / `help_shared_git_token` /
-  `help_shared_doc_git_token`。全局页不展示也不探测 MaClawSrv 连接/服务器
-  列表，那些配置留在各租户自己的系统设置里。Hub 按 MaClawSrv base URL
-  去重后每台服务器推一次；共享同步的 pending 状态记录在
+- **身份归租户、仓库归全局**（2026-12-20 起）：全局管理员唯一的 `onlinehelp`
+  页（不再有独立的 `helpsource` tab）只管开关、源码/文档仓库地址与分支（默认
+  值在这页预填）、令牌和立即同步；设置键是不带 `tenant:` 前缀的
+  `online_help_global`（只剩开关）/ `help_shared_source` /
+  `help_shared_git_token` / `help_shared_doc_git_token`。全局 PUT 忽略请求体
+  里的身份字段（说明、头像、名字、服务组）——它们归租户；仓库字段只在共享值
+  真的变化时才逐租户写回副本（`sharedChanged` 门控），保存不做别的扇出（不发
+  机器事件、不绑 LLM）。全局页不展示也不探测 MaClawSrv 连接/服务器列表，
+  那些配置留在各租户自己的系统设置里。Hub 按 MaClawSrv base URL 去重后每台
+  服务器推一次；共享同步的 pending 状态记录在
   `online_help_global_sync_state`，只有同步进行中才向服务器回读状态，
-  普通页面加载不探测 MaClawSrv。租户页 `onlinehelp` 只保留本租户
-  `maclaw-help` 员工的知识库界面（知识列表/添加文本/上传/删除/迁移提示），
-  调用租户域知识库接口。停用一个租户只拒绝它的帮助对话，不解除共享调度，
-  也不删 `help-shared`。
+  普通页面加载不探测 MaClawSrv。停用一个租户只拒绝它的帮助对话，不解除共享
+  调度，也不删 `help-shared`。
+- 租户页 `onlinehelp` 是身份 + 知识库：名字、说明、头像（base64 data URL，
+  1 MB）、服务组（下拉来自租户自己的 `/api/admin/llm/services`）存在租户域的
+  `online_help` 记录里，保存走租户分支 PUT（不发 git 字段）；知识库卡片（列表
+  /添加文本/上传/删除/迁移提示）照旧。运行时卡片、同步按钮、仓库字段只在
+  全局页出现。`display_name` 是 `*string`：缺省（老客户端）保持已存名字、
+  显式空串重置为默认；空白一律解析成默认 `MaClaw Help`
+  （`OnlineHelpDisplayNameOrDefault`），上限 64 rune；
+  `relockOnlineHelpEmployee` 用它写 VE 员工行的 `Name` 并
+  `emitOnlineHelpListUpdate` 推给客户端。租户上的 `service_group_id` 空白
+  归一成 `system-free`；切组只在租户 PUT 时 patch 实例并重绑 LLM 密钥，全局
+  开关/挂载路径不再覆盖它。
+- 租户域设置 GET（`GET /api/admin/online-help`）在 MaClawSrv 探测失败时不再
+  502：gate 错误与连接错误都折进 `message`、返回 200 与完整设置视图——租户
+  身份表单在 MaClawSrv 宕机时仍可读可改（PUT 本来就是先落库再探测）。知识库
+  列表 GET 保持响亮失败（409/502），宕机不能装作空库。
+- Hub 启动自动刷新共享镜像：`StartOnlineHelpStartupSync` 在 bootstrap 里装配，
+  启动约 15s 后（`onlineHelpStartupSyncDelay`）后台触发一次与「立即同步」相同
+  的 `syncOnlineHelpSharedMirrors`（落默认远端→推 schedule→触发抓取→存状态；
+  MaClawSrv 上的抓取可晚于调用返回，`sync_pending` 由页面读取时按服务器行
+  收敛）。门控：功能开关（含首启动回退：任一租户启用即视为开）为关、或没有
+  任何已记录 MaClawSrv 连接的租户时跳过。抽取后手动同步处理器与启动钩子共用
+  同一份核心函数。
 - 开户、第一次保存 MaClawSrv 地址、以及每小时的对账只挂上这个租户自己的
   帮助员工，不 clone。`GateOnlineHelp` 要求该租户已经有地址和密钥，刚建出来
   的租户经常还没有，缺连接就跳过。MaClawSrv 连不上时租户仍然创建成功。
@@ -10892,3 +10916,43 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
 - 测试：`skydive_work_window_test.go`（居中算术、相位漏斗、截屏缝、
   partial 事件、status utterance、真 shell 注入与中间件分支）、
   `SkydiveWorkWindow.test.tsx`、`skydiveRailButton.test.tsx` 的电平广播 pin。
+
+## Skydive 采集失败契约：绝不允许聆听中但聋的会话 (guiapp, 2026-12-20)
+
+2026-12-20 现场报告：开启后波形不显示、指令不识别——后端一直 armed、卡片一直
+「聆听中」，采集却一条块都没有。AudioWorklet 路径在快照 `f777a6e9` 才首次
+真正生效（此前 attach 抛错静默回退 ScriptProcessor）；worklet 挂上了却不
+回调时没有异常、没有回退、没有报错，静默死亡。采集管线因此改成「失败必有
+结果」，不要再引入静默分支：
+
+- **worklet 没块 → 热交接 ScriptProcessor**（`skydivePartialClock.ts`）：
+  首块 watchdog `SKYDIVE_WORKLET_FIRST_CHUNK_TIMEOUT_MS`（2s）无块时断开
+  worklet、改挂 ScriptProcessor（助手语音输入验证过的图）；持续停滞
+  watchdog `SKYDIVE_CAPTURE_STALL_TIMEOUT_MS`（5s）同样处理，ScriptProcessor
+  也停了就 `failNoData` 报错（静音 track 单独报静音）。交接时计数归零并重新
+  武装首块 watchdog——旧计数不清，停滞交接后的首块判定会 no-op，第二条死路
+  要等下一个 stall tick 才暴露；stall watchdog 覆盖交接后新块流起来的停滞。
+- **没有静默 no-op**：`mediaDevices`/绑定缺失、流为 null、AudioContext
+  挂起（先 `resume()`，仍挂起才致命）全部走 `onFatal` → rail
+  `SkydiveMicFailed`。麦克风打开之后的每个 await 都有 `SKYDIVE_STAGE_TIMEOUT_MS`
+  （3s）界（config 绑定、worklet 模块加载、resume）——8s 超时只护
+  `getUserMedia`，而绑定 POST 在主线程服务，首开时卡片窗口创建占主线程几秒，
+  无界 await 会让麦克风开着但图永不挂上。`addModule` 超时后落回
+  ScriptProcessor，迟到的模块解析不带任何后续代码。
+- **阶段遥测**：采集关键阶段经 `SkydiveCaptureStage(stage, detail)` 记入
+  `SkydiveDiagnostics` 环（`Phase: "capture"`，只记阶段名与机器可读细节，
+  不含音频或转写）。优先经 `window.go` 代理解析（新绑定未生成 wrapper 时
+  也能走 Call.ByName），`wailsjs` wrapper 已手加（`App.js`/`App.d.ts`）。
+- **窗口创建不持 `skydiveWorkMu`**：`NewWithOptions` InvokeSync 主线程几秒，
+  锁跨创建会堵住全部 status 发射、主窗口 recenter 与截屏缝的 HWND 查找
+  （diff 循环和首开 status 流一起停摆）。创建经 `skydiveWorkCreateFn` 缝
+  （测试用哑窗口 + no-op ready 注册），发布回锁。`showSkydiveWorkCardTask`
+  的 ensure 错误必须 `log` 并释放 `skydiveWorkCardWanted`，否则 dedup 会让
+  卡片整轮会话不再出现。
+- **致命原因持久可见**：toast 活在主窗口——整个 session 它都在目标程序
+  后面。rail 面板有 `skydive-panel-last-error` 持久条（下一次 arm 才清），
+  `renderError` 在同文案时让路避免重复。
+- 测试：`skydivePartialClock.v7.test.ts`（worklet 无块交接、停滞交接、
+  双路径无块致命、静音命名）、`skydiveRailButton.test.tsx` 的持久条、
+  `TestSkydiveWorkWindowCreationDoesNotBlockStatusSync` 与
+  `TestSkydiveWorkShowTaskReleasesIntentWhenCreationFails`。

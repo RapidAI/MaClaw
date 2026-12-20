@@ -208,11 +208,14 @@
       box.checked = !!view.enabled;
       box.disabled = !view.maclawsrv_ready;
     }
-    // A disabled feature cannot sync: the server would answer 409. An
-    // in-flight fetch cannot sync again either -- every repaint during the
-    // poll would otherwise re-enable the button mid-clone.
+    // Only an in-flight fetch blocks another sync -- every repaint during
+    // the poll would otherwise re-enable the button mid-clone. The switch
+    // does not gate this button: the global sync pushes shared mirrors
+    // only, so fetching while the feature is off is harmless (and pre-warms
+    // the first enable); the tenant sync, which rebinds an employee, is
+    // gated on enabled server-side.
     var syncBtn = $id('onlineHelpSync');
-    if (syncBtn) syncBtn.disabled = (isTenantScope() && !view.enabled) || !!view.sync_pending;
+    if (syncBtn) syncBtn.disabled = !!view.sync_pending;
     state.painting = false;
     var gate = $id('onlineHelpGateMessage');
     if (gate) {
@@ -287,6 +290,9 @@
   // type and size checks run before any async read, so the mock DOM in the
   // tests (no FileReader) still exercises the rejection paths.
   global.changeOnlineHelpAvatar = function() {
+    // The avatar is tenant-owned; the global page hides the field, so a
+    // direct call there has nothing to do.
+    if (!isTenantScope()) return;
     var input = $id('onlineHelpAvatarFile');
     var file = input && input.files && input.files[0];
     if (!file) return;
@@ -320,6 +326,7 @@
   };
 
   global.clearOnlineHelpAvatar = function() {
+    if (!isTenantScope()) return;
     state.pendingAvatar = null;
     state.avatarCleared = true;
     var input = $id('onlineHelpAvatarFile');
@@ -454,8 +461,8 @@
       }
       renderKnowledge();
     }).catch(function(err) {
-      state.items = [];
-      renderKnowledge();
+      // Keep the last good list on a transient failure: wiping the rendered
+      // items would read as an empty library, not a failed refresh.
       notify(err && err.message, 'error');
     });
   }
@@ -623,13 +630,14 @@
   };
 
   function reloadHelpLibrary() {
-    // Tenant pages only call the knowledge endpoints; their list response
-    // carries the detached-user notice state too.
+    // Knowledge belongs to the tenant page; the global page has no
+    // knowledge card, so only the settings view refreshes there.
     if (isTenantScope()) return loadKnowledge();
-    return Promise.all([loadKnowledge(), loadSettings()]);
+    return loadSettings();
   }
 
   global.addOnlineHelpText = function() {
+    if (!isTenantScope()) return;
     var title = valueOf('onlineHelpKnowledgeTextTitle').trim();
     var text = valueOf('onlineHelpKnowledgeText').trim();
     if (!text) {
@@ -644,6 +652,7 @@
   };
 
   global.uploadOnlineHelpFile = function() {
+    if (!isTenantScope()) return;
     var input = $id('onlineHelpKnowledgeFile');
     var file = input && input.files && input.files[0];
     if (!file) {
@@ -660,6 +669,7 @@
   };
 
   global.deleteOnlineHelpKnowledge = function(id) {
+    if (!isTenantScope()) return;
     api('/api/admin/online-help/knowledge/' + encodeURIComponent(id), { method: 'DELETE' }).then(function() {
       return loadKnowledge();
     }).catch(function(err) { notify(err && err.message, 'error'); });

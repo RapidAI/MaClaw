@@ -66,6 +66,10 @@ var appConfigFieldOverrides = map[string]appConfigFieldOverride{
 		Title:       "重启后恢复排队任务",
 		Description: "关闭（默认）时，重启后未开始的排队任务不保留；开启时，未开始的排队任务会从本地队列文件恢复。",
 	},
+	"cloud_agent_model_pins": {
+		Title:       "云端 Agent 逐实例模型",
+		Description: "云端任务页里为单个实例切换过的模型选择（只记服务商名与模型名，不含凭据）。钉选过的实例不再被「云端 Agent 默认」扇出覆盖；由云端任务页的切换芯片维护。",
+	},
 }
 
 // AppConfigSchema returns a deterministic, reflection-backed schema for all
@@ -362,6 +366,10 @@ var maclawSrvHiddenConfigKeys = map[string]struct{}{
 	// 布宝 execution concurrency and queue restart policy are desktop settings.
 	"bubao_max_concurrent_tasks":     {},
 	"bubao_queue_restore_on_restart": {},
+	// Cloud agent per-instance model pins are desktop-side switcher state
+	// (the Hub rows and the srv llm.json are the runtime source); MaClawSrv
+	// has no cloud agent switcher to consume them.
+	"cloud_agent_model_pins": {},
 }
 
 var userWebComplexConfigKeys = map[string]struct{}{
@@ -407,4 +415,6 @@ var userWebHiddenConfigKeys = map[string]struct{}{
 	// 布宝 execution concurrency and queue restart policy are desktop settings.
 	"bubao_max_concurrent_tasks":     {},
 	"bubao_queue_restore_on_restart": {},
+	// Cloud agent per-instance model pins: desktop switcher state, not a web form field.
+	"cloud_agent_model_pins": {},
 }

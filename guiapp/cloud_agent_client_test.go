@@ -102,8 +102,11 @@ func TestCreateCloudAgentAppliesDesktopDefaultLLM(t *testing.T) {
 }
 
 func TestCreateCloudAgentKeepsOfficialWithoutUsableDefault(t *testing.T) {
-	// The stored provider id matches no row: the default cannot resolve, so
-	// the new instance must stay official with no llm call at all.
+	// The stored provider id matches no row and no assistant assignment exists
+	// (the cloud chat row follows the assistant chain live, and the legacy
+	// first-provider fallback only applies to a nil MaclawLLMProfiles), so the
+	// default cannot resolve: the new instance must stay official with no llm
+	// call at all.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/cloud-agents" {
@@ -121,6 +124,7 @@ func TestCreateCloudAgentKeepsOfficialWithoutUsableDefault(t *testing.T) {
 		MaclawLLMProviders: []corelib.MaclawLLMProvider{
 			{ID: "prov-1", Name: "DeepSeek", URL: "https://api.deepseek.com", Key: "sk-test", Model: "deepseek-chat"},
 		},
+		MaclawLLMProfiles:     &corelib.MaclawLLMProfiles{Version: maclawLLMProfilesVersion},
 		CloudAgentLLMProvider: "prov-deleted",
 	}); err != nil {
 		t.Fatal(err)

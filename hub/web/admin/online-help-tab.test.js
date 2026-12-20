@@ -110,6 +110,7 @@ function makeMock(scope) {
   var nowMs = 0;
   var toasts = [];
   var syncResult = { ok: true };
+  var failFlags = {};
   var mock = {
     currentLang: 'en',
     document: createDOM(),
@@ -129,7 +130,10 @@ function makeMock(scope) {
     api: function(url, opts) {
       var call = { url: url, opts: opts || {} };
       calls.push(call);
-      if (url === '/api/admin/online-help' && (!opts || !opts.method || opts.method === 'GET')) return Promise.resolve(view);
+      if (url === '/api/admin/online-help' && (!opts || !opts.method || opts.method === 'GET')) {
+        if (failFlags.settingsGet) return Promise.reject(new Error('settings load failed'));
+        return Promise.resolve(view);
+      }
       if (url === '/api/admin/online-help' && opts && opts.method === 'PUT') {
         var body = JSON.parse(opts.body);
         view = Object.assign({}, view, body, {
@@ -138,9 +142,14 @@ function makeMock(scope) {
         });
         return Promise.resolve(view);
       }
-      if (url === '/api/admin/online-help/service-groups' && (!opts || !opts.method || opts.method === 'GET')) return Promise.resolve(groups);
-      if (String(url).indexOf('/api/admin/llm/services') === 0) return Promise.resolve(groups);
-      if (url === '/api/admin/online-help/knowledge' && (!opts || !opts.method || opts.method === 'GET')) return Promise.resolve(knowledge);
+      if (String(url).indexOf('/api/admin/llm/services') === 0) {
+        if (failFlags.groups) return Promise.reject(new Error('service groups failed'));
+        return Promise.resolve(groups);
+      }
+      if (url === '/api/admin/online-help/knowledge' && (!opts || !opts.method || opts.method === 'GET')) {
+        if (failFlags.knowledgeGet) return Promise.reject(new Error('knowledge list failed'));
+        return Promise.resolve(knowledge);
+      }
       if (url === '/api/admin/online-help/knowledge' && opts && opts.method === 'POST') {
         knowledge = Object.assign({}, knowledge, { items: [{ id: 'k-new', title: 'Note', kind: 'text' }], knowledge_detached: false });
         return Promise.resolve({ source_id: 'k-new', kind: 'text' });
@@ -164,6 +173,7 @@ function makeMock(scope) {
     view: function() { return view; },
     setView: function(next) { view = next; },
     setKnowledge: function(next) { knowledge = next; },
+    setFail: function(name, on) { if (on) failFlags[name] = true; else delete failFlags[name]; },
     setSyncResult: function(next) { syncResult = next; },
     timers: timers,
     toasts: toasts,
@@ -361,9 +371,133 @@ function testStaticHTML() {
   assertNotIncludes(admin, 'onlinehelp: true', 'Online help is available in both global and tenant scopes');
 }
 
+async function testSyncButtonFollowsPendingOnly() {
+  // The global view defaults to enabled:false; the switch does not gate
+  // the shared-mirror sync, so the button stays usable while off.
+  var state = makeMock('global');
+  var ctx = loadTab(state.mock);
+  await ctx.loadOnlineHelpTab();
+  await flush();
+  var syncBtn = state.mock.document.getElementById('onlineHelpSync');
+  assert(syncBtn.disabled === false, 'Sync stays usable while the feature switch is off');
+  state.setView(Object.assign({}, state.view(), { enabled: true, sync_pending: true }));
+  await ctx.loadOnlineHelpTab();
+  await flush();
+  assert(syncBtn.disabled === true, 'Sync is blocked only while a fetch is in flight');
+}
+
+async function testReadyFalseGate() {
+  // A MaClawSrv probe failure degrades the settings GET to 200 with a
+  // message: the identity form must still paint and stay editable.
+  var state = makeMock('tenant');
+  state.setView(Object.assign({}, state.view(), {
+    maclawsrv_ready: false, message: 'MaClawSrv is not connected.', display_name: '客服助手'
+  }));
+  var ctx = loadTab(state.mock);
+  await ctx.loadOnlineHelpTab();
+  await flush();
+  var mock = state.mock;
+  assert(mock.document.getElementById('onlineHelpEnabled').disabled === true, 'Not-ready gate disables the enable switch');
+  assertIncludes(mock.document.getElementById('onlineHelpGateMessage').textContent, 'MaClawSrv is not connected.', 'Not-ready gate shows the server message');
+  assert(mock.document.getElementById('onlineHelpName').value === '客服助手', 'Identity form still paints while not ready');
+  assert(mock.document.getElementById('onlineHelpConfigCard').hidden === false, 'Configuration card stays visible while not ready');
+}
+
+async function testKnowledgeFailureIsolated() {
+  var state = makeMock('tenant');
+  state.setKnowledge({ items: [{ id: 'k1', title: 'Tenant note', kind: 'text' }], knowledge_detached: false });
+  var ctx = loadTab(state.mock);
+  await ctx.loadOnlineHelpTab();
+  await flush();
+  assertIncludes(state.mock.document.getElementById('onlineHelpKnowledgeList').innerHTML, 'Tenant note', 'Knowledge list renders before the failure');
+  state.setFail('knowledgeGet', true);
+  state.setView(Object.assign({}, state.view(), { display_name: '刷新后的名字' }));
+  state.toasts.length = 0;
+  await ctx.loadOnlineHelpTab();
+  await flush();
+  assert(state.mock.document.getElementById('onlineHelpName').value === '刷新后的名字', 'Identity form still paints when the knowledge list fails');
+  assertIncludes(state.mock.document.getElementById('onlineHelpKnowledgeList').innerHTML, 'Tenant note', 'A failed refresh keeps the last good knowledge list');
+  assert(state.toasts.some(function(t) { return t.kind === 'error'; }), 'Knowledge failure still surfaces an error toast');
+}
+
+async function testAvatarClearAndSizeLimit() {
+  var state = makeMock('tenant');
+  state.setView(Object.assign({}, state.view(), { avatar_data_url: 'data:image/png;base64,OLD' }));
+  var ctx = loadTab(state.mock);
+  await ctx.loadOnlineHelpTab();
+  await flush();
+  var mock = state.mock;
+  var avatarInput = mock.document.getElementById('onlineHelpAvatarFile');
+  state.toasts.length = 0;
+  avatarInput.files = [{ type: 'image/png', size: 1024 * 1024 + 1 }];
+  ctx.changeOnlineHelpAvatar();
+  assert(state.toasts.length === 1 && state.toasts[0].kind === 'error', 'An avatar over 1 MB is rejected');
+  assert(avatarInput.value === '', 'A rejected avatar resets the file input');
+  mock.FileReader = function() {
+    var reader = this;
+    this.readAsDataURL = function() { reader.result = 'data:image/png;base64,NEW'; reader.onload(); };
+  };
+  avatarInput.files = [{ type: 'image/png', size: 2048 }];
+  ctx.changeOnlineHelpAvatar();
+  ctx.clearOnlineHelpAvatar();
+  ctx.saveOnlineHelp();
+  await flush();
+  await flush();
+  var put = state.calls.filter(function(c) { return c.url === '/api/admin/online-help' && c.opts.method === 'PUT'; }).pop();
+  assert(put && JSON.parse(put.opts.body).avatar_data_url === '', 'Clearing the avatar sends an explicit removal on save');
+}
+
+async function testTenantSyncSkipsPut() {
+  var state = makeMock('tenant');
+  state.setView(Object.assign({}, state.view(), { enabled: true }));
+  var ctx = loadTab(state.mock);
+  await ctx.loadOnlineHelpTab();
+  await flush();
+  state.setSyncResult({ ok: true });
+  ctx.syncOnlineHelp();
+  await flush();
+  await flush();
+  await flush();
+  assert(!state.calls.some(function(c) { return c.url === '/api/admin/online-help' && c.opts.method === 'PUT'; }), 'Tenant sync does not pre-save settings');
+  assert(state.calls.some(function(c) { return c.url === '/api/admin/online-help/sync' && c.opts.method === 'POST'; }), 'Tenant sync posts the sync route directly');
+}
+
+async function testServiceGroupsFallback() {
+  var state = makeMock('tenant');
+  state.setFail('groups', true);
+  var ctx = loadTab(state.mock);
+  await ctx.loadOnlineHelpTab();
+  await flush();
+  assertIncludes(state.mock.document.getElementById('onlineHelpServiceGroup').innerHTML, 'value="system-free"', 'A failed service-group load falls back to the free group');
+  assert(state.toasts.length === 0, 'The service-group fallback is silent');
+}
+
+async function testGlobalScopeGuards() {
+  var state = makeMock('global');
+  var ctx = loadTab(state.mock);
+  await ctx.loadOnlineHelpTab();
+  await flush();
+  state.calls.length = 0;
+  ctx.addOnlineHelpText();
+  ctx.uploadOnlineHelpFile();
+  ctx.deleteOnlineHelpKnowledge('k1');
+  ctx.changeOnlineHelpAvatar();
+  ctx.clearOnlineHelpAvatar();
+  await flush();
+  assert(!state.calls.some(function(c) { return String(c.url).indexOf('/knowledge') >= 0; }), 'Global scope never touches the knowledge endpoints');
+  assert(state.calls.length === 0, 'Global scope guards keep tenant-only handlers inert');
+}
+
 async function main() {
   await testGlobalMode();
   await testTenantMode();
+  await testSyncButtonFollowsPendingOnly();
+  await testReadyFalseGate();
+  await testKnowledgeFailureIsolated();
+  await testAvatarClearAndSizeLimit();
+  await testTenantSyncSkipsPut();
+  await testServiceGroupsFallback();
+  await testGlobalScopeGuards();
   testStaticHTML();
   console.log('\n=== Results ===');
   console.log('Passed:', passed);

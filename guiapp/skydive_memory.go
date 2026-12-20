@@ -57,6 +57,23 @@ type skydiveDiagEntry struct {
 	PartialTextLen int      `json:"partial_text_len,omitempty"`
 	CheckVerdict   string   `json:"check_verdict,omitempty"`
 	ChangedRect    string   `json:"changed_rect,omitempty"`
+
+	// A1/A2/A7 metric fields. They carry no raw text: only counts,
+	// durations and the small closed vocabularies the plan's indicators
+	// are computed from. OnsetAt and FirstCaptionMs are RELATIVE
+	// milliseconds (the front-end performance clock) and must never be
+	// mixed with the absolute TS of the other fields.
+	Actions        int     `json:"actions,omitempty"`
+	Effect         string   `json:"effect,omitempty"`
+	LocalHit       bool     `json:"local_hit,omitempty"`
+	HumanIdleMs    int64    `json:"human_idle_ms,omitempty"`
+	Disposition    string   `json:"disposition,omitempty"`
+	OnsetAt        int64    `json:"onset_at,omitempty"`
+	FirstCaptionMs int64    `json:"first_caption_ms,omitempty"`
+	EndpointSource string   `json:"endpoint_source,omitempty"`
+	DecodeCount    int      `json:"decode_count,omitempty"`
+	DecodeMs       int64    `json:"decode_ms,omitempty"`
+	DecodeAudioSec float64  `json:"decode_audio_sec,omitempty"`
 }
 
 // skydiveRectString renders a nonzero changed rect as "x,y,w,h" for the
@@ -157,6 +174,10 @@ func skydiveResetMemoryLocked() {
 	skydiveRT.recentSigs = nil
 	skydiveRT.failedSigs = map[string]int{}
 	skydiveRT.escalated = false
+	skydiveRT.noEffectSigs = map[string]int{}
+	skydiveRT.noEffectStreak = 0
+	skydiveRT.localNoEffectStreak = 0
+	skydiveRT.lastNoEffect = false
 }
 
 // skydiveRecordBeatOutcome stores one dispatched action in the bounded
@@ -256,13 +277,26 @@ func skydiveRecentBeatLine(i int, rec skydiveBeatRecord) string {
 func skydiveRecentBeatsPrompt() string {
 	skydiveRT.mu.Lock()
 	beats := append([]skydiveBeatRecord(nil), skydiveRT.recentBeats...)
+	noEffect := skydiveRT.lastNoEffect
 	skydiveRT.mu.Unlock()
-	if len(beats) == 0 {
-		return ""
-	}
 	header := "\n最近几步（结构化摘要，只供参考，不要重复已失败的动作）：\n"
-	var lines []string
 	used := utf8.RuneCountInString(header)
+	var parts []string
+	// A2: tell the model the last action left the screen unchanged, so it
+	// changes approach instead of re-issuing the same input. The fact
+	// counts toward the same 360-rune budget as the beat lines.
+	const noEffectFact = "上一个动作之后画面没有可见变化，请换一种方式。"
+	if noEffect && used+utf8.RuneCountInString(noEffectFact)+1 <= skydiveRecentBeatsPromptRunes {
+		parts = append(parts, noEffectFact)
+		used += utf8.RuneCountInString(noEffectFact) + 1
+	}
+	if len(beats) == 0 {
+		if len(parts) == 0 {
+			return ""
+		}
+		return header + strings.Join(parts, "\n")
+	}
+	var lines []string
 	for i, rec := range beats {
 		line := skydiveRecentBeatLine(i, rec)
 		n := utf8.RuneCountInString(line) + 1
@@ -272,10 +306,11 @@ func skydiveRecentBeatsPrompt() string {
 		lines = append(lines, line)
 		used += n
 	}
-	if len(lines) == 0 {
+	parts = append(parts, lines...)
+	if len(parts) == 0 {
 		return ""
 	}
-	return header + strings.Join(lines, "\n")
+	return header + strings.Join(parts, "\n")
 }
 
 func skydiveRecentBeatsSummary() string {
@@ -366,6 +401,17 @@ func (a *App) SkydiveDiagnostics() map[string]any {
 			"partial_text_len":     e.PartialTextLen,
 			"check_verdict":        e.CheckVerdict,
 			"changed_rect":         e.ChangedRect,
+			"actions":              e.Actions,
+			"effect":               e.Effect,
+			"local_hit":            e.LocalHit,
+			"human_idle_ms":        e.HumanIdleMs,
+			"disposition":          e.Disposition,
+			"onset_at":             e.OnsetAt,
+			"first_caption_ms":     e.FirstCaptionMs,
+			"endpoint_source":      e.EndpointSource,
+			"decode_count":         e.DecodeCount,
+			"decode_ms":            e.DecodeMs,
+			"decode_audio_sec":     e.DecodeAudioSec,
 		})
 	}
 	result := map[string]any{

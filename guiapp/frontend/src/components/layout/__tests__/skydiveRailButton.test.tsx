@@ -417,4 +417,42 @@ describe('SkydiveRailButton arm and capture', () => {
         expect(button.getAttribute('aria-pressed')).toBe('false');
         expect(screen.getByRole('alert').textContent).toContain('麦克风已断开');
     });
+
+    it('keeps the fatal reason visible in the panel after the session auto-stopped', async () => {
+        const button = await armViaPanel();
+        // The mic pipeline died: the capture reports fatal, the backend is
+        // told, the session ends. The toast lives in the main window — which
+        // sits behind the operated app for the whole session — so the panel
+        // must keep the reason until the next arm.
+        act(() => {
+            mockState.lastOptions?.onFatal?.(new Error('麦克风没有音频数据，请检查输入设备，Skydive 已关闭'));
+        });
+        await waitFor(() => expect(mockState.SkydiveMicFailed).toHaveBeenCalledTimes(1));
+        expect(button.getAttribute('aria-pressed')).toBe('false');
+        // The panel is still open: the strip is there now and the transient
+        // strip does not duplicate it.
+        expect(screen.queryByTestId('skydive-panel-last-error')).not.toBeNull();
+        expect(screen.getByTestId('skydive-panel-last-error').textContent).toContain('没有音频数据');
+        // Exactly one alert: the persistent strip, not the strip plus a copy
+        // of the transient toast.
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+        // Close and reopen the panel: the reason survives.
+        fireEvent.click(button);
+        await waitFor(() => expect(screen.queryByTestId('skydive-rail-panel')).toBeNull());
+        fireEvent.click(button);
+        screen.getByTestId('skydive-rail-panel');
+        expect(screen.getByTestId('skydive-panel-last-error').textContent).toContain('没有音频数据');
+        // The next successful arm clears it. The backend answers a fresh arm
+        // with a fresh seq — the canned seq:1 from the first arm reads as
+        // older than the seq:3 mic-failed status above and would be dropped
+        // by the newer-seq gate, leaving the session disarmed on screen.
+        mockState.SkydiveArm.mockResolvedValue({
+            seq: 4, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess-1',
+        });
+        fireEvent.click(screen.getByRole('button', { name: '开启 Skydive' }));
+        await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
+        fireEvent.click(button); // pressed click opens the panel over the stop
+        await waitFor(() => expect(screen.queryByTestId('skydive-rail-panel')).not.toBeNull());
+        expect(screen.queryByTestId('skydive-panel-last-error')).toBeNull();
+    });
 });

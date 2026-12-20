@@ -95,6 +95,11 @@ export function SkydiveRailButton() {
     const [toastPos, setToastPos] = useState<{ left: number; top: number } | null>(null);
     const [consentGiven, setConsentGiven] = useState(readStoredConsent);
     const [toast, setToast] = useState('');
+    // The last fatal capture/arm failure, kept while Skydive is off. The
+    // transient toast auto-clears and lives in the main window — which sits
+    // BEHIND the operated app for the whole session — so the reason a session
+    // stopped by itself must survive here until the panel is read.
+    const [lastError, setLastError] = useState('');
     const [partial, setPartial] = useState('');
     const [caption, setCaption] = useState('');
     const [levels, setLevels] = useState<number[]>([]);
@@ -208,7 +213,9 @@ export function SkydiveRailButton() {
             onFatal: (err) => {
                 setSkydive(prev => ({ ...prev, phase: 'off', armed: false }));
                 setSkydiveHoldsMicrophone(false);
-                setToast(errorText(err, '麦克风不可用，Skydive 已关闭'));
+                const msg = errorText(err, '麦克风不可用，Skydive 已关闭');
+                setToast(msg);
+                setLastError(msg);
                 const report = typeof SkydiveMicFailed === 'function'
                     ? SkydiveMicFailed
                     : (typeof SkydiveDisarm === 'function' ? SkydiveDisarm : null);
@@ -226,7 +233,11 @@ export function SkydiveRailButton() {
             if (!pressedRef.current) return;
             setSkydiveHoldsMicrophone(false);
             if (typeof SkydiveDisarm === 'function') {
-                void Promise.resolve(SkydiveDisarm()).catch(() => {});
+                // A failed disarm here leaves the backend armed with the mic
+                // already torn down — that mismatch must be visible somewhere.
+                void Promise.resolve(SkydiveDisarm()).catch((err) => {
+                    console.warn('[skydive] disarm on unmount failed:', err);
+                });
             }
         };
     }, []);
@@ -348,7 +359,9 @@ export function SkydiveRailButton() {
     const fail = (err: unknown) => {
         setSkydive(prev => ({ ...prev, phase: 'off', armed: false }));
         setSkydiveHoldsMicrophone(false);
-        setToast(errorText(err, '没能开启 Skydive'));
+        const msg = errorText(err, '没能开启 Skydive');
+        setToast(msg);
+        setLastError(msg);
     };
 
     const arm = async () => {
@@ -357,6 +370,7 @@ export function SkydiveRailButton() {
             return;
         }
         setToast('');
+        setLastError('');
         setPartial('');
         setCaption('');
         setLevels([]);
@@ -437,9 +451,12 @@ export function SkydiveRailButton() {
     const showConsentCard = !consentGiven;
 
     // Panel-closed errors toast beside the rail (rendered below); while the
-    // panel is open the error strip lives inside the card.
+    // panel is open the error strip lives inside the card. A fatal failure is
+    // the strip's job (it persists), so the transient strip steps aside when
+    // both carry the same message.
     const renderError = () => {
         if (!toast) return null;
+        if (lastError && toast === lastError && !pressed && phase !== 'arming') return null;
         return <div role="alert" className="skydive-panel__error">{toast}</div>;
     };
 
@@ -562,6 +579,11 @@ export function SkydiveRailButton() {
                         </>
                     )}
                     {renderError()}
+                    {!pressed && phase !== 'arming' && lastError && (
+                        <div role="alert" className="skydive-panel__error" data-testid="skydive-panel-last-error">
+                            {lastError}
+                        </div>
+                    )}
                 </div>
             )}
             {!panelOpen && toast && (

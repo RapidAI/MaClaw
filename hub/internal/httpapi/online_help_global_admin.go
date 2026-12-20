@@ -379,6 +379,8 @@ func applyGlobalOnlineHelpToTenants(ctx context.Context, baseSystem store.System
 	// Only the shared mirrors fan out here. Identity fields stay untouched:
 	// each tenant's help employee carries its own name, description, avatar,
 	// and service group now.
+	gitTokenSet := loadHelpSharedToken(ctx, baseSystem, helpSharedGitTokenKey) != ""
+	docGitTokenSet := loadHelpSharedToken(ctx, baseSystem, helpSharedDocGitTokenKey) != ""
 	for _, tenantID := range onlineHelpTenantIDs(ctx, tenants) {
 		scoped := scopedSystemSettingsForTenant(tenantID, baseSystem)
 		settings := loadOnlineHelpSettings(ctx, scoped)
@@ -386,8 +388,8 @@ func applyGlobalOnlineHelpToTenants(ctx context.Context, baseSystem store.System
 		settings.GitBranch = shared.GitBranch
 		settings.DocGitURL = shared.DocGitURL
 		settings.DocGitBranch = shared.DocGitBranch
-		settings.GitTokenSet = loadHelpSharedToken(ctx, baseSystem, helpSharedGitTokenKey) != ""
-		settings.DocGitTokenSet = loadHelpSharedToken(ctx, baseSystem, helpSharedDocGitTokenKey) != ""
+		settings.GitTokenSet = gitTokenSet
+		settings.DocGitTokenSet = docGitTokenSet
 		settings.touch(onlineHelpTouchGitURL | onlineHelpTouchGitBranch | onlineHelpTouchDocGitURL | onlineHelpTouchDocGitBranch |
 			onlineHelpTouchGitTokenSet | onlineHelpTouchDocGitTokenSet)
 		if err := saveOnlineHelpSettings(ctx, scoped, &settings); err != nil {

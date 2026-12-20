@@ -83,6 +83,18 @@ func skydivePCM16ToWAV(pcm []byte, sampleRate int) ([]byte, error) {
 // partial request id: an older request returns "" when a newer one superseded
 // it before or during inference.
 func (a *App) SkydiveTranscribePCM(pcmBase64 string, sampleRate int, reqId int64) (string, error) {
+	return skydiveTranscribePCMWithSeq(a, pcmBase64, sampleRate, reqId, &skydivePartialReqSeq)
+}
+
+// SkydiveTranscribePCMEarly is the A3 early-recognition entry point: one
+// transcription of the buffer as of the early trigger, on its own request
+// sequence so it never supersedes a periodic partial and is never
+// superseded by one.
+func (a *App) SkydiveTranscribePCMEarly(pcmBase64 string, sampleRate int, reqId int64) (string, error) {
+	return skydiveTranscribePCMWithSeq(a, pcmBase64, sampleRate, reqId, &skydiveEarlyReqSeq)
+}
+
+func skydiveTranscribePCMWithSeq(a *App, pcmBase64 string, sampleRate int, reqId int64, seq *atomic.Int64) (string, error) {
 	if strings.TrimSpace(pcmBase64) == "" {
 		return "", fmt.Errorf("empty audio data")
 	}
@@ -98,11 +110,11 @@ func (a *App) SkydiveTranscribePCM(pcmBase64 string, sampleRate int, reqId int64
 	}
 	if reqId > 0 {
 		for {
-			cur := skydivePartialReqSeq.Load()
+			cur := seq.Load()
 			if reqId <= cur {
 				return "", nil
 			}
-			if skydivePartialReqSeq.CompareAndSwap(cur, reqId) {
+			if seq.CompareAndSwap(cur, reqId) {
 				break
 			}
 		}
@@ -115,20 +127,82 @@ func (a *App) SkydiveTranscribePCM(pcmBase64 string, sampleRate int, reqId int64
 	if err != nil {
 		return "", err
 	}
-	if reqId > 0 && skydivePartialReqSeq.Load() > reqId {
+	if reqId > 0 && seq.Load() > reqId {
 		return "", nil
 	}
 	return text, nil
 }
 
+// SkydiveCaptureStage records one frontend capture-pipeline stage into the
+// diagnostic ring: mic open, audio-context state, worklet attach or the
+// ScriptProcessor handover, first chunk, and the no-data failures. Stage
+// names and short machine details only — never audio bytes or transcript
+// content. Fire-and-forget from the capture path; a missing binding or a
+// full ring degrades to nothing.
+func (a *App) SkydiveCaptureStage(stage string, detail string) {
+	stage = strings.TrimSpace(stage)
+	if stage == "" {
+		return
+	}
+	detail = strings.TrimSpace(detail)
+	// Cut on a rune boundary: details can carry non-ASCII text and the diag
+	// ring stores JSON — a mid-rune byte cut would write invalid UTF-8.
+	if runes := []rune(detail); len(runes) > 200 {
+		detail = string(runes[:200])
+	}
+	skydiveDiagRecord(skydiveDiagEntry{Phase: "capture", Source: stage, Reason: detail})
+}
+
 // SkydivePartialConfig tells the partial capture whether to use the windowed
 // PCM path and how many seconds of audio a partial request carries.
 // MACLAW_SKYDIVE_PARTIAL_FULL=1 rolls back to the legacy whole-buffer WAV path.
+//
+// The window, early recognition and merge window are read here, on the Go
+// side, and handed down through this map: the front end runs in a browser
+// sandbox and cannot read process environment variables. The window
+// defaults to 2s (A3); MACLAW_SKYDIVE_PARTIAL_WINDOW=6 rolls back to the
+// old behaviour. MACLAW_SKYDIVE_EARLY_ASR=off disables the pre-endpoint
+// recognition; MACLAW_SKYDIVE_MERGE sets the A8 merge window in
+// milliseconds (0 disables it).
 func (a *App) SkydivePartialConfig() map[string]any {
 	full := strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_PARTIAL_FULL")), "1") ||
 		strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_PARTIAL_FULL")), "true")
+	windowSeconds := skydivePartialWindowSeconds()
+	mergeMs := skydivePartialMergeMs()
 	if full {
-		return map[string]any{"window_seconds": 0, "use_pcm": false, "partial_min_ms": 300}
+		return map[string]any{"window_seconds": 0, "use_pcm": false, "partial_min_ms": 300, "early_asr": false, "merge_ms": mergeMs}
 	}
-	return map[string]any{"window_seconds": 6, "use_pcm": true, "partial_min_ms": 300}
+	return map[string]any{
+		"window_seconds": windowSeconds,
+		"use_pcm":        true,
+		"partial_min_ms": 300,
+		"early_asr":      skydiveEarlyASREnabled(),
+		"merge_ms":       mergeMs,
+	}
+}
+
+func skydivePartialWindowSeconds() int {
+	if raw := strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_PARTIAL_WINDOW")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 2
+}
+
+func skydiveEarlyASREnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_EARLY_ASR"))) {
+	case "off", "0", "false", "no":
+		return false
+	}
+	return true
+}
+
+func skydivePartialMergeMs() int {
+	if raw := strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_MERGE")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return 150
 }

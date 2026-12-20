@@ -1,0 +1,165 @@
+package guiapp
+
+import (
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// A2 — action effect check. A successful tool result only says the handler
+// ran; it says nothing about the screen. After a foreground-moving action
+// Skydive captures a frame on each side of the dispatch, compares them on
+// the 64x36 luminance grid with both frames' masks, and records whether the
+// screen visibly changed. An unchanged action is marked so the next
+// identical signature is refused with a reason instead of looping, and two
+// unchanged model actions in a row disarm. The mark lives until the next
+// model observation (observeRound), never until the next commit: a
+// successful commit bumps observeGen itself, so binding the mark to
+// observeGen would erase it before the next beat could see it.
+const (
+	skydiveEffectDefaultThreshold = 2.0
+	skydiveEffectFrameBudget       = 150 * time.Millisecond
+	skydiveEffectTotalBudget       = 300 * time.Millisecond
+	skydiveEffectDisarmStreak      = 2
+	skydiveEffectLocalHintStreak   = 3
+)
+
+const (
+	skydiveEffectChanged   = "changed"
+	skydiveEffectUnchanged = "unchanged"
+	skydiveEffectUnknown   = "unknown"
+)
+
+func skydiveEffectEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_EFFECT"))) {
+	case "off", "0", "false", "no":
+		return false
+	}
+	return true
+}
+
+func skydiveEffectThreshold() float64 {
+	raw := strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_EFFECT_THRESHOLD"))
+	if raw == "" {
+		return skydiveEffectDefaultThreshold
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v < 0 {
+		return skydiveEffectDefaultThreshold
+	}
+	return v
+}
+
+// skydiveGridMeanAbsDiff is the mean absolute luminance difference over
+// the grid cells neither mask excludes. The signature mirrors
+// skydiveDiffTally: each frame carries its own mask because the mask
+// depends on that frame's crop geometry, and a cell excluded by either
+// mask does not participate.
+func skydiveGridMeanAbsDiff(prev, next, prevMask, nextMask []byte) float64 {
+	if len(prev) == 0 || len(next) == 0 || len(prev) != len(next) {
+		return 0
+	}
+	var sum float64
+	var counted int
+	for i := range prev {
+		if skydiveMaskedAt(prevMask, i) || skydiveMaskedAt(nextMask, i) {
+			continue
+		}
+		diff := float64(next[i]) - float64(prev[i])
+		if diff < 0 {
+			diff = -diff
+		}
+		sum += diff
+		counted++
+	}
+	if counted == 0 {
+		return 0
+	}
+	return sum / float64(counted)
+}
+
+// skydiveEffectCapture takes one exclusion-guarded frame for the effect
+// check. The caller measures the elapsed time for the hard budget.
+func skydiveEffectCapture() (skydiveFrame, error) {
+	return skydiveReadForeground()
+}
+
+// skydiveEffectVerdict compares the two frames around a dispatch. Frames
+// whose crop geometry differs (OriginX/OriginY/Width/Height) sample
+// different screen regions, so no comparison is meaningful; a missing mask
+// means the overlay backstop could not be applied. Both yield unknown.
+func skydiveEffectVerdict(before, after skydiveFrame) string {
+	if len(before.pixels) == 0 || len(after.pixels) == 0 || before.mask == nil || after.mask == nil {
+		return skydiveEffectUnknown
+	}
+	if before.meta.OriginX != after.meta.OriginX || before.meta.OriginY != after.meta.OriginY ||
+		before.meta.Width != after.meta.Width || before.meta.Height != after.meta.Height {
+		return skydiveEffectUnknown
+	}
+	if skydiveGridMeanAbsDiff(before.pixels, after.pixels, before.mask, after.mask) >= skydiveEffectThreshold() {
+		return skydiveEffectChanged
+	}
+	return skydiveEffectUnchanged
+}
+
+// skydiveNoEffectBlocked reports whether sig was already dispatched once
+// this observe round and produced no visible change. Local (user-issued)
+// actions are exempt: a repeated user scroll at the bottom of a page is a
+// legitimate no-op, not a model loop.
+func skydiveNoEffectBlocked(sig string, local bool) bool {
+	if local || sig == "" || !skydiveEffectEnabled() {
+		return false
+	}
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	_, marked := skydiveRT.noEffectSigs[sig]
+	return marked
+}
+
+// skydiveEffectRecord writes the verdict to the diagnostic ring and, for
+// model actions only, updates the no-effect bookkeeping. A stale beat
+// (disarmed or epoch moved during dispatch) gets a diagnostic entry only,
+// mirroring the accounting recheck in skydiveCommitLocked.
+func skydiveEffectRecord(beat *skydiveBeat, call skydiveToolCall, sig, verdict string) {
+	skydiveDiagRecord(skydiveDiagEntry{
+		Phase:     "effect",
+		Tool:      call.Tool,
+		Effect:    verdict,
+		LocalHit:  call.Local,
+		ResultOK:  true,
+		ArgHash:   skydiveArgHash(call.Args),
+	})
+	skydiveRT.mu.Lock()
+	if beat != nil && beat.bound() && (!skydiveRT.armed || beat.epoch != skydiveRT.epoch) {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	if verdict == skydiveEffectChanged {
+		skydiveRT.noEffectStreak = 0
+		skydiveRT.localNoEffectStreak = 0
+		skydiveRT.lastNoEffect = false
+		skydiveRT.mu.Unlock()
+		return
+	}
+	if verdict != skydiveEffectUnchanged {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	if call.Local {
+		skydiveRT.localNoEffectStreak++
+		skydiveRT.mu.Unlock()
+		return
+	}
+	if skydiveRT.noEffectSigs == nil {
+		skydiveRT.noEffectSigs = map[string]int{}
+	}
+	skydiveRT.noEffectSigs[sig]++
+	skydiveRT.noEffectStreak++
+	skydiveRT.lastNoEffect = true
+	streak := skydiveRT.noEffectStreak
+	skydiveRT.mu.Unlock()
+	if streak >= skydiveEffectDisarmStreak {
+		skydiveDisarmControl(skydiveReasonNoEffect)
+	}
+}

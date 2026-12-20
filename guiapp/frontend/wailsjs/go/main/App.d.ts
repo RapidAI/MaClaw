@@ -379,6 +379,8 @@ export function SkydivePause(seconds: number): Promise<Record<string, any>>;
 
 export function SkydiveResume(): Promise<Record<string, any>>;
 
+export function SkydiveCaptureStage(stage: string, detail: string): Promise<void>;
+
 export function ComputerUseReset():Promise<void>;
 
 export function ComputerUseResume():Promise<void>;
@@ -3846,6 +3848,14 @@ export function SetCloudAgentLLM(arg1:string, arg2:{ url: string; key: string; m
 
 export function SetCloudAgentLLMToken(arg1:string, arg2:{ key: string; refresh_token?: string; token_expires_at?: number }):Promise<void>;
 export function ResetCloudAgentLLM(arg1:string):Promise<{ id: string; name: string; kind: string; status: string; runtime_status?: string; llm_mode: string; llm_label?: string; llm_model?: string }>;
+
+export function GetCloudAgentModelChoice(arg1:string):Promise<{ kind: string; official: boolean; pinned: boolean; providerId?: string; providerName?: string; model?: string; codingProviderId?: string; codingProviderName?: string; codingModel?: string }>;
+
+export function SwitchCloudAgentModel(arg1:string, arg2:string, arg3:string, arg4:string):Promise<{ kind: string; official: boolean; pinned: boolean; providerId?: string; providerName?: string; model?: string; codingProviderId?: string; codingProviderName?: string; codingModel?: string }>;
+
+export function ResetCloudAgentModelChoice(arg1:string):Promise<{ kind: string; official: boolean; pinned: boolean; providerId?: string; providerName?: string; model?: string; codingProviderId?: string; codingProviderName?: string; codingModel?: string }>;
+
+export function ClearCloudAgentCodingModel(arg1:string):Promise<{ kind: string; official: boolean; pinned: boolean; providerId?: string; providerName?: string; model?: string; codingProviderId?: string; codingProviderName?: string; codingModel?: string }>;
 
 export function RenameCloudAgent(arg1:string, arg2:string):Promise<{ id: string; name: string; kind: string; status: string; runtime_status?: string; llm_mode: string; llm_label?: string; llm_model?: string }>;
 

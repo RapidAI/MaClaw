@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -418,5 +419,99 @@ func TestSkydiveWorkWindowBootMiddlewareInjectsTheCardFlag(t *testing.T) {
 	handler.ServeHTTP(rec2, req2)
 	if strings.Contains(rec2.Body.String(), skydiveWorkBootFlagMarker) {
 		t.Fatal("main window shell must not carry the skydive flag")
+	}
+}
+
+// While the card window is being created (production InvokeSyncs the main
+// thread for seconds), nothing else may block on skydiveWorkMu: the status
+// funnel, the main-window recenter handler and the capture seam's HWND
+// lookup all take it. The mutex used to be held ACROSS the creation and the
+// whole Skydive loop stalled with it.
+func TestSkydiveWorkWindowCreationDoesNotBlockStatusSync(t *testing.T) {
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	var closeOnce, enterOnce sync.Once
+	closeRelease := func() { closeOnce.Do(func() { close(release) }) }
+	prevCreate := skydiveWorkCreateFn
+	skydiveWorkCreateFn = func(application.WebviewWindowOptions) (*application.WebviewWindow, func(func(*application.WindowEvent))) {
+		// The serial queue's show task may enter creation too; only the
+		// first entry signals the test.
+		enterOnce.Do(func() { close(entered) })
+		<-release
+		return &application.WebviewWindow{}, func(func(*application.WindowEvent)) {}
+	}
+	t.Cleanup(func() {
+		closeRelease()
+		skydiveWorkCreateFn = prevCreate
+	})
+	skydiveWorkTestResetState(t, nil, false)
+
+	app := &App{}
+	ensureDone := make(chan error, 1)
+	go func() { ensureDone <- app.ensureSkydiveWorkWindow() }()
+
+	// Wait until the ensure goroutine is actually blocked inside creation —
+	// only then does a free status sync prove the mutex was released.
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ensure never reached window creation")
+	}
+
+	syncDone := make(chan struct{})
+	go func() {
+		app.skydiveWorkWindowSyncStatus(map[string]any{"phase": "on"})
+		close(syncDone)
+	}()
+	select {
+	case <-syncDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("status sync blocked behind in-flight window creation")
+	}
+	if hwnd := skydiveWorkCardHWND(); hwnd != 0 {
+		t.Fatalf("capture seam hwnd during creation = %d, want 0", hwnd)
+	}
+
+	closeRelease()
+	select {
+	case err := <-ensureDone:
+		if err != nil {
+			t.Fatalf("ensure: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ensure never returned after creation released")
+	}
+	skydiveWorkMu.Lock()
+	win := skydiveWorkWin
+	skydiveWorkMu.Unlock()
+	if win == nil {
+		t.Fatal("created window not published")
+	}
+}
+
+// A failed creation must not strand the intent: skydiveWorkCardWanted stuck
+// true with no window made the funnel dedup away every later show for the
+// whole session (the card never appeared, silently). The show task logs and
+// releases the intent so the next on-status retries.
+func TestSkydiveWorkShowTaskReleasesIntentWhenCreationFails(t *testing.T) {
+	prevCreate := skydiveWorkCreateFn
+	skydiveWorkCreateFn = func(application.WebviewWindowOptions) (*application.WebviewWindow, func(func(*application.WindowEvent))) {
+		return nil, nil
+	}
+	t.Cleanup(func() { skydiveWorkCreateFn = prevCreate })
+	skydiveWorkTestResetState(t, nil, false)
+
+	app := &App{}
+	app.skydiveWorkWindowSyncStatus(map[string]any{"phase": "on"})
+	waitForSkydiveWorkFlag(t, func() bool {
+		skydiveWorkMu.Lock()
+		defer skydiveWorkMu.Unlock()
+		return !skydiveWorkCardWanted
+	})
+	skydiveWorkMu.Lock()
+	shown := skydiveWorkCardShown
+	skydiveWorkMu.Unlock()
+	if shown {
+		t.Fatal("card marked shown without a window")
 	}
 }

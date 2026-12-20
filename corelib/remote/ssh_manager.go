@@ -312,16 +312,19 @@ func (m *SSHSessionManager) DoExclusiveConnect(ownerID, hostID, label, requested
 // exists. An open session whose PTY is alive is that shell. A terminal
 // session, or a PTY whose transport is dead, is a new shell on the same id:
 // the SSH connection stays in the pool when it is still usable. A failed
-// replacement retires the session and reports RetiredID; a nil session is
-// the only signal that the caller may dial. Call it from DoExclusiveConnect
-// so two connects cannot both replace or both dial.
-func (m *SSHSessionManager) AttachOpenSession(hostID, label, ownerID, requestedPin string, capture bool) (session *SSHManagedSession, reconnected bool, retiredID string) {
+// replacement retires the session and reports RetiredID and the error that
+// retired it: the caller must report that error, not dial again with the
+// same credentials — a second dial would fail the same way and count as a
+// second authentication failure against the server. A nil session with a
+// nil error is the only signal that the caller may dial. Call it from
+// DoExclusiveConnect so two connects cannot both replace or both dial.
+func (m *SSHSessionManager) AttachOpenSession(hostID, label, ownerID, requestedPin string, capture bool) (session *SSHManagedSession, reconnected bool, retiredID string, reconnectErr error) {
 	if m == nil {
-		return nil, false, ""
+		return nil, false, "", nil
 	}
 	existing := SelectReusableSSHSession(m.List(), hostID, label, ownerID, requestedPin, capture)
 	if existing == nil {
-		return nil, false, ""
+		return nil, false, "", nil
 	}
 	summary := existing.GetSummary()
 	handle := existing.PTY()
@@ -331,13 +334,14 @@ func (m *SSHSessionManager) AttachOpenSession(hostID, label, ownerID, requestedP
 	// so the open handle that was probed has to still be the current shell.
 	if SessionStatus(summary.Status).IsOpen() && handle != nil && handle.TransportLive() &&
 		SessionStatus(existing.GetSummary().Status).IsOpen() && existing.PTY() == handle {
-		return existing, false, ""
+		return existing, false, "", nil
 	}
 	if err := m.ReconnectByID(existing.ID); err == nil {
-		return existing, true, ""
+		return existing, true, "", nil
+	} else {
+		m.RemoveSession(existing.ID)
+		return nil, false, existing.ID, err
 	}
-	m.RemoveSession(existing.ID)
-	return nil, false, existing.ID
 }
 
 // SetOnUpdate 设置会话状态变更回调。

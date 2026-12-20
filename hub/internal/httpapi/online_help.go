@@ -754,12 +754,6 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 			settings.DisplayName = strings.TrimSpace(*in.DisplayName)
 			settings.touch(onlineHelpTouchDisplayName)
 		}
-		// The form always paints the effective remote. Compare that, not the
-		// stored empty string, or every save would look like a remote change.
-		prevURL, prevBranch := onlineHelpEffectiveGit(settings)
-		prevDocURL, prevDocBranch := onlineHelpEffectiveDocGit(settings)
-		tokenTouched := in.GitToken != nil
-		docTokenTouched := in.DocGitToken != nil
 		if in.ServiceGroupID != nil {
 			nextGroup := botmgmt.NormalizeOnlineHelpServiceGroup(*in.ServiceGroupID)
 			if err := validateOnlineHelpServiceGroup(r.Context(), scoped, nextGroup); err != nil {
@@ -832,9 +826,6 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 		}
 		settings.touch(onlineHelpTouchDescription | onlineHelpTouchAvatar | onlineHelpTouchGitURL | onlineHelpTouchGitBranch |
 			onlineHelpTouchDocGitURL | onlineHelpTouchDocGitBranch)
-		gitChanged := settings.GitURL != prevURL || settings.GitBranch != prevBranch || tokenTouched
-		nextDocURL, nextDocBranch := onlineHelpEffectiveDocGit(settings)
-		docGitChanged := nextDocURL != prevDocURL || nextDocBranch != prevDocBranch || docTokenTouched
 		if in.GitToken != nil {
 			token := strings.TrimSpace(*in.GitToken)
 			if err := scoped.Set(r.Context(), onlineHelpGitTokenKey, token); err != nil {
@@ -868,10 +859,6 @@ func PutOnlineHelpAdminHandler(system store.SystemSettingsRepository, sender veM
 		// Repository addresses live on the global admin page. A tenant save
 		// updates this employee's name, description, avatar, and service
 		// group. It does not write the shared git schedule.
-		_ = gitChanged
-		_ = docGitChanged
-		_ = tokenTouched
-		_ = docTokenTouched
 		err := onlineHelpBotService(system).GateOnlineHelp(r.Context(), botTenantID(r))
 		ready := err == nil
 		message := ""

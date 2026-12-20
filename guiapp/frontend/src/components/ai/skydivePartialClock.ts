@@ -10,6 +10,18 @@ export const SKYDIVE_PARTIAL_WINDOW_SECONDS = 6;
 export const SKYDIVE_VAD_RMS_THRESHOLD = 0.015;
 export const SKYDIVE_VAD_SILENCE_MS = 800;
 export const SKYDIVE_DEFAULT_SAMPLE_RATE = 16000;
+/** How long a freshly attached worklet may deliver nothing before the capture
+ *  hands the mic over to the ScriptProcessor path (2026-12-20: the worklet
+ *  started shipping live in this build; a WebView2 where it attaches but
+ *  never fires used to leave Skydive armed and deaf with no error). */
+export const SKYDIVE_WORKLET_FIRST_CHUNK_TIMEOUT_MS = 2000;
+/** Rolling silence window for a RUNNING graph: no chunk for this long means
+ *  the active path stopped delivering; the ScriptProcessor handover runs if
+ *  it has not yet, otherwise the capture fails loudly. */
+export const SKYDIVE_CAPTURE_STALL_TIMEOUT_MS = 5000;
+/** Bound for each setup stage after the mic opened: partial-config binding,
+ *  worklet module load, audio-context resume. */
+export const SKYDIVE_STAGE_TIMEOUT_MS = 3000;
 
 type SkydiveBinding = (...args: unknown[]) => unknown;
 
@@ -20,6 +32,42 @@ function skydiveBinding(name: string): SkydiveBinding | null {
     } catch {
         return null;
     }
+}
+
+/** Resolves a binding through the window.go service proxy directly. Used for
+ *  bindings added on the Go side without a regenerated wailsjs module (the
+ *  generated wrappers only know the methods that existed when they were
+ *  written); the production proxy accepts any App method name. */
+function skydiveWindowBinding(name: string): SkydiveBinding | null {
+    try {
+        const app = (window as unknown as { go?: { main?: { App?: Record<string, unknown> } } }).go?.main?.App;
+        const fn = app ? app[name] : undefined;
+        return typeof fn === 'function' ? (fn as SkydiveBinding) : null;
+    } catch {
+        return null;
+    }
+}
+
+/** The 8s mic-open timeout only guards getUserMedia. Every await AFTER it
+ *  (binding POSTs, worklet module load) runs with an open mic stream but no
+ *  graph — and at first-arm time those requests are served on the main thread,
+ *  which can be busy for seconds building the work-card window. A stage that
+ *  never resolves must not leave that silent open-mic-dead-capture state
+ *  behind a 聆听中 chip. */
+function skydiveStageTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const timer = window.setTimeout(() => reject(new Error(`${label} 没有在时限内完成`)), SKYDIVE_STAGE_TIMEOUT_MS);
+        promise.then(
+            (value) => {
+                window.clearTimeout(timer);
+                resolve(value);
+            },
+            (err) => {
+                window.clearTimeout(timer);
+                reject(err);
+            },
+        );
+    });
 }
 
 export function skydivePartialDue(elapsedMs: number, inflight: boolean, samples: number): boolean {
@@ -399,8 +447,18 @@ function errorReason(err: unknown): string {
 
 export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions = {}): () => void {
     const media = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
-    if (!media || typeof media.getUserMedia !== 'function') return () => {};
-    if (typeof TranscribeAudioBase64 !== 'function' || typeof SkydiveHearPartial !== 'function') return () => {};
+    if (!media || typeof media.getUserMedia !== 'function') {
+        // A capture that cannot even start must not sit silently beside a
+        // 「聆听中」 chip (2026-12-20: exactly that shipped as a deaf session
+        // with a flat card). Report through the fatal path so the rail disarms
+        // and the reason reaches the operator.
+        options.onFatal?.(new Error('当前环境不能采集麦克风（mediaDevices 不可用），Skydive 已关闭'));
+        return () => {};
+    }
+    if (typeof TranscribeAudioBase64 !== 'function' || typeof SkydiveHearPartial !== 'function') {
+        options.onFatal?.(new Error('语音识别绑定缺失，Skydive 已关闭'));
+        return () => {};
+    }
     let closed = false;
     let failed = false;
     let stream: MediaStream | null = null;
@@ -411,13 +469,159 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
     let clock: SkydivePartialClock | null = null;
     let stopMic: (() => void) | null = null;
     let resetVadStream: (() => void) | null = null;
+    // Capture-pipeline liveness: the worklet shipped live in this build and a
+    // WebView2 where it attaches but never fires (or a graph that stalls
+    // mid-session) must degrade to the ScriptProcessor path instead of leaving
+    // Skydive armed and deaf. `receivedChunks`/`lastChunkAt` feed both the
+    // first-chunk watchdog and the rolling stall watchdog; after a handover
+    // the first-chunk watchdog guards the ScriptProcessor path instead.
+    let receivedChunks = 0;
+    let lastChunkAt = 0;
+    let workletAttached = false;
+    let scriptAttached = false;
+    let handoverDone = false;
+    let firstChunkWatchdog: number | null = null;
+    let stallWatchdog: number | null = null;
+    let pushChunkImpl: ((chunk: Float32Array) => void) | null = null;
+    let sourceNode: MediaStreamAudioSourceNode | null = null;
+    const pushChunk = (chunk: Float32Array) => {
+        receivedChunks++;
+        lastChunkAt = Date.now();
+        if (receivedChunks === 1) noteStage('first-chunk', `${chunk.length} samples`);
+        pushChunkImpl?.(chunk);
+    };
+    /** The assistant voice input's proven graph. Attached directly when the
+     *  worklet cannot be created, and live as the handover target when a
+     *  worklet that attached never delivers a chunk. */
+    const attachScriptProcessor = () => {
+        if (!audio || !sourceNode || scriptAttached) return;
+        try {
+            const proc = audio.createScriptProcessor(4096, 1, 1);
+            proc.onaudioprocess = (event) => {
+                pushChunk(event.inputBuffer.getChannelData(0));
+            };
+            sourceNode.connect(proc);
+            proc.connect(audio.destination);
+            processor = proc;
+            scriptAttached = true;
+            noteStage('script-processor', 'attached');
+        } catch {
+            scriptAttached = false;
+            noteStage('script-processor', 'attach-failed');
+        }
+    };
+    const stageBinding = skydiveWindowBinding('SkydiveCaptureStage') ?? skydiveBinding('SkydiveCaptureStage');
+    const noteStage = (name: string, detail = '') => {
+        if (!stageBinding) return;
+        try {
+            void Promise.resolve(stageBinding(name, detail)).catch(() => {});
+        } catch {
+            // Diagnostics only; a failed record must not touch the capture.
+        }
+    };
+    const trackMuted = () => {
+        const track = stream?.getAudioTracks?.()[0];
+        return !!(track && (track as MediaStreamTrack).muted === true);
+    };
+    const armFirstChunkWatchdog = () => {
+        if (firstChunkWatchdog !== null) window.clearTimeout(firstChunkWatchdog);
+        firstChunkWatchdog = window.setTimeout(() => {
+            firstChunkWatchdog = null;
+            if (closed || failed || receivedChunks > 0) return;
+            if (workletAttached && !handoverDone) {
+                // The worklet attached but delivers nothing — hand the mic to
+                // the ScriptProcessor path (the assistant voice input's proven
+                // graph) instead of leaving a dead capture on screen.
+                handoverToScriptProcessor('worklet-no-data');
+                return;
+            }
+            failNoData();
+        }, SKYDIVE_WORKLET_FIRST_CHUNK_TIMEOUT_MS);
+    };
+    const armStallWatchdog = () => {
+        if (stallWatchdog !== null) return;
+        stallWatchdog = window.setInterval(() => {
+            if (closed || failed || receivedChunks === 0) return;
+            if (Date.now() - lastChunkAt < SKYDIVE_CAPTURE_STALL_TIMEOUT_MS) return;
+            if (workletAttached && !handoverDone) {
+                handoverToScriptProcessor('worklet-stalled');
+                return;
+            }
+            failNoData();
+        }, SKYDIVE_CAPTURE_STALL_TIMEOUT_MS);
+    };
+    const disarmWatchdogs = () => {
+        if (firstChunkWatchdog !== null) {
+            window.clearTimeout(firstChunkWatchdog);
+            firstChunkWatchdog = null;
+        }
+        if (stallWatchdog !== null) {
+            window.clearInterval(stallWatchdog);
+            stallWatchdog = null;
+        }
+    };
+    const failNoData = () => {
+        disarmWatchdogs();
+        noteStage('no-data', `chunks=0 muted=${trackMuted()} script=${scriptAttached}`);
+        fail(new Error(trackMuted()
+            ? '麦克风被系统或隐私设置静音，没有音频数据，Skydive 已关闭'
+            : '麦克风没有音频数据，请检查输入设备，Skydive 已关闭'));
+    };
+    const handoverToScriptProcessor = (reason: string) => {
+        if (closed || failed || handoverDone || !audio || !sourceNode) return;
+        handoverDone = true;
+        noteStage('handover', reason);
+        if (workletNode) {
+            try {
+                sourceNode.disconnect(workletNode);
+            } catch {
+                // Already disconnected.
+            }
+            try {
+                workletNode.disconnect();
+            } catch {
+                // Already disconnected.
+            }
+            try {
+                workletNode?.port?.close?.();
+            } catch {
+                // Already closed.
+            }
+            workletNode = null;
+        }
+        workletAttached = false;
+        attachScriptProcessor();
+        if (!scriptAttached) {
+            failNoData();
+            return;
+        }
+        // The new path must prove itself from zero: with the old chunk count
+        // still on the books the re-armed first-chunk watchdog would no-op
+        // (receivedChunks > 0) and a second dead path would only surface on
+        // the next stall tick. Resetting also pauses the stall watchdog
+        // (receivedChunks === 0 skips it) until the first new chunk.
+        receivedChunks = 0;
+        lastChunkAt = Date.now();
+        armFirstChunkWatchdog();
+    };
     const stopLocal = () => {
+        disarmWatchdogs();
         if (timer !== null) {
             window.clearInterval(timer);
             timer = null;
         }
         stream?.getTracks().forEach((track) => track.stop());
         stream = null;
+        try {
+            sourceNode?.disconnect();
+        } catch {
+            // Already disconnected.
+        }
+        sourceNode = null;
+        pushChunkImpl = null;
+        workletAttached = false;
+        scriptAttached = false;
+        handoverDone = false;
         try {
             processor?.disconnect();
         } catch {
@@ -530,7 +734,12 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
         }
         stopMic = mic.stop;
         stream = mic.stream;
-        if (!stream) return;
+        if (!stream) {
+            fail(new Error('当前环境不能采集麦克风（没有可用的流），Skydive 已关闭'));
+            return;
+        }
+        const micTracks = stream.getAudioTracks();
+        noteStage('mic-open', `tracks=${micTracks.length}, muted=${micTracks[0]?.muted === true}, state=${micTracks[0]?.readyState ?? 'n/a'}`);
         const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (!Ctx) {
             fail(new Error('当前环境不能采集麦克风，Skydive 已关闭'));
@@ -538,14 +747,31 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
         }
         try {
             audio = new Ctx();
+            // A suspended context delivers no chunks at all: the graph exists,
+            // the capture is dead, nothing throws. Resume once (the arm click's
+            // transient activation may have expired across the binding awaits)
+            // and refuse a context that still will not run.
+            if (audio.state === 'suspended' && typeof audio.resume === 'function') {
+                try {
+                    await skydiveStageTimeout(Promise.resolve(audio.resume()), 'audio resume');
+                } catch {
+                    // Re-checked below.
+                }
+            }
+            if (audio.state === 'suspended') {
+                noteStage('audio-context', 'suspended');
+                fail(new Error('音频设备没有启动，Skydive 已关闭'));
+                return;
+            }
             const sampleRate = audio.sampleRate > 0 ? audio.sampleRate : SKYDIVE_DEFAULT_SAMPLE_RATE;
+            noteStage('audio-context', `state=${String(audio.state)}, rate=${sampleRate}`);
             let windowSeconds = 0;
             let transcribePcm: ((pcm: Float32Array, sampleRate: number) => Promise<string>) | undefined;
             const configBinding = skydiveBinding('SkydivePartialConfig');
             if (configBinding) {
                 let cfg: { use_pcm?: unknown; window_seconds?: unknown } | null = null;
                 try {
-                    cfg = (await configBinding()) as { use_pcm?: unknown; window_seconds?: unknown } | null;
+                    cfg = (await skydiveStageTimeout(Promise.resolve(configBinding()), 'partial config')) as { use_pcm?: unknown; window_seconds?: unknown } | null;
                 } catch {
                     cfg = null;
                 }
@@ -563,7 +789,7 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
             }
             const vadBinding = skydiveBinding('SkydiveVADFeed');
             let vadChain: Promise<void> = Promise.resolve();
-            const pushChunk = (chunk: Float32Array) => {
+            pushChunkImpl = (chunk) => {
                 clock?.push(chunk);
                 if (!vadBinding) return;
                 const b64 = skydiveEncodePCM16B64(chunk);
@@ -602,8 +828,7 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                 finish: handleFinish,
                 onError: reportError,
             }, { sampleRate, partialMinMs: options.partialMinMs, windowSeconds });
-            const source = audio.createMediaStreamSource(stream);
-            let workletAttached = false;
+            sourceNode = audio.createMediaStreamSource(stream);
             const Ctor = (window as unknown as { AudioWorkletNode?: typeof AudioWorkletNode }).AudioWorkletNode;
             if (audio.audioWorklet && typeof audio.audioWorklet.addModule === 'function' && Ctor) {
                 let url = '';
@@ -630,7 +855,10 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                         "registerProcessor('skydive-capture', SkydiveCaptureProcessor);",
                     ].join('\n');
                     url = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
-                    await audio.audioWorklet.addModule(url);
+                    // A bounded load: on timeout the catch below takes the
+                    // ScriptProcessor path; a late resolution of the module
+                    // load carries no further code with it.
+                    await skydiveStageTimeout(audio.audioWorklet.addModule(url), 'worklet module');
                     if (closed) return;
                     // AudioWorkletNode's constructor requires the owning context and the
                     // processor name; omitting the context throws and silently drops the
@@ -646,11 +874,15 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                             pushChunk(floats);
                         } else if (data instanceof ArrayBuffer) pushChunk(new Float32Array(data));
                     };
-                    source.connect(node);
+                    sourceNode.connect(node);
                     node.connect(audio.destination);
                     workletNode = node;
                     workletAttached = true;
+                    noteStage('worklet', 'attached');
                 } catch {
+                    // A worklet that cannot attach falls through to the
+                    // ScriptProcessor below; the handover watchdog covers the
+                    // one that attaches but never fires.
                     workletNode = null;
                 } finally {
                     if (url) {
@@ -663,12 +895,11 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                 }
             }
             if (!workletAttached) {
-                processor = audio.createScriptProcessor(4096, 1, 1);
-                processor.onaudioprocess = (event) => {
-                    pushChunk(event.inputBuffer.getChannelData(0));
-                };
-                source.connect(processor);
-                processor.connect(audio.destination);
+                attachScriptProcessor();
+                if (!scriptAttached) {
+                    fail(new Error('当前环境不能建立音频采集，Skydive 已关闭'));
+                    return;
+                }
             }
             const onEnded = () => fail(new Error(SKYDIVE_MIC_ENDED_ERROR));
             for (const track of stream.getTracks()) {
@@ -676,6 +907,9 @@ export function startSkydivePartialCapture(options: SkydivePartialCaptureOptions
                 if (typeof track.addEventListener === 'function') track.addEventListener('ended', onEnded);
             }
             timer = window.setInterval(() => { void clock?.tick(Date.now()); }, SKYDIVE_PARTIAL_INTERVAL_MS);
+            lastChunkAt = Date.now();
+            armStallWatchdog();
+            armFirstChunkWatchdog();
         } catch (err) {
             fail(new Error(errorReason(err) || '麦克风不可用，Skydive 已关闭'));
         }

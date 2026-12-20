@@ -137,17 +137,27 @@ func cloudAgentLLMKindRow(profiles corelib.MaclawLLMProfiles, kind cloudAgentLLM
 	}
 }
 
-func (a *App) cloudAgentDefaultLLMForKind(kind cloudAgentLLMKind) (CloudLLMSet, bool) {
+// cloudAgentDefaultLLMSelectionForKind resolves the 云端 Agent default for
+// one kind to a concrete usable desktop provider and model, without building
+// a push payload. ok=false means the Hub official model applies. The config
+// and provider loading is shared with the per-instance model switch
+// (cloud_agent_model_choice.go) so the fan-out and a partial re-push read
+// the same default.
+func cloudAgentDefaultLLMSelectionForKind(a *App, kind cloudAgentLLMKind) (corelib.MaclawLLMProvider, string, bool) {
 	cfg, err := a.LoadConfig()
 	if err != nil {
-		return CloudLLMSet{}, false
+		return corelib.MaclawLLMProvider{}, "", false
 	}
 	providers := cfg.MaclawLLMProviders
 	if len(providers) == 0 {
 		providers = defaultMaclawLLMProviders()
 	}
 	providers = a.materializeCloudAgentProviderKeys(providers)
-	provider, model, ok := cloudAgentLLMSelectionForKind(cfg, providers, cfg.MaclawLLMCurrentProvider, kind)
+	return cloudAgentLLMSelectionForKind(cfg, providers, cfg.MaclawLLMCurrentProvider, kind)
+}
+
+func (a *App) cloudAgentDefaultLLMForKind(kind cloudAgentLLMKind) (CloudLLMSet, bool) {
+	provider, model, ok := cloudAgentDefaultLLMSelectionForKind(a, kind)
 	if !ok {
 		return CloudLLMSet{}, false
 	}
@@ -155,7 +165,7 @@ func (a *App) cloudAgentDefaultLLMForKind(kind cloudAgentLLMKind) (CloudLLMSet, 
 	if kind == cloudAgentLLMKindCodingReview {
 		// A coding instance carries the coding (implement) model on the same
 		// push so the review/coding split reaches the srv in one write.
-		if implProvider, implModel, implOK := cloudAgentLLMSelectionForKind(cfg, providers, cfg.MaclawLLMCurrentProvider, cloudAgentLLMKindCodingImplement); implOK {
+		if implProvider, implModel, implOK := cloudAgentDefaultLLMSelectionForKind(a, cloudAgentLLMKindCodingImplement); implOK {
 			implement := a.cloudLLMSetFor(implProvider, implModel)
 			set.CodingImplement = &implement
 		}
@@ -375,6 +385,13 @@ func (a *App) applyCloudAgentLLMDefaultAfterProfilesChange() {
 		return
 	}
 	for _, row := range list.Instances {
+		if _, pinned := cfg.CloudAgentModelPins[row.ID]; pinned {
+			// This instance carries an explicit per-instance model choice
+			// (the task-page switcher). The default must not overwrite it —
+			// a switch that a later unrelated assignment save silently
+			// reverts is broken.
+			continue
+		}
 		def, defOK := a.cloudAgentDefaultLLMForKind(cloudAgentLLMKindFromInstanceKind(row.Kind))
 		if defOK && row.LLMMode == "custom" && row.LLMModel == def.Model && row.LLMLabel == def.Label {
 			// Already sitting on exactly this default; a repeated save must

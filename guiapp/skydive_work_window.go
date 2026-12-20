@@ -70,6 +70,13 @@ var (
 var (
 	skydiveWorkShowWindowFn = func(win *application.WebviewWindow) { win.Show() }
 	skydiveWorkHideWindowFn = func(win *application.WebviewWindow) { win.Hide() }
+	// skydiveWorkCreateFn is the creation step itself. Production wraps the
+	// wails manager (its NewWithOptions InvokeSyncs the main thread and takes
+	// seconds); a test swaps this in to block the choreography without
+	// touching the wails globals. The second return registers the
+	// runtime-ready listener on the created window (a zero-value dummy must
+	// not reach OnWindowEvent). nil = production path.
+	skydiveWorkCreateFn func(opts application.WebviewWindowOptions) (*application.WebviewWindow, func(func(*application.WindowEvent)))
 )
 
 // skydiveWorkOrigin centers a card of cardW×cardH over a main window at
@@ -137,18 +144,32 @@ func (a *App) ensureSkydiveWorkWindow() error {
 		return errors.New("app unavailable")
 	}
 	skydiveWorkMu.Lock()
-	defer skydiveWorkMu.Unlock()
 	if skydiveWorkWin != nil {
+		skydiveWorkMu.Unlock()
 		return nil
 	}
-	// Unit tests must not create real windows (the full suite would paint
-	// cards across the desktop); the TUI/guiapp test binaries also run with
-	// the evolution switch off for the same isolation reasons.
-	if a.processHooks.showWindow != nil || testing.Testing() {
-		return nil
-	}
-	if runningWails3App == nil {
-		return errors.New("wails3 application is not initialized")
+	create := skydiveWorkCreateFn
+	if create == nil {
+		// Unit tests must not create real windows (the full suite would paint
+		// cards across the desktop); the TUI/guiapp test binaries also run with
+		// the evolution switch off for the same isolation reasons.
+		if a.processHooks.showWindow != nil || testing.Testing() {
+			skydiveWorkMu.Unlock()
+			return nil
+		}
+		if runningWails3App == nil {
+			skydiveWorkMu.Unlock()
+			return errors.New("wails3 application is not initialized")
+		}
+		create = func(opts application.WebviewWindowOptions) (*application.WebviewWindow, func(func(*application.WindowEvent))) {
+			win := runningWails3App.Window.NewWithOptions(opts)
+			if win == nil {
+				return nil, nil
+			}
+			return win, func(cb func(*application.WindowEvent)) {
+				win.OnWindowEvent(events.Common.WindowRuntimeReady, cb)
+			}
+		}
 	}
 	winOpts := application.WebviewWindowOptions{
 		Name:        skydiveWorkWindowName,
@@ -169,22 +190,40 @@ func (a *App) ensureSkydiveWorkWindow() error {
 		},
 	}
 	applyPlatformWindowChrome(&winOpts)
-	win := runningWails3App.Window.NewWithOptions(winOpts)
+	// Creation runs WITHOUT the mutex: NewWithOptions InvokeSyncs the main
+	// thread and takes seconds (the card comment below says so), and while the
+	// mutex was held across it, every status emit, the main-window recenter
+	// handler and the capture seam's HWND lookup blocked for that whole time —
+	// the Skydive diff loop and the arm-time status stream included. Only the
+	// serial queue reaches this function, so a duplicate creation cannot race
+	// in practice; the guard below is belt-and-braces.
+	skydiveWorkMu.Unlock()
+	win, registerReady := create(winOpts)
 	if win == nil {
 		return errors.New("skydive work window creation failed")
 	}
+	skydiveWorkMu.Lock()
+	if skydiveWorkWin != nil {
+		skydiveWorkMu.Unlock()
+		return nil
+	}
 	skydiveWorkWin = win
 	skydiveWorkPolishLocked()
-	win.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
-		skydiveWorkMu.Lock()
-		skydiveWorkCardReady = true
-		pending := skydiveWorkCardPending
-		skydiveWorkPolishLocked()
-		skydiveWorkMu.Unlock()
-		if pending {
-			skydiveWorkEnqueue(func() { a.showSkydiveWorkCardTask() })
-		}
-	})
+	skydiveWorkMu.Unlock()
+	if registerReady != nil {
+		registerReady(func(*application.WindowEvent) {
+			// Polish stays under the mutex: it reads/writes skydiveWorkWin,
+			// skydiveWorkHWND and skydiveWorkPolishedOnce, all lock-guarded.
+			skydiveWorkMu.Lock()
+			skydiveWorkCardReady = true
+			pending := skydiveWorkCardPending
+			skydiveWorkPolishLocked()
+			skydiveWorkMu.Unlock()
+			if pending {
+				skydiveWorkEnqueue(func() { a.showSkydiveWorkCardTask() })
+			}
+		})
+	}
 	return nil
 }
 
@@ -235,6 +274,14 @@ func (a *App) skydiveWorkWindowSyncStatus(st map[string]any) {
 // showSkydiveWorkCardTask runs on the serial queue.
 func (a *App) showSkydiveWorkCardTask() {
 	if err := a.ensureSkydiveWorkWindow(); err != nil {
+		// A swallowed failure left skydiveWorkCardWanted=true with no window:
+		// the dedup then blocked every future show for the whole session and
+		// the card never appeared, silently. Log it and release the intent so
+		// the next on-status retries the show.
+		log.Printf("[skydive-work] card window unavailable: %v", err)
+		skydiveWorkMu.Lock()
+		skydiveWorkCardWanted = false
+		skydiveWorkMu.Unlock()
 		return
 	}
 	skydiveWorkMu.Lock()

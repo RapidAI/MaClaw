@@ -353,8 +353,8 @@ func AttachOnlineHelpEmployee(ctx context.Context, system store.SystemSettingsRe
 	}
 	hasIdentity := strings.TrimSpace(settings.HelpUserID) != "" && strings.TrimSpace(settings.HelpInstanceID) != ""
 	if hasIdentity && (settings.Enabled || hasGlobal) {
-		// A tenant whose employee already exists needs no probe; persist any
-		// identity fields copied from the global settings. Only repair a
+		// A tenant whose employee already exists needs no probe; persist the
+		// feature switch copied from the global settings. Only repair a
 		// missing LLM binding when global help is on.
 		if hasGlobal && settings.dirty != 0 {
 			_ = saveOnlineHelpSettings(ctx, scoped, &settings)

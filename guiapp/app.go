@@ -10286,6 +10286,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 			if err := applyBubaoPatrolConfigPatch(&cfg, value); err != nil {
 				return corelib.AppConfig{}, err
 			}
+		case "cloud_agent_model_pins":
+			// 结构化字段：云端实例逐实例模型钉选（任务页切换芯片）。显式
+			// 校验并丢弃空条目，不走通用 Schema 整块反序列化。
+			if err := applyCloudAgentModelPinsPatch(&cfg, value); err != nil {
+				return corelib.AppConfig{}, err
+			}
 		case "show_coding_tool_entry":
 			v, err := boolField(key, value)
 			if err != nil {

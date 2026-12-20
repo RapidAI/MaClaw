@@ -67,6 +67,9 @@ const (
 	skydiveReasonSecurityWindow = "security_window"
 	skydiveReasonEscalated      = "escalated"
 	skydiveReasonRepeatFailed   = "repeat_failed"
+	skydiveReasonTakeover       = "human_takeover"
+	skydiveReasonPointerMoved   = "pointer_moved"
+	skydiveReasonNoEffect       = "no_visible_effect"
 )
 
 var errSkydiveSecurityWindow = errors.New("skydive: security window")
@@ -120,6 +123,13 @@ func skydiveMarkWakeObserved() uint64 {
 	skydiveRT.mu.Lock()
 	skydiveRT.observeGen++
 	gen := skydiveRT.observeGen
+	// A2: a new model observation starts a fresh effect round. Signature
+	// marks recorded under the previous round are stale by definition.
+	// The consecutive-unchanged streak and the prompt fact deliberately
+	// survive: the next beat's prompt is built after this observe, and
+	// the disarm rule counts consecutive unchanged actions, not rounds.
+	skydiveRT.observeRound++
+	skydiveRT.noEffectSigs = map[string]int{}
 	skydiveRT.mu.Unlock()
 	skydiveObservedMu.Lock()
 	skydiveObservedByG[computerUseGoroutineID()] = gen
@@ -252,6 +262,24 @@ type skydiveRuntime struct {
 
 	// Soft pause (C4a): armed stays true, decisions are dropped.
 	pausedUntil time.Time
+
+	// A1 human takeover: consecutive hard takeovers, and the pointer
+	// anchor the displacement check compares against. The anchor is the
+	// agent's own last known pointer position, not the position at
+	// observe time.
+	takeoverStreak int
+
+	// A2 effect check: observeRound counts model-initiated observations
+	// only (skydiveMarkWakeObserved). No-effect marks live until the
+	// next round; a successful commit bumps observeGen, never this.
+	observeRound        uint64
+	noEffectSigs       map[string]int
+	noEffectStreak     int
+	localNoEffectStreak int
+	lastNoEffect       bool
+	pointerBaseX   int
+	pointerBaseY   int
+	pointerBaseSet bool
 
 	// cancelSeq counts control cancellations (cancel-mark phrase, soft pause,
 	// disarm). A decision snapshots it when it starts; worker paths check the
@@ -683,6 +711,8 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.lastDiffRatio = 0
 	skydiveResetMemoryLocked()
 	skydiveRT.pausedUntil = time.Time{}
+	skydiveRT.takeoverStreak = 0
+	skydiveRT.pointerBaseSet = false
 	skydiveActingUntil.Store(0)
 	skydivePartialReqSeq.Store(0)
 	done := make(chan struct{})
@@ -732,6 +762,8 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.lastDiffRatio = 0
 	skydiveResetMemoryLocked()
 	skydiveRT.pausedUntil = time.Time{}
+	skydiveRT.takeoverStreak = 0
+	skydiveRT.pointerBaseSet = false
 	skydivePartialReqSeq.Store(0)
 	inFlight := skydiveRT.inFlightTools
 	skydiveRT.pendingForget = false

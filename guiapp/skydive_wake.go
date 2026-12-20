@@ -22,6 +22,10 @@ type skydiveToolCall struct {
 	Done   bool
 	Say    string
 	Reason string
+	// Local marks a call produced by the local command table (A6). The
+	// action signature ignores it (signatures compare Tool+Args only),
+	// but the repeat and no-effect guards exempt local calls.
+	Local bool
 }
 
 const (
@@ -674,7 +678,11 @@ func skydiveCommitAction(beat *skydiveBeat, call skydiveToolCall) (string, bool)
 		skydiveSetReason(skydiveReasonRepeatFailed)
 		return "", false
 	}
-	if skydiveRepeatsLastSig(sig) {
+	if skydiveNoEffectBlocked(sig, call.Local) {
+		skydiveSetReason(skydiveReasonNoEffect)
+		return "", false
+	}
+	if !call.Local && skydiveRepeatsLastSig(sig) {
 		return "", false
 	}
 	skydiveInjectEnter()
@@ -732,8 +740,36 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 		skydiveRT.mu.Unlock()
 		return "", false, false, ""
 	}
+	// A1: the human-takeover check runs with skydiveRT.mu released. The
+	// takeover handling takes that same mutex and a sync.Mutex is not
+	// reentrant, so judging inside the gate would deadlock the session.
+	skydiveRT.mu.Unlock()
+	if takeoverReason, blocked := skydiveTakeoverJudge(call); blocked {
+		skydiveTakeoverHandle(takeoverReason)
+		return "", false, false, takeoverReason
+	}
+	// Register the key codes this action presses so the human-input probe
+	// does not read Skydive's own keystrokes as a takeover.
+	injectedKeys := skydiveInjectedKeyCodesFor(call)
+	skydiveRegisterInjectedKeys(injectedKeys)
+	skydiveRT.mu.Lock()
 	skydiveRT.inFlightTools++
 	skydiveRT.mu.Unlock()
+	// A2: the pre-dispatch frame must be taken before the tool runs, while
+	// skydiveRT.mu is released, so it cannot deadlock against the gate.
+	// Only foreground-moving actions are effect-checked, and only when
+	// the check is enabled.
+	var beforeFrame skydiveFrame
+	var beforeElapsed time.Duration
+	effectCheck := skydiveEffectEnabled() && skydiveMovesForeground(call.Tool)
+	if effectCheck {
+		started := skydiveNowFn()
+		frame, err := skydiveEffectCapture()
+		beforeElapsed = skydiveNowFn().Sub(started)
+		if err == nil && beforeElapsed <= skydiveEffectFrameBudget {
+			beforeFrame = frame
+		}
+	}
 	skydiveRunToolWithEntered(func() {
 		if skydiveToolDispatch != nil {
 			out = skydiveToolDispatch(call)
@@ -741,7 +777,19 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 			out = skydiveDispatchTool(call)
 		}
 	})
+	skydiveReleaseInjectedKeys(injectedKeys)
 	success = out != "" && !skydiveToolOutFailed(out)
+	if effectCheck && success {
+		started := skydiveNowFn()
+		afterFrame, err := skydiveEffectCapture()
+		afterElapsed := skydiveNowFn().Sub(started)
+		if len(beforeFrame.pixels) == 0 || err != nil || afterElapsed > skydiveEffectFrameBudget ||
+			beforeElapsed+afterElapsed > skydiveEffectTotalBudget {
+			skydiveEffectRecord(beat, call, sig, skydiveEffectUnknown)
+		} else {
+			skydiveEffectRecord(beat, call, sig, skydiveEffectVerdict(beforeFrame, afterFrame))
+		}
+	}
 	if beat != nil {
 		skydiveRecordBeatOutcome(beat.source, beat.text, call, out, success)
 	} else {
@@ -779,6 +827,13 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 	skydiveRT.observeGen++
 	skydiveRT.reason = ""
 	skydiveRT.mu.Unlock()
+	// The operator handed the machine back: a successful action clears
+	// the takeover streak, and an action that moved the pointer re-anchors
+	// the displacement check.
+	skydiveTakeoverClearStreak()
+	if skydiveTakeoverMovesPointer(call.Tool) {
+		skydiveTakeoverNotePointerMoved()
+	}
 	skydiveMarkActing()
 	return out, true, noVoiceLimit, ""
 }

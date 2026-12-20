@@ -20,7 +20,7 @@ const setWindowWidth = (w: number) => {
 
 const baseProps = {
     navTab: 'ai',
-    taskManagementPaneWidth: 308,
+    taskManagementPaneWidth: 339,
     aiThemeMode: 'light',
     aiDarkSchemeId: 'default',
     brandInfo: { id: 'maclaw' },
@@ -93,7 +93,7 @@ describe('AppSidebarShell collapse contract', () => {
     it('expanded shell matches the wide breakpoint calc (rail + pane + gap) and publishes the var', () => {
         setWindowWidth(1400);
         const { shell, strip, railMounted } = renderShell();
-        const expected = `${SIDEBAR_NAV_RAIL_WIDTH + 308 + SIDEBAR_AI_PANE_GAP}px`;
+        const expected = `${SIDEBAR_NAV_RAIL_WIDTH + 339 + SIDEBAR_AI_PANE_GAP}px`;
 
         expect(shell.style.width).toBe(expected);
         expect(strip.style.width).toBe(expected);
@@ -109,16 +109,16 @@ describe('AppSidebarShell collapse contract', () => {
         setWindowWidth(1024);
         const { shell } = renderShell();
 
-        expect(shell.style.width).toBe(`${84 + 308 + SIDEBAR_AI_PANE_GAP}px`);
-        expect(shell.style.getPropertyValue('--mc-sidebar-shell-width')).toBe(`${84 + 308 + SIDEBAR_AI_PANE_GAP}px`);
+        expect(shell.style.width).toBe(`${84 + 339 + SIDEBAR_AI_PANE_GAP}px`);
+        expect(shell.style.getPropertyValue('--mc-sidebar-shell-width')).toBe(`${84 + 339 + SIDEBAR_AI_PANE_GAP}px`);
     });
 
     it('navRailCollapsed drops the rail and the gap, keeps the pane at its width', () => {
         setWindowWidth(1400);
         const { shell, railMounted } = renderShell({ navRailCollapsed: true });
 
-        expect(shell.style.width).toBe('308px');
-        expect(shell.style.getPropertyValue('--mc-sidebar-shell-width')).toBe('308px');
+        expect(shell.style.width).toBe('339px');
+        expect(shell.style.getPropertyValue('--mc-sidebar-shell-width')).toBe('339px');
         expect(railMounted()).toBe(false);
         expect(screen.getByTestId('task-pane-resize-handle')).toBeTruthy();
         expect(shell.getAttribute('data-nav-rail-collapsed')).toBe('true');
@@ -165,12 +165,12 @@ describe('AppSidebarShell collapse contract', () => {
     it('follows resize events across breakpoint buckets without unmounting the pane', () => {
         setWindowWidth(1024);
         const { shell, railMounted } = renderShell();
-        const compactWidth = `${84 + 308 + SIDEBAR_AI_PANE_GAP}px`;
+        const compactWidth = `${84 + 339 + SIDEBAR_AI_PANE_GAP}px`;
         expect(shell.style.width).toBe(compactWidth);
         expect(screen.getByTestId('task-pane-resize-handle')).toBeTruthy();
 
         act(() => { setWindowWidth(1400); });
-        expect(shell.style.width).toBe(`${SIDEBAR_NAV_RAIL_WIDTH + 308 + SIDEBAR_AI_PANE_GAP}px`);
+        expect(shell.style.width).toBe(`${SIDEBAR_NAV_RAIL_WIDTH + 339 + SIDEBAR_AI_PANE_GAP}px`);
         expect(railMounted()).toBe(true);
     });
 });

@@ -110,19 +110,33 @@ const TASK_LIST_REFRESH_DEBOUNCE_MS = 250;
 const TASK_ITEMS_SNAPSHOT_KEY = 'task_items_snapshot_v1';
 const TASK_ITEMS_SNAPSHOT_CAP = 200;
 // Task pane width survives relaunch; the drag handler clamps to this range.
-const TASK_PANE_WIDTH_KEY = 'maclaw:task-pane-width';
+// The 2026-12-20 widening re-seats the default at 339px under a fresh key:
+// the persist effect writes on mount, so almost every install carries the
+// old default (308) in storage under the legacy key — reading it back must
+// not pin the old width. Only a value the operator deliberately dragged
+// (≠ the old default) migrates; the new key holds post-widening choices,
+// so a dragged 308 stays a 308.
+const TASK_PANE_WIDTH_KEY = 'maclaw:task-pane-width-v2';
+const TASK_PANE_WIDTH_LEGACY_KEY = 'maclaw:task-pane-width';
+const TASK_PANE_WIDTH_PREVIOUS_DEFAULT = 308;
 const TASK_PANE_WIDTH_MIN = 180;
 const TASK_PANE_WIDTH_MAX = 460;
-const TASK_PANE_WIDTH_DEFAULT = 308;
+const TASK_PANE_WIDTH_DEFAULT = 339;
 function readSavedTaskPaneWidth(): number {
+    const clamp = (value: number) => Math.min(TASK_PANE_WIDTH_MAX, Math.max(TASK_PANE_WIDTH_MIN, value));
     try {
         const raw = window.localStorage.getItem(TASK_PANE_WIDTH_KEY);
         const parsed = raw ? Number.parseInt(raw, 10) : NaN;
-        if (!Number.isFinite(parsed)) return TASK_PANE_WIDTH_DEFAULT;
-        return Math.min(TASK_PANE_WIDTH_MAX, Math.max(TASK_PANE_WIDTH_MIN, parsed));
+        if (Number.isFinite(parsed)) return clamp(parsed);
+        const legacy = window.localStorage.getItem(TASK_PANE_WIDTH_LEGACY_KEY);
+        const legacyParsed = legacy ? Number.parseInt(legacy, 10) : NaN;
+        if (Number.isFinite(legacyParsed) && legacyParsed !== TASK_PANE_WIDTH_PREVIOUS_DEFAULT) {
+            return clamp(legacyParsed);
+        }
     } catch {
-        return TASK_PANE_WIDTH_DEFAULT;
+        // Fall through to the default.
     }
+    return TASK_PANE_WIDTH_DEFAULT;
 }
 function isSyntheticAssistantTaskItem(item: { project_path?: unknown; tags?: unknown; name?: unknown } | null | undefined): boolean {
     return isAutoACPAssistantTabTaskItem(item) || isVEAssistantTabTaskItem(item);

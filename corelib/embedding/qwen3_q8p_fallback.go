@@ -42,7 +42,6 @@ func (q *Qwen3Embedder) Q8PFallbackReason() string {
 // drops the float scales / mmap pages. On error nothing the float path needs
 // has been touched and the arena is freed.
 func (q *Qwen3Embedder) packQ8P(mf *gguf.MmapFile) (err error) {
-	hp := &q.hp
 	need := 0
 	for i := range q.layers {
 		l := &q.layers[i]
@@ -89,7 +88,6 @@ func (q *Qwen3Embedder) packQ8P(mf *gguf.MmapFile) (err error) {
 			return fmt.Errorf("q8p self-check ffn_down: %w", err)
 		}
 	}
-	_ = hp
 	// Committed: the float path is never used by this instance. Drop the
 	// per-block float scales and release the mmap'd source pages (the packed
 	// copy holds the same int8 values).

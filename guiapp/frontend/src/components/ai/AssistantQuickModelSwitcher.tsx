@@ -46,6 +46,19 @@ export type AssistantQuickModelSwitcherProps = {
     onFollowAssignment?: () => void;
     followsAssignment?: boolean;
     /**
+     * Overrides the root follow row's label. The task chip says 使用模型分配
+     * (or 与编码相同 beside a coding section); a host with different follow
+     * semantics — the cloud chip's follow is the 官方模型 reset — supplies
+     * its own wording.
+     */
+    followAssignmentLabel?: string;
+    /**
+     * Overrides the coding section's follow row label (default 使用模型分配).
+     * The cloud coding chip's follow drops the 编码 slot, so it says
+     * 与审查相同.
+     */
+    codingFollowLabel?: string;
+    /**
      * Coding tasks only. Adds an 编码 section inside this same menu.
      * Chat and the global assignment chip leave it unset.
      */
@@ -92,6 +105,8 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
     titleOverride,
     onFollowAssignment,
     followsAssignment = false,
+    followAssignmentLabel: followAssignmentLabelOverride,
+    codingFollowLabel: codingFollowLabelOverride,
     codingSection,
 }: AssistantQuickModelSwitcherProps) {
     const tr = useCallback(
@@ -362,8 +377,12 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
                     onClose={closeModelMenu}
                     // A coding task's review slot follows the coding model, so
                     // the review follow row reads 与编码相同 there; a chat
-                    // task keeps the assignment wording.
-                    followAssignmentLabel={codingSection
+                    // task keeps the assignment wording. A host with its own
+                    // follow semantics (the cloud chip resets to the 官方
+                    // model) supplies the label itself.
+                    followAssignmentLabel={followAssignmentLabelOverride
+                        ? followAssignmentLabelOverride
+                        : codingSection
                         ? tr("Same as coding", "与编码相同", "與編碼相同")
                         : tr("Use model assignment", "使用模型分配", "使用模型分配")}
                     onFollowAssignment={onFollowAssignment ? handleFollowAssignment : undefined}
@@ -376,7 +395,9 @@ export const AssistantQuickModelSwitcher = memo(function AssistantQuickModelSwit
                         // The coding level's follow row clears the coding pin
                         // so the slot uses the 模型分配's coding model. Coding
                         // is the base; there is no same-as-review pin.
-                        followLabel: tr("Use model assignment", "使用模型分配", "使用模型分配"),
+                        followLabel: codingFollowLabelOverride
+                            ? codingFollowLabelOverride
+                            : tr("Use model assignment", "使用模型分配", "使用模型分配"),
                         followDetail: reviewModelText ? [providerName, reviewModelText].filter(Boolean).join(" · ") : "",
                         follows: codingSection.follows,
                         sameAsReview: codingSection.sameAsReview === true,

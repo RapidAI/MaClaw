@@ -460,6 +460,15 @@ func q8pMatMul(out []float32, act, act2 *Q8Act, w *Q8Packed, bias []float32, acc
 		// are summed and added to the output before the second term's
 		// blocks are summed, while a fused kernel would add the two block
 		// sums pairwise.
+		//
+		// The epilogue is bound by its vector ALU instructions, not by
+		// the four VBROADCASTSS that broadcast the activation scales: a
+		// probe replacing each broadcast plus two VMULPS with two
+		// VMULPS.BCST (the 32-bit memory-broadcast operand) is
+		// bit-identical but measured a +0.17% paired median (6 of 16
+		// ABBA blocks won) on a 4x32x1024 tile. The 24 float ops per
+		// block (8 VCVTDQ2PS, 8 VMULPS, 8 VFMADD231PS) are the floor
+		// the block-scale association allows.
 		runTile := func(u int) {
 			var tile, tile2 [128]float32
 			p := u / mg

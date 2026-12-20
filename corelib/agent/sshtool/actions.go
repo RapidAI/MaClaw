@@ -112,9 +112,19 @@ func SSHConnect(deps SSHToolDeps, args map[string]interface{}) string {
 	var result string
 	mgr.DoExclusiveConnect(ownerID, targetID, label, cfg.HostKeyFingerprint, capturing, func() {
 		if !forceNew {
-			existing, reconnected, retiredID := mgr.AttachOpenSession(targetID, label, ownerID, cfg.HostKeyFingerprint, capturing)
+			existing, reconnected, retiredID, reconnectErr := mgr.AttachOpenSession(targetID, label, ownerID, cfg.HostKeyFingerprint, capturing)
 			if retiredID != "" && deps.OnClosed != nil {
 				deps.OnClosed(retiredID)
+			}
+			if reconnectErr != nil {
+				// The replacement already attempted this endpoint with the
+				// stored credentials. Dialing again with the caller's
+				// credentials would fail the same way and count as a second
+				// authentication failure against the server; report the one
+				// attempt instead. The hint uses this call's cfg so a wrong
+				// password supplied now is named, not the stored one.
+				result = sshConnectFailureMessage(cfg, reconnectErr)
+				return
 			}
 			if existing != nil {
 				if deps.OnConnected != nil {
@@ -148,6 +158,27 @@ func SSHConnect(deps SSHToolDeps, args map[string]interface{}) string {
 	return result
 }
 
+// sshConnectFailureMessage renders one failed connect attempt. Both a
+// retired session's replacement and a fresh dial go through it, so the
+// credential hint names the cfg the caller supplied.
+func sshConnectFailureMessage(cfg remote.SSHHostConfig, err error) string {
+	errMsg := fmt.Sprintf("SSH 连接失败: %v", err)
+	if classifySSHError(err) == sshErrorAuthentication {
+		if cfg.Password == "" {
+			errMsg += "\n\n认证失败且未提供密码。请使用 password 参数重试，例如：\nssh connect host=... user=... port=... password=<密码> auth_method=password"
+		} else {
+			errMsg += "\n\n已提供密码但认证仍失败，请检查密码是否正确"
+			if cfg.User == "root" {
+				// Production incident: a "PasswordAuthentication yes" server
+				// still refused root password auth — PermitRootLogin governs
+				// root separately, and auth.log names the exact refusal.
+				errMsg += "\n\nroot 登录还需检查服务端：sshd_config 的 PermitRootLogin / AllowUsers，以及 /var/log/auth.log 中的确切拒绝原因（Failed password = 密码错误；not allowed = 策略禁止 root 密码登录）"
+			}
+		}
+	}
+	return errMsg
+}
+
 func sshDialNewSession(deps SSHToolDeps, mgr *remote.SSHSessionManager, cfg remote.SSHHostConfig, args map[string]interface{}, ownerID string, captureHostKey bool) string {
 	spec := remote.SSHSessionSpec{
 		HostConfig:     cfg,
@@ -159,21 +190,7 @@ func sshDialNewSession(deps SSHToolDeps, mgr *remote.SSHSessionManager, cfg remo
 
 	session, err := mgr.Create(spec)
 	if err != nil {
-		errMsg := fmt.Sprintf("SSH 连接失败: %v", err)
-		if classifySSHError(err) == sshErrorAuthentication {
-			if cfg.Password == "" {
-				errMsg += "\n\n认证失败且未提供密码。请使用 password 参数重试，例如：\nssh connect host=... user=... port=... password=<密码> auth_method=password"
-			} else {
-				errMsg += "\n\n已提供密码但认证仍失败，请检查密码是否正确"
-				if cfg.User == "root" {
-					// Production incident: a "PasswordAuthentication yes" server
-					// still refused root password auth — PermitRootLogin governs
-					// root separately, and auth.log names the exact refusal.
-					errMsg += "\n\nroot 登录还需检查服务端：sshd_config 的 PermitRootLogin / AllowUsers，以及 /var/log/auth.log 中的确切拒绝原因（Failed password = 密码错误；not allowed = 策略禁止 root 密码登录）"
-				}
-			}
-		}
-		return errMsg
+		return sshConnectFailureMessage(cfg, err)
 	}
 	if captureHostKey && cfg.HostKeyFingerprint == "" {
 		// Create resolves the capture before starting the PTY. The background

@@ -37065,7 +37065,7 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   line-height: 1.5;
   word-break: break-word;
 }
-.mc-sidebar-drag-strip { width: 428px !important; }
+.mc-sidebar-drag-strip { width: 459px !important; }
 .top-header {
   height: 72px !important;
   min-height: 72px !important;
@@ -39031,11 +39031,11 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
    exposes 1201-1800 CSS px, keep the reference three-column desktop shell
    instead of mixing an 84px outer shell with a 112px rail. */
 @media (min-width: 1201px) and (max-width: 1800px) {
-  .mc-sidebar-drag-strip { width: 428px !important; }
+  .mc-sidebar-drag-strip { width: 459px !important; }
   .office-agent-shell,
-  .sidebar { width: 428px !important; min-width: 428px !important; }
+  .sidebar { width: 459px !important; min-width: 459px !important; }
   .mc-nav-rail { width: 112px !important; min-width: 112px !important; }
-  .mc-sidebar-shell { display: flex !important; width: 308px !important; min-width: 308px !important; }
+  .mc-sidebar-shell { display: flex !important; width: 339px !important; min-width: 339px !important; }
 }
 
 /* Flex descendants must be allowed to shrink into the remaining main panel;
@@ -39165,9 +39165,9 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   .mc-sidebar-drag-strip,
   #App > .sidebar,
   .office-agent-shell {
-    width: 428px !important;
-    min-width: 428px !important;
-    flex: 0 0 428px !important;
+    width: 459px !important;
+    min-width: 459px !important;
+    flex: 0 0 459px !important;
   }
   #App > .sidebar > .mc-nav-rail,
   .office-agent-shell > .mc-nav-rail,
@@ -39179,9 +39179,9 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   }
   .mc-sidebar-shell {
     display: flex !important;
-    width: 308px !important;
-    min-width: 308px !important;
-    flex: 0 0 308px !important;
+    width: 339px !important;
+    min-width: 339px !important;
+    flex: 0 0 339px !important;
   }
 }
 
@@ -39281,9 +39281,9 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   .mc-sidebar-drag-strip,
   #App > .sidebar,
   .office-agent-shell {
-    width: 428px !important;
-    min-width: 428px !important;
-    flex: 0 0 428px !important;
+    width: 459px !important;
+    min-width: 459px !important;
+    flex: 0 0 459px !important;
   }
   #App > .sidebar > .mc-nav-rail,
   .office-agent-shell > .mc-nav-rail,
@@ -39295,9 +39295,9 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   }
   .mc-sidebar-shell {
     display: flex !important;
-    width: 308px !important;
-    min-width: 308px !important;
-    flex: 0 0 308px !important;
+    width: 339px !important;
+    min-width: 339px !important;
+    flex: 0 0 339px !important;
   }
 }
 @media (max-width: 900px) {
@@ -40544,7 +40544,7 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 
 
 /* Task monitor layout: only the primary rail is needed outside the assistant.
-   The desktop assistant geometry below intentionally reserves a 308px task
+   The desktop assistant geometry below intentionally reserves a 339px task
    pane, but that pane is not part of the backend task monitor. */
 #App[data-nav-tab]:not([data-nav-tab='ai']) > .mc-sidebar-drag-strip,
 #App[data-nav-tab]:not([data-nav-tab='ai']) > .office-agent-shell {
@@ -51738,14 +51738,14 @@ textarea.file-companion-queue-edit-input:focus-visible {
   #App[data-nav-tab='ai'] > .mc-sidebar-drag-strip,
   #App[data-nav-tab='ai'] > .office-agent-shell,
   #App[data-nav-tab='ai'] > .sidebar {
-    width: var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 308px) + 8px)) !important;
-    min-width: var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 308px) + 8px)) !important;
-    flex: 0 0 var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 308px) + 8px)) !important;
+    width: var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 339px) + 8px)) !important;
+    min-width: var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 339px) + 8px)) !important;
+    flex: 0 0 var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 339px) + 8px)) !important;
   }
   #App[data-nav-tab='ai'] .mc-sidebar-shell {
-    width: var(--mc-task-pane-width, 308px) !important;
-    min-width: var(--mc-task-pane-width, 308px) !important;
-    flex: 0 0 var(--mc-task-pane-width, 308px) !important;
+    width: var(--mc-task-pane-width, 339px) !important;
+    min-width: var(--mc-task-pane-width, 339px) !important;
+    flex: 0 0 var(--mc-task-pane-width, 339px) !important;
     min-height: 0 !important;
     height: 100%;
     overflow: hidden;
@@ -51787,9 +51787,9 @@ textarea.file-companion-queue-edit-input:focus-visible {
   #App[data-nav-tab='ai'] > .mc-sidebar-drag-strip,
   #App[data-nav-tab='ai'] > .office-agent-shell,
   #App[data-nav-tab='ai'] > .sidebar {
-    width: var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 308px) + 8px)) !important;
-    min-width: var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 308px) + 8px)) !important;
-    flex: 0 0 var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 308px) + 8px)) !important;
+    width: var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 339px) + 8px)) !important;
+    min-width: var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 339px) + 8px)) !important;
+    flex: 0 0 var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 339px) + 8px)) !important;
   }
   #App[data-nav-tab='ai'] .mc-nav-rail {
     width: 84px !important;
@@ -51799,9 +51799,9 @@ textarea.file-companion-queue-edit-input:focus-visible {
   }
   #App[data-nav-tab='ai'] .mc-sidebar-shell {
     display: flex !important;
-    width: var(--mc-task-pane-width, 308px) !important;
-    min-width: var(--mc-task-pane-width, 308px) !important;
-    flex: 0 0 var(--mc-task-pane-width, 308px) !important;
+    width: var(--mc-task-pane-width, 339px) !important;
+    min-width: var(--mc-task-pane-width, 339px) !important;
+    flex: 0 0 var(--mc-task-pane-width, 339px) !important;
     min-height: 0 !important;
     height: 100%;
     overflow: hidden;

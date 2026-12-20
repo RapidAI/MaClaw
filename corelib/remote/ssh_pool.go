@@ -1,7 +1,10 @@
 package remote
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -241,7 +244,7 @@ func sshPoolKey(cfg SSHHostConfig) string {
 		policy = "|known-hosts=" + knownHostsPath
 	}
 	if len(cfg.JumpHosts) == 0 {
-		return base + policy
+		return withCredentialFingerprint(base+policy, cfg)
 	}
 	// Close(hostID) matches the public ID plus "|". Jump identity stays after
 	// that policy segment so a direct session and a jumped session do not share
@@ -253,7 +256,84 @@ func sshPoolKey(cfg SSHHostConfig) string {
 		}
 		jumps.WriteString(hop.SSHHostID())
 	}
-	return base + policy + "|jump=" + jumps.String()
+	return withCredentialFingerprint(base+policy+"|jump="+jumps.String(), cfg)
+}
+
+// withCredentialFingerprint appends the credential identity to a pool key
+// when the config carries credential material. The fingerprint is a hash,
+// so the key never carries a password or passphrase in clear.
+func withCredentialFingerprint(key string, cfg SSHHostConfig) string {
+	if fingerprint := sshCredentialFingerprint(cfg); fingerprint != "" {
+		return key + "|cred=" + fingerprint
+	}
+	return key
+}
+
+// JumpHostsCarryCredentials reports whether any jump hop carries credential
+// material of its own.
+func (cfg SSHHostConfig) JumpHostsCarryCredentials() bool {
+	for _, hop := range cfg.JumpHosts {
+		if hop.Password != "" || hop.Passphrase != "" || hop.KeyPath != "" ||
+			len(hop.IdentityFiles) > 0 || len(hop.CertificateFiles) > 0 || hop.PreferAgent {
+			return true
+		}
+	}
+	return false
+}
+
+// sshCredentialFingerprint identifies the credential material a connection
+// was authenticated with, as a hash — never the credential itself. A
+// caller that supplies a password, key, passphrase, or identity file must
+// get a connection authenticated with exactly that material: handing it a
+// pooled client authenticated by another caller's credential would report
+// success for a password the server never saw, and every later fresh dial
+// would fail with an authentication error that looks like a server
+// problem. Callers that supply no credential material keep the empty
+// fingerprint and share one entry, as before: nothing of theirs is being
+// bypassed. AuthMethod alone is not material — Defaults derives it from
+// the material — but it is hashed too, so two callers who supply the same
+// material under different methods still get separate connections.
+func sshCredentialFingerprint(cfg SSHHostConfig) string {
+	if cfg.Password == "" && cfg.Passphrase == "" && cfg.KeyPath == "" &&
+		len(cfg.IdentityFiles) == 0 && len(cfg.CertificateFiles) == 0 && !cfg.PreferAgent &&
+		!cfg.JumpHostsCarryCredentials() {
+		return ""
+	}
+	h := sha256.New()
+	write := func(s string) {
+		_, _ = io.WriteString(h, s)
+		_, _ = io.WriteString(h, "\x00")
+	}
+	write(cfg.AuthMethod)
+	write(cfg.Password)
+	write(cfg.Passphrase)
+	write(cfg.KeyPath)
+	for _, path := range cfg.IdentityFiles {
+		write(path)
+	}
+	for _, path := range cfg.CertificateFiles {
+		write(path)
+	}
+	if cfg.PreferAgent {
+		write("prefer-agent")
+	}
+	for _, hop := range cfg.JumpHosts {
+		write("jump:" + hop.SSHHostID())
+		write(hop.AuthMethod)
+		write(hop.Password)
+		write(hop.Passphrase)
+		write(hop.KeyPath)
+		for _, path := range hop.IdentityFiles {
+			write(path)
+		}
+		for _, path := range hop.CertificateFiles {
+			write(path)
+		}
+		if hop.PreferAgent {
+			write("prefer-agent")
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 // Close closes all pooled connections for a public user@host:port ID,

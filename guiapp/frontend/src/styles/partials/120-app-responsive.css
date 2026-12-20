@@ -447,14 +447,14 @@
   #App[data-nav-tab='ai'] > .mc-sidebar-drag-strip,
   #App[data-nav-tab='ai'] > .office-agent-shell,
   #App[data-nav-tab='ai'] > .sidebar {
-    width: var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 308px) + 8px)) !important;
-    min-width: var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 308px) + 8px)) !important;
-    flex: 0 0 var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 308px) + 8px)) !important;
+    width: var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 339px) + 8px)) !important;
+    min-width: var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 339px) + 8px)) !important;
+    flex: 0 0 var(--mc-sidebar-shell-width, calc(112px + var(--mc-task-pane-width, 339px) + 8px)) !important;
   }
   #App[data-nav-tab='ai'] .mc-sidebar-shell {
-    width: var(--mc-task-pane-width, 308px) !important;
-    min-width: var(--mc-task-pane-width, 308px) !important;
-    flex: 0 0 var(--mc-task-pane-width, 308px) !important;
+    width: var(--mc-task-pane-width, 339px) !important;
+    min-width: var(--mc-task-pane-width, 339px) !important;
+    flex: 0 0 var(--mc-task-pane-width, 339px) !important;
     min-height: 0 !important;
     height: 100%;
     overflow: hidden;
@@ -496,9 +496,9 @@
   #App[data-nav-tab='ai'] > .mc-sidebar-drag-strip,
   #App[data-nav-tab='ai'] > .office-agent-shell,
   #App[data-nav-tab='ai'] > .sidebar {
-    width: var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 308px) + 8px)) !important;
-    min-width: var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 308px) + 8px)) !important;
-    flex: 0 0 var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 308px) + 8px)) !important;
+    width: var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 339px) + 8px)) !important;
+    min-width: var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 339px) + 8px)) !important;
+    flex: 0 0 var(--mc-sidebar-shell-width, calc(84px + var(--mc-task-pane-width, 339px) + 8px)) !important;
   }
   #App[data-nav-tab='ai'] .mc-nav-rail {
     width: 84px !important;
@@ -508,9 +508,9 @@
   }
   #App[data-nav-tab='ai'] .mc-sidebar-shell {
     display: flex !important;
-    width: var(--mc-task-pane-width, 308px) !important;
-    min-width: var(--mc-task-pane-width, 308px) !important;
-    flex: 0 0 var(--mc-task-pane-width, 308px) !important;
+    width: var(--mc-task-pane-width, 339px) !important;
+    min-width: var(--mc-task-pane-width, 339px) !important;
+    flex: 0 0 var(--mc-task-pane-width, 339px) !important;
     min-height: 0 !important;
     height: 100%;
     overflow: hidden;

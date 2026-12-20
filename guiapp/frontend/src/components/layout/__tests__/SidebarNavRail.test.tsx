@@ -26,6 +26,14 @@ vi.mock('../../../../wailsjs/runtime', () => ({
     EventsOn: vi.fn().mockReturnValue(() => {}),
 }));
 
+// The real capture opens getUserMedia; jsdom has no mediaDevices and the
+// loud no-mediaDevices fatal (2026-12-20) would disarm mid-test. The capture
+// module is the dedicated skydiveRailButton suite's subject; here it is a
+// noop so the toggle/aria contract can be tested on its own.
+vi.mock('../../ai/skydivePartialClock', () => ({
+    startSkydivePartialCapture: vi.fn(() => () => {}),
+}));
+
 import { SidebarNavRail } from '../SidebarNavRail';
 import { acknowledgeRailMiddleFocus, peekPendingRailMiddleFocus, railMiddleFocus, resetRailMiddleFocusForTests } from '../railMiddleFocus';
 import { publishBotAccess } from '../../bots/botOpenGate';
@@ -1340,10 +1348,11 @@ describe('SidebarNavRail flyout highlight', () => {
     it('paints flyout items with the rail primary wash instead of the office violet highlight', () => {
         const css = readFileSync(join(process.cwd(), 'src/App.css'), 'utf8');
         const start = css.indexOf('Rail flyout menus');
-        // Block ends where the flyout section ends; the old 308px shell-width
-        // anchor was removed with the sidebar-width dead-rule cleanup.
-        const end = css.indexOf('.mc-sidebar-drag-strip { width: 428px', start);
+        // Block ends where the flyout section ends; the shell-width anchor is
+        // 112px rail + 339px task pane + 8px gap (widened 10% 2026-12-20).
+        const end = css.indexOf('.mc-sidebar-drag-strip { width: 459px', start);
         expect(start).toBeGreaterThan(-1);
+        expect(end).toBeGreaterThan(start);
         const block = css.slice(start, end);
         expect(block).toContain('.spm-menu > .spm-item:hover');
         expect(block).toContain('appearance: none');
