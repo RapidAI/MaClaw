@@ -251,7 +251,9 @@ func onlineHelpGlobalView(ctx context.Context, system store.SystemSettingsReposi
 		}
 		mirrorReady = syncState.MirrorReady
 		lastRevision = syncState.LastSuccessRevision
-		lastSyncAt = ""
+		// The sync state carries no timestamp, so keep the tenant-derived
+		// last_sync_at: blanking it would erase the only "when" on the
+		// status line the first time a sync state is saved.
 	}
 
 	view := map[string]any{

@@ -327,6 +327,27 @@ func TestOnlineHelpGlobalSyncPendingSettlesAndNormalGetDoesNotProbe(t *testing.T
 	}
 }
 
+func TestOnlineHelpGlobalViewKeepsLastSyncAtWithSyncState(t *testing.T) {
+	// The global sync state carries no timestamp; the view must keep the
+	// tenant-derived last_sync_at instead of blanking it once a sync
+	// state is saved.
+	settings := &testSystemSettingsRepo{}
+	tenants := helpTenantList{items: []*store.Tenant{{ID: "tenant-a"}}}
+	scoped := scopedSystemSettingsForTenant("tenant-a", settings)
+	tenant := onlineHelpSettings{LastSyncAt: "2026-12-20T08:00:00Z"}
+	tenant.touch(onlineHelpTouchLastSyncAt)
+	if err := saveOnlineHelpSettings(context.Background(), scoped, &tenant); err != nil {
+		t.Fatalf("seed tenant settings: %v", err)
+	}
+	if err := saveOnlineHelpGlobalSyncState(context.Background(), settings, onlineHelpGlobalSyncState{Initialized: true}); err != nil {
+		t.Fatalf("seed sync state: %v", err)
+	}
+	rr := doGlobalAdminJSON(t, GetOnlineHelpGlobalAdminHandler(settings, tenants), http.MethodGet, "/api/admin/online-help", nil)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"last_sync_at":"2026-12-20T08:00:00Z"`) {
+		t.Fatalf("global view lost last_sync_at: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestOnlineHelpGlobalSyncFailureKeepsPublishedRevision(t *testing.T) {
 	settings := &testSystemSettingsRepo{}
 	fake, srv := newHelpFake(t, false)
