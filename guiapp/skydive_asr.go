@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 )
@@ -12,6 +13,11 @@ import (
 // skydivePartialReqSeq remembers the newest partial transcription request id.
 // A slower, older request must never overwrite the newer transcript.
 var skydivePartialReqSeq atomic.Int64
+
+// skydiveEarlyReqSeq is the independent sequence for A3 early recognition.
+// It must not share skydivePartialReqSeq: an early request superseding a
+// periodic partial (or vice versa) would discard the other path's result.
+var skydiveEarlyReqSeq atomic.Int64
 
 // skydiveTranscribeWAVFn is the ASR seam behind SkydiveTranscribePCM. Tests
 // replace it to observe the PCM->WAV conversion without loading a model.
