@@ -8,6 +8,7 @@ import {
     type SkydiveStatusPayload,
 } from '../layout/skydiveStatus';
 import { appendSkydiveWaveLevel, SkydiveWaveform } from '../layout/SkydiveWaveform';
+import { SkydiveMark } from '../layout/SidebarNavIcons';
 
 const WAVE_LEVEL_MIN_INTERVAL_MS = 80;
 
@@ -44,19 +45,36 @@ export default function SkydiveWorkWindow() {
     const [caption, setCaption] = useState('');
     const [levels, setLevels] = useState<number[]>([]);
     const lastLevelAtRef = useRef(0);
+    const lastStatusSeqRef = useRef(-1);
+    const lastUtteranceRef = useRef('');
     const phase = skydive.phase;
     const pressed = phase === 'on' || phase === 'acting';
 
     const applyStatus = useCallback((payload: unknown) => {
         if (!payload || typeof payload !== 'object') return;
         const status = payload as SkydiveStatusPayload;
+        // The reducer already ignores an older seq for the phase state; the
+        // transcript seeding below must obey the same order or the initial
+        // `SkydiveStatus()` fetch (or a replayed event) could overwrite a
+        // fresher `skydive:partial` with a stale sentence.
+        const seq = typeof status.seq === 'number' && Number.isFinite(status.seq) ? status.seq : null;
+        if (seq !== null && seq <= lastStatusSeqRef.current) return;
+        if (seq !== null) lastStatusSeqRef.current = seq;
         setSkydive(prev => reduceSkydiveStatus(prev, status));
-        // A status that carries the freshest heard text seeds the line —
-        // the card mounts mid-listening and must not start blank. Only a
-        // listening status seeds it: an off-status would repaint a stale
-        // sentence from the previous session for one frame.
-        const utterance = typeof status.utterance === 'string' ? status.utterance.trim() : '';
-        if (utterance && status.phase === 'on') setPartial(utterance);
+        // The freshest heard text from the status seeds the line — the
+        // card mounts mid-listening and must not start blank. A listening
+        // status that empties the utterance clears the transcript AND the
+        // caption: cancel-mark / pause reset the sentence in the pipeline
+        // and bump the status, and the merged interface keeps the old rail
+        // panel's cancel-mark behaviour (was cleared there by
+        // onPartial('')/onCancelMark). An off-status never seeds: it would
+        // repaint a stale sentence from the previous session for one frame.
+        if (status.phase === 'on' && typeof status.utterance === 'string') {
+            const nextUtterance = status.utterance.trim();
+            setPartial(nextUtterance);
+            if (!nextUtterance && lastUtteranceRef.current) setCaption('');
+            lastUtteranceRef.current = nextUtterance;
+        }
     }, []);
 
     useEffect(() => {
@@ -71,7 +89,11 @@ export default function SkydiveWorkWindow() {
             const cancelPartial = EventsOn('skydive:partial', (payload: unknown) => {
                 if (!payload || typeof payload !== 'object') return;
                 const text = (payload as { text?: unknown }).text;
-                if (typeof text === 'string' && text.trim()) setPartial(text.trim());
+                if (typeof text === 'string' && text.trim()) {
+                    const next = text.trim();
+                    setPartial(next);
+                    lastUtteranceRef.current = next;
+                }
             });
             if (typeof cancelPartial === 'function') offPartial = cancelPartial;
             const cancelLevels = EventsOn('skydive:levels', (rms: unknown) => {
@@ -124,6 +146,7 @@ export default function SkydiveWorkWindow() {
         <div className="skydive-work" data-state={phase}>
             <div className="skydive-panel skydive-work__card" data-testid="skydive-work-card" tabIndex={-1}>
                 <header className="skydive-panel__head">
+                    <span className="skydive-panel__mark" aria-hidden="true"><SkydiveMark size={20} /></span>
                     <span className="skydive-panel__name">Skydive</span>
                     <span className="skydive-panel__chip" data-state={phase}>{copy.chip}</span>
                 </header>

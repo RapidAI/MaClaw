@@ -180,7 +180,6 @@ func skydiveResetMemoryLocked() {
 	skydiveRT.escalated = false
 	skydiveRT.noEffectSigs = map[string]int{}
 	skydiveRT.noEffectStreak = 0
-	skydiveRT.localNoEffectStreak = 0
 	skydiveRT.lastNoEffect = false
 }
 

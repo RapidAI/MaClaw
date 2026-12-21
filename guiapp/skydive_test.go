@@ -34,6 +34,8 @@ func withSkydiveArmHooks(t *testing.T) string {
 	prevObserve := skydiveObserveForWake
 	prevObserveRect := skydiveObserveForWakeRect
 	prevAsk := skydiveAskModel
+	prevAskWithRef := skydiveAskModelWithReference
+	prevAskBatch := skydiveAskModelBatch
 	prevAskText := skydiveAskTextModel
 	prevCheck := skydiveAskCheck
 	prevDispatch := skydiveToolDispatch
@@ -84,6 +86,8 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveObserveForWake = prevObserve
 		skydiveObserveForWakeRect = prevObserveRect
 		skydiveAskModel = prevAsk
+		skydiveAskModelWithReference = prevAskWithRef
+		skydiveAskModelBatch = prevAskBatch
 		skydiveAskTextModel = prevAskText
 		skydiveAskCheck = prevCheck
 		skydiveToolDispatch = prevDispatch
@@ -977,6 +981,9 @@ func TestSkydiveWakeObservesThenClicksOnce(t *testing.T) {
 	})
 
 	t.Setenv("MACLAW_VIEWER_REDUCER", "0")
+	// This test pins the JSON one-action contract; the DSL-on prompt is
+	// covered by TestSkydivePromptsFollowDSLSwitch.
+	t.Setenv("MACLAW_SKYDIVE_DSL", "off")
 	var events []string
 	var payloads []string
 	app := &App{ctx: context.Background(), testEmit: func(name string, data ...interface{}) {
@@ -1581,7 +1588,8 @@ func TestSkydiveHearPartialReplacesTheInFlightCall(t *testing.T) {
 			<-release
 			return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}, nil
 		}
-		if !strings.Contains(prompt, "computer_type") || !strings.Contains(user, "打开记事本") {
+		// The partial prompt forbids typing in both dialects: "不要 computer_type" (JSON) or "不要 type" (DSL).
+		if (!strings.Contains(prompt, "computer_type") && !strings.Contains(prompt, "不要 type")) || !strings.Contains(user, "打开记事本") {
 			mu.Lock()
 			askErr = prompt + " | " + user
 			mu.Unlock()

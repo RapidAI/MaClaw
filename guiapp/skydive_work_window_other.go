@@ -12,3 +12,8 @@ func init() {
 	skydiveHideWorkCard = func() {}
 	skydivePolishWorkCard = func(uintptr) {}
 }
+
+// skydiveWorkCardHWND is the Win32 helper that reads the card window's HWND
+// (skydive_work_window_windows.go). The shared test calls it on every
+// platform, so the stub reports 0 — "no card window" — off Windows.
+func skydiveWorkCardHWND() uintptr { return 0 }

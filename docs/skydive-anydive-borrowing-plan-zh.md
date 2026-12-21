@@ -468,7 +468,7 @@ AnyDive 值得借的不是模型能力，而是它在"人和代理共用一台�
 2. **降级层**：把超出 6 条的旧记录压成"更早做过：computer_scroll、computer_click …"的极简摘要（≤4 条），保留动作形状而不保留参数——参数里可能有用户文本。
 3. **不引入上游的 75 字原文摘要**：上游的摘要针对的是**模型对话轮次**（`pilot/memory.js` 存 30 轮全文），本地**没有这个对象**——本地存的是**结构化动作记录** + 一句用户语音原文（脱敏 + 截断）。本地已经存了"用户说了什么"，缺的只是"更早的动作压成什么形状"，而那个形状里不含参数原文，所以"更严"这条原则仍然成立（与 §10 的口径一致）。
 
-### A10 批处理动作协议（P2，需产品决策）
+### A10 批处理动作协议（P2，已按保守子集落地）
 
 **上游做法**。`app/pilot/dsl.js`：一次工具调用给一批（≤16 行）命令；**批尾必须落在 observe/inspect/display**；每批自动回一张新截图；提示词要求"batch predictable actions up to the next visual decision"。收益是模型往返次数下降。
 
@@ -510,11 +510,11 @@ AnyDive 值得借的不是模型能力，而是它在"人和代理共用一台�
 
 **确认通道必须写死**：工作卡片是**纯 HUD**——无边框置顶、`WS_EX_TRANSPARENT` 完全穿透、**不渲染任何交互控件**（AGENTS.md 的工作卡片契约），停止也只走语音短语或侧栏面板。所以确认交互只能是：
 - **语音短语**："确认/继续" 放行、"取消/算了" 撤销（复用既有停/取消短语表，新增一组确认词）；
-- **侧栏面板**（轨道浮层）上的按钮；
+- **侧栏面板**（轨道浮层）上的按钮（**未建**——落地只做语音短语通道，见 §5.3）；
 - 工作卡片**只负责显示**待确认文本与倒计时，走既有状态漏斗 `skydiveEmitStatusPayload` → `skydiveWorkWindowSyncStatus`，**不做点击承接**。
 - 超时默认**拒绝**（保守）。
 
-属产品决策：确认会打断语音流的流畅感。
+已按保守子集落地：语音短语确认、超时默认拒绝——确认会打断语音流的流畅感，故不做点击确认通道（侧栏按钮未建，见 §5.3）。
 
 ## 5. 改进计划
 
@@ -554,23 +554,23 @@ AnyDive 值得借的不是模型能力，而是它在"人和代理共用一台�
 | --- | --- | --- | --- | --- | --- |
 | B-1 | 起始帧参考（A5） | `skydive_wake.go`、`computer_use_vision.go` | `globalComputerUse.lastModelImage` + `skydiveRT.lastModelImageAt`（**复用既有图，不新增副本**） | `MACLAW_SKYDIVE_ONSET=off` | `guiapp/skydive_onset_test.go`（新） |
 | B-2 | 本地指令表（A6） | `skydive_phrases.go`、`skydive_partial.go`、`skydive_wake.go` | `SkydiveFinishUtterance`（句尾）/ `SkydiveHearPartial`（partial）短语处理之后 | `MACLAW_SKYDIVE_LOCALCMD=off` | `guiapp/skydive_localcmd_test.go`（新） |
-| B-3 | 诊断面板 + 指标 + 脱敏（A7） | `frontend/src/components/skydive/`（新）、`skydive_memory.go`、`skydive_asr.go` | `App.SkydiveReportVoiceMetric`（走窗内绑定，**不改 `App.js`**）+ `skydiveDiagEntry` 扩字段 | `MACLAW_SKYDIVE_METRICS=off` | `guiapp/skydive_diagnostics_test.go`（新）+ 前端 `__tests__/`（新） |
+| B-3 | 诊断面板 + 指标 + 脱敏（A7） | `frontend/src/components/skydive/`（新）、`skydive_memory.go`、`skydive_asr.go` | `App.SkydiveReportVoiceMetric`（路线甲：手工同步 `App.js`/`App.d.ts` + `go run scripts/check_wails_bindings.go`）+ `skydiveDiagEntry` 扩字段 | `MACLAW_SKYDIVE_METRICS=off` | `guiapp/skydive_diagnostics_test.go`（新）+ 前端 `__tests__/`（新） |
 | B-4 | 片段合并窗（A8） | `skydivePartialClock.ts` | `endpointPending` → **可撤销待定窗口**（与 A3 的提前识别共用状态机）+ `endpointSource` 标记（`rms` / `vad`） | `MACLAW_SKYDIVE_MERGE=off`（**Go 侧读 env**，经 `SkydivePartialConfig` 的 `merge_ms` 下发） | 前端 `__tests__/skydivePartialClock*.test.ts`（改现有） |
 | B-5 | 记忆降级 + 目标句进 prompt（A9） | `skydive_memory.go`、`skydive_partial.go` | `skydiveRT.goal`（跨句保持）+ `skydiveRecentBeatsPrompt` 降级层 | `MACLAW_SKYDIVE_GOAL=off` | `guiapp/skydive_memory_test.go`（新） |
 
-### 5.3 Phase C（P2，需产品决策后再开工）
+### 5.3 Phase C（P2，已按保守子集落地）
 
-A10 批处理、A11 行式 DSL、A12 执行模式分级、A13 窗口命中测试、A14 语音输入确认分级。这五项都会改动**已经写进测试的既有不变式**（一拍一动作、解析格式、白名单形状、重复签名守卫），开工前须先确认产品口径。
+A10 批处理、A11 行式 DSL、A12 执行模式分级、A13 窗口命中测试、A14 语音输入确认分级。这五项都会改动**已经写进测试的既有不变式**（一拍一动作、解析格式、白名单形状、重复签名守卫），落地时按保守子集执行：批量只批不需要新观察的连续动作、DSL 默认开但 JSON 路径保留、A12 只做 env 两档阈值、A13 只在“已知不同根”时拒、A14 只做 voice 源分级且确认通道仅语音短语（侧栏按钮未建）。
 
 > 第 5 版补齐（§0 验收项 3 要求每个 Phase 给出接缝名、测试点、环境变量回滚开关）：
 
 | 项 | 接缝 / 新增 | 回滚开关 | 测试（新建） |
 | --- | --- | --- | --- |
-| A10 批处理 | `skydiveParseAction`（`skydive_wake.go:522`）扩为多动作解析 + `beat.actions >= 1` 闸门放宽（**不变式变更**） | `MACLAW_SKYDIVE_BATCH=off` | `guiapp/skydive_batch_test.go` |
-| A11 行式 DSL | `skydiveParseAction` 同处替换为行式协议 | `MACLAW_SKYDIVE_DSL=off` | `guiapp/skydive_dsl_test.go` |
+| A10 批处理 | `skydiveParseActions`（`skydive_dsl.go`）多动作解析 + `skydiveCommitBatch`（`skydive_batch.go`）逐条过提交闸门，一拍一动作仅对可批动作放宽（**不变式变更**） | `MACLAW_SKYDIVE_BATCH=off` | `guiapp/skydive_batch_test.go` |
+| A11 行式 DSL | `skydiveParseActions` 行首分发 + `skydiveParseRowDSL`（`skydive_dsl.go`），JSON 单对象/数组路径保留 | `MACLAW_SKYDIVE_DSL=off` | `guiapp/skydive_dsl_test.go` |
 | A12 执行模式分级 | A1 的阈值表（模式 → 阈值），**环境变量预设两档**（`MACLAW_SKYDIVE_TAKEOVER_MODE=autonomous\|sensitive`），不新增 Go 配置字段 | `MACLAW_SKYDIVE_TAKEOVER_MODE` | `guiapp/skydive_takeover_test.go`（扩） |
 | A13 窗口命中测试 | `skydiveWindowAtPoint`（`WindowFromPoint`+`GetAncestor`，可照抄 `guiapp/frontend_click_echo_windows.go:44`） | `MACLAW_SKYDIVE_SCOPE=off` | `guiapp/skydive_scope_test.go` |
-| A14 语音输入确认分级 | voice 源提交闸门加 deny/confirm 分级；**确认通道 = 语音短语 + 侧栏按钮**（工作卡片只读） | `MACLAW_SKYDIVE_CONFIRM=off` | `guiapp/skydive_confirm_test.go` |
+| A14 语音输入确认分级 | voice 源提交闸门加 deny/confirm 分级；**确认通道仅语音短语**（工作卡片只读；侧栏按钮未建） | `MACLAW_SKYDIVE_CONFIRM=off` | `guiapp/skydive_confirm_test.go` |
 
 ## 6. 指标与验收门
 

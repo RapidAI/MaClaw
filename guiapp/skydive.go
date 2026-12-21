@@ -297,14 +297,13 @@ type skydiveRuntime struct {
 	// A2 effect check: observeRound counts model-initiated observations
 	// only (skydiveMarkWakeObserved). No-effect marks live until the
 	// next round; a successful commit bumps observeGen, never this.
-	observeRound        uint64
-	noEffectSigs        map[string]int
-	noEffectStreak      int
-	localNoEffectStreak int
-	lastNoEffect        bool
-	pointerBaseX        int
-	pointerBaseY        int
-	pointerBaseSet      bool
+	observeRound   uint64
+	noEffectSigs   map[string]int
+	noEffectStreak int
+	lastNoEffect   bool
+	pointerBaseX   int
+	pointerBaseY   int
+	pointerBaseSet bool
 
 	// cancelSeq counts control cancellations (cancel-mark phrase, soft pause,
 	// disarm). A decision snapshots it when it starts; worker paths check the

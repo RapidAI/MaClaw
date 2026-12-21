@@ -52,12 +52,12 @@ var (
 	skydiveWorkPolishedOnce bool
 )
 
-// Capture/input seam, mirroring skydiveHideCircle: nativeScreenshot
-// photographs topmost windows, so a visible work card would feed its own
-// pixels into the model's screen observation — and a topmost card would
-// INTERCEPT the physical clicks Skydive dispatches. Default no-ops keep
-// non-Windows builds and tests honest; the Windows impl wires the
-// synchronous ShowWindow pair.
+// Capture seam, mirroring skydiveHideCircle: nativeScreenshot photographs
+// topmost windows, so a visible work card would feed its own pixels into
+// the model's screen observation. (The card is click-through — WS_EX_TRANSPARENT
+// in skydive_work_window_windows.go — so it never intercepts the physical
+// clicks Skydive dispatches.) Default no-ops keep non-Windows builds and
+// tests honest; the Windows impl wires the synchronous ShowWindow pair.
 var (
 	skydiveShowWorkCard   = func() {}
 	skydiveHideWorkCard   = func() {}
@@ -421,9 +421,10 @@ func skydiveWatchMainWindowForWorkCard(win *application.WebviewWindow) {
 	win.OnWindowEvent(events.Common.WindowDidResize, recenter)
 }
 
-// skydiveHideWorkCardForScreenWork hides the card around a screenshot or a
-// physical input dispatch when it is visible, remembering that fact so the
-// restore cannot resurrect a card the operator already stopped.
+// skydiveHideWorkCardForScreenWork hides the card around a screen capture
+// when it is visible, remembering that fact so the restore cannot resurrect
+// a card the operator already stopped. (Only the capture exclusion calls
+// this now: the click-through card cannot intercept physical input.)
 func skydiveHideWorkCardForScreenWork() {
 	skydiveWorkMu.Lock()
 	shown := skydiveWorkCardShown
@@ -434,7 +435,7 @@ func skydiveHideWorkCardForScreenWork() {
 }
 
 // skydiveRestoreWorkCardAfterScreenWork puts the card back after the
-// screenshot or dispatch.
+// capture.
 func skydiveRestoreWorkCardAfterScreenWork() {
 	skydiveWorkMu.Lock()
 	shown := skydiveWorkCardShown

@@ -19,10 +19,9 @@ import (
 // observeGen would erase it before the next beat could see it.
 const (
 	skydiveEffectDefaultThreshold = 2.0
-	skydiveEffectFrameBudget       = 150 * time.Millisecond
-	skydiveEffectTotalBudget       = 300 * time.Millisecond
-	skydiveEffectDisarmStreak      = 2
-	skydiveEffectLocalHintStreak   = 3
+	skydiveEffectFrameBudget      = 150 * time.Millisecond
+	skydiveEffectTotalBudget      = 300 * time.Millisecond
+	skydiveEffectDisarmStreak     = 2
 )
 
 const (
@@ -123,12 +122,12 @@ func skydiveNoEffectBlocked(sig string, local bool) bool {
 // mirroring the accounting recheck in skydiveCommitLocked.
 func skydiveEffectRecord(beat *skydiveBeat, call skydiveToolCall, sig, verdict string) {
 	skydiveDiagRecord(skydiveDiagEntry{
-		Phase:     "effect",
-		Tool:      call.Tool,
-		Effect:    verdict,
-		LocalHit:  call.Local,
-		ResultOK:  true,
-		ArgHash:   skydiveArgHash(call.Args),
+		Phase:    "effect",
+		Tool:     call.Tool,
+		Effect:   verdict,
+		LocalHit: call.Local,
+		ResultOK: true,
+		ArgHash:  skydiveArgHash(call.Args),
 	})
 	skydiveRT.mu.Lock()
 	if beat != nil && beat.bound() && (!skydiveRT.armed || beat.epoch != skydiveRT.epoch) {
@@ -137,7 +136,6 @@ func skydiveEffectRecord(beat *skydiveBeat, call skydiveToolCall, sig, verdict s
 	}
 	if verdict == skydiveEffectChanged {
 		skydiveRT.noEffectStreak = 0
-		skydiveRT.localNoEffectStreak = 0
 		skydiveRT.lastNoEffect = false
 		skydiveRT.mu.Unlock()
 		return
@@ -147,7 +145,8 @@ func skydiveEffectRecord(beat *skydiveBeat, call skydiveToolCall, sig, verdict s
 		return
 	}
 	if call.Local {
-		skydiveRT.localNoEffectStreak++
+		// Local (user-issued) no-ops are legitimate; only the diagnostic
+		// entry above records them, with no streak or mark.
 		skydiveRT.mu.Unlock()
 		return
 	}

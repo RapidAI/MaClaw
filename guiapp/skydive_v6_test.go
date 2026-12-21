@@ -962,7 +962,9 @@ func TestSkydiveCaptionIsReadableAndClampsSay(t *testing.T) {
 		"voice":   skydiveVoicePrompt("打开设置"),
 		"partial": skydivePartialPrompt(),
 	} {
-		if !strings.Contains(prompt, "\"say\"") {
+		// JSON prompts advertise the "say" field; DSL prompts use the
+		// bare say verb (skydiveParseSay would keep literal quotes).
+		if !strings.Contains(prompt, "\"say\"") && !strings.Contains(prompt, "say 后面跟") {
 			t.Fatalf("%s prompt does not offer the optional say field", name)
 		}
 	}

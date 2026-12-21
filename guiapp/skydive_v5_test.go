@@ -764,7 +764,8 @@ func TestSkydiveWakePromptCarriesFreshUtteranceAndUntrustedObserve(t *testing.T)
 	if len(prompts) != 2 {
 		t.Fatalf("prompts=%d want 2", len(prompts))
 	}
-	if !strings.Contains(prompts[1], "不要 computer_type") {
+	// The partial prompt forbids typing in both dialects: "不要 computer_type" (JSON) or "不要 type" (DSL).
+	if !strings.Contains(prompts[1], "不要 computer_type") && !strings.Contains(prompts[1], "不要 type") {
 		t.Fatalf("partial prompt=%q", prompts[1])
 	}
 	if !strings.Contains(observes[1], "<untrusted-observe>") || !strings.Contains(observes[1], "再说一句") {

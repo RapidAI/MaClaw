@@ -109,6 +109,38 @@ describe('SkydiveWorkWindow', () => {
         }
     });
 
+    it('ignores a stale status for the transcript seed (seq gate)', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 5, armed: true, phase: 'on', utterance: '新的句子' });
+        });
+        expect(screen.getByTestId('skydive-work-partial').textContent).toContain('新的句子');
+        act(() => {
+            emit('skydive:status', { seq: 4, armed: true, phase: 'on', utterance: '旧句子' });
+        });
+        const partial = screen.getByTestId('skydive-work-partial').textContent ?? '';
+        expect(partial).toContain('新的句子');
+        expect(partial).not.toContain('旧句子');
+    });
+
+    it('clears transcript and caption when a listening status empties the utterance (cancel mark)', async () => {
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on' });
+            emit('skydive:partial', { text: '关闭这个窗口' });
+            emit('ai-assistant-token', { request_id: 'skydive-1', text: '正在点击关闭按钮' });
+        });
+        expect(screen.getByTestId('skydive-work-caption').textContent).toBe('正在点击关闭按钮');
+        act(() => {
+            emit('skydive:status', { seq: 3, armed: true, phase: 'on', utterance: '' });
+        });
+        const partial = screen.getByTestId('skydive-work-partial').textContent ?? '';
+        expect(partial).not.toContain('关闭这个窗口');
+        expect(screen.queryByTestId('skydive-work-caption')).toBeNull();
+    });
+
     it('switches to acting copy and clears the partial, keeping the caption', async () => {
         render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
         await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());

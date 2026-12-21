@@ -90,6 +90,27 @@ func TestSkydiveReferenceAttachedThroughCallModel(t *testing.T) {
 	}
 }
 
+// A test that stubs only the single-action seam must not fall through to
+// the reference seam when a fresh reference frame is available: the
+// reference seam's default issues a real model request.
+func TestSkydiveCallModelStubbedSeamWinsOverReference(t *testing.T) {
+	app := skydiveLocalArm(t)
+	skydiveTestSetLastModelImage(t, "prev-image")
+	skydiveNoteModelImageSent("prev-image")
+	var plainCalls atomic.Int64
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		plainCalls.Add(1)
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	beat := skydiveTestBeat(t, skydiveSourceVoice)
+	if _, err := skydiveCallModel(beat, context.Background(), app, skydiveSourceVoice, "prompt", "observed", "new-image", 100, 100); err != nil {
+		t.Fatal(err)
+	}
+	if plainCalls.Load() != 1 {
+		t.Fatalf("stubbed seam called %d times, want 1", plainCalls.Load())
+	}
+}
+
 func TestSkydiveReferenceDisabledByEnv(t *testing.T) {
 	t.Setenv("MACLAW_SKYDIVE_REFERENCE", "off")
 	app := skydiveLocalArm(t)

@@ -75,10 +75,6 @@ function statusHandler(): ((payload: unknown) => void) | undefined {
     return mockState.byName.get('skydive:status')?.[0];
 }
 
-function tokenHandler(): ((payload: unknown) => void) | undefined {
-    return mockState.byName.get('ai-assistant-token')?.[0];
-}
-
 beforeEach(() => {
     mockState.handlers.length = 0;
     mockState.byName.clear();
@@ -142,7 +138,6 @@ describe('SkydiveRailButton status subscription', () => {
     it('keeps one subscription in StrictMode and accepts only newer seq', async () => {
         const { unmount } = render(<StrictMode><SkydiveRailButton /></StrictMode>);
         expect(mockState.byName.get('skydive:status')?.length ?? 0).toBe(1);
-        expect(mockState.byName.get('ai-assistant-token')?.length ?? 0).toBe(1);
         const button = screen.getByTestId('sidebar-skydive-nav');
 
         act(() => {
@@ -174,40 +169,6 @@ describe('SkydiveRailButton status subscription', () => {
         unmount();
         expect(mockState.handlers.length).toBe(0);
         expect(mockState.byName.get('skydive:status')?.length ?? 0).toBe(0);
-        expect(mockState.byName.get('ai-assistant-token')?.length ?? 0).toBe(0);
-    });
-});
-
-describe('SkydiveRailButton action caption', () => {
-    it('shows skydive token captions and ignores ordinary assistant tokens', async () => {
-        const button = await armViaPanel();
-        act(() => {
-            tokenHandler()?.({ request_id: 'chat-1', text: '普通回答' });
-        });
-        expect(screen.queryByTestId('skydive-panel-caption')).toBeNull();
-
-        act(() => {
-            tokenHandler()?.({ request_id: 'skydive-42', text: '点击 保存' });
-        });
-        expect(screen.getByTestId('skydive-panel-caption').textContent).toBe('点击 保存');
-
-        act(() => {
-            statusHandler()?.({ seq: 2, armed: false, phase: 'off', reason: 'disarmed', pending_wake: false, session_key: 'sess-1' });
-        });
-        expect(screen.queryByTestId('skydive-panel-caption')).toBeNull();
-        expect(button.getAttribute('aria-pressed')).toBe('false');
-    });
-
-    it('clears the caption when a cancel-mark phrase is recognized', async () => {
-        await armViaPanel();
-        act(() => {
-            tokenHandler()?.({ request_id: 'skydive-42', text: '点击 保存' });
-        });
-        expect(screen.getByTestId('skydive-panel-caption').textContent).toBe('点击 保存');
-        act(() => {
-            mockState.lastOptions?.onCancelMark?.();
-        });
-        expect(screen.queryByTestId('skydive-panel-caption')).toBeNull();
     });
 });
 
@@ -262,22 +223,32 @@ describe('SkydiveRailButton consent panel', () => {
         await waitFor(() => expect(screen.queryByTestId('skydive-rail-panel')).toBeNull());
     });
 
-    it('keeps keyboard focus inside the panel across state swaps', async () => {
+    it('keeps keyboard focus inside the panel while arming, then hands over to the work card', async () => {
+        let resolveArm: (value: unknown) => void = () => {};
+        mockState.SkydiveArm.mockImplementation(() => new Promise(resolve => { resolveArm = resolve; }));
         render(<SkydiveRailButton />);
         fireEvent.click(screen.getByTestId('sidebar-skydive-nav'));
         const panel = await screen.findByTestId('skydive-rail-panel');
         // Open focus lands on the card.
         await waitFor(() => expect(document.activeElement).toBe(panel));
 
-        // 同意并开启 replaces the consent content; the focused button is
-        // removed, so the card must re-anchor focus onto itself.
+        // 同意并开启 replaces the consent content and the panel swaps to the
+        // arming state; the focused button is removed, so the card must
+        // re-anchor focus onto itself while the panel is still on screen.
         fireEvent.click(screen.getByRole('button', { name: '同意并开启' }));
         await waitFor(() => expect(mockState.SkydiveArm).toHaveBeenCalled());
         await waitFor(() => {
             const live = screen.getByTestId('skydive-rail-panel');
             expect(document.activeElement).toBe(live);
-            expect(live.getAttribute('data-state')).toBe('on');
+            expect(live.getAttribute('data-state')).toBe('arming');
         });
+
+        // Once the session starts working, the panel closes and the
+        // always-on-top work card window becomes the single working interface.
+        await act(async () => {
+            resolveArm({ seq: 1, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess-1' });
+        });
+        await waitFor(() => expect(screen.queryByTestId('skydive-rail-panel')).toBeNull());
     });
 
     it('a second rail click while armed stops Skydive and keeps the panel', async () => {
@@ -290,62 +261,58 @@ describe('SkydiveRailButton consent panel', () => {
         expect(screen.getByTestId('skydive-rail-panel')).toBeTruthy();
     });
 
-    it('shows the live partial transcript while listening and clears it on acting', async () => {
-        const button = await armViaPanel();
-        // The transcript area exists from the first listening moment, showing
-        // the ellipsis until a partial lands.
-        expect(screen.getByTestId('skydive-panel-partial').textContent).toContain('…');
-
-        act(() => {
-            mockState.lastOptions?.onPartial?.('打开天气');
-        });
-        const partial = screen.getByTestId('skydive-panel-partial');
-        expect(partial.textContent).toContain('你说的：');
-        expect(partial.textContent).toContain('打开天气');
-
+    it('closes the rail panel once Skydive starts working — the work card is the single interface', async () => {
+        // While arming, the panel is still open: it owns the consent/arm
+        // surface. Once the session is working, the always-on-top work card
+        // is the interface and the two must never show at once.
+        grantConsent();
+        render(<SkydiveRailButton />);
+        const button = screen.getByTestId('sidebar-skydive-nav');
+        fireEvent.click(button);
+        screen.getByTestId('skydive-rail-panel');
+        fireEvent.click(screen.getByRole('button', { name: '开启 Skydive' }));
+        await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
+        await waitFor(() => expect(screen.queryByTestId('skydive-rail-panel')).toBeNull());
+        // The capture is keyed on the working phase, not the panel: closing
+        // the panel never stops the microphone.
+        expect(mockState.startCapture).toHaveBeenCalledTimes(1);
+        // Acting keeps the panel closed — the card shows the acting state.
         act(() => {
             statusHandler()!({
                 seq: 2, armed: true, phase: 'acting', reason: '', pending_wake: false, session_key: 'sess-1',
             });
         });
-        expect(screen.getByTestId('skydive-panel-partial').textContent).not.toContain('打开天气');
-        expect(button.getAttribute('data-state')).toBe('acting');
-        expect(screen.getByRole('button', { name: '停止 Skydive' })).toBeTruthy();
+        expect(screen.queryByTestId('skydive-rail-panel')).toBeNull();
     });
 
-    it('drives the waveform from mic loudness and keeps history across acting', async () => {
+    it('broadcasts mic levels for the work card and keeps the capture across acting', async () => {
         const button = await armViaPanel();
-        // Baseline before any audio: every bar sits at the floor height.
-        const bars = () => document.querySelectorAll<HTMLElement>('.skydive-wave__bar');
-        expect(bars().length).toBe(36);
-        const firstHeight = bars()[bars().length - 1].style.height;
-        expect(firstHeight).toBe('14%');
+        expect(screen.queryByTestId('skydive-rail-panel')).toBeNull();
 
         act(() => {
             mockState.lastOptions?.onLevel?.(0.5);
         });
-        expect(bars()[bars().length - 1].style.height).toBe('100%');
-        expect(bars()[bars().length - 2].style.height).toBe('14%');
-        // The work-card window draws its own trace from this broadcast: it
-        // owns no microphone, the main window's capture is the one source.
+        // The work-card window owns no microphone — the main window's capture
+        // is the one source, and it reaches the card on this broadcast.
         expect(mockState.EventsEmit).toHaveBeenCalledWith('skydive:levels', 0.5);
 
-        // The waveform survives the on→acting transition (mic stays open).
+        // The mic stays open across on→acting: same capture, no restart.
         act(() => {
             statusHandler()!({
                 seq: 2, armed: true, phase: 'acting', reason: '', pending_wake: false, session_key: 'sess-1',
             });
         });
         expect(button.getAttribute('data-state')).toBe('acting');
-        expect(bars()[bars().length - 1].style.height).toBe('100%');
+        expect(mockState.startCapture).toHaveBeenCalledTimes(1);
+        expect(mockState.captureCleanup).not.toHaveBeenCalled();
 
-        // Stopping resets the trace.
+        // Stopping closes the capture.
         act(() => {
             statusHandler()!({
                 seq: 3, armed: false, phase: 'off', reason: 'disarmed', pending_wake: false, session_key: 'sess-1',
             });
         });
-        expect(screen.queryByTestId('skydive-panel-partial')).toBeNull();
+        expect(mockState.captureCleanup).toHaveBeenCalledTimes(1);
     });
 });
 

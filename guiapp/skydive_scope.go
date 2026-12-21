@@ -17,13 +17,50 @@ func skydiveScopeEnabled() bool {
 	return !strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_SCOPE")), "off")
 }
 
-func skydiveCallPoint(call skydiveToolCall) (int, int, bool) {
-	x, okX := skydivePointInt(call.Args["x"])
-	y, okY := skydivePointInt(call.Args["y"])
+// skydiveResolveRefPoint resolves a ref to its screen point from the
+// current observation. ResolveClickRef already returns screen
+// coordinates; a stale or unknown ref reports ok=false and the scope
+// check treats it as unknown (dispatch refuses it with the same
+// stale_ref error).
+var skydiveResolveRefPoint = func(ref string) (int, int, bool) {
+	sess := cuSession()
+	if sess == nil {
+		return 0, 0, false
+	}
+	x, y, _, err := sess.ResolveClickRef(ref)
+	if err != nil {
+		return 0, 0, false
+	}
+	return x, y, true
+}
+
+func skydiveNumericPoint(args map[string]interface{}, kx, ky string) (int, int, bool) {
+	x, okX := skydivePointInt(args[kx])
+	y, okY := skydivePointInt(args[ky])
 	if !okX || !okY {
 		return 0, 0, false
 	}
 	return x, y, true
+}
+
+// skydiveCallPoint returns the screen point a call will land on:
+// numeric x/y first, then a ref resolved from the observation, then a
+// drag's start point. Anything else reports ok=false (unknown).
+func skydiveCallPoint(call skydiveToolCall) (int, int, bool) {
+	if x, y, ok := skydiveNumericPoint(call.Args, "x", "y"); ok {
+		return x, y, true
+	}
+	if ref, _ := call.Args["ref"].(string); strings.TrimSpace(ref) != "" {
+		if x, y, ok := skydiveResolveRefPoint(ref); ok {
+			return x, y, true
+		}
+	}
+	if call.Tool == "computer_drag" {
+		if x, y, ok := skydiveNumericPoint(call.Args, "x1", "y1"); ok {
+			return x, y, true
+		}
+	}
+	return 0, 0, false
 }
 
 func skydivePointInt(v interface{}) (int, bool) {

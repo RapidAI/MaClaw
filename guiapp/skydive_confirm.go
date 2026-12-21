@@ -10,7 +10,8 @@ import (
 // denied outright; Enter / delete keys are parked until the operator
 // confirms by voice. The work card is a read-only HUD, so confirmation
 // travels only by voice phrase ("确认" / "继续" release, "取消" / "算了"
-// cancel) and by the sidebar panel; an expired park defaults to deny.
+// cancel); no sidebar or card click channel was built. An expired park
+// defaults to deny.
 // MACLAW_SKYDIVE_CONFIRM=off restores ungraded voice commits.
 
 const skydiveConfirmWindow = 10 * time.Second

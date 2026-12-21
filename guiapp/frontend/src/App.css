@@ -37038,7 +37038,23 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   overflow-y: hidden;
   padding: 12px 14px;
   gap: 8px;
-  box-shadow: 0 8px 28px -6px rgba(15, 23, 42, 0.35);
+  /* The card floats on top of whatever app the operator is driving — a white
+     spreadsheet, a dark terminal, the workbench itself — so its edge must
+     read against ANY background: the hairline --theme-border vanishes on
+     white, so the rim mixes the theme ink into the border, backed by an
+     outer ring and a deep shadow. */
+  border: 1.5px solid color-mix(in srgb, var(--theme-text-primary) 26%, var(--theme-border));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--theme-text-primary) 8%, transparent),
+    0 16px 40px -12px rgba(15, 23, 42, 0.45),
+    0 4px 12px -4px rgba(15, 23, 42, 0.2);
+}
+/* Mirror the in-window rail panel's palette: the light theme gives it the
+   muted surface (the app's paper look), the dark theme keeps --theme-surface
+   from .skydive-panel. Keep both surfaces identical so the merged interface
+   keeps one colour language in either theme. */
+[data-ai-theme='light'] .skydive-work__card {
+  background: var(--theme-surface-muted);
 }
 /* The card is a click-through HUD (WS_EX_TRANSPARENT on the window): it
    renders no interactive controls, so the hint teaches the two stop

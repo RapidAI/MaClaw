@@ -1,7 +1,9 @@
 package guiapp
 
 import (
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/computeruse"
 )
@@ -157,6 +159,35 @@ func TestSkydiveEffectPromptFact(t *testing.T) {
 	}
 	if prompt := skydiveRecentBeatsPrompt(); !containsRune(prompt, 0x4E0A) || len([]rune(prompt)) > skydiveRecentBeatsPromptRunes {
 		t.Fatalf("prompt fact missing or over budget: %q", prompt)
+	}
+}
+
+// A capture slower than the per-frame budget must yield an unknown
+// verdict: no no-effect mark, no disarm. The fake clock advances past
+// skydiveEffectFrameBudget on every read, so both captures miss.
+func TestSkydiveEffectCaptureOverBudgetIsUnknown(t *testing.T) {
+	setFrames := skydiveEffectTestHarness(t)
+	setFrames(100, 100) // would be "unchanged" within budget
+	beat := skydiveTestBeat(t, skydiveSourceWake)
+	prevNow := skydiveNowFn
+	t.Cleanup(func() { skydiveNowFn = prevNow })
+	var mu sync.Mutex
+	now := time.Now()
+	skydiveNowFn = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		now = now.Add(200 * time.Millisecond)
+		return now
+	}
+	call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}
+	if _, ok := skydiveCommitAction(beat, call); !ok {
+		t.Fatal("over-budget dispatch refused")
+	}
+	if skydiveNoEffectBlocked(skydiveActionSig(call), false) {
+		t.Fatal("over-budget capture must yield unknown, not an unchanged mark")
+	}
+	if armed, _ := skydiveRuntimeSnapshot(); !armed {
+		t.Fatal("over-budget capture must not disarm")
 	}
 }
 

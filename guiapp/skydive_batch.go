@@ -1,0 +1,126 @@
+package guiapp
+
+import (
+	"context"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+)
+
+// A10: batching. A model reply may carry several actions, but only a run
+// of actions that needs no fresh observation may commit as a batch:
+// consecutive scrolls, repeated keys and type continuations. Clicks,
+// focus and drags are observation boundaries and end the batch. Every
+// action still goes through skydiveCommitAction, so the takeover, scope,
+// confirm, repeat and effect gates all apply per action. This relaxes the
+// one-action-per-beat invariant explicitly, and only for batchable calls
+// on a beat the batch seam produced; MACLAW_SKYDIVE_BATCH=off restores
+// one action per beat.
+func skydiveBatchEnabled() bool {
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_BATCH")), "off")
+}
+
+func skydiveBatchMax() int {
+	if raw := strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_BATCH_MAX")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 4
+}
+
+// skydiveBatchable reports whether a call needs no fresh observation and
+// may follow another action in the same beat.
+func skydiveBatchable(call skydiveToolCall) bool {
+	switch call.Tool {
+	case "computer_scroll", "computer_key", "computer_type":
+		return true
+	}
+	return false
+}
+
+// skydiveCommitBatch commits a batch in order and stops at the first
+// failure or observation boundary. It returns how many actions committed
+// and whether the first one committed.
+func skydiveCommitBatch(beat *skydiveBeat, calls []skydiveToolCall) (committed int, firstOK bool) {
+	if len(calls) == 0 {
+		return 0, false
+	}
+	if !skydiveBatchEnabled() || len(calls) == 1 {
+		_, firstOK = skydiveCommitAction(beat, calls[0])
+		if firstOK {
+			return 1, true
+		}
+		return 0, false
+	}
+	if beat != nil {
+		beat.batch = true
+	}
+	limit := skydiveBatchMax()
+	for i, call := range calls {
+		if i > 0 && !skydiveBatchable(call) {
+			break
+		}
+		if i >= limit {
+			break
+		}
+		if _, ok := skydiveCommitAction(beat, call); !ok {
+			if i == 0 {
+				return 0, false
+			}
+			break
+		}
+		// A successful foreground commit bumps the observation
+		// generation; re-sync the beat so the next batchable action,
+		// decided from the same observation, is not refused as stale.
+		// Epoch, actor and pause checks still apply per action.
+		if beat != nil {
+			beat.observeGen = skydiveCurrentObserveGen()
+		}
+		if i == 0 {
+			firstOK = true
+		}
+		committed++
+	}
+	return committed, firstOK
+}
+
+// skydiveAskModelBatchRequest is the production batch request behind the
+// batch seam. It parses with skydiveParseActions, so a JSON array or row
+// DSL reply both produce a batch, while a single object yields one call.
+func skydiveAskModelBatchRequest(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int, reference string) ([]skydiveToolCall, error) {
+	resp, err := skydiveRequestModelRaw(ctx, a, prompt, observeText, image, visionW, visionH, reference)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		return nil, errSkydiveEmptyResponse
+	}
+	return skydiveParseActions(resp.Content), nil
+}
+
+var skydiveAskModelBatchProd = func(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int, reference string) ([]skydiveToolCall, error) {
+	return skydiveAskModelBatchRequest(ctx, a, prompt, observeText, image, visionW, visionH, reference)
+}
+
+var skydiveAskModelBatch = skydiveAskModelBatchProd
+
+// skydiveSingleSeamReplaced reports whether a test has replaced the
+// single-action seam. Func values are not comparable with !=, so
+// compare code pointers. CallModel uses the batch seam in production
+// and falls back to the single seam when a test has stubbed it, so the
+// existing single-action stubs keep driving the beats.
+// skydiveWithReferenceReplaced reports whether a test has replaced the
+// reference seam. CallModel prefers it when a fresh reference frame is
+// available, unless only the single-action seam was stubbed, whose
+// default would otherwise be bypassed by a real model request.
+func skydiveWithReferenceReplaced() bool {
+	return skydiveAskModelWithReference != nil &&
+		reflect.ValueOf(skydiveAskModelWithReference).Pointer() != reflect.ValueOf(skydiveAskModelWithReferenceProd).Pointer()
+}
+
+func skydiveSingleSeamReplaced() bool {
+	return skydiveAskModel != nil &&
+		reflect.ValueOf(skydiveAskModel).Pointer() != reflect.ValueOf(skydiveAskModelProd).Pointer()
+}

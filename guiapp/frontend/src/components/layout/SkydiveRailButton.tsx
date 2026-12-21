@@ -6,7 +6,6 @@ import { startSkydivePartialCapture } from '../ai/skydivePartialClock';
 import { setSkydiveHoldsMicrophone, voiceInputBusy } from '../ai/useVoiceInput';
 import { SkydiveMark } from './SidebarNavIcons';
 import { SkydiveDiagnosticsPanel } from '../skydive/SkydiveDiagnosticsPanel';
-import { appendSkydiveWaveLevel, SkydiveWaveform } from './SkydiveWaveform';
 import { Z } from '../ui/zIndex';
 import { SIDEBAR_NAV_RAIL_WIDTH } from './sidebarLayout';
 import {
@@ -101,9 +100,6 @@ export function SkydiveRailButton() {
     // BEHIND the operated app for the whole session — so the reason a session
     // stopped by itself must survive here until the panel is read.
     const [lastError, setLastError] = useState('');
-    const [partial, setPartial] = useState('');
-    const [caption, setCaption] = useState('');
-    const [levels, setLevels] = useState<number[]>([]);
     const [pending, setPending] = useState<'' | 'arm' | 'disarm'>('');
     const lastLevelAtRef = useRef(0);
     const phase = skydive.phase;
@@ -144,46 +140,19 @@ export function SkydiveRailButton() {
         };
     }, [applyStatus]);
 
-    // Action captions and check bubbles arrive as skydive-prefixed assistant
-    // tokens. Only those tokens feed the subtitle line; ordinary chat tokens
-    // are ignored.
+    // The pending direction clears the moment a real status lands. The
+    // working-state visuals (waveform, transcript, caption, stop hint) live
+    // solely in the work-card window — the rail panel closes the moment the
+    // session starts working (see the effect below) and owns only the
+    // idle / consent / arming / error surfaces.
     useEffect(() => {
-        let off: (() => void) | undefined;
-        if (typeof EventsOn === 'function') {
-            const cancel = EventsOn('ai-assistant-token', (payload: unknown) => {
-                if (!payload || typeof payload !== 'object') return;
-                const ev = payload as { request_id?: string; text?: string };
-                if (typeof ev.request_id !== 'string' || !ev.request_id.startsWith('skydive-')) return;
-                const text = typeof ev.text === 'string' ? ev.text.trim() : '';
-                if (text) setCaption(text);
-            });
-            if (typeof cancel === 'function') off = cancel;
-        }
-        return () => {
-            off?.();
-        };
-    }, []);
-
-    // The live transcript belongs to the listening phase only: entering
-    // acting or stopping wipes the stale sentence. The pending direction
-    // clears the moment a real status lands. The action caption survives
-    // on→acting (the decision runs while acting) and clears when Skydive
-    // stops. The waveform history survives on→acting→on (the mic stays open)
-    // and resets whenever Skydive stops.
-    useEffect(() => {
-        if (phase !== 'on') setPartial('');
         if (phase !== 'arming') setPending('');
-        if (phase !== 'on' && phase !== 'acting') {
-            setLevels([]);
-            setCaption('');
-        }
     }, [phase]);
 
     const handleLevel = useCallback((rms: number) => {
         const now = Date.now();
         if (now - lastLevelAtRef.current < WAVE_LEVEL_MIN_INTERVAL_MS) return;
         lastLevelAtRef.current = now;
-        setLevels(prev => appendSkydiveWaveLevel(prev, rms));
         // The work-card window has no microphone of its own — the main
         // window owns the capture — so it draws its trace from this
         // broadcast on the same event bus.
@@ -203,8 +172,6 @@ export function SkydiveRailButton() {
     useEffect(() => {
         if (!active) return;
         return startSkydivePartialCapture({
-            onPartial: (text) => setPartial(text),
-            onCancelMark: () => setCaption(''),
             onLevel: handleLevel,
             onError: (err) => {
                 const msg = errorText(err, 'Skydive 没能识别这句话');
@@ -217,6 +184,11 @@ export function SkydiveRailButton() {
                 const msg = errorText(err, '麦克风不可用，Skydive 已关闭');
                 setToast(msg);
                 setLastError(msg);
+                // The panel auto-closed when the session started working; an
+                // unexpected stop must bring the reason back into the main
+                // window (the persistent strip lives in the panel, and the
+                // beside-the-rail toast is transient).
+                setPanelOpen(true);
                 const report = typeof SkydiveMicFailed === 'function'
                     ? SkydiveMicFailed
                     : (typeof SkydiveDisarm === 'function' ? SkydiveDisarm : null);
@@ -228,6 +200,18 @@ export function SkydiveRailButton() {
             },
         });
     }, [active, applyStatus]);
+
+    // The floating work card is the single working interface: it stays
+    // frontmost over the target app's window, so the rail panel — which
+    // shows the same waveform, transcript and caption — hands the screen
+    // over and closes the moment Skydive starts working. The rail button
+    // itself stays as the one-click stop; errors still surface via the
+    // beside-the-rail toast while the panel is closed. The capture above
+    // is keyed on `active`, not on the panel, so closing it never stops
+    // the microphone.
+    useEffect(() => {
+        if (pressed) setPanelOpen(false);
+    }, [pressed]);
 
     useEffect(() => {
         return () => {
@@ -372,9 +356,6 @@ export function SkydiveRailButton() {
         }
         setToast('');
         setLastError('');
-        setPartial('');
-        setCaption('');
-        setLevels([]);
         setPending('arm');
         setSkydive(prev => ({ ...prev, phase: 'arming', armed: false }));
         if (typeof IsASRReady === 'function') {
@@ -471,7 +452,7 @@ export function SkydiveRailButton() {
                 data-state={phase}
                 aria-label="Skydive"
                 aria-pressed={pressed}
-                aria-expanded={panelOpen}
+                aria-expanded={panelOpen && !pressed}
                 aria-controls="skydive-rail-panel"
                 aria-busy={phase === 'arming' || undefined}
                 title={title}
@@ -480,7 +461,7 @@ export function SkydiveRailButton() {
                 <span className="sidebar-icon"><span className="bot-nav-icon-badge"><SkydiveMark /></span></span>
                 <span className="bot-nav-label">Skydive</span>
             </button>
-            {panelOpen && (
+            {panelOpen && !pressed && (
                 <div
                     ref={panelRef}
                     id="skydive-rail-panel"
@@ -522,27 +503,7 @@ export function SkydiveRailButton() {
                     ) : (
                         <>
                             <div className="skydive-panel__stage" data-state={phase}>
-                                {pressed ? (
-                                    <>
-                                        <SkydiveWaveform levels={levels} />
-                                        <p
-                                            className="skydive-panel__partial"
-                                            data-testid="skydive-panel-partial"
-                                            data-state={phase}
-                                        >
-                                            {phase === 'on' && <span className="skydive-panel__partial-label">你说的：</span>}
-                                            {phase === 'on' ? (partial || '…') : copy.desc}
-                                        </p>
-                                        {caption && (
-                                            <p
-                                                className="skydive-panel__caption"
-                                                data-testid="skydive-panel-caption"
-                                            >
-                                                {caption}
-                                            </p>
-                                        )}
-                                    </>
-                                ) : phase === 'arming' ? (
+                                {phase === 'arming' ? (
                                     <div className="skydive-panel__loading">
                                         <span className="skydive-panel__spinner" aria-hidden="true" />
                                         {copy.desc}
@@ -554,34 +515,25 @@ export function SkydiveRailButton() {
                                     </div>
                                 )}
                             </div>
-                            {phase === 'on' && <p className="skydive-panel__hint">{copy.desc}</p>}
-                            {!pressed && (
-                                <ul className="skydive-panel__features">
-                                    <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelMicIcon /></span>说出指令即可，不用打字</li>
-                                    <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelWindowIcon /></span>读取前台画面与窗口文本，交给你的模型服务</li>
-                                    <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelShieldIcon /></span>密码和付款不会代填</li>
-                                </ul>
-                            )}
+                            <ul className="skydive-panel__features">
+                                <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelMicIcon /></span>说出指令即可，不用打字</li>
+                                <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelWindowIcon /></span>读取前台画面与窗口文本，交给你的模型服务</li>
+                                <li><span className="skydive-panel__feature-icon" aria-hidden="true"><PanelShieldIcon /></span>密码和付款不会代填</li>
+                            </ul>
                             <div className="skydive-panel__actions">
-                                {pressed ? (
-                                    <button type="button" className="skydive-panel__btn skydive-panel__btn--stop skydive-panel__btn--block" onClick={() => void disarm()}>停止 Skydive</button>
-                                ) : (
-                                    <button type="button" className="skydive-panel__btn skydive-panel__btn--primary skydive-panel__btn--block" disabled={primaryBusy} onClick={() => void arm()}>
-                                        {primaryBusy ? (pending === 'disarm' ? '停止中…' : '开启中…') : '开启 Skydive'}
-                                    </button>
-                                )}
+                                <button type="button" className="skydive-panel__btn skydive-panel__btn--primary skydive-panel__btn--block" disabled={primaryBusy} onClick={() => void arm()}>
+                                    {primaryBusy ? (pending === 'disarm' ? '停止中…' : '开启中…') : '开启 Skydive'}
+                                </button>
                             </div>
-                            {!pressed && (
-                                <p className="skydive-panel__foot">
-                                    <span className="skydive-panel__foot-icon" aria-hidden="true"><PanelLockIcon /></span>
-                                    画面与窗口文本只发给你配置的模型服务
-                                </p>
-                            )}
+                            <p className="skydive-panel__foot">
+                                <span className="skydive-panel__foot-icon" aria-hidden="true"><PanelLockIcon /></span>
+                                画面与窗口文本只发给你配置的模型服务
+                            </p>
                         </>
                     )}
                     <SkydiveDiagnosticsPanel />
                     {renderError()}
-                    {!pressed && phase !== 'arming' && lastError && (
+                    {phase !== 'arming' && lastError && (
                         <div role="alert" className="skydive-panel__error" data-testid="skydive-panel-last-error">
                             {lastError}
                         </div>
