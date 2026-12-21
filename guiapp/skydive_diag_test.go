@@ -247,7 +247,16 @@ func TestSkydiveDiagTimingOffSkipsFreshFrame(t *testing.T) {
 }
 
 func TestSkydiveDiagnosticsExposesConfirmMs(t *testing.T) {
+	// Advance the clock 30ms on every read so the after-capture takes a
+	// measurable ConfirmMs (same technique as the over-budget test).
 	setFrames := skydiveEffectTestHarness(t)
+	// Installed after the harness: withSkydiveArmHooks replaces
+	// skydiveNowFn with its own frozen clock.
+	prevNow := skydiveNowFn
+	t.Cleanup(func() { skydiveNowFn = prevNow })
+	var mu sync.Mutex
+	now := time.Now()
+	skydiveNowFn = func() time.Time { mu.Lock(); defer mu.Unlock(); now = now.Add(30 * time.Millisecond); return now }
 	setFrames(100, 130)
 	beat := skydiveTestBeat(t, skydiveSourceWake)
 	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
