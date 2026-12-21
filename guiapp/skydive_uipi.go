@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/computeruse"
 	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
 )
 
@@ -33,45 +34,71 @@ func skydiveUIPIToolGated(tool string) bool {
 }
 
 // skydiveUIPICheckPoint resolves the physical point a call will inject
-// at, reusing the same mapping the handlers apply (ref resolution, then
-// vision and capture mapping). Without a point the caller falls back to
-// checking the foreground window.
+// at, mirroring each handler's own resolution order (ref first, then pixel
+// mapping, with the handler's pixel-click policy gates). Without a point
+// the caller falls back to checking the foreground window.
 func skydiveUIPICheckPoint(call skydiveToolCall) (int, int, bool) {
 	sess := cuSession()
 	if sess == nil {
 		return 0, 0, false
 	}
 	switch call.Tool {
-	case "computer_click", "computer_drag":
+	case "computer_click":
 		if ref := guiStrArg(call.Args, "ref", ""); ref != "" {
-			if x, y, _, err := sess.ResolveClickRef(ref); err == nil {
-				return x, y, true
-			}
+			return skydiveUIPIRefPoint(sess, ref)
+		}
+		return skydiveUIPIPixelPoint(sess, call.Args, "x", "y")
+	case "computer_drag":
+		// The injection starts at the from end (cuResolveDragPoint).
+		if ref := guiStrArg(call.Args, "from_ref", ""); ref != "" {
+			return skydiveUIPIRefPoint(sess, ref)
+		}
+		if !sess.AllowPixelClick() {
 			return 0, 0, false
 		}
-		xKey, yKey := "x", "y"
-		if call.Tool == "computer_drag" {
-			xKey, yKey = "x1", "y1"
-		}
-		if !cuHasArg(call.Args, xKey) || !cuHasArg(call.Args, yKey) {
-			return 0, 0, false
-		}
-		x := guiIntArg(call.Args, xKey, 0)
-		y := guiIntArg(call.Args, yKey, 0)
-		x, y = sess.MapVisionClick(x, y)
-		x, y = sess.MapCaptureClick(x, y)
-		return x, y, true
+		return skydiveUIPIPixelPoint(sess, call.Args, "from_x", "from_y")
 	case "computer_scroll":
-		if !cuHasArg(call.Args, "x") || !cuHasArg(call.Args, "y") {
-			return 0, 0, false
+		if ref := guiStrArg(call.Args, "ref", ""); ref != "" {
+			return skydiveUIPIRefPoint(sess, ref)
 		}
-		x := guiIntArg(call.Args, "x", 0)
-		y := guiIntArg(call.Args, "y", 0)
-		x, y = sess.MapVisionClick(x, y)
-		x, y = sess.MapCaptureClick(x, y)
-		return x, y, true
+		if sess.AllowPixelClick() {
+			return skydiveUIPIPixelPoint(sess, call.Args, "x", "y")
+		}
+		// Handler fallback: the center of the last observe, capture-mapped
+		// only.
+		if last := sess.LastObserve(); last != nil && last.Meta.Width > 0 {
+			x, y := last.Meta.Width/2, last.Meta.Height/2
+			x, y = sess.MapCaptureClick(x, y)
+			return x, y, true
+		}
+		return 0, 0, false
+	case "computer_select", "computer_scroll_into_view":
+		// Ref-only handlers; an unresolvable ref falls back.
+		if ref := guiStrArg(call.Args, "ref", ""); ref != "" {
+			return skydiveUIPIRefPoint(sess, ref)
+		}
+		return 0, 0, false
 	}
 	return 0, 0, false
+}
+
+func skydiveUIPIRefPoint(sess *computeruse.Session, ref string) (int, int, bool) {
+	x, y, _, err := sess.ResolveClickRef(ref)
+	if err != nil {
+		return 0, 0, false
+	}
+	return x, y, true
+}
+
+func skydiveUIPIPixelPoint(sess *computeruse.Session, args map[string]interface{}, xKey, yKey string) (int, int, bool) {
+	if !cuHasArg(args, xKey) || !cuHasArg(args, yKey) {
+		return 0, 0, false
+	}
+	x := guiIntArg(args, xKey, 0)
+	y := guiIntArg(args, yKey, 0)
+	x, y = sess.MapVisionClick(x, y)
+	x, y = sess.MapCaptureClick(x, y)
+	return x, y, true
 }
 
 // skydiveUIPICheck runs the integrity probe for one call. The probe's
@@ -89,7 +116,7 @@ func skydiveUIPICheck(call skydiveToolCall) (bool, string) {
 // skydiveUIPINotifyBlocked surfaces a readable refusal to the operator.
 // The diagnostic ring never carries the probe's human-readable text; this
 // toast is the only place it appears.
-func skydiveUIPINotifyBlocked(tool, human string) {
+func skydiveUIPINotifyBlocked(human string) {
 	a := skydiveCurrentApp()
 	if a == nil {
 		return

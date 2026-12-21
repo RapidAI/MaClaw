@@ -107,11 +107,11 @@ func skydiveWatchCleanupPrompt(items []string, say string) string {
 	return b.String()
 }
 
-// skydiveWatchCleanupResult is the parsed cleanup answer.
+// skydiveWatchCleanupResult is the parsed cleanup answer. Only the
+// resolved items drive the write-back; the remaining/keep fields the
+// prompt also asks for are advisory and intentionally not carried here.
 type skydiveWatchCleanupResult struct {
-	Resolved  []string
-	Remaining []string
-	KeepWatch bool
+	Resolved []string
 }
 
 // parseSkydiveWatchCleanup parses a cleanup answer with its own alias
@@ -139,22 +139,6 @@ func parseSkydiveWatchCleanup(raw string) (skydiveWatchCleanupResult, bool) {
 			break
 		}
 	}
-	for _, key := range []string{"remaining_active_watches", "remaining", "active_watches"} {
-		if list, ok := payload[key].([]any); ok {
-			for _, v := range list {
-				if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
-					out.Remaining = append(out.Remaining, s)
-				}
-			}
-			break
-		}
-	}
-	for _, key := range []string{"should_keep_watching", "keep_watching"} {
-		if b, ok := payload[key].(bool); ok {
-			out.KeepWatch = b
-			break
-		}
-	}
 	return out, true
 }
 
@@ -168,7 +152,7 @@ func parseSkydiveWatchCleanup(raw string) (skydiveWatchCleanupResult, bool) {
 // disarm/stop take only skydiveRT.mu and cancel the actor ctx, and the
 // write-back is guarded by the still-current check, mirroring
 // skydiveAskCheck.
-func skydiveWatchCleanup(a *App, beat *skydiveBeat, call skydiveToolCall, observed, image string, visionW, visionH int) {
+func skydiveWatchCleanup(a *App, beat *skydiveBeat, call skydiveToolCall) {
 	if !skydiveWatchCleanupEnabled() || beat == nil || strings.TrimSpace(call.Say) == "" {
 		return
 	}
@@ -187,7 +171,9 @@ func skydiveWatchCleanup(a *App, beat *skydiveBeat, call skydiveToolCall, observ
 		ctx = context.Background()
 	}
 	prompt := skydiveWatchCleanupPrompt(before, strings.TrimSpace(call.Say))
-	raw, _, err := skydiveAskTextModel(ctx, a, prompt, skydiveUntrustedObserve(observed), image, visionW, visionH)
+	// The cleanup prompt needs only the items and the say; no screen text
+	// or screenshot is sent on this text-only call.
+	raw, _, err := skydiveAskTextModel(ctx, a, prompt, "", "", 0, 0)
 	if err != nil {
 		if skydiveCallFailureCounts(parent, beat, err) {
 			skydiveDiagRecord(skydiveDiagEntry{Phase: "watch_cleanup", Reason: "error", CheckVerdict: "error", WatchItemsBefore: len(before), WatchItemsAfter: len(before)})

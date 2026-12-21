@@ -3,6 +3,9 @@ package guiapp
 import (
 	"sync/atomic"
 	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/computeruse"
+	"github.com/RapidAI/CodeClaw/corelib/taskengine"
 )
 
 func skydiveUIPIStubProbe(t *testing.T, allowed bool) *atomic.Int64 {
@@ -112,6 +115,55 @@ func TestSkydiveUIPICheckSurfacesHumanReason(t *testing.T) {
 	allowed, human := skydiveUIPICheck(skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": "hi"}})
 	if allowed || human != "notepad.exe (High)" {
 		t.Fatalf("check: allowed=%v human=%q, want false/\"notepad.exe (High)\"", allowed, human)
+	}
+}
+
+func TestSkydiveUIPICheckPointRefForms(t *testing.T) {
+	skydiveV6Arm(t)
+	// One marked element becomes ref e1; every ref-only or ref-first
+	// gated verb must resolve through it instead of falling back to
+	// the foreground window.
+	cuSession().CommitObserve(computeruse.ScreenMeta{Width: 100, Height: 100, ScaleFactor: 1}, nil, []taskengine.UIElement{
+		{Type: "button", Name: "OK", BBox: [4]int{10, 10, 20, 20}, Interactable: true},
+	}, nil, "")
+	var lastHasPoint bool
+	orig := skydiveUIPIPrecheck
+	skydiveUIPIPrecheck = func(_, _ int, hasPoint bool) (bool, string) {
+		lastHasPoint = hasPoint
+		return true, ""
+	}
+	t.Cleanup(func() { skydiveUIPIPrecheck = orig })
+	for _, call := range []skydiveToolCall{
+		{Tool: "computer_select", Args: map[string]interface{}{"ref": "e1"}},
+		{Tool: "computer_scroll_into_view", Args: map[string]interface{}{"ref": "e1"}},
+		{Tool: "computer_scroll", Args: map[string]interface{}{"ref": "e1", "delta_y": 3}},
+		{Tool: "computer_drag", Args: map[string]interface{}{"from_ref": "e1", "to_ref": "e1"}},
+		{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}},
+	} {
+		if allowed, _ := skydiveUIPICheck(call); !allowed || !lastHasPoint {
+			t.Errorf("%s ref form: allowed=%v hasPoint=%v, want true/true", call.Tool, allowed, lastHasPoint)
+		}
+	}
+	// An unresolvable ref has no point and falls back.
+	skydiveUIPICheck(skydiveToolCall{Tool: "computer_select", Args: map[string]interface{}{"ref": "e9"}})
+	if lastHasPoint {
+		t.Error("unresolvable ref: hasPoint=true, want fallback (false)")
+	}
+}
+
+func TestSkydiveUIPINoopStreakUntouchedByBlock(t *testing.T) {
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}})
+	skydiveUIPIStubProbe(t, false)
+	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+	skydiveRT.mu.Lock()
+	skydiveRT.noopStreak = 2
+	skydiveRT.mu.Unlock()
+	skydiveRunWake(app)
+	skydiveRT.mu.Lock()
+	defer skydiveRT.mu.Unlock()
+	if skydiveRT.noopStreak != 2 {
+		t.Fatalf("noopStreak=%d after UIPI-blocked wake, want unchanged 2", skydiveRT.noopStreak)
 	}
 }
 

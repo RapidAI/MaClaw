@@ -806,7 +806,7 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 	// closed reason instead of a phantom success.
 	if allowed, human := skydiveUIPICheck(call); !allowed {
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "uipi_precheck", Reason: skydiveReasonUIPIBlocked, Tool: call.Tool})
-		skydiveUIPINotifyBlocked(call.Tool, human)
+		skydiveUIPINotifyBlocked(human)
 		return "", false, false, skydiveReasonUIPIBlocked
 	}
 	// Register the key codes this action presses so the human-input probe
@@ -1545,7 +1545,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 			})
 		}
 		// M2: a say-carrying commit may have fulfilled a watch item.
-		skydiveWatchCleanup(a, beat, call, observed, image, visionW, visionH)
+		skydiveWatchCleanup(a, beat, call)
 	} else if !blocked {
 		// A UIPI refusal is an environment fact, not a no-op beat: it
 		// must not advance the noop streak toward backoff.

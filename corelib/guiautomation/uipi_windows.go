@@ -79,15 +79,19 @@ func CheckUIPIAllowed(px, py int, hasPoint bool) (bool, string) {
 	}
 	var targets []uintptr
 	if hasPoint {
-		h := uipiWindowFromPoint(px, py)
-		if h != 0 {
+		if h := uipiWindowFromPoint(px, py); h != 0 {
 			targets = append(targets, h)
 			if root := uipiGetAncestor(h, uipiGA_ROOT); root != 0 && root != h {
 				targets = append(targets, root)
 			}
 		}
-	} else if h := uipiGetForegroundWindow(); h != 0 {
-		targets = append(targets, h)
+	}
+	// No window under the point (or no point at all): fall back to the
+	// foreground window instead of allowing blind.
+	if len(targets) == 0 {
+		if h := uipiGetForegroundWindow(); h != 0 {
+			targets = append(targets, h)
+		}
 	}
 	if len(targets) == 0 {
 		return true, ""
@@ -141,13 +145,16 @@ func uipiTokenIntegrity(process uintptr) (uint32, error) {
 	if ok == 0 {
 		return 0, fmt.Errorf("GetTokenInformation sizing failed")
 	}
+	if bufLen == 0 {
+		return 0, fmt.Errorf("GetTokenInformation returned zero length")
+	}
 	buf := make([]byte, bufLen)
 	ok, _, _ = uipiProcGetTokenInformation.Call(token, uintptr(uipiTokenIntegrityLevel), uintptr(unsafe.Pointer(&buf[0])), uintptr(bufLen), uintptr(unsafe.Pointer(&bufLen)))
 	if ok == 0 {
 		return 0, fmt.Errorf("GetTokenInformation failed")
 	}
 	label := (*uipiTokenMandatoryLabel)(unsafe.Pointer(&buf[0]))
-	if label.Sid == nil || label.Sid.SubAuthorityCount == 0 {
+	if label.Sid == nil || label.Sid.SubAuthorityCount == 0 || label.Sid.SubAuthorityCount > uint8(len(label.Sid.SubAuthority)) {
 		return 0, fmt.Errorf("token integrity label has no SID")
 	}
 	return label.Sid.SubAuthority[label.Sid.SubAuthorityCount-1], nil

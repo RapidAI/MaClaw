@@ -2,9 +2,11 @@ package guiapp
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // skydiveWatchArm stubs the observe and single-action model seams, arms
@@ -237,11 +239,65 @@ func TestSkydiveWatchCleanupSkipsNoSay(t *testing.T) {
 
 func TestSkydiveParseWatchCleanupAliases(t *testing.T) {
 	result, ok := parseSkydiveWatchCleanup(`{"resolved":["a"],"remaining":["b"],"keep_watching":false}`)
-	if !ok || len(result.Resolved) != 1 || result.Resolved[0] != "a" || len(result.Remaining) != 1 || result.Remaining[0] != "b" || result.KeepWatch {
+	if !ok || len(result.Resolved) != 1 || result.Resolved[0] != "a" {
 		t.Fatalf("alias parse: result=%+v ok=%v", result, ok)
 	}
 	if _, ok := parseSkydiveWatchCleanup("garbage"); ok {
 		t.Fatal("garbage parsed as cleanup answer")
+	}
+}
+
+func TestSkydiveWatchCleanupSendsNoObserved(t *testing.T) {
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Say: "下载完成了"})
+	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+	var gotObserved, gotImage string
+	var gotW, gotH int
+	prevCheck := skydiveAskTextModel
+	t.Cleanup(func() { skydiveAskTextModel = prevCheck })
+	skydiveAskTextModel = func(_ context.Context, _ *App, _, observed, image string, w, h int) (string, bool, error) {
+		gotObserved, gotImage, gotW, gotH = observed, image, w, h
+		return `{"resolved_items":[]}`, false, nil
+	}
+	skydiveRT.mu.Lock()
+	skydiveRT.watchItems = []string{"盯着下载进度"}
+	skydiveRT.mu.Unlock()
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app)
+	if gotObserved != "" || gotImage != "" || gotW != 0 || gotH != 0 {
+		t.Fatalf("cleanup received observed=%q image=%q %dx%d, want none", gotObserved, gotImage, gotW, gotH)
+	}
+}
+
+func TestSkydiveWatchCleanupModelErrorKeepsList(t *testing.T) {
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Say: "下载完成了"})
+	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+	prevCheck := skydiveAskTextModel
+	t.Cleanup(func() { skydiveAskTextModel = prevCheck })
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		return "", false, errors.New("boom")
+	}
+	skydiveRT.mu.Lock()
+	skydiveRT.watchItems = []string{"盯着下载进度", "盯着会议室"}
+	skydiveRT.mu.Unlock()
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app)
+	if got := skydiveWatchItemsSnapshot(); len(got) != 2 {
+		t.Fatalf("watchItems=%v after cleanup error, want list kept", got)
+	}
+}
+
+func TestSkydiveWatchFillCapEvictsOldest(t *testing.T) {
+	skydiveV6Arm(t)
+	skydiveRT.mu.Lock()
+	skydiveRT.watchItems = []string{"一", "二", "三", "四", "五", "六"}
+	skydiveRT.actionAt = time.Time{}
+	skydiveRT.mu.Unlock()
+	skydiveWatchFill(&skydiveBeat{source: skydiveSourceWake, utterance: "七", utteranceAt: time.Now()})
+	got := skydiveWatchItemsSnapshot()
+	if len(got) != skydiveWatchMaxItems || got[0] != "二" || got[len(got)-1] != "七" {
+		t.Fatalf("watchItems=%v, want oldest evicted and newest appended", got)
 	}
 }
 
