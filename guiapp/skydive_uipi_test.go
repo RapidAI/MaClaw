@@ -134,11 +134,11 @@ func TestSkydiveUIPICheckPointRefForms(t *testing.T) {
 	}
 	t.Cleanup(func() { skydiveUIPIPrecheck = orig })
 	for _, call := range []skydiveToolCall{
-		{Tool: "computer_select", Args: map[string]interface{}{"ref": "e1"}},
-		{Tool: "computer_scroll_into_view", Args: map[string]interface{}{"ref": "e1"}},
-		{Tool: "computer_scroll", Args: map[string]interface{}{"ref": "e1", "delta_y": 3}},
-		{Tool: "computer_drag", Args: map[string]interface{}{"from_ref": "e1", "to_ref": "e1"}},
-		{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}},
+		{Tool: "computer_select", Args: map[string]interface{}{"ref": "e0"}},
+		{Tool: "computer_scroll_into_view", Args: map[string]interface{}{"ref": "e0"}},
+		{Tool: "computer_scroll", Args: map[string]interface{}{"ref": "e0", "delta_y": 3}},
+		{Tool: "computer_drag", Args: map[string]interface{}{"from_ref": "e0", "to_ref": "e0"}},
+		{Tool: "computer_click", Args: map[string]interface{}{"ref": "e0"}},
 	} {
 		if allowed, _ := skydiveUIPICheck(call); !allowed || !lastHasPoint {
 			t.Errorf("%s ref form: allowed=%v hasPoint=%v, want true/true", call.Tool, allowed, lastHasPoint)
