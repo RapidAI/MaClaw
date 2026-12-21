@@ -195,14 +195,14 @@ func TestSkydiveLocalBoundBeatWhitelistBySource(t *testing.T) {
 	if !partialBeat.bound() {
 		t.Fatal("partial beat not bound")
 	}
-	if _, ok := skydiveCommitAction(partialBeat, keyCall); ok || dispatch.count() != 0 {
+	if _, ok, _ := skydiveCommitAction(partialBeat, keyCall); ok || dispatch.count() != 0 {
 		t.Fatalf("partial key call committed: ok=%v dispatch=%d", ok, dispatch.count())
 	}
 	voiceBeat := skydiveTestBeat(t, skydiveSourceVoice)
 	if !voiceBeat.bound() {
 		t.Fatal("voice beat not bound")
 	}
-	if _, ok := skydiveCommitAction(voiceBeat, keyCall); !ok || dispatch.count() != 1 {
+	if _, ok, _ := skydiveCommitAction(voiceBeat, keyCall); !ok || dispatch.count() != 1 {
 		t.Fatalf("voice key call refused: ok=%v dispatch=%d", ok, dispatch.count())
 	}
 }

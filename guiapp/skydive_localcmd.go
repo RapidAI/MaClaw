@@ -292,7 +292,7 @@ func skydiveRunLocalDecision(a *App, epoch uint64, text string, call skydiveTool
 		LocalHit: true,
 		ArgHash:  skydiveArgHash(call.Args),
 	})
-	if _, committed := skydiveCommitAction(beat, call); !committed {
+	if _, committed, _ := skydiveCommitAction(beat, call); !committed {
 		return
 	}
 	if call.Tool == "computer_scroll" {

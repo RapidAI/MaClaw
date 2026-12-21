@@ -89,27 +89,33 @@ const (
 	skydiveReasonWindowChanged  = "window_changed"
 	skydiveReasonConfirmPending = "confirm_pending"
 	skydiveReasonDestructive    = "destructive_denied"
+	skydiveReasonUIPIBlocked    = "uipi_blocked"
 )
 
 var errSkydiveSecurityWindow = errors.New("skydive: security window")
 var errSkydiveBackoff = errors.New("skydive: model backoff")
 
-// skydivePreflightFn checks the model and speech-recognition prerequisites
-// before arming. It reads the same resolved configuration the actor will
-// use (the Skydive assignment row, else the assistant chain). Tests replace it.
-var skydivePreflightFn = func(a *App) error {
+// skydivePreflightDefault prepares and checks the prerequisites before
+// arming. Operator-fixable checks come first, so a refused arm persists no
+// side effects and starts no provisioning: a missing model service (the arm
+// cannot configure the operator's LLM endpoint) rejects before the ASR
+// prerequisite is ESTABLISHED — Skydive is voice-driven, so arming
+// re-enables the ASR switch and provisions a missing model
+// (ensureSkydiveASR) instead of refusing with a dead-end "还没准备好".
+// skydivePreflightFn is the replaceable indirection tests stub the whole
+// gate through.
+func skydivePreflightDefault(a *App) error {
 	if a == nil {
 		return errors.New("应用尚未就绪")
-	}
-	if !a.IsASRReady() {
-		return errors.New("语音识别还没准备好")
 	}
 	cfg := skydiveLLMConfig(a)
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
 		return errors.New("模型服务还没有配置")
 	}
-	return nil
+	return a.ensureSkydiveASR()
 }
+
+var skydivePreflightFn = skydivePreflightDefault
 
 // skydiveProbeForeground tries one foreground crop before arming. A failure
 // leaves the switch off. Tests replace it; production captures the crop.
@@ -287,6 +293,10 @@ type skydiveRuntime struct {
 	noopStreak      int
 	lastChangedRect skydiveRect
 	lastDiffRatio   float64
+	// M4: duration of the last dispatch, taken by skydiveRecordBeatOutcome.
+	lastDispatchMs int64
+	// M5: outcome of the last disarm, exposed by SkydiveDiagnostics.
+	lastOutcome string
 
 	// Bounded decision memory (B3): cleared on Arm and Disarm.
 	recentBeats []skydiveBeatRecord
@@ -798,6 +808,9 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 // skydiveDisarmCore updates the runtime and cancels in-flight work. It does
 // not forget a paused or stopped session.
 func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
+	// M5: classify the terminal reason before touching the runtime; the
+	// mapping is pure and the outcome is recorded after the unlock.
+	outcome := skydiveOutcomeForReason(reason)
 	skydiveRT.mu.Lock()
 	skydiveRT.armed = false
 	skydiveRT.epoch++
@@ -833,6 +846,7 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	skydiveRT.lastChangedRect = skydiveRect{}
 	skydiveRT.lastDiffRatio = 0
 	skydiveResetMemoryLocked()
+	skydiveRT.lastOutcome = outcome
 	skydiveRT.pausedUntil = time.Time{}
 	skydiveRT.pendingConfirm = nil
 	skydiveRT.takeoverStreak = 0
@@ -851,6 +865,7 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	}
 	st := skydiveBumpStatusLocked()
 	skydiveRT.mu.Unlock()
+	skydiveDiagRecord(skydiveDiagEntry{Phase: "session_end", Reason: reason, Outcome: outcome})
 	skydiveClearLanding()
 	skydiveClearAllWakeObserved()
 	skydiveResetVADStream()

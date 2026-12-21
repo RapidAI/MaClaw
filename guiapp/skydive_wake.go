@@ -236,10 +236,10 @@ var skydiveAskModel = skydiveAskModelProd
 // skydiveAskTextModelProd is the plain-text completion used by the check.
 // Tests replace skydiveAskTextModel; this production value stays reachable for
 // the unconfigured-model test. It reports the same errors as skydiveAskModelProd.
-var skydiveAskTextModelProd = func(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int) (string, error) {
+var skydiveAskTextModelProd = func(ctx context.Context, a *App, prompt, observeText, image string, visionW, visionH int) (string, bool, error) {
 	cfg := skydiveLLMConfig(a)
 	if strings.TrimSpace(cfg.URL) == "" || strings.TrimSpace(cfg.Model) == "" {
-		return "", errSkydiveModelNotConfigured
+		return "", false, errSkydiveModelNotConfigured
 	}
 	messages, drop := skydiveModelMessages(prompt, observeText, image, visionW, visionH)
 	skydiveRecordImageDrop(drop)
@@ -247,12 +247,15 @@ var skydiveAskTextModelProd = func(ctx context.Context, a *App, prompt, observeT
 	defer cancel()
 	resp, err := doSimpleLLMRequest(callCtx, cfg, messages, &http.Client{Timeout: skydiveModelTimeoutPartial}, skydiveModelTimeoutPartial)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if resp == nil {
-		return "", errSkydiveEmptyResponse
+		return "", false, errSkydiveEmptyResponse
 	}
-	return resp.Content, nil
+	// The second result reports whether the provider sent any reasoning
+	// text, so the check can tell a reasoning-only answer (continue) from
+	// a truly empty one. Content stays the stripped display text.
+	return resp.Content, resp.ReasoningContent != "", nil
 }
 
 // skydiveAskTextModel is the check-model seam. Tests replace it.
@@ -304,7 +307,7 @@ func skydiveRecordImageDrop(reason string) {
 }
 
 func skydiveCheckPrompt() string {
-	return "只回答一个 JSON，不要点击，也不要输出别的文字：{\"done\":false,\"continue\":true,\"next\":\"下一步\",\"escalate\":false,\"say\":\"不超过 40 字的短说明\"}。done 表示这一步看起来已经做完；continue 表示还需要继续操作；escalate 表示需要交回助手接手；say 用一句短中文说明核对结果。"
+	return "只回答一个 JSON，不要点击，也不要输出别的文字：{\"done\":false,\"continue\":true,\"next\":\"下一步\",\"escalate\":false,\"reason\":\"\",\"say\":\"不超过 40 字的短说明\"}。done 表示这一步看起来已经做完；continue 表示还需要继续操作；escalate 表示需要交回助手接手；reason 写交回助手时的简短原因；say 用一句短中文说明核对结果。"
 }
 
 // skydiveCheckVerdict is the structured check answer. ContinueSet records
@@ -359,14 +362,23 @@ func parseSkydiveCheck(raw string) (skydiveCheckVerdict, bool) {
 	if b, ok := skydiveCheckBool(payload["done"]); ok {
 		v.Done = b
 	}
-	if b, ok := skydiveCheckBool(payload["continue"]); ok {
-		v.Continue = b
-		v.ContinueSet = true
+	// First hit wins, so the canonical key takes precedence over aliases.
+	for _, key := range []string{"continue", "should_continue", "need_continue"} {
+		if b, ok := skydiveCheckBool(payload[key]); ok {
+			v.Continue = b
+			v.ContinueSet = true
+			break
+		}
 	}
 	if b, ok := skydiveCheckBool(payload["escalate"]); ok {
 		v.Escalate = b
 	}
-	v.Next = skydiveArgString(payload, "next")
+	for _, key := range []string{"next", "next_action_plan", "next_step"} {
+		if s := skydiveArgString(payload, key); s != "" {
+			v.Next = s
+			break
+		}
+	}
 	v.Reason = skydiveParseReason(skydiveArgString(payload, "reason"))
 	v.Say = skydiveParseSay(skydiveArgString(payload, "say"))
 	return v, true
@@ -392,7 +404,7 @@ var skydiveAskCheck = func(a *App, beat *skydiveBeat, observed, image string, vi
 	// C1: the check prompt may carry the last action/result summary, but only
 	// as the same structured "最近几步" block (no screen or typed text).
 	prompt := skydiveCheckPrompt() + skydiveRecentBeatsPrompt()
-	raw, err := skydiveAskTextModel(ctx, a, prompt, skydiveUntrustedObserve(observed), image, visionW, visionH)
+	raw, hasReasoning, err := skydiveAskTextModel(ctx, a, prompt, skydiveUntrustedObserve(observed), image, visionW, visionH)
 	if err != nil {
 		// One check failure counts once toward the shared backoff, but a
 		// cancelled or superseded check is not a model failure. The check is
@@ -415,10 +427,10 @@ var skydiveAskCheck = func(a *App, beat *skydiveBeat, observed, image string, vi
 	// A valid check answer is a successful model call: clear the consecutive
 	// failure streak so only *consecutive* failures reach backoff/disarm.
 	skydiveRecordModelSuccess()
-	skydiveConsumeCheck(a, raw, actorGen, observeGen)
+	skydiveConsumeCheck(a, raw, hasReasoning, actorGen, observeGen)
 }
 
-func skydiveConsumeCheck(a *App, raw string, actorGen, observeGen uint64) {
+func skydiveConsumeCheck(a *App, raw string, hasReasoning bool, actorGen, observeGen uint64) {
 	raw = strings.TrimSpace(raw)
 	skydiveRT.mu.Lock()
 	// The answer is consumed only while the actor that asked the check is
@@ -434,9 +446,15 @@ func skydiveConsumeCheck(a *App, raw string, actorGen, observeGen uint64) {
 	key := skydiveRT.sessionKey
 	skydiveRT.mu.Unlock()
 	if raw == "" {
-		// C1: an empty answer is a parse failure too. Record one diagnostic
-		// and leave the session armed without asking again.
-		skydiveDiagRecord(skydiveDiagEntry{Phase: "check", CheckVerdict: "empty"})
+		// M3: reasoning-only answers mean "keep going, look at the newest
+		// screenshot" rather than a parse failure. A truly empty answer
+		// keeps the C1 behaviour: record one diagnostic and leave the
+		// session armed without asking again.
+		if hasReasoning {
+			skydiveDiagRecord(skydiveDiagEntry{Phase: "check", CheckVerdict: "continue_reasoning_only"})
+		} else {
+			skydiveDiagRecord(skydiveDiagEntry{Phase: "check", CheckVerdict: "empty"})
+		}
 		return
 	}
 	if key == "" {
@@ -666,16 +684,16 @@ func skydiveToolArgsValid(call skydiveToolCall) bool {
 
 // skydiveBeatPerform keeps the test-facing action entry point.
 func skydiveBeatPerform(beat *skydiveBeat, call skydiveToolCall) string {
-	out, _ := skydiveCommitAction(beat, call)
+	out, _, _ := skydiveCommitAction(beat, call)
 	return out
 }
 
 // skydiveCommitAction is the single commit gate. It waits for the inject
 // lock, revalidates every precondition inside the lock, dispatches once, and
 // only updates lastAction/budget/acting after a successful dispatch.
-func skydiveCommitAction(beat *skydiveBeat, call skydiveToolCall) (string, bool) {
+func skydiveCommitAction(beat *skydiveBeat, call skydiveToolCall) (string, bool, string) {
 	if call.Done || call.Tool == "" || call.Tool == "none" {
-		return "", false
+		return "", false, ""
 	}
 	source := ""
 	if beat != nil {
@@ -683,22 +701,22 @@ func skydiveCommitAction(beat *skydiveBeat, call skydiveToolCall) (string, bool)
 	}
 	if !skydiveKnownTool(call.Tool) || !skydiveToolAllowedForSource(source, call.Tool) || !skydiveToolArgsValid(call) {
 		skydiveSetReason(skydiveReasonWhitelist)
-		return "", false
+		return "", false, ""
 	}
 	if beat != nil && skydiveMovesForeground(call.Tool) && beat.actions >= 1 && !(beat.batch && skydiveBatchable(call)) {
-		return call.Tool + ": refused, this wake already acted", false
+		return call.Tool + ": refused, this wake already acted", false, ""
 	}
 	sig := skydiveActionSig(call)
 	if skydiveRepeatedFailedSig(sig) {
 		skydiveSetReason(skydiveReasonRepeatFailed)
-		return "", false
+		return "", false, ""
 	}
 	if skydiveNoEffectBlocked(sig, call.Local) {
 		skydiveSetReason(skydiveReasonNoEffect)
-		return "", false
+		return "", false, ""
 	}
 	if !call.Local && skydiveRepeatsLastSig(sig) && !(beat != nil && beat.batch && skydiveBatchable(call)) {
-		return "", false
+		return "", false, ""
 	}
 	skydiveInjectEnter()
 	out, success, noVoiceLimit, reason := skydiveCommitLocked(beat, call, sig)
@@ -712,7 +730,7 @@ func skydiveCommitAction(beat *skydiveBeat, call skydiveToolCall) (string, bool)
 		}
 		skydiveDisarmControl(skydiveReasonNoVoice)
 	}
-	return out, success
+	return out, success, reason
 }
 
 func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (out string, success bool, noVoiceLimit bool, reason string) {
@@ -777,6 +795,14 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 		skydiveParkPendingConfirm(call, sig)
 		return "", false, false, skydiveReasonConfirmPending
 	}
+	// M1: a higher-integrity target would silently drop the synthetic
+	// input, so refuse before any key registration or dispatch, with a
+	// closed reason instead of a phantom success.
+	if allowed, human := skydiveUIPICheck(call); !allowed {
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "uipi_precheck", Reason: skydiveReasonUIPIBlocked, Tool: call.Tool})
+		skydiveUIPINotifyBlocked(call.Tool, human)
+		return "", false, false, skydiveReasonUIPIBlocked
+	}
 	// Register the key codes this action presses so the human-input probe
 	// does not read Skydive's own keystrokes as a takeover.
 	injectedKeys := skydiveInjectedKeyCodesFor(call)
@@ -799,6 +825,13 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 			beforeFrame = frame
 		}
 	}
+	// M4: time only this dispatch call. The snapshot/quiet bookkeeping
+	// inside skydiveRunToolWithEntered is part of DispatchMs by design;
+	// timing here (not inside the helper) keeps the observe path out.
+	dispatchStarted := time.Time{}
+	if skydiveDiagTimingEnabled() {
+		dispatchStarted = skydiveNowFn()
+	}
 	skydiveRunToolWithEntered(func() {
 		if skydiveToolDispatch != nil {
 			out = skydiveToolDispatch(call)
@@ -806,12 +839,25 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 			out = skydiveDispatchTool(call)
 		}
 	})
+	if !dispatchStarted.IsZero() {
+		skydiveRT.mu.Lock()
+		skydiveRT.lastDispatchMs = skydiveNowFn().Sub(dispatchStarted).Milliseconds()
+		skydiveRT.mu.Unlock()
+	}
 	skydiveReleaseInjectedKeys(injectedKeys)
 	success = out != "" && !skydiveToolOutFailed(out)
 	if effectCheck && success {
 		started := skydiveNowFn()
 		afterFrame, err := skydiveEffectCapture()
 		afterElapsed := skydiveNowFn().Sub(started)
+		if skydiveDiagTimingEnabled() {
+			skydiveDiagRecord(skydiveDiagEntry{
+				Phase:     "fresh_frame",
+				Tool:      call.Tool,
+				ConfirmMs: afterElapsed.Milliseconds(),
+				ResultOK:  err == nil && afterElapsed <= skydiveEffectFrameBudget,
+			})
+		}
 		if len(beforeFrame.pixels) == 0 || err != nil || afterElapsed > skydiveEffectFrameBudget ||
 			beforeElapsed+afterElapsed > skydiveEffectTotalBudget {
 			skydiveEffectRecord(beat, call, sig, skydiveEffectUnknown)
@@ -1199,7 +1245,7 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		skydiveAskCheck(a, beat, observed, image, visionW, visionH)
 		return
 	}
-	if _, committed := skydiveCommitBatch(beat, calls); committed && a != nil && strings.TrimSpace(observed) != "" {
+	if _, committed, _ := skydiveCommitBatch(beat, calls); committed && a != nil && strings.TrimSpace(observed) != "" {
 		a.emitAIAssistantStreamEvent("ai-assistant-token", AIAssistantStreamEvent{
 			RequestID:  requestID,
 			SessionKey: key,
@@ -1468,7 +1514,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		skydiveAskCheck(a, beat, observed, image, visionW, visionH)
 		return
 	}
-	if _, committed := skydiveCommitBatch(beat, calls); committed {
+	if _, committed, blocked := skydiveCommitBatch(beat, calls); committed {
 		skydiveResetNoop()
 		if a != nil && strings.TrimSpace(observed) != "" {
 			a.emitAIAssistantStreamEvent("ai-assistant-token", AIAssistantStreamEvent{
@@ -1477,7 +1523,9 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 				Text:       skydiveCaption(call),
 			})
 		}
-	} else {
+	} else if !blocked {
+		// A UIPI refusal is an environment fact, not a no-op beat: it
+		// must not advance the noop streak toward backoff.
 		skydiveRecordNoop()
 	}
 }

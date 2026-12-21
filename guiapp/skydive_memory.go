@@ -78,6 +78,13 @@ type skydiveDiagEntry struct {
 	DecodeCount    int     `json:"decode_count,omitempty"`
 	DecodeMs       int64   `json:"decode_ms,omitempty"`
 	DecodeAudioSec float64 `json:"decode_audio_sec,omitempty"`
+
+	// M4/M5: measured dispatch duration, fresh-frame confirm duration
+	// and the session-end outcome. Durations are int64 milliseconds;
+	// zero means not measured (timing disabled or no capture).
+	DispatchMs int64  `json:"dispatch_ms,omitempty"`
+	ConfirmMs  int64  `json:"confirm_ms,omitempty"`
+	Outcome    string `json:"outcome,omitempty"`
 }
 
 // skydiveRectString renders a nonzero changed rect as "x,y,w,h" for the
@@ -181,6 +188,7 @@ func skydiveResetMemoryLocked() {
 	skydiveRT.noEffectSigs = map[string]int{}
 	skydiveRT.noEffectStreak = 0
 	skydiveRT.lastNoEffect = false
+	skydiveRT.lastOutcome = ""
 }
 
 // skydiveRecordBeatOutcome stores one dispatched action in the bounded
@@ -225,15 +233,20 @@ func skydiveRecordBeatOutcome(source, utterance string, call skydiveToolCall, _ 
 			skydiveRT.failedSigs[sig]++
 		}
 	}
+	// M4: take the dispatch duration measured around the dispatch and
+	// clear it, so a stale value never leaks into the next entry.
+	dispatchMs := skydiveRT.lastDispatchMs
+	skydiveRT.lastDispatchMs = 0
 	skydiveRT.mu.Unlock()
 	skydiveDiagRecord(skydiveDiagEntry{
-		Phase:    "commit",
-		Source:   source,
-		Tool:     call.Tool,
-		ArgKeys:  keys,
-		TextLen:  textLen,
-		ArgHash:  skydiveArgHash(call.Args),
-		ResultOK: ok,
+		Phase:      "commit",
+		Source:     source,
+		Tool:       call.Tool,
+		ArgKeys:    keys,
+		TextLen:    textLen,
+		ArgHash:    skydiveArgHash(call.Args),
+		ResultOK:   ok,
+		DispatchMs: dispatchMs,
 	})
 }
 
@@ -398,6 +411,12 @@ func skydiveCurrentImageDropReason() string {
 	return skydiveRT.imageDropReason
 }
 
+// skydiveDiagTimingEnabled gates the M4 backfill (dispatch/confirm
+// durations and fresh_frame entries). The ring itself is unaffected.
+func skydiveDiagTimingEnabled() bool {
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_DIAG_TIMING")), "off")
+}
+
 // skydiveDiagRecord appends one entry to the in-memory ring (capacity 64,
 // evicting the oldest; Arm/Disarm do not clear it) and, only when
 // MACLAW_SKYDIVE_DIAG_DIR is set, appends one JSON line there. Default is
@@ -434,6 +453,7 @@ func skydiveDiagRecord(entry skydiveDiagEntry) {
 func (a *App) SkydiveDiagnostics() map[string]any {
 	skydiveRT.mu.Lock()
 	entries := append([]skydiveDiagEntry(nil), skydiveRT.diagRing...)
+	lastOutcome := skydiveRT.lastOutcome
 	var latest *skydiveFrame
 	frameCount := len(skydiveRT.frames)
 	if frameCount > 0 {
@@ -471,12 +491,16 @@ func (a *App) SkydiveDiagnostics() map[string]any {
 			"decode_count":         e.DecodeCount,
 			"decode_ms":            e.DecodeMs,
 			"decode_audio_sec":     e.DecodeAudioSec,
+			"dispatch_ms":          e.DispatchMs,
+			"confirm_ms":           e.ConfirmMs,
+			"outcome":              e.Outcome,
 		})
 	}
 	result := map[string]any{
-		"capacity": skydiveDiagRingMax,
-		"count":    len(out),
-		"entries":  out,
+		"capacity":     skydiveDiagRingMax,
+		"count":        len(out),
+		"last_outcome": lastOutcome,
+		"entries":      out,
 	}
 	// B3's recent-frame thumbnail reuses the bounded frame ring; expose its
 	// latest metadata here (source, time, changed rect/ratio; never pixels) so

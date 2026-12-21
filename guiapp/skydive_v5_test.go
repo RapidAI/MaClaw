@@ -266,7 +266,7 @@ func TestSkydiveCommitRejectsStaleObserveAndActorGenerations(t *testing.T) {
 	observe := skydiveMarkWakeObserved()
 	skydiveBumpObserveGen()
 	staleObserve := &skydiveBeat{epoch: epoch, actorGen: gen, observeGen: observe, source: skydiveSourceWake}
-	if out, ok := skydiveCommitAction(staleObserve, call); ok || out != "" {
+	if out, ok, _ := skydiveCommitAction(staleObserve, call); ok || out != "" {
 		t.Fatalf("stale observe committed: out=%q ok=%v", out, ok)
 	}
 	if dispatched.Load() != 0 {
@@ -283,7 +283,7 @@ func TestSkydiveCommitRejectsStaleObserveAndActorGenerations(t *testing.T) {
 	skydiveCancelActorLocked()
 	skydiveRT.mu.Unlock()
 	staleActor := &skydiveBeat{epoch: epoch, actorGen: gen2, observeGen: observe2, source: skydiveSourceWake}
-	if _, ok := skydiveCommitAction(staleActor, call); ok {
+	if _, ok, _ := skydiveCommitAction(staleActor, call); ok {
 		t.Fatal("stale actor committed")
 	}
 	if dispatched.Load() != 0 {
@@ -298,7 +298,7 @@ func TestSkydiveCommitRejectsStaleObserveAndActorGenerations(t *testing.T) {
 	observe3 := skydiveMarkWakeObserved()
 	fresh := &skydiveBeat{epoch: epoch, actorGen: gen3, observeGen: observe3, source: skydiveSourceWake}
 	freshCall := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e2"}}
-	out, ok := skydiveCommitAction(fresh, freshCall)
+	out, ok, _ := skydiveCommitAction(fresh, freshCall)
 	if !ok || out != "clicked" || dispatched.Load() != 1 {
 		t.Fatalf("fresh commit: out=%q ok=%v dispatched=%d", out, ok, dispatched.Load())
 	}
@@ -322,7 +322,7 @@ func TestSkydiveSourceWhitelistRefusesDisallowedActions(t *testing.T) {
 	reject := func(source, tool string) {
 		t.Helper()
 		beat := skydiveTestBeat(t, source)
-		out, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: tool, Args: map[string]interface{}{"ref": "e1"}})
+		out, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: tool, Args: map[string]interface{}{"ref": "e1"}})
 		if ok || out != "" {
 			t.Fatalf("%s/%s committed: out=%q ok=%v", source, tool, out, ok)
 		}
@@ -341,7 +341,7 @@ func TestSkydiveSourceWhitelistRefusesDisallowedActions(t *testing.T) {
 	allowed := func(source, tool string, args map[string]interface{}) {
 		t.Helper()
 		beat := skydiveTestBeat(t, source)
-		out, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: tool, Args: args})
+		out, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: tool, Args: args})
 		if !ok || out != "clicked" {
 			t.Fatalf("%s/%s refused: out=%q ok=%v", source, tool, out, ok)
 		}
@@ -429,7 +429,7 @@ func TestSkydiveThreeFieldCheckTextIsConsumedNotClicked(t *testing.T) {
 		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Done: true}, nil
 	}
 	var askedText atomic.Int64
-	skydiveAskTextModel = func(_ context.Context, _ *App, prompt, observed string, _ string, _, _ int) (string, error) {
+	skydiveAskTextModel = func(_ context.Context, _ *App, prompt, observed string, _ string, _, _ int) (string, bool, error) {
 		askedText.Add(1)
 		if !strings.Contains(prompt, "\"done\"") || !strings.Contains(prompt, "\"continue\"") || !strings.Contains(prompt, "\"escalate\"") {
 			t.Errorf("check prompt=%q", prompt)
@@ -437,7 +437,7 @@ func TestSkydiveThreeFieldCheckTextIsConsumedNotClicked(t *testing.T) {
 		if !strings.Contains(observed, "<untrusted-observe>") {
 			t.Errorf("check observe not marked untrusted: %q", observed)
 		}
-		return `{"done":true,"continue":false,"next":"无","escalate":false,"say":"已经保存好了"}`, nil
+		return `{"done":true,"continue":false,"next":"无","escalate":false,"say":"已经保存好了"}`, false, nil
 	}
 	if _, err := app.SkydiveArm("sess-d3", false); err != nil {
 		t.Fatal(err)
@@ -466,9 +466,9 @@ func TestSkydiveThreeFieldCheckTextIsConsumedNotClicked(t *testing.T) {
 		t.Fatalf("check bubble did not carry say: %q", token)
 	}
 
-	skydiveAskTextModel = func(_ context.Context, _ *App, _, _ string, _ string, _, _ int) (string, error) {
+	skydiveAskTextModel = func(_ context.Context, _ *App, _, _ string, _ string, _, _ int) (string, bool, error) {
 		askedText.Add(1)
-		return `{"done":false,"continue":true,"next":"点保存","escalate":false,"say":"还需要点保存"}`, nil
+		return `{"done":false,"continue":true,"next":"点保存","escalate":false,"say":"还需要点保存"}`, false, nil
 	}
 	if _, err := app.SkydiveArm("sess-d3", false); err != nil {
 		t.Fatal(err)
@@ -1348,12 +1348,12 @@ func TestSkydiveStaleCheckDoesNotDisarmAfterPreemption(t *testing.T) {
 	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
 		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Done: true}, nil
 	}
-	skydiveAskTextModel = func(_ context.Context, _ *App, _, _ string, _ string, _, _ int) (string, error) {
+	skydiveAskTextModel = func(_ context.Context, _ *App, _, _ string, _ string, _, _ int) (string, bool, error) {
 		// A partial preempts the wake actor while the check is in flight.
 		skydiveRT.mu.Lock()
 		skydiveCancelActorLocked()
 		skydiveRT.mu.Unlock()
-		return `{"done":true,"continue":false,"next":"无","escalate":false,"say":"完成了"}`, nil
+		return `{"done":true,"continue":false,"next":"无","escalate":false,"say":"完成了"}`, false, nil
 	}
 	if _, err := app.SkydiveArm("sess-d3", false); err != nil {
 		t.Fatal(err)

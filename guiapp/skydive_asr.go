@@ -3,11 +3,13 @@ package guiapp
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // skydivePartialReqSeq remembers the newest partial transcription request id.
@@ -39,6 +41,56 @@ var skydivePrewarmASR = func(a *App) {
 			done()
 		}
 	}()
+}
+
+// skydiveASRProvisionWait bounds how long arming waits for a missing ASR
+// model file to land. The startup preload loop and the download pipeline
+// keep retrying in the background; the deadline only stops the arm from
+// hanging when provisioning is genuinely stuck — the operator re-arms and
+// the download continues in the background.
+var skydiveASRProvisionWait = 10 * time.Minute
+
+// skydiveDownloadASRModelFn provisions a missing ASR model through the usual
+// pipeline (GitHub first, Hub fallback, asr-download-progress events).
+// Tests replace it: an arm must never touch the network.
+var skydiveDownloadASRModelFn = func(a *App) error {
+	return a.downloadASRModel(true)
+}
+
+// ensureSkydiveASR brings the ASR prerequisite to a transcribable state
+// before Skydive arms. Skydive is voice-driven, so arming it is the
+// operator's newest and most specific word about ASR: the arm path OWNS the
+// prerequisite instead of refusing on a dead-end "还没准备好" — it turns the
+// global ASR switch back on (persisted, like every other feature enable)
+// and provisions a missing model file through the usual download pipeline.
+// A download that genuinely fails surfaces its actionable reason instead of
+// the generic readiness message.
+func (a *App) ensureSkydiveASR() error {
+	if a == nil {
+		return errors.New("应用尚未就绪")
+	}
+	if a.IsASRReady() {
+		return nil
+	}
+	if _, err := a.PatchConfigFields(map[string]interface{}{"asr_enabled": true}); err != nil {
+		return fmt.Errorf("无法开启语音识别：%v", err)
+	}
+	deadline := skydiveNowFn().Add(skydiveASRProvisionWait)
+	for {
+		if modelStatusExists(a.CheckASRModel()) {
+			return nil
+		}
+		// downloadASRModel takes asrDownloadMu with TryLock and returns nil
+		// when a concurrent download holds it, so a nil result without the
+		// model on disk means "someone else is fetching it — keep waiting".
+		if err := skydiveDownloadASRModelFn(a); err != nil {
+			return fmt.Errorf("语音识别模型下载失败：%v", err)
+		}
+		if !skydiveNowFn().Before(deadline) {
+			return errors.New("语音识别模型还在下载，稍等下载完成后再开启 Skydive")
+		}
+		skydiveSleepFn(2 * time.Second)
+	}
 }
 
 // skydivePCM16ToFloat decodes mono signed 16-bit little-endian PCM.

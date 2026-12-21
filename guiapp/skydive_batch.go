@@ -41,18 +41,19 @@ func skydiveBatchable(call skydiveToolCall) bool {
 }
 
 // skydiveCommitBatch commits a batch in order and stops at the first
-// failure or observation boundary. It returns how many actions committed
-// and whether the first one committed.
-func skydiveCommitBatch(beat *skydiveBeat, calls []skydiveToolCall) (committed int, firstOK bool) {
+// failure or observation boundary. It returns how many actions committed,
+// whether the first one committed, and whether the first refusal was a
+// UIPI integrity block (so the beat can report it instead of a noop).
+func skydiveCommitBatch(beat *skydiveBeat, calls []skydiveToolCall) (committed int, firstOK bool, blocked bool) {
 	if len(calls) == 0 {
-		return 0, false
+		return 0, false, false
 	}
 	if !skydiveBatchEnabled() || len(calls) == 1 {
-		_, firstOK = skydiveCommitAction(beat, calls[0])
+		_, firstOK, reason := skydiveCommitAction(beat, calls[0])
 		if firstOK {
-			return 1, true
+			return 1, true, false
 		}
-		return 0, false
+		return 0, false, reason == skydiveReasonUIPIBlocked
 	}
 	if beat != nil {
 		beat.batch = true
@@ -65,9 +66,9 @@ func skydiveCommitBatch(beat *skydiveBeat, calls []skydiveToolCall) (committed i
 		if i >= limit {
 			break
 		}
-		if _, ok := skydiveCommitAction(beat, call); !ok {
+		if _, ok, reason := skydiveCommitAction(beat, call); !ok {
 			if i == 0 {
-				return 0, false
+				return 0, false, reason == skydiveReasonUIPIBlocked
 			}
 			break
 		}
@@ -83,7 +84,7 @@ func skydiveCommitBatch(beat *skydiveBeat, calls []skydiveToolCall) (committed i
 		}
 		committed++
 	}
-	return committed, firstOK
+	return committed, firstOK, false
 }
 
 // skydiveAskModelBatchRequest is the production batch request behind the

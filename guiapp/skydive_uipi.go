@@ -1,0 +1,102 @@
+package guiapp
+
+import (
+	"os"
+	"strings"
+
+	"github.com/RapidAI/CodeClaw/corelib/guiautomation"
+)
+
+// M1: UIPI integrity precheck on the skydive commit path only. A
+// higher-integrity target would silently drop synthetic input, so the
+// commit refuses with a closed reason instead of reporting success.
+// The general computer_use tools keep their post-hoc
+// ERROR_ACCESS_DENIED behaviour.
+
+// skydiveUIPIPrecheck is the integrity probe seam. Tests replace it.
+var skydiveUIPIPrecheck = guiautomation.CheckUIPIAllowed
+
+func skydiveUIPIPrecheckEnabled() bool {
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SKYDIVE_UIPI_PRECHECK")), "off")
+}
+
+// skydiveUIPIToolGated lists the verbs that inject input and so need an
+// integrity check. focus activates a window through accessibility and
+// never injects; none/done/escalate dispatch nothing.
+func skydiveUIPIToolGated(tool string) bool {
+	switch tool {
+	case "computer_click", "computer_scroll", "computer_type", "computer_key",
+		"computer_drag", "computer_select", "computer_scroll_into_view":
+		return true
+	}
+	return false
+}
+
+// skydiveUIPICheckPoint resolves the physical point a call will inject
+// at, reusing the same mapping the handlers apply (ref resolution, then
+// vision and capture mapping). Without a point the caller falls back to
+// checking the foreground window.
+func skydiveUIPICheckPoint(call skydiveToolCall) (int, int, bool) {
+	sess := cuSession()
+	if sess == nil {
+		return 0, 0, false
+	}
+	switch call.Tool {
+	case "computer_click", "computer_drag":
+		if ref := guiStrArg(call.Args, "ref", ""); ref != "" {
+			if x, y, _, err := sess.ResolveClickRef(ref); err == nil {
+				return x, y, true
+			}
+			return 0, 0, false
+		}
+		xKey, yKey := "x", "y"
+		if call.Tool == "computer_drag" {
+			xKey, yKey = "x1", "y1"
+		}
+		if !cuHasArg(call.Args, xKey) || !cuHasArg(call.Args, yKey) {
+			return 0, 0, false
+		}
+		x := guiIntArg(call.Args, xKey, 0)
+		y := guiIntArg(call.Args, yKey, 0)
+		x, y = sess.MapVisionClick(x, y)
+		x, y = sess.MapCaptureClick(x, y)
+		return x, y, true
+	case "computer_scroll":
+		if !cuHasArg(call.Args, "x") || !cuHasArg(call.Args, "y") {
+			return 0, 0, false
+		}
+		x := guiIntArg(call.Args, "x", 0)
+		y := guiIntArg(call.Args, "y", 0)
+		x, y = sess.MapVisionClick(x, y)
+		x, y = sess.MapCaptureClick(x, y)
+		return x, y, true
+	}
+	return 0, 0, false
+}
+
+// skydiveUIPICheck runs the integrity probe for one call. The probe's
+// human-readable reason is for the operator only (toast); the diagnostic
+// ring stays closed-vocabulary and records skydiveReasonUIPIBlocked
+// instead.
+func skydiveUIPICheck(call skydiveToolCall) (bool, string) {
+	if !skydiveUIPIPrecheckEnabled() || !skydiveUIPIToolGated(call.Tool) {
+		return true, ""
+	}
+	px, py, hasPoint := skydiveUIPICheckPoint(call)
+	return skydiveUIPIPrecheck(px, py, hasPoint)
+}
+
+// skydiveUIPINotifyBlocked surfaces a readable refusal to the operator.
+// The diagnostic ring never carries the probe's human-readable text; this
+// toast is the only place it appears.
+func skydiveUIPINotifyBlocked(tool, human string) {
+	a := skydiveCurrentApp()
+	if a == nil {
+		return
+	}
+	msg := "目标窗口以更高权限运行，Skydive 无法注入输入；请手动接管，或以管理员身份重启该程序。"
+	if h := strings.TrimSpace(human); h != "" {
+		msg = h + " —— 请手动接管，或以管理员身份重启该程序。"
+	}
+	a.ShowToast(msg, "warning")
+}

@@ -77,7 +77,7 @@ func TestSkydiveForegroundChangedRefusalCountsAsFailure(t *testing.T) {
 	skydiveV6SeedGateState()
 	beat := skydiveTestBeat(t, skydiveSourcePartial)
 	observeGen := skydiveCurrentObserveGen()
-	out, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}})
+	out, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}})
 	skydiveV6AssertRefusalKeptState(t, out, ok, raw, observeGen)
 }
 
@@ -107,7 +107,7 @@ func TestSkydiveForegroundDocumentChangedRefusalCountsAsFailure(t *testing.T) {
 			skydiveV6SeedGateState()
 			beat := skydiveTestBeat(t, skydiveSourceVoice)
 			observeGen := skydiveCurrentObserveGen()
-			out, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: tc.tool, Args: tc.args})
+			out, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: tc.tool, Args: tc.args})
 			skydiveV6AssertRefusalKeptState(t, out, ok, raw, observeGen)
 		})
 	}
@@ -120,7 +120,7 @@ func TestSkydiveHungWindowRefusalCountsAsFailure(t *testing.T) {
 	skydiveV6SeedGateState()
 	beat := skydiveTestBeat(t, skydiveSourcePartial)
 	observeGen := skydiveCurrentObserveGen()
-	out, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}})
+	out, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}})
 	skydiveV6AssertRefusalKeptState(t, out, ok, raw, observeGen)
 }
 
@@ -152,7 +152,7 @@ func TestSkydiveSuccessTitleWithFailedWordCountsAsSuccess(t *testing.T) {
 			beat := skydiveTestBeat(t, skydiveSourceWake)
 			before := skydiveCurrentObserveGen()
 			call := skydiveToolCall{Tool: tc.tool, Args: tc.args}
-			out, ok := skydiveCommitAction(beat, call)
+			out, ok, _ := skydiveCommitAction(beat, call)
 			if !ok || out != raw {
 				t.Fatalf("success misread as failure: ok=%v out=%q", ok, out)
 			}
@@ -181,7 +181,7 @@ func TestSkydiveRefreshFailureAfterClickCountsAsSuccess(t *testing.T) {
 	skydiveToolDispatch = func(skydiveToolCall) string { return raw }
 	beat := skydiveTestBeat(t, skydiveSourceWake)
 	call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e3"}}
-	out, ok := skydiveCommitAction(beat, call)
+	out, ok, _ := skydiveCommitAction(beat, call)
 	if !ok || out != raw {
 		t.Fatalf("refresh note turned a landed click into a failure: ok=%v out=%q", ok, out)
 	}
@@ -402,10 +402,10 @@ func TestSkydiveVoiceAllowsTypeAndKeyOncePerUtterance(t *testing.T) {
 	var dispatched atomic.Int64
 	skydiveToolDispatch = func(skydiveToolCall) string { dispatched.Add(1); return "clicked" }
 	beat := skydiveTestBeat(t, skydiveSourceVoice)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": "你好"}}); !ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": "你好"}}); !ok {
 		t.Fatal("first voice action refused")
 	}
-	out, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}})
+	out, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}})
 	if ok || !strings.Contains(out, "refused") {
 		t.Fatalf("second voice action: out=%q ok=%v", out, ok)
 	}
@@ -895,7 +895,7 @@ func TestSkydiveEmptyModelConfigCountsAsFailure(t *testing.T) {
 	if _, err := skydiveAskModelProd(context.Background(), &App{}, "p", "o", "", 0, 0); !errors.Is(err, errSkydiveModelNotConfigured) {
 		t.Fatalf("askModel error=%v want %v", err, errSkydiveModelNotConfigured)
 	}
-	if _, err := skydiveAskTextModelProd(context.Background(), &App{}, "p", "o", "", 0, 0); !errors.Is(err, errSkydiveModelNotConfigured) {
+	if _, _, err := skydiveAskTextModelProd(context.Background(), &App{}, "p", "o", "", 0, 0); !errors.Is(err, errSkydiveModelNotConfigured) {
 		t.Fatalf("askTextModel error=%v want %v", err, errSkydiveModelNotConfigured)
 	}
 }
@@ -1441,13 +1441,13 @@ func TestSkydiveRepeatedFailedActionRefused(t *testing.T) {
 		return "computer_click: refused, target missing"
 	}
 	call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e9"}}
-	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
+	if _, ok, _ := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
 		t.Fatal("first failed attempt counted as success")
 	}
-	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
+	if _, ok, _ := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
 		t.Fatal("second failed attempt counted as success")
 	}
-	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
+	if _, ok, _ := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
 		t.Fatal("third attempt was not refused")
 	}
 	if dispatched.Load() != 2 {
@@ -1468,13 +1468,13 @@ func TestSkydiveFailedAttemptThenSuccessClearsFailureCount(t *testing.T) {
 		return "clicked e9 via ref"
 	}
 	call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e9"}}
-	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
+	if _, ok, _ := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
 		t.Fatal("first failed attempt counted as success")
 	}
-	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); !ok {
+	if _, ok, _ := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); !ok {
 		t.Fatal("a single failed attempt blocked the retry")
 	}
-	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
+	if _, ok, _ := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); ok {
 		t.Fatal("a succeeded action was dispatched twice")
 	}
 	if dispatched.Load() != 2 {
@@ -1493,7 +1493,7 @@ func TestSkydiveDisarmClearsRecentBeats(t *testing.T) {
 	app := skydiveV6Arm(t)
 	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked e1 via ref" }
 	call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}
-	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); !ok {
+	if _, ok, _ := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceWake), call); !ok {
 		t.Fatal("commit failed")
 	}
 	skydiveRT.mu.Lock()
@@ -1549,7 +1549,7 @@ func TestSkydiveRecentBeatsExcludeTypedText(t *testing.T) {
 		return "typed e1 via ref\n" + typed
 	}
 	call := skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": typed}}
-	if _, ok := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceVoice), call); !ok {
+	if _, ok, _ := skydiveCommitAction(skydiveTestBeat(t, skydiveSourceVoice), call); !ok {
 		t.Fatal("type commit failed")
 	}
 	skydiveRT.mu.Lock()
@@ -1601,6 +1601,9 @@ func TestSkydiveCheckParsesStructuredVerdicts(t *testing.T) {
 		{"missing", `{}`, true, false, false, false, false, "", ""},
 		{"nonjson", "我觉得还没好", false, false, false, false, false, "", ""},
 		{"english", `{"done": false, "continue": true, "say": "click save"}`, true, false, true, true, false, "click save", ""},
+		{"alias_should_continue", `{"should_continue":true}`, true, false, true, true, false, "", ""},
+		{"alias_need_continue", `{"need_continue":false}`, true, false, false, true, false, "", ""},
+		{"alias_continue_precedence", `{"continue":false,"should_continue":true}`, true, false, false, true, false, "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1613,10 +1616,40 @@ func TestSkydiveCheckParsesStructuredVerdicts(t *testing.T) {
 	}
 }
 
+func TestSkydiveCheckNextAliases(t *testing.T) {
+	if v, ok := parseSkydiveCheck(`{"next_action_plan":"点保存"}`); !ok || v.Next != "点保存" {
+		t.Fatalf("next_action_plan alias: %+v ok=%v", v, ok)
+	}
+	if v, ok := parseSkydiveCheck(`{"next_step":"按回车","next":"canonical"}`); !ok || v.Next != "canonical" {
+		t.Fatalf("next precedence: %+v ok=%v", v, ok)
+	}
+}
+
+func TestSkydiveReasoningOnlyCheckContinuesWithoutDisarming(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		return "", true, nil
+	}
+	skydiveAskCheck(app, skydiveTestBeat(t, skydiveSourceWake), "seen", "", 0, 0)
+	if !skydiveArmed() {
+		t.Fatal("reasoning-only check answer disarmed the session")
+	}
+	entries, _ := app.SkydiveDiagnostics()["entries"].([]map[string]any)
+	found := false
+	for _, e := range entries {
+		if e["phase"] == "check" && e["check_verdict"] == "continue_reasoning_only" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("reasoning-only check answer left no diagnostic: %v", entries)
+	}
+}
+
 func TestSkydiveCheckFailureCountsTowardBackoff(t *testing.T) {
 	app := skydiveV6Arm(t)
-	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, error) {
-		return "", errors.New("check boom")
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		return "", false, errors.New("check boom")
 	}
 	beat := skydiveTestBeat(t, skydiveSourceWake)
 	skydiveAskCheck(app, beat, "seen", "", 0, 0)
@@ -1641,11 +1674,11 @@ func TestSkydiveCheckSuccessResetsConsecutiveFailures(t *testing.T) {
 	app := skydiveV6Arm(t)
 	beat := skydiveTestBeat(t, skydiveSourceWake)
 	fail := true
-	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, error) {
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
 		if fail {
-			return "", errors.New("check boom")
+			return "", false, errors.New("check boom")
 		}
-		return `{"done":false,"continue":true,"next":"继续","escalate":false,"say":"还没完"}`, nil
+		return `{"done":false,"continue":true,"next":"继续","escalate":false,"say":"还没完"}`, false, nil
 	}
 	skydiveAskCheck(app, beat, "seen", "", 0, 0)
 	skydiveRT.mu.Lock()
@@ -1694,14 +1727,14 @@ func TestSkydiveConsumeCheckIgnoresStaleAnswerAfterCancel(t *testing.T) {
 	if !skydiveArmed() {
 		t.Fatal("cancel phrase disarmed skydive")
 	}
-	skydiveConsumeCheck(app, `{"done":true,"continue":false,"say":"已经保存"}`, actorGen, observeGen)
+	skydiveConsumeCheck(app, `{"done":true,"continue":false,"say":"已经保存"}`, false, actorGen, observeGen)
 	if !skydiveArmed() {
 		t.Fatal("stale done check answer disarmed the live session")
 	}
 	if got := skydiveStatusSnapshot()["reason"]; got == skydiveReasonDone {
 		t.Fatalf("stale done answer set reason=%v", got)
 	}
-	skydiveConsumeCheck(app, `{"escalate":true,"say":"交给你","reason":"需要确认"}`, actorGen, observeGen)
+	skydiveConsumeCheck(app, `{"escalate":true,"say":"交给你","reason":"需要确认"}`, false, actorGen, observeGen)
 	if sent.Load() != 0 {
 		t.Fatalf("stale escalate answer handed back %d turns", sent.Load())
 	}
@@ -1712,8 +1745,8 @@ func TestSkydiveConsumeCheckIgnoresStaleAnswerAfterCancel(t *testing.T) {
 
 func TestSkydiveEmptyCheckAnswerRecordsDiagnosticWithoutDisarming(t *testing.T) {
 	app := skydiveV6Arm(t)
-	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, error) {
-		return "   ", nil
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		return "   ", false, nil
 	}
 	skydiveAskCheck(app, skydiveTestBeat(t, skydiveSourceWake), "seen", "", 0, 0)
 	if !skydiveArmed() {
@@ -1741,9 +1774,9 @@ func TestSkydiveCheckPromptCarriesRecentBeats(t *testing.T) {
 		true,
 	)
 	var gotPrompt string
-	skydiveAskTextModel = func(_ context.Context, _ *App, prompt, _ string, _ string, _, _ int) (string, error) {
+	skydiveAskTextModel = func(_ context.Context, _ *App, prompt, _ string, _ string, _, _ int) (string, bool, error) {
 		gotPrompt = prompt
-		return `{"done":false,"continue":true,"next":"继续","escalate":false,"say":"还没完"}`, nil
+		return `{"done":false,"continue":true,"next":"继续","escalate":false,"say":"还没完"}`, false, nil
 	}
 	skydiveAskCheck(app, skydiveTestBeat(t, skydiveSourceWake), "seen", "", 0, 0)
 	if !strings.Contains(gotPrompt, `"done"`) || !strings.Contains(gotPrompt, `"continue"`) {
@@ -1768,8 +1801,8 @@ func TestSkydiveCheckShowsSayBubbleAndDisarmsOnDone(t *testing.T) {
 	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
 		return skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Done: true}, nil
 	}
-	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, error) {
-		return `{"done":true,"continue":false,"next":"无","escalate":false,"say":"已经保存"}`, nil
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		return `{"done":true,"continue":false,"next":"无","escalate":false,"say":"已经保存"}`, false, nil
 	}
 	if _, err := app.SkydiveArm("sess-c1", false); err != nil {
 		t.Fatal(err)
@@ -2317,7 +2350,7 @@ func TestSkydivePauseBlocksHearFinishCommitAndPendingWake(t *testing.T) {
 	skydiveRT.pendingWake = false
 	skydiveRT.mu.Unlock()
 	beat := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); ok || dispatched.Load() != 0 {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); ok || dispatched.Load() != 0 {
 		t.Fatalf("commit ran during pause: dispatched=%d", dispatched.Load())
 	}
 	skydiveRunWake(app)

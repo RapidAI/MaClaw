@@ -92,7 +92,7 @@ func TestSkydiveEffectChangedAndUnchanged(t *testing.T) {
 	setFrames := skydiveEffectTestHarness(t)
 	setFrames(100, 130)
 	beat := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
 		t.Fatal("changed action refused")
 	}
 	if skydiveNoEffectBlocked(skydiveActionSig(skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}), false) {
@@ -100,7 +100,7 @@ func TestSkydiveEffectChangedAndUnchanged(t *testing.T) {
 	}
 	setFrames(100, 101)
 	beat = skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e2"}}); !ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e2"}}); !ok {
 		t.Fatal("unchanged action refused on first dispatch")
 	}
 	if !skydiveNoEffectBlocked(skydiveActionSig(skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e2"}}), false) {
@@ -121,14 +121,14 @@ func TestSkydiveEffectUnchangedRepeatIsRefused(t *testing.T) {
 	setFrames(100, 100)
 	call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}
 	beat := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat, call); !ok {
+	if _, ok, _ := skydiveCommitAction(beat, call); !ok {
 		t.Fatal("first unchanged dispatch refused")
 	}
 	// A second dispatch attempt on the SAME observation (no new observe)
 	// must be refused by the no-effect mark, before the repeat guard.
 	beat2 := *beat
 	beat2.actions = 0
-	if _, ok := skydiveCommitAction(&beat2, call); ok {
+	if _, ok, _ := skydiveCommitAction(&beat2, call); ok {
 		t.Fatal("second identical unchanged dispatch was not refused")
 	}
 	if reason := skydiveStatusSnapshot()["reason"]; reason != skydiveReasonNoEffect {
@@ -141,7 +141,7 @@ func TestSkydiveEffectTwoUnchangedDisarm(t *testing.T) {
 	setFrames(100, 100)
 	for _, ref := range []string{"e1", "e2"} {
 		beat := skydiveTestBeat(t, skydiveSourceWake)
-		if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": ref}}); !ok {
+		if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": ref}}); !ok {
 			t.Fatalf("dispatch %s refused", ref)
 		}
 	}
@@ -154,7 +154,7 @@ func TestSkydiveEffectPromptFact(t *testing.T) {
 	setFrames := skydiveEffectTestHarness(t)
 	setFrames(100, 100)
 	beat := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
 		t.Fatal("unchanged dispatch refused")
 	}
 	if prompt := skydiveRecentBeatsPrompt(); !containsRune(prompt, 0x4E0A) || len([]rune(prompt)) > skydiveRecentBeatsPromptRunes {
@@ -180,7 +180,7 @@ func TestSkydiveEffectCaptureOverBudgetIsUnknown(t *testing.T) {
 		return now
 	}
 	call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}
-	if _, ok := skydiveCommitAction(beat, call); !ok {
+	if _, ok, _ := skydiveCommitAction(beat, call); !ok {
 		t.Fatal("over-budget dispatch refused")
 	}
 	if skydiveNoEffectBlocked(skydiveActionSig(call), false) {

@@ -122,10 +122,12 @@ export type CloudAgentModelSwitcherProps = {
     cloudKind: string;
     lang: string;
     theme: Theme;
+    /** False when the hosting panel is inactive: an open menu closes and drops a staged pick. */
+    active?: boolean;
     showToast?: (message: string, tone?: "success" | "warning" | "error", durationMs?: number) => void;
 };
 
-export function CloudAgentModelSwitcher({ instanceId, cloudKind, lang, theme, showToast }: CloudAgentModelSwitcherProps) {
+export function CloudAgentModelSwitcher({ instanceId, cloudKind, lang, theme, active = true, showToast }: CloudAgentModelSwitcherProps) {
     const tr = useCallback(
         (en: string, zh: string, zhHant: string = zh) => localizeText(lang, en, zh, zhHant),
         [lang],
@@ -506,6 +508,7 @@ export function CloudAgentModelSwitcher({ instanceId, cloudKind, lang, theme, sh
         <AssistantQuickModelSwitcher
             lang={lang}
             theme={theme}
+            active={active}
             availableProviders={menuProviders}
             currentModel={reviewModel}
             modelOptions={modelOptions}

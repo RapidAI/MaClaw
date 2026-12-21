@@ -45,7 +45,7 @@ func TestSkydiveCommitRefusesWindowChanged(t *testing.T) {
 	beat := skydiveTestBeat(t, skydiveSourceWake)
 	beat.foregroundRoot = 42
 	call := skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"x": float64(1), "y": float64(2)}}
-	if _, ok := skydiveCommitAction(beat, call); ok {
+	if _, ok, _ := skydiveCommitAction(beat, call); ok {
 		t.Fatal("commit allowed on a changed window")
 	}
 	if dispatched.Load() != 0 {

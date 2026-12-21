@@ -72,8 +72,8 @@ func withSkydiveArmHooks(t *testing.T) string {
 	// skydiveRunVoiceBeatImpl themselves; the rest keep the pre-A1 behaviour.
 	skydiveRunVoiceBeat = nil
 	skydivePrewarmASR = func(*App) {}
-	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, error) {
-		return "", nil
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		return "", false, nil
 	}
 	t.Cleanup(func() {
 		skydiveDisarmFromControl()

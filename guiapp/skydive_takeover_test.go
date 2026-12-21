@@ -82,7 +82,7 @@ func TestSkydiveTakeoverBlocksActionWhileAKeyIsHeld(t *testing.T) {
 	})
 
 	beat := skydiveTestBeat(t, skydiveSourceWake)
-	out, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}})
+	out, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}})
 	if ok || out != "" {
 		t.Fatalf("takeover action committed: out=%q ok=%v", out, ok)
 	}
@@ -131,7 +131,7 @@ func TestSkydiveTakeoverIgnoresSkydiveOwnInjectedKeys(t *testing.T) {
 
 	// Without the exclusion the held key blocks the action.
 	beat := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); ok {
 		t.Fatal("held key did not block the action")
 	}
 	if dispatched.Load() != 0 {
@@ -149,7 +149,7 @@ func TestSkydiveTakeoverIgnoresSkydiveOwnInjectedKeys(t *testing.T) {
 	skydiveRegisterInjectedKeys([]int{65})
 	defer skydiveReleaseInjectedKeys([]int{65})
 	beat2 := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat2, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e2"}}); !ok {
+	if _, ok, _ := skydiveCommitAction(beat2, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e2"}}); !ok {
 		t.Fatal("own injected key blocked the action")
 	}
 	if dispatched.Load() != 1 {
@@ -180,20 +180,20 @@ func TestSkydiveTakeoverPointerDisplacement(t *testing.T) {
 
 	// The first probe only records the anchor.
 	beat := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
 		t.Fatal("first action refused; the anchor must only be recorded")
 	}
 	// A small move stays inside the threshold.
 	pointer.x += skydiveTakeoverDefaultMovePx - 1
 	beat2 := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat2, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e2"}}); !ok {
+	if _, ok, _ := skydiveCommitAction(beat2, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e2"}}); !ok {
 		t.Fatal("small pointer move refused")
 	}
 	// A real move is a takeover: the action is refused, the session stays
 	// armed.
 	pointer.x += skydiveTakeoverDefaultMovePx * 4
 	beat3 := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat3, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e3"}}); ok {
+	if _, ok, _ := skydiveCommitAction(beat3, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e3"}}); ok {
 		t.Fatal("pointer takeover did not refuse the action")
 	}
 	if armed, _ := skydiveRuntimeSnapshot(); !armed {
@@ -225,7 +225,7 @@ func TestSkydiveTakeoverUnknownProbeNeverBlocks(t *testing.T) {
 		return false, false, 0, 0, false
 	})
 	beat := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
 		t.Fatal("unknown probe blocked the action")
 	}
 	if dispatched.Load() != 1 {
@@ -256,7 +256,7 @@ func TestSkydiveTakeoverEscalatesToDisarmOnlyAfterAStreak(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		held.Store(true)
 		beat := skydiveTestBeat(t, skydiveSourceWake)
-		if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); ok {
+		if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); ok {
 			t.Fatalf("takeover %d committed", i)
 		}
 		// The pause blocks the next attempt until it expires, so the
@@ -271,7 +271,7 @@ func TestSkydiveTakeoverEscalatesToDisarmOnlyAfterAStreak(t *testing.T) {
 	// The third takeover escalates to a disarm.
 	held.Store(true)
 	beat := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); ok {
 		t.Fatal("the third takeover committed")
 	}
 	if armed, _ := skydiveRuntimeSnapshot(); armed {
@@ -304,7 +304,7 @@ func TestSkydiveTakeoverSoftPauseKeepsTheUtterance(t *testing.T) {
 	skydiveRT.mu.Unlock()
 
 	beat := skydiveTestBeat(t, skydiveSourceVoice)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"keys": "pagedown"}}); ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"keys": "pagedown"}}); ok {
 		t.Fatal("takeover action committed")
 	}
 	skydiveRT.mu.Lock()
@@ -361,7 +361,7 @@ func TestSkydiveTakeoverRollbackSwitch(t *testing.T) {
 		return true, true, 0, 0, true
 	})
 	beat := skydiveTestBeat(t, skydiveSourceWake)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
 		t.Fatal("the rollback switch did not restore the old behaviour")
 	}
 	if dispatched.Load() != 1 {

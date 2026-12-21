@@ -168,7 +168,7 @@ func skydiveReleasePendingConfirm(a *App, pending *skydivePendingConfirm) bool {
 		foregroundRoot: skydiveForegroundRoot(),
 		confirmed:      true,
 	}
-	if _, ok := skydiveCommitAction(beat, pending.call); ok {
+	if _, ok, _ := skydiveCommitAction(beat, pending.call); ok {
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "commit", Reason: "confirm_released", Tool: pending.call.Tool})
 	}
 	return true

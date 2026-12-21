@@ -74,7 +74,7 @@ func TestSkydiveConfirmParksThenReleasesOnPhrase(t *testing.T) {
 	t.Cleanup(func() { skydiveToolDispatch = nil })
 
 	beat := skydiveTestBeat(t, skydiveSourceVoice)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}); ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}); ok {
 		t.Fatal("enter committed without confirmation")
 	}
 	if dispatched.Load() != 0 {
@@ -106,7 +106,7 @@ func TestSkydiveConfirmCancelPhraseDropsPark(t *testing.T) {
 	skydiveToolDispatch = func(skydiveToolCall) string { dispatched.Add(1); return "pressed enter" }
 	t.Cleanup(func() { skydiveToolDispatch = nil })
 	beat := skydiveTestBeat(t, skydiveSourceVoice)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}); ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_key", Args: map[string]interface{}{"key": "enter"}}); ok {
 		t.Fatal("enter committed without confirmation")
 	}
 	if !skydiveHandleConfirmPhraseGo(nil, "算了") {

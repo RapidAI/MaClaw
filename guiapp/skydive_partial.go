@@ -313,7 +313,7 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 	if call.Done || call.Tool == "" || call.Tool == "none" {
 		return
 	}
-	if _, committed := skydiveCommitAction(beat, call); committed && a != nil && strings.TrimSpace(observed) != "" {
+	if _, committed, _ := skydiveCommitAction(beat, call); committed && a != nil && strings.TrimSpace(observed) != "" {
 		// A4/C4a: a speculative partial action also shows its readable caption
 		// in the rail subtitle line. It has no round-started event, so it
 		// reuses the current skydive round id or mints a skydive- prefixed one

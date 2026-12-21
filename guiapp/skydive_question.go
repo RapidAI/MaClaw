@@ -133,7 +133,7 @@ func skydiveAnswerQuestion(a *App, requestID, text, observed, image string, visi
 	if !active {
 		return false
 	}
-	raw, err := skydiveAskTextModel(ctx, a, skydiveQuestionPrompt(text, goal), skydiveUntrustedObserve(observed), image, visionW, visionH)
+	raw, _, err := skydiveAskTextModel(ctx, a, skydiveQuestionPrompt(text, goal), skydiveUntrustedObserve(observed), image, visionW, visionH)
 	if err != nil {
 		// A failed question call is not a model failure for backoff
 		// purposes: the task keeps running and the next decision is

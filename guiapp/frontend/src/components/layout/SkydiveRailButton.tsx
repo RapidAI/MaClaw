@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { EventsOn, EventsEmit } from '../../../wailsjs/runtime';
-import { IsASRReady, SkydiveArm, SkydiveDisarm, SkydiveMicFailed, SkydiveStatus } from '../../../wailsjs/go/main/App';
+import { SkydiveArm, SkydiveDisarm, SkydiveMicFailed, SkydiveStatus } from '../../../wailsjs/go/main/App';
 import { getActiveSessionKey } from '../ai/useAIAssistant';
 import { startSkydivePartialCapture } from '../ai/skydivePartialClock';
 import { setSkydiveHoldsMicrophone, voiceInputBusy } from '../ai/useVoiceInput';
@@ -358,18 +358,12 @@ export function SkydiveRailButton() {
         setLastError('');
         setPending('arm');
         setSkydive(prev => ({ ...prev, phase: 'arming', armed: false }));
-        if (typeof IsASRReady === 'function') {
-            try {
-                const ready = await IsASRReady();
-                if (ready === false) {
-                    fail('语音识别还没准备好');
-                    return;
-                }
-            } catch (err) {
-                fail(err instanceof Error ? err : '语音识别还没准备好');
-                return;
-            }
-        }
+        // The backend arm owns the ASR prerequisite: it re-enables the ASR
+        // switch and provisions a missing model before the session starts,
+        // so there is no frontend readiness pre-check here — one would
+        // dead-end the arm with「语音识别还没准备好」while the backend could
+        // have made it ready. The arming state above covers the wait and a
+        // real failure carries its actionable reason.
         try {
             const key = (typeof getActiveSessionKey === 'function' ? getActiveSessionKey() : '') || 'desktop-user';
             const busy = typeof voiceInputBusy === 'function' ? voiceInputBusy() : false;

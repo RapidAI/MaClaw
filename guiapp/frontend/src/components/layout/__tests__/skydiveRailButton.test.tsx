@@ -23,7 +23,6 @@ const mockState = vi.hoisted(() => {
                 }
             };
         }),
-        IsASRReady: vi.fn(),
         SkydiveArm: vi.fn(),
         SkydiveDisarm: vi.fn(),
         SkydiveMicFailed: vi.fn(),
@@ -44,7 +43,6 @@ const mockState = vi.hoisted(() => {
 });
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
-    IsASRReady: mockState.IsASRReady,
     SkydiveArm: mockState.SkydiveArm,
     SkydiveDisarm: mockState.SkydiveDisarm,
     SkydiveMicFailed: mockState.SkydiveMicFailed,
@@ -79,7 +77,6 @@ beforeEach(() => {
     mockState.handlers.length = 0;
     mockState.byName.clear();
     mockState.EventsOn.mockClear();
-    mockState.IsASRReady.mockReset().mockResolvedValue(true);
     mockState.SkydiveArm.mockReset().mockResolvedValue({
         seq: 1, armed: true, phase: 'on', reason: '', pending_wake: false, session_key: 'sess-1',
     });
@@ -317,25 +314,34 @@ describe('SkydiveRailButton consent panel', () => {
 });
 
 describe('SkydiveRailButton arm and capture', () => {
-    it('refuses to arm when ASR is not ready and passes voiceInputBusy', async () => {
+    // The old contract (IsASRReady=false →「语音识别还没准备好」, no arm
+    // call) is gone on purpose: the backend arm ESTABLISHES its ASR
+    // prerequisite — it re-enables the switch and provisions a missing
+    // model — so a frontend readiness pre-check could only dead-end an arm
+    // the backend was about to make succeed.
+    it('arms without an ASR readiness pre-check and passes voiceInputBusy', async () => {
         grantConsent();
-        mockState.IsASRReady.mockResolvedValue(false);
+        mockState.voiceBusy.mockReturnValue(true);
         render(<SkydiveRailButton />);
         const button = screen.getByTestId('sidebar-skydive-nav');
         fireEvent.click(button);
         fireEvent.click(await screen.findByRole('button', { name: '开启 Skydive' }));
-        await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('语音识别还没准备好'));
-        expect(mockState.SkydiveArm).not.toHaveBeenCalled();
-        expect(button.getAttribute('aria-pressed')).toBe('false');
-
-        cleanup();
-        mockState.IsASRReady.mockResolvedValue(true);
-        mockState.voiceBusy.mockReturnValue(true);
-        render(<SkydiveRailButton />);
-        const secondButton = screen.getByTestId('sidebar-skydive-nav');
-        fireEvent.click(secondButton);
-        fireEvent.click(await screen.findByRole('button', { name: '开启 Skydive' }));
         await waitFor(() => expect(mockState.SkydiveArm).toHaveBeenCalledWith('sess-1', true));
+        expect(button.getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('surfaces a backend arm refusal with its own actionable reason', async () => {
+        grantConsent();
+        mockState.SkydiveArm.mockReset().mockRejectedValue(
+            new Error('语音识别模型下载失败：默认下载地址不可用，且 Hub URL 未配置'),
+        );
+        render(<SkydiveRailButton />);
+        const button = screen.getByTestId('sidebar-skydive-nav');
+        fireEvent.click(button);
+        fireEvent.click(await screen.findByRole('button', { name: '开启 Skydive' }));
+        await waitFor(() => expect(screen.getByTestId('skydive-panel-last-error').textContent).toContain('语音识别模型下载失败'));
+        expect(screen.getByTestId('skydive-panel-last-error').textContent).toContain('Hub URL 未配置');
+        expect(button.getAttribute('aria-pressed')).toBe('false');
     });
 
     it('does not restart capture when the phase moves from on to acting', async () => {

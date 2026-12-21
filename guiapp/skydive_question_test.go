@@ -99,7 +99,7 @@ func TestSkydiveCommitSetsTaskActiveAndDisarmClearsIt(t *testing.T) {
 		t.Fatalf("fresh arm: goal=%q active=%v count=%d", goal, active, count)
 	}
 	beat := skydiveTestBeat(t, skydiveSourceVoice)
-	if _, ok := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
 		t.Fatal("commit not accepted")
 	}
 	if _, active, count, _ := skydiveQuestionRTState(); !active || count != 1 {
@@ -119,9 +119,9 @@ func skydiveQuestionVoiceStubs(t *testing.T, askModelCalls, askTextCalls *atomic
 		askModelCalls.Add(1)
 		return skydiveToolCall{Tool: "none"}, nil
 	}
-	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, error) {
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
 		askTextCalls.Add(1)
-		return askTextReply, nil
+		return askTextReply, false, nil
 	}
 }
 
