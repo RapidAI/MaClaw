@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -51,10 +52,12 @@ var skydivePrewarmASR = func(a *App) {
 var skydiveASRProvisionWait = 10 * time.Minute
 
 // skydiveDownloadASRModelFn provisions a missing ASR model through the usual
-// pipeline (GitHub first, Hub fallback, asr-download-progress events).
-// Tests replace it: an arm must never touch the network.
-var skydiveDownloadASRModelFn = func(a *App) error {
-	return a.downloadASRModel(true)
+// pipeline (GitHub first, Hub fallback, asr-download-progress events). The
+// ctx cancels the in-flight attempt and the retry loop when the arm's
+// provisioning deadline passes. Tests replace it: an arm must never touch
+// the network.
+var skydiveDownloadASRModelFn = func(a *App, ctx context.Context) error {
+	return a.downloadASRModelContext(ctx, true)
 }
 
 // ensureSkydiveASR brings the ASR prerequisite to a transcribable state
@@ -76,6 +79,12 @@ func (a *App) ensureSkydiveASR() error {
 		return fmt.Errorf("无法开启语音识别：%v", err)
 	}
 	deadline := skydiveNowFn().Add(skydiveASRProvisionWait)
+	// The deadline is a REAL context, not just a loop condition: one full
+	// download attempt (GitHub x3 retries plus the Hub fallback) would
+	// otherwise block for up to ~2h inside its own 30-minute HTTP caps and
+	// the loop would never reach the deadline check.
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
 	for {
 		if modelStatusExists(a.CheckASRModel()) {
 			return nil
@@ -83,14 +92,20 @@ func (a *App) ensureSkydiveASR() error {
 		// downloadASRModel takes asrDownloadMu with TryLock and returns nil
 		// when a concurrent download holds it, so a nil result without the
 		// model on disk means "someone else is fetching it — keep waiting".
-		if err := skydiveDownloadASRModelFn(a); err != nil {
+		// A cancelled ctx aborts the attempt mid-flight; that reads as
+		// "still downloading", not as a failure of the sources.
+		if err := skydiveDownloadASRModelFn(a, ctx); err != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			return fmt.Errorf("语音识别模型下载失败：%v", err)
 		}
 		if !skydiveNowFn().Before(deadline) {
-			return errors.New("语音识别模型还在下载，稍等下载完成后再开启 Skydive")
+			break
 		}
 		skydiveSleepFn(2 * time.Second)
 	}
+	return errors.New("语音识别模型还在下载，稍等下载完成后再开启 Skydive")
 }
 
 // skydivePCM16ToFloat decodes mono signed 16-bit little-endian PCM.

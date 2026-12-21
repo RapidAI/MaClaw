@@ -138,11 +138,19 @@
   （skydive_asr.go）：`IsASRReady` 快路径 → 否则 `PatchConfigFields
   asr_enabled=true`（开 Skydive 是操作者关于 ASR 的最新、最具体的决定，压过
   早前的全局关闭；持久化，和其它功能开启同一口径）→ 模型缺失则走常规下载
-  管线（`skydiveDownloadASRModelFn` 包 `downloadASRModel(true)`，GitHub→Hub、
-  进度事件；`asrDownloadMu` 是 TryLock，并发下载返回 nil＝等别人拉完，2s
-  轮询复查，`skydiveASRProvisionWait` 10min 封顶；下载失败立即返回，不会
-  空转）→ 失败传播可操作原因（「语音识别模型下载失败：默认下载地址不可用，
-  且 Hub URL 未配置」），不再有笼统的「还没准备好」。
+  管线（`skydiveDownloadASRModelFn` 包 `downloadASRModelContext(ctx, true)`，
+  GitHub→Hub、进度事件；`asrDownloadMu` 是 TryLock，并发下载返回 nil＝等
+  别人拉完，2s 轮询复查，`skydiveASRProvisionWait` 10min 封顶；下载失败
+  立即返回，不会空转）→ 失败传播可操作原因（「语音识别模型下载失败：默认
+  下载地址不可用，且 Hub URL 未配置」），不再有笼统的「还没准备好」。
+  封顶是**真实 context**（`downloadASRModelContext`，app_asr.go）：deadline
+  取消在途的 HTTP 尝试与重试循环——否则一次完整下载调用（GitHub×3 重试 +
+  Hub 兜底，每次尝试各有 30min HTTP 上限）能在轮询条件之外阻塞 ~2h，「10
+  分钟封顶」只是纸面。被取消的下载读作「还在下载」，不读作源站失败；其它
+  调用方（SetASREnabled 后台、启动 preload）保持 Background 语义不变。
+  preflight 仍在环境探针（前台窗口/辅助功能）之前：probe 失败是瞬时环境态，
+  重试即过，先翻好的 ASR 开关与下载成果直接被下一次 arm 复用；这与「配置
+  缺失注定被拒」不同，后者必须在任何副作用发生前挡住。
 - **不要把预检改回「只检查」，也不要恢复前端的 IsASRReady 快筛**：那会把
   后端本可救活的 arm 死路化。前端 arming 态（正在准备语音识别和窗口观察）
   覆盖下载等待；失败原因由后端给出。`asr_enabled` 开关继续管其它语音功能

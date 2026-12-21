@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -94,7 +95,7 @@ func TestSkydiveEnsureASRTurnsTheSwitchBackOn(t *testing.T) {
 	}
 
 	prevDownload := skydiveDownloadASRModelFn
-	skydiveDownloadASRModelFn = func(*App) error {
+	skydiveDownloadASRModelFn = func(*App, context.Context) error {
 		return errors.New("download must not run when the model is already on disk")
 	}
 	t.Cleanup(func() { skydiveDownloadASRModelFn = prevDownload })
@@ -114,7 +115,7 @@ func TestSkydiveEnsureASRDownloadsAMissingModel(t *testing.T) {
 	app, modelsDir := withSkydiveASRTestApp(t)
 
 	prevDownload := skydiveDownloadASRModelFn
-	skydiveDownloadASRModelFn = func(*App) error {
+	skydiveDownloadASRModelFn = func(*App, context.Context) error {
 		writeFakeASRModel(t, modelsDir)
 		return nil
 	}
@@ -135,7 +136,7 @@ func TestSkydiveEnsureASRPropagatesTheDownloadReason(t *testing.T) {
 	app, _ := withSkydiveASRTestApp(t)
 
 	prevDownload := skydiveDownloadASRModelFn
-	skydiveDownloadASRModelFn = func(*App) error {
+	skydiveDownloadASRModelFn = func(*App, context.Context) error {
 		return errors.New("默认下载地址不可用，且 Hub URL 未配置")
 	}
 	t.Cleanup(func() { skydiveDownloadASRModelFn = prevDownload })
@@ -159,7 +160,7 @@ func TestSkydiveEnsureASRGivesUpAfterTheDeadline(t *testing.T) {
 	app, _ := withSkydiveASRTestApp(t)
 
 	prevDownload := skydiveDownloadASRModelFn
-	skydiveDownloadASRModelFn = func(*App) error { return nil } // concurrent fetch keeps "running"
+	skydiveDownloadASRModelFn = func(*App, context.Context) error { return nil } // concurrent fetch keeps "running"
 	t.Cleanup(func() { skydiveDownloadASRModelFn = prevDownload })
 
 	prevWait := skydiveASRProvisionWait
@@ -226,7 +227,7 @@ func TestSkydivePreflightRefusesAMissingModelServiceBeforeProvisioningASR(t *tes
 	t.Cleanup(func() { skydiveLLMConfig = prevLLM })
 
 	prevDownload := skydiveDownloadASRModelFn
-	skydiveDownloadASRModelFn = func(*App) error {
+	skydiveDownloadASRModelFn = func(*App, context.Context) error {
 		t.Error("ASR provisioning must not start for an arm the model service already refuses")
 		return nil
 	}

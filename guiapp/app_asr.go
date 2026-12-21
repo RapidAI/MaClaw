@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -64,6 +65,21 @@ func (a *App) downloadASRModelIfStillEnabled() error {
 }
 
 func (a *App) downloadASRModel(autoEnable bool) error {
+	return a.downloadASRModelContext(context.Background(), autoEnable)
+}
+
+// downloadASRModelContext is downloadASRModel bounded by ctx. Each HTTP
+// attempt also carries its own 30-minute cap (downloadModelFromWithEvent-
+// Context); a cancelled ctx stops the current attempt and the retry loop,
+// so a caller's deadline actually bounds the whole call instead of just the
+// gaps between attempts.
+func (a *App) downloadASRModelContext(ctx context.Context, autoEnable bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !asrDownloadMu.TryLock() {
 		return nil
 	}
@@ -77,7 +93,7 @@ func (a *App) downloadASRModel(autoEnable bool) error {
 
 	// GitHub first (3 retries, silent)
 	for attempt := 0; attempt < 3; attempt++ {
-		if err := a.downloadASRFrom(asrModelDefaultURL, destPath, false); err == nil {
+		if err := a.downloadASRFromContext(ctx, asrModelDefaultURL, destPath, false); err == nil {
 			if autoEnable {
 				a.autoEnableASR()
 			} else if !a.asrStillConfiguredEnabled() {
@@ -86,6 +102,9 @@ func (a *App) downloadASRModel(autoEnable bool) error {
 			resetASRModel()
 			a.emitASRProgress(100, 0, 0, "")
 			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 	}
 
@@ -96,7 +115,7 @@ func (a *App) downloadASRModel(autoEnable bool) error {
 		return fmt.Errorf("默认下载地址不可用，且 Hub URL 未配置")
 	}
 	hubURL = hubURL + "/api/v1/models/" + asrModelFilename
-	if err := a.downloadASRFrom(hubURL, destPath, true); err != nil {
+	if err := a.downloadASRFromContext(ctx, hubURL, destPath, true); err != nil {
 		return err
 	}
 	if autoEnable {
@@ -113,8 +132,8 @@ func (a *App) autoEnableASR() {
 	_, _ = a.PatchConfigFields(map[string]interface{}{"asr_enabled": true})
 }
 
-func (a *App) downloadASRFrom(url, destPath string, emitErrors bool) error {
-	return a.downloadModelFromWithEvent(url, destPath, emitErrors, "asr-download-progress")
+func (a *App) downloadASRFromContext(ctx context.Context, url, destPath string, emitErrors bool) error {
+	return a.downloadModelFromWithEventContext(ctx, url, destPath, emitErrors, "asr-download-progress")
 }
 
 func (a *App) emitASRProgress(pct int, downloaded, total int64, errMsg string) {
