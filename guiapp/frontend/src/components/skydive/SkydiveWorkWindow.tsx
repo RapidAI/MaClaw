@@ -2,6 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { SkydiveStatus } from '../../../wailsjs/go/main/App';
 import {
+    UI_APPEARANCE_EVENT,
+    applyDocumentThemeAttributes,
+    fetchUIAppearance,
+    parseUIAppearance,
+    writeLocalUIAppearance,
+    type UIAppearanceChoice,
+} from '../ai/uiAppearanceSync';
+import {
     reduceSkydiveStatus,
     SKYDIVE_INITIAL_STATE,
     type SkydiveState,
@@ -75,6 +83,41 @@ export default function SkydiveWorkWindow() {
             if (!nextUtterance && lastUtteranceRef.current) setCaption('');
             lastUtteranceRef.current = nextUtterance;
         }
+    }, []);
+
+    // The card window persists across sessions (HideOnClose, created once per
+    // app run), so it must follow theme changes made in the main window
+    // mid-session — the same live sync the file companion gets from
+    // useCompanionAppearanceState, minus the theme objects this HUD does not
+    // consume. The backend watches ui-appearance.json and emits
+    // ui-appearance:changed to every window; the boot-time stamp in main.tsx
+    // reads only localStorage, so one authoritative fetch on mount also
+    // self-heals a mirror a crash could have left stale.
+    useEffect(() => {
+        let cancelled = false;
+        let eventApplied = false;
+        const commit = (next: UIAppearanceChoice) => {
+            writeLocalUIAppearance(next);
+            applyDocumentThemeAttributes(next);
+        };
+        let offAppearance: (() => void) | undefined;
+        if (typeof EventsOn === 'function') {
+            const cancel = EventsOn(UI_APPEARANCE_EVENT, (payload: unknown) => {
+                const next = parseUIAppearance(payload);
+                if (!next) return;
+                eventApplied = true;
+                commit(next);
+            });
+            if (typeof cancel === 'function') offAppearance = cancel;
+        }
+        void fetchUIAppearance().then((next) => {
+            if (cancelled || eventApplied || !next) return;
+            commit(next);
+        });
+        return () => {
+            cancelled = true;
+            offAppearance?.();
+        };
     }, []);
 
     useEffect(() => {

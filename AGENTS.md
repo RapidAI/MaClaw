@@ -10911,7 +10911,7 @@ bot 卡片上的「电脑使用」（远程桌面累计开启）和「bot 使用
 Skydive 的工作对象是**别的程序的前台窗口**：开启后操作者切到 Excel/记事本说话，
 MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标圆圈一个反馈。
 工作卡片是一个小的无边框**置顶窗口**（`skydive_work_window.go`，名 `skydive-work`，
-360×288 DIP），以主窗口为中心居中，镜像面板的工作态（chip/波形/你说的/字幕/停止提示），
+440×340 DIP），以主窗口为中心居中，镜像面板的工作态（chip/波形/你说的/字幕/停止提示），
 操作者切到别的程序也能看到。闲置与同意态不建窗口——侧栏面板拥有它们。
 
 - **卡片是纯 HUD，全点击穿透**：`WS_EX_LAYERED | WS_EX_TRANSPARENT |
@@ -10927,12 +10927,13 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
 - **居中跟随主窗口**：居中对象是**整个 `main` 窗口的矩形**，不是中间的内容
   列（几何中心落在聊天区是左轨+侧栏的自然结果，不等于"按内容列居中"）。
   wails3 的 Position/Size 在 Windows 上全是 DIP，直接做算术（`skydiveWorkOrigin`，
-  带 clamp）。卡片尺寸用**配置常量**（360x288），不用 `win.Size()` 读数——
+  带 clamp）。卡片尺寸用**配置常量**（440x340），不用 `win.Size()` 读数——
   窗口从未被任何代码 resize，首次显示时未 show 过的窗口读数不可靠。
-  **高度必须容得下最坏内容**（2026-12-21 review，无头 360 视口实测）：卡片
-  一行为 224 CSS、两行转写+两行字幕的最坏态 256 CSS；旧 216 高窗口把卡片
-  上下边框裁进 `.skydive-work` 的 overflow:hidden 里（「边缘可识别」形同虚设）。
-  288 = 256 + 2×12 padding + 8 余量；内容再多也由 `-webkit-line-clamp:2` 封顶。
+  **高度必须容得下最坏内容**（2026-12-21 满幅重设计后按
+  skydive-work-preview.html 实测，440 宽）：开启中 218、纯聆听 258、执行中
+  263，最坏态——「你说的」下两行转写 + 两行动作条——329 CSS；所有行高与
+  line-clamp 都是定值，329 是确定性的。340 = 329 + 11 余量，内容再矮由
+  stage flex:1 + 底部钉住的提示行吸收（留白居中，绝不滚动）。
   主窗口 `WindowDidMove/WindowDidResize` 时若卡片可见就重新居中——事件是
   WM_MOVE 风暴，按 trailing 150ms 防抖后入串行队列；主窗口**最小化**时不重居中
   （iconic 位置是 -32000，卡片会飞出屏幕）。
@@ -10968,7 +10969,8 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   `#maclaw-boot-splash{display:none!important}`（卡片不是环境检查界面）；
   `main.tsx` 按标记挂 `SkydiveWorkWindow`，perf 里程碑把这类辅助窗口标成
   companion 类，不许满足主窗口启动就绪。复用 `.skydive-panel` 全套类
-  （110-mc-app-shell.css 末尾的 `.skydive-work` 块只管填满窗口）。
+  （110-mc-app-shell.css 末尾的 `.skydive-work` 块在共享类之上做满幅与
+  工作卡专属的层级/尺寸覆写，rail 面板不受影响）。
 - **transcript 播种也受 status seq 门控**：卡片的 `applyStatus` 在应用
   `utterance` 前先比对 `lastStatusSeqRef`（`reduceSkydiveStatus` 只挡了 phase
   状态，不挡转写——首帧 `SkydiveStatus()` 返回的旧快照或重放事件会把更新的
@@ -10982,12 +10984,26 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   删除，面板只拥有 idle / 同意 / 开启中 / 错误；`SkydiveRailButton` 也不再
   订阅 `ai-assistant-token`（字幕只由卡片显示）。onFatal 会把面板重新打开
   （持久错误条在面板里）。卡片头部补了 `SkydiveMark`，与外层面板同款。
-- **配色与边缘**：卡片底色与主窗口侧栏面板同源——浅色主题（`[data-ai-theme='light']`）
-  用 `--theme-surface-muted`（panel 里的 `.sidebar[data-ai-theme='light']
-  .skydive-panel` 规则），深色主题保留 `--theme-surface`；原来的 1px
-  `--theme-border` 在白底上等于隐形，所以 `.skydive-work__card` 的边框混入
-  `--theme-text-primary` 26%（自适浅/深主题）+ 1px 外环 + 深阴影，任何背景
-  （白表格、深终端、工作台本身）上都能看出界面边缘。
+- **配色与边缘（2026-12-21 满幅重设计）**：窗口是 **WS_EX_LAYERED 钉 alpha=255
+  的不透明矩形**，逐像素透明与悬浮阴影都不存在——旧「衬垫上浮一张卡」的
+  形状已废弃，**卡片就是窗口**（`.skydive-work` 满幅、无 padding）。理由：
+  固定浅色衬垫在深色主题里是一圈刺眼亮环；满幅把窗口自身（OS 圆角，Win10
+  region clip 8 DIP / Win11 原生）当作卡片边缘。`.skydive-work` 与卡片**同
+  底色**（浅色主题两处都 `--theme-surface-muted`，深色都 `--theme-surface`），
+  圆角半径差的角月牙永远露出同色，Go 的固定浅色 `BackgroundColour` 只在
+  首帧后于窗口隐藏期存在。圆角用 `--radius-md`(8px) **对齐窗口裁剪半径**，
+  不是 12px——卡片半径大于窗口半径时角上会露出窗口底色。边框是唯一边缘
+  契约：1px 混入 `--theme-text-primary` 20%（自适浅/深主题），白表格、深
+  终端、工作台本身上都能看出边缘；没有阴影（卡片终止于裁剪边，无处投影）。
+  舞台去掉了 rail 面板的盒中盒（开敞列），「你说的」做主行（16px/600，
+  标签独行），执行中时字幕条升为活的主行、静态引导行降级——层级随状态翻转。
+  预览页 `skydive-work-preview.html`（vite dev，`?theme=dark`）每格都是
+  真实窗口矩形垫亮/暗桌面。**主题实时同步**：卡片窗口常驻（HideOnClose），
+  boot 时只读 localStorage 的盖戳会在会话中途过期——SkydiveWorkWindow 订阅
+  `ui-appearance:changed`（后端 fsnotify 监听 ui-appearance.json 后向全部
+  窗口广播，伴读窗口同一条道），parse→writeLocal→applyDocumentThemeAttributes
+  三步复用 uiAppearanceSync，挂载时再 fetchUIAppearance 兜底自愈旧镜像；
+  main.tsx 的 `applyCompanionBootTheme` 只是首帧盖戳，不是同步机制。
 - 测试：`skydive_work_window_test.go`（居中算术、相位漏斗、截屏缝、
   partial 事件、status utterance、真 shell 注入与中间件分支）、
   `SkydiveWorkWindow.test.tsx`（seq 门控、取消标记清转写/字幕）、

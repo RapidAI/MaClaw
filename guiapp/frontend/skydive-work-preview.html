@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Skydive work-card window preview</title>
+    <style>
+      /* body carries a class so these win the cascade over App.css's generic
+         body rule, which is appended after this block by the module import. */
+      html, html body.skv-body, html #root { margin: 0; width: 100%; height: 100%; background-color: #2f3640; }
+      /* The stage mimics the operator's desktop: the card floats over OTHER
+         apps, so each window sits on a plain light tile and a plain dark tile
+         to prove the rim reads against both. Each .skv-win is the REAL window
+         rectangle (the DIP size in skydive_work_window.go), so what you see
+         is exactly what the operator gets. */
+      .skv-stage { box-sizing: border-box; min-height: 100%; padding: 24px 28px 36px; display: flex; flex-direction: column; gap: 18px; }
+      .skv-note { margin: 0; max-width: 720px; color: #c8ccd2; font-size: 12px; line-height: 1.6; }
+      .skv-note b { color: #e8ebee; font-weight: 600; }
+      .skv-row { display: flex; gap: 28px; align-items: flex-start; flex-wrap: wrap; }
+      .skv-win { display: flex; flex-direction: column; gap: 8px; }
+      /* The real window rectangle: 440x340 DIP (skydiveWorkCardWidth/Height).
+         Keep in sync with those constants. */
+      .skv-win .skydive-work { width: 440px; height: 340px; }
+      .skv-desk { padding: 22px; border-radius: 10px; }
+      .skv-desk--sheet { background: #ffffff; border: 1px solid #d8dde3; }
+      .skv-desk--terminal { background: #101418; border: 1px solid #2a3138; }
+      .skv-caption { margin: 0; color: #c8ccd2; font-size: 11.5px; }
+    </style>
+</head>
+<body class="skv-body">
+<script>
+  // Static stand-ins only: nothing here calls bindings, but keep the shim so
+  // a live <SkydiveWorkWindow /> can be dropped in without editing this file.
+  window.__MACLAW_LAST_ERROR = '';
+  window.addEventListener('error', function (ev) {
+    window.__MACLAW_LAST_ERROR = String((ev && ev.message) || ev);
+  });
+  window.runtime = {
+    EventsOnMultiple: function () { return function () {}; },
+    EventsOn: function () { return function () {}; },
+    EventsOff: function () {},
+  };
+  window.go = { main: { App: {
+    SkydiveStatus: function () {
+      return Promise.resolve({ seq: 0, armed: false, phase: 'off', reason: '', pending_wake: false, session_key: '' });
+    },
+  } } };
+</script>
+<div id="root"></div>
+<script src="./src/dev/skydiveWorkPreview.tsx" type="module"></script>
+</body>
+</html>

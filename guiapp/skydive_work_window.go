@@ -18,7 +18,7 @@ import (
 // sits behind that app and the operator loses every piece of feedback but the
 // cursor circle. The work card is a small frameless always-on-top window that
 // mirrors the panel state (chip, waveform, heard text, action caption, stop
-// button) and is centered over the MAIN window so it lands where the operator
+// hint) and is centered over the MAIN window so it lands where the operator
 // expects. It never takes keyboard focus: Skydive's target window must keep
 // it, so the card is WS_EX_NOACTIVATE and shows with SW_SHOWNA.
 
@@ -26,14 +26,18 @@ const (
 	skydiveWorkWindowName = "skydive-work"
 	// DIP sizes; wails3 positions are DIP on every platform.
 	//
-	// The height leaves room for the card's tallest state plus the 12px
-	// padding on both sides: the card measures 224 CSS with one caption
-	// line and 256 CSS with a two-line transcript AND a two-line caption
-	// (measured in a real 360-wide viewport). A 216-high window clipped the
-	// card's top and bottom borders inside .skydive-work's overflow:hidden
-	// (2026-12-21). 288 = 256 + 2×12 + 8 slack.
-	skydiveWorkCardWidth  = 360
-	skydiveWorkCardHeight = 288
+	// The card is FULL-BLEED since the 2026-12-21 redesign: .skydive-work
+	// owns the whole window (no inset mat — the old fixed light mat was a
+	// glaring ring around a dark card), so the height is the card's tallest
+	// natural state plus slack. Measured at 440 CSS width in
+	// skydive-work-preview.html: arming 218, plain listening 258, acting
+	// 263, and the worst case — a two-transcript-row sentence under the
+	// 你说的 overline AND a two-line action caption — 329. All line heights
+	// and line clamps are fixed CSS, so 329 is deterministic; 340 = 329 + 11
+	// slack, and .skydive-work__card hides overflow (a shorter state gets
+	// balanced air, never a scrollbar).
+	skydiveWorkCardWidth  = 440
+	skydiveWorkCardHeight = 340
 )
 
 var (
@@ -187,8 +191,11 @@ func (a *App) ensureSkydiveWorkWindow() error {
 		Hidden:      true,
 		AlwaysOnTop: true,
 		HideOnClose: true,
-		// The card paints its own rounded surface; the light fallback never
-		// shows because the window stays hidden until the card content is up.
+		// The card is full-bleed and the bundle paints the whole window with
+		// the themed surface (.skydive-work carries a background, unlike the
+		// old transparent mat), so this light fallback shows only behind the
+		// first frame — and the window stays hidden until the card content
+		// is up anyway.
 		BackgroundColour: application.RGBA{Red: 243, Green: 245, Blue: 247, Alpha: 255},
 		Windows: application.WindowsWindow{
 			DisableFramelessWindowDecorations: !a.IsNativeRoundedCorners(),

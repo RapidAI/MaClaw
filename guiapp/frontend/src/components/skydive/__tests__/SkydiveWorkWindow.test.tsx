@@ -188,4 +188,56 @@ describe('SkydiveWorkWindow', () => {
         });
         expect(rising).toBe(true);
     });
+
+    it('follows a theme change broadcast while the card stays mounted', async () => {
+        const root = document.documentElement;
+        const previous = {
+            theme: root.getAttribute('data-ai-theme'),
+            dark: root.getAttribute('data-ai-dark-scheme'),
+            light: root.getAttribute('data-ai-light-scheme'),
+            boot: root.getAttribute('data-boot-theme'),
+            colorScheme: root.style.colorScheme,
+        };
+        const restore = (name: string, value: string | null) => {
+            if (value !== null) root.setAttribute(name, value);
+            else root.removeAttribute(name);
+        };
+        try {
+            render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+            await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+            act(() => {
+                emit('ui-appearance:changed', { themeMode: 'dark', darkScheme: 'onyx', lightScheme: 'paper' });
+            });
+            // The card re-stamps the shell theme on the document element — the
+            // same attributes the boot script wrote and the theme CSS matches.
+            expect(root.getAttribute('data-ai-theme')).toBe('dark');
+            expect(root.getAttribute('data-ai-dark-scheme')).toBe('onyx');
+            expect(root.getAttribute('data-ai-light-scheme')).toBeNull();
+            expect(root.style.colorScheme).toBe('dark');
+            act(() => {
+                emit('ui-appearance:changed', { themeMode: 'light', darkScheme: 'onyx', lightScheme: 'paper' });
+            });
+            expect(root.getAttribute('data-ai-theme')).toBe('light');
+            expect(root.getAttribute('data-ai-dark-scheme')).toBeNull();
+            expect(root.getAttribute('data-ai-light-scheme')).toBe('paper');
+        } finally {
+            restore('data-ai-theme', previous.theme);
+            restore('data-ai-dark-scheme', previous.dark);
+            restore('data-ai-light-scheme', previous.light);
+            restore('data-boot-theme', previous.boot);
+            root.style.colorScheme = previous.colorScheme;
+        }
+    });
+
+    it('ignores an appearance payload without a valid theme mode', async () => {
+        const root = document.documentElement;
+        const before = root.getAttribute('data-ai-theme');
+        render(<StrictMode><SkydiveWorkWindow /></StrictMode>);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('ui-appearance:changed', { darkScheme: 'onyx' });
+        });
+        // A payload without a mode must not touch the shell theme.
+        expect(root.getAttribute('data-ai-theme')).toBe(before);
+    });
 });

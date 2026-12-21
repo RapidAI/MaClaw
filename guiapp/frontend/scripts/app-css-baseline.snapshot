@@ -37018,34 +37018,134 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 /* The Skydive work-card window (boot flag __MACLAW_SKYDIVE_WORK__): a
    frameless always-on-top window centered over the main window, reusing the
-   rail panel's classes. The card fills its window and never scrolls — the
-   window is sized to the card's tallest state. */
+   rail panel's classes. The card IS the window: the window is WS_EX_LAYERED
+   pinned opaque (skydive_work_window_windows.go), so per-pixel transparency
+   and a floating drop shadow are not available — the old inset card on a
+   fixed light mat read as a card pretending to float, and the mat was a
+   glaring light ring in the dark theme. Full-bleed owns the rectangle: the
+   OS rounds the window (8 DIP region clip on Win10, native DWM on Win11 —
+   the same value framelessCornerRadiusForPlatform feeds), so the card's
+   radius matches it, and the root paints the SAME themed surface behind the
+   card so no corner crescent of the fixed light BackgroundColour ever
+   peeks through in either theme. The window is sized to the card's tallest
+   state (see skydiveWorkCardWidth/Height in skydive_work_window.go) and the
+   card never scrolls. */
 .skydive-work {
   width: 100vw;
   height: 100vh;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 12px;
+  align-items: stretch;
   box-sizing: border-box;
-  background: transparent;
+  background: var(--theme-surface);
   overflow: hidden;
 }
 .skydive-work__card {
   width: 100%;
   max-height: 100%;
-  max-width: 420px;
   overflow-y: hidden;
-  padding: 12px 14px;
-  gap: 8px;
-  box-shadow: 0 8px 28px -6px rgba(15, 23, 42, 0.35);
+  /* The rim is the window's edge and must read against ANY background the
+     operator is driving — a white spreadsheet, a dark terminal, the
+     workbench itself. The hairline --theme-border vanishes on white, so it
+     mixes the theme ink in; there is no shadow (nothing to cast it onto:
+     the card ends at the clipped window edge). */
+  border: 1px solid color-mix(in srgb, var(--theme-text-primary) 20%, var(--theme-border));
+  border-radius: var(--radius-md, 8px);
+  padding: 16px 18px 12px;
+  gap: 12px;
 }
-/* The card is a click-through HUD (WS_EX_TRANSPARENT on the window): it
-   renders no interactive controls, so the hint teaches the two stop
-   gestures instead of offering a dead button. */
-.skydive-work__hint {
-  margin: 0;
+[data-ai-theme='light'] .skydive-work,
+[data-ai-theme='light'] .skydive-work__card {
+  background: var(--theme-surface-muted);
+}
+/* The rim IS the edge contract; at 20% ink it is a hairline by design, so
+   operators who ask for more contrast get it at full ink. */
+@media (prefers-contrast: more) {
+  .skydive-work__card {
+    border-color: var(--theme-text-primary);
+  }
+}
+/* Header: the mark gets a quiet primary-tinted tile so the card keeps a
+   sense of identity at HUD scale, and the wordmark tightens beside it. */
+.skydive-work__card .skydive-panel__mark {
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md, 8px);
+  background: color-mix(in srgb, var(--theme-primary) 10%, transparent);
+}
+.skydive-work__card .skydive-panel__name {
+  font-size: 13.5px;
+  letter-spacing: 0.02em;
+}
+/* The stage opens up: the rail panel's boxed hero (a card inside the card)
+   becomes an open column on the card surface — whitespace carries the
+   hierarchy, the waveform keeps its well as the only data chrome. flex:1
+   lets it absorb the window's leftover height, so the arming spinner centers
+   in the whole card and every state keeps balanced air above the hint.
+   One (0,2,0) selector is enough to beat the base stage and its
+   [data-state='on'] variant: both sit earlier in this same sheet, so this
+   later equal-specificity rule wins, and the `border`/`background`
+   shorthands reset the base `on` variant's border-color and radial tint. */
+.skydive-work__card .skydive-panel__stage {
+  flex: 1 1 auto;
+  min-height: 148px;
+  padding: 0;
+  gap: 12px;
+  border: none;
+  background: none;
+}
+/* The heard sentence is the card's hero: 16px/600 on its own lines under a
+   quiet overline label. Three clamp rows = label row + two text rows. */
+.skydive-work__card .skydive-panel__stage[data-state='on'] .skydive-panel__partial {
+  font-size: 16px;
+  line-height: 1.5;
+  font-weight: 600;
+  -webkit-line-clamp: 3;
+}
+.skydive-work__card .skydive-panel__partial-label {
+  display: block;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  margin-bottom: 2px;
+}
+/* While acting, the static guidance line steps down and the streamed action
+   caption becomes the live hero on a primary-tinted strip. */
+.skydive-work__card .skydive-panel__stage[data-state='acting'] .skydive-panel__partial {
   font-size: 12px;
+  color: var(--theme-text-secondary);
+}
+.skydive-work__card .skydive-panel__caption {
+  padding: 8px 12px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid color-mix(in srgb, var(--theme-primary) 14%, transparent);
+  background: color-mix(in srgb, var(--theme-primary) 7%, transparent);
+  font-size: 12.5px;
+  color: var(--theme-primary-strong, var(--theme-primary));
+}
+.skydive-work__card .skydive-panel__stage[data-state='acting'] .skydive-panel__caption {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--theme-text-primary);
+}
+/* The waveform well scales with the card: a taller trace reads calmer and
+   keeps the ~11 fps height steps smooth. */
+.skydive-work__card .skydive-wave {
+  height: 56px;
+  padding: 8px 6px;
+  gap: 3px;
+  border-radius: var(--radius-md, 8px);
+}
+/* The hint pins to the card's foot in every state behind a hairline, so the
+   stop gestures stay findable at a glance however tall the transcript is.
+   It renders no interactive controls (the window is WS_EX_TRANSPARENT
+   click-through), so it teaches the two stop gestures instead of offering a
+   dead button. */
+.skydive-work__hint {
+  margin: auto 0 0;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--theme-text-primary) 8%, transparent);
+  font-size: 11.5px;
   line-height: 1.5;
   color: var(--theme-text-secondary);
   text-align: center;
