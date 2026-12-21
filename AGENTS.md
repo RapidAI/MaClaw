@@ -990,10 +990,14 @@
   **不要把有真实效果的失败（已发送、已附着、已写盘）加进该分类**：
   回收语义对它们是对的（防重复发送）。
 - 测试：`TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes`
-  （docx 发布→send_file 贯通，与 pptx 版成对）、
-  `TestDeliveryDependencyMissingKeepsTheGrantLive`（授权存活 + 模型文案）、
-  corelib `TestArgumentRejectionWithoutEffectLeavesRealOutcomesAlone` 新增
-  依赖缺失用例。
+  （docx 发布→send_file 贯通 + 投递依赖族断言，与 pptx 版成对）、
+  `TestDeliveryDependencyMissingRecoversOnTheCoordinatedPath`（协同路径端到端：
+  写成功但零产出 → `artifact_dependency_missing` 可撤销 → 授权存活 →
+  补产出 → 再投递成功；用 `semanticTrustedOfficeWrite` 缝复现「宿主零产出」）、
+  `TestDeliveryDependencyMissingKeepsTheGrantLive`（journalPluginTexts 缝：
+  授权存活 + 模型文案）、corelib
+  `TestArgumentRejectionWithoutEffectLeavesRealOutcomesAlone` 新增依赖缺失
+  用例。
 
 ## Assistant chat event protocol (guiapp)
 
