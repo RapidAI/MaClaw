@@ -259,8 +259,8 @@ func TestGroupDiscussionHistoryStoreNormalizesReadonlyOnCachedRead(t *testing.T)
 	if err := store.CacheSummaries(ctx, []a2a.HubDiscussionSummary{{ID: "invited-read", LocalRelation: "owned_ve_invited", Status: "open", Readonly: false}}, nil); err != nil {
 		t.Fatalf("CacheSummaries: %v", err)
 	}
-	if _, err := store.db.ExecContext(ctx, `UPDATE group_discussion_summaries SET summary_json = ? WHERE discussion_id = ?`, `{"id":"invited-read","local_relation":"owned_ve_invited","status":"open","readonly":false}`, "invited-read"); err != nil {
-		t.Fatalf("force stale summary_json: %v", err)
+	if _, err := store.db.ExecContext(ctx, `UPDATE group_discussion_summaries SET readonly = 0 WHERE discussion_id = ?`, "invited-read"); err != nil {
+		t.Fatalf("force stale readonly: %v", err)
 	}
 	cached, err := store.CachedSummaries(ctx, false)
 	if err != nil {
@@ -279,8 +279,11 @@ func TestGroupDiscussionHistoryStoreNormalizesReadonlyOnCachedDetailRead(t *test
 	defer store.Close()
 
 	ctx := context.Background()
-	if _, err := store.db.ExecContext(ctx, `INSERT INTO group_discussion_details (discussion_id, detail_json) VALUES (?, ?)`, "invited-detail", `{"discussion":{"id":"invited-detail","local_relation":"owned_ve_invited","status":"open","readonly":false}}`); err != nil {
-		t.Fatalf("seed stale detail_json: %v", err)
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO group_discussion_summaries (discussion_id, local_relation, status, readonly) VALUES (?, 'owned_ve_invited', 'open', 0)`, "invited-detail"); err != nil {
+		t.Fatalf("seed stale summary row: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `INSERT INTO group_discussion_detail_meta (discussion_id, has_session, has_decision) VALUES (?, 0, 0)`, "invited-detail"); err != nil {
+		t.Fatalf("seed stale detail meta row: %v", err)
 	}
 	cached, ok, err := store.CachedDetail(ctx, "invited-detail")
 	if err != nil || !ok {
@@ -747,6 +750,70 @@ func TestGroupDiscussionHistoryStoreMigratesLegacySummaryColumns(t *testing.T) {
 	}
 	if !foundNew {
 		t.Fatalf("new migrated summary not found: %+v", cached)
+	}
+}
+
+func TestGroupDiscussionHistoryStoreRelationalDetailPaginationAndNoJSONBlobs(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "history.db")
+	store, err := NewGroupDiscussionHistoryStore(dbPath)
+	if err != nil {
+		t.Fatalf("NewGroupDiscussionHistoryStore: %v", err)
+	}
+	defer store.Close()
+
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	detail := a2a.HubDiscussionDetail{
+		Discussion: a2a.HubDiscussionSummary{
+			ID:             "disc-rel-1",
+			Role:           "initiator",
+			LocalRelation:  "initiated_by_me",
+			Status:         "open",
+			Topic:          "Relational Storage",
+			ParticipantIDs: []string{"agent-a", "agent-b"},
+			MessageCount:   3,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+		},
+		Messages: []a2a.Message{
+			{ID: "msg-1", FromID: "agent-a", Content: "first", CreatedAt: now},
+			{ID: "msg-2", FromID: "agent-b", Content: "second", CreatedAt: now.Add(time.Second)},
+			{ID: "msg-3", FromID: "agent-a", Content: "third", CreatedAt: now.Add(2 * time.Second)},
+		},
+	}
+	if err := store.CacheDetail(ctx, detail, nil); err != nil {
+		t.Fatalf("CacheDetail: %v", err)
+	}
+
+	// Verify on-demand SQL message pagination works without loading the full detail.
+	page, err := store.CachedDetailMessagesPage(ctx, "disc-rel-1", 2, 1)
+	if err != nil {
+		t.Fatalf("CachedDetailMessagesPage: %v", err)
+	}
+	if len(page) != 2 || page[0].ID != "msg-2" || page[1].ID != "msg-3" {
+		t.Fatalf("CachedDetailMessagesPage = %+v, want [msg-2, msg-3]", page)
+	}
+
+	// Verify RenameCachedDiscussion updates relational columns directly without JSON blobs.
+	if err := store.RenameCachedDiscussion(ctx, "disc-rel-1", "Renamed Topic"); err != nil {
+		t.Fatalf("RenameCachedDiscussion: %v", err)
+	}
+	loaded, ok, err := store.CachedDetail(ctx, "disc-rel-1")
+	if err != nil || !ok {
+		t.Fatalf("CachedDetail: ok=%v err=%v", ok, err)
+	}
+	if loaded.Discussion.Topic != "Renamed Topic" || len(loaded.Discussion.ParticipantIDs) != 2 || len(loaded.Messages) != 3 {
+		t.Fatalf("CachedDetail mismatch: %+v", loaded)
+	}
+
+	// Verify legacy JSON blob columns/tables do not exist.
+	hasSummaryJSON, err := sqliteColumnExists(store.db, "group_discussion_summaries", "summary_json")
+	if err != nil || hasSummaryJSON {
+		t.Fatalf("summary_json column should not exist: has=%v err=%v", hasSummaryJSON, err)
+	}
+	hasDetailsBlobTable, err := sqliteTableExists(store.db, "group_discussion_details")
+	if err != nil || hasDetailsBlobTable {
+		t.Fatalf("group_discussion_details blob table should not exist: has=%v err=%v", hasDetailsBlobTable, err)
 	}
 }
 

@@ -580,6 +580,8 @@ func (c *RemoteHubClient) processMobileBackendSSHSession(session mobileBackendSS
 	_, _ = c.updateMobileBackendSSHSession(sessionID, update)
 }
 
+const mobileBackendSSHOutputMapMaxEntries = 256
+
 func (c *RemoteHubClient) mobileBackendSSHOutputChunk(sessionID, preview string) string {
 	sessionID = strings.TrimSpace(sessionID)
 	if c == nil || sessionID == "" {
@@ -590,14 +592,38 @@ func (c *RemoteHubClient) mobileBackendSSHOutputChunk(sessionID, preview string)
 		if preview == prev {
 			return ""
 		}
-		c.mobileBackendSSHOutput.Store(sessionID, preview)
+		c.storeMobileBackendSSHOutput(sessionID, preview)
 		if strings.HasPrefix(preview, prev) {
 			return strings.TrimPrefix(preview, prev)
 		}
 		return preview
 	}
-	c.mobileBackendSSHOutput.Store(sessionID, preview)
+	c.storeMobileBackendSSHOutput(sessionID, preview)
 	return preview
+}
+
+func (c *RemoteHubClient) storeMobileBackendSSHOutput(sessionID, preview string) {
+	c.mobileBackendSSHOutput.Store(sessionID, preview)
+	live := 0
+	c.mobileBackendSSHOutput.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	for live > mobileBackendSSHOutputMapMaxEntries {
+		removed := false
+		c.mobileBackendSSHOutput.Range(func(key, _ any) bool {
+			if key == sessionID {
+				return true
+			}
+			c.mobileBackendSSHOutput.Delete(key)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			return
+		}
+	}
 }
 
 func mobileBackendLocalSessionID(mobileSessionID, backendSessionID string) string {

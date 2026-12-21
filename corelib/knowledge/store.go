@@ -641,6 +641,7 @@ func (s *SQLiteStore) Close() error {
 		// Cancel then wait so shutdown does not block on full post-work.
 		s.CancelBackground()
 		s.WaitBackground()
+		s.clearOntologyGenerations()
 		if s.db != nil {
 			s.closeErr = s.db.Close()
 		}

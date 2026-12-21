@@ -26,9 +26,9 @@ func (c *coreAgentCallbacks) noteDesktopIdleSummary(result agent.LoopResult) {
 	}
 	botID := c.botID
 	convID := c.session.ID
-	// Only a turn over the summary threshold can create a task, so a normal
-	// turn must not leave an excerpt-refresh closure for its conversation.
-	if tokens > agent.PromptSummaryMinTokens {
+	// Only a turn over the summary threshold without a pending ask can arm a
+	// task, so other turns must not leave an excerpt-refresh closure behind.
+	if tokens > agent.PromptSummaryMinTokens && result.AskUser == nil {
 		agent.SetIdleSummaryMemoryRefresh(botID, convID, func() string {
 			return memory.DesktopBook(owner).RefreshExcerpt()
 		})

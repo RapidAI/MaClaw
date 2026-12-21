@@ -9,3 +9,7 @@ package guiapp
 const perfSampleInterval = 30 * 0 // unused on this platform
 
 func startPerfSampler() {}
+
+func stopPerfSampler() {}
+
+func perfSelfWorkingSetMiB() int64 { return -1 }

@@ -62,6 +62,12 @@ export const GeneralSettingsOptionGrid = ({ effectiveConfig, lang, saveConfigPat
         </label>
 
         <label className="general-settings-option">
+            <input type="checkbox" aria-label={textForLang(lang, 'Memory diagnostics', '内存诊断', '記憶體診斷')} checked={effectiveConfig?.memory_diagnostics_enabled || false} onChange={(e) => saveConfigPatch({ memory_diagnostics_enabled: e.target.checked })} />
+            <span>{textForLang(lang, 'Memory diagnostics', '内存诊断', '記憶體診斷')}</span>
+            <small>{textForLang(lang, 'Collect startup memory diagnostics (heap.pprof, goroutine.pprof, and detailed memory/WebView2 logs in the logs directory). Takes effect on next startup.', '启动时收集内存诊断信息（在日志目录生成 heap.pprof、goroutine.pprof 及详细内存/WebView2 日志），重启后生效。', '啟動時收集記憶體診斷資訊（在日誌目錄生成 heap.pprof、goroutine.pprof 及詳細記憶體/WebView2 日誌），重啟後生效。')}</small>
+        </label>
+
+        <label className="general-settings-option">
             <input type="checkbox" aria-label={textForLang(lang, 'Auto-post Chat Gossip', '聊天八卦自动发布', '聊天八卦自動發佈')} checked={effectiveConfig?.gossip_auto_publish !== false} onChange={(e) => saveConfigPatch({ gossip_auto_publish: e.target.checked })} />
             <span>{textForLang(lang, 'Auto-post Chat Gossip', '聊天八卦自动发布', '聊天八卦自動發佈')}</span>
             <small>{textForLang(lang, 'Automatically publish selected chat highlights to the Gossip community.', '自动将筛选后的聊天亮点发布到八卦社区。', '自動將篩選後的聊天亮點發佈到八卦社群。')}</small>

@@ -1,7 +1,10 @@
 package guiapp
 
 import (
+	"database/sql"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -232,12 +235,20 @@ func TestCompanionReaderStateSkipsCorruptRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open reader state database: %v", err)
 	}
+	// Inject a corrupt relational item with an invalid field_path.
 	if _, err := db.Exec(
-		`INSERT INTO reader_state (kind, key, value, updated_at) VALUES (?, ?, ?, ?)`,
-		companionReaderPDFMarksKind, "/tmp/b.pdf", "{broken", companionReaderStateNow(),
+		`INSERT INTO companion_doc_items (kind, doc_key, position, item_id, page, updated_at) VALUES (?, ?, 0, 'bad', 1, ?)`,
+		companionReaderPDFMarksKind, "/tmp/b.pdf", companionReaderStateNow(),
 	); err != nil {
 		_ = db.Close()
-		t.Fatalf("insert corrupt row: %v", err)
+		t.Fatalf("insert corrupt item: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO companion_doc_item_fields (kind, doc_key, item_position, field_path, value_type, value_text) VALUES (?, ?, 0, 'invalid_path', 's', 'broken')`,
+		companionReaderPDFMarksKind, "/tmp/b.pdf",
+	); err != nil {
+		_ = db.Close()
+		t.Fatalf("insert corrupt field: %v", err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatalf("close reader state database: %v", err)
@@ -250,6 +261,99 @@ func TestCompanionReaderStateSkipsCorruptRows(t *testing.T) {
 	}
 	if _, ok := payload.PDFMarks["/tmp/b.pdf"]; ok {
 		t.Fatalf("corrupt row returned: %v", payload.PDFMarks)
+	}
+}
+
+func TestCompanionReaderStateOnDemandDocumentAndPageQueries(t *testing.T) {
+	app := newCompanionReaderTestApp(t)
+	marksA := `[{"id":"m1","page":1,"text":"page1-a"},{"id":"m2","page":3,"text":"page3-a"}]`
+	marksB := `[{"id":"m9","page":1,"text":"page1-b"}]`
+	if err := app.SaveCompanionPdfMarks("/tmp/doc-a.pdf", marksA); err != nil {
+		t.Fatalf("SaveCompanionPdfMarks A: %v", err)
+	}
+	if err := app.SaveCompanionPdfMarks("/tmp/doc-b.pdf", marksB); err != nil {
+		t.Fatalf("SaveCompanionPdfMarks B: %v", err)
+	}
+	if err := app.SaveCompanionInputHistory(`["q1","q2"]`); err != nil {
+		t.Fatalf("SaveCompanionInputHistory: %v", err)
+	}
+
+	// Per-document query must return only doc-a.pdf.
+	docRaw, err := app.LoadCompanionDocumentState("/tmp/doc-a.pdf")
+	if err != nil {
+		t.Fatalf("LoadCompanionDocumentState: %v", err)
+	}
+	if !strings.Contains(docRaw, "page1-a") || !strings.Contains(docRaw, "page3-a") || strings.Contains(docRaw, "page1-b") {
+		t.Fatalf("LoadCompanionDocumentState(doc-a) = %s", docRaw)
+	}
+
+	// Per-page indexed query must return only page 3 of doc-a.pdf.
+	pageRaw, err := app.LoadCompanionDocumentPageItems(companionReaderPDFMarksKind, "/tmp/doc-a.pdf", 3)
+	if err != nil {
+		t.Fatalf("LoadCompanionDocumentPageItems: %v", err)
+	}
+	if !strings.Contains(pageRaw, "page3-a") || strings.Contains(pageRaw, "page1-a") {
+		t.Fatalf("LoadCompanionDocumentPageItems(page=3) = %s", pageRaw)
+	}
+
+	// On-demand input history query.
+	histRaw, err := app.LoadCompanionInputHistory()
+	if err != nil {
+		t.Fatalf("LoadCompanionInputHistory: %v", err)
+	}
+	if histRaw != `["q1","q2"]` {
+		t.Fatalf("LoadCompanionInputHistory() = %q, want [\"q1\",\"q2\"]", histRaw)
+	}
+}
+
+func TestCompanionReaderStateMigratesLegacyReaderStateTable(t *testing.T) {
+	app := newCompanionReaderTestApp(t)
+	dbPath := app.companionReaderStateDBPath()
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	legacyDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	if _, err := legacyDB.Exec(`CREATE TABLE reader_state (
+		kind TEXT NOT NULL,
+		key TEXT NOT NULL,
+		value TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		PRIMARY KEY (kind, key)
+	)`); err != nil {
+		legacyDB.Close()
+		t.Fatalf("create legacy table: %v", err)
+	}
+	if _, err := legacyDB.Exec(`INSERT INTO reader_state (kind, key, value, updated_at) VALUES
+		('pdf_marks', '/tmp/legacy.pdf', '[{"id":"lm1","page":2,"text":"legacy mark"}]', '2026-01-01T00:00:00Z'),
+		('pdf_marks', '/tmp/corrupt.pdf', '{broken', '2026-01-01T00:00:00Z'),
+		('input_history', 'default', '["legacy question"]', '2026-01-01T00:00:00Z')`); err != nil {
+		legacyDB.Close()
+		t.Fatalf("insert legacy rows: %v", err)
+	}
+	legacyDB.Close()
+
+	docRaw, err := app.LoadCompanionDocumentState("/tmp/legacy.pdf")
+	if err != nil {
+		t.Fatalf("LoadCompanionDocumentState after migration: %v", err)
+	}
+	if !strings.Contains(docRaw, "legacy mark") {
+		t.Fatalf("migrated doc state = %s, want legacy mark", docRaw)
+	}
+	histRaw, err := app.LoadCompanionInputHistory()
+	if err != nil || histRaw != `["legacy question"]` {
+		t.Fatalf("migrated input history = %q, %v", histRaw, err)
+	}
+	db, err := openCompanionReaderStateDB(dbPath)
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	defer db.Close()
+	exists, err := sqliteTableExists(db, "reader_state")
+	if err != nil || exists {
+		t.Fatalf("legacy reader_state table should be dropped, exists=%v err=%v", exists, err)
 	}
 }
 

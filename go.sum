@@ -24,6 +24,8 @@ github.com/VantageDataChat/GoExcel v0.0.0-20261110213740-d7496429564d h1:9uC5S/d
 github.com/VantageDataChat/GoExcel v0.0.0-20261110213740-d7496429564d/go.mod h1:7JSbDlEu3YX6CiGlNMWBgCYiK2xzvVIDPRKKeHwdezw=
 github.com/VantageDataChat/GoPDF2 v0.0.0-20261122010741-da94f9f909ae h1:3hFnJOt9S1+gprV6mt2Vj4struPmnnjwbKDZp4v6xPE=
 github.com/VantageDataChat/GoPDF2 v0.0.0-20261122010741-da94f9f909ae/go.mod h1:Vx3xAhoFM9srUJumDQXbUwIFfGIsk6YQm1DLNpWKs14=
+github.com/VantageDataChat/GoWord v0.0.0-20261110094607-a4e437ffcf06 h1:Kvu4oScH7xUX7kkomOqeyIIl2dEzo5qR10Kz6sMHMv4=
+github.com/VantageDataChat/GoWord v0.0.0-20261110094607-a4e437ffcf06/go.mod h1:jLTMrwq72u951bUzqySqbFSKdBsE9K2ueGtpognaIlE=
 github.com/Vantagics/GoPPT v0.0.0-20261122015305-b3f19c56417e h1:f6guBdH8bf539HlKwN27TUs76yCu6kRgWsWvkQ5wDxM=
 github.com/Vantagics/GoPPT v0.0.0-20261122015305-b3f19c56417e/go.mod h1:dyyn71qnVef/gY6q+hTw21MFQzIBFcL/ewGQeYG2JsY=
 github.com/Vantagics/GoPPT v0.0.0-20261213003849-c2d8087f8809 h1:BwCO6vxzygbIn27NQQGJHEEKOo0KqEJQCcvjVlFzmx0=

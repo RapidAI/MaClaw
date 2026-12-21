@@ -782,6 +782,10 @@ type AppConfig struct {
 	// operation's query, scores, and returned entries for debugging/improving
 	// the memory system. Default: false (disabled).
 	MemoryRecallLogEnabled bool `json:"memory_recall_log_enabled,omitempty"`
+	// MemoryDiagnosticsEnabled enables startup memory diagnostics collection
+	// (writes heap.pprof, goroutine.pprof, and detailed runtime/WebView2 memory
+	// snapshots under ~/.maclaw/logs/). Default: false (disabled).
+	MemoryDiagnosticsEnabled bool `json:"memory_diagnostics_enabled,omitempty"`
 	// KnowledgeAutoRecallEnabled is retained for config compatibility.
 	// Hosts no longer inject warehouse bodies into the system prompt; retrieval
 	// is on-demand via knowledge_search / memory tools. Nil means default true.

@@ -402,28 +402,39 @@ func TestBubaoChatStateTruncatesARunawayBubble(t *testing.T) {
 	}
 }
 
-// 一条读不懂的 report_json 不拖垮整个存档：气泡还在，卡片内容丢，
+// 一条读不懂的旧库 report_json 不拖垮整个存档：气泡还在，卡片内容丢，
 // 加载不报错 —— 整个加载失败等于一屏空白，代价远大于一张卡片。
 func TestBubaoChatStateUnreadableReportDoesNotSinkTheTranscript(t *testing.T) {
-	app := &App{testHomeDir: t.TempDir()}
-	if err := app.SaveBubaoChatState(BubaoChatState{
-		Messages: []BubaoChatMessageRow{
-			{ID: 1, Role: "user", Text: "问题"},
-			{ID: 2, Role: "assistant", Text: "回答", Report: &BubaoChatReportRow{Key: "k1", Body: "完整回答"}},
-		},
-		LastSeq: 2,
-	}); err != nil {
-		t.Fatalf("SaveBubaoChatState() error = %v", err)
+	home := t.TempDir()
+	app := &App{testHomeDir: home}
+	dbPath := app.bubaoChatStateDBPath()
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	// 直接把一条 report_json 改坏：绕过写侧的封顶与编码，模拟损坏。
-	bubaoChatStateMu.Lock()
-	db, err := app.bubaoChatStateDBLocked()
-	bubaoChatStateMu.Unlock()
-	if err != nil {
-		t.Fatalf("bubaoChatStateDBLocked() error = %v", err)
-	}
-	if _, err := db.Exec(`UPDATE bubao_chat_messages SET report_json='{oops' WHERE message_id=2`); err != nil {
-		t.Fatalf("corrupt report row: %v", err)
+	legacy := `
+CREATE TABLE bubao_chat_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE bubao_chat_messages (
+	location INTEGER NOT NULL,
+	position INTEGER NOT NULL,
+	message_id INTEGER NOT NULL,
+	role TEXT NOT NULL,
+	content TEXT NOT NULL DEFAULT '',
+	report_json TEXT,
+	task_key TEXT NOT NULL DEFAULT '',
+	briefing_json TEXT,
+	PRIMARY KEY(location, position)
+);
+INSERT INTO bubao_chat_meta(key, value) VALUES('last_seq', '2');
+INSERT INTO bubao_chat_messages(location, position, message_id, role, content, report_json, task_key, briefing_json)
+VALUES
+	(0, 0, 1, 'user', '问题', NULL, '', NULL),
+	(0, 1, 2, 'assistant', '回答', '{oops', '', NULL);
+`
+	if err := execSQLiteForTest(dbPath, legacy); err != nil {
+		t.Fatalf("setup corrupt legacy report db: %v", err)
 	}
 	loaded, err := app.LoadBubaoChatState()
 	if err != nil {

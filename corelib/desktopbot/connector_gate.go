@@ -152,10 +152,31 @@ func resetConnectorGates() {
 	conversationGates = sync.Map{}
 }
 
+const conversationGatesMaxEntries = 256
+
 // ConversationGate returns the process-local gate for one bot conversation.
 // A later turn of the same conversation sees the failure recorded earlier.
 func ConversationGate(botID, conversationID string) *ConnectorGate {
 	key := botID + "\x00" + conversationID
+	if value, ok := conversationGates.Load(key); ok {
+		return value.(*ConnectorGate)
+	}
+	live := 0
+	var evictable []any
+	conversationGates.Range(func(k, _ any) bool {
+		live++
+		if k != key {
+			evictable = append(evictable, k)
+		}
+		return true
+	})
+	for _, k := range evictable {
+		if live < conversationGatesMaxEntries {
+			break
+		}
+		conversationGates.Delete(k)
+		live--
+	}
 	value, _ := conversationGates.LoadOrStore(key, NewConnectorGate())
 	return value.(*ConnectorGate)
 }

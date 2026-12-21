@@ -3318,6 +3318,9 @@ func (a *App) startup(ctx context.Context) {
 				log.Printf("[startup] first-paint yield err=none waited=%v elapsed=%v", clickSplashYield.Round(time.Millisecond), time.Since(startupBegin).Round(time.Millisecond))
 			}
 		}
+		if shouldCollectMemoryDiagnostics() {
+			logMemoryDiagnosticsSnapshot("startup-config-loaded")
+		}
 		// Apply user-configured working directory (or keep default).
 		corelib.SetWorkspaceDir(config.WorkingDirectory)
 		effectiveWD := corelib.EffectiveWorkspaceDir()
@@ -4093,6 +4096,7 @@ func (a *App) shutdown(ctx context.Context) {
 	// that body must release the splash yield and the environment-check wait,
 	// and must keep the embedding load from starting.
 	a.startupSuperseded.Store(true)
+	perfStopDiagnostics()
 	a.noteStartupConfigReady()
 	// Wails can reach OnShutdown without requestAppQuit (the main window's
 	// own close). The pet window is still alive here. requestAppQuit already
@@ -7465,6 +7469,7 @@ func (a *App) loadConfigLocked() (corelib.AppConfig, error) {
 	a.recordConfigFileStateAfterRead(recordedPath, configFileInfo)
 	corelib.SetLogDetailEnabled(config.LogDetailEnabled)
 	memory.SetMemoryRecallLogEnabled(config.MemoryRecallLogEnabled)
+	SetMemoryDiagnosticsEnabled(config.MemoryDiagnosticsEnabled)
 	return config, nil
 }
 
@@ -8057,6 +8062,7 @@ func (a *App) SaveConfig(config corelib.AppConfig) error {
 	log.Printf("[config] SaveConfig:sync_api_keys=%s", time.Since(syncStart))
 	corelib.SetLogDetailEnabled(config.LogDetailEnabled)
 	memory.SetMemoryRecallLogEnabled(config.MemoryRecallLogEnabled)
+	SetMemoryDiagnosticsEnabled(config.MemoryDiagnosticsEnabled)
 	policyModeChanged := a.policyEngine != nil && config.SecurityPolicyMode != oldConfig.SecurityPolicyMode
 	floatingChanged := floatingAppearanceChanged(oldConfig, config)
 	motionChanged := floatingMotionChanged(oldConfig, config)
@@ -10629,6 +10635,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.MemoryRecallLogEnabled = v
+		case "memory_diagnostics_enabled":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.MemoryDiagnosticsEnabled = v
 		case "working_directory":
 			v, err := stringField(key, value)
 			if err != nil {
@@ -11258,6 +11270,7 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 
 	corelib.SetLogDetailEnabled(cfg.LogDetailEnabled)
 	memory.SetMemoryRecallLogEnabled(cfg.MemoryRecallLogEnabled)
+	SetMemoryDiagnosticsEnabled(cfg.MemoryDiagnosticsEnabled)
 	// Data dir already applied under configMu before commit; only workspace path remains.
 	corelib.SetWorkspaceDir(cfg.WorkingDirectory)
 	a.refreshPowerOptimizationStateFromConfig(cfg)

@@ -53,3 +53,30 @@ func TestFailoverLLMProviderRotatesOnTransportFailure(t *testing.T) {
 		t.Fatalf("want B after a transport failure, got %v %+v", ok, next)
 	}
 }
+
+func TestStoreProviderFailoverCooldownPrunesExpiredAndCapsSize(t *testing.T) {
+	providerFailoverCooldowns.Range(func(k, _ any) bool { providerFailoverCooldowns.Delete(k); return true })
+	t.Cleanup(func() {
+		providerFailoverCooldowns.Range(func(k, _ any) bool { providerFailoverCooldowns.Delete(k); return true })
+	})
+
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	providerFailoverCooldowns.Store("https://expired.example/v1|m", now.Add(-time.Second))
+
+	for i := 0; i < providerFailoverCooldownMaxEntries+20; i++ {
+		key := providerCooldownKey("https://p.example/"+time.Duration(i).String(), "m")
+		storeProviderFailoverCooldown(key, now.Add(time.Minute), now)
+	}
+
+	if _, ok := providerFailoverCooldowns.Load("https://expired.example/v1|m"); ok {
+		t.Fatal("expired cooldown entry was not pruned")
+	}
+	live := 0
+	providerFailoverCooldowns.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	if live > providerFailoverCooldownMaxEntries {
+		t.Fatalf("providerFailoverCooldowns size = %d, want <= %d", live, providerFailoverCooldownMaxEntries)
+	}
+}

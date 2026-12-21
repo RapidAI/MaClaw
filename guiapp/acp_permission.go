@@ -265,6 +265,8 @@ func (s *acpHostSession) isAllowAlways(sessionID, toolName string) bool {
 	return false
 }
 
+const acpAllowAlwaysMaxSessions = 128
+
 func (s *acpHostSession) rememberAllowAlways(sessionID, toolName string) {
 	if s == nil {
 		return
@@ -280,6 +282,20 @@ func (s *acpHostSession) rememberAllowAlways(sessionID, toolName string) {
 		s.allowAlways = make(map[string]map[string]bool)
 	}
 	if s.allowAlways[sessionID] == nil {
+		for len(s.allowAlways) >= acpAllowAlwaysMaxSessions {
+			evicted := false
+			for k := range s.allowAlways {
+				if k == sessionID || k == "*" {
+					continue
+				}
+				delete(s.allowAlways, k)
+				evicted = true
+				break
+			}
+			if !evicted {
+				break
+			}
+		}
 		s.allowAlways[sessionID] = make(map[string]bool)
 	}
 	s.allowAlways[sessionID][toolName] = true

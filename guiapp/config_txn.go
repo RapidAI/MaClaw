@@ -379,6 +379,7 @@ func (a *App) loadConfigSnapshot() (corelib.AppConfig, error) {
 		// Apply log gates from the snap without copying the whole AppConfig first.
 		corelib.SetLogDetailEnabled(p.LogDetailEnabled)
 		memory.SetMemoryRecallLogEnabled(p.MemoryRecallLogEnabled)
+		SetMemoryDiagnosticsEnabled(p.MemoryDiagnosticsEnabled)
 		cfg := a.attachPublishedSkills(*p)
 		a.runConfigPostUnlock(cfg)
 		return cfg, nil
@@ -398,6 +399,7 @@ func (a *App) loadConfigSnapshot() (corelib.AppConfig, error) {
 		a.configMu.Unlock()
 		corelib.SetLogDetailEnabled(cfg.LogDetailEnabled)
 		memory.SetMemoryRecallLogEnabled(cfg.MemoryRecallLogEnabled)
+		SetMemoryDiagnosticsEnabled(cfg.MemoryDiagnosticsEnabled)
 		a.runConfigPostUnlock(cfg)
 		return cfg, nil
 	}
@@ -413,6 +415,7 @@ func (a *App) loadConfigSnapshot() (corelib.AppConfig, error) {
 	// continues.
 	corelib.SetLogDetailEnabled(config.LogDetailEnabled)
 	memory.SetMemoryRecallLogEnabled(config.MemoryRecallLogEnabled)
+	SetMemoryDiagnosticsEnabled(config.MemoryDiagnosticsEnabled)
 	a.runConfigPostUnlock(config)
 	return config, nil
 }

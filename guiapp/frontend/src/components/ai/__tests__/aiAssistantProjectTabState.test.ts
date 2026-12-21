@@ -85,6 +85,51 @@ describe('aiAssistantProjectTabState', () => {
         expect(merged[3].content).toBe('working');
     });
 
+    it('appends new commands after goal continuation rounds instead of burying them under an in-place goal checklist card', () => {
+        const sessionKey = 'desktop-user:D:/tasks/coding-goal';
+        const checklistId = `goal-checklist:${sessionKey}`;
+        const merged = mergeChatMessages(
+            [
+                { id: 'u1', role: 'user', content: '/goal 实现功能', sessionKey },
+                { id: 'a1', role: 'assistant', content: '目标已开始', sessionKey },
+                { id: checklistId, role: 'system', kind: 'goalChecklist', content: '目标清单\n→ 1. 编写代码', sessionKey },
+                { id: 'g1', role: 'assistant', content: '第 1 步完成', requestId: 'goal-cont-1', sessionKey },
+                { id: 'g2', role: 'assistant', content: '全部完成', requestId: 'goal-cont-2', sessionKey },
+            ],
+            [
+                { id: checklistId, role: 'system', kind: 'goalChecklist', content: '目标清单\n✓ 1. 编写代码\n已完成', sessionKey },
+                { id: 'u2', role: 'user', content: '帮我检查一下测试结果', sessionKey },
+                { id: 'a2', role: 'assistant', content: '正在检查…', sessionKey },
+            ],
+        );
+
+        expect(merged.map((message) => message.id)).toEqual(['u1', 'a1', checklistId, 'g1', 'g2', 'u2', 'a2']);
+        expect(merged[2].content).toContain('已完成');
+
+        // Also guard the case where live retains the pre-goal turn before the
+        // singleton checklist card: the checklist must reset anchor to tail
+        // rather than leaving anchor on a1 and burying u2/a2 above the checklist.
+        const mergedWithPreGoalLive = mergeChatMessages(
+            [
+                { id: 'u1', role: 'user', content: '/goal 实现功能', sessionKey },
+                { id: 'a1', role: 'assistant', content: '目标已开始', sessionKey },
+                { id: checklistId, role: 'system', kind: 'goalChecklist', content: '目标清单\n→ 1. 编写代码', sessionKey },
+                { id: 'g1', role: 'assistant', content: '第 1 步完成', requestId: 'goal-cont-1', sessionKey },
+                { id: 'g2', role: 'assistant', content: '全部完成', requestId: 'goal-cont-2', sessionKey },
+            ],
+            [
+                { id: 'u1', role: 'user', content: '/goal 实现功能', sessionKey },
+                { id: 'a1', role: 'assistant', content: '目标已开始', sessionKey },
+                { id: checklistId, role: 'system', kind: 'goalChecklist', content: '目标清单\n✓ 1. 编写代码\n已完成', sessionKey },
+                { id: 'u2', role: 'user', content: '帮我检查一下测试结果', sessionKey },
+                { id: 'a2', role: 'assistant', content: '正在检查…', sessionKey },
+            ],
+        );
+
+        expect(mergedWithPreGoalLive.map((message) => message.id)).toEqual(['u1', 'a1', checklistId, 'g1', 'g2', 'u2', 'a2']);
+        expect(mergedWithPreGoalLive[2].content).toContain('已完成');
+    });
+
     it('replaces a saved project placeholder with the live final assistant response', () => {
         const merged = mergeChatMessages(
             [{ id: 'assistant-1', role: 'assistant', content: '', requestId: 'req-1', sessionKey: 'desktop-user:D:/tasks/weather' }],

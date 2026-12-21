@@ -52,6 +52,12 @@ type dangerHold struct {
 	answer int // 0 waiting, 1 approved, -1 declined
 }
 
+const (
+	dangerHoldsMaxEntries = 256
+	dangerAsksMaxEntries  = 256
+	dangerHoldRetainTTL   = 24 * time.Hour
+)
+
 var (
 	dangerHolds sync.Map
 	dangerAsks  sync.Map
@@ -196,8 +202,45 @@ func holdDanger(in DangerInput, label string) DangerResult {
 		}
 		return DangerResult{Error: DangerAskedError}
 	}
+	pruneDangerHolds(key, now)
 	dangerHolds.Store(key, dangerHold{at: now})
 	return DangerResult{Ask: ask, Error: DangerAskedError}
+}
+
+func pruneDangerHolds(keepKey string, now time.Time) {
+	type candidate struct {
+		key any
+		at  time.Time
+	}
+	live := 0
+	var items []candidate
+	dangerHolds.Range(func(k, v any) bool {
+		held, ok := v.(dangerHold)
+		if k != keepKey && (!ok || (!held.at.IsZero() && now.Sub(held.at) >= dangerHoldRetainTTL)) {
+			dangerHolds.Delete(k)
+			return true
+		}
+		live++
+		if k != keepKey {
+			items = append(items, candidate{key: k, at: held.at})
+		}
+		return true
+	})
+	if live < dangerHoldsMaxEntries || len(items) == 0 {
+		return
+	}
+	for live >= dangerHoldsMaxEntries && len(items) > 0 {
+		oldestIdx := 0
+		for i := 1; i < len(items); i++ {
+			if items[i].at.Before(items[oldestIdx].at) {
+				oldestIdx = i
+			}
+		}
+		dangerHolds.Delete(items[oldestIdx].key)
+		items[oldestIdx] = items[len(items)-1]
+		items = items[:len(items)-1]
+		live--
+	}
 }
 
 func dangerAskText(label string) string {
@@ -352,11 +395,44 @@ func NoteDangerAsk(keys []string, ask ConnectorAsk) {
 	if ask.Kind == "" {
 		ask.Kind = "ask"
 	}
+	keep := make(map[string]struct{}, len(keys))
+	cleaned := make([]string, 0, len(keys))
 	for _, key := range keys {
 		key = strings.TrimSpace(key)
 		if key == "" {
 			continue
 		}
+		if _, dup := keep[key]; !dup {
+			keep[key] = struct{}{}
+			cleaned = append(cleaned, key)
+		}
+	}
+	if len(cleaned) == 0 {
+		return
+	}
+	live := 0
+	var evictable []any
+	dangerAsks.Range(func(k, _ any) bool {
+		live++
+		if ks, ok := k.(string); !ok {
+			evictable = append(evictable, k)
+		} else if _, protected := keep[ks]; !protected {
+			evictable = append(evictable, k)
+		}
+		return true
+	})
+	target := dangerAsksMaxEntries - len(cleaned)
+	if target < 0 {
+		target = 0
+	}
+	for _, k := range evictable {
+		if live <= target {
+			break
+		}
+		dangerAsks.Delete(k)
+		live--
+	}
+	for _, key := range cleaned {
 		dangerAsks.LoadOrStore(key, ask)
 	}
 }

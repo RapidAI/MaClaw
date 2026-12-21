@@ -1500,12 +1500,33 @@ func remoteCodegraphServeCommand(projectDir string) string {
 	return "sh -lc " + remoteShellQuote(b.String())
 }
 
+const remoteCodegraphIndexReadyCacheMax = 256
+
 var remoteCodegraphIndexReadyCache sync.Map
 
 func remoteCodegraphRememberIndex(projectDir string) {
-	if strings.TrimSpace(projectDir) != "" {
-		remoteCodegraphIndexReadyCache.Store(projectDir, true)
+	if strings.TrimSpace(projectDir) == "" {
+		return
 	}
+	if _, exists := remoteCodegraphIndexReadyCache.Load(projectDir); !exists {
+		live := 0
+		var evictable []any
+		remoteCodegraphIndexReadyCache.Range(func(k, _ any) bool {
+			live++
+			if k != projectDir {
+				evictable = append(evictable, k)
+			}
+			return true
+		})
+		for _, k := range evictable {
+			if live < remoteCodegraphIndexReadyCacheMax {
+				break
+			}
+			remoteCodegraphIndexReadyCache.Delete(k)
+			live--
+		}
+	}
+	remoteCodegraphIndexReadyCache.Store(projectDir, true)
 }
 
 func remoteCodegraphForgetIndex(projectDir string) {

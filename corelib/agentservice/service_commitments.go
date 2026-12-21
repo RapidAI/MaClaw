@@ -133,14 +133,14 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	if s == nil || run == nil || strings.TrimSpace(run.ID) == "" {
 		return
 	}
-	db, ok := s.store.(*SQLiteStore)
-	if !ok || db == nil {
-		return
-	}
 	defer s.runToolSuccess.Delete(run.ID)
 	defer s.runDownloadedFacts.Delete(run.ID)
 	defer s.runArtifactFacts.Delete(run.ID)
 	defer s.runProbeFacts.Delete(run.ID)
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return
+	}
 	// Persist host-measured download facts into the run metadata before the
 	// terminal projection: cross-run fact aggregation reads prior runs from the
 	// store, so an in-memory-only fact would vanish for the reporting run of a

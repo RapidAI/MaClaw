@@ -2529,6 +2529,7 @@ export namespace corelib {
 	    bug_report_previous_trajectory?: boolean;
 	    bug_report_previous_log_detail?: boolean;
 	    memory_recall_log_enabled?: boolean;
+	    memory_diagnostics_enabled?: boolean;
 	    knowledge_auto_recall_enabled?: boolean;
 	    knowledge_auto_recall_min_score?: number;
 	    trial_reflect_enabled?: boolean;
@@ -2873,6 +2874,7 @@ export namespace corelib {
 	        this.bug_report_previous_trajectory = source["bug_report_previous_trajectory"];
 	        this.bug_report_previous_log_detail = source["bug_report_previous_log_detail"];
 	        this.memory_recall_log_enabled = source["memory_recall_log_enabled"];
+	        this.memory_diagnostics_enabled = source["memory_diagnostics_enabled"];
 	        this.knowledge_auto_recall_enabled = source["knowledge_auto_recall_enabled"];
 	        this.knowledge_auto_recall_min_score = source["knowledge_auto_recall_min_score"];
 	        this.trial_reflect_enabled = source["trial_reflect_enabled"];

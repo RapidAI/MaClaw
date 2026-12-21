@@ -59,13 +59,23 @@ CREATE TABLE IF NOT EXISTS bubao_lines (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',
     goal TEXT NOT NULL DEFAULT '',
-    projects_json TEXT NOT NULL DEFAULT '[]',
     brief TEXT NOT NULL DEFAULT '',
     brief_rev INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active',
-    manual_fields_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS bubao_line_projects (
+    line_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    project TEXT NOT NULL,
+    PRIMARY KEY(line_id, position)
+);
+CREATE INDEX IF NOT EXISTS idx_bubao_line_projects_project ON bubao_line_projects(project);
+CREATE TABLE IF NOT EXISTS bubao_line_manual_fields (
+    line_id TEXT NOT NULL,
+    field_name TEXT NOT NULL,
+    PRIMARY KEY(line_id, field_name)
 );
 CREATE TABLE IF NOT EXISTS bubao_line_tasks (
     task_path TEXT PRIMARY KEY,
@@ -73,6 +83,7 @@ CREATE TABLE IF NOT EXISTS bubao_line_tasks (
     source TEXT NOT NULL DEFAULT 'auto',
     assigned_at TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS idx_bubao_line_tasks_line ON bubao_line_tasks(line_id);
 CREATE TABLE IF NOT EXISTS bubao_line_materials (
     line_id TEXT NOT NULL,
     task_path TEXT NOT NULL DEFAULT '',
@@ -323,13 +334,205 @@ func (a *App) bubaoLineDBLocked() (*sql.DB, error) {
 			_ = db.Close()
 			return nil, err
 		}
+		if err := migrateBubaoLineRelationalSchema(db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 		a.bubaoLineDB = &bubaoLineDatabase{db: db, path: path}
 	}
 	return a.bubaoLineDB.db, nil
 }
 
+// migrateBubaoLineRelationalSchema migrates legacy projects_json / manual_fields_json
+// columns on bubao_lines into normalized child tables and rebuilds bubao_lines without
+// JSON blob columns.
+func migrateBubaoLineRelationalSchema(db *sql.DB) error {
+	hasProjectsJSON, err := sqliteColumnExists(db, "bubao_lines", "projects_json")
+	if err != nil {
+		return err
+	}
+	hasManualJSON, err := sqliteColumnExists(db, "bubao_lines", "manual_fields_json")
+	if err != nil {
+		return err
+	}
+	if !hasProjectsJSON && !hasManualJSON {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if hasProjectsJSON {
+		rows, err := tx.Query(`SELECT id, projects_json FROM bubao_lines`)
+		if err != nil {
+			return err
+		}
+		type legacyProj struct {
+			id   string
+			raw  string
+		}
+		var items []legacyProj
+		for rows.Next() {
+			var item legacyProj
+			if err := rows.Scan(&item.id, &item.raw); err != nil {
+				rows.Close()
+				return err
+			}
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, item := range items {
+			var projects []string
+			_ = json.Unmarshal([]byte(item.raw), &projects)
+			for pos, proj := range projects {
+				if strings.TrimSpace(proj) == "" {
+					continue
+				}
+				if _, err := tx.Exec(`INSERT OR IGNORE INTO bubao_line_projects(line_id, position, project) VALUES(?,?,?)`, item.id, pos, proj); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if hasManualJSON {
+		rows, err := tx.Query(`SELECT id, manual_fields_json FROM bubao_lines`)
+		if err != nil {
+			return err
+		}
+		type legacyManual struct {
+			id  string
+			raw string
+		}
+		var items []legacyManual
+		for rows.Next() {
+			var item legacyManual
+			if err := rows.Scan(&item.id, &item.raw); err != nil {
+				rows.Close()
+				return err
+			}
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, item := range items {
+			var fields []string
+			_ = json.Unmarshal([]byte(item.raw), &fields)
+			for _, field := range fields {
+				field = strings.TrimSpace(field)
+				if field == "" {
+					continue
+				}
+				if _, err := tx.Exec(`INSERT OR IGNORE INTO bubao_line_manual_fields(line_id, field_name) VALUES(?,?)`, item.id, field); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	if _, err := tx.Exec(`CREATE TABLE bubao_lines_v2 (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL DEFAULT '',
+		goal TEXT NOT NULL DEFAULT '',
+		brief TEXT NOT NULL DEFAULT '',
+		brief_rev INTEGER NOT NULL DEFAULT 0,
+		status TEXT NOT NULL DEFAULT 'active',
+		created_at TEXT NOT NULL DEFAULT '',
+		updated_at TEXT NOT NULL DEFAULT ''
+	)`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO bubao_lines_v2(id, name, goal, brief, brief_rev, status, created_at, updated_at)
+		SELECT id, name, goal, brief, brief_rev, status, created_at, updated_at FROM bubao_lines`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DROP TABLE bubao_lines`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`ALTER TABLE bubao_lines_v2 RENAME TO bubao_lines`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func bubaoLineAllProjects(db *sql.DB) (map[string][]string, error) {
+	rows, err := db.Query(`SELECT line_id, project FROM bubao_line_projects ORDER BY line_id ASC, position ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var lineID, project string
+		if err := rows.Scan(&lineID, &project); err != nil {
+			return nil, err
+		}
+		out[lineID] = append(out[lineID], project)
+	}
+	return out, rows.Err()
+}
+
+func bubaoLineProjectsFor(db *sql.DB, lineID string) ([]string, error) {
+	rows, err := db.Query(`SELECT project FROM bubao_line_projects WHERE line_id=? ORDER BY position ASC`, lineID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var project string
+		if err := rows.Scan(&project); err != nil {
+			return nil, err
+		}
+		out = append(out, project)
+	}
+	return out, rows.Err()
+}
+
+func bubaoLineAllManualFields(db *sql.DB) (map[string][]string, error) {
+	rows, err := db.Query(`SELECT line_id, field_name FROM bubao_line_manual_fields ORDER BY line_id ASC, field_name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var lineID, field string
+		if err := rows.Scan(&lineID, &field); err != nil {
+			return nil, err
+		}
+		out[lineID] = append(out[lineID], field)
+	}
+	return out, rows.Err()
+}
+
+func bubaoLineManualFieldsFor(db *sql.DB, lineID string) ([]string, error) {
+	rows, err := db.Query(`SELECT field_name FROM bubao_line_manual_fields WHERE line_id=? ORDER BY field_name ASC`, lineID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var field string
+		if err := rows.Scan(&field); err != nil {
+			return nil, err
+		}
+		out = append(out, field)
+	}
+	return out, rows.Err()
+}
+
 func bubaoLineScanRows(db *sql.DB) ([]BubaoLine, error) {
-	rows, err := db.Query(`SELECT id, name, goal, projects_json, brief, brief_rev, status, manual_fields_json, created_at, updated_at FROM bubao_lines ORDER BY updated_at DESC, name ASC`)
+	rows, err := db.Query(`SELECT id, name, goal, brief, brief_rev, status, created_at, updated_at FROM bubao_lines ORDER BY updated_at DESC, name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -337,23 +540,39 @@ func bubaoLineScanRows(db *sql.DB) ([]BubaoLine, error) {
 	out := make([]BubaoLine, 0, 8)
 	for rows.Next() {
 		var line BubaoLine
-		var projectsJSON, manualJSON string
-		if err := rows.Scan(&line.ID, &line.Name, &line.Goal, &projectsJSON, &line.Brief, &line.BriefRev, &line.Status, &manualJSON, &line.CreatedAt, &line.UpdatedAt); err != nil {
+		if err := rows.Scan(&line.ID, &line.Name, &line.Goal, &line.Brief, &line.BriefRev, &line.Status, &line.CreatedAt, &line.UpdatedAt); err != nil {
 			return nil, err
 		}
 		line.Projects = []string{}
-		_ = json.Unmarshal([]byte(projectsJSON), &line.Projects)
-		if line.Projects == nil {
-			line.Projects = []string{}
-		}
 		line.ManualFields = []string{}
-		_ = json.Unmarshal([]byte(manualJSON), &line.ManualFields)
 		if line.Status == "" {
 			line.Status = bubaoLineStatusActive
 		}
 		out = append(out, line)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	projectsByLine, err := bubaoLineAllProjects(db)
+	if err != nil {
+		return nil, err
+	}
+	manualByLine, err := bubaoLineAllManualFields(db)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if ps := projectsByLine[out[i].ID]; len(ps) > 0 {
+			out[i].Projects = ps
+		}
+		if ms := manualByLine[out[i].ID]; len(ms) > 0 {
+			out[i].ManualFields = ms
+		}
+	}
+	return out, nil
 }
 
 func bubaoLineByID(db *sql.DB, id string) (BubaoLine, bool, error) {
@@ -361,22 +580,24 @@ func bubaoLineByID(db *sql.DB, id string) (BubaoLine, bool, error) {
 	if id == "" {
 		return BubaoLine{}, false, nil
 	}
-	row := db.QueryRow(`SELECT id, name, goal, projects_json, brief, brief_rev, status, manual_fields_json, created_at, updated_at FROM bubao_lines WHERE id=?`, id)
+	row := db.QueryRow(`SELECT id, name, goal, brief, brief_rev, status, created_at, updated_at FROM bubao_lines WHERE id=?`, id)
 	var line BubaoLine
-	var projectsJSON, manualJSON string
-	if err := row.Scan(&line.ID, &line.Name, &line.Goal, &projectsJSON, &line.Brief, &line.BriefRev, &line.Status, &manualJSON, &line.CreatedAt, &line.UpdatedAt); err != nil {
+	if err := row.Scan(&line.ID, &line.Name, &line.Goal, &line.Brief, &line.BriefRev, &line.Status, &line.CreatedAt, &line.UpdatedAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return BubaoLine{}, false, nil
 		}
 		return BubaoLine{}, false, err
 	}
-	line.Projects = []string{}
-	_ = json.Unmarshal([]byte(projectsJSON), &line.Projects)
-	if line.Projects == nil {
-		line.Projects = []string{}
+	projects, err := bubaoLineProjectsFor(db, line.ID)
+	if err != nil {
+		return BubaoLine{}, false, err
 	}
-	line.ManualFields = []string{}
-	_ = json.Unmarshal([]byte(manualJSON), &line.ManualFields)
+	manualFields, err := bubaoLineManualFieldsFor(db, line.ID)
+	if err != nil {
+		return BubaoLine{}, false, err
+	}
+	line.Projects = projects
+	line.ManualFields = manualFields
 	if line.Status == "" {
 		line.Status = bubaoLineStatusActive
 	}
@@ -384,22 +605,58 @@ func bubaoLineByID(db *sql.DB, id string) (BubaoLine, bool, error) {
 }
 
 func bubaoLineSave(db *sql.DB, line BubaoLine) error {
-	projectsJSON, err := json.Marshal(line.Projects)
+	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
-	manualJSON, err := json.Marshal(line.ManualFields)
-	if err != nil {
-		return err
-	}
-	_, err = db.Exec(`INSERT INTO bubao_lines(id, name, goal, projects_json, brief, brief_rev, status, manual_fields_json, created_at, updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?)
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`INSERT INTO bubao_lines(id, name, goal, brief, brief_rev, status, created_at, updated_at)
+		VALUES(?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
-			name=excluded.name, goal=excluded.goal, projects_json=excluded.projects_json,
+			name=excluded.name, goal=excluded.goal,
 			brief=excluded.brief, brief_rev=excluded.brief_rev, status=excluded.status,
-			manual_fields_json=excluded.manual_fields_json, updated_at=excluded.updated_at`,
-		line.ID, line.Name, line.Goal, string(projectsJSON), line.Brief, line.BriefRev, line.Status, string(manualJSON), line.CreatedAt, line.UpdatedAt)
-	return err
+			updated_at=excluded.updated_at`,
+		line.ID, line.Name, line.Goal, line.Brief, line.BriefRev, line.Status, line.CreatedAt, line.UpdatedAt); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM bubao_line_projects WHERE line_id=?`, line.ID); err != nil {
+		return err
+	}
+	if len(line.Projects) > 0 {
+		projStmt, err := tx.Prepare(`INSERT INTO bubao_line_projects(line_id, position, project) VALUES(?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer projStmt.Close()
+		for pos, proj := range line.Projects {
+			if strings.TrimSpace(proj) == "" {
+				continue
+			}
+			if _, err := projStmt.Exec(line.ID, pos, proj); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM bubao_line_manual_fields WHERE line_id=?`, line.ID); err != nil {
+		return err
+	}
+	if len(line.ManualFields) > 0 {
+		fieldStmt, err := tx.Prepare(`INSERT OR IGNORE INTO bubao_line_manual_fields(line_id, field_name) VALUES(?,?)`)
+		if err != nil {
+			return err
+		}
+		defer fieldStmt.Close()
+		for _, field := range line.ManualFields {
+			field = strings.TrimSpace(field)
+			if field == "" {
+				continue
+			}
+			if _, err := fieldStmt.Exec(line.ID, field); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 func bubaoLineAssignments(db *sql.DB) (map[string]bubaoLineTaskAssign, error) {
@@ -415,6 +672,23 @@ func bubaoLineAssignments(db *sql.DB) (map[string]bubaoLineTaskAssign, error) {
 			return nil, err
 		}
 		out[path] = bubaoLineTaskAssign{LineID: lineID, Source: source}
+	}
+	return out, rows.Err()
+}
+
+func bubaoLineTasksFor(db *sql.DB, lineID string) ([]string, error) {
+	rows, err := db.Query(`SELECT task_path FROM bubao_line_tasks WHERE line_id=? ORDER BY task_path ASC`, lineID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var taskPath string
+		if err := rows.Scan(&taskPath); err != nil {
+			return nil, err
+		}
+		out = append(out, taskPath)
 	}
 	return out, rows.Err()
 }
@@ -445,7 +719,45 @@ func bubaoLineMaterialsFor(db *sql.DB, lineID string) ([]BubaoLineMaterial, erro
 }
 
 // bubaoLineViewsLocked builds the view list from the open database.
+// When onlyID is specified, queries only that single line and its child rows on demand.
 func bubaoLineViewsLocked(a *App, db *sql.DB, onlyID string) ([]BubaoLineView, error) {
+	onlyID = strings.TrimSpace(onlyID)
+	if onlyID != "" {
+		line, ok, err := bubaoLineByID(db, onlyID)
+		if err != nil || !ok {
+			return []BubaoLineView{}, err
+		}
+		materials, err := bubaoLineMaterialsFor(db, line.ID)
+		if err != nil {
+			return nil, err
+		}
+		paths, err := bubaoLineTasksFor(db, line.ID)
+		if err != nil {
+			return nil, err
+		}
+		view := BubaoLineView{
+			ID:           line.ID,
+			Name:         line.Name,
+			Goal:         line.Goal,
+			Projects:     line.Projects,
+			Brief:        line.Brief,
+			BriefRev:     line.BriefRev,
+			Status:       line.Status,
+			ManualFields: line.ManualFields,
+			CreatedAt:    line.CreatedAt,
+			UpdatedAt:    line.UpdatedAt,
+			Materials:    materials,
+			TaskPaths:    paths,
+			TaskCount:    len(paths),
+		}
+		if view.Projects == nil {
+			view.Projects = []string{}
+		}
+		if view.Materials == nil {
+			view.Materials = []BubaoLineMaterial{}
+		}
+		return []BubaoLineView{view}, nil
+	}
 	lines, err := bubaoLineScanRows(db)
 	if err != nil {
 		return nil, err
@@ -460,9 +772,6 @@ func bubaoLineViewsLocked(a *App, db *sql.DB, onlyID string) ([]BubaoLineView, e
 	}
 	out := make([]BubaoLineView, 0, len(lines))
 	for _, line := range lines {
-		if onlyID != "" && line.ID != onlyID {
-			continue
-		}
 		materials, err := bubaoLineMaterialsFor(db, line.ID)
 		if err != nil {
 			return nil, err

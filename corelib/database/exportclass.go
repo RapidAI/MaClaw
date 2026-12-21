@@ -6,7 +6,13 @@ import (
 	"sync"
 )
 
-var classifiedExports sync.Map // abs path -> classification
+const classifiedExportsMaxEntries = 2048
+
+var (
+	classifiedExportsMu    sync.RWMutex
+	classifiedExports      = make(map[string]string)
+	classifiedExportsOrder []string
+)
 
 // NoteClassifiedExport records that path was produced by export_excel from a
 // classified profile. send_file / send_to_im consult this before shipping
@@ -20,7 +26,30 @@ func NoteClassifiedExport(path, class string) {
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}
-	classifiedExports.Store(path, class)
+	classifiedExportsMu.Lock()
+	defer classifiedExportsMu.Unlock()
+	if _, exists := classifiedExports[path]; !exists {
+		classifiedExportsOrder = append(classifiedExportsOrder, path)
+	}
+	classifiedExports[path] = class
+	for len(classifiedExports) > classifiedExportsMaxEntries && len(classifiedExportsOrder) > 0 {
+		oldest := classifiedExportsOrder[0]
+		classifiedExportsOrder[0] = ""
+		classifiedExportsOrder = classifiedExportsOrder[1:]
+		if oldest == path {
+			continue
+		}
+		delete(classifiedExports, oldest)
+	}
+	if len(classifiedExportsOrder) > classifiedExportsMaxEntries*2 {
+		compacted := make([]string, 0, len(classifiedExports))
+		for _, k := range classifiedExportsOrder {
+			if _, ok := classifiedExports[k]; ok {
+				compacted = append(compacted, k)
+			}
+		}
+		classifiedExportsOrder = compacted
+	}
 }
 
 // ClassifiedExport returns the classification of a previously exported file.
@@ -32,11 +61,12 @@ func ClassifiedExport(path string) (string, bool) {
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}
-	value, ok := classifiedExports.Load(path)
+	classifiedExportsMu.RLock()
+	class, ok := classifiedExports[path]
+	classifiedExportsMu.RUnlock()
 	if !ok {
 		return "", false
 	}
-	class, _ := value.(string)
 	return class, class != ""
 }
 

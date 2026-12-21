@@ -29,6 +29,7 @@ var settingsTabFieldKeys = map[string][]string{
 		"llm_trajectory_logging",
 		"log_detail_enabled",
 		"memory_recall_log_enabled",
+		"memory_diagnostics_enabled",
 		"gossip_auto_publish",
 		"show_hub_ranking",
 		"tray_task_completion_notify",

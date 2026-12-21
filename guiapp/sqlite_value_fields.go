@@ -96,36 +96,50 @@ type sqliteValuePathSegment struct {
 }
 
 func parseSQLiteValueFieldPath(path string) ([]sqliteValuePathSegment, error) {
-	if path == "" {
-		return nil, fmt.Errorf("empty SQLite value field path")
+	if path == "" || path[0] != '/' {
+		return nil, fmt.Errorf("invalid SQLite value field path %q", path)
 	}
-	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
-	segments := make([]sqliteValuePathSegment, 0, len(parts))
-	for _, part := range parts {
-		if part == "" {
+	segments := make([]sqliteValuePathSegment, 0, 4)
+	i := 0
+	for i < len(path) {
+		if path[i] != '/' {
 			return nil, fmt.Errorf("invalid SQLite value field path %q", path)
 		}
-		switch part[0] {
+		i++
+		if i >= len(path) {
+			return nil, fmt.Errorf("invalid SQLite value field path %q", path)
+		}
+		switch path[i] {
 		case 'm':
-			separator := strings.IndexByte(part, ':')
-			if separator < 2 {
+			i++
+			sepOffset := strings.IndexByte(path[i:], ':')
+			if sepOffset <= 0 {
 				return nil, fmt.Errorf("invalid SQLite map field path %q", path)
 			}
-			length, err := strconv.Atoi(part[1:separator])
-			if err != nil {
-				return nil, fmt.Errorf("invalid SQLite map field path %q: %w", path, err)
+			length, err := strconv.Atoi(path[i : i+sepOffset])
+			if err != nil || length < 0 {
+				return nil, fmt.Errorf("invalid SQLite map field path %q", path)
 			}
-			key := part[separator+1:]
-			if len(key) != length {
+			keyStart := i + sepOffset + 1
+			keyEnd := keyStart + length
+			if keyEnd > len(path) {
 				return nil, fmt.Errorf("invalid SQLite map key length in %q", path)
 			}
-			segments = append(segments, sqliteValuePathSegment{key: key})
+			segments = append(segments, sqliteValuePathSegment{key: path[keyStart:keyEnd]})
+			i = keyEnd
 		case 'a':
-			index, err := strconv.Atoi(part[1:])
+			i++
+			nextSlash := strings.IndexByte(path[i:], '/')
+			numStr := path[i:]
+			if nextSlash >= 0 {
+				numStr = path[i : i+nextSlash]
+			}
+			index, err := strconv.Atoi(numStr)
 			if err != nil || index < 0 {
 				return nil, fmt.Errorf("invalid SQLite array field path %q", path)
 			}
 			segments = append(segments, sqliteValuePathSegment{index: index, isArray: true})
+			i += len(numStr)
 		default:
 			return nil, fmt.Errorf("invalid SQLite value field path %q", path)
 		}
@@ -157,11 +171,18 @@ func unflattenSQLiteValueFields(fields []sqliteValueField) (map[string]interface
 		if err != nil {
 			return nil, err
 		}
+		if len(segments) > 0 && segments[0].isArray {
+			return nil, fmt.Errorf("invalid root array segment in SQLite value field path %q", field.Path)
+		}
 		updated, err := setSQLiteValueField(root, segments, sqliteValueFromField(field))
 		if err != nil {
 			return nil, err
 		}
-		root = updated.(map[string]interface{})
+		typed, ok := updated.(map[string]interface{})
+		if !ok {
+			return nil, fmt.Errorf("invalid root value type for SQLite value field path %q", field.Path)
+		}
+		root = typed
 	}
 	return root, nil
 }
@@ -173,8 +194,8 @@ func setSQLiteValueField(current interface{}, segments []sqliteValuePathSegment,
 	segment := segments[0]
 	if segment.isArray {
 		array, _ := current.([]interface{})
-		for len(array) <= segment.index {
-			array = append(array, nil)
+		if segment.index >= len(array) {
+			array = append(array, make([]interface{}, segment.index+1-len(array))...)
 		}
 		child, err := setSQLiteValueField(array[segment.index], segments[1:], value)
 		if err != nil {

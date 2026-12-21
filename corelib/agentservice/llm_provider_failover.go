@@ -14,7 +14,10 @@ import (
 // Provider-level failover cooldowns shared by every turn in this process, so
 // a rate-limited or unreachable endpoint is skipped by the next turn too,
 // until its Retry-After (or the default) has passed.
-const defaultProviderFailoverCooldown = 60 * time.Second
+const (
+	defaultProviderFailoverCooldown     = 60 * time.Second
+	providerFailoverCooldownMaxEntries  = 256
+)
 
 var providerFailoverCooldowns sync.Map // key -> time.Time
 
@@ -22,6 +25,36 @@ var providerFailoverNow = time.Now
 
 func providerCooldownKey(url, model string) string {
 	return strings.TrimRight(strings.TrimSpace(url), "/") + "|" + strings.TrimSpace(model)
+}
+
+func storeProviderFailoverCooldown(key string, until, now time.Time) {
+	if strings.TrimSpace(key) == "" {
+		return
+	}
+	live := 0
+	var evictable []any
+	providerFailoverCooldowns.Range(func(k, v any) bool {
+		exp, ok := v.(time.Time)
+		if !ok || !now.Before(exp) {
+			providerFailoverCooldowns.Delete(k)
+			return true
+		}
+		live++
+		if k != key {
+			evictable = append(evictable, k)
+		}
+		return true
+	})
+	if _, exists := providerFailoverCooldowns.Load(key); !exists {
+		for _, k := range evictable {
+			if live < providerFailoverCooldownMaxEntries {
+				break
+			}
+			providerFailoverCooldowns.Delete(k)
+			live--
+		}
+	}
+	providerFailoverCooldowns.Store(key, until)
 }
 
 func providerFailoverCooldown(err error, now time.Time) time.Duration {
@@ -47,7 +80,7 @@ func (c *coreAgentCallbacks) FailoverLLMProvider(_ context.Context, current core
 	}
 	now := providerFailoverNow()
 	curKey := providerCooldownKey(current.URL, current.Model)
-	providerFailoverCooldowns.Store(curKey, now.Add(providerFailoverCooldown(err, now)))
+	storeProviderFailoverCooldown(curKey, now.Add(providerFailoverCooldown(err, now)), now)
 	for _, p := range c.appCfg.MaclawLLMProviders {
 		if corelib.MaclawLLMProviderNameEqual(p.Name, current.ProviderName) {
 			continue
@@ -62,8 +95,11 @@ func (c *coreAgentCallbacks) FailoverLLMProvider(_ context.Context, current core
 		if key == curKey {
 			continue
 		}
-		if until, ok := providerFailoverCooldowns.Load(key); ok && now.Before(until.(time.Time)) {
-			continue
+		if until, ok := providerFailoverCooldowns.Load(key); ok {
+			if exp, valid := until.(time.Time); valid && now.Before(exp) {
+				continue
+			}
+			providerFailoverCooldowns.Delete(key)
 		}
 		next = applyHubBotLLMServiceGroup(next, c.instance.Metadata)
 		c.llmCfg = next

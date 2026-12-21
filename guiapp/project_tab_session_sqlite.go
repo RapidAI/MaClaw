@@ -439,7 +439,7 @@ const tabSessionSelect = `SELECT tab_id, project_path, working_dir, conversation
 func (p *ProjectTabSessionPersist) loadSessionDB(tabID string) (*TabSessionData, error) {
 	var session *TabSessionData
 	var conversation string
-	var normalizedPayloads []string
+	var normalizedMsgs []interface{}
 	useNormalized := false
 	err := p.withSessionDB(func(db *sql.DB) error {
 		row := db.QueryRow(tabSessionSelect+` WHERE tab_id = ?`, tabID)
@@ -452,15 +452,20 @@ func (p *ProjectTabSessionPersist) loadSessionDB(tabID string) (*TabSessionData,
 		}
 		session = loaded
 		conversation = raw
-		state, exists, stateErr := loadConversationStateRow(db, tabID)
-		if stateErr != nil {
-			return fmt.Errorf("read session %s: %w", tabID, stateErr)
+		var ver int64
+		verErr := db.QueryRow(`SELECT version FROM tab_conversation_state WHERE tab_id = ?`, tabID).Scan(&ver)
+		if verErr != nil && !errors.Is(verErr, sql.ErrNoRows) {
+			return fmt.Errorf("read session %s: %w", tabID, verErr)
 		}
-		if exists {
+		if verErr == nil {
 			useNormalized = true
-			normalizedPayloads, stateErr = loadRawPayloadsInOrder(db, tabID, state.HotIDs)
-			if stateErr != nil {
-				return fmt.Errorf("read session %s: %w", tabID, stateErr)
+			hotIDs, idErr := loadConversationBucketIDs(db, tabID, conversationBucketHot)
+			if idErr != nil {
+				return fmt.Errorf("read session %s: %w", tabID, idErr)
+			}
+			normalizedMsgs, idErr = loadConversationValuesInOrder(db, tabID, hotIDs)
+			if idErr != nil {
+				return fmt.Errorf("read session %s: %w", tabID, idErr)
 			}
 		}
 		return nil
@@ -469,14 +474,10 @@ func (p *ProjectTabSessionPersist) loadSessionDB(tabID string) (*TabSessionData,
 		return session, err
 	}
 	if useNormalized {
-		decoded, decodeErr := decodeRawConversationPayloads(normalizedPayloads)
-		if decodeErr != nil {
-			return nil, fmt.Errorf("read session %s: %w", tabID, decodeErr)
+		if normalizedMsgs == nil {
+			normalizedMsgs = []interface{}{}
 		}
-		if decoded == nil {
-			decoded = []interface{}{}
-		}
-		session.Conversation = decoded
+		session.Conversation = normalizedMsgs
 		return session, nil
 	}
 	if err := decodeTabConversation(session, conversation); err != nil {
@@ -558,6 +559,9 @@ func resetConversationStateTx(tx *sql.Tx, tabID string, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM tab_conversation_message_fields WHERE tab_id = ?`, tabID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM tab_conversation_messages WHERE tab_id = ?`, tabID); err != nil {
 		return err
 	}
@@ -567,7 +571,13 @@ func resetConversationStateTx(tx *sql.Tx, tabID string, now time.Time) error {
 }
 
 func deleteConversationStateTx(tx *sql.Tx, tabID string) error {
+	if _, err := tx.Exec(`DELETE FROM tab_conversation_message_fields WHERE tab_id = ?`, tabID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM tab_conversation_messages WHERE tab_id = ?`, tabID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM tab_conversation_order WHERE tab_id = ?`, tabID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM tab_conversation_state WHERE tab_id = ?`, tabID); err != nil {
@@ -745,20 +755,25 @@ func (p *ProjectTabSessionPersist) deleteProjectSessionsDB(projectPath string) (
 }
 
 func (p *ProjectTabSessionPersist) loadConversationArchiveDB(tabID string) ([]interface{}, error) {
-	var rawPayloads []string
+	var normalizedMsgs []interface{}
 	var legacyRaw string
 	foundLegacy := false
 	useNormalized := false
 	err := p.withSessionDB(func(db *sql.DB) error {
-		state, exists, stateErr := loadConversationStateRow(db, tabID)
-		if stateErr != nil {
-			return fmt.Errorf("read conversation archive %s: %w", tabID, stateErr)
+		var ver int64
+		verErr := db.QueryRow(`SELECT version FROM tab_conversation_state WHERE tab_id = ?`, tabID).Scan(&ver)
+		if verErr != nil && !errors.Is(verErr, sql.ErrNoRows) {
+			return fmt.Errorf("read conversation archive %s: %w", tabID, verErr)
 		}
-		if exists {
+		if verErr == nil {
 			useNormalized = true
-			rawPayloads, stateErr = loadRawPayloadsInOrder(db, tabID, state.ArchiveIDs)
-			if stateErr != nil {
-				return fmt.Errorf("read conversation archive %s: %w", tabID, stateErr)
+			archiveIDs, idErr := loadConversationBucketIDs(db, tabID, conversationBucketArchive)
+			if idErr != nil {
+				return fmt.Errorf("read conversation archive %s: %w", tabID, idErr)
+			}
+			normalizedMsgs, idErr = loadConversationValuesInOrder(db, tabID, archiveIDs)
+			if idErr != nil {
+				return fmt.Errorf("read conversation archive %s: %w", tabID, idErr)
 			}
 			return nil
 		}
@@ -776,14 +791,10 @@ func (p *ProjectTabSessionPersist) loadConversationArchiveDB(tabID string) ([]in
 		return []interface{}{}, err
 	}
 	if useNormalized {
-		decoded, decodeErr := decodeRawConversationPayloads(rawPayloads)
-		if decodeErr != nil {
-			return []interface{}{}, decodeErr
+		if normalizedMsgs == nil {
+			normalizedMsgs = []interface{}{}
 		}
-		if decoded == nil {
-			decoded = []interface{}{}
-		}
-		return decoded, nil
+		return normalizedMsgs, nil
 	}
 	if !foundLegacy {
 		return []interface{}{}, nil

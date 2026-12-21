@@ -268,6 +268,8 @@ func NoteIdleTurn(note IdleTurnNote) {
 				t.hold = true
 			}
 			t.mu.Unlock()
+		} else {
+			idleRefresh.Delete(idleKey(note.BotID, note.ConversationID))
 		}
 		return
 	}
@@ -276,6 +278,7 @@ func NoteIdleTurn(note IdleTurnNote) {
 	}
 	segs, ok := PinnedPrefix(note.BotID, note.ConversationID)
 	if !ok {
+		idleRefresh.Delete(idleKey(note.BotID, note.ConversationID))
 		return
 	}
 	at := note.At

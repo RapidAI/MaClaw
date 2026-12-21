@@ -155,31 +155,33 @@ func (a *App) BubaoChatRotateSession(req BubaoChatRotateRequest) (BubaoChatRotat
 	}
 	now := time.Now().Format(time.RFC3339)
 	spoken := bubaoChatSessionSpokenKeys(state, rows)
-	spokenJSON, err := json.Marshal(spoken)
-	if err != nil {
-		return BubaoChatRotateResult{}, err
-	}
 	tx, err := db.Begin()
 	if err != nil {
 		return BubaoChatRotateResult{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`INSERT INTO bubao_chat_sessions(session_id, started_at, ended_at, message_count, summary, spoken_keys_json)
-		VALUES(?,?,?,?,?,?)`, sessionID, now, now, len(rows), "", string(spokenJSON)); err != nil {
+	if _, err := tx.Exec(`INSERT INTO bubao_chat_sessions(session_id, started_at, ended_at, message_count, summary)
+		VALUES(?,?,?,?,?)`, sessionID, now, now, len(rows), ""); err != nil {
 		return BubaoChatRotateResult{}, err
 	}
+	if err := writeBubaoChatSpokenKeysTx(tx, sessionID, spoken); err != nil {
+		return BubaoChatRotateResult{}, err
+	}
+	scope := bubaoChatSessionScope(sessionID)
+	msgStmt, err := tx.Prepare(`INSERT INTO bubao_chat_session_messages(session_id, position, message_id, role, content, task_key)
+		VALUES(?,?,?,?,?,?)`)
+	if err != nil {
+		return BubaoChatRotateResult{}, err
+	}
+	defer msgStmt.Close()
 	for position, row := range rows {
-		var reportJSON sql.NullString
+		if _, err := msgStmt.Exec(sessionID, position, row.ID, row.Role, row.Text, row.TaskKey); err != nil {
+			return BubaoChatRotateResult{}, err
+		}
 		if row.Report != nil {
-			raw, err := json.Marshal(row.Report)
-			if err != nil {
+			if err := writeBubaoChatMessageReportTx(tx, scope, position, row.Report); err != nil {
 				return BubaoChatRotateResult{}, err
 			}
-			reportJSON = sql.NullString{String: string(raw), Valid: true}
-		}
-		if _, err := tx.Exec(`INSERT INTO bubao_chat_session_messages(session_id, position, message_id, role, content, report_json, task_key, briefing_json)
-			VALUES(?,?,?,?,?,?,?,NULL)`, sessionID, position, row.ID, row.Role, row.Text, reportJSON, row.TaskKey); err != nil {
-			return BubaoChatRotateResult{}, err
 		}
 	}
 	// P1-3：摘要随快照进历史场次，并在同一事务里清掉当前场摘要。
@@ -200,22 +202,18 @@ func bubaoChatSessionPruneTx(tx *sql.Tx, keep int) error {
 	if keep < 1 {
 		keep = 1
 	}
-	rows, err := tx.Query(`SELECT session_id FROM bubao_chat_sessions ORDER BY ended_at DESC, rowid DESC`)
+	rows, err := tx.Query(`SELECT session_id FROM bubao_chat_sessions ORDER BY ended_at DESC, rowid DESC LIMIT -1 OFFSET ?`, keep)
 	if err != nil {
 		return err
 	}
 	var stale []string
-	index := 0
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
 			return err
 		}
-		if index >= keep {
-			stale = append(stale, id)
-		}
-		index++
+		stale = append(stale, id)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -223,13 +221,10 @@ func bubaoChatSessionPruneTx(tx *sql.Tx, keep int) error {
 	}
 	rows.Close()
 	for _, id := range stale {
-		if _, err := tx.Exec(`DELETE FROM bubao_chat_session_messages WHERE session_id=?`, id); err != nil {
+		if err := deleteBubaoChatSessionDataTx(tx, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM bubao_chat_sessions WHERE session_id=?`, id); err != nil {
-			return err
-		}
-		if err := deleteBubaoChatDigestTx(tx, id); err != nil {
 			return err
 		}
 	}
@@ -278,43 +273,48 @@ func (a *App) BubaoChatLoadSession(sessionID string) (BubaoChatSessionView, erro
 		return BubaoChatSessionView{}, err
 	}
 	var view BubaoChatSessionView
-	var spokenJSON string
-	err = db.QueryRow(`SELECT session_id, started_at, ended_at, message_count, summary, spoken_keys_json FROM bubao_chat_sessions WHERE session_id=?`, sessionID).
-		Scan(&view.SessionID, &view.StartedAt, &view.EndedAt, &view.MessageCount, &view.Summary, &spokenJSON)
+	err = db.QueryRow(`SELECT session_id, started_at, ended_at, message_count, summary FROM bubao_chat_sessions WHERE session_id=?`, sessionID).
+		Scan(&view.SessionID, &view.StartedAt, &view.EndedAt, &view.MessageCount, &view.Summary)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BubaoChatSessionView{}, errors.New("没有找到这场对话")
 	}
 	if err != nil {
 		return BubaoChatSessionView{}, err
 	}
-	if spokenJSON != "" {
-		if err := json.Unmarshal([]byte(spokenJSON), &view.SpokenKeys); err != nil {
-			view.SpokenKeys = nil
-		}
+	view.SpokenKeys, err = loadBubaoChatSpokenKeys(db, sessionID)
+	if err != nil {
+		return BubaoChatSessionView{}, err
 	}
 	view.Digest = a.bubaoChatDigestForSessionLocked(db, sessionID)
-	rows, err := db.Query(`SELECT message_id, role, content, report_json, task_key FROM bubao_chat_session_messages WHERE session_id=? ORDER BY position`, sessionID)
+	rows, err := db.Query(`SELECT position, message_id, role, content, task_key FROM bubao_chat_session_messages WHERE session_id=? ORDER BY position`, sessionID)
 	if err != nil {
 		return BubaoChatSessionView{}, err
 	}
 	defer rows.Close()
 	view.Messages = []BubaoChatMessageRow{}
+	positions := []int{}
 	for rows.Next() {
+		var pos int
 		var row BubaoChatMessageRow
-		var reportJSON sql.NullString
-		if err := rows.Scan(&row.ID, &row.Role, &row.Text, &reportJSON, &row.TaskKey); err != nil {
+		if err := rows.Scan(&pos, &row.ID, &row.Role, &row.Text, &row.TaskKey); err != nil {
 			return BubaoChatSessionView{}, err
 		}
-		if reportJSON.Valid && reportJSON.String != "" {
-			report := &BubaoChatReportRow{}
-			if err := json.Unmarshal([]byte(reportJSON.String), report); err == nil {
-				row.Report = report
-			}
-		}
 		view.Messages = append(view.Messages, row)
+		positions = append(positions, pos)
 	}
 	if err := rows.Err(); err != nil {
 		return BubaoChatSessionView{}, err
+	}
+	if len(positions) > 0 {
+		reports, err := loadBubaoChatMessageReports(db, bubaoChatSessionScope(sessionID), positions[0], positions[len(positions)-1])
+		if err != nil {
+			return BubaoChatSessionView{}, err
+		}
+		for i, pos := range positions {
+			if r := reports[pos]; r != nil {
+				view.Messages[i].Report = r
+			}
+		}
 	}
 	return view, nil
 }
@@ -336,10 +336,7 @@ func (a *App) BubaoChatDeleteSession(sessionID string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`DELETE FROM bubao_chat_session_messages WHERE session_id=?`, sessionID); err != nil {
-		return err
-	}
-	if err := deleteBubaoChatDigestTx(tx, sessionID); err != nil {
+	if err := deleteBubaoChatSessionDataTx(tx, sessionID); err != nil {
 		return err
 	}
 	res, err := tx.Exec(`DELETE FROM bubao_chat_sessions WHERE session_id=?`, sessionID)
@@ -350,6 +347,23 @@ func (a *App) BubaoChatDeleteSession(sessionID string) error {
 		return errors.New("没有找到这场对话")
 	}
 	return tx.Commit()
+}
+
+func deleteBubaoChatSessionDataTx(tx *sql.Tx, sessionID string) error {
+	scope := bubaoChatSessionScope(sessionID)
+	if _, err := tx.Exec(`DELETE FROM bubao_chat_session_messages WHERE session_id=?`, sessionID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM bubao_chat_message_reports WHERE scope=?`, scope); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM bubao_chat_message_report_attachments WHERE scope=?`, scope); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM bubao_chat_spoken_keys WHERE scope=?`, sessionID); err != nil {
+		return err
+	}
+	return deleteBubaoChatDigestTx(tx, sessionID)
 }
 
 // 数据管理接口：历史场次的只读查看与删除。

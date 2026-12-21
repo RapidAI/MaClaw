@@ -634,6 +634,7 @@ func (s *Service) Close() error {
 		// ever deletes them from the map.
 		if rt, ok := mcpRuntimeForService(s); ok {
 			rt.stopAllLocal()
+			globalMCPRuntimes.Delete(s)
 		}
 
 		// The executor owns process-scoped runtime resources (memory stores,

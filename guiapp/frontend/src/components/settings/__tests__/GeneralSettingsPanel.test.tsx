@@ -368,4 +368,26 @@ describe('GeneralSettingsPanel', () => {
         fireEvent.click(button);
         expect(UnregisterFileCompanionLinuxDesktopMock).toHaveBeenCalledTimes(1);
     });
+
+    it('shows memory diagnostics disabled by default and persists enabling it', () => {
+        renderPanel({}, 'zh-Hans');
+
+        const toggle = screen.getByLabelText('内存诊断') as HTMLInputElement;
+        expect(toggle.checked).toBe(false);
+
+        fireEvent.click(toggle);
+
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ memory_diagnostics_enabled: true });
+    });
+
+    it('persists disabling memory diagnostics when already enabled', () => {
+        renderPanel({ memory_diagnostics_enabled: true }, 'en');
+
+        const toggle = screen.getByLabelText('Memory diagnostics') as HTMLInputElement;
+        expect(toggle.checked).toBe(true);
+
+        fireEvent.click(toggle);
+
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ memory_diagnostics_enabled: false });
+    });
 });

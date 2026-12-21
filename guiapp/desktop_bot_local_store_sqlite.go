@@ -22,13 +22,17 @@ import (
 // the whole origin — the seen-marks write then failed silently, the badge
 // cleared from memory only, and every restart counted the same replies as
 // unread again (2026-12-06). This database is the durable local copy: the
-// frontend pushes every change here and re-seeds its cache from it at boot,
-// so a quota-starved cache can no longer lose read marks or transcripts.
+// frontend pushes every change here and can query transcripts or metadata
+// on demand per (account, bot).
 //
-// The file lives next to desktop_bot_order.db / desktop_bot_appearance.db
-// and follows their shape: one row per (account, bot).
+// Storage is normalized into relational tables (one row per message in
+// bot_transcript_messages + typed field rows in bot_transcript_message_fields,
+// one row per seen ID in bot_seen_entries, and scalar cleared watermarks in
+// bot_cleared) rather than stuffing entire JSON arrays into TEXT columns.
 
 const desktopBotLocalStoreDBFile = "desktop_bot_local_store.db"
+
+const desktopBotLocalStoreMigratedKey = "legacy_blobs_migrated"
 
 // Bounds so a runaway frontend payload cannot write gigabytes. The frontend
 // keeps transcripts to its own 80-bubble window and seen lists to what the
@@ -41,23 +45,126 @@ const (
 )
 
 // Bots that no longer exist stop being pushed, and their rows would
-// otherwise sit forever — a transcript row can reach several MB. Keep the
-// newest rows per table; a dropped bot's transcript comes back through the
-// Hub journal replay if it is ever needed again.
+// otherwise sit forever. Keep the newest rows per meta table; a dropped bot's
+// transcript comes back through the Hub journal replay if it is ever needed.
 const maxDesktopBotLocalStoreKeepRows = 600
 
-// pruneDesktopBotLocalStoreTable deletes rows older than the newest keepRows
-// window. Rows of one batch save share a timestamp, so a tie group survives
-// whole and the bound holds approximately.
-func pruneDesktopBotLocalStoreTable(tx *sql.Tx, table string) error {
-	// The table names are file-local constants, never user input.
-	_, err := tx.Exec(`DELETE FROM `+table+` WHERE updated_at < COALESCE((
+const desktopBotLocalStoreSchema = `
+CREATE TABLE IF NOT EXISTS bot_local_store_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS bot_transcript_meta (
+	user_key TEXT NOT NULL,
+	bot_id TEXT NOT NULL,
+	message_count INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (user_key, bot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_transcript_meta_updated_at ON bot_transcript_meta(updated_at);
+CREATE TABLE IF NOT EXISTS bot_transcript_messages (
+	user_key TEXT NOT NULL,
+	bot_id TEXT NOT NULL,
+	position INTEGER NOT NULL,
+	message_id TEXT NOT NULL DEFAULT '',
+	role TEXT NOT NULL DEFAULT '',
+	content TEXT NOT NULL DEFAULT '',
+	timestamp_ms REAL NOT NULL DEFAULT 0,
+	PRIMARY KEY (user_key, bot_id, position)
+);
+CREATE TABLE IF NOT EXISTS bot_transcript_message_fields (
+	user_key TEXT NOT NULL,
+	bot_id TEXT NOT NULL,
+	message_position INTEGER NOT NULL,
+	field_path TEXT NOT NULL,
+	value_type TEXT NOT NULL,
+	value_text TEXT,
+	value_number REAL,
+	value_bool INTEGER,
+	PRIMARY KEY (user_key, bot_id, message_position, field_path)
+);
+CREATE TABLE IF NOT EXISTS bot_seen_meta (
+	user_key TEXT NOT NULL,
+	bot_id TEXT NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (user_key, bot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_seen_meta_updated_at ON bot_seen_meta(updated_at);
+CREATE TABLE IF NOT EXISTS bot_seen_entries (
+	user_key TEXT NOT NULL,
+	bot_id TEXT NOT NULL,
+	position INTEGER NOT NULL,
+	seen_id TEXT NOT NULL,
+	PRIMARY KEY (user_key, bot_id, position)
+);
+CREATE TABLE IF NOT EXISTS bot_cleared (
+	user_key TEXT NOT NULL,
+	bot_id TEXT NOT NULL,
+	cleared_before INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (user_key, bot_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bot_cleared_updated_at ON bot_cleared(updated_at);
+DROP INDEX IF EXISTS idx_bot_transcript_messages_bot;
+DROP INDEX IF EXISTS idx_bot_transcript_message_fields_bot;
+DROP INDEX IF EXISTS idx_bot_seen_entries_bot;
+`
+
+func pruneDesktopBotTranscriptTables(tx *sql.Tx) error {
+	res, err := tx.Exec(`DELETE FROM bot_transcript_meta WHERE updated_at < COALESCE((
 		SELECT MIN(updated_at) FROM (
-			SELECT updated_at FROM `+table+` ORDER BY updated_at DESC LIMIT ?
+			SELECT updated_at FROM bot_transcript_meta ORDER BY updated_at DESC LIMIT ?
 		)
 	), 0)`, maxDesktopBotLocalStoreKeepRows)
 	if err != nil {
-		return fmt.Errorf("prune desktop bot local store %s: %w", table, err)
+		return fmt.Errorf("prune desktop bot transcript meta: %w", err)
+	}
+	if n, nErr := res.RowsAffected(); nErr == nil && n == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(`DELETE FROM bot_transcript_messages WHERE NOT EXISTS (
+		SELECT 1 FROM bot_transcript_meta m
+		WHERE m.user_key = bot_transcript_messages.user_key AND m.bot_id = bot_transcript_messages.bot_id
+	)`); err != nil {
+		return fmt.Errorf("prune desktop bot transcript messages: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM bot_transcript_message_fields WHERE NOT EXISTS (
+		SELECT 1 FROM bot_transcript_meta m
+		WHERE m.user_key = bot_transcript_message_fields.user_key AND m.bot_id = bot_transcript_message_fields.bot_id
+	)`); err != nil {
+		return fmt.Errorf("prune desktop bot transcript message fields: %w", err)
+	}
+	return nil
+}
+
+func pruneDesktopBotSeenTables(tx *sql.Tx) error {
+	res, err := tx.Exec(`DELETE FROM bot_seen_meta WHERE updated_at < COALESCE((
+		SELECT MIN(updated_at) FROM (
+			SELECT updated_at FROM bot_seen_meta ORDER BY updated_at DESC LIMIT ?
+		)
+	), 0)`, maxDesktopBotLocalStoreKeepRows)
+	if err != nil {
+		return fmt.Errorf("prune desktop bot seen meta: %w", err)
+	}
+	if n, nErr := res.RowsAffected(); nErr == nil && n == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(`DELETE FROM bot_seen_entries WHERE NOT EXISTS (
+		SELECT 1 FROM bot_seen_meta m
+		WHERE m.user_key = bot_seen_entries.user_key AND m.bot_id = bot_seen_entries.bot_id
+	)`); err != nil {
+		return fmt.Errorf("prune desktop bot seen entries: %w", err)
+	}
+	return nil
+}
+
+func pruneDesktopBotClearedTable(tx *sql.Tx) error {
+	if _, err := tx.Exec(`DELETE FROM bot_cleared WHERE updated_at < COALESCE((
+		SELECT MIN(updated_at) FROM (
+			SELECT updated_at FROM bot_cleared ORDER BY updated_at DESC LIMIT ?
+		)
+	), 0)`, maxDesktopBotLocalStoreKeepRows); err != nil {
+		return fmt.Errorf("prune desktop bot cleared: %w", err)
 	}
 	return nil
 }
@@ -137,38 +244,132 @@ func openDesktopBotLocalStoreDB(dbPath string) (*sql.DB, error) {
 			return nil, fmt.Errorf("configure desktop bot local store: %w", err)
 		}
 	}
-	for _, ddl := range []string{
-		`CREATE TABLE IF NOT EXISTS bot_transcript (
-			user_key TEXT NOT NULL,
-			bot_id TEXT NOT NULL,
-			messages TEXT NOT NULL,
-			updated_at INTEGER NOT NULL,
-			PRIMARY KEY (user_key, bot_id)
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_bot_transcript_updated_at ON bot_transcript(updated_at)`,
-		`CREATE TABLE IF NOT EXISTS bot_seen (
-			user_key TEXT NOT NULL,
-			bot_id TEXT NOT NULL,
-			seen_ids TEXT NOT NULL,
-			updated_at INTEGER NOT NULL,
-			PRIMARY KEY (user_key, bot_id)
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_bot_seen_updated_at ON bot_seen(updated_at)`,
-		`CREATE TABLE IF NOT EXISTS bot_cleared (
-			user_key TEXT NOT NULL,
-			bot_id TEXT NOT NULL,
-			cleared_before INTEGER NOT NULL,
-			updated_at INTEGER NOT NULL,
-			PRIMARY KEY (user_key, bot_id)
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_bot_cleared_updated_at ON bot_cleared(updated_at)`,
-	} {
-		if _, err := db.Exec(ddl); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("create desktop bot local store table: %w", err)
-		}
+	if _, err := db.Exec(desktopBotLocalStoreSchema); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("create desktop bot local store tables: %w", err)
+	}
+	if err := migrateLegacyDesktopBotLocalStore(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate legacy desktop bot local store: %w", err)
 	}
 	return db, nil
+}
+
+func sqliteTableExists(db *sql.DB, name string) (bool, error) {
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func migrateLegacyDesktopBotLocalStore(db *sql.DB) error {
+	var migrated string
+	err := db.QueryRow(`SELECT value FROM bot_local_store_meta WHERE key = ?`, desktopBotLocalStoreMigratedKey).Scan(&migrated)
+	if err == nil && migrated == "1" {
+		return nil
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+
+	hasLegacyTranscript, err := sqliteTableExists(db, "bot_transcript")
+	if err != nil {
+		return err
+	}
+	hasLegacySeen, err := sqliteTableExists(db, "bot_seen")
+	if err != nil {
+		return err
+	}
+	if !hasLegacyTranscript && !hasLegacySeen {
+		_, err := db.Exec(`INSERT INTO bot_local_store_meta (key, value) VALUES (?, '1')
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, desktopBotLocalStoreMigratedKey)
+		return err
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if hasLegacyTranscript {
+		type legacyTranscript struct {
+			userKey, botID, messages string
+			updatedAt                int64
+		}
+		var rowsData []legacyTranscript
+		rows, err := tx.Query(`SELECT user_key, bot_id, messages, updated_at FROM bot_transcript`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var item legacyTranscript
+			if scanErr := rows.Scan(&item.userKey, &item.botID, &item.messages, &item.updatedAt); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			rowsData = append(rowsData, item)
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, item := range rowsData {
+			var messages []json.RawMessage
+			if json.Unmarshal([]byte(item.messages), &messages) != nil {
+				continue
+			}
+			if err := upsertDesktopBotTranscriptTx(tx, item.userKey, item.botID, messages, item.updatedAt, false); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DROP TABLE IF EXISTS bot_transcript`); err != nil {
+			return err
+		}
+	}
+
+	if hasLegacySeen {
+		type legacySeen struct {
+			userKey, botID, seenIDs string
+			updatedAt               int64
+		}
+		var rowsData []legacySeen
+		rows, err := tx.Query(`SELECT user_key, bot_id, seen_ids, updated_at FROM bot_seen`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var item legacySeen
+			if scanErr := rows.Scan(&item.userKey, &item.botID, &item.seenIDs, &item.updatedAt); scanErr != nil {
+				_ = rows.Close()
+				return scanErr
+			}
+			rowsData = append(rowsData, item)
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, item := range rowsData {
+			var ids []string
+			if json.Unmarshal([]byte(item.seenIDs), &ids) != nil {
+				continue
+			}
+			if err := upsertDesktopBotSeenTx(tx, item.userKey, item.botID, ids, item.updatedAt, false); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`DROP TABLE IF EXISTS bot_seen`); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.Exec(`INSERT INTO bot_local_store_meta (key, value) VALUES (?, '1')
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, desktopBotLocalStoreMigratedKey); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 type desktopBotLocalTranscriptRow struct {
@@ -201,10 +402,187 @@ type desktopBotLocalStoreFile struct {
 	Cleared     []desktopBotLocalClearedRow    `json:"cleared"`
 }
 
-// SaveDesktopBotLocalStore upserts the rows the frontend changed. Rows are
-// replaced whole — the frontend is the only writer and sends its newest
-// state, so the latest save wins per (account, bot). A bad row is skipped
-// rather than refused, so one oversized transcript still lands the rest.
+type desktopBotLocalMetadataFile struct {
+	Seen    []desktopBotLocalSeenRow    `json:"seen"`
+	Cleared []desktopBotLocalClearedRow `json:"cleared"`
+}
+
+func extractDesktopBotMessageColumns(raw json.RawMessage) (msgID, role, content string, ts float64, fields []sqliteValueField, ok bool) {
+	var decoded interface{}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return "", "", "", 0, nil, false
+	}
+	if obj, isMap := decoded.(map[string]interface{}); isMap {
+		if v, exists := obj["id"].(string); exists {
+			msgID = v
+		}
+		if v, exists := obj["role"].(string); exists {
+			role = v
+		}
+		if v, exists := obj["content"].(string); exists {
+			content = v
+		}
+		if v, exists := obj["timestamp"].(float64); exists {
+			ts = v
+		} else if v, exists := obj["ts"].(float64); exists {
+			ts = v
+		}
+		// Flatten the full message object into typed field rows so every
+		// property round-trips losslessly without a JSON blob column.
+		flattened, err := flattenSQLiteValueFields(obj)
+		if err != nil {
+			return "", "", "", 0, nil, false
+		}
+		return msgID, role, content, ts, flattened, true
+	}
+	// Non-object message fallback: wrap under root scalar marker.
+	flattened, err := flattenSQLiteValueFields(map[string]interface{}{"_scalar": decoded})
+	if err != nil {
+		return "", "", "", 0, nil, false
+	}
+	return "", "", "", 0, flattened, true
+}
+
+func upsertDesktopBotTranscriptTx(tx *sql.Tx, userKey, botID string, messages []json.RawMessage, now int64, replaceExisting bool) error {
+	if !replaceExisting {
+		var exists int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM bot_transcript_meta WHERE user_key = ? AND bot_id = ?`, userKey, botID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists > 0 {
+			return nil
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM bot_transcript_messages WHERE user_key = ? AND bot_id = ?`, userKey, botID); err != nil {
+		return fmt.Errorf("clear desktop bot transcript messages: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM bot_transcript_message_fields WHERE user_key = ? AND bot_id = ?`, userKey, botID); err != nil {
+		return fmt.Errorf("clear desktop bot transcript message fields: %w", err)
+	}
+	storedCount := 0
+	if len(messages) > 0 {
+		msgStmt, err := tx.Prepare(`INSERT INTO bot_transcript_messages (user_key, bot_id, position, message_id, role, content, timestamp_ms)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare desktop bot transcript message insert: %w", err)
+		}
+		defer msgStmt.Close()
+		fieldStmt, err := tx.Prepare(`INSERT INTO bot_transcript_message_fields (user_key, bot_id, message_position, field_path, value_type, value_text, value_number, value_bool)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare desktop bot transcript field insert: %w", err)
+		}
+		defer fieldStmt.Close()
+
+		for pos, raw := range messages {
+			msgID, role, content, ts, fields, ok := extractDesktopBotMessageColumns(raw)
+			if !ok {
+				continue
+			}
+			if _, err := msgStmt.Exec(userKey, botID, storedCount, msgID, role, content, ts); err != nil {
+				return fmt.Errorf("insert desktop bot transcript message %d: %w", pos, err)
+			}
+			for _, f := range fields {
+				if f.Path == "" {
+					continue
+				}
+				var textArg, numArg, boolArg any
+				switch f.Kind {
+				case "s":
+					textArg = f.Text
+				case "n":
+					numArg = f.Number
+				case "b":
+					if f.Bool {
+						boolArg = 1
+					} else {
+						boolArg = 0
+					}
+				}
+				if _, err := fieldStmt.Exec(userKey, botID, storedCount, f.Path, f.Kind, textArg, numArg, boolArg); err != nil {
+					return fmt.Errorf("insert desktop bot transcript message field: %w", err)
+				}
+			}
+			storedCount++
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO bot_transcript_meta (user_key, bot_id, message_count, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT (user_key, bot_id) DO UPDATE SET message_count = excluded.message_count, updated_at = excluded.updated_at`,
+		userKey, botID, storedCount, now); err != nil {
+		return fmt.Errorf("save desktop bot transcript meta: %w", err)
+	}
+	return nil
+}
+
+func upsertDesktopBotSeenTx(tx *sql.Tx, userKey, botID string, ids []string, now int64, replaceExisting bool) error {
+	if !replaceExisting {
+		var exists int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM bot_seen_meta WHERE user_key = ? AND bot_id = ?`, userKey, botID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists > 0 {
+			return nil
+		}
+	}
+	if len(ids) > maxDesktopBotSeenIDs {
+		ids = ids[:maxDesktopBotSeenIDs]
+	}
+	existingRows, err := tx.Query(`SELECT seen_id FROM bot_seen_entries WHERE user_key = ? AND bot_id = ? ORDER BY position ASC`, userKey, botID)
+	if err != nil {
+		return fmt.Errorf("read desktop bot seen entries: %w", err)
+	}
+	var existing []string
+	for existingRows.Next() {
+		var id string
+		if scanErr := existingRows.Scan(&id); scanErr != nil {
+			_ = existingRows.Close()
+			return fmt.Errorf("scan desktop bot seen entry: %w", scanErr)
+		}
+		existing = append(existing, id)
+	}
+	if err := existingRows.Err(); err != nil {
+		_ = existingRows.Close()
+		return fmt.Errorf("iterate desktop bot seen entries: %w", err)
+	}
+	_ = existingRows.Close()
+
+	same := len(existing) == len(ids)
+	if same {
+		for i := range ids {
+			if existing[i] != ids[i] {
+				same = false
+				break
+			}
+		}
+	}
+	if !same {
+		if _, err := tx.Exec(`DELETE FROM bot_seen_entries WHERE user_key = ? AND bot_id = ?`, userKey, botID); err != nil {
+			return fmt.Errorf("clear desktop bot seen entries: %w", err)
+		}
+		if len(ids) > 0 {
+			seenStmt, err := tx.Prepare(`INSERT INTO bot_seen_entries (user_key, bot_id, position, seen_id) VALUES (?, ?, ?, ?)`)
+			if err != nil {
+				return fmt.Errorf("prepare desktop bot seen entry insert: %w", err)
+			}
+			defer seenStmt.Close()
+			for pos, id := range ids {
+				if _, err := seenStmt.Exec(userKey, botID, pos, id); err != nil {
+					return fmt.Errorf("insert desktop bot seen entry: %w", err)
+				}
+			}
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO bot_seen_meta (user_key, bot_id, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT (user_key, bot_id) DO UPDATE SET updated_at = excluded.updated_at`,
+		userKey, botID, now); err != nil {
+		return fmt.Errorf("save desktop bot seen meta: %w", err)
+	}
+	return nil
+}
+
+// SaveDesktopBotLocalStore upserts the rows the frontend changed into
+// normalized relational tables. A bad row is skipped rather than refused.
 func (a *App) SaveDesktopBotLocalStore(payload string) error {
 	payload = strings.TrimSpace(payload)
 	if payload == "" {
@@ -238,32 +616,19 @@ func (a *App) SaveDesktopBotLocalStore(payload string) error {
 		if !ok {
 			continue
 		}
-		if len(row.Messages) == 0 {
-			// An empty list is a real state (/clear, everything settled off
-			// the window), not garbage — store it so a restart does not
-			// resurrect what the cache dropped.
-			if _, err := tx.Exec(`INSERT INTO bot_transcript (user_key, bot_id, messages, updated_at) VALUES (?, ?, '[]', ?)
-				ON CONFLICT (user_key, bot_id) DO UPDATE SET messages = '[]', updated_at = excluded.updated_at`,
-				desktopBotLocalStoreUserKey(row.UserID), botID, now); err != nil {
-				return fmt.Errorf("save desktop bot transcript: %w", err)
-			}
-			wroteTranscripts = true
+		totalChars := 0
+		for _, msg := range row.Messages {
+			totalChars += len(msg)
+		}
+		if totalChars > maxDesktopBotTranscriptJSONChars {
 			continue
 		}
-		messages, err := json.Marshal(row.Messages)
-		if err != nil {
-			continue
-		}
-		if len(messages) > maxDesktopBotTranscriptJSONChars {
-			continue
-		}
-		if _, err := tx.Exec(`INSERT INTO bot_transcript (user_key, bot_id, messages, updated_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT (user_key, bot_id) DO UPDATE SET messages = excluded.messages, updated_at = excluded.updated_at`,
-			desktopBotLocalStoreUserKey(row.UserID), botID, string(messages), now); err != nil {
-			return fmt.Errorf("save desktop bot transcript: %w", err)
+		if err := upsertDesktopBotTranscriptTx(tx, desktopBotLocalStoreUserKey(row.UserID), botID, row.Messages, now, true); err != nil {
+			return err
 		}
 		wroteTranscripts = true
 	}
+
 	wroteSeen := false
 	rows = 0
 	for _, row := range save.Seen {
@@ -274,20 +639,12 @@ func (a *App) SaveDesktopBotLocalStore(payload string) error {
 		if !ok {
 			continue
 		}
-		if len(row.IDs) > maxDesktopBotSeenIDs {
-			row.IDs = row.IDs[:maxDesktopBotSeenIDs]
-		}
-		ids, err := json.Marshal(row.IDs)
-		if err != nil {
-			continue
-		}
-		if _, err := tx.Exec(`INSERT INTO bot_seen (user_key, bot_id, seen_ids, updated_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT (user_key, bot_id) DO UPDATE SET seen_ids = excluded.seen_ids, updated_at = excluded.updated_at`,
-			desktopBotLocalStoreUserKey(row.UserID), botID, string(ids), now); err != nil {
-			return fmt.Errorf("save desktop bot seen marks: %w", err)
+		if err := upsertDesktopBotSeenTx(tx, desktopBotLocalStoreUserKey(row.UserID), botID, row.IDs, now, true); err != nil {
+			return err
 		}
 		wroteSeen = true
 	}
+
 	wroteCleared := false
 	rows = 0
 	for _, row := range save.Cleared {
@@ -305,18 +662,19 @@ func (a *App) SaveDesktopBotLocalStore(payload string) error {
 		}
 		wroteCleared = true
 	}
+
 	if wroteTranscripts {
-		if err := pruneDesktopBotLocalStoreTable(tx, "bot_transcript"); err != nil {
+		if err := pruneDesktopBotTranscriptTables(tx); err != nil {
 			return err
 		}
 	}
 	if wroteSeen {
-		if err := pruneDesktopBotLocalStoreTable(tx, "bot_seen"); err != nil {
+		if err := pruneDesktopBotSeenTables(tx); err != nil {
 			return err
 		}
 	}
 	if wroteCleared {
-		if err := pruneDesktopBotLocalStoreTable(tx, "bot_cleared"); err != nil {
+		if err := pruneDesktopBotClearedTable(tx); err != nil {
 			return err
 		}
 	}
@@ -326,13 +684,218 @@ func (a *App) SaveDesktopBotLocalStore(payload string) error {
 	return nil
 }
 
-// LoadDesktopBotLocalStore returns every stored row. legacyTranscriptsJSON /
-// legacySeenJSON / legacyClearedJSON are the old whole-map WebView documents
-// (maclaw.desktopBotMessages.v1, maclaw.desktopBotUnread.v1's seen map and
-// maclaw.desktopBotSyncCleared.v1): rows the database has never heard of are
-// imported from them, so an upgrade keeps the state the cache still holds,
-// and a repeat call is a no-op. One bad row is skipped. The caller keeps the
-// browser keys — they remain the synchronous reload cache.
+func loadDesktopBotTranscriptMessages(db *sql.DB, userKey, botID string, limit, offset int) ([]json.RawMessage, error) {
+	query := `SELECT position FROM bot_transcript_messages WHERE user_key = ? AND bot_id = ? ORDER BY position ASC`
+	args := []any{userKey, botID}
+	if limit > 0 {
+		if offset < 0 {
+			offset = 0
+		}
+		query += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, offset)
+	}
+	posRows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	var positions []int
+	for posRows.Next() {
+		var pos int
+		if err := posRows.Scan(&pos); err != nil {
+			_ = posRows.Close()
+			return nil, err
+		}
+		positions = append(positions, pos)
+	}
+	_ = posRows.Close()
+	if err := posRows.Err(); err != nil {
+		return nil, err
+	}
+	if len(positions) == 0 {
+		return []json.RawMessage{}, nil
+	}
+
+	fieldsByPos := make(map[int][]sqliteValueField, len(positions))
+	minPos, maxPos := positions[0], positions[len(positions)-1]
+	fieldRows, err := db.Query(`SELECT message_position, field_path, value_type, value_text, value_number, value_bool
+		FROM bot_transcript_message_fields
+		WHERE user_key = ? AND bot_id = ? AND message_position >= ? AND message_position <= ?
+		ORDER BY message_position ASC, field_path ASC`, userKey, botID, minPos, maxPos)
+	if err != nil {
+		return nil, err
+	}
+	for fieldRows.Next() {
+		var pos int
+		var f sqliteValueField
+		var textVal sql.NullString
+		var numVal sql.NullFloat64
+		var boolVal sql.NullInt64
+		if err := fieldRows.Scan(&pos, &f.Path, &f.Kind, &textVal, &numVal, &boolVal); err != nil {
+			_ = fieldRows.Close()
+			return nil, err
+		}
+		if textVal.Valid {
+			f.Text = textVal.String
+		}
+		if numVal.Valid {
+			f.Number = numVal.Float64
+		}
+		if boolVal.Valid {
+			f.Bool = boolVal.Int64 != 0
+		}
+		fieldsByPos[pos] = append(fieldsByPos[pos], f)
+	}
+	_ = fieldRows.Close()
+	if err := fieldRows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]json.RawMessage, 0, len(positions))
+	for _, pos := range positions {
+		fields := fieldsByPos[pos]
+		if len(fields) == 0 {
+			out = append(out, json.RawMessage(`{}`))
+			continue
+		}
+		obj, err := unflattenSQLiteValueFields(fields)
+		if err != nil {
+			continue
+		}
+		if len(obj) == 1 {
+			if scalar, isScalar := obj["_scalar"]; isScalar {
+				if encoded, mErr := json.Marshal(scalar); mErr == nil {
+					out = append(out, json.RawMessage(encoded))
+				}
+				continue
+			}
+		}
+		if encoded, mErr := json.Marshal(obj); mErr == nil {
+			out = append(out, json.RawMessage(encoded))
+		}
+	}
+	return out, nil
+}
+
+// LoadDesktopBotTranscript queries a single bot's transcript on demand from
+// SQLite with optional LIMIT/OFFSET pagination, avoiding loading other bots'
+// transcripts into memory.
+func (a *App) LoadDesktopBotTranscript(userID, botID string, limit, offset int) (string, error) {
+	validBot, ok := validDesktopBotID(botID)
+	if !ok {
+		return "[]", nil
+	}
+	userKey := desktopBotLocalStoreUserKey(userID)
+	desktopBotLocalStoreMu.Lock()
+	defer desktopBotLocalStoreMu.Unlock()
+	db, releaseDB, err := acquireDesktopBotLocalStoreDBLocked(a.desktopBotLocalStoreDBPath())
+	if err != nil {
+		return "", err
+	}
+	defer releaseDB()
+
+	messages, err := loadDesktopBotTranscriptMessages(db, userKey, validBot, limit, offset)
+	if err != nil {
+		return "", fmt.Errorf("read desktop bot transcript: %w", err)
+	}
+	out, err := json.Marshal(messages)
+	if err != nil {
+		return "", fmt.Errorf("encode desktop bot transcript: %w", err)
+	}
+	return string(out), nil
+}
+
+// LoadDesktopBotMetadata queries only lightweight seen-IDs and cleared
+// watermarks for one user on demand, without loading any transcript bodies.
+func (a *App) LoadDesktopBotMetadata(userID string) (string, error) {
+	userKey := desktopBotLocalStoreUserKey(userID)
+	desktopBotLocalStoreMu.Lock()
+	defer desktopBotLocalStoreMu.Unlock()
+	db, releaseDB, err := acquireDesktopBotLocalStoreDBLocked(a.desktopBotLocalStoreDBPath())
+	if err != nil {
+		return "", err
+	}
+	defer releaseDB()
+
+	meta := desktopBotLocalMetadataFile{
+		Seen:    []desktopBotLocalSeenRow{},
+		Cleared: []desktopBotLocalClearedRow{},
+	}
+
+	seenMetaRows, err := db.Query(`SELECT bot_id FROM bot_seen_meta WHERE user_key = ? ORDER BY bot_id ASC`, userKey)
+	if err != nil {
+		return "", fmt.Errorf("read desktop bot seen meta: %w", err)
+	}
+	var seenBots []string
+	for seenMetaRows.Next() {
+		var botID string
+		if err := seenMetaRows.Scan(&botID); err != nil {
+			_ = seenMetaRows.Close()
+			return "", fmt.Errorf("read desktop bot seen meta: %w", err)
+		}
+		seenBots = append(seenBots, botID)
+	}
+	_ = seenMetaRows.Close()
+	if err := seenMetaRows.Err(); err != nil {
+		return "", fmt.Errorf("read desktop bot seen meta: %w", err)
+	}
+
+	seenMap := make(map[string][]string, len(seenBots))
+	for _, botID := range seenBots {
+		seenMap[botID] = []string{}
+	}
+	entryRows, err := db.Query(`SELECT bot_id, seen_id FROM bot_seen_entries WHERE user_key = ? ORDER BY bot_id ASC, position ASC`, userKey)
+	if err != nil {
+		return "", fmt.Errorf("read desktop bot seen entries: %w", err)
+	}
+	for entryRows.Next() {
+		var botID, seenID string
+		if err := entryRows.Scan(&botID, &seenID); err != nil {
+			_ = entryRows.Close()
+			return "", fmt.Errorf("read desktop bot seen entries: %w", err)
+		}
+		seenMap[botID] = append(seenMap[botID], seenID)
+	}
+	_ = entryRows.Close()
+	if err := entryRows.Err(); err != nil {
+		return "", fmt.Errorf("read desktop bot seen entries: %w", err)
+	}
+	for _, botID := range seenBots {
+		meta.Seen = append(meta.Seen, desktopBotLocalSeenRow{
+			UserID: userKey,
+			BotID:  botID,
+			IDs:    seenMap[botID],
+		})
+	}
+
+	clearedRows, err := db.Query(`SELECT bot_id, cleared_before FROM bot_cleared WHERE user_key = ? ORDER BY bot_id ASC`, userKey)
+	if err != nil {
+		return "", fmt.Errorf("read desktop bot cleared marks: %w", err)
+	}
+	for clearedRows.Next() {
+		var row desktopBotLocalClearedRow
+		row.UserID = userKey
+		if err := clearedRows.Scan(&row.BotID, &row.Before); err != nil {
+			_ = clearedRows.Close()
+			return "", fmt.Errorf("read desktop bot cleared marks: %w", err)
+		}
+		meta.Cleared = append(meta.Cleared, row)
+	}
+	_ = clearedRows.Close()
+	if err := clearedRows.Err(); err != nil {
+		return "", fmt.Errorf("read desktop bot cleared marks: %w", err)
+	}
+
+	out, err := json.Marshal(meta)
+	if err != nil {
+		return "", fmt.Errorf("encode desktop bot metadata: %w", err)
+	}
+	return string(out), nil
+}
+
+// LoadDesktopBotLocalStore imports any unstored legacy localStorage documents
+// and returns the stored rows reconstructed from the normalized relational
+// tables. New callers should prefer LoadDesktopBotMetadata +
+// LoadDesktopBotTranscript for on-demand retrieval.
 func (a *App) LoadDesktopBotLocalStore(legacyTranscriptsJSON, legacySeenJSON, legacyClearedJSON string) (string, error) {
 	desktopBotLocalStoreMu.Lock()
 	defer desktopBotLocalStoreMu.Unlock()
@@ -369,68 +932,106 @@ func (a *App) LoadDesktopBotLocalStore(legacyTranscriptsJSON, legacySeenJSON, le
 		Seen:        []desktopBotLocalSeenRow{},
 		Cleared:     []desktopBotLocalClearedRow{},
 	}
-	rows, err := db.Query(`SELECT user_key, bot_id, messages FROM bot_transcript`)
-	if err != nil {
-		return "", fmt.Errorf("read desktop bot transcripts: %w", err)
+
+	// Reconstruct transcripts from bot_transcript_meta + bot_transcript_messages.
+	type userBotKey struct {
+		userKey string
+		botID   string
 	}
-	for rows.Next() {
-		var row desktopBotLocalTranscriptRow
-		var userKey, messages string
-		if err := rows.Scan(&userKey, &row.BotID, &messages); err != nil {
-			rows.Close()
+	tMetaRows, err := db.Query(`SELECT user_key, bot_id FROM bot_transcript_meta ORDER BY user_key ASC, bot_id ASC`)
+	if err != nil {
+		return "", fmt.Errorf("read desktop bot transcript meta: %w", err)
+	}
+	var transcriptKeys []userBotKey
+	for tMetaRows.Next() {
+		var k userBotKey
+		if err := tMetaRows.Scan(&k.userKey, &k.botID); err != nil {
+			_ = tMetaRows.Close()
+			return "", fmt.Errorf("read desktop bot transcript meta: %w", err)
+		}
+		transcriptKeys = append(transcriptKeys, k)
+	}
+	_ = tMetaRows.Close()
+	if err := tMetaRows.Err(); err != nil {
+		return "", fmt.Errorf("read desktop bot transcript meta: %w", err)
+	}
+	for _, k := range transcriptKeys {
+		msgs, err := loadDesktopBotTranscriptMessages(db, k.userKey, k.botID, 0, 0)
+		if err != nil {
 			return "", fmt.Errorf("read desktop bot transcripts: %w", err)
 		}
-		row.UserID = userKey
-		if json.Unmarshal([]byte(messages), &row.Messages) != nil {
-			continue
-		}
-		file.Transcripts = append(file.Transcripts, row)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("read desktop bot transcripts: %w", err)
+		file.Transcripts = append(file.Transcripts, desktopBotLocalTranscriptRow{
+			UserID:   k.userKey,
+			BotID:    k.botID,
+			Messages: msgs,
+		})
 	}
 
-	rows, err = db.Query(`SELECT user_key, bot_id, seen_ids FROM bot_seen`)
+	// Reconstruct seen lists from bot_seen_meta + bot_seen_entries.
+	sMetaRows, err := db.Query(`SELECT user_key, bot_id FROM bot_seen_meta ORDER BY user_key ASC, bot_id ASC`)
 	if err != nil {
-		return "", fmt.Errorf("read desktop bot seen marks: %w", err)
+		return "", fmt.Errorf("read desktop bot seen meta: %w", err)
 	}
-	for rows.Next() {
-		var row desktopBotLocalSeenRow
-		var userKey, ids string
-		if err := rows.Scan(&userKey, &row.BotID, &ids); err != nil {
-			rows.Close()
-			return "", fmt.Errorf("read desktop bot seen marks: %w", err)
+	var seenKeys []userBotKey
+	seenMap := make(map[userBotKey][]string)
+	for sMetaRows.Next() {
+		var k userBotKey
+		if err := sMetaRows.Scan(&k.userKey, &k.botID); err != nil {
+			_ = sMetaRows.Close()
+			return "", fmt.Errorf("read desktop bot seen meta: %w", err)
 		}
-		row.UserID = userKey
-		if json.Unmarshal([]byte(ids), &row.IDs) != nil {
-			continue
-		}
-		file.Seen = append(file.Seen, row)
+		seenKeys = append(seenKeys, k)
+		seenMap[k] = []string{}
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return "", fmt.Errorf("read desktop bot seen marks: %w", err)
+	_ = sMetaRows.Close()
+	if err := sMetaRows.Err(); err != nil {
+		return "", fmt.Errorf("read desktop bot seen meta: %w", err)
+	}
+	sEntryRows, err := db.Query(`SELECT user_key, bot_id, seen_id FROM bot_seen_entries ORDER BY user_key ASC, bot_id ASC, position ASC`)
+	if err != nil {
+		return "", fmt.Errorf("read desktop bot seen entries: %w", err)
+	}
+	for sEntryRows.Next() {
+		var k userBotKey
+		var seenID string
+		if err := sEntryRows.Scan(&k.userKey, &k.botID, &seenID); err != nil {
+			_ = sEntryRows.Close()
+			return "", fmt.Errorf("read desktop bot seen entries: %w", err)
+		}
+		seenMap[k] = append(seenMap[k], seenID)
+	}
+	_ = sEntryRows.Close()
+	if err := sEntryRows.Err(); err != nil {
+		return "", fmt.Errorf("read desktop bot seen entries: %w", err)
+	}
+	for _, k := range seenKeys {
+		file.Seen = append(file.Seen, desktopBotLocalSeenRow{
+			UserID: k.userKey,
+			BotID:  k.botID,
+			IDs:    seenMap[k],
+		})
 	}
 
-	rows, err = db.Query(`SELECT user_key, bot_id, cleared_before FROM bot_cleared`)
+	// Read cleared watermarks.
+	clearedRows, err := db.Query(`SELECT user_key, bot_id, cleared_before FROM bot_cleared ORDER BY user_key ASC, bot_id ASC`)
 	if err != nil {
 		return "", fmt.Errorf("read desktop bot cleared marks: %w", err)
 	}
-	for rows.Next() {
+	for clearedRows.Next() {
 		var row desktopBotLocalClearedRow
 		var userKey string
-		if err := rows.Scan(&userKey, &row.BotID, &row.Before); err != nil {
-			rows.Close()
+		if err := clearedRows.Scan(&userKey, &row.BotID, &row.Before); err != nil {
+			_ = clearedRows.Close()
 			return "", fmt.Errorf("read desktop bot cleared marks: %w", err)
 		}
 		row.UserID = userKey
 		file.Cleared = append(file.Cleared, row)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	_ = clearedRows.Close()
+	if err := clearedRows.Err(); err != nil {
 		return "", fmt.Errorf("read desktop bot cleared marks: %w", err)
 	}
+
 	out, err := json.Marshal(file)
 	if err != nil {
 		return "", fmt.Errorf("encode desktop bot local store: %w", err)
@@ -452,24 +1053,30 @@ func importDesktopBotLegacyTranscripts(tx *sql.Tx, legacyJSON string, now int64)
 	}
 	imported := 0
 	for userID, bots := range legacy {
+		userKey := desktopBotLocalStoreUserKey(userID)
 		for botID, messages := range bots {
 			validBot, ok := validDesktopBotID(botID)
 			if !ok || len(messages) == 0 {
 				continue
 			}
-			encoded, err := json.Marshal(messages)
-			if err != nil || len(encoded) > maxDesktopBotTranscriptJSONChars {
+			totalChars := 0
+			for _, msg := range messages {
+				totalChars += len(msg)
+			}
+			if totalChars > maxDesktopBotTranscriptJSONChars {
 				continue
 			}
-			res, err := tx.Exec(`INSERT INTO bot_transcript (user_key, bot_id, messages, updated_at) VALUES (?, ?, ?, ?)
-				ON CONFLICT (user_key, bot_id) DO NOTHING`,
-				desktopBotLocalStoreUserKey(userID), validBot, string(encoded), now)
-			if err != nil {
+			var exists int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM bot_transcript_meta WHERE user_key = ? AND bot_id = ?`, userKey, validBot).Scan(&exists); err != nil {
+				return imported, fmt.Errorf("check desktop bot transcript: %w", err)
+			}
+			if exists > 0 {
+				continue
+			}
+			if err := upsertDesktopBotTranscriptTx(tx, userKey, validBot, messages, now, false); err != nil {
 				return imported, fmt.Errorf("import desktop bot transcript: %w", err)
 			}
-			if affected, err := res.RowsAffected(); err == nil && affected > 0 {
-				imported++
-			}
+			imported++
 		}
 	}
 	return imported, nil
@@ -489,21 +1096,13 @@ func importDesktopBotLegacySeen(tx *sql.Tx, legacyJSON string, now int64) error 
 		return nil
 	}
 	for userID, bots := range legacy.Seen {
+		userKey := desktopBotLocalStoreUserKey(userID)
 		for botID, ids := range bots {
 			validBot, ok := validDesktopBotID(botID)
 			if !ok || len(ids) == 0 {
 				continue
 			}
-			if len(ids) > maxDesktopBotSeenIDs {
-				ids = ids[:maxDesktopBotSeenIDs]
-			}
-			encoded, err := json.Marshal(ids)
-			if err != nil {
-				continue
-			}
-			if _, err := tx.Exec(`INSERT INTO bot_seen (user_key, bot_id, seen_ids, updated_at) VALUES (?, ?, ?, ?)
-				ON CONFLICT (user_key, bot_id) DO NOTHING`,
-				desktopBotLocalStoreUserKey(userID), validBot, string(encoded), now); err != nil {
+			if err := upsertDesktopBotSeenTx(tx, userKey, validBot, ids, now, false); err != nil {
 				return fmt.Errorf("import desktop bot seen marks: %w", err)
 			}
 		}

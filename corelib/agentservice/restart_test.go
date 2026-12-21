@@ -644,3 +644,105 @@ func TestAdoptRestartTrajectoryKeepsTheCommittedSteps(t *testing.T) {
 		t.Fatal("the committed tool call was flattened")
 	}
 }
+
+func TestRestartTrajectoriesStaysBoundedAndClears(t *testing.T) {
+	const prefix = "test-restart-traj-cap-"
+	t.Cleanup(func() {
+		restartTrajectories.Range(func(key, _ any) bool {
+			if k, ok := key.(string); ok && strings.HasPrefix(k, prefix) {
+				restartTrajectories.Delete(key)
+			}
+			return true
+		})
+	})
+
+	entries := []agent.ConversationEntry{{Role: "user", Content: "hello"}}
+	for i := 0; i < restartTrajectoriesMaxEntries+16; i++ {
+		stashRestartTrajectory(fmt.Sprintf("%s%d", prefix, i), entries, nil)
+	}
+	live := 0
+	restartTrajectories.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	if live > restartTrajectoriesMaxEntries {
+		t.Fatalf("restartTrajectories size = %d, want <= %d", live, restartTrajectoriesMaxEntries)
+	}
+	newest := fmt.Sprintf("%s%d", prefix, restartTrajectoriesMaxEntries+15)
+	if _, ok := restartTrajectories.Load(newest); !ok {
+		t.Fatalf("newest restart trajectory %q was evicted", newest)
+	}
+	ClearRestartTrajectory(newest)
+	if _, ok := restartTrajectories.Load(newest); ok {
+		t.Fatalf("ClearRestartTrajectory did not remove %q", newest)
+	}
+}
+
+func TestFinishCommitmentForRunClearsFactsOnNonSQLiteStore(t *testing.T) {
+	svc := &Service{store: NewMemoryStore()}
+	run := &Run{ID: "run-mem-facts-cleanup"}
+	count := int64(3)
+	dl := []string{"file.zip"}
+	art := []string{"out.txt"}
+	probes := []VerificationFact{{Kind: "probe", Summary: "ok"}}
+	svc.runToolSuccess.Store(run.ID, &count)
+	svc.runDownloadedFacts.Store(run.ID, &dl)
+	svc.runArtifactFacts.Store(run.ID, &art)
+	svc.runProbeFacts.Store(run.ID, &probes)
+
+	svc.finishCommitmentForRun(run)
+
+	for name, m := range map[string]*sync.Map{
+		"runToolSuccess":     &svc.runToolSuccess,
+		"runDownloadedFacts": &svc.runDownloadedFacts,
+		"runArtifactFacts":   &svc.runArtifactFacts,
+		"runProbeFacts":      &svc.runProbeFacts,
+	} {
+		if _, ok := m.Load(run.ID); ok {
+			t.Fatalf("%s retained entry for %q on non-SQLite store", name, run.ID)
+		}
+	}
+}
+
+func TestServiceCloseDeletesGlobalMCPRuntime(t *testing.T) {
+	svc, _, _ := setupCaptureAgentService(t, EchoExecutor{})
+	_ = runtimeForService(svc)
+	if _, ok := mcpRuntimeForService(svc); !ok {
+		t.Fatal("expected globalMCPRuntimes entry before Close")
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, ok := mcpRuntimeForService(svc); ok {
+		t.Fatal("globalMCPRuntimes retained closed Service")
+	}
+}
+
+func TestPostMessageAsyncClearsRunReceiptInFlight(t *testing.T) {
+	svc, principal, inst := setupCaptureAgentService(t, EchoExecutor{})
+	defer svc.Close()
+	sess, err := svc.CreateSession(context.Background(), principal, inst.ID, CreateSessionInput{Title: "receipt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	run, err := svc.PostMessageAsync(context.Background(), principal, inst.ID, sess.ID, PostMessageInput{
+		Content: "hello",
+		FinishExecution: func(context.Context, *Run, *Message, error) {
+			close(done)
+		},
+	})
+	if err != nil {
+		t.Fatalf("PostMessageAsync: %v", err)
+	}
+	<-done
+	// Allow the goroutine defer to run right after FinishExecution returns.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !RunReceiptInFlight(run.ID) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("runReceiptInFlight retained %q after PostMessageAsync finished", run.ID)
+}

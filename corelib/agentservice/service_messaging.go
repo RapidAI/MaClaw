@@ -643,6 +643,7 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 	// error — as though the person had asked to stop.
 	execCanceled := errors.Is(execCtx.Err(), context.Canceled)
 	s.clearRunCancel(run.ID)
+	defer ClearRestartTrajectory(run.ID)
 	cancelExec()
 	completed := s.now()
 	// The executor has returned, so nothing can consume this run's supplements
@@ -918,6 +919,9 @@ func (s *Service) PostMessageAsync(ctx context.Context, p Principal, instanceID,
 						in.FinishExecution(execCtx, finishRun, msg, execErr)
 					}()
 				}
+			}
+			if admittedRunID != "" {
+				ClearRunReceiptInFlight(admittedRunID)
 			}
 			select {
 			case doneCh <- execErr:

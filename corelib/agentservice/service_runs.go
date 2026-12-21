@@ -61,6 +61,7 @@ func (s *Service) clearRunCancel(runID string) {
 	}
 	s.runMu.Unlock()
 	ClearRunTool(runID)
+	ClearRunRuntimeStatus(runID)
 	if RunEnded != nil {
 		RunEnded(runID)
 	}

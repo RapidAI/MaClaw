@@ -1,9 +1,11 @@
 package guiapp
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -196,5 +198,116 @@ func TestDesktopBotLocalStorePrunesOldestRowsBeyondTheBound(t *testing.T) {
 	}
 	if !bots["bot_699"] {
 		t.Fatalf("newest row was pruned")
+	}
+}
+
+func TestDesktopBotLocalStoreOnDemandTranscriptAndMetadata(t *testing.T) {
+	app := newDesktopBotLocalStoreTestApp(t)
+	payload := `{
+		"transcripts": [
+			{"user_id": "u1", "bot_id": "bot_a", "messages": [
+				{"id": "m1", "role": "user", "content": "one"},
+				{"id": "m2", "role": "assistant", "content": "two"},
+				{"id": "m3", "role": "user", "content": "three"}
+			]},
+			{"user_id": "u2", "bot_id": "bot_b", "messages": [
+				{"id": "x1", "role": "assistant", "content": "other user"}
+			]}
+		],
+		"seen": [
+			{"user_id": "u1", "bot_id": "bot_a", "ids": ["m1", "m2"]},
+			{"user_id": "u2", "bot_id": "bot_b", "ids": ["x1"]}
+		],
+		"cleared": [
+			{"user_id": "u1", "bot_id": "bot_a", "before": 10},
+			{"user_id": "u2", "bot_id": "bot_b", "before": 20}
+		]
+	}`
+	if err := app.SaveDesktopBotLocalStore(payload); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	// On-demand paginated transcript query for u1/bot_a only.
+	pageRaw, err := app.LoadDesktopBotTranscript("u1", "bot_a", 2, 1)
+	if err != nil {
+		t.Fatalf("LoadDesktopBotTranscript: %v", err)
+	}
+	var msgs []map[string]interface{}
+	if err := json.Unmarshal([]byte(pageRaw), &msgs); err != nil {
+		t.Fatalf("decode page: %v", err)
+	}
+	if len(msgs) != 2 || msgs[0]["id"] != "m2" || msgs[1]["id"] != "m3" {
+		t.Fatalf("paginated transcript = %+v, want [m2, m3]", msgs)
+	}
+
+	// On-demand metadata query for u1 only (must not leak u2).
+	metaRaw, err := app.LoadDesktopBotMetadata("u1")
+	if err != nil {
+		t.Fatalf("LoadDesktopBotMetadata: %v", err)
+	}
+	var meta desktopBotLocalMetadataFile
+	if err := json.Unmarshal([]byte(metaRaw), &meta); err != nil {
+		t.Fatalf("decode metadata: %v", err)
+	}
+	if len(meta.Seen) != 1 || meta.Seen[0].BotID != "bot_a" || len(meta.Seen[0].IDs) != 2 {
+		t.Fatalf("metadata seen = %+v, want u1/bot_a only", meta.Seen)
+	}
+	if len(meta.Cleared) != 1 || meta.Cleared[0].BotID != "bot_a" || meta.Cleared[0].Before != 10 {
+		t.Fatalf("metadata cleared = %+v, want u1/bot_a only", meta.Cleared)
+	}
+}
+
+func TestDesktopBotLocalStoreMigratesLegacyBlobTables(t *testing.T) {
+	app := newDesktopBotLocalStoreTestApp(t)
+	dbPath := app.desktopBotLocalStoreDBPath()
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	legacyDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE bot_transcript (user_key TEXT NOT NULL, bot_id TEXT NOT NULL, messages TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (user_key, bot_id))`,
+		`CREATE TABLE bot_seen (user_key TEXT NOT NULL, bot_id TEXT NOT NULL, seen_ids TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (user_key, bot_id))`,
+		`INSERT INTO bot_transcript (user_key, bot_id, messages, updated_at) VALUES ('u1', 'bot_legacy', '[{"id":"lm1","role":"assistant","content":"migrated"}]', 100)`,
+		`INSERT INTO bot_seen (user_key, bot_id, seen_ids, updated_at) VALUES ('u1', 'bot_legacy', '["lm1","lm2"]', 100)`,
+	} {
+		if _, err := legacyDB.Exec(stmt); err != nil {
+			legacyDB.Close()
+			t.Fatalf("legacy setup %q: %v", stmt, err)
+		}
+	}
+	legacyDB.Close()
+
+	// Trigger open + migration via on-demand query.
+	raw, err := app.LoadDesktopBotTranscript("u1", "bot_legacy", 10, 0)
+	if err != nil {
+		t.Fatalf("LoadDesktopBotTranscript after migration: %v", err)
+	}
+	if !strings.Contains(raw, `"migrated"`) {
+		t.Fatalf("migrated transcript = %q, want migrated content", raw)
+	}
+	metaRaw, err := app.LoadDesktopBotMetadata("u1")
+	if err != nil {
+		t.Fatalf("LoadDesktopBotMetadata after migration: %v", err)
+	}
+	if !strings.Contains(metaRaw, `"lm2"`) {
+		t.Fatalf("migrated seen = %q, want lm2", metaRaw)
+	}
+	// Verify legacy blob tables were dropped.
+	db, err := openDesktopBotLocalStoreDB(dbPath)
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	defer db.Close()
+	for _, legacyTable := range []string{"bot_transcript", "bot_seen"} {
+		exists, err := sqliteTableExists(db, legacyTable)
+		if err != nil {
+			t.Fatalf("check %s: %v", legacyTable, err)
+		}
+		if exists {
+			t.Fatalf("legacy blob table %s should be dropped after migration", legacyTable)
+		}
 	}
 }

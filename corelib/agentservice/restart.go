@@ -43,6 +43,8 @@ type restartTrajectory struct {
 	Working *agent.WorkingState       `json:"working,omitempty"`
 }
 
+const restartTrajectoriesMaxEntries = 256
+
 var restartTrajectories sync.Map // run id -> restartTrajectory
 
 // stashRestartTrajectory keeps the loop's committed history until the run
@@ -54,6 +56,36 @@ func stashRestartTrajectory(runID string, entries []agent.ConversationEntry, wor
 	}
 	copied := append([]agent.ConversationEntry(nil), entries...)
 	restartTrajectories.Store(runID, restartTrajectory{Entries: copied, Working: agent.CloneWorkingState(working)})
+	live := 0
+	restartTrajectories.Range(func(_, _ any) bool {
+		live++
+		return true
+	})
+	for live > restartTrajectoriesMaxEntries {
+		removed := false
+		restartTrajectories.Range(func(key, _ any) bool {
+			if key == runID {
+				return true
+			}
+			restartTrajectories.Delete(key)
+			removed = true
+			live--
+			return false
+		})
+		if !removed {
+			return
+		}
+	}
+}
+
+// ClearRestartTrajectory drops a stashed restart trajectory when a run no
+// longer needs one.
+func ClearRestartTrajectory(runID string) {
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return
+	}
+	restartTrajectories.Delete(runID)
 }
 
 func loadRestartTrajectory(raw string) (restartTrajectory, bool) {

@@ -304,11 +304,32 @@ func SpillRoot() string {
 	return root
 }
 
+const spillSeqsMaxEntries = 512
+
 // NextSpillSeq is the next file number for one conversation. It survives
 // later turns in this process.
 func NextSpillSeq(botID, conversationID string) int {
 	key := botID + "\x00" + conversationID
-	value, _ := spillSeqs.LoadOrStore(key, &atomic.Int64{})
+	value, ok := spillSeqs.Load(key)
+	if !ok {
+		live := 0
+		var evictable []any
+		spillSeqs.Range(func(k, _ any) bool {
+			live++
+			if k != key {
+				evictable = append(evictable, k)
+			}
+			return true
+		})
+		for _, k := range evictable {
+			if live < spillSeqsMaxEntries {
+				break
+			}
+			spillSeqs.Delete(k)
+			live--
+		}
+		value, _ = spillSeqs.LoadOrStore(key, &atomic.Int64{})
+	}
 	n := value.(*atomic.Int64).Add(1)
 	if n < 1 {
 		return 1

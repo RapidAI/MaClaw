@@ -189,9 +189,29 @@ func WriteProgressFile(root, kind, taskID string, s Sections) (string, Sections,
 	return host, cleaned, nil
 }
 
+const progressCopiesMaxEntries = 256
+
 // RememberProgress stores the three sections on the run after a successful write.
 func RememberProgress(taskID string, s Sections, path string) {
 	id := SanitizeTaskID(taskID)
+	if _, exists := progressCopies.Load(id); !exists {
+		live := 0
+		var evictable []any
+		progressCopies.Range(func(k, _ any) bool {
+			live++
+			if k != id {
+				evictable = append(evictable, k)
+			}
+			return true
+		})
+		for _, k := range evictable {
+			if live < progressCopiesMaxEntries {
+				break
+			}
+			progressCopies.Delete(k)
+			live--
+		}
+	}
 	progressCopies.Store(id, ProgressCopy{Sections: CleanSections(s), Path: strings.TrimSpace(path)})
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -645,17 +644,21 @@ func TestGitHubRepoMaintCommentFailure(t *testing.T) {
 		GhostDir: liveGhost, Status: "running", SessionUserID: user,
 	}
 	insertRepoMaintJobRaw(t, app, stored)
-	rawEvent, err := json.Marshal(repoMaintEvent{
-		EventKind: stored.EventKind, ObjectID: stored.ObjectID, RuleID: stored.RuleID, SHA: "stored",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	db, err := app.repoMaintDB()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`UPDATE jobs SET event_json=? WHERE id=?`, string(rawEvent), stored.ID); err != nil {
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveRepoMaintJobEventTx(tx, stored.ID, repoMaintEvent{
+		EventKind: stored.EventKind, ObjectID: stored.ObjectID, RuleID: stored.RuleID, SHA: "stored",
+	}); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	repoMaintPendingWork.Delete(stored.ID)
@@ -763,8 +766,17 @@ func TestGitHubRepoMaintReplayBudget(t *testing.T) {
 		t.Fatalf("second issue replay rows = %d", got)
 	}
 
-	if _, err := db.Exec(`UPDATE rules SET kinds_json=?, commands_json=? WHERE id=?`,
-		`{"check_run.failure":true}`, `{"check_run.failure":"修一下失败的检查"}`, saved.ID); err != nil {
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceRepoMaintRuleEventConfigsTx(tx, saved.ID,
+		map[string]string{"check_run.failure": "修一下失败的检查"},
+		map[string]bool{"check_run.failure": true}); err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	modeMu.Lock()
@@ -1302,9 +1314,9 @@ func insertRepoMaintRuleRaw(t *testing.T, app *App, id, owner, repo, ghost strin
 		t.Fatal(err)
 	}
 	_, err = db.Exec(`INSERT INTO rules (
-		id, owner, repo, repo_url, ghost_dir, enabled, push_branch, commands_json, kinds_json,
+		id, owner, repo, repo_url, ghost_dir, enabled, push_branch,
 		hook_id, hook_token, auth_blocked, delete_pending, replay_mode, replay_next_url, last_error, updated_at
-	) VALUES (?,?,?,?,?,1,'','{}','{}',0,'tok',0,0,'none','','',?)`,
+	) VALUES (?,?,?,?,?,1,'',0,'tok',0,0,'none','','',?)`,
 		id, owner, repo, "https://github.com/yucejade/jjquant-v2", ghost, "2026-11-18T00:00:00Z")
 	if err != nil {
 		t.Fatal(err)

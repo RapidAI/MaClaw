@@ -473,6 +473,35 @@ func TestIdleSummaryTerminalReleasesPromptCopy(t *testing.T) {
 			t.Fatal("refresh closure retained after cache expiry")
 		}
 	})
+	t.Run("no_pinned_prefix", func(t *testing.T) {
+		reset(t)
+		SetIdleSummaryMemoryRefresh("bot-release", "release-unpinned", func() string { return "刷新" })
+		NoteIdleTurn(IdleTurnNote{
+			ConversationID: "release-unpinned",
+			BotID:          "bot-release",
+			PromptTokens:   PromptSummaryMinTokens + 1,
+			TurnEnded:      true,
+			At:             turnAt,
+		})
+		if idleRefreshFn("bot-release", "release-unpinned") != nil {
+			t.Fatal("refresh closure retained when conversation has no pinned prefix")
+		}
+	})
+	t.Run("pending_ask_without_task", func(t *testing.T) {
+		reset(t)
+		SetIdleSummaryMemoryRefresh("bot-release", "release-ask", func() string { return "刷新" })
+		NoteIdleTurn(IdleTurnNote{
+			ConversationID: "release-ask",
+			BotID:          "bot-release",
+			PromptTokens:   PromptSummaryMinTokens + 1,
+			TurnEnded:      true,
+			PendingAsk:     true,
+			At:             turnAt,
+		})
+		if idleRefreshFn("bot-release", "release-ask") != nil {
+			t.Fatal("refresh closure retained on pending_ask without an active idle task")
+		}
+	})
 }
 
 func TestIdleSummaryPrewarmsStayBounded(t *testing.T) {

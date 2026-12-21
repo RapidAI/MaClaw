@@ -1,16 +1,21 @@
 package guiapp
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"runtime/pprof"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib"
 )
 
 // Startup and runtime performance instrumentation.
@@ -31,10 +36,22 @@ import (
 const perfProbeEnvKey = "MACLAW_PERF_PROBE"
 
 var (
-	perfProbeVerbose  atomic.Bool
-	perfProbeDisabled atomic.Bool
-	perfProbeOnce     sync.Once
+	perfProbeVerbose         atomic.Bool
+	perfProbeDisabled        atomic.Bool
+	memoryDiagnosticsEnabled atomic.Bool
+	perfProbeOnce            sync.Once
+	perfShutdownCh           = make(chan struct{})
+	perfShutdownOnce         sync.Once
 )
+
+// perfStopDiagnostics cancels pending startup diagnostics timers and stops
+// periodic process-tree sampling during application shutdown.
+func perfStopDiagnostics() {
+	perfShutdownOnce.Do(func() {
+		close(perfShutdownCh)
+		stopPerfSampler()
+	})
+}
 
 func initPerfProbe() {
 	perfProbeOnce.Do(func() {
@@ -47,6 +64,29 @@ func initPerfProbe() {
 	})
 }
 
+// SetMemoryDiagnosticsEnabled toggles startup memory diagnostics collection
+// configured from General Settings.
+func SetMemoryDiagnosticsEnabled(enabled bool) {
+	memoryDiagnosticsEnabled.Store(enabled)
+}
+
+// IsMemoryDiagnosticsEnabled reports whether General Settings enabled memory
+// diagnostics collection.
+func IsMemoryDiagnosticsEnabled() bool {
+	return memoryDiagnosticsEnabled.Load()
+}
+
+// shouldCollectMemoryDiagnostics reports whether startup memory diagnostics
+// (heap/goroutine profiles and detailed runtime snapshots) should be collected,
+// either via General Settings or the legacy MACLAW_HEAP_PROFILE env var.
+func shouldCollectMemoryDiagnostics() bool {
+	if memoryDiagnosticsEnabled.Load() {
+		return true
+	}
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_HEAP_PROFILE")))
+	return v == "1" || v == "true" || v == "yes"
+}
+
 // perfProbeEnabled reports whether periodic sampling should run.
 func perfProbeEnabled() bool {
 	initPerfProbe()
@@ -55,7 +95,7 @@ func perfProbeEnabled() bool {
 
 func perfProbeVerboseEnabled() bool {
 	initPerfProbe()
-	return perfProbeVerbose.Load()
+	return perfProbeVerbose.Load() || memoryDiagnosticsEnabled.Load()
 }
 
 // Startup timeline. A zero value means "not reached"; every recorded value is
@@ -78,6 +118,9 @@ func perfMarkElapsed() time.Duration {
 func perfMarkStartupDone() {
 	if startupDoneMark.CompareAndSwap(0, int64(perfMarkElapsed())) {
 		logPerfTimeline("startup-done")
+		if shouldCollectMemoryDiagnostics() {
+			logMemoryDiagnosticsSnapshot("startup-done")
+		}
 		scheduleSteadyStateMemoryReport()
 	}
 }
@@ -90,7 +133,13 @@ func perfMarkStartupDone() {
 // live with, so this reports again after the burst is over.
 func scheduleSteadyStateMemoryReport() {
 	go func() {
-		time.Sleep(90 * time.Second)
+		timer := time.NewTimer(90 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-perfShutdownCh:
+			return
+		case <-timer.C:
+		}
 		var before runtime.MemStats
 		runtime.ReadMemStats(&before)
 		// Deliberately does not force a collection. A one-shot FreeOSMemory only
@@ -264,36 +313,129 @@ func logStartupPhase(name string, started, startupBegin time.Time) {
 	bootLog("[perf] %s", line)
 }
 
-// writeHeapProfileOnRequest dumps a heap profile when MACLAW_HEAP_PROFILE=1.
-//
-// The steady-state heap is a gigabyte on a typical machine, and no existing log
-// says what holds it. A profile is the only way to attribute that, and asking a
-// user to reproduce with an env var is far cheaper than guessing. The file is
-// written next to the other diagnostics so a bug report can carry it.
-func writeHeapProfileOnRequest() {
-	if v := strings.ToLower(strings.TrimSpace(os.Getenv("MACLAW_HEAP_PROFILE"))); v != "1" && v != "true" && v != "yes" {
-		return
+// logMemoryDiagnosticsSnapshot records a detailed Go runtime + OS process
+// memory breakdown to both bootLog and the standard application log.
+func logMemoryDiagnosticsSnapshot(stage string) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	memLimit := debug.SetMemoryLimit(-1)
+	memLimitMiB := int64(-1)
+	if memLimit > 0 && memLimit < (1<<62) {
+		memLimitMiB = memLimit / (1024 * 1024)
+	}
+	workingSetMiB := perfSelfWorkingSetMiB()
+	line := fmt.Sprintf(
+		"[perf] memory-diag stage=%s heap_alloc=%dMiB heap_inuse=%dMiB heap_idle=%dMiB heap_released=%dMiB heap_sys=%dMiB stack_inuse=%dMiB sys=%dMiB os_ws=%dMiB objects=%d goroutines=%d gc=%d gomemlimit_mib=%d",
+		stage,
+		ms.HeapAlloc/1048576,
+		ms.HeapInuse/1048576,
+		ms.HeapIdle/1048576,
+		ms.HeapReleased/1048576,
+		ms.HeapSys/1048576,
+		ms.StackInuse/1048576,
+		ms.Sys/1048576,
+		workingSetMiB,
+		ms.HeapObjects,
+		runtime.NumGoroutine(),
+		ms.NumGC,
+		memLimitMiB,
+	)
+	log.Printf("%s", line)
+	bootLog("%s", line)
+}
+
+func memoryDiagnosticsLogsDir() (string, error) {
+	if dir := strings.TrimSpace(corelib.MaclawLogsDir()); dir != "" {
+		return dir, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".maclaw", "logs"), nil
+}
+
+// writeHeapProfileOnRequest dumps startup memory diagnostics (heap.pprof,
+// goroutine.pprof, and detailed runtime memory snapshots) when enabled via
+// General Settings (memory_diagnostics_enabled) or MACLAW_HEAP_PROFILE=1.
+//
+// The files are written into the active logs directory (corelib.MaclawLogsDir)
+// so a bug report can carry them without requiring environment variable setup.
+func writeHeapProfileOnRequest() {
+	if !shouldCollectMemoryDiagnostics() {
 		return
 	}
-	dir := filepath.Join(home, ".maclaw", "logs")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
-	}
-	path := filepath.Join(dir, "heap.pprof")
-	f, err := os.Create(path)
+	dir, err := memoryDiagnosticsLogsDir()
 	if err != nil {
-		bootLog("[perf] heap profile create failed: %v", err)
+		bootLog("[perf] memory diagnostics logs dir failed: %v", err)
 		return
 	}
-	defer f.Close()
+	_ = writeMemoryDiagnosticsToDir(dir)
+}
+
+func writeProfileAtomically(dir, name string, writeFn func(io.Writer) error) (string, error) {
+	targetPath := filepath.Join(dir, name)
+	if err := rejectSymlinkFile(targetPath); err != nil {
+		return "", err
+	}
+	tmp, err := os.CreateTemp(dir, name+".*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	writeErr := writeFn(tmp)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return "", writeErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return targetPath, nil
+}
+
+func writeMemoryDiagnosticsToDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		bootLog("[perf] memory diagnostics mkdir failed: %v", err)
+		return err
+	}
+	logMemoryDiagnosticsSnapshot("steady-state-pre-gc")
+
 	// A fresh collection makes the profile describe live data, not garbage.
 	runtime.GC()
-	if err := pprof.WriteHeapProfile(f); err != nil {
+	logMemoryDiagnosticsSnapshot("steady-state-post-gc")
+
+	var errs []error
+	heapPath, err := writeProfileAtomically(dir, "heap.pprof", pprof.WriteHeapProfile)
+	if err != nil {
 		bootLog("[perf] heap profile write failed: %v", err)
-		return
+		errs = append(errs, err)
+	} else {
+		log.Printf("[perf] heap profile written path=%q", heapPath)
+		bootLog("[perf] heap profile written path=%q", heapPath)
 	}
-	bootLog("[perf] heap profile written path=%q", path)
+
+	if gp := pprof.Lookup("goroutine"); gp != nil {
+		goroutinePath, gerr := writeProfileAtomically(dir, "goroutine.pprof", func(w io.Writer) error {
+			return gp.WriteTo(w, 1)
+		})
+		if gerr != nil {
+			bootLog("[perf] goroutine profile write failed: %v", gerr)
+			errs = append(errs, gerr)
+		} else {
+			log.Printf("[perf] goroutine profile written path=%q", goroutinePath)
+			bootLog("[perf] goroutine profile written path=%q", goroutinePath)
+		}
+	}
+	return errors.Join(errs...)
 }

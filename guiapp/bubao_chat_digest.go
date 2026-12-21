@@ -289,19 +289,42 @@ func bubaoDigestContainsSensitive(text string) bool {
 	return false
 }
 
-// loadBubaoChatDigestLocked reads one digest row. Caller holds bubaoChatStateMu.
+// loadBubaoChatDigestLocked reads one digest row and its section items. Caller holds bubaoChatStateMu.
 func (a *App) loadBubaoChatDigestLocked(db *sql.DB, sessionID string) (BubaoChatDigest, bool, error) {
-	var raw string
-	err := db.QueryRow(`SELECT payload_json FROM bubao_chat_digest WHERE session_id=?`, sessionID).Scan(&raw)
+	digest := emptyBubaoChatDigest(sessionID)
+	err := db.QueryRow(`SELECT from_id, to_id, rev, prompt_version, updated_at FROM bubao_chat_digest WHERE session_id=?`, sessionID).
+		Scan(&digest.FromID, &digest.ToID, &digest.Rev, &digest.PromptVersion, &digest.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return emptyBubaoChatDigest(sessionID), false, nil
 	}
 	if err != nil {
 		return emptyBubaoChatDigest(sessionID), false, err
 	}
-	var digest BubaoChatDigest
-	if err := json.Unmarshal([]byte(raw), &digest); err != nil {
-		return emptyBubaoChatDigest(sessionID), false, fmt.Errorf("decode bubao chat digest: %w", err)
+	rows, err := db.Query(`SELECT section, content FROM bubao_chat_digest_items WHERE session_id=? ORDER BY section ASC, position ASC`, sessionID)
+	if err != nil {
+		return emptyBubaoChatDigest(sessionID), false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var section, content string
+		if err := rows.Scan(&section, &content); err != nil {
+			return emptyBubaoChatDigest(sessionID), false, err
+		}
+		switch section {
+		case "decisions":
+			digest.Sections.Decisions = append(digest.Sections.Decisions, content)
+		case "preferences":
+			digest.Sections.Preferences = append(digest.Sections.Preferences, content)
+		case "open_questions":
+			digest.Sections.OpenQuestions = append(digest.Sections.OpenQuestions, content)
+		case "files":
+			digest.Sections.Files = append(digest.Sections.Files, content)
+		case "task_names":
+			digest.Sections.TaskNames = append(digest.Sections.TaskNames, content)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return emptyBubaoChatDigest(sessionID), false, err
 	}
 	digest.SessionID = sessionID
 	return normalizeBubaoChatDigest(digest), true, nil
@@ -324,16 +347,50 @@ func (a *App) bubaoChatDigestForSessionLocked(db *sql.DB, sessionID string) *Bub
 
 func saveBubaoChatDigestTx(tx *sql.Tx, digest BubaoChatDigest) error {
 	digest = normalizeBubaoChatDigest(digest)
-	raw, err := json.Marshal(digest)
-	if err != nil {
-		return fmt.Errorf("encode bubao chat digest: %w", err)
+	if _, err := tx.Exec(`INSERT INTO bubao_chat_digest(session_id, from_id, to_id, rev, prompt_version, updated_at)
+		VALUES(?,?,?,?,?,?)
+		ON CONFLICT(session_id) DO UPDATE SET
+			from_id=excluded.from_id, to_id=excluded.to_id, rev=excluded.rev,
+			prompt_version=excluded.prompt_version, updated_at=excluded.updated_at`,
+		digest.SessionID, digest.FromID, digest.ToID, digest.Rev, digest.PromptVersion, digest.UpdatedAt); err != nil {
+		return err
 	}
-	_, err = tx.Exec(`INSERT INTO bubao_chat_digest(session_id, payload_json) VALUES(?,?)
-		ON CONFLICT(session_id) DO UPDATE SET payload_json=excluded.payload_json`, digest.SessionID, string(raw))
-	return err
+	if _, err := tx.Exec(`DELETE FROM bubao_chat_digest_items WHERE session_id=?`, digest.SessionID); err != nil {
+		return err
+	}
+	sections := []struct {
+		name  string
+		items []string
+	}{
+		{"decisions", digest.Sections.Decisions},
+		{"preferences", digest.Sections.Preferences},
+		{"open_questions", digest.Sections.OpenQuestions},
+		{"files", digest.Sections.Files},
+		{"task_names", digest.Sections.TaskNames},
+	}
+	var itemStmt *sql.Stmt
+	for _, sec := range sections {
+		for pos, content := range sec.items {
+			if itemStmt == nil {
+				var prepErr error
+				itemStmt, prepErr = tx.Prepare(`INSERT INTO bubao_chat_digest_items(session_id, section, position, content) VALUES(?,?,?,?)`)
+				if prepErr != nil {
+					return prepErr
+				}
+				defer itemStmt.Close()
+			}
+			if _, err := itemStmt.Exec(digest.SessionID, sec.name, pos, content); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func deleteBubaoChatDigestTx(tx *sql.Tx, sessionID string) error {
+	if _, err := tx.Exec(`DELETE FROM bubao_chat_digest_items WHERE session_id=?`, sessionID); err != nil {
+		return err
+	}
 	_, err := tx.Exec(`DELETE FROM bubao_chat_digest WHERE session_id=?`, sessionID)
 	return err
 }

@@ -52,7 +52,10 @@ require (
 	pgregory.net/rapid v1.2.0
 )
 
-require github.com/kr/text v0.2.0 // indirect
+require (
+	github.com/VantageDataChat/GoWord v0.0.0-20261110094607-a4e437ffcf06 // indirect
+	github.com/kr/text v0.2.0 // indirect
+)
 
 require (
 	github.com/coder/websocket v1.8.14 // indirect

@@ -141,13 +141,20 @@ export function mergeChatMessages(...groups: Array<unknown[] | undefined>): Chat
             if (id) {
                 const existingNodeIndex = indexById.get(id);
                 if (existingNodeIndex !== undefined) {
-                    nodes[existingNodeIndex].message = withKeptGoalStageFields(nodes[existingNodeIndex].message, chatMessage);
-                    anchor = existingNodeIndex;
+                    const existingMessage = nodes[existingNodeIndex].message;
+                    nodes[existingNodeIndex].message = withKeptGoalStageFields(existingMessage, chatMessage);
+                    // A goal checklist card is a singleton updated in place before
+                    // the goal continuation rounds. Reset the anchor so later user
+                    // commands and replies append to the transcript tail instead of
+                    // inserting after the card (or after the pre-goal turn before it).
+                    anchor = (isGoalChecklistSingleton(existingMessage, id) || isGoalChecklistSingleton(chatMessage, id))
+                        ? -1
+                        : existingNodeIndex;
                     continue;
                 }
             }
             const nodeIndex = anchor >= 0 ? insertAfter(anchor, chatMessage, id) : appendNode(chatMessage, id);
-            anchor = nodeIndex;
+            anchor = isGoalChecklistSingleton(chatMessage, id) ? -1 : nodeIndex;
         }
     }
     const merged: ChatMessage[] = [];
@@ -155,6 +162,10 @@ export function mergeChatMessages(...groups: Array<unknown[] | undefined>): Chat
         merged.push(nodes[nodeIndex].message);
     }
     return merged;
+}
+
+function isGoalChecklistSingleton(message: ChatMessage, id: string): boolean {
+    return message.kind === "goalChecklist" || id.startsWith("goal-checklist:");
 }
 
 /** A thinner later row must not drop the stage command or the filed-report flag. */

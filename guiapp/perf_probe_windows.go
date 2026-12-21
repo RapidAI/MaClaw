@@ -83,17 +83,34 @@ func startPerfSampler() {
 	})
 }
 
+func perfSelfWorkingSetMiB() int64 {
+	ws, err := perfProcessWorkingSet(uint32(windows.GetCurrentProcessId()))
+	if err != nil {
+		return -1
+	}
+	return int64(ws / 1048576)
+}
+
+func stopPerfSampler() {
+	perfSamplerStop.Store(true)
+}
+
 func perfSampleLoop() {
 	// First sample establishes the CPU baseline; the rate is only meaningful
 	// from the second sample onward.
 	perfTakeSample(true)
 	ticker := time.NewTicker(perfSampleInterval)
 	defer ticker.Stop()
-	for range ticker.C {
-		if perfSamplerStop.Load() {
+	for {
+		select {
+		case <-perfShutdownCh:
 			return
+		case <-ticker.C:
+			if perfSamplerStop.Load() {
+				return
+			}
+			perfTakeSample(false)
 		}
-		perfTakeSample(false)
 	}
 }
 
@@ -153,8 +170,14 @@ func perfTakeSample(baseline bool) {
 	// the host, but naming which side of the boundary grew is what the
 	// aggregate webview figure cannot say.
 	if selfMem > prevSelfMem && selfMem-prevSelfMem > perfGrowthDetailMB*1048576 {
-		log.Printf("[perf] sample self-growth +%d MB in %.0fs (self_mem_mb=%d); MACLAW_HEAP_PROFILE=1 dumps the heap",
-			(selfMem-prevSelfMem)/1048576, wall, selfMem/1048576)
+		if shouldCollectMemoryDiagnostics() {
+			log.Printf("[perf] sample self-growth +%d MB in %.0fs (self_mem_mb=%d)",
+				(selfMem-prevSelfMem)/1048576, wall, selfMem/1048576)
+			logMemoryDiagnosticsSnapshot("self-growth")
+		} else {
+			log.Printf("[perf] sample self-growth +%d MB in %.0fs (self_mem_mb=%d); enable General Settings -> Memory diagnostics or MACLAW_HEAP_PROFILE=1 to dump the heap",
+				(selfMem-prevSelfMem)/1048576, wall, selfMem/1048576)
+		}
 	}
 }
 

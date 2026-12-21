@@ -191,6 +191,29 @@ func (s *SQLiteStore) bumpOntologyGeneration(sourceID string) (uint64, context.C
 	return state.gen, ctx
 }
 
+func (s *SQLiteStore) clearOntologyGenerations() {
+	if s == nil || strings.TrimSpace(s.dbPath) == "" {
+		return
+	}
+	prefix := s.dbPath + "\n"
+	ontologyGens.Range(func(k, v any) bool {
+		key, ok := k.(string)
+		if !ok || !strings.HasPrefix(key, prefix) {
+			return true
+		}
+		if st, ok := v.(*ontologyGenState); ok && st != nil {
+			st.mu.Lock()
+			if st.cancel != nil {
+				st.cancel()
+				st.cancel = nil
+			}
+			st.mu.Unlock()
+		}
+		ontologyGens.Delete(k)
+		return true
+	})
+}
+
 func (s *SQLiteStore) ontologyGenerationCurrent(sourceID string, gen uint64) bool {
 	if s == nil || gen == 0 {
 		return false

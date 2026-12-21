@@ -158,6 +158,8 @@ func planAskKey(tenant, user, bot string) string {
 	return strings.TrimSpace(tenant) + "\x00" + strings.TrimSpace(user) + "\x00" + bot
 }
 
+const planAsksMaxEntries = 256
+
 // NotePlanAsk records the ask_user that a plan turn is waiting on.
 // A later message matches only this id or this run id.
 func NotePlanAsk(tenant, user, bot, askID, runID string) {
@@ -165,6 +167,24 @@ func NotePlanAsk(tenant, user, bot, askID, runID string) {
 	askID, runID = strings.TrimSpace(askID), strings.TrimSpace(runID)
 	if key == "" || (askID == "" && runID == "") {
 		return
+	}
+	if _, exists := planAsks.Load(key); !exists {
+		live := 0
+		var evictable []any
+		planAsks.Range(func(k, _ any) bool {
+			live++
+			if k != key {
+				evictable = append(evictable, k)
+			}
+			return true
+		})
+		for _, k := range evictable {
+			if live < planAsksMaxEntries {
+				break
+			}
+			planAsks.Delete(k)
+			live--
+		}
 	}
 	planAsks.Store(key, planAsk{id: askID, run: runID})
 }

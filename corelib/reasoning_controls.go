@@ -565,6 +565,8 @@ func glmReasoningEffortValue(configured string) (string, bool) {
 	}
 }
 
+const thinkingFloorsMaxEntries = 256
+
 var thinkingFloors sync.Map
 
 func thinkingFloorKey(cfg MaclawLLMConfig) string {
@@ -580,7 +582,26 @@ func RememberThinkingFloor(cfg MaclawLLMConfig, effort string) {
 	default:
 		return
 	}
-	thinkingFloors.Store(thinkingFloorKey(cfg), effort)
+	key := thinkingFloorKey(cfg)
+	if _, exists := thinkingFloors.Load(key); !exists {
+		live := 0
+		var evictable []any
+		thinkingFloors.Range(func(k, _ any) bool {
+			live++
+			if k != key {
+				evictable = append(evictable, k)
+			}
+			return true
+		})
+		for _, k := range evictable {
+			if live < thinkingFloorsMaxEntries {
+				break
+			}
+			thinkingFloors.Delete(k)
+			live--
+		}
+	}
+	thinkingFloors.Store(key, effort)
 }
 
 func rememberedThinkingFloor(cfg MaclawLLMConfig) string {

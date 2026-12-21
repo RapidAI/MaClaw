@@ -19,8 +19,9 @@ func signedInExpertHubConfig() corelib.AppConfig {
 		RemoteHubURL:           "https://hub.example.test/root/",
 		RemoteMachineToken:     "token",
 		RemoteMachineID:        "machine-1",
-		LogDetailEnabled:       corelib.IsLogDetailEnabled(),
-		MemoryRecallLogEnabled: memory.IsMemoryRecallLogEnabled(),
+		LogDetailEnabled:         corelib.IsLogDetailEnabled(),
+		MemoryRecallLogEnabled:   memory.IsMemoryRecallLogEnabled(),
+		MemoryDiagnosticsEnabled: IsMemoryDiagnosticsEnabled(),
 	}
 }
 

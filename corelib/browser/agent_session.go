@@ -1127,6 +1127,7 @@ func StopAgentSession(sessionID string, closeBrowser bool) error {
 	managedDir := sess.ManagedUserDataDir
 	session := sess.session
 	sess.mu.Unlock()
+	fileChoosers.Delete(sess)
 	if browserAgentModeUsesUserChrome(mode) && !timedOut {
 		GetAuditLogger().LogDisconnect(sessionID, "session_stop")
 	}

@@ -619,17 +619,16 @@ func (a *App) insertRepoMaintJob(rule repoMaintRuleRow, ev repoMaintEvent, deliv
 	if err != nil {
 		return false, err
 	}
-	rawEvent, err := json.Marshal(ev)
-	if err != nil {
-		return false, err
-	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	_, err = tx.Exec(`INSERT INTO jobs (
 		id, rule_id, delivery_id, event_kind, object_id, ghost_dir, status,
-		task_project_path, session_user_id, last_error, event_json, created_at, updated_at
-	) VALUES (?,?,?,?,?,?,?,'','',?,?,?,?)`,
-		id, rule.ID, deliveryID, ev.EventKind, ev.ObjectID, rule.GhostDir, status, last, string(rawEvent), now, now)
+		task_project_path, session_user_id, last_error, created_at, updated_at
+	) VALUES (?,?,?,?,?,?,?,'','',?,?,?)`,
+		id, rule.ID, deliveryID, ev.EventKind, ev.ObjectID, rule.GhostDir, status, last, now, now)
 	if err != nil {
+		return false, err
+	}
+	if err := saveRepoMaintJobEventTx(tx, id, ev); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1415,16 +1414,8 @@ func (a *App) repoMaintEventForJob(job repoMaintJobRow) repoMaintEvent {
 	if err != nil {
 		return ev
 	}
-	var raw string
-	if err := db.QueryRow(`SELECT event_json FROM jobs WHERE id=?`, job.ID).Scan(&raw); err != nil {
-		return ev
-	}
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ev
-	}
-	var stored repoMaintEvent
-	if json.Unmarshal([]byte(raw), &stored) != nil || stored.ObjectID == "" {
+	stored, ok, err := loadRepoMaintJobEvent(db, job.ID)
+	if err != nil || !ok || stored.ObjectID == "" {
 		return ev
 	}
 	if stored.EventKind == "" {

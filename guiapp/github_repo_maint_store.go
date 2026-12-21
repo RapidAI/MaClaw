@@ -141,38 +141,209 @@ func openRepoMaintDB(path string) (*sql.DB, error) {
 			return nil, err
 		}
 	}
-	if err := ensureRepoMaintEventJSON(db); err != nil {
+	if err := migrateRepoMaintRelationalSchema(db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return db, nil
 }
 
-// ensureRepoMaintEventJSON adds the event payload column to a database
-// created before jobs stored the event. CREATE TABLE IF NOT EXISTS does not
-// add columns, and a restarted process needs the payload to finish the job.
-func ensureRepoMaintEventJSON(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(jobs)`)
+// migrateRepoMaintRelationalSchema migrates legacy rules.commands_json,
+// rules.kinds_json, and jobs.event_json columns into normalized child tables
+// and rebuilds rules/jobs without JSON blob columns.
+func migrateRepoMaintRelationalSchema(db *sql.DB) error {
+	hasCmdJSON, err := sqliteColumnExists(db, "rules", "commands_json")
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var cid, notnull, pk int
-		var name, typ string
-		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
-			return err
-		}
-		if name == "event_json" {
-			return rows.Err()
-		}
-	}
-	if err := rows.Err(); err != nil {
+	hasKindsJSON, err := sqliteColumnExists(db, "rules", "kinds_json")
+	if err != nil {
 		return err
 	}
-	_, err = db.Exec(`ALTER TABLE jobs ADD COLUMN event_json TEXT NOT NULL DEFAULT ''`)
-	return err
+	if hasCmdJSON || hasKindsJSON {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		rows, qerr := tx.Query(`SELECT id, commands_json, kinds_json FROM rules`)
+		if qerr != nil {
+			_ = tx.Rollback()
+			return qerr
+		}
+		type legacyRule struct {
+			id, cmdRaw, kindsRaw string
+		}
+		var items []legacyRule
+		for rows.Next() {
+			var item legacyRule
+			if err := rows.Scan(&item.id, &item.cmdRaw, &item.kindsRaw); err != nil {
+				rows.Close()
+				_ = tx.Rollback()
+				return err
+			}
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			_ = tx.Rollback()
+			return err
+		}
+		rows.Close()
+		for _, item := range items {
+			commands := map[string]string{}
+			kinds := map[string]bool{}
+			_ = json.Unmarshal([]byte(item.cmdRaw), &commands)
+			_ = json.Unmarshal([]byte(item.kindsRaw), &kinds)
+			if err := replaceRepoMaintRuleEventConfigsTx(tx, item.id, commands, kinds); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		if _, err := tx.Exec(`CREATE TABLE rules_v2 (
+			id TEXT PRIMARY KEY,
+			owner TEXT NOT NULL,
+			repo TEXT NOT NULL,
+			repo_url TEXT NOT NULL,
+			ghost_dir TEXT NOT NULL,
+			enabled INTEGER NOT NULL,
+			push_branch TEXT NOT NULL DEFAULT '',
+			hook_id INTEGER NOT NULL DEFAULT 0,
+			hook_token TEXT NOT NULL DEFAULT '',
+			auth_blocked INTEGER NOT NULL DEFAULT 0,
+			delete_pending INTEGER NOT NULL DEFAULT 0,
+			replay_mode TEXT NOT NULL DEFAULT 'none',
+			replay_next_url TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		)`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO rules_v2 (
+			id, owner, repo, repo_url, ghost_dir, enabled, push_branch,
+			hook_id, hook_token, auth_blocked, delete_pending, replay_mode, replay_next_url, last_error, updated_at
+		) SELECT
+			id, owner, repo, repo_url, ghost_dir, enabled, push_branch,
+			hook_id, hook_token, auth_blocked, delete_pending, replay_mode, replay_next_url, last_error, updated_at
+		FROM rules`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`DROP TABLE rules`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`ALTER TABLE rules_v2 RENAME TO rules`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS rules_repo ON rules(owner COLLATE NOCASE, repo COLLATE NOCASE)`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS rules_ghost ON rules(ghost_dir)`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	hasEventJSON, err := sqliteColumnExists(db, "jobs", "event_json")
+	if err != nil {
+		return err
+	}
+	if hasEventJSON {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		rows, qerr := tx.Query(`SELECT id, event_json FROM jobs WHERE event_json <> ''`)
+		if qerr != nil {
+			_ = tx.Rollback()
+			return qerr
+		}
+		type legacyJobEvent struct {
+			id, raw string
+		}
+		var items []legacyJobEvent
+		for rows.Next() {
+			var item legacyJobEvent
+			if err := rows.Scan(&item.id, &item.raw); err != nil {
+				rows.Close()
+				_ = tx.Rollback()
+				return err
+			}
+			items = append(items, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			_ = tx.Rollback()
+			return err
+		}
+		rows.Close()
+		for _, item := range items {
+			var ev repoMaintEvent
+			if json.Unmarshal([]byte(item.raw), &ev) == nil && ev.ObjectID != "" {
+				if err := saveRepoMaintJobEventTx(tx, item.id, ev); err != nil {
+					_ = tx.Rollback()
+					return err
+				}
+			}
+		}
+		if _, err := tx.Exec(`CREATE TABLE jobs_v2 (
+			id TEXT PRIMARY KEY,
+			rule_id TEXT NOT NULL,
+			delivery_id TEXT NOT NULL DEFAULT '',
+			event_kind TEXT NOT NULL,
+			object_id TEXT NOT NULL,
+			ghost_dir TEXT NOT NULL,
+			status TEXT NOT NULL,
+			task_project_path TEXT NOT NULL DEFAULT '',
+			session_user_id TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO jobs_v2 (
+			id, rule_id, delivery_id, event_kind, object_id, ghost_dir, status,
+			task_project_path, session_user_id, last_error, created_at, updated_at
+		) SELECT
+			id, rule_id, delivery_id, event_kind, object_id, ghost_dir, status,
+			task_project_path, session_user_id, last_error, created_at, updated_at
+		FROM jobs`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`DROP TABLE jobs`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`ALTER TABLE jobs_v2 RENAME TO jobs`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_delivery ON jobs(delivery_id) WHERE delivery_id <> ''`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_logical_open ON jobs(rule_id, event_kind, object_id) WHERE status IN ('queued', 'running', 'awaiting_user', 'comment_pending', 'succeeded', 'blocked_workspace')`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS jobs_dir ON jobs(ghost_dir, status, created_at)`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *App) loadRepoMaintEventTask(ruleID, kind string) (string, bool, error) {
@@ -232,8 +403,6 @@ var repoMaintSchemaStmts = []string{
     ghost_dir TEXT NOT NULL,
     enabled INTEGER NOT NULL,
     push_branch TEXT NOT NULL DEFAULT '',
-    commands_json TEXT NOT NULL,
-    kinds_json TEXT NOT NULL,
     hook_id INTEGER NOT NULL DEFAULT 0,
     hook_token TEXT NOT NULL DEFAULT '',
     auth_blocked INTEGER NOT NULL DEFAULT 0,
@@ -242,6 +411,13 @@ var repoMaintSchemaStmts = []string{
     replay_next_url TEXT NOT NULL DEFAULT '',
     last_error TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
+)`,
+	`CREATE TABLE IF NOT EXISTS rule_event_configs (
+    rule_id TEXT NOT NULL,
+    event_kind TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    command TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (rule_id, event_kind)
 )`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS rules_repo ON rules(owner COLLATE NOCASE, repo COLLATE NOCASE)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS rules_ghost ON rules(ghost_dir)`,
@@ -257,8 +433,46 @@ var repoMaintSchemaStmts = []string{
     session_user_id TEXT NOT NULL DEFAULT '',
     last_error TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    event_json TEXT NOT NULL DEFAULT ''
+    updated_at TEXT NOT NULL
+)`,
+	`CREATE TABLE IF NOT EXISTS job_events (
+    job_id TEXT PRIMARY KEY,
+    delivery_id TEXT NOT NULL DEFAULT '',
+    github_delivery TEXT NOT NULL DEFAULT '',
+    rule_id TEXT NOT NULL DEFAULT '',
+    event_kind TEXT NOT NULL DEFAULT '',
+    object_id TEXT NOT NULL DEFAULT '',
+    owner TEXT NOT NULL DEFAULT '',
+    repo TEXT NOT NULL DEFAULT '',
+    number INTEGER NOT NULL DEFAULT 0,
+    title TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    html_url TEXT NOT NULL DEFAULT '',
+    api_url TEXT NOT NULL DEFAULT '',
+    head_ref TEXT NOT NULL DEFAULT '',
+    base_ref TEXT NOT NULL DEFAULT '',
+    ref TEXT NOT NULL DEFAULT '',
+    draft INTEGER NOT NULL DEFAULT 0,
+    body TEXT NOT NULL DEFAULT '',
+    body_runes INTEGER NOT NULL DEFAULT 0,
+    comment_id INTEGER NOT NULL DEFAULT 0,
+    review_id INTEGER NOT NULL DEFAULT 0,
+    sha TEXT NOT NULL DEFAULT '',
+    check_name TEXT NOT NULL DEFAULT '',
+    conclusion TEXT NOT NULL DEFAULT '',
+    default_branch TEXT NOT NULL DEFAULT ''
+)`,
+	`CREATE TABLE IF NOT EXISTS job_event_labels (
+    job_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    PRIMARY KEY (job_id, position)
+)`,
+	`CREATE TABLE IF NOT EXISTS job_event_pr_numbers (
+    job_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    pr_number INTEGER NOT NULL,
+    PRIMARY KEY (job_id, position)
 )`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS jobs_delivery ON jobs(delivery_id) WHERE delivery_id <> ''`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS jobs_logical_open ON jobs(rule_id, event_kind, object_id) WHERE status IN ('queued', 'running', 'awaiting_user', 'comment_pending', 'succeeded', 'blocked_workspace')`,
@@ -281,14 +495,14 @@ func (a *App) ListGitHubRepoMaintRules() ([]GitHubRepoMaintRule, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query(`SELECT id, owner, repo, repo_url, ghost_dir, enabled, push_branch, commands_json, kinds_json, hook_id, hook_token, auth_blocked, delete_pending, replay_mode, replay_next_url, last_error, updated_at FROM rules ORDER BY updated_at DESC`)
+	rows, err := db.Query(`SELECT id, owner, repo, repo_url, ghost_dir, enabled, push_branch, hook_id, hook_token, auth_blocked, delete_pending, replay_mode, replay_next_url, last_error, updated_at FROM rules ORDER BY updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []repoMaintRuleRow
 	for rows.Next() {
-		row, err := scanRepoMaintRule(rows)
+		row, err := scanRepoMaintRuleBase(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -296,6 +510,20 @@ func (a *App) ListGitHubRepoMaintRules() ([]GitHubRepoMaintRule, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if len(out) > 0 {
+		cmdsByRule, kindsByRule, err := repoMaintAllRuleEventConfigs(db)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out {
+			if c := cmdsByRule[out[i].ID]; c != nil {
+				out[i].Commands = c
+			}
+			if k := kindsByRule[out[i].ID]; k != nil {
+				out[i].Kinds = k
+			}
+		}
 	}
 	depth, err := a.repoMaintQueueDepth(db)
 	if err != nil {
@@ -342,28 +570,228 @@ type repoMaintScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanRepoMaintRule(s repoMaintScanner) (repoMaintRuleRow, error) {
+type repoMaintQueryer interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func scanRepoMaintRuleBase(s repoMaintScanner) (repoMaintRuleRow, error) {
 	var row repoMaintRuleRow
 	var enabled, authBlocked, deletePending int
-	var commandsRaw, kindsRaw string
-	if err := s.Scan(&row.ID, &row.Owner, &row.Repo, &row.RepoURL, &row.GhostDir, &enabled, &row.PushBranch, &commandsRaw, &kindsRaw, &row.HookID, &row.HookToken, &authBlocked, &deletePending, &row.ReplayMode, &row.ReplayNextURL, &row.LastError, &row.UpdatedAt); err != nil {
+	if err := s.Scan(&row.ID, &row.Owner, &row.Repo, &row.RepoURL, &row.GhostDir, &enabled, &row.PushBranch, &row.HookID, &row.HookToken, &authBlocked, &deletePending, &row.ReplayMode, &row.ReplayNextURL, &row.LastError, &row.UpdatedAt); err != nil {
 		return row, err
 	}
 	row.Enabled = enabled != 0
 	row.AuthBlocked = authBlocked != 0
 	row.DeletePending = deletePending != 0
-	if err := json.Unmarshal([]byte(commandsRaw), &row.Commands); err != nil {
-		return row, err
+	row.Commands = map[string]string{}
+	row.Kinds = map[string]bool{}
+	return row, nil
+}
+
+func repoMaintAllRuleEventConfigs(db *sql.DB) (map[string]map[string]string, map[string]map[string]bool, error) {
+	rows, err := db.Query(`SELECT rule_id, event_kind, enabled, command FROM rule_event_configs`)
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := json.Unmarshal([]byte(kindsRaw), &row.Kinds); err != nil {
-		return row, err
+	defer rows.Close()
+	cmds := map[string]map[string]string{}
+	kinds := map[string]map[string]bool{}
+	for rows.Next() {
+		var ruleID, kind, cmd string
+		var enabled int
+		if err := rows.Scan(&ruleID, &kind, &enabled, &cmd); err != nil {
+			return nil, nil, err
+		}
+		if cmds[ruleID] == nil {
+			cmds[ruleID] = map[string]string{}
+		}
+		if kinds[ruleID] == nil {
+			kinds[ruleID] = map[string]bool{}
+		}
+		if cmd != "" {
+			cmds[ruleID][kind] = cmd
+		}
+		kinds[ruleID][kind] = enabled != 0
 	}
-	if row.Commands == nil {
-		row.Commands = map[string]string{}
+	return cmds, kinds, rows.Err()
+}
+
+func repoMaintRuleEventConfigsFor(q repoMaintQueryer, ruleID string) (map[string]string, map[string]bool, error) {
+	rows, err := q.Query(`SELECT event_kind, enabled, command FROM rule_event_configs WHERE rule_id=?`, ruleID)
+	if err != nil {
+		return nil, nil, err
 	}
-	if row.Kinds == nil {
-		row.Kinds = map[string]bool{}
+	defer rows.Close()
+	cmds := map[string]string{}
+	kinds := map[string]bool{}
+	for rows.Next() {
+		var kind, cmd string
+		var enabled int
+		if err := rows.Scan(&kind, &enabled, &cmd); err != nil {
+			return nil, nil, err
+		}
+		if cmd != "" {
+			cmds[kind] = cmd
+		}
+		kinds[kind] = enabled != 0
 	}
+	return cmds, kinds, rows.Err()
+}
+
+func replaceRepoMaintRuleEventConfigsTx(tx *sql.Tx, ruleID string, commands map[string]string, kinds map[string]bool) error {
+	if _, err := tx.Exec(`DELETE FROM rule_event_configs WHERE rule_id=?`, ruleID); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for kind := range commands {
+		seen[kind] = true
+	}
+	for kind := range kinds {
+		seen[kind] = true
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	stmt, err := tx.Prepare(`INSERT INTO rule_event_configs(rule_id, event_kind, enabled, command) VALUES(?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for kind := range seen {
+		enabledInt := 0
+		if kinds[kind] {
+			enabledInt = 1
+		}
+		cmd := commands[kind]
+		if _, err := stmt.Exec(ruleID, kind, enabledInt, cmd); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func saveRepoMaintJobEventTx(tx *sql.Tx, jobID string, ev repoMaintEvent) error {
+	draftInt := 0
+	if ev.Draft {
+		draftInt = 1
+	}
+	if _, err := tx.Exec(`INSERT INTO job_events (
+		job_id, delivery_id, github_delivery, rule_id, event_kind, object_id, owner, repo,
+		number, title, author, html_url, api_url, head_ref, base_ref, ref, draft,
+		body, body_runes, comment_id, review_id, sha, check_name, conclusion, default_branch
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	ON CONFLICT(job_id) DO UPDATE SET
+		delivery_id=excluded.delivery_id, github_delivery=excluded.github_delivery,
+		rule_id=excluded.rule_id, event_kind=excluded.event_kind, object_id=excluded.object_id,
+		owner=excluded.owner, repo=excluded.repo, number=excluded.number, title=excluded.title,
+		author=excluded.author, html_url=excluded.html_url, api_url=excluded.api_url,
+		head_ref=excluded.head_ref, base_ref=excluded.base_ref, ref=excluded.ref, draft=excluded.draft,
+		body=excluded.body, body_runes=excluded.body_runes, comment_id=excluded.comment_id,
+		review_id=excluded.review_id, sha=excluded.sha, check_name=excluded.check_name,
+		conclusion=excluded.conclusion, default_branch=excluded.default_branch`,
+		jobID, ev.DeliveryID, ev.GitHubDelivery, ev.RuleID, ev.EventKind, ev.ObjectID, ev.Owner, ev.Repo,
+		ev.Number, ev.Title, ev.Author, ev.HTMLURL, ev.APIURL, ev.HeadRef, ev.BaseRef, ev.Ref, draftInt,
+		ev.Body, ev.BodyRunes, ev.CommentID, ev.ReviewID, ev.SHA, ev.CheckName, ev.Conclusion, ev.DefaultBranch); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM job_event_labels WHERE job_id=?`, jobID); err != nil {
+		return err
+	}
+	if len(ev.Labels) > 0 {
+		labelStmt, err := tx.Prepare(`INSERT INTO job_event_labels(job_id, position, label) VALUES(?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer labelStmt.Close()
+		for pos, label := range ev.Labels {
+			if _, err := labelStmt.Exec(jobID, pos, label); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM job_event_pr_numbers WHERE job_id=?`, jobID); err != nil {
+		return err
+	}
+	if len(ev.PRNumbers) > 0 {
+		prStmt, err := tx.Prepare(`INSERT INTO job_event_pr_numbers(job_id, position, pr_number) VALUES(?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer prStmt.Close()
+		for pos, num := range ev.PRNumbers {
+			if _, err := prStmt.Exec(jobID, pos, num); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func loadRepoMaintJobEvent(db *sql.DB, jobID string) (repoMaintEvent, bool, error) {
+	var ev repoMaintEvent
+	var draftInt int
+	err := db.QueryRow(`SELECT
+		delivery_id, github_delivery, rule_id, event_kind, object_id, owner, repo,
+		number, title, author, html_url, api_url, head_ref, base_ref, ref, draft,
+		body, body_runes, comment_id, review_id, sha, check_name, conclusion, default_branch
+	FROM job_events WHERE job_id=?`, jobID).Scan(
+		&ev.DeliveryID, &ev.GitHubDelivery, &ev.RuleID, &ev.EventKind, &ev.ObjectID, &ev.Owner, &ev.Repo,
+		&ev.Number, &ev.Title, &ev.Author, &ev.HTMLURL, &ev.APIURL, &ev.HeadRef, &ev.BaseRef, &ev.Ref, &draftInt,
+		&ev.Body, &ev.BodyRunes, &ev.CommentID, &ev.ReviewID, &ev.SHA, &ev.CheckName, &ev.Conclusion, &ev.DefaultBranch)
+	if err == sql.ErrNoRows {
+		return repoMaintEvent{}, false, nil
+	}
+	if err != nil {
+		return repoMaintEvent{}, false, err
+	}
+	ev.Draft = draftInt != 0
+	lRows, err := db.Query(`SELECT label FROM job_event_labels WHERE job_id=? ORDER BY position ASC`, jobID)
+	if err != nil {
+		return repoMaintEvent{}, false, err
+	}
+	for lRows.Next() {
+		var label string
+		if err := lRows.Scan(&label); err != nil {
+			lRows.Close()
+			return repoMaintEvent{}, false, err
+		}
+		ev.Labels = append(ev.Labels, label)
+	}
+	lRows.Close()
+	if err := lRows.Err(); err != nil {
+		return repoMaintEvent{}, false, err
+	}
+	pRows, err := db.Query(`SELECT pr_number FROM job_event_pr_numbers WHERE job_id=? ORDER BY position ASC`, jobID)
+	if err != nil {
+		return repoMaintEvent{}, false, err
+	}
+	for pRows.Next() {
+		var num int
+		if err := pRows.Scan(&num); err != nil {
+			pRows.Close()
+			return repoMaintEvent{}, false, err
+		}
+		ev.PRNumbers = append(ev.PRNumbers, num)
+	}
+	pRows.Close()
+	if err := pRows.Err(); err != nil {
+		return repoMaintEvent{}, false, err
+	}
+	return ev, true, nil
+}
+
+func loadRepoMaintRuleFromQueryer(q repoMaintQueryer, id string) (repoMaintRuleRow, error) {
+	row, err := scanRepoMaintRuleBase(q.QueryRow(`SELECT id, owner, repo, repo_url, ghost_dir, enabled, push_branch, hook_id, hook_token, auth_blocked, delete_pending, replay_mode, replay_next_url, last_error, updated_at FROM rules WHERE id=?`, id))
+	if err != nil {
+		return repoMaintRuleRow{}, err
+	}
+	cmds, kinds, err := repoMaintRuleEventConfigsFor(q, row.ID)
+	if err != nil {
+		return repoMaintRuleRow{}, err
+	}
+	row.Commands = cmds
+	row.Kinds = kinds
 	return row, nil
 }
 
@@ -390,7 +818,7 @@ func (a *App) loadRepoMaintRule(id string) (repoMaintRuleRow, error) {
 	if err != nil {
 		return repoMaintRuleRow{}, err
 	}
-	row, err := scanRepoMaintRule(db.QueryRow(`SELECT id, owner, repo, repo_url, ghost_dir, enabled, push_branch, commands_json, kinds_json, hook_id, hook_token, auth_blocked, delete_pending, replay_mode, replay_next_url, last_error, updated_at FROM rules WHERE id=?`, id))
+	row, err := loadRepoMaintRuleFromQueryer(db, id)
 	if err == sql.ErrNoRows {
 		return repoMaintRuleRow{}, errRepoMaintRuleMissing
 	}
@@ -424,7 +852,7 @@ func (a *App) SaveGitHubRepoMaintRule(in GitHubRepoMaintRule) (GitHubRepoMaintRu
 	var syncSubscription bool
 	var prior repoMaintRuleRow
 	if id != "" {
-		existing, err = scanRepoMaintRule(tx.QueryRow(`SELECT id, owner, repo, repo_url, ghost_dir, enabled, push_branch, commands_json, kinds_json, hook_id, hook_token, auth_blocked, delete_pending, replay_mode, replay_next_url, last_error, updated_at FROM rules WHERE id=?`, id))
+		existing, err = loadRepoMaintRuleFromQueryer(tx, id)
 		if err == sql.ErrNoRows {
 			existing = repoMaintRuleRow{}
 			err = nil
@@ -486,24 +914,22 @@ func (a *App) SaveGitHubRepoMaintRule(in GitHubRepoMaintRule) (GitHubRepoMaintRu
 		if err := a.storeRepoMaintSecret(id, secret); err != nil {
 			return GitHubRepoMaintRule{}, err
 		}
-		commandsJSON, kindsJSON, err := marshalRepoMaintMaps(commands, kinds)
-		if err != nil {
+		if _, err := tx.Exec(`INSERT INTO rules (
+			id, owner, repo, repo_url, ghost_dir, enabled, push_branch,
+			hook_id, hook_token, auth_blocked, delete_pending, replay_mode, replay_next_url, last_error, updated_at
+		) VALUES (?,?,?,?,?,0,?,0,?,0,0,'none','','',?)`,
+			id, owner, repo, repoURL, ghost, branch, token, now); err != nil {
 			return GitHubRepoMaintRule{}, err
 		}
-		if _, err := tx.Exec(`INSERT INTO rules (
-			id, owner, repo, repo_url, ghost_dir, enabled, push_branch, commands_json, kinds_json,
-			hook_id, hook_token, auth_blocked, delete_pending, replay_mode, replay_next_url, last_error, updated_at
-		) VALUES (?,?,?,?,?,0,?,?,?,0,?,0,0,'none','','',?)`,
-			id, owner, repo, repoURL, ghost, branch, commandsJSON, kindsJSON, token, now); err != nil {
+		if err := replaceRepoMaintRuleEventConfigsTx(tx, id, commands, kinds); err != nil {
 			return GitHubRepoMaintRule{}, err
 		}
 	} else {
-		commandsJSON, kindsJSON, err := marshalRepoMaintMaps(commands, kinds)
-		if err != nil {
+		if _, err := tx.Exec(`UPDATE rules SET owner=?, repo=?, repo_url=?, ghost_dir=?, push_branch=?, updated_at=? WHERE id=?`,
+			owner, repo, repoURL, ghost, branch, now, existing.ID); err != nil {
 			return GitHubRepoMaintRule{}, err
 		}
-		if _, err := tx.Exec(`UPDATE rules SET owner=?, repo=?, repo_url=?, ghost_dir=?, push_branch=?, commands_json=?, kinds_json=?, updated_at=? WHERE id=?`,
-			owner, repo, repoURL, ghost, branch, commandsJSON, kindsJSON, now, existing.ID); err != nil {
+		if err := replaceRepoMaintRuleEventConfigsTx(tx, existing.ID, commands, kinds); err != nil {
 			return GitHubRepoMaintRule{}, err
 		}
 		id = existing.ID
@@ -640,35 +1066,23 @@ func repoMaintSubscriptionChanged(old repoMaintRuleRow, kinds map[string]bool, b
 }
 
 func (a *App) restoreRepoMaintSubscription(old repoMaintRuleRow) error {
-	commandsJSON, kindsJSON, err := marshalRepoMaintMaps(old.Commands, old.Kinds)
-	if err != nil {
-		return err
-	}
 	db, err := a.repoMaintDB()
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(`UPDATE rules SET push_branch=?, commands_json=?, kinds_json=?, updated_at=? WHERE id=?`,
-		old.PushBranch, commandsJSON, kindsJSON, time.Now().UTC().Format(time.RFC3339Nano), old.ID)
-	return err
-}
-
-func marshalRepoMaintMaps(commands map[string]string, kinds map[string]bool) (string, string, error) {
-	if commands == nil {
-		commands = map[string]string{}
-	}
-	if kinds == nil {
-		kinds = map[string]bool{}
-	}
-	c, err := json.Marshal(commands)
+	tx, err := db.Begin()
 	if err != nil {
-		return "", "", err
+		return err
 	}
-	k, err := json.Marshal(kinds)
-	if err != nil {
-		return "", "", err
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE rules SET push_branch=?, updated_at=? WHERE id=?`,
+		old.PushBranch, time.Now().UTC().Format(time.RFC3339Nano), old.ID); err != nil {
+		return err
 	}
-	return string(c), string(k), nil
+	if err := replaceRepoMaintRuleEventConfigsTx(tx, old.ID, old.Commands, old.Kinds); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (a *App) storeRepoMaintSecret(ruleID, secret string) error {

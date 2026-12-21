@@ -563,6 +563,9 @@ func (a *App) DeleteGitHubRepoMaintRule(id string) error {
 	if _, err := db.Exec(`DELETE FROM rules WHERE id=?`, id); err != nil {
 		return err
 	}
+	if _, err := db.Exec(`DELETE FROM rule_event_configs WHERE rule_id=?`, id); err != nil {
+		log.Printf("[github-repo-maint] rule event config delete failed rule_id=%s", id)
+	}
 	// The coding tasks stay in the sidebar. Only the rule's binding goes away.
 	// A later rule is a new id and starts its own tasks.
 	if _, err := db.Exec(`DELETE FROM event_tasks WHERE rule_id=?`, id); err != nil {
