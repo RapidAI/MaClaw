@@ -282,6 +282,48 @@ func TestDeliveryDependencyMissingRecoversOnTheCoordinatedPath(t *testing.T) {
 // deliver legs), never a HostReject: the 2026-08-26 turn classified a PPT
 // request as browser 0.90 and died at "当前能力目录未覆盖这项请求" because
 // the infeasible browser plan was the only route offered.
+// The office adapter declares one Produces contract per writable format, and
+// the broker's publication accept-list must carry exactly the same MIME set.
+// A declared contract the broker refuses leaves the planned delivery leg
+// failing artifact_dependency_missing with its one-shot grant burned — the
+// 2026-12-21 docx gap: the word provision was declared, the broker still
+// rejected the Word MIME, and every office-written .docx left send_file dead.
+// Adding a fourth office format means adding it to BOTH sides.
+func TestOfficeProducesContractsAllPublishThroughTheBroker(t *testing.T) {
+	defsByName := map[string]map[string]interface{}{}
+	schemas := map[string]map[string]interface{}{}
+	var providers []tool.ProviderSpec
+	h := &IMMessageHandler{registry: NewToolRegistry()}
+	if err := appendClosedHostSemanticProviders(&providers, defsByName, schemas, "desktop", h, desktopUserID, false); err != nil {
+		t.Fatalf("appendClosedHostSemanticProviders: %v", err)
+	}
+	var office *tool.ProviderSpec
+	for i := range providers {
+		if providers[i].AdapterName == semanticTrustedOfficeWriteAdapter {
+			office = &providers[i]
+		}
+	}
+	if office == nil {
+		t.Fatal("office write provider missing from the closed host catalog")
+	}
+	if len(office.Produces) < 3 {
+		t.Fatalf("office Produces=%#v, want the spreadsheet, presentation, and Word contracts", office.Produces)
+	}
+	broker := newSemanticArtifactBroker(
+		tool.InvocationScope{RootTaskID: "root-contract", PlanID: "plan-contract", SessionID: "session", TurnID: "turn", PrincipalID: "principal"},
+		tool.NewMemoryArtifactStore(), tool.NewMemoryRouteStateStore(),
+	)
+	for _, contract := range office.Produces {
+		payload, err := broker.newOfficeDocumentPayload("selection:producer", base64.StdEncoding.EncodeToString([]byte("PK\x03\x04stub")), contract.MIMEType, "probe")
+		if err != nil {
+			t.Fatalf("declared office contract %s cannot publish through the broker: %v", contract.MIMEType, err)
+		}
+		if payload.Ref.MIMEType != contract.MIMEType || payload.Ref.Kind != contract.Kind {
+			t.Fatalf("published payload %+v does not match its contract %+v", payload.Ref, contract)
+		}
+	}
+}
+
 func TestIMSemanticDegradedOfficeHintPlansWriteAndDeliver(t *testing.T) {
 	app := newProjectSearchTestApp(t)
 	defer app.closeSemanticInvocationStore()
