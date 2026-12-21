@@ -315,3 +315,56 @@ func TestSkydiveWatchDisarmClearsList(t *testing.T) {
 		t.Fatalf("watchItems=%v, want cleared on disarm", got)
 	}
 }
+
+func TestSkydiveWatchFillRedactsCredentials(t *testing.T) {
+	skydiveV6Arm(t)
+	skydiveRT.mu.Lock()
+	skydiveRT.watchItems = nil
+	skydiveRT.actionAt = time.Time{}
+	skydiveRT.mu.Unlock()
+	skydiveWatchFill(&skydiveBeat{source: skydiveSourceWake, utterance: "盯着下载，密码是 hunter2", utteranceAt: time.Now()})
+	got := skydiveWatchItemsSnapshot()
+	if len(got) != 1 || strings.Contains(got[0], "hunter2") || !strings.Contains(got[0], "盯着下载") {
+		t.Fatalf("watchItems=%v, want credential masked and context kept", got)
+	}
+}
+
+func TestSkydiveWatchCleanupEmptyListNoCall(t *testing.T) {
+	app := skydiveV6Arm(t)
+	var calls atomic.Int64
+	prevCheck := skydiveAskTextModel
+	t.Cleanup(func() { skydiveAskTextModel = prevCheck })
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		calls.Add(1)
+		return `{"resolved_items":[]}`, false, nil
+	}
+	skydiveRT.mu.Lock()
+	skydiveRT.watchItems = nil
+	skydiveRT.mu.Unlock()
+	skydiveWatchCleanup(app, &skydiveBeat{source: skydiveSourceWake}, skydiveToolCall{Tool: "computer_click", Say: "已点击"})
+	if calls.Load() != 0 {
+		t.Fatalf("cleanup calls=%d, want 0 for an empty watch list", calls.Load())
+	}
+}
+
+func TestSkydiveWatchCleanupStaleWritebackSuppressed(t *testing.T) {
+	app := skydiveV6Arm(t)
+	prevCheck := skydiveAskTextModel
+	t.Cleanup(func() { skydiveAskTextModel = prevCheck })
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		// The epoch moves while the call is in flight: the answer
+		// must not prune the newer list.
+		skydiveRT.mu.Lock()
+		skydiveRT.actorGen++
+		skydiveRT.watchItems = []string{"新事项"}
+		skydiveRT.mu.Unlock()
+		return `{"resolved_items":["旧事项"]}`, false, nil
+	}
+	skydiveRT.mu.Lock()
+	skydiveRT.watchItems = []string{"旧事项"}
+	skydiveRT.mu.Unlock()
+	skydiveWatchCleanup(app, &skydiveBeat{source: skydiveSourceWake}, skydiveToolCall{Tool: "computer_click", Say: "已点击"})
+	if got := skydiveWatchItemsSnapshot(); len(got) != 1 || got[0] != "新事项" {
+		t.Fatalf("watchItems=%v, want stale write-back suppressed", got)
+	}
+}

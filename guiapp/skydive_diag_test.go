@@ -233,6 +233,40 @@ func TestSkydiveFreshFrameEntryOverBudget(t *testing.T) {
 	}
 }
 
+func TestSkydiveDiagTimingOffSkipsFreshFrame(t *testing.T) {
+	t.Setenv("MACLAW_SKYDIVE_DIAG_TIMING", "off")
+	setFrames := skydiveEffectTestHarness(t)
+	setFrames(100, 130)
+	beat := skydiveTestBeat(t, skydiveSourceWake)
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
+		t.Fatal("commit refused")
+	}
+	if frames := skydiveDiagEntriesByPhase("fresh_frame"); len(frames) != 0 {
+		t.Fatalf("fresh_frame entries=%+v, want none when timing is off", frames)
+	}
+}
+
+func TestSkydiveDiagnosticsExposesConfirmMs(t *testing.T) {
+	setFrames := skydiveEffectTestHarness(t)
+	setFrames(100, 130)
+	beat := skydiveTestBeat(t, skydiveSourceWake)
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
+		t.Fatal("commit refused")
+	}
+	entries, _ := (&App{}).SkydiveDiagnostics()["entries"].([]map[string]any)
+	found := false
+	for _, e := range entries {
+		if e["phase"] == "fresh_frame" {
+			if ms, _ := e["confirm_ms"].(int64); ms > 0 {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no fresh_frame entry with confirm_ms > 0 in Diagnostics: %v", entries)
+	}
+}
+
 func TestSkydiveDisarmRecordsSessionEnd(t *testing.T) {
 	app := skydiveV6Arm(t)
 	if _, err := skydiveDisarmWithReason(app, skydiveReasonDone); err != nil {
