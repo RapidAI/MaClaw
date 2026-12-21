@@ -120,7 +120,7 @@ func TestSkydiveUIPICheckSurfacesHumanReason(t *testing.T) {
 
 func TestSkydiveUIPICheckPointRefForms(t *testing.T) {
 	skydiveV6Arm(t)
-	// One marked element becomes ref e1; every ref-only or ref-first
+	// One marked element becomes ref e0 (BuildMarks numbers from e0); every ref-only or ref-first
 	// gated verb must resolve through it instead of falling back to
 	// the foreground window.
 	cuSession().CommitObserve(computeruse.ScreenMeta{Width: 100, Height: 100, ScaleFactor: 1}, nil, []taskengine.UIElement{
