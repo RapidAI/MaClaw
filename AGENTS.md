@@ -132,22 +132,24 @@
   其实已在盘上），而 SkydiveArm 预检只**检查** `IsASRReady()` 并拒绝，前端
   `SkydiveRailButton.arm()` 还在调 arm 之前用 `IsASRReady` 快速失败 —— 一个
   语音功能被一个它自己能够建立的前置条件挡死，还给了句不可操作的报错。
-- 修复口径：**arm 拥有其前置条件，不外包给用户**。`ensureSkydiveASR`
+- 修复口径：**arm 拥有其前置条件，不外包给用户**。预检顺序是契约的一部分：
+  操作者可修的检查在前（模型服务未配置先拒），机器能自己做的供给在后 ——
+  被拒的 arm 不得持久化任何副作用、也不得开下载。`ensureSkydiveASR`
   （skydive_asr.go）：`IsASRReady` 快路径 → 否则 `PatchConfigFields
   asr_enabled=true`（开 Skydive 是操作者关于 ASR 的最新、最具体的决定，压过
   早前的全局关闭；持久化，和其它功能开启同一口径）→ 模型缺失则走常规下载
   管线（`skydiveDownloadASRModelFn` 包 `downloadASRModel(true)`，GitHub→Hub、
   进度事件；`asrDownloadMu` 是 TryLock，并发下载返回 nil＝等别人拉完，2s
-  轮询复查，`skydiveASRProvisionWait` 10min 封顶）→ 下载失败传播可操作原因
-  （「语音识别模型下载失败：默认下载地址不可用，且 Hub URL 未配置」），不再
-  有笼统的「还没准备好」。模型服务配置仍是纯检查——arm 不能替用户配 LLM。
+  轮询复查，`skydiveASRProvisionWait` 10min 封顶；下载失败立即返回，不会
+  空转）→ 失败传播可操作原因（「语音识别模型下载失败：默认下载地址不可用，
+  且 Hub URL 未配置」），不再有笼统的「还没准备好」。
 - **不要把预检改回「只检查」，也不要恢复前端的 IsASRReady 快筛**：那会把
   后端本可救活的 arm 死路化。前端 arming 态（正在准备语音识别和窗口观察）
   覆盖下载等待；失败原因由后端给出。`asr_enabled` 开关继续管其它语音功能
   （useVoiceInput 的 IsASRReady 轮询照旧）；Skydive 是它被重新打开的正当理由。
 - 测试：`skydive_asr_test.go`（开关翻转、下载落地、失败原因传播、超时封顶、
-  `skydivePreflightDefault` 贯通）、`skydiveRailButton.test.tsx`（无预检直发
-  arm + 后端拒绝原因上屏）。
+  `skydivePreflightDefault` 贯通 +「未配模型服务先拒且无副作用」的顺序钉）、
+  `skydiveRailButton.test.tsx`（无预检直发 arm + 后端拒绝原因上屏）。
 
 ## Component version protocol (corelib/versioncheck)
 
