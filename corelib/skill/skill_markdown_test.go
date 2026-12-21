@@ -2255,6 +2255,42 @@ func TestParameterizeMarkdownDeclaredPlaceholdersResetsPerLine(t *testing.T) {
 	}
 }
 
+func TestParameterizeMarkdownSampleCommandArgsQuotedMultiWordPath(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "quoted multi-word positional input binds as one argument",
+			in:   `python3 convert.py "input file.pdf" --output result.docx`,
+			want: `python3 convert.py {{input}} --output {{output}}`,
+		},
+		{
+			name: "quoted multi-word --input value binds as one argument",
+			in:   `python3 convert.py --input "input file.pdf"`,
+			want: `python3 convert.py --input {{input}}`,
+		},
+		{
+			name: "quoted multi-word --input= value binds as one argument",
+			in:   `python3 convert.py --input="input file.pdf"`,
+			want: `python3 convert.py --input={{input}}`,
+		},
+		{
+			name: "unquoted path still binds",
+			in:   `python3 convert.py report.pdf --output result.docx`,
+			want: `python3 convert.py {{input}} --output {{output}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parameterizeMarkdownSampleCommandArgs(tc.in); got != tc.want {
+				t.Fatalf("parameterizeMarkdownSampleCommandArgs(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestParameterizeMarkdownDeclaredPlaceholdersTwoPositionals(t *testing.T) {
 	params := []corelib.NLSkillParam{
 		{Name: "src"},

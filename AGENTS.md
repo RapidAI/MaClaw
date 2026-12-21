@@ -962,6 +962,39 @@
   (`semanticSurfaceIsMCPSidecar` matches pointer identity AND the session
   suffix — the suffix catches a sidecar dropped concurrently mid-call).
 
+## send_file 授权用尽 = artifact 发布层缺口 + 无效果拒绝误回收 (guiapp + corelib/tool)
+
+- 2026-12-21「北京天气，生成word」事故的机制链：office 写盘成功，但
+  `newOfficeDocumentPayload` 的 MIME 白名单只有 xlsx/pptx，**docx 落 default
+  被拒**，`publishOfficeWriteArtifact` 按设计静默降级 → producer 契约
+  （`semantic_tool_routing.go` office 的 `Produces` 声明了全部三个 docx/xlsx/
+  pptx 契约）答应的 artifact 从未发布 → 波次照常下发 send_file →
+  `consumePlannedArtifact` 找不到 docx → `artifact_dependency_missing` →
+  执行失败走 `retireRejectedSemanticTool` → 一次性授权回收 → 目录行
+  「[本轮授权已用尽，不要调用]」→ petition 拒、tools_search 装载拒
+  （`granted=false message=""`）→ 本轮再无任何投递途径。PDF/xlsx/pptx 不走
+  docx 这条路，所以只有生成 word 必现。
+- **修法口径：producer 声明的 Produces 契约与 broker 的发布白名单必须逐项
+  对齐**（`newOfficeDocumentPayload` 现在收全三种 MIME；PK 魔数校验对三种
+  同样成立）。以后给 office 加第四种文档格式时，两处必须同改——契约声明了
+  而 broker 拒发，等于给投递腿埋一个必炸的依赖。
+- **`artifact_dependency_missing` 是无效果拒绝，不得回收一次性授权**：
+  corelib `ArgumentRejectionWithoutEffect` 收录该码（prepare 在任何发送/
+  附着之前失败，是宿主自己的发布缺口，模型仍可「先产出 artifact 再重发」）。
+  协同路径的既有 retract 分支读到该码即 `RetractUnexecuted`；
+  `executeSemanticTool` 与 `journalPluginTexts` 两个非协同完成分支也改为
+  尊重该分类（`semanticUnexecutedModelRejection`：授权保持 live，模型读到
+  "the tool remains available"）——这正是 `retireRejectedSemanticTool` 注释
+  里早已写明的契约（"Pre-execution validation refusals never reach here"），
+  此前只有 `*_arguments_rejected/_arguments_invalid` 一类被认出。
+  **不要把有真实效果的失败（已发送、已附着、已写盘）加进该分类**：
+  回收语义对它们是对的（防重复发送）。
+- 测试：`TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes`
+  （docx 发布→send_file 贯通，与 pptx 版成对）、
+  `TestDeliveryDependencyMissingKeepsTheGrantLive`（授权存活 + 模型文案）、
+  corelib `TestArgumentRejectionWithoutEffectLeavesRealOutcomesAlone` 新增
+  依赖缺失用例。
+
 ## Assistant chat event protocol (guiapp)
 
 - The panel renders assistant output only into an `ActiveRound` keyed by

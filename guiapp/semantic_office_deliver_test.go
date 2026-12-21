@@ -1,10 +1,12 @@
 package guiapp
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
@@ -148,11 +150,19 @@ func TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes(t *testing
 	if !planHasCapabilities(surface.plan, tool.CapabilityDocumentWriteOffice, "artifact.deliver.current_channel") {
 		t.Fatalf("selections=%#v", surface.plan.Selections)
 	}
-	var writeSel tool.PlannedSelection
+	var writeSel, deliverSel tool.PlannedSelection
 	for _, selection := range surface.plan.Selections {
-		if selection.FitProof.MatchedCapability == tool.CapabilityDocumentWriteOffice && writeSel.ID == "" {
-			writeSel = selection
+		switch selection.FitProof.MatchedCapability {
+		case tool.CapabilityDocumentWriteOffice:
+			if writeSel.ID == "" {
+				writeSel = selection
+			}
+		case "artifact.deliver.current_channel":
+			deliverSel = selection
 		}
+	}
+	if len(deliverSel.ArtifactDependencies) != 1 || tool.RepeatFamilyID(deliverSel.ArtifactDependencies[0].ProducerSelection) != tool.RepeatFamilyID(writeSel.ID) {
+		t.Fatalf("deliver must depend on the office write artifact family: %#v", deliverSel.ArtifactDependencies)
 	}
 	cb := &sharedAgentLoopCallbacks{
 		handler: h, semanticSurface: surface, platform: "desktop",
@@ -186,6 +196,84 @@ func TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes(t *testing
 	}
 	if cb.semanticDeliveryFileName != filepath.Base(published[0].Name) {
 		t.Fatalf("deliver must carry the produced name: %q vs %q", cb.semanticDeliveryFileName, published[0].Name)
+	}
+}
+
+// A delivery whose produced artifact is missing must come back as a
+// retractable refusal on the coordinated path — the production dispatch for
+// governed turns — and the grant must survive it: the model produces the
+// artifact and delivers again. Before the fix the refusal completed as a
+// failed execution, the one-shot grant retired, the directory answered
+// 本轮授权已用尽, and the turn could never deliver (2026-12-21
+// 「北京天气，生成word」). The stubbed write stands in for the host-side
+// publication gap: the write reports success but materializes nothing, which
+// is exactly the state the incident's missing docx publication left behind.
+func TestDeliveryDependencyMissingRecoversOnTheCoordinatedPath(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	defer app.closeSemanticInvocationStore()
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	if err := app.SetTabWorkingDir("", workspace); err != nil {
+		t.Fatalf("SetTabWorkingDir: %v", err)
+	}
+	h := &IMMessageHandler{registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelOffice), app: app}
+	registerBuiltinTools(h.registry, h)
+	h.semanticTrustedOfficeWrite = func(_, _ string, _ map[string]interface{}) (string, error) {
+		return "Wrote spreadsheet gap.xlsx", nil
+	}
+	defs, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
+		desktopUserID, "把销售数据整理成表格发给我", "desktop", "root-office-gap", "turn-office-gap",
+		&intent.ClassificationResult{Primary: intent.LabelOffice, Confidence: .98},
+	)
+	if err != nil || !handled || surface == nil || len(defs) == 0 {
+		t.Fatalf("defs=%#v handled=%v err=%v", defs, handled, err)
+	}
+	var writeSel tool.PlannedSelection
+	for _, selection := range surface.plan.Selections {
+		if selection.FitProof.MatchedCapability == tool.CapabilityDocumentWriteOffice && writeSel.ID == "" {
+			writeSel = selection
+		}
+	}
+	cb := &sharedAgentLoopCallbacks{
+		handler: h, semanticSurface: surface, platform: "desktop",
+		loopCtx: &LoopContext{DeliveryTarget: &agent.DeliveryTarget{ChannelScope: "desktop", DestinationID: "user:user-1"}},
+	}
+	got := cb.ExecuteToolCall("office", `{"path":"gap.xlsx","sheets":[{"name":"销售","rows":[["月份","销售额"],["1月","120"]]}]}`, "call-office-gap").Result
+	if strings.Contains(got, "Office document artifact published") {
+		t.Fatalf("the stubbed write must materialize nothing: %q", got)
+	}
+	deliveryName := semanticGrantNameForAdapter(surface, "semantic_deliver_current_file")
+	if deliveryName != "send_file" {
+		grants := make([]string, 0, len(surface.grants))
+		for name := range surface.grants {
+			grants = append(grants, name)
+		}
+		t.Fatalf("send_file grant missing after office write: grants=%v result=%q", grants, got)
+	}
+	delivered := cb.ExecuteToolCall(deliveryName, `{}`, "call-deliver-gap").Result
+	if !strings.Contains(delivered, "artifact_dependency_missing") || !strings.Contains(delivered, "tool remains available") {
+		t.Fatalf("dependency-missing delivery must stay retractable: %q", delivered)
+	}
+	if _, retired := surface.retiredGrants["send_file"]; retired {
+		t.Fatalf("the delivery grant must survive a pre-effect refusal: delivered=%q", delivered)
+	}
+	// The model's recovery: produce the artifact, then call the still-live
+	// grant again. Publishing through the real broker stands in for the
+	// corrected producer attempt.
+	payload, err := tool.NewArtifactPayload(surface.scope, writeSel.ID, "document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", base64.StdEncoding.EncodeToString([]byte("PK\x03\x04stub")), time.Now().UTC())
+	if err != nil {
+		t.Fatalf("build recovery payload: %v", err)
+	}
+	payload.Ref.Name = "gap.xlsx"
+	ref, err := surface.artifacts.store.Publish(payload)
+	if err != nil {
+		t.Fatalf("publish recovery artifact: %v", err)
+	}
+	if err := surface.artifacts.registerPublished(ref); err != nil {
+		t.Fatalf("register recovery artifact: %v", err)
+	}
+	retried := cb.ExecuteToolCall(deliveryName, `{}`, "call-deliver-retry").Result
+	if !agent.CurrentChannelAttachCommitted(retried) {
+		t.Fatalf("retry after recovery must deliver: %q", retried)
 	}
 }
 
