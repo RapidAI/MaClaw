@@ -269,17 +269,21 @@ func insertTabIndex(tx *sql.Tx, index *TabIndex) error {
 	if _, err := tx.Exec(`DELETE FROM tab_index`); err != nil {
 		return err
 	}
-	if index == nil {
+	if index == nil || len(index.Tabs) == 0 {
 		return nil
 	}
+	stmt, err := tx.Prepare(`INSERT INTO tab_index(position, id, type, title, project_path, agent_mode, remote_host, remote_safety, last_active_at, archived)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
 	for i, entry := range index.Tabs {
 		archived := 0
 		if entry.Archived {
 			archived = 1
 		}
-		if _, err := tx.Exec(`INSERT INTO tab_index(position, id, type, title, project_path, agent_mode, remote_host, remote_safety, last_active_at, archived)
-			VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			i, entry.ID, entry.Type, entry.Title, entry.ProjectPath, entry.AgentMode, entry.RemoteHost, entry.RemoteSafety, entry.LastActiveAt, archived); err != nil {
+		if _, err := stmt.Exec(i, entry.ID, entry.Type, entry.Title, entry.ProjectPath, entry.AgentMode, entry.RemoteHost, entry.RemoteSafety, entry.LastActiveAt, archived); err != nil {
 			return fmt.Errorf("insert tab index %s: %w", entry.ID, err)
 		}
 	}
@@ -406,6 +410,114 @@ func (p *ProjectTabSessionPersist) saveIndexDB(index *TabIndex) error {
 			return err
 		}
 		return tx.Commit()
+	})
+}
+
+func (p *ProjectTabSessionPersist) loadIndexEntryDB(tabID string) (*TabIndexEntry, error) {
+	var loaded *TabIndexEntry
+	err := p.withSessionDB(func(db *sql.DB) error {
+		var entry TabIndexEntry
+		var archived int
+		rowErr := db.QueryRow(`SELECT id, type, title, project_path, agent_mode, remote_host, remote_safety, last_active_at, archived FROM tab_index WHERE id = ?`, tabID).
+			Scan(&entry.ID, &entry.Type, &entry.Title, &entry.ProjectPath, &entry.AgentMode, &entry.RemoteHost, &entry.RemoteSafety, &entry.LastActiveAt, &archived)
+		if errors.Is(rowErr, sql.ErrNoRows) {
+			return nil
+		}
+		if rowErr != nil {
+			return rowErr
+		}
+		entry.Archived = archived != 0
+		loaded = &entry
+		return nil
+	})
+	return loaded, err
+}
+
+func (p *ProjectTabSessionPersist) upsertIndexEntryDB(entry TabIndexEntry) error {
+	archived := 0
+	if entry.Archived {
+		archived = 1
+	}
+	return p.withSessionDB(func(db *sql.DB) error {
+		_, err := db.Exec(`INSERT INTO tab_index(position, id, type, title, project_path, agent_mode, remote_host, remote_safety, last_active_at, archived)
+			VALUES(COALESCE((SELECT MAX(position) + 1 FROM tab_index), 0), ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				title = excluded.title,
+				project_path = excluded.project_path,
+				agent_mode = excluded.agent_mode,
+				remote_host = excluded.remote_host,
+				remote_safety = excluded.remote_safety,
+				last_active_at = excluded.last_active_at,
+				archived = excluded.archived`,
+			entry.ID, entry.Type, entry.Title, entry.ProjectPath, entry.AgentMode, entry.RemoteHost, entry.RemoteSafety, entry.LastActiveAt, archived)
+		return err
+	})
+}
+
+func (p *ProjectTabSessionPersist) archiveIndexEntryIfDB(tabID string, lastActiveAt int64, allow func(projectPath string) bool) (string, bool, bool, error) {
+	var projectPath string
+	var found bool
+	var skipped bool
+	err := p.withSessionDB(func(db *sql.DB) error {
+		rowErr := db.QueryRow(`SELECT project_path FROM tab_index WHERE id = ?`, tabID).Scan(&projectPath)
+		if errors.Is(rowErr, sql.ErrNoRows) {
+			return nil
+		}
+		if rowErr != nil {
+			return rowErr
+		}
+		found = true
+		if allow != nil && !allow(projectPath) {
+			skipped = true
+			return nil
+		}
+		_, execErr := db.Exec(`UPDATE tab_index SET archived = 1, last_active_at = ? WHERE id = ?`, lastActiveAt, tabID)
+		return execErr
+	})
+	return projectPath, found, skipped, err
+}
+
+func (p *ProjectTabSessionPersist) loadSessionMetaDB(tabID string) (*TabSessionData, error) {
+	var session *TabSessionData
+	err := p.withSessionDB(func(db *sql.DB) error {
+		var loaded TabSessionData
+		rowErr := db.QueryRow(`SELECT tab_id, project_path, working_dir, conversation_cleared_at, scroll_top, input_text, created_at, last_active_at FROM tab_sessions WHERE tab_id = ?`, tabID).
+			Scan(&loaded.TabID, &loaded.ProjectPath, &loaded.WorkingDir, &loaded.ConversationClearedAt, &loaded.ScrollTop, &loaded.InputText, &loaded.CreatedAt, &loaded.LastActiveAt)
+		if errors.Is(rowErr, sql.ErrNoRows) {
+			return nil
+		}
+		if rowErr != nil {
+			return fmt.Errorf("read session meta %s: %w", tabID, rowErr)
+		}
+		session = &loaded
+		return nil
+	})
+	return session, err
+}
+
+func (p *ProjectTabSessionPersist) sessionExistsDB(tabID string) (bool, error) {
+	var exists bool
+	err := p.withSessionDB(func(db *sql.DB) error {
+		var one int
+		rowErr := db.QueryRow(`SELECT 1 FROM tab_sessions WHERE tab_id = ? LIMIT 1`, tabID).Scan(&one)
+		if errors.Is(rowErr, sql.ErrNoRows) {
+			return nil
+		}
+		if rowErr != nil {
+			return rowErr
+		}
+		exists = true
+		return nil
+	})
+	return exists, err
+}
+
+func (p *ProjectTabSessionPersist) updateSessionWorkingDirDB(tabID, workingDir string, now time.Time) error {
+	lastActive := now.UTC().Format(time.RFC3339Nano)
+	return p.withSessionDB(func(db *sql.DB) error {
+		_, err := db.Exec(`UPDATE tab_sessions SET working_dir = ?, last_active_at = ?, updated_at = ? WHERE tab_id = ?`,
+			workingDir, lastActive, now.UnixNano(), tabID)
+		return err
 	})
 }
 
@@ -555,8 +667,8 @@ func (p *ProjectTabSessionPersist) sessionIDsByProject(db *sql.DB, projectPath s
 }
 
 func resetConversationStateTx(tx *sql.Tx, tabID string, now time.Time) error {
-	state, _, err := loadConversationStateRow(tx, tabID)
-	if err != nil {
+	var version int64
+	if err := tx.QueryRow(`SELECT version FROM tab_conversation_state WHERE tab_id = ?`, tabID).Scan(&version); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM tab_conversation_message_fields WHERE tab_id = ?`, tabID); err != nil {
@@ -567,7 +679,7 @@ func resetConversationStateTx(tx *sql.Tx, tabID string, now time.Time) error {
 	}
 	// Even a legacy row without normalized state gets a versioned empty state
 	// so a clear always advances the conversation version.
-	return writeConversationStateRow(tx, tabID, []string{}, []string{}, state.Version+1, now)
+	return writeConversationStateRow(tx, tabID, []string{}, []string{}, version+1, now)
 }
 
 func deleteConversationStateTx(tx *sql.Tx, tabID string) error {
@@ -804,6 +916,77 @@ func (p *ProjectTabSessionPersist) loadConversationArchiveDB(tabID string) ([]in
 		return []interface{}{}, nil
 	}
 	return decoded, nil
+}
+
+func (p *ProjectTabSessionPersist) loadConversationArchiveMessageDB(tabID, id string) (map[string]interface{}, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, nil
+	}
+	var normalizedMsg map[string]interface{}
+	var legacyRaw string
+	foundLegacy := false
+	useNormalized := false
+	err := p.withSessionDB(func(db *sql.DB) error {
+		var ver int64
+		verErr := db.QueryRow(`SELECT version FROM tab_conversation_state WHERE tab_id = ?`, tabID).Scan(&ver)
+		if verErr != nil && !errors.Is(verErr, sql.ErrNoRows) {
+			return fmt.Errorf("read conversation archive message %s/%s: %w", tabID, id, verErr)
+		}
+		if verErr == nil {
+			useNormalized = true
+			baseKey := conversationStorageKeyFromID(id)
+			dupPrefix := baseKey + "#dup:"
+			dupUpper := baseKey + "#dup;"
+			var storageKey string
+			rowErr := db.QueryRow(`SELECT message_id FROM tab_conversation_order
+				WHERE tab_id = ? AND bucket = ? AND (message_id = ? OR (message_id >= ? AND message_id < ?))
+				ORDER BY position ASC LIMIT 1`,
+				tabID, conversationBucketArchive, baseKey, dupPrefix, dupUpper,
+			).Scan(&storageKey)
+			if errors.Is(rowErr, sql.ErrNoRows) {
+				return nil
+			}
+			if rowErr != nil {
+				return fmt.Errorf("lookup conversation archive message %s/%s: %w", tabID, id, rowErr)
+			}
+			values, loadErr := loadConversationValueMap(db, tabID, []string{storageKey})
+			if loadErr != nil {
+				return fmt.Errorf("load conversation archive message %s/%s: %w", tabID, id, loadErr)
+			}
+			normalizedMsg = conversationViewMap(values[storageKey])
+			return nil
+		}
+		err := db.QueryRow(`SELECT messages_json FROM conversation_view_archives WHERE tab_id = ?`, tabID).Scan(&legacyRaw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read conversation archive message %s/%s: %w", tabID, id, err)
+		}
+		foundLegacy = true
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if useNormalized {
+		return normalizedMsg, nil
+	}
+	if !foundLegacy {
+		return nil, nil
+	}
+	var decoded []interface{}
+	if json.Unmarshal([]byte(legacyRaw), &decoded) != nil || len(decoded) == 0 {
+		return nil, nil
+	}
+	for _, raw := range decoded {
+		if conversationMessageID(raw) != id {
+			continue
+		}
+		return conversationViewMap(raw), nil
+	}
+	return nil, nil
 }
 
 func (p *ProjectTabSessionPersist) saveConversationArchiveDB(tabID string, messages []interface{}) error {

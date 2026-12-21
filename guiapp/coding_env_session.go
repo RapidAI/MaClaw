@@ -640,6 +640,15 @@ func (h *IMMessageHandler) clearStickyCodingWorkbenchMemory(userID string) {
 	if userID == "" {
 		return
 	}
+	// Fast path: when we already confirmed this user has no sticky workbench
+	// file on disk, skip redundant sidecar/worktree/file-delete disk I/O on
+	// every ordinary task switch.
+	if raw, ok := h.stickyCodingWorkbenchMemory.Load(userID); ok {
+		if _, isMiss := raw.(stickyCodingMemoryMiss); isMiss {
+			cancelStickyCodingDebouncedPersist(userID)
+			return
+		}
+	}
 	// Best-effort: drop kept isolation trees before wiping sticky (prevents
 	// orphan worktrees under %TEMP%/maclaw-coding-worktrees after /new).
 	// Must run outside the delete lock so discard helpers can update sticky.

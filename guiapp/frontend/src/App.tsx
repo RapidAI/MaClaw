@@ -1,4 +1,4 @@
-import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBootIntroSoundEnabled, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetPreviewAutoOpen, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetStartupView, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListRemoteHubs, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBootIntroSoundEnabled, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetStartupView, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
+import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBootIntroSoundEnabled, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetPreviewAutoOpen, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetStartupView, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListRemoteHubs, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeProject, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBootIntroSoundEnabled, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetStartupView, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
 import { BrowserOpenURL, EventsEmit, EventsOff, EventsOn, Quit, WindowGetPosition, WindowGetSize, WindowHide, WindowIsFullscreen, WindowIsMaximised, WindowSetSize, WindowToggleMaximise, WindowUnmaximise } from '../wailsjs/runtime';
 import { DesktopBotAccess, GetCurrentLanguage, PullDesktopBotDeliveries } from '../wailsjs/go/main/App';
 import { beginBotAccessRead, botOpenDecision, currentBotAccessEnabled, navigationEpoch, publishBotAccess } from './components/bots/botOpenGate';
@@ -3889,12 +3889,14 @@ function App() {
         upsertTaskItem(created);
     }, [upsertTaskItem]);
     /** One frontend gateway for every project/coding task handoff into the AI tab. */
-    const openCodingTask = useCallback((launch: Partial<CodingTaskLaunch>) => {
+    const openCodingTask = useCallback((launch: Partial<CodingTaskLaunch>, options?: { skipTaskListRefresh?: boolean }) => {
         const normalized = normalizeCodingTaskLaunch(launch);
         if (!normalized) return false;
         enqueueProjectTabOpen(normalized);
         switchTool('ai');
-        refreshTasks();
+        if (!options?.skipTaskListRefresh) {
+            refreshTasks();
+        }
         return true;
     }, [enqueueProjectTabOpen, refreshTasks, switchTool]);
 
@@ -4088,6 +4090,7 @@ function App() {
             // still opens; the list and assistant show the read-only mark
             // and the composer stays disabled.
             let readOnlyShare = cloudWorkspaceSharePermissionFromTags(proj?.tags) === 'read';
+            let cloudWorkspacePrepared = false;
             if (cloudWorkspaceId) {
                 try {
                     const bound = await ResumeCloudWorkspaceTask(cloudWorkspaceId, projectPath);
@@ -4099,6 +4102,7 @@ function App() {
                         ));
                     }
                     projectPath = bound.project_path;
+                    cloudWorkspacePrepared = true;
                     if (cloudWorkspaceSharePermissionFromTags(bound?.tags) === 'read') readOnlyShare = true;
                 } catch (error) {
                     if (!isCloudWorkspaceShareReadOnlyMessage(errorText(error))) throw error;
@@ -4122,7 +4126,6 @@ function App() {
                     return changed ? next : prev;
                 });
             }
-            await ResumeTask(projectPath);
             const title = proj?.name || projectPath.split(/[\\/]/).pop() || projectPath;
             // Tags from the task list are the source of truth for pure coding restore.
             // Prefer durable tags from the history list; Ensure can also recover
@@ -4130,13 +4133,19 @@ function App() {
             let agentMode: 'coding_dev' | 'remote_coding_dev' | undefined = agentModeFromTaskTags(proj?.tags);
             let remoteHost = remoteHostFromTaskTags(proj?.tags);
             let remoteSafety: 'diagnosis' | undefined;
-            // Re-arm pure coding workbench from sticky/disk memory so multi-turn
-            // SubAgent routing continues after tab reopen or process restart.
-            // Even when tags are briefly missing from the list cache, Ensure can
-            // recover kind from sticky/disk + project index.
+            // Re-arm pure coding workbench from sticky/disk memory in parallel with
+            // resuming the task so switching does not wait on two serial IPC hops.
+            // When ResumeCloudWorkspaceTask already prepared the cloud mount above,
+            // call ResumeProject directly to avoid a duplicate PrepareCloudWorkspace.
             let remoteNeedsReconnect = false;
-            try {
-                const armStatus = await EnsureCodingWorkbenchArmed(projectPath);
+            const resumeCall = cloudWorkspacePrepared ? ResumeProject(projectPath) : ResumeTask(projectPath);
+            const armCall = EnsureCodingWorkbenchArmed(projectPath).then(
+                (status) => ({ ok: true as const, status }),
+                (error) => ({ ok: false as const, error }),
+            );
+            const [, armResult] = await Promise.all([resumeCall, armCall]);
+            if (armResult.ok) {
+                const armStatus = armResult.status;
                 if (!agentMode) {
                     if (armStatus?.kind === 'remote') agentMode = 'remote_coding_dev';
                     else if (armStatus?.kind === 'local') agentMode = 'coding_dev';
@@ -4156,8 +4165,8 @@ function App() {
                     needsReconnect: remoteNeedsReconnect,
                     turns: armStatus?.turn_count ?? 0,
                 });
-            } catch (armErr) {
-                console.warn("[task_management] EnsureCodingWorkbenchArmed failed", armErr);
+            } else {
+                console.warn("[task_management] EnsureCodingWorkbenchArmed failed", armResult.error);
                 if (agentMode === 'remote_coding_dev') remoteNeedsReconnect = true;
             }
             console.info("[task_management] task ready", { taskPath: projectPath, title, autoSend: false, agentMode, elapsedMs: Math.round(performance.now() - startedAt) });
@@ -4178,7 +4187,7 @@ function App() {
                 ...(copiedTask && cloudWorkspaceId ? { fileWorkspaceId: cloudWorkspaceId } : {}),
                 ...(!copiedTask && cloudWorkspaceId ? { cloudWorkspaceId } : {}),
                 ...(!copiedTask ? { expertId: expertIDFromTaskTags(proj?.tags) || undefined } : {}),
-            });
+            }, { skipTaskListRefresh: !!proj && !cloudWorkspaceId });
         } catch (error) {
             console.error("resumeTask failed:", error);
             const message = error instanceof Error

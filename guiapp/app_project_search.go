@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 	"unicode"
 
@@ -3575,8 +3576,6 @@ func (a *App) EnsureCodingWorkbenchArmed(projectPath string) (CodingWorkbenchSta
 	}
 
 	userID := projectSessionOwnerID(projectPath)
-	// Force disk cold-load into the in-memory map.
-	mem := handler.getStickyCodingWorkbenchMemory(userID)
 
 	// Classification policy for history restore:
 	// 1) When a project index record exists, task tags are authoritative
@@ -3613,21 +3612,29 @@ func (a *App) EnsureCodingWorkbenchArmed(projectPath string) (CodingWorkbenchSta
 			}
 		}
 	}
+	var mem stickyCodingWorkbenchMemory
 	if !foundRecord {
+		// Index missed: cold-load sticky memory as soft fallback.
+		mem = handler.getStickyCodingWorkbenchMemory(userID)
 		kind = strings.TrimSpace(mem.Kind)
 	}
 
 	// Not a pure coding workbench: do not arm CodingSubAgent (avoids hijacking
 	// ordinary chat tasks opened from the history list). Clear any leftover
-	// sticky/pending coding bindings from prior pollution or mis-classification.
+	// sticky/pending coding bindings from prior pollution or mis-classification
+	// and return immediately without loading full workbench status/config.
 	if kind != "local" && kind != "remote" {
 		handler.clearStickyCodingEnvironment(userID)
-		st = a.codingWorkbenchStatusFromHandler(projectPath, handler)
 		st.Kind = ""
 		st.Armed = false
 		st.NeedsReconnect = false
 		st.Message = "not a pure coding workbench task"
 		return st, nil
+	}
+
+	if foundRecord {
+		// Pure coding task confirmed: force disk cold-load into the in-memory map.
+		mem = handler.getStickyCodingWorkbenchMemory(userID)
 	}
 
 	// Compaction/restart recovery: seed session plan from last request or task
@@ -3752,8 +3759,19 @@ func (a *App) EnsureCodingWorkbenchArmed(projectPath string) (CodingWorkbenchSta
 		// (no-op when session mode is explicit request).
 		handler.syncStickyCodingFullAccessFromGlobal(userID, "remote", projectDir, a.isSubAgentFullAccessGranted())
 		// Drop remote isolate records whose dirs no longer exist on the host.
-		if n := handler.pruneDeadStickyCodingConflicts(userID, true); n > 0 {
-			log.Printf("[coding-env] ensure armed: pruned %d dead isolation conflicts project=%s", n, projectPath)
+		// Run off the task-switch hot path in production so SSH probes cannot
+		// stall switching to a remote coding task.
+		if len(mem.WorktreeConflicts) > 0 {
+			pruneRemoteConflicts := func() {
+				if n := handler.pruneDeadStickyCodingConflicts(userID, true); n > 0 {
+					log.Printf("[coding-env] ensure armed: pruned %d dead isolation conflicts project=%s", n, projectPath)
+				}
+			}
+			if testing.Testing() {
+				pruneRemoteConflicts()
+			} else {
+				go pruneRemoteConflicts()
+			}
 		}
 		log.Printf("[coding-env] ensure armed remote project=%s session=%s turns=%d plan=%q",
 			projectPath, sessionID, mem.TurnCount, truncateRunesV2(mem.SessionPlan, 60))
@@ -3780,17 +3798,26 @@ func (a *App) EnsureCodingWorkbenchArmed(projectPath string) (CodingWorkbenchSta
 		// refuses a directory scan. A history refill must not pop the pane.
 		if len(stickyFiles) > 0 {
 			// Route with tab projectPath (managed task dir), read files from execDir.
-			emitCodingWorkbenchSourcePreview(
-				a,
-				codingWorkbenchPreviewRestoreSessionID(userID),
-				execDir,
-				nil,
-				nil,
-				stickyFiles,
-				false, // allowScan: never walk the tree on tab focus
-				false, // forceOpen: do not hijack an active coding-workbench session
-				projectPath,
-			)
+			// Emit asynchronously in production so reading source files from disk
+			// does not delay returning the armed status during task switch.
+			emitPreview := func() {
+				emitCodingWorkbenchSourcePreview(
+					a,
+					codingWorkbenchPreviewRestoreSessionID(userID),
+					execDir,
+					nil,
+					nil,
+					stickyFiles,
+					false, // allowScan: never walk the tree on tab focus
+					false, // forceOpen: do not hijack an active coding-workbench session
+					projectPath,
+				)
+			}
+			if testing.Testing() {
+				emitPreview()
+			} else {
+				go emitPreview()
+			}
 		}
 		log.Printf("[coding-env] ensure armed local project=%s execDir=%s turns=%d plan=%q",
 			projectPath, execDir, mem.TurnCount, truncateRunesV2(mem.SessionPlan, 60))
@@ -7516,13 +7543,10 @@ func (a *App) ResumeProject(projectPath string) string {
 	//    execution, etc.) would still resolve to the OLD project path,
 	//    causing cross-project context contamination.
 	//
-	// Also notify frontend of the config change so its cached
-	// config.current_project stays in sync. Without this, a subsequent full
-	// frontend save could overwrite the backend's correct current_project
-	// with a stale value (same race pattern as #11/#23).
-	if updatedCfg := a.switchCurrentProjectByPath(projectPath); updatedCfg != nil && a.ctx != nil {
-		a.emitEvent("config-changed", *updatedCfg)
-	}
+	// switchCurrentProjectByPath calls PatchConfigFields, which already emits
+	// "config-changed" when a.ctx != nil. Avoid emitting a duplicate event that
+	// re-triggers every frontend config listener on each task switch.
+	_ = a.switchCurrentProjectByPath(projectPath)
 
 	// 1. Cancel any active V2 workflow (user is switching projects).
 	if a.workflowV2 != nil {
@@ -8441,19 +8465,39 @@ func (a *App) CreateProjectTabSession(tabID, projectPath string) string {
 	projectName := a.projectTabDisplayName(projectPath)
 	a.ensureRecentTaskWorkspace(projectPath, projectName)
 
-	// Check if session already exists on disk — if so, just return a welcome-back message.
-	existing, err := persist.LoadSession(tabID)
-	if err == nil && existing != nil {
-		adopted := adoptCloudWorkspaceSessionSnapshot(persist, existing, projectPath)
-		seeded := a.seedCloudWorkspaceTabWorkingDir(existing, projectPath)
-		// A coding task's working_dir tag is the execution directory. The
-		// session file is a cache of that tag; a stale cache is rewritten
-		// before it is published. A chat session keeps its own directory.
-		aligned := a.alignCodingSessionWorkingDir(existing, projectPath)
-		if seeded || adopted || aligned {
-			if saveErr := persist.SaveSession(existing); saveErr != nil {
-				log.Printf("[CreateProjectTabSession] restore sidecar session failed: %v", saveErr)
-				return ""
+	// Check if session already exists on disk — read lightweight metadata first
+	// so reopening an existing tab does not load & reconstruct its entire
+	// conversation just to discard it.
+	existingMeta, err := persist.LoadSessionMeta(tabID)
+	if err == nil && existingMeta != nil {
+		needsSnapshotAdopt := hasCloudWorkspaceSessionSnapshot(persist, projectPath, tabID)
+		var aligned bool
+		if needsSnapshotAdopt {
+			existing, loadErr := persist.LoadSession(tabID)
+			if loadErr == nil && existing != nil {
+				adopted := adoptCloudWorkspaceSessionSnapshot(persist, existing, projectPath)
+				seeded := a.seedCloudWorkspaceTabWorkingDir(existing, projectPath)
+				aligned = a.alignCodingSessionWorkingDir(existing, projectPath)
+				if seeded || adopted || aligned {
+					if saveErr := persist.SaveSession(existing); saveErr != nil {
+						log.Printf("[CreateProjectTabSession] restore sidecar session failed: %v", saveErr)
+						return ""
+					}
+				}
+				existingMeta.WorkingDir = existing.WorkingDir
+				dropCloudWorkspaceRestoreSnapshot(persist, tabID, projectPath)
+			}
+		} else {
+			seeded := a.seedCloudWorkspaceTabWorkingDir(existingMeta, projectPath)
+			// A coding task's working_dir tag is the execution directory. The
+			// session file is a cache of that tag; a stale cache is rewritten
+			// before it is published. A chat session keeps its own directory.
+			aligned = a.alignCodingSessionWorkingDir(existingMeta, projectPath)
+			if seeded || aligned {
+				if saveErr := persist.UpdateSessionWorkingDir(tabID, existingMeta.WorkingDir); saveErr != nil {
+					log.Printf("[CreateProjectTabSession] update session working dir failed: %v", saveErr)
+					return ""
+				}
 			}
 		}
 		if aligned {
@@ -8461,52 +8505,26 @@ func (a *App) CreateProjectTabSession(tabID, projectPath string) string {
 			// publishes the directory just written to the session file.
 			a.tabWorkingDirOverrides.Delete(tabID)
 		}
-		dropCloudWorkspaceRestoreSnapshot(persist, tabID, projectPath)
-		a.bindAssistantTabWorkingDirLocked(tabID, projectSessionOwnerID(projectPath))
+		a.bindAssistantTabWorkingDirWithMetaLocked(tabID, projectSessionOwnerID(projectPath), existingMeta)
 		a.upsertProjectTabIndexEntry(persist, tabID, projectPath, time.Now())
 		return fmt.Sprintf("已恢复项目会话：%s", projectName)
 	}
 
-	// Create new session entry in the index.
+	// Create or un-archive single session entry in the index without rewriting all rows.
 	now := time.Now()
 	agentMode, remoteHost, remoteSafety := a.projectTabIndexCodingMetadata(projectPath)
-	index, err := persist.LoadIndex()
-	if err != nil {
-		log.Printf("[CreateProjectTabSession] LoadIndex failed: %v", err)
-		index = &TabIndex{Tabs: []TabIndexEntry{}}
-	}
-
-	// Dedup: don't add if tabID already in index. Un-archive if previously closed.
-	found := false
-	for i, entry := range index.Tabs {
-		if entry.ID == tabID {
-			index.Tabs[i].Title = projectName
-			index.Tabs[i].ProjectPath = projectPath
-			index.Tabs[i].AgentMode = agentMode
-			index.Tabs[i].RemoteHost = remoteHost
-			index.Tabs[i].RemoteSafety = remoteSafety
-			index.Tabs[i].LastActiveAt = now.Unix()
-			index.Tabs[i].Archived = false // Un-archive: tab is being re-opened
-			found = true
-			break
-		}
-	}
-	if !found {
-		index.Tabs = append(index.Tabs, TabIndexEntry{
-			ID:           tabID,
-			Type:         "project",
-			Title:        projectName,
-			ProjectPath:  projectPath,
-			AgentMode:    agentMode,
-			RemoteHost:   remoteHost,
-			RemoteSafety: remoteSafety,
-			LastActiveAt: now.Unix(),
-			Archived:     false,
-		})
-	}
-
-	if err := persist.SaveIndex(index); err != nil {
-		log.Printf("[CreateProjectTabSession] SaveIndex failed: %v", err)
+	if err := persist.UpsertIndexEntry(TabIndexEntry{
+		ID:           tabID,
+		Type:         "project",
+		Title:        projectName,
+		ProjectPath:  projectPath,
+		AgentMode:    agentMode,
+		RemoteHost:   remoteHost,
+		RemoteSafety: remoteSafety,
+		LastActiveAt: now.Unix(),
+		Archived:     false,
+	}); err != nil {
+		log.Printf("[CreateProjectTabSession] UpsertIndexEntry failed: %v", err)
 	}
 
 	// An existing session returned above owns its private override. For this new
@@ -8568,7 +8586,7 @@ func (a *App) CreateProjectTabSession(tabID, projectPath string) string {
 	dropCloudWorkspaceRestoreSnapshot(persist, tabID, projectPath)
 	// Publish the task-provided directory only after it is durable, so the
 	// ProjectDirBar and the first assistant message resolve the same directory.
-	a.bindAssistantTabWorkingDirLocked(tabID, projectSessionOwnerID(projectPath))
+	a.bindAssistantTabWorkingDirWithMetaLocked(tabID, projectSessionOwnerID(projectPath), session)
 
 	return fmt.Sprintf("已打开项目：%s\n%s\n\n请问需要我做什么？", projectName, projectPath)
 }
@@ -8597,29 +8615,9 @@ func (a *App) upsertProjectTabIndexEntry(persist *ProjectTabSessionPersist, tabI
 	if persist == nil || strings.TrimSpace(tabID) == "" || projectPath == "" {
 		return
 	}
-	index, err := persist.LoadIndex()
-	if err != nil {
-		log.Printf("[CreateProjectTabSession] LoadIndex failed: %v", err)
-		index = &TabIndex{Tabs: []TabIndexEntry{}}
-	}
 	projectName := a.projectTabDisplayName(projectPath)
 	agentMode, remoteHost, remoteSafety := a.projectTabIndexCodingMetadata(projectPath)
-	for i, entry := range index.Tabs {
-		if entry.ID == tabID {
-			index.Tabs[i].Title = projectName
-			index.Tabs[i].ProjectPath = projectPath
-			index.Tabs[i].AgentMode = agentMode
-			index.Tabs[i].RemoteHost = remoteHost
-			index.Tabs[i].RemoteSafety = remoteSafety
-			index.Tabs[i].LastActiveAt = now.Unix()
-			index.Tabs[i].Archived = false
-			if err := persist.SaveIndex(index); err != nil {
-				log.Printf("[CreateProjectTabSession] SaveIndex failed: %v", err)
-			}
-			return
-		}
-	}
-	index.Tabs = append(index.Tabs, TabIndexEntry{
+	if err := persist.UpsertIndexEntry(TabIndexEntry{
 		ID:           tabID,
 		Type:         "project",
 		Title:        projectName,
@@ -8629,9 +8627,8 @@ func (a *App) upsertProjectTabIndexEntry(persist *ProjectTabSessionPersist, tabI
 		RemoteSafety: remoteSafety,
 		LastActiveAt: now.Unix(),
 		Archived:     false,
-	})
-	if err := persist.SaveIndex(index); err != nil {
-		log.Printf("[CreateProjectTabSession] SaveIndex failed: %v", err)
+	}); err != nil {
+		log.Printf("[CreateProjectTabSession] UpsertIndexEntry failed: %v", err)
 	}
 }
 
@@ -8956,77 +8953,76 @@ func (a *App) CloseProjectTabSession(tabID string) {
 	a.expertTabSessionOwners.Delete(tabID)
 	// Serialize lifecycle cleanup with SetTabWorkingDir. A late directory-picker
 	// completion must not publish a live owner override after this tab closed.
-	a.tabWorkingDirMu.Lock()
-	defer a.tabWorkingDirMu.Unlock()
-	if a.projectTabDeleting(tabID) {
-		log.Printf("[CloseProjectTabSession] skipped deleting task tab=%s", tabID)
-		a.tabProjectPaths.Delete(tabID)
-		a.tabWorkingDirOverrides.Delete(tabID)
-		return
-	}
-
-	persist := a.ensureProjectTabSessionPersist()
+	// Release the lock before cancelling loops or releasing cloud workspace
+	// mounts (network I/O) so closing task A cannot stall CreateProjectTabSession
+	// for task B.
 	var projectPath string
-	if cached, ok := a.tabProjectPaths.Load(tabID); ok {
-		projectPath, _ = cached.(string)
-	}
-	if a.projectTaskDeleting(projectPath) {
-		log.Printf("[CloseProjectTabSession] skipped deleting task tab=%s project=%q", tabID, projectPath)
-		a.tabProjectPaths.Delete(tabID)
-		a.tabWorkingDirOverrides.Delete(tabID)
-		return
-	}
-
-	// Mark the tab as archived in the index so it won't be restored on startup.
-	index, err := persist.LoadIndex()
-	if err != nil {
-		log.Printf("[CloseProjectTabSession] LoadIndex failed: %v", err)
-	} else if index != nil {
-		found := false
-		deleting := false
-		for i, entry := range index.Tabs {
-			if entry.ID == tabID {
-				found = true
-				if strings.TrimSpace(projectPath) == "" {
-					projectPath = entry.ProjectPath
-				}
-				if a.projectTaskDeleting(projectPath) || a.projectTaskDeleting(entry.ProjectPath) {
-					deleting = true
-					break
-				}
-				index.Tabs[i].LastActiveAt = time.Now().Unix()
-				index.Tabs[i].Archived = true
-				break
-			}
+	var cloudReleasePath string
+	shouldFinish := func() bool {
+		a.tabWorkingDirMu.Lock()
+		defer a.tabWorkingDirMu.Unlock()
+		if a.projectTabDeleting(tabID) {
+			log.Printf("[CloseProjectTabSession] skipped deleting task tab=%s", tabID)
+			a.tabProjectPaths.Delete(tabID)
+			a.tabWorkingDirOverrides.Delete(tabID)
+			return false
 		}
-		if deleting {
-			// The index write would put an archived row back over the delete
-			// that is still removing this task's sessions.
+
+		persist := a.ensureProjectTabSessionPersist()
+		if cached, ok := a.tabProjectPaths.Load(tabID); ok {
+			projectPath, _ = cached.(string)
+		}
+		if a.projectTaskDeleting(projectPath) {
 			log.Printf("[CloseProjectTabSession] skipped deleting task tab=%s project=%q", tabID, projectPath)
 			a.tabProjectPaths.Delete(tabID)
 			a.tabWorkingDirOverrides.Delete(tabID)
-			return
+			return false
 		}
 
-		if err := persist.SaveIndex(index); err != nil {
-			log.Printf("[CloseProjectTabSession] SaveIndex failed: %v", err)
+		// Mark the tab as archived in the index with a single-row UPDATE instead
+		// of rewriting the entire tab_index table.
+		entryPath, found, deleting, err := persist.ArchiveIndexEntryIf(tabID, time.Now().Unix(), func(storedPath string) bool {
+			return !a.projectTaskDeleting(projectPath) && !a.projectTaskDeleting(storedPath)
+		})
+		if err != nil {
+			log.Printf("[CloseProjectTabSession] ArchiveIndexEntryIf failed: %v", err)
+		} else {
+			if strings.TrimSpace(projectPath) == "" {
+				projectPath = entryPath
+			}
+			if deleting {
+				// The index write would put an archived row back over the delete
+				// that is still removing this task's sessions.
+				log.Printf("[CloseProjectTabSession] skipped deleting task tab=%s project=%q", tabID, projectPath)
+				a.tabProjectPaths.Delete(tabID)
+				a.tabWorkingDirOverrides.Delete(tabID)
+				return false
+			}
+			log.Printf("[CloseProjectTabSession] tab=%s archived found=%v project=%q", tabID, found, projectPath)
 		}
-		log.Printf("[CloseProjectTabSession] tab=%s archived found=%v project=%q", tabID, found, projectPath)
+
+		if strings.TrimSpace(projectPath) == "" {
+			if session, err := persist.LoadSessionMeta(tabID); err == nil && session != nil {
+				projectPath = session.ProjectPath
+			} else if err != nil {
+				log.Printf("[CloseProjectTabSession] LoadSessionMeta failed tab=%s err=%v", tabID, err)
+			}
+		}
+
+		a.tabProjectPaths.Delete(tabID)
+		a.tabWorkingDirOverrides.Delete(tabID)
+		if path := normalizeProjectSessionPath(projectPath); path != "" {
+			a.assistantSessionWorkingDirs.Delete(projectSessionOwnerID(path))
+			if id := a.lookupCloudWorkspaceIDForProject(path); id != "" && !a.anotherOpenTabUsesCloudWorkspace(id, path) {
+				cloudReleasePath = path
+			}
+		}
+		return true
+	}()
+	if !shouldFinish {
+		return
 	}
 
-	if strings.TrimSpace(projectPath) == "" {
-		if session, err := persist.LoadSession(tabID); err == nil && session != nil {
-			projectPath = session.ProjectPath
-		} else if err != nil {
-			log.Printf("[CloseProjectTabSession] LoadSession failed tab=%s err=%v", tabID, err)
-		}
-	}
-
-	a.tabProjectPaths.Delete(tabID)
-	a.tabWorkingDirOverrides.Delete(tabID)
-	if strings.TrimSpace(projectPath) != "" {
-		a.assistantSessionWorkingDirs.Delete(projectSessionOwnerID(normalizeProjectSessionPath(projectPath)))
-	}
 	if strings.TrimSpace(projectPath) != "" {
 		// Clean up working directory override — prevents stale overrides from
 		// leaking into future sessions that reuse the same projectPath.
@@ -9038,10 +9034,8 @@ func (a *App) CloseProjectTabSession(tabID string) {
 		}
 	}
 	log.Printf("[CloseProjectTabSession] tab=%s closed project=%q", tabID, projectPath)
-	if path := normalizeProjectSessionPath(projectPath); path != "" {
-		if id := a.lookupCloudWorkspaceIDForProject(path); id != "" && !a.anotherOpenTabUsesCloudWorkspace(id, path) {
-			a.releaseCloudWorkspaceForProjectPath(path)
-		}
+	if cloudReleasePath != "" {
+		a.releaseCloudWorkspaceForProjectPath(cloudReleasePath)
 	}
 }
 
@@ -9350,16 +9344,19 @@ func (a *App) assistantOwnerForTab(tabID string) (ownerID, projectPath string) {
 	// any tab-local cache has been populated in this process. An archived session
 	// is closed, however, and must not accept a late picker completion.
 	persist := a.ensureProjectTabSessionPersist()
-	index, indexErr := persist.LoadIndex()
-	if indexErr != nil || index == nil || !projectTabIndexContainsActiveID(index, tabID) {
+	entry, indexErr := persist.LoadIndexEntry(tabID)
+	if indexErr != nil || entry == nil || entry.Archived {
 		return "", ""
 	}
-	if session, err := persist.LoadSession(tabID); err == nil && session != nil {
-		projectPath = normalizeProjectSessionPath(session.ProjectPath)
-		if projectPath != "" {
-			a.tabProjectPaths.Store(tabID, projectPath)
-			return a.sessionOwnerForProjectPath(projectPath), projectPath
+	projectPath = normalizeProjectSessionPath(entry.ProjectPath)
+	if projectPath == "" {
+		if session, err := persist.LoadSessionMeta(tabID); err == nil && session != nil {
+			projectPath = normalizeProjectSessionPath(session.ProjectPath)
 		}
+	}
+	if projectPath != "" {
+		a.tabProjectPaths.Store(tabID, projectPath)
+		return a.sessionOwnerForProjectPath(projectPath), projectPath
 	}
 	return "", ""
 }
@@ -9388,7 +9385,7 @@ func (a *App) assistantTabWorkingDir(tabID string) string {
 			return normalizeProjectSessionPath(dir)
 		}
 	}
-	session, err := a.ensureProjectTabSessionPersist().LoadSession(tabID)
+	session, err := a.ensureProjectTabSessionPersist().LoadSessionMeta(tabID)
 	if err != nil || session == nil {
 		return ""
 	}
@@ -9407,24 +9404,30 @@ func (a *App) persistAssistantTabWorkingDir(tabID, projectPath, dir string) erro
 		return fmt.Errorf("task is deleting")
 	}
 	persist := a.ensureProjectTabSessionPersist()
-	session, err := persist.LoadSession(tabID)
+	session, err := persist.LoadSessionMeta(tabID)
 	if err != nil {
 		return fmt.Errorf("load tab working directory: %w", err)
-	}
-	if session == nil {
-		session = &TabSessionData{TabID: tabID, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
-		// The shared expert file must stay unbound. A path on that file makes
-		// an empty snapshot look like the paper's newest transcript.
-		if !strings.HasPrefix(tabID, "expert-") {
-			session.ProjectPath = projectPath
-		}
 	}
 	dir = normalizeProjectSessionPath(dir)
 	projectPath = normalizeProjectSessionPath(projectPath)
 	if projectPath != "" && a.projectPathIsLocalCodingWorkbench(projectPath) && isLocalCodingIdentityOrSandbox(projectPath, dir) {
 		dir = ""
 	}
-	session.WorkingDir = dir
+	if session != nil {
+		if a.projectTabDeleting(tabID) || a.projectTaskDeleting(projectPath) || a.projectTaskDeleting(session.ProjectPath) {
+			return fmt.Errorf("task is deleting")
+		}
+		if err := persist.UpdateSessionWorkingDir(tabID, dir); err != nil {
+			return fmt.Errorf("save tab working directory: %w", err)
+		}
+		return nil
+	}
+	session = &TabSessionData{TabID: tabID, CreatedAt: time.Now().UTC().Format(time.RFC3339), WorkingDir: dir}
+	// The shared expert file must stay unbound. A path on that file makes
+	// an empty snapshot look like the paper's newest transcript.
+	if !strings.HasPrefix(tabID, "expert-") {
+		session.ProjectPath = projectPath
+	}
 	if a.projectTabDeleting(tabID) || a.projectTaskDeleting(projectPath) || a.projectTaskDeleting(session.ProjectPath) {
 		return fmt.Errorf("task is deleting")
 	}
@@ -9671,12 +9674,11 @@ func (a *App) clearPersistedTabWorkingDir(tabID string) {
 		return
 	}
 	persist := a.ensureProjectTabSessionPersist()
-	session, err := persist.LoadSession(tabID)
+	session, err := persist.LoadSessionMeta(tabID)
 	if err != nil || session == nil || strings.TrimSpace(session.WorkingDir) == "" {
 		return
 	}
-	session.WorkingDir = ""
-	if err := persist.SaveSession(session); err != nil {
+	if err := persist.UpdateSessionWorkingDir(tabID, ""); err != nil {
 		log.Printf("[expert] clear tab working dir tab=%s: %v", tabID, err)
 	}
 }
@@ -9684,14 +9686,18 @@ func (a *App) clearPersistedTabWorkingDir(tabID string) {
 // bindAssistantTabWorkingDir restores the tab override before a turn starts.
 // It is idempotent and may safely run before every dispatch.
 func (a *App) bindAssistantTabWorkingDir(tabID, ownerID string) {
+	_ = a.bindAssistantTabWorkingDirAndGetOverride(tabID, ownerID)
+}
+
+func (a *App) bindAssistantTabWorkingDirAndGetOverride(tabID, ownerID string) string {
 	tabID = strings.TrimSpace(tabID)
 	ownerID = strings.TrimSpace(ownerID)
 	if tabID == "" || ownerID == "" {
-		return
+		return ""
 	}
 	a.tabWorkingDirMu.Lock()
 	defer a.tabWorkingDirMu.Unlock()
-	a.bindAssistantTabWorkingDirLocked(tabID, ownerID)
+	return a.bindAssistantTabWorkingDirWithMetaLocked(tabID, ownerID, nil)
 }
 
 // rewriteCodingSessionCacheLocked stores the coding task's working_dir tag
@@ -9708,18 +9714,17 @@ func (a *App) rewriteCodingSessionCacheLocked(tabID, dir string) {
 		return
 	}
 	persist := a.ensureProjectTabSessionPersist()
-	session, err := persist.LoadSession(tabID)
+	session, err := persist.LoadSessionMeta(tabID)
 	if err != nil || session == nil {
 		if err != nil {
-			log.Printf("[bindAssistantTabWorkingDir] load session tab=%s err=%v", tabID, err)
+			log.Printf("[bindAssistantTabWorkingDir] load session meta tab=%s err=%v", tabID, err)
 		}
 		return
 	}
 	if normalizeProjectSessionPath(session.WorkingDir) == dir {
 		return
 	}
-	session.WorkingDir = dir
-	if err := persist.SaveSession(session); err != nil {
+	if err := persist.UpdateSessionWorkingDir(tabID, dir); err != nil {
 		log.Printf("[bindAssistantTabWorkingDir] repair session tab=%s dir=%q err=%v", tabID, dir, err)
 	}
 }
@@ -9727,17 +9732,36 @@ func (a *App) rewriteCodingSessionCacheLocked(tabID, dir string) {
 // bindAssistantTabWorkingDirLocked is bindAssistantTabWorkingDir's internal
 // form for callers that already hold tabWorkingDirMu.
 func (a *App) bindAssistantTabWorkingDirLocked(tabID, ownerID string) {
+	_ = a.bindAssistantTabWorkingDirWithMetaLocked(tabID, ownerID, nil)
+}
+
+func (a *App) bindAssistantTabWorkingDirWithMetaLocked(tabID, ownerID string, loadedMeta *TabSessionData) string {
 	if a.projectTabDeleting(tabID) {
-		return
+		return ""
 	}
-	dir := a.assistantTabWorkingDir(tabID)
+	var dir string
+	if loadedMeta != nil {
+		if value, ok := a.tabWorkingDirOverrides.Load(tabID); ok {
+			if cached, ok := value.(string); ok {
+				dir = normalizeProjectSessionPath(cached)
+			}
+		} else {
+			metaDir := normalizeProjectSessionPath(loadedMeta.WorkingDir)
+			metaProjectPath := normalizeProjectSessionPath(loadedMeta.ProjectPath)
+			if metaProjectPath == "" || !a.projectPathIsLocalCodingWorkbench(metaProjectPath) || !isLocalCodingIdentityOrSandbox(metaProjectPath, metaDir) {
+				dir = metaDir
+			}
+		}
+	} else {
+		dir = a.assistantTabWorkingDir(tabID)
+	}
 	projectPath := projectPathFromSessionOwnerID(ownerID)
 	if a.projectTaskDeleting(projectPath) {
-		return
+		return ""
 	}
 	if cached, ok := a.tabProjectPaths.Load(tabID); ok {
 		if path, _ := cached.(string); a.projectTaskDeleting(path) {
-			return
+			return ""
 		}
 	}
 	if cloudDir := a.cloudWorkspaceExecutionDir(projectPath); cloudDir != "" {
@@ -9754,16 +9778,19 @@ func (a *App) bindAssistantTabWorkingDirLocked(tabID, ownerID string) {
 	if expertIDFromUserID(ownerID) == "" {
 		if tagged := a.codingTaskTaggedWorkRoot(projectPath); tagged != "" {
 			dir = tagged
-			a.rewriteCodingSessionCacheLocked(tabID, tagged)
+			if loadedMeta == nil || normalizeProjectSessionPath(loadedMeta.WorkingDir) != tagged {
+				a.rewriteCodingSessionCacheLocked(tabID, tagged)
+			}
 		}
 	}
 	if dir != "" {
 		a.tabWorkingDirOverrides.Store(tabID, dir)
 		a.assistantSessionWorkingDirs.Store(ownerID, dir)
-		return
+		return dir
 	}
 	// No override means dynamic inheritance, so never leave a stale owner value.
 	a.assistantSessionWorkingDirs.Delete(ownerID)
+	return ""
 }
 
 // syncActiveWorkflowWorkingDir updates the ProjectPath of an active workflow for
@@ -9939,9 +9966,9 @@ func (a *App) GetTabWorkingDir(tabID string) map[string]interface{} {
 					isDefault = true
 				}
 			} else {
-				a.bindAssistantTabWorkingDir(tabID, ownerID)
+				boundDir := a.bindAssistantTabWorkingDirAndGetOverride(tabID, ownerID)
 				dir = a.EffectiveWorkingDirForOwner(ownerID)
-				isDefault = a.assistantTabWorkingDir(tabID) == ""
+				isDefault = boundDir == ""
 			}
 		}
 	}
@@ -10172,21 +10199,15 @@ func (a *App) resolveProjectPathForTab(tabID, projectPathHint string) string {
 
 	if projectPath == "" {
 		persist := a.ensureProjectTabSessionPersist()
-		session, err := persist.LoadSession(tabID)
+		session, err := persist.LoadSessionMeta(tabID)
 		if err == nil && session != nil {
 			projectPath = normalizeProjectSessionPath(session.ProjectPath)
 		}
 
 		if projectPath == "" {
-			// Fallback: look up from index.
-			index, err := persist.LoadIndex()
-			if err == nil && index != nil {
-				for _, entry := range index.Tabs {
-					if entry.ID == tabID {
-						projectPath = normalizeProjectSessionPath(entry.ProjectPath)
-						break
-					}
-				}
+			// Fallback: look up single row from index.
+			if entry, err := persist.LoadIndexEntry(tabID); err == nil && entry != nil {
+				projectPath = normalizeProjectSessionPath(entry.ProjectPath)
 			}
 		}
 

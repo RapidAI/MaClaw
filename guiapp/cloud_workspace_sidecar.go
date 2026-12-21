@@ -528,6 +528,25 @@ func loadCloudWorkspaceRestoreSnapshot(persist *ProjectTabSessionPersist, projec
 	return snap
 }
 
+func hasCloudWorkspaceSessionSnapshot(persist *ProjectTabSessionPersist, projectPath, exceptTabID string) bool {
+	projectPath = normalizeProjectSessionPath(projectPath)
+	if projectPath == "" {
+		return false
+	}
+	if peekCloudWorkspacePendingSession(projectPath) != nil {
+		return true
+	}
+	if persist == nil {
+		return false
+	}
+	restoreID := cloudWorkspaceRestoreSessionTabID(projectPath)
+	if restoreID == "" || restoreID == exceptTabID {
+		return false
+	}
+	exists, err := persist.SessionExists(restoreID)
+	return err == nil && exists
+}
+
 // adoptCloudWorkspaceSessionSnapshot copies sidecar/pending history into the UI tab.
 func adoptCloudWorkspaceSessionSnapshot(persist *ProjectTabSessionPersist, session *TabSessionData, projectPath string) bool {
 	if session == nil {
@@ -552,6 +571,11 @@ func dropCloudWorkspaceRestoreSnapshot(persist *ProjectTabSessionPersist, tabID,
 	}
 	restoreID := cloudWorkspaceRestoreSessionTabID(projectPath)
 	if restoreID == "" || restoreID == tabID {
+		return
+	}
+	// Fast path: avoid a 6-table SQLite write transaction + disk os.Remove on
+	// every local task open when no restore snapshot row exists.
+	if exists, err := persist.SessionExists(restoreID); err != nil || !exists {
 		return
 	}
 	_ = persist.DeleteSession(restoreID)

@@ -150,6 +150,42 @@ func (p *ProjectTabSessionPersist) SaveIndex(index *TabIndex) error {
 	return p.saveIndexDB(index)
 }
 
+// LoadIndexEntry reads a single tab_index row by id without scanning the whole
+// table. Returns nil (not an error) if no row exists.
+func (p *ProjectTabSessionPersist) LoadIndexEntry(tabID string) (*TabIndexEntry, error) {
+	tabID = strings.TrimSpace(tabID)
+	if p == nil || tabID == "" {
+		return nil, nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.loadIndexEntryDB(tabID)
+}
+
+// UpsertIndexEntry inserts or updates a single tab_index row without rewriting
+// the entire table.
+func (p *ProjectTabSessionPersist) UpsertIndexEntry(entry TabIndexEntry) error {
+	if p == nil || strings.TrimSpace(entry.ID) == "" {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.upsertIndexEntryDB(entry)
+}
+
+// ArchiveIndexEntryIf marks a single tab_index row as archived without
+// rewriting the entire table when allow(projectPath) returns true.
+// Returns the stored project_path, whether the row existed, and whether allow skipped it.
+func (p *ProjectTabSessionPersist) ArchiveIndexEntryIf(tabID string, lastActiveAt int64, allow func(projectPath string) bool) (string, bool, bool, error) {
+	tabID = strings.TrimSpace(tabID)
+	if p == nil || tabID == "" {
+		return "", false, false, nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.archiveIndexEntryIfDB(tabID, lastActiveAt, allow)
+}
+
 // ---------------------------------------------------------------------------
 // Session operations
 // ---------------------------------------------------------------------------
@@ -165,6 +201,53 @@ func (p *ProjectTabSessionPersist) LoadSession(tabID string) (*TabSessionData, e
 		p.mu.RUnlock()
 	}()
 	return p.loadSessionDB(tabID)
+}
+
+// LoadSessionMeta reads a single tab's session metadata without loading or
+// reconstructing its conversation messages. Returns nil if the session does
+// not exist.
+func (p *ProjectTabSessionPersist) LoadSessionMeta(tabID string) (*TabSessionData, error) {
+	tabID = strings.TrimSpace(tabID)
+	if p == nil || tabID == "" {
+		return nil, nil
+	}
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
+	return p.loadSessionMetaDB(tabID)
+}
+
+// SessionExists reports whether a session row exists in tab_sessions without
+// loading or decoding its conversation.
+func (p *ProjectTabSessionPersist) SessionExists(tabID string) (bool, error) {
+	tabID = strings.TrimSpace(tabID)
+	if p == nil || tabID == "" {
+		return false, nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.sessionExistsDB(tabID)
+}
+
+// UpdateSessionWorkingDir updates only working_dir and activity timestamps for
+// an existing tab session without rewriting its conversation rows.
+func (p *ProjectTabSessionPersist) UpdateSessionWorkingDir(tabID, workingDir string) error {
+	tabID = strings.TrimSpace(tabID)
+	if p == nil || tabID == "" {
+		return fmt.Errorf("update session working dir: tab_id is required")
+	}
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
+	return p.updateSessionWorkingDirDB(tabID, workingDir, time.Now())
 }
 
 func parseSessionLastActiveAt(value string) (time.Time, bool) {
@@ -563,6 +646,22 @@ func (p *ProjectTabSessionPersist) LoadConversationViewArchive(tabID string) ([]
 		p.mu.RUnlock()
 	}()
 	return p.loadConversationArchiveDB(tabID)
+}
+
+// LoadConversationViewArchiveMessage reads a single archived message by id
+// using indexed SQLite lookup without reconstructing the full archive.
+func (p *ProjectTabSessionPersist) LoadConversationViewArchiveMessage(tabID, id string) (map[string]interface{}, error) {
+	if p == nil {
+		return nil, nil
+	}
+	p.mu.RLock()
+	tabLock := p.sessionTabLock(tabID)
+	tabLock.Lock()
+	defer func() {
+		tabLock.Unlock()
+		p.mu.RUnlock()
+	}()
+	return p.loadConversationArchiveMessageDB(tabID, id)
 }
 
 // SaveConversationViewArchive writes earlier turns. An empty slice removes them.
