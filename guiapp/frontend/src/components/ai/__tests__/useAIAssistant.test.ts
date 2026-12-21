@@ -4143,6 +4143,93 @@ describe('useAIAssistant property tests', () => {
         }
     });
 
+    it('re-arms the activity timeout while the backend still runs the turn', async () => {
+        // The watchdog fires on DELIVERY silence, not on backend death. While
+        // the loop is live the round must stay open (the 2026-12-21 report:
+        // a two-hour coding loop under the error bubble).
+        let backendAlive = true;
+        const originalGo = (window as any).go;
+        (window as any).go = {
+            main: {
+                App: {
+                    IsAIAssistantSessionTurnActive: () => backendAlive,
+                },
+            },
+        };
+        vi.useFakeTimers();
+        try {
+            const { result } = renderAssistantHook({ activeSessionKey: 'desktop-user:D:/work/bird2' });
+
+            await act(async () => {
+                emitRuntimeEvent('ai-assistant-foreground-round-started', {
+                    request_id: 'wb-live-1', text: '', session_key: 'desktop-user:D:/work/bird2', display_text: 'workbench wave',
+                });
+            });
+
+            // Far past one window: the fire probes the backend, gets "alive",
+            // and re-arms instead of killing.
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(1_800_001);
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+            expect(result.current.sending).toBe(true);
+            expect(messageContents(result.current.messages).join('\n')).not.toContain('请求超时');
+
+            // The re-armed window keeps guarding: a second silent window also
+            // re-arms while the turn stays live.
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(1_800_001);
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+            expect(result.current.sending).toBe(true);
+            expect(messageContents(result.current.messages).join('\n')).not.toContain('请求超时');
+
+            // The backend turn really ends; the next lapsed window kills.
+            backendAlive = false;
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(1_800_001);
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+            expect(result.current.sending).toBe(false);
+            expect(messageContents(result.current.messages).join('\n')).toContain('1800秒无响应');
+        } finally {
+            (window as any).go = originalGo;
+            vi.useRealTimers();
+        }
+    });
+
+    it('kills the round without re-arming when the backend reports no live turn', async () => {
+        const originalGo = (window as any).go;
+        (window as any).go = {
+            main: {
+                App: {
+                    IsAIAssistantSessionTurnActive: () => false,
+                },
+            },
+        };
+        vi.useFakeTimers();
+        try {
+            const { result } = renderAssistantHook({ activeSessionKey: 'desktop-user:D:/work/bird2' });
+
+            await act(async () => {
+                emitRuntimeEvent('ai-assistant-foreground-round-started', {
+                    request_id: 'wb-dead-1', text: '', session_key: 'desktop-user:D:/work/bird2', display_text: 'workbench wave',
+                });
+                await vi.advanceTimersByTimeAsync(1_800_001);
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+            expect(result.current.sending).toBe(false);
+            expect(messageContents(result.current.messages).join('\n')).toContain('1800秒无响应');
+        } finally {
+            (window as any).go = originalGo;
+            vi.useRealTimers();
+        }
+    });
+
     it('does not let a stale request heartbeat reset the active foreground timeout', async () => {
         await expectProgressPayloadTimeoutBehavior(
             { request_id: 'stale-request', session_key: 'desktop-user', text: '__heartbeat__' },

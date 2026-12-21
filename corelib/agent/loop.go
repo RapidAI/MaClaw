@@ -114,6 +114,14 @@ type IterationBudgetExtender interface {
 	ExtendIterationBudget(usedIterations, toolCalls int) int
 }
 
+// IterationExtensionGuidanceSource lets a host attach a one-shot user-lane
+// note to the wave it just granted. The note lands as the last message
+// before the next model call, so the model reads the directive while it
+// still has the fresh budget to act on it. Returning "" adds nothing.
+type IterationExtensionGuidanceSource interface {
+	IterationExtensionGuidance() string
+}
+
 // TurnIterationCeilingSource lets a host replace this turn's iteration
 // ceiling. The value is the ceiling itself, not another wave to add.
 // iteration is how many rounds this loop has already started. ok is false
@@ -2245,6 +2253,19 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				break
 			}
 			maxIter += extra
+			// A conditional extension carries its own directive: the host
+			// granted this wave for a reason it wants the model to act on
+			// (e.g. a wrap-up after a mutation-stalled run). One user-lane
+			// message is the same transport the drift and failure notes use.
+			if g, ok := cb.(IterationExtensionGuidanceSource); ok {
+				if note := strings.TrimSpace(g.IterationExtensionGuidance()); note != "" {
+					conversation = append(conversation, map[string]interface{}{
+						"role":    "user",
+						"content": note,
+					})
+					historyDelta = append(historyDelta, HostUserEntry(note))
+				}
+			}
 		}
 		// A group room that still has no action=say gets that call on the
 		// last model step. Earlier steps stay unrestricted. The ending

@@ -2293,6 +2293,48 @@ func (a *App) IsAIAssistantReady() bool {
 	return hubClient.imHandler != nil && a.interactionInfraReady()
 }
 
+// IsAIAssistantSessionTurnActive reports whether the backend still runs a
+// live agent loop for the session. The frontend's response-activity watchdog
+// calls it before declaring its no-response error: the watchdog fires only
+// when no stream event reached the panel, and a silent window does not mean
+// a dead turn — a starved renderer or a stalled event bridge produces the
+// same silence while the loop keeps working (the 2026-12-21 report showed a
+// coding loop iterating for two hours under the error bubble). Fail-closed
+// to "not active": a session this handler never saw cannot keep a round
+// open, so the watchdog behaves exactly as before.
+func (a *App) IsAIAssistantSessionTurnActive(sessionKey string) bool {
+	if a == nil {
+		return false
+	}
+	var handler *IMMessageHandler
+	if hubClient := a.hubClient(); hubClient != nil && hubClient.imHandler != nil {
+		handler = hubClient.imHandler
+	} else {
+		handler = a.imHandler
+	}
+	if handler == nil {
+		return false
+	}
+	userID := strings.TrimSpace(sessionKey)
+	if userID == "" {
+		return false
+	}
+	if handler.hasActiveLoopForUser(userID) {
+		return true
+	}
+	// The panel stores normalized keys (forward slashes); task owners arrive
+	// as Windows paths. A missed raw lookup retries the other separator
+	// before giving up — the registry keys by whichever form the turn was
+	// registered under, and the probe must not depend on who normalized.
+	if swapped := strings.ReplaceAll(userID, "/", "\\"); swapped != userID {
+		return handler.hasActiveLoopForUser(swapped)
+	}
+	if swapped := strings.ReplaceAll(userID, "\\", "/"); swapped != userID {
+		return handler.hasActiveLoopForUser(swapped)
+	}
+	return false
+}
+
 // GetAIAssistantInitStatus returns a human-readable initialization status
 // string for the frontend to display during startup.
 func (a *App) GetAIAssistantInitStatus() string {

@@ -4365,6 +4365,23 @@ function matchesActiveProgressRequest(round: ActiveRound, event: AIAssistantStre
     return !!event.request_id && event.request_id === round.requestId;
 }
 
+/** Ask the backend whether a live agent loop still runs for the session.
+ * null = probe unavailable (older backend) or the call failed: the caller
+ * falls back to the pre-probe behavior instead of trusting a guess. */
+function probeBackendTurnActive(sessionKey: string | undefined): Promise<boolean | null> {
+    const probe = typeof window !== "undefined"
+        ? (window as any)?.go?.main?.App?.IsAIAssistantSessionTurnActive
+        : undefined;
+    if (typeof probe !== "function") return Promise.resolve(null);
+    try {
+        return Promise.resolve(probe(sessionKey || 'desktop-user'))
+            .then(value => typeof value === 'boolean' ? value : null)
+            .catch(() => null);
+    } catch {
+        return Promise.resolve(null);
+    }
+}
+
 function matchesActiveProgressActivity(round: ActiveRound, event: AIAssistantStreamEvent, activeSessionKey: string): boolean {
     if (matchesActiveProgressRequest(round, event)) return true;
     if (event.request_id) return false;
@@ -5993,12 +6010,42 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             if (currentRound.phase === 'streaming') return;
             const activeRequestId = currentRound.requestId || round.requestId;
             if (pendingTasksByRequestRef.current.has(activeRequestId)) return;
-            responseTimeoutControllersByRequestRef.current.delete(round.requestId);
-            setMessages(prev => replaceRoundWithError(prev, round.assistantMessageId, activeRequestId,
-                `请求超时（${activityTimeoutSec}秒无响应），请重试。`, true));
-            clearTransientProgress(currentRound.sessionKey || 'desktop-user');
-            if (activeRoundRef.current.requestId === activeRequestId) resetActiveRound(round.generation);
-            else forgetInFlightRound(activeRequestId);
+            // The window lapsed without a single matching event — but silence
+            // here means "nothing reached this panel", not "the turn died".
+            // A starved renderer or a wedged event bridge drops every token,
+            // progress, and heartbeat while the backend keeps iterating (the
+            // 2026-12-21 report: a two-hour coding loop under the error
+            // bubble). Ask the backend whether the loop is still live and
+            // only a confirmed-dead turn (or an unavailable probe) kills.
+            void probeBackendTurnActive(currentRound.sessionKey || round.sessionKey).then(active => {
+                if (responseTimeoutControllersByRequestRef.current.get(round.requestId) !== controller) return;
+                // The probe is async: events may have arrived, or the round
+                // may have settled, while it was in flight. Re-read the round
+                // and apply the same guards the synchronous fire applied.
+                const nowRound = activeRoundRef.current.requestId === round.requestId
+                    ? activeRoundRef.current
+                    : inFlightRoundsByRequestRef.current.get(round.requestId);
+                if (!nowRound || nowRound.generation !== round.generation) return;
+                if (nowRound.phase === 'idle' || nowRound.phase === 'streaming') return;
+                const activeRequestId = nowRound.requestId || round.requestId;
+                if (pendingTasksByRequestRef.current.has(activeRequestId)) return;
+                if (active === true) {
+                    logAIPanelDiagnostic({
+                        ev: "watchdog-live-rearm",
+                        request_id: activeRequestId,
+                        session_key: nowRound.sessionKey || round.sessionKey || '',
+                        timeout_sec: activityTimeoutSec,
+                    });
+                    controller.reset();
+                    return;
+                }
+                responseTimeoutControllersByRequestRef.current.delete(round.requestId);
+                setMessages(prev => replaceRoundWithError(prev, round.assistantMessageId, activeRequestId,
+                    `请求超时（${activityTimeoutSec}秒无响应），请重试。`, true));
+                clearTransientProgress(nowRound.sessionKey || 'desktop-user');
+                if (activeRoundRef.current.requestId === activeRequestId) resetActiveRound(round.generation);
+                else forgetInFlightRound(activeRequestId);
+            });
         };
 
         const resetController = () => {

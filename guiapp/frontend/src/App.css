@@ -29326,6 +29326,25 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
 .caps-process-summary-time { flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .caps-process-summary-chevron { display: inline-flex; flex: 0 0 auto; align-self: center; margin-left: 2px; color: var(--theme-text-muted, #5b6b80); transform: rotate(90deg); }
 .caps-process-summary[aria-expanded="false"] .caps-process-summary-chevron { transform: none; }
+/* The painted-round window's elision row. A long trail keeps its full
+   history in state but paints only the newest rounds; this row names the
+   folded count and expands the rest on click. It reads like the trail's
+   other quiet chrome, not like a call to action. */
+.caps-process-earlier {
+    display: block;
+    width: 100%;
+    margin: 2px 0;
+    padding: 3px 2px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--theme-text-muted, #5b6b80);
+    font-size: 12px;
+    line-height: 1.6;
+    text-align: left;
+    cursor: pointer;
+}
+.caps-process-earlier:hover { background: color-mix(in srgb, var(--theme-text-primary, #24364e) 5%, transparent); color: var(--theme-text-primary, #24364e); }
 /* One model round of a coding trail: the purpose line the model wrote, one
    aggregate line with the round's counts, and the rows behind it. The round
    replaces the flat list of tool calls: the reader sees what the round did

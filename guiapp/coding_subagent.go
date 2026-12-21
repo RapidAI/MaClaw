@@ -1398,6 +1398,24 @@ type codingSubAgentCallbacks struct {
 	// A later read of the parent loop can raise it. It cannot shrink the task
 	// when the next message restores a smaller limit.
 	iterationWaveSize int
+	// mutationEventCount advances on every host-observed workspace write
+	// (trackFile / trackCreatedFile). It is the watermark the wave gate in
+	// ExtendIterationBudget compares across budget boundaries; the event
+	// sequence numbers already used for diff audit are per-lane and not
+	// comparable across read-only stretches.
+	mutationEventCount uint64
+	// waveMutationWatermark is mutationEventCount at the last budget boundary
+	// (loop start or a granted extension). A boundary crossed with the
+	// watermark unchanged means the whole wave wrote nothing.
+	waveMutationWatermark uint64
+	// wrapUpWaveGranted fences the one-shot mutation-stall wrap-up wave. The
+	// first stalled boundary converts the refill into a small directive-carrying
+	// wave; the next stalled boundary refuses the refill outright, so a model
+	// that ignores the wrap-up directive cannot re-enter the same spin.
+	wrapUpWaveGranted bool
+	// pendingExtensionGuidance holds the wrap-up directive until the loop asks
+	// for it right after granting the wave (IterationExtensionGuidanceSource).
+	pendingExtensionGuidance string
 
 	// cachedSystemPrompt is built once per task to avoid repeated knowledge and
 	// dynamic-tool prompt assembly on every LLM turn.
@@ -2023,6 +2041,14 @@ func (c *codingSubAgentCallbacks) GetMaxIterations() int {
 // job that already spent its own cap stop. Repeated unique commands do not
 // by themselves end the turn; cancel, an explicit stop, and a compaction
 // that can no longer shrink the prompt do.
+//
+// An implementation task whose whole wave wrote nothing is the one refill
+// this gate refuses: rotating read-only commands (git status / rg /
+// read_file variants) succeed on every call, so the loop's failure-driven
+// breakers never see them, and unbounded refills turned one such run into
+// 1,600+ iterations of pure exploration. The first stalled boundary is
+// converted into a small wrap-up wave that carries a directive to change
+// something now or report; the next stalled boundary gets nothing.
 func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 	if c == nil || c.subagent == nil || toolCalls <= 0 {
 		return 0
@@ -2045,13 +2071,112 @@ func (c *codingSubAgentCallbacks) ExtendIterationBudget(used, toolCalls int) int
 	if c.repoMaintIterationCapped() {
 		return 0
 	}
+	// The refill size is settled before the stall gate consumes anything: a
+	// host that cannot grant a wave must not spend the one-shot wrap-up.
 	extra := c.GetMaxIterations()
 	if extra <= 0 {
 		return 0
 	}
+	stalled, wrapUp := c.mutationStalledWave()
+	if stalled {
+		if !wrapUp {
+			log.Printf("[coding-subagent] wave refused: no workspace mutation in %d iterations and the wrap-up wave was already spent (wave %d)", used, c.iterationExtensions+1)
+			return 0
+		}
+		log.Printf("[coding-subagent] wave %d produced no workspace mutation in %d iterations; granting one wrap-up wave with a change-or-report directive", c.iterationExtensions+1, used)
+		c.mu.Lock()
+		c.wrapUpWaveGranted = true
+		c.pendingExtensionGuidance = codingSubAgentWrapUpDirective(used)
+		c.mu.Unlock()
+		// The wrap-up wave only needs room to make one minimal change or to
+		// write the final report, not another full run.
+		extra = codingSubAgentWrapUpWaveIterations
+	} else {
+		c.noteWaveMutated()
+	}
 	c.iterationExtensions++
 	log.Printf("[coding-subagent] iteration budget spent after %d iterations; same task continues with %d more (wave %d)", used, extra, c.iterationExtensions)
 	return extra
+}
+
+// codingSubAgentWrapUpWaveIterations is the budget a mutation-stalled task
+// gets for its one directive-carrying wrap-up wave. Enough for one minimal
+// change plus its verification, or the closing report.
+const codingSubAgentWrapUpWaveIterations = 8
+
+// codingSubAgentWrapUpDirective is the user-lane note that rides the wrap-up
+// wave. It names the measured fact (iterations with no write) and the two
+// acceptable exits, so the model cannot read the refill as permission to
+// keep exploring.
+func codingSubAgentWrapUpDirective(usedIterations int) string {
+	return fmt.Sprintf("[系统] 已连续 %d 次迭代只做了读取/搜索，没有修改任何文件。立即停止继续探查：如果任务需要改动，现在就做最小修改并验证；如果确认无法推进，直接输出最终说明（已核实的事实、遇到的卡点、需要用户决定的事项）。不要再发起新的探索性调用。", usedIterations)
+}
+
+// codingTaskGateExpectsMutation reports whether the task contract expects
+// workspace writes, so a mutation-free wave reads as a stall. Verify joins
+// explore and review on the exempt side: a verification step legitimately
+// finishes without touching a file. A nil task carries no contract to judge,
+// and an empty kind is the legacy implement posture.
+func codingTaskGateExpectsMutation(task *TaskItem) bool {
+	if task == nil {
+		return false
+	}
+	switch v2.NormalizeTaskKind(task.Kind) {
+	case "", v2.TaskKindImplement:
+		return true
+	}
+	return false
+}
+
+// mutationStalledWave reports whether the wave that just ended wrote nothing,
+// and whether the one-shot wrap-up wave is still available. Only tasks whose
+// contract expects a change are judged; explore, verify, and review steps
+// legitimately finish without touching a file, a nil task carries no
+// contract to judge, and nested children keep their documented
+// small-budget-without-wave-bound contract (their explorer role is what the
+// old wave bound hurt). The watermark starts at the loop's first extension,
+// so a first wave of pure groundwork is already judged — an implementation
+// task that reads for a full wave without one write is the spin this gate
+// exists to stop.
+func (c *codingSubAgentCallbacks) mutationStalledWave() (stalled, wrapUp bool) {
+	if c == nil {
+		return false, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.subagent != nil && c.subagent.nestDepth > 0 {
+		return false, false
+	}
+	if !codingTaskGateExpectsMutation(c.task) {
+		return false, false
+	}
+	stalled = c.mutationEventCount == c.waveMutationWatermark
+	return stalled, stalled && !c.wrapUpWaveGranted
+}
+
+// noteWaveMutated advances the watermark after a wave that wrote something,
+// so the next boundary judges only the work done since this one.
+func (c *codingSubAgentCallbacks) noteWaveMutated() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.waveMutationWatermark = c.mutationEventCount
+}
+
+// IterationExtensionGuidance hands the loop the wrap-up directive right after
+// the stalled wave's refill was granted. One-shot: the note is consumed on
+// the first read, so a later unrelated refill carries no stale directive.
+func (c *codingSubAgentCallbacks) IterationExtensionGuidance() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	note := c.pendingExtensionGuidance
+	c.pendingExtensionGuidance = ""
+	c.mu.Unlock()
+	return strings.TrimSpace(note)
 }
 
 // codingResponseLanguage resolves the interface language for the coding
@@ -6357,6 +6482,7 @@ func (c *codingSubAgentCallbacks) trackFile(path string) {
 		c.firstEditSeq = seq
 	}
 	c.lastEditSeq = seq
+	c.mutationEventCount++
 	count := len(c.filesModified)
 	c.mu.Unlock()
 	c.emitDiffUpdatedEvent(displayPath, count)
@@ -6377,6 +6503,7 @@ func (c *codingSubAgentCallbacks) trackCreatedFile(path string) {
 		}
 		c.filesWrittenCanonical[canonicalKey] = true
 	}
+	c.mutationEventCount++
 }
 
 func (c *codingSubAgentCallbacks) noteObservedFileSymbols(path, source string) {

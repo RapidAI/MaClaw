@@ -563,4 +563,67 @@ describe("coding round order", () => {
         expect(thoughts).toHaveLength(1);
         expect(thoughts[0].textContent || "").toContain("压缩后重新开始思考");
     });
+
+    it("paints a bounded window of rounds and expands the rest on demand", () => {
+        // A long turn makes one round per model call; painting all of them
+        // put ~70k DOM nodes under one bubble and starved the main thread
+        // (the 2026-12-21 report). The window paints the newest rounds and
+        // one elision row names the folded rest.
+        const items = Array.from({ length: 30 }, (_, i) => (
+            row(`run-${i + 1}`, event({
+                event: "tool_finished",
+                detail: "bash",
+                outcome: "success",
+                command: `cmd ${i + 1}`,
+                round: i + 1,
+            }))
+        ));
+        render(
+            <CodingAgentProcessTimeline
+                items={items}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                goalText="封装 SDK"
+                lastThinkingIndex={-1}
+                live
+            />,
+        );
+
+        expect(screen.getAllByTestId("coding-agent-process-round")).toHaveLength(24);
+        const expand = screen.getByTestId("coding-agent-trail-expand");
+        expect(expand.textContent || "").toContain("6");
+
+        // The newest round is in the window: the live round never folds.
+        const rounds = screen.getAllByTestId("coding-agent-process-round");
+        expect(rounds[rounds.length - 1].textContent || "").toContain("cmd 30");
+
+        fireEvent.click(expand);
+        expect(screen.getAllByTestId("coding-agent-process-round")).toHaveLength(30);
+        expect(screen.queryByTestId("coding-agent-trail-expand")).toBeNull();
+    });
+
+    it("paints every round when the trail fits the window", () => {
+        const items = Array.from({ length: 10 }, (_, i) => (
+            row(`run-${i + 1}`, event({
+                event: "tool_finished",
+                detail: "bash",
+                outcome: "success",
+                command: `cmd ${i + 1}`,
+                round: i + 1,
+            }))
+        ));
+        render(
+            <CodingAgentProcessTimeline
+                items={items}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                goalText="封装 SDK"
+                lastThinkingIndex={-1}
+                live
+            />,
+        );
+
+        expect(screen.getAllByTestId("coding-agent-process-round")).toHaveLength(10);
+        expect(screen.queryByTestId("coding-agent-trail-expand")).toBeNull();
+    });
 });

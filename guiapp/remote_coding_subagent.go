@@ -2587,6 +2587,15 @@ type remoteCodingCallbacks struct {
 	fileReads         []remoteCodingFileAuditEvent
 	fileLineDeltas    map[string]SubAgentFileDiffStat
 	fileLineBaselines map[string]remoteFileLineBaseline
+
+	// Wave-stall gate state, mirroring the local codingSubAgentCallbacks.
+	// waveEditWatermark pairs the edit-event count with its sequence at the
+	// last budget boundary; a boundary crossed with both unchanged means the
+	// whole wave wrote nothing on the remote workspace.
+	waveEditWatermark        int
+	waveEditSeqWatermark     uint64
+	wrapUpWaveGranted        bool
+	pendingExtensionGuidance string
 	// knownExisting records probed paths: true if a read/write proved the file
 	// exists, false if a lookup proved it is absent. A missing key means
 	// unprobed and must not be treated as a new-file exemption.
@@ -2785,6 +2794,14 @@ func (c *remoteCodingCallbacks) GetMaxIterations() int {
 // pain these waves replace. A cancelled child, a cancelled parent loop, and
 // a turn that never called a tool stop. The child context is checked first:
 // a live parent loop must not hide a cancelled child.
+//
+// The same mutation-stall gate as the local callbacks applies to root
+// worker turns (the remote contract surface is the role, not a task kind):
+// rotating remote read-only commands (git status / rg / ssh_read_file
+// variants) succeed on every call, so the loop's failure-driven breakers
+// never see them. The first stalled boundary is converted into a small
+// wrap-up wave that carries a change-or-report directive; the next stalled
+// boundary gets nothing.
 func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 	if c == nil || c.agent == nil || toolCalls <= 0 {
 		return 0
@@ -2795,13 +2812,74 @@ func (c *remoteCodingCallbacks) ExtendIterationBudget(used, toolCalls int) int {
 	if c.agent.loopCtx != nil && c.agent.loopCtx.IsCancelled() {
 		return 0
 	}
+	// The refill size is settled before the stall gate consumes anything: a
+	// host that cannot grant a wave must not spend the one-shot wrap-up.
 	extra := c.GetMaxIterations()
 	if extra <= 0 {
 		return 0
 	}
+	stalled, wrapUp := c.remoteMutationStalledWave()
+	if stalled {
+		if !wrapUp {
+			log.Printf("[remote-coding] wave refused: no workspace mutation in %d iterations and the wrap-up wave was already spent (wave %d)", used, c.iterationExtensions+1)
+			return 0
+		}
+		log.Printf("[remote-coding] wave %d produced no workspace mutation in %d iterations; granting one wrap-up wave with a change-or-report directive", c.iterationExtensions+1, used)
+		c.wrapUpWaveGranted = true
+		c.pendingExtensionGuidance = codingSubAgentWrapUpDirective(used)
+		extra = codingSubAgentWrapUpWaveIterations
+	} else {
+		c.noteRemoteWaveMutated()
+	}
 	c.iterationExtensions++
 	log.Printf("[remote-coding] iteration budget spent after %d iterations; same task continues with %d more (wave %d)", used, extra, c.iterationExtensions)
 	return extra
+}
+
+// remoteMutationStalledWave mirrors codingSubAgentCallbacks.mutationStalledWave
+// for the remote audit ledger: the edit-event count and its sequence are the
+// two numbers a wave of remote writes necessarily moves. Read-only contracts
+// are exempt — explorer and reviewer roles, a read-only inquiry, an
+// operational run, and nested children with their documented bound-free
+// waves.
+func (c *remoteCodingCallbacks) remoteMutationStalledWave() (stalled, wrapUp bool) {
+	if c == nil || c.agent == nil {
+		return false, false
+	}
+	if c.agent.nestDepth > 0 {
+		return false, false
+	}
+	if c.agent.readOnlyInquiry || c.agent.operationalRequest {
+		return false, false
+	}
+	switch c.agent.role {
+	case "", codingRoleWorker:
+	default:
+		return false, false
+	}
+	stalled = len(c.fileEdits) == c.waveEditWatermark && c.lastEditSeq == c.waveEditSeqWatermark
+	return stalled, stalled && !c.wrapUpWaveGranted
+}
+
+// noteRemoteWaveMutated advances the watermark after a wave that wrote
+// something, so the next boundary judges only the work done since this one.
+func (c *remoteCodingCallbacks) noteRemoteWaveMutated() {
+	if c == nil {
+		return
+	}
+	c.waveEditWatermark = len(c.fileEdits)
+	c.waveEditSeqWatermark = c.lastEditSeq
+}
+
+// IterationExtensionGuidance hands the loop the wrap-up directive right after
+// the stalled wave's refill was granted. One-shot, like the local callbacks.
+func (c *remoteCodingCallbacks) IterationExtensionGuidance() string {
+	if c == nil {
+		return ""
+	}
+	note := c.pendingExtensionGuidance
+	c.pendingExtensionGuidance = ""
+	return strings.TrimSpace(note)
 }
 
 func (c *remoteCodingCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) string {

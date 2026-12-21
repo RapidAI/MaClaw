@@ -44,6 +44,17 @@ function rowStartMs(item: CodingAgentTimelineItem | undefined): number {
 }
 
 /**
+ * Rounds a trail paints by default.
+ *
+ * Each round paints a narration block, its thinking block and a summary
+ * line, and a live turn re-renders the whole painted tree on every token
+ * flush. The painted window bounds that tree no matter how many model
+ * rounds the turn runs; older rounds stay in state behind one elision row.
+ * 24 keeps roughly a screenful of recent context above the fold.
+ */
+export const CODING_TRAIL_PAINTED_ROUNDS = 24;
+
+/**
  * How long a thought block lasted: from its first row to the next visible row
  * after its last row (the call or the close that ended the thinking).
  */
@@ -569,6 +580,20 @@ function CodingAgentProcessTimelineImpl({
         () => buildCodingProcessRounds(promotedItems, visibility.hidden, visibility.notes),
         [promotedItems, visibility],
     );
+    // A trail paints its newest rounds only. A long turn produces one round
+    // per model call — a two-hour coding run reached 1,681 of them — and
+    // every round paints its own narration, thinking block and summary line.
+    // Painting all of them put ~70k DOM nodes under one bubble, pushed the
+    // main-thread long tasks past a minute and starved the event bridge that
+    // feeds this trail (the 2026-12-21 report). The window keeps the painted
+    // tree bounded no matter how long the turn runs; the full trail stays in
+    // the message state and one click paints it back.
+    const [trailExpanded, setTrailExpanded] = React.useState(false);
+    const foldedRoundCount = Math.max(0, rounds.length - CODING_TRAIL_PAINTED_ROUNDS);
+    const paintedRounds = React.useMemo(
+        () => (trailExpanded || foldedRoundCount === 0 ? rounds : rounds.slice(foldedRoundCount)),
+        [rounds, trailExpanded, foldedRoundCount],
+    );
     // The reader's own choices: a round they opened stays open, a round
     // they closed stays closed. Their choice outranks the auto-open.
     const [userOpen, setUserOpen] = React.useState<Record<string, boolean>>({});
@@ -586,15 +611,16 @@ function CodingAgentProcessTimelineImpl({
         setAutoOpenKey(lastRoundKey);
     }, [live, lastRoundKey, autoOpenKey]);
     // Which rounds are open, in one map: the reader's choice wins, the
-    // auto-opened round is the fallback.
+    // auto-opened round is the fallback. Fold state only exists for rounds
+    // this render paints.
     const openByKey = React.useMemo(() => {
         const map = new Map<string, boolean>();
-        for (const round of rounds) {
+        for (const round of paintedRounds) {
             const explicit = userOpen[round.key];
             map.set(round.key, explicit !== undefined ? explicit : round.key === autoOpenKey);
         }
         return map;
-    }, [rounds, userOpen, autoOpenKey]);
+    }, [paintedRounds, userOpen, autoOpenKey]);
     const toggleRound = React.useCallback((key: string) => {
         setUserOpen((prev) => {
             const wasOpen = prev[key] ?? (key === autoOpenKey);
@@ -613,16 +639,16 @@ function CodingAgentProcessTimelineImpl({
         const cut = cutAtRune(goal, GOAL_TEXT_MAX);
         return cut.length < goal.length ? cut + "\u2026" : cut;
     }, [goal]);
-    // The thought blocks of every round, built once per change of the
-    // trail: the summary counts them and the render paints them, and both
-    // must name the same rows.
+    // The thought blocks of every painted round, built once per change of
+    // the trail: the summary counts them and the render paints them, and
+    // both must name the same rows.
     const thoughtBlocksByRound = React.useMemo(() => {
         const map = new Map<string, CodingProcessThoughtBlock[]>();
-        for (const round of rounds) {
+        for (const round of paintedRounds) {
             map.set(round.key, codingProcessThoughtBlocks(promotedItems, visibility.hidden, round, lastThinkingIndex));
         }
         return map;
-    }, [rounds, promotedItems, visibility.hidden, lastThinkingIndex]);
+    }, [paintedRounds, promotedItems, visibility.hidden, lastThinkingIndex]);
     // The aggregate line of every round as fragments, counted once per change
     // of the trail instead of once per render: a live turn re-renders on every
     // token flush, and counting the rounds again each time walks the whole
@@ -634,7 +660,7 @@ function CodingAgentProcessTimelineImpl({
         // tool object ("正在调用工具 unknown_mcp"), which the round's own rows
         // cannot spell for an unknown tool.
         const statusPrefix = (liveStatusPrefix || "").trim() || undefined;
-        for (const round of rounds) {
+        for (const round of paintedRounds) {
             const isOpen = openByKey.get(round.key) === true;
             let livePrefix: string | undefined;
             let livePrefixKind: CodingAgentProcessKind | null = null;
@@ -676,8 +702,8 @@ function CodingAgentProcessTimelineImpl({
             ));
         }
         return partsMap;
-    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive, liveStatusPrefix, liveStatusPrefixKind, liveStatusShownElsewhere, lastRoundKey]);
-    const anyOpen = rounds.some((round) => openByKey.get(round.key) === true);
+    }, [paintedRounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive, liveStatusPrefix, liveStatusPrefixKind, liveStatusShownElsewhere, lastRoundKey]);
+    const anyOpen = paintedRounds.some((round) => openByKey.get(round.key) === true);
     return (
         <div data-testid="coding-agent-interleaved-timeline" data-process-open={anyOpen ? "true" : "false"}>
             {goal ? (
@@ -685,7 +711,22 @@ function CodingAgentProcessTimelineImpl({
                     <span className="caps-process-goal-text" title={codingProcessGoalTooltip(goal)}>{goalLine}</span>
                 </div>
             ) : null}
-            {rounds.map((round) => {
+            {foldedRoundCount > 0 && !trailExpanded ? (
+                <button
+                    type="button"
+                    className="caps-process-earlier"
+                    data-testid="coding-agent-trail-expand"
+                    onClick={() => setTrailExpanded(true)}
+                >
+                    {localizeText(
+                        lang,
+                        `Show ${foldedRoundCount} earlier rounds`,
+                        `已折叠较早的 ${foldedRoundCount} 轮 · 点击展开`,
+                        `已摺疊較早的 ${foldedRoundCount} 輪 · 點擊展開`,
+                    )}
+                </button>
+            ) : null}
+            {paintedRounds.map((round) => {
                 const open = openByKey.get(round.key) === true;
                 const roundSummaryParts = summaryParts.get(round.key) || [];
                 const thoughtBlocks = thoughtBlocksByRound.get(round.key) || [];
