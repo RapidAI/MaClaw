@@ -15,7 +15,7 @@ import { publishSharedUnreadCount } from '../useNotifications';
 import { bindRemoteAssistantActions, publishRemoteAssistantSession } from '../../layout/remoteAssistantSession';
 import { EVENT_OPEN_BUBAO_WORKBENCH, EVENT_OPEN_NEW_TASK_WIZARD, EVENT_OPEN_TASK_LAUNCH, EVENT_PROJECT_TASK_ACTIVATE } from '../../../constants/events';
 import { __resetCloudWorkspaceLeaseEnsureForTests } from '../codingTaskMode';
-import { ExportTaskResultFile, GetCodingWorkbenchDirectory, PreviewTaskResultFile, SetAgentVoiceReadback } from '../../../../wailsjs/go/main/App';
+import { ExportTaskResultFile, GetCodingWorkbenchDirectory, GetMaclawLLMProfilePanelState, PreviewTaskResultFile, SetAgentVoiceReadback } from '../../../../wailsjs/go/main/App';
 import { BrowserOpenURL } from '../../../../wailsjs/runtime';
 import { PREVIEW_TASK_RESULT_EVENT } from '../taskResultPreview';
 import { projectSessionKey } from '../aiAssistantPanelSessionUtils';
@@ -229,6 +229,13 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     ShowItemInFolder: showItemInFolderMock,
     CreateTaskUnified: createTaskUnifiedMock,
     GetMaclawLLMProfilePanelState: vi.fn().mockResolvedValue(null),
+    // The composer-mounted cloud model chip touches these bindings through
+    // its own guards; an undefined export on this mock throws on access.
+    GetCloudAgentModelChoice: vi.fn().mockResolvedValue(null),
+    SwitchCloudAgentModel: vi.fn().mockResolvedValue(true),
+    ResetCloudAgentModelChoice: vi.fn().mockResolvedValue(true),
+    ClearCloudAgentCodingModel: vi.fn().mockResolvedValue(true),
+    FetchMaclawLLMProfileModels: vi.fn().mockResolvedValue([]),
     SuggestNewTaskType: vi.fn().mockResolvedValue({ suggested: '', confident: false }),
     SuggestNewTaskExpert: vi.fn().mockResolvedValue({ expertId: '', confident: false }),
     AIAssistantAttachmentPreviewDataURL: vi.fn().mockResolvedValue('data:image/png;base64,THUMB'),
@@ -12697,6 +12704,24 @@ describe('cloud task view in the main panel (local-task parity)', () => {
         expect(screen.queryByTestId('ai-cloud-git-connect')).toBeNull();
         // 没有从布宝那边跳过来时，云端顶栏也不挂归家按钮。
         expect(screen.queryByTestId('bubao-return-btn')).toBeNull();
+    });
+
+    it('mounts the cloud model chip in the composer toolbar, not the header', async () => {
+        const panelStateMock = vi.mocked(GetMaclawLLMProfilePanelState);
+        panelStateMock.mockResolvedValue({
+            providers: [{ id: 'p1', name: 'WorkBuddy 国内版', model: 'hy4flash-free', models: ['hy4flash-free'], is_hub_service: false, supports_vision: false }],
+        } as any);
+        try {
+            renderPanel({ lang: 'zh-Hans', state: { messages: [], sending: false, streaming: false, ready: true } });
+            openCloudView();
+            const chip = await screen.findByTestId('cloud-agent-model-chip');
+            // The chip lives in the composer's toolbar end — the same slot the
+            // local model chip uses — and never back in the header cluster.
+            expect(chip.closest('[data-testid="ai-input-toolbar-end"]')).toBeTruthy();
+            expect(chip.closest('[data-testid="task-execution-actions"]')).toBeNull();
+        } finally {
+            panelStateMock.mockResolvedValue(null);
+        }
     });
 
     it('offers the 布宝 way home on a cloud session the workbench opened', () => {

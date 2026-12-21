@@ -1,9 +1,10 @@
 /**
- * 云端任务页头部的模型切换芯片。一个实例一个选择：切换通过
- * SwitchCloudAgentModel 推到该实例的 srv（下一轮对话生效），并把选择钉进
- * AppConfig.CloudAgentModelPins——钉选过的实例不再被「云端 Agent 默认」
- * 的扇出覆盖。编程实例的菜单分 编码/审查 两级（编码 = coding_implement，
- * 审查 = 主轮模型），会话实例只有一级；两级共享的回退项是「官方模型」。
+ * 云端任务输入区底栏的模型切换芯片（与本地 composer 芯片同一槽位）。
+ * 一个实例一个选择：切换通过 SwitchCloudAgentModel 推到该实例的 srv
+ * （下一轮对话生效），并把选择钉进 AppConfig.CloudAgentModelPins——钉选过
+ * 的实例不再被「云端 Agent 默认」的扇出覆盖。编程实例的菜单分 编码/审查
+ * 两级（编码 = coding_implement，审查 = 主轮模型），会话实例只有一级；
+ * 两级共享的回退项是「官方模型」。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -506,6 +507,10 @@ export function CloudAgentModelSwitcher({ instanceId, cloudKind, lang, theme, ac
 
     return (
         <AssistantQuickModelSwitcher
+            // 每个实例一枚芯片：切换实例时整枚重挂。否则换会话只是外层状态
+            // 重置，内层还挂在屏幕上——开着的菜单突然变成新会话的数据，且旧
+            // 实例「菜单开着就丢弃 staged 选择」的卸载契约永远不触发。
+            key={resolvedInstanceId}
             lang={lang}
             theme={theme}
             active={active}

@@ -159,6 +159,37 @@ describe('CloudAgentModelSwitcher', () => {
         });
     });
 
+    it('remounts per instance: a session switch closes an open menu and reads the new instance', async () => {
+        // The panel keeps one mounted chip while the operator activates other
+        // cloud task tabs; the chip must follow the new instance (keyed
+        // remount), not keep showing the old session's open menu.
+        vi.mocked(GetCloudAgentModelChoice).mockImplementation(async (id: string) => (
+            id === 'cag2'
+                ? sessionChoice({ providerId: 'prov-qw', providerName: 'Qwen', model: 'qwen-coder' })
+                : sessionChoice()
+        ));
+        vi.mocked(GetMaclawLLMProfilePanelState).mockResolvedValue(panelState as any);
+        const { rerender } = render(
+            <CloudAgentModelSwitcher instanceId="cloud-agent:cag1" cloudKind="session" lang="zh" theme={overlayTheme} />,
+        );
+        await waitFor(() => {
+            expect(screen.getByTestId('cloud-agent-model-chip').textContent).toContain('deepseek-v3');
+        });
+        await flushCatalog();
+        fireEvent.click(screen.getByTestId('cloud-agent-model-chip'));
+        await screen.findByTestId('qs-model-menu');
+
+        const chipBefore = screen.getByTestId('cloud-agent-model-chip');
+        rerender(<CloudAgentModelSwitcher instanceId="cloud-agent:cag2" cloudKind="session" lang="zh" theme={overlayTheme} />);
+        await waitFor(() => {
+            expect(screen.getByTestId('cloud-agent-model-chip').textContent).toContain('qwen-coder');
+        });
+        // A keyed remount gives the chip a fresh DOM node and drops the open
+        // menu; reusing the node would mean the old session's popover survived.
+        expect(screen.getByTestId('cloud-agent-model-chip')).not.toBe(chipBefore);
+        expect(screen.queryByTestId('qs-model-menu')).toBeNull();
+    });
+
     it('opens a two-level menu on a coding instance and switches 编码/审查 independently', async () => {
         let choice = codingChoice();
         vi.mocked(GetCloudAgentModelChoice).mockImplementation(async () => choice);
