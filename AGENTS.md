@@ -5978,6 +5978,66 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   the stream's `hello`/`display_state` reports a stopped display
   (`DesktopBotH264Player` `onStopped` → `asleepByBot`), so opening a
   sleeping desktop no longer flashes a black "not running" pane first.
+- **2026-12-21: settled tool turns compact; the archive keeps the full body.**
+  A finished coding turn used to hold its whole live transcript (`content`),
+  the reasoning trail, a 300-item timeline, 40 full tool arguments and inline
+  screenshot bytes in the 500-row hot store forever — megabytes per turn.
+  `assistantHistoryCompaction.ts` retires that: the newest 4 assistant rounds
+  stay fully detailed; every older settled tool turn keeps only its terminal
+  answer (`content` cleared, the answer materialized into `resultText`),
+  a one-line-per-call `toolCalls` list (`detail` truncated to 200 chars) and
+  small metadata; `reasoning`/`codingTimeline`/`pendingCodingThoughts`/
+  `thumbnailBase64`/`imageKey` are dropped and the row is stamped
+  `compactedToolTurn: true`. Runs ONLY at settle points —
+  `finalizeRoundMessage` (the single final-response path) and the panel's
+  tab-switch-away `saveTabState` — never in the token-flush path. Contracts:
+  (a) rows keep id and array position — display indices, `/branch` points and
+  the conversation window cut are position-stable, only the payload shrinks;
+  (b) a row whose transcript has no liftable prose (summary would be empty,
+  `resultText` absent) is left untouched — dropping content would leave a
+  blank bubble; `kind` rows (cards) and `reasoningLive` rows never compact;
+  id-less rows never compact either — the backend folds id-less copies by
+  content (`conversationLooseKey`), so clearing their content would duplicate
+  them on the next merge; a row carrying an OPEN card never compacts
+  (confirmation `''/pending/running`, unfinishedSlot outside
+  completed/resumed/dismissed, recoverableSession, active recordingSession —
+  the same vocabulary `conversationViewStayHot` and the pending-credential
+  latch use), while RESOLVED cards compact with the row — every settled
+  coding turn carries its plan-gate card forever, so blocking on
+  `confirmation` alone would exclude all coding turns;
+  (c) the settle-time `capReasoningForDisplay` in `finalizeRoundMessage`
+  happens AFTER `resolveFinalRoundReasoning` and
+  `appendFinalReasoningToCodingTimeline` consumed the full streamed trail —
+  those compare `startsWith`/`endsWith` against the streamed text, so capping
+  earlier corrupts the merge (and the timeline fragment read is from the
+  original `message.reasoning`, not the capped value); (d)
+  `hasPersistableMessageContent` qualifies `resultText`/`toolCalls`-only rows —
+  a compacted row has no `content`; without that it silently vanishes from
+  persistence and reload loses the turn.
+- **The backend keeps the fuller archived body when a compacted copy is saved
+  over it** (`compactedToolTurn` is the marker both sides read). Desktop:
+  `windowAIAssistantUIStateLocked` swaps the archived payload back into
+  `earlierRecords` (reusing the meta signature, so the row compares SAME and
+  no archive rewrite happens); tab: `finishIncrementalWindow` skips the
+  upsert when the stored payload `storedPayloadFuller` — the compacted copy
+  stays in the hot tail, the archive keeps the transcript. This is the same
+  family as the existing codingTimeline rescue (`mergeConversationSnapshots`
+  and the desktop overlap block restore a lost timeline onto the newer copy) —
+  do NOT "simplify" either side to a plain overwrite: 查看详情 would have
+  nothing to expand. `LoadAIAssistantUIMessageDetail(scope, id)` decodes ONE
+  archived row (desktop: archive meta → position → single-row load; tab:
+  archive store scan). The archive dialog's `loadArchiveRows` filters out ids
+  already in the hot view — that filter is exactly why the per-row binding
+  exists; un-filtering it would duplicate every hot row in the viewer. The UI
+  entry is the 「过程明细已释放，查看归档详情」 button on compacted rows →
+  `AssistantArchivedDetailDialog` rendering the same `ArchiveMessageRow` the
+  earlier-messages viewer uses. Tests:
+  `assistantHistoryCompaction.test.ts`, the compaction cases in
+  `useAIAssistant.test.ts` ("caps a settled turn's reasoning trail…",
+  "retires an older settled tool turn…"),
+  `assistantArchivedDetailDialog.test.tsx`,
+  `TestDesktopArchiveKeepsFullBodyForCompactedRows`,
+  `TestProjectTabArchiveKeepsFullBodyForCompactedRows`.
 
 ## WebView localStorage quota (frontend)
 

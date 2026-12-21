@@ -214,7 +214,7 @@ const archiveRowStyle: CSSProperties = {
 };
 
 /** Read-only row. Assistant text uses the same Markdown pipeline as the live transcript. User text stays pre-wrap. */
-const ArchiveMessageRow = memo(function ArchiveMessageRow({ message, lang, theme: t }: { message: ChatMessage; lang: string; theme: Theme }) {
+export const ArchiveMessageRow = memo(function ArchiveMessageRow({ message, lang, theme: t }: { message: ChatMessage; lang: string; theme: Theme }) {
     const view = useMemo(() => archiveMessageView(message), [message]);
     const screenshot = useMemo(() => archiveScreenshot(message), [message]);
     const savedPaths = useMemo(() => message.role === "assistant" ? assistantSavedPaths(message) : [], [message]);

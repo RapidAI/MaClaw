@@ -155,6 +155,11 @@ func (a *App) windowAIAssistantUIStateLocked(state *AIAssistantUIState, includeD
 			overlapPositions = append(overlapPositions, entry.Position)
 		}
 	}
+	// archivedFullByID holds archive copies that still carry the process
+	// detail a compacted hot row retired. The compacted copy stays in the hot
+	// view; the archive copy stays expandable through LoadAIAssistantUIMessageDetail.
+	archivedFullByID := make(map[string]map[string]interface{})
+	archivedSignatureByID := make(map[string]string)
 	if len(overlapPositions) > 0 {
 		payloads, err := loadAIAssistantUIMessageRowsAtPositions(db, aiAssistantUIArchiveLocation, overlapPositions)
 		if err != nil {
@@ -173,6 +178,14 @@ func (a *App) windowAIAssistantUIStateLocked(state *AIAssistantUIState, includeD
 				if next, ok := messageWithCodingTimeline(newer[index], timeline).(map[string]interface{}); ok {
 					newer[index] = next
 				}
+			}
+			// A compacted copy must not overwrite the fuller archived body:
+			// the save would replace the transcript with the terminal answer
+			// and 查看详情 would have nothing to expand. Reusing the meta
+			// signature also keeps this row out of the archive rewrite.
+			if conversationViewCompacted(newer[index]) && !conversationViewCompacted(archived) && archivedBodyFuller(archived) {
+				archivedFullByID[entry.ID] = archived
+				archivedSignatureByID[entry.ID] = entry.Signature
 			}
 		}
 	}
@@ -244,6 +257,27 @@ func (a *App) windowAIAssistantUIStateLocked(state *AIAssistantUIState, includeD
 			return fmt.Errorf("archived message %q at position %d is missing", record.id, record.archivePosition)
 		}
 		hot = append(hot, message)
+	}
+	// Swap the archive-side copy of a compacted row back to the fuller
+	// archived payload. Only archive-position records are swapped: a hot
+	// record keeps the compacted copy the frontend sent.
+	for i := range earlierRecords {
+		record := earlierRecords[i]
+		if record.fromArchive {
+			continue
+		}
+		archived, preserved := archivedFullByID[record.id]
+		if !preserved {
+			continue
+		}
+		earlierRecords[i] = aiUIRecord{
+			id:        record.id,
+			role:      record.role,
+			stayHot:   record.stayHot,
+			local:     record.local,
+			message:   archived,
+			signature: archivedSignatureByID[record.id],
+		}
 	}
 	archivedCount := 0
 	for _, record := range earlierRecords {
@@ -324,7 +358,8 @@ func (a *App) windowAIAssistantUIStateFullLocked(state *AIAssistantUIState, incl
 	}
 	merged := mergeConversationViewMaps(older, state.Messages)
 	hot, earlier := splitConversationViewMaps(merged)
-	earlierAny := capConversationViewArchive(mapsToAny(earlier))
+	earlierAny := preserveFullArchivedBodies(mapsToAny(older), mapsToAny(earlier))
+	earlierAny = capConversationViewArchive(earlierAny)
 	storedCount := len(state.Messages)
 	state.Messages = hot
 	state.ArchivedCount = conversationViewLocalCount(earlierAny)
@@ -376,10 +411,85 @@ func (a *App) LoadAIAssistantUIArchive() []map[string]interface{} {
 	return out
 }
 
+// LoadAIAssistantUIMessageDetail returns one archived transcript row by id so
+// a compacted hot row (terminal answer only, compactedToolTurn set) can
+// expand to the full body the archive keeps. scope is "desktop" or
+// "tab:<tabID>". A row that is not archived — or archived only in compacted
+// form — resolves to nil.
+func (a *App) LoadAIAssistantUIMessageDetail(scope string, id string) map[string]interface{} {
+	scope = strings.TrimSpace(scope)
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	switch {
+	case scope == "desktop":
+		aiAssistantUIStateMu.Lock()
+		defer aiAssistantUIStateMu.Unlock()
+		if a == nil {
+			return nil
+		}
+		db, err := a.aiAssistantUIStateDBLocked()
+		if err != nil {
+			return nil
+		}
+		meta, ok, err := loadAIAssistantUIArchiveMeta(db)
+		if err != nil {
+			return nil
+		}
+		if ok {
+			for _, entry := range meta {
+				if entry.ID != id {
+					continue
+				}
+				payloads, err := loadAIAssistantUIMessageRowsAtPositions(db, aiAssistantUIArchiveLocation, []int{entry.Position})
+				if err != nil {
+					return nil
+				}
+				return payloads[entry.Position]
+			}
+			return nil
+		}
+		// A legacy archive written before the meta table has no position
+		// index: scan once. The next save rebuilds the meta, so this runs at
+		// most until then.
+		rows, err := loadAIAssistantUIMessageRows(db, aiAssistantUIArchiveLocation)
+		if err != nil {
+			return nil
+		}
+		for _, row := range rows {
+			if rowID, _ := row["id"].(string); strings.TrimSpace(rowID) == id {
+				return row
+			}
+		}
+		return nil
+	case strings.HasPrefix(scope, "tab:"):
+		tabID := strings.TrimSpace(strings.TrimPrefix(scope, "tab:"))
+		if a == nil || tabID == "" {
+			return nil
+		}
+		rows, err := a.ensureProjectTabSessionPersist().LoadConversationViewArchive(tabID)
+		if err != nil {
+			return nil
+		}
+		for _, raw := range rows {
+			if conversationMessageID(raw) != id {
+				continue
+			}
+			if mapped := conversationViewMap(raw); mapped != nil {
+				return mapped
+			}
+			return nil
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
 // ConversationViewArchiveCount reports how many archived messages a view can open.
 // scope is "desktop" or "tab:<tabID>".
-func (a *App) ConversationViewArchiveCount(scope string) int {
-	scope = strings.TrimSpace(scope)
+func (a *App) ConversationViewArchiveCount(scope string) int {	scope = strings.TrimSpace(scope)
 	switch {
 	case scope == "desktop":
 		aiAssistantUIStateMu.Lock()

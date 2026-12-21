@@ -21,6 +21,7 @@ import {
 } from "./RecordingSessionCard";
 import { bindStreamingMarkdown, createIncrementalRenderState, streamingMarkdownUsesIncremental, type IncrementalRenderState } from "./IncrementalMarkdownRenderer";
 import { streamTextRevision } from "./streamTextRevision";
+import { compactSettledTurnHistory } from "./assistantHistoryCompaction";
 import { matchTaskSnapshotForProject, buildExecutionSnapshotRaw, executionSnapshotRawIsRunning } from "./taskExecutionSnapshot";
 import { formFieldInputStyle, formFieldLabelColor, maximizedInlineStyle, overlayStyle, primaryFilledButtonStyle, type Theme } from "./aiAssistantPanelTheme";
 import { getAssistantDarkScheme } from "./assistantDarkSchemes";
@@ -134,7 +135,8 @@ import { PPTStyleChooser } from "./PPTStyleChooser";
 import { withConfirmedPPTStyle, type PPTStyleChoice } from "./pptStyleChoice";
 import { ExpertOptimizeEditorDialog } from "./ExpertOptimizeEditorDialog";
 import { useExpertOptimize } from "./useExpertOptimize";
-import { AdoptBaseCodingWorkbenchConflict, AdoptCodingWorkbenchConflict, ApplyCodingWorkbenchConflictPreviewSide, CancelAIAssistantSessionForSession, ClearAIAssistantHistoryForSession, ClearCodingWorkbenchConflictLog, ComputerUseStop, CreateTaskUnified, DiscardAllCodingWorkbenchConflicts, DiscardCodingWorkbenchConflict, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, ExportCodingWorkbenchConflictLog, GetCodingWorkbenchCheckpointSidecarStats, GetCodingWorkbenchConflictDiffs, GetCodingWorkbenchConflictFilePreview, GetCodingWorkbenchConflictFileTriple, GetCodingWorkbenchPermission, GetCodingWorkbenchPlanMode, GetCodingWorkbenchRoutePref, GetCodingWorkbenchStatus, GetCodingWorkbenchWorktreeMode, GetComputerUseStatus, GetConversationBranchPoints, GroupDiscussionRenameConsultation, KeepMainCodingWorkbenchConflict, ListCodingWorkbenchCheckpoints, ListCodingWorkbenchConflicts, ListPendingScopeApprovals, ListWorkflowTemplateSummaries, LoadConfig, OpenCodingWorkbenchConflictFile, PatchConfigFields, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, PruneCodingWorkbenchCheckpoints, RefreshWorkflowV2StateForTab, RenameTask, ResolveCodingWorkbenchConflict, RestoreCodingWorkbenchCheckpointByLabel, RestoreCodingWorkbenchCheckpointEx, ResumeCloudWorkspaceTask, RunCodingWorkbenchBackgroundVerify, SaveCodingWorkbenchCheckpoint, SelectProjectDir, SetCodingWorkbenchConflictUIState, SetCodingWorkbenchPermission, SetCodingWorkbenchPlanMode, SetCodingWorkbenchRoutePref, SetCodingWorkbenchSessionPlan, SetCodingWorkbenchWorktreeMode, UpdateCodingWorkbenchPendingPlan, WriteCodingWorkbenchConflictFileContent } from "../../../wailsjs/go/main/App";
+import { AdoptBaseCodingWorkbenchConflict, AdoptCodingWorkbenchConflict, ApplyCodingWorkbenchConflictPreviewSide, CancelAIAssistantSessionForSession, ClearAIAssistantHistoryForSession, ClearCodingWorkbenchConflictLog, ComputerUseStop, CreateTaskUnified, DiscardAllCodingWorkbenchConflicts, DiscardCodingWorkbenchConflict, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, ExportCodingWorkbenchConflictLog, GetCodingWorkbenchCheckpointSidecarStats, GetCodingWorkbenchConflictDiffs, GetCodingWorkbenchConflictFilePreview, GetCodingWorkbenchConflictFileTriple, GetCodingWorkbenchPermission, GetCodingWorkbenchPlanMode, GetCodingWorkbenchRoutePref, GetCodingWorkbenchStatus, GetCodingWorkbenchWorktreeMode, GetComputerUseStatus, GetConversationBranchPoints, GroupDiscussionRenameConsultation, KeepMainCodingWorkbenchConflict, ListCodingWorkbenchCheckpoints, ListCodingWorkbenchConflicts, ListPendingScopeApprovals, ListWorkflowTemplateSummaries, LoadAIAssistantUIMessageDetail, LoadConfig, OpenCodingWorkbenchConflictFile, PatchConfigFields, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, PruneCodingWorkbenchCheckpoints, RefreshWorkflowV2StateForTab, RenameTask, ResolveCodingWorkbenchConflict, RestoreCodingWorkbenchCheckpointByLabel, RestoreCodingWorkbenchCheckpointEx, ResumeCloudWorkspaceTask, RunCodingWorkbenchBackgroundVerify, SaveCodingWorkbenchCheckpoint, SelectProjectDir, SetCodingWorkbenchConflictUIState, SetCodingWorkbenchPermission, SetCodingWorkbenchPlanMode, SetCodingWorkbenchRoutePref, SetCodingWorkbenchSessionPlan, SetCodingWorkbenchWorktreeMode, UpdateCodingWorkbenchPendingPlan, WriteCodingWorkbenchConflictFileContent } from "../../../wailsjs/go/main/App";
+import { AssistantArchivedDetailDialog, type AssistantArchivedDetailState } from "./AssistantArchivedDetailDialog";
 import { formatGoalSessionPlan, suggestSessionPlanFromMessages } from "./codingSessionPlanUtils";
 import { CodingAgentPlanChecklist, codingPlanDoneCount } from "./CodingAgentPlanChecklist";
 import { CodingPlanGateRow } from "./CodingPlanGateRow";
@@ -3280,8 +3282,12 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 ? storedHistory.filter((message: ChatMessage) => messageAfterSessionFloor(message, sessionFloorFor(prevTab.id, prevTab.sessionFloorMs)))
                 : storedHistory;
             historyToSave = retainStoredTranscript(historyToSave, storedForSave);
+            // The hidden tab's cache holds the compacted history: settled tool
+            // turns outside the newest rounds retire their transcript, thinking
+            // trail, timeline and tool-call arguments. Switching back restores
+            // the compacted form; the archive keeps the full bodies.
             saveTabState(prevTabId, {
-                history: historyToSave,
+                history: compactSettledTurnHistory(historyToSave),
                 scrollTop,
                 inputText: liveDraftRef.current,
             });
@@ -6181,6 +6187,38 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     );
     const { remoteTranscript, remoteRenderedMessages, remoteRenderedProgress, remoteEmptyContent } = useRemoteAssistantChatNodes({ remoteChat, lang, theme: t });
     const conversationArchive = useConversationViewArchive({ messages: remoteChat ? remoteTranscript : otherMessages, scope: remoteChat ? `remote-control:${remoteChat.grantId}:${remoteChat.projectPath}` : ((isProjectTabActive || isExpertTabActive) && activeTab.id ? `tab:${activeTab.id}` : "desktop"), enabled: remoteChat ? true : ready, lang, theme: t });
+    // 查看详情 for compacted turns: the hot row keeps the terminal answer;
+    // the archive keeps the full body. Fetched per click, cached per scope+id.
+    const [archivedDetail, setArchivedDetail] = useState<AssistantArchivedDetailState | null>(null);
+    const archivedDetailCacheRef = useRef<Map<string, ChatMessage>>(new Map());
+    const openArchivedDetail = useCallback((id: string) => {
+        const trimmed = id.trim();
+        if (!trimmed || remoteChat) return;
+        const scope = (isProjectTabActive || isExpertTabActive) && activeTab.id ? `tab:${activeTab.id}` : "desktop";
+        const cacheKey = `${scope}\0${trimmed}`;
+        const cached = archivedDetailCacheRef.current.get(cacheKey);
+        if (cached) {
+            setArchivedDetail({ id: trimmed, status: "ready", message: cached });
+            return;
+        }
+        setArchivedDetail({ id: trimmed, status: "loading" });
+        if (typeof LoadAIAssistantUIMessageDetail !== "function") {
+            setArchivedDetail({ id: trimmed, status: "missing" });
+            return;
+        }
+        LoadAIAssistantUIMessageDetail(scope, trimmed).then((row) => {
+            const message = row && row.id ? (row as ChatMessage) : null;
+            if (!message) {
+                setArchivedDetail({ id: trimmed, status: "missing" });
+                return;
+            }
+            archivedDetailCacheRef.current.set(cacheKey, message);
+            setArchivedDetail({ id: trimmed, status: "ready", message });
+        }).catch(() => {
+            setArchivedDetail({ id: trimmed, status: "missing" });
+        });
+    }, [activeTab.id, isExpertTabActive, isProjectTabActive, remoteChat]);
+    const closeArchivedDetail = useCallback(() => setArchivedDetail(null), []);
     const transcriptMessages = conversationArchive.visibleMessages;
     const locatorTurns = useMemo(
         () => chatSessionLocatorTurns(conversationArchive.locatorMessages),
@@ -7705,6 +7743,31 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 node = renderMessage(suppressWorkflowReviewActions(msg), panelExecuteAction, t, isLast, savedFileLabel, lang, messageOwnsLive && liveWorkStreaming, undefined, handleRecordingComplete, isPureCodingEnvironment, undefined, shownLiveLabel, liveObjectForMessage, isLast && activeSessionHasWork, isLatexExpertId(activeTab.expertId));
             }
             node = withGoalStageCommand(msg.id, msg.goalStageCommand, node);
+            // A compacted turn's bubble is the terminal answer only. The
+            // archive holds the full body; the button fetches it on demand.
+            if (msg.compactedToolTurn && !isLast) {
+                node = (
+                    <div key={`${msg.id}-compacted`} data-compacted-turn="">
+                        {node}
+                        <button
+                            type="button"
+                            data-testid="compacted-turn-detail"
+                            onClick={() => openArchivedDetail(msg.id)}
+                            style={{
+                                marginTop: "4px",
+                                background: "none",
+                                border: "none",
+                                padding: 0,
+                                color: t.textMuted,
+                                cursor: "pointer",
+                                fontSize: "12px",
+                            }}
+                        >
+                            {localizeText(lang, "Process detail released · View archive", "过程明细已释放，查看归档详情", "過程明細已釋放，查看歸檔詳情")}
+                        </button>
+                    </div>
+                );
+            }
             cache.set(msg.id, { contentKey, node, message: isLast ? undefined : msg });
             const branchPoint = msg.role === 'user' ? branchPointByDisplayIndex.get(idx) : undefined;
             if (branchPoint) {
@@ -7741,7 +7804,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         });
         if (coveredNodes.length > 0) coveredOtherNodesRef.current = coveredNodes;
         return coveredNodes;
-    }, [transcriptMessages, renderWindowStart, panelExecuteAction, t, lastAssistantIdx, lastAssistantOwnsLiveActivity, savedFileLabel, lang, isBusy, activeSessionHasWork, liveWorkStreaming, liveReasoningKind, liveReasoningLabel, liveReasoningObject, standaloneLiveActivityLabel, remoteChat, branchPointByDisplayIndex, goalChecklistFloatActive, handleRecordingComplete, isPureCodingEnvironment, activeTab.expertId, taskConfigWiring.wizardOverlay]);
+    }, [transcriptMessages, renderWindowStart, panelExecuteAction, t, lastAssistantIdx, lastAssistantOwnsLiveActivity, savedFileLabel, lang, isBusy, activeSessionHasWork, liveWorkStreaming, liveReasoningKind, liveReasoningLabel, liveReasoningObject, standaloneLiveActivityLabel, remoteChat, branchPointByDisplayIndex, goalChecklistFloatActive, handleRecordingComplete, isPureCodingEnvironment, activeTab.expertId, taskConfigWiring.wizardOverlay, openArchivedDetail]);
     // Only rows already on the live assistant's timeline leave the feed.
     // A previous answer's timeline must not hide the next continuation.
     // retainAssistantProgressText only reads (m.role, m.toolCalls) from
@@ -8526,6 +8589,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 <div ref={outputContainerRef} data-testid="ai-output-container" className="ai-chat-scrollbar mc-task-execution" style={{ flex: 1, minHeight: 0, maxHeight: "none", padding: isPureCodingEnvironment && !remoteChat ? "40px 10px 8px" : "8px 10px", fontSize: `${chatFontSize}px`, lineHeight: 1.5, overflowY: "auto", overflowX: "hidden", scrollbarGutter: "stable", textAlign: "left", color: t.text, background: t.bg, ...assistantMessageFontStyle(isPureCodingEnvironment && !remoteChat ? "coding" : "conversation", isPureCodingEnvironment && !remoteChat ? codingFontFamily : chatFontFamily), whiteSpace: "normal", overflowWrap: "break-word", wordBreak: "normal" }} onScroll={handleScroll} onWheel={handleUserScrollIntent} onTouchMove={handleUserScrollIntent} onPointerDown={handleUserScrollIntent}>
                     {remoteChat ? null : conversationArchive.banner}
                     {remoteChat ? null : conversationArchive.dialog}
+                    <AssistantArchivedDetailDialog state={remoteChat ? null : archivedDetail} lang={lang} theme={t} onClose={closeArchivedDetail} />
                     {isExpertTabActive && displayMessages.length === 0 && conversationArchive.earlierCount === 0 ? (
                         <ExpertTabEmptyBanner activeTab={activeTab} lang={lang} theme={t} />
                     ) : null}

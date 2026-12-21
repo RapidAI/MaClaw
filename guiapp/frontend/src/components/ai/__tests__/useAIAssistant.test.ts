@@ -55,6 +55,7 @@ vi.mock('../../../../wailsjs/runtime', () => ({
 }));
 
 import { useAIAssistant, applyBufferedStreamParts, applyIncomingStreamDelta, buildOutgoingMessage, buildOutgoingMessageMulti, buildGuideReferenceRejectedNotice, sanitizeAIAssistantStreamText, visibleAppendedChatText, mergeReasoningText, AI_ASSISTANT_HISTORY_STORAGE_KEY, AI_ASSISTANT_PROMPT_HISTORY_STORAGE_KEY, CANCELED_BY_USER_LINE, isImageFilePath, isPinnedNewsMessage, forgetAIAssistantSessionRounds, setActiveSessionKey, type ChatAction } from '../useAIAssistant';
+import { REASONING_DISPLAY_MAX_CHARS } from '../assistantReasoningBody';
 import { ClearAIAssistantHistory, ClearAIAssistantHistoryForSession, ClearAIAssistantUIState, SendAIAssistantMessage, SendBtwQuery, CancelAIAssistantSession, CancelAIAssistantSessionForSession, CancelAIAssistantTask, StartAIAssistantBackgroundTask, FetchNews, SelectAIAssistantFiles, GetAIAssistantInitStatus, GetTrialReflectEnabled, GetAIAssistantTrace, IsAIAssistantReady, LoadAIAssistantUIState, LoadConfig, ListRemoteSessionSummaries, InjectAIAssistantSupplementary, InjectAIAssistantSupplementaryForSession, InjectAIAssistantGuideReference, InjectAIAssistantGuideReferenceForSession, InjectAIAssistantGuideReferenceForSessionWithID, HasAIAssistantGuideReferenceForSessionWithID, SaveAIAssistantUIState, SubmitAgentView, DismissAgentView } from '../../../../wailsjs/go/main/App';
 
 function renderAssistantHook(options?: Parameters<typeof useAIAssistant>[0]) {
@@ -1578,6 +1579,85 @@ describe('useAIAssistant property tests', () => {
             pending.resolve({ text: '', error: '', fields: null, actions: null });
             await pending.promise;
         });
+    });
+
+    it('caps a settled turn\'s reasoning trail to the reload-time display cap', async () => {
+        const pending = deferred<{ text: string; error: string; fields: null; actions: null }>();
+        (SendAIAssistantMessage as any).mockImplementationOnce(() => pending.promise);
+
+        const { result } = renderAssistantHook();
+        await act(async () => { await Promise.resolve(); });
+        await act(async () => { void result.current.sendMessage('long think'); });
+
+        const head = '思考开头标记。';
+        const chunk = 'x'.repeat(2048);
+        await act(async () => {
+            emitRuntimeEvent('ai-assistant-new-round', requestEvent());
+            emitRuntimeEvent('ai-assistant-token', requestEvent(`\x01${head}`));
+            for (let i = 0; i < 12; i++) {
+                emitRuntimeEvent('ai-assistant-token', requestEvent(`\x01${chunk}`));
+            }
+            // The trail stays whole while it streams; only settle caps it.
+            await new Promise((resolve) => setTimeout(resolve, 120));
+        });
+        expect(assistantMessages(result.current.messages)[0].reasoning!.length).toBeGreaterThan(REASONING_DISPLAY_MAX_CHARS);
+
+        await act(async () => {
+            pending.resolve({ text: '完成。', error: '', fields: null, actions: null });
+            await pending.promise;
+        });
+        const settled = assistantMessages(result.current.messages)[0];
+        // The settled trail matches what a reload would show: head kept, the
+        // middle elided by the same cap sanitizeChatMessageForDisplay applies.
+        expect(settled.reasoning!.length).toBeLessThanOrEqual(REASONING_DISPLAY_MAX_CHARS + 4);
+        expect(settled.reasoning!.startsWith(head)).toBe(true);
+        expect(settled.reasoning).toContain('\n…\n');
+    });
+
+    it('retires an older settled tool turn once later turns settle', async () => {
+        const pending = deferred<{ text: string; error: string; fields: null; actions: null }>();
+        (SendAIAssistantMessage as any).mockImplementationOnce(() => pending.promise);
+
+        const { result } = renderAssistantHook();
+        await act(async () => { await Promise.resolve(); });
+        await act(async () => { void result.current.sendMessage('turn 0'); });
+
+        await act(async () => {
+            emitRuntimeEvent('ai-assistant-token', requestEvent('\x01第一轮思考'));
+            emitRuntimeEvent('ai-assistant-token', requestEvent('第一轮过程\n\n<!--maclaw-tool:run_command-->\n\n命令完成。'));
+            await new Promise((resolve) => setTimeout(resolve, 120));
+        });
+        const firstRequest = parseSentRequest(0);
+        await act(async () => {
+            pending.resolve({ text: '第 0 轮终稿', error: '', fields: null, actions: null });
+            await pending.promise;
+        });
+
+        // Four more quick turns settle on top, pushing round 0 out of the
+        // newest-four window. The next finalize compacts it.
+        for (let turn = 1; turn <= 4; turn++) {
+            const turnPending = deferred<{ text: string; error: string; fields: null; actions: null }>();
+            (SendAIAssistantMessage as any).mockImplementationOnce(() => turnPending.promise);
+            await act(async () => { void result.current.sendMessage(`turn ${turn}`); });
+            await act(async () => {
+                emitRuntimeEvent('ai-assistant-new-round', requestEvent(turn));
+                emitRuntimeEvent('ai-assistant-token', requestEvent(turn, `第 ${turn} 轮回答`));
+                await new Promise((resolve) => setTimeout(resolve, 120));
+                turnPending.resolve({ text: `第 ${turn} 轮终稿`, error: '', fields: null, actions: null });
+                await turnPending.promise;
+            });
+        }
+
+        const messages = result.current.messages.filter(m => m.role === 'assistant');
+        const firstRoundRow = messages.find(m => m.requestId === (firstRequest.request_id || ''))!;
+        expect(firstRoundRow).toBeDefined();
+        // The retired round: thinking and transcript gone, terminal answer kept.
+        expect(firstRoundRow.reasoning).toBeUndefined();
+        expect(firstRoundRow.content).toBe('');
+        expect(firstRoundRow.resultText).toBeTruthy();
+        // The newest round stays whole.
+        const lastRoundRow = messages.at(-1)!;
+        expect(lastRoundRow.content).toContain('第 4 轮');
     });
 
     it('drops a hy3 forecast the parser rejected and keeps an earlier round', async () => {

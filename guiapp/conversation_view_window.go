@@ -122,6 +122,79 @@ func conversationViewIsLocal(raw interface{}) bool {
 	return key == "" || strings.EqualFold(key, "desktop-user")
 }
 
+// conversationViewCompacted reports whether a transcript row is the compacted
+// form the frontend writes for old settled tool turns: terminal answer only,
+// transcript/thinking/timeline retired. The frontend stamps the row so the
+// archive can keep the fuller body it already holds instead of overwriting
+// it with the summary.
+func conversationViewCompacted(raw interface{}) bool {
+	message := conversationViewMap(raw)
+	if message == nil {
+		return false
+	}
+	flag, _ := message["compactedToolTurn"].(bool)
+	return flag
+}
+
+// archivedBodyFuller reports whether a row still carries process detail a
+// compacted copy retired. An already-compacted archive copy never counts.
+func archivedBodyFuller(raw interface{}) bool {
+	message := conversationViewMap(raw)
+	if message == nil {
+		return false
+	}
+	if content, _ := message["content"].(string); strings.TrimSpace(content) != "" {
+		return true
+	}
+	if reasoning, _ := message["reasoning"].(string); strings.TrimSpace(reasoning) != "" {
+		return true
+	}
+	if calls, _ := message["toolCalls"].([]interface{}); len(calls) > 0 {
+		return true
+	}
+	return codingTimelineValue(message) != nil
+}
+
+// preserveFullArchivedBodies swaps earlier-turn copies back to the archived
+// payload when the incoming copy is the frontend's compacted form and the
+// archive still holds the full body. Hot copies are the caller's concern:
+// only the archive-side slice is rewritten.
+func preserveFullArchivedBodies(archive, earlier []interface{}) []interface{} {
+	if len(archive) == 0 || len(earlier) == 0 {
+		return earlier
+	}
+	fullByID := make(map[string]interface{})
+	for _, raw := range archive {
+		id := conversationMessageID(raw)
+		if id == "" || conversationViewCompacted(raw) || !archivedBodyFuller(raw) {
+			continue
+		}
+		fullByID[id] = raw
+	}
+	if len(fullByID) == 0 {
+		return earlier
+	}
+	out := make([]interface{}, len(earlier))
+	copy(out, earlier)
+	swapped := false
+	for i, raw := range earlier {
+		id := conversationMessageID(raw)
+		if id == "" || !conversationViewCompacted(raw) {
+			continue
+		}
+		full, ok := fullByID[id]
+		if !ok {
+			continue
+		}
+		out[i] = full
+		swapped = true
+	}
+	if !swapped {
+		return earlier
+	}
+	return out
+}
+
 func conversationViewLocalCount(messages []interface{}) int {
 	count := 0
 	for _, message := range messages {

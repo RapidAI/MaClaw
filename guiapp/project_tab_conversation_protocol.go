@@ -315,9 +315,20 @@ func finishIncrementalWindow(persist *ProjectTabSessionPersist, tabID string, ho
 	}
 	compareKeys := make([]string, 0, len(convPayloads))
 	upserts := make(map[string]string)
+	compactedKeys := make([]string, 0)
 	for key, raw := range convPayloads {
 		if _, exists := existingUnion[key]; !exists {
 			upserts[key] = raw
+			continue
+		}
+		// A compacted row (terminal answer only) must not overwrite a fuller
+		// stored body: the compacted copy stays in the hot tail, the archive
+		// keeps the full body the detail view expands later. The marker is
+		// read off the in-memory row — decoding the payload JSON here would
+		// re-materialize every overlapping row on every save, exactly what
+		// the incremental fold exists to avoid.
+		if message := convMessageByKey[key]; message != nil && conversationViewCompacted(message) {
+			compactedKeys = append(compactedKeys, key)
 			continue
 		}
 		compareKeys = append(compareKeys, key)
@@ -333,7 +344,33 @@ func finishIncrementalWindow(persist *ProjectTabSessionPersist, tabID string, ho
 			}
 		}
 	}
+	if len(compactedKeys) > 0 {
+		existing, err := persist.LoadConversationPayloads(tabID, compactedKeys)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		for _, key := range compactedKeys {
+			stored, ok := existing[key]
+			if ok && stored != convPayloads[key] && storedPayloadFuller(stored) {
+				// The archive copy stays; no upsert for this row.
+				continue
+			}
+			if !ok || stored != convPayloads[key] {
+				upserts[key] = convPayloads[key]
+			}
+		}
+	}
 	return hotMessages, hotKeys, archiveKeys, upserts, nil
+}
+
+// storedPayloadFuller reports whether a stored JSON payload still carries the
+// process detail a compacted row retired.
+func storedPayloadFuller(stored string) bool {
+	var message interface{}
+	if json.Unmarshal([]byte(stored), &message) != nil {
+		return false
+	}
+	return !conversationViewCompacted(message) && archivedBodyFuller(message)
 }
 
 // saveProjectTabConversationResult runs the tab save under the shared lifecycle

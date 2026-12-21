@@ -810,6 +810,10 @@ export function ConversationViewArchiveCount(arg1) {
   return window['go']['main']['App']['ConversationViewArchiveCount'](arg1);
 }
 
+export function LoadAIAssistantUIMessageDetail(arg1, arg2) {
+  return window['go']['main']['App']['LoadAIAssistantUIMessageDetail'](arg1, arg2);
+}
+
 export function CopyCloudWorkspaceTaskFilesToLocal(arg1, arg2) {
   return window['go']['main']['App']['CopyCloudWorkspaceTaskFilesToLocal'](arg1, arg2);
 }

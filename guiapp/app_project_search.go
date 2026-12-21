@@ -10436,6 +10436,10 @@ func foldProjectTabConversationWindow(persist *ProjectTabSessionPersist, tabID s
 	}
 	full := mergeConversationSnapshots(archive, conversation)
 	hot, earlier := splitConversationViewAny(full)
+	// A compacted row (terminal answer only) must not overwrite the fuller
+	// archived body: keep the archived copy on the archive side so the
+	// detail view can expand the turn later.
+	earlier = preserveFullArchivedBodies(archive, earlier)
 	earlier = capConversationViewArchive(earlier)
 	if sameConversationViewIDs(archive, earlier) {
 		return hot

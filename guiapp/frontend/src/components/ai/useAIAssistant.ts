@@ -16,6 +16,7 @@ import { liveStatusProgress } from "./aiAssistantProgressUtils";
 import { reasoningHasCodingStatusMilestone, stripCodingWorkbenchStatusReasoning } from "./codingAgentUserFinish";
 import { ROUND_PROSE_PRESERVE_MIN_CHARS, clearAssistantRoundProse, isRejectedRoundContentToken, rejectStreamedAssistantContent, rejectedRoundContentToken } from "./assistantRoundProse";
 import { appendToolCallMarker, assistantHostCancelReply, contentHasAssistantToolCall, isProgressOnlyToolAction, isTranscriptToolCallText, parseAssistantToolStatus, stripAssistantToolCallMarkers, type AssistantToolCall } from "./assistantToolCall";
+import { compactSettledTurnHistory } from "./assistantHistoryCompaction";
 import { goalStageCommandFromRound, goalStageHasReport } from "./goalStagePresentation";
 import { capReasoningForDisplay, cleanReasoningTrailForBody, parkReplacedStreamInReasoning } from "./assistantReasoningBody";
 import { answerDesktopChatTask, appendChatTaskResultMessage, cancelDesktopChatTask, chatTaskCardMessage, chatTaskEventName, chatTasksToRestore, dispatchDesktopChatTask, isChatTaskResultResponse, listDesktopChatTasks, parseChatTaskEvent, resumeDesktopChatTask, steerDesktopChatTask, upsertChatTaskCard, upsertChatTaskList, type ChatTaskView } from "./chatTaskModel";
@@ -619,6 +620,14 @@ export interface ChatMessage {
     resultText?: string;
     /** Set when a tool-using turn ends. Failed, timed out, or cancelled turns are incomplete. */
     resultStatus?: 'completed' | 'incomplete';
+    /**
+     * Process detail (transcript, thinking, timeline, full tool arguments,
+     * inline screenshot) was retired to the archive: this row carries only its
+     * terminal answer. The full body is re-fetchable through
+     * LoadAIAssistantUIMessageDetail; the backend keeps the fuller archived
+     * copy when this row is saved over it.
+     */
+    compactedToolTurn?: boolean;
     /** Loop cancellation source (cancel_source) when the turn was stopped. */
     cancelSource?: string;
     /**
@@ -1629,6 +1638,10 @@ function hasPersistableMessageContent(message: ChatMessage): boolean {
     // float across a reload.
     if (message.role === 'system') return message.kind === 'goalChecklist' && !!message.content.trim();
     if (message.content.trim() !== '') return true;
+    // A compacted settled turn has no content: its terminal answer lives in
+    // resultText and its call list in toolCalls.
+    if (message.resultText?.trim()) return true;
+    if (message.toolCalls?.length) return true;
     if (message.reasoning?.trim()) return true;
     if (message.fields?.length) return true;
     if (message.actions?.length) return true;
@@ -3955,11 +3968,19 @@ function finalizeRoundMessage(messages: ChatMessage[], assistantMessageId: strin
         const streamedForPark = contentHasAssistantToolCall(message.content) && contentHasAssistantToolCall(nextContent)
             ? nextContent
             : (message.content || "");
-        const nextReasoning = parkReplacedStreamInReasoning(
+        // Settle-time display cap. The merge and park reads above consume the
+        // full streamed trail — mergeReasoningText compares startsWith/endsWith
+        // against the streamed text, so capping before them would corrupt the
+        // merge — and appendFinalReasoningToCodingTimeline below reads the
+        // original message.reasoning. After settle the panel can never show
+        // more than this: sanitizeChatMessageForDisplay applies the same cap
+        // when history loads, so a finished turn stops holding megabytes of
+        // reasoning the hot window can never render again.
+        const nextReasoning = capReasoningForDisplay(parkReplacedStreamInReasoning(
             streamedForPark,
             nextContent,
             resolveFinalRoundReasoning(message, response) || "",
-        ) || undefined;
+        ) || "") || undefined;
         const nextFields = mergeResponseFields(response.fields, normalizeTraceFields(response, preferences.showTraceEntry));
         const responseActions = (normalizeActions(response.actions) || []).filter(action => !isTraceDetailCommand(action.command));
         const traceActions = buildTraceDetailAction(response, preferences.showTraceEntry) || [];
@@ -4001,7 +4022,7 @@ function finalizeRoundMessage(messages: ChatMessage[], assistantMessageId: strin
             imageKey: nextImageKey || undefined,
         };
     };
-    return updateRoundMessage(messages, assistantMessageId, requestId, finalizeMessage);
+    return compactSettledTurnHistory(updateRoundMessage(messages, assistantMessageId, requestId, finalizeMessage));
 }
 
 function removeActionCommandFromMessage(message: ChatMessage, command: string): ChatMessage {

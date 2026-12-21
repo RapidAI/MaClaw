@@ -125,6 +125,121 @@ func TestProjectTabConversationArchivesThePrefix(t *testing.T) {
 	}
 }
 
+func TestProjectTabArchiveKeepsFullBodyForCompactedRows(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	conversation := make([]interface{}, 0, 45)
+	for i := 0; i < 45; i++ {
+		row := map[string]interface{}{
+			"id":      fmt.Sprintf("q%d", i),
+			"role":    "user",
+			"content": fmt.Sprintf("project %d", i),
+		}
+		if i == 0 {
+			row["role"] = "assistant"
+			row["content"] = "完整过程\n\n<!--maclaw-tool:run_command-->\n\n完成。"
+			row["reasoning"] = "完整思考"
+			row["toolCalls"] = []interface{}{map[string]interface{}{"id": "c1", "name": "run_command", "detail": "go test ./..."}}
+		}
+		conversation = append(conversation, row)
+	}
+	app.SaveProjectTabConversation("tab-compact", conversation)
+
+	// The frontend compacts q0 and saves the same list again: same ids, the
+	// old row replaced by its terminal answer.
+	compacted := make([]interface{}, len(conversation))
+	copy(compacted, conversation)
+	compacted[0] = map[string]interface{}{
+		"id":               "q0",
+		"role":             "assistant",
+		"content":          "",
+		"resultText":       "完成。",
+		"compactedToolTurn": true,
+	}
+	app.SaveProjectTabConversation("tab-compact", compacted)
+
+	archived := app.LoadProjectTabConversationArchive("tab-compact")
+	var archivedQ0 map[string]interface{}
+	for _, raw := range archived {
+		if conversationMessageID(raw) == "q0" {
+			archivedQ0 = raw.(map[string]interface{})
+		}
+	}
+	if archivedQ0 == nil {
+		t.Fatal("q0 left the tab archive")
+	}
+	if archivedQ0["content"] != conversation[0].(map[string]interface{})["content"] || archivedQ0["reasoning"] != "完整思考" {
+		t.Fatalf("archived q0 was overwritten by the compacted copy: %#v", archivedQ0)
+	}
+	// The hot tail keeps the compacted copy.
+	hot := app.LoadProjectTabConversation("tab-compact")
+	for _, raw := range hot {
+		if conversationMessageID(raw) != "q0" {
+			continue
+		}
+		mapped := raw.(map[string]interface{})
+		if mapped["content"] != "" || mapped["compactedToolTurn"] != true {
+			t.Fatalf("hot q0 = %#v", mapped)
+		}
+	}
+	// The detail binding resolves the archived full body.
+	detail := app.LoadAIAssistantUIMessageDetail("tab:tab-compact", "q0")
+	if detail == nil || detail["content"] != conversation[0].(map[string]interface{})["content"] {
+		t.Fatalf("tab detail binding returned %#v", detail)
+	}
+	if app.LoadAIAssistantUIMessageDetail("tab:tab-compact", "missing") != nil {
+		t.Fatal("missing tab id resolved")
+	}
+}
+
+func TestDesktopArchiveKeepsFullBodyForCompactedRows(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	messages := uiArchiveTestMessages(45)
+	messages[0]["role"] = "assistant"
+	messages[0]["content"] = "完整过程\n\n<!--maclaw-tool:run_command-->\n\n完成。"
+	messages[0]["reasoning"] = "完整思考"
+	messages[0]["toolCalls"] = []interface{}{map[string]interface{}{"id": "c1", "name": "run_command", "detail": "go test ./..."}}
+	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: messages}); err != nil {
+		t.Fatal(err)
+	}
+	// The frontend compacts m0 and saves the same list again.
+	compacted := make([]map[string]interface{}, len(messages))
+	copy(compacted, messages)
+	compacted[0] = map[string]interface{}{
+		"id":                "m0",
+		"role":              "assistant",
+		"content":           "",
+		"resultText":        "完成。",
+		"compactedToolTurn": true,
+	}
+	if err := app.SaveAIAssistantUIState(AIAssistantUIState{Messages: compacted}); err != nil {
+		t.Fatal(err)
+	}
+
+	archived := app.LoadAIAssistantUIArchive()
+	var archivedM0 map[string]interface{}
+	for _, message := range archived {
+		if message["id"] == "m0" {
+			archivedM0 = message
+		}
+	}
+	if archivedM0 == nil {
+		t.Fatal("m0 left the archive")
+	}
+	if archivedM0["content"] != messages[0]["content"] || archivedM0["reasoning"] != messages[0]["reasoning"] {
+		t.Fatalf("archived m0 was overwritten by the compacted copy: %#v", archivedM0)
+	}
+	detail := app.LoadAIAssistantUIMessageDetail("desktop", "m0")
+	if detail == nil || detail["content"] != messages[0]["content"] {
+		t.Fatalf("desktop detail binding returned %#v", detail)
+	}
+	if detail["compactedToolTurn"] == true {
+		t.Fatal("desktop detail binding returned the compacted copy")
+	}
+	if app.LoadAIAssistantUIMessageDetail("desktop", "missing") != nil {
+		t.Fatal("missing desktop id resolved")
+	}
+}
+
 func TestConversationViewArchiveCountReadsStampedCountAndFallsBack(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
 	rows := []interface{}{

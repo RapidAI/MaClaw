@@ -401,6 +401,8 @@ export function ContinueBackgroundLoop(arg1:string,arg2:number):Promise<void>;
 
 export function ConversationViewArchiveCount(arg1:string):Promise<number>;
 
+export function LoadAIAssistantUIMessageDetail(arg1:string,arg2:string):Promise<Record<string, any>>;
+
 export function CopyCloudWorkspaceTaskFilesToLocal(arg1:string,arg2:string):Promise<main.TaskFileTransferResult>;
 
 export function CopyComputerUsePath(arg1:string):Promise<Record<string, any>>;
