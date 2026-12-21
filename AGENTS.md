@@ -10911,7 +10911,7 @@ bot 卡片上的「电脑使用」（远程桌面累计开启）和「bot 使用
 Skydive 的工作对象是**别的程序的前台窗口**：开启后操作者切到 Excel/记事本说话，
 MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标圆圈一个反馈。
 工作卡片是一个小的无边框**置顶窗口**（`skydive_work_window.go`，名 `skydive-work`，
-360×216 DIP），以主窗口为中心居中，镜像面板状态（chip/波形/你说的/字幕/停止按钮），
+360×288 DIP），以主窗口为中心居中，镜像面板的工作态（chip/波形/你说的/字幕/停止提示），
 操作者切到别的程序也能看到。闲置与同意态不建窗口——侧栏面板拥有它们。
 
 - **卡片是纯 HUD，全点击穿透**：`WS_EX_LAYERED | WS_EX_TRANSPARENT |
@@ -10927,8 +10927,12 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
 - **居中跟随主窗口**：居中对象是**整个 `main` 窗口的矩形**，不是中间的内容
   列（几何中心落在聊天区是左轨+侧栏的自然结果，不等于"按内容列居中"）。
   wails3 的 Position/Size 在 Windows 上全是 DIP，直接做算术（`skydiveWorkOrigin`，
-  带 clamp）。卡片尺寸用**配置常量**（360x216），不用 `win.Size()` 读数——
+  带 clamp）。卡片尺寸用**配置常量**（360x288），不用 `win.Size()` 读数——
   窗口从未被任何代码 resize，首次显示时未 show 过的窗口读数不可靠。
+  **高度必须容得下最坏内容**（2026-12-21 review，无头 360 视口实测）：卡片
+  一行为 224 CSS、两行转写+两行字幕的最坏态 256 CSS；旧 216 高窗口把卡片
+  上下边框裁进 `.skydive-work` 的 overflow:hidden 里（「边缘可识别」形同虚设）。
+  288 = 256 + 2×12 padding + 8 余量；内容再多也由 `-webkit-line-clamp:2` 封顶。
   主窗口 `WindowDidMove/WindowDidResize` 时若卡片可见就重新居中——事件是
   WM_MOVE 风暴，按 trailing 150ms 防抖后入串行队列；主窗口**最小化**时不重居中
   （iconic 位置是 -32000，卡片会飞出屏幕）。
@@ -10965,9 +10969,29 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   `main.tsx` 按标记挂 `SkydiveWorkWindow`，perf 里程碑把这类辅助窗口标成
   companion 类，不许满足主窗口启动就绪。复用 `.skydive-panel` 全套类
   （110-mc-app-shell.css 末尾的 `.skydive-work` 块只管填满窗口）。
+- **transcript 播种也受 status seq 门控**：卡片的 `applyStatus` 在应用
+  `utterance` 前先比对 `lastStatusSeqRef`（`reduceSkydiveStatus` 只挡了 phase
+  状态，不挡转写——首帧 `SkydiveStatus()` 返回的旧快照或重放事件会把更新的
+  `skydive:partial` 盖回旧句子）；`phase === 'on'` 且 utterance 变空（取消标记/
+  暂停重置了句子）时同时清空「你说的」与字幕（`lastUtteranceRef` 记录上一条
+  非空句子，只有非空→空才清字幕），这是旧 rail 面板 `onCancelMark` 清字幕的
+  等价行为。
+- **只有一个工作界面**（2026-12-21）：Skydive 工作时只显示居中的工作卡片，
+  侧栏面板不再同时展开——`SkydiveRailButton` 在 `pressed` 变 true 时自动
+  `setPanelOpen(false)`，并且面板里的工作态 UI（波形/转写/字幕/停止按钮）已
+  删除，面板只拥有 idle / 同意 / 开启中 / 错误；`SkydiveRailButton` 也不再
+  订阅 `ai-assistant-token`（字幕只由卡片显示）。onFatal 会把面板重新打开
+  （持久错误条在面板里）。卡片头部补了 `SkydiveMark`，与外层面板同款。
+- **配色与边缘**：卡片底色与主窗口侧栏面板同源——浅色主题（`[data-ai-theme='light']`）
+  用 `--theme-surface-muted`（panel 里的 `.sidebar[data-ai-theme='light']
+  .skydive-panel` 规则），深色主题保留 `--theme-surface`；原来的 1px
+  `--theme-border` 在白底上等于隐形，所以 `.skydive-work__card` 的边框混入
+  `--theme-text-primary` 26%（自适浅/深主题）+ 1px 外环 + 深阴影，任何背景
+  （白表格、深终端、工作台本身）上都能看出界面边缘。
 - 测试：`skydive_work_window_test.go`（居中算术、相位漏斗、截屏缝、
   partial 事件、status utterance、真 shell 注入与中间件分支）、
-  `SkydiveWorkWindow.test.tsx`、`skydiveRailButton.test.tsx` 的电平广播 pin。
+  `SkydiveWorkWindow.test.tsx`（seq 门控、取消标记清转写/字幕）、
+  `skydiveRailButton.test.tsx` 的电平广播 pin 与「工作即关面板」契约。
 
 ## Skydive 采集失败契约：绝不允许聆听中但聋的会话 (guiapp, 2026-12-20)
 

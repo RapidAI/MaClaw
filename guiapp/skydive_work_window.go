@@ -25,8 +25,15 @@ import (
 const (
 	skydiveWorkWindowName = "skydive-work"
 	// DIP sizes; wails3 positions are DIP on every platform.
+	//
+	// The height leaves room for the card's tallest state plus the 12px
+	// padding on both sides: the card measures 224 CSS with one caption
+	// line and 256 CSS with a two-line transcript AND a two-line caption
+	// (measured in a real 360-wide viewport). A 216-high window clipped the
+	// card's top and bottom borders inside .skydive-work's overflow:hidden
+	// (2026-12-21). 288 = 256 + 2×12 + 8 slack.
 	skydiveWorkCardWidth  = 360
-	skydiveWorkCardHeight = 216
+	skydiveWorkCardHeight = 288
 )
 
 var (
