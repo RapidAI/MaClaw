@@ -1,2 +1,2 @@
-﻿export const buildNumber = '12994';
-export const appVersion = '8.8.0.12994';
+﻿export const buildNumber = '12995';
+export const appVersion = '8.8.0.12995';
