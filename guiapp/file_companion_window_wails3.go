@@ -52,13 +52,21 @@ func (a *App) ensureFileCompanionWindow() error {
 		return errors.New("wails3 application is not initialized")
 	}
 	winOpts := application.WebviewWindowOptions{
-		Name:             fileCompanionWindowName,
-		Title:            brand.Current().DisplayName + " 伴读",
-		Width:            1280,
-		Height:           800,
-		Frameless:        true,
-		HideOnClose:      true,
-		EnableFileDrop:   true,
+		Name:           fileCompanionWindowName,
+		Title:          brand.Current().DisplayName + " 伴读",
+		Width:          1280,
+		Height:         800,
+		Frameless:      true,
+		HideOnClose:    true,
+		EnableFileDrop: true,
+		// The companion renders the same main bundle (main.tsx picks the
+		// shell), so its page can reach the shared getUserMedia surfaces
+		// (voice input, IM voice recording) like the main window — grant the
+		// microphone the same way. See the main-window Permissions comment in
+		// main_wails3.go for the macOS/Windows backend semantics.
+		Permissions: map[application.PermissionType]application.Permission{
+			application.PermissionMicrophone: application.PermissionAllow,
+		},
 		BackgroundColour: application.RGBA{Red: 243, Green: 245, Blue: 247, Alpha: 255},
 		Windows: application.WindowsWindow{
 			DisableFramelessWindowDecorations: !a.IsNativeRoundedCorners(),

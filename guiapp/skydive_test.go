@@ -23,6 +23,7 @@ import (
 func withSkydiveArmHooks(t *testing.T) string {
 	t.Helper()
 	prevProbe := skydiveProbeForeground
+	prevAccessibility := skydiveAccessibilityTrusted
 	prevLease := skydiveLeasePathFn
 	prevCapture := skydiveCaptureFrame
 	prevWake := skydiveOnDiffWake
@@ -58,6 +59,10 @@ func withSkydiveArmHooks(t *testing.T) string {
 	}
 	skydivePreflightFn = func(*App) error { return nil }
 	skydiveProbeForeground = func() error { return nil }
+	// The live darwin probe spawns python3 and reads real TCC state; every
+	// arm test assumes the arm succeeds, so the gate is stubbed open here.
+	// TestSkydiveArmGatesOnAccessibilityTrust flips it explicitly.
+	skydiveAccessibilityTrusted = func() bool { return true }
 	skydiveLeasePathFn = func() string { return path }
 	skydiveCaptureFrame = func() (skydiveFrame, error) {
 		return skydiveFrame{}, errors.New("test")
@@ -75,6 +80,7 @@ func withSkydiveArmHooks(t *testing.T) string {
 		skydiveWaitIdleForTest(t)
 		skydiveForgetSessionIfClean()
 		skydiveProbeForeground = prevProbe
+		skydiveAccessibilityTrusted = prevAccessibility
 		skydiveLeasePathFn = prevLease
 		skydiveCaptureFrame = prevCapture
 		skydiveOnDiffWake = prevWake
@@ -327,6 +333,67 @@ func TestSkydiveArmRefusesVoiceLeasePauseAndAMissingCrop(t *testing.T) {
 	}
 	if paused, _ := sess.ControlState(); !paused {
 		t.Fatal("pause was cleared")
+	}
+}
+
+// macOS gates the observe capture behind the Screen Recording TCC prompt and
+// captureDesktopScreenshot names it in its error; the Linux
+// EnsureScreenRecordingPermission path returns the same wording, so the
+// system-settings guidance must stay darwin-only. Both branches are pinned
+// here through the platform seam.
+func TestSkydiveArmMapsScreenRecordingProbeFailureOnDarwinOnly(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	prevGOOS := skydiveGOOS
+	t.Cleanup(func() { skydiveGOOS = prevGOOS })
+	skydiveProbeForeground = func() error { return errors.New("screen recording permission not granted") }
+
+	skydiveGOOS = func() string { return "darwin" }
+	if _, err := app.SkydiveArm("k", false); err == nil {
+		t.Fatal("probe failure armed")
+	} else if !strings.Contains(err.Error(), "屏幕录制") {
+		t.Fatalf("arm error did not name the Screen Recording permission: %v", err)
+	}
+	if skydiveArmed() {
+		t.Fatal("still armed")
+	}
+
+	skydiveGOOS = func() string { return "linux" }
+	if _, err := app.SkydiveArm("k", false); err == nil {
+		t.Fatal("probe failure armed")
+	} else if strings.Contains(err.Error(), "屏幕录制") {
+		t.Fatalf("darwin-only guidance leaked to linux: %v", err)
+	}
+	if skydiveArmed() {
+		t.Fatal("still armed")
+	}
+}
+
+// macOS drops injected events while the Accessibility TCC permission is
+// missing, so the arm gate must refuse a definitively untrusted probe and
+// let an inconclusive one through (the dispatch path fails loudly there).
+func TestSkydiveArmGatesOnAccessibilityTrust(t *testing.T) {
+	withSkydiveArmHooks(t)
+	app := &App{}
+	prevTrusted := skydiveAccessibilityTrusted
+	t.Cleanup(func() { skydiveAccessibilityTrusted = prevTrusted })
+
+	skydiveAccessibilityTrusted = func() bool { return false }
+	if _, err := app.SkydiveArm("k", false); err == nil {
+		t.Fatal("untrusted accessibility armed")
+	} else if !strings.Contains(err.Error(), "辅助功能") {
+		t.Fatalf("arm error did not name the Accessibility permission: %v", err)
+	}
+	if skydiveArmed() {
+		t.Fatal("still armed")
+	}
+
+	skydiveAccessibilityTrusted = func() bool { return true }
+	if _, err := app.SkydiveArm("k", false); err != nil {
+		t.Fatal(err)
+	}
+	if !skydiveArmed() {
+		t.Fatal("trusted arm refused")
 	}
 }
 

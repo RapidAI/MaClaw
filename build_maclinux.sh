@@ -306,6 +306,8 @@ create_app_bundle() {
     <string>MaClaw uses local network to discover and connect to Hub services.</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>MaClaw needs photo library access to process screenshots and images.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>MaClaw uses the microphone for voice input and voice commands (Skydive). Audio is transcribed locally.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

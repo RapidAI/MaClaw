@@ -3,6 +3,7 @@ package guiapp
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,21 @@ var (
 			time.Sleep(d)
 		}
 	}
+	// skydiveGOOS is the platform seam for the darwin-only Screen Recording
+	// arm-gate guidance. Tests replace it to pin both branches on one machine.
+	skydiveGOOS = func() string { return runtime.GOOS }
+	// skydiveAccessibilityTrusted reports that the OS will actually deliver
+	// injected input events. On macOS CGEventPost silently DROPS events while
+	// the Accessibility TCC permission is missing — every Skydive whitelist
+	// action (click/type/key/scroll) would no-op behind a listening chip
+	// until the effect check gives up with no_visible_effect. Generic
+	// Computer Use keeps that a warning (YOLO/pixel paths degrade), but
+	// Skydive's contract is to act, so the arm gate refuses. Other platforms
+	// deliver events without such a gate and keep this default; the darwin
+	// build overrides it (skydive_accessibility_darwin.go — there is no
+	// _other stub to read, the pairing note lives here) and tests flip it
+	// directly.
+	skydiveAccessibilityTrusted = func() bool { return true }
 )
 
 // Thresholds from the live-desktop plan. They are not an API.
@@ -680,8 +696,23 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 			if errors.Is(err, errSkydiveSecurityWindow) {
 				return skydiveStatusSnapshot(), errors.New("当前是安全窗口，不能开启 Skydive")
 			}
+			// macOS gates the observe capture behind the Screen Recording TCC
+			// permission and captureDesktopScreenshot names it in its error;
+			// the Linux EnsureScreenRecordingPermission path returns the same
+			// wording, so the guidance stays darwin-only. The generic
+			// 读不到前台窗口 would send the operator hunting for a window
+			// problem when the fix is a system-settings toggle.
+			if skydiveGOOS() == "darwin" && strings.Contains(err.Error(), "screen recording") {
+				return skydiveStatusSnapshot(), errors.New("需要「屏幕录制」权限才能读取屏幕：请在 系统设置 → 隐私与安全性 → 屏幕录制 中允许 MaClaw，再开启 Skydive")
+			}
 			return skydiveStatusSnapshot(), errors.New("读不到前台窗口")
 		}
+	}
+	// macOS drops injected events without the Accessibility TCC permission;
+	// arming would promise actions the OS silently throws away. Other
+	// platforms report trusted through the default seam.
+	if !skydiveAccessibilityTrusted() {
+		return skydiveStatusSnapshot(), errors.New("需要「辅助功能」权限才能操作窗口：请在 系统设置 → 隐私与安全性 → 辅助功能 中允许 MaClaw，再开启 Skydive")
 	}
 	skydiveRT.mu.Lock()
 	if skydiveRT.armed {
