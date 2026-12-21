@@ -274,17 +274,24 @@ func (b *semanticArtifactBroker) publishPDF(producerSelection, pdfBase64, name s
 	return b.store.Publish(payload)
 }
 
-// newOfficeDocumentPayload registers a host-written spreadsheet or
-// presentation. The office adapter wrote the bytes to a workspace path rather
-// than returning a [file_base64] marker, so the caller reads the file back;
-// both formats are ZIP containers and are validated by their magic bytes.
+// newOfficeDocumentPayload registers a host-written spreadsheet, presentation,
+// or Word document. The office adapter wrote the bytes to a workspace path
+// rather than returning a [file_base64] marker, so the caller reads the file
+// back; all three formats are ZIP containers and are validated by their magic
+// bytes. The MIME set must track the producer's declared Produces contracts
+// exactly: the word provision rides the same adapter, and a contract the
+// broker refuses to publish makes the planned delivery leg fail
+// artifact_dependency_missing and burn its one-shot grant (2026-12-21
+// production incident: every office-written .docx left send_file dead with
+// 本轮授权已用尽).
 func (b *semanticArtifactBroker) newOfficeDocumentPayload(producerSelection, dataBase64, mimeType, name string) (tool.ArtifactPayload, error) {
 	if b == nil || b.store == nil {
 		return tool.ArtifactPayload{}, fmt.Errorf("artifact broker is unavailable")
 	}
 	switch strings.ToLower(strings.TrimSpace(mimeType)) {
 	case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-		"application/vnd.openxmlformats-officedocument.presentationml.presentation":
+		"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.document":
 	default:
 		return tool.ArtifactPayload{}, fmt.Errorf("artifact is not an office document")
 	}

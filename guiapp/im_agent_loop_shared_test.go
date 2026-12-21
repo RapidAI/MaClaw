@@ -277,6 +277,41 @@ func TestRetireRejectedSemanticToolListsSettledIterativeWorkBeforeRefresh(t *tes
 	}
 }
 
+// A delivery whose produced artifact is missing is refused before any send.
+// Completing that refusal as a failed execution burned the one-shot send_file
+// grant (production 2026-12-21 「北京天气，生成word」: the surface then
+// answered every later petition with 本轮授权已用尽, tools_search refused to
+// load the name, and the turn could never deliver the document the office
+// write had produced). The completion paths must leave the grant live and
+// tell the model the tool remains available.
+func TestDeliveryDependencyMissingKeepsTheGrantLive(t *testing.T) {
+	base := "need:artifact.deliver.current_channel:abc123def456"
+	selectionID := "selection:" + base
+	selection := tool.PlannedSelection{
+		ID: selectionID, NeedID: base, AdapterName: "semantic_deliver_current_file",
+		FitProof: tool.FitProof{MatchedCapability: "artifact.deliver.current_channel"},
+	}
+	cb := &sharedAgentLoopCallbacks{semanticSurface: &semanticCallSurface{
+		plan:          tool.ToolPlan{Selections: []tool.PlannedSelection{selection}},
+		grants:        map[string]tool.InvocationGrant{"send_file": {SelectionID: selectionID, Token: "live"}},
+		retiredGrants: map[string]tool.InvocationGrant{},
+	}}
+	result := tool.SelectionExecutionResult{
+		Result:     "[system rejected] artifact_dependency_missing: no produced artifact is waiting for delivery; produce or acquire the artifact first",
+		ReasonCode: "selection_execution_failed",
+	}
+	_, model, _ := cb.journalPluginTexts("send_file", selection, result)
+	if !strings.Contains(model, "tool remains available") || strings.Contains(model, "semantic_plan_retire_failed") {
+		t.Fatalf("dependency-missing delivery model text=%q", model)
+	}
+	if _, live := cb.semanticSurface.grants["send_file"]; !live {
+		t.Fatal("a pre-effect delivery refusal must not retire the one-shot grant")
+	}
+	if _, retired := cb.semanticSurface.retiredGrants["send_file"]; retired {
+		t.Fatal("the grant must not move to the retired table")
+	}
+}
+
 func TestSettledBrowserFailureListsTheNextCall(t *testing.T) {
 	base := "need:browser.control.web:abc123def456"
 	selectionID := "selection:" + base

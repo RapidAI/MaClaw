@@ -123,6 +123,72 @@ func TestIMSemanticOfficeWritePublishesArtifactAndDeliverConsumes(t *testing.T) 
 	}
 }
 
+// The word provision rides the same office adapter (2026-12-21: 「北京天气，
+// 生成word」), so a Word document must publish its artifact exactly like a
+// deck or sheet: the delivery leg consumes the producer contract the plan
+// declared. A MIME the broker refuses to publish leaves send_file failing
+// artifact_dependency_missing with its one-shot grant burned — the file sits
+// in the workspace while the turn tells the user it cannot deliver.
+func TestIMSemanticOfficeWordWritePublishesArtifactAndDeliverConsumes(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	defer app.closeSemanticInvocationStore()
+	workspace := filepath.Join(t.TempDir(), "workspace")
+	if err := app.SetTabWorkingDir("", workspace); err != nil {
+		t.Fatalf("SetTabWorkingDir: %v", err)
+	}
+	h := &IMMessageHandler{registry: NewToolRegistry(), unifiedClassifier: semanticClassifierForLabel(t, intent.LabelOffice), app: app}
+	registerBuiltinTools(h.registry, h)
+	defs, surface, handled, err := h.semanticCallSurfaceForSharedTurnWithIdentityAndClassification(
+		desktopUserID, "把北京天气整理成word发给我", "desktop", "root-office-word", "turn-office-word",
+		&intent.ClassificationResult{Primary: intent.LabelOffice, Confidence: .98},
+	)
+	if err != nil || !handled || surface == nil || len(defs) == 0 {
+		t.Fatalf("defs=%#v handled=%v err=%v", defs, handled, err)
+	}
+	if !planHasCapabilities(surface.plan, tool.CapabilityDocumentWriteOffice, "artifact.deliver.current_channel") {
+		t.Fatalf("selections=%#v", surface.plan.Selections)
+	}
+	var writeSel tool.PlannedSelection
+	for _, selection := range surface.plan.Selections {
+		if selection.FitProof.MatchedCapability == tool.CapabilityDocumentWriteOffice && writeSel.ID == "" {
+			writeSel = selection
+		}
+	}
+	cb := &sharedAgentLoopCallbacks{
+		handler: h, semanticSurface: surface, platform: "desktop",
+		loopCtx: &LoopContext{DeliveryTarget: &agent.DeliveryTarget{ChannelScope: "desktop", DestinationID: "user:user-1"}},
+	}
+	got := cb.ExecuteToolCall("office", `{"path":"北京天气日报.docx","document":{"title":"北京天气日报","blocks":[{"type":"heading2","text":"当日要点"},{"type":"para","text":"白天晴，最高 3℃。"}]}}`, "call-office-word").Result
+	if !strings.Contains(got, "Office document artifact published") {
+		t.Fatalf("office word write result=%q", got)
+	}
+	published, err := surface.artifacts.store.PublishedArtifacts(surface.scope, writeSel.ID)
+	if err != nil || len(published) == 0 {
+		t.Fatalf("office word write must publish an artifact: published=%#v err=%v result=%q", published, err, got)
+	}
+	if published[0].Kind != "document" || published[0].MIMEType != "application/vnd.openxmlformats-officedocument.wordprocessingml.document" {
+		t.Fatalf("artifact=%+v, want document/docx", published[0])
+	}
+	deliveryName := semanticGrantNameForAdapter(surface, "semantic_deliver_current_file")
+	if deliveryName != "send_file" {
+		grants := make([]string, 0, len(surface.grants))
+		for name := range surface.grants {
+			grants = append(grants, name)
+		}
+		t.Fatalf("send_file grant missing after office word write: grants=%v result=%q", grants, got)
+	}
+	delivered := cb.ExecuteToolCall(deliveryName, `{}`, "call-word-deliver").Result
+	if !agent.CurrentChannelAttachCommitted(delivered) {
+		t.Fatalf("deliver result=%q", delivered)
+	}
+	if cb.semanticDeliveryFileData == "" || cb.semanticDeliveryFileMIME != "application/vnd.openxmlformats-officedocument.wordprocessingml.document" {
+		t.Fatalf("deliver must project the docx artifact: mime=%q", cb.semanticDeliveryFileMIME)
+	}
+	if cb.semanticDeliveryFileName != filepath.Base(published[0].Name) {
+		t.Fatalf("deliver must carry the produced name: %q vs %q", cb.semanticDeliveryFileName, published[0].Name)
+	}
+}
+
 // The Fix-D fallback for a contradicted tree verdict is a degraded office
 // hint. That hint must still plan a full governed office surface (write +
 // deliver legs), never a HostReject: the 2026-08-26 turn classified a PPT

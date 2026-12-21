@@ -2155,14 +2155,28 @@ func TestSkydiveDiagnosticsSurviveArmAndDisarm(t *testing.T) {
 	if _, err := app.SkydiveDisarm(); err != nil {
 		t.Fatal(err)
 	}
-	if got := app.SkydiveDiagnostics()["count"]; got != 1 {
-		t.Fatalf("disarm cleared diagnostics: count=%v", got)
+	// Disarm appends its own session_end entry (M5); the point of this
+	// test is that the ring is not cleared, so the pre-disarm entry
+	// must survive alongside it.
+	entries, _ := app.SkydiveDiagnostics()["entries"].([]map[string]any)
+	if len(entries) < 2 {
+		t.Fatalf("disarm cleared diagnostics: entries=%d", len(entries))
+	}
+	found := false
+	for _, e := range entries {
+		if e["phase"] == "test" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("pre-disarm entry lost after disarm: %v", entries)
 	}
 	if _, err := app.SkydiveArm("sess-again", false); err != nil {
 		t.Fatal(err)
 	}
-	if got := app.SkydiveDiagnostics()["count"]; got != 1 {
-		t.Fatalf("arm cleared diagnostics: count=%v", got)
+	entries, _ = app.SkydiveDiagnostics()["entries"].([]map[string]any)
+	if len(entries) < 2 {
+		t.Fatalf("arm cleared diagnostics: entries=%d", len(entries))
 	}
 }
 

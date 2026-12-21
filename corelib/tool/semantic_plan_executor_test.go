@@ -298,6 +298,9 @@ func TestArgumentRejectionWithoutEffectLeavesRealOutcomesAlone(t *testing.T) {
 	if !ArgumentRejectionWithoutEffect(SelectionExecutionResult{Result: "[system rejected] canonical_file_write_arguments_invalid"}) {
 		t.Fatal("a canonical argument refusal must stay retractable")
 	}
+	if !ArgumentRejectionWithoutEffect(SelectionExecutionResult{Result: "[system rejected] artifact_dependency_missing: no produced artifact is waiting for delivery; produce or acquire the artifact first"}) {
+		t.Fatal("a delivery whose produced artifact is missing was refused before any send and must stay retractable")
+	}
 	if ArgumentRejectionWithoutEffect(SelectionExecutionResult{Result: "[system rejected] trusted_office_write_failed: disk full"}) {
 		t.Fatal("a write that failed after it started is an outcome")
 	}

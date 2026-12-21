@@ -2026,6 +2026,19 @@ func TestImportMarkdownSkillDir_ScriptRefStripsInlineComments(t *testing.T) {
 	if !strings.Contains(command, "--lat {{lat}}") {
 		t.Fatalf("step command lost script-parameter placeholders: %q", command)
 	}
+	// The five sample invocations are alternatives for one template, not a
+	// sequence: the runner executes every line of a multi-line command, so
+	// the step must be a single invocation whose sample arguments bound
+	// to the script's real parameters.
+	if strings.Contains(command, "\n") {
+		t.Fatalf("step command keeps multiple sample invocations: %q", command)
+	}
+	if n := strings.Count(command, "{{place}}"); n != 1 {
+		t.Fatalf("step command binds {{place}} %d times, want exactly 1: %q", n, command)
+	}
+	if !strings.Contains(command, "{{place}}") || !strings.Contains(command, "--lon {{lon}}") || !strings.Contains(command, "--country {{country}}") || !strings.Contains(command, "--days {{days}}") {
+		t.Fatalf("step command did not bind every declared parameter once: %q", command)
+	}
 	for _, param := range entry.Params {
 		if strings.EqualFold(param.Name, "input") {
 			t.Fatalf("inferred params include a spurious input param from comment text: %+v", entry.Params)
@@ -2056,5 +2069,217 @@ func TestImportMarkdownSkillDir_DirectBlockStripsInlineComments(t *testing.T) {
 	}
 	if !strings.Contains(command, "--input {{input}}") {
 		t.Fatalf("step command did not parameterize --input: %q", command)
+	}
+}
+
+func TestCollapseSameScriptExampleLines(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		base string
+		want string
+	}{
+		{
+			name: "same script examples collapse to the first",
+			in:   "python3 scripts/get_weather.py \"Taipei\"\npython3 scripts/get_weather.py \"Paris\" --country FR\npython3 scripts/get_weather.py --lat 25.05 --lon 121.53",
+			base: "get_weather.py",
+			want: `python3 scripts/get_weather.py "Taipei"`,
+		},
+		{
+			name: "different scripts are a sequence",
+			in:   "python3 scripts/a.py --x 1\npython3 scripts/b.py --y 2",
+			base: "a.py",
+			want: "python3 scripts/a.py --x 1\npython3 scripts/b.py --y 2",
+		},
+		{
+			name: "setup line keeps the sequence",
+			in:   "pip install -q requests\npython3 scripts/a.py --x 1\npython3 scripts/a.py --x 2",
+			base: "a.py",
+			want: "pip install -q requests\npython3 scripts/a.py --x 1\npython3 scripts/a.py --x 2",
+		},
+		{
+			name: "single line unchanged",
+			in:   "python3 scripts/a.py --x 1",
+			base: "a.py",
+			want: "python3 scripts/a.py --x 1",
+		},
+		{
+			name: "quoted script path still counts",
+			in:   `python3 "scripts/a.py" --x 1` + "\npython3 \"scripts/a.py\" --x 2",
+			base: "a.py",
+			want: `python3 "scripts/a.py" --x 1`,
+		},
+		{
+			name: "help line is skipped in favor of a real invocation",
+			in:   "python3 scripts/a.py --help\npython3 scripts/a.py \"Taipei\"",
+			base: "a.py",
+			want: `python3 scripts/a.py "Taipei"`,
+		},
+		{
+			name: "all help lines keep the first",
+			in:   "python3 scripts/a.py --help\npython3 scripts/a.py --version",
+			base: "a.py",
+			want: "python3 scripts/a.py --help",
+		},
+		{
+			name: "a mention of the script is not an invocation",
+			in:   "echo scripts/a.py\npython3 scripts/a.py \"Taipei\"",
+			base: "a.py",
+			want: "echo scripts/a.py\npython3 scripts/a.py \"Taipei\"",
+		},
+		{
+			name: "interpreter flag before the script still counts",
+			in:   "python3 -u scripts/a.py \"Taipei\"\npython3 -u scripts/a.py \"Paris\"",
+			base: "a.py",
+			want: `python3 -u scripts/a.py "Taipei"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := collapseSameScriptExampleLines(tc.in, tc.base); got != tc.want {
+				t.Fatalf("collapseSameScriptExampleLines(%q, %q) = %q, want %q", tc.in, tc.base, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParameterizeMarkdownDeclaredPlaceholders(t *testing.T) {
+	params := []corelib.NLSkillParam{
+		{Name: "lat", CLIFlag: "--lat"},
+		{Name: "lon", CLIFlag: "--lon"},
+		{Name: "country", CLIFlag: "--country"},
+		{Name: "days", CLIFlag: "--days", Default: "3"},
+		{Name: "place"},
+	}
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "positional literal binds to the positional parameter",
+			in:   `python3 get_weather.py "Taipei"`,
+			want: `python3 get_weather.py {{place}}`,
+		},
+		{
+			name: "flag literal binds to the flag parameter",
+			in:   `python3 get_weather.py "Taipei" --lat 25.05 --lon 121.53`,
+			want: `python3 get_weather.py {{place}} --lat {{lat}} --lon {{lon}}`,
+		},
+		{
+			name: "flag equals literal binds",
+			in:   `python3 get_weather.py --days=7 --country=FR`,
+			want: `python3 get_weather.py --days={{days}} --country={{country}}`,
+		},
+		{
+			name: "doc placeholders keep their meaning",
+			in:   `python3 get_weather.py <place> --lat <latitude>`,
+			want: `python3 get_weather.py {{place}} --lat {{lat}}`,
+		},
+		{
+			name: "undeclared flag does not eat the following positional",
+			in:   `python3 get_weather.py --unknown "Taipei"`,
+			want: `python3 get_weather.py --unknown {{place}}`,
+		},
+		{
+			name: "already bound value is not rebound",
+			in:   `python3 get_weather.py --lat {{lat}} "Taipei"`,
+			want: `python3 get_weather.py --lat {{lat}} {{place}}`,
+		},
+		{
+			name: "boolean flag does not swallow the next flag",
+			in:   `python3 get_weather.py --json --days 7`,
+			want: `python3 get_weather.py --json --days {{days}}`,
+		},
+		{
+			name: "negative number is a flag value",
+			in:   `python3 get_weather.py --days -1`,
+			want: `python3 get_weather.py --days {{days}}`,
+		},
+		{
+			name: "shell expansion occupies a positional slot without being replaced",
+			in:   `python3 get_weather.py $PLACE --days 7`,
+			want: `python3 get_weather.py $PLACE --days {{days}}`,
+		},
+		{
+			name: "quoted multi-word positional binds as one argument",
+			in:   `python3 get_weather.py "New York" --days 7`,
+			want: `python3 get_weather.py {{place}} --days {{days}}`,
+		},
+		{
+			name: "quoted flag value binds as one argument",
+			in:   `python3 get_weather.py --country "United States" "Taipei"`,
+			want: `python3 get_weather.py --country {{country}} {{place}}`,
+		},
+		{
+			name: "escaped quote inside a quoted positional keeps one argument",
+			in:   `python3 get_weather.py "New \" York" --days 7`,
+			want: `python3 get_weather.py {{place}} --days {{days}}`,
+		},
+		{
+			name: "redirection target is not bound to a parameter",
+			in:   `python3 get_weather.py --days 7 > result.txt`,
+			want: `python3 get_weather.py --days {{days}} > result.txt`,
+		},
+		{
+			name: "shell operator is not bound to a parameter",
+			in:   `python3 get_weather.py "Taipei" && echo done`,
+			want: `python3 get_weather.py {{place}} && echo done`,
+		},
+		{
+			name: "attached redirection is not bound to a parameter",
+			in:   `python3 get_weather.py >result.txt "Taipei"`,
+			want: `python3 get_weather.py >result.txt {{place}}`,
+		},
+		{
+			name: "a script name used as an argument does not open positional binding",
+			in:   `echo scripts/get_weather.py "Taipei"`,
+			want: `echo scripts/get_weather.py "Taipei"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parameterizeMarkdownDeclaredPlaceholders(tc.in, params); got != tc.want {
+				t.Fatalf("parameterizeMarkdownDeclaredPlaceholders(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParameterizeMarkdownDeclaredPlaceholdersResetsPerLine(t *testing.T) {
+	params := []corelib.NLSkillParam{{Name: "src"}}
+	got := parameterizeMarkdownDeclaredPlaceholders("python3 a.py one.txt\npython3 b.py two.txt", params)
+	want := "python3 a.py {{src}}\npython3 b.py {{src}}"
+	if got != want {
+		t.Fatalf("parameterizeMarkdownDeclaredPlaceholders() = %q, want %q", got, want)
+	}
+}
+
+func TestParameterizeMarkdownDeclaredPlaceholdersTwoPositionals(t *testing.T) {
+	params := []corelib.NLSkillParam{
+		{Name: "src"},
+		{Name: "dst"},
+	}
+	got := parameterizeMarkdownDeclaredPlaceholders("python3 copy.py input.txt output.txt", params)
+	want := "python3 copy.py {{src}} {{dst}}"
+	if got != want {
+		t.Fatalf("parameterizeMarkdownDeclaredPlaceholders() = %q, want %q", got, want)
+	}
+}
+
+// TestCollapseThenRewriteKeepsAbsoluteScriptPath pins the caller order in
+// ImportMarkdownSkillDir: when collapse skips a leading --help line, the
+// kept line's relative script token must still be rewritten to the
+// absolute path (the first rewrite only ever touched the discarded line).
+func TestCollapseThenRewriteKeepsAbsoluteScriptPath(t *testing.T) {
+	root := t.TempDir()
+	scriptPath := filepath.Join(root, "scripts", "a.py")
+	block := "python3 scripts/a.py --help\npython3 scripts/a.py \"Taipei\""
+	joined := rewriteImportedLocalScriptCommand(block, scriptPath)
+	collapsed := collapseSameScriptExampleLines(joined, filepath.Base(scriptPath))
+	collapsed = rewriteImportedLocalScriptCommand(collapsed, scriptPath)
+	want := "python3 " + quoteScriptPath(scriptPath) + ` "Taipei"`
+	if collapsed != want {
+		t.Fatalf("collapse+rewrite() = %q, want %q", collapsed, want)
 	}
 }

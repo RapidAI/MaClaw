@@ -308,7 +308,12 @@ func ArgumentRejectionWithoutEffect(result SelectionExecutionResult) bool {
 		}
 	}
 	code = strings.TrimRight(code, ".,;])")
-	return code == "arguments_rejected" || strings.HasSuffix(code, "_arguments_rejected") || strings.HasSuffix(code, "_arguments_invalid")
+	// artifact_dependency_missing is the delivery broker's prepare-stage
+	// refusal: no produced artifact is waiting, and nothing was sent or
+	// attached. It is the host's own publication gap, not a spent attempt —
+	// completing it as failed burns the one-shot delivery grant on a state
+	// the model can still recover from (produce the artifact, call again).
+	return code == "arguments_rejected" || code == "artifact_dependency_missing" || strings.HasSuffix(code, "_arguments_rejected") || strings.HasSuffix(code, "_arguments_invalid")
 }
 
 // SelectionResultFromExecution reconstructs a provider result from a durable

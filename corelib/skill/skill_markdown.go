@@ -979,7 +979,22 @@ func ImportMarkdownSkillDir(skillDir string, opts MarkdownSkillOptions) (*coreli
 			scriptParams := readLocalScriptParams(localScriptPath)
 			normalizedLocalCommand := ""
 			if localScriptPath != "" {
-				normalizedLocalCommand = normalizeImportedScriptCommandWithParams(rewriteImportedLocalScriptCommand(resolved, localScriptPath), scriptParams)
+				// A fence that only demonstrates the same script several times
+				// is one template, not a sequence: the runner executes every
+				// line, so keeping all of them runs the script N times and
+				// AppendRunParamPlaceholders then appends the parameters to
+				// the last line beside its own sample arguments (a duplicate
+				// positional). Keep the first invocation as the template.
+				joined := rewriteImportedLocalScriptCommand(resolved, localScriptPath)
+				collapsed := collapseSameScriptExampleLines(joined, filepath.Base(localScriptPath))
+				// Collapse may have kept a later line whose script token the
+				// first rewrite never reached (it rewrites only the first
+				// occurrence); rewrite the kept result so the template always
+				// carries the absolute script path. Re-running on an
+				// un-collapsed block is a no-op: the first token is already
+				// absolute.
+				collapsed = rewriteImportedLocalScriptCommand(collapsed, localScriptPath)
+				normalizedLocalCommand = normalizeImportedScriptCommandWithParams(collapsed, scriptParams)
 			}
 
 			// Check if the resolved block is executable (not a usage example).
@@ -1270,43 +1285,306 @@ func rewriteImportedLocalScriptCommand(block, localScriptPath string) string {
 	return command
 }
 
+// collapseSameScriptExampleLines keeps only the first line when every line
+// of a joined command block invokes the same script. SKILL.md fences
+// commonly show the same bundled script with several sample arguments; those
+// are alternatives, not a sequence, and the step runner executes every line
+// in a multi-line command. Collapsing to the first invocation gives one
+// template whose literal arguments parameterizeMarkdownDeclaredPlaceholders
+// can bind to the script's real parameters. A block that mixes scripts, or
+// interleaves setup lines, is a genuine sequence and is returned unchanged.
+func collapseSameScriptExampleLines(command, scriptBase string) string {
+	scriptBase = strings.TrimSpace(scriptBase)
+	if scriptBase == "" {
+		return command
+	}
+	var lines []string
+	for _, line := range strings.Split(command, "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) < 2 {
+		return command
+	}
+	for _, line := range lines {
+		if !markdownLineInvokesScript(line, scriptBase) {
+			return command
+		}
+	}
+	// Prefer a real invocation over a --help/--version line: collapsing to
+	// the help call would leave AppendRunParamPlaceholders appending the
+	// parameters beside --help. Fall back to the first line when every
+	// example is a help/version call.
+	for _, line := range lines {
+		if !markdownLineIsHelpOnly(line) {
+			return line
+		}
+	}
+	return lines[0]
+}
+
+// markdownLineIsHelpOnly reports whether an invocation only asks the script
+// for its help or version text. Inline comments are stripped first so a
+// "# --help" annotation cannot mark a real invocation as help-only.
+func markdownLineIsHelpOnly(line string) bool {
+	for _, field := range splitCommandFieldsPreservingQuotes(stripInlineShellComment(line)) {
+		switch field {
+		case "-h", "--help", "--version", "-V":
+			return true
+		}
+	}
+	return false
+}
+
+// parameterizeMarkdownDeclaredPlaceholders binds the sample arguments of a
+// script invocation to the parameters extracted from that script. Doc
+// placeholders (<place>, [path]) keep their old meaning, but literal sample
+// values are now bound too: a flag value becomes {{param}} and positional
+// literals bind in order to the script's positional parameters. Without the
+// literal binding the sample value stayed in the template and
+// AppendRunParamPlaceholders appended the same parameter again, producing a
+// duplicate positional (or a second flag) at execution time.
 func parameterizeMarkdownDeclaredPlaceholders(command string, params []corelib.NLSkillParam) string {
-	fields := strings.Fields(command)
-	result := command
-	for i, field := range fields {
-		if replacement, ok := parameterizeMarkdownDeclaredFlagAssignment(field, params); ok {
-			result = replaceCommandTokenOnce(result, field, replacement)
+	// Bind each physical line independently: positional slots and the
+	// "seen the script" gate reset per line, so a second invocation in a
+	// multi-line block never inherits the first line's slot accounting.
+	lines := strings.Split(command, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			lines[i] = parameterizeMarkdownDeclaredPlaceholdersLine(line, params)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func parameterizeMarkdownDeclaredPlaceholdersLine(line string, params []corelib.NLSkillParam) string {
+	// Quote-preserving split: "New York" is one positional, not two fields
+	// whose first half a naive Fields split would replace.
+	fields := splitCommandFieldsPreservingQuotes(line)
+	result := line
+	var positionalParams []corelib.NLSkillParam
+	for _, param := range params {
+		if strings.TrimSpace(param.CLIFlag) == "" {
+			positionalParams = append(positionalParams, param)
+		}
+	}
+	posIdx := 0
+	seenScript := false
+	for i := 0; i < len(fields); i++ {
+		if replacement, ok := parameterizeMarkdownDeclaredFlagAssignment(fields[i], params); ok {
+			result = replaceCommandTokenOnce(result, fields[i], replacement)
 			continue
 		}
-		trimmed := strings.TrimSpace(field)
-		if !strings.HasPrefix(trimmed, "-") {
-			if name := markdownPlaceholderTokenName(trimmed); name != "" {
-				result = replaceCommandTokenOnce(result, field, "{{"+name+"}}")
+		trimmed := strings.TrimSpace(fields[i])
+		if !seenScript {
+			// The interpreter and script path are the command head, not
+			// arguments: positional binding starts only after the script
+			// token. (Without this the first field, e.g. "python3", would
+			// bind to the first positional parameter.) A script name used
+			// as an argument (`echo scripts/a.py`) is not a command head.
+			if isScriptFileName(strings.Trim(trimmed, "\"'`")) && markdownScriptFieldInCommandPosition(fields, i) {
+				seenScript = true
 			}
 			continue
 		}
-		if i+1 >= len(fields) {
+		if strings.HasPrefix(trimmed, "-") {
+			// A separate-value flag: bind the next literal to a declared
+			// parameter with this flag. Boolean flags have no value; a
+			// following flag is not one either (except a negative number).
+			if i+1 >= len(fields) {
+				continue
+			}
+			next := fields[i+1]
+			name, ok := markdownDeclaredParamByFlag(trimmed, params)
+			if !ok || markdownTokenIsFlag(next) {
+				continue
+			}
+			// The next token belongs to this flag whether it is a literal
+			// to bind or already a placeholder: consume it so the next
+			// iteration never mistakes it for a positional.
+			i++
+			if markdownTokenIsAlreadyBound(next) {
+				continue
+			}
+			result = replaceCommandTokenOnce(result, next, "{{"+name+"}}")
 			continue
 		}
-		name := markdownCLIFlagParamName(trimmed, params)
-		if name == "" || !isMarkdownDocPlaceholderToken(fields[i+1]) {
+		// Shell operators and redirections are shell syntax, not arguments:
+		// never bind them (or a redirection's target) to a parameter.
+		if markdownIsRedirectionToken(trimmed) {
+			i++ // consume the target
 			continue
 		}
-		result = replaceCommandTokenOnce(result, fields[i+1], "{{"+name+"}}")
+		if markdownIsShellOperatorToken(trimmed) {
+			continue
+		}
+		// Positional argument: it occupies the next positional parameter
+		// slot whether it is a literal, a doc placeholder, or an already
+		// bound template placeholder.
+		if name := markdownPlaceholderTokenName(trimmed); name != "" {
+			result = replaceCommandTokenOnce(result, fields[i], "{{"+name+"}}")
+			posIdx++
+			continue
+		}
+		if markdownTokenIsAlreadyBound(trimmed) {
+			posIdx++
+			continue
+		}
+		if markdownIsAttachedRedirectionToken(trimmed) {
+			continue
+		}
+		if posIdx >= len(positionalParams) {
+			continue
+		}
+		result = replaceCommandTokenOnce(result, fields[i], "{{"+canonicalRunVarKey(positionalParams[posIdx].Name)+"}}")
+		posIdx++
 	}
 	return result
 }
 
+// splitCommandFieldsPreservingQuotes splits on whitespace outside quotes,
+// keeping a quoted multi-word value (including its quotes) as one field.
+// Unlike strings.Fields it never splits inside quotes, which is what makes
+// a quoted positional or flag value replaceable as a whole. A backslash
+// escapes the next rune outside quotes and inside double quotes, so
+// "New \" York" and New\ York each stay a single field.
+func splitCommandFieldsPreservingQuotes(line string) []string {
+	var fields []string
+	var current strings.Builder
+	var quote rune
+	flush := func() {
+		if current.Len() > 0 {
+			fields = append(fields, current.String())
+			current.Reset()
+		}
+	}
+	runes := []rune(line)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if r == '\\' && quote != '\'' && i+1 < len(runes) {
+			current.WriteRune(r)
+			current.WriteRune(runes[i+1])
+			i++
+			continue
+		}
+		switch {
+		case quote != 0:
+			current.WriteRune(r)
+			if r == quote {
+				quote = 0
+			}
+		case r == '\'' || r == '"' || r == '`':
+			quote = r
+			current.WriteRune(r)
+		case r == ' ' || r == '\t' || r == '\n' || r == '\r':
+			flush()
+		default:
+			current.WriteRune(r)
+		}
+	}
+	flush()
+	return fields
+}
+
+// markdownTokenIsAlreadyBound reports whether a token is already a template
+// placeholder ({{name}} / ${name}) or a shell expansion ($NAME / ${NAME}).
+// Such a token must never be overwritten with a parameter placeholder.
+func markdownTokenIsAlreadyBound(token string) bool {
+	token = strings.TrimSpace(token)
+	if strings.HasPrefix(token, "{{") && strings.HasSuffix(token, "}}") {
+		return true
+	}
+	if strings.HasPrefix(token, "${") && strings.HasSuffix(token, "}") {
+		return true
+	}
+	return strings.HasPrefix(token, "$")
+}
+
+// markdownIsShellOperatorToken reports whether a token is a shell control
+// operator rather than an argument.
+func markdownIsShellOperatorToken(token string) bool {
+	switch token {
+	case "&&", "||", "|", ";", "&":
+		return true
+	}
+	return false
+}
+
+// markdownIsRedirectionToken reports whether a token redirects a stream to a
+// target file (the token after it belongs to the redirection, not to the
+// command).
+func markdownIsRedirectionToken(token string) bool {
+	switch token {
+	case ">", ">>", "<", "2>", "2>>", "1>", "1>>":
+		return true
+	}
+	return false
+}
+
+// markdownIsAttachedRedirectionToken reports whether a token carries its
+// redirection target attached (`>out.txt`, `2>err.log`). The target is part
+// of the token, so nothing follows it. Doc placeholders (`<place>`) are
+// checked before this helper is reached.
+func markdownIsAttachedRedirectionToken(token string) bool {
+	for _, prefix := range []string{">", "1>", "2>"} {
+		if strings.HasPrefix(token, prefix) && len(token) > len(prefix) {
+			return true
+		}
+	}
+	return strings.HasPrefix(token, "<") && len(token) > 1 && !isMarkdownDocPlaceholderToken(token)
+}
+
+func markdownTokenIsFlag(token string) bool {
+	token = strings.TrimSpace(token)
+	if !strings.HasPrefix(token, "-") || token == "-" {
+		return false
+	}
+	// A negative number is a value, not a flag.
+	return !(len(token) > 1 && token[1] >= '0' && token[1] <= '9')
+}
+
 func parameterizeMarkdownDeclaredFlagAssignment(field string, params []corelib.NLSkillParam) (string, bool) {
 	flag, value, ok := strings.Cut(strings.TrimSpace(field), "=")
-	if !ok || !strings.HasPrefix(flag, "-") || !isMarkdownDocPlaceholderToken(value) {
+	if !ok || !strings.HasPrefix(flag, "-") {
 		return "", false
 	}
-	name := markdownCLIFlagParamName(flag, params)
-	if name == "" {
+	if isMarkdownDocPlaceholderToken(value) {
+		// Doc placeholders bind by flag even when the flag is not a declared
+		// parameter: the placeholder's own name is the parameter.
+		name := markdownCLIFlagParamName(flag, params)
+		if name == "" {
+			return "", false
+		}
+		return flag + "={{" + name + "}}", true
+	}
+	if markdownTokenIsAlreadyBound(value) {
+		return "", false
+	}
+	name, ok := markdownDeclaredParamByFlag(flag, params)
+	if !ok {
 		return "", false
 	}
 	return flag + "={{" + name + "}}", true
+}
+
+// markdownDeclaredParamByFlag returns the canonical name of the declared
+// parameter whose CLIFlag matches, or false when no declared parameter
+// uses this flag. Unlike markdownCLIFlagParamName it never invents a name
+// from the flag itself, so literal values of undeclared flags stay put.
+func markdownDeclaredParamByFlag(flag string, params []corelib.NLSkillParam) (string, bool) {
+	flagKey := canonicalRunVarKey(strings.TrimLeft(strings.TrimSpace(flag), "-"))
+	if flagKey == "" {
+		return "", false
+	}
+	for _, param := range params {
+		if cliFlag := strings.TrimSpace(param.CLIFlag); cliFlag != "" && canonicalRunVarKey(strings.TrimLeft(cliFlag, "-")) == flagKey {
+			if name := canonicalRunVarKey(param.Name); name != "" {
+				return name, true
+			}
+		}
+	}
+	return "", false
 }
 
 func markdownCLIFlagParamName(flag string, params []corelib.NLSkillParam) string {
@@ -1420,7 +1698,10 @@ func parameterizeMarkdownSampleCommandArgs(command string) string {
 	// program as unrecognized arguments. Quote-aware: a `#` inside quotes or
 	// glued to a word (URL fragments, ${VAR#prefix}) is kept.
 	command = stripMarkdownInlineShellComments(command)
-	fields := strings.Fields(command)
+	// Quote-preserving split: a quoted path with spaces ("my report.pdf")
+	// is one argument, not two halves whose second half alone would be
+	// replaced and leave a dangling quote in the template.
+	fields := splitCommandFieldsPreservingQuotes(command)
 	result := command
 	inputParameterized := false
 	for i, field := range fields {
@@ -1919,10 +2200,48 @@ func isNullDevice(path string) bool {
 }
 
 func markdownLineInvokesScript(line, base string) bool {
-	for _, field := range splitMarkdownCommandFields(stripInlineShellComment(line)) {
+	fields := splitMarkdownCommandFields(stripInlineShellComment(line))
+	for i, field := range fields {
 		if strings.EqualFold(markdownCommandFieldBase(field), base) {
-			return true
+			return markdownScriptFieldInCommandPosition(fields, i)
 		}
+	}
+	return false
+}
+
+// markdownScriptFieldInCommandPosition reports whether a script-named field
+// sits where a command expects its program: the first field, directly
+// after a leading interpreter command word, or after interpreter flags.
+// A script name mentioned as an argument — `echo scripts/a.py`,
+// `cat scripts/a.py` — is a mention, not an invocation, and must not make
+// a line count as an example of running the script.
+func markdownScriptFieldInCommandPosition(fields []string, idx int) bool {
+	if idx == 0 {
+		return true
+	}
+	if !markdownIsInterpreterWord(fields[0]) {
+		return false
+	}
+	for _, field := range fields[1:idx] {
+		if !strings.HasPrefix(field, "-") {
+			return false
+		}
+	}
+	return true
+}
+
+// markdownIsInterpreterWord reports whether a leading command word can run a
+// script: a known interpreter/launcher name or a path to an executable.
+func markdownIsInterpreterWord(field string) bool {
+	token := strings.Trim(strings.TrimSpace(field), "\"'`")
+	if strings.ContainsAny(token, `/\`) {
+		return true
+	}
+	switch strings.ToLower(token) {
+	case "python", "python3", "python2", "py", "node", "deno", "bun",
+		"ruby", "perl", "php", "bash", "sh", "zsh", "fish",
+		"pwsh", "powershell", "java", "env", "sudo", "time", "nohup", "setsid":
+		return true
 	}
 	return false
 }

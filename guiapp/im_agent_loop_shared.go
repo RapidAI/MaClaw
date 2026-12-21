@@ -8062,6 +8062,15 @@ func (c *sharedAgentLoopCallbacks) executeSemanticTool(functionName, argsJSON st
 	}
 	if !execResult.Succeeded || semanticSelectionFailed(result) {
 		delete(c.semanticSurface.pendingArtifacts, selection.ID)
+		// A refusal decided before any effect (argument rejections, a delivery
+		// whose produced artifact is missing) must not retire the one-shot
+		// grant: the documented contract of retireRejectedSemanticTool keeps
+		// pre-execution refusals live for a corrected retry. The coordinated
+		// path retracts such admissions; this completion path honors the same
+		// class instead of burning the grant on a retryable state.
+		if tool.ArgumentRejectionWithoutEffect(execResult) {
+			return semanticUnexecutedModelRejection(result)
+		}
 		return c.retireRejectedSemanticTool(functionName, selection.ID, result, execResult.ReasonCode)
 	}
 	if err := c.registerSemanticArtifacts(selection.ID); err != nil {
@@ -8553,6 +8562,13 @@ func (c *sharedAgentLoopCallbacks) journalPluginTexts(functionName string, selec
 	case execResult.Paused:
 		paused = true
 	case execResult.Unexecuted:
+		host = semanticUnexecutedModelRejection(result)
+	case tool.ArgumentRejectionWithoutEffect(execResult):
+		// A string-coded refusal decided before any effect (the executor does
+		// not promote those to Unexecuted) gets the same treatment as the
+		// Unexecuted case: the grant stays live and the model reads that the
+		// tool remains available. Retiring here would spend the one-shot grant
+		// on a host-side gap the model can still recover from.
 		host = semanticUnexecutedModelRejection(result)
 	case execResult.AwaitingReceipt:
 		// See executeSemanticTool. The canonical path retires the current
