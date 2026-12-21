@@ -201,7 +201,11 @@ import { SaveTaskDialog } from "./SaveTaskDialog";
 import { normalizeLang } from "../../i18n";
 
 const AssistantPreviewPane = lazy(() => import("./AssistantPreviewPane").then((module) => ({ default: module.AssistantPreviewPane })));
+const EMPTY_CHAT_MESSAGES: ChatMessage[] = [];
 const EMPTY_PROGRESS_MESSAGES: ChatMessage[] = [];
+const EMPTY_CODING_TURN_FILES: ReturnType<typeof codingAgentTurnFileChanges> = { files: [], added: 0, removed: 0 };
+const EMPTY_BRANCH_POINTS: ConversationBranchPointLike[] = [];
+const EMPTY_BRANCH_POINT_MAP = new Map<number, ConversationBranchPointLike>();
 const ARCHIVED_VIEW_MESSAGES: ChatMessage[] = [{ id: "archived-view", role: "system", content: "", timestamp: 0 }];
 
 /** One interactive approval the panel still owes an answer to. */
@@ -1058,30 +1062,28 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     useEffect(() => {
         const projectPath = activeTab?.type === "project" ? (activeTab.projectPath || "") : "";
         const pureCoding = activeTab?.agentMode === "coding_dev" || activeTab?.agentMode === "remote_coding_dev";
+        const wasPureCoding = pureCodingTabRef.current;
         pureCodingTabRef.current = !!(pureCoding && projectPath);
         pureCodingSessionKeyRef.current = pureCoding && projectPath ? projectSessionKey(projectPath) : "";
         let cancelled = false;
         if (!pureCoding || !projectPath) {
             setPermissionModeProject("");
             setRemoteReconnectStatusPath("");
-            // Leaving pure coding: restore global config-driven request|full (no workspace).
-            void LoadConfig().then((cfg) => {
-                if (cancelled || pureCodingTabRef.current) return;
-                setTaskCommandAllowed(false);
-                setPermissionMode(cfg?.subagent_full_access === true ? "full" : "request");
-            }).catch(() => { /* ignore */ });
+            // Only re-fetch global config when actually leaving a pure-coding tab.
+            // Ordinary task-to-task switches already keep global permissionMode synced
+            // via mount LoadConfig and config-changed events.
+            if (wasPureCoding) {
+                void LoadConfig().then((cfg) => {
+                    if (cancelled || pureCodingTabRef.current) return;
+                    setTaskCommandAllowed(false);
+                    setPermissionMode(cfg?.subagent_full_access === true ? "full" : "request");
+                }).catch(() => { /* ignore */ });
+            }
             return () => { cancelled = true; };
         }
-        void GetCodingWorkbenchPermission(projectPath).then((mode) => {
-            if (cancelled) return;
-            if (mode === "full" || mode === "workspace" || mode === "request") {
-                setPermissionMode(mode);
-            }
-            setPermissionModeProject(projectPath);
-        }).catch(() => {
-            // Leave the tier unloaded. A failed read must not pair 本任务已以后允许
-            // with the default 请求授权 button; status supplies the tier when it can.
-        });
+        // Pure-coding permission tier is supplied by GetCodingWorkbenchStatus
+        // below (st.permission_mode) so switching coding tabs does not pay for
+        // a redundant GetCodingWorkbenchPermission IPC roundtrip.
         return () => { cancelled = true; };
     }, [activeTab?.id, activeTab?.agentMode, activeTab?.projectPath, activeTab?.type]);
     // Pure coding: when /goal creates/updates an objective, mirror it into the session-plan banner.
@@ -1115,6 +1117,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         return () => { if (typeof off === "function") off(); };
     }, []);
     // Pure coding: load session plan + remote reconnect status.
+    const codingWorkbenchStateActiveRef = useRef(false);
     useEffect(() => {
         const recallGeneration = ++remotePasswordRecallGenerationRef.current;
         remotePasswordRecallAttemptRef.current = "";
@@ -1122,6 +1125,11 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         const pureCoding = activeTab?.agentMode === "coding_dev" || activeTab?.agentMode === "remote_coding_dev";
         const isRemote = activeTab?.agentMode === "remote_coding_dev";
         if (!pureCoding || !projectPath) {
+            // Skip resetting 30+ coding states when switching between two
+            // non-coding tabs — passing fresh `[]` literals prevents React
+            // from bailing out and forces an extra full panel re-render.
+            if (!codingWorkbenchStateActiveRef.current) return;
+            codingWorkbenchStateActiveRef.current = false;
             commandGrantProjectRef.current = "";
             setTaskCommandAllowed(false);
             setCodingSessionPlan("");
@@ -1169,6 +1177,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 : prev));
             return;
         }
+        codingWorkbenchStateActiveRef.current = true;
         let cancelled = false;
         setRemoteReconnectStatusPath("");
         // The reconnect form is rendered from one shared state object. Clear
@@ -3286,11 +3295,25 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             // turns outside the newest rounds retire their transcript, thinking
             // trail, timeline and tool-call arguments. Switching back restores
             // the compacted form; the archive keeps the full bodies.
-            saveTabState(prevTabId, {
-                history: compactSettledTurnHistory(historyToSave),
-                scrollTop,
-                inputText: liveDraftRef.current,
-            });
+            // Only pass `history` when it actually changed from the stored
+            // snapshot so quiet tab switches do not invalidate the persistence
+            // encoding cache or rewrite session files on disk.
+            const compactedHistory = compactSettledTurnHistory(historyToSave);
+            const historyUnchanged = compactedHistory === storedHistory
+                || (compactedHistory.length === storedHistory.length
+                    && compactedHistory.every((msg, idx) => msg === storedHistory[idx]));
+            if (historyUnchanged) {
+                saveTabState(prevTabId, {
+                    scrollTop,
+                    inputText: liveDraftRef.current,
+                });
+            } else {
+                saveTabState(prevTabId, {
+                    history: compactedHistory,
+                    scrollTop,
+                    inputText: liveDraftRef.current,
+                });
+            }
         }
         if (activeTab.type === "project" || activeTab.type === "expert") {
             const restored = getTabState(currentTabId);
@@ -3306,12 +3329,14 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
             }
             if (restored) {
                 if (projectStreamHistoryRef.current?.tabId !== currentTabId) projectStreamHistoryRef.current = null;
-                setProjectTabMessages((restored.history || []) as ChatMessage[]);
+                const nextHistory = (restored.history || []) as ChatMessage[];
+                setProjectTabMessages(prev => (prev === nextHistory ? prev : nextHistory));
                 liveDraftRef.current = restored.inputText || "";
                 draftTextGate.note(restored.inputText || "");
                 draft.replace(restored.inputText || "");
             } else {
-                projectStreamHistoryRef.current = null; setProjectTabMessages([]);
+                projectStreamHistoryRef.current = null;
+                setProjectTabMessages(prev => (prev.length === 0 ? prev : []));
                 liveDraftRef.current = "";
                 draftTextGate.note("");
                 draft.replace("");
@@ -3613,11 +3638,18 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 ? !!findProjectRoundForTab(activeTab.id, activeTab.projectPath)
                 : isExpertTabActive && projectTabRoundsRef.current.size === 0,
         });
+        // While activeTab.id has just switched and the tab-switch effect has not
+        // yet committed projectTabMessages, read the destination tab's cached
+        // history directly so the first render never mixes the previous tab's
+        // transcript with the new tab's session key.
+        const activeTabBaseHistory = prevActiveTabIdRef.current !== activeTab.id
+            ? ((getTabState(activeTab.id)?.history || []) as ChatMessage[])
+            : projectTabMessages;
         const heldProject = projectStreamHistoryRef.current;
         // A stream started before the session file landed only has the live
         // row. Keep the restored turns under that row.
         const projectHistory = projectTranscriptBase(
-            projectTabMessages,
+            activeTabBaseHistory,
             heldProject?.tabId === activeTab.id ? heldProject.messages : undefined,
             thisSessionSending,
         );
@@ -3851,8 +3883,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                         [readyTab.id]: (previous[readyTab.id] || 0) + 1,
                     }));
                     if (prepareMode !== "new-agent") return;
-                    const minimumVisibleMs = Math.max(0, 120 - (performance.now() - startedAt));
-                    scheduleNewAgentReady(readyTab, minimumVisibleMs, "session-ready");
+                    scheduleNewAgentReady(readyTab, 0, "session-ready");
                 },
             } : {}),
 		});
@@ -3970,9 +4001,17 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 scheduleNewAgentReady(tab, 5000, "session-ready-timeout", { skipInitialOpenCheck: true });
                 return tab;
             }
-            void (async () => {
-				await restoreBackendConversationIfNeeded();
-                loadProjectContext(projectPathForTab, (msg) => {
+            const restorePromise = restoreBackendConversationIfNeeded();
+            let contextSettledResolve!: () => void;
+            const contextSettledPromise = new Promise<void>((resolve) => {
+                contextSettledResolve = resolve;
+            });
+            // Run project context recall concurrently with session transcript hydration
+            // while still applying the context card only after transcript restore settles.
+            loadProjectContext(projectPathForTab, (msg) => {
+                void restorePromise.then(() => {
+                    if (clearedProjectTabIdsRef.current.has(tab.id)
+                        || !getTabs().some(openTab => openTab.id === tab.id && openTab.type === "project" && openTab.projectPath === projectPathForTab)) return;
                     const existing = getTabState(tab.id);
                     const nextHistory = [msg, ...withoutProjectContextMessages(existing?.history)];
                     saveTabState(tab.id, {
@@ -3982,11 +4021,14 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                     if (activeTabIdRef.current === tab.id) {
                         setProjectTabMessages(nextHistory);
                     }
-                }, () => {
-                    finishProjectTabPreparing(tab.id, projectPathForTab);
-                    console.info("[AIAssistantPanel] project tab prepared", { tabId: tab.id, projectPath: projectPathForTab, elapsedMs: Math.round(performance.now() - startedAt) });
                 });
-            })();
+            }, () => {
+                contextSettledResolve();
+            });
+            void Promise.all([restorePromise, contextSettledPromise]).then(() => {
+                finishProjectTabPreparing(tab.id, projectPathForTab);
+                console.info("[AIAssistantPanel] project tab prepared", { tabId: tab.id, projectPath: projectPathForTab, elapsedMs: Math.round(performance.now() - startedAt) });
+            });
         }
         return tab;
     }, [adoptBackendTranscript, backendTranscriptGeneration, createProjectTab, finishProjectTabPreparing, getTabs, hasProjectTab, loadProjectContext, getTabState, loadProjectMemoryFallback, paintTranscriptIfViewEmpty, saveTabState, setProjectTabPreparing, waitForProjectTabSession]);
@@ -5756,7 +5798,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         [activeSessionKey, displayMessages, displayProgressMessages],
     );
     const codingAgentTurnSnapshot = useMemo(() => activeSessionHasWork ? latestCodingAgentTurnSnapshot(headerProgressMessages) : null, [activeSessionHasWork, headerProgressMessages]);
-    const codingTurnFiles = useMemo(() => isPureCodingEnvironment ? codingAgentTurnFileChanges(headerProgressMessages) : { files: [], added: 0, removed: 0 }, [headerProgressMessages, isPureCodingEnvironment]);
+    const codingTurnFiles = useMemo(() => isPureCodingEnvironment ? codingAgentTurnFileChanges(headerProgressMessages) : EMPTY_CODING_TURN_FILES, [headerProgressMessages, isPureCodingEnvironment]);
     const codingAgentProgress = useMemo(() => codingAgentTurnSnapshot?.latest || activeCodingAgentProgress(headerProgressMessages, activeSessionHasWork), [activeSessionHasWork, codingAgentTurnSnapshot, headerProgressMessages]);
     const liveAssistantDisplayTimeline = useMemo(() => {
         if (!isPureCodingEnvironment) return undefined;
@@ -6174,17 +6216,33 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         });
     }, [updateInputValue, inputRef]);
     const selectedFileName = selectedFilePath ? selectedFilePath.split(/[/\\]/).pop() || selectedFilePath : "";
+    const pinnedNewsRef = useRef<ChatMessage[]>(EMPTY_CHAT_MESSAGES);
     const { pinnedNews, otherMessages } = useMemo(() => {
+        let hasPinned = false;
+        for (let i = 0; i < displayMessages.length; i += 1) {
+            if (isPinnedNewsMessage(displayMessages[i])) {
+                hasPinned = true;
+                break;
+            }
+        }
+        if (!hasPinned) {
+            pinnedNewsRef.current = EMPTY_CHAT_MESSAGES;
+            return { pinnedNews: EMPTY_CHAT_MESSAGES, otherMessages: displayMessages };
+        }
         const pinned: ChatMessage[] = [];
         const other: ChatMessage[] = [];
         for (const m of displayMessages) {
             if (isPinnedNewsMessage(m)) {
-                pinned.push(m);
+                if (pinned.length < 2) pinned.push(m);
             } else {
                 other.push(m);
             }
         }
-        return { pinnedNews: pinned.slice(0, 2), otherMessages: other };
+        const prev = pinnedNewsRef.current;
+        const stablePinned = prev.length === pinned.length && prev.every((m, idx) => m === pinned[idx])
+            ? prev
+            : (pinnedNewsRef.current = pinned);
+        return { pinnedNews: stablePinned, otherMessages: other };
     }, [displayMessages]);
     // The goal card stays in history (collapseHostGoalChecklist keeps exactly
     // one) but the floating overlay owns its on-screen spot, top-right. A
@@ -6238,52 +6296,56 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         () => chatSessionLocatorTurns(conversationArchive.locatorMessages),
         [conversationArchive.locatorMessages],
     );
-    // Hover-card material is computed per hover, not per render: the source
-    // array churns on every streaming flush, so it lives in a ref and the
-    // details cache drops with it. Negative lookups stay uncached — a turn
-    // whose archive rows have not loaded yet resolves on a later hover.
-    const locatorSourceRef = useRef<readonly ChatMessage[]>([]);
-    locatorSourceRef.current = conversationArchive.locatorSourceMessages;
-    const locatorDetailsCacheRef = useRef(new Map<string, ChatSessionLocatorTurnDetails>());
-    useEffect(() => {
-        locatorDetailsCacheRef.current.clear();
-    }, [conversationArchive.locatorSourceMessages]);
+    // Hover-card material is built lazily per hover, not copied on every
+    // streaming flush. Negative lookups stay uncached — a turn whose archive
+    // rows have not loaded yet resolves on a later hover.
+    const locatorDetailsCacheRef = useRef<{
+        source: readonly ChatMessage[] | null;
+        map: Map<string, ChatSessionLocatorTurnDetails>;
+    }>({ source: null, map: new Map() });
     const getLocatorTurnDetails = useCallback((id: string): ChatSessionLocatorTurnDetails | undefined => {
-        const cached = locatorDetailsCacheRef.current.get(id);
+        const source = conversationArchive.getLocatorSourceMessages();
+        const cache = locatorDetailsCacheRef.current;
+        if (cache.source !== source) {
+            cache.source = source;
+            cache.map.clear();
+        }
+        const cached = cache.map.get(id);
         if (cached) return cached;
-        const computed = chatSessionLocatorTurnDetails(id, locatorSourceRef.current);
-        if (computed) locatorDetailsCacheRef.current.set(id, computed);
+        const computed = chatSessionLocatorTurnDetails(id, source);
+        if (computed) cache.map.set(id, computed);
         return computed;
-    }, []);
-    const [branchPoints, setBranchPoints] = useState<ConversationBranchPointLike[]>([]);
+    }, [conversationArchive.getLocatorSourceMessages]);
+    const [branchPoints, setBranchPoints] = useState<ConversationBranchPointLike[]>(EMPTY_BRANCH_POINTS);
     useEffect(() => {
         if (!isLocalTabActive || otherMessages.length < 2 || sending || streaming) {
-            setBranchPoints([]);
+            setBranchPoints(prev => (prev.length === 0 ? prev : EMPTY_BRANCH_POINTS));
             return;
         }
         let cancelled = false;
         GetConversationBranchPoints()
             .then(points => {
                 if (cancelled) return;
-                setBranchPoints(Array.isArray(points) ? points : []);
+                const next = Array.isArray(points) && points.length > 0 ? points : EMPTY_BRANCH_POINTS;
+                setBranchPoints(prev => (prev === next ? prev : next));
             })
             .catch(() => {
-                if (!cancelled) setBranchPoints([]);
+                if (!cancelled) setBranchPoints(prev => (prev.length === 0 ? prev : EMPTY_BRANCH_POINTS));
             });
         return () => {
             cancelled = true;
         };
     }, [isLocalTabActive, otherMessages.length, sending, streaming]);
     const branchPointByDisplayIndex = useMemo(() => {
+        if (remoteChat || branchPoints.length === 0) return EMPTY_BRANCH_POINT_MAP;
         const map = new Map<number, ConversationBranchPointLike>();
-        if (remoteChat) return map;
         const offset = otherMessages.length - transcriptMessages.length;
         for (const point of branchPoints) {
             const index = Number(point?.index);
             if (!Number.isInteger(index) || index < offset) continue;
             map.set(index - offset, point);
         }
-        return map;
+        return map.size > 0 ? map : EMPTY_BRANCH_POINT_MAP;
     }, [branchPoints, otherMessages.length, remoteChat, transcriptMessages.length]);
     // Keep active workflow and preview surfaces out of the welcome landing.
     const workflowExecutionActive = workflowState.active || workflowCurrentPhaseRunning || workflowState.splitMode || codePreviewState.active || showAgentView || codingConflictOpen;
@@ -6294,7 +6356,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const localIdleGuide = isLocalTabActive && !recordingActive && !liveWorkActive && !showThinkingState && !showProcessingState;
     const showWelcomeViewBase = ready && !onboardingIncomplete && !activeAssistantTaskProp && !workflowExecutionActive && (localIdleGuide || (conversationArchive.earlierCount === 0 && (landing || (otherMessages.length === 0 && displayProgressMessages.length === 0 && !showThinkingState && !showProcessingState && !activeProjectPreparing && !workflowAwaitingForm && !workflowFormGeneratingDocument && !workflowAwaitingReview && !workflowStartingLabel && queue.length === 0 && !queueEditDraftActive && !queueInteractionStarted && (isLocalTabActive || (isProjectTabActive && !isPureCodingEnvironment))))));
     const taskCreatedTimestamp = displayMessages.find((message: ChatMessage) => message.role === "user")?.timestamp ?? displayMessages[0]?.timestamp;
-    const taskCreatedLabel = formatTaskCreatedAt(taskCreatedTimestamp, lang);
+    const taskCreatedLabel = useMemo(() => formatTaskCreatedAt(taskCreatedTimestamp, lang), [taskCreatedTimestamp, lang]);
     const pendingUnfinishedStatus = isLocalTabActive ? "" : latestPendingUnfinishedStatus(displayMessages);
     const assistantTurnIncomplete = latestAssistantTurnIncomplete(displayMessages);
     const taskExecutionStatus = useMemo(() => resolveTaskExecutionStatus({
@@ -6386,7 +6448,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         && conversationArchive.earlierCount === 0
         && !showThinkingState
         && !showProcessingState;
-    const pureCodingEmptyContent = isPureCodingEnvironment ? (
+    const pureCodingEmptyContent = showPureCodingEmptyState ? (
         <AssistantPureCodingEmptyState
             remote={isRemoteCodingDevEnvironment}
             remoteHost={activeTab.remoteHost}
@@ -7567,11 +7629,10 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     });
     const hideWorkingTrail = !!(standaloneLiveActivityLabel || codingTimelineOwnsLiveThought || bubbleHostsLiveTitle);
 
-    // Per-message render cache: avoids re-rendering unchanged messages during
-    // streaming. During streaming, only the LAST assistant message changes
-    // (every 80ms). Without this cache, all N messages get full Markdown
-    // re-parsing on every token batch flush.
-    const msgRenderCacheRef = useRef<Map<string, { contentKey: string; node: ReturnType<typeof renderMessage>; message?: ChatMessage }>>(new Map());
+    // Per-message render cache partitioned by (coding mode, expertId) so
+    // switching between normal tasks, pure-coding tasks, and different experts
+    // keeps each mode's rendered nodes warm instead of wiping the whole cache.
+    const msgRenderCachePartitionsRef = useRef<Map<string, Map<string, { contentKey: string; node: ReturnType<typeof renderMessage>; message?: ChatMessage; branchKey?: string }>>>(new Map());
     const coveredOtherNodesRef = useRef<React.ReactNode[] | null>(null);
     const coveredProgressNodesRef = useRef<React.ReactNode[] | null>(null);
     // Incremental Markdown render state for the streaming (last) assistant message.
@@ -7587,30 +7648,47 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const reasoningIncrementalStateRef = useRef<{ messageId: string; state: IncrementalRenderState }>({
         messageId: '', state: createIncrementalRenderState(),
     });
-    // Theme, lang, callback, coding mode, or expert change invalidates the cache.
-    // A settled node keeps the layout it was built with.
+    // Global theme, lang, label, or callback change invalidates every partition.
+    // Per-tab coding mode and expertId are isolated via partition key below.
     // NOTE: isBusy is NOT included here — last-assistant busy only affects
     // the Working... placeholder, handled via the per-message contentKey below.
-    const prevRenderConfigRef = useRef<{ t: Theme; lang: string; savedFileLabel: string; execAction: typeof panelExecuteAction; coding: boolean; expertId: string } | null>(null);
-    if (!prevRenderConfigRef.current || prevRenderConfigRef.current.t !== t || prevRenderConfigRef.current.lang !== lang || prevRenderConfigRef.current.savedFileLabel !== savedFileLabel || prevRenderConfigRef.current.execAction !== panelExecuteAction || prevRenderConfigRef.current.coding !== isPureCodingEnvironment || prevRenderConfigRef.current.expertId !== (activeTab.expertId || "")) {
-        prevRenderConfigRef.current = { t, lang, savedFileLabel, execAction: panelExecuteAction, coding: isPureCodingEnvironment, expertId: activeTab.expertId || "" };
-        msgRenderCacheRef.current.clear();
+    const prevRenderConfigRef = useRef<{ t: Theme; lang: string; savedFileLabel: string; execAction: typeof panelExecuteAction } | null>(null);
+    if (!prevRenderConfigRef.current || prevRenderConfigRef.current.t !== t || prevRenderConfigRef.current.lang !== lang || prevRenderConfigRef.current.savedFileLabel !== savedFileLabel || prevRenderConfigRef.current.execAction !== panelExecuteAction) {
+        prevRenderConfigRef.current = { t, lang, savedFileLabel, execAction: panelExecuteAction };
+        msgRenderCachePartitionsRef.current.clear();
         // Also invalidate incremental state on config change (theme colors affect rendered nodes)
         incrementalStateRef.current = { messageId: '', state: createIncrementalRenderState() };
         reasoningIncrementalStateRef.current = { messageId: '', state: createIncrementalRenderState() };
     }
+    const renderCachePartitionKey = `${isPureCodingEnvironment ? "1" : "0"}\0${activeTab.expertId || ""}`;
     // The floating checklist overlay owns the 目标清单 card while mounted;
     // keep the mount condition in one place so the transcript card and the
     // float never paint at the same time.
     const goalChecklistFloatActive = !showWelcomeView && !wizardScreen && !projectSearch.open && ready && !!goalChecklistOverlayText && !goalTerminalSessions.has(normalizeAssistantSessionKey(activeSessionKey));
     const renderedOtherMessages = useMemo(() => {
-        const cache = msgRenderCacheRef.current;
+        const partitions = msgRenderCachePartitionsRef.current;
+        let cache = partitions.get(renderCachePartitionKey);
+        if (cache) {
+            // Refresh LRU order so frequently used partitions stay warm.
+            partitions.delete(renderCachePartitionKey);
+            partitions.set(renderCachePartitionKey, cache);
+        } else {
+            cache = new Map();
+            partitions.set(renderCachePartitionKey, cache);
+            while (partitions.size > 12) {
+                const oldestPartition = partitions.keys().next().value;
+                if (oldestPartition === undefined) break;
+                partitions.delete(oldestPartition);
+            }
+        }
         // Cap cache size to prevent unbounded growth across long sessions.
-        // When the cache exceeds 200 entries (well above typical conversation
-        // length), clear it entirely — the cost of one full re-render is
-        // negligible vs the risk of memory bloat.
-        if (cache.size > 200) {
-            cache.clear();
+        // Evict only the oldest entries incrementally (Map preserves insertion
+        // order) instead of clearing the entire cache and forcing a full
+        // transcript re-parse spike on a streaming flush.
+        while (cache.size > 200) {
+            const oldestKey = cache.keys().next().value;
+            if (oldestKey === undefined) break;
+            cache.delete(oldestKey);
         }
         // The cover is already on screen. Rebuilding the coding timeline on each
         // token walks the tall transcript and freezes the new-task page.
@@ -7621,11 +7699,11 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         // index so last-message and branch lookups still line up.
         const windowedTranscript = renderWindowStart > 0 ? transcriptMessages.slice(renderWindowStart) : transcriptMessages;
         // The goal row names the request the person typed for that round.
-        // Built here, inside the memo, so it always follows the transcript.
-        // The same walk also marks the rounds a host opened on its own: they
-        // show no goal of their own, so a thought must not be promoted.
-        const roundGoalTexts = codingRoundGoalTexts(transcriptMessages);
-        const roundThoughtGoalBlocked = codingRoundThoughtGoalBlocked(transcriptMessages);
+        // Computed lazily only when a pure-coding row actually renders a
+        // timeline, skipping two full-transcript walks on every non-coding
+        // flush or cache-hit pass.
+        let roundGoalTexts: Map<string, string> | undefined;
+        let roundThoughtGoalBlocked: Set<string> | undefined;
         const coveredNodes = windowedTranscript.map((msg: ChatMessage, offset: number) => {
             const idx = renderWindowStart + offset;
             // The floating GoalChecklistOverlay owns the 目标清单 card while
@@ -7640,9 +7718,15 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 return null;
             }
             const isLast = idx === lastAssistantIdx;
+            const branchPoint = msg.role === 'user' ? branchPointByDisplayIndex.get(idx) : undefined;
+            const branchKey = branchPoint ? `${Number(branchPoint.index ?? idx)}:${Number(branchPoint.branches || 0)}` : "";
             // Settled rows keep their object across token flushes. The live assistant follows the round.
             const settled = cache.get(msg.id);
-            if (!isLast && settled?.message === msg) return settled.node;
+            if (!isLast && settled?.message === msg && (settled.branchKey ?? "") === branchKey) {
+                cache.delete(msg.id);
+                cache.set(msg.id, settled);
+                return settled.node;
+            }
             const messageOwnsLive = isLast && lastAssistantOwnsLiveActivity;
             // Appends use an O(1) length/tail fingerprint. Replacement paths
             // increment the message's external revision, covering corrections
@@ -7655,6 +7739,10 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 ? msg.fields.map((field) => `${field.label}:${String(field.value || "").length}`).join(",")
                 : "";
             if (codingTimeline?.length) {
+                if (!roundGoalTexts) {
+                    roundGoalTexts = codingRoundGoalTexts(transcriptMessages);
+                    roundThoughtGoalBlocked = codingRoundThoughtGoalBlocked(transcriptMessages);
+                }
                 const lastThinkingIndex = codingTimelineLiveThoughtIndex(codingTimeline, !!shownLiveLabel, liveReasoningKind);
                 const replyCacheId = `${msg.id}\0reply`;
                 // The live tail key fingerprints the content instead of copying it.
@@ -7695,7 +7783,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                             liveObject={liveReasoningObject}
                             live={goalStageProcessLive(messageOwnsLive, liveWorkStreaming, activeSessionHasWork, msg.goalStageSettled)}
                             goalText={roundGoalTexts.get(msg.id)}
-                            thoughtGoalAllowed={!roundThoughtGoalBlocked.has(msg.id)}
+                            thoughtGoalAllowed={!roundThoughtGoalBlocked!.has(msg.id)}
                             liveStatusPrefix={[shownLiveLabel, liveReasoningObject].filter(Boolean).join(" ") || undefined}
                             liveStatusPrefixKind={liveHeader?.kind ?? null}
                             liveStatusShownElsewhere={!remoteChat && !!standaloneLiveActivityLabel}
@@ -7721,7 +7809,9 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                 : (msg.reasoning ?? '');
             const contentKey = `${liveStreamingTail ? liveTextFingerprint(msg.content, streamTextRevision(msg.id)) : (msg.content ?? '__undefined__')}|${msg.kind ?? ''}|${reasoningFingerprint}|${fieldKey}|${msg.toolCalls?.map((call) => call.id).join(',') ?? ''}|${liveStreamingTail ? liveTextFingerprint(msg.resultText, streamTextRevision(msg.id)) : (msg.resultText ?? '')}|${msg.resultStatus ?? ''}|${msg.cancelSource ?? ''}|${replyCardFingerprint(msg)}|${isLast ? 1 : 0}|${isLast && isBusy ? 1 : 0}|${isLast && activeSessionHasWork ? 1 : 0}|${messageOwnsLive && liveWorkStreaming ? 1 : 0}|${shownLiveLabel ?? ''}|${liveObjectForMessage ?? ''}|${msg.localFilePath ?? ''}|${msg.localFilePaths?.join('\n') ?? ''}|${msg.attachments?.length ?? 0}|${msg.thumbnailBase64 ? 1 : 0}|${msg.imageKey ? 1 : 0}|${msg.recordingSession ? `${msg.recordingSession.active ? 1 : 0}:${msg.recordingSession.title}` : ''}|${isPureCodingEnvironment ? 1 : 0}|${isLatexExpertId(activeTab.expertId) ? 1 : 0}|${msg.goalStageCommand ?? ''}`;
             const cached = cache.get(msg.id);
-            if (cached && cached.contentKey === contentKey) {
+            if (cached && cached.contentKey === contentKey && (cached.branchKey ?? "") === branchKey) {
+                cache.delete(msg.id);
+                cache.set(msg.id, cached);
                 return cached.node;
             }
             // For the last assistant message while its content is streaming, use incremental
@@ -7782,8 +7872,6 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                     </div>
                 );
             }
-            cache.set(msg.id, { contentKey, node, message: isLast ? undefined : msg });
-            const branchPoint = msg.role === 'user' ? branchPointByDisplayIndex.get(idx) : undefined;
             if (branchPoint) {
                 const branchIdx = Number(branchPoint.index ?? idx);
                 const branchCount = Number(branchPoint.branches || 0);
@@ -7811,14 +7899,15 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                         ><IconBranch size={12} color="currentColor" /></button>
                     </div>
                 );
-                cache.set(msg.id, { contentKey, node: wrappedNode, message: isLast ? undefined : msg });
+                cache.set(msg.id, { contentKey, node: wrappedNode, message: isLast ? undefined : msg, branchKey });
                 return wrappedNode;
             }
+            cache.set(msg.id, { contentKey, node, message: isLast ? undefined : msg, branchKey });
             return node;
         });
         if (coveredNodes.length > 0) coveredOtherNodesRef.current = coveredNodes;
         return coveredNodes;
-    }, [transcriptMessages, renderWindowStart, panelExecuteAction, t, lastAssistantIdx, lastAssistantOwnsLiveActivity, savedFileLabel, lang, isBusy, activeSessionHasWork, liveWorkStreaming, liveReasoningKind, liveReasoningLabel, liveReasoningObject, standaloneLiveActivityLabel, remoteChat, branchPointByDisplayIndex, goalChecklistFloatActive, handleRecordingComplete, isPureCodingEnvironment, activeTab.expertId, taskConfigWiring.wizardOverlay, openArchivedDetail]);
+    }, [transcriptMessages, renderWindowStart, panelExecuteAction, t, lastAssistantIdx, lastAssistantOwnsLiveActivity, savedFileLabel, lang, isBusy, activeSessionHasWork, liveWorkStreaming, liveReasoningKind, liveReasoningLabel, liveReasoningObject, standaloneLiveActivityLabel, remoteChat, branchPointByDisplayIndex, goalChecklistFloatActive, handleRecordingComplete, isPureCodingEnvironment, activeTab.expertId, renderCachePartitionKey, taskConfigWiring.wizardOverlay, openArchivedDetail]);
     // Only rows already on the live assistant's timeline leave the feed.
     // A previous answer's timeline must not hide the next continuation.
     // retainAssistantProgressText only reads (m.role, m.toolCalls) from
@@ -8618,7 +8707,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                     )}
                     <ChatBubblesProvider enabled={chatBubblesEnabled !== false}>
                     <CodingAgentPreviewFocusContext.Provider value={cloudAgentCover ? cloudAgentPreview.focusPath : focusCodeFile}>
-                    <AssistantConversationBody emptyContent={remoteChat ? remoteEmptyContent : (isPureCodingEnvironment ? null : undefined)} initLabel={initLabel} initStatus={initStatus} lang={lang} messages={remoteChat ? remoteTranscript : (displayMessages.length > 0 || conversationArchive.earlierCount === 0 ? displayMessages : ARCHIVED_VIEW_MESSAGES)} onOpenOnboarding={onOpenOnboarding} onboardingIncomplete={onboardingIncomplete} pinnedNews={remoteChat ? [] : pinnedNews} ready={remoteChat ? true : ready} renderedOtherMessages={remoteChat ? remoteRenderedMessages : renderedOtherMessages} renderedProgressMessages={remoteChat ? remoteRenderedProgress : renderedProgressMessages} liveActivityLabel={remoteChat ? undefined : standaloneLiveActivityLabel} liveActivityObject={remoteChat ? undefined : (standaloneLiveActivityLabel ? liveReasoningObject : undefined)} busyAccessory={remoteChat ? <RemoteAssistantActivity session={remoteChat} lang={lang} theme={t} /> : (hideWorkingTrail ? null : codingWorkingTrail)} theme={t} brandId={brandId} brandDisplayName={brandDisplayName} brandDisplayNameCN={brandDisplayNameCN} />
+                    <AssistantConversationBody emptyContent={remoteChat ? remoteEmptyContent : (isPureCodingEnvironment ? null : undefined)} initLabel={initLabel} initStatus={initStatus} lang={lang} messages={remoteChat ? remoteTranscript : (displayMessages.length > 0 || conversationArchive.earlierCount === 0 ? displayMessages : ARCHIVED_VIEW_MESSAGES)} onOpenOnboarding={onOpenOnboarding} onboardingIncomplete={onboardingIncomplete} pinnedNews={remoteChat ? EMPTY_CHAT_MESSAGES : pinnedNews} ready={remoteChat ? true : ready} renderedOtherMessages={remoteChat ? remoteRenderedMessages : renderedOtherMessages} renderedProgressMessages={remoteChat ? remoteRenderedProgress : renderedProgressMessages} liveActivityLabel={remoteChat ? undefined : standaloneLiveActivityLabel} liveActivityObject={remoteChat ? undefined : (standaloneLiveActivityLabel ? liveReasoningObject : undefined)} busyAccessory={remoteChat ? <RemoteAssistantActivity session={remoteChat} lang={lang} theme={t} /> : (hideWorkingTrail ? null : codingWorkingTrail)} theme={t} brandId={brandId} brandDisplayName={brandDisplayName} brandDisplayNameCN={brandDisplayNameCN} />
                     </CodingAgentPreviewFocusContext.Provider>
                     </ChatBubblesProvider>
                     <div ref={outputEndRef} />

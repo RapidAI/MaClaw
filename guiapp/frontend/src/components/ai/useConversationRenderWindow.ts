@@ -310,6 +310,9 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     // True from scheduling a window or spacer update until the layout that
     // sees the matching DOM. See the file comment.
     const deferEvaluateRef = useRef(false);
+    // True when a conversation switch just queued a setStartId/setSpacerPx
+    // update so the trailing layout pass skips measuring the outgoing DOM.
+    const switchSyncPendingRef = useRef(false);
     // CSS content-Y of the body's top edge (the spacer's bottom, plus any
     // banner). 0 is unknown, never "the spacer ends at the origin".
     const spacerBottomRef = useRef(0);
@@ -332,6 +335,11 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     // new to measure.
     const observedScrollTopRef = useRef(0);
     const observedMessageCountRef = useRef(-1);
+    const prevConversationKeyRef = useRef(conversationKey);
+    const prevMessagesRef = useRef(messages);
+    if (prevConversationKeyRef.current === conversationKey) {
+        prevMessagesRef.current = messages;
+    }
     const messagesRef = useRef(messages);
     messagesRef.current = messages;
     const startIdRef = useRef<string | null>(startId);
@@ -364,10 +372,47 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     // back to scrollTop in the same layout pass keeps the viewport exactly
     // stable, independent of measurement exactness or native anchoring.
     const compBaseRef = useRef<{ scrollHeight: number; active: boolean }>({ scrollHeight: 0, active: false });
+    // Per-conversation snapshot of the settled window so switching back to a
+    // long task keeps its trimmed DOM window instead of mounting the full hot
+    // transcript and immediately re-trimming it on the next commit. Tracks the
+    // prefix shape (firstId, index, compacted count) so a compacted prefix
+    // never restores a stale spacer height.
+    const windowCacheRef = useRef<Map<string, { startId: string; spacerPx: number; firstId: string; startIdx: number; compactedPrefixCount: number }>>(new Map());
 
-    // Before paint: a switched conversation must never inherit the previous
-    // spacer height for a frame.
+    // Before paint: restore the target conversation's last window if known
+    // and its unmounted prefix is unchanged; otherwise clear so a switched
+    // conversation never inherits a stale spacer height for a frame.
     useLayoutEffect(() => {
+        const prevKey = prevConversationKeyRef.current;
+        const prevMsgs = prevMessagesRef.current;
+        if (prevKey !== conversationKey) {
+            const prevStartId = startIdRef.current;
+            const prevSpacerPx = spacerPxRef.current;
+            const prevStartIdx = prevStartId ? indexOfRow(prevMsgs, prevStartId) : -1;
+            if (prevStartId && prevSpacerPx > 0 && prevStartIdx > 0) {
+                let compactedPrefixCount = 0;
+                for (let i = 0; i < prevStartIdx; i += 1) {
+                    if ((prevMsgs[i] as { compactedToolTurn?: boolean })?.compactedToolTurn) compactedPrefixCount += 1;
+                }
+                windowCacheRef.current.delete(prevKey);
+                windowCacheRef.current.set(prevKey, {
+                    startId: prevStartId,
+                    spacerPx: prevSpacerPx,
+                    firstId: prevMsgs[0]?.id || "",
+                    startIdx: prevStartIdx,
+                    compactedPrefixCount,
+                });
+                while (windowCacheRef.current.size > 20) {
+                    const oldest = windowCacheRef.current.keys().next().value;
+                    if (oldest === undefined) break;
+                    windowCacheRef.current.delete(oldest);
+                }
+            } else {
+                windowCacheRef.current.delete(prevKey);
+            }
+            prevConversationKeyRef.current = conversationKey;
+        }
+        prevMessagesRef.current = messagesRef.current;
         pendingRef.current = null;
         deferEvaluateRef.current = false;
         spacerBottomRef.current = 0;
@@ -379,8 +424,30 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
         ledgerRef.current.clear();
         compBaseRef.current = { scrollHeight: 0, active: false };
         containerRef.current?.removeAttribute(TRANSCRIPT_WINDOW_ADJUSTING_ATTR);
-        setStartId(null);
-        setSpacerPx(0);
+        const curMsgs = messagesRef.current;
+        const cached = windowCacheRef.current.get(conversationKey);
+        if (cached && curMsgs.length > 0 && (curMsgs[0]?.id || "") === cached.firstId) {
+            const curStartIdx = indexOfRow(curMsgs, cached.startId);
+            if (curStartIdx === cached.startIdx) {
+                let compactedPrefixCount = 0;
+                for (let i = 0; i < curStartIdx; i += 1) {
+                    if ((curMsgs[i] as { compactedToolTurn?: boolean })?.compactedToolTurn) compactedPrefixCount += 1;
+                }
+                if (compactedPrefixCount === cached.compactedPrefixCount) {
+                    if (startIdRef.current !== cached.startId || spacerPxRef.current !== cached.spacerPx) {
+                        switchSyncPendingRef.current = true;
+                        setStartId(cached.startId);
+                        setSpacerPx(cached.spacerPx);
+                    }
+                    return;
+                }
+            }
+        }
+        if (startIdRef.current !== null || spacerPxRef.current !== 0) {
+            switchSyncPendingRef.current = true;
+            setStartId(null);
+            setSpacerPx(0);
+        }
     }, [containerRef, conversationKey]);
 
     const windowStart = useMemo(() => {
@@ -575,6 +642,13 @@ export function useConversationRenderWindow<T extends ConversationRenderWindowMe
     // window change from the previous commit), then decide whether the window
     // still fits the budget. Both branches only read geometry.
     useLayoutEffect(() => {
+        if (switchSyncPendingRef.current) {
+            // A conversation switch just scheduled a window restore/reset;
+            // wait for that commit before measuring the scrollport (even if
+            // container is temporarily unmounted).
+            switchSyncPendingRef.current = false;
+            return;
+        }
         const container = containerRef.current;
         if (!container) return;
         // Scroll compensation for in-flight load corrections. Rows mount

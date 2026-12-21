@@ -493,12 +493,25 @@ function persistProjectTabHistories(tabStates: Map<string, AITabState>, tabs: AI
                 drafts[tabId] = state.inputText;
             }
         }
-        if (Object.keys(drafts).length === 0) localStorage.removeItem(PROJECT_TAB_DRAFTS_STORAGE_KEY);
-        else localStorage.setItem(PROJECT_TAB_DRAFTS_STORAGE_KEY, JSON.stringify(drafts));
-        if (Object.keys(serialized).length === 0) {
-            localStorage.removeItem(PROJECT_TAB_HISTORY_STORAGE_KEY);
+        if (Object.keys(drafts).length === 0) {
+            if (localStorage.getItem(PROJECT_TAB_DRAFTS_STORAGE_KEY) !== null) {
+                localStorage.removeItem(PROJECT_TAB_DRAFTS_STORAGE_KEY);
+            }
         } else {
-            localStorage.setItem(PROJECT_TAB_HISTORY_STORAGE_KEY, stringifyTrimmedProjectTabHistories(serialized, undefined, persistedHistoryEncodingCache));
+            const nextDraftsRaw = JSON.stringify(drafts);
+            if (localStorage.getItem(PROJECT_TAB_DRAFTS_STORAGE_KEY) !== nextDraftsRaw) {
+                localStorage.setItem(PROJECT_TAB_DRAFTS_STORAGE_KEY, nextDraftsRaw);
+            }
+        }
+        if (Object.keys(serialized).length === 0) {
+            if (localStorage.getItem(PROJECT_TAB_HISTORY_STORAGE_KEY) !== null) {
+                localStorage.removeItem(PROJECT_TAB_HISTORY_STORAGE_KEY);
+            }
+        } else {
+            const nextHistoriesRaw = stringifyTrimmedProjectTabHistories(serialized, undefined, persistedHistoryEncodingCache);
+            if (localStorage.getItem(PROJECT_TAB_HISTORY_STORAGE_KEY) !== nextHistoriesRaw) {
+                localStorage.setItem(PROJECT_TAB_HISTORY_STORAGE_KEY, nextHistoriesRaw);
+            }
         }
     } catch {
         // localStorage full or unavailable — silently skip
@@ -1059,9 +1072,6 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
         setTabState(prev => {
             const next = updater(prev);
             tabStateRef.current = next;
-            if (next.activeTabId !== prev.activeTabId) {
-                try { localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, next.activeTabId); } catch { }
-            }
             // Persist project tabs only when the tab list actually changes.
             if (next.tabs !== prev.tabs) {
                 persistProjectTabs(next.tabs);
@@ -1070,6 +1080,12 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
             return next;
         });
     }, []);
+    const lastPersistedActiveTabIdRef = useRef(tabState.activeTabId);
+    useEffect(() => {
+        if (tabState.activeTabId === lastPersistedActiveTabIdRef.current) return;
+        lastPersistedActiveTabIdRef.current = tabState.activeTabId;
+        try { localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, tabState.activeTabId); } catch { }
+    }, [tabState.activeTabId]);
 
     // Listen for VE online status changes and update tab onlineStatus accordingly.
     useEffect(() => {
@@ -2176,10 +2192,23 @@ export function useAITabManager(options: UseAITabManagerOptions = {}): UseAITabM
             scrollTop: 0,
             inputText: "",
         };
-        tabStatesRef.current.set(tabId, { ...existing, ...state });
+        const hasHistory = state.history !== undefined;
+        const inputChanged = typeof state.inputText === "string"
+            && state.inputText !== (cachedState?.inputText ?? "");
+        const changed = !cachedState || Object.keys(state).some((key) => {
+            const k = key as keyof AITabState;
+            return state[k] !== cachedState[k];
+        });
+        if (changed) {
+            tabStatesRef.current.set(tabId, { ...existing, ...state });
+        }
         // Debounce-persist history and unsent drafts for project/expert tabs.
-        if (openTab && ((openTab.type === "project" && !isACPMirrorTab(openTab)) || openTab.type === "expert") && (state.history || typeof state.inputText === "string")) {
-            if (state.history) {
+        // Callers may mutate `state.history` in place before calling saveTabState,
+        // so an explicit `history` field always invalidates its cache entry and
+        // marks the tab dirty; callers that only update scrollTop/inputText omit
+        // `history` to keep the cached encoding warm.
+        if (openTab && ((openTab.type === "project" && !isACPMirrorTab(openTab)) || openTab.type === "expert") && (hasHistory || inputChanged)) {
+            if (hasHistory) {
                 invalidatePersistedHistoryCache(state.history);
                 dirtyTabIdsRef.current.add(tabId);
             }

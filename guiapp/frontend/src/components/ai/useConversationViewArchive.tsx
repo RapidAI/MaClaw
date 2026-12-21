@@ -293,8 +293,8 @@ export function useConversationViewArchive({ messages, scope, enabled, lang, the
     visibleMessages: ChatMessage[];
     /** User rows the rail indexes, oldest first. Identity stays put while a reply streams. */
     locatorMessages: ChatMessage[];
-    /** Full rows behind locatorMessages, oldest first, for per-turn hover details. */
-    locatorSourceMessages: ChatMessage[];
+    /** Lazy getter for the full rows behind locatorMessages, oldest first, for per-turn hover details. */
+    getLocatorSourceMessages: () => ChatMessage[];
     earlierCount: number;
     /** Load the disk archive without opening the viewer. No-op once loaded. */
     ensureArchiveRows: () => void;
@@ -338,12 +338,20 @@ export function useConversationViewArchive({ messages, scope, enabled, lang, the
     const suppressEmptyCountRef = useRef(false);
     const earlierCountRef = useRef(0);
     const locatorUsersRef = useRef<ChatMessage[]>([]);
+    // Cache the latest archive count per scope + message count so switching
+    // back and forth between idle tabs avoids redundant backend IPC calls.
+    const countCacheRef = useRef<Map<string, { messageCount: number; count: number }>>(new Map());
     rowsRef.current = rows;
     openRef.current = open;
 
     useEffect(() => {
         if (!enabled || !scope) {
             setServerCount(0);
+            return;
+        }
+        const cached = countCacheRef.current.get(scope);
+        if (cached && cached.messageCount === messages.length) {
+            setServerCount(prev => (prev === cached.count ? prev : cached.count));
             return;
         }
         let cancelled = false;
@@ -355,10 +363,19 @@ export function useConversationViewArchive({ messages, scope, enabled, lang, the
             // A cleared transcript stays empty until the next message. A count
             // that raced the disk wipe still names the conversation just deleted.
             if (suppressEmptyCountRef.current && messagesRef.current.length === 0) {
+                countCacheRef.current.delete(scope);
                 setServerCount(0);
                 return;
             }
-            setServerCount(Math.max(0, Number(count) || 0));
+            const nextCount = Math.max(0, Number(count) || 0);
+            countCacheRef.current.delete(scope);
+            countCacheRef.current.set(scope, { messageCount: messages.length, count: nextCount });
+            while (countCacheRef.current.size > 50) {
+                const oldest = countCacheRef.current.keys().next().value;
+                if (oldest === undefined) break;
+                countCacheRef.current.delete(oldest);
+            }
+            setServerCount(prev => (prev === nextCount ? prev : nextCount));
         }).catch(() => {
             if (!cancelled) setServerCount(0);
         });
@@ -395,6 +412,7 @@ export function useConversationViewArchive({ messages, scope, enabled, lang, the
         // Same scope, transcript removed (开始新对话, /clear, new expert task).
         // The snapshot is the prefix of the conversation that just left the screen.
         suppressEmptyCountRef.current = true;
+        countCacheRef.current.delete(scope);
         loadGen.current += 1;
         archiveLoadStartedRef.current = false;
         archiveWarmPendingRef.current = false;
@@ -578,18 +596,51 @@ export function useConversationViewArchive({ messages, scope, enabled, lang, the
         setRevealId("");
     }, [loading, mountedCount, open, revealId, rows]);
 
+    // Stabilize each bucket's user rows independently so streaming flushes on
+    // `visible` (~40 rows) never rescan up to 800 archived `rows`.
+    const archiveLocatorUsersRef = useRef<ChatMessage[]>([]);
+    const earlierLocatorUsersRef = useRef<ChatMessage[]>([]);
+    const visibleLocatorUsersRef = useRef<ChatMessage[]>([]);
+    const archiveLocatorUsers = useMemo(() => {
+        const next = retainLocatorUserMessages(archiveLocatorUsersRef.current, [rows]);
+        archiveLocatorUsersRef.current = next as ChatMessage[];
+        return archiveLocatorUsersRef.current;
+    }, [rows]);
+    const earlierLocatorUsers = useMemo(() => {
+        const next = retainLocatorUserMessages(earlierLocatorUsersRef.current, [earlier]);
+        earlierLocatorUsersRef.current = next as ChatMessage[];
+        return earlierLocatorUsersRef.current;
+    }, [earlier]);
+    const visibleLocatorUsers = useMemo(() => {
+        const next = retainLocatorUserMessages(visibleLocatorUsersRef.current, [visible]);
+        visibleLocatorUsersRef.current = next as ChatMessage[];
+        return visibleLocatorUsersRef.current;
+    }, [visible]);
     const locatorMessages = useMemo(() => {
-        const next = retainLocatorUserMessages(locatorUsersRef.current, [rows, earlier, visible]);
+        const next = retainLocatorUserMessages(locatorUsersRef.current, [archiveLocatorUsers, earlierLocatorUsers, visibleLocatorUsers]);
         locatorUsersRef.current = next as ChatMessage[];
         return locatorUsersRef.current;
-    }, [earlier, rows, visible]);
-    /** Ordered [archive rows, in-memory earlier, live tail] — the material the
-     *  hover card's per-turn details scan. Identity churns per streaming flush;
-     *  consumers keep it in a ref, never in state. */
-    const locatorSourceMessages = useMemo(
-        () => [...rows, ...earlier, ...visible],
-        [rows, earlier, visible],
-    );
+    }, [archiveLocatorUsers, earlierLocatorUsers, visibleLocatorUsers]);
+    /** Ordered [archive rows, in-memory earlier, live tail] — built lazily on
+     *  hover instead of copying up to 840 references on every streaming flush. */
+    const locatorSourcePartsRef = useRef({ rows, earlier, visible });
+    locatorSourcePartsRef.current = { rows, earlier, visible };
+    const locatorSourceJoinedRef = useRef<{
+        rows: ChatMessage[];
+        earlier: ChatMessage[];
+        visible: ChatMessage[];
+        joined: ChatMessage[];
+    } | null>(null);
+    const getLocatorSourceMessages = useCallback((): ChatMessage[] => {
+        const { rows: curRows, earlier: curEarlier, visible: curVisible } = locatorSourcePartsRef.current;
+        const cached = locatorSourceJoinedRef.current;
+        if (cached && cached.rows === curRows && cached.earlier === curEarlier && cached.visible === curVisible) {
+            return cached.joined;
+        }
+        const joined = [...curRows, ...curEarlier, ...curVisible];
+        locatorSourceJoinedRef.current = { rows: curRows, earlier: curEarlier, visible: curVisible, joined };
+        return joined;
+    }, []);
 
     const banner = earlierCount > 0 ? (
         <button
@@ -693,5 +744,5 @@ export function useConversationViewArchive({ messages, scope, enabled, lang, the
         </div>
     ) : null;
 
-    return { visibleMessages: visible, locatorMessages, locatorSourceMessages, earlierCount, ensureArchiveRows, revealArchiveMessage, banner, dialog };
+    return { visibleMessages: visible, locatorMessages, getLocatorSourceMessages, earlierCount, ensureArchiveRows, revealArchiveMessage, banner, dialog };
 }
