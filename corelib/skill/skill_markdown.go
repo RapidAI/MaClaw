@@ -1312,16 +1312,24 @@ func collapseSameScriptExampleLines(command, scriptBase string) string {
 			return command
 		}
 	}
-	// Prefer a real invocation over a --help/--version line: collapsing to
-	// the help call would leave AppendRunParamPlaceholders appending the
-	// parameters beside --help. Fall back to the first line when every
-	// example is a help/version call.
+	// Prefer a real, single-invocation line over a --help/--version call
+	// and over a chained line: collapsing to the help call leaves
+	// AppendRunParamPlaceholders appending beside --help, and collapsing to
+	// `script ... && echo done` leaves it appending beside `echo done`.
+	// Fall back to the first line when no such line exists.
 	for _, line := range lines {
-		if !markdownLineIsHelpOnly(line) {
+		if !markdownLineIsHelpOnly(line) && markdownLineIsSingleInvocation(line) {
 			return line
 		}
 	}
 	return lines[0]
+}
+
+// markdownLineIsSingleInvocation reports whether a line is one command,
+// not several joined by &&, ||, or ;.
+func markdownLineIsSingleInvocation(line string) bool {
+	segments, _ := splitMarkdownShellSegments(line)
+	return len(segments) == 1
 }
 
 // markdownLineIsHelpOnly reports whether an invocation only asks the script
@@ -1397,7 +1405,7 @@ func parameterizeMarkdownDeclaredPlaceholdersLine(line string, params []corelib.
 			}
 			next := fields[i+1]
 			name, ok := markdownDeclaredParamByFlag(trimmed, params)
-			if !ok || markdownTokenIsFlag(next) {
+			if !ok || markdownTokenIsFlag(next) || markdownIsShellOperatorToken(next) || markdownIsRedirectionToken(next) || markdownIsAttachedRedirectionToken(next) {
 				continue
 			}
 			// The next token belongs to this flag whether it is a literal
@@ -1417,6 +1425,10 @@ func parameterizeMarkdownDeclaredPlaceholdersLine(line string, params []corelib.
 			continue
 		}
 		if markdownIsShellOperatorToken(trimmed) {
+			// A new command starts here: its bare words are not positionals
+			// of the script invocation, so re-arm the command-head gate.
+			seenScript = false
+			posIdx = 0
 			continue
 		}
 		// Positional argument: it occupies the next positional parameter

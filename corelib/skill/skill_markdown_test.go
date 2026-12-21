@@ -2133,6 +2133,18 @@ func TestCollapseSameScriptExampleLines(t *testing.T) {
 			base: "a.py",
 			want: `python3 -u scripts/a.py "Taipei"`,
 		},
+		{
+			name: "chained line is skipped in favor of a single invocation",
+			in:   "python3 scripts/a.py \"Taipei\" && echo done\npython3 scripts/a.py \"Paris\"",
+			base: "a.py",
+			want: `python3 scripts/a.py "Paris"`,
+		},
+		{
+			name: "all chained lines keep the first",
+			in:   "python3 scripts/a.py \"Taipei\" && echo done\npython3 scripts/a.py \"Paris\" && echo done",
+			base: "a.py",
+			want: `python3 scripts/a.py "Taipei" && echo done`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2235,6 +2247,16 @@ func TestParameterizeMarkdownDeclaredPlaceholders(t *testing.T) {
 			name: "a script name used as an argument does not open positional binding",
 			in:   `echo scripts/get_weather.py "Taipei"`,
 			want: `echo scripts/get_weather.py "Taipei"`,
+		},
+		{
+			name: "a flag does not swallow a following shell operator",
+			in:   `python3 get_weather.py --days && echo done`,
+			want: `python3 get_weather.py --days && echo done`,
+		},
+		{
+			name: "a flag does not swallow a following redirection",
+			in:   `python3 get_weather.py --days > result.txt`,
+			want: `python3 get_weather.py --days > result.txt`,
 		},
 	}
 	for _, tc := range cases {
