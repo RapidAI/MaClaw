@@ -56,8 +56,10 @@ func (h *IMMessageHandler) toolOffice(args map[string]interface{}) string {
 		return agent.ToolWritePPTX(args)
 	case "preview_pptx":
 		return agent.ToolPreviewPPTX(args)
+	case "write_docx", "generate_docx", "write_word", "generate_word":
+		return agent.ToolWriteDocx(args)
 	default:
-		return fmt.Sprintf("未知的 office action: %q。支持的 action: generate_pdf, read_document, read_doc, read_docx, read_pdf, read_excel, write_excel, read_pptx, write_pptx, preview_pptx", action)
+		return fmt.Sprintf("未知的 office action: %q。支持的 action: generate_pdf, read_document, read_doc, read_docx, read_pdf, read_excel, write_excel, read_pptx, write_pptx, write_docx, preview_pptx", action)
 	}
 }
 

@@ -444,9 +444,16 @@ func NewReviewedDynamicCapabilityRegistry() (*coretool.CapabilityRegistry, error
 	if err := registry.Register(coretool.CapabilityDescriptor{
 		ID:      CapabilityOfficeWrite,
 		Version: "v1",
-		Summary: "Write a spreadsheet into a workspace path without delivering it to a channel.",
+		Summary: "Write a spreadsheet or a Word document into a workspace path without delivering it to a channel.",
 		Qualifiers: map[string]coretool.QualifierConstraint{
-			QualifierDocumentFormat: {Values: []string{DocumentFormatSpreadsheet}, Required: true},
+			// format is declared but not required: the reviewed provider
+			// carries both the spreadsheet and the Word provisions on one
+			// adapter, and the closed schema's sheets-vs-document form is the
+			// structured choice of format. A required qualifier here turned
+			// every qualifierless office need into invalid_capability_need
+			// and, pinned to spreadsheet only, routed Word requests to a
+			// spreadsheet-only writer (2026-12-21 production incident).
+			QualifierDocumentFormat: {Values: []string{DocumentFormatSpreadsheet, DocumentFormatWord}},
 		},
 		Effects: []coretool.EffectClass{coretool.EffectSensitive},
 		Owner:   "semantic-routing-review",
@@ -837,8 +844,13 @@ func ReviewedDynamicIntentCapabilityNeedRules() map[intent.IntentLabel][]IntentC
 			Required:   true,
 		}},
 		intent.LabelOffice: {{
+			// No format qualifier on the need: the office-write provider
+			// carries both the spreadsheet and the Word provisions, and the
+			// closed schema's sheets-vs-document form is the structured
+			// choice of format. Pinning format=spreadsheet here made every
+			// Word request (2026-12-21 production: 实践小论文 essay) bind a
+			// spreadsheet-only producer and improvise an xlsx or PDF.
 			Capability:     CapabilityOfficeWrite,
-			Qualifiers:     map[string]string{QualifierDocumentFormat: DocumentFormatSpreadsheet},
 			Polarity:       coretool.NeedRequire,
 			Required:       true,
 			MaxInvocations: 8,

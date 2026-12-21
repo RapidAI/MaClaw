@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/docx"
 	"github.com/RapidAI/CodeClaw/corelib/excel"
 	"github.com/RapidAI/CodeClaw/corelib/pptx"
 )
@@ -246,6 +247,56 @@ func ToolReadPPTX(args map[string]interface{}) string {
 func ToolWritePPTX(args map[string]interface{}) string {
 	text, _ := WritePPTXDetailed(args)
 	return text
+}
+
+// ToolWriteDocx writes data to a .docx Word document.
+func ToolWriteDocx(args map[string]interface{}) string {
+	text, _ := WriteDocxDetailed(args)
+	return text
+}
+
+// WriteDocxDetailed is ToolWriteDocx with the verdict kept in the error, for
+// the same reason as WritePPTXDetailed: the legacy surface has room for a
+// string and nothing else. The data payload mirrors what models already
+// produce for Word-document skills: title, byline (学院/学号/姓名), and typed
+// body blocks. Formatting follows the coursework defaults — 标题黑体加粗居中、
+// 署名宋体居中、二级标题黑体加粗、正文宋体 行距1.25 — and Style overrides them.
+func WriteDocxDetailed(args map[string]interface{}) (string, error) {
+	filePath := officeFilePathArg(args)
+	if filePath == "" {
+		return "缺少 file_path 参数（也可用 path）", fmt.Errorf("office_write_path_required")
+	}
+	filePath = resolveOfficeToolPath(filePath)
+
+	rawData, ok := args["data"]
+	if !ok || rawData == nil {
+		return "缺少 data 参数（格式: {\"title\": \"...\", \"byline\": \"学院 学号 姓名\", \"blocks\": [{\"type\": \"heading1|heading2|heading3|para|bullet\", \"text\": \"...\"}], \"style\": {\"body_font\": \"宋体\", \"body_size_pt\": 12, \"line_spacing\": 1.25}}）", fmt.Errorf("office_write_data_required")
+	}
+
+	var jsonBytes []byte
+	switch v := rawData.(type) {
+	case string:
+		jsonBytes = []byte(v)
+	default:
+		var err error
+		jsonBytes, err = json.Marshal(v)
+		if err != nil {
+			return fmt.Sprintf("data 参数格式错误: %v", err), fmt.Errorf("office_write_data_malformed: %v", err)
+		}
+	}
+
+	var document docx.Document
+	if err := json.Unmarshal(jsonBytes, &document); err != nil {
+		return fmt.Sprintf("data 参数格式错误: %v", err), fmt.Errorf("office_write_data_malformed: %v", err)
+	}
+
+	if err := docx.WriteFile(filePath, document); err != nil {
+		return err.Error(), fmt.Errorf("office_write_failed: %v", err)
+	}
+	if !strings.EqualFold(filepath.Ext(filePath), ".docx") {
+		filePath += ".docx"
+	}
+	return fmt.Sprintf("已成功写入 Word 文档: %s", filePath), nil
 }
 
 // WritePPTXDetailed is ToolWritePPTX with the verdict kept in the error, for

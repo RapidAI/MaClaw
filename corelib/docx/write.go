@@ -7,12 +7,13 @@ import (
 	"strings"
 
 	goword "github.com/VantageDataChat/GoWord"
+	"github.com/VantageDataChat/GoWord/document"
 	"github.com/VantageDataChat/GoWord/style"
 )
 
 // bulletListStyleName is the one numbering style this package registers for
-// BlockBullet paragraphs. A named style keeps the numbering part absent for
-// documents without bullets.
+// BlockBullet paragraphs. It is added only when the document carries a
+// bullet, so an essay without lists ships no numbering part at all.
 const bulletListStyleName = "maclaw-bullet"
 
 // WriteFile renders doc as a .docx file at path. A missing extension is
@@ -34,13 +35,15 @@ func WriteFile(path string, doc Document) error {
 	if title := strings.TrimSpace(doc.Title); title != "" {
 		wd.Properties.Title = title
 	}
-	registerBulletStyle(wd, fonts.bodyFont)
+	if documentHasBullets(doc) {
+		registerBulletStyle(wd, fonts.bodyFont)
+	}
 	sec := wd.AddSection()
 	if title := strings.TrimSpace(doc.Title); title != "" {
-		sec.AddText(title, titleFontStyle(fonts), titleParaStyle(fonts))
+		addTextLine(sec, title, titleFontStyle(fonts), titleParaStyle(fonts))
 	}
 	if byline := strings.TrimSpace(doc.Byline); byline != "" {
-		sec.AddText(byline, bylineFontStyle(fonts), bylineParaStyle(fonts))
+		addTextLine(sec, byline, bylineFontStyle(fonts), bylineParaStyle(fonts))
 	}
 	for _, block := range doc.Blocks {
 		text := blockText(block)
@@ -49,11 +52,13 @@ func WriteFile(path string, doc Document) error {
 		}
 		switch kind := normalizeBlockType(block); kind {
 		case BlockHeading1, BlockHeading2, BlockHeading3:
-			sec.AddText(text, headingFontStyle(kind, fonts), headingParaStyle(kind, fonts))
+			addTextLine(sec, text, headingFontStyle(kind, fonts), headingParaStyle(kind, fonts))
 		case BlockBullet:
-			sec.AddListItem(text, 0, bodyFontStyle(fonts), bulletListStyleName, bulletParaStyle(fonts))
+			// A bullet is one list line: internal newlines collapse to spaces
+			// instead of breaking the numbering item apart.
+			sec.AddListItem(strings.ReplaceAll(text, "\n", " "), 0, bodyFontStyle(fonts), bulletListStyleName, bulletParaStyle(fonts))
 		default:
-			sec.AddText(text, bodyFontStyle(fonts), bodyParaStyle(fonts))
+			addTextLine(sec, text, bodyFontStyle(fonts), bodyParaStyle(fonts))
 		}
 	}
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
@@ -65,6 +70,41 @@ func WriteFile(path string, doc Document) error {
 		return fmt.Errorf("docx_write_failed: %v", err)
 	}
 	return nil
+}
+
+// addTextLine adds one paragraph whose internal newlines render as soft line
+// breaks (w:br) instead of raw &#xA; text, which Word collapses. The first
+// line carries the run style; every following line repeats it after a break
+// so the whole paragraph keeps one typeface and size.
+func addTextLine(sec *goword.Section, text string, fontStyle *style.FontStyle, paraStyle *style.ParagraphStyle) {
+	paragraph := sec.AddText(text, fontStyle, paraStyle)
+	if !strings.Contains(text, "\n") {
+		return
+	}
+	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n"), "\n")
+	if len(lines) <= 1 {
+		return
+	}
+	font := style.FontStyle{}
+	if fontStyle != nil {
+		font = *fontStyle
+	}
+	runs := make([]*document.Run, 0, len(lines))
+	for i, line := range lines {
+		runs = append(runs, &document.Run{Text: line, Style: font, Break: i > 0})
+	}
+	paragraph.Runs = runs
+}
+
+// documentHasBullets reports whether any block renders as a list line; blank
+// blocks are skipped exactly like the render loop does.
+func documentHasBullets(doc Document) bool {
+	for _, block := range doc.Blocks {
+		if blockText(block) != "" && normalizeBlockType(block) == BlockBullet {
+			return true
+		}
+	}
+	return false
 }
 
 // registerBulletStyle declares the bullet numbering this package uses. The

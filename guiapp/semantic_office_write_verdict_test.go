@@ -1,6 +1,8 @@
 package guiapp
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -435,9 +437,19 @@ func TestOfficeFormRefusalIsPreAdmission(t *testing.T) {
 		FitProof:               tool.FitProof{MatchedCapability: tool.CapabilityDocumentWriteOffice},
 		ParameterAuthorization: auth,
 	}
+	// The same .docx call that used to be refused (the adapter had no Word
+	// form, 2026-12-21 resume incident) is now a legal Word write. Only the
+	// document-less shape is still refused, before Admit, with a Word hint.
 	_, err = cb.semanticCanonicalArguments(selection, `{"path":"F:\\resume\\resume-inference-engine.docx","title":"马勇 简历","purpose":"工作简历 Word 版","subtitle":""}`)
-	if err == nil || !strings.Contains(err.Error(), "trusted_office_write_arguments_rejected") || !strings.Contains(err.Error(), ".docx is not a spreadsheet or presentation") || !strings.Contains(err.Error(), "refused before execution") {
+	if err == nil || !strings.Contains(err.Error(), "trusted_office_write_arguments_rejected") || !strings.Contains(err.Error(), "a .docx path needs document") || !strings.Contains(err.Error(), "refused before execution") {
 		t.Fatalf("path-only office call err=%v", err)
+	}
+	resumed, err := cb.semanticCanonicalArguments(selection, `{"path":"F:\\resume\\resume-inference-engine.docx","document":{"title":"马勇 简历","blocks":[{"type":"heading1","text":"马勇"},{"type":"para","text":"工作经历"}]}}`)
+	if err != nil {
+		t.Fatalf("word document form rejected: %v", err)
+	}
+	if !strings.Contains(string(resumed.CanonicalJSON), `"document"`) {
+		t.Fatalf("canonical=%s", resumed.CanonicalJSON)
 	}
 	_, err = cb.semanticCanonicalArguments(selection, `{"path":"F:\\resume\\resume-inference-engine.docx","slides":[{"title":"封面"}]}`)
 	if err == nil || !strings.Contains(err.Error(), "slides writes a .pptx presentation, not .docx") {
@@ -447,7 +459,7 @@ func TestOfficeFormRefusalIsPreAdmission(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "sheets writes an .xlsx spreadsheet, not .docx") {
 		t.Fatalf("docx path with sheets err=%v", err)
 	}
-	if _, _, err = semanticTrustedOfficeWriteArgsAllowed(map[string]interface{}{"path": "resume.ppt"}); err == nil || !strings.Contains(err.Error(), ".ppt is not a spreadsheet or presentation") {
+	if _, _, err = semanticTrustedOfficeWriteArgsAllowed(map[string]interface{}{"path": "resume.ppt"}); err == nil || !strings.Contains(err.Error(), ".ppt is not a spreadsheet, presentation, or Word document") {
 		t.Fatalf("legacy presentation path err=%v", err)
 	}
 	if _, _, err = semanticTrustedOfficeWriteArgsAllowed(map[string]interface{}{"path": "deck.pptx"}); err == nil || !strings.Contains(err.Error(), "a .pptx path needs slides") {
@@ -455,6 +467,9 @@ func TestOfficeFormRefusalIsPreAdmission(t *testing.T) {
 	}
 	if _, _, err = semanticTrustedOfficeWriteArgsAllowed(map[string]interface{}{"path": "book.xlsx"}); err == nil || !strings.Contains(err.Error(), "an .xlsx path needs sheets") {
 		t.Fatalf("xlsx path without sheets err=%v", err)
+	}
+	if _, _, err = semanticTrustedOfficeWriteArgsAllowed(map[string]interface{}{"path": "essay.docx"}); err == nil || !strings.Contains(err.Error(), "a .docx path needs document") {
+		t.Fatalf("docx path without document err=%v", err)
 	}
 	_, err = cb.semanticCanonicalArguments(selection, `{"path":"deck.pptx","sheets":[{"name":"S","rows":[["a"]]}],"slides":[{"title":"封面"}]}`)
 	if err == nil || !strings.Contains(err.Error(), "trusted_office_write_arguments_rejected") {
@@ -473,5 +488,99 @@ func TestOfficeFormRefusalIsPreAdmission(t *testing.T) {
 	}
 	if !strings.Contains(string(got.CanonicalJSON), `"slides"`) {
 		t.Fatalf("canonical=%s", got.CanonicalJSON)
+	}
+}
+
+// The 2026-12-21 incident: a Word-essay request produced an improvised xlsx
+// "备份" and later a PDF because the host had no Word writer anywhere in the
+// document surface. The managed adapter now writes the .docx the document
+// form names, registers it for delivery, and publishes the WordprocessingML
+// artifact the dependent send_file grant consumes.
+func TestTrustedOfficeWriteRendersWordDocumentNatively(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	workspace := filepath.Join(t.TempDir(), "实践小论文")
+	if err := app.SetTabWorkingDir("", workspace); err != nil {
+		t.Fatalf("SetTabWorkingDir main tab: %v", err)
+	}
+	h := &IMMessageHandler{app: app}
+	callbacks := &sharedAgentLoopCallbacks{handler: h, userID: desktopUserID}
+
+	got := callbacks.executeTrustedOfficeWrite(tool.PlannedSelection{}, tool.CanonicalRequest{
+		CanonicalJSON: []byte(`{"path":"党史馆观后感.docx","document":{"title":"在历史现场汲取前行力量","byline":"马克思主义学院　学号：26371126","blocks":[{"type":"heading2","text":"参观的第一展区"},{"type":"para","text":"展厅里的光线被调得很柔和。"}]}}`),
+	}, false)
+	if !strings.Contains(got, "Wrote Word document") {
+		t.Fatalf("write=%q", got)
+	}
+	want := filepath.Join(workspace, "党史馆观后感.docx")
+	abs, err := filepath.Abs(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, p := range callbacks.deliveredPaths {
+		if p == abs {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("produced Word document not registered for delivery: deliveredPaths=%v want %q", callbacks.deliveredPaths, abs)
+	}
+	if mime, ok := semanticOfficeArtifactMIME(abs); !ok || mime != "application/vnd.openxmlformats-officedocument.wordprocessingml.document" {
+		t.Fatalf("artifact mime=%q ok=%v", mime, ok)
+	}
+	// The written file is a real WordprocessingML package.
+	document, readErr := os.ReadFile(abs)
+	if readErr != nil {
+		t.Fatalf("read written docx: %v", readErr)
+	}
+	reader, zipErr := zip.NewReader(bytes.NewReader(document), int64(len(document)))
+	if zipErr != nil {
+		t.Fatalf("written file is not a zip package: %v", zipErr)
+	}
+	names := map[string]bool{}
+	for _, file := range reader.File {
+		names[file.Name] = true
+	}
+	if !names["word/document.xml"] || !names["[Content_Types].xml"] {
+		t.Fatalf("docx parts missing: %v", names)
+	}
+}
+
+// A Word request must not be answered by producing the wrong office format.
+// The mixed-form rejection happens before any grant is consumed, and a
+// genuine mix (document + sheets, both non-empty) is refused as ambiguous.
+func TestOfficeWordFormRejectsSpreadsheetMix(t *testing.T) {
+	err := semanticOfficeWriteFormAdmission([]byte(`{"path":"党史馆观后感.docx","document":{"blocks":[{"type":"para","text":"正文"}]},"sheets":[{"name":"观后感","rows":[["全文已排版为 Word 文档"]]}]}`))
+	if err == nil || !strings.Contains(err.Error(), "exactly one") {
+		t.Fatalf("mixed forms err=%v", err)
+	}
+	// The improvised "备份" call from the incident — a spreadsheet body on a
+	// .docx path — can never be admitted as a Word write.
+	err = semanticOfficeWriteFormAdmission([]byte(`{"path":"党史馆观后感.docx","sheets":[{"name":"观后感","rows":[["全文已排版为 Word 文档：党史馆观后感.docx"]]}]}`))
+	if err == nil || !strings.Contains(err.Error(), "sheets writes an .xlsx spreadsheet, not .docx") {
+		t.Fatalf("docx path with sheets err=%v", err)
+	}
+}
+
+// A weak model stringifies the whole document object the same way it once
+// stringified slide arrays (2026-08-26). The wash unwraps it before the
+// canonical schema would reject the string shape.
+func TestOfficeWriteWashUnwrapsStringifiedDocument(t *testing.T) {
+	washed := semanticOfficeWriteInvocationArgs(`{"path":"党史馆观后感.docx","document":"{\"title\":\"触摸信仰的温度\",\"blocks\":[{\"type\":\"para\",\"text\":\"正文\"}]}"}`)
+	var args map[string]interface{}
+	if err := json.Unmarshal([]byte(washed), &args); err != nil {
+		t.Fatalf("wash output not json: %v", err)
+	}
+	document, ok := args["document"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("document still a string after wash: %s", washed)
+	}
+	if _, ok := document["blocks"].([]interface{}); !ok {
+		t.Fatalf("document.blocks not an array after wash: %s", washed)
+	}
+	// A null document carries no intent and is dropped outright.
+	washed = semanticOfficeWriteInvocationArgs(`{"path":"essay.docx","document":null}`)
+	if strings.Contains(washed, `"document"`) {
+		t.Fatalf("null document survived wash: %s", washed)
 	}
 }

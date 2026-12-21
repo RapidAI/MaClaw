@@ -2,6 +2,7 @@ package agentservice
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/intent"
@@ -93,8 +94,15 @@ func TestReviewedDynamicCapabilityRegistryIsSealedAndNarrow(t *testing.T) {
 	if !ok || len(officeWrite.Effects) != 1 || officeWrite.Effects[0] != coretool.EffectSensitive {
 		t.Fatalf("document.write.office descriptor=%#v found=%v", officeWrite, ok)
 	}
-	if officeWrite.Qualifiers[QualifierDocumentFormat].Values[0] != DocumentFormatSpreadsheet || !officeWrite.Qualifiers[QualifierDocumentFormat].Required {
+	officeFormat := officeWrite.Qualifiers[QualifierDocumentFormat]
+	if !containsQualifierValue(officeFormat.Values, DocumentFormatSpreadsheet) || !containsQualifierValue(officeFormat.Values, DocumentFormatWord) {
 		t.Fatalf("document.write.office qualifiers=%#v", officeWrite.Qualifiers)
+	}
+	if officeFormat.Required {
+		// format stays optional: the qualifierless office need must plan, and
+		// the adapter's sheets-vs-document form is the structured choice of
+		// format (2026-12-21 Word-essay incident).
+		t.Fatalf("document.write.office format must stay optional: %#v", officeWrite.Qualifiers)
 	}
 	generate, ok := registry.Lookup(CapabilityDocumentGenerate)
 	if !ok || len(generate.Effects) != 1 || generate.Effects[0] != coretool.EffectLocalMutation {
@@ -483,8 +491,13 @@ func TestReviewedDynamicIntentRulesResolveOfficeWriteWithoutFileWrite(t *testing
 	if err != nil || !resolution.Managed || requiredNeedCount(resolution.Needs) != 1 {
 		t.Fatalf("resolution=%#v err=%v", resolution, err)
 	}
-	if resolution.Needs[0].Capability != CapabilityOfficeWrite || resolution.Needs[0].Qualifiers[QualifierDocumentFormat] != DocumentFormatSpreadsheet {
+	if resolution.Needs[0].Capability != CapabilityOfficeWrite {
 		t.Fatalf("need=%#v", resolution.Needs[0])
+	}
+	// No pinned format qualifier: the resolved need plans against the office
+	// adapter whose schema form chooses spreadsheet vs Word document.
+	if len(resolution.Needs[0].Qualifiers) != 0 {
+		t.Fatalf("office need must stay qualifierless, need=%#v", resolution.Needs[0])
 	}
 	if resolution.Needs[0].Capability == CapabilityFileWrite || resolution.Needs[0].Capability == CapabilityInformationLookup {
 		t.Fatal("office write must not resolve to fs.write.local or information.lookup")
@@ -1029,7 +1042,10 @@ func TestReviewedDynamicIntentRulesDoNotImportGUIMCatalog(t *testing.T) {
 		t.Fatalf("file_write rule=%#v", writeNeeds)
 	}
 	officeNeeds, ok := rules[intent.LabelOffice]
-	if !ok || len(officeNeeds) != 1 || officeNeeds[0].Capability != CapabilityOfficeWrite || officeNeeds[0].Qualifiers[QualifierDocumentFormat] != DocumentFormatSpreadsheet {
+	// Qualifierless: the office adapter's sheets-vs-document form is the
+	// structured choice of format, so the need must not pin spreadsheet here
+	// (2026-12-21 Word-essay incident).
+	if !ok || len(officeNeeds) != 1 || officeNeeds[0].Capability != CapabilityOfficeWrite || len(officeNeeds[0].Qualifiers) != 0 {
 		t.Fatalf("office write rule=%#v", officeNeeds)
 	}
 	if officeNeeds[0].Capability == CapabilityFileWrite {
@@ -1233,4 +1249,13 @@ func TestReviewedDynamicPolicyDeniesLookupForOpsControlled(t *testing.T) {
 	if !denied[CapabilityInformationLookup] || !denied[CapabilityInformationSearchWeb] {
 		t.Fatalf("ops_controlled must deny lookup and search.web, constraints=%#v", constraints)
 	}
+}
+
+func containsQualifierValue(values []string, want string) bool {
+	for _, value := range values {
+		if strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(want)) {
+			return true
+		}
+	}
+	return false
 }

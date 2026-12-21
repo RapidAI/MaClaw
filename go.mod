@@ -53,7 +53,7 @@ require (
 )
 
 require (
-	github.com/VantageDataChat/GoWord v0.0.0-20261110094607-a4e437ffcf06 // indirect
+	github.com/VantageDataChat/GoWord v0.0.0-20261110094607-a4e437ffcf06
 	github.com/kr/text v0.2.0 // indirect
 )
 

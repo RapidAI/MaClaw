@@ -24,14 +24,17 @@ const (
 )
 
 // semanticOfficeArtifactMIME maps the produced office file extension to the
-// artifact contract MIME. The trusted office adapter only writes spreadsheets
-// and presentations, so any other extension means "not an office artifact".
+// artifact contract MIME. The trusted office adapter writes spreadsheets,
+// presentations, and Word documents, so any other extension means "not an
+// office artifact".
 func semanticOfficeArtifactMIME(path string) (string, bool) {
 	switch strings.ToLower(filepath.Ext(strings.TrimSpace(path))) {
 	case ".xlsx":
 		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", true
 	case ".pptx":
 		return "application/vnd.openxmlformats-officedocument.presentationml.presentation", true
+	case ".docx":
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document", true
 	default:
 		return "", false
 	}
@@ -51,7 +54,7 @@ func semanticTrustedOfficeWriteDefinition() map[string]interface{} {
 		"type": "function",
 		"function": map[string]interface{}{
 			"name":        semanticTrustedOfficeWriteAdapter,
-			"description": "Write a spreadsheet or a presentation deck into a workspace path. Spreadsheet: path + sheets. Presentation (.pptx): path + title + optional subtitle/theme/purpose + slides. theme is clean, magazine, eink, dashboard, retro, sketch, whiteboard, handmade, research, mckinsey, official, course, finance, aurora, marketing, medical, boardroom, emerald, summit, violet, nova, graphite, a custom style id, or auto (when the user or prompt specifies a style or theme=<id>, pass that exact id in theme). Each slide takes title, optional kicker, optional layout (auto/bullets/cards/timeline/comparison/section/agenda/kpi/quote/closing), bullets, notes, optional images, optional native editable charts (bar/column/bar_h/line/radar/pie/area — PowerPoint chart objects, not pictures), and optional native tables (headers + rows). Mix layouts across slides (agenda, section, cards, timeline, comparison, kpi, charts, quote, closing) so the deck has visual rhythm and follows the chosen style's motif. Pass either sheets or slides, never both; omit the unused key entirely.",
+			"description": "Write a spreadsheet, a presentation deck, or a Word document into a workspace path. Spreadsheet: path + sheets. Presentation (.pptx): path + title + optional subtitle/theme/purpose + slides. theme is clean, magazine, eink, dashboard, retro, sketch, whiteboard, handmade, research, mckinsey, official, course, finance, aurora, marketing, medical, boardroom, emerald, summit, violet, nova, graphite, a custom style id, or auto (when the user or prompt specifies a style or theme=<id>, pass that exact id in theme). Each slide takes title, optional kicker, optional layout (auto/bullets/cards/timeline/comparison/section/agenda/kpi/quote/closing), bullets, notes, optional images, optional native editable charts (bar/column/bar_h/line/radar/pie/area — PowerPoint chart objects, not pictures), and optional native tables (headers + rows). Mix layouts across slides (agenda, section, cards, timeline, comparison, kpi, charts, quote, closing) so the deck has visual rhythm and follows the chosen style's motif. Word document (.docx): path + document {\"title\" (大标题), \"byline\" (署名行，如 学院　学号　姓名), \"blocks\": [{\"type\": \"heading1|heading2|heading3|para|bullet\", \"text\"}], optional \"style\"}. Defaults are Chinese coursework formatting (title 黑体 bold centered 四号, body 宋体 小四, 1.25 line spacing, two-character first-line indent); override through document.style when the user specifies fonts/sizes/spacing. A Word-document request must use the document form — never deliver an xlsx or PDF in its place. Pass exactly one of sheets, slides, or document; omit the unused keys entirely.",
 			"parameters":  semanticTrustedOfficeWriteInvocationSchema(),
 		},
 	}
@@ -194,6 +197,43 @@ func semanticTrustedOfficeWriteInvocationSchema() map[string]interface{} {
 					"additionalProperties": false,
 				},
 			},
+			"document": map[string]interface{}{
+				"type":        "object",
+				"description": "Word document form (.docx). Pass ONLY when writing a Word document; omit this key entirely for spreadsheets and presentations. Never deliver an xlsx or PDF in place of a Word document.",
+				"properties": map[string]interface{}{
+					"title":  map[string]interface{}{"type": "string", "description": "Article headline. 黑体 bold centered (四号 14pt) by default."},
+					"byline": map[string]interface{}{"type": "string", "description": "Line under the title: 学院　学号　姓名. 宋体 centered by default."},
+					"blocks": map[string]interface{}{
+						"type":        "array",
+						"description": "Ordered body content. type: heading1/heading2/heading3 (黑体 bold), para (宋体, first-line indent), bullet (list line).",
+						"items": map[string]interface{}{
+							"type": "object",
+							"properties": map[string]interface{}{
+								"type": map[string]interface{}{"type": "string", "description": "heading1, heading2, heading3, para, or bullet"},
+								"text": map[string]interface{}{"type": "string"},
+							},
+							"required":             []string{"type", "text"},
+							"additionalProperties": false,
+						},
+					},
+					"style": map[string]interface{}{
+						"type":        "object",
+						"description": "Optional overrides of the coursework defaults: body_font (宋体), body_size_pt (12 小四), title_font (黑体), title_size_pt (14 四号), heading_font (黑体), line_spacing (1.25), no_first_indent (false).",
+						"properties": map[string]interface{}{
+							"body_font":       map[string]interface{}{"type": "string"},
+							"body_size_pt":    map[string]interface{}{"type": "number"},
+							"title_font":      map[string]interface{}{"type": "string"},
+							"title_size_pt":   map[string]interface{}{"type": "number"},
+							"heading_font":    map[string]interface{}{"type": "string"},
+							"line_spacing":    map[string]interface{}{"type": "number"},
+							"no_first_indent": map[string]interface{}{"type": "boolean"},
+						},
+						"additionalProperties": false,
+					},
+				},
+				"required":             []string{"blocks"},
+				"additionalProperties": false,
+			},
 		},
 		"required":             []string{"path"},
 		"additionalProperties": false,
@@ -215,10 +255,10 @@ func semanticTrustedOfficeWriteInvocationSchema() map[string]interface{} {
 // correctable shape mistake; only two non-empty forms (a genuine mix) or
 // two empty forms (ambiguous) are still rejected.
 func semanticTrustedOfficeWriteArgsAllowed(args map[string]interface{}) (path string, data map[string]interface{}, err error) {
-	var sheets, slides, title, subtitle interface{}
+	var sheets, slides, document, title, subtitle interface{}
 	var theme, purpose string
 	hasTheme, hasPurpose := false, false
-	hasPath, hasSheets, hasSlides := false, false, false
+	hasPath, hasSheets, hasSlides, hasDocument := false, false, false, false
 	for key, raw := range args {
 		switch key {
 		case "path":
@@ -231,6 +271,8 @@ func semanticTrustedOfficeWriteArgsAllowed(args map[string]interface{}) (path st
 			sheets, hasSheets = raw, true
 		case "slides":
 			slides, hasSlides = raw, true
+		case "document":
+			document, hasDocument = raw, true
 		case "title":
 			title = raw
 		case "subtitle":
@@ -248,46 +290,69 @@ func semanticTrustedOfficeWriteArgsAllowed(args map[string]interface{}) (path st
 			}
 			purpose, hasPurpose = value, true
 		default:
-			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: unexpected key %q; pass path plus either sheets (spreadsheet) or slides (presentation)", key)
+			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: unexpected key %q; pass path plus exactly one of sheets (spreadsheet), slides (presentation), or document (Word)", key)
 		}
 	}
 	sheetsForm := semanticOfficeDocumentForm(sheets, hasSheets)
 	slidesForm := semanticOfficeDocumentForm(slides, hasSlides)
-	switch {
-	case sheetsForm.present && slidesForm.present:
-		// Both keys arrived: admit only when exactly one carries content; an
-		// empty unused form carries no intent and is dropped. Two non-empty
-		// forms are a genuine mix, two empty forms are ambiguous — both are
-		// rejected so the model restates a single clear form.
-		switch {
-		case sheetsForm.empty && !slidesForm.empty:
+	documentForm := semanticOfficeDocumentObjectForm(document, hasDocument)
+	// An empty unused form carries no intent and is dropped (the wash does
+	// the same upstream; this backstop tolerates callers that skipped it).
+	// Two non-empty forms are a genuine mix — rejected so the model restates
+	// a single clear form.
+	present := 0
+	if sheetsForm.present {
+		present++
+	}
+	if slidesForm.present {
+		present++
+	}
+	if documentForm.present {
+		present++
+	}
+	if present > 1 {
+		// The document object form is never "empty" (an empty object reports
+		// absent in semanticOfficeDocumentObjectForm), so only the two array
+		// forms can yield here.
+		if sheetsForm.present && sheetsForm.empty {
 			sheetsForm.present = false
-		case slidesForm.empty && !sheetsForm.empty:
-			slidesForm.present = false
-		default:
-			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: pass exactly one of sheets (spreadsheet) or slides (presentation), and omit the other key entirely")
+			present--
 		}
-	case !sheetsForm.present && !slidesForm.present:
+		if slidesForm.present && slidesForm.empty {
+			slidesForm.present = false
+			present--
+		}
+	}
+	switch {
+	case present > 1:
+		return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: pass exactly one of sheets (spreadsheet), slides (presentation), or document (Word), and omit the other keys entirely")
+	case present == 0:
 		switch ext := strings.ToLower(filepath.Ext(strings.TrimSpace(path))); ext {
 		case ".xlsx":
-			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: an .xlsx path needs sheets, and slides must be omitted")
+			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: an .xlsx path needs sheets, and slides/document must be omitted")
 		case ".pptx":
-			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: a .pptx path needs slides, and sheets must be omitted")
+			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: a .pptx path needs slides, and sheets/document must be omitted")
+		case ".docx":
+			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: a .docx path needs document, and sheets/slides must be omitted")
 		case "":
-			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: pass exactly one of sheets (spreadsheet) or slides (presentation), and omit the other key entirely")
+			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: pass exactly one of sheets (spreadsheet), slides (presentation), or document (Word), and omit the other keys entirely")
 		default:
-			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: %s is not a spreadsheet or presentation; this tool writes .xlsx (sheets) or .pptx (slides)", ext)
+			return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: %s is not a spreadsheet, presentation, or Word document; this tool writes .xlsx (sheets), .pptx (slides), or .docx (document)", ext)
 		}
 	}
 	if !hasPath || strings.TrimSpace(path) == "" {
 		return "", nil, fmt.Errorf("trusted_office_write_arguments_rejected: path is required")
 	}
 	path = strings.TrimSpace(path)
-	if err := semanticOfficeWritePathMatchesForm(path, sheetsForm.present); err != nil {
+	if err := semanticOfficeWritePathMatchesForm(path, sheetsForm.present, documentForm.present); err != nil {
 		return "", nil, err
 	}
 	if sheetsForm.present {
 		return path, map[string]interface{}{"sheets": sheetsForm.value}, nil
+	}
+	if documentForm.present {
+		data = map[string]interface{}{"document": documentForm.value}
+		return path, data, nil
 	}
 	data = map[string]interface{}{"slides": slidesForm.value}
 	if title != nil {
@@ -303,6 +368,37 @@ func semanticTrustedOfficeWriteArgsAllowed(args map[string]interface{}) (path st
 		data["purpose"] = strings.TrimSpace(purpose)
 	}
 	return path, data, nil
+}
+
+// semanticOfficeDocumentObjectForm normalizes the Word document form. Unlike
+// the array forms there is no meaningful "empty" document — an empty object
+// carries no intent and is treated as absent so the mixed-form arbitration
+// sees one clear form. A non-empty object is present even when incomplete
+// (missing blocks); the schema's required-blocks rule rejects that before a
+// grant is consumed, so the arbitration only ever sees real intent here.
+func semanticOfficeDocumentObjectForm(raw interface{}, present bool) semanticOfficeForm {
+	if !present || raw == nil {
+		return semanticOfficeForm{}
+	}
+	if text, ok := raw.(string); ok {
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			return semanticOfficeForm{}
+		}
+		var parsed interface{}
+		if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+			return semanticOfficeForm{value: raw, present: true}
+		}
+		raw = parsed
+	}
+	obj, ok := raw.(map[string]interface{})
+	if !ok {
+		return semanticOfficeForm{value: raw, present: true}
+	}
+	if len(obj) == 0 {
+		return semanticOfficeForm{}
+	}
+	return semanticOfficeForm{value: obj, present: true}
 }
 
 // semanticOfficeDocumentForm normalizes one optional document form (sheets
@@ -357,14 +453,16 @@ func semanticOfficeWriteInvocationArgs(argsJSON string) string {
 	}
 	_, sheetsRaw := parsed["sheets"]
 	_, slidesRaw := parsed["slides"]
-	if !sheetsRaw && !slidesRaw {
+	_, documentRaw := parsed["document"]
+	if !sheetsRaw && !slidesRaw && !documentRaw {
 		return argsJSON
 	}
 	sheets := semanticOfficeDocumentForm(parsed["sheets"], sheetsRaw)
 	slides := semanticOfficeDocumentForm(parsed["slides"], slidesRaw)
+	document := semanticOfficeDocumentObjectForm(parsed["document"], documentRaw)
 	changed := false
-	// A form whose value carries no intent (null or empty string) is not a
-	// schema-valid array; drop the key outright.
+	// A form whose value carries no intent (null or empty string/object) is
+	// not a schema-valid payload; drop the key outright.
 	if sheetsRaw && !sheets.present {
 		delete(parsed, "sheets")
 		sheetsRaw = false
@@ -375,13 +473,30 @@ func semanticOfficeWriteInvocationArgs(argsJSON string) string {
 		slidesRaw = false
 		changed = true
 	}
-	// Both forms arrived: an empty-array form next to a content-bearing form
-	// is the model filling the unused half of the schema, not a real mix.
+	if documentRaw && !document.present {
+		delete(parsed, "document")
+		documentRaw = false
+		changed = true
+	}
+	// Several forms arrived: an empty unused form next to a content-bearing
+	// form is the model filling the unused half of the schema, not a real mix.
 	if sheetsRaw && slidesRaw {
 		if sheets.empty && !slides.empty {
 			delete(parsed, "sheets")
 			changed = true
 		} else if slides.empty && !sheets.empty {
+			delete(parsed, "slides")
+			changed = true
+		}
+	}
+	if sheetsRaw && documentRaw {
+		if sheets.empty {
+			delete(parsed, "sheets")
+			changed = true
+		}
+	}
+	if slidesRaw && documentRaw {
+		if slides.empty {
 			delete(parsed, "slides")
 			changed = true
 		}
@@ -397,6 +512,12 @@ func semanticOfficeWriteInvocationArgs(argsJSON string) string {
 	if _, ok := parsed["slides"].(string); ok && slides.present {
 		if _, stillString := slides.value.(string); !stillString {
 			parsed["slides"] = slides.value
+			changed = true
+		}
+	}
+	if _, ok := parsed["document"].(string); ok && document.present {
+		if _, stillString := document.value.(string); !stillString {
+			parsed["document"] = document.value
 			changed = true
 		}
 	}
@@ -645,6 +766,13 @@ func (h *IMMessageHandler) writeTrustedOffice(principalID, path string, data map
 		display := trustedFileWriteDisplayPath(workspace, absPath, path)
 		return fmt.Sprintf("Wrote presentation %s", display), nil
 	}
+	if document, isDocument := data["document"]; isDocument {
+		if _, err := agent.WriteDocxDetailed(map[string]interface{}{"path": absPath, "data": document}); err != nil {
+			return "", fmt.Errorf("trusted_office_write_failed: %w", err)
+		}
+		display := trustedFileWriteDisplayPath(workspace, absPath, path)
+		return fmt.Sprintf("Wrote Word document %s", display), nil
+	}
 	if _, err := agent.WriteExcelDetailed(map[string]interface{}{"path": absPath, "data": data}); err != nil {
 		return "", fmt.Errorf("trusted_office_write_failed: %w", err)
 	}
@@ -799,11 +927,11 @@ func semanticOfficeWriteFormAdmission(canonicalJSON []byte) error {
 
 // semanticOfficeWritePathMatchesForm rejects a path the writer will not emit.
 // Slides are saved as .pptx; any other extension is rewritten to .pptx before
-// the bytes are written. Sheets are written as .xlsx at the given path. A
-// .docx path with either form would be admitted and would consume the grant
-// on a file that is not the Word document the path names. No extension keeps
-// the writer's own default.
-func semanticOfficeWritePathMatchesForm(path string, sheets bool) error {
+// the bytes are written. Sheets are written as .xlsx at the given path, and
+// the Word form as .docx at the given path. A mismatched extension would be
+// admitted and would consume the grant on a file that is not the document the
+// path names. No extension keeps the writer's own default.
+func semanticOfficeWritePathMatchesForm(path string, sheets, document bool) error {
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext == "" {
 		return nil
@@ -811,6 +939,12 @@ func semanticOfficeWritePathMatchesForm(path string, sheets bool) error {
 	if sheets {
 		if ext != ".xlsx" {
 			return fmt.Errorf("trusted_office_write_arguments_rejected: sheets writes an .xlsx spreadsheet, not %s", ext)
+		}
+		return nil
+	}
+	if document {
+		if ext != ".docx" {
+			return fmt.Errorf("trusted_office_write_arguments_rejected: document writes a .docx Word document, not %s", ext)
 		}
 		return nil
 	}

@@ -391,3 +391,70 @@ func TestToolOfficeWritePPTXDispatch(t *testing.T) {
 		t.Fatalf("generate_pptx = %q", got)
 	}
 }
+
+// The 2026-12-21 Word-essay incident reached the model as "office has no
+// Word action". The dispatcher now carries write_docx (and its aliases), and
+// a relative path resolves into the session task workspace exactly like
+// write_excel/write_pptx do.
+func TestToolOfficeWriteDocxResolvesIntoTaskWorkspace(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	t.Cleanup(func() {
+		app.stopMemoryPipelineSchedule("test-cleanup")
+		if app.memoryStore != nil {
+			app.memoryStore.Stop()
+		}
+	})
+	app.ensureMemoryStore()
+	created := app.CreateTask("WordDocInTask", "")
+	ws := filepath.Join(created.ProjectPath, "workspace")
+	owner := projectSessionOwnerID(created.ProjectPath)
+	h := &IMMessageHandler{
+		app: app,
+		currentLoopCtx: &LoopContext{
+			Runtime: RuntimeContext{
+				RequestID:     "req-office-write-docx",
+				PolicyOwnerID: owner,
+			},
+		},
+	}
+
+	out := h.toolOffice(map[string]interface{}{
+		"action": "write_docx",
+		"path":   "党史馆观后感.docx",
+		"data": map[string]interface{}{
+			"title":  "在历史现场汲取前行力量",
+			"byline": "马克思主义学院　学号：26371126",
+			"blocks": []interface{}{
+				map[string]interface{}{"type": "heading2", "text": "参观的第一展区"},
+				map[string]interface{}{"type": "para", "text": "展厅里的光线被调得很柔和。"},
+			},
+		},
+	})
+	if !strings.Contains(out, "党史馆观后感.docx") || strings.Contains(out, "失败") {
+		t.Fatalf("write_docx dispatch = %q", out)
+	}
+	want := filepath.Join(ws, "党史馆观后感.docx")
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("docx not written into the task workspace: %v (out=%s)", err, out)
+	}
+
+	// The aliases reach the same writer.
+	aliasPath := filepath.Join(ws, "别名.docx")
+	out = h.toolOffice(map[string]interface{}{
+		"action": "generate_word",
+		"path":   aliasPath,
+		"data":   `{"title":"别名","blocks":[{"type":"para","text":"正文"}]}`,
+	})
+	if !strings.Contains(out, "别名.docx") || strings.Contains(out, "失败") {
+		t.Fatalf("generate_word alias = %q", out)
+	}
+	if _, err := os.Stat(aliasPath); err != nil {
+		t.Fatalf("alias docx missing: %v", err)
+	}
+
+	// An unknown action keeps naming write_docx so the model can recover.
+	out = h.toolOffice(map[string]interface{}{"action": "write_wold"})
+	if !strings.Contains(out, "write_docx") {
+		t.Fatalf("unknown-action hint lost write_docx: %s", out)
+	}
+}

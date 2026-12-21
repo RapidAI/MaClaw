@@ -1,13 +1,23 @@
-// Package docx writes Word (.docx) documents natively: archive/zip plus the
-// minimal OOXML part set (document, styles, content types, relationships).
-// It is the write counterpart of the docx half of agent's officeread, the
-// same role corelib/pptx plays for decks and corelib/excel for spreadsheets.
+// Package docx writes Word (.docx) documents natively through GoWord's OOXML
+// writer under a coursework-shaped document model. It is the write
+// counterpart of the docx half of agent's officeread, the same role
+// corelib/pptx plays for decks and corelib/excel for spreadsheets.
 package docx
 
 import (
 	"errors"
 	"fmt"
 	"strings"
+)
+
+// Payload bounds. A coursework essay is tens of blocks; these caps keep a
+// hallucinating model or a hostile caller from building an unbounded package.
+const (
+	MaxBlocks         = 512
+	MaxBlockTextBytes = 64 << 10
+	MaxTotalTextBytes = 1 << 20
+	MaxTitleBytes     = 4 << 10
+	MaxBylineBytes    = 4 << 10
 )
 
 // Block types accepted in Document.Blocks. heading1/2/3 are the article's
@@ -54,11 +64,10 @@ type Document struct {
 }
 
 // Block is one body paragraph. Type selects the paragraph role; Text is the
-// content. Level is ignored outside headings.
+// content.
 type Block struct {
-	Type  string `json:"type"`
-	Text  string `json:"text"`
-	Level int    `json:"level,omitempty"`
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
 // Style overrides the built-in document defaults. Sizes are points; spacing
@@ -70,7 +79,6 @@ type Style struct {
 	BodySizePt    float64 `json:"body_size_pt,omitempty"`
 	HeadingFont   string  `json:"heading_font,omitempty"`
 	LineSpacing   float64 `json:"line_spacing,omitempty"`
-	FirstIndent   bool    `json:"first_indent,omitempty"`
 	NoFirstIndent bool    `json:"no_first_indent,omitempty"`
 }
 
@@ -108,9 +116,6 @@ func resolvedStyle(style Style) resolvedFonts {
 	if style.NoFirstIndent {
 		out.indent = false
 	}
-	if style.FirstIndent {
-		out.indent = true
-	}
 	return out
 }
 
@@ -144,27 +149,48 @@ func latinFontFor(font string) string {
 	}
 }
 
-// validate rejects an empty document before any zip bytes are built.
+// validate bounds and shapes the document before any zip bytes are built.
+// Blank blocks are tolerated here and dropped by the writer, so a trailing
+// placeholder block cannot fail an otherwise complete essay.
 func validate(doc Document) error {
-	title := strings.TrimSpace(doc.Title)
-	if title == "" && len(doc.Blocks) == 0 {
-		return errors.New("docx_outline_empty: title 与 blocks 不能同时为空")
+	if len(doc.Title) > MaxTitleBytes {
+		return fmt.Errorf("docx_title_too_large: %d > %d bytes", len(doc.Title), MaxTitleBytes)
 	}
+	if len(doc.Byline) > MaxBylineBytes {
+		return fmt.Errorf("docx_byline_too_large: %d > %d bytes", len(doc.Byline), MaxBylineBytes)
+	}
+	if len(doc.Blocks) > MaxBlocks {
+		return fmt.Errorf("docx_blocks_too_many: %d > %d", len(doc.Blocks), MaxBlocks)
+	}
+	total := len(doc.Title) + len(doc.Byline)
+	hasText := strings.TrimSpace(doc.Title) != "" || strings.TrimSpace(doc.Byline) != ""
 	for i, block := range doc.Blocks {
-		if blockText(block) == "" {
-			return fmt.Errorf("docx_block_empty: block %d 的 text 不能为空", i+1)
+		if len(block.Text) > MaxBlockTextBytes {
+			return fmt.Errorf("docx_block_text_too_large: block %d is %d bytes > %d", i+1, len(block.Text), MaxBlockTextBytes)
 		}
+		total += len(block.Text)
+		if strings.TrimSpace(block.Text) != "" {
+			hasText = true
+		}
+	}
+	if total > MaxTotalTextBytes {
+		return fmt.Errorf("docx_document_too_large: %d > %d bytes", total, MaxTotalTextBytes)
+	}
+	if !hasText {
+		return errors.New("docx_outline_empty: title 与 blocks 不能同时为空")
 	}
 	return nil
 }
 
-// blockText returns the effective text of a block (empty blocks are dropped
-// rather than shipped as blank paragraphs).
+// blockText returns the effective text of a block (blank blocks are dropped
+// by the writer rather than shipped as blank paragraphs).
 func blockText(block Block) string {
 	return strings.TrimSpace(block.Text)
 }
 
-// normalizeBlockType resolves aliases and clamps heading levels.
+// normalizeBlockType resolves aliases and falls back to body prose for an
+// unrecognized type, so a model-invented kind still renders its text instead
+// of vanishing.
 func normalizeBlockType(block Block) string {
 	kind := strings.ToLower(strings.TrimSpace(block.Type))
 	if resolved, ok := blockTypeAliases[kind]; ok {

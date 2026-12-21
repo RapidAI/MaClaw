@@ -6400,13 +6400,21 @@ func appendClosedHostSemanticProviders(providers *[]tool.ProviderSpec, defsByNam
 			provider.Produces = []tool.ArtifactContract{{Kind: "image", MIMEType: "image/png", Required: true}}
 		}
 		if item.adapter == semanticTrustedOfficeWriteAdapter {
-			// The concrete MIME is only known once the model picks .xlsx or
-			// .pptx, so the producer declares both reviewed document contracts;
-			// the execution adapter registers exactly the one it wrote.
+			// The concrete MIME is only known once the model picks .xlsx,
+			// .pptx, or .docx, so the producer declares all three reviewed
+			// document contracts; the execution adapter registers exactly the
+			// one it wrote. The word provision rides the same adapter: the
+			// schema's document form is the structured choice of format, so
+			// a Word request binds this producer instead of improvising an
+			// xlsx or PDF (2026-12-21 production incident).
 			provider.Produces = []tool.ArtifactContract{
 				{Kind: "document", MIMEType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Required: true},
 				{Kind: "document", MIMEType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", Required: true},
+				{Kind: "document", MIMEType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", Required: true},
 			}
+			provider.Provides = append(provider.Provides, tool.CapabilityProvision{
+				Capability: item.capability, Qualifiers: map[string]string{"format": "word"}, Quality: 2,
+			})
 		}
 		*providers = append(*providers, provider)
 	}

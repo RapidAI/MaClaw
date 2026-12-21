@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/docx"
 	"github.com/RapidAI/CodeClaw/corelib/excel"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
@@ -17,10 +18,17 @@ const (
 	reviewedHostOfficeWriteMaxSheets      = 32
 	reviewedHostOfficeWriteMaxRows        = 1000
 	reviewedHostOfficeWriteMaxCols        = 256
+	reviewedHostOfficeWriteMaxBlocks      = docx.MaxBlocks
+	reviewedHostOfficeWriteMaxBlockBytes  = docx.MaxBlockTextBytes
 )
 
 type reviewedHostOfficeWriter interface {
 	WriteReviewedHostOffice(ctx context.Context, principal Principal, path string, data excel.WriteData) (string, error)
+	// WriteReviewedHostWord is the Word half of the same workspace write.
+	// One interface keeps the adapter's two formats attached together so a
+	// catalog that publishes the spreadsheet cannot silently lack the Word
+	// document the same capability descriptor promises.
+	WriteReviewedHostWord(ctx context.Context, principal Principal, path string, document docx.Document) (string, error)
 }
 
 func reviewedHostOfficeWriteInvocationSchema() map[string]interface{} {
@@ -46,22 +54,59 @@ func reviewedHostOfficeWriteInvocationSchema() map[string]interface{} {
 					"additionalProperties": false,
 				},
 			},
+			"document": map[string]interface{}{
+				"type":        "object",
+				"description": "Word document form (.docx). Pass only when writing a Word document; omit sheets entirely.",
+				"properties": map[string]interface{}{
+					"title":  map[string]interface{}{"type": "string"},
+					"byline": map[string]interface{}{"type": "string"},
+					"blocks": map[string]interface{}{
+						"type": "array",
+						"items": map[string]interface{}{
+							"type": "object",
+							"properties": map[string]interface{}{
+								"type": map[string]interface{}{"type": "string"},
+								"text": map[string]interface{}{"type": "string"},
+							},
+							"required":             []string{"type", "text"},
+							"additionalProperties": false,
+						},
+					},
+					"style": map[string]interface{}{
+						"type": "object",
+						"properties": map[string]interface{}{
+							"body_font":       map[string]interface{}{"type": "string"},
+							"body_size_pt":    map[string]interface{}{"type": "number"},
+							"title_font":      map[string]interface{}{"type": "string"},
+							"title_size_pt":   map[string]interface{}{"type": "number"},
+							"heading_font":    map[string]interface{}{"type": "string"},
+							"line_spacing":    map[string]interface{}{"type": "number"},
+							"no_first_indent": map[string]interface{}{"type": "boolean"},
+						},
+						"additionalProperties": false,
+					},
+				},
+				"required":             []string{"blocks"},
+				"additionalProperties": false,
+			},
 		},
-		"required":             []string{"path", "sheets"},
+		"required":             []string{"path"},
 		"additionalProperties": false,
 	}
 }
 
 func reviewedHostOfficeWriteContractDigest() string {
-	return coretool.SchemaDigest([]byte("document.write.office:v1:host-officewrite-spreadsheet"))
+	return coretool.SchemaDigest([]byte("document.write.office:v1:host-officewrite-spreadsheet-word"))
 }
 
 // ProjectReviewedHostOfficeWriteProvider projects the host-owned workspace
-// spreadsheet write. It is not a Skill/MCP discovery entry and must not
-// import GUI office / write_excel. The closed schema accepts path and table
-// data only. Channel, destination, group_name, action, and file_path are
-// rejected. Word and presentation stay unpublished. The host process
-// observes the write, so the handler result is the local completion receipt.
+// document writes: spreadsheets (sheets) and Word documents (document). It is
+// not a Skill/MCP discovery entry and must not import GUI office / write_excel.
+// The closed schema accepts path plus exactly one of sheets or document.
+// Channel, destination, group_name, action, and file_path are rejected.
+// Presentation stays unpublished (no native pptx writer on this host layer).
+// The host process observes the write, so the handler result is the local
+// completion receipt.
 func ProjectReviewedHostOfficeWriteProvider(writer reviewedHostOfficeWriter) (coretool.ProviderSpec, map[string]interface{}, hostOwnedRuntimeBinding, error) {
 	if writer == nil {
 		return coretool.ProviderSpec{}, nil, hostOwnedRuntimeBinding{}, fmt.Errorf("host office writer is unavailable")
@@ -77,7 +122,7 @@ func ProjectReviewedHostOfficeWriteProvider(writer reviewedHostOfficeWriter) (co
 	}
 	contractDigest := reviewedHostOfficeWriteContractDigest()
 	bindingSchemaDigest := coretool.SchemaDigest([]byte(strings.Join([]string{
-		"host-officewrite-path-sheets-v1", contractDigest, invocationDigest,
+		"host-officewrite-path-forms-v1", contractDigest, invocationDigest,
 	}, "\x00")))
 	provider := coretool.ProviderSpec{
 		AdapterName: reviewedHostOfficeWriteAdapterName,
@@ -88,11 +133,10 @@ func ProjectReviewedHostOfficeWriteProvider(writer reviewedHostOfficeWriter) (co
 			SchemaDigest:     bindingSchemaDigest,
 		},
 		ParameterAuthorization: authorization,
-		Provides: []coretool.CapabilityProvision{{
-			Capability: CapabilityOfficeWrite,
-			Qualifiers: map[string]string{QualifierDocumentFormat: DocumentFormatSpreadsheet},
-			Quality:    1,
-		}},
+		Provides: []coretool.CapabilityProvision{
+			{Capability: CapabilityOfficeWrite, Qualifiers: map[string]string{QualifierDocumentFormat: DocumentFormatSpreadsheet}, Quality: 1},
+			{Capability: CapabilityOfficeWrite, Qualifiers: map[string]string{QualifierDocumentFormat: DocumentFormatWord}, Quality: 1},
+		},
 		Effects: []coretool.EffectClass{coretool.EffectSensitive},
 		Ready:   true,
 	}
@@ -126,47 +170,131 @@ func executeReviewedHostOfficeWrite(writer reviewedHostOfficeWriter) func(contex
 		if writer == nil {
 			return "", fmt.Errorf("host_office_write_unavailable")
 		}
-		path, data, err := reviewedHostOfficeWriteArgsAllowed(args)
+		path, data, document, err := reviewedHostOfficeWriteArgsAllowed(args)
 		if err != nil {
 			return "", err
 		}
-		return writer.WriteReviewedHostOffice(ctx, principal, path, data)
+		if document != nil {
+			parsed, parseErr := reviewedHostWordDocumentFromArgs(document)
+			if parseErr != nil {
+				return "", parseErr
+			}
+			return writer.WriteReviewedHostWord(ctx, principal, path, parsed)
+		}
+		sheets, err := reviewedHostOfficeSheetsToWriteData(data["sheets"])
+		if err != nil {
+			return "", err
+		}
+		return writer.WriteReviewedHostOffice(ctx, principal, path, sheets)
 	}
 }
 
-func reviewedHostOfficeWriteArgsAllowed(args map[string]interface{}) (string, excel.WriteData, error) {
+func reviewedHostOfficeWriteArgsAllowed(args map[string]interface{}) (path string, data map[string]interface{}, document map[string]interface{}, err error) {
 	if len(args) > 2 {
-		return "", excel.WriteData{}, fmt.Errorf("host_office_write_arguments_rejected")
+		return "", nil, nil, fmt.Errorf("host_office_write_arguments_rejected")
 	}
-	path := ""
-	var rawSheets interface{}
-	hasPath, hasSheets := false, false
+	path = ""
+	var rawSheets, rawDocument interface{}
+	hasPath, hasSheets, hasDocument := false, false, false
 	for key, raw := range args {
 		switch key {
 		case "path":
 			value, ok := raw.(string)
 			if !ok {
-				return "", excel.WriteData{}, fmt.Errorf("host_office_write_arguments_rejected")
+				return "", nil, nil, fmt.Errorf("host_office_write_arguments_rejected")
 			}
 			path, hasPath = value, true
 		case "sheets":
 			rawSheets, hasSheets = raw, true
+		case "document":
+			rawDocument, hasDocument = raw, true
 		default:
-			return "", excel.WriteData{}, fmt.Errorf("host_office_write_arguments_rejected")
+			return "", nil, nil, fmt.Errorf("host_office_write_arguments_rejected")
 		}
 	}
-	if !hasPath || !hasSheets {
-		return "", excel.WriteData{}, fmt.Errorf("host_office_write_arguments_rejected")
+	if !hasPath || strings.TrimSpace(path) == "" {
+		return "", nil, nil, fmt.Errorf("host_office_write_path_required")
 	}
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return "", excel.WriteData{}, fmt.Errorf("host_office_write_path_required")
+	switch {
+	case hasSheets && hasDocument:
+		return "", nil, nil, fmt.Errorf("host_office_write_arguments_rejected: pass exactly one of sheets or document")
+	case hasSheets:
+		return path, map[string]interface{}{"sheets": rawSheets}, nil, nil
+	case hasDocument:
+		obj, ok := rawDocument.(map[string]interface{})
+		if !ok {
+			return "", nil, nil, fmt.Errorf("host_office_write_arguments_rejected: document must be an object")
+		}
+		return path, nil, obj, nil
+	default:
+		return "", nil, nil, fmt.Errorf("host_office_write_arguments_rejected: pass exactly one of sheets or document")
 	}
-	data, err := reviewedHostOfficeSheetsToWriteData(rawSheets)
-	if err != nil {
-		return "", excel.WriteData{}, err
+}
+
+// reviewedHostWordDocumentFromArgs folds the closed-schema document object
+// into the docx writer model. Unknown keys are already rejected by the
+// parameter schema; this validates the shape the writer actually consumes.
+func reviewedHostWordDocumentFromArgs(raw map[string]interface{}) (docx.Document, error) {
+	var document docx.Document
+	if title, ok := raw["title"].(string); ok {
+		document.Title = title
 	}
-	return path, data, nil
+	if byline, ok := raw["byline"].(string); ok {
+		document.Byline = byline
+	}
+	rawBlocks, ok := raw["blocks"]
+	if !ok {
+		return docx.Document{}, fmt.Errorf("host_office_write_arguments_rejected: document.blocks is required")
+	}
+	items, ok := rawBlocks.([]interface{})
+	if !ok || len(items) == 0 {
+		return docx.Document{}, fmt.Errorf("host_office_write_arguments_rejected: document.blocks must be a non-empty array")
+	}
+	if len(items) > reviewedHostOfficeWriteMaxBlocks {
+		return docx.Document{}, fmt.Errorf("host_office_write_arguments_rejected: document.blocks exceeds %d entries", reviewedHostOfficeWriteMaxBlocks)
+	}
+	for _, item := range items {
+		block, ok := item.(map[string]interface{})
+		if !ok {
+			return docx.Document{}, fmt.Errorf("host_office_write_arguments_rejected: document.blocks items must be objects")
+		}
+		kind, _ := block["type"].(string)
+		text, _ := block["text"].(string)
+		if len(text) > reviewedHostOfficeWriteMaxBlockBytes {
+			return docx.Document{}, fmt.Errorf("host_office_write_arguments_rejected: document.blocks[%d] text exceeds %d bytes", len(document.Blocks)+1, reviewedHostOfficeWriteMaxBlockBytes)
+		}
+		document.Blocks = append(document.Blocks, docx.Block{Type: kind, Text: text})
+	}
+	if style, ok := raw["style"].(map[string]interface{}); ok {
+		document.Style = reviewedHostWordStyleFromArgs(style)
+	}
+	return document, nil
+}
+
+func reviewedHostWordStyleFromArgs(style map[string]interface{}) docx.Style {
+	var out docx.Style
+	if text, ok := style["body_font"].(string); ok {
+		out.BodyFont = text
+	}
+	if value, ok := style["body_size_pt"].(float64); ok {
+		out.BodySizePt = value
+	}
+	if text, ok := style["title_font"].(string); ok {
+		out.TitleFont = text
+	}
+	if value, ok := style["title_size_pt"].(float64); ok {
+		out.TitleSizePt = value
+	}
+	if text, ok := style["heading_font"].(string); ok {
+		out.HeadingFont = text
+	}
+	if value, ok := style["line_spacing"].(float64); ok {
+		out.LineSpacing = value
+	}
+	if value, ok := style["no_first_indent"].(bool); ok {
+		out.NoFirstIndent = value
+	}
+	return out
 }
 
 func reviewedHostOfficeSheetsToWriteData(raw interface{}) (excel.WriteData, error) {
@@ -267,4 +395,44 @@ func (c *coreAgentCallbacks) WriteReviewedHostOffice(ctx context.Context, princi
 	}
 	display := reviewedHostWorkspaceRelative(c.workspace, absPath, path)
 	return fmt.Sprintf("Wrote spreadsheet %s", display), nil
+}
+
+// WriteReviewedHostWord is the Word half of the reviewed office write. It
+// mirrors WriteReviewedHostOffice's containment and receipt contract, so a
+// Word document produced on a headless surface lands in the same bound
+// workspace with the same completion receipt.
+func (c *coreAgentCallbacks) WriteReviewedHostWord(ctx context.Context, principal Principal, path string, document docx.Document) (string, error) {
+	if c == nil || strings.TrimSpace(c.workspace) == "" {
+		return "", fmt.Errorf("host_office_write_unavailable")
+	}
+	if strings.TrimSpace(principal.TenantID) != strings.TrimSpace(c.principal.TenantID) ||
+		strings.TrimSpace(principal.UserID) != strings.TrimSpace(c.principal.UserID) {
+		return "", fmt.Errorf("host_office_write_principal_mismatch")
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", fmt.Errorf("host_office_write_path_required")
+	}
+	if len(document.Blocks) == 0 && strings.TrimSpace(document.Title) == "" {
+		return "", fmt.Errorf("host_office_write_document_rejected: title 与 blocks 不能同时为空")
+	}
+	if ctx != nil {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		default:
+		}
+	}
+	absPath, err := c.resolveWorkspacePath(path)
+	if err != nil {
+		return "", err
+	}
+	if info, statErr := os.Stat(absPath); statErr == nil && info.IsDir() {
+		return "", fmt.Errorf("host_office_write_path_is_directory")
+	}
+	if err := docx.WriteFile(absPath, document); err != nil {
+		return "", err
+	}
+	display := reviewedHostWorkspaceRelative(c.workspace, absPath, path)
+	return fmt.Sprintf("Wrote Word document %s", display), nil
 }
