@@ -584,7 +584,10 @@ func (q *Qwen3Embedder) embed(ctx context.Context, text string, maxWorkers int) 
 
 // EmbedBatch embeds texts in parallel (up to min(NumCPU, GOMAXPROCS, 16)
 // texts in flight unless MACLAW_QWEN3_BATCH_WORKERS overrides; see
-// qwen3BatchWorkers and qwen3BatchPlan). A batch smaller than the worker
+// qwen3BatchWorkers and qwen3BatchPlan). Batches of short texts take the
+// packed CPU forward first (qwen3_packed.go: one weight read per layer for
+// all texts, gated to totalRows<=256 and segments<=16 computed rows);
+// everything else uses the worker-pool schedule below. A batch smaller than the worker
 // budget splits that budget across its texts in proportion to their length
 // (qwen3BatchThreads; at least qwen3SmallWidth threads each, capped at the
 // kernel pool width). Larger batches run one text per worker with
@@ -609,6 +612,12 @@ func (q *Qwen3Embedder) EmbedBatch(texts []string) ([][]float32, error) {
 		if res, ok := q.embedBatchGPU(texts); ok {
 			return res, nil
 		}
+	}
+	// Packed CPU forward: one weight read per layer for all texts (see
+	// qwen3_packed.go). Falls back to the worker-pool schedule when the
+	// Q8P path is unavailable or the concatenation exceeds its cap.
+	if res, taken, err := q.tryEmbedBatchPacked(texts); taken {
+		return res, err
 	}
 	budget := qwen3BatchWorkers()
 	workers, perText := qwen3BatchPlan(len(texts), budget)
