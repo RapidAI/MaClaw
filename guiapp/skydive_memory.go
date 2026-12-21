@@ -85,6 +85,10 @@ type skydiveDiagEntry struct {
 	DispatchMs int64  `json:"dispatch_ms,omitempty"`
 	ConfirmMs  int64  `json:"confirm_ms,omitempty"`
 	Outcome    string `json:"outcome,omitempty"`
+	// M2: watch-list sizes around a cleanup call; counts only, never
+	// the item text.
+	WatchItemsBefore int `json:"watch_items_before,omitempty"`
+	WatchItemsAfter  int `json:"watch_items_after,omitempty"`
 }
 
 // skydiveRectString renders a nonzero changed rect as "x,y,w,h" for the
@@ -189,6 +193,7 @@ func skydiveResetMemoryLocked() {
 	skydiveRT.noEffectStreak = 0
 	skydiveRT.lastNoEffect = false
 	skydiveRT.lastOutcome = ""
+	skydiveRT.watchItems = nil
 }
 
 // skydiveRecordBeatOutcome stores one dispatched action in the bounded
@@ -494,6 +499,8 @@ func (a *App) SkydiveDiagnostics() map[string]any {
 			"dispatch_ms":          e.DispatchMs,
 			"confirm_ms":           e.ConfirmMs,
 			"outcome":              e.Outcome,
+			"watch_items_before":     e.WatchItemsBefore,
+			"watch_items_after":      e.WatchItemsAfter,
 		})
 	}
 	result := map[string]any{

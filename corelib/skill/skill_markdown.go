@@ -1397,7 +1397,29 @@ func joinMarkdownShellContinuationLines(block string) string {
 	return strings.Join(commands, "\n")
 }
 
+// stripMarkdownInlineShellComments drops inline shell comments from every
+// line of a command block, preserving line structure. It is the template
+// counterpart of stripInlineShellComment for multi-line blocks.
+func stripMarkdownInlineShellComments(block string) string {
+	if !strings.Contains(block, "#") {
+		return block
+	}
+	lines := strings.Split(block, "\n")
+	for i := range lines {
+		lines[i] = stripInlineShellComment(lines[i])
+	}
+	return strings.Join(lines, "\n")
+}
+
 func parameterizeMarkdownSampleCommandArgs(command string) string {
+	// Drop inline shell comments before tokenizing. A SKILL.md example
+	// like `python3 get_weather.py "Taipei" # current + 3-day forecast` is a
+	// human annotation, not command text: left in place, the comment words
+	// become template tokens (and get mis-parameterized, e.g. "JSON" ->
+	// {{input}}), and a cmd.exe runner passes `# ...` straight to the
+	// program as unrecognized arguments. Quote-aware: a `#` inside quotes or
+	// glued to a word (URL fragments, ${VAR#prefix}) is kept.
+	command = stripMarkdownInlineShellComments(command)
 	fields := strings.Fields(command)
 	result := command
 	inputParameterized := false

@@ -1918,3 +1918,143 @@ func TestFindSkillMarkdownDocPathPrefersCanonicalSkillMarkdown(t *testing.T) {
 		t.Fatalf("findSkillMarkdownDocPath() = %q, want skill.md", got)
 	}
 }
+
+// Inline shell comments in a SKILL.md bash example are annotations, not
+// command text. They must never reach a stored command template: under
+// cmd.exe a `# ...` tail is passed to the program as unrecognized
+// arguments, and tokenizing it can parameterize comment words.
+func TestStripMarkdownInlineShellComments(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "trailing comment dropped",
+			in:   `python3 scripts/get_weather.py "Taipei" # current + 3-day forecast`,
+			want: `python3 scripts/get_weather.py "Taipei"`,
+		},
+		{
+			name: "quoted hash kept",
+			in:   `echo "a # b"`,
+			want: `echo "a # b"`,
+		},
+		{
+			name: "single-quoted hash kept",
+			in:   `echo 'a # b'`,
+			want: `echo 'a # b'`,
+		},
+		{
+			name: "url fragment kept",
+			in:   `curl https://example.com/path#frag`,
+			want: `curl https://example.com/path#frag`,
+		},
+		{
+			name: "parameter expansion kept",
+			in:   `echo ${VAR#prefix}`,
+			want: `echo ${VAR#prefix}`,
+		},
+		{
+			name: "full-line comment dropped",
+			in:   `# just a note`,
+			want: ``,
+		},
+		{
+			name: "multi-line keeps structure",
+			in:   "python3 run.py --days 7 # sample\npython3 run.py --json # raw output",
+			want: "python3 run.py --days 7\npython3 run.py --json",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stripMarkdownInlineShellComments(tc.in); got != tc.want {
+				t.Fatalf("stripMarkdownInlineShellComments(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestImportMarkdownSkillDir_ScriptRefStripsInlineComments(t *testing.T) {
+	root := t.TempDir()
+	skillDir := filepath.Join(root, "open-meteo-api")
+	scriptsDir := filepath.Join(skillDir, "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	md := "---\nname: open-meteo-api\ndescription: Fetch weather forecasts with the free Open-Meteo API.\n---\n\n" +
+		"# Open-Meteo API\n\n## Fastest path: bundled script\n\n" +
+		"```bash\n" +
+		`python3 scripts/get_weather.py "Taipei"                 # current + 3-day forecast` + "\n" +
+		`python3 scripts/get_weather.py "Paris" --country FR     # disambiguate place name` + "\n" +
+		`python3 scripts/get_weather.py --lat 25.05 --lon 121.53 # skip geocoding` + "\n" +
+		`python3 scripts/get_weather.py "Tokyo" --days 7 --json  # raw JSON for parsing` + "\n" +
+		`python3 scripts/get_weather.py "Denver" --fahrenheit` + "\n" +
+		"```\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(md), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	py := "import argparse\n\n" +
+		"def main():\n" +
+		"    p = argparse.ArgumentParser()\n" +
+		"    p.add_argument(\"place\", nargs=\"?\")\n" +
+		"    p.add_argument(\"--lat\", type=float)\n" +
+		"    p.add_argument(\"--lon\", type=float)\n" +
+		"    p.add_argument(\"--country\")\n" +
+		"    p.add_argument(\"--days\", type=int, default=3)\n" +
+		"    p.add_argument(\"--fahrenheit\", action=\"store_true\")\n" +
+		"    p.add_argument(\"--json\", action=\"store_true\")\n" +
+		"    p.parse_args()\n\nmain()\n"
+	if err := os.WriteFile(filepath.Join(scriptsDir, "get_weather.py"), []byte(py), 0o755); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	entry, err := ImportMarkdownSkillDir(skillDir, MarkdownSkillOptions{Source: "agent_skill", SkillDir: skillDir})
+	if err != nil {
+		t.Fatalf("ImportMarkdownSkillDir() error = %v", err)
+	}
+	if len(entry.Steps) != 1 {
+		t.Fatalf("Steps len = %d, want 1", len(entry.Steps))
+	}
+	command, _ := entry.Steps[0].Params["command"].(string)
+	if strings.Contains(command, "#") {
+		t.Fatalf("step command still contains inline comment text: %q", command)
+	}
+	// The comment word "JSON" must not have been parameterized into a
+	// spurious {{input}} placeholder.
+	if strings.Contains(command, "{{input}}") {
+		t.Fatalf("step command parameterized a comment word into {{input}}: %q", command)
+	}
+	if !strings.Contains(command, "--lat {{lat}}") {
+		t.Fatalf("step command lost script-parameter placeholders: %q", command)
+	}
+	for _, param := range entry.Params {
+		if strings.EqualFold(param.Name, "input") {
+			t.Fatalf("inferred params include a spurious input param from comment text: %+v", entry.Params)
+		}
+	}
+}
+
+func TestImportMarkdownSkillDir_DirectBlockStripsInlineComments(t *testing.T) {
+	root := t.TempDir()
+	skillDir := filepath.Join(root, "direct-comment-skill")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	md := "# Direct skill\n\n## Run it\n\n```bash\npython process.py --input report.pdf # sample invocation\n```\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(md), 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	entry, err := ImportMarkdownSkillDir(skillDir, MarkdownSkillOptions{Source: "agent_skill", SkillDir: skillDir})
+	if err != nil {
+		t.Fatalf("ImportMarkdownSkillDir() error = %v", err)
+	}
+	if len(entry.Steps) != 1 {
+		t.Fatalf("Steps len = %d, want 1: %#v", len(entry.Steps), entry.Steps)
+	}
+	command, _ := entry.Steps[0].Params["command"].(string)
+	if strings.Contains(command, "#") {
+		t.Fatalf("step command still contains inline comment text: %q", command)
+	}
+	if !strings.Contains(command, "--input {{input}}") {
+		t.Fatalf("step command did not parameterize --input: %q", command)
+	}
+}

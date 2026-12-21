@@ -1,6 +1,8 @@
 package guiapp
 
 import (
+	"os"
+	"regexp"
 	"sync"
 	"testing"
 	"time"
@@ -73,6 +75,26 @@ func TestSkydiveOutcomeMappingExhaustive(t *testing.T) {
 	}
 }
 
+// TestSkydiveOutcomeCoversEveryReasonConstant scans the reason constants
+// out of skydive.go itself, so adding a new skydiveReason* without a
+// mapping in skydiveOutcomeForReason fails here instead of silently
+// falling through to "other".
+func TestSkydiveOutcomeCoversEveryReasonConstant(t *testing.T) {
+	raw, err := os.ReadFile("skydive.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := regexp.MustCompile(`skydiveReason\w+\s*=\s*"([^"]+)"`).FindAllStringSubmatch(string(raw), -1)
+	if len(matches) != 25 {
+		t.Fatalf("found %d skydiveReason* constants in skydive.go, want 25", len(matches))
+	}
+	for _, m := range matches {
+		if got := skydiveOutcomeForReason(m[1]); got == "other" {
+			t.Errorf("reason constant %q has no outcome mapping", m[1])
+		}
+	}
+}
+
 func TestSkydiveDispatchMsBackfilled(t *testing.T) {
 	skydiveV6Arm(t)
 	advance := skydiveDiagFakeClock(t)
@@ -85,6 +107,45 @@ func TestSkydiveDispatchMsBackfilled(t *testing.T) {
 	commits := skydiveDiagEntriesByPhase("commit")
 	if len(commits) == 0 || commits[len(commits)-1].DispatchMs < 10 {
 		t.Fatalf("last commit entry=%+v, want DispatchMs >= 10", commits)
+	}
+}
+
+func TestSkydiveDiagnosticsExposesTimingFields(t *testing.T) {
+	skydiveV6Arm(t)
+	advance := skydiveDiagFakeClock(t)
+	skydiveToolDispatch = func(skydiveToolCall) string { advance(10 * time.Millisecond); return "clicked" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+	beat := skydiveTestBeat(t, skydiveSourceVoice)
+	if _, ok, _ := skydiveCommitAction(beat, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}}); !ok {
+		t.Fatal("commit refused")
+	}
+	diag := (&App{}).SkydiveDiagnostics()
+	entries, _ := diag["entries"].([]map[string]any)
+	found := false
+	for _, e := range entries {
+		if e["phase"] == "commit" {
+			if ms, _ := e["dispatch_ms"].(int64); ms >= 10 {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no commit entry with dispatch_ms >= 10 in Diagnostics: %v", entries)
+	}
+	if _, ok := diag["last_outcome"]; !ok {
+		t.Fatal("Diagnostics missing last_outcome key")
+	}
+	skydiveDiagRecord(skydiveDiagEntry{Phase: "watch_cleanup", WatchItemsBefore: 2, WatchItemsAfter: 1})
+	cleanup := (&App{}).SkydiveDiagnostics()
+	cleanupEntries, _ := cleanup["entries"].([]map[string]any)
+	foundCleanup := false
+	for _, e := range cleanupEntries {
+		if e["phase"] == "watch_cleanup" && e["watch_items_before"] == 2 && e["watch_items_after"] == 1 {
+			foundCleanup = true
+		}
+	}
+	if !foundCleanup {
+		t.Fatalf("no watch_cleanup entry with watch_items_before=2/after=1 in Diagnostics: %v", cleanupEntries)
 	}
 }
 

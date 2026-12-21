@@ -1,0 +1,261 @@
+package guiapp
+
+import (
+	"context"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+// skydiveWatchArm stubs the observe and single-action model seams, arms
+// the app and returns it. The model stub returns a fixed call.
+func skydiveWatchArm(t *testing.T, call skydiveToolCall) *App {
+	t.Helper()
+	withSkydiveArmHooks(t)
+	skydiveForegroundForTest(t, "Notepad")
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
+	skydiveAskModel = func(context.Context, *App, string, string, string, int, int) (skydiveToolCall, error) {
+		return call, nil
+	}
+	app := &App{}
+	if _, err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+func skydiveWatchSetUtterance(t *testing.T, app *App, text string) {
+	t.Helper()
+	if err := app.SkydiveFinishUtterance(text); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSkydiveWatchFillNoneBranch(t *testing.T) {
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "none"})
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app)
+	if got := skydiveWatchItemsSnapshot(); len(got) != 1 || got[0] != "盯着下载进度" {
+		t.Fatalf("watchItems=%v, want [盯着下载进度]", got)
+	}
+}
+
+func TestSkydiveWatchFillDeduplicates(t *testing.T) {
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "none"})
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app)
+	skydiveRunWake(app)
+	if got := skydiveWatchItemsSnapshot(); len(got) != 1 {
+		t.Fatalf("watchItems=%v, want exactly one entry", got)
+	}
+}
+
+func TestSkydiveWatchFillEmptyBatchReply(t *testing.T) {
+	withSkydiveArmHooks(t)
+	skydiveForegroundForTest(t, "Notepad")
+	skydiveObserveForWake = func(string) (string, string, int, int) { return "seen", "", 0, 0 }
+	prevBatch := skydiveAskModelBatch
+	t.Cleanup(func() { skydiveAskModelBatch = prevBatch })
+	skydiveAskModelBatch = func(context.Context, *App, string, string, string, int, int, string) ([]skydiveToolCall, error) {
+		return nil, nil
+	}
+	app := &App{}
+	if _, err := app.SkydiveArm("", false); err != nil {
+		t.Fatal(err)
+	}
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app)
+	if got := skydiveWatchItemsSnapshot(); len(got) != 1 || got[0] != "盯着下载进度" {
+		t.Fatalf("watchItems=%v, want [盯着下载进度]", got)
+	}
+}
+
+func TestSkydiveWatchFillSkipsActionedUtterance(t *testing.T) {
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "none"})
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	// The sentence was already acted on before this wake ran.
+	skydiveMarkActionTime()
+	skydiveRunWake(app)
+	if got := skydiveWatchItemsSnapshot(); len(got) != 0 {
+		t.Fatalf("watchItems=%v, want empty for an already-acted utterance", got)
+	}
+}
+
+func TestSkydiveWatchFillSkipsCommittedAction(t *testing.T) {
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Say: "已点击"})
+	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+	skydiveWatchSetUtterance(t, app, "打开设置里的蓝牙")
+	skydiveRunWake(app)
+	if got := skydiveWatchItemsSnapshot(); len(got) != 0 {
+		t.Fatalf("watchItems=%v, want empty after a committed action", got)
+	}
+}
+
+func TestSkydiveWatchFillSkipsDone(t *testing.T) {
+	prevCheck := skydiveAskTextModel
+	t.Cleanup(func() { skydiveAskTextModel = prevCheck })
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		return `{"continue": true}`, false, nil
+	}
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Done: true})
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app)
+	if got := skydiveWatchItemsSnapshot(); len(got) != 0 {
+		t.Fatalf("watchItems=%v, want empty for a Done verdict", got)
+	}
+}
+
+func TestSkydiveWatchFillRepeatBranch(t *testing.T) {
+	prevCheck := skydiveAskTextModel
+	t.Cleanup(func() { skydiveAskTextModel = prevCheck })
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		return `{"continue": true}`, false, nil
+	}
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}})
+	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app) // commits the click; no fill
+	if got := skydiveWatchItemsSnapshot(); len(got) != 0 {
+		t.Fatalf("watchItems=%v after commit, want empty", got)
+	}
+	skydiveRunWake(app) // same call again: repeat branch fills
+	if got := skydiveWatchItemsSnapshot(); len(got) != 1 || got[0] != "盯着下载进度" {
+		t.Fatalf("watchItems=%v after repeat, want [盯着下载进度]", got)
+	}
+}
+
+func TestSkydiveWatchPromptBlock(t *testing.T) {
+	skydiveV6Arm(t)
+	skydiveRT.mu.Lock()
+	skydiveRT.watchItems = []string{"盯着下载进度", "盯着会议室"}
+	skydiveRT.mu.Unlock()
+	prompt := skydiveWakePrompt()
+	if !strings.Contains(prompt, "当前监视事项") || !strings.Contains(prompt, "盯着下载进度") || !strings.Contains(prompt, "盯着会议室") {
+		t.Fatalf("wake prompt missing watch block: %q", prompt)
+	}
+}
+
+// skydiveWatchSeedCleanup arms with a click+say model, seeds two watch
+// items, and installs a cleanup stub. Returns the app and a call counter.
+func skydiveWatchSeedCleanup(t *testing.T, cleanupReply string) (*App, *atomic.Int64) {
+	t.Helper()
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}, Say: "下载完成了"})
+	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+	var calls atomic.Int64
+	prevCheck := skydiveAskTextModel
+	t.Cleanup(func() { skydiveAskTextModel = prevCheck })
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		calls.Add(1)
+		return cleanupReply, false, nil
+	}
+	skydiveRT.mu.Lock()
+	skydiveRT.watchItems = []string{"盯着下载进度", "盯着会议室"}
+	skydiveRT.mu.Unlock()
+	return app, &calls
+}
+
+func TestSkydiveWatchCleanupRemovesResolved(t *testing.T) {
+	app, calls := skydiveWatchSeedCleanup(t, `{"resolved_items":["盯着下载进度"],"remaining_active_watches":["盯着会议室"],"should_keep_watching":true}`)
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app)
+	if calls.Load() != 1 {
+		t.Fatalf("cleanup calls=%d, want 1", calls.Load())
+	}
+	if got := skydiveWatchItemsSnapshot(); len(got) != 1 || got[0] != "盯着会议室" {
+		t.Fatalf("watchItems=%v, want [盯着会议室]", got)
+	}
+	ends := skydiveDiagEntriesByPhase("watch_cleanup")
+	if len(ends) == 0 || ends[len(ends)-1].WatchItemsBefore != 2 || ends[len(ends)-1].WatchItemsAfter != 1 {
+		t.Fatalf("watch_cleanup diag=%+v, want before=2 after=1", ends)
+	}
+}
+
+func TestSkydiveWatchCleanupParseFailureKeepsList(t *testing.T) {
+	app, calls := skydiveWatchSeedCleanup(t, "not json at all")
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app)
+	if calls.Load() != 1 {
+		t.Fatalf("cleanup calls=%d, want 1", calls.Load())
+	}
+	if got := skydiveWatchItemsSnapshot(); len(got) != 2 {
+		t.Fatalf("watchItems=%v, want list kept on parse failure", got)
+	}
+}
+
+func TestSkydiveWatchCleanupOffSkipsCall(t *testing.T) {
+	t.Setenv("MACLAW_SKYDIVE_WATCH_CLEANUP", "off")
+	app, calls := skydiveWatchSeedCleanup(t, `{"resolved_items":["盯着下载进度"]}`)
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app)
+	if calls.Load() != 0 {
+		t.Fatalf("cleanup calls=%d, want 0 when disabled", calls.Load())
+	}
+	if got := skydiveWatchItemsSnapshot(); len(got) != 2 {
+		t.Fatalf("watchItems=%v, want list untouched when disabled", got)
+	}
+}
+
+func TestSkydiveWatchOffSkipsFillAndPromptBlock(t *testing.T) {
+	t.Setenv("MACLAW_SKYDIVE_WATCH_CLEANUP", "off")
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "none"})
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app)
+	if got := skydiveWatchItemsSnapshot(); len(got) != 0 {
+		t.Fatalf("watchItems=%v, want empty when the feature is off", got)
+	}
+	skydiveRT.mu.Lock()
+	skydiveRT.watchItems = []string{"盯着下载进度"}
+	skydiveRT.mu.Unlock()
+	if got := skydiveWatchPromptBlock(); got != "" {
+		t.Fatalf("prompt block=%q, want empty when the feature is off", got)
+	}
+}
+
+func TestSkydiveWatchCleanupSkipsNoSay(t *testing.T) {
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "computer_click", Args: map[string]interface{}{"ref": "e1"}})
+	skydiveToolDispatch = func(skydiveToolCall) string { return "clicked" }
+	t.Cleanup(func() { skydiveToolDispatch = nil })
+	var calls atomic.Int64
+	prevCheck := skydiveAskTextModel
+	t.Cleanup(func() { skydiveAskTextModel = prevCheck })
+	skydiveAskTextModel = func(context.Context, *App, string, string, string, int, int) (string, bool, error) {
+		calls.Add(1)
+		return `{"resolved_items":[]}`, false, nil
+	}
+	skydiveRT.mu.Lock()
+	skydiveRT.watchItems = []string{"盯着下载进度"}
+	skydiveRT.mu.Unlock()
+	skydiveWatchSetUtterance(t, app, "打开设置里的蓝牙")
+	skydiveRunWake(app)
+	if calls.Load() != 0 {
+		t.Fatalf("cleanup calls=%d, want 0 without a say", calls.Load())
+	}
+}
+
+func TestSkydiveParseWatchCleanupAliases(t *testing.T) {
+	result, ok := parseSkydiveWatchCleanup(`{"resolved":["a"],"remaining":["b"],"keep_watching":false}`)
+	if !ok || len(result.Resolved) != 1 || result.Resolved[0] != "a" || len(result.Remaining) != 1 || result.Remaining[0] != "b" || result.KeepWatch {
+		t.Fatalf("alias parse: result=%+v ok=%v", result, ok)
+	}
+	if _, ok := parseSkydiveWatchCleanup("garbage"); ok {
+		t.Fatal("garbage parsed as cleanup answer")
+	}
+}
+
+func TestSkydiveWatchDisarmClearsList(t *testing.T) {
+	app := skydiveWatchArm(t, skydiveToolCall{Tool: "none"})
+	skydiveWatchSetUtterance(t, app, "盯着下载进度")
+	skydiveRunWake(app)
+	if len(skydiveWatchItemsSnapshot()) != 1 {
+		t.Fatal("watch list not filled before disarm")
+	}
+	if _, err := app.SkydiveDisarm(); err != nil {
+		t.Fatal(err)
+	}
+	if got := skydiveWatchItemsSnapshot(); len(got) != 0 {
+		t.Fatalf("watchItems=%v, want cleared on disarm", got)
+	}
+}

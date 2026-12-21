@@ -231,6 +231,9 @@ type skydiveRuntime struct {
 	// mid-task question is answered read-only instead of becoming a command.
 	goal        string
 	taskActive  bool
+	// M2: pending watch items (operator utterances the model judged
+	// "no action" for). Prompt context only; cleared on Arm/Disarm.
+	watchItems []string
 	actionCount int
 	// A5: fingerprint and time of the last image Skydive itself sent to
 	// the model. The picture stays in globalComputerUse.lastModelImage;
