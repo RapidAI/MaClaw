@@ -45,6 +45,10 @@ func TestSharedLoopFailoverBackgroundUsesForegroundOnNetworkFailure(t *testing.T
 	if next.Profile != maclawLLMRoleBackground || next.RouteSource != "role-failover" {
 		t.Fatalf("fallback attribution = %+v, want the background role kept", next)
 	}
+	if cb.llmCfg.ProviderName != next.ProviderName || cb.llmCfg.URL != next.URL || cb.GetLLMConfig().Model != next.Model {
+		t.Fatalf("cb.llmCfg not synced to failover endpoint: cb.llmCfg=%+v next=%+v", cb.llmCfg, next)
+	}
+	cb.llmCfg = bg
 	// The fallback is per-turn: the saved allocation still points at Hub auto.
 	after, err := app.ResolveMaclawLLMRole(maclawLLMRoleBackground)
 	if err != nil {

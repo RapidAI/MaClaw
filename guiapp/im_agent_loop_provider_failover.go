@@ -26,7 +26,13 @@ func (c *sharedAgentLoopCallbacks) FailoverLLMProvider(_ context.Context, curren
 	if c == nil || c.handler == nil {
 		return current, false
 	}
-	return c.handler.workerRoleFailoverLLMConfig(current, err)
+	next, changed := c.handler.workerRoleFailoverLLMConfig(current, err)
+	if changed {
+		// Keep GetLLMConfig() (and prompt/tool strictness derived from c.llmCfg)
+		// aligned with the endpoint the outer retry actually sends to.
+		c.llmCfg = next
+	}
+	return next, changed
 }
 
 // agentLoopRoleMayFailOver reports the loop roles whose endpoint may be
