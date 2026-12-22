@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -978,6 +979,20 @@ func (a *App) GetEmbedAccelInfo() embedding.AccelInfo {
 	info := embedding.CurrentAccelInfo()
 	if info.Backend == "" {
 		info.Backend = embedding.BackendCPUSIMD
+	}
+	// CurrentAccelInfo is NPU-only: on a Vulkan-only machine (or macOS Metal)
+	// it would report GPUAvailable=false and grey out the hardware-acceleration
+	// switch before the model finishes loading or downloading. Probe physical
+	// device presence once (cached) so the switch reflects real hardware.
+	if !info.GPUAvailable {
+		if runtime.GOOS == "darwin" {
+			info.GPUAvailable = true
+		} else if ok, devName := embedding.ProbeVulkanHardware(); ok {
+			info.GPUAvailable = true
+			if info.Device == "" {
+				info.Device = devName
+			}
+		}
 	}
 	return info
 }

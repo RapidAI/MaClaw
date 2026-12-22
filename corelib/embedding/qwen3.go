@@ -119,10 +119,15 @@ type Qwen3Embedder struct {
 	closeMu    sync.Mutex
 	closedFlag bool
 	accelMu    sync.Mutex // serialises ApplyAccel
+	// accelOn is the last hardware-acceleration preference applied on this
+	// instance (by initBackends at load or by ApplyAccel). Lets ApplyAccel(true)
+	// tell a redundant "apply on" on a fresh instance apart from a real off->on.
+	accelOn atomic.Bool
 
 	// Vulkan GPU backend (qwen3_vulkan.go); nil = not in use. Only one of gpu
 	// and vkGPU is ever non-nil (Metal is darwin-only, Vulkan is win/linux).
-	vkGPU atomic.Pointer[qwen3VKGPU]
+	vkGPU       atomic.Pointer[qwen3VKGPU]
+	vkSpeedProf atomic.Pointer[vkSpeedProfile] // per-sequence speed profile; nil = allow up to hard caps
 
 	// NPU backend (device_select.go); nil unless a provider was registered, the
 	// hardware was present and the numeric self-check passed. It sits ahead of

@@ -39,3 +39,26 @@ func TestEmbedAccelUsesLiveInstanceViaInterface(t *testing.T) {
 		t.Fatalf("badge must come from the live instance, got %+v", info)
 	}
 }
+
+func TestGetEmbedAccelInfoReportsVulkanBeforeModelLoad(t *testing.T) {
+	embedding.SetVulkanHardwareProbeForTest(func() (string, error) { return "Fake Radeon GPU", nil })
+	t.Cleanup(func() { embedding.SetVulkanHardwareProbeForTest(nil) })
+	embedding.SetDetectOverrideForTest(embedding.AccelInfo{
+		Backend: embedding.BackendCPUSIMD, NPUPresent: false, GPUAvailable: false, Reason: "no NPU/XDNA",
+	})
+	defer embedding.SetDetectOverrideForTest(embedding.AccelInfo{
+		Backend: embedding.BackendCPUSIMD, Reason: "restored",
+	})
+
+	app := &App{} // intentEmbedder is nil: model not loaded yet
+	info := app.GetEmbedAccelInfo()
+	if !info.GPUAvailable {
+		t.Fatalf("GPUAvailable = false on a Vulkan machine before model load: %+v", info)
+	}
+	if info.Backend != embedding.BackendCPUSIMD {
+		t.Fatalf("Backend = %q, want cpu-simd until a model actually adopts the GPU", info.Backend)
+	}
+	if info.Device != "Fake Radeon GPU" {
+		t.Fatalf("Device = %q, want physical device name from hardware probe", info.Device)
+	}
+}

@@ -111,6 +111,7 @@ type vkSiluParams struct{ M, F, Ld int32 }
 func (q *Qwen3Embedder) initVulkan() bool {
 	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
 		// macOS has Metal; other platforms are not shipped.
+		q.setGPUReason("vulkan backend is only supported on Windows and Linux (this OS is " + runtime.GOOS + ")")
 		return false
 	}
 	if os.Getenv("MACLAW_QWEN3_VULKAN") == "0" {
@@ -144,9 +145,33 @@ func (q *Qwen3Embedder) initVulkan() bool {
 	defer vkProbeMu.Unlock()
 	if !hooked {
 		if v, ok := vkProbeCache[key]; ok {
-			q.setGPUReason(v.reason)
-			q.setGPUGate(v.gate)
-			return false
+			if !v.accepted {
+				q.vkSpeedProf.Store(nil)
+				q.setGPUReason(v.reason)
+				q.setGPUGate(v.gate)
+				return false
+			}
+			// Accepted machine verdict: this embedder still builds its own device,
+			// weight arena and pipelines, but skips re-running the timing/numeric
+			// rounds. Device creation failure here means the old acceptance no
+			// longer describes the machine, so replace it with the fresh refusal.
+			g, err := newQwen3VKGPU(q)
+			if err != nil {
+				q.vkSpeedProf.Store(nil)
+				q.setGPUReason(err.Error())
+				vkProbeCache[key] = vulkanVerdict{reason: err.Error()}
+				return false
+			}
+			gate := v.gate
+			gate.Backend = BackendVulkan
+			gate.Accepted = true
+			q.setGPUReason("")
+			q.setGPUGate(gate)
+			q.vkSpeedProf.Store(v.profile)
+			q.vkGPU.Store(g)
+			log.Printf("qwen3: Vulkan backend active (%s, %d MB weights, cached %.2fx CPU gate)",
+				g.dev.Info.Name, g.WeightBytes>>20, gate.Ratio)
+			return true
 		}
 	}
 	vkProbeRuns++
@@ -158,9 +183,10 @@ func (q *Qwen3Embedder) initVulkan() bool {
 		}
 		return false
 	}
-	// One probe covers both gates: the same timed rounds produce the vectors
-	// for the numeric self-check and the CPU/GPU speed ratio, so the backend
-	// decision costs two forwards per engine instead of four.
+	// Short probe serves as the first numeric + speed point; when the short
+	// ratio is below 1.5 (borderline/weak GPU for tiny inputs), buildVKSpeedProfile
+	// also measures ~64- and ~160-token single sequences so the model routes by
+	// per-sequence length rather than rejecting on tiny-prompt overhead alone.
 	probeTexts := []string{
 		"Vulkan self-check: send this file to zhangsan",
 		"查询 api2 服务器状态",
@@ -189,13 +215,32 @@ func (q *Qwen3Embedder) initVulkan() bool {
 		log.Printf("qwen3: Vulkan disabled — %s", q.GPUReason())
 		return false
 	}
-	if ratio < qwen3VKMinSpeedRatio() {
+	shortRows, shortSegLen := 0, 0
+	for _, t := range probeTexts {
+		n := len(q.Tokenize(t))
+		shortRows += n
+		shortSegLen = max(shortSegLen, n)
+	}
+	prof, worstAll, perr := q.buildVKSpeedProfile(g, shortRows, shortSegLen, ratio, minCos)
+	if perr != nil {
 		g.release()
 		q.setGPUGate(GPUGate{Backend: BackendVulkan, Ratio: ratio, CPUMs: ms(cpuDur), GPUMs: ms(gpuDur),
-			MinRatio: qwen3VKMinSpeedRatio(), CosFloor: qwen3VKSelfCheckMinCos, MinCos: minCos,
-			Reason: fmt.Sprintf("gpu too slow: %.2fx", ratio)})
-		q.setGPUReason(fmt.Sprintf("gpu too slow: %.2fx of CPU (need %.2fx); cpu %.1fms, vulkan %.1fms",
-			ratio, qwen3VKMinSpeedRatio(), ms(cpuDur), ms(gpuDur)))
+			MinRatio: qwen3VKMinSpeedRatio(), CosFloor: qwen3VKSelfCheckMinCos, MinCos: worstAll,
+			Reason: perr.Error()})
+		q.setGPUReason("numeric check: " + perr.Error())
+		if !hooked {
+			vkProbeCache[key] = vulkanVerdict{reason: q.GPUReason(), gate: q.GPUGateInfo()}
+		}
+		log.Printf("qwen3: Vulkan disabled — %s", q.GPUReason())
+		return false
+	}
+	if !prof.anyPassingBucket() {
+		g.release()
+		reason := fmt.Sprintf("gpu too slow across row buckets (%s; need %.2fx)", prof.describe(), qwen3VKMinSpeedRatio())
+		q.setGPUGate(GPUGate{Backend: BackendVulkan, Ratio: ratio, CPUMs: ms(cpuDur), GPUMs: ms(gpuDur),
+			MinRatio: qwen3VKMinSpeedRatio(), CosFloor: qwen3VKSelfCheckMinCos, MinCos: worstAll,
+			Reason: reason})
+		q.setGPUReason(reason)
 		if !hooked {
 			vkProbeCache[key] = vulkanVerdict{reason: q.GPUReason(), gate: q.GPUGateInfo()}
 		}
@@ -211,11 +256,15 @@ func (q *Qwen3Embedder) initVulkan() bool {
 		GPUMs:    ms(gpuDur),
 		MinRatio: qwen3VKMinSpeedRatio(),
 		CosFloor: qwen3VKSelfCheckMinCos,
-		MinCos:   minCos,
+		MinCos:   worstAll,
 	})
+	q.vkSpeedProf.Store(prof)
 	q.vkGPU.Store(g)
-	log.Printf("qwen3: Vulkan backend active (%s, %d MB weights, %.2fx CPU speed: cpu %.1fms vs vulkan %.1fms)",
-		g.dev.Info.Name, g.WeightBytes>>20, ratio, ms(cpuDur), ms(gpuDur))
+	if !hooked {
+		vkProbeCache[key] = vulkanVerdict{accepted: true, gate: q.GPUGateInfo(), profile: prof}
+	}
+	log.Printf("qwen3: Vulkan backend active (%s, %d MB weights, speed profile: %s; short cpu %.1fms vs vulkan %.1fms)",
+		g.dev.Info.Name, g.WeightBytes>>20, prof.describe(), ms(cpuDur), ms(gpuDur))
 	return true
 }
 

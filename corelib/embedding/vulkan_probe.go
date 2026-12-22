@@ -26,23 +26,37 @@ package embedding
 // (npu_probe.go). The acceleration toggle, which is how a user retries
 // after a driver update, drops it again (ResetVulkanProbe).
 //
-// Only a REFUSAL is cached. An accepted backend owns a device and a weight
-// arena that belong to the embedder that probed for it, so a second
-// embedder still probes for its own.
+// Both REFUSALS and ACCEPTANCES of the gate are cached for the process. Only
+// the verdict is shared: an adopted backend still builds its own device, weight
+// arena and activation buffers on every new embedder (or idle reload), because
+// those belong to the embedder that owns them. Reusing the gate verdict on a
+// reload avoids re-uploading and re-timing every 30 minutes just to get a noisy
+// second measurement that can flip an already-working GPU back to CPU. A
+// runtime failure on an accepted backend drops the cached acceptance
+// (runVulkan) so the next embedder measures the machine afresh.
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
+
+	"github.com/RapidAI/CodeClaw/corelib/vk"
 )
 
 // vulkanVerdict is the cached answer for one model.
 type vulkanVerdict struct {
-	// reason explains the refusal.
+	// accepted is true when the gate adopted Vulkan. gate is then the verdict
+	// reused by later embedders (which still build their own device/weights).
+	accepted bool
+	// reason explains a refusal (empty when accepted).
 	reason string
 	// gate carries the measured numbers of the probe, so the diagnostics and
-	// the About badge keep working for a refusal that was served from the
-	// cache (the gate's Backend field is what marks a GPU as present).
+	// the About badge keep working when served from the cache (the gate's
+	// Backend field is what marks a GPU as present).
 	gate GPUGate
+	// profile is the immutable row-bucket speed profile measured with an
+	// accepted verdict (nil for a single-bucket strong-GPU verdict or refusal).
+	profile *vkSpeedProfile
 }
 
 var (
@@ -75,6 +89,74 @@ func ResetVulkanProbe() {
 	vkProbeMu.Lock()
 	vkProbeCache = map[string]vulkanVerdict{}
 	vkProbeMu.Unlock()
+	ResetVulkanHardwareProbe()
+}
+
+// vulkanHwProbeMinHeap asks only that at least one physical device has a
+// host-visible heap big enough for a ~470 MB weight upload plus activations
+// (filters out tiny-BAR-only discrete heaps without loading a model).
+const vulkanHwProbeMinHeap = 512 << 20
+
+var (
+	vkHwMu        sync.Mutex
+	vkHwProbed    bool
+	vkHwAvailable bool
+	vkHwDevice    string
+	// vkHwProbeFn is a test seam; nil selects defaultVulkanHardwareProbe.
+	vkHwProbeFn func() (string, error)
+)
+
+// ProbeVulkanHardware reports whether this machine exposes a usable Vulkan
+// physical device large enough to hold the embedding weights, without loading a
+// model or running the speed gate. Cached once per process (cleared with
+// ResetVulkanProbe). Used by hosts to report GPUAvailable before a model exists.
+func ProbeVulkanHardware() (available bool, deviceName string) {
+	vkHwMu.Lock()
+	defer vkHwMu.Unlock()
+	if vkHwProbed {
+		return vkHwAvailable, vkHwDevice
+	}
+	fn := vkHwProbeFn
+	if fn == nil {
+		fn = defaultVulkanHardwareProbe
+	}
+	name, err := fn()
+	vkHwProbed = true
+	vkHwAvailable = err == nil
+	vkHwDevice = name
+	return vkHwAvailable, vkHwDevice
+}
+
+// ResetVulkanHardwareProbe clears only the cached physical-device presence.
+func ResetVulkanHardwareProbe() {
+	vkHwMu.Lock()
+	vkHwProbed = false
+	vkHwAvailable = false
+	vkHwDevice = ""
+	vkHwMu.Unlock()
+}
+
+// SetVulkanHardwareProbeForTest overrides the physical-device probe and clears
+// its cache. Passing nil restores the real probe. Tests only.
+func SetVulkanHardwareProbeForTest(fn func() (string, error)) {
+	vkHwMu.Lock()
+	vkHwProbeFn = fn
+	vkHwProbed = false
+	vkHwAvailable = false
+	vkHwDevice = ""
+	vkHwMu.Unlock()
+}
+
+func defaultVulkanHardwareProbe() (string, error) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "linux" {
+		return "", fmt.Errorf("vulkan backend is only supported on Windows and Linux (this OS is %s)", runtime.GOOS)
+	}
+	dev, err := vk.NewDeviceWithMinHeap(vulkanHwProbeMinHeap)
+	if err != nil {
+		return "", err
+	}
+	defer dev.Close()
+	return dev.Info.Name, nil
 }
 
 // VulkanProbeAttempts returns how many times the Vulkan probe actually ran

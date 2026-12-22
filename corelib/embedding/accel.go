@@ -279,10 +279,12 @@ func (q *Qwen3Embedder) accelInfoNow() AccelInfo {
 	return info
 }
 
-// ApplyAccel applies the hardware-acceleration toggle to the Vulkan backend:
-// off releases the GPU (the CPU path takes over), on re-runs the backend probe
-// and self-check. It never blocks on a device that is already in the requested
-// state, so the toggle stays cheap.
+// ApplyAccel applies the hardware-acceleration toggle to the GPU/NPU backends:
+// off releases the GPU (the CPU path takes over), and a real off→on transition
+// re-runs the backend probe and self-check. Calling on when this instance was
+// loaded with acceleration already on (as hosts' Load closures do right after
+// NewQwen3Embedder) is a no-op: it must not wipe the freshly cached refusal and
+// re-upload ~500 MB of weights to probe a second time for the same verdict.
 func (q *Qwen3Embedder) ApplyAccel(enabled bool) {
 	if q == nil {
 		return
@@ -295,6 +297,7 @@ func (q *Qwen3Embedder) ApplyAccel(enabled bool) {
 		return // nothing to toggle once the embedder is torn down
 	}
 	if !enabled {
+		q.accelOn.Store(false)
 		q.releaseNPU()
 		q.setNPUReason("hardware acceleration off")
 		if g := q.vkGPU.Swap(nil); g != nil {
@@ -307,12 +310,13 @@ func (q *Qwen3Embedder) ApplyAccel(enabled bool) {
 		}
 		return
 	}
-	if q.vkGPU.Load() != nil || q.gpu.Load() != nil || q.npu.Load() != nil {
+	alreadyOn := q.accelOn.Swap(true)
+	if alreadyOn || q.vkGPU.Load() != nil || q.gpu.Load() != nil || q.npu.Load() != nil {
 		return
 	}
 	// Re-run the same chain the loader used: NPU, then the platform GPU, then
 	// CPU SIMD (device_select.go). The cached verdicts are dropped first: the
-	// toggle being switched on is the user's way to retry after a driver update.
+	// off→on transition is the user's way to retry after a driver update.
 	ResetNPUProbe()
 	ResetVulkanProbe()
 	q.initBackends()

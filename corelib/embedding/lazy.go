@@ -26,8 +26,9 @@ type LazyEmbedder struct {
 	mm      *modelmanager.Manager[Embedder]
 	closed  atomic.Bool
 	dim     atomic.Int32
-	modelID atomic.Value // string — mirrors the inner embedder's ModelID
-	accel   atomic.Bool  // last ApplyAccel preference, re-applied on reload
+	modelID   atomic.Value // string — mirrors the inner embedder's ModelID
+	accel     atomic.Bool  // last ApplyAccel preference, re-applied on reload
+	lastAccel atomic.Pointer[AccelInfo]
 }
 
 // LazyEmbedderConfig configures a LazyEmbedder.
@@ -56,6 +57,7 @@ func NewLazyEmbedder(cfg LazyEmbedderConfig) *LazyEmbedder {
 		Close:       func(e Embedder) { e.Close() },
 		UnloadDelay: cfg.UnloadDelay,
 	})
+	l.accel.Store(HWAccelPreferred())
 	return l
 }
 
@@ -93,6 +95,17 @@ func (l *LazyEmbedder) noteInner(inner Embedder) {
 	if m, ok := inner.(interface{ ModelID() string }); ok {
 		l.modelID.Store(m.ModelID())
 	}
+	if g, ok := inner.(AccelEmbedder); ok {
+		l.storeAccel(g.Accel())
+	}
+}
+
+func (l *LazyEmbedder) storeAccel(info AccelInfo) {
+	cp := info
+	if info.Chain != nil {
+		cp.Chain = append([]string(nil), info.Chain...)
+	}
+	l.lastAccel.Store(&cp)
 }
 
 // dropNoopInner releases a noop result instead of caching it: the manager
@@ -263,13 +276,23 @@ func (l *LazyEmbedder) ModelID() string {
 }
 
 // Accel implements AccelEmbedder: while the model is in memory the live
-// backend is reported; otherwise the process-wide probe result is used, the
-// same answer a non-accelerated embedder gives.
+// backend is reported. Across an idle unload the last observed instance pin is
+// kept (like ModelID) so GPUAvailable and the backend badge do not regress to
+// the NPU-only process probe; only a model never loaded falls back to that probe.
 func (l *LazyEmbedder) Accel() AccelInfo {
 	if inner, ok := l.mm.Peek(); ok && inner != nil {
 		if g, ok2 := inner.(AccelEmbedder); ok2 {
-			return g.Accel()
+			info := g.Accel()
+			l.storeAccel(info)
+			return info
 		}
+	}
+	if last := l.lastAccel.Load(); last != nil {
+		cp := *last
+		if last.Chain != nil {
+			cp.Chain = append([]string(nil), last.Chain...)
+		}
+		return cp
 	}
 	return CurrentAccelInfo()
 }
@@ -281,7 +304,15 @@ func (l *LazyEmbedder) ApplyAccel(enabled bool) {
 	if inner, ok := l.mm.Peek(); ok && inner != nil {
 		if g, ok2 := inner.(AccelEmbedder); ok2 {
 			g.ApplyAccel(enabled)
+			l.storeAccel(g.Accel())
+			return
 		}
+	}
+	if last := l.lastAccel.Load(); last != nil && !enabled {
+		cp := *last
+		cp.Backend = BackendCPUSIMD
+		cp.Reason = "hardware acceleration off"
+		l.storeAccel(cp)
 	}
 }
 

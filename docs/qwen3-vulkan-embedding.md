@@ -185,15 +185,32 @@ median of 12):
 | CPU (Q8P, 4 threads, prefix sum cached) | 67 ms | full forward over 4 cores |
 | Vulkan (recomputes the instruction prefix) | 100 ms | row sum + normalisation only |
 
-The GPU path is kept despite being slower in wall time: this runs on every
-message, and the point of the backend is to stop pegging four cores for 67 ms
-each time. A machine where latency matters more than CPU load can set
-`MACLAW_VULKAN=0`.
+Default policy is **GPU-first** once Vulkan passes the startup gate (default
+`cpuDuration/gpuDuration ≥ 0.5`, i.e. GPU speed is at least half of CPU speed):
+the point of Vulkan embedding is to leave CPU cores free for other applications,
+even where CPU suffix recomputation has slightly lower wall latency.
 
-The asymmetry behind the numbers: the CPU path reuses a cached prefix sum and
+The asymmetry behind the trade-off: the CPU path reuses a cached prefix sum and
 only forwards the suffix rows, while the Vulkan forward recomputes the whole
-sequence every call. Caching per-layer prefix K/V on the device would close the
-gap (roughly 100 → 40 ms at this prefix length) but is not implemented.
+sequence every call. Caching per-layer prefix K/V on the device is still not
+implemented. For operators who explicitly prefer minimum wall-clock latency
+over CPU headroom, `MACLAW_QWEN3_PREFIX_CPU_ROUTE=1` opts back into the short
+cached-prefix CPU route:
+
+- cached prefix K/V, suffix ≤ 64 computed rows, Q8P weights, ≥ 4 CPU kernel
+  workers and startup gate ratio (`cpuDuration/gpuDuration`) ≤ 1.25:
+  `Embed`, `EmbedWithRole`, `EmbedWithRoleContext` and `EmbedPooledWithRole`
+  run the suffix on CPU instead of submitting the full prompt to Vulkan;
+- short role batches whose prefixes are all cached and whose packed segment
+  gates pass (`≤ 16` computed rows per segment, total row caps unchanged) run
+  `forwardPacked` once on CPU instead of a Vulkan batch.
+
+On Ryzen 7 8745HS + Radeon 780M (interleaved A/B, Q8P two-pass, 12 embed threads),
+that opt-in route is 2.6–3.85x faster in wall time for last/mean-pooled suffixes
+of 5–34 rows and 2.1–4.3x for 2–32-item short role batches — measured with the
+cost of occupying CPU cores. With the variable unset (default), short role
+queries and short role batches all go to Vulkan. `MACLAW_QWEN3_VULKAN=0`
+disables Vulkan entirely.
 
 ## Startup gates: correctness first, then speed
 
@@ -214,8 +231,38 @@ rather than four:
    single-threaded kernels); the GPU side packs the same texts into one
    forward. Comparing a packed GPU forward against sequential single-text CPU
    forwards would flatter the GPU by a wide margin;
-3. keep the GPU when `cpuTime / gpuTime >= 0.5` (Vulkan may be at most 2x slower
-   than the CPU). Otherwise release the device and log why.
+3. adopt GPU per length bucket, not as a tiny-prompt-only binary: if the short
+   probe's `cpuTime / gpuTime` is `< 1.5` (weak or borderline GPU on tiny inputs),
+   the startup also times single sequences of ~16, ~64 and ~160 tokens
+   (`vulkan_speed_profile.go`, `vkSpeedProfile`) and sorts them into token-length
+   buckets (boundaries at midpoints between measured lengths). A bucket is
+   GPU-eligible iff `cpuTime / gpuTime >= 0.5` (GPU speed at least half of CPU)
+   **and** its cosine clears the context-length floor (`0.999` for ≤32 tokens,
+   `0.998` for ≤64, `0.99` above — the same tiers as
+   `TestVulkanAttentionMultiTileBoundaries`, since fast-exp attention drift
+   grows with context length). Strong GPUs with short ratio `>= 1.5` keep one
+   bucket for all lengths at zero extra probe cost. Vulkan is adopted as soon as
+   **at least one bucket** passes both gates; if none does, the device is
+   released and the refusal reason lists every bucket's ratio and cosine.
+
+Runtime routing by sequence length (`vkSeqOnGPU` in `embedGPU`, `pooledGPU` and
+`embedBatchGPU`): each sequence's **own token count** selects its bucket, never
+how many batch neighbours were packed alongside it — so the same text always
+picks the same backend whether embedded singly or in a batch. Sequences in
+buckets meeting both floors run on GPU (batch GPU items are packed into
+arena-sized chunks of up to `MACLAW_QWEN3_VULKAN_MAX_ROWS` rows); below-floor
+sequences run on a bounded CPU worker pool that overlaps the GPU chunks. The
+192-token per-sequence hard cap (`MACLAW_QWEN3_VULKAN_MAX_TOKENS`) and 512-row
+arena cap still apply, and runtime routing fallback never retires the healthy
+backend (only real forward errors/panics do).
+
+On a Ryzen 7 8745HS + Radeon 780M measured with this profile (default 0.5
+threshold), a typical cold probe yielded roughly: `~17 tokens: 0.36x CPU`,
+`~75 tokens: 0.96x`, `~165 tokens: 1.13x` — previously the 0.36–0.4x short probe
+refused Vulkan for the whole process, whereas now short prompts use CPU (where
+CPU is >2x faster) and medium/long sequences use Vulkan to leave the CPU free.
+The measured profile is stored in the cached `vulkanVerdict` alongside the
+acceptance so reloads reuse both the verdict and the profile without probing.
 
 Metal uses the same shape of check (`metalSelfCheck`: both probe texts, finite
 outputs, worst cosine >= 0.9999) before it is adopted.
@@ -228,9 +275,38 @@ Observed on the reference hardware: `1.57x CPU speed: cpu 106.9ms vs vulkan
 68.0ms`, stable across runs. The gate plus the ~450 MB weight upload add about
 0.4–0.6 s to the one-time model load (663 ms CPU-only vs ~1.2 s with Vulkan).
 
+The gate **verdict** (both refusals and acceptances) is cached per process for
+one model + speed threshold (`vulkan_probe.go`, `vkProbeCache`). Later embedders
+reuse a cached refusal without opening the device, and reuse a cached acceptance
+without re-running the timed/numeric rounds — but still build their own Vulkan
+device, weight arena and pipelines. Reusing the acceptance matters for idle
+reloads of `LazyEmbedder`: previously every reload re-measured the machine, so a
+noisy second probe dipping below 0.5 could silently drop a working GPU to CPU.
+A runtime failure on an adopted backend evicts its cached acceptance
+(`runVulkan`), so the next embedder probes fresh once; `ResetVulkanProbe()` and
+an off→on toggle clear the whole cache. Low-memory, `MACLAW_QWEN3_VULKAN=0` and
+hardware-acceleration-off checks run before cache lookup, so a cached acceptance
+never overrides a current memory/preference refusal.
+
 The persisted hardware-acceleration preference is honoured before any of this
 runs: when it is off, the device is never opened, so no upload or probe cost is
 paid. Turning the setting back on re-runs the whole probe.
+
+A runtime failure or panic inside a Vulkan forward (`runVulkan` in
+`qwen3_vk_fallback.go`, shared by `embedGPU` and `pooledGPU`) retires the backend
+for that embedder via CAS and immediately serves the call on CPU. Unlike the old
+CAS-only retirement it also releases the weight buffers, activation arena,
+pipelines and Vulkan device (`vg.shutdown()`, safe against concurrent forwards
+via `g.mu` and idempotent releases), and records `GPUReason` (also surfaced in
+`GPUGate.Reason` and `Accel().Reason`). `GPUGate.Backend` stays set so
+`GPUAvailable` remains true and the settings switch can retry.
+
+Across an idle unload of `LazyEmbedder` (default 30 min), `Accel()` now returns
+the last observed instance pin rather than falling back to the NPU-only process
+detect cache — which used to report `GPUAvailable: false` and disable the
+hardware-acceleration switch in Settings on Vulkan-only machines once weights
+were paged out. Toggling acceleration off while unloaded updates that cached pin
+to CPU; the next load re-applies the preference.
 
 A low-memory guard runs before the upload: the weight blob (495.7 MB for this
 model) lives in host-visible device-local memory, which on an integrated GPU is
@@ -246,12 +322,23 @@ the CPU-side guard.
 | `MACLAW_QWEN3_VULKAN_MIN_RATIO` | speed gate threshold (default `0.5`; `0` accepts any GPU that passed the numeric check) |
 | `MACLAW_QWEN3_VULKAN_MAX_ROWS` | activation arena / batch row cap (default `512`, min `32`) |
 | `MACLAW_QWEN3_VULKAN_MAX_TOKENS` | longest single sequence kept on the GPU (default `192`) |
+| `MACLAW_QWEN3_PREFIX_CPU_ROUTE=1` | opt into the latency-first cached-prefix CPU route for short role queries (default off: GPU-first to keep CPU free) |
+| `MACLAW_VK_INT8_DOT=0` | do not enable `VK_KHR_shader_integer_dot_product` (use float matmul) |
+| `MACLAW_VK_SINGLE_PASS` | single-sequence single-pass bitmask (QKV=1, Wo=2, GU=4, down=8; default `5`, `0` = all two-pass; packed batches ignore it) |
 
 The hardware-acceleration toggle (`embedding.SetHWAccelPreferred`) governs both
 GPU backends: off releases the device (waiting for in-flight forwards, and
-without ever opening it at load), on re-runs the probe. macOS/Metal behaves the
-same way but has no speed gate — Apple GPUs are not the weak-GPU case this was
-built for.
+without ever opening it at load), and a real off→on transition on
+`ApplyAccel(true)` drops the cached verdicts and re-runs the probe. Repeated
+`ApplyAccel(true)` calls without an intervening off are idempotent: each
+`NewQwen3Embedder` already ran `initBackends()` with the current
+`HWAccelPreferred()`, so the redundant `ApplyAccel(true)` in GUI's `Load`
+closure must not clear a fresh refusal and upload the weights to probe a second
+time on every cold load and idle reload. Pinning a GPU on the wrong OS
+(`MACLAW_EMBED_DEVICE=metal` off macOS, or `vulkan` outside Windows/Linux)
+records an explicit platform reason in `GPUReason()` / `Accel().Reason` instead
+of silently falling back to bare CPU SIMD. macOS/Metal behaves the same way but
+has no speed gate — Apple GPUs are not the weak-GPU case this was built for.
 
 CPU-side controls (unchanged): `MACLAW_EMBED_THREADS` caps the CPU worker count,
 `MACLAW_Q8P_ISA` / `MACLAW_Q8P` select the int8 kernel.
@@ -307,31 +394,61 @@ hybrid laptop falls back to the integrated GPU instead of failing on a discrete
 GPU's small BAR heap.
 
 The activation arena is allocated once at load (`MACLAW_QWEN3_VULKAN_MAX_ROWS`,
-512 rows by default, ~35 MB) and never reallocated: releasing and recreating
+512 rows by default, ~41.3 MB including quantisation buffers) and never reallocated: releasing and recreating
 mapped buffers while the driver still referenced them crashed the AMD driver
 inside `vkCreateBuffer`, even with `vkDeviceWaitIdle` and correct
 destroy-before-free ordering in place. A forward that would need more rows is
 rejected and the CPU path serves it, which is why batch packing is capped at
 the same row count.
 
-Single sequences above `MACLAW_QWEN3_VULKAN_MAX_TOKENS` (default 192) also run
-on the CPU. The GPU loses on long text because the 32-row matmul tile makes
-every extra 32 rows re-read the whole weight blob, and attention grows
-quadratically. Measured p50 on the reference hardware (4 embed threads):
+Single sequences above `MACLAW_QWEN3_VULKAN_MAX_TOKENS` (default 192) run on
+the CPU. The cap is unchanged: besides avoiding long-sequence latency losses,
+it bounds the drift of the fast-exp online-softmax approximation (on the
+reference machine the measured GPU/CPU cosine was ~0.9989 at 64 tokens,
+~0.9963 at 128 and ~0.9915 at 192 — pre-existing behaviour, not from the new
+attention kernel).
 
-| tokens | CPU | Vulkan | CPU/GPU |
-|---|---|---|---|
-| 33 | 96 ms | 36 ms | 2.67x |
-| 65 | 207 ms | 169 ms | 1.22x |
-| 131 | 481 ms | 452 ms | 1.06x |
-| 200 | 730 ms | 756 ms | 0.97x |
-| 380 | 1045 ms | 1754 ms | 0.60x |
+The Vulkan attention kernel now computes each Q·K dot once per 16-key tile
+instead of once per output thread (which repeated the whole 128-d dot 128
+times), and reduces shared-memory barriers to two per 16-key tile. Pure
+`g.forward` medians on Ryzen 7 8745HS + Radeon 780M (interleaved measurement
+without CPU-matmul worker spin):
 
-The cap is the crossover: up to ~190 tokens the GPU is at least as fast and
-uses a fraction of the CPU, further out it only costs latency.
+| tokens | before | after | speedup |
+|---|---:|---:|---:|
+| 8 | 31.95 ms | 32.43 ms | 0.99x |
+| 32 | 45.16 ms | 34.97 ms | 1.29x |
+| 64 | 99.95 ms | 59.55 ms | 1.68x |
+| 128 | 255.10 ms | 118.40 ms | 2.15x |
+| 192 | 483.46 ms | 178.51 ms | 2.71x |
 
-In a bulk batch, only the long texts are routed to the CPU; the rest still use
-the GPU.
+An 8-segment packed forward (80 rows total) moved from 92.17 to 86.50 ms on
+the same run, so short packed batches are not regressed by the extra barriers.
+
+In a bulk batch, sequences whose own token count falls in a below-floor bucket
+(or exceeds `MACLAW_QWEN3_VULKAN_MAX_TOKENS`) run on CPU; the rest run on GPU in
+packed arena-sized chunks. CPU and GPU work overlap. CPU-bound items are handled
+by `computeCPUBatchItems` (`qwen3_metal.go`) on two concurrent tracks inside a
+bounded share of `EmbedThreads()`:
+
+- **Short computed suffixes (`seq ≤ 16`, `MACLAW_QWEN3_PACKED_BATCH` on and Q8P
+  weights)** are grouped into packed CPU forwards (`forwardPacked`, group caps
+  `totalRows ≤ 256`, `sumLen ≤ 512`, pooled scratch). One weight stream per layer
+  serves many short segments instead of each item streaming the 472 MB weights
+  alone (`planCPUBatchItems` guarantees disjoint, exact-once index coverage; a
+  single-item group goes to the worker pool). Per-item results are identical to
+  single `Embed` (verified cos = 1.00000000). Any packed error/panic falls back
+  per item to `embedLongCPUTokens`.
+- **Longer CPU suffixes and leftover single items** run `embedLongCPUTokens` on a
+  bounded worker pool using the already-tokenised `ids` (no second BPE pass and
+  no per-item `inflight`/failed-GPU detour), with per-item panic isolation.
+
+Before any model is loaded, hosts' `GetEmbedAccelInfo` fallback also reports
+`GPUAvailable: true` on machines with a usable Vulkan physical device
+(`ProbeVulkanHardware`: opens a minimal device with ≥512 MB host-visible heap
+once per process and closes it immediately, cached until `ResetVulkanProbe`;
+macOS reports true for Metal). `Backend` still stays `cpu-simd` until a live
+model actually adopts Vulkan.
 
 Also required: `vkGetDeviceProcAddr` (not `vkGetInstanceProcAddr`) for device
 commands — the AMD loader returns NULL for `vkCreateComputePipeline` through the
@@ -357,6 +474,5 @@ dominate once the grid is large enough to fill the GPU.
 - Head dim is fixed at 128 and the model must be Qwen3-Embedding; anything else
   falls back to the CPU.
 - Windows and Linux only; macOS uses Metal (which has no pooled path yet).
-- No GPU prefix KV cache: the pooled intent path recomputes the fixed
-  instruction prefix on every call, so it trades wall-clock latency for CPU
-  (see Pooling).
+- No GPU prefix KV cache: role prompts outside the CPU prefix route's length /
+  worker gates still recompute the instruction prefix on Vulkan (see Pooling).

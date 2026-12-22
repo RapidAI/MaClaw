@@ -14,7 +14,6 @@ package embedding
 
 import (
 	"fmt"
-	"log"
 
 	"github.com/RapidAI/CodeClaw/corelib/embedding/tensor"
 )
@@ -37,18 +36,13 @@ func (q *Qwen3Embedder) finishVector(h []float32) []float32 {
 // pooledGPU runs the pooled embedding on the Vulkan backend. ok=false means the
 // caller must use the CPU path (backend failed or was released).
 func (q *Qwen3Embedder) pooledGPU(g *qwen3VKGPU, ids []int) (last, mean []float32, ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			last, mean, ok = nil, nil, false
-		}
-	}()
+	if len(ids) > qwen3VKMaxSeqTokens || !q.vkSeqOnGPU(len(ids)) {
+		return nil, nil, false // over token cap or below GPU speed/numeric floor: caller runs CPU
+	}
 	dim := q.hp.Dim
 	hidL := make([]float32, dim)
 	hidM := make([]float32, dim)
-	if err := g.forwardPooled(q, ids, hidL, hidM); err != nil {
-		if q.vkGPU.CompareAndSwap(g, nil) {
-			log.Printf("qwen3: Vulkan pooled backend failed, falling back to CPU: %v", err)
-		}
+	if !q.runVulkan("Vulkan pooled forward", g, func() error { return g.forwardPooled(q, ids, hidL, hidM) }) {
 		return nil, nil, false
 	}
 	return q.finishVector(hidL), q.finishVector(hidM), true

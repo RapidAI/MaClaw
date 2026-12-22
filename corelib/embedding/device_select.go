@@ -155,6 +155,7 @@ func (d *qwen3NPUDevice) release() {
 // up. Each entry either succeeds or records why it declined (GPUReason /
 // NPUReason), so Accel() can explain the choice afterwards.
 func (q *Qwen3Embedder) initBackends() {
+	q.accelOn.Store(HWAccelPreferred())
 	for _, dev := range EmbedDeviceChain() {
 		switch dev {
 		case DeviceNPU:

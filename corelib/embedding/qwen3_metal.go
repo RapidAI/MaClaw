@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib/embedding/tensor"
 )
@@ -139,6 +140,7 @@ var qwen3MetalBatchRows = func() int {
 // was adopted, so the device chain (device_select.go) knows to stop here.
 func (q *Qwen3Embedder) initGPU() bool {
 	if runtime.GOOS != "darwin" {
+		q.setGPUReason("metal backend is only supported on macOS (this OS is " + runtime.GOOS + ")")
 		return false
 	}
 	if os.Getenv("MACLAW_QWEN3_METAL") == "0" {
@@ -244,8 +246,11 @@ func (q *Qwen3Embedder) embedGPU(seqs [][]int) (vecs [][]float32, ok bool) {
 	if vg := q.vkGPU.Load(); vg != nil {
 		// Long sequences are slower on the GPU than on the CPU (see
 		// qwen3VKMaxSeqTokens), so hand them back to the caller's CPU path.
+		// Per-sequence speed-profile gate: only offload sequences whose own
+		// token length meets the measured speed + cosine floors (default speed
+		// >= 0.5x CPU). Routing decision, not failure — vkGPU stays for others.
 		for _, s := range seqs {
-			if len(s) > qwen3VKMaxSeqTokens {
+			if len(s) > qwen3VKMaxSeqTokens || !q.vkSeqOnGPU(len(s)) {
 				return nil, false
 			}
 		}
@@ -253,10 +258,7 @@ func (q *Qwen3Embedder) embedGPU(seqs [][]int) (vecs [][]float32, ok bool) {
 		for i := range hid {
 			hid[i] = make([]float32, q.hp.Dim)
 		}
-		if err := vg.forward(q, seqs, hid); err != nil {
-			if q.vkGPU.CompareAndSwap(vg, nil) {
-				log.Printf("qwen3: Vulkan backend failed, falling back to CPU: %v", err)
-			}
+		if !q.runVulkan("Vulkan forward", vg, func() error { return vg.forward(q, seqs, hid) }) {
 			return nil, false
 		}
 		return q.poolVectors(hid), true
@@ -315,22 +317,25 @@ func (q *Qwen3Embedder) embedBatchGPU(texts []string) (res [][]float32, ok bool)
 		maxRows = qwen3VKBatchRows()
 	}
 	res = make([][]float32, len(texts))
-	// Long texts go to the CPU individually instead of failing the whole batch:
-	// one long document in an import should not push every other text off the
-	// GPU as well (see qwen3VKMaxSeqTokens for why long texts are CPU work).
+	// Texts longer than the hard cap go to CPU, and packed chunks whose total
+	// row count falls in a bucket below the GPU speed floor also go to CPU —
+	// neither pushes the rest of the batch off the GPU. CPU work overlaps GPU
+	// chunks on a bounded share of the CPU thread budget.
 	vkActive := q.vkGPU.Load() != nil
 	pending := make([]int, 0, len(ids))
+	var cpuIdx []int
 	for i := range ids {
-		if vkActive && len(ids[i]) > qwen3VKMaxSeqTokens {
-			v, err := q.embed(context.Background(), texts[i], 1)
-			if err != nil {
-				return nil, false
-			}
-			res[i] = v
+		// Per-sequence rule shared with single Embed(): a sequence picks CPU
+		// iff it exceeds the hard cap or its own length bucket is below the
+		// GPU speed/numeric floor — never because of its batch neighbours.
+		if vkActive && (len(ids[i]) > qwen3VKMaxSeqTokens || !q.vkSeqOnGPU(len(ids[i]))) {
+			cpuIdx = append(cpuIdx, i)
 			continue
 		}
 		pending = append(pending, i)
 	}
+	var gpuChunks [][][]int
+	var gpuIdx [][]int
 	for p := 0; p < len(pending); {
 		first := p
 		rows := 0
@@ -343,13 +348,191 @@ func (q *Qwen3Embedder) embedBatchGPU(texts []string) (res [][]float32, ok bool)
 		for k, idx := range batch {
 			seqs[k] = ids[idx]
 		}
+		gpuChunks = append(gpuChunks, seqs)
+		gpuIdx = append(gpuIdx, batch)
+	}
+	var cpuErrs []error
+	var cpuWG sync.WaitGroup
+	if len(cpuIdx) > 0 {
+		cpuWG.Add(1)
+		go func() {
+			defer cpuWG.Done()
+			cpuErrs = q.computeCPUBatchItems(ids, cpuIdx, res)
+		}()
+	}
+	gpuOK := true
+	for c, seqs := range gpuChunks {
 		v, ok := q.embedGPU(seqs)
 		if !ok {
-			return nil, false
+			gpuOK = false
+			break
 		}
-		for k, idx := range batch {
+		for k, idx := range gpuIdx[c] {
 			res[idx] = v[k]
 		}
 	}
+	cpuWG.Wait()
+	if !gpuOK {
+		return nil, false
+	}
+	for _, idx := range cpuIdx {
+		if cpuErrs[idx] != nil {
+			return nil, false
+		}
+	}
 	return res, true
+}
+
+type cpuPackedGroup struct {
+	segs   []packedSegment
+	idxs   []int // original batch item indices parallel to segs
+	rows   int   // sum of computed rows (sum of seg.seq)
+	sumLen int   // sum of full token lengths (for pooled scratch sizing)
+}
+
+// computeCPUBatchItems embeds the CPU-routed items (already tokenised in ids)
+// into res[idx]. Short suffixes (<= qwen3PackedMaxSeg computed rows) go through
+// the packed CPU forward so a group reads the 472 MB weights once per layer
+// instead of once per item; longer suffixes run embedLongCPUTokens on a bounded
+// worker pool. The two CPU tracks run concurrently, and both overlap the
+// caller's GPU chunks. Falls back to per-item CPU forwards on any packed error.
+func (q *Qwen3Embedder) computeCPUBatchItems(ids [][]int, idxs []int, res [][]float32) []error {
+	errs := make([]error, len(ids))
+	budget := max(1, EmbedThreads())
+	half := max(1, budget/2)
+	groups, singles := q.planCPUBatchItems(ids, idxs)
+
+	var trackWG sync.WaitGroup
+	if len(groups) > 0 {
+		trackWG.Add(1)
+		go func() {
+			defer trackWG.Done()
+			for gi := range groups {
+				q.runPackedCPUGroup(&groups[gi], half, ids, res, errs)
+			}
+		}()
+	}
+	if len(singles) > 0 {
+		workers := min(len(singles), half)
+		perText := max(1, half/workers)
+		jobs := make(chan int, len(singles))
+		for _, idx := range singles {
+			jobs <- idx
+		}
+		close(jobs)
+		trackWG.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer trackWG.Done()
+				for idx := range jobs {
+					v, err := q.embedLongCPUTokens(ids[idx], perText)
+					if err != nil {
+						errs[idx] = err
+						continue
+					}
+					res[idx] = v
+				}
+			}()
+		}
+	}
+	trackWG.Wait()
+	return errs
+}
+
+func (q *Qwen3Embedder) planCPUBatchItems(ids [][]int, idxs []int) (groups []cpuPackedGroup, singles []int) {
+	var cur cpuPackedGroup
+	flush := func() {
+		if len(cur.segs) == 0 {
+			return
+		}
+		if len(cur.segs) >= 2 {
+			groups = append(groups, cur)
+		} else {
+			singles = append(singles, cur.idxs[0])
+		}
+		cur = cpuPackedGroup{}
+	}
+	for _, idx := range idxs {
+		var pre *qwen3PrefixKV
+		p := 0
+		if q.q8p && qwen3PackedBatch {
+			pre = q.matchPrefix(ids[idx])
+			if pre != nil {
+				p = pre.n
+			}
+		}
+		seq := len(ids[idx]) - p
+		if !(q.q8p && qwen3PackedBatch && seq > 0 && seq <= qwen3PackedMaxSeg) {
+			singles = append(singles, idx)
+			continue
+		}
+		if len(cur.segs) > 0 && (cur.rows+seq > qwen3PackedMaxRows || cur.sumLen+len(ids[idx]) > 512) {
+			flush()
+		}
+		seg := packedSegment{ids: ids[idx], pre: pre, p: p, seq: seq, row0: cur.rows}
+		cur.segs = append(cur.segs, seg)
+		cur.idxs = append(cur.idxs, idx)
+		cur.rows += seq
+		cur.sumLen += len(ids[idx])
+	}
+	flush()
+	return groups, singles
+}
+
+func (q *Qwen3Embedder) runPackedCPUGroup(g *cpuPackedGroup, workers int, ids [][]int, res [][]float32, errs []error) {
+	h, err := q.forwardPackedSafe(g.segs, q.getScratch(g.sumLen+8), workers)
+	if err == nil && len(h) == len(g.segs) {
+		for k, idx := range g.idxs {
+			out := make([]float32, q.dim)
+			copy(out, h[k][:q.dim])
+			tensor.L2Normalize(out)
+			res[idx] = out
+		}
+		return
+	}
+	// Packed forward failed: fall back per item so one bad group never drops
+	// vectors and still produces each item's own correct error if any.
+	for _, idx := range g.idxs {
+		v, ferr := q.embedLongCPUTokens(ids[idx], max(1, workers/2))
+		if ferr != nil {
+			errs[idx] = ferr
+			continue
+		}
+		res[idx] = v
+	}
+}
+
+func (q *Qwen3Embedder) forwardPackedSafe(segs []packedSegment, s *qwen3Scratch, workers int) (h [][]float32, err error) {
+	defer q.putScratch(s)
+	defer func() {
+		if r := recover(); r != nil {
+			h, err = nil, fmt.Errorf("qwen3: packed CPU forward panic: %v", r)
+		}
+	}()
+	return q.forwardPacked(segs, s, workers)
+}
+
+// embedLongCPUTokens runs the CPU last-token path on an already-tokenised long
+// sequence. Same forwardPool + L2-normalise recipe as embed(), with per-call
+// panic recovery so one bad sequence fails its own slot instead of the batch.
+func (q *Qwen3Embedder) embedLongCPUTokens(ids []int, maxWorkers int) (vec []float32, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			vec, err = nil, fmt.Errorf("qwen3: long-text CPU embed panic: %v", r)
+		}
+	}()
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("qwen3: empty token sequence")
+	}
+	pre := q.matchPrefix(ids)
+	s := q.getScratch(len(ids) + 8)
+	defer q.putScratch(s)
+	h, err := q.forwardPool(ids, pre, nil, s, maxWorkers, nil, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]float32, q.dim)
+	copy(out, h[:q.dim])
+	tensor.L2Normalize(out)
+	return out, nil
 }
