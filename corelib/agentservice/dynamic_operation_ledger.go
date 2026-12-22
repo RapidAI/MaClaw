@@ -191,9 +191,10 @@ func NewSQLiteDynamicOperationLedger(path string) (*SQLiteDynamicOperationLedger
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	ledger := &SQLiteDynamicOperationLedger{db: db}
 	for _, stmt := range []string{
-		`PRAGMA journal_mode=WAL`, `PRAGMA synchronous=FULL`,
+		`PRAGMA busy_timeout=5000`, `PRAGMA journal_mode=WAL`, `PRAGMA synchronous=FULL`,
 		`CREATE TABLE IF NOT EXISTS dynamic_operation_ledger (
 			operation_key TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL,
 			session_id TEXT NOT NULL, adapter_kind TEXT NOT NULL, binding_id TEXT NOT NULL,

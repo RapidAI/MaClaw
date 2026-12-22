@@ -1,5 +1,5 @@
 import { Dispatch, SetStateAction } from 'react';
-import { corelib, main } from '../../../wailsjs/go/models';
+import { corelib } from '../../../wailsjs/go/models';
 
 // Skill item surfaces use var(--theme-surface) in App.css.
 
@@ -37,9 +37,11 @@ export const InstallSkillList = ({
                             disabled={skill.installed}
                             onChange={(e) => {
                                 if (e.target.checked) {
-                                    setSelectedSkillsToInstall([...selectedSkillsToInstall, skill.name]);
+                                    setSelectedSkillsToInstall((prev) =>
+                                        prev.includes(skill.name) ? prev : [...prev, skill.name],
+                                    );
                                 } else {
-                                    setSelectedSkillsToInstall(selectedSkillsToInstall.filter(n => n !== skill.name));
+                                    setSelectedSkillsToInstall((prev) => prev.filter((n) => n !== skill.name));
                                 }
                             }}
                         />

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { GetHubUserRanking } from '../../../wailsjs/go/main/App';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { localizeText } from '../../i18n';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 
 
 export type HubRankingSnapshot = { tokenRank: number; durationRank: number };
@@ -50,9 +51,13 @@ export function useSidebarHubRanking(enabled: boolean, activated: boolean): HubR
                     return rankingLoadedRef.current;
                 }
                 rankingLoadedRef.current = true;
-                setSnapshot({
-                    tokenRank: r.token_rank || 0,
-                    durationRank: r.duration_rank || 0,
+                const nextTokenRank = r.token_rank || 0;
+                const nextDurationRank = r.duration_rank || 0;
+                setSnapshot((prev) => {
+                    if (prev && prev.tokenRank === nextTokenRank && prev.durationRank === nextDurationRank) {
+                        return prev;
+                    }
+                    return { tokenRank: nextTokenRank, durationRank: nextDurationRank };
                 });
                 return true;
             })
@@ -66,10 +71,9 @@ export function useSidebarHubRanking(enabled: boolean, activated: boolean): HubR
 
     useEffect(() => {
         if (!enabled || !activated) return;
-        const interval = window.setInterval(() => {
-            fetchRankingRef.current();
+        return startVisibleInterval(() => {
+            void fetchRankingRef.current();
         }, HUB_RANKING_REFRESH_INTERVAL_MS);
-        return () => window.clearInterval(interval);
     }, [enabled, activated]);
 
     useEffect(() => {

@@ -68,16 +68,28 @@ function MemberAvatar({ bot, size = 26 }: { bot: BotRef; size?: number }) {
         </span>
     );
 }
+const ROOM_MONTH_DAY_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 function clockText(iso: unknown, lang: string): string {
     const t = Date.parse(String(iso || ''));
     if (!Number.isFinite(t)) return '';
     const d = new Date(t);
+    const now = new Date();
     const hh = String(d.getHours()).padStart(2, '0');
     const mm = String(d.getMinutes()).padStart(2, '0');
-    if (new Date().toDateString() === d.toDateString()) return `${hh}:${mm}`;
+    if (now.getFullYear() === d.getFullYear() && now.getMonth() === d.getMonth() && now.getDate() === d.getDate()) {
+        return `${hh}:${mm}`;
+    }
     const mo = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
-    return isChineseLang(lang) ? `${mo}-${day} ${hh}:${mm}` : d.toLocaleDateString(intlLocale(lang), { month: 'short', day: 'numeric' }) + ` ${hh}:${mm}`;
+    if (isChineseLang(lang)) return `${mo}-${day} ${hh}:${mm}`;
+    const locale = intlLocale(lang);
+    let formatter = ROOM_MONTH_DAY_FORMATTERS.get(locale);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' });
+        ROOM_MONTH_DAY_FORMATTERS.set(locale, formatter);
+    }
+    return `${formatter.format(d)} ${hh}:${mm}`;
 }
 
 /** Group rooms: list, create/edit (members, attention), and a room chat with @mentions. */

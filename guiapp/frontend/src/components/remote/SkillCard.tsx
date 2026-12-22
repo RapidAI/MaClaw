@@ -1,5 +1,5 @@
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { getLearnedSkillDescriptionPreview, skillDescriptionTooltip } from "./skillsManagementUtils";
+import { displayHubVersion, getLearnedSkillDescriptionPreview, skillDescriptionTooltip } from "./skillsManagementUtils";
 
 type LocalizeText = (en: string, zhHans: string, zhHant: string) => string;
 
@@ -80,7 +80,7 @@ function SkillAvatar({ isApp, isWorkflow, name }: { isApp: boolean; isWorkflow: 
             </div>
         );
     }
-    const monogram = (name || "S").trim().slice(0, 2).toUpperCase();
+    const monogram = Array.from((name || "S").trim()).slice(0, 2).join("").toUpperCase() || "S";
     return (
         <div className="sk-card__avatar" aria-hidden="true">
             {monogram}
@@ -120,7 +120,8 @@ export function SkillCard({
     const usageCount = skill.usage_count ?? 0;
     const successRate = typeof skill.success_rate === "number" ? skill.success_rate : 0;
     const showOptimize = !isAgentGuidedWorkflow && !skill.last_error && usageCount >= 3 && successRate >= 0.5 && successRate <= 0.85;
-    const cleanVersion = (skill.hub_version || "").trim();
+    const cleanVersion = displayHubVersion(skill.hub_version);
+    const versionBadge = cleanVersion ? (/^[vV]/.test(cleanVersion) ? cleanVersion : `v${cleanVersion}`) : "";
     const cardClassName = [
         "sk-card",
         normalizedStatus === "disabled" ? "sk-card--disabled" : "",
@@ -196,7 +197,7 @@ export function SkillCard({
                         {executionClassLabel}
                     </span>
                 )}
-                {cleanVersion && <span>v{cleanVersion}</span>}
+                {versionBadge && <span>{versionBadge}</span>}
                 <span>
                     {usageCount > 0
                         ? `${usageCount}${localizeText("x", "次", "次")} / ${Math.round(successRate * 100)}%`

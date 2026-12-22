@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from "react";
 import { AssistantReasoningPanel } from "./AssistantReasoningPanel";
 import { localizeText } from "../../i18n";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import { workflowStatusForTask } from "../layout/SidebarTaskManagement";
 import { remoteAssistantSend, remoteLiveRoundPaintsRows, type RemoteAssistantSession } from "../layout/remoteAssistantSession";
 import type { Theme } from "./aiAssistantPanelTheme";
@@ -168,8 +169,7 @@ export const RemoteAssistantActivity = memo(function RemoteAssistantActivity({ s
     const metaVisible = busy && !!(activity?.busySince || activity?.lastActivityAt);
     useEffect(() => {
         if (!metaVisible) return;
-        const timer = window.setInterval(() => setNow(Date.now()), TICK_BUSY_MS);
-        return () => window.clearInterval(timer);
+        return startVisibleInterval(() => setNow(Date.now()), TICK_BUSY_MS);
     }, [metaVisible]);
 
     if (!showPanel) return null;

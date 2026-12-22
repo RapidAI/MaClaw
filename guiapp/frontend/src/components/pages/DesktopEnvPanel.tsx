@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { tailText } from '../../i18n/mnTail';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 
 type DesktopEnvDevice = {
     device?: string;
@@ -337,27 +338,9 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
 
     /* A bot asks for an authorization while the person works. The panel
      * polls so the request shows up without a manual refresh. */
-    useEffect(() => {
-        const tick = () => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            void refresh().catch(() => undefined);
-        };
-        const timer = window.setInterval(tick, 3000);
-        const onVisible = () => {
-            if (typeof document !== 'undefined' && !document.hidden) {
-                void refresh().catch(() => undefined);
-            }
-        };
-        if (typeof document !== 'undefined') {
-            document.addEventListener('visibilitychange', onVisible);
-        }
-        return () => {
-            window.clearInterval(timer);
-            if (typeof document !== 'undefined') {
-                document.removeEventListener('visibilitychange', onVisible);
-            }
-        };
-    }, [refresh]);
+    useEffect(() => startVisibleInterval(() => {
+        void refresh().catch(() => undefined);
+    }, 3000), [refresh]);
 
     /* The simulator is a computer of its own. It can only be picked on a
      * Mac with a booted simulator, and only a Mac has two computers to

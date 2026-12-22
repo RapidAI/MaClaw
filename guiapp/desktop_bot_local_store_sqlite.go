@@ -1,6 +1,8 @@
 package guiapp
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -66,6 +68,7 @@ CREATE TABLE IF NOT EXISTS bot_transcript_messages (
 	user_key TEXT NOT NULL,
 	bot_id TEXT NOT NULL,
 	position INTEGER NOT NULL,
+	signature TEXT NOT NULL DEFAULT '',
 	message_id TEXT NOT NULL DEFAULT '',
 	role TEXT NOT NULL DEFAULT '',
 	content TEXT NOT NULL DEFAULT '',
@@ -248,11 +251,27 @@ func openDesktopBotLocalStoreDB(dbPath string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("create desktop bot local store tables: %w", err)
 	}
+	if err := ensureDesktopBotTranscriptSignatureColumn(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ensure desktop bot transcript signature column: %w", err)
+	}
 	if err := migrateLegacyDesktopBotLocalStore(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate legacy desktop bot local store: %w", err)
 	}
 	return db, nil
+}
+
+func ensureDesktopBotTranscriptSignatureColumn(db *sql.DB) error {
+	var hasSignature int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('bot_transcript_messages') WHERE name='signature'`).Scan(&hasSignature); err != nil {
+		return err
+	}
+	if hasSignature > 0 {
+		return nil
+	}
+	_, err := db.Exec(`ALTER TABLE bot_transcript_messages ADD COLUMN signature TEXT NOT NULL DEFAULT ''`)
+	return err
 }
 
 func sqliteTableExists(db *sql.DB, name string) (bool, error) {
@@ -453,57 +472,118 @@ func upsertDesktopBotTranscriptTx(tx *sql.Tx, userKey, botID string, messages []
 			return nil
 		}
 	}
-	if _, err := tx.Exec(`DELETE FROM bot_transcript_messages WHERE user_key = ? AND bot_id = ?`, userKey, botID); err != nil {
-		return fmt.Errorf("clear desktop bot transcript messages: %w", err)
+	existingRows, err := tx.Query(`SELECT position, signature FROM bot_transcript_messages WHERE user_key = ? AND bot_id = ?`, userKey, botID)
+	if err != nil {
+		return fmt.Errorf("read desktop bot transcript signatures: %w", err)
 	}
-	if _, err := tx.Exec(`DELETE FROM bot_transcript_message_fields WHERE user_key = ? AND bot_id = ?`, userKey, botID); err != nil {
-		return fmt.Errorf("clear desktop bot transcript message fields: %w", err)
+	existing := make(map[int]string)
+	maxExistingPos := -1
+	for existingRows.Next() {
+		var pos int
+		var sig string
+		if scanErr := existingRows.Scan(&pos, &sig); scanErr != nil {
+			_ = existingRows.Close()
+			return fmt.Errorf("scan desktop bot transcript signature: %w", scanErr)
+		}
+		existing[pos] = sig
+		if pos > maxExistingPos {
+			maxExistingPos = pos
+		}
 	}
-	storedCount := 0
-	if len(messages) > 0 {
-		msgStmt, err := tx.Prepare(`INSERT INTO bot_transcript_messages (user_key, bot_id, position, message_id, role, content, timestamp_ms)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`)
-		if err != nil {
-			return fmt.Errorf("prepare desktop bot transcript message insert: %w", err)
-		}
-		defer msgStmt.Close()
-		fieldStmt, err := tx.Prepare(`INSERT INTO bot_transcript_message_fields (user_key, bot_id, message_position, field_path, value_type, value_text, value_number, value_bool)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-		if err != nil {
-			return fmt.Errorf("prepare desktop bot transcript field insert: %w", err)
-		}
-		defer fieldStmt.Close()
+	if err := existingRows.Err(); err != nil {
+		_ = existingRows.Close()
+		return fmt.Errorf("iterate desktop bot transcript signatures: %w", err)
+	}
+	_ = existingRows.Close()
 
-		for pos, raw := range messages {
-			msgID, role, content, ts, fields, ok := extractDesktopBotMessageColumns(raw)
-			if !ok {
+	var msgStmt, delFieldStmt, fieldStmt *sql.Stmt
+	defer func() {
+		if msgStmt != nil {
+			_ = msgStmt.Close()
+		}
+		if delFieldStmt != nil {
+			_ = delFieldStmt.Close()
+		}
+		if fieldStmt != nil {
+			_ = fieldStmt.Close()
+		}
+	}()
+
+	storedCount := 0
+	for pos, raw := range messages {
+		sig := fmt.Sprintf("%x", sha256.Sum256(bytes.TrimSpace(raw)))
+		storedSig, existed := existing[storedCount]
+		if existed && storedSig != "" && storedSig == sig {
+			storedCount++
+			continue
+		}
+		msgID, role, content, ts, fields, ok := extractDesktopBotMessageColumns(raw)
+		if !ok {
+			continue
+		}
+		if msgStmt == nil {
+			msgStmt, err = tx.Prepare(`INSERT INTO bot_transcript_messages (user_key, bot_id, position, signature, message_id, role, content, timestamp_ms)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT (user_key, bot_id, position) DO UPDATE SET
+					signature = excluded.signature,
+					message_id = excluded.message_id,
+					role = excluded.role,
+					content = excluded.content,
+					timestamp_ms = excluded.timestamp_ms`)
+			if err != nil {
+				return fmt.Errorf("prepare desktop bot transcript message upsert: %w", err)
+			}
+		}
+		if _, err := msgStmt.Exec(userKey, botID, storedCount, sig, msgID, role, content, ts); err != nil {
+			return fmt.Errorf("upsert desktop bot transcript message %d: %w", pos, err)
+		}
+		if existed {
+			if delFieldStmt == nil {
+				delFieldStmt, err = tx.Prepare(`DELETE FROM bot_transcript_message_fields WHERE user_key = ? AND bot_id = ? AND message_position = ?`)
+				if err != nil {
+					return fmt.Errorf("prepare desktop bot transcript field delete: %w", err)
+				}
+			}
+			if _, err := delFieldStmt.Exec(userKey, botID, storedCount); err != nil {
+				return fmt.Errorf("clear desktop bot transcript message fields %d: %w", pos, err)
+			}
+		}
+		for _, f := range fields {
+			if f.Path == "" {
 				continue
 			}
-			if _, err := msgStmt.Exec(userKey, botID, storedCount, msgID, role, content, ts); err != nil {
-				return fmt.Errorf("insert desktop bot transcript message %d: %w", pos, err)
-			}
-			for _, f := range fields {
-				if f.Path == "" {
-					continue
-				}
-				var textArg, numArg, boolArg any
-				switch f.Kind {
-				case "s":
-					textArg = f.Text
-				case "n":
-					numArg = f.Number
-				case "b":
-					if f.Bool {
-						boolArg = 1
-					} else {
-						boolArg = 0
-					}
-				}
-				if _, err := fieldStmt.Exec(userKey, botID, storedCount, f.Path, f.Kind, textArg, numArg, boolArg); err != nil {
-					return fmt.Errorf("insert desktop bot transcript message field: %w", err)
+			if fieldStmt == nil {
+				fieldStmt, err = tx.Prepare(`INSERT INTO bot_transcript_message_fields (user_key, bot_id, message_position, field_path, value_type, value_text, value_number, value_bool)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+				if err != nil {
+					return fmt.Errorf("prepare desktop bot transcript field insert: %w", err)
 				}
 			}
-			storedCount++
+			var textArg, numArg, boolArg any
+			switch f.Kind {
+			case "s":
+				textArg = f.Text
+			case "n":
+				numArg = f.Number
+			case "b":
+				if f.Bool {
+					boolArg = 1
+				} else {
+					boolArg = 0
+				}
+			}
+			if _, err := fieldStmt.Exec(userKey, botID, storedCount, f.Path, f.Kind, textArg, numArg, boolArg); err != nil {
+				return fmt.Errorf("insert desktop bot transcript message field: %w", err)
+			}
+		}
+		storedCount++
+	}
+	if maxExistingPos >= storedCount {
+		if _, err := tx.Exec(`DELETE FROM bot_transcript_messages WHERE user_key = ? AND bot_id = ? AND position >= ?`, userKey, botID, storedCount); err != nil {
+			return fmt.Errorf("trim desktop bot transcript messages: %w", err)
+		}
+		if _, err := tx.Exec(`DELETE FROM bot_transcript_message_fields WHERE user_key = ? AND bot_id = ? AND message_position >= ?`, userKey, botID, storedCount); err != nil {
+			return fmt.Errorf("trim desktop bot transcript message fields: %w", err)
 		}
 	}
 	if _, err := tx.Exec(`INSERT INTO bot_transcript_meta (user_key, bot_id, message_count, updated_at)

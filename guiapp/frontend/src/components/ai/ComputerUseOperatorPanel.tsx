@@ -9,6 +9,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { EventsOn } from "../../../wailsjs/runtime";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import {
     ComputerUseE2EInteract,
     ComputerUseE2ESmoke,
@@ -391,12 +392,10 @@ export function ComputerUseOperatorPanel({ lang = "en", dark = false }: Props) {
         void load();
         void refreshHistorySparkline();
         void refreshLastE2E();
-        const id = window.setInterval(() => {
-            if (!document.hidden) void load();
-        }, 8000);
+        const stopPolling = startVisibleInterval(() => { void load(); }, 8000);
         return () => {
             cancelled = true;
-            window.clearInterval(id);
+            stopPolling();
         };
     }, [pinned, open, applyStatus, refreshHistorySparkline, refreshLastE2E]);
 

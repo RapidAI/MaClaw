@@ -261,6 +261,8 @@ export function handleTaskExecutionHeaderDoubleClick(
     onToggleMaximize();
 }
 
+const TASK_CREATED_AT_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 /** Format a task's first message timestamp for the execution header. */
 export function formatTaskCreatedAt(timestamp: number | undefined, lang: string): string {
     if (!Number.isFinite(timestamp)) return "";
@@ -268,11 +270,17 @@ export function formatTaskCreatedAt(timestamp: number | undefined, lang: string)
     // Restored histories may use Unix seconds while live messages use milliseconds.
     const date = new Date(raw < 1_000_000_000_000 ? raw * 1000 : raw);
     if (Number.isNaN(date.getTime())) return "";
-    return new Intl.DateTimeFormat(intlLocale(lang), {
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-    }).format(date);
+    const locale = intlLocale(lang);
+    let formatter = TASK_CREATED_AT_FORMATTERS.get(locale);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, {
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+        });
+        TASK_CREATED_AT_FORMATTERS.set(locale, formatter);
+    }
+    return formatter.format(date);
 }

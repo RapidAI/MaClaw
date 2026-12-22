@@ -14,6 +14,9 @@ import (
 // for project tabs use the tab ID (which maps to a project path internally).
 // Returns a status message.
 func (a *App) StartSkillRecording(tabID string) string {
+	if a == nil {
+		return "录制启动失败: app is nil"
+	}
 	if a.skillRecorder == nil {
 		a.skillRecorder = NewSkillOperationRecorder()
 	}
@@ -56,17 +59,18 @@ func (a *App) resolveSkillRecordingOwnerID(tabID string) string {
 // StopSkillRecording stops recording and returns data for the inline card.
 // The actual skill generation happens when the user confirms via ResolveSkillRecording.
 func (a *App) StopSkillRecording() map[string]interface{} {
-	if a.skillRecorder == nil {
+	if a == nil || a.skillRecorder == nil {
 		return map[string]interface{}{"error": "not recording"}
 	}
 
 	// Atomically check and pause — single-lock to avoid TOCTOU
 	a.skillRecorder.mu.Lock()
-	if !a.skillRecorder.recording && a.skillRecorder.entries == nil {
+	if !a.skillRecorder.recording && len(a.skillRecorder.entries) == 0 {
 		a.skillRecorder.mu.Unlock()
 		return map[string]interface{}{"error": "not recording"}
 	}
 	entryCount := len(a.skillRecorder.entries)
+	recStartTime := a.skillRecorder.startTime
 	a.skillRecorder.recording = false
 	a.skillRecorder.active.Store(false)
 	a.skillRecorder.mu.Unlock()
@@ -115,15 +119,28 @@ func (a *App) StopSkillRecording() map[string]interface{} {
 			suggestedDescription = desc
 		}
 		if len(titles) > 0 {
-			a.skillRecorder.SetSuggestedStepTitles(titles)
+			a.skillRecorder.mu.Lock()
+			if !a.skillRecorder.recording && len(a.skillRecorder.entries) > 0 && a.skillRecorder.startTime.Equal(recStartTime) {
+				a.skillRecorder.stepTitles = append([]string(nil), titles...)
+			}
+			a.skillRecorder.mu.Unlock()
 		}
+	}
+
+	// Verify the recording wasn't cancelled or replaced while waiting for the LLM.
+	a.skillRecorder.mu.Lock()
+	stillPending := !a.skillRecorder.recording && len(a.skillRecorder.entries) > 0 && a.skillRecorder.startTime.Equal(recStartTime)
+	tabID := a.skillRecorder.tabID
+	a.skillRecorder.mu.Unlock()
+	if !stillPending {
+		return map[string]interface{}{"error": "recording cancelled"}
 	}
 
 	a.emitEvent("skill-recording-state-changed", map[string]interface{}{
 		"recording":      false,
 		"pendingConfirm": true,
 		"count":          count,
-		"tabId":          a.skillRecorder.TabID(),
+		"tabId":          tabID,
 	})
 
 	result := map[string]interface{}{
@@ -141,7 +158,7 @@ func (a *App) StopSkillRecording() map[string]interface{} {
 // ResolveSkillRecording finalizes or cancels the skill recording.
 // action: "save" | "cancel"
 func (a *App) ResolveSkillRecording(action string, name string, description string) map[string]interface{} {
-	if a.skillRecorder == nil {
+	if a == nil || a.skillRecorder == nil {
 		return map[string]interface{}{"error": "no recorder"}
 	}
 
@@ -241,7 +258,7 @@ func (a *App) ResolveSkillRecording(action string, name string, description stri
 
 // IsSkillRecording returns whether the recorder is currently active.
 func (a *App) IsSkillRecording() bool {
-	if a.skillRecorder == nil {
+	if a == nil || a.skillRecorder == nil {
 		return false
 	}
 	return a.skillRecorder.IsRecording()
@@ -249,7 +266,7 @@ func (a *App) IsSkillRecording() bool {
 
 // GetSkillRecordingTabID returns the tab ID that owns the current recording.
 func (a *App) GetSkillRecordingTabID() string {
-	if a.skillRecorder == nil || !a.skillRecorder.IsRecording() {
+	if a == nil || a.skillRecorder == nil || !a.skillRecorder.IsRecording() {
 		return ""
 	}
 	return a.skillRecorder.TabID()
@@ -257,7 +274,7 @@ func (a *App) GetSkillRecordingTabID() string {
 
 // GetSkillRecordingCount returns the number of operations recorded so far.
 func (a *App) GetSkillRecordingCount() int {
-	if a.skillRecorder == nil {
+	if a == nil || a.skillRecorder == nil {
 		return 0
 	}
 	return a.skillRecorder.EntryCount()

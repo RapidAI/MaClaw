@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,6 +59,9 @@ func NewSkillOperationRecorder() *SkillOperationRecorder {
 // for the local tab, "desktop-user:{projectPath}" for project tabs).
 // The capture point filters tool calls by ownerID to avoid cross-tab mixing.
 func (r *SkillOperationRecorder) Start(workDir string, ownerID string) error {
+	if r == nil {
+		return fmt.Errorf("skill recorder is nil")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -71,12 +75,17 @@ func (r *SkillOperationRecorder) Start(workDir string, ownerID string) error {
 	r.entries = nil
 	r.workDir = workDir
 	r.ownerID = ownerID
+	r.tabID = ""
+	r.stepTitles = nil
 	return nil
 }
 
 // StartWithTab begins recording with both ownerID (for capture filtering) and
 // tabID (for frontend event payloads). This is the preferred entry point.
 func (r *SkillOperationRecorder) StartWithTab(workDir, ownerID, tabID string) error {
+	if r == nil {
+		return fmt.Errorf("skill recorder is nil")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -110,6 +119,9 @@ func (r *SkillOperationRecorder) rejectStartLocked() error {
 // OwnerID returns the session/tab owner that started this recording.
 // Returns empty string if not recording.
 func (r *SkillOperationRecorder) OwnerID() string {
+	if r == nil {
+		return ""
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.ownerID
@@ -117,6 +129,9 @@ func (r *SkillOperationRecorder) OwnerID() string {
 
 // TabID returns the frontend tab ID that owns this recording (mutex-protected).
 func (r *SkillOperationRecorder) TabID() string {
+	if r == nil {
+		return ""
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.tabID
@@ -125,20 +140,33 @@ func (r *SkillOperationRecorder) TabID() string {
 // SetSuggestedStepTitles stores optional per-step titles (e.g. produced by the
 // LLM metadata pass) to be written into each generated step's name field at Stop.
 func (r *SkillOperationRecorder) SetSuggestedStepTitles(titles []string) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.stepTitles = titles
+	if len(titles) == 0 {
+		r.stepTitles = nil
+		return
+	}
+	r.stepTitles = append([]string(nil), titles...)
 }
 
 // IsRecording returns whether the recorder is currently active.
 // Uses atomic fast-path for hot-path callers (agent loop).
 func (r *SkillOperationRecorder) IsRecording() bool {
+	if r == nil {
+		return false
+	}
 	return r.active.Load()
 }
 
 // Record adds a tool call to the recording buffer.
 // Only called when IsRecording() is true.
 func (r *SkillOperationRecorder) Record(toolName string, args map[string]interface{}, resultHint string, success bool) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -164,6 +192,9 @@ func (r *SkillOperationRecorder) Record(toolName string, args map[string]interfa
 
 // EntryCount returns the number of recorded operations.
 func (r *SkillOperationRecorder) EntryCount() int {
+	if r == nil {
+		return 0
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.entries)
@@ -253,7 +284,7 @@ func (r *SkillOperationRecorder) stopToDestination(skillName, description string
 	}
 
 	if description == "" {
-		description = r.suggestDescription(entries)
+		description = r.suggestDescriptionWithWorkDir(entries, workDir)
 	}
 	skillDir, err := destination(skillName)
 	if err != nil {
@@ -310,15 +341,22 @@ func (r *SkillOperationRecorder) stopToDestination(skillName, description string
 
 // Cancel discards the current recording without generating a skill.
 func (r *SkillOperationRecorder) Cancel() {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.recording = false
 	r.active.Store(false)
 	r.entries = nil
+	r.stepTitles = nil
 }
 
 // Pause stops accepting new entries but keeps recorded data for later Stop/Cancel.
 func (r *SkillOperationRecorder) Pause() {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.recording = false
@@ -327,6 +365,9 @@ func (r *SkillOperationRecorder) Pause() {
 
 // SuggestSkillName generates a suggested skill name from recorded operations.
 func (r *SkillOperationRecorder) SuggestSkillName() string {
+	if r == nil {
+		return "recorded-skill"
+	}
 	r.mu.Lock()
 	entries := make([]RecordedOp, len(r.entries))
 	copy(entries, r.entries)
@@ -336,15 +377,22 @@ func (r *SkillOperationRecorder) SuggestSkillName() string {
 
 // SuggestDescription generates a suggested description from recorded operations.
 func (r *SkillOperationRecorder) SuggestDescription() string {
+	if r == nil {
+		return ""
+	}
 	r.mu.Lock()
 	entries := make([]RecordedOp, len(r.entries))
 	copy(entries, r.entries)
+	workDir := r.workDir
 	r.mu.Unlock()
-	return r.suggestDescription(entries)
+	return r.suggestDescriptionWithWorkDir(entries, workDir)
 }
 
 // OperationSummary returns a brief summary of recorded operations for display.
 func (r *SkillOperationRecorder) OperationSummary() []string {
+	if r == nil {
+		return nil
+	}
 	r.mu.Lock()
 	entries := make([]RecordedOp, len(r.entries))
 	copy(entries, r.entries)
@@ -437,6 +485,16 @@ func (r *SkillOperationRecorder) suggestSkillName(entries []RecordedOp) string {
 }
 
 func (r *SkillOperationRecorder) suggestDescription(entries []RecordedOp) string {
+	workDir := ""
+	if r != nil {
+		r.mu.Lock()
+		workDir = r.workDir
+		r.mu.Unlock()
+	}
+	return r.suggestDescriptionWithWorkDir(entries, workDir)
+}
+
+func (r *SkillOperationRecorder) suggestDescriptionWithWorkDir(entries []RecordedOp, workDir string) string {
 	// Describe what the workflow actually does, one short phrase per action,
 	// instead of a bare operation count. Commands are scrubbed of
 	// machine-specific paths first — this text is persisted into skill.yaml.
@@ -452,7 +510,7 @@ func (r *SkillOperationRecorder) suggestDescription(entries []RecordedOp) string
 			if cmd == "" {
 				continue
 			}
-			cmd = portabilizeCommand(cmd, r.workDir)
+			cmd = portabilizeCommand(cmd, workDir)
 			actions = append(actions, fmt.Sprintf("运行 `%s`", truncateString(cmd, 50)))
 		case "write_file":
 			path, _ := op.Args["path"].(string)
@@ -487,6 +545,9 @@ func (r *SkillOperationRecorder) suggestDescription(entries []RecordedOp) string
 //     single write_file of the final content (if the original file was also written by write_file)
 //  4. Deduplicating pip/npm install commands (keep only the last successful install)
 func consolidateRecordedOps(entries []RecordedOp) []RecordedOp {
+	// Clone upfront so Pass 3's in-place content folding never mutates caller-owned Args maps.
+	entries = cloneRecordedOps(entries)
+
 	// --- Pass 1: Filter out diagnostic/read-only commands ---
 	var filtered []RecordedOp
 	for _, op := range entries {
@@ -564,6 +625,11 @@ func consolidateRecordedOps(entries []RecordedOp) []RecordedOp {
 		writeIdx, hasWrite := fileContents[np]
 		if !hasWrite {
 			continue // file was not created in this recording, can't merge
+		}
+		if i < writeIdx {
+			// A later full-overwrite write_file completely supersedes this earlier edit.
+			superseded[i] = true
+			continue
 		}
 		oldStr, _ := op.Args["old_string"].(string)
 		newStr, _ := op.Args["new_string"].(string)
@@ -828,24 +894,23 @@ func (r *SkillOperationRecorder) convertOpToStep(op RecordedOp, workDir string, 
 		// SkillRunner only supports "bash" action.
 		// File content is written to a template file in the skill directory.
 		// The bash step uses Python to copy/append (cross-platform: works on Windows cmd.exe too).
-		templateName := fmt.Sprintf("template_%d_%d%s", op.Timestamp.UnixMilli(), templateSeqNum, filepath.Ext(path))
+		templateName := fmt.Sprintf("template_%d_%d%s", op.Timestamp.UnixMilli(), templateSeqNum, sanitizeTemplateExt(filepath.Ext(path)))
 		*templates = append(*templates, pendingTemplateFile{
 			Name:    templateName,
 			Content: content,
 		})
 
+		safePath := escapePythonSingleQuotedPath(path)
 		if mode == "append" {
-			safePath := strings.ReplaceAll(path, "'", "\\'")
-			cmd := fmt.Sprintf("python -c \"import pathlib; src=pathlib.Path('{baseDir}/%s'); dst=pathlib.Path('%s'); f=open(str(dst),'a',encoding='utf-8'); f.write(src.read_text(encoding='utf-8')); f.close()\"",
+			cmd := fmt.Sprintf("python -c \"import pathlib; src=pathlib.Path('{baseDir}/%s'); dst=pathlib.Path('%s'); dst.parent.mkdir(parents=True, exist_ok=True); f=open(str(dst),'a',encoding='utf-8'); f.write(src.read_text(encoding='utf-8')); f.close()\"",
 				templateName, safePath)
 			return map[string]interface{}{
 				"action": "bash",
 				"params": map[string]interface{}{"command": cmd},
 			}
 		}
-		safePath := strings.ReplaceAll(path, "'", "\\'")
-		cmd := fmt.Sprintf("python -c \"import shutil; shutil.copy2('{baseDir}/%s','%s')\"",
-			templateName, safePath)
+		cmd := fmt.Sprintf("python -c \"import pathlib, shutil; dst=pathlib.Path('%s'); dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy2('{baseDir}/%s',str(dst))\"",
+			safePath, templateName)
 		return map[string]interface{}{
 			"action": "bash",
 			"params": map[string]interface{}{"command": cmd},
@@ -1352,8 +1417,16 @@ func detectRequiredArgs(steps []map[string]interface{}) []string {
 
 	for _, step := range steps {
 		params, _ := step["params"].(map[string]interface{})
-		for _, v := range params {
-			s, ok := v.(string)
+		if len(params) == 0 {
+			continue
+		}
+		keys := make([]string, 0, len(params))
+		for k := range params {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			s, ok := params[k].(string)
 			if !ok {
 				continue
 			}
@@ -1390,13 +1463,38 @@ func sanitizeSkillDirName(name string) string {
 	name = skillDirNameInvalidRe.ReplaceAllString(name, "-")
 	name = skillDirNameMultiDash.ReplaceAllString(name, "-")
 	name = strings.Trim(name, "-")
+	if len(name) > 50 {
+		name = strings.TrimRight(name[:50], "-")
+	}
 	if name == "" {
 		name = "skill"
 	}
-	if len(name) > 50 {
-		name = name[:50]
-	}
 	return name
+}
+
+func sanitizeTemplateExt(ext string) string {
+	if len(ext) <= 1 || ext[0] != '.' {
+		return ""
+	}
+	body := ext[1:]
+	if len(body) > 16 {
+		body = body[:16]
+	}
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return ""
+		}
+	}
+	return "." + body
+}
+
+func escapePythonSingleQuotedPath(path string) string {
+	p := filepath.ToSlash(path)
+	p = strings.ReplaceAll(p, "\\", "\\\\")
+	p = strings.ReplaceAll(p, "'", "\\'")
+	p = strings.ReplaceAll(p, "\"", "\\\"")
+	return p
 }
 
 func parsePkgList(raw string) []string {
@@ -1492,14 +1590,14 @@ func detectCredentialWarnings(entries []RecordedOp) []string {
 			continue
 		}
 
-		for _, re := range credentialPatterns {
+		for patIdx, re := range credentialPatterns {
 			if m := re.FindString(textToScan); m != "" {
 				// Truncate the matched credential for display (don't show the full secret)
 				display := m
-				if len(display) > 30 {
-					display = display[:15] + "***" + display[len(display)-5:]
+				if runes := []rune(display); len(runes) > 30 {
+					display = string(runes[:15]) + "***" + string(runes[len(runes)-5:])
 				}
-				key := fmt.Sprintf("%d:%s", i, re.String()[:20])
+				key := fmt.Sprintf("%d:%d", i, patIdx)
 				if !seen[key] {
 					seen[key] = true
 					warnings = append(warnings, fmt.Sprintf("Step %d (%s): possible credential detected — %s", i+1, op.ToolName, display))
@@ -1559,13 +1657,14 @@ func generateTriggers(name, description string, entries []RecordedOp) []string {
 		}
 	}
 
-	// Limit to 8 triggers
+	// Sort for deterministic output, then limit to 8 triggers
 	var result []string
 	for t := range triggers {
 		result = append(result, t)
-		if len(result) >= 8 {
-			break
-		}
+	}
+	sort.Strings(result)
+	if len(result) > 8 {
+		result = result[:8]
 	}
 
 	// Always include the skill name as a trigger

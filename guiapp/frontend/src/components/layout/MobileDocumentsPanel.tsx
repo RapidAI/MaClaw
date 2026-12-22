@@ -11,6 +11,7 @@ import { CloudDriveFileIcon } from './CloudDriveFileIcon';
 import { GlyphCloudDrive, GlyphClose, GlyphDropInbox, GlyphFolder, GlyphRefresh, GlyphSearch, GlyphUploadCloud } from './cloudDriveGlyphs';
 import { normalizeLang } from '../../i18n/langSelect';
 import { surfaceText } from '../../i18n/mnSurface';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 
 type ToolbarGlyphProps = { size?: number };
 
@@ -1329,7 +1330,6 @@ export function MobileDocumentsPanel({ lang, open, onClose, inline = false }: Mo
     let alive = true;
     let lastSnapshot = '';
     const poll = () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
       void callGetLibraryItem(selected.id).then((updated) => {
         if (!alive) return;
         let nextSnapshot = '';
@@ -1342,19 +1342,10 @@ export function MobileDocumentsPanel({ lang, open, onClose, inline = false }: Mo
         setSelected(updated);
       }).catch(() => undefined);
     };
-    const timer = window.setInterval(poll, 2500);
-    const onVisible = () => {
-      if (typeof document !== 'undefined' && !document.hidden) poll();
-    };
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisible);
-    }
+    const stopPoll = startVisibleInterval(poll, 2500);
     return () => {
       alive = false;
-      window.clearInterval(timer);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisible);
-      }
+      stopPoll();
     };
   }, [open, selected?.id, selected?.processing?.status]);
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Z } from "../ui/zIndex";
 import { EventsOn, EventsOff } from "../../../wailsjs/runtime";
 import { primaryFilledButtonStyle, relativeLuminance, type Theme } from "./aiAssistantPanelTheme";
@@ -738,7 +739,8 @@ export function VirtualEmployeeTab({ onStartConversation, theme, lang, listVirtu
             {contextMenu && (() => {
                 const isFav = isFavoriteEmployee(contextMenu.ve, favoriteEmployeeIds);
                 const hasFavAction = !contextMenu.ve.resident && !!(onSetFavorite || onRemoveFavorite);
-                return (
+                const portalTarget = typeof document === "undefined" ? null : (document.getElementById("App") || document.body);
+                const menuNode = (
                 <div
                     ref={menuRef}
                     data-testid="ve-context-menu"
@@ -751,7 +753,7 @@ export function VirtualEmployeeTab({ onStartConversation, theme, lang, listVirtu
                         border: `1px solid ${theme.divider}`,
                         borderRadius: 10,
                         boxShadow: "0 12px 32px rgba(15, 23, 42, 0.18)",
-                        zIndex: Z.overlay,
+                        zIndex: Z.panelTop,
                         minWidth: 172,
                         padding: "4px",
                     }}
@@ -827,6 +829,7 @@ export function VirtualEmployeeTab({ onStartConversation, theme, lang, listVirtu
                     </div>
                 </div>
                 );
+                return portalTarget ? createPortal(menuNode, portalTarget) : menuNode;
             })()}
             {renamingEmployee && (
                 <div

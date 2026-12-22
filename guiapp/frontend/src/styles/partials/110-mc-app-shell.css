@@ -9021,7 +9021,9 @@ input.stsm-remote-input {
 .stsm-menu-scrim {
   position: fixed;
   inset: 0;
-  z-index: 9998;
+  /* Sits right below the portaled task context menu (Z.panelTop = 40000) and
+     above the workbench cover (9999, 12001 when maximized). */
+  z-index: 39999;
 }
 .stsm-menu-icon {
   width: 16px;

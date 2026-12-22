@@ -16,6 +16,7 @@ import {
     OpenComputerUsePermissionSettings,
 } from "../../../wailsjs/go/main/App";
 import { EventsOn } from "../../../wailsjs/runtime";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import {
     EVENT_COMPUTER_USE_ERROR,
     EVENT_COMPUTER_USE_OBSERVE,
@@ -121,12 +122,8 @@ export const ComputerUseReadinessBanner = memo(function ComputerUseReadinessBann
     }, []);
 
     useEffect(() => {
-        const refreshIfVisible = () => {
-            if (!document.hidden) void refresh();
-        };
         void refresh();
-        const id = window.setInterval(refreshIfVisible, 15000);
-        document.addEventListener("visibilitychange", refreshIfVisible);
+        const stopPolling = startVisibleInterval(() => { void refresh(); }, 15000);
         // Unsubscribe THIS component's callbacks only: EventsOff(name) is a
         // global removal and would also kill ComputerUseQuickBar / OperatorPanel
         // subscriptions to the same shared events.
@@ -138,8 +135,7 @@ export const ComputerUseReadinessBanner = memo(function ComputerUseReadinessBann
             }),
         ];
         return () => {
-            window.clearInterval(id);
-            document.removeEventListener("visibilitychange", refreshIfVisible);
+            stopPolling();
             offs.forEach((off) => off());
         };
     }, [refresh]);

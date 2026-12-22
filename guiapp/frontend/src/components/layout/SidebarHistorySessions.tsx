@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Z } from "../ui/zIndex";
 import { GroupDiscussionListLocalHidden, GroupDiscussionListMinePage, GroupDiscussionSetLocalHidden } from '../../../wailsjs/go/main/App';
 import { EventsOn } from '../../../wailsjs/runtime';
@@ -93,7 +94,7 @@ const iconBoxDefaultStyle: CSSProperties = {
 
 const contextMenuBaseStyle: CSSProperties = {
     position: 'fixed',
-    zIndex: Z.overlay,
+    zIndex: Z.panelTop,
     minWidth: 132,
     padding: '4px 0',
     border: '1px solid var(--theme-border)',
@@ -354,8 +355,22 @@ export const SidebarHistorySessions = memo(function SidebarHistorySessions({ lan
     useEffect(() => {
         if (!contextMenu) return;
         const close = () => setContextMenu(null);
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+        };
         document.addEventListener('click', close);
-        return () => document.removeEventListener('click', close);
+        window.addEventListener('keydown', onKeyDown, true);
+        window.addEventListener('scroll', close, true);
+        window.addEventListener('resize', close);
+        return () => {
+            document.removeEventListener('click', close);
+            window.removeEventListener('keydown', onKeyDown, true);
+            window.removeEventListener('scroll', close, true);
+            window.removeEventListener('resize', close);
+        };
     }, [contextMenu]);
 
     const handleOpenItem = useCallback((item: HistoryDiscussionSummary) => {
@@ -364,7 +379,11 @@ export const SidebarHistorySessions = memo(function SidebarHistorySessions({ lan
 
     const handleOpenContextMenu = useCallback((event: MouseEvent<HTMLButtonElement>, item: HistoryDiscussionSummary) => {
         event.preventDefault();
-        setContextMenu({ x: event.clientX, y: event.clientY, item });
+        const vw = typeof window === 'undefined' ? 1280 : Math.max(0, window.innerWidth || 1280);
+        const vh = typeof window === 'undefined' ? 720 : Math.max(0, window.innerHeight || 720);
+        const x = Math.max(8, Math.min(Number(event.clientX) || 8, Math.max(8, vw - 148)));
+        const y = Math.max(8, Math.min(Number(event.clientY) || 8, Math.max(8, vh - 80)));
+        setContextMenu({ x, y, item });
     }, []);
 
     const handleToggleShowHidden = useCallback(() => {
@@ -411,9 +430,15 @@ export const SidebarHistorySessions = memo(function SidebarHistorySessions({ lan
         {!showHidden && hasMore && <button type="button" className="shs-load-more" disabled={loadingMore} onClick={handleLoadMore} style={menuItemStyle}>
             {loadingMore ? textForLang(lang, 'Loading...', '\u52a0\u8f7d\u4e2d...', '\u8f09\u5165\u4e2d...') : textForLang(lang, 'Load more', '\u52a0\u8f7d\u66f4\u591a', '\u8f09\u5165\u66f4\u591a')}
         </button>}
-        {contextMenu && <div role="menu" style={{ ...contextMenuBaseStyle, left: contextMenu.x, top: contextMenu.y }}>
-            <button type="button" role="menuitem" onClick={() => { onOpenDiscussion?.(contextMenu.item); setContextMenu(null); }} style={menuItemStyle}>{textForLang(lang, 'Open session', '\u6253\u5f00\u4f1a\u8bdd', '\u6253\u958b\u6703\u8a71')}</button>
-            <button type="button" role="menuitem" onClick={() => void setHidden(contextMenu.item, !showHidden)} style={menuItemStyle}>{showHidden ? textForLang(lang, 'Restore', '\u6062\u590d\u663e\u793a', '\u6062\u5fa9\u986f\u793a') : textForLang(lang, 'Hide locally', '\u672c\u5730\u9690\u85cf', '\u672c\u5730\u96b1\u85cf')}</button>
-        </div>}
+        {contextMenu && (() => {
+            const menuNode = (
+                <div role="menu" style={{ ...contextMenuBaseStyle, left: contextMenu.x, top: contextMenu.y }}>
+                    <button type="button" role="menuitem" onClick={() => { onOpenDiscussion?.(contextMenu.item); setContextMenu(null); }} style={menuItemStyle}>{textForLang(lang, 'Open session', '\u6253\u5f00\u4f1a\u8bdd', '\u6253\u958b\u6703\u8a71')}</button>
+                    <button type="button" role="menuitem" onClick={() => void setHidden(contextMenu.item, !showHidden)} style={menuItemStyle}>{showHidden ? textForLang(lang, 'Restore', '\u6062\u590d\u663e\u793a', '\u6062\u5fa9\u986f\u793a') : textForLang(lang, 'Hide locally', '\u672c\u5730\u9690\u85cf', '\u672c\u5730\u96b1\u85cf')}</button>
+                </div>
+            );
+            const portalTarget = typeof document === 'undefined' ? null : (document.getElementById('App') || document.body);
+            return portalTarget ? createPortal(menuNode, portalTarget) : menuNode;
+        })()}
     </div>;
 });

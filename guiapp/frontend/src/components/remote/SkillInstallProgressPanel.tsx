@@ -92,21 +92,48 @@ export const SkillInstallProgressPanel = ({ active, localizeText }: SkillInstall
     const [suiteProgress, setSuiteProgress] = useState<Record<string, SkillInstallProgress>>({});
 
     useEffect(() => {
+        const clampPercent = (value: unknown): number | undefined =>
+            typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : undefined;
         const cleanup = EventsOn("skill-install-progress", (payload: any) => {
             if (!payload || typeof payload !== "object") return;
+            setSuiteProgress((previous) => {
+                const items = Object.values(previous);
+                if (items.length > 0 && items.every((item) => isTerminalSkillInstallPhase(item.phase))) {
+                    return {};
+                }
+                return previous;
+            });
             setProgress({
                 skill: typeof payload.skill === "string" ? payload.skill : undefined,
                 phase: typeof payload.phase === "string" ? payload.phase : undefined,
                 status: typeof payload.status === "string" ? payload.status : undefined,
                 level: typeof payload.level === "string" ? payload.level : undefined,
-                percent: typeof payload.percent === "number" ? Math.max(0, Math.min(100, payload.percent)) : undefined,
+                percent: clampPercent(payload.percent),
                 lang: typeof payload.lang === "string" ? payload.lang : undefined,
             });
         });
         const cleanupSuite = EventsOn("skill-suite-install-progress", (payload: any) => {
             if (!payload || typeof payload !== "object" || typeof payload.suite_id !== "string" || typeof payload.skill !== "string") return;
             const key = `${payload.suite_id}:${payload.skill}`;
-            setSuiteProgress((previous) => ({ ...previous, [key]: { skill: payload.skill, phase: payload.phase, status: payload.status, percent: payload.percent, suiteId: payload.suite_id, index: payload.index, total: payload.total } }));
+            setSuiteProgress((previous) => {
+                const prevItems = Object.values(previous);
+                const shouldResetCompletedOtherSuite =
+                    prevItems.length > 0 &&
+                    prevItems.every((item) => item.suiteId !== payload.suite_id && isTerminalSkillInstallPhase(item.phase));
+                const base = shouldResetCompletedOtherSuite ? {} : previous;
+                return {
+                    ...base,
+                    [key]: {
+                        skill: payload.skill,
+                        phase: typeof payload.phase === "string" ? payload.phase : undefined,
+                        status: typeof payload.status === "string" ? payload.status : undefined,
+                        percent: clampPercent(payload.percent),
+                        suiteId: payload.suite_id,
+                        index: typeof payload.index === "number" ? payload.index : undefined,
+                        total: typeof payload.total === "number" ? payload.total : undefined,
+                    },
+                };
+            });
         });
         return () => { cleanup(); cleanupSuite(); };
     }, []);
@@ -116,6 +143,13 @@ export const SkillInstallProgressPanel = ({ active, localizeText }: SkillInstall
         const timer = window.setTimeout(() => setProgress(null), 5000);
         return () => window.clearTimeout(timer);
     }, [progress]);
+
+    useEffect(() => {
+        const items = Object.values(suiteProgress);
+        if (items.length === 0 || !items.every((item) => isTerminalSkillInstallPhase(item.phase))) return;
+        const timer = window.setTimeout(() => setSuiteProgress({}), 5000);
+        return () => window.clearTimeout(timer);
+    }, [suiteProgress]);
 
     const suiteItems = Object.values(suiteProgress).sort((a, b) => (a.index || 0) - (b.index || 0));
     if (!active || (!progress && suiteItems.length === 0)) return null;

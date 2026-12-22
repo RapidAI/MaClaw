@@ -15,6 +15,7 @@ export interface SkillDetailSkill {
     source_project?: string;
     execution_class?: string;
     hub_skill_id?: string;
+    hub_version?: string;
     usage_count?: number;
     success_rate?: number;
     last_used_at?: string;
@@ -76,7 +77,23 @@ export function SkillDetailModal({
 }: Props) {
     const backdropMouseDownRef = useRef(false);
     useModalEscapeClose(true, onClose, busy);
-    const cleanVersion = displayHubVersion((skill as { hub_version?: string }).hub_version);
+    const normalizedStatus = (skill.status || "").trim().toLowerCase();
+    const cleanVersion = displayHubVersion(skill.hub_version);
+    const versionBadge = cleanVersion ? (/^[vV]/.test(cleanVersion) ? cleanVersion : `v${cleanVersion}`) : "";
+    const monogram = Array.from((skill.name || "S").trim()).slice(0, 2).join("").toUpperCase() || "S";
+    const formatDateTime = (raw?: string) => {
+        if (!raw) return "—";
+        const parsed = new Date(raw);
+        return Number.isNaN(parsed.getTime()) ? "—" : parsed.toLocaleString();
+    };
+    const statusToneClass =
+        normalizedStatus === "active"
+            ? "sk-pill--active"
+            : normalizedStatus === "disabled"
+                ? "sk-pill--disabled"
+                : normalizedStatus === "staged"
+                    ? "sk-pill--warning"
+                    : "sk-pill--info";
 
     return (
         <div
@@ -88,7 +105,7 @@ export function SkillDetailModal({
                 backdropMouseDownRef.current = e.target === e.currentTarget;
             }}
             onClick={(e) => {
-                if (backdropMouseDownRef.current && e.target === e.currentTarget) {
+                if (!busy && backdropMouseDownRef.current && e.target === e.currentTarget) {
                     onClose();
                 }
                 backdropMouseDownRef.current = false;
@@ -99,7 +116,7 @@ export function SkillDetailModal({
                     <div className="sk-modal__header-title">
                         <h3 className="sk-modal__header-title">{localizeText("Skill Details", "技能详情", "技能詳情")}</h3>
                     </div>
-                    <button type="button" className="btn-close sk-modal__close" onClick={onClose} aria-label={localizeText("Close", "关闭", "關閉")}>
+                    <button type="button" className="btn-close sk-modal__close" onClick={onClose} disabled={busy} aria-label={localizeText("Close", "关闭", "關閉")}>
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <path d="M18 6 6 18" />
                             <path d="m6 6 12 12" />
@@ -110,22 +127,22 @@ export function SkillDetailModal({
                 <div className="modal-body sk-tab-section">
                     <div className="sk-detail-hero">
                         <div className="sk-card__avatar sk-card__avatar--app" aria-hidden="true">
-                            {(skill.name || "S").trim().slice(0, 2).toUpperCase()}
+                            {monogram}
                         </div>
                         <div className="sk-detail-hero__info">
                             <h4 className="sk-detail-hero__name">{skill.name}</h4>
                             <div className="sk-detail-hero__badges">
-                                <span className={`sk-pill ${skill.status === "active" ? "sk-pill--active" : skill.status === "disabled" ? "sk-pill--disabled" : "sk-pill--info"}`}>
+                                <span className={`sk-pill ${statusToneClass}`}>
                                     {statusLabel}
                                 </span>
                                 {executionClassLabel && <span className="sk-pill">{executionClassLabel}</span>}
                                 {skill.source && <span className="sk-pill">{skill.source}</span>}
-                                {cleanVersion && <span className="sk-pill">v{cleanVersion}</span>}
+                                {versionBadge && <span className="sk-pill">{versionBadge}</span>}
                             </div>
                         </div>
                     </div>
 
-                    {skill.status === "needs_review" && (
+                    {normalizedStatus === "needs_review" && (
                         <div className="sk-card__notice">
                             <div className="sk-card__notice-title">{localizeText("Review reason", "审核原因", "審核原因")}</div>
                             <div>{reviewReason}</div>
@@ -152,11 +169,11 @@ export function SkillDetailModal({
                         </div>
                         <div className="sk-detail-cell">
                             <div className="sk-detail-cell__label">{localizeText("Created", "创建时间", "建立時間")}</div>
-                            <div className="sk-detail-cell__val">{skill.created_at ? new Date(skill.created_at).toLocaleString() : "—"}</div>
+                            <div className="sk-detail-cell__val">{formatDateTime(skill.created_at)}</div>
                         </div>
                         <div className="sk-detail-cell">
                             <div className="sk-detail-cell__label">{localizeText("Last Used", "最近使用", "最近使用")}</div>
-                            <div className="sk-detail-cell__val">{skill.last_used_at ? new Date(skill.last_used_at).toLocaleString() : "—"}</div>
+                            <div className="sk-detail-cell__val">{formatDateTime(skill.last_used_at)}</div>
                         </div>
                     </div>
 
@@ -218,7 +235,7 @@ export function SkillDetailModal({
                                 {localizeText("Repair attempts", "修复次数", "修復次數")}: {skill.repair_attempt_count ?? 0} · {localizeText("Optimizations", "优化次数", "優化次數")}: {skill.optimization_count ?? 0}
                             </div>
                         </div>
-                        {skill.status === "staged" && (
+                        {normalizedStatus === "staged" && (
                             <>
                                 <div className="sk-detail-cell">
                                     <div className="sk-detail-cell__label">{localizeText("Verification", "验证状态", "驗證狀態")}</div>
@@ -242,7 +259,7 @@ export function SkillDetailModal({
                                         className={`sk-detail-repair ${rec.success ? "sk-detail-repair--ok" : "sk-detail-repair--warn"}`}
                                     >
                                         <div className="sk-inline-row">
-                                            <span>{rec.timestamp ? new Date(rec.timestamp).toLocaleString() : "—"}</span>
+                                            <span>{formatDateTime(rec.timestamp)}</span>
                                             {rec.error_class && <code className="sk-chip">{rec.error_class}</code>}
                                             <span className="sk-hint">
                                                 {rec.success
@@ -259,18 +276,18 @@ export function SkillDetailModal({
                 </div>
 
                 <div className="modal-footer">
-                    {skill.status === "staged" && (
+                    {normalizedStatus === "staged" && (
                         <button type="button" className="btn-primary btn--sm" onClick={onVerify} disabled={busy}>
                             {localizeText("Verify and activate", "验证并激活", "驗證並啟用")}
                         </button>
                     )}
-                    {skill.status === "needs_setup" && (
-                        <button type="button" className="btn-primary btn--sm" onClick={onConfigure}>
+                    {normalizedStatus === "needs_setup" && (
+                        <button type="button" className="btn-primary btn--sm" onClick={onConfigure} disabled={busy}>
                             {localizeText("Configure and enable", "配置并启用", "設定並啟用")}
                         </button>
                     )}
-                    {skill.status === "needs_review" && (
-                        <button type="button" className="btn-primary btn--sm" onClick={onApproveReview}>
+                    {normalizedStatus === "needs_review" && (
+                        <button type="button" className="btn-primary btn--sm" onClick={onApproveReview} disabled={busy}>
                             {localizeText("Approve and Enable", "审核通过并启用", "審核通過並啟用")}
                         </button>
                     )}
@@ -291,7 +308,7 @@ export function SkillDetailModal({
                                 : localizeText("Repair now", "立即修复", "立即修復")}
                         </button>
                     )}
-                    {(skill.status === "active" || skill.status === "needs_review") && !isAgentGuidedWorkflow && (
+                    {(normalizedStatus === "active" || normalizedStatus === "needs_review") && !isAgentGuidedWorkflow && (
                         <button
                             type="button"
                             className="btn-secondary btn--sm"
@@ -308,15 +325,15 @@ export function SkillDetailModal({
                                 : localizeText("Optimize now", "立即优化", "立即優化")}
                         </button>
                     )}
-                    <button type="button" className="btn-primary btn--sm" onClick={onRun} disabled={skill.status !== "active"}>
+                    <button type="button" className="btn-primary btn--sm" onClick={onRun} disabled={busy || normalizedStatus !== "active"}>
                         {isAgentGuidedWorkflow
                             ? localizeText("Start with AI Agent", "用 AI 助手启动", "用 AI 助手啟動")
                             : localizeText("Run", "运行", "執行")}
                     </button>
-                    <button type="button" className="btn-secondary btn--sm" onClick={onEdit}>
+                    <button type="button" className="btn-secondary btn--sm" onClick={onEdit} disabled={busy}>
                         {localizeText("Edit", "编辑", "編輯")}
                     </button>
-                    <button type="button" className="btn-secondary btn--sm" onClick={onClose}>
+                    <button type="button" className="btn-secondary btn--sm" onClick={onClose} disabled={busy}>
                         {localizeText("Close", "关闭", "關閉")}
                     </button>
                 </div>

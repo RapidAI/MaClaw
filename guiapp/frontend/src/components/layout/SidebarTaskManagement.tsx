@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent } from 'react';
 import { Z } from "../ui/zIndex";
 import { createPortal } from 'react-dom';
 import { AbortCloudWorkspaceTaskProvision, ClearTransferredTaskFiles, CloudWorkspaceCacheDir, CloudWorkspaceEntitlement, CompleteCloudWorkspaceTaskProvision, CopyCloudAgentFilesToLocal, CopyTaskFilesToCloudAgent, CreateCloudAgent, CreateCloudWorkspace, DeleteCloudAgent, DeleteCloudWorkspace, DuplicateTask, ForceDeleteCloudWorkspace, GetRemoteCodingTaskMeta, ListExperts, ListManagedIndustryExperts, LoadConfig, OpenProjectDirectory, PrepareCloudWorkspace, ProvisionCloudWorkspaceTask, RenameCloudAgent, RenameCloudWorkspace, RestoreCloudWorkspace, ResumeCloudAgent, ResumeCloudWorkspaceTask, RetireTransferredLocalTask, SelectWorkingDir, ShowFileCompanion, StopCloudAgent, TestRemoteSSHConnection, UpdateRemoteCodingTaskMeta, UploadDirectoryToCloudAgent, UploadFilesToCloudAgent } from '../../../wailsjs/go/main/App';
@@ -1885,6 +1885,20 @@ const SidebarContextMenuPortal = ({ testId, x, y, items, onClose, themeMode }: {
     onClose: () => void;
     themeMode?: 'light' | 'dark';
 }) => {
+    const menuRef = useRef<HTMLDivElement>(null);
+    const initialPos = contextMenuPosition(x, y, items.length);
+    useLayoutEffect(() => {
+        const el = menuRef.current;
+        if (!el || typeof window === 'undefined') return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) return;
+        const vw = Math.max(0, window.innerWidth || 1280);
+        const vh = Math.max(0, window.innerHeight || 720);
+        const clampedLeft = Math.max(8, Math.min(Number(x) || 8, Math.max(8, vw - rect.width - 8)));
+        const clampedTop = Math.max(8, Math.min(Number(y) || 8, Math.max(8, vh - rect.height - 8)));
+        el.style.left = `${clampedLeft}px`;
+        el.style.top = `${clampedTop}px`;
+    }, [x, y, items.length]);
     if (items.length === 0) return null;
     const portalTarget = getContextMenuPortalTarget();
     const needsBodyThemeAttrs = typeof document !== 'undefined' && portalTarget === document.body;
@@ -1895,6 +1909,7 @@ const SidebarContextMenuPortal = ({ testId, x, y, items, onClose, themeMode }: {
             onContextMenu={event => { event.preventDefault(); onClose(); }}
         />
         <div
+            ref={menuRef}
             data-testid={testId}
             data-stsm-context-menu="true"
             data-ai-theme={needsBodyThemeAttrs ? getPortalThemeMode(themeMode) : undefined}
@@ -1902,7 +1917,7 @@ const SidebarContextMenuPortal = ({ testId, x, y, items, onClose, themeMode }: {
             data-ai-light-scheme={needsBodyThemeAttrs ? getPortalLightScheme() : undefined}
             role="menu"
             onContextMenu={event => event.preventDefault()}
-            style={{ position: 'fixed', ...contextMenuPosition(x, y, items.length), zIndex: Z.panelTop, maxHeight: 'calc(100vh - 16px)', overflowY: 'auto', background: 'var(--theme-page-bg)', border: '1px solid var(--theme-border)', borderRadius: '6px', boxShadow: '0 4px 12px rgba(0,0,0,0.18)', padding: '4px 0', minWidth: '168px', userSelect: 'none' }}
+            style={{ position: 'fixed', ...initialPos, zIndex: Z.panelTop, maxHeight: 'calc(100vh - 16px)', overflowY: 'auto', background: 'var(--theme-page-bg)', border: '1px solid var(--theme-border)', borderRadius: '6px', boxShadow: '0 4px 12px rgba(0,0,0,0.18)', padding: '4px 0', minWidth: '168px', userSelect: 'none' }}
         >
             {items.map(item => (
                 <div

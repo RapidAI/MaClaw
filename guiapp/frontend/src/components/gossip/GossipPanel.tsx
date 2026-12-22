@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { intlLocale, localizeText as pickInlineText } from '../../i18n';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 import { GossipSnapshot, GossipPublish, GossipComment, GossipRate, GossipGetComments } from '../../../wailsjs/go/main/App';
 import { colors, radius, remoteCardStyle, remoteEmptyStateStyle, remoteLoadingStateStyle } from '../remote/styles';
 import { IconLock, IconStar, IconUsers } from '../ai/WorkbenchIcons';
@@ -204,25 +205,9 @@ export function GossipPanel({ lang }: GossipPanelProps) {
     }, [fetchSnapshot]);
 
     // Polling (pause while window is hidden; catch up immediately on return)
-    useEffect(() => {
-        const tick = () => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            fetchSnapshot(true);
-        };
-        const timer = setInterval(tick, POLL_INTERVAL);
-        const onVisible = () => {
-            if (typeof document !== 'undefined' && !document.hidden) fetchSnapshot(true);
-        };
-        if (typeof document !== 'undefined') {
-            document.addEventListener('visibilitychange', onVisible);
-        }
-        return () => {
-            clearInterval(timer);
-            if (typeof document !== 'undefined') {
-                document.removeEventListener('visibilitychange', onVisible);
-            }
-        };
-    }, [fetchSnapshot]);
+    useEffect(() => startVisibleInterval(() => {
+        fetchSnapshot(true);
+    }, POLL_INTERVAL), [fetchSnapshot]);
 
     // Filtered + sorted + paginated
     const filtered = useMemo(() => {

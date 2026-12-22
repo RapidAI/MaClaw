@@ -52,6 +52,8 @@ const CATEGORY_LABELS: Record<AdminNotification["category"], { en: string; zh: s
 // Relative time formatting
 // ---------------------------------------------------------------------------
 
+const NOTIFICATION_DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 export function formatRelativeTime(isoStr: string, lang?: string): string {
   const now = Date.now();
   const then = new Date(isoStr).getTime();
@@ -69,7 +71,12 @@ export function formatRelativeTime(isoStr: string, lang?: string): string {
   if (days < 30) return chromeText(lang, "{n}d ago", "{n}天前").replace("{n}", String(days));
   const normalized = normalizeLang(lang);
   const dateLocale = normalized === "zh-Hans" || normalized === "zh-Hant" ? "zh-CN" : intlLocale(lang);
-  return new Date(isoStr).toLocaleDateString(dateLocale);
+  let formatter = NOTIFICATION_DATE_FORMATTERS.get(dateLocale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(dateLocale);
+    NOTIFICATION_DATE_FORMATTERS.set(dateLocale, formatter);
+  }
+  return formatter.format(new Date(then));
 }
 
 const PRIORITY_URGENT_STYLE: CSSProperties = {

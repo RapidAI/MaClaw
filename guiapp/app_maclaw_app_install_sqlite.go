@@ -147,30 +147,18 @@ func (a *App) importLegacyMaclawAppInstallRegistry(db *sql.DB) error {
 	return tx.Commit()
 }
 
-func maclawAppInstallRecordSignature(record maclawAppInstallRecord) (string, error) {
+func maclawAppInstallRecordSignature(record maclawAppInstallRecord) ([]byte, string, error) {
 	raw, err := json.Marshal(record)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(raw)), nil
+	return raw, fmt.Sprintf("%x", sha256.Sum256(raw)), nil
 }
 
 var maclawAppInstallMainFields = map[string]bool{
 	"app_id": true, "app_name": true, "kind": true, "source": true, "installed_at": true,
 	"package_sha256": true, "package_bytes": true, "has_missing_required": true,
 	"has_blocking_dependency": true, "message": true,
-}
-
-func maclawAppInstallRecordMap(record maclawAppInstallRecord) (map[string]interface{}, error) {
-	raw, err := json.Marshal(record)
-	if err != nil {
-		return nil, err
-	}
-	var value map[string]interface{}
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, err
-	}
-	return value, nil
 }
 
 func saveMaclawAppInstallRegistry(db *sql.DB, registry maclawAppInstallRegistry) error {
@@ -209,11 +197,23 @@ func writeMaclawAppInstallRegistryTx(tx *sql.Tx, registry maclawAppInstallRegist
 		return err
 	}
 	_ = rows.Close()
+	kept := make(map[string]struct{}, len(registry.Installs))
 	reordered := false
 	for position, record := range registry.Installs {
+		if strings.TrimSpace(record.AppID) == "" {
+			continue
+		}
+		kept[record.AppID] = struct{}{}
 		if stored, ok := existing[record.AppID]; ok && stored.position != position {
 			reordered = true
-			break
+		}
+	}
+	for id := range existing {
+		if _, ok := kept[id]; !ok {
+			if _, err := tx.Exec(`DELETE FROM app_install_records WHERE app_id=?`, id); err != nil {
+				return err
+			}
+			delete(existing, id)
 		}
 	}
 	if reordered {
@@ -221,56 +221,31 @@ func writeMaclawAppInstallRegistryTx(tx *sql.Tx, registry maclawAppInstallRegist
 			return err
 		}
 	}
-	kept := map[string]struct{}{}
 	for position, record := range registry.Installs {
 		if strings.TrimSpace(record.AppID) == "" {
 			continue
 		}
-		signature, err := maclawAppInstallRecordSignature(record)
+		raw, signature, err := maclawAppInstallRecordSignature(record)
 		if err != nil {
 			return err
 		}
-		kept[record.AppID] = struct{}{}
-		stored := existing[record.AppID]
-		if stored.signature == signature {
+		stored, exists := existing[record.AppID]
+		if exists && stored.signature == signature {
 			if reordered {
 				if _, err := tx.Exec(`UPDATE app_install_records SET position=? WHERE app_id=?`, position, record.AppID); err != nil {
 					return err
 				}
+				existing[record.AppID] = storedSignature{signature: signature, position: position}
 				continue
 			}
 			if stored.position == position {
 				continue
 			}
 		}
-		if err := writeMaclawAppInstallRecord(tx, record, position, signature); err != nil {
+		if err := writeMaclawAppInstallRecord(tx, record, position, signature, raw, exists); err != nil {
 			return err
 		}
-	}
-	staleRows, err := tx.Query(`SELECT app_id FROM app_install_records`)
-	if err != nil {
-		return err
-	}
-	stale := []string{}
-	for staleRows.Next() {
-		var id string
-		if err := staleRows.Scan(&id); err != nil {
-			_ = staleRows.Close()
-			return err
-		}
-		if _, ok := kept[id]; !ok {
-			stale = append(stale, id)
-		}
-	}
-	if err := staleRows.Err(); err != nil {
-		_ = staleRows.Close()
-		return err
-	}
-	_ = staleRows.Close()
-	for _, id := range stale {
-		if _, err := tx.Exec(`DELETE FROM app_install_records WHERE app_id=?`, id); err != nil {
-			return err
-		}
+		existing[record.AppID] = storedSignature{signature: signature, position: position}
 	}
 	schema := registry.Schema
 	if schema == "" {
@@ -285,7 +260,7 @@ func writeMaclawAppInstallRegistryTx(tx *sql.Tx, registry maclawAppInstallRegist
 	return nil
 }
 
-func writeMaclawAppInstallRecord(tx *sql.Tx, record maclawAppInstallRecord, position int, signature string) error {
+func writeMaclawAppInstallRecord(tx *sql.Tx, record maclawAppInstallRecord, position int, signature string, raw []byte, exists bool) error {
 	missing, blocking := 0, 0
 	if record.HasMissingRequired {
 		missing = 1
@@ -293,22 +268,30 @@ func writeMaclawAppInstallRecord(tx *sql.Tx, record maclawAppInstallRecord, posi
 	if record.HasBlockingDependency {
 		blocking = 1
 	}
-	if _, err := tx.Exec(`INSERT INTO app_install_records(
+	if exists {
+		// position is the table's rowid/PRIMARY KEY. Update in place instead of
+		// ON CONFLICT(app_id), which would trip a UNIQUE constraint error on
+		// position when updating an existing row whose position did not change.
+		if _, err := tx.Exec(`UPDATE app_install_records SET position=?, signature=?, app_name=?, kind=?, source=?,
+			installed_at=?, package_sha256=?, package_bytes=?, has_missing_required=?, has_blocking_dependency=?, message=?
+			WHERE app_id=?`,
+			position, signature, record.AppName, record.Kind, record.Source,
+			record.InstalledAt, record.PackageSHA, record.PackageSize, missing, blocking, record.Message,
+			record.AppID); err != nil {
+			return err
+		}
+	} else if _, err := tx.Exec(`INSERT INTO app_install_records(
 		position, app_id, signature, app_name, kind, source, installed_at, package_sha256, package_bytes,
-		has_missing_required, has_blocking_dependency, message) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(app_id) DO UPDATE SET position=excluded.position, signature=excluded.signature,
-		app_name=excluded.app_name, kind=excluded.kind, source=excluded.source, installed_at=excluded.installed_at,
-		package_sha256=excluded.package_sha256, package_bytes=excluded.package_bytes,
-		has_missing_required=excluded.has_missing_required, has_blocking_dependency=excluded.has_blocking_dependency,
-		message=excluded.message`, position, record.AppID, signature, record.AppName, record.Kind, record.Source,
+		has_missing_required, has_blocking_dependency, message) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		position, record.AppID, signature, record.AppName, record.Kind, record.Source,
 		record.InstalledAt, record.PackageSHA, record.PackageSize, missing, blocking, record.Message); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM app_install_fields WHERE app_id=?`, record.AppID); err != nil {
 		return err
 	}
-	value, err := maclawAppInstallRecordMap(record)
-	if err != nil {
+	var value map[string]interface{}
+	if err := json.Unmarshal(raw, &value); err != nil {
 		return err
 	}
 	var insertFieldStmt *sql.Stmt

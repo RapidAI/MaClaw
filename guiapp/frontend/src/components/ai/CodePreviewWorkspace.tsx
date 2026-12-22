@@ -284,21 +284,39 @@ export function workspaceErrorMessage(error: unknown, cloudMode: boolean, lang: 
 }
 function basename(value: string) { const clean = value.replace(/[\\/]+$/, ""); return clean.slice(Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\")) + 1) || clean; }
 function fileSize(bytes: number) { if (!Number.isFinite(bytes) || bytes < 0) return "-"; if (bytes < 1024) return `${bytes} B`; const units = ["KB", "MB", "GB", "TB"]; let value = bytes / 1024; let index = 0; while (value >= 1024 && index < 3) { value /= 1024; index++; } return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[index]}`; }
-function modifiedAt(seconds: number, lang: string) { return Number.isFinite(seconds) && seconds > 0 ? new Intl.DateTimeFormat(intlLocale(lang), { dateStyle: "medium", timeStyle: "medium" }).format(new Date(seconds * 1000)) : "-"; }
+const MODIFIED_AT_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+const CODE_TS_JS_EXTS = new Set(["ts", "tsx", "js", "jsx"]);
+const CODE_OTHER_EXTS = new Set(["go", "rs", "py", "java", "kt", "cs", "cpp", "c", "h", "hpp", "swift", "rb", "php"]);
+const DATA_EXTS = new Set(["json", "yaml", "yml", "toml", "xml", "ini", "env"]);
+const TEXT_EXTS = new Set(["md", "txt", "rst", "log"]);
+const MARKUP_EXTS = new Set(["html", "css", "scss", "svg"]);
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "heic"]);
+
+function modifiedAt(seconds: number, lang: string) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return "-";
+    const locale = intlLocale(lang);
+    let formatter = MODIFIED_AT_FORMATTERS.get(locale);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium" });
+        MODIFIED_AT_FORMATTERS.set(locale, formatter);
+    }
+    return formatter.format(new Date(seconds * 1000));
+}
 function clampMenuPosition(x: number, y: number) { return { x: Math.max(8, Math.min(x, window.innerWidth - 204)), y: Math.max(8, Math.min(y, window.innerHeight - 220)) }; }
 function parentEntryPath(path: string) { const clean = path.replace(/[\\/]+$/, ""); const index = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\")); return index <= 0 ? "" : clean.slice(0, index); }
 function entryPathContainedBy(path: string, ancestor: string) { if (!ancestor) return path === ancestor; return path === ancestor || path.startsWith(`${ancestor}/`) || path.startsWith(`${ancestor}\\`); }
 
 export function workspaceFileIconKind(name: string): { badge: string; kind: "code" | "data" | "text" | "markup" | "file" } {
-    const ext = name.toLowerCase().split(".").pop() || "";
-    if (["ts", "tsx", "js", "jsx"].includes(ext)) return { badge: ext.startsWith("t") ? "TS" : "JS", kind: "code" };
-    if (["go", "rs", "py", "java", "kt", "cs", "cpp", "c", "h", "hpp", "swift", "rb", "php"].includes(ext)) return { badge: ext === "cpp" ? "C+" : ext.slice(0, 2).toUpperCase(), kind: "code" };
-    if (["json", "yaml", "yml", "toml", "xml", "ini", "env"].includes(ext)) return { badge: "{}", kind: "data" };
-    if (["md", "txt", "rst", "log"].includes(ext)) return { badge: "TXT", kind: "text" };
-    if (["html", "css", "scss", "svg"].includes(ext)) return { badge: "<>", kind: "markup" };
+    const dot = name.lastIndexOf(".");
+    const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : name.toLowerCase();
+    if (CODE_TS_JS_EXTS.has(ext)) return { badge: ext.startsWith("t") ? "TS" : "JS", kind: "code" };
+    if (CODE_OTHER_EXTS.has(ext)) return { badge: ext === "cpp" ? "C+" : ext.slice(0, 2).toUpperCase(), kind: "code" };
+    if (DATA_EXTS.has(ext)) return { badge: "{}", kind: "data" };
+    if (TEXT_EXTS.has(ext)) return { badge: "TXT", kind: "text" };
+    if (MARKUP_EXTS.has(ext)) return { badge: "<>", kind: "markup" };
     if (ext === "pdf") return { badge: "PDF", kind: "file" };
     if (ext === "zip") return { badge: "ZIP", kind: "file" };
-    if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "heic"].includes(ext)) return { badge: "IMG", kind: "file" };
+    if (IMAGE_EXTS.has(ext)) return { badge: "IMG", kind: "file" };
     return { badge: "FILE", kind: "file" };
 }
 

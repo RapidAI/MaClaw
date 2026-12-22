@@ -398,7 +398,7 @@ export function SkydiveRailButton() {
             const railRect = rail instanceof HTMLElement ? rail.getBoundingClientRect() : null;
             const left = railRect && railRect.right > 0 ? railRect.right + 6 : SIDEBAR_NAV_RAIL_WIDTH + 6;
             const top = Math.min(Math.max(btnRect.bottom + 8, 8), Math.max(8, window.innerHeight - 72));
-            setToastPos({ left, top });
+            setToastPos(prev => (prev && Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5 ? prev : { left, top }));
         };
         measure();
         window.addEventListener('resize', measure);

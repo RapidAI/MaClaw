@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { GetRepoWiki, GetRepoWikiPage, RefreshRepoWiki, ScheduleRepoWikiMaintenance, SetRepoWikiEnabled, type RepoWikiStatus } from "../../../wailsjs/go/main/App";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import type { CodeFile } from "./useCodePreviewState";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { localizeText } from "./aiAssistantI18n";
@@ -233,7 +234,7 @@ export function useRepoWiki({
             })();
         };
         const off = EventsOn("repo-wiki:status", handleStatus);
-        const timer = window.setInterval(() => {
+        const stopPolling = startVisibleInterval(() => {
             const projectEpoch = projectEpochRef.current;
             const generation = generationRef.current;
             void (async () => {
@@ -253,7 +254,7 @@ export function useRepoWiki({
         }, REPO_WIKI_POLL_MS);
         return () => {
             if (typeof off === "function") off();
-            window.clearInterval(timer);
+            stopPolling();
         };
     }, [available, projectPath, refreshStatus]);
 

@@ -272,6 +272,7 @@ func NewSQLiteRunEventStore(path string) (*SQLiteRunEventStore, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	store := &SQLiteRunEventStore{db: db}
 	if err := ensureSQLiteRunEventSchema(db); err != nil {
 		_ = db.Close()
@@ -289,7 +290,7 @@ func ensureSQLiteRunEventSchema(db *sql.DB) error {
 	if db == nil {
 		return errors.New("run event database is unavailable")
 	}
-	if _, err := db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`); err != nil {
+	if _, err := db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`); err != nil {
 		return err
 	}
 	var exists int

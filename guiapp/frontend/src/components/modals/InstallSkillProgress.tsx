@@ -43,7 +43,9 @@ export const InstallSkillProgress = ({ progress, isInstalling }: Props) => {
                     className="install-skill-progress__bar"
                     data-tone={skillInstallProgressTone(progress.phase)}
                     style={{
-                        width: String(progress.percent ?? 25) + '%',
+                        width: `${typeof progress.percent === 'number' && Number.isFinite(progress.percent)
+                            ? Math.max(0, Math.min(100, progress.percent))
+                            : 25}%`,
                     }}
                 />
             </div>

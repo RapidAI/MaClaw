@@ -8,8 +8,9 @@
  * GetCodingSessionChildren every 2s; opening a child from here goes through
  * subagentPreviewNav so the panel owns the tab.
  */
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { GetCodingSessionChildren } from "../../../wailsjs/go/main/App";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import { localizeText } from "./aiAssistantI18n";
 import type { CodePreviewTheme } from "./FileTabBar";
 import { MarkdownPreview } from "./CodePreviewMarkdown";
@@ -127,13 +128,11 @@ function useCodingSessionChildrenPoll(projectPath: string, tickWhenTerminal: boo
             }
         };
         void refresh();
-        const pollTimer = window.setInterval(() => {
-            if (!document.hidden) void refresh();
-        }, SUBAGENTS_POLL_MS);
+        const stopPolling = startVisibleInterval(() => { void refresh(); }, SUBAGENTS_POLL_MS);
         const off = onCodingWorkbenchStepsNudge(() => { void refresh(); });
         return () => {
             alive = false;
-            window.clearInterval(pollTimer);
+            stopPolling();
             if (typeof off === "function") off();
         };
     }, [projectPath, tickWhenTerminal]);
@@ -146,11 +145,16 @@ function statusDotClass(status: string): string {
     return "csp-dot" + (active ? " is-active" : "") + (bad ? " is-bad" : "");
 }
 
-export function SubagentCatalogView({ lang, theme: t, projectPath }: { lang?: string; theme: CodePreviewTheme; projectPath?: string }) {
+export const SubagentCatalogView = memo(function SubagentCatalogView({ lang, theme: t, projectPath }: { lang?: string; theme: CodePreviewTheme; projectPath?: string }) {
     const { rows, tick } = useCodingSessionChildrenPoll(String(projectPath || ""), true);
     const sorted = useMemo(() => sortSubAgentRows(rows), [rows]);
-    const ended = sorted.filter((row) => TERMINAL_SUBAGENT_STATUSES.has(String(row.status || "")));
-    const running = sorted.length - ended.length;
+    const { endedCount, running } = useMemo(() => {
+        let ended = 0;
+        for (const row of sorted) {
+            if (TERMINAL_SUBAGENT_STATUSES.has(String(row.status || ""))) ended++;
+        }
+        return { endedCount: ended, running: sorted.length - ended };
+    }, [sorted]);
     const now = tick || Date.now();
     if (!projectPath) return null;
     return (
@@ -158,7 +162,7 @@ export function SubagentCatalogView({ lang, theme: t, projectPath }: { lang?: st
             <div className="csp-head" style={{ color: t.textMuted }}>
                 <span>{localizeText(lang, "Subagent catalog", "子智能体目录", "子智能體目錄")}</span>
                 <span className="csp-head-counts">
-                    {localizeText(lang, "ended", "已结束", "已結束")} {ended.length}
+                    {localizeText(lang, "ended", "已结束", "已結束")} {endedCount}
                     {running > 0 && (
                         <span> · {localizeText(lang, "running", "运行中", "運行中")} {running}</span>
                     )}
@@ -195,14 +199,22 @@ export function SubagentCatalogView({ lang, theme: t, projectPath }: { lang?: st
             </div>
         </div>
     );
-}
+});
 
-export function SubagentOutputView({ lang, theme: t, projectPath, childTaskID }: { lang?: string; theme: CodePreviewTheme; projectPath?: string; childTaskID: string }) {
+export const SubagentOutputView = memo(function SubagentOutputView({ lang, theme: t, projectPath, childTaskID }: { lang?: string; theme: CodePreviewTheme; projectPath?: string; childTaskID: string }) {
     // tickWhenTerminal=false: a finished child's view is static (done-in from
     // timestamps); only a running one needs the 2s clock, which the hook
     // grants through its active-rows gate.
     const { rows, tick, loaded } = useCodingSessionChildrenPoll(String(projectPath || ""), false);
-    const row = rows.find((item) => item.child_task_id === childTaskID);
+    const row = useMemo(() => rows.find((item) => item.child_task_id === childTaskID), [rows, childTaskID]);
+    // The backend already trims to the latest trail window; showing the LAST
+    // 8 keeps this view consistent with the chip's expanded row detail.
+    const steps = useMemo(() => (row?.steps || []).slice(-8), [row?.steps]);
+    const files = useMemo(() => [
+        ...(row?.files_modified || []).map((path) => ({ kind: "modified", path })),
+        ...(row?.files_created || []).map((path) => ({ kind: "created", path })),
+        ...(row?.files_read || []).map((path) => ({ kind: "read", path })),
+    ].slice(0, 12), [row?.files_modified, row?.files_created, row?.files_read]);
     if (!projectPath) return null;
     if (!row) {
         return (
@@ -220,14 +232,6 @@ export function SubagentOutputView({ lang, theme: t, projectPath, childTaskID }:
     const started = subAgentTimestamp(row.started_at);
     const finished = subAgentTimestamp(row.finished_at);
     const summary = String(row.summary || "").trim();
-    // The backend already trims to the latest trail window; showing the LAST
-    // 8 keeps this view consistent with the chip's expanded row detail.
-    const steps = (row.steps || []).slice(-8);
-    const files = [
-        ...(row.files_modified || []).map((path) => ({ kind: "modified", path })),
-        ...(row.files_created || []).map((path) => ({ kind: "created", path })),
-        ...(row.files_read || []).map((path) => ({ kind: "read", path })),
-    ].slice(0, 12);
     const counts: string[] = [];
     if ((row.search_count || 0) > 0) counts.push(localizeText(lang, `searched ${row.search_count}×`, `已搜索 ${row.search_count} 次`, `已搜索 ${row.search_count} 次`));
     if ((row.command_count || 0) > 0) counts.push(localizeText(lang, `ran ${row.command_count}×`, `已运行 ${row.command_count} 次`, `已運行 ${row.command_count} 次`));
@@ -279,7 +283,7 @@ export function SubagentOutputView({ lang, theme: t, projectPath, childTaskID }:
             )}
         </div>
     );
-}
+});
 
 /** The durable summary is model prose; render it as markdown like the chat
  *  does, without any link handling (child results never carry repo links). */

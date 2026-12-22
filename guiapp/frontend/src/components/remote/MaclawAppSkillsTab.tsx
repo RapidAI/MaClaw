@@ -45,6 +45,8 @@ export function MaclawAppSkillsTab({
             case "active": return localizeText("Active", "启用", "啟用");
             case "disabled": return localizeText("Disabled", "停用", "停用");
             case "needs_setup": return localizeText("Needs Setup", "待配置", "待設定");
+            case "needs_review": return localizeText("Needs Review", "待审核", "待審核");
+            case "staged": return localizeText("Staged", "待验证", "待驗證");
             case "error": return localizeText("Error", "异常", "異常");
             default: return status || "-";
         }
@@ -53,7 +55,9 @@ export function MaclawAppSkillsTab({
     const statusTone = (status: string) => {
         switch ((status || "").trim().toLowerCase()) {
             case "active": return "sk-pill--active";
-            case "needs_setup": return "sk-pill--warning";
+            case "needs_setup":
+            case "staged": return "sk-pill--warning";
+            case "needs_review": return "sk-pill--info";
             case "error": return "sk-pill--danger";
             default: return "sk-pill--disabled";
         }
@@ -107,7 +111,7 @@ export function MaclawAppSkillsTab({
                                 <div className="sk-extdir-row__meta">
                                     <span className="sk-pager__meta">
                                         {(skill.usage_count ?? 0) > 0
-                                            ? `${skill.usage_count}${localizeText("x", "次", "次")} / ${Math.round((skill.success_rate ?? 0) * 100)}%`
+                                            ? `${skill.usage_count}${localizeText("x", "次", "次")} / ${Math.round((Number.isFinite(skill.success_rate) ? skill.success_rate! : 0) * 100)}%`
                                             : localizeText("Unused", "未使用", "未使用")}
                                     </span>
                                     <button type="button" className="btn-secondary btn--xs" onClick={() => onEdit(skill)} disabled={busy} title={editSkillLabel}>

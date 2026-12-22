@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { AnswerBotLocalAccessPrompt, GetBotLocalAccess, GetPendingBotLocalAccessPrompts, SaveBotLocalAccess } from '../../../wailsjs/go/main/App';
 import { localizeText } from '../../i18n';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 import { formatBytes, promptCallerName, type BotLocalAccessPrompt as Prompt, type BotLocalAccessState } from './botLocalAccess';
 
 /**
@@ -29,7 +30,10 @@ export function BotLocalAccessPrompt({ lang }: { lang: string }) {
         };
         GetPendingBotLocalAccessPrompts().then((list: Prompt[]) => (list || []).forEach(add)).catch(() => {});
         const offAsk = EventsOn('bot-local-access-prompt', add);
-        const offDone = EventsOn('bot-local-access-prompt-done', (id: string) => setQueue(q => q.filter(x => x.id !== id)));
+        const offDone = EventsOn('bot-local-access-prompt-done', (id: string) => {
+            seen.delete(id);
+            setQueue(q => q.filter(x => x.id !== id));
+        });
         return () => { offAsk(); offDone(); };
     }, [seen]);
 
@@ -39,8 +43,7 @@ export function BotLocalAccessPrompt({ lang }: { lang: string }) {
     const hasPending = queue.length > 0;
     useEffect(() => {
         if (!hasPending) return;
-        const tick = window.setInterval(() => setNow(Date.now()), 1000);
-        return () => window.clearInterval(tick);
+        return startVisibleInterval(() => setNow(Date.now()), 1000);
     }, [hasPending]);
 
     const currentID = queue[0]?.id;

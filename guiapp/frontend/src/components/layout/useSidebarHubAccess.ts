@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DesktopBotAccess, GetHubUserInvitationStatus } from '../../../wailsjs/go/main/App';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 import { beginBotAccessRead, isCurrentBotAccessRead, noteBotAccess, subscribeBotAccess } from '../bots/botOpenGate';
 
 const HUB_INVITATION_STATUS_REFRESH_INTERVAL_MS = 30_000;
@@ -79,24 +80,19 @@ export function useSidebarHubAccess(opts: {
                 if (navTabRef.current === 'bots') switchToolRef.current('ai');
             });
         };
-        const onVisibilityChange = () => {
-            if (document.visibilityState === 'visible') refreshHubAccess();
-        };
         refreshHubAccess();
-        const interval = window.setInterval(refreshHubAccess, HUB_INVITATION_STATUS_REFRESH_INTERVAL_MS);
-        document.addEventListener('visibilitychange', onVisibilityChange);
+        const stopPolling = startVisibleInterval(refreshHubAccess, HUB_INVITATION_STATUS_REFRESH_INTERVAL_MS);
         return () => {
             cancelled = true;
-            window.clearInterval(interval);
-            document.removeEventListener('visibilitychange', onVisibilityChange);
+            stopPolling();
         };
     }, [opts.activated, opts.remoteHubUrl, opts.remoteViewerToken, opts.remoteTenantId]);
 
     // The click path re-verifies access in App.switchTool (fresh DesktopBotAccess
     // read + denial toast), so the rail only forwards the navigation.
-    const openBots = () => {
-        opts.switchTool('bots');
-    };
+    const openBots = useCallback(() => {
+        switchToolRef.current('bots');
+    }, []);
 
     // The rail hides the Bot entry until Hub grants access. botAllowed starts
     // false, so the entry is absent during the first access read instead of

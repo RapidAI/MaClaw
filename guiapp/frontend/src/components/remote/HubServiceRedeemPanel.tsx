@@ -387,18 +387,25 @@ function hasAnyCreditValue(status: HubLLMServiceStatus | null): boolean {
     ));
 }
 
+const HUB_TIME_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 function formatTime(value?: string, lang?: string): string {
     if (!value) return "-";
     const dt = new Date(value);
     if (Number.isNaN(dt.getTime())) return value;
     const locale = intlLocale(lang);
-    return new Intl.DateTimeFormat(locale, {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-    }).format(dt);
+    let formatter = HUB_TIME_FORMATTERS.get(locale);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, {
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+        });
+        HUB_TIME_FORMATTERS.set(locale, formatter);
+    }
+    return formatter.format(dt);
 }
 function formatRetryDuration(seconds: number, lang?: string): string {
     const parsedSeconds = Number(seconds);

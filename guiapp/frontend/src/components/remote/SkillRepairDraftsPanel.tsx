@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useEffect, useMemo, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDialog } from '../CustomDialog';
 import { useToast } from '../Toast';
 import { EventsOn } from '../../../wailsjs/runtime';
@@ -63,6 +63,12 @@ function skillNamesEqual(a: string | undefined | null, b: string | undefined | n
     return String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
 }
 
+function formatDraftCreatedAt(raw?: string): string {
+    if (!raw) return "";
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString();
+}
+
 /**
  * "Pending repair drafts" section of the Skills ▸ Evolution tab.
  *
@@ -89,12 +95,27 @@ export function SkillRepairDraftsPanel({
     const [repairDraftDetails, setRepairDraftDetails] = useState<Record<string, SkillRepairDraftDetail>>({});
     const [repairDraftDetailLoadingKey, setRepairDraftDetailLoadingKey] = useState<string | null>(null);
     const [repairDraftDetailError, setRepairDraftDetailError] = useState<{ key: string; message: string } | null>(null);
+    const mountedRef = useRef(true);
+    const listRequestIdRef = useRef(0);
+    const detailRequestIdRef = useRef(0);
+    const actionInFlightRef = useRef(false);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
 
     // ListSkillRepairDrafts returns a JSON string: { ok, count, drafts: [...] }.
     const loadRepairDrafts = useCallback(async () => {
+        const requestId = ++listRequestIdRef.current;
         setRepairDraftsLoading(true);
         try {
             const raw = await ListSkillRepairDrafts();
+            if (!mountedRef.current || requestId !== listRequestIdRef.current) {
+                return;
+            }
             let parsed: unknown = null;
             try {
                 parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -131,15 +152,21 @@ export function SkillRepairDraftsPanel({
             // Keep the last good list on failure instead of flashing an empty one.
             console.warn("loadRepairDrafts failed", err);
         } finally {
-            setRepairDraftsLoading(false);
+            if (mountedRef.current && requestId === listRequestIdRef.current) {
+                setRepairDraftsLoading(false);
+            }
         }
     }, []);
 
     const loadRepairDraftDetail = useCallback(async (key: string, d: SkillRepairDraftItem) => {
+        const requestId = ++detailRequestIdRef.current;
         setRepairDraftDetailLoadingKey(key);
         setRepairDraftDetailError(null);
         try {
             const raw = await GetSkillRepairDraft(String(d.skill || ""), String(d.draft || ""));
+            if (!mountedRef.current || requestId !== detailRequestIdRef.current) {
+                return;
+            }
             const parsed = (typeof raw === "string" ? JSON.parse(raw) : raw) as { ok?: boolean; error?: string; draft?: unknown } | null;
             if (parsed?.ok === false) {
                 throw new Error(String(parsed.error || "failed to load repair draft detail"));
@@ -152,9 +179,13 @@ export function SkillRepairDraftsPanel({
                 [key]: parsed.draft as SkillRepairDraftDetail,
             }));
         } catch (err) {
-            setRepairDraftDetailError({ key, message: String(err) });
+            if (mountedRef.current && requestId === detailRequestIdRef.current) {
+                setRepairDraftDetailError({ key, message: String(err) });
+            }
         } finally {
-            setRepairDraftDetailLoadingKey((current) => current === key ? null : current);
+            if (mountedRef.current && requestId === detailRequestIdRef.current) {
+                setRepairDraftDetailLoadingKey((current) => current === key ? null : current);
+            }
         }
     }, []);
 
@@ -228,108 +259,118 @@ export function SkillRepairDraftsPanel({
     const handleApplyRepairDraft = useCallback(async (d: SkillRepairDraftItem) => {
         const name = String(d.skill || "").trim();
         const draft = String(d.draft || "").trim();
-        if (!name || !draft || d.unreadable) return;
-        if (d.disable) {
+        if (!name || !draft || d.unreadable || busy || actionInFlightRef.current) return;
+        actionInFlightRef.current = true;
+        try {
+            if (d.disable) {
+                const confirmed = await showConfirm(
+                    localizeText(
+                        `Disable skill "${name}"?\n\nThe skill will be turned off as the draft suggests; you can re-enable it later.`,
+                        `禁用技能「${name}」？\n\n将按草案建议关闭该技能，之后可重新启用。`,
+                        `停用技能「${name}」？\n\n將按草案建議關閉該技能，之後可重新啟用。`,
+                    ),
+                    localizeText("Disable skill", "禁用技能", "停用技能"),
+                    {
+                        confirmText: localizeText("Disable", "禁用", "停用"),
+                        cancelText: localizeText("Cancel", "取消", "取消"),
+                        confirmVariant: 'danger',
+                    },
+                );
+                if (!confirmed) return;
+            }
+            setBusy(true);
+            try {
+                const raw = await ApplySkillRepairDraft(name, draft);
+                let res: { ok?: boolean; error?: string; message?: string; warning?: string } = {};
+                try {
+                    res = (typeof raw === "string" ? JSON.parse(raw) : raw) || {};
+                } catch {
+                    res = { ok: false, error: String(raw) };
+                }
+                if (res?.ok) {
+                    const warning = res.warning || "";
+                    if (warning) {
+                        showToast(
+                            localizeText(
+                                `Repair draft applied to "${name}", but: ${warning}`,
+                                `修复草案已应用到「${name}」，但：${warning}`,
+                                `修復草案已套用到「${name}」，但：${warning}`,
+                            ),
+                            "warning",
+                            7000,
+                        );
+                    }
+                    // No success toast here — the parent panel already toasts on the
+                    // backend-emitted skill:repaired (via=reviewed_draft) event.
+                    await loadRepairDrafts();
+                    onDraftsChanged();
+                } else {
+                    // Draft stays in the list — show the backend error only.
+                    showToast(String(res?.error || res?.message || "apply failed"), "error", 7000);
+                }
+            } catch (err) {
+                showToast(String(err), "error");
+            } finally {
+                setBusy(false);
+            }
+        } finally {
+            actionInFlightRef.current = false;
+        }
+    }, [busy, showConfirm, showToast, localizeText, setBusy, loadRepairDrafts, onDraftsChanged]);
+
+    const handleRejectRepairDraft = useCallback(async (d: SkillRepairDraftItem) => {
+        const name = String(d.skill || "").trim();
+        const draft = String(d.draft || "").trim();
+        if (!name || !draft || busy || actionInFlightRef.current) return;
+        actionInFlightRef.current = true;
+        try {
             const confirmed = await showConfirm(
                 localizeText(
-                    `Disable skill "${name}"?\n\nThe skill will be turned off as the draft suggests; you can re-enable it later.`,
-                    `禁用技能「${name}」？\n\n将按草案建议关闭该技能，之后可重新启用。`,
-                    `停用技能「${name}」？\n\n將按草案建議關閉該技能，之後可重新啟用。`,
+                    `Reject repair draft "${draft}" for "${name}"?\n\nThe draft file is deleted and the skill keeps its current steps.`,
+                    `拒绝「${name}」的修复草案 ${draft}？\n\n草案文件将被删除，技能保持现有步骤不变。`,
+                    `拒絕「${name}」的修復草案 ${draft}？\n\n草案檔案將被刪除，技能保持現有步驟不變。`,
                 ),
-                localizeText("Disable skill", "禁用技能", "停用技能"),
+                localizeText("Reject repair draft", "拒绝修复草案", "拒絕修復草案"),
                 {
-                    confirmText: localizeText("Disable", "禁用", "停用"),
+                    confirmText: localizeText("Reject", "拒绝", "拒絕"),
                     cancelText: localizeText("Cancel", "取消", "取消"),
                     confirmVariant: 'danger',
                 },
             );
             if (!confirmed) return;
-        }
-        setBusy(true);
-        try {
-            const raw = await ApplySkillRepairDraft(name, draft);
-            let res: { ok?: boolean; error?: string; message?: string; warning?: string } = {};
+            setBusy(true);
             try {
-                res = (typeof raw === "string" ? JSON.parse(raw) : raw) || {};
-            } catch {
-                res = { ok: false, error: String(raw) };
-            }
-            if (res?.ok) {
-                const warning = res.warning || "";
-                if (warning) {
+                const raw = await RejectSkillRepairDraft(name, draft);
+                let res: { ok?: boolean; error?: string; message?: string } = {};
+                try {
+                    res = (typeof raw === "string" ? JSON.parse(raw) : raw) || {};
+                } catch {
+                    res = { ok: false, error: String(raw) };
+                }
+                if (res?.ok) {
                     showToast(
                         localizeText(
-                            `Repair draft applied to "${name}", but: ${warning}`,
-                            `修复草案已应用到「${name}」，但：${warning}`,
-                            `修復草案已套用到「${name}」，但：${warning}`,
+                            `Repair draft rejected for "${name}"`,
+                            `已拒绝「${name}」的修复草案`,
+                            `已拒絕「${name}」的修復草案`,
                         ),
-                        "warning",
-                        7000,
+                        "success",
+                        4000,
                     );
+                    await loadRepairDrafts();
+                    onDraftsChanged();
+                } else {
+                    showToast(String(res?.error || res?.message || "reject failed"), "error", 7000);
                 }
-                // No success toast here — the parent panel already toasts on the
-                // backend-emitted skill:repaired (via=reviewed_draft) event.
-                await loadRepairDrafts();
-                onDraftsChanged();
-            } else {
-                // Draft stays in the list — show the backend error only.
-                showToast(String(res?.error || res?.message || "apply failed"), "error", 7000);
+            } catch (err) {
+                showToast(String(err), "error");
+            } finally {
+                setBusy(false);
             }
-        } catch (err) {
-            showToast(String(err), "error");
         } finally {
-            setBusy(false);
+            actionInFlightRef.current = false;
         }
-    }, [showConfirm, showToast, localizeText, setBusy, loadRepairDrafts, onDraftsChanged]);
-
-    const handleRejectRepairDraft = useCallback(async (d: SkillRepairDraftItem) => {
-        const name = String(d.skill || "").trim();
-        const draft = String(d.draft || "").trim();
-        if (!name || !draft) return;
-        const confirmed = await showConfirm(
-            localizeText(
-                `Reject repair draft "${draft}" for "${name}"?\n\nThe draft file is deleted and the skill keeps its current steps.`,
-                `拒绝「${name}」的修复草案 ${draft}？\n\n草案文件将被删除，技能保持现有步骤不变。`,
-                `拒絕「${name}」的修復草案 ${draft}？\n\n草案檔案將被刪除，技能保持現有步驟不變。`,
-            ),
-            localizeText("Reject repair draft", "拒绝修复草案", "拒絕修復草案"),
-            {
-                confirmText: localizeText("Reject", "拒绝", "拒絕"),
-                cancelText: localizeText("Cancel", "取消", "取消"),
-                confirmVariant: 'danger',
-            },
-        );
-        if (!confirmed) return;
-        setBusy(true);
-        try {
-            const raw = await RejectSkillRepairDraft(name, draft);
-            let res: { ok?: boolean; error?: string; message?: string } = {};
-            try {
-                res = (typeof raw === "string" ? JSON.parse(raw) : raw) || {};
-            } catch {
-                res = { ok: false, error: String(raw) };
-            }
-            if (res?.ok) {
-                showToast(
-                    localizeText(
-                        `Repair draft rejected for "${name}"`,
-                        `已拒绝「${name}」的修复草案`,
-                        `已拒絕「${name}」的修復草案`,
-                    ),
-                    "success",
-                    4000,
-                );
-                await loadRepairDrafts();
-                onDraftsChanged();
-            } else {
-                showToast(String(res?.error || res?.message || "reject failed"), "error", 7000);
-            }
-        } catch (err) {
-            showToast(String(err), "error");
-        } finally {
-            setBusy(false);
-        }
-    }, [showConfirm, showToast, localizeText, setBusy, loadRepairDrafts, onDraftsChanged]);
+    }, [busy, showConfirm, showToast, localizeText, setBusy, loadRepairDrafts, onDraftsChanged]);
 
     return (
         <div style={{ ...consoleSectionStyle, padding: "8px 10px" }}>
@@ -414,7 +455,7 @@ export function SkillRepairDraftsPanel({
                                         </span>
                                     )}
                                     <span style={{ fontSize: "0.68rem", color: colors.textMuted }}>
-                                        {d.created_at ? new Date(d.created_at).toLocaleString() : ""}
+                                        {formatDraftCreatedAt(d.created_at)}
                                     </span>
                                     <span style={{ fontSize: "0.68rem", color: colors.textMuted }}>
                                         {d.draft || ""}
@@ -558,7 +599,12 @@ function formatStepParams(
         text = String(params);
     }
     if (text.length > STEP_PARAMS_PREVIEW_LIMIT) {
-        return text.slice(0, STEP_PARAMS_PREVIEW_LIMIT)
+        let cut = STEP_PARAMS_PREVIEW_LIMIT;
+        const lastCode = text.charCodeAt(cut - 1);
+        if (lastCode >= 0xD800 && lastCode <= 0xDBFF) {
+            cut -= 1;
+        }
+        return text.slice(0, cut)
             + localizeText("\n… (truncated)", "\n…（已截断）", "\n…（已截斷）");
     }
     return text;

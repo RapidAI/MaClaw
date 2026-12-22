@@ -71,13 +71,27 @@ const date = (value: unknown, lang: Lang) => {
 };
 const isoDate = (value: Date) => value.toISOString().slice(0, 10);
 const todayISO = () => isoDate(new Date());
+const PET_REPORT_DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 const reportDateLabel = (value: unknown, period: ReportPeriod, lang: Lang) => {
     const fallback = typeof value === 'string' ? value : '—';
     const parsed = new Date(`${fallback.slice(0, 10)}T00:00:00Z`);
     if (Number.isNaN(parsed.getTime())) return fallback;
     if (period === 'year') return String(parsed.getUTCFullYear());
-    if (period === 'month') return new Intl.DateTimeFormat(localeFor(lang), { year: 'numeric', month: 'long', timeZone: 'UTC' }).format(parsed);
-    return new Intl.DateTimeFormat(localeFor(lang), { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(parsed);
+    const locale = localeFor(lang);
+    const kind = period === 'month' ? 'month' : 'day';
+    const key = `${locale}:${kind}`;
+    let formatter = PET_REPORT_DATE_FORMATTERS.get(key);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(
+            locale,
+            kind === 'month'
+                ? { year: 'numeric', month: 'long', timeZone: 'UTC' }
+                : { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' },
+        );
+        PET_REPORT_DATE_FORMATTERS.set(key, formatter);
+    }
+    return formatter.format(parsed);
 };
 // Loose semver compare for manifest versions ("1.2.3"): positive when the
 // first argument is newer. Non-numeric versions fall back to inequality so a

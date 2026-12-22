@@ -9,7 +9,7 @@
  * chip in its right half (the plan checklist hands it over via
  * onVisibilityChange).
  */
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { localizeText } from "../../i18n";
 import { startVisibleInterval } from "../../utils/visibleInterval";
@@ -53,6 +53,28 @@ type GoalApp = {
 
 const GOAL_BAR_EVENT = "goal-state-changed";
 
+const CLOCK_STYLE: CSSProperties = { flex: "0 0 auto", whiteSpace: "nowrap" };
+const OBJECTIVE_STYLE: CSSProperties = {
+    flex: "1 1 80px",
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+};
+const NOTICE_STYLE: CSSProperties = {
+    flex: "0 1 140px",
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    color: "#d4534b",
+};
+const ACTIONS_STYLE: CSSProperties = { display: "inline-flex", alignItems: "center", gap: 2, flex: "0 0 auto" };
+
+function preventMouseDown(event: MouseEvent): void {
+    event.preventDefault();
+}
+
 function goalSnapshotsEqual(a: GoalBarSnapshot | null, b: GoalBarSnapshot | null): boolean {
     if (a === b) return true;
     if (!a || !b) return false;
@@ -84,7 +106,7 @@ const GoalBarClock = memo(function GoalBarClock({ snap }: { snap: GoalBarSnapsho
     const text = goalElapsedText(snap, Date.now());
     if (!text) return null;
     return (
-        <span data-testid="goal-bar-elapsed" style={{ flex: "0 0 auto", whiteSpace: "nowrap" }}>
+        <span data-testid="goal-bar-elapsed" style={CLOCK_STYLE}>
             {text}
         </span>
     );
@@ -255,6 +277,14 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
         onVisibilityChange?.(view.visible);
         return () => onVisibilityChange?.(false);
     }, [view.visible, onVisibilityChange]);
+    const resolvedFileChangesChrome = useMemo<CodingAgentFileChangesChrome>(
+        () => fileChangesChrome ?? {
+            border: t.inputBarBorder || t.divider,
+            surface: t.inputBarBg || t.bg,
+            accentStrong: t.headingColor || t.text,
+        },
+        [fileChangesChrome, t.inputBarBorder, t.divider, t.inputBarBg, t.bg, t.headingColor, t.text],
+    );
     if (!view.visible || !snap) return null;
 
     const failedNotice = () => tr("That action did not take effect. Try again.", "操作未生效，请重试。", "操作未生效，請重試。");
@@ -428,13 +458,7 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
                 <span
                     data-testid="goal-bar-objective"
                     title={view.objective}
-                    style={{
-                        flex: "1 1 80px",
-                        minWidth: 0,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                    }}
+                    style={OBJECTIVE_STYLE}
                 >
                     {view.objective}
                 </span>
@@ -443,27 +467,23 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
                 <CodingAgentFileChanges
                     lang={lang}
                     theme={t}
-                    chrome={fileChangesChrome ?? {
-                        border: t.inputBarBorder || t.divider,
-                        surface: t.inputBarBg || t.bg,
-                        accentStrong: t.headingColor || t.text,
-                    }}
+                    chrome={resolvedFileChangesChrome}
                     fileChanges={fileChanges}
                     onOpenFile={onOpenFile}
                 />
             ) : null}
             <GoalBarClock snap={snap} />
             {notice ? (
-                <span data-testid="goal-bar-notice" style={{ flex: "0 1 140px", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#d4534b" }}>
+                <span data-testid="goal-bar-notice" style={NOTICE_STYLE}>
                     {notice}
                 </span>
             ) : null}
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 2, flex: "0 0 auto" }}>
+            <span style={ACTIONS_STYLE}>
                 <button
                     type="button"
                     data-testid="goal-bar-cancel"
                     disabled={busy}
-                    onMouseDown={event => event.preventDefault()}
+                    onMouseDown={preventMouseDown}
                     aria-label={confirming
                         ? tr("Confirm delete", "确认删除", "確認刪除")
                         : tr("Delete goal", "删除目标", "刪除目標")}
@@ -488,7 +508,7 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
                         type="button"
                         data-testid="goal-bar-pause"
                         disabled={busy}
-                        onMouseDown={event => event.preventDefault()}
+                        onMouseDown={preventMouseDown}
                         aria-label={tr("Pause", "暂停", "暫停")}
                         title={tr("Pause this goal", "暂停这个目标", "暫停這個目標")}
                         onClick={() => runAfterEdit("PauseSessionGoal")}
@@ -501,7 +521,7 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
                         type="button"
                         data-testid="goal-bar-continue"
                         disabled={busy}
-                        onMouseDown={event => event.preventDefault()}
+                        onMouseDown={preventMouseDown}
                         aria-label={tr("Continue", "继续", "繼續")}
                         title={tr("Continue this goal", "继续执行这个目标", "繼續執行這個目標")}
                         onClick={() => runAfterEdit("ContinueSessionGoal")}
@@ -514,7 +534,7 @@ export const GoalQuickBar = memo(function GoalQuickBar({ lang, theme: t, session
                     type="button"
                     data-testid="goal-bar-edit"
                     disabled={busy}
-                    onMouseDown={event => event.preventDefault()}
+                    onMouseDown={preventMouseDown}
                     aria-label={editing ? tr("Save goal", "保存目标", "儲存目標") : tr("Edit goal", "编辑目标", "編輯目標")}
                     title={editing ? tr("Save goal command", "保存目标命令", "儲存目標命令") : tr("Edit goal command", "编辑目标命令", "編輯目標命令")}
                     aria-pressed={editing}

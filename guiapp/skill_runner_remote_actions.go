@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	pathpkg "path"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -73,8 +75,10 @@ func (r *SkillRunner) executeRemoteSkillStep(ctx context.Context, runID string, 
 	// context once a command has been submitted.  Still reject a step which has
 	// already timed out or been cancelled, so a queued/retried step cannot start
 	// a new remote command after its Skill run has stopped.
-	if err := ctx.Err(); err != nil {
-		return "", err
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 	}
 	if classifySkillStepAction(step.Action) == skillStepActionTodoWrite {
 		return r.executeRemoteSkillTodoWrite(runID, step)
@@ -117,11 +121,11 @@ func (r *SkillRunner) executeRemoteSkillStep(ctx context.Context, runID string, 
 		return raw, nil
 
 	case skillStepActionSSHReadFile:
-		path, _ := step.Params["path"].(string)
-		path = remoteSkillResolvePath(workDir, path)
-		if path == "" {
+		rawPath, _ := step.Params["path"].(string)
+		if strings.TrimSpace(rawPath) == "" {
 			return "", fmt.Errorf("ssh_read_file requires path parameter")
 		}
+		path := remoteSkillResolvePath(workDir, rawPath)
 		offset := remoteSkillPositiveInt(step.Params["offset"], 1, 1, 1_000_000)
 		limit := remoteSkillPositiveInt(step.Params["limit"], 500, 1, 2_000)
 		// The reader reports an EOF/binary result as ordinary output. Wrap it
@@ -233,13 +237,50 @@ func remoteSkillPositiveInt(value interface{}, fallback, min, max int) int {
 	switch v := value.(type) {
 	case int:
 		n = v
+	case int32:
+		n = int(v)
 	case int64:
 		n = int(v)
+	case uint:
+		if v > uint(max) {
+			n = max
+		} else {
+			n = int(v)
+		}
+	case uint64:
+		if v > uint64(max) {
+			n = max
+		} else {
+			n = int(v)
+		}
+	case float32:
+		f := float64(v)
+		if !math.IsNaN(f) && !math.IsInf(f, 0) {
+			if f < float64(min) {
+				n = min
+			} else if f > float64(max) {
+				n = max
+			} else {
+				n = int(f)
+			}
+		}
 	case float64:
-		n = int(v)
+		if !math.IsNaN(v) && !math.IsInf(v, 0) {
+			if v < float64(min) {
+				n = min
+			} else if v > float64(max) {
+				n = max
+			} else {
+				n = int(v)
+			}
+		}
 	case json.Number:
 		if parsed, err := v.Int64(); err == nil {
 			n = int(parsed)
+		}
+	case string:
+		if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			n = parsed
 		}
 	}
 	if n < min {

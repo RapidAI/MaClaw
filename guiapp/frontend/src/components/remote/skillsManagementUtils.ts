@@ -40,17 +40,23 @@ export function shouldShowTrustBadge(level: string | undefined): boolean {
 }
 
 export function formatDownloads(n: number): string {
+    if (!Number.isFinite(n) || n < 0) return "0";
     if (n >= 10000) return (n / 10000).toFixed(1).replace(/\.0$/, "") + "w";
     if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "k";
-    return String(n);
+    return String(Math.floor(n));
 }
+
+let skillDateFormatter: Intl.DateTimeFormat | null = null;
 
 export function formatDate(dateStr: string): string {
     if (!dateStr) return "";
     try {
         const d = new Date(dateStr);
         if (isNaN(d.getTime())) return "";
-        return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+        if (!skillDateFormatter) {
+            skillDateFormatter = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" });
+        }
+        return skillDateFormatter.format(d);
     } catch {
         return "";
     }
@@ -231,8 +237,8 @@ export function hubCatalogRowBits(skill: MixedSkillSearchResult, localizeText: L
 
 export const LEARNED_DESCRIPTION_PREVIEW_CHARS = 20;
 
-function previewSkillDescription(description: string, maxChars = LEARNED_DESCRIPTION_PREVIEW_CHARS, emptyText = "-"): { preview: string; tooltip?: string } {
-    const normalized = description.trim().replace(/\s+/g, " ");
+function previewSkillDescription(description: string | undefined | null, maxChars = LEARNED_DESCRIPTION_PREVIEW_CHARS, emptyText = "-"): { preview: string; tooltip?: string } {
+    const normalized = (description || "").trim().replace(/\s+/g, " ");
     if (!normalized) return { preview: emptyText };
     const chars = Array.from(normalized);
     return chars.length <= maxChars ? { preview: normalized } : { preview: chars.slice(0, maxChars).join("") + "...", tooltip: normalized };

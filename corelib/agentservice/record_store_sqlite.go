@@ -41,6 +41,7 @@ func NewSQLiteRecordStore(path string) (*SQLiteRecordStore, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	store := &SQLiteRecordStore{db: db}
 	if err := store.init(); err != nil {
 		_ = db.Close()
@@ -51,6 +52,7 @@ func NewSQLiteRecordStore(path string) (*SQLiteRecordStore, error) {
 
 func (s *SQLiteRecordStore) init() error {
 	stmts := []string{
+		`PRAGMA busy_timeout=5000`,
 		`PRAGMA journal_mode=WAL`,
 		`PRAGMA synchronous=NORMAL`,
 		`PRAGMA foreign_keys=ON`,

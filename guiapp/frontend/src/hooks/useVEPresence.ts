@@ -12,6 +12,7 @@ import { isVirtualEmployeeOnline } from "../components/ai/virtualEmployeeStatus"
 import type { VEOnlineStatus } from "../components/ai/VEStatusDot";
 import { participantIdentityKeys, participantIdentityMatches } from "../components/ai/participantIdentity";
 import { veStatusEventInfo } from "../components/ai/veStatusEvent";
+import { startVisibleInterval } from "../utils/visibleInterval";
 import { getWailsAppModule } from "../utils/wailsAppModule";
 
 // --- Constants ---
@@ -60,6 +61,8 @@ export function useVEPresence({ hubConfigured, listVirtualEmployees }: UseVEPres
 
     // Use refs for mutable state that shouldn't trigger effect re-runs
     const presenceMapRef = useRef<Map<string, VEPresenceInfo>>(new Map());
+    const lastFetchAtRef = useRef<number>(0);
+    const lastStaleTickRef = useRef<{ staleCount: number; overallStale: boolean }>({ staleCount: 0, overallStale: false });
     const hubReachableRef = useRef<boolean>(true);
     const mountedRef = useRef(true);
     const pollingActiveRef = useRef(false);
@@ -113,6 +116,8 @@ export function useVEPresence({ hubConfigured, listVirtualEmployees }: UseVEPres
             setVeList(list);
             hubReachableRef.current = true;
             consecutiveFailuresRef.current = 0;
+            lastFetchAtRef.current = now;
+            lastStaleTickRef.current = { staleCount: 0, overallStale: false };
             setLastFetchAt(now);
             setVersion(v => v + 1);
 
@@ -192,6 +197,8 @@ export function useVEPresence({ hubConfigured, listVirtualEmployees }: UseVEPres
             pendingEventRefreshRef.current = false;
             skipNextPoll.current = false;
             presenceMapRef.current = new Map();
+            lastFetchAtRef.current = 0;
+            lastStaleTickRef.current = { staleCount: 0, overallStale: false };
             hubReachableRef.current = false;
             setVeList([]);
             setLastFetchAt(0);
@@ -275,14 +282,21 @@ export function useVEPresence({ hubConfigured, listVirtualEmployees }: UseVEPres
         return () => document.removeEventListener("visibilitychange", handler);
     }, [hubConfigured, requestRefresh]);
 
-    // --- Tick for expiry re-evaluation ---
+    // --- Tick for expiry re-evaluation (only re-render when staleness changes) ---
     useEffect(() => {
-        const id = window.setInterval(() => {
-            if (document.hidden) return;
+        return startVisibleInterval(() => {
             if (presenceMapRef.current.size === 0) return;
+            const now = Date.now();
+            let staleCount = 0;
+            for (const info of presenceMapRef.current.values()) {
+                if (now - info.fetchedAt > STALE_THRESHOLD) staleCount += 1;
+            }
+            const overallStale = lastFetchAtRef.current > 0 && now - lastFetchAtRef.current > STALE_THRESHOLD;
+            const prev = lastStaleTickRef.current;
+            if (staleCount === prev.staleCount && overallStale === prev.overallStale) return;
+            lastStaleTickRef.current = { staleCount, overallStale };
             setVersion(v => v + 1);
         }, TICK_INTERVAL);
-        return () => window.clearInterval(id);
     }, []);
 
     // --- Status computation (reads from ref — stable identity) ---

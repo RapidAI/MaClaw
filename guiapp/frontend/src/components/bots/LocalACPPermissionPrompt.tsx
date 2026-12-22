@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { AnswerLocalACPPermission, GetPendingLocalACPPermissions } from '../../../wailsjs/go/main/App';
 import { localizeText } from '../../i18n';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 
 export type LocalACPPermissionOption = {
     option_id: string;
@@ -54,8 +55,7 @@ export function LocalACPPermissionPrompt({ lang }: { lang: string }) {
     const hasPending = queue.length > 0;
     useEffect(() => {
         if (!hasPending) return;
-        const tick = window.setInterval(() => setNow(Date.now()), 1000);
-        return () => window.clearInterval(tick);
+        return startVisibleInterval(() => setNow(Date.now()), 1000);
     }, [hasPending]);
 
     const p = queue[0];

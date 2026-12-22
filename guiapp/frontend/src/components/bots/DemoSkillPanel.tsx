@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     DistillDesktopDemoRecording,
     GetDesktopDemoShot,
@@ -73,6 +73,20 @@ export function DemoSkillPanel({ botId, labels }: Props) {
     const [status, setStatus] = useState('');
     const [busy, setBusy] = useState(false);
     const [asrAvailable, setAsrAvailable] = useState(false);
+    const mountedRef = useRef(true);
+    const busyRef = useRef(false);
+    const thumbsRequestIdRef = useRef(0);
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
+
+    useEffect(() => () => {
+        thumbsRequestIdRef.current += 1;
+    }, [botId]);
 
     const shotRefs = useMemo(
         () => (timeline?.events || []).filter(e => e.kind === 'screenshot' && e.ref).map(e => e.ref as string),
@@ -80,8 +94,10 @@ export function DemoSkillPanel({ botId, labels }: Props) {
     );
 
     const loadThumbs = useCallback(async (id: string, refs: string[]) => {
+        const requestId = ++thumbsRequestIdRef.current;
         const next: Record<string, string> = {};
         for (const ref of refs.slice(0, 24)) {
+            if (!mountedRef.current || requestId !== thumbsRequestIdRef.current) return;
             try {
                 const out = await GetDesktopDemoShot(botId, id, ref) as { data?: string; mime?: string; error?: string };
                 if (out?.data && !out.error) {
@@ -91,18 +107,27 @@ export function DemoSkillPanel({ botId, labels }: Props) {
                 /* ignore missing shots */
             }
         }
-        setThumbs(next);
+        if (mountedRef.current && requestId === thumbsRequestIdRef.current) {
+            setThumbs(next);
+        }
     }, [botId]);
 
     const run = async (fn: () => Promise<void>) => {
+        if (busyRef.current) return;
+        busyRef.current = true;
         setBusy(true);
         setStatus('');
         try {
             await fn();
         } catch (e) {
-            setStatus(e instanceof Error && e.message ? e.message : String(e));
+            if (mountedRef.current) {
+                setStatus(e instanceof Error && e.message ? e.message : String(e));
+            }
         } finally {
-            setBusy(false);
+            busyRef.current = false;
+            if (mountedRef.current) {
+                setBusy(false);
+            }
         }
     };
 
@@ -112,6 +137,8 @@ export function DemoSkillPanel({ botId, labels }: Props) {
             setStatus(out.error);
             return;
         }
+        thumbsRequestIdRef.current += 1;
+        setThumbs({});
         setAsrAvailable(!!out.asr_available);
         setRecording(true);
         setTimeline(null);
@@ -132,22 +159,31 @@ export function DemoSkillPanel({ botId, labels }: Props) {
 
     const onPushToTalk = () => run(async () => {
         // Browser MediaRecorder → wav base64 when the Hub ASR is available.
-        if (!asrAvailable || typeof MediaRecorder === 'undefined') {
+        if (!asrAvailable || typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
             setStatus(labels.narratePlaceholder);
             return;
         }
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const rec = new MediaRecorder(stream);
-        const chunks: BlobPart[] = [];
-        const done = new Promise<Blob>(resolve => {
-            rec.ondataavailable = e => chunks.push(e.data);
-            rec.onstop = () => resolve(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }));
-        });
-        rec.start();
-        await new Promise(r => setTimeout(r, 4000));
-        rec.stop();
-        stream.getTracks().forEach(t => t.stop());
-        const blob = await done;
+        let blob: Blob;
+        try {
+            const rec = new MediaRecorder(stream);
+            const chunks: BlobPart[] = [];
+            const done = new Promise<Blob>((resolve, reject) => {
+                rec.ondataavailable = e => {
+                    if (e.data && e.data.size > 0) chunks.push(e.data);
+                };
+                rec.onstop = () => resolve(new Blob(chunks, { type: rec.mimeType || 'audio/webm' }));
+                rec.onerror = () => reject(new Error('MediaRecorder error'));
+            });
+            rec.start();
+            await new Promise(r => setTimeout(r, 4000));
+            if (rec.state !== 'inactive') {
+                rec.stop();
+            }
+            blob = await done;
+        } finally {
+            stream.getTracks().forEach(t => t.stop());
+        }
         const buf = await blob.arrayBuffer();
         const b64 = bytesToBase64(buf);
         const out = await NarrateDesktopDemoRecording(botId, '', b64, blob.type || 'audio/webm') as { error?: string; text?: string };
@@ -169,6 +205,9 @@ export function DemoSkillPanel({ botId, labels }: Props) {
         setTimeline(tl);
         if (tl?.id) {
             void loadThumbs(tl.id, (tl.events || []).filter(e => e.kind === 'screenshot' && e.ref).map(e => e.ref as string));
+        } else {
+            thumbsRequestIdRef.current += 1;
+            setThumbs({});
         }
     });
 
@@ -237,7 +276,7 @@ export function DemoSkillPanel({ botId, labels }: Props) {
                         value={narration}
                         onChange={e => setNarration(e.target.value)}
                         placeholder={labels.narratePlaceholder}
-                        onKeyDown={e => { if (e.key === 'Enter') onNarrate(); }}
+                        onKeyDown={e => { if (e.key === 'Enter' && !busy) onNarrate(); }}
                     />
                     <button type="button" className="demo-skill__btn" disabled={busy} onClick={onNarrate}>{labels.narrate}</button>
                     <button type="button" className="demo-skill__btn" disabled={busy || !asrAvailable} onClick={onPushToTalk}>{labels.pushToTalk}</button>
@@ -249,7 +288,7 @@ export function DemoSkillPanel({ botId, labels }: Props) {
                     {shotRefs.length ? (
                         <div className="demo-skill__thumbs">
                             {shotRefs.map(ref => (
-                                <img key={ref} src={thumbs[ref]} alt={ref} title={ref} />
+                                thumbs[ref] ? <img key={ref} src={thumbs[ref]} alt={ref} title={ref} /> : null
                             ))}
                         </div>
                     ) : null}

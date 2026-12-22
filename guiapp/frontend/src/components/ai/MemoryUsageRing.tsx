@@ -4,6 +4,7 @@ import type { Theme } from "./aiAssistantPanelTheme";
 import { intlLocale, localizeText } from "../../i18n";
 import { Z } from "../ui/zIndex";
 import { getWailsAppModule } from "../../utils/wailsAppModule";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { tailText } from "../../i18n/mnTail"
 
@@ -205,8 +206,8 @@ export const MemoryUsageRing = memo(function MemoryUsageRing({ theme: t, themeMo
     useEffect(() => {
         mountedRef.current = true;
         void fetchStatus(true);
-        const interval = setInterval(() => {
-            if (!document.hidden) void fetchStatus(true);
+        const stopPolling = startVisibleInterval(() => {
+            void fetchStatus(true);
         }, 60_000);
         const onMemoryMutated = () => {
             if (mountedRef.current) void fetchStatus(true);
@@ -215,7 +216,7 @@ export const MemoryUsageRing = memo(function MemoryUsageRing({ theme: t, themeMo
         const unsubPipeline = EventsOn("memory:pipeline_completed", onMemoryMutated);
         return () => {
             mountedRef.current = false;
-            clearInterval(interval);
+            stopPolling();
             if (typeof unsubCompressed === "function") unsubCompressed();
             if (typeof unsubPipeline === "function") unsubPipeline();
         };
@@ -243,10 +244,19 @@ export const MemoryUsageRing = memo(function MemoryUsageRing({ theme: t, themeMo
         const host = hostRef.current;
         if (!host || typeof window === "undefined") return false;
         const rect = host.getBoundingClientRect();
-        setCardPos({
-            right: Math.max(8, window.innerWidth - rect.right),
-            bottom: Math.max(8, window.innerHeight - rect.top + 8),
-            maxHeight: Math.max(180, rect.top - 16),
+        const right = Math.max(8, window.innerWidth - rect.right);
+        const bottom = Math.max(8, window.innerHeight - rect.top + 8);
+        const maxHeight = Math.max(180, rect.top - 16);
+        setCardPos((prev) => {
+            if (
+                prev
+                && Math.abs(prev.right - right) < 0.5
+                && Math.abs(prev.bottom - bottom) < 0.5
+                && Math.abs(prev.maxHeight - maxHeight) < 0.5
+            ) {
+                return prev;
+            }
+            return { right, bottom, maxHeight };
         });
         return rect.width > 0 && rect.height > 0;
     }, []);

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { localizeText } from "./aiAssistantI18n";
 import { Z } from "../ui/zIndex";
@@ -154,6 +154,22 @@ export function FullControlConfirmDialog({ lang, onCancel, onConfirm, theme, the
     );
 }
 
+const MENU_ITEM_BASE_STYLE: CSSProperties = {
+    width: "100%",
+    minHeight: "28px",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    justifyContent: "center",
+    gap: "1px",
+    padding: "5px 7px",
+    border: "none",
+    borderRadius: 4,
+    fontSize: "12px",
+    textAlign: "left",
+    cursor: "pointer",
+};
+
 export const AssistantPermissionModeMenu = memo(function AssistantPermissionModeMenu({ active: panelActive = true, lang, mode, onChange, theme, themeMode, showWorkspaceOption = false, taskCommandAllowed = false }: AssistantPermissionModeMenuProps) {
     const [open, setOpen] = useState(false);
     const [confirmFullOpen, setConfirmFullOpen] = useState(false);
@@ -181,11 +197,19 @@ export const AssistantPermissionModeMenu = memo(function AssistantPermissionMode
             Math.max(viewportPadding, rect.right - menuWidth),
             Math.max(viewportPadding, window.innerWidth - menuWidth - viewportPadding),
         );
-        setMenuPosition({
-            left,
-            top: openUp ? rect.top - menuGap : rect.bottom + menuGap,
-            openUp,
-            maxHeight: Math.min(240, availableHeight),
+        const top = openUp ? rect.top - menuGap : rect.bottom + menuGap;
+        const maxHeight = Math.min(240, availableHeight);
+        setMenuPosition((prev) => {
+            if (
+                prev
+                && Math.abs(prev.left - left) < 0.5
+                && Math.abs(prev.top - top) < 0.5
+                && prev.openUp === openUp
+                && Math.abs(prev.maxHeight - maxHeight) < 0.5
+            ) {
+                return prev;
+            }
+            return { left, top, openUp, maxHeight };
         });
     }, []);
 
@@ -232,7 +256,7 @@ export const AssistantPermissionModeMenu = memo(function AssistantPermissionMode
         selected?.focus();
     }, [open]);
 
-    const options = [
+    const options = useMemo(() => [
         {
             value: "request" as const,
             icon: "shieldCheck" as const,
@@ -258,7 +282,7 @@ export const AssistantPermissionModeMenu = memo(function AssistantPermissionMode
                 ? localizeText(lang, "Skip path, high-risk, and call-confirmation prompts (persisted)", "跳过路径、高危命令与调用确认（全局持久）", "跳過路徑、高危命令與調用確認（全域持久）")
                 : localizeText(lang, "Skip path and high-risk prompts (persisted)", "跳过路径与高危确认（全局持久）", "跳過路徑與高危確認（全域持久）"),
         },
-    ];
+    ], [lang, showWorkspaceOption]);
     // If workspace mode is active but option is hidden, fall back to request label.
     const active = options.find((option) => option.value === mode)
         || (mode === "workspace"
@@ -272,9 +296,46 @@ export const AssistantPermissionModeMenu = memo(function AssistantPermissionMode
             ? (theme.headingColor || theme.btnColor || theme.text)
             : theme.textMuted;
 
+    const handleToggleMenu = useCallback(() => {
+        setMenuOpen(!open);
+    }, [open, setMenuOpen]);
+
+    const handleTriggerKeyDown = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>) => {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setMenuOpen(true);
+        }
+    }, [setMenuOpen]);
+
+    const handleMenuItemKeyDown = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>) => {
+        const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') || []);
+        const index = items.indexOf(event.currentTarget);
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+        } else if (event.key === "Home") {
+            event.preventDefault();
+            items[0]?.focus();
+        } else if (event.key === "End") {
+            event.preventDefault();
+            items.at(-1)?.focus();
+        }
+    }, []);
+
+    const handleCancelFull = useCallback(() => {
+        setConfirmFullOpen(false);
+        triggerRef.current?.focus();
+    }, []);
+
+    const handleConfirmFull = useCallback(() => {
+        setConfirmFullOpen(false);
+        onChange?.("full");
+        triggerRef.current?.focus();
+    }, [onChange]);
+
     return (
         <div className="apmm-root" ref={rootRef}>
-            <button ref={triggerRef} className="ai-permission-mode-trigger" type="button" aria-label={localizeText(lang, "Permission mode", "权限模式", "權限模式")} aria-controls={open ? menuId : undefined} aria-expanded={open} aria-haspopup="menu" data-testid="ai-permission-mode" data-permission-mode={mode} onClick={() => setMenuOpen(!open)} onKeyDown={(event) => { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setMenuOpen(true); } }} title={showWorkspaceOption
+            <button ref={triggerRef} className="ai-permission-mode-trigger" type="button" aria-label={localizeText(lang, "Permission mode", "权限模式", "權限模式")} aria-controls={open ? menuId : undefined} aria-expanded={open} aria-haspopup="menu" data-testid="ai-permission-mode" data-permission-mode={mode} onClick={handleToggleMenu} onKeyDown={handleTriggerKeyDown} title={showWorkspaceOption
                 ? localizeText(lang, "Permission: Ask / Workspace trust / Full control", "权限：请求授权 / 工作区信任 / 完全控制", "權限：請求授權 / 工作區信任 / 完全控制")
                 : localizeText(lang, "Permission mode", "权限模式", "權限模式")} style={{ height: COMPOSER_CONTROL_HEIGHT_PX, minHeight: COMPOSER_CONTROL_HEIGHT_PX, boxSizing: "border-box", display: "inline-flex", alignItems: "center", gap: "4px", padding: "0 7px", border: `1px solid ${theme.fieldBorder}`, borderRadius: 4, background: theme.fieldBg, color: triggerColor, fontSize: "11px", cursor: "pointer" }}>
                 <AssistantInputIcon name={active.icon} size={13} />
@@ -308,10 +369,10 @@ export const AssistantPermissionModeMenu = memo(function AssistantPermissionMode
                         }
                         setMenuOpen(false);
                         triggerRef.current?.focus();
-                    }} onKeyDown={(event) => { const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') || []); const index = items.indexOf(event.currentTarget); if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus(); } else if (event.key === "Home") { event.preventDefault(); items[0]?.focus(); } else if (event.key === "End") { event.preventDefault(); items.at(-1)?.focus(); } }} style={{ width: "100%", minHeight: "28px", display: "flex", flexDirection: "column", alignItems: "flex-start", justifyContent: "center", gap: "1px", padding: "5px 7px", border: "none", borderRadius: 4, background: selectedBg, color: selectedColor, fontSize: "12px", textAlign: "left", cursor: "pointer" }}><span className="apmm-item-label"><AssistantInputIcon name={option.icon} size={14} /><span>{option.label}</span></span>{showWorkspaceOption && <span className="apmm-item-hint">{option.hint}</span>}</button>;
+                    }} onKeyDown={handleMenuItemKeyDown} style={{ ...MENU_ITEM_BASE_STYLE, background: selectedBg, color: selectedColor }}><span className="apmm-item-label"><AssistantInputIcon name={option.icon} size={14} /><span>{option.label}</span></span>{showWorkspaceOption && <span className="apmm-item-hint">{option.hint}</span>}</button>;
                 })}
             </div>, document.body)}
-            {confirmFullOpen && typeof document !== "undefined" && <FullControlConfirmDialog lang={lang} theme={theme} themeMode={themeMode} showWorkspaceOption={showWorkspaceOption} onCancel={() => { setConfirmFullOpen(false); triggerRef.current?.focus(); }} onConfirm={() => { setConfirmFullOpen(false); onChange?.("full"); triggerRef.current?.focus(); }} />}
+            {confirmFullOpen && typeof document !== "undefined" && <FullControlConfirmDialog lang={lang} theme={theme} themeMode={themeMode} showWorkspaceOption={showWorkspaceOption} onCancel={handleCancelFull} onConfirm={handleConfirmFull} />}
         </div>
     );
 });

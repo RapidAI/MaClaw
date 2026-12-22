@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Z } from "../ui/zIndex";
 import { SIDEBAR_NAV_RAIL_WIDTH } from './sidebarLayout';
 
@@ -26,9 +26,13 @@ interface SystemPopupMenuProps {
     activeId?: string;
 }
 
-export function SystemPopupMenu({ items, onSelect, onClose, returnFocus, ariaLabel = 'System menu', anchorTop, excludeTriggerSelector, menuId = 'system-popup-menu', testIdPrefix = 'system-menu', activeId }: SystemPopupMenuProps) {
+export const SystemPopupMenu = memo(function SystemPopupMenu({ items, onSelect, onClose, returnFocus, ariaLabel = 'System menu', anchorTop, excludeTriggerSelector, menuId = 'system-popup-menu', testIdPrefix = 'system-menu', activeId }: SystemPopupMenuProps) {
     const menuRef = useRef<HTMLDivElement>(null);
     const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
+    const returnFocusRef = useRef(returnFocus);
+    returnFocusRef.current = returnFocus;
     // Compact breakpoints shrink the rail below SIDEBAR_NAV_RAIL_WIDTH with
     // !important. A fixed 112px left then floats clear of the rail, and a
     // percentage left is the viewport because the menu is position:fixed.
@@ -50,13 +54,9 @@ export function SystemPopupMenu({ items, onSelect, onClose, returnFocus, ariaLab
         return () => observer.disconnect();
     }, []);
 
-    const restoreFocus = () => {
-        const target = returnFocus?.();
-        if (!target) return;
-        window.requestAnimationFrame(() => target.focus());
-    };
-
     useEffect(() => {
+        const triggerSelector = '[data-testid="system-menu-trigger"], .mc-legacy-rail-footer .left-nav-item[role="button"]'
+            + (excludeTriggerSelector ? `, ${excludeTriggerSelector}` : '');
         const handleClickOutside = (e: MouseEvent) => {
             if (!menuRef.current || menuRef.current.contains(e.target as Node)) return;
             // The rail trigger owns the open/close toggle.  Treating its
@@ -65,17 +65,16 @@ export function SystemPopupMenu({ items, onSelect, onClose, returnFocus, ariaLab
             // state back open.  The static preview already excludes both
             // production trigger variants, so keep the event chain identical.
             const target = e.target as Element | null;
-            const triggerSelector = '[data-testid="system-menu-trigger"], .mc-legacy-rail-footer .left-nav-item[role="button"]'
-                + (excludeTriggerSelector ? `, ${excludeTriggerSelector}` : '');
             if (target?.closest(triggerSelector)) return;
-            onClose();
+            onCloseRef.current();
         };
         const handleEscape = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
                 e.preventDefault();
                 e.stopImmediatePropagation();
-                onClose();
-                restoreFocus();
+                onCloseRef.current();
+                const target = returnFocusRef.current?.();
+                if (target) window.requestAnimationFrame(() => target.focus());
             }
         };
         // Delay click listener to avoid immediate close from the same click that opened the menu
@@ -86,10 +85,24 @@ export function SystemPopupMenu({ items, onSelect, onClose, returnFocus, ariaLab
             document.removeEventListener('mousedown', handleClickOutside);
             document.removeEventListener('keydown', handleEscape);
         };
-    }, [onClose, excludeTriggerSelector]);
+    }, [excludeTriggerSelector]);
 
-    const visibleItems = items.filter(item => item.visible);
-    const initialFocusIndex = Math.max(0, visibleItems.findIndex(item => item.id === activeId));
+    const visibleItems = useMemo(() => items.filter(item => item.visible), [items]);
+    itemRefs.current.length = visibleItems.length;
+    const initialFocusIndex = useMemo(
+        () => Math.max(0, visibleItems.findIndex(item => item.id === activeId)),
+        [visibleItems, activeId],
+    );
+    const menuStyle = useMemo<CSSProperties>(() => ({
+        // Fixed, not absolute: the menus must escape the nav rail's
+        // scroll container. The rail's overflow-x hidden would clip an
+        // absolutely positioned menu that starts at the rail's right
+        // edge, and a scrolled rail would drag the menu with it.
+        position: 'fixed',
+        left: `${railRight ?? SIDEBAR_NAV_RAIL_WIDTH}px`,
+        ...(anchorTop != null ? { top: `${anchorTop}px`, transform: 'translateY(-50%)' } : { bottom: '8px' }),
+        zIndex: Z.overlay,
+    }), [railRight, anchorTop]);
 
     return (
         <div
@@ -100,16 +113,7 @@ export function SystemPopupMenu({ items, onSelect, onClose, returnFocus, ariaLab
             role="menu"
             aria-label={ariaLabel}
             aria-orientation="horizontal"
-            style={{
-                // Fixed, not absolute: the menus must escape the nav rail's
-                // scroll container. The rail's overflow-x hidden would clip an
-                // absolutely positioned menu that starts at the rail's right
-                // edge, and a scrolled rail would drag the menu with it.
-                position: 'fixed',
-                left: `${railRight ?? SIDEBAR_NAV_RAIL_WIDTH}px`,
-                ...(anchorTop != null ? { top: `${anchorTop}px`, transform: 'translateY(-50%)' } : { bottom: '8px' }),
-                zIndex: Z.overlay,
-            }}
+            style={menuStyle}
         >
             {visibleItems.map((item, index) => {
                 const current = activeId === item.id;
@@ -161,4 +165,4 @@ export function SystemPopupMenu({ items, onSelect, onClose, returnFocus, ariaLab
             })}
         </div>
     );
-}
+});

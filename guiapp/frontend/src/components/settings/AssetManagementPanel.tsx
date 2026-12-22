@@ -17,13 +17,21 @@ const transactionsPageSize = 100;
 
 const text = (lang: string, en: string, zhHans: string, zhHant?: string) => localizeText(lang, en, zhHans, zhHant || zhHans);
 
+const ASSET_DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 const formatDate = (value: string | undefined, lang: string) => {
     if (!value) return '–';
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
-    return new Intl.DateTimeFormat(intlLocale(lang), {
-        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    }).format(date);
+    const locale = intlLocale(lang);
+    let formatter = ASSET_DATE_FORMATTERS.get(locale);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, {
+            year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+        });
+        ASSET_DATE_FORMATTERS.set(locale, formatter);
+    }
+    return formatter.format(date);
 };
 
 const isTopUp = (transaction: CreditTransaction) => transaction.type === 'topup';

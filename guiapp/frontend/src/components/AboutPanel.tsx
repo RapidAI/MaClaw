@@ -11,6 +11,7 @@ import { SystemDoctorDialog } from './SystemDoctorDialog';
 import { SecurityEventsDialog } from './SecurityEventsDialog';
 import { IconBolt, IconBranch, IconClipboard, IconCross, IconDocument, IconLightbulb, IconLock, IconMessage, IconRankBadge, IconRocket, IconUsers } from './ai/WorkbenchIcons';
 import { brandLineParts, formatBrandLine, localizedBrandContact, localizedBrandSlogan } from '../utils/brandProductLine';
+import { startVisibleInterval } from '../utils/visibleInterval';
 
 type BrandInfo = {
     id: string;
@@ -502,10 +503,9 @@ export function AboutPanel({
 
     useEffect(() => {
         if (!hasRegisteredMachine) return;
-        const interval = window.setInterval(() => {
+        return startVisibleInterval(() => {
             fetchRankingRef.current();
         }, HUB_RANKING_REFRESH_INTERVAL_MS);
-        return () => window.clearInterval(interval);
     }, [hasRegisteredMachine]);
 
     // Refresh ranking when token usage changes — throttled (60s min interval)

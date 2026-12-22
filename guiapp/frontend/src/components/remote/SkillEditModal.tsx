@@ -64,7 +64,7 @@ export function SkillEditModal({
                 backdropMouseDownRef.current = e.target === e.currentTarget;
             }}
             onClick={(e) => {
-                if (backdropMouseDownRef.current && e.target === e.currentTarget) {
+                if (!busy && backdropMouseDownRef.current && e.target === e.currentTarget) {
                     onClose();
                 }
                 backdropMouseDownRef.current = false;
@@ -73,7 +73,7 @@ export function SkillEditModal({
             <div className="modal-content sk-modal sk-modal--sm" onClick={(e) => e.stopPropagation()}>
                 <div className="modal-header">
                     <h3 className="sk-modal__header-title">{title}</h3>
-                    <button type="button" className="btn-close sk-modal__close" onClick={onClose} aria-label={localizeText("Close", "关闭", "關閉")}>
+                    <button type="button" className="btn-close sk-modal__close" onClick={onClose} disabled={busy} aria-label={localizeText("Close", "关闭", "關閉")}>
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                             <path d="M18 6 6 18" />
                             <path d="m6 6 12 12" />

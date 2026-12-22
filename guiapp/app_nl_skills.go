@@ -287,6 +287,7 @@ type SkillExecutor struct {
 	app         *App
 	mcpRegistry *MCPRegistry
 	manager     *RemoteSessionManager
+	sshInitMu   sync.Mutex
 	sshMgr      *remote.SSHSessionManager
 	bgTaskMgr   *remote.SSHBackgroundTaskManager
 	// mu is retained for backward-compatible test hooks that probe whether
@@ -393,14 +394,15 @@ func (e *SkillExecutor) loadSkillsReadOnly() []corelib.NLSkillEntry {
 		skillsSnap = snap
 		nlSkills = *snap
 	}
-	if p := e.app.PeekConfig(); p != nil {
+	p := e.app.PeekConfig()
+	if p != nil {
 		externalDirs = p.ExternalSkillDirs
 		if nlSkills == nil {
 			// Legacy snap that still embeds skills.
 			nlSkills = p.NLSkills
 		}
 	}
-	if nlSkills == nil && e.app.PeekConfig() == nil {
+	if nlSkills == nil && p == nil {
 		cfg, err := e.app.LoadConfig()
 		if err != nil {
 			return nil
@@ -435,8 +437,8 @@ func (e *SkillExecutor) loadSkillsReadOnly() []corelib.NLSkillEntry {
 	knownByDir := make(map[string]int, len(skills))
 	knownByName := make(map[string]int, len(skills))
 	for i, s := range skills {
-		if s.SkillDir != "" {
-			knownByDir[skillDirIdentityKey(s.SkillDir)] = i
+		if dirKey := skillDirIdentityKey(s.SkillDir); dirKey != "" {
+			knownByDir[dirKey] = i
 		}
 		if nameKey := skillNameIdentityKey(s.Name); nameKey != "" {
 			knownByName[nameKey] = i
@@ -448,8 +450,8 @@ func (e *SkillExecutor) loadSkillsReadOnly() []corelib.NLSkillEntry {
 		// Primary: match by directory path (stable identity).
 		// Fallback: match by Name (backward compat for config entries without SkillDir).
 		idx := -1
-		if fs.SkillDir != "" {
-			if i, ok := knownByDir[skillDirIdentityKey(fs.SkillDir)]; ok {
+		if dirKey := skillDirIdentityKey(fs.SkillDir); dirKey != "" {
+			if i, ok := knownByDir[dirKey]; ok {
 				idx = i
 			}
 		}
@@ -532,8 +534,8 @@ func (e *SkillExecutor) loadSkillsReadOnly() []corelib.NLSkillEntry {
 		skills = append(skills, fs)
 		// Update both indexes for dedup of subsequent file skills.
 		newIdx := len(skills) - 1
-		if fs.SkillDir != "" {
-			knownByDir[skillDirIdentityKey(fs.SkillDir)] = newIdx
+		if dirKey := skillDirIdentityKey(fs.SkillDir); dirKey != "" {
+			knownByDir[dirKey] = newIdx
 		}
 		if nameKey := skillNameIdentityKey(fs.Name); nameKey != "" {
 			knownByName[nameKey] = newIdx
@@ -610,16 +612,26 @@ func (e *SkillExecutor) suspendStatusOverlayPersistence() {
 	if e == nil {
 		return
 	}
-	e.drainStatusOverlayPersistence()
+	// Mark suspended under statusOverlayPersistMu before draining so no new
+	// async overlay goroutine can slip in between Wait() and Add(1).
+	e.statusOverlayPersistMu.Lock()
 	e.statusOverlayPersistSuspended.Add(1)
+	e.statusOverlayPersistMu.Unlock()
+	e.drainStatusOverlayPersistence()
 }
 
 func (e *SkillExecutor) resumeStatusOverlayPersistence() {
 	if e == nil {
 		return
 	}
-	if e.statusOverlayPersistSuspended.Load() > 0 {
-		e.statusOverlayPersistSuspended.Add(-1)
+	for {
+		cur := e.statusOverlayPersistSuspended.Load()
+		if cur <= 0 {
+			return
+		}
+		if e.statusOverlayPersistSuspended.CompareAndSwap(cur, cur-1) {
+			return
+		}
 	}
 }
 
@@ -769,7 +781,11 @@ func reconcileAgentGuidedWorkflowEntry(entry *corelib.NLSkillEntry) bool {
 }
 
 func skillDirIdentityKey(dir string) string {
-	key := filepath.Clean(strings.TrimSpace(dir))
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return ""
+	}
+	key := filepath.Clean(trimmed)
 	if runtime.GOOS == "windows" {
 		key = strings.ToLower(key)
 	}
@@ -817,6 +833,9 @@ func (e *SkillExecutor) clearSkillListCache() {
 }
 
 func (e *SkillExecutor) invalidateSkillCache() {
+	if e == nil {
+		return
+	}
 	e.clearSkillListCache()
 
 	// Also invalidate the CachedSkillScanner so the next Route() call
@@ -830,7 +849,7 @@ func (e *SkillExecutor) invalidateSkillCache() {
 // when available. If the app-level scanner is still warming up, it returns no
 // file skills and ready=false instead of starting a duplicate foreground scan.
 func (e *SkillExecutor) scanFileSkills(externalDirs []string) ([]corelib.NLSkillEntry, bool) {
-	if e.app != nil && e.app.cachedSkillScanner != nil {
+	if e != nil && e.app != nil && e.app.cachedSkillScanner != nil {
 		cached := e.app.cachedSkillScanner.Get()
 		if cached != nil {
 			// cached is non-nil: scan completed (may be empty slice if no skills found).
@@ -886,6 +905,10 @@ func skillDirIdentityKeys(dirs []string) []string {
 func cloneSkillEntries(in []corelib.NLSkillEntry) []corelib.NLSkillEntry {
 	out := append([]corelib.NLSkillEntry(nil), in...)
 	for i := range out {
+		if out[i].Capability != nil {
+			capCopy := *out[i].Capability
+			out[i].Capability = &capCopy
+		}
 		out[i].Triggers = cloneStringSlice(out[i].Triggers)
 		out[i].Steps = cloneSkillSteps(out[i].Steps)
 		out[i].Operations = cloneSkillOperations(out[i].Operations)
@@ -1169,8 +1192,8 @@ func (e *SkillExecutor) persistSkillStatusOverlays(skills []corelib.NLSkillEntry
 		if k := skillNameIdentityKey(s.Name); k != "" {
 			byName[k] = s
 		}
-		if s.SkillDir != "" {
-			byDir[skillDirIdentityKey(s.SkillDir)] = s
+		if dirKey := skillDirIdentityKey(s.SkillDir); dirKey != "" {
+			byDir[dirKey] = s
 		}
 	}
 	if err := e.app.PatchConfig(func(cfg *corelib.AppConfig) {
@@ -1178,8 +1201,10 @@ func (e *SkillExecutor) persistSkillStatusOverlays(skills []corelib.NLSkillEntry
 		for i := range cfg.NLSkills {
 			cur := &cfg.NLSkills[i]
 			src, ok := byName[skillNameIdentityKey(cur.Name)]
-			if !ok && cur.SkillDir != "" {
-				src, ok = byDir[skillDirIdentityKey(cur.SkillDir)]
+			if !ok {
+				if dirKey := skillDirIdentityKey(cur.SkillDir); dirKey != "" {
+					src, ok = byDir[dirKey]
+				}
 			}
 			if !ok {
 				continue
@@ -1207,11 +1232,21 @@ func (e *SkillExecutor) persistSkillStatusOverlays(skills []corelib.NLSkillEntry
 				(agentWorkflowReenabled && strings.TrimSpace(cur.LastError) == agentGuidedWorkflowRunnerNote) {
 				cur.LastError = src.LastError
 			}
-			cur.UsageCount = src.UsageCount
-			cur.SuccessCount = src.SuccessCount
-			cur.FailureCount = src.FailureCount
-			cur.WorkaroundCount = src.WorkaroundCount
-			cur.LastUsedAt = src.LastUsedAt
+			if src.UsageCount > cur.UsageCount {
+				cur.UsageCount = src.UsageCount
+			}
+			if src.SuccessCount > cur.SuccessCount {
+				cur.SuccessCount = src.SuccessCount
+			}
+			if src.FailureCount > cur.FailureCount {
+				cur.FailureCount = src.FailureCount
+			}
+			if src.WorkaroundCount > cur.WorkaroundCount {
+				cur.WorkaroundCount = src.WorkaroundCount
+			}
+			if src.LastUsedAt > cur.LastUsedAt {
+				cur.LastUsedAt = src.LastUsedAt
+			}
 			if cur.SkillDir == "" && src.SkillDir != "" {
 				cur.SkillDir = src.SkillDir
 			}
@@ -1493,22 +1528,32 @@ func (a *App) skillScanRootsWithExternal(externalDirs []string) []string {
 	if home, err := os.UserHomeDir(); err == nil {
 		roots = append(roots, filepath.Join(home, ".agents", "skills"))
 	}
-	seen := make(map[string]bool, len(roots))
+	seen := make(map[string]bool, len(roots)+len(externalDirs))
 	filtered := roots[:0]
 	for _, root := range roots {
-		cleaned := filepath.Clean(strings.TrimSpace(root))
-		if cleaned == "." || seen[cleaned] {
+		trimmed := strings.TrimSpace(root)
+		if trimmed == "" {
 			continue
 		}
-		seen[cleaned] = true
+		cleaned := filepath.Clean(trimmed)
+		key := skillDirIdentityKey(cleaned)
+		if cleaned == "." || key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
 		filtered = append(filtered, cleaned)
 	}
 	for _, dir := range externalDirs {
-		cleaned := filepath.Clean(strings.TrimSpace(dir))
-		if cleaned == "." || seen[cleaned] {
+		trimmed := strings.TrimSpace(dir)
+		if trimmed == "" {
 			continue
 		}
-		seen[cleaned] = true
+		cleaned := filepath.Clean(trimmed)
+		key := skillDirIdentityKey(cleaned)
+		if cleaned == "." || key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
 		filtered = append(filtered, cleaned)
 	}
 	return filtered
@@ -1519,9 +1564,13 @@ func scanSkillRoots(roots []string) []corelib.NLSkillEntry {
 	var result []corelib.NLSkillEntry
 	for _, root := range roots {
 		for _, s := range skill.ScanSkillDir(root) {
-			if !seen[s.Name] {
+			key := skillNameIdentityKey(s.Name)
+			if key == "" {
+				key = s.Name
+			}
+			if !seen[key] {
 				result = append(result, s)
-				seen[s.Name] = true
+				seen[key] = true
 			}
 		}
 	}
@@ -1559,12 +1608,13 @@ func (e *SkillExecutor) Update(entry corelib.NLSkillEntry) error {
 
 	skills := e.loadSkills()
 	for i, s := range skills {
-		if s.Name == entry.Name {
+		if s.Name == name {
+			entry.Name = name
 			if entry.Status == "" {
 				entry.Status = s.Status
 			}
 			if isShellBrowserAutomationSkillEntry(entry) {
-				return browserAutomationSkillRejectedError(entry.Name)
+				return browserAutomationSkillRejectedError(name)
 			}
 			reconcileAgentGuidedWorkflowEntry(&entry)
 			skills[i].Description = entry.Description
@@ -1588,7 +1638,7 @@ func (e *SkillExecutor) Update(entry corelib.NLSkillEntry) error {
 			return e.saveSkills(skills)
 		}
 	}
-	return fmt.Errorf("skill %q not found", entry.Name)
+	return fmt.Errorf("skill %q not found", name)
 }
 
 // UpdateLearnedSource upserts a thin self-learned config overlay (learned/crafted)
@@ -1665,16 +1715,22 @@ func (e *SkillExecutor) UpdateLearnedSource(entry corelib.NLSkillEntry) error {
 		overlay.Status = strings.TrimSpace(entry.Status)
 	}
 	if idx >= 0 {
-		// Preserve runtime stats / non-active status overlays already in config.
+		// Preserve runtime stats / verification evidence / non-active status overlays already in config.
 		overlay.UsageCount = skills[idx].UsageCount
 		overlay.SuccessCount = skills[idx].SuccessCount
 		overlay.FailureCount = skills[idx].FailureCount
 		overlay.WorkaroundCount = skills[idx].WorkaroundCount
+		overlay.RederivedCount = skills[idx].RederivedCount
+		overlay.LastRederivedAt = skills[idx].LastRederivedAt
 		overlay.LastUsedAt = skills[idx].LastUsedAt
 		overlay.LastError = skills[idx].LastError
 		overlay.RepairAttemptCount = skills[idx].RepairAttemptCount
 		overlay.LastRepairAt = skills[idx].LastRepairAt
 		overlay.RepairHistory = append([]corelib.SkillRepairRecord(nil), skills[idx].RepairHistory...)
+		overlay.VerifiedAt = skills[idx].VerifiedAt
+		overlay.VerificationRunID = skills[idx].VerificationRunID
+		overlay.VerificationDigest = skills[idx].VerificationDigest
+		overlay.VerificationGateStatus = skills[idx].VerificationGateStatus
 		if overlay.Status == "" && fileSkillStatusIsOverlay(skills[idx].Status) {
 			overlay.Status = skills[idx].Status
 		}
@@ -1770,6 +1826,7 @@ func (e *SkillExecutor) UpdateVerification(name, status, runID, digest, gateStat
 		}
 	}
 	e.skillListMutateMu.Lock()
+	defer e.skillListMutateMu.Unlock()
 	skills := e.loadSkills()
 	idx := -1
 	for i := range skills {
@@ -1908,6 +1965,7 @@ func (e *SkillExecutor) deleteConfigOnly(name string) (corelib.NLSkillEntry, err
 		return corelib.NLSkillEntry{}, fmt.Errorf("skill executor not initialized")
 	}
 	e.skillListMutateMu.Lock()
+	defer e.skillListMutateMu.Unlock()
 	skills := e.loadSkills()
 	idx := -1
 	for i, s := range skills {
@@ -2013,6 +2071,9 @@ func (e *SkillExecutor) renameConfigOnly(oldName, newName string) (corelib.NLSki
 // Errors are silently ignored so that config deletion is never blocked
 // by a disk cleanup failure.
 func (e *SkillExecutor) removeSkillDirs(name string) {
+	if e == nil || e.app == nil {
+		return
+	}
 	cfg, _ := e.app.LoadConfig()
 	for _, root := range skill.SkillScanRootsWithExternal(cfg.ExternalSkillDirs) {
 		for _, s := range skill.ScanSkillDirAll(root) {
@@ -2229,6 +2290,7 @@ func (e *SkillExecutor) List() []NLSkillDefinition {
 			ExecutionClass:         classifySkillExecutionClass(s),
 			HubSkillID:             s.HubSkillID,
 			HubVersion:             s.HubVersion,
+			Capability:             s.Capability,
 			TrustLevel:             s.TrustLevel,
 			Type:                   s.Type,
 			Content:                s.Content,
@@ -2313,8 +2375,14 @@ func inspectMaclawAppSkillMetadata(skillDir string) (bool, int, string) {
 	}
 	if entry := readMaclawAppEntryFromSkillYAML(skillDir); entry != "" {
 		count := 0
-		if hasValidMaclawAppFile(filepath.Join(skillDir, entry)) {
-			count = 1
+		if !filepath.IsAbs(entry) {
+			cleanSkillDir := filepath.Clean(skillDir)
+			candidate := filepath.Clean(filepath.Join(cleanSkillDir, entry))
+			if rel, err := filepath.Rel(cleanSkillDir, candidate); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				if hasValidMaclawAppFile(candidate) {
+					count = 1
+				}
+			}
 		}
 		return true, count, entry
 	}
@@ -2478,8 +2546,8 @@ func (e *SkillExecutor) executeSkillStepsDetailed(entry *corelib.NLSkillEntry, r
 	extraEnv := e.skillExecutionExtraEnv(runArgs)
 
 	preparedEntry := *entry
-	preparedEntry.Steps = append([]corelib.NLSkillStep(nil), entry.Steps...)
-	preparedEntry.Params = append([]corelib.NLSkillParam(nil), entry.Params...)
+	preparedEntry.Steps = cloneSkillSteps(entry.Steps)
+	preparedEntry.Params = cloneSkillParams(entry.Params)
 	skill.NormalizeSkillForRunner(&preparedEntry)
 	if skill.IsKnowledgeSkillType(preparedEntry.Type) || skill.IsInstructionOnlySkillType(preparedEntry.Type) {
 		return skillExecutionResult{Captured: cloneStringMapGUI(vars), Err: fmt.Errorf("%s", skill.FormatNoExecutableStepsMessage(preparedEntry.Name, &preparedEntry, skill.RunnerBackendGUI))}
@@ -2534,7 +2602,7 @@ func (e *SkillExecutor) executeSkillStepsDetailed(entry *corelib.NLSkillEntry, r
 		needsProxy, preparedEntry.RequiredEnv, truncateEnvForLog(os.Getenv("OPENAI_API_KEY")))
 	if needsProxy {
 		var proxyCfg corelib.OpenAIProxyConfig
-		if e.app != nil {
+		if e != nil && e.app != nil {
 			proxyCfg = e.app.skillOpenAIProxyConfig(true)
 		}
 		if err := corelib.ValidateOpenAIProxyUpstreamConfig(proxyCfg); err != nil {
@@ -2580,7 +2648,11 @@ func (e *SkillExecutor) executeSkillStepsDetailed(entry *corelib.NLSkillEntry, r
 		stepCopy := step
 		stepCopyAction := classifySkillStepAction(stepCopy.Action)
 		if stepCopyAction == skillStepActionSendInput || stepCopyAction == skillStepActionSendAndObserve {
-			resolvedSessionID := resolveSkillStepSessionID(stepCopy, lastSessionID, e.manager)
+			var mgr *RemoteSessionManager
+			if e != nil {
+				mgr = e.manager
+			}
+			resolvedSessionID := resolveSkillStepSessionID(stepCopy, lastSessionID, mgr)
 			if resolvedSessionID != "" {
 				if stepCopy.Params == nil {
 					stepCopy.Params = map[string]interface{}{}
@@ -2792,11 +2864,16 @@ func (e *SkillExecutor) ExecuteWithArgs(name string, runArgs map[string]interfac
 // alias match it already used to find the skill, while a stable-identity run
 // must not credit a concurrent replacement that merely kept the name.
 func (e *SkillExecutor) recordSkillExecution(matches func(corelib.NLSkillEntry) bool, output string, execErr error) {
+	if e == nil || matches == nil {
+		return
+	}
 	// Usage counters are persisted config state, not an in-memory-only metric.
 	// Serialize them with installs/deletes and fail closed when the durable
 	// compensation queue is unavailable; otherwise a post-run callback could
 	// rewrite config while a failed transaction is still awaiting recovery.
 	if e.app != nil {
+		e.suspendStatusOverlayPersistence()
+		defer e.resumeStatusOverlayPersistence()
 		e.app.installMutex.Lock()
 		defer e.app.installMutex.Unlock()
 		if err := skill.CheckEvolutionCompensationQueue(); err != nil {
@@ -2987,6 +3064,8 @@ func (e *SkillExecutor) executeBoundSkill(stableID, name, version, contentDigest
 	// replacement must never receive the previous binding's usage or error
 	// statistics merely because it retained a name/alias.
 	if e.app != nil {
+		e.suspendStatusOverlayPersistence()
+		defer e.resumeStatusOverlayPersistence()
 		e.app.installMutex.Lock()
 		if err := ensureSkillEvolutionMutationAdmission(e.app, name); err != nil {
 			e.app.installMutex.Unlock()
@@ -3038,11 +3117,7 @@ func cloneSemanticSkillArguments(arguments map[string]interface{}) map[string]in
 	if len(arguments) == 0 {
 		return map[string]interface{}{}
 	}
-	cloned := make(map[string]interface{}, len(arguments))
-	for key, value := range arguments {
-		cloned[key] = value
-	}
-	return cloned
+	return cloneInterfaceMap(arguments)
 }
 
 type namedSkillExecutionResult struct {
@@ -3098,6 +3173,9 @@ func (e *SkillExecutor) resolveActiveSkillByName(name string) (*corelib.NLSkillE
 // resolved by display name pass the query, so the message still quotes what
 // the caller asked for.
 func (e *SkillExecutor) executeSkillEntryDetailed(target *corelib.NLSkillEntry, rejectedAs string, runArgs map[string]interface{}) namedSkillExecutionResult {
+	if target == nil {
+		return namedSkillExecutionResult{skillExecutionResult: skillExecutionResult{Err: fmt.Errorf("skill entry is nil")}}
+	}
 	// Agent-guided project workflows are instructions for an interactive AI
 	// assistant, never a generic executable skill. This protects all callers
 	// of ExecuteWithArgs (including pipeline sub-skill execution) in addition
@@ -3184,6 +3262,12 @@ type skillExecutorPipelineExecutor struct {
 }
 
 func (e skillExecutorPipelineExecutor) RunSubSkill(ctx context.Context, skillName string, params map[string]string) (map[string]string, string, error) {
+	if e.exec == nil {
+		return nil, "", fmt.Errorf("skill executor not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
@@ -3209,6 +3293,12 @@ func (e skillExecutorPipelineExecutor) RunSubSkill(ctx context.Context, skillNam
 }
 
 func (e *SkillExecutor) RunSubSkill(ctx context.Context, skillName string, params map[string]string) (map[string]string, string, error) {
+	if e == nil {
+		return nil, "", fmt.Errorf("skill executor not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
@@ -3235,6 +3325,9 @@ func (e *SkillExecutor) RunSubSkill(ctx context.Context, skillName string, param
 
 // executeStep runs a single skill step.
 func (e *SkillExecutor) executeStep(step corelib.NLSkillStep, skillDescription string) (string, error) {
+	if e == nil {
+		return "", fmt.Errorf("skill executor not initialized")
+	}
 	kind := classifySkillStepAction(step.Action)
 	switch kind {
 	case skillStepActionCreateSession:
@@ -3250,6 +3343,9 @@ func (e *SkillExecutor) executeStep(step corelib.NLSkillStep, skillDescription s
 		return "", fmt.Errorf("external coding-session control steps are disabled; coding tasks must run through CodingSubAgent")
 
 	case skillStepActionCallMCPTool:
+		if e.app == nil {
+			return "", fmt.Errorf("app not initialized")
+		}
 		serverRef, _ := step.Params["server_id"].(string)
 		toolName, _ := step.Params["tool_name"].(string)
 		if isDisabledExternalCodingSessionTool(toolName) {
@@ -3306,14 +3402,24 @@ func (e *SkillExecutor) executeStep(step corelib.NLSkillStep, skillDescription s
 	}
 }
 
-func (e *SkillExecutor) ensureSSHManager() *remote.SSHSessionManager {
+func (e *SkillExecutor) ensureSSHManagers() (*remote.SSHSessionManager, *remote.SSHBackgroundTaskManager) {
+	if e == nil {
+		return nil, nil
+	}
+	e.sshInitMu.Lock()
+	defer e.sshInitMu.Unlock()
 	if e.sshMgr == nil {
 		e.sshMgr = remote.NewSSHSessionManager(nil)
 	}
 	if e.bgTaskMgr == nil {
 		e.bgTaskMgr = remote.NewSSHBackgroundTaskManager(e.sshMgr)
 	}
-	return e.sshMgr
+	return e.sshMgr, e.bgTaskMgr
+}
+
+func (e *SkillExecutor) ensureSSHManager() *remote.SSHSessionManager {
+	sshMgr, _ := e.ensureSSHManagers()
+	return sshMgr
 }
 
 // sshToolDeps builds the shared-core dependency set for skill-runner SSH
@@ -3322,13 +3428,14 @@ func (e *SkillExecutor) ensureSSHManager() *remote.SSHSessionManager {
 // wires its owner scope and panel refresh events.
 func (e *SkillExecutor) sshToolDeps(ownerID string) sshtool.SSHToolDeps {
 	refresh := func() {
-		if e.app != nil {
+		if e != nil && e.app != nil {
 			e.app.emitEvent("background-loops-changed")
 		}
 	}
+	sshMgr, bgTaskMgr := e.ensureSSHManagers()
 	return sshtool.SSHToolDeps{
-		Manager:       e.ensureSSHManager(),
-		BGTaskMgr:     e.bgTaskMgr,
+		Manager:       sshMgr,
+		BGTaskMgr:     bgTaskMgr,
 		PolicyOwnerID: ownerID,
 		OnBackgroundTaskSubmitted: func(taskID, owner string) {
 			refresh()
@@ -3549,6 +3656,9 @@ const staleSkillAppInputFileAge = 24 * time.Hour
 
 // StageSkillAppInputFile stores an uploaded app input file in MaClaw temp storage.
 func (a *App) StageSkillAppInputFile(fileName, mimeType string, lastModified int64, contentBase64 string) (*SkillAppInputFileRef, error) {
+	if a == nil {
+		return nil, fmt.Errorf("app not initialized")
+	}
 	name := sanitizeSkillAppInputFileName(fileName)
 	if name == "" {
 		return nil, fmt.Errorf("file name is required")
@@ -3576,6 +3686,7 @@ func (a *App) StageSkillAppInputFile(fileName, mimeType string, lastModified int
 	}
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("write app input file: %w", err)
 	}
 	return &SkillAppInputFileRef{
@@ -3641,7 +3752,7 @@ func (a *App) cleanupStagedSkillAppInputFilesFromRunArgs(runArgs map[string]inte
 			continue
 		}
 		rel, err := filepath.Rel(root, cleanPath)
-		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || (filepath.IsAbs(rel) && strings.HasPrefix(rel, "..")) {
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 			failures = append(failures, fmt.Sprintf("refused to cleanup staged app input outside temp dir: %s", cleanPath))
 			continue
 		}
@@ -3811,11 +3922,11 @@ func skillAppOutputModeFromRunArgs(runArgs map[string]interface{}) string {
 func synthesizeSkillAppOutputPath(inputPath, outputFormat string) string {
 	inputPath = strings.TrimSpace(inputPath)
 	outputFormat = strings.TrimSpace(strings.ToLower(outputFormat))
-	if inputPath == "" || outputFormat == "" {
-		return ""
-	}
 	// Normalize format to a file extension (no leading dot)
 	outputFormat = strings.TrimPrefix(outputFormat, ".")
+	if inputPath == "" || outputFormat == "" || strings.ContainsAny(outputFormat, "/\\:\x00") || strings.Contains(outputFormat, "..") {
+		return ""
+	}
 
 	dir := filepath.Dir(inputPath)
 	base := strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath))
@@ -3980,6 +4091,8 @@ func (a *App) SaveMaclawAppDefinitionForSkill(skillName string, appJSON string) 
 	// the problem shows up at create/edit time instead of at review or run time.
 	dependencyWarnings := a.maclawAppDependencyWarningsForDoc(doc)
 	appDefinitionFile := maclawAppDefinitionFileFromDoc(doc)
+	maclawAppRunEvidenceManifestMu.Lock()
+	defer maclawAppRunEvidenceManifestMu.Unlock()
 	if appDefinitionFile == "maclaw.apps.json" {
 		data, err := writeMaclawAppsManifestEntry(cleanDir, doc, skillName)
 		if err != nil {
@@ -4293,7 +4406,7 @@ func maclawAppRunEvidenceAlreadyProvesDefinition(existing any, incoming map[stri
 	if !ok || len(current) == 0 {
 		return false
 	}
-	definitionHash := strings.TrimSpace(fmt.Sprint(incoming["definitionHash"]))
+	definitionHash := strings.TrimSpace(stringMapValue(incoming, "definitionHash"))
 	currentDefinitionHash := firstNonEmptyMaclawAppString(
 		stringMapValue(current, "definitionHash"),
 		stringMapValue(current, "definition_hash"),
@@ -4388,9 +4501,9 @@ func maclawAppRunEvidenceResult(skillName string, appDefinitionFile string, out 
 		"skill_name":            skillName,
 		"app_definition_file":   appDefinitionFile,
 		"app_definition_sha256": sha256Hex(out),
-		"test_run_id":           strings.TrimSpace(fmt.Sprint(evidence["runId"])),
-		"test_verified_at":      strings.TrimSpace(fmt.Sprint(evidence["verifiedAt"])),
-		"test_definition_hash":  strings.TrimSpace(fmt.Sprint(evidence["definitionHash"])),
+		"test_run_id":           strings.TrimSpace(stringMapValue(evidence, "runId")),
+		"test_verified_at":      strings.TrimSpace(stringMapValue(evidence, "verifiedAt")),
+		"test_definition_hash":  strings.TrimSpace(stringMapValue(evidence, "definitionHash")),
 		"test_artifact_present": artifactName != "",
 		"test_artifact_name":    artifactName,
 	}
@@ -4680,8 +4793,12 @@ func normalizeMaclawAppDefinitionForSkill(appJSON string, skillName string) (map
 func candidateMaclawAppDefinitionFiles(skillDir string) []string {
 	seen := map[string]struct{}{}
 	add := func(value string, out *[]string) {
-		value = strings.TrimSpace(filepath.Clean(value))
-		if value == "" || filepath.IsAbs(value) || strings.HasPrefix(value, "..") || value == "maclaw.apps.json" {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return
+		}
+		value = filepath.Clean(value)
+		if value == "." || value == ".." || filepath.IsAbs(value) || strings.HasPrefix(value, ".."+string(filepath.Separator)) || value == "maclaw.apps.json" {
 			return
 		}
 		if _, ok := seen[value]; ok {
@@ -4720,7 +4837,7 @@ func readMaclawAppYAMLMetadata(skillDir string) maclawAppYAMLMetadata {
 			entry = "maclaw.app.json"
 		}
 		entry = filepath.Clean(entry)
-		if filepath.IsAbs(entry) || strings.HasPrefix(entry, "..") {
+		if entry == "." || entry == ".." || filepath.IsAbs(entry) || strings.HasPrefix(entry, ".."+string(filepath.Separator)) {
 			entry = ""
 		}
 		return maclawAppYAMLMetadata{
@@ -4834,11 +4951,17 @@ func optionalBoolMapValue(m map[string]interface{}, key string) *bool {
 	case bool:
 		return &v
 	case string:
-		parsed := strings.EqualFold(strings.TrimSpace(v), "true") || strings.EqualFold(strings.TrimSpace(v), "yes") || strings.TrimSpace(v) == "1"
-		if strings.EqualFold(strings.TrimSpace(v), "false") || strings.EqualFold(strings.TrimSpace(v), "no") || strings.TrimSpace(v) == "0" {
-			parsed = false
+		trimmed := strings.TrimSpace(v)
+		switch {
+		case strings.EqualFold(trimmed, "true") || strings.EqualFold(trimmed, "yes") || trimmed == "1":
+			parsed := true
+			return &parsed
+		case strings.EqualFold(trimmed, "false") || strings.EqualFold(trimmed, "no") || trimmed == "0":
+			parsed := false
+			return &parsed
+		default:
+			return nil
 		}
-		return &parsed
 	default:
 		return nil
 	}
@@ -4851,6 +4974,9 @@ func stringSliceMapValue(m map[string]interface{}, key string) []string {
 	}
 	out := make([]string, 0, len(items))
 	for _, item := range items {
+		if item == nil {
+			continue
+		}
 		text := strings.TrimSpace(fmt.Sprint(item))
 		if text != "" {
 			out = append(out, text)
@@ -4984,6 +5110,9 @@ func normalizeSkillAppFieldOptions(options []interface{}, fieldType string, defa
 	}
 	add(defaultValue)
 	for _, option := range options {
+		if option == nil {
+			continue
+		}
 		add(fmt.Sprint(option))
 	}
 	return out
@@ -4992,6 +5121,9 @@ func normalizeSkillAppFieldOptions(options []interface{}, fieldType string, defa
 // DiagnoseSkillFiles scans the app data skills directory and reports load status for each
 // subdirectory, including the reason if a skill failed to load (Wails binding).
 func (a *App) DiagnoseSkillFiles() []SkillDiagEntry {
+	if a == nil {
+		return nil
+	}
 	skillsRoot, err := a.primarySkillsDir()
 	if err != nil {
 		return []SkillDiagEntry{{Dir: "~", Reason: "cannot resolve user skills directory: " + err.Error()}}
@@ -5023,10 +5155,9 @@ func (a *App) DiagnoseSkillFiles() []SkillDiagEntry {
 			result = append(result, SkillDiagEntry{Dir: dirName, Reason: "not a directory, skipped"})
 			continue
 		}
-		yamlPath := filepath.Join(dirPath, "skill.yaml")
-		data, err := os.ReadFile(yamlPath)
+		_, data, err := readSkillDefinitionWithPath(dirPath)
 		if err != nil {
-			// No skill.yaml; try SKILL.md / skill.md fallback (mirrors loadSkillFromDir logic).
+			// No skill.yaml/skill.yml; try SKILL.md / skill.md fallback (mirrors loadSkillFromDir logic).
 			name, diagReason := diagTryMarkdownFallback(dirPath, dirName)
 			if diagReason != "" {
 				result = append(result, SkillDiagEntry{Dir: dirName, Reason: diagReason})
@@ -5107,6 +5238,9 @@ func diagTryMarkdownFallback(dirPath, dirName string) (string, string) {
 
 // ListExternalSkillDirs returns the user-configured external skill directories (Wails binding).
 func (a *App) ListExternalSkillDirs() []string {
+	if a == nil {
+		return nil
+	}
 	cfg, err := a.LoadConfig()
 	if err != nil {
 		return nil
@@ -5123,6 +5257,9 @@ type ExternalSkillDirInfo struct {
 
 // ListExternalSkillDirsDetailed returns external dirs with skill counts (Wails binding).
 func (a *App) ListExternalSkillDirsDetailed() []ExternalSkillDirInfo {
+	if a == nil {
+		return nil
+	}
 	cfg, err := a.LoadConfig()
 	if err != nil {
 		return nil
@@ -5141,10 +5278,18 @@ func (a *App) ListExternalSkillDirsDetailed() []ExternalSkillDirInfo {
 
 // AddExternalSkillDir validates and adds an external skill directory (Wails binding).
 func (a *App) AddExternalSkillDir(dir string) (int, error) {
+	if a == nil {
+		return 0, fmt.Errorf("app not initialized")
+	}
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return 0, fmt.Errorf("directory path is required")
+	}
 	dir = filepath.Clean(dir)
+	dirKey := skillDirIdentityKey(dir)
 	// Reject built-in skill directories.
 	for _, builtin := range skill.SkillScanRoots() {
-		if filepath.Clean(builtin) == dir {
+		if skillDirIdentityKey(builtin) == dirKey {
 			return 0, fmt.Errorf("this is a built-in skill directory, no need to add")
 		}
 	}
@@ -5157,42 +5302,85 @@ func (a *App) AddExternalSkillDir(dir string) (int, error) {
 		return 0, err
 	}
 	for _, d := range cfg.ExternalSkillDirs {
-		if filepath.Clean(d) == dir {
+		if skillDirIdentityKey(d) == dirKey {
 			return 0, fmt.Errorf("directory already added")
 		}
 	}
-	nextDirs := append(append([]string(nil), cfg.ExternalSkillDirs...), dir)
-	return count, a.PatchConfig(func(cfg *corelib.AppConfig) {
-		cfg.ExternalSkillDirs = nextDirs
-	})
+	var duplicateErr error
+	if err := a.PatchConfig(func(cfg *corelib.AppConfig) {
+		for _, d := range cfg.ExternalSkillDirs {
+			if skillDirIdentityKey(d) == dirKey {
+				duplicateErr = fmt.Errorf("directory already added")
+				return
+			}
+		}
+		cfg.ExternalSkillDirs = append(append([]string(nil), cfg.ExternalSkillDirs...), dir)
+	}); err != nil {
+		return 0, err
+	}
+	if duplicateErr != nil {
+		return 0, duplicateErr
+	}
+	a.refreshSkillIndexesAfterMutation("external_skill_dirs")
+	return count, nil
 }
 
 // RemoveExternalSkillDir removes an external skill directory from config (Wails binding).
 func (a *App) RemoveExternalSkillDir(dir string) error {
+	if a == nil {
+		return fmt.Errorf("app not initialized")
+	}
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return fmt.Errorf("directory path is required")
+	}
 	dir = filepath.Clean(dir)
+	dirKey := skillDirIdentityKey(dir)
 	cfg, err := a.LoadConfig()
 	if err != nil {
 		return err
 	}
-	var filtered []string
 	found := false
 	for _, d := range cfg.ExternalSkillDirs {
-		if filepath.Clean(d) == dir {
+		if skillDirIdentityKey(d) == dirKey {
 			found = true
-			continue
+			break
 		}
-		filtered = append(filtered, d)
 	}
 	if !found {
 		return fmt.Errorf("directory not found in config")
 	}
-	return a.PatchConfig(func(cfg *corelib.AppConfig) {
+	var missingErr error
+	if err := a.PatchConfig(func(cfg *corelib.AppConfig) {
+		var filtered []string
+		matched := false
+		for _, d := range cfg.ExternalSkillDirs {
+			if skillDirIdentityKey(d) == dirKey {
+				matched = true
+				continue
+			}
+			filtered = append(filtered, d)
+		}
+		if !matched {
+			missingErr = fmt.Errorf("directory not found in config")
+			return
+		}
 		cfg.ExternalSkillDirs = filtered
-	})
+	}); err != nil {
+		return err
+	}
+	if missingErr != nil {
+		return missingErr
+	}
+	a.refreshSkillIndexesAfterMutation("external_skill_dirs")
+	return nil
 }
 
 // CreateNLSkill registers a new NL Skill definition (Wails binding).
 func (a *App) CreateNLSkill(def corelib.NLSkillEntry) error {
+	if a == nil {
+		return fmt.Errorf("app not initialized")
+	}
 	if err := a.ensureWorkflowAllowsRemoteToolCall("manage_skill", map[string]interface{}{"action": "create", "name": def.Name}); err != nil {
 		return err
 	}
@@ -5214,6 +5402,9 @@ func (a *App) CreateNLSkill(def corelib.NLSkillEntry) error {
 
 // UpdateNLSkill updates an existing NL Skill definition (Wails binding).
 func (a *App) UpdateNLSkill(def corelib.NLSkillEntry) error {
+	if a == nil {
+		return fmt.Errorf("app not initialized")
+	}
 	if err := a.ensureWorkflowAllowsRemoteToolCall("manage_skill", map[string]interface{}{"action": "update", "name": def.Name}); err != nil {
 		return err
 	}
@@ -5397,6 +5588,10 @@ func (a *App) SetNLSkillStatus(name, status string) error {
 	if current == nil {
 		return fmt.Errorf("skill %q not found", name)
 	}
+	canonicalName := strings.TrimSpace(current.Name)
+	if canonicalName == "" {
+		canonicalName = name
+	}
 	normalized := string(normalizeSkillEntryStatus(status))
 	// Even a no-op must prove that the durable compensation queue is readable;
 	// otherwise callers could mistake a successful return for a healthy
@@ -5414,22 +5609,20 @@ func (a *App) SetNLSkillStatus(name, status string) error {
 	}
 	// Moving an auto-discovered entry out of staged is an explicit admission
 	// decision. Re-run the local security gate immediately before activation so
-	// a stale scan cannot be used to bypass current policy.
+	// a stale scan cannot be used to bypass current policy (including when the
+	// caller passed a stable alias instead of the canonical skill Name).
 	if normalizeSkillEntryStatus(status) == skillEntryStatusActive {
-		if err := ensureSkillEvolutionMutationAdmission(a, name); err != nil {
+		if err := ensureSkillEvolutionMutationAdmission(a, canonicalName); err != nil {
 			return err
 		}
-		for _, existing := range a.skillExecutor.loadSkills() {
-			if existing.Name != name || normalizeSkillEntryStatus(existing.Status) != skillEntryStatusStaged {
-				continue
+		if normalizeSkillEntryStatus(current.Status) == skillEntryStatusStaged {
+			if strings.EqualFold(strings.TrimSpace(current.Source), "auto_discovered") {
+				return fmt.Errorf("skill %q is staged; call VerifyAndActivateNLSkill after constrained runtime verification", canonicalName)
 			}
-			if strings.EqualFold(strings.TrimSpace(existing.Source), "auto_discovered") {
-				return fmt.Errorf("skill %q is staged; call VerifyAndActivateNLSkill after constrained runtime verification", name)
-			}
-			if _, err := a.scanAndAdmitSkillBeforeRegister(context.Background(), &existing, "staged skill approval"); err != nil {
+			stagedCopy := skill.CloneNLSkillEntry(current)
+			if _, err := a.scanAndAdmitSkillBeforeRegister(context.Background(), stagedCopy, "staged skill approval"); err != nil {
 				return fmt.Errorf("staged skill approval scan failed: %w", err)
 			}
-			break
 		}
 	}
 	// Lifecycle status changes are durable governance decisions. Write the
@@ -5440,7 +5633,7 @@ func (a *App) SetNLSkillStatus(name, status string) error {
 		auditEvent = "skill:mark_needs_review"
 	}
 	if err := skill.RecordEvolutionEventStrict(auditEvent, map[string]string{
-		"skill": name, "status": string(normalizeSkillEntryStatus(status)),
+		"skill": canonicalName, "status": string(normalizeSkillEntryStatus(status)),
 		"action": "status", "decision": "requested", "via": "operator",
 		"request_id": requestID, "attempt": "1", "config_revision": configRevision, "schema_version": "2", "evidence_mode": "none",
 	}, "desktop"); err != nil {
@@ -5459,7 +5652,7 @@ func (a *App) SetNLSkillStatus(name, status string) error {
 		EntriesMutator: func(skills []corelib.NLSkillEntry) ([]corelib.NLSkillEntry, error) {
 			changed := false
 			for i := range skills {
-				if skills[i].Name == name || skills[i].MatchesName(name) {
+				if skills[i].Name == canonicalName || skills[i].MatchesName(name) {
 					skills[i].Status = normalized
 					if normalized == string(skillEntryStatusActive) && strings.HasPrefix(strings.TrimSpace(skills[i].LastError), "retired_by_maintenance_duplicate:") {
 						skills[i].LastError = ""
@@ -5488,7 +5681,7 @@ func (a *App) SetNLSkillStatus(name, status string) error {
 		// Status is governance overlay state; do not rewrite the authoritative
 		// definition YAML as a side effect of a status-only transaction.
 		DefinitionWriter: func(*corelib.NLSkillEntry) error { return nil },
-		IndexRefresher:   func() error { return a.refreshSkillIndexesAfterMutationChecked(name) },
+		IndexRefresher:   func() error { return a.refreshSkillIndexesAfterMutationChecked(canonicalName) },
 		FinalAuditor: func(event string, data map[string]string) error {
 			return skill.RecordEvolutionEventStrict(event, data, "desktop")
 		},
@@ -5502,8 +5695,8 @@ func (a *App) SetNLSkillStatus(name, status string) error {
 		},
 	}
 	commitCtx := skill.WithEvolutionRequestMetadata(context.Background(), requestID, 1)
-	commitResult := committer.Commit(commitCtx, name, updated, "skill:status_applied", map[string]string{
-		"skill": name, "status": normalized, "action": "status", "decision": "applied", "via": "operator",
+	commitResult := committer.Commit(commitCtx, canonicalName, updated, "skill:status_applied", map[string]string{
+		"skill": canonicalName, "status": normalized, "action": "status", "decision": "applied", "via": "operator",
 		"request_id": requestID, "attempt": "1", "config_revision": configRevision, "schema_version": "2", "evidence_mode": "none",
 	})
 	if commitResult.State != "committed" || commitResult.CleanupStatus != "clear" {
@@ -5514,15 +5707,15 @@ func (a *App) SetNLSkillStatus(name, status string) error {
 	}
 	if normalized == string(skillEntryStatusActive) {
 		for _, existing := range a.skillExecutor.loadSkills() {
-			if existing.Name == name && strings.EqualFold(strings.TrimSpace(existing.Source), "auto_discovered") {
+			if existing.Name == canonicalName && strings.EqualFold(strings.TrimSpace(existing.Source), "auto_discovered") {
 				if err := skill.RecordEvolutionEventStrict("skill:staged_approved", map[string]string{
-					"skill": name, "status": "active", "via": "explicit_approval",
+					"skill": canonicalName, "status": "active", "via": "explicit_approval",
 					"action": "status", "decision": "applied", "request_id": requestID,
 					"attempt": "1", "config_revision": configRevision,
 					"schema_version": "2", "evidence_mode": "none",
 				}, "desktop"); err != nil {
 					// status_applied is the commit record; this event is supplementary.
-					log.Printf("[skill-status] supplementary staged approval audit failed skill=%s: %v", name, err)
+					log.Printf("[skill-status] supplementary staged approval audit failed skill=%s: %v", canonicalName, err)
 				}
 				break
 			}
@@ -5666,7 +5859,7 @@ func (a *App) verifyAndActivateNLSkillWithArgs(name string, runArgs map[string]i
 	}, "desktop"); err != nil {
 		return fmt.Errorf("staged skill verification audit unavailable: %w", err)
 	}
-	verified := *staged
+	verified := skill.CloneNLSkillEntry(staged)
 	verified.Status = string(skillEntryStatusActive)
 	verified.VerifiedAt = verifiedAt
 	verified.VerificationRunID = runID
@@ -5676,6 +5869,9 @@ func (a *App) verifyAndActivateNLSkillWithArgs(name string, runArgs map[string]i
 		SkillLoader: func() []corelib.NLSkillEntry { return a.skillExecutor.loadSkills() },
 		SkillSaver: func(skills []corelib.NLSkillEntry) error {
 			return a.skillExecutor.withSkillListMutate(func() error { return a.skillExecutor.saveSkills(skills) })
+		},
+		RollbackSkillSaver: func(skills []corelib.NLSkillEntry) error {
+			return a.skillExecutor.withSkillListMutate(func() error { return a.skillExecutor.restoreSkillsSnapshot(skills) })
 		},
 		EntryMerger: func(dst, src *corelib.NLSkillEntry) {
 			if dst == nil || src == nil {
@@ -5699,7 +5895,7 @@ func (a *App) verifyAndActivateNLSkillWithArgs(name string, runArgs map[string]i
 		ConfigRevision: configRevision,
 	}
 	commitCtx := skill.WithEvolutionRequestMetadata(context.Background(), requestID, 1)
-	commitResult := committer.Commit(commitCtx, name, &verified, "skill:staged_verified", map[string]string{
+	commitResult := committer.Commit(commitCtx, name, verified, "skill:staged_verified", map[string]string{
 		"skill": name, "action": "staged_activation", "status": "active", "via": "constrained_runtime_verification",
 		"verification_run_id": runID, "verification_digest": digest,
 		"request_id": requestID, "attempt": "1", "config_revision": configRevision,
@@ -5733,12 +5929,7 @@ func restoreSkillDefinitionBytes(skillDir string, data []byte) error {
 	for _, candidate := range []string{"skill.yaml", "skill.yml"} {
 		path := filepath.Join(strings.TrimSpace(skillDir), candidate)
 		if _, err := os.Stat(path); err == nil {
-			tmp := path + ".verification.rollback.tmp"
-			if err := os.WriteFile(tmp, data, 0o644); err != nil {
-				return err
-			}
-			if err := os.Rename(tmp, path); err != nil {
-				_ = os.Remove(tmp)
+			if err := configfile.AtomicWrite(path, data); err != nil {
 				return err
 			}
 			if err := skill.RepinPackageManifestIfPresent(skillDir); err != nil {
@@ -5805,13 +5996,11 @@ func persistSkillVerificationToYAML(skillDir, status, runID, digest, gateStatus,
 	if err != nil {
 		return err
 	}
-	tmp := path + ".verification.tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+	if err := configfile.AtomicWrite(path, out); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	if err := skill.RepinPackageManifestIfPresent(skillDir); err != nil {
+		log.Printf("[skill] repin integrity manifest for %s failed: %v", skillDir, err)
 	}
 	return nil
 }
@@ -6707,6 +6896,9 @@ func (a *App) importFileBackedSkillZipPath(selection string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if err := validateSkillRenameName(entry.Name); err != nil {
+			return "", fmt.Errorf("invalid imported skill name %q: %w", entry.Name, err)
+		}
 		if existingNames[entry.Name] {
 			return "", fmt.Errorf("skill %q already exists", entry.Name)
 		}
@@ -6718,13 +6910,26 @@ func (a *App) importFileBackedSkillZipPath(selection string) (string, error) {
 		entries = append(entries, entry)
 		scanReports = append(scanReports, report)
 	}
+	if len(entries) == 0 {
+		return "", fmt.Errorf("%w: no importable skill entries found", errNoRecognizableSkillDefinition)
+	}
 
 	if err := os.MkdirAll(primaryDir, 0o755); err != nil {
 		return "", fmt.Errorf("create primary skills directory: %w", err)
 	}
 	plannedDirs := make([]string, 0, len(entries))
+	plannedDirKeys := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
-		plannedDirs = append(plannedDirs, filepath.Join(primaryDir, entry.Name))
+		destDir := filepath.Join(primaryDir, entry.Name)
+		if !pathWithinDir(primaryDir, destDir) || filepath.Clean(destDir) == filepath.Clean(primaryDir) {
+			return "", fmt.Errorf("invalid imported skill destination for %q", entry.Name)
+		}
+		dirKey := skillDirIdentityKey(destDir)
+		if _, dup := plannedDirKeys[dirKey]; dup {
+			return "", fmt.Errorf("duplicate skill directory %q in import package", entry.Name)
+		}
+		plannedDirKeys[dirKey] = struct{}{}
+		plannedDirs = append(plannedDirs, destDir)
 	}
 	// Validate every destination before creating the durable rollback record.
 	// This prevents a later validation error from treating an unrelated,
@@ -7047,22 +7252,7 @@ func loadImportedSkillEntry(skillDir string) (*corelib.NLSkillEntry, error) {
 		}
 		steps := make([]corelib.NLSkillStep, 0, len(sf.Steps))
 		for _, s := range sf.Steps {
-			params := s.Params
-			if params == nil {
-				params = map[string]interface{}{}
-			}
-			if s.TimeoutSeconds > 0 {
-				params["timeout"] = float64(s.TimeoutSeconds)
-			}
-			onError := s.OnError
-			if onError == "" {
-				if s.ContinueOnErr {
-					onError = "continue"
-				} else {
-					onError = "stop"
-				}
-			}
-			steps = append(steps, corelib.NLSkillStep{Action: s.Action, Params: params, OnError: onError, Name: s.Name, Condition: s.Condition, When: s.When, Label: s.Label, Capture: s.Capture})
+			steps = append(steps, skillYAMLStepToEntryStep(s))
 		}
 		if len(steps) == 0 {
 			parsed, err := skill.ImportMarkdownSkillDir(skillDir, skill.MarkdownSkillOptions{
@@ -7409,7 +7599,34 @@ func (a *App) CleanupStaleNLSkills() []string {
 // Skill Runner Wails bindings.
 
 // RunNLSkillAsync starts a skill run asynchronously for Wails.
+func truncateSkillDiagString(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		cut = i
+	}
+	return s[:cut]
+}
+
+func isSensitiveSkillDiagKey(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	for _, needle := range []string{"password", "passwd", "secret", "token", "api_key", "apikey", "credential", "authorization", "cookie", "private_key", "privatekey"} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *App) RunNLSkillAsync(skillName string, runArgs map[string]interface{}) (string, error) {
+	if a == nil {
+		return "", fmt.Errorf("app not initialized")
+	}
 	// Normalize dual-upload / enterprise version-key refs to a stable package id
 	// at the boundary so logs, auto-install, and StartRun share one coordinate.
 	// Matching still accepts the raw form; this is defense-in-depth for old UIs.
@@ -7464,10 +7681,14 @@ func (a *App) RunNLSkillAsync(skillName string, runArgs map[string]interface{}) 
 		log.Printf("[skill-app-diag] === RUN FAILURE DIAGNOSTIC ===")
 		log.Printf("[skill-app-diag] skill=%q", skillName)
 		for k, v := range runArgs {
+			if isSensitiveSkillDiagKey(k) {
+				log.Printf("[skill-app-diag] arg %s = [REDACTED]", k)
+				continue
+			}
 			switch val := v.(type) {
 			case string:
 				if len(val) > 200 {
-					log.Printf("[skill-app-diag] arg %s = %q (len=%d, truncated)", k, val[:200], len(val))
+					log.Printf("[skill-app-diag] arg %s = %q (len=%d, truncated)", k, truncateSkillDiagString(val, 200), len(val))
 				} else {
 					log.Printf("[skill-app-diag] arg %s = %q", k, val)
 				}
@@ -7478,7 +7699,7 @@ func (a *App) RunNLSkillAsync(skillName string, runArgs map[string]interface{}) 
 			default:
 				s := fmt.Sprintf("%v", v)
 				if len(s) > 300 {
-					log.Printf("[skill-app-diag] arg %s = (%T) %s...(len=%d)", k, v, s[:300], len(s))
+					log.Printf("[skill-app-diag] arg %s = (%T) %s...(len=%d)", k, v, truncateSkillDiagString(s, 300), len(s))
 				} else {
 					log.Printf("[skill-app-diag] arg %s = (%T) %s", k, v, s)
 				}
@@ -7735,6 +7956,9 @@ func (a *App) packageSkillForMarketWithDirForOutbound(skillName string) (string,
 }
 
 func (a *App) packageSkillForMarketWithDirOptions(skillName string, strictOutbound bool) (string, string, error) {
+	if a == nil || a.skillExecutor == nil {
+		return "", "", fmt.Errorf("skill executor not initialized")
+	}
 	var target *corelib.NLSkillEntry
 	for _, s := range a.skillExecutor.loadSkills() {
 		if s.Name == skillName {
@@ -7811,7 +8035,12 @@ func (a *App) packageSkillForMarketWithDirOptions(skillName string, strictOutbou
 		}
 	}
 
-	zipPath := filepath.Join(a.GetTempDir(), fmt.Sprintf("skill-%s-%d.zip", toKebabCase(skillName), time.Now().UnixMilli()))
+	tempDir := a.GetTempDir()
+	if err := os.MkdirAll(tempDir, 0o755); err != nil {
+		os.RemoveAll(tmpDir)
+		return "", "", fmt.Errorf("create skill package temp directory: %w", err)
+	}
+	zipPath := filepath.Join(tempDir, fmt.Sprintf("skill-%s-%d.zip", toKebabCase(skillName), time.Now().UnixNano()))
 	if err := zipDirectory(tmpDir, zipPath); err != nil {
 		os.RemoveAll(tmpDir)
 		return "", "", err
@@ -8058,7 +8287,8 @@ func copyDirContentsRecursive(src, dst string, includeRuntimeArtifacts bool, vis
 	srcAbs = filepath.Clean(srcAbs)
 	dstAbs = filepath.Clean(dstAbs)
 
-	// Cycle detection: prevent infinite recursion from circular symlinks.
+	// Cycle detection: prevent infinite recursion from circular symlinks
+	// while allowing non-cyclic shared symlinked subdirectories (DAGs).
 	if visitedDirs == nil {
 		visitedDirs = make(map[string]bool)
 	}
@@ -8067,10 +8297,14 @@ func copyDirContentsRecursive(src, dst string, includeRuntimeArtifacts bool, vis
 		realSrc = resolved
 	}
 	if visitedDirs[realSrc] {
-		// Already copied this directory — circular symlink detected, skip.
+		// Ancestor directory already on the recursion stack — circular symlink detected, skip.
 		return nil
 	}
 	visitedDirs[realSrc] = true
+	defer delete(visitedDirs, realSrc)
+	if err := os.MkdirAll(dstAbs, 0o755); err != nil {
+		return err
+	}
 	return filepath.WalkDir(srcAbs, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -8106,8 +8340,8 @@ func copyDirContentsRecursive(src, dst string, includeRuntimeArtifacts bool, vis
 				// Broken symlink — skip silently (non-critical).
 				return nil
 			}
-			// Security: resolved target must be within the source tree.
-			if !pathWithinDir(srcAbs, resolved) {
+			// Security: resolved target must be within the real source tree.
+			if !pathWithinDir(realSrc, resolved) {
 				// Symlink points outside the skill dir — skip for safety.
 				return nil
 			}
@@ -8135,7 +8369,7 @@ func copyDirContentsRecursive(src, dst string, includeRuntimeArtifacts bool, vis
 		if err != nil {
 			return err
 		}
-		if !pathWithinDir(srcAbs, resolved) {
+		if !pathWithinDir(realSrc, resolved) {
 			return fmt.Errorf("refusing to package file outside skill dir: %s", path)
 		}
 		data, err := os.ReadFile(path)
@@ -8159,7 +8393,7 @@ func pathWithinDir(root, target string) bool {
 	if err != nil {
 		return false
 	}
-	return rel == "." || (rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
+	return rel == "." || (rel != "" && rel != ".." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }
 
 // zipDirectory packages srcDir into a zip file without following links.

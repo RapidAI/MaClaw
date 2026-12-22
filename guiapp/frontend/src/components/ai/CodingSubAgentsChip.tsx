@@ -11,6 +11,7 @@
  */
 import { memo, useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from "react";
 import { GetCodingSessionChildren, StopCodingSessionChild } from "../../../wailsjs/go/main/App";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import { onCodingWorkbenchStepsNudge } from "./codingWorkbenchStepsBus";
 import { localizeText } from "./aiAssistantI18n";
 import type { Theme } from "./aiAssistantPanelTheme";
@@ -323,9 +324,7 @@ export const CodingSubAgentsChip = memo(function CodingSubAgentsChip({ lang, the
             }
         };
         void refresh();
-        const pollTimer = window.setInterval(() => {
-            if (!document.hidden) void refresh();
-        }, SUBAGENTS_POLL_MS);
+        const stopPolling = startVisibleInterval(() => { void refresh(); }, SUBAGENTS_POLL_MS);
         let off: (() => void) | undefined;
         try {
             off = onCodingWorkbenchStepsNudge(() => { void refresh(); });
@@ -334,7 +333,7 @@ export const CodingSubAgentsChip = memo(function CodingSubAgentsChip({ lang, the
         }
         return () => {
             alive = false;
-            window.clearInterval(pollTimer);
+            stopPolling();
             if (typeof off === "function") off();
         };
     }, [path]);

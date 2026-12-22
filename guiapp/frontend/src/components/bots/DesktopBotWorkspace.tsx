@@ -45,6 +45,7 @@ import type { ChatInteractionDecision, ChatDesktopOpen } from './chatInteraction
 import { HubConnectionBadge } from './HubConnectionBadge';
 import { normalizeSidebarHubCredits } from '../../utils/sidebarHubCredits';
 import { openLLMProviderManagement, openSettingsTab } from '../../utils/settingsNavigation';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 import {
     ArmDesktopBotSchedule,
     ArmDesktopBotAdmitCancel,
@@ -1507,8 +1508,7 @@ function TaskDefaultNote(props: {
         // the current clock instead of the mount time of the previous ask.
         setNow(Date.now());
         if (!props.applyAt) return;
-        const timer = window.setInterval(() => setNow(Date.now()), 30000);
-        return () => window.clearInterval(timer);
+        return startVisibleInterval(() => setNow(Date.now()), 30000);
     }, [props.applyAt]);
     const left = taskDefaultCountdown(props.applyAt, now, props.lang);
     return (
@@ -1613,13 +1613,18 @@ function TaskIconButton(props: {
     );
 }
 
+let taskStartedFormatter: Intl.DateTimeFormat | null = null;
+
 // Started time is always shown in Asia/Shanghai, the owner's zone.
 export function taskStartedStamp(iso: string): string {
     if (!iso) return '';
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return '';
     try {
-        const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(date);
+        if (!taskStartedFormatter) {
+            taskStartedFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+        }
+        const parts = taskStartedFormatter.formatToParts(date);
         const get = (type: string) => parts.find(part => part.type === type)?.value || '';
         return `${get('month')}-${get('day')} ${get('hour') === '24' ? '00' : get('hour')}:${get('minute')}`;
     } catch {
@@ -7386,19 +7391,12 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 setScheduleNotice(prev => (prev === msg ? prev : msg));
             });
         };
-        const refresh = () => {
-            if (typeof document !== 'undefined' && document.hidden) return;
-            load();
-        };
         load();
-        const timer = window.setInterval(refresh, 5000);
-        const onVisible = () => refresh();
-        document.addEventListener('visibilitychange', onVisible);
+        const stopPoll = startVisibleInterval(load, 5000);
         const off = EventsOn('scheduled-tasks-changed', load);
         return () => {
             live = false;
-            window.clearInterval(timer);
-            document.removeEventListener('visibilitychange', onVisible);
+            stopPoll();
             if (typeof off === 'function') off();
         };
     }, [selectedId, panelSection, showDesktop, text.unavailable]);
@@ -7407,17 +7405,23 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         if (!selectedId || panelSection !== 'tasks' || !showDesktop) return;
         const botId = selectedId;
         let live = true;
+        let lastRunsJson: string | null = null;
+        let lastSSHJson: string | null = null;
         const load = () => {
             const gen = ++taskLoadGen.current;
             const runsGen = bumpActiveRunsGen(botId);
             void ListDesktopBotActiveRuns(botId).then(list => {
                 if (!live || gen !== taskLoadGen.current || runsGen !== activeRunsGenRef.current[botId]) return;
                 const runs = Array.isArray(list) ? list as DesktopBotActiveRunRow[] : [];
-                setActiveRunsByBot(prev => (
-                    JSON.stringify(prev[botId] ?? null) === JSON.stringify(runs)
-                        ? prev
-                        : { ...prev, [botId]: runs }
-                ));
+                const nextRunsJson = JSON.stringify(runs);
+                if (nextRunsJson !== lastRunsJson) {
+                    lastRunsJson = nextRunsJson;
+                    setActiveRunsByBot(prev => (
+                        JSON.stringify(prev[botId] ?? null) === nextRunsJson
+                            ? prev
+                            : { ...prev, [botId]: runs }
+                    ));
+                }
                 setHubReachableByBot(prev => (prev[botId] === true ? prev : { ...prev, [botId]: true }));
                 // Only clear load errors on a successful poll; keep action feedback
                 // (e.g. "回复已发出" or a submit failure) visible instead of wiping it.
@@ -7434,11 +7438,15 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             void (ListDesktopBotSSHState(botId) as Promise<DesktopBotSSHStateRow>).then(state => {
                 if (!live || gen !== sshLoadGen.current) return;
                 const nextSSH = state || { sessions: [], background_tasks: [] };
-                setSSHStateByBot(prev => (
-                    JSON.stringify(prev[botId] ?? null) === JSON.stringify(nextSSH)
-                        ? prev
-                        : { ...prev, [botId]: nextSSH }
-                ));
+                const nextSSHJson = JSON.stringify(nextSSH);
+                if (nextSSHJson !== lastSSHJson) {
+                    lastSSHJson = nextSSHJson;
+                    setSSHStateByBot(prev => (
+                        JSON.stringify(prev[botId] ?? null) === nextSSHJson
+                            ? prev
+                            : { ...prev, [botId]: nextSSH }
+                    ));
+                }
                 // A recovered load retires only load errors. A success or
                 // failure message from a close/kill action stays until the
                 // next action instead of being wiped by the background poll.
@@ -7453,21 +7461,16 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         sshReload.current = loadSSH;
         load();
         loadSSH();
-        const refresh = () => {
-            if (typeof document !== 'undefined' && document.hidden) return;
+        const stopPoll = startVisibleInterval(() => {
             load();
             loadSSH();
-        };
-        const timer = window.setInterval(refresh, 5000);
-        const onVisible = () => refresh();
-        document.addEventListener('visibilitychange', onVisible);
+        }, 5000);
         const off = EventsOn('desktop-bot-report', load);
         return () => {
             live = false;
             taskReload.current = () => {};
             sshReload.current = () => {};
-            window.clearInterval(timer);
-            document.removeEventListener('visibilitychange', onVisible);
+            stopPoll();
             if (typeof off === 'function') off();
         };
     }, [selectedId, panelSection, showDesktop, text.unavailable]);

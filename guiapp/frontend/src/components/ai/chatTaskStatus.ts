@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { tailText } from "../../i18n/mnTail";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import { assistantLiveActivityLabel, parseLiveActivityFromProgressText } from "./assistantLiveActivity";
 import { stripLeadingEmojiCluster } from "./aiAssistantProgressUtils";
 
@@ -129,12 +130,12 @@ export function meaningfulChatTaskOpenProblems(value: string | undefined): strin
 // One shared one-second timer for every live card/chip: the card and the tray
 // then tick on the same timestamp and one task never mounts two intervals.
 const chatTaskClockListeners = new Set<(nowMs: number) => void>();
-let chatTaskClockTimer: ReturnType<typeof setInterval> | null = null;
+let stopChatTaskClock: (() => void) | null = null;
 
 function stopChatTaskClockIfIdle(): void {
-    if (chatTaskClockListeners.size > 0 || chatTaskClockTimer === null) return;
-    clearInterval(chatTaskClockTimer);
-    chatTaskClockTimer = null;
+    if (chatTaskClockListeners.size > 0 || stopChatTaskClock === null) return;
+    stopChatTaskClock();
+    stopChatTaskClock = null;
 }
 
 /** One-second clock for live cards/chips so "x 前更新" ages even when no event arrives. */
@@ -145,8 +146,8 @@ export function useChatTaskClock(enabled: boolean): number {
         setNowMs(Date.now());
         const listener = (now: number) => setNowMs(now);
         chatTaskClockListeners.add(listener);
-        if (chatTaskClockTimer === null) {
-            chatTaskClockTimer = setInterval(() => {
+        if (stopChatTaskClock === null) {
+            stopChatTaskClock = startVisibleInterval(() => {
                 const now = Date.now();
                 chatTaskClockListeners.forEach((notify) => notify(now));
             }, 1000);

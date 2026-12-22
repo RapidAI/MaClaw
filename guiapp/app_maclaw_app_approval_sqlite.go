@@ -158,30 +158,18 @@ func (a *App) importLegacyMaclawAppApprovalRegistry(db *sql.DB) error {
 	return tx.Commit()
 }
 
-func maclawAppApprovalInstanceSignature(instance maclawAppApprovalInstance) (string, error) {
+func maclawAppApprovalInstanceSignature(instance maclawAppApprovalInstance) ([]byte, string, error) {
 	raw, err := json.Marshal(instance)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(raw)), nil
+	return raw, fmt.Sprintf("%x", sha256.Sum256(raw)), nil
 }
 
 var maclawAppApprovalMainFields = map[string]bool{
 	"instance_id": true, "app_id": true, "title": true, "lane": true, "status": true,
 	"current_node": true, "owner": true, "approver": true, "updated_at": true,
 	"record_id": true, "approval_id": true,
-}
-
-func maclawAppApprovalInstanceMap(instance maclawAppApprovalInstance) (map[string]interface{}, error) {
-	raw, err := json.Marshal(instance)
-	if err != nil {
-		return nil, err
-	}
-	var value map[string]interface{}
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, err
-	}
-	return value, nil
 }
 
 func saveMaclawAppApprovalRegistry(db *sql.DB, registry maclawAppApprovalRegistry) error {
@@ -220,11 +208,23 @@ func writeMaclawAppApprovalRegistryTx(tx *sql.Tx, registry maclawAppApprovalRegi
 		return err
 	}
 	_ = rows.Close()
+	kept := make(map[string]struct{}, len(registry.Instances))
 	reordered := false
 	for position, instance := range registry.Instances {
+		if strings.TrimSpace(instance.InstanceID) == "" {
+			continue
+		}
+		kept[instance.InstanceID] = struct{}{}
 		if stored, ok := existing[instance.InstanceID]; ok && stored.position != position {
 			reordered = true
-			break
+		}
+	}
+	for id := range existing {
+		if _, ok := kept[id]; !ok {
+			if _, err := tx.Exec(`DELETE FROM app_approval_instances WHERE instance_id=?`, id); err != nil {
+				return err
+			}
+			delete(existing, id)
 		}
 	}
 	if reordered {
@@ -232,56 +232,31 @@ func writeMaclawAppApprovalRegistryTx(tx *sql.Tx, registry maclawAppApprovalRegi
 			return err
 		}
 	}
-	kept := map[string]struct{}{}
 	for position, instance := range registry.Instances {
 		if strings.TrimSpace(instance.InstanceID) == "" {
 			continue
 		}
-		signature, err := maclawAppApprovalInstanceSignature(instance)
+		raw, signature, err := maclawAppApprovalInstanceSignature(instance)
 		if err != nil {
 			return err
 		}
-		kept[instance.InstanceID] = struct{}{}
-		stored := existing[instance.InstanceID]
-		if stored.signature == signature {
+		stored, exists := existing[instance.InstanceID]
+		if exists && stored.signature == signature {
 			if reordered {
 				if _, err := tx.Exec(`UPDATE app_approval_instances SET position=? WHERE instance_id=?`, position, instance.InstanceID); err != nil {
-					return fmt.Errorf("[dbg248] %w", err)
+					return err
 				}
+				existing[instance.InstanceID] = storedSignature{signature: signature, position: position}
 				continue
 			}
 			if stored.position == position {
 				continue
 			}
 		}
-		if err := writeMaclawAppApprovalInstance(tx, instance, position, signature); err != nil {
+		if err := writeMaclawAppApprovalInstance(tx, instance, position, signature, raw, exists); err != nil {
 			return err
 		}
-	}
-	staleRows, err := tx.Query(`SELECT instance_id FROM app_approval_instances`)
-	if err != nil {
-		return err
-	}
-	stale := []string{}
-	for staleRows.Next() {
-		var id string
-		if err := staleRows.Scan(&id); err != nil {
-			_ = staleRows.Close()
-			return err
-		}
-		if _, ok := kept[id]; !ok {
-			stale = append(stale, id)
-		}
-	}
-	if err := staleRows.Err(); err != nil {
-		_ = staleRows.Close()
-		return err
-	}
-	_ = staleRows.Close()
-	for _, id := range stale {
-		if _, err := tx.Exec(`DELETE FROM app_approval_instances WHERE instance_id=?`, id); err != nil {
-			return err
-		}
+		existing[instance.InstanceID] = storedSignature{signature: signature, position: position}
 	}
 	schema := registry.Schema
 	if schema == "" {
@@ -296,17 +271,7 @@ func writeMaclawAppApprovalRegistryTx(tx *sql.Tx, registry maclawAppApprovalRegi
 	return nil
 }
 
-func writeMaclawAppApprovalInstance(tx *sql.Tx, instance maclawAppApprovalInstance, position int, signature string) error {
-	exists := false
-	var storedID string
-	switch err := tx.QueryRow(`SELECT instance_id FROM app_approval_instances WHERE instance_id=?`, instance.InstanceID).Scan(&storedID); {
-	case err == nil:
-		exists = true
-	case errors.Is(err, sql.ErrNoRows):
-		exists = false
-	default:
-		return err
-	}
+func writeMaclawAppApprovalInstance(tx *sql.Tx, instance maclawAppApprovalInstance, position int, signature string, raw []byte, exists bool) error {
 	if exists {
 		// position is the table's rowid/PRIMARY KEY. An UPSERT whose conflict
 		// target is instance_id still trips "UNIQUE constraint failed:
@@ -353,8 +318,8 @@ func writeMaclawAppApprovalInstance(tx *sql.Tx, instance maclawAppApprovalInstan
 			}
 		}
 	}
-	value, err := maclawAppApprovalInstanceMap(instance)
-	if err != nil {
+	var value map[string]interface{}
+	if err := json.Unmarshal(raw, &value); err != nil {
 		return err
 	}
 	var insertFieldStmt *sql.Stmt

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef, type MouseEvent as ReactMouseEvent } from 'react';
 import { tailText } from '../../i18n/mnTail'
 
 interface FavoriteEmployeeReplacePickerProps {
@@ -9,17 +9,26 @@ interface FavoriteEmployeeReplacePickerProps {
     lang?: string;
 }
 
-export function FavoriteEmployeeReplacePicker({ currentSlots, newVeName, onReplace, onCancel, lang }: FavoriteEmployeeReplacePickerProps) {
+const handleSlotMouseEnter = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.style.background = 'var(--theme-hover, rgba(0,0,0,0.05))';
+};
+const handleSlotMouseLeave = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.style.background = '';
+};
+
+export const FavoriteEmployeeReplacePicker = memo(function FavoriteEmployeeReplacePicker({ currentSlots, newVeName, onReplace, onCancel, lang }: FavoriteEmployeeReplacePickerProps) {
     const ref = useRef<HTMLDivElement>(null);
+    const onCancelRef = useRef(onCancel);
+    onCancelRef.current = onCancel;
 
     useEffect(() => {
         const handleClickOutside = (e: MouseEvent) => {
             if (ref.current && !ref.current.contains(e.target as Node)) {
-                onCancel();
+                onCancelRef.current();
             }
         };
         const handleEscape = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') onCancel();
+            if (e.key === 'Escape') onCancelRef.current();
         };
         const timer = setTimeout(() => document.addEventListener('mousedown', handleClickOutside), 0);
         document.addEventListener('keydown', handleEscape);
@@ -28,7 +37,7 @@ export function FavoriteEmployeeReplacePicker({ currentSlots, newVeName, onRepla
             document.removeEventListener('mousedown', handleClickOutside);
             document.removeEventListener('keydown', handleEscape);
         };
-    }, [onCancel]);
+    }, []);
 
     return (
         <div className="ferp-overlay">
@@ -51,8 +60,8 @@ export function FavoriteEmployeeReplacePicker({ currentSlots, newVeName, onRepla
                         aria-label={tailText(lang ?? "", `Replace favorite slot ${index + 1}: ${slot.name}`, `替换第 ${index + 1} 个常用数字员工：${slot.name}`)}
                         onClick={() => onReplace(index)}
                         className="ferp-slot-btn"
-                        onMouseEnter={e => { (e.currentTarget as HTMLElement).style.background = 'var(--theme-hover, rgba(0,0,0,0.05))'; }}
-                        onMouseLeave={e => { (e.currentTarget as HTMLElement).style.background = ''; }}
+                        onMouseEnter={handleSlotMouseEnter}
+                        onMouseLeave={handleSlotMouseLeave}
                     >
                         <span className="ferp-slot-index">
                             {index + 1}
@@ -77,4 +86,4 @@ export function FavoriteEmployeeReplacePicker({ currentSlots, newVeName, onRepla
             </div>
         </div>
     );
-}
+});

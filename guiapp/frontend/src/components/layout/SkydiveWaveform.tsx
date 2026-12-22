@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import { memo, type CSSProperties, type ReactElement } from 'react';
 
 /** Live voice waveform for the Skydive panel: a bar trace of recent
  *  microphone loudness, oldest bar on the left, newest on the right. Levels
@@ -26,21 +26,25 @@ export function appendSkydiveWaveLevel(prev: number[], rms: number): number[] {
     return next;
 }
 
-export function SkydiveWaveform({ levels, bars = SKYDIVE_WAVE_BARS }: { levels: number[]; bars?: number }) {
+const HEIGHT_STYLES: ReadonlyArray<CSSProperties> = Array.from({ length: 101 }, (_, pct) => ({ height: `${pct}%` }));
+
+export const SkydiveWaveform = memo(function SkydiveWaveform({ levels, bars = SKYDIVE_WAVE_BARS }: { levels: number[]; bars?: number }) {
     // The strip always shows the NEWEST window: a longer history drops its
     // oldest samples off the left edge.
-    const recent = levels.length > bars ? levels.slice(levels.length - bars) : levels;
-    const offset = bars - recent.length;
-    const items: Array<ReactElement> = [];
+    const visibleCount = Math.min(levels.length, bars);
+    const start = levels.length - visibleCount;
+    const offset = bars - visibleCount;
+    const items: Array<ReactElement> = new Array(bars);
     for (let i = 0; i < bars; i++) {
-        const level = i < offset ? 0 : recent[i - offset] ?? 0;
-        items.push(
+        const level = i < offset ? 0 : levels[start + (i - offset)] ?? 0;
+        const pct = Math.max(0, Math.min(100, Math.round(skydiveLevelToHeight(level) * 100)));
+        items[i] = (
             <span
                 key={i}
                 className="skydive-wave__bar"
-                style={{ height: `${Math.round(skydiveLevelToHeight(level) * 100)}%` }}
-            />,
+                style={HEIGHT_STYLES[pct]}
+            />
         );
     }
     return <div className="skydive-wave" aria-hidden="true">{items}</div>;
-}
+});

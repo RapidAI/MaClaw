@@ -12,6 +12,16 @@ export type SaidFileBytes = { mime?: string; MIME?: string; data?: string };
 const IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 // A said file is at most 8 MB. Anything larger stays a chip instead of a data URL.
 const SAID_PICTURE_DATA_MAX = 12_000_000;
+let saidTimeFormatter: Intl.DateTimeFormat | null = null;
+
+function formatSaidTime(iso: string): string {
+    const parsed = new Date(iso);
+    if (Number.isNaN(parsed.getTime())) return '';
+    if (!saidTimeFormatter) {
+        saidTimeFormatter = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
+    }
+    return saidTimeFormatter.format(parsed);
+}
 
 function saidMime(raw: string): string {
     const mime = raw.toLowerCase().split(';')[0].trim();
@@ -219,7 +229,7 @@ function SaidEntry({ item, bots, lookOf, lang, selfId = '', onOpenFile, ensureFi
                 <span className="bot-said__who">
                     <BotAvatar className="desktop-bot-chat__notice-avatar" title={bot.title} {...lookOf(bot)} />
                     {botName(bots, item.from, lang)}
-                    {item.created_at ? <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time> : null}
+                    {item.created_at ? <time dateTime={item.created_at}>{formatSaidTime(item.created_at)}</time> : null}
                 </span>
             ) : null}
             {!hideLabel && saidText ? (

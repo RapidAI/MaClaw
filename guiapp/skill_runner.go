@@ -270,6 +270,9 @@ func newSkillRunLiveOutput() *skillRunLiveOutput {
 
 // Append adds a line to the ring buffer (goroutine-safe).
 func (lo *skillRunLiveOutput) Append(line string) {
+	if lo == nil {
+		return
+	}
 	line = truncateRunesMarker(line, skillRunLiveOutputMaxLineRunes, "...")
 	lo.mu.Lock()
 	defer lo.mu.Unlock()
@@ -285,6 +288,9 @@ func (lo *skillRunLiveOutput) Append(line string) {
 
 // LastLines returns a copy of the last N lines (goroutine-safe).
 func (lo *skillRunLiveOutput) LastLines(n int) []string {
+	if lo == nil {
+		return nil
+	}
 	lo.mu.Lock()
 	defer lo.mu.Unlock()
 	if n <= 0 || len(lo.lines) == 0 {
@@ -302,6 +308,9 @@ func (lo *skillRunLiveOutput) LastLines(n int) []string {
 // Snippet returns the last line as a short progress string (goroutine-safe).
 // Truncated to 200 runes for UI display.
 func (lo *skillRunLiveOutput) Snippet() string {
+	if lo == nil {
+		return ""
+	}
 	lo.mu.Lock()
 	defer lo.mu.Unlock()
 	if len(lo.lines) == 0 {
@@ -317,6 +326,9 @@ func (lo *skillRunLiveOutput) Snippet() string {
 
 // Total returns the total number of lines seen.
 func (lo *skillRunLiveOutput) Total() int {
+	if lo == nil {
+		return 0
+	}
 	lo.mu.Lock()
 	defer lo.mu.Unlock()
 	return lo.total
@@ -336,7 +348,16 @@ func newLimitedSkillOutputBuffer(limit int) *limitedSkillOutputBuffer {
 }
 
 func (b *limitedSkillOutputBuffer) Write(p []byte) (int, error) {
+	if b == nil {
+		return len(p), nil
+	}
 	original := len(p)
+	if b.limit <= 0 {
+		if original > 0 {
+			b.truncated = true
+		}
+		return original, nil
+	}
 	remaining := b.limit - b.data.Len()
 	if remaining > 0 {
 		if len(p) > remaining {
@@ -350,7 +371,12 @@ func (b *limitedSkillOutputBuffer) Write(p []byte) (int, error) {
 	return original, nil
 }
 
-func (b *limitedSkillOutputBuffer) Len() int { return b.data.Len() }
+func (b *limitedSkillOutputBuffer) Len() int {
+	if b == nil {
+		return 0
+	}
+	return b.data.Len()
+}
 
 func (b *limitedSkillOutputBuffer) WriteString(value string) (int, error) {
 	return b.Write([]byte(value))
@@ -362,8 +388,14 @@ func (b *limitedSkillOutputBuffer) WriteByte(value byte) error {
 }
 
 func (b *limitedSkillOutputBuffer) String() string {
+	if b == nil {
+		return ""
+	}
 	value := b.data.String()
 	if b.truncated {
+		if !utf8.ValidString(value) {
+			value = strings.ToValidUTF8(value, "")
+		}
 		return value + "\n[output truncated]"
 	}
 	return value
@@ -417,6 +449,16 @@ func NewSkillRunner(executor *SkillExecutor) *SkillRunner {
 	return r
 }
 
+func (r *SkillRunner) runtimeStores() (agentruntime.JobRepository, agentruntime.JobEffectRepository) {
+	if r == nil {
+		return nil, nil
+	}
+	r.mu.RLock()
+	jobs, effects := r.runtimeJobs, r.runtimeEffects
+	r.mu.RUnlock()
+	return jobs, effects
+}
+
 func (r *SkillRunner) UseDurableRuntimeStores(dataDir string) error {
 	if r == nil {
 		return fmt.Errorf("skill runner is unavailable")
@@ -425,8 +467,17 @@ func (r *SkillRunner) UseDurableRuntimeStores(dataDir string) error {
 	if err != nil {
 		return err
 	}
+	r.mu.Lock()
+	oldJobs, oldEffects := r.runtimeJobs, r.runtimeEffects
 	r.runtimeJobs = jobs
 	r.runtimeEffects = effects
+	r.mu.Unlock()
+	if oldJobs != nil {
+		_ = oldJobs.Close()
+	}
+	if oldEffects != nil {
+		_ = oldEffects.Close()
+	}
 	return r.ReconcileRuntimeJobs(context.Background())
 }
 
@@ -434,21 +485,30 @@ func (r *SkillRunner) ReconcileRuntimeJobs(ctx context.Context) error {
 	if r == nil {
 		return nil
 	}
-	return agentruntime.RecoverAndReconcileOpenJobs(ctx, r.runtimeJobs, r.runtimeEffects, "skill.run", r, nil)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	jobs, effects := r.runtimeStores()
+	return agentruntime.RecoverAndReconcileOpenJobs(ctx, jobs, effects, "skill.run", r, nil)
 }
 
 func (r *SkillRunner) Close() error {
 	if r == nil {
 		return nil
 	}
+	r.mu.Lock()
+	jobs, effects := r.runtimeJobs, r.runtimeEffects
+	r.runtimeJobs = nil
+	r.runtimeEffects = nil
+	r.mu.Unlock()
 	var first error
-	if r.runtimeJobs != nil {
-		if err := r.runtimeJobs.Close(); err != nil && first == nil {
+	if jobs != nil {
+		if err := jobs.Close(); err != nil && first == nil {
 			first = err
 		}
 	}
-	if r.runtimeEffects != nil {
-		if err := r.runtimeEffects.Close(); err != nil && first == nil {
+	if effects != nil {
+		if err := effects.Close(); err != nil && first == nil {
 			first = err
 		}
 	}
@@ -472,8 +532,18 @@ func (r *SkillRunner) dataDir() string {
 }
 
 func (r *SkillRunner) runDefaultTimeoutSec(run *skillRun) int {
-	if run != nil && run.timeoutSec > 0 {
-		return corelib.NormalizeSkillRunnerTimeoutSec(run.timeoutSec)
+	if run != nil {
+		var timeoutSec int
+		if r != nil {
+			r.mu.RLock()
+			timeoutSec = run.timeoutSec
+			r.mu.RUnlock()
+		} else {
+			timeoutSec = run.timeoutSec
+		}
+		if timeoutSec > 0 {
+			return corelib.NormalizeSkillRunnerTimeoutSec(timeoutSec)
+		}
 	}
 	return r.defaultTimeoutSec()
 }
@@ -555,9 +625,15 @@ func (r *SkillRunner) runDefaultTimeoutSecForID(runID string) int {
 		return corelib.DefaultSkillRunnerTimeoutSec
 	}
 	r.mu.RLock()
-	run := r.runs[runID]
+	timeoutSec := 0
+	if run := r.runs[runID]; run != nil {
+		timeoutSec = run.timeoutSec
+	}
 	r.mu.RUnlock()
-	return r.runDefaultTimeoutSec(run)
+	if timeoutSec > 0 {
+		return corelib.NormalizeSkillRunnerTimeoutSec(timeoutSec)
+	}
+	return r.defaultTimeoutSec()
 }
 
 // resolveLoadedSkillForRun picks an installed skill for run_skill / app execution.
@@ -1124,8 +1200,13 @@ func (r *SkillRunner) executePipelineAsync(ctx context.Context, run *skillRun, e
 	var execErr error
 	r.mu.Lock()
 	if err != nil {
+		cancelled := errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled))
+		finalStatus := skillRunStatusFailed
+		if cancelled {
+			finalStatus = skillRunStatusCancelled
+		}
 		execErr = err
-		finishStatus = skillRunStatusFailed.String()
+		finishStatus = finalStatus.String()
 		for i := range run.status.Steps {
 			if run.status.Steps[i].LifecycleStatus() == skillStepStatusPending {
 				run.status.Steps[i].Status = skillStepStatusSkipped
@@ -1133,11 +1214,13 @@ func (r *SkillRunner) executePipelineAsync(ctx context.Context, run *skillRun, e
 		}
 		run.status.Error = err.Error()
 		r.mu.Unlock()
-		r.finalizeRunOutcome(run, skillRunStatusFailed, execStart)
-		statsEntry := r.updateUsageStats(entry, execErr)
-		// Pipeline-type skills must also feed the evolution pipeline on failure;
-		// otherwise the self-repair/draft chain never sees their executions.
-		r.notifyEvolutionPipeline(entry, statsEntry, execErr, run)
+		r.finalizeRunOutcome(run, finalStatus, execStart)
+		if !cancelled {
+			statsEntry := r.updateUsageStats(entry, execErr)
+			// Pipeline-type skills must also feed the evolution pipeline on failure;
+			// otherwise the self-repair/draft chain never sees their executions.
+			r.notifyEvolutionPipeline(entry, statsEntry, execErr, run)
+		}
 		return
 	}
 
@@ -1202,6 +1285,9 @@ func (r *SkillRunner) executePipelineAsync(ctx context.Context, run *skillRun, e
 }
 
 func (r *SkillRunner) GetRunStatus(runID string) (*SkillRunStatus, error) {
+	if r == nil {
+		return nil, fmt.Errorf("skill runner not initialized")
+	}
 	startedAt := time.Now()
 	lockWaitStart := time.Now()
 	r.mu.RLock()
@@ -1209,7 +1295,7 @@ func (r *SkillRunner) GetRunStatus(runID string) (*SkillRunStatus, error) {
 		log.Printf("[skill-runner] get_status lock_wait run=%s waited=%s", runID, waited.Round(time.Millisecond))
 	}
 	run, ok := r.runs[runID]
-	if !ok {
+	if !ok || run == nil {
 		r.mu.RUnlock()
 		return nil, fmt.Errorf("run %q not found", runID)
 	}
@@ -1252,12 +1338,36 @@ func (r *SkillRunner) GetRunStatus(runID string) (*SkillRunStatus, error) {
 // deep-copy (the original Session race came from exactly that drift).
 // Caller must hold r.mu.
 func snapshotRunStatus(src *SkillRunStatus) SkillRunStatus {
+	if src == nil {
+		return SkillRunStatus{}
+	}
 	cp := *src
 	cp.RuntimeStatus = cp.RuntimeStatusValue()
 	cp.Steps = make([]StepResult, len(src.Steps))
 	copy(cp.Steps, src.Steps)
+	for i := range cp.Steps {
+		if len(cp.Steps[i].StdoutLastLines) > 0 {
+			cp.Steps[i].StdoutLastLines = append([]string(nil), cp.Steps[i].StdoutLastLines...)
+		}
+		if len(cp.Steps[i].StderrLastLines) > 0 {
+			cp.Steps[i].StderrLastLines = append([]string(nil), cp.Steps[i].StderrLastLines...)
+		}
+	}
 	if len(src.Warnings) > 0 {
 		cp.Warnings = append([]string(nil), src.Warnings...)
+	}
+	if len(src.Artifacts) > 0 {
+		cp.Artifacts = append([]SkillRunArtifact(nil), src.Artifacts...)
+	}
+	if len(src.Outputs) > 0 {
+		cp.Outputs = make([]SkillRunOutputBlock, len(src.Outputs))
+		copy(cp.Outputs, src.Outputs)
+		for i := range cp.Outputs {
+			if cp.Outputs[i].Artifact != nil {
+				artCopy := *cp.Outputs[i].Artifact
+				cp.Outputs[i].Artifact = &artCopy
+			}
+		}
 	}
 	// Deep copy Session so post-lock hydrate/summarize mutate the snapshot,
 	// not the shared live SkillRunSessionMeta that concurrent callers also
@@ -1281,16 +1391,24 @@ func snapshotRunStatus(src *SkillRunStatus) SkillRunStatus {
 
 // CancelRun cancels a running skill.
 func (r *SkillRunner) CancelRun(runID string) error {
+	if r == nil {
+		return fmt.Errorf("skill runner not initialized")
+	}
 	r.mu.RLock()
 	run, ok := r.runs[runID]
-	r.mu.RUnlock()
-	if !ok {
+	if !ok || run == nil {
+		r.mu.RUnlock()
 		return fmt.Errorf("run %q not found", runID)
 	}
-	if run.monitorCancel != nil {
-		run.monitorCancel()
+	monitorCancel := run.monitorCancel
+	cancelFn := run.cancel
+	r.mu.RUnlock()
+	if monitorCancel != nil {
+		monitorCancel()
 	}
-	run.cancel()
+	if cancelFn != nil {
+		cancelFn()
+	}
 	r.mu.RLock()
 	statusSnapshot := snapshotRunStatus(&run.status)
 	r.mu.RUnlock()
@@ -1299,7 +1417,8 @@ func (r *SkillRunner) CancelRun(runID string) error {
 }
 
 func (r *SkillRunner) publishRuntimeJob(status SkillRunStatus) {
-	if r == nil || r.runtimeJobs == nil {
+	jobs, _ := r.runtimeStores()
+	if jobs == nil {
 		return
 	}
 	now := time.Now().UTC()
@@ -1327,14 +1446,15 @@ func (r *SkillRunner) publishRuntimeJob(status SkillRunStatus) {
 		}
 	}
 	job = agentruntime.StampHostJobStatus(job, runtimeStatus, now, outcome)
-	if err := agentruntime.UpsertJob(context.Background(), r.runtimeJobs, job); err != nil {
+	if err := agentruntime.UpsertJob(context.Background(), jobs, job); err != nil {
 		log.Printf("[skill-runner] runtime job upsert failed run=%s err=%v", status.RunID, err)
 	}
 	r.syncRuntimeEffect(status)
 }
 
 func (r *SkillRunner) syncRuntimeEffect(status SkillRunStatus) {
-	if r == nil || r.runtimeEffects == nil || strings.TrimSpace(status.RunID) == "" {
+	_, effects := r.runtimeStores()
+	if effects == nil || strings.TrimSpace(status.RunID) == "" {
 		return
 	}
 	ctx := context.Background()
@@ -1343,7 +1463,7 @@ func (r *SkillRunner) syncRuntimeEffect(status SkillRunStatus) {
 		userID = "local"
 	}
 	now := time.Now().UTC()
-	prepared, _, err := r.runtimeEffects.Prepare(ctx, agentruntime.JobEffect{
+	prepared, _, err := effects.Prepare(ctx, agentruntime.JobEffect{
 		JobID: status.RunID, Kind: "skill.run", JobKind: "skill.run",
 		TenantID: "gui", UserID: userID, ResourceID: status.RunID,
 		CreatedAt: now, UpdatedAt: now,
@@ -1367,7 +1487,7 @@ func (r *SkillRunner) syncRuntimeEffect(status SkillRunStatus) {
 	default:
 		return
 	}
-	if _, err := r.runtimeEffects.Update(ctx, prepared.Version, next); err != nil {
+	if _, err := effects.Update(ctx, prepared.Version, next); err != nil {
 		log.Printf("[skill-runner] runtime effect settle failed run=%s err=%v", status.RunID, err)
 	}
 }
@@ -1403,9 +1523,15 @@ var _ agentruntime.JobReconciler = (*SkillRunner)(nil)
 
 // ListRuns returns all run records.
 func (r *SkillRunner) ListRuns() []SkillRunStatus {
+	if r == nil {
+		return nil
+	}
 	r.mu.RLock()
 	result := make([]SkillRunStatus, 0, len(r.runs))
 	for _, run := range r.runs {
+		if run == nil {
+			continue
+		}
 		result = append(result, snapshotRunStatus(&run.status))
 	}
 	r.mu.RUnlock()
@@ -1418,6 +1544,12 @@ func (r *SkillRunner) ListRuns() []SkillRunStatus {
 
 // CleanupFinished removes old finished run records, keeping the newest maxKeep items.
 func (r *SkillRunner) CleanupFinished(maxKeep int) {
+	if r == nil {
+		return
+	}
+	if maxKeep < 0 {
+		maxKeep = 0
+	}
 	// Fast path: cheap read-lock size check avoids write-lock contention
 	// when no pruning is needed (the common case for most users).
 	r.mu.RLock()
@@ -1439,13 +1571,20 @@ func (r *SkillRunner) CleanupFinished(maxKeep int) {
 	}
 	var finished []finishedEntry
 	for id, run := range r.runs {
-		if !run.status.IsRunning() {
-			finished = append(finished, finishedEntry{id: id, endedAt: run.status.EndedAt})
+		if run == nil || !run.status.IsRunning() {
+			endedAt := ""
+			if run != nil {
+				endedAt = run.status.EndedAt
+			}
+			finished = append(finished, finishedEntry{id: id, endedAt: endedAt})
 		}
 	}
-	// Oldest first (EndedAt is RFC3339, lexically sortable).
+	// Oldest first (EndedAt is RFC3339, lexically sortable; tie-break by id).
 	slices.SortFunc(finished, func(a, b finishedEntry) int {
-		return strings.Compare(a.endedAt, b.endedAt)
+		if cmp := strings.Compare(a.endedAt, b.endedAt); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.id, b.id)
 	})
 	// 删除最旧的，直到总数 <= maxKeep
 	for _, f := range finished {
@@ -1457,19 +1596,23 @@ func (r *SkillRunner) CleanupFinished(maxKeep int) {
 }
 
 func (r *SkillRunner) SetRunSessionMeta(runID string, meta SkillRunSessionMeta) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	run, ok := r.runs[runID]
-	if !ok {
+	if !ok || run == nil {
 		r.mu.Unlock()
 		return
 	}
 	metaCopy := meta
 	run.status.Session = &metaCopy
 
-	// Start session monitor if session_id is available and monitor not yet started.
-	// Check and set under the same lock hold to prevent double-start.
+	// Start session monitor if session_id is available, run is still active,
+	// and monitor is not yet started. Check and set under the same lock hold
+	// to prevent double-start or leaking a monitor for an already-finished run.
 	sessionID := strings.TrimSpace(meta.SessionID)
-	needsMonitor := sessionID != "" && run.monitorCancel == nil
+	needsMonitor := sessionID != "" && run.monitorCancel == nil && run.status.IsRunning()
 	if needsMonitor {
 		monitorCtx, monitorCancel := context.WithCancel(context.Background())
 		run.monitorCancel = monitorCancel
@@ -1481,7 +1624,7 @@ func (r *SkillRunner) SetRunSessionMeta(runID string, meta SkillRunSessionMeta) 
 }
 
 func (r *SkillRunner) hydrateRunSessionMeta(status *SkillRunStatus) {
-	if status == nil || status.Session == nil || status.Session.SessionID == "" || r.executor == nil || r.executor.manager == nil {
+	if r == nil || status == nil || status.Session == nil || status.Session.SessionID == "" || r.executor == nil || r.executor.manager == nil {
 		return
 	}
 	session, ok := r.executor.manager.Get(status.Session.SessionID)
@@ -1553,7 +1696,7 @@ func summarizeSkillRun(status *SkillRunStatus) {
 			if snippet := strings.TrimSpace(step.Output); snippet != "" {
 				status.Summary.LastOutputSnippet = truncateSkillRunSnippet(snippet)
 			}
-		case skillStepStatusFailed:
+		case skillStepStatusFailed, skillStepStatusTimeout:
 			status.Summary.CurrentStepIndex = i
 			status.Summary.CurrentStep = step.Action
 			status.Summary.CurrentStepStatus = step.Status
@@ -1946,7 +2089,7 @@ func truncateRunesMarker(s string, maxRunes int, marker string) string {
 	return s // fewer than or exactly maxRunes runes; no truncation
 }
 
-// mapKeys returns the keys of a string map for diagnostic logging.
+// mapKeys returns the sorted keys of a string map for deterministic diagnostic logging.
 func mapKeys(m map[string]string) []string {
 	if m == nil {
 		return nil
@@ -1955,10 +2098,11 @@ func mapKeys(m map[string]string) []string {
 	for k := range m {
 		keys = append(keys, k)
 	}
+	slices.Sort(keys)
 	return keys
 }
 
-// mapKeysAny returns the keys of an interface{} map for diagnostic logging.
+// mapKeysAny returns the sorted keys of an interface{} map for deterministic diagnostic logging.
 func mapKeysAny(m map[string]interface{}) []string {
 	if m == nil {
 		return nil
@@ -1967,19 +2111,17 @@ func mapKeysAny(m map[string]interface{}) []string {
 	for k := range m {
 		keys = append(keys, k)
 	}
+	slices.Sort(keys)
 	return keys
 }
 
 // truncateEnvForLog masks an environment variable value for safe logging.
-// Shows first 6 chars + "..." for non-empty values.
+// Shows first 6 runes + "..." for non-empty values.
 func truncateEnvForLog(v string) string {
 	if v == "" {
 		return "(empty)"
 	}
-	if len(v) <= 6 {
-		return v
-	}
-	return v[:6] + "..."
+	return truncateRunesMarker(v, 6, "...")
 }
 
 func isInstructionOnlySkillEntry(skill *corelib.NLSkillEntry) bool {
@@ -2098,20 +2240,26 @@ func craftVerificationPassedStatus(status *SkillRunStatus) bool {
 }
 
 func (r *SkillRunner) latestRunSessionID(runID string) string {
+	if r == nil {
+		return ""
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	run, ok := r.runs[runID]
-	if !ok || run.status.Session == nil {
+	if !ok || run == nil || run.status.Session == nil {
 		return ""
 	}
 	return strings.TrimSpace(run.status.Session.SessionID)
 }
 
 func (r *SkillRunner) templateVarsForRun(runID string) map[string]string {
+	if r == nil {
+		return nil
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	run, ok := r.runs[runID]
-	if !ok || len(run.templateVars) == 0 {
+	if !ok || run == nil || len(run.templateVars) == 0 {
 		return nil
 	}
 	vars := make(map[string]string, len(run.templateVars))
@@ -2141,7 +2289,11 @@ func resolveSkillStepSessionID(step corelib.NLSkillStep, fallback string, manage
 }
 
 func (r *SkillRunner) resolveStepSessionID(runID string, step corelib.NLSkillStep) string {
-	return resolveSkillStepSessionID(step, r.latestRunSessionID(runID), r.executor.manager)
+	var manager *RemoteSessionManager
+	if r != nil && r.executor != nil {
+		manager = r.executor.manager
+	}
+	return resolveSkillStepSessionID(step, r.latestRunSessionID(runID), manager)
 }
 
 // ── 异步执行核心 ────────────────────────────────────────────────────────
@@ -2208,12 +2360,12 @@ func runHasVerifiedArtifactLocked(status *SkillRunStatus) bool {
 // file path when the skill didn't create the file itself. This bridges the gap
 // between stdout-only skills and the App panel's file-based artifact display.
 func (r *SkillRunner) materializeStdoutToExpectedOutput(run *skillRun) {
-	if run == nil {
+	if r == nil || run == nil {
 		return
 	}
 	r.mu.RLock()
 	expectedOutput := strings.TrimSpace(run.status.ExpectedOutput)
-	steps := run.status.Steps
+	steps := append([]StepResult(nil), run.status.Steps...)
 	r.mu.RUnlock()
 
 	if expectedOutput == "" {
@@ -2286,14 +2438,7 @@ func (r *SkillRunner) materializeStdoutToExpectedOutput(run *skillRun) {
 		}
 	}
 
-	// Ensure parent directory exists.
-	dir := filepath.Dir(expectedOutput)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		log.Printf("[skill-runner] materialize stdout: mkdir failed path=%q err=%v", dir, err)
-		return
-	}
-
-	if err := os.WriteFile(expectedOutput, []byte(content), 0o644); err != nil {
+	if err := writeSkillArtifactFileAtomically(expectedOutput, strings.NewReader(content)); err != nil {
 		log.Printf("[skill-runner] materialize stdout: write failed path=%q err=%v", expectedOutput, err)
 		return
 	}
@@ -2321,34 +2466,62 @@ func (r *SkillRunner) materializeArtifactFileFromStepOutput(expectedOutput, cont
 	if samePath(sourcePath, expectedOutput) || !artifactExists(sourcePath) {
 		return false
 	}
-	if err := os.MkdirAll(filepath.Dir(expectedOutput), 0o755); err != nil {
-		log.Printf("[skill-runner] materialize artifact: mkdir failed path=%q err=%v", filepath.Dir(expectedOutput), err)
-		return false
-	}
 	in, err := os.Open(sourcePath)
 	if err != nil {
 		log.Printf("[skill-runner] materialize artifact: open failed path=%q err=%v", sourcePath, err)
 		return false
 	}
 	defer in.Close()
-	out, err := os.Create(expectedOutput)
-	if err != nil {
-		log.Printf("[skill-runner] materialize artifact: create failed path=%q err=%v", expectedOutput, err)
-		return false
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		_ = os.Remove(expectedOutput)
-		log.Printf("[skill-runner] materialize artifact: copy failed src=%q dst=%q err=%v", sourcePath, expectedOutput, err)
-		return false
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(expectedOutput)
-		log.Printf("[skill-runner] materialize artifact: close failed path=%q err=%v", expectedOutput, err)
+	if err := writeSkillArtifactFileAtomically(expectedOutput, in); err != nil {
+		log.Printf("[skill-runner] materialize artifact: write failed src=%q dst=%q err=%v", sourcePath, expectedOutput, err)
 		return false
 	}
 	log.Printf("[skill-runner] materialized artifact file to expected output: %s -> %s", sourcePath, expectedOutput)
 	return true
+}
+
+func writeSkillArtifactFileAtomically(dstPath string, src io.Reader) error {
+	dstPath = strings.TrimSpace(dstPath)
+	if dstPath == "" {
+		return fmt.Errorf("empty destination path")
+	}
+	if info, err := os.Lstat(dstPath); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to overwrite symlink %q", dstPath)
+		}
+		if info.IsDir() {
+			return fmt.Errorf("destination %q is a directory", dstPath)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	dir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".skill-artifact-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := io.Copy(tmp, src); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return err
+	}
+	cleanupTmp = false
+	return nil
 }
 
 func selectArtifactFileFromJSONOutput(content, expectedExt string) string {
@@ -2650,10 +2823,26 @@ func stripSkillRunnerMetadataFromOutput(output string) string {
 	lines := strings.Split(output, "\n")
 	// Find where actual content starts (first non-metadata line after header).
 	contentStart := 0
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
+	// Fast path: formatBashStepResult emits a bounded header starting with
+	// "shell: " and ending at "───────────────" (which may include a bare
+	// workDir line in between). Skip through that separator first.
+	if len(lines) > 0 && strings.HasPrefix(strings.TrimSpace(lines[0]), "shell: ") {
+		limit := len(lines)
+		if limit > 12 {
+			limit = 12
+		}
+		for i := 1; i < limit; i++ {
+			if strings.TrimSpace(lines[i]) == "───────────────" {
+				contentStart = i + 1
+				break
+			}
+		}
+	}
+	for i := contentStart; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
 		if trimmed == "" {
 			// Blank lines within the header block are part of metadata
+			contentStart = i + 1
 			continue
 		}
 		if isSkillRunnerMetadataLine(trimmed) {
@@ -2767,7 +2956,7 @@ func isSkillRunnerMetadataLine(line string) bool {
 	if strings.HasPrefix(line, "elapsed: ") {
 		return true
 	}
-	if strings.HasPrefix(line, "") {
+	if strings.HasPrefix(line, "\U0001F4C2 ") || strings.HasPrefix(line, "workdir: ") {
 		return true
 	}
 	if strings.HasPrefix(line, "command: ") {
@@ -2809,7 +2998,8 @@ func skillRunFailureReason(status SkillRunStatus) string {
 		return reason
 	}
 	for _, step := range status.Steps {
-		if step.LifecycleStatus() != skillStepStatusFailed {
+		st := step.LifecycleStatus()
+		if st != skillStepStatusFailed && st != skillStepStatusTimeout {
 			continue
 		}
 		if reason := strings.TrimSpace(step.Error); reason != "" {
@@ -2831,6 +3021,9 @@ func skillRunFailureReason(status SkillRunStatus) string {
 // pre-execution guard paths (proxy config/start failures). Caller must NOT hold
 // r.mu.
 func (r *SkillRunner) failRunPendingSkipped(run *skillRun, skill *corelib.NLSkillEntry, errMsg string, execErr error, execStart time.Time) {
+	if r == nil || run == nil {
+		return
+	}
 	r.mu.Lock()
 	for i := range run.status.Steps {
 		if run.status.Steps[i].LifecycleStatus() == skillStepStatusPending {
@@ -2930,7 +3123,7 @@ func cleanupStaleSkillRunWorkspacesInRoot(root string) {
 	}
 	cutoff := time.Now().Add(-24 * time.Hour)
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
 			continue
 		}
 		path := filepath.Join(root, entry.Name())
@@ -3026,7 +3219,7 @@ func sanitizeSkillRunWorkspacePart(value string) string {
 	}
 	out := strings.Trim(b.String(), "-")
 	if len(out) > 48 {
-		out = out[:48]
+		out = strings.TrimRight(out[:48], "-")
 	}
 	return out
 }
@@ -3131,19 +3324,30 @@ func sameCleanPath(a, b string) bool {
 }
 
 func (r *SkillRunner) executeAsync(ctx context.Context, run *skillRun, skill *corelib.NLSkillEntry) {
+	if r == nil || run == nil || skill == nil {
+		return
+	}
 	execStart, finishExecution := r.beginRunExecution(run, "steps")
 	finishStatus := "unknown"
 	defer func() {
 		if finishStatus == "unknown" {
 			r.mu.RLock()
-			if run != nil {
-				if status := run.status.LifecycleStatus(); status != skillRunStatusUnknown {
-					finishStatus = status.String()
-				}
+			if status := run.status.LifecycleStatus(); status != skillRunStatusUnknown {
+				finishStatus = status.String()
 			}
 			r.mu.RUnlock()
 		}
 		finishExecution(finishStatus)
+	}()
+	// Always stop any attached session monitor on every exit path (panic,
+	// cancellation, global timeout, interactive/proxy early return, or completion).
+	defer func() {
+		r.mu.Lock()
+		if run.monitorCancel != nil {
+			run.monitorCancel()
+			run.monitorCancel = nil
+		}
+		r.mu.Unlock()
 	}()
 	originalSkill := skill
 	execSkill := *skill
@@ -3158,7 +3362,7 @@ func (r *SkillRunner) executeAsync(ctx context.Context, run *skillRun, skill *co
 		skill.SkillDir = workspace
 		defer func() {
 			r.mu.RLock()
-			statusSnapshot := run.status
+			statusSnapshot := snapshotRunStatus(&run.status)
 			r.mu.RUnlock()
 			if shouldRetainSkillRunWorkspaceStatus(statusSnapshot, workspace) {
 				log.Printf("[skill-runner] run=%s owner=%q retaining workspace for artifact access: %s", run.status.RunID, run.status.OwnerID, workspace)
@@ -3213,7 +3417,7 @@ func (r *SkillRunner) executeAsync(ctx context.Context, run *skillRun, skill *co
 	// If the skill declares required_credential_files and an SSH session manager
 	// is available, mount credentials to the remote host before step execution.
 	var credentialCleanup func()
-	if len(skill.RequiredCredentialFiles) > 0 {
+	if len(skill.RequiredCredentialFiles) > 0 && r.executor != nil {
 		sshMgr := r.executor.ensureSSHManager()
 		if sshMgr != nil {
 			mounter := remote.NewCredentialMounter(sshMgr)
@@ -3277,13 +3481,16 @@ func (r *SkillRunner) executeAsync(ctx context.Context, run *skillRun, skill *co
 			return
 		}
 		defer proxy.Stop()
-		// Inject environment variables for the skill
-		if run.extraEnv == nil {
-			run.extraEnv = make(map[string]string)
+		// Clone run.extraEnv before injecting proxy variables so caller-provided
+		// maps are never mutated in place.
+		clonedEnv := make(map[string]string, len(run.extraEnv)+3)
+		for k, v := range run.extraEnv {
+			clonedEnv[k] = v
 		}
-		run.extraEnv["OPENAI_API_KEY"] = "sk-maclaw-local-proxy"
-		run.extraEnv["OPENAI_BASE_URL"] = fmt.Sprintf("http://127.0.0.1:%d/v1", port)
-		run.extraEnv["OPENAI_MODEL"] = proxyCfg.Model
+		clonedEnv["OPENAI_API_KEY"] = "sk-maclaw-local-proxy"
+		clonedEnv["OPENAI_BASE_URL"] = fmt.Sprintf("http://127.0.0.1:%d/v1", port)
+		clonedEnv["OPENAI_MODEL"] = proxyCfg.Model
+		run.extraEnv = clonedEnv
 		log.Printf("[skill-runner] run=%s owner=%q openai proxy started on port %d for skill %q", run.status.RunID, run.status.OwnerID, port, skill.Name)
 	}
 
@@ -3582,6 +3789,7 @@ func (r *SkillRunner) executeAsync(ctx context.Context, run *skillRun, skill *co
 			}
 			if run.monitorCancel != nil {
 				run.monitorCancel()
+				run.monitorCancel = nil
 			}
 			r.mu.Unlock()
 			finishStatus = skillRunStatusCancelled.String()
@@ -3661,6 +3869,7 @@ func (r *SkillRunner) executeAsync(ctx context.Context, run *skillRun, skill *co
 		}
 		if run.monitorCancel != nil {
 			run.monitorCancel()
+			run.monitorCancel = nil
 		}
 		r.mu.Unlock()
 		finishStatus = skillRunStatusCancelled.String()
@@ -3677,6 +3886,7 @@ func (r *SkillRunner) executeAsync(ctx context.Context, run *skillRun, skill *co
 	// Stop session monitor if running.
 	if run.monitorCancel != nil {
 		run.monitorCancel()
+		run.monitorCancel = nil
 	}
 	log.Printf("[skill-runner] run=%s owner=%q skill %q finished: status=%s steps=%d elapsed=%s",
 		run.status.RunID, run.status.OwnerID, skill.Name, finalStatus, len(skill.Steps), time.Since(execStart).Truncate(time.Millisecond))
@@ -3777,7 +3987,7 @@ func (r *SkillRunner) skillRunOutputQuality(run *skillRun, execErr error) string
 		return "basic"
 	}
 	for _, st := range run.status.Steps {
-		if st.IsFailed() {
+		if st.IsFailed() || st.LifecycleStatus() == skillStepStatusTimeout {
 			return "basic"
 		}
 	}
@@ -4006,18 +4216,33 @@ func (r *SkillRunner) recordSkillUsageExperience(skill *corelib.NLSkillEntry, ex
 // that a repair is in progress and it should wait before retrying.
 // Also sets repairingSkills marker to block new StartRunForOwner calls.
 func (r *SkillRunner) markSelfRepairPending(skillName string) {
+	if r == nil {
+		return
+	}
 	r.repairingSkills.Store(skillName, time.Now())
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	var latest *skillRun
 	for _, run := range r.runs {
-		if run.status.Skill == skillName && run.status.IsFailed() {
-			run.status.SelfRepairPending = true
-			break
+		if run == nil || run.status.Skill != skillName || !run.status.IsFailed() {
+			continue
 		}
+		if latest == nil ||
+			run.status.StartedAt > latest.status.StartedAt ||
+			(run.status.StartedAt == latest.status.StartedAt && run.status.EndedAt > latest.status.EndedAt) ||
+			(run.status.StartedAt == latest.status.StartedAt && run.status.EndedAt == latest.status.EndedAt && run.status.RunID > latest.status.RunID) {
+			latest = run
+		}
+	}
+	if latest != nil {
+		latest.status.SelfRepairPending = true
 	}
 }
 
 func (r *SkillRunner) canStartRepairSkill(entry *corelib.NLSkillEntry) bool {
+	if r == nil {
+		return false
+	}
 	return cskill.ShouldAttemptRepair(entry) && r.buildSkillRepairer() != nil
 }
 
@@ -4046,7 +4271,7 @@ func (r *SkillRunner) maybeRepairSkillWithContextAndArgs(ctx context.Context, en
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if entry == nil {
+	if r == nil || entry == nil {
 		return
 	}
 	// Ensure the repair marker is cleared on every exit path, including early
@@ -4227,14 +4452,14 @@ func (r *SkillRunner) maybeRepairSkillWithContextAndArgs(ctx context.Context, en
 		if cacheData["request_id"] == "" {
 			cacheData["request_id"] = fmt.Sprintf("evo_gui_repair_%d", time.Now().UnixNano())
 		}
-		if r.executor.app != nil {
-			cacheData["config_revision"] = skillEvolutionConfigRevision(r.executor.app)
+		if app != nil {
+			cacheData["config_revision"] = skillEvolutionConfigRevision(app)
 		}
 		if auditErr := cskill.RecordEvolutionEventStrict("skill:scan_cache_failed", cacheData, "desktop"); auditErr != nil {
 			log.Printf("[skill-repair-gui] scan cache failure audit for %q failed: %v", entry.Name, auditErr)
 		}
-		if r.executor.app != nil {
-			r.executor.app.emitEvent("skill:scan_cache_failed", cacheData)
+		if app != nil {
+			app.emitEvent("skill:scan_cache_failed", cacheData)
 		}
 		log.Printf("[skill-repair-gui] repaired skill %q committed; scan cache write failed (degraded): %v", entry.Name, err)
 	}
@@ -4247,17 +4472,17 @@ func (r *SkillRunner) maybeRepairSkillWithContextAndArgs(ctx context.Context, en
 	r.recentRepairs.Store(entry.Name, result.Explanation)
 
 	// Notify frontend and re-check any quality-blocked upload for this skill.
-	if r.executor.app != nil {
+	if app != nil {
 		if err := ctx.Err(); err != nil {
 			return
 		}
-		r.executor.app.emitEvent(EventSkillRepaired)
+		app.emitEvent(EventSkillRepaired)
 		// Keep this in the worker context: launching a goroutine here would let
 		// the deferred worker cancel race with (and immediately cancel) the
 		// upload reevaluation, while a synchronous call remains cancellable.
-		r.executor.app.ensureSkillLifecycleManager()
-		if r.executor.app.skillLifecycle != nil {
-			if err := r.executor.app.skillLifecycle.RetryBlockedAndProcess(ctx, entry.Name, 1); err != nil {
+		app.ensureSkillLifecycleManager()
+		if app.skillLifecycle != nil {
+			if err := app.skillLifecycle.RetryBlockedAndProcess(ctx, entry.Name, 1); err != nil {
 				log.Printf("[skill-repair-gui] blocked upload reevaluation failed for %s: %v", entry.Name, err)
 			}
 		}
@@ -4558,10 +4783,7 @@ func (r *SkillRunner) persistRepairResultWithContextLegacy(ctx context.Context, 
 		if attempt <= 0 {
 			attempt = 1
 		}
-		failureReason := strings.TrimSpace(cause.Error())
-		if len(failureReason) > 512 {
-			failureReason = failureReason[:512]
-		}
+		failureReason := truncateRunesMarker(strings.TrimSpace(cause.Error()), 512, "")
 		rollbackData := map[string]string{
 			"skill": entry.Name, "action": "repair", "decision": state,
 			"reason": "repair_commit_failed", "failure_reason": failureReason,
@@ -4735,6 +4957,9 @@ func (r *SkillRunner) persistRepairMetadataWithContext(ctx context.Context, entr
 // context into the LLM's next turn. Each entry is consumed exactly once.
 func (r *SkillRunner) ConsumeRepairNotifications() map[string]string {
 	result := make(map[string]string)
+	if r == nil {
+		return result
+	}
 	r.recentRepairs.Range(func(key, value interface{}) bool {
 		name, _ := key.(string)
 		explanation, _ := value.(string)
@@ -4760,6 +4985,9 @@ func (r *guiSkillRepairer) ChatCall(messages []map[string]string) (string, error
 // ChatCallContext binds the provider request to the evolution worker context
 // so operator cancellation and worker deadlines abort the HTTP request.
 func (r *guiSkillRepairer) ChatCallContext(ctx context.Context, messages []map[string]string) (string, error) {
+	if r == nil {
+		return "", fmt.Errorf("skill repairer not initialized")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -4776,13 +5004,13 @@ func (r *guiSkillRepairer) ChatCallContext(ctx context.Context, messages []map[s
 }
 
 func (r *guiSkillRepairer) IsConfigured() bool {
-	return r.cfg.URL != "" && (r.cfg.Key != "" || r.cfg.Model != "")
+	return r != nil && r.cfg.URL != "" && (r.cfg.Key != "" || r.cfg.Model != "")
 }
 
 // buildSkillRepairer creates an LLMRepairer from the current app config.
 // Returns nil if LLM is not configured.
 func (r *SkillRunner) buildSkillRepairer() cskill.LLMRepairer {
-	if r.executor == nil || r.executor.app == nil {
+	if r == nil || r.executor == nil || r.executor.app == nil {
 		return nil
 	}
 	cfg := r.executor.app.GetMaclawLLMConfig()
@@ -4864,7 +5092,8 @@ func installSkillStepProcessEnvForRun(runID, ownerID, action string, extraEnv ma
 	}
 	lockAcquiredAt := time.Now()
 	restores := make([]func(), 0, len(extraEnv))
-	for k, v := range extraEnv {
+	for _, k := range mapKeys(extraEnv) {
+		v := extraEnv[k]
 		key := strings.TrimSpace(k)
 		if key == "" {
 			continue
@@ -4902,7 +5131,7 @@ func installSkillStepProcessEnvForRun(runID, ownerID, action string, extraEnv ma
 // including this run); nil means the skill has no persisted stats, which fails
 // the success-run threshold below.
 func (r *SkillRunner) tryAutoUpload(skill *corelib.NLSkillEntry, statsEntry *corelib.NLSkillEntry, run *skillRun) {
-	if r == nil || r.executor == nil || r.executor.app == nil || skill == nil {
+	if r == nil || r.executor == nil || r.executor.app == nil || skill == nil || run == nil {
 		return
 	}
 
@@ -4913,7 +5142,7 @@ func (r *SkillRunner) tryAutoUpload(skill *corelib.NLSkillEntry, statsEntry *cor
 	stepSuccessCount := 0
 	outputSizeBytes := 0
 	for _, st := range run.status.Steps {
-		if st.IsFailed() {
+		if st.IsFailed() || st.LifecycleStatus() == skillStepStatusTimeout {
 			hasErr = true
 		}
 		if st.LifecycleStatus() == skillStepStatusSuccess {
@@ -4994,8 +5223,14 @@ func skillMeetsAutoUploadThreshold(entry *corelib.NLSkillEntry, minSuccesses int
 // skillDirHash computes a compact hash for skill directory changes.
 func skillDirHash(dir string) string {
 	h := sha256.New()
+	if strings.TrimSpace(dir) == "" {
+		return fmt.Sprintf("%x", h.Sum(nil))
+	}
 	_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
+		if err != nil || info == nil {
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
 			return nil
 		}
 		base := filepath.Base(path)
@@ -5008,12 +5243,18 @@ func skillDirHash(dir string) string {
 		if isSkillRuntimePackageFile(base) {
 			return nil
 		}
-		rel, _ := filepath.Rel(dir, path)
-		h.Write([]byte(rel))
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return nil
+		}
+		h.Write([]byte(filepath.ToSlash(rel)))
+		h.Write([]byte{0})
 		data, err := os.ReadFile(path)
 		if err == nil {
+			h.Write([]byte(fmt.Sprintf("%d\x00", len(data))))
 			h.Write(data)
 		}
+		h.Write([]byte{0})
 		return nil
 	})
 	return fmt.Sprintf("%x", h.Sum(nil))
@@ -5022,6 +5263,9 @@ func skillDirHash(dir string) string {
 // -- Step execution with context ------------------------------------------------
 
 func (r *SkillRunner) executeStepWithContext(ctx context.Context, runID string, step corelib.NLSkillStep, skillDir string) (string, error) {
+	if r == nil {
+		return "", fmt.Errorf("skill runner not initialized")
+	}
 	if err := cskill.EnsureStepActionSupported(cskill.RunnerBackendGUI, step.Action); err != nil {
 		return "", err
 	}
@@ -5040,6 +5284,9 @@ func (r *SkillRunner) executeStepWithContext(ctx context.Context, runID string, 
 		return "", fmt.Errorf("external coding-session control steps are disabled; coding tasks must run through CodingSubAgent")
 
 	case skillStepActionCallMCPTool:
+		if r.executor == nil || r.executor.app == nil {
+			return "", fmt.Errorf("app not initialized")
+		}
 		serverRef, _ := step.Params["server_id"].(string)
 		toolName, _ := step.Params["tool_name"].(string)
 		if isDisabledExternalCodingSessionTool(toolName) {
@@ -5080,7 +5327,11 @@ func (r *SkillRunner) executeStepWithContext(ctx context.Context, runID string, 
 		if command == "" {
 			return "", fmt.Errorf("missing command parameter")
 		}
-		return runBashStepWithContextFull(ctx, command, step.Params, skillDir, r.executor.app, r.runDefaultTimeoutSecForID(runID))
+		var app *App
+		if r.executor != nil {
+			app = r.executor.app
+		}
+		return runBashStepWithContextFull(ctx, command, step.Params, skillDir, app, r.runDefaultTimeoutSecForID(runID))
 
 	case skillStepActionCraftTool:
 		if r.executor == nil || r.executor.app == nil {
@@ -5134,6 +5385,9 @@ func runBashStepWithContext(ctx context.Context, command string, params map[stri
 }
 
 func runBashStepWithContextFull(ctx context.Context, command string, params map[string]interface{}, skillDir string, app *App, defaultTimeoutSec int) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// Strip UTF-8 BOM if present. SKILL.md files saved with BOM can leak
 	// the BOM bytes into the command string, causing cmd.exe to fail with
 	// "'@echo" is not recognized as an internal or external command.
@@ -5358,6 +5612,14 @@ func runBashStepWithContextFull(ctx context.Context, command string, params map[
 		stdoutPipe, pipeErr1 := cmd.StdoutPipe()
 		stderrPipe, pipeErr2 := cmd.StderrPipe()
 		if pipeErr1 != nil || pipeErr2 != nil {
+			// Close any successfully allocated pipe before falling back so
+			// parent-side descriptors do not leak.
+			if stdoutPipe != nil {
+				_ = stdoutPipe.Close()
+			}
+			if stderrPipe != nil {
+				_ = stderrPipe.Close()
+			}
 			// Pipe creation failed — fall through to non-streaming mode
 			log.Printf("[skill-runner] live output pipe failed (stdout_err=%v stderr_err=%v), falling back to buffer mode", pipeErr1, pipeErr2)
 			liveOut = nil
@@ -5593,7 +5855,8 @@ func extractExitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	if exitErr, ok := err.(*exec.ExitError); ok {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
 		return exitErr.ExitCode()
 	}
 	return 1
@@ -5603,7 +5866,7 @@ func extractExitCode(err error) int {
 // with empty strings. This handles GBK remnants from cmd.exe on Chinese
 // Windows systems where the code page is not UTF-8.
 func sanitizeUTF8Buffer(buf *bytes.Buffer) {
-	if buf.Len() == 0 {
+	if buf == nil || buf.Len() == 0 {
 		return
 	}
 	raw := buf.String()
@@ -5616,7 +5879,14 @@ func sanitizeUTF8Buffer(buf *bytes.Buffer) {
 
 // lastNLines returns the last n non-empty lines of text.
 func lastNLines(text string, n int) []string {
-	lines := strings.Split(strings.TrimSpace(text), "\n")
+	if n <= 0 {
+		return nil
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return nil
+	}
+	lines := strings.Split(trimmed, "\n")
 	if len(lines) <= n {
 		return lines
 	}
@@ -5699,6 +5969,9 @@ func mapBarePipToModule(command string) string {
 // crafted skills from older versions that hardcode paths like
 // C:\Users\xxx\.cceasy\crafted_tools\... which no longer exist.
 func migrateLegacyCceasyPaths(skill *corelib.NLSkillEntry) {
+	if skill == nil {
+		return
+	}
 	paths := cceasyMigrationPaths()
 	if paths.oldDir == "" {
 		return
@@ -5790,6 +6063,12 @@ func hasSkillDocFile(skillDir string) bool {
 // When step.Poll is configured, the step is re-executed at intervals until
 // the output matches the termination condition or max attempts are exhausted.
 func (r *SkillRunner) executeStepWithPoll(ctx context.Context, runID string, step corelib.NLSkillStep, skillDir string) (string, error) {
+	if r == nil {
+		return "", fmt.Errorf("skill runner not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if step.Poll == nil {
 		return r.executeStepWithContext(ctx, runID, step, skillDir)
 	}
@@ -5815,6 +6094,9 @@ func (r *SkillRunner) executeStepWithPoll(ctx context.Context, runID string, ste
 	}
 	var lastOutput string
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return lastOutput, err
+		}
 		output, err := r.executeStepWithContext(ctx, runID, step, skillDir)
 		lastOutput = output
 		if err != nil {
@@ -5921,6 +6203,12 @@ func captureOutputVariables(output string, captures map[string]string) map[strin
 // The step succeeds when success_pattern matches. The matched output is
 // returned so that capture rules can extract variables from it.
 func (r *SkillRunner) executePollStep(ctx context.Context, step corelib.NLSkillStep, skillDir string, defaultTimeoutSec int) (string, error) {
+	if r == nil {
+		return "", fmt.Errorf("skill runner not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	command, _ := step.Params["command"].(string)
 	if command == "" {
 		return "", fmt.Errorf("poll step: missing command parameter")
@@ -5949,6 +6237,11 @@ func (r *SkillRunner) executePollStep(ctx context.Context, step corelib.NLSkillS
 	log.Printf("[skill-runner] poll: command=%q interval=%v timeout=%v pattern=%q",
 		command, interval, timeout, successPattern)
 
+	var app *App
+	if r.executor != nil {
+		app = r.executor.app
+	}
+
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -5959,12 +6252,15 @@ func (r *SkillRunner) executePollStep(ctx context.Context, step corelib.NLSkillS
 	for {
 		select {
 		case <-pollCtx.Done():
+			if ctx.Err() != nil {
+				return lastOutput, ctx.Err()
+			}
 			return lastOutput, fmt.Errorf("poll timeout after %v (%d attempts), last error: %v", timeout, attempt, lastErr)
 		default:
 		}
 
 		attempt++
-		output, execErr := runBashStepWithContextFull(pollCtx, command, step.Params, skillDir, r.executor.app, defaultTimeoutSec)
+		output, execErr := runBashStepWithContextFull(pollCtx, command, step.Params, skillDir, app, defaultTimeoutSec)
 		lastOutput = output
 		lastErr = execErr
 
@@ -5979,6 +6275,9 @@ func (r *SkillRunner) executePollStep(ctx context.Context, step corelib.NLSkillS
 		// Wait for next tick or context cancellation
 		select {
 		case <-pollCtx.Done():
+			if ctx.Err() != nil {
+				return lastOutput, ctx.Err()
+			}
 			errMsg := "none"
 			if lastErr != nil {
 				errMsg = lastErr.Error()

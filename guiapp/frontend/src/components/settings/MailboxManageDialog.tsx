@@ -212,6 +212,24 @@ function FolderGlyph({ special }: { special?: string }) {
 // Mail lists read best compact: time only for today, month/day this year,
 // full date once another year is involved. locale is intlLocale(lang) so the
 // month follows the UI language.
+const MAIL_TIME_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+const MAIL_MONTH_DAY_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+const MAIL_YEAR_DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+const MAIL_FULL_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
+function getMailFormatter(
+    cache: Map<string, Intl.DateTimeFormat>,
+    locale: string,
+    options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+    let formatter = cache.get(locale);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, options);
+        cache.set(locale, formatter);
+    }
+    return formatter;
+}
+
 function formatWhen(raw: string | undefined, locale: string) {
     const value = raw?.trim() || '';
     if (!value) return '';
@@ -219,13 +237,19 @@ function formatWhen(raw: string | undefined, locale: string) {
     if (Number.isNaN(parsed)) return value;
     const date = new Date(parsed);
     const now = new Date();
-    const time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
-    if (date.toDateString() === now.toDateString()) return time;
-    const monthOptions = { month: 'short', day: 'numeric' } as const;
-    if (date.getFullYear() !== now.getFullYear()) {
-        return date.toLocaleDateString(locale, { ...monthOptions, year: 'numeric' });
+    const time = getMailFormatter(MAIL_TIME_FORMATTERS, locale, { hour: '2-digit', minute: '2-digit' }).format(date);
+    if (
+        date.getFullYear() === now.getFullYear()
+        && date.getMonth() === now.getMonth()
+        && date.getDate() === now.getDate()
+    ) {
+        return time;
     }
-    return `${date.toLocaleDateString(locale, monthOptions)} ${time}`;
+    if (date.getFullYear() !== now.getFullYear()) {
+        return getMailFormatter(MAIL_YEAR_DATE_FORMATTERS, locale, { month: 'short', day: 'numeric', year: 'numeric' }).format(date);
+    }
+    const monthDay = getMailFormatter(MAIL_MONTH_DAY_FORMATTERS, locale, { month: 'short', day: 'numeric' }).format(date);
+    return `${monthDay} ${time}`;
 }
 
 // The reading pane is where mail gets quoted, filed and replied to, so its
@@ -235,13 +259,13 @@ function formatWhenFull(raw: string | undefined, locale: string) {
     if (!value) return '';
     const parsed = Date.parse(value);
     if (Number.isNaN(parsed)) return value;
-    return new Date(parsed).toLocaleString(locale, {
+    return getMailFormatter(MAIL_FULL_FORMATTERS, locale, {
         year: 'numeric',
         month: '2-digit',
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
-    });
+    }).format(new Date(parsed));
 }
 
 // Prefer the display name in `"Name" <addr>` forms; plain addresses pass through.

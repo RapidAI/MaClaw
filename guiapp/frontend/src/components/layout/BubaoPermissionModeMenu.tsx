@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { localizeText } from "../../i18n";
 import { Z } from "../ui/zIndex";
@@ -25,6 +25,35 @@ interface BubaoPermissionOption {
     hint: string;
 }
 
+const MENU_ITEM_BASE_STYLE: CSSProperties = {
+    width: "100%",
+    minHeight: "28px",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "flex-start",
+    justifyContent: "center",
+    gap: "1px",
+    padding: "5px 7px",
+    border: "none",
+    borderRadius: 4,
+    fontSize: "12px",
+    textAlign: "left",
+    cursor: "pointer",
+};
+
+const CHEVRON_ICON = (
+    <svg
+        className="bubao-permission-chip__chevron"
+        width="7"
+        height="7"
+        viewBox="0 0 8 8"
+        aria-hidden="true"
+        focusable="false"
+    >
+        <path d="M1 3l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+);
+
 /**
  * 布宝工作台的授权选择框（对标 agent 输入区的授权选择框）。
  *
@@ -32,7 +61,7 @@ interface BubaoPermissionOption {
  * 风险确认框（复用 agent 的 FullControlConfirmDialog，文案改为工作台会话级、
  * 重启复位）；选择存在模块内存里，重启应用复位到「跟随全局」。
  */
-export function BubaoPermissionModeMenu({
+export const BubaoPermissionModeMenu = memo(function BubaoPermissionModeMenu({
     active: panelActive = true,
     lang,
     choice,
@@ -67,11 +96,19 @@ export function BubaoPermissionModeMenu({
             Math.max(viewportPadding, rect.right - menuWidth),
             Math.max(viewportPadding, window.innerWidth - menuWidth - viewportPadding),
         );
-        setMenuPosition({
-            left,
-            top: openUp ? rect.top - menuGap : rect.bottom + menuGap,
-            openUp,
-            maxHeight: Math.min(280, availableHeight),
+        const top = openUp ? rect.top - menuGap : rect.bottom + menuGap;
+        const maxHeight = Math.min(280, availableHeight);
+        setMenuPosition((prev) => {
+            if (
+                prev
+                && Math.abs(prev.left - left) < 0.5
+                && Math.abs(prev.top - top) < 0.5
+                && prev.openUp === openUp
+                && Math.abs(prev.maxHeight - maxHeight) < 0.5
+            ) {
+                return prev;
+            }
+            return { left, top, openUp, maxHeight };
         });
     }, []);
 
@@ -121,7 +158,7 @@ export function BubaoPermissionModeMenu({
         selected?.focus();
     }, [open]);
 
-    const options: BubaoPermissionOption[] = [
+    const options = useMemo<BubaoPermissionOption[]>(() => [
         {
             value: "global",
             icon: "layers",
@@ -146,9 +183,46 @@ export function BubaoPermissionModeMenu({
             label: localizeText(lang, "Always allow", "始终授权", "始終授權"),
             hint: localizeText(lang, "Skip routine tool-call prompts; resets after restart", "常规工具调用免确认，重启复位", "常規工具呼叫免確認，重啟復位"),
         },
-    ];
+    ], [lang]);
     const activeOption = options.find((option) => option.value === choice) || options[0];
     const isFull = choice === "full";
+
+    const handleToggleMenu = useCallback(() => {
+        setMenuOpen(!open);
+    }, [open, setMenuOpen]);
+
+    const handleTriggerKeyDown = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>) => {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setMenuOpen(true);
+        }
+    }, [setMenuOpen]);
+
+    const handleMenuItemKeyDown = useCallback((event: ReactKeyboardEvent<HTMLButtonElement>) => {
+        const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') || []);
+        const index = items.indexOf(event.currentTarget);
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
+        } else if (event.key === "Home") {
+            event.preventDefault();
+            items[0]?.focus();
+        } else if (event.key === "End") {
+            event.preventDefault();
+            items.at(-1)?.focus();
+        }
+    }, []);
+
+    const handleCancelFull = useCallback(() => {
+        setConfirmFullOpen(false);
+        triggerRef.current?.focus();
+    }, []);
+
+    const handleConfirmFull = useCallback(() => {
+        setConfirmFullOpen(false);
+        onChange("full");
+        triggerRef.current?.focus();
+    }, [onChange]);
 
     return (
         <div className="bubao-permission-anchor" ref={rootRef}>
@@ -163,27 +237,13 @@ export function BubaoPermissionModeMenu({
                 aria-expanded={open}
                 aria-haspopup="menu"
                 title={`${activeOption.label} · ${activeOption.hint}`}
-                onClick={() => setMenuOpen(!open)}
-                onKeyDown={(event) => {
-                    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                        event.preventDefault();
-                        setMenuOpen(true);
-                    }
-                }}
+                onClick={handleToggleMenu}
+                onKeyDown={handleTriggerKeyDown}
                 style={isFull ? { color: theme.errorText || "#c43d34" } : undefined}
             >
                 <AssistantInputIcon name={activeOption.icon} size={13} />
                 <span className="bubao-permission-chip__value">{activeOption.label}</span>
-                <svg
-                    className="bubao-permission-chip__chevron"
-                    width="7"
-                    height="7"
-                    viewBox="0 0 8 8"
-                    aria-hidden="true"
-                    focusable="false"
-                >
-                    <path d="M1 3l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
+                {CHEVRON_ICON}
             </button>
             {open && menuPosition && typeof document !== "undefined" && createPortal(
                 <div
@@ -242,36 +302,11 @@ export function BubaoPermissionModeMenu({
                                     setMenuOpen(false);
                                     triggerRef.current?.focus();
                                 }}
-                                onKeyDown={(event) => {
-                                    const items = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') || []);
-                                    const index = items.indexOf(event.currentTarget);
-                                    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                                        event.preventDefault();
-                                        items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
-                                    } else if (event.key === "Home") {
-                                        event.preventDefault();
-                                        items[0]?.focus();
-                                    } else if (event.key === "End") {
-                                        event.preventDefault();
-                                        items.at(-1)?.focus();
-                                    }
-                                }}
+                                onKeyDown={handleMenuItemKeyDown}
                                 style={{
-                                    width: "100%",
-                                    minHeight: "28px",
-                                    display: "flex",
-                                    flexDirection: "column",
-                                    alignItems: "flex-start",
-                                    justifyContent: "center",
-                                    gap: "1px",
-                                    padding: "5px 7px",
-                                    border: "none",
-                                    borderRadius: 4,
+                                    ...MENU_ITEM_BASE_STYLE,
                                     background: selectedBg,
                                     color: selectedColor,
-                                    fontSize: "12px",
-                                    textAlign: "left",
-                                    cursor: "pointer",
                                 }}
                             >
                                 <span className="apmm-item-label">
@@ -297,17 +332,10 @@ export function BubaoPermissionModeMenu({
                         "只在布宝工作台生效，且只作用于之后派发的新任务；重启应用后恢复为「跟随全局」。常规工具调用免确认；删除、对外发布/发送、密钥等仍需确认，登录账号与付款始终由你本人操作。",
                         "只在布寶工作台生效，且只作用於之後派發的新任務；重啟應用後恢復為「跟隨全域」。常規工具呼叫免確認；刪除、對外發布/傳送、密鑰等仍需確認，登入帳號與付款始終由你本人操作。",
                     )}
-                    onCancel={() => {
-                        setConfirmFullOpen(false);
-                        triggerRef.current?.focus();
-                    }}
-                    onConfirm={() => {
-                        setConfirmFullOpen(false);
-                        onChange("full");
-                        triggerRef.current?.focus();
-                    }}
+                    onCancel={handleCancelFull}
+                    onConfirm={handleConfirmFull}
                 />
             )}
         </div>
     );
-}
+});

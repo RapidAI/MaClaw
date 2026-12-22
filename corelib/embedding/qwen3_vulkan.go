@@ -692,6 +692,10 @@ func (g *qwen3VKGPU) ensureRows(n int) error {
 
 // allocRows allocates the fixed activation arena.
 func (g *qwen3VKGPU) allocRows(n int) error {
+	// Activation int8 payloads are packed in 32-row tiles; rounding the arena
+	// row capacity to a multiple of 32 keeps tile panels whole and keeps
+	// capRows (and ActBytes) equal to the allocated buffers.
+	n = (n + 31) &^ 31
 	hp := g.hp
 	var err error
 	alloc := func(elems int) *vk.Buffer {

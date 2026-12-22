@@ -169,7 +169,18 @@ export const AssistantInputActionsLeft = memo(function AssistantInputActionsLeft
         if (!btn) return null;
         const rect = btn.getBoundingClientRect();
         const position = clampMenuPosition(rect);
-        setPlusMenuPos(position);
+        setPlusMenuPos((prev) => {
+            if (
+                prev
+                && Math.abs(prev.left - position.left) < 0.5
+                && Math.abs(prev.top - position.top) < 0.5
+                && prev.openUp === position.openUp
+                && Math.abs(prev.maxHeight - position.maxHeight) < 0.5
+            ) {
+                return prev;
+            }
+            return position;
+        });
         return position;
     }, []);
 

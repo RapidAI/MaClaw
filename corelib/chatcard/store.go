@@ -58,6 +58,14 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	// Enable WAL + NORMAL durability and busy_timeout so chat card/outbox
+	// writes avoid FULL rollback-journal fsyncs and transient SQLITE_BUSY.
+	// Executed as PRAGMAs rather than DSN params so ":memory:" stays in-memory.
+	if _, err := db.Exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	s := &Store{db: db, now: time.Now}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()

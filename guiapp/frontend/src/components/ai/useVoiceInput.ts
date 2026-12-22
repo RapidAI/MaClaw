@@ -27,6 +27,7 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
 import { DiarizeAndTranscribeAudioBase64, TranscribeAudioBase64, IsASRReady, LoadConfig, SpeakPlainText, NormalizeVoiceCommand, CorrectASRText, SetDesktopPetState, NotifyDesktopPetMicBusy } from "../../../wailsjs/go/main/App";
 import { EventsOn } from "../../../wailsjs/runtime";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import { normalizeASRText, resolveNormalizedVoiceText, shouldDispatchASRText } from "./asrTextUtils";
 
 export type VoiceInputState = "idle" | "listening" | "transcribing";
@@ -736,8 +737,7 @@ function subscribeSharedVoiceConfig(listener: VoiceConfigListener): () => void {
 type AsrReadyListener = (ready: boolean) => void;
 const asrReadyListeners = new Set<AsrReadyListener>();
 let asrReadySnapshot: boolean | null = null;
-let asrReadyInterval: ReturnType<typeof setInterval> | null = null;
-let asrReadyVisHandler: (() => void) | null = null;
+let asrReadyStopPoll: (() => void) | null = null;
 let asrReadyGen = 0;
 
 function checkSharedAsrReady(force = false) {
@@ -767,25 +767,15 @@ function subscribeSharedAsrReady(listener: AsrReadyListener): () => void {
     }
     if (first) {
         checkSharedAsrReady(true);
-        asrReadyInterval = setInterval(() => checkSharedAsrReady(false), 30000);
-        if (typeof document !== "undefined") {
-            asrReadyVisHandler = () => {
-                if (!document.hidden) checkSharedAsrReady(true);
-            };
-            document.addEventListener("visibilitychange", asrReadyVisHandler);
-        }
+        asrReadyStopPoll = startVisibleInterval(() => checkSharedAsrReady(true), 30000);
     }
     return () => {
         asrReadyListeners.delete(listener);
         if (asrReadyListeners.size === 0) {
             asrReadyGen += 1;
-            if (asrReadyInterval !== null) {
-                clearInterval(asrReadyInterval);
-                asrReadyInterval = null;
-            }
-            if (asrReadyVisHandler && typeof document !== "undefined") {
-                document.removeEventListener("visibilitychange", asrReadyVisHandler);
-                asrReadyVisHandler = null;
+            if (asrReadyStopPoll !== null) {
+                asrReadyStopPoll();
+                asrReadyStopPoll = null;
             }
             asrReadySnapshot = null;
         }

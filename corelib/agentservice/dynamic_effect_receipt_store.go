@@ -87,6 +87,7 @@ func NewSQLiteDynamicEffectReceiptStore(path string) (*SQLiteDynamicEffectReceip
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	store := &SQLiteDynamicEffectReceiptStore{db: db}
 	for _, statement := range []string{
 		`PRAGMA journal_mode=WAL`, `PRAGMA synchronous=FULL`, `PRAGMA busy_timeout=5000`,

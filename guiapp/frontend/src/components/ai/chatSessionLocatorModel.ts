@@ -334,6 +334,8 @@ export function chatSessionLocatorTurnDetails(turnId: string, source: readonly C
     return details;
 }
 
+const LOCATOR_TIME_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 /** Clock line of the hover card. Today keeps HH:mm; older days add the date. */
 export function locatorTurnTimeText(timestamp: number | undefined, lang: string): string {
     if (typeof timestamp !== "number" || !(timestamp > 0)) return "";
@@ -341,9 +343,17 @@ export function locatorTurnTimeText(timestamp: number | undefined, lang: string)
     const date = new Date(ms);
     if (Number.isNaN(date.getTime())) return "";
     const locale = intlLocale(lang);
-    const sameDay = date.toDateString() === new Date().toDateString();
-    const formatter = new Intl.DateTimeFormat(locale, sameDay
-        ? { hour: "2-digit", minute: "2-digit", hour12: false }
-        : { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+    const now = new Date();
+    const sameDay = date.getFullYear() === now.getFullYear()
+        && date.getMonth() === now.getMonth()
+        && date.getDate() === now.getDate();
+    const key = `${locale}:${sameDay ? "t" : "dt"}`;
+    let formatter = LOCATOR_TIME_FORMATTERS.get(key);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, sameDay
+            ? { hour: "2-digit", minute: "2-digit", hour12: false }
+            : { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+        LOCATOR_TIME_FORMATTERS.set(key, formatter);
+    }
     return formatter.format(date);
 }

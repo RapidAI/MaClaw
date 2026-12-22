@@ -82,10 +82,18 @@ const getSeverityStyle = (severity?: string): React.CSSProperties => {
     }
 };
 
+const EVENT_TIME_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 const formatEventTime = (ts?: number): string => {
     if (!ts) return "";
     const d = new Date(ts * 1000);
-    return d.toLocaleTimeString(getCurrentLang(), { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const locale = getCurrentLang();
+    let formatter = EVENT_TIME_FORMATTERS.get(locale);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        EVENT_TIME_FORMATTERS.set(locale, formatter);
+    }
+    return formatter.format(d);
 };
 
 const formatCompactTokens = (value?: number): string => {

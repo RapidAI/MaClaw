@@ -1,6 +1,6 @@
-import { type Dispatch, type SetStateAction, useEffect, useState } from 'react';
+import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from 'react';
 import { InstallSkillDetailed } from '../../../wailsjs/go/main/App';
-import { corelib, main } from '../../../wailsjs/go/models';
+import { corelib } from '../../../wailsjs/go/models';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { InstallSkillList } from './InstallSkillList';
 import { InstallLocationSelector } from './InstallLocationSelector';
@@ -49,6 +49,7 @@ export const InstallSkillModal = ({
     onClose,
 }: InstallSkillModalProps) => {
     const [installProgress, setInstallProgress] = useState<SkillInstallProgress | null>(null);
+    const closeTimerRef = useRef<number | null>(null);
 
     useEffect(() => {
         const cleanup = EventsOn('skill-install-progress', (payload: any) => {
@@ -59,10 +60,16 @@ export const InstallSkillModal = ({
                 status: typeof payload.status === 'string' ? payload.status : undefined,
                 level: typeof payload.level === 'string' ? payload.level : undefined,
                 summary: typeof payload.summary === 'string' ? payload.summary : undefined,
-                percent: typeof payload.percent === 'number' ? Math.max(0, Math.min(100, payload.percent)) : undefined,
+                percent: typeof payload.percent === 'number' && Number.isFinite(payload.percent) ? Math.max(0, Math.min(100, payload.percent)) : undefined,
             });
         });
-        return cleanup;
+        return () => {
+            cleanup();
+            if (closeTimerRef.current !== null) {
+                window.clearTimeout(closeTimerRef.current);
+                closeTimerRef.current = null;
+            }
+        };
     }, []);
 
     const filteredSkills = installLocation === 'project'
@@ -70,49 +77,52 @@ export const InstallSkillModal = ({
         : skills;
 
     const installSelectedSkills = async () => {
+        if (isBatchInstalling) return;
         setIsBatchInstalling(true);
         setInstallProgress({ phase: 'queued', status: 'Preparing selected skills for installation.', percent: 5 });
         let successCount = 0;
         let skippedCount = 0;
         let failCount = 0;
 
-        let targetProjectPath = '';
-        if (installLocation === 'project') {
-            const p = config?.projects?.find((proj: any) => proj.id === installProject);
-            if (p) targetProjectPath = p.path;
-        }
+        try {
+            let targetProjectPath = '';
+            if (installLocation === 'project') {
+                const p = config?.projects?.find((proj: any) => proj.id === installProject);
+                if (p) targetProjectPath = p.path;
+            }
 
-        for (const name of selectedSkillsToInstall) {
-            const skill = skills.find(s => s.name === name);
-            if (skill) {
-                setInstallProgress({ skill: skill.name, phase: 'queued', status: 'Queued for install.', percent: 5 });
-                const isCodex = activeTool?.toLowerCase() === 'codex';
-                if (isCodex && skill.type === 'address') {
-                    console.warn('Skill ' + skill.name + ' is not supported for ' + activeTool);
-                    failCount++;
-                    continue;
-                }
-
-                try {
-                    const result = await InstallSkillDetailed(skill.name, skill.description, skill.type, skill.value, installLocation, targetProjectPath, activeTool);
-                    const state = String(result?.state || '');
-                    if (!result || (state !== 'committed' && state !== 'skipped') || result.cleanup_status !== 'clear' || result.ok !== true) {
-                        throw new Error(`install not committed: state=${result?.state || 'unknown'} cleanup_status=${result?.cleanup_status || 'unknown'} reason=${result?.failure_reason || 'unknown'}`);
+            for (const name of selectedSkillsToInstall) {
+                const skill = filteredSkills.find(s => s.name === name);
+                if (skill) {
+                    setInstallProgress({ skill: skill.name, phase: 'queued', status: 'Queued for install.', percent: 5 });
+                    const isCodex = activeTool?.toLowerCase() === 'codex';
+                    if (isCodex && skill.type === 'address') {
+                        console.warn('Skill ' + skill.name + ' is not supported for ' + activeTool);
+                        failCount++;
+                        continue;
                     }
-                    if (state === 'skipped') skippedCount++;
-                    else successCount++;
-                } catch (e) {
-                    console.error(e);
-                    failCount++;
+
+                    try {
+                        const result = await InstallSkillDetailed(skill.name, skill.description, skill.type, skill.value, installLocation, targetProjectPath, activeTool);
+                        const state = String(result?.state || '');
+                        if (!result || (state !== 'committed' && state !== 'skipped') || result.cleanup_status !== 'clear' || result.ok !== true) {
+                            throw new Error(`install not committed: state=${result?.state || 'unknown'} cleanup_status=${result?.cleanup_status || 'unknown'} reason=${result?.failure_reason || 'unknown'}`);
+                        }
+                        if (state === 'skipped') skippedCount++;
+                        else successCount++;
+                    } catch (e) {
+                        console.error(e);
+                        failCount++;
+                    }
                 }
             }
+        } finally {
+            setIsBatchInstalling(false);
         }
-
-        setIsBatchInstalling(false);
 
         if (failCount > 0) {
             const isCodex = activeTool?.toLowerCase() === 'codex';
-            if (isCodex && selectedSkillsToInstall.some(name => skills.find(s => s.name === name)?.type === 'address')) {
+            if (isCodex && selectedSkillsToInstall.some(name => filteredSkills.find(s => s.name === name)?.type === 'address')) {
                 showToastMessage(t("skillZipOnlyError"));
             } else {
                 showToastMessage(successCount + ' installed, ' + skippedCount + ' already current, ' + failCount + ' failed.');
@@ -125,7 +135,11 @@ export const InstallSkillModal = ({
             showToastMessage(successCount + ' skills installed successfully.');
         }
 
-        setTimeout(() => {
+        if (closeTimerRef.current !== null) {
+            window.clearTimeout(closeTimerRef.current);
+        }
+        closeTimerRef.current = window.setTimeout(() => {
+            closeTimerRef.current = null;
             setInstallProgress(null);
             onClose();
         }, 600);

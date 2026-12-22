@@ -179,18 +179,56 @@ func (a *App) SaveDesktopBotOrder(userID string, botIDs []string) error {
 		}
 	}
 
+	userKey := desktopBotOrderUserKey(userID)
+	existingRows, err := db.Query(`SELECT bot_id FROM bot_order WHERE user_key = ? ORDER BY position ASC`, userKey)
+	if err != nil {
+		return fmt.Errorf("read desktop bot order before save: %w", err)
+	}
+	existing := make([]string, 0, len(cleaned))
+	for existingRows.Next() {
+		var botID string
+		if scanErr := existingRows.Scan(&botID); scanErr != nil {
+			_ = existingRows.Close()
+			return fmt.Errorf("scan desktop bot order before save: %w", scanErr)
+		}
+		existing = append(existing, botID)
+	}
+	if err := existingRows.Err(); err != nil {
+		_ = existingRows.Close()
+		return fmt.Errorf("iterate desktop bot order before save: %w", err)
+	}
+	_ = existingRows.Close()
+	if len(existing) == len(cleaned) {
+		same := true
+		for i := range cleaned {
+			if existing[i] != cleaned[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return nil
+		}
+	}
+
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin desktop bot order save: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	userKey := desktopBotOrderUserKey(userID)
 	if _, err := tx.Exec(`DELETE FROM bot_order WHERE user_key = ?`, userKey); err != nil {
 		return fmt.Errorf("clear desktop bot order: %w", err)
 	}
-	for position, botID := range cleaned {
-		if _, err := tx.Exec(`INSERT INTO bot_order (user_key, bot_id, position) VALUES (?, ?, ?)`, userKey, botID, position); err != nil {
-			return fmt.Errorf("save desktop bot order: %w", err)
+	if len(cleaned) > 0 {
+		stmt, err := tx.Prepare(`INSERT INTO bot_order (user_key, bot_id, position) VALUES (?, ?, ?)`)
+		if err != nil {
+			return fmt.Errorf("prepare desktop bot order insert: %w", err)
+		}
+		defer stmt.Close()
+		for position, botID := range cleaned {
+			if _, err := stmt.Exec(userKey, botID, position); err != nil {
+				return fmt.Errorf("save desktop bot order: %w", err)
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

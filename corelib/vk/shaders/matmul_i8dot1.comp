@@ -37,11 +37,10 @@ void main() {
     int row0 = int(gl_WorkGroupID.x) * 32;
     int col0 = int(gl_WorkGroupID.y) * 32;
     int nb = pc.mm.K / 32;
-    int kw = pc.mm.K / 4;
     int wWord = pc.mm.wOff / 4;
     int aRow = int(t) / 8;
     int aK = int(t) % 8;
-    int aRowBase = (row0 + aRow) * kw;
+    int aPanelBase = (row0 / 32) * nb * 256;
     int wPanelBase = wWord + (col0 / 32) * nb * 256;
     int rowScaleBase = (row0 + int(t)) * nb;
     int wScaleBase = (col0 + int(t)) * nb;
@@ -52,7 +51,7 @@ void main() {
 
     for (int blk = 0; blk < nb; blk++) {
         int gm = row0 + aRow;
-        Aq1[aRow][aK] = gm < pc.mm.M ? aq1[aRowBase + blk * 8 + aK] : 0u;
+        Aq1[aRow][aK] = gm < pc.mm.M ? aq1[aPanelBase + blk * 256 + int(t)] : 0u;
         int gn = col0 + aRow;
         WqS[aRow][aK] = gn < pc.mm.N ? wq4[wPanelBase + blk * 256 + int(t)] : 0u;
         if (t < 32u) {

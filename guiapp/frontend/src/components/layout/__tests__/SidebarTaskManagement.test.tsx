@@ -4355,6 +4355,61 @@ describe('SidebarTaskManagement', () => {
         expect(Number.parseFloat(menu.style.top)).toBeGreaterThanOrEqual(8);
     });
 
+    it('portals the task context menu out of the sidebar above the workbench cover', () => {
+        const appHost = document.createElement('div');
+        appHost.id = 'App';
+        document.body.appendChild(appHost);
+        const setTaskContextMenu = vi.fn();
+        try {
+            const { container } = renderTaskManagement({
+                setTaskContextMenu,
+                taskContextMenu: {
+                    x: 260,
+                    y: 120,
+                    projectPath: baseProject.project_path,
+                    name: baseProject.name,
+                    pinned: false,
+                },
+            });
+            const menu = screen.getByTestId('task-context-menu');
+            const scrim = document.querySelector('.stsm-menu-scrim');
+            // .sidebar has z-index:100 and forms its own stacking context; the
+            // menu must portal into #App with z-index > 12001 so the workbench
+            // cover (9999, 12001 maximized) never clips its right edge.
+            expect(menu.parentElement).toBe(appHost);
+            expect(scrim?.parentElement).toBe(appHost);
+            expect(container.contains(menu)).toBe(false);
+            expect(Number(menu.style.zIndex)).toBeGreaterThan(12001);
+            expect(menu.style.overflowY).toBe('auto');
+
+            // Scrolling inside a tall menu on a short window must not dismiss it,
+            // while scrolling outside (e.g. the task list) still closes it.
+            fireEvent.scroll(menu);
+            expect(setTaskContextMenu).not.toHaveBeenCalled();
+            fireEvent.scroll(window);
+            expect(setTaskContextMenu).toHaveBeenCalledWith(null);
+        } finally {
+            appHost.remove();
+        }
+    });
+
+    it('attaches theme attributes when portaling to document.body without #App', () => {
+        expect(document.getElementById('App')).toBeNull();
+        renderTaskManagement({
+            themeMode: 'dark',
+            taskContextMenu: {
+                x: 20,
+                y: 20,
+                projectPath: baseProject.project_path,
+                name: baseProject.name,
+                pinned: false,
+            },
+        });
+        const menu = screen.getByTestId('task-context-menu');
+        expect(menu.parentElement).toBe(document.body);
+        expect(menu.getAttribute('data-ai-theme')).toBe('dark');
+    });
+
     it('opens rename on the clicked row when that task is also listed under recent', async () => {
         localStorage.removeItem('maclaw.sidebar-recent-folder-collapsed.v1');
         const renameTask = vi.fn().mockResolvedValue('Detector task');

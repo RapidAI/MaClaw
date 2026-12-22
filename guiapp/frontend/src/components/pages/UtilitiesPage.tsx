@@ -43,6 +43,7 @@ import {
     type SurveyOperatorHelpGroup,
 } from './utilitiesSurveyEditor';
 import { mapLansengerGroupsForSurveyBind, parseWailsJSON } from './utilitiesParse';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 import { meetingRecordBaseTitle, meetingRecordCardDesc } from './utilitiesMeetingRecord';
 import { ExpertEditorDialog } from './ExpertEditorDialog';
 import { ExpertMarketDialog } from '../ExpertMarketDialog';
@@ -2559,23 +2560,9 @@ export const UtilitiesPage = ({
     const browserExtWaitsForLoad = browserExtRows.some((row) => row.detail === 'load-unpacked' || row.state === 'needs-enable' || row.state === 'needs-restart');
     useEffect(() => {
         if (!active || view !== 'browser-extension' || !browserExtWaitsForLoad) return;
-        const tick = () => {
-            if (typeof document !== 'undefined' && document.hidden) return;
+        return startVisibleInterval(() => {
             void refreshBrowserExtensionStatus();
-        };
-        const timer = window.setInterval(tick, 2500);
-        const onVisible = () => {
-            if (typeof document !== 'undefined' && !document.hidden) void refreshBrowserExtensionStatus();
-        };
-        if (typeof document !== 'undefined') {
-            document.addEventListener('visibilitychange', onVisible);
-        }
-        return () => {
-            window.clearInterval(timer);
-            if (typeof document !== 'undefined') {
-                document.removeEventListener('visibilitychange', onVisible);
-            }
-        };
+        }, 2500);
     }, [active, view, browserExtWaitsForLoad, refreshBrowserExtensionStatus]);
 
     const refreshHubDeploys = useCallback(async () => {

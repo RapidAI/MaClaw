@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EventsOn } from '../../../wailsjs/runtime';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 import { applyRemoteWatchSnapshot, bindRemoteStreamEvents, bindRemoteStreamRecovery, publishRemoteMachineTarget } from './remoteAssistantSession';
 import { taskStatusBucketFor, type TaskManagementItem } from './SidebarTaskManagement';
 
@@ -480,13 +481,7 @@ export function useTaskRemoteControl() {
             void loadTasks(selectedId);
         };
         tick();
-        const timer = window.setInterval(tick, 12000);
-        const onVisible = () => { tick(); };
-        document.addEventListener('visibilitychange', onVisible);
-        return () => {
-            window.clearInterval(timer);
-            document.removeEventListener('visibilitychange', onVisible);
-        };
+        return startVisibleInterval(tick, 12000);
     }, [loadTasks, online, selectedId]);
 
     // The open task reports a run through the same active_workflow snapshot
@@ -504,8 +499,7 @@ export function useTaskRemoteControl() {
     // refresh. Idle tasks fall back to the 15s stamp poll below.
     useEffect(() => {
         if (!selectedId || !detailPath || !online) return;
-        const timer = window.setInterval(() => {
-            if (document.hidden) return;
+        return startVisibleInterval(() => {
             const running = openTaskRunningNow();
             if (awaitBaseline.current >= 0 && !running && (awaitOp.current === 'stop_task' || Date.now() > fastFollowUntil.current)) {
                 awaitBaseline.current = -1; awaitOp.current = ''; setAwaitingStop(false);
@@ -515,7 +509,6 @@ export function useTaskRemoteControl() {
                 void openTask(selectedId, detailPath);
             }
         }, 3000);
-        return () => window.clearInterval(timer);
     }, [detailPath, online, openTask, openTaskRunningNow, selectedId]);
 
     useEffect(() => {

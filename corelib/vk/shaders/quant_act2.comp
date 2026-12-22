@@ -4,11 +4,11 @@
 layout(local_size_x = 64) in;
 struct QuantParams { int M; int K; int p0; int p1; };
 layout(std430, binding = 0) readonly buffer BufA { float a[]; };
-layout(std430, binding = 1) buffer OutA1 { uint aq1[]; };
+layout(std430, binding = 1) buffer OutA1 { uvec4 aq1[]; };
 layout(std430, binding = 2) buffer OutS1 { float as1[]; };
 layout(std430, binding = 3) readonly buffer Wq { uint wq4[]; };
 layout(std430, binding = 4) readonly buffer Ws { float ws[]; };
-layout(std430, binding = 5) buffer OutA2 { uint aq2[]; };
+layout(std430, binding = 5) buffer OutA2 { uvec4 aq2[]; };
 layout(std430, binding = 6) buffer OutS2 { float as2[]; };
 layout(std430, binding = 7) readonly buffer Pos { int positions[]; };
 layout(push_constant) uniform PC { QuantParams q; } pc;
@@ -32,7 +32,9 @@ void main() {
     int col = int(blockIdx) % nb;
     if (row >= pc.q.M) return;
     int base = row * pc.q.K + col * 32;
-    int wordBase = base / 4;
+    // 32x32 panel-packed uint-word destination for this (row, col) block:
+    // ((row/32)*nb + col)*256 + (row%32)*8 words -> /4 uvec4 elements.
+    int dstU4 = ((row / 32) * nb + col) * 64 + (row % 32) * 2;
     int scaleIdx = row * nb + col;
     float amax1 = 0.0;
     for (int i = 0; i < 32; i++) amax1 = max(amax1, abs(a[base + i]));
@@ -43,8 +45,9 @@ void main() {
         int i = j * 4;
         uint w = pack4(a[base + i], a[base + i + 1], a[base + i + 2], a[base + i + 3], id1);
         words1[j] = w;
-        aq1[wordBase + j] = w;
     }
+    aq1[dstU4] = uvec4(words1[0], words1[1], words1[2], words1[3]);
+    aq1[dstU4 + 1] = uvec4(words1[4], words1[5], words1[6], words1[7]);
     as1[scaleIdx] = d1;
     if (pc.q.p0 != 0) return; // p0 != 0: single-pass projection, skip residual term
     float amax2 = 0.0;
@@ -54,13 +57,16 @@ void main() {
     }
     float d2 = amax2 / 127.0;
     float id2 = 127.0 / max(amax2, 1e-30);
+    uint words2[8];
     for (int j = 0; j < 8; j++) {
         int i = j * 4;
         float r0 = a[base + i] - signedByte(words1[j], 0) * d1;
         float r1 = a[base + i + 1] - signedByte(words1[j], 1) * d1;
         float r2 = a[base + i + 2] - signedByte(words1[j], 2) * d1;
         float r3 = a[base + i + 3] - signedByte(words1[j], 3) * d1;
-        aq2[wordBase + j] = pack4(r0, r1, r2, r3, id2);
+        words2[j] = pack4(r0, r1, r2, r3, id2);
     }
+    aq2[dstU4] = uvec4(words2[0], words2[1], words2[2], words2[3]);
+    aq2[dstU4 + 1] = uvec4(words2[4], words2[5], words2[6], words2[7]);
     as2[scaleIdx] = d2;
 }

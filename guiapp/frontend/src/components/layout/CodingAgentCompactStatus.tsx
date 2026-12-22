@@ -1,3 +1,4 @@
+import { memo, type CSSProperties } from 'react';
 import {
     codingAgentBrandLabel,
     codingAgentStatusClassName,
@@ -25,11 +26,35 @@ type CodingAgentCompactStatusProps = {
     isDark?: boolean;
 };
 
+const MONO_FONT = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace';
+
+const SIDEBAR_TASK_ID_STYLE: CSSProperties = { color: 'var(--theme-text-muted)', flexShrink: 0, opacity: 0.92 };
+const SIDEBAR_META_STYLE: CSSProperties = {
+    color: 'var(--theme-text-muted)',
+    flexShrink: 0,
+    maxWidth: '100px',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    opacity: 0.9,
+};
+const TITLE_SIDEBAR_STYLE: CSSProperties = {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    fontWeight: 500,
+};
+const TITLE_BAR_STYLE: CSSProperties = {
+    ...TITLE_SIDEBAR_STYLE,
+    color: 'var(--theme-text)',
+};
+
 /**
  * Compact coding-agent status chip for sidebar / status bar.
  * One dense professional line — short brand, phase, task, optional meta/title.
  */
-export const CodingAgentCompactStatus = ({ progress, lang, testId, variant, isDark }: CodingAgentCompactStatusProps) => {
+export const CodingAgentCompactStatus = memo(({ progress, lang, testId, variant, isDark }: CodingAgentCompactStatusProps) => {
     const normalized = normalizeCodingAgentProgress(progress);
     const tone = resolveCodingAgentStatusTone(normalized, codingAgentUiIsDark(isDark));
     const agentLabel = codingAgentBrandLabel(lang);
@@ -70,7 +95,7 @@ export const CodingAgentCompactStatus = ({ progress, lang, testId, variant, isDa
                 whiteSpace: isSidebar ? undefined : 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
-                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Cascadia Mono", monospace',
+                fontFamily: MONO_FONT,
             }}
         >
             <span
@@ -89,16 +114,16 @@ export const CodingAgentCompactStatus = ({ progress, lang, testId, variant, isDa
             <span className="cacs-main-row">
                 <span style={{ color: tone.accent, fontWeight: 600, flexShrink: 0 }}>{statusLabel}</span>
                 {normalized.taskID && (
-                    <span style={{ color: isSidebar ? 'var(--theme-text-muted)' : tone.accent, flexShrink: 0, opacity: 0.92 }}>
+                    <span style={isSidebar ? SIDEBAR_TASK_ID_STYLE : { color: tone.accent, flexShrink: 0, opacity: 0.92 }}>
                         {normalized.taskID}
                     </span>
                 )}
                 {metaText && (
                     <span
-                        style={{
-                            color: isSidebar ? 'var(--theme-text-muted)' : tone.accent,
+                        style={isSidebar ? SIDEBAR_META_STYLE : {
+                            color: tone.accent,
                             flexShrink: 0,
-                            maxWidth: isSidebar ? '100px' : '120px',
+                            maxWidth: '120px',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
@@ -109,28 +134,17 @@ export const CodingAgentCompactStatus = ({ progress, lang, testId, variant, isDa
                     </span>
                 )}
                 {normalized.title && (
-                    <span
-                        style={{
-                            color: isSidebar ? undefined : 'var(--theme-text)',
-                            minWidth: 0,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            fontWeight: 500,
-                        }}
-                    >
+                    <span style={isSidebar ? TITLE_SIDEBAR_STYLE : TITLE_BAR_STYLE}>
                         {normalized.title}
                     </span>
                 )}
             </span>
             {filePreview && (
-                <span
-                    className="cacs-files-row"
-                >
+                <span className="cacs-files-row">
                     <span className="cacs-shrink">{filesLabel}</span>
                     <span className="cacs-ellipsis-text">{filePreview}</span>
                 </span>
             )}
         </span>
     );
-};
+});

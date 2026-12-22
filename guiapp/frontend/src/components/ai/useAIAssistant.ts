@@ -29,6 +29,7 @@ import { markStreamTextReplacement, noteNonAppendStreamText } from "./streamText
 import { isViewerReducerEnabled, viewerOwnsRaw } from "./viewerReducerFlag";
 import { acceptViewerEventForPanel, legacyFromViewerEvent, parseViewerEvent } from "./reduceViewerEvent";
 import { chatTextHasTofu, stripChatTofu } from "./visibleChatText";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 
 export interface CancelAIAssistantResult {
     canceledText: string;
@@ -6909,12 +6910,12 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         };
         const offRemoteStateChanged = subscribeEvent('remote-state-changed', handleRemoteStateChanged);
         const offRemoteSessionChanged = subscribeEvent('remote-session-changed', handleRemoteStateChanged);
-        const timer = setInterval(() => {
+        const stopPoll = startVisibleInterval(() => {
             void refreshPendingTask();
         }, 2000);
 
         return () => {
-            clearInterval(timer);
+            stopPoll();
             offRemoteStateChanged();
             offRemoteSessionChanged();
         };

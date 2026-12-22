@@ -248,6 +248,8 @@ export const SessionWorkingDirChip = memo(function SessionWorkingDirChip({ tabId
     const chipRef = useRef<HTMLButtonElement>(null);
     const menuRef = useRef<HTMLDivElement>(null);
     const refreshGenerationRef = useRef(0);
+    const onWorkingDirResolvedRef = useRef(onWorkingDirResolved);
+    onWorkingDirResolvedRef.current = onWorkingDirResolved;
     // State updates are asynchronous, so use a ref as the immediate guard
     // against a rapid double-click opening two native directory pickers.
     const directorySelectionInFlightRef = useRef(false);
@@ -270,11 +272,19 @@ export const SessionWorkingDirChip = memo(function SessionWorkingDirChip({ tabId
             Math.max(viewportPadding, rect.left),
             Math.max(viewportPadding, window.innerWidth - MENU_WIDTH - viewportPadding),
         );
-        setMenuPosition({
-            left,
-            top: openUp ? rect.top - menuGap : rect.bottom + menuGap,
-            openUp,
-            maxHeight: Math.min(MENU_MAX_HEIGHT, openUp ? spaceAbove : spaceBelow),
+        const top = openUp ? rect.top - menuGap : rect.bottom + menuGap;
+        const maxHeight = Math.min(MENU_MAX_HEIGHT, openUp ? spaceAbove : spaceBelow);
+        setMenuPosition((prev) => {
+            if (
+                prev
+                && Math.abs(prev.left - left) < 0.5
+                && Math.abs(prev.top - top) < 0.5
+                && prev.openUp === openUp
+                && Math.abs(prev.maxHeight - maxHeight) < 0.5
+            ) {
+                return prev;
+            }
+            return { left, top, openUp, maxHeight };
         });
     }, []);
 
@@ -296,7 +306,7 @@ export const SessionWorkingDirChip = memo(function SessionWorkingDirChip({ tabId
             return readTabWorkingDir(tabId).then((result) => {
                 if (cancelled || !mountedRef.current || generation !== refreshGenerationRef.current || !result) return;
                 setDirState(result);
-                onWorkingDirResolved?.(result.path, tabId);
+                onWorkingDirResolvedRef.current?.(result.path, tabId);
             }).catch(() => {});
         };
         setDirState(null); // Clear stale value during tab switch.
@@ -305,7 +315,7 @@ export const SessionWorkingDirChip = memo(function SessionWorkingDirChip({ tabId
         return () => {
             cancelled = true;
         };
-    }, [tabId, sessionReadyRevision, onWorkingDirResolved]);
+    }, [tabId, sessionReadyRevision, setMenuOpen]);
 
     // Close the menu on outside click or Escape (Escape returns focus to the chip).
     useEffect(() => {

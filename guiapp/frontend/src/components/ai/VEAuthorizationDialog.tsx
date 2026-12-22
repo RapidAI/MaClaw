@@ -428,7 +428,18 @@ export function VEAuthorizationRequestCenter({ theme, lang, respondAuthRequest, 
         const maxTop = Math.max(margin, viewportHeight - margin - minPopoverHeight);
         const top = Math.min(Math.max(margin, preferredTop), maxTop);
         const maxHeight = Math.max(minPopoverHeight, viewportHeight - top - margin);
-        setPopoverFrame({ left, top, width, maxHeight });
+        setPopoverFrame((prev) => {
+            if (
+                prev
+                && Math.abs(prev.left - left) < 0.5
+                && Math.abs(prev.top - top) < 0.5
+                && Math.abs(prev.width - width) < 0.5
+                && Math.abs(prev.maxHeight - maxHeight) < 0.5
+            ) {
+                return prev;
+            }
+            return { left, top, width, maxHeight };
+        });
     }, []);
 
     useEffect(() => {

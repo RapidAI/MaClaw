@@ -281,14 +281,36 @@ function evolutionAuditToCSV(rows: EvolutionAuditRow[]): string {
 function downloadTextFile(filename: string, content: string, mime: string) {
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.rel = "noopener";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    try {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        try {
+            a.click();
+        } finally {
+            a.remove();
+        }
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
+
+function formatLocaleDateTime(raw?: string): string {
+    if (!raw) return "";
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString();
+}
+
+function truncateSafe(text: string, maxLen: number): string {
+    if (text.length <= maxLen) return text;
+    let cut = maxLen;
+    const lastCode = text.charCodeAt(cut - 1);
+    if (lastCode >= 0xD800 && lastCode <= 0xDBFF) {
+        cut -= 1;
+    }
+    return `${text.slice(0, cut)}…`;
 }
 
 /** all | 1h | 24h | 7d | 30d */
@@ -707,6 +729,23 @@ export function SkillsManagementPanel({ localizeText }: Props) {
     };
     const skillsTabScrollRef = useRef<HTMLDivElement>(null);
     const hubCatalogScrollRef = useRef<HTMLDivElement>(null);
+    const mountedRef = useRef(true);
+    const loadDataRequestIdRef = useRef(0);
+    const hubSearchRequestIdRef = useRef(0);
+    const batchProgressClearTimerRef = useRef<number | null>(null);
+    const installingIdsRef = useRef<Set<string>>(new Set());
+    const updatingNamesRef = useRef<Set<string>>(new Set());
+
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            if (batchProgressClearTimerRef.current !== null) {
+                window.clearTimeout(batchProgressClearTimerRef.current);
+                batchProgressClearTimerRef.current = null;
+            }
+        };
+    }, []);
     const [activeTab, setActiveTab] = useState<"local" | "maclaw_app" | "hub" | "learned" | "extdirs" | "evolution">("local");
     // Derived: is the "My Skills" top-level tab active? (covers all sub-filters)
     const isMySkillsTabActive = activeTab === "local" || activeTab === "maclaw_app" || activeTab === "learned";
@@ -1046,6 +1085,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
     }, [localizeText, showToast]);
 
     const loadData = useCallback(async (): Promise<NLSkillDefinition[]> => {
+        const requestId = ++loadDataRequestIdRef.current;
         setLoading(true);
         setError("");
         try {
@@ -1057,7 +1097,17 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                 triggers: s.triggers || [],
                 steps: s.steps || [],
             }));
+            if (!mountedRef.current || requestId !== loadDataRequestIdRef.current) {
+                return list;
+            }
             setSkills(list);
+            const allNames = new Set(list.map((s: NLSkillDefinition) => s.name));
+            setSuiteSelected((prev) => {
+                if (prev.size === 0) return prev;
+                const next = new Set<string>();
+                prev.forEach((n) => { if (allNames.has(n)) next.add(n); });
+                return next.size === prev.size ? prev : next;
+            });
             // Clean up learned selection: remove names no longer present
             const learnedNames = new Set(
                 list.filter((s: NLSkillDefinition) => isLearnedSource(s.source ?? "")).map((s: NLSkillDefinition) => s.name)
@@ -1069,12 +1119,16 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             });
             return list;
         } catch (err) {
-            setError(localizeHubError(String(err)));
+            if (mountedRef.current && requestId === loadDataRequestIdRef.current) {
+                setError(localizeHubError(String(err)));
+            }
             return [];
         } finally {
-            setLoading(false);
+            if (mountedRef.current && requestId === loadDataRequestIdRef.current) {
+                setLoading(false);
+            }
         }
-    }, []);
+    }, [localizeHubError]);
 
     useEffect(() => {
         loadData();
@@ -1206,6 +1260,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
         try {
             await SetNLSkillStatus(skill.name, "active");
             showToast(localizeText("Skill re-enabled", "技能已重新启用", "技能已重新啟用"), "success");
+            await loadData();
             await loadMaintenanceDrafts();
         } catch (err) {
             showToast(String(err), "error");
@@ -1752,6 +1807,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
     const handleHubSearch = useCallback(async () => {
         const q = hubSearchQuery.trim();
         if (!q || hubSearching) return;
+        const requestId = ++hubSearchRequestIdRef.current;
         if (hubCatalogScrollRef.current) hubCatalogScrollRef.current.scrollTop = 0;
         setHubSearching(true);
         setHubError("");
@@ -1761,17 +1817,23 @@ export function SkillsManagementPanel({ localizeText }: Props) {
         setHubSortBy("relevance");
         try {
             const results = await SearchMixedSkills(q);
+            if (!mountedRef.current || requestId !== hubSearchRequestIdRef.current) return;
             setHubResults(Array.isArray(results) ? results : []);
             try {
                 const suites = await ListSkillSuites();
+                if (!mountedRef.current || requestId !== hubSearchRequestIdRef.current) return;
                 const needle = q.toLowerCase();
                 setHubSuites((Array.isArray(suites) ? suites : []).filter((suite: any) => `${suite.name || ""} ${suite.description || ""} ${(suite.members || []).map((m: any) => m.name || m.skill_id || "").join(" ")}`.toLowerCase().includes(needle)) as SkillSuiteMarketItem[]);
             } catch { /* Suite search is additive to ordinary Skill search. */ }
         } catch (err) {
-            setHubError(localizeHubError(String(err)));
-            setHubResults([]);
+            if (mountedRef.current && requestId === hubSearchRequestIdRef.current) {
+                setHubError(localizeHubError(String(err)));
+                setHubResults([]);
+            }
         } finally {
-            setHubSearching(false);
+            if (mountedRef.current && requestId === hubSearchRequestIdRef.current) {
+                setHubSearching(false);
+            }
         }
     }, [hubSearchQuery, hubSearching, localizeHubError]);
 
@@ -1830,13 +1892,21 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             const raw = atob(String(encoded));
             const bytes = Uint8Array.from(raw, (ch) => ch.charCodeAt(0));
             const href = URL.createObjectURL(new Blob([bytes], { type: "application/zip" }));
-            const anchor = document.createElement("a"); anchor.href = href; anchor.download = `${suite.id}.zip`; anchor.click(); URL.revokeObjectURL(href);
+            try {
+                const anchor = document.createElement("a");
+                anchor.href = href;
+                anchor.download = `${sanitizeFilenamePart(suite.id) || "suite"}.zip`;
+                anchor.click();
+            } finally {
+                URL.revokeObjectURL(href);
+            }
             showToast(localizeText("Suite downloaded", "Suite 已下载", "Suite 已下載"), "success");
         } catch (err) { showToast(String(err), "error"); }
     }, [localizeText, showToast, PurchaseSkillSuite, DownloadSkillSuiteZip]);
 
     // When switching to Hub tab, check for updates and load recommendations
     useEffect(() => {
+        let live = true;
         if (activeTab === "hub") {
             checkUpdates();
 			void loadHubSuites();
@@ -1845,12 +1915,18 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                 setHubRecsLoading(true);
                 GetHubRecommendations()
                     .then((recs) => {
+                        if (!live) return;
                         setHubRecommendations(Array.isArray(recs) ? recs : []);
                     })
                     .catch(() => {})
-                    .finally(() => setHubRecsLoading(false));
+                    .finally(() => {
+                        if (live) setHubRecsLoading(false);
+                    });
             }
         }
+        return () => {
+            live = false;
+        };
     }, [activeTab, checkUpdates, loadHubSuites]);
 
     // Load external dirs when switching to extdirs tab
@@ -2169,6 +2245,8 @@ export function SkillsManagementPanel({ localizeText }: Props) {
     }, [loadData, loadExtDirs, localizeText, localizeHubError, showConfirm]);
 
     const handleInstall = useCallback(async (skill: MixedSkillSearchResult) => {
+        if (installingIdsRef.current.has(skill.id)) return;
+        installingIdsRef.current.add(skill.id);
         setInstallingSkills((prev) => new Set(prev).add(skill.id));
         try {
             await InstallMixedSkill(skill.source, skill.id, skill.install_ref || "");
@@ -2185,25 +2263,30 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             );
             if (hubSearchQuery.trim()) {
                 const refreshed = await SearchMixedSkills(hubSearchQuery.trim());
-                setHubResults(Array.isArray(refreshed) ? refreshed : []);
+                if (mountedRef.current) setHubResults(Array.isArray(refreshed) ? refreshed : []);
             }
             // Refresh recommendations so the installed state updates
             if (!hubSearched) {
                 const recs = await GetHubRecommendations();
-                setHubRecommendations(Array.isArray(recs) ? recs : []);
+                if (mountedRef.current) setHubRecommendations(Array.isArray(recs) ? recs : []);
             }
         } catch (err) {
             showToast(localizeHubError(String(err)), "error");
         } finally {
-            setInstallingSkills((prev) => {
-                const next = new Set(prev);
-                next.delete(skill.id);
-                return next;
-            });
+            installingIdsRef.current.delete(skill.id);
+            if (mountedRef.current) {
+                setInstallingSkills((prev) => {
+                    const next = new Set(prev);
+                    next.delete(skill.id);
+                    return next;
+                });
+            }
         }
     }, [loadData, checkUpdates, hubSearchQuery, hubSearched, localizeHubError, showToast, localizeText]);
 
     const handleUpdate = useCallback(async (skillName: string) => {
+        if (updatingNamesRef.current.has(skillName)) return;
+        updatingNamesRef.current.add(skillName);
         setUpdatingSkills((prev) => new Set(prev).add(skillName));
         try {
             await UpdateHubSkill(skillName);
@@ -2217,11 +2300,14 @@ export function SkillsManagementPanel({ localizeText }: Props) {
         } catch (err) {
             showToast(localizeHubError(String(err)), "error");
         } finally {
-            setUpdatingSkills((prev) => {
-                const next = new Set(prev);
-                next.delete(skillName);
-                return next;
-            });
+            updatingNamesRef.current.delete(skillName);
+            if (mountedRef.current) {
+                setUpdatingSkills((prev) => {
+                    const next = new Set(prev);
+                    next.delete(skillName);
+                    return next;
+                });
+            }
         }
     }, [loadData, checkUpdates, localizeHubError, showToast, localizeText]);
 
@@ -2388,7 +2474,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                 <div className="sk-card__head-body">
                     <div className="sk-hub-card__head">
                         <span className="sk-hub-card__name" title={skill.name}>{skill.name}</span>
-                        {skill.version && <span className="sk-hub-card__version">v{skill.version}</span>}
+                        {skill.version && <span className="sk-hub-card__version">{/^v/i.test(skill.version) ? skill.version : `v${skill.version}`}</span>}
                     </div>
                     {showSourceBadges && renderHubCatalogBadges(skill)}
                 </div>
@@ -2738,9 +2824,11 @@ export function SkillsManagementPanel({ localizeText }: Props) {
     useModalEscapeClose(Boolean(suiteSelection), () => setSuiteSelection(null), busy || installingSuite !== null);
 
     const skillCardPageCount = Math.max(1, Math.ceil(filteredSkillsForMyTab.length / SKILL_CARD_PAGE_SIZE));
-    if (skillCardPage > skillCardPageCount) {
-        setSkillCardPage(skillCardPageCount);
-    }
+    useEffect(() => {
+        if (skillCardPage > skillCardPageCount) {
+            setSkillCardPage(skillCardPageCount);
+        }
+    }, [skillCardPage, skillCardPageCount]);
     const skillCardPageSafe = Math.min(Math.max(1, skillCardPage), skillCardPageCount);
     const skillCardRangeStart = filteredSkillsForMyTab.length === 0 ? 0 : (skillCardPageSafe - 1) * SKILL_CARD_PAGE_SIZE + 1;
     const skillCardRangeEnd = Math.min(skillCardPageSafe * SKILL_CARD_PAGE_SIZE, filteredSkillsForMyTab.length);
@@ -2859,6 +2947,10 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             },
         );
         if (!confirmed) return;
+        if (batchProgressClearTimerRef.current !== null) {
+            window.clearTimeout(batchProgressClearTimerRef.current);
+            batchProgressClearTimerRef.current = null;
+        }
         setBusy(true);
         setDetailActionBusy("repair");
         batchCancelRef.current = false;
@@ -2948,7 +3040,10 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             setDetailActionBusy(null);
             batchCancelRef.current = false;
             // Keep final progress visible briefly for operators.
-            window.setTimeout(() => setBatchProgress(null), 4000);
+            batchProgressClearTimerRef.current = window.setTimeout(() => {
+                batchProgressClearTimerRef.current = null;
+                if (mountedRef.current) setBatchProgress(null);
+            }, 4000);
         }
     }, [repairCandidates, showConfirm, showToast, localizeText, pushEvolutionActivity, loadData, loadMaintenanceDrafts, loadEvolutionAudit]);
 
@@ -2960,7 +3055,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                 if (String(s.last_error || "").trim()) return false; // prefer repair first
                 const st = String(s.status || "active").toLowerCase();
                 if (st !== "active" && st !== "needs_review" && st !== "") return false;
-                const rate = typeof s.success_rate === "number"
+                const rate = typeof s.success_rate === "number" && Number.isFinite(s.success_rate)
                     ? s.success_rate
                     : (usage > 0 ? (s.success_count ?? 0) / usage : 0);
                 return rate >= 0.5 && rate <= 0.85;
@@ -2987,6 +3082,10 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             },
         );
         if (!confirmed) return;
+        if (batchProgressClearTimerRef.current !== null) {
+            window.clearTimeout(batchProgressClearTimerRef.current);
+            batchProgressClearTimerRef.current = null;
+        }
         setBusy(true);
         setDetailActionBusy("optimize");
         batchCancelRef.current = false;
@@ -3084,7 +3183,10 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             setBusy(false);
             setDetailActionBusy(null);
             batchCancelRef.current = false;
-            window.setTimeout(() => setBatchProgress(null), 4000);
+            batchProgressClearTimerRef.current = window.setTimeout(() => {
+                batchProgressClearTimerRef.current = null;
+                if (mountedRef.current) setBatchProgress(null);
+            }, 4000);
         }
     }, [optimizeCandidates, showConfirm, showToast, localizeText, pushEvolutionActivity, loadData, loadMaintenanceDrafts, loadEvolutionAudit]);
 
@@ -3810,18 +3912,26 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                                     type="button"
                                     className="btn-secondary sk-action-btn"
                                     onClick={async () => {
+                                        const requestId = ++hubSearchRequestIdRef.current;
                                         setHubSearchQuery("");
                                         setHubResults([]);
                                         setHubSearched(false);
+                                        setHubSearching(false);
                                         if (hubCatalogScrollRef.current) hubCatalogScrollRef.current.scrollTop = 0;
                                         setHubError("");
                                         void loadHubSuites();
                                         setHubRecsLoading(true);
                                         try {
                                             const recs = await GetHubRecommendations();
-                                            setHubRecommendations(Array.isArray(recs) ? recs : []);
+                                            if (mountedRef.current && requestId === hubSearchRequestIdRef.current) {
+                                                setHubRecommendations(Array.isArray(recs) ? recs : []);
+                                            }
                                         } catch { /* ignore */ }
-                                        finally { setHubRecsLoading(false); }
+                                        finally {
+                                            if (mountedRef.current && requestId === hubSearchRequestIdRef.current) {
+                                                setHubRecsLoading(false);
+                                            }
+                                        }
                                     }}
                                 >
                                     {localizeText("Recommended", "推荐", "推薦")}
@@ -4029,7 +4139,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                                         <div style={{ display: "flex", justifyContent: "space-between", gap: "8px", alignItems: "baseline" }}>
                                             <span style={{ fontWeight: 600, fontSize: "0.76rem", color: colors.text }}>{record.title || record.tool || localizeText("Untitled session", "Untitled session", "Untitled session")}</span>
                                             <span style={{ fontSize: "0.68rem", color: statusColor, marginLeft: "auto" }}>{localizeText("Status", "Status", "Status")}: {status}{durationLabel ? ` / ${durationLabel}` : ""}</span>
-                                            <span style={{ fontSize: "0.68rem", color: colors.textMuted }}>{record.timestamp ? new Date(record.timestamp).toLocaleString() : ""}</span>
+                                            <span style={{ fontSize: "0.68rem", color: colors.textMuted }}>{formatLocaleDateTime(record.timestamp)}</span>
                                         </div>
                                         <div style={{ fontSize: "0.72rem", color: colors.textSecondary, marginTop: "3px" }}>
                                             {localizeText("Candidates", "\u5019\u9009", "\u5019\u9078")}: {summary.total_candidates} / {localizeText("Registered", "\u5df2\u6ce8\u518c", "\u5df2\u8a3b\u518a")}: {summary.registered} / {localizeText("Updated", "\u5df2\u66f4\u65b0", "\u5df2\u66f4\u65b0")}: {summary.updated} / {localizeText("Skipped", "\u5df2\u8df3\u8fc7", "\u5df2\u8df3\u904e")}: {summary.skipped}
@@ -4417,7 +4527,14 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                                                         type="button"
                                                         className="btn-secondary"
                                                         style={{ fontSize: "0.65rem", padding: "1px 6px", marginLeft: "6px" }}
-                                                        onClick={() => { void CancelSkillEvolution(f.skill!).then(() => { void GetSkillEvolutionStatus().then((st) => setEvolutionStatus(st)); }); }}
+                                                        onClick={() => {
+                                                            void CancelSkillEvolution(f.skill!)
+                                                                .then(() => GetSkillEvolutionStatus())
+                                                                .then((st) => {
+                                                                    if (mountedRef.current) setEvolutionStatus(st && typeof st === "object" ? st : null);
+                                                                })
+                                                                .catch((err) => showToast(String(err), "error"));
+                                                        }}
                                                     >
                                                         {localizeText("Cancel", "取消", "取消")}
                                                     </button>
@@ -4441,10 +4558,15 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                                                         className="btn-secondary"
                                                         style={{ fontSize: "0.65rem", padding: "1px 6px", marginLeft: "auto" }}
                                                         onClick={() => {
-                                                            void CancelSkillEvolution(request.skill!).then((cancelled) => {
-                                                                if (cancelled) showToast(localizeText("Evolution task cancelled", "已取消进化任务", "已取消進化任務"), "success");
-                                                                return GetSkillEvolutionStatus();
-                                                            }).then((st) => setEvolutionStatus(st));
+                                                            void CancelSkillEvolution(request.skill!)
+                                                                .then((cancelled) => {
+                                                                    if (cancelled) showToast(localizeText("Evolution task cancelled", "已取消进化任务", "已取消進化任務"), "success");
+                                                                    return GetSkillEvolutionStatus();
+                                                                })
+                                                                .then((st) => {
+                                                                    if (mountedRef.current) setEvolutionStatus(st && typeof st === "object" ? st : null);
+                                                                })
+                                                                .catch((err) => showToast(String(err), "error"));
                                                         }}
                                                     >
                                                         {localizeText("Cancel", "取消", "取消")}
@@ -5183,7 +5305,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                                             <span style={{ fontWeight: 500 }}>{item.skill}</span>
                                             {item.explanation ? (
                                                 <div style={{ color: colors.textSecondary, marginTop: 2, whiteSpace: "pre-wrap" }}>
-                                                    {item.explanation.length > 160 ? `${item.explanation.slice(0, 160)}…` : item.explanation}
+                                                    {truncateSafe(item.explanation, 160)}
                                                 </div>
                                             ) : null}
                                         </div>
@@ -5402,10 +5524,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                                                 : kind === "optimized" || kind === "yaml_restore"
                                                     ? colors.textSecondary
                                                     : colors.success;
-                                    let when = row.timestamp || "";
-                                    try {
-                                        if (row.timestamp) when = new Date(row.timestamp).toLocaleString();
-                                    } catch { /* keep raw */ }
+                                    const when = formatLocaleDateTime(row.timestamp);
                                     const skillName = String(row.skill || "").trim();
                                     const canRollback = !!skillName && (kind === "yaml_restore" || kind === "maintenance_apply" || kind === "repaired");
                                     const focused = skillNamesEqual(skillName, evolutionFocusSkill);
@@ -5460,7 +5579,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                                             </div>
                                             {row.explanation ? (
                                                 <div style={{ color: colors.textSecondary, marginTop: 2, whiteSpace: "pre-wrap" }}>
-                                                    {row.explanation.length > 180 ? `${row.explanation.slice(0, 180)}…` : row.explanation}
+                                                    {truncateSafe(row.explanation, 180)}
                                                 </div>
                                             ) : null}
                                         </div>
@@ -5694,7 +5813,13 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                                             {s.name}
                                         </span>
                                         <span style={{ fontSize: "0.72rem", color: colors.textSecondary, flexShrink: 0 }}>
-                                            {(s.usage_count ?? 0)}{localizeText("x", "次", "次")} / {Math.round((s.success_rate ?? 0) * 100)}%
+                                            {(() => {
+                                                const usage = s.usage_count ?? 0;
+                                                const rate = typeof s.success_rate === "number" && Number.isFinite(s.success_rate)
+                                                    ? s.success_rate
+                                                    : (usage > 0 ? (s.success_count ?? 0) / usage : 0);
+                                                return `${usage}${localizeText("x", "次", "次")} / ${Math.round(rate * 100)}%`;
+                                            })()}
                                         </span>
                                         <button
                                             className="btn-secondary"
@@ -5994,9 +6119,4 @@ function ConsoleMetric({ label, value, tone, title }: { label: string; value: st
     );
 }
 
-const sourceTextStyle: CSSProperties = {
-    fontSize: "0.72rem",
-    color: colors.textSecondary,
-    whiteSpace: "nowrap",
-};
 
