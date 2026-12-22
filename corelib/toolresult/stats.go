@@ -16,6 +16,13 @@ var (
 	compressSpills        atomic.Int64
 	compressProjects      atomic.Int64
 
+	readCalls           atomic.Int64
+	readReturnedBytes   atomic.Int64
+	searchCalls         atomic.Int64
+	searchZeroHits      atomic.Int64
+	searchReturnedBytes atomic.Int64
+	multiQueryCalls     atomic.Int64
+
 	compressMu     sync.Mutex
 	compressByTool map[string]int64 // bytes saved per tool
 )
@@ -26,9 +33,15 @@ type CompressionStats struct {
 	Spills        int64            `json:"spills"`
 	OriginalBytes int64            `json:"original_bytes"`
 	PreviewBytes  int64            `json:"preview_bytes"`
-	SavedBytes    int64            `json:"saved_bytes"`
-	SavedPercent  int              `json:"saved_percent,omitempty"`
-	ByToolSaved   map[string]int64 `json:"by_tool_saved,omitempty"`
+	SavedBytes          int64            `json:"saved_bytes"`
+	SavedPercent        int              `json:"saved_percent,omitempty"`
+	ByToolSaved         map[string]int64 `json:"by_tool_saved,omitempty"`
+	ReadCalls           int64            `json:"read_calls,omitempty"`
+	ReadReturnedBytes   int64            `json:"read_returned_bytes,omitempty"`
+	SearchCalls         int64            `json:"search_calls,omitempty"`
+	SearchZeroHits      int64            `json:"search_zero_hits,omitempty"`
+	SearchReturnedBytes int64            `json:"search_returned_bytes,omitempty"`
+	MultiQueryCalls     int64            `json:"multi_query_calls,omitempty"`
 }
 
 // StoreStats is a read-only snapshot of durable lossless tool-result storage.
@@ -144,13 +157,39 @@ func RecordProjection(toolName string, originalBytes, previewBytes int, spilled 
 	compressMu.Unlock()
 }
 
+// RecordRead updates process counters after a handle read or search.
+func RecordRead(returnedBytes int, isSearch bool, matches int, isMultiQuery bool) {
+	if returnedBytes < 0 {
+		returnedBytes = 0
+	}
+	readCalls.Add(1)
+	readReturnedBytes.Add(int64(returnedBytes))
+	if !isSearch {
+		return
+	}
+	searchCalls.Add(1)
+	searchReturnedBytes.Add(int64(returnedBytes))
+	if matches == 0 {
+		searchZeroHits.Add(1)
+	}
+	if isMultiQuery {
+		multiQueryCalls.Add(1)
+	}
+}
+
 // GetCompressionStats returns a process-local snapshot.
 func GetCompressionStats() CompressionStats {
 	st := CompressionStats{
-		Projects:      compressProjects.Load(),
-		Spills:        compressSpills.Load(),
-		OriginalBytes: compressOriginalBytes.Load(),
-		PreviewBytes:  compressPreviewBytes.Load(),
+		Projects:            compressProjects.Load(),
+		Spills:              compressSpills.Load(),
+		OriginalBytes:       compressOriginalBytes.Load(),
+		PreviewBytes:        compressPreviewBytes.Load(),
+		ReadCalls:           readCalls.Load(),
+		ReadReturnedBytes:   readReturnedBytes.Load(),
+		SearchCalls:         searchCalls.Load(),
+		SearchZeroHits:      searchZeroHits.Load(),
+		SearchReturnedBytes: searchReturnedBytes.Load(),
+		MultiQueryCalls:     multiQueryCalls.Load(),
 	}
 	if st.OriginalBytes > st.PreviewBytes {
 		st.SavedBytes = st.OriginalBytes - st.PreviewBytes
@@ -175,6 +214,12 @@ func ResetCompressionStats() {
 	compressSpills.Store(0)
 	compressOriginalBytes.Store(0)
 	compressPreviewBytes.Store(0)
+	readCalls.Store(0)
+	readReturnedBytes.Store(0)
+	searchCalls.Store(0)
+	searchZeroHits.Store(0)
+	searchReturnedBytes.Store(0)
+	multiQueryCalls.Store(0)
 	compressMu.Lock()
 	compressByTool = nil
 	compressMu.Unlock()
@@ -183,11 +228,23 @@ func ResetCompressionStats() {
 // FormatCompressionLine is a one-line operator summary; empty when no data.
 func FormatCompressionLine() string {
 	st := GetCompressionStats()
-	if st.Projects <= 0 || st.SavedBytes <= 0 {
+	if st.Projects <= 0 && st.ReadCalls <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("tool-compress: saved=%s (%d%%) spills=%d projects=%d",
+	if st.Projects <= 0 || st.SavedBytes <= 0 {
+		if st.ReadCalls <= 0 {
+			return ""
+		}
+		return fmt.Sprintf("tool-compress: reads=%d searches=%d zero_hits=%d multi_q=%d",
+			st.ReadCalls, st.SearchCalls, st.SearchZeroHits, st.MultiQueryCalls)
+	}
+	line := fmt.Sprintf("tool-compress: saved=%s (%d%%) spills=%d projects=%d",
 		formatBytes(st.SavedBytes), st.SavedPercent, st.Spills, st.Projects)
+	if st.ReadCalls > 0 {
+		line += fmt.Sprintf(" reads=%d searches=%d zero_hits=%d multi_q=%d",
+			st.ReadCalls, st.SearchCalls, st.SearchZeroHits, st.MultiQueryCalls)
+	}
+	return line
 }
 
 func formatBytes(n int64) string {

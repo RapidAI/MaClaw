@@ -190,10 +190,11 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 			toolresult.DefaultReadLimit,
 		),
 		Properties: map[string]interface{}{
-			"id":     map[string]string{"type": "string", "description": "Handle id from [tool_result_handle]"},
-			"query":  map[string]string{"type": "string", "description": "Optional literal keyword, path, function name, or error text. Returns bounded matching excerpts with match_offset values; case-insensitive."},
-			"offset": map[string]string{"type": "integer", "description": "0-based byte offset. Omit on the first read. Set this to next_offset only when the previous read says truncated: true."},
-			"limit":  map[string]string{"type": "integer", "description": fmt.Sprintf("Maximum bytes in one page. Omit this field. The default page is %d bytes; a smaller value is raised to that page. Maximum %d. This is not a count of results.", toolresult.DefaultReadLimit, toolresult.MaxReadLimit)},
+			"id":      map[string]string{"type": "string", "description": "Handle id from [tool_result_handle]"},
+			"query":   map[string]string{"type": "string", "description": "Optional literal keyword, path, function name, or error text. Falls back to chunked BM25/trigram ranking for large handles when no exact match is found."},
+			"queries": map[string]interface{}{"type": "array", "items": map[string]string{"type": "string"}, "description": "Optional list of queries (max 8) searched together in one call and merged by relevance."},
+			"offset":  map[string]string{"type": "integer", "description": "0-based byte offset. Omit on the first read. Set this to next_offset only when the previous read says truncated: true."},
+			"limit":   map[string]string{"type": "integer", "description": fmt.Sprintf("Maximum bytes in one page. Omit this field. The default page is %d bytes; a smaller value is raised to that page. Maximum %d. This is not a count of results.", toolresult.DefaultReadLimit, toolresult.MaxReadLimit)},
 		},
 		// id is enforced in the handler; legacy internal callers may still pass path.
 		Handler: func(args map[string]interface{}) string { return ToolReadToolResult(args) },

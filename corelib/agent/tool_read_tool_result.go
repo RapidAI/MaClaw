@@ -45,6 +45,7 @@ func ToolReadToolResult(args map[string]interface{}) string {
 		Offset:     offset,
 		Limit:      limit,
 		Query:      toolresult.ParseArgsString(args, "query"),
+		Queries:    toolresult.ParseArgsStringSlice(args, "queries"),
 	})
 	if err != nil {
 		return fmt.Sprintf("error: %v", err)

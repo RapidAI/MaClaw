@@ -64,6 +64,10 @@ type ContextCheckpointOptions struct {
 	// threshold. It is not called for a short transcript, a dry run, or a
 	// span that already contains a memo. Nil keeps the deterministic memo.
 	Summarize func(string) string
+	// Journal optionally overrides the session journal used to record dropped
+	// events and render a <=2KB state snapshot. Nil falls back to
+	// SessionJournalFor(SessionKey).
+	Journal *SessionJournal
 }
 
 type ContextCheckpointResult struct {
@@ -377,7 +381,21 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 	}
 
 	content := projection.Preview
-	if memoWindow {
+	// Extract journal events once; reuse for both the preview snapshot and the
+	// committed journal (avoiding lazy global allocation on no_savings).
+	var droppedEvents []JournalEntry
+	if !memoWindow {
+		droppedEvents = ExtractJournalEvents(dropped, projection.Handle.ID)
+		tempJournal := NewSessionJournal(defaultJournalMaxEntries)
+		tempJournal.RecordEntries(droppedEvents, true)
+		if snap := tempJournal.FormatStateSnapshot(defaultSnapshotMaxBytes); snap != "" && len(content)+len(snap)+2 <= limit {
+			if idx := strings.Index(content, toolresult.HandleFooterMarker); idx >= 0 {
+				content = strings.TrimRight(content[:idx], "\n") + "\n\n" + snap + "\n\n" + content[idx:]
+			} else {
+				content = content + "\n\n" + snap
+			}
+		}
+	} else {
 		handoffMemo.ShelfHandles = append(handoffMemo.ShelfHandles, ShelfHandle{
 			Kind: "checkpoint",
 			ID:   projection.Handle.ID,
@@ -402,6 +420,16 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 		globalContextCheckpoint.fallbacks.Add(1)
 		result.Reason = "no_savings"
 		return result
+	}
+	journal := opts.Journal
+	if journal == nil {
+		journal = SessionJournalFor(opts.SessionKey)
+	}
+	if journal != nil {
+		if droppedEvents == nil {
+			droppedEvents = ExtractJournalEvents(dropped, projection.Handle.ID)
+		}
+		journal.RecordEntries(droppedEvents, true)
 	}
 	next := assembleCheckpointConversationAt(conversation, groups, drop, content, previewAnchorGroup)
 	if memoWindow {

@@ -513,7 +513,7 @@ const HandleFooterMarker = "[tool_result_handle]"
 const (
 	// handleFooterHintGeneric is the spill footer for tools whose handle
 	// holds the whole formatted output.
-	handleFooterHintGeneric = "hint: 完整结果已落盘。需要细节时用 read_tool_result(id=...) 读取一页，不要传 limit。若返回 truncated: true，再把 offset 设为结果里 next_offset 那一行的整数继续，不要重复同一个 offset。勿要求模型复述全文。"
+	handleFooterHintGeneric = "hint: 完整结果已落盘。回读用 read_tool_result(id=...)，勿传 limit；多词用 queries=[\"...\"]。若 truncated: true，传 offset=next_offset 继续，勿重复。勿复述全文。"
 	// handleFooterHintFetch replaces it for a web_fetch spill whose preview
 	// ends with the fetch continuation trailer: the spill holds only the
 	// FIRST fetched window, and "完整结果已落盘" is exactly the promise that

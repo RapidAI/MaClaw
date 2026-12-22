@@ -33,6 +33,9 @@ type ReadOptions struct {
 	// Query returns bounded case-insensitive matching excerpts instead of a
 	// sequential page. Match offsets can be used to read surrounding raw bytes.
 	Query string
+	// Queries runs multiple queries against the handle in one call, merging
+	// ranked chunks via Reciprocal Rank Fusion (RRF).
+	Queries []string
 	// BeforeBytes and AfterBytes bound context around each match.
 	BeforeBytes int
 	AfterBytes  int
@@ -51,8 +54,9 @@ type ReadResult struct {
 	Truncated     bool   `json:"truncated"`
 	NextOffset    int    `json:"next_offset,omitempty"`
 	// Query is set for a filtered search. Matches counts merged match windows.
-	Query   string `json:"query,omitempty"`
-	Matches int    `json:"matches,omitempty"`
+	Query   string   `json:"query,omitempty"`
+	Queries []string `json:"queries,omitempty"`
+	Matches int      `json:"matches,omitempty"`
 	// FetchNextOffset and FetchURL are set when the spilled text ends with a
 	// web_fetch continuation trailer (完整性信号 / Continuation): the spill
 	// holds only the FIRST fetched window of the page, so content past it
@@ -242,13 +246,21 @@ func Read(opts ReadOptions) (ReadResult, error) {
 	// From here on, ONLY the already-validated descriptor is read. Closing it
 	// and reopening by path would invalidate the SameFile check above and
 	// reopen the TOCTOU window it was meant to close.
-	if strings.TrimSpace(opts.Query) != "" {
-		return readSearchOpened(rootAbs, path, file, info.Size(), opts)
+	if strings.TrimSpace(opts.Query) != "" || len(normalizeQueries(opts.Queries)) > 0 {
+		res, err := readSearchOpened(rootAbs, path, file, info.Size(), opts)
+		if err == nil {
+			RecordRead(res.ReturnedBytes, true, res.Matches, len(res.Queries) > 1)
+		}
+		return res, err
 	}
 	if strings.HasSuffix(path, encryptedSuffix) {
 		// Encrypted handles are bounded (spills cap payload size), so a
 		// whole-file decrypt is safe and keeps the read path simple.
-		return readEncryptedSlice(rootAbs, path, file, info.Size(), opts)
+		res, err := readEncryptedSlice(rootAbs, path, file, info.Size(), opts)
+		if err == nil {
+			RecordRead(res.ReturnedBytes, false, 0, false)
+		}
+		return res, err
 	}
 	maxInt := int64(^uint(0) >> 1)
 	if info.Size() < 0 || info.Size() > maxInt {
@@ -313,6 +325,7 @@ func Read(opts ReadOptions) (ReadResult, error) {
 	if next, url := fetchTrailerOfSpill(file, info.Size()); next > 0 {
 		out.FetchNextOffset, out.FetchURL = next, url
 	}
+	RecordRead(out.ReturnedBytes, false, 0, false)
 	return out, nil
 }
 
@@ -522,6 +535,8 @@ func FormatReadResult(r ReadResult) string {
 			fmt.Fprintf(&b, "hint: truncated is true. Call read_tool_result with this id and offset=%d. Omit limit. Do not send offset=%d.\n",
 				r.NextOffset, r.Offset)
 		}
+	} else if len(r.Queries) > 0 {
+		fmt.Fprintf(&b, "hint: multi-query search complete (%d queries, %d matched chunks). Do not repeat the same id and queries.\n", len(r.Queries), r.Matches)
 	} else if r.Query != "" {
 		fmt.Fprintf(&b, "hint: search complete for query %q. Do not repeat the same id, query, and offset %d.\n", r.Query, r.Offset)
 	} else {
@@ -630,6 +645,42 @@ func ParseArgsString(args map[string]interface{}, key string) string {
 	default:
 		return strings.TrimSpace(fmt.Sprint(s))
 	}
+}
+
+// ParseArgsStringSlice extracts a slice of non-empty trimmed strings from tool
+// args. Accepts []string, []interface{}, or a single string.
+func ParseArgsStringSlice(args map[string]interface{}, key string) []string {
+	if args == nil {
+		return nil
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return nil
+	}
+	var raw []string
+	switch list := v.(type) {
+	case []string:
+		raw = list
+	case []interface{}:
+		raw = make([]string, 0, len(list))
+		for _, item := range list {
+			if item == nil {
+				continue
+			}
+			if s, ok := item.(string); ok {
+				raw = append(raw, s)
+			} else {
+				raw = append(raw, fmt.Sprint(item))
+			}
+		}
+	case string:
+		if s := strings.TrimSpace(list); s != "" {
+			raw = []string{s}
+		}
+	default:
+		return nil
+	}
+	return normalizeQueries(raw)
 }
 
 func storeRoot(root string) (string, error) {

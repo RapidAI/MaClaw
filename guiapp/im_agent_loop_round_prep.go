@@ -341,6 +341,13 @@ func (h *IMMessageHandler) prepareAgentLoopRound(opts agentLoopRoundPrepOptions)
 		toolsTokenBudget = estimateToolsTokens(tools)
 	}
 
+	// Post-compaction prompt-match recall: only runs when this session has
+	// already been compacted (zero overhead on short sessions) and only injects
+	// when retained journal entries score above the threshold.
+	if sessionKey := h.workflowPolicyOwnerID(opts.UserID, ctx); sessionKey != "" && opts.UserText != "" {
+		conversation = injectSessionJournalRecall(conversation, sessionKey, opts.UserText)
+	}
+
 	if opts.RecordSystemMessages != nil {
 		opts.RecordSystemMessages(systemMessagesStart, conversation)
 		if convergePrompt := buildSkillPreferenceConvergePrompt(derefAgentLoopPhase(opts.Phase)); convergePrompt != "" {
@@ -404,6 +411,45 @@ func contextCheckpointStatusMode() string {
 // model lost the task goal, file paths and prior decisions — long-running
 // tasks (e.g. large document processing) derailed a few rounds after the
 // first compaction.
+func injectSessionJournalRecall(conversation []interface{}, sessionKey, userText string) []interface{} {
+	journal := agent.SessionJournalFor(sessionKey)
+	if journal == nil || !journal.IsCompacted() {
+		return conversation
+	}
+	// Only deduplicate within the current turn (after the latest user message)
+	// so a recall injected on an earlier turn never blocks recall for a new topic.
+	for i := len(conversation) - 1; i >= 0; i-- {
+		role, content := messageRoleAndText(conversation[i])
+		if role == "user" {
+			break
+		}
+		if strings.Contains(content, "[session_journal_recall]") {
+			return conversation
+		}
+	}
+	recall := journal.Recall(userText, 2400)
+	if recall == "" {
+		return conversation
+	}
+	return append(conversation, map[string]string{
+		"role":    "system",
+		"content": recall,
+	})
+}
+
+func messageRoleAndText(msg interface{}) (role, content string) {
+	switch m := msg.(type) {
+	case map[string]string:
+		return m["role"], m["content"]
+	case map[string]interface{}:
+		role, _ = m["role"].(string)
+		content, _ = m["content"].(string)
+		return role, content
+	default:
+		return "", ""
+	}
+}
+
 func (h *IMMessageHandler) agentLoopCompactionSummarizer() func(string) string {
 	if h == nil {
 		return nil

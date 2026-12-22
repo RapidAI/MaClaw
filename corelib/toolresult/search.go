@@ -13,7 +13,34 @@ const (
 	defaultSearchAfterBytes  = 512
 	defaultSearchMaxMatches  = 5
 	searchChunkBytes         = 64 * 1024
+	maxTotalQueriesBytes     = 4096
 )
+
+// chunkSearcher is the internal seam for chunked multi-query ranking.
+// The default implementation is pure Go in-memory BM25/trigram (works for both
+// encrypted and plaintext handles without writing unencrypted index files).
+type chunkSearcher interface {
+	search(content string, queries []string, maxResults int) ([]Chunk, []RankedHit)
+}
+
+type inMemoryChunkSearcher struct{}
+
+func (inMemoryChunkSearcher) search(content string, queries []string, maxResults int) ([]Chunk, []RankedHit) {
+	chunks := ChunkText(content, defaultChunkMaxBytes)
+	if len(chunks) == 0 {
+		return nil, nil
+	}
+	texts := make([]string, len(chunks))
+	headings := make([]string, len(chunks))
+	for i, ch := range chunks {
+		texts[i] = ch.Text
+		headings[i] = ch.Heading
+	}
+	hits := RankTexts(texts, headings, queries, maxResults)
+	return chunks, hits
+}
+
+var defaultChunkSearcher chunkSearcher = inMemoryChunkSearcher{}
 
 type searchMatch struct {
 	start int
@@ -39,6 +66,31 @@ func readSearchOpened(rootAbs, path string, file *os.File, size int64, opts Read
 	}
 	total := int(size)
 	offset := min(max(opts.Offset, 0), total)
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = DefaultReadLimit
+	}
+	if limit > MaxReadLimit {
+		limit = MaxReadLimit
+	}
+	opts.Limit = limit
+
+	multiQueries := normalizeQueries(opts.Queries)
+	if len(multiQueries) > 0 {
+		queryBytes := 0
+		for _, q := range multiQueries {
+			queryBytes += len(q)
+		}
+		if queryBytes > maxTotalQueriesBytes {
+			return ReadResult{}, fmt.Errorf("toolresult: queries exceed %d bytes", maxTotalQueriesBytes)
+		}
+		// Include single query if also provided.
+		if single := strings.TrimSpace(opts.Query); single != "" {
+			multiQueries = normalizeQueries(append([]string{single}, multiQueries...))
+		}
+		return readRankedSearchOpened(rootAbs, path, file, size, opts, multiQueries)
+	}
+
 	query := strings.TrimSpace(opts.Query)
 	if query == "" {
 		return ReadResult{}, fmt.Errorf("toolresult: query is required for search")
@@ -50,14 +102,6 @@ func readSearchOpened(rootAbs, path string, file *os.File, size int64, opts Read
 	if err != nil {
 		return ReadResult{}, fmt.Errorf("toolresult: invalid query: %w", err)
 	}
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = DefaultReadLimit
-	}
-	if limit > MaxReadLimit {
-		limit = MaxReadLimit
-	}
-	opts.Limit = limit
 	opts.Query = query
 	readRange := func(start, end int) (string, error) {
 		data := make([]byte, end-start)
@@ -107,11 +151,44 @@ func readSearchOpened(rootAbs, path string, file *os.File, size int64, opts Read
 	if afterRead.Size() != size {
 		return ReadResult{}, fmt.Errorf("toolresult: file changed during search")
 	}
+	if len(collector.matches) == 0 && total >= MinChunkSearchBytes {
+		var content string
+		if plain != nil {
+			content = string(plain)
+		} else {
+			var rerr error
+			content, rerr = readFullValidated(file, total)
+			if rerr != nil {
+				return ReadResult{}, rerr
+			}
+		}
+		chunks, hits := defaultChunkSearcher.search(content, []string{query}, maxMatchesOrDefault(opts.MaxMatches))
+		if len(hits) > 0 {
+			rendered, used := renderRankedHits(chunks, hits, limit)
+			out := ReadResult{
+				Content:       rendered,
+				Path:          path,
+				ID:            handleIDFromPath(path, opts.ID),
+				Offset:        offset,
+				ReturnedBytes: len(rendered),
+				TotalBytes:    total,
+				Truncated:     false,
+				NextOffset:    total,
+				Query:         query,
+				Matches:       used,
+			}
+			if next, url := fetchTrailerForRead(plain, file, size); next > 0 {
+				out.FetchNextOffset, out.FetchURL = next, url
+			}
+			return out, nil
+		}
+	}
+
 	content := collector.render()
 	out := ReadResult{
 		Content:       content,
 		Path:          path,
-		ID:            strings.TrimSpace(opts.ID),
+		ID:            handleIDFromPath(path, opts.ID),
 		Offset:        offset,
 		ReturnedBytes: len(content),
 		TotalBytes:    total,
@@ -120,25 +197,145 @@ func readSearchOpened(rootAbs, path string, file *os.File, size int64, opts Read
 		Query:         query,
 		Matches:       len(collector.matches),
 	}
-	if base := filepathBase(path); strings.HasSuffix(base, ".txt") {
-		out.ID = strings.TrimSuffix(base, ".txt")
-	} else if strings.HasSuffix(base, encryptedSuffix) {
-		out.ID = strings.TrimSuffix(base, encryptedSuffix)
-	}
-	// A keyword that lives past the first fetched window is exactly the miss
-	// that used to send the model back into read_tool_result retries; surface
-	// the fetch trailer so the redirect names web_fetch itself.
-	var next int
-	var url string
-	if plain != nil {
-		next, url = parseFetchTrailer(plainTail(plain, fetchTrailerTailBytes))
-	} else {
-		next, url = fetchTrailerOfSpill(file, size)
-	}
-	if next > 0 {
+	if next, url := fetchTrailerForRead(plain, file, size); next > 0 {
 		out.FetchNextOffset, out.FetchURL = next, url
 	}
 	return out, nil
+}
+
+func readRankedSearchOpened(rootAbs, path string, file *os.File, size int64, opts ReadOptions, queries []string) (ReadResult, error) {
+	var (
+		plain   []byte
+		content string
+		total   int
+		err     error
+	)
+	if strings.HasSuffix(path, encryptedSuffix) {
+		plain, err = readStorePayload(rootAbs, path, file, size)
+		if err != nil {
+			return ReadResult{}, err
+		}
+		total = len(plain)
+		content = string(plain)
+	} else {
+		maxInt := int64(^uint(0) >> 1)
+		if size < 0 || size > maxInt {
+			return ReadResult{}, fmt.Errorf("toolresult: file is too large to address")
+		}
+		total = int(size)
+		content, err = readFullValidated(file, total)
+		if err != nil {
+			return ReadResult{}, err
+		}
+	}
+	afterRead, err := file.Stat()
+	if err != nil {
+		return ReadResult{}, fmt.Errorf("toolresult: stat after search: %w", err)
+	}
+	if afterRead.Size() != size {
+		return ReadResult{}, fmt.Errorf("toolresult: file changed during search")
+	}
+
+	chunks, hits := defaultChunkSearcher.search(content, queries, maxMatchesOrDefault(opts.MaxMatches))
+	rendered, used := renderRankedHits(chunks, hits, opts.Limit)
+	out := ReadResult{
+		Content:       rendered,
+		Path:          path,
+		ID:            handleIDFromPath(path, opts.ID),
+		Offset:        0,
+		ReturnedBytes: len(rendered),
+		TotalBytes:    total,
+		Truncated:     false,
+		NextOffset:    total,
+		Queries:       queries,
+		Matches:       used,
+	}
+	if len(queries) == 1 {
+		out.Query = queries[0]
+	}
+	if next, url := fetchTrailerForRead(plain, file, size); next > 0 {
+		out.FetchNextOffset, out.FetchURL = next, url
+	}
+	return out, nil
+}
+
+func readFullValidated(file *os.File, total int) (string, error) {
+	data := make([]byte, total)
+	n, err := file.ReadAt(data, 0)
+	if err != nil && err != io.EOF {
+		return "", fmt.Errorf("toolresult: read ranked search content: %w", err)
+	}
+	if n != total {
+		return "", fmt.Errorf("toolresult: short read for ranked search: got %d bytes, want %d", n, total)
+	}
+	return string(data), nil
+}
+
+func maxMatchesOrDefault(n int) int {
+	if n <= 0 {
+		return defaultSearchMaxMatches
+	}
+	return n
+}
+
+func handleIDFromPath(path, fallback string) string {
+	if base := filepathBase(path); strings.HasSuffix(base, ".txt") {
+		return strings.TrimSuffix(base, ".txt")
+	} else if strings.HasSuffix(base, encryptedSuffix) {
+		return strings.TrimSuffix(base, encryptedSuffix)
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func fetchTrailerForRead(plain []byte, file *os.File, size int64) (int, string) {
+	if plain != nil {
+		return parseFetchTrailer(plainTail(plain, fetchTrailerTailBytes))
+	}
+	return fetchTrailerOfSpill(file, size)
+}
+
+func renderRankedHits(chunks []Chunk, hits []RankedHit, limit int) (string, int) {
+	if len(hits) == 0 {
+		return "", 0
+	}
+	if limit <= 0 {
+		limit = DefaultReadLimit
+	}
+	var b strings.Builder
+	used := 0
+	for i, h := range hits {
+		ch := chunks[h.Index]
+		var block strings.Builder
+		if i > 0 {
+			block.WriteString("\n---\n")
+		}
+		fmt.Fprintf(&block, "[match_offset: %d..%d", ch.StartByte, ch.EndByte)
+		if ch.Heading != "" {
+			fmt.Fprintf(&block, " | %s", ch.Heading)
+		}
+		if len(h.MatchedQueries) > 0 {
+			fmt.Fprintf(&block, " | queries: %s", strings.Join(h.MatchedQueries, ", "))
+		}
+		block.WriteString("]\n")
+		block.WriteString(ch.Text)
+		if b.Len()+block.Len() > limit && used > 0 {
+			break
+		}
+		if b.Len()+block.Len() > limit {
+			rem := limit - b.Len()
+			if rem <= 64 {
+				break
+			}
+			s := block.String()
+			_, end := alignUTF8ReadWindow([]byte(s), 0, rem)
+			b.WriteString(s[:end])
+			used++
+			break
+		}
+		b.WriteString(block.String())
+		used++
+	}
+	return b.String(), used
 }
 
 func filepathBase(path string) string {
