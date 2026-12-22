@@ -153,8 +153,8 @@ Measured same-process A/B on Radeon 780M (interleaved `g.forward`, median):
 
 The cosine between float and fused-int8 outputs is **0.9999998–1.0000000** on
 these inputs, and repeated int8 forwards are bit-identical. The four
-quantisation buffers cost ~3.54 MB on the default 512-row arena (arena total
-~41.3 MB). The float fallback also keeps the cache-friendlier X=M/Y=N workgroup
+quantisation buffers cost ~3.54 MB on a 512-row arena (~41.3 MB total; the default
+1024-row arena is ~82 MB including those buffers). The float fallback also keeps the cache-friendlier X=M/Y=N workgroup
 scheduling.
 
 The table above used the all-two-pass baseline (`MACLAW_VK_SINGLE_PASS=0`, the
@@ -303,7 +303,7 @@ sequence's **own token count** (never its batch neighbours): only buckets passin
 the speed gate (relative 0.5x or absolute GPU ms budget) and cosine floor run on
 GPU, and below-floor sequences run on a bounded CPU worker pool that overlaps
 the GPU chunks. The per-sequence token cap (`MACLAW_QWEN3_VULKAN_MAX_TOKENS`,
-default `min(arenaRows, 1024)`) and arena row cap still apply in both modes. Attention uses two-pass global-max softmax
+default `min(arenaRows, 1024)` = `1024` with the default 1024-row arena) and arena row cap still apply in both modes. Attention uses two-pass global-max softmax
 (`attention.comp`) rather than online rescaling: Schraudolph `fast_exp` is not
 multiplicative, so online `corr = fast_exp(m - mNew)` chains broke
 `exp(a)*exp(b) == exp(a+b)` and drove long-context drift (old online shader cos on
@@ -389,8 +389,8 @@ the CPU-side guard.
 | `MACLAW_QWEN3_VULKAN=0` | disable the Vulkan backend entirely |
 | `MACLAW_QWEN3_VULKAN_MIN_RATIO` | speed gate threshold (default `0.5`; `0` accepts any GPU that passed the numeric check) |
 | `MACLAW_QWEN3_VULKAN_ABS_MAX_MS` | absolute per-sequence GPU ms budget for startup adoption when CPU is too strong for the ratio gate (default formula `80 + 0.8 * segLen` ms; `>0` = flat ms ceiling; `0` = disable absolute fallback and require ratio only) |
-| `MACLAW_QWEN3_VULKAN_MAX_ROWS` | activation arena / batch row cap (default `512`, min `32`) |
-| `MACLAW_QWEN3_VULKAN_MAX_TOKENS` | longest single sequence kept on the GPU (default = `min(MACLAW_QWEN3_VULKAN_MAX_ROWS, 1024)` = `512` for the default `512`-row arena; sequences above either cap run on CPU without retiring Vulkan) |
+| `MACLAW_QWEN3_VULKAN_MAX_ROWS` | activation arena / batch row cap (default `1024`, min `32`) |
+| `MACLAW_QWEN3_VULKAN_MAX_TOKENS` | longest single sequence kept on the GPU (default = `min(MACLAW_QWEN3_VULKAN_MAX_ROWS, 1024)` = `1024` for the default `1024`-row arena; sequences above either cap run on CPU without retiring Vulkan) |
 | `MACLAW_QWEN3_PREFIX_CPU_ROUTE=1` | opt into the latency-first cached-prefix CPU route for short role queries (default off: GPU-first to keep CPU free) |
 | `MACLAW_VK_INT8_DOT=0` | do not enable `VK_KHR_shader_integer_dot_product` (use float matmul) |
 | `MACLAW_VK_SINGLE_PASS` | opt-in single-sequence single-pass bitmask (QKV=1, Wo=2, GU=4, down=8; default `0` = all two-pass so single and packed vectors are bit-identical; e.g. `5` for single sequences >=20 rows; packed batches ignore it) |
@@ -464,7 +464,7 @@ hybrid laptop falls back to the integrated GPU instead of failing on a discrete
 GPU's small BAR heap.
 
 The activation arena is allocated once at load (`MACLAW_QWEN3_VULKAN_MAX_ROWS`,
-512 rows by default, ~41.3 MB including quantisation buffers) and never reallocated: releasing and recreating
+1024 rows by default, ~82 MB including quantisation buffers and never reallocated: releasing and recreating
 mapped buffers while the driver still referenced them crashed the AMD driver
 inside `vkCreateBuffer`, even with `vkDeviceWaitIdle` and correct
 destroy-before-free ordering in place. A forward that would need more rows is

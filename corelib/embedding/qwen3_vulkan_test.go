@@ -1008,11 +1008,15 @@ func TestVulkanTwoPassSoftmaxMatchesCPULongContext(t *testing.T) {
 	if q.vkGPU.Load() == nil {
 		t.Skipf("Vulkan backend not active: %s", q.GPUReason())
 	}
-	if qwen3VKMaxSeqTokens < 512 {
-		t.Skipf("custom token cap %d below 512 test points", qwen3VKMaxSeqTokens)
-	}
-	base := q.Tokenize(strings.Repeat("The server configuration check and query status report for node alpha. ", 120))
-	for _, n := range []int{64, 192, 384, 512} {
+	base := q.Tokenize(strings.Repeat("The server configuration check and query status report for node alpha. ", 200))
+	testedOver512 := false
+	for _, n := range []int{64, 192, 384, 512, 768, 1024} {
+		if n > qwen3VKMaxSeqTokens || n > qwen3VKBatchRows() {
+			continue
+		}
+		if n > 512 {
+			testedOver512 = true
+		}
 		ids := append([]int(nil), base[:n]...)
 		vecs, ok := q.embedGPU([][]int{ids})
 		if !ok {
@@ -1029,6 +1033,9 @@ func TestVulkanTwoPassSoftmaxMatchesCPULongContext(t *testing.T) {
 		if cos < 0.9995 {
 			t.Fatalf("n=%d: GPU/CPU cos %.7f < 0.9995 (long-context softmax divergence)", n, cos)
 		}
+	}
+	if qwen3VKMaxSeqTokens >= 1024 && qwen3VKBatchRows() >= 1024 && !testedOver512 {
+		t.Fatal("default >=1024 caps configured but no >512 sequence ran on GPU")
 	}
 }
 

@@ -11382,7 +11382,8 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   `vkSeqOnGPU` 默认对所有序列返回 true —— 包括短档实测墙钟比 CPU 略慢的查询，
   目的是把 CPU 空出来给别的应用。只有 token / arena 行数硬顶
   （`qwen3VKMaxSeqTokens` / `MACLAW_QWEN3_VULKAN_MAX_TOKENS` 默认取
-  `min(qwen3VKMaxRows, 1024)` = 默认 arena 512 行时为 512，上限 1024 对应
+  `min(qwen3VKMaxRows, 1024)` = 默认 arena 1024 行（`qwen3VKMaxRows` 默认 1024，
+  打包批量每次 GPU forward 最多 1024 行）时为 1024，上限 1024 对应
   `allScores[1024]` 缓存；实测 512/640/768/1024 余弦全为 1.0000，GPU/CPU 速度比
   1.24x/1.06x/0.86x/0.67x，均不低于 0.5x 下限）与运行时真故障回退 CPU。
   `MACLAW_QWEN3_TIER_CPU_ROUTE=1` 才按档把 below-floor 短序列分回 CPU。不要把

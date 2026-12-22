@@ -274,8 +274,8 @@ func (q *Qwen3Embedder) initVulkan() bool {
 // qwen3VKBatchRows caps how many rows one Vulkan forward packs.
 //
 // The weights (495 MB) dominate the GPU footprint, but activations grow linearly
-// with rows (~78.8 KiB each including two-term int8-dot scratch). 512 rows keeps
-// the activation arena near 41.3 MB.
+// with rows (~78.8 KiB each including two-term int8-dot scratch). 1024 rows
+// costs ~82 MB and lets batches pack up to 1024 rows per GPU submit.
 func qwen3VKBatchRows() int { return qwen3VKMaxRows }
 
 // qwen3VKActBytes is the activation footprint for rowsRows rows, matching
@@ -668,13 +668,13 @@ func (g *qwen3VKGPU) allocWeights(q *Qwen3Embedder) error {
 // vkCreateBuffer (reproduced reliably once a batch triggered a growth, with
 // vkDeviceWaitIdle and correct teardown ordering already in place), so the
 // buffers are allocated once and a forward that would need more rows is
-// rejected — the CPU path serves it instead. 512 rows costs ~35 MB and covers
-// the batch packing cap; a single longer text falls back to the CPU.
+// rejected — the CPU path serves it instead. Default 1024 rows (~80-82 MB)
+// covers a 1024-token GPU sequence cap and 1024-row packed GPU batches.
 var qwen3VKMaxRows = func() int {
 	if v, err := strconv.Atoi(os.Getenv("MACLAW_QWEN3_VULKAN_MAX_ROWS")); err == nil && v >= 32 {
 		return v
 	}
-	return 512
+	return 1024
 }()
 
 // errVKRouteLimit marks caller-side sequence/token/arena bound refusals from
@@ -683,10 +683,10 @@ var errVKRouteLimit = errors.New("vulkan: input outside GPU routing limits")
 
 // qwen3VKMaxSeqTokens is the longest single sequence the GPU handles. The
 // default tracks the activation arena row count up to the 1024-key shared
-// score cache (default 512-row arena -> 512-token cap): with two-pass
+// score cache (default 1024-row arena -> 1024-token cap): with two-pass
 // global-max softmax (attention.comp) the Vulkan path matches CPU vectors to
-// cos ~1.0 through 512 tokens on Radeon 780M while running 1.15-1.7x faster
-// than CPU. Longer or arena-exceeding sequences run on CPU.
+// cos 1.0000 through 1024 tokens on Radeon 780M while keeping >= 0.67x CPU
+// wall speed. Longer or arena-exceeding sequences run on CPU.
 // MACLAW_QWEN3_VULKAN_MAX_TOKENS overrides the cap.
 var qwen3VKMaxSeqTokens = func() int {
 	if v, err := strconv.Atoi(os.Getenv("MACLAW_QWEN3_VULKAN_MAX_TOKENS")); err == nil && v > 0 {
