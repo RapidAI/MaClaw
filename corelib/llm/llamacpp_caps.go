@@ -37,9 +37,9 @@ type llamaCppPropsCacheEntry struct {
 }
 
 var (
-	llamaCppKnownServers sync.Map // canonical base URL -> struct{}
-	llamaCppPropsCache   sync.Map // props URL -> llamaCppPropsCacheEntry
-	llamaCppPropsMu      sync.Mutex
+	llamaCppKnownServers  sync.Map // canonical base URL -> struct{}
+	llamaCppPropsCache    sync.Map // props URL -> llamaCppPropsCacheEntry
+	llamaCppPropsInflight sync.Map // props URL -> struct{} while a refresh runs
 
 	llamaCppPropsProbeFn = probeLlamaCppPropsHTTP
 	llamaCppPropsNowFn   = time.Now
@@ -124,32 +124,33 @@ func llamaCppPropsCapsFor(cfg corelib.MaclawLLMConfig) llamaCppPropsCaps {
 	return llamaCppTemplatePropsForURL(propsURL)
 }
 
+// llamaCppTemplatePropsForURL reads /props caps without ever blocking the
+// model-request build path on HTTP. Cache misses and expired entries trigger a
+// single background refresh per props URL; the caller gets the current cache
+// value immediately (stale-while-revalidate).
 func llamaCppTemplatePropsForURL(propsURL string) llamaCppPropsCaps {
-	now := llamaCppPropsNowFn()
-	if raw, ok := llamaCppPropsCache.Load(propsURL); ok {
-		entry := raw.(llamaCppPropsCacheEntry)
-		if now.Before(entry.expires) {
-			return entry.caps
-		}
-	}
-
-	llamaCppPropsMu.Lock()
-	defer llamaCppPropsMu.Unlock()
 	if raw, ok := llamaCppPropsCache.Load(propsURL); ok {
 		entry := raw.(llamaCppPropsCacheEntry)
 		if llamaCppPropsNowFn().Before(entry.expires) {
 			return entry.caps
 		}
 	}
-
-	caps, err := llamaCppPropsProbeFn(propsURL)
-	ttl := llamaCppPropsOKTTL
-	if err != nil {
-		caps = llamaCppPropsCaps{}
-		ttl = llamaCppPropsFailTTL
+	if _, loaded := llamaCppPropsInflight.LoadOrStore(propsURL, struct{}{}); !loaded {
+		go func() {
+			defer llamaCppPropsInflight.Delete(propsURL)
+			caps, err := llamaCppPropsProbeFn(propsURL)
+			ttl := llamaCppPropsOKTTL
+			if err != nil {
+				caps = llamaCppPropsCaps{}
+				ttl = llamaCppPropsFailTTL
+			}
+			llamaCppPropsCache.Store(propsURL, llamaCppPropsCacheEntry{caps: caps, expires: llamaCppPropsNowFn().Add(ttl)})
+		}()
 	}
-	llamaCppPropsCache.Store(propsURL, llamaCppPropsCacheEntry{caps: caps, expires: now.Add(ttl)})
-	return caps
+	if raw, ok := llamaCppPropsCache.Load(propsURL); ok {
+		return raw.(llamaCppPropsCacheEntry).caps
+	}
+	return llamaCppPropsCaps{}
 }
 
 func probeLlamaCppPropsHTTP(propsURL string) (llamaCppPropsCaps, error) {

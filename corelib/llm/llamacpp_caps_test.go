@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 )
@@ -16,9 +17,11 @@ func resetLlamaCppCapsStateForTest(t *testing.T) {
 	t.Helper()
 	llamaCppKnownServers = sync.Map{}
 	llamaCppPropsCache = sync.Map{}
+	llamaCppPropsInflight = sync.Map{}
 	t.Cleanup(func() {
 		llamaCppKnownServers = sync.Map{}
 		llamaCppPropsCache = sync.Map{}
+		llamaCppPropsInflight = sync.Map{}
 	})
 }
 
@@ -99,13 +102,15 @@ func TestLlamaCppFingerprintLearnedFromNonStreamAndPreservesReasoning(t *testing
 		map[string]interface{}{"role": "user", "content": "查天气"},
 		map[string]interface{}{"role": "assistant", "content": "好的", "reasoning_content": "先查一下工具"},
 	}
-	body := buildOpenAIChatRequestBody(cfg, messages, OpenAIChatRequestOptions{Stream: true})
-	assistant := body["messages"].([]interface{})[1].(map[string]interface{})
-	if got := assistant["reasoning_content"]; got != "先查一下工具" {
-		t.Fatalf("assistant reasoning_content = %v, want preserved for supports_preserve_reasoning template", got)
-	}
+	// First call triggers the background /props fill without blocking.
+	_ = buildOpenAIChatRequestBody(cfg, messages, OpenAIChatRequestOptions{Stream: true})
+	waitForLlamaCppPropsCacheForTest(t, llamaCppPropsURL(cfg.URL))
 	for i := 0; i < 3; i++ {
-		_ = LlamaCppPreserveReasoningContent(cfg)
+		body := buildOpenAIChatRequestBody(cfg, messages, OpenAIChatRequestOptions{Stream: true})
+		assistant := body["messages"].([]interface{})[1].(map[string]interface{})
+		if got := assistant["reasoning_content"]; got != "先查一下工具" {
+			t.Fatalf("assistant reasoning_content = %v, want preserved after template caps cached", got)
+		}
 	}
 	if propsHits.Load() != 1 {
 		t.Fatalf("/props fetches = %d, want 1 cached fetch", propsHits.Load())
@@ -152,5 +157,51 @@ func TestLlamaCppPropsURLDerivation(t *testing.T) {
 		if got := llamaCppPropsURL(in); got != want {
 			t.Errorf("llamaCppPropsURL(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func waitForLlamaCppPropsCacheForTest(t *testing.T, propsURL string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, ok := llamaCppPropsCache.Load(propsURL); ok {
+			entry := raw.(llamaCppPropsCacheEntry)
+			if llamaCppPropsNowFn().Before(entry.expires) && entry.caps.preserveReasoning {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for background /props caps fetch")
+}
+
+func TestLlamaCppPropsFetchNeverBlocksRequestBuild(t *testing.T) {
+	resetLlamaCppCapsStateForTest(t)
+	gate := make(chan struct{})
+	origProbe := llamaCppPropsProbeFn
+	llamaCppPropsProbeFn = func(propsURL string) (llamaCppPropsCaps, error) {
+		<-gate
+		return llamaCppPropsCaps{preserveReasoning: true}, nil
+	}
+	t.Cleanup(func() { llamaCppPropsProbeFn = origProbe })
+
+	llamaCppKnownServers.Store("http://127.0.0.1:18999", struct{}{})
+	cfg := corelib.MaclawLLMConfig{URL: "http://127.0.0.1:18999/v1", Model: "glimmer"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 5; i++ {
+			_ = LlamaCppPreserveReasoningContent(cfg)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("PreserveReasoningContent blocked the caller on background /props fetch")
+	}
+	close(gate)
+	waitForLlamaCppPropsCacheForTest(t, "http://127.0.0.1:18999/props")
+	if !LlamaCppPreserveReasoningContent(cfg) {
+		t.Fatal("cached preserveReasoning cap not returned after background fill completed")
 	}
 }

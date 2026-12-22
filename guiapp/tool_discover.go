@@ -75,8 +75,11 @@ func (h *IMMessageHandler) toolDiscoverToolForOwner(ownerID string, args map[str
 		if toolMap[name].Name != "" {
 			return
 		}
+		// Match DynamicToolBuilder.BuildAll: handler-only compat aliases with no
+		// description/schema are not model-callable definitions and must not be
+		// offered or granted as discovery tools (e.g. legacy run_skill).
 		if strings.TrimSpace(desc) == "" {
-			desc = name
+			return
 		}
 		// The corpus is the definition the model is allowed to call. The
 		// registry copy of manage_skill still lists search/install, and the
@@ -547,13 +550,6 @@ func (h *IMMessageHandler) discoveryGrantDefinitionByName(name string) map[strin
 	if h == nil || name == "" {
 		return nil
 	}
-	if h.registry != nil {
-		if reg, ok := h.registry.Get(name); ok && reg != nil && reg.Status == RegToolAvailable {
-			if out := stripExecutionContractMetadataForLLM([]map[string]interface{}{registeredToolToDef(*reg)}); len(out) > 0 {
-				return out[0]
-			}
-		}
-	}
 	if h.toolDefGen != nil {
 		for _, list := range [][]map[string]interface{}{h.toolDefGen.Generate(), h.toolDefGen.GenerateDeferred()} {
 			for _, def := range list {
@@ -561,6 +557,18 @@ func (h *IMMessageHandler) discoveryGrantDefinitionByName(name string) map[strin
 					if out := stripExecutionContractMetadataForLLM([]map[string]interface{}{def}); len(out) > 0 {
 						return out[0]
 					}
+				}
+			}
+		}
+	}
+	// Resolve registry definitions through the same DynamicToolBuilder.BuildAll
+	// policy used to render model tools (skips schema-less handler-only aliases)
+	// so we never project a synthesized empty-properties stub.
+	if h.registry != nil {
+		for _, def := range NewDynamicToolBuilder(h.registry).BuildAll() {
+			if strings.EqualFold(strings.TrimSpace(extractToolName(def)), name) {
+				if out := stripExecutionContractMetadataForLLM([]map[string]interface{}{def}); len(out) > 0 {
+					return out[0]
 				}
 			}
 		}

@@ -1158,6 +1158,18 @@ func (c *sharedAgentLoopCallbacks) semanticDirectoryExposure() semanticDirectory
 	}
 	c.noteVisibleDiscoveryCatalog(&exposure, visible)
 	c.noteGroupDiscoveryRetrieval(&exposure, visible)
+	// Discovery grants projected through the legacyPetitionTools overlay are not
+	// semantic surface.grants, yet their schemas are on this request's tools
+	// list. Mark them granted so the directory never says it is unlisted for a
+	// name the request actually renders.
+	for name := range c.discoveryOverlayDefs {
+		if visible[name] {
+			if exposure.Granted == nil {
+				exposure.Granted = map[string]bool{}
+			}
+			exposure.Granted[name] = true
+		}
+	}
 	exposure.ReadPetitionSpent = c.semanticPetitionConsumed
 	exposure.EffectfulPetitionSpent = c.semanticEffectfulPetitionConsumed
 	exposure.Wait = semanticDirectoryWaitNotes(c)
