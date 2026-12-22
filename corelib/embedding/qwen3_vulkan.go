@@ -289,8 +289,8 @@ const (
 	// weight and activation panel packing: all-two-pass int8 beats float by
 	// ~1.2-1.36x from 2 rows up (cos ~1.0); 1-row forwards stay on float.
 	qwen3VKInt8DotMinRows = 2
-	// qwen3VKSinglePassMixMinRows gates the single-pass mask-5 mix (default 5)
-	// for single sequences; packed batches always use all-two-pass.
+	// qwen3VKSinglePassMixMinRows gates an opt-in single-pass mask (>0) for
+	// single sequences; packed batches always use all-two-pass.
 	qwen3VKSinglePassMixMinRows = 20
 	vkProjQKV                   = 1
 	vkProjO                     = 2
@@ -298,10 +298,11 @@ const (
 	vkProjDown                  = 8
 )
 
-// Default single-sequence mix mask: QKV (1) + gate/up (4) single-pass, Wo and
-// FFN-down two-pass. Packed batches never use it (all-two vectors stay unchanged).
-// MACLAW_VK_SINGLE_PASS overrides the single-sequence mask (0 = all two-pass).
-var qwen3VKSinglePassMask = parseVKSinglePassMask(os.Getenv("MACLAW_VK_SINGLE_PASS"), vkProjQKV|vkProjGU)
+// Default single-sequence mix mask is 0 (all two-pass) so single forwards and
+// packed batches run the same kernel and stay bit-identical; single-pass (e.g.
+// mask 5 = QKV + gate/up) measured ~0.9997 vs packed and broke the 0.9999
+// single/batch contract. MACLAW_VK_SINGLE_PASS opts into a mask (0 = two-pass).
+var qwen3VKSinglePassMask = parseVKSinglePassMask(os.Getenv("MACLAW_VK_SINGLE_PASS"), 0)
 
 func parseVKSinglePassMask(v string, def int) int {
 	v = strings.TrimSpace(v)
@@ -845,8 +846,8 @@ func (g *qwen3VKGPU) run(q *Qwen3Embedder, seqs [][]int, outs [][]float32, poolS
 		e.SetPipeline(p)
 	}
 	// mm dispatches C[M,N] (=|+=) A . W^T over one workgroup tile per 32x32.
-	// Packed batches and <20-row forwards use all-two int8 (or float at 1 row);
-	// single sequences with total >= 20 use the single-pass mix.
+	// Default mask is 0: single and packed forwards both use all-two int8 (or
+	// float at 1 row). An opt-in mask only mixes single sequences >= 20 rows.
 	mixMask := qwen3VKSinglePassMask
 	if len(seqs) > 1 || total < qwen3VKSinglePassMixMinRows {
 		mixMask = 0

@@ -236,6 +236,26 @@ func TestDetailAwareLogWriterKeepsPerfLinesWhenDetailDisabled(t *testing.T) {
 	}
 }
 
+func TestDetailAwareLogWriterKeepsEmbedAccelLinesWhenDetailDisabled(t *testing.T) {
+	setLogDetailForTest(t, false)
+	for _, line := range []string{
+		"[qwen3-embed] first inference on GPU backend=VULKAN-GPU" + "\n",
+		"[qwen3-embed] window 30s usage: pinned_backend=vulkan GPU seqs=10 (80.0%) CPU seqs=2" + "\n",
+		"[embedding-accel] diagnostics-cleared: backend=vulkan gpu_available=true" + "\n",
+		"qwen3: Vulkan backend active (AMD Radeon 780M Graphics)" + "\n",
+		"qwen3: Vulkan disabled — gpu too slow across row buckets" + "\n",
+	} {
+		var file bytes.Buffer
+		writer := &detailAwareLogWriter{file: &file, stderr: nil}
+		if _, err := writer.Write([]byte(line)); err != nil {
+			t.Fatalf("Write(%q) returned error: %v", line, err)
+		}
+		if file.Len() == 0 {
+			t.Fatalf("embedding accel line was dropped with detail disabled: %q", line)
+		}
+	}
+}
+
 func TestDetailAwareLogWriterAlwaysKeepsRegistrationLines(t *testing.T) {
 	setLogDetailForTest(t, false)
 	var file bytes.Buffer

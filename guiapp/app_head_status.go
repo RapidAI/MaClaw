@@ -101,4 +101,5 @@ func (a *App) logHeadStatus(reason string) {
 		log.Printf("[heads] %s: %s", reason, l)
 	}
 	log.Printf("[heads] %s: intent %s", reason, a.localL3Runtime().Describe())
+	a.logEmbedAccelStatus(reason)
 }

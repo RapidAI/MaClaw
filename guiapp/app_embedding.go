@@ -967,6 +967,26 @@ func (a *App) sharedEmbeddingEmbedder(modelPath string, load func(string) (embed
 	return lazy, nil
 }
 
+// logEmbedAccelStatus writes one unambiguous line naming the live embedder's
+// pinned backend and GPU availability. Called alongside head status (startup
+// and after bug-report diagnostic clears) so clearing logs never leaves the
+// operator without the GPU/CPU verdict; note ComputeMode() on head lines is only
+// the CPU numeric path label, not the active accelerator.
+func (a *App) logEmbedAccelStatus(reason string) {
+	if a == nil {
+		return
+	}
+	info := a.GetEmbedAccelInfo()
+	a.embeddingMu.Lock()
+	weightsLoaded := false
+	if lazy, ok := a.intentEmbedder.(*embedding.LazyEmbedder); ok && lazy != nil {
+		weightsLoaded = lazy.Loaded()
+	}
+	a.embeddingMu.Unlock()
+	log.Printf("[embedding-accel] %s: backend=%s device=%q gpu_available=%v weights_loaded=%v chain=%v reason=%q",
+		reason, info.Backend, info.Device, info.GPUAvailable, weightsLoaded, info.Chain, info.Reason)
+}
+
 // GetEmbedAccelInfo prefers the live GUI embedder instance pin (About badge SoT).
 func (a *App) GetEmbedAccelInfo() embedding.AccelInfo {
 	if a == nil {

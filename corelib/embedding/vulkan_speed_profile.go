@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -11,12 +12,10 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/embedding/tensor"
 )
 
-// vkRowBucket is one measured band of per-sequence token lengths. Routing keys
-// on the sequence's own token length (never on how many batch neighbours were
-// packed with it) so the same text always picks the same backend whether
-// embedded alone or inside a batch. GPU-eligible sequences in a batch are still
-// packed together into arena-sized Vulkan chunks; only the CPU-bound ones run
-// on the CPU pool alongside them.
+// vkRowBucket is one measured band of per-sequence token lengths. Buckets drive
+// the startup adoption gate, and drive per-sequence routing only when
+// MACLAW_QWEN3_TIER_CPU_ROUTE=1 is opted in; keys are the sequence's own token
+// length (never batch neighbours) so routing never depends on batch packing.
 type vkRowBucket struct {
 	maxRows int     // inclusive upper bound on sequence tokens; 0 on last bucket = up to hard cap
 	rows    int     // measured sequence token count that produced this ratio
@@ -124,13 +123,23 @@ func (p *vkSpeedProfile) describe() string {
 	return strings.Join(parts, ", ")
 }
 
-// vkSeqOnGPU is the runtime per-sequence gate for Vulkan: a non-nil profile must
-// say a sequence of n tokens meets the speed + cosine floors, otherwise the
-// sequence runs on CPU (independently of batching). A nil profile keeps legacy
-// routing (up to the hard token/row caps).
+// qwen3VKTierCPURouteOn opts back into per-bucket CPU offload of short prompts
+// (MACLAW_QWEN3_TIER_CPU_ROUTE=1). Default false: once Vulkan passes its startup
+// adoption gate, every sequence within the numeric token cap runs on GPU so the
+// CPU stays free instead of bouncing short queries back and forth.
+var qwen3VKTierCPURouteOn = os.Getenv("MACLAW_QWEN3_TIER_CPU_ROUTE") == "1"
+
+// vkSeqOnGPU is the runtime per-sequence GPU routing policy. Default: true for
+// every sequence once Vulkan is active (callers separately enforce the numeric
+// token cap qwen3VKMaxSeqTokens and runtime-failure CPU fallback). When
+// qwen3VKTierCPURouteOn is enabled it consults the measured bucket speed +
+// cosine floors instead.
 func (q *Qwen3Embedder) vkSeqOnGPU(n int) bool {
 	if q == nil {
 		return false
+	}
+	if !qwen3VKTierCPURouteOn {
+		return true
 	}
 	prof := q.vkSpeedProf.Load()
 	if prof == nil {

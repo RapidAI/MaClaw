@@ -37,7 +37,7 @@ func (q *Qwen3Embedder) finishVector(h []float32) []float32 {
 // caller must use the CPU path (backend failed or was released).
 func (q *Qwen3Embedder) pooledGPU(g *qwen3VKGPU, ids []int) (last, mean []float32, ok bool) {
 	if len(ids) > qwen3VKMaxSeqTokens || !q.vkSeqOnGPU(len(ids)) {
-		return nil, nil, false // over token cap or below GPU speed/numeric floor: caller runs CPU
+		return nil, nil, false // over token cap (or below floor with opt-in tier route): caller runs CPU
 	}
 	dim := q.hp.Dim
 	hidL := make([]float32, dim)

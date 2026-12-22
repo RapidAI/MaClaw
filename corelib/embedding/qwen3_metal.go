@@ -245,11 +245,9 @@ func (q *Qwen3Embedder) embedGPU(seqs [][]int) (vecs [][]float32, ok bool) {
 		return q.poolVectors(hid), true
 	}
 	if vg := q.vkGPU.Load(); vg != nil {
-		// Long sequences are slower on the GPU than on the CPU (see
-		// qwen3VKMaxSeqTokens), so hand them back to the caller's CPU path.
-		// Per-sequence speed-profile gate: only offload sequences whose own
-		// token length meets the measured speed + cosine floors (default speed
-		// >= 0.5x CPU). Routing decision, not failure — vkGPU stays for others.
+		// Only sequences above the numeric token cap (or opted-in tier CPU
+		// route, MACLAW_QWEN3_TIER_CPU_ROUTE=1) go back to CPU. Default is
+		// GPU for every length within the cap once Vulkan is active.
 		for _, s := range seqs {
 			if len(s) > qwen3VKMaxSeqTokens || !q.vkSeqOnGPU(len(s)) {
 				return nil, false
@@ -320,17 +318,17 @@ func (q *Qwen3Embedder) embedBatchGPU(texts []string) (res [][]float32, ok bool)
 		maxRows = qwen3VKBatchRows()
 	}
 	res = make([][]float32, len(texts))
-	// Texts longer than the hard cap go to CPU, and packed chunks whose total
-	// row count falls in a bucket below the GPU speed floor also go to CPU —
-	// neither pushes the rest of the batch off the GPU. CPU work overlaps GPU
+	// Texts longer than the hard cap (or in a below-floor bucket when tier CPU
+	// routing is opted in) go to CPU; the rest go to GPU — one CPU-bound text
+	// never pushes the rest of the batch off the GPU. CPU work overlaps GPU
 	// chunks on a bounded share of the CPU thread budget.
 	vkActive := q.vkGPU.Load() != nil
 	pending := make([]int, 0, len(ids))
 	var cpuIdx []int
 	for i := range ids {
-		// Per-sequence rule shared with single Embed(): a sequence picks CPU
-		// iff it exceeds the hard cap or its own length bucket is below the
-		// GPU speed/numeric floor — never because of its batch neighbours.
+		// Per-sequence rule shared with single Embed(): by default every
+		// sequence within the numeric token cap goes to GPU (CPU only when
+		// over cap or when opt-in tier CPU routing is enabled).
 		if vkActive && (len(ids[i]) > qwen3VKMaxSeqTokens || !q.vkSeqOnGPU(len(ids[i]))) {
 			cpuIdx = append(cpuIdx, i)
 			continue

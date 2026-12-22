@@ -430,7 +430,9 @@ func TestQwen3PrefixCPURouteIsOptInOnly(t *testing.T) {
 	}
 }
 
-func TestVKSpeedProfileBucketSelection(t *testing.T) {
+func TestVKSeqOnGPURoutingModes(t *testing.T) {
+	prev := qwen3VKTierCPURouteOn
+	t.Cleanup(func() { qwen3VKTierCPURouteOn = prev })
 	prof := buildVKSpeedProfile(0.5, []vkRowBucket{
 		{rows: 16, segLen: 16, ratio: 0.40, minCos: 0.9999},
 		{rows: 64, segLen: 64, ratio: 0.85, minCos: 0.9999},
@@ -438,41 +440,34 @@ func TestVKSpeedProfileBucketSelection(t *testing.T) {
 	})
 	q := &Qwen3Embedder{}
 	q.vkSpeedProf.Store(prof)
-	// maxRows midpoints are (16+64)/2 = 40 and (64+160)/2 = 112.
-	for _, tc := range []struct {
-		n    int
-		want bool
-	}{{5, false}, {16, false}, {40, false}, {41, true}, {64, true}, {112, true}, {113, true}, {180, true}} {
-		if got := q.vkSeqOnGPU(tc.n); got != tc.want {
-			t.Errorf("vkSeqOnGPU(%d) = %v, want %v (buckets %+v)", tc.n, got, tc.want, prof.buckets)
+
+	// Default: all sequences route to GPU once backend is active, including
+	// tiny lengths whose bucket ratio is 0.40x (CPU fallback is handled by
+	// the separate numeric token cap check in callers).
+	qwen3VKTierCPURouteOn = false
+	for n := 1; n <= 180; n++ {
+		if !q.vkSeqOnGPU(n) {
+			t.Fatalf("default GPU-first policy must allow n=%d", n)
 		}
 	}
-	// cos floor check: bucket measured at segLen 40 (floor 0.998) with minCos
-	// 0.9985 serves n <= 40 (floor 0.998 via max(segLen, n)), and also n > 40
-	// where floor relaxes (n=41..64 floor 0.998). For tighter context bucket 1
-	// use minCos below 0.999.
-	shortCos := buildVKSpeedProfile(0.5, []vkRowBucket{{rows: 16, segLen: 16, ratio: 2.0, minCos: 0.9985}})
-	sq := &Qwen3Embedder{}
-	sq.vkSpeedProf.Store(shortCos)
-	if sq.vkSeqOnGPU(16) {
-		t.Fatal("cos 0.9985 must not serve a 16-token context whose floor is 0.999")
-	}
 
-	empty := &Qwen3Embedder{}
-	if !empty.vkSeqOnGPU(10) {
-		t.Fatal("nil speed profile must keep legacy allow behavior")
+	// Opt-in tier route: profile bucket floors apply.
+	qwen3VKTierCPURouteOn = true
+	for n := 1; n <= 180; n++ {
+		if got, want := q.vkSeqOnGPU(n), prof.seqOK(n); got != want {
+			t.Fatalf("opt-in tier route vkSeqOnGPU(%d) = %v, want %v", n, got, want)
+		}
 	}
 }
 
-// TestQwen3RoutingFollowsGPUSpeedProfile proves on a live Vulkan embedder that
-// every inference size routes to GPU iff its bucket meets minRatio (>= 0.5x
-// CPU speed) and numeric floor, and that below-floor sizes use CPU WITHOUT
-// retiring the Vulkan backend.
-func TestQwen3RoutingFollowsGPUSpeedProfile(t *testing.T) {
+func TestQwen3DefaultRoutesAllWithinCapToGPU(t *testing.T) {
 	path := vkTestModel(t)
 	t.Setenv("MACLAW_EMBED_DEVICE", "vulkan")
 	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0.5")
 	t.Setenv("MACLAW_QWEN3_PREFIX_CPU_ROUTE", "")
+	prevTier := qwen3VKTierCPURouteOn
+	qwen3VKTierCPURouteOn = false
+	t.Cleanup(func() { qwen3VKTierCPURouteOn = prevTier })
 	ResetVulkanProbe()
 	t.Cleanup(ResetVulkanProbe)
 
@@ -482,118 +477,58 @@ func TestQwen3RoutingFollowsGPUSpeedProfile(t *testing.T) {
 	}
 	defer q.Close()
 	if q.vkGPU.Load() == nil {
-		t.Skipf("no bucket meets 0.5x CPU speed on this machine: %s", q.GPUReason())
-	}
-	prof := q.vkSpeedProf.Load()
-	t.Logf("measured speed profile: %s", prof.describe())
-
-	// Find text whose prompted token length sits in a specific bucket range.
-	textForRows := func(low, high int) (string, []int) {
-		for reps := 1; reps <= 80; reps++ {
-			var b strings.Builder
-			for i := 0; i < reps; i++ {
-				b.WriteString("查询 api2 服务器状态并核对配置。")
-			}
-			ids := q.Tokenize(ApplyQwen3Prompt(b.String(), RoleClassification))
-			if len(ids) >= low && len(ids) <= high && len(ids) <= qwen3VKMaxSeqTokens {
-				return b.String(), ids
-			}
-		}
-		return "", nil
+		t.Skipf("Vulkan device unavailable: %s", q.GPUReason())
 	}
 
-	testedGPU, testedCPU := false, false
-	low := 1
-	for _, b := range prof.buckets {
-		high := b.maxRows
-		if high == 0 || high > qwen3VKMaxSeqTokens {
-			high = qwen3VKMaxSeqTokens
+	// Tiny short prompts (where raw GPU wall latency is higher than CPU) must
+	// now run on GPU by default — verified by bit-identical direct GPU output.
+	const shortText = "北京天气"
+	shortIDs := q.Tokenize(shortText)
+	wantGPU, ok := q.embedGPU([][]int{shortIDs})
+	if !ok {
+		t.Fatal("direct embedGPU refused a short sequence under default policy")
+	}
+	got, err := q.Embed(shortText)
+	if err != nil {
+		t.Fatalf("Embed short: %v", err)
+	}
+	for i := range wantGPU[0] {
+		if got[i] != wantGPU[0][i] {
+			t.Fatalf("short text must run on GPU by default (component %d differs)", i)
 		}
-		if low > high {
-			continue
-		}
-		text, ids := textForRows(low, high)
-		if text == "" {
-			continue
-		}
-		bFor := prof.bucketForRows(len(ids))
-		wantGPU := bFor.minCos >= vkCosFloorForSeqLen(max(bFor.segLen, len(ids))) && bFor.ratio >= 0.5
-		if q.vkSeqOnGPU(len(ids)) != wantGPU {
-			t.Fatalf("vkSeqOnGPU(%d) = %v, want %v (bucket %+v)", len(ids), q.vkSeqOnGPU(len(ids)), wantGPU, b)
-		}
-		if wantGPU {
-			want, ok := q.embedGPU([][]int{ids})
-			if !ok {
-				t.Fatalf("embedGPU refused rows %d inside passing bucket", len(ids))
-			}
-			got, err := q.EmbedWithRole(text, RoleClassification)
-			if err != nil {
-				t.Fatalf("EmbedWithRole: %v", err)
-			}
-			for i := range want[0] {
-				if got[i] != want[0][i] {
-					t.Fatalf("GPU bucket (rows %d): EmbedWithRole did not return the GPU vector", len(ids))
-				}
-			}
-			wantL, wantM, ok := q.pooledGPU(q.vkGPU.Load(), ids)
-			if !ok {
-				t.Fatalf("pooledGPU refused rows %d inside passing bucket", len(ids))
-			}
-			gotL, gotM, err := q.EmbedPooledWithRole(text, RoleClassification)
-			if err != nil || gotL[0] != wantL[0] || gotM[0] != wantM[0] {
-				t.Fatalf("GPU bucket (rows %d): EmbedPooledWithRole did not run on GPU (err=%v)", len(ids), err)
-			}
-			testedGPU = true
-		} else {
-			if _, ok := q.embedGPU([][]int{ids}); ok {
-				t.Fatalf("embedGPU accepted rows %d below GPU speed floor (ratio %.2f)", len(ids), b.ratio)
-			}
-			if _, _, ok := q.pooledGPU(q.vkGPU.Load(), ids); ok {
-				t.Fatalf("pooledGPU accepted rows %d below GPU speed floor", len(ids))
-			}
-			v, err := q.EmbedWithRole(text, RoleClassification)
-			if err != nil || len(v) != q.dim || !allFinite(v) {
-				t.Fatalf("CPU bucket fallback failed: len=%d err=%v", len(v), err)
-			}
-			testedCPU = true
-		}
-		low = high + 1
+	}
+
+	// Pooled short prompt also stays on GPU by default.
+	wantL, wantM, ok := q.pooledGPU(q.vkGPU.Load(), shortIDs)
+	if !ok {
+		t.Fatal("pooledGPU refused short prompt under default policy")
+	}
+	gotL, gotM, err := q.EmbedPooledWithRole(shortText, RoleNone)
+	if err != nil || gotL[0] != wantL[0] || gotM[0] != wantM[0] {
+		t.Fatalf("short pooled prompt must run on GPU by default (err=%v)", err)
+	}
+
+	// Beyond the numeric token cap: stays on CPU and never retires the GPU.
+	longText := strings.Repeat("The quick brown fox jumps over the lazy dog. ", 40)
+	longIDs := q.Tokenize(longText)
+	if len(longIDs) <= qwen3VKMaxSeqTokens {
+		t.Fatalf("long fixture %d tokens <= cap %d", len(longIDs), qwen3VKMaxSeqTokens)
+	}
+	if _, ok := q.embedGPU([][]int{longIDs}); ok {
+		t.Fatal("sequence above numeric token cap must not go to GPU")
+	}
+	onGPU, err := q.Embed(longText)
+	if err != nil || len(onGPU) != q.dim {
+		t.Fatalf("over-cap CPU fallback failed: err=%v", err)
+	}
+	saved := q.vkGPU.Swap(nil)
+	refCPU, err := q.Embed(longText)
+	q.vkGPU.Store(saved)
+	if err != nil || cosineF32(onGPU, refCPU) < 0.99999 {
+		t.Fatalf("over-cap sequence must run on CPU: cos=%.6f err=%v", cosineF32(onGPU, refCPU), err)
 	}
 	if q.vkGPU.Load() == nil {
-		t.Fatal("below-floor routing retired the Vulkan backend instead of keeping it for other sizes")
-	}
-	t.Logf("verified routing for GPU-eligible bucket=%v, CPU-below-floor bucket=%v", testedGPU, testedCPU)
-
-	// Same text alone vs inside a mixed batch (CPU-sized and GPU-sized neighbours)
-	// must select the same backend per sequence and agree to high cosine.
-	single, err := q.EmbedWithRole("帮我打开计算器", RoleClassification)
-	if err != nil {
-		t.Fatalf("single role embed: %v", err)
-	}
-	midText, _ := textForRows(60, 180)
-	longText := strings.Repeat("The quick brown fox jumps over the lazy dog. ", 40)
-	batch, err := q.EmbedBatchWithRole([]string{"帮我打开计算器", midText, longText}, RoleClassification)
-	if err != nil {
-		t.Fatalf("mixed EmbedBatchWithRole: %v", err)
-	}
-	if c := cosineF32(single, batch[0]); c < 0.9999 {
-		t.Fatalf("short text CPU-routed in both paths diverged: single vs batch cos=%.6f", c)
-	}
-	if midText != "" {
-		ms, err := q.EmbedWithRole(midText, RoleClassification)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if c := cosineF32(ms, batch[1]); c < 0.999 {
-			t.Fatalf("mid text single vs batch diverged beyond 0.999: cos=%.6f", c)
-		}
-	}
-	lSingle, err := q.EmbedWithRole(longText, RoleClassification)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c := cosineF32(lSingle, batch[2]); c < 0.9999 {
-		t.Fatalf("long text single vs batch diverged: cos=%.6f", c)
+		t.Fatal("over-cap routing must not retire the healthy Vulkan backend")
 	}
 }
 

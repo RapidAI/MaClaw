@@ -49,8 +49,8 @@ below decides per machine.
 |---|---|---|
 | `matmul` | QKV / Wo / gate+up / down projection | tiled int8 dequant GEMM, optional residual accumulate |
 | `quant_act2` | two-term activation quantisation | one dispatch writes initial Q8 and residual Q8 blocks |
-| `matmul_i8dot2` | two-pass projections on supported GPUs (Wo / down by default, all four for packed batches) | one weight load per block, two signed `dotPacked4x8EXT` terms, no runtime branch |
-| `matmul_i8dot1` | single-pass projections on supported GPUs (QKV / gate+up by default) | one weight load per block, one `dotPacked4x8EXT` pass per sub-block, explicit `fma`, no residual reads |
+| `matmul_i8dot2` | two-pass projections on supported GPUs (default for every projection, single and packed) | one weight load per block, two signed `dotPacked4x8EXT` terms, no runtime branch |
+| `matmul_i8dot1` | opt-in single-pass projections (`MACLAW_VK_SINGLE_PASS` mask) | one weight load per block, one `dotPacked4x8EXT` pass per sub-block, explicit `fma`, no residual reads |
 | `rmsnorm_rows` | pre-attention and pre-FFN norm | one workgroup per row, cooperative reduction |
 | `qk_norm_rope` | per-head Q/K RMSNorm + NeoX RoPE | in place on the packed QKV buffer |
 | `attention` | causal GQA attention | one workgroup per (row, head), online softmax, one read of K/V |
@@ -120,21 +120,24 @@ dedicated `matmul_i8dot1` kernel with no residual buffers or runtime branch. Eac
 when the forward has at least 2 total rows (`qwen3VKInt8DotMinRows`, re-measured
 after panel-packed weights and activations). Below 20 total rows both single and
 packed use the all-two-pass int8 kernel (`matmul_i8dot2`, ~1.2–1.36x faster than
-float with cos ~1.0). Single sequences from 20 total rows up follow the default
-single-sequence mask (`qwen3VKSinglePassMixMinRows = 20`; default mask 5, QKV +
-gate/up single-pass, ~1.5–1.6x faster than float in the 20–39 band); packed
-batches always use all-two-pass. Single-row (`total = 1`) forwards run the
-original float kernel bit-for-bit unchanged. Startup self-check
-still enforces cos ≥ 0.999 before the backend is adopted.
+float with cos ~1.0). By default (`qwen3VKSinglePassMask = 0`) **both single
+sequences and packed batches use all-two-pass at every length**, so a single
+`Embed` and an `EmbedBatch` item run the identical kernel and return bit-identical
+vectors. Single-row (`total = 1`) forwards run the original float kernel
+bit-for-bit unchanged. Startup self-check still enforces cos ≥ 0.999 before the
+backend is adopted.
 
 For **single-sequence forwards** (including single-input `forwardPooled`),
-which projections get a second term is controlled by a 4-bit mask: QKV = 1,
-Wo = 2, gate/up = 4, FFN-down = 8. **Default is `5` (QKV + gate/up single-pass;
-Wo + down keep two residual terms)**. `MACLAW_VK_SINGLE_PASS` overrides this
-single-sequence mask at process start (`0` = all four projections two-pass,
-`15` = all four single-pass); values outside 0..15 are ignored. **Packed
-batches (`len(seqs) > 1`) always use all-two-pass**, so packed batch
-vectors and batch paths stay unchanged.
+which projections get a single term is controlled by a 4-bit mask: QKV = 1,
+Wo = 2, gate/up = 4, FFN-down = 8. **Default is `0` (all four projections
+two-pass, matching packed batches bit-for-bit)**. `MACLAW_VK_SINGLE_PASS` opts
+into a single-sequence mix at process start (`5` = QKV + gate/up single-pass,
+~1.5–1.6x faster than float in the 20–39 row band; `15` = all four single-pass;
+values outside 0..15 fall back to `0`). An opt-in mix only applies to single
+sequences with `total >= 20` rows (`qwen3VKSinglePassMixMinRows`); **packed
+batches (`len(seqs) > 1`) always use all-two-pass**, so opting into a mix trades
+single/batch identity away for single-sequence speed (mask 5 vs packed measures
+~0.9997, below the default 0.9999 single/batch contract).
 
 Measured same-process A/B on Radeon 780M (interleaved `g.forward`, median):
 
@@ -154,14 +157,14 @@ quantisation buffers cost ~3.54 MB on the default 512-row arena (arena total
 ~41.3 MB). The float fallback also keeps the cache-friendlier X=M/Y=N workgroup
 scheduling.
 
-The table above used the all-two-pass baseline (`MACLAW_VK_SINGLE_PASS=0`,
-cos vs float 0.9999998–1.0000000). The default mixed mask was chosen by scanning
-all 16 masks: full single-pass (15) was fast but dropped worst validation cos
-to 0.9885, while mask 5 kept 0.99963 and won over masks 1/3/8 on speed. Measured
-interleaved speedups **of mask 5 over all-two int8** on Radeon 780M (not over
-the float kernel):
+The table above used the all-two-pass baseline (`MACLAW_VK_SINGLE_PASS=0`, the
+default; cos vs float 0.9999998–1.0000000). Candidate mixed masks were chosen by
+scanning all 16 masks: full single-pass (15) was fast but dropped worst validation
+cos to 0.9885, while mask 5 kept 0.99963 and won over masks 1/3/8 on speed.
+Measured interleaved speedups **of mask 5 over all-two int8** on Radeon 780M (not
+over the float kernel):
 
-| input | all-two int8 | default mix | speedup vs all-two |
+| input | all-two int8 | mask-5 mix (opt-in) | speedup vs all-two |
 |---|---:|---:|---:|
 | 40-token single | 50.06 ms | 42.52 ms | 1.18x |
 | 64-token single | 52.53 ms | 45.68 ms | 1.15x |
@@ -170,10 +173,15 @@ the float kernel):
 | 192-token single | 161.26 ms | 138.23 ms | 1.17x |
 | pooled last+mean, 96 tokens | 82.44 ms | 74.00 ms | 1.11x |
 
-In that run, mask 5 vs all-two cosines were 0.99980–0.99991. Because only
-single-sequence calls use the mix and packed batches always use all-two,
-packed batch vectors are unchanged; a single mix vs an all-two vector has
-cos ~0.9998–0.9999, and determinism within a path is bit-exact.
+In that run, mask 5 vs all-two cosines were 0.99980–0.99991 on that fixture, and
+in live `Embed`/`EmbedBatch` checks a single 1-pass sequence vs a packed 2-pass
+batch measured as low as **0.999705** — failing the 0.9999 single/batch identity
+contract (`TestQwen3EmbedBasics`, `TestVulkanDeterministic` bit-equality). That
+is why the default is `0` (all two-pass everywhere): single and packed vectors
+are bit-identical and determinism holds across batch shapes. Mask 5 stays
+available as an explicit opt-in for callers that only care about single-call
+latency and repeat-path determinism (determinism within either path stays
+bit-exact).
 
 Splitting the single-term path out of `matmul_i8dot2` into dedicated
 `matmul_i8dot1` (removing the per-word `single` ternaries and zero residual
@@ -277,23 +285,28 @@ rather than four:
    lists every bucket's ratio and cosine.
 
 Runtime routing by sequence length (`vkSeqOnGPU` in `embedGPU`, `pooledGPU` and
-`embedBatchGPU`): each sequence's **own token count** selects its bucket, never
-how many batch neighbours were packed alongside it — so the same text always
-picks the same backend whether embedded singly or in a batch. Sequences in
-buckets meeting both floors run on GPU (batch GPU items are packed into
-arena-sized chunks of up to `MACLAW_QWEN3_VULKAN_MAX_ROWS` rows); below-floor
-sequences run on a bounded CPU worker pool that overlaps the GPU chunks. The
-192-token per-sequence hard cap (`MACLAW_QWEN3_VULKAN_MAX_TOKENS`) and 512-row
-arena cap still apply, and runtime routing fallback never retires the healthy
-backend (only real forward errors/panics do).
+`embedBatchGPU`): **once Vulkan is adopted at startup, every sequence within the
+token cap runs on GPU by default** — including very short prompts whose raw GPU
+wall latency is higher than CPU, because the goal is keeping the CPU free for
+other applications rather than minimising single-short-query latency. Set
+`MACLAW_QWEN3_TIER_CPU_ROUTE=1` to opt back into per-bucket routing by each
+sequence's **own token count** (never its batch neighbours): only buckets meeting
+the 0.5x speed and cosine floors run on GPU, and below-floor sequences run on a
+bounded CPU worker pool that overlaps the GPU chunks. The 192-token per-sequence
+hard cap (`MACLAW_QWEN3_VULKAN_MAX_TOKENS`) and 512-row arena cap still apply in
+both modes — above 192 tokens the Vulkan fast-exp attention numerics drop off a
+cliff (measured cos vs CPU on Radeon 780M: 0.9885 at 192, 0.9836 at 256, 0.932 at
+384) — and routing fallback never retires the healthy backend (only real forward
+errors/panics do).
 
 On a Ryzen 7 8745HS + Radeon 780M measured with this profile (default 0.5
 threshold), a typical cold probe yielded roughly: `~17 tokens: 0.36x CPU`,
-`~75 tokens: 0.96x`, `~165 tokens: 1.13x` — previously the 0.36–0.4x short probe
-refused Vulkan for the whole process, whereas now short prompts use CPU (where
-CPU is >2x faster) and medium/long sequences use Vulkan to leave the CPU free.
-The measured profile is stored in the cached `vulkanVerdict` alongside the
-acceptance so reloads reuse both the verdict and the profile without probing.
+`~75 tokens: 0.96x`, `~165 tokens: 1.13x`. The startup **adoption gate** still
+uses those bucket measurements (at least one bucket must pass 0.5x + cosine), so
+weak GPUs that are slow everywhere are refused rather than adopted and then
+overloaded. The measured profile is stored in the cached `vulkanVerdict`
+alongside the acceptance so reloads reuse both the verdict and the profile
+without probing.
 
 Metal uses the same shape of check (`metalSelfCheck`: both probe texts, finite
 outputs, worst cosine >= 0.9999) before it is adopted.
@@ -363,7 +376,8 @@ the CPU-side guard.
 | `MACLAW_QWEN3_VULKAN_MAX_TOKENS` | longest single sequence kept on the GPU (default `192`) |
 | `MACLAW_QWEN3_PREFIX_CPU_ROUTE=1` | opt into the latency-first cached-prefix CPU route for short role queries (default off: GPU-first to keep CPU free) |
 | `MACLAW_VK_INT8_DOT=0` | do not enable `VK_KHR_shader_integer_dot_product` (use float matmul) |
-| `MACLAW_VK_SINGLE_PASS` | single-sequence single-pass bitmask (QKV=1, Wo=2, GU=4, down=8; default `5`, `0` = all two-pass; packed batches ignore it) |
+| `MACLAW_VK_SINGLE_PASS` | opt-in single-sequence single-pass bitmask (QKV=1, Wo=2, GU=4, down=8; default `0` = all two-pass so single and packed vectors are bit-identical; e.g. `5` for single sequences >=20 rows; packed batches ignore it) |
+| `MACLAW_QWEN3_TIER_CPU_ROUTE=1` | opt into per-bucket CPU offload of below-floor short sequences (default off: every sequence within `MACLAW_QWEN3_VULKAN_MAX_TOKENS` runs on GPU once Vulkan is adopted) |
 
 The hardware-acceleration toggle (`embedding.SetHWAccelPreferred`) governs both
 GPU backends: off releases the device (waiting for in-flight forwards, and
@@ -464,9 +478,9 @@ without CPU-matmul worker spin):
 An 8-segment packed forward (80 rows total) moved from 92.17 to 86.50 ms on
 the same run, so short packed batches are not regressed by the extra barriers.
 
-In a bulk batch, sequences whose own token count falls in a below-floor bucket
-(or exceeds `MACLAW_QWEN3_VULKAN_MAX_TOKENS`) run on CPU; the rest run on GPU in
-packed arena-sized chunks. CPU and GPU work overlap. CPU-bound items are handled
+In a bulk batch, sequences that exceed `MACLAW_QWEN3_VULKAN_MAX_TOKENS` run on
+CPU (and, only with `MACLAW_QWEN3_TIER_CPU_ROUTE=1`, so do sequences in a
+below-floor bucket); the rest run on GPU in packed arena-sized chunks. CPU and GPU work overlap. CPU-bound items are handled
 by `computeCPUBatchItems` (`qwen3_metal.go`) on two concurrent tracks inside a
 bounded share of `EmbedThreads()`:
 

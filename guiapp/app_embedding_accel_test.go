@@ -59,6 +59,25 @@ func TestSharedEmbedderLogsReadyBackendForDiagnostics(t *testing.T) {
 	}
 }
 
+func TestLogEmbedAccelStatusWritesLiveBackendAndWeightsLoaded(t *testing.T) {
+	var buf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prevOut)
+
+	app := &App{}
+	emb := &accelTestEmbedder{}
+	if _, err := app.sharedEmbeddingEmbedder("m.gguf", func(string) (embedding.Embedder, error) { return emb, nil }); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	buf.Reset()
+	app.logEmbedAccelStatus("diagnostics-cleared")
+	got := buf.String()
+	if !strings.Contains(got, "[embedding-accel] diagnostics-cleared: backend=") || !strings.Contains(got, "weights_loaded=true") {
+		t.Fatalf("unexpected restated embedder status log: %q", got)
+	}
+}
+
 func TestGetEmbedAccelInfoReportsVulkanBeforeModelLoad(t *testing.T) {
 	embedding.SetVulkanHardwareProbeForTest(func() (string, error) { return "Fake Radeon GPU", nil })
 	t.Cleanup(func() { embedding.SetVulkanHardwareProbeForTest(nil) })
