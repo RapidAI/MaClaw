@@ -235,7 +235,7 @@ export const BufferQueuePanel: React.FC<BufferQueuePanelProps> = React.memo(func
     onReorder,
     onFireEntry,
     isEntryInFlight,
-}) => {
+}) {
     const [dragState, setDragState] = useState<DragState | null>(null);
 
     // Refs to track entry row DOM elements for position calculation
