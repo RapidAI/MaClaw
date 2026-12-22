@@ -551,3 +551,12 @@ docs/go-toolchain-local.md
 /reports/
 
 .diag-*/
+
+# Oversized build artifacts: never let deploy binaries/staging dirs enter the
+# repo (they are 70-110 MB each and would trip GitHub's 100 MB push limit).
+build/deploy_*/
+build/hc-fix/
+build/maclawsrv_node/
+build/*.scope
+build/*.scope*
+build/maclaw-hub.deploy*
