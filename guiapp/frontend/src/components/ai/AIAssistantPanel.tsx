@@ -201,72 +201,8 @@ import { SaveTaskDialog } from "./SaveTaskDialog";
 import { normalizeLang } from "../../i18n";
 
 const AssistantPreviewPane = lazy(() => import("./AssistantPreviewPane").then((module) => ({ default: module.AssistantPreviewPane })));
-const EMPTY_CHAT_MESSAGES: ChatMessage[] = [];
-const EMPTY_PROGRESS_MESSAGES: ChatMessage[] = [];
-const EMPTY_CODING_TURN_FILES: ReturnType<typeof codingAgentTurnFileChanges> = { files: [], added: 0, removed: 0 };
-const EMPTY_BRANCH_POINTS: ConversationBranchPointLike[] = [];
-const EMPTY_BRANCH_POINT_MAP = new Map<number, ConversationBranchPointLike>();
-const ARCHIVED_VIEW_MESSAGES: ChatMessage[] = [{ id: "archived-view", role: "system", content: "", timestamp: 0 }];
-
-/** One interactive approval the panel still owes an answer to. */
-type PendingScopeApproval = {
-    id: string;
-    tool: string;
-    path: string;
-    projectPath: string;
-    tabProject: string;
-    directory: string;
-    timeoutSeconds: number;
-    /** Timeout left when the panel adopted an already-pending request. */
-    remainingSeconds?: number;
-    kind: string;
-    message: string;
-    autoAllow: boolean;
-    maintenance: boolean;
-};
-
-// Length + a short tail sample keeps appends O(1). The producer-owned revision
-// distinguishes replacements whose length and sampled tail stay unchanged.
-function liveTextFingerprint(text: string | undefined, revision: number): string {
-    return `${revision}:${text ? `${text.length}:${text.slice(-48)}` : ''}`;
-}
-
-// The interactive cards are drawn from the message, so their content belongs
-// in every render-cache key that decides whether to rebuild the bubble. A
-// final round can keep the streamed text and only add an approval/question
-// card; a key without the card reuses the pre-card node and the buttons never
-// appear. Commands are included because a re-issued card can keep the same
-// option count with different choices.
-function replyCardFingerprint(msg: ChatMessage): string {
-    // Most messages carry no card; keep the common render path allocation-free.
-    if (!msg.actions?.length && !msg.confirmation && !msg.unfinishedSlot) return '';
-    const actions = msg.actions?.map(action => `${action.label}>${action.command}>${action.style ?? ''}`).join(',') ?? '';
-    const confirmation = msg.confirmation ? `${msg.confirmation.id || ''}:${msg.confirmation.status || ''}` : '';
-    const slot = msg.unfinishedSlot ? `${msg.unfinishedSlot.slotID || ''}:${msg.unfinishedSlot.status || ''}:${msg.unfinishedSlot.actions?.length ?? 0}` : '';
-    return `${actions}|${confirmation}|${slot}`;
-}
-
-const emptyAssistantMessages: ChatMessage[] = [];
-const noopAssistantMessagesSubscribe = () => () => {};
-const getEmptyAssistantMessages = () => emptyAssistantMessages;
-const emptyAssistantProgressMessages: ChatMessage[] = [];
-const noopAssistantProgressSubscribe = () => () => {};
-const getEmptyAssistantProgressMessages = () => emptyAssistantProgressMessages;
-const EMPTY_PLUGIN_PREVIEW_PAGES: ReturnType<typeof useRunningPluginPreviews> = [];
-const EMPTY_PENDING_ATTACHMENTS: AttachmentInfo[] = [];
-const EMPTY_SELECTED_FILE_PATHS: string[] = [];
-const EMPTY_PROGRESS_NODES: React.ReactElement[] = [];
-const NOOP_CALLBACK = () => undefined;
-
-/** Seconds the local plan-approval gate waits for an explicit decision before
- *  it counts as approved and implementation starts (local workbench only —
- *  remote/cloud gates decide on another machine and are never auto-fired). */
-const CODING_PLAN_GATE_AUTO_APPROVE_SECS = 60;
-
-function taskGitBindingKey(view: GitConnectView | undefined): string {
-    if (!view) return "";
-    return JSON.stringify([view.connected || false, view.service || "", view.origin || "", view.repo || "", view.ref || "", view.dir || ""]);
-}
+import { AssistantScrollLatestButton } from "./AssistantScrollLatestButton";
+import { ARCHIVED_VIEW_MESSAGES, CODING_PLAN_GATE_AUTO_APPROVE_SECS, EMPTY_BRANCH_POINT_MAP, EMPTY_BRANCH_POINTS, EMPTY_CHAT_MESSAGES, EMPTY_CODING_TURN_FILES, EMPTY_PENDING_ATTACHMENTS, EMPTY_PLUGIN_PREVIEW_PAGES, EMPTY_PROGRESS_MESSAGES, EMPTY_PROGRESS_NODES, EMPTY_SELECTED_FILE_PATHS, NOOP_CALLBACK, emptyAssistantMessages, emptyAssistantProgressMessages, getEmptyAssistantMessages, getEmptyAssistantProgressMessages, liveTextFingerprint, noopAssistantMessagesSubscribe, noopAssistantProgressSubscribe, replyCardFingerprint, taskGitBindingKey, type PendingScopeApproval } from "./aiAssistantPanelShared";
 
 export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     const { onClose, lang, startOnWorkbenchHome = false, activeAssistantTask: activeAssistantTaskProp = null, chatFontSize = 14, chatFontFamily = "system", codingFontFamily = "system", chatBubblesEnabled = true, themeMode: controlledThemeMode, darkSchemeId, lightSchemeId = DEFAULT_ASSISTANT_LIGHT_SCHEME_ID, onThemeModeChange, audioInputDeviceId, audioOutputDeviceId, petVoiceStartSeq = 0, petFocusInputSeq = 0, pendingVEOpen, onPendingVEOpenHandled, pendingHistoryDiscussionOpen, onPendingHistoryDiscussionOpenHandled, appUpdateAvailable, onOpenAppReleaseNotes, onOpenAppUpdate, onDismissAppUpdate, availableProviders, currentModel, contactProviderName, contactModelId, contactIsHubService, modelOptions, modelMultipliers, modelsLoading, onSwitchProvider, onSwitchModel, onOpenModelMenu, onDismissModelMenu, activeExecutionProfile, codingInheritsAssistant, providerSelectionPending, profileSavePending, onOpenLLMSettings, onAddCustomModel, onLanguageChange, onActiveExecutionProfileChange, statusSlot, tasks: taskListProp, tasksLoaded: tasksLoadedProp, onOpenTask: onOpenTaskProp, brandId, brandDisplayName, brandDisplayNameCN, taskModelProviders, taskModelCurrent, taskModelOptions, taskModelLoading, onSwitchTaskProvider, onSwitchTaskModel, onOpenTaskModelMenu, onDismissTaskModelMenu, taskModelLabel, taskModelTitle, onFollowTaskModel, taskModelFollows, taskModelProviderName, taskModelIsHubService, taskModelSettled, taskModelSavePending, taskModelWhenSaved, taskModelCoding } = props;
@@ -8724,40 +8660,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                         onTranscriptWheel={scrollTranscriptBy}
                     />
                 ) : null}
-                {scrolledUp ? (
-                    <button
-                        type="button"
-                        data-testid="ai-scroll-latest"
-                        onClick={() => scrollToBottom("auto", true, 2)}
-                        style={{
-                            position: "absolute",
-                            bottom: 14,
-                            left: "50%",
-                            transform: "translateX(-50%)",
-                            zIndex: 30,
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: 5,
-                            padding: "5px 14px",
-                            borderRadius: 999,
-                            border: `1px solid ${t.fieldBorder}`,
-                            background: t.fieldBg,
-                            color: t.text,
-                            boxShadow: t.isDark
-                                ? "0 4px 14px rgba(0,0,0,0.4)"
-                                : "0 4px 14px rgba(15,23,42,0.14)",
-                            cursor: "pointer",
-                            fontSize: 12,
-                            fontWeight: 600,
-                            lineHeight: 1.4,
-                            whiteSpace: "nowrap",
-                        }}
-                    >
-                        {unreadTail
-                            ? localizeText(lang, "↓ New messages", "↓ 有新消息", "↓ 有新消息")
-                            : localizeText(lang, "↓ Back to latest", "↓ 回到最新", "↓ 回到最新")}
-                    </button>
-                ) : null}
+                <AssistantScrollLatestButton visible={scrolledUp} unreadTail={unreadTail} lang={lang} theme={t} onJump={() => scrollToBottom("auto", true, 2)} />
                 </div></div>)}
                 {wizardScreen ? newTaskWelcome : null}
                 {activeProjectPreparing && !remoteChat && <ProjectPreparingBanner prepareMode={activeProjectPrepareMode} isRemoteCodingDev={isRemoteCodingDevEnvironment} isRemoteMaintenance={isRemoteMaintenanceEnvironment} isCodingDev={isCodingDevEnvironment} lang={lang} theme={t} />}
