@@ -126,3 +126,50 @@ func TestSkydiveStopShortcutRegisterUnregisterIdempotent(t *testing.T) {
 		t.Fatalf("unregister calls = %d, want 1", unregCalls.Load())
 	}
 }
+
+// Changing the chord (e.g. via config) and re-registering must release
+// the previously held chord, or the stale binding keeps firing after
+// disarm.
+func TestSkydiveStopShortcutRegisterChangeReleasesPrevious(t *testing.T) {
+	prevReg := skydiveStopShortcutRegisterFn
+	prevUnreg := skydiveStopShortcutUnregisterFn
+	prevHeldChord := skydiveStopShortcutHeldChord
+	var regCalls, unregCalls atomic.Int32
+	var unregistered []string
+	skydiveStopShortcutRegisterFn = func(string) error { regCalls.Add(1); return nil }
+	skydiveStopShortcutUnregisterFn = func(chord string) error { unregCalls.Add(1); unregistered = append(unregistered, chord); return nil }
+	skydiveStopShortcutMu.Lock()
+	skydiveStopShortcutHeldChord = ""
+	skydiveStopShortcutMu.Unlock()
+	t.Cleanup(func() {
+		skydiveStopShortcutRegisterFn = prevReg
+		skydiveStopShortcutUnregisterFn = prevUnreg
+		skydiveStopShortcutMu.Lock()
+		skydiveStopShortcutHeldChord = prevHeldChord
+		skydiveStopShortcutMu.Unlock()
+	})
+
+	if !skydiveRegisterStopShortcut("Ctrl+Shift+M") {
+		t.Fatal("first register should report available")
+	}
+	if !skydiveRegisterStopShortcut("Ctrl+Shift+K") {
+		t.Fatal("second register should report available")
+	}
+	if regCalls.Load() != 2 {
+		t.Fatalf("register calls = %d, want 2", regCalls.Load())
+	}
+	if unregCalls.Load() != 1 || len(unregistered) != 1 || unregistered[0] != "Ctrl+Shift+M" {
+		t.Fatalf("unregister calls = %d unregistered = %v, want exactly [Ctrl+Shift+M]", unregCalls.Load(), unregistered)
+	}
+	skydiveStopShortcutMu.Lock()
+	gotHeld := skydiveStopShortcutHeldChord
+	skydiveStopShortcutMu.Unlock()
+	if gotHeld != "Ctrl+Shift+K" {
+		t.Fatalf("held chord = %q, want Ctrl+Shift+K", gotHeld)
+	}
+	// Disarm releases only the current chord.
+	skydiveUnregisterStopShortcut("Ctrl+Shift+K")
+	if unregCalls.Load() != 2 {
+		t.Fatalf("unregister calls after disarm = %d, want 2", unregCalls.Load())
+	}
+}

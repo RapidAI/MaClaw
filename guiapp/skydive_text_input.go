@@ -68,7 +68,17 @@ func skydiveRegisterTextInputShortcut(chord string) {
 		skydiveTextInputShortcutMu.Unlock()
 		return
 	}
+	// Release a previously held chord before binding a new one, or the
+	// stale binding keeps firing after disarm.
+	prevHeld := skydiveTextInputHeldChord
+	skydiveTextInputHeldChord = ""
 	skydiveTextInputShortcutMu.Unlock()
+	if prevHeld != "" && skydiveTextInputUnregisterFn != nil {
+		_ = skydiveTextInputUnregisterFn(prevHeld)
+	}
+	if skydiveTextInputRegisterFn == nil {
+		return
+	}
 	if err := skydiveTextInputRegisterFn(chord); err != nil {
 		log.Printf("[skydive-text-input] shortcut %s registration failed: %v", chord, err)
 		return
@@ -133,7 +143,7 @@ func (a *App) SkydiveShowTextInputWindow() {
 }
 
 func (a *App) showSkydiveTextInputWindow() {
-	if a == nil {
+	if a == nil || !skydiveWorkArmedNow() {
 		return
 	}
 	skydiveTextInputMu.Lock()

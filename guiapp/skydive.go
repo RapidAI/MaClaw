@@ -782,6 +782,12 @@ func (a *App) SkydiveArm(sessionKey string, voiceListening bool) (map[string]any
 	skydiveRT.mu.Lock()
 	if skydiveRT.armed {
 		skydiveRT.sessionKey = strings.TrimSpace(sessionKey)
+		// The chords were re-registered above; keep the tracked values
+		// in step so disarm unregisters what is actually held.
+		skydiveRT.stopShortcutAvailable = stopShortcutOK
+		skydiveRT.stopShortcutChord = stopShortcutChord
+		skydiveRT.textInputShortcutChord = textInputShortcutChord
+		skydiveRT.paintShortcutChord = paintShortcutChord
 		st := skydiveBumpStatusLocked()
 		skydiveRT.mu.Unlock()
 		skydiveEmitStatusPayload(st, a)
@@ -943,6 +949,11 @@ func skydiveDisarmCore(reason string, app *App) (map[string]any, int) {
 	// G6: disarm leaves no overlays behind.
 	skydiveHidePointerLabel()
 	skydiveHidePaintCanvas()
+	// G4: likewise dismiss an open typed-command window (and consume
+	// its saved foreground handle) so stopping never strands it.
+	if app != nil {
+		app.hideSkydiveTextInputWindow()
+	}
 	if cancel != nil {
 		cancel()
 	}

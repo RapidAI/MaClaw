@@ -63,3 +63,44 @@ func TestSkydiveSetWorkCardPositionModeValidation(t *testing.T) {
 		t.Fatalf("mode after rejection = %q, want top_right", got)
 	}
 }
+
+// Placement and compactness are decided before arming and fixed for
+// the session, so the bindings refuse changes while armed.
+func TestSkydiveWorkCardPreferencesLockedWhileArmed(t *testing.T) {
+	withSkydiveArmHooks(t)
+	prevMode := skydiveWorkPositionModeGet()
+	prevCompact := skydiveWorkCompactGet()
+	t.Cleanup(func() {
+		skydiveDisarmFromControl()
+		_ = (&App{}).SkydiveSetWorkCardPositionMode(prevMode)
+		_ = (&App{}).SkydiveSetWorkCardCompact(prevCompact)
+	})
+	app := &App{}
+	if err := app.SkydiveSetWorkCardPositionMode("center"); err != nil {
+		t.Fatalf("disarmed set: %v", err)
+	}
+	if err := app.SkydiveSetWorkCardCompact(false); err != nil {
+		t.Fatalf("disarmed set: %v", err)
+	}
+	if _, err := app.SkydiveArm("desktop-user:proj", false); err != nil {
+		t.Fatalf("SkydiveArm: %v", err)
+	}
+	if err := app.SkydiveSetWorkCardPositionMode("follow"); err == nil {
+		t.Fatal("position change while armed must be rejected")
+	}
+	if err := app.SkydiveSetWorkCardCompact(true); err == nil {
+		t.Fatal("compact change while armed must be rejected")
+	}
+	if got := skydiveWorkPositionModeGet(); got != "center" {
+		t.Fatalf("mode while armed = %q, want center", got)
+	}
+	if skydiveWorkCompactGet() {
+		t.Fatal("compact while armed must stay false")
+	}
+	if _, err := app.SkydiveDisarm(); err != nil {
+		t.Fatalf("SkydiveDisarm: %v", err)
+	}
+	if err := app.SkydiveSetWorkCardPositionMode("follow"); err != nil {
+		t.Fatalf("position change after disarm: %v", err)
+	}
+}

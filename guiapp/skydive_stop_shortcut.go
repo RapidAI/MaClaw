@@ -51,7 +51,17 @@ func skydiveRegisterStopShortcut(chord string) bool {
 		skydiveStopShortcutMu.Unlock()
 		return true
 	}
+	// A different chord is already held: release it before binding the
+	// new one, or the stale binding keeps firing after disarm.
+	prevHeld := skydiveStopShortcutHeldChord
+	skydiveStopShortcutHeldChord = ""
 	skydiveStopShortcutMu.Unlock()
+	if prevHeld != "" && skydiveStopShortcutUnregisterFn != nil {
+		_ = skydiveStopShortcutUnregisterFn(prevHeld)
+	}
+	if skydiveStopShortcutRegisterFn == nil {
+		return false
+	}
 	if err := skydiveStopShortcutRegisterFn(chord); err != nil {
 		return false
 	}

@@ -233,3 +233,40 @@ func TestInjectSkydiveLabelAndPaintBootFlags(t *testing.T) {
 		t.Fatal("paint boot flag injection is not idempotent")
 	}
 }
+
+// Registering a different chord must release the previously held one,
+// or the stale binding keeps firing after disarm.
+func TestSkydivePaintRegisterChangeReleasesPrevious(t *testing.T) {
+	prevReg := skydivePaintRegisterFn
+	prevUnreg := skydivePaintUnregisterFn
+	prevHeld := skydivePaintHeldChord
+	var regCalls, unregCalls atomic.Int32
+	var unregistered []string
+	skydivePaintRegisterFn = func(string) error { regCalls.Add(1); return nil }
+	skydivePaintUnregisterFn = func(chord string) error { unregCalls.Add(1); unregistered = append(unregistered, chord); return nil }
+	skydivePaintShortcutMu.Lock()
+	skydivePaintHeldChord = ""
+	skydivePaintShortcutMu.Unlock()
+	t.Cleanup(func() {
+		skydivePaintRegisterFn = prevReg
+		skydivePaintUnregisterFn = prevUnreg
+		skydivePaintShortcutMu.Lock()
+		skydivePaintHeldChord = prevHeld
+		skydivePaintShortcutMu.Unlock()
+	})
+
+	skydiveRegisterPaintShortcut("Ctrl+Shift+P")
+	skydiveRegisterPaintShortcut("Ctrl+Shift+B")
+	if regCalls.Load() != 2 {
+		t.Fatalf("register calls = %d, want 2", regCalls.Load())
+	}
+	if unregCalls.Load() != 1 || len(unregistered) != 1 || unregistered[0] != "Ctrl+Shift+P" {
+		t.Fatalf("unregister calls = %d unregistered = %v, want exactly [Ctrl+Shift+P]", unregCalls.Load(), unregistered)
+	}
+	skydivePaintShortcutMu.Lock()
+	gotHeld := skydivePaintHeldChord
+	skydivePaintShortcutMu.Unlock()
+	if gotHeld != "Ctrl+Shift+B" {
+		t.Fatalf("held chord = %q, want Ctrl+Shift+B", gotHeld)
+	}
+}

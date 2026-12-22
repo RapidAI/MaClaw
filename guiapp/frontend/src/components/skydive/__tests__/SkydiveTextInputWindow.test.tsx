@@ -36,6 +36,14 @@ describe('SkydiveTextInputWindow', () => {
         expect(mockState.SkydiveSubmitTextInput).not.toHaveBeenCalled();
     });
 
+    it('ignores Enter while IME composition is active', () => {
+        render(<SkydiveTextInputWindow />);
+        const field = screen.getByTestId('skydive-text-input-field');
+        fireEvent.change(field, { target: { value: '打' } });
+        fireEvent.keyDown(field, { key: 'Enter', keyCode: 229 });
+        expect(mockState.SkydiveSubmitTextInput).not.toHaveBeenCalled();
+    });
+
     it('ignores Enter on an empty draft', () => {
         render(<SkydiveTextInputWindow />);
         fireEvent.keyDown(screen.getByTestId('skydive-text-input-field'), { key: 'Enter' });

@@ -75,7 +75,17 @@ func skydiveRegisterPaintShortcut(chord string) {
 		skydivePaintShortcutMu.Unlock()
 		return
 	}
+	// Release a previously held chord before binding a new one, or the
+	// stale binding keeps firing after disarm.
+	prevHeld := skydivePaintHeldChord
+	skydivePaintHeldChord = ""
 	skydivePaintShortcutMu.Unlock()
+	if prevHeld != "" && skydivePaintUnregisterFn != nil {
+		_ = skydivePaintUnregisterFn(prevHeld)
+	}
+	if skydivePaintRegisterFn == nil {
+		return
+	}
 	if err := skydivePaintRegisterFn(chord); err != nil {
 		log.Printf("[skydive-paint] shortcut %s registration failed: %v", chord, err)
 		return

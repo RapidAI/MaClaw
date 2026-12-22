@@ -14,7 +14,7 @@ func computerUseAdapterResult(t *testing.T, handlerErr error) string {
 	h.semanticTrustedComputerUse = func(string, string) (string, error) {
 		return "", handlerErr
 	}
-	callbacks := &sharedAgentLoopCallbacks{handler: h, userID: "user-1"}
+	callbacks := &sharedAgentLoopCallbacks{handler: h, userID: "user-1", loopCtx: &LoopContext{ComputerHelper: true}}
 	got := callbacks.executeTrustedComputerUse(tool.PlannedSelection{}, tool.CanonicalRequest{
 		CanonicalJSON: []byte(`{"action":"observe"}`),
 	})

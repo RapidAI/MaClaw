@@ -123,6 +123,11 @@ var (
 // placement preference. Unknown modes are rejected so a stale frontend
 // cannot silently pin the card somewhere unintended.
 func (a *App) SkydiveSetWorkCardPositionMode(mode string) error {
+	// Placement is fixed for the session: the L0 panel decides before
+	// arming, so a change mid-session must not move the live card.
+	if skydiveWorkArmedNow() {
+		return errors.New("skydive is armed; work-card position is fixed for this session")
+	}
 	switch mode {
 	case skydiveWorkPositionCenter, skydiveWorkPositionFollow, skydiveWorkPositionTopRight:
 	default:
@@ -147,6 +152,9 @@ func skydiveWorkCardSize(compact bool) (w, h int) {
 // mini-bar preference. It takes effect on the next show (the card is
 // resized when the preference differs from the applied size).
 func (a *App) SkydiveSetWorkCardCompact(compact bool) error {
+	if skydiveWorkArmedNow() {
+		return errors.New("skydive is armed; work-card compact is fixed for this session")
+	}
 	skydiveWorkCompactMu.Lock()
 	skydiveWorkCompact = compact
 	skydiveWorkCompactMu.Unlock()

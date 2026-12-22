@@ -51,7 +51,6 @@ export default function SkydivePaintCanvas() {
         window.addEventListener('pointermove', onPointerMove);
         window.addEventListener('pointerup', stopDrawing);
         window.addEventListener('pointercancel', stopDrawing);
-        window.addEventListener('keydown', onKeyDown);
         return () => {
             window.removeEventListener('resize', resize);
             canvas.removeEventListener('pointerdown', onPointerDown);

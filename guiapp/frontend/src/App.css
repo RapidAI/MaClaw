@@ -29326,25 +29326,6 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
 .caps-process-summary-time { flex: 0 0 auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .caps-process-summary-chevron { display: inline-flex; flex: 0 0 auto; align-self: center; margin-left: 2px; color: var(--theme-text-muted, #5b6b80); transform: rotate(90deg); }
 .caps-process-summary[aria-expanded="false"] .caps-process-summary-chevron { transform: none; }
-/* The painted-round window's elision row. A long trail keeps its full
-   history in state but paints only the newest rounds; this row names the
-   folded count and expands the rest on click. It reads like the trail's
-   other quiet chrome, not like a call to action. */
-.caps-process-earlier {
-    display: block;
-    width: 100%;
-    margin: 2px 0;
-    padding: 3px 2px;
-    border: none;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--theme-text-muted, #5b6b80);
-    font-size: 12px;
-    line-height: 1.6;
-    text-align: left;
-    cursor: pointer;
-}
-.caps-process-earlier:hover { background: color-mix(in srgb, var(--theme-text-primary, #24364e) 5%, transparent); color: var(--theme-text-primary, #24364e); }
 /* One model round of a coding trail: the purpose line the model wrote, one
    aggregate line with the round's counts, and the rows behind it. The round
    replaces the flat list of tool calls: the reader sees what the round did
@@ -36944,6 +36925,118 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   gap: 8px;
   justify-content: flex-end;
 }
+.skydive-panel__position {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 14px 0;
+}
+.skydive-panel__position-label {
+  font-size: 12px;
+  color: var(--theme-text-secondary, #6b7280);
+}
+.skydive-panel__position-options {
+  display: flex;
+  gap: 6px;
+}
+.skydive-panel__position-option {
+  flex: 1;
+  padding: 6px 4px;
+  font-size: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--theme-border, #e5e7eb);
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+}
+.skydive-text-input {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  height: 100%;
+  box-sizing: border-box;
+  background: var(--theme-surface, #fff);
+  color: var(--theme-text, #111827);
+}
+.skydive-text-input__label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.skydive-text-input input {
+  width: 100%;
+  padding: 10px 12px;
+  font-size: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--theme-border, #e5e7eb);
+  background: var(--theme-bg, #fff);
+  color: inherit;
+  box-sizing: border-box;
+}
+.skydive-text-input__hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--theme-text-secondary, #6b7280);
+}
+.skydive-panel__compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 0;
+  font-size: 12px;
+  cursor: pointer;
+}
+.skydive-panel__settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 0;
+  font-size: 12px;
+}
+.skydive-panel__setting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.skydive-panel__setting label {
+  flex: 0 0 auto;
+  color: var(--theme-text-secondary, #6b7280);
+}
+.skydive-panel__setting select,
+.skydive-panel__setting textarea {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  font-size: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--theme-border, #e5e7eb);
+  background: transparent;
+  color: inherit;
+  box-sizing: border-box;
+}
+.skydive-panel__setting--textarea {
+  align-items: flex-start;
+}
+.skydive-panel__setting textarea {
+  resize: vertical;
+}
+.skydive-work__card--compact {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  height: 100%;
+}
+.skydive-work__compact-hint {
+  font-size: 12px;
+  color: var(--theme-text-secondary, #6b7280);
+}
+.skydive-panel__position-option.is-active {
+  border-color: var(--theme-primary, #2563eb);
+  color: var(--theme-primary-strong, var(--theme-primary));
+  background: color-mix(in srgb, var(--theme-primary) 10%, transparent);
+}
 .skydive-panel__actions--split .skydive-panel__btn {
   flex: 1;
 }
@@ -37141,6 +37234,21 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   background: color-mix(in srgb, var(--theme-primary) 7%, transparent);
   font-size: 12.5px;
   color: var(--theme-primary-strong, var(--theme-primary));
+}
+/* G1 pending-confirm row: amber-tinted so a parked destructive key reads
+   apart from the primary-tinted action caption. */
+.skydive-work__card .skydive-panel__confirm {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid color-mix(in srgb, #d97706 30%, transparent);
+  background: color-mix(in srgb, #d97706 10%, transparent);
+  font-size: 12.5px;
+  line-height: 1.5;
+  font-weight: 600;
+  text-align: center;
+  color: var(--theme-text-primary);
+  word-break: break-word;
 }
 .skydive-work__card .skydive-panel__stage[data-state='acting'] .skydive-panel__caption {
   font-size: 13.5px;
@@ -47976,6 +48084,37 @@ textarea.file-companion-queue-edit-input:focus-visible {
 .bubao-line__save { border: 1px solid var(--theme-primary, #2e75cb); border-radius: 6px; background: var(--theme-primary, #2e75cb); color: #fff; font-size: 12px; padding: 3px 10px; cursor: pointer; }
 .bubao-line__save:disabled, .bubao-line__cancel:disabled { opacity: 0.55; cursor: not-allowed; }
 .bubao-line__cancel { border: 1px solid var(--theme-border); border-radius: 6px; background: transparent; color: inherit; font-size: 12px; padding: 3px 10px; cursor: pointer; }
+
+/* G6: Skydive pointer label + painting canvas. The label is
+   pointer-transparent; the canvas takes the pointer only while
+   painting mode is on. */
+.skydive-pointer-label {
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  height: 100%;
+}
+.skydive-pointer-label__pill {
+  background: rgba(20, 24, 32, 0.92);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1.2;
+  padding: 6px 10px;
+  border-radius: 999px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+.skydive-paint-canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  background: transparent;
+  touch-action: none;
+  cursor: crosshair;
+}
 
 /* ── Code preview: change-focused diff view ────────────────────────────────
    Table layout (not CSS grid) on purpose: auto table sizing keeps the old/new

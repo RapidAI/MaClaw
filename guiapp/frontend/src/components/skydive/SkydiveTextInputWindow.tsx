@@ -40,6 +40,9 @@ export default function SkydiveTextInputWindow() {
                 placeholder="输入指令，回车发送…"
                 onChange={event => setDraft(event.target.value)}
                 onKeyDown={event => {
+                    // Enter during IME composition confirms a candidate,
+                    // not a submission.
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                     if (event.key === 'Enter') submit();
                     if (event.key === 'Escape') dismiss();
                 }}
