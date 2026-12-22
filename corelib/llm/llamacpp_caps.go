@@ -247,8 +247,14 @@ func llamaCppTemplatePropsForURL(propsURL string) llamaCppPropsCaps {
 			caps, err := llamaCppPropsProbeFn(propsURL)
 			ttl := llamaCppPropsOKTTL
 			if err != nil {
-				caps = llamaCppPropsCaps{}
 				ttl = llamaCppPropsFailTTL
+				// Stale-on-error: a transient /props timeout must not wipe a
+				// known-good template capability and strip reasoning replay.
+				if raw, ok := llamaCppPropsCache.Load(propsURL); ok {
+					caps = raw.(llamaCppPropsCacheEntry).caps
+				} else {
+					caps = llamaCppPropsCaps{}
+				}
 			}
 			llamaCppPropsCache.Store(propsURL, llamaCppPropsCacheEntry{caps: caps, expires: llamaCppPropsNowFn().Add(ttl)})
 		}()

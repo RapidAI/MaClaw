@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -354,5 +355,28 @@ func TestLlamaCppPEGMarkerInAssistantProseDoesNotPoisonEndpoint(t *testing.T) {
 	}
 	if !LlamaCppStrictToolListParser(cfgErr) {
 		t.Fatal("SSE error object with PEG marker should mark llama.cpp endpoint")
+	}
+}
+
+func TestLlamaCppPropsRefreshFailureKeepsLastKnownGoodCaps(t *testing.T) {
+	resetLlamaCppCapsStateForTest(t)
+	propsURL := "http://127.0.0.1:18991/props"
+	llamaCppKnownServers.Store("http://127.0.0.1:18991", struct{}{})
+	llamaCppPropsCache.Store(propsURL, llamaCppPropsCacheEntry{
+		caps:    llamaCppPropsCaps{preserveReasoning: true},
+		expires: llamaCppPropsNowFn().Add(-time.Minute), // expired -> triggers refresh
+	})
+	origProbe := llamaCppPropsProbeFn
+	llamaCppPropsProbeFn = func(string) (llamaCppPropsCaps, error) {
+		return llamaCppPropsCaps{}, fmt.Errorf("simulated /props timeout")
+	}
+	t.Cleanup(func() { llamaCppPropsProbeFn = origProbe })
+
+	cfg := corelib.MaclawLLMConfig{URL: "http://127.0.0.1:18991/v1", Model: "glimmer", Protocol: "openai"}
+	_ = LlamaCppPreserveReasoningContent(cfg) // kicks refresh, returns stale true immediately
+	llamaCppPropsWG.Wait()
+
+	if !LlamaCppPreserveReasoningContent(cfg) {
+		t.Fatal("failed /props refresh wiped last-known-good preserveReasoning cap")
 	}
 }

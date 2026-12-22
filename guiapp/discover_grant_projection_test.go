@@ -340,6 +340,17 @@ func TestStrictToolListManagedTurnLoadsNeedsAndNeverSuggestsUnlistedCall(t *test
 	if !cb.semanticGrantNamed(target) {
 		t.Fatalf("tools_search needs did not load %q on strict non-discovery surface:\n%s", target, page)
 	}
+	// The promise to the model is that the next request carries the tool.
+	nextTools := cb.BuildToolsForModelRequest("继续处理", 1)
+	foundOnNext := false
+	for _, def := range nextTools {
+		if extractToolName(def) == target {
+			foundOnNext = true
+		}
+	}
+	if !foundOnNext || !toolListContainsName(cb.tools, target) {
+		t.Fatalf("needs-loaded tool %q not present on next model request tools: %v", target, agentLoopToolNamesForLog(nextTools))
+	}
 	for _, banned := range []string{"直接调用一次请愿", "单独调用一次", "直接调用一次来申请", "参数不变"} {
 		if strings.Contains(page, banned) {
 			t.Fatalf("tools_search needs page still carries misleading instruction (%q):\n%s", banned, page)
