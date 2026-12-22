@@ -228,6 +228,27 @@ func rewriteManagedRulesForStrictToolList(prompt string) string {
 	return agentruntime.RewriteSemanticGrantPromptFenceForStrictToolList(prompt)
 }
 
+// rewriteManagedRulesForStandardToolList swaps strict-list blocks back to the
+// standard direct-petition variants when the turn's active model is no longer
+// a strict-list parser (e.g. mid-turn failover from llama.cpp to a cloud model).
+func rewriteManagedRulesForStandardToolList(prompt string) string {
+	if strings.TrimSpace(prompt) == "" || !strings.Contains(prompt, "严格按") {
+		return prompt
+	}
+	var nonDisc, strictDisc, nonMan, strictMan strings.Builder
+	appendDiscoveryManagedSurfaceRulesForToolList(&nonDisc, false)
+	appendDiscoveryManagedSurfaceRulesForToolList(&strictDisc, true)
+	appendManagedSemanticSurfaceRulesForToolList(&nonMan, false)
+	appendManagedSemanticSurfaceRulesForToolList(&strictMan, true)
+	if strings.Contains(prompt, strictDisc.String()) {
+		prompt = strings.Replace(prompt, strictDisc.String(), nonDisc.String(), 1)
+	}
+	if strings.Contains(prompt, strictMan.String()) {
+		prompt = strings.Replace(prompt, strictMan.String(), nonMan.String(), 1)
+	}
+	return agentruntime.RewriteSemanticGrantPromptFenceForStandardToolList(prompt)
+}
+
 func (h *IMMessageHandler) appendGUIPostSSHRulesForToolList(b *strings.Builder, isProMode bool, currentNickname string, cfg corelib.AppConfig, ownerID string, managedSemantic, discovery, strictToolList bool) {
 	if managedSemantic {
 		if discovery {

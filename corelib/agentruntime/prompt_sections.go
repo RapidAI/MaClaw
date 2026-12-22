@@ -211,6 +211,20 @@ func RewriteSemanticGrantPromptFenceForStrictToolList(prompt string) string {
 	return prompt
 }
 
+// RewriteSemanticGrantPromptFenceForStandardToolList swaps a strict-list full
+// grant fence back to the standard petition fence (for example after a turn
+// fails over from an llama.cpp endpoint to a non-strict model mid-turn).
+func RewriteSemanticGrantPromptFenceForStandardToolList(prompt string) string {
+	if !strings.Contains(prompt, "tools_search needs") {
+		return prompt
+	}
+	from := strings.TrimRight(SemanticGrantStrictToolListPromptFence, "\n")
+	if strings.Contains(prompt, from) {
+		return strings.Replace(prompt, from, strings.TrimRight(SemanticGrantPromptFence, "\n"), 1)
+	}
+	return prompt
+}
+
 // BuildAssistantBindingPrompt renders the transport-neutral portion of an
 // assistant/bot binding. The binding is trusted metadata supplied by the host;
 // keeping its projection in agentruntime prevents GUI and headless transports

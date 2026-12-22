@@ -4192,7 +4192,7 @@ func (c *sharedAgentLoopCallbacks) BuildSystemPrompt(userText string, isFirstTur
 	if c.strictToolListModelParser() {
 		return rewriteManagedRulesForStrictToolList(c.systemPrompt)
 	}
-	return c.systemPrompt
+	return rewriteManagedRulesForStandardToolList(c.systemPrompt)
 }
 
 func (c *sharedAgentLoopCallbacks) strictToolListModelParser() bool {

@@ -451,5 +451,22 @@ func TestRealManagedAndDiscoveryPromptsRewriteAfterLateLlamaCppLearning(t *testi
 		if strings.Contains(after, "直接调用那个名字来请愿") || strings.Contains(after, "把它当普通工具**单独**调用一次") {
 			t.Fatalf("post-learn rebuilt prompt still non-strict (cls=%v)", cls.Primary)
 		}
+
+		// Mid-turn failover from llama.cpp (strict) to a non-strict model:
+		// BuildSystemPrompt must return the standard prompt for the new endpoint
+		// instead of leaving stale strict blocks (and their needs-only promise)
+		// over a surface where non-discovery needs loading is now off.
+		cloudCfg := corelib.MaclawLLMConfig{URL: fmt.Sprintf("http://cloud-%d.example.invalid/v1", i), Model: "cloud", Protocol: "openai"}
+		cb.llmCfg = cloudCfg
+		if cb.strictToolListModelParser() || cb.strictManagedSearchNeedsEnabled() {
+			t.Fatal("non-strict cloud endpoint must not report strict parser")
+		}
+		failedOver := cb.BuildSystemPrompt("继续", false)
+		if strings.Contains(failedOver, "严格按") || strings.Contains(failedOver, "current function list, so an unlisted call is rejected") {
+			t.Fatalf("failover to non-strict model kept strict prompt blocks (cls=%v)", cls.Primary)
+		}
+		if !strings.Contains(failedOver, wantDirectPhrase) {
+			t.Fatalf("failover to non-strict model did not restore standard petition rules (%q)", wantDirectPhrase)
+		}
 	}
 }
