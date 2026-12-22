@@ -4414,7 +4414,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 			userText = recordUserText
 			decision = approvedCodingPlanDecision()
 			log.Printf("[workflow-v2] executing approved coding plan: steps=%d", len(tasks))
-			h.persistCodingWorkbenchPlans(userID, planMarkdown, "")
+			h.persistCodingWorkbenchPlans(userID, formatCodingExecutionPlanMarkdown(recordUserText, tasks, codingPlanMarkdownBanners(planMarkdown)), "")
 			h.setStickyCodingStepStatuses(userID, codingWorkbenchStepsFromTasks(tasks, codingStepPending))
 		}
 	}
@@ -5512,7 +5512,7 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 				userText = s
 			}
 			decision = approvedCodingPlanDecision()
-			h.persistCodingWorkbenchPlans(userID, planMarkdown, "")
+			h.persistCodingWorkbenchPlans(userID, formatCodingExecutionPlanMarkdown(recordUserText, tasks, codingPlanMarkdownBanners(planMarkdown)), "")
 			h.setStickyCodingStepStatuses(userID, codingWorkbenchStepsFromTasks(tasks, codingStepPending))
 		}
 	}

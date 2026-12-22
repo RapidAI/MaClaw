@@ -451,9 +451,11 @@ const codingPlanSelfReviewMaxRounds = 3
 const codingPlanSelfReviewSystemPrompt = `You review one coding plan before the user sees it. Return JSON only.
 
 Schema: {"ok":true} when the plan is specific enough to build.
-Or {"ok":false,"issues":[{"op":"insert|update|delete","target":"an existing step title","change":"what to add or how to change it"}]}
+Or {"ok":false,"issues":[{"op":"insert|update|delete","target":"an existing step title or T-number","change":"work instructions for the step","files":["relative/path.go"]}]}
 
 Judge the plan, not isolated words. Write change in the same language as the goal.
+For update, change is appended verbatim to the step's instructions and a non-empty files list replaces the step's Files list. Use files to fix a wrong or incomplete Files list; never describe Files changes inside change.
+Write change as direct instructions to the agent executing that step (what to implement or verify, with issue IDs and verification method when asked), NEVER meta-instructions about rewriting the plan or the step description itself (never phrases like "删除描述中残留的评审意见" or "将描述改为"). Keep change concise so it fits alongside the existing brief.
 Delete only a step the plan itself makes redundant. Do not drop a step the goal still needs.
 Step kind is a host role contract: explore steps run on a shell-free read-only explorer (read/search/list only — no builds, tests, compiler or toolchain checks); review steps are read-only but may run read-only diagnostic shell commands; implement and verify steps can edit files and run commands. If an explore step's description requires running commands, return an update issue that moves that work into a verify, implement or review step.
 The host applies your issues and reviews that updated plan again. Return {"ok":true} only when nothing important is still missing. Do not repeat an issue the current plan already states.
@@ -845,7 +847,7 @@ func parseCodingPlanSelfReview(raw string) (okReview bool, issues []codingPlanRe
 		issues = make([]codingPlanReviewIssue, 0, len(decoded))
 		for _, issue := range decoded {
 			norm := issue.normalized()
-			if norm.Op == "" && norm.Target == "" && norm.Change == "" {
+			if norm.Op == "" && norm.Target == "" && norm.Change == "" && len(norm.Files) == 0 {
 				continue
 			}
 			issues = append(issues, norm)
@@ -898,14 +900,81 @@ func decodeCodingPlanReviewIssues(raw json.RawMessage) ([]codingPlanReviewIssue,
 }
 
 type codingPlanReviewIssue struct {
-	Op          string `json:"op"`
-	Action      string `json:"action"`
-	Target      string `json:"target"`
-	Title       string `json:"title"`
-	Step        string `json:"step"`
-	Change      string `json:"change"`
-	Description string `json:"description"`
-	Text        string `json:"text"`
+	Op          string   `json:"op"`
+	Action      string   `json:"action"`
+	Target      string   `json:"target"`
+	Title       string   `json:"title"`
+	Step        string   `json:"step"`
+	Change      string   `json:"change"`
+	Description string   `json:"description"`
+	Text        string   `json:"text"`
+	Files       []string `json:"files"`
+}
+
+func (issue *codingPlanReviewIssue) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Op          string          `json:"op"`
+		Action      string          `json:"action"`
+		Target      string          `json:"target"`
+		Title       string          `json:"title"`
+		Step        string          `json:"step"`
+		Change      string          `json:"change"`
+		Description string          `json:"description"`
+		Text        string          `json:"text"`
+		Files       json.RawMessage `json:"files"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	issue.Op = raw.Op
+	issue.Action = raw.Action
+	issue.Target = raw.Target
+	issue.Title = raw.Title
+	issue.Step = raw.Step
+	issue.Change = raw.Change
+	issue.Description = raw.Description
+	issue.Text = raw.Text
+	issue.Files = decodeCodingReviewIssueFiles(raw.Files)
+	return nil
+}
+
+func decodeCodingReviewIssueFiles(raw json.RawMessage) []string {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		return nil
+	}
+	if text[0] == '[' {
+		var list []string
+		if err := json.Unmarshal([]byte(text), &list); err != nil {
+			return nil
+		}
+		return cleanCodingReviewFiles(list)
+	}
+	var s string
+	if err := json.Unmarshal([]byte(text), &s); err != nil {
+		return nil
+	}
+	return cleanCodingReviewFiles(strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == '，' || r == '、' || r == ';' || r == '；' || r == '\n'
+	}))
+}
+
+func cleanCodingReviewFiles(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		s = strings.Trim(strings.TrimSpace(s), "`")
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}
+
+func codingReviewFilesEqual(a, b []string) bool {
+	return strings.Join(uniqueSortedSubAgentStrings(a), "\x00") == strings.Join(uniqueSortedSubAgentStrings(b), "\x00")
 }
 
 func (issue codingPlanReviewIssue) normalized() codingPlanReviewIssue {
@@ -935,7 +1004,7 @@ func (issue codingPlanReviewIssue) normalized() codingPlanReviewIssue {
 	if change == "" {
 		change = strings.TrimSpace(issue.Text)
 	}
-	return codingPlanReviewIssue{Op: op, Target: target, Change: change}
+	return codingPlanReviewIssue{Op: op, Target: target, Change: change, Files: cleanCodingReviewFiles(issue.Files)}
 }
 
 func applyCodingPlanReviewIssue(tasks []*v2.TaskItem, issue codingPlanReviewIssue) ([]*v2.TaskItem, string, bool) {
@@ -951,17 +1020,33 @@ func applyCodingPlanReviewIssue(tasks []*v2.TaskItem, issue codingPlanReviewIssu
 	case "update":
 		idx := codingPlanStepByTarget(tasks, issue.Target)
 		change := strings.TrimSpace(issue.Change)
-		if idx < 0 || tasks[idx] == nil || change == "" {
+		if idx < 0 || tasks[idx] == nil || (change == "" && len(issue.Files) == 0) {
 			return nil, "", false
+		}
+		if change == "" {
+			if codingReviewFilesEqual(tasks[idx].Files, issue.Files) {
+				return nil, "", false
+			}
+			next, ok := codingPlanUpdateReviewStep(tasks, idx+1, tasks[idx].Description)
+			if !ok {
+				return nil, "", false
+			}
+			next[idx].Files = append([]string(nil), issue.Files...)
+			return next, "", true
 		}
 		bodyNow := codingPlanStepBody(tasks[idx].Description)
 		if codingPlanTextAlreadyStates(bodyNow, change) {
-			return nil, "", false
+			if len(issue.Files) == 0 || codingReviewFilesEqual(tasks[idx].Files, issue.Files) {
+				return nil, "", false
+			}
+			next, ok := codingPlanUpdateReviewStep(tasks, idx+1, tasks[idx].Description)
+			if !ok {
+				return nil, "", false
+			}
+			next[idx].Files = append([]string(nil), issue.Files...)
+			return next, "", true
 		}
-		title := ""
-		if tasks[idx] != nil {
-			title = tasks[idx].Title
-		}
+		title := tasks[idx].Title
 		// Append when the confirm card will show it. A long step is cut at
 		// 300 runes, so an append past that cut would execute unseen.
 		body := strings.TrimSpace(bodyNow + "\n" + change)
@@ -969,9 +1054,20 @@ func applyCodingPlanReviewIssue(tasks []*v2.TaskItem, issue codingPlanReviewIssu
 			body = strings.TrimSpace(change + "\n" + bodyNow)
 		}
 		if !codingPlanReviewChangeVisible(title, body, change) {
-			return nil, "", false
+			if len(issue.Files) == 0 || codingReviewFilesEqual(tasks[idx].Files, issue.Files) {
+				return nil, "", false
+			}
+			next, ok := codingPlanUpdateReviewStep(tasks, idx+1, tasks[idx].Description)
+			if !ok {
+				return nil, "", false
+			}
+			next[idx].Files = append([]string(nil), issue.Files...)
+			return next, "", true
 		}
 		next, ok := codingPlanUpdateReviewStep(tasks, idx+1, body)
+		if ok && len(issue.Files) > 0 {
+			next[idx].Files = append([]string(nil), issue.Files...)
+		}
 		return next, "", ok
 	case "insert":
 		change := strings.TrimSpace(issue.Change)
@@ -991,6 +1087,7 @@ func applyCodingPlanReviewIssue(tasks []*v2.TaskItem, issue codingPlanReviewIssu
 		next, ok := codingPlanInsertReviewStep(tasks, index, &v2.TaskItem{
 			Title:       title,
 			Description: change,
+			Files:       append([]string(nil), issue.Files...),
 		})
 		return next, "", ok
 	default:
@@ -1507,7 +1604,9 @@ func (h *IMMessageHandler) commitCodingPlanDraft(userID, brief string, tasks []*
 		m.PendingPlanJSON = string(raw)
 		m.PendingPlanMarkdown = pending.Markdown
 		m.PendingPlanUserText = pending.UserText
-		if pending.Markdown != "" {
+		if len(tasks) > 0 {
+			m.ExecutionPlan = truncateRunesForSubAgent(formatCodingExecutionPlanMarkdown(brief, tasks, codingPlanMarkdownBanners(pending.Markdown)), codingWorkbenchExecutionPlanPersistRunes)
+		} else if pending.Markdown != "" {
 			m.ExecutionPlan = truncateRunesForSubAgent(pending.Markdown, codingWorkbenchExecutionPlanPersistRunes)
 		}
 		m.StepStatuses = steps

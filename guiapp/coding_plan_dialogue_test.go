@@ -1493,3 +1493,132 @@ func TestParseCodingPlanDialogue(t *testing.T) {
 		t.Fatalf("propose parse = tasks %d reply %q asked %v ok %v", len(tasks), reply, asked, ok)
 	}
 }
+
+func TestSelfReviewIssueUpdatesFilesWithoutMetaProse(t *testing.T) {
+	issues := func(raw string) []codingPlanReviewIssue {
+		_, got, parsed := parseCodingPlanSelfReview(raw)
+		if !parsed {
+			t.Fatalf("review did not parse: %s", raw)
+		}
+		return got
+	}
+	filesOnly := issues(`{"ok":false,"issues":[{"op":"update","target":"T3","files":["src/a.cpp","tests/a_test.cpp"]}]}`)
+	if len(filesOnly) != 1 || len(filesOnly[0].Files) != 2 {
+		t.Fatalf("files-only issue lost its files: %#v", filesOnly)
+	}
+	tasks := []*v2.TaskItem{
+		{Index: 1, Title: "定位已知问题", Description: "汇总缺陷", Kind: "explore"},
+		{Index: 2, Title: "核验状态", Description: "分类", Kind: "explore"},
+		{Index: 3, Title: "修复可处理的已知问题", Description: "依据 T2 的分类结果逐条修复。", Kind: "implement", Files: []string{"docs/KNOWN_ISSUES.md", "README.md"}, DependsOn: []int{2}},
+	}
+	next, _, applied := applyCodingPlanReviewIssue(tasks, filesOnly[0])
+	if !applied || len(next[2].Files) != 2 || next[2].Files[0] != "src/a.cpp" {
+		t.Fatalf("files-only update did not apply: %#v", next[2])
+	}
+	if next[2].Description != tasks[2].Description {
+		t.Fatalf("files-only update changed description: %q", next[2].Description)
+	}
+	if _, _, again := applyCodingPlanReviewIssue(next, filesOnly[0]); again {
+		t.Fatal("repeating an identical files update must be a no-op")
+	}
+	csv := issues(`{"ok":false,"issues":[{"op":"update","target":"T3","change":"每条修复注明验证方式","files":"src/b.cpp, tests/b_test.cpp"}]}`)
+	if len(csv) != 1 || len(csv[0].Files) != 2 || csv[0].Files[1] != "tests/b_test.cpp" {
+		t.Fatalf("comma-separated files string not parsed: %#v", csv)
+	}
+	updated, _, applied := applyCodingPlanReviewIssue(tasks, csv[0])
+	if !applied || len(updated[2].Files) != 2 || updated[2].Files[0] != "src/b.cpp" || !strings.Contains(updated[2].Description, "每条修复注明验证方式") {
+		t.Fatalf("combined update lost change or files: %#v", updated[2])
+	}
+	inserted, _, applied := applyCodingPlanReviewIssue(tasks, codingPlanReviewIssue{Op: "insert", Target: "T3", Change: "补充回归测试", Files: []string{"tests/reg.cpp"}})
+	if !applied || inserted[2].Title != "补充回归测试" || len(inserted[2].Files) != 1 || inserted[2].Files[0] != "tests/reg.cpp" {
+		t.Fatalf("insert lost files: applied=%v %#v", applied, inserted)
+	}
+}
+
+func TestSelfReviewPromptStatesExecutorChangeAndFilesContract(t *testing.T) {
+	for _, marker := range []string{`"files"`, "NEVER meta-instructions", "never phrases like"} {
+		if !strings.Contains(codingPlanSelfReviewSystemPrompt, marker) {
+			t.Fatalf("self-review prompt missing %q", marker)
+		}
+	}
+}
+
+func TestExecutionPlanFullBriefSurvivesResumeRoundTrip(t *testing.T) {
+	bodyNow := "依据 T2 的分类结果，对「本机可复现且可修」的问题逐条实施修复：修改对应源码、构建脚本或测试。修改遵循最小改动原则，不顺手重构无关代码；每处修复在提交说明中关联问题编号。无法处理的条目一律不改动代码，仅记录。预期涉及文件以 T2 确认的路径为准，主要为 docs/T1_sdk_audit_defects.md、tests/ops_parity_test.cpp 与 README.md。"
+	metaChange := "删除描述中残留的评审意见（「Files 字段不能只列…会限制真正可修问题的代码修改」），将 Files 从仅 docs/KNOWN_ISSUES.md、README.md 改为以 T2 决策表确认的实际修复路径为准，并明确可包含源码、构建脚本、测试文件与文档；同时要求每条修复注明对应问题编号及验证方式。"
+	tasks := []*v2.TaskItem{
+		{Index: 1, Title: "定位已知问题清单", Description: "搜索已知问题记录", Kind: "explore"},
+		{Index: 2, Title: "核验每条问题的真实状态", Description: "核对每条候选问题", Kind: "explore"},
+		{Index: 3, Title: "修复可处理的已知问题", Description: metaChange + "\n" + bodyNow + "\n\n## Overall request\n修复已知问题", Kind: "implement", Files: []string{"docs/KNOWN_ISSUES.md", "README.md"}, DependsOn: []int{2}},
+		{Index: 4, Title: "回归验证", Description: "运行 SDK 构建与端到端测试", Kind: "verify", DependsOn: []int{3}},
+	}
+	tasks = finalizeCodingWorkbenchTasks(tasks, "修复已知问题")
+	mem := stickyCodingWorkbenchMemory{
+		ExecutionPlan:  formatCodingExecutionPlanMarkdown("修复已知问题", tasks, "> ⚠ 自审未通过：模型 在 3 轮内未通过审查（问题 6 条）。请检查步骤后再采用或退回修改。"),
+		PlanRunStarted: true,
+		StepStatuses: []codingWorkbenchStepStatus{
+			{Index: 1, Title: tasks[0].Title, Status: codingStepPassed},
+			{Index: 2, Title: tasks[1].Title, Status: codingStepPassed},
+			{Index: 3, Title: tasks[2].Title, Status: codingStepFailed},
+			{Index: 4, Title: tasks[3].Title, Status: codingStepPending},
+		},
+	}
+	selected, ok := selectIncompleteCodingPlanTasks("继续", mem)
+	if !ok || len(selected) != 2 || selected[0].Index != 3 {
+		t.Fatalf("resume selection failed: ok=%v tasks=%#v", ok, selected)
+	}
+	gotDesc := selected[0].Description
+	if !strings.Contains(gotDesc, metaChange) || !strings.Contains(gotDesc, "主要为 docs/T1_sdk_audit_defects.md、tests/ops_parity_test.cpp 与 README.md。") {
+		t.Fatalf("resumed step lost its body after the first line: %q", gotDesc)
+	}
+	if strings.Contains(gotDesc, "## Overall request") {
+		t.Fatalf("execution brief kept the injected footer: %q", gotDesc)
+	}
+	// Long briefs must also survive without the 300-rune display cut or mid-word chop.
+	longBody := strings.Repeat("长", 320) + "尾部标记DONE"
+	tasks2 := []*v2.TaskItem{
+		{Index: 1, Title: "第一步", Description: "做一"},
+		{Index: 2, Title: "第二步", Description: longBody},
+	}
+	fullMD := formatCodingExecutionPlanMarkdown("目标", tasks2)
+	parsed := parseCodingWorkbenchPlan(fullMD)
+	if len(parsed) != 2 || !strings.Contains(parsed[1].Description, "尾部标记DONE") {
+		t.Fatalf("persisted execution plan still truncates at 300 runes: %#v", parsed)
+	}
+}
+
+func TestStoreStickyPendingCodingPlanPersistsFullExecutionBrief(t *testing.T) {
+	body := strings.Repeat("原", 360) + "尾部标记DONE"
+	tasks := []*v2.TaskItem{
+		{Index: 1, Title: "定位问题", Description: "先列出问题", Kind: "explore"},
+		{Index: 2, Title: "修复可处理的已知问题", Description: body, Kind: "implement", Files: []string{"src/a.cpp", "tests/a_test.cpp"}, DependsOn: []int{1}},
+	}
+	cardMD := formatCodingWorkbenchPlanMarkdown("修复已知问题", tasks)
+	if strings.Contains(cardMD, "尾部标记DONE") {
+		t.Fatal("precondition: compact card markdown should cut the 360-rune brief")
+	}
+	h := &IMMessageHandler{}
+	userID := stickyTestUserID(t)
+	h.storeStickyPendingCodingPlan(userID, "修复已知问题", cardMD, tasks)
+	h.updateStickyCodingWorkbenchMemory(userID, func(m *stickyCodingWorkbenchMemory) {
+		m.PlanRunStarted = true
+		m.StepStatuses = []codingWorkbenchStepStatus{
+			{Index: 1, Title: tasks[0].Title, Status: codingStepPassed},
+			{Index: 2, Title: tasks[1].Title, Status: codingStepFailed},
+		}
+	})
+	mem := h.getStickyCodingWorkbenchMemory(userID)
+	if !strings.Contains(mem.ExecutionPlan, "尾部标记DONE") {
+		t.Fatalf("stored ExecutionPlan lost full brief: %q", mem.ExecutionPlan)
+	}
+	selected, ok := selectIncompleteCodingPlanTasks("继续", mem)
+	if !ok || len(selected) != 1 || selected[0].Index != 2 {
+		t.Fatalf("resume did not select the failed step: ok=%v %#v", ok, selected)
+	}
+	if !strings.Contains(selected[0].Description, "尾部标记DONE") {
+		t.Fatalf("resumed task description is still display-truncated: %q", selected[0].Description)
+	}
+	if len(selected[0].Files) != 2 || selected[0].Files[1] != "tests/a_test.cpp" {
+		t.Fatalf("resumed task files drifted: %#v", selected[0].Files)
+	}
+}

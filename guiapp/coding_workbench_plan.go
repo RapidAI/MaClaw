@@ -20,9 +20,13 @@ import (
 const (
 	codingWorkbenchPlanMaxTasks = 6
 	codingWorkbenchPlanMinTasks = 2
-	// Six steps with 300-rune briefs already pass 2000 runes. The cut lands
-	// on the last step, which is the one a credit stop still has to run.
-	codingWorkbenchExecutionPlanPersistRunes = 4000
+	// Six steps with full briefs (up to 1500 runes each) plus files/deps fit
+	// under this ceiling without cutting off the trailing steps.
+	codingWorkbenchExecutionPlanPersistRunes = 20000
+	// Per-step brief ceiling in the persisted ExecutionPlan. The confirm card
+	// stays at 300 runes; ExecutionPlan is re-parsed on resume and must carry
+	// the real task body, not just the first line that fit on the card.
+	codingPlanExecutionStepDescriptionRunes = 1500
 )
 
 // codingRequestKind is the user-facing level of work expected from a coding
@@ -3433,7 +3437,7 @@ func (h *IMMessageHandler) resolveCodingWorkbenchTasksWithDecision(
 				sessionSeed = truncateUserRequestForPrompt(requestText, 400)
 			}
 		}
-		h.persistCodingWorkbenchPlans(userID, planMarkdown, sessionSeed)
+		h.persistCodingWorkbenchPlans(userID, formatCodingExecutionPlanMarkdown(goalText, tasks, codingPlanMarkdownBanners(planMarkdown)), sessionSeed)
 		// Store the approval gate before the steps snapshot. That snapshot
 		// carries pending_approval, and the UI drops Start / Skip / Reject as
 		// soon as the flag is false. Seeding steps first would emit
@@ -3953,6 +3957,92 @@ func formatCodingWorkbenchPlanMarkdown(userText string, tasks []*v2.TaskItem) st
 	b.WriteString(truncateUserRequestDisplay(strings.TrimSpace(userText), 200))
 	b.WriteString("\n\n")
 	b.WriteString(formatCodingPlanStepsMarkdown(tasks))
+	return strings.TrimSpace(b.String())
+}
+
+// formatCodingExecutionPlanMarkdown builds the durable ExecutionPlan text that
+// resume/retry re-parses. Unlike the 300-rune confirm-card formatter it keeps
+// each step's full brief (including multi-line paragraphs), because a step's
+// real implementation body sits below review appends and must not be dropped.
+func formatCodingExecutionPlanMarkdown(userText string, tasks []*v2.TaskItem, banners ...string) string {
+	var b strings.Builder
+	for _, banner := range banners {
+		banner = strings.TrimSpace(banner)
+		if banner != "" {
+			b.WriteString(banner)
+			b.WriteString("\n\n")
+		}
+	}
+	b.WriteString("**目标**: ")
+	b.WriteString(truncateUserRequestDisplay(strings.TrimSpace(userText), 200))
+	b.WriteString("\n\n")
+	b.WriteString(formatCodingPlanStepsFullMarkdown(tasks))
+	return strings.TrimSpace(b.String())
+}
+
+func codingPlanMarkdownBanners(markdown string) string {
+	var lines []string
+	for _, line := range strings.Split(markdown, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "> ") || trim == ">" {
+			lines = append(lines, trim)
+			continue
+		}
+		if trim == "" && len(lines) > 0 {
+			continue
+		}
+		break
+	}
+	return strings.Join(lines, "\n")
+}
+
+func formatCodingPlanStepsFullMarkdown(tasks []*v2.TaskItem) string {
+	var b strings.Builder
+	for i, t := range tasks {
+		if t == nil {
+			continue
+		}
+		idx := t.Index
+		if idx <= 0 {
+			idx = i + 1
+		}
+		title := strings.TrimSpace(t.Title)
+		b.WriteString(fmt.Sprintf("### T%d: %s\n", idx, title))
+		if kind := v2.NormalizeTaskKind(t.Kind); kind != "" {
+			b.WriteString("类型: ")
+			b.WriteString(kind)
+			b.WriteString("\n")
+		}
+		d := codingPlanStepBody(t.Description)
+		if d == "" {
+			d = title
+		}
+		// Persist as one 描述: line so any line-oriented reader (including an
+		// older build's parser) recovers the whole brief on resume.
+		d = strings.Join(strings.Fields(d), " ")
+		d = strings.TrimSpace(truncateRunesV2(d, codingPlanExecutionStepDescriptionRunes))
+		if d != "" {
+			b.WriteString("描述: ")
+			b.WriteString(d)
+			b.WriteString("\n")
+		}
+		if len(t.Files) > 0 {
+			b.WriteString("Files: ")
+			b.WriteString(strings.Join(t.Files, ", "))
+			b.WriteString("\n")
+		}
+		if len(t.DependsOn) > 0 {
+			b.WriteString("依赖: ")
+			for j, dep := range t.DependsOn {
+				if j > 0 {
+					b.WriteString(", ")
+				}
+				b.WriteString(fmt.Sprintf("T%d", dep))
+			}
+			b.WriteString("\n")
+		}
+		b.WriteString("\n")
+	}
 	return strings.TrimSpace(b.String())
 }
 

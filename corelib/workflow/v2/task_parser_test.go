@@ -62,6 +62,62 @@ func TestParseTaskList(t *testing.T) {
 	}
 }
 
+func TestParseTaskListMultiLineDescription(t *testing.T) {
+	input := `### T3: 修复可处理的已知问题
+类型: implement
+描述: 追加的修复要求：每条注明验证方式。
+依据 T2 的分类结果逐条修复，修改源码与测试。
+Files: src/a.cpp, tests/a_test.cpp
+依赖: T2
+
+### T4: 回归验证
+类型: verify
+描述: 跑测试
+Files: scripts/run.sh
+依赖: T3
+`
+	tasks := ParseTaskList(input)
+	if len(tasks) != 2 {
+		t.Fatalf("got %d tasks, want 2", len(tasks))
+	}
+	wantDesc := "追加的修复要求：每条注明验证方式。\n依据 T2 的分类结果逐条修复，修改源码与测试。"
+	if tasks[0].Description != wantDesc {
+		t.Fatalf("T3 description = %q, want %q", tasks[0].Description, wantDesc)
+	}
+	if len(tasks[0].Files) != 2 || tasks[0].Files[0] != "src/a.cpp" || tasks[0].Files[1] != "tests/a_test.cpp" {
+		t.Fatalf("T3 files = %#v", tasks[0].Files)
+	}
+	if len(tasks[0].DependsOn) != 1 || tasks[0].DependsOn[0] != 2 {
+		t.Fatalf("T3 depends = %#v", tasks[0].DependsOn)
+	}
+	if tasks[1].Description != "跑测试" {
+		t.Fatalf("T4 description = %q", tasks[1].Description)
+	}
+}
+
+func TestParseTaskListMultiLineDoesNotSwallowProseFields(t *testing.T) {
+	input := `### T1: 修复输入
+类型: implement
+描述: 按下面的路径调整实现。
+修改文件：src/a.cpp，不要动别的文件。
+保留原始边界行为。
+Files: src/b.cpp
+依赖: T2
+- 优先级：P0
+`
+	tasks := ParseTaskList(input)
+	if len(tasks) != 1 {
+		t.Fatalf("got %d tasks, want 1", len(tasks))
+	}
+	want := "按下面的路径调整实现。\n修改文件：src/a.cpp，不要动别的文件。\n保留原始边界行为。"
+	if tasks[0].Description != want {
+		t.Fatalf("description = %q, want %q", tasks[0].Description, want)
+	}
+	if len(tasks[0].Files) != 1 || tasks[0].Files[0] != "src/b.cpp" {
+		t.Fatalf("files = %#v, want only Files: line", tasks[0].Files)
+	}
+}
+
 func TestParseTaskList_Empty(t *testing.T) {
 	tasks := ParseTaskList("no tasks here")
 	if len(tasks) != 0 {

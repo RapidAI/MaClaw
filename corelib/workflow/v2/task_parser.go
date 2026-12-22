@@ -78,20 +78,35 @@ func matchTaskHeading(line string) (int, string, bool) {
 }
 
 func parseTaskBody(lines []string) (description string, files []string, dependsOn []int, kind string) {
+	var descParts []string
+	inDesc := false
 	for _, raw := range lines {
+		trimRaw := strings.TrimSpace(raw)
+		if trimRaw == "" {
+			continue
+		}
+		isBullet := strings.HasPrefix(trimRaw, "-") || strings.HasPrefix(trimRaw, "*")
 		line := strings.TrimSpace(strings.TrimLeft(raw, "-* "))
-		lower := strings.ToLower(strings.ReplaceAll(line, "*", ""))
 
-		if fieldValue := extractFieldValue(lower, line, "步骤类型", "类型", "kind"); fieldValue != "" {
+		if fieldValue := extractFieldValue(line, "步骤类型", "类型", "kind"); fieldValue != "" {
 			kind = NormalizeTaskKind(fieldValue)
-		} else if fieldValue := extractFieldValue(lower, line, "描述", "description"); fieldValue != "" {
-			description = fieldValue
-		} else if fieldValue := extractFieldValue(lower, line, "涉及文件", "文件", "files", "file"); fieldValue != "" {
+			inDesc = false
+		} else if fieldValue := extractFieldValue(line, "描述", "description"); fieldValue != "" {
+			descParts = append(descParts, fieldValue)
+			inDesc = true
+		} else if fieldValue := extractFieldValue(line, "涉及文件", "文件", "files", "file"); fieldValue != "" {
 			files = splitFiles(fieldValue)
-		} else if fieldValue := extractFieldValue(lower, line, "依赖", "depends", "dependency", "dependencies"); fieldValue != "" {
+			inDesc = false
+		} else if fieldValue := extractFieldValue(line, "依赖", "depends", "dependency", "dependencies"); fieldValue != "" {
 			dependsOn = parseDependencies(fieldValue)
+			inDesc = false
+		} else if isBullet {
+			inDesc = false
+		} else if inDesc {
+			descParts = append(descParts, line)
 		}
 	}
+	description = strings.TrimSpace(strings.Join(descParts, "\n"))
 	return
 }
 
@@ -121,29 +136,31 @@ func NormalizeTaskKind(raw string) string {
 	return ""
 }
 
-func extractFieldValue(lower, original string, markers ...string) string {
+// extractFieldValue reads a "label: value" line only when label sits at the
+// start of the line. Matching mid-line turned prose like "修改文件：a.cpp" into
+// the Files list and cut multi-line descriptions short.
+func extractFieldValue(line string, markers ...string) string {
+	s := strings.TrimLeft(line, "*")
 	for _, marker := range markers {
 		lowerMarker := strings.ToLower(marker)
-		idx := strings.Index(lower, lowerMarker)
-		if idx < 0 {
+		if !strings.HasPrefix(strings.ToLower(s), lowerMarker) {
 			continue
 		}
-		// Find the colon after the marker in the original string
-		afterMarker := idx + len(lowerMarker)
-		if afterMarker >= len(original) {
+		rest := strings.TrimLeft(s[len(marker):], "*")
+		i := 0
+		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t') {
+			i++
+		}
+		var value string
+		switch {
+		case i < len(rest) && rest[i] == ':':
+			value = rest[i+1:]
+		case i+len("：") <= len(rest) && rest[i:i+len("：")] == "：":
+			value = rest[i+len("："):]
+		default:
 			continue
 		}
-		rest := original[afterMarker:]
-		colonIdx := strings.IndexAny(rest, ":：")
-		if colonIdx >= 0 && colonIdx < 5 {
-			value := strings.TrimSpace(rest[colonIdx+len(":"):])
-			if strings.HasPrefix(rest[colonIdx:], "：") {
-				value = strings.TrimSpace(rest[colonIdx+len("："):])
-			}
-			// Strip trailing bold markers
-			value = strings.TrimRight(value, "*")
-			return value
-		}
+		return strings.TrimSpace(strings.TrimRight(value, "*"))
 	}
 	return ""
 }
