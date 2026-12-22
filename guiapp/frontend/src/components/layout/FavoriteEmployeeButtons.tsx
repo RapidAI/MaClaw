@@ -846,11 +846,17 @@ function formatPolicy(policy: string, text: { infoPolicyPublic: string; infoPoli
     }
 }
 
+const registeredAtDateFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+});
+
 function formatRegisteredAt(isoStr: string): string {
     try {
         const d = new Date(isoStr);
         if (isNaN(d.getTime())) return isoStr;
-        return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+        return registeredAtDateFormatter.format(d);
     } catch {
         return isoStr;
     }

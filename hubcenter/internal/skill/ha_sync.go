@@ -395,11 +395,15 @@ func (s *SkillStore) LoadSnapshot(snap *Snapshot) error {
 	_ = os.RemoveAll(filepath.Join(s.dir, "suite-versions"))
 	nextSkills := make(map[string]*HubSkillFull, len(snap.Skills))
 	for _, item := range snap.Skills {
+		skillPath, err := s.skillFilePath(item.ID)
+		if err != nil {
+			return fmt.Errorf("invalid skill id %s: %w", item.ID, err)
+		}
 		data, err := json.MarshalIndent(item, "", "  ")
 		if err != nil {
 			return fmt.Errorf("marshal skill %s: %w", item.ID, err)
 		}
-		if err := os.WriteFile(filepath.Join(s.dir, item.ID+".json"), data, 0o644); err != nil {
+		if err := os.WriteFile(skillPath, data, 0o644); err != nil {
 			return fmt.Errorf("write skill %s: %w", item.ID, err)
 		}
 		cp := item
@@ -407,7 +411,7 @@ func (s *SkillStore) LoadSnapshot(snap *Snapshot) error {
 	}
 	nextSuites := make(map[string]*SkillSuiteFull, len(snap.Suites))
 	for _, item := range snap.Suites {
-		if strings.TrimSpace(item.ID) == "" {
+		if !validSuiteID(strings.TrimSpace(item.ID)) {
 			continue
 		}
 		data, err := json.MarshalIndent(item, "", "  ")
@@ -421,7 +425,7 @@ func (s *SkillStore) LoadSnapshot(snap *Snapshot) error {
 		nextSuites[item.ID] = &cp
 	}
 	for _, revision := range snap.SuiteVersions {
-		if revision.ID == "" || revision.Version == "" {
+		if !validSuiteID(revision.ID) || revision.Version == "" {
 			continue
 		}
 		if err := s.persistSuiteVersion(revision); err != nil {
@@ -435,13 +439,17 @@ func (s *SkillStore) LoadSnapshot(snap *Snapshot) error {
 	}
 	sort.Strings(ratingIDs)
 	for _, id := range ratingIDs {
+		skillPath, err := s.skillFilePath(id)
+		if err != nil {
+			return fmt.Errorf("invalid ratings skill id %s: %w", id, err)
+		}
 		items := append([]SkillRating(nil), snap.Ratings[id]...)
 		if len(items) > 0 {
 			data, err := json.MarshalIndent(items, "", "  ")
 			if err != nil {
 				return fmt.Errorf("marshal ratings %s: %w", id, err)
 			}
-			if err := os.WriteFile(filepath.Join(s.dir, id+"_ratings.json"), data, 0o644); err != nil {
+			if err := os.WriteFile(strings.TrimSuffix(skillPath, ".json")+"_ratings.json", data, 0o644); err != nil {
 				return fmt.Errorf("write ratings %s: %w", id, err)
 			}
 		}
@@ -463,22 +471,27 @@ func (s *SkillStore) applyDeltaSnapshot(snap *Snapshot) error {
 		return fmt.Errorf("create skill dir: %w", err)
 	}
 	for _, item := range snap.Skills {
+		skillPath, err := s.skillFilePath(item.ID)
+		if err != nil {
+			return fmt.Errorf("invalid skill id %s: %w", item.ID, err)
+		}
 		data, err := json.MarshalIndent(item, "", "  ")
 		if err != nil {
 			return fmt.Errorf("marshal skill %s: %w", item.ID, err)
 		}
-		if err := os.WriteFile(filepath.Join(s.dir, item.ID+".json"), data, 0o644); err != nil {
+		if err := os.WriteFile(skillPath, data, 0o644); err != nil {
 			return fmt.Errorf("write skill %s: %w", item.ID, err)
 		}
 	}
 	for _, id := range snap.DeletedSkills {
-		if strings.TrimSpace(id) == "" {
+		skillPath, err := s.skillFilePath(id)
+		if err != nil {
 			continue
 		}
-		_ = os.Remove(filepath.Join(s.dir, id+".json"))
+		_ = os.Remove(skillPath)
 	}
 	for _, item := range snap.Suites {
-		if strings.TrimSpace(item.ID) == "" {
+		if !validSuiteID(strings.TrimSpace(item.ID)) {
 			continue
 		}
 		data, err := json.MarshalIndent(item, "", "  ")
@@ -490,13 +503,13 @@ func (s *SkillStore) applyDeltaSnapshot(snap *Snapshot) error {
 		}
 	}
 	for _, id := range snap.DeletedSuites {
-		if strings.TrimSpace(id) == "" {
+		if !validSuiteID(strings.TrimSpace(id)) {
 			continue
 		}
 		_ = os.Remove(filepath.Join(s.dir, "suite-"+id+".json"))
 	}
 	for _, revision := range snap.SuiteVersions {
-		if revision.ID == "" || revision.Version == "" {
+		if !validSuiteID(revision.ID) || revision.Version == "" {
 			continue
 		}
 		if err := s.persistSuiteVersion(revision); err != nil {
@@ -505,13 +518,17 @@ func (s *SkillStore) applyDeltaSnapshot(snap *Snapshot) error {
 	}
 	for _, key := range snap.DeletedSuiteVersions {
 		parts := strings.SplitN(key, "\x1f", 2)
-		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		if len(parts) != 2 || !validSuiteID(parts[0]) || parts[1] == "" {
 			continue
 		}
 		_ = os.Remove(filepath.Join(s.dir, "suite-versions", parts[0], suiteVersionKey(parts[1])+".json"))
 	}
 	for id, items := range snap.Ratings {
-		path := filepath.Join(s.dir, id+"_ratings.json")
+		skillPath, err := s.skillFilePath(id)
+		if err != nil {
+			return fmt.Errorf("invalid ratings skill id %s: %w", id, err)
+		}
+		path := strings.TrimSuffix(skillPath, ".json") + "_ratings.json"
 		if len(items) == 0 {
 			_ = os.Remove(path)
 			continue
@@ -525,10 +542,11 @@ func (s *SkillStore) applyDeltaSnapshot(snap *Snapshot) error {
 		}
 	}
 	for _, id := range snap.DeletedRatings {
-		if strings.TrimSpace(id) == "" {
+		skillPath, err := s.skillFilePath(id)
+		if err != nil {
 			continue
 		}
-		_ = os.Remove(filepath.Join(s.dir, id+"_ratings.json"))
+		_ = os.Remove(strings.TrimSuffix(skillPath, ".json") + "_ratings.json")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

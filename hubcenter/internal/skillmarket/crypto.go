@@ -96,6 +96,9 @@ func ParsePublicKeyPEM(pemData []byte) (*rsa.PublicKey, error) {
 // EncryptForDownload 为指定用户加密 Skill zip 包。
 // 流程: 生成 salt → PBKDF2 派生 AES key → AES-GCM 加密 zip → RSA-OAEP 加密 salt。
 func EncryptForDownload(zipData []byte, userID string, rsaPrivKey *rsa.PrivateKey) (*EncryptedPackage, error) {
+	if rsaPrivKey == nil {
+		return nil, fmt.Errorf("RSA private key is nil")
+	}
 	// 生成随机 salt
 	salt := make([]byte, 32)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
@@ -137,6 +140,12 @@ func EncryptForDownload(zipData []byte, userID string, rsaPrivKey *rsa.PrivateKe
 // DecryptDownload 客户端解密下载包。
 // 使用 RSA 私钥解密 salt，然后 PBKDF2 派生 AES key，最后 AES-GCM 解密 zip。
 func DecryptDownload(pkg *EncryptedPackage, userID string, rsaPrivKey *rsa.PrivateKey) ([]byte, error) {
+	if pkg == nil {
+		return nil, fmt.Errorf("encrypted package is nil")
+	}
+	if rsaPrivKey == nil {
+		return nil, fmt.Errorf("RSA private key is nil")
+	}
 	// RSA-OAEP 解密 salt
 	salt, err := rsa.DecryptOAEP(sha256.New(), rand.Reader, rsaPrivKey, pkg.EncryptedSalt, nil)
 	if err != nil {

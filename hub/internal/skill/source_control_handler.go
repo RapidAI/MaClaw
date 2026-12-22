@@ -2,9 +2,12 @@ package skill
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 )
+
+const maxSourceControlBodyBytes = 64 << 10
 
 type TenantAccessResolver func(r *http.Request) (tenantID string, global bool)
 
@@ -43,10 +46,35 @@ func handleAvailableSources() http.HandlerFunc {
 	}
 }
 
+func ensureSourceControlService(w http.ResponseWriter, svc *SourceControlService) bool {
+	if svc == nil {
+		writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "skill source control service is unavailable")
+		return false
+	}
+	return true
+}
+
+func decodeSourceControlConfig(w http.ResponseWriter, r *http.Request, cfg *SourceControlConfig) bool {
+	limited := http.MaxBytesReader(w, r.Body, maxSourceControlBodyBytes)
+	if err := json.NewDecoder(limited).Decode(cfg); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "Request body too large")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid request body")
+		return false
+	}
+	return true
+}
+
 func handleGetGlobal(svc *SourceControlService, access TenantAccessResolver) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, global := resolveTenantAccess(r, access); !global {
 			writeError(w, http.StatusForbidden, "FORBIDDEN", "global skill source config requires global admin")
+			return
+		}
+		if !ensureSourceControlService(w, svc) {
 			return
 		}
 		cfg, err := svc.GetGlobal(r.Context())
@@ -64,9 +92,11 @@ func handleSetGlobal(svc *SourceControlService, access TenantAccessResolver) htt
 			writeError(w, http.StatusForbidden, "FORBIDDEN", "global skill source config requires global admin")
 			return
 		}
+		if !ensureSourceControlService(w, svc) {
+			return
+		}
 		var cfg SourceControlConfig
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid request body")
+		if !decodeSourceControlConfig(w, r, &cfg) {
 			return
 		}
 		if err := svc.SetGlobal(r.Context(), &cfg); err != nil {
@@ -85,6 +115,9 @@ func handleGetTenant(svc *SourceControlService, access TenantAccessResolver) htt
 		}
 		if id == "" {
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "tenant id is required")
+			return
+		}
+		if !ensureSourceControlService(w, svc) {
 			return
 		}
 		cfg, err := svc.GetTenant(r.Context(), id)
@@ -106,9 +139,11 @@ func handleSetTenant(svc *SourceControlService, access TenantAccessResolver) htt
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "tenant id is required")
 			return
 		}
+		if !ensureSourceControlService(w, svc) {
+			return
+		}
 		var cfg SourceControlConfig
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid request body")
+		if !decodeSourceControlConfig(w, r, &cfg) {
 			return
 		}
 		if err := svc.SetTenant(r.Context(), id, &cfg); err != nil {
@@ -129,6 +164,9 @@ func handleDeleteTenant(svc *SourceControlService, access TenantAccessResolver) 
 			writeError(w, http.StatusBadRequest, "INVALID_INPUT", "tenant id is required")
 			return
 		}
+		if !ensureSourceControlService(w, svc) {
+			return
+		}
 		if err := svc.DeleteTenant(r.Context(), id); err != nil {
 			writeError(w, http.StatusInternalServerError, "DELETE_FAILED", err.Error())
 			return
@@ -141,6 +179,9 @@ func handleGetTenantUser(svc *SourceControlService, access TenantAccessResolver)
 	return func(w http.ResponseWriter, r *http.Request) {
 		tenantID, userID, ok := tenantUserIDsFromPathOrAccess(w, r, access)
 		if !ok {
+			return
+		}
+		if !ensureSourceControlService(w, svc) {
 			return
 		}
 		cfg, err := svc.GetTenantUser(r.Context(), tenantID, userID)
@@ -158,9 +199,11 @@ func handleSetTenantUser(svc *SourceControlService, access TenantAccessResolver)
 		if !ok {
 			return
 		}
+		if !ensureSourceControlService(w, svc) {
+			return
+		}
 		var cfg SourceControlConfig
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid request body")
+		if !decodeSourceControlConfig(w, r, &cfg) {
 			return
 		}
 		if err := svc.SetTenantUser(r.Context(), tenantID, userID, &cfg); err != nil {
@@ -177,6 +220,9 @@ func handleDeleteTenantUser(svc *SourceControlService, access TenantAccessResolv
 		if !ok {
 			return
 		}
+		if !ensureSourceControlService(w, svc) {
+			return
+		}
 		if err := svc.DeleteTenantUser(r.Context(), tenantID, userID); err != nil {
 			writeError(w, http.StatusInternalServerError, "DELETE_FAILED", err.Error())
 			return
@@ -189,6 +235,9 @@ func handleResolveTenantUser(svc *SourceControlService, access TenantAccessResol
 	return func(w http.ResponseWriter, r *http.Request) {
 		tenantID, userID, ok := tenantUserIDsFromPathOrAccess(w, r, access)
 		if !ok {
+			return
+		}
+		if !ensureSourceControlService(w, svc) {
 			return
 		}
 		resolved := svc.ResolveForUser(r.Context(), userID, tenantID)

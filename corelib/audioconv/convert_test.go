@@ -184,15 +184,10 @@ func TestToWAVRejectsZeroSampleRateWAV(t *testing.T) {
 	}
 }
 
-func TestToWAVRejectsM4AAndAACWithoutFFmpegFallback(t *testing.T) {
-	for _, format := range []string{FormatM4A, FormatAAC} {
-		_, err := ToWAV([]byte("compressed"), format)
-		if err == nil || !IsNativeDecodeUnsupported(err) {
-			t.Fatalf("ToWAV(%s) err = %v", format, err)
-		}
-		if got := NativeDecodeUnsupportedFormat(err); got != format {
-			t.Fatalf("ToWAV(%s) format label = %q", format, got)
-		}
+func TestToWAVRejectsCorruptM4ANatively(t *testing.T) {
+	_, err := ToWAV([]byte("compressed"), FormatM4A)
+	if err == nil || !strings.Contains(err.Error(), "MP4") {
+		t.Fatalf("ToWAV(%s) err = %v", FormatM4A, err)
 	}
 }
 

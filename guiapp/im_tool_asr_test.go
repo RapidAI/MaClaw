@@ -78,7 +78,7 @@ func TestToolASRAcceptsPathAliasesWithoutApp(t *testing.T) {
 	}
 }
 
-func TestPrepareASRToolWAVM4AHint(t *testing.T) {
+func TestPrepareASRToolWAVInvalidM4AReportsNativeDecodeError(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "clip.m4a")
 	payload := []byte("\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00not-real-m4a")
@@ -89,9 +89,9 @@ func TestPrepareASRToolWAVM4AHint(t *testing.T) {
 	if wav != nil {
 		t.Fatalf("expected nil wav, got %d bytes", len(wav))
 	}
-	for _, needle := range []string{"ffmpeg", "16000", ".wav", audioconv.DirectASRFormats, `asr(path="`, "Whisper"} {
+	for _, needle := range []string{"format=m4a", "MP4", audioconv.DirectASRFormats} {
 		if !strings.Contains(msg, needle) {
-			t.Fatalf("hint missing %q: %s", needle, msg)
+			t.Fatalf("error missing %q: %s", needle, msg)
 		}
 	}
 }

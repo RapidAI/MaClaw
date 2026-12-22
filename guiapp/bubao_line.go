@@ -604,6 +604,18 @@ func bubaoLineByID(db *sql.DB, id string) (BubaoLine, bool, error) {
 	return line, true, nil
 }
 
+func bubaoLineProjectsEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func bubaoLineSave(db *sql.DB, line BubaoLine) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -619,40 +631,109 @@ func bubaoLineSave(db *sql.DB, line BubaoLine) error {
 		line.ID, line.Name, line.Goal, line.Brief, line.BriefRev, line.Status, line.CreatedAt, line.UpdatedAt); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM bubao_line_projects WHERE line_id=?`, line.ID); err != nil {
+
+	var existingProjects []string
+	projRows, err := tx.Query(`SELECT project FROM bubao_line_projects WHERE line_id=? ORDER BY position`, line.ID)
+	if err != nil {
 		return err
 	}
-	if len(line.Projects) > 0 {
-		projStmt, err := tx.Prepare(`INSERT INTO bubao_line_projects(line_id, position, project) VALUES(?,?,?)`)
-		if err != nil {
+	for projRows.Next() {
+		var proj string
+		if err := projRows.Scan(&proj); err != nil {
+			_ = projRows.Close()
 			return err
 		}
-		defer projStmt.Close()
-		for pos, proj := range line.Projects {
-			if strings.TrimSpace(proj) == "" {
-				continue
-			}
-			if _, err := projStmt.Exec(line.ID, pos, proj); err != nil {
+		existingProjects = append(existingProjects, proj)
+	}
+	if err := projRows.Err(); err != nil {
+		_ = projRows.Close()
+		return err
+	}
+	if err := projRows.Close(); err != nil {
+		return err
+	}
+
+	var wantProjects []string
+	for _, proj := range line.Projects {
+		if strings.TrimSpace(proj) == "" {
+			continue
+		}
+		wantProjects = append(wantProjects, proj)
+	}
+	if !bubaoLineProjectsEqual(existingProjects, wantProjects) {
+		if len(existingProjects) > 0 {
+			if _, err := tx.Exec(`DELETE FROM bubao_line_projects WHERE line_id=?`, line.ID); err != nil {
 				return err
 			}
 		}
+		if len(wantProjects) > 0 {
+			projStmt, err := tx.Prepare(`INSERT INTO bubao_line_projects(line_id, position, project) VALUES(?,?,?)`)
+			if err != nil {
+				return err
+			}
+			defer projStmt.Close()
+			for pos, proj := range wantProjects {
+				if _, err := projStmt.Exec(line.ID, pos, proj); err != nil {
+					return err
+				}
+			}
+		}
 	}
-	if _, err := tx.Exec(`DELETE FROM bubao_line_manual_fields WHERE line_id=?`, line.ID); err != nil {
+
+	existingFields := make(map[string]struct{})
+	fieldRows, err := tx.Query(`SELECT field_name FROM bubao_line_manual_fields WHERE line_id=?`, line.ID)
+	if err != nil {
 		return err
 	}
-	if len(line.ManualFields) > 0 {
-		fieldStmt, err := tx.Prepare(`INSERT OR IGNORE INTO bubao_line_manual_fields(line_id, field_name) VALUES(?,?)`)
-		if err != nil {
+	for fieldRows.Next() {
+		var field string
+		if err := fieldRows.Scan(&field); err != nil {
+			_ = fieldRows.Close()
 			return err
 		}
-		defer fieldStmt.Close()
-		for _, field := range line.ManualFields {
-			field = strings.TrimSpace(field)
-			if field == "" {
-				continue
+		existingFields[field] = struct{}{}
+	}
+	if err := fieldRows.Err(); err != nil {
+		_ = fieldRows.Close()
+		return err
+	}
+	if err := fieldRows.Close(); err != nil {
+		return err
+	}
+
+	wantFields := make(map[string]struct{}, len(line.ManualFields))
+	for _, field := range line.ManualFields {
+		field = strings.TrimSpace(field)
+		if field == "" {
+			continue
+		}
+		wantFields[field] = struct{}{}
+	}
+	fieldsSame := len(existingFields) == len(wantFields)
+	if fieldsSame {
+		for field := range wantFields {
+			if _, ok := existingFields[field]; !ok {
+				fieldsSame = false
+				break
 			}
-			if _, err := fieldStmt.Exec(line.ID, field); err != nil {
+		}
+	}
+	if !fieldsSame {
+		if len(existingFields) > 0 {
+			if _, err := tx.Exec(`DELETE FROM bubao_line_manual_fields WHERE line_id=?`, line.ID); err != nil {
 				return err
+			}
+		}
+		if len(wantFields) > 0 {
+			fieldStmt, err := tx.Prepare(`INSERT OR IGNORE INTO bubao_line_manual_fields(line_id, field_name) VALUES(?,?)`)
+			if err != nil {
+				return err
+			}
+			defer fieldStmt.Close()
+			for field := range wantFields {
+				if _, err := fieldStmt.Exec(line.ID, field); err != nil {
+					return err
+				}
 			}
 		}
 	}

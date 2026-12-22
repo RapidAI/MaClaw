@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path"
 	"strconv"
@@ -183,8 +182,7 @@ func (h *SkillHandlers) PublishSuiteVersion(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var su skill.SkillSuiteFull
-	if err := json.NewDecoder(io.LimitReader(r.Body, maxSkillPublishJSONBytes+1)).Decode(&su); err != nil {
-		skillError(w, http.StatusBadRequest, "invalid suite: "+err.Error())
+	if !decodeSkillJSON(w, r, &su, maxSkillPublishJSONBytes) {
 		return
 	}
 	su.ID = id
@@ -276,8 +274,7 @@ func (h *SkillHandlers) RollbackSuite(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Version string `json:"version"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
-		skillError(w, http.StatusBadRequest, "invalid request")
+	if !decodeSkillJSON(w, r, &req, 64<<10) {
 		return
 	}
 	result, err := h.store.RollbackSuite(id, req.Version)
@@ -584,7 +581,10 @@ func (h *SkillHandlers) SetSuiteVisibility(w http.ResponseWriter, r *http.Reques
 		Visible *bool  `json:"visible"`
 		Status  string `json:"status"`
 	}
-	if !decodeSkillJSON(w, r, &req, 16<<10) || req.Visible == nil {
+	if !decodeSkillJSON(w, r, &req, 16<<10) {
+		return
+	}
+	if req.Visible == nil {
 		skillError(w, http.StatusBadRequest, "visible is required")
 		return
 	}

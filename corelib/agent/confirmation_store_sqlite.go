@@ -138,45 +138,163 @@ func confirmationLegacyPending(path string) bool {
 	})
 }
 
+type confirmationRow struct {
+	id                  string
+	originalText        string
+	resumeText          string
+	summary             string
+	taskType            string
+	status              string
+	createdAt           string
+	updatedAt           string
+	lastProjectPath     string
+	enhancedSummary     string
+	enhancedInstruction string
+}
+
+func confirmationStringsEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func writeConfirmations(db *sql.DB, items map[string]*PendingConfirmation, mark bool) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM confirmation_lists`); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM confirmations`); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	itemStmt, err := tx.Prepare(`INSERT INTO confirmations(
-		user_id, id, original_text, resume_text, summary, task_type, status, created_at, updated_at,
-		last_project_path, enhanced_summary, enhanced_instruction) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+
+	existing := make(map[string]confirmationRow)
+	rows, err := tx.Query(`SELECT user_id, id, original_text, resume_text, summary, task_type, status, created_at, updated_at,
+		last_project_path, enhanced_summary, enhanced_instruction FROM confirmations`)
 	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	defer itemStmt.Close()
-	listStmt, err := tx.Prepare(`INSERT INTO confirmation_lists(user_id, kind, position, value) VALUES(?,?,?,?)`)
+	for rows.Next() {
+		var userID string
+		var row confirmationRow
+		if err := rows.Scan(
+			&userID, &row.id, &row.originalText, &row.resumeText, &row.summary, &row.taskType, &row.status,
+			&row.createdAt, &row.updatedAt, &row.lastProjectPath, &row.enhancedSummary, &row.enhancedInstruction,
+		); err != nil {
+			_ = rows.Close()
+			_ = tx.Rollback()
+			return err
+		}
+		existing[userID] = row
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		_ = tx.Rollback()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+
+	existingLists := make(map[string]map[string][]string)
+	listRows, err := tx.Query(`SELECT user_id, kind, value FROM confirmation_lists ORDER BY user_id, kind, position`)
 	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	defer listStmt.Close()
+	for listRows.Next() {
+		var userID, kind, value string
+		if err := listRows.Scan(&userID, &kind, &value); err != nil {
+			_ = listRows.Close()
+			_ = tx.Rollback()
+			return err
+		}
+		byKind := existingLists[userID]
+		if byKind == nil {
+			byKind = make(map[string][]string)
+			existingLists[userID] = byKind
+		}
+		byKind[kind] = append(byKind[kind], value)
+	}
+	if err := listRows.Err(); err != nil {
+		_ = listRows.Close()
+		_ = tx.Rollback()
+		return err
+	}
+	if err := listRows.Close(); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+
+	kept := make(map[string]struct{}, len(items))
+	var itemStmt *sql.Stmt
+	var listDelKindStmt *sql.Stmt
+	var listStmt *sql.Stmt
+	defer func() {
+		if itemStmt != nil {
+			_ = itemStmt.Close()
+		}
+		if listDelKindStmt != nil {
+			_ = listDelKindStmt.Close()
+		}
+		if listStmt != nil {
+			_ = listStmt.Close()
+		}
+	}()
+
 	for userID, item := range items {
 		if item == nil || strings.TrimSpace(userID) == "" {
 			continue
 		}
-		if _, err := itemStmt.Exec(
-			userID, item.ID, item.OriginalText, item.ResumeText, item.Summary, item.TaskType, item.Status.String(),
-			formatConfirmationTime(item.CreatedAt), formatConfirmationTime(item.UpdatedAt), item.LastProjectPath,
-			item.EnhancedSummary, item.EnhancedInstruction,
-		); err != nil {
-			_ = tx.Rollback()
-			return err
+		kept[userID] = struct{}{}
+		want := confirmationRow{
+			id:                  item.ID,
+			originalText:        item.OriginalText,
+			resumeText:          item.ResumeText,
+			summary:             item.Summary,
+			taskType:            item.TaskType,
+			status:              item.Status.String(),
+			createdAt:           formatConfirmationTime(item.CreatedAt),
+			updatedAt:           formatConfirmationTime(item.UpdatedAt),
+			lastProjectPath:     item.LastProjectPath,
+			enhancedSummary:     item.EnhancedSummary,
+			enhancedInstruction: item.EnhancedInstruction,
 		}
+		if prev, ok := existing[userID]; !ok || prev != want {
+			if itemStmt == nil {
+				itemStmt, err = tx.Prepare(`INSERT INTO confirmations(
+					user_id, id, original_text, resume_text, summary, task_type, status, created_at, updated_at,
+					last_project_path, enhanced_summary, enhanced_instruction) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+					ON CONFLICT(user_id) DO UPDATE SET
+						id = excluded.id,
+						original_text = excluded.original_text,
+						resume_text = excluded.resume_text,
+						summary = excluded.summary,
+						task_type = excluded.task_type,
+						status = excluded.status,
+						created_at = excluded.created_at,
+						updated_at = excluded.updated_at,
+						last_project_path = excluded.last_project_path,
+						enhanced_summary = excluded.enhanced_summary,
+						enhanced_instruction = excluded.enhanced_instruction`)
+				if err != nil {
+					_ = tx.Rollback()
+					return err
+				}
+			}
+			if _, err := itemStmt.Exec(
+				userID, want.id, want.originalText, want.resumeText, want.summary, want.taskType, want.status,
+				want.createdAt, want.updatedAt, want.lastProjectPath, want.enhancedSummary, want.enhancedInstruction,
+			); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+
 		lists := []struct {
 			kind   string
 			values []string
@@ -186,8 +304,32 @@ func writeConfirmations(db *sql.DB, items map[string]*PendingConfirmation, mark 
 			{"risk_flags", item.RiskFlags},
 			{"revision_hints", item.RevisionHints},
 		}
+		prevByKind := existingLists[userID]
 		for _, list := range lists {
+			if confirmationStringsEqual(prevByKind[list.kind], list.values) {
+				continue
+			}
+			if len(prevByKind[list.kind]) > 0 {
+				if listDelKindStmt == nil {
+					listDelKindStmt, err = tx.Prepare(`DELETE FROM confirmation_lists WHERE user_id = ? AND kind = ?`)
+					if err != nil {
+						_ = tx.Rollback()
+						return err
+					}
+				}
+				if _, err := listDelKindStmt.Exec(userID, list.kind); err != nil {
+					_ = tx.Rollback()
+					return err
+				}
+			}
 			for i, value := range list.values {
+				if listStmt == nil {
+					listStmt, err = tx.Prepare(`INSERT INTO confirmation_lists(user_id, kind, position, value) VALUES(?,?,?,?)`)
+					if err != nil {
+						_ = tx.Rollback()
+						return err
+					}
+				}
 				if _, err := listStmt.Exec(userID, list.kind, i, value); err != nil {
 					_ = tx.Rollback()
 					return err
@@ -195,6 +337,50 @@ func writeConfirmations(db *sql.DB, items map[string]*PendingConfirmation, mark 
 			}
 		}
 	}
+
+	var deleteUserListsStmt *sql.Stmt
+	var deleteUserStmt *sql.Stmt
+	defer func() {
+		if deleteUserListsStmt != nil {
+			_ = deleteUserListsStmt.Close()
+		}
+		if deleteUserStmt != nil {
+			_ = deleteUserStmt.Close()
+		}
+	}()
+	for userID := range existingLists {
+		if _, ok := kept[userID]; ok {
+			continue
+		}
+		if deleteUserListsStmt == nil {
+			deleteUserListsStmt, err = tx.Prepare(`DELETE FROM confirmation_lists WHERE user_id = ?`)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		if _, err := deleteUserListsStmt.Exec(userID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	for userID := range existing {
+		if _, ok := kept[userID]; ok {
+			continue
+		}
+		if deleteUserStmt == nil {
+			deleteUserStmt, err = tx.Prepare(`DELETE FROM confirmations WHERE user_id = ?`)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		if _, err := deleteUserStmt.Exec(userID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+
 	if mark {
 		if _, err := tx.Exec(`INSERT INTO confirmation_meta(key, value) VALUES('legacy_import','1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
 			_ = tx.Rollback()

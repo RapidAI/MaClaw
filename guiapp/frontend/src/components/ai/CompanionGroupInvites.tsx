@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import { localizeText } from "./aiAssistantI18n";
 import type { AdminNotification } from "./useNotifications";
 
@@ -33,7 +34,7 @@ const emptyStore: InviteStore = { invites: [], busyId: "", error: null, listErro
 let store: InviteStore = emptyStore;
 const listeners = new Set<() => void>();
 let pollers = 0;
-let pollTimer = 0;
+let stopPollTimer: (() => void) | null = null;
 let focusBound = false;
 let epoch = 0;
 let flight = 0;
@@ -207,36 +208,23 @@ function onWindowFocus() {
     requestFocusRefresh();
 }
 
-function onVisibilityChange() {
-    if (typeof document !== "undefined" && !document.hidden) requestFocusRefresh();
-}
-
 function startPolling() {
-    if (!pollTimer) {
-        pollTimer = window.setInterval(() => {
-            if (typeof document !== "undefined" && document.hidden) return;
-            void refreshInvites();
-        }, 30_000);
+    if (!stopPollTimer) {
+        stopPollTimer = startVisibleInterval(requestFocusRefresh, 30_000);
     }
     if (!focusBound) {
         window.addEventListener("focus", onWindowFocus);
-        if (typeof document !== "undefined") {
-            document.addEventListener("visibilitychange", onVisibilityChange);
-        }
         focusBound = true;
     }
 }
 
 function stopPolling() {
-    if (pollTimer) {
-        window.clearInterval(pollTimer);
-        pollTimer = 0;
+    if (stopPollTimer) {
+        stopPollTimer();
+        stopPollTimer = null;
     }
     if (focusBound) {
         window.removeEventListener("focus", onWindowFocus);
-        if (typeof document !== "undefined") {
-            document.removeEventListener("visibilitychange", onVisibilityChange);
-        }
         focusBound = false;
     }
 }

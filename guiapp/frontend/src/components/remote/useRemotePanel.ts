@@ -1,5 +1,6 @@
 import { EventsOff, EventsOn } from '../../../wailsjs/runtime';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 import { ActivateRemote, CheckToolsStatus, ClearRemoteActivation, GetLastRemoteSmokeReport, GetRemoteActivationStatus, GetRemoteConnectionStatus, GetRemotePTYProbe, GetRemoteToolLaunchProbe, GetRemoteToolReadiness, InstallToolOnDemand, InterruptRemoteSession as InterruptRemoteSessionAPI, KillRemoteSession as KillRemoteSessionAPI, ListRemoteSessionSummaries, ListRemoteToolMetadata, ListValidProviders, LoadConfig, PatchConfigFields, ProbeRemoteHub, ReconnectRemoteHub, RunRemoteToolSmoke, SendRemoteSessionInput, StartBrowserSession, VerifyRemoteActivation } from '../../../wailsjs/go/main/App';
 import { corelib, main } from '../../../wailsjs/go/models';
 import {
@@ -741,12 +742,9 @@ const saveRemoteConfigField = async (patch: Partial<corelib.AppConfig>) => {
     // (real-time updates are driven by the event listener below)
     useEffect(() => {
         if (navTab !== "settings" && navTab !== "remote") return;
-        const timer = setInterval(() => {
+        return startVisibleInterval(() => {
             refreshRemotePanel();
         }, 10000);
-        return () => {
-            clearInterval(timer);
-        };
     }, [navTab]);
 
     // Listen for real-time session change events from the Go backend.

@@ -100,6 +100,8 @@ function formatSharePercent(value: number): string {
     return rounded === 0 ? "<0.1" : String(rounded);
 }
 
+const MEMORY_RING_DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 function formatMemoryDate(iso: string | undefined, lang: string): string {
     const value = String(iso || "").trim();
     if (!value) return "";
@@ -107,13 +109,19 @@ function formatMemoryDate(iso: string | undefined, lang: string): string {
         const date = new Date(value);
         if (Number.isNaN(date.getTime())) return "";
         // Minute precision is all a composition card needs; seconds are noise.
-        return date.toLocaleString(intlLocale(lang), {
-            year: "numeric",
-            month: "numeric",
-            day: "numeric",
-            hour: "2-digit",
-            minute: "2-digit",
-        });
+        const locale = intlLocale(lang);
+        let formatter = MEMORY_RING_DATE_FORMATTERS.get(locale);
+        if (!formatter) {
+            formatter = new Intl.DateTimeFormat(locale, {
+                year: "numeric",
+                month: "numeric",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+            });
+            MEMORY_RING_DATE_FORMATTERS.set(locale, formatter);
+        }
+        return formatter.format(date);
     } catch {
         return "";
     }

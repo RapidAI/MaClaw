@@ -427,6 +427,14 @@ const markdownComponents = {
 // Date formatting helper
 // ---------------------------------------------------------------------------
 
+const notificationDetailEnDateFormatter = new Intl.DateTimeFormat("en", {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 function formatDate(isoString: string, lang?: string): string {
   const date = new Date(isoString);
   if (isNaN(date.getTime())) return isoString;
@@ -435,13 +443,7 @@ function formatDate(isoString: string, lang?: string): string {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")} ${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
   }
 
-  return date.toLocaleDateString("en", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return notificationDetailEnDateFormatter.format(date);
 }
 
 export default NotificationDetail;

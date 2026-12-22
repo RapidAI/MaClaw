@@ -59,6 +59,20 @@ import { tailText } from '../../i18n/mnTail'
 
 export { parseWailsJSON, mapLansengerGroupsForSurveyBind } from './utilitiesParse';
 
+const utilitiesDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
+
+function formatUtilitiesDateTime(raw: string): string {
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? String(d) : utilitiesDateTimeFormatter.format(d);
+}
+
 type View = 'home' | 'survey-list' | 'survey-edit' | 'survey-results' | 'virtual-repository' | 'browser-extension' | 'hub-deploy' | 'bot-node' | 'mcp-server' | 'desktop-env' | 'github-repo-maint';
 
 type HubDeployRow = {
@@ -3926,7 +3940,7 @@ export const UtilitiesPage = ({
                                             </span>
                                         ) : null;
                                     })()}
-                                    {s.updated_at ? ` · ${new Date(s.updated_at).toLocaleString()}` : ''}
+                                    {s.updated_at ? ` · ${formatUtilitiesDateTime(s.updated_at)}` : ''}
                                 </span>
                             </button>
                             <div className="utilities-list-row__actions">
@@ -3975,7 +3989,7 @@ export const UtilitiesPage = ({
                         <div className="utilities-results-header__meta">
                             <span className={surveyStatusBadgeClass(selected?.status || '')}>{statusLabel}</span>
                             <span>{selected?.short_code || '—'}</span>
-                            {deadline ? <span>{t.deadline}: {new Date(deadline).toLocaleString()}</span> : null}
+                            {deadline ? <span>{t.deadline}: {formatUtilitiesDateTime(deadline)}</span> : null}
                         </div>
                     </div>
                     <div className="utilities-results-header__actions utilities-no-print">
@@ -4112,7 +4126,7 @@ export const UtilitiesPage = ({
                                                             <span className="utilities-text-answer-list__who">{row.respondent}</span>
                                                             <span className="utilities-text-answer-list__body">{row.text}</span>
                                                             {row.submittedAt && (
-                                                                <span className="utilities-meta">{new Date(row.submittedAt).toLocaleString()}</span>
+                                                                <span className="utilities-meta">{formatUtilitiesDateTime(row.submittedAt)}</span>
                                                             )}
                                                         </li>
                                                     ))}
@@ -4207,7 +4221,7 @@ export const UtilitiesPage = ({
                                 <div key={r.id || i} className="utilities-response-card">
                                     <div className="utilities-response-card__meta">
                                         <strong>{displayName}</strong>
-                                        <span>{r.submitted_at ? new Date(r.submitted_at).toLocaleString() : '—'}</span>
+                                        <span>{r.submitted_at ? formatUtilitiesDateTime(r.submitted_at) : '—'}</span>
                                         {r.group_id ? <span>{r.group_id}</span> : null}
                                     </div>
                                     <ul className="utilities-response-card__answers">
@@ -4316,7 +4330,7 @@ export const UtilitiesPage = ({
                     {selected.short_code} · <span className={surveyStatusBadgeClass(selected.status)}>{surveyStatusLabel(selected.status, (lang || (isZh ? "zh-Hans" : "en")))}</span>
                     {selected.settings?.anonymous ? (tailText(lang ?? "", ' · anonymous', ' · 匿名')) : ''}
                     {selected.settings?.deadline
-                        ? ` · ${t.deadline} ${new Date(selected.settings.deadline).toLocaleString()}`
+                        ? ` · ${t.deadline} ${formatUtilitiesDateTime(selected.settings.deadline)}`
                         : ''}
                     {selected.settings?.target_count
                         ? ` · ${t.target} ${selected.settings.target_count}`

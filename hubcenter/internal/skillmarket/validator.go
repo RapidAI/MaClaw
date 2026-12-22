@@ -1,12 +1,14 @@
 package skillmarket
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -65,6 +67,9 @@ func ValidatePackage(sandboxDir string) (*ValidationResult, error) {
 	err = filepath.Walk(pkgRoot, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil || info.IsDir() {
 			return walkErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil
 		}
 		rel, _ := filepath.Rel(pkgRoot, path)
 		ext := strings.ToLower(filepath.Ext(path))
@@ -450,16 +455,22 @@ func yamlUnmarshalDefault(data []byte, v any) error {
 
 // ValidatePython 使用 py_compile 验证 Python 文件语法。
 // 如果 python3 不可用，跳过验证。
+const scriptValidateTimeout = 15 * time.Second
+
 func ValidatePython(path string) []ValidationError {
 	pythonBin := findPython()
 	if pythonBin == "" {
 		return nil // python 不可用，跳过
 	}
-	cmd := exec.Command(pythonBin, "-m", "py_compile", path)
+	ctx, cancel := context.WithTimeout(context.Background(), scriptValidateTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, pythonBin, "-m", "py_compile", path)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(output))
-		if msg == "" {
+		if ctx.Err() == context.DeadlineExceeded {
+			msg = "py_compile timed out"
+		} else if msg == "" {
 			msg = fmt.Sprintf("py_compile failed: %v", err)
 		}
 		return []ValidationError{{
@@ -477,11 +488,15 @@ func ValidateShell(path string) []ValidationError {
 	if err != nil {
 		return nil // bash 不可用，跳过
 	}
-	cmd := exec.Command(bashBin, "-n", path)
+	ctx, cancel := context.WithTimeout(context.Background(), scriptValidateTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bashBin, "-n", path)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(output))
-		if msg == "" {
+		if ctx.Err() == context.DeadlineExceeded {
+			msg = "bash -n timed out"
+		} else if msg == "" {
 			msg = fmt.Sprintf("bash -n failed: %v", err)
 		}
 		return []ValidationError{{

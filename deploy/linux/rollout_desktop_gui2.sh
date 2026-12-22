@@ -25,7 +25,7 @@
 #   REMOTE_HOST (required)  REMOTE_USER=root  REMOTE_PORT=22
 #   SSHPASS        optional; when set, sshpass -e is used. Never put it in a file.
 #   REMOTE_TMP=/tmp/maclaw_gui2_rollout  WORK_DIR=build/linux_rollout
-#   GO=go  GOTOOLCHAIN (e.g. go1.26.5 to match production)  GOPROXY=https://goproxy.cn,direct
+#   GO=go  GOTOOLCHAIN (e.g. go1.27.0 to match production)  GOPROXY=https://goproxy.cn,direct
 #   BUILD_NUMBER (default: ./build_number)  ONLY="desktopd hub maclawsrv" (subset to build/upload)
 #   DESKTOPD_ADVERTISE_HOST (default REMOTE_HOST; .env keeps an existing value)
 #   DESKTOPD_BASE_IMAGE / DESKTOPD_APT_MIRROR (empty = auto Tencent mirrors on Tencent Cloud)

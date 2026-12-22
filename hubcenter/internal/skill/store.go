@@ -226,6 +226,10 @@ func (s *SkillStore) persistSuiteVersion(suite SkillSuiteFull) error {
 
 // RollbackSuite restores a previously published complete Suite revision.
 func (s *SkillStore) RollbackSuite(id, version string) (*SkillSuiteFull, error) {
+	id = strings.TrimSpace(id)
+	if !validSuiteID(id) {
+		return nil, fmt.Errorf("invalid suite id: %s", id)
+	}
 	version = strings.TrimSpace(version)
 	if version == "" {
 		return nil, fmt.Errorf("version is required")
@@ -648,7 +652,7 @@ func (s *SkillStore) RebuildIndex() error {
 	}
 	skills := make(map[string]*HubSkillFull)
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || strings.HasSuffix(entry.Name(), "_ratings.json") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || strings.HasSuffix(entry.Name(), "_ratings.json") || strings.HasPrefix(entry.Name(), "suite-") {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
@@ -722,17 +726,23 @@ func (s *SkillStore) SetVisibility(id string, visible bool) error {
 		s.mu.Unlock()
 		return fmt.Errorf("skill not found: %s", id)
 	}
-	sk.Visible = visible
-	data, err := json.MarshalIndent(sk, "", "  ")
+	cp := *sk
+	cp.Visible = visible
+	data, err := json.MarshalIndent(&cp, "", "  ")
 	if err != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("marshal skill: %w", err)
 	}
-	path := filepath.Join(s.dir, id+".json")
+	path, err := s.skillFilePath(id)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("write skill file: %w", err)
 	}
+	s.skills[id] = &cp
 	s.rebuildIndexFromSkills()
 	s.mu.Unlock()
 
@@ -749,17 +759,23 @@ func (s *SkillStore) SetTrustLevel(id string, trustLevel string) error {
 		s.mu.Unlock()
 		return fmt.Errorf("skill not found: %s", id)
 	}
-	sk.TrustLevel = trustLevel
-	data, err := json.MarshalIndent(sk, "", "  ")
+	cp := *sk
+	cp.TrustLevel = trustLevel
+	data, err := json.MarshalIndent(&cp, "", "  ")
 	if err != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("marshal skill: %w", err)
 	}
-	path := filepath.Join(s.dir, id+".json")
+	path, err := s.skillFilePath(id)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("write skill file: %w", err)
 	}
+	s.skills[id] = &cp
 	s.rebuildIndexFromSkills()
 	s.mu.Unlock()
 
@@ -773,8 +789,13 @@ func (s *SkillStore) DeleteSkill(id string) error {
 		s.mu.Unlock()
 		return fmt.Errorf("skill not found: %s", id)
 	}
-	_ = os.Remove(filepath.Join(s.dir, id+".json"))
-	_ = os.Remove(filepath.Join(s.dir, id+"_ratings.json"))
+	skillPath, err := s.skillFilePath(id)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	_ = os.Remove(skillPath)
+	_ = os.Remove(strings.TrimSuffix(skillPath, ".json") + "_ratings.json")
 	delete(s.skills, id)
 	delete(s.ratings, id)
 	s.rebuildIndexFromSkills()
@@ -802,7 +823,13 @@ func (s *SkillStore) Rate(skillID, maclawID string, score int) error {
 		s.mu.Unlock()
 		return fmt.Errorf("skill not found: %s", skillID)
 	}
-	ratings := s.ratings[skillID]
+	skillPath, err := s.skillFilePath(skillID)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	ratings := append([]SkillRating(nil), s.ratings[skillID]...)
+	cp := *sk
 	found := false
 	oldScore := 0
 	for i, r := range ratings {
@@ -815,7 +842,7 @@ func (s *SkillStore) Rate(skillID, maclawID string, score int) error {
 		}
 	}
 	if found {
-		sk.RatingSum = sk.RatingSum - oldScore + score
+		cp.RatingSum = cp.RatingSum - oldScore + score
 	} else {
 		ratings = append(ratings, SkillRating{
 			SkillID:   skillID,
@@ -823,26 +850,32 @@ func (s *SkillStore) Rate(skillID, maclawID string, score int) error {
 			Score:     score,
 			CreatedAt: time.Now().Format(time.RFC3339),
 		})
-		sk.RatingSum += score
-		sk.RatingCount++
+		cp.RatingSum += score
+		cp.RatingCount++
 	}
-	if sk.RatingCount > 0 {
-		sk.AvgRating = float64(sk.RatingSum) / float64(sk.RatingCount)
+	if cp.RatingCount > 0 {
+		cp.AvgRating = float64(cp.RatingSum) / float64(cp.RatingCount)
 	}
-	s.ratings[skillID] = ratings
-	if err := s.saveRatings(skillID); err != nil {
+	ratingsData, err := json.MarshalIndent(ratings, "", "  ")
+	if err != nil {
 		s.mu.Unlock()
-		return err
+		return fmt.Errorf("marshal ratings: %w", err)
 	}
-	data, err := json.MarshalIndent(sk, "", "  ")
+	data, err := json.MarshalIndent(&cp, "", "  ")
 	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(s.dir, skillID+".json"), data, 0o644); err != nil {
+	if err := os.WriteFile(strings.TrimSuffix(skillPath, ".json")+"_ratings.json", ratingsData, 0o644); err != nil {
 		s.mu.Unlock()
 		return err
 	}
+	if err := os.WriteFile(skillPath, data, 0o644); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.ratings[skillID] = ratings
+	s.skills[skillID] = &cp
 	s.mu.Unlock()
 
 	s.emitSync(context.Background())
@@ -850,12 +883,16 @@ func (s *SkillStore) Rate(skillID, maclawID string, score int) error {
 }
 
 func (s *SkillStore) saveRatings(skillID string) error {
+	skillPath, err := s.skillFilePath(skillID)
+	if err != nil {
+		return err
+	}
 	ratings := s.ratings[skillID]
 	data, err := json.MarshalIndent(ratings, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal ratings: %w", err)
 	}
-	return os.WriteFile(filepath.Join(s.dir, skillID+"_ratings.json"), data, 0o644)
+	return os.WriteFile(strings.TrimSuffix(skillPath, ".json")+"_ratings.json", data, 0o644)
 }
 
 func (s *SkillStore) loadAllRatings() {
@@ -1283,17 +1320,24 @@ func (s *SkillStore) IncrementDownloadCount(id string) error {
 		s.mu.Unlock()
 		return fmt.Errorf("skill not found: %s", id)
 	}
-	sk.DownloadCount++
-	sk.Downloads = sk.DownloadCount
-	data, err := json.MarshalIndent(sk, "", "  ")
+	cp := *sk
+	cp.DownloadCount++
+	cp.Downloads = cp.DownloadCount
+	data, err := json.MarshalIndent(&cp, "", "  ")
 	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(s.dir, id+".json"), data, 0o644); err != nil {
+	path, err := s.skillFilePath(id)
+	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.skills[id] = &cp
 	s.rebuildIndexFromSkills()
 	s.mu.Unlock()
 
@@ -1303,21 +1347,28 @@ func (s *SkillStore) IncrementDownloadCount(id string) error {
 
 // IncrementSuiteDownloadCount records one download of a Suite distribution.
 func (s *SkillStore) IncrementSuiteDownloadCount(id string) error {
+	id = strings.TrimSpace(id)
+	if !validSuiteID(id) {
+		return fmt.Errorf("invalid suite id: %s", id)
+	}
 	s.mu.Lock()
 	su, ok := s.suites[id]
 	if !ok {
 		s.mu.Unlock()
 		return fmt.Errorf("suite not found: %s", id)
 	}
-	su.Downloads++
-	data, err := json.MarshalIndent(su, "", "  ")
+	cp := *su
+	cp.Downloads++
+	data, err := json.MarshalIndent(&cp, "", "  ")
 	if err == nil {
 		err = os.WriteFile(filepath.Join(s.dir, "suite-"+id+".json"), data, 0o644)
 	}
-	s.mu.Unlock()
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
+	s.suites[id] = &cp
+	s.mu.Unlock()
 	s.emitSync(context.Background())
 	return nil
 }
@@ -1333,17 +1384,24 @@ func (s *SkillStore) UpdateStatus(id, expectedStatus, newStatus string) error {
 		s.mu.Unlock()
 		return fmt.Errorf("concurrent conflict: expected status %s, got %s", expectedStatus, sk.Status)
 	}
-	sk.Status = newStatus
-	data, err := json.MarshalIndent(sk, "", "  ")
+	cp := *sk
+	cp.Status = newStatus
+	data, err := json.MarshalIndent(&cp, "", "  ")
 	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
-	s.rebuildIndexFromSkills()
-	if err := os.WriteFile(filepath.Join(s.dir, id+".json"), data, 0o644); err != nil {
+	path, err := s.skillFilePath(id)
+	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.skills[id] = &cp
+	s.rebuildIndexFromSkills()
 	s.mu.Unlock()
 
 	s.emitSync(context.Background())

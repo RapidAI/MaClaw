@@ -1,5 +1,6 @@
 ﻿import { useEffect, useState } from 'react';
 import { SkydiveDiagnostics } from '../../../wailsjs/go/main/App';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 
 // Read-only diagnostic view (A7): polls App.SkydiveDiagnostics and renders
 // the ring newest-first. Entries carry structured fields only: no raw
@@ -34,6 +35,30 @@ type LoadDiagnostics = () => Promise<unknown>;
 
 const defaultLoad: LoadDiagnostics = () => Promise.resolve(SkydiveDiagnostics());
 
+function diagEntriesEqual(a: SkydiveDiagEntry[], b: SkydiveDiagEntry[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        const x = a[i];
+        const y = b[i];
+        if (
+            x.ts !== y.ts ||
+            x.source !== y.source ||
+            x.phase !== y.phase ||
+            x.reason !== y.reason ||
+            x.diff_ratio !== y.diff_ratio ||
+            x.model_ms !== y.model_ms ||
+            x.tool !== y.tool ||
+            x.result_ok !== y.result_ok ||
+            x.effect !== y.effect ||
+            x.endpoint_source !== y.endpoint_source ||
+            x.decode_count !== y.decode_count
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
 export function SkydiveDiagnosticsPanel({ load = defaultLoad }: { load?: LoadDiagnostics }) {
     const [entries, setEntries] = useState<SkydiveDiagEntry[]>([]);
     useEffect(() => {
@@ -50,16 +75,17 @@ export function SkydiveDiagnosticsPanel({ load = defaultLoad }: { load?: LoadDia
                 if (stopped || !raw || typeof raw !== 'object') return;
                 const list = (raw as { entries?: unknown }).entries;
                 if (!Array.isArray(list)) return;
-                setEntries(list.filter((e): e is SkydiveDiagEntry => !!e && typeof e === 'object'));
+                const next = list.filter((e): e is SkydiveDiagEntry => !!e && typeof e === 'object');
+                setEntries((prev) => (diagEntriesEqual(prev, next) ? prev : next));
             }).catch(() => {
                 // Diagnostics are best-effort; a failed poll keeps the last view.
             });
         };
         poll();
-        const timer = window.setInterval(poll, 2000);
+        const stopPoll = startVisibleInterval(poll, 2000);
         return () => {
             stopped = true;
-            window.clearInterval(timer);
+            stopPoll();
         };
     }, [load]);
     const rows = [...entries].reverse();

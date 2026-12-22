@@ -40,14 +40,28 @@ func mobileSeedUserSkills(svc *agentservice.Service, p agentservice.Principal) {
 	}
 	mobileSkillSeedMu.Lock()
 	defer mobileSkillSeedMu.Unlock()
+	mobileSeedUserSkillsLocked(svc, p, false)
+}
 
+func mobileReseedUserSkills(svc *agentservice.Service, p agentservice.Principal) {
+	if svc == nil {
+		return
+	}
+	mobileSkillSeedMu.Lock()
+	defer mobileSkillSeedMu.Unlock()
+	mobileSeedUserSkillsLocked(svc, p, true)
+}
+
+func mobileSeedUserSkillsLocked(svc *agentservice.Service, p agentservice.Principal, force bool) {
 	root := svc.UserSkillsRoot(p.TenantID, p.UserID)
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		log.Printf("[mobile-core-agent] skill seed mkdir: %v", err)
 		return
 	}
 	marker := filepath.Join(root, mobileSkillSeedMarker)
-	if _, err := os.Stat(marker); err == nil {
+	if force {
+		_ = removeMobileSkillSeedMarker(root)
+	} else if _, err := os.Stat(marker); err == nil {
 		return
 	}
 
@@ -91,7 +105,13 @@ func mobileSeedSkillsFromDir(srcRoot, dstRoot string) (int, error) {
 	}
 	count := 0
 	for _, ent := range entries {
+		if ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
 		name := ent.Name()
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			continue
+		}
 		src := filepath.Join(srcRoot, name)
 		if ent.IsDir() {
 			if !mobileDirLooksLikeSkillPackage(src) {
@@ -102,6 +122,7 @@ func mobileSeedSkillsFromDir(srcRoot, dstRoot string) (int, error) {
 				continue
 			}
 			if err := mobileCopyDir(src, dst); err != nil {
+				_ = os.RemoveAll(dst)
 				log.Printf("[mobile-core-agent] copy skill package %s: %v", name, err)
 				continue
 			}
@@ -144,6 +165,9 @@ func mobileSeedMarketJSONSkill(path, dstRoot string) (int, error) {
 		id = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	}
 	id = sanitizePathSegment(id)
+	if id == "" || id == "." || id == ".." {
+		return 0, fmt.Errorf("invalid skill id %q", m.ID)
+	}
 	dst := filepath.Join(dstRoot, id)
 	if _, err := os.Stat(dst); err == nil {
 		return 0, nil
@@ -213,9 +237,15 @@ func mobileCopyDir(src, dst string) error {
 		if err != nil {
 			return err
 		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to copy symlink %s", rel)
+		}
 		target := filepath.Join(dst, rel)
 		if info.IsDir() {
 			return os.MkdirAll(target, 0o755)
+		}
+		if !info.Mode().IsRegular() {
+			return nil
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {

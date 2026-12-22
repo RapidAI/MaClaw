@@ -1152,6 +1152,30 @@ func skydiveVoicePrompt(text string) string {
 // partial or a newer actor never marks pendingWake: the partial (or the next
 // utterance) owns the next decision, and the screen-busy pendingWake is set
 // by skydiveEnterScreen itself.
+// skydiveBeginRound announces a Skydive foreground round and returns its
+// matching closer. Every opened round MUST emit ai-assistant-response on
+// every exit path; otherwise the frontend leaves an orphaned round whose
+// 1800s inactivity watchdog eventually fires with "请求超时（1800秒无响应），请重试。".
+func skydiveBeginRound(a *App, key string) (string, func()) {
+	requestID := fmt.Sprintf("skydive-%d", time.Now().UnixNano())
+	skydiveRT.mu.Lock()
+	skydiveRT.roundRequestID = requestID
+	skydiveRT.mu.Unlock()
+	if a != nil {
+		a.emitAIAssistantForegroundRoundStarted(requestID, key, "", "Skydive")
+	}
+	return requestID, func() {
+		skydiveRT.mu.Lock()
+		if skydiveRT.roundRequestID == requestID {
+			skydiveRT.roundRequestID = ""
+		}
+		skydiveRT.mu.Unlock()
+		if a != nil {
+			a.emitAIAssistantResponse(requestID, &IMAgentResponse{SessionKey: key})
+		}
+	}
+}
+
 func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 	defer func() {
 		skydiveRT.mu.Lock()
@@ -1197,13 +1221,8 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 	if strings.TrimSpace(key) == "" {
 		key = desktopUserID
 	}
-	requestID := fmt.Sprintf("skydive-%d", time.Now().UnixNano())
-	skydiveRT.mu.Lock()
-	skydiveRT.roundRequestID = requestID
-	skydiveRT.mu.Unlock()
-	if a != nil {
-		a.emitAIAssistantForegroundRoundStarted(requestID, key, "", "Skydive")
-	}
+	requestID, closeRound := skydiveBeginRound(a, key)
+	defer closeRound()
 	window := skydiveForegroundTitle()
 	if computeruse.TitleBlocked(window) {
 		skydiveSetReason(skydiveReasonSecurityWindow)
@@ -1458,13 +1477,8 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 	if strings.TrimSpace(key) == "" {
 		key = desktopUserID
 	}
-	requestID := fmt.Sprintf("skydive-%d", time.Now().UnixNano())
-	skydiveRT.mu.Lock()
-	skydiveRT.roundRequestID = requestID
-	skydiveRT.mu.Unlock()
-	if a != nil {
-		a.emitAIAssistantForegroundRoundStarted(requestID, key, "", "Skydive")
-	}
+	requestID, closeRound := skydiveBeginRound(a, key)
+	defer closeRound()
 
 	if !skydiveRuntimeEpochValid(epoch) {
 		return

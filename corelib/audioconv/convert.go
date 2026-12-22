@@ -6,12 +6,13 @@
 // Supported input formats:
 //   - silk / silk_v3: WeChat, QQ voice messages
 //   - ogg / opus:     Feishu, Telegram voice messages
-//   - mp3:             Common browser and gateway audio
+//   - mp3:            Common browser and gateway audio
+//   - aac:            ADTS AAC-LC mono/stereo audio
+//   - m4a / mp4:      Standard (non-fragmented) M4A/MP4 AAC-LC audio
 //   - wav:            Already WAV, returned as-is (or resampled if needed)
 //
-// M4A/AAC are recognized so callers get a precise unsupported-format error
-// (ErrNativeDecodeUnsupported). Wrong extensions that actually contain a
-// supported format are re-detected from magic bytes before failing.
+// Wrong extensions that actually contain a supported format are re-detected
+// from magic bytes before failing.
 package audioconv
 
 import (
@@ -37,7 +38,6 @@ const (
 
 // ToWAV converts voice audio data to 16kHz mono 16-bit WAV.
 // The format parameter hints at the source format ("silk", "ogg", "opus", "wav", "mp3", "m4a", "aac").
-// M4A/AAC hints are rejected with ErrNativeDecodeUnsupported (typed).
 // If format is empty, auto-detection is attempted.
 func ToWAV(data []byte, format string) ([]byte, error) {
 	if len(data) == 0 {
@@ -61,12 +61,18 @@ func ToWAV(data []byte, format string) ([]byte, error) {
 		return ensureWAVFormat(data)
 	case FormatMP3:
 		return compressedAudioToWAV(data, format)
-	case FormatM4A, FormatAAC:
-		// Wrong extension safety: if bytes are actually a supported format, decode that.
+	case FormatAAC:
+		// Wrong extension safety: if bytes are actually another supported format, decode that.
 		if auto := detectFormat(data); auto != "" && auto != FormatM4A && auto != FormatAAC {
 			return ToWAV(data, auto)
 		}
-		return nil, NewNativeDecodeUnsupported(format)
+		return aacToWAV(data)
+	case FormatM4A:
+		// Wrong extension safety: if bytes are actually a supported format, decode that.
+		if auto := detectFormat(data); auto != "" && auto != FormatM4A {
+			return ToWAV(data, auto)
+		}
+		return m4aToWAV(data)
 	default:
 		return nil, fmt.Errorf("audioconv: unsupported format %q", format)
 	}
@@ -94,7 +100,7 @@ func detectFormat(data []byte) string {
 	}
 	if len(data) > 12 && string(data[4:8]) == "ftyp" {
 		brand := strings.ToLower(string(data[8:12]))
-		if strings.Contains(brand, "m4a") || strings.Contains(brand, "mp4") || strings.Contains(brand, "isom") {
+		if strings.Contains(brand, "m4a") || strings.Contains(brand, "m4b") || strings.Contains(brand, "mp4") || strings.Contains(brand, "isom") {
 			return FormatM4A
 		}
 	}

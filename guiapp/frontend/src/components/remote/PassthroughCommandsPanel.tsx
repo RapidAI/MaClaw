@@ -279,11 +279,20 @@ function previewSampleValue(param: PassthroughParam): string {
     }
 }
 
+const passthroughAuditTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+});
+
 function formatAuditTime(value: string): string {
     if (!value) return "-";
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
-    return date.toLocaleString();
+    return passthroughAuditTimeFormatter.format(date);
 }
 
 export function PassthroughCommandsPanel({ lang }: Props) {

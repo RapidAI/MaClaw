@@ -14,6 +14,7 @@ import { HubRecommendationCatalog } from './HubRecommendationCatalog';
 import { SkillProductBadge, isMaclawAppSearchResult } from './SkillProductBadge';
 import { SkillSourceBadge } from './SkillSourceBadge';
 import { formatInstalledOpenPanelMessage, localizeMiniAppPack, miniAppLabels } from '../../i18n/maclawMiniAppLabels';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 import { StatusGlyph } from '../ai/WorkbenchIcons';
 import {
     getLearnedSkillDescriptionPreview,
@@ -297,10 +298,30 @@ function downloadTextFile(filename: string, content: string, mime: string) {
     }
 }
 
+const skillsLocaleDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+});
+
 function formatLocaleDateTime(raw?: string): string {
     if (!raw) return "";
     const parsed = new Date(raw);
-    return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString();
+    return Number.isNaN(parsed.getTime()) ? raw : skillsLocaleDateTimeFormatter.format(parsed);
+}
+
+const skillsLocaleTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+});
+
+function formatLocaleTime(raw: string | number): string {
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? String(parsed) : skillsLocaleTimeFormatter.format(parsed);
 }
 
 function truncateSafe(text: string, maxLen: number): string {
@@ -2094,17 +2115,27 @@ export function SkillsManagementPanel({ localizeText }: Props) {
             return;
         }
         let live = true;
+        let lastStatusJson: string | null = null;
         const tick = () => {
-            if (typeof document !== "undefined" && document.hidden) return;
             void GetSkillEvolutionStatus()
                 .then((st) => {
                     if (!live) return;
                     const next = st && typeof st === "object" ? st : null;
+                    let nextJson: string | null = null;
+                    try {
+                        nextJson = JSON.stringify(next);
+                    } catch { /* fall through */ }
+                    if (nextJson !== null && nextJson === lastStatusJson) {
+                        return;
+                    }
+                    lastStatusJson = nextJson;
                     setEvolutionStatus((prev) => {
                         if (prev === next) return prev;
-                        try {
-                            if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
-                        } catch { /* fall through */ }
+                        if (nextJson !== null) {
+                            try {
+                                if (JSON.stringify(prev) === nextJson) return prev;
+                            } catch { /* fall through */ }
+                        }
                         return next;
                     });
                 })
@@ -2113,20 +2144,13 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                 });
             void loadEvolutionCompensations();
         };
-        tick();
-        const id = window.setInterval(tick, 5000);
-        const onVisible = () => {
-            if (typeof document !== "undefined" && !document.hidden) tick();
-        };
-        if (typeof document !== "undefined") {
-            document.addEventListener("visibilitychange", onVisible);
+        if (typeof document === "undefined" || !document.hidden) {
+            tick();
         }
+        const stopPoll = startVisibleInterval(tick, 5000);
         return () => {
             live = false;
-            window.clearInterval(id);
-            if (typeof document !== "undefined") {
-                document.removeEventListener("visibilitychange", onVisible);
-            }
+            stopPoll();
         };
     }, [activeTab, loadEvolutionCompensations]);
 
@@ -5299,7 +5323,7 @@ export function SkillsManagementPanel({ localizeText }: Props) {
                                             }}
                                         >
                                             <span style={{ color: colors.textMuted, marginRight: 6 }}>
-                                                {new Date(item.at).toLocaleTimeString()}
+                                                {formatLocaleTime(item.at)}
                                             </span>
                                             <strong style={{ color: tone, marginRight: 6 }}>{kindLabel}</strong>
                                             <span style={{ fontWeight: 500 }}>{item.skill}</span>

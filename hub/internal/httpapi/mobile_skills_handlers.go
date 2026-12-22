@@ -38,10 +38,8 @@ func MobileAgentSkillsHandler(identity *auth.IdentityService) http.HandlerFunc {
 
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reseed"):
-			// Force reseed: drop marker then seed again.
-			root := svc.UserSkillsRoot(p.TenantID, p.UserID)
-			_ = removeMobileSkillSeedMarker(root)
-			mobileSeedUserSkills(svc, p)
+			// Force reseed atomically under mobileSkillSeedMu.
+			mobileReseedUserSkills(svc, p)
 			// fall through to list
 		case r.Method == http.MethodGet:
 			// list only; seed once on first ensure via mobileRunCoreAgent, also seed here if empty

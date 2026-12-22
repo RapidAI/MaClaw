@@ -358,50 +358,8 @@ func writeAIAssistantUIStateTxWithCache(tx *sql.Tx, state AIAssistantUIState, ca
 		return nil, err
 	}
 	if storedPromptSignature != promptSignature {
-		if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_prompt_attachments`); err != nil {
+		if err := replaceAIAssistantPromptsTx(tx, state.Prompts, state.PromptAttachments); err != nil {
 			return nil, err
-		}
-		if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_prompts`); err != nil {
-			return nil, err
-		}
-		if len(state.Prompts) > 0 {
-			promptStmt, err := tx.Prepare(`INSERT INTO ai_assistant_ui_prompts(position, prompt) VALUES(?,?)`)
-			if err != nil {
-				return nil, err
-			}
-			defer promptStmt.Close()
-			var attachStmt *sql.Stmt
-			defer func() {
-				if attachStmt != nil {
-					_ = attachStmt.Close()
-				}
-			}()
-			for position, prompt := range state.Prompts {
-				if _, err := promptStmt.Exec(position, prompt); err != nil {
-					return nil, err
-				}
-				attachments := normalizeAIAssistantPromptAttachments(promptAttachmentRow(state.PromptAttachments, position))
-				if len(attachments) == 0 {
-					continue
-				}
-				if attachStmt == nil {
-					attachStmt, err = tx.Prepare(`INSERT INTO ai_assistant_ui_prompt_attachments(
-						prompt_position, attachment_position, file_path, file_name, extension, is_image)
-						VALUES(?,?,?,?,?,?)`)
-					if err != nil {
-						return nil, err
-					}
-				}
-				for attachmentPosition, attachment := range attachments {
-					isImage := 0
-					if attachment.IsImage {
-						isImage = 1
-					}
-					if _, err := attachStmt.Exec(position, attachmentPosition, attachment.FilePath, attachment.FileName, attachment.Extension, isImage); err != nil {
-						return nil, err
-					}
-				}
-			}
 		}
 		if _, err := tx.Exec(`INSERT INTO ai_assistant_ui_meta(key, value) VALUES('prompts_signature', ?)
 			ON CONFLICT(key) DO UPDATE SET value=excluded.value`, promptSignature); err != nil {
@@ -418,6 +376,177 @@ func writeAIAssistantUIStateTxWithCache(tx *sql.Tx, state AIAssistantUIState, ca
 		}
 	}
 	return nextCache, nil
+}
+
+type aiAssistantPromptAttachmentRow struct {
+	filePath  string
+	fileName  string
+	extension string
+	isImage   int
+}
+
+func aiAssistantPromptAttachmentRowsEqual(a, b []aiAssistantPromptAttachmentRow) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func replaceAIAssistantPromptsTx(tx *sql.Tx, prompts []string, promptAttachments [][]AIAssistantPromptAttachment) error {
+	if len(prompts) == 0 {
+		if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_prompt_attachments`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`DELETE FROM ai_assistant_ui_prompts`)
+		return err
+	}
+
+	existingPrompts := make(map[int]string)
+	maxPromptPos := -1
+	rows, err := tx.Query(`SELECT position, prompt FROM ai_assistant_ui_prompts`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var pos int
+		var prompt string
+		if err := rows.Scan(&pos, &prompt); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		existingPrompts[pos] = prompt
+		if pos > maxPromptPos {
+			maxPromptPos = pos
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	existingAttachments := make(map[int][]aiAssistantPromptAttachmentRow)
+	maxAttachPos := -1
+	attRows, err := tx.Query(`SELECT prompt_position, file_path, file_name, extension, is_image
+		FROM ai_assistant_ui_prompt_attachments
+		ORDER BY prompt_position ASC, attachment_position ASC`)
+	if err != nil {
+		return err
+	}
+	for attRows.Next() {
+		var promptPos int
+		var row aiAssistantPromptAttachmentRow
+		if err := attRows.Scan(&promptPos, &row.filePath, &row.fileName, &row.extension, &row.isImage); err != nil {
+			_ = attRows.Close()
+			return err
+		}
+		existingAttachments[promptPos] = append(existingAttachments[promptPos], row)
+		if promptPos > maxAttachPos {
+			maxAttachPos = promptPos
+		}
+	}
+	if err := attRows.Err(); err != nil {
+		_ = attRows.Close()
+		return err
+	}
+	if err := attRows.Close(); err != nil {
+		return err
+	}
+
+	var promptStmt *sql.Stmt
+	var delAttachPosStmt *sql.Stmt
+	var attachStmt *sql.Stmt
+	defer func() {
+		if promptStmt != nil {
+			_ = promptStmt.Close()
+		}
+		if delAttachPosStmt != nil {
+			_ = delAttachPosStmt.Close()
+		}
+		if attachStmt != nil {
+			_ = attachStmt.Close()
+		}
+	}()
+
+	for position, prompt := range prompts {
+		if prev, ok := existingPrompts[position]; !ok || prev != prompt {
+			if promptStmt == nil {
+				promptStmt, err = tx.Prepare(`INSERT INTO ai_assistant_ui_prompts(position, prompt) VALUES(?,?)
+					ON CONFLICT(position) DO UPDATE SET prompt=excluded.prompt`)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := promptStmt.Exec(position, prompt); err != nil {
+				return err
+			}
+		}
+
+		attachments := normalizeAIAssistantPromptAttachments(promptAttachmentRow(promptAttachments, position))
+		var wantAttach []aiAssistantPromptAttachmentRow
+		if len(attachments) > 0 {
+			wantAttach = make([]aiAssistantPromptAttachmentRow, len(attachments))
+			for i, attachment := range attachments {
+				isImage := 0
+				if attachment.IsImage {
+					isImage = 1
+				}
+				wantAttach[i] = aiAssistantPromptAttachmentRow{
+					filePath:  attachment.FilePath,
+					fileName:  attachment.FileName,
+					extension: attachment.Extension,
+					isImage:   isImage,
+				}
+			}
+		}
+		prevAttach := existingAttachments[position]
+		if aiAssistantPromptAttachmentRowsEqual(prevAttach, wantAttach) {
+			continue
+		}
+		if len(prevAttach) > 0 {
+			if delAttachPosStmt == nil {
+				delAttachPosStmt, err = tx.Prepare(`DELETE FROM ai_assistant_ui_prompt_attachments WHERE prompt_position=?`)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := delAttachPosStmt.Exec(position); err != nil {
+				return err
+			}
+		}
+		for attachmentPosition, row := range wantAttach {
+			if attachStmt == nil {
+				attachStmt, err = tx.Prepare(`INSERT INTO ai_assistant_ui_prompt_attachments(
+					prompt_position, attachment_position, file_path, file_name, extension, is_image)
+					VALUES(?,?,?,?,?,?)`)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := attachStmt.Exec(position, attachmentPosition, row.filePath, row.fileName, row.extension, row.isImage); err != nil {
+				return err
+			}
+		}
+	}
+
+	if maxAttachPos >= len(prompts) {
+		if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_prompt_attachments WHERE prompt_position>=?`, len(prompts)); err != nil {
+			return err
+		}
+	}
+	if maxPromptPos >= len(prompts) {
+		if _, err := tx.Exec(`DELETE FROM ai_assistant_ui_prompts WHERE position>=?`, len(prompts)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *App) clearAIAssistantUIStateLocked() error {

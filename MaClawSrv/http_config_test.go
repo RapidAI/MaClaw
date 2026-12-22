@@ -457,14 +457,21 @@ func TestReadASRPayloadRecognizesCompressedAudioFormatHints(t *testing.T) {
 	}
 }
 
-func TestReadASRPayloadReturnsNativeUnsupportedForM4AAndAAC(t *testing.T) {
-	for _, contentType := range []string{"audio/mp4", "audio/aac"} {
+func TestReadASRPayloadRejectsInvalidM4AAndAACNatively(t *testing.T) {
+	cases := []struct {
+		contentType string
+		wantErr     string
+	}{
+		{contentType: "audio/mp4", wantErr: "MP4"},
+		{contentType: "audio/aac", wantErr: "ADTS"},
+	}
+	for _, tc := range cases {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/ai-models/asr/transcribe", strings.NewReader("audio"))
-		req.Header.Set("Content-Type", contentType)
+		req.Header.Set("Content-Type", tc.contentType)
 		w := httptest.NewRecorder()
 		_, err := readASRWAVPayload(w, req)
-		if err == nil || !strings.Contains(err.Error(), "native") || !strings.Contains(err.Error(), "decode is not supported") {
-			t.Fatalf("readASRWAVPayload %s err = %v", contentType, err)
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Fatalf("readASRWAVPayload %s err = %v (want %q)", tc.contentType, err, tc.wantErr)
 		}
 	}
 }
@@ -531,13 +538,13 @@ func TestReadASRPayloadRejectsUnsupportedJSONFormatHint(t *testing.T) {
 	}
 }
 
-func TestReadASRPayloadJSONM4AFormatReturnsNativeUnsupported(t *testing.T) {
+func TestReadASRPayloadJSONM4AFormatUsesNativeDecoder(t *testing.T) {
 	body := `{"audio_base64":"` + base64.StdEncoding.EncodeToString([]byte("m4a-audio")) + `","format":"m4a"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/ai-models/asr/transcribe", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	_, err := readASRWAVPayload(w, req)
-	if err == nil || !strings.Contains(err.Error(), "native m4a decode is not supported") {
+	if err == nil || !strings.Contains(err.Error(), "MP4") {
 		t.Fatalf("m4a json format err = %v", err)
 	}
 }

@@ -321,11 +321,16 @@ func (h *SkillMarketHandlers) SubmitSkill(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if _, err := io.Copy(out, file); err != nil {
-		out.Close()
+		_ = out.Close()
+		_ = os.Remove(zipPath)
 		smError(w, http.StatusInternalServerError, "save zip: "+err.Error())
 		return
 	}
-	out.Close()
+	if err := out.Close(); err != nil {
+		_ = os.Remove(zipPath)
+		smError(w, http.StatusInternalServerError, "save zip: "+err.Error())
+		return
+	}
 
 	// 创建 submission 记录
 	sub := &skillmarket.SkillSubmission{
@@ -345,7 +350,9 @@ func (h *SkillMarketHandlers) SubmitSkill(w http.ResponseWriter, r *http.Request
 	}
 
 	// 入队异步处理
-	h.processor.Enqueue(subID)
+	if h.processor != nil {
+		h.processor.Enqueue(subID)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"submission_id": subID,
@@ -428,15 +435,18 @@ func (h *SkillMarketHandlers) SubmitSkillSuite(w http.ResponseWriter, r *http.Re
 			sk.ID = fmt.Sprintf("%s-%d", req.Suite.ID, i+1)
 		}
 		if !validSuiteSlug(sk.ID) {
+			rollbackMembers()
 			smError(w, http.StatusBadRequest, "invalid suite member id")
 			return
 		}
 		if seenMemberIDs[strings.ToLower(sk.ID)] {
+			rollbackMembers()
 			smError(w, http.StatusBadRequest, "duplicate suite member id")
 			return
 		}
 		seenMemberIDs[strings.ToLower(sk.ID)] = true
 		if strings.TrimSpace(sk.Name) == "" {
+			rollbackMembers()
 			smError(w, http.StatusBadRequest, "suite member name is required")
 			return
 		}
@@ -1021,6 +1031,11 @@ func (h *SkillMarketHandlers) DownloadSkillMarket(w http.ResponseWriter, r *http
 	isTrial := false // TODO: 当 HubSkillMeta 有 Status 字段后检查
 	_ = isTrial
 
+	if !skillMarketWantsAgentSkillDownload(r) && h.rsaPrivKey == nil {
+		smError(w, http.StatusServiceUnavailable, "encryption key not configured")
+		return
+	}
+
 	if price > 0 {
 		// 检查体验券
 		voucherUsed := false
@@ -1309,13 +1324,16 @@ func (h *SkillMarketHandlers) RateSkill(w http.ResponseWriter, r *http.Request) 
 			_ = h.searchSvc.RemoveSkill(r.Context(), skillID)
 		}
 	}
-	// 检查是否满足自动上架条件
-	autoPublish, _ := h.trialMgr.CheckAutoPublish(r.Context(), skillID)
-	if autoPublish {
-		_ = h.trialMgr.AdminApprove(r.Context(), skillID)
-		// 自动上架后重新索引，确保搜索可见
-		if h.searchSvc != nil {
-			_ = h.searchSvc.ReIndexSkill(r.Context(), skillID)
+	// 检查是否满足自动上架条件（紧急下架时跳过，避免刚下架又被立即重新上架）
+	var autoPublish bool
+	if !takedown {
+		autoPublish, _ = h.trialMgr.CheckAutoPublish(r.Context(), skillID)
+		if autoPublish {
+			_ = h.trialMgr.AdminApprove(r.Context(), skillID)
+			// 自动上架后重新索引，确保搜索可见
+			if h.searchSvc != nil {
+				_ = h.searchSvc.ReIndexSkill(r.Context(), skillID)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

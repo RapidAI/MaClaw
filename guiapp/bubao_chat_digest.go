@@ -345,6 +345,18 @@ func (a *App) bubaoChatDigestForSessionLocked(db *sql.DB, sessionID string) *Bub
 	return &copy
 }
 
+func bubaoDigestStringsEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func saveBubaoChatDigestTx(tx *sql.Tx, digest BubaoChatDigest) error {
 	digest = normalizeBubaoChatDigest(digest)
 	if _, err := tx.Exec(`INSERT INTO bubao_chat_digest(session_id, from_id, to_id, rev, prompt_version, updated_at)
@@ -355,9 +367,28 @@ func saveBubaoChatDigestTx(tx *sql.Tx, digest BubaoChatDigest) error {
 		digest.SessionID, digest.FromID, digest.ToID, digest.Rev, digest.PromptVersion, digest.UpdatedAt); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM bubao_chat_digest_items WHERE session_id=?`, digest.SessionID); err != nil {
+
+	existing := make(map[string][]string)
+	rows, err := tx.Query(`SELECT section, content FROM bubao_chat_digest_items WHERE session_id=? ORDER BY section, position`, digest.SessionID)
+	if err != nil {
 		return err
 	}
+	for rows.Next() {
+		var sec, content string
+		if err := rows.Scan(&sec, &content); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		existing[sec] = append(existing[sec], content)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
 	sections := []struct {
 		name  string
 		items []string
@@ -368,20 +399,58 @@ func saveBubaoChatDigestTx(tx *sql.Tx, digest BubaoChatDigest) error {
 		{"files", digest.Sections.Files},
 		{"task_names", digest.Sections.TaskNames},
 	}
+	kept := make(map[string]struct{}, len(sections))
+	var delSecStmt *sql.Stmt
 	var itemStmt *sql.Stmt
+	defer func() {
+		if delSecStmt != nil {
+			_ = delSecStmt.Close()
+		}
+		if itemStmt != nil {
+			_ = itemStmt.Close()
+		}
+	}()
 	for _, sec := range sections {
+		kept[sec.name] = struct{}{}
+		prev := existing[sec.name]
+		if bubaoDigestStringsEqual(prev, sec.items) {
+			continue
+		}
+		if len(prev) > 0 {
+			if delSecStmt == nil {
+				delSecStmt, err = tx.Prepare(`DELETE FROM bubao_chat_digest_items WHERE session_id=? AND section=?`)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := delSecStmt.Exec(digest.SessionID, sec.name); err != nil {
+				return err
+			}
+		}
 		for pos, content := range sec.items {
 			if itemStmt == nil {
-				var prepErr error
-				itemStmt, prepErr = tx.Prepare(`INSERT INTO bubao_chat_digest_items(session_id, section, position, content) VALUES(?,?,?,?)`)
-				if prepErr != nil {
-					return prepErr
+				itemStmt, err = tx.Prepare(`INSERT INTO bubao_chat_digest_items(session_id, section, position, content) VALUES(?,?,?,?)`)
+				if err != nil {
+					return err
 				}
-				defer itemStmt.Close()
 			}
 			if _, err := itemStmt.Exec(digest.SessionID, sec.name, pos, content); err != nil {
 				return err
 			}
+		}
+	}
+	for sec := range existing {
+		if _, ok := kept[sec]; ok {
+			continue
+		}
+		if delSecStmt == nil {
+			delSecStmt, err = tx.Prepare(`DELETE FROM bubao_chat_digest_items WHERE session_id=? AND section=?`)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := delSecStmt.Exec(digest.SessionID, sec); err != nil {
+			return err
 		}
 	}
 	return nil

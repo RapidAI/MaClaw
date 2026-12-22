@@ -116,3 +116,30 @@ func writeS16LE(buf []byte, idx int, val int16) {
 	off := idx * 2
 	binary.LittleEndian.PutUint16(buf[off:off+2], uint16(val))
 }
+
+// appendMonoS16LE appends n frames of mono or stereo-downmixed int16 PCM as
+// little-endian S16LE bytes, growing dst once per frame to avoid per-sample
+// slice growth overhead.
+func appendMonoS16LE(dst []byte, samples []int16, n, channels int) []byte {
+	if n <= 0 || len(samples) == 0 {
+		return dst
+	}
+	base := len(dst)
+	if cap(dst)-base < n*2 {
+		grown := make([]byte, base, max(base+n*2, cap(dst)*2))
+		copy(grown, dst)
+		dst = grown
+	}
+	dst = dst[:base+n*2]
+	if channels == 2 {
+		for i := 0; i < n; i++ {
+			avg := int16((int(samples[i*2]) + int(samples[i*2+1])) / 2)
+			binary.LittleEndian.PutUint16(dst[base+i*2:], uint16(avg))
+		}
+		return dst
+	}
+	for i := 0; i < n; i++ {
+		binary.LittleEndian.PutUint16(dst[base+i*2:], uint16(samples[i]))
+	}
+	return dst
+}

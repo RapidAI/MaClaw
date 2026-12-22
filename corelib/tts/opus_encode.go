@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"unsafe"
+	"math"
 
-	"github.com/RapidAI/CodeClaw/corelib/opus/libopus"
+	"github.com/unitedrhino/audio/opus"
 )
 
 // EncodeWAVToOpus converts WAV audio data to OGG Opus format using the
-// built-in pure Go Opus encoder (forked from gotranspile/opus).
+// pure Go Opus encoder from github.com/unitedrhino/audio/opus.
 // Zero external dependencies — no ffmpeg, no CGo, no libopus C library.
 //
 // The output is suitable for:
@@ -22,51 +22,51 @@ func EncodeWAVToOpus(wavData []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse WAV: %w", err)
 	}
+	if channels != 1 && channels != 2 {
+		return nil, fmt.Errorf("unsupported channel count for opus: %d", channels)
+	}
 
-	// Opus requires specific sample rates. TTS outputs 22050 Hz — resample to 48000.
-	if sampleRate != 48000 && sampleRate != 24000 && sampleRate != 16000 &&
-		sampleRate != 12000 && sampleRate != 8000 {
-		pcm = resampleFloat32(pcm, sampleRate, 48000)
+	// unitedrhino/audio/opus encodes at 48kHz (CELT-only path); resample all
+	// other input rates (including TTS 22050Hz / 24000Hz / 16000Hz) to 48kHz.
+	if sampleRate != 48000 {
+		pcm = resampleInt16Interleaved(pcm, channels, sampleRate, 48000)
 		sampleRate = 48000
 	}
 
-	var errCode int
-	enc := libopus.OpusEncoderCreate(int32(sampleRate), channels, libopus.OPUS_APPLICATION_VOIP, &errCode)
-	if errCode != 0 || enc == nil {
-		return nil, fmt.Errorf("opus encoder create failed: error code %d", errCode)
+	enc, err := opus.NewEncoder(opus.EncoderConfig{
+		SampleRate:      sampleRate,
+		Channels:        channels,
+		Bitrate:         32000,
+		FrameDurationMs: 20,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("opus encoder create failed: %w", err)
 	}
-	defer libopus.OpusEncoderDestroy(enc)
 
-	libopus.OpusEncoderCtl(enc, libopus.OPUS_SET_BITRATE_REQUEST, int32(32000))
-
-	frameSize := sampleRate * 20 / 1000 // 960 at 48kHz
-	maxPacketSize := 4000
+	frameSamples := enc.SamplesPerFrame() // 960 at 48kHz
+	frameLen := frameSamples * channels
+	const maxPacketSize = 4000
 
 	var opusPackets [][]byte
 	var granulePos uint64
 	outBuf := make([]byte, maxPacketSize) // reuse across frames
 
-	for offset := 0; offset+frameSize <= len(pcm); offset += frameSize {
-		n := libopus.OpusEncodeFloat(enc,
-			(*float32)(unsafe.Pointer(&pcm[offset])),
-			frameSize,
-			(*uint8)(unsafe.Pointer(&outBuf[0])),
-			int32(maxPacketSize),
-		)
-		if n < 0 {
-			return nil, fmt.Errorf("opus encode failed at offset %d: error %d", offset, n)
+	for offset := 0; offset+frameLen <= len(pcm); offset += frameLen {
+		n, err := enc.Encode(pcm[offset:offset+frameLen], outBuf)
+		if err != nil {
+			return nil, fmt.Errorf("opus encode failed at offset %d: %w", offset, err)
 		}
 		pkt := make([]byte, n)
 		copy(pkt, outBuf[:n])
 		opusPackets = append(opusPackets, pkt)
-		granulePos += uint64(frameSize)
+		granulePos += uint64(frameSamples)
 	}
 
 	if len(opusPackets) == 0 {
 		return nil, fmt.Errorf("no audio frames to encode (input too short)")
 	}
 
-	return muxOggOpus(opusPackets, sampleRate, channels, granulePos)
+	return muxOggOpus(opusPackets, sampleRate, channels, enc.PreSkip(), granulePos)
 }
 
 // HasOpusEncoder always returns true — built-in pure Go encoder.
@@ -76,43 +76,66 @@ func HasOpusEncoder() bool { return true }
 // WAV parsing
 // ---------------------------------------------------------------------------
 
-func parseWAVForOpus(data []byte) ([]float32, int, int, error) {
+func parseWAVForOpus(data []byte) ([]int16, int, int, error) {
 	if len(data) < 44 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
 		return nil, 0, 0, fmt.Errorf("not a valid WAV file")
 	}
 	pos := 12
-	var sampleRate, channels, bitsPerSample int
+	var audioFormat, sampleRate, channels, bitsPerSample int
 	for pos+8 < len(data) {
 		id := string(data[pos : pos+4])
 		sz := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
-		if id == "fmt " && sz >= 16 {
+		if id == "fmt " && sz >= 16 && pos+24 <= len(data) {
+			audioFormat = int(binary.LittleEndian.Uint16(data[pos+8 : pos+10]))
 			channels = int(binary.LittleEndian.Uint16(data[pos+10 : pos+12]))
 			sampleRate = int(binary.LittleEndian.Uint32(data[pos+12 : pos+16]))
 			bitsPerSample = int(binary.LittleEndian.Uint16(data[pos+22 : pos+24]))
 			pos += 8 + sz
-			if sz%2 != 0 { pos++ }
+			if sz%2 != 0 {
+				pos++
+			}
 			continue
 		}
 		if id == "data" {
-			if sampleRate == 0 || channels == 0 || bitsPerSample == 0 {
+			if sampleRate <= 0 || channels <= 0 || bitsPerSample <= 0 {
 				return nil, 0, 0, fmt.Errorf("WAV data chunk found before fmt chunk")
 			}
 			raw := data[pos+8:]
-			if pos+8+sz <= len(data) { raw = data[pos+8 : pos+8+sz] }
-			var pcm []float32
+			if pos+8+sz <= len(data) {
+				raw = data[pos+8 : pos+8+sz]
+			}
+			var pcm []int16
 			switch bitsPerSample {
 			case 16:
+				if audioFormat != 1 {
+					return nil, 0, 0, fmt.Errorf("unsupported 16-bit WAV format: %d", audioFormat)
+				}
 				n := len(raw) / 2
-				pcm = make([]float32, n)
+				pcm = make([]int16, n)
 				for i := 0; i < n; i++ {
-					pcm[i] = float32(int16(binary.LittleEndian.Uint16(raw[i*2:]))) / 32768.0
+					pcm[i] = int16(binary.LittleEndian.Uint16(raw[i*2:]))
 				}
 			case 32:
 				n := len(raw) / 4
-				pcm = make([]float32, n)
-				for i := 0; i < n; i++ {
-					bits := binary.LittleEndian.Uint32(raw[i*4:])
-					pcm[i] = *(*float32)(unsafe.Pointer(&bits))
+				pcm = make([]int16, n)
+				switch audioFormat {
+				case 1: // 32-bit integer PCM
+					for i := 0; i < n; i++ {
+						pcm[i] = int16(int32(binary.LittleEndian.Uint32(raw[i*4:])) >> 16)
+					}
+				case 3: // 32-bit IEEE float PCM
+					for i := 0; i < n; i++ {
+						f := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4:]))
+						v := int(math.Round(float64(f) * 32768.0))
+						if v > 32767 {
+							v = 32767
+						} else if v < -32768 {
+							v = -32768
+						}
+						pcm[i] = int16(v)
+					}
+				default:
+					return nil, 0, 0, fmt.Errorf("unsupported 32-bit WAV format: %d", audioFormat)
 				}
 			default:
 				return nil, 0, 0, fmt.Errorf("unsupported bits per sample: %d", bitsPerSample)
@@ -120,24 +143,35 @@ func parseWAVForOpus(data []byte) ([]float32, int, int, error) {
 			return pcm, sampleRate, channels, nil
 		}
 		pos += 8 + sz
-		if sz%2 != 0 { pos++ }
+		if sz%2 != 0 {
+			pos++
+		}
 	}
 	return nil, 0, 0, fmt.Errorf("WAV data chunk not found")
 }
 
-func resampleFloat32(in []float32, srcRate, dstRate int) []float32 {
-	if srcRate == dstRate { return in }
+func resampleInt16Interleaved(in []int16, channels, srcRate, dstRate int) []int16 {
+	if srcRate == dstRate || channels <= 0 || len(in) == 0 {
+		return in
+	}
+	inFrames := len(in) / channels
 	ratio := float64(srcRate) / float64(dstRate)
-	outLen := int(float64(len(in)) / ratio)
-	out := make([]float32, outLen)
-	for i := range out {
+	outFrames := int(float64(inFrames) / ratio)
+	out := make([]int16, outFrames*channels)
+	for i := 0; i < outFrames; i++ {
 		srcPos := float64(i) * ratio
 		idx := int(srcPos)
-		frac := float32(srcPos - float64(idx))
-		if idx+1 < len(in) {
-			out[i] = in[idx]*(1-frac) + in[idx+1]*frac
-		} else if idx < len(in) {
-			out[i] = in[idx]
+		frac := srcPos - float64(idx)
+		for ch := 0; ch < channels; ch++ {
+			var v float64
+			if idx+1 < inFrames {
+				s0 := float64(in[idx*channels+ch])
+				s1 := float64(in[(idx+1)*channels+ch])
+				v = s0*(1-frac) + s1*frac
+			} else if idx < inFrames {
+				v = float64(in[idx*channels+ch])
+			}
+			out[i*channels+ch] = int16(math.Round(v))
 		}
 	}
 	return out
@@ -147,12 +181,12 @@ func resampleFloat32(in []float32, srcRate, dstRate int) []float32 {
 // OGG container muxer (RFC 3533 + RFC 7845)
 // ---------------------------------------------------------------------------
 
-func muxOggOpus(packets [][]byte, sampleRate, channels int, totalGranule uint64) ([]byte, error) {
+func muxOggOpus(packets [][]byte, sampleRate, channels, preSkip int, totalGranule uint64) ([]byte, error) {
 	var buf bytes.Buffer
 	serialNo := uint32(0x4F505553)
 	var pageSeq uint32
 
-	writeOggPage(&buf, serialNo, pageSeq, 0, 0x02, [][]byte{buildOpusHead(channels, sampleRate)})
+	writeOggPage(&buf, serialNo, pageSeq, 0, 0x02, [][]byte{buildOpusHead(channels, sampleRate, preSkip)})
 	pageSeq++
 	writeOggPage(&buf, serialNo, pageSeq, 0, 0x00, [][]byte{buildOpusTags()})
 	pageSeq++
@@ -169,7 +203,10 @@ func muxOggOpus(packets [][]byte, sampleRate, channels int, totalGranule uint64)
 		isLast := i == len(packets)-1
 		if pageSize >= 3000 || isLast {
 			flags := byte(0x00)
-			if isLast { flags = 0x04; granule = totalGranule }
+			if isLast {
+				flags = 0x04
+				granule = totalGranule
+			}
 			writeOggPage(&buf, serialNo, pageSeq, granule, flags, pagePkts)
 			pageSeq++
 			pagePkts = nil
@@ -179,12 +216,12 @@ func muxOggOpus(packets [][]byte, sampleRate, channels int, totalGranule uint64)
 	return buf.Bytes(), nil
 }
 
-func buildOpusHead(ch, sr int) []byte {
+func buildOpusHead(ch, sr, preSkip int) []byte {
 	var b bytes.Buffer
 	b.WriteString("OpusHead")
 	b.WriteByte(1)
 	b.WriteByte(byte(ch))
-	binary.Write(&b, binary.LittleEndian, uint16(0))
+	binary.Write(&b, binary.LittleEndian, uint16(preSkip))
 	binary.Write(&b, binary.LittleEndian, uint32(sr))
 	binary.Write(&b, binary.LittleEndian, int16(0))
 	b.WriteByte(0)

@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, type Dispatch, type SetStateAction } from "react";
+import { memo, useState, useRef, useCallback, useEffect, type Dispatch, type SetStateAction } from "react";
 import type { RemoteSessionView, ImportantEventView } from "./types";
 import {
     colors,
@@ -103,7 +103,7 @@ const formatCompactTokens = (value?: number): string => {
     return String(n);
 };
 
-export function RemoteSessionCard(props: Props) {
+function RemoteSessionCardInner(props: Props) {
     const {
         session,
         remoteInputDrafts,
@@ -463,3 +463,16 @@ export function RemoteSessionCard(props: Props) {
         </div>
     );
 }
+
+export const RemoteSessionCard = memo(RemoteSessionCardInner, (prev, next) => (
+    prev.session === next.session &&
+    prev.remoteInputDrafts[prev.session.id] === next.remoteInputDrafts[next.session.id] &&
+    prev.setRemoteInputDrafts === next.setRemoteInputDrafts &&
+    prev.sendRemoteInput === next.sendRemoteInput &&
+    prev.interruptRemoteSession === next.interruptRemoteSession &&
+    prev.killRemoteSession === next.killRemoteSession &&
+    prev.showToastMessage === next.showToastMessage &&
+    prev.translate === next.translate &&
+    prev.formatText === next.formatText &&
+    prev.onOpenConsole === next.onOpenConsole
+));

@@ -588,10 +588,22 @@ func (a *ArchiveStore) flushLocked() error {
 			_ = tx.Rollback()
 			return fmt.Errorf("archive_store: clear: %w", err)
 		}
-		for i := range a.entries {
-			if err := insertArchiveEntry(tx, i, a.entries[i]); err != nil {
+		if len(a.entries) > 0 {
+			stmt, err := tx.Prepare(`INSERT INTO archive_entries(id, position, updated_at, entry_json) VALUES(?,?,?,?)
+				ON CONFLICT(id) DO UPDATE SET
+					position = excluded.position,
+					updated_at = excluded.updated_at,
+					entry_json = excluded.entry_json`)
+			if err != nil {
 				_ = tx.Rollback()
-				return err
+				return fmt.Errorf("archive_store: prepare insert: %w", err)
+			}
+			defer stmt.Close()
+			for i := range a.entries {
+				if err := execArchiveEntryStmt(stmt, i, a.entries[i], true); err != nil {
+					_ = tx.Rollback()
+					return err
+				}
 			}
 		}
 	} else {
@@ -606,14 +618,30 @@ func (a *ArchiveStore) flushLocked() error {
 				return fmt.Errorf("archive_store: next position: %w", err)
 			}
 			nextPos++
+			var stmt *sql.Stmt
+			defer func() {
+				if stmt != nil {
+					_ = stmt.Close()
+				}
+			}()
 			for i := range a.entries {
 				id := strings.TrimSpace(a.entries[i].ID)
 				if _, ok := a.dirtyUpsert[id]; !ok {
 					continue
 				}
+				if stmt == nil {
+					stmt, err = tx.Prepare(`INSERT INTO archive_entries(id, position, updated_at, entry_json) VALUES(?,?,?,?)
+						ON CONFLICT(id) DO UPDATE SET
+							updated_at = excluded.updated_at,
+							entry_json = excluded.entry_json`)
+					if err != nil {
+						_ = tx.Rollback()
+						return fmt.Errorf("archive_store: prepare upsert: %w", err)
+					}
+				}
 				// A conflict keeps the row's position. New rows append. Unused
 				// position numbers from an update are only gaps.
-				if err := upsertArchiveEntry(tx, nextPos, a.entries[i]); err != nil {
+				if err := execArchiveEntryStmt(stmt, nextPos, a.entries[i], false); err != nil {
 					_ = tx.Rollback()
 					return err
 				}
@@ -654,50 +682,23 @@ func deleteArchiveIDs(tx *sql.Tx, ids map[string]struct{}) error {
 	return nil
 }
 
-func upsertArchiveEntry(tx *sql.Tx, position int, entry Entry) error {
+func execArchiveEntryStmt(stmt *sql.Stmt, position int, entry Entry, allowAnon bool) error {
 	raw, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("archive_store: marshal: %w", err)
 	}
 	id := strings.TrimSpace(entry.ID)
 	if id == "" {
-		return fmt.Errorf("archive_store: entry id is required")
-	}
-	updated := ""
-	if !entry.UpdatedAt.IsZero() {
-		updated = entry.UpdatedAt.UTC().Format(time.RFC3339Nano)
-	}
-	_, err = tx.Exec(`INSERT INTO archive_entries(id, position, updated_at, entry_json) VALUES(?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET
-			updated_at = excluded.updated_at,
-			entry_json = excluded.entry_json`,
-		id, position, updated, string(raw))
-	if err != nil {
-		return fmt.Errorf("archive_store: write %s: %w", id, err)
-	}
-	return nil
-}
-
-func insertArchiveEntry(tx *sql.Tx, position int, entry Entry) error {
-	raw, err := json.Marshal(entry)
-	if err != nil {
-		return fmt.Errorf("archive_store: marshal: %w", err)
-	}
-	id := strings.TrimSpace(entry.ID)
-	if id == "" {
+		if !allowAnon {
+			return fmt.Errorf("archive_store: entry id is required")
+		}
 		id = fmt.Sprintf("~anon~%d", position)
 	}
 	updated := ""
 	if !entry.UpdatedAt.IsZero() {
 		updated = entry.UpdatedAt.UTC().Format(time.RFC3339Nano)
 	}
-	_, err = tx.Exec(`INSERT INTO archive_entries(id, position, updated_at, entry_json) VALUES(?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET
-			position = excluded.position,
-			updated_at = excluded.updated_at,
-			entry_json = excluded.entry_json`,
-		id, position, updated, string(raw))
-	if err != nil {
+	if _, err = stmt.Exec(id, position, updated, string(raw)); err != nil {
 		return fmt.Errorf("archive_store: write %s: %w", id, err)
 	}
 	return nil

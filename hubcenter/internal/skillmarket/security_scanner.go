@@ -91,6 +91,9 @@ func ScanPackage(sandboxDir string) (*SecurityReport, error) {
 		if err != nil || info.IsDir() {
 			return err
 		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil
+		}
 		// 只扫描文本文件
 		ext := strings.ToLower(filepath.Ext(path))
 		if !isScannable(ext) {
@@ -105,6 +108,7 @@ func ScanPackage(sandboxDir string) (*SecurityReport, error) {
 		defer f.Close()
 
 		scanner := bufio.NewScanner(f)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		lineNum := 0
 		for scanner.Scan() {
 			lineNum++
@@ -168,8 +172,12 @@ func isScannable(ext string) bool {
 }
 
 func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	if maxLen <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
-	return s[:maxLen] + "..."
+	return string(runes[:maxLen]) + "..."
 }

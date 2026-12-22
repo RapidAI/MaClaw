@@ -221,12 +221,27 @@ function getDateTimeLocale(lang: string): string {
     return intlLocale(lang);
 }
 
+const SCHEDULED_DATE_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 function fmtDate(s: string | null, lang: string): string {
     if (!s) return "-";
     try {
         const parsed = new Date(s);
         if (!Number.isFinite(parsed.getTime())) return s;
-        return parsed.toLocaleString(getDateTimeLocale(lang));
+        const locale = getDateTimeLocale(lang);
+        let formatter = SCHEDULED_DATE_FORMATTERS.get(locale);
+        if (!formatter) {
+            formatter = new Intl.DateTimeFormat(locale, {
+                year: "numeric",
+                month: "numeric",
+                day: "numeric",
+                hour: "numeric",
+                minute: "2-digit",
+                second: "2-digit",
+            });
+            SCHEDULED_DATE_FORMATTERS.set(locale, formatter);
+        }
+        return formatter.format(parsed);
     } catch {
         return s;
     }

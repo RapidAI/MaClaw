@@ -904,6 +904,8 @@ function titleFromFilename(name: string): string {
   return (i > 0 ? base.slice(0, i) : base).trim() || base;
 }
 
+const DOC_UPDATED_AT_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 function formatUpdatedAt(raw?: string, lang?: string): string {
   if (!raw) return '';
   const d = Date.parse(raw);
@@ -911,12 +913,17 @@ function formatUpdatedAt(raw?: string, lang?: string): string {
   const isZh = String(lang || '').startsWith('zh');
   const locale = isZh ? 'zh-CN' : (normalizeLang(lang) === 'mn' ? 'mn-MN' : 'en-US');
   try {
-    return new Date(d).toLocaleString(locale, {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+    let formatter = DOC_UPDATED_AT_FORMATTERS.get(locale);
+    if (!formatter) {
+      formatter = new Intl.DateTimeFormat(locale, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      DOC_UPDATED_AT_FORMATTERS.set(locale, formatter);
+    }
+    return formatter.format(new Date(d));
   } catch {
     return raw;
   }

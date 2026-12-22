@@ -94,11 +94,17 @@ function baseName(path: string): string {
     return parts[parts.length - 1] || path;
 }
 
+const knowledgeSourceDateFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+});
+
 /** 行尾的更新时间：无效/空串不渲染（老库里可能有没带时间的源）。 */
 function sourceTime(value: string): string {
     if (!value) return '';
     const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? '' : parsed.toLocaleDateString();
+    return Number.isNaN(parsed.getTime()) ? '' : knowledgeSourceDateFormatter.format(parsed);
 }
 
 function kindLabel(lang: string, kind: string): string {

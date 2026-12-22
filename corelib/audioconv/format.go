@@ -11,7 +11,7 @@ import (
 
 // DirectASRFormats documents formats that ToWAV can decode without external tools.
 // Agent tool descriptions and error messages should stay aligned with this list.
-const DirectASRFormats = "wav, mp3, ogg/opus, silk"
+const DirectASRFormats = "wav, mp3, ogg/opus, silk, aac, m4a"
 
 // MaxNativeAudioInputBytes is the shared read/decode size cap for local ASR input.
 const MaxNativeAudioInputBytes = 32 << 20
@@ -178,7 +178,7 @@ func pathUnescapeBestEffort(p string) string {
 // Empty format (auto-detect) returns false — caller must rely on content.
 func IsDirectASRFormat(format string) bool {
 	switch NormalizeFormatHint(format) {
-	case FormatWAV, FormatMP3, FormatOGG, FormatOpus, FormatSilk:
+	case FormatWAV, FormatMP3, FormatOGG, FormatOpus, FormatSilk, FormatAAC, FormatM4A:
 		return true
 	default:
 		return false
@@ -188,7 +188,7 @@ func IsDirectASRFormat(format string) bool {
 // ASRToolDescription is the shared agent-facing description for the asr tool.
 func ASRToolDescription() string {
 	return "本地语音识别（ASR）。将音频文件转写为文本。直接支持: " + DirectASRFormats +
-		"。推荐 16kHz mono WAV。m4a/aac/其它格式请先用 bash+ffmpeg 转为 16kHz mono 16-bit WAV 再调用；不要安装 Whisper。" +
+		"。推荐 16kHz mono WAV。其它格式请先用 bash+ffmpeg 转为 16kHz mono 16-bit WAV 再调用；不要安装 Whisper。" +
 		"启用说话人分离后，多人音频自动按说话人分段标注（[mm:ss-mm:ss] Speaker N: 文本），单人或分离不可用时输出纯文本。" +
 		"若用户已确认说话人数，传 known_speakers=N（1-15）可显著提高分离准确度；0/省略=自动估计。" +
 		"长转写会写入与音频同目录的 *_transcript.txt，并返回 transcript_file + 预览（避免撑爆上下文）。" +

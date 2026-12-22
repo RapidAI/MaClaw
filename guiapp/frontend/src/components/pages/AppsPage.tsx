@@ -8576,10 +8576,19 @@ function highRiskScopes(scopes: string[]) {
     return scopes.filter((scope) => /finance|payment|admin|audit|approve|delete|write|upsert|commit/i.test(scope));
 }
 
+const appsDateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+});
+
 function formatRunHistoryTime(iso: string) {
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) return iso;
-    return date.toLocaleString();
+    return appsDateTimeFormatter.format(date);
 }
 
 function appRunHistoryResultSummary(item: AppRunHistoryEntry, text: typeof labels.zh) {
@@ -8732,7 +8741,7 @@ const AppRunHistoryItem = ({ item, title, text, showInputSummary = true }: { ite
 function formatRecentUsedAt(value?: string) {
     const timestamp = Number(String(value || '').slice(0, 13));
     if (!Number.isFinite(timestamp) || timestamp <= 0) return '';
-    return new Date(timestamp).toLocaleString();
+    return appsDateTimeFormatter.format(new Date(timestamp));
 }
 
 function appPanelStatusLabel(app: AppEntry, lang?: string) {
@@ -14952,7 +14961,7 @@ function formatInstallRecordTime(value?: string) {
     if (!value) return '-';
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
-    return date.toLocaleString();
+    return appsDateTimeFormatter.format(date);
 }
 function appInstallIdentityKeys(appId: string) {
     const id = String(appId || '').trim();

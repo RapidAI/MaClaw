@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -132,6 +133,9 @@ func (p *Processor) processOne(ctx context.Context, subID string) error {
 	// 标记为 processing
 	_ = p.store.UpdateSubmissionStatus(ctx, subID, "processing", "", "")
 
+	if strings.TrimSpace(subID) == "" || strings.ContainsAny(subID, `/\`) || subID == "." || subID == ".." {
+		return fmt.Errorf("invalid submission id: %q", subID)
+	}
 	// 创建 sandbox 目录
 	sandboxDir := filepath.Join(p.sandboxBase, subID)
 	defer os.RemoveAll(sandboxDir) // 无论成功失败都清理
@@ -363,6 +367,9 @@ func (p *Processor) processOne(ctx context.Context, subID string) error {
 		if walkErr != nil || info.IsDir() {
 			return walkErr
 		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil
+		}
 		rel, _ := filepath.Rel(pkgRoot, path)
 		rel = filepath.ToSlash(rel) // 统一为正斜杠
 		if rel == "skill.yaml" {
@@ -549,12 +556,12 @@ func parseSemVerParts(s string) (semverParts, bool) {
 	}
 	var parts [3]int
 	for i, n := range nums {
-		v := 0
-		for _, ch := range n {
-			if ch < '0' || ch > '9' {
-				return semverParts{}, false
-			}
-			v = v*10 + int(ch-'0')
+		if n == "" {
+			return semverParts{}, false
+		}
+		v, err := strconv.Atoi(n)
+		if err != nil || v < 0 {
+			return semverParts{}, false
 		}
 		parts[i] = v
 	}

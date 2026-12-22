@@ -176,6 +176,7 @@ func writeFilteredSkillZip(out *os.File, files []keptEntry) error {
 		return err
 	}
 
+	var totalWritten int64
 	for _, entry := range files {
 		f := entry.file
 		name := entry.name
@@ -208,7 +209,15 @@ func writeFilteredSkillZip(out *os.File, files []keptEntry) error {
 		if err != nil {
 			return fail(fmt.Errorf("open zip entry %s: %w", name, err))
 		}
-		written, copyErr := io.Copy(w, io.LimitReader(rc, coreskill.MaxSkillMarketZipSingleFileBytes+1))
+		remaining := coreskill.MaxSkillMarketZipTotalBytes - totalWritten
+		if remaining < 0 {
+			remaining = 0
+		}
+		entryLimit := coreskill.MaxSkillMarketZipSingleFileBytes
+		if remaining < entryLimit {
+			entryLimit = remaining
+		}
+		written, copyErr := io.Copy(w, io.LimitReader(rc, entryLimit+1))
 		_ = rc.Close()
 		if copyErr != nil {
 			return fail(fmt.Errorf("copy zip entry %s: %w", name, copyErr))
@@ -217,6 +226,13 @@ func writeFilteredSkillZip(out *os.File, files []keptEntry) error {
 			return fail(skillPackageErr("PACKAGE_TOO_LARGE", fmt.Sprintf(
 				"技能包单文件过大：%s 实际解压超过上限 %s",
 				name, coreskill.FormatSkillByteCount(coreskill.MaxSkillMarketZipSingleFileBytes),
+			)))
+		}
+		totalWritten += written
+		if totalWritten > coreskill.MaxSkillMarketZipTotalBytes {
+			return fail(skillPackageErr("PACKAGE_TOO_LARGE", fmt.Sprintf(
+				"技能包总体积过大：过滤运行时目录后实际解压体积超过上限 %s",
+				coreskill.FormatSkillByteCount(coreskill.MaxSkillMarketZipTotalBytes),
 			)))
 		}
 	}
@@ -250,8 +266,15 @@ func countSkillZipEntries(zipPath string) (total, kept, skipped int, err error) 
 	total = len(r.File)
 	for _, f := range r.File {
 		name := strings.TrimSpace(f.Name)
-		if name == "" || enterpriseSkillPathHasRuntimeArtifact(name) ||
-			f.FileInfo().IsDir() || strings.HasSuffix(filepath.ToSlash(name), "/") {
+		if name == "" || enterpriseSkillPathHasRuntimeArtifact(name) {
+			skipped++
+			continue
+		}
+		info := f.FileInfo()
+		if info.Mode()&os.ModeSymlink != 0 {
+			return total, 0, 0, fmt.Errorf("skill package contains symlink %s", name)
+		}
+		if info.IsDir() || strings.HasSuffix(filepath.ToSlash(name), "/") {
 			skipped++
 			continue
 		}

@@ -5,7 +5,7 @@ const SM_ADMIN_TEXT = {
   zh: { reviewTitle:"\u80fd\u529b\u5ba1\u6838", reviewDesc:"\u5ba1\u6279\u5f85\u5ba1\u6838\u7684\u80fd\u529b\u3002", refresh:"\u5237\u65b0", approve:"\u6279\u51c6", reject:"\u62d2\u7edd", approved:"\u5df2\u6279\u51c6\u3002", rejected:"\u5df2\u62d2\u7edd\u3002", reviewEmpty:"\u6682\u65e0\u5f85\u5ba1\u6838\u7684\u80fd\u529b\u3002", purchaseTitle:"\u8d2d\u4e70\u8bb0\u5f55", purchaseFilter:"\u6309\u4e70\u5bb6\u90ae\u7bb1\u6216\u80fd\u529b ID \u8fdb\u884c\u7b5b\u9009", search:"\u67e5\u8be2", refund:"\u9000\u6b3e", refunded:"\u5df2\u9000\u6b3e", refundReason:"\u9000\u6b3e\u539f\u56e0\uff1a", refundOk:"\u9000\u6b3e\u6210\u529f\u3002", trialTitle:"\u80fd\u529b\u5e02\u573a\u53c2\u6570\u8bbe\u7f6e", trialDays:"\u8bd5\u7528\u5929\u6570", threshold:"\u81ea\u52a8\u4e0a\u67b6\u9608\u503c", maxUploads:"\u6bcf\u5c0f\u65f6\u4e0a\u4f20\u9650\u5236", maxUploadsHint:"0 = \u4f7f\u7528\u5f53\u524d\u7b49\u7ea7\u7684\u9ed8\u8ba4\u503c", save:"\u4fdd\u5b58", configSaved:"\u914d\u7f6e\u5df2\u4fdd\u5b58\u3002", colName:"\u540d\u79f0", colVersion:"\u7248\u672c", colAuthor:"\u4f5c\u8005", colUploaded:"\u4e0a\u4f20\u65f6\u95f4", colRating:"\u8bc4\u5206", colRatings:"\u8bc4\u4ef7\u6570", colActions:"\u64cd\u4f5c", colBuyer:"\u8d2d\u4e70\u8005", colSkill:"\u80fd\u529b", colAmount:"\u91d1\u989d", colType:"\u7c7b\u578b", colStatus:"\u72b6\u6001", purchaseEmpty:"\u6682\u65e0\u8d2d\u4e70\u8bb0\u5f55\u3002", trialDesc:"\u80fd\u529b\u5e02\u573a\u7684\u8fd0\u884c\u9ed8\u8ba4\u53c2\u6570", trialDaysHint:"\u8bd5\u7528\u80fd\u529b\u5230\u671f\u524d\u53ef\u4f7f\u7528\u7684\u5929\u6570\u3002", thresholdHint:"\u8fbe\u5230\u8be5\u9608\u503c\u540e\u53ef\u81ea\u52a8\u4e0a\u67b6\u3002", reviewKicker:"\u5ba1\u6838\u961f\u5217", purchaseKicker:"\u4ea4\u6613\u53f0\u8d26\u660e\u7ec6", configKicker:"\u9ed8\u8ba4\u89c4\u5219", uploadAuthKicker:"\u5b89\u5168", uploadAuthTitle:"\u4e0a\u4f20\u8ba4\u8bc1\u65b9\u5f0f", uploadAuthDesc:"\u63a7\u5236\u80fd\u529b\u4e0a\u4f20\u65f6\u7684\u8ba4\u8bc1\u65b9\u5f0f\u3002\u9ed8\u8ba4\uff1a\u53cc\u6a21\u5f0f\uff08\u4f18\u5148\u4f7f\u7528\u4ee4\u724c\uff0c\u90ae\u7bb1\u515c\u5e95\uff09\u3002", uploadAuthMode:"\u8ba4\u8bc1\u6a21\u5f0f", uploadAuthModeHint:"\u53cc\u6a21\u5f0f = \u4ee4\u724c + \u90ae\u7bb1\u515c\u5e95\uff1b\u4ee4\u724c = \u4ec5\u5141\u8bb8\u4ee4\u724c\uff1b\u90ae\u7bb1 = \u4ec5\u4f7f\u7528\u65e7\u7248\u90ae\u7bb1\u8ba4\u8bc1", uploadAuthBoth:"\u53cc\u6a21\u5f0f\uff08\u4f18\u5148\u4ee4\u724c\uff0c\u90ae\u7bb1\u515c\u5e95\uff09", uploadAuthToken:"\u4ec5\u4ee4\u724c\uff08\u4e25\u683c\u6a21\u5f0f\uff09", uploadAuthEmail:"\u4ec5\u90ae\u7bb1\uff08\u65e7\u7248\u517c\u5bb9\uff09", uploadAuthSaved:"\u4e0a\u4f20\u8ba4\u8bc1\u65b9\u5f0f\u5df2\u4fdd\u5b58\uff1a{mode}", uploadAuthStatusSaved:"\u5df2\u4fdd\u5b58\uff1a{description}", uploadAuthStatusError:"\u9519\u8bef\uff1a{error}", items:"{count} \u9879", status:"\u72b6\u6001", lifecycle:"\u751f\u547d\u5468\u671f", active:"\u6709\u6548", pendingReview:"\u5f85\u5ba1\u6838", trial:"\u8bd5\u7528", refundedStatus:"\u5df2\u9000\u6b3e", canceled:"\u5df2\u53d6\u6d88", expired:"\u5df2\u8fc7\u671f", typeTrial:"\u8bd5\u7528", typeSubscription:"\u8ba2\u9605", typeOneTime:"\u5355\u6b21\u8d2d\u4e70", configLoadFailed:"\u52a0\u8f7d\u8bd5\u7528\u53c2\u6570\u5931\u8d25\uff1a{error}", configInvalid:"\u8bd5\u7528\u5929\u6570\u548c\u81ea\u52a8\u4e0a\u67b6\u9608\u503c\u5fc5\u987b\u5927\u4e8e 0\uff0c\u6bcf\u5c0f\u65f6\u4e0a\u4f20\u9650\u5236\u5fc5\u987b\u5927\u4e8e\u7b49\u4e8e 0\u3002", saving:"\u4fdd\u5b58\u4e2d...", loading:"\u52a0\u8f7d\u4e2d...", reviewLoadFailed:"\u52a0\u8f7d\u5ba1\u6838\u961f\u5217\u5931\u8d25\uff1a{error}", purchaseLoadFailed:"\u52a0\u8f7d\u8d2d\u4e70\u8bb0\u5f55\u5931\u8d25\uff1a{error}", purchaseDesc:"\u67e5\u770b\u6709\u6548\u8ba2\u5355\u3001\u9000\u6b3e\u8bb0\u5f55\u4ee5\u53ca\u4e70\u65b9\u4fa7\u7684\u6743\u76ca\u6d41\u8f6c\u3002", page:"\u7b2c {current} / {total} \u9875" }
 };SM_ADMIN_TEXT.mn={"reviewTitle":"Чадварын хяналт","reviewDesc":"Хүлээгдэж буй чадварыг батлах эсвэл татгалзана.","refresh":"Шинэчлэх","approve":"Батлах","reject":"Татгалзах","approved":"Батлагдлаа.","rejected":"Татгалзлаа.","reviewEmpty":"Хяналт хүлээж буй чадвар алга.","purchaseTitle":"Худалдан авалтын бүртгэл","purchaseDesc":"Идэвхтэй захиалга, буцаалтын түүх, худалдан авагчийн эрхийн хөдөлгөөнийг хянана.","purchaseFilter":"Худалдан авагчийн имэйл эсвэл capability_id-аар шүүх","search":"Хайх","refund":"Буцаах","refunded":"Буцаасан","refundReason":"Буцаах шалтгаан:","refundOk":"Буцаалт амжилттай.","trialTitle":"Туршилтын тохиргоо","trialDays":"Туршилтын өдөр","threshold":"Автомат нийтлэх босго","maxUploads":"Цагт оруулах дээд хэмжээ","maxUploadsHint":"0 = түвшний анхдагчийг ашиглана","save":"Хадгалах","configSaved":"Тохиргоо хадгалагдлаа.","colName":"Нэр","colVersion":"Хувилбар","colAuthor":"Зохиогч","colUploaded":"Оруулсан","colRating":"Үнэлгээ","colRatings":"Үнэлгээ","colActions":"Үйлдэл","colBuyer":"Худалдан авагч","colSkill":"Чадвар","colAmount":"Дүн","colType":"Төрөл","colStatus":"Төлөв","purchaseEmpty":"Худалдан авалтын бүртгэл алга.","trialDesc":"Чадварын захын ажиллагааны анхдагч","trialDaysHint":"Туршилт дуусахаас өмнө олгох өдөр.","thresholdHint":"Автомат нийтлэхэд шаардагдах доод дохио.","reviewKicker":"Хяналтын дараалал","purchaseKicker":"Худалдааны дэвтэр","configKicker":"Засаглалын анхдагч","uploadAuthKicker":"Аюулгүй байдал","uploadAuthTitle":"Оруулалтын нэвтрэлтийн горим","uploadAuthDesc":"Чадвар оруулах нэвтрэлтийг удирдана. Анхдагч: хоёул (token давуу, имэйл нөөц).","uploadAuthMode":"Нэвтрэлтийн горим","uploadAuthModeHint":"хоёул = token + имэйл нөөц, token = зөвхөн token, email = зөвхөн хуучин имэйл","uploadAuthBoth":"Хоёул (token давуу, имэйл нөөц)","uploadAuthToken":"Зөвхөн token (хатуу)","uploadAuthEmail":"Зөвхөн имэйл (хуучин)","uploadAuthSaved":"Оруулалтын нэвтрэлтийн горим хадгалагдлаа: {mode}","uploadAuthStatusSaved":"Хадгалагдлаа: {description}","uploadAuthStatusError":"Алдаа: {error}","items":"{count} зүйл","status":"Төлөв","lifecycle":"Амьдралын мөчлөг","active":"Идэвхтэй","pendingReview":"Хяналт хүлээж буй","trial":"Туршилт","refundedStatus":"Буцаасан","canceled":"Цуцалсан","expired":"Хугацаа дууссан","typeTrial":"Туршилт","typeSubscription":"Захиалга","typeOneTime":"Нэг удаагийн","configLoadFailed":"Туршилтын тохиргоо ачаалах амжилтгүй: {error}","configInvalid":"Туршилтын өдөр ба автомат нийтлэх босго 0-ээс их байна. Цагийн оруулалтын хязгаар 0 буюу түүнээс их байна.","saving":"Хадгалж байна...","loading":"Ачаалж байна...","reviewLoadFailed":"Хяналтын дараалал ачаалах амжилтгүй: {error}","purchaseLoadFailed":"Худалдан авалтын бүртгэл ачаалах амжилтгүй: {error}","page":"Хуудас {current} / {total}"};
 const smtr = (key, vars={}) => ((SM_ADMIN_TEXT[currentLang] || SM_ADMIN_TEXT.en)[key] || SM_ADMIN_TEXT.en[key] || key).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? '');
-const smJsArg = value => JSON.stringify(String(value ?? ''));
+const smJsArg = value => escapeHtml(JSON.stringify(String(value ?? '')));
 let smReviewInFlight = null;
 let smPurchasesInFlight = null;
 let smPurchasesInFlightKey = '';
@@ -157,21 +157,22 @@ async function loadSkillmarketReview() {
   if (refreshBtn) { refreshBtn.disabled = true; refreshBtn.textContent = smtr('loading'); }
   if (counter) counter.textContent = smtr('loading');
   setSmSectionState('review', 'loading', smtr('loading'));
-  root.innerHTML = '';
+  if (root) root.innerHTML = '';
   try {
     const data = await api('/api/v1/admin/skillmarket/review?top_n=1000');
-    const list = (data.results || data || []).filter(s => s.status === 'pending_review' || s.status === 'trial');
+    const rawList = Array.isArray(data) ? data : (Array.isArray(data?.results) ? data.results : []);
+    const list = rawList.filter(s => s && (s.status === 'pending_review' || s.status === 'trial'));
     if (counter) counter.textContent = smtr('items', {count: list.length});
     if (!list.length) {
-      root.innerHTML = '';
+      if (root) root.innerHTML = '';
       setSmSectionState('review', 'empty', smtr('reviewEmpty'));
       return;
     }
     setSmSectionState('review');
-    root.innerHTML = list.map(smRenderReviewCard).join('');
+    if (root) root.innerHTML = list.map(smRenderReviewCard).join('');
   } catch (err) {
     if (counter) counter.textContent = smtr('items', {count: 0});
-    root.innerHTML = '';
+    if (root) root.innerHTML = '';
     const msg = smtr('reviewLoadFailed', {error: err.message});
     setSmSectionState('review', 'error', msg);
     showToast(msg, 'error');
@@ -200,7 +201,7 @@ let smPurchasePage = 1; const smPurchasePageSize = 100; let smPurchaseFilterStat
 async function loadSmPurchases(page) {
   if (page) smPurchasePage = page;
   const filterInput = document.getElementById('smPurchaseFilter');
-  const filter = filterInput.value.trim();
+  const filter = filterInput ? filterInput.value.trim() : '';
   if (filter !== smPurchaseFilterState) { smPurchaseFilterState = filter; smPurchasePage = 1; }
   const requestKey = smPurchasePage + '|' + filter;
   if (smPurchasesInFlight && smPurchasesInFlightKey === requestKey) return smPurchasesInFlight;
@@ -219,7 +220,7 @@ async function loadSmPurchases(page) {
   if (counter) counter.textContent = smtr('loading');
   if (pager) pager.classList.remove('is-visible');
   setSmSectionState('purchase', 'loading', smtr('loading'));
-  root.innerHTML = '';
+  if (root) root.innerHTML = '';
   try {
     let url = '/api/v1/admin/purchases?offset=' + ((smPurchasePage-1) * smPurchasePageSize) + '&limit=' + smPurchasePageSize;
     if (filter) {
@@ -227,7 +228,7 @@ async function loadSmPurchases(page) {
       url += '&' + queryKey + '=' + encodeURIComponent(filter);
     }
     const payload = await api(url);
-    const records = Array.isArray(payload) ? payload : (payload.records || []);
+    const records = Array.isArray(payload) ? payload : (Array.isArray(payload?.records) ? payload.records : []);
     const total = typeof payload?.total === 'number' ? payload.total : records.length;
     const totalPages = Math.max(1, Math.ceil(total / smPurchasePageSize));
     if (!records.length && total > 0 && smPurchasePage > totalPages) {
@@ -236,19 +237,19 @@ async function loadSmPurchases(page) {
     }
     if (counter) counter.textContent = smtr('items', {count: total});
     if (!records.length) {
-      root.innerHTML = '';
+      if (root) root.innerHTML = '';
       setSmSectionState('purchase', 'empty', smtr('purchaseEmpty'));
       return;
     }
     setSmSectionState('purchase');
-    root.innerHTML = records.map(p => { const buyer=escapeHtml(p.buyer_email||'-'); const skill=escapeHtml(p.skill_id||'-'); const amount=escapeHtml(String(p.amount_paid??'-')); const rawType=p.purchase_type||'-'; const rawStatus=p.status||'-'; const type=escapeHtml(smPurchaseTypeText(rawType)); const status=escapeHtml(smStatusText(rawStatus)); const active=p.status === 'active'; const refundBtn = active ? `<button class="btn-danger" onclick="smRefund(${smJsArg(p.id)}, this)">${smtr('refund')}</button>` : `<span class="badge info">${smtr('refunded')}</span>`; return `<div class="item sm-card"><div class="sm-card-top"><div class="sm-card-main"><div class="sm-title-row"><div class="item-title sm-title" title="${buyer}">${buyer}</div><span class="sm-pill">${type}</span></div><div class="item-meta sm-detail" title="${smtr('colSkill')}: ${skill}">${smtr('colSkill')}: ${skill}</div></div><span class="badge ${active?'ok':'info'}">${active?smtr('active'):status}</span></div><div class="sm-stat-grid"><div class="sm-stat"><label>${smtr('colAmount')}</label><strong>${amount}</strong></div><div class="sm-stat"><label>${smtr('colType')}</label><strong title="${type}">${type}</strong></div><div class="sm-stat"><label>${smtr('colStatus')}</label><strong title="${status}">${status}</strong></div></div><div class="actions">${refundBtn}</div></div>`; }).join('');
+    if (root) root.innerHTML = records.map(p => { const buyer=escapeHtml(p.buyer_email||'-'); const skill=escapeHtml(p.skill_id||'-'); const amount=escapeHtml(String(p.amount_paid??'-')); const rawType=p.purchase_type||'-'; const rawStatus=p.status||'-'; const type=escapeHtml(smPurchaseTypeText(rawType)); const status=escapeHtml(smStatusText(rawStatus)); const active=p.status === 'active'; const statusBadgeText = String(rawStatus).trim().toLowerCase() === 'refunded' ? smtr('refunded') : status; const refundBtn = active ? `<button class="btn-danger" onclick="smRefund(${smJsArg(p.id)}, this)">${smtr('refund')}</button>` : `<span class="badge info">${statusBadgeText}</span>`; return `<div class="item sm-card"><div class="sm-card-top"><div class="sm-card-main"><div class="sm-title-row"><div class="item-title sm-title" title="${buyer}">${buyer}</div><span class="sm-pill">${type}</span></div><div class="item-meta sm-detail" title="${smtr('colSkill')}: ${skill}">${smtr('colSkill')}: ${skill}</div></div><span class="badge ${active?'ok':'info'}">${active?smtr('active'):status}</span></div><div class="sm-stat-grid"><div class="sm-stat"><label>${smtr('colAmount')}</label><strong>${amount}</strong></div><div class="sm-stat"><label>${smtr('colType')}</label><strong title="${type}">${type}</strong></div><div class="sm-stat"><label>${smtr('colStatus')}</label><strong title="${status}">${status}</strong></div></div><div class="actions">${refundBtn}</div></div>`; }).join('');
     if (pager) pager.classList.toggle('is-visible', totalPages > 1);
     if (pageInfo) pageInfo.textContent = smtr('page', {current: smPurchasePage, total: totalPages});
     if (prevBtn) prevBtn.disabled = smPurchasePage <= 1;
     if (nextBtn) nextBtn.disabled = smPurchasePage >= totalPages;
   } catch (err) {
     if (counter) counter.textContent = smtr('items', {count: 0});
-    root.innerHTML = '';
+    if (root) root.innerHTML = '';
     if (pager) pager.classList.remove('is-visible');
     const msg = smtr('purchaseLoadFailed', {error: err.message});
     setSmSectionState('purchase', 'error', msg);
@@ -263,7 +264,8 @@ async function loadSmPurchases(page) {
 }
 function changeSmPurchasePage(delta) { loadSmPurchases(smPurchasePage + delta); }
 async function smRefund(purchaseID, btnEl) {
-  const reason = prompt(smtr('refundReason'));
+  const rawReason = prompt(smtr('refundReason'));
+  const reason = rawReason === null ? '' : rawReason.trim();
   if (!reason) return;
   const btn = btnEl instanceof HTMLButtonElement ? btnEl : null;
   const prev = btn ? btn.textContent : '';
@@ -372,8 +374,8 @@ function applySmI18n() {
   if(el('smUploadAuthSaveBtn') && !el('smUploadAuthSaveBtn').disabled) el('smUploadAuthSaveBtn').textContent = smtr('save');
   if(el('smUploadAuthMode')) Array.from(el('smUploadAuthMode').options).forEach(option => { option.textContent = smUploadAuthModeText(option.value); });
   if(el('smPurchaseFilter')) el('smPurchaseFilter').placeholder = smtr('purchaseFilter');
-  if(el('smRefreshBtn')) el('smRefreshBtn').textContent = smtr('refresh');
-  if(el('smSearchBtn')) el('smSearchBtn').textContent = smtr('search');
+  if(el('smRefreshBtn') && !el('smRefreshBtn').disabled) el('smRefreshBtn').textContent = smtr('refresh');
+  if(el('smSearchBtn') && !el('smSearchBtn').disabled) el('smSearchBtn').textContent = smtr('search');
 }
 const _baseApplyI18nSM = applyI18n;
 applyI18n = function() { _baseApplyI18nSM(); applySmI18n(); };

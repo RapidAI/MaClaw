@@ -14,6 +14,7 @@ import {
     GetComputerUseStatus,
 } from "../../../wailsjs/go/main/App";
 import { EventsOn } from "../../../wailsjs/runtime";
+import { startVisibleInterval } from "../../utils/visibleInterval";
 import {
     EVENT_COMPUTER_USE_ACTION,
     EVENT_COMPUTER_USE_CONTROL,
@@ -143,8 +144,8 @@ export const ComputerUseQuickBar = memo(function ComputerUseQuickBar({ lang, the
             }
         };
         refreshWhenVisible();
-        const id = window.setInterval(() => {
-            if (!document.hidden && visibleRef.current) runRefresh();
+        const stopPoll = startVisibleInterval(() => {
+            if (visibleRef.current) runRefresh();
         }, 4000);
         const onControl = (data?: unknown) => {
             const payload = data && typeof data === "object" ? data as { action?: string; reason?: string; title?: string } : {};
@@ -165,7 +166,7 @@ export const ComputerUseQuickBar = memo(function ComputerUseQuickBar({ lang, the
         ];
         document.addEventListener("visibilitychange", refreshWhenVisible);
         return () => {
-            window.clearInterval(id);
+            stopPoll();
             if (trailingTimer !== null) window.clearTimeout(trailingTimer);
             offs.forEach((off) => off());
             document.removeEventListener("visibilitychange", refreshWhenVisible);

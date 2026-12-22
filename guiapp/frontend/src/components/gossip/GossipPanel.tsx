@@ -44,7 +44,27 @@ const categoryLabel = (lang: string, cat: string) => {
     return cat;
 };
 
-const getDateTimeLocale = (lang: string) => intlLocale(lang);
+const gossipDateTimeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const getGossipDateTimeFormatter = (lang: string): Intl.DateTimeFormat => {
+    const locale = intlLocale(lang);
+    let fmt = gossipDateTimeFormatterCache.get(locale);
+    if (!fmt) {
+        fmt = new Intl.DateTimeFormat(locale, {
+            year: 'numeric',
+            month: 'numeric',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+            second: '2-digit',
+        });
+        gossipDateTimeFormatterCache.set(locale, fmt);
+    }
+    return fmt;
+};
+const formatGossipDateTime = (raw: string, lang: string): string => {
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? String(d) : getGossipDateTimeFormatter(lang).format(d);
+};
 
 const toolbarInputStyle = {
     padding: '5px 10px',
@@ -336,7 +356,7 @@ export function GossipPanel({ lang }: GossipPanelProps) {
                             {p.locked && <span style={{ color: colors.danger, display: 'inline-flex' }}><IconLock size={11} color="currentColor" /></span>}
                         </div>
                         <span style={{ fontSize: '0.7rem', color: colors.textMuted }}>
-                            {new Date(p.created_at).toLocaleString(getDateTimeLocale(lang))}
+                            {formatGossipDateTime(p.created_at, lang)}
                         </span>
                     </div>
                     <div style={{ color: colors.text, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{p.content}</div>
@@ -399,7 +419,7 @@ export function GossipPanel({ lang }: GossipPanelProps) {
                                                 </span>
                                             )}
                                             <span style={{ marginLeft: '8px', fontSize: '0.65rem', color: colors.textMuted }}>
-                                                {new Date(c.created_at).toLocaleString(getDateTimeLocale(lang))}
+                                                {formatGossipDateTime(c.created_at, lang)}
                                             </span>
                                         </div>
                                     ))}

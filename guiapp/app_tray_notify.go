@@ -37,6 +37,12 @@ func (a *App) notifyTaskResponseTray(resp *IMAgentResponse) {
 	if isTeammateWakeRequest(resp.RequestID) {
 		return
 	}
+	// Skydive voice/wake beats close their panel round through this event so
+	// the response watchdog never fires on them; they are not background tasks
+	// that warrant a completion tray balloon.
+	if strings.HasPrefix(strings.TrimSpace(resp.RequestID), "skydive-") {
+		return
+	}
 	// A quiet iteration-cap handoff already queued the next round. An empty
 	// reply must not balloon "任务完成了". A handoff that also carries a real
 	// failure still has to say so, or a hidden window looks finished.

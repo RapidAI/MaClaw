@@ -2738,8 +2738,17 @@ function formatConfidence(value: any): string {
     return Math.round(n * 100) + "%";
 }
 
+const experienceDateFormatter = new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+});
+
 function formatDate(value: string): string {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
-    return date.toLocaleString();
+    return experienceDateFormatter.format(date);
 }

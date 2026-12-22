@@ -1,6 +1,8 @@
 package guiapp
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -53,6 +55,7 @@ CREATE TABLE IF NOT EXISTS companion_doc_items (
 	kind TEXT NOT NULL,
 	doc_key TEXT NOT NULL,
 	position INTEGER NOT NULL,
+	signature TEXT NOT NULL DEFAULT '',
 	item_id TEXT NOT NULL DEFAULT '',
 	page INTEGER NOT NULL DEFAULT 0,
 	updated_at TEXT NOT NULL DEFAULT '',
@@ -145,11 +148,27 @@ func openCompanionReaderStateDB(path string) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("create companion reader state tables: %w", err)
 	}
+	if err := ensureCompanionDocItemSignatureColumn(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ensure companion doc item signature column: %w", err)
+	}
 	if err := migrateLegacyCompanionReaderState(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate legacy companion reader state: %w", err)
 	}
 	return db, nil
+}
+
+func ensureCompanionDocItemSignatureColumn(db *sql.DB) error {
+	var hasSignature int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('companion_doc_items') WHERE name='signature'`).Scan(&hasSignature); err != nil {
+		return err
+	}
+	if hasSignature > 0 {
+		return nil
+	}
+	_, err := db.Exec(`ALTER TABLE companion_doc_items ADD COLUMN signature TEXT NOT NULL DEFAULT ''`)
+	return err
 }
 
 func migrateLegacyCompanionReaderState(db *sql.DB) error {
@@ -294,39 +313,91 @@ func extractCompanionItemMetadata(raw json.RawMessage) (itemID string, page int,
 }
 
 func replaceCompanionDocItemsTx(tx *sql.Tx, kind, docKey string, items []json.RawMessage, updatedAt string) error {
-	if _, err := tx.Exec(`DELETE FROM companion_doc_items WHERE kind = ? AND doc_key = ?`, kind, docKey); err != nil {
-		return fmt.Errorf("clear companion doc items: %w", err)
-	}
-	if _, err := tx.Exec(`DELETE FROM companion_doc_item_fields WHERE kind = ? AND doc_key = ?`, kind, docKey); err != nil {
-		return fmt.Errorf("clear companion doc item fields: %w", err)
-	}
-	if len(items) == 0 {
-		return nil
-	}
-	itemStmt, err := tx.Prepare(`INSERT INTO companion_doc_items (kind, doc_key, position, item_id, page, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
+	existingRows, err := tx.Query(`SELECT position, signature FROM companion_doc_items WHERE kind = ? AND doc_key = ?`, kind, docKey)
 	if err != nil {
-		return fmt.Errorf("prepare companion doc item insert: %w", err)
+		return fmt.Errorf("read companion doc item signatures: %w", err)
 	}
-	defer itemStmt.Close()
-	fieldStmt, err := tx.Prepare(`INSERT INTO companion_doc_item_fields (kind, doc_key, item_position, field_path, value_type, value_text, value_number, value_bool)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return fmt.Errorf("prepare companion doc item field insert: %w", err)
+	existing := make(map[int]string)
+	maxExistingPos := -1
+	for existingRows.Next() {
+		var p int
+		var sig string
+		if scanErr := existingRows.Scan(&p, &sig); scanErr != nil {
+			_ = existingRows.Close()
+			return fmt.Errorf("scan companion doc item signature: %w", scanErr)
+		}
+		existing[p] = sig
+		if p > maxExistingPos {
+			maxExistingPos = p
+		}
 	}
-	defer fieldStmt.Close()
+	if err := existingRows.Err(); err != nil {
+		_ = existingRows.Close()
+		return fmt.Errorf("iterate companion doc item signatures: %w", err)
+	}
+	_ = existingRows.Close()
+
+	var itemStmt, delFieldStmt, fieldStmt *sql.Stmt
+	defer func() {
+		if itemStmt != nil {
+			_ = itemStmt.Close()
+		}
+		if delFieldStmt != nil {
+			_ = delFieldStmt.Close()
+		}
+		if fieldStmt != nil {
+			_ = fieldStmt.Close()
+		}
+	}()
 
 	pos := 0
 	for _, raw := range items {
+		sig := fmt.Sprintf("%x", sha256.Sum256(bytes.TrimSpace(raw)))
+		storedSig, existed := existing[pos]
+		if existed && storedSig != "" && storedSig == sig {
+			pos++
+			continue
+		}
 		itemID, page, fields, ok := extractCompanionItemMetadata(raw)
 		if !ok {
 			continue
 		}
-		if _, err := itemStmt.Exec(kind, docKey, pos, itemID, page, updatedAt); err != nil {
-			return fmt.Errorf("insert companion doc item: %w", err)
+		if itemStmt == nil {
+			itemStmt, err = tx.Prepare(`INSERT INTO companion_doc_items (kind, doc_key, position, signature, item_id, page, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT (kind, doc_key, position) DO UPDATE SET
+					signature = excluded.signature,
+					item_id = excluded.item_id,
+					page = excluded.page,
+					updated_at = excluded.updated_at`)
+			if err != nil {
+				return fmt.Errorf("prepare companion doc item upsert: %w", err)
+			}
+		}
+		if _, err := itemStmt.Exec(kind, docKey, pos, sig, itemID, page, updatedAt); err != nil {
+			return fmt.Errorf("upsert companion doc item: %w", err)
+		}
+		if existed {
+			if delFieldStmt == nil {
+				delFieldStmt, err = tx.Prepare(`DELETE FROM companion_doc_item_fields WHERE kind = ? AND doc_key = ? AND item_position = ?`)
+				if err != nil {
+					return fmt.Errorf("prepare companion doc item field delete: %w", err)
+				}
+			}
+			if _, err := delFieldStmt.Exec(kind, docKey, pos); err != nil {
+				return fmt.Errorf("clear companion doc item fields: %w", err)
+			}
 		}
 		for _, f := range fields {
 			if f.Path == "" {
 				continue
+			}
+			if fieldStmt == nil {
+				fieldStmt, err = tx.Prepare(`INSERT INTO companion_doc_item_fields (kind, doc_key, item_position, field_path, value_type, value_text, value_number, value_bool)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+				if err != nil {
+					return fmt.Errorf("prepare companion doc item field insert: %w", err)
+				}
 			}
 			var textArg, numArg, boolArg any
 			switch f.Kind {
@@ -347,24 +418,66 @@ func replaceCompanionDocItemsTx(tx *sql.Tx, kind, docKey string, items []json.Ra
 		}
 		pos++
 	}
+	if maxExistingPos >= pos {
+		if _, err := tx.Exec(`DELETE FROM companion_doc_items WHERE kind = ? AND doc_key = ? AND position >= ?`, kind, docKey, pos); err != nil {
+			return fmt.Errorf("trim companion doc items: %w", err)
+		}
+		if _, err := tx.Exec(`DELETE FROM companion_doc_item_fields WHERE kind = ? AND doc_key = ? AND item_position >= ?`, kind, docKey, pos); err != nil {
+			return fmt.Errorf("trim companion doc item fields: %w", err)
+		}
+	}
 	return nil
 }
 
 func replaceCompanionInputHistoryTx(tx *sql.Tx, entries []string, updatedAt string) error {
-	if _, err := tx.Exec(`DELETE FROM companion_input_history`); err != nil {
-		return fmt.Errorf("clear companion input history: %w", err)
-	}
-	if len(entries) == 0 {
-		return nil
-	}
-	stmt, err := tx.Prepare(`INSERT INTO companion_input_history (position, text, updated_at) VALUES (?, ?, ?)`)
+	existingRows, err := tx.Query(`SELECT position, text FROM companion_input_history ORDER BY position ASC`)
 	if err != nil {
-		return fmt.Errorf("prepare companion input history insert: %w", err)
+		return fmt.Errorf("read companion input history: %w", err)
 	}
-	defer stmt.Close()
+	existing := make(map[int]string)
+	maxExistingPos := -1
+	for existingRows.Next() {
+		var p int
+		var text string
+		if scanErr := existingRows.Scan(&p, &text); scanErr != nil {
+			_ = existingRows.Close()
+			return fmt.Errorf("scan companion input history: %w", scanErr)
+		}
+		existing[p] = text
+		if p > maxExistingPos {
+			maxExistingPos = p
+		}
+	}
+	if err := existingRows.Err(); err != nil {
+		_ = existingRows.Close()
+		return fmt.Errorf("iterate companion input history: %w", err)
+	}
+	_ = existingRows.Close()
+
+	var stmt *sql.Stmt
+	defer func() {
+		if stmt != nil {
+			_ = stmt.Close()
+		}
+	}()
 	for pos, entry := range entries {
+		if prev, ok := existing[pos]; ok && prev == entry {
+			continue
+		}
+		if stmt == nil {
+			stmt, err = tx.Prepare(`INSERT INTO companion_input_history (position, text, updated_at) VALUES (?, ?, ?)
+				ON CONFLICT (position) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`)
+			if err != nil {
+				return fmt.Errorf("prepare companion input history upsert: %w", err)
+			}
+		}
 		if _, err := stmt.Exec(pos, entry, updatedAt); err != nil {
-			return fmt.Errorf("insert companion input history: %w", err)
+			return fmt.Errorf("upsert companion input history: %w", err)
+		}
+	}
+	if maxExistingPos >= len(entries) {
+		if _, err := tx.Exec(`DELETE FROM companion_input_history WHERE position >= ?`, len(entries)); err != nil {
+			return fmt.Errorf("trim companion input history: %w", err)
 		}
 	}
 	return nil

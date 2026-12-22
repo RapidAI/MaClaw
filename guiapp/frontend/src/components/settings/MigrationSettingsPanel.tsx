@@ -8,6 +8,7 @@ import {
     UserDataMigrationStatus,
 } from '../../../wailsjs/go/main/App';
 import { localizeText } from '../../i18n';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 
 type MigrationSettingsPanelProps = {
     lang: string;
@@ -291,18 +292,40 @@ export const MigrationSettingsPanel = ({ lang, showToastMessage }: MigrationSett
 
     useEffect(() => {
         if (!job?.id || terminalJobStatuses.has(String(job.status || '').toLowerCase())) return;
-        const timer = window.setInterval(async () => {
+        let cancelled = false;
+        let inFlight = false;
+        let lastJobJson: string | null = null;
+        const poll = async () => {
+            if (inFlight) return;
+            inFlight = true;
             try {
                 const nextJob = await GetUserDataMigrationJob(job.id || '');
-                setJob((nextJob || {}) as MigrationJob);
-                if (terminalJobStatuses.has(String((nextJob as MigrationJob)?.status || '').toLowerCase())) {
+                if (cancelled) return;
+                const normalized = (nextJob || {}) as MigrationJob;
+                let nextJson: string | null = null;
+                try {
+                    nextJson = JSON.stringify(normalized);
+                } catch { /* fall through */ }
+                if (nextJson === null || nextJson !== lastJobJson) {
+                    lastJobJson = nextJson;
+                    setJob(normalized);
+                }
+                if (terminalJobStatuses.has(String(normalized.status || '').toLowerCase())) {
                     void loadState();
                 }
             } catch (err) {
-                setError(localizedError(err));
+                if (!cancelled) {
+                    setError(localizedError(err));
+                }
+            } finally {
+                inFlight = false;
             }
-        }, 1200);
-        return () => window.clearInterval(timer);
+        };
+        const stopPoll = startVisibleInterval(() => { void poll(); }, 1200);
+        return () => {
+            cancelled = true;
+            stopPoll();
+        };
     }, [job?.id, job?.status, loadState, localizedError]);
 
     const running = String(job?.status || '').toLowerCase() === 'running';

@@ -84,11 +84,11 @@ func TestStripFileURL(t *testing.T) {
 }
 
 func TestIsDirectASRFormat(t *testing.T) {
-	if !IsDirectASRFormat("wav") || !IsDirectASRFormat("audio/mpeg") {
+	if !IsDirectASRFormat("wav") || !IsDirectASRFormat("audio/mpeg") || !IsDirectASRFormat("aac") || !IsDirectASRFormat("audio/aac") || !IsDirectASRFormat("m4a") || !IsDirectASRFormat("audio/mp4") {
 		t.Fatal("expected direct formats")
 	}
-	if IsDirectASRFormat("m4a") || IsDirectASRFormat("flac") || IsDirectASRFormat("") {
-		t.Fatal("m4a/flac/empty should not be direct")
+	if IsDirectASRFormat("flac") || IsDirectASRFormat("") {
+		t.Fatal("flac/empty should not be direct")
 	}
 }
 
@@ -100,14 +100,11 @@ func TestASRToolDescriptionMentionsDirectFormats(t *testing.T) {
 }
 
 func TestIsNativeDecodeUnsupported(t *testing.T) {
-	_, err := ToWAV([]byte("not-m4a"), FormatM4A)
-	if err == nil {
-		t.Fatal("expected m4a decode error")
-	}
+	err := NewNativeDecodeUnsupported("flac")
 	if !IsNativeDecodeUnsupported(err) {
 		t.Fatalf("expected native-decode unsupported, got %v", err)
 	}
-	if got := NativeDecodeUnsupportedFormat(err); got != FormatM4A {
+	if got := NativeDecodeUnsupportedFormat(err); got != "flac" {
 		t.Fatalf("format label = %q", got)
 	}
 	if IsNativeDecodeUnsupported(errors.New("audioconv: empty input data")) {

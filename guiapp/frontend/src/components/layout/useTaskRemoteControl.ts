@@ -372,15 +372,9 @@ export function useTaskRemoteControl() {
     useEffect(() => {
         bindRemoteStreamEvents();
         void refresh();
-        const timer = window.setInterval(() => {
-            if (document.hidden) return;
+        const stopPoll = startVisibleInterval(() => {
             void refresh();
         }, 20000);
-        const onVisible = () => {
-            if (document.hidden) return;
-            void refresh();
-        };
-        document.addEventListener('visibilitychange', onVisible);
         let offNew = () => {};
         let offRevoke = () => {};
         try {
@@ -395,8 +389,7 @@ export function useTaskRemoteControl() {
             offRevoke = () => {};
         }
         return () => {
-            window.clearInterval(timer);
-            document.removeEventListener('visibilitychange', onVisible);
+            stopPoll();
             offNew();
             offRevoke();
         };
@@ -513,8 +506,7 @@ export function useTaskRemoteControl() {
 
     useEffect(() => {
         if (!selectedId || !detailPath || !online) return;
-        const timer = window.setInterval(() => {
-            if (document.hidden) return;
+        return startVisibleInterval(() => {
             const task = tasksRef.current.find(item => item.project_path === detailPath);
             const stamp = `${detailPath}:${task?.last_activity || ''}`;
             // Idle conversations stay put. A running task bumps last activity
@@ -522,15 +514,6 @@ export function useTaskRemoteControl() {
             if (stamp === detailStamp.current && Date.now() - detailFetchedAt.current < 60000) return;
             void openTask(selectedId, detailPath);
         }, 15000);
-        const onVisible = () => {
-            if (document.hidden) return;
-            void openTask(selectedId, detailPath);
-        };
-        document.addEventListener('visibilitychange', onVisible);
-        return () => {
-            window.clearInterval(timer);
-            document.removeEventListener('visibilitychange', onVisible);
-        };
     }, [detailPath, online, openTask, selectedId]);
 
     const openActivity = selected && detailPath

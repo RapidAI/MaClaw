@@ -213,21 +213,52 @@ func importToolVersionJSON(db *sql.DB, jsonPath string) error {
 	return nil
 }
 
+type toolVersionRow struct {
+	version   string
+	checkedAt string
+	installed int
+	path      string
+}
+
 func writeToolVersions(db *sql.DB, tools map[string]*cachedVersion, mark bool) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM tool_versions`); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	stmt, err := tx.Prepare(`INSERT INTO tool_versions(name, version, checked_at, installed, path) VALUES(?,?,?,?,?)`)
+
+	existing := make(map[string]toolVersionRow)
+	rows, err := tx.Query(`SELECT name, version, checked_at, installed, path FROM tool_versions`)
 	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	defer stmt.Close()
+	for rows.Next() {
+		var name string
+		var row toolVersionRow
+		if err := rows.Scan(&name, &row.version, &row.checkedAt, &row.installed, &row.path); err != nil {
+			_ = rows.Close()
+			_ = tx.Rollback()
+			return err
+		}
+		existing[name] = row
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		_ = tx.Rollback()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+
+	kept := make(map[string]struct{}, len(tools))
+	var upsertStmt *sql.Stmt
+	defer func() {
+		if upsertStmt != nil {
+			_ = upsertStmt.Close()
+		}
+	}()
 	for name, entry := range tools {
 		if strings.TrimSpace(name) == "" || entry == nil {
 			continue
@@ -240,11 +271,57 @@ func writeToolVersions(db *sql.DB, tools map[string]*cachedVersion, mark bool) e
 		if !entry.CheckedAt.IsZero() {
 			checked = entry.CheckedAt.UTC().Format(time.RFC3339Nano)
 		}
-		if _, err := stmt.Exec(name, entry.Version, checked, installed, entry.Path); err != nil {
+		want := toolVersionRow{
+			version:   entry.Version,
+			checkedAt: checked,
+			installed: installed,
+			path:      entry.Path,
+		}
+		kept[name] = struct{}{}
+		if prev, ok := existing[name]; ok && prev == want {
+			continue
+		}
+		if upsertStmt == nil {
+			upsertStmt, err = tx.Prepare(`INSERT INTO tool_versions(name, version, checked_at, installed, path) VALUES(?,?,?,?,?)
+				ON CONFLICT(name) DO UPDATE SET
+					version = excluded.version,
+					checked_at = excluded.checked_at,
+					installed = excluded.installed,
+					path = excluded.path`)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		if _, err := upsertStmt.Exec(name, want.version, want.checkedAt, want.installed, want.path); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
 	}
+
+	var deleteStmt *sql.Stmt
+	defer func() {
+		if deleteStmt != nil {
+			_ = deleteStmt.Close()
+		}
+	}()
+	for name := range existing {
+		if _, ok := kept[name]; ok {
+			continue
+		}
+		if deleteStmt == nil {
+			deleteStmt, err = tx.Prepare(`DELETE FROM tool_versions WHERE name = ?`)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		if _, err := deleteStmt.Exec(name); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+
 	if mark {
 		if _, err := tx.Exec(`INSERT INTO tool_version_meta(key, value) VALUES('legacy_import','1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
 			_ = tx.Rollback()

@@ -4,6 +4,7 @@ import { useToast } from '../Toast';
 import { EventsOn } from '../../../wailsjs/runtime';
 import { EVENT_SKILL_REPAIRED, EVENT_SKILL_REPAIR_DRAFT_READY } from '../../constants/events';
 import { ApplySkillRepairDraft, GetSkillRepairDraft, ListSkillRepairDrafts, RejectSkillRepairDraft } from '../../../wailsjs/go/main/App';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 import { colors, consoleInsetHeadStyle, consoleSectionStyle } from './styles';
 
 /** One full step entry in old_steps/new_steps; params is preserved verbatim.
@@ -63,10 +64,19 @@ function skillNamesEqual(a: string | undefined | null, b: string | undefined | n
     return String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
 }
 
+const draftCreatedAtFormatter = new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+});
+
 function formatDraftCreatedAt(raw?: string): string {
     if (!raw) return "";
     const parsed = new Date(raw);
-    return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString();
+    return Number.isNaN(parsed.getTime()) ? raw : draftCreatedAtFormatter.format(parsed);
 }
 
 /**
@@ -191,22 +201,12 @@ export function SkillRepairDraftsPanel({
 
     useEffect(() => {
         const refreshFallback = () => {
-            if (!document.hidden) {
-                void loadRepairDrafts();
-            }
+            void loadRepairDrafts();
         };
-        const onVisibilityChange = () => {
-            if (!document.hidden) {
-                void loadRepairDrafts();
-            }
-        };
-        refreshFallback();
-        const id = window.setInterval(refreshFallback, REPAIR_DRAFT_FALLBACK_POLL_MS);
-        document.addEventListener("visibilitychange", onVisibilityChange);
-        return () => {
-            window.clearInterval(id);
-            document.removeEventListener("visibilitychange", onVisibilityChange);
-        };
+        if (!document.hidden) {
+            refreshFallback();
+        }
+        return startVisibleInterval(refreshFallback, REPAIR_DRAFT_FALLBACK_POLL_MS);
     }, [loadRepairDrafts]);
 
     // Refresh on repair-draft / repair-applied events; toast on a brand-new draft.

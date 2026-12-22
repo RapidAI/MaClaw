@@ -173,6 +173,11 @@ import { publishUIAppearance } from './components/ai/uiAppearanceSync';
 import { agentModeFromTaskTags, cloudWorkspaceIdFromTaskFields, cloudWorkspaceSharePermissionFromTags, isCloudWorkspaceShareReadOnlyMessage, isExplicitTaskCopy, remoteHostFromTaskTags } from './components/ai/codingTaskMode';
 import { normalizeCodingTaskLaunch, type CodingTaskLaunch } from './components/ai/codingTaskLaunch';
 import { saveRemoteSSHPassword } from './components/ai/welcomeTaskMemory';
+
+const sidebarNumFmt0 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const sidebarNumFmt1 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const sidebarNumFmt2 = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const sidebarExpiryDateFormatter = new Intl.DateTimeFormat(undefined, { year: '2-digit', month: '2-digit', day: '2-digit' });
 import { getAssistantDarkScheme, readStoredAssistantDarkSchemeId, writeStoredAssistantDarkSchemeId, type AssistantDarkSchemeId } from './components/ai/assistantDarkSchemes';
 import { getAssistantLightScheme, readStoredAssistantLightSchemeId, writeStoredAssistantLightSchemeId, type AssistantLightSchemeId } from './components/ai/assistantLightSchemes';
 import { chatFontFamilySaveQueue, chatFontSizeSaveQueue, clampChatFontSize, codingFontFamilySaveQueue, decideConfigChatFontSize, decideConfigFontFamily, normalizeAssistantFontId, serialNewestHasStarted, snapshotConfirmsDraft } from './components/ai/assistantFonts';
@@ -5372,9 +5377,9 @@ function App() {
 
     const formatSidebarCredit = useCallback((value: number) => {
         if (!Number.isFinite(value)) return '0';
-        if (Math.abs(value) >= 1000) return value.toLocaleString(undefined, { maximumFractionDigits: 0 });
-        if (Math.abs(value) >= 10) return value.toLocaleString(undefined, { maximumFractionDigits: 1 });
-        return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+        if (Math.abs(value) >= 1000) return sidebarNumFmt0.format(value);
+        if (Math.abs(value) >= 10) return sidebarNumFmt1.format(value);
+        return sidebarNumFmt2.format(value);
     }, []);
 
     const formatSidebarTokens = useCallback((value: number) => {
@@ -5388,7 +5393,7 @@ function App() {
         if (!value) return '-';
         const d = new Date(value);
         if (Number.isNaN(d.getTime())) return value;
-        return d.toLocaleDateString(undefined, { year: '2-digit', month: '2-digit', day: '2-digit' });
+        return sidebarExpiryDateFormatter.format(d);
     }, []);
 
     const noHubAuthorizationText = localizeText('None', '无', '無');

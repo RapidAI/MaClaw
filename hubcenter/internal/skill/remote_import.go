@@ -94,9 +94,10 @@ type gitHubRepo struct {
 var ghRepoRe = regexp.MustCompile(`^https?://github\.com/([^/]+)/([^/]+?)(?:\.git)?(?:/tree/([^/]+)(/.*)?)?/?$`)
 
 func parseGitHubURL(rawURL string) (*gitHubRepo, bool) {
+	rawURL = strings.TrimSpace(rawURL)
 	// Remote repository imports must use GitHub's HTTPS endpoint. Reject plain
 	// HTTP to avoid credential/content tampering during server-side fetches.
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawURL)), "https://github.com/") {
+	if !strings.HasPrefix(strings.ToLower(rawURL), "https://github.com/") {
 		return nil, false
 	}
 	m := ghRepoRe.FindStringSubmatch(rawURL)

@@ -111,7 +111,7 @@ function HubRecommendationCard({ skill, localizeText, renderBadges, renderAction
         <div className="sk-hub-card">
             <div className="sk-hub-card__head">
                 <span className="sk-hub-card__name" title={skill.name}>{skill.name}</span>
-                {skill.version && <span className="sk-hub-card__version">v{skill.version}</span>}
+                {skill.version && <span className="sk-hub-card__version">{/^v/i.test(skill.version) ? skill.version : `v${skill.version}`}</span>}
             </div>
             {showSourceBadges && (
                 <div className="sk-hub-card__badges">

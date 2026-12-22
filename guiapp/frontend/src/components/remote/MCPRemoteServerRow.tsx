@@ -57,6 +57,20 @@ function HealthGlyph({ status }: { status: string }) {
     return <span className="mcp-dot" aria-hidden="true" />;
 }
 
+const mcpCheckTimeFormatter = new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+});
+
+function formatMCPCheckTime(raw: string): string {
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? String(d) : mcpCheckTimeFormatter.format(d);
+}
+
 function sourceLabel(source: MCPServerView["source"], translate: (key: string) => string): string {
     switch (source) {
         case "marketplace": return translate("mcpTabMarketplace");
@@ -225,7 +239,7 @@ export function MCPRemoteServerRow({
                     )}
                     {server.last_check_at && (
                         <span className="mcp-secret-editor__hint">
-                            {new Date(server.last_check_at).toLocaleString()}
+                            {formatMCPCheckTime(server.last_check_at)}
                         </span>
                     )}
                 </div>
@@ -283,7 +297,7 @@ export function MCPRemoteServerRow({
                             <span className="mcp-health-strip__sep">|</span>
                             <span>{translate("mcpFailCount")}: {server.fail_count}</span>
                             <span className="mcp-health-strip__sep">|</span>
-                            <span>{translate("mcpLastCheck")}: {server.last_check_at ? new Date(server.last_check_at).toLocaleString() : "-"}</span>
+                            <span>{translate("mcpLastCheck")}: {server.last_check_at ? formatMCPCheckTime(server.last_check_at) : "-"}</span>
                         </div>
                         <button type="button" className="btn-secondary mcp-card-btn" onClick={onHealthCheck} disabled={busy}>
                             {translate("mcpCheckNow")}

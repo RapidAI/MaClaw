@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 
 	cskill "github.com/RapidAI/CodeClaw/corelib/skill"
@@ -71,8 +70,12 @@ func (s *SkillStore) MigrateSkillIDs(ownershipReg SkillIDOwnershipRegistrar) Mig
 
 		// Batch collision: same skill_id already assigned to a different internal UUID
 		if existingUUID, exists := assigned[skillID]; exists && existingUUID != uuid {
-			// Disambiguate by appending first 4 chars of UUID
-			skillID = publisher + "." + name + "-" + uuid[:4]
+			// Disambiguate by appending up to first 4 chars of UUID
+			suffix := uuid
+			if len(suffix) > 4 {
+				suffix = suffix[:4]
+			}
+			skillID = publisher + "." + name + "-" + suffix
 		}
 
 		// Validate the generated ID
@@ -118,6 +121,9 @@ func (s *SkillStore) persistSkillLocked(sk *HubSkillFull) error {
 	if err != nil {
 		return fmt.Errorf("marshal skill: %w", err)
 	}
-	path := filepath.Join(s.dir, sk.ID+".json")
+	path, err := s.skillFilePath(sk.ID)
+	if err != nil {
+		return err
+	}
 	return os.WriteFile(path, data, 0o644)
 }

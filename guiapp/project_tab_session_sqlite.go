@@ -265,26 +265,115 @@ func (p *ProjectTabSessionPersist) importLegacySessionFiles(db *sql.DB, dir stri
 	return nil
 }
 
+type tabIndexRow struct {
+	position     int
+	id           string
+	tabType      string
+	title        string
+	projectPath  string
+	agentMode    string
+	remoteHost   string
+	remoteSafety string
+	lastActiveAt int64
+	archived     int
+}
+
 func insertTabIndex(tx *sql.Tx, index *TabIndex) error {
-	if _, err := tx.Exec(`DELETE FROM tab_index`); err != nil {
+	if index == nil || len(index.Tabs) == 0 {
+		_, err := tx.Exec(`DELETE FROM tab_index`)
 		return err
 	}
-	if index == nil || len(index.Tabs) == 0 {
-		return nil
-	}
-	stmt, err := tx.Prepare(`INSERT INTO tab_index(position, id, type, title, project_path, agent_mode, remote_host, remote_safety, last_active_at, archived)
-		VALUES(?,?,?,?,?,?,?,?,?,?)`)
+
+	existing := make(map[string]tabIndexRow)
+	rows, err := tx.Query(`SELECT position, id, type, title, project_path, agent_mode, remote_host, remote_safety, last_active_at, archived FROM tab_index`)
 	if err != nil {
 		return err
 	}
-	defer stmt.Close()
+	for rows.Next() {
+		var row tabIndexRow
+		if err := rows.Scan(&row.position, &row.id, &row.tabType, &row.title, &row.projectPath, &row.agentMode, &row.remoteHost, &row.remoteSafety, &row.lastActiveAt, &row.archived); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		existing[row.id] = row
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	kept := make(map[string]struct{}, len(index.Tabs))
+	var upsertStmt *sql.Stmt
+	defer func() {
+		if upsertStmt != nil {
+			_ = upsertStmt.Close()
+		}
+	}()
+
 	for i, entry := range index.Tabs {
 		archived := 0
 		if entry.Archived {
 			archived = 1
 		}
-		if _, err := stmt.Exec(i, entry.ID, entry.Type, entry.Title, entry.ProjectPath, entry.AgentMode, entry.RemoteHost, entry.RemoteSafety, entry.LastActiveAt, archived); err != nil {
+		want := tabIndexRow{
+			position:     i,
+			id:           entry.ID,
+			tabType:      entry.Type,
+			title:        entry.Title,
+			projectPath:  entry.ProjectPath,
+			agentMode:    entry.AgentMode,
+			remoteHost:   entry.RemoteHost,
+			remoteSafety: entry.RemoteSafety,
+			lastActiveAt: entry.LastActiveAt,
+			archived:     archived,
+		}
+		kept[entry.ID] = struct{}{}
+		if prev, ok := existing[entry.ID]; ok && prev == want {
+			continue
+		}
+		if upsertStmt == nil {
+			upsertStmt, err = tx.Prepare(`INSERT INTO tab_index(position, id, type, title, project_path, agent_mode, remote_host, remote_safety, last_active_at, archived)
+				VALUES(?,?,?,?,?,?,?,?,?,?)
+				ON CONFLICT(id) DO UPDATE SET
+					position = excluded.position,
+					type = excluded.type,
+					title = excluded.title,
+					project_path = excluded.project_path,
+					agent_mode = excluded.agent_mode,
+					remote_host = excluded.remote_host,
+					remote_safety = excluded.remote_safety,
+					last_active_at = excluded.last_active_at,
+					archived = excluded.archived`)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := upsertStmt.Exec(want.position, want.id, want.tabType, want.title, want.projectPath, want.agentMode, want.remoteHost, want.remoteSafety, want.lastActiveAt, want.archived); err != nil {
 			return fmt.Errorf("insert tab index %s: %w", entry.ID, err)
+		}
+	}
+
+	var deleteStmt *sql.Stmt
+	defer func() {
+		if deleteStmt != nil {
+			_ = deleteStmt.Close()
+		}
+	}()
+	for id := range existing {
+		if _, ok := kept[id]; ok {
+			continue
+		}
+		if deleteStmt == nil {
+			deleteStmt, err = tx.Prepare(`DELETE FROM tab_index WHERE id = ?`)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := deleteStmt.Exec(id); err != nil {
+			return fmt.Errorf("delete stale tab index %s: %w", id, err)
 		}
 	}
 	return nil

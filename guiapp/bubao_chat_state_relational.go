@@ -415,51 +415,63 @@ func loadBubaoChatSpokenKeys(db *sql.DB, scope string) ([]string, error) {
 }
 
 func writeBubaoChatSpokenKeysTx(tx *sql.Tx, scope string, keys []string) error {
-	rows, err := tx.Query(`SELECT spoken_key FROM bubao_chat_spoken_keys WHERE scope=? ORDER BY position ASC`, scope)
+	rows, err := tx.Query(`SELECT position, spoken_key FROM bubao_chat_spoken_keys WHERE scope=? ORDER BY position ASC`, scope)
 	if err != nil {
 		return err
 	}
-	var existing []string
+	existing := make(map[int]string)
+	maxPos := -1
 	for rows.Next() {
+		var pos int
 		var k string
-		if scanErr := rows.Scan(&k); scanErr != nil {
+		if scanErr := rows.Scan(&pos, &k); scanErr != nil {
 			_ = rows.Close()
 			return scanErr
 		}
-		existing = append(existing, k)
+		existing[pos] = k
+		if pos > maxPos {
+			maxPos = pos
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
 		return err
 	}
-	_ = rows.Close()
+	if err := rows.Close(); err != nil {
+		return err
+	}
 
-	if len(existing) == len(keys) {
-		same := true
-		for i := range keys {
-			if existing[i] != keys[i] {
-				same = false
-				break
-			}
-		}
-		if same {
+	if len(keys) == 0 {
+		if len(existing) == 0 {
 			return nil
 		}
+		_, err := tx.Exec(`DELETE FROM bubao_chat_spoken_keys WHERE scope=?`, scope)
+		return err
 	}
 
-	if _, err := tx.Exec(`DELETE FROM bubao_chat_spoken_keys WHERE scope=?`, scope); err != nil {
-		return err
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	stmt, err := tx.Prepare(`INSERT INTO bubao_chat_spoken_keys(scope, position, spoken_key) VALUES(?,?,?)`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
+	var upsertStmt *sql.Stmt
+	defer func() {
+		if upsertStmt != nil {
+			_ = upsertStmt.Close()
+		}
+	}()
 	for pos, key := range keys {
-		if _, err := stmt.Exec(scope, pos, key); err != nil {
+		if prev, ok := existing[pos]; ok && prev == key {
+			continue
+		}
+		if upsertStmt == nil {
+			upsertStmt, err = tx.Prepare(`INSERT INTO bubao_chat_spoken_keys(scope, position, spoken_key) VALUES(?,?,?)
+				ON CONFLICT(scope, position) DO UPDATE SET spoken_key = excluded.spoken_key`)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err := upsertStmt.Exec(scope, pos, key); err != nil {
+			return err
+		}
+	}
+	if maxPos >= len(keys) {
+		if _, err := tx.Exec(`DELETE FROM bubao_chat_spoken_keys WHERE scope=? AND position>=?`, scope, len(keys)); err != nil {
 			return err
 		}
 	}

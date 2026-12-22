@@ -1,14 +1,14 @@
 // corelib/audioconv/opus.go — OGG/Opus to WAV converter.
 //
-// Uses the built-in pure Go Opus decoder (corelib/opus/libopus, forked from
-// gotranspile/opus) and the local OGG demuxer to extract packets.
+// Uses the pure Go Opus decoder from github.com/unitedrhino/audio/opus and the
+// local OGG demuxer to extract packets.
 // Feishu and Telegram voice messages use OGG/Opus encoding.
 package audioconv
 
 import (
 	"fmt"
 
-	"github.com/RapidAI/CodeClaw/corelib/opus/libopus"
+	"github.com/unitedrhino/audio/opus"
 )
 
 const maxNativeOpusDecodeSeconds = 10 * 60
@@ -27,15 +27,13 @@ func opusToWAV(data []byte) ([]byte, error) {
 
 	// Create decoder at 48kHz mono (Opus native rate).
 	// We'll resample to 16kHz after decoding.
-	var errCode int
-	dec := libopus.OpusDecoderCreate(48000, 1, &errCode)
-	if errCode != 0 || dec == nil {
-		return nil, fmt.Errorf("audioconv: opus decoder create failed: error %d", errCode)
+	dec, err := opus.NewDecoder(48000, 1)
+	if err != nil {
+		return nil, fmt.Errorf("audioconv: opus decoder create failed: %w", err)
 	}
-	defer libopus.OpusDecoderDestroy(dec)
 
-	// Max frame: 60ms at 48kHz = 2880 samples.
-	const maxFrameSamples = 2880
+	// Max frame: 120ms at 48kHz = 5760 samples (RFC 6716 max packet duration).
+	const maxFrameSamples = 5760
 	frameBuf := make([]int16, maxFrameSamples)
 
 	var allPCM []byte
@@ -50,16 +48,13 @@ func opusToWAV(data []byte) ([]byte, error) {
 			continue
 		}
 
-		n := libopus.OpusDecode(dec, pkt, frameBuf, maxFrameSamples)
-		if n <= 0 {
+		n, err := dec.Decode(pkt, frameBuf)
+		if err != nil || n <= 0 {
 			continue // skip decode errors
 		}
 
 		// Convert int16 samples to S16LE bytes.
-		for i := 0; i < n; i++ {
-			s := frameBuf[i]
-			allPCM = append(allPCM, byte(s), byte(s>>8))
-		}
+		allPCM = appendMonoS16LE(allPCM, frameBuf, n, 1)
 		if len(allPCM) > maxDecodedBytes {
 			return nil, fmt.Errorf("audioconv: opus decoded PCM too large")
 		}

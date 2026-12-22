@@ -281,21 +281,53 @@ func markBrowserExtensionImported(db *sql.DB) error {
 	return err
 }
 
+type browserExtensionRow struct {
+	version           string
+	helloAt           string
+	registeredAt      string
+	runningAtRegister int
+	installMode       string
+}
+
 func writeBrowserExtensionRows(db *sql.DB, state browserExtensionStateFile, mark bool) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM browser_extension_browsers`); err != nil {
-		_ = tx.Rollback()
-		return err
-	}
-	stmt, err := tx.Prepare(`INSERT INTO browser_extension_browsers(browser, version, hello_at, registered_at, running_at_register, install_mode) VALUES(?,?,?,?,?,?)`)
+
+	existing := make(map[string]browserExtensionRow)
+	rows, err := tx.Query(`SELECT browser, version, hello_at, registered_at, running_at_register, install_mode FROM browser_extension_browsers`)
 	if err != nil {
 		_ = tx.Rollback()
 		return err
 	}
-	defer stmt.Close()
+	for rows.Next() {
+		var browser string
+		var row browserExtensionRow
+		if err := rows.Scan(&browser, &row.version, &row.helloAt, &row.registeredAt, &row.runningAtRegister, &row.installMode); err != nil {
+			_ = rows.Close()
+			_ = tx.Rollback()
+			return err
+		}
+		existing[browser] = row
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		_ = tx.Rollback()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+
+	kept := make(map[string]struct{}, 2)
+	var upsertStmt *sql.Stmt
+	defer func() {
+		if upsertStmt != nil {
+			_ = upsertStmt.Close()
+		}
+	}()
 	for _, browser := range []string{"chrome", "edge"} {
 		rec := state.record(browser)
 		if rec == nil {
@@ -305,11 +337,59 @@ func writeBrowserExtensionRows(db *sql.DB, state browserExtensionStateFile, mark
 		if rec.BrowserRunningAtRegister {
 			running = 1
 		}
-		if _, err := stmt.Exec(browser, rec.Version, rec.HelloAt, rec.RegisteredAt, running, rec.InstallMode); err != nil {
+		want := browserExtensionRow{
+			version:           rec.Version,
+			helloAt:           rec.HelloAt,
+			registeredAt:      rec.RegisteredAt,
+			runningAtRegister: running,
+			installMode:       rec.InstallMode,
+		}
+		kept[browser] = struct{}{}
+		if prev, ok := existing[browser]; ok && prev == want {
+			continue
+		}
+		if upsertStmt == nil {
+			upsertStmt, err = tx.Prepare(`INSERT INTO browser_extension_browsers(browser, version, hello_at, registered_at, running_at_register, install_mode) VALUES(?,?,?,?,?,?)
+				ON CONFLICT(browser) DO UPDATE SET
+					version = excluded.version,
+					hello_at = excluded.hello_at,
+					registered_at = excluded.registered_at,
+					running_at_register = excluded.running_at_register,
+					install_mode = excluded.install_mode`)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		if _, err := upsertStmt.Exec(browser, want.version, want.helloAt, want.registeredAt, want.runningAtRegister, want.installMode); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
 	}
+
+	var deleteStmt *sql.Stmt
+	defer func() {
+		if deleteStmt != nil {
+			_ = deleteStmt.Close()
+		}
+	}()
+	for browser := range existing {
+		if _, ok := kept[browser]; ok {
+			continue
+		}
+		if deleteStmt == nil {
+			deleteStmt, err = tx.Prepare(`DELETE FROM browser_extension_browsers WHERE browser = ?`)
+			if err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		if _, err := deleteStmt.Exec(browser); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+
 	if mark {
 		if _, err := tx.Exec(`INSERT INTO browser_extension_meta(key, value) VALUES('legacy_import','1') ON CONFLICT(key) DO UPDATE SET value = excluded.value`); err != nil {
 			_ = tx.Rollback()
