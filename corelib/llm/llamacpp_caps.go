@@ -204,8 +204,13 @@ func (o *llamaCppStreamObserver) Read(p []byte) (int, error) {
 		}
 		o.buf = o.buf[idx+1:]
 	}
+	// Compact leftover partial line back to the slice start so successive Read
+	// calls reuse one backing array on endpoints that never send a fingerprint.
 	if len(o.buf) > 256<<10 {
-		o.buf = append([]byte(nil), o.buf[len(o.buf)-4096:]...)
+		o.buf = append(o.buf[:0], o.buf[len(o.buf)-4096:]...)
+	} else {
+		n := copy(o.buf[:cap(o.buf)], o.buf)
+		o.buf = o.buf[:n]
 	}
 	if _, known := llamaCppKnownServers.Load(o.base); known {
 		o.done = true
