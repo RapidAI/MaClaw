@@ -13045,7 +13045,7 @@ func codingPrevOutputsForBullets(prevOutputs []string) []string {
 	if len(codingCompletedStepBodies(prevOutputs)) > 0 {
 		prefixes = append(prefixes, codingCompletedStepResultPrefix)
 	}
-	return codingDropReviewContextEntries(codingDropLabeledPrevOutputs(prevOutputs, prefixes...))
+	return codingDropProjectInstructionsEntries(codingDropReviewContextEntries(codingDropLabeledPrevOutputs(prevOutputs, prefixes...)))
 }
 
 // codingPrevOutputsForOperationalBullets keeps a short tail of the prior
@@ -13070,7 +13070,7 @@ func codingPrevOutputsForOperationalBullets(prevOutputs []string) []string {
 	if len(codingCompletedStepBodies(prevOutputs)) > 0 {
 		prefixes = append(prefixes, codingCompletedStepResultPrefix)
 	}
-	return codingDropReviewContextEntries(codingDropLabeledPrevOutputs(prevOutputs, prefixes...))
+	return codingDropProjectInstructionsEntries(codingDropReviewContextEntries(codingDropLabeledPrevOutputs(prevOutputs, prefixes...)))
 }
 
 // codingPrevOutputIsReviewContext reports whether the entry is the bounded
@@ -13139,6 +13139,87 @@ func appendCodingReviewContext(b *strings.Builder, prevOutputs []string) {
 	b.WriteString("\n\n")
 	b.WriteString(body)
 	b.WriteString("\n")
+}
+
+// codingPrevOutputIsProjectInstructions reports whether the entry is the
+// project AGENTS.md / CLAUDE.md instructions block. It is written whole
+// (bounded, and upgraded with task-relevant sections for long files) after the
+// clipped bullet list, never crushed into a 160-rune bullet.
+func codingPrevOutputIsProjectInstructions(item string) bool {
+	return strings.HasPrefix(strings.TrimSpace(item), codingProjectInstructionsPrefix)
+}
+
+func codingDropProjectInstructionsEntries(prevOutputs []string) []string {
+	if len(prevOutputs) == 0 {
+		return prevOutputs
+	}
+	out := make([]string, 0, len(prevOutputs))
+	for _, item := range prevOutputs {
+		if codingPrevOutputIsProjectInstructions(item) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func codingProjectInstructionsChannelBody(projectPath, taskQuery string, prevOutputs []string) string {
+	var fallback string
+	for _, item := range prevOutputs {
+		if codingPrevOutputIsProjectInstructions(item) {
+			fallback = strings.TrimSpace(item)
+			break
+		}
+	}
+	if fallback == "" {
+		return ""
+	}
+	// When projectPath has instructions on disk, render the task-aware
+	// progressive view (inlines relevant sections + line-numbered TOC for long
+	// files; verbatim for short files). Otherwise keep the prevOutputs payload.
+	if strings.TrimSpace(projectPath) != "" {
+		if content, sources := renderCodingWorkbenchProjectInstructionsForTask(projectPath, taskQuery); content != "" {
+			if formatted := formatProjectInstructionsForContext(content, sources); formatted != "" {
+				return formatted
+			}
+		}
+	}
+	if utf8.RuneCountInString(fallback) > codingWorkbenchTaskProjectInstructionsMaxRunes {
+		return truncateRunesForSubAgent(fallback, codingWorkbenchTaskProjectInstructionsMaxRunes)
+	}
+	return fallback
+}
+
+func appendCodingProjectInstructions(b *strings.Builder, projectPath, taskQuery string, prevOutputs []string) {
+	if b == nil {
+		return
+	}
+	body := codingProjectInstructionsChannelBody(projectPath, taskQuery, prevOutputs)
+	if body == "" {
+		return
+	}
+	b.WriteString("\n\n## 项目指令\n")
+	b.WriteString(body)
+	b.WriteString("\n")
+}
+
+func codingTaskProjectInstructionQuery(task *TaskItem, reqCtx string) string {
+	var parts []string
+	if task != nil {
+		if s := strings.TrimSpace(task.Title); s != "" {
+			parts = append(parts, s)
+		}
+		if s := strings.TrimSpace(task.Description); s != "" {
+			parts = append(parts, s)
+		}
+		if len(task.Files) > 0 {
+			parts = append(parts, strings.Join(task.Files, " "))
+		}
+	}
+	if s := strings.TrimSpace(reqCtx); s != "" {
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, "\n")
 }
 
 // codingPrevOutputsForExecutorStep drops the sticky multi-step recipe before
@@ -13320,10 +13401,15 @@ func appendCodingCompletedStepResults(b *strings.Builder, prevOutputs []string) 
 }
 
 func appendCodingPriorDeliverable(message string, prevOutputs []string) string {
+	return appendCodingPriorDeliverableWithContext(message, "", "", prevOutputs)
+}
+
+func appendCodingPriorDeliverableWithContext(message, projectPath, taskQuery string, prevOutputs []string) string {
 	var b strings.Builder
 	b.WriteString(message)
 	// The session plan is context. It does not by itself make prior
 	// measurements into input the model must not re-run.
+	appendCodingProjectInstructions(&b, projectPath, taskQuery, prevOutputs)
 	appendCodingSessionPlan(&b, prevOutputs)
 	appendCodingRequestUnderstanding(&b, prevOutputs)
 	appendCodingHostAccountingNote(&b, prevOutputs)
@@ -19160,6 +19246,11 @@ func (c *codingSubAgentCallbacks) buildTaskUserMessage() string {
 		}
 		var out strings.Builder
 		out.WriteString(compactCodingSubAgentTaskUserMessage(b.String()))
+		projectPath := ""
+		if c.subagent != nil {
+			projectPath = c.subagent.projectPath
+		}
+		appendCodingProjectInstructions(&out, projectPath, codingTaskProjectInstructionQuery(c.task, c.reqCtx), c.prevOutputs)
 		appendCodingSessionPlan(&out, c.prevOutputs)
 		appendCodingRequestUnderstanding(&out, c.prevOutputs)
 		appendCodingCompletedStepResults(&out, c.prevOutputs)
@@ -19196,7 +19287,11 @@ func (c *codingSubAgentCallbacks) buildTaskUserMessage() string {
 	// A clipped deliverable is marked truncated, which is the cue to go search
 	// for the missing numbers. The full understanding and deliverable are
 	// appended after that cut.
-	return appendCodingPriorDeliverable(compactCodingSubAgentTaskUserMessage(b.String()), c.prevOutputs)
+	projectPath := ""
+	if c.subagent != nil {
+		projectPath = c.subagent.projectPath
+	}
+	return appendCodingPriorDeliverableWithContext(compactCodingSubAgentTaskUserMessage(b.String()), projectPath, codingTaskProjectInstructionQuery(c.task, c.reqCtx), c.prevOutputs)
 }
 
 // appendCodingSubAgentCompatibilityChecklist mirrors the only currently

@@ -1414,9 +1414,9 @@ func (h *IMMessageHandler) handleCodingAgentsSlash(userID, projectPath, trimmed 
 	b.WriteString("来源：")
 	b.WriteString(strings.Join(sources, ", "))
 	b.WriteString("\n\n")
-	// Full content already capped by loader.
-	if utf8.RuneCountInString(content) > 3500 {
-		b.WriteString(truncateRunesForSubAgent(content, 3500))
+	// Full content already capped by loader (progressive index for long files).
+	if utf8.RuneCountInString(content) > codingWorkbenchProjectInstructionsMaxRunes {
+		b.WriteString(truncateRunesForSubAgent(content, codingWorkbenchProjectInstructionsMaxRunes))
 	} else {
 		b.WriteString(content)
 	}
