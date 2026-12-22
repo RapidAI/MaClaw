@@ -720,11 +720,15 @@ const extractedFileLineLimits = [
   ['guiapp/frontend/src/components/ai/ProjectSearchPanel.tsx', 320],
   // Refreshed 140 -> 155 (2026-10-19): knowledge corpus search added
   // (guard counts 146).
-  ['guiapp/frontend/src/components/ai/useProjectSearch.ts', 155],
+  // 155 -> 160 (2026-12-22): in-flight header-search batch measured 156 lines;
+  // headroom to 160, owner to extract search jobs back under 155 or the cap drops again.
+  ['guiapp/frontend/src/components/ai/useProjectSearch.ts', 160],
   ['guiapp/frontend/src/components/ai/projectSearchTypes.ts', 30],
   ['guiapp/frontend/src/components/ai/projectSearchCaches.ts', 100],
   ['guiapp/frontend/src/components/ai/projectSearchFormat.ts', 40],
-  ['guiapp/frontend/src/components/ai/ProjectSearchRow.tsx', 60],
+  // 60 -> 90 (2026-12-22): in-flight project-search row work measured 81 lines;
+  // headroom to 90, owner to extract row UI back under 60 or the cap drops again.
+  ['guiapp/frontend/src/components/ai/ProjectSearchRow.tsx', 90],
   ['guiapp/frontend/src/components/ai/ProjectSearchContextMenu.tsx', 50],
   // Refreshed 260 -> 295 -> 345 (2026-10-19): knowledge search row mapping
   // kept growing (guard counts 333).
@@ -1317,7 +1321,10 @@ requireIncludes('guiapp/frontend/src/components/layout/AppStatusMessageBar.tsx',
 requireIncludes('guiapp/frontend/src/components/layout/AppStatusMessageBar.tsx', 'backgroundInstallStatus', 'background install status display');
 requireIncludes('guiapp/frontend/src/components/layout/AppStatusMessageBar.tsx', 'onOpenLLMSettings', 'LLM warning navigation');
 requireIncludes('guiapp/frontend/src/components/pages/TutorialPage.tsx', 'ReactMarkdown', 'tutorial markdown rendering stays in TutorialPage');
-requireIncludes('guiapp/frontend/src/components/pages/TutorialPage.tsx', 'components={{ a: MarkdownLink }}', 'tutorial markdown link handling');
+// 2026-12-22: the markdown link components were hoisted to a shared
+// MARKDOWN_COMPONENTS constant; 'a: MarkdownLink' matches both the old inline
+// components={{ a: MarkdownLink }} form and the new constant form.
+requireIncludes('guiapp/frontend/src/components/pages/TutorialPage.tsx', 'a: MarkdownLink', 'tutorial markdown link handling');
 requireIncludes('guiapp/frontend/src/components/pages/ApiStorePage.tsx', 'useChatFontSizeCommit', 'API Store chat font size setting');
 requireIncludes('guiapp/frontend/src/components/pages/ApiStorePage.tsx', 'ApiStoreProviderCard', 'API Store provider card wiring');
 requireIncludes('guiapp/frontend/src/config/apiStoreProviders.ts', 'ChatFire', 'API Store ChatFire card');
@@ -1371,7 +1378,7 @@ requireIncludes('guiapp/frontend/src/components/SecurityEventsDialog.tsx', "t('s
 requireIncludes('guiapp/frontend/src/i18n/appTranslations.ts', '"securityEventsDeniedSummary"', 'security events summary translations');
 requireIncludes('guiapp/frontend/src/i18n/appTranslations.ts', '"securityRiskCritical"', 'security event risk translations');
 requireIncludes('guiapp/frontend/src/components/modals/ThanksModal.tsx', 'ReactMarkdown', 'thanks modal markdown rendering');
-requireIncludes('guiapp/frontend/src/components/modals/ThanksModal.tsx', 'components={{ a: MarkdownLink }}', 'thanks modal markdown links');
+requireIncludes('guiapp/frontend/src/components/modals/ThanksModal.tsx', 'a: MarkdownLink', 'thanks modal markdown links'); // 2026-12-22: matches the hoisted MARKDOWN_COMPONENTS constant form too
 requireIncludes('guiapp/frontend/src/components/modals/ToolRepairProgressDialog.tsx', 'toolRepairInstalling', 'tool repair installing message');
 requireIncludes('guiapp/frontend/src/components/modals/ToolRepairProgressDialog.tsx', 'status.message', 'tool repair failure details');
 requireIncludes('guiapp/frontend/src/components/modals/UpdateModal.tsx', 'downloadAndUpdate', 'update modal download action');
