@@ -367,6 +367,12 @@ func TestCodingToolEventTargetShowsSearchAndExplore(t *testing.T) {
 	if got := codingToolEventTarget("bash", `{"command":"cd F:\\test-prog; Select-String -Path snake.cpp -Pattern 'playTone|tonecheck|ToneCheck|TONE_|g_sound|Beep' | ForEach-Object { $_.Line }"}`, `F:\test-prog`); got != "snake.cpp · playTone|tonecheck|ToneCheck|TONE_|g_sound|Beep" {
 		t.Fatalf("select-string pipeline target = %q", got)
 	}
+	if got := codingToolEventTarget("bash", `{"command":"cd E:\\repo; Select-String -Path docs\\T5_platform_matrix_e2e.md -Pattern \"keep-lib|D-14|T3 收尾\" | Select-Object -First 15"}`, `E:\repo`); got != "docs/T5_platform_matrix_e2e.md · keep-lib|D-14|T3 收尾" {
+		t.Fatalf("select-string utf8 quoted pattern target = %q", got)
+	}
+	if got := codingToolEventTarget("bash", `{"command":"Select-String -Path docs\\中文文档.md -Pattern 问题编号"}`, `E:\repo`); got != "docs/中文文档.md · 问题编号" {
+		t.Fatalf("select-string utf8 unquoted target = %q", got)
+	}
 	if got := codingToolEventTarget("bash", `{"command":"sls -Path snake.cpp -Pattern playTone"}`, root); got != "snake.cpp · playTone" {
 		t.Fatalf("sls target = %q", got)
 	}

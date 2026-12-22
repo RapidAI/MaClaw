@@ -5921,7 +5921,7 @@ func commandSegmentFields(fields []string) []string {
 func shellCommandFields(command string) []string {
 	var fields []string
 	var current strings.Builder
-	var quote rune
+	var quote byte
 	flush := func(fromQuote bool) {
 		field := strings.TrimSpace(current.String())
 		current.Reset()
@@ -5935,14 +5935,14 @@ func shellCommandFields(command string) []string {
 		fields = append(fields, field)
 	}
 	for i := 0; i < len(command); i++ {
-		ch := rune(command[i])
+		ch := command[i]
 		if quote != 0 {
 			if ch == quote {
 				quote = 0
 				flush(true)
 				continue
 			}
-			current.WriteRune(ch)
+			current.WriteByte(ch)
 			continue
 		}
 		switch ch {
@@ -5953,10 +5953,10 @@ func shellCommandFields(command string) []string {
 			flush(false)
 		case ';', '(', ')':
 			flush(false)
-			fields = append(fields, string(ch))
+			fields = append(fields, command[i:i+1])
 		case '&':
 			if current.Len() > 0 && strings.Contains(current.String(), ">") {
-				current.WriteRune(ch)
+				current.WriteByte(ch)
 				continue
 			}
 			flush(false)
@@ -5975,7 +5975,7 @@ func shellCommandFields(command string) []string {
 				fields = append(fields, "|")
 			}
 		default:
-			current.WriteRune(ch)
+			current.WriteByte(ch)
 		}
 	}
 	flush(quote != 0)
