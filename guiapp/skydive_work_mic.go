@@ -84,12 +84,15 @@ func (a *App) SkydiveWorkCardMicLive(token int) bool {
 		skydiveRT.mu.Unlock()
 		return false
 	}
-	already := skydiveRT.workCardMicLive
+	if !skydiveWorkCardNativeShown.Load() {
+		skydiveRT.mu.Unlock()
+		return false
+	}
 	skydiveRT.workCardMicLive = true
 	skydiveRT.mu.Unlock()
-	if !already {
-		a.hideMainWindowForSkydive()
-	}
+	// Re-validates the token under the handoff lock right before hiding so a
+	// disarm/re-arm racing this call cannot hide the new session's main window.
+	a.hideMainWindowForSkydive(token)
 	return true
 }
 
@@ -102,23 +105,31 @@ func (a *App) SkydiveWorkCardMicFailed(message string) (map[string]any, error) {
 		message = "麦克风不可用，Skydive 已关闭"
 	}
 	skydiveRT.mu.Lock()
-	armed := skydiveRT.armed
-	if armed {
-		skydiveRT.micError = message
+	if !skydiveRT.armed {
+		st := skydiveStatusLocked()
+		skydiveRT.mu.Unlock()
+		return st, nil
 	}
+	epoch := skydiveRT.epoch
 	skydiveRT.mu.Unlock()
-	if !armed {
-		return skydiveStatusSnapshot(), nil
-	}
-	return skydiveDisarmWithReason(a, skydiveReasonMicFailed)
+	return skydiveDisarmWithReasonChecked(a, skydiveReasonMicFailed, epoch, message)
 }
 
-func (a *App) hideMainWindowForSkydive() {
-	if a == nil || !skydiveWorkArmedNow() {
+func (a *App) hideMainWindowForSkydive(token int) {
+	if a == nil || token <= 0 {
 		return
 	}
 	skydiveMainHandoffMu.Lock()
 	defer skydiveMainHandoffMu.Unlock()
+	// skydiveRT.mu is acquired only inside handoffMu (never the reverse), and
+	// is never held across the UI-thread ShowWindow/Hide below.
+	skydiveRT.mu.Lock()
+	valid := skydiveRT.armed && skydiveRT.micOwner == skydiveMicOwnerWorkCard &&
+		skydiveRT.workCardMicToken == uint64(token) && skydiveWorkCardNativeShown.Load()
+	skydiveRT.mu.Unlock()
+	if !valid {
+		return
+	}
 	if a.mainWindowHidden.Load() || skydiveHidMainWindow.Load() {
 		return
 	}

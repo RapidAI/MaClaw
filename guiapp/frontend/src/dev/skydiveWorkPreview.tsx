@@ -36,7 +36,7 @@ function workWindow(state: string, chip: string, stage: ReactNode, withHint: boo
                     <div className="skydive-panel__stage" data-state={state}>{stage}</div>
                     {withHint && (
                         <p className="skydive-work__hint" data-testid="skydive-work-hint">
-                            说「停止」即可停止 · 也可回布宝侧栏关闭
+                            说「停止」或按 Ctrl+Shift+M 停止
                         </p>
                     )}
                 </div>

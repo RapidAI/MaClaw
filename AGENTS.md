@@ -11110,8 +11110,9 @@ G5 紧凑条为 380×64 DIP），镜像 chip/波形/你说的/字幕/停止提�
 - **卡片是纯 HUD，全点击穿透**：`WS_EX_LAYERED | WS_EX_TRANSPARENT |
   WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`（`skydivePolishWorkCard`，layered 属性
   钉 alpha=255 保证可见），显示只走 `win.ShowNoActivate()`（wails3 本地补丁方法，
-  内部 `SetWindowPos(HWND_TOPMOST, …|SWP_NOACTIVATE|SWP_SHOWWINDOW)` + `SW_SHOWNA` +
-  `chromium.Show()` 且**不 MoveFocus**），**不要再叠加 wails `win.Show()`**——后者是
+  只发一次 `SetWindowPos(HWND_TOPMOST, …|SWP_NOACTIVATE|SWP_SHOWWINDOW)`（等价
+  `SW_SHOWNA` 语义且一次完成置顶与显示，不再叠加 `ShowWindow`）+ `chromium.Show()`，
+  全程**不 MoveFocus**），**不要再叠加 wails `win.Show()`**——后者是
   `SW_SHOW`，会激活卡片抢目标窗口焦点。与光标圆圈（`skydiveExTransparent`）同一契约：
   可交互的卡片会把打向下方的点击全部吃掉。卡片因此**不渲染任何交互控件**
   （停止 = 语音「停止」短语、全局停止快捷键或系统托盘/恢复后的侧栏面板）。
@@ -11163,9 +11164,11 @@ G5 紧凑条为 380×64 DIP），镜像 chip/波形/你说的/字幕/停止提�
   rail 的采集 effect 依赖 `[active, skydive.micOwner]`，cleanup 停掉 rail 流后卡片才在
   claim Promise resolve 后调 `startSkydivePartialCapture`——同一时刻只有一个采集流；
   ③ 音频图与 partial timer 挂好后 `startSkydivePartialCapture` 新增 `onReady` 回调触发，
-  卡片调 `SkydiveWorkCardMicLive(token)`（校验当前 token），Go 端只在这一次调用
-  `a.hideMainWindowForSkydive()`（正常 `a.hideMainWindow()`，更新 `mainWindowHidden` 与托盘
-  状态，不弹桌面宠物）；重复 live 不重复隐藏。
+  卡片调 `SkydiveWorkCardMicLive(token)`（校验当前 token 且 `skydiveWorkCardNativeShown`），
+  Go 端只在这一次调 `a.hideMainWindowForSkydive(token)`——它在 `skydiveMainHandoffMu`
+  锁内**再次复核 token/owner/armed/卡片在屏**后才 `a.hideMainWindow()`（正常隐藏并更新
+  `mainWindowHidden` 与托盘状态、不弹桌面宠物），防住 token 检查与隐藏之间的 disarm/re-arm
+  竞态；重复 live 不重复隐藏。
   **恢复与兜底**：`skydiveWorkWindowSyncStatus` 在非 on/acting 意图时**同步**调
   `restoreMainWindowAfterSkydive()`（不等可能排在慢窗口创建后的串行 hide 任务），卡片原生
   hide 仍在队列里执行。只有 `skydiveHidMainWindow=true` 且 `mainWindowHidden` 仍为 true 才
@@ -11176,10 +11179,16 @@ G5 紧凑条为 380×64 DIP），镜像 chip/波形/你说的/字幕/停止提�
   **token 与错误**：`SkydiveReleaseWorkCardMic(token)` / `SkydiveWorkCardMicLive(token)` 只认
   `skydiveRT.workCardMicToken` 相等的请求；disarm 重置 `micOwner='rail'` 并递增 token 使迟到
   live 失效。卡片 `onFatal` 调 `SkydiveWorkCardMicFailed(msg)`（`fail()` 本身只回调 `onFatal`
-  不自行 disarm）→ 写入 `skydiveRT.micError` 并以 `mic_failed` disarm；status 带 `mic_error`，
+  不自行 disarm；老宿主缺该绑定时回落 `SkydiveDisarm`）→ 先读当前 `skydiveRT.epoch`，再经
+  `skydiveDisarmWithReasonChecked` → `skydiveDisarmCoreChecked` 在**同一锁内**校验 epoch 未变
+  才写 `micError` 并执行 disarm 与后续释放——旧会话迟到的 fatal 不会误杀刚重开的新会话；
+  status 带 `mic_error`，
   rail `applyStatus` 收到非空 `mic_error` 的 off 状态时设置 `toast`/`lastError`/`setPanelOpen(true)`，
   主窗口恢复后持久错误条直接可见（下次 arm 清空）。卡片采集的非致命 `onError` 只显示在卡片
   错误行/紧凑条 amber 行，不打断会话。
+- **停止提示不指向已隐藏的侧栏**：主窗口工作时隐藏，卡片底部提示在停止快捷键可用时写
+  `说「停止」或按 <chord> 停止`，快捷键不可用或快捷键注册失败的警告行改指
+  「语音“停止”或从托盘恢复主窗口关闭」，不再引导用户去找已被隐藏的布宝侧栏。
 - **卡片去视觉闪烁**：`.skydive-work__card` 覆写
   `.skydive-panel__chip[data-state='on']::before { animation: none }` 与
   `.skydive-panel__stage > * { animation: none }`（只关卡片工作态的呼吸点与淡入上浮，

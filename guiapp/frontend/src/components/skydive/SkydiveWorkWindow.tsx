@@ -244,6 +244,15 @@ export default function SkydiveWorkWindow() {
             const fail = skydiveWorkMicBinding('SkydiveWorkCardMicFailed');
             if (fail) {
                 try { void Promise.resolve(fail(msg)).catch(() => {}); } catch { /* host unavailable */ }
+            } else {
+                // Older host without the reason-preserving binding: still
+                // disarm rather than leaving an armed session with no mic.
+                const disarm = skydiveWorkMicBinding('SkydiveDisarm');
+                if (disarm) {
+                    try { void Promise.resolve(disarm()).catch(() => releaseSkydiveWorkMicToken(claimToken)); } catch { releaseSkydiveWorkMicToken(claimToken); }
+                } else {
+                    releaseSkydiveWorkMicToken(claimToken);
+                }
             }
         };
         void Promise.resolve(claim()).then(rawToken => {
@@ -389,7 +398,7 @@ export default function SkydiveWorkWindow() {
                             </p>
                             {!skydive.stopShortcutAvailable && pressed && (
                                 <p className="skydive-panel__confirm" data-testid="skydive-work-stop-shortcut-unavailable" role="status">
-                                    停止快捷键 {skydive.stopShortcutChord || 'Ctrl+Shift+M'} 注册失败，可用语音「停止」或侧栏按钮停止
+                                    停止快捷键 {skydive.stopShortcutChord || 'Ctrl+Shift+M'} 注册失败，可用语音「停止」或从托盘恢复主窗口关闭
                                 </p>
                             )}
                             {captureError && (
@@ -423,7 +432,9 @@ export default function SkydiveWorkWindow() {
                 </div>
                 {pressed && (
                     <p className="skydive-work__hint" data-testid="skydive-work-hint">
-                        说「停止」即可停止 · 也可回布宝侧栏关闭
+                        {skydive.stopShortcutAvailable
+                            ? `说「停止」或按 ${skydive.stopShortcutChord || 'Ctrl+Shift+M'} 停止`
+                            : '说「停止」即可停止 · 也可从托盘恢复主窗口关闭'}
                     </p>
                 )}
             </div>

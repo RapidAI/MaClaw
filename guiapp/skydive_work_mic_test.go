@@ -17,6 +17,7 @@ import (
 func setupSkydiveWorkMicTest(t *testing.T, initiallyHidden bool) (*App, *atomic.Int32, *atomic.Int32, func()) {
 	t.Helper()
 	skydiveWorkTestResetState(t, &application.WebviewWindow{}, true)
+	skydiveWorkSetShown(true)
 	skydiveWorkTestArm(t, true)
 	app := &App{}
 	app.mainWindowHidden.Store(initiallyHidden)
@@ -207,6 +208,62 @@ func TestSkydiveWorkCardMicFailedDisarmsWithPersistentReason(t *testing.T) {
 	_, _ = skydiveDisarmCore(skydiveReasonDisarmed, app)
 	if st := skydiveStatusSnapshot(); st["mic_error"] != "" {
 		t.Fatalf("manual disarm kept stale mic_error: %v", st["mic_error"])
+	}
+}
+
+func TestSkydiveWorkMicLiveRequiresCurrentTokenAtHandoff(t *testing.T) {
+	app, hides, _, _ := setupSkydiveWorkMicTest(t, false)
+	t1 := app.SkydiveClaimWorkCardMic()
+	t2 := app.SkydiveClaimWorkCardMic()
+	// Even inside the handoff helper itself, an older token cannot hide main
+	// for the newer claim's session.
+	app.hideMainWindowForSkydive(t1)
+	if hides.Load() != 0 || app.mainWindowHidden.Load() {
+		t.Fatalf("stale token hid main inside handoff: hides=%d", hides.Load())
+	}
+	app.hideMainWindowForSkydive(t2)
+	if hides.Load() != 1 {
+		t.Fatalf("current token did not hide main in handoff: hides=%d", hides.Load())
+	}
+}
+
+func TestSkydiveWorkMicLiveRefusesHiddenCard(t *testing.T) {
+	app, hides, _, _ := setupSkydiveWorkMicTest(t, false)
+	token := app.SkydiveClaimWorkCardMic()
+	skydiveWorkSetShown(false)
+	if app.SkydiveWorkCardMicLive(token) {
+		t.Fatal("live accepted for a card that is not natively shown")
+	}
+	if hides.Load() != 0 || app.mainWindowHidden.Load() {
+		t.Fatalf("hidden card caused a main hide: hides=%d", hides.Load())
+	}
+}
+
+func TestSkydiveWorkMicFailureCheckedDisarmRejectsStaleEpoch(t *testing.T) {
+	app, _, _, _ := setupSkydiveWorkMicTest(t, false)
+	skydiveRT.mu.Lock()
+	skydiveRT.epoch = 500
+	skydiveRT.armed = true
+	skydiveRT.micError = ""
+	skydiveRT.mu.Unlock()
+
+	// Session 500 already ended and session 501 re-armed before session 500's
+	// delayed mic failure reached the disarm critical section.
+	skydiveRT.mu.Lock()
+	skydiveRT.epoch = 501
+	skydiveRT.mu.Unlock()
+	st, inFlight, disarmed := skydiveDisarmCoreChecked(skydiveReasonMicFailed, app, 500, "旧会话麦克风断开")
+	if disarmed || inFlight != 0 {
+		t.Fatalf("stale epoch disarmed live session: disarmed=%v inFlight=%d", disarmed, inFlight)
+	}
+	if st["armed"] != true || st["phase"] != "on" || st["mic_error"] != "" {
+		t.Fatalf("stale failure modified new session status: %#v", st)
+	}
+	skydiveRT.mu.Lock()
+	stillArmed, errText := skydiveRT.armed, skydiveRT.micError
+	skydiveRT.mu.Unlock()
+	if !stillArmed || errText != "" {
+		t.Fatalf("stale failure left side effects: armed=%v err=%q", stillArmed, errText)
 	}
 }
 

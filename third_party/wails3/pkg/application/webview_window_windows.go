@@ -1674,9 +1674,10 @@ func (w *windowsWebviewWindow) show() {
 }
 
 func (w *windowsWebviewWindow) showNoActivate() {
+	// One native show call (SetWindowPos with SWP_SHOWWINDOW|SWP_NOACTIVATE is
+	// ShowWindow(SW_SHOWNA) plus the topmost band in a single Z-order/frame pass).
 	w32.SetWindowPos(w.hwnd, w32.HWND_TOPMOST, 0, 0, 0, 0,
 		uint(w32.SWP_NOMOVE|w32.SWP_NOSIZE|w32.SWP_NOACTIVATE|w32.SWP_SHOWWINDOW))
-	w32.ShowWindow(w.hwnd, w32.SW_SHOWNA)
 	w.windowShown = true
 	w.showRequested = true
 	w.updateContentProtection()

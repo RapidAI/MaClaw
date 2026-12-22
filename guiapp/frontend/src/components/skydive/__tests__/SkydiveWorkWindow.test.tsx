@@ -178,7 +178,12 @@ describe('SkydiveWorkWindow', () => {
         // would be dead and a lie. The stop gestures live in the hint.
         expect(document.querySelectorAll('button').length).toBe(0);
         expect(screen.getByTestId('skydive-work-hint').textContent).toContain('「停止」');
-        expect(screen.getByTestId('skydive-work-hint').textContent).toContain('侧栏');
+        expect(screen.getByTestId('skydive-work-hint').textContent).toContain('Ctrl+Shift+M');
+        expect(screen.getByTestId('skydive-work-hint').textContent).not.toContain('回布宝侧栏');
+        act(() => {
+            emit('skydive:status', { seq: 3, armed: true, phase: 'on', stop_shortcut_available: false, stop_shortcut: 'Ctrl+Shift+M' });
+        });
+        expect(screen.getByTestId('skydive-work-hint').textContent).toContain('托盘恢复主窗口');
     });
 
     it('seeds the transcript line from the status utterance when it mounts mid-listening', async () => {
@@ -461,6 +466,24 @@ describe('SkydiveWorkWindow', () => {
         expect(failed).toHaveBeenCalledTimes(1);
         expect(failed).toHaveBeenCalledWith('麦克风没有音频数据');
         expect(screen.getByTestId('skydive-work-capture-error').textContent).toContain('没有音频数据');
+    });
+
+    it('falls back to SkydiveDisarm on fatal error when the reason-preserving binding is absent', async () => {
+        const disarm = vi.fn().mockResolvedValue({ armed: false, phase: 'off' });
+        installWorkMicBindings({
+            SkydiveClaimWorkCardMic: vi.fn().mockResolvedValue(88),
+            SkydiveReleaseWorkCardMic: vi.fn(),
+            SkydiveWorkCardMicLive: vi.fn(),
+            SkydiveDisarm: disarm,
+        });
+        render(<SkydiveWorkWindow />);
+        await waitFor(() => expect(mockState.SkydiveStatus).toHaveBeenCalled());
+        act(() => {
+            emit('skydive:status', { seq: 2, armed: true, phase: 'on', work_card_shown: true });
+        });
+        await waitFor(() => expect(mockState.startCapture).toHaveBeenCalledTimes(1));
+        act(() => { mockState.lastCaptureOptions?.onFatal?.(new Error('麦克风已断开')); });
+        expect(disarm).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the work card free of blinking chip and fade-in stage animations', () => {
