@@ -2,6 +2,7 @@ package embedding
 
 import (
 	"fmt"
+	"log"
 	"math"
 	"sort"
 	"strings"
@@ -114,7 +115,11 @@ func (p *vkSpeedProfile) describe() string {
 	}
 	parts := make([]string, 0, len(p.buckets))
 	for _, b := range p.buckets {
-		parts = append(parts, fmt.Sprintf("%d rows(seg %d) %.2fx/cos %.5f", b.rows, b.segLen, b.ratio, b.minCos))
+		if b.ratio < 0 {
+			parts = append(parts, fmt.Sprintf("%d rows(seg %d) CPU fallback", b.rows, b.segLen))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d rows(seg %d) %.2fx/cos %.5f", b.rows, b.segLen, b.ratio, b.minCos))
+		}
 	}
 	return strings.Join(parts, ", ")
 }
@@ -155,7 +160,7 @@ func (q *Qwen3Embedder) measureVKRowPoint(g *qwen3VKGPU, texts []string) (rows i
 	for i := 0; i < runs; i++ {
 		t0 := time.Now()
 		if herr := g.forward(q, seqs, hid); herr != nil {
-			return 0, 0, 0, 0, herr
+			return rows, 0, 0, 0, herr
 		}
 		if d := time.Since(t0); gpuDur == 0 || d < gpuDur {
 			gpuDur = d
@@ -225,13 +230,27 @@ func (q *Qwen3Embedder) vkBucketProbeTexts(perSeg, count int) []string {
 	return out
 }
 
-// buildVKSpeedProfile assembles the row-bucket speed profile after the short
-// probe passed numeric correctness. Strong GPUs (short ratio >= 1.5) get one
-// bucket covering all sizes up to the hard caps at zero extra probe cost. Weak
-// or borderline GPUs are measured at ~64 and ~160 total rows as well: a bucket
+// vkProbeLengthPointFn measures one single-sequence point near targetTokens and
+// returns (measuredRows, ratio, minCos, err). It is a test seam so profile
+// assembly logic can be tested without a GPU or tokenizer.
+var vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, targetTokens int) (int, float64, float64, error) {
+	texts := q.vkBucketProbeTexts(targetTokens, 1) // one sequence
+	rows, r, mc, _, err := q.measureVKRowPoint(g, texts)
+	return rows, r, mc, err
+}
+
+// buildVKSpeedProfile assembles the per-sequence length-bucket speed profile
+// after the short probe passed numeric correctness. Strong GPUs (short ratio
+// >= 1.5) get one bucket covering all lengths up to the hard caps at zero extra
+// probe cost. Weak or borderline GPUs are measured on single sequences near 16,
+// 64 and 160 tokens (deduplicated when clamped by a custom token cap). A bucket
 // is GPU-eligible iff its ratio >= minRatio (default 0.5 = GPU at least half of
-// CPU speed). Every measured point must also clear the absolute numeric floor;
-// a numeric failure at any length refuses the whole backend (returned as error).
+// CPU speed) and cosine meets the context-length floor. If an optional extra
+// point fails (e.g. transient forward timeout at 160 tokens), that length band
+// is pinned to CPU with a negative-ratio sentinel rather than discarding the
+// whole backend. Only a completely empty target set (tiny custom cap < 4)
+// falls back to the short-probe point; this helper returns nil error on those
+// handled degradations.
 func (q *Qwen3Embedder) buildVKSpeedProfile(g *qwen3VKGPU, shortRows, shortSegLen int, shortRatio, shortMinCos float64) (*vkSpeedProfile, float64, error) {
 	minRatio := qwen3VKMinSpeedRatio()
 	worstMinCos := shortMinCos
@@ -240,25 +259,32 @@ func (q *Qwen3Embedder) buildVKSpeedProfile(g *qwen3VKGPU, shortRows, shortSegLe
 		return buildVKSpeedProfile(minRatio, points), worstMinCos, nil
 	}
 
-	// Measure single sequences of ~16, ~64 and ~160 tokens (each probe point is
-	// one sequence so its ratio directly describes a sequence of that length).
 	targets := []int{16, 64, 160}
 	points := make([]vkRowBucket, 0, len(targets))
+	seenN := make(map[int]bool, len(targets))
 	for _, target := range targets {
 		n := min(target, qwen3VKMaxSeqTokens)
-		if n < 4 {
+		if n < 4 || seenN[n] {
 			continue
 		}
-		texts := q.vkBucketProbeTexts(n, 1) // one sequence
-		rows, r, mc, _, err := q.measureVKRowPoint(g, texts)
-		if err != nil {
-			return nil, worstMinCos, err
+		seenN[n] = true
+		rows, r, mc, err := vkProbeLengthPointFn(q, g, n)
+		bRows := rows
+		if bRows <= 0 {
+			bRows = n
 		}
-		segLen := len(q.Tokenize(texts[0]))
+		if err != nil {
+			log.Printf("qwen3: Vulkan speed-profile point near %d tokens failed (%v); pinning that band to CPU", bRows, err)
+			points = append(points, vkRowBucket{rows: bRows, segLen: bRows, ratio: -1, minCos: 0})
+			continue
+		}
 		if mc < worstMinCos {
 			worstMinCos = mc
 		}
-		points = append(points, vkRowBucket{rows: rows, segLen: segLen, ratio: r, minCos: mc})
+		points = append(points, vkRowBucket{rows: bRows, segLen: bRows, ratio: r, minCos: mc})
+	}
+	if len(points) == 0 {
+		points = append(points, vkRowBucket{rows: max(1, shortRows), segLen: shortSegLen, ratio: shortRatio, minCos: shortMinCos})
 	}
 	return buildVKSpeedProfile(minRatio, points), worstMinCos, nil
 }

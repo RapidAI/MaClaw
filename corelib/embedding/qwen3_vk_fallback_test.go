@@ -9,7 +9,15 @@ import (
 	"time"
 )
 
+func syncVKTeardown(t *testing.T) {
+	t.Helper()
+	prevRun, prevShutdown := vkTeardownRunFn, vkShutdownRunFn
+	vkTeardownRunFn = func(f func()) { f() }
+	t.Cleanup(func() { vkTeardownRunFn, vkShutdownRunFn = prevRun, prevShutdown })
+}
+
 func TestRunVulkanErrorReleasesAndExplainsFallback(t *testing.T) {
+	syncVKTeardown(t)
 	defer SetDetectOverrideForTest(CurrentAccelInfo())
 	q := &Qwen3Embedder{}
 	q.hp.Dim = 4
@@ -56,6 +64,7 @@ func TestRunVulkanErrorReleasesAndExplainsFallback(t *testing.T) {
 }
 
 func TestRunVulkanConcurrentRetirementIsRaceFree(t *testing.T) {
+	syncVKTeardown(t)
 	q := &Qwen3Embedder{}
 	q.hp.Dim = 4
 	vg := &qwen3VKGPU{capRows: 64, maxPos: 64}
@@ -86,6 +95,7 @@ type vkTestErr struct{ msg string }
 func (e *vkTestErr) Error() string { return e.msg }
 
 func TestRunVulkanCatchesPanics(t *testing.T) {
+	syncVKTeardown(t)
 	defer SetDetectOverrideForTest(CurrentAccelInfo())
 	q := &Qwen3Embedder{}
 	q.hp.Dim = 4
@@ -105,6 +115,7 @@ func TestRunVulkanCatchesPanics(t *testing.T) {
 }
 
 func TestEmbedGPUAndPooledGPURetireFailingBackend(t *testing.T) {
+	syncVKTeardown(t)
 	defer SetDetectOverrideForTest(CurrentAccelInfo())
 	// vg.dev is nil: run() passes the length/row checks and fails at g.dev.Err()
 	// ("device closed"), exercising the real embedGPU/pooledGPU error boundary.
@@ -360,6 +371,7 @@ func TestCrossOSGPUPinRecordsRefusalReason(t *testing.T) {
 }
 
 func TestRunVulkanFailureInvalidatesOnlyItsCachedAcceptance(t *testing.T) {
+	syncVKTeardown(t)
 	defer func() {
 		ResetVulkanProbe()
 	}()
@@ -715,17 +727,161 @@ func TestComputeCPUBatchItemsMatchesSingleEmbed(t *testing.T) {
 	t.Logf("min cos across %d items = %.8f", len(idxs), minCos)
 }
 
-type lazyVKFake struct {
-	mu        sync.Mutex
-	info      AccelInfo
-	applied   []bool
-	closed    atomic.Int32
+func TestRunVulkanTeardownIsAsyncAndNonBlocking(t *testing.T) {
+	prevRun, prevShutdown := vkTeardownRunFn, vkShutdownRunFn
+	var captured func()
+	shutdownCalls := 0
+	vkTeardownRunFn = func(f func()) { captured = f } // do not run yet
+	vkShutdownRunFn = func(g *qwen3VKGPU) { shutdownCalls++ }
+	t.Cleanup(func() { vkTeardownRunFn, vkShutdownRunFn = prevRun, prevShutdown })
+
+	q := &Qwen3Embedder{}
+	q.hp.Dim = 4
+	vg := &qwen3VKGPU{capRows: 32, maxPos: 32}
+	q.vkGPU.Store(vg)
+
+	// Caller must return CPU fallback immediately without running shutdown.
+	if ok := q.runVulkan("slow device", vg, func() error { return &vkTestErr{msg: "timeout"} }); ok {
+		t.Fatal("runVulkan must return false on error")
+	}
+	if shutdownCalls != 0 || captured == nil {
+		t.Fatalf("caller blocked on synchronous teardown or did not schedule async: calls=%d captured=%v", shutdownCalls, captured != nil)
+	}
+	if q.vkGPU.Load() != nil || !strings.Contains(q.GPUReason(), "timeout") {
+		t.Fatal("backend must already be detached and reason recorded before async teardown runs")
+	}
+
+	// Teardown panic inside the scheduled closure must be recovered, never crash.
+	vkShutdownRunFn = func(g *qwen3VKGPU) { panic("driver teardown crash") }
+	captured() // returns normally if panic recovered
+	calls := 0
+	vkShutdownRunFn = func(g *qwen3VKGPU) { calls++ }
+	captured()
+	if calls != 1 {
+		t.Fatalf("teardown body ran %d times after recovered panic, want 1", calls)
+	}
 }
 
-func (f *lazyVKFake) Embed(text string) ([]float32, error)         { return []float32{1, 2}, nil }
+func TestVulkanModelKeyIncludesKernelAndShapeConfig(t *testing.T) {
+	q := &Qwen3Embedder{}
+	q.hp.Dim, q.hp.HeadDim = 1024, 128
+	base := vulkanModelKey(q)
+
+	oldSeq := qwen3VKMaxSeqTokens
+	qwen3VKMaxSeqTokens = oldSeq + 16
+	t.Cleanup(func() { qwen3VKMaxSeqTokens = oldSeq })
+	if got := vulkanModelKey(q); got == base {
+		t.Fatal("changing qwen3VKMaxSeqTokens must change model key")
+	}
+	qwen3VKMaxSeqTokens = oldSeq
+
+	oldMask := qwen3VKSinglePassMask
+	qwen3VKSinglePassMask = oldMask ^ 1
+	t.Cleanup(func() { qwen3VKSinglePassMask = oldMask })
+	if got := vulkanModelKey(q); got == base {
+		t.Fatal("changing qwen3VKSinglePassMask must change model key")
+	}
+	qwen3VKSinglePassMask = oldMask
+
+	t.Setenv("MACLAW_VK_INT8_DOT", "0")
+	kOff := vulkanModelKey(q)
+	t.Setenv("MACLAW_VK_INT8_DOT", "1")
+	if got := vulkanModelKey(q); got == kOff {
+		t.Fatal("changing MACLAW_VK_INT8_DOT must change model key")
+	}
+}
+
+func TestVKSpeedProfilePointFailurePinsBandToCPUInsteadOfRejectingGPU(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0.5")
+	prev := vkProbeLengthPointFn
+	t.Cleanup(func() { vkProbeLengthPointFn = prev })
+	vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, target int) (int, float64, float64, error) {
+		switch target {
+		case 16:
+			return 16, 0.9, 0.9999, nil
+		case 64:
+			return 64, 1.2, 0.9998, nil
+		default: // 160 point: simulate transient forward timeout
+			return target, 0, 0, &vkTestErr{msg: "simulated submit timeout"}
+		}
+	}
+
+	q := &Qwen3Embedder{}
+	prof, _, err := q.buildVKSpeedProfile(nil, 16, 16, 0.3, 0.9999)
+	if err != nil || prof == nil {
+		t.Fatalf("handled extra-point failure must not error or drop profile: prof=%v err=%v", prof != nil, err)
+	}
+	if !prof.anyPassingBucket() {
+		t.Fatal("16/64-token buckets passed; Vulkan must still be adopted")
+	}
+	if prof.buckets[len(prof.buckets)-1].ratio >= 0 {
+		t.Fatalf("failed 160-token point must become a negative-ratio CPU sentinel, got %+v", prof.buckets[len(prof.buckets)-1])
+	}
+	if !prof.seqOK(16) || !prof.seqOK(64) {
+		t.Fatal("healthy 16/64-token bands must still route to GPU")
+	}
+	if prof.seqOK(165) {
+		t.Fatal("failed 160-token band must route to CPU")
+	}
+	if !strings.Contains(prof.describe(), "CPU fallback") {
+		t.Fatalf("describe() should label sentinel band as CPU fallback, got %q", prof.describe())
+	}
+
+	// Even with MIN_RATIO=0 the negative-ratio sentinel must never pass.
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0")
+	qZero := &Qwen3Embedder{}
+	profZero, _, err := qZero.buildVKSpeedProfile(nil, 16, 16, 0.3, 0.9999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if profZero.seqOK(165) {
+		t.Fatal("negative-ratio sentinel must block GPU even at MIN_RATIO=0")
+	}
+}
+
+func TestVKSpeedProfileDedupesClampedTargetsAndHandlesTinyCap(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0.5")
+	prev := vkProbeLengthPointFn
+	t.Cleanup(func() { vkProbeLengthPointFn = prev })
+	calls := []int{}
+	vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, target int) (int, float64, float64, error) {
+		calls = append(calls, target)
+		return target, 1.5, 0.9999, nil
+	}
+
+	oldSeq := qwen3VKMaxSeqTokens
+	t.Cleanup(func() { qwen3VKMaxSeqTokens = oldSeq })
+
+	// Cap 20 clamps targets to 16, 20, 20 -> deduped to exactly [16, 20].
+	qwen3VKMaxSeqTokens = 20
+	_, _, err := (&Qwen3Embedder{}).buildVKSpeedProfile(nil, 16, 16, 0.3, 0.9999)
+	if err != nil || len(calls) != 2 || calls[0] != 16 || calls[1] != 20 {
+		t.Fatalf("expected 2 deduped probes [16 20], got %v (err=%v)", calls, err)
+	}
+
+	// Tiny cap 2 skips every n>=4 target -> falls back to short probe point, 0 extra probes.
+	qwen3VKMaxSeqTokens = 2
+	calls = nil
+	prof, _, err := (&Qwen3Embedder{}).buildVKSpeedProfile(nil, 10, 8, 0.4, 0.9999)
+	if err != nil || len(calls) != 0 {
+		t.Fatalf("tiny cap must not call extra points, calls=%v err=%v", calls, err)
+	}
+	if len(prof.buckets) != 1 || prof.buckets[0].ratio != 0.4 {
+		t.Fatalf("tiny cap must fall back to the short-probe point, got %+v", prof.buckets)
+	}
+}
+
+type lazyVKFake struct {
+	mu      sync.Mutex
+	info    AccelInfo
+	applied []bool
+	closed  atomic.Int32
+}
+
+func (f *lazyVKFake) Embed(text string) ([]float32, error)           { return []float32{1, 2}, nil }
 func (f *lazyVKFake) EmbedBatch(texts []string) ([][]float32, error) { return [][]float32{{1, 2}}, nil }
-func (f *lazyVKFake) Dim() int                                    { return 2 }
-func (f *lazyVKFake) Close()                                      { f.closed.Add(1) }
+func (f *lazyVKFake) Dim() int                                       { return 2 }
+func (f *lazyVKFake) Close()                                         { f.closed.Add(1) }
 func (f *lazyVKFake) Accel() AccelInfo {
 	f.mu.Lock()
 	defer f.mu.Unlock()

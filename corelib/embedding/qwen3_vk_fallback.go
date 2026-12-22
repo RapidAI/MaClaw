@@ -5,12 +5,20 @@ import (
 	"log"
 )
 
+// Teardown scheduling seams: production runs teardown on a goroutine so a
+// sick driver (vkDeviceWaitIdle inside Device.Close) can never hold up the CPU
+// fallback result. Tests override these for deterministic synchronous runs.
+var (
+	vkTeardownRunFn = func(f func()) { go f() }
+	vkShutdownRunFn = func(g *qwen3VKGPU) { g.shutdown() }
+)
+
 // runVulkan runs one Vulkan forward with a hard fallback boundary. A returned
 // error or a panic retires the backend for this embedder so the caller's CPU
-// path serves this and every later call, and releases its weights, arena,
-// pipelines and device rather than leaking them. It also records GPUReason and
-// GPUGate.Reason while keeping GPUGate.Backend (so GPUAvailable stays true and
-// the hardware-acceleration switch remains usable for a retry).
+// path serves this and every later call without waiting for driver teardown.
+// It records GPUReason and GPUGate.Reason while keeping GPUGate.Backend (so
+// GPUAvailable stays true and the hardware-acceleration switch remains usable
+// for a retry), then releases weights, arena, pipelines and device asynchronously.
 func (q *Qwen3Embedder) runVulkan(scope string, vg *qwen3VKGPU, fn func() error) bool {
 	if vg == nil {
 		return false
@@ -34,11 +42,20 @@ func (q *Qwen3Embedder) runVulkan(scope string, vg *qwen3VKGPU, fn func() error)
 			delete(vkProbeCache, key)
 		}
 		vkProbeMu.Unlock()
-		// shutdown (not release) waits on g.mu for any concurrent forward that
-		// started on vg before the CAS. A late caller that already loaded vg
-		// fails ensureRows on capRows == 0 before touching any released buffer.
-		vg.shutdown()
-		log.Printf("qwen3: %s failed, retired and released Vulkan backend (CPU fallback): %v", scope, cause)
+		// shutdown (not release) takes g.mu after any concurrent forward that
+		// started before the CAS. A late caller that already loaded vg fails
+		// ensureRows on capRows == 0 before touching any released buffer. Only
+		// the CAS winner schedules this teardown, and Close/ApplyAccel no longer
+		// see vg in q.vkGPU, so release runs exactly once for vg.
+		vkTeardownRunFn(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("qwen3: Vulkan backend teardown panic recovered: %v", r)
+				}
+			}()
+			vkShutdownRunFn(vg)
+		})
+		log.Printf("qwen3: %s failed, retired Vulkan backend (releasing async, CPU fallback): %v", scope, cause)
 	}
 	return false
 }

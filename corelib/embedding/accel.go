@@ -319,6 +319,7 @@ func (q *Qwen3Embedder) ApplyAccel(enabled bool) {
 	// off→on transition is the user's way to retry after a driver update.
 	ResetNPUProbe()
 	ResetVulkanProbe()
+	q.vkSpeedProf.Store(nil) // drop any stale profile before a fresh probe (incl. refusals)
 	q.initBackends()
 	// Close may have run while the backend was being built; it would have
 	// swapped an empty slot, so release anything we just created.

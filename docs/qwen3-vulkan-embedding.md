@@ -245,16 +245,21 @@ rather than four:
 3. adopt GPU per length bucket, not as a tiny-prompt-only binary: if the short
    probe's `cpuTime / gpuTime` is `< 1.5` (weak or borderline GPU on tiny inputs),
    the startup also times single sequences of ~16, ~64 and ~160 tokens
-   (`vulkan_speed_profile.go`, `vkSpeedProfile`) and sorts them into token-length
-   buckets (boundaries at midpoints between measured lengths). A bucket is
-   GPU-eligible iff `cpuTime / gpuTime >= 0.5` (GPU speed at least half of CPU)
-   **and** its cosine clears the context-length floor (`0.999` for ≤32 tokens,
-   `0.998` for ≤64, `0.99` above — the same tiers as
-   `TestVulkanAttentionMultiTileBoundaries`, since fast-exp attention drift
-   grows with context length). Strong GPUs with short ratio `>= 1.5` keep one
-   bucket for all lengths at zero extra probe cost. Vulkan is adopted as soon as
-   **at least one bucket** passes both gates; if none does, the device is
-   released and the refusal reason lists every bucket's ratio and cosine.
+   (`vulkan_speed_profile.go`, `vkSpeedProfile`; targets deduplicated when
+   clamped by a custom token cap, with the short point as fallback for tiny caps
+   `< 4`) and sorts them into token-length buckets (boundaries at midpoints
+   between measured lengths). A bucket is GPU-eligible iff `cpuTime / gpuTime >=
+   0.5` (GPU speed at least half of CPU) **and** its cosine clears the
+   context-length floor (`0.999` for ≤32 tokens, `0.998` for ≤64, `0.99` above —
+   the same tiers as `TestVulkanAttentionMultiTileBoundaries`, since fast-exp
+   attention drift grows with context length). If an optional extra point
+   fails (e.g. transient forward timeout at 160 tokens), only that length band
+   is pinned to CPU with a negative-ratio sentinel (never passes even at
+   `MIN_RATIO=0`) and logged — the rest of the Vulkan profile still serves.
+   Strong GPUs with short ratio `>= 1.5` keep one bucket for all lengths at zero
+   extra probe cost. Vulkan is adopted as soon as **at least one bucket** passes
+   both gates; if none does, the device is released and the refusal reason
+   lists every bucket's ratio and cosine.
 
 Runtime routing by sequence length (`vkSeqOnGPU` in `embedGPU`, `pooledGPU` and
 `embedBatchGPU`): each sequence's **own token count** selects its bucket, never
@@ -305,12 +310,20 @@ paid. Turning the setting back on re-runs the whole probe.
 
 A runtime failure or panic inside a Vulkan forward (`runVulkan` in
 `qwen3_vk_fallback.go`, shared by `embedGPU` and `pooledGPU`) retires the backend
-for that embedder via CAS and immediately serves the call on CPU. Unlike the old
-CAS-only retirement it also releases the weight buffers, activation arena,
-pipelines and Vulkan device (`vg.shutdown()`, safe against concurrent forwards
-via `g.mu` and idempotent releases), and records `GPUReason` (also surfaced in
-`GPUGate.Reason` and `Accel().Reason`). `GPUGate.Backend` stays set so
-`GPUAvailable` remains true and the settings switch can retry.
+for that embedder via CAS and immediately serves the call on CPU. Synchronously
+it records `GPUReason` (also surfaced in `GPUGate.Reason` and `Accel().Reason`)
+and evicts any cached acceptance for the model; the actual release of weight
+buffers, activation arena, pipelines and Vulkan device (`vg.shutdown()`) runs on
+a background goroutine with panic recovery — so a sick driver inside
+`vkDeviceWaitIdle` never stalls the user's CPU fallback result, while a caller
+that still holds the old `vg` pointer safely fails `ensureRows` after release.
+`GPUGate.Backend` stays set so `GPUAvailable` remains true and the settings
+switch can retry. Off→on `ApplyAccel` also clears `vkSpeedProf` before re-probing
+so a refusal never leaves a stale profile on the instance. `vulkanModelKey`
+includes token/row caps, `MACLAW_VK_INT8_DOT`, `qwen3VKSinglePassMask`,
+`tensor.Q8PISAName()` and `qwen3Q8PTwoPass` alongside model dims and
+`MIN_RATIO`, so cached verdicts/profiles are never reused across different
+kernel or CPU-ISA configurations in one process.
 
 Across an idle unload of `LazyEmbedder` (default 30 min), `Accel()` now returns
 the last observed instance pin rather than falling back to the NPU-only process

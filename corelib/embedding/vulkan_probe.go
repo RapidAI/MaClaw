@@ -37,9 +37,11 @@ package embedding
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"sync"
 
+	"github.com/RapidAI/CodeClaw/corelib/embedding/tensor"
 	"github.com/RapidAI/CodeClaw/corelib/vk"
 )
 
@@ -70,15 +72,18 @@ var (
 	vkProbeRuns int
 )
 
-// vulkanModelKey identifies the model a verdict was measured for. The speed
-// ratio the gate measures depends on the model, so a different model must
-// not inherit another model's verdict. The speed threshold is part of the key
-// too: it is read from the environment (MACLAW_QWEN3_VULKAN_MIN_RATIO), and a
-// verdict measured against one threshold says nothing about another.
+// vulkanModelKey identifies the model and kernel/shape configuration a verdict
+// was measured for. Besides model hyperparameters and the speed threshold
+// (MACLAW_QWEN3_VULKAN_MIN_RATIO), it includes token/arena caps, GPU kernel
+// selectors and CPU ISA selectors: all of these change the measured CPU or GPU
+// speed or the measured bucket lengths, so a verdict measured under one set
+// must never be reused under another in the same process (tests, diagnostics).
 func vulkanModelKey(q *Qwen3Embedder) string {
 	hp := q.hp
-	return fmt.Sprintf("d%d/l%d/h%d/kv%d/f%d/w%d/r%g", hp.Dim, hp.NLayers, hp.NHeads, hp.NKVHeads,
-		hp.FFDim, qwen3VKWeightBytes(q), qwen3VKMinSpeedRatio())
+	return fmt.Sprintf("d%d/l%d/h%d/kv%d/f%d/w%d/r%g/t%d/b%d/i%t/s%d/c%s/%v",
+		hp.Dim, hp.NLayers, hp.NHeads, hp.NKVHeads, hp.FFDim, qwen3VKWeightBytes(q), qwen3VKMinSpeedRatio(),
+		qwen3VKMaxSeqTokens, qwen3VKBatchRows(), os.Getenv("MACLAW_VK_INT8_DOT") != "0",
+		qwen3VKSinglePassMask, tensor.Q8PISAName(), qwen3Q8PTwoPass)
 }
 
 // ResetVulkanProbe drops the cached Vulkan verdict so the next probe runs
