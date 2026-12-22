@@ -533,7 +533,9 @@ func (q *Qwen3Embedder) EmbedWithRoleContext(ctx context.Context, text string, r
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	q.ensurePrefix(role)
+	if q.prefixCacheEnabledForBackend() {
+		q.ensurePrefix(role)
+	}
 	return q.embed(ctx, ApplyQwen3Prompt(text, role), EmbedThreads())
 }
 

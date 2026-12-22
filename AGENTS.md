@@ -11370,22 +11370,50 @@ MaClaw 主窗口（连同侧栏面板）被压到后台，操作者只剩光标�
   可执行等价命令并点名撤回的标准 → 宿主实测新命令通过收尾）、
   `TestToolGoalPlanParseErrorSaysThePlanWasNotSaved`（corelib/agent）。
 
-## Qwen3 Vulkan 嵌入路由与单/批量精度契约 (corelib/embedding)
+## Qwen3 Vulkan 嵌入路由与精度契约 (corelib/embedding + corelib/vk)
 
 - **采用后默认全走 GPU**（2026-12-22）：启动采用门（数值自检 cos ≥ 0.999 且至少
-  一个长度档 `cpuTime/gpuTime >= 0.5`，`MACLAW_QWEN3_VULKAN_MIN_RATIO`）通过后，
+  一个长度档过速度门：`cpuTime/gpuTime >= 0.5`（`MACLAW_QWEN3_VULKAN_MIN_RATIO`）
+  **或** 单序列 GPU 实测毫秒 ≤ 绝对预算 `qwen3VKAbsMaxGPUMs`——默认公式
+  `80 + 0.8*segLen` ms，`MACLAW_QWEN3_VULKAN_ABS_MAX_MS` 设 >0 用固定毫秒上限、
+  设 0 关闭绝对通道退回纯 ratio；负 ratio 探针失败哨兵永不通过）通过后，
+  绝对通道是为了防止强 CPU 把 `cpu/gpu` 比值压低导致永远启用不了 GPU；
+  桶的 `gpuMs` 为 0（未测/手造桶）不走绝对通道，阈值变化已计入 `vulkanModelKey`。
   `vkSeqOnGPU` 默认对所有序列返回 true —— 包括短档实测墙钟比 CPU 略慢的查询，
-  目的是把 CPU 空出来给别的应用。只有 192 token 数值硬顶
-  （`qwen3VKMaxSeqTokens` / `MACLAW_QWEN3_VULKAN_MAX_TOKENS`：GPU online softmax
-  用 Schraudolph fast-exp 的 `corr` 连乘 rescale 而 CPU 用全局 max 两趟 softmax，
-  近似 exp 不满足指数可乘性、连乘误差不抵消，叠加 28 层与 int8 量化阈值放大——
-  实测 256 token cos 0.984、384 token 0.932，未改 shader 前不可放开到 256+）与运行时
-  真故障回退 CPU。`MACLAW_QWEN3_TIER_CPU_ROUTE=1` 才按档把 below-floor 短序列
-  分回 CPU。不要把 `vkSeqOnGPU` 默认改回查 `prof.seqOK(n)`。
+  目的是把 CPU 空出来给别的应用。只有 token / arena 行数硬顶
+  （`qwen3VKMaxSeqTokens` / `MACLAW_QWEN3_VULKAN_MAX_TOKENS` 默认取
+  `min(qwen3VKMaxRows, 1024)` = 默认 arena 512 行时为 512，上限 1024 对应
+  `allScores[1024]` 缓存；实测 512/640/768/1024 余弦全为 1.0000，GPU/CPU 速度比
+  1.24x/1.06x/0.86x/0.67x，均不低于 0.5x 下限）与运行时真故障回退 CPU。
+  `MACLAW_QWEN3_TIER_CPU_ROUTE=1` 才按档把 below-floor 短序列分回 CPU。不要把
+  `vkSeqOnGPU` 默认改回查 `prof.seqOK(n)`，也不要把 `qwen3VKMaxSeqTokens` 单独提到
+  arena 行数之上（调用处已按 `qwen3VKBatchRows()` 双保险）。
 - **默认 mask 必须为 0（全 `matmul_i8dot2` 2-pass）**：单条 1-pass（`matmul_i8dot1`）
   与打包 2-pass 的向量余弦实测只有 ~0.9997，违反「单发 vs 批量 cos ≥ 0.9999」
   （`TestQwen3EmbedBasics`）和打包/单条逐位相等（`TestVulkanDeterministic`）
   契约，也会偏离启动自检的 2-pass 口径。`MACLAW_VK_SINGLE_PASS`（如 `5`）只作
   显式单条延迟优先的 opt-in，且 packed batch 永远忽略它。
+- **attention 用两趟全局 max softmax，不要退回 online rescale**：
+  `attention.comp` 把每段 scores 缓存进 4KB shared `allScores[1024]`（`pos >= 1024`
+  兜底两遍重算），先求全行 max 再直接累加 `fast_exp(sc - m)`。旧 online softmax 用
+  Schraudolph `fast_exp` 的 `corr` 连乘 rescale——近似 exp 不满足可乘性
+  （`s_exp(a)*s_exp(b) != s_exp(a+b)`），长序列实测余弦随长度掉到 0.933（384 tok），
+  是两趟后 CPU/GPU 同一 `fast_exp(sc-m)` 各算一次、近似误差在分子分母同向抵消：
+  实测 Radeon 780M 32–512 token 余弦全部 **1.0000000**，GPU 仍 1.15x–1.63x 快于 CPU。
+  这也是默认 token 上限能从 192 提到 512 的依据。
+- **路由超限不退休后端**：`g.run` 对超长/超 arena 行数/空批返回包装了
+  `errVKRouteLimit` 的错误，`runVulkan` 用 `errors.Is` 识别后只返回 false 让该输入走
+  CPU，不 CAS 摘除 `vkGPU`、不删 probe 缓存；只有真设备错误/panic 才退休后端。
+- **GPU 默认路径不预建 CPU 前缀 KV 缓存**：`prefixCacheEnabledForBackend()` 只在纯 CPU
+  嵌入器或显式 `MACLAW_QWEN3_PREFIX_CPU_ROUTE=1`（且过 `prefixCPURouteBackendOK`）时
+  返回 true；`EmbedWithRole` / `EmbedWithRoleContext` / `EmbedBatchWithRole` 都必须先过
+  它再调 `ensurePrefix`。前缀 KV 是 CPU-only 的，GPU 前向根本不读它——以前在 GPU 前向
+  前无条件建它，既白耗 CPU 又会让 `computePrefix` 的 `forwardPool` 触发
+  `noteEmbedAccelCPUSingle`、抢走 `first inference on GPU` 名额并污染窗口 `CPU seqs`。
 - 测试：`TestVKSeqOnGPURoutingModes`、`TestQwen3DefaultRoutesAllWithinCapToGPU`
-  （均在 `qwen3_vk_fallback_test.go`）。
+  （`qwen3_vk_fallback_test.go`），`TestVulkanTwoPassSoftmaxMatchesCPULongContext`、
+  `TestVulkanRouteLimitDoesNotRetireBackend`、`TestVulkanRoleEmbedSkipsUnusedCPUPrefixBuild`
+  （`qwen3_vulkan_test.go`），`TestPrefixCacheEnabledForBackendSkipsGPUBypass`（`qwen3_pool_test.go`）。
+  改 `.comp` 后重生成：`python corelib/vk/shaders/gen_shaders.py <glslang路径>`
+  （glslang 16.7.0 实测与原字节一致；只改 attention 时可只替换 `shaders_gen.go`
+  里 `"attention"` 块，其余 7 个 kernel 不动）。

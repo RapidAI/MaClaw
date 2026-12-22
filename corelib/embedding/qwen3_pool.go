@@ -36,8 +36,8 @@ func (q *Qwen3Embedder) finishVector(h []float32) []float32 {
 // pooledGPU runs the pooled embedding on the Vulkan backend. ok=false means the
 // caller must use the CPU path (backend failed or was released).
 func (q *Qwen3Embedder) pooledGPU(g *qwen3VKGPU, ids []int) (last, mean []float32, ok bool) {
-	if len(ids) > qwen3VKMaxSeqTokens || !q.vkSeqOnGPU(len(ids)) {
-		return nil, nil, false // over token cap (or below floor with opt-in tier route): caller runs CPU
+	if len(ids) == 0 || len(ids) > qwen3VKMaxSeqTokens || len(ids) > qwen3VKBatchRows() || !q.vkSeqOnGPU(len(ids)) {
+		return nil, nil, false // over token/arena cap (or below floor with opt-in tier route): caller runs CPU
 	}
 	dim := q.hp.Dim
 	hidL := make([]float32, dim)
@@ -93,7 +93,7 @@ func (q *Qwen3Embedder) EmbedPooledWithRole(text string, role Role) (last, mean 
 	}
 	pre := q.matchPrefix(ids)
 	if !q.preferCPUForPrefix(pre, len(ids), maxWorkers) {
-		if g := q.vkGPU.Load(); g != nil && len(ids) <= qwen3VKMaxSeqTokens {
+		if g := q.vkGPU.Load(); g != nil && len(ids) <= qwen3VKMaxSeqTokens && len(ids) <= qwen3VKBatchRows() {
 			if last, mean, ok := q.pooledGPU(g, ids); ok {
 				return last, mean, nil
 			}

@@ -1,6 +1,7 @@
 package embedding
 
 import (
+	"errors"
 	"fmt"
 	"log"
 )
@@ -15,7 +16,9 @@ var (
 
 // runVulkan runs one Vulkan forward with a hard fallback boundary. A returned
 // error or a panic retires the backend for this embedder so the caller's CPU
-// path serves this and every later call without waiting for driver teardown.
+// path serves this and every later call without waiting for driver teardown —
+// except errVKRouteLimit (input length/arena-bound refusal), which simply sends
+// this call to CPU and leaves the healthy backend serving later calls.
 // It records GPUReason and GPUGate.Reason while keeping GPUGate.Backend (so
 // GPUAvailable stays true and the hardware-acceleration switch remains usable
 // for a retry), then releases weights, arena, pipelines and device asynchronously.
@@ -26,6 +29,9 @@ func (q *Qwen3Embedder) runVulkan(scope string, vg *qwen3VKGPU, fn func() error)
 	cause := callVulkan(fn)
 	if cause == nil {
 		return true
+	}
+	if errors.Is(cause, errVKRouteLimit) {
+		return false
 	}
 	if q.vkGPU.CompareAndSwap(vg, nil) {
 		reason := "runtime failure: " + cause.Error()

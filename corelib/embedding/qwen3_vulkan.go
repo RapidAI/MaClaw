@@ -4,8 +4,9 @@ package embedding
 //
 // This is the Vulkan twin of qwen3_metal_darwin.go: same weight repacking
 // (Q8_0 int8 + per-32-block f32 scales), same kernel decomposition, and the
-// same fallback contract (any failure disables the GPU for this embedder and
-// the CPU path takes over).
+// same fallback contract (a device failure disables the GPU for this
+// embedder and the CPU path takes over; a length/arena routing refusal only
+// moves that one input to CPU).
 //
 // Differences from the Metal backend, all forced by Vulkan semantics:
 //   - Vulkan does not insert inter-dispatch barriers, so every dependency is
@@ -18,6 +19,7 @@ package embedding
 // CPU cost per forward is one submit + one fence wait, not one per dispatch.
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -221,7 +223,8 @@ func (q *Qwen3Embedder) initVulkan() bool {
 		shortRows += n
 		shortSegLen = max(shortSegLen, n)
 	}
-	prof, worstAll, perr := q.buildVKSpeedProfile(g, shortRows, shortSegLen, ratio, minCos)
+	shortPerSeqGPUMs := float64(gpuDur) / float64(time.Millisecond) / float64(max(1, len(probeTexts)))
+	prof, worstAll, perr := q.buildVKSpeedProfile(g, shortRows, shortSegLen, ratio, minCos, shortPerSeqGPUMs)
 	if perr != nil {
 		g.release()
 		q.setGPUGate(GPUGate{Backend: BackendVulkan, Ratio: ratio, CPUMs: ms(cpuDur), GPUMs: ms(gpuDur),
@@ -236,7 +239,7 @@ func (q *Qwen3Embedder) initVulkan() bool {
 	}
 	if !prof.anyPassingBucket() {
 		g.release()
-		reason := fmt.Sprintf("gpu too slow across row buckets (%s; need %.2fx)", prof.describe(), qwen3VKMinSpeedRatio())
+		reason := fmt.Sprintf("gpu too slow across row buckets (%s; need >= %.2fx CPU or within abs GPU ms budget)", prof.describe(), qwen3VKMinSpeedRatio())
 		q.setGPUGate(GPUGate{Backend: BackendVulkan, Ratio: ratio, CPUMs: ms(cpuDur), GPUMs: ms(gpuDur),
 			MinRatio: qwen3VKMinSpeedRatio(), CosFloor: qwen3VKSelfCheckMinCos, MinCos: worstAll,
 			Reason: reason})
@@ -674,17 +677,25 @@ var qwen3VKMaxRows = func() int {
 	return 512
 }()
 
+// errVKRouteLimit marks caller-side sequence/token/arena bound refusals from
+// g.run: the caller routes that input to CPU without retiring the GPU.
+var errVKRouteLimit = errors.New("vulkan: input outside GPU routing limits")
+
 // qwen3VKMaxSeqTokens is the longest single sequence the GPU handles. The
-// 192-token cap also bounds the fast-exp attention approximation's drift
-// (measured GPU/CPU cos ~0.9915 at 192 tokens on the reference model); the
-// tiled attention speedup intentionally leaves it unchanged.
+// default tracks the activation arena row count up to the 1024-key shared
+// score cache (default 512-row arena -> 512-token cap): with two-pass
+// global-max softmax (attention.comp) the Vulkan path matches CPU vectors to
+// cos ~1.0 through 512 tokens on Radeon 780M while running 1.15-1.7x faster
+// than CPU. Longer or arena-exceeding sequences run on CPU.
 // MACLAW_QWEN3_VULKAN_MAX_TOKENS overrides the cap.
 var qwen3VKMaxSeqTokens = func() int {
 	if v, err := strconv.Atoi(os.Getenv("MACLAW_QWEN3_VULKAN_MAX_TOKENS")); err == nil && v > 0 {
 		return v
 	}
-	return 192
+	return defaultVKMaxSeqTokens()
 }()
+
+func defaultVKMaxSeqTokens() int { return min(qwen3VKMaxRows, 1024) }
 
 // ensureRows reserves the activation arena. It never reallocates: see
 // qwen3VKMaxRows for why, and note that a request beyond the arena is an error
@@ -785,13 +796,14 @@ func (g *qwen3VKGPU) run(q *Qwen3Embedder, seqs [][]int, outs [][]float32, poolS
 	total := 0
 	for i, s := range seqs {
 		if len(s) == 0 || len(s) > g.maxPos {
-			return fmt.Errorf("vulkan: sequence length %d out of range", len(s))
+			return fmt.Errorf("%w: sequence length %d out of range", errVKRouteLimit, len(s))
 		}
 		// The token cap is enforced here as well as in embedGPU so the
-		// invariant holds for every caller: long sequences belong to the CPU.
+		// invariant holds for every caller: over-cap sequences run on CPU
+		// (a routing refusal, never a device failure).
 		if len(s) > qwen3VKMaxSeqTokens {
-			return fmt.Errorf("vulkan: sequence of %d tokens exceeds the %d-token GPU cap",
-				len(s), qwen3VKMaxSeqTokens)
+			return fmt.Errorf("%w: sequence of %d tokens exceeds the %d-token GPU cap",
+				errVKRouteLimit, len(s), qwen3VKMaxSeqTokens)
 		}
 		if poolSink == nil {
 			if i >= len(outs) || len(outs[i]) < hp.Dim {
@@ -801,12 +813,16 @@ func (g *qwen3VKGPU) run(q *Qwen3Embedder, seqs [][]int, outs [][]float32, poolS
 		total += len(s)
 	}
 	if total == 0 {
-		return fmt.Errorf("vulkan: empty batch")
+		return fmt.Errorf("%w: empty batch", errVKRouteLimit)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	// ensureRows MUST run before dev.Err(): after shutdown capRows is 0 and a
+	// caller that loaded vg before retirement fails cleanly here on the arena
+	// check (errVKRouteLimit -> CPU) instead of touching released buffers or
+	// a closed device. Keep this order (TestRunVulkanErrorReleasesAndExplainsFallback).
 	if err := g.ensureRows(total); err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errVKRouteLimit, err)
 	}
 	if err := g.dev.Err(); err != nil {
 		return fmt.Errorf("vulkan: %w", err)

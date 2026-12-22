@@ -80,10 +80,10 @@ var (
 // must never be reused under another in the same process (tests, diagnostics).
 func vulkanModelKey(q *Qwen3Embedder) string {
 	hp := q.hp
-	return fmt.Sprintf("d%d/l%d/h%d/kv%d/f%d/w%d/r%g/t%d/b%d/i%t/s%d/c%s/%v",
+	return fmt.Sprintf("d%d/l%d/h%d/kv%d/f%d/w%d/r%g/t%d/b%d/i%t/s%d/a%s/c%s/%v",
 		hp.Dim, hp.NLayers, hp.NHeads, hp.NKVHeads, hp.FFDim, qwen3VKWeightBytes(q), qwen3VKMinSpeedRatio(),
 		qwen3VKMaxSeqTokens, qwen3VKBatchRows(), os.Getenv("MACLAW_VK_INT8_DOT") != "0",
-		qwen3VKSinglePassMask, tensor.Q8PISAName(), qwen3Q8PTwoPass)
+		qwen3VKSinglePassMask, os.Getenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS"), tensor.Q8PISAName(), qwen3Q8PTwoPass)
 }
 
 // ResetVulkanProbe drops the cached Vulkan verdict so the next probe runs

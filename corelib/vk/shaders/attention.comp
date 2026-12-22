@@ -37,6 +37,7 @@ layout(push_constant) uniform PC { AttnParams p; } pc;
 shared float qv[128];
 shared float part[128];
 shared float scores[16];
+shared float allScores[1024];
 
 float fast_exp(float x) {
     if (x < -88.0) return 0.0;
@@ -71,37 +72,78 @@ void main() {
     float s = 0.0;
     float acc = 0.0;
 
-    for (int base = 0; base <= pos; base += 16) {
-        int key = base + keySlot;
-        float partial = 0.0;
-        if (key <= pos) {
-            int rowBase = (segBase + key) * pc.p.ld + kOff;
-            for (int j = 0; j < 16; j++) {
-                int i = lane + j * 8;
-                partial += qv[i] * a[rowBase + i];
+    // Two-pass softmax matching the CPU's softmaxInplaceInv: find the global max
+    // first, then accumulate exp(sc - m) directly. Online rescaling multiplies
+    // corr = fast_exp(m - mNew) chains; Schraudolph fast_exp is not multiplicative
+    // (s_exp(a)*s_exp(b) != s_exp(a+b)), so corr chains inject percent-level weight
+    // perturbations that compound over 28 layers and int8 requantisation as
+    // context length grows.
+    if (pos < 1024) {
+        for (int base = 0; base <= pos; base += 16) {
+            int key = base + keySlot;
+            float partial = 0.0;
+            if (key <= pos) {
+                int rowBase = (segBase + key) * pc.p.ld + kOff;
+                for (int j = 0; j < 16; j++) {
+                    int i = lane + j * 8;
+                    partial += qv[i] * a[rowBase + i];
+                }
             }
-        }
-        part[tid] = partial;
-        barrier();
+            part[tid] = partial;
+            barrier();
 
-        if (lane == 0) {
-            float dot = 0.0;
-            for (int r2 = 0; r2 < 8; r2++) dot += part[partBase + r2];
-            scores[keySlot] = dot * pc.p.scale;
+            if (lane == 0) {
+                float dot = 0.0;
+                for (int r2 = 0; r2 < 8; r2++) dot += part[partBase + r2];
+                if (key <= pos) allScores[key] = dot * pc.p.scale;
+            }
+            barrier();
         }
-        barrier();
-
-        for (int j = 0; j < 16; j++) {
-            int t = base + j;
-            if (t > pos) continue;
-            float sc = scores[j];
-            float mNew = max(m, sc);
-            float e = fast_exp(sc - mNew);
-            float corr = fast_exp(m - mNew);
-            s = s * corr + e;
+        for (int k = 0; k <= pos; k++) m = max(m, allScores[k]);
+        for (int t = 0; t <= pos; t++) {
+            float e = fast_exp(allScores[t] - m);
+            s += e;
             int vRow = (segBase + t) * pc.p.ld + vOff;
-            acc = acc * corr + e * a[vRow + int(tid)];
-            m = mNew;
+            acc += e * a[vRow + int(tid)];
+        }
+    } else {
+        // Contexts past the shared-score cache recompute Q.K per pass.
+        for (int pass = 0; pass < 2; pass++) {
+            for (int base = 0; base <= pos; base += 16) {
+                int key = base + keySlot;
+                float partial = 0.0;
+                if (key <= pos) {
+                    int rowBase = (segBase + key) * pc.p.ld + kOff;
+                    for (int j = 0; j < 16; j++) {
+                        int i = lane + j * 8;
+                        partial += qv[i] * a[rowBase + i];
+                    }
+                }
+                part[tid] = partial;
+                barrier();
+
+                if (lane == 0) {
+                    float dot = 0.0;
+                    for (int r2 = 0; r2 < 8; r2++) dot += part[partBase + r2];
+                    scores[keySlot] = dot * pc.p.scale;
+                }
+                barrier();
+
+                if (pass == 0) {
+                    for (int j = 0; j < 16; j++) {
+                        if (base + j <= pos) m = max(m, scores[j]);
+                    }
+                } else {
+                    for (int j = 0; j < 16; j++) {
+                        int t = base + j;
+                        if (t > pos) continue;
+                        float e = fast_exp(scores[j] - m);
+                        s += e;
+                        int vRow = (segBase + t) * pc.p.ld + vOff;
+                        acc += e * a[vRow + int(tid)];
+                    }
+                }
+            }
         }
     }
 

@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ type vkRowBucket struct {
 	segLen  int     // attention context length measured (= sequence tokens)
 	ratio   float64 // cpuDuration / gpuDuration (>= minRatio means GPU at least half CPU speed)
 	minCos  float64 // cosine against CPU at measurement time
+	gpuMs   float64 // measured GPU wall time per sequence in ms (0 = unmeasured, ratio-only)
 }
 
 // vkCosFloorForSeqLen matches the per-sequence accuracy tiers in
@@ -58,6 +60,7 @@ func buildVKSpeedProfile(minRatio float64, points []vkRowBucket) *vkSpeedProfile
 			b.ratio = min(b.ratio, sorted[i].ratio)
 			b.minCos = min(b.minCos, sorted[i].minCos)
 			b.segLen = max(b.segLen, sorted[i].segLen)
+			b.gpuMs = max(b.gpuMs, sorted[i].gpuMs)
 			continue
 		}
 		sorted[i].maxRows = 0
@@ -85,23 +88,51 @@ func (p *vkSpeedProfile) bucketForRows(rows int) *vkRowBucket {
 	return &p.buckets[len(p.buckets)-1]
 }
 
+// qwen3VKAbsMaxGPUMs is the per-sequence absolute GPU latency budget (ms) for
+// a bucket: a GPU within this budget is fast enough to offload work away from
+// the CPU even when a very fast CPU keeps cpuTime/gpuTime below minRatio.
+// MACLAW_QWEN3_VULKAN_ABS_MAX_MS overrides it with a flat ms ceiling (>0);
+// =0 disables the absolute-speed fallback so only ratio >= minRatio adopts.
+func qwen3VKAbsMaxGPUMs(segLen int) float64 {
+	if v := strings.TrimSpace(os.Getenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f >= 0 {
+			return f
+		}
+	}
+	return 80.0 + 0.8*float64(max(1, segLen))
+}
+
+// bucketSpeedOK reports whether bucket b clears the speed side of the gate:
+// relative speed vs CPU OR absolute GPU speed, never a failed-point sentinel.
+func (p *vkSpeedProfile) bucketSpeedOK(b *vkRowBucket) bool {
+	if b.ratio < 0 {
+		return false
+	}
+	if b.ratio >= p.minRatio {
+		return true
+	}
+	budget := qwen3VKAbsMaxGPUMs(b.segLen)
+	return budget > 0 && b.gpuMs > 0 && b.gpuMs <= budget
+}
+
 // seqOK reports whether a sequence of n tokens lands in a bucket that meets
-// both the speed floor (ratio >= minRatio) and the cosine floor for its context
-// length.
+// the speed floor (relative ratio or absolute GPU ms budget) and the cosine
+// floor for its context length.
 func (p *vkSpeedProfile) seqOK(n int) bool {
 	b := p.bucketForRows(n)
 	if b == nil {
 		return false
 	}
-	return b.minCos >= vkCosFloorForSeqLen(max(b.segLen, n)) && b.ratio >= p.minRatio
+	return b.minCos >= vkCosFloorForSeqLen(max(b.segLen, n)) && p.bucketSpeedOK(b)
 }
 
 func (p *vkSpeedProfile) anyPassingBucket() bool {
 	if p == nil {
 		return false
 	}
-	for _, b := range p.buckets {
-		if b.minCos >= vkCosFloorForSeqLen(b.segLen) && b.ratio >= p.minRatio {
+	for i := range p.buckets {
+		b := &p.buckets[i]
+		if b.minCos >= vkCosFloorForSeqLen(b.segLen) && p.bucketSpeedOK(b) {
 			return true
 		}
 	}
@@ -116,6 +147,8 @@ func (p *vkSpeedProfile) describe() string {
 	for _, b := range p.buckets {
 		if b.ratio < 0 {
 			parts = append(parts, fmt.Sprintf("%d rows(seg %d) CPU fallback", b.rows, b.segLen))
+		} else if b.gpuMs > 0 {
+			parts = append(parts, fmt.Sprintf("%d rows(seg %d) %.2fx/%.1fms/cos %.5f", b.rows, b.segLen, b.ratio, b.gpuMs, b.minCos))
 		} else {
 			parts = append(parts, fmt.Sprintf("%d rows(seg %d) %.2fx/cos %.5f", b.rows, b.segLen, b.ratio, b.minCos))
 		}
@@ -132,8 +165,8 @@ var qwen3VKTierCPURouteOn = os.Getenv("MACLAW_QWEN3_TIER_CPU_ROUTE") == "1"
 // vkSeqOnGPU is the runtime per-sequence GPU routing policy. Default: true for
 // every sequence once Vulkan is active (callers separately enforce the numeric
 // token cap qwen3VKMaxSeqTokens and runtime-failure CPU fallback). When
-// qwen3VKTierCPURouteOn is enabled it consults the measured bucket speed +
-// cosine floors instead.
+// qwen3VKTierCPURouteOn is enabled it consults the measured bucket speed
+// (relative ratio or absolute GPU ms budget) + cosine floors instead.
 func (q *Qwen3Embedder) vkSeqOnGPU(n int) bool {
 	if q == nil {
 		return false
@@ -149,14 +182,15 @@ func (q *Qwen3Embedder) vkSeqOnGPU(n int) bool {
 }
 
 // measureVKRowPoint measures best-of-2 packed GPU forward vs production CPU
-// EmbedBatch on the same texts, using the same cosine recipe as vkProbe.
-func (q *Qwen3Embedder) measureVKRowPoint(g *qwen3VKGPU, texts []string) (rows int, ratio, minCos float64, worst int, err error) {
+// EmbedBatch on the same texts, using the same cosine recipe as vkProbe. Returns
+// ratio and per-sequence GPU wall time in ms (gpuMs).
+func (q *Qwen3Embedder) measureVKRowPoint(g *qwen3VKGPU, texts []string) (rows int, ratio, gpuMs, minCos float64, worst int, err error) {
 	const runs = 2
 	seqs := make([][]int, len(texts))
 	for i, t := range texts {
 		seqs[i] = q.Tokenize(t)
 		if len(seqs[i]) == 0 || len(seqs[i]) > qwen3VKMaxSeqTokens {
-			return 0, 0, 0, 0, fmt.Errorf("probe text %d token length %d out of range (cap %d)", i, len(seqs[i]), qwen3VKMaxSeqTokens)
+			return 0, 0, 0, 0, 0, fmt.Errorf("probe text %d token length %d out of range (cap %d)", i, len(seqs[i]), qwen3VKMaxSeqTokens)
 		}
 		rows += len(seqs[i])
 	}
@@ -169,7 +203,7 @@ func (q *Qwen3Embedder) measureVKRowPoint(g *qwen3VKGPU, texts []string) (rows i
 	for i := 0; i < runs; i++ {
 		t0 := time.Now()
 		if herr := g.forward(q, seqs, hid); herr != nil {
-			return rows, 0, 0, 0, herr
+			return rows, 0, 0, 0, 0, herr
 		}
 		if d := time.Since(t0); gpuDur == 0 || d < gpuDur {
 			gpuDur = d
@@ -180,14 +214,14 @@ func (q *Qwen3Embedder) measureVKRowPoint(g *qwen3VKGPU, texts []string) (rows i
 			cpuDur = d
 		}
 		if cerr != nil {
-			return 0, 0, 0, 0, cerr
+			return rows, 0, 0, 0, 0, cerr
 		}
 		if i == 0 {
 			cpuVecs = vecs
 		}
 	}
 	if gpuDur <= 0 || len(cpuVecs) != len(hid) {
-		return 0, 0, 0, 0, fmt.Errorf("probe produced no measurement")
+		return 0, 0, 0, 0, 0, fmt.Errorf("probe produced no measurement")
 	}
 	if qwen3VKProbeHook != nil {
 		for k := range hid {
@@ -201,7 +235,7 @@ func (q *Qwen3Embedder) measureVKRowPoint(g *qwen3VKGPU, texts []string) (rows i
 	minCos, worst = 1, 0
 	for i := range hid {
 		if !allFinite(hid[i]) {
-			return rows, 0, 0, i, fmt.Errorf("non-finite GPU output for probe text %d", i)
+			return rows, 0, 0, 0, i, fmt.Errorf("non-finite GPU output for probe text %d", i)
 		}
 		n := make([]float32, q.hp.Dim)
 		tensor.RMSNorm(n, hid[i], q.outputNorm, q.hp.RMSNormEps)
@@ -210,7 +244,8 @@ func (q *Qwen3Embedder) measureVKRowPoint(g *qwen3VKGPU, texts []string) (rows i
 			minCos, worst = c, i
 		}
 	}
-	return rows, float64(cpuDur) / float64(gpuDur), minCos, worst, nil
+	gpuPerSeqMs := float64(gpuDur) / float64(time.Millisecond) / float64(len(seqs))
+	return rows, float64(cpuDur) / float64(gpuDur), gpuPerSeqMs, minCos, worst, nil
 }
 
 // vkBucketProbeTexts builds two segments of roughly perSeg tokens each with
@@ -242,10 +277,10 @@ func (q *Qwen3Embedder) vkBucketProbeTexts(perSeg, count int) []string {
 // vkProbeLengthPointFn measures one single-sequence point near targetTokens and
 // returns (measuredRows, ratio, minCos, err). It is a test seam so profile
 // assembly logic can be tested without a GPU or tokenizer.
-var vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, targetTokens int) (int, float64, float64, error) {
+var vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, targetTokens int) (int, float64, float64, float64, error) {
 	texts := q.vkBucketProbeTexts(targetTokens, 1) // one sequence
-	rows, r, mc, _, err := q.measureVKRowPoint(g, texts)
-	return rows, r, mc, err
+	rows, r, gm, mc, _, err := q.measureVKRowPoint(g, texts)
+	return rows, r, gm, mc, err
 }
 
 // buildVKSpeedProfile assembles the per-sequence length-bucket speed profile
@@ -253,18 +288,20 @@ var vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, targetTokens in
 // >= 1.5) get one bucket covering all lengths up to the hard caps at zero extra
 // probe cost. Weak or borderline GPUs are measured on single sequences near 16,
 // 64 and 160 tokens (deduplicated when clamped by a custom token cap). A bucket
-// is GPU-eligible iff its ratio >= minRatio (default 0.5 = GPU at least half of
-// CPU speed) and cosine meets the context-length floor. If an optional extra
+// passes the speed gate iff its ratio >= minRatio (default 0.5 = GPU at least
+// half of CPU speed) OR its measured per-sequence GPU ms fits the absolute
+// budget (qwen3VKAbsMaxGPUMs, so a very fast CPU cannot veto a usable GPU), and
+// its cosine meets the context-length floor. If an optional extra
 // point fails (e.g. transient forward timeout at 160 tokens), that length band
 // is pinned to CPU with a negative-ratio sentinel rather than discarding the
 // whole backend. Only a completely empty target set (tiny custom cap < 4)
 // falls back to the short-probe point; this helper returns nil error on those
 // handled degradations.
-func (q *Qwen3Embedder) buildVKSpeedProfile(g *qwen3VKGPU, shortRows, shortSegLen int, shortRatio, shortMinCos float64) (*vkSpeedProfile, float64, error) {
+func (q *Qwen3Embedder) buildVKSpeedProfile(g *qwen3VKGPU, shortRows, shortSegLen int, shortRatio, shortMinCos, shortGPUMs float64) (*vkSpeedProfile, float64, error) {
 	minRatio := qwen3VKMinSpeedRatio()
 	worstMinCos := shortMinCos
 	if shortRatio >= vkProfileFullSpeedBelow {
-		points := []vkRowBucket{{rows: max(1, shortRows), segLen: shortSegLen, ratio: shortRatio, minCos: shortMinCos}}
+		points := []vkRowBucket{{rows: max(1, shortRows), segLen: shortSegLen, ratio: shortRatio, minCos: shortMinCos, gpuMs: shortGPUMs}}
 		return buildVKSpeedProfile(minRatio, points), worstMinCos, nil
 	}
 
@@ -277,7 +314,7 @@ func (q *Qwen3Embedder) buildVKSpeedProfile(g *qwen3VKGPU, shortRows, shortSegLe
 			continue
 		}
 		seenN[n] = true
-		rows, r, mc, err := vkProbeLengthPointFn(q, g, n)
+		rows, r, gm, mc, err := vkProbeLengthPointFn(q, g, n)
 		bRows := rows
 		if bRows <= 0 {
 			bRows = n
@@ -290,10 +327,10 @@ func (q *Qwen3Embedder) buildVKSpeedProfile(g *qwen3VKGPU, shortRows, shortSegLe
 		if mc < worstMinCos {
 			worstMinCos = mc
 		}
-		points = append(points, vkRowBucket{rows: bRows, segLen: bRows, ratio: r, minCos: mc})
+		points = append(points, vkRowBucket{rows: bRows, segLen: bRows, ratio: r, minCos: mc, gpuMs: gm})
 	}
 	if len(points) == 0 {
-		points = append(points, vkRowBucket{rows: max(1, shortRows), segLen: shortSegLen, ratio: shortRatio, minCos: shortMinCos})
+		points = append(points, vkRowBucket{rows: max(1, shortRows), segLen: shortSegLen, ratio: shortRatio, minCos: shortMinCos, gpuMs: shortGPUMs})
 	}
 	return buildVKSpeedProfile(minRatio, points), worstMinCos, nil
 }

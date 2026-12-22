@@ -362,7 +362,7 @@ func TestVulkanLongTextFallsBackToCPU(t *testing.T) {
 	if g == nil {
 		t.Skipf("Vulkan backend not active: %s", q.GPUReason())
 	}
-	long := strings.Repeat("The quick brown fox jumps over the lazy dog. ", 40)
+	long := strings.Repeat("The quick brown fox jumps over the lazy dog. ", qwen3VKMaxSeqTokens/8+16)
 	if n := len(q.Tokenize(long)); n <= qwen3VKMaxSeqTokens {
 		t.Fatalf("test text is only %d tokens, cap is %d", n, qwen3VKMaxSeqTokens)
 	}
@@ -870,8 +870,15 @@ func TestVulkanInt8DotPathMatchesFloat(t *testing.T) {
 	}
 	g.dev.Info.Int8Dot = true
 
-	// Cover both the mixed default (5 = QKV+GU single) and all two-pass (0).
+	// Cover production default all two-pass (0) and opt-in single-pass mix (5).
+	// With two-pass softmax the GPU int8 and float paths agree to ~1.000000 for
+	// mask 0. Mask 5 drops the residual activation term on QKV/GU, which costs
+	// more precision on its own (~0.997 vs float at 96 tokens) — it is opt-in.
 	for _, mask := range []int{0, 5} {
+		cosFloor := 0.9995
+		if mask != 0 {
+			cosFloor = 0.995
+		}
 		qwen3VKSinglePassMask = mask
 		for ci, lens := range cases {
 			seqs := seqCases[ci]
@@ -901,8 +908,8 @@ func TestVulkanInt8DotPathMatchesFloat(t *testing.T) {
 				}
 				cos := dot(lastNorm(iOut[i]), lastNorm(floatRefs[ci][i]))
 				t.Logf("mask=%d lens=%v row=%d cos(int8,float)=%.7f", mask, lens, i, cos)
-				if cos < 0.9995 {
-					t.Fatalf("mask %d lens=%v row=%d: int8/float cos %.7f < 0.9995", mask, lens, i, cos)
+				if cos < cosFloor {
+					t.Fatalf("mask %d lens=%v row=%d: int8/float cos %.7f < %.4f", mask, lens, i, cos, cosFloor)
 				}
 				for j := range iOut[i] {
 					if again[i][j] != iOut[i][j] {
@@ -932,6 +939,10 @@ func TestVulkanInt8DotPathMatchesFloat(t *testing.T) {
 	}
 
 	for _, mask := range []int{0, 5} {
+		cosFloor := 0.9995
+		if mask != 0 {
+			cosFloor = 0.995
+		}
 		qwen3VKSinglePassMask = mask
 		for _, n := range []int{40, 96} {
 			ids := seq(n)
@@ -945,11 +956,11 @@ func TestVulkanInt8DotPathMatchesFloat(t *testing.T) {
 			if err := g.forwardPooled(q, ids, il, im); err != nil {
 				t.Fatal(err)
 			}
-			if c := dot(q.finishVector(fl), q.finishVector(il)); c < 0.9995 {
-				t.Fatalf("mask %d pooled last cos at %d tokens = %.7f", mask, n, c)
+			if c := dot(q.finishVector(fl), q.finishVector(il)); c < cosFloor {
+				t.Fatalf("mask %d pooled last cos at %d tokens = %.7f < %.4f", mask, n, c, cosFloor)
 			}
-			if c := dot(q.finishVector(fm), q.finishVector(im)); c < 0.9995 {
-				t.Fatalf("mask %d pooled mean cos at %d tokens = %.7f", mask, n, c)
+			if c := dot(q.finishVector(fm), q.finishVector(im)); c < cosFloor {
+				t.Fatalf("mask %d pooled mean cos at %d tokens = %.7f < %.4f", mask, n, c, cosFloor)
 			}
 		}
 	}
@@ -981,5 +992,124 @@ func TestVulkanInt8DotOptOut(t *testing.T) {
 	}
 	if g.dev.Info.Int8Dot {
 		t.Fatal("MACLAW_VK_INT8_DOT=0 did not disable integer dot product")
+	}
+}
+
+func TestVulkanTwoPassSoftmaxMatchesCPULongContext(t *testing.T) {
+	t.Setenv("MACLAW_EMBED_DEVICE", "vulkan")
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0.5")
+	ResetVulkanProbe()
+	t.Cleanup(ResetVulkanProbe)
+	q, err := NewQwen3Embedder(vkTestModel(t), 0)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	defer q.Close()
+	if q.vkGPU.Load() == nil {
+		t.Skipf("Vulkan backend not active: %s", q.GPUReason())
+	}
+	if qwen3VKMaxSeqTokens < 512 {
+		t.Skipf("custom token cap %d below 512 test points", qwen3VKMaxSeqTokens)
+	}
+	base := q.Tokenize(strings.Repeat("The server configuration check and query status report for node alpha. ", 120))
+	for _, n := range []int{64, 192, 384, 512} {
+		ids := append([]int(nil), base[:n]...)
+		vecs, ok := q.embedGPU([][]int{ids})
+		if !ok {
+			t.Fatalf("n=%d did not route to GPU under default cap %d", n, qwen3VKMaxSeqTokens)
+		}
+		s := q.getScratch(n + 8)
+		h, err := q.forwardPool(ids, nil, nil, s, EmbedThreads(), nil, nil)
+		q.putScratch(s)
+		if err != nil {
+			t.Fatalf("cpu forward n=%d: %v", n, err)
+		}
+		cos := cosineF32(vecs[0], q.finishVector(h))
+		t.Logf("n=%d GPU vs CPU cos=%.7f", n, cos)
+		if cos < 0.9995 {
+			t.Fatalf("n=%d: GPU/CPU cos %.7f < 0.9995 (long-context softmax divergence)", n, cos)
+		}
+	}
+}
+
+func TestVulkanRouteLimitDoesNotRetireBackend(t *testing.T) {
+	t.Setenv("MACLAW_EMBED_DEVICE", "vulkan")
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0.5")
+	ResetVulkanProbe()
+	t.Cleanup(ResetVulkanProbe)
+	q, err := NewQwen3Embedder(vkTestModel(t), 0)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	defer q.Close()
+	vg := q.vkGPU.Load()
+	if vg == nil {
+		t.Skipf("Vulkan backend not active: %s", q.GPUReason())
+	}
+
+	oldCap := qwen3VKMaxSeqTokens
+	t.Cleanup(func() { qwen3VKMaxSeqTokens = oldCap })
+	qwen3VKMaxSeqTokens = qwen3VKBatchRows()
+	tooLong := make([]int, qwen3VKBatchRows()+8)
+	outs := [][]float32{make([]float32, q.hp.Dim)}
+
+	if q.runVulkan("route-token-cap", vg, func() error { return vg.forward(q, [][]int{tooLong}, outs) }) {
+		t.Fatal("over-token-cap sequence ran on GPU")
+	}
+	if q.vkGPU.Load() != vg {
+		t.Fatal("token-cap refusal retired the healthy Vulkan backend")
+	}
+
+	qwen3VKMaxSeqTokens = qwen3VKBatchRows() + 64
+	if q.runVulkan("route-arena-rows", vg, func() error { return vg.forward(q, [][]int{tooLong}, outs) }) {
+		t.Fatal("arena-overflowing sequence ran on GPU")
+	}
+	if q.vkGPU.Load() != vg {
+		t.Fatal("arena overflow retired the healthy Vulkan backend")
+	}
+	if strings.Contains(q.GPUReason(), "runtime failure") {
+		t.Fatalf("route-limit refusal recorded as runtime failure: %s", q.GPUReason())
+	}
+
+	qwen3VKMaxSeqTokens = oldCap
+	if _, ok := q.embedGPU([][]int{q.Tokenize("hello")}); !ok {
+		t.Fatal("backend stopped serving normal GPU embeds after route-limit refusals")
+	}
+}
+
+func TestVulkanRoleEmbedSkipsUnusedCPUPrefixBuild(t *testing.T) {
+	t.Setenv("MACLAW_EMBED_DEVICE", "vulkan")
+	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0.5")
+	t.Setenv("MACLAW_QWEN3_PREFIX_CPU_ROUTE", "")
+	ResetVulkanProbe()
+	t.Cleanup(ResetVulkanProbe)
+	q, err := NewQwen3Embedder(vkTestModel(t), 0)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	defer q.Close()
+	if q.vkGPU.Load() == nil {
+		t.Skipf("Vulkan backend not active: %s", q.GPUReason())
+	}
+	st := q.embedLog.Load()
+	if st == nil {
+		t.Fatal("embed accel log state not started after initBackends")
+	}
+	cpuBefore := st.cpuSeqs.Load()
+	gpuBefore := st.gpuSeqs.Load()
+	pfxBefore := q.prefixCacheLen()
+
+	v, err := q.EmbedWithRole("帮我打开计算器", RoleClassification)
+	if err != nil || len(v) != q.dim {
+		t.Fatalf("EmbedWithRole failed: len=%d err=%v", len(v), err)
+	}
+	if got := st.cpuSeqs.Load() - cpuBefore; got != 0 {
+		t.Fatalf("GPU-first role query triggered %d CPU inference forwards (prefix cache build on CPU)", got)
+	}
+	if st.gpuSeqs.Load() <= gpuBefore {
+		t.Fatal("role query did not increment GPU sequence count")
+	}
+	if q.prefixCacheLen() != pfxBefore {
+		t.Fatal("role query built CPU-only prefix cache while Vulkan serves the query")
 	}
 }

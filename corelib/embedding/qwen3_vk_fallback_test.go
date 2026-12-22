@@ -460,6 +460,19 @@ func TestVKSeqOnGPURoutingModes(t *testing.T) {
 	}
 }
 
+func TestDefaultVKMaxSeqTokensTracksArena(t *testing.T) {
+	old := qwen3VKMaxRows
+	t.Cleanup(func() { qwen3VKMaxRows = old })
+	for _, tc := range []struct{ arena, want int }{
+		{32, 32}, {64, 64}, {512, 512}, {1024, 1024}, {2048, 1024},
+	} {
+		qwen3VKMaxRows = tc.arena
+		if got := defaultVKMaxSeqTokens(); got != tc.want {
+			t.Fatalf("defaultVKMaxSeqTokens with arena %d = %d, want %d", tc.arena, got, tc.want)
+		}
+	}
+}
+
 func TestQwen3DefaultRoutesAllWithinCapToGPU(t *testing.T) {
 	path := vkTestModel(t)
 	t.Setenv("MACLAW_EMBED_DEVICE", "vulkan")
@@ -509,7 +522,7 @@ func TestQwen3DefaultRoutesAllWithinCapToGPU(t *testing.T) {
 	}
 
 	// Beyond the numeric token cap: stays on CPU and never retires the GPU.
-	longText := strings.Repeat("The quick brown fox jumps over the lazy dog. ", 40)
+	longText := strings.Repeat("The quick brown fox jumps over the lazy dog. ", qwen3VKMaxSeqTokens/8+16)
 	longIDs := q.Tokenize(longText)
 	if len(longIDs) <= qwen3VKMaxSeqTokens {
 		t.Fatalf("long fixture %d tokens <= cap %d", len(longIDs), qwen3VKMaxSeqTokens)
@@ -730,19 +743,19 @@ func TestVKSpeedProfilePointFailurePinsBandToCPUInsteadOfRejectingGPU(t *testing
 	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0.5")
 	prev := vkProbeLengthPointFn
 	t.Cleanup(func() { vkProbeLengthPointFn = prev })
-	vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, target int) (int, float64, float64, error) {
+	vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, target int) (int, float64, float64, float64, error) {
 		switch target {
 		case 16:
-			return 16, 0.9, 0.9999, nil
+			return 16, 0.9, 24, 0.9999, nil
 		case 64:
-			return 64, 1.2, 0.9998, nil
+			return 64, 1.2, 40, 0.9998, nil
 		default: // 160 point: simulate transient forward timeout
-			return target, 0, 0, &vkTestErr{msg: "simulated submit timeout"}
+			return target, 0, 0, 0, &vkTestErr{msg: "simulated submit timeout"}
 		}
 	}
 
 	q := &Qwen3Embedder{}
-	prof, _, err := q.buildVKSpeedProfile(nil, 16, 16, 0.3, 0.9999)
+	prof, _, err := q.buildVKSpeedProfile(nil, 16, 16, 0.3, 0.9999, 20)
 	if err != nil || prof == nil {
 		t.Fatalf("handled extra-point failure must not error or drop profile: prof=%v err=%v", prof != nil, err)
 	}
@@ -765,7 +778,7 @@ func TestVKSpeedProfilePointFailurePinsBandToCPUInsteadOfRejectingGPU(t *testing
 	// Even with MIN_RATIO=0 the negative-ratio sentinel must never pass.
 	t.Setenv("MACLAW_QWEN3_VULKAN_MIN_RATIO", "0")
 	qZero := &Qwen3Embedder{}
-	profZero, _, err := qZero.buildVKSpeedProfile(nil, 16, 16, 0.3, 0.9999)
+	profZero, _, err := qZero.buildVKSpeedProfile(nil, 16, 16, 0.3, 0.9999, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,9 +792,9 @@ func TestVKSpeedProfileDedupesClampedTargetsAndHandlesTinyCap(t *testing.T) {
 	prev := vkProbeLengthPointFn
 	t.Cleanup(func() { vkProbeLengthPointFn = prev })
 	calls := []int{}
-	vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, target int) (int, float64, float64, error) {
+	vkProbeLengthPointFn = func(q *Qwen3Embedder, g *qwen3VKGPU, target int) (int, float64, float64, float64, error) {
 		calls = append(calls, target)
-		return target, 1.5, 0.9999, nil
+		return target, 1.5, 20, 0.9999, nil
 	}
 
 	oldSeq := qwen3VKMaxSeqTokens
@@ -789,7 +802,7 @@ func TestVKSpeedProfileDedupesClampedTargetsAndHandlesTinyCap(t *testing.T) {
 
 	// Cap 20 clamps targets to 16, 20, 20 -> deduped to exactly [16, 20].
 	qwen3VKMaxSeqTokens = 20
-	_, _, err := (&Qwen3Embedder{}).buildVKSpeedProfile(nil, 16, 16, 0.3, 0.9999)
+	_, _, err := (&Qwen3Embedder{}).buildVKSpeedProfile(nil, 16, 16, 0.3, 0.9999, 20)
 	if err != nil || len(calls) != 2 || calls[0] != 16 || calls[1] != 20 {
 		t.Fatalf("expected 2 deduped probes [16 20], got %v (err=%v)", calls, err)
 	}
@@ -797,12 +810,91 @@ func TestVKSpeedProfileDedupesClampedTargetsAndHandlesTinyCap(t *testing.T) {
 	// Tiny cap 2 skips every n>=4 target -> falls back to short probe point, 0 extra probes.
 	qwen3VKMaxSeqTokens = 2
 	calls = nil
-	prof, _, err := (&Qwen3Embedder{}).buildVKSpeedProfile(nil, 10, 8, 0.4, 0.9999)
+	prof, _, err := (&Qwen3Embedder{}).buildVKSpeedProfile(nil, 10, 8, 0.4, 0.9999, 20)
 	if err != nil || len(calls) != 0 {
 		t.Fatalf("tiny cap must not call extra points, calls=%v err=%v", calls, err)
 	}
 	if len(prof.buckets) != 1 || prof.buckets[0].ratio != 0.4 {
 		t.Fatalf("tiny cap must fall back to the short-probe point, got %+v", prof.buckets)
+	}
+}
+
+func TestBuildVKSpeedProfileMergesGPUMsConservatively(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS", "50")
+	prof := buildVKSpeedProfile(0.5, []vkRowBucket{
+		{rows: 64, segLen: 60, ratio: 0.9, minCos: 0.9999, gpuMs: 30},
+		{rows: 64, segLen: 64, ratio: 0.4, minCos: 0.999, gpuMs: 95},
+	})
+	if len(prof.buckets) != 1 {
+		t.Fatalf("equal row counts must collapse to one bucket, got %+v", prof.buckets)
+	}
+	b := prof.buckets[0]
+	if b.ratio != 0.4 || b.segLen != 64 || b.gpuMs != 95 {
+		t.Fatalf("merged bucket must keep worst-case fields (ratio 0.4, segLen 64, gpuMs 95): %+v", b)
+	}
+	if prof.anyPassingBucket() || prof.seqOK(64) {
+		t.Fatal("merged bucket must not pass abs budget via the faster sub-point's stale gpuMs")
+	}
+}
+
+func TestVKSpeedProfileAbsoluteBudgetSurvivesStrongCPU(t *testing.T) {
+	strongCPUPoints := []vkRowBucket{
+		{rows: 16, segLen: 16, ratio: 0.25, minCos: 0.9999, gpuMs: 24},
+		{rows: 64, segLen: 64, ratio: 0.30, minCos: 0.9999, gpuMs: 40},
+		{rows: 160, segLen: 160, ratio: 0.35, minCos: 0.9999, gpuMs: 95},
+	}
+	t.Setenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS", "")
+	prof := buildVKSpeedProfile(0.5, strongCPUPoints)
+	if !prof.anyPassingBucket() {
+		t.Fatal("strong CPU must not veto a GPU within the absolute latency budget")
+	}
+	for _, n := range []int{16, 64, 160} {
+		if !prof.seqOK(n) {
+			t.Fatalf("bucket at n=%d must pass via absolute GPU budget", n)
+		}
+	}
+
+	slowPoints := []vkRowBucket{
+		{rows: 16, segLen: 16, ratio: 0.05, minCos: 0.9999, gpuMs: 500},
+		{rows: 64, segLen: 64, ratio: 0.04, minCos: 0.9999, gpuMs: 600},
+		{rows: 160, segLen: 160, ratio: 0.03, minCos: 0.9999, gpuMs: 900},
+	}
+	slow := buildVKSpeedProfile(0.5, slowPoints)
+	if slow.anyPassingBucket() || slow.seqOK(64) {
+		t.Fatal("slow GPU outside both relative and absolute budgets must be refused")
+	}
+
+	t.Setenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS", "50")
+	flat := buildVKSpeedProfile(0.5, strongCPUPoints)
+	if !flat.seqOK(16) || !flat.seqOK(64) || flat.seqOK(160) {
+		t.Fatal("flat 50ms budget must pass 16/64 and reject 95ms band")
+	}
+	if !strings.Contains(flat.describe(), "ms/cos") {
+		t.Fatalf("describe() must include GPU ms: %s", flat.describe())
+	}
+
+	t.Setenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS", "0")
+	pureRatio := buildVKSpeedProfile(0.5, strongCPUPoints)
+	if pureRatio.anyPassingBucket() || pureRatio.seqOK(16) {
+		t.Fatal("ABS_MAX_MS=0 must disable absolute-floor adoption")
+	}
+	relOnly := buildVKSpeedProfile(0.5, []vkRowBucket{{rows: 64, segLen: 64, ratio: 0.8, minCos: 0.9999, gpuMs: 400}})
+	if !relOnly.anyPassingBucket() || !relOnly.seqOK(64) {
+		t.Fatal("ratio >= minRatio must still pass with absolute floor disabled")
+	}
+
+	sentinel := buildVKSpeedProfile(0.5, []vkRowBucket{{rows: 160, segLen: 160, ratio: -1, minCos: 0, gpuMs: 10}})
+	if sentinel.anyPassingBucket() || sentinel.seqOK(160) {
+		t.Fatal("negative-ratio sentinel must never pass")
+	}
+
+	t.Setenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS", "")
+	qk := &Qwen3Embedder{}
+	qk.hp.Dim = 1024
+	keyBefore := vulkanModelKey(qk)
+	t.Setenv("MACLAW_QWEN3_VULKAN_ABS_MAX_MS", "50")
+	if vulkanModelKey(qk) == keyBefore {
+		t.Fatal("MACLAW_QWEN3_VULKAN_ABS_MAX_MS must change vulkanModelKey")
 	}
 }
 

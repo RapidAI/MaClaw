@@ -23,6 +23,7 @@ package embedding
 //   - MACLAW_EMBED_ACCEL_LOG_SEC=<seconds>: summary window (default 30; 0 = off).
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"strconv"
@@ -136,7 +137,7 @@ func (q *Qwen3Embedder) embedAccelLogLoop(st *embedAccelLogState) {
 }
 
 func (q *Qwen3Embedder) cpuWhyClass(n int) int {
-	if n > qwen3VKMaxSeqTokens {
+	if n > qwen3VKMaxSeqTokens || n > qwen3VKBatchRows() {
 		return cpuWhyCap
 	}
 	if q.vkGPU.Load() != nil {
@@ -241,7 +242,7 @@ func (q *Qwen3Embedder) logFirstEmbedAccel(st *embedAccelLogState, onGPU bool, l
 		log.Printf("[qwen3-embed] first inference on GPU backend=%s", label)
 		return
 	}
-	detail := q.embedAccelCPUDetail()
+	detail := q.embedAccelCPUDetail(whyClass)
 	log.Printf("[qwen3-embed] first inference on CPU-SIMD reason=%s detail=%q", cpuWhyName(whyClass), detail)
 }
 
@@ -284,15 +285,23 @@ func (q *Qwen3Embedder) flushEmbedAccelSummary(st *embedAccelLogState) {
 		whyDelta[cpuWhyFloor], whyDelta[cpuWhyCap], whyDelta[cpuWhyInactive], whyDelta[cpuWhyOther])
 }
 
-func (q *Qwen3Embedder) embedAccelCPUDetail() string {
+func (q *Qwen3Embedder) embedAccelCPUDetail(whyClass int) string {
+	switch whyClass {
+	case cpuWhyCap:
+		return fmt.Sprintf("sequence over GPU token/arena cap (token cap %d, arena %d rows)", qwen3VKMaxSeqTokens, qwen3VKBatchRows())
+	case cpuWhyOther:
+		if q.vkGPU.Load() != nil || q.gpu.Load() != nil || q.npu.Load() != nil {
+			return "host CPU route selected this sequence (e.g. prefix CPU route or opt-in per-item route)"
+		}
+	}
 	if r := q.GPUReason(); r != "" {
 		return r
 	}
 	if q.vkGPU.Load() != nil {
 		if prof := q.vkSpeedProf.Load(); prof != nil {
-			return "gate ratio below MIN_RATIO; measured: " + prof.describe()
+			return "bucket below GPU speed/cosine floor (tier route): " + prof.describe()
 		}
-		return "below measured GPU speed floor"
+		return "below measured GPU speed floor (tier route)"
 	}
 	return "GPU backend inactive"
 }

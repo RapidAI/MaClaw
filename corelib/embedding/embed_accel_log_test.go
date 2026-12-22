@@ -223,3 +223,52 @@ func TestEmbedAccelLogRealModelSkipsProbeLogsFirstInference(t *testing.T) {
 	}
 	t.Logf("first-inference log line: %s", strings.TrimSpace(got))
 }
+
+func TestEmbedAccelFirstCPUDetailMatchesReasonClass(t *testing.T) {
+	b := captureEmbedLogs(t)
+	t.Setenv(EmbedAccelLogEnv, "")
+	t.Setenv(EmbedAccelLogSecEnv, "0")
+
+	q := &Qwen3Embedder{}
+	q.vkGPU.Store(&qwen3VKGPU{}) // non-nil: GPU backend present
+	defer q.stopEmbedAccelLog()
+	q.embedLog.Store(newEmbedAccelLogState())
+
+	q.noteEmbedAccelCPUSingle(qwen3VKMaxSeqTokens + 10)
+	got := b.String()
+	if !strings.Contains(got, "reason=over-token-cap") || !strings.Contains(got, "over GPU token/arena cap") {
+		t.Fatalf("over-cap CPU log should name the cap: %q", got)
+	}
+	if strings.Contains(got, "speed floor") || strings.Contains(got, "MIN_RATIO") {
+		t.Fatalf("over-cap CPU detail must not blame speed floor: %q", got)
+	}
+
+	// GPU active + default vkSeqOnGPU (true) -> CPU chosen for host-side reason (cpuWhyOther).
+	b.reset()
+	q.embedLog.Store(newEmbedAccelLogState())
+	q.noteEmbedAccelCPUSingle(10)
+	got = b.String()
+	if !strings.Contains(got, "reason=cpu-route") || !strings.Contains(got, "host CPU route selected") {
+		t.Fatalf("host-routed CPU detail mismatch: %q", got)
+	}
+	if strings.Contains(got, "below measured GPU speed floor") {
+		t.Fatalf("host-routed CPU detail must not blame speed floor: %q", got)
+	}
+}
+
+func TestEmbedAccelFirstCPUDetailMetalActiveNotInactive(t *testing.T) {
+	b := captureEmbedLogs(t)
+	t.Setenv(EmbedAccelLogEnv, "")
+	t.Setenv(EmbedAccelLogSecEnv, "0")
+
+	q := &Qwen3Embedder{}
+	q.gpu.Store(&qwen3GPU{}) // Metal accelerator active, Vulkan nil -> cpuWhyOther
+	defer q.stopEmbedAccelLog()
+	q.embedLog.Store(newEmbedAccelLogState())
+
+	q.noteEmbedAccelCPUSingle(10)
+	got := b.String()
+	if !strings.Contains(got, "reason=cpu-route") || strings.Contains(got, "GPU backend inactive") {
+		t.Fatalf("Metal-active CPU route detail should not claim accelerator inactive: %q", got)
+	}
+}

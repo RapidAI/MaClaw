@@ -271,18 +271,27 @@ rather than four:
    (`vulkan_speed_profile.go`, `vkSpeedProfile`; targets deduplicated when
    clamped by a custom token cap, with the short point as fallback for tiny caps
    `< 4`) and sorts them into token-length buckets (boundaries at midpoints
-   between measured lengths). A bucket is GPU-eligible iff `cpuTime / gpuTime >=
-   0.5` (GPU speed at least half of CPU) **and** its cosine clears the
-   context-length floor (`0.999` for ≤32 tokens, `0.998` for ≤64, `0.99` above —
-   the same tiers as `TestVulkanAttentionMultiTileBoundaries`, since fast-exp
-   attention drift grows with context length). If an optional extra point
+   between measured lengths). A bucket passes the speed gate iff `cpuTime /
+   gpuTime >= 0.5` (GPU speed at least half of CPU) **or** its measured
+   per-sequence GPU wall time fits an absolute budget (`qwen3VKAbsMaxGPUMs`,
+   default `80 + 0.8 * segLen` ms per sequence; `MACLAW_QWEN3_VULKAN_ABS_MAX_MS`
+   overrides with a flat ms ceiling, `0` disables the absolute fallback).
+   The absolute path exists because on a machine with a very fast CPU the ratio
+   `cpuTime / gpuTime` can stay below `0.5` on every bucket even when the GPU is
+   itself fast enough to offload work and free the CPU — CPU cores run
+   embeddings in parallel during `EmbedBatch`, while a GPU forward offloads them
+   asynchronously. Either way its cosine must clear the context-length floor
+   (`0.999` for ≤32 tokens, `0.998` for ≤64, `0.99` above — measured `1.00000`
+   with the two-pass softmax kernel). If an optional extra point
    fails (e.g. transient forward timeout at 160 tokens), only that length band
    is pinned to CPU with a negative-ratio sentinel (never passes even at
    `MIN_RATIO=0`) and logged — the rest of the Vulkan profile still serves.
    Strong GPUs with short ratio `>= 1.5` keep one bucket for all lengths at zero
    extra probe cost. Vulkan is adopted as soon as **at least one bucket** passes
    both gates; if none does, the device is released and the refusal reason
-   lists every bucket's ratio and cosine.
+   lists every bucket's ratio, GPU ms and cosine. Both speed gates (and the
+   `MACLAW_QWEN3_VULKAN_ABS_MAX_MS` override) are part of `vulkanModelKey`, so
+   cached verdicts never mix different thresholds.
 
 Runtime routing by sequence length (`vkSeqOnGPU` in `embedGPU`, `pooledGPU` and
 `embedBatchGPU`): **once Vulkan is adopted at startup, every sequence within the
@@ -290,21 +299,28 @@ token cap runs on GPU by default** — including very short prompts whose raw GP
 wall latency is higher than CPU, because the goal is keeping the CPU free for
 other applications rather than minimising single-short-query latency. Set
 `MACLAW_QWEN3_TIER_CPU_ROUTE=1` to opt back into per-bucket routing by each
-sequence's **own token count** (never its batch neighbours): only buckets meeting
-the 0.5x speed and cosine floors run on GPU, and below-floor sequences run on a
-bounded CPU worker pool that overlaps the GPU chunks. The 192-token per-sequence
-hard cap (`MACLAW_QWEN3_VULKAN_MAX_TOKENS`) and 512-row arena cap still apply in
-both modes — above 192 tokens the Vulkan fast-exp attention numerics drop off a
-cliff (measured cos vs CPU on Radeon 780M: 0.9885 at 192, 0.9836 at 256, 0.932 at
-384) — and routing fallback never retires the healthy backend (only real forward
-errors/panics do).
+sequence's **own token count** (never its batch neighbours): only buckets passing
+the speed gate (relative 0.5x or absolute GPU ms budget) and cosine floor run on
+GPU, and below-floor sequences run on a bounded CPU worker pool that overlaps
+the GPU chunks. The per-sequence token cap (`MACLAW_QWEN3_VULKAN_MAX_TOKENS`,
+default `min(arenaRows, 1024)`) and arena row cap still apply in both modes. Attention uses two-pass global-max softmax
+(`attention.comp`) rather than online rescaling: Schraudolph `fast_exp` is not
+multiplicative, so online `corr = fast_exp(m - mNew)` chains broke
+`exp(a)*exp(b) == exp(a+b)` and drove long-context drift (old online shader cos on
+Radeon 780M: 0.9990 at 64, 0.9976 at 128, 0.9878 at 192, 0.933 at 384). Two-pass
+softmax computes `fast_exp(sc - globalMax)` once per key on both CPU and GPU, so
+those errors cancel identically: measured cos is **1.0000000 from 32 through 512
+tokens**, with GPU still 1.15x-1.63x faster than CPU. Over-cap sequences simply
+run on CPU and never retire the healthy backend (`errVKRouteLimit` in `runVulkan`
+skips retirement for length/arena refusals; only real forward errors/panics retire
+it).
 
 On a Ryzen 7 8745HS + Radeon 780M measured with this profile (default 0.5
 threshold), a typical cold probe yielded roughly: `~17 tokens: 0.36x CPU`,
 `~75 tokens: 0.96x`, `~165 tokens: 1.13x`. The startup **adoption gate** still
-uses those bucket measurements (at least one bucket must pass 0.5x + cosine), so
-weak GPUs that are slow everywhere are refused rather than adopted and then
-overloaded. The measured profile is stored in the cached `vulkanVerdict`
+uses those bucket measurements (at least one bucket must pass relative 0.5x or
+its absolute GPU ms budget, plus cosine), so weak GPUs that are slow in absolute
+terms everywhere are still refused rather than adopted and then overloaded. The measured profile is stored in the cached `vulkanVerdict`
 alongside the acceptance so reloads reuse both the verdict and the profile
 without probing.
 
@@ -372,8 +388,9 @@ the CPU-side guard.
 |---|---|
 | `MACLAW_QWEN3_VULKAN=0` | disable the Vulkan backend entirely |
 | `MACLAW_QWEN3_VULKAN_MIN_RATIO` | speed gate threshold (default `0.5`; `0` accepts any GPU that passed the numeric check) |
+| `MACLAW_QWEN3_VULKAN_ABS_MAX_MS` | absolute per-sequence GPU ms budget for startup adoption when CPU is too strong for the ratio gate (default formula `80 + 0.8 * segLen` ms; `>0` = flat ms ceiling; `0` = disable absolute fallback and require ratio only) |
 | `MACLAW_QWEN3_VULKAN_MAX_ROWS` | activation arena / batch row cap (default `512`, min `32`) |
-| `MACLAW_QWEN3_VULKAN_MAX_TOKENS` | longest single sequence kept on the GPU (default `192`) |
+| `MACLAW_QWEN3_VULKAN_MAX_TOKENS` | longest single sequence kept on the GPU (default = `min(MACLAW_QWEN3_VULKAN_MAX_ROWS, 1024)` = `512` for the default `512`-row arena; sequences above either cap run on CPU without retiring Vulkan) |
 | `MACLAW_QWEN3_PREFIX_CPU_ROUTE=1` | opt into the latency-first cached-prefix CPU route for short role queries (default off: GPU-first to keep CPU free) |
 | `MACLAW_VK_INT8_DOT=0` | do not enable `VK_KHR_shader_integer_dot_product` (use float matmul) |
 | `MACLAW_VK_SINGLE_PASS` | opt-in single-sequence single-pass bitmask (QKV=1, Wo=2, GU=4, down=8; default `0` = all two-pass so single and packed vectors are bit-identical; e.g. `5` for single sequences >=20 rows; packed batches ignore it) |
@@ -454,12 +471,15 @@ destroy-before-free ordering in place. A forward that would need more rows is
 rejected and the CPU path serves it, which is why batch packing is capped at
 the same row count.
 
-Single sequences above `MACLAW_QWEN3_VULKAN_MAX_TOKENS` (default 192) run on
-the CPU. The cap is unchanged: besides avoiding long-sequence latency losses,
-it bounds the drift of the fast-exp online-softmax approximation (on the
-reference machine the measured GPU/CPU cosine was ~0.9989 at 64 tokens,
-~0.9963 at 128 and ~0.9915 at 192 — pre-existing behaviour, not from the new
-attention kernel).
+Single sequences above `MACLAW_QWEN3_VULKAN_MAX_TOKENS` (default
+`min(MACLAW_QWEN3_VULKAN_MAX_ROWS, 1024)` — 512 with the default arena — or the
+arena row cap itself if smaller) run on the CPU. With the
+two-pass global-max softmax kernel, measured GPU/CPU cosine on the reference
+machine is 1.0000000 at 64, 192, 384 and 512 tokens (the earlier 192 cap existed
+to bound online-softmax `corr` rescaling drift, which two-pass softmax removed).
+Raising `MACLAW_QWEN3_VULKAN_MAX_TOKENS` past the arena row count without also
+raising `MACLAW_QWEN3_VULKAN_MAX_ROWS` cannot run those longer sequences on GPU:
+the arena bound routes them back to CPU cleanly.
 
 The Vulkan attention kernel now computes each Q·K dot once per 16-key tile
 instead of once per output thread (which repeated the whole 128-d dot 128

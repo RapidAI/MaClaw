@@ -63,3 +63,81 @@ func disableGPU(t *testing.T, e *Qwen3Embedder) {
 		t.Cleanup(func() { e.gpu.Store(saved) })
 	}
 }
+
+func TestMakeHiddenRowsDisjointSlices(t *testing.T) {
+	hid := makeHiddenRows(4, 16)
+	if len(hid) != 4 {
+		t.Fatalf("len = %d", len(hid))
+	}
+	for i := range hid {
+		for j := range hid[i] {
+			hid[i][j] = float32(i*100 + j)
+		}
+	}
+	for i := range hid {
+		for j := range hid[i] {
+			if want := float32(i*100 + j); hid[i][j] != want {
+				t.Fatalf("rows alias: hid[%d][%d] = %v, want %v", i, j, hid[i][j], want)
+			}
+		}
+	}
+	hid[0] = append(hid[0], 999) // exceeding len must not write into hid[1]
+	if hid[1][0] != 100 {
+		t.Fatalf("row capacity not capped: append to row 0 overwrote row 1 (%v)", hid[1][0])
+	}
+}
+
+func TestPoolVectorsReusesScratchAndKeepsVectorsIndependent(t *testing.T) {
+	const dim, hidDim = 64, 128
+	q := &Qwen3Embedder{dim: dim, hp: Qwen3HParams{Dim: hidDim, RMSNormEps: 1e-5}, outputNorm: make([]float32, hidDim)}
+	for i := range q.outputNorm {
+		q.outputNorm[i] = 1
+	}
+	hid := makeHiddenRows(8, hidDim)
+	for i := range hid {
+		for j := range hid[i] {
+			hid[i][j] = float32(j%7+1) * 0.25
+		}
+	}
+	out := q.poolVectors(hid)
+	for i := range out {
+		for j := range out[i] {
+			if out[i][j] != out[0][j] {
+				t.Fatalf("rows %d and 0 should produce identical vectors (all rows have identical input)", i)
+			}
+		}
+	}
+	out[0][0] = 12345
+	if out[1][0] == 12345 {
+		t.Fatal("returned vectors share backing storage")
+	}
+	// 1 vecs slice + 1 shared scratch + 8 per-vector outputs = 10 allocs
+	// (old code allocated a separate scratch per row -> 17 allocs).
+	if allocs := testing.AllocsPerRun(100, func() { _ = q.poolVectors(hid) }); allocs > 11 {
+		t.Fatalf("poolVectors allocated %.2f objects per 8-row call, want <= 11 (1 vecs + 1 scratch + 8 outputs)", allocs)
+	}
+}
+
+func TestPrefixCacheEnabledForBackendSkipsGPUBypass(t *testing.T) {
+	t.Setenv("MACLAW_QWEN3_PREFIX_CPU_ROUTE", "")
+	q := &Qwen3Embedder{}
+	if !q.prefixCacheEnabledForBackend() {
+		t.Fatal("CPU-only embedder should build CPU prefix cache")
+	}
+	q.vkGPU.Store(&qwen3VKGPU{})
+	if q.prefixCacheEnabledForBackend() {
+		t.Fatal("Vulkan-active embedder must skip CPU prefix build when CPU route is off")
+	}
+	t.Setenv("MACLAW_QWEN3_PREFIX_CPU_ROUTE", "1")
+	q.q8p = true
+	q.setGPUGate(GPUGate{Backend: BackendVulkan, Accepted: true, Ratio: 1.0})
+	if !q.prefixCacheEnabledForBackend() {
+		t.Fatal("opt-in prefix CPU route on Vulkan must still build CPU prefix cache")
+	}
+	t.Setenv("MACLAW_QWEN3_PREFIX_CPU_ROUTE", "")
+	q2 := &Qwen3Embedder{}
+	q2.gpu.Store(&qwen3GPU{})
+	if q2.prefixCacheEnabledForBackend() {
+		t.Fatal("Metal-active embedder must also skip CPU prefix build by default")
+	}
+}

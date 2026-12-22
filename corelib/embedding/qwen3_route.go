@@ -23,6 +23,19 @@ func qwen3PrefixCPURouteOn() bool {
 	return os.Getenv("MACLAW_QWEN3_PREFIX_CPU_ROUTE") == "1"
 }
 
+// prefixCacheEnabledForBackend reports whether building the CPU instruct-prefix
+// KV cache can benefit this embedder. The cache is CPU-only: when a GPU forward
+// will run the whole prompt it never reads these K/V rows, so building them on
+// CPU wastes CPU and misattributes the first CPU forward in execution logs as a
+// CPU inference. Only build on a CPU-only embedder or with the opt-in CPU route.
+func (q *Qwen3Embedder) prefixCacheEnabledForBackend() bool {
+	if q == nil {
+		return false
+	}
+	cpuOnly := q.vkGPU.Load() == nil && q.gpu.Load() == nil && q.npu.Load() == nil
+	return cpuOnly || q.prefixCPURouteBackendOK()
+}
+
 func (q *Qwen3Embedder) prefixCPURouteBackendOK() bool {
 	if q == nil || !qwen3PrefixCPURouteOn() || !q.q8p || q.vkGPU.Load() == nil {
 		return false

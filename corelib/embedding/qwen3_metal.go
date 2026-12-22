@@ -230,10 +230,7 @@ func (q *Qwen3Embedder) GPUMemoryBytes() (weights, acts int) {
 func (q *Qwen3Embedder) embedGPU(seqs [][]int) (vecs [][]float32, ok bool) {
 	var hid [][]float32
 	if ng := q.npu.Load(); ng != nil {
-		hid = make([][]float32, len(seqs))
-		for i := range hid {
-			hid[i] = make([]float32, q.hp.Dim)
-		}
+		hid = makeHiddenRows(len(seqs), q.hp.Dim)
 		if err := ng.forward(q, seqs, hid); err != nil {
 			if q.npu.CompareAndSwap(ng, nil) {
 				q.setNPUReason("runtime failure: " + err.Error())
@@ -245,18 +242,15 @@ func (q *Qwen3Embedder) embedGPU(seqs [][]int) (vecs [][]float32, ok bool) {
 		return q.poolVectors(hid), true
 	}
 	if vg := q.vkGPU.Load(); vg != nil {
-		// Only sequences above the numeric token cap (or opted-in tier CPU
+		// Only sequences above the token/arena cap (or opted-in tier CPU
 		// route, MACLAW_QWEN3_TIER_CPU_ROUTE=1) go back to CPU. Default is
-		// GPU for every length within the cap once Vulkan is active.
+		// GPU for every length within both caps once Vulkan is active.
 		for _, s := range seqs {
-			if len(s) > qwen3VKMaxSeqTokens || !q.vkSeqOnGPU(len(s)) {
+			if len(s) == 0 || len(s) > qwen3VKMaxSeqTokens || len(s) > qwen3VKBatchRows() || !q.vkSeqOnGPU(len(s)) {
 				return nil, false
 			}
 		}
-		hid = make([][]float32, len(seqs))
-		for i := range hid {
-			hid[i] = make([]float32, q.hp.Dim)
-		}
+		hid = makeHiddenRows(len(seqs), q.hp.Dim)
 		if !q.runVulkan("Vulkan forward", vg, func() error { return vg.forward(q, seqs, hid) }) {
 			return nil, false
 		}
@@ -267,10 +261,7 @@ func (q *Qwen3Embedder) embedGPU(seqs [][]int) (vecs [][]float32, ok bool) {
 	if g == nil {
 		return nil, false
 	}
-	hid = make([][]float32, len(seqs))
-	for i := range hid {
-		hid[i] = make([]float32, q.hp.Dim)
-	}
+	hid = makeHiddenRows(len(seqs), q.hp.Dim)
 	if err := g.forward(q, seqs, hid); err != nil {
 		if q.gpu.CompareAndSwap(g, nil) {
 			log.Printf("qwen3: Metal backend failed, falling back to CPU: %v", err)
@@ -281,12 +272,32 @@ func (q *Qwen3Embedder) embedGPU(seqs [][]int) (vecs [][]float32, ok bool) {
 	return q.poolVectors(hid), true
 }
 
+// makeHiddenRows allocates one flat slab for n hidden rows instead of n+1
+// separate allocations: default GPU-first routing runs embedGPU on every
+// short query, so allocation count on this path matters.
+func makeHiddenRows(n, dim int) [][]float32 {
+	hid := make([][]float32, n)
+	if n == 0 || dim <= 0 {
+		return hid
+	}
+	slab := make([]float32, n*dim)
+	for i := range hid {
+		hid[i] = slab[i*dim : (i+1)*dim : (i+1)*dim] // cap row capacity: append cannot spill into next row
+	}
+	return hid
+}
+
 // poolVectors applies the output RMSNorm, MRL truncation, and L2 normalisation
-// to the last hidden row of each sequence.
+// to the last hidden row of each sequence. The RMSNorm scratch slice is reused
+// across rows because RMSNorm overwrites all of it and finishVector copies into
+// a fresh slice per vector (returned vectors never alias one another).
 func (q *Qwen3Embedder) poolVectors(hid [][]float32) [][]float32 {
 	vecs := make([][]float32, len(hid))
+	if len(hid) == 0 {
+		return vecs
+	}
+	n := make([]float32, q.hp.Dim)
 	for i, h := range hid {
-		n := make([]float32, q.hp.Dim)
 		tensor.RMSNorm(n, h, q.outputNorm, q.hp.RMSNormEps)
 		vecs[i] = q.finishVector(n)
 	}
