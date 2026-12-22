@@ -148,6 +148,8 @@ func (a *App) SkydiveHearPartial(text string) error {
 	gen := skydiveRT.partialGen
 	skydiveRT.partialText = text
 	skydiveRT.partialHas = true
+	skydiveRT.voicePendingText = ""
+	skydiveRT.voicePendingHas = false
 	if skydiveRT.wakeRunning {
 		skydiveRT.pendingWake = true
 	}
@@ -268,7 +270,11 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 		skydiveSetReason(skydiveReasonSecurityWindow)
 		return
 	}
-	observed, image, visionW, visionH := skydiveObserveForWake(window)
+	observed, image, visionW, visionH, observeAt, handedOff := skydiveTakeHandoffObserve(epoch, window, skydiveSourcePartial)
+	if !handedOff {
+		observed, image, visionW, visionH = skydiveObserveForWake(window)
+		observeAt = skydiveNowFn()
+	}
 	if skydiveObserveRefused(observed) {
 		if strings.Contains(observed, "security window") {
 			skydiveSetReason(skydiveReasonSecurityWindow)
@@ -283,10 +289,10 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 	// UIA), newer partials may have arrived and bumped partialGen. Discarding
 	// the fresh observation livelocks whenever partials arrive faster than
 	// observe. Reuse the observation with the newest queued partial instead;
-	// if finish/cancel already cleared partialHas, exit cleanly so the newer
-	// decision runs immediately.
+	// if finish already cleared partialHas, hand the unused observation off
+	// so the sentence-final voice beat does not pay for a second observe.
 	skydiveRT.mu.Lock()
-	if !skydiveRT.armed || skydiveRT.epoch != epoch || skydiveRT.cancelSeq != cancelSeq || skydivePausedLocked(skydiveNowFn()) {
+	if !skydiveRT.armed || skydiveRT.epoch != epoch || skydiveRT.cancelSeq != cancelSeq || skydiveDecisionSuppressedLocked(skydiveNowFn()) {
 		skydiveRT.mu.Unlock()
 		return
 	}
@@ -305,6 +311,7 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 			skydiveRT.mu.Unlock()
 			skydiveDiagRecord(skydiveDiagEntry{Phase: "coalesce", Source: skydiveSourcePartial, Reason: "observe_reused"})
 		} else {
+			skydiveStashHandoffObserveLocked(epoch, window, observed, image, visionW, visionH, observeAt)
 			skydiveRT.mu.Unlock()
 			skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourcePartial, Reason: "preempted"})
 			return
@@ -329,6 +336,7 @@ func (a *App) skydivePartialOnce(text string, gen uint64, epoch uint64) {
 	}
 	calls, err := skydiveCallModel(beat, ctx, a, skydiveSourcePartial, skydivePartialPrompt(), skydiveUntrustedObserve(observed)+"\n"+text, image, visionW, visionH)
 	if err != nil {
+		skydiveStashHandoffOnSpeechCancel(epoch, cancelSeq, ctx, err, window, observed, image, visionW, visionH, observeAt)
 		if errors.Is(err, errSkydiveBackoff) {
 			skydiveSetReason(skydiveReasonBackoff)
 		}
@@ -449,17 +457,25 @@ func (a *App) SkydiveFinishUtterance(text string) error {
 		skydiveRT.voiceRunning = true
 		skydiveRT.voiceWorkerEpoch = epoch
 		skydiveRT.voicePartialGen = skydiveRT.partialGen
+		skydiveRT.voicePendingText = ""
+		skydiveRT.voicePendingHas = false
 	} else if !hadPending && text != "" && finalKey != "" && !skydivePartialTextIsNoise(finalKey) &&
 		finalKey != actedKey && voiceFn != nil && skydiveVoiceBeatEnabled() &&
 		!skydiveBackoffBlockedLocked(now) {
 		if skydiveRT.voiceRunning {
-			// A previous sentence's voice worker is still unwinding; let the
-			// diff loop replay one wake for this fresh utterance instead.
-			skydiveRT.pendingWake = true
+			// A previous sentence's voice worker is still unwinding (for
+			// example waiting behind a slow partial observe). Hand this
+			// finalized sentence straight to the voice slot instead of
+			// downgrading it to a diff wake (which cannot type or press keys).
+			skydiveRT.voicePendingText = text
+			skydiveRT.voicePendingHas = true
+			skydiveRT.voicePartialGen = skydiveRT.partialGen
 		} else {
 			skydiveRT.voiceRunning = true
 			skydiveRT.voiceWorkerEpoch = epoch
 			skydiveRT.voicePartialGen = skydiveRT.partialGen
+			skydiveRT.voicePendingText = ""
+			skydiveRT.voicePendingHas = false
 			voiceText = text
 			startVoice = true
 		}

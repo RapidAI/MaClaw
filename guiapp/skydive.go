@@ -60,7 +60,23 @@ const (
 	skydiveModelFailLimit      = 6
 	skydiveNoVoiceActionLimit  = 5
 	skydiveActingWindow        = 2 * time.Second
+	skydiveObserveHandoffTTL   = 2 * time.Second
 )
+
+// skydiveObserveHandoff holds one fresh, unused observation from a beat that
+// was preempted by newer speech (partial -> voice, voice -> partial, or
+// wake -> partial) before it could act. The preempting beat consumes it once
+// on the same arm epoch and foreground window instead of spending another
+// full screenshot + UIA + OCR cycle on the unchanged screen.
+type skydiveObserveHandoff struct {
+	epoch    uint64
+	window   string
+	observed string
+	image    string
+	visionW  int
+	visionH  int
+	at       time.Time
+}
 
 // skydiveStatusDimension is a fixed list of status reasons. Keeping the
 // taxonomy in one place keeps logs and tests aligned.
@@ -287,7 +303,10 @@ type skydiveRuntime struct {
 	voiceWorkerEpoch uint64
 	// voicePartialGen is the partial generation at sentence finish; a newer
 	// partial bumps partialGen and preempts this voice decision.
-	voicePartialGen uint64
+	voicePartialGen  uint64
+	voicePendingText string
+	voicePendingHas  bool
+	handoffObserve   *skydiveObserveHandoff
 
 	partialGen         uint64
 	partialText        string
@@ -716,6 +735,88 @@ func skydiveResetPartialsLocked() {
 	skydiveRT.partialCount = 0
 	skydiveRT.partialLastActed = ""
 	skydiveRT.partialLastSent = ""
+	skydiveRT.voicePendingText = ""
+	skydiveRT.voicePendingHas = false
+	skydiveRT.handoffObserve = nil
+}
+
+func skydiveStashHandoffObserveLocked(epoch uint64, window, observed, image string, visionW, visionH int, at time.Time) {
+	if !skydiveRT.armed || skydiveRT.epoch != epoch || strings.TrimSpace(observed) == "" {
+		return
+	}
+	if at.IsZero() {
+		at = skydiveNowFn()
+	}
+	skydiveRT.handoffObserve = &skydiveObserveHandoff{
+		epoch:    epoch,
+		window:   window,
+		observed: observed,
+		image:    image,
+		visionW:  visionW,
+		visionH:  visionH,
+		at:       at,
+	}
+}
+
+func skydiveStashHandoffOnSpeechCancel(epoch, cancelSeq uint64, ctx context.Context, err error, window, observed, image string, visionW, visionH int, observeAt time.Time) {
+	if !errors.Is(err, context.Canceled) && (ctx == nil || !errors.Is(ctx.Err(), context.Canceled)) {
+		return
+	}
+	skydiveRT.mu.Lock()
+	if skydiveRT.armed && skydiveRT.epoch == epoch && skydiveRT.cancelSeq == cancelSeq && !skydiveDecisionSuppressedLocked(skydiveNowFn()) {
+		skydiveStashHandoffObserveLocked(epoch, window, observed, image, visionW, visionH, observeAt)
+	}
+	skydiveRT.mu.Unlock()
+}
+
+func skydiveTakeHandoffObserve(epoch uint64, window, source string) (observed, image string, visionW, visionH int, at time.Time, ok bool) {
+	skydiveRT.mu.Lock()
+	h := skydiveRT.handoffObserve
+	skydiveRT.handoffObserve = nil
+	now := skydiveNowFn()
+	valid := h != nil && skydiveRT.armed && skydiveRT.epoch == epoch && h.epoch == epoch &&
+		h.window == window && strings.TrimSpace(h.observed) != "" &&
+		now.Sub(h.at) >= 0 && now.Sub(h.at) <= skydiveObserveHandoffTTL
+	skydiveRT.mu.Unlock()
+	if !valid {
+		return "", "", 0, 0, time.Time{}, false
+	}
+	skydiveDiagRecord(skydiveDiagEntry{Phase: "coalesce", Source: source, Reason: "observe_handoff"})
+	return h.observed, h.image, h.visionW, h.visionH, h.at, true
+}
+
+// skydiveReleaseVoiceSlot finishes the current voice worker's turn. If a
+// newer finalized utterance arrived while this worker was still unwinding
+// (for example blocked behind a slow partial observe), hand the voice slot
+// straight to that utterance instead of dropping it or downgrading it to a
+// diff wake (which cannot type or press keys).
+func skydiveReleaseVoiceSlot(a *App, epoch uint64) {
+	skydiveRT.mu.Lock()
+	if skydiveRT.voiceWorkerEpoch != epoch {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	now := skydiveNowFn()
+	voiceFn := skydiveRunVoiceBeat
+	if skydiveRT.armed && skydiveRT.epoch == epoch && skydiveRT.voicePendingHas &&
+		strings.TrimSpace(skydiveRT.voicePendingText) != "" &&
+		voiceFn != nil && skydiveVoiceBeatEnabled() &&
+		!skydiveDecisionSuppressedLocked(now) && !skydiveBackoffBlockedLocked(now) &&
+		!skydiveRT.partialHas && skydiveRT.partialGen == skydiveRT.voicePartialGen {
+		nextText := skydiveRT.voicePendingText
+		skydiveRT.voicePendingText = ""
+		skydiveRT.voicePendingHas = false
+		if a == nil {
+			a = skydiveRT.app
+		}
+		skydiveRT.mu.Unlock()
+		go voiceFn(a, epoch, nextText)
+		return
+	}
+	skydiveRT.voicePendingText = ""
+	skydiveRT.voicePendingHas = false
+	skydiveRT.voiceRunning = false
+	skydiveRT.mu.Unlock()
 }
 
 func skydiveResetPartials() {
@@ -1271,6 +1372,7 @@ func skydiveRememberDiff(ratio float64, rect skydiveRect) {
 	skydiveRT.mu.Lock()
 	skydiveRT.lastDiffRatio = ratio
 	skydiveRT.lastChangedRect = rect
+	skydiveRT.handoffObserve = nil
 	skydiveRT.mu.Unlock()
 }
 

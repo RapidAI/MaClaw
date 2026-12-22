@@ -197,11 +197,7 @@ func skydiveMatchLocalCommand(text, source string) (skydiveToolCall, bool) {
 // the call is already known: no model call, no question branch.
 func (a *App) skydiveRunLocalVoice(epoch uint64, text string, call skydiveToolCall) {
 	skydiveRunLocalDecision(a, epoch, text, call, skydiveSourceVoice, func() {
-		skydiveRT.mu.Lock()
-		if skydiveRT.voiceWorkerEpoch == epoch {
-			skydiveRT.voiceRunning = false
-		}
-		skydiveRT.mu.Unlock()
+		skydiveReleaseVoiceSlot(a, epoch)
 	})
 }
 

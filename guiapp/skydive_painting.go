@@ -147,6 +147,9 @@ func (a *App) SkydiveEnterPaintingMode() (map[string]any, error) {
 		return skydiveStatusSnapshot(), errors.New("skydive is off")
 	}
 	skydiveRT.painting = true
+	skydiveRT.voicePendingText = ""
+	skydiveRT.voicePendingHas = false
+	skydiveRT.handoffObserve = nil
 	st := skydiveBumpStatusLocked()
 	skydiveRT.mu.Unlock()
 	skydiveDiagRecord(skydiveDiagEntry{Phase: "paint", Reason: "entered"})

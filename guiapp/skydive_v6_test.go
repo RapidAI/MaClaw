@@ -3065,3 +3065,170 @@ func TestSkydivePartialCoalescesDuringObserve(t *testing.T) {
 		t.Fatalf("model did not receive newest coalesced partial; got=%q", text)
 	}
 }
+
+func TestSkydivePartialObserveHandoffToVoice(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveForegroundForTest(t, "Notepad")
+	skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
+	obsStarted := make(chan struct{})
+	obsRelease := make(chan struct{})
+	var obsCalls atomic.Int64
+	skydiveObserveForWake = func(string) (string, string, int, int) {
+		if obsCalls.Add(1) == 1 {
+			close(obsStarted)
+			<-obsRelease
+		}
+		return "seen-screen", "", 0, 0
+	}
+	var modelCalls atomic.Int64
+	var gotPrompt string
+	var promptMu sync.Mutex
+	skydiveAskModel = func(_ context.Context, _ *App, prompt, _ string, _ string, _ int, _ int) (skydiveToolCall, error) {
+		modelCalls.Add(1)
+		promptMu.Lock()
+		gotPrompt = prompt
+		promptMu.Unlock()
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	if err := app.SkydiveHearPartial("帮我打开"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-obsStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("observe did not start")
+	}
+	if err := app.SkydiveFinishUtterance("帮我打开设置"); err != nil {
+		t.Fatal(err)
+	}
+	close(obsRelease)
+	skydiveWaitFor(t, 3*time.Second, func() bool {
+		return modelCalls.Load() >= 1 && skydiveIdleForTest()
+	}, "voice beat did not run after partial observe handoff")
+	if got := obsCalls.Load(); got != 1 {
+		t.Fatalf("observe called %d times, want 1 (voice must reuse handed-off partial observe)", got)
+	}
+	if got := modelCalls.Load(); got != 1 {
+		t.Fatalf("model called %d times, want 1", got)
+	}
+	promptMu.Lock()
+	prompt := gotPrompt
+	promptMu.Unlock()
+	if !strings.Contains(prompt, "帮我打开设置") {
+		t.Fatalf("voice model prompt missing finalized utterance; got=%q", prompt)
+	}
+}
+
+func TestSkydiveCanceledPartialModelHandsOffObserveToVoice(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveForegroundForTest(t, "Notepad")
+	skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
+	var obsCalls atomic.Int64
+	skydiveObserveForWake = func(string) (string, string, int, int) {
+		obsCalls.Add(1)
+		return "seen-screen", "", 0, 0
+	}
+	partialModelStarted := make(chan struct{})
+	var modelCalls atomic.Int64
+	var voicePrompt string
+	var mu sync.Mutex
+	skydiveAskModel = func(ctx context.Context, _ *App, prompt, _ string, _ string, _ int, _ int) (skydiveToolCall, error) {
+		if modelCalls.Add(1) == 1 {
+			close(partialModelStarted)
+			<-ctx.Done()
+			return skydiveToolCall{}, ctx.Err()
+		}
+		mu.Lock()
+		voicePrompt = prompt
+		mu.Unlock()
+		return skydiveToolCall{Tool: "none"}, nil
+	}
+	if err := app.SkydiveHearPartial("打开记事本"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-partialModelStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("partial model call did not start")
+	}
+	if err := app.SkydiveFinishUtterance("打开记事本并输入你好"); err != nil {
+		t.Fatal(err)
+	}
+	skydiveWaitFor(t, 3*time.Second, func() bool {
+		return modelCalls.Load() >= 2 && skydiveIdleForTest()
+	}, "voice beat did not run after partial model cancel")
+	if got := obsCalls.Load(); got != 1 {
+		t.Fatalf("observe called %d times, want 1 (voice must reuse canceled partial observe)", got)
+	}
+	mu.Lock()
+	got := voicePrompt
+	mu.Unlock()
+	if !strings.Contains(got, "打开记事本并输入你好") {
+		t.Fatalf("voice model prompt missing finalized utterance; got=%q", got)
+	}
+}
+
+func TestSkydiveVoiceQueuedWhilePreviousVoiceUnwindsStaysVoice(t *testing.T) {
+	app := skydiveV6Arm(t)
+	skydiveForegroundForTest(t, "Notepad")
+	skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
+	obsStarted := make(chan struct{})
+	obsRelease := make(chan struct{})
+	var obsCalls atomic.Int64
+	skydiveObserveForWake = func(string) (string, string, int, int) {
+		if obsCalls.Add(1) == 1 {
+			close(obsStarted)
+			<-obsRelease
+		}
+		return "seen-screen", "", 0, 0
+	}
+	var gotPrompt string
+	var mu sync.Mutex
+	skydiveAskModel = func(_ context.Context, _ *App, prompt, _ string, _ string, _ int, _ int) (skydiveToolCall, error) {
+		mu.Lock()
+		gotPrompt = prompt
+		mu.Unlock()
+		return skydiveToolCall{Tool: "computer_type", Args: map[string]interface{}{"text": "hello"}}, nil
+	}
+	var dispatched []string
+	skydiveToolDispatch = func(call skydiveToolCall) string {
+		mu.Lock()
+		dispatched = append(dispatched, call.Tool)
+		mu.Unlock()
+		return "typed hello"
+	}
+	if err := app.SkydiveFinishUtterance("先打开搜索"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-obsStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first voice observe did not start")
+	}
+	// Second finalized utterance arrives while the first voice worker is still
+	// observing: it must stay a voice beat (allowed to type) instead of
+	// downgrading to pendingWake (which forbids computer_type).
+	if err := app.SkydiveFinishUtterance("输入 hello"); err != nil {
+		t.Fatal(err)
+	}
+	close(obsRelease)
+	skydiveWaitFor(t, 3*time.Second, func() bool {
+		mu.Lock()
+		n := len(dispatched)
+		mu.Unlock()
+		return n >= 1 && skydiveIdleForTest()
+	}, "second voice utterance did not dispatch")
+	if got := obsCalls.Load(); got != 1 {
+		t.Fatalf("observe called %d times, want 1 (coalesced in place)", got)
+	}
+	mu.Lock()
+	prompt := gotPrompt
+	tools := append([]string(nil), dispatched...)
+	mu.Unlock()
+	if !strings.Contains(prompt, "输入 hello") {
+		t.Fatalf("model did not receive second finalized utterance; got=%q", prompt)
+	}
+	if len(tools) != 1 || tools[0] != "computer_type" {
+		t.Fatalf("dispatched=%v, want [computer_type]", tools)
+	}
+}

@@ -913,6 +913,7 @@ func skydiveCommitLocked(beat *skydiveBeat, call skydiveToolCall, sig string) (o
 	// The committed action produced a newer frame for this actor. Bump the
 	// observation generation only here, after the commit succeeded.
 	skydiveRT.observeGen++
+	skydiveRT.handoffObserve = nil
 	skydiveRT.reason = ""
 	skydiveRT.mu.Unlock()
 	// The operator handed the machine back: a successful action clears
@@ -973,9 +974,9 @@ func skydiveCallModel(beat *skydiveBeat, parent context.Context, a *App, source,
 	modelReason := ""
 	if err != nil {
 		switch {
-		case errors.Is(err, context.Canceled):
+		case errors.Is(err, context.Canceled) || (parent != nil && errors.Is(parent.Err(), context.Canceled)):
 			modelReason = "canceled"
-		case errors.Is(err, context.DeadlineExceeded):
+		case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 			modelReason = "timeout"
 		case errors.Is(err, errSkydiveBackoff):
 			modelReason = skydiveReasonBackoff
@@ -983,10 +984,15 @@ func skydiveCallModel(beat *skydiveBeat, parent context.Context, a *App, source,
 			modelReason = "error"
 		}
 	}
+	toolName := ""
+	if err == nil && len(calls) > 0 {
+		toolName = calls[0].Tool
+	}
 	skydiveDiagRecord(skydiveDiagEntry{
 		Phase:         "model",
 		Source:        source,
 		Reason:        modelReason,
+		Tool:          toolName,
 		ModelMs:       elapsed.Milliseconds(),
 		ImageIncluded: image != "" && drop == "",
 		DropReason:    drop,
@@ -1108,7 +1114,11 @@ func skydiveDispatchTool(call skydiveToolCall) string {
 // skydiveRunVoiceBeat is the sentence-final voice decision entry. Tests
 // snapshot it in withSkydiveArmHooks and leave it nil unless they exercise
 // the voice source; production points it at skydiveRunVoiceBeatImpl.
-var skydiveRunVoiceBeat func(a *App, epoch uint64, text string) = skydiveRunVoiceBeatImpl
+var skydiveRunVoiceBeat func(a *App, epoch uint64, text string)
+
+func init() {
+	skydiveRunVoiceBeat = skydiveRunVoiceBeatImpl
+}
 
 // skydiveVoiceBeatEnabled honors the documented rollback switch:
 // MACLAW_SKYDIVE_VOICE=off turns the sentence-final voice decision off and
@@ -1180,13 +1190,7 @@ func skydiveBeginRound(a *App, key string) (string, func()) {
 }
 
 func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
-	defer func() {
-		skydiveRT.mu.Lock()
-		if skydiveRT.voiceWorkerEpoch == epoch {
-			skydiveRT.voiceRunning = false
-		}
-		skydiveRT.mu.Unlock()
-	}()
+	defer skydiveReleaseVoiceSlot(a, epoch)
 	if !skydiveRuntimeEpochValid(epoch) || skydiveYieldToAcceptance() || skydivePaused() {
 		return
 	}
@@ -1200,7 +1204,7 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		skydiveRT.mu.Unlock()
 		return
 	}
-	if skydiveRT.partialHas || skydiveRT.partialGen != skydiveRT.voicePartialGen {
+	if skydiveRT.partialHas || skydiveRT.voicePendingHas || skydiveRT.partialGen != skydiveRT.voicePartialGen {
 		skydiveRT.mu.Unlock()
 		return
 	}
@@ -1231,7 +1235,11 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 		skydiveSetReason(skydiveReasonSecurityWindow)
 		return
 	}
-	observed, image, visionW, visionH := skydiveObserveForWake(window)
+	observed, image, visionW, visionH, observeAt, handedOff := skydiveTakeHandoffObserve(epoch, window, skydiveSourceVoice)
+	if !handedOff {
+		observed, image, visionW, visionH = skydiveObserveForWake(window)
+		observeAt = skydiveNowFn()
+	}
 	if skydiveObserveRefused(observed) {
 		if strings.Contains(observed, "security window") {
 			skydiveSetReason(skydiveReasonSecurityWindow)
@@ -1242,22 +1250,37 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 	if !skydiveRuntimeEpochValid(epoch) {
 		return
 	}
+	// A newer finalized utterance that arrived while observing coalesces onto
+	// this observation in place; a newer partial owns the next decision and
+	// receives this unused observation through the handoff slot. Run this
+	// before skydiveAnswerUserQuestion so a stale question is not answered
+	// after preemption and a coalesced question still hits the read-only path.
+	skydiveRT.mu.Lock()
+	if !skydiveRT.armed || skydiveRT.epoch != epoch || skydiveRT.cancelSeq != voiceSeq || skydiveDecisionSuppressedLocked(skydiveNowFn()) {
+		skydiveRT.mu.Unlock()
+		return
+	}
+	if skydiveRT.voicePendingHas && strings.TrimSpace(skydiveRT.voicePendingText) != "" &&
+		!skydiveRT.partialHas && skydiveRT.partialGen == skydiveRT.voicePartialGen {
+		text = strings.TrimSpace(skydiveRT.voicePendingText)
+		skydiveRT.voicePendingText = ""
+		skydiveRT.voicePendingHas = false
+		skydiveRT.mu.Unlock()
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "coalesce", Source: skydiveSourceVoice, Reason: "observe_reused"})
+	} else if skydiveRT.partialHas || skydiveRT.partialGen != skydiveRT.voicePartialGen {
+		skydiveStashHandoffObserveLocked(epoch, window, observed, image, visionW, visionH, observeAt)
+		skydiveRT.mu.Unlock()
+		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceVoice, Reason: "preempted"})
+		return
+	} else {
+		skydiveRT.mu.Unlock()
+	}
 	// A4: a finalized question about the running task is answered read-only
 	// and the task keeps running. It runs before the actor starts so a
 	// question never bumps actorGen or spends the action budget.
 	if skydiveAnswerUserQuestion(a, requestID, text, observed, image, visionW, visionH) {
 		return
 	}
-	// A partial that arrived while observing owns the next decision. A
-	// still-unwinding worker from before the finish shares this generation
-	// and must not drop the sentence-final voice decision.
-	skydiveRT.mu.Lock()
-	if skydiveRT.cancelSeq != voiceSeq || skydiveRT.partialHas || skydiveRT.partialGen != skydiveRT.voicePartialGen {
-		skydiveRT.mu.Unlock()
-		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceVoice, Reason: "preempted"})
-		return
-	}
-	skydiveRT.mu.Unlock()
 	actorGen, ctx, cancel := skydiveBeginActorSince(epoch, voiceSeq)
 	if ctx == nil {
 		return
@@ -1275,6 +1298,7 @@ func skydiveRunVoiceBeatImpl(a *App, epoch uint64, text string) {
 	}
 	calls, err := skydiveCallModel(beat, ctx, a, skydiveSourceVoice, skydiveVoicePrompt(text), skydiveUntrustedObserve(observed), image, visionW, visionH)
 	if err != nil {
+		skydiveStashHandoffOnSpeechCancel(epoch, voiceSeq, ctx, err, window, observed, image, visionW, visionH, observeAt)
 		if errors.Is(err, errSkydiveBackoff) {
 			skydiveSetReason(skydiveReasonBackoff)
 		}
@@ -1491,7 +1515,11 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 		skydiveSetReason(skydiveReasonSecurityWindow)
 		return
 	}
-	observed, image, visionW, visionH := skydiveObserveForWake(window)
+	observed, image, visionW, visionH, observeAt, handedOff := skydiveTakeHandoffObserve(epoch, window, skydiveSourceWake)
+	if !handedOff {
+		observed, image, visionW, visionH = skydiveObserveForWake(window)
+		observeAt = skydiveNowFn()
+	}
 	if skydiveObserveRefused(observed) {
 		if strings.Contains(observed, "security window") {
 			skydiveSetReason(skydiveReasonSecurityWindow)
@@ -1502,16 +1530,18 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 	if !skydiveRuntimeEpochValid(epoch) {
 		return
 	}
-	// A partial that arrived while observing owns the next decision; do not
-	// spend a model call on the older observation. A control cancellation
-	// (cancel-mark phrase or pause) aborts the wake outright: it must neither
-	// call the model nor queue a replay.
+	// A partial that arrived while observing owns the next decision; hand the
+	// unused observation off instead of spending a model call on the older
+	// request or observing twice. A control cancellation (cancel-mark phrase
+	// or pause) aborts the wake outright: it must neither call the model nor
+	// queue a replay.
 	skydiveRT.mu.Lock()
-	if !skydiveRT.armed || skydiveRT.epoch != epoch || skydiveRT.cancelSeq != wakeSeq || skydivePausedLocked(skydiveNowFn()) {
+	if !skydiveRT.armed || skydiveRT.epoch != epoch || skydiveRT.cancelSeq != wakeSeq || skydiveDecisionSuppressedLocked(skydiveNowFn()) {
 		skydiveRT.mu.Unlock()
 		return
 	}
 	if skydiveRT.partialHas || skydiveRT.partialWorker {
+		skydiveStashHandoffObserveLocked(epoch, window, observed, image, visionW, visionH, observeAt)
 		skydiveRT.mu.Unlock()
 		skydiveDiagRecord(skydiveDiagEntry{Phase: "skip", Source: skydiveSourceWake, Reason: "preempted"})
 		skydiveMarkPendingWakeSince(epoch, wakeSeq, a)
@@ -1539,6 +1569,7 @@ func skydiveRunWakeBeat(a *App, epoch uint64) {
 	}
 	calls, err := skydiveCallModel(beat, ctx, a, skydiveSourceWake, skydiveWakePrompt(), skydiveUntrustedObserve(observed), image, visionW, visionH)
 	if err != nil {
+		skydiveStashHandoffOnSpeechCancel(epoch, wakeSeq, ctx, err, window, observed, image, visionW, visionH, observeAt)
 		if errors.Is(err, errSkydiveBackoff) {
 			skydiveSetReason(skydiveReasonBackoff)
 			return
