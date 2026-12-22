@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,11 +22,12 @@ import (
 // tool-call or petition handler can see it. Templates advertising
 // supports_preserve_reasoning also expect replayed reasoning_content in history.
 //
-// Endpoints are learned passively from responses the client already requested;
-// we never send an unsolicited /props probe to an arbitrary OpenAI endpoint
-// (custom gateways and httptest mocks often treat every request as a chat POST).
-// Only a confirmed llama.cpp endpoint is queried once, cached, for its template
-// capabilities.
+// Endpoints are learned passively from responses the client already requested
+// (build-stamped system_fingerprint on any SSE chunk or JSON body, or llama.cpp's
+// distinctive PEG format-mismatch error). We never send an unsolicited /props
+// probe to an arbitrary OpenAI endpoint (custom gateways and httptest mocks
+// often treat every request as a chat POST). Only a confirmed llama.cpp endpoint
+// is queried once, cached, for its template capabilities.
 
 type llamaCppPropsCaps struct {
 	preserveReasoning bool
@@ -93,15 +95,49 @@ func llamaCppPropsURL(rawURL string) string {
 	return base + "/props"
 }
 
-func noteLlamaCppServerRawBody(rawBaseURL string, body []byte) {
-	if len(body) == 0 || !strings.Contains(string(body), `"system_fingerprint"`) {
+// llama-server reports a PEG chat-parser mismatch with this exact phrasing even
+// on HTTP 500 bodies and SSE error frames that carry no system_fingerprint.
+const llamaCppPEGFormatErrorMarker = "output that does not match the expected peg"
+
+func noteLlamaCppServerPayload(rawBaseURL string, body []byte) {
+	body = bytes.TrimSpace(body)
+	if bytes.HasPrefix(body, []byte("data:")) {
+		body = bytes.TrimSpace(body[len("data:"):])
+	}
+	if len(body) == 0 {
 		return
 	}
-	var probe struct {
-		SystemFingerprint string `json:"system_fingerprint"`
+	key := llamaCppBaseURLKey(rawBaseURL)
+	if key == "" {
+		return
 	}
-	if json.Unmarshal(body, &probe) == nil {
-		noteLlamaCppServerFingerprint(rawBaseURL, probe.SystemFingerprint)
+	if _, known := llamaCppKnownServers.Load(key); known {
+		return
+	}
+	learned := false
+	if bytes.Contains(body, []byte(`"system_fingerprint"`)) {
+		var probe struct {
+			SystemFingerprint string `json:"system_fingerprint"`
+		}
+		if json.Unmarshal(body, &probe) == nil {
+			fp := strings.TrimSpace(probe.SystemFingerprint)
+			learned = llamaCppBuildStampRE.MatchString(fp)
+		}
+	}
+	if !learned && bytes.Contains(body, []byte(llamaCppPEGFormatErrorMarker)) {
+		learned = true
+	}
+	if learned {
+		markLlamaCppServerKnown(key)
+	}
+}
+
+func markLlamaCppServerKnown(key string) {
+	if _, loaded := llamaCppKnownServers.LoadOrStore(key, struct{}{}); !loaded {
+		// Non-blocking: llamaCppTemplatePropsForURL only schedules the fetch.
+		// Warming it now means the next request after a long first stream finds
+		// preserve_reasoning already cached instead of stripping one more turn.
+		_ = llamaCppTemplatePropsForURL(llamaCppPropsURL(key))
 	}
 }
 
@@ -111,8 +147,59 @@ func noteLlamaCppServerFingerprint(rawBaseURL, fingerprint string) {
 		return
 	}
 	if key := llamaCppBaseURLKey(rawBaseURL); key != "" {
-		llamaCppKnownServers.Store(key, struct{}{})
+		markLlamaCppServerKnown(key)
 	}
+}
+
+// llamaCppStreamObserver learns llama.cpp from the first SSE chunk (or PEG error
+// line) as bytes pass through, so an aborted or mid-stream-error stream still
+// registers the endpoint before the next model request is built. Once learned
+// it is a pure pass-through.
+type llamaCppStreamObserver struct {
+	r      io.Reader
+	rawURL string
+	base   string
+	done   bool
+	buf    []byte
+}
+
+func newLlamaCppStreamObserver(r io.Reader, rawURL string) io.Reader {
+	base := llamaCppBaseURLKey(rawURL)
+	done := base == ""
+	if !done {
+		_, done = llamaCppKnownServers.Load(base)
+	}
+	return &llamaCppStreamObserver{r: r, rawURL: rawURL, base: base, done: done}
+}
+
+func (o *llamaCppStreamObserver) Read(p []byte) (int, error) {
+	n, err := o.r.Read(p)
+	if n <= 0 || o.done {
+		return n, err
+	}
+	if _, known := llamaCppKnownServers.Load(o.base); known {
+		o.done = true
+		return n, err
+	}
+	o.buf = append(o.buf, p[:n]...)
+	for {
+		idx := bytes.IndexByte(o.buf, '\n')
+		if idx < 0 {
+			break
+		}
+		line := o.buf[:idx]
+		if bytes.Contains(line, []byte(`"system_fingerprint"`)) || bytes.Contains(line, []byte(llamaCppPEGFormatErrorMarker)) {
+			noteLlamaCppServerPayload(o.rawURL, line)
+		}
+		o.buf = o.buf[idx+1:]
+	}
+	if len(o.buf) > 256<<10 {
+		o.buf = append([]byte(nil), o.buf[len(o.buf)-4096:]...)
+	}
+	if _, known := llamaCppKnownServers.Load(o.base); known {
+		o.done = true
+	}
+	return n, err
 }
 
 func llamaCppPropsCapsFor(cfg corelib.MaclawLLMConfig) llamaCppPropsCaps {

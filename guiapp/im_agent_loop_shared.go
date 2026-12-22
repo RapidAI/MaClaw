@@ -7568,6 +7568,62 @@ func (c *sharedAgentLoopCallbacks) semanticToolsSearchClosedMessage() string {
 	return semanticToolsSearchRepeatExhausted
 }
 
+// strictManagedSearchNeedsEnabled reports that this non-discovery managed turn
+// runs on a model server whose tool parser rejects calls absent from tools
+// (llama.cpp PEG). On those servers a direct unlisted petition call never
+// reaches PetitionToolCall — the server returns 500 first. tools_search needs
+// gives the model a listed function through which to reach the very same
+// PetitionToolCall funnel and its per-class budget.
+func (c *sharedAgentLoopCallbacks) strictManagedSearchNeedsEnabled() bool {
+	return c != nil && c.semanticSurface != nil && !semanticSurfaceIsModelDiscovery(c.semanticSurface) && c.strictToolListModelParser()
+}
+
+func (c *sharedAgentLoopCallbacks) admitStrictManagedSearchNeeds(names []string) (string, bool, bool) {
+	if c == nil || len(names) == 0 {
+		return "", false, false
+	}
+	seen := map[string]bool{}
+	sorted := make([]string, 0, len(names))
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		sorted = append(sorted, name)
+	}
+	sort.Strings(sorted)
+	var notes, notLoaded []string
+	admitted, held := false, false
+	for _, name := range sorted {
+		if c.discoverySearchNeedCallable(name) {
+			admitted = true
+			continue
+		}
+		if !c.discoverySearchNeedLoadable(name) {
+			notLoaded = append(notLoaded, name)
+			continue
+		}
+		granted, message := c.PetitionToolCall(name)
+		if granted || c.discoverySearchNeedCallable(name) || c.semanticGrantNamed(name) {
+			admitted = true
+			if text := strings.TrimSpace(message); text != "" {
+				notes = append(notes, text)
+			}
+			continue
+		}
+		if discoveryPetitionWaitingInPlan(c, name) {
+			held = true
+			continue
+		}
+		notLoaded = append(notLoaded, name)
+	}
+	if len(notLoaded) > 0 {
+		notes = append(notes, "未装载："+strings.Join(notLoaded, "、")+"。这些名字本轮未获授权，不要再用 needs 重试，也不要直接调用未列出的名字。")
+	}
+	return strings.Join(notes, "\n"), admitted, held
+}
+
 // admitDiscoverySearchNeeds loads the tools a discovery tools_search needs
 // list selected. The function list of the request that searched does not
 // contain those names, so the provider keeps emitting tools_search: the

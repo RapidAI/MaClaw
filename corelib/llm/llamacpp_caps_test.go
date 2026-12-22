@@ -207,3 +207,96 @@ func TestLlamaCppPropsFetchNeverBlocksRequestBuild(t *testing.T) {
 		t.Fatal("cached preserveReasoning cap not returned after background fill completed")
 	}
 }
+
+func TestLlamaCppStreamLearnsFromFirstChunkEvenWhenStreamAborts(t *testing.T) {
+	resetLlamaCppCapsStateForTest(t)
+	var propsHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/props" {
+			propsHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"build_info":"b13493-test","chat_template_caps":{"supports_preserve_reasoning":true}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		_, _ = w.Write([]byte("data: {\"id\":\"r1\",\"system_fingerprint\":\"b13493-abcdef123456\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"))
+		fl.Flush()
+		// llama.cpp aborts a failing stream with an error frame and no [DONE];
+		// parseSSEStreamPrefill returns nil response on this branch.
+		_, _ = w.Write([]byte("data: {\"error\":{\"message\":\"upstream cut\",\"code\":500,\"type\":\"server_error\"}}\n\n"))
+		fl.Flush()
+	}))
+	defer srv.Close()
+
+	cfg := corelib.MaclawLLMConfig{URL: srv.URL + "/v1", Model: "glimmer", Protocol: "openai"}
+	_, err := DoOpenAIRequestStreamWithOptions(t.Context(), cfg, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, nil, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+	if err == nil {
+		t.Fatal("expected stream error from error frame")
+	}
+	if !LlamaCppStrictToolListParser(cfg) {
+		t.Fatal("llama.cpp endpoint not learned from early SSE chunks before stream abort")
+	}
+	waitForLlamaCppPropsCacheForTest(t, llamaCppPropsURL(cfg.URL))
+	if propsHits.Load() != 1 {
+		t.Fatalf("background /props warm fetches = %d, want 1", propsHits.Load())
+	}
+	if !LlamaCppPreserveReasoningContent(cfg) {
+		t.Fatal("preserve reasoning not ready after warm /props fetch")
+	}
+}
+
+func TestLlamaCppNonStreamProjectionAndJSONFallbackKeepFingerprint(t *testing.T) {
+	resetLlamaCppCapsStateForTest(t)
+	raw := []byte(`{"id":"r1","model":"Muse.gguf","system_fingerprint":"b13493-f0f7823a7","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	parsed, err := ParseNonStreamOpenAIResponseBody(raw)
+	if err != nil || parsed == nil || parsed.SystemFingerprint != "b13493-f0f7823a7" {
+		t.Fatalf("ParseNonStreamOpenAIResponseBody dropped SystemFingerprint: res=%+v err=%v", parsed, err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+	}))
+	defer srv.Close()
+	cfg := corelib.MaclawLLMConfig{URL: srv.URL + "/v1", Model: "glimmer", Protocol: "openai"}
+	_, err = DoOpenAIRequestStreamWithOptions(t.Context(), cfg, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, nil, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+	if err != nil {
+		t.Fatalf("JSON-fallback stream failed: %v", err)
+	}
+	if !LlamaCppStrictToolListParser(cfg) {
+		t.Fatal("JSON fallback inside stream endpoint did not register llama.cpp")
+	}
+}
+
+func TestLlamaCppPEGErrorOnHTTP500MarksStrictToolListWithoutPriorSuccess(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		resetLlamaCppCapsStateForTest(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/props" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"build_info":"b13493-test","chat_template_caps":{"supports_preserve_reasoning":false}}`))
+				return
+			}
+			// Real llama-server 500 body carries no system_fingerprint.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"message":"The model produced output that does not match the expected peg-native format","type":"server_error","code":500}}`))
+		}))
+		cfg := corelib.MaclawLLMConfig{URL: srv.URL + "/v1", Model: "glimmer", Protocol: "openai"}
+		messages := []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}
+		var err error
+		if stream {
+			_, err = DoOpenAIRequestStreamWithOptions(t.Context(), cfg, messages, nil, srv.Client(), nil, nil, OpenAIChatRequestOptions{})
+		} else {
+			_, err = DoOpenAIRequestWithOptions(t.Context(), cfg, messages, nil, srv.Client(), OpenAIChatRequestOptions{})
+		}
+		if err == nil {
+			t.Fatalf("stream=%v: expected HTTP 500 error", stream)
+		}
+		if !LlamaCppStrictToolListParser(cfg) {
+			t.Fatalf("stream=%v: PEG format error body did not mark endpoint strict-list before any 200 response", stream)
+		}
+		srv.Close()
+	}
+}

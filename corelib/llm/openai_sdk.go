@@ -148,6 +148,7 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 	if status != http.StatusOK {
 		raw, _ := readAllWithStreamLiveness(resp.Body, 512*1024)
+		noteLlamaCppServerPayload(cfg.URL, raw)
 		if resp, ferr := openCodeFreeClientFallback(ctx, cfg, body, status, raw); ferr != nil || resp != nil {
 			if ferr != nil {
 				var httpErr *HTTPStatusError
@@ -169,6 +170,7 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 		if readErr != nil {
 			return nil, status, raw, normalizeStreamSetupError(headerDeadline, readErr)
 		}
+		noteLlamaCppServerPayload(cfg.URL, raw)
 		if json.Valid(raw) {
 			result, err := ParseNonStreamOpenAIResponseBody(raw)
 			if err != nil {
@@ -196,7 +198,7 @@ func openAIHTTPChatStream(ctx context.Context, cfg corelib.MaclawLLMConfig, body
 	}
 	idleBody := NewTieredStreamTimeoutReader(resp.Body, DefaultTieredStreamTimeouts())
 	defer idleBody.Close()
-	result, err := parseSSEStreamWithReasoningHold(idleBody, onToken, onReasoning, corelib.QwenChatTemplatePrefillsThink(cfg))
+	result, err := parseSSEStreamWithReasoningHold(newLlamaCppStreamObserver(idleBody, cfg.URL), onToken, onReasoning, corelib.QwenChatTemplatePrefillsThink(cfg))
 	if err != nil {
 		// parseSSEStreamWithReasoning retains a safe partial response when the
 		// transport breaks after SSE deltas. Propagate it so callers do not

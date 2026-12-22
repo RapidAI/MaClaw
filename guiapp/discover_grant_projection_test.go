@@ -1,10 +1,15 @@
 package guiapp
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/intent"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 // Regression for Muse-Glimmer llama.cpp peg-native 500s: discover_tool reported
@@ -290,5 +295,62 @@ func TestSemanticDirectoryExposureMarksDiscoveryOverlayGranted(t *testing.T) {
 	exposure := cb.semanticDirectoryExposure()
 	if !exposure.Granted["manage_skill"] {
 		t.Fatalf("projected discoveryOverlayDefs entry rendered on tools was not marked granted: %+v", exposure.Granted)
+	}
+}
+
+// On non-modelDiscovery managed surfaces needs previously did nothing (only
+// direct unlisted petition calls worked). On llama.cpp an unlisted call is 500'd
+// before it reaches the host, so strict-list turns must load via needs through
+// the same PetitionToolCall funnel and keep tools_search output consistent.
+func TestStrictToolListManagedTurnLoadsNeedsAndNeverSuggestsUnlistedCall(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"r1","model":"muse","system_fingerprint":"b13493-f0f7823a7","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	cfg := corelib.MaclawLLMConfig{URL: srv.URL + "/v1", Model: "muse", Protocol: "openai"}
+	if _, err := llm.DoOpenAIRequestWithOptions(t.Context(), cfg, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, nil, srv.Client(), llm.OpenAIChatRequestOptions{}); err != nil {
+		t.Fatalf("learn llama.cpp endpoint: %v", err)
+	}
+
+	_, _, cb := turnDirectoryPlannedSurface(t, "查一下网页内容", intent.ClassificationResult{Primary: intent.LabelSearch, Confidence: .92})
+	cb.llmCfg = cfg
+	if !cb.strictToolListModelParser() || !cb.strictManagedSearchNeedsEnabled() {
+		t.Fatal("expected strict managed needs loading enabled on confirmed llama.cpp non-discovery surface")
+	}
+
+	target := ""
+	for _, name := range []string{"web_fetch", "download_file", "web_search"} {
+		if semanticToolsSearchStatus(cb, name) == "[可请愿]" {
+			target = name
+			break
+		}
+	}
+	if target == "" {
+		t.Fatal("expected at least one petitionable row on search surface")
+	}
+	if st := semanticToolsSearchStatus(cb, target); st != "[可请愿]" {
+		t.Fatalf("strict surface row status = %q, want [可请愿]", st)
+	}
+
+	needsJSON := fmt.Sprintf(`{"query":"%s","needs":[%q]}`, target, target)
+	page := semanticToolsSearchRun(cb, needsJSON)
+	if !cb.semanticGrantNamed(target) {
+		t.Fatalf("tools_search needs did not load %q on strict non-discovery surface:\n%s", target, page)
+	}
+	for _, banned := range []string{"直接调用一次请愿", "单独调用一次", "直接调用一次来申请"} {
+		if strings.Contains(page, banned) {
+			t.Fatalf("tools_search page still teaches unlisted direct call (%q):\n%s", banned, page)
+		}
+	}
+
+	unmatched := semanticToolsSearchUnmatchedDecision(cb)
+	if strings.Contains(unmatched.text, "单独调用一次") || strings.Contains(unmatched.text, "直接调用一次") {
+		t.Fatalf("strict unmatched decision still suggests direct call: %q", unmatched.text)
+	}
+	nearMiss := semanticToolsSearchNearMissDecision([]string{"web_fetc"}, true)
+	if strings.Contains(nearMiss.text, "直接调用一次") {
+		t.Fatalf("strict near-miss decision still suggests direct call: %q", nearMiss.text)
 	}
 }

@@ -430,7 +430,7 @@ func projectOpenAIWireResponse(wire openAIWireResponse) *Response {
 }
 
 func projectOpenAIWireResponseWithToolParser(wire openAIWireResponse, contentToolParser contentToolCallParser) *Response {
-	result := &Response{ResponseID: strings.TrimSpace(wire.ID), Usage: wire.Usage}
+	result := &Response{ResponseID: strings.TrimSpace(wire.ID), Usage: wire.Usage, SystemFingerprint: wire.SystemFingerprint}
 	if len(wire.Choices) == 0 {
 		return result
 	}

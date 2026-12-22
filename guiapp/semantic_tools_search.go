@@ -586,27 +586,33 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 	// can still load it.
 	held := false
 	exclusiveAlone := ""
-	if filterNote == "" && discoverySurface && len(needs) > 0 && len(requestedNames) > 0 {
+	strictToolList := cb.strictToolListModelParser()
+	strictManagedNeeds := cb.strictManagedSearchNeedsEnabled()
+	if filterNote == "" && (discoverySurface || strictManagedNeeds) && len(needs) > 0 && len(requestedNames) > 0 {
 		needNames := make([]string, 0, len(requestedNames))
 		for name := range requestedNames {
 			needNames = append(needNames, name)
 		}
 		sort.Strings(needNames)
-		var exclusiveNote string
-		loadedNotes, admitted, exclusiveNote, held = cb.admitDiscoverySearchNeeds(needNames)
-		// Names were in the directory, and this call loaded none of them.
-		// The clock plan's "现在调用" must not become the answer.
-		unloadedPetition = !admitted && cb != nil && cb.discoveryUnmatchedObligation
-		if exclusiveNote != "" && (admitted || held) {
-			// A workspace name, or the predecessor of a held one, is the
-			// action. The skipped family is a fact in the header.
-			if loadedNotes != "" && !strings.HasSuffix(loadedNotes, "\n") {
-				loadedNotes += "\n"
+		if strictManagedNeeds {
+			loadedNotes, admitted, held = cb.admitStrictManagedSearchNeeds(needNames)
+		} else {
+			var exclusiveNote string
+			loadedNotes, admitted, exclusiveNote, held = cb.admitDiscoverySearchNeeds(needNames)
+			// Names were in the directory, and this call loaded none of them.
+			// The clock plan's "现在调用" must not become the answer.
+			unloadedPetition = !admitted && cb != nil && cb.discoveryUnmatchedObligation
+			if exclusiveNote != "" && (admitted || held) {
+				// A workspace name, or the predecessor of a held one, is the
+				// action. The skipped family is a fact in the header.
+				if loadedNotes != "" && !strings.HasSuffix(loadedNotes, "\n") {
+					loadedNotes += "\n"
+				}
+				loadedNotes += exclusiveNote
 			}
-			loadedNotes += exclusiveNote
-		}
-		if exclusiveNote != "" && !admitted && !held && !unloadedPetition {
-			exclusiveAlone = exclusiveNote
+			if exclusiveNote != "" && !admitted && !held && !unloadedPetition {
+				exclusiveAlone = exclusiveNote
+			}
 		}
 	}
 	// The rewritten search petitions web_fetch by that name, so the grant
@@ -675,7 +681,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 			// A near miss is a vocabulary slip, not a capability gap. The
 			// unmatched gate stays disarmed so the model can still petition
 			// an exact row; the extension path is named as the fallback.
-			decision = semanticToolsSearchNearMissDecision(nearMissCandidates)
+			decision = semanticToolsSearchNearMissDecision(nearMissCandidates, strictToolList)
 		default:
 			if discoverySurface {
 				cb.noteDiscoveryCatalogMiss()
@@ -777,7 +783,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 	// while the inline budget still holds.
 	waiting := semanticToolsSearchConfirmationWaiting(catalog, statusOf)
 	assemble := func(end int) string {
-		return semanticToolsSearchAssemblePage(header.String(), rows, entries, pageStart, end, len(entries), scopeID, catalogDigest, needs, collectionDigest, query, requestedNames, waiting, statusOf, decision, discoverySurface, urlFetchCall, fileEditCall)
+		return semanticToolsSearchAssemblePage(header.String(), rows, entries, pageStart, end, len(entries), scopeID, catalogDigest, needs, collectionDigest, query, requestedNames, waiting, statusOf, decision, discoverySurface, urlFetchCall, fileEditCall, strictToolList)
 	}
 	pageEnd := pageStart
 	if pageStart < len(rows) {
@@ -799,7 +805,7 @@ func semanticToolsSearchRun(cb *sharedAgentLoopCallbacks, argsJSON string) strin
 	return rendered
 }
 
-func semanticToolsSearchAssemblePage(header string, rows []string, entries []semanticToolsSearchEntry, pageStart, pageEnd, entryCount int, scopeID, catalogDigest string, needs map[tool.CapabilityID]bool, collectionDigest string, query string, requestedNames map[string]bool, waiting []string, statusOf func(string) string, decision semanticToolsSearchDecision, discoverySurface bool, urlFetchCall, fileEditCall string) string {
+func semanticToolsSearchAssemblePage(header string, rows []string, entries []semanticToolsSearchEntry, pageStart, pageEnd, entryCount int, scopeID, catalogDigest string, needs map[tool.CapabilityID]bool, collectionDigest string, query string, requestedNames map[string]bool, waiting []string, statusOf func(string) string, decision semanticToolsSearchDecision, discoverySurface bool, urlFetchCall, fileEditCall string, strictToolList bool) string {
 	if pageEnd < pageStart {
 		pageEnd = pageStart
 	}
@@ -884,6 +890,8 @@ func semanticToolsSearchAssemblePage(header string, rows []string, entries []sem
 			out.WriteString(semanticToolsSearchDiscoveryLoadLine)
 			out.WriteByte('\n')
 		}
+	} else if !discoverySurface && strictToolList {
+		out.WriteString("当前模型服务严格按函数列表解析工具调用：不要直接调用不在函数列表里的名字。需要哪个标了「可请愿」的名字，把它放进 tools_search 的 needs 申请加载（每轮每类限一次），获批后它出现在下一请求的函数列表里再按 schema 调用。")
 	} else if !discoverySurface {
 		// This sentence is the classified turn's rule: one petition per
 		// class, and bash / write_file stay off that turn. A discovery
@@ -1305,6 +1313,8 @@ func semanticToolsSearchFitDecision(head, tail []string, render func(head, tail 
 
 const semanticToolsSearchUnmatchedNeedsDecision = "所查的名字不在本回合目录里。标记「可请愿」的名字可以单独调用一次来申请。没有对应名字就说明做不到，不要改用已经列出的其它工具。\n"
 
+const semanticToolsSearchStrictUnmatchedDecision = "所查的名字不在本回合目录里。标了「可请愿」的目录名字放进 tools_search 的 needs 申请加载；当前函数列表里没有的名字不要直接调用。没有对应名字就说明做不到，不要改用已经列出的其它工具。\n"
+
 // semanticToolsSearchDiscoveryUnmatched is the same miss on a discovery
 // turn. A missing directory row is not "the capability is impossible":
 // the next call is search_and_install_skill, then craft_tool.
@@ -1519,6 +1529,9 @@ func semanticToolsSearchUnmatchedDecision(cb *sharedAgentLoopCallbacks) semantic
 			closing: semanticToolsSearchDiscoveryNextStep,
 		}
 	}
+	if cb != nil && cb.strictToolListModelParser() {
+		return semanticToolsSearchDecision{text: semanticToolsSearchStrictUnmatchedDecision}
+	}
 	return semanticToolsSearchDecision{text: semanticToolsSearchUnmatchedNeedsDecision}
 }
 
@@ -1526,14 +1539,18 @@ func semanticToolsSearchUnmatchedDecision(cb *sharedAgentLoopCallbacks) semantic
 // still landed near directory rows. It does not arm the unmatched gate: an
 // exact row may still be petitioned, and the extension path is named only as
 // the fallback for a real capability gap.
-func semanticToolsSearchNearMissDecision(candidates []string) semanticToolsSearchDecision {
+func semanticToolsSearchNearMissDecision(candidates []string, strictToolList bool) semanticToolsSearchDecision {
 	candidates = append([]string(nil), candidates...)
 	sort.Strings(candidates)
 	if len(candidates) > 6 {
 		candidates = candidates[:6]
 	}
+	nearMissAction := "对得上就把确切名字放进 needs 再查一次，或直接调用一次请愿。"
+	if strictToolList {
+		nearMissAction = "对得上就把确切名字放进 tools_search 的 needs 申请加载，不要直接调用未列出的名字。"
+	}
 	return semanticToolsSearchDecision{
-		text:    "needs 里的名字不在本回合目录里，但和这些名字接近：" + strings.Join(candidates, "、") + "。对得上就把确切名字放进 needs 再查一次，或直接调用一次请愿。确实没有对得上的能力时，先调用 search_and_install_skill，没有可用 Skill 时再调用 craft_tool。\n",
+		text:    "needs 里的名字不在本回合目录里，但和这些名字接近：" + strings.Join(candidates, "、") + "。" + nearMissAction + "确实没有对得上的能力时，先调用 search_and_install_skill，没有可用 Skill 时再调用 craft_tool。\n",
 		closing: "对得上就请愿目录里的确切名字；确实没有对得上的能力时先 search_and_install_skill，再 craft_tool。",
 	}
 }
@@ -2975,7 +2992,7 @@ func semanticToolsSearchStatus(cb *sharedAgentLoopCallbacks, name string) string
 		// provider does not emit a name that is absent from the function
 		// list. "直接调用一次" is that budget and that emit. The row keeps
 		// the eligibility mark. Naming the tool in needs is what loads it.
-		if semanticSurfaceIsModelDiscovery(surface) {
+		if semanticSurfaceIsModelDiscovery(surface) || (cb != nil && cb.strictToolListModelParser()) {
 			return "[可请愿]"
 		}
 		return "[可请愿：直接调用一次]"

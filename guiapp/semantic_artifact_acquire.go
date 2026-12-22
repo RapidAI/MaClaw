@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 	"github.com/RapidAI/CodeClaw/corelib/websearch"
 )
@@ -252,7 +253,7 @@ func (h *IMMessageHandler) acquireTrustedRemote(principalID, rawURL string, publ
 	defer cancel()
 	result, err := websearch.FetchCtx(ctx, rawURL, opts)
 	if err != nil {
-		return "", "", semanticTrustedAcquireRemoteError(err)
+		return "", "", semanticTrustedAcquireRemoteError(err, llm.LlamaCppStrictToolListParser(h.resolveAgentLoopLLMConfig(h.runtimeLoopContextForOwner(principalID))))
 	}
 	name = semanticAcquireNormalizeExtension(base, name, result)
 	return semanticTrustedAcquireRemoteProjection(result, name), filepath.Join(base, name), nil
@@ -309,7 +310,7 @@ func semanticAcquireExtensionForMIME(contentType string) string {
 // closed schema rejects — and the 2026-08-27 birthday-deck turn followed it
 // straight into parameter_schema_invalid. The managed escalation path is the
 // petitionable browser leg plus a same-arguments retry.
-func semanticTrustedAcquireRemoteError(err error) error {
+func semanticTrustedAcquireRemoteError(err error, strictToolList bool) error {
 	if err == nil {
 		return nil
 	}
@@ -319,6 +320,9 @@ func semanticTrustedAcquireRemoteError(err error) error {
 	}
 	if idx := strings.Index(text, "（目标站点存在反爬验证"); idx >= 0 {
 		text = strings.TrimSpace(text[:idx])
+	}
+	if strictToolList {
+		return fmt.Errorf("%s（目标站点存在反爬验证。用 browser 工具打开目标页完成人机验证，然后用相同参数重试 download_file：browser 已在函数列表里就直接调用；不在列表里时把 browser 放进 tools_search 的 needs 申请加载，不要直接调用未列出的名字）", text)
 	}
 	return fmt.Errorf("%s（目标站点存在反爬验证。先请愿 browser 工具打开目标页完成人机验证，然后用相同参数重试 download_file；browser 未列出时直接调用一次即可请愿授权）", text)
 }

@@ -133,16 +133,20 @@ func TestSemanticTrustedAcquireRemoteResultProjectionRejectsHostLocations(t *tes
 // (2026-08-27 birthday-deck turn).
 func TestSemanticTrustedAcquireRemoteErrorRewritesLegacySuggestion(t *testing.T) {
 	legacy := "HTTP 403: 403 Forbidden（目标站点存在反爬验证。请先用 browser 工具打开 https://example.com/x.jpg 完成人机验证后重试；仍失败则用 download_file(url, save_path, via_browser=true) 让浏览器直接下载）"
-	got := semanticTrustedAcquireRemoteError(assertError{legacy}).Error()
+	got := semanticTrustedAcquireRemoteError(assertError{legacy}, false).Error()
 	if strings.Contains(got, "via_browser") || strings.Contains(got, "save_path") {
 		t.Fatalf("legacy-only parameters must not survive: %s", got)
 	}
 	if !strings.Contains(got, "HTTP 403") || !strings.Contains(got, "browser") || !strings.Contains(got, "请愿") {
 		t.Fatalf("managed guidance must keep status and name the petition path: %s", got)
 	}
+	strictGot := semanticTrustedAcquireRemoteError(assertError{legacy}, true).Error()
+	if strings.Contains(strictGot, "直接调用一次即可请愿") || !strings.Contains(strictGot, "tools_search") || !strings.Contains(strictGot, "needs") {
+		t.Fatalf("strict-list error guidance still teaches an unlisted direct call: %s", strictGot)
+	}
 	// Errors without legacy suggestions pass through untouched.
 	plain := assertError{"HTTP 500: boom"}
-	if got := semanticTrustedAcquireRemoteError(plain); got != plain {
+	if got := semanticTrustedAcquireRemoteError(plain, true); got != plain {
 		t.Fatalf("unrelated error rewritten: %v", got)
 	}
 }
