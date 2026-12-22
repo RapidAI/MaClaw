@@ -44,6 +44,7 @@ const navigationRemoteFileSymbolPattern = `^[[:space:]]*(#define|typedef|struct|
 
 var codegraphScorePattern = regexp.MustCompile(`\((\d+)%\)`)
 var codegraphANSIPattern = regexp.MustCompile("\x1b\\[[0-9;]*[A-Za-z]")
+var codegraphEmptySymbolsHeaderRE = regexp.MustCompile(`^\*\*.*?\*\*\s*[—–-]\s*0\s+symbols?\b`)
 
 // CodingSubAgentBugSignal is the normalized, machine-auditable form of a bug report.
 type CodingSubAgentBugSignal struct {
@@ -2063,6 +2064,12 @@ const codegraphFileMapHint = "This codegraph lookup succeeded with the file stru
 // index" sentence. That result is not source. read_file is how it is read.
 const codegraphIndexedFileMissHint = "CodeGraph has no indexed file by this name. Read it with read_file. Do not repeat this lookup, and do not treat this result as the file's source."
 
+// codegraphEmptyFileHint is for a file the index knows but holds no symbols
+// in (a comment-only or package-clause-only file). There is no symbol body
+// for node to return, so the symbol edit gate cannot apply; read_file is the
+// only way to obtain its bytes.
+const codegraphEmptyFileHint = "CodeGraph reports no indexed symbols in this file, so there is no symbol body to fetch. Read it with read_file. Do not repeat this lookup."
+
 // codegraphDirectReadHint is for a names result that tells the model to
 // read the file. The names hint forbids that, so a withheld config value,
 // a file codegraph could not open, or a staleness banner would stay unread.
@@ -2110,6 +2117,12 @@ func codegraphContinueHint(backend, output string) string {
 		// read the file CodeGraph just refused.
 		if codegraphMCPIndexedFileMiss(output) {
 			return codegraphIndexedFileMissHint
+		}
+		// A zero-symbol file map carries no names or body to fetch. Saying
+		// "call node with a name below" sent the model after a symbol that
+		// cannot exist and left the edit gate closed.
+		if codegraphEmptySymbolMap(output) {
+			return codegraphEmptyFileHint
 		}
 		if strings.TrimSpace(output) != "" && len(codegraphFilesReadyToEdit(output)) == 0 {
 			if codegraphOutputAllowsDirectRead(output) {
@@ -4969,10 +4982,16 @@ func codegraphCapText(text string, max int) string {
 
 // codegraphRetargetReadAdvice replaces CodeGraph's own "Read the file"
 // footer. A symbols-only result ends with that line, and the model then
-// reads the whole file instead of asking for the named body.
+// reads the whole file instead of asking for the named body. A zero-symbol
+// file has no named body at all: its advice must send the model to read_file
+// instead of forbidding it.
 func codegraphRetargetReadAdvice(output string) string {
 	if !strings.Contains(output, ">") {
 		return output
+	}
+	advice := "> Call code_navigation with operation node and a name above for its body. Do not read_file this file to find it."
+	if codegraphEmptySymbolMap(output) {
+		advice = "> This file has no indexed symbols. Read it with read_file."
 	}
 	lines := strings.Split(output, "\n")
 	changed := false
@@ -4980,7 +4999,7 @@ func codegraphRetargetReadAdvice(output string) string {
 		if !codegraphReadAdviceLine(strings.TrimSpace(line)) {
 			continue
 		}
-		lines[i] = "> Call code_navigation with operation node and a name above for its body. Do not read_file this file to find it."
+		lines[i] = advice
 		changed = true
 	}
 	if !changed {
@@ -4997,6 +5016,13 @@ func codegraphReadAdviceLine(trim string) bool {
 		return false
 	}
 	if strings.Contains(trim, "like Read") {
+		return true
+	}
+	// Already retargeted advice stays idempotent across a second pass.
+	if strings.HasPrefix(trim, "> Call code_navigation with operation node and a name above") {
+		return true
+	}
+	if strings.HasPrefix(trim, "> This file has no indexed symbols.") {
 		return true
 	}
 	// A member outline offers Read or codegraph_node. The body is a node
@@ -6451,6 +6477,74 @@ func codegraphOutputUseful(output string) bool {
 	return true
 }
 
+// codegraphEmptySymbolMap reports a CodeGraph file answer that knows the file
+// but holds no symbols in it. Comment-only and package-clause files produce
+// this: the map carries no source, and no node query can return a body. Such a
+// file must read from disk like an unindexed file; the edit gate must not
+// demand a symbol lookup that cannot succeed.
+func codegraphEmptySymbolMap(output string) bool {
+	if strings.TrimSpace(output) == "" {
+		return false
+	}
+	if codegraphEmptySymbolNote(output) {
+		return true
+	}
+	first := strings.TrimSpace(codegraphFirstLetterLine(output))
+	return codegraphEmptySymbolsHeaderRE.MatchString(first)
+}
+
+// codegraphEmptySymbolNote reports CodeGraph's empty-file sentence as an
+// answer line. Source that quotes it inside a fence is not an answer, and a
+// file whose path merely contains the words is not an empty map.
+func codegraphEmptySymbolNote(output string) bool {
+	if !strings.Contains(output, "No indexed symbols in this file") {
+		return false
+	}
+	plain := codegraphANSIPattern.ReplaceAllString(output, "")
+	inFence := false
+	for _, line := range strings.Split(plain, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		switch trim {
+		case "_No indexed symbols in this file._", "No indexed symbols in this file.", "_No indexed symbols in this file_.":
+			return true
+		}
+	}
+	return false
+}
+
+// codegraphEmptySymbolMapResult is codegraphEmptySymbolMap over the JSON
+// payload executeLocalCodeNavigation returns.
+func codegraphEmptySymbolMapResult(result codingToolExecutionResult) bool {
+	if result.Outcome != codingToolOutcomeSuccess {
+		return false
+	}
+	var payload codeNavigationOutput
+	if err := json.Unmarshal([]byte(result.Text), &payload); err != nil {
+		return false
+	}
+	return payload.Backend == "codegraph" && codegraphEmptySymbolMap(payload.Output)
+}
+
+// codegraphFileSymbolsOwnership classifies one file_symbols answer. A
+// zero-symbol map is a known file the symbol index does not own: there is no
+// body to return and no symbol to anchor an edit to.
+func codegraphFileSymbolsOwnership(text string) (owned, known bool) {
+	if strings.TrimSpace(text) == "" {
+		return false, false
+	}
+	if codegraphEmptySymbolMap(text) {
+		return false, true
+	}
+	return codegraphOutputUseful(text), true
+}
+
 // codegraphFirstLetterLine skips the color-only line codegraph prints before
 // a query header, and the staleness or worktree preface it prepends to a
 // tool sentence. That preface is not the answer. A later source line that
@@ -6650,7 +6744,7 @@ func (c *codingSubAgentCallbacks) executeLocalCodeNavigation(args map[string]int
 	line, _ := codingSubAgentArgumentIntegerValue(args["line"])
 	column, _ := codingSubAgentArgumentIntegerValue(args["column"])
 	bootstrap := c.codegraphBootstrapAllowed()
-	backend, output, runErr := runLocalCodeNavigationWithPosition(root, operation, query, file, int(line), int(column), depth, bootstrap)
+	backend, output, runErr := codegraphLocalNavigate(root, operation, query, file, int(line), int(column), depth, bootstrap)
 	if runErr != nil {
 		return codingToolExecutionResult{Text: runErr.Error(), Outcome: codingToolOutcomeFailed}
 	}
@@ -6782,7 +6876,7 @@ func (c *codingSubAgentCallbacks) codegraphFileMap(path string) (codingToolExecu
 	if known, owned := c.codegraphSurveyKnown(path); known && !owned {
 		return codingToolExecutionResult{}, false
 	}
-	if lookCodegraphBinary() == "" {
+	if codegraphNavigationBinary() == "" {
 		return codingToolExecutionResult{}, false
 	}
 	if codegraphFileLooksBinary(path) {
@@ -6800,6 +6894,13 @@ func (c *codingSubAgentCallbacks) codegraphFileMap(path string) (codingToolExecu
 		"operation": "file_symbols",
 		"query":     query,
 	})
+	if codegraphEmptySymbolMapResult(result) {
+		// The index knows the file but has no symbols in it. There is no map
+		// to return and no node body to unlock an edit; it must stay off the
+		// symbol gate so read_file returns the bytes and records the snapshot.
+		c.noteCodegraphEmptyFile(path, before)
+		return codingToolExecutionResult{}, false
+	}
 	if !codegraphNavigationHit(result) {
 		// A definite CodeGraph miss is remembered for this file version. The
 		// next survey and the next line window both use it. An error is not a miss.
@@ -6910,6 +7011,18 @@ func (c *codingSubAgentCallbacks) codegraphPathWasIndexed(path string) bool {
 // The file changing during the query leaves the question unanswered. A hit for
 // this same version is not replaced by a later miss.
 func (c *codingSubAgentCallbacks) noteCodegraphOwnership(path string, before os.FileInfo, owned bool) {
+	c.noteCodegraphOwnershipFor(path, before, owned, false)
+}
+
+// noteCodegraphEmptyFile records that the index knows the file but has no
+// symbols in it for this version. A zero-symbol answer is definitive for
+// these bytes, so it replaces an earlier hit: keeping that hit left the edit
+// gate demanding a symbol body that cannot exist.
+func (c *codingSubAgentCallbacks) noteCodegraphEmptyFile(path string, before os.FileInfo) {
+	c.noteCodegraphOwnershipFor(path, before, false, true)
+}
+
+func (c *codingSubAgentCallbacks) noteCodegraphOwnershipFor(path string, before os.FileInfo, owned, replaceHit bool) {
 	if c == nil || !codegraphFileStatUnchanged(path, before) {
 		return
 	}
@@ -6919,7 +7032,7 @@ func (c *codingSubAgentCallbacks) noteCodegraphOwnership(path string, before os.
 	if c.codegraphOwned == nil {
 		c.codegraphOwned = map[string]codegraphFileOwnership{}
 	}
-	if prev, ok := c.codegraphOwned[key]; ok && prev.owned && !owned && prev.size == before.Size() && prev.mod.Equal(before.ModTime()) {
+	if prev, ok := c.codegraphOwned[key]; ok && prev.owned && !owned && !replaceHit && prev.size == before.Size() && prev.mod.Equal(before.ModTime()) {
 		return
 	}
 	c.codegraphOwned[key] = codegraphFileOwnership{size: before.Size(), mod: before.ModTime(), owned: owned}
@@ -6936,7 +7049,7 @@ func (c *codingSubAgentCallbacks) codegraphOwnsSource(path string) bool {
 		return owned
 	}
 	before, err := os.Stat(path)
-	if err != nil || lookCodegraphBinary() == "" || codegraphNearestIndexRoot(c.projectPath()) == "" || codegraphFileLooksBinary(path) {
+	if err != nil || codegraphNavigationBinary() == "" || codegraphNearestIndexRoot(c.projectPath()) == "" || codegraphFileLooksBinary(path) {
 		return false
 	}
 	query := strings.TrimSpace(c.codegraphProjectQuery(path))
@@ -6954,9 +7067,10 @@ func (c *codingSubAgentCallbacks) codegraphOwnsSource(path string) bool {
 }
 
 // codegraphIndexedFile reports whether the index has query. known is false
-// when CodeGraph did not answer, so the caller must not remember a miss.
+// when CodeGraph did not answer, so the caller must not remember a miss. A
+// zero-symbol file is known but not owned: read_file must stay open for it.
 func codegraphIndexedFile(root, query string) (owned, known bool) {
-	bin := lookCodegraphBinary()
+	bin := codegraphNavigationBinary()
 	if bin == "" || strings.TrimSpace(query) == "" || codegraphNearestIndexRoot(root) == "" {
 		return false, false
 	}
@@ -6964,15 +7078,12 @@ func codegraphIndexedFile(root, query string) (owned, known bool) {
 	// Nonempty text is the index's answer, including a file miss. A miss is
 	// not useful, and it must not start the CLI on the daemon's database.
 	if text, err := codegraphMCPNavigate(root, bin, "file_symbols", query, question, "", 0); err == nil && strings.TrimSpace(text) != "" {
-		return codegraphOutputUseful(text), true
+		return codegraphFileSymbolsOwnership(text)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	output, _ := runCodegraphCommands(ctx, bin, root, codegraphCommandList("file_symbols", query, question, ""))
-	if strings.TrimSpace(output) == "" {
-		return false, false
-	}
-	return codegraphOutputUseful(output), true
+	return codegraphFileSymbolsOwnership(output)
 }
 
 func codegraphFileLooksBinary(path string) bool {
@@ -7879,6 +7990,14 @@ var codegraphInstallCommand = func(ctx context.Context, npmBin string) (string, 
 // codegraphBinaryOnDisk is lookCodegraphBinary with a seam, so install-state
 // tests do not depend on the tools installed on this machine.
 var codegraphBinaryOnDisk = lookCodegraphBinary
+
+// codegraphNavigationBinary probes the CLI for file-map and line-window
+// answers. A seam keeps the gate tests independent of the installed tools.
+var codegraphNavigationBinary = lookCodegraphBinary
+
+// codegraphLocalNavigate executes one local code_navigation lookup. A seam
+// keeps the gate tests off the real CLI and index.
+var codegraphLocalNavigate = runLocalCodeNavigationWithPosition
 
 // codegraphNPMOnPath is the npm lookup with a seam, so install-state tests do
 // not depend on this machine's PATH.

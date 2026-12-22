@@ -7885,6 +7885,22 @@ shared 适配层（或确认由 corelib loop 钩子承载），每项配对照�
   directly (`TestCodegraphBackgroundInstall*`,
   `TestEnsureLocalCodegraphBinaryStartsInstallWithoutBlocking`,
   `TestLocalNavigationUsesInProcessCodeSearchWithoutRipgrep`).
+- **A 0-symbol file map is NOT index-owned (2026-12-22 diagnostic).** A
+  comment-only or package-clause file (`doc.go`) is in codegraph's file list
+  but answers `**path** — 0 symbols` / `_No indexed symbols in this file._`.
+  Treating that as a hit marked the file owned: `read_file` returned the empty
+  map, a positioned read skipped its snapshot, and the edit gate demanded
+  `code_navigation node` for a symbol that cannot exist, locking `edit_file`,
+  `edit_lines` and `write_file` (the reported 黄线 incident). Fix:
+  `codegraphEmptySymbolMap`/`codegraphFileSymbolsOwnership` classify it as
+  known but not owned; `codegraphFileMap` records it with
+  `noteCodegraphEmptyFile` (a definitive zero-symbol answer replaces a
+  same-version hit) so `read_file` returns the bytes and its snapshot unlocks
+  edits; `file_symbols`/`node` answers get `codegraphEmptyFileHint` and
+  read_file advice instead of "call node with a name above". Tests:
+  `TestCodegraphEmptySymbolMapIsNotAnIndexHit`,
+  `TestCodegraphEmptySymbolFileReadsFromDiskAndUnlocksEdit`,
+  `TestCodegraphSymbolMapStillOwnsFile`.
 
 ## Desktop shopping hardening additions (v12795, 2026-12-03)
 

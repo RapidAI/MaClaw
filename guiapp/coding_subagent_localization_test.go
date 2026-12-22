@@ -707,6 +707,190 @@ func TestReadFileOfSourceUsesCodegraphMap(t *testing.T) {
 	}
 }
 
+// stubCodegraphNavigation makes file_symbols answer from response without a
+// CLI or an index. The gate tests need no codegraph install on the machine.
+func stubCodegraphNavigation(t *testing.T, response string) {
+	t.Helper()
+	prevBin, prevNavigate := codegraphNavigationBinary, codegraphLocalNavigate
+	codegraphNavigationBinary = func() string { return "codegraph" }
+	codegraphLocalNavigate = func(rootPath, operation, query, file string, line, column, depth int, bootstrap bool) (string, string, error) {
+		if operation != "file_symbols" {
+			return "", "", fmt.Errorf("unexpected operation %q", operation)
+		}
+		return "codegraph", response, nil
+	}
+	t.Cleanup(func() {
+		codegraphNavigationBinary = prevBin
+		codegraphLocalNavigate = prevNavigate
+	})
+}
+
+func TestCodegraphEmptySymbolMapIsNotAnIndexHit(t *testing.T) {
+	empty := "**rune/doc.go** — 0 symbols, no other indexed file depends on it\n\n_No indexed symbols in this file._\n\n> Drop `symbolsOnly` (or pass `offset`/`limit`) to read the source, like Read.\n"
+	if !codegraphEmptySymbolMap(empty) {
+		t.Fatal("zero-symbol file map was not recognized")
+	}
+	if !codegraphOutputUseful(empty) {
+		t.Fatal("a zero-symbol file answer is still the index's answer")
+	}
+	withSymbols := "**rune/doc.go** — 2 symbols\n\n### Symbols\n- `Port` (function) — :12\n"
+	if codegraphEmptySymbolMap(withSymbols) {
+		t.Fatal("a symbol map with symbols was treated as empty")
+	}
+	quoted := "## playTone (function)\n\n```cpp\n// _No indexed symbols in this file._\n```\n"
+	if codegraphEmptySymbolMap(quoted) {
+		t.Fatal("a source fence quoting the empty symbol note was treated as an empty map")
+	}
+	fencedNote := "## playTone (function)\n\n```\n_No indexed symbols in this file._\n```\n"
+	if codegraphEmptySymbolMap(fencedNote) {
+		t.Fatal("a fenced exact note was treated as an empty map")
+	}
+	if !codegraphEmptySymbolMap("**rune/doc.go** — 0 symbols\n") {
+		t.Fatal("a zero-symbol header without the note line was not recognized")
+	}
+	pathTrick := "**No indexed symbols in this file.go** — 2 symbols\n\n### Symbols\n- `Port` (function) — :1\n"
+	if codegraphEmptySymbolMap(pathTrick) {
+		t.Fatal("a path containing the empty-file words was treated as an empty map")
+	}
+	advice := codegraphRetargetReadAdvice(empty)
+	if !strings.Contains(advice, "Read it with read_file") || strings.Contains(advice, "Do not read_file") {
+		t.Fatalf("zero-symbol advice = %s", advice)
+	}
+	if again := codegraphRetargetReadAdvice(advice); again != advice {
+		t.Fatalf("zero-symbol advice is not idempotent: %s", again)
+	}
+	already := "**rune/doc.go** — 0 symbols\n\n_No indexed symbols in this file._\n\n> Call code_navigation with operation node and a name above for its body. Do not read_file this file to find it.\n"
+	if got := codegraphRetargetReadAdvice(already); !strings.Contains(got, "Read it with read_file") || strings.Contains(got, "Do not read_file") {
+		t.Fatalf("already-retargeted zero-symbol advice = %s", got)
+	}
+	if hint := codegraphContinueHint("codegraph", empty); hint != codegraphEmptyFileHint || !strings.Contains(hint, "read_file") {
+		t.Fatalf("zero-symbol hint = %q", hint)
+	}
+	if owned, known := codegraphFileSymbolsOwnership(empty); owned || !known {
+		t.Fatalf("zero-symbol ownership = owned %v known %v", owned, known)
+	}
+	if owned, known := codegraphFileSymbolsOwnership(withSymbols); !owned || !known {
+		t.Fatalf("symbol map ownership = owned %v known %v", owned, known)
+	}
+	if owned, known := codegraphFileSymbolsOwnership(""); owned || known {
+		t.Fatalf("blank ownership = owned %v known %v", owned, known)
+	}
+	payload := fmt.Sprintf(`{"backend":"codegraph","operation":"file_symbols","query":"rune/doc.go","output":%q}`, empty)
+	if !codegraphEmptySymbolMapResult(codingToolExecutionResult{Text: payload, Outcome: codingToolOutcomeSuccess}) {
+		t.Fatal("zero-symbol payload was not recognized")
+	}
+	path := filepath.Join(t.TempDir(), "doc.go")
+	if err := os.WriteFile(path, []byte("package rune\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := &codingSubAgentCallbacks{}
+	cb.noteCodegraphOwnership(path, info, true)
+	if !cb.codegraphPathWasIndexed(path) {
+		t.Fatal("ownership setup failed")
+	}
+	cb.noteCodegraphEmptyFile(path, info)
+	if cb.codegraphPathWasIndexed(path) {
+		t.Fatal("zero-symbol answer did not replace the same-version hit")
+	}
+	if known, owned := cb.codegraphSurveyKnown(path); !known || owned {
+		t.Fatalf("empty file survey = known %v owned %v", known, owned)
+	}
+}
+
+func TestCodegraphEmptySymbolFileReadsFromDiskAndUnlocksEdit(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".codegraph"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".codegraph", "codegraph.db"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc := filepath.Join(root, "doc.go")
+	src := "// Package rune is the Go port of the Rust crate rune.\n//\n// Baseline only: every Rust pub item is mapped to a Go export in PORTING.md.\n// Behavioural port lands in a later step. This file keeps the module buildable.\npackage rune\n"
+	if err := os.WriteFile(doc, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	empty := "**doc.go** — 0 symbols, no other indexed file depends on it\n\n_No indexed symbols in this file._\n\n> Drop `symbolsOnly` (or pass `offset`/`limit`) to read the source, like Read.\n"
+	stubCodegraphNavigation(t, empty)
+	newCB := func() *codingSubAgentCallbacks {
+		return &codingSubAgentCallbacks{subagent: &CodingSubAgent{handler: &IMMessageHandler{}, projectPath: root}}
+	}
+	cb := newCB()
+	got := cb.ExecuteTool("read_file", `{"path":"doc.go"}`)
+	if !strings.Contains(got, "Baseline only") || strings.Contains(got, `"backend":"codegraph"`) {
+		t.Fatalf("zero-symbol file read_file did not return the bytes: %s", got)
+	}
+	if cb.codegraphPathWasIndexed(doc) {
+		t.Fatal("zero-symbol file stayed on the symbol edit gate")
+	}
+	if ok, msg := cb.validateReadSnapshot(doc); !ok {
+		t.Fatalf("zero-symbol file read did not record a snapshot: %s", msg)
+	}
+	for _, tool := range []string{"edit_file", "edit_lines"} {
+		if msg := cb.requireReadBeforeModify(doc, tool); msg != "" {
+			t.Fatalf("%s gate stayed closed: %s", tool, msg)
+		}
+	}
+	if msg := cb.requireReadBeforeWriteExisting(doc, map[string]interface{}{"mode": "overwrite"}); msg != "" {
+		t.Fatalf("write_file gate stayed closed: %s", msg)
+	}
+	if cb.lineWindowSkipsEditSnapshot(map[string]interface{}{"start_line": float64(1)}, doc) {
+		t.Fatal("zero-symbol file line window skipped the edit snapshot")
+	}
+
+	// A positioned read is often the first call after file_symbols. It must
+	// also unlock the edit instead of being discarded as a window of an
+	// indexed file.
+	windowed := newCB()
+	if _, ok := windowed.codegraphFileMap(doc); ok {
+		t.Fatal("zero-symbol file produced a symbol map")
+	}
+	window := windowed.ExecuteTool("read_file", `{"path":"doc.go","start_line":1,"lines":5}`)
+	if !strings.Contains(window, "Baseline only") {
+		t.Fatalf("positioned read = %s", window)
+	}
+	if ok, msg := windowed.validateReadSnapshot(doc); !ok {
+		t.Fatalf("zero-symbol line window did not record a snapshot: %s", msg)
+	}
+	if msg := windowed.requireReadBeforeModify(doc, "edit_file"); msg != "" {
+		t.Fatalf("zero-symbol line window edit gate stayed closed: %s", msg)
+	}
+}
+
+func TestCodegraphSymbolMapStillOwnsFile(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".codegraph"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".codegraph", "codegraph.db"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc := filepath.Join(root, "doc.go")
+	if err := os.WriteFile(doc, []byte("package rune\n\nfunc Port() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mapped := "**doc.go** — 1 symbol, no other indexed file depends on it\n\n### Symbols\n- `Port` (function) — :3\n\n> Drop `symbolsOnly` (or pass `offset`/`limit`) to read the source, like Read.\n"
+	stubCodegraphNavigation(t, mapped)
+	cb := &codingSubAgentCallbacks{subagent: &CodingSubAgent{handler: &IMMessageHandler{}, projectPath: root}}
+	got := cb.ExecuteTool("read_file", `{"path":"doc.go"}`)
+	if !strings.Contains(got, `"backend":"codegraph"`) || !strings.Contains(got, "Port") || strings.Contains(got, "func Port()") {
+		t.Fatalf("symbol map read = %s", got)
+	}
+	if !cb.codegraphPathWasIndexed(doc) {
+		t.Fatal("symbol map no longer owns the file")
+	}
+	if ok, _ := cb.validateReadSnapshot(doc); ok {
+		t.Fatal("symbol map unlocked edit without a node body")
+	}
+	if msg := cb.requireReadBeforeModify(doc, "edit_file"); !strings.Contains(msg, "code_navigation") || !strings.Contains(msg, "node") {
+		t.Fatalf("symbol map edit gate = %q", msg)
+	}
+}
+
 func TestCodegraphIndexedFileWithoutIndexIsUnknown(t *testing.T) {
 	owned, known := codegraphIndexedFile(t.TempDir(), "audio.cpp")
 	if owned || known {
